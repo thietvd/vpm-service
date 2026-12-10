@@ -1,0 +1,13 @@
+#!/usr/bin/env sh
+# Chặn push thẳng (kể cả xóa) lên nhánh dev và main: mọi thay đổi phải đi qua Pull Request.
+# GitHub gói Free không bảo vệ nhánh cho kho riêng tư nên chặn ở máy. Bật: git config core.hooksPath scripts/hooks
+trap '' PIPE
+fail=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  case "$remote_ref" in
+    refs/heads/main|refs/heads/dev)
+      echo "CHẶN: không push thẳng lên ${remote_ref#refs/heads/}. Đẩy nhánh task (gd<N>/<số-issue>-...) rồi mở PR vào dev."
+      fail=1 ;;
+  esac
+done
+exit $fail
