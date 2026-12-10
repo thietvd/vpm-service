@@ -16,3 +16,7 @@ Thumbs.db
 *.mbox
 reference/
 raw-emails/
+*.eml
+!docs/test-emails/emails/*.eml
+*.pst
+takeout*/

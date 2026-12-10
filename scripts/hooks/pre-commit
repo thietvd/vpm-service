@@ -1,0 +1,28 @@
+#!/usr/bin/env sh
+# Chặn dữ liệu nội bộ/thật lọt vào commit. Bật: git config core.hooksPath scripts/hooks
+# Bỏ qua SIGPIPE: khi kết quả lệnh commit bị cắt (| head), hook không được chết giữa chừng
+# (Git for Windows từng coi trường hợp đó là "cho qua"); mọi lỗi ghi vẫn phải đi tới exit 1.
+trap '' PIPE
+fail=0
+files=$(git diff --cached --name-only --diff-filter=ACMR)
+for f in $files; do
+  case "$f" in
+    reference/*|*.mbox|*.pst|*/raw-emails/*|takeout*)
+      echo "CHẶN: tệp nội bộ không được commit: $f"; fail=1 ;;
+    docs/test-emails/emails/*.eml) ;;
+    *.eml) echo "CHẶN: thư .eml ngoài bộ mẫu ẩn danh: $f"; fail=1 ;;
+  esac
+done
+# Quét các dòng thêm mới: email không thuộc danh sách cho phép, số điện thoại VN thật
+added=$(git diff --cached -U0 --diff-filter=ACMR -- . ':(exclude)docs/test-emails/emails' | grep '^+' | grep -v '^+++')
+emails=$(printf '%s\n' "$added" | grep -oiE '[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}' \
+  | grep -viE '@(example\.(com|org|net|invalid)|example\.invalid|anthropic\.com|users\.noreply\.github\.com)$' \
+  | grep -viE '^(support\.vhml@tpb\.com\.vn|vn\.iservice@grgbanking\.com)$' | sort -u)
+if [ -n "$emails" ]; then echo "CHẶN: địa chỉ email lạ trong thay đổi:"; printf '  %s\n' $emails; fail=1; fi
+phones=$(printf '%s\n' "$added" | grep -oE '(\+84|\b0)(3|5|7|8|9)[0-9]{8}\b' | grep -vE '0000|9999' | sort -u)
+if [ -n "$phones" ]; then echo "CHẶN: có vẻ là số điện thoại thật:"; printf '  %s\n' $phones; fail=1; fi
+if [ "$fail" -ne 0 ]; then
+  echo "Commit bị dừng. Nếu chắc chắn đây là dữ liệu giả, sửa danh sách cho phép trong scripts/hooks/pre-commit (qua PR)."
+  exit 1
+fi
+exit 0
