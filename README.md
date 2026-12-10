@@ -8,4 +8,4 @@ Hệ thống quản lý dịch vụ bảo trì thiết bị ngân hàng của VP
 - Bộ thư mẫu kiểm thử (đã ẩn danh): [`docs/test-emails/`](docs/test-emails/)
 - Hướng dẫn cho AI agent: [`AGENTS.md`](AGENTS.md)
 
-Quy trình: mỗi việc là một issue → nhánh riêng → Pull Request (`Closes #số`) → kiểm thử tự động + soát → chủ dự án duyệt và gộp.
+Quy trình: mỗi việc là một issue → nhánh riêng từ `dev` → Pull Request vào `dev` (`Closes #số`) → kiểm thử tự động + soát → gộp vào `dev`. Cuối mỗi đợt, chủ dự án nghiệm thu và gộp `dev → main`. Chi tiết: [`AGENTS.md`](AGENTS.md) mục 6–7.
