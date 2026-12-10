@@ -205,7 +205,7 @@ Khóa JSON dùng cùng tên với cột của bảng `email_template` và bảng
 | Giờ cam kết SLA | Theo mức SLA; **giờ xử lý và TAT đổi khi phải thay linh kiện** (ví dụ cùng một mức: 4/4/8 giờ nếu không thay, 4/14/18 giờ nếu thay) → bộ tính SLA phải biết ticket có dùng linh kiện; công thức ở mục 8.1; ánh xạ từng mức hợp đồng **[Cần xác nhận]** | CC-15 |
 | Người liên hệ, số điện thoại | **Liên hệ chính** (`contact_name`, `contact_phone`) lấy **dòng đầu tiên có số điện thoại** trong ô `Contact` của thư gốc (bỏ qua dòng `N/A`); toàn bộ danh sách 2–4 dòng lưu trong `email_message.parsed` và hiển thị trên ticket. Nếu ô `Contact` trống hoặc mọi dòng đều `N/A` → người liên hệ của **ticket gần nhất cùng thiết bị** → danh bạ gắn theo thiết bị; nếu vẫn không có → vẫn tạo ticket, để trống và gắn cờ cảnh báo thiếu liên hệ. **Với máy CRS:** do chưa có lịch sử ticket cũ làm nguồn dự phòng khi ô `Contact` ghi `N/A`, cần **nhập danh bạ liên hệ chi nhánh gắn theo máy CRS trước khi bật tự động** | CC-05 |
 | Chuẩn hóa chuỗi | Cắt khoảng trắng đầu/cuối, bỏ dấu `'` thừa đứng đầu tên | CC-13, CC-16 |
-| Kỹ sư | Để trống; bản đầu điều phối viên/trưởng nhóm giao tay (đặc tả D21), luật tự gán theo trạm để GĐ4 | CC-01 |
+| Kỹ sư | Để trống; bản đầu điều phối viên/trưởng nhóm giao tay (đặc tả D21), luật tự gán theo trạm để GĐ5 | CC-01 |
 
 ---
 
@@ -358,7 +358,7 @@ Có công cụ **xử lý lại** theo khoảng thời gian (an toàn nhờ khó
 
 ## 15. Thư thông báo gửi ra
 
-Hệ thống VPM tự động gửi thư báo trạng thái cho ngân hàng ở **7 sự kiện vòng đời ticket** ngay từ **GĐ2** (quyết định **D9, D40**; đặc tả mục 5.7 và mục 16.1 dòng 10; căn cứ: CC-13): tạo mới, điều phối (kể cả gửi lại khi điều phối lại sang KTV khác), tạm dừng (chỉ khi bắt đầu, không gửi khi kết thúc tạm dừng), đến nơi, bắt đầu sửa, đã giải quyết và chờ duyệt (kể cả gửi duyệt lại sau `REJECTED`); bảng ánh xạ chi tiết xem mục 5.7 đặc tả. Tiêu đề thư gồm tiêu đề thư cảnh báo gốc kèm trạng thái và mã ticket. Danh sách người nhận cụ thể (`To`, `Cc`) và bật/tắt sự kiện được cấu hình trong `customer_config` theo từng khách hàng và còn chờ TPBank xác nhận; tên miền gửi thư cần được cấu hình đầy đủ SPF, DKIM và DMARC trước khi bật gửi ra ngoài. Để tránh vòng lặp:
+Hệ thống VPM tự động gửi thư báo trạng thái cho ngân hàng ở **7 sự kiện vòng đời ticket** ngay từ **GĐ3** (quyết định **D9, D40**; đặc tả mục 5.7 và mục 16.1 dòng 10; căn cứ: CC-13): tạo mới, điều phối (kể cả gửi lại khi điều phối lại sang KTV khác), tạm dừng (chỉ khi bắt đầu, không gửi khi kết thúc tạm dừng), đến nơi, bắt đầu sửa, đã giải quyết và chờ duyệt (kể cả gửi duyệt lại sau `REJECTED`); bảng ánh xạ chi tiết xem mục 5.7 đặc tả. Tiêu đề thư gồm tiêu đề thư cảnh báo gốc kèm trạng thái và mã ticket. Danh sách người nhận cụ thể (`To`, `Cc`) và bật/tắt sự kiện được cấu hình trong `customer_config` theo từng khách hàng và còn chờ TPBank xác nhận; tên miền gửi thư cần được cấu hình đầy đủ SPF, DKIM và DMARC trước khi bật gửi ra ngoài. Để tránh vòng lặp:
 - Dùng địa chỉ gửi riêng.
 - Gắn header `Auto-Submitted: auto-generated`.
 - Bộ lọc nguồn của chính hệ thống luôn bỏ qua địa chỉ gửi này.
@@ -388,7 +388,7 @@ Hệ thống VPM tự động gửi thư báo trạng thái cho ngân hàng ở 
 
 **Cần VPM quyết định**
 1. **✔ Đã chốt 09/12/2026, xem đặc tả D19:** dùng **Google Workspace** của VPM (ứng dụng OAuth loại *Internal*), quản trị viên Workspace của VPM quản lý quyền.
-2. **✔ Đã chốt 09/12/2026, xem đặc tả D21:** bản đầu điều phối viên/trưởng nhóm giao tay; luật tự gán theo trạm để GĐ4 (căn cứ: CC-01).
+2. **✔ Đã chốt 09/12/2026, xem đặc tả D21:** bản đầu điều phối viên/trưởng nhóm giao tay; luật tự gán theo trạm để GĐ5 (căn cứ: CC-01).
 3. **✔ Đã chốt 09/12/2026, xem đặc tả D24:** mức lỗi do ngân hàng quyết định; tạo từ email mặc định `Normal`; KTV, `TEAM_LEAD`, `COORD` đổi được mức lỗi (nâng hoặc hạ) khi ngân hàng báo, có nhật ký (căn cứ: CC-05).
 4. **✔ Đã chốt gửi thư báo trạng thái cho ngân hàng ở 7 sự kiện (09/12/2026, xem quyết định D9 và mục 16.1 dòng 10 ở đặc tả; căn cứ: CC-13)**; **còn chờ TPBank xác nhận** danh sách địa chỉ người nhận `To`/`Cc` cụ thể.
 5. Thời hạn lưu thư thô: **✔ Đã chốt 09/12/2026, xem đặc tả D29** (lưu `.eml` **24 tháng**, tham số cấu hình, sau đó chỉ giữ metadata và trường đã trích; căn cứ: CC-21). Ngưỡng cảnh báo hàng đợi (§11): **tạm theo mặc định cấu hình được** (`> 15 phút` trong giờ làm việc hoặc `> 10 thư`, xem đặc tả 16.1 dòng 29).
