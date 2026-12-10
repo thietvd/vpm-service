@@ -376,6 +376,8 @@ Hệ thống VPM tự động gửi thư báo trạng thái cho ngân hàng ở 
 | 4. Hỗ trợ | Chế độ `HO_TRO` (ưu tiên bật CRS trước, rồi VTM/CDM theo trạm) | Điều phối viên xác nhận ≥ 1 tuần không lỗi nghiêm trọng |
 | 5. Tự động | Chế độ `TU_DONG` + hàng đợi tay (**bật CRS trước**, sau đó chuyển VTM/CDM theo từng trạm) | Tiêu chí ở mục 2 |
 
+Các bước 0–5 ở bảng trên là bước triển khai riêng của bộ đọc email, không phải số giai đoạn dự án. Lõi phân tích thư (phần không cần CSDL của bước 2, đo bằng bộ 70 thư mẫu) làm sớm ở đợt mở đầu GĐ1; bước 0–3 thuộc GĐ2 (chưa ghi bảng ticket); bước 4–5 cần bảng ticket nên thuộc GĐ3 (đặc tả mục 5.5.2, phần phân kỳ).
+
 **Kiểm thử**
 - **Tiêu chí bàn giao bộ đọc email ([`docs/test-emails/`](../test-emails/README.md)):** cung cấp **70 thư `.eml` đã ẩn danh** (66 thư trích từ thư TMS thực tế đã ẩn danh hoàn toàn và 4 thư tự dựng cho lọc `Re/Fw`, chống vòng lặp iService và `DMARC fail`) cùng kết quả mong đợi [`docs/test-emails/expected.json`](../test-emails/expected.json) và bảng ánh xạ trường tại [`docs/test-emails/README.md`](../test-emails/README.md). Yêu cầu bộ đọc email mới **khớp 100% các trường** trên toàn bộ 70 thư này (căn cứ: CC-03).
 - **Kiểm thử đơn vị khớp thiết bị, làm giàu và SLA:** viết kiểm thử đơn vị phủ tra cứu `Terminal No.` (giữ số 0 đầu), kế thừa thông tin thiết bị, luật `tower_v1`, dự phòng liên hệ từ ticket gần nhất/danh bạ thiết bị và bộ tính SLA theo mục 13.2 của đặc tả (căn cứ: CC-05, CC-15).

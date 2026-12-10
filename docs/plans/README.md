@@ -4,4 +4,4 @@ Mỗi giai đoạn một file `gd<N>-<mô-tả>.md`; mỗi task trong file là m
 
 | Giai đoạn | Kế hoạch | Trạng thái | Issue |
 |---|---|---|---|
-| GĐ1 – Bộ đọc email → ticket | (đang viết) | Chưa bắt đầu | – |
+| GĐ1 – Nền tảng (mở đầu: lõi phân tích thư, đạt 70/70 thư mẫu) | (đang viết) | Chưa bắt đầu | – |
