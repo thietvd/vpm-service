@@ -1,0 +1,10 @@
+# Thiết kế chi tiết
+
+Mỗi module một file, luôn là bản mới nhất (giai đoạn sau sửa tiếp trên cùng file, không tạo bản thiết kế thứ hai). Yêu cầu gốc ở [đặc tả hệ thống](../dac-ta-he-thong-vpm.md); khi thiết kế khác đặc tả, đặc tả là chuẩn.
+
+Thêm tài liệu mới: đặt file `<module>.md` trong thư mục này và thêm một dòng vào bảng dưới.
+
+| Tài liệu | Phạm vi | Trạng thái |
+|---|---|---|
+| [bo-doc-email.md](bo-doc-email.md) | Bộ đọc email tự tạo ticket – M5, đặc tả mục 5.5.2 | Đã rà soát cùng đặc tả (D1–D44) |
+| [giao-dien/](giao-dien/README.md) | Giao diện chung và từng màn hình | Chưa bắt đầu |

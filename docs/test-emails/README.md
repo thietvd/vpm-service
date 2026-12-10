@@ -2,7 +2,7 @@
 
 ## Mục đích
 
-Bộ **70 thư `.eml`** (66 thư trích từ thư cảnh báo TMS thực tế đã ẩn danh và 4 thư tự dựng) cùng tệp kết quả mong đợi [`expected.json`](expected.json) dùng để kiểm thử tự động bộ lọc nguồn, bộ phân tích HTML mẫu `tpbank-tms`, xử lý vòng đời mã sự cố `INC`, hàng đợi xử lý tay và cảnh báo lặp 24 giờ theo thiết kế tại [`../thiet-ke-bo-doc-email.md`](../thiet-ke-bo-doc-email.md).
+Bộ **70 thư `.eml`** (66 thư trích từ thư cảnh báo TMS thực tế đã ẩn danh và 4 thư tự dựng) cùng tệp kết quả mong đợi [`expected.json`](expected.json) dùng để kiểm thử tự động bộ lọc nguồn, bộ phân tích HTML mẫu `tpbank-tms`, xử lý vòng đời mã sự cố `INC`, hàng đợi xử lý tay và cảnh báo lặp 24 giờ theo thiết kế tại [`../thiet-ke/bo-doc-email.md`](../thiet-ke/bo-doc-email.md).
 
 > **Cảnh báo dữ liệu mẫu:** Toàn bộ dữ liệu trong thư mục này **đã được ẩn danh hoàn toàn**. Mọi mã máy (`ATM ID`), tên chi nhánh (`ATM NAME`), địa chỉ (`Address`), người liên hệ (`Contact`), số điện thoại, địa chỉ email người nhận/liên hệ, mã sự cố (`Reference number`) và `Message-ID` **đều là giá trị giả**; cấu trúc MIME, tiêu đề RFC 2047, mã hóa Base64, bảng HTML 9 cột, bảng `List Events`, tên lỗi kỹ thuật và mốc thời gian được giữ nguyên để kiểm thử.
 
@@ -46,7 +46,7 @@ Bộ **70 thư `.eml`** (66 thư trích từ thư cảnh báo TMS thực tế đ
 
 ## Ánh xạ trường `expected.json` ↔ đặc tả
 
-Bảng dưới đây ánh xạ toàn bộ 38 trường của mỗi phần tử trong mảng `emails` của [`expected.json`](expected.json) sang khái niệm, cột dữ liệu và mã trạng thái trong [`dac-ta-he-thong-vpm.md`](../dac-ta-he-thong-vpm.md) (ĐT) và [`thiet-ke-bo-doc-email.md`](../thiet-ke-bo-doc-email.md) (TK):
+Bảng dưới đây ánh xạ toàn bộ 38 trường của mỗi phần tử trong mảng `emails` của [`expected.json`](expected.json) sang khái niệm, cột dữ liệu và mã trạng thái trong [`dac-ta-he-thong-vpm.md`](../dac-ta-he-thong-vpm.md) (ĐT) và [`thiet-ke/bo-doc-email.md`](../thiet-ke/bo-doc-email.md) (TK):
 
 | Trường trong `expected.json` | Giá trị mã trong tệp | Ánh xạ trong ĐT / TK | Ghi chú |
 | --- | --- | --- | --- |

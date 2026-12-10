@@ -9,10 +9,11 @@ Hệ thống quản lý dịch vụ bảo trì thiết bị ngân hàng (ATM/VTM
 | Tài liệu | Nội dung |
 |---|---|
 | `docs/dac-ta-he-thong-vpm.md` | Đặc tả yêu cầu (FR, máy trạng thái, dữ liệu, màn hình, API, quyết định D1–D44 ở mục 4.2) |
-| `docs/thiet-ke-bo-doc-email.md` | Thiết kế bộ đọc email (GĐ1) |
+| `docs/thiet-ke/` | Thiết kế chi tiết, mỗi module một file (mục lục + trạng thái ở `README.md`); bộ đọc email: `bo-doc-email.md`; giao diện: `giao-dien/` |
 | `docs/test-emails/` | 70 thư mẫu đã ẩn danh + `expected.json` (kết quả mong đợi, chuẩn chấm) |
-| `docs/plans/` | Kế hoạch từng giai đoạn |
+| `docs/plans/` | Kế hoạch từng giai đoạn, mỗi giai đoạn một file (mục lục + trạng thái ở `README.md`) |
 
+- Tài liệu mới đặt đúng chỗ theo bảng trên (yêu cầu → đặc tả; thiết kế → `docs/thiet-ke/`; kế hoạch → `docs/plans/`) và thêm một dòng vào `README.md` mục lục của thư mục đó. Không tạo file `.md` rải rác ngoài các chỗ này; ghi chú, nháp để trong issue/PR.
 - Làm đúng phần đặc tả mà issue trỏ tới. **Chỗ nào đặc tả không rõ, mâu thuẫn hoặc thiếu: dừng lại và hỏi** (ghi câu hỏi vào PR/issue), không tự bịa quy tắc nghiệp vụ.
 - Không sửa `docs/` trừ khi issue yêu cầu rõ. Không sửa `docs/test-emails/expected.json` để code "qua" kiểm thử.
 

@@ -1,7 +1,7 @@
 # THIẾT KẾ BỘ ĐỌC EMAIL TẠO TICKET TỰ ĐỘNG
 
 Phiên bản: 0.1 (đề xuất, đi kèm đặc tả 0.1) · Cập nhật: 10/12/2026
-Phạm vi: thiết kế kỹ thuật chức năng đọc thư cảnh báo trong Gmail và tự tạo ticket cho hệ thống VPM (đi kèm mục 5.5.2 của [đặc tả hệ thống](dac-ta-he-thong-vpm.md)).
+Phạm vi: thiết kế kỹ thuật chức năng đọc thư cảnh báo trong Gmail và tự tạo ticket cho hệ thống VPM (đi kèm mục 5.5.2 của [đặc tả hệ thống](../dac-ta-he-thong-vpm.md)).
 
 **Lịch sử sửa đổi**
 
@@ -10,10 +10,10 @@ Phạm vi: thiết kế kỹ thuật chức năng đọc thư cảnh báo trong 
 | 0.1 | 05/12/2026 | Bản đánh số lại từ đầu, hợp nhất các bản nháp trước đây và cập nhật theo mẫu thư gốc TMS cùng thông tin nhà phân phối máy (căn cứ: CC-01, CC-03, CC-19): cập nhật quy tắc đầu vào, cấu trúc bảng HTML và phân loại máy GRG/VPM (§1); đề xuất chặn DMARC fail và giới hạn chống vòng lặp cho máy GRG khi chạy song song (§5); viết lại mẫu JSON và quy tắc trích trường theo ô bảng HTML, thống nhất `Tower` viết hoa `LEFT`/`RIGHT` (§6); bỏ dự phòng S/N cho mẫu TPBank (§7); ưu tiên liên hệ chính từ ô `Contact` (§8); cập nhật quy tắc vòng đời mã INC và cảnh báo lặp (§9); đề xuất chạy thử CRS trước (§10, §16); bổ sung bảo mật dữ liệu tiền mặt và liên hệ (§14); cập nhật việc cần quyết định và thông tin còn thiếu (§17) |
 
 > **Cách đọc tài liệu**
-> - Đây là **tài liệu thiết kế kỹ thuật bộ đọc email tự tạo ticket** đi kèm [`docs/dac-ta-he-thong-vpm.md`](dac-ta-he-thong-vpm.md), phục vụ lập trình, kiểm thử và nghiệm thu.
-> - Toàn bộ căn cứ khảo sát, số liệu thống kê vận hành và kết quả đối chiếu dữ liệu thực tế được dẫn chiếu theo mã `CC-01` đến `CC-22` (tài liệu căn cứ nội bộ của VPM). Tài liệu này không chứa tên người, số điện thoại hay địa chỉ email cá nhân; bộ mẫu kiểm thử đã ẩn danh đi kèm nằm tại [`docs/test-emails/`](test-emails/README.md).
+> - Đây là **tài liệu thiết kế kỹ thuật bộ đọc email tự tạo ticket** đi kèm [`docs/dac-ta-he-thong-vpm.md`](../dac-ta-he-thong-vpm.md), phục vụ lập trình, kiểm thử và nghiệm thu.
+> - Toàn bộ căn cứ khảo sát, số liệu thống kê vận hành và kết quả đối chiếu dữ liệu thực tế được dẫn chiếu theo mã `CC-01` đến `CC-22` (tài liệu căn cứ nội bộ của VPM). Tài liệu này không chứa tên người, số điện thoại hay địa chỉ email cá nhân; bộ mẫu kiểm thử đã ẩn danh đi kèm nằm tại [`docs/test-emails/`](../test-emails/README.md).
 > - **[Cần quyết định]** là việc chủ dự án (VPM) phải chốt; **[Cần xác nhận]** là thông tin còn chờ đối tác hoặc hợp đồng chốt. Các quy tắc phân tích, ngưỡng và danh sách lọc được đặt trong **cấu hình có phiên bản**, không viết cứng trong mã.
-> - **Nguồn chính:** tài liệu này là nguồn chính cho kết nối Gmail (§4), cấu trúc mẫu phân tích (§6.1) và luồng xử lý thư (§3 Kiến trúc). Yêu cầu, tên bảng/cột, danh mục mã, ngưỡng giám sát và công thức SLA lấy theo [đặc tả hệ thống](dac-ta-he-thong-vpm.md); các mục §8.1, §12, §13 ở đây là bản tóm tắt.
+> - **Nguồn chính:** tài liệu này là nguồn chính cho kết nối Gmail (§4), cấu trúc mẫu phân tích (§6.1) và luồng xử lý thư (§3 Kiến trúc). Yêu cầu, tên bảng/cột, danh mục mã, ngưỡng giám sát và công thức SLA lấy theo [đặc tả hệ thống](../dac-ta-he-thong-vpm.md); các mục §8.1, §12, §13 ở đây là bản tóm tắt.
 
 ---
 
@@ -211,7 +211,7 @@ Khóa JSON dùng cùng tên với cột của bảng `email_template` và bảng
 
 ### 8.1 Bộ tính SLA (tóm tắt)
 
-Hệ thống tự tính các chỉ tiêu SLA từ các mốc thời gian hiệu lực của ticket và lưu kết quả kèm phiên bản quy tắc (chỉ tiêu chưa có mốc kết thúc lưu `NULL`, `qualified = NULL` khi chưa hoàn tất); báo cáo tháng chỉ cộng các kết quả đã lưu (nguồn chính ở mục 5.6 và 5.9 của [đặc tả hệ thống](dac-ta-he-thong-vpm.md); căn cứ: CC-15).
+Hệ thống tự tính các chỉ tiêu SLA từ các mốc thời gian hiệu lực của ticket và lưu kết quả kèm phiên bản quy tắc (chỉ tiêu chưa có mốc kết thúc lưu `NULL`, `qualified = NULL` khi chưa hoàn tất); báo cáo tháng chỉ cộng các kết quả đã lưu (nguồn chính ở mục 5.6 và 5.9 của [đặc tả hệ thống](../dac-ta-he-thong-vpm.md); căn cứ: CC-15).
 
 | Chỉ tiêu | Công thức |
 |---|---|
@@ -230,7 +230,7 @@ Các điểm thiết kế cần chú ý:
 - **Feedback:** dùng ngưỡng mặc định **30 phút** làm tham số cấu hình và quy định rõ cách xử lý trường hợp ngoại lệ trên 30 phút **[Cần xác nhận]** (căn cứ: CC-15).
 - **Tạm dừng:** lưu tổng số phút tạm dừng theo lịch làm việc nhưng mặc định **không trừ** khỏi giờ xử lý; để cấu hình theo khách hàng (`subtract_pause`) khi hợp đồng cho phép trừ. Khi bật `subtract_pause = true`, **chỉ trừ phần thời gian tạm dừng giao nhau với khoảng `[start_time, completion_time]`** và chặn dưới kết quả tại **`0`**. Thời gian chờ trước khi KTV đến được xử lý bằng **giờ hẹn SLM** (đặc tả D22; căn cứ: CC-11, CC-15, CC-21).
 - Quy tắc làm tròn ở các trường hợp biên, ngoại lệ Feedback trên 30 phút và ngày lễ sẽ được đo đối chiếu trên ticket thật trong giai đoạn chạy thử để chốt phiên bản quy tắc (căn cứ: CC-15).
-- Công thức tổng hợp báo cáo Service Report gửi ngân hàng (SAR, Annual Call/ATM, CTR) từ các chỉ tiêu trên lấy theo mục 5.9 của [đặc tả hệ thống](dac-ta-he-thong-vpm.md) (căn cứ: CC-15).
+- Công thức tổng hợp báo cáo Service Report gửi ngân hàng (SAR, Annual Call/ATM, CTR) từ các chỉ tiêu trên lấy theo mục 5.9 của [đặc tả hệ thống](../dac-ta-he-thong-vpm.md) (căn cứ: CC-15).
 
 ---
 
@@ -286,7 +286,7 @@ Thư ở `CHO_XAC_NHAN` hiển thị trong hàng đợi (§11) ở nhóm riêng 
 **Đối chiếu khi chạy thử (cho VTM/CDM, quyết định D39):** trong thời gian chạy song song, **không** đọc thư thông báo của iService (luật lọc bỏ thư từ `VN.iService@grgbanking.com` ngay từ header ở §5 giữ nguyên). Việc đối chiếu (tùy chọn, khi tài khoản VPM trên iService xuất được tệp; nếu không, điều phối viên kiểm tra tay như nhóm CRS) thực hiện bằng cách **nhập tệp Excel/CSV danh sách ticket xuất từ iService** lên màn hình `EM-03` (`POST /emails/compare`). Hệ thống ghép kết quả chạy thử (`DA_PHAN_TICH`) với các dòng trong tệp theo khóa **(Terminal No., Start Date)**, rồi so từng trường có trong tệp: thiết bị, khách hàng, trạm, mức lỗi, loại dịch vụ, người liên hệ (và `tower` chỉ so khi tệp xuất có cột này; bỏ qua `tower` nếu tệp không có). Báo cáo hằng ngày gồm tỷ lệ đúng từng trường, số thư không khớp mẫu, số dòng/thư chỉ một bên có.
 
 **Điều kiện chuyển sang `TU_DONG`** *(tạm theo mặc định cấu hình được, xem đặc tả 16.1 dòng 30)*:
-- **Khớp 100%** các trường trên toàn bộ **70 thư mẫu đã ẩn danh** tại [`docs/test-emails/expected.json`](test-emails/expected.json) (xem §16; căn cứ: CC-03).
+- **Khớp 100%** các trường trên toàn bộ **70 thư mẫu đã ẩn danh** tại [`docs/test-emails/expected.json`](../test-emails/expected.json) (xem §16; căn cứ: CC-03).
 - Chạy thử tối thiểu 2 tuần (nhóm VTM/CDM đối chiếu qua nhập tệp Excel/CSV xuất từ iService theo D39; nhóm CRS đối chiếu bằng kiểm tra tay của điều phối viên; căn cứ: CC-01, CC-19).
 - Tỷ lệ đúng ≥ 97% cho các trường bắt buộc.
 - 0 trùng mã sự cố, 100% thư có trạng thái cuối.
@@ -313,7 +313,7 @@ Nghi trùng **không** đưa thư vào hàng đợi: ticket vẫn được tạo
 
 ## 12. Mô hình dữ liệu
 
-Tên bảng và cột theo mục 6 của [đặc tả hệ thống](dac-ta-he-thong-vpm.md); khi khác nhau, đặc tả là chuẩn.
+Tên bảng và cột theo mục 6 của [đặc tả hệ thống](../dac-ta-he-thong-vpm.md); khi khác nhau, đặc tả là chuẩn.
 
 **`email_message`** — mỗi thư một bản ghi
 `id, gmail_message_id (duy nhất), rfc_message_id, gmail_thread_id, sender, recipients, subject, received_at (internalDate), header_date, auth_result (SPF/DKIM/DMARC), eml_path, has_attachment, state (MOI | BO_QUA | DA_PHAN_TICH | CHO_XAC_NHAN | HANG_DOI_TAY | TRUNG | DA_CAP_NHAT_TICKET | TMS_KHONG_KHOP | DA_TAO_TICKET | LOI), reason, template_id, template_version, parsed (JSON), ticket_id, retry_count, last_error, created_at, processed_at`
@@ -377,7 +377,7 @@ Hệ thống VPM tự động gửi thư báo trạng thái cho ngân hàng ở 
 | 5. Tự động | Chế độ `TU_DONG` + hàng đợi tay (**bật CRS trước**, sau đó chuyển VTM/CDM theo từng trạm) | Tiêu chí ở mục 2 |
 
 **Kiểm thử**
-- **Tiêu chí bàn giao bộ đọc email ([`docs/test-emails/`](test-emails/README.md)):** cung cấp **70 thư `.eml` đã ẩn danh** (66 thư trích từ thư TMS thực tế đã ẩn danh hoàn toàn và 4 thư tự dựng cho lọc `Re/Fw`, chống vòng lặp iService và `DMARC fail`) cùng kết quả mong đợi [`docs/test-emails/expected.json`](test-emails/expected.json) và bảng ánh xạ trường tại [`docs/test-emails/README.md`](test-emails/README.md). Yêu cầu bộ đọc email mới **khớp 100% các trường** trên toàn bộ 70 thư này (căn cứ: CC-03).
+- **Tiêu chí bàn giao bộ đọc email ([`docs/test-emails/`](../test-emails/README.md)):** cung cấp **70 thư `.eml` đã ẩn danh** (66 thư trích từ thư TMS thực tế đã ẩn danh hoàn toàn và 4 thư tự dựng cho lọc `Re/Fw`, chống vòng lặp iService và `DMARC fail`) cùng kết quả mong đợi [`docs/test-emails/expected.json`](../test-emails/expected.json) và bảng ánh xạ trường tại [`docs/test-emails/README.md`](../test-emails/README.md). Yêu cầu bộ đọc email mới **khớp 100% các trường** trên toàn bộ 70 thư này (căn cứ: CC-03).
 - **Kiểm thử đơn vị khớp thiết bị, làm giàu và SLA:** viết kiểm thử đơn vị phủ tra cứu `Terminal No.` (giữ số 0 đầu), kế thừa thông tin thiết bị, luật `tower_v1`, dự phòng liên hệ từ ticket gần nhất/danh bạ thiết bị và bộ tính SLA theo mục 13.2 của đặc tả (căn cứ: CC-05, CC-15).
 - Kiểm thử hồi quy: thư thật (gồm cả CRS và VTM/CDM) thu được trong giai đoạn chạy thử được lưu thành bộ mẫu mới sau khi đã ẩn danh đầy đủ.
 - Kiểm thử lỗi và ca biên: thư lạ; thư cảnh báo thiết bị có `KPSC` nhưng không có bảng trường 9 cột (`KHONG_KHOP_MAU`); thư `Re:/Fw:/Fwd:/TL:/TR:` (kiểm trước danh sách người gửi → `RE_FW`) có trích bảng TMS (kèm đính kèm nặng — phải bị bỏ qua ở bước header); thư không đạt DMARC (`XAC_THUC_THAT_BAI`); thiếu ô `Start Date`; ô `Step` nhiều dòng (`Assigned`/`In Progress`, `Assigned`/`Pending Arrival`) → chuẩn hóa lấy dòng cuối; giá trị lạ như `Opening` → hàng đợi tay (`BUOC_TMS_LA`); dòng đầu `Problem` khớp quy tắc D10 trong `customer_config` (`prefix` `"Laser Printer"`, `contains` `"Open slow transaction"`) → hàng đợi tay `LOAI_LOI_CAN_DUYET` ở `HO_TRO`/`TU_DONG` (chỉ ghi nhánh dự kiến ở `CHAY_THU`); ô `Tower` trống hoặc lẫn ghi chú (`tower_note`, `tower_suy_luan = true`); thư gửi lại cùng INC khi ticket đang mở (so sánh với thư giao TMS gần nhất; có đổi và không đổi `Problem`/`Tower`; thư gửi lại có `Tower` trống/suy luận không ghi đè `tower` đã xác định rõ trước đó; gửi lại có `header_date` sau thư `Close` → đổi nhãn thành *"TMS gửi lại sau khi đóng"*, giữ `tms_closed_at` lần đầu) và khi ticket đã khóa ở `APPROVAL`/`SUCCESS`/`DISCARD` (không sửa ticket đã khóa, gắn thư `DA_CAP_NHAT_TICKET`, nhãn *"TMS gửi lại sau khi đóng"*, báo điều phối viên); thư cùng INC đến khi thư giao đầu đang `CHO_XAC_NHAN` hoặc `HANG_DOI_TAY` gắn chờ và tự gom (kể cả `TMS_KHONG_KHOP` đến trước) khi bấm `create-ticket`; thư `Arrived` có ticket (gắn `DA_CAP_NHAT_TICKET`, ghi `tms_arrived_at`, nhãn *"TMS báo Arrived lúc …"*, **không thông báo**, **không đổi trạng thái và không đổi `arrive_time`**) và không có ticket (`TMS_KHONG_KHOP`); thư `Pending Arrival` có ticket khi ticket còn `ASSIGN` (ghi `tms_pending_arrival_at`, nhãn *"Ngân hàng nhắc KTV chưa đến lúc …"*, **có thông báo** điều phối viên/KTV) và khi ticket đã `ARRIVED` hoặc sau đó (**không thông báo**, chỉ ghi mốc/nhật ký), cùng ca không có ticket (`TMS_KHONG_KHOP`); thư `Close` có ticket (ở mọi trạng thái ticket đều không đổi trạng thái; nhắc theo quyết định D13 của đặc tả: đã giao nhưng chưa `ARRIVED` → nhắc KTV phụ trách gọi chi nhánh và ghi `close_call_result`; đang `NEW` → nhắc `TEAM_LEAD`, hoặc `COORD` nếu trạm chưa chia nhóm; từ `ARRIVED` trở đi → không thông báo, chỉ hiện nhãn *"TMS đã đóng lúc …"*) và không có ticket (`TMS_KHONG_KHOP`, không tạo ticket, không vào `HANG_DOI_TAY` kể cả khi `ATM ID` chưa khớp thiết bị); thư `Close` lặp cùng mã; thư `Arrived`/`Pending Arrival`/`Close` đến trước thư giao (khi thư giao đến sau: tạo ticket gắn sẵn các mốc `tms_arrived_at`/`tms_pending_arrival_at`/`tms_closed_at`, gán `ticket_id` và đổi các thư `TMS_KHONG_KHOP` sang `DA_CAP_NHAT_TICKET`); Terminal không có hoặc trùng; thư thông báo iService (phải bị bỏ qua chung trên header cho toàn hộp thư); mất kết nối Gmail; watch hết hạn.
@@ -404,7 +404,7 @@ Hệ thống VPM tự động gửi thư báo trạng thái cho ngân hàng ở 
 - **Bước TMS không đổi trạng thái và mốc thời gian của ticket** (`arrive_time`, `start_time`, `completion_time`… chỉ do người dùng hệ thống VPM cập nhật; quyết định D11 của đặc tả; căn cứ: CC-06).
 
 **Thông tin còn thiếu và việc cần bên ngoài**
-1. **✔ Đã hoàn tất bộ 70 thư mẫu đã ẩn danh đủ 3 dòng máy VTM, CDM, CRS (09/12/2026; căn cứ: CC-03, CC-04, CC-06, CC-20):** sẵn sàng tại [`docs/test-emails/`](test-emails/README.md) kèm `expected.json` (khớp đặc tả mục 16.2 dòng 13); chỉ cần ẩn danh bổ sung nếu trích thêm mẫu mới trong quá trình chạy thử.
+1. **✔ Đã hoàn tất bộ 70 thư mẫu đã ẩn danh đủ 3 dòng máy VTM, CDM, CRS (09/12/2026; căn cứ: CC-03, CC-04, CC-06, CC-20):** sẵn sàng tại [`docs/test-emails/`](../test-emails/README.md) kèm `expected.json` (khớp đặc tả mục 16.2 dòng 13); chỉ cần ẩn danh bổ sung nếu trích thêm mẫu mới trong quá trình chạy thử.
 2. **IT VPM cấu hình lại đầy đủ bản ghi SPF/DKIM/DMARC cho tên miền gửi thư riêng của VPM** để tránh thư VPM gửi đi và thư thông báo trạng thái gửi ngân hàng bị xếp vào Spam (không ảnh hưởng bộ đọc email; đặc tả mục 16.2 dòng 12; căn cứ: CC-13).
 3. **Danh sách hộp thư nhận cảnh báo của VPM** và **danh bạ liên hệ chi nhánh gắn theo máy CRS** (phục vụ bật tự động cho CRS; đặc tả mục 16.2 dòng 11; VPM hiện chưa có công cụ xử lý ticket CRS nên chạy thử CRS đối chiếu bằng kiểm tra tay của điều phối viên, đặc tả mục 16.2 dòng 1; căn cứ: CC-03, CC-05, CC-19).
 4. Ý nghĩa các mã phân loại cũ trong dữ liệu lịch sử nếu cần nhập dữ liệu cũ khi chuyển đổi (đặc tả mục 16.2 dòng 5; căn cứ: CC-16).
