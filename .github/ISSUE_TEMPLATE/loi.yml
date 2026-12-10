@@ -1,0 +1,26 @@
+name: Báo lỗi
+description: Hệ thống chạy sai so với đặc tả
+labels: ["lỗi"]
+body:
+  - type: markdown
+    attributes:
+      value: "Không ghi dữ liệu thật (tên người, SĐT, email, nội dung thư gốc). Dùng mã ticket hoặc mô tả chung."
+  - type: textarea
+    id: hien-tuong
+    attributes:
+      label: Hiện tượng
+      description: Đã làm gì, thấy gì
+    validations:
+      required: true
+  - type: textarea
+    id: mong-doi
+    attributes:
+      label: Mong đợi
+      description: Đúng ra phải thế nào (trỏ mục đặc tả nếu biết)
+    validations:
+      required: true
+  - type: input
+    id: noi-xay-ra
+    attributes:
+      label: Nơi xảy ra
+      description: "Màn hình / API / ứng dụng điện thoại, mã ticket nếu có"

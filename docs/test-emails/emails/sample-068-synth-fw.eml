@@ -1,0 +1,17 @@
+Return-Path: <ops@example.com>
+Authentication-Results: mx.example.com; dkim=pass header.i=@example.com; spf=pass smtp.mailfrom=ops@example.com; dmarc=pass header.from=example.com
+MIME-Version: 1.0
+From: Dieu Phoi Mau <ops@example.com>
+To: <alerts@example.com>
+Cc: <distributor@example.com>
+Date: Sat, 5 Dec 2026 09:35:00 +0700
+Subject: Fw: TPBank KPSC VTM HN CHI NHANH 01 80900043 05-Dec-2026 09:15:00 CRM FAIL Upper In Progress
+Message-ID: <sample-068@example.invalid>
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: base64
+X-Sample-Note: Synthetic Fw: email for header source filter test (RE_FW)
+
+PHA+Q2h1eWVuIHRpZXAgdGhvbmcgYmFvIGNhbmggYmFvIGN1YSBtYXkgODA5MDAwNDMgKElOQzI2
+MTIwOTkwMDAwMDQ5KSBkZSBuaG9tIGRpZXUgcGhvaSB0aGVvIGRvaS48L3A+DQo8cD48ZW0+Tm9p
+IGR1bmcgY2h1eWVuIHRpZXAgZ2lhIGxhcCAtIGJvIGRvYyBwaGFpIGxvYWkgbmdheSBvIGJ1b2Mg
+aGVhZGVyIHRoZW8gdGllbiB0byBGdzouPC9lbT48L3A+DQo=

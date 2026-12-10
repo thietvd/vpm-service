@@ -1,0 +1,40 @@
+Return-Path: <VN.iService@grgbanking.com>
+Authentication-Results: mx.example.com;
+       dkim=fail header.i=@grgbanking.com;
+       spf=pass smtp.mailfrom=vn.iservice@grgbanking.com;
+       dmarc=pass header.from=grgbanking.com
+MIME-Version: 1.0
+From: GRG iService Vietnam <VN.iService@grgbanking.com>
+To: <alerts@example.com>
+Cc: <distributor@example.com>
+Date: Sat, 5 Dec 2026 09:20:10 +0700
+Subject: TPBank KPSC VTM HN CHI NHANH 01 80900043 05-Dec-2026 09:15:00  CRM FAIL Upper  In Progress T202612050001
+Message-ID: <sample-069@example.invalid>
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: base64
+X-Sample-Note: Synthetic iService notification email for anti-loop filter test (NON_TMS_SENDER)
+
+PHN0eWxlPg0KLm1haWwtYm9keSB7IGNvbG9yOiAjMzMzOyBib3JkZXItY29sbGFwc2U6IGNvbGxh
+cHNlOyBmb250LWZhbWlseTogYXJpYWwsIHNhbnMtc2VyaWY7IH0NCi5tYWlsLWJvZHkgdGQsIC5t
+YWlsLWJvZHkgdGggeyBib3JkZXI6IDFweCBzb2xpZCAjNjY2OyBmb250LXNpemU6IDE0cHg7IHBh
+ZGRpbmc6IDRweCA4cHg7IH0NCjwvc3R5bGU+DQo8cCBjbGFzcz0iYm9keSI+RGVhciBDdXN0b21l
+cjo8YnIvPlRoZSBOZXcgdGlja2V0IChUMjAyNjEyMDUwMDAxKSBoYXMgYmVlbiBjcmVhdGVkICwg
+cGxlYXNlIGZvbGxvdyB1cC48YnIvPjwvcD4NCjx0YWJsZSBib3JkZXI9IjAiIGNlbGxzcGFjaW5n
+PSIwIiBjbGFzcz0ibWFpbC1ib2R5Ij4NCjx0cj48dGQgY29sc3Bhbj0iNCIgc3R5bGU9InRleHQt
+YWxpZ246Y2VudGVyO2ZvbnQtd2VpZ2h0OmJvbGQiPlRpY2tldCBObyA6VDIwMjYxMjA1MDAwMTwv
+dGQ+PC90cj4NCjx0cj48dGQ+RXF1aXBtZW50IFMvTjwvdGQ+PHRkPjkwMDAwMSAoVGVybWluYWwg
+bm86ODA5MDAwNDMpPC90ZD48dGQ+Q29udGFjdCBQZXJzb246PC90ZD48dGQ+Tmd1eWVuIFZhbiBB
+MDE8L3RkPjwvdHI+DQo8dHI+PHRkPkJyYW5jaCBBZGQ8L3RkPjx0ZD5TbyAxMSBEdW9uZyBNYXUg
+MDEsIFBodW9uZyBNYXUsIEhhIE5vaTwvdGQ+PHRkPlBob25lIE51bWJlcjwvdGQ+PHRkPjA5MDAw
+MDAwOTk8L3RkPjwvdHI+DQo8dHI+PHRkPkN1c3RvbWVyPC90ZD48dGQ+VElFTlBIT05HIENPTU1F
+UkNJQUwgSk9JTlQgU1RPQ0s8L3RkPjx0ZD5FcXVpcG1lbnQgVHlwZTwvdGQ+PHRkPkk2MFhMPC90
+ZD48L3RyPg0KPHRyPjx0ZD5DYWxsLWluIFRpbWU8L3RkPjx0ZD4yMDI2LTEyLTA1IDA5OjIwOjAw
+PC90ZD48dGQ+RmF1bHQgTGV2ZWw8L3RkPjx0ZD5Ob3JtYWw8L3RkPjwvdHI+DQo8dHI+PHRkPlNl
+cnZpY2UgVHlwZTwvdGQ+PHRkPkNvcnJlY3RpdmUgTWFpbnRlbmFuY2U8L3RkPjx0ZD5TZXJ2aWNl
+IHN0YXRpb248L3RkPjx0ZD5WUE0gSE48L3RkPjwvdHI+DQo8dHI+PHRkPlRpY2tldCBTdGF0dXM8
+L3RkPjx0ZD5ORVc8L3RkPjx0ZD5DcmVhdGVkIGJ5PC90ZD48dGQ+RW1haWw8L3RkPjwvdHI+DQo8
+dHI+PHRkPkNyZWF0aW9uIFRpbWU8L3RkPjx0ZCBjb2xzcGFuPSIzIj4yMDI2LTEyLTA1IDA5OjIw
+OjEwPC90ZD48L3RyPg0KPHRyPjx0ZD5GYXVsdCBEZXNjcmlwdGlvbjwvdGQ+PHRkIGNvbHNwYW49
+IjMiPlN0YXJ0VGltZTowNS1EZWMtMjAyNiAwOToxNTowMCxEaXNwZW5zZXIgLSBUaGUgZGV2aWNl
+IGlzIGlub3BlcmFibGUgZHVlIHRvIGEgaGFyZHdhcmUgZXJyb3I8L3RkPjwvdHI+DQo8L3RhYmxl
+Pg==

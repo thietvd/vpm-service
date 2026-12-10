@@ -1,0 +1,39 @@
+name: Việc cần làm
+description: Một việc cho agent hoặc người làm (tính năng, tài liệu, hạ tầng)
+labels: ["chờ-làm"]
+body:
+  - type: markdown
+    attributes:
+      value: "Không ghi dữ liệu thật (tên người, SĐT, email, nội dung thư gốc) vào issue."
+  - type: textarea
+    id: muc-tieu
+    attributes:
+      label: Mục tiêu
+      description: Làm gì, kết quả cuối là gì
+    validations:
+      required: true
+  - type: input
+    id: can-cu
+    attributes:
+      label: Căn cứ trong đặc tả
+      description: "Ví dụ: ĐT 5.5.2 (FR-M5-03), TK §5, D39"
+    validations:
+      required: true
+  - type: textarea
+    id: tieu-chi
+    attributes:
+      label: Tiêu chí xong
+      description: Kiểm thử nào phải qua, hành vi nào phải đúng
+    validations:
+      required: true
+  - type: textarea
+    id: ngoai-pham-vi
+    attributes:
+      label: Không làm trong việc này
+  - type: dropdown
+    id: do-kho
+    attributes:
+      label: Độ khó (để chọn model)
+      options: ["phức tạp", "vừa", "đơn giản"]
+    validations:
+      required: true
