@@ -9,7 +9,7 @@ Hệ thống quản lý dịch vụ bảo trì thiết bị ngân hàng (ATM/VTM
 | Tài liệu | Nội dung |
 |---|---|
 | `docs/dac-ta-he-thong-vpm.md` | Đặc tả yêu cầu (FR, máy trạng thái, dữ liệu, màn hình, API, quyết định D1–D44 ở mục 4.2) |
-| `docs/thiet-ke/` | Thiết kế chi tiết, mỗi module một file (mục lục + trạng thái ở `README.md`); bộ đọc email: `bo-doc-email.md`; giao diện: `giao-dien/` |
+| `docs/thiet-ke/` | Thiết kế chi tiết, mỗi module một file (mục lục + trạng thái ở `README.md`); kiến trúc chung: `kien-truc.md`; bộ đọc email: `bo-doc-email.md`; giao diện: `giao-dien/` |
 | `docs/test-emails/` | 70 thư mẫu đã ẩn danh + `expected.json` (kết quả mong đợi, chuẩn chấm) |
 | `docs/plans/` | Kế hoạch từng giai đoạn, mỗi giai đoạn một file (mục lục + trạng thái ở `README.md`) |
 
@@ -63,11 +63,12 @@ File cần chủ dự án duyệt: `docs/dac-ta-he-thong-vpm.md`, `docs/test-ema
 - Không tắt, bỏ qua hay xóa kiểm thử đang thất bại để cho "xanh".
 - Không tự đổi công nghệ, cấu trúc thư mục lớn hay quyết định nghiệp vụ.
 
-## 8. Cấu trúc kho (dự kiến)
+## 8. Cấu trúc kho (dự kiến, chi tiết ở `docs/thiet-ke/kien-truc.md`)
 ```
-apps/api/           máy chủ NestJS
+apps/api/           máy chủ NestJS (modules/m1-platform … m11-documents) và tiến trình nền
 apps/web/           React PWA "VPM Service"
 packages/shared/    kiểu dữ liệu, mã trạng thái dùng chung
+packages/email-parser/  lõi phân tích thư thuần (không CSDL, không mạng)
 docs/               đặc tả, thiết kế, bộ thư mẫu, kế hoạch
 .github/            mẫu issue/PR, kiểm thử tự động (CI)
 ```

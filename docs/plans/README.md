@@ -4,4 +4,5 @@ Mỗi giai đoạn một file `gd<N>-<mô-tả>.md`; mỗi task trong file là m
 
 | Giai đoạn | Kế hoạch | Trạng thái | Issue |
 |---|---|---|---|
-| GĐ1 – Nền tảng (mở đầu: lõi phân tích thư, đạt 70/70 thư mẫu) | (đang viết) | Chưa bắt đầu | – |
+| GĐ1 đợt 1.1 – Lõi phân tích thư (monorepo, CI, 70/70 thư mẫu) | [gd1-loi-phan-tich-thu.md](gd1-loi-phan-tich-thu.md) | Chờ duyệt | #7 |
+| GĐ1 đợt 1.2 – Nền tảng M1–M4 | (chưa viết) | Chưa bắt đầu | – |
