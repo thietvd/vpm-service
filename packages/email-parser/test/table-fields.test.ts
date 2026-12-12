@@ -1,0 +1,238 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { readEml } from '../src/read-eml.js';
+import { FIELD_COLUMNS, parseTableFields } from '../src/table-fields.js';
+
+const EMAILS_DIR = new URL('../../../docs/test-emails/emails/', import.meta.url);
+
+async function parseSample(filename: string) {
+  const raw = readFileSync(new URL(filename, EMAILS_DIR));
+  const mail = await readEml(raw);
+  return parseTableFields(mail.html);
+}
+
+function buildFieldTableHtml(
+  overrides: Partial<Record<(typeof FIELD_COLUMNS)[number], string>> = {},
+  headers: readonly string[] = FIELD_COLUMNS,
+  extraHtml = '',
+): string {
+  const defaults: Record<string, string> = {
+    'atm id': '00900001',
+    'atm name': 'VTM HN CHI NHANH 01',
+    address: 'So 1 Duong Mau 01, Phuong Mau, Ha Noi',
+    contact: 'Nguyen Van A01 - 0900000001 - contact01@example.com',
+    'reference number': 'INC26110490000001',
+    'start date': '04-Nov-2026 22:22:34',
+    problem: 'Card Reader - Error',
+    tower: 'Left',
+    step: 'Assigned',
+  };
+
+  for (const [k, v] of Object.entries(overrides)) {
+    if (v !== undefined) {
+      defaults[k.toLowerCase()] = v;
+    }
+  }
+
+  const headerCells = headers.map((h) => `<td>&nbsp;${h}</td>`).join('');
+  const valueCells = headers
+    .map((h) => `<td>&nbsp;${defaults[h.toLowerCase()] ?? ''}</td>`)
+    .join('');
+
+  return `<html><body><table><tr>${headerCells}</tr><tr>${valueCells}</tr></table>${extraHtml}</body></html>`;
+}
+
+describe('parseTableFields', () => {
+  describe('sample emails', () => {
+    it('extracts fields from sample-023-cdm-assigned.eml', async () => {
+      const fields = await parseSample('sample-023-cdm-assigned.eml');
+
+      expect(fields.hasFieldTable).toBe(true);
+      expect(fields.terminalNo).toBe('60900014');
+      expect(fields.referenceNo).toBe('INC26110490000014');
+      expect(fields.machineType).toBe('CDM');
+      expect(fields.locationTag).toBe('HCM');
+      expect(fields.step).toBe('Assigned');
+      expect(fields.stepRaw).toBe('Assigned');
+      expect(fields.stepMultiLine).toBe(false);
+      expect(fields.stepValid).toBe(true);
+      expect(fields.contacts).toHaveLength(2);
+      expect(fields.hasPrimaryContact).toBe(true);
+      expect(fields.eventsCount).toBe(0);
+      expect(fields.emailType).toBe('NGUOI_NHAP');
+      expect(fields.faultStartTime).toBe('2026-11-04T22:22:34+07:00');
+    });
+
+    it('extracts multi-line Step from sample-016-vtm-in-progress.eml', async () => {
+      const fields = await parseSample('sample-016-vtm-in-progress.eml');
+
+      expect(fields.stepRaw).toBe('Assigned\nIn Progress');
+      expect(fields.step).toBe('In Progress');
+      expect(fields.stepMultiLine).toBe(true);
+      expect(fields.stepValid).toBe(true);
+    });
+
+    it('marks unknown Step Opening as invalid in sample-013-vtm-opening.eml', async () => {
+      const fields = await parseSample('sample-013-vtm-opening.eml');
+
+      expect(fields.step).toBe('Opening');
+      expect(fields.stepValid).toBe(false);
+    });
+
+    it('extracts List Events tables and TU_DONG type from sample-001-vtm-arrived.eml', async () => {
+      const fields = await parseSample('sample-001-vtm-arrived.eml');
+
+      expect(fields.eventsCount).toBe(2);
+      expect(fields.events).toHaveLength(2);
+      expect(fields.emailType).toBe('TU_DONG');
+      expect(fields.contacts).toHaveLength(3);
+    });
+
+    it('sets hasPrimaryContact=false when contacts lack valid phone in sample-002-vtm-assigned.eml', async () => {
+      const fields = await parseSample('sample-002-vtm-assigned.eml');
+
+      expect(fields.hasPrimaryContact).toBe(false);
+    });
+
+    it('returns empty result when 9-column table is missing in sample-006-device-no-table.eml', async () => {
+      const fields = await parseSample('sample-006-device-no-table.eml');
+
+      expect(fields.hasFieldTable).toBe(false);
+      expect(fields.terminalNo).toBeNull();
+      expect(fields.referenceNo).toBeNull();
+      expect(fields.faultStartTime).toBeNull();
+      expect(fields.eventsCount).toBe(0);
+      expect(fields.emailType).toBe('NGUOI_NHAP');
+    });
+  });
+
+  describe('synthetic edge cases', () => {
+    it('recognizes 9-column table with different header casing and column order', () => {
+      const reorderedHeaders = [
+        'Step',
+        'Tower',
+        'Problem',
+        'Start Date',
+        'Reference Number',
+        'Contact',
+        'Address',
+        'atm name',
+        'ATM ID',
+      ];
+      const html = buildFieldTableHtml(
+        {
+          'ATM ID': '00901234',
+          'ATM NAME': 'eKYC TPBank CHI NHANH 05',
+          'Reference number': 'INC26120190000099',
+          Step: 'Arrived',
+        },
+        reorderedHeaders,
+      );
+
+      const fields = parseTableFields(html);
+      expect(fields.hasFieldTable).toBe(true);
+      expect(fields.terminalNo).toBe('00901234');
+      expect(fields.referenceNo).toBe('INC26120190000099');
+      expect(fields.machineType).toBe('EKYC');
+      expect(fields.locationTag).toBe('TPBank');
+      expect(fields.step).toBe('Arrived');
+      expect(fields.stepValid).toBe(true);
+    });
+
+    it('returns faultStartTime=null for invalid format, unknown month, impossible date, or out-of-range time', () => {
+      const badDates = [
+        '31-Foo-2026 10:00:00',
+        '31-Feb-2026 10:00:00',
+        '04-Nov-2026 24:00:00',
+        '04-Nov-2026 10:60:00',
+        '04-Nov-2026 10:00:60',
+        '29-Feb-2026 10:00:00',
+        '2026-11-04 10:00:00',
+        '',
+      ];
+
+      for (const badDate of badDates) {
+        const html = buildFieldTableHtml({ 'Start Date': badDate });
+        const fields = parseTableFields(html);
+        expect(fields.faultStartTime, `expected null for Start Date "${badDate}"`).toBeNull();
+      }
+    });
+
+    it('parses valid leap day and case-insensitive month names', () => {
+      const html = buildFieldTableHtml({ 'Start Date': '29-feb-2024 00:00:00' });
+      const fields = parseTableFields(html);
+      expect(fields.faultStartTime).toBe('2024-02-29T00:00:00+07:00');
+    });
+
+    it('validates terminalNo as exactly 8 digits preserving leading zero', () => {
+      expect(parseTableFields(buildFieldTableHtml({ 'ATM ID': '00000001' })).terminalNo).toBe(
+        '00000001',
+      );
+      expect(parseTableFields(buildFieldTableHtml({ 'ATM ID': '1234567' })).terminalNo).toBeNull();
+      expect(
+        parseTableFields(buildFieldTableHtml({ 'ATM ID': '123456789' })).terminalNo,
+      ).toBeNull();
+      expect(parseTableFields(buildFieldTableHtml({ 'ATM ID': 'ABC12345' })).terminalNo).toBeNull();
+    });
+
+    it('falls back to regex search inside Reference number cell when first line is not an exact match', () => {
+      const html = buildFieldTableHtml({
+        'Reference number': 'Ticket ref: INC26120590000042 (urgent)',
+      });
+      expect(parseTableFields(html).referenceNo).toBe('INC26120590000042');
+
+      const missingHtml = buildFieldTableHtml({ 'Reference number': 'N/A' });
+      expect(parseTableFields(missingHtml).referenceNo).toBeNull();
+    });
+
+    it('detects primary contact phone with 9 to 11 digits starting with 0', () => {
+      const validHtml = buildFieldTableHtml({
+        Contact: 'A - N/A - a@example.com<br>B - 0900000001 - b@example.com',
+      });
+      const validFields = parseTableFields(validHtml);
+      expect(validFields.contacts).toHaveLength(2);
+      expect(validFields.hasPrimaryContact).toBe(true);
+
+      const tooShortHtml = buildFieldTableHtml({
+        Contact: 'A - 01234567 - a@example.com',
+      });
+      expect(parseTableFields(tooShortHtml).hasPrimaryContact).toBe(false);
+
+      const tooLongHtml = buildFieldTableHtml({
+        Contact: 'A - 012345678901 - a@example.com',
+      });
+      expect(parseTableFields(tooLongHtml).hasPrimaryContact).toBe(false);
+    });
+
+    it('ignores List Events tables when 9-column field table is absent', () => {
+      const html = '<table><tr><td>List Events</td></tr><tr><td>Event 1</td></tr></table>';
+      const fields = parseTableFields(html);
+      expect(fields.hasFieldTable).toBe(false);
+      expect(fields.events).toEqual([]);
+      expect(fields.eventsCount).toBe(0);
+      expect(fields.emailType).toBe('NGUOI_NHAP');
+    });
+
+    it('treats a 9-column header table with fewer than 2 rows as missing field table', () => {
+      const headers = FIELD_COLUMNS.map((c) => `<th>${c}</th>`).join('');
+      const html = `<table><tr>${headers}</tr></table>`;
+      expect(parseTableFields(html).hasFieldTable).toBe(false);
+    });
+
+    it('handles missing ATM NAME tokens and preserves raw towerCell and problemLines', () => {
+      const html = buildFieldTableHtml({
+        'ATM NAME': 'crs',
+        Address: 'Line 1<br>Line 2',
+        Problem: 'First problem line<br>Second note line',
+        Tower: '  Left note  ',
+      });
+      const fields = parseTableFields(html);
+      expect(fields.machineType).toBe('CRS');
+      expect(fields.locationTag).toBe('');
+      expect(fields.address).toBe('Line 1\nLine 2');
+      expect(fields.problemLines).toEqual(['First problem line', 'Second note line']);
+      expect(fields.problemFirstLine).toBe('First problem line');
+      expect(fields.towerCell).toContain('Left note');
+    });
+  });
+});

@@ -13,6 +13,21 @@ export const CHECKED_FIELDS: string[] = [
   'subject_ok',
   'is_re_fw',
   'auth',
+  'has_field_table',
+  'terminal_no',
+  'reference_no',
+  'machine_type',
+  'location_tag',
+  'step',
+  'step_raw',
+  'step_multi_line',
+  'step_valid',
+  'problem_first_line',
+  'contacts_count',
+  'has_primary_contact',
+  'events_count',
+  'email_type',
+  'fault_start_time',
 ];
 
 interface Mismatch {
