@@ -95,11 +95,11 @@ Mỗi thư mục `mN-...` tương ứng đúng một module đặc tả; tên b�
 
 | # | Điểm | Đề xuất | Chốt khi |
 |---|---|---|---|
-| 1 | Thư viện truy cập CSDL và migration | Drizzle ORM + drizzle-kit (viết bằng TypeScript, truy vấn tham số hóa, migration là tệp SQL đọc được) | Kế hoạch GĐ1 đợt 1.2 |
+| 1 | Thư viện truy cập CSDL và migration | Drizzle ORM + drizzle-kit (viết bằng TypeScript, truy vấn tham số hóa, migration là tệp SQL đọc được) | **Chốt** ở [kế hoạch đợt 1.2](../plans/gd1-nen-tang-api.md) K1–K2 (kiểm thử bằng PGlite, CI thêm PostgreSQL thật) |
 | 2 | Nơi đặt máy chủ và dịch vụ lưu tệp S3 | Theo đánh giá pháp lý dữ liệu (đặc tả 16.1 dòng 21) | Trước khi triển khai thử |
 | 3 | Bảo vệ nhánh trên GitHub (gói Pro) | Bật khi có nhiều người/agent cùng đẩy mã | Khi CI chạy ổn định |
 | 4 | TypeScript 7 với NestJS và typescript-eslint | Dùng bản TypeScript mới nhất mà cả hai hỗ trợ; ghi rõ trong PR dựng monorepo | Task 1 kế hoạch GĐ1 đợt 1.1 |
-| 5 | Phiên đăng nhập và chống CSRF | Cookie phiên `HttpOnly` + `SameSite`, kèm khóa chống CSRF (đặc tả 11.1–11.2) | Kế hoạch GĐ1 đợt 1.2 |
-| 6 | Thư viện kiểm đầu vào dùng chung web–API | Một thư viện schema (ví dụ `zod`) đặt trong `packages/shared` | Kế hoạch GĐ1 đợt 1.2 |
-| 7 | Đóng gói ESM giữa NestJS và `packages/*` | Đợt 1.1 cho `exports` trỏ thẳng mã TypeScript; chốt cách build khi dựng API | Kế hoạch GĐ1 đợt 1.2 |
-| 8 | Mã hóa tầng ứng dụng cho `.eml` và `bios_password_enc` | Khóa ngoài CSDL (`.env`), AES-GCM, có cách xoay khóa | Trước GĐ2 (lưu thư) |
+| 5 | Phiên đăng nhập và chống CSRF | Cookie phiên `HttpOnly` + `SameSite`, kèm khóa chống CSRF (đặc tả 11.1–11.2) | **Chốt** ở kế hoạch đợt 1.2 K3–K5 |
+| 6 | Thư viện kiểm đầu vào dùng chung web–API | Một thư viện schema (ví dụ `zod`) đặt trong `packages/shared` | **Chốt** zod 4 ở kế hoạch đợt 1.2 K6 |
+| 7 | Đóng gói ESM giữa NestJS và `packages/*` | Đợt 1.1 cho `exports` trỏ thẳng mã TypeScript; chốt cách build khi dựng API | **Chốt** ở kế hoạch đợt 1.2 K7 (mỗi gói build ra `dist/`) |
+| 8 | Mã hóa tầng ứng dụng cho `.eml` và `bios_password_enc` | Khóa ngoài CSDL (`.env`), AES-GCM, có cách xoay khóa | **Chốt** ở kế hoạch đợt 1.2 K8 (dùng trước cho `bios_password_enc`) |

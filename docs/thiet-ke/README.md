@@ -6,6 +6,6 @@ Thêm tài liệu mới: đặt file `<module>.md` trong thư mục này và th�
 
 | Tài liệu | Phạm vi | Trạng thái |
 |---|---|---|
-| [kien-truc.md](kien-truc.md) | Kiến trúc toàn hệ thống: thành phần, luồng chính, bản đồ mã M1–M11, ranh giới | Bản đầu, chờ duyệt |
+| [kien-truc.md](kien-truc.md) | Kiến trúc toàn hệ thống: thành phần, luồng chính, bản đồ mã M1–M11, ranh giới | Bản đầu; điểm mở 1, 5–8 chốt ở kế hoạch đợt 1.2 |
 | [bo-doc-email.md](bo-doc-email.md) | Bộ đọc email tự tạo ticket – M5, đặc tả mục 5.5.2 | Đã rà soát cùng đặc tả (D1–D44) |
 | [giao-dien/](giao-dien/README.md) | Giao diện chung và từng màn hình | Chưa bắt đầu |
