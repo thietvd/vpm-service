@@ -1,4 +1,5 @@
 import type { ManualQueueReason, SkipReason } from '@vpm/shared';
+import type { Table } from './html.js';
 
 export interface MailHeaders {
   from: string;
@@ -58,8 +59,33 @@ export interface InputMail {
   raw: Uint8Array;
 }
 
+export type EmailType = 'TU_DONG' | 'NGUOI_NHAP';
+
+export interface TableFields {
+  hasFieldTable: boolean;
+  terminalNo: string | null;
+  referenceNo: string | null;
+  machineType: string;
+  locationTag: string;
+  address: string;
+  contacts: string[];
+  hasPrimaryContact: boolean;
+  stepRaw: string;
+  step: string;
+  stepMultiLine: boolean;
+  stepValid: boolean;
+  problemLines: string[];
+  problemFirstLine: string;
+  towerCell: string;
+  events: Table[];
+  eventsCount: number;
+  emailType: EmailType;
+  faultStartTime: string | null;
+}
+
 export interface EmailOutcome {
   file: string;
   headerDate: Date | null;
   filter: SourceFilterResult;
+  table: TableFields;
 }
