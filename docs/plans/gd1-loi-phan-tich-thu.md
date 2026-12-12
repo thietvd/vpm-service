@@ -1,6 +1,6 @@
 # GĐ1 đợt 1.1 – Lõi phân tích thư: kế hoạch thực hiện
 
-> **Cho agent thực hiện:** dùng superpowers:subagent-driven-development (khuyến nghị) hoặc superpowers:executing-plans, làm lần lượt từng task. Mỗi task là một issue GitHub (nhãn `gđ1` + độ khó); tiến độ theo dõi trên issue, không đánh dấu trong file này.
+> **Cách thực hiện:** mỗi task là một issue GitHub (nhãn `gđ1` + độ khó), giao worker agy qua Orca theo bảng ở mục [Giao việc](#giao-việc) cuối file. Worker đọc `AGENTS.md`, làm theo đúng task trong issue, viết kiểm thử trước. Tiến độ theo dõi trên issue, không đánh dấu trong file này.
 
 **Mục tiêu:** dựng monorepo + CI và gói `@vpm/email-parser` – lõi phân tích thư thuần (không CSDL, không mạng) – khớp **100% 34 trường × 70 thư** của `docs/test-emails/expected.json`.
 
@@ -231,14 +231,14 @@ Quy tắc (thiết kế §9, đã đối chiếu 70/70):
 
 ## Giao việc
 
-| Task | Độ khó | Model agy | Phụ thuộc |
-|---|---|---|---|
-| 1 | vừa | Neon | – |
-| 2 | vừa | Neon | 1 |
-| 3 | vừa | Neon | 2 |
-| 4 | đơn giản | Hydrogen | 3 |
-| 5 | vừa | Neon | 3 (song song được với 4; hai task cùng sửa `types.ts`, `process-batch.ts`, bộ chấm nên người gộp sau phải rebase) |
-| 6 | phức tạp | Carbon | 4, 5 |
+| Task | Độ khó | `--model` agy | Lý do chọn effort | Phụ thuộc |
+|---|---|---|---|---|
+| 1 | vừa | `gemini-4-neon-medium` | Kết quả ghi sẵn; làm sai thì kiểm thử và CI đỏ | – |
+| 2 | vừa | `gemini-4-neon-medium` | Bộ chấm so với `expected.json` bắt lỗi ngay | 1 |
+| 3 | vừa | `gemini-4-neon-medium` | Như Task 2 | 2 |
+| 4 | đơn giản | `gemini-4-hydrogen-medium` | Luật `tower_v1` đã ghi rõ, có kiểm thử | 3 |
+| 5 | vừa | `gemini-4-neon-medium` | Như Task 2 | 3 (song song được với 4; hai task cùng sửa `types.ts`, `process-batch.ts`, bộ chấm nên người gộp sau phải rebase) |
+| 6 | phức tạp | `gemini-4-carbon-high` | Vòng đời INC nhiều nhánh; trạng thái ngoài 70 thư mẫu dễ sai mà kiểm thử không bắt được | 4, 5 |
 
 Mỗi issue chép nguyên task tương ứng, kèm lệnh kiểm tra xong `corepack pnpm lint && corepack pnpm typecheck && corepack pnpm test` và prompt giao việc:
 
