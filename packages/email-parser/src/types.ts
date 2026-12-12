@@ -83,6 +83,18 @@ export interface TableFields {
   faultStartTime: string | null;
 }
 
+export type TowerSide = 'LEFT' | 'RIGHT';
+
+export type TowerRawKind = 'EXACT' | 'LEADING_WITH_NOTE' | 'EMPTY' | 'MIXED_TEXT';
+
+export interface TowerResult {
+  tower: TowerSide;
+  towerNote: string | null;
+  towerInferred: boolean;
+  towerRawKind: TowerRawKind;
+  towerKey: string;
+}
+
 export type IntroForm = 'a' | 'b' | 'c' | 'd';
 
 export interface IntroResult {
@@ -97,6 +109,7 @@ export interface EmailOutcome {
   headerDate: Date | null;
   filter: SourceFilterResult;
   table: TableFields;
+  tower: TowerResult;
   intro: IntroResult;
   faultName: string;
   isReviewFault: boolean;

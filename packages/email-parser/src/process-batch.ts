@@ -4,6 +4,7 @@ import { readEml } from './read-eml.js';
 import { matchesReviewRules } from './review-rules.js';
 import { filterSource } from './source-filter.js';
 import { parseTableFields } from './table-fields.js';
+import { parseTower } from './tower.js';
 import type { EmailOutcome, InputMail, ParserConfig } from './types.js';
 
 export async function processBatch(mails: InputMail[], cfg: ParserConfig): Promise<EmailOutcome[]> {
@@ -14,6 +15,7 @@ export async function processBatch(mails: InputMail[], cfg: ParserConfig): Promi
     const filter = filterSource(rawMail.headers, cfg);
     const table =
       filter.action === 'BO_QUA' ? parseTableFields('') : parseTableFields(rawMail.html);
+    const tower = parseTower(table.towerCell, table.problemLines);
     const intro =
       filter.action === 'BO_QUA' ? parseIntro([]) : parseIntro(documentLines(rawMail.html));
     const faultName = resolveFaultName(table.problemFirstLine, intro);
@@ -23,6 +25,7 @@ export async function processBatch(mails: InputMail[], cfg: ParserConfig): Promi
       headerDate: rawMail.headers.date,
       filter,
       table,
+      tower,
       intro,
       faultName,
       isReviewFault,
