@@ -36,8 +36,15 @@ describe('golden 70-email suite', () => {
     const mismatches: Mismatch[] = [];
     for (const outcome of outcomes) {
       const wantRecord = expectedByFile.get(outcome.file);
-      expect(wantRecord, `Missing expected entry for ${outcome.file}`).toBeDefined();
-      if (!wantRecord) continue;
+      if (!wantRecord) {
+        mismatches.push({
+          file: outcome.file,
+          field: '<missing-expected-entry>',
+          got: outcome.file,
+          want: 'entry in expected.json',
+        });
+        continue;
+      }
 
       const gotRecord = toExpected(outcome);
       for (const field of CHECKED_FIELDS) {

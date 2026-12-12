@@ -168,4 +168,105 @@ describe('filterSource', () => {
     expect(res.action).toBe('DAT_LOC');
     expect(res.reason).toBeNull();
   });
+
+  it('skips normal subject with In-Reply-To header as RE_FW', () => {
+    const res = filterSource(
+      makeHeaders({
+        inReplyTo: '<prev-001@example.invalid>',
+      }),
+      TPBANK_TMS_CONFIG,
+    );
+    expect(res.action).toBe('BO_QUA');
+    expect(res.reason).toBe('RE_FW');
+    expect(res.isReFw).toBe(true);
+  });
+
+  it('skips normal subject with non-empty References header as RE_FW', () => {
+    const res = filterSource(
+      makeHeaders({
+        references: ['<prev-001@example.invalid>'],
+      }),
+      TPBANK_TMS_CONFIG,
+    );
+    expect(res.action).toBe('BO_QUA');
+    expect(res.reason).toBe('RE_FW');
+    expect(res.isReFw).toBe(true);
+  });
+
+  it.each([
+    'FW: KPSC VTM HN 00900001',
+    '  Fwd: KPSC VTM HN 00900001',
+    '  tl: KPSC VTM HN 00900001',
+    '  TR : KPSC VTM HN 00900001',
+  ])('skips reply/forward prefix %s as RE_FW', (subject) => {
+    const res = filterSource(makeHeaders({ subject }), TPBANK_TMS_CONFIG);
+    expect(res.action).toBe('BO_QUA');
+    expect(res.reason).toBe('RE_FW');
+    expect(res.isReFw).toBe(true);
+  });
+
+  it('skips TMS sender with X-Autoreply header as VONG_LAP', () => {
+    const res = filterSource(
+      makeHeaders({
+        xAutoreply: 'yes',
+      }),
+      TPBANK_TMS_CONFIG,
+    );
+    expect(res.action).toBe('BO_QUA');
+    expect(res.reason).toBe('VONG_LAP');
+  });
+
+  it('skips TMS sender with Vietnamese loop subject pattern as VONG_LAP', () => {
+    const res = filterSource(
+      makeHeaders({
+        subject: 'KPSC Đang xử lý T202612090001',
+      }),
+      TPBANK_TMS_CONFIG,
+    );
+    expect(res.action).toBe('BO_QUA');
+    expect(res.reason).toBe('VONG_LAP');
+  });
+
+  it('accepts valid TMS email without KPSC in subject as DAT_LOC with subjectOk=false', () => {
+    const res = filterSource(
+      makeHeaders({
+        subject: 'TPBank VTM HN CHI NHANH 01 00900001 Assigned',
+      }),
+      TPBANK_TMS_CONFIG,
+    );
+    expect(res.action).toBe('DAT_LOC');
+    expect(res.reason).toBeNull();
+    expect(res.subjectOk).toBe(false);
+  });
+
+  it('matches allowedSenders case-insensitively in both directions', () => {
+    const mixedCfg: ParserConfig = {
+      ...TPBANK_TMS_CONFIG,
+      allowedSenders: ['Support.VHML@TPB.com.vn'],
+    };
+
+    const lowerFrom = filterSource(makeHeaders({ from: 'support.vhml@tpb.com.vn' }), mixedCfg);
+    expect(lowerFrom.action).toBe('DAT_LOC');
+    expect(lowerFrom.senderOk).toBe(true);
+
+    const upperFrom = filterSource(makeHeaders({ from: 'SUPPORT.VHML@TPB.COM.VN' }), mixedCfg);
+    expect(upperFrom.action).toBe('DAT_LOC');
+    expect(upperFrom.senderOk).toBe(true);
+  });
+
+  it('prioritizes systemSenders (VONG_LAP) over DMARC failure', () => {
+    const cfg: ParserConfig = {
+      ...TPBANK_TMS_CONFIG,
+      systemSenders: ['noreply@example.com'],
+    };
+    const res = filterSource(
+      makeHeaders({
+        from: 'VPM System <noreply@example.com>',
+        authenticationResults: 'mx.example.com; spf=fail; dkim=fail; dmarc=fail',
+      }),
+      cfg,
+    );
+    expect(res.action).toBe('BO_QUA');
+    expect(res.reason).toBe('VONG_LAP');
+  });
 });

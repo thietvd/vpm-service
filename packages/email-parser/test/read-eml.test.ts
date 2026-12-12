@@ -54,4 +54,53 @@ describe('readEml', () => {
     expect(mail.headers.authenticationResults).toContain('mx-edge.example.com');
     expect(mail.headers.authenticationResults).toContain('dmarc=pass');
   });
+
+  it('normalizes NFD subject and html to NFC', async () => {
+    const nfcText = 'Đang xử lý lỗi thiết bị';
+    const nfdText = nfcText.normalize('NFD');
+    expect(nfdText).not.toBe(nfcText);
+
+    const encodedSubject = `=?UTF-8?B?${Buffer.from(nfdText, 'utf8').toString('base64')}?=`;
+    const raw = Buffer.from(
+      [
+        'From: TMS Sender <support.vhml@tpb.com.vn>',
+        'To: alerts@example.com',
+        `Subject: ${encodedSubject}`,
+        'Date: Wed, 09 Dec 2026 10:00:00 +0700',
+        'Content-Type: text/html; charset=UTF-8',
+        '',
+        `<p>${nfdText}</p>`,
+      ].join('\r\n'),
+      'utf8',
+    );
+
+    const mail = await readEml(raw);
+    expect(mail.headers.subject).toBe(nfcText);
+    expect(mail.html).toContain(nfcText);
+    expect(mail.html).toBe(mail.html.normalize('NFC'));
+  });
+
+  it('parses In-Reply-To and References headers', async () => {
+    const raw = Buffer.from(
+      [
+        'From: TMS Sender <support.vhml@tpb.com.vn>',
+        'To: alerts@example.com',
+        'Subject: TPBank KPSC thread test',
+        'Date: Wed, 09 Dec 2026 10:00:00 +0700',
+        'In-Reply-To: <parent-001@example.invalid>',
+        'References: <root-001@example.invalid> <parent-001@example.invalid>',
+        'Content-Type: text/plain; charset=UTF-8',
+        '',
+        'Reply body',
+      ].join('\r\n'),
+      'utf8',
+    );
+
+    const mail = await readEml(raw);
+    expect(mail.headers.inReplyTo).toBe('<parent-001@example.invalid>');
+    expect(mail.headers.references).toEqual([
+      '<root-001@example.invalid>',
+      '<parent-001@example.invalid>',
+    ]);
+  });
 });
