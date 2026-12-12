@@ -1,0 +1,45 @@
+export const EMAIL_STATES = [
+  'MOI',
+  'BO_QUA',
+  'DA_PHAN_TICH',
+  'CHO_XAC_NHAN',
+  'HANG_DOI_TAY',
+  'TRUNG',
+  'DA_CAP_NHAT_TICKET',
+  'TMS_KHONG_KHOP',
+  'DA_TAO_TICKET',
+  'LOI',
+] as const;
+
+export type EmailState = (typeof EMAIL_STATES)[number];
+
+export const SKIP_REASONS = ['RE_FW', 'NGUOI_GUI_LA', 'VONG_LAP', 'TU_CHOI_THU_CONG'] as const;
+
+export type SkipReason = (typeof SKIP_REASONS)[number];
+
+export const MANUAL_QUEUE_REASONS = [
+  'KHONG_KHOP_MAU',
+  'THIEU_TRUONG_BAT_BUOC',
+  'BUOC_TMS_LA',
+  'LOAI_LOI_CAN_DUYET',
+  'KHONG_TIM_THAY_THIET_BI',
+  'NHIEU_THIET_BI',
+  'XAC_THUC_THAT_BAI',
+  'LOI_HE_THONG',
+] as const;
+
+export type ManualQueueReason = (typeof MANUAL_QUEUE_REASONS)[number];
+
+export const DUP_FLAGS = ['MAY_DANG_CO_TICKET_MO', 'CANH_BAO_LAP'] as const;
+
+export type DupFlag = (typeof DUP_FLAGS)[number];
+
+export const TMS_STEPS = [
+  'Assigned',
+  'In Progress',
+  'Arrived',
+  'Pending Arrival',
+  'Close',
+] as const;
+
+export type TmsStep = (typeof TMS_STEPS)[number];
