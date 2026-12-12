@@ -8,8 +8,8 @@
   },
   "scripts": {
     "lint": "eslint . && prettier --check .",
-    "typecheck": "corepack pnpm -r typecheck",
-    "test": "corepack pnpm -r test"
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
