@@ -104,6 +104,36 @@ export interface IntroResult {
   faultCategory: string | null;
 }
 
+export type Lifecycle =
+  | 'TAO_MOI'
+  | 'LOAI_LOI_CAN_DUYET'
+  | 'CAP_NHAT_GUI_LAI'
+  | 'BO_TRUNG'
+  | 'TMS_ARRIVED'
+  | 'TMS_PENDING_ARRIVAL'
+  | 'DONG_TMS'
+  | 'TMS_KHONG_KHOP'
+  | 'BUOC_TMS_LA'
+  | 'KHONG_KHOP_MAU'
+  | 'THIEU_TRUONG_BAT_BUOC';
+
+export interface IncSnapshot {
+  problemKey: string;
+  towerKey: string;
+  closedSeen: boolean;
+}
+
+export interface PriorTicket {
+  referenceNo: string;
+  faultStartTime: string;
+  problemFirstLine: string;
+}
+
+export interface RepeatResult {
+  repeat: boolean;
+  sameProblem: boolean | null;
+}
+
 export interface EmailOutcome {
   file: string;
   headerDate: Date | null;
@@ -113,4 +143,7 @@ export interface EmailOutcome {
   intro: IntroResult;
   faultName: string;
   isReviewFault: boolean;
+  lifecycle: Lifecycle | null;
+  queueReason: ManualQueueReason | null;
+  repeat: RepeatResult;
 }

@@ -36,7 +36,13 @@ export const CHECKED_FIELDS: string[] = [
   'fault_name',
   'fault_category',
   'is_d10_review_fault',
+  'lifecycle',
+  'queue_reason',
+  'repeat_24h',
+  'repeat_24h_same_problem',
 ];
+
+const METADATA_FIELDS = new Set(['file', 'synthetic', 'coverage', 'note']);
 
 interface Mismatch {
   file: string;
@@ -46,6 +52,20 @@ interface Mismatch {
 }
 
 describe('golden 70-email suite', () => {
+  it('checks all 34 non-metadata fields of every entry in expected.json', () => {
+    const expectedList = loadExpected();
+    expect(CHECKED_FIELDS).toHaveLength(34);
+    expect(new Set(CHECKED_FIELDS).size).toBe(34);
+
+    const sortedChecked = [...CHECKED_FIELDS].sort();
+    for (const entry of expectedList) {
+      const entryFields = Object.keys(entry)
+        .filter((key) => !METADATA_FIELDS.has(key))
+        .sort();
+      expect(entryFields, `field set mismatch in ${String(entry['file'])}`).toEqual(sortedChecked);
+    }
+  });
+
   it('matches expected.json on all checked fields for 70/70 emails', async () => {
     const samples = loadSamples();
     const expectedList = loadExpected();

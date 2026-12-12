@@ -45,5 +45,9 @@ export function toExpected(o: EmailOutcome): Record<string, unknown> {
     fault_name: o.faultName,
     fault_category: o.intro.faultCategory,
     is_d10_review_fault: o.isReviewFault,
+    lifecycle: o.lifecycle,
+    queue_reason: o.queueReason,
+    repeat_24h: o.repeat.repeat,
+    repeat_24h_same_problem: o.repeat.sameProblem,
   };
 }
