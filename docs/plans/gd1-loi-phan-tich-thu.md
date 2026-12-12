@@ -42,7 +42,7 @@
 - Test: `packages/shared/test/email-codes.test.ts`
 
 **Interfaces:**
-- Produces: gói `@vpm/shared` xuất `EMAIL_STATES`, `BO_QUA_REASONS`, `HANG_DOI_TAY_REASONS`, `DUP_FLAGS`, `TMS_STEPS` (mảng `as const`) và các kiểu `EmailState`, `BoQuaReason`, `HangDoiTayReason`, `DupFlag`, `TmsStep` (`(typeof X)[number]`).
+- Produces: gói `@vpm/shared` xuất `EMAIL_STATES`, `SKIP_REASONS`, `MANUAL_QUEUE_REASONS`, `DUP_FLAGS`, `TMS_STEPS` (mảng `as const`) và các kiểu `EmailState`, `SkipReason`, `ManualQueueReason`, `DupFlag`, `TmsStep` (`(typeof X)[number]`).
 - `package.json` gốc có `"private": true`, `"packageManager": "pnpm@<bản 10+ ổn định mới nhất>"` (corepack và `pnpm/action-setup` đọc trường này), `"engines": { "node": ">=24" }`; các thư viện phát triển ở mục Công nghệ đặt ở gốc. `packages/email-parser/package.json`: `dependencies` = `@vpm/shared` (`workspace:*`), `mailparser`, `htmlparser2`, `domutils`, `entities`. `tsconfig.json` của mỗi gói `include` cả `src/` và `test/`, `types: ["node"]`. `.gitignore` đã có `node_modules/`, `dist/`, `coverage/`.
 - Produces: script gốc `lint` = `eslint . && prettier --check .`, `typecheck` = `pnpm -r typecheck`, `test` = `pnpm -r test`. Mỗi gói có script `typecheck` = `tsc --noEmit`, `test` = `vitest run` (riêng `@vpm/email-parser` tạm `vitest run --passWithNoTests` vì chưa có kiểm thử; Task 2 bỏ cờ này); `exports` của gói trỏ thẳng `./src/index.ts` (cách đóng gói cho API chốt ở đợt 1.2).
 
@@ -67,7 +67,7 @@
 - Test: `test/source-filter.test.ts`, `test/read-eml.test.ts`, `test/golden.test.ts`
 
 **Interfaces:**
-- Consumes: `@vpm/shared` (`BoQuaReason`, `HangDoiTayReason`).
+- Consumes: `@vpm/shared` (`SkipReason`, `ManualQueueReason`).
 - Produces (`types.ts`):
   - `interface MailHeaders { from: string; subject: string; date: Date | null; messageId: string | null; inReplyTo: string | null; references: string[]; autoSubmitted: string | null; xAutoreply: string | null; authenticationResults: string | null }` – header lặp nhiều dòng (mailparser trả mảng) thì lấy **dòng đầu** (dòng trên cùng, do máy chủ nhận cuối cùng thêm vào, RFC 8601)
   - `interface RawMail { headers: MailHeaders; html: string }`
@@ -145,15 +145,15 @@ Quy tắc (đã đối chiếu khớp 70/70 thư):
 
 **Interfaces:**
 - Consumes: `cellLines` (Task 3), `TableFields.towerCell`, `TableFields.problemLines`.
-- Produces: `parseTower(towerCell: string, problemLines: string[]): TowerResult`, `interface TowerResult { tower: 'LEFT' | 'RIGHT'; towerNote: string | null; towerSuyLuan: boolean; towerRawKind: 'EXACT' | 'LEADING_WITH_NOTE' | 'EMPTY' | 'MIXED_TEXT'; towerKey: string }`; `EmailOutcome.tower: TowerResult`.
+- Produces: `parseTower(towerCell: string, problemLines: string[]): TowerResult`, `interface TowerResult { tower: 'LEFT' | 'RIGHT'; towerNote: string | null; towerInferred: boolean; towerRawKind: 'EXACT' | 'LEADING_WITH_NOTE' | 'EMPTY' | 'MIXED_TEXT'; towerKey: string }`; `EmailOutcome.tower: TowerResult`.
 
 Quy tắc (thiết kế §6.2, đã đối chiếu 70/70):
 - `towerKey` = `cellLines(towerCell)` nối bằng một dấu cách (dùng để so thư gửi lại ở Task 6).
-- `towerKey` khớp `/^(left|right)\b\s*(.*)$/i` → `tower` viết hoa, `towerNote` = phần còn lại đã `trim` hoặc `null`, `towerSuyLuan = false`, `towerRawKind` = có phần còn lại ? `LEADING_WITH_NOTE` : `EXACT`.
-- Ngược lại: `towerRawKind` = `towerKey` rỗng ? `EMPTY` : `MIXED_TEXT`; `towerNote` = `towerKey` hoặc `null`; `towerSuyLuan = true`; `tower` theo `tower_v1`: (1) dòng cuối của `problemLines.slice(1)` khớp `/^(left|right)\b/i` → giá trị đó viết hoa; (2) nối mọi `problemLines` bằng dấu cách, viết thường, khớp `/dispenser|deposit|acceptor|cash|\bcdm\b|\bcrm\b|shutter|tiền|note|\bepp\b|encryptor/` (ba từ viết tắt so trọn từ để `stepper` không bị nhận là `epp`) → `RIGHT`; (3) còn lại `LEFT` (kể cả thư không có bảng).
+- `towerKey` khớp `/^(left|right)\b\s*(.*)$/i` → `tower` viết hoa, `towerNote` = phần còn lại đã `trim` hoặc `null`, `towerInferred = false`, `towerRawKind` = có phần còn lại ? `LEADING_WITH_NOTE` : `EXACT`.
+- Ngược lại: `towerRawKind` = `towerKey` rỗng ? `EMPTY` : `MIXED_TEXT`; `towerNote` = `towerKey` hoặc `null`; `towerInferred = true`; `tower` theo `tower_v1`: (1) dòng cuối của `problemLines.slice(1)` khớp `/^(left|right)\b/i` → giá trị đó viết hoa; (2) nối mọi `problemLines` bằng dấu cách, viết thường, khớp `/dispenser|deposit|acceptor|cash|\bcdm\b|\bcrm\b|shutter|tiền|note|\bepp\b|encryptor/` (ba từ viết tắt so trọn từ để `stepper` không bị nhận là `epp`) → `RIGHT`; (3) còn lại `LEFT` (kể cả thư không có bảng).
 
-- [ ] **Bước 1: Viết kiểm thử thất bại** `tower.test.ts`: `parseTower('Right', [...])` → `{tower:'RIGHT', towerNote:null, towerSuyLuan:false, towerRawKind:'EXACT'}`; `('Left kén Finger', ['kén Finger'])` → `{tower:'LEFT', towerNote:'kén Finger', towerRawKind:'LEADING_WITH_NOTE'}`; `('', ['Máy báo lỗi kén tiền nhiều'])` → `{tower:'RIGHT', towerNote:null, towerSuyLuan:true, towerRawKind:'EMPTY'}`; `('Lỗi camera timeout', ['Lỗi camera timeout'])` → `{tower:'LEFT', towerNote:'Lỗi camera timeout', towerSuyLuan:true, towerRawKind:'MIXED_TEXT'}`; `('', ['Lỗi X', 'ghi chú', 'Right'])` → `RIGHT` theo luật (1); `('', [])` → `{tower:'LEFT', towerRawKind:'EMPTY'}`; `('', ['Receipt printer stepper motor error'])` → `LEFT`; `('', ['Lỗi X', 'Leftover note'])` → không áp luật (1), `RIGHT` theo luật (2).
-- [ ] **Bước 2:** nối `tower, tower_note, tower_suy_luan, tower_raw_kind` vào `CHECKED_FIELDS` và `toExpected`.
+- [ ] **Bước 1: Viết kiểm thử thất bại** `tower.test.ts`: `parseTower('Right', [...])` → `{tower:'RIGHT', towerNote:null, towerInferred:false, towerRawKind:'EXACT'}`; `('Left kén Finger', ['kén Finger'])` → `{tower:'LEFT', towerNote:'kén Finger', towerRawKind:'LEADING_WITH_NOTE'}`; `('', ['Máy báo lỗi kén tiền nhiều'])` → `{tower:'RIGHT', towerNote:null, towerInferred:true, towerRawKind:'EMPTY'}`; `('Lỗi camera timeout', ['Lỗi camera timeout'])` → `{tower:'LEFT', towerNote:'Lỗi camera timeout', towerInferred:true, towerRawKind:'MIXED_TEXT'}`; `('', ['Lỗi X', 'ghi chú', 'Right'])` → `RIGHT` theo luật (1); `('', [])` → `{tower:'LEFT', towerRawKind:'EMPTY'}`; `('', ['Receipt printer stepper motor error'])` → `LEFT`; `('', ['Lỗi X', 'Leftover note'])` → không áp luật (1), `RIGHT` theo luật (2).
+- [ ] **Bước 2:** nối `tower, tower_note, tower_inferred, tower_raw_kind` vào `CHECKED_FIELDS` và `toExpected`.
 - [ ] **Bước 3: Chạy** → FAIL. **Bước 4: Viết** `tower.ts`, gắn vào `processBatch`. **Bước 5: Chạy** → PASS (70/70, 26 trường).
 - [ ] **Bước 6: Commit** – "Lõi phân tích thư: Tower và tower_v1".
 
@@ -198,9 +198,9 @@ Quy tắc (thiết kế §6.1, đã đối chiếu 70/70):
   - `type Lifecycle = 'TAO_MOI' | 'LOAI_LOI_CAN_DUYET' | 'CAP_NHAT_GUI_LAI' | 'BO_TRUNG' | 'TMS_ARRIVED' | 'TMS_PENDING_ARRIVAL' | 'DONG_TMS' | 'TMS_KHONG_KHOP' | 'BUOC_TMS_LA' | 'KHONG_KHOP_MAU' | 'THIEU_TRUONG_BAT_BUOC'` (nhánh dự kiến, thiết kế §9; ở `CHAY_THU` ghi vào `email_message.parsed`).
   - `interface IncSnapshot { problemKey: string; towerKey: string; closedSeen: boolean }`; `incSnapshot(t: TableFields, tower: TowerResult, closedSeen: boolean): IncSnapshot` với `problemKey = t.problemLines.join('\n')`.
   - `decideLifecycle(t: TableFields, isReviewFault: boolean, last: IncSnapshot | undefined, current: IncSnapshot): Lifecycle`.
-  - `queueReasonOf(filter: SourceFilterResult, lifecycle: Lifecycle | null): HangDoiTayReason | null`.
+  - `queueReasonOf(filter: SourceFilterResult, lifecycle: Lifecycle | null): ManualQueueReason | null`.
   - `interface PriorTicket { referenceNo: string; faultStartTime: string; problemFirstLine: string }`; `interface RepeatResult { repeat: boolean; sameProblem: boolean | null }`; `checkRepeat(c: PriorTicket, prior: PriorTicket[], windowHours: number): RepeatResult`.
-  - `EmailOutcome.lifecycle: Lifecycle | null`, `EmailOutcome.queueReason: HangDoiTayReason | null`, `EmailOutcome.repeat: RepeatResult`.
+  - `EmailOutcome.lifecycle: Lifecycle | null`, `EmailOutcome.queueReason: ManualQueueReason | null`, `EmailOutcome.repeat: RepeatResult`.
   - `index.ts` xuất mọi hàm, kiểu và `TPBANK_TMS_CONFIG` để GĐ2 dùng.
 
 Quy tắc (thiết kế §9, đã đối chiếu 70/70):
