@@ -41,5 +41,9 @@ export function toExpected(o: EmailOutcome): Record<string, unknown> {
     tower_note: o.tower.towerNote,
     tower_inferred: o.tower.towerInferred,
     tower_raw_kind: o.tower.towerRawKind,
+    intro_form: o.intro.introForm,
+    fault_name: o.faultName,
+    fault_category: o.intro.faultCategory,
+    is_d10_review_fault: o.isReviewFault,
   };
 }

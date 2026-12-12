@@ -1,3 +1,4 @@
+import { DEFAULT_REVIEW_RULES } from './review-rules.js';
 import type { ParserConfig } from './types.js';
 
 export const TPBANK_TMS_CONFIG: ParserConfig = {
@@ -5,6 +6,6 @@ export const TPBANK_TMS_CONFIG: ParserConfig = {
   systemSenders: [],
   subjectRegex: /\bKPSC\b/,
   requireDmarcPass: true,
-  reviewRules: [],
+  reviewRules: DEFAULT_REVIEW_RULES,
   repeatWindowHours: 24,
 };

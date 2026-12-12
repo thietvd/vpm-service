@@ -32,6 +32,10 @@ export const CHECKED_FIELDS: string[] = [
   'tower_note',
   'tower_inferred',
   'tower_raw_kind',
+  'intro_form',
+  'fault_name',
+  'fault_category',
+  'is_d10_review_fault',
 ];
 
 interface Mismatch {

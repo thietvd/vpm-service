@@ -95,10 +95,22 @@ export interface TowerResult {
   towerKey: string;
 }
 
+export type IntroForm = 'a' | 'b' | 'c' | 'd';
+
+export interface IntroResult {
+  introText: string;
+  introForm: IntroForm | null;
+  introFaultName: string;
+  faultCategory: string | null;
+}
+
 export interface EmailOutcome {
   file: string;
   headerDate: Date | null;
   filter: SourceFilterResult;
   table: TableFields;
   tower: TowerResult;
+  intro: IntroResult;
+  faultName: string;
+  isReviewFault: boolean;
 }
