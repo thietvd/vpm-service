@@ -226,6 +226,8 @@ Quy tắc (thiết kế §9, đã đối chiếu 70/70):
 - Lọc nguồn trên header lấy từ Gmail API **trước** khi tải `.eml` (thiết kế §5): `filterSource` nhận `MailHeaders` nên dùng lại được.
 - Siết "SĐT hợp lệ": tách cột theo ` - `, chuẩn hóa dấu cách/chấm/`+84`, trích `{ name, phone, email }`.
 - Danh sách đầy đủ `THIEU_TRUONG_BAT_BUOC` và tên khóa `fault_name` trong `email_message.parsed` (D34) – xem câu hỏi mở của PR kế hoạch.
+- Khóa trạng thái INC: lõi đợt 1.1 chỉ dùng `reference_no` (một cấu hình, một lô); GĐ2 phải dùng `(customer_id, reference_no)`.
+- **Cần chủ dự án chốt:** thư `Close` đến trước khi có ticket (`TMS_KHONG_KHOP`) hiện không đặt `closedSeen`, nên chuỗi `Close` → `Assigned` → `Assigned` giống hệt cho thư cuối là `BO_TRUNG` (theo kế hoạch Task 6). Đọc thiết kế §9 nhánh 2a theo nghĩa đen (ticket tạo muộn được gắn `tms_closed_at` của thư `Close` đến trước) thì thư cuối là `CAP_NHAT_GUI_LAI`. Bộ 70 thư mẫu không có ca này (reviewer Opus nêu khi soát PR #26).
 
 ---
 
