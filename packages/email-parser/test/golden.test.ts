@@ -28,6 +28,10 @@ export const CHECKED_FIELDS: string[] = [
   'events_count',
   'email_type',
   'fault_start_time',
+  'intro_form',
+  'fault_name',
+  'fault_category',
+  'is_d10_review_fault',
 ];
 
 interface Mismatch {

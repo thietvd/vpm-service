@@ -83,9 +83,21 @@ export interface TableFields {
   faultStartTime: string | null;
 }
 
+export type IntroForm = 'a' | 'b' | 'c' | 'd';
+
+export interface IntroResult {
+  introText: string;
+  introForm: IntroForm | null;
+  introFaultName: string;
+  faultCategory: string | null;
+}
+
 export interface EmailOutcome {
   file: string;
   headerDate: Date | null;
   filter: SourceFilterResult;
   table: TableFields;
+  intro: IntroResult;
+  faultName: string;
+  isReviewFault: boolean;
 }

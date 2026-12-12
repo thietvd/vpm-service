@@ -37,5 +37,9 @@ export function toExpected(o: EmailOutcome): Record<string, unknown> {
     events_count: o.table.eventsCount,
     email_type: o.table.emailType,
     fault_start_time: o.table.faultStartTime,
+    intro_form: o.intro.introForm,
+    fault_name: o.faultName,
+    fault_category: o.intro.faultCategory,
+    is_d10_review_fault: o.isReviewFault,
   };
 }
