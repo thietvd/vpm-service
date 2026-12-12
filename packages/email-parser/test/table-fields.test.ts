@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { TPBANK_TMS_CONFIG } from '../src/config.js';
+import { processBatch } from '../src/process-batch.js';
 import { readEml } from '../src/read-eml.js';
 import { FIELD_COLUMNS, parseTableFields } from '../src/table-fields.js';
 
@@ -233,6 +235,90 @@ describe('parseTableFields', () => {
       expect(fields.problemLines).toEqual(['First problem line', 'Second note line']);
       expect(fields.problemFirstLine).toBe('First problem line');
       expect(fields.towerCell).toContain('Left note');
+    });
+
+    it('handles empty Step and empty Contact cells', () => {
+      const html = buildFieldTableHtml({ Step: '&nbsp;  ', Contact: '' });
+      const fields = parseTableFields(html);
+
+      expect(fields.hasFieldTable).toBe(true);
+      expect(fields.step).toBe('');
+      expect(fields.stepRaw).toBe('');
+      expect(fields.stepMultiLine).toBe(false);
+      expect(fields.stepValid).toBe(false);
+      expect(fields.contacts).toEqual([]);
+      expect(fields.hasPrimaryContact).toBe(false);
+    });
+
+    it('rejects a table whose header row contains duplicate column names', () => {
+      const duplicateHeaders = [
+        'ATM ID',
+        'ATM ID',
+        'Address',
+        'Contact',
+        'Reference number',
+        'Start Date',
+        'Problem',
+        'Tower',
+        'Step',
+      ];
+      const html = buildFieldTableHtml({}, duplicateHeaders);
+
+      expect(parseTableFields(html).hasFieldTable).toBe(false);
+    });
+
+    it('recognizes the 9-column field table even when preceded by another table', () => {
+      const fieldTableOnly = buildFieldTableHtml({
+        'ATM ID': '60900099',
+        'Reference number': 'INC26120990000099',
+      })
+        .replace('<html><body>', '')
+        .replace('</body></html>', '');
+      const html = [
+        '<html><body>',
+        '<table><tr><td>Banner</td><td>Notice</td></tr><tr><td>Info</td><td>Value</td></tr></table>',
+        fieldTableOnly,
+        '</body></html>',
+      ].join('');
+
+      const fields = parseTableFields(html);
+      expect(fields.hasFieldTable).toBe(true);
+      expect(fields.terminalNo).toBe('60900099');
+      expect(fields.referenceNo).toBe('INC26120990000099');
+    });
+
+    it('still extracts table fields in processBatch when filter_action is HANG_DOI_TAY (e.g. DMARC fail)', async () => {
+      const htmlBody = buildFieldTableHtml({
+        'ATM ID': '80900077',
+        'ATM NAME': 'VTM HCM CHI NHANH 77',
+        'Reference number': 'INC26120990000077',
+        Step: 'Assigned',
+      });
+      const raw = Buffer.from(
+        [
+          'From: TMS Sender <support.vhml@tpb.com.vn>',
+          'To: alerts@example.com',
+          'Subject: TPBank KPSC VTM HCM 80900077 synthetic dmarc fail',
+          'Date: Wed, 09 Dec 2026 10:00:00 +0700',
+          'Authentication-Results: mx.example.com; spf=softfail; dkim=fail; dmarc=fail',
+          'MIME-Version: 1.0',
+          'Content-Type: text/html; charset=UTF-8',
+          '',
+          htmlBody,
+        ].join('\r\n'),
+        'utf8',
+      );
+
+      const [outcome] = await processBatch([{ file: 'synth-dmarc.eml', raw }], TPBANK_TMS_CONFIG);
+      expect(outcome).toBeDefined();
+      expect(outcome?.filter.action).toBe('HANG_DOI_TAY');
+      expect(outcome?.filter.reason).toBe('XAC_THUC_THAT_BAI');
+      expect(outcome?.table.hasFieldTable).toBe(true);
+      expect(outcome?.table.terminalNo).toBe('80900077');
+      expect(outcome?.table.referenceNo).toBe('INC26120990000077');
+      expect(outcome?.table.machineType).toBe('VTM');
+      expect(outcome?.table.locationTag).toBe('HCM');
+      expect(outcome?.table.step).toBe('Assigned');
     });
   });
 });
