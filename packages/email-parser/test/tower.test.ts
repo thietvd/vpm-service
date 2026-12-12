@@ -135,4 +135,60 @@ describe('parseTower', () => {
       towerKey: '',
     });
   });
+
+  it.each([
+    'dispenser',
+    'deposit',
+    'acceptor',
+    'cash',
+    'cdm',
+    'crm',
+    'shutter',
+    'tiền',
+    'note',
+    'epp',
+    'encryptor',
+  ])('infers RIGHT for rule (2) keyword %s on second line of problemLines', (keyword) => {
+    expect(parseTower('', ['Lỗi chung', `chi tiết ${keyword}`])).toEqual({
+      tower: 'RIGHT',
+      towerNote: null,
+      towerInferred: true,
+      towerRawKind: 'EMPTY',
+      towerKey: '',
+    });
+  });
+
+  it.each(['scdm', 'eppx', 'xcrm'])(
+    'does not match partial word %s on second line and falls back to LEFT',
+    (word) => {
+      expect(parseTower('', ['Lỗi chung', `mã ${word}`])).toEqual({
+        tower: 'LEFT',
+        towerNote: null,
+        towerInferred: true,
+        towerRawKind: 'EMPTY',
+        towerKey: '',
+      });
+    },
+  );
+
+  it.each(['Leftover', 'Rightx'])(
+    'treats %s in Tower cell as MIXED_TEXT and infers via tower_v1',
+    (towerCell) => {
+      expect(parseTower(towerCell, ['Card Reader'])).toEqual({
+        tower: 'LEFT',
+        towerNote: towerCell,
+        towerInferred: true,
+        towerRawKind: 'MIXED_TEXT',
+        towerKey: towerCell,
+      });
+
+      expect(parseTower(towerCell, ['Dispenser error'])).toEqual({
+        tower: 'RIGHT',
+        towerNote: towerCell,
+        towerInferred: true,
+        towerRawKind: 'MIXED_TEXT',
+        towerKey: towerCell,
+      });
+    },
+  );
 });
