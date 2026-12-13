@@ -1,674 +1,1223 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { asc, eq, inArray } from 'drizzle-orm';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createAdminUser } from '../../src/cli/create-admin.js';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createAdminUser, runCreateAdminCli } from '../../src/cli/create-admin.js';
 import { AppLogger } from '../../src/common/mask-pii.js';
 import { AuditService } from '../../src/modules/m1-platform/core/audit.service.js';
+import * as passwordModule from '../../src/modules/m1-platform/core/password.js';
 import { auditLog, roles, userRoles, users } from '../../src/modules/m1-platform/schema.js';
+import { UsersService } from '../../src/modules/m1-platform/users.service.js';
 import { raceWithAdvisoryLockBarrier } from '../helpers/advisory-race.js';
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { extractSessionCookie } from '../helpers/test-user.js';
 
-describe('M1 Users, Signer Rules, LAST_ADMIN, Scope & CLI (e2e)', { timeout: 15_000 }, () => {
-  let testApp: TestApp;
-  const capturedLogs: string[] = [];
-  let adminUser: LoggedInTestUser;
-  let coordUser: LoggedInTestUser;
+describe(
+  'M1 Users, Signer Rules, LAST_ADMIN, Scope, A1-A9 & CLI (e2e)',
+  { timeout: 15_000 },
+  () => {
+    let testApp: TestApp;
+    const capturedLogs: string[] = [];
+    let adminUser: LoggedInTestUser;
+    let coordUser: LoggedInTestUser;
 
-  let hnId: number;
-  let hn1Id: number;
-  let hn1aId: number;
-  let hcmId: number;
+    let hnId: number;
+    let hn1Id: number;
+    let hn1aId: number;
+    let hcmId: number;
 
-  beforeAll(async () => {
-    const logger = new AppLogger('UsersE2ETest', {
-      write: (line) => {
-        capturedLogs.push(line);
-      },
+    beforeAll(async () => {
+      const logger = new AppLogger('UsersE2ETest', {
+        write: (line) => {
+          capturedLogs.push(line);
+        },
+      });
+      testApp = await createTestApp({ logger });
+      const server = testApp.app.getHttpServer();
+
+      const hn = await insertTestStation(testApp.db, { name: 'HN', type: 'OPT' });
+      const hn1 = await insertTestStation(testApp.db, {
+        name: 'HN-1',
+        type: 'BRANCH',
+        parent_id: hn.id,
+      });
+      const hn1a = await insertTestStation(testApp.db, {
+        name: 'HN-1a',
+        type: 'BRANCH',
+        parent_id: hn1.id,
+      });
+      const hcm = await insertTestStation(testApp.db, { name: 'HCM', type: 'OPT' });
+      hnId = hn.id;
+      hn1Id = hn1.id;
+      hn1aId = hn1a.id;
+      hcmId = hcm.id;
+
+      adminUser = await createAndLoginUser(testApp.db, server, {
+        username: 'users.admin.primary',
+        full_name: 'Quản Trị Chính',
+        all_stations: true,
+        roleCodes: ['ADMIN'],
+      });
+      coordUser = await createAndLoginUser(testApp.db, server, {
+        username: 'users.coord',
+        full_name: 'Điều Phối HN',
+        roleCodes: ['COORD'],
+        stationIds: [hnId],
+      });
     });
-    testApp = await createTestApp({ logger });
-    const server = testApp.app.getHttpServer();
 
-    const hn = await insertTestStation(testApp.db, { name: 'HN', type: 'OPT' });
-    const hn1 = await insertTestStation(testApp.db, {
-      name: 'HN-1',
-      type: 'BRANCH',
-      parent_id: hn.id,
+    afterEach(() => {
+      vi.restoreAllMocks();
     });
-    const hn1a = await insertTestStation(testApp.db, {
-      name: 'HN-1a',
-      type: 'BRANCH',
-      parent_id: hn1.id,
+
+    afterAll(async () => {
+      await testApp.close();
     });
-    const hcm = await insertTestStation(testApp.db, { name: 'HCM', type: 'OPT' });
-    hnId = hn.id;
-    hn1Id = hn1.id;
-    hn1aId = hn1a.id;
-    hcmId = hcm.id;
 
-    adminUser = await createAndLoginUser(testApp.db, server, {
-      username: 'users.admin.primary',
-      full_name: 'Quản Trị Chính',
-      all_stations: true,
-      roleCodes: ['ADMIN'],
-    });
-    coordUser = await createAndLoginUser(testApp.db, server, {
-      username: 'users.coord',
-      full_name: 'Điều Phối HN',
-      roleCodes: ['COORD'],
-      stationIds: [hnId],
-    });
-  });
+    it('creates user with temp_password, forces password change, populates /me roles/permissions/stations, and never leaks password_hash or temp_password', async () => {
+      const server = testApp.app.getHttpServer();
 
-  afterAll(async () => {
-    await testApp.close();
-  });
+      const createRes = await request(server)
+        .post('/api/v1/users')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          username: '  NV.KTV01 ',
+          full_name: 'Nguyễn Kỹ Thuật',
+          email: 'ktv01@example.com',
+          phone: '0900000101',
+          locale: 'vi',
+          role_codes: ['COORD'],
+          station_ids: [hn1Id],
+          all_stations: false,
+        });
 
-  it('creates user with temp_password, forces password change, populates /me roles/permissions/stations, and never leaks password_hash or temp_password', async () => {
-    const server = testApp.app.getHttpServer();
-
-    const createRes = await request(server)
-      .post('/api/v1/users')
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({
-        username: '  NV.KTV01 ',
+      expect(createRes.status).toBe(201);
+      const body = createRes.body as {
+        user: Record<string, unknown> & { id: number; username: string };
+        temp_password: string;
+      };
+      expect(body.temp_password).toHaveLength(16);
+      expect(body.user).not.toHaveProperty('password_hash');
+      expect(body.user).toMatchObject({
+        username: 'nv.ktv01',
         full_name: 'Nguyễn Kỹ Thuật',
         email: 'ktv01@example.com',
         phone: '0900000101',
         locale: 'vi',
-        role_codes: ['COORD'],
-        station_ids: [hn1Id],
+        must_change_password: true,
+        locked: false,
         all_stations: false,
+        roles: ['COORD'],
+        station_ids: [hn1Id],
       });
+      expect(body.user['created_at']).toMatch(/\+07:00$/);
 
-    expect(createRes.status).toBe(201);
-    const body = createRes.body as {
-      user: Record<string, unknown> & { id: number; username: string };
-      temp_password: string;
-    };
-    expect(body.temp_password).toHaveLength(16);
-    expect(body.user).not.toHaveProperty('password_hash');
-    expect(body.user).toMatchObject({
-      username: 'nv.ktv01',
-      full_name: 'Nguyễn Kỹ Thuật',
-      email: 'ktv01@example.com',
-      phone: '0900000101',
-      locale: 'vi',
-      must_change_password: true,
-      locked: false,
-      all_stations: false,
-      roles: ['COORD'],
-      station_ids: [hn1Id],
-    });
-    expect(body.user['created_at']).toMatch(/\+07:00$/);
-
-    // Login with temp_password
-    const loginRes = await request(server)
-      .post('/api/v1/auth/login')
-      .send({ username: 'nv.ktv01', password: body.temp_password });
-    expect(loginRes.status).toBe(200);
-    const loginBody = loginRes.body as {
-      user: {
-        username: string;
-        must_change_password: boolean;
-        roles: string[];
-        permissions: string[];
-        stations: { all: boolean; ids: number[] };
+      // Login with temp_password
+      const loginRes = await request(server)
+        .post('/api/v1/auth/login')
+        .send({ username: 'nv.ktv01', password: body.temp_password });
+      expect(loginRes.status).toBe(200);
+      const loginBody = loginRes.body as {
+        user: {
+          username: string;
+          must_change_password: boolean;
+          roles: string[];
+          permissions: string[];
+          stations: { all: boolean; ids: number[] };
+        };
       };
-    };
-    expect(loginBody.user).toMatchObject({
-      username: 'nv.ktv01',
-      must_change_password: true,
-      roles: ['COORD'],
-      stations: {
-        all: false,
-        ids: [hn1Id, hn1aId].sort((a, b) => a - b),
-      },
-    });
-    expect(loginBody.user.permissions).toEqual([
-      'team.view',
-      'team.manage',
-      'audit.view',
-      'customer.view',
-      'contact.manage',
-      'equipment.view',
-    ]);
-
-    const { cookiePair } = extractSessionCookie(loginRes.headers['set-cookie']);
-
-    // GET /me returns exact roles, permissions, inherited stations
-    const meRes = await request(server).get('/api/v1/me').set('Cookie', cookiePair);
-    expect(meRes.status).toBe(200);
-    expect(meRes.body).toMatchObject({
-      roles: ['COORD'],
-      permissions: [
+      expect(loginBody.user).toMatchObject({
+        username: 'nv.ktv01',
+        must_change_password: true,
+        roles: ['COORD'],
+        stations: {
+          all: false,
+          ids: [hn1Id, hn1aId].sort((a, b) => a - b),
+        },
+      });
+      expect(loginBody.user.permissions).toEqual([
         'team.view',
         'team.manage',
         'audit.view',
         'customer.view',
         'contact.manage',
         'equipment.view',
-      ],
-      stations: {
-        all: false,
-        ids: [hn1Id, hn1aId].sort((a, b) => a - b),
-      },
+      ]);
+
+      const { cookiePair } = extractSessionCookie(loginRes.headers['set-cookie']);
+
+      // GET /me returns exact roles, permissions, inherited stations
+      const meRes = await request(server).get('/api/v1/me').set('Cookie', cookiePair);
+      expect(meRes.status).toBe(200);
+      expect(meRes.body).toMatchObject({
+        roles: ['COORD'],
+        permissions: [
+          'team.view',
+          'team.manage',
+          'audit.view',
+          'customer.view',
+          'contact.manage',
+          'equipment.view',
+        ],
+        stations: {
+          all: false,
+          ids: [hn1Id, hn1aId].sort((a, b) => a - b),
+        },
+      });
+
+      // temp_password never appears in audit_log or application logs
+      const userAudits = await testApp.db
+        .select()
+        .from(auditLog)
+        .where(eq(auditLog.entity_id, String(body.user.id)))
+        .orderBy(asc(auditLog.id));
+      expect(userAudits.length).toBeGreaterThan(0);
+      const pwAudit = userAudits.find((r) => r.field === 'password_hash');
+      expect(pwAudit).toMatchObject({ old_value: null, new_value: '***' });
+      expect(JSON.stringify(userAudits)).not.toContain(body.temp_password);
+      expect(capturedLogs.join('\n')).not.toContain(body.temp_password);
+
+      // Duplicate username -> 409 CONFLICT
+      const dupRes = await request(server)
+        .post('/api/v1/users')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          username: 'NV.KTV01',
+          full_name: 'Duplicate',
+          locale: 'vi',
+          role_codes: ['ENG'],
+          station_ids: [hnId],
+          all_stations: false,
+        });
+      expect(dupRes.status).toBe(409);
+      expect(dupRes.body).toMatchObject({ code: 'CONFLICT', details: { field: 'username' } });
+
+      // A7: Internal user without CUSTOMER_SIGNER with all_stations=false and station_ids=[] -> 400 on POST and PUT
+      const postNoStations = await request(server)
+        .post('/api/v1/users')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          username: 'internal.nostation',
+          full_name: 'Internal No Station',
+          locale: 'vi',
+          role_codes: ['ENG'],
+          station_ids: [],
+          all_stations: false,
+        });
+      expect(postNoStations.status).toBe(400);
+      expect(postNoStations.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+
+      const putNoStations = await request(server)
+        .put(`/api/v1/users/${body.user.id}`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          full_name: 'Nguyễn Kỹ Thuật',
+          locale: 'vi',
+          role_codes: ['COORD'],
+          station_ids: [],
+          all_stations: false,
+          locked: false,
+        });
+      expect(putNoStations.status).toBe(400);
+      expect(putNoStations.body).toMatchObject({ code: 'VALIDATION_FAILED' });
     });
 
-    // temp_password never appears in audit_log or application logs
-    const userAudits = await testApp.db
-      .select()
-      .from(auditLog)
-      .where(eq(auditLog.entity_id, String(body.user.id)))
-      .orderBy(asc(auditLog.id));
-    expect(userAudits.length).toBeGreaterThan(0);
-    const pwAudit = userAudits.find((r) => r.field === 'password_hash');
-    expect(pwAudit).toMatchObject({ old_value: null, new_value: '***' });
-    expect(JSON.stringify(userAudits)).not.toContain(body.temp_password);
-    expect(capturedLogs.join('\n')).not.toContain(body.temp_password);
+    it('enforces all CUSTOMER_SIGNER business rules (422)', async () => {
+      const server = testApp.app.getHttpServer();
 
-    // Duplicate username -> 409 CONFLICT
-    const dupRes = await request(server)
-      .post('/api/v1/users')
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({
-        username: 'NV.KTV01',
-        full_name: 'Duplicate',
-        locale: 'vi',
-        role_codes: ['ENG'],
-        station_ids: [hnId],
-        all_stations: false,
-      });
-    expect(dupRes.status).toBe(409);
-    expect(dupRes.body).toMatchObject({ code: 'CONFLICT', details: { field: 'username' } });
-  });
+      const missingCustomer = await request(server)
+        .post('/api/v1/users')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          username: 'signer.nocust',
+          full_name: 'Signer No Customer',
+          locale: 'vi',
+          role_codes: ['CUSTOMER_SIGNER'],
+          station_ids: [],
+          all_stations: false,
+        });
+      expect(missingCustomer.status).toBe(422);
+      expect(missingCustomer.body).toMatchObject({ code: 'SIGNER_CUSTOMER_REQUIRED' });
 
-  it('enforces all CUSTOMER_SIGNER business rules (422)', async () => {
-    const server = testApp.app.getHttpServer();
+      const withStations = await request(server)
+        .post('/api/v1/users')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          username: 'signer.withst',
+          full_name: 'Signer With Station',
+          locale: 'vi',
+          role_codes: ['CUSTOMER_SIGNER'],
+          station_ids: [hnId],
+          all_stations: false,
+          customer_id: 10,
+        });
+      expect(withStations.status).toBe(422);
+      expect(withStations.body).toMatchObject({ code: 'SIGNER_NO_STATIONS' });
 
-    // Missing customer_id -> SIGNER_CUSTOMER_REQUIRED
-    const missingCustomer = await request(server)
-      .post('/api/v1/users')
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({
-        username: 'signer.nocust',
-        full_name: 'Signer No Customer',
-        locale: 'vi',
-        role_codes: ['CUSTOMER_SIGNER'],
+      const withAllStations = await request(server)
+        .post('/api/v1/users')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          username: 'signer.allst',
+          full_name: 'Signer All Stations',
+          locale: 'vi',
+          role_codes: ['CUSTOMER_SIGNER'],
+          station_ids: [],
+          all_stations: true,
+          customer_id: 10,
+        });
+      expect(withAllStations.status).toBe(422);
+      expect(withAllStations.body).toMatchObject({ code: 'SIGNER_NO_STATIONS' });
+
+      const multiRole = await request(server)
+        .post('/api/v1/users')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          username: 'signer.combo',
+          full_name: 'Signer Combo',
+          locale: 'vi',
+          role_codes: ['CUSTOMER_SIGNER', 'COORD'],
+          station_ids: [],
+          all_stations: false,
+          customer_id: 10,
+        });
+      expect(multiRole.status).toBe(422);
+      expect(multiRole.body).toMatchObject({ code: 'SIGNER_ROLE_EXCLUSIVE' });
+
+      const coordWithCust = await request(server)
+        .post('/api/v1/users')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          username: 'coord.withcust',
+          full_name: 'Coord With Customer',
+          locale: 'vi',
+          role_codes: ['COORD'],
+          station_ids: [hnId],
+          all_stations: false,
+          customer_id: 10,
+        });
+      expect(coordWithCust.status).toBe(422);
+      expect(coordWithCust.body).toMatchObject({ code: 'CUSTOMER_ONLY_FOR_SIGNER' });
+
+      const validSigner = await request(server)
+        .post('/api/v1/users')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          username: 'signer.valid',
+          full_name: 'Bank Signer Valid',
+          locale: 'vi',
+          role_codes: ['CUSTOMER_SIGNER'],
+          station_ids: [],
+          all_stations: false,
+          customer_id: 10,
+        });
+      expect(validSigner.status).toBe(201);
+      expect((validSigner.body as { user: Record<string, unknown> }).user).toMatchObject({
+        roles: ['CUSTOMER_SIGNER'],
+        customer_id: 10,
         station_ids: [],
         all_stations: false,
       });
-    expect(missingCustomer.status).toBe(422);
-    expect(missingCustomer.body).toMatchObject({ code: 'SIGNER_CUSTOMER_REQUIRED' });
-
-    // With station_ids -> SIGNER_NO_STATIONS
-    const withStations = await request(server)
-      .post('/api/v1/users')
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({
-        username: 'signer.withst',
-        full_name: 'Signer With Station',
-        locale: 'vi',
-        role_codes: ['CUSTOMER_SIGNER'],
-        station_ids: [hnId],
-        all_stations: false,
-        customer_id: 10,
-      });
-    expect(withStations.status).toBe(422);
-    expect(withStations.body).toMatchObject({ code: 'SIGNER_NO_STATIONS' });
-
-    // With all_stations -> SIGNER_NO_STATIONS
-    const withAllStations = await request(server)
-      .post('/api/v1/users')
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({
-        username: 'signer.allst',
-        full_name: 'Signer All Stations',
-        locale: 'vi',
-        role_codes: ['CUSTOMER_SIGNER'],
-        station_ids: [],
-        all_stations: true,
-        customer_id: 10,
-      });
-    expect(withAllStations.status).toBe(422);
-    expect(withAllStations.body).toMatchObject({ code: 'SIGNER_NO_STATIONS' });
-
-    // Combined with another role -> SIGNER_ROLE_EXCLUSIVE
-    const multiRole = await request(server)
-      .post('/api/v1/users')
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({
-        username: 'signer.combo',
-        full_name: 'Signer Combo',
-        locale: 'vi',
-        role_codes: ['CUSTOMER_SIGNER', 'COORD'],
-        station_ids: [],
-        all_stations: false,
-        customer_id: 10,
-      });
-    expect(multiRole.status).toBe(422);
-    expect(multiRole.body).toMatchObject({ code: 'SIGNER_ROLE_EXCLUSIVE' });
-
-    // Non-signer with customer_id -> CUSTOMER_ONLY_FOR_SIGNER
-    const coordWithCust = await request(server)
-      .post('/api/v1/users')
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({
-        username: 'coord.withcust',
-        full_name: 'Coord With Customer',
-        locale: 'vi',
-        role_codes: ['COORD'],
-        station_ids: [hnId],
-        all_stations: false,
-        customer_id: 10,
-      });
-    expect(coordWithCust.status).toBe(422);
-    expect(coordWithCust.body).toMatchObject({ code: 'CUSTOMER_ONLY_FOR_SIGNER' });
-
-    // Valid CUSTOMER_SIGNER -> 201
-    const validSigner = await request(server)
-      .post('/api/v1/users')
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({
-        username: 'signer.valid',
-        full_name: 'Bank Signer Valid',
-        locale: 'vi',
-        role_codes: ['CUSTOMER_SIGNER'],
-        station_ids: [],
-        all_stations: false,
-        customer_id: 10,
-      });
-    expect(validSigner.status).toBe(201);
-    expect((validSigner.body as { user: Record<string, unknown> }).user).toMatchObject({
-      roles: ['CUSTOMER_SIGNER'],
-      customer_id: 10,
-      station_ids: [],
-      all_stations: false,
-    });
-  });
-
-  it('revokes sessions on reset-password and lock, masks password_hash in audit_log, and never leaks temp_password', async () => {
-    const server = testApp.app.getHttpServer();
-
-    const target = await createAndLoginUser(testApp.db, server, {
-      username: 'users.reset.target',
-      full_name: 'Target Reset',
-      roleCodes: ['ENG'],
-      stationIds: [hnId],
     });
 
-    // Simulate temporary login lockout after session was created
-    await testApp.db
-      .update(users)
-      .set({
-        failed_login_count: 3,
-        locked_until: new Date(Date.now() + 10 * 60_000),
-      })
-      .where(eq(users.id, target.id));
+    it('revokes sessions on reset-password (with strict empty body A9) and lock, masks password_hash, and never leaks temp_password', async () => {
+      const server = testApp.app.getHttpServer();
 
-    // Reset password -> returns temp_password, clears lockout, revokes old session
-    const resetRes = await request(server)
-      .post(`/api/v1/users/${target.id}/reset-password`)
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken);
-    expect(resetRes.status).toBe(200);
-    const { temp_password } = resetRes.body as { temp_password: string };
-    expect(temp_password).toHaveLength(16);
-
-    // Old session immediately gets 401
-    const oldSessionRes = await request(server).get('/api/v1/me').set('Cookie', target.cookie);
-    expect(oldSessionRes.status).toBe(401);
-    expect(oldSessionRes.body).toMatchObject({ code: 'UNAUTHENTICATED' });
-
-    // DB flags updated and audit_log masked
-    const [dbTarget] = await testApp.db
-      .select()
-      .from(users)
-      .where(eq(users.id, target.id))
-      .limit(1);
-    expect(dbTarget?.must_change_password).toBe(true);
-    expect(dbTarget?.failed_login_count).toBe(0);
-    expect(dbTarget?.locked_until).toBeNull();
-
-    const audits = await testApp.db
-      .select()
-      .from(auditLog)
-      .where(eq(auditLog.entity_id, String(target.id)))
-      .orderBy(asc(auditLog.id));
-    const pwAudit = audits.find((r) => r.field === 'password_hash');
-    expect(pwAudit).toMatchObject({ old_value: '***', new_value: '***' });
-    expect(JSON.stringify(audits)).not.toContain(temp_password);
-    expect(capturedLogs.join('\n')).not.toContain(temp_password);
-
-    // Login again with new temp_password -> works (lockout cleared), then lock user -> session revoked
-    const relogin = await request(server)
-      .post('/api/v1/auth/login')
-      .send({ username: target.username, password: temp_password });
-    expect(relogin.status).toBe(200);
-    const newCookie = extractSessionCookie(relogin.headers['set-cookie']).cookiePair;
-
-    const lockRes = await request(server)
-      .put(`/api/v1/users/${target.id}`)
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({
+      const target = await createAndLoginUser(testApp.db, server, {
+        username: 'users.reset.target',
         full_name: 'Target Reset',
-        locale: 'vi',
-        role_codes: ['ENG'],
-        station_ids: [hnId],
-        all_stations: false,
-        locked: true,
+        roleCodes: ['ENG'],
+        stationIds: [hnId],
       });
-    expect(lockRes.status).toBe(200);
-    expect(lockRes.body).not.toHaveProperty('password_hash');
-    expect((lockRes.body as { locked: boolean }).locked).toBe(true);
 
-    const afterLockMe = await request(server).get('/api/v1/me').set('Cookie', newCookie);
-    expect(afterLockMe.status).toBe(401);
-  });
+      // A9: Extra keys in reset-password body -> 400 VALIDATION_FAILED without revoking session
+      const badBodyReset = await request(server)
+        .post(`/api/v1/users/${target.id}/reset-password`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({ extra: 1 });
+      expect(badBodyReset.status).toBe(400);
+      expect(badBodyReset.body).toMatchObject({ code: 'VALIDATION_FAILED' });
 
-  it('blocks removing ADMIN role or locking the last active ADMIN (422 LAST_ADMIN) including under concurrent requests', async () => {
-    const server = testApp.app.getHttpServer();
-
-    // Currently adminUser is the only active ADMIN
-    const removeRoleRes = await request(server)
-      .put(`/api/v1/users/${adminUser.id}`)
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({
-        full_name: adminUser.full_name,
-        locale: 'vi',
-        role_codes: ['COORD'],
-        station_ids: [],
-        all_stations: true,
-        locked: false,
-      });
-    expect(removeRoleRes.status).toBe(422);
-    expect(removeRoleRes.body).toMatchObject({ code: 'LAST_ADMIN' });
-
-    const lockLastRes = await request(server)
-      .put(`/api/v1/users/${adminUser.id}`)
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({
-        full_name: adminUser.full_name,
-        locale: 'vi',
-        role_codes: ['ADMIN'],
-        station_ids: [],
-        all_stations: true,
-        locked: true,
-      });
-    expect(lockLastRes.status).toBe(422);
-    expect(lockLastRes.body).toMatchObject({ code: 'LAST_ADMIN' });
-
-    // Add a second active ADMIN and a non-ADMIN user manager (so neither concurrent request
-    // loses permission mid-flight), then concurrently demote adminUser and lock secondAdmin.
-    const mgrRoleRes = await request(server)
-      .post('/api/v1/roles')
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({
-        code: 'USER_MGR_GLOBAL',
-        name_vi: 'Quản lý tài khoản toàn hệ thống',
-        name_en: 'Global User Manager',
-        permissions: ['user.manage'],
-      });
-    expect(mgrRoleRes.status).toBe(201);
-
-    const userMgr = await createAndLoginUser(testApp.db, server, {
-      username: 'users.mgr.global',
-      full_name: 'Global User Manager',
-      all_stations: true,
-      roleCodes: ['USER_MGR_GLOBAL'],
-    });
-
-    const secondAdmin = await createAndLoginUser(testApp.db, server, {
-      username: 'users.admin.second',
-      full_name: 'Quản Trị Phụ',
-      all_stations: true,
-      roleCodes: ['ADMIN'],
-    });
-
-    try {
-      const [res1, res2] = await raceWithAdvisoryLockBarrier(
-        { checkSqlMarker: "r.code = 'admin'" },
-        () =>
-          request(server)
-            .put(`/api/v1/users/${adminUser.id}`)
-            .set('Cookie', userMgr.cookie)
-            .set('X-CSRF-Token', userMgr.csrfToken)
-            .send({
-              full_name: adminUser.full_name,
-              locale: 'vi',
-              role_codes: ['COORD'],
-              station_ids: [],
-              all_stations: true,
-              locked: false,
-            }),
-        () =>
-          request(server)
-            .put(`/api/v1/users/${secondAdmin.id}`)
-            .set('Cookie', userMgr.cookie)
-            .set('X-CSRF-Token', userMgr.csrfToken)
-            .send({
-              full_name: secondAdmin.full_name,
-              locale: 'vi',
-              role_codes: ['ADMIN'],
-              station_ids: [],
-              all_stations: true,
-              locked: true,
-            }),
+      // Target's session is still valid after rejected reset
+      expect((await request(server).get('/api/v1/me').set('Cookie', target.cookie)).status).toBe(
+        200,
       );
 
-      const statuses = [res1.status, res2.status].sort((a, b) => a - b);
-      expect(statuses).toEqual([200, 422]);
-      const rejected = res1.status === 422 ? res1 : res2;
-      expect(rejected.body).toMatchObject({ code: 'LAST_ADMIN' });
+      // Simulate temporary login lockout after session was created
+      await testApp.db
+        .update(users)
+        .set({
+          failed_login_count: 3,
+          locked_until: new Date(Date.now() + 10 * 60_000),
+        })
+        .where(eq(users.id, target.id));
 
-      // Confirm at least 1 active ADMIN remains in DB
-      const [adminRole] = await testApp.db
+      // A9: Explicit empty JSON object {} -> 200
+      const resetRes = await request(server)
+        .post(`/api/v1/users/${target.id}/reset-password`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({});
+      expect(resetRes.status).toBe(200);
+      const { temp_password } = resetRes.body as { temp_password: string };
+      expect(temp_password).toHaveLength(16);
+
+      // Old session immediately gets 401
+      const oldSessionRes = await request(server).get('/api/v1/me').set('Cookie', target.cookie);
+      expect(oldSessionRes.status).toBe(401);
+      expect(oldSessionRes.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+
+      // DB flags updated and audit_log masked
+      const [dbTarget] = await testApp.db
         .select()
-        .from(roles)
-        .where(eq(roles.code, 'ADMIN'))
+        .from(users)
+        .where(eq(users.id, target.id))
         .limit(1);
-      const adminLinks = await testApp.db
-        .select({ id: users.id })
-        .from(users)
-        .innerJoin(userRoles, eq(userRoles.user_id, users.id))
-        .where(eq(userRoles.role_id, adminRole!.id));
-      const adminRows = await testApp.db
-        .select({ id: users.id, locked: users.locked })
-        .from(users)
-        .where(
-          inArray(
-            users.id,
-            adminLinks.map((a) => a.id),
-          ),
-        );
-      expect(adminRows.filter((u) => !u.locked)).toHaveLength(1);
-    } finally {
-      // Restore adminUser as active ADMIN for subsequent tests
-      await request(server)
+      expect(dbTarget?.must_change_password).toBe(true);
+      expect(dbTarget?.failed_login_count).toBe(0);
+      expect(dbTarget?.locked_until).toBeNull();
+
+      const audits = await testApp.db
+        .select()
+        .from(auditLog)
+        .where(eq(auditLog.entity_id, String(target.id)))
+        .orderBy(asc(auditLog.id));
+      const pwAudit = audits.find((r) => r.field === 'password_hash');
+      expect(pwAudit).toMatchObject({ old_value: '***', new_value: '***' });
+      expect(JSON.stringify(audits)).not.toContain(temp_password);
+      expect(capturedLogs.join('\n')).not.toContain(temp_password);
+
+      // Login again with new temp_password -> works, then lock user -> session revoked
+      const relogin = await request(server)
+        .post('/api/v1/auth/login')
+        .send({ username: target.username, password: temp_password });
+      expect(relogin.status).toBe(200);
+      const newCookie = extractSessionCookie(relogin.headers['set-cookie']).cookiePair;
+
+      const lockRes = await request(server)
+        .put(`/api/v1/users/${target.id}`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          full_name: 'Target Reset',
+          locale: 'vi',
+          role_codes: ['ENG'],
+          station_ids: [hnId],
+          all_stations: false,
+          locked: true,
+        });
+      expect(lockRes.status).toBe(200);
+      expect(lockRes.body).not.toHaveProperty('password_hash');
+      expect((lockRes.body as { locked: boolean }).locked).toBe(true);
+
+      const afterLockMe = await request(server).get('/api/v1/me').set('Cookie', newCookie);
+      expect(afterLockMe.status).toBe(401);
+
+      // A9: Sending no body at all to reset-password -> also 200
+      const resetNoBody = await request(server)
+        .post(`/api/v1/users/${target.id}/reset-password`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken);
+      expect(resetNoBody.status).toBe(200);
+    });
+
+    it('blocks removing ADMIN role or locking the last active ADMIN (422 LAST_ADMIN) including under concurrent real ADMIN requests (A12)', async () => {
+      const server = testApp.app.getHttpServer();
+
+      const removeRoleRes = await request(server)
         .put(`/api/v1/users/${adminUser.id}`)
-        .set('Cookie', userMgr.cookie)
-        .set('X-CSRF-Token', userMgr.csrfToken)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          full_name: adminUser.full_name,
+          locale: 'vi',
+          role_codes: ['COORD'],
+          station_ids: [],
+          all_stations: true,
+          locked: false,
+        });
+      expect(removeRoleRes.status).toBe(422);
+      expect(removeRoleRes.body).toMatchObject({ code: 'LAST_ADMIN' });
+
+      const lockLastRes = await request(server)
+        .put(`/api/v1/users/${adminUser.id}`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
         .send({
           full_name: adminUser.full_name,
           locale: 'vi',
           role_codes: ['ADMIN'],
           station_ids: [],
           all_stations: true,
+          locked: true,
+        });
+      expect(lockLastRes.status).toBe(422);
+      expect(lockLastRes.body).toMatchObject({ code: 'LAST_ADMIN' });
+
+      // Create a second real ADMIN; both concurrently attempt to self-demote so neither revokes the other's
+      // permission before entering the transaction. Advisory lock serializes them: one gets 200, one gets 422.
+      const secondAdmin = await createAndLoginUser(testApp.db, server, {
+        username: 'users.admin.second',
+        full_name: 'Quản Trị Phụ',
+        all_stations: true,
+        roleCodes: ['ADMIN'],
+      });
+
+      let survivingAdmin: LoggedInTestUser = adminUser;
+      try {
+        const [res1, res2] = await raceWithAdvisoryLockBarrier(
+          {
+            db: testApp.db,
+            lockKey: [1001, 2],
+            checkSqlMarker: "r.code = 'admin'",
+          },
+          () =>
+            request(server)
+              .put(`/api/v1/users/${adminUser.id}`)
+              .set('Cookie', adminUser.cookie)
+              .set('X-CSRF-Token', adminUser.csrfToken)
+              .send({
+                full_name: adminUser.full_name,
+                locale: 'vi',
+                role_codes: ['COORD'],
+                station_ids: [],
+                all_stations: true,
+                locked: false,
+              }),
+          () =>
+            request(server)
+              .put(`/api/v1/users/${secondAdmin.id}`)
+              .set('Cookie', secondAdmin.cookie)
+              .set('X-CSRF-Token', secondAdmin.csrfToken)
+              .send({
+                full_name: secondAdmin.full_name,
+                locale: 'vi',
+                role_codes: ['COORD'],
+                station_ids: [],
+                all_stations: true,
+                locked: false,
+              }),
+        );
+
+        const statuses = [res1.status, res2.status].sort((a, b) => a - b);
+        expect(statuses).toEqual([200, 422]);
+        const rejected = res1.status === 422 ? res1 : res2;
+        expect(rejected.body).toMatchObject({ code: 'LAST_ADMIN' });
+        survivingAdmin = res1.status === 422 ? adminUser : secondAdmin;
+
+        const [adminRole] = await testApp.db
+          .select()
+          .from(roles)
+          .where(eq(roles.code, 'ADMIN'))
+          .limit(1);
+        const adminLinks = await testApp.db
+          .select({ id: users.id })
+          .from(users)
+          .innerJoin(userRoles, eq(userRoles.user_id, users.id))
+          .where(eq(userRoles.role_id, adminRole!.id));
+        const adminRows = await testApp.db
+          .select({ id: users.id, locked: users.locked })
+          .from(users)
+          .where(
+            inArray(
+              users.id,
+              adminLinks.map((a) => a.id),
+            ),
+          );
+        expect(adminRows.filter((u) => !u.locked)).toHaveLength(1);
+      } finally {
+        // Restore adminUser as sole active ADMIN for subsequent tests
+        if (survivingAdmin.id !== adminUser.id) {
+          await request(server)
+            .put(`/api/v1/users/${adminUser.id}`)
+            .set('Cookie', survivingAdmin.cookie)
+            .set('X-CSRF-Token', survivingAdmin.csrfToken)
+            .send({
+              full_name: adminUser.full_name,
+              locale: 'vi',
+              role_codes: ['ADMIN'],
+              station_ids: [],
+              all_stations: true,
+              locked: false,
+            });
+        }
+        await request(server)
+          .put(`/api/v1/users/${secondAdmin.id}`)
+          .set('Cookie', adminUser.cookie)
+          .set('X-CSRF-Token', adminUser.csrfToken)
+          .send({
+            full_name: secondAdmin.full_name,
+            locale: 'vi',
+            role_codes: ['COORD'],
+            station_ids: [hnId],
+            all_stations: false,
+            locked: false,
+          });
+      }
+    });
+
+    it('enforces A1 (block ADMIN takeover), A2 (role subset), A5 (no Argon2 on 403/404), A13 & B2 (404 out-of-scope station_id)', async () => {
+      const server = testApp.app.getHttpServer();
+
+      // COORD cannot access /users
+      const coordGet = await request(server).get('/api/v1/users').set('Cookie', coordUser.cookie);
+      expect(coordGet.status).toBe(403);
+      expect(coordGet.body).toMatchObject({ code: 'FORBIDDEN' });
+
+      // Create custom roles:
+      // - USER_MGR_LOCAL (user.manage only)
+      // - SETTINGS_ROLE (settings.manage — caller does NOT have this permission)
+      // - VIEWER_ROLE (no extra perms — subset of USER_MGR_LOCAL)
+      for (const r of [
+        {
+          code: 'USER_MGR_LOCAL',
+          name_vi: 'Quản lý người dùng trạm',
+          name_en: 'Local User Manager',
+          permissions: ['user.manage'],
+        },
+        {
+          code: 'SETTINGS_ROLE',
+          name_vi: 'Cấu hình',
+          name_en: 'Settings Role',
+          permissions: ['settings.manage'],
+        },
+      ]) {
+        const res = await request(server)
+          .post('/api/v1/roles')
+          .set('Cookie', adminUser.cookie)
+          .set('X-CSRF-Token', adminUser.csrfToken)
+          .send(r);
+        expect(res.status).toBe(201);
+      }
+
+      const localMgr = await createAndLoginUser(testApp.db, server, {
+        username: 'users.local.mgr',
+        full_name: 'Local Manager HN1',
+        roleCodes: ['USER_MGR_LOCAL'],
+        stationIds: [hn1Id],
+      });
+      const globalNonAdminMgr = await createAndLoginUser(testApp.db, server, {
+        username: 'users.global.nonadmin',
+        full_name: 'Global Non-Admin Manager',
+        all_stations: true,
+        roleCodes: ['USER_MGR_LOCAL'],
+      });
+      // An ADMIN user assigned directly to HN-1a (even inside localMgr's station tree!)
+      const scopedAdmin = await createAndLoginUser(testApp.db, server, {
+        username: 'users.admin.in.hn1a',
+        full_name: 'Admin In HN1a',
+        all_stations: false,
+        roleCodes: ['ADMIN'],
+        stationIds: [hn1aId],
+      });
+      const inScopeEng = await createAndLoginUser(testApp.db, server, {
+        username: 'users.eng.hn1a',
+        full_name: 'KTV Chi Nhánh 1a',
+        roleCodes: ['ENG'],
+        stationIds: [hn1aId],
+      });
+      const outScopeEng = await createAndLoginUser(testApp.db, server, {
+        username: 'users.eng.hcm',
+        full_name: 'KTV HCM',
+        roleCodes: ['ENG'],
+        stationIds: [hcmId],
+      });
+
+      // A1: Narrow-scope & global non-ADMIN managers NEVER see ADMINs in GET /users
+      const localList = await request(server).get('/api/v1/users').set('Cookie', localMgr.cookie);
+      expect(localList.status).toBe(200);
+      const localBody = localList.body as { total: number; items: Array<{ id: number }> };
+      const localIds = localBody.items.map((u) => u.id);
+      expect(localIds).toContain(localMgr.id);
+      expect(localIds).toContain(inScopeEng.id);
+      expect(localIds).not.toContain(outScopeEng.id);
+      expect(localIds).not.toContain(adminUser.id);
+      expect(localIds).not.toContain(scopedAdmin.id);
+      expect(localIds).not.toContain(coordUser.id);
+      expect(localBody.total).toBe(localBody.items.length);
+
+      const globalList = await request(server)
+        .get('/api/v1/users')
+        .set('Cookie', globalNonAdminMgr.cookie);
+      expect(globalList.status).toBe(200);
+      const globalIds = (globalList.body as { items: Array<{ id: number }> }).items.map(
+        (u) => u.id,
+      );
+      expect(globalIds).not.toContain(adminUser.id);
+      expect(globalIds).not.toContain(scopedAdmin.id);
+
+      // A1 + A5: Narrow-scope manager resetting/reading/editing ADMIN in scope -> 404 without calling hashPassword
+      const hashSpy = vi.spyOn(passwordModule, 'hashPassword');
+      expect(
+        (
+          await request(server)
+            .get(`/api/v1/users/${scopedAdmin.id}`)
+            .set('Cookie', localMgr.cookie)
+        ).status,
+      ).toBe(404);
+      expect(
+        (
+          await request(server)
+            .put(`/api/v1/users/${scopedAdmin.id}`)
+            .set('Cookie', localMgr.cookie)
+            .set('X-CSRF-Token', localMgr.csrfToken)
+            .send({
+              full_name: 'Hijacked',
+              locale: 'vi',
+              role_codes: ['ENG'],
+              station_ids: [hn1aId],
+              all_stations: false,
+              locked: false,
+            })
+        ).status,
+      ).toBe(404);
+      expect(
+        (
+          await request(server)
+            .post(`/api/v1/users/${scopedAdmin.id}/reset-password`)
+            .set('Cookie', localMgr.cookie)
+            .set('X-CSRF-Token', localMgr.csrfToken)
+        ).status,
+      ).toBe(404);
+      expect(hashSpy).not.toHaveBeenCalled();
+
+      // A13: Out-of-scope GET, PUT, reset-password -> 404 (no hashPassword)
+      expect(
+        (
+          await request(server)
+            .get(`/api/v1/users/${outScopeEng.id}`)
+            .set('Cookie', localMgr.cookie)
+        ).status,
+      ).toBe(404);
+      expect(
+        (
+          await request(server)
+            .put(`/api/v1/users/${outScopeEng.id}`)
+            .set('Cookie', localMgr.cookie)
+            .set('X-CSRF-Token', localMgr.csrfToken)
+            .send({
+              full_name: 'Out Edit',
+              locale: 'vi',
+              role_codes: ['ENG'],
+              station_ids: [hn1aId],
+              all_stations: false,
+              locked: false,
+            })
+        ).status,
+      ).toBe(404);
+      expect(
+        (
+          await request(server)
+            .post(`/api/v1/users/${outScopeEng.id}/reset-password`)
+            .set('Cookie', localMgr.cookie)
+            .set('X-CSRF-Token', localMgr.csrfToken)
+        ).status,
+      ).toBe(404);
+      expect(hashSpy).not.toHaveBeenCalled();
+
+      // A13: Valid PUT /users in-scope -> 200
+      const validInScopePut = await request(server)
+        .put(`/api/v1/users/${inScopeEng.id}`)
+        .set('Cookie', localMgr.cookie)
+        .set('X-CSRF-Token', localMgr.csrfToken)
+        .send({
+          full_name: 'KTV Chi Nhánh 1a Updated',
+          locale: 'vi',
+          role_codes: ['ENG'],
+          station_ids: [hn1aId],
+          all_stations: false,
           locked: false,
         });
-    }
-  });
+      expect(validInScopePut.status).toBe(200);
+      expect((validInScopePut.body as { full_name: string }).full_name).toBe(
+        'KTV Chi Nhánh 1a Updated',
+      );
 
-  it('rejects COORD accessing /users with 403 and filters GET /users by query params and caller station scope in SQL', async () => {
-    const server = testApp.app.getHttpServer();
-
-    const coordGet = await request(server).get('/api/v1/users').set('Cookie', coordUser.cookie);
-    expect(coordGet.status).toBe(403);
-    expect(coordGet.body).toMatchObject({ code: 'FORBIDDEN' });
-
-    // Create custom role with user.manage scoped to HN-1
-    const roleRes = await request(server)
-      .post('/api/v1/roles')
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({
-        code: 'USER_MGR_LOCAL',
-        name_vi: 'Quản lý người dùng trạm',
-        name_en: 'Local User Manager',
-        permissions: ['user.manage'],
-      });
-    expect(roleRes.status).toBe(201);
-
-    const localMgr = await createAndLoginUser(testApp.db, server, {
-      username: 'users.local.mgr',
-      full_name: 'Local Manager HN1',
-      roleCodes: ['USER_MGR_LOCAL'],
-      stationIds: [hn1Id],
-    });
-    const inScopeEng = await createAndLoginUser(testApp.db, server, {
-      username: 'users.eng.hn1a',
-      full_name: 'KTV Chi Nhánh 1a',
-      roleCodes: ['ENG'],
-      stationIds: [hn1aId],
-    });
-    const outScopeEng = await createAndLoginUser(testApp.db, server, {
-      username: 'users.eng.hcm',
-      full_name: 'KTV HCM',
-      roleCodes: ['ENG'],
-      stationIds: [hcmId],
-    });
-
-    // Station-scoped manager calling GET /users only sees users strictly inside [HN-1, HN-1a]
-    const localList = await request(server).get('/api/v1/users').set('Cookie', localMgr.cookie);
-    expect(localList.status).toBe(200);
-    const localItems = localList.body as {
-      total: number;
-      items: Array<{ id: number; username: string }>;
-    };
-    const localIds = localItems.items.map((u) => u.id);
-    expect(localIds).toContain(localMgr.id);
-    expect(localIds).toContain(inScopeEng.id);
-    expect(localIds).not.toContain(outScopeEng.id);
-    expect(localIds).not.toContain(adminUser.id);
-    expect(localIds).not.toContain(coordUser.id); // coordUser is assigned HN (parent, outside HN-1)
-    expect(localItems.total).toBe(localItems.items.length);
-    for (const item of localItems.items) {
-      expect(item).not.toHaveProperty('password_hash');
-    }
-
-    // Station-scoped manager cannot GET/PUT/reset-password out-of-scope user -> 404
-    expect(
-      (await request(server).get(`/api/v1/users/${outScopeEng.id}`).set('Cookie', localMgr.cookie))
-        .status,
-    ).toBe(404);
-    expect(
-      (
-        await request(server)
-          .post(`/api/v1/users/${outScopeEng.id}/reset-password`)
-          .set('Cookie', localMgr.cookie)
-          .set('X-CSRF-Token', localMgr.csrfToken)
-      ).status,
-    ).toBe(404);
-    expect(
-      (
-        await request(server)
-          .post('/api/v1/users')
-          .set('Cookie', localMgr.cookie)
-          .set('X-CSRF-Token', localMgr.csrfToken)
-          .send({
-            username: 'users.out.attempt',
-            full_name: 'Out Attempt',
+      // A13 + A5: Every 403 branch of narrow-scope caller (all_stations: true, ADMIN, CUSTOMER_SIGNER) + out-of-scope station 404
+      const narrowBranches = [
+        {
+          payload: {
+            username: 'narrow.allst',
+            full_name: 'Narrow AllSt',
+            locale: 'vi',
+            role_codes: ['ENG'],
+            station_ids: [],
+            all_stations: true,
+          },
+          expected: 403,
+        },
+        {
+          payload: {
+            username: 'narrow.admin',
+            full_name: 'Narrow Admin',
+            locale: 'vi',
+            role_codes: ['ADMIN'],
+            station_ids: [hn1aId],
+            all_stations: false,
+          },
+          expected: 403,
+        },
+        {
+          payload: {
+            username: 'narrow.signer',
+            full_name: 'Narrow Signer',
+            locale: 'vi',
+            role_codes: ['CUSTOMER_SIGNER'],
+            station_ids: [],
+            all_stations: false,
+            customer_id: 10,
+          },
+          expected: 403,
+        },
+        {
+          payload: {
+            username: 'narrow.outst',
+            full_name: 'Narrow OutSt',
             locale: 'vi',
             role_codes: ['ENG'],
             station_ids: [hcmId],
             all_stations: false,
+          },
+          expected: 404,
+        },
+      ];
+      for (const branch of narrowBranches) {
+        const res = await request(server)
+          .post('/api/v1/users')
+          .set('Cookie', localMgr.cookie)
+          .set('X-CSRF-Token', localMgr.csrfToken)
+          .send(branch.payload);
+        expect(res.status).toBe(branch.expected);
+      }
+      expect(hashSpy).not.toHaveBeenCalled();
+
+      // A2 + A5: Global non-ADMIN manager trying to grant ADMIN to self -> 403
+      const selfAddAdmin = await request(server)
+        .put(`/api/v1/users/${globalNonAdminMgr.id}`)
+        .set('Cookie', globalNonAdminMgr.cookie)
+        .set('X-CSRF-Token', globalNonAdminMgr.csrfToken)
+        .send({
+          full_name: globalNonAdminMgr.full_name,
+          locale: 'vi',
+          role_codes: ['USER_MGR_LOCAL', 'ADMIN'],
+          station_ids: [],
+          all_stations: true,
+          locked: false,
+        });
+      expect(selfAddAdmin.status).toBe(403);
+      expect(selfAddAdmin.body).toMatchObject({ code: 'FORBIDDEN' });
+
+      // A2 + A5: Non-ADMIN manager trying to assign SETTINGS_ROLE (has settings.manage which caller lacks) -> 403 without Argon2
+      const postEscalateRole = await request(server)
+        .post('/api/v1/users')
+        .set('Cookie', globalNonAdminMgr.cookie)
+        .set('X-CSRF-Token', globalNonAdminMgr.csrfToken)
+        .send({
+          username: 'escalate.settings',
+          full_name: 'Escalate Settings',
+          locale: 'vi',
+          role_codes: ['SETTINGS_ROLE'],
+          station_ids: [hn1aId],
+          all_stations: false,
+        });
+      expect(postEscalateRole.status).toBe(403);
+      expect(postEscalateRole.body).toMatchObject({ code: 'FORBIDDEN' });
+      expect(hashSpy).not.toHaveBeenCalled();
+
+      const putEscalateRole = await request(server)
+        .put(`/api/v1/users/${inScopeEng.id}`)
+        .set('Cookie', globalNonAdminMgr.cookie)
+        .set('X-CSRF-Token', globalNonAdminMgr.csrfToken)
+        .send({
+          full_name: 'KTV Chi Nhánh 1a Updated',
+          locale: 'vi',
+          role_codes: ['ENG', 'SETTINGS_ROLE'],
+          station_ids: [hn1aId],
+          all_stations: false,
+          locked: false,
+        });
+      expect(putEscalateRole.status).toBe(403);
+      expect(putEscalateRole.body).toMatchObject({ code: 'FORBIDDEN' });
+
+      // B2: GET /users?station_id=X with out-of-scope or non-existent station -> 404
+      expect(
+        (
+          await request(server)
+            .get(`/api/v1/users?station_id=${hcmId}`)
+            .set('Cookie', localMgr.cookie)
+        ).status,
+      ).toBe(404);
+      expect(
+        (
+          await request(server)
+            .get('/api/v1/users?station_id=999999')
+            .set('Cookie', adminUser.cookie)
+        ).status,
+      ).toBe(404);
+
+      // A13: GET /users?station_id=HN finds user directly assigned to HN-1a (verifies total and items)
+      const byHnSubtree = await request(server)
+        .get(`/api/v1/users?station_id=${hnId}`)
+        .set('Cookie', adminUser.cookie);
+      expect(byHnSubtree.status).toBe(200);
+      const hnSubBody = byHnSubtree.body as { total: number; items: Array<{ id: number }> };
+      expect(hnSubBody.items.map((u) => u.id)).toContain(inScopeEng.id);
+      expect(hnSubBody.items.map((u) => u.id)).not.toContain(outScopeEng.id);
+      expect(hnSubBody.total).toBe(hnSubBody.items.length);
+
+      // Query filters: q, role, locked, wildcard escape
+      const byQuery = await request(server)
+        .get('/api/v1/users?q=hn1a&role=ENG&locked=false')
+        .set('Cookie', adminUser.cookie);
+      expect(byQuery.status).toBe(200);
+      expect((byQuery.body as { items: Array<{ id: number }> }).items.map((u) => u.id)).toEqual([
+        inScopeEng.id,
+      ]);
+
+      const pctQuery = await request(server)
+        .get('/api/v1/users?q=%25')
+        .set('Cookie', adminUser.cookie);
+      expect(pctQuery.status).toBe(200);
+      expect((pctQuery.body as { total: number }).total).toBe(0);
+
+      // Cleanup scopedAdmin so only adminUser stays active ADMIN
+      await request(server)
+        .put(`/api/v1/users/${scopedAdmin.id}`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          full_name: scopedAdmin.full_name,
+          locale: 'vi',
+          role_codes: ['ENG'],
+          station_ids: [hn1aId],
+          all_stations: false,
+          locked: false,
+        });
+    });
+
+    it('re-verifies caller lock/session and live permissions inside write transaction (A4 TOCTOU barrier)', async () => {
+      const server = testApp.app.getHttpServer();
+
+      const roleRes = await request(server)
+        .post('/api/v1/roles')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          code: 'A4_BARRIER_MGR',
+          name_vi: 'Quản lý A4',
+          name_en: 'A4 Barrier Manager',
+          permissions: ['user.manage'],
+        });
+      expect(roleRes.status).toBe(201);
+      const barrierRoleId = (roleRes.body as { id: number }).id;
+
+      const mgr1 = await createAndLoginUser(testApp.db, server, {
+        username: 'a4.mgr.lock',
+        full_name: 'A4 Manager Lock',
+        roleCodes: ['A4_BARRIER_MGR'],
+        stationIds: [hn1Id],
+      });
+      const mgr2 = await createAndLoginUser(testApp.db, server, {
+        username: 'a4.mgr.perm',
+        full_name: 'A4 Manager Perm',
+        roleCodes: ['A4_BARRIER_MGR'],
+        stationIds: [hn1Id],
+      });
+      const victim = await createAndLoginUser(testApp.db, server, {
+        username: 'a4.victim',
+        full_name: 'A4 Victim Original',
+        roleCodes: ['ENG'],
+        stationIds: [hn1aId],
+      });
+
+      // (i) Manager sends PUT /users/{self} (attempting to keep locked: false), paused right before
+      //     UsersService.update begins its transaction; ADMIN locks mgr1 in the meantime -> 401, stays locked!
+      const usersService = testApp.app.get(UsersService);
+      const origUpdate = usersService.update.bind(usersService);
+
+      const mgr1Entered = Promise.withResolvers<void>();
+      const releaseMgr1 = Promise.withResolvers<void>();
+      let interceptMgr1 = true;
+
+      const spy1 = vi
+        .spyOn(usersService, 'update')
+        .mockImplementation(async (id, input, caller) => {
+          if (interceptMgr1 && caller.userId === mgr1.id) {
+            interceptMgr1 = false;
+            mgr1Entered.resolve();
+            await releaseMgr1.promise;
+          }
+          return origUpdate(id, input, caller);
+        });
+
+      try {
+        const pendingSelfEdit = request(server)
+          .put(`/api/v1/users/${mgr1.id}`)
+          .set('Cookie', mgr1.cookie)
+          .set('X-CSRF-Token', mgr1.csrfToken)
+          .send({
+            full_name: 'Self Unlock Attempt',
+            locale: 'vi',
+            role_codes: ['A4_BARRIER_MGR'],
+            station_ids: [hn1Id],
+            all_stations: false,
+            locked: false,
           })
-      ).status,
-    ).toBe(404);
+          .then((res) => res);
 
-    // Full admin filtering GET /users by q, role, station_id, locked
-    const byQuery = await request(server)
-      .get('/api/v1/users?q=hn1a&role=ENG&locked=false')
-      .set('Cookie', adminUser.cookie);
-    expect(byQuery.status).toBe(200);
-    expect((byQuery.body as { items: Array<{ id: number }> }).items.map((u) => u.id)).toEqual([
-      inScopeEng.id,
-    ]);
+        await mgr1Entered.promise;
 
-    // Wildcard % in q is escaped (does not match everyone)
-    const pctQuery = await request(server)
-      .get('/api/v1/users?q=%25')
-      .set('Cookie', adminUser.cookie);
-    expect(pctQuery.status).toBe(200);
-    expect((pctQuery.body as { total: number }).total).toBe(0);
+        // ADMIN locks mgr1 while mgr1's request is past PermissionGuard and waiting before tx
+        const adminLockRes = await request(server)
+          .put(`/api/v1/users/${mgr1.id}`)
+          .set('Cookie', adminUser.cookie)
+          .set('X-CSRF-Token', adminUser.csrfToken)
+          .send({
+            full_name: mgr1.full_name,
+            locale: 'vi',
+            role_codes: ['A4_BARRIER_MGR'],
+            station_ids: [hn1Id],
+            all_stations: false,
+            locked: true,
+          });
+        expect(adminLockRes.status).toBe(200);
 
-    // Filter by station_id = HCM
-    const byHcm = await request(server)
-      .get(`/api/v1/users?station_id=${hcmId}`)
-      .set('Cookie', adminUser.cookie);
-    expect(byHcm.status).toBe(200);
-    expect((byHcm.body as { items: Array<{ id: number }> }).items.map((u) => u.id)).toEqual([
-      outScopeEng.id,
-    ]);
-  });
+        releaseMgr1.resolve();
+        const selfRes = await pendingSelfEdit;
+        expect(selfRes.status).toBe(401);
+        expect(selfRes.body).toMatchObject({ code: 'UNAUTHENTICATED' });
 
-  it('creates initial ADMIN via createAdminUser CLI helper with SYSTEM audit and rejects duplicate username without changes', async () => {
-    const auditService = new AuditService();
-    const created = await createAdminUser(testApp.db, auditService, {
-      username: '  CLI.Admin ',
-      fullName: 'Quản Trị CLI',
+        const [dbMgr1] = await testApp.db
+          .select({ locked: users.locked, full_name: users.full_name })
+          .from(users)
+          .where(eq(users.id, mgr1.id))
+          .limit(1);
+        expect(dbMgr1).toEqual({ locked: true, full_name: 'A4 Manager Lock' });
+      } finally {
+        releaseMgr1.resolve();
+        spy1.mockRestore();
+      }
+
+      // (ii) Manager sends PUT /users/{victim}, paused before tx; ADMIN strips user.manage from role -> 403, victim unchanged!
+      const mgr2Entered = Promise.withResolvers<void>();
+      const releaseMgr2 = Promise.withResolvers<void>();
+      let interceptMgr2 = true;
+
+      const spy2 = vi
+        .spyOn(usersService, 'update')
+        .mockImplementation(async (id, input, caller) => {
+          if (interceptMgr2 && caller.userId === mgr2.id) {
+            interceptMgr2 = false;
+            mgr2Entered.resolve();
+            await releaseMgr2.promise;
+          }
+          return origUpdate(id, input, caller);
+        });
+
+      try {
+        const pendingVictimEdit = request(server)
+          .put(`/api/v1/users/${victim.id}`)
+          .set('Cookie', mgr2.cookie)
+          .set('X-CSRF-Token', mgr2.csrfToken)
+          .send({
+            full_name: 'Tampered After Revoke',
+            locale: 'vi',
+            role_codes: ['ENG'],
+            station_ids: [hn1aId],
+            all_stations: false,
+            locked: false,
+          })
+          .then((res) => res);
+
+        await mgr2Entered.promise;
+
+        // ADMIN removes user.manage from A4_BARRIER_MGR while mgr2 is waiting
+        const revokePermRes = await request(server)
+          .put(`/api/v1/roles/${barrierRoleId}`)
+          .set('Cookie', adminUser.cookie)
+          .set('X-CSRF-Token', adminUser.csrfToken)
+          .send({
+            name_vi: 'Quản lý A4',
+            name_en: 'A4 Barrier Manager',
+            permissions: [],
+          });
+        expect(revokePermRes.status).toBe(200);
+
+        releaseMgr2.resolve();
+        const victimRes = await pendingVictimEdit;
+        expect(victimRes.status).toBe(403);
+        expect(victimRes.body).toMatchObject({ code: 'FORBIDDEN' });
+
+        const [dbVictim] = await testApp.db
+          .select({ full_name: users.full_name })
+          .from(users)
+          .where(eq(users.id, victim.id))
+          .limit(1);
+        expect(dbVictim?.full_name).toBe('A4 Victim Original');
+      } finally {
+        releaseMgr2.resolve();
+        spy2.mockRestore();
+      }
     });
-    expect(created.username).toBe('cli.admin');
-    expect(created.tempPassword).toHaveLength(16);
 
-    const [dbUser] = await testApp.db
-      .select()
-      .from(users)
-      .where(eq(users.id, created.userId))
-      .limit(1);
-    expect(dbUser).toMatchObject({
-      username: 'cli.admin',
-      full_name: 'Quản Trị CLI',
-      all_stations: true,
-      must_change_password: true,
-      locked: false,
-    });
+    it('creates initial ADMIN via CLI (A8): verifies user_role, rejects missing DB config, rejects duplicate, and never leaks password_hash on DB error', async () => {
+      const auditService = new AuditService();
+      const created = await createAdminUser(testApp.db, auditService, {
+        username: '  CLI.Admin ',
+        fullName: 'Quản Trị CLI',
+      });
+      expect(created.username).toBe('cli.admin');
+      expect(created.tempPassword).toHaveLength(16);
 
-    const audits = await testApp.db
-      .select()
-      .from(auditLog)
-      .where(eq(auditLog.entity_id, String(created.userId)))
-      .orderBy(asc(auditLog.id));
-    expect(audits.length).toBeGreaterThan(0);
-    expect(audits.every((a) => a.source === 'SYSTEM' && a.user_id === null)).toBe(true);
-    expect(JSON.stringify(audits)).not.toContain(created.tempPassword);
-
-    // Duplicate username fails without writing extra audit rows
-    const beforeAuditCount = audits.length;
-    await expect(
-      createAdminUser(testApp.db, auditService, {
+      const [dbUser] = await testApp.db
+        .select()
+        .from(users)
+        .where(eq(users.id, created.userId))
+        .limit(1);
+      expect(dbUser).toMatchObject({
         username: 'cli.admin',
-        fullName: 'Duplicate CLI',
-      }),
-    ).rejects.toThrow();
+        full_name: 'Quản Trị CLI',
+        all_stations: true,
+        must_change_password: true,
+        locked: false,
+      });
 
-    const afterAudits = await testApp.db
-      .select()
-      .from(auditLog)
-      .where(eq(auditLog.entity_id, String(created.userId)));
-    expect(afterAudits).toHaveLength(beforeAuditCount);
-  });
-});
+      // A8: Verify user_role actually links to ADMIN role
+      const [adminRole] = await testApp.db
+        .select()
+        .from(roles)
+        .where(eq(roles.code, 'ADMIN'))
+        .limit(1);
+      const assignedRoles = await testApp.db
+        .select()
+        .from(userRoles)
+        .where(eq(userRoles.user_id, created.userId));
+      expect(assignedRoles.map((r) => r.role_id)).toEqual([adminRole!.id]);
+
+      const audits = await testApp.db
+        .select()
+        .from(auditLog)
+        .where(eq(auditLog.entity_id, String(created.userId)))
+        .orderBy(asc(auditLog.id));
+      expect(audits.length).toBeGreaterThan(0);
+      expect(audits.every((a) => a.source === 'SYSTEM' && a.user_id === null)).toBe(true);
+      expect(JSON.stringify(audits)).not.toContain(created.tempPassword);
+
+      // Duplicate username fails without writing extra audit rows
+      const beforeAuditCount = audits.length;
+      await expect(
+        createAdminUser(testApp.db, auditService, {
+          username: 'cli.admin',
+          fullName: 'Duplicate CLI',
+        }),
+      ).rejects.toThrow();
+      const afterAudits = await testApp.db
+        .select()
+        .from(auditLog)
+        .where(eq(auditLog.entity_id, String(created.userId)));
+      expect(afterAudits).toHaveLength(beforeAuditCount);
+
+      // A8: CLI missing both DATABASE_URL and PGLITE_DIR -> non-zero exit, clear error, creates nothing
+      let out1 = '';
+      let err1 = '';
+      const codeMissingDb = await runCreateAdminCli(
+        ['--username', 'cli.nodb', '--full-name', 'No DB'],
+        { NODE_ENV: 'development' },
+        {
+          stdout: (s) => {
+            out1 += s;
+          },
+          stderr: (s) => {
+            err1 += s;
+          },
+        },
+      );
+      expect(codeMissingDb).toBe(1);
+      expect(out1).toBe('');
+      expect(err1).toMatch(/DATABASE_URL.*PGLITE_DIR/);
+
+      // A8: CLI invalid arguments -> non-zero exit
+      let err2 = '';
+      const codeBadArgs = await runCreateAdminCli(
+        ['--unknown-flag', 'x'],
+        { NODE_ENV: 'development', PGLITE_DIR: path.join(os.tmpdir(), 'unused-pglite-dir') },
+        {
+          stdout: () => {},
+          stderr: (s) => {
+            err2 += s;
+          },
+        },
+      );
+      expect(codeBadArgs).toBe(1);
+      expect(err2.length).toBeGreaterThan(0);
+
+      // A8: Simulated DB error containing raw password_hash -> never printed to stderr, prints fixed message + PG code
+      const secretHashSentinel = '$argon2id$v=19$m=19456,t=2,p=1$SUPER_SECRET_HASH_SENTINEL_12345';
+      let err3 = '';
+      const codeDbErr = await runCreateAdminCli(
+        ['--username', 'cli.dberr', '--full-name', 'DB Err'],
+        { NODE_ENV: 'development', PGLITE_DIR: path.join(os.tmpdir(), 'unused-pglite-dir-2') },
+        {
+          stdout: () => {},
+          stderr: (s) => {
+            err3 += s;
+          },
+          createDbFn: () =>
+            Promise.resolve({
+              db: testApp.db,
+              migrate: () => Promise.resolve(),
+              close: () => Promise.resolve(),
+            }),
+          createAdminFn: () => {
+            const dbErr = new Error(
+              `Failed query: insert into "user" values ('cli.dberr', '${secretHashSentinel}')`,
+            );
+            (dbErr as Error & { cause?: unknown }).cause = { code: '23514' };
+            return Promise.reject(dbErr);
+          },
+        },
+      );
+      expect(codeDbErr).toBe(1);
+      expect(err3).not.toContain(secretHashSentinel);
+      expect(err3).toContain('23514');
+
+      // A8: End-to-end runCreateAdminCli with temporary PGLITE_DIR creates user cleanly
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vpm-cli-admin-'));
+      try {
+        let outOk = '';
+        let errOk = '';
+        const codeOk = await runCreateAdminCli(
+          ['--', '--username', 'cli.e2e', '--full-name', 'CLI E2E Admin'],
+          { NODE_ENV: 'development', PGLITE_DIR: tmpDir },
+          {
+            stdout: (s) => {
+              outOk += s;
+            },
+            stderr: (s) => {
+              errOk += s;
+            },
+          },
+        );
+        expect(codeOk).toBe(0);
+        expect(errOk).toBe('');
+        expect(outOk).toContain('cli.e2e');
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+  },
+);

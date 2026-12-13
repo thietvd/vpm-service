@@ -3,9 +3,6 @@ import { z } from 'zod';
 export const STATION_TYPES = ['OPT', 'BRANCH'] as const;
 export type StationType = (typeof STATION_TYPES)[number];
 
-export const M1_STATION_ERROR_CODES = ['STATION_CYCLE'] as const;
-export type M1StationErrorCode = (typeof M1_STATION_ERROR_CODES)[number];
-
 const PG_INT_MAX = 2_147_483_647;
 
 const stationIdSchema = z.number().int().min(1).max(PG_INT_MAX);

@@ -189,17 +189,18 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
     expect(afterAdd.status).toBe(200);
     expect(afterAdd.body).toEqual({ ok: true });
 
-    // Audit log recorded the role modification
-    const roleAudits = await testApp.db
+    // Audit log recorded adding sla.manage (old_value vs new_value)
+    const roleAuditsAfterAdd = await testApp.db
       .select()
       .from(auditLog)
       .where(eq(auditLog.entity, 'role'))
       .orderBy(asc(auditLog.id));
-    expect(
-      roleAudits.some(
-        (row) => row.entity_id === String(coordRole!.id) && row.field === 'permissions',
-      ),
-    ).toBe(true);
+    const addPermAudit = roleAuditsAfterAdd.find(
+      (row) => row.entity_id === String(coordRole!.id) && row.field === 'permissions',
+    );
+    expect(addPermAudit).toBeDefined();
+    expect(JSON.parse(addPermAudit!.old_value ?? '[]')).not.toContain('sla.manage');
+    expect(JSON.parse(addPermAudit!.new_value ?? '[]')).toContain('sla.manage');
 
     // Remove sla.manage again -> immediately denied on the same session
     const removeRes = await request(server)
@@ -219,6 +220,20 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
         ],
       });
     expect(removeRes.status).toBe(200);
+
+    // Audit log also recorded removing sla.manage (old_value has sla.manage, new_value does not)
+    const roleAuditsAfterRemove = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.entity, 'role'))
+      .orderBy(asc(auditLog.id));
+    const permAudits = roleAuditsAfterRemove.filter(
+      (row) => row.entity_id === String(coordRole!.id) && row.field === 'permissions',
+    );
+    expect(permAudits.length).toBeGreaterThanOrEqual(2);
+    const removePermAudit = permAudits[permAudits.length - 1]!;
+    expect(JSON.parse(removePermAudit.old_value ?? '[]')).toContain('sla.manage');
+    expect(JSON.parse(removePermAudit.new_value ?? '[]')).not.toContain('sla.manage');
 
     const afterRemove = await request(server)
       .get('/api/v1/test-rbac-probe/sla-only')
@@ -343,5 +358,83 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
           r.new_value === 'REPORT_VIEWER',
       ),
     ).toBe(true);
+  });
+
+  it('prevents non-ADMIN role.manage callers from granting permissions they lack or editing their own role (A3)', async () => {
+    const server = testApp.app.getHttpServer();
+
+    // ADMIN creates a delegated role manager role with role.manage + audit.view only
+    const delegatedRoleRes = await request(server)
+      .post('/api/v1/roles')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        code: 'DELEGATED_ROLE_MGR',
+        name_vi: 'Quản lý vai trò ủy quyền',
+        name_en: 'Delegated Role Manager',
+        permissions: ['role.manage', 'audit.view'],
+      });
+    expect(delegatedRoleRes.status).toBe(201);
+    const delegatedRoleId = (delegatedRoleRes.body as { id: number }).id;
+
+    const delegatedMgr = await createAndLoginUser(testApp.db, server, {
+      username: 'roles.delegated.mgr',
+      all_stations: true,
+      roleCodes: ['DELEGATED_ROLE_MGR'],
+    });
+
+    // Cannot create a role with a permission caller does not hold (settings.manage) -> 403
+    const createEscalate = await request(server)
+      .post('/api/v1/roles')
+      .set('Cookie', delegatedMgr.cookie)
+      .set('X-CSRF-Token', delegatedMgr.csrfToken)
+      .send({
+        code: 'ESCALATED_ROLE',
+        name_vi: 'Leo thang',
+        name_en: 'Escalated',
+        permissions: ['audit.view', 'settings.manage'],
+      });
+    expect(createEscalate.status).toBe(403);
+    expect(createEscalate.body).toMatchObject({ code: 'FORBIDDEN' });
+
+    // CAN create a role whose permissions are a subset of caller's permissions -> 201
+    const createSubset = await request(server)
+      .post('/api/v1/roles')
+      .set('Cookie', delegatedMgr.cookie)
+      .set('X-CSRF-Token', delegatedMgr.csrfToken)
+      .send({
+        code: 'SUBSET_AUDITOR',
+        name_vi: 'Xem nhật ký',
+        name_en: 'Subset Auditor',
+        permissions: ['audit.view'],
+      });
+    expect(createSubset.status).toBe(201);
+    const subsetRoleId = (createSubset.body as { id: number }).id;
+
+    // Cannot PUT to add a permission caller does not hold (sla.manage) -> 403
+    const putEscalate = await request(server)
+      .put(`/api/v1/roles/${subsetRoleId}`)
+      .set('Cookie', delegatedMgr.cookie)
+      .set('X-CSRF-Token', delegatedMgr.csrfToken)
+      .send({
+        name_vi: 'Xem nhật ký',
+        name_en: 'Subset Auditor',
+        permissions: ['audit.view', 'sla.manage'],
+      });
+    expect(putEscalate.status).toBe(403);
+    expect(putEscalate.body).toMatchObject({ code: 'FORBIDDEN' });
+
+    // Cannot edit a role that the caller themselves currently holds -> 403
+    const editOwnRole = await request(server)
+      .put(`/api/v1/roles/${delegatedRoleId}`)
+      .set('Cookie', delegatedMgr.cookie)
+      .set('X-CSRF-Token', delegatedMgr.csrfToken)
+      .send({
+        name_vi: 'Đổi tên chính mình',
+        name_en: 'Rename Own Role',
+        permissions: ['role.manage', 'audit.view'],
+      });
+    expect(editOwnRole.status).toBe(403);
+    expect(editOwnRole.body).toMatchObject({ code: 'FORBIDDEN' });
   });
 });

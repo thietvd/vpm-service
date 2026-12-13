@@ -1,5 +1,8 @@
+import { sql } from 'drizzle-orm';
 import { PgDatabase } from 'drizzle-orm/pg-core';
 import { expect, vi } from 'vitest';
+import type { Db } from '../../src/db/client.js';
+import { extractRows } from '../../src/db/pg-utils.js';
 
 function extractSqlText(query: unknown): string {
   if (typeof query === 'string') {
@@ -29,33 +32,71 @@ function extractSqlText(query: unknown): string {
 }
 
 /**
- * Forces two concurrent transactions that perform a check-then-write guarded by
- * `pg_advisory_xact_lock` to overlap on PostgreSQL (`api-postgres`), and verifies
- * on both PGlite and PostgreSQL that the advisory lock is acquired before the
- * guarded check query.
+ * Deterministic concurrency barrier for check-then-write operations guarded by
+ * `pg_advisory_xact_lock(classid, objid)`.
  *
- * If the advisory lock is removed:
- * - On PostgreSQL: the barrier releases both transactions right after their check
- *   queries so both see stale state and both write (test fails).
- * - On PGlite: `advisoryLockCount` assertion fails immediately (test fails).
+ * Never auto-releases on timeout: hitting the deadline fails the test.
+ * - On PostgreSQL (`TEST_DATABASE_URL`): pauses transaction 1 after its check query
+ *   until EITHER (a) `pg_locks` confirms transaction 2 is actively waiting (`granted = false`)
+ *   on the advisory lock, OR (b) transaction 2 breaches into the check query (proving no lock
+ *   exists, causing both transactions to write with stale reads and failing the test).
+ * - On PGlite (single-connection): verifies both transactions execute `pg_advisory_xact_lock`
+ *   strictly before their check query (ordered per transaction).
  */
 export async function raceWithAdvisoryLockBarrier<T>(
   opts: {
+    db: Db;
+    lockKey: readonly [number, number];
     checkSqlMarker: string;
-    holdMs?: number;
+    timeoutMs?: number;
   },
   first: () => PromiseLike<T>,
   second: () => PromiseLike<T>,
 ): Promise<[T, T]> {
   const isPostgres = Boolean(process.env['TEST_DATABASE_URL']);
-  const holdMs = opts.holdMs ?? 200;
-  const secondEnteredCheck = Promise.withResolvers<void>();
+  const timeoutMs = opts.timeoutMs ?? 5000;
 
-  const events: Array<'lock' | 'check'> = [];
+  const releaseFirst = Promise.withResolvers<void>();
+  let observedWaiterInPgLocks = false;
+  let secondBreachedCheck = false;
   let checkCount = 0;
+  let lockCount = 0;
+  const events: Array<'lock' | 'check'> = [];
+  let stopPolling = false;
 
   // eslint-disable-next-line @typescript-eslint/unbound-method
   const originalExecute = PgDatabase.prototype.execute;
+
+  async function pollPgLocksForWaiter(): Promise<void> {
+    const [classId, objId] = opts.lockKey;
+    const lockProbeQuery = sql`
+      SELECT COUNT(*)::int AS waiting
+      FROM pg_locks
+      WHERE locktype = 'advisory'
+        AND classid = ${classId}
+        AND objid = ${objId}
+        AND granted = false
+    `;
+    const deadline = Date.now() + timeoutMs;
+    while (!stopPolling && Date.now() < deadline) {
+      const res: unknown = await originalExecute.call(opts.db as never, lockProbeQuery as never);
+      const waiting = Number(extractRows<{ waiting: number | string }>(res)[0]?.waiting ?? 0);
+      if (waiting > 0) {
+        observedWaiterInPgLocks = true;
+        releaseFirst.resolve();
+        return;
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 15));
+    }
+    if (!stopPolling) {
+      releaseFirst.reject(
+        new Error(
+          `Concurrency barrier timed out after ${timeoutMs}ms waiting for transaction 2 to queue on advisory lock (${classId}, ${objId})`,
+        ),
+      );
+    }
+  }
+
   const spy = vi.spyOn(PgDatabase.prototype, 'execute').mockImplementation(function (
     this: PgDatabase<never>,
     query: unknown,
@@ -65,6 +106,7 @@ export async function raceWithAdvisoryLockBarrier<T>(
     const isCheck = sqlText.includes(opts.checkSqlMarker.toLowerCase());
 
     if (isAdvisoryLock) {
+      lockCount += 1;
       events.push('lock');
     }
 
@@ -76,22 +118,16 @@ export async function raceWithAdvisoryLockBarrier<T>(
     const origThen = raw.then.bind(raw);
     raw.then = function (onFulfilled, onRejected) {
       return origThen(async (result) => {
-        events.push('check');
         checkCount += 1;
+        events.push('check');
         if (isPostgres) {
           if (checkCount === 1) {
-            // Hold the first transaction after its check read, before its write.
-            // If no advisory lock serializes the transactions, the second transaction
-            // will enter the check immediately, resolving `secondEnteredCheck` so
-            // both proceed concurrently with stale reads. If properly locked, the
-            // second transaction blocks on `pg_advisory_xact_lock` until this hold
-            // ends and the first transaction commits.
-            await Promise.race([
-              secondEnteredCheck.promise,
-              new Promise<void>((resolve) => setTimeout(resolve, holdMs)),
-            ]);
-          } else if (checkCount === 2) {
-            secondEnteredCheck.resolve();
+            void pollPgLocksForWaiter();
+            await releaseFirst.promise;
+          } else if (checkCount === 2 && !observedWaiterInPgLocks) {
+            secondBreachedCheck = true;
+            stopPolling = true;
+            releaseFirst.resolve();
           }
         }
         return onFulfilled ? onFulfilled(result) : (result as never);
@@ -103,14 +139,20 @@ export async function raceWithAdvisoryLockBarrier<T>(
 
   try {
     const results = await Promise.all([first(), second()]);
-    const lockCount = events.filter((e) => e === 'lock').length;
     expect(lockCount).toBeGreaterThanOrEqual(2);
     expect(checkCount).toBeGreaterThanOrEqual(2);
-    // Advisory lock must be acquired before the first check query.
     expect(events[0]).toBe('lock');
+    if (isPostgres) {
+      expect(secondBreachedCheck).toBe(false);
+      expect(observedWaiterInPgLocks).toBe(true);
+    } else {
+      // On single-connection PGlite, transactions execute sequentially: lock -> check -> lock -> check
+      expect(events.slice(0, 4)).toEqual(['lock', 'check', 'lock', 'check']);
+    }
     return results;
   } finally {
-    secondEnteredCheck.resolve();
+    stopPolling = true;
+    releaseFirst.resolve();
     spy.mockRestore();
   }
 }

@@ -27,6 +27,21 @@ export const M1_AUTH_ERROR_CODES = [
 
 export type M1AuthErrorCode = (typeof M1_AUTH_ERROR_CODES)[number];
 
+export const M1_ROLE_ERROR_CODES = ['ROLE_PROTECTED', 'ROLE_NOT_FOUND'] as const;
+export type M1RoleErrorCode = (typeof M1_ROLE_ERROR_CODES)[number];
+
+export const M1_STATION_ERROR_CODES = ['STATION_CYCLE'] as const;
+export type M1StationErrorCode = (typeof M1_STATION_ERROR_CODES)[number];
+
+export const M1_USER_ERROR_CODES = [
+  'SIGNER_CUSTOMER_REQUIRED',
+  'SIGNER_NO_STATIONS',
+  'SIGNER_ROLE_EXCLUSIVE',
+  'CUSTOMER_ONLY_FOR_SIGNER',
+  'LAST_ADMIN',
+] as const;
+export type M1UserErrorCode = (typeof M1_USER_ERROR_CODES)[number];
+
 export interface ApiErrorBody {
   code: string;
   message: string;

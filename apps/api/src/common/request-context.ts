@@ -1,8 +1,16 @@
+import { ApiError } from './errors.js';
+
 export type AuditSource = 'WEB' | 'APP' | 'SYSTEM' | 'EMAIL';
 
 export interface AuditActor {
   userId: number | null;
   source: AuditSource;
+}
+
+export interface WriteCaller {
+  userId: number;
+  sessionId: string;
+  actor: AuditActor;
 }
 
 export interface AuthenticatedUser {
@@ -31,5 +39,16 @@ export function actorFrom(req: RequestWithActor): AuditActor {
   return {
     userId: req.user?.id ?? null,
     source,
+  };
+}
+
+export function callerFrom(req: RequestWithActor): WriteCaller {
+  if (!req.user || typeof req.user.sessionId !== 'string' || req.user.sessionId.length === 0) {
+    throw new ApiError(401, 'UNAUTHENTICATED', 'Authentication required');
+  }
+  return {
+    userId: req.user.id,
+    sessionId: req.user.sessionId,
+    actor: actorFrom(req),
   };
 }

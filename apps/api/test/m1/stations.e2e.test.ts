@@ -176,7 +176,12 @@ describe('M1 Stations & Cycle Protection (e2e)', { timeout: 15_000 }, () => {
       });
     expect(roleRes.status).toBe(201);
 
-    const dn = await insertTestStation(testApp.db, { name: 'DN-Scope', type: 'OPT' });
+    const dnParent = await insertTestStation(testApp.db, { name: 'DN-Parent', type: 'OPT' });
+    const dn = await insertTestStation(testApp.db, {
+      name: 'DN-Scope',
+      type: 'BRANCH',
+      parent_id: dnParent.id,
+    });
     const ct = await insertTestStation(testApp.db, { name: 'CT-OutOfScope', type: 'OPT' });
 
     const localMgr = await createAndLoginUser(testApp.db, server, {
@@ -184,6 +189,27 @@ describe('M1 Stations & Cycle Protection (e2e)', { timeout: 15_000 }, () => {
       roleCodes: ['STATION_ADMIN_LOCAL'],
       stationIds: [dn.id],
     });
+
+    // A11: Can edit name/active of root-of-scope station when parent_id is unchanged (even though parent is out of scope)
+    const editSameParent = await request(server)
+      .put(`/api/v1/stations/${dn.id}`)
+      .set('Cookie', localMgr.cookie)
+      .set('X-CSRF-Token', localMgr.csrfToken)
+      .send({
+        parent_id: dnParent.id,
+        name: 'DN-Scope-Renamed',
+        type: 'BRANCH',
+        province: 'Đà Nẵng',
+        city: 'Đà Nẵng',
+        active: true,
+      });
+    expect(editSameParent.status).toBe(200);
+    expect((editSameParent.body as { name: string; parent_id: number }).name).toBe(
+      'DN-Scope-Renamed',
+    );
+    expect((editSameParent.body as { name: string; parent_id: number }).parent_id).toBe(
+      dnParent.id,
+    );
 
     // Cannot create root station without all_stations
     const rootRes = await request(server)
@@ -234,7 +260,11 @@ describe('M1 Stations & Cycle Protection (e2e)', { timeout: 15_000 }, () => {
     const stB = await insertTestStation(testApp.db, { name: 'Race-B', type: 'OPT' });
 
     const [resA, resB] = await raceWithAdvisoryLockBarrier(
-      { checkSqlMarker: 'recursive ancestors' },
+      {
+        db: testApp.db,
+        lockKey: [1001, 1],
+        checkSqlMarker: 'recursive ancestors',
+      },
       () =>
         request(server)
           .put(`/api/v1/stations/${stA.id}`)

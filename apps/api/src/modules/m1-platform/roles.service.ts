@@ -9,12 +9,13 @@ import {
 } from '@vpm/shared';
 import { asc, eq } from 'drizzle-orm';
 import { ApiError } from '../../common/errors.js';
-import type { AuditActor } from '../../common/request-context.js';
+import type { WriteCaller } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
 import { getPgError } from '../../db/pg-utils.js';
 import { auditDiff } from './core/audit-diff.js';
 import { AuditService } from './core/audit.service.js';
+import { CallerVerificationService } from './core/caller-verification.service.js';
 import { canonicalizePermissions } from './core/permission.service.js';
 import { rolePermissions, roles } from './schema.js';
 
@@ -56,6 +57,7 @@ export class RolesService {
   constructor(
     @Inject(DB) private readonly db: Db,
     private readonly auditService: AuditService,
+    private readonly callerVerification: CallerVerificationService,
   ) {}
 
   async list(): Promise<RoleDto[]> {
@@ -83,13 +85,33 @@ export class RolesService {
     );
   }
 
-  async create(input: CreateRoleInput, actor: AuditActor): Promise<RoleDto> {
+  async create(input: CreateRoleInput, caller: WriteCaller): Promise<RoleDto> {
     const code = input.code.normalize('NFC').trim();
     const nameVi = input.name_vi.normalize('NFC').trim();
     const nameEn = input.name_en.normalize('NFC').trim();
     const permissions = canonicalizePermissions(input.permissions);
 
     return this.db.transaction(async (tx) => {
+      const { callerIsAdmin, callerPermissions } = await this.callerVerification.verifyInTx(
+        tx,
+        caller,
+        ['role.manage'],
+      );
+
+      // A3: Non-ADMIN callers cannot grant any permission they do not themselves hold.
+      if (!callerIsAdmin) {
+        const callerPermSet = new Set<Permission>(callerPermissions);
+        for (const perm of permissions) {
+          if (!callerPermSet.has(perm)) {
+            throw new ApiError(
+              403,
+              'FORBIDDEN',
+              'Cannot grant a permission that the caller does not hold',
+            );
+          }
+        }
+      }
+
       const now = new Date();
       let created: typeof roles.$inferSelect | undefined;
       try {
@@ -100,9 +122,9 @@ export class RolesService {
             name_vi: nameVi,
             name_en: nameEn,
             created_at: now,
-            created_by: actor.userId,
+            created_by: caller.userId,
             updated_at: now,
-            updated_by: actor.userId,
+            updated_by: caller.userId,
           })
           .returning();
       } catch (err: unknown) {
@@ -123,9 +145,9 @@ export class RolesService {
             role_id: created.id,
             permission,
             created_at: now,
-            created_by: actor.userId,
+            created_by: caller.userId,
             updated_at: now,
-            updated_by: actor.userId,
+            updated_by: caller.userId,
           })),
         );
       }
@@ -134,19 +156,24 @@ export class RolesService {
         ...created,
         permissions,
       });
-      await this.auditService.write(tx, actor, diff);
+      await this.auditService.write(tx, caller.actor, diff);
 
       return toRoleDto(created, permissions);
     });
   }
 
-  async update(id: number, input: UpdateRoleInput, actor: AuditActor): Promise<RoleDto> {
+  async update(id: number, input: UpdateRoleInput, caller: WriteCaller): Promise<RoleDto> {
     const nameVi = input.name_vi.normalize('NFC').trim();
     const nameEn = input.name_en.normalize('NFC').trim();
     const nextPermissions = canonicalizePermissions(input.permissions);
 
     return this.db.transaction(async (tx) => {
-      const [existing] = await tx.select().from(roles).where(eq(roles.id, id)).for('update');
+      const { callerIsAdmin, callerRoles, callerPermissions, lockedRoles } =
+        await this.callerVerification.verifyInTx(tx, caller, ['role.manage'], {
+          lockRoleIdsForUpdate: [id],
+        });
+
+      const existing = lockedRoles.get(id);
       if (!existing) {
         throw new ApiError(404, 'NOT_FOUND', 'Role not found');
       }
@@ -160,6 +187,24 @@ export class RolesService {
         .from(rolePermissions)
         .where(eq(rolePermissions.role_id, id));
       const beforePermissions = canonicalizePermissions(existingPermRows.map((r) => r.permission));
+
+      // A3: Non-ADMIN callers cannot edit a role they currently hold, nor add permissions they lack.
+      if (!callerIsAdmin) {
+        if (callerRoles.includes(existing.code)) {
+          throw new ApiError(403, 'FORBIDDEN', 'Cannot modify a role assigned to yourself');
+        }
+        const beforePermSet = new Set<Permission>(beforePermissions);
+        const callerPermSet = new Set<Permission>(callerPermissions);
+        for (const perm of nextPermissions) {
+          if (!beforePermSet.has(perm) && !callerPermSet.has(perm)) {
+            throw new ApiError(
+              403,
+              'FORBIDDEN',
+              'Cannot add a permission that the caller does not hold',
+            );
+          }
+        }
+      }
 
       const unchanged =
         existing.name_vi === nameVi &&
@@ -177,7 +222,7 @@ export class RolesService {
           name_vi: nameVi,
           name_en: nameEn,
           updated_at: now,
-          updated_by: actor.userId,
+          updated_by: caller.userId,
         })
         .where(eq(roles.id, id))
         .returning();
@@ -194,9 +239,9 @@ export class RolesService {
               role_id: id,
               permission,
               created_at: now,
-              created_by: actor.userId,
+              created_by: caller.userId,
               updated_at: now,
-              updated_by: actor.userId,
+              updated_by: caller.userId,
             })),
           );
         }
@@ -208,7 +253,7 @@ export class RolesService {
         { ...existing, permissions: beforePermissions },
         { ...updated, permissions: nextPermissions },
       );
-      await this.auditService.write(tx, actor, diff);
+      await this.auditService.write(tx, caller.actor, diff);
 
       return toRoleDto(updated, nextPermissions);
     });

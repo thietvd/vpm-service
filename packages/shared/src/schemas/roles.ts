@@ -3,9 +3,6 @@ import { PERMISSIONS, type Permission } from '../permissions.js';
 
 export const ROLE_CODE_RE = /^[A-Z][A-Z0-9_]{1,31}$/;
 
-export const M1_ROLE_ERROR_CODES = ['ROLE_PROTECTED', 'ROLE_NOT_FOUND'] as const;
-export type M1RoleErrorCode = (typeof M1_ROLE_ERROR_CODES)[number];
-
 export const permissionSchema = z.enum(PERMISSIONS);
 
 export const roleCodeSchema = z

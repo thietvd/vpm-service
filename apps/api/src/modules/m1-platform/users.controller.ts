@@ -2,17 +2,19 @@ import { Body, Controller, Get, HttpCode, Param, Post, Put, Query, Req } from '@
 import {
   createUserSchema,
   listUsersQuerySchema,
+  resetPasswordBodySchema,
   updateUserSchema,
   type CreateUserInput,
   type CreateUserResponse,
   type ListUsersQuery,
   type Page,
+  type ResetPasswordBody,
   type ResetPasswordResponse,
   type UpdateUserInput,
   type UserDto,
 } from '@vpm/shared';
 import { ApiError } from '../../common/errors.js';
-import { actorFrom } from '../../common/request-context.js';
+import { callerFrom } from '../../common/request-context.js';
 import { ZodValidationPipe } from '../../common/zod.pipe.js';
 import { idParamSchema } from '../../db/pg-utils.js';
 import type { AuthenticatedRequest } from './core/auth.guard.js';
@@ -51,7 +53,7 @@ export class UsersController {
     @Body(new ZodValidationPipe(createUserSchema)) body: CreateUserInput,
     @Req() req: AuthenticatedRequest,
   ): Promise<CreateUserResponse> {
-    return this.usersService.create(body, actorFrom(req));
+    return this.usersService.create(body, callerFrom(req));
   }
 
   @Put(':id')
@@ -60,15 +62,16 @@ export class UsersController {
     @Body(new ZodValidationPipe(updateUserSchema)) body: UpdateUserInput,
     @Req() req: AuthenticatedRequest,
   ): Promise<UserDto> {
-    return this.usersService.update(id, body, actorFrom(req));
+    return this.usersService.update(id, body, callerFrom(req));
   }
 
   @Post(':id/reset-password')
   @HttpCode(200)
   async resetPassword(
     @Param('id', new ZodValidationPipe(idParamSchema)) id: number,
+    @Body(new ZodValidationPipe(resetPasswordBodySchema)) _body: ResetPasswordBody,
     @Req() req: AuthenticatedRequest,
   ): Promise<ResetPasswordResponse> {
-    return this.usersService.resetPassword(id, actorFrom(req));
+    return this.usersService.resetPassword(id, callerFrom(req));
   }
 }

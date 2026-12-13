@@ -7,7 +7,7 @@ import {
   type UpdateStationInput,
 } from '@vpm/shared';
 import { ApiError } from '../../common/errors.js';
-import { actorFrom } from '../../common/request-context.js';
+import { callerFrom } from '../../common/request-context.js';
 import { ZodValidationPipe } from '../../common/zod.pipe.js';
 import { idParamSchema } from '../../db/pg-utils.js';
 import type { AuthenticatedRequest } from './core/auth.guard.js';
@@ -32,7 +32,7 @@ export class StationsController {
     @Body(new ZodValidationPipe(createStationSchema)) body: CreateStationInput,
     @Req() req: AuthenticatedRequest,
   ): Promise<StationDto> {
-    return this.stationsService.create(body, actorFrom(req));
+    return this.stationsService.create(body, callerFrom(req));
   }
 
   @RequirePermission('station.manage')
@@ -42,6 +42,6 @@ export class StationsController {
     @Body(new ZodValidationPipe(updateStationSchema)) body: UpdateStationInput,
     @Req() req: AuthenticatedRequest,
   ): Promise<StationDto> {
-    return this.stationsService.update(id, body, actorFrom(req));
+    return this.stationsService.update(id, body, callerFrom(req));
   }
 }

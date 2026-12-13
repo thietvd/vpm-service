@@ -2,16 +2,6 @@ import { z } from 'zod';
 import { pageQuerySchema } from '../api.js';
 import { USER_LOCALES, type UserLocale } from './me.js';
 
-export const M1_USER_ERROR_CODES = [
-  'SIGNER_CUSTOMER_REQUIRED',
-  'SIGNER_NO_STATIONS',
-  'SIGNER_ROLE_EXCLUSIVE',
-  'CUSTOMER_ONLY_FOR_SIGNER',
-  'LAST_ADMIN',
-] as const;
-
-export type M1UserErrorCode = (typeof M1_USER_ERROR_CODES)[number];
-
 const PG_INT_MAX = 2_147_483_647;
 
 const pgIntIdSchema = z.number().int().min(1).max(PG_INT_MAX);
@@ -51,33 +41,58 @@ export const listUsersQuerySchema = pageQuerySchema.extend({
 
 export type ListUsersQuery = z.infer<typeof listUsersQuerySchema>;
 
-export const createUserSchema = z.strictObject({
-  username: z.string().trim().min(1).max(128),
-  full_name: z.string().trim().min(1).max(200),
-  email: nullableEmailField.optional().default(null),
-  phone: nullablePhoneField.optional().default(null),
-  locale: z.enum(USER_LOCALES).optional().default('vi'),
-  role_codes: z.array(z.string().trim().min(1).max(32)).max(50),
-  station_ids: z.array(pgIntIdSchema).max(500).optional().default([]),
-  all_stations: z.boolean().optional().default(false),
-  customer_id: pgIntIdSchema.nullable().optional().default(null),
-});
+function enforceInternalUserHasStation(
+  val: { role_codes: string[]; station_ids: number[]; all_stations: boolean },
+  ctx: z.RefinementCtx,
+): void {
+  const hasSigner = val.role_codes.includes('CUSTOMER_SIGNER');
+  if (!hasSigner && !val.all_stations && val.station_ids.length === 0) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['station_ids'],
+      message: 'Internal user must have all_stations=true or at least one station_id',
+    });
+  }
+}
+
+export const createUserSchema = z
+  .strictObject({
+    username: z.string().trim().min(1).max(128),
+    full_name: z.string().trim().min(1).max(200),
+    email: nullableEmailField.optional().default(null),
+    phone: nullablePhoneField.optional().default(null),
+    locale: z.enum(USER_LOCALES).optional().default('vi'),
+    role_codes: z.array(z.string().trim().min(1).max(32)).max(50),
+    station_ids: z.array(pgIntIdSchema).max(500).optional().default([]),
+    all_stations: z.boolean().optional().default(false),
+    customer_id: pgIntIdSchema.nullable().optional().default(null),
+  })
+  .superRefine(enforceInternalUserHasStation);
 
 export type CreateUserInput = z.infer<typeof createUserSchema>;
 
-export const updateUserSchema = z.strictObject({
-  full_name: z.string().trim().min(1).max(200),
-  email: nullableEmailField.optional().default(null),
-  phone: nullablePhoneField.optional().default(null),
-  locale: z.enum(USER_LOCALES),
-  role_codes: z.array(z.string().trim().min(1).max(32)).max(50),
-  station_ids: z.array(pgIntIdSchema).max(500),
-  all_stations: z.boolean(),
-  customer_id: pgIntIdSchema.nullable().optional().default(null),
-  locked: z.boolean(),
-});
+export const updateUserSchema = z
+  .strictObject({
+    full_name: z.string().trim().min(1).max(200),
+    email: nullableEmailField.optional().default(null),
+    phone: nullablePhoneField.optional().default(null),
+    locale: z.enum(USER_LOCALES),
+    role_codes: z.array(z.string().trim().min(1).max(32)).max(50),
+    station_ids: z.array(pgIntIdSchema).max(500),
+    all_stations: z.boolean(),
+    customer_id: pgIntIdSchema.nullable().optional().default(null),
+    locked: z.boolean(),
+  })
+  .superRefine(enforceInternalUserHasStation);
 
 export type UpdateUserInput = z.infer<typeof updateUserSchema>;
+
+export const resetPasswordBodySchema = z.preprocess(
+  (val) => (val === undefined ? {} : val),
+  z.strictObject({}),
+);
+
+export type ResetPasswordBody = z.infer<typeof resetPasswordBodySchema>;
 
 export interface UserDto {
   id: number;

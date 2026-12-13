@@ -5,6 +5,7 @@ import {
   type CreateUserResponse,
   type ListUsersQuery,
   type Page,
+  type Permission,
   type ResetPasswordResponse,
   type UpdateUserInput,
   type UserDto,
@@ -12,7 +13,7 @@ import {
 } from '@vpm/shared';
 import { and, asc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm';
 import { ApiError } from '../../common/errors.js';
-import type { AuditActor } from '../../common/request-context.js';
+import type { WriteCaller } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
 import {
@@ -24,10 +25,12 @@ import {
 } from '../../db/pg-utils.js';
 import { auditDiff } from './core/audit-diff.js';
 import { AuditService } from './core/audit.service.js';
+import { CallerVerificationService } from './core/caller-verification.service.js';
 import { generateTempPassword, hashPassword } from './core/password.js';
+import { PermissionService } from './core/permission.service.js';
 import { ScopeService, inScope, type UserScope } from './core/scope.service.js';
 import { SessionService } from './core/session.service.js';
-import { roles, stations, userRoles, userStations, users } from './schema.js';
+import { rolePermissions, roles, stations, userRoles, userStations, users } from './schema.js';
 
 interface PublicUserRow {
   id: number;
@@ -68,13 +71,20 @@ function toUserDto(row: PublicUserRow, roleCodes: string[], stationIds: number[]
   };
 }
 
-function validateSignerRules(
+function validateUserRules(
   roleCodes: readonly string[],
   stationIds: readonly number[],
   allStations: boolean,
   customerId: number | null,
 ): void {
   const hasSigner = roleCodes.includes('CUSTOMER_SIGNER');
+  if (!hasSigner && !allStations && stationIds.length === 0) {
+    throw new ApiError(
+      400,
+      'VALIDATION_FAILED',
+      'Internal user must have all_stations=true or at least one station_id',
+    );
+  }
   if (hasSigner && roleCodes.length > 1) {
     throw new ApiError(
       422,
@@ -140,6 +150,8 @@ export class UsersService {
     private readonly auditService: AuditService,
     private readonly sessionService: SessionService,
     private readonly scopeService: ScopeService,
+    private readonly permissionService: PermissionService,
+    private readonly callerVerification: CallerVerificationService,
   ) {}
 
   private async loadRelationsForUsers(
@@ -218,16 +230,60 @@ export class UsersService {
     return map;
   }
 
+  /**
+   * A2: Non-ADMIN callers may only assign roles whose effective permissions are a subset of the
+   * caller's own live permissions, and may never assign ADMIN.
+   */
+  private async assertCanAssignAddedRoles(
+    addedRoleCodes: string[],
+    roleIdMap: Map<string, number>,
+    callerIsAdmin: boolean,
+    callerPermissions: Permission[],
+    tx: Db,
+  ): Promise<void> {
+    if (callerIsAdmin || addedRoleCodes.length === 0) {
+      return;
+    }
+
+    if (addedRoleCodes.includes('ADMIN')) {
+      throw new ApiError(403, 'FORBIDDEN', 'Only ADMIN can assign the ADMIN role');
+    }
+
+    const addedRoleIds = addedRoleCodes
+      .map((code) => roleIdMap.get(code))
+      .filter((rid): rid is number => rid !== undefined);
+
+    if (addedRoleIds.length === 0) {
+      return;
+    }
+
+    const permRows = await tx
+      .select({ permission: rolePermissions.permission })
+      .from(rolePermissions)
+      .where(inArray(rolePermissions.role_id, addedRoleIds));
+
+    const callerPermSet = new Set<string>(callerPermissions);
+    for (const row of permRows) {
+      if (!callerPermSet.has(row.permission)) {
+        throw new ApiError(
+          403,
+          'FORBIDDEN',
+          'Cannot assign a role containing permissions the caller does not hold',
+        );
+      }
+    }
+  }
+
   private async verifyStationsExistAndInScope(
     stationIds: number[],
-    callerScope: UserScope | null,
+    callerScope: UserScope,
     tx: Db,
   ): Promise<void> {
     if (stationIds.length === 0) {
       return;
     }
 
-    if (callerScope && !callerScope.allStations) {
+    if (!callerScope.allStations) {
       for (const sid of stationIds) {
         if (!inScope(callerScope, sid)) {
           throw new ApiError(404, 'NOT_FOUND', 'Station not found');
@@ -246,175 +302,234 @@ export class UsersService {
   }
 
   async list(query: ListUsersQuery, callerUserId: number): Promise<Page<UserDto>> {
-    const callerScope = await this.scopeService.forUser(callerUserId);
+    // A6: Read caller roles/scope, filter validation, total count, users, and relations on one
+    // consistent repeatable-read read-only snapshot.
+    return this.db.transaction(
+      async (tx) => {
+        const callerRoles = await this.permissionService.rolesOf(callerUserId, tx);
+        const callerIsAdmin = callerRoles.includes('ADMIN');
+        const callerScope = await this.scopeService.forUser(callerUserId, tx);
 
-    const conditions: SQL[] = [];
+        // B2: Filter station_id outside caller scope or non-existent -> 404 NOT_FOUND.
+        if (query.station_id !== undefined) {
+          const [st] = await tx
+            .select({ id: stations.id })
+            .from(stations)
+            .where(eq(stations.id, query.station_id))
+            .limit(1);
+          if (!st || !inScope(callerScope, st.id)) {
+            throw new ApiError(404, 'NOT_FOUND', 'Station not found');
+          }
+        }
 
-    // Enforce caller station scope directly in SQL (never fetch all rows and filter in JS).
-    if (!callerScope.allStations) {
-      if (callerScope.stationIds.length === 0) {
-        return { total: 0, items: [] };
-      }
-      const allowedList = sql.join(
-        callerScope.stationIds.map((id) => sql`${id}`),
-        sql`, `,
-      );
-      conditions.push(eq(users.all_stations, false));
-      conditions.push(isNull(users.customer_id));
-      conditions.push(
-        sql`NOT EXISTS (
-          SELECT 1
-          FROM "user_role" ur
-          INNER JOIN "role" r ON r.id = ur.role_id
-          WHERE ur.user_id = ${users.id} AND r.code = 'CUSTOMER_SIGNER'
-        )`,
-      );
-      conditions.push(
-        sql`EXISTS (
-          SELECT 1
-          FROM "user_station" us
-          WHERE us.user_id = ${users.id} AND us.station_id IN (${allowedList})
-        )`,
-      );
-      conditions.push(
-        sql`NOT EXISTS (
-          SELECT 1
-          FROM "user_station" us
-          WHERE us.user_id = ${users.id} AND us.station_id NOT IN (${allowedList})
-        )`,
-      );
-    }
+        const conditions: SQL[] = [];
 
-    if (query.q !== undefined) {
-      const escaped = escapeLikePattern(query.q.normalize('NFC'));
-      const pattern = `%${escaped}%`;
-      conditions.push(
-        sql`(${users.username} ILIKE ${pattern} ESCAPE '\\' OR ${users.full_name} ILIKE ${pattern} ESCAPE '\\')`,
-      );
-    }
+        // A1: Non-ADMIN callers never see ADMIN accounts.
+        if (!callerIsAdmin) {
+          conditions.push(
+            sql`NOT EXISTS (
+              SELECT 1
+              FROM "user_role" ur
+              INNER JOIN "role" r ON r.id = ur.role_id
+              WHERE ur.user_id = ${users.id} AND r.code = 'ADMIN'
+            )`,
+          );
+        }
 
-    if (query.role !== undefined) {
-      const roleCode = query.role.normalize('NFC').trim();
-      conditions.push(
-        sql`EXISTS (
-          SELECT 1
-          FROM "user_role" ur
-          INNER JOIN "role" r ON r.id = ur.role_id
-          WHERE ur.user_id = ${users.id} AND r.code = ${roleCode}
-        )`,
-      );
-    }
-
-    if (query.station_id !== undefined) {
-      conditions.push(
-        sql`EXISTS (
-          SELECT 1
-          FROM "user_station" us
-          WHERE us.user_id = ${users.id}
-            AND us.station_id IN (
-              WITH RECURSIVE filter_subtree AS (
-                SELECT id FROM "station" WHERE id = ${query.station_id}
-                UNION
-                SELECT child.id
-                FROM "station" child
-                INNER JOIN filter_subtree parent ON child.parent_id = parent.id
-              )
-              SELECT id FROM filter_subtree
+        // B3: Keep caller station scope inside a recursive CTE subquery in SQL (no expanded param lists).
+        if (!callerScope.allStations) {
+          if (callerScope.stationIds.length === 0) {
+            return { total: 0, items: [] };
+          }
+          const callerStationsSubquery = sql`(
+            WITH RECURSIVE caller_stations AS (
+              SELECT us2.station_id AS id
+              FROM "user_station" us2
+              INNER JOIN "station" s2 ON s2.id = us2.station_id
+              WHERE us2.user_id = ${callerUserId}
+              UNION
+              SELECT c2.id
+              FROM "station" c2
+              INNER JOIN caller_stations p2 ON c2.parent_id = p2.id
             )
-        )`,
-      );
-    }
+            SELECT id FROM caller_stations
+          )`;
 
-    if (query.locked !== undefined) {
-      conditions.push(eq(users.locked, query.locked));
-    }
+          conditions.push(eq(users.all_stations, false));
+          conditions.push(isNull(users.customer_id));
+          conditions.push(
+            sql`NOT EXISTS (
+              SELECT 1
+              FROM "user_role" ur
+              INNER JOIN "role" r ON r.id = ur.role_id
+              WHERE ur.user_id = ${users.id} AND r.code = 'CUSTOMER_SIGNER'
+            )`,
+          );
+          conditions.push(
+            sql`EXISTS (
+              SELECT 1
+              FROM "user_station" us
+              WHERE us.user_id = ${users.id} AND us.station_id IN ${callerStationsSubquery}
+            )`,
+          );
+          conditions.push(
+            sql`NOT EXISTS (
+              SELECT 1
+              FROM "user_station" us
+              WHERE us.user_id = ${users.id} AND us.station_id NOT IN ${callerStationsSubquery}
+            )`,
+          );
+        }
 
-    const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+        if (query.q !== undefined) {
+          const escaped = escapeLikePattern(query.q.normalize('NFC'));
+          const pattern = `%${escaped}%`;
+          conditions.push(
+            sql`(${users.username} ILIKE ${pattern} ESCAPE '\\' OR ${users.full_name} ILIKE ${pattern} ESCAPE '\\')`,
+          );
+        }
 
-    const [countRow] = await this.db
-      .select({ total: sql<number>`COUNT(*)::int` })
-      .from(users)
-      .where(whereClause);
+        if (query.role !== undefined) {
+          const roleCode = query.role.normalize('NFC').trim();
+          conditions.push(
+            sql`EXISTS (
+              SELECT 1
+              FROM "user_role" ur
+              INNER JOIN "role" r ON r.id = ur.role_id
+              WHERE ur.user_id = ${users.id} AND r.code = ${roleCode}
+            )`,
+          );
+        }
 
-    const total = countRow?.total ?? 0;
-    if (total === 0) {
-      return { total: 0, items: [] };
-    }
+        if (query.station_id !== undefined) {
+          conditions.push(
+            sql`EXISTS (
+              SELECT 1
+              FROM "user_station" us
+              WHERE us.user_id = ${users.id}
+                AND us.station_id IN (
+                  WITH RECURSIVE filter_subtree AS (
+                    SELECT id FROM "station" WHERE id = ${query.station_id}
+                    UNION
+                    SELECT child.id
+                    FROM "station" child
+                    INNER JOIN filter_subtree parent ON child.parent_id = parent.id
+                  )
+                  SELECT id FROM filter_subtree
+                )
+            )`,
+          );
+        }
 
-    const offset = (query.page - 1) * query.page_size;
-    const rows = await this.db
-      .select({
-        id: users.id,
-        username: users.username,
-        full_name: users.full_name,
-        email: users.email,
-        phone: users.phone,
-        locale: users.locale,
-        must_change_password: users.must_change_password,
-        locked: users.locked,
-        all_stations: users.all_stations,
-        team_id: users.team_id,
-        customer_id: users.customer_id,
-        last_login_at: users.last_login_at,
-        created_at: users.created_at,
-        updated_at: users.updated_at,
-      })
-      .from(users)
-      .where(whereClause)
-      .orderBy(asc(users.id))
-      .limit(query.page_size)
-      .offset(offset);
+        if (query.locked !== undefined) {
+          conditions.push(eq(users.locked, query.locked));
+        }
 
-    const { rolesByUser, stationsByUser } = await this.loadRelationsForUsers(rows.map((r) => r.id));
+        const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
-    return {
-      total,
-      items: rows.map((row) =>
-        toUserDto(row, rolesByUser.get(row.id) ?? [], stationsByUser.get(row.id) ?? []),
-      ),
-    };
+        const [countRow] = await tx
+          .select({ total: sql<number>`COUNT(*)::int` })
+          .from(users)
+          .where(whereClause);
+
+        const total = countRow?.total ?? 0;
+        if (total === 0) {
+          return { total: 0, items: [] };
+        }
+
+        const offset = (query.page - 1) * query.page_size;
+        const rows = await tx
+          .select({
+            id: users.id,
+            username: users.username,
+            full_name: users.full_name,
+            email: users.email,
+            phone: users.phone,
+            locale: users.locale,
+            must_change_password: users.must_change_password,
+            locked: users.locked,
+            all_stations: users.all_stations,
+            team_id: users.team_id,
+            customer_id: users.customer_id,
+            last_login_at: users.last_login_at,
+            created_at: users.created_at,
+            updated_at: users.updated_at,
+          })
+          .from(users)
+          .where(whereClause)
+          .orderBy(asc(users.id))
+          .limit(query.page_size)
+          .offset(offset);
+
+        const { rolesByUser, stationsByUser } = await this.loadRelationsForUsers(
+          rows.map((r) => r.id),
+          tx,
+        );
+
+        return {
+          total,
+          items: rows.map((row) =>
+            toUserDto(row, rolesByUser.get(row.id) ?? [], stationsByUser.get(row.id) ?? []),
+          ),
+        };
+      },
+      { isolationLevel: 'repeatable read', accessMode: 'read only' },
+    );
   }
 
   async getById(id: number, callerUserId: number): Promise<UserDto> {
-    const callerScope = await this.scopeService.forUser(callerUserId);
+    // A6: Read caller roles/scope + target user + relations in one repeatable-read read-only tx.
+    return this.db.transaction(
+      async (tx) => {
+        const callerRoles = await this.permissionService.rolesOf(callerUserId, tx);
+        const callerIsAdmin = callerRoles.includes('ADMIN');
+        const callerScope = await this.scopeService.forUser(callerUserId, tx);
 
-    const [row] = await this.db
-      .select({
-        id: users.id,
-        username: users.username,
-        full_name: users.full_name,
-        email: users.email,
-        phone: users.phone,
-        locale: users.locale,
-        must_change_password: users.must_change_password,
-        locked: users.locked,
-        all_stations: users.all_stations,
-        team_id: users.team_id,
-        customer_id: users.customer_id,
-        last_login_at: users.last_login_at,
-        created_at: users.created_at,
-        updated_at: users.updated_at,
-      })
-      .from(users)
-      .where(eq(users.id, id))
-      .limit(1);
+        const [row] = await tx
+          .select({
+            id: users.id,
+            username: users.username,
+            full_name: users.full_name,
+            email: users.email,
+            phone: users.phone,
+            locale: users.locale,
+            must_change_password: users.must_change_password,
+            locked: users.locked,
+            all_stations: users.all_stations,
+            team_id: users.team_id,
+            customer_id: users.customer_id,
+            last_login_at: users.last_login_at,
+            created_at: users.created_at,
+            updated_at: users.updated_at,
+          })
+          .from(users)
+          .where(eq(users.id, id))
+          .limit(1);
 
-    if (!row) {
-      throw new ApiError(404, 'NOT_FOUND', 'User not found');
-    }
+        if (!row) {
+          throw new ApiError(404, 'NOT_FOUND', 'User not found');
+        }
 
-    const { rolesByUser, stationsByUser } = await this.loadRelationsForUsers([row.id]);
-    const userRoleCodes = rolesByUser.get(row.id) ?? [];
-    const userStationIds = stationsByUser.get(row.id) ?? [];
+        const { rolesByUser, stationsByUser } = await this.loadRelationsForUsers([row.id], tx);
+        const userRoleCodes = rolesByUser.get(row.id) ?? [];
+        const userStationIds = stationsByUser.get(row.id) ?? [];
 
-    if (!isTargetStrictlyInCallerScope(row, userRoleCodes, userStationIds, callerScope)) {
-      throw new ApiError(404, 'NOT_FOUND', 'User not found');
-    }
+        // A1: Non-ADMIN callers cannot view ADMIN accounts (404).
+        if (!callerIsAdmin && userRoleCodes.includes('ADMIN')) {
+          throw new ApiError(404, 'NOT_FOUND', 'User not found');
+        }
 
-    return toUserDto(row, userRoleCodes, userStationIds);
+        if (!isTargetStrictlyInCallerScope(row, userRoleCodes, userStationIds, callerScope)) {
+          throw new ApiError(404, 'NOT_FOUND', 'User not found');
+        }
+
+        return toUserDto(row, userRoleCodes, userStationIds);
+      },
+      { isolationLevel: 'repeatable read', accessMode: 'read only' },
+    );
   }
 
-  async create(input: CreateUserInput, actor: AuditActor): Promise<CreateUserResponse> {
+  async create(input: CreateUserInput, caller: WriteCaller): Promise<CreateUserResponse> {
     const username = input.username.normalize('NFC').trim().toLowerCase();
     const fullName = input.full_name.normalize('NFC').trim();
     const email = input.email !== null ? input.email.normalize('NFC').trim() : null;
@@ -424,17 +539,59 @@ export class UsersService {
     ).sort();
     const stationIds = Array.from(new Set(input.station_ids)).sort((a, b) => a - b);
 
-    validateSignerRules(roleCodes, stationIds, input.all_stations, input.customer_id);
+    validateUserRules(roleCodes, stationIds, input.all_stations, input.customer_id);
 
-    // Generate and hash the temporary password outside the DB transaction so no locks are held during Argon2.
+    // A5: Pre-check permissions, role subset (A2), and station scope BEFORE consuming an Argon2 slot.
+    await this.db.transaction(
+      async (tx) => {
+        const { roles: preRoles, permissions: prePermissions } =
+          await this.permissionService.accessSummaryOf(caller.userId, tx);
+        if (!prePermissions.includes('user.manage')) {
+          throw new ApiError(403, 'FORBIDDEN', 'Insufficient permissions');
+        }
+        const preIsAdmin = preRoles.includes('ADMIN');
+        const preScope = await this.scopeService.forUser(caller.userId, tx);
+
+        if (!preScope.allStations) {
+          if (
+            input.all_stations ||
+            roleCodes.includes('ADMIN') ||
+            roleCodes.includes('CUSTOMER_SIGNER') ||
+            stationIds.length === 0
+          ) {
+            throw new ApiError(
+              403,
+              'FORBIDDEN',
+              'Station-scoped user manager cannot grant all_stations, ADMIN, CUSTOMER_SIGNER, or unassigned stations',
+            );
+          }
+        }
+        if (!preIsAdmin && roleCodes.includes('ADMIN')) {
+          throw new ApiError(403, 'FORBIDDEN', 'Only ADMIN can assign the ADMIN role');
+        }
+
+        const preRoleIdMap = await this.resolveRoleIds(roleCodes, tx);
+        await this.assertCanAssignAddedRoles(
+          roleCodes,
+          preRoleIdMap,
+          preIsAdmin,
+          prePermissions,
+          tx,
+        );
+        await this.verifyStationsExistAndInScope(stationIds, preScope, tx);
+      },
+      { isolationLevel: 'repeatable read', accessMode: 'read only' },
+    );
+
     const tempPassword = generateTempPassword();
     const passwordHash = await hashPassword(tempPassword);
 
     const user = await this.db.transaction(async (tx) => {
-      const callerScope =
-        actor.userId !== null ? await this.scopeService.forUser(actor.userId, tx) : null;
+      // A4: Re-verify caller lock/session, live permissions, and scope inside the write transaction.
+      const { callerIsAdmin, callerPermissions, callerScope } =
+        await this.callerVerification.verifyInTx(tx, caller, ['user.manage']);
 
-      if (callerScope && !callerScope.allStations) {
+      if (!callerScope.allStations) {
         if (
           input.all_stations ||
           roleCodes.includes('ADMIN') ||
@@ -448,8 +605,18 @@ export class UsersService {
           );
         }
       }
+      if (!callerIsAdmin && roleCodes.includes('ADMIN')) {
+        throw new ApiError(403, 'FORBIDDEN', 'Only ADMIN can assign the ADMIN role');
+      }
 
       const roleIdMap = await this.resolveRoleIds(roleCodes, tx);
+      await this.assertCanAssignAddedRoles(
+        roleCodes,
+        roleIdMap,
+        callerIsAdmin,
+        callerPermissions,
+        tx,
+      );
       await this.verifyStationsExistAndInScope(stationIds, callerScope, tx);
 
       const now = new Date();
@@ -473,9 +640,9 @@ export class UsersService {
             last_login_at: null,
             locale: input.locale,
             created_at: now,
-            created_by: actor.userId,
+            created_by: caller.userId,
             updated_at: now,
-            updated_by: actor.userId,
+            updated_by: caller.userId,
           })
           .returning();
       } catch (err: unknown) {
@@ -496,9 +663,9 @@ export class UsersService {
             user_id: created.id,
             role_id: roleIdMap.get(code)!,
             created_at: now,
-            created_by: actor.userId,
+            created_by: caller.userId,
             updated_at: now,
-            updated_by: actor.userId,
+            updated_by: caller.userId,
           })),
         );
       }
@@ -509,9 +676,9 @@ export class UsersService {
             user_id: created.id,
             station_id: stationId,
             created_at: now,
-            created_by: actor.userId,
+            created_by: caller.userId,
             updated_at: now,
-            updated_by: actor.userId,
+            updated_by: caller.userId,
           })),
         );
       }
@@ -521,7 +688,7 @@ export class UsersService {
         roles: roleCodes,
         station_ids: stationIds,
       });
-      await this.auditService.write(tx, actor, diff);
+      await this.auditService.write(tx, caller.actor, diff);
 
       return toUserDto(created, roleCodes, stationIds);
     });
@@ -529,7 +696,7 @@ export class UsersService {
     return { user, temp_password: tempPassword };
   }
 
-  async update(id: number, input: UpdateUserInput, actor: AuditActor): Promise<UserDto> {
+  async update(id: number, input: UpdateUserInput, caller: WriteCaller): Promise<UserDto> {
     const fullName = input.full_name.normalize('NFC').trim();
     const email = input.email !== null ? input.email.normalize('NFC').trim() : null;
     const phone = input.phone !== null ? input.phone.normalize('NFC').trim() : null;
@@ -538,14 +705,20 @@ export class UsersService {
     ).sort();
     const stationIds = Array.from(new Set(input.station_ids)).sort((a, b) => a - b);
 
-    validateSignerRules(roleCodes, stationIds, input.all_stations, input.customer_id);
+    validateUserRules(roleCodes, stationIds, input.all_stations, input.customer_id);
 
     return this.db.transaction(async (tx) => {
-      // Acquire the ADMIN-set advisory lock before locking the user row so concurrent updates
-      // to distinct ADMIN accounts serialize cleanly without deadlocks.
+      // Level 1: Acquire ADMIN-set advisory lock before locking user rows.
       await acquireAdvisoryXactLock(tx, ADVISORY_LOCKS.ADMIN_SET);
 
-      const [existing] = await tx.select().from(users).where(eq(users.id, id)).for('update');
+      // Level 2-4 (A4): Lock [caller.userId, id] in ascending id order FOR UPDATE, verify caller
+      // session/lock/permissions/scope in tx.
+      const { callerIsAdmin, callerPermissions, callerScope, lockedUsers } =
+        await this.callerVerification.verifyInTx(tx, caller, ['user.manage'], {
+          lockUserIdsForUpdate: [id],
+        });
+
+      const existing = lockedUsers.get(id);
       if (!existing) {
         throw new ApiError(404, 'NOT_FOUND', 'User not found');
       }
@@ -554,10 +727,12 @@ export class UsersService {
       const beforeRoles = rolesByUser.get(id) ?? [];
       const beforeStationIds = stationsByUser.get(id) ?? [];
 
-      const callerScope =
-        actor.userId !== null ? await this.scopeService.forUser(actor.userId, tx) : null;
+      // A1: Non-ADMIN callers cannot modify an account that currently holds ADMIN (404).
+      if (!callerIsAdmin && beforeRoles.includes('ADMIN')) {
+        throw new ApiError(404, 'NOT_FOUND', 'User not found');
+      }
 
-      if (callerScope && !callerScope.allStations) {
+      if (!callerScope.allStations) {
         if (!isTargetStrictlyInCallerScope(existing, beforeRoles, beforeStationIds, callerScope)) {
           throw new ApiError(404, 'NOT_FOUND', 'User not found');
         }
@@ -575,7 +750,20 @@ export class UsersService {
         }
       }
 
+      const addedRoleCodes = roleCodes.filter((code) => !beforeRoles.includes(code));
+      if (!callerIsAdmin && addedRoleCodes.includes('ADMIN')) {
+        throw new ApiError(403, 'FORBIDDEN', 'Only ADMIN can assign the ADMIN role');
+      }
+
       const roleIdMap = await this.resolveRoleIds(roleCodes, tx);
+      // A2: Every added role must have permissions subset of caller's live permissions.
+      await this.assertCanAssignAddedRoles(
+        addedRoleCodes,
+        roleIdMap,
+        callerIsAdmin,
+        callerPermissions,
+        tx,
+      );
       await this.verifyStationsExistAndInScope(stationIds, callerScope, tx);
 
       const wasActiveAdmin = !existing.locked && beforeRoles.includes('ADMIN');
@@ -630,7 +818,7 @@ export class UsersService {
           customer_id: input.customer_id,
           locked: input.locked,
           updated_at: now,
-          updated_by: actor.userId,
+          updated_by: caller.userId,
         })
         .where(eq(users.id, id))
         .returning();
@@ -647,9 +835,9 @@ export class UsersService {
               user_id: id,
               role_id: roleIdMap.get(code)!,
               created_at: now,
-              created_by: actor.userId,
+              created_by: caller.userId,
               updated_at: now,
-              updated_by: actor.userId,
+              updated_by: caller.userId,
             })),
           );
         }
@@ -663,9 +851,9 @@ export class UsersService {
               user_id: id,
               station_id: stationId,
               created_at: now,
-              created_by: actor.userId,
+              created_by: caller.userId,
               updated_at: now,
-              updated_by: actor.userId,
+              updated_by: caller.userId,
             })),
           );
         }
@@ -681,36 +869,78 @@ export class UsersService {
         { ...existing, roles: beforeRoles, station_ids: beforeStationIds },
         { ...updated, roles: roleCodes, station_ids: stationIds },
       );
-      await this.auditService.write(tx, actor, diff);
+      await this.auditService.write(tx, caller.actor, diff);
 
       return toUserDto(updated, roleCodes, stationIds);
     });
   }
 
-  async resetPassword(id: number, actor: AuditActor): Promise<ResetPasswordResponse> {
+  async resetPassword(id: number, caller: WriteCaller): Promise<ResetPasswordResponse> {
+    // A5: Pre-check target existence, ADMIN protection (A1), and scope BEFORE Argon2 hashing.
+    await this.db.transaction(
+      async (tx) => {
+        const { roles: preRoles, permissions: prePermissions } =
+          await this.permissionService.accessSummaryOf(caller.userId, tx);
+        if (!prePermissions.includes('user.manage')) {
+          throw new ApiError(403, 'FORBIDDEN', 'Insufficient permissions');
+        }
+        const preIsAdmin = preRoles.includes('ADMIN');
+        const preScope = await this.scopeService.forUser(caller.userId, tx);
+
+        const [target] = await tx
+          .select({
+            id: users.id,
+            all_stations: users.all_stations,
+            customer_id: users.customer_id,
+          })
+          .from(users)
+          .where(eq(users.id, id))
+          .limit(1);
+        if (!target) {
+          throw new ApiError(404, 'NOT_FOUND', 'User not found');
+        }
+
+        const { rolesByUser, stationsByUser } = await this.loadRelationsForUsers([id], tx);
+        const targetRoles = rolesByUser.get(id) ?? [];
+        const targetStationIds = stationsByUser.get(id) ?? [];
+
+        if (!preIsAdmin && targetRoles.includes('ADMIN')) {
+          throw new ApiError(404, 'NOT_FOUND', 'User not found');
+        }
+        if (!isTargetStrictlyInCallerScope(target, targetRoles, targetStationIds, preScope)) {
+          throw new ApiError(404, 'NOT_FOUND', 'User not found');
+        }
+      },
+      { isolationLevel: 'repeatable read', accessMode: 'read only' },
+    );
+
     const tempPassword = generateTempPassword();
     const passwordHash = await hashPassword(tempPassword);
 
     await this.db.transaction(async (tx) => {
-      const [before] = await tx.select().from(users).where(eq(users.id, id)).for('update');
+      // A4: Lock [caller.userId, id] ascending FOR UPDATE and re-verify caller & target in tx.
+      const { callerIsAdmin, callerScope, lockedUsers } = await this.callerVerification.verifyInTx(
+        tx,
+        caller,
+        ['user.manage'],
+        { lockUserIdsForUpdate: [id] },
+      );
+
+      const before = lockedUsers.get(id);
       if (!before) {
         throw new ApiError(404, 'NOT_FOUND', 'User not found');
       }
 
-      const callerScope =
-        actor.userId !== null ? await this.scopeService.forUser(actor.userId, tx) : null;
-      if (callerScope && !callerScope.allStations) {
-        const { rolesByUser, stationsByUser } = await this.loadRelationsForUsers([id], tx);
-        if (
-          !isTargetStrictlyInCallerScope(
-            before,
-            rolesByUser.get(id) ?? [],
-            stationsByUser.get(id) ?? [],
-            callerScope,
-          )
-        ) {
-          throw new ApiError(404, 'NOT_FOUND', 'User not found');
-        }
+      const { rolesByUser, stationsByUser } = await this.loadRelationsForUsers([id], tx);
+      const targetRoles = rolesByUser.get(id) ?? [];
+      const targetStationIds = stationsByUser.get(id) ?? [];
+
+      // A1: Non-ADMIN callers cannot reset password of an ADMIN account (404).
+      if (!callerIsAdmin && targetRoles.includes('ADMIN')) {
+        throw new ApiError(404, 'NOT_FOUND', 'User not found');
+      }
+      if (!isTargetStrictlyInCallerScope(before, targetRoles, targetStationIds, callerScope)) {
+        throw new ApiError(404, 'NOT_FOUND', 'User not found');
       }
 
       const now = new Date();
@@ -722,7 +952,7 @@ export class UsersService {
           failed_login_count: 0,
           locked_until: null,
           updated_at: now,
-          updated_by: actor.userId,
+          updated_by: caller.userId,
         })
         .where(eq(users.id, id))
         .returning();
@@ -734,7 +964,7 @@ export class UsersService {
       await this.sessionService.revokeAllForUser(id, undefined, tx);
 
       const diff = auditDiff('user', id, { ...before }, { ...after });
-      await this.auditService.write(tx, actor, diff);
+      await this.auditService.write(tx, caller.actor, diff);
     });
 
     return { temp_password: tempPassword };

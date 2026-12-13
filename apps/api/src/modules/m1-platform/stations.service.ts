@@ -8,14 +8,15 @@ import {
 } from '@vpm/shared';
 import { asc, eq, sql } from 'drizzle-orm';
 import { ApiError } from '../../common/errors.js';
-import type { AuditActor } from '../../common/request-context.js';
+import type { WriteCaller } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
 import { ADVISORY_LOCKS, acquireAdvisoryXactLock, extractRows } from '../../db/pg-utils.js';
 import { auditDiff } from './core/audit-diff.js';
 import { AuditService } from './core/audit.service.js';
+import { CallerVerificationService } from './core/caller-verification.service.js';
 import { PermissionService } from './core/permission.service.js';
-import { ScopeService, inScope } from './core/scope.service.js';
+import { inScope } from './core/scope.service.js';
 import { stations, users } from './schema.js';
 
 interface StationRow {
@@ -53,7 +54,7 @@ export class StationsService {
     @Inject(DB) private readonly db: Db,
     private readonly auditService: AuditService,
     private readonly permissionService: PermissionService,
-    private readonly scopeService: ScopeService,
+    private readonly callerVerification: CallerVerificationService,
   ) {}
 
   async listForUser(userId: number): Promise<StationDto[]> {
@@ -97,19 +98,20 @@ export class StationsService {
     return extractRows<StationRow & Record<string, unknown>>(res).map(toStationDto);
   }
 
-  async create(input: CreateStationInput, actor: AuditActor): Promise<StationDto> {
+  async create(input: CreateStationInput, caller: WriteCaller): Promise<StationDto> {
     const name = input.name.normalize('NFC').trim();
     const province = input.province !== null ? input.province.normalize('NFC').trim() : null;
     const city = input.city !== null ? input.city.normalize('NFC').trim() : null;
 
     return this.db.transaction(async (tx) => {
+      // Level 1: advisory lock on station tree -> Level 2-4: re-verify caller in tx.
       await acquireAdvisoryXactLock(tx, ADVISORY_LOCKS.STATION_TREE);
-
-      const callerScope =
-        actor.userId !== null ? await this.scopeService.forUser(actor.userId, tx) : null;
+      const { callerScope } = await this.callerVerification.verifyInTx(tx, caller, [
+        'station.manage',
+      ]);
 
       if (input.parent_id === null) {
-        if (callerScope && !callerScope.allStations) {
+        if (!callerScope.allStations) {
           throw new ApiError(
             403,
             'FORBIDDEN',
@@ -123,7 +125,7 @@ export class StationsService {
           .where(eq(stations.id, input.parent_id))
           .limit(1);
 
-        if (!parent || (callerScope && !inScope(callerScope, parent.id))) {
+        if (!parent || !inScope(callerScope, parent.id)) {
           throw new ApiError(404, 'NOT_FOUND', 'Parent station not found');
         }
       }
@@ -139,9 +141,9 @@ export class StationsService {
           city,
           active: input.active,
           created_at: now,
-          created_by: actor.userId,
+          created_by: caller.userId,
           updated_at: now,
-          updated_by: actor.userId,
+          updated_by: caller.userId,
         })
         .returning();
 
@@ -150,72 +152,79 @@ export class StationsService {
       }
 
       const diff = auditDiff('station', created.id, null, { ...created });
-      await this.auditService.write(tx, actor, diff);
+      await this.auditService.write(tx, caller.actor, diff);
 
       return toStationDto(created);
     });
   }
 
-  async update(id: number, input: UpdateStationInput, actor: AuditActor): Promise<StationDto> {
+  async update(id: number, input: UpdateStationInput, caller: WriteCaller): Promise<StationDto> {
     const name = input.name.normalize('NFC').trim();
     const province = input.province !== null ? input.province.normalize('NFC').trim() : null;
     const city = input.city !== null ? input.city.normalize('NFC').trim() : null;
 
     return this.db.transaction(async (tx) => {
-      // Lock the entire station tree for the transaction before reading/checking cycles.
+      // Level 1: Lock the entire station tree before reading/checking cycles.
       await acquireAdvisoryXactLock(tx, ADVISORY_LOCKS.STATION_TREE);
-
-      const callerScope =
-        actor.userId !== null ? await this.scopeService.forUser(actor.userId, tx) : null;
+      // Level 2-4: Re-verify caller session, lock state, live permissions, and scope in tx.
+      const { callerScope } = await this.callerVerification.verifyInTx(tx, caller, [
+        'station.manage',
+      ]);
 
       const [existing] = await tx.select().from(stations).where(eq(stations.id, id)).limit(1);
-      if (!existing || (callerScope && !inScope(callerScope, existing.id))) {
+      if (!existing || !inScope(callerScope, existing.id)) {
         throw new ApiError(404, 'NOT_FOUND', 'Station not found');
       }
 
-      if (input.parent_id !== null) {
-        if (input.parent_id === id) {
-          throw new ApiError(422, 'STATION_CYCLE', 'Station cannot be its own parent');
-        }
+      const parentChanged = input.parent_id !== existing.parent_id;
 
-        const [parent] = await tx
-          .select({ id: stations.id })
-          .from(stations)
-          .where(eq(stations.id, input.parent_id))
-          .limit(1);
+      // A11: Only check parent scope & hierarchy rules when parent_id actually changes, so a
+      // narrow-scope manager can still update name/type/status of their own root-of-scope station.
+      if (parentChanged) {
+        if (input.parent_id !== null) {
+          if (input.parent_id === id) {
+            throw new ApiError(422, 'STATION_CYCLE', 'Station cannot be its own parent');
+          }
 
-        if (!parent || (callerScope && !inScope(callerScope, parent.id))) {
-          throw new ApiError(404, 'NOT_FOUND', 'Parent station not found');
-        }
+          const [parent] = await tx
+            .select({ id: stations.id })
+            .from(stations)
+            .where(eq(stations.id, input.parent_id))
+            .limit(1);
 
-        // Walk ancestors starting from the proposed parent; if `id` is encountered, assigning
-        // `id.parent_id = input.parent_id` would form a cycle.
-        const cycleRes = await tx.execute<{ found: number }>(sql`
-          WITH RECURSIVE ancestors AS (
-            SELECT id, parent_id
-            FROM "station"
-            WHERE id = ${input.parent_id}
-            UNION
-            SELECT s.id, s.parent_id
-            FROM "station" s
-            INNER JOIN ancestors a ON s.id = a.parent_id
-          )
-          SELECT 1 AS found FROM ancestors WHERE id = ${id} LIMIT 1
-        `);
+          if (!parent || !inScope(callerScope, parent.id)) {
+            throw new ApiError(404, 'NOT_FOUND', 'Parent station not found');
+          }
 
-        if (extractRows<{ found: number }>(cycleRes).length > 0) {
+          // Walk ancestors starting from the proposed parent; if `id` is encountered, assigning
+          // `id.parent_id = input.parent_id` would form a cycle.
+          const cycleRes = await tx.execute<{ found: number }>(sql`
+            WITH RECURSIVE ancestors AS (
+              SELECT id, parent_id
+              FROM "station"
+              WHERE id = ${input.parent_id}
+              UNION
+              SELECT s.id, s.parent_id
+              FROM "station" s
+              INNER JOIN ancestors a ON s.id = a.parent_id
+            )
+            SELECT 1 AS found FROM ancestors WHERE id = ${id} LIMIT 1
+          `);
+
+          if (extractRows<{ found: number }>(cycleRes).length > 0) {
+            throw new ApiError(
+              422,
+              'STATION_CYCLE',
+              'Setting this parent would create a cycle in the station hierarchy',
+            );
+          }
+        } else if (!callerScope.allStations) {
           throw new ApiError(
-            422,
-            'STATION_CYCLE',
-            'Setting this parent would create a cycle in the station hierarchy',
+            403,
+            'FORBIDDEN',
+            'Cannot move station to root without all-station scope',
           );
         }
-      } else if (callerScope && !callerScope.allStations && existing.parent_id !== null) {
-        throw new ApiError(
-          403,
-          'FORBIDDEN',
-          'Cannot move station to root without all-station scope',
-        );
       }
 
       const unchanged =
@@ -241,7 +250,7 @@ export class StationsService {
           city,
           active: input.active,
           updated_at: now,
-          updated_by: actor.userId,
+          updated_by: caller.userId,
         })
         .where(eq(stations.id, id))
         .returning();
@@ -251,7 +260,7 @@ export class StationsService {
       }
 
       const diff = auditDiff('station', id, { ...existing }, { ...updated });
-      await this.auditService.write(tx, actor, diff);
+      await this.auditService.write(tx, caller.actor, diff);
 
       return toStationDto(updated);
     });

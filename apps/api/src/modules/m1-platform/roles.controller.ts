@@ -6,7 +6,7 @@ import {
   type RoleDto,
   type UpdateRoleInput,
 } from '@vpm/shared';
-import { actorFrom } from '../../common/request-context.js';
+import { callerFrom } from '../../common/request-context.js';
 import { ZodValidationPipe } from '../../common/zod.pipe.js';
 import { idParamSchema } from '../../db/pg-utils.js';
 import type { AuthenticatedRequest } from './core/auth.guard.js';
@@ -28,7 +28,7 @@ export class RolesController {
     @Body(new ZodValidationPipe(createRoleSchema)) body: CreateRoleInput,
     @Req() req: AuthenticatedRequest,
   ): Promise<RoleDto> {
-    return this.rolesService.create(body, actorFrom(req));
+    return this.rolesService.create(body, callerFrom(req));
   }
 
   @Put(':id')
@@ -37,6 +37,6 @@ export class RolesController {
     @Body(new ZodValidationPipe(updateRoleSchema)) body: UpdateRoleInput,
     @Req() req: AuthenticatedRequest,
   ): Promise<RoleDto> {
-    return this.rolesService.update(id, body, actorFrom(req));
+    return this.rolesService.update(id, body, callerFrom(req));
   }
 }
