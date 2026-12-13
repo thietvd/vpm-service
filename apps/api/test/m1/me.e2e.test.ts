@@ -294,5 +294,96 @@ describe('M1 Personal Profile and Screen Preferences (/me) (e2e)', () => {
       .from(userPreferences)
       .where(and(eq(userPreferences.user_id, user.id), eq(userPreferences.screen_code, 'EQ-02')));
     expect(rows).toHaveLength(1);
+    const prefRow = rows[0];
+    expect(prefRow).toBeDefined();
+
+    // Verify audit chain: 1st tx creates (old_value=null), 2nd tx updates (old_value=1st new_value), no duplicate creates
+    const prefAudits = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(
+        and(eq(auditLog.entity, 'user_preference'), eq(auditLog.entity_id, String(prefRow!.id))),
+      )
+      .orderBy(asc(auditLog.id));
+    expect(prefAudits).toHaveLength(6);
+
+    const userIdAudits = prefAudits.filter((a) => a.field === 'user_id');
+    const screenCodeAudits = prefAudits.filter((a) => a.field === 'screen_code');
+    expect(userIdAudits).toHaveLength(1);
+    expect(userIdAudits[0]?.old_value).toBeNull();
+    expect(screenCodeAudits).toHaveLength(1);
+    expect(screenCodeAudits[0]?.old_value).toBeNull();
+
+    const colAudits = prefAudits.filter((a) => a.field === 'columns_json');
+    expect(colAudits).toHaveLength(2);
+    expect(colAudits[0]?.old_value).toBeNull();
+    expect(colAudits[1]?.old_value).toBe(colAudits[0]?.new_value);
+    expect(colAudits[1]?.new_value).not.toBe(colAudits[0]?.new_value);
+    expect(new Set([colAudits[0]?.new_value, colAudits[1]?.new_value])).toEqual(
+      new Set([
+        JSON.stringify(['serial_no', 'station_id']),
+        JSON.stringify(['serial_no', 'terminal_no']),
+      ]),
+    );
+    expect(JSON.stringify(prefRow!.columns_json)).toBe(colAudits[1]?.new_value);
+
+    const filterAudits = prefAudits.filter((a) => a.field === 'filters_json');
+    expect(filterAudits).toHaveLength(2);
+    expect(filterAudits[0]?.old_value).toBeNull();
+    expect(filterAudits[1]?.old_value).toBe(filterAudits[0]?.new_value);
+    expect(filterAudits[1]?.new_value).not.toBe(filterAudits[0]?.new_value);
+    expect(new Set([filterAudits[0]?.new_value, filterAudits[1]?.new_value])).toEqual(
+      new Set([JSON.stringify({ status: 'ACTIVE' }), JSON.stringify({ status: 'BROKEN' })]),
+    );
+    expect(JSON.stringify(prefRow!.filters_json)).toBe(filterAudits[1]?.new_value);
+  });
+
+  it('does not burn identity sequence values on repeated updates to an existing preference', async () => {
+    const user = await insertTestUser(testApp.db, {
+      username: 'pref.seq.check',
+      password: 'PrefSeqCheckPass#1',
+    });
+
+    const loginRes = await request(testApp.app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ username: user.username, password: user.password });
+    expect(loginRes.status).toBe(200);
+    const cookie = extractSessionCookie(loginRes.headers['set-cookie']);
+    const csrf = (loginRes.body as { user: { csrf_token: string } }).user.csrf_token;
+
+    const create1 = await request(testApp.app.getHttpServer())
+      .put('/api/v1/me/preferences')
+      .set('Cookie', cookie.cookiePair)
+      .set('X-CSRF-Token', csrf)
+      .send({ screen_code: 'EQ-10', columns_json: ['c0'], filters_json: { step: 0 } });
+    expect(create1.status).toBe(200);
+
+    for (let i = 1; i <= 5; i += 1) {
+      const upd = await request(testApp.app.getHttpServer())
+        .put('/api/v1/me/preferences')
+        .set('Cookie', cookie.cookiePair)
+        .set('X-CSRF-Token', csrf)
+        .send({ screen_code: 'EQ-10', columns_json: [`c${i}`], filters_json: { step: i } });
+      expect(upd.status).toBe(200);
+    }
+
+    const create2 = await request(testApp.app.getHttpServer())
+      .put('/api/v1/me/preferences')
+      .set('Cookie', cookie.cookiePair)
+      .set('X-CSRF-Token', csrf)
+      .send({ screen_code: 'EQ-11', columns_json: ['other'], filters_json: {} });
+    expect(create2.status).toBe(200);
+
+    const [row1] = await testApp.db
+      .select()
+      .from(userPreferences)
+      .where(and(eq(userPreferences.user_id, user.id), eq(userPreferences.screen_code, 'EQ-10')));
+    const [row2] = await testApp.db
+      .select()
+      .from(userPreferences)
+      .where(and(eq(userPreferences.user_id, user.id), eq(userPreferences.screen_code, 'EQ-11')));
+    expect(row1).toBeDefined();
+    expect(row2).toBeDefined();
+    expect(row2!.id).toBe(row1!.id + 1);
   });
 });

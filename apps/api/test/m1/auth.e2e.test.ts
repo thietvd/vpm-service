@@ -262,10 +262,13 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     expect(badCookieRes.body).toMatchObject({ code: 'UNAUTHENTICATED' });
 
     // Positive control: intentional 500 proves capturedLogs actually records server error logs
+    const boomLogStart = capturedLogs.length;
     const boomRes = await request(testApp.app.getHttpServer()).get('/api/v1/test-log-probe/boom');
     expect(boomRes.status).toBe(500);
     expect(boomRes.body).toEqual({ code: 'INTERNAL_ERROR', message: 'Internal server error' });
-    expect(capturedLogs.join('\n')).toContain('IntentionalLogProbe500_Sentinel');
+    expect(capturedLogs.slice(boomLogStart).join('\n')).toContain(
+      'IntentionalLogProbe500_Sentinel',
+    );
 
     const allAudits = await testApp.db.select().from(auditLog).orderBy(asc(auditLog.id));
     const haystack = [
@@ -910,10 +913,13 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     // Confirm session token, token_hash, and csrf_token never leaked into logs or audit_log
     const tokenHash = createHash('sha256').update(cookie.token, 'utf8').digest('hex');
     // Positive control: intentional 500 proves capturedLogs actually records server error logs
+    const boomLogStart = capturedLogs.length;
     const boomRes = await request(testApp.app.getHttpServer()).get('/api/v1/test-log-probe/boom');
     expect(boomRes.status).toBe(500);
     expect(boomRes.body).toEqual({ code: 'INTERNAL_ERROR', message: 'Internal server error' });
-    expect(capturedLogs.join('\n')).toContain('IntentionalLogProbe500_Sentinel');
+    expect(capturedLogs.slice(boomLogStart).join('\n')).toContain(
+      'IntentionalLogProbe500_Sentinel',
+    );
 
     const allAudits = await testApp.db.select().from(auditLog).orderBy(asc(auditLog.id));
     const logsAndAudit = `${JSON.stringify(allAudits)}\n${capturedLogs.join('\n')}`;
@@ -1078,6 +1084,28 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     const [afterReset] = await testApp.db.select().from(users).where(eq(users.id, user.id));
     expect(afterReset?.failed_login_count).toBe(0);
 
+    // Create a second active session before lockout so we verify ALL sessions are revoked on lock
+    const otherLogin = await request(testApp.app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ username: user.username, password: 'PwLockoutPassword#2' });
+    expect(otherLogin.status).toBe(200);
+    const otherCookie = extractSessionCookie(otherLogin.headers['set-cookie']);
+
+    expect(
+      (
+        await request(testApp.app.getHttpServer())
+          .get('/api/v1/me')
+          .set('Cookie', cookie.cookiePair)
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await request(testApp.app.getHttpServer())
+          .get('/api/v1/me')
+          .set('Cookie', otherCookie.cookiePair)
+      ).status,
+    ).toBe(200);
+
     // Now 5 consecutive wrong current_password attempts -> 1..4 422 CURRENT_PASSWORD_INVALID, 5th -> 401 ACCOUNT_LOCKED
     for (let i = 1; i <= 4; i += 1) {
       const r = await request(testApp.app.getHttpServer())
@@ -1100,12 +1128,18 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       details: { locked_until: '2026-12-13T10:15:00+07:00' },
     });
 
-    // Current session was revoked immediately -> 401 UNAUTHENTICATED
+    // Both the calling session AND the other active session were revoked immediately -> 401 UNAUTHENTICATED
     const meAfterLock = await request(testApp.app.getHttpServer())
       .get('/api/v1/me')
       .set('Cookie', cookie.cookiePair);
     expect(meAfterLock.status).toBe(401);
     expect(meAfterLock.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+
+    const otherMeAfterLock = await request(testApp.app.getHttpServer())
+      .get('/api/v1/me')
+      .set('Cookie', otherCookie.cookiePair);
+    expect(otherMeAfterLock.status).toBe(401);
+    expect(otherMeAfterLock.body).toMatchObject({ code: 'UNAUTHENTICATED' });
 
     // Audit recorded CURRENT_PASSWORD_INVALID and LOCKED
     const audits = await testApp.db
@@ -1223,5 +1257,178 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .from(userSessions)
       .where(eq(userSessions.user_id, user.id));
     expect(sessionRow?.last_seen_at.getTime()).toBe(concurrentSeenAt.getTime());
+  });
+
+  it('changePassword race (i): returns ACCOUNT_LOCKED (and ACCOUNT_DISABLED) instead of PASSWORD_REUSED when account is locked between verify and transaction', async () => {
+    const user = await insertTestUser(testApp.db, {
+      username: 'race.chpw.lock',
+      password: 'RaceChpwLockPass#1',
+    });
+
+    const loginRes = await request(testApp.app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ username: user.username, password: user.password });
+    expect(loginRes.status).toBe(200);
+    const cookie = extractSessionCookie(loginRes.headers['set-cookie']);
+    const csrf = (loginRes.body as { user: { csrf_token: string } }).user.csrf_token;
+
+    const lockedUntil = new Date(Date.now() + 15 * 60 * 1000);
+    vi.spyOn(passwordModule, 'verifyPassword').mockImplementationOnce(async () => {
+      await testApp.db
+        .update(users)
+        .set({ locked_until: lockedUntil })
+        .where(eq(users.id, user.id));
+      return true;
+    });
+
+    const res = await request(testApp.app.getHttpServer())
+      .post('/api/v1/auth/password')
+      .set('Cookie', cookie.cookiePair)
+      .set('X-CSRF-Token', csrf)
+      .send({
+        current_password: user.password,
+        new_password: user.password,
+      });
+
+    expect(res.status).toBe(401);
+    expect(res.body).toMatchObject({ code: 'ACCOUNT_LOCKED' });
+
+    // Also verify permanent lock (locked=true) occurring between verify and tx returns ACCOUNT_DISABLED, not PASSWORD_REUSED
+    await testApp.db.update(users).set({ locked_until: null }).where(eq(users.id, user.id));
+    vi.spyOn(passwordModule, 'verifyPassword').mockImplementationOnce(async () => {
+      await testApp.db.update(users).set({ locked: true }).where(eq(users.id, user.id));
+      return true;
+    });
+
+    const disabledRes = await request(testApp.app.getHttpServer())
+      .post('/api/v1/auth/password')
+      .set('Cookie', cookie.cookiePair)
+      .set('X-CSRF-Token', csrf)
+      .send({
+        current_password: user.password,
+        new_password: user.password,
+      });
+
+    expect(disabledRes.status).toBe(401);
+    expect(disabledRes.body).toMatchObject({ code: 'ACCOUNT_DISABLED' });
+  });
+
+  it('changePassword race (ii): returns 401 UNAUTHENTICATED without incrementing failed_login_count or revoking other sessions when calling session is revoked between verify and transaction', async () => {
+    const user = await insertTestUser(testApp.db, {
+      username: 'race.chpw.revoked',
+      password: 'RaceChpwRevokedPass#1',
+    });
+
+    const login1 = await request(testApp.app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ username: user.username, password: user.password });
+    expect(login1.status).toBe(200);
+    const cookie1 = extractSessionCookie(login1.headers['set-cookie']);
+    const csrf1 = (login1.body as { user: { csrf_token: string } }).user.csrf_token;
+
+    const login2 = await request(testApp.app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ username: user.username, password: user.password });
+    expect(login2.status).toBe(200);
+    const cookie2 = extractSessionCookie(login2.headers['set-cookie']);
+
+    // Pre-set failed_login_count to 4 so an erroneous increment would trigger lockout + revoke session 2
+    await testApp.db.update(users).set({ failed_login_count: 4 }).where(eq(users.id, user.id));
+    const token1Hash = createHash('sha256').update(cookie1.token, 'utf8').digest('hex');
+
+    vi.spyOn(passwordModule, 'verifyPassword').mockImplementationOnce(async () => {
+      await testApp.db
+        .update(userSessions)
+        .set({ revoked_at: new Date() })
+        .where(eq(userSessions.token_hash, token1Hash));
+      return false;
+    });
+
+    const res = await request(testApp.app.getHttpServer())
+      .post('/api/v1/auth/password')
+      .set('Cookie', cookie1.cookiePair)
+      .set('X-CSRF-Token', csrf1)
+      .send({
+        current_password: 'DefinitelyWrongPassword#1',
+        new_password: 'BrandNewValidPassword#2',
+      });
+
+    expect(res.status).toBe(401);
+    expect(res.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+
+    const [freshUser] = await testApp.db.select().from(users).where(eq(users.id, user.id));
+    expect(freshUser?.failed_login_count).toBe(4);
+    expect(freshUser?.locked_until).toBeNull();
+
+    // Other session must remain active
+    const me2 = await request(testApp.app.getHttpServer())
+      .get('/api/v1/me')
+      .set('Cookie', cookie2.cookiePair);
+    expect(me2.status).toBe(200);
+  });
+
+  it('changePassword race (iii): returns 422 CURRENT_PASSWORD_INVALID without incrementing failed_login_count when password_hash changes between verify and transaction', async () => {
+    const user = await insertTestUser(testApp.db, {
+      username: 'race.chpw.hash',
+      password: 'RaceChpwHashPass#1',
+    });
+
+    const loginRes = await request(testApp.app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ username: user.username, password: user.password });
+    expect(loginRes.status).toBe(200);
+    const cookie = extractSessionCookie(loginRes.headers['set-cookie']);
+    const csrf = (loginRes.body as { user: { csrf_token: string } }).user.csrf_token;
+
+    const replacementHash1 = await passwordModule.hashPassword('ConcurrentUpdatedPass#1');
+    vi.spyOn(passwordModule, 'verifyPassword').mockImplementationOnce(async () => {
+      await testApp.db
+        .update(users)
+        .set({ password_hash: replacementHash1 })
+        .where(eq(users.id, user.id));
+      return false;
+    });
+
+    const resFalse = await request(testApp.app.getHttpServer())
+      .post('/api/v1/auth/password')
+      .set('Cookie', cookie.cookiePair)
+      .set('X-CSRF-Token', csrf)
+      .send({
+        current_password: 'WrongAgainstOldHash#1',
+        new_password: 'AttemptedNewPassword#2',
+      });
+
+    expect(resFalse.status).toBe(422);
+    expect(resFalse.body).toMatchObject({ code: 'CURRENT_PASSWORD_INVALID' });
+
+    const [afterFalse] = await testApp.db.select().from(users).where(eq(users.id, user.id));
+    expect(afterFalse?.failed_login_count).toBe(0);
+    expect(afterFalse?.password_hash).toBe(replacementHash1);
+
+    // Also verify when verifyPassword returns true but password_hash changed concurrently
+    const replacementHash2 = await passwordModule.hashPassword('ConcurrentUpdatedPass#2');
+    vi.spyOn(passwordModule, 'verifyPassword').mockImplementationOnce(async () => {
+      await testApp.db
+        .update(users)
+        .set({ password_hash: replacementHash2 })
+        .where(eq(users.id, user.id));
+      return true;
+    });
+
+    const resTrue = await request(testApp.app.getHttpServer())
+      .post('/api/v1/auth/password')
+      .set('Cookie', cookie.cookiePair)
+      .set('X-CSRF-Token', csrf)
+      .send({
+        current_password: 'ConcurrentUpdatedPass#1',
+        new_password: 'AttemptedNewPassword#3',
+      });
+
+    expect(resTrue.status).toBe(422);
+    expect(resTrue.body).toMatchObject({ code: 'CURRENT_PASSWORD_INVALID' });
+
+    const [afterTrue] = await testApp.db.select().from(users).where(eq(users.id, user.id));
+    expect(afterTrue?.failed_login_count).toBe(0);
+    expect(afterTrue?.password_hash).toBe(replacementHash2);
   });
 });

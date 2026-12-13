@@ -268,8 +268,11 @@ export class AuthService implements OnModuleInit {
     actor: AuditActor,
   ): Promise<void> {
     const [user] = await this.db.select().from(users).where(eq(users.id, userId)).limit(1);
-    if (!user || user.locked) {
+    if (!user) {
       throw new ApiError(401, 'UNAUTHENTICATED', 'Authentication required');
+    }
+    if (user.locked) {
+      throw new ApiError(401, 'ACCOUNT_DISABLED', 'Account is disabled');
     }
 
     const nowCheck = new Date();
@@ -279,22 +282,61 @@ export class AuthService implements OnModuleInit {
       });
     }
 
-    const currentOk = await verifyPassword(user.password_hash, input.current_password);
-    if (!currentOk) {
-      const [maxFailed, lockoutMinutes] = await Promise.all([
-        this.settingsService.get('auth.max_failed_logins'),
-        this.settingsService.get('auth.lockout_minutes'),
-      ]);
+    // 1. Pure policy check on new_password before Argon2 (independent of current_password)
+    const policyReason = checkPasswordPolicy(input.new_password, user.username);
+    if (policyReason !== null) {
+      throw new ApiError(422, 'PASSWORD_POLICY', 'New password does not meet password policy', {
+        reason: policyReason,
+      });
+    }
 
-      const failOutcome = await this.db.transaction(async (tx) => {
-        const [fresh] = await tx.select().from(users).where(eq(users.id, userId)).for('update');
-        if (!fresh || fresh.locked) {
-          return { kind: 'unauthenticated' as const };
-        }
-        const txNow = new Date();
-        if (fresh.locked_until !== null && fresh.locked_until.getTime() > txNow.getTime()) {
-          return { kind: 'locked' as const, lockedUntil: fresh.locked_until };
-        }
+    // 2. Verify current_password outside the transaction; defer all dependent outcomes into FOR UPDATE tx
+    const verifiedHash = user.password_hash;
+    const ok = await verifyPassword(verifiedHash, input.current_password);
+
+    let isReused = false;
+    let newHash: string | undefined;
+    if (ok) {
+      isReused =
+        input.new_password.normalize('NFC') === input.current_password.normalize('NFC') ||
+        (await verifyPassword(verifiedHash, input.new_password));
+      if (!isReused) {
+        newHash = await hashPassword(input.new_password);
+      }
+    }
+
+    // 3. Single FOR UPDATE transaction for all state checks, decisions, and writes
+    const outcome = await this.db.transaction(async (tx) => {
+      const [fresh] = await tx.select().from(users).where(eq(users.id, userId)).for('update');
+      if (!fresh) {
+        return { kind: 'unauthenticated' as const };
+      }
+
+      const txNow = new Date();
+
+      // (a) Disabled or temporarily locked -> ACCOUNT_DISABLED / ACCOUNT_LOCKED, write nothing
+      if (fresh.locked) {
+        return { kind: 'disabled' as const };
+      }
+      if (fresh.locked_until !== null && fresh.locked_until.getTime() > txNow.getTime()) {
+        return { kind: 'locked' as const, lockedUntil: fresh.locked_until };
+      }
+
+      // (b) Calling session revoked or expired -> 401 UNAUTHENTICATED, write nothing
+      const sessionActive = await this.sessionService.isActiveById(sessionId, fresh.id, txNow, tx);
+      if (!sessionActive) {
+        return { kind: 'unauthenticated' as const };
+      }
+
+      // (c) Password hash changed concurrently since step 2 -> CURRENT_PASSWORD_INVALID without incrementing counter
+      if (fresh.password_hash !== verifiedHash) {
+        return { kind: 'current_invalid' as const };
+      }
+
+      // (d) Wrong current_password -> increment counter or lock + revoke all sessions
+      if (!ok) {
+        const maxFailed = await this.settingsService.get('auth.max_failed_logins', tx);
+        const lockoutMinutes = await this.settingsService.get('auth.lockout_minutes', tx);
 
         const nextCount = fresh.failed_login_count + 1;
         if (nextCount >= maxFailed) {
@@ -343,53 +385,15 @@ export class AuthService implements OnModuleInit {
           },
         ]);
 
-        return { kind: 'invalid' as const };
-      });
-
-      if (failOutcome.kind === 'unauthenticated') {
-        throw new ApiError(401, 'UNAUTHENTICATED', 'Authentication required');
+        return { kind: 'current_invalid' as const };
       }
-      if (failOutcome.kind === 'locked') {
-        throw new ApiError(401, 'ACCOUNT_LOCKED', 'Account is temporarily locked', {
-          locked_until: failOutcome.lockedUntil,
-        });
+
+      // (e) Correct current_password -> check PASSWORD_REUSED, then update hash, revoke other sessions, reset counter
+      if (isReused) {
+        return { kind: 'reused' as const };
       }
-      throw new ApiError(422, 'CURRENT_PASSWORD_INVALID', 'Current password is incorrect');
-    }
-
-    const policyReason = checkPasswordPolicy(input.new_password, user.username);
-    if (policyReason !== null) {
-      throw new ApiError(422, 'PASSWORD_POLICY', 'New password does not meet password policy', {
-        reason: policyReason,
-      });
-    }
-
-    const isReused =
-      input.new_password.normalize('NFC') === input.current_password.normalize('NFC') ||
-      (await verifyPassword(user.password_hash, input.new_password));
-    if (isReused) {
-      throw new ApiError(
-        422,
-        'PASSWORD_REUSED',
-        'New password must be different from current password',
-      );
-    }
-
-    const newHash = await hashPassword(input.new_password);
-
-    await this.db.transaction(async (tx) => {
-      const [before] = await tx.select().from(users).where(eq(users.id, userId)).for('update');
-      if (!before || before.locked) {
-        throw new ApiError(401, 'UNAUTHENTICATED', 'Authentication required');
-      }
-      const now = new Date();
-      if (before.locked_until !== null && before.locked_until.getTime() > now.getTime()) {
-        throw new ApiError(401, 'ACCOUNT_LOCKED', 'Account is temporarily locked', {
-          locked_until: before.locked_until,
-        });
-      }
-      if (before.password_hash !== user.password_hash) {
-        throw new ApiError(422, 'CURRENT_PASSWORD_INVALID', 'Current password is incorrect');
+      if (!newHash) {
+        throw new Error('Failed to compute new password hash');
       }
 
       const [after] = await tx
@@ -399,7 +403,7 @@ export class AuthService implements OnModuleInit {
           must_change_password: false,
           failed_login_count: 0,
           locked_until: null,
-          updated_at: now,
+          updated_at: txNow,
           updated_by: userId,
         })
         .where(eq(users.id, userId))
@@ -411,9 +415,33 @@ export class AuthService implements OnModuleInit {
 
       await this.sessionService.revokeAllForUser(userId, sessionId, tx);
 
-      const diff = auditDiff('user', userId, { ...before }, { ...after });
+      const diff = auditDiff('user', userId, { ...fresh }, { ...after });
       await this.auditService.write(tx, actor, diff);
+
+      return { kind: 'ok' as const };
     });
+
+    if (outcome.kind === 'unauthenticated') {
+      throw new ApiError(401, 'UNAUTHENTICATED', 'Authentication required');
+    }
+    if (outcome.kind === 'disabled') {
+      throw new ApiError(401, 'ACCOUNT_DISABLED', 'Account is disabled');
+    }
+    if (outcome.kind === 'locked') {
+      throw new ApiError(401, 'ACCOUNT_LOCKED', 'Account is temporarily locked', {
+        locked_until: outcome.lockedUntil,
+      });
+    }
+    if (outcome.kind === 'current_invalid') {
+      throw new ApiError(422, 'CURRENT_PASSWORD_INVALID', 'Current password is incorrect');
+    }
+    if (outcome.kind === 'reused') {
+      throw new ApiError(
+        422,
+        'PASSWORD_REUSED',
+        'New password must be different from current password',
+      );
+    }
   }
 
   async getMe(userId: number, csrfToken: string): Promise<MeDto> {

@@ -1,4 +1,4 @@
-import { asc } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ApiError } from '../../src/common/errors.js';
 import { AuditService } from '../../src/modules/m1-platform/core/audit.service.js';
@@ -109,7 +109,48 @@ describe('SettingsService', () => {
     const absRows = rows.filter((r) => r.key === 'auth.session_absolute_hours');
     expect(idleRows).toHaveLength(1);
     expect(absRows).toHaveLength(1);
-    expect([25, 45]).toContain(await settingsService.get('auth.session_idle_minutes'));
-    expect([8, 16]).toContain(await settingsService.get('auth.session_absolute_hours'));
+    const finalIdle = await settingsService.get('auth.session_idle_minutes');
+    const finalAbs = await settingsService.get('auth.session_absolute_hours');
+    expect([25, 45]).toContain(finalIdle);
+    expect([8, 16]).toContain(finalAbs);
+
+    // Verify audit chain: 1st call creates (old_value=null), 2nd call updates (old_value=1st new_value), no duplicates
+    const idleAudits = await testDb.db
+      .select()
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entity, 'system_setting'),
+          eq(auditLog.entity_id, 'auth.session_idle_minutes'),
+        ),
+      )
+      .orderBy(asc(auditLog.id));
+    expect(idleAudits).toHaveLength(2);
+    expect(idleAudits[0]?.old_value).toBeNull();
+    expect(idleAudits[1]?.old_value).toBe(idleAudits[0]?.new_value);
+    expect(idleAudits[1]?.new_value).not.toBe(idleAudits[0]?.new_value);
+    expect(new Set([idleAudits[0]?.new_value, idleAudits[1]?.new_value])).toEqual(
+      new Set(['25', '45']),
+    );
+    expect(String(finalIdle)).toBe(idleAudits[1]?.new_value);
+
+    const absAudits = await testDb.db
+      .select()
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entity, 'system_setting'),
+          eq(auditLog.entity_id, 'auth.session_absolute_hours'),
+        ),
+      )
+      .orderBy(asc(auditLog.id));
+    expect(absAudits).toHaveLength(2);
+    expect(absAudits[0]?.old_value).toBeNull();
+    expect(absAudits[1]?.old_value).toBe(absAudits[0]?.new_value);
+    expect(absAudits[1]?.new_value).not.toBe(absAudits[0]?.new_value);
+    expect(new Set([absAudits[0]?.new_value, absAudits[1]?.new_value])).toEqual(
+      new Set(['8', '16']),
+    );
+    expect(String(finalAbs)).toBe(absAudits[1]?.new_value);
   });
 });

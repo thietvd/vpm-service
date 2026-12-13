@@ -129,6 +129,48 @@ export class SessionService {
     };
   }
 
+  async isActiveById(
+    sessionId: string,
+    userId: number,
+    now: Date,
+    tx: Db = this.db,
+  ): Promise<boolean> {
+    const [row] = await tx
+      .select({
+        id: userSessions.id,
+        created_at: userSessions.created_at,
+        last_seen_at: userSessions.last_seen_at,
+        expires_at: userSessions.expires_at,
+        revoked_at: userSessions.revoked_at,
+      })
+      .from(userSessions)
+      .where(and(eq(userSessions.id, sessionId), eq(userSessions.user_id, userId)))
+      .for('update');
+
+    if (!row || row.revoked_at !== null) {
+      return false;
+    }
+
+    const idleMinutes = await this.settingsService.get('auth.session_idle_minutes', tx);
+    const absoluteHours = await this.settingsService.get('auth.session_absolute_hours', tx);
+
+    const nowMs = now.getTime();
+    const absoluteDeadlineMs = Math.min(
+      row.expires_at.getTime(),
+      row.created_at.getTime() + absoluteHours * 60 * 60 * 1000,
+    );
+    if (nowMs > absoluteDeadlineMs) {
+      return false;
+    }
+
+    const idleDeadlineMs = row.last_seen_at.getTime() + idleMinutes * 60 * 1000;
+    if (nowMs > idleDeadlineMs) {
+      return false;
+    }
+
+    return true;
+  }
+
   async revokeById(sessionId: string, tx: Db = this.db): Promise<void> {
     await tx
       .update(userSessions)

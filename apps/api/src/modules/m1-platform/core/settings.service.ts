@@ -67,29 +67,37 @@ export class SettingsService {
       const auditRows: AuditRow[] = [];
 
       for (const [key, newValue] of entries) {
-        const [created] = await tx
-          .insert(systemSettings)
-          .values({
-            key,
-            value: newValue,
-            created_at: now,
-            created_by: actor.userId,
-            updated_at: now,
-            updated_by: actor.userId,
-          })
-          .onConflictDoNothing({ target: systemSettings.key })
-          .returning({ key: systemSettings.key });
-
-        if (created) {
-          auditRows.push(...auditDiff('system_setting', key, null, { value: newValue }));
-          continue;
-        }
-
-        const [existing] = await tx
+        let [existing] = await tx
           .select({ key: systemSettings.key, value: systemSettings.value })
           .from(systemSettings)
           .where(eq(systemSettings.key, key))
           .for('update');
+
+        if (!existing) {
+          const [created] = await tx
+            .insert(systemSettings)
+            .values({
+              key,
+              value: newValue,
+              created_at: now,
+              created_by: actor.userId,
+              updated_at: now,
+              updated_by: actor.userId,
+            })
+            .onConflictDoNothing({ target: systemSettings.key })
+            .returning({ key: systemSettings.key });
+
+          if (created) {
+            auditRows.push(...auditDiff('system_setting', key, null, { value: newValue }));
+            continue;
+          }
+
+          [existing] = await tx
+            .select({ key: systemSettings.key, value: systemSettings.value })
+            .from(systemSettings)
+            .where(eq(systemSettings.key, key))
+            .for('update');
+        }
 
         if (!existing) {
           throw new Error(`Failed to lock existing setting: ${key}`);

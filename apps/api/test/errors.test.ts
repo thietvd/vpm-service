@@ -215,4 +215,28 @@ describe('ApiExceptionFilter and ZodValidationPipe', () => {
       },
     });
   });
+
+  it('does not leak partial email or phone straddling the 2000-char truncation point in 404 NotFoundException', () => {
+    const prefix = 'Cannot GET /api/v1/';
+    const urlWithEmail = `${prefix}${'a'.repeat(2000 - prefix.length - 10)}/user.test@example.com/tail`;
+    const resEmail = invokeFilter(new NotFoundException(urlWithEmail));
+    expect(resEmail.status).toBe(404);
+    const bodyEmail = resEmail.body as { code: string; message: string };
+    expect(bodyEmail.code).toBe('NOT_FOUND');
+    expect(bodyEmail.message.endsWith('…[truncated]')).toBe(true);
+    expect(bodyEmail.message).not.toContain('user.test');
+    expect(bodyEmail.message).not.toContain('example');
+    expect(bodyEmail.message).not.toContain('@');
+
+    const urlWithPhone = `${prefix}${'a'.repeat(2000 - prefix.length - 6)}/0900001234/tail`;
+    const resPhone = invokeFilter(new NotFoundException(urlWithPhone));
+    expect(resPhone.status).toBe(404);
+    const bodyPhone = resPhone.body as { code: string; message: string };
+    expect(bodyPhone.code).toBe('NOT_FOUND');
+    expect(bodyPhone.message.endsWith('…[truncated]')).toBe(true);
+    expect(bodyPhone.message).not.toContain('0900');
+    expect(bodyPhone.message).not.toContain('9000');
+    expect(bodyPhone.message).not.toContain('0000');
+    expect(bodyPhone.message).not.toContain('1234');
+  });
 });

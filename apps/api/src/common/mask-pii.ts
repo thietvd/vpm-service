@@ -10,6 +10,7 @@ const PHONE_RE =
 const PARAMS_BLOCK_MARKER_RE = /\r?\nparams:/;
 const PG_SQLSTATE_RE = /^[0-9A-Z]{5}$/;
 const MAX_MASK_INPUT_LENGTH = 2000;
+const TRUNCATED_TAIL_DROP = 300;
 const TRUNCATED_SUFFIX = '…[truncated]';
 
 const SAFE_PG_CAUSE_FIELDS = [
@@ -31,7 +32,11 @@ export function maskPii(s: string): string {
       return digits >= 9 && digits <= 11 ? '[phone]' : match;
     })
     .replace(PHONE_RE, '[phone]');
-  return truncated ? `${masked}${TRUNCATED_SUFFIX}` : masked;
+  if (!truncated) {
+    return masked;
+  }
+  const safeEnd = Math.max(0, masked.length - TRUNCATED_TAIL_DROP);
+  return `${masked.slice(0, safeEnd)}${TRUNCATED_SUFFIX}`;
 }
 
 interface QueryErrorLike extends Error {
