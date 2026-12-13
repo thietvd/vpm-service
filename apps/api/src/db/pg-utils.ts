@@ -13,8 +13,7 @@ export const idParamSchema = z
   });
 
 export const ADVISORY_LOCKS = {
-  STATION_TREE: [1001, 1] as const,
-  ADMIN_SET: [1001, 2] as const,
+  RBAC_ADMIN: [1001, 0] as const,
 } as const;
 
 export async function acquireAdvisoryXactLock(

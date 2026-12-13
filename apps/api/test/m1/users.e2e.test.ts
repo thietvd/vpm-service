@@ -9,8 +9,10 @@ import { AppLogger } from '../../src/common/mask-pii.js';
 import { AuditService } from '../../src/modules/m1-platform/core/audit.service.js';
 import * as passwordModule from '../../src/modules/m1-platform/core/password.js';
 import { auditLog, roles, userRoles, users } from '../../src/modules/m1-platform/schema.js';
-import { UsersService } from '../../src/modules/m1-platform/users.service.js';
-import { raceWithAdvisoryLockBarrier } from '../helpers/advisory-race.js';
+import {
+  raceBlockerThenWaiterOnAdvisoryLock,
+  raceWithAdvisoryLockBarrier,
+} from '../helpers/advisory-race.js';
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { extractSessionCookie } from '../helpers/test-user.js';
@@ -482,7 +484,7 @@ describe(
         const [res1, res2] = await raceWithAdvisoryLockBarrier(
           {
             db: testApp.db,
-            lockKey: [1001, 2],
+            lockKey: [1001, 0],
             checkSqlMarker: "r.code = 'admin'",
           },
           () =>
@@ -595,6 +597,12 @@ describe(
           name_en: 'Settings Role',
           permissions: ['settings.manage'],
         },
+        {
+          code: 'ROLE_MGR_PEER',
+          name_vi: 'Quản lý vai trò',
+          name_en: 'Role Manager Peer',
+          permissions: ['role.manage'],
+        },
       ]) {
         const res = await request(server)
           .post('/api/v1/roles')
@@ -630,6 +638,13 @@ describe(
         roleCodes: ['ENG'],
         stationIds: [hn1aId],
       });
+      // C3: Same-station user with custom role containing role.manage (which localMgr lacks)
+      const sameStationHigherPerm = await createAndLoginUser(testApp.db, server, {
+        username: 'users.rolemgr.hn1a',
+        full_name: 'Role Manager HN1a',
+        roleCodes: ['ROLE_MGR_PEER'],
+        stationIds: [hn1aId],
+      });
       const outScopeEng = await createAndLoginUser(testApp.db, server, {
         username: 'users.eng.hcm',
         full_name: 'KTV HCM',
@@ -637,28 +652,40 @@ describe(
         stationIds: [hcmId],
       });
 
-      // A1: Narrow-scope & global non-ADMIN managers NEVER see ADMINs in GET /users
+      // A1 + C3 + C5: Narrow-scope & global non-ADMIN managers NEVER see ADMINs or users with permissions outside caller's set; no password_hash in items
       const localList = await request(server).get('/api/v1/users').set('Cookie', localMgr.cookie);
       expect(localList.status).toBe(200);
-      const localBody = localList.body as { total: number; items: Array<{ id: number }> };
+      const localBody = localList.body as {
+        total: number;
+        items: Array<Record<string, unknown> & { id: number }>;
+      };
       const localIds = localBody.items.map((u) => u.id);
       expect(localIds).toContain(localMgr.id);
       expect(localIds).toContain(inScopeEng.id);
       expect(localIds).not.toContain(outScopeEng.id);
       expect(localIds).not.toContain(adminUser.id);
       expect(localIds).not.toContain(scopedAdmin.id);
+      expect(localIds).not.toContain(sameStationHigherPerm.id);
       expect(localIds).not.toContain(coordUser.id);
       expect(localBody.total).toBe(localBody.items.length);
+      for (const item of localBody.items) {
+        expect(item).not.toHaveProperty('password_hash');
+      }
 
       const globalList = await request(server)
         .get('/api/v1/users')
         .set('Cookie', globalNonAdminMgr.cookie);
       expect(globalList.status).toBe(200);
-      const globalIds = (globalList.body as { items: Array<{ id: number }> }).items.map(
-        (u) => u.id,
-      );
+      const globalItems = (
+        globalList.body as { items: Array<Record<string, unknown> & { id: number }> }
+      ).items;
+      const globalIds = globalItems.map((u) => u.id);
       expect(globalIds).not.toContain(adminUser.id);
       expect(globalIds).not.toContain(scopedAdmin.id);
+      expect(globalIds).not.toContain(sameStationHigherPerm.id);
+      for (const item of globalItems) {
+        expect(item).not.toHaveProperty('password_hash');
+      }
 
       // A1 + A5: Narrow-scope manager resetting/reading/editing ADMIN in scope -> 404 without calling hashPassword
       const hashSpy = vi.spyOn(passwordModule, 'hashPassword');
@@ -689,6 +716,40 @@ describe(
         (
           await request(server)
             .post(`/api/v1/users/${scopedAdmin.id}/reset-password`)
+            .set('Cookie', localMgr.cookie)
+            .set('X-CSRF-Token', localMgr.csrfToken)
+        ).status,
+      ).toBe(404);
+      expect(hashSpy).not.toHaveBeenCalled();
+
+      // C3 + A5: Narrow-scope manager (lacking role.manage) targeting same-station user with role.manage -> 404 without Argon2
+      expect(
+        (
+          await request(server)
+            .get(`/api/v1/users/${sameStationHigherPerm.id}`)
+            .set('Cookie', localMgr.cookie)
+        ).status,
+      ).toBe(404);
+      expect(
+        (
+          await request(server)
+            .put(`/api/v1/users/${sameStationHigherPerm.id}`)
+            .set('Cookie', localMgr.cookie)
+            .set('X-CSRF-Token', localMgr.csrfToken)
+            .send({
+              full_name: 'Hijack RoleMgr',
+              locale: 'vi',
+              role_codes: ['ENG'],
+              station_ids: [hn1aId],
+              all_stations: false,
+              locked: false,
+            })
+        ).status,
+      ).toBe(404);
+      expect(
+        (
+          await request(server)
+            .post(`/api/v1/users/${sameStationHigherPerm.id}/reset-password`)
             .set('Cookie', localMgr.cookie)
             .set('X-CSRF-Token', localMgr.csrfToken)
         ).status,
@@ -869,15 +930,34 @@ describe(
         ).status,
       ).toBe(404);
 
-      // A13: GET /users?station_id=HN finds user directly assigned to HN-1a (verifies total and items)
+      // A13 + C5: GET /users?station_id=HN finds user directly assigned to HN-1a (verifies total and items)
       const byHnSubtree = await request(server)
         .get(`/api/v1/users?station_id=${hnId}`)
         .set('Cookie', adminUser.cookie);
       expect(byHnSubtree.status).toBe(200);
-      const hnSubBody = byHnSubtree.body as { total: number; items: Array<{ id: number }> };
+      const hnSubBody = byHnSubtree.body as {
+        total: number;
+        items: Array<Record<string, unknown> & { id: number }>;
+      };
       expect(hnSubBody.items.map((u) => u.id)).toContain(inScopeEng.id);
       expect(hnSubBody.items.map((u) => u.id)).not.toContain(outScopeEng.id);
       expect(hnSubBody.total).toBe(hnSubBody.items.length);
+      for (const item of hnSubBody.items) {
+        expect(item).not.toHaveProperty('password_hash');
+      }
+
+      // C5: GET /users?station_id=HCM returns exactly the single HCM user
+      const byHcm = await request(server)
+        .get(`/api/v1/users?station_id=${hcmId}`)
+        .set('Cookie', adminUser.cookie);
+      expect(byHcm.status).toBe(200);
+      const hcmBody = byHcm.body as {
+        total: number;
+        items: Array<Record<string, unknown> & { id: number }>;
+      };
+      expect(hcmBody.total).toBe(1);
+      expect(hcmBody.items.map((u) => u.id)).toEqual([outScopeEng.id]);
+      expect(hcmBody.items[0]).not.toHaveProperty('password_hash');
 
       // Query filters: q, role, locked, wildcard escape
       const byQuery = await request(server)
@@ -909,7 +989,7 @@ describe(
         });
     });
 
-    it('re-verifies caller lock/session and live permissions inside write transaction (A4 TOCTOU barrier)', async () => {
+    it('serializes admin writes on RBAC_ADMIN lock: C2 caller lock/perm revoke and C1 PUT /roles vs POST /users (pg_locks barrier)', async () => {
       const server = testApp.app.getHttpServer();
 
       const roleRes = await request(server)
@@ -917,161 +997,167 @@ describe(
         .set('Cookie', adminUser.cookie)
         .set('X-CSRF-Token', adminUser.csrfToken)
         .send({
-          code: 'A4_BARRIER_MGR',
-          name_vi: 'Quản lý A4',
-          name_en: 'A4 Barrier Manager',
+          code: 'C2_BARRIER_MGR',
+          name_vi: 'Quản lý C2',
+          name_en: 'C2 Barrier Manager',
           permissions: ['user.manage'],
         });
       expect(roleRes.status).toBe(201);
       const barrierRoleId = (roleRes.body as { id: number }).id;
 
+      // Role R starts empty (subset of C2_BARRIER_MGR); PUT /roles will add settings.manage during C1 race
+      const targetRoleRes = await request(server)
+        .post('/api/v1/roles')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          code: 'C1_ESCALATING_ROLE',
+          name_vi: 'Vai trò C1',
+          name_en: 'C1 Escalating Role',
+          permissions: [],
+        });
+      expect(targetRoleRes.status).toBe(201);
+      const c1RoleId = (targetRoleRes.body as { id: number }).id;
+
       const mgr1 = await createAndLoginUser(testApp.db, server, {
-        username: 'a4.mgr.lock',
-        full_name: 'A4 Manager Lock',
-        roleCodes: ['A4_BARRIER_MGR'],
+        username: 'c2.mgr.lock',
+        full_name: 'C2 Manager Lock',
+        roleCodes: ['C2_BARRIER_MGR'],
         stationIds: [hn1Id],
       });
       const mgr2 = await createAndLoginUser(testApp.db, server, {
-        username: 'a4.mgr.perm',
-        full_name: 'A4 Manager Perm',
-        roleCodes: ['A4_BARRIER_MGR'],
+        username: 'c2.mgr.perm',
+        full_name: 'C2 Manager Perm',
+        roleCodes: ['C2_BARRIER_MGR'],
+        stationIds: [hn1Id],
+      });
+      const mgrC1 = await createAndLoginUser(testApp.db, server, {
+        username: 'c1.mgr.assign',
+        full_name: 'C1 Manager Assign',
+        roleCodes: ['C2_BARRIER_MGR'],
         stationIds: [hn1Id],
       });
       const victim = await createAndLoginUser(testApp.db, server, {
-        username: 'a4.victim',
-        full_name: 'A4 Victim Original',
+        username: 'c2.victim',
+        full_name: 'C2 Victim Original',
         roleCodes: ['ENG'],
         stationIds: [hn1aId],
       });
 
-      // (i) Manager sends PUT /users/{self} (attempting to keep locked: false), paused right before
-      //     UsersService.update begins its transaction; ADMIN locks mgr1 in the meantime -> 401, stays locked!
-      const usersService = testApp.app.get(UsersService);
-      const origUpdate = usersService.update.bind(usersService);
+      // C1: PUT /roles adds settings.manage to C1_ESCALATING_ROLE while mgrC1's POST /users assigning
+      //     that role waits on RBAC_ADMIN -> waiter sees updated permissions and is rejected 403 (A2)
+      const c1Race = await raceBlockerThenWaiterOnAdvisoryLock(
+        { db: testApp.db, lockKey: [1001, 0] },
+        () =>
+          request(server)
+            .put(`/api/v1/roles/${c1RoleId}`)
+            .set('Cookie', adminUser.cookie)
+            .set('X-CSRF-Token', adminUser.csrfToken)
+            .send({
+              name_vi: 'Vai trò C1',
+              name_en: 'C1 Escalating Role',
+              permissions: ['settings.manage'],
+            }),
+        () =>
+          request(server)
+            .post('/api/v1/users')
+            .set('Cookie', mgrC1.cookie)
+            .set('X-CSRF-Token', mgrC1.csrfToken)
+            .send({
+              username: 'c1.created.escalated',
+              full_name: 'C1 Should Fail',
+              locale: 'vi',
+              role_codes: ['C1_ESCALATING_ROLE'],
+              station_ids: [hn1aId],
+              all_stations: false,
+            }),
+      );
+      expect(c1Race.blockerResult.status).toBe(200);
+      expect(c1Race.waiterResult.status).toBe(403);
+      expect(c1Race.waiterResult.body).toMatchObject({ code: 'FORBIDDEN' });
+      const [shouldNotExist] = await testApp.db
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.username, 'c1.created.escalated'))
+        .limit(1);
+      expect(shouldNotExist).toBeUndefined();
 
-      const mgr1Entered = Promise.withResolvers<void>();
-      const releaseMgr1 = Promise.withResolvers<void>();
-      let interceptMgr1 = true;
+      // C2 (i): ADMIN locks mgr1 while mgr1's PUT /users/{self} waits on RBAC_ADMIN -> 401, stays locked
+      const lockRace = await raceBlockerThenWaiterOnAdvisoryLock(
+        { db: testApp.db, lockKey: [1001, 0] },
+        () =>
+          request(server)
+            .put(`/api/v1/users/${mgr1.id}`)
+            .set('Cookie', adminUser.cookie)
+            .set('X-CSRF-Token', adminUser.csrfToken)
+            .send({
+              full_name: mgr1.full_name,
+              locale: 'vi',
+              role_codes: ['C2_BARRIER_MGR'],
+              station_ids: [hn1Id],
+              all_stations: false,
+              locked: true,
+            }),
+        () =>
+          request(server)
+            .put(`/api/v1/users/${mgr1.id}`)
+            .set('Cookie', mgr1.cookie)
+            .set('X-CSRF-Token', mgr1.csrfToken)
+            .send({
+              full_name: 'Self Unlock Attempt',
+              locale: 'vi',
+              role_codes: ['C2_BARRIER_MGR'],
+              station_ids: [hn1Id],
+              all_stations: false,
+              locked: false,
+            }),
+      );
+      expect(lockRace.blockerResult.status).toBe(200);
+      expect(lockRace.waiterResult.status).toBe(401);
+      expect(lockRace.waiterResult.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+      const [dbMgr1] = await testApp.db
+        .select({ locked: users.locked, full_name: users.full_name })
+        .from(users)
+        .where(eq(users.id, mgr1.id))
+        .limit(1);
+      expect(dbMgr1).toEqual({ locked: true, full_name: 'C2 Manager Lock' });
 
-      const spy1 = vi
-        .spyOn(usersService, 'update')
-        .mockImplementation(async (id, input, caller) => {
-          if (interceptMgr1 && caller.userId === mgr1.id) {
-            interceptMgr1 = false;
-            mgr1Entered.resolve();
-            await releaseMgr1.promise;
-          }
-          return origUpdate(id, input, caller);
-        });
-
-      try {
-        const pendingSelfEdit = request(server)
-          .put(`/api/v1/users/${mgr1.id}`)
-          .set('Cookie', mgr1.cookie)
-          .set('X-CSRF-Token', mgr1.csrfToken)
-          .send({
-            full_name: 'Self Unlock Attempt',
-            locale: 'vi',
-            role_codes: ['A4_BARRIER_MGR'],
-            station_ids: [hn1Id],
-            all_stations: false,
-            locked: false,
-          })
-          .then((res) => res);
-
-        await mgr1Entered.promise;
-
-        // ADMIN locks mgr1 while mgr1's request is past PermissionGuard and waiting before tx
-        const adminLockRes = await request(server)
-          .put(`/api/v1/users/${mgr1.id}`)
-          .set('Cookie', adminUser.cookie)
-          .set('X-CSRF-Token', adminUser.csrfToken)
-          .send({
-            full_name: mgr1.full_name,
-            locale: 'vi',
-            role_codes: ['A4_BARRIER_MGR'],
-            station_ids: [hn1Id],
-            all_stations: false,
-            locked: true,
-          });
-        expect(adminLockRes.status).toBe(200);
-
-        releaseMgr1.resolve();
-        const selfRes = await pendingSelfEdit;
-        expect(selfRes.status).toBe(401);
-        expect(selfRes.body).toMatchObject({ code: 'UNAUTHENTICATED' });
-
-        const [dbMgr1] = await testApp.db
-          .select({ locked: users.locked, full_name: users.full_name })
-          .from(users)
-          .where(eq(users.id, mgr1.id))
-          .limit(1);
-        expect(dbMgr1).toEqual({ locked: true, full_name: 'A4 Manager Lock' });
-      } finally {
-        releaseMgr1.resolve();
-        spy1.mockRestore();
-      }
-
-      // (ii) Manager sends PUT /users/{victim}, paused before tx; ADMIN strips user.manage from role -> 403, victim unchanged!
-      const mgr2Entered = Promise.withResolvers<void>();
-      const releaseMgr2 = Promise.withResolvers<void>();
-      let interceptMgr2 = true;
-
-      const spy2 = vi
-        .spyOn(usersService, 'update')
-        .mockImplementation(async (id, input, caller) => {
-          if (interceptMgr2 && caller.userId === mgr2.id) {
-            interceptMgr2 = false;
-            mgr2Entered.resolve();
-            await releaseMgr2.promise;
-          }
-          return origUpdate(id, input, caller);
-        });
-
-      try {
-        const pendingVictimEdit = request(server)
-          .put(`/api/v1/users/${victim.id}`)
-          .set('Cookie', mgr2.cookie)
-          .set('X-CSRF-Token', mgr2.csrfToken)
-          .send({
-            full_name: 'Tampered After Revoke',
-            locale: 'vi',
-            role_codes: ['ENG'],
-            station_ids: [hn1aId],
-            all_stations: false,
-            locked: false,
-          })
-          .then((res) => res);
-
-        await mgr2Entered.promise;
-
-        // ADMIN removes user.manage from A4_BARRIER_MGR while mgr2 is waiting
-        const revokePermRes = await request(server)
-          .put(`/api/v1/roles/${barrierRoleId}`)
-          .set('Cookie', adminUser.cookie)
-          .set('X-CSRF-Token', adminUser.csrfToken)
-          .send({
-            name_vi: 'Quản lý A4',
-            name_en: 'A4 Barrier Manager',
-            permissions: [],
-          });
-        expect(revokePermRes.status).toBe(200);
-
-        releaseMgr2.resolve();
-        const victimRes = await pendingVictimEdit;
-        expect(victimRes.status).toBe(403);
-        expect(victimRes.body).toMatchObject({ code: 'FORBIDDEN' });
-
-        const [dbVictim] = await testApp.db
-          .select({ full_name: users.full_name })
-          .from(users)
-          .where(eq(users.id, victim.id))
-          .limit(1);
-        expect(dbVictim?.full_name).toBe('A4 Victim Original');
-      } finally {
-        releaseMgr2.resolve();
-        spy2.mockRestore();
-      }
+      // C2 (ii): ADMIN removes user.manage from C2_BARRIER_MGR while mgr2's PUT /users/{victim} waits on RBAC_ADMIN -> 403
+      const permRace = await raceBlockerThenWaiterOnAdvisoryLock(
+        { db: testApp.db, lockKey: [1001, 0] },
+        () =>
+          request(server)
+            .put(`/api/v1/roles/${barrierRoleId}`)
+            .set('Cookie', adminUser.cookie)
+            .set('X-CSRF-Token', adminUser.csrfToken)
+            .send({
+              name_vi: 'Quản lý C2',
+              name_en: 'C2 Barrier Manager',
+              permissions: [],
+            }),
+        () =>
+          request(server)
+            .put(`/api/v1/users/${victim.id}`)
+            .set('Cookie', mgr2.cookie)
+            .set('X-CSRF-Token', mgr2.csrfToken)
+            .send({
+              full_name: 'Tampered After Revoke',
+              locale: 'vi',
+              role_codes: ['ENG'],
+              station_ids: [hn1aId],
+              all_stations: false,
+              locked: false,
+            }),
+      );
+      expect(permRace.blockerResult.status).toBe(200);
+      expect(permRace.waiterResult.status).toBe(403);
+      expect(permRace.waiterResult.body).toMatchObject({ code: 'FORBIDDEN' });
+      const [dbVictim] = await testApp.db
+        .select({ full_name: users.full_name })
+        .from(users)
+        .where(eq(users.id, victim.id))
+        .limit(1);
+      expect(dbVictim?.full_name).toBe('C2 Victim Original');
     });
 
     it('creates initial ADMIN via CLI (A8): verifies user_role, rejects missing DB config, rejects duplicate, and never leaks password_hash on DB error', async () => {

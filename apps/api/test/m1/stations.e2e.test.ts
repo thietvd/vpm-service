@@ -262,7 +262,7 @@ describe('M1 Stations & Cycle Protection (e2e)', { timeout: 15_000 }, () => {
     const [resA, resB] = await raceWithAdvisoryLockBarrier(
       {
         db: testApp.db,
-        lockKey: [1001, 1],
+        lockKey: [1001, 0],
         checkSqlMarker: 'recursive ancestors',
       },
       () =>

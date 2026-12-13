@@ -36,9 +36,21 @@ describe('RBAC permissions and schemas', () => {
       'sla.manage',
     ]);
     expect(ROLE_CODES).toEqual(['ADMIN', 'COORD', 'TEAM_LEAD', 'ENG', 'CUSTOMER_SIGNER']);
-    expect(apiModule.M1_ROLE_ERROR_CODES).toEqual(M1_ROLE_ERROR_CODES);
-    expect(apiModule.M1_STATION_ERROR_CODES).toEqual(M1_STATION_ERROR_CODES);
-    expect(apiModule.M1_USER_ERROR_CODES).toEqual(M1_USER_ERROR_CODES);
+    const expectedRoleErrors = ['ROLE_PROTECTED', 'ROLE_NOT_FOUND'];
+    const expectedStationErrors = ['STATION_CYCLE'];
+    const expectedUserErrors = [
+      'SIGNER_CUSTOMER_REQUIRED',
+      'SIGNER_NO_STATIONS',
+      'SIGNER_ROLE_EXCLUSIVE',
+      'CUSTOMER_ONLY_FOR_SIGNER',
+      'LAST_ADMIN',
+    ];
+    expect(apiModule.M1_ROLE_ERROR_CODES).toEqual(expectedRoleErrors);
+    expect(apiModule.M1_STATION_ERROR_CODES).toEqual(expectedStationErrors);
+    expect(apiModule.M1_USER_ERROR_CODES).toEqual(expectedUserErrors);
+    expect(M1_ROLE_ERROR_CODES).toEqual(expectedRoleErrors);
+    expect(M1_STATION_ERROR_CODES).toEqual(expectedStationErrors);
+    expect(M1_USER_ERROR_CODES).toEqual(expectedUserErrors);
   });
 
   it('validates role create/update schemas strictly', () => {

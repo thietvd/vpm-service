@@ -5,7 +5,7 @@ import { ApiError } from '../common/errors.js';
 import { maskPii } from '../common/mask-pii.js';
 import { loadEnv } from '../config/env.js';
 import { createDb, type Db, type DbConfig, type DbHandle } from '../db/client.js';
-import { getPgError } from '../db/pg-utils.js';
+import { ADVISORY_LOCKS, acquireAdvisoryXactLock, getPgError } from '../db/pg-utils.js';
 import { auditDiff } from '../modules/m1-platform/core/audit-diff.js';
 import { AuditService } from '../modules/m1-platform/core/audit.service.js';
 import { generateTempPassword, hashPassword } from '../modules/m1-platform/core/password.js';
@@ -82,6 +82,9 @@ export async function createAdminUser(
   const passwordHash = await hashPassword(tempPassword);
 
   const userId = await db.transaction(async (tx) => {
+    // C1: Acquire global RBAC_ADMIN advisory lock first in CLI admin creation too.
+    await acquireAdvisoryXactLock(tx, ADVISORY_LOCKS.RBAC_ADMIN);
+
     const [adminRole] = await tx.select().from(roles).where(eq(roles.code, 'ADMIN')).limit(1);
     if (!adminRole) {
       throw new ApiError(

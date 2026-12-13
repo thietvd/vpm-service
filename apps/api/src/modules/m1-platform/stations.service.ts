@@ -11,7 +11,7 @@ import { ApiError } from '../../common/errors.js';
 import type { WriteCaller } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
-import { ADVISORY_LOCKS, acquireAdvisoryXactLock, extractRows } from '../../db/pg-utils.js';
+import { extractRows } from '../../db/pg-utils.js';
 import { auditDiff } from './core/audit-diff.js';
 import { AuditService } from './core/audit.service.js';
 import { CallerVerificationService } from './core/caller-verification.service.js';
@@ -104,8 +104,7 @@ export class StationsService {
     const city = input.city !== null ? input.city.normalize('NFC').trim() : null;
 
     return this.db.transaction(async (tx) => {
-      // Level 1: advisory lock on station tree -> Level 2-4: re-verify caller in tx.
-      await acquireAdvisoryXactLock(tx, ADVISORY_LOCKS.STATION_TREE);
+      // Acquires global RBAC_ADMIN advisory lock, then verifies caller auth/permissions/scope.
       const { callerScope } = await this.callerVerification.verifyInTx(tx, caller, [
         'station.manage',
       ]);
@@ -164,9 +163,7 @@ export class StationsService {
     const city = input.city !== null ? input.city.normalize('NFC').trim() : null;
 
     return this.db.transaction(async (tx) => {
-      // Level 1: Lock the entire station tree before reading/checking cycles.
-      await acquireAdvisoryXactLock(tx, ADVISORY_LOCKS.STATION_TREE);
-      // Level 2-4: Re-verify caller session, lock state, live permissions, and scope in tx.
+      // Acquires global RBAC_ADMIN advisory lock, then verifies caller auth/permissions/scope.
       const { callerScope } = await this.callerVerification.verifyInTx(tx, caller, [
         'station.manage',
       ]);

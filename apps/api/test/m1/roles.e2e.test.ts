@@ -189,18 +189,31 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
     expect(afterAdd.status).toBe(200);
     expect(afterAdd.body).toEqual({ ok: true });
 
-    // Audit log recorded adding sla.manage (old_value vs new_value)
+    const expectedCoordBasePerms = [
+      'team.view',
+      'team.manage',
+      'audit.view',
+      'customer.view',
+      'contact.manage',
+      'equipment.view',
+    ];
+    const expectedCoordWithSlaPerms = [...expectedCoordBasePerms, 'sla.manage'];
+
+    // Audit log recorded adding sla.manage (non-null old_value/new_value with exact full arrays)
     const roleAuditsAfterAdd = await testApp.db
       .select()
       .from(auditLog)
       .where(eq(auditLog.entity, 'role'))
       .orderBy(asc(auditLog.id));
-    const addPermAudit = roleAuditsAfterAdd.find(
+    const addPermAudits = roleAuditsAfterAdd.filter(
       (row) => row.entity_id === String(coordRole!.id) && row.field === 'permissions',
     );
-    expect(addPermAudit).toBeDefined();
-    expect(JSON.parse(addPermAudit!.old_value ?? '[]')).not.toContain('sla.manage');
-    expect(JSON.parse(addPermAudit!.new_value ?? '[]')).toContain('sla.manage');
+    expect(addPermAudits).toHaveLength(1);
+    const addPermAudit = addPermAudits[0]!;
+    expect(addPermAudit.old_value).not.toBeNull();
+    expect(addPermAudit.new_value).not.toBeNull();
+    expect(JSON.parse(addPermAudit.old_value!)).toEqual(expectedCoordBasePerms);
+    expect(JSON.parse(addPermAudit.new_value!)).toEqual(expectedCoordWithSlaPerms);
 
     // Remove sla.manage again -> immediately denied on the same session
     const removeRes = await request(server)
@@ -221,7 +234,7 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
       });
     expect(removeRes.status).toBe(200);
 
-    // Audit log also recorded removing sla.manage (old_value has sla.manage, new_value does not)
+    // Audit log recorded exact second permissions row for removal (non-null old_value/new_value)
     const roleAuditsAfterRemove = await testApp.db
       .select()
       .from(auditLog)
@@ -230,10 +243,12 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
     const permAudits = roleAuditsAfterRemove.filter(
       (row) => row.entity_id === String(coordRole!.id) && row.field === 'permissions',
     );
-    expect(permAudits.length).toBeGreaterThanOrEqual(2);
-    const removePermAudit = permAudits[permAudits.length - 1]!;
-    expect(JSON.parse(removePermAudit.old_value ?? '[]')).toContain('sla.manage');
-    expect(JSON.parse(removePermAudit.new_value ?? '[]')).not.toContain('sla.manage');
+    expect(permAudits).toHaveLength(2);
+    const removePermAudit = permAudits[1]!;
+    expect(removePermAudit.old_value).not.toBeNull();
+    expect(removePermAudit.new_value).not.toBeNull();
+    expect(JSON.parse(removePermAudit.old_value!)).toEqual(expectedCoordWithSlaPerms);
+    expect(JSON.parse(removePermAudit.new_value!)).toEqual(expectedCoordBasePerms);
 
     const afterRemove = await request(server)
       .get('/api/v1/test-rbac-probe/sla-only')

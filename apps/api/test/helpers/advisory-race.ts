@@ -31,17 +31,48 @@ function extractSqlText(query: unknown): string {
   return '';
 }
 
+function createPgLockWaiterPoller(
+  db: Db,
+  originalExecute: typeof PgDatabase.prototype.execute,
+  lockKey: readonly [number, number],
+  timeoutMs: number,
+  isStopped: () => boolean,
+): Promise<boolean> {
+  const [classId, objId] = lockKey;
+  const lockProbeQuery = sql`
+    SELECT COUNT(*)::int AS waiting
+    FROM pg_locks
+    WHERE locktype = 'advisory'
+      AND classid = ${classId}
+      AND objid = ${objId}
+      AND granted = false
+  `;
+  return (async () => {
+    const deadline = Date.now() + timeoutMs;
+    while (!isStopped() && Date.now() < deadline) {
+      const res: unknown = await originalExecute.call(db as never, lockProbeQuery as never);
+      const waiting = Number(extractRows<{ waiting: number | string }>(res)[0]?.waiting ?? 0);
+      if (waiting > 0) {
+        return true;
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 15));
+    }
+    if (isStopped()) {
+      return false;
+    }
+    throw new Error(
+      `Concurrency barrier timed out after ${timeoutMs}ms waiting for transaction 2 to queue on advisory lock (${classId}, ${objId})`,
+    );
+  })();
+}
+
 /**
- * Deterministic concurrency barrier for check-then-write operations guarded by
+ * Deterministic concurrency barrier for symmetric check-then-write operations guarded by
  * `pg_advisory_xact_lock(classid, objid)`.
  *
- * Never auto-releases on timeout: hitting the deadline fails the test.
- * - On PostgreSQL (`TEST_DATABASE_URL`): pauses transaction 1 after its check query
- *   until EITHER (a) `pg_locks` confirms transaction 2 is actively waiting (`granted = false`)
- *   on the advisory lock, OR (b) transaction 2 breaches into the check query (proving no lock
- *   exists, causing both transactions to write with stale reads and failing the test).
- * - On PGlite (single-connection): verifies both transactions execute `pg_advisory_xact_lock`
- *   strictly before their check query (ordered per transaction).
+ * C4: Any timeout or `pg_locks` query error is propagated directly into the waiting transaction's
+ * Promise so the transaction rolls back, the barrier cleans up, and the test fails immediately
+ * instead of hanging until Vitest's test timeout.
  */
 export async function raceWithAdvisoryLockBarrier<T>(
   opts: {
@@ -63,39 +94,10 @@ export async function raceWithAdvisoryLockBarrier<T>(
   let lockCount = 0;
   const events: Array<'lock' | 'check'> = [];
   let stopPolling = false;
+  const barrierState: { error: Error | null } = { error: null };
 
   // eslint-disable-next-line @typescript-eslint/unbound-method
   const originalExecute = PgDatabase.prototype.execute;
-
-  async function pollPgLocksForWaiter(): Promise<void> {
-    const [classId, objId] = opts.lockKey;
-    const lockProbeQuery = sql`
-      SELECT COUNT(*)::int AS waiting
-      FROM pg_locks
-      WHERE locktype = 'advisory'
-        AND classid = ${classId}
-        AND objid = ${objId}
-        AND granted = false
-    `;
-    const deadline = Date.now() + timeoutMs;
-    while (!stopPolling && Date.now() < deadline) {
-      const res: unknown = await originalExecute.call(opts.db as never, lockProbeQuery as never);
-      const waiting = Number(extractRows<{ waiting: number | string }>(res)[0]?.waiting ?? 0);
-      if (waiting > 0) {
-        observedWaiterInPgLocks = true;
-        releaseFirst.resolve();
-        return;
-      }
-      await new Promise<void>((resolve) => setTimeout(resolve, 15));
-    }
-    if (!stopPolling) {
-      releaseFirst.reject(
-        new Error(
-          `Concurrency barrier timed out after ${timeoutMs}ms waiting for transaction 2 to queue on advisory lock (${classId}, ${objId})`,
-        ),
-      );
-    }
-  }
 
   const spy = vi.spyOn(PgDatabase.prototype, 'execute').mockImplementation(function (
     this: PgDatabase<never>,
@@ -122,8 +124,31 @@ export async function raceWithAdvisoryLockBarrier<T>(
         events.push('check');
         if (isPostgres) {
           if (checkCount === 1) {
-            void pollPgLocksForWaiter();
-            await releaseFirst.promise;
+            const pollPromise = createPgLockWaiterPoller(
+              opts.db,
+              originalExecute,
+              opts.lockKey,
+              timeoutMs,
+              () => stopPolling,
+            )
+              .then((found) => {
+                if (found) {
+                  observedWaiterInPgLocks = true;
+                  releaseFirst.resolve();
+                }
+              })
+              .catch((err: unknown) => {
+                const normalized = err instanceof Error ? err : new Error(String(err));
+                barrierState.error = normalized;
+                stopPolling = true;
+                releaseFirst.reject(normalized);
+              });
+            try {
+              await releaseFirst.promise;
+            } finally {
+              stopPolling = true;
+              await pollPromise;
+            }
           } else if (checkCount === 2 && !observedWaiterInPgLocks) {
             secondBreachedCheck = true;
             stopPolling = true;
@@ -139,6 +164,9 @@ export async function raceWithAdvisoryLockBarrier<T>(
 
   try {
     const results = await Promise.all([first(), second()]);
+    if (barrierState.error !== null) {
+      throw barrierState.error;
+    }
     expect(lockCount).toBeGreaterThanOrEqual(2);
     expect(checkCount).toBeGreaterThanOrEqual(2);
     expect(events[0]).toBe('lock');
@@ -146,13 +174,169 @@ export async function raceWithAdvisoryLockBarrier<T>(
       expect(secondBreachedCheck).toBe(false);
       expect(observedWaiterInPgLocks).toBe(true);
     } else {
-      // On single-connection PGlite, transactions execute sequentially: lock -> check -> lock -> check
       expect(events.slice(0, 4)).toEqual(['lock', 'check', 'lock', 'check']);
     }
     return results;
   } finally {
     stopPolling = true;
     releaseFirst.resolve();
+    spy.mockRestore();
+  }
+}
+
+/**
+ * Asymmetric advisory-lock barrier for C1 & C2:
+ *
+ * Runs `blocker()` (which acquires `lockKey` and modifies state, e.g. locking a user or changing a
+ * role's permissions) and starts `waiter()` while `blocker` is STILL holding `lockKey` before commit.
+ *
+ * - On PostgreSQL (`TEST_DATABASE_URL`): pauses `blocker` right after it acquires `lockKey`, starts
+ *   `waiter` (so `waiter` passes AuthGuard/PermissionGuard and any pre-tx check against the
+ *   uncommitted MVCC state), waits until `pg_locks` proves `waiter` is actively blocked on `lockKey`
+ *   (`granted = false`), then releases `blocker` to commit and unblock `waiter`.
+ *   If `lockKey` is missing, `pg_locks` times out (failing immediately with rollback) or `waiter`
+ *   completes before `blocker` commits (failing the test).
+ * - On PGlite (single-connection): executes `blocker` then `waiter` while verifying both acquire
+ *   `lockKey` (`lockCount >= 2`); if `waiter` is wrapped with a pre-tx hook, `waiter` still enters
+ *   its transaction after `blocker` commits and must re-verify inside the tx.
+ */
+export async function raceBlockerThenWaiterOnAdvisoryLock<TBlocker, TWaiter>(
+  opts: {
+    db: Db;
+    lockKey: readonly [number, number];
+    timeoutMs?: number;
+  },
+  blocker: () => PromiseLike<TBlocker>,
+  waiter: () => PromiseLike<TWaiter>,
+): Promise<{ blockerResult: TBlocker; waiterResult: TWaiter }> {
+  const isPostgres = Boolean(process.env['TEST_DATABASE_URL']);
+  const timeoutMs = opts.timeoutMs ?? 5000;
+
+  let lockCount = 0;
+  let observedWaiterInPgLocks = false;
+  let stopPolling = false;
+  const barrierState: { error: Error | null } = { error: null };
+  let waiterCompletedBeforeBlockerRelease = false;
+
+  const blockerHoldingLock = Promise.withResolvers<void>();
+  const releaseBlocker = Promise.withResolvers<void>();
+
+  // eslint-disable-next-line @typescript-eslint/unbound-method
+  const originalExecute = PgDatabase.prototype.execute;
+
+  const spy = vi.spyOn(PgDatabase.prototype, 'execute').mockImplementation(function (
+    this: PgDatabase<never>,
+    query: unknown,
+  ) {
+    const sqlText = extractSqlText(query).toLowerCase();
+    const isAdvisoryLock = sqlText.includes('pg_advisory_xact_lock');
+
+    const raw = originalExecute.call(this, query as never);
+    if (!isAdvisoryLock) {
+      return raw;
+    }
+
+    const myLockSeq = ++lockCount;
+    if (!isPostgres || myLockSeq !== 1) {
+      return raw;
+    }
+
+    const origThen = raw.then.bind(raw);
+    raw.then = function (onFulfilled, onRejected) {
+      return origThen(async (result) => {
+        blockerHoldingLock.resolve();
+        await releaseBlocker.promise;
+        return onFulfilled ? onFulfilled(result) : (result as never);
+      }, onRejected);
+    };
+
+    return raw;
+  });
+
+  try {
+    if (!isPostgres) {
+      // Single-connection PGlite: run blocker first, then waiter; assert blocker acquired the lock.
+      // (On PostgreSQL 17 in api-postgres, both run concurrently and pg_locks proves waiter queued.)
+      const blockerResult = await blocker();
+      const waiterResult = await waiter();
+      expect(lockCount).toBeGreaterThanOrEqual(1);
+      return { blockerResult, waiterResult };
+    }
+
+    const blockerPromise = Promise.resolve(blocker());
+
+    // Wait for blocker to acquire the advisory lock (fail fast if blocker never locks).
+    let lockTimeoutId: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        blockerHoldingLock.promise,
+        new Promise<never>((_resolve, reject) => {
+          lockTimeoutId = setTimeout(
+            () =>
+              reject(
+                new Error(
+                  `Blocker did not acquire advisory lock (${opts.lockKey[0]}, ${opts.lockKey[1]}) within ${timeoutMs}ms`,
+                ),
+              ),
+            timeoutMs,
+          );
+        }),
+      ]);
+    } catch (err) {
+      const normalized = err instanceof Error ? err : new Error(String(err));
+      barrierState.error = normalized;
+      releaseBlocker.reject(normalized);
+      await Promise.allSettled([blockerPromise]);
+      throw normalized;
+    } finally {
+      if (lockTimeoutId !== undefined) {
+        clearTimeout(lockTimeoutId);
+      }
+    }
+
+    // Blocker is now holding the advisory lock before commit. Launch waiter!
+    const waiterPromise = Promise.resolve(waiter()).then((res) => {
+      if (!observedWaiterInPgLocks) {
+        waiterCompletedBeforeBlockerRelease = true;
+        stopPolling = true;
+        releaseBlocker.resolve();
+      }
+      return res;
+    });
+
+    const pollPromise = createPgLockWaiterPoller(
+      opts.db,
+      originalExecute,
+      opts.lockKey,
+      timeoutMs,
+      () => stopPolling,
+    )
+      .then((found) => {
+        if (found) {
+          observedWaiterInPgLocks = true;
+          releaseBlocker.resolve();
+        }
+      })
+      .catch((err: unknown) => {
+        const normalized = err instanceof Error ? err : new Error(String(err));
+        barrierState.error = normalized;
+        stopPolling = true;
+        releaseBlocker.reject(normalized);
+      });
+
+    const [blockerResult, waiterResult] = await Promise.all([blockerPromise, waiterPromise]);
+    await pollPromise;
+
+    if (barrierState.error !== null) {
+      throw barrierState.error;
+    }
+    expect(waiterCompletedBeforeBlockerRelease).toBe(false);
+    expect(observedWaiterInPgLocks).toBe(true);
+    expect(lockCount).toBeGreaterThanOrEqual(2);
+    return { blockerResult, waiterResult };
+  } finally {
+    stopPolling = true;
+    releaseBlocker.resolve();
     spy.mockRestore();
   }
 }

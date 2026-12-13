@@ -16,13 +16,7 @@ import { ApiError } from '../../common/errors.js';
 import type { WriteCaller } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
-import {
-  ADVISORY_LOCKS,
-  acquireAdvisoryXactLock,
-  escapeLikePattern,
-  extractRows,
-  getPgError,
-} from '../../db/pg-utils.js';
+import { escapeLikePattern, extractRows, getPgError } from '../../db/pg-utils.js';
 import { auditDiff } from './core/audit-diff.js';
 import { AuditService } from './core/audit.service.js';
 import { CallerVerificationService } from './core/caller-verification.service.js';
@@ -274,6 +268,32 @@ export class UsersService {
     }
   }
 
+  /**
+   * C3 (extends A1): Non-ADMIN callers may only view/edit/reset users whose effective permissions
+   * are a subset of the caller's live permissions (accounts holding ADMIN are never a subset).
+   */
+  private async assertTargetPermissionsSubset(
+    targetId: number,
+    targetRoles: readonly string[],
+    callerIsAdmin: boolean,
+    callerPermissions: Permission[],
+    tx: Db,
+  ): Promise<void> {
+    if (callerIsAdmin) {
+      return;
+    }
+    if (targetRoles.includes('ADMIN')) {
+      throw new ApiError(404, 'NOT_FOUND', 'User not found');
+    }
+    const targetPermissions = await this.permissionService.permissionsOf(targetId, tx);
+    const callerPermSet = new Set<string>(callerPermissions);
+    for (const perm of targetPermissions) {
+      if (!callerPermSet.has(perm)) {
+        throw new ApiError(404, 'NOT_FOUND', 'User not found');
+      }
+    }
+  }
+
   private async verifyStationsExistAndInScope(
     stationIds: number[],
     callerScope: UserScope,
@@ -324,7 +344,8 @@ export class UsersService {
 
         const conditions: SQL[] = [];
 
-        // A1: Non-ADMIN callers never see ADMIN accounts.
+        // A1 + C3: Non-ADMIN callers never see ADMIN accounts or any user with effective
+        // permissions outside the caller's own live permission set (enforced directly in SQL).
         if (!callerIsAdmin) {
           conditions.push(
             sql`NOT EXISTS (
@@ -332,6 +353,20 @@ export class UsersService {
               FROM "user_role" ur
               INNER JOIN "role" r ON r.id = ur.role_id
               WHERE ur.user_id = ${users.id} AND r.code = 'ADMIN'
+            )`,
+          );
+          conditions.push(
+            sql`NOT EXISTS (
+              SELECT 1
+              FROM "user_role" ur
+              INNER JOIN "role_permission" rp ON rp.role_id = ur.role_id
+              WHERE ur.user_id = ${users.id}
+                AND rp.permission NOT IN (
+                  SELECT rp_c.permission
+                  FROM "user_role" ur_c
+                  INNER JOIN "role_permission" rp_c ON rp_c.role_id = ur_c.role_id
+                  WHERE ur_c.user_id = ${callerUserId}
+                )
             )`,
           );
         }
@@ -481,7 +516,8 @@ export class UsersService {
     // A6: Read caller roles/scope + target user + relations in one repeatable-read read-only tx.
     return this.db.transaction(
       async (tx) => {
-        const callerRoles = await this.permissionService.rolesOf(callerUserId, tx);
+        const { roles: callerRoles, permissions: callerPermissions } =
+          await this.permissionService.accessSummaryOf(callerUserId, tx);
         const callerIsAdmin = callerRoles.includes('ADMIN');
         const callerScope = await this.scopeService.forUser(callerUserId, tx);
 
@@ -514,10 +550,14 @@ export class UsersService {
         const userRoleCodes = rolesByUser.get(row.id) ?? [];
         const userStationIds = stationsByUser.get(row.id) ?? [];
 
-        // A1: Non-ADMIN callers cannot view ADMIN accounts (404).
-        if (!callerIsAdmin && userRoleCodes.includes('ADMIN')) {
-          throw new ApiError(404, 'NOT_FOUND', 'User not found');
-        }
+        // A1 + C3: Non-ADMIN callers cannot view ADMIN accounts or users with extra permissions (404).
+        await this.assertTargetPermissionsSubset(
+          row.id,
+          userRoleCodes,
+          callerIsAdmin,
+          callerPermissions,
+          tx,
+        );
 
         if (!isTargetStrictlyInCallerScope(row, userRoleCodes, userStationIds, callerScope)) {
           throw new ApiError(404, 'NOT_FOUND', 'User not found');
@@ -708,11 +748,8 @@ export class UsersService {
     validateUserRules(roleCodes, stationIds, input.all_stations, input.customer_id);
 
     return this.db.transaction(async (tx) => {
-      // Level 1: Acquire ADMIN-set advisory lock before locking user rows.
-      await acquireAdvisoryXactLock(tx, ADVISORY_LOCKS.ADMIN_SET);
-
-      // Level 2-4 (A4): Lock [caller.userId, id] in ascending id order FOR UPDATE, verify caller
-      // session/lock/permissions/scope in tx.
+      // C1 + C2: Acquire global RBAC_ADMIN lock, lock [caller.userId, id] ascending FOR UPDATE,
+      // lock & verify caller session/lock/permissions/scope before any read/write decision.
       const { callerIsAdmin, callerPermissions, callerScope, lockedUsers } =
         await this.callerVerification.verifyInTx(tx, caller, ['user.manage'], {
           lockUserIdsForUpdate: [id],
@@ -727,10 +764,14 @@ export class UsersService {
       const beforeRoles = rolesByUser.get(id) ?? [];
       const beforeStationIds = stationsByUser.get(id) ?? [];
 
-      // A1: Non-ADMIN callers cannot modify an account that currently holds ADMIN (404).
-      if (!callerIsAdmin && beforeRoles.includes('ADMIN')) {
-        throw new ApiError(404, 'NOT_FOUND', 'User not found');
-      }
+      // A1 + C3: Non-ADMIN callers cannot modify ADMIN accounts or users with extra permissions (404).
+      await this.assertTargetPermissionsSubset(
+        id,
+        beforeRoles,
+        callerIsAdmin,
+        callerPermissions,
+        tx,
+      );
 
       if (!callerScope.allStations) {
         if (!isTargetStrictlyInCallerScope(existing, beforeRoles, beforeStationIds, callerScope)) {
@@ -904,9 +945,7 @@ export class UsersService {
         const targetRoles = rolesByUser.get(id) ?? [];
         const targetStationIds = stationsByUser.get(id) ?? [];
 
-        if (!preIsAdmin && targetRoles.includes('ADMIN')) {
-          throw new ApiError(404, 'NOT_FOUND', 'User not found');
-        }
+        await this.assertTargetPermissionsSubset(id, targetRoles, preIsAdmin, prePermissions, tx);
         if (!isTargetStrictlyInCallerScope(target, targetRoles, targetStationIds, preScope)) {
           throw new ApiError(404, 'NOT_FOUND', 'User not found');
         }
@@ -918,13 +957,12 @@ export class UsersService {
     const passwordHash = await hashPassword(tempPassword);
 
     await this.db.transaction(async (tx) => {
-      // A4: Lock [caller.userId, id] ascending FOR UPDATE and re-verify caller & target in tx.
-      const { callerIsAdmin, callerScope, lockedUsers } = await this.callerVerification.verifyInTx(
-        tx,
-        caller,
-        ['user.manage'],
-        { lockUserIdsForUpdate: [id] },
-      );
+      // C1 + C2: Acquire RBAC_ADMIN lock, lock [caller.userId, id] ascending FOR UPDATE,
+      // and re-verify caller & target after all locks are held.
+      const { callerIsAdmin, callerPermissions, callerScope, lockedUsers } =
+        await this.callerVerification.verifyInTx(tx, caller, ['user.manage'], {
+          lockUserIdsForUpdate: [id],
+        });
 
       const before = lockedUsers.get(id);
       if (!before) {
@@ -935,10 +973,14 @@ export class UsersService {
       const targetRoles = rolesByUser.get(id) ?? [];
       const targetStationIds = stationsByUser.get(id) ?? [];
 
-      // A1: Non-ADMIN callers cannot reset password of an ADMIN account (404).
-      if (!callerIsAdmin && targetRoles.includes('ADMIN')) {
-        throw new ApiError(404, 'NOT_FOUND', 'User not found');
-      }
+      // A1 + C3: Non-ADMIN callers cannot reset password of ADMIN or higher-permission accounts (404).
+      await this.assertTargetPermissionsSubset(
+        id,
+        targetRoles,
+        callerIsAdmin,
+        callerPermissions,
+        tx,
+      );
       if (!isTargetStrictlyInCallerScope(before, targetRoles, targetStationIds, callerScope)) {
         throw new ApiError(404, 'NOT_FOUND', 'User not found');
       }

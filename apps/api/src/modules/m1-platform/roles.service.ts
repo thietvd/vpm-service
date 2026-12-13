@@ -168,12 +168,10 @@ export class RolesService {
     const nextPermissions = canonicalizePermissions(input.permissions);
 
     return this.db.transaction(async (tx) => {
-      const { callerIsAdmin, callerRoles, callerPermissions, lockedRoles } =
-        await this.callerVerification.verifyInTx(tx, caller, ['role.manage'], {
-          lockRoleIdsForUpdate: [id],
-        });
+      const { callerIsAdmin, callerRoles, callerPermissions } =
+        await this.callerVerification.verifyInTx(tx, caller, ['role.manage']);
 
-      const existing = lockedRoles.get(id);
+      const [existing] = await tx.select().from(roles).where(eq(roles.id, id)).limit(1);
       if (!existing) {
         throw new ApiError(404, 'NOT_FOUND', 'Role not found');
       }
