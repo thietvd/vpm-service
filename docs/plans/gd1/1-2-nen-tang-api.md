@@ -8,11 +8,11 @@
 
 **Công nghệ:** NestJS 12 (`@nestjs/platform-express`), Drizzle ORM + drizzle-kit, `pg`, `@electric-sql/pglite`, zod 4, `@node-rs/argon2`, `cookie-parser`, `read-excel-file` + `write-excel-file` (Task 8); kiểm thử Vitest + `supertest` + `unplugin-swc`.
 
-**Căn cứ:** [đặc tả](../dac-ta-he-thong-vpm.md) mục 3 (vai trò, phạm vi, ma trận quyền), 5.1–5.4 (FR-M1 … FR-M4), 6.2–6.4, 6.9, 7, 9.1–9.2, 11.1–11.2, 11.6, 13.4; quyết định D3, D7, D9, D10, D12, D25, D31, D36–D38, D40, D43; [kiến trúc](../thiet-ke/kien-truc.md) mục 3–4, 6.
+**Căn cứ:** [đặc tả](../../dac-ta-he-thong-vpm.md) mục 3 (vai trò, phạm vi, ma trận quyền), 5.1–5.4 (FR-M1 … FR-M4), 6.2–6.4, 6.9, 7, 9.1–9.2, 11.1–11.2, 11.6, 13.4; quyết định D3, D7, D9, D10, D12, D25, D31, D36–D38, D40, D43; [kiến trúc](../../thiet-ke/kien-truc.md) mục 3–4, 6.
 
 ## Quyết định kỹ thuật của đợt
 
-Chốt các điểm mở 1, 5, 6, 7, 8 của [kiến trúc mục 6](../thiet-ke/kien-truc.md#6-điểm-còn-mở).
+Chốt các điểm mở 1, 5, 6, 7, 8 của [kiến trúc mục 6](../../thiet-ke/kien-truc.md#6-điểm-còn-mở).
 
 | # | Quyết định |
 |---|---|
@@ -418,4 +418,4 @@ Trưởng nhóm chốt, khác cột Quyền 9.2 có lý do: `COORD` có `custome
 
 Mỗi issue chép nguyên task tương ứng, kèm lệnh kiểm tra xong `pnpm lint && pnpm typecheck && pnpm build && pnpm test` và prompt giao việc:
 
-> Đọc `AGENTS.md`, rồi làm issue #<số> theo `docs/plans/gd1-nen-tang-api.md` Task <N> (đọc cả mục Quyết định kỹ thuật, Ràng buộc chung và Điểm cần soát). Tạo nhánh `gd1/<số>-<mô-tả>` từ `dev`, viết kiểm thử trước, chạy lệnh kiểm tra xong và dán kết quả. Mở PR vào `dev` theo mẫu, ghi `Closes #<số>`. Chỗ đặc tả/kế hoạch không rõ: dừng và hỏi trong issue. Báo cáo cuối: `ĐẠT` hoặc `CHƯA ĐẠT` + lý do, và `TIẾP THEO`.
+> Đọc `AGENTS.md`, rồi làm issue #<số> theo `docs/plans/gd1/1-2-nen-tang-api.md` Task <N> (đọc cả mục Quyết định kỹ thuật, Ràng buộc chung và Điểm cần soát). Tạo nhánh `gd1/<số>-<mô-tả>` từ `dev`, viết kiểm thử trước, chạy lệnh kiểm tra xong và dán kết quả. Mở PR vào `dev` theo mẫu, ghi `Closes #<số>`. Chỗ đặc tả/kế hoạch không rõ: dừng và hỏi trong issue. Báo cáo cuối: `ĐẠT` hoặc `CHƯA ĐẠT` + lý do, và `TIẾP THEO`.

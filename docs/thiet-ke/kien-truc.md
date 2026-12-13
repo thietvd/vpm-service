@@ -95,7 +95,7 @@ Mỗi thư mục `mN-...` tương ứng đúng một module đặc tả; tên b�
 
 | # | Điểm | Đề xuất | Chốt khi |
 |---|---|---|---|
-| 1 | Thư viện truy cập CSDL và migration | Drizzle ORM + drizzle-kit (viết bằng TypeScript, truy vấn tham số hóa, migration là tệp SQL đọc được) | **Chốt** ở [kế hoạch đợt 1.2](../plans/gd1-nen-tang-api.md) K1–K2 (kiểm thử bằng PGlite, CI thêm PostgreSQL thật) |
+| 1 | Thư viện truy cập CSDL và migration | Drizzle ORM + drizzle-kit (viết bằng TypeScript, truy vấn tham số hóa, migration là tệp SQL đọc được) | **Chốt** ở [kế hoạch đợt 1.2](../plans/gd1/1-2-nen-tang-api.md) K1–K2 (kiểm thử bằng PGlite, CI thêm PostgreSQL thật) |
 | 2 | Nơi đặt máy chủ và dịch vụ lưu tệp S3 | Theo đánh giá pháp lý dữ liệu (đặc tả 16.1 dòng 21) | Trước khi triển khai thử |
 | 3 | Bảo vệ nhánh trên GitHub (gói Pro) | Bật khi có nhiều người/agent cùng đẩy mã | Khi CI chạy ổn định |
 | 4 | TypeScript 7 với NestJS và typescript-eslint | Dùng bản TypeScript mới nhất mà cả hai hỗ trợ; ghi rõ trong PR dựng monorepo | Task 1 kế hoạch GĐ1 đợt 1.1 |
