@@ -1,13 +1,18 @@
 import path from 'node:path';
-import { processBatch } from '@vpm/email-parser';
-import { toVnIso } from '@vpm/shared';
 import { describe, expect, it } from 'vitest';
-import { loadEnv } from '../src/config/env.js';
+import { defaultMigrationsDir, loadEnv, resolveMigrationsDir } from '../src/config/env.js';
 
-describe('workspace source resolution in Vitest', () => {
-  it('resolves @vpm/shared and @vpm/email-parser from src without requiring dist/', () => {
-    expect(typeof toVnIso).toBe('function');
-    expect(typeof processBatch).toBe('function');
+describe('resolveMigrationsDir', () => {
+  it('prefers explicit opts override over MIGRATIONS_DIR and default', () => {
+    expect(resolveMigrationsDir('/custom/dir', { MIGRATIONS_DIR: '/env/dir' })).toBe('/custom/dir');
+  });
+
+  it('falls back to MIGRATIONS_DIR from env when override is omitted', () => {
+    expect(resolveMigrationsDir(undefined, { MIGRATIONS_DIR: '/env/dir' })).toBe('/env/dir');
+  });
+
+  it('falls back to default migrations directory when both override and env are unset', () => {
+    expect(resolveMigrationsDir(undefined, {})).toBe(defaultMigrationsDir());
   });
 });
 

@@ -4,7 +4,7 @@ Máy chủ REST API xây bằng NestJS 12, Drizzle ORM, PostgreSQL (PGlite mặc
 
 ## Chạy cục bộ
 
-Sao chép tệp mẫu môi trường ở thư mục gốc và điền cấu hình khi cần:
+Sao chép tệp mẫu môi trường ở **thư mục gốc của kho** (`.env` đặt tại gốc kho, script `start` tự nạp qua `--env-file-if-exists=../../.env`):
 
 ```bash
 cp .env.example .env
@@ -26,13 +26,13 @@ Migration lưu tại `apps/api/src/migrations/`. Không sửa các tệp migrati
 - Sinh migration tự động từ schema (`src/db/schema.ts`):
 
 ```bash
-pnpm --filter @vpm/api db:generate -- --name=<ten_migration>
+pnpm --filter @vpm/api db:generate --name=init_audit_log
 ```
 
 - Sinh migration tùy chỉnh (trigger, dữ liệu khởi tạo…):
 
 ```bash
-pnpm --filter @vpm/api db:generate -- --custom --name=<ten_migration>
+pnpm --filter @vpm/api db:generate --custom --name=<ten_migration>
 ```
 
 ## Tạo tài khoản ADMIN

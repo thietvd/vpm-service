@@ -2,15 +2,14 @@ import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule, configureApp } from './app.module.js';
-import { AppLogger } from './common/mask-pii.js';
-import { loadEnv } from './config/env.js';
+import { AppLogger, sanitizeForLog } from './common/mask-pii.js';
+import { ENV, type Env } from './config/env.js';
 import type { DbHandle } from './db/client.js';
 import { DB_HANDLE } from './db/db.module.js';
 
-async function bootstrap(): Promise<void> {
-  const env = loadEnv(process.env);
-  const logger = new AppLogger('Bootstrap');
+async function bootstrap(logger: AppLogger): Promise<void> {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { logger });
+  const env = app.get<Env>(ENV);
   configureApp(app, env);
   app.enableShutdownHooks();
 
@@ -21,4 +20,8 @@ async function bootstrap(): Promise<void> {
   logger.log(`VPM API listening on port ${env.port}`);
 }
 
-await bootstrap();
+const logger = new AppLogger('Bootstrap');
+bootstrap(logger).catch((err: unknown) => {
+  logger.error(sanitizeForLog(err));
+  process.exit(1);
+});

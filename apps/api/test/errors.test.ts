@@ -1,16 +1,23 @@
 import {
   BadRequestException,
+  HttpException,
   NotFoundException,
   PayloadTooLargeException,
   type ArgumentsHost,
+  type LoggerService,
 } from '@nestjs/common';
+import { DrizzleQueryError } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { ApiExceptionFilter } from '../src/common/error.filter.js';
 import { ApiError } from '../src/common/errors.js';
+import { AppLogger } from '../src/common/mask-pii.js';
 import { ZodValidationPipe } from '../src/common/zod.pipe.js';
 
-function invokeFilter(exception: unknown): { status: number; body: unknown } {
+function invokeFilter(
+  exception: unknown,
+  logger?: LoggerService,
+): { status: number; body: unknown } {
   let capturedStatus = 0;
   let capturedBody: unknown;
   const response = {
@@ -30,7 +37,7 @@ function invokeFilter(exception: unknown): { status: number; body: unknown } {
     }),
   } as unknown as ArgumentsHost;
 
-  const filter = new ApiExceptionFilter();
+  const filter = new ApiExceptionFilter(logger);
   filter.catch(exception, host);
   return { status: capturedStatus, body: capturedBody };
 }
@@ -48,57 +55,114 @@ describe('ApiExceptionFilter and ZodValidationPipe', () => {
     });
   });
 
-  it('masks PII in ApiError message', () => {
+  it('masks PII in ApiError message and formats Date + masks PII inside details', () => {
     const res = invokeFilter(
-      new ApiError(400, 'VALIDATION_FAILED', 'Invalid contact a.b@example.com 0900 000 123'),
+      new ApiError(423, 'X', 'Contact a.b@example.com 0900 000 123', {
+        locked_until: new Date('2026-12-12T01:30:00Z'),
+        note: 'gọi a.b@example.com',
+        nested: [{ at: new Date('2026-12-31T17:00:00Z'), tel: '(024) 0000 0123' }],
+      }),
     );
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(423);
     expect(res.body).toEqual({
-      code: 'VALIDATION_FAILED',
-      message: 'Invalid contact [email] [phone]',
+      code: 'X',
+      message: 'Contact [email] [phone]',
+      details: {
+        locked_until: '2026-12-12T08:30:00+07:00',
+        note: 'gọi [email]',
+        nested: [{ at: '2027-01-01T00:00:00+07:00', tel: '[phone]' }],
+      },
     });
   });
 
-  it('converts unknown errors to 500 INTERNAL_ERROR without stack trace', () => {
-    const res = invokeFilter(new Error('sensitive boom a.b@example.com'));
+  it('converts unknown errors to 500 INTERNAL_ERROR without stack trace and strips SQL params from log', () => {
+    const lines: string[] = [];
+    const logger = new AppLogger('FilterTest', {
+      write: (line) => {
+        lines.push(line);
+      },
+    });
+    const cause = Object.assign(new Error('invalid input syntax'), { code: '22P02' });
+    const queryErr = new DrizzleQueryError(
+      'SELECT * FROM "user" WHERE id = $1',
+      ['s3cr3t-token'],
+      cause,
+    );
+
+    const res = invokeFilter(queryErr, logger);
     expect(res.status).toBe(500);
     expect(res.body).toEqual({
       code: 'INTERNAL_ERROR',
       message: 'Internal server error',
     });
     expect(res.body).not.toHaveProperty('stack');
+
+    const logged = lines.join('\n');
+    expect(logged).not.toContain('s3cr3t-token');
+    expect(logged).not.toContain('params:');
+    expect(logged).toContain('SELECT * FROM "user" WHERE id = $1');
+    expect(logged).toContain('22P02');
   });
 
-  it('maps Nest HttpExceptions to standard error codes', () => {
+  it('maps Nest HttpExceptions and body-parser errors to fixed safe messages', () => {
     expect(invokeFilter(new NotFoundException('Not found'))).toEqual({
       status: 404,
       body: { code: 'NOT_FOUND', message: 'Not found' },
     });
-    expect(invokeFilter(new BadRequestException('Bad JSON'))).toEqual({
+    expect(invokeFilter(new BadRequestException('Bad input'))).toEqual({
       status: 400,
-      body: { code: 'VALIDATION_FAILED', message: 'Bad JSON' },
+      body: { code: 'VALIDATION_FAILED', message: 'Bad input' },
     });
     expect(invokeFilter(new PayloadTooLargeException('Too big'))).toEqual({
       status: 413,
       body: { code: 'PAYLOAD_TOO_LARGE', message: 'Too big' },
     });
+
+    const parseCause = Object.assign(new SyntaxError('Unexpected token a in {"password": abc'), {
+      status: 400,
+      type: 'entity.parse.failed',
+    });
+    const parseRes = invokeFilter(
+      new BadRequestException(parseCause.message, { cause: parseCause }),
+    );
+    expect(parseRes).toEqual({
+      status: 400,
+      body: { code: 'VALIDATION_FAILED', message: 'Malformed JSON body' },
+    });
+
+    const largeCause = Object.assign(new Error('request entity too large'), {
+      status: 413,
+      statusCode: 413,
+      type: 'entity.too.large',
+    });
+    const largeRes = invokeFilter(
+      new HttpException(largeCause.message, 413, { cause: largeCause }),
+    );
+    expect(largeRes).toEqual({
+      status: 413,
+      body: { code: 'PAYLOAD_TOO_LARGE', message: 'Payload too large' },
+    });
   });
 
-  it('validates input via ZodValidationPipe and produces VALIDATION_FAILED with issues', () => {
-    const schema = z.strictObject({ name: z.string().min(1) });
+  it('validates input via ZodValidationPipe and produces VALIDATION_FAILED with sanitized issues', () => {
+    const schema = z.strictObject({
+      email: z.string().refine((v) => v.length > 50, {
+        message: 'rejected a.b@example.com',
+      }),
+    });
     const pipe = new ZodValidationPipe(schema);
-
-    expect(pipe.transform({ name: 'HN' })).toEqual({ name: 'HN' });
 
     let caught: unknown;
     try {
-      pipe.transform({ name: '', extra: 1 });
+      pipe.transform({ email: 'a.b@example.com', extra: 1 });
     } catch (err) {
       caught = err;
     }
     expect(caught).toBeInstanceOf(ApiError);
     const res = invokeFilter(caught);
     expect(res.status).toBe(400);
+    const serialized = JSON.stringify(res.body);
+    expect(serialized).not.toContain('a.b@example.com');
     const body = res.body as { code: string; details?: { issues?: unknown[] } };
     expect(body.code).toBe('VALIDATION_FAILED');
     expect(Array.isArray(body.details?.issues)).toBe(true);

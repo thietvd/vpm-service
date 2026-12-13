@@ -29,22 +29,60 @@ describe('auditDiff', () => {
     ]);
   });
 
-  it('masks secret fields while still detecting value changes', () => {
+  it('always masks password_hash and bios_password_enc even without secretFields, and supports extra secretFields', () => {
     const rows = auditDiff(
-      'user',
+      'equipment',
       1,
-      { password_hash: 'x', name: 'Old' },
-      { password_hash: 'y', name: 'Old' },
-      { secretFields: ['password_hash'] },
+      { password_hash: 'old-hash', bios_password_enc: 'old-enc', api_key: 'k1', name: 'Same' },
+      { password_hash: 'new-hash', bios_password_enc: 'new-enc', api_key: 'k2', name: 'Same' },
+      { secretFields: ['api_key'] },
     );
 
     expect(rows).toEqual([
       {
-        entity: 'user',
+        entity: 'equipment',
         entity_id: '1',
         field: 'password_hash',
         old_value: '***',
         new_value: '***',
+      },
+      {
+        entity: 'equipment',
+        entity_id: '1',
+        field: 'bios_password_enc',
+        old_value: '***',
+        new_value: '***',
+      },
+      {
+        entity: 'equipment',
+        entity_id: '1',
+        field: 'api_key',
+        old_value: '***',
+        new_value: '***',
+      },
+    ]);
+
+    const defaultOnly = auditDiff('user', 2, { password_hash: 'x' }, { password_hash: 'y' });
+    expect(defaultOnly).toEqual([
+      {
+        entity: 'user',
+        entity_id: '2',
+        field: 'password_hash',
+        old_value: '***',
+        new_value: '***',
+      },
+    ]);
+  });
+
+  it('expects full records (omitting an existing key from after records a change to null)', () => {
+    const rows = auditDiff('customer', 9, { name: 'Bank A', alias: 'BA' }, { name: 'Bank A' });
+    expect(rows).toEqual([
+      {
+        entity: 'customer',
+        entity_id: '9',
+        field: 'alias',
+        old_value: 'BA',
+        new_value: null,
       },
     ]);
   });
@@ -128,6 +166,8 @@ describe('AuditService and audit_log append-only enforcement', () => {
             new_value: 'VIP',
           },
         ]);
+        const inTxRows = await tx.select().from(auditLog);
+        expect(inTxRows).toHaveLength(2);
         throw new Error('force rollback');
       }),
     ).rejects.toThrow('force rollback');
@@ -136,15 +176,22 @@ describe('AuditService and audit_log append-only enforcement', () => {
     expect(rows).toHaveLength(0);
   });
 
-  it('writes rows on commit and rejects UPDATE, DELETE and TRUNCATE as append-only', async () => {
+  it('writes rows on commit, masks default secret fields on write, and rejects UPDATE, DELETE and TRUNCATE as append-only', async () => {
     await testDb.db.transaction(async (tx) => {
       await auditService.write(tx, { userId: 1, source: 'SYSTEM' }, [
         { entity: 'customer', entity_id: '11', field: 'name', old_value: null, new_value: 'B' },
+        {
+          entity: 'user',
+          entity_id: '1',
+          field: 'password_hash',
+          old_value: 'raw-old',
+          new_value: 'raw-new',
+        },
       ]);
     });
 
     const rows = await testDb.db.select().from(auditLog);
-    expect(rows).toHaveLength(1);
+    expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({
       entity: 'customer',
       entity_id: '11',
@@ -153,6 +200,13 @@ describe('AuditService and audit_log append-only enforcement', () => {
       new_value: 'B',
       user_id: 1,
       source: 'SYSTEM',
+    });
+    expect(rows[1]).toMatchObject({
+      entity: 'user',
+      entity_id: '1',
+      field: 'password_hash',
+      old_value: '***',
+      new_value: '***',
     });
 
     await expectAppendOnlyError(

@@ -9,7 +9,8 @@ import type { ApiErrorBody } from '@vpm/shared';
 import type { Response } from 'express';
 import { ZodError } from 'zod';
 import { ApiError } from './errors.js';
-import { AppLogger, maskPii } from './mask-pii.js';
+import { AppLogger, maskPii, sanitizeForLog } from './mask-pii.js';
+import { serializeDates } from './serialize.interceptor.js';
 
 function statusToErrorCode(status: number): string {
   switch (status) {
@@ -30,6 +31,87 @@ function statusToErrorCode(status: number): string {
     default:
       return status >= 500 ? 'INTERNAL_ERROR' : 'VALIDATION_FAILED';
   }
+}
+
+function fixedMessageForStatus(status: number): string {
+  switch (status) {
+    case 400:
+      return 'Bad request';
+    case 401:
+      return 'Unauthenticated';
+    case 403:
+      return 'Forbidden';
+    case 404:
+      return 'Not found';
+    case 409:
+      return 'Conflict';
+    case 413:
+      return 'Payload too large';
+    case 415:
+      return 'Unsupported media type';
+    case 429:
+      return 'Too many requests';
+    default:
+      return status >= 500 ? 'Internal server error' : 'Bad request';
+  }
+}
+
+const BODY_PARSER_TYPE_PREFIXES = [
+  'entity.',
+  'encoding.',
+  'charset.',
+  'parameters.',
+  'request.',
+  'stream.',
+];
+
+function extractBodyParserMessage(err: unknown, status: number): string | undefined {
+  const candidates: unknown[] = [err];
+  if (err && typeof err === 'object' && 'cause' in err) {
+    candidates.push((err as { cause?: unknown }).cause);
+  }
+  for (const candidate of candidates) {
+    if (!candidate || typeof candidate !== 'object') {
+      continue;
+    }
+    const rawType = 'type' in candidate ? (candidate as { type?: unknown }).type : undefined;
+    if (typeof rawType === 'string') {
+      if (rawType === 'entity.parse.failed') {
+        return 'Malformed JSON body';
+      }
+      if (rawType === 'entity.too.large') {
+        return 'Payload too large';
+      }
+      if (BODY_PARSER_TYPE_PREFIXES.some((prefix) => rawType.startsWith(prefix))) {
+        return fixedMessageForStatus(status);
+      }
+    }
+    if (candidate instanceof SyntaxError && status === 400) {
+      return 'Malformed JSON body';
+    }
+  }
+  return undefined;
+}
+
+function maskStringsDeep(value: unknown): unknown {
+  if (typeof value === 'string') {
+    return maskPii(value);
+  }
+  if (Array.isArray(value)) {
+    return value.map(maskStringsDeep);
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = maskStringsDeep(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+export function sanitizeErrorDetails(details: Record<string, unknown>): Record<string, unknown> {
+  return maskStringsDeep(serializeDates(details)) as Record<string, unknown>;
 }
 
 function extractHttpExceptionMessage(exception: HttpException): string {
@@ -79,7 +161,9 @@ export class ApiExceptionFilter implements ExceptionFilter {
       const body: ApiErrorBody = {
         code: exception.code,
         message: maskPii(exception.message),
-        ...(exception.details !== undefined ? { details: exception.details } : {}),
+        ...(exception.details !== undefined
+          ? { details: sanitizeErrorDetails(exception.details) }
+          : {}),
       };
       response.status(exception.status).json(body);
       return;
@@ -89,12 +173,7 @@ export class ApiExceptionFilter implements ExceptionFilter {
       const body: ApiErrorBody = {
         code: 'VALIDATION_FAILED',
         message: 'Validation failed',
-        details: {
-          issues: exception.issues.map((issue) => ({
-            ...issue,
-            message: maskPii(issue.message),
-          })),
-        },
+        details: sanitizeErrorDetails({ issues: exception.issues }),
       };
       response.status(400).json(body);
       return;
@@ -103,7 +182,7 @@ export class ApiExceptionFilter implements ExceptionFilter {
     if (exception instanceof HttpException) {
       const status = exception.getStatus();
       if (status >= 500) {
-        this.logger.error(exception);
+        this.logger.error(sanitizeForLog(exception));
         const body: ApiErrorBody = {
           code: 'INTERNAL_ERROR',
           message: 'Internal server error',
@@ -111,9 +190,10 @@ export class ApiExceptionFilter implements ExceptionFilter {
         response.status(status).json(body);
         return;
       }
+      const safeBodyParserMsg = extractBodyParserMessage(exception, status);
       const body: ApiErrorBody = {
         code: statusToErrorCode(status),
-        message: maskPii(extractHttpExceptionMessage(exception)),
+        message: safeBodyParserMsg ?? maskPii(extractHttpExceptionMessage(exception)),
       };
       response.status(status).json(body);
       return;
@@ -121,15 +201,16 @@ export class ApiExceptionFilter implements ExceptionFilter {
 
     if (isClientHttpLikeError(exception)) {
       const status = exception.statusCode ?? exception.status ?? 400;
+      const safeBodyParserMsg = extractBodyParserMessage(exception, status);
       const body: ApiErrorBody = {
         code: statusToErrorCode(status),
-        message: maskPii(exception.message ?? 'Bad request'),
+        message: safeBodyParserMsg ?? fixedMessageForStatus(status),
       };
       response.status(status).json(body);
       return;
     }
 
-    this.logger.error(exception);
+    this.logger.error(sanitizeForLog(exception));
     const body: ApiErrorBody = {
       code: 'INTERNAL_ERROR',
       message: 'Internal server error',

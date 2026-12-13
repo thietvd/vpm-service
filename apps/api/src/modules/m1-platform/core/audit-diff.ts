@@ -8,6 +8,8 @@ export interface AuditRow {
   new_value: string | null;
 }
 
+export const DEFAULT_AUDIT_SECRET_FIELDS = ['password_hash', 'bios_password_enc'] as const;
+
 const IGNORED_FIELDS = new Set(['id', 'created_at', 'created_by', 'updated_at', 'updated_by']);
 
 function serializeRaw(value: unknown): string | null {
@@ -36,6 +38,17 @@ function maskIfSecret(raw: string | null, isSecret: boolean): string | null {
   return isSecret ? '***' : raw;
 }
 
+/**
+ * Computes field-level audit diff rows between `before` and `after`.
+ *
+ * When both `before` and `after` are provided (update), both arguments MUST be
+ * full entity records rather than partial patches: this function iterates the
+ * union of keys of `before` and `after`, so omitting an existing key from
+ * `after` is recorded as changing that field to `null`.
+ *
+ * Fields in `DEFAULT_AUDIT_SECRET_FIELDS` (`password_hash`, `bios_password_enc`)
+ * are always masked as `'***'` even if omitted from `opts.secretFields`.
+ */
 export function auditDiff(
   entity: string,
   entityId: string | number,
@@ -44,7 +57,7 @@ export function auditDiff(
   opts?: { secretFields?: string[] },
 ): AuditRow[] {
   const idStr = String(entityId);
-  const secrets = new Set(opts?.secretFields ?? []);
+  const secrets = new Set<string>([...DEFAULT_AUDIT_SECRET_FIELDS, ...(opts?.secretFields ?? [])]);
   const rows: AuditRow[] = [];
 
   if (before === null && after === null) {

@@ -4,7 +4,7 @@ import type { INestApplication, Type } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { AppModule, configureApp } from '../../src/app.module.js';
-import { loadEnv } from '../../src/config/env.js';
+import { ENV, loadEnv } from '../../src/config/env.js';
 import type { Db, DbHandle } from '../../src/db/client.js';
 import { DB_HANDLE } from '../../src/db/db.module.js';
 import { createTestDb } from './test-db.js';
@@ -21,12 +21,13 @@ export interface CreateTestAppOptions {
 }
 
 export async function createTestApp(options?: CreateTestAppOptions): Promise<TestApp> {
-  const testDb = await createTestDb();
   const env = loadEnv({
     NODE_ENV: 'test',
     LOGIN_RATE_LIMIT_PER_MIN: '0',
     ...options?.env,
   });
+
+  const testDb = await createTestDb();
 
   const fakeHandle: DbHandle = {
     db: testDb.db,
@@ -39,6 +40,8 @@ export async function createTestApp(options?: CreateTestAppOptions): Promise<Tes
       imports: [AppModule],
       controllers: options?.controllers ?? [],
     })
+      .overrideProvider(ENV)
+      .useValue(env)
       .overrideProvider(DB_HANDLE)
       .useValue(fakeHandle)
       .compile();
@@ -72,8 +75,11 @@ export async function createTestApp(options?: CreateTestAppOptions): Promise<Tes
       db: testDb.db,
       close: async () => {
         closing = true;
-        await app.close();
-        await testDb.close();
+        try {
+          await app.close();
+        } finally {
+          await testDb.close();
+        }
       },
     };
   } catch (err) {

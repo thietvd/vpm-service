@@ -5,7 +5,7 @@ import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core';
 import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
 import { migrate as migratePglite } from 'drizzle-orm/pglite/migrator';
 import pg from 'pg';
-import { defaultMigrationsDir } from '../config/env.js';
+import { resolveMigrationsDir } from '../config/env.js';
 import * as schema from './schema.js';
 
 export type DbSchema = typeof schema;
@@ -23,7 +23,7 @@ export async function createDb(
   cfg: DbConfig,
   opts?: { migrationsDir?: string },
 ): Promise<DbHandle> {
-  const migrationsFolder = opts?.migrationsDir ?? defaultMigrationsDir();
+  const migrationsFolder = resolveMigrationsDir(opts?.migrationsDir);
 
   if (cfg.kind === 'pg') {
     const pool = new pg.Pool({ connectionString: cfg.url });

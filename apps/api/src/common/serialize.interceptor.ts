@@ -8,7 +8,7 @@ import {
 import { toVnIso } from '@vpm/shared';
 import { map, type Observable } from 'rxjs';
 
-function serializeValue(value: unknown): unknown {
+export function serializeDates(value: unknown): unknown {
   if (value === null || value === undefined) {
     return value;
   }
@@ -19,7 +19,7 @@ function serializeValue(value: unknown): unknown {
     return value;
   }
   if (Array.isArray(value)) {
-    return value.map(serializeValue);
+    return value.map(serializeDates);
   }
   if (typeof value === 'object') {
     if (value instanceof RegExp || typeof (value as { pipe?: unknown }).pipe === 'function') {
@@ -27,7 +27,7 @@ function serializeValue(value: unknown): unknown {
     }
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
-      out[k] = serializeValue(v);
+      out[k] = serializeDates(v);
     }
     return out;
   }
@@ -37,6 +37,6 @@ function serializeValue(value: unknown): unknown {
 @Injectable()
 export class SerializeInterceptor implements NestInterceptor {
   intercept(_context: ExecutionContext, next: CallHandler): Observable<unknown> {
-    return next.handle().pipe(map((data) => serializeValue(data)));
+    return next.handle().pipe(map((data) => serializeDates(data)));
   }
 }

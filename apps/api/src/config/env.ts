@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+export const ENV = Symbol('ENV');
+
 export type NodeEnv = 'development' | 'test' | 'production';
 
 export interface Env {
@@ -43,6 +45,17 @@ function readOptional(env: NodeJS.ProcessEnv, key: string): string | undefined {
   }
   const trimmed = raw.trim();
   return trimmed.length > 0 ? trimmed : undefined;
+}
+
+export function resolveMigrationsDir(
+  override?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const trimmedOverride = override?.trim();
+  if (trimmedOverride && trimmedOverride.length > 0) {
+    return trimmedOverride;
+  }
+  return readOptional(env, 'MIGRATIONS_DIR') ?? defaultMigrationsDir();
 }
 
 function parseInteger(
@@ -122,7 +135,7 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): Env {
   const cookieSecure = parseBoolean(env, 'COOKIE_SECURE', isProd);
   const trustProxy = parseTrustProxy(env);
   const loginRateLimitPerMin = parseInteger(env, 'LOGIN_RATE_LIMIT_PER_MIN', 10, 0, 10000);
-  const migrationsDir = readOptional(env, 'MIGRATIONS_DIR') ?? defaultMigrationsDir();
+  const migrationsDir = resolveMigrationsDir(undefined, env);
 
   return {
     nodeEnv,
