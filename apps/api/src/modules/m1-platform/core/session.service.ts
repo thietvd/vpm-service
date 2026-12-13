@@ -129,12 +129,7 @@ export class SessionService {
     };
   }
 
-  async isActiveById(
-    sessionId: string,
-    userId: number,
-    now: Date,
-    tx: Db = this.db,
-  ): Promise<boolean> {
+  async isActiveById(sessionId: string, userId: number, tx: Db = this.db): Promise<boolean> {
     const [row] = await tx
       .select({
         id: userSessions.id,
@@ -154,7 +149,8 @@ export class SessionService {
     const idleMinutes = await this.settingsService.get('auth.session_idle_minutes', tx);
     const absoluteHours = await this.settingsService.get('auth.session_absolute_hours', tx);
 
-    const nowMs = now.getTime();
+    // Đọc giờ SAU khi đã khóa dòng phiên và đọc cấu hình: phiên hết hạn trong lúc chờ khóa phải bị từ chối.
+    const nowMs = Date.now();
     const absoluteDeadlineMs = Math.min(
       row.expires_at.getTime(),
       row.created_at.getTime() + absoluteHours * 60 * 60 * 1000,

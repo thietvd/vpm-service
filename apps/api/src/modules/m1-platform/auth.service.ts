@@ -294,17 +294,6 @@ export class AuthService implements OnModuleInit {
     const verifiedHash = user.password_hash;
     const ok = await verifyPassword(verifiedHash, input.current_password);
 
-    let isReused = false;
-    let newHash: string | undefined;
-    if (ok) {
-      isReused =
-        input.new_password.normalize('NFC') === input.current_password.normalize('NFC') ||
-        (await verifyPassword(verifiedHash, input.new_password));
-      if (!isReused) {
-        newHash = await hashPassword(input.new_password);
-      }
-    }
-
     // 3. Single FOR UPDATE transaction for all state checks, decisions, and writes
     const outcome = await this.db.transaction(async (tx) => {
       const [fresh] = await tx.select().from(users).where(eq(users.id, userId)).for('update');
@@ -323,7 +312,7 @@ export class AuthService implements OnModuleInit {
       }
 
       // (b) Calling session revoked or expired -> 401 UNAUTHENTICATED, write nothing
-      const sessionActive = await this.sessionService.isActiveById(sessionId, fresh.id, txNow, tx);
+      const sessionActive = await this.sessionService.isActiveById(sessionId, fresh.id, tx);
       if (!sessionActive) {
         return { kind: 'unauthenticated' as const };
       }
@@ -389,12 +378,15 @@ export class AuthService implements OnModuleInit {
       }
 
       // (e) Correct current_password -> check PASSWORD_REUSED, then update hash, revoke other sessions, reset counter
+      // Kiểm trùng và băm mật khẩu mới chỉ chạy ở đây, sau (a)–(c): mọi phản hồi và mọi lỗi
+      // phụ thuộc vào việc current_password đúng đều xảy ra sau khi đã kiểm khóa, phiên và hash.
+      const isReused =
+        input.new_password.normalize('NFC') === input.current_password.normalize('NFC') ||
+        (await verifyPassword(verifiedHash, input.new_password));
       if (isReused) {
         return { kind: 'reused' as const };
       }
-      if (!newHash) {
-        throw new Error('Failed to compute new password hash');
-      }
+      const newHash = await hashPassword(input.new_password);
 
       const [after] = await tx
         .update(users)

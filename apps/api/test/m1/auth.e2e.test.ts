@@ -1367,6 +1367,50 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     expect(me2.status).toBe(200);
   });
 
+  it('changePassword race (iv): with correct current_password, a session revoked between verify and transaction returns 401 before any reuse check or new-password hashing runs', async () => {
+    const user = await insertTestUser(testApp.db, {
+      username: 'race.chpw.okrevoked',
+      password: 'RaceChpwOkRevoked#1',
+    });
+
+    const login = await request(testApp.app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ username: user.username, password: user.password });
+    expect(login.status).toBe(200);
+    const cookie = extractSessionCookie(login.headers['set-cookie']);
+    const csrf = (login.body as { user: { csrf_token: string } }).user.csrf_token;
+    const tokenHash = createHash('sha256').update(cookie.token, 'utf8').digest('hex');
+    const [before] = await testApp.db.select().from(users).where(eq(users.id, user.id));
+
+    const verifySpy = vi
+      .spyOn(passwordModule, 'verifyPassword')
+      .mockImplementationOnce(async () => {
+        await testApp.db
+          .update(userSessions)
+          .set({ revoked_at: new Date() })
+          .where(eq(userSessions.token_hash, tokenHash));
+        return true;
+      });
+    const hashSpy = vi.spyOn(passwordModule, 'hashPassword').mockRejectedValue(new Error('boom'));
+
+    const res = await request(testApp.app.getHttpServer())
+      .post('/api/v1/auth/password')
+      .set('Cookie', cookie.cookiePair)
+      .set('X-CSRF-Token', csrf)
+      .send({ current_password: user.password, new_password: 'BrandNewValidPassword#4' });
+
+    expect(res.status).toBe(401);
+    expect(res.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+    // Chỉ một lần verify (current_password); kiểm trùng và băm mật khẩu mới không được chạy.
+    expect(verifySpy).toHaveBeenCalledTimes(1);
+    expect(hashSpy).not.toHaveBeenCalled();
+
+    const [after] = await testApp.db.select().from(users).where(eq(users.id, user.id));
+    expect(after?.password_hash).toBe(before?.password_hash);
+    expect(after?.failed_login_count).toBe(0);
+    hashSpy.mockRestore();
+  });
+
   it('changePassword race (iii): returns 422 CURRENT_PASSWORD_INVALID without incrementing failed_login_count when password_hash changes between verify and transaction', async () => {
     const user = await insertTestUser(testApp.db, {
       username: 'race.chpw.hash',
