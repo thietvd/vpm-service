@@ -8,3 +8,4 @@ docs/
 .github/ISSUE_TEMPLATE/
 scripts/
 reference/
+apps/api/src/migrations/meta/

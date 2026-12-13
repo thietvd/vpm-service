@@ -1,0 +1,166 @@
+import { sql } from 'drizzle-orm';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { actorFrom } from '../src/common/request-context.js';
+import { auditDiff } from '../src/modules/m1-platform/core/audit-diff.js';
+import { AuditService } from '../src/modules/m1-platform/core/audit.service.js';
+import { auditLog } from '../src/modules/m1-platform/schema.js';
+import { createTestDb, type TestDb } from './helpers/test-db.js';
+
+describe('auditDiff', () => {
+  it('emits one row per non-null field on create and ignores metadata fields', () => {
+    const rows = auditDiff('customer', 7, null, {
+      id: 7,
+      name: 'A',
+      alias: null,
+      created_at: new Date('2026-12-12T00:00:00Z'),
+      created_by: 1,
+      updated_at: new Date('2026-12-12T00:00:00Z'),
+      updated_by: 1,
+    });
+
+    expect(rows).toEqual([
+      {
+        entity: 'customer',
+        entity_id: '7',
+        field: 'name',
+        old_value: null,
+        new_value: 'A',
+      },
+    ]);
+  });
+
+  it('masks secret fields while still detecting value changes', () => {
+    const rows = auditDiff(
+      'user',
+      1,
+      { password_hash: 'x', name: 'Old' },
+      { password_hash: 'y', name: 'Old' },
+      { secretFields: ['password_hash'] },
+    );
+
+    expect(rows).toEqual([
+      {
+        entity: 'user',
+        entity_id: '1',
+        field: 'password_hash',
+        old_value: '***',
+        new_value: '***',
+      },
+    ]);
+  });
+
+  it('formats Date as +07:00 ISO and objects/arrays as JSON', () => {
+    const rows = auditDiff(
+      'ticket',
+      42,
+      { at: new Date('2026-12-12T01:30:00Z'), tags: ['a'] },
+      { at: new Date('2026-12-12T02:30:00Z'), tags: ['a', 'b'] },
+    );
+
+    expect(rows).toEqual([
+      {
+        entity: 'ticket',
+        entity_id: '42',
+        field: 'at',
+        old_value: '2026-12-12T08:30:00+07:00',
+        new_value: '2026-12-12T09:30:00+07:00',
+      },
+      {
+        entity: 'ticket',
+        entity_id: '42',
+        field: 'tags',
+        old_value: '["a"]',
+        new_value: '["a","b"]',
+      },
+    ]);
+  });
+});
+
+describe('actorFrom', () => {
+  it('returns APP when X-VPM-Client is app and WEB otherwise', () => {
+    expect(actorFrom({ headers: { 'x-vpm-client': 'app' }, user: { id: 9 } })).toEqual({
+      userId: 9,
+      source: 'APP',
+    });
+    expect(actorFrom({ headers: {} })).toEqual({
+      userId: null,
+      source: 'WEB',
+    });
+  });
+});
+
+async function expectAppendOnlyError(promise: Promise<unknown>): Promise<void> {
+  let caught: unknown;
+  try {
+    await promise;
+  } catch (err) {
+    caught = err;
+  }
+  expect(caught).toBeInstanceOf(Error);
+  const err = caught as Error & { cause?: unknown };
+  const causeMsg = err.cause instanceof Error ? err.cause.message : '';
+  const combined = `${err.message}\n${causeMsg}`;
+  expect(combined).toMatch(/append-only/);
+}
+
+describe('AuditService and audit_log append-only enforcement', () => {
+  let testDb: TestDb;
+  const auditService = new AuditService();
+
+  beforeAll(async () => {
+    testDb = await createTestDb();
+  });
+
+  afterAll(async () => {
+    await testDb.close();
+  });
+
+  it('rolls back audit_log rows when the enclosing transaction fails', async () => {
+    await expect(
+      testDb.db.transaction(async (tx) => {
+        await auditService.write(tx, { userId: 1, source: 'WEB' }, [
+          { entity: 'customer', entity_id: '10', field: 'name', old_value: null, new_value: 'A' },
+          {
+            entity: 'customer',
+            entity_id: '10',
+            field: 'level',
+            old_value: null,
+            new_value: 'VIP',
+          },
+        ]);
+        throw new Error('force rollback');
+      }),
+    ).rejects.toThrow('force rollback');
+
+    const rows = await testDb.db.select().from(auditLog);
+    expect(rows).toHaveLength(0);
+  });
+
+  it('writes rows on commit and rejects UPDATE, DELETE and TRUNCATE as append-only', async () => {
+    await testDb.db.transaction(async (tx) => {
+      await auditService.write(tx, { userId: 1, source: 'SYSTEM' }, [
+        { entity: 'customer', entity_id: '11', field: 'name', old_value: null, new_value: 'B' },
+      ]);
+    });
+
+    const rows = await testDb.db.select().from(auditLog);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      entity: 'customer',
+      entity_id: '11',
+      field: 'name',
+      old_value: null,
+      new_value: 'B',
+      user_id: 1,
+      source: 'SYSTEM',
+    });
+
+    await expectAppendOnlyError(
+      testDb.db.execute(sql`UPDATE audit_log SET new_value = 'tampered'`),
+    );
+
+    await expectAppendOnlyError(testDb.db.execute(sql`DELETE FROM audit_log`));
+
+    await expectAppendOnlyError(testDb.db.execute(sql`TRUNCATE TABLE audit_log`));
+  });
+});

@@ -9,6 +9,7 @@
   "scripts": {
     "lint": "eslint . && prettier --check .",
     "typecheck": "pnpm -r typecheck",
+    "build": "pnpm -r build",
     "test": "pnpm -r test"
   },
   "devDependencies": {
