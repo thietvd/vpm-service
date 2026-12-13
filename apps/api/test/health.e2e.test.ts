@@ -2,8 +2,10 @@ import { Body, Controller, Post } from '@nestjs/common';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ENV, type Env } from '../src/config/env.js';
+import { Public } from '../src/modules/m1-platform/core/auth.guard.js';
 import { createTestApp, type TestApp } from './helpers/test-app.js';
 
+@Public()
 @Controller('test-echo')
 class TestEchoController {
   @Post()

@@ -19,6 +19,14 @@ export const API_ERROR_CODES = [
 
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
 
+export const M1_AUTH_ERROR_CODES = [
+  'CURRENT_PASSWORD_INVALID',
+  'PASSWORD_POLICY',
+  'PASSWORD_REUSED',
+] as const;
+
+export type M1AuthErrorCode = (typeof M1_AUTH_ERROR_CODES)[number];
+
 export interface ApiErrorBody {
   code: string;
   message: string;

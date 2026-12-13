@@ -188,4 +188,75 @@ describe('maskPii', () => {
     expect(logged).toContain('22P02');
     expect(logged).toContain('c1');
   });
+
+  it('truncates oversized inputs before running regexes so adversarial strings finish in < 200ms', () => {
+    const start1 = performance.now();
+    const out1 = maskPii('a'.repeat(200_000));
+    const elapsed1 = performance.now() - start1;
+    expect(elapsed1).toBeLessThan(200);
+    expect(out1.endsWith('…[truncated]')).toBe(true);
+    expect(out1.length).toBeLessThanOrEqual(2000 + '…[truncated]'.length);
+
+    const start2 = performance.now();
+    const out2 = maskPii(`a@${'a.'.repeat(100_000)}`);
+    const elapsed2 = performance.now() - start2;
+    expect(elapsed2).toBeLessThan(200);
+    expect(out2.endsWith('…[truncated]')).toBe(true);
+    expect(out2.length).toBeLessThanOrEqual(2000 + '…[truncated]'.length);
+  });
+
+  it('does not leak partial email or phone straddling the 2000-char boundary across offsets 0..30', () => {
+    const email = 'user.test@example.com';
+    const phone = '0900001234';
+    const phoneFourDigitChunks: string[] = [];
+    for (let i = 0; i <= phone.length - 4; i += 1) {
+      phoneFourDigitChunks.push(phone.slice(i, i + 4));
+    }
+
+    for (let offset = 0; offset <= 30; offset += 1) {
+      const emailInputWithSep = `${'a'.repeat(2000 - offset - 1)} ${email} ${'b'.repeat(50)}`;
+      const emailOutWithSep = maskPii(emailInputWithSep);
+      expect(emailOutWithSep.endsWith('…[truncated]')).toBe(true);
+      expect(emailOutWithSep).not.toContain('user.test');
+      expect(emailOutWithSep).not.toContain('example');
+      expect(emailOutWithSep).not.toContain('@');
+
+      const emailInputNoSep = `${'a'.repeat(2000 - offset)}${email}${'b'.repeat(50)}`;
+      const emailOutNoSep = maskPii(emailInputNoSep);
+      expect(emailOutNoSep.endsWith('…[truncated]')).toBe(true);
+      expect(emailOutNoSep).not.toContain('user.test');
+      expect(emailOutNoSep).not.toContain('example');
+      expect(emailOutNoSep).not.toContain('@');
+
+      const phoneInputWithSep = `${'a'.repeat(2000 - offset - 1)}/${phone}/${'b'.repeat(50)}`;
+      const phoneOutWithSep = maskPii(phoneInputWithSep);
+      expect(phoneOutWithSep.endsWith('…[truncated]')).toBe(true);
+      for (const chunk of phoneFourDigitChunks) {
+        expect(phoneOutWithSep).not.toContain(chunk);
+      }
+
+      const phoneInputNoSep = `${'a'.repeat(2000 - offset)}${phone}${'b'.repeat(50)}`;
+      const phoneOutNoSep = maskPii(phoneInputNoSep);
+      expect(phoneOutNoSep.endsWith('…[truncated]')).toBe(true);
+      for (const chunk of phoneFourDigitChunks) {
+        expect(phoneOutNoSep).not.toContain(chunk);
+      }
+    }
+  });
+
+  it('preserves exact masking behavior for strings <= 2000 characters and handles heavily masked >2000 inputs', () => {
+    const suffix = ' user.test@example.com 0900001234';
+    const exact2000 = `${'z'.repeat(2000 - suffix.length)}${suffix}`;
+    expect(exact2000.length).toBe(2000);
+    const outExact = maskPii(exact2000);
+    expect(outExact).toBe(`${'z'.repeat(2000 - suffix.length)} [email] [phone]`);
+    expect(outExact.endsWith('…[truncated]')).toBe(false);
+
+    // >2000 chars of long emails whose masked output is shorter than the 300-char safety margin
+    const longEmail = `${'a'.repeat(180)}@example.com`;
+    const manyEmails = Array.from({ length: 12 }, () => longEmail).join(' ');
+    expect(manyEmails.length).toBeGreaterThan(2000);
+    const outMany = maskPii(manyEmails);
+    expect(outMany).toBe('…[truncated]');
+  });
 });

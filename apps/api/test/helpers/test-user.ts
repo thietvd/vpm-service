@@ -1,0 +1,108 @@
+import type { UserLocale } from '@vpm/shared';
+import type { Db } from '../../src/db/client.js';
+import { hashPassword } from '../../src/modules/m1-platform/core/password.js';
+import { users } from '../../src/modules/m1-platform/schema.js';
+
+export interface InsertTestUserOptions {
+  username: string;
+  password?: string;
+  full_name?: string;
+  email?: string | null;
+  phone?: string | null;
+  locale?: UserLocale;
+  must_change_password?: boolean;
+  all_stations?: boolean;
+  team_id?: number | null;
+  customer_id?: number | null;
+  locked?: boolean;
+  failed_login_count?: number;
+  locked_until?: Date | null;
+}
+
+export interface InsertedTestUser {
+  id: number;
+  username: string;
+  password: string;
+  full_name: string;
+  email: string | null;
+  phone: string | null;
+  locale: UserLocale;
+}
+
+export async function insertTestUser(
+  db: Db,
+  opts: InsertTestUserOptions,
+): Promise<InsertedTestUser> {
+  const normalizedUsername = opts.username.normalize('NFC').trim().toLowerCase();
+  const plainPassword = opts.password ?? 'ValidPassword#2026';
+  const passwordHash = await hashPassword(plainPassword);
+  const now = new Date();
+  const fullName = opts.full_name ?? `User ${normalizedUsername}`;
+  const email = opts.email === undefined ? null : opts.email;
+  const phone = opts.phone === undefined ? null : opts.phone;
+  const locale: UserLocale = opts.locale ?? 'vi';
+
+  const [created] = await db
+    .insert(users)
+    .values({
+      username: normalizedUsername,
+      full_name: fullName,
+      email,
+      phone,
+      password_hash: passwordHash,
+      must_change_password: opts.must_change_password ?? false,
+      all_stations: opts.all_stations ?? false,
+      team_id: opts.team_id ?? null,
+      customer_id: opts.customer_id ?? null,
+      locked: opts.locked ?? false,
+      failed_login_count: opts.failed_login_count ?? 0,
+      locked_until: opts.locked_until ?? null,
+      locale,
+      created_at: now,
+      created_by: null,
+      updated_at: now,
+      updated_by: null,
+    })
+    .returning({ id: users.id });
+
+  if (!created) {
+    throw new Error('Failed to insert test user');
+  }
+
+  return {
+    id: created.id,
+    username: normalizedUsername,
+    password: plainPassword,
+    full_name: fullName,
+    email,
+    phone,
+    locale,
+  };
+}
+
+export function extractSessionCookie(setCookieHeader: string | string[] | undefined): {
+  rawHeader: string;
+  cookiePair: string;
+  token: string;
+} {
+  const list = Array.isArray(setCookieHeader)
+    ? setCookieHeader
+    : typeof setCookieHeader === 'string'
+      ? [setCookieHeader]
+      : [];
+  const sessionHeader = list.find((item) => item.startsWith('vpm_session='));
+  if (!sessionHeader) {
+    throw new Error(`Expected Set-Cookie header with vpm_session, got: ${JSON.stringify(list)}`);
+  }
+  const cookiePair = sessionHeader.split(';')[0] ?? '';
+  const token = decodeURIComponent(cookiePair.slice('vpm_session='.length));
+  return { rawHeader: sessionHeader, cookiePair, token };
+}
+
+export function parseCookieAttributes(rawHeader: string): string[] {
+  return rawHeader
+    .split(';')
+    .slice(1)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+}
