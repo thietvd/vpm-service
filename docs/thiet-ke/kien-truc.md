@@ -48,9 +48,10 @@ Theo giai đoạn (đặc tả mục 2.4): GĐ1 có lõi phân tích thư và n�
 apps/api/src/
   main.ts              khởi động API
   worker.ts            khởi động tiến trình nền (pg-boss)
-  common/              phân quyền (guard), che dữ liệu nhạy cảm trong log, cấu hình, lỗi chuẩn
+  common/              lỗi chuẩn, kiểm đầu vào, che dữ liệu nhạy cảm trong log, mã hóa, nhập/xuất Excel (không phụ thuộc module nghiệp vụ)
   modules/
     m1-platform/       M1: đăng nhập, người dùng, vai trò động, trạm, nhóm KTV, danh mục, cấu hình, nhật ký
+      core/            dịch vụ nền dùng chung toàn API (module @Global): phiên, phân quyền (guard), phạm vi, nhật ký, cấu hình, danh mục – không nhập module nghiệp vụ (kế hoạch đợt 1.2, K10)
     m2-customers/      M2: khách hàng, chi nhánh, liên hệ, customer_config
     m3-equipment/      M3: thiết bị, module, liên hệ thiết bị, tra cứu theo Terminal No.
     m4-sla-config/     M4: mức SLA, giờ cam kết, lịch làm việc, ngày lễ
