@@ -20,3 +20,6 @@ raw-emails/
 !docs/test-emails/emails/*.eml
 *.pst
 takeout*/
+# Báo cáo và tệp tạm của skill soát bảo mật vbsec
+vbsec-reports/
+.vbsec-tmp/
