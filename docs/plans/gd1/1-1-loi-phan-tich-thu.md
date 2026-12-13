@@ -4,11 +4,11 @@
 
 **Mục tiêu:** dựng monorepo + CI và gói `@vpm/email-parser` – lõi phân tích thư thuần (không CSDL, không mạng) – khớp **100% 34 trường × 70 thư** của `docs/test-emails/expected.json`.
 
-**Kiến trúc:** lõi gồm các hàm thuần: đọc `.eml` → lọc nguồn theo header → trích bảng 9 cột → Tower, câu mở đầu, D10 → vòng đời INC và cờ lặp 24 giờ. Hàm `processBatch` chạy cả lô với trạng thái giữ trong bộ nhớ (thay cho CSDL); GĐ2 dùng lại các hàm quyết định với trạng thái đọc từ `email_message`. Xem [kiến trúc](../thiet-ke/kien-truc.md) mục 3–4.
+**Kiến trúc:** lõi gồm các hàm thuần: đọc `.eml` → lọc nguồn theo header → trích bảng 9 cột → Tower, câu mở đầu, D10 → vòng đời INC và cờ lặp 24 giờ. Hàm `processBatch` chạy cả lô với trạng thái giữ trong bộ nhớ (thay cho CSDL); GĐ2 dùng lại các hàm quyết định với trạng thái đọc từ `email_message`. Xem [kiến trúc](../../thiet-ke/kien-truc.md) mục 3–4.
 
 **Công nghệ:** TypeScript strict, Node.js 24 LTS, pnpm workspace, Vitest, ESLint (typescript-eslint) + Prettier, `mailparser` (MIME, RFC 2047), `htmlparser2` + `domutils` (bảng HTML), `entities` (giải mã thực thể), GitHub Actions.
 
-**Căn cứ:** [đặc tả](../dac-ta-he-thong-vpm.md) mục 2.4, 5.5.2, 6.6, 13.2, 13.4; [thiết kế bộ đọc email](../thiet-ke/bo-doc-email.md) §5, §6, §9; [bộ thư mẫu](../test-emails/README.md).
+**Căn cứ:** [đặc tả](../../dac-ta-he-thong-vpm.md) mục 2.4, 5.5.2, 6.6, 13.2, 13.4; [thiết kế bộ đọc email](../../thiet-ke/bo-doc-email.md) §5, §6, §9; [bộ thư mẫu](../../test-emails/README.md).
 
 ## Ràng buộc chung
 
@@ -244,4 +244,4 @@ Quy tắc (thiết kế §9, đã đối chiếu 70/70):
 
 Mỗi issue chép nguyên task tương ứng, kèm lệnh kiểm tra xong `corepack pnpm lint && corepack pnpm typecheck && corepack pnpm test` và prompt giao việc:
 
-> Đọc `AGENTS.md`, rồi làm issue #<số> theo `docs/plans/gd1-loi-phan-tich-thu.md` Task <N> (đọc cả mục Ràng buộc chung và Điểm cần soát). Tạo nhánh `gd1/<số>-<mô-tả>` từ `dev`, viết kiểm thử trước, chạy lệnh kiểm tra xong và dán kết quả. Mở PR vào `dev` theo mẫu, ghi `Closes #<số>`. Chỗ đặc tả/kế hoạch không rõ: dừng và hỏi trong issue. Báo cáo cuối: `ĐẠT` hoặc `CHƯA ĐẠT` + lý do, và `TIẾP THEO`.
+> Đọc `AGENTS.md`, rồi làm issue #<số> theo `docs/plans/gd1/1-1-loi-phan-tich-thu.md` Task <N> (đọc cả mục Ràng buộc chung và Điểm cần soát). Tạo nhánh `gd1/<số>-<mô-tả>` từ `dev`, viết kiểm thử trước, chạy lệnh kiểm tra xong và dán kết quả. Mở PR vào `dev` theo mẫu, ghi `Closes #<số>`. Chỗ đặc tả/kế hoạch không rõ: dừng và hỏi trong issue. Báo cáo cuối: `ĐẠT` hoặc `CHƯA ĐẠT` + lý do, và `TIẾP THEO`.
