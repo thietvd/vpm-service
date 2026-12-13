@@ -170,6 +170,20 @@ describe('auth and me schemas', () => {
         locked: false,
       }),
     ).toThrow();
+    expect(() =>
+      updateMeSchema.parse({
+        full_name: 'Nguyễn Văn A',
+        phone: null,
+        locale: 'vi',
+      }),
+    ).toThrow();
+    expect(() =>
+      updateMeSchema.parse({
+        full_name: 'Nguyễn Văn A',
+        email: null,
+        locale: 'vi',
+      }),
+    ).toThrow();
   });
 
   it('validates preference schemas: screen_code regex, max 100 columns, max 10 KB filters_json', () => {

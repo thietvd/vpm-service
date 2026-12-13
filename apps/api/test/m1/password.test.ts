@@ -112,6 +112,56 @@ describe('password policy, Argon2id hashing and temp password generation', () =>
     expect(verifications).toEqual([true, true, true, true, true, true, true, true]);
   });
 
+  it('never exceeds 4 concurrent Argon2 slots across 20 tasks even when new tasks barge in on release', async () => {
+    let active = 0;
+    let maxObservedActive = 0;
+    const releases: Array<() => void> = [];
+
+    const runSlot = (id: number) =>
+      withArgon2Slot(async () => {
+        active += 1;
+        if (active > maxObservedActive) {
+          maxObservedActive = active;
+        }
+        await new Promise<void>((resolve) => {
+          releases.push(resolve);
+        });
+        active -= 1;
+        return id;
+      });
+
+    const tasks: Array<Promise<number>> = [];
+    for (let i = 0; i < 16; i += 1) {
+      tasks.push(runSlot(i));
+    }
+
+    await Promise.resolve();
+    expect(active).toBe(4);
+
+    // Barge 4 extra tasks right as slots release (between finally and queued waiter resume)
+    let bargeId = 16;
+    while (releases.length > 0 || bargeId < 20) {
+      const release = releases.shift();
+      if (release) {
+        release();
+        if (bargeId < 20) {
+          const nextId = bargeId;
+          bargeId += 1;
+          void Promise.resolve().then(() =>
+            Promise.resolve().then(() => {
+              tasks.push(runSlot(nextId));
+            }),
+          );
+        }
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+
+    const results = await Promise.all(tasks);
+    expect(results).toHaveLength(20);
+    expect(maxObservedActive).toBe(4);
+  });
+
   it('generates 16-character Base58 temporary passwords that pass password policy', () => {
     const base58Re = /^[1-9A-HJ-NP-Za-km-z]{16}$/;
     const samples = new Set<string>();

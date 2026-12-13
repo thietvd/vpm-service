@@ -25,15 +25,17 @@ export async function withArgon2Slot<T>(fn: () => Promise<T>): Promise<T> {
     await new Promise<void>((resolve) => {
       argon2WaitQueue.push(resolve);
     });
+  } else {
+    activeArgon2Count += 1;
   }
-  activeArgon2Count += 1;
   try {
     return await fn();
   } finally {
-    activeArgon2Count -= 1;
     const next = argon2WaitQueue.shift();
     if (next !== undefined) {
       next();
+    } else {
+      activeArgon2Count -= 1;
     }
   }
 }

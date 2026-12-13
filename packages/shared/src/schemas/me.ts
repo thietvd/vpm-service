@@ -9,29 +9,23 @@ export const MAX_FILTERS_JSON_BYTES = 10 * 1024;
 
 const utf8Encoder = new TextEncoder();
 
-const nullableEmailField = z
-  .union([
-    z
-      .string()
-      .trim()
-      .transform((val) => (val.length === 0 ? null : val))
-      .pipe(z.union([z.email().max(254), z.null()])),
-    z.null(),
-  ])
-  .optional()
-  .transform((val) => val ?? null);
+const nullableEmailField = z.union([
+  z
+    .string()
+    .trim()
+    .transform((val) => (val.length === 0 ? null : val))
+    .pipe(z.union([z.email().max(254), z.null()])),
+  z.null(),
+]);
 
-const nullablePhoneField = z
-  .union([
-    z
-      .string()
-      .trim()
-      .max(30)
-      .transform((val) => (val.length === 0 ? null : val)),
-    z.null(),
-  ])
-  .optional()
-  .transform((val) => val ?? null);
+const nullablePhoneField = z.union([
+  z
+    .string()
+    .trim()
+    .max(30)
+    .transform((val) => (val.length === 0 ? null : val)),
+  z.null(),
+]);
 
 export const updateMeSchema = z.strictObject({
   full_name: z.string().trim().min(1).max(200),

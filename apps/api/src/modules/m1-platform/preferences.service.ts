@@ -47,6 +47,36 @@ export class PreferencesService {
     actor: AuditActor,
   ): Promise<UserPreferenceDto> {
     return this.db.transaction(async (tx) => {
+      const now = new Date();
+
+      const [created] = await tx
+        .insert(userPreferences)
+        .values({
+          user_id: userId,
+          screen_code: input.screen_code,
+          columns_json: input.columns_json,
+          filters_json: input.filters_json,
+          created_at: now,
+          created_by: userId,
+          updated_at: now,
+          updated_by: userId,
+        })
+        .onConflictDoNothing({
+          target: [userPreferences.user_id, userPreferences.screen_code],
+        })
+        .returning();
+
+      if (created) {
+        const diff = auditDiff('user_preference', created.id, null, { ...created });
+        await this.auditService.write(tx, actor, diff);
+
+        return {
+          screen_code: created.screen_code,
+          columns_json: created.columns_json,
+          filters_json: created.filters_json,
+        };
+      }
+
       const [existing] = await tx
         .select()
         .from(userPreferences)
@@ -58,35 +88,8 @@ export class PreferencesService {
         )
         .for('update');
 
-      const now = new Date();
-
       if (!existing) {
-        const [created] = await tx
-          .insert(userPreferences)
-          .values({
-            user_id: userId,
-            screen_code: input.screen_code,
-            columns_json: input.columns_json,
-            filters_json: input.filters_json,
-            created_at: now,
-            created_by: userId,
-            updated_at: now,
-            updated_by: userId,
-          })
-          .returning();
-
-        if (!created) {
-          throw new Error('Failed to create user preference');
-        }
-
-        const diff = auditDiff('user_preference', created.id, null, { ...created });
-        await this.auditService.write(tx, actor, diff);
-
-        return {
-          screen_code: created.screen_code,
-          columns_json: created.columns_json,
-          filters_json: created.filters_json,
-        };
+        throw new Error('Failed to load existing user preference');
       }
 
       const [updated] = await tx

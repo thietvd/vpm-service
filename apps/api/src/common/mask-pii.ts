@@ -1,13 +1,16 @@
 import { ConsoleLogger, type LoggerService } from '@nestjs/common';
 import { DrizzleQueryError } from 'drizzle-orm';
 
-const EMAIL_RE = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
+const EMAIL_RE =
+  /(?<![a-zA-Z0-9._%+-])[a-zA-Z0-9._%+-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.[a-zA-Z]{2,}/g;
 const LANDLINE_RE =
   /(?<![\p{L}\p{N}+])\(0\d{1,3}\)[\s.-]?(?:\d[\s.-]?){5,8}\d(?![\p{L}\p{N}]|:\d)/gu;
 const PHONE_RE =
   /(?<![\p{L}\p{N}+])(?:\+84(?:[\s.-]?\d){8,10}|\d(?:[\s.-]?\d){8,10})(?![\p{L}\p{N}]|:\d)/gu;
-const PARAMS_BLOCK_RE = /\r?\nparams:[\s\S]*$/;
+const PARAMS_BLOCK_MARKER_RE = /\r?\nparams:/;
 const PG_SQLSTATE_RE = /^[0-9A-Z]{5}$/;
+const MAX_MASK_INPUT_LENGTH = 2000;
+const TRUNCATED_SUFFIX = '…[truncated]';
 
 const SAFE_PG_CAUSE_FIELDS = [
   'code',
@@ -19,13 +22,16 @@ const SAFE_PG_CAUSE_FIELDS = [
 ] as const;
 
 export function maskPii(s: string): string {
-  return s
+  const truncated = s.length > MAX_MASK_INPUT_LENGTH;
+  const input = truncated ? s.slice(0, MAX_MASK_INPUT_LENGTH) : s;
+  const masked = input
     .replace(EMAIL_RE, '[email]')
     .replace(LANDLINE_RE, (match) => {
       const digits = match.replace(/\D/g, '').length;
       return digits >= 9 && digits <= 11 ? '[phone]' : match;
     })
     .replace(PHONE_RE, '[phone]');
+  return truncated ? `${masked}${TRUNCATED_SUFFIX}` : masked;
 }
 
 interface QueryErrorLike extends Error {
@@ -51,7 +57,8 @@ function isPgDatabaseError(value: unknown): boolean {
 }
 
 function stripParamsBlock(s: string): string {
-  return s.replace(PARAMS_BLOCK_RE, '');
+  const idx = s.search(PARAMS_BLOCK_MARKER_RE);
+  return idx === -1 ? s : s.slice(0, idx);
 }
 
 function extractStackFrames(err: Error): string {

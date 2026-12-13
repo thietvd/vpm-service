@@ -188,4 +188,20 @@ describe('maskPii', () => {
     expect(logged).toContain('22P02');
     expect(logged).toContain('c1');
   });
+
+  it('truncates oversized inputs before running regexes so adversarial strings finish in < 200ms', () => {
+    const start1 = performance.now();
+    const out1 = maskPii('a'.repeat(200_000));
+    const elapsed1 = performance.now() - start1;
+    expect(elapsed1).toBeLessThan(200);
+    expect(out1.endsWith('…[truncated]')).toBe(true);
+    expect(out1.length).toBeLessThanOrEqual(2000 + '…[truncated]'.length);
+
+    const start2 = performance.now();
+    const out2 = maskPii(`a@${'a.'.repeat(100_000)}`);
+    const elapsed2 = performance.now() - start2;
+    expect(elapsed2).toBeLessThan(200);
+    expect(out2.endsWith('…[truncated]')).toBe(true);
+    expect(out2.length).toBeLessThanOrEqual(2000 + '…[truncated]'.length);
+  });
 });

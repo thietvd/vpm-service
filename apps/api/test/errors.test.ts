@@ -186,4 +186,33 @@ describe('ApiExceptionFilter and ZodValidationPipe', () => {
     expect(Array.isArray(body.details?.issues)).toBe(true);
     expect(body.details?.issues?.length).toBeGreaterThan(0);
   });
+
+  it('does not echo unrecognized key names in VALIDATION_FAILED details', () => {
+    const schema = z.strictObject({ username: z.string() });
+    const pipe = new ZodValidationPipe(schema);
+    const hugeUnknownKey = `unknown_${'k'.repeat(500)}`;
+
+    let caught: unknown;
+    try {
+      pipe.transform({ username: 'alice', [hugeUnknownKey]: 1 });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(ApiError);
+    const res = invokeFilter(caught);
+    expect(res.status).toBe(400);
+    const serialized = JSON.stringify(res.body);
+    expect(serialized).not.toContain(hugeUnknownKey);
+    expect(res.body).toMatchObject({
+      code: 'VALIDATION_FAILED',
+      details: {
+        issues: [
+          expect.objectContaining({
+            code: 'unrecognized_keys',
+            unrecognized_key_count: 1,
+          }),
+        ],
+      },
+    });
+  });
 });

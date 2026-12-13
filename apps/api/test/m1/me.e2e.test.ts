@@ -1,7 +1,7 @@
-import { asc, eq } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { auditLog } from '../../src/modules/m1-platform/schema.js';
+import { auditLog, userPreferences } from '../../src/modules/m1-platform/schema.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { extractSessionCookie, insertTestUser } from '../helpers/test-user.js';
 
@@ -226,5 +226,73 @@ describe('M1 Personal Profile and Screen Preferences (/me) (e2e)', () => {
       user_id: user.id,
       source: 'WEB',
     });
+
+    // Omitting email on PUT /me -> 400 VALIDATION_FAILED and DB remains unchanged
+    const missingEmailRes = await request(testApp.app.getHttpServer())
+      .put('/api/v1/me')
+      .set('Cookie', cookie.cookiePair)
+      .set('X-CSRF-Token', csrf)
+      .send({
+        full_name: 'Should Not Overwrite',
+        phone: '0900000222',
+        locale: 'vi',
+      });
+    expect(missingEmailRes.status).toBe(400);
+    expect(missingEmailRes.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+
+    const meAfterInvalid = await request(testApp.app.getHttpServer())
+      .get('/api/v1/me')
+      .set('Cookie', cookie.cookiePair);
+    expect(meAfterInvalid.status).toBe(200);
+    expect(meAfterInvalid.body).toMatchObject({
+      full_name: 'Nguyễn Văn Hồ Sơ',
+      email: 'hoso@example.com',
+      phone: '0900000222',
+      locale: 'en',
+    });
+  });
+
+  it('handles concurrent first-time PUT /me/preferences without 500 or duplicate rows', async () => {
+    const user = await insertTestUser(testApp.db, {
+      username: 'pref.concurrent',
+      password: 'PrefConcurrentPass#1',
+    });
+
+    const loginRes = await request(testApp.app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ username: user.username, password: user.password });
+    expect(loginRes.status).toBe(200);
+    const cookie = extractSessionCookie(loginRes.headers['set-cookie']);
+    const csrf = (loginRes.body as { user: { csrf_token: string } }).user.csrf_token;
+
+    const [res1, res2] = await Promise.all([
+      request(testApp.app.getHttpServer())
+        .put('/api/v1/me/preferences')
+        .set('Cookie', cookie.cookiePair)
+        .set('X-CSRF-Token', csrf)
+        .send({
+          screen_code: 'EQ-02',
+          columns_json: ['serial_no', 'station_id'],
+          filters_json: { status: 'ACTIVE' },
+        }),
+      request(testApp.app.getHttpServer())
+        .put('/api/v1/me/preferences')
+        .set('Cookie', cookie.cookiePair)
+        .set('X-CSRF-Token', csrf)
+        .send({
+          screen_code: 'EQ-02',
+          columns_json: ['serial_no', 'terminal_no'],
+          filters_json: { status: 'BROKEN' },
+        }),
+    ]);
+
+    expect(res1.status).toBe(200);
+    expect(res2.status).toBe(200);
+
+    const rows = await testApp.db
+      .select()
+      .from(userPreferences)
+      .where(and(eq(userPreferences.user_id, user.id), eq(userPreferences.screen_code, 'EQ-02')));
+    expect(rows).toHaveLength(1);
   });
 });

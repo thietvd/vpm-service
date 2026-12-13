@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
-import { and, eq, isNull, ne } from 'drizzle-orm';
+import { and, eq, isNull, lt, ne } from 'drizzle-orm';
 import type { AuthSessionContext } from '../../../common/request-context.js';
 import type { Db } from '../../../db/client.js';
 import { DB } from '../../../db/db.module.js';
@@ -108,10 +108,17 @@ export class SessionService {
     }
 
     if (nowMs - row.last_seen_at.getTime() > LAST_SEEN_UPDATE_THRESHOLD_MS) {
+      const staleBefore = new Date(nowMs - LAST_SEEN_UPDATE_THRESHOLD_MS);
       await this.db
         .update(userSessions)
         .set({ last_seen_at: now })
-        .where(and(eq(userSessions.id, row.id), isNull(userSessions.revoked_at)));
+        .where(
+          and(
+            eq(userSessions.id, row.id),
+            isNull(userSessions.revoked_at),
+            lt(userSessions.last_seen_at, staleBefore),
+          ),
+        );
     }
 
     return {

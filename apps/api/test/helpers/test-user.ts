@@ -98,3 +98,11 @@ export function extractSessionCookie(setCookieHeader: string | string[] | undefi
   const token = decodeURIComponent(cookiePair.slice('vpm_session='.length));
   return { rawHeader: sessionHeader, cookiePair, token };
 }
+
+export function parseCookieAttributes(rawHeader: string): string[] {
+  return rawHeader
+    .split(';')
+    .slice(1)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+}

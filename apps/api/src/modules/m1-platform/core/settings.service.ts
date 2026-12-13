@@ -6,7 +6,7 @@ import {
   type SettingValue,
   type SystemSettingsPatch,
 } from '@vpm/shared';
-import { eq, inArray } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { sanitizeErrorDetails } from '../../../common/error.filter.js';
 import { ApiError } from '../../../common/errors.js';
 import type { AuditActor } from '../../../common/request-context.js';
@@ -62,35 +62,45 @@ export class SettingsService {
       return;
     }
 
-    const keys = entries.map(([k]) => k);
-
     await this.db.transaction(async (tx) => {
-      const existingRows = await tx
-        .select({ key: systemSettings.key, value: systemSettings.value })
-        .from(systemSettings)
-        .where(inArray(systemSettings.key, keys));
-
-      const existingMap = new Map<string, unknown>(existingRows.map((row) => [row.key, row.value]));
-
       const now = new Date();
       const auditRows: AuditRow[] = [];
 
       for (const [key, newValue] of entries) {
-        if (!existingMap.has(key)) {
-          await tx.insert(systemSettings).values({
+        const [created] = await tx
+          .insert(systemSettings)
+          .values({
             key,
             value: newValue,
             created_at: now,
             created_by: actor.userId,
             updated_at: now,
             updated_by: actor.userId,
-          });
+          })
+          .onConflictDoNothing({ target: systemSettings.key })
+          .returning({ key: systemSettings.key });
+
+        if (created) {
           auditRows.push(...auditDiff('system_setting', key, null, { value: newValue }));
           continue;
         }
 
-        const oldValue = existingMap.get(key);
-        const diff = auditDiff('system_setting', key, { value: oldValue }, { value: newValue });
+        const [existing] = await tx
+          .select({ key: systemSettings.key, value: systemSettings.value })
+          .from(systemSettings)
+          .where(eq(systemSettings.key, key))
+          .for('update');
+
+        if (!existing) {
+          throw new Error(`Failed to lock existing setting: ${key}`);
+        }
+
+        const diff = auditDiff(
+          'system_setting',
+          key,
+          { value: existing.value },
+          { value: newValue },
+        );
         if (diff.length > 0) {
           await tx
             .update(systemSettings)

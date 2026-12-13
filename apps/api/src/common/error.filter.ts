@@ -93,6 +93,12 @@ function extractBodyParserMessage(err: unknown, status: number): string | undefi
   return undefined;
 }
 
+function isUnrecognizedKeysIssue(
+  value: Record<string, unknown>,
+): value is Record<string, unknown> & { code: 'unrecognized_keys'; keys: unknown[] } {
+  return value['code'] === 'unrecognized_keys' && Array.isArray(value['keys']);
+}
+
 function maskStringsDeep(value: unknown): unknown {
   if (typeof value === 'string') {
     return maskPii(value);
@@ -101,8 +107,18 @@ function maskStringsDeep(value: unknown): unknown {
     return value.map(maskStringsDeep);
   }
   if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    if (isUnrecognizedKeysIssue(record)) {
+      const count = record.keys.length;
+      return {
+        code: 'unrecognized_keys',
+        ...(record['path'] !== undefined ? { path: maskStringsDeep(record['path']) } : {}),
+        unrecognized_key_count: count,
+        message: `Unrecognized key(s) in object (${count})`,
+      };
+    }
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) {
+    for (const [k, v] of Object.entries(record)) {
       out[k] = maskStringsDeep(v);
     }
     return out;

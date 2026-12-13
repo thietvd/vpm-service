@@ -91,4 +91,25 @@ describe('SettingsService', () => {
       source: 'APP',
     });
   });
+
+  it('handles concurrent first-time setMany calls for unsaved keys without unique violations', async () => {
+    await Promise.all([
+      settingsService.setMany(
+        { userId: 10, source: 'WEB' },
+        { 'auth.session_idle_minutes': 25, 'auth.session_absolute_hours': 8 },
+      ),
+      settingsService.setMany(
+        { userId: 11, source: 'APP' },
+        { 'auth.session_idle_minutes': 45, 'auth.session_absolute_hours': 16 },
+      ),
+    ]);
+
+    const rows = await testDb.db.select().from(systemSettings);
+    const idleRows = rows.filter((r) => r.key === 'auth.session_idle_minutes');
+    const absRows = rows.filter((r) => r.key === 'auth.session_absolute_hours');
+    expect(idleRows).toHaveLength(1);
+    expect(absRows).toHaveLength(1);
+    expect([25, 45]).toContain(await settingsService.get('auth.session_idle_minutes'));
+    expect([8, 16]).toContain(await settingsService.get('auth.session_absolute_hours'));
+  });
 });

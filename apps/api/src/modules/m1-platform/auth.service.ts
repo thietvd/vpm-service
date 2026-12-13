@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
 import {
   toVnIso,
   type ChangePasswordInput,
@@ -65,13 +65,19 @@ export interface LoginRequestMeta {
 }
 
 @Injectable()
-export class AuthService {
+export class AuthService implements OnModuleInit {
+  private dummyPasswordHash: string | undefined;
+
   constructor(
     @Inject(DB) private readonly db: Db,
     private readonly auditService: AuditService,
     private readonly settingsService: SettingsService,
     private readonly sessionService: SessionService,
   ) {}
+
+  async onModuleInit(): Promise<void> {
+    this.dummyPasswordHash = await getDummyPasswordHash();
+  }
 
   async login(input: LoginInput, meta: LoginRequestMeta): Promise<{ user: MeDto; token: string }> {
     const normalizedUsername = input.username.normalize('NFC').trim().toLowerCase();
@@ -82,7 +88,7 @@ export class AuthService {
       .limit(1);
 
     if (!user) {
-      const dummyHash = await getDummyPasswordHash();
+      const dummyHash = this.dummyPasswordHash ?? (await getDummyPasswordHash());
       await verifyPassword(dummyHash, input.password);
       throw new ApiError(401, 'INVALID_CREDENTIALS', 'Invalid username or password');
     }
@@ -148,6 +154,16 @@ export class AuthService {
           })
           .where(eq(users.id, fresh.id));
 
+        await this.auditService.write(tx, { userId: null, source: meta.source }, [
+          {
+            entity: 'auth',
+            entity_id: String(fresh.id),
+            field: 'LOGIN_FAIL',
+            old_value: null,
+            new_value: String(nextCount),
+          },
+        ]);
+
         return { kind: 'invalid' as const };
       });
 
@@ -165,7 +181,7 @@ export class AuthService {
 
     const okOutcome = await this.db.transaction(async (tx) => {
       const [fresh] = await tx.select().from(users).where(eq(users.id, user.id)).for('update');
-      if (!fresh) {
+      if (!fresh || fresh.password_hash !== user.password_hash) {
         return { kind: 'invalid' as const };
       }
       const txNow = new Date();
@@ -256,8 +272,88 @@ export class AuthService {
       throw new ApiError(401, 'UNAUTHENTICATED', 'Authentication required');
     }
 
+    const nowCheck = new Date();
+    if (user.locked_until !== null && user.locked_until.getTime() > nowCheck.getTime()) {
+      throw new ApiError(401, 'ACCOUNT_LOCKED', 'Account is temporarily locked', {
+        locked_until: user.locked_until,
+      });
+    }
+
     const currentOk = await verifyPassword(user.password_hash, input.current_password);
     if (!currentOk) {
+      const [maxFailed, lockoutMinutes] = await Promise.all([
+        this.settingsService.get('auth.max_failed_logins'),
+        this.settingsService.get('auth.lockout_minutes'),
+      ]);
+
+      const failOutcome = await this.db.transaction(async (tx) => {
+        const [fresh] = await tx.select().from(users).where(eq(users.id, userId)).for('update');
+        if (!fresh || fresh.locked) {
+          return { kind: 'unauthenticated' as const };
+        }
+        const txNow = new Date();
+        if (fresh.locked_until !== null && fresh.locked_until.getTime() > txNow.getTime()) {
+          return { kind: 'locked' as const, lockedUntil: fresh.locked_until };
+        }
+
+        const nextCount = fresh.failed_login_count + 1;
+        if (nextCount >= maxFailed) {
+          const lockedUntil = new Date(txNow.getTime() + lockoutMinutes * 60 * 1000);
+          await tx
+            .update(users)
+            .set({
+              failed_login_count: 0,
+              locked_until: lockedUntil,
+              updated_at: txNow,
+              updated_by: userId,
+            })
+            .where(eq(users.id, fresh.id));
+
+          await this.sessionService.revokeAllForUser(fresh.id, undefined, tx);
+
+          await this.auditService.write(tx, actor, [
+            {
+              entity: 'auth',
+              entity_id: String(fresh.id),
+              field: 'LOCKED',
+              old_value: null,
+              new_value: toVnIso(lockedUntil),
+            },
+          ]);
+          return { kind: 'locked' as const, lockedUntil };
+        }
+
+        await tx
+          .update(users)
+          .set({
+            failed_login_count: nextCount,
+            locked_until: null,
+            updated_at: txNow,
+            updated_by: userId,
+          })
+          .where(eq(users.id, fresh.id));
+
+        await this.auditService.write(tx, actor, [
+          {
+            entity: 'auth',
+            entity_id: String(fresh.id),
+            field: 'CURRENT_PASSWORD_INVALID',
+            old_value: null,
+            new_value: String(nextCount),
+          },
+        ]);
+
+        return { kind: 'invalid' as const };
+      });
+
+      if (failOutcome.kind === 'unauthenticated') {
+        throw new ApiError(401, 'UNAUTHENTICATED', 'Authentication required');
+      }
+      if (failOutcome.kind === 'locked') {
+        throw new ApiError(401, 'ACCOUNT_LOCKED', 'Account is temporarily locked', {
+          locked_until: failOutcome.lockedUntil,
+        });
+      }
       throw new ApiError(422, 'CURRENT_PASSWORD_INVALID', 'Current password is incorrect');
     }
 
@@ -286,16 +382,23 @@ export class AuthService {
       if (!before || before.locked) {
         throw new ApiError(401, 'UNAUTHENTICATED', 'Authentication required');
       }
+      const now = new Date();
+      if (before.locked_until !== null && before.locked_until.getTime() > now.getTime()) {
+        throw new ApiError(401, 'ACCOUNT_LOCKED', 'Account is temporarily locked', {
+          locked_until: before.locked_until,
+        });
+      }
       if (before.password_hash !== user.password_hash) {
         throw new ApiError(422, 'CURRENT_PASSWORD_INVALID', 'Current password is incorrect');
       }
 
-      const now = new Date();
       const [after] = await tx
         .update(users)
         .set({
           password_hash: newHash,
           must_change_password: false,
+          failed_login_count: 0,
+          locked_until: null,
           updated_at: now,
           updated_by: userId,
         })

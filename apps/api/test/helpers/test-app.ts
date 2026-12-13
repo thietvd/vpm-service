@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import type { Server } from 'node:http';
-import type { INestApplication, Type } from '@nestjs/common';
+import type { INestApplication, LoggerService, Type } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { AppModule, configureApp } from '../../src/app.module.js';
@@ -18,6 +18,7 @@ export interface TestApp {
 export interface CreateTestAppOptions {
   controllers?: Type[];
   env?: Partial<NodeJS.ProcessEnv>;
+  logger?: LoggerService;
 }
 
 export async function createTestApp(options?: CreateTestAppOptions): Promise<TestApp> {
@@ -46,8 +47,10 @@ export async function createTestApp(options?: CreateTestAppOptions): Promise<Tes
       .useValue(fakeHandle)
       .compile();
 
-    const app = moduleRef.createNestApplication<NestExpressApplication>();
-    configureApp(app, env);
+    const app = moduleRef.createNestApplication<NestExpressApplication>(
+      options?.logger !== undefined ? { logger: options.logger } : undefined,
+    );
+    configureApp(app, env, options?.logger);
 
     // Node 24 on Windows can emit TCP RST (ECONNRESET) when supertest sends
     // `Connection: close` and the server destroys the socket before the client
