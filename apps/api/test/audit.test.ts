@@ -1,4 +1,4 @@
-import { sql } from 'drizzle-orm';
+import { asc, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { actorFrom } from '../src/common/request-context.js';
 import { auditDiff } from '../src/modules/m1-platform/core/audit-diff.js';
@@ -190,7 +190,7 @@ describe('AuditService and audit_log append-only enforcement', () => {
       ]);
     });
 
-    const rows = await testDb.db.select().from(auditLog);
+    const rows = await testDb.db.select().from(auditLog).orderBy(asc(auditLog.id));
     expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({
       entity: 'customer',

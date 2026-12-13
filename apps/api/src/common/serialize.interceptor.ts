@@ -13,7 +13,7 @@ export function serializeDates(value: unknown): unknown {
     return value;
   }
   if (value instanceof Date) {
-    return toVnIso(value);
+    return Number.isNaN(value.getTime()) ? null : toVnIso(value);
   }
   if (Buffer.isBuffer(value) || value instanceof Uint8Array || value instanceof StreamableFile) {
     return value;

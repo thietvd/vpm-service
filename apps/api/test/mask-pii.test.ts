@@ -43,7 +43,7 @@ describe('maskPii', () => {
     expect(lines.join('\n')).toContain('[phone]');
   });
 
-  it('strips SQL params from DrizzleQueryError while keeping SQL and cause code', () => {
+  it('strips SQL params and cause message/detail/hint/where from DrizzleQueryError while keeping SQL and safe DB metadata', () => {
     const lines: string[] = [];
     const logger = new AppLogger('Test', {
       write: (line) => {
@@ -51,12 +51,22 @@ describe('maskPii', () => {
       },
     });
     const pgCause = Object.assign(
-      new Error('duplicate key value violates unique constraint for a.b@example.com'),
-      { code: '23505' },
+      new Error('invalid input syntax for type integer: "s3cr3t-token"'),
+      {
+        code: '22P02',
+        severity: 'ERROR',
+        detail: 'Key (x)=(s3cr3t-token)',
+        hint: 'secret-hint-value',
+        where: 'secret-where-value',
+        constraint: 'audit_log_source_check',
+        table: 'audit_log',
+        column: 'source',
+        schema: 'public',
+      },
     );
     const err = new DrizzleQueryError(
       'INSERT INTO "user_session" ("token_hash") VALUES ($1)',
-      ['s3cr3t-token', '0900000123'],
+      ['a\ns3cr3t-token', '0900000123'],
       pgCause,
     );
 
@@ -64,9 +74,34 @@ describe('maskPii', () => {
     const logged = lines.join('\n');
     expect(logged).not.toContain('s3cr3t-token');
     expect(logged).not.toContain('params:');
-    expect(logged).not.toContain('a.b@example.com');
+    expect(logged).not.toContain('invalid input syntax');
+    expect(logged).not.toContain('Key (x)');
+    expect(logged).not.toContain('secret-hint-value');
+    expect(logged).not.toContain('secret-where-value');
     expect(logged).toContain('INSERT INTO "user_session" ("token_hash") VALUES ($1)');
-    expect(logged).toContain('23505');
-    expect(logged).toContain('[email]');
+    expect(logged).toContain('22P02');
+    expect(logged).toContain('audit_log_source_check');
+    expect(logged).toContain('audit_log');
+  });
+
+  it('strips multiline params block from string messages and generic Error wrapping Drizzle text', () => {
+    const lines: string[] = [];
+    const logger = new AppLogger('Test', {
+      write: (line) => {
+        lines.push(line);
+      },
+    });
+
+    logger.error('Failed query: SELECT 1\nparams: a\ns3cr3t-line2\ns3cr3t-line3');
+    logger.error(new Error('Failed query: SELECT 2\nparams: first\ns3cr3t-wrapped\n    at fake'));
+
+    const logged = lines.join('\n');
+    expect(logged).toContain('Failed query: SELECT 1');
+    expect(logged).toContain('Failed query: SELECT 2');
+    expect(logged).not.toContain('params:');
+    expect(logged).not.toContain('s3cr3t-line2');
+    expect(logged).not.toContain('s3cr3t-line3');
+    expect(logged).not.toContain('s3cr3t-wrapped');
+    expect(logged).not.toContain('at fake');
   });
 });

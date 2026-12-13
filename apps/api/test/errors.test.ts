@@ -75,14 +75,27 @@ describe('ApiExceptionFilter and ZodValidationPipe', () => {
     });
   });
 
-  it('converts unknown errors to 500 INTERNAL_ERROR without stack trace and strips SQL params from log', () => {
+  it('serializes invalid Date in ApiError details as null without throwing', () => {
+    const res = invokeFilter(new ApiError(423, 'X', 'm', { locked_until: new Date(NaN) }));
+    expect(res.status).toBe(423);
+    expect(res.body).toEqual({
+      code: 'X',
+      message: 'm',
+      details: { locked_until: null },
+    });
+  });
+
+  it('converts unknown errors to 500 INTERNAL_ERROR without stack trace and strips SQL params and cause message from log', () => {
     const lines: string[] = [];
     const logger = new AppLogger('FilterTest', {
       write: (line) => {
         lines.push(line);
       },
     });
-    const cause = Object.assign(new Error('invalid input syntax'), { code: '22P02' });
+    const cause = Object.assign(
+      new Error('invalid input syntax for type integer: "s3cr3t-token"'),
+      { code: '22P02', constraint: 'audit_log_source_check' },
+    );
     const queryErr = new DrizzleQueryError(
       'SELECT * FROM "user" WHERE id = $1',
       ['s3cr3t-token'],
@@ -100,8 +113,10 @@ describe('ApiExceptionFilter and ZodValidationPipe', () => {
     const logged = lines.join('\n');
     expect(logged).not.toContain('s3cr3t-token');
     expect(logged).not.toContain('params:');
+    expect(logged).not.toContain('invalid input syntax');
     expect(logged).toContain('SELECT * FROM "user" WHERE id = $1');
     expect(logged).toContain('22P02');
+    expect(logged).toContain('audit_log_source_check');
   });
 
   it('maps Nest HttpExceptions and body-parser errors to fixed safe messages', () => {
@@ -151,6 +166,9 @@ describe('ApiExceptionFilter and ZodValidationPipe', () => {
       }),
     });
     const pipe = new ZodValidationPipe(schema);
+
+    const validEmail = `${'a'.repeat(45)}@example.com`;
+    expect(pipe.transform({ email: validEmail })).toEqual({ email: validEmail });
 
     let caught: unknown;
     try {

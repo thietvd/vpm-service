@@ -6,7 +6,16 @@ const LANDLINE_RE =
   /(?<![\p{L}\p{N}+])\(0\d{1,3}\)[\s.-]?(?:\d[\s.-]?){5,8}\d(?![\p{L}\p{N}]|:\d)/gu;
 const PHONE_RE =
   /(?<![\p{L}\p{N}+])(?:\+84(?:[\s.-]?\d){8,10}|\d(?:[\s.-]?\d){8,10})(?![\p{L}\p{N}]|:\d)/gu;
-const PARAMS_LINE_RE = /\r?\nparams:[^\r\n]*/g;
+const PARAMS_BLOCK_RE = /\r?\nparams:[\s\S]*$/;
+
+const SAFE_PG_CAUSE_FIELDS = [
+  'code',
+  'severity',
+  'constraint',
+  'table',
+  'column',
+  'schema',
+] as const;
 
 export function maskPii(s: string): string {
   return s
@@ -28,19 +37,41 @@ function isQueryError(err: Error): err is QueryErrorLike {
   return err instanceof DrizzleQueryError || ('query' in err && 'params' in err);
 }
 
-function stripParamsLines(s: string): string {
-  return s.replace(PARAMS_LINE_RE, '');
+function stripParamsBlock(s: string): string {
+  return s.replace(PARAMS_BLOCK_RE, '');
 }
 
-function extractStackFrames(stack: string | undefined): string {
-  if (!stack) {
+function extractStackFrames(err: Error): string {
+  if (!err.stack) {
     return '';
   }
-  const frames = stack
+  let rest = err.stack;
+  if (err.message.length > 0) {
+    const msgIdx = rest.indexOf(err.message);
+    if (msgIdx !== -1) {
+      rest = rest.slice(msgIdx + err.message.length);
+    }
+  }
+  const frames = rest
     .split(/\r?\n/)
     .filter((line) => /^\s+at\s/.test(line))
-    .map((line) => maskPii(stripParamsLines(line)));
+    .map((line) => maskPii(line));
   return frames.length > 0 ? `\n${frames.join('\n')}` : '';
+}
+
+function extractSafePgCauseMetadata(cause: unknown): string {
+  if (!cause || typeof cause !== 'object') {
+    return '';
+  }
+  const record = cause as Record<string, unknown>;
+  const parts: string[] = [];
+  for (const field of SAFE_PG_CAUSE_FIELDS) {
+    const val = record[field];
+    if (typeof val === 'string' && val.length > 0) {
+      parts.push(`${field}=${val}`);
+    }
+  }
+  return parts.join(' ');
 }
 
 function sanitizeErrorForLog(err: Error): Error {
@@ -48,43 +79,29 @@ function sanitizeErrorForLog(err: Error): Error {
     const name = err.name && err.name !== 'Error' ? err.name : 'DrizzleQueryError';
     const sqlPart =
       typeof err.query === 'string' && err.query.length > 0
-        ? `Failed query: ${maskPii(stripParamsLines(err.query))}`
+        ? `Failed query: ${maskPii(stripParamsBlock(err.query))}`
         : 'Failed query';
-    const cause = err.cause;
-    const causeCode =
-      cause && typeof cause === 'object' && 'code' in cause && typeof cause.code === 'string'
-        ? cause.code
-        : undefined;
-    const causeMsg =
-      cause instanceof Error
-        ? maskPii(stripParamsLines(cause.message))
-        : cause &&
-            typeof cause === 'object' &&
-            'message' in cause &&
-            typeof cause.message === 'string'
-          ? maskPii(stripParamsLines(cause.message))
-          : undefined;
-    const causeSummary = [causeCode, causeMsg].filter(Boolean).join(': ');
-    const message = causeSummary.length > 0 ? `${sqlPart} [cause=${causeSummary}]` : sqlPart;
+    const causeMeta = extractSafePgCauseMetadata(err.cause);
+    const message = causeMeta.length > 0 ? `${sqlPart} [${causeMeta}]` : sqlPart;
 
     const copy = new Error(message);
     copy.name = name;
-    copy.stack = `${name}: ${message}${extractStackFrames(err.stack)}`;
+    copy.stack = `${name}: ${message}${extractStackFrames(err)}`;
     return copy;
   }
 
-  const maskedMessage = maskPii(stripParamsLines(err.message));
+  const maskedMessage = maskPii(stripParamsBlock(err.message));
   const copy = new Error(maskedMessage);
   copy.name = err.name;
   if (err.stack !== undefined) {
-    copy.stack = `${copy.name}: ${maskedMessage}${extractStackFrames(err.stack)}`;
+    copy.stack = `${copy.name}: ${maskedMessage}${extractStackFrames(err)}`;
   }
   return copy;
 }
 
 export function sanitizeForLog(value: unknown, seen = new WeakSet<object>()): unknown {
   if (typeof value === 'string') {
-    return maskPii(stripParamsLines(value));
+    return maskPii(stripParamsBlock(value));
   }
   if (value instanceof Error) {
     return sanitizeErrorForLog(value);

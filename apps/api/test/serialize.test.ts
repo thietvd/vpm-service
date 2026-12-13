@@ -25,6 +25,17 @@ describe('SerializeInterceptor', () => {
     });
   });
 
+  it('converts invalid Date instances to null without throwing', async () => {
+    const result = await runInterceptor({
+      bad: new Date(NaN),
+      nested: [new Date('invalid')],
+    });
+    expect(result).toEqual({
+      bad: null,
+      nested: [null],
+    });
+  });
+
   it('passes Buffer, Uint8Array and StreamableFile through untouched', async () => {
     const buf = Buffer.from('excel-bytes');
     const bytes = new Uint8Array([1, 2, 3]);
