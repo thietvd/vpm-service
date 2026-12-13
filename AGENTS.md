@@ -12,6 +12,7 @@ Hệ thống quản lý dịch vụ bảo trì thiết bị ngân hàng (ATM/VTM
 | `docs/thiet-ke/` | Thiết kế chi tiết, mỗi module một file (mục lục + trạng thái ở `README.md`); kiến trúc chung: `kien-truc.md`; bộ đọc email: `bo-doc-email.md`; giao diện: `giao-dien/` |
 | `docs/test-emails/` | 70 thư mẫu đã ẩn danh + `expected.json` (kết quả mong đợi, chuẩn chấm) |
 | `docs/plans/` | Kế hoạch: mỗi giai đoạn một thư mục `gd<N>/`, mỗi đợt một file `<N>-<đợt>-<mô-tả>.md` (mục lục + trạng thái ở `README.md`) |
+| `REVIEW.md` | Cách soát PR: lỗi nguy hiểm riêng của dự án, nhãn lỗi, số lượt soát, khi nào soát bảo mật |
 
 - Tài liệu mới đặt đúng chỗ theo bảng trên (yêu cầu → đặc tả; thiết kế → `docs/thiet-ke/`; kế hoạch → `docs/plans/`) và thêm một dòng vào `README.md` mục lục của thư mục đó. Không tạo file `.md` rải rác ngoài các chỗ này; ghi chú, nháp để trong issue/PR.
 - Làm đúng phần đặc tả mà issue trỏ tới. **Chỗ nào đặc tả không rõ, mâu thuẫn hoặc thiếu: dừng lại và hỏi** (ghi câu hỏi vào PR/issue), không tự bịa quy tắc nghiệp vụ.
@@ -44,7 +45,8 @@ Hệ thống quản lý dịch vụ bảo trì thiết bị ngân hàng (ATM/VTM
 3. **Viết kiểm thử trước** (TDD), rồi mới viết code cho kiểm thử qua.
 4. Commit nhỏ, thông điệp rõ (tiếng Việt hoặc Anh), không gộp việc ngoài phạm vi.
 5. Trước khi báo xong, chạy và dán kết quả: lint, typecheck, toàn bộ kiểm thử. Với bộ đọc email: **khớp 100% `expected.json` (70/70 thư)**.
-6. Mở Pull Request **vào `dev`** theo mẫu, ghi `Closes #<số>`, liệt kê: đã làm gì, căn cứ mục đặc tả nào, kết quả kiểm thử, câu hỏi còn mở.
+6. Mở Pull Request **vào `dev`** theo mẫu, ghi `Closes #<số>`, liệt kê: đã làm gì, căn cứ mục đặc tả nào, kết quả kiểm thử, rủi ro, cách hoàn tác, câu hỏi còn mở.
+7. PR được soát theo `REVIEW.md`. Người soát báo lỗi thì sửa đúng các lỗi đó trên cùng nhánh; lỗi nhãn "Có từ trước" không sửa trong PR này.
 
 **Hai nhánh:** `dev` là nhánh mặc định, nơi tích hợp mọi PR task. `main` là bản đã nghiệm thu, chỉ nhận PR `dev → main` cuối mỗi đợt.
 
@@ -54,7 +56,7 @@ Hệ thống quản lý dịch vụ bảo trì thiết bị ngân hàng (ATM/VTM
 | `dev`, PR có đụng file cần duyệt | Chủ dự án | Như trên, cộng chủ dự án đọc và đồng ý |
 | `main` | Chỉ chủ dự án | PR `dev → main` kèm báo cáo ĐẠT/CHƯA ĐẠT của đợt |
 
-File cần chủ dự án duyệt: `docs/dac-ta-he-thong-vpm.md`, `docs/test-emails/expected.json`, `docs/thiet-ke/**`, `docs/plans/**`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `scripts/hooks/**`, `.github/**`, mã phân quyền và cấu trúc CSDL (migration).
+File cần chủ dự án duyệt: `docs/dac-ta-he-thong-vpm.md`, `docs/test-emails/expected.json`, `docs/thiet-ke/**`, `docs/plans/**`, `AGENTS.md`, `REVIEW.md`, `CLAUDE.md`, `GEMINI.md`, `scripts/hooks/**`, `.github/**`, mã phân quyền và cấu trúc CSDL (migration).
 
 ## 7. Điều không được làm
 - Không push thẳng lên `dev` hay `main` (hook `scripts/hooks/pre-push` chặn), không force-push, không xóa nhánh của người khác.
