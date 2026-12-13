@@ -4,6 +4,7 @@ import { ApiError } from '../../src/common/errors.js';
 import { AuditService } from '../../src/modules/m1-platform/core/audit.service.js';
 import { SettingsService } from '../../src/modules/m1-platform/core/settings.service.js';
 import { auditLog, systemSettings } from '../../src/modules/m1-platform/schema.js';
+import { raceFirstSaves } from '../helpers/first-save.js';
 import { createTestDb, type TestDb } from '../helpers/test-db.js';
 
 describe('SettingsService', () => {
@@ -93,16 +94,19 @@ describe('SettingsService', () => {
   });
 
   it('handles concurrent first-time setMany calls for unsaved keys without unique violations', async () => {
-    await Promise.all([
-      settingsService.setMany(
-        { userId: 10, source: 'WEB' },
-        { 'auth.session_idle_minutes': 25, 'auth.session_absolute_hours': 8 },
-      ),
-      settingsService.setMany(
-        { userId: 11, source: 'APP' },
-        { 'auth.session_idle_minutes': 45, 'auth.session_absolute_hours': 16 },
-      ),
-    ]);
+    await raceFirstSaves(
+      'auth.session_idle_minutes',
+      () =>
+        settingsService.setMany(
+          { userId: 10, source: 'WEB' },
+          { 'auth.session_idle_minutes': 25, 'auth.session_absolute_hours': 8 },
+        ),
+      () =>
+        settingsService.setMany(
+          { userId: 11, source: 'APP' },
+          { 'auth.session_idle_minutes': 45, 'auth.session_absolute_hours': 16 },
+        ),
+    );
 
     const rows = await testDb.db.select().from(systemSettings);
     const idleRows = rows.filter((r) => r.key === 'auth.session_idle_minutes');

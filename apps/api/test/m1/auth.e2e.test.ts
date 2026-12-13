@@ -1259,6 +1259,45 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     expect(sessionRow?.last_seen_at.getTime()).toBe(concurrentSeenAt.getTime());
   });
 
+  it('rejects a password change if the idle deadline passes while the guard waits to refresh last_seen_at', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const start = Date.now();
+    const user = await insertTestUser(testApp.db, { username: 'idle.refresh.wait' });
+    const login = await request(testApp.app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ username: user.username, password: user.password });
+    expect(login.status).toBe(200);
+    const cookie = extractSessionCookie(login.headers['set-cookie']);
+    const csrf = (login.body as { user: { csrf_token: string } }).user.csrf_token;
+
+    // The guard starts just before expiry. Advance the clock at the first DB write or lock.
+    vi.setSystemTime(start + 30 * 60_000 - 1);
+    const afterExpiry = start + 30 * 60_000 + 1;
+    const db = testApp.db;
+    const update = db.update.bind(db);
+    const transaction = db.transaction.bind(db);
+    vi.spyOn(db, 'update').mockImplementationOnce((table) => {
+      vi.setSystemTime(afterExpiry);
+      return update(table);
+    });
+    vi.spyOn(db, 'transaction').mockImplementationOnce((fn, config) => {
+      vi.setSystemTime(afterExpiry);
+      return transaction(fn, config);
+    });
+    const verify = vi.spyOn(passwordModule, 'verifyPassword');
+    const res = await request(testApp.app.getHttpServer())
+      .post('/api/v1/auth/password')
+      .set('Cookie', cookie.cookiePair)
+      .set('X-CSRF-Token', csrf)
+      .send({ current_password: user.password, new_password: 'NewIdleRefreshPass#1' });
+
+    expect(res.status).toBe(401);
+    expect(res.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+    expect(verify).not.toHaveBeenCalled();
+    const [session] = await db.select().from(userSessions).where(eq(userSessions.user_id, user.id));
+    expect(session?.last_seen_at.getTime()).toBe(start);
+  });
+
   it('changePassword race (i): returns ACCOUNT_LOCKED (and ACCOUNT_DISABLED) instead of PASSWORD_REUSED when account is locked between verify and transaction', async () => {
     const user = await insertTestUser(testApp.db, {
       username: 'race.chpw.lock',

@@ -108,17 +108,22 @@ export class SessionService {
     }
 
     if (nowMs - row.last_seen_at.getTime() > LAST_SEEN_UPDATE_THRESHOLD_MS) {
-      const staleBefore = new Date(nowMs - LAST_SEEN_UPDATE_THRESHOLD_MS);
-      await this.db
-        .update(userSessions)
-        .set({ last_seen_at: now })
-        .where(
-          and(
-            eq(userSessions.id, row.id),
-            isNull(userSessions.revoked_at),
-            lt(userSessions.last_seen_at, staleBefore),
-          ),
-        );
+      // Không gia hạn phiên đã hết hạn trong lúc chờ khóa. Nhả khóa phiên trước khi vào controller.
+      const active = await this.db.transaction(async (tx) => {
+        if (!(await this.isActiveById(row.id, row.user_id, tx))) {
+          return false;
+        }
+        const refreshedAt = new Date();
+        const staleBefore = new Date(refreshedAt.getTime() - LAST_SEEN_UPDATE_THRESHOLD_MS);
+        await tx
+          .update(userSessions)
+          .set({ last_seen_at: refreshedAt })
+          .where(and(eq(userSessions.id, row.id), lt(userSessions.last_seen_at, staleBefore)));
+        return true;
+      });
+      if (!active) {
+        return null;
+      }
     }
 
     return {
