@@ -7,6 +7,7 @@ const LANDLINE_RE =
 const PHONE_RE =
   /(?<![\p{L}\p{N}+])(?:\+84(?:[\s.-]?\d){8,10}|\d(?:[\s.-]?\d){8,10})(?![\p{L}\p{N}]|:\d)/gu;
 const PARAMS_BLOCK_RE = /\r?\nparams:[\s\S]*$/;
+const PG_SQLSTATE_RE = /^[0-9A-Z]{5}$/;
 
 const SAFE_PG_CAUSE_FIELDS = [
   'code',
@@ -35,6 +36,18 @@ interface QueryErrorLike extends Error {
 
 function isQueryError(err: Error): err is QueryErrorLike {
   return err instanceof DrizzleQueryError || ('query' in err && 'params' in err);
+}
+
+function isPgDatabaseError(value: unknown): boolean {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record['code'] === 'string' &&
+    PG_SQLSTATE_RE.test(record['code']) &&
+    typeof record['severity'] === 'string'
+  );
 }
 
 function stripParamsBlock(s: string): string {
@@ -90,6 +103,16 @@ function sanitizeErrorForLog(err: Error): Error {
     return copy;
   }
 
+  if (isPgDatabaseError(err)) {
+    const name = err.name || 'DatabaseError';
+    const meta = extractSafePgCauseMetadata(err);
+    const message = `[${meta}]`;
+    const copy = new Error(message);
+    copy.name = name;
+    copy.stack = `${name}: ${message}${extractStackFrames(err)}`;
+    return copy;
+  }
+
   const maskedMessage = maskPii(stripParamsBlock(err.message));
   const copy = new Error(maskedMessage);
   copy.name = err.name;
@@ -116,11 +139,33 @@ export function sanitizeForLog(value: unknown, seen = new WeakSet<object>()): un
   if (Array.isArray(value)) {
     return value.map((item) => sanitizeForLog(item, seen));
   }
+  if (isPgDatabaseError(value)) {
+    const record = value as Record<string, unknown>;
+    const name =
+      typeof record['name'] === 'string' && record['name'].length > 0
+        ? record['name']
+        : 'DatabaseError';
+    const meta = extractSafePgCauseMetadata(value);
+    return `${name} [${meta}]`;
+  }
   const hasQueryAndParams = 'query' in value && 'params' in value;
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value)) {
-    if (hasQueryAndParams && k === 'params') {
-      continue;
+    if (hasQueryAndParams) {
+      if (k === 'params') {
+        continue;
+      }
+      if (k === 'cause') {
+        const causeMeta = extractSafePgCauseMetadata(v);
+        if (causeMeta.length > 0) {
+          out[k] = causeMeta;
+        }
+        continue;
+      }
+      if (k === 'query' && typeof v === 'string') {
+        out[k] = maskPii(stripParamsBlock(v));
+        continue;
+      }
     }
     out[k] = sanitizeForLog(v, seen);
   }

@@ -1,6 +1,6 @@
 import { DrizzleQueryError } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
-import { AppLogger, maskPii } from '../src/common/mask-pii.js';
+import { AppLogger, maskPii, sanitizeForLog } from '../src/common/mask-pii.js';
 
 describe('maskPii', () => {
   it('masks Vietnamese phone numbers and email addresses', () => {
@@ -103,5 +103,89 @@ describe('maskPii', () => {
     expect(logged).not.toContain('s3cr3t-line3');
     expect(logged).not.toContain('s3cr3t-wrapped');
     expect(logged).not.toContain('at fake');
+  });
+
+  it('sanitizes plain objects with query+params and replaces cause with safe PG metadata', () => {
+    const input = {
+      query: 'SELECT $1',
+      params: ['s3cr3t-token'],
+      cause: {
+        code: '22P02',
+        severity: 'ERROR',
+        message: 'invalid input syntax for type integer: "s3cr3t-token"',
+        detail: 'Key (x)=(s3cr3t-token)',
+      },
+    };
+
+    const sanitized = sanitizeForLog(input);
+    const json = JSON.stringify(sanitized);
+    expect(json).not.toContain('s3cr3t-token');
+    expect(json).not.toContain('invalid input syntax');
+    expect(json).not.toContain('Key (x)');
+    expect(json).toContain('22P02');
+    expect(json).toContain('SELECT $1');
+  });
+
+  it('sanitizes raw PostgreSQL DatabaseError without leaking message/detail/hint/where', () => {
+    const rawPgErr = Object.assign(
+      new Error('invalid input syntax for type integer: "s3cr3t-token"'),
+      {
+        name: 'DatabaseError',
+        code: '22P02',
+        severity: 'ERROR',
+        detail: 'Key (x)=(s3cr3t-token)',
+        constraint: 'c1',
+      },
+    );
+
+    const sanitized = sanitizeForLog(rawPgErr) as Error;
+    expect(sanitized).toBeInstanceOf(Error);
+    expect(sanitized.name).toBe('DatabaseError');
+    expect(sanitized.message).not.toContain('s3cr3t-token');
+    expect(sanitized.message).toContain('22P02');
+    expect(sanitized.message).toContain('c1');
+    expect(sanitized.stack ?? '').not.toContain('s3cr3t-token');
+    expect(sanitized.stack ?? '').toContain('22P02');
+    expect(sanitized.stack ?? '').toContain('c1');
+  });
+
+  it('keeps normal non-PG Error message masked with maskPii', () => {
+    const sanitized = sanitizeForLog(new Error('gọi a.b@example.com')) as Error;
+    expect(sanitized).toBeInstanceOf(Error);
+    expect(sanitized.message).toBe('gọi [email]');
+  });
+
+  it('sanitizes plain query object and raw PG error when logged via AppLogger', () => {
+    const lines: string[] = [];
+    const logger = new AppLogger('Test', {
+      write: (line) => {
+        lines.push(line);
+      },
+    });
+
+    logger.error({
+      query: 'SELECT $1',
+      params: ['s3cr3t-token'],
+      cause: {
+        code: '22P02',
+        severity: 'ERROR',
+        message: 'invalid input syntax for type integer: "s3cr3t-token"',
+        detail: 'Key (x)=(s3cr3t-token)',
+      },
+    });
+    logger.error(
+      Object.assign(new Error('invalid input syntax for type integer: "s3cr3t-token"'), {
+        name: 'DatabaseError',
+        code: '22P02',
+        severity: 'ERROR',
+        detail: 'Key (x)=(s3cr3t-token)',
+        constraint: 'c1',
+      }),
+    );
+
+    const logged = lines.join('\n');
+    expect(logged).not.toContain('s3cr3t-token');
+    expect(logged).toContain('22P02');
+    expect(logged).toContain('c1');
   });
 });
