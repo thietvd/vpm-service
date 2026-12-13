@@ -1,14 +1,22 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createAdminUser, runCreateAdminCli } from '../../src/cli/create-admin.js';
 import { AppLogger } from '../../src/common/mask-pii.js';
+import { ADVISORY_LOCKS, extractRows } from '../../src/db/pg-utils.js';
 import { AuditService } from '../../src/modules/m1-platform/core/audit.service.js';
 import * as passwordModule from '../../src/modules/m1-platform/core/password.js';
-import { auditLog, roles, userRoles, users } from '../../src/modules/m1-platform/schema.js';
+import {
+  auditLog,
+  roles,
+  userRoles,
+  users,
+  userSessions,
+} from '../../src/modules/m1-platform/schema.js';
 import {
   raceBlockerThenWaiterOnAdvisoryLock,
   raceWithAdvisoryLockBarrier,
@@ -689,6 +697,12 @@ describe(
 
       // A1 + A5: Narrow-scope manager resetting/reading/editing ADMIN in scope -> 404 without calling hashPassword
       const hashSpy = vi.spyOn(passwordModule, 'hashPassword');
+      const queries = vi.spyOn(PgDialect.prototype, 'sqlToQuery');
+      const queryCount = () => {
+        const count = queries.mock.calls.length;
+        queries.mockClear();
+        return count;
+      };
       expect(
         (
           await request(server)
@@ -696,6 +710,7 @@ describe(
             .set('Cookie', localMgr.cookie)
         ).status,
       ).toBe(404);
+      const adminGetCount = queryCount();
       expect(
         (
           await request(server)
@@ -712,6 +727,7 @@ describe(
             })
         ).status,
       ).toBe(404);
+      const adminPutCount = queryCount();
       expect(
         (
           await request(server)
@@ -720,6 +736,8 @@ describe(
             .set('X-CSRF-Token', localMgr.csrfToken)
         ).status,
       ).toBe(404);
+      const adminResetCount = queryCount();
+      expect(adminGetCount).toBeGreaterThan(0);
       expect(hashSpy).not.toHaveBeenCalled();
 
       // C3 + A5: Narrow-scope manager (lacking role.manage) targeting same-station user with role.manage -> 404 without Argon2
@@ -730,6 +748,7 @@ describe(
             .set('Cookie', localMgr.cookie)
         ).status,
       ).toBe(404);
+      expect(queryCount()).toBe(adminGetCount);
       expect(
         (
           await request(server)
@@ -746,6 +765,7 @@ describe(
             })
         ).status,
       ).toBe(404);
+      expect(queryCount()).toBe(adminPutCount);
       expect(
         (
           await request(server)
@@ -754,6 +774,7 @@ describe(
             .set('X-CSRF-Token', localMgr.csrfToken)
         ).status,
       ).toBe(404);
+      expect(queryCount()).toBe(adminResetCount);
       expect(hashSpy).not.toHaveBeenCalled();
 
       // A13: Out-of-scope GET, PUT, reset-password -> 404 (no hashPassword)
@@ -764,6 +785,7 @@ describe(
             .set('Cookie', localMgr.cookie)
         ).status,
       ).toBe(404);
+      expect(queryCount()).toBe(adminGetCount);
       expect(
         (
           await request(server)
@@ -780,6 +802,7 @@ describe(
             })
         ).status,
       ).toBe(404);
+      expect(queryCount()).toBe(adminPutCount);
       expect(
         (
           await request(server)
@@ -788,6 +811,8 @@ describe(
             .set('X-CSRF-Token', localMgr.csrfToken)
         ).status,
       ).toBe(404);
+      expect(queryCount()).toBe(adminResetCount);
+      queries.mockRestore();
       expect(hashSpy).not.toHaveBeenCalled();
 
       // A13: Valid PUT /users in-scope -> 200
@@ -988,6 +1013,154 @@ describe(
           locked: false,
         });
     });
+
+    it('rechecks C3 after hashing when the reset target gains a role while waiting for RBAC_ADMIN', async () => {
+      const server = testApp.app.getHttpServer();
+      await request(server)
+        .post('/api/v1/roles')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          code: 'C3_LOCAL_MANAGER',
+          name_vi: 'Quản lý C3',
+          name_en: 'C3 Local Manager',
+          permissions: ['user.manage'],
+        })
+        .expect(201);
+      const manager = await createAndLoginUser(testApp.db, server, {
+        username: 'c3.manager',
+        roleCodes: ['C3_LOCAL_MANAGER'],
+        stationIds: [hn1Id],
+      });
+      const target = await createAndLoginUser(testApp.db, server, {
+        username: 'c3.target',
+        roleCodes: ['ENG'],
+        stationIds: [hn1Id],
+      });
+      const readPassword = async () => {
+        const [row] = await testApp.db
+          .select({ hash: users.password_hash })
+          .from(users)
+          .where(eq(users.id, target.id));
+        return row!.hash;
+      };
+      const before = await readPassword();
+      // Only the role set changes. TEAM_LEAD adds team.view, absent from C3_LOCAL_MANAGER.
+      const promote = () =>
+        request(server)
+          .put(`/api/v1/users/${target.id}`)
+          .set('Cookie', adminUser.cookie)
+          .set('X-CSRF-Token', adminUser.csrfToken)
+          .send({
+            full_name: target.full_name,
+            locale: 'vi',
+            role_codes: ['ENG', 'TEAM_LEAD'],
+            station_ids: [hn1Id],
+            all_stations: false,
+            locked: false,
+          })
+          .expect(200);
+      const reset = () =>
+        request(server)
+          .post(`/api/v1/users/${target.id}/reset-password`)
+          .set('Cookie', manager.cookie)
+          .set('X-CSRF-Token', manager.csrfToken);
+      const hash = passwordModule.hashPassword;
+      const hashSpy = vi.spyOn(passwordModule, 'hashPassword');
+      if (!process.env['TEST_DATABASE_URL']) {
+        // PGlite has a single connection. Commit the promotion between hashing and the write tx.
+        hashSpy.mockImplementationOnce(async (plain) => {
+          const result = await hash(plain);
+          await promote();
+          return result;
+        });
+      }
+      const response = process.env['TEST_DATABASE_URL']
+        ? (
+            await raceBlockerThenWaiterOnAdvisoryLock(
+              { db: testApp.db, lockKey: ADVISORY_LOCKS.RBAC_ADMIN },
+              promote,
+              reset,
+            )
+          ).waiterResult
+        : await reset();
+      expect(hashSpy).toHaveBeenCalledTimes(1);
+      expect(response.status).toBe(404);
+      expect(response.body).toMatchObject({ code: 'NOT_FOUND' });
+      expect((await readPassword()) === before).toBe(true);
+      const audit = await testApp.db
+        .select({ field: auditLog.field })
+        .from(auditLog)
+        .where(and(eq(auditLog.entity, 'user'), eq(auditLog.entity_id, String(target.id))));
+      expect(audit).toEqual([{ field: 'roles' }]);
+    });
+
+    it.runIf(process.env['TEST_DATABASE_URL']).each(['lock', 'reset'])(
+      'rejects %s if the caller expires while blocked on the target session (M4)',
+      async (action) => {
+        const server = testApp.app.getHttpServer();
+        const target = await createAndLoginUser(testApp.db, server, {
+          username: `m4.${action}`,
+          roleCodes: ['ENG'],
+          stationIds: [hn1Id],
+        });
+        const [caller] = await testApp.db
+          .select({ expires: userSessions.expires_at })
+          .from(userSessions)
+          .where(eq(userSessions.user_id, adminUser.id));
+        const url = `/api/v1/users/${target.id}`;
+        const write =
+          action === 'reset'
+            ? request(server).post(`${url}/reset-password`)
+            : request(server)
+                .put(url)
+                .send({
+                  full_name: target.full_name,
+                  locale: 'vi',
+                  role_codes: ['ENG'],
+                  station_ids: [hn1Id],
+                  all_stations: false,
+                  locked: true,
+                });
+        write.set('Cookie', adminUser.cookie).set('X-CSRF-Token', adminUser.csrfToken);
+        const pending = await testApp.db.transaction(async (tx) => {
+          // Hold only the row a concurrent logout would update.
+          await tx
+            .select({ id: userSessions.id })
+            .from(userSessions)
+            .where(eq(userSessions.user_id, target.id))
+            .for('update');
+          const response = Promise.resolve(write);
+          const deadline = Date.now() + 5000;
+          while (Date.now() < deadline) {
+            const blocked = await tx.execute(sql`
+              SELECT 1 FROM pg_locks
+              WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+              LIMIT 1
+            `);
+            if (extractRows(blocked).length) {
+              vi.spyOn(Date, 'now').mockReturnValue(caller!.expires.getTime() + 1);
+              return { response };
+            }
+            await new Promise((resolve) => setTimeout(resolve, 15));
+          }
+          throw new Error('Write never waited for the target session');
+        });
+        const response = await pending.response;
+        expect(response.status).toBe(401);
+        expect(response.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+        const [state] = await testApp.db
+          .select({
+            locked: users.locked,
+            mustChange: users.must_change_password,
+            revoked: userSessions.revoked_at,
+          })
+          .from(users)
+          .innerJoin(userSessions, eq(userSessions.user_id, users.id))
+          .where(eq(users.id, target.id));
+        expect(state).toEqual({ locked: false, mustChange: false, revoked: null });
+      },
+    );
 
     it('serializes admin writes on RBAC_ADMIN lock: C2 caller lock/perm revoke and C1 PUT /roles vs POST /users (pg_locks barrier)', async () => {
       const server = testApp.app.getHttpServer();

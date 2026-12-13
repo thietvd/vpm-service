@@ -21,11 +21,9 @@ export interface VerifiedWriteCaller {
 }
 
 export interface VerifyCallerOptions {
-  /**
-   * Additional user IDs to lock `FOR UPDATE` together with `caller.userId` in ascending `id` order
-   * (Level 2 lock). When omitted, only `caller.userId` is locked `FOR SHARE`.
-   */
-  lockUserIdsForUpdate?: number[];
+  /** Lock the target and caller FOR UPDATE before locking any sessions. */
+  targetUserId: number;
+  revokeTargetSessions: boolean;
 }
 
 /**
@@ -35,7 +33,7 @@ export interface VerifyCallerOptions {
  *
  *   1. Global advisory xact lock `RBAC_ADMIN (1001, 0)` (serializes all admin writes)
  *   2. `"user"` row(s) in ascending `id ASC` order (`FOR SHARE` or `FOR UPDATE`)
- *   3. `"user_session"` row (`SessionService.isActiveById`, `FOR UPDATE`, evaluates `Date.now()`)
+ *   3. Caller session and any target sessions to revoke, together in id ASC order FOR UPDATE
  *   4. Live reads & checks (locked, permissions, scope, A2, C3, cycle, `LAST_ADMIN`) — no waits after
  *   5. Entity writes, `revokeAllForUser`, `audit_log`
  */
@@ -58,10 +56,8 @@ export class CallerVerificationService {
 
     // 2. Lock "user" row(s) in strict ascending id order.
     const lockedUsers = new Map<number, UserEntityRow>();
-    if (opts?.lockUserIdsForUpdate !== undefined) {
-      const userIds = Array.from(new Set([caller.userId, ...opts.lockUserIdsForUpdate])).sort(
-        (a, b) => a - b,
-      );
+    if (opts) {
+      const userIds = [caller.userId, opts.targetUserId];
       const rows = await tx
         .select()
         .from(users)
@@ -78,11 +74,13 @@ export class CallerVerificationService {
       }
     }
 
-    // 3. Lock & verify caller's session AFTER locking "user" (same user -> session order as Task 2).
+    // 3. Task 2 also locks the user before creating sessions, so no new target session can
+    // appear between this ordered lock and revokeAllForUser.
     const sessionActive = await this.sessionService.isActiveById(
       caller.sessionId,
       caller.userId,
       tx,
+      opts?.revokeTargetSessions ? opts.targetUserId : undefined,
     );
 
     // 4. All locks are now held — evaluate caller lock state, session validity, live permissions,

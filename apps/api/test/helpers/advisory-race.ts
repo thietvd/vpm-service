@@ -31,39 +31,60 @@ function extractSqlText(query: unknown): string {
   return '';
 }
 
-function createPgLockWaiterPoller(
+// Drizzle executes PgRaw lazily. Read the PID on this transaction's connection immediately
+// before sending its lock query. Either contender can acquire the symmetric lock first.
+function trackLockPid<T>(
+  tx: PgDatabase<never>,
+  raw: { execute: () => Promise<T> },
+  pids: Map<PgDatabase<never>, number>,
+): void {
+  const execute = raw.execute.bind(raw);
+  raw.execute = async () => {
+    const result: unknown = await tx.execute(sql`SELECT pg_backend_pid() AS pid`);
+    const pid = extractRows<{ pid: number }>(result)[0]?.pid;
+    if (pid === undefined) throw new Error('Missing transaction backend PID');
+    pids.set(tx, pid);
+    return execute();
+  };
+}
+
+async function createPgLockWaiterPoller(
   db: Db,
   originalExecute: typeof PgDatabase.prototype.execute,
   lockKey: readonly [number, number],
+  pids: Map<PgDatabase<never>, number>,
+  holder: PgDatabase<never>,
   timeoutMs: number,
   isStopped: () => boolean,
 ): Promise<boolean> {
   const [classId, objId] = lockKey;
-  const lockProbeQuery = sql`
-    SELECT COUNT(*)::int AS waiting
-    FROM pg_locks
-    WHERE locktype = 'advisory'
-      AND classid = ${classId}
-      AND objid = ${objId}
-      AND granted = false
-  `;
-  return (async () => {
-    const deadline = Date.now() + timeoutMs;
-    while (!isStopped() && Date.now() < deadline) {
+  const deadline = Date.now() + timeoutMs;
+  while (!isStopped() && Date.now() < deadline) {
+    const waiterPid = [...pids].find(([tx]) => tx !== holder)?.[1];
+    if (waiterPid !== undefined) {
+      const lockProbeQuery = sql`
+        SELECT COUNT(*)::int AS waiting
+        FROM pg_locks
+        WHERE locktype = 'advisory'
+          AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+          AND classid = ${classId}
+          AND objid = ${objId}
+          AND objsubid = 2
+          AND pid = ${waiterPid}
+          AND granted = false
+      `;
       const res: unknown = await originalExecute.call(db as never, lockProbeQuery as never);
       const waiting = Number(extractRows<{ waiting: number | string }>(res)[0]?.waiting ?? 0);
       if (waiting > 0) {
         return true;
       }
-      await new Promise<void>((resolve) => setTimeout(resolve, 15));
     }
-    if (isStopped()) {
-      return false;
-    }
-    throw new Error(
-      `Concurrency barrier timed out after ${timeoutMs}ms waiting for transaction 2 to queue on advisory lock (${classId}, ${objId})`,
-    );
-  })();
+    await new Promise<void>((resolve) => setTimeout(resolve, 15));
+  }
+  if (isStopped()) return false;
+  throw new Error(
+    `Concurrency barrier timed out after ${timeoutMs}ms waiting for transaction 2 to queue on advisory lock (${classId}, ${objId})`,
+  );
 }
 
 /**
@@ -88,6 +109,7 @@ export async function raceWithAdvisoryLockBarrier<T>(
   const timeoutMs = opts.timeoutMs ?? 5000;
 
   const releaseFirst = Promise.withResolvers<void>();
+  const pids = new Map<PgDatabase<never>, number>();
   let observedWaiterInPgLocks = false;
   let secondBreachedCheck = false;
   let checkCount = 0;
@@ -113,13 +135,14 @@ export async function raceWithAdvisoryLockBarrier<T>(
     }
 
     const raw = originalExecute.call(this, query as never);
+    if (isPostgres && isAdvisoryLock) trackLockPid(this, raw, pids);
     if (!isCheck) {
       return raw;
     }
 
     const origThen = raw.then.bind(raw);
-    raw.then = function (onFulfilled, onRejected) {
-      return origThen(async (result) => {
+    raw.then = (onFulfilled, onRejected) => {
+      return origThen(async (result: unknown) => {
         checkCount += 1;
         events.push('check');
         if (isPostgres) {
@@ -128,6 +151,8 @@ export async function raceWithAdvisoryLockBarrier<T>(
               opts.db,
               originalExecute,
               opts.lockKey,
+              pids,
+              this,
               timeoutMs,
               () => stopPolling,
             )
@@ -155,8 +180,8 @@ export async function raceWithAdvisoryLockBarrier<T>(
             releaseFirst.resolve();
           }
         }
-        return onFulfilled ? onFulfilled(result) : (result as never);
-      }, onRejected);
+        return result;
+      }).then(onFulfilled, onRejected);
     };
 
     return raw;
@@ -218,7 +243,8 @@ export async function raceBlockerThenWaiterOnAdvisoryLock<TBlocker, TWaiter>(
   const barrierState: { error: Error | null } = { error: null };
   let waiterCompletedBeforeBlockerRelease = false;
 
-  const blockerHoldingLock = Promise.withResolvers<void>();
+  const pids = new Map<PgDatabase<never>, number>();
+  const blockerHoldingLock = Promise.withResolvers<PgDatabase<never>>();
   const releaseBlocker = Promise.withResolvers<void>();
 
   // eslint-disable-next-line @typescript-eslint/unbound-method
@@ -237,17 +263,19 @@ export async function raceBlockerThenWaiterOnAdvisoryLock<TBlocker, TWaiter>(
     }
 
     const myLockSeq = ++lockCount;
+    if (isPostgres) trackLockPid(this, raw, pids);
     if (!isPostgres || myLockSeq !== 1) {
       return raw;
     }
 
     const origThen = raw.then.bind(raw);
-    raw.then = function (onFulfilled, onRejected) {
-      return origThen(async (result) => {
-        blockerHoldingLock.resolve();
+    raw.then = (onFulfilled, onRejected) => {
+      return origThen(async (result: unknown) => {
+        if (barrierState.error) throw barrierState.error;
+        blockerHoldingLock.resolve(this);
         await releaseBlocker.promise;
-        return onFulfilled ? onFulfilled(result) : (result as never);
-      }, onRejected);
+        return result;
+      }).then(onFulfilled, onRejected);
     };
 
     return raw;
@@ -267,8 +295,9 @@ export async function raceBlockerThenWaiterOnAdvisoryLock<TBlocker, TWaiter>(
 
     // Wait for blocker to acquire the advisory lock (fail fast if blocker never locks).
     let lockTimeoutId: ReturnType<typeof setTimeout> | undefined;
+    let holder: PgDatabase<never>;
     try {
-      await Promise.race([
+      holder = await Promise.race([
         blockerHoldingLock.promise,
         new Promise<never>((_resolve, reject) => {
           lockTimeoutId = setTimeout(
@@ -285,7 +314,7 @@ export async function raceBlockerThenWaiterOnAdvisoryLock<TBlocker, TWaiter>(
     } catch (err) {
       const normalized = err instanceof Error ? err : new Error(String(err));
       barrierState.error = normalized;
-      releaseBlocker.reject(normalized);
+      releaseBlocker.resolve();
       await Promise.allSettled([blockerPromise]);
       throw normalized;
     } finally {
@@ -308,6 +337,8 @@ export async function raceBlockerThenWaiterOnAdvisoryLock<TBlocker, TWaiter>(
       opts.db,
       originalExecute,
       opts.lockKey,
+      pids,
+      holder,
       timeoutMs,
       () => stopPolling,
     )
