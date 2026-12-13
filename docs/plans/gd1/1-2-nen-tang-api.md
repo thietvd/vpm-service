@@ -404,15 +404,16 @@ Trưởng nhóm chốt, khác cột Quyền 9.2 có lý do: `COORD` có `custome
 
 | Task | Độ khó | `--model` agy | Người soát | Lý do chọn effort | Phụ thuộc |
 |---|---|---|---|---|---|
-| 1 | phức tạp | `gemini-4-carbon-medium` | `reviewer` Opus | Kết quả ghi sẵn, CI hai job bắt lỗi; độ khó nằm ở ghép công cụ | – |
-| 2 | phức tạp | `gemini-4-carbon-high` | `reviewer` Opus | Bảo mật; lỗi phiên/CSRF dễ lọt kiểm thử | 1 |
-| 3 | phức tạp | `gemini-4-carbon-high` | `reviewer` Opus | Phân quyền; sai phạm vi là lộ dữ liệu âm thầm | 2 |
-| 4 | vừa | `gemini-4-neon-medium` | `reviewer` Sonnet | Quy tắc ghi sẵn, có kiểm thử | 3; Q6 |
-| 5 | vừa | `gemini-4-neon-medium` | `reviewer` Sonnet | Như Task 4 | 3 |
-| 6 | vừa | `gemini-4-neon-high` | `reviewer` Opus | Phiên bản và thứ tự chọn lịch dễ sai âm thầm | 5; Q7 |
-| 7 | phức tạp | `gemini-4-carbon-high` | `reviewer` Opus | Phạm vi trạm, trường nhạy cảm, mã hóa | 4, 5, 6; Q1, Q3, Q4, Q5 |
-| 8 | vừa | `gemini-4-neon-high` | `reviewer` Opus | Ghi thẳng dữ liệu thật; ô Excel mất số 0 đầu không báo lỗi | 7; Q2, Q5 |
+| 1 | phức tạp | `gemini-4-neon-high` | Codex Astra high; `reviewer` Opus lượt 1 | Kết quả ghi sẵn, CI hai job bắt lỗi; độ khó nằm ở ghép công cụ | – |
+| 2 | phức tạp | `gemini-4-carbon-high` (các vòng sửa: `gemini-4-neon-high`) | Codex Astra high; `reviewer` Opus lượt 1; bảo mật Codex Sol (Cloudflare + vbsec) | Bảo mật; lỗi phiên/CSRF dễ lọt kiểm thử | 1 |
+| 3 | phức tạp | `gemini-4-neon-high` | Codex Astra high; `reviewer` Opus lượt 1; bảo mật Codex Sol (Cloudflare + vbsec) | Phân quyền; sai phạm vi là lộ dữ liệu âm thầm | 2 |
+| 4 | vừa | `gemini-4-neon-medium` | Codex Sol medium | Quy tắc ghi sẵn, có kiểm thử | 3; Q6 |
+| 5 | vừa | `gemini-4-neon-medium` | Codex Sol medium | Như Task 4 | 3 |
+| 6 | vừa | `gemini-4-neon-high` | Codex Astra high | Phiên bản và thứ tự chọn lịch dễ sai âm thầm | 5; Q7 |
+| 7 | phức tạp | `gemini-4-neon-high` | Codex Astra high; `reviewer` Opus lượt 1; bảo mật Codex Sol (Cloudflare + vbsec) | Phạm vi trạm, trường nhạy cảm, mã hóa | 4, 5, 6; Q1, Q3, Q4, Q5 |
+| 8 | vừa | `gemini-4-neon-high` | Codex Astra high; `reviewer` Opus lượt 1 | Ghi thẳng dữ liệu thật; ô Excel mất số 0 đầu không báo lỗi | 7; Q2, Q5 |
 
+- **Cập nhật 13/12/2026 (chủ dự án duyệt):** mặc định `gemini-4-neon-high` cho task phức tạp có CI, chỉ dùng Carbon khi chủ dự án đồng ý – ở Task 2, Carbon High tốn 69% hạn mức 5 giờ trong ~15 phút, còn Neon High làm trọn Task 1 tốn ~31%. Lỗi khó bù bằng người soát: Codex (`codex exec`, khác họ model với agy) soát cả 3 lượt, `reviewer` Opus thêm ở lượt 1 cho task phức tạp; soát bảo mật bằng Codex Sol chạy cả skill Cloudflare `security-audit` lẫn vbsec (Codex Astra từ chối soát bảo mật). Số liệu ở issue #47.
 - Task 4 và 5 chạy song song được (cùng sửa `m1-platform/schema.ts`, `users.service.ts`, `packages/shared/src/index.ts` nên task gộp sau phải giải xung đột). Migration nối tiếp nhau trong `src/migrations/meta/_journal.json`; task gộp sau làm đúng trình tự: (1) chép riêng nội dung SQL các migration `--custom` của mình; (2) hợp nhất `dev` mới nhất; (3) `git checkout origin/dev -- apps/api/src/migrations` và xóa các tệp migration/snapshot của mình chưa có trên `dev`; (4) `drizzle-kit generate`, rồi `drizzle-kit generate --custom` và dán lại SQL đã chép; (5) chạy lại toàn bộ kiểm thử. Không sửa tay journal, không sửa migration đã gộp.
 - Mọi PR của đợt có migration nên **chủ dự án gộp**; trưởng nhóm soát, kiểm CI rồi báo chủ dự án.
 
