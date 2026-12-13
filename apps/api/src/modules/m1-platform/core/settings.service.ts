@@ -1,0 +1,110 @@
+import { Inject, Injectable } from '@nestjs/common';
+import {
+  SYSTEM_SETTINGS,
+  systemSettingsPatchSchema,
+  type SettingKey,
+  type SettingValue,
+  type SystemSettingsPatch,
+} from '@vpm/shared';
+import { eq, inArray } from 'drizzle-orm';
+import { sanitizeErrorDetails } from '../../../common/error.filter.js';
+import { ApiError } from '../../../common/errors.js';
+import type { AuditActor } from '../../../common/request-context.js';
+import type { Db } from '../../../db/client.js';
+import { DB } from '../../../db/db.module.js';
+import { systemSettings } from '../schema.js';
+import { auditDiff, type AuditRow } from './audit-diff.js';
+import { AuditService } from './audit.service.js';
+
+const ORDERED_SETTING_KEYS = Object.keys(SYSTEM_SETTINGS) as SettingKey[];
+
+@Injectable()
+export class SettingsService {
+  constructor(
+    @Inject(DB) private readonly db: Db,
+    private readonly auditService: AuditService,
+  ) {}
+
+  async get<K extends SettingKey>(key: K, tx: Db = this.db): Promise<SettingValue<K>> {
+    const spec = SYSTEM_SETTINGS[key];
+    const [row] = await tx
+      .select({ value: systemSettings.value })
+      .from(systemSettings)
+      .where(eq(systemSettings.key, key))
+      .limit(1);
+
+    if (!row) {
+      return spec.default as SettingValue<K>;
+    }
+    return spec.schema.parse(row.value) as SettingValue<K>;
+  }
+
+  async setMany(actor: AuditActor, values: SystemSettingsPatch): Promise<void> {
+    const parsed = systemSettingsPatchSchema.safeParse(values);
+    if (!parsed.success) {
+      throw new ApiError(
+        400,
+        'VALIDATION_FAILED',
+        'Validation failed',
+        sanitizeErrorDetails({ issues: parsed.error.issues }),
+      );
+    }
+
+    const entries: Array<[SettingKey, unknown]> = [];
+    for (const key of ORDERED_SETTING_KEYS) {
+      const val = parsed.data[key];
+      if (val !== undefined) {
+        entries.push([key, val]);
+      }
+    }
+
+    if (entries.length === 0) {
+      return;
+    }
+
+    const keys = entries.map(([k]) => k);
+
+    await this.db.transaction(async (tx) => {
+      const existingRows = await tx
+        .select({ key: systemSettings.key, value: systemSettings.value })
+        .from(systemSettings)
+        .where(inArray(systemSettings.key, keys));
+
+      const existingMap = new Map<string, unknown>(existingRows.map((row) => [row.key, row.value]));
+
+      const now = new Date();
+      const auditRows: AuditRow[] = [];
+
+      for (const [key, newValue] of entries) {
+        if (!existingMap.has(key)) {
+          await tx.insert(systemSettings).values({
+            key,
+            value: newValue,
+            created_at: now,
+            created_by: actor.userId,
+            updated_at: now,
+            updated_by: actor.userId,
+          });
+          auditRows.push(...auditDiff('system_setting', key, null, { value: newValue }));
+          continue;
+        }
+
+        const oldValue = existingMap.get(key);
+        const diff = auditDiff('system_setting', key, { value: oldValue }, { value: newValue });
+        if (diff.length > 0) {
+          await tx
+            .update(systemSettings)
+            .set({
+              value: newValue,
+              updated_at: now,
+              updated_by: actor.userId,
+            })
+            .where(eq(systemSettings.key, key));
+          auditRows.push(...diff);
+        }
+      }
+
+      await this.auditService.write(tx, actor, auditRows);
+    });
+  }
+}

@@ -5,9 +5,22 @@ export interface AuditActor {
   source: AuditSource;
 }
 
+export interface AuthenticatedUser {
+  id: number;
+  sessionId: string;
+}
+
+export interface AuthSessionContext {
+  sessionId: string;
+  userId: number;
+  csrfToken: string;
+  mustChangePassword: boolean;
+}
+
 export interface RequestWithActor {
   headers: Record<string, string | string[] | undefined>;
-  user?: { id: number };
+  user?: { id: number; sessionId?: string };
+  authSession?: AuthSessionContext;
 }
 
 export function actorFrom(req: RequestWithActor): AuditActor {

@@ -1,0 +1,127 @@
+import { parseOptions } from '@node-rs/argon2';
+import { describe, expect, it } from 'vitest';
+import {
+  checkPasswordPolicy,
+  generateTempPassword,
+  hashPassword,
+  verifyPassword,
+  withArgon2Slot,
+} from '../../src/modules/m1-platform/core/password.js';
+
+describe('password policy, Argon2id hashing and temp password generation', () => {
+  it('enforces length 12..128 in Unicode characters after NFC normalization', () => {
+    expect(checkPasswordPolicy('12345678901', 'user1')).toBe('TOO_SHORT');
+    expect(checkPasswordPolicy('MậtKhẩuĐúng!', 'user1')).toBeNull();
+    expect(checkPasswordPolicy('a'.repeat(128), 'user1')).toBeNull();
+    expect(checkPasswordPolicy('a'.repeat(129), 'user1')).toBe('TOO_LONG');
+
+    // 11 NFD Vietnamese characters have 33 code points before NFC, but 11 after NFC -> TOO_SHORT
+    const elevenNfd = 'ấ'.normalize('NFD').repeat(11);
+    expect(elevenNfd.length).toBeGreaterThan(12);
+    expect(checkPasswordPolicy(elevenNfd, 'user1')).toBe('TOO_SHORT');
+
+    // 128 NFD Vietnamese characters have 384 code points before NFC, but 128 after NFC -> valid
+    const maxNfd = 'ấ'.normalize('NFD').repeat(128);
+    expect(maxNfd.length).toBeGreaterThan(128);
+    expect(checkPasswordPolicy(maxNfd, 'user1')).toBeNull();
+
+    // 11 surrogate-pair emojis have UTF-16 .length === 22, but 11 Unicode code points -> TOO_SHORT
+    const elevenEmojis = '🔑'.repeat(11);
+    expect(elevenEmojis.length).toBe(22);
+    expect(checkPasswordPolicy(elevenEmojis, 'user1')).toBe('TOO_SHORT');
+    expect(checkPasswordPolicy('🔑'.repeat(12), 'user1')).toBeNull();
+  });
+
+  it('rejects passwords matching username case-insensitively and across NFC/NFD', () => {
+    expect(checkPasswordPolicy('Admin.Example', 'admin.example')).toBe('SAME_AS_USERNAME');
+    expect(checkPasswordPolicy('Admin.Example', '  ADMIN.EXAMPLE  ')).toBe('SAME_AS_USERNAME');
+    expect(
+      checkPasswordPolicy('Nguyễn.QuảnTrị'.normalize('NFD'), 'nguyễn.quảntrị'.normalize('NFC')),
+    ).toBe('SAME_AS_USERNAME');
+  });
+
+  it('hashes with Argon2id (m=19456, t=2, p=1) and verifies across NFC/NFD', async () => {
+    const plainNfc = 'MậtKhẩuViệtNam#2026'.normalize('NFC');
+    const plainNfd = 'MậtKhẩuViệtNam#2026'.normalize('NFD');
+    expect(plainNfc).not.toBe(plainNfd);
+
+    const h1 = await hashPassword(plainNfc);
+    const h2 = await hashPassword(plainNfc);
+    expect(h1).not.toBe(h2);
+    expect(h1.startsWith('$argon2id$')).toBe(true);
+
+    const parsed = parseOptions(h1);
+    expect(parsed.memoryCost).toBe(19456);
+    expect(parsed.timeCost).toBe(2);
+    expect(parsed.parallelism).toBe(1);
+    expect(parsed.saltLen).toBeGreaterThanOrEqual(16);
+
+    expect(await verifyPassword(h1, plainNfc)).toBe(true);
+    expect(await verifyPassword(h1, plainNfd)).toBe(true);
+    expect(await verifyPassword(h1, 'MậtKhẩuSai#2026')).toBe(false);
+    expect(await verifyPassword('not-a-valid-phc-hash', plainNfc)).toBe(false);
+  });
+
+  it('caps concurrent Argon2 slot execution strictly at 4 and queues excess callers in FIFO order (K5)', async () => {
+    let active = 0;
+    let maxObservedActive = 0;
+    const startOrder: number[] = [];
+    const releaseFirstBatch: Array<() => void> = [];
+
+    const tasks = Array.from({ length: 10 }, (_, idx) =>
+      withArgon2Slot(async () => {
+        active += 1;
+        if (active > maxObservedActive) {
+          maxObservedActive = active;
+        }
+        startOrder.push(idx);
+        await new Promise<void>((resolve) => {
+          releaseFirstBatch.push(resolve);
+        });
+        active -= 1;
+        return idx;
+      }),
+    );
+
+    // Yield microtasks so the first wave enters the semaphore
+    await Promise.resolve();
+    expect(active).toBe(4);
+    expect(maxObservedActive).toBe(4);
+    expect(startOrder).toEqual([0, 1, 2, 3]);
+
+    // Release tasks one by one and confirm concurrency never exceeds 4
+    while (releaseFirstBatch.length > 0) {
+      const nextRelease = releaseFirstBatch.shift();
+      nextRelease?.();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(active).toBeLessThanOrEqual(4);
+    }
+
+    const results = await Promise.all(tasks);
+    expect(maxObservedActive).toBe(4);
+    expect(startOrder).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(results).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+
+    const inputs = Array.from({ length: 8 }, (_, idx) => `ConcurrentPw#${idx}_Valid!`);
+    const hashes = await Promise.all(inputs.map((pw) => hashPassword(pw)));
+    expect(hashes).toHaveLength(8);
+    const verifications = await Promise.all(
+      hashes.map((h, idx) => verifyPassword(h, inputs[idx] ?? '')),
+    );
+    expect(verifications).toEqual([true, true, true, true, true, true, true, true]);
+  });
+
+  it('generates 16-character Base58 temporary passwords that pass password policy', () => {
+    const base58Re = /^[1-9A-HJ-NP-Za-km-z]{16}$/;
+    const samples = new Set<string>();
+    for (let i = 0; i < 30; i += 1) {
+      const temp = generateTempPassword();
+      expect(temp).toHaveLength(16);
+      expect(temp).toMatch(base58Re);
+      expect(checkPasswordPolicy(temp, 'admin.example')).toBeNull();
+      samples.add(temp);
+    }
+    expect(samples.size).toBe(30);
+  });
+});
