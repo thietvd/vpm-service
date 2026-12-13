@@ -1,0 +1,63 @@
+import { sql } from 'drizzle-orm';
+import { z } from 'zod';
+import type { Db } from './client.js';
+
+export const PG_INT_MAX = 2_147_483_647;
+
+export const idParamSchema = z
+  .string()
+  .regex(/^[1-9]\d*$/, 'id must be a positive integer')
+  .transform((val) => Number(val))
+  .refine((num) => Number.isSafeInteger(num) && num >= 1 && num <= PG_INT_MAX, {
+    message: 'id must be a valid 32-bit positive integer',
+  });
+
+export const ADVISORY_LOCKS = {
+  STATION_TREE: [1001, 1] as const,
+  ADMIN_SET: [1001, 2] as const,
+} as const;
+
+export async function acquireAdvisoryXactLock(
+  tx: Db,
+  key: readonly [number, number],
+): Promise<void> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(${key[0]}, ${key[1]})`);
+}
+
+export function extractRows<TRow extends Record<string, unknown>>(result: unknown): TRow[] {
+  if (result && typeof result === 'object' && 'rows' in result) {
+    const rows = (result as { rows?: unknown }).rows;
+    if (Array.isArray(rows)) {
+      return rows as TRow[];
+    }
+  }
+  return [];
+}
+
+export interface PgErrorLike {
+  code?: string;
+  constraint?: string;
+}
+
+export function getPgError(err: unknown): PgErrorLike | null {
+  const candidates: unknown[] = [err];
+  if (err && typeof err === 'object' && 'cause' in err) {
+    candidates.push((err as { cause?: unknown }).cause);
+  }
+  for (const candidate of candidates) {
+    if (candidate && typeof candidate === 'object' && 'code' in candidate) {
+      const rec = candidate as { code?: unknown; constraint?: unknown };
+      if (typeof rec.code === 'string') {
+        return {
+          code: rec.code,
+          ...(typeof rec.constraint === 'string' ? { constraint: rec.constraint } : {}),
+        };
+      }
+    }
+  }
+  return null;
+}
+
+export function escapeLikePattern(input: string): string {
+  return input.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}

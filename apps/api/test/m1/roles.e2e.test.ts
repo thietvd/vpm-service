@@ -1,0 +1,347 @@
+import { Controller, Get } from '@nestjs/common';
+import { PERMISSIONS } from '@vpm/shared';
+import { asc, eq } from 'drizzle-orm';
+import request from 'supertest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { RequirePermission } from '../../src/modules/m1-platform/core/require-permission.js';
+import { auditLog, rolePermissions, roles } from '../../src/modules/m1-platform/schema.js';
+import { createAndLoginUser, type LoggedInTestUser } from '../helpers/rbac.js';
+import { createTestApp, type TestApp } from '../helpers/test-app.js';
+
+@Controller('test-rbac-probe')
+class TestRbacProbeController {
+  @RequirePermission('sla.manage')
+  @Get('sla-only')
+  slaOnly(): { ok: true } {
+    return { ok: true };
+  }
+
+  @RequirePermission('sla.manage', 'audit.view')
+  @Get('sla-or-audit')
+  slaOrAudit(): { ok: true } {
+    return { ok: true };
+  }
+}
+
+describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
+  let testApp: TestApp;
+  let adminUser: LoggedInTestUser;
+  let coordUser: LoggedInTestUser;
+  let engUser: LoggedInTestUser;
+  let signerUser: LoggedInTestUser;
+
+  beforeAll(async () => {
+    testApp = await createTestApp({
+      controllers: [TestRbacProbeController],
+    });
+    const server = testApp.app.getHttpServer();
+    adminUser = await createAndLoginUser(testApp.db, server, {
+      username: 'roles.admin',
+      all_stations: true,
+      roleCodes: ['ADMIN'],
+    });
+    coordUser = await createAndLoginUser(testApp.db, server, {
+      username: 'roles.coord',
+      roleCodes: ['COORD'],
+    });
+    engUser = await createAndLoginUser(testApp.db, server, {
+      username: 'roles.eng',
+      roleCodes: ['ENG'],
+    });
+    signerUser = await createAndLoginUser(testApp.db, server, {
+      username: 'roles.signer',
+      customer_id: 1,
+      roleCodes: ['CUSTOMER_SIGNER'],
+    });
+  });
+
+  afterAll(async () => {
+    await testApp.close();
+  });
+
+  it('lists seeded roles with implicit ADMIN permissions (not stored in role_permission) and exact matrix 3.3 defaults', async () => {
+    const res = await request(testApp.app.getHttpServer())
+      .get('/api/v1/roles')
+      .set('Cookie', adminUser.cookie);
+
+    expect(res.status).toBe(200);
+    expect(Array.isArray(res.body)).toBe(true);
+    const items = res.body as Array<{
+      id: number;
+      code: string;
+      name_vi: string;
+      name_en: string;
+      permissions: string[];
+      created_at: string;
+      updated_at: string;
+    }>;
+
+    expect(items.map((r) => r.code)).toEqual([
+      'ADMIN',
+      'COORD',
+      'TEAM_LEAD',
+      'ENG',
+      'CUSTOMER_SIGNER',
+    ]);
+
+    const byCode = new Map(items.map((r) => [r.code, r]));
+    expect(byCode.get('ADMIN')?.permissions).toEqual([...PERMISSIONS]);
+    expect(byCode.get('COORD')?.permissions).toEqual([
+      'team.view',
+      'team.manage',
+      'audit.view',
+      'customer.view',
+      'contact.manage',
+      'equipment.view',
+    ]);
+    expect(byCode.get('TEAM_LEAD')?.permissions).toEqual(['team.view']);
+    expect(byCode.get('ENG')?.permissions).toEqual([]);
+    expect(byCode.get('CUSTOMER_SIGNER')?.permissions).toEqual([]);
+    expect(byCode.get('ADMIN')?.created_at).toMatch(/\+07:00$/);
+
+    // Verify ADMIN has zero rows in role_permission table (implicit all permissions)
+    const adminRole = byCode.get('ADMIN');
+    expect(adminRole).toBeDefined();
+    const adminPermRows = await testApp.db
+      .select()
+      .from(rolePermissions)
+      .where(eq(rolePermissions.role_id, adminRole!.id));
+    expect(adminPermRows).toHaveLength(0);
+  });
+
+  it('rejects non-admin roles calling /roles endpoints with 403 FORBIDDEN', async () => {
+    const server = testApp.app.getHttpServer();
+
+    for (const user of [coordUser, engUser, signerUser]) {
+      const getRes = await request(server).get('/api/v1/roles').set('Cookie', user.cookie);
+      expect(getRes.status).toBe(403);
+      expect(getRes.body).toMatchObject({ code: 'FORBIDDEN' });
+
+      const postRes = await request(server)
+        .post('/api/v1/roles')
+        .set('Cookie', user.cookie)
+        .set('X-CSRF-Token', user.csrfToken)
+        .send({ code: 'NO_ACCESS', name_vi: 'A', name_en: 'A', permissions: [] });
+      expect(postRes.status).toBe(403);
+      expect(postRes.body).toMatchObject({ code: 'FORBIDDEN' });
+    }
+  });
+
+  it('enforces @RequirePermission with OR semantics and evaluates permissions live from DB on every request', async () => {
+    const server = testApp.app.getHttpServer();
+
+    // Initially COORD has audit.view (passes OR route) but NOT sla.manage (fails sla-only)
+    const beforeSla = await request(server)
+      .get('/api/v1/test-rbac-probe/sla-only')
+      .set('Cookie', coordUser.cookie);
+    expect(beforeSla.status).toBe(403);
+    expect(beforeSla.body).toMatchObject({ code: 'FORBIDDEN' });
+
+    const beforeOr = await request(server)
+      .get('/api/v1/test-rbac-probe/sla-or-audit')
+      .set('Cookie', coordUser.cookie);
+    expect(beforeOr.status).toBe(200);
+
+    // ENG has neither permission
+    const engOr = await request(server)
+      .get('/api/v1/test-rbac-probe/sla-or-audit')
+      .set('Cookie', engUser.cookie);
+    expect(engOr.status).toBe(403);
+
+    // ADMIN implicitly passes any @RequirePermission
+    const adminSla = await request(server)
+      .get('/api/v1/test-rbac-probe/sla-only')
+      .set('Cookie', adminUser.cookie);
+    expect(adminSla.status).toBe(200);
+
+    // Find COORD role and add sla.manage
+    const [coordRole] = await testApp.db
+      .select()
+      .from(roles)
+      .where(eq(roles.code, 'COORD'))
+      .limit(1);
+    expect(coordRole).toBeDefined();
+
+    const addRes = await request(server)
+      .put(`/api/v1/roles/${coordRole!.id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        name_vi: 'Điều phối',
+        name_en: 'Coordinator',
+        permissions: [
+          'customer.view',
+          'contact.manage',
+          'equipment.view',
+          'team.view',
+          'team.manage',
+          'audit.view',
+          'sla.manage',
+        ],
+      });
+    expect(addRes.status).toBe(200);
+    expect((addRes.body as { permissions: string[] }).permissions).toContain('sla.manage');
+
+    // Without re-login, existing COORD session can now call sla-only!
+    const afterAdd = await request(server)
+      .get('/api/v1/test-rbac-probe/sla-only')
+      .set('Cookie', coordUser.cookie);
+    expect(afterAdd.status).toBe(200);
+    expect(afterAdd.body).toEqual({ ok: true });
+
+    // Audit log recorded the role modification
+    const roleAudits = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.entity, 'role'))
+      .orderBy(asc(auditLog.id));
+    expect(
+      roleAudits.some(
+        (row) => row.entity_id === String(coordRole!.id) && row.field === 'permissions',
+      ),
+    ).toBe(true);
+
+    // Remove sla.manage again -> immediately denied on the same session
+    const removeRes = await request(server)
+      .put(`/api/v1/roles/${coordRole!.id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        name_vi: 'Điều phối',
+        name_en: 'Coordinator',
+        permissions: [
+          'customer.view',
+          'contact.manage',
+          'equipment.view',
+          'team.view',
+          'team.manage',
+          'audit.view',
+        ],
+      });
+    expect(removeRes.status).toBe(200);
+
+    const afterRemove = await request(server)
+      .get('/api/v1/test-rbac-probe/sla-only')
+      .set('Cookie', coordUser.cookie);
+    expect(afterRemove.status).toBe(403);
+    expect(afterRemove.body).toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('rejects unknown permissions with 400 and protects ADMIN from modification with 422 ROLE_PROTECTED', async () => {
+    const server = testApp.app.getHttpServer();
+
+    const [adminRole] = await testApp.db
+      .select()
+      .from(roles)
+      .where(eq(roles.code, 'ADMIN'))
+      .limit(1);
+    expect(adminRole).toBeDefined();
+
+    const badPerm = await request(server)
+      .post('/api/v1/roles')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        code: 'CUSTOM_BAD_PERM',
+        name_vi: 'Vai trò sai quyền',
+        name_en: 'Bad Perm Role',
+        permissions: ['x.y'],
+      });
+    expect(badPerm.status).toBe(400);
+    expect(badPerm.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+
+    const editAdmin = await request(server)
+      .put(`/api/v1/roles/${adminRole!.id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        name_vi: 'Admin mới',
+        name_en: 'New Admin',
+        permissions: ['user.manage'],
+      });
+    expect(editAdmin.status).toBe(422);
+    expect(editAdmin.body).toMatchObject({ code: 'ROLE_PROTECTED' });
+  });
+
+  it('creates custom role with audit_log, rejects duplicate code with 409, and rejects changing code on PUT', async () => {
+    const server = testApp.app.getHttpServer();
+
+    const createRes = await request(server)
+      .post('/api/v1/roles')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        code: 'REPORT_VIEWER',
+        name_vi: 'Xem báo cáo',
+        name_en: 'Report Viewer',
+        permissions: ['audit.view', 'equipment.view', 'audit.view'],
+      });
+    expect(createRes.status).toBe(201);
+    expect(createRes.body).toMatchObject({
+      code: 'REPORT_VIEWER',
+      name_vi: 'Xem báo cáo',
+      name_en: 'Report Viewer',
+      permissions: ['audit.view', 'equipment.view'],
+    });
+    const createdId = (createRes.body as { id: number }).id;
+
+    // Duplicate code -> 409 CONFLICT with details.field = 'code'
+    const dupRes = await request(server)
+      .post('/api/v1/roles')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        code: 'REPORT_VIEWER',
+        name_vi: 'Trùng',
+        name_en: 'Duplicate',
+        permissions: [],
+      });
+    expect(dupRes.status).toBe(409);
+    expect(dupRes.body).toMatchObject({
+      code: 'CONFLICT',
+      details: { field: 'code' },
+    });
+
+    // Attempting to send code on PUT -> 400 (strictObject)
+    const putCodeRes = await request(server)
+      .put(`/api/v1/roles/${createdId}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        code: 'RENAMED',
+        name_vi: 'Xem báo cáo 2',
+        name_en: 'Report Viewer 2',
+        permissions: [],
+      });
+    expect(putCodeRes.status).toBe(400);
+    expect(putCodeRes.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+
+    // Unknown id -> 404
+    const notFoundRes = await request(server)
+      .put('/api/v1/roles/999999')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        name_vi: 'A',
+        name_en: 'A',
+        permissions: [],
+      });
+    expect(notFoundRes.status).toBe(404);
+    expect(notFoundRes.body).toMatchObject({ code: 'NOT_FOUND' });
+
+    // Audit log recorded creation
+    const audits = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.entity, 'role'))
+      .orderBy(asc(auditLog.id));
+    expect(
+      audits.some(
+        (r) =>
+          r.entity_id === String(createdId) &&
+          r.field === 'code' &&
+          r.new_value === 'REPORT_VIEWER',
+      ),
+    ).toBe(true);
+  });
+});
