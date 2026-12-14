@@ -34,7 +34,7 @@ Trạng thái: chủ dự án duyệt hướng 14/12/2026; sửa theo soát ché
   - MSW (Mock Service Worker) chặn `/api/v1/*` khi bật biến `VITE_MOCK_API`.
   - Mã giả lập đặt riêng trong `apps/web/src/mock/`, gồm cả các nút chỉ có ở bản mẫu (tài khoản mẫu, đổi vai trò, làm lại từ đầu, mô phỏng thư). Màn hình thật chỉ chừa chỗ cắm, không nhập trực tiếp.
   - Bản build thật không chứa mã giả lập, tệp `mockServiceWorker.js` hay ảnh mẫu.
-  - Phần đã có ở máy chủ (auth, me, roles, stations, teams, users, catalog, settings, audit) giả lập đúng hợp đồng của `apps/api`, dùng chung schema zod trong `packages/shared` để kiểm dữ liệu giả.
+  - Phần đã có ở máy chủ mà bản mẫu dùng (auth, me, stations, teams/candidates, users, catalog) giả lập đúng hợp đồng của `apps/api`, dùng chung schema zod trong `packages/shared` để kiểm dữ liệu giả. Không giả lập roles, settings, audit ở đợt 1.3.
 - **Kiểu dữ liệu chưa có máy chủ:** khách hàng, chi nhánh, thiết bị, SLA (Task 5–7 đợt 1.2), ticket, thư, chữ ký (M5, GĐ3).
   - Kiểu tạm theo đặc tả mục 6, đặt trong `packages/api-client/src/tam/`, mỗi tệp ghi rõ "TẠM".
   - Không đưa vào `packages/shared` để máy chủ không dùng nhầm.
@@ -177,7 +177,7 @@ Mã màn theo đặc tả mục 8 và 10.2. "Thật": bấm được, dữ liệ
 - Luồng ký theo D7 và FR-M5-91:
   - Ngân hàng A cấu hình `signature_stage = BOTH`: KTV và cán bộ chi nhánh ký tại hiện trường; điều phối viên kiểm biên bản, ghi nhận xét nội bộ hoặc trả lại (không có nút "Duyệt"); người ký ngân hàng ký là hoàn tất. Chủ dự án giữ luồng này ngày 14/12/2026; ý "điều phối viên duyệt trước rồi ngân hàng ký" để xem xét sau.
   - Ngân hàng B là `BEFORE_SUBMIT`: điều phối viên bấm "Duyệt" (ghi mức hài lòng, nhận xét) để hoàn tất.
-  - Ngân hàng C là `AT_APPROVAL`: không ký tại hiện trường; bản mẫu không có tài khoản người ký Ngân hàng C, ticket của C chỉ để xem.
+  - Ngân hàng C là `AT_APPROVAL`: không ký tại hiện trường. Bản mẫu không có tài khoản người ký Ngân hàng C, nên ticket của C dừng ở chờ ký; điều phối viên vẫn nhận xét, trả lại được.
   - Bị trả lại thì chữ ký hiện trường còn hiệu lực được giữ: KTV sửa, hoàn tất lại, gửi lại không phải quay lại chi nhánh ký.
   - Thứ tự và điều kiện chuyển trạng thái theo đúng bảng 5.5.1.
 
@@ -216,5 +216,6 @@ Playwright chạy một luồng từ đầu đến cuối trên bản build mẫ
 - Chỉ giao việc từ `NEW`. Giao lại từ `REJECTED` (xóa mốc giờ, vô hiệu chữ ký) và điều phối lại chỉ hiện nút.
 - Không ký hàng loạt, không hủy ticket, không tạm dừng, không sửa giờ hẹn hay giờ hiệu lực, không gọi chi nhánh.
 - `GET /tickets/{id}` trả gộp các khối chi tiết thay vì gọi từng bảng con.
+- Hạn xử lý tính đơn giản: giờ hẹn (hoặc giờ nhận) cộng số giờ cam kết, không xét lịch làm việc, ngày lễ, tạm dừng; không đổi giờ cam kết khi có linh kiện thay; trạng thái giải pháp do KTV chọn, không tự suy từ linh kiện.
 - Số việc đang làm của KTV ở hộp giao việc đếm tạm từ danh sách ticket.
 - Không có tài khoản `TEAM_LEAD` hay người ký Ngân hàng C.
