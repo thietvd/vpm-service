@@ -746,10 +746,9 @@ describe('bankSignActions (API-scoped BankTicketView)', () => {
 
   it('allows sign and reject for CUSTOMER_SIGNER on APPROVAL AT_APPROVAL without field signs', () => {
     expect(
-      bankSignActions(
-        makeBankTicket({ signature_stage: 'AT_APPROVAL', signs: [] }),
-        ['CUSTOMER_SIGNER'],
-      ),
+      bankSignActions(makeBankTicket({ signature_stage: 'AT_APPROVAL', signs: [] }), [
+        'CUSTOMER_SIGNER',
+      ]),
     ).toEqual({
       canSign: true,
       canReject: true,
@@ -776,9 +775,10 @@ describe('bankSignActions (API-scoped BankTicketView)', () => {
       bankSignActions(makeBankTicket({ signature_stage: 'BEFORE_SUBMIT' }), ['CUSTOMER_SIGNER']),
     ).toEqual({ canSign: false, canReject: false });
 
-    expect(
-      bankSignActions(makeBankTicket({ status: 'SUCCESS' }), ['CUSTOMER_SIGNER']),
-    ).toEqual({ canSign: false, canReject: false });
+    expect(bankSignActions(makeBankTicket({ status: 'SUCCESS' }), ['CUSTOMER_SIGNER'])).toEqual({
+      canSign: false,
+      canReject: false,
+    });
 
     expect(bankSignActions(makeBankTicket(), ['COORD'])).toEqual({
       canSign: false,

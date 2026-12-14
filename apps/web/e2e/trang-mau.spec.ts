@@ -59,9 +59,21 @@ test.describe('Sample pages (CU-01, EQ-01, RP-01, AD-01, SLA-01)', () => {
     await expect(nav.getByRole('link', { name: 'Người dùng' })).toHaveCount(0);
     await expect(nav.getByRole('link', { name: 'Mức SLA' })).toHaveCount(0);
 
-    // EQ-01: 20 equipment items for Miền Bắc
+    // Direct navigation to /nguoi-dung and /sla must show NoAccessPage
+    await page.goto('/nguoi-dung');
+    await expect(page.getByRole('heading', { name: 'Không có quyền' })).toBeVisible();
+    await page.goto('/sla');
+    await expect(page.getByRole('heading', { name: 'Không có quyền' })).toBeVisible();
+
+    // EQ-01: 20 equipment items for Miền Bắc and every visible row belongs to Miền Bắc
     await page.goto('/thiet-bi');
     await expect(page.getByTestId('sample-equipment-total')).toContainText('20');
+    const eqRows = page.locator('[data-testid="sample-equipment-row"]');
+    const eqRowCount = await eqRows.count();
+    expect(eqRowCount).toBe(20);
+    for (let i = 0; i < eqRowCount; i += 1) {
+      await expect(eqRows.nth(i)).toContainText('Miền Bắc');
+    }
     await expectNoHorizontalScroll(page);
 
     // CU-01: 3 rows, NO signature stage column for COORD (no customer.manage)

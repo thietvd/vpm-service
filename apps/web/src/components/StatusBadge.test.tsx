@@ -95,7 +95,13 @@ describe('Shared UI components', () => {
   });
 
   it('SignatureView renders demo:signatureHint below SVG when demo namespace is loaded', () => {
-    i18n.addResourceBundle('vi', 'demo', { signatureHint: 'Dữ liệu mẫu, chỉ vẽ nét thử' }, true, true);
+    i18n.addResourceBundle(
+      'vi',
+      'demo',
+      { signatureHint: 'Dữ liệu mẫu, chỉ vẽ nét thử' },
+      true,
+      true,
+    );
     try {
       renderWithMantine(<SignatureView path_d="M 10 20 L 200 80" />);
       const hint = screen.getByTestId('signature-view-demo-hint');
