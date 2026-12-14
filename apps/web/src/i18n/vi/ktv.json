@@ -8,7 +8,8 @@
     "callIn": "Gọi vào",
     "nextStep": "Bước tiếp theo",
     "tmsClosedReminder": "Đã có thư Close – cần gọi chi nhánh",
-    "openDetail": "Mở chi tiết ticket {{ticketNo}}"
+    "openDetail": "Mở chi tiết ticket {{ticketNo}}",
+    "loadMore": "Tải thêm"
   },
   "detail": {
     "backToList": "Quay lại danh sách việc",
@@ -21,6 +22,8 @@
     },
     "rejectedBannerTitle": "Ticket bị trả lại",
     "rejectedDefaultReason": "Vui lòng kiểm tra lại thông tin xử lý, ảnh hoặc chữ ký rồi hoàn tất lại.",
+    "approvalReadOnlyBeforeSubmit": "Ticket đang chờ duyệt (chỉ xem). Điều phối viên đang kiểm tra biên bản và duyệt hoàn thành.",
+    "approvalReadOnlyBankSign": "Ticket đang chờ duyệt (chỉ xem). Điều phối viên kiểm biên bản và người ký ngân hàng sẽ ký xác nhận hoàn thành.",
     "tmsClosedBanner": "Thiết bị đã ghi nhận thư Close lúc {{time}}. Vui lòng gọi chi nhánh xác nhận trước khi đến.",
     "moreActionsTitle": "Thao tác khác",
     "officialOnly": "Có ở bản chính thức",
@@ -54,6 +57,8 @@
     "descriptionLabel": "Mô tả linh kiện",
     "descriptionPlaceholder": "Tên hoặc mô tả linh kiện",
     "qtyLabel": "Số lượng",
+    "decreaseQty": "Giảm số lượng",
+    "increaseQty": "Tăng số lượng",
     "serialLabel": "Số S/N (tùy chọn)",
     "serialPlaceholder": "Nhập số S/N nếu có",
     "moduleLevelLabel": "Cấp mô-đun (tùy chọn)",
@@ -67,6 +72,7 @@
     "title": "Ảnh hiện trường",
     "empty": "Chưa có ảnh hiện trường nào được đính kèm.",
     "modalTitle": "Chụp / chọn ảnh hiện trường",
+    "cameraUnsupported": "Tính năng chụp và tải ảnh hiện trường sẽ mở ở bản chính thức.",
     "photoAlt": "Ảnh hiện trường {{index}}",
     "deletePhoto": "Xóa ảnh {{index}}",
     "duplicateError": "Ảnh này đã được đính kèm vào ticket."
@@ -97,16 +103,16 @@
     "signerPositionLabel": "Chức danh",
     "signerPositionPlaceholder": "Ví dụ: Giao dịch viên",
     "signerPhoneLabel": "Số điện thoại (tùy chọn)",
-    "signerPhonePlaceholder": "Dạng che 09xx xxx 123",
+    "signerPhonePlaceholder": "Nhập số điện thoại nếu có",
     "signerNameRequired": "Vui lòng nhập họ tên cán bộ chi nhánh.",
     "signerPositionRequired": "Vui lòng nhập chức danh người ký.",
-    "signerPhoneInvalid": "Số điện thoại phải đúng định dạng che 09xx xxx 123.",
     "pad": {
       "canvasAria": "Khung vẽ chữ ký tay",
       "clear": "Xóa nét",
       "cancel": "Hủy",
       "done": "Xong",
-      "emptyError": "Vui lòng vẽ chữ ký trước khi hoàn tất."
+      "emptyError": "Vui lòng vẽ chữ ký trước khi hoàn tất.",
+      "limitReached": "Đã đạt giới hạn độ dài nét ký. Bấm Xong để lưu hoặc Xóa nét để ký lại."
     }
   }
 }

@@ -108,12 +108,10 @@ test.describe('KTV mobile workflow (TK-06, TK-07)', () => {
     await expect(page.getByTestId('ktv-detail-status')).toContainText('Đang xử lý');
 
     // Fill 4 processing fields
-    await page
-      .getByLabel('Mô tả vấn đề')
-      .fill('Đầu đọc thẻ bám bụi cảm biến, không nhận thẻ giao dịch');
-    await page
-      .getByLabel('Chi tiết xử lý')
-      .fill('Thay cảm biến đầu đọc thẻ và chạy kiểm tra tự chẩn đoán đạt chuẩn');
+    const problemText = 'Đầu đọc thẻ bám bụi cảm biến, không nhận thẻ giao dịch';
+    const serviceText = 'Thay cảm biến đầu đọc thẻ và chạy kiểm tra tự chẩn đoán đạt chuẩn';
+    await page.getByLabel('Mô tả vấn đề').fill(problemText);
+    await page.getByLabel('Chi tiết xử lý').fill(serviceText);
 
     await page.getByRole('combobox', { name: 'Nguyên nhân lỗi' }).click();
     await page.getByRole('option', { name: /THF/ }).click();
@@ -121,12 +119,23 @@ test.describe('KTV mobile workflow (TK-06, TK-07)', () => {
     await page.getByRole('combobox', { name: 'Trạng thái giải pháp' }).click();
     await page.getByRole('option', { name: /SUSP/ }).click();
 
-    // Add 1 REPLACE part with qty 1
+    // Add 1 REPLACE part with qty 1 and check 48px touch targets on qty buttons
     await page.getByRole('button', { name: 'Thêm linh kiện' }).click();
+    const partsEditor = page.getByTestId('ktv-parts-editor');
+    await expect(partsEditor.locator('.mantine-NumberInput-controls')).toHaveCount(0);
+    await expectTouchTarget(page.getByRole('button', { name: 'Giảm số lượng' }), 48);
+    await expectTouchTarget(page.getByRole('button', { name: 'Tăng số lượng' }), 48);
+
     await page.getByLabel('Mã linh kiện').fill('SP-CR-101');
     await page.getByLabel('Mô tả linh kiện').fill('Cảm biến đầu đọc thẻ');
     await page.getByRole('button', { name: 'Lưu linh kiện' }).click();
-    await expect(page.getByTestId('ktv-parts-editor').getByText('SP-CR-101')).toBeVisible();
+
+    const partRow = partsEditor.getByTestId('part-item-SP-CR-101');
+    await expect(partRow).toBeVisible();
+    await expect(partRow).toContainText('Linh kiện thay');
+    await expect(partRow).toContainText('SP-CR-101');
+    await expect(partRow).toContainText('SL: 1');
+    await expect(partRow).toContainText('Cảm biến đầu đọc thẻ');
 
     // Attach 3 sample photos then delete 1 -> 2 photos remain
     for (const sample of ['anh-1', 'anh-2', 'anh-3']) {
@@ -139,9 +148,14 @@ test.describe('KTV mobile workflow (TK-06, TK-07)', () => {
     await page.locator('[data-testid="delete-photo-anh-2"]').click();
     await expect(page.locator('[data-testid^="attached-photo-"]')).toHaveCount(2);
 
-    // Verify 4 processing fields were preserved while adding parts & photos
-    await expect(page.getByLabel('Mô tả vấn đề')).toHaveValue(
-      'Đầu đọc thẻ bám bụi cảm biến, không nhận thẻ giao dịch',
+    // Verify ALL 4 processing fields were preserved while adding parts & photos
+    await expect(page.getByLabel('Mô tả vấn đề')).toHaveValue(problemText);
+    await expect(page.getByLabel('Chi tiết xử lý')).toHaveValue(serviceText);
+    await expect(page.getByRole('combobox', { name: 'Nguyên nhân lỗi' })).toHaveValue(
+      'THF – Lỗi phần cứng',
+    );
+    await expect(page.getByRole('combobox', { name: 'Trạng thái giải pháp' })).toHaveValue(
+      'SUSP – KPSC có thay linh kiện',
     );
 
     // Check no horizontal scroll at 360x740 too
@@ -166,6 +180,11 @@ test.describe('KTV mobile workflow (TK-06, TK-07)', () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await completeBtn.click();
     await expect(page.getByTestId('ktv-detail-status')).toContainText('Đã xử lý');
+
+    // In SOLVED, SIGN must NOT be duplicated in "Thao tác khác" (lives in SignStatusList)
+    await expect(
+      page.getByTestId('ktv-secondary-actions').getByRole('button', { name: 'Ký xác nhận' }),
+    ).toHaveCount(0);
 
     // Attempt SUBMIT before signing -> shows missing signatures alert with button to sign
     const submitBtn = page.getByTestId('ktv-primary-action');
@@ -193,19 +212,191 @@ test.describe('KTV mobile workflow (TK-06, TK-07)', () => {
     await page.getByRole('button', { name: 'Xong' }).click();
     await expect(page.getByText('Cán bộ chi nhánh đã ký')).toBeVisible();
 
-    // Submit for approval -> APPROVAL, read-only detail, no ticket action buttons
+    // Submit for approval -> APPROVAL, read-only detail (form, parts, photos, signs, no action buttons)
     await submitBtn.click();
     await expect(page.getByTestId('ktv-detail-status')).toContainText('Chờ duyệt');
+    await expect(page.getByTestId('ktv-approval-readonly-notice')).toBeVisible();
     await expect(page.getByTestId('ktv-primary-action')).toHaveCount(0);
     await expect(page.getByTestId('ktv-secondary-actions')).toHaveCount(0);
     await expect(page.getByTestId('sign-btn-ENG')).toHaveCount(0);
     await expect(page.getByTestId('sign-btn-CUSTOMER')).toHaveCount(0);
+
+    // Verify ProcessForm, PartsEditor, and PhotoPicker are strictly read-only in APPROVAL
+    const processCard = page.getByTestId('ktv-process-form');
+    await expect(processCard.locator('textarea, input')).toHaveCount(0);
+    await expect(processCard).toContainText(problemText);
+    await expect(processCard).toContainText(serviceText);
+    await expect(processCard).toContainText('THF – Lỗi phần cứng');
+    await expect(processCard).toContainText('SUSP – KPSC có thay linh kiện');
+
+    await expect(partsEditor.getByRole('button')).toHaveCount(0);
+    await expect(partsEditor.getByTestId('part-item-SP-CR-101')).toBeVisible();
+
+    const photoCard = page.getByTestId('ktv-photo-picker');
+    await expect(photoCard.getByRole('button')).toHaveCount(0);
+    await expect(photoCard.locator('[data-testid^="attached-photo-"]')).toHaveCount(2);
 
     // Go back to My Tickets -> ticket is no longer in open list
     await page.getByRole('link', { name: 'Quay lại danh sách việc' }).click();
     await expect(page).toHaveURL('/viec-cua-toi');
     await expect(page.locator(`[data-ticket-no="${ticketNo}"]`)).toHaveCount(0);
     await expectNoHorizontalScroll(page);
+  });
+
+  test('handles 422 MISSING_SIGNATURES and MISSING_FIELDS from API with stale local data', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await loginAs(page, 'ktv.mb2');
+    await resetDemo(page);
+
+    // Open REJECTED_1 (already has both field signs and 4 processing fields)
+    await page.goto(`/viec-cua-toi/${DEMO_TICKET_IDS.REJECTED_1}`);
+    await expect(page.getByTestId('ktv-detail-status')).toContainText('Bị trả lại');
+
+    // 1) Keep valid local draft in REJECTED, intercept window.fetch on transition to return 422 MISSING_FIELDS
+    const customServiceText = 'Bản nháp chi tiết xử lý cần giữ nguyên khi gặp 422';
+    await page.getByLabel('Chi tiết xử lý').fill(customServiceText);
+
+    await page.evaluate((ticketId) => {
+      const origFetch = window.fetch.bind(window);
+      let injected = false;
+      window.fetch = async (input, init) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (!injected && url.endsWith(`/api/v1/tickets/${ticketId}/transition`)) {
+          injected = true;
+          return new Response(
+            JSON.stringify({
+              code: 'MISSING_FIELDS',
+              message: 'Missing required fields',
+              details: { fields: ['service_details'] },
+            }),
+            { status: 422, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return origFetch(input, init);
+      };
+    }, DEMO_TICKET_IDS.REJECTED_1);
+
+    await page.getByTestId('ktv-primary-action').click();
+
+    const missingFieldsAlert = page.getByRole('alert', { name: 'Chưa đủ thông tin xử lý' });
+    await expect(missingFieldsAlert).toBeVisible();
+    await expect(missingFieldsAlert).toContainText('Chi tiết xử lý');
+    await expect(page.getByLabel('Chi tiết xử lý')).toHaveAttribute('aria-invalid', 'true');
+    await expect(page.getByLabel('Chi tiết xử lý')).toHaveValue(customServiceText);
+
+    // Let RECOMPLETE succeed -> SOLVED (locally still shows both ENG and CUSTOMER signs)
+    await page.getByTestId('ktv-primary-action').click();
+    await expect(page.getByTestId('ktv-detail-status')).toContainText('Đã xử lý');
+    await expect(page.getByText('KTV đã ký')).toBeVisible();
+    await expect(page.getByText('Cán bộ chi nhánh đã ký')).toBeVisible();
+
+    // 2) Mutate vpm-mock-db directly (without reloading) so MSW returns a real 422 MISSING_SIGNATURES
+    //    for FIELD_CUSTOMER while UI still shows stale local signs
+    await page.evaluate((ticketId) => {
+      const raw = window.localStorage.getItem('vpm-mock-db');
+      if (!raw) {
+        throw new Error('vpm-mock-db missing');
+      }
+      const parsed = JSON.parse(raw) as {
+        data: {
+          tickets: Array<{
+            id: number;
+            signs: Array<{ stage: string; signer_type: string; invalidated_at: string | null }>;
+          }>;
+        };
+      };
+      const target = parsed.data.tickets.find((t) => t.id === ticketId);
+      if (!target) {
+        throw new Error('Target ticket missing');
+      }
+      for (const s of target.signs) {
+        if (s.stage === 'SOLVED' && s.signer_type === 'CUSTOMER') {
+          s.invalidated_at = '2026-12-14T15:01:00+07:00';
+        }
+      }
+      window.localStorage.setItem('vpm-mock-db', JSON.stringify(parsed));
+    }, DEMO_TICKET_IDS.REJECTED_1);
+
+    await page.getByTestId('ktv-primary-action').click();
+    const missingSigAlert = page.getByRole('alert', { name: 'Chưa đủ chữ ký hiện trường' });
+    await expect(missingSigAlert).toBeVisible();
+    await expect(missingSigAlert).toContainText('Chữ ký cán bộ chi nhánh');
+    await expect(missingSigAlert).not.toContainText('Còn thiếu: .');
+
+    await page.getByRole('button', { name: 'Đi tới ô ký' }).click();
+    await expect(page.getByText('Ký xác nhận – Cán bộ chi nhánh')).toBeVisible();
+  });
+
+  test('locks edits during save-transition and blocks double photo pick', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await loginAs(page, 'ktv.mb2');
+    await resetDemo(page);
+
+    await page.goto(`/viec-cua-toi/${DEMO_TICKET_IDS.REJECTED_1}`);
+    await expect(page.getByTestId('ktv-detail-status')).toContainText('Bị trả lại');
+
+    // Wrap window.fetch to delay POST /files and pause PUT /tickets/:id on demand
+    await page.evaluate((ticketId) => {
+      const w = window as unknown as {
+        __photoPostCount: number;
+        __putStarted: boolean;
+        __releasePut: (() => void) | null;
+      };
+      w.__photoPostCount = 0;
+      w.__putStarted = false;
+      w.__releasePut = null;
+
+      const origFetch = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (method === 'POST' && url.endsWith(`/api/v1/tickets/${ticketId}/files`)) {
+          w.__photoPostCount += 1;
+          await new Promise((r) => setTimeout(r, 250));
+        }
+        if (method === 'PUT' && url.endsWith(`/api/v1/tickets/${ticketId}`)) {
+          w.__putStarted = true;
+          await new Promise<void>((resolve) => {
+            w.__releasePut = resolve;
+          });
+        }
+        return origFetch(input, init);
+      };
+    }, DEMO_TICKET_IDS.REJECTED_1);
+
+    // 1) Rapid double-pick in PhotoSource: second button disables immediately and only 1 POST fires
+    await page.getByRole('button', { name: 'Chụp ảnh' }).click();
+    const photo1 = page.locator('[data-demo-photo="anh-1"]');
+    const photo2 = page.locator('[data-demo-photo="anh-2"]');
+    await expect(photo1).toBeVisible();
+    await photo1.click();
+    await expect(photo2).toBeDisabled();
+    await expect(page.locator('[data-testid="attached-photo-anh-1"]')).toBeVisible();
+
+    const photoPostCount = await page.evaluate(
+      () => (window as unknown as { __photoPostCount: number }).__photoPostCount,
+    );
+    expect(photoPostCount).toBe(1);
+
+    // 2) In-flight PUT -> transition locks ProcessForm inputs and primary button
+    const primaryBtn = page.getByTestId('ktv-primary-action');
+    await primaryBtn.click();
+    await page.waitForFunction(
+      () => (window as unknown as { __putStarted: boolean }).__putStarted === true,
+    );
+
+    await expect(page.getByLabel('Mô tả vấn đề')).toBeDisabled();
+    await expect(page.getByLabel('Chi tiết xử lý')).toBeDisabled();
+    await expect(primaryBtn).toBeDisabled();
+
+    await page.evaluate(() => {
+      (window as unknown as { __releasePut: (() => void) | null }).__releasePut?.();
+    });
+    await expect(page.getByTestId('ktv-detail-status')).toContainText('Đã xử lý');
   });
 
   test('allows editing and resubmitting REJECTED ticket without re-signing', async ({ page }) => {
@@ -218,6 +409,9 @@ test.describe('KTV mobile workflow (TK-06, TK-07)', () => {
     await expect(page.getByRole('alert', { name: 'Ticket bị trả lại' })).toBeVisible();
     await expect(page.getByText('KTV đã ký')).toBeVisible();
     await expect(page.getByText('Cán bộ chi nhánh đã ký')).toBeVisible();
+    await expect(
+      page.getByTestId('ktv-secondary-actions').getByRole('button', { name: 'Ký lại chữ ký' }),
+    ).toHaveCount(0);
 
     const detailsInput = page.getByLabel('Chi tiết xử lý');
     await detailsInput.fill('Cập nhật bổ sung ảnh hiện trường và kiểm tra lại toàn bộ cảm biến');
@@ -234,6 +428,62 @@ test.describe('KTV mobile workflow (TK-06, TK-07)', () => {
     await expect(submitBtn).toHaveText('Gửi duyệt');
     await submitBtn.click();
     await expect(page.getByTestId('ktv-detail-status')).toContainText('Chờ duyệt');
+    await expectNoHorizontalScroll(page);
+  });
+
+  test('loads additional pages with Tải thêm button when engineer has more than 50 open tickets', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await loginAs(page, 'ktv.mb1');
+    await resetDemo(page);
+
+    // Clone tickets in vpm-mock-db so ktv.mb1 (user_id 3) has 55 open tickets
+    await page.evaluate(() => {
+      const raw = window.localStorage.getItem('vpm-mock-db');
+      if (!raw) {
+        throw new Error('vpm-mock-db missing');
+      }
+      const parsed = JSON.parse(raw) as {
+        data: {
+          tickets: Array<Record<string, unknown>>;
+        };
+      };
+      const base =
+        parsed.data.tickets.find((t) => t['engineer_id'] === 3 && t['status'] === 'ASSIGN') ??
+        parsed.data.tickets.find((t) => t['engineer_id'] === 3);
+      if (!base) {
+        throw new Error('Base ticket for ktv.mb1 not found');
+      }
+      const clones: Array<Record<string, unknown>> = [];
+      for (let i = 1; i <= 55; i += 1) {
+        const day = String(1 + (i % 12)).padStart(2, '0');
+        const seq = String(1000 + i).padStart(4, '0');
+        clones.push({
+          ...structuredClone(base),
+          id: 500 + i,
+          ticket_no: `T202612${day}${seq}`,
+          status: 'ASSIGN',
+          engineer_id: 3,
+          slm_appointment_time: null,
+          call_in_time: `2026-12-${day}T09:${String(i % 60).padStart(2, '0')}:00+07:00`,
+        });
+      }
+      parsed.data.tickets = clones;
+      window.localStorage.setItem('vpm-mock-db', JSON.stringify(parsed));
+    });
+
+    await page.reload();
+    await expect(page.getByText('55 việc đang mở')).toBeVisible();
+    await expect(page.locator('[data-ticket-no]')).toHaveCount(50);
+
+    const loadMoreBtn = page.getByTestId('ktv-load-more');
+    await expect(loadMoreBtn).toBeVisible();
+    await expectTouchTarget(loadMoreBtn, 48);
+    await loadMoreBtn.click();
+
+    await expect(page.locator('[data-ticket-no]')).toHaveCount(55);
+    await expect(loadMoreBtn).toHaveCount(0);
     await expectNoHorizontalScroll(page);
   });
 

@@ -12,10 +12,15 @@ import {
   Title,
 } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
-import { IconAlertTriangle, IconArrowLeft, IconPencil, IconPhoneCall } from '@tabler/icons-react';
+import {
+  IconAlertTriangle,
+  IconArrowLeft,
+  IconInfoCircle,
+  IconPencil,
+  IconPhoneCall,
+} from '@tabler/icons-react';
 import {
   ApiRequestError,
-  MASKED_PHONE_RE,
   type SignFieldInput,
   type TicketDetail,
   type TransitionTargetStatus,
@@ -26,6 +31,7 @@ import {
   canTransition,
   missingProcessFields,
   missingSignatures,
+  PROCESS_FIELDS,
   type MissingSignature,
   type ProcessField,
   type RuleActor,
@@ -93,31 +99,46 @@ const OFFICIAL_ONLY_BUTTONS: ReadonlySet<TicketButton> = new Set([
   'CALL_BRANCH',
 ]);
 
-const PROCESSING_VISIBLE_STATUSES: ReadonlySet<TicketStatus> = new Set([
-  'SOLVING',
-  'SOLVED',
-  'REJECTED',
-  'APPROVAL',
-  'SUCCESS',
-]);
-
-const SIGN_VISIBLE_STATUSES: ReadonlySet<TicketStatus> = new Set([
-  'SOLVED',
-  'REJECTED',
-  'APPROVAL',
-  'SUCCESS',
-]);
-
-const CALL_BRANCH_STATUSES: ReadonlySet<TicketStatus> = new Set([
-  'ASSIGN',
-  'RECEIVING',
-  'STARTOFF',
+const PROCESS_FIELD_SET: ReadonlySet<string> = new Set(PROCESS_FIELDS);
+const MISSING_SIGNATURE_SET: ReadonlySet<string> = new Set([
+  'FIELD_ENG',
+  'FIELD_CUSTOMER',
+  'APPROVAL_CUSTOMER',
 ]);
 
 type ActionBanner =
   | { kind: 'missing-fields'; fields: ProcessField[] }
   | { kind: 'missing-signatures'; missing: MissingSignature[] }
   | { kind: 'api-error'; code: string };
+
+function extractMissingFields(err: ApiRequestError, fallback: ProcessField[]): ProcessField[] {
+  const raw = err.details?.['fields'];
+  if (Array.isArray(raw)) {
+    const parsed = raw.filter(
+      (v): v is ProcessField => typeof v === 'string' && PROCESS_FIELD_SET.has(v),
+    );
+    if (parsed.length > 0) {
+      return parsed;
+    }
+  }
+  return fallback;
+}
+
+function extractMissingSignatures(
+  err: ApiRequestError,
+  fallback: MissingSignature[],
+): MissingSignature[] {
+  const raw = err.details?.['missing'];
+  if (Array.isArray(raw)) {
+    const parsed = raw.filter(
+      (v): v is MissingSignature => typeof v === 'string' && MISSING_SIGNATURE_SET.has(v),
+    );
+    if (parsed.length > 0) {
+      return parsed;
+    }
+  }
+  return fallback;
+}
 
 function parseTicketId(raw: string | undefined): number | null {
   if (!raw || !/^[1-9]\d*$/.test(raw)) {
@@ -154,6 +175,7 @@ export function MyTicketDetailPage() {
 
   const firstInputRef = useRef<HTMLTextAreaElement | null>(null);
   const actionBannerRef = useRef<HTMLDivElement | null>(null);
+  const primaryLockRef = useRef(false);
   const signIdemRef = useRef<{ fingerprint: string; key: string } | null>(null);
 
   const [draftState, setDraftState] = useState<{
@@ -163,6 +185,7 @@ export function MyTicketDetailPage() {
   } | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<ProcessField, string>>>({});
   const [actionBanner, setActionBanner] = useState<ActionBanner | null>(null);
+  const [isPrimarySaving, setIsPrimarySaving] = useState(false);
 
   const [signModalOpen, setSignModalOpen] = useState(false);
   const [signModalSigner, setSignModalSigner] = useState<'ENG' | 'CUSTOMER'>('ENG');
@@ -172,7 +195,6 @@ export function MyTicketDetailPage() {
   const [signerFieldErrors, setSignerFieldErrors] = useState<{
     name?: string;
     position?: string;
-    phone?: string;
   }>({});
   const [signModalError, setSignModalError] = useState<string | null>(null);
 
@@ -196,8 +218,15 @@ export function MyTicketDetailPage() {
       ? draftState.values
       : serverFormValues;
 
+  const showActionBanner = (banner: ActionBanner) => {
+    setActionBanner(banner);
+    requestAnimationFrame(() => {
+      actionBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  };
+
   const handleFormChange = (next: ProcessFormValues) => {
-    if (!ticket) {
+    if (!ticket || isPrimarySaving) {
       return;
     }
     setDraftState({ ticketId: ticket.id, status: ticket.status, values: next });
@@ -315,19 +344,39 @@ export function MyTicketDetailPage() {
 
   const primaryButton = availableButtons.find((b) => b in PRIMARY_TRANSITION_MAP) ?? null;
 
-  // Mỗi thao tác chỉ hiện một lần: ADD_PART nằm trong PartsEditor, TAKE_PHOTO nằm trong PhotoPicker
+  const canEditProcess = availableButtons.includes('COMPLETE') || availableButtons.includes('EDIT');
+  const canEditParts = availableButtons.includes('ADD_PART') || availableButtons.includes('EDIT');
+  const canEditPhotos = availableButtons.includes('TAKE_PHOTO');
+  const canSignField = availableButtons.includes('SIGN') || availableButtons.includes('RESIGN');
+  const showTmsClosedBanner = availableButtons.includes('CALL_BRANCH');
+
+  // Mỗi thao tác chỉ hiện một lần: ADD_PART ở PartsEditor, TAKE_PHOTO ở PhotoPicker, SIGN/RESIGN ở SignStatusList
   const secondaryButtons = availableButtons.filter(
-    (b) => b !== primaryButton && b !== 'ADD_PART' && b !== 'TAKE_PHOTO',
+    (b) =>
+      b !== primaryButton &&
+      b !== 'ADD_PART' &&
+      b !== 'TAKE_PHOTO' &&
+      b !== 'SIGN' &&
+      b !== 'RESIGN',
   );
 
-  const isEditingStatus =
-    (ticket.status === 'SOLVING' || ticket.status === 'REJECTED') && availableButtons.length > 0;
-  const showProcessingSections = PROCESSING_VISIBLE_STATUSES.has(ticket.status);
-  const showSignSection = SIGN_VISIBLE_STATUSES.has(ticket.status);
-  const canSignField =
-    (ticket.status === 'SOLVED' || ticket.status === 'REJECTED') &&
-    ticket.signature_stage !== 'AT_APPROVAL' &&
-    (availableButtons.includes('SIGN') || availableButtons.includes('RESIGN'));
+  const hasExistingProcessData =
+    ticket.problem_description !== null ||
+    ticket.service_details !== null ||
+    ticket.fault_cause !== null ||
+    ticket.solution_status !== null ||
+    ticket.parts.length > 0 ||
+    ticket.files.length > 0 ||
+    ticket.completion_time !== null;
+  const showProcessingSections =
+    canEditProcess || canEditParts || canEditPhotos || hasExistingProcessData;
+
+  const showSignSection =
+    canSignField ||
+    ticket.signs.length > 0 ||
+    ticket.completion_time !== null ||
+    ticket.submitted_at !== null ||
+    ticket.approved_at !== null;
 
   const openSignModal = (signerType: 'ENG' | 'CUSTOMER') => {
     setSignModalError(null);
@@ -352,8 +401,7 @@ export function MyTicketDetailPage() {
     signIdemRef.current = null;
   };
 
-  const openNextMissingSignOrScroll = () => {
-    const missing = missingSignatures(ruleTicket, 'APPROVAL');
+  const openMissingSignFrom = (missing: readonly MissingSignature[]) => {
     if (missing.includes('FIELD_ENG')) {
       openSignModal('ENG');
       return;
@@ -372,7 +420,7 @@ export function MyTicketDetailPage() {
     setSignModalError(null);
 
     if (signModalSigner === 'CUSTOMER') {
-      const nextErrors: { name?: string; position?: string; phone?: string } = {};
+      const nextErrors: { name?: string; position?: string } = {};
       const trimmedName = signerName.trim();
       const trimmedPosition = signerPosition.trim();
       const trimmedPhone = signerPhone.trim();
@@ -382,9 +430,6 @@ export function MyTicketDetailPage() {
       }
       if (!trimmedPosition) {
         nextErrors.position = t('ktv:signatures.signerPositionRequired');
-      }
-      if (trimmedPhone && !MASKED_PHONE_RE.test(trimmedPhone)) {
-        nextErrors.phone = t('ktv:signatures.signerPhoneInvalid');
       }
 
       if (Object.keys(nextErrors).length > 0) {
@@ -433,6 +478,9 @@ export function MyTicketDetailPage() {
   };
 
   const handleSecondaryClick = (btn: TicketButton) => {
+    if (isPrimarySaving) {
+      return;
+    }
     if (OFFICIAL_ONLY_BUTTONS.has(btn)) {
       notifications.show({
         message: t('ktv:detail.officialOnly'),
@@ -443,19 +491,20 @@ export function MyTicketDetailPage() {
     if (btn === 'EDIT') {
       document.getElementById('process-form')?.scrollIntoView({ behavior: 'smooth' });
       firstInputRef.current?.focus();
-      return;
-    }
-    if (btn === 'SIGN') {
-      openNextMissingSignOrScroll();
-      return;
-    }
-    if (btn === 'RESIGN') {
-      document.getElementById('sign-section')?.scrollIntoView({ behavior: 'smooth' });
     }
   };
 
+  const applyMissingFieldsError = (fields: ProcessField[]) => {
+    const nextErrors: Partial<Record<ProcessField, string>> = {};
+    for (const field of fields) {
+      nextErrors[field] = t('ktv:process.requiredError');
+    }
+    setFieldErrors(nextErrors);
+    showActionBanner({ kind: 'missing-fields', fields });
+  };
+
   const handlePrimaryAction = async () => {
-    if (!primaryButton) {
+    if (!primaryButton || primaryLockRef.current) {
       return;
     }
     const targetStatus = PRIMARY_TRANSITION_MAP[primaryButton];
@@ -468,42 +517,55 @@ export function MyTicketDetailPage() {
     if (primaryButton === 'COMPLETE' || primaryButton === 'RECOMPLETE') {
       const missing = missingProcessFields(formValues);
       if (missing.length > 0) {
-        const nextErrors: Partial<Record<ProcessField, string>> = {};
-        for (const field of missing) {
-          nextErrors[field] = t('ktv:process.requiredError');
+        applyMissingFieldsError(missing);
+        return;
+      }
+
+      // Giữ bản nháp rõ ràng khi tải lại chi tiết nếu gặp lỗi 422 từ API
+      setDraftState({ ticketId: ticket.id, status: ticket.status, values: formValues });
+      primaryLockRef.current = true;
+      setIsPrimarySaving(true);
+      try {
+        try {
+          await updateTicketMutation.mutateAsync({
+            id: ticket.id,
+            input: {
+              problem_description: formValues.problem_description.trim() || null,
+              service_details: formValues.service_details.trim() || null,
+              fault_cause: formValues.fault_cause,
+              solution_status: formValues.solution_status,
+            },
+          });
+        } catch (err) {
+          if (err instanceof ApiRequestError && err.code === 'MISSING_FIELDS') {
+            applyMissingFieldsError(extractMissingFields(err, missingNow));
+            void refetch();
+            return;
+          }
+          const code = err instanceof ApiRequestError ? err.code : 'UNKNOWN';
+          showActionBanner({ kind: 'api-error', code });
+          return;
         }
-        setFieldErrors(nextErrors);
-        setActionBanner({ kind: 'missing-fields', fields: missing });
-        document.getElementById('process-form')?.scrollIntoView({ behavior: 'smooth' });
-        return;
-      }
 
-      try {
-        await updateTicketMutation.mutateAsync({
-          id: ticket.id,
-          input: {
-            problem_description: formValues.problem_description.trim() || null,
-            service_details: formValues.service_details.trim() || null,
-            fault_cause: formValues.fault_cause,
-            solution_status: formValues.solution_status,
-          },
-        });
-      } catch (err) {
-        const code = err instanceof ApiRequestError ? err.code : 'UNKNOWN';
-        setActionBanner({ kind: 'api-error', code });
-        return;
-      }
-
-      try {
-        await transitionMutation.mutateAsync({
-          id: ticket.id,
-          input: { to: 'SOLVED' },
-        });
-        setFieldErrors({});
-        setDraftState(null);
-      } catch (err) {
-        const code = err instanceof ApiRequestError ? err.code : 'UNKNOWN';
-        setActionBanner({ kind: 'api-error', code });
+        try {
+          await transitionMutation.mutateAsync({
+            id: ticket.id,
+            input: { to: 'SOLVED' },
+          });
+          setFieldErrors({});
+          setDraftState(null);
+        } catch (err) {
+          if (err instanceof ApiRequestError && err.code === 'MISSING_FIELDS') {
+            applyMissingFieldsError(extractMissingFields(err, missingNow));
+            void refetch();
+            return;
+          }
+          const code = err instanceof ApiRequestError ? err.code : 'UNKNOWN';
+          showActionBanner({ kind: 'api-error', code });
+        }
+      } finally {
+        primaryLockRef.current = false;
+        setIsPrimarySaving(false);
       }
       return;
     }
@@ -512,21 +574,20 @@ export function MyTicketDetailPage() {
       const check = canTransition(ruleTicket, ruleActor, 'APPROVAL');
       if (!check.ok) {
         if (check.reason === 'MISSING_FIELDS') {
-          setActionBanner({ kind: 'missing-fields', fields: missingNow });
+          applyMissingFieldsError(missingNow);
           return;
         }
         if (check.reason === 'MISSING_SIGNATURES') {
           const missing = missingSignatures(ruleTicket, 'APPROVAL');
-          setActionBanner({ kind: 'missing-signatures', missing });
-          requestAnimationFrame(() => {
-            actionBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          });
+          showActionBanner({ kind: 'missing-signatures', missing });
           return;
         }
-        setActionBanner({ kind: 'api-error', code: check.reason });
+        showActionBanner({ kind: 'api-error', code: check.reason });
         return;
       }
 
+      primaryLockRef.current = true;
+      setIsPrimarySaving(true);
       try {
         const updated = await transitionMutation.mutateAsync({
           id: ticket.id,
@@ -545,22 +606,32 @@ export function MyTicketDetailPage() {
       } catch (err) {
         if (err instanceof ApiRequestError) {
           if (err.code === 'MISSING_SIGNATURES') {
-            const missing = missingSignatures(ruleTicket, 'APPROVAL');
-            setActionBanner({ kind: 'missing-signatures', missing });
+            const missing = extractMissingSignatures(
+              err,
+              missingSignatures(ruleTicket, 'APPROVAL'),
+            );
+            showActionBanner({ kind: 'missing-signatures', missing });
+            void refetch();
             return;
           }
           if (err.code === 'MISSING_FIELDS') {
-            setActionBanner({ kind: 'missing-fields', fields: missingNow });
+            applyMissingFieldsError(extractMissingFields(err, missingNow));
+            void refetch();
             return;
           }
-          setActionBanner({ kind: 'api-error', code: err.code });
+          showActionBanner({ kind: 'api-error', code: err.code });
         } else {
-          setActionBanner({ kind: 'api-error', code: 'UNKNOWN' });
+          showActionBanner({ kind: 'api-error', code: 'UNKNOWN' });
         }
+      } finally {
+        primaryLockRef.current = false;
+        setIsPrimarySaving(false);
       }
       return;
     }
 
+    primaryLockRef.current = true;
+    setIsPrimarySaving(true);
     try {
       await transitionMutation.mutateAsync({
         id: ticket.id,
@@ -568,14 +639,16 @@ export function MyTicketDetailPage() {
       });
     } catch (err) {
       const code = err instanceof ApiRequestError ? err.code : 'UNKNOWN';
-      setActionBanner({ kind: 'api-error', code });
+      showActionBanner({ kind: 'api-error', code });
+    } finally {
+      primaryLockRef.current = false;
+      setIsPrimarySaving(false);
     }
   };
 
-  const isMutatingPrimary = updateTicketMutation.isPending || transitionMutation.isPending;
+  const isMutatingPrimary =
+    isPrimarySaving || updateTicketMutation.isPending || transitionMutation.isPending;
   const rejectionInfo = ticket.status === 'REJECTED' ? getLatestRejectionNote(ticket) : null;
-  const showTmsClosedBanner =
-    ticket.tms_closed_at !== null && CALL_BRANCH_STATUSES.has(ticket.status);
   const dash = t('ticket:emptyValue');
 
   const inputStyles = {
@@ -652,6 +725,29 @@ export function MyTicketDetailPage() {
           </Text>
         </Stack>
       </Card>
+
+      {ticket.status === 'APPROVAL' ? (
+        <Alert
+          data-testid="ktv-approval-readonly-notice"
+          radius="md"
+          icon={<IconInfoCircle size={18} aria-hidden="true" />}
+          styles={{
+            root: {
+              backgroundColor: tokens.components['alert-info'].backgroundColor,
+              color: tokens.components['alert-info'].textColor,
+              padding: tokens.components['alert-info'].padding,
+            },
+            message: { color: tokens.components['alert-info'].textColor },
+            icon: { color: tokens.components['alert-info'].textColor },
+          }}
+        >
+          <Text style={{ fontSize: tokens.typography['body-md'].fontSize }}>
+            {ticket.signature_stage === 'BEFORE_SUBMIT'
+              ? t('ktv:detail.approvalReadOnlyBeforeSubmit')
+              : t('ktv:detail.approvalReadOnlyBankSign')}
+          </Text>
+        </Alert>
+      ) : null}
 
       {ticket.status === 'REJECTED' ? (
         <Alert
@@ -736,18 +832,22 @@ export function MyTicketDetailPage() {
         >
           {actionBanner.kind === 'missing-fields' ? (
             <Text style={{ fontSize: tokens.typography['body-md'].fontSize }}>
-              {t('ktv:detail.missingFieldsList', {
-                fields: actionBanner.fields.map((f) => t(`ticket:fields.${f}`)).join(', '),
-              })}
+              {actionBanner.fields.length > 0
+                ? t('ktv:detail.missingFieldsList', {
+                    fields: actionBanner.fields.map((f) => t(`ticket:fields.${f}`)).join(', '),
+                  })
+                : t('errors:MISSING_FIELDS')}
             </Text>
           ) : actionBanner.kind === 'missing-signatures' ? (
             <Stack gap="sm">
               <Text style={{ fontSize: tokens.typography['body-md'].fontSize }}>
-                {t('ktv:detail.missingSignaturesList', {
-                  items: actionBanner.missing
-                    .map((m) => t(`ktv:signatures.missingLabels.${m}`))
-                    .join(', '),
-                })}
+                {actionBanner.missing.length > 0
+                  ? t('ktv:detail.missingSignaturesList', {
+                      items: actionBanner.missing
+                        .map((m) => t(`ktv:signatures.missingLabels.${m}`))
+                        .join(', '),
+                    })
+                  : t('errors:MISSING_SIGNATURES')}
               </Text>
               {canSignField ? (
                 <Button
@@ -756,7 +856,7 @@ export function MyTicketDetailPage() {
                   className="vpm-touch-control"
                   leftSection={<IconPencil size={16} aria-hidden="true" />}
                   style={{ alignSelf: 'flex-start' }}
-                  onClick={openNextMissingSignOrScroll}
+                  onClick={() => openMissingSignFrom(actionBanner.missing)}
                 >
                   {t('ktv:detail.goToSign')}
                 </Button>
@@ -935,15 +1035,26 @@ export function MyTicketDetailPage() {
         <>
           <ProcessForm
             values={formValues}
-            readOnly={!isEditingStatus}
+            readOnly={!canEditProcess}
+            disabled={isMutatingPrimary}
             fieldErrors={fieldErrors}
             firstInputRef={firstInputRef}
             onChange={handleFormChange}
           />
 
-          <PartsEditor ticketId={ticket.id} parts={ticket.parts} editable={isEditingStatus} />
+          <PartsEditor
+            ticketId={ticket.id}
+            parts={ticket.parts}
+            editable={canEditParts}
+            disabled={isMutatingPrimary}
+          />
 
-          <PhotoPicker ticketId={ticket.id} files={ticket.files} editable={isEditingStatus} />
+          <PhotoPicker
+            ticketId={ticket.id}
+            files={ticket.files}
+            editable={canEditPhotos}
+            disabled={isMutatingPrimary}
+          />
         </>
       ) : null}
 
@@ -981,6 +1092,7 @@ export function MyTicketDetailPage() {
                   type="button"
                   variant="outline"
                   className="vpm-touch-control"
+                  disabled={isMutatingPrimary}
                   onClick={() => handleSecondaryClick(btn)}
                 >
                   {t(`ticket:buttons.${btn}`)}
@@ -1035,6 +1147,7 @@ export function MyTicketDetailPage() {
         <SubmitBar
           label={t(`ticket:buttons.${primaryButton}`)}
           loading={isMutatingPrimary}
+          disabled={isMutatingPrimary}
           onClick={() => {
             void handlePrimaryAction();
           }}
@@ -1084,6 +1197,7 @@ export function MyTicketDetailPage() {
                   placeholder={t('ktv:signatures.signerNamePlaceholder')}
                   value={signerName}
                   error={signerFieldErrors.name}
+                  disabled={signFieldMutation.isPending}
                   withAsterisk
                   classNames={{ input: 'vpm-touch-input' }}
                   styles={inputStyles}
@@ -1099,6 +1213,7 @@ export function MyTicketDetailPage() {
                   placeholder={t('ktv:signatures.signerPositionPlaceholder')}
                   value={signerPosition}
                   error={signerFieldErrors.position}
+                  disabled={signFieldMutation.isPending}
                   withAsterisk
                   classNames={{ input: 'vpm-touch-input' }}
                   styles={inputStyles}
@@ -1113,12 +1228,11 @@ export function MyTicketDetailPage() {
                   label={t('ktv:signatures.signerPhoneLabel')}
                   placeholder={t('ktv:signatures.signerPhonePlaceholder')}
                   value={signerPhone}
-                  error={signerFieldErrors.phone}
+                  disabled={signFieldMutation.isPending}
                   classNames={{ input: 'vpm-touch-input' }}
                   styles={inputStyles}
                   onChange={(event) => {
                     setSignerPhone(event.currentTarget.value);
-                    setSignerFieldErrors((prev) => ({ ...prev, phone: undefined }));
                   }}
                 />
               </Stack>
