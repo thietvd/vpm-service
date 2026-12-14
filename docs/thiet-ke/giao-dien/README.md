@@ -7,3 +7,7 @@ Chưa có nội dung. Khi thiết kế giao diện của một giai đoạn, th�
 - `anh/` – ảnh mockup, wireframe (`.png`, `.svg`). Ảnh phải nằm trong kho để mọi agent đọc được; không chỉ để link công cụ thiết kế.
 
 Chỉ thiết kế màn hình của giai đoạn sắp làm.
+
+| Tài liệu | Nội dung | Trạng thái |
+|---|---|---|
+| [ban-mau-web.md](ban-mau-web.md) | Bản mẫu web dữ liệu tự dựng cho ban giám đốc chốt quy trình và giao diện; phần đầu của `apps/web` | Nháp 14/12/2026, chờ duyệt |
