@@ -44,22 +44,23 @@ export const SIGNATURE_PATH_RE = /^[MLQCZmlqcz0-9.,\s-]+$/;
 export const MAX_SIGNATURE_PATH_LENGTH = 20_000;
 
 const UNMASKED_PHONE_DIGITS_RE = /(?<!\d)\d{10,11}(?!\d)/;
-const AT_ADDRESS_RE = /([^\s@]+)@([^\s@]+)/gu;
-const TRAILING_PUNCT_RE = /[.,;:!?)\]}>"']+$/;
-const DOMAIN_HOST_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i;
+const HOST_PREFIX_RE = /^[\p{L}\p{N}.-]+/u;
+const DOMAIN_HOST_RE = /^[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+$/u;
 
 export function hasForbiddenContactData(text: string): boolean {
   if (UNMASKED_PHONE_DIGITS_RE.test(text)) {
     return true;
   }
-  AT_ADDRESS_RE.lastIndex = 0;
-  let match = AT_ADDRESS_RE.exec(text);
-  while (match !== null) {
-    const rawHost = (match[2] ?? '').replace(TRAILING_PUNCT_RE, '');
-    if (DOMAIN_HOST_RE.test(rawHost) && rawHost.toLowerCase() !== 'example.com') {
-      return true;
+  let atIdx = text.indexOf('@');
+  while (atIdx !== -1) {
+    const hostMatch = HOST_PREFIX_RE.exec(text.slice(atIdx + 1));
+    if (hostMatch) {
+      const host = hostMatch[0].replace(/\.+$/, '');
+      if (DOMAIN_HOST_RE.test(host) && host.toLowerCase() !== 'example.com') {
+        return true;
+      }
     }
-    match = AT_ADDRESS_RE.exec(text);
+    atIdx = text.indexOf('@', atIdx + 1);
   }
   return false;
 }
@@ -107,6 +108,9 @@ export function isValidSignaturePath(pathD: string): boolean {
   }
   const trimmed = pathD.trim();
   if (trimmed.length === 0 || !SIGNATURE_PATH_RE.test(trimmed)) {
+    return false;
+  }
+  if (trimmed[0] !== 'M' && trimmed[0] !== 'm') {
     return false;
   }
 
@@ -168,6 +172,9 @@ export function isValidSignaturePath(pathD: string): boolean {
       cmd = ch;
       pos += 1;
       if (cmd === 'Z' || cmd === 'z') {
+        if (!hasMove) {
+          return false;
+        }
         continue;
       }
       // Comma immediately after a command letter is invalid SVG path syntax
