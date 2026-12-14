@@ -22,6 +22,7 @@ import {
   type TicketType,
   type UserDto,
 } from '@vpm/shared';
+import { missingCreateFields } from '@vpm/ticket-rules';
 import { MOCK_ACCOUNTS } from './accounts';
 import { buildAlertEmailContent, buildManualQueueEmailContent } from './emails-sample';
 import {
@@ -330,11 +331,15 @@ function buildEquipment(
   const typeCounters: Record<string, number> = { VTM: 0, ATM: 0, CDM: 0, CRS: 0 };
 
   for (const station of stations) {
+    const stationSpec = STATION_SPECS.find((s) => s.id === station.id)!;
+    const regionTag = `-${stationSpec.code}-`;
     for (let i = 0; i < 20; i += 1) {
       const eqType = EQUIPMENT_TYPES[i % EQUIPMENT_TYPES.length]!;
       const customer = customers[i % customers.length]!;
-      const custBranches = branches.filter((b) => b.customer_id === customer.id);
-      const branch = custBranches[(station.id * 5 + i) % custBranches.length]!;
+      const custRegionBranches = branches.filter(
+        (b) => b.customer_id === customer.id && b.name.includes(regionTag),
+      );
+      const branch = custRegionBranches[i % custRegionBranches.length]!;
 
       const nextCount = (typeCounters[eqType] ?? 0) + 1;
       typeCounters[eqType] = nextCount;
@@ -384,6 +389,7 @@ interface BuildTicketSpec {
   receivingOverrideMs?: number;
   tmsClosedMs?: number | null;
   tower?: TicketTower | null;
+  faultLevel?: number | null;
   faultDescription: string;
   referenceNo: string | null;
   emailMessageId: number | null;
@@ -450,8 +456,9 @@ function createStoredTicket(spec: BuildTicketSpec): StoredTicket {
     spec.status === 'REJECTED' ? clamp((submittedMs ?? callInMs) + 25 * 60_000) : null;
   const discardedMs = spec.status === 'DISCARD' ? clamp(callInMs + 30 * 60_000) : null;
 
-  const coordUserId = 2;
-  const coordUserName = 'Điều phối viên Miền Bắc';
+  const isNorth = spec.equipment.station_id === 1;
+  const coordUserId = isNorth ? 2 : 1;
+  const coordUserName = isNorth ? 'Điều phối viên Miền Bắc' : 'Quản trị viên';
 
   const steps: TicketStep[] = [
     {
@@ -545,7 +552,7 @@ function createStoredTicket(spec: BuildTicketSpec): StoredTicket {
     });
   }
   if (approvedMs !== null) {
-    const isBankSign = spec.customerSignatureStage !== 'BEFORE_SUBMIT';
+    const isBankSign = spec.customerSignatureStage === 'BOTH';
     steps.push({
       status: 'SUCCESS',
       at: isoAt(approvedMs),
@@ -571,11 +578,12 @@ function createStoredTicket(spec: BuildTicketSpec): StoredTicket {
 
   const signs: TicketSign[] = [];
   if (spec.includeFieldSigns && completionMs !== null && spec.engineer) {
+    // Field signs recorded at SOLVED before first submission carry submission_no = 0
     signs.push({
       id: spec.nextSignId(),
       stage: 'SOLVED',
       signer_type: 'ENG',
-      submission_no: submissionNo > 0 ? 1 : 0,
+      submission_no: 0,
       signer_name: spec.engineer.full_name,
       signer_phone: spec.engineer.phone,
       signer_position: 'Kỹ thuật viên',
@@ -587,7 +595,7 @@ function createStoredTicket(spec: BuildTicketSpec): StoredTicket {
       id: spec.nextSignId(),
       stage: 'SOLVED',
       signer_type: 'CUSTOMER',
-      submission_no: submissionNo > 0 ? 1 : 0,
+      submission_no: 0,
       signer_name: `Cán bộ chi nhánh ${spec.id}`,
       signer_phone: maskedPhone(400 + spec.id),
       signer_position: 'Giao dịch viên',
@@ -630,11 +638,19 @@ function createStoredTicket(spec: BuildTicketSpec): StoredTicket {
     ? [{ id: spec.nextFileId(), kind: 'PHOTO' as const, sample: 'anh-1' as const }]
     : [];
 
-  const needsTower =
-    spec.ticketType === TICKET_TYPE.CORRECTIVE &&
-    (spec.equipment.equipment_type === 'VTM' ||
-      spec.equipment.equipment_type === 'CDM' ||
-      spec.equipment.equipment_type === 'CRS');
+  const contactName = `Cán bộ chi nhánh ${String(spec.id).padStart(2, '0')}`;
+  const needsTower = missingCreateFields(
+    {
+      equipment_id: spec.equipment.id,
+      station_id: spec.equipment.station_id,
+      contact_name: contactName,
+      ticket_type: spec.ticketType,
+      fault_description: spec.faultDescription,
+      equipment_type: spec.equipment.equipment_type,
+      tower: null,
+    },
+    { manual: false },
+  ).includes('tower');
 
   return {
     id: spec.id,
@@ -656,10 +672,15 @@ function createStoredTicket(spec: BuildTicketSpec): StoredTicket {
     commit_tat_hours: spec.ticketType === TICKET_TYPE.CORRECTIVE ? spec.slaTatHours : null,
     submission_no: submissionNo,
     reference_no: spec.referenceNo,
-    contact_name: `Cán bộ chi nhánh ${String(spec.id).padStart(2, '0')}`,
+    contact_name: contactName,
     contact_phone: maskedPhone(200 + spec.id),
     tower: spec.tower !== undefined ? spec.tower : needsTower ? 'LEFT' : null,
-    fault_level: spec.ticketType === TICKET_TYPE.CORRECTIVE ? (spec.id % 3) + 1 : null,
+    fault_level:
+      spec.faultLevel !== undefined
+        ? spec.faultLevel
+        : spec.ticketType === TICKET_TYPE.CORRECTIVE
+          ? (spec.id % 3) + 1
+          : null,
     fault_description: spec.faultDescription,
     call_in_time: isoAt(callInMs),
     slm_appointment_time:
@@ -878,7 +899,7 @@ export function seedData(seededAt: string): MockData {
     rejectNote: 'Vui lòng mô tả rõ bước kiểm tra đường truyền mạng',
   });
 
-  // 6: NEW_FROM_EMAIL (Ngân hàng A, NEW, from email, same day -> open non-overdue #1)
+  // 6: NEW_FROM_EMAIL (Ngân hàng A, NEW, from email, fault_level=3, same day -> open non-overdue #1)
   pushTicket({
     id: DEMO_TICKETS.NEW_FROM_EMAIL,
     equipment: vtm001,
@@ -889,6 +910,7 @@ export function seedData(seededAt: string): MockData {
     callInMs: seededMs - 1 * HOUR_MS,
     slmAppointmentMs: null,
     tower: 'LEFT',
+    faultLevel: 3,
     faultDescription: FAULT_DESCRIPTIONS[0],
     referenceNo: 'INC202612140006',
     emailMessageId: 1,
@@ -1037,9 +1059,10 @@ export function seedData(seededAt: string): MockData {
     });
   }
 
-  // 20..25: 6 SUCCESS tickets in North (id 20 is today so 'today' SUCCESS > 0; id 21 on VTM-001)
+  // 20..25: 6 SUCCESS tickets in North (only Bank A & Bank B so Bank C never reaches SUCCESS)
+  const northBankAB = northEqs.filter((e) => e.customer_id === 1 || e.customer_id === 2);
   for (let i = 0; i < 6; i += 1) {
-    const eq = i <= 1 ? vtm001 : northEqs[(i + 9) % northEqs.length]!;
+    const eq = i <= 1 ? vtm001 : northBankAB[(i + 2) % northBankAB.length]!;
     const eng = northEngs[(i + 1) % northEngs.length]!;
     const callInMs =
       i === 0 ? seededMs - 5 * HOUR_MS : seededMs - (7 + i * 3) * DAY_MS - 2 * HOUR_MS;
@@ -1092,7 +1115,8 @@ export function seedData(seededAt: string): MockData {
     includeFieldSigns: false,
   });
 
-  // 28..36: 9 tickets in Central (station 2)
+  // 28..36: 9 tickets in Central (station 2); SUCCESS uses Bank A signed by nganhang.a
+  const centralBankA = centralEqs.filter((e) => e.customer_id === 1);
   const regionalStatuses: TicketStatus[] = [
     'NEW',
     'ASSIGN',
@@ -1105,8 +1129,8 @@ export function seedData(seededAt: string): MockData {
     'SUCCESS',
   ];
   for (let i = 0; i < 9; i += 1) {
-    const eq = centralEqs[(i * 2) % centralEqs.length]!;
     const st = regionalStatuses[i]!;
+    const eq = st === 'SUCCESS' ? centralBankA[0]! : centralEqs[(i * 2) % centralEqs.length]!;
     const eng = st === 'NEW' ? null : centralEngs[i % centralEngs.length]!;
     const daysBack = rng.int(1, 25);
     pushTicket({
@@ -1127,10 +1151,11 @@ export function seedData(seededAt: string): MockData {
     });
   }
 
-  // 37..45: 9 tickets in South (station 3)
+  // 37..45: 9 tickets in South (station 3); SUCCESS uses Bank A signed by nganhang.a
+  const southBankA = southEqs.filter((e) => e.customer_id === 1);
   for (let i = 0; i < 9; i += 1) {
-    const eq = southEqs[(i * 2) % southEqs.length]!;
     const st = regionalStatuses[i]!;
+    const eq = st === 'SUCCESS' ? southBankA[0]! : southEqs[(i * 2) % southEqs.length]!;
     const eng = st === 'NEW' ? null : southEngs[i % southEngs.length]!;
     const daysBack = rng.int(1, 25);
     pushTicket({
@@ -1157,6 +1182,17 @@ export function seedData(seededAt: string): MockData {
 
   const addLinkedEmail = (emailId: number, ticketId: number) => {
     const t = ticketById.get(ticketId)!;
+    // Enforce bidirectional link between email and ticket
+    t.email_message_id = emailId;
+    t.source = 'EMAIL';
+    if (t.steps[0]) {
+      t.steps[0] = {
+        ...t.steps[0],
+        user_id: null,
+        user_name: null,
+        source: 'SYSTEM',
+      };
+    }
     const custSpec = CUSTOMER_SPECS.find((c) => c.id === t.customer_id)!;
     const content = buildAlertEmailContent({
       customerName: t.customer_name,
@@ -1247,6 +1283,13 @@ export function seedData(seededAt: string): MockData {
 
   return {
     session: null,
+    counters: {
+      ticket: tickets.length,
+      email: emails.length,
+      part: partSeq - 1,
+      file: fileSeq - 1,
+      sign: signSeq - 1,
+    },
     users,
     userBranches: {},
     stations,
