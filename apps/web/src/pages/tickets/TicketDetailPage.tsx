@@ -2,7 +2,6 @@ import { Button, Card, Group, Stack, Text, Title } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import { notifications } from '@mantine/notifications';
 import { IconArrowLeft, IconUserPlus, IconUsers } from '@tabler/icons-react';
-import type { TicketStatus } from '@vpm/shared';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate, useParams } from 'react-router';
@@ -11,7 +10,9 @@ import { LoadingState } from '../../components/LoadingState';
 import { TicketHistory } from '../../components/TicketHistory';
 import { TicketLogs } from '../../components/TicketLogs';
 import { useGetTicket } from '../../queries/tickets';
+import { useSession } from '../../session/useSession';
 import { tokens } from '../../theme/tokens.gen';
+import { getTicketCoordinatorActions } from './actions';
 import { AssignDialog } from './AssignDialog';
 import { Attachments } from './detail/Attachments';
 import { BasicInfo } from './detail/BasicInfo';
@@ -21,16 +22,6 @@ import { Pauses } from './detail/Pauses';
 import { Processing } from './detail/Processing';
 import { Review } from './detail/Review';
 import { SlaResult } from './detail/SlaResult';
-
-const REDISPATCH_STATUSES: ReadonlySet<TicketStatus> = new Set([
-  'ASSIGN',
-  'RECEIVING',
-  'STARTOFF',
-  'ARRIVED',
-  'SOLVING',
-  'SOLVED',
-  'REJECTED',
-]);
 
 function DetailSection({
   title,
@@ -56,6 +47,7 @@ function DetailSection({
 
 export function TicketDetailPage() {
   const { t } = useTranslation(['coord', 'common']);
+  const { me } = useSession();
   const { id } = useParams();
   const navigate = useNavigate();
   const [assignOpened, { open: openAssign, close: closeAssign }] = useDisclosure(false);
@@ -124,9 +116,11 @@ export function TicketDetailPage() {
     );
   }
 
-  const canAssignNew = ticket.status === 'NEW';
-  const canReassignRejected = ticket.status === 'REJECTED';
-  const canRedispatch = REDISPATCH_STATUSES.has(ticket.status);
+  const {
+    canAssign: canAssignNew,
+    canReassign: canReassignRejected,
+    canRedispatch,
+  } = getTicketCoordinatorActions(ticket, me);
 
   return (
     <Stack gap="lg">

@@ -38,7 +38,9 @@ import { StatusBadge } from '../../components/StatusBadge';
 import { useListCustomers } from '../../queries/customers';
 import { useListStations } from '../../queries/org';
 import { useListTickets } from '../../queries/tickets';
+import { useSession } from '../../session/useSession';
 import { tokens } from '../../theme/tokens.gen';
+import { getTicketCoordinatorActions } from './actions';
 import { AssignDialog, type AssignDialogTicket } from './AssignDialog';
 import { parseTicketQuery, toSearchParams } from './filters';
 import { formatVnDateTime } from './format';
@@ -94,6 +96,7 @@ function scrollStorageKey(search: string): string {
 
 export function TicketListPage() {
   const { t } = useTranslation(['coord', 'ticket', 'common']);
+  const { me } = useSession();
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
   const navigationType = useNavigationType();
@@ -707,7 +710,7 @@ export function TicketListPage() {
                           >
                             {t('coord:tickets.actions.view')}
                           </Button>
-                          {item.status === 'NEW' ? (
+                          {getTicketCoordinatorActions(item, me).canAssign ? (
                             <Button
                               size="xs"
                               variant="light"
