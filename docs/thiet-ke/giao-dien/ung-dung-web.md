@@ -150,7 +150,7 @@ Mã màn theo đặc tả mục 8 và 10.2. "Thật": bấm được, dữ liệ
 | TK-04 | Giao việc, điều phối lại | Điều phối viên, quản trị | Thật | Chọn KTV trong trạm của ticket, thấy số việc đang làm của từng KTV |
 | TK-06 | Việc của tôi | KTV | Thật, khổ điện thoại trước | Sắp theo giờ hẹn rồi giờ gọi vào; huy hiệu trạng thái, cờ quá hạn (10.2 APP-02) |
 | TK-07 | Xử lý ticket | KTV | Thật, khổ điện thoại trước | Nút đúng bảng 10.3; nhập mô tả, nguyên nhân, cách xử lý, linh kiện; "Chụp ảnh" gắn ảnh mẫu; ô ký tay vẽ được thật (KTV và cán bộ chi nhánh); gửi duyệt (chặn khi thiếu chữ ký) |
-| TK-08, TK-09 | Chờ duyệt, chi tiết duyệt | Điều phối viên | Thật | Duyệt hoặc trả lại (lý do không bắt buộc, D2) |
+| TK-08, TK-09 | Chờ duyệt, chi tiết duyệt | Điều phối viên | Thật | Trả lại (lý do không bắt buộc, D2); "Duyệt" chỉ với khách hàng `BEFORE_SUBMIT`, còn `AT_APPROVAL`/`BOTH` chỉ ghi nhận xét nội bộ (FR-M5-91) |
 | TK-10 | Ký xác nhận của ngân hàng | Người ký ngân hàng | Thật | Xem biên bản, ảnh, chữ ký; ký hoặc trả lại |
 | CU-01, EQ-01, RP-01, AD-01, SLA-01 | Khách hàng, thiết bị, báo cáo, người dùng, mức SLA | Theo đặc tả | Mẫu | Một trang danh sách dữ liệu mẫu để menu không trống |
 
@@ -168,7 +168,11 @@ Mã màn theo đặc tả mục 8 và 10.2. "Thật": bấm được, dữ liệ
 
 - Đổi vai trò: nút "Đổi vai trò" trên thanh đầu trang, không phải đăng xuất và gõ lại.
 - Phạm vi theo trạm vẫn thực thi trong giả lập. Điều phối viên Miền Bắc chỉ thấy ticket, KTV, thư của Miền Bắc; quản trị thấy cả 3 trạm. Không có tài khoản `TEAM_LEAD`.
-- Luồng ký: khách hàng mẫu "Ngân hàng A" cấu hình `signature_stage = BOTH`. KTV và cán bộ chi nhánh ký tại hiện trường, điều phối viên duyệt, rồi người ký ngân hàng ký hoàn tất. Thứ tự và điều kiện chuyển trạng thái theo đúng bảng 5.5.1.
+- Luồng ký theo D7 và FR-M5-91:
+  - Ngân hàng A cấu hình `signature_stage = BOTH`: KTV và cán bộ chi nhánh ký tại hiện trường; điều phối viên kiểm biên bản, ghi nhận xét nội bộ hoặc trả lại (không có nút "Duyệt"); người ký ngân hàng ký là hoàn tất.
+  - Ngân hàng B là `BEFORE_SUBMIT`: điều phối viên bấm "Duyệt" để hoàn tất.
+  - Ngân hàng C là `AT_APPROVAL`.
+  - Thứ tự và điều kiện chuyển trạng thái theo đúng bảng 5.5.1.
 
 ## B6. Dữ liệu tự dựng
 

@@ -399,7 +399,7 @@ Trưởng nhóm chốt, khác cột Quyền 9.2 có lý do: `COORD` có `custome
 
 ## Để lại cho đợt sau
 
-- **Đợt 1.3 – giao diện web GĐ1:** 15 màn hình `AUTH-01`, `AUTH-02`, `AD-01` … `AD-06`, `CU-01`, `CU-02`, `EQ-01` … `EQ-03`, `SLA-01`, `SLA-02`; tệp ngôn ngữ vi/en (FR-M1-07), dịch mã lỗi API.
+- **Đợt 1.4 – giao diện web GĐ1** (chuyển từ đợt 1.3 ngày 14/12/2026; đợt 1.3 làm khung web và bản mẫu, xem [1-3-khung-web-ban-mau.md](1-3-khung-web-ban-mau.md)): 15 màn hình `AUTH-01`, `AUTH-02`, `AD-01` … `AD-06`, `CU-01`, `CU-02`, `EQ-01` … `EQ-03`, `SLA-01`, `SLA-02`; tệp ngôn ngữ vi/en (FR-M1-07), dịch mã lỗi API.
 - **GĐ2–GĐ3:** `Idempotency-Key` cho API tạo mới (đặc tả 9.1, chủ yếu cho app mạng yếu); quyền ticket của `ENG`/`TEAM_LEAD`; phạm vi ticket `TEAM_LEAD`; xem nhật ký theo phạm vi nhóm/ticket cho `TEAM_LEAD`, `ENG` (9.2, `TK-03`); khởi tạo các danh mục ticket mục 7 (loại dịch vụ, mức lỗi, tình trạng dịch vụ, trạng thái giải pháp, nguyên nhân lỗi, loại lỗi cấp 1–2, gợi ý lý do tạm dừng D15, mức hài lòng, trạng thái chứng từ giấy); thêm khóa cấu hình hệ thống của các giai đoạn đó (cửa sổ `CANH_BAO_LAP` D20, khung giờ D32, thời hạn lưu D33, ngưỡng cảnh báo 11.4, kênh thông báo).
 - **Sau đợt 1.2:** cảnh báo chất lượng danh mục Terminal No. (FR-M3-08, P2); tìm kiếm không phân biệt dấu tiếng Việt (cần extension `unaccent`); giới hạn tần suất đăng nhập dùng chung nhiều tiến trình API (bản đợt 1.2 giữ trong bộ nhớ một tiến trình).
 
