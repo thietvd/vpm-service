@@ -129,7 +129,7 @@ describe('MSW auth and CSRF handlers', () => {
     expect(logoutRes.status).toBe(204);
   });
 
-  it('returns 507 MOCK_STORAGE_FULL when localStorage throws QuotaExceededError during login or switch-role', async () => {
+  it('returns 413 MOCK_STORAGE_FULL when localStorage throws QuotaExceededError during login or switch-role', async () => {
     const quotaSpy = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
       throw new DOMException('Quota exceeded', 'QuotaExceededError');
     });
@@ -139,7 +139,7 @@ describe('MSW auth and CSRF handlers', () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username: 'admin', password: DEMO_PASSWORD }),
     });
-    expect(loginRes.status).toBe(507);
+    expect(loginRes.status).toBe(413);
     await expect(loginRes.json()).resolves.toMatchObject({ code: 'MOCK_STORAGE_FULL' });
 
     quotaSpy.mockRestore();
@@ -163,7 +163,7 @@ describe('MSW auth and CSRF handlers', () => {
       },
       body: JSON.stringify({ username: 'ktv.mb1' }),
     });
-    expect(switchRes.status).toBe(507);
+    expect(switchRes.status).toBe(413);
     await expect(switchRes.json()).resolves.toMatchObject({ code: 'MOCK_STORAGE_FULL' });
 
     quotaSpy2.mockRestore();
