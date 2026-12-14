@@ -189,11 +189,13 @@ export function SignaturePad({ onDone, onCancel, submitting = false }: Signature
   };
 
   const handleDone = () => {
-    if (!isValidSignaturePath(pathD)) {
+    const currentPath = pathRef.current;
+    if (!isValidSignaturePath(currentPath)) {
       setErrorMessage(t('ktv:signatures.pad.emptyError'));
       return;
     }
-    onDone(pathD);
+    setPathD(currentPath);
+    onDone(currentPath);
   };
 
   return (

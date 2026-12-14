@@ -116,6 +116,31 @@ describe('SignaturePad', () => {
     expect(pathD).toContain('L 420 180');
   });
 
+  it('includes an in-progress second stroke when Done is clicked before pointerUp', () => {
+    const onDone = vi.fn();
+    renderWithMantine(<SignaturePad onDone={onDone} onCancel={vi.fn()} />);
+
+    const canvas = screen.getByLabelText('Khung vẽ chữ ký tay');
+
+    // Completed first stroke
+    fireEvent.pointerDown(canvas, { clientX: 15, clientY: 24, pointerId: 1 });
+    fireEvent.pointerMove(canvas, { clientX: 90, clientY: 60, pointerId: 1 });
+    fireEvent.pointerUp(canvas, { clientX: 90, clientY: 60, pointerId: 1 });
+
+    // Second stroke drawn without pointerUp yet
+    fireEvent.pointerDown(canvas, { clientX: 120, clientY: 30, pointerId: 2 });
+    fireEvent.pointerMove(canvas, { clientX: 210, clientY: 90, pointerId: 2 });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Xong' }));
+    expect(onDone).toHaveBeenCalledTimes(1);
+
+    const pathD = onDone.mock.calls[0]?.[0] as string;
+    expect(isValidSignaturePath(pathD)).toBe(true);
+    expect(pathD.match(/\bM\b/g)).toHaveLength(2);
+    expect(pathD).toContain('M 30 48 L 180 120');
+    expect(pathD).toContain('M 240 60 L 420 180');
+  });
+
   it('maps real viewport coordinates with non-zero bounding rect offsets accurately', () => {
     vi.spyOn(HTMLCanvasElement.prototype, 'getBoundingClientRect').mockReturnValue({
       left: 40,
