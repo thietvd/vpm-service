@@ -104,7 +104,9 @@ export function KtvLayout() {
               <Alert
                 role="alert"
                 withCloseButton
+                closeButtonLabel={t('common:close')}
                 onClose={clearLogoutError}
+                classNames={{ closeButton: 'vpm-touch-control' }}
                 styles={{
                   root: {
                     backgroundColor: tokens.colors['danger-soft'],
@@ -123,6 +125,7 @@ export function KtvLayout() {
                     size="xs"
                     variant="outline"
                     color="red"
+                    className="vpm-touch-control"
                     onClick={() => {
                       void signOut();
                     }}

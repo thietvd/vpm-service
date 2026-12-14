@@ -21,8 +21,29 @@ const ALLOWED_DEMO_FILES: ReadonlySet<string> = new Set([
   'mau/anh-4.webp',
 ]);
 
-function publicDemoPlugin(rootDir: string): Plugin {
-  const demoDir = path.resolve(rootDir, 'public-demo');
+function blockDirectPublicDemoMiddleware(): Plugin {
+  return {
+    name: 'vpm-block-public-demo-direct',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        if (!req.url) {
+          next();
+          return;
+        }
+        const pathname = new URL(req.url, 'http://localhost').pathname;
+        if (pathname === '/public-demo' || pathname.startsWith('/public-demo/')) {
+          res.statusCode = 404;
+          res.end();
+          return;
+        }
+        next();
+      });
+    },
+  };
+}
+
+export function publicDemoPlugin(rootDir: string, customDemoDir?: string): Plugin {
+  const demoDir = customDemoDir ?? path.resolve(rootDir, 'public-demo');
   let resolvedOutDir = path.resolve(rootDir, 'dist');
   let isBuild = false;
 
@@ -39,7 +60,17 @@ function publicDemoPlugin(rootDir: string): Plugin {
           return;
         }
         const pathname = new URL(req.url, 'http://localhost').pathname;
+        if (pathname === '/public-demo' || pathname.startsWith('/public-demo/')) {
+          res.statusCode = 404;
+          res.end();
+          return;
+        }
         const relPath = pathname.replace(/^\/+/, '');
+        if (relPath.startsWith('mau/') && !ALLOWED_DEMO_FILES.has(relPath)) {
+          res.statusCode = 404;
+          res.end();
+          return;
+        }
         if (!ALLOWED_DEMO_FILES.has(relPath)) {
           next();
           return;
@@ -75,7 +106,11 @@ function publicDemoPlugin(rootDir: string): Plugin {
 export default defineConfig(({ mode }) => {
   const isDemo = mode === 'demo';
   return {
-    plugins: [react(), ...(isDemo ? [publicDemoPlugin(import.meta.dirname)] : [])],
+    plugins: [
+      react(),
+      blockDirectPublicDemoMiddleware(),
+      ...(isDemo ? [publicDemoPlugin(import.meta.dirname)] : []),
+    ],
     define: {
       'import.meta.env.VITE_MOCK_API': JSON.stringify(isDemo ? '1' : '0'),
     },

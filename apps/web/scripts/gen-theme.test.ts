@@ -1,3 +1,8 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import process from 'node:process';
 import { describe, expect, it } from 'vitest';
 import { parseTokens } from './gen-theme.ts';
 
@@ -61,5 +66,27 @@ components: {}
 ---
 `;
     expect(() => parseTokens(missingColors)).toThrow(/colors/);
+  });
+
+  it('generates tokens file when invoked directly via a directory junction with empty output target', () => {
+    const tmpRoot = mkdtempSync(path.join(os.tmpdir(), 'vpm-gen-theme-junction-'));
+    const scriptsDir = path.resolve(import.meta.dirname);
+    const junctionDir = path.join(tmpRoot, 'scripts-link');
+    const outFile = path.join(tmpRoot, 'tokens.gen.ts');
+    const committedFile = path.resolve(scriptsDir, '../src/theme/tokens.gen.ts');
+
+    try {
+      symlinkSync(scriptsDir, junctionDir, process.platform === 'win32' ? 'junction' : 'dir');
+      expect(existsSync(outFile)).toBe(false);
+
+      execFileSync(process.execPath, [path.join(junctionDir, 'gen-theme.ts'), outFile], {
+        stdio: 'pipe',
+      });
+
+      expect(existsSync(outFile)).toBe(true);
+      expect(readFileSync(outFile, 'utf8')).toBe(readFileSync(committedFile, 'utf8'));
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

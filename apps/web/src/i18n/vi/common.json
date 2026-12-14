@@ -3,6 +3,7 @@
   "appSubtitle": "Quản lý dịch vụ bảo trì thiết bị ngân hàng",
   "loading": "Đang tải...",
   "retry": "Thử lại",
+  "close": "Đóng",
   "backHome": "Về trang chính",
   "toggleMenu": "Mở hoặc đóng thanh điều hướng",
   "sessionBootErrorTitle": "Không thể kết nối máy chủ",

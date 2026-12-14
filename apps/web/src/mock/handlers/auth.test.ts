@@ -178,12 +178,20 @@ describe('MSW auth and CSRF handlers', () => {
     const { user } = (await loginRes.json()) as { user: { csrf_token: string } };
 
     let releaseBody!: () => void;
+    let markBodyReadStarted!: () => void;
+    const bodyReadStarted = new Promise<void>((resolve) => {
+      markBodyReadStarted = resolve;
+    });
     const bodyStream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        releaseBody = () => {
-          controller.enqueue(new TextEncoder().encode(JSON.stringify({ username: 'ktv.mb1' })));
-          controller.close();
-        };
+      pull(controller) {
+        markBodyReadStarted();
+        return new Promise<void>((resolve) => {
+          releaseBody = () => {
+            controller.enqueue(new TextEncoder().encode(JSON.stringify({ username: 'ktv.mb1' })));
+            controller.close();
+            resolve();
+          };
+        });
       },
     });
 
@@ -197,8 +205,8 @@ describe('MSW auth and CSRF handlers', () => {
       duplex: 'half',
     } as RequestInit);
 
-    // Let switch-role enter handler and start reading body, then logout
-    await new Promise((r) => setTimeout(r, 20));
+    // Wait deterministically until handler has actually started reading request body
+    await bodyReadStarted;
     const logoutRes = await fetch('http://localhost/api/v1/auth/logout', {
       method: 'POST',
       headers: { 'X-CSRF-Token': user.csrf_token },

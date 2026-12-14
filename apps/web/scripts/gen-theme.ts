@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import process from 'node:process';
 import prettier from 'prettier';
 import { parse as parseYaml } from 'yaml';
 
@@ -97,11 +98,13 @@ export function parseTokens(markdown: string): DesignTokens {
   return resolved;
 }
 
-async function generateTokensFile(): Promise<void> {
+async function generateTokensFile(outputPathOverride?: string): Promise<void> {
   const scriptDir = import.meta.dirname;
   const repoRoot = path.resolve(scriptDir, '../../..');
   const designMdPath = path.resolve(repoRoot, 'docs/thiet-ke/giao-dien/DESIGN.md');
-  const outputPath = path.resolve(scriptDir, '../src/theme/tokens.gen.ts');
+  const outputPath = outputPathOverride
+    ? path.resolve(outputPathOverride)
+    : path.resolve(scriptDir, '../src/theme/tokens.gen.ts');
   const prettierConfigPath = path.resolve(repoRoot, '.prettierrc.json');
 
   const markdown = readFileSync(designMdPath, 'utf8');
@@ -129,5 +132,5 @@ async function generateTokensFile(): Promise<void> {
 }
 
 if (import.meta.main) {
-  await generateTokensFile();
+  await generateTokensFile(process.argv[2]);
 }

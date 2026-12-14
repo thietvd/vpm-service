@@ -164,6 +164,33 @@ test.describe('Authentication, routing, and layout shell', () => {
     await expectTouchTarget(navLink);
   });
 
+  test('logout network error alert has 48x48px retry and localized close buttons at 390x844', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await loginAs(page, 'ktv.mb1');
+
+    // Simulate network failure on POST /api/v1/auth/logout via page.evaluate overriding fetch
+    await page.evaluate(() => {
+      const origFetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes('/api/v1/auth/logout')) {
+          return Promise.reject(new TypeError('Simulated network error'));
+        }
+        return origFetch(input, init);
+      };
+    });
+
+    await page.getByRole('button', { name: 'Đăng xuất' }).click();
+
+    const alert = page.getByRole('alert');
+    await expect(alert).toBeVisible();
+    await expectTouchTarget(alert.getByRole('button', { name: 'Thử lại' }));
+    await expectTouchTarget(alert.getByRole('button', { name: 'Đóng' }));
+  });
+
   test('has no horizontal scroll at 360x740, 390x844, 1280x800, and 1440x900 after demo controls load', async ({
     browser,
   }) => {
