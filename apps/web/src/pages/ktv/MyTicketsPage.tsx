@@ -1,8 +1,9 @@
 import { Badge, Button, Card, Group, Stack, Text, Title } from '@mantine/core';
 import { IconArrowRight, IconClock, IconPhoneCall } from '@tabler/icons-react';
 import type { TicketListItem } from '@vpm/api-client';
+import type { Page } from '@vpm/shared';
 import { buttonsFor, type RuleActor, type RuleTicket, type TicketButton } from '@vpm/ticket-rules';
-import { useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import { EmptyState } from '../../components/EmptyState';
@@ -203,41 +204,42 @@ function TicketJobCard({ ticket, ruleActor }: TicketCardProps) {
   );
 }
 
-interface ExtraPageSliceProps {
+interface PageSnapshot {
   page: number;
-  ruleActor: RuleActor;
+  data: Page<TicketListItem> | undefined;
+  isPending: boolean;
+  isFetching: boolean;
+  isError: boolean;
+  error: unknown;
+  dataUpdatedAt: number;
+  refetch: () => Promise<unknown>;
 }
 
-function MyTicketsExtraPage({ page, ruleActor }: ExtraPageSliceProps) {
-  const { data, isPending, isError, error, refetch } = useListMyTickets({
+interface PageSlotProps {
+  page: number;
+  onSnapshot: (snap: PageSnapshot) => void;
+}
+
+function MyTicketsPageSlot({ page, onSnapshot }: PageSlotProps) {
+  const { data, isPending, isFetching, isError, error, dataUpdatedAt, refetch } = useListMyTickets({
     page,
     page_size: PAGE_SIZE,
   });
 
-  if (isPending) {
-    return <LoadingState rows={3} />;
-  }
-  if (isError) {
-    return (
-      <ErrorState
-        error={error}
-        onRetry={() => {
-          void refetch();
-        }}
-      />
-    );
-  }
-  if (!data || data.items.length === 0) {
-    return null;
-  }
+  useEffect(() => {
+    onSnapshot({
+      page,
+      data,
+      isPending,
+      isFetching,
+      isError,
+      error,
+      dataUpdatedAt,
+      refetch,
+    });
+  }, [page, data, isPending, isFetching, isError, error, dataUpdatedAt, refetch, onSnapshot]);
 
-  return (
-    <>
-      {data.items.map((ticket) => (
-        <TicketJobCard key={`${page}-${ticket.id}`} ticket={ticket} ruleActor={ruleActor} />
-      ))}
-    </>
-  );
+  return null;
 }
 
 interface MyTicketsListContentProps {
@@ -247,16 +249,81 @@ interface MyTicketsListContentProps {
 function MyTicketsListContent({ ruleActor }: MyTicketsListContentProps) {
   const { t } = useTranslation('ktv');
   const [loadedPages, setLoadedPages] = useState(1);
-  const { data, isPending, isError, error, refetch } = useListMyTickets({
-    page: 1,
-    page_size: PAGE_SIZE,
-  });
+  const [snapshots, setSnapshots] = useState<Record<number, PageSnapshot>>({});
+  const snapshotsRef = useRef<Record<number, PageSnapshot>>({});
 
-  const extraPages = Array.from({ length: Math.max(0, loadedPages - 1) }, (_, idx) => idx + 2);
-  const hasMore = data ? loadedPages * PAGE_SIZE < data.total : false;
+  const handleSnapshot = useCallback((snap: PageSnapshot) => {
+    snapshotsRef.current = { ...snapshotsRef.current, [snap.page]: snap };
+    setSnapshots((prev) => ({ ...prev, [snap.page]: snap }));
+  }, []);
+
+  const pageNumbers = useMemo(
+    () => Array.from({ length: loadedPages }, (_, idx) => idx + 1),
+    [loadedPages],
+  );
+
+  const page1 = snapshots[1];
+
+  const { mergedItems, latestTotal, anyFetching, failingSnap } = useMemo(() => {
+    const seen = new Set<number>();
+    const items: TicketListItem[] = [];
+    let freshestTotal: number | null = null;
+    let freshestAt = -1;
+    let fetching = false;
+    let firstError: PageSnapshot | null = null;
+
+    for (let p = 1; p <= loadedPages; p += 1) {
+      const snap = snapshots[p];
+      if (!snap) {
+        fetching = true;
+        continue;
+      }
+      if (snap.isFetching || snap.isPending) {
+        fetching = true;
+      }
+      if (snap.isError && !firstError) {
+        firstError = snap;
+      }
+      if (snap.data) {
+        if (snap.dataUpdatedAt >= freshestAt) {
+          freshestAt = snap.dataUpdatedAt;
+          freshestTotal = snap.data.total;
+        }
+        for (const item of snap.data.items) {
+          if (!seen.has(item.id)) {
+            seen.add(item.id);
+            items.push(item);
+          }
+        }
+      }
+    }
+
+    return {
+      mergedItems: items,
+      latestTotal: freshestTotal,
+      anyFetching: fetching,
+      failingSnap: firstError,
+    };
+  }, [loadedPages, snapshots]);
+
+  const handleLoadMore = () => {
+    const currentLoaded = loadedPages;
+    setLoadedPages(currentLoaded + 1);
+    for (let p = 1; p <= currentLoaded; p += 1) {
+      void snapshotsRef.current[p]?.refetch();
+    }
+  };
+
+  const isInitialPending = !page1 || (page1.isPending && !page1.data);
+  const isInitialError = !isInitialPending && page1.isError && !page1.data;
+  const hasMore = latestTotal !== null && mergedItems.length < latestTotal;
 
   return (
     <Stack gap="md">
+      {pageNumbers.map((pageNum) => (
+        <MyTicketsPageSlot key={pageNum} page={pageNum} onSnapshot={handleSnapshot} />
+      ))}
+
       <Group justify="space-between" align="baseline" wrap="wrap" gap="xs">
         <Title
           order={1}
@@ -268,7 +335,7 @@ function MyTicketsListContent({ ruleActor }: MyTicketsListContentProps) {
         >
           {t('list.title')}
         </Title>
-        {data ? (
+        {latestTotal !== null ? (
           <Text
             style={{
               fontSize: tokens.typography['body-sm'].fontSize,
@@ -276,30 +343,37 @@ function MyTicketsListContent({ ruleActor }: MyTicketsListContentProps) {
               fontFeatureSettings: tokens.typography['data-md'].fontFeature,
             }}
           >
-            {t('list.count', { count: data.total })}
+            {t('list.count', { count: latestTotal })}
           </Text>
         ) : null}
       </Group>
 
-      {isPending ? (
+      {isInitialPending ? (
         <LoadingState rows={4} />
-      ) : isError ? (
+      ) : isInitialError ? (
         <ErrorState
-          error={error}
+          error={page1.error}
           onRetry={() => {
-            void refetch();
+            void page1.refetch();
           }}
         />
-      ) : data.items.length === 0 ? (
+      ) : mergedItems.length === 0 ? (
         <EmptyState message={t('list.empty')} />
       ) : (
         <Stack gap="md">
-          {data.items.map((ticket) => (
-            <TicketJobCard key={`1-${ticket.id}`} ticket={ticket} ruleActor={ruleActor} />
-          ))}
+          {failingSnap ? (
+            <ErrorState
+              error={failingSnap.error}
+              onRetry={() => {
+                for (let p = 1; p <= loadedPages; p += 1) {
+                  void snapshotsRef.current[p]?.refetch();
+                }
+              }}
+            />
+          ) : null}
 
-          {extraPages.map((pageNum) => (
-            <MyTicketsExtraPage key={pageNum} page={pageNum} ruleActor={ruleActor} />
+          {mergedItems.map((ticket) => (
+            <TicketJobCard key={ticket.id} ticket={ticket} ruleActor={ruleActor} />
           ))}
 
           {hasMore ? (
@@ -307,9 +381,10 @@ function MyTicketsListContent({ ruleActor }: MyTicketsListContentProps) {
               type="button"
               variant="outline"
               fullWidth
+              loading={anyFetching}
               className="vpm-touch-control"
               data-testid="ktv-load-more"
-              onClick={() => setLoadedPages((prev) => prev + 1)}
+              onClick={handleLoadMore}
             >
               {t('list.loadMore')}
             </Button>
