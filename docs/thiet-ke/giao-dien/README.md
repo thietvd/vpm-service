@@ -11,3 +11,4 @@ Chỉ thiết kế màn hình của giai đoạn sắp làm.
 | Tài liệu | Nội dung | Trạng thái |
 |---|---|---|
 | [ung-dung-web.md](ung-dung-web.md) | Ứng dụng web `apps/web`: quy ước chung (công nghệ, nhận diện, `DESIGN.md`, giả lập API) và bản mẫu dữ liệu tự dựng cho ban giám đốc (đợt 1.3) | Chủ dự án duyệt hướng 14/12/2026 |
+| [DESIGN.md](DESIGN.md) | Hệ thống giao diện: màu (kể cả 11 trạng thái ticket, biểu đồ), chữ, khoảng cách, bo góc, thành phần; theme `apps/web` sinh từ khối YAML đầu tệp. Kiểm bằng `pnpm design:lint` | Đợt 1.3 Task 0, 14/12/2026 |
