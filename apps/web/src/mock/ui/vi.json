@@ -1,6 +1,11 @@
 {
   "phone": "09xx xxx 101",
   "signatureHint": "Dữ liệu mẫu, chỉ vẽ nét thử",
+  "createErrors": {
+    "contact_phone": "Bản mẫu chỉ nhận số điện thoại dạng che 09xx xxx 123.",
+    "contact_name": "Bản mẫu không nhận số điện thoại chưa che hoặc email ngoài miền example.com.",
+    "fault_description": "Bản mẫu không nhận số điện thoại chưa che hoặc email ngoài miền example.com."
+  },
   "loginAccounts": {
     "title": "Tài khoản dùng thử bản mẫu",
     "hint": "Nên bắt đầu với Điều phối viên Miền Bắc: mở Hộp thư, bấm Mô phỏng thư mới đến",
@@ -18,5 +23,30 @@
     "button": "Đổi vai trò",
     "menuLabel": "Chọn tài khoản bản mẫu",
     "current": "Đang dùng"
+  },
+  "homeReset": {
+    "button": "Làm lại từ đầu",
+    "title": "Làm lại dữ liệu bản mẫu",
+    "description": "Khôi phục toàn bộ ticket, thư cảnh báo và lịch sử về trạng thái ban đầu. Phiên đăng nhập hiện tại sẽ được giữ nguyên.",
+    "confirm": "Làm lại từ đầu",
+    "cancel": "Hủy",
+    "success": "Đã khôi phục dữ liệu bản mẫu về ban đầu."
+  },
+  "emailSimulate": {
+    "button": "Mô phỏng thư mới đến",
+    "created": "Đã tạo ticket {{ticketNo}} từ thư cảnh báo mới.",
+    "openTicket": "Mở ticket {{ticketNo}}"
+  },
+  "nextStep": {
+    "label": "Bước tiếp theo",
+    "switchTo": "Chuyển sang {{name}}",
+    "openDetail": "Mở chi tiết {{ticketNo}}",
+    "completed": "Ticket {{ticketNo}} – Đã hoàn thành.",
+    "emailSimulated": "Ticket {{ticketNo}} mới tạo từ thư. Bước tiếp theo: Điều phối viên giao việc.",
+    "assigned": "Ticket {{ticketNo}} đã giao cho {{name}}. Bước tiếp theo: KTV tiếp nhận và xử lý.",
+    "rejected": "Ticket {{ticketNo}} đã trả lại cho {{name}}. Bước tiếp theo: KTV cập nhật và gửi lại.",
+    "submitted": "Ticket {{ticketNo}} đã gửi duyệt. Bước tiếp theo: Điều phối viên kiểm biên bản.",
+    "submittedNoDemo": "Ticket {{ticketNo}} đã gửi duyệt. Bước tiếp theo: Điều phối viên trạm #{{stationId}} kiểm biên bản.",
+    "reviewSaved": "Ticket {{ticketNo}} đã lưu nhận xét nội bộ. Bước tiếp theo: Người ký {{customerName}} ký xác nhận."
   }
 }

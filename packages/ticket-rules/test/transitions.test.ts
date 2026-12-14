@@ -5,6 +5,7 @@ import {
   OPEN_STATUSES,
   OVERDUE_STATUSES,
   allowedTransitions,
+  canRedispatch,
   canTransition,
   statusGroup,
   type RuleActor,
@@ -626,5 +627,97 @@ describe('allowedTransitions', () => {
         eng,
       ),
     ).toEqual([]);
+  });
+});
+
+describe('canRedispatch (FR-M5-41 / D4 / D12 / D38 / D42)', () => {
+  const allowedStatuses: readonly TicketStatus[] = [
+    'ASSIGN',
+    'RECEIVING',
+    'STARTOFF',
+    'ARRIVED',
+    'SOLVING',
+    'SOLVED',
+    'REJECTED',
+  ];
+  const blockedStatuses: readonly TicketStatus[] = ['NEW', 'APPROVAL', 'SUCCESS', 'DISCARD'];
+
+  it.each(allowedStatuses)('allows COORD and ADMIN to redispatch at %s', (status) => {
+    const ticket = makeTicket({ status, engineer_id: eng.user_id });
+    expect(canRedispatch(ticket, coord)).toEqual({ ok: true });
+    expect(canRedispatch(ticket, admin)).toEqual({ ok: true });
+  });
+
+  it.each(blockedStatuses)('blocks redispatch at %s with NOT_ALLOWED_FROM_STATUS', (status) => {
+    const ticket = makeTicket({ status, engineer_id: status === 'NEW' ? null : eng.user_id });
+    expect(canRedispatch(ticket, coord)).toEqual({ ok: false, reason: 'NOT_ALLOWED_FROM_STATUS' });
+  });
+
+  it('enforces scope and role checks on redispatch', () => {
+    const ticket = makeTicket({ status: 'SOLVING', engineer_id: eng.user_id, station_id: 1 });
+    expect(canRedispatch(ticket, coordOtherStation)).toEqual({ ok: false, reason: 'OUT_OF_SCOPE' });
+    expect(canRedispatch(ticket, eng)).toEqual({ ok: false, reason: 'ROLE_NOT_ALLOWED' });
+    expect(canRedispatch(ticket, qaCustomRole)).toEqual({ ok: false, reason: 'ROLE_NOT_ALLOWED' });
+    expect(
+      canRedispatch(makeTicket({ status: 'SOLVING', engineer_id: eng.user_id }), {
+        ...coord,
+        user_id: 77,
+        roles: ['TEAM_LEAD'],
+        led_team_engineer_ids: [eng.user_id],
+      }),
+    ).toEqual({ ok: true });
+    expect(
+      canRedispatch(makeTicket({ status: 'SOLVING', engineer_id: 999 }), {
+        ...coord,
+        user_id: 77,
+        roles: ['TEAM_LEAD'],
+        led_team_engineer_ids: [eng.user_id],
+      }),
+    ).toEqual({ ok: false, reason: 'OUT_OF_SCOPE' });
+  });
+
+  it('validates assignee when opts are provided', () => {
+    const ticket = makeTicket({ status: 'ASSIGN', engineer_id: eng.user_id, station_id: 1 });
+    expect(
+      canRedispatch(ticket, coord, {
+        assignee: { user_id: 4, in_ticket_station: true, is_engineer: true },
+      }),
+    ).toEqual({ ok: true });
+    expect(
+      canRedispatch(ticket, coord, {
+        assignee: { user_id: 4, in_ticket_station: false, is_engineer: true },
+      }),
+    ).toEqual({ ok: false, reason: 'ASSIGNEE_NOT_ALLOWED' });
+    expect(
+      canRedispatch(ticket, coord, {
+        assignee: { user_id: 4, in_ticket_station: true, is_engineer: false },
+      }),
+    ).toEqual({ ok: false, reason: 'ASSIGNEE_NOT_ALLOWED' });
+    expect(
+      canRedispatch(
+        ticket,
+        {
+          ...coord,
+          user_id: 77,
+          roles: ['TEAM_LEAD'],
+          led_team_engineer_ids: [eng.user_id],
+        },
+        { assignee: { user_id: 4, in_ticket_station: true, is_engineer: true } },
+      ),
+    ).toEqual({ ok: false, reason: 'ASSIGNEE_NOT_ALLOWED' });
+  });
+
+  it('blocks redispatch to the same engineer currently assigned to the ticket (D42 / FR-M5-41)', () => {
+    const solvingTicket = makeTicket({ status: 'SOLVING', engineer_id: 11, station_id: 1 });
+    expect(
+      canRedispatch(solvingTicket, coord, {
+        assignee: { user_id: 11, in_ticket_station: true, is_engineer: true },
+      }),
+    ).toEqual({ ok: false, reason: 'ASSIGNEE_NOT_ALLOWED' });
+    expect(
+      canRedispatch(solvingTicket, coord, {
+        assignee: { user_id: 12, in_ticket_station: true, is_engineer: true },
+      }),
+    ).toEqual({ ok: true });
   });
 });

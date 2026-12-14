@@ -6,6 +6,7 @@ import {
 } from '@vpm/shared';
 import { inTransitionScope, isLedByOrSelf, knownRoles, type RuleActor } from './actor.js';
 import { missingSignatures, type RuleSign } from './signatures.js';
+import { OVERDUE_STATUSES } from './statuses.js';
 
 export interface RuleTicket {
   status: TicketStatus;
@@ -274,4 +275,37 @@ export function allowedTransitions(t: RuleTicket, actor: RuleActor): TicketStatu
     }
   }
   return result;
+}
+
+const REDISPATCH_STATUS_SET: ReadonlySet<TicketStatus> = new Set(OVERDUE_STATUSES);
+const REDISPATCH_ROLES: readonly RoleCode[] = ['ADMIN', 'COORD', 'TEAM_LEAD'];
+
+export function canRedispatch(
+  t: RuleTicket,
+  actor: RuleActor,
+  opts?: { assignee?: TransitionAssignee },
+): TransitionResult {
+  if (!inTransitionScope(t, actor)) {
+    return { ok: false, reason: 'OUT_OF_SCOPE' };
+  }
+  if (!REDISPATCH_STATUS_SET.has(t.status)) {
+    return { ok: false, reason: 'NOT_ALLOWED_FROM_STATUS' };
+  }
+  const actorRoles = knownRoles(actor);
+  if (!REDISPATCH_ROLES.some((role) => actorRoles.has(role))) {
+    return { ok: false, reason: 'ROLE_NOT_ALLOWED' };
+  }
+  if (opts !== undefined) {
+    const assignee = opts.assignee;
+    if (!assignee || !assignee.is_engineer || !assignee.in_ticket_station) {
+      return { ok: false, reason: 'ASSIGNEE_NOT_ALLOWED' };
+    }
+    if (t.engineer_id !== null && assignee.user_id === t.engineer_id) {
+      return { ok: false, reason: 'ASSIGNEE_NOT_ALLOWED' };
+    }
+    if (actorRoles.has('TEAM_LEAD') && !isLedByOrSelf(assignee.user_id, actor)) {
+      return { ok: false, reason: 'ASSIGNEE_NOT_ALLOWED' };
+    }
+  }
+  return { ok: true };
 }

@@ -27,6 +27,7 @@ export {
 export {
   canTransition,
   allowedTransitions,
+  canRedispatch,
   type RuleTicket,
   type TransitionBlockReason,
   type TransitionAssignee,

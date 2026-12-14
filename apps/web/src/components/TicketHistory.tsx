@@ -1,4 +1,5 @@
-import { Badge, Group, Stack, Table, Text } from '@mantine/core';
+import { Badge, Card, Divider, Group, SimpleGrid, Stack, Table, Text } from '@mantine/core';
+import { useMediaQuery } from '@mantine/hooks';
 import type { TicketHistoryItem } from '@vpm/api-client';
 import { useTranslation } from 'react-i18next';
 import { tokens } from '../theme/tokens.gen';
@@ -25,8 +26,72 @@ export interface TicketHistoryProps {
   history: readonly TicketHistoryItem[];
 }
 
+function DupFlagBadge({ label }: { label: string }) {
+  return (
+    <Badge
+      variant="light"
+      radius="xl"
+      styles={{
+        root: {
+          backgroundColor: tokens.colors['warning-soft'],
+          color: tokens.colors.warning,
+          textTransform: 'none',
+          overflow: 'visible',
+          height: 'auto',
+          minHeight: 'var(--badge-height)',
+          width: 'fit-content',
+          maxWidth: '100%',
+          paddingBlock: tokens.spacing.xs,
+        },
+        label: {
+          overflow: 'visible',
+          textOverflow: 'clip',
+          whiteSpace: 'normal',
+          textAlign: 'center',
+        },
+      }}
+    >
+      {label}
+    </Badge>
+  );
+}
+
+function MobileField({
+  label,
+  value,
+  tabular = false,
+  mono = false,
+}: {
+  label: string;
+  value: string;
+  tabular?: boolean;
+  mono?: boolean;
+}) {
+  return (
+    <Stack gap={0} style={{ minWidth: 0 }}>
+      <Text size="xs" fw={tokens.typography['label-sm'].fontWeight} c={tokens.colors.muted}>
+        {label}
+      </Text>
+      <Text
+        size="sm"
+        c={tokens.colors.text}
+        style={{
+          fontFamily: mono ? tokens.typography['code-sm'].fontFamily : undefined,
+          fontFeatureSettings: tabular ? tokens.typography['data-md'].fontFeature : undefined,
+          overflowWrap: 'anywhere',
+        }}
+      >
+        {value}
+      </Text>
+    </Stack>
+  );
+}
+
 export function TicketHistory({ history }: TicketHistoryProps) {
   const { t } = useTranslation('ticket');
+  const isDesktop = useMediaQuery('(min-width: 48em)', false, {
+    getInitialValueInEffect: false,
+  });
 
   if (history.length === 0) {
     return <EmptyState message={t('history.empty')} />;
@@ -34,21 +99,118 @@ export function TicketHistory({ history }: TicketHistoryProps) {
 
   const dash = t('emptyValue');
 
+  if (!isDesktop) {
+    return (
+      <Stack gap="sm" data-testid="ticket-history-mobile">
+        {history.map((item) => {
+          const partsLabel =
+            item.parts.length > 0
+              ? item.parts.map((p) => `${p.sparepart_code} (${p.qty})`).join(', ')
+              : dash;
+          const causeParts = [item.fault_cause, item.solution_status].filter((x) => x !== null);
+          const causeLabel = causeParts.length > 0 ? causeParts.join(' / ') : dash;
+
+          return (
+            <Card
+              key={item.id}
+              padding="md"
+              radius="md"
+              withBorder
+              style={{
+                backgroundColor: tokens.colors.surface,
+                borderColor: tokens.colors.border,
+              }}
+            >
+              <Stack gap="sm">
+                <Group justify="space-between" align="flex-start" wrap="wrap" gap="xs">
+                  <Stack gap={0} style={{ minWidth: 0 }}>
+                    <Text
+                      size="sm"
+                      fw={tokens.typography['label-md'].fontWeight}
+                      style={{
+                        fontFeatureSettings: tokens.typography['data-md'].fontFeature,
+                        overflowWrap: 'anywhere',
+                      }}
+                    >
+                      {item.ticket_no}
+                    </Text>
+                    <Text
+                      size="xs"
+                      c={tokens.colors.muted}
+                      style={{ fontFeatureSettings: tokens.typography['data-md'].fontFeature }}
+                    >
+                      {formatVnDateTime(item.call_in_time)}
+                    </Text>
+                  </Stack>
+                  <StatusBadge status={item.status} />
+                </Group>
+
+                <Divider color={tokens.colors.border} />
+
+                <SimpleGrid cols={2} spacing="sm">
+                  <MobileField
+                    label={t('history.columns.referenceNo')}
+                    value={item.reference_no ?? dash}
+                    mono
+                  />
+                  <MobileField label={t('history.columns.tower')} value={item.tower ?? dash} />
+                  <MobileField label={t('history.columns.causeAndSolution')} value={causeLabel} />
+                  <MobileField
+                    label={t('history.columns.engineer')}
+                    value={item.engineer_name ?? dash}
+                  />
+                </SimpleGrid>
+
+                <MobileField
+                  label={t('history.columns.faultDescription')}
+                  value={item.fault_description}
+                />
+
+                <MobileField label={t('history.columns.parts')} value={partsLabel} />
+
+                {item.dup_flags.length > 0 ? (
+                  <Stack gap="xs">
+                    <Text
+                      size="xs"
+                      fw={tokens.typography['label-sm'].fontWeight}
+                      c={tokens.colors.muted}
+                    >
+                      {t('history.columns.flags')}
+                    </Text>
+                    <Group gap="xs" wrap="wrap">
+                      {item.dup_flags.map((flag) => (
+                        <DupFlagBadge key={flag} label={t(`dupFlags.${flag}`)} />
+                      ))}
+                    </Group>
+                  </Stack>
+                ) : null}
+              </Stack>
+            </Card>
+          );
+        })}
+      </Stack>
+    );
+  }
+
   return (
-    <Table.ScrollContainer minWidth={720}>
-      <Table striped highlightOnHover verticalSpacing="sm">
+    <Table.ScrollContainer minWidth={920} data-testid="ticket-history-desktop">
+      <Table striped highlightOnHover verticalSpacing="sm" horizontalSpacing="xs">
         <Table.Thead style={{ backgroundColor: tokens.components['table-header'].backgroundColor }}>
           <Table.Tr>
-            <Table.Th>{t('history.columns.callInTime')}</Table.Th>
-            <Table.Th>{t('history.columns.ticketNo')}</Table.Th>
-            <Table.Th>{t('history.columns.referenceNo')}</Table.Th>
-            <Table.Th>{t('history.columns.tower')}</Table.Th>
-            <Table.Th>{t('history.columns.status')}</Table.Th>
-            <Table.Th>{t('history.columns.faultDescription')}</Table.Th>
-            <Table.Th>{t('history.columns.causeAndSolution')}</Table.Th>
+            <Table.Th style={{ whiteSpace: 'nowrap' }}>{t('history.columns.callInTime')}</Table.Th>
+            <Table.Th style={{ whiteSpace: 'nowrap' }}>{t('history.columns.ticketNo')}</Table.Th>
+            <Table.Th style={{ whiteSpace: 'nowrap' }}>{t('history.columns.referenceNo')}</Table.Th>
+            <Table.Th style={{ whiteSpace: 'nowrap' }}>{t('history.columns.tower')}</Table.Th>
+            <Table.Th style={{ whiteSpace: 'nowrap' }}>{t('history.columns.status')}</Table.Th>
+            <Table.Th style={{ minWidth: '10rem' }}>
+              {t('history.columns.faultDescription')}
+            </Table.Th>
+            <Table.Th style={{ whiteSpace: 'nowrap' }}>
+              {t('history.columns.causeAndSolution')}
+            </Table.Th>
             <Table.Th>{t('history.columns.parts')}</Table.Th>
-            <Table.Th>{t('history.columns.engineer')}</Table.Th>
-            <Table.Th>{t('history.columns.flags')}</Table.Th>
+            <Table.Th style={{ minWidth: '6.5rem' }}>{t('history.columns.engineer')}</Table.Th>
+            <Table.Th style={{ minWidth: '6.5rem' }}>{t('history.columns.flags')}</Table.Th>
           </Table.Tr>
         </Table.Thead>
         <Table.Tbody>
@@ -61,48 +223,53 @@ export function TicketHistory({ history }: TicketHistoryProps) {
 
             return (
               <Table.Tr key={item.id}>
-                <Table.Td style={{ fontFeatureSettings: tokens.typography['data-md'].fontFeature }}>
+                <Table.Td
+                  style={{
+                    whiteSpace: 'nowrap',
+                    fontFeatureSettings: tokens.typography['data-md'].fontFeature,
+                  }}
+                >
                   {formatVnDateTime(item.call_in_time)}
                 </Table.Td>
-                <Table.Td style={{ fontFeatureSettings: tokens.typography['data-md'].fontFeature }}>
+                <Table.Td
+                  style={{
+                    whiteSpace: 'nowrap',
+                    fontFeatureSettings: tokens.typography['data-md'].fontFeature,
+                  }}
+                >
                   {item.ticket_no}
                 </Table.Td>
-                <Table.Td>{item.reference_no ?? dash}</Table.Td>
-                <Table.Td>{item.tower ?? dash}</Table.Td>
-                <Table.Td>
+                <Table.Td
+                  style={{
+                    whiteSpace: 'nowrap',
+                    fontFamily: tokens.typography['code-sm'].fontFamily,
+                  }}
+                >
+                  {item.reference_no ?? dash}
+                </Table.Td>
+                <Table.Td style={{ whiteSpace: 'nowrap' }}>{item.tower ?? dash}</Table.Td>
+                <Table.Td style={{ whiteSpace: 'nowrap' }}>
                   <StatusBadge status={item.status} />
                 </Table.Td>
-                <Table.Td>
+                <Table.Td style={{ minWidth: '10rem' }}>
                   <Text size="sm">{item.fault_description}</Text>
                 </Table.Td>
-                <Table.Td>{causeParts.length > 0 ? causeParts.join(' / ') : dash}</Table.Td>
+                <Table.Td style={{ whiteSpace: 'nowrap' }}>
+                  {causeParts.length > 0 ? causeParts.join(' / ') : dash}
+                </Table.Td>
                 <Table.Td>{partsLabel}</Table.Td>
-                <Table.Td>{item.engineer_name ?? dash}</Table.Td>
-                <Table.Td>
+                <Table.Td style={{ minWidth: '6.5rem' }}>{item.engineer_name ?? dash}</Table.Td>
+                <Table.Td style={{ minWidth: '6.5rem' }}>
                   {item.dup_flags.length > 0 ? (
                     <Group gap="xs" wrap="wrap">
                       {item.dup_flags.map((flag) => (
-                        <Badge
-                          key={flag}
-                          variant="light"
-                          styles={{
-                            root: {
-                              backgroundColor: tokens.colors['warning-soft'],
-                              color: tokens.colors.warning,
-                              textTransform: 'none',
-                            },
-                          }}
-                        >
-                          {t(`dupFlags.${flag}`)}
-                        </Badge>
+                        <DupFlagBadge key={flag} label={t(`dupFlags.${flag}`)} />
                       ))}
                     </Group>
                   ) : (
-                    <Stack gap={0}>
-                      <Text size="sm" c="dimmed">
-                        {dash}
-                      </Text>
-                    </Stack>
+                    <Text size="sm" c="dimmed">
+                      {dash}
+                    </Text>
                   )}
                 </Table.Td>
               </Table.Tr>

@@ -1,0 +1,32 @@
+{
+  "title": "Hộp thư cảnh báo",
+  "subtitle": "Danh sách thư cảnh báo từ ngân hàng trong phạm vi trạm và liên kết tới ticket đã tạo",
+  "total": "Tổng: {{total}} thư",
+  "filters": {
+    "stateLabel": "Trạng thái thư",
+    "statePlaceholder": "Tất cả trạng thái",
+    "pageSizeLabel": "Hiển thị",
+    "pageSizeOption": "{{count}} / trang"
+  },
+  "columns": {
+    "receivedAt": "Giờ nhận",
+    "sender": "Người gửi",
+    "subject": "Tiêu đề",
+    "state": "Trạng thái",
+    "ticket": "Ticket đã tạo"
+  },
+  "states": {
+    "MOI": "Mới nhận",
+    "BO_QUA": "Bỏ qua",
+    "DA_PHAN_TICH": "Đã phân tích",
+    "CHO_XAC_NHAN": "Chờ xác nhận",
+    "HANG_DOI_TAY": "Hàng đợi tay",
+    "TRUNG": "Trùng lặp",
+    "DA_CAP_NHAT_TICKET": "Đã cập nhật ticket",
+    "TMS_KHONG_KHOP": "TMS không khớp",
+    "DA_TAO_TICKET": "Đã tạo ticket",
+    "LOI": "Lỗi xử lý"
+  },
+  "empty": "Chưa có thư cảnh báo nào trong phạm vi của bạn.",
+  "emptyFiltered": "Không có thư nào phù hợp với bộ lọc trạng thái hiện tại."
+}
