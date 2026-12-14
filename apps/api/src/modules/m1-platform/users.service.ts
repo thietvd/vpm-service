@@ -65,6 +65,18 @@ function toUserDto(row: PublicUserRow, roleCodes: string[], stationIds: number[]
   };
 }
 
+// ADMIN always manages the whole system (chủ dự án chốt 14/12/2026). Checked after the
+// authorization checks so unauthorized callers still get 403, not a business-rule hint.
+function assertAdminHasAllStations(roleCodes: readonly string[], allStations: boolean): void {
+  if (roleCodes.includes('ADMIN') && !allStations) {
+    throw new ApiError(
+      422,
+      'ADMIN_REQUIRES_ALL_STATIONS',
+      'Users with role ADMIN must have all_stations=true',
+    );
+  }
+}
+
 function validateUserRules(
   roleCodes: readonly string[],
   stationIds: readonly number[],
@@ -547,6 +559,7 @@ export class UsersService {
         if (!preIsAdmin && roleCodes.includes('ADMIN')) {
           throw new ApiError(403, 'FORBIDDEN', 'Only ADMIN can assign the ADMIN role');
         }
+        assertAdminHasAllStations(roleCodes, input.all_stations);
 
         const preRoleIdMap = await this.resolveRoleIds(roleCodes, tx);
         await this.assertCanAssignAddedRoles(
@@ -723,6 +736,7 @@ export class UsersService {
       if (!callerIsAdmin && addedRoleCodes.includes('ADMIN')) {
         throw new ApiError(403, 'FORBIDDEN', 'Only ADMIN can assign the ADMIN role');
       }
+      assertAdminHasAllStations(roleCodes, input.all_stations);
 
       const roleIdMap = await this.resolveRoleIds(roleCodes, tx);
       // A2: Every added role must have permissions subset of caller's live permissions.

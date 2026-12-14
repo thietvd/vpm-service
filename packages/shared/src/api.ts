@@ -39,6 +39,7 @@ export const M1_USER_ERROR_CODES = [
   'SIGNER_ROLE_EXCLUSIVE',
   'CUSTOMER_ONLY_FOR_SIGNER',
   'LAST_ADMIN',
+  'ADMIN_REQUIRES_ALL_STATIONS',
 ] as const;
 export type M1UserErrorCode = (typeof M1_USER_ERROR_CODES)[number];
 

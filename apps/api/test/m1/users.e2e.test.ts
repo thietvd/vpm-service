@@ -239,6 +239,130 @@ describe(
       expect(putNoStations.body).toMatchObject({ code: 'VALIDATION_FAILED' });
     });
 
+    it('requires all_stations=true for every user holding ADMIN (422 ADMIN_REQUIRES_ALL_STATIONS)', async () => {
+      const server = testApp.app.getHttpServer();
+      const auditCount = async () => (await testApp.db.select().from(auditLog)).length;
+
+      const before = await auditCount();
+      const createLimited = await request(server)
+        .post('/api/v1/users')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          username: 'admin.limited',
+          full_name: 'Admin Limited',
+          locale: 'vi',
+          role_codes: ['ADMIN'],
+          station_ids: [hnId],
+          all_stations: false,
+        });
+      expect(createLimited.status).toBe(422);
+      expect(createLimited.body).toMatchObject({ code: 'ADMIN_REQUIRES_ALL_STATIONS' });
+      const notCreated = await testApp.db
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.username, 'admin.limited'));
+      expect(notCreated).toHaveLength(0);
+      expect(await auditCount()).toBe(before);
+
+      const createGlobal = await request(server)
+        .post('/api/v1/users')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          username: 'admin.global2',
+          full_name: 'Admin Global Two',
+          locale: 'vi',
+          role_codes: ['ADMIN'],
+          station_ids: [],
+          all_stations: true,
+        });
+      expect(createGlobal.status).toBe(201);
+      const adminId = (createGlobal.body as { user: { id: number } }).user.id;
+
+      // Dropping all_stations while keeping ADMIN is rejected and changes nothing.
+      const dropAll = await request(server)
+        .put(`/api/v1/users/${adminId}`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          full_name: 'Admin Global Two',
+          locale: 'vi',
+          role_codes: ['ADMIN'],
+          station_ids: [hnId],
+          all_stations: false,
+          locked: false,
+        });
+      expect(dropAll.status).toBe(422);
+      expect(dropAll.body).toMatchObject({ code: 'ADMIN_REQUIRES_ALL_STATIONS' });
+      const [still] = await testApp.db
+        .select({ all_stations: users.all_stations })
+        .from(users)
+        .where(eq(users.id, adminId));
+      expect(still!.all_stations).toBe(true);
+
+      // Promoting a station-scoped user to ADMIN without all_stations is rejected too.
+      const eng = await request(server)
+        .post('/api/v1/users')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          username: 'eng.promote',
+          full_name: 'Eng Promote',
+          locale: 'vi',
+          role_codes: ['ENG'],
+          station_ids: [hnId],
+          all_stations: false,
+        })
+        .expect(201);
+      const engId = (eng.body as { user: { id: number } }).user.id;
+      const promote = await request(server)
+        .put(`/api/v1/users/${engId}`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          full_name: 'Eng Promote',
+          locale: 'vi',
+          role_codes: ['ENG', 'ADMIN'],
+          station_ids: [hnId],
+          all_stations: false,
+          locked: false,
+        });
+      expect(promote.status).toBe(422);
+      expect(promote.body).toMatchObject({ code: 'ADMIN_REQUIRES_ALL_STATIONS' });
+
+      const promoteOk = await request(server)
+        .put(`/api/v1/users/${engId}`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          full_name: 'Eng Promote',
+          locale: 'vi',
+          role_codes: ['ENG', 'ADMIN'],
+          station_ids: [],
+          all_stations: true,
+          locked: false,
+        });
+      expect(promoteOk.status).toBe(200);
+
+      // Leave adminUser as the only active ADMIN for the LAST_ADMIN tests below.
+      for (const id of [adminId, engId]) {
+        await request(server)
+          .put(`/api/v1/users/${id}`)
+          .set('Cookie', adminUser.cookie)
+          .set('X-CSRF-Token', adminUser.csrfToken)
+          .send({
+            full_name: id === adminId ? 'Admin Global Two' : 'Eng Promote',
+            locale: 'vi',
+            role_codes: ['ENG'],
+            station_ids: [hnId],
+            all_stations: false,
+            locked: true,
+          })
+          .expect(200);
+      }
+    });
+
     it('enforces all CUSTOMER_SIGNER business rules (422)', async () => {
       const server = testApp.app.getHttpServer();
 
