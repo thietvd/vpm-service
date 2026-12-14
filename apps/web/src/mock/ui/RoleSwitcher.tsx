@@ -1,5 +1,7 @@
 import { Badge, Button, Group, Menu, Stack, Text } from '@mantine/core';
+import { notifications } from '@mantine/notifications';
 import { IconSwitchHorizontal } from '@tabler/icons-react';
+import { ApiRequestError } from '@vpm/api-client';
 import { useTranslation } from 'react-i18next';
 import { useSession } from '../../session/useSession';
 import { tokens } from '../../theme/tokens.gen';
@@ -7,13 +9,25 @@ import { MOCK_ACCOUNTS } from '../db/accounts';
 import { useDemoSession } from './useDemoSession';
 
 export default function RoleSwitcher() {
-  const { t } = useTranslation('demo');
+  const { t } = useTranslation(['demo', 'errors']);
   const { me } = useSession();
   const { switchRole, isSwitching } = useDemoSession();
 
   if (!me) {
     return null;
   }
+
+  const handleSwitch = async (username: string) => {
+    try {
+      await switchRole(username);
+    } catch (err: unknown) {
+      const code = err instanceof ApiRequestError ? err.code : 'UNKNOWN';
+      notifications.show({
+        color: 'red',
+        message: t(`errors:${code}`, { defaultValue: t('errors:UNKNOWN') }),
+      });
+    }
+  };
 
   return (
     <Menu shadow="md" width={280} position="bottom-end">
@@ -45,7 +59,7 @@ export default function RoleSwitcher() {
               data-demo-switch={acc.user.username}
               disabled={isSwitching}
               onClick={() => {
-                void switchRole(acc.user.username);
+                void handleSwitch(acc.user.username);
               }}
               style={{
                 backgroundColor: isCurrent ? tokens.colors['primary-soft'] : undefined,

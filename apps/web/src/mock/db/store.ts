@@ -70,7 +70,12 @@ function writeEnvelope(envelope: StoredEnvelope): void {
   try {
     localStorage.setItem(MOCK_DB_KEY, serialized);
   } catch (err: unknown) {
-    if (err instanceof DOMException && err.name === 'QuotaExceededError') {
+    if (
+      typeof err === 'object' &&
+      err !== null &&
+      'name' in err &&
+      (err.name === 'QuotaExceededError' || err.name === 'NS_ERROR_DOM_QUOTA_REACHED')
+    ) {
       throw new MockStorageFullError();
     }
     throw err;

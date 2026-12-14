@@ -1,5 +1,6 @@
 import { Alert, Badge, Code, Group, Paper, Stack, Text, UnstyledButton } from '@mantine/core';
 import { IconArrowRight, IconInfoCircle } from '@tabler/icons-react';
+import { ApiRequestError } from '@vpm/api-client';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSession } from '../../session/useSession';
@@ -17,8 +18,12 @@ export default function LoginAccounts() {
     setErrorCode(null);
     try {
       await signIn({ username, password: DEMO_PASSWORD });
-    } catch {
-      setErrorCode('UNKNOWN');
+    } catch (err: unknown) {
+      if (err instanceof ApiRequestError) {
+        setErrorCode(err.code);
+      } else {
+        setErrorCode('UNKNOWN');
+      }
     } finally {
       setPendingUser(null);
     }

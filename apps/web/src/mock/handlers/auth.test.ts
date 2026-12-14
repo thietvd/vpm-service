@@ -1,5 +1,6 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DEMO_PASSWORD } from '../db/accounts';
+import { mockDb } from '../db/store';
 import { server } from '../node';
 
 beforeAll(() => {
@@ -8,6 +9,7 @@ beforeAll(() => {
 
 afterEach(() => {
   server.resetHandlers();
+  vi.restoreAllMocks();
 });
 
 afterAll(() => {
@@ -125,5 +127,89 @@ describe('MSW auth and CSRF handlers', () => {
       headers: { 'X-CSRF-Token': user.csrf_token },
     });
     expect(logoutRes.status).toBe(204);
+  });
+
+  it('returns 507 MOCK_STORAGE_FULL when localStorage throws QuotaExceededError during login or switch-role', async () => {
+    const quotaSpy = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError');
+    });
+
+    const loginRes = await fetch('http://localhost/api/v1/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: DEMO_PASSWORD }),
+    });
+    expect(loginRes.status).toBe(507);
+    await expect(loginRes.json()).resolves.toMatchObject({ code: 'MOCK_STORAGE_FULL' });
+
+    quotaSpy.mockRestore();
+
+    // Now log in cleanly, then trigger quota error during switch-role
+    const okLogin = await fetch('http://localhost/api/v1/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: DEMO_PASSWORD }),
+    });
+    const { user } = (await okLogin.json()) as { user: { csrf_token: string } };
+
+    const quotaSpy2 = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError');
+    });
+    const switchRes = await fetch('http://localhost/api/v1/__mock/switch-role', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': user.csrf_token,
+      },
+      body: JSON.stringify({ username: 'ktv.mb1' }),
+    });
+    expect(switchRes.status).toBe(507);
+    await expect(switchRes.json()).resolves.toMatchObject({ code: 'MOCK_STORAGE_FULL' });
+
+    quotaSpy2.mockRestore();
+  });
+
+  it('does not resurrect session if logout finishes while switch-role is awaiting request body', async () => {
+    const loginRes = await fetch('http://localhost/api/v1/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: DEMO_PASSWORD }),
+    });
+    const { user } = (await loginRes.json()) as { user: { csrf_token: string } };
+
+    let releaseBody!: () => void;
+    const bodyStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        releaseBody = () => {
+          controller.enqueue(new TextEncoder().encode(JSON.stringify({ username: 'ktv.mb1' })));
+          controller.close();
+        };
+      },
+    });
+
+    const switchPromise = fetch('http://localhost/api/v1/__mock/switch-role', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': user.csrf_token,
+      },
+      body: bodyStream,
+      duplex: 'half',
+    } as RequestInit);
+
+    // Let switch-role enter handler and start reading body, then logout
+    await new Promise((r) => setTimeout(r, 20));
+    const logoutRes = await fetch('http://localhost/api/v1/auth/logout', {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': user.csrf_token },
+    });
+    expect(logoutRes.status).toBe(204);
+
+    // Now release the pending switch-role request body
+    releaseBody();
+    const switchRes = await switchPromise;
+    expect(switchRes.status).toBe(401);
+    await expect(switchRes.json()).resolves.toMatchObject({ code: 'UNAUTHENTICATED' });
+    expect(mockDb.load().session).toBeNull();
   });
 });
