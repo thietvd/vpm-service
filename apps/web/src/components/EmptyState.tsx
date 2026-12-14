@@ -27,7 +27,7 @@ export function EmptyState({ message, onClear }: EmptyStateProps) {
           {message}
         </Text>
         {onClear ? (
-          <Button variant="default" onClick={onClear}>
+          <Button variant="default" className="vpm-touch-control" onClick={onClear}>
             {t('clearFilters')}
           </Button>
         ) : null}

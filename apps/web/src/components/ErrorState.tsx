@@ -42,7 +42,7 @@ export function ErrorState({ error, onRetry }: ErrorStateProps) {
         <Text size="sm" style={{ color: alertToken.textColor }}>
           {message}
         </Text>
-        <Button variant="default" size="xs" onClick={onRetry}>
+        <Button variant="default" className="vpm-touch-control" onClick={onRetry}>
           {t('common:retry')}
         </Button>
       </Group>
