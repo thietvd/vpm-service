@@ -63,7 +63,7 @@ describe('MOCK_STORAGE_FULL error propagation to demo UI', () => {
       throw new DOMException('Quota exceeded', 'QuotaExceededError');
     });
 
-    await act(async () => {
+    act(() => {
       accountBtn.click();
     });
 
@@ -101,7 +101,7 @@ describe('MOCK_STORAGE_FULL error propagation to demo UI', () => {
     render(<RouterProvider router={router} />);
 
     const trigger = await screen.findByTestId('role-switcher-trigger');
-    await act(async () => {
+    act(() => {
       trigger.click();
     });
 
@@ -111,7 +111,7 @@ describe('MOCK_STORAGE_FULL error propagation to demo UI', () => {
       throw new DOMException('Quota exceeded', 'QuotaExceededError');
     });
 
-    await act(async () => {
+    act(() => {
       ktvOption.click();
     });
 

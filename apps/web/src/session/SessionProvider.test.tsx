@@ -196,7 +196,7 @@ describe('SessionProvider & real ProtectedShell', () => {
     );
 
     const logoutBtn = screen.getByRole('button', { name: 'Đăng xuất' });
-    await act(async () => {
+    act(() => {
       logoutBtn.click();
     });
 
@@ -225,7 +225,7 @@ describe('SessionProvider & real ProtectedShell', () => {
     server.use(mswHttp.post('*/api/v1/auth/logout', () => HttpResponse.error()));
 
     const logoutButtons = screen.getAllByRole('button', { name: 'Đăng xuất' });
-    await act(async () => {
+    act(() => {
       logoutButtons[0]!.click();
     });
 

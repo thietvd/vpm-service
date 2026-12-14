@@ -44,6 +44,8 @@ export default [
       '**/coverage/**',
       '**/node_modules/**',
       'reference/**',
+      '.vbsec-tmp/**',
+      'vbsec-reports/**',
       'apps/web/public-demo/mockServiceWorker.js',
       'apps/web/playwright-report/**',
       'apps/web/test-results/**',
