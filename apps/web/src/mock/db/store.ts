@@ -1,7 +1,10 @@
-import { toVnIso } from '@vpm/shared';
+import type { BranchItem, EquipmentItem, SlaLevelItem } from '@vpm/api-client';
+import { toVnIso, type CatalogItemDto, type StationDto, type UserDto } from '@vpm/shared';
+import { seedData } from './seed';
+import type { IdempotencyRecord, StoredCustomer, StoredEmail, StoredTicket } from './selectors';
 
 export const MOCK_DB_KEY = 'vpm-mock-db';
-export const MOCK_DB_VERSION = 1;
+export const MOCK_DB_VERSION = 2;
 const MAX_STORAGE_BYTES = 4 * 1024 * 1024;
 
 export interface MockSession {
@@ -11,6 +14,17 @@ export interface MockSession {
 
 export interface MockData {
   session: MockSession | null;
+  users: UserDto[];
+  userBranches: Record<number, number[]>;
+  stations: StationDto[];
+  catalogs: CatalogItemDto[];
+  customers: StoredCustomer[];
+  branches: BranchItem[];
+  equipment: EquipmentItem[];
+  slaLevels: SlaLevelItem[];
+  tickets: StoredTicket[];
+  emails: StoredEmail[];
+  idempotency: IdempotencyRecord[];
 }
 
 interface StoredEnvelope {
@@ -30,8 +44,8 @@ export class MockStorageFullError extends Error {
 
 const textEncoder = new TextEncoder();
 
-function createInitialData(): MockData {
-  return { session: null };
+function createInitialData(seededAt: string): MockData {
+  return seedData(seededAt);
 }
 
 function cloneData(data: MockData): MockData {
@@ -50,7 +64,28 @@ function isValidEnvelope(value: unknown): value is StoredEnvelope {
   if (typeof data !== 'object' || data === null) {
     return false;
   }
-  const session = (data as Record<string, unknown>)['session'];
+  const d = data as Record<string, unknown>;
+  const requiredArrays = [
+    'users',
+    'stations',
+    'catalogs',
+    'customers',
+    'branches',
+    'equipment',
+    'slaLevels',
+    'tickets',
+    'emails',
+    'idempotency',
+  ];
+  for (const key of requiredArrays) {
+    if (!Array.isArray(d[key])) {
+      return false;
+    }
+  }
+  if (typeof d['userBranches'] !== 'object' || d['userBranches'] === null) {
+    return false;
+  }
+  const session = d['session'];
   if (session === null) {
     return true;
   }
@@ -104,10 +139,11 @@ export const mockDb = {
     if (envelope) {
       return cloneData(envelope.data);
     }
+    const seededAt = toVnIso(new Date());
     const fresh: StoredEnvelope = {
       version: MOCK_DB_VERSION,
-      seeded_at: toVnIso(new Date()),
-      data: createInitialData(),
+      seeded_at: seededAt,
+      data: createInitialData(seededAt),
     };
     writeEnvelope(fresh);
     return cloneData(fresh.data);
@@ -125,11 +161,12 @@ export const mockDb = {
 
   reset(): void {
     const current = this.load();
+    const seededAt = toVnIso(new Date());
     const fresh: StoredEnvelope = {
       version: MOCK_DB_VERSION,
-      seeded_at: toVnIso(new Date()),
+      seeded_at: seededAt,
       data: {
-        ...createInitialData(),
+        ...createInitialData(seededAt),
         session: current.session,
       },
     };
