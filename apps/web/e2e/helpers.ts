@@ -105,6 +105,86 @@ export async function expectInViewport(page: Page, locator: Locator): Promise<vo
   expect(isTopmost).toBe(true);
 }
 
+export const DEMO_TICKET_IDS = {
+  A_APPROVAL_1: 1,
+  A_APPROVAL_2: 2,
+  B_APPROVAL: 3,
+  C_APPROVAL: 4,
+  REJECTED_1: 5,
+  NEW_FROM_EMAIL: 6,
+} as const;
+
+export type DemoTicketKey = keyof typeof DEMO_TICKET_IDS;
+
+export async function prepareAssignedTicket(
+  page: Page,
+  opts: { engineer: 'ktv.mb1' | 'ktv.mb2' },
+): Promise<string> {
+  await loginAs(page, 'dieuphoi.mb');
+  await resetDemo(page);
+
+  const ticketNo = await page.evaluate(async (engineerUsername: string) => {
+    const meRes = await fetch('/api/v1/me', { credentials: 'include' });
+    if (!meRes.ok) {
+      throw new Error(`GET /me failed with ${meRes.status}`);
+    }
+    const me = (await meRes.json()) as { csrf_token: string };
+
+    const candRes = await fetch('/api/v1/teams/candidates?station_id=1', {
+      credentials: 'include',
+    });
+    if (!candRes.ok) {
+      throw new Error(`GET /teams/candidates failed with ${candRes.status}`);
+    }
+    const candidates = (await candRes.json()) as Array<{ id: number; username: string }>;
+    const engineer = candidates.find((c) => c.username === engineerUsername);
+    if (!engineer) {
+      throw new Error(`Engineer candidate not found: ${engineerUsername}`);
+    }
+
+    const simRes = await fetch('/api/v1/__mock/emails/simulate', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'X-CSRF-Token': me.csrf_token,
+      },
+    });
+    if (!simRes.ok) {
+      throw new Error(`POST /__mock/emails/simulate failed with ${simRes.status}`);
+    }
+    const sim = (await simRes.json()) as { ticket_id: number; ticket_no: string };
+
+    const assignRes = await fetch(`/api/v1/tickets/${sim.ticket_id}/assign`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': me.csrf_token,
+      },
+      body: JSON.stringify({ engineer_id: engineer.id }),
+    });
+    if (!assignRes.ok) {
+      throw new Error(`POST /tickets/${sim.ticket_id}/assign failed with ${assignRes.status}`);
+    }
+
+    return sim.ticket_no;
+  }, opts.engineer);
+
+  return ticketNo;
+}
+
+export async function demoTicketNo(page: Page, key: DemoTicketKey): Promise<string> {
+  const id = DEMO_TICKET_IDS[key];
+  return page.evaluate(async (ticketId: number) => {
+    const res = await fetch(`/api/v1/tickets/${ticketId}`, { credentials: 'include' });
+    if (!res.ok) {
+      throw new Error(`GET /tickets/${ticketId} failed with ${res.status}`);
+    }
+    const detail = (await res.json()) as { ticket_no: string };
+    return detail.ticket_no;
+  }, id);
+}
+
 export async function expectTouchTarget(locator: Locator, minPx = 48): Promise<void> {
   await expect(locator).toBeVisible();
   const box = await locator.boundingBox();
