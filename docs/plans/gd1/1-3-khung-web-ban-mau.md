@@ -170,7 +170,7 @@ PR riêng, chủ dự án gộp. Task 1 bắt đầu khi PR này đã gộp.
     - Khung trang: `layout/{AppLayout.tsx,KtvLayout.tsx,NavMenu.tsx,nav-items.ts}`.
     - Trang: `pages/{LoginPage.tsx,AccountPage.tsx,NoAccessPage.tsx,NotFoundPage.tsx,PlaceholderPage.tsx}`.
     - Giả lập: `mock/{browser.ts,node.ts,handlers/index.ts,handlers/auth.ts,handlers/mock-only.ts,db/store.ts,db/accounts.ts}`, `mock/ui/{slots.tsx,LoginAccounts.tsx,RoleSwitcher.tsx,HomeReset.tsx,EmailSimulate.tsx,NextStepNotice.tsx,PhotoSource.tsx}` (ba tệp cuối và `HomeReset`, `EmailSimulate` tạm trả `null`).
-  - Kiểm thử: `apps/web/e2e/{helpers.ts,login.spec.ts}`, `apps/web/test/{build-no-mock.test.ts,eslint-rules.test.ts}`.
+  - Kiểm thử: `apps/web/e2e/{helpers.ts,login.spec.ts}`, `apps/web/test/{build-no-mock.test.ts,eslint-rules.test.ts}`, `apps/web/src/mock/handlers/auth.test.ts`, các tệp `*.test.ts` nêu ở Bước 1.
 - Modify:
   - `eslint.config.js`: khối `apps/web/**/*.{ts,tsx}` gồm `react-hooks`, `no-restricted-imports` và `no-restricted-syntax` (W4, Điểm 3); mở rộng khối `disableTypeChecked` từ `**/*.js` thành `**/*.{js,cjs,mjs}`.
   - `.github/workflows/ci.yml`: job mới `web` (Bước 4).
@@ -187,7 +187,7 @@ PR riêng, chủ dự án gộp. Task 1 bắt đầu khi PR này đã gộp.
   - `safeNext(raw: string | null, fallback: string, origin = location.origin): string`: từ chối ngay nếu `raw` rỗng, không bắt đầu bằng `/`, bắt đầu bằng `//`, chứa `\` hoặc ký tự điều khiển `[\x00-\x1f\x7f]`. Còn lại chuẩn hóa bằng `new URL(raw, origin)`: khác `origin` hoặc `pathname` bắt đầu bằng `/dang-nhap` → `fallback`; được thì trả `pathname + search + hash` đã chuẩn hóa. Không giải mã thêm lần nào (`raw` lấy từ `URLSearchParams`). Quyền vào trang xét trên `pathname` đã chuẩn hóa.
   - `landingFor(roles: RoleCode[]): string` và `canEnter(path: string, me: MeDto): boolean` theo bảng W12 (`routes/route-access.ts`).
   - `NAV_ITEMS: { key: string; path: string; labelKey: string; icon: ComponentType; access: { roles?: RoleCode[]; permission?: Permission } }[]`, đủ mọi mục của bảng W12.
-  - `<DemoSlot name={…} />` với tên slot ở W4, `notifyDemoAction(e: DemoActionEvent)` (`demo-bridge.tsx`). `DemoActionEvent = { kind: 'ASSIGNED'|'SUBMITTED'|'REVIEW_COMMENT_SAVED'|'REJECTED'|'APPROVED'|'SIGNED'|'EMAIL_SIMULATED'; ticket_id: number; ticket_no: string }`. `AppLayout` đặt sẵn `<DemoSlot name="next-step-notice" />` để mọi trang dùng chung một chỗ hiện thông báo.
+  - `<DemoSlot name={…} />` với tên slot ở W4, `notifyDemoAction(e: DemoActionEvent)` (`demo-bridge.tsx`). `DemoActionEvent = { kind: 'ASSIGNED'|'SUBMITTED'|'REVIEW_COMMENT_SAVED'|'REJECTED'|'APPROVED'|'SIGNED'|'EMAIL_SIMULATED'; ticket_id: number; ticket_no: string; engineer_id?: number | null; engineer_name?: string | null; signature_stage?: SignatureStage }`. Trang gọi điền các trường phụ từ phản hồi của thao tác vừa làm. `AppLayout` và `KtvLayout` đặt sẵn `<DemoSlot name="next-step-notice" />` để mọi trang dùng chung một chỗ hiện thông báo.
   - `PhotoSource` slot nhận `{ onPick(sample: string): void }`; trang thật truyền hàm, bản mẫu hiện bảng chọn ảnh mẫu (Task 5).
 - Giả lập:
   - `MOCK_ACCOUNTS`: `admin` (`ADMIN`, mọi trạm), `dieuphoi.mb` (`COORD`, Miền Bắc), `ktv.mb1`, `ktv.mb2` (`ENG`, Miền Bắc), `nganhang.a` (`CUSTOMER_SIGNER`, `customer_id` của Ngân hàng A, mọi chi nhánh). Một mật khẩu chung hiện trên `LoginAccounts`. `permissions` của mỗi tài khoản lấy theo bảng quyền mặc định của vai trò ở kế hoạch đợt 1.2 Task 3.
@@ -204,12 +204,13 @@ PR riêng, chủ dự án gộp. Task 1 bắt đầu khi PR này đã gộp.
     - 404 thân `{code:'NOT_FOUND',message:'m'}` → `ApiRequestError` `status 404`, `code 'NOT_FOUND'`. 500 thân không phải JSON → `code 'INTERNAL_ERROR'`.
     - 401 → callback `onUnauthorized` gọi đúng 1 lần; 401 của yêu cầu `authProbe` → không gọi.
     - `logout` nhận 204 → trả `undefined`.
+  - `apps/web/src/mock/handlers/auth.test.ts` (MSW Node, gọi `fetch` tự đặt header): `POST /auth/login` có `Origin: https://evil.example.com` khi chưa có phiên → `403 CSRF_INVALID`; lệnh ghi khác có phiên, `Origin` lạ → `403 CSRF_INVALID`; có phiên, đúng `Origin`, thiếu token → `403 CSRF_INVALID`; không có phiên → `401 UNAUTHENTICATED`.
   - `apps/web/src/session/safe-next.test.ts` (fallback `'/viec-cua-toi'`): `'/ticket/5?status=SOLVED'` → giữ nguyên; `'//evil.example.com'`, `'https://evil.example.com'`, `'/\\evil'`, `'/x\u0000y'`, `'/dang-nhap?next=/'`, `'/x/../dang-nhap'`, `null`, `''` → `'/viec-cua-toi'`; `'/ticket/./5'` → `'/ticket/5'`.
   - `route-access.test.ts`: `landingFor` cho 5 vai trò mẫu và cho mảng rỗng; `canEnter('/nguoi-dung', <COORD>)` = `false`; một vai trò tự tạo có `user.manage` vào được `/nguoi-dung`.
   - `gen-theme.test.ts`: chạy hàm sinh trên một `DESIGN.md` mẫu nhỏ → `colors.primary === '#2563eb'`; YAML thiếu `colors` → ném lỗi nêu tên khóa.
   - `store.test.ts`: `save` rồi `load` trả đúng dữ liệu; `version` cũ → tạo lại; vượt 4 MB → lỗi `MOCK_STORAGE_FULL`, `localStorage` không đổi.
   - `test/eslint-rules.test.ts` (API `ESLint` của kho, chạy trên chuỗi mẫu): `<p>Xin chào</p>`, `<p>{'Xin chào'}</p>`, `<TextInput label="Tên" />`, `import('./mock/x')` trong trang thường → báo lỗi; `<p>{t('a')}</p>`, `<Box w="100%" />`, `<p>{' · '}</p>` → không lỗi.
-  - `test/build-no-mock.test.ts` (chạy bằng `pnpm --filter @vpm/web test:build`, không nằm trong `pnpm test`; timeout 180 giây): build thường vào thư mục tạm và kiểm Điểm 1; build `--mode demo` thì có `mockServiceWorker.js` và chuỗi `__mock`. Từ Task 5 kiểm thêm bản mẫu có đủ 4 ảnh `mau/anh-*.webp`.
+  - `test/build-no-mock.test.ts` (chạy bằng `pnpm --filter @vpm/web test:build`, không nằm trong `pnpm test`; timeout 180 giây): build thường vào thư mục tạm và kiểm Điểm 1; build `--mode demo` thì có `mockServiceWorker.js` và chuỗi `__mock`.
   - `e2e/login.spec.ts`:
     - Trang đăng nhập có danh sách tài khoản mẫu và dòng gợi ý. Bấm "Điều phối viên Miền Bắc" → vào `/`, thấy tên người dùng.
     - `ktv.mb1` không có `next` → `/viec-cua-toi`; `nganhang.a` → `/ky-xac-nhan`.
@@ -217,7 +218,7 @@ PR riêng, chủ dự án gộp. Task 1 bắt đầu khi PR này đã gộp.
     - Mở `/ticket?status=SOLVED` khi chưa đăng nhập → `/dang-nhap?next=%2Fticket%3Fstatus%3DSOLVED`; đăng nhập `dieuphoi.mb` → về đúng `/ticket?status=SOLVED`. Cùng URL nhưng đăng nhập `ktv.mb1` → về `/viec-cua-toi`.
     - `ktv.mb1` mở `/nguoi-dung` → "Không có quyền".
     - Đổi vai trò `admin` → `dieuphoi.mb` → `ktv.mb1` → `nganhang.a`: mỗi lần về đúng trang mặc định, tên người dùng đổi; bấm Back của trình duyệt không hiện dữ liệu của người trước.
-    - Yêu cầu ghi có `Origin` lạ → `403 CSRF_INVALID` (gọi bằng `page.evaluate` trong trang đã chạy MSW).
+
     - Không cuộn ngang ở 390×844 và 1280×800.
 - [ ] **Bước 2: Chạy** `pnpm install && pnpm --filter @vpm/api-client test && pnpm --filter @vpm/web test` → FAIL.
 - [ ] **Bước 3: Viết mã** theo Interfaces và W1–W5, W8–W13, W15. Handler `auth.ts` theo đúng `apps/api`:
@@ -248,11 +249,12 @@ PR riêng, chủ dự án gộp. Task 1 bắt đầu khi PR này đã gộp.
 - Test: `packages/ticket-rules/test/{transitions.test.ts,buttons.test.ts,signatures.test.ts,fields.test.ts}`.
 
 **Interfaces (Produces):**
-- Ở `@vpm/shared` (`ticket.ts`): `TICKET_STATUSES` (11 mã đúng thứ tự 5.5.1), `type TicketStatus`, `SIGNATURE_STAGES = ['BEFORE_SUBMIT','AT_APPROVAL','BOTH'] as const`, `type SignatureStage`, `TICKET_SOURCES` (`EMAIL`, `MANUAL`, `APP`, `PHONE`, `SCHEDULED`, `IMPORT`), `STEP_SOURCES` (`WEB`, `APP`, `SYSTEM`).
+- Ở `@vpm/shared` (`ticket.ts`): `TICKET_STATUSES` (11 mã đúng thứ tự 5.5.1), `type TicketStatus`, `SIGNATURE_STAGES = ['BEFORE_SUBMIT','AT_APPROVAL','BOTH'] as const`, `type SignatureStage`, `TICKET_SOURCES` (`EMAIL`, `MANUAL`, `APP`, `PHONE`, `SCHEDULED`, `IMPORT`), `STEP_SOURCES` (`WEB`, `APP`, `SYSTEM`), `TICKET_TYPE = { CORRECTIVE: 1, PREVENTIVE: 2 } as const` (mã số chuẩn của danh mục Loại dịch vụ, đặc tả mục 7; trường `ticket_type` là số; danh mục đầy đủ 12 mã chốt ở GĐ3).
+  - `SIGNATURE_STAGES` cũng là đầu ra của đợt 1.2 Task 5 (khách hàng). Chỉ giữ **một** định nghĩa trong `@vpm/shared`: task nào gộp sau thì dùng lại hằng đã có, hợp nhất `packages/shared/src/index.ts`, không khai lần hai.
 - Ở `@vpm/ticket-rules` (`statuses.ts`, nhập lại các mã trên): `OPEN_STATUSES` (`NEW` … `SOLVED` và `REJECTED`, theo cột Loại 5.5.1), `OVERDUE_STATUSES` (`ASSIGN` … `SOLVED` và `REJECTED`, dùng tính quá hạn FR-M5-31 và đếm việc KTV), `CLOSED_STATUSES` (`SUCCESS`, `DISCARD`), `statusGroup(s): 'OPEN'|'APPROVAL'|'CLOSED'`.
 - `fields.ts`:
   - `PROCESS_FIELDS = ['problem_description','service_details','fault_cause','solution_status'] as const`; `missingProcessFields(t: Partial<Record<ProcessField, string | null>>): ProcessField[]` (chuỗi rỗng hoặc chỉ khoảng trắng là thiếu).
-  - `missingCreateFields(input: { equipment_id?: number | null; contact_name?: string | null; contact_phone?: string | null; ticket_type?: string | null; fault_description?: string | null; equipment_type?: string | null; tower?: 'LEFT'|'RIGHT' | null }, opts: { manual: boolean }): string[]` theo dòng `(tạo)` 5.5.1 và FR-M5-22: luôn cần thiết bị, loại dịch vụ, mô tả lỗi; `manual = true` thì cần thêm liên hệ; `tower` bắt buộc khi `ticket_type` là sửa chữa và `equipment_type` thuộc `VTM`, `CDM`, `CRS`. Mã loại sửa chữa lấy từ danh mục loại dịch vụ của `@vpm/shared` nếu có; chưa có thì dừng và hỏi.
+  - `missingCreateFields(input: { equipment_id?: number | null; contact_name?: string | null; contact_phone?: string | null; ticket_type?: number | null; fault_description?: string | null; equipment_type?: string | null; tower?: 'LEFT'|'RIGHT' | null }, opts: { manual: boolean }): string[]` theo dòng `(tạo)` 5.5.1 và FR-M5-22: luôn cần thiết bị, loại dịch vụ, mô tả lỗi; `manual = true` thì cần thêm liên hệ; `tower` bắt buộc khi `ticket_type === TICKET_TYPE.CORRECTIVE` và `equipment_type` thuộc `VTM`, `CDM`, `CRS`.
 - `interface RuleSign { stage: 'SOLVED'|'APPROVAL'; signer_type: 'ENG'|'CUSTOMER'; submission_no: number; invalidated_at: string | null }`.
 - `interface RuleTicket { status: TicketStatus; signature_stage: SignatureStage; engineer_id: number | null; station_id: number; customer_id: number; branch_id: number | null; submission_no: number; signs: readonly RuleSign[]; tms_closed_at: string | null; missing_fields: readonly string[] }`.
   - `submission_no` bắt đầu `0`, tăng `1` mỗi lần `SOLVED → APPROVAL` (bên gọi tăng).
@@ -292,7 +294,7 @@ PR riêng, chủ dự án gộp. Task 1 bắt đầu khi PR này đã gộp.
   - Sự kiện khác: không đổi.
 
 - [ ] **Bước 1: Viết kiểm thử thất bại** (dạng bảng `it.each`):
-  - `transitions.test.ts`: **mỗi dòng bảng chuyển 5.5.1 có ít nhất một ca được và một ca bị chặn**. Ca bắt buộc:
+  - `transitions.test.ts`: **mỗi dòng bảng chuyển 5.5.1 có trạng thái nguồn có ít nhất một ca được và một ca bị chặn** (dòng `(tạo)` kiểm ở `fields.test.ts`). Ca bắt buộc:
     - `NEW → ASSIGN` bởi `COORD` cùng trạm, assignee trong trạm: được. `COORD` khác trạm: `OUT_OF_SCOPE`. Assignee ngoài trạm: `ASSIGNEE_NOT_ALLOWED`. `TEAM_LEAD` giao cho KTV ngoài nhóm mình: `ASSIGNEE_NOT_ALLOWED`; giao cho chính mình: được.
     - `ASSIGN → RECEIVING` bởi `ENG` không phải KTV của ticket: `NOT_ASSIGNEE`.
     - `SOLVING → SOLVED` và `REJECTED → SOLVED` khi thiếu trường: `MISSING_FIELDS`. `SOLVED → APPROVAL` đủ chữ ký nhưng thiếu `fault_cause`: `MISSING_FIELDS`.
@@ -338,7 +340,7 @@ PR riêng, chủ dự án gộp. Task 1 bắt đầu khi PR này đã gộp.
 - Consumes: Task 1 (`mockDb`, `createHttp`, `server`), Task 2 (`@vpm/ticket-rules`).
 - Kiểu tạm chính (`tam/ticket.ts`), tên trường đúng đặc tả 6.5:
   - `TicketListItem`: `id`, `ticket_no`, `status`, `source`, `ticket_type`, `customer_id`, `customer_name`, `station_id`, `branch_id`, `branch_name`, `equipment_id`, `equipment_type`, `terminal_no`, `serial_no`, `engineer_id`, `engineer_name`, `call_in_time`, `slm_appointment_time`, `due_at`, `is_overtime`.
-  - `TicketDetail` gộp các khối 5.5.12 (TẠM: GĐ3 chốt tách hay gộp các bảng con):
+  - `TicketDetail` = mọi trường của `TicketListItem` (có `id`, `station_id`, `customer_id`, `branch_id`, `engineer_id`) cộng các khối 5.5.12 (TẠM: GĐ3 chốt tách hay gộp các bảng con):
 
     | Khối 5.5.12 | Trường |
     |---|---|
@@ -347,13 +349,14 @@ PR riêng, chủ dự án gộp. Task 1 bắt đầu khi PR này đã gộp.
     | 3. Thông tin xử lý | `engineer_id`, `engineer_name`, `assigned_at`, `receiving_time`, `setoff_time`, `arrive_time`, `start_time`, `completion_time`, `submitted_at`, `approved_at`, `problem_description`, `service_details`, `fault_cause`, `solution_status` |
     | 4. Tạm dừng | `pauses: []` (bản mẫu luôn rỗng, hiện trạng thái rỗng) |
     | 5. Linh kiện | `parts: { id, kind, sparepart_code, description, serial_no, qty, module_level }[]` |
-    | 6. Đính kèm, chữ ký | `files: { id, kind: 'PHOTO', sample }[]`, `signs: { id, stage, signer_type, submission_no, signer_name, signer_phone, signer_position, path_d, signed_at, invalidated_at }[]` |
+    | 6. Đính kèm, chữ ký | `files: { id, kind: 'PHOTO', sample, url }[]` (kho dữ liệu chỉ lưu `sample`, handler ánh xạ ra `url`; màn hình chỉ dùng `url`), `signs: { id, stage, signer_type, submission_no, signer_name, signer_phone, signer_position, path_d, signed_at, invalidated_at }[]` |
     | 7. Duyệt | `satisfaction`, `customer_review_comment`, `review_comment` |
     | 8. Lịch sử cùng máy | `history: { id, ticket_no, call_in_time, status, fault_description }[]` (tối đa 10 ticket gần nhất cùng `equipment_id`) |
-    | 9. Nhật ký | `steps: { status, at, user_name, source, note }[]`, `log: { field, old_value, new_value, user_name, at }[]` |
+    | 9. Nhật ký | `steps: { status, at, user_name, source, note }[]`, `log: { field, old_value, new_value, user_name, source, at }[]`, `appointments: []`, `notes: []` (hai mục cuối luôn rỗng trong bản mẫu) |
+    | 10. SLA | `sla: null` (bản mẫu chưa có kết quả SLA, hiện trạng thái rỗng) |
 
-  - `BankTicketView`: kiểu riêng cho `CUSTOMER_SIGNER`, chỉ gồm khối 1 (bỏ `tms_closed_at`), khối 2 (bỏ `source`, `email_message_id`), khối 3 bỏ giờ giao việc, khối 5, khối 6 (chữ ký chỉ `stage = 'SOLVED'` còn hiệu lực), và `satisfaction`, `customer_review_comment`. Không có `review_comment`, `steps`, `log`, `history`.
-  - `due_at` (TẠM, B10): giả lập tính = gốc + `commit_tat_hours` giờ (không xét lịch làm việc); gốc là `slm_appointment_time`, không có thì `receiving_time` (đặc tả 5.6 quy tắc 2 và 6); không có cả hai thì `null`. `is_overtime` = trạng thái thuộc `OVERDUE_STATUSES` và giờ hiện tại quá `due_at`. Màn hình chỉ đọc hai trường này.
+  - `BankTicketView`: kiểu riêng cho `CUSTOMER_SIGNER`, chỉ gồm `id`, khối 1 (bỏ `tms_closed_at`), khối 2 (bỏ `source`, `email_message_id`), khối 3 bỏ giờ giao việc, khối 5, khối 6 (chữ ký chỉ `stage = 'SOLVED'` còn hiệu lực), và `satisfaction`, `customer_review_comment`. Không có `review_comment`, `steps`, `log`, `history`.
+  - `due_at` (TẠM, B10): giả lập tính = gốc + `commit_tat_hours` giờ (không xét lịch làm việc); gốc là `slm_appointment_time`, không có thì `receiving_time` (đặc tả 5.6 quy tắc 2 và 6); không có cả hai, hoặc ticket không phải sửa chữa (`ticket_type !== TICKET_TYPE.CORRECTIVE`), thì `null`. `is_overtime` = `due_at` khác `null`, trạng thái thuộc `OVERDUE_STATUSES` và giờ hiện tại quá `due_at`. Màn hình chỉ đọc hai trường này.
 - Produces (endpoint giả lập, W5; quyền và phạm vi theo W6):
   - **Tổ chức:** `GET /stations`, `GET /teams/candidates?station_id=`, `GET /users` (chỉ `user.manage`), `GET /catalog/{group}` đúng hình dạng `apps/api`.
   - **Khách hàng, thiết bị, SLA:** `GET /customers`, `GET /equipment` (`Page<T>`, lọc `q`, `customer_id`, `station_id`); `GET /customers/{id}/branches`, `GET /sla/levels` (mảng).
@@ -388,8 +391,8 @@ PR riêng, chủ dự án gộp. Task 1 bắt đầu khi PR này đã gộp.
   - 15 KTV; 40–50 ticket trong 30 ngày; 20 thư.
   - **Bảo đảm ở Miền Bắc** (mỗi ticket dưới đây có mã cố định trong `seed.ts`, hằng `DEMO_TICKETS`, để kiểm thử gọi đúng):
     - `A_APPROVAL_1` (Ngân hàng A, `APPROVAL`, KTV `ktv.mb1`, đủ chữ ký hiện trường): dùng cho ca ngân hàng ký.
-    - `A_APPROVAL_2` (Ngân hàng A, `APPROVAL`, KTV `ktv.mb2`): dùng cho ca ngân hàng trả lại rồi KTV gửi lại.
-    - `B_APPROVAL` (Ngân hàng B, `APPROVAL`, KTV `ktv.mb1`): ca điều phối viên duyệt.
+    - `A_APPROVAL_2` (Ngân hàng A, `APPROVAL`, KTV `ktv.mb2`, đủ chữ ký hiện trường): dùng cho ca ngân hàng trả lại rồi KTV gửi lại.
+    - `B_APPROVAL` (Ngân hàng B, `APPROVAL`, KTV `ktv.mb1`, đủ chữ ký hiện trường): ca điều phối viên duyệt.
     - `C_APPROVAL` (Ngân hàng C, `APPROVAL`, KTV `ktv.mb2`): không có người ký C nên ticket dừng ở chờ ký; điều phối viên vẫn nhận xét, trả lại được.
     - `REJECTED_1` (KTV `ktv.mb2`), `NEW_FROM_EMAIL` (từ thư).
     - Mỗi KTV mẫu có ít nhất 1 việc ở `ASSIGN` … `SOLVING`; ít nhất 3 ticket quá hạn và 2 ticket mở chưa quá hạn trong cùng ngày; ít nhất 6 ticket `SOLVED`; một máy có cả ticket sửa chữa và bảo trì phòng ngừa.
@@ -414,9 +417,9 @@ PR riêng, chủ dự án gộp. Task 1 bắt đầu khi PR này đã gộp.
     - KTV ký lại hiện trường ở `REJECTED` → chữ ký cũ cùng loại bị vô hiệu.
     - Chữ ký `path_d` chứa `<script>` → `400`, không lưu gì. Ký bị chặn → không có chữ ký mới.
     - Ngân hàng B: `COORD` duyệt kèm `satisfaction = 4` → `SUCCESS`, lưu mức hài lòng.
-  - `scope.test.ts`: điều phối viên Miền Bắc gọi ticket Miền Nam → `404`; `ktv.mb1` gọi ticket giao cho `ktv.mb2` → `404`; `nganhang.a` gọi `B_APPROVAL` → `404`; `nganhang.a` gọi ticket Ngân hàng A đang `SOLVING` → `404`; một người ký Ngân hàng A chỉ được một chi nhánh (tạo ngay trong kiểm thử) gọi ticket chi nhánh khác → `404`; `GET /tickets` của `COORD` có `total` chỉ đếm Miền Bắc; `COORD` gọi `GET /users` → `403`, gọi `GET /teams/candidates?station_id=<Miền Bắc>` → `200`.
+  - `scope.test.ts`: điều phối viên Miền Bắc gọi ticket Miền Nam → `404`; `ktv.mb1` gọi ticket giao cho `ktv.mb2` → `404`; `nganhang.a` gọi `B_APPROVAL` → `404`; trong kiểm thử đổi cấu hình Ngân hàng A sang `BEFORE_SUBMIT` rồi `nganhang.a` gọi `reject` trên `A_APPROVAL_1` (đúng ngân hàng, đúng chi nhánh) → `404`; `nganhang.a` gọi ticket Ngân hàng A đang `SOLVING` → `404`; một người ký Ngân hàng A chỉ được một chi nhánh (tạo ngay trong kiểm thử) gọi ticket chi nhánh khác → `404`; `GET /tickets` của `COORD` có `total` chỉ đếm Miền Bắc; `COORD` gọi `GET /users` → `403`, gọi `GET /teams/candidates?station_id=<Miền Bắc>` → `200`.
   - `emails.test.ts`: `simulate` tạo đúng 1 ticket `NEW`, hai chiều liên kết thư ↔ ticket đúng; `reset` đưa về dữ liệu ban đầu và giữ người đang đăng nhập.
-  - `dashboard.test.ts`: với mỗi widget, gọi danh sách theo `filter` trả về → `total` bằng số hiển thị.
+  - `dashboard.test.ts`: với mỗi widget, gọi endpoint ứng với `target.path` (`/ticket` → `GET /tickets`, `/hop-thu` → `GET /emails`) bằng đủ `target.query` → `total` bằng số hiển thị.
   - `StatusBadge.test.tsx`: 11 trạng thái hiện đúng tên tiếng Việt; `OvertimeBadge` có biểu tượng và chữ.
   - `e2e/helpers.ts` thêm `prepareAssignedTicket(page, { engineer: 'ktv.mb1' | 'ktv.mb2' }): Promise<string>`: đăng nhập `dieuphoi.mb`, gọi `reset`, `simulateEmail`, `assign` bằng `page.evaluate` trong trang đã chạy MSW, trả `ticket_no`. Task 5 dùng hàm này để không phụ thuộc màn của Task 4.
 - [ ] **Bước 2: Chạy** → FAIL.
@@ -443,16 +446,16 @@ PR riêng, chủ dự án gộp. Task 1 bắt đầu khi PR này đã gộp.
 - Test: `apps/web/e2e/dieu-phoi.spec.ts`.
 
 **Yêu cầu theo màn** (thiết kế B4, đặc tả mục 8):
-- **HOME-01:** 5 widget, dùng `@mantine/charts`, màu theo `DESIGN.md`. Bấm số liệu mở danh sách theo `filter` widget trả về (FR-M8-03). `<DemoSlot name="home-reset" />` ("Làm lại từ đầu", có hộp xác nhận).
+- **HOME-01:** 5 widget, dùng `@mantine/charts`, màu theo `DESIGN.md`. Bấm số liệu mở `target.path` với đủ `target.query` (FR-M8-03). `<DemoSlot name="home-reset" />` ("Làm lại từ đầu", có hộp xác nhận).
 - **EM-01:** bảng thư gồm giờ nhận, người gửi, tiêu đề, trạng thái, ticket đã tạo (link). `<DemoSlot name="email-simulate" />`: bấm xong hiện thông báo kèm link tới ticket mới.
 - **TK-01:**
   - Ở 1280px mặc định hiện các cột: mã, trạng thái, máy, chi nhánh, KTV, giờ gọi vào, hạn, thao tác. Ghim dòng tiêu đề khi cuộn; cho chọn cột.
   - Lọc trạng thái (chọn nhiều), trạm, khách hàng, ô tìm, công tắc "Quá hạn"; phân trang máy chủ.
-  - Bộ lọc và trang giữ trên URL. Từ chi tiết quay lại giữ bộ lọc, trang và vị trí cuộn.
+  - Mọi khóa lọc của `GET /tickets` (kể cả `overtime=false`, `equipment_id`, `ticket_type`, `call_in_from`, `call_in_to`), trang và cỡ trang giữ trên URL, giữ nguyên khi phân trang. Từ chi tiết quay lại giữ bộ lọc, trang và vị trí cuộn.
 - **TK-02:** biểu mẫu theo 5.5.3 và FR-M5-22: chọn thiết bị (trạm, khách hàng tự điền), loại dịch vụ, mô tả lỗi, liên hệ (điền sẵn số mẫu đã che), ô "Chi nhánh gọi điện báo", `tower` hiện và bắt buộc khi sửa chữa VTM/CDM/CRS. Kiểm hợp lệ khi gõ và khi lưu; lỗi `400` hiện tại đúng ô.
 - **TK-03:** đủ 10 khối 5.5.12, đúng thứ tự đặc tả. Khối chưa có dữ liệu hiện trạng thái rỗng. Nhật ký trạng thái dạng dòng thời gian. Thanh trên cùng có trạng thái, nhãn quá hạn, nút thao tác hợp lệ cho vai trò hiện tại. Nút "Điều phối lại" hiện ở `ASSIGN`…`SOLVED`, `REJECTED`, bấm thì báo "Có ở bản chính thức".
 - **TK-04:** hộp thoại lấy ứng viên từ `GET /teams/candidates?station_id=<trạm ticket>`, chỉ giữ người có vai trò `ENG` hoặc `TEAM_LEAD`; số việc đang làm của từng người đếm từ `GET /tickets?station_id=…&status=<OVERDUE_STATUSES>&page_size=200` gộp theo `engineer_id` (TẠM, ghi chú ở mã: GĐ3 chốt endpoint riêng). Giao xong cập nhật ngay danh sách, chi tiết và gọi `notifyDemoAction({ kind: 'ASSIGNED', … })`.
-- **`NextStepNotice`** (chỉ bản mẫu, hiện ở chỗ chung trong `AppLayout`): nhận `DemoActionEvent`, đọc ticket để biết người tiếp theo, hiện mã ticket và người làm bước tiếp theo:
+- **`NextStepNotice`** (chỉ bản mẫu, hiện ở chỗ chung trong cả `AppLayout` lẫn `KtvLayout`): nhận `DemoActionEvent`, xác định người tiếp theo **chỉ từ dữ liệu trong sự kiện**, không gọi lại chi tiết ticket (người ký ngân hàng không còn thấy ticket sau khi trả lại hay ký), hiện mã ticket và người làm bước tiếp theo:
 
   | Sự kiện | Người tiếp theo |
   |---|---|
@@ -468,7 +471,7 @@ PR riêng, chủ dự án gộp. Task 1 bắt đầu khi PR này đã gộp.
   - Đăng nhập điều phối viên Miền Bắc.
   - Trang chủ có 5 widget. Bấm ô "Quá hạn" → `/ticket?overtime=true`; số dòng tổng bằng số trên ô; mọi dòng có nhãn quá hạn.
   - Hộp thư → "Mô phỏng thư mới đến" → mở ticket mới, trạng thái "Mới tạo".
-  - Giao cho `ktv.mb1` → "Đã giao", nhật ký thêm 1 dòng; thông báo bước tiếp theo có nút "Chuyển sang" KTV đó, bấm → vào chi tiết việc của `ktv.mb1`.
+  - Giao cho `ktv.mb1` → "Đã giao", nhật ký thêm 1 dòng; thông báo bước tiếp theo có nút "Chuyển sang" KTV đó, bấm → URL là `/viec-cua-toi/<id>` và tên người dùng là `ktv.mb1` (không kiểm nội dung màn KTV, Task 5 làm). Chuyển lại `dieuphoi.mb` trước ca tiếp theo.
   - Tạo ticket tay thiếu liên hệ → báo lỗi tại ô; chọn máy VTM, loại sửa chữa mà không chọn `tower` → báo lỗi tại ô; đủ → vào chi tiết ticket mới.
   - Mở `/ticket?status=SOLVED&page_size=5`, sang trang 2, mở một ticket, bấm Back → bộ lọc, cỡ trang và trang 2 còn nguyên.
   - Bộ lọc không có kết quả → trạng thái rỗng có nút "Xóa bộ lọc".
@@ -489,7 +492,7 @@ PR riêng, chủ dự án gộp. Task 1 bắt đầu khi PR này đã gộp.
 
 **Files:**
 - Create: `apps/web/src/pages/ktv/{MyTicketsPage.tsx,MyTicketDetailPage.tsx,ProcessForm.tsx,PartsEditor.tsx,PhotoPicker.tsx,SignaturePad.tsx,SignStatusList.tsx,SubmitBar.tsx}`, `apps/web/public-demo/mau/anh-1.webp` … `anh-4.webp` (W14), `i18n/vi/ktv.json`. `PhotoPicker` là thành phần thật (danh sách ảnh đã gắn, xóa ảnh), nguồn ảnh lấy qua `<DemoSlot name="photo-source" onPick={…} />`.
-- Modify (thay tệp tạm của Task 1): `mock/ui/PhotoSource.tsx` (bảng chọn 1 trong 4 ảnh mẫu).
+- Modify (thay tệp tạm của Task 1): `mock/ui/PhotoSource.tsx` (bảng chọn 1 trong 4 ảnh mẫu); `apps/web/test/build-no-mock.test.ts` (bản mẫu có đủ 4 ảnh `mau/anh-*.webp`, bản thường không có).
 - Modify: `src/routes/ktv.tsx`.
 - Test: `apps/web/src/pages/ktv/{SignaturePad.test.tsx,SignStatusList.test.tsx}`, `apps/web/e2e/ktv.spec.ts`.
 
@@ -549,7 +552,7 @@ PR riêng, chủ dự án gộp. Task 1 bắt đầu khi PR này đã gộp.
     - `nganhang.a` thấy ticket đó, không thấy nhận xét nội bộ; ký → "Hoàn thành".
     - `nganhang.a` trả lại `A_APPROVAL_2` → "Bị trả lại"; `ktv.mb2` thấy lại trong "Việc của tôi", sửa, hoàn tất lại, gửi lại **không phải ký lại** → "Chờ duyệt".
     - `C_APPROVAL`: không có nút "Duyệt"; thông báo sau nhận xét chỉ ghi người ký Ngân hàng C, không có nút chuyển.
-  - `luong-tron-ven.spec.ts` (thiết kế B7), dùng nút "Chuyển sang" của thông báo bước tiếp theo để đổi người: `resetDemo` → thư mới đến (Ngân hàng A) → giao `ktv.mb1` → KTV xử lý, ký, gửi duyệt → điều phối viên ghi nhận xét nội bộ → ngân hàng ký → "Hoàn thành". Cuối cùng chuyển sang `dieuphoi.mb`, mở ticket: nhật ký trạng thái đủ 9 dòng.
+  - `luong-tron-ven.spec.ts` (thiết kế B7), dùng nút "Chuyển sang" của thông báo bước tiếp theo để đổi người: `loginAs(page, 'dieuphoi.mb')` → `resetDemo(page)` → thư mới đến (Ngân hàng A) → giao `ktv.mb1` → KTV xử lý, ký, gửi duyệt → điều phối viên ghi nhận xét nội bộ → ngân hàng ký → "Hoàn thành". Cuối cùng chuyển sang `dieuphoi.mb`, mở ticket: nhật ký trạng thái đủ 9 dòng.
   - `trang-mau.spec.ts`: mỗi trang mẫu mở được bằng `admin`, có tiêu đề tab đúng, không cuộn ngang ở 1280×800; `CU-01` có đúng 3 dòng; `EQ-01` tổng 60.
 - [ ] **Bước 2–4:** chạy FAIL → viết mã → chạy lệnh kiểm tra xong và e2e PASS.
 - [ ] **Bước 5:** chạy `pnpm --filter @vpm/web build:demo`, mở bằng `vite preview`, đi luồng trọn vẹn bằng tay một lần. Ghi kết quả vào PR kèm ảnh chụp (màn duyệt, màn ký ở 390×844, màn sau khi trả lại).
@@ -589,7 +592,7 @@ PR riêng, chủ dự án gộp. Task 1 bắt đầu khi PR này đã gộp.
 
 - Không dùng Carbon nếu chủ dự án chưa đồng ý (theo cập nhật 13/12/2026 ở kế hoạch đợt 1.2).
 - Đợt này chạy song song được với đợt 1.2 Task 5–8: hai bên sửa khác thư mục, chỉ chung `pnpm-lock.yaml`, `eslint.config.js`, `.github/workflows/ci.yml`. Task gộp sau giải xung đột các tệp đó: hợp nhất `dev` mới nhất, chạy lại `pnpm install`, không sửa tay `pnpm-lock.yaml`.
-- Task 4 và 5 chạy song song: mỗi task chỉ sửa tệp route và tệp ngôn ngữ của khu vực mình; thành phần dùng chung đã có từ Task 3. Tệp chung duy nhất là `mock/ui/slots.tsx` (chỉ Task 4 sửa).
+- Task 4 và 5 chạy song song: mỗi task chỉ sửa tệp route và tệp ngôn ngữ của khu vực mình; thành phần dùng chung đã có từ Task 3. `mock/ui/slots.tsx` do Task 1 chốt, không task nào sửa.
 - PR Task 0 và Task 1 (`docs/thiet-ke/**`, `.github/**`) do chủ dự án gộp; các task khác trưởng nhóm gộp.
 
 Mỗi issue chép nguyên task tương ứng, kèm lệnh kiểm tra xong và prompt giao việc:
