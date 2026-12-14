@@ -2,7 +2,7 @@
 
 > **Cách thực hiện:** mỗi task là một issue GitHub (nhãn `gđ1` + độ khó), giao worker agy qua Orca theo bảng ở mục [Giao việc](#giao-việc) cuối file. Worker đọc `AGENTS.md`, làm theo đúng task trong issue (đọc cả mục Quyết định kỹ thuật, Ràng buộc chung, Điểm cần soát), viết kiểm thử trước. Tiến độ theo dõi trên issue, không đánh dấu trong file này.
 
-**Mục tiêu:** dựng `apps/api` (NestJS + PostgreSQL) với đủ API và CSDL của M1 Nền tảng, M2 Khách hàng, M3 Thiết bị, M4 SLA và lịch; mọi API phân quyền ở máy chủ theo vai trò × trạm × nhóm KTV và mọi thao tác ghi có nhật ký. Giao diện web của các màn hình GĐ1 làm ở đợt 1.3.
+**Mục tiêu:** dựng `apps/api` (NestJS + PostgreSQL) với đủ API và CSDL của M1 Nền tảng, M2 Khách hàng, M3 Thiết bị, M4 SLA và lịch; mọi API phân quyền ở máy chủ theo vai trò × trạm × nhóm KTV và mọi thao tác ghi có nhật ký. Giao diện web của các màn hình GĐ1 làm ở đợt 1.4 (đợt 1.3 làm khung web và bản mẫu).
 
 **Kiến trúc:** một ứng dụng NestJS, mỗi module đặc tả một thư mục `src/modules/mN-…` (kiến trúc mục 3), Drizzle ORM truy cập CSDL, migration là tệp SQL trong `apps/api/src/migrations/`. Kiểm thử chạy cả ứng dụng thật với CSDL PGlite (PostgreSQL chạy trong tiến trình, không cần cài) và một job CI chạy lại trên PostgreSQL 17 thật. Schema kiểm đầu vào (zod) đặt ở `packages/shared` để web dùng lại.
 
