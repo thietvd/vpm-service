@@ -12,6 +12,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
@@ -46,7 +47,7 @@ export const users = pgTable(
     password_hash: text('password_hash').notNull(),
     must_change_password: boolean('must_change_password').notNull().default(false),
     all_stations: boolean('all_stations').notNull().default(false),
-    team_id: integer('team_id'),
+    team_id: integer('team_id').references((): AnyPgColumn => teams.id),
     customer_id: integer('customer_id'),
     locked: boolean('locked').notNull().default(false),
     failed_login_count: integer('failed_login_count').notNull().default(0),
@@ -69,6 +70,7 @@ export const users = pgTable(
       sql`${table.username} = lower(btrim(${table.username})) AND char_length(${table.username}) > 0`,
     ),
     check('user_failed_login_count_check', sql`${table.failed_login_count} >= 0`),
+    index('user_team_id_idx').on(table.team_id),
   ],
 );
 
@@ -242,5 +244,59 @@ export const userStations = pgTable(
   (table) => [
     primaryKey({ columns: [table.user_id, table.station_id] }),
     index('user_station_station_id_idx').on(table.station_id),
+  ],
+);
+
+export const teams = pgTable(
+  'team',
+  {
+    id: integer('id').primaryKey().generatedAlwaysAsIdentity(),
+    station_id: integer('station_id')
+      .notNull()
+      .references(() => stations.id),
+    name: text('name').notNull(),
+    lead_user_id: integer('lead_user_id')
+      .notNull()
+      .references((): AnyPgColumn => users.id),
+    active: boolean('active').notNull().default(true),
+    created_at: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    created_by: integer('created_by'),
+    updated_at: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updated_by: integer('updated_by'),
+  },
+  (table) => [
+    index('team_station_id_idx').on(table.station_id),
+    index('team_lead_user_id_idx').on(table.lead_user_id),
+  ],
+);
+
+export const catalogs = pgTable(
+  'catalog',
+  {
+    id: integer('id').primaryKey().generatedAlwaysAsIdentity(),
+    group: text('group').notNull(),
+    code: text('code').notNull(),
+    parent_code: text('parent_code'),
+    label_vi: text('label_vi').notNull(),
+    label_en: text('label_en').notNull(),
+    sort: integer('sort').notNull().default(0),
+    active: boolean('active').notNull().default(true),
+    created_at: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    created_by: integer('created_by'),
+    updated_at: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updated_by: integer('updated_by'),
+  },
+  (table) => [
+    uniqueIndex('catalog_group_code_lower_idx').on(table.group, sql`lower(${table.code})`),
+    check('catalog_code_format_check', sql`${table.code} ~ '^[A-Za-z0-9_.-]{1,40}$'`),
+    index('catalog_group_sort_idx').on(table.group, table.sort),
   ],
 );

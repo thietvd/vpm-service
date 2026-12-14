@@ -452,4 +452,108 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
     expect(editOwnRole.status).toBe(403);
     expect(editOwnRole.body).toMatchObject({ code: 'FORBIDDEN' });
   });
+
+  it('locks CUSTOMER_SIGNER permissions with 422 ROLE_PROTECTED (after 403 check) while allowing name updates', async () => {
+    const server = testApp.app.getHttpServer();
+
+    const [signerRole] = await testApp.db
+      .select()
+      .from(roles)
+      .where(eq(roles.code, 'CUSTOMER_SIGNER'))
+      .limit(1);
+    expect(signerRole).toBeDefined();
+
+    const auditsBefore = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.entity, 'role'));
+
+    // ADMIN trying to grant customer.view to CUSTOMER_SIGNER -> 422 ROLE_PROTECTED, no DB/audit change
+    const addPermRes = await request(server)
+      .put(`/api/v1/roles/${signerRole!.id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        name_vi: signerRole!.name_vi,
+        name_en: signerRole!.name_en,
+        permissions: ['customer.view'],
+      });
+    expect(addPermRes.status).toBe(422);
+    expect(addPermRes.body).toMatchObject({ code: 'ROLE_PROTECTED' });
+
+    const signerPermRows = await testApp.db
+      .select()
+      .from(rolePermissions)
+      .where(eq(rolePermissions.role_id, signerRole!.id));
+    expect(signerPermRows).toHaveLength(0);
+
+    const auditsAfterRejected = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.entity, 'role'));
+    expect(auditsAfterRejected).toHaveLength(auditsBefore.length);
+
+    // Non-ADMIN role.manage caller lacking customer.view gets 403 FORBIDDEN (checked before 422 ROLE_PROTECTED)
+    const narrowRoleRes = await request(server)
+      .post('/api/v1/roles')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        code: 'NARROW_ROLE_ADMIN',
+        name_vi: 'Quản lý vai trò hẹp',
+        name_en: 'Narrow Role Admin',
+        permissions: ['role.manage'],
+      });
+    expect(narrowRoleRes.status).toBe(201);
+
+    const narrowMgr = await createAndLoginUser(testApp.db, server, {
+      username: 'roles.narrow.signer.test',
+      all_stations: true,
+      roleCodes: ['NARROW_ROLE_ADMIN'],
+    });
+
+    const forbiddenFirst = await request(server)
+      .put(`/api/v1/roles/${signerRole!.id}`)
+      .set('Cookie', narrowMgr.cookie)
+      .set('X-CSRF-Token', narrowMgr.csrfToken)
+      .send({
+        name_vi: signerRole!.name_vi,
+        name_en: signerRole!.name_en,
+        permissions: ['customer.view'],
+      });
+    expect(forbiddenFirst.status).toBe(403);
+    expect(forbiddenFirst.body).toMatchObject({ code: 'FORBIDDEN' });
+
+    // Updating only name_vi/name_en with permissions: [] succeeds with 200 and writes audit_log
+    const renameRes = await request(server)
+      .put(`/api/v1/roles/${signerRole!.id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        name_vi: 'Đại diện khách hàng ký',
+        name_en: 'Customer Signer Updated',
+        permissions: [],
+      });
+    expect(renameRes.status).toBe(200);
+    expect(renameRes.body).toMatchObject({
+      code: 'CUSTOMER_SIGNER',
+      name_vi: 'Đại diện khách hàng ký',
+      name_en: 'Customer Signer Updated',
+      permissions: [],
+    });
+
+    const roleAuditsAfterRename = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.entity, 'role'))
+      .orderBy(asc(auditLog.id));
+    expect(
+      roleAuditsAfterRename.some(
+        (r) =>
+          r.entity_id === String(signerRole!.id) &&
+          r.field === 'name_vi' &&
+          r.new_value === 'Đại diện khách hàng ký',
+      ),
+    ).toBe(true);
+  });
 });

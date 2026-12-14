@@ -11,6 +11,7 @@ import { ZodError } from 'zod';
 import { ApiError } from './errors.js';
 import { AppLogger, maskPii, sanitizeForLog } from './mask-pii.js';
 import { serializeDates } from './serialize.interceptor.js';
+import { isLockTimeoutError, toLockTimeoutApiError } from '../db/pg-utils.js';
 
 function statusToErrorCode(status: number): string {
   switch (status) {
@@ -192,6 +193,19 @@ export class ApiExceptionFilter implements ExceptionFilter {
         details: sanitizeErrorDetails({ issues: exception.issues }),
       };
       response.status(400).json(body);
+      return;
+    }
+
+    if (isLockTimeoutError(exception)) {
+      const lockErr = toLockTimeoutApiError();
+      const body: ApiErrorBody = {
+        code: lockErr.code,
+        message: maskPii(lockErr.message),
+        ...(lockErr.details !== undefined
+          ? { details: sanitizeErrorDetails(lockErr.details) }
+          : {}),
+      };
+      response.status(lockErr.status).json(body);
       return;
     }
 

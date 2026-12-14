@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { ApiError } from '../common/errors.js';
 import type { Db } from './client.js';
 
 export const PG_INT_MAX = 2_147_483_647;
@@ -15,6 +16,23 @@ export const idParamSchema = z
 export const ADVISORY_LOCKS = {
   RBAC_ADMIN: [1001, 0] as const,
 } as const;
+
+export const PG_LOCK_NOT_AVAILABLE_CODE = '55P03';
+
+export async function setTransactionLockTimeout(tx: Db, timeoutMs: number): Promise<void> {
+  const timeoutValue = `${timeoutMs}ms`;
+  await tx.execute(sql`SELECT set_config('lock_timeout', ${timeoutValue}, true)`);
+}
+
+export function isLockTimeoutError(err: unknown): boolean {
+  return getPgError(err)?.code === PG_LOCK_NOT_AVAILABLE_CODE;
+}
+
+export function toLockTimeoutApiError(): ApiError {
+  return new ApiError(429, 'RATE_LIMITED', 'Operation timed out waiting for lock', {
+    reason: 'LOCK_TIMEOUT',
+  });
+}
 
 export async function acquireAdvisoryXactLock(
   tx: Db,

@@ -43,6 +43,20 @@ export const M1_USER_ERROR_CODES = [
 ] as const;
 export type M1UserErrorCode = (typeof M1_USER_ERROR_CODES)[number];
 
+export const M1_TEAM_ERROR_CODES = [
+  'TEAM_LEAD_NOT_ELIGIBLE',
+  'TEAM_LEAD_OUT_OF_SCOPE',
+  'TEAM_MEMBER_OUT_OF_SCOPE',
+] as const;
+export type M1TeamErrorCode = (typeof M1_TEAM_ERROR_CODES)[number];
+
+export const M1_CATALOG_ERROR_CODES = [
+  'CATALOG_CODE_UNKNOWN',
+  'CATALOG_CODE_INACTIVE',
+  'CATALOG_NOT_EXTENSIBLE',
+] as const;
+export type M1CatalogErrorCode = (typeof M1_CATALOG_ERROR_CODES)[number];
+
 export interface ApiErrorBody {
   code: string;
   message: string;

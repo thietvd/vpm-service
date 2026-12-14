@@ -65,6 +65,7 @@ export const createUserSchema = z
     role_codes: z.array(z.string().trim().min(1).max(32)).max(50),
     station_ids: z.array(pgIntIdSchema).max(500).optional().default([]),
     all_stations: z.boolean().optional().default(false),
+    team_id: pgIntIdSchema.nullable().optional(),
     customer_id: pgIntIdSchema.nullable().optional().default(null),
   })
   .superRefine(enforceInternalUserHasStation);
@@ -80,6 +81,7 @@ export const updateUserSchema = z
     role_codes: z.array(z.string().trim().min(1).max(32)).max(50),
     station_ids: z.array(pgIntIdSchema).max(500),
     all_stations: z.boolean(),
+    team_id: pgIntIdSchema.nullable().optional(),
     customer_id: pgIntIdSchema.nullable().optional().default(null),
     locked: z.boolean(),
   })

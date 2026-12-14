@@ -3,6 +3,7 @@ import { APP_GUARD } from '@nestjs/core';
 import { AuditService } from './audit.service.js';
 import { AuthGuard, MustChangePasswordGuard } from './auth.guard.js';
 import { CallerVerificationService } from './caller-verification.service.js';
+import { CatalogService } from './catalog.service.js';
 import { CsrfGuard, OriginCsrfGuard } from './csrf.guard.js';
 import { LoginRateLimitGuard, LoginRateLimiter } from './login-rate-limit.js';
 import { PermissionGuard } from './permission.guard.js';
@@ -19,6 +20,7 @@ import { SettingsService } from './settings.service.js';
     SessionService,
     PermissionService,
     ScopeService,
+    CatalogService,
     CallerVerificationService,
     LoginRateLimiter,
     LoginRateLimitGuard,
@@ -52,6 +54,7 @@ import { SettingsService } from './settings.service.js';
     SessionService,
     PermissionService,
     ScopeService,
+    CatalogService,
     CallerVerificationService,
     LoginRateLimiter,
     LoginRateLimitGuard,
