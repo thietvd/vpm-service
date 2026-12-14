@@ -679,7 +679,9 @@ function createStoredTicket(spec: BuildTicketSpec): StoredTicket {
       spec.faultLevel !== undefined
         ? spec.faultLevel
         : spec.ticketType === TICKET_TYPE.CORRECTIVE
-          ? (spec.id % 3) + 1
+          ? spec.source === 'EMAIL' && spec.status === 'NEW'
+            ? 3
+            : (spec.id % 3) + 1
           : null,
     fault_description: spec.faultDescription,
     call_in_time: isoAt(callInMs),

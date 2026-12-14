@@ -42,6 +42,12 @@ interface StoredEnvelope {
   data: MockData;
 }
 
+interface RawStoredEnvelope {
+  version: number;
+  seeded_at: string;
+  data: Omit<MockData, 'counters'> & { counters?: MockCounters };
+}
+
 export class MockStorageFullError extends Error {
   readonly code = 'MOCK_STORAGE_FULL';
 
@@ -61,7 +67,49 @@ function cloneData(data: MockData): MockData {
   return structuredClone(data);
 }
 
-function isValidEnvelope(value: unknown): value is StoredEnvelope {
+function maxId(items: readonly { id: number }[]): number {
+  let max = 0;
+  for (const item of items) {
+    if (typeof item.id === 'number' && Number.isInteger(item.id) && item.id > max) {
+      max = item.id;
+    }
+  }
+  return max;
+}
+
+function deriveCounters(data: Pick<MockData, 'tickets' | 'emails'>): MockCounters {
+  let part = 0;
+  let file = 0;
+  let sign = 0;
+  for (const ticket of data.tickets) {
+    part = Math.max(part, maxId(ticket.parts));
+    file = Math.max(file, maxId(ticket.files));
+    sign = Math.max(sign, maxId(ticket.signs));
+  }
+  return {
+    ticket: maxId(data.tickets),
+    email: maxId(data.emails),
+    part,
+    file,
+    sign,
+  };
+}
+
+function isValidCounters(value: unknown): value is MockCounters {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const c = value as Record<string, unknown>;
+  for (const key of ['ticket', 'email', 'part', 'file', 'sign']) {
+    const val = c[key];
+    if (typeof val !== 'number' || !Number.isInteger(val) || val < 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isValidEnvelope(value: unknown): value is RawStoredEnvelope {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
@@ -95,15 +143,8 @@ function isValidEnvelope(value: unknown): value is StoredEnvelope {
     return false;
   }
   const counters = d['counters'];
-  if (typeof counters !== 'object' || counters === null) {
+  if (counters !== undefined && !isValidCounters(counters)) {
     return false;
-  }
-  const c = counters as Record<string, unknown>;
-  for (const key of ['ticket', 'email', 'part', 'file', 'sign']) {
-    const val = c[key];
-    if (typeof val !== 'number' || !Number.isInteger(val) || val < 0) {
-      return false;
-    }
   }
   const session = d['session'];
   if (session === null) {
@@ -145,7 +186,15 @@ function readEnvelope(): StoredEnvelope | null {
   try {
     const parsed: unknown = JSON.parse(raw);
     if (isValidEnvelope(parsed)) {
-      return parsed;
+      const counters = parsed.data.counters ?? deriveCounters(parsed.data);
+      return {
+        version: parsed.version,
+        seeded_at: parsed.seeded_at,
+        data: {
+          ...parsed.data,
+          counters,
+        },
+      };
     }
   } catch {
     return null;

@@ -273,9 +273,16 @@ describe('seedData deterministic fixture invariants', () => {
       );
     }
 
-    // NEW_FROM_EMAIL has fault_level = 3 (Normal)
+    // Every NEW ticket created from email defaults to fault_level = 3 (Normal)
     const emailNew = ticketById.get(DEMO_TICKETS.NEW_FROM_EMAIL)!;
     expect(emailNew.fault_level).toBe(3);
+    const allNewEmailTickets = data.tickets.filter(
+      (t) => t.source === 'EMAIL' && t.status === 'NEW',
+    );
+    expect(allNewEmailTickets.length).toBeGreaterThanOrEqual(3);
+    for (const t of allNewEmailTickets) {
+      expect(t.fault_level, `NEW email ticket ${t.id} fault_level`).toBe(3);
+    }
 
     // Bank C (AT_APPROVAL) has no demo bank signer -> must never be SUCCESS
     for (const t of data.tickets) {

@@ -59,6 +59,33 @@ describe('mockDb store', () => {
     expect(localStorage.getItem(MOCK_DB_KEY)).toBe(rawBefore);
   });
 
+  it('preserves v2 data without counters by deriving counters from max IDs without reseeding', () => {
+    const legacy = seedData(FIXED_ISO);
+    legacy.session = { user_id: 2, csrf_token: 'keep-v2-session' };
+    legacy.tickets[0]!.review_comment = 'Nhận xét đã lưu từ v2 cũ';
+    const expectedCounters = { ...legacy.counters };
+    const { counters: _dropped, ...legacyWithoutCounters } = legacy;
+    void _dropped;
+
+    localStorage.setItem(
+      MOCK_DB_KEY,
+      JSON.stringify({
+        version: MOCK_DB_VERSION,
+        seeded_at: FIXED_ISO,
+        data: legacyWithoutCounters,
+      }),
+    );
+
+    const loaded = mockDb.load();
+    expect(loaded.session).toEqual({ user_id: 2, csrf_token: 'keep-v2-session' });
+    expect(loaded.tickets[0]!.review_comment).toBe('Nhận xét đã lưu từ v2 cũ');
+    expect(loaded.counters).toEqual(expectedCounters);
+
+    loaded.counters.part += 1;
+    mockDb.save(loaded);
+    expect(mockDb.load().counters.part).toBe(expectedCounters.part + 1);
+  });
+
   it('reset restores initial seeded data, clears idempotency, and preserves current session', () => {
     const db = mockDb.load();
     db.session = { user_id: 2, csrf_token: 'keep-me' };
