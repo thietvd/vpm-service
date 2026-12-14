@@ -2,7 +2,7 @@
 
 import { pageQuerySchema } from '@vpm/shared';
 import { z } from 'zod';
-import type { TicketListItem } from './ticket.js';
+import { isValidIsoDateTimeWithTz, type TicketListItem } from './ticket.js';
 
 const PG_INT_MAX = 2_147_483_647;
 
@@ -21,7 +21,7 @@ const optionalIsoQuery = z.preprocess(
   z
     .string()
     .trim()
-    .refine((v) => !Number.isNaN(Date.parse(v)), { message: 'Invalid ISO date string' })
+    .refine(isValidIsoDateTimeWithTz, { message: 'Invalid ISO 8601 datetime with timezone' })
     .optional(),
 );
 

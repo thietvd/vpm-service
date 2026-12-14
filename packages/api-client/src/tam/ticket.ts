@@ -44,69 +44,138 @@ export const SIGNATURE_PATH_RE = /^[MLQCZmlqcz0-9.,\s-]+$/;
 export const MAX_SIGNATURE_PATH_LENGTH = 20_000;
 
 const UNMASKED_PHONE_DIGITS_RE = /(?<!\d)\d{10,11}(?!\d)/;
-const EMAIL_RE = /[a-zA-Z0-9._%+-]+@([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/g;
+const AT_ADDRESS_RE = /([^\s@]+)@([^\s@]+)/gu;
+const TRAILING_PUNCT_RE = /[.,;:!?)\]}>"']+$/;
+const DOMAIN_HOST_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i;
 
 export function hasForbiddenContactData(text: string): boolean {
   if (UNMASKED_PHONE_DIGITS_RE.test(text)) {
     return true;
   }
-  EMAIL_RE.lastIndex = 0;
-  let match = EMAIL_RE.exec(text);
+  AT_ADDRESS_RE.lastIndex = 0;
+  let match = AT_ADDRESS_RE.exec(text);
   while (match !== null) {
-    const domain = match[1]?.toLowerCase();
-    if (domain !== 'example.com') {
+    const rawHost = (match[2] ?? '').replace(TRAILING_PUNCT_RE, '');
+    if (DOMAIN_HOST_RE.test(rawHost) && rawHost.toLowerCase() !== 'example.com') {
       return true;
     }
-    match = EMAIL_RE.exec(text);
+    match = AT_ADDRESS_RE.exec(text);
   }
   return false;
 }
 
-const SVG_TOKEN_RE = /[MLQCZmlqcz]|-?(?:\d+\.?\d*|\.\d+)/g;
+const ISO_DATETIME_TZ_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|([+-])(\d{2}):(\d{2}))$/;
+
+export function isValidIsoDateTimeWithTz(value: string): boolean {
+  const m = ISO_DATETIME_TZ_RE.exec(value);
+  if (!m) {
+    return false;
+  }
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    return false;
+  }
+  if (m[8] !== 'Z') {
+    const tzH = Number(m[10]);
+    const tzM = Number(m[11]);
+    if (tzH > 23 || tzM > 59) {
+      return false;
+    }
+  }
+  const checkDate = new Date(Date.UTC(year, month - 1, day));
+  if (
+    checkDate.getUTCFullYear() !== year ||
+    checkDate.getUTCMonth() !== month - 1 ||
+    checkDate.getUTCDate() !== day
+  ) {
+    return false;
+  }
+  return !Number.isNaN(Date.parse(value));
+}
+
+const NUMBER_RE = /^-?(?:\d+(?:\.\d+)?|\.\d+)/;
 
 export function isValidSignaturePath(pathD: string): boolean {
+  if (pathD.length === 0 || pathD.length > MAX_SIGNATURE_PATH_LENGTH) {
+    return false;
+  }
   const trimmed = pathD.trim();
-  if (trimmed.length === 0 || trimmed.length > MAX_SIGNATURE_PATH_LENGTH) {
-    return false;
-  }
-  if (!SIGNATURE_PATH_RE.test(trimmed)) {
+  if (trimmed.length === 0 || !SIGNATURE_PATH_RE.test(trimmed)) {
     return false;
   }
 
-  const tokens = trimmed.match(SVG_TOKEN_RE);
-  if (!tokens || tokens.length < 6) {
-    return false;
-  }
-
+  let pos = 0;
+  const len = trimmed.length;
   let hasMove = false;
   let hasNonZeroLine = false;
   let curX = 0;
   let curY = 0;
   let cmd = '';
-  let i = 0;
 
-  const readNumber = (): number | null => {
-    const tok = tokens[i];
-    if (tok === undefined || /^[MLQCZmlqcz]$/.test(tok)) {
-      return null;
+  const skipWs = (): void => {
+    while (pos < len && /\s/.test(trimmed[pos]!)) {
+      pos += 1;
     }
-    const num = Number(tok);
-    if (!Number.isFinite(num)) {
-      return null;
-    }
-    i += 1;
-    return num;
   };
 
-  while (i < tokens.length) {
-    const tok = tokens[i]!;
-    if (/^[MLQCZmlqcz]$/.test(tok)) {
-      cmd = tok;
-      i += 1;
+  const skipCoordSep = (): boolean => {
+    skipWs();
+    if (pos < len && trimmed[pos] === ',') {
+      pos += 1;
+      skipWs();
+      if (pos >= len || trimmed[pos] === ',') {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const readNumber = (): number | null => {
+    if (!skipCoordSep()) {
+      return null;
+    }
+    if (pos >= len) {
+      return null;
+    }
+    const slice = trimmed.slice(pos);
+    const match = NUMBER_RE.exec(slice);
+    if (!match) {
+      return null;
+    }
+    const rawNum = match[0];
+    pos += rawNum.length;
+    // Reject malformed trailing decimal like "1.2.3" without separator
+    if (pos < len && trimmed[pos] === '.') {
+      return null;
+    }
+    const num = Number(rawNum);
+    return Number.isFinite(num) ? num : null;
+  };
+
+  while (pos < len) {
+    skipWs();
+    if (pos >= len) {
+      break;
+    }
+    const ch = trimmed[pos]!;
+    if (/^[MLQCZmlqcz]$/.test(ch)) {
+      cmd = ch;
+      pos += 1;
       if (cmd === 'Z' || cmd === 'z') {
         continue;
       }
-    } else if (!cmd) {
+      // Comma immediately after a command letter is invalid SVG path syntax
+      skipWs();
+      if (pos < len && trimmed[pos] === ',') {
+        return false;
+      }
+    } else if (!cmd || cmd === 'Z' || cmd === 'z') {
       return false;
     }
 
@@ -119,7 +188,6 @@ export function isValidSignaturePath(pathD: string): boolean {
       curX = cmd === 'M' ? x : curX + x;
       curY = cmd === 'M' ? y : curY + y;
       hasMove = true;
-      // Subsequent coordinate pairs after M/m are treated as implicit L/l in SVG spec
       cmd = cmd === 'M' ? 'L' : 'l';
     } else if (cmd === 'L' || cmd === 'l') {
       if (!hasMove) {
@@ -218,12 +286,12 @@ const nullableMaskedPhoneSchema = z
 
 const signaturePathSchema = z
   .string()
-  .trim()
   .min(1)
   .max(MAX_SIGNATURE_PATH_LENGTH)
   .refine(isValidSignaturePath, {
     message: 'Invalid SVG signature path',
-  });
+  })
+  .transform((v) => v.trim());
 
 const ticketTypeSchema = z.union([
   z.literal(TICKET_TYPE.CORRECTIVE),
@@ -427,7 +495,7 @@ const optionalIsoQuery = z.preprocess(
   z
     .string()
     .trim()
-    .refine((v) => !Number.isNaN(Date.parse(v)), { message: 'Invalid ISO date string' })
+    .refine(isValidIsoDateTimeWithTz, { message: 'Invalid ISO 8601 datetime with timezone' })
     .optional(),
 );
 
@@ -518,7 +586,7 @@ export const addPartSchema = z.strictObject({
   sparepart_code: requiredSafeText(100),
   description: requiredSafeText(500),
   serial_no: nullableSafeText(100).optional(),
-  qty: z.number().int().min(1).max(10_000),
+  qty: z.number().int().min(1).max(PG_INT_MAX),
   module_level: nullableSafeText(100).optional(),
 });
 
