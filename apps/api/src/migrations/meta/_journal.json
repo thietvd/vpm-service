@@ -36,6 +36,20 @@
       "when": 1797182621371,
       "tag": "0004_seed_initial_roles",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797224701285,
+      "tag": "0005_m1_teams_catalog",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797224710783,
+      "tag": "0006_seed_initial_catalog",
+      "breakpoints": true
     }
   ]
 }

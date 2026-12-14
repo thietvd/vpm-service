@@ -1,10 +1,17 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import type { Permission } from '@vpm/shared';
 import { asc, eq, inArray } from 'drizzle-orm';
 import { ApiError } from '../../../common/errors.js';
 import type { WriteCaller } from '../../../common/request-context.js';
+import { ENV, type Env } from '../../../config/env.js';
 import type { Db } from '../../../db/client.js';
-import { ADVISORY_LOCKS, acquireAdvisoryXactLock } from '../../../db/pg-utils.js';
+import {
+  ADVISORY_LOCKS,
+  acquireAdvisoryXactLock,
+  isLockTimeoutError,
+  setTransactionLockTimeout,
+  toLockTimeoutApiError,
+} from '../../../db/pg-utils.js';
 import { users } from '../schema.js';
 import { PermissionService } from './permission.service.js';
 import { ScopeService, type UserScope } from './scope.service.js';
@@ -22,28 +29,49 @@ export interface VerifiedWriteCaller {
 
 export interface VerifyCallerOptions {
   /** Lock the target and caller FOR UPDATE before locking any sessions. */
-  targetUserId: number;
-  revokeTargetSessions: boolean;
+  targetUserId?: number;
+  revokeTargetSessions?: boolean;
+  /** Additional user IDs to lock FOR UPDATE in ascending id order together with caller/target. */
+  lockUserIds?: number[];
+  /**
+   * Optional callback run AFTER RBAC_ADMIN is held and BEFORE locking "user" rows,
+   * to discover extra user IDs (e.g. current members of a team) deterministically.
+   */
+  resolveExtraUserIds?: (tx: Db) => Promise<number[]>;
 }
 
 /**
- * Serializes all Task 3 admin writes and re-verifies caller auth/permissions/scope AFTER all locks
- * are acquired (C1, C2), strictly following the global lock hierarchy to prevent deadlocks with
+ * Serializes all M1 RBAC & Team writes and re-verifies caller auth/permissions/scope AFTER all
+ * locks are acquired, strictly following the global lock hierarchy to prevent deadlocks with
  * Task 2 (`login`, `changePassword`, `updateMe`):
  *
- *   1. Global advisory xact lock `RBAC_ADMIN (1001, 0)` (serializes all admin writes)
+ *   0. `set_config('lock_timeout', '<ADMIN_LOCK_TIMEOUT_MS>ms', true)` (55P03 -> 429 LOCK_TIMEOUT)
+ *   1. Global advisory xact lock `RBAC_ADMIN (1001, 0)` (serializes all RBAC & team writes)
  *   2. `"user"` row(s) in ascending `id ASC` order (`FOR SHARE` or `FOR UPDATE`)
  *   3. Caller session and any target sessions to revoke, together in id ASC order FOR UPDATE
- *   4. Live reads & checks (locked, permissions, scope, A2, C3, cycle, `LAST_ADMIN`) — no waits after
- *   5. Entity writes, `revokeAllForUser`, `audit_log`
+ *   4. `"team"` row(s) in ascending `id ASC` order (acquired by caller service after verifyInTx)
+ *   5. Live reads & checks (locked, permissions, scope, rules) — no waits after
+ *   6. Entity writes, `revokeAllForUser`, `audit_log`
  */
 @Injectable()
 export class CallerVerificationService {
   constructor(
+    @Inject(ENV) private readonly env: Env,
     private readonly sessionService: SessionService,
     private readonly permissionService: PermissionService,
     private readonly scopeService: ScopeService,
   ) {}
+
+  async runAdminTx<T>(db: Db, fn: (tx: Db) => Promise<T>): Promise<T> {
+    try {
+      return await db.transaction(fn);
+    } catch (err: unknown) {
+      if (isLockTimeoutError(err)) {
+        throw toLockTimeoutApiError();
+      }
+      throw err;
+    }
+  }
 
   async verifyInTx(
     tx: Db,
@@ -51,17 +79,38 @@ export class CallerVerificationService {
     requiredPermissions: Permission[],
     opts?: VerifyCallerOptions,
   ): Promise<VerifiedWriteCaller> {
+    // 0. Bound lock wait time for this transaction (both advisory lock and any subsequent FOR UPDATE).
+    await setTransactionLockTimeout(tx, this.env.adminLockTimeoutMs);
+
     // 1. Acquire global admin-write advisory lock first.
     await acquireAdvisoryXactLock(tx, ADVISORY_LOCKS.RBAC_ADMIN);
 
     // 2. Lock "user" row(s) in strict ascending id order.
     const lockedUsers = new Map<number, UserEntityRow>();
-    if (opts) {
-      const userIds = [caller.userId, opts.targetUserId];
+    const hasForUpdateUsers =
+      opts?.targetUserId !== undefined ||
+      (opts?.lockUserIds !== undefined && opts.lockUserIds.length > 0) ||
+      opts?.resolveExtraUserIds !== undefined;
+
+    if (hasForUpdateUsers) {
+      const extraResolved = opts?.resolveExtraUserIds ? await opts.resolveExtraUserIds(tx) : [];
+      const userIdSet = new Set<number>([caller.userId]);
+      if (opts?.targetUserId !== undefined) {
+        userIdSet.add(opts.targetUserId);
+      }
+      if (opts?.lockUserIds) {
+        for (const uid of opts.lockUserIds) {
+          userIdSet.add(uid);
+        }
+      }
+      for (const uid of extraResolved) {
+        userIdSet.add(uid);
+      }
+      const sortedUserIds = [...userIdSet].sort((a, b) => a - b);
       const rows = await tx
         .select()
         .from(users)
-        .where(inArray(users.id, userIds))
+        .where(inArray(users.id, sortedUserIds))
         .orderBy(asc(users.id))
         .for('update');
       for (const row of rows) {
@@ -80,11 +129,11 @@ export class CallerVerificationService {
       caller.sessionId,
       caller.userId,
       tx,
-      opts?.revokeTargetSessions ? opts.targetUserId : undefined,
+      opts?.revokeTargetSessions && opts.targetUserId !== undefined ? opts.targetUserId : undefined,
     );
 
-    // 4. All locks are now held — evaluate caller lock state, session validity, live permissions,
-    //    and station scope immediately before any write decision (no lock waits remain after this).
+    // 4. All user/session locks are now held — evaluate caller lock state, session validity,
+    //    live permissions, and station scope immediately before any write decision.
     const callerRow = lockedUsers.get(caller.userId);
     if (!callerRow || callerRow.locked || !sessionActive) {
       throw new ApiError(401, 'UNAUTHENTICATED', 'Authentication required');

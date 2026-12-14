@@ -14,6 +14,7 @@ export interface Env {
   cookieSecure: boolean;
   trustProxy: boolean | number | string;
   loginRateLimitPerMin: number;
+  adminLockTimeoutMs: number;
   migrationsDir: string;
 }
 
@@ -135,6 +136,7 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): Env {
   const cookieSecure = parseBoolean(env, 'COOKIE_SECURE', isProd);
   const trustProxy = parseTrustProxy(env);
   const loginRateLimitPerMin = parseInteger(env, 'LOGIN_RATE_LIMIT_PER_MIN', 10, 0, 10000);
+  const adminLockTimeoutMs = parseInteger(env, 'ADMIN_LOCK_TIMEOUT_MS', 5000, 1, 300000);
   const migrationsDir = resolveMigrationsDir(undefined, env);
 
   return {
@@ -146,6 +148,7 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): Env {
     cookieSecure,
     trustProxy,
     loginRateLimitPerMin,
+    adminLockTimeoutMs,
     migrationsDir,
   };
 }

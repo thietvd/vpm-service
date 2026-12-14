@@ -5,6 +5,7 @@ import {
   type SettingKey,
   type SettingValue,
   type SystemSettingsPatch,
+  type SystemSettingsResponse,
 } from '@vpm/shared';
 import { eq } from 'drizzle-orm';
 import { sanitizeErrorDetails } from '../../../common/error.filter.js';
@@ -37,6 +38,27 @@ export class SettingsService {
       return spec.default as SettingValue<K>;
     }
     return spec.schema.parse(row.value) as SettingValue<K>;
+  }
+
+  async getAll(tx: Db = this.db): Promise<SystemSettingsResponse> {
+    const rows = await tx
+      .select({ key: systemSettings.key, value: systemSettings.value })
+      .from(systemSettings);
+
+    const byKey = new Map<string, unknown>(rows.map((r) => [r.key, r.value]));
+    const result = {} as Record<SettingKey, { value: unknown; default: unknown }>;
+
+    for (const key of ORDERED_SETTING_KEYS) {
+      const spec = SYSTEM_SETTINGS[key];
+      const raw = byKey.get(key);
+      const value = raw === undefined ? spec.default : spec.schema.parse(raw);
+      result[key] = {
+        value,
+        default: spec.default,
+      };
+    }
+
+    return result as SystemSettingsResponse;
   }
 
   async setMany(actor: AuditActor, values: SystemSettingsPatch): Promise<void> {

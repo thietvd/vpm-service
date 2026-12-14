@@ -91,7 +91,7 @@ export class RolesService {
     const nameEn = input.name_en.normalize('NFC').trim();
     const permissions = canonicalizePermissions(input.permissions);
 
-    return this.db.transaction(async (tx) => {
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
       const { callerIsAdmin, callerPermissions } = await this.callerVerification.verifyInTx(
         tx,
         caller,
@@ -167,7 +167,7 @@ export class RolesService {
     const nameEn = input.name_en.normalize('NFC').trim();
     const nextPermissions = canonicalizePermissions(input.permissions);
 
-    return this.db.transaction(async (tx) => {
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
       const { callerIsAdmin, callerRoles, callerPermissions } =
         await this.callerVerification.verifyInTx(tx, caller, ['role.manage']);
 
@@ -202,6 +202,15 @@ export class RolesService {
             );
           }
         }
+      }
+
+      // Lock CUSTOMER_SIGNER permissions after 403 caller authorization checks; name updates allowed.
+      if (existing.code === 'CUSTOMER_SIGNER' && nextPermissions.length > 0) {
+        throw new ApiError(
+          422,
+          'ROLE_PROTECTED',
+          'Permissions of protected role CUSTOMER_SIGNER cannot be modified',
+        );
       }
 
       const unchanged =

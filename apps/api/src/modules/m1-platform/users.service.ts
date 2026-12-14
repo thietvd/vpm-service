@@ -24,7 +24,15 @@ import { generateTempPassword, hashPassword } from './core/password.js';
 import { PermissionService } from './core/permission.service.js';
 import { ScopeService, inScope, type UserScope } from './core/scope.service.js';
 import { SessionService } from './core/session.service.js';
-import { rolePermissions, roles, stations, userRoles, userStations, users } from './schema.js';
+import {
+  rolePermissions,
+  roles,
+  stations,
+  teams,
+  userRoles,
+  userStations,
+  users,
+} from './schema.js';
 
 interface PublicUserRow {
   id: number;
@@ -357,6 +365,138 @@ export class UsersService {
     }
   }
 
+  private async computeProposedScope(
+    allStations: boolean,
+    stationIds: readonly number[],
+    tx: Db,
+  ): Promise<UserScope> {
+    if (allStations) {
+      return { allStations: true, stationIds: [], ledTeamIds: [] };
+    }
+    const expanded = await this.scopeService.expandStations(stationIds, tx);
+    return { allStations: false, stationIds: expanded, ledTeamIds: [] };
+  }
+
+  private async validateTeamRulesForUserWrite(
+    params: {
+      userId: number | null;
+      existingTeamId: number | null;
+      targetTeamId: number | null;
+      roleCodes: readonly string[];
+      customerId: number | null;
+      allStations: boolean;
+      stationIds: readonly number[];
+      callerScope: UserScope;
+      lockTeams: boolean;
+    },
+    tx: Db,
+  ): Promise<void> {
+    const {
+      userId,
+      existingTeamId,
+      targetTeamId,
+      roleCodes,
+      customerId,
+      allStations,
+      stationIds,
+      callerScope,
+      lockTeams,
+    } = params;
+
+    let proposedScope: UserScope | undefined;
+    const getProposedScope = async (): Promise<UserScope> => {
+      proposedScope ??= await this.computeProposedScope(allStations, stationIds, tx);
+      return proposedScope;
+    };
+
+    // 1. If updating an existing user who leads one or more teams (including inactive teams per
+    //    spec 3.2), they must retain TEAM_LEAD role and cover every led team's station.
+    if (userId !== null) {
+      const ledQuery = tx
+        .select({ id: teams.id, station_id: teams.station_id })
+        .from(teams)
+        .where(eq(teams.lead_user_id, userId))
+        .orderBy(asc(teams.id));
+      const ledTeams = lockTeams ? await ledQuery.for('share') : await ledQuery;
+
+      if (ledTeams.length > 0) {
+        if (!roleCodes.includes('TEAM_LEAD')) {
+          throw new ApiError(
+            422,
+            'TEAM_LEAD_NOT_ELIGIBLE',
+            'Cannot remove TEAM_LEAD role from a user leading one or more teams',
+            { team_ids: ledTeams.map((t) => t.id) },
+          );
+        }
+
+        const nextScope = await getProposedScope();
+        const outOfScopeTeamIds = ledTeams
+          .filter((t) => !inScope(nextScope, t.station_id))
+          .map((t) => t.id);
+
+        if (outOfScopeTeamIds.length > 0) {
+          throw new ApiError(
+            422,
+            'TEAM_LEAD_OUT_OF_SCOPE',
+            'Updated station scope does not cover all teams led by this user',
+            { team_ids: outOfScopeTeamIds },
+          );
+        }
+      }
+    }
+
+    // 2. If user will belong to a team, verify internal user + team existence + scope (422) FIRST,
+    //    then check active other-team conflict (409).
+    if (targetTeamId !== null) {
+      const teamIdsToLoad = Array.from(
+        new Set(
+          existingTeamId !== null && existingTeamId !== targetTeamId
+            ? [existingTeamId, targetTeamId]
+            : [targetTeamId],
+        ),
+      ).sort((a, b) => a - b);
+
+      const teamQuery = tx
+        .select({ id: teams.id, station_id: teams.station_id, active: teams.active })
+        .from(teams)
+        .where(inArray(teams.id, teamIdsToLoad))
+        .orderBy(asc(teams.id));
+      const loadedTeams = lockTeams ? await teamQuery.for('share') : await teamQuery;
+      const teamById = new Map(loadedTeams.map((t) => [t.id, t]));
+
+      const targetTeam = teamById.get(targetTeamId);
+      const isInternal = !roleCodes.includes('CUSTOMER_SIGNER') && customerId === null;
+      const nextScope = await getProposedScope();
+      const details = userId !== null ? { user_ids: [userId] } : undefined;
+
+      if (
+        !targetTeam ||
+        !inScope(callerScope, targetTeam.station_id) ||
+        !isInternal ||
+        !inScope(nextScope, targetTeam.station_id)
+      ) {
+        throw new ApiError(
+          422,
+          'TEAM_MEMBER_OUT_OF_SCOPE',
+          'Team does not exist or is outside user station scope',
+          details,
+        );
+      }
+
+      if (existingTeamId !== null && existingTeamId !== targetTeamId) {
+        const existingTeam = teamById.get(existingTeamId);
+        if (existingTeam?.active) {
+          throw new ApiError(
+            409,
+            'CONFLICT',
+            'User already belongs to another active team',
+            userId !== null ? { user_id: userId } : undefined,
+          );
+        }
+      }
+    }
+  }
+
   async list(query: ListUsersQuery, callerUserId: number): Promise<Page<UserDto>> {
     // A6: Read caller roles/scope, filter validation, total count, users, and relations on one
     // consistent repeatable-read read-only snapshot.
@@ -528,6 +668,7 @@ export class UsersService {
       new Set(input.role_codes.map((c) => c.normalize('NFC').trim())),
     ).sort();
     const stationIds = Array.from(new Set(input.station_ids)).sort((a, b) => a - b);
+    const teamId = input.team_id ?? null;
 
     validateUserRules(roleCodes, stationIds, input.all_stations, input.customer_id);
 
@@ -570,6 +711,20 @@ export class UsersService {
           tx,
         );
         await this.verifyStationsExistAndInScope(stationIds, preScope, tx);
+        await this.validateTeamRulesForUserWrite(
+          {
+            userId: null,
+            existingTeamId: null,
+            targetTeamId: teamId,
+            roleCodes,
+            customerId: input.customer_id,
+            allStations: input.all_stations,
+            stationIds,
+            callerScope: preScope,
+            lockTeams: false,
+          },
+          tx,
+        );
       },
       { isolationLevel: 'repeatable read', accessMode: 'read only' },
     );
@@ -577,7 +732,7 @@ export class UsersService {
     const tempPassword = generateTempPassword();
     const passwordHash = await hashPassword(tempPassword);
 
-    const user = await this.db.transaction(async (tx) => {
+    const user = await this.callerVerification.runAdminTx(this.db, async (tx) => {
       // A4: Re-verify caller lock/session, live permissions, and scope inside the write transaction.
       const { callerIsAdmin, callerPermissions, callerScope } =
         await this.callerVerification.verifyInTx(tx, caller, ['user.manage']);
@@ -609,6 +764,20 @@ export class UsersService {
         tx,
       );
       await this.verifyStationsExistAndInScope(stationIds, callerScope, tx);
+      await this.validateTeamRulesForUserWrite(
+        {
+          userId: null,
+          existingTeamId: null,
+          targetTeamId: teamId,
+          roleCodes,
+          customerId: input.customer_id,
+          allStations: input.all_stations,
+          stationIds,
+          callerScope,
+          lockTeams: true,
+        },
+        tx,
+      );
 
       const now = new Date();
       let created: typeof users.$inferSelect | undefined;
@@ -623,7 +792,7 @@ export class UsersService {
             password_hash: passwordHash,
             must_change_password: true,
             all_stations: input.all_stations,
-            team_id: null,
+            team_id: teamId,
             customer_id: input.customer_id,
             locked: false,
             failed_login_count: 0,
@@ -698,7 +867,7 @@ export class UsersService {
 
     validateUserRules(roleCodes, stationIds, input.all_stations, input.customer_id);
 
-    return this.db.transaction(async (tx) => {
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
       // C1 + C2: Acquire global RBAC_ADMIN lock, lock [caller.userId, id] ascending FOR UPDATE,
       // lock & verify caller session/lock/permissions/scope before any read/write decision.
       const { callerIsAdmin, callerPermissions, callerScope, lockedUsers } =
@@ -749,6 +918,22 @@ export class UsersService {
       );
       await this.verifyStationsExistAndInScope(stationIds, callerScope, tx);
 
+      const targetTeamId = input.team_id === undefined ? existing.team_id : input.team_id;
+      await this.validateTeamRulesForUserWrite(
+        {
+          userId: id,
+          existingTeamId: existing.team_id,
+          targetTeamId,
+          roleCodes,
+          customerId: input.customer_id,
+          allStations: input.all_stations,
+          stationIds,
+          callerScope,
+          lockTeams: true,
+        },
+        tx,
+      );
+
       const wasActiveAdmin = !existing.locked && beforeRoles.includes('ADMIN');
       const willBeActiveAdmin = !input.locked && roleCodes.includes('ADMIN');
 
@@ -780,6 +965,7 @@ export class UsersService {
         existing.phone === phone &&
         existing.locale === input.locale &&
         existing.all_stations === input.all_stations &&
+        existing.team_id === targetTeamId &&
         existing.customer_id === input.customer_id &&
         existing.locked === input.locked &&
         arraysEqual(beforeRoles, roleCodes) &&
@@ -798,6 +984,7 @@ export class UsersService {
           phone,
           locale: input.locale,
           all_stations: input.all_stations,
+          team_id: targetTeamId,
           customer_id: input.customer_id,
           locked: input.locked,
           updated_at: now,
@@ -878,7 +1065,7 @@ export class UsersService {
     const tempPassword = generateTempPassword();
     const passwordHash = await hashPassword(tempPassword);
 
-    await this.db.transaction(async (tx) => {
+    await this.callerVerification.runAdminTx(this.db, async (tx) => {
       // C1 + C2: Acquire RBAC_ADMIN lock, lock [caller.userId, id] ascending FOR UPDATE,
       // and re-verify caller & target after all locks are held.
       const { callerIsAdmin, callerScope, lockedUsers } = await this.callerVerification.verifyInTx(

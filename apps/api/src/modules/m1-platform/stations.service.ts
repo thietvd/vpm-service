@@ -103,7 +103,7 @@ export class StationsService {
     const province = input.province !== null ? input.province.normalize('NFC').trim() : null;
     const city = input.city !== null ? input.city.normalize('NFC').trim() : null;
 
-    return this.db.transaction(async (tx) => {
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
       // Acquires global RBAC_ADMIN advisory lock, then verifies caller auth/permissions/scope.
       const { callerScope } = await this.callerVerification.verifyInTx(tx, caller, [
         'station.manage',
@@ -162,7 +162,7 @@ export class StationsService {
     const province = input.province !== null ? input.province.normalize('NFC').trim() : null;
     const city = input.city !== null ? input.city.normalize('NFC').trim() : null;
 
-    return this.db.transaction(async (tx) => {
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
       // Acquires global RBAC_ADMIN advisory lock, then verifies caller auth/permissions/scope.
       const { callerScope } = await this.callerVerification.verifyInTx(tx, caller, [
         'station.manage',

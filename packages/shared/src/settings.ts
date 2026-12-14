@@ -43,6 +43,15 @@ export type SystemSettingsPatch = {
   [K in SettingKey]?: SettingValue<K>;
 };
 
+export interface SystemSettingEntry<K extends SettingKey> {
+  value: SettingValue<K>;
+  default: SettingValue<K>;
+}
+
+export type SystemSettingsResponse = {
+  [K in SettingKey]: SystemSettingEntry<K>;
+};
+
 export const systemSettingsPatchSchema = z.strictObject({
   timezone: SYSTEM_SETTINGS.timezone.schema.optional(),
   bam_don_threshold_seconds: SYSTEM_SETTINGS.bam_don_threshold_seconds.schema.optional(),

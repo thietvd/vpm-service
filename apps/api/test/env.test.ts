@@ -24,7 +24,14 @@ describe('loadEnv', () => {
     expect(env.cookieSecure).toBe(false);
     expect(env.trustProxy).toBe(false);
     expect(env.loginRateLimitPerMin).toBe(10);
+    expect(env.adminLockTimeoutMs).toBe(5000);
     expect(env.migrationsDir).toBe(path.resolve(import.meta.dirname, '..', 'src', 'migrations'));
+  });
+
+  it('parses ADMIN_LOCK_TIMEOUT_MS and rejects invalid values', () => {
+    expect(loadEnv({ ADMIN_LOCK_TIMEOUT_MS: '200' }).adminLockTimeoutMs).toBe(200);
+    expect(() => loadEnv({ ADMIN_LOCK_TIMEOUT_MS: '0' })).toThrow(/ADMIN_LOCK_TIMEOUT_MS/);
+    expect(() => loadEnv({ ADMIN_LOCK_TIMEOUT_MS: 'abc' })).toThrow(/ADMIN_LOCK_TIMEOUT_MS/);
   });
 
   it('throws naming DATABASE_URL when missing in production', () => {
