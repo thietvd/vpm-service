@@ -12,3 +12,4 @@ export * from './schemas/users.js';
 export * from './schemas/teams.js';
 export * from './schemas/catalog.js';
 export * from './schemas/audit.js';
+export * from './ticket.js';
