@@ -218,11 +218,14 @@ export function hashBodyCanonical(value: unknown): string {
   return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}:${str.length}`;
 }
 
+// A possible retry needs a valid body to confirm the original write.
+type WritePrecheckResult = Response | { onInvalidBody: Response } | null;
+
 export async function withFreshWrite<T>(
   request: Request,
   schema: SafeParseSchema<T>,
   run: (ctx: SessionContext, data: T) => Response,
-  opts?: { precheck?: (ctx: SessionContext) => Response | null },
+  opts?: { precheck?: (ctx: SessionContext) => WritePrecheckResult },
 ): Promise<Response> {
   const originErr = checkOrigin(request);
   if (originErr) {
@@ -234,16 +237,14 @@ export async function withFreshWrite<T>(
     return preAuth.response;
   }
 
-  if (opts?.precheck) {
-    const preErr = opts.precheck(preAuth.ctx);
-    if (preErr) {
-      return preErr;
-    }
+  const precheck = opts?.precheck?.(preAuth.ctx);
+  if (precheck && !('onInvalidBody' in precheck)) {
+    return precheck;
   }
 
   const parsed = await parseJsonBody(request, schema);
   if (!parsed.ok) {
-    return parsed.response;
+    return precheck?.onInvalidBody ?? parsed.response;
   }
 
   // Re-load DB and re-verify session + CSRF synchronously right before mutating & saving

@@ -44,23 +44,18 @@ export const SIGNATURE_PATH_RE = /^[MLQCZmlqcz0-9.,\s-]+$/;
 export const MAX_SIGNATURE_PATH_LENGTH = 20_000;
 
 const UNMASKED_PHONE_DIGITS_RE = /(?<!\d)\d{10,11}(?!\d)/;
-const HOST_PREFIX_RE = /^[\p{L}\p{N}.-]+/u;
+const EMAIL_HOST_RE = /(?<=[\p{L}\p{N}._%+-]@)[\p{L}\p{N}.-]+/gu;
 const DOMAIN_HOST_RE = /^[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+$/u;
 
 export function hasForbiddenContactData(text: string): boolean {
   if (UNMASKED_PHONE_DIGITS_RE.test(text)) {
     return true;
   }
-  let atIdx = text.indexOf('@');
-  while (atIdx !== -1) {
-    const hostMatch = HOST_PREFIX_RE.exec(text.slice(atIdx + 1));
-    if (hostMatch) {
-      const host = hostMatch[0].replace(/\.+$/, '');
-      if (DOMAIN_HOST_RE.test(host) && host.toLowerCase() !== 'example.com') {
-        return true;
-      }
+  for (const [rawHost] of text.matchAll(EMAIL_HOST_RE)) {
+    const host = rawHost.replace(/\.+$/, '');
+    if (DOMAIN_HOST_RE.test(host) && host.toLowerCase() !== 'example.com') {
+      return true;
     }
-    atIdx = text.indexOf('@', atIdx + 1);
   }
   return false;
 }

@@ -122,6 +122,56 @@ export function resolvePrecheckedTicket(
   return { ok: true, ticket };
 }
 
+function statusConflict(status: TicketStatus, message: string): Response {
+  return errorResponse(409, 'CONFLICT', message, { reason: 'NOT_ALLOWED_FROM_STATUS', status });
+}
+
+function checkAssignmentStatus({ status }: StoredTicket): Response | null {
+  // B10: Bản mẫu chỉ giao việc từ NEW, kể cả khi quy tắc cho giao lại từ REJECTED.
+  return status === 'NEW'
+    ? null
+    : statusConflict(status, 'Demo only supports assigning from NEW status');
+}
+
+const editMessages = {
+  update: 'Processing fields can only be edited in SOLVING or REJECTED status',
+  parts: 'Parts can only be added in SOLVING or REJECTED',
+  files: 'Photos can only be attached in SOLVING or REJECTED',
+};
+
+function checkEditStatus(
+  { status }: StoredTicket,
+  action: keyof typeof editMessages,
+): Response | null {
+  return status === 'SOLVING' || status === 'REJECTED'
+    ? null
+    : statusConflict(status, editMessages[action]);
+}
+
+function checkFieldSignStatus({ status }: StoredTicket): Response | null {
+  return status === 'SOLVED' || status === 'REJECTED'
+    ? null
+    : statusConflict(status, 'Field signatures are only allowed in SOLVED or REJECTED');
+}
+
+function findPreviousWrite({ db, account }: SessionContext, path: string, key: string) {
+  return db.idempotency.find(
+    (r) => r.user_id === account.user.id && r.path === path && r.key === key,
+  );
+}
+
+function precheckCreation(ctx: SessionContext, request: Request, conflict: Response | null) {
+  const idem = requireIdempotencyKey(request);
+  if (!conflict) {
+    return idem.ok ? null : idem.response;
+  }
+  // Chỉ đọc thân khi có thể là lần thử lại. Đối chiếu mã băm trên kho mới sau khi đọc.
+  if (idem.ok && findPreviousWrite(ctx, new URL(request.url).pathname, idem.key)) {
+    return { onInvalidBody: conflict };
+  }
+  return conflict;
+}
+
 export const ticketHandlers = [
   http.get(
     '*/api/v1/tickets',
@@ -429,12 +479,9 @@ export const ticketHandlers = [
             );
           }
 
-          // B10: Bản mẫu chỉ giao việc từ NEW (REJECTED -> ASSIGN trả 409)
-          if (ticket.status !== 'NEW') {
-            return errorResponse(409, 'CONFLICT', 'Demo only supports assigning from NEW status', {
-              reason: 'NOT_ALLOWED_FROM_STATUS',
-              status: ticket.status,
-            });
+          const conflict = checkAssignmentStatus(ticket);
+          if (conflict) {
+            return conflict;
           }
 
           const targetUser = db.users.find((u) => u.id === data.engineer_id);
@@ -517,7 +564,7 @@ export const ticketHandlers = [
                 },
               );
             }
-            return null;
+            return checkAssignmentStatus(resolved.ticket);
           },
         },
       ),
@@ -662,13 +709,9 @@ export const ticketHandlers = [
             );
           }
 
-          if (ticket.status !== 'SOLVING' && ticket.status !== 'REJECTED') {
-            return errorResponse(
-              409,
-              'CONFLICT',
-              'Processing fields can only be edited in SOLVING or REJECTED status',
-              { status: ticket.status },
-            );
+          const conflict = checkEditStatus(ticket, 'update');
+          if (conflict) {
+            return conflict;
           }
 
           const now = new Date();
@@ -712,7 +755,7 @@ export const ticketHandlers = [
                 'Only assigned engineer can edit processing fields',
               );
             }
-            return null;
+            return checkEditStatus(resolved.ticket, 'update');
           },
         },
       ),
@@ -722,8 +765,6 @@ export const ticketHandlers = [
   http.post(
     '*/api/v1/tickets/:id/parts',
     withMockErrorHandling(({ request, params }) => {
-      const idem = requireIdempotencyKey(request);
-
       return withFreshWrite(
         request,
         addPartSchema,
@@ -741,15 +782,14 @@ export const ticketHandlers = [
           ) {
             return errorResponse(403, 'FORBIDDEN', 'Only assigned engineer can add parts');
           }
+          const idem = requireIdempotencyKey(request);
           if (!idem.ok) {
             return idem.response;
           }
 
           const pathname = new URL(request.url).pathname;
           const bodyHash = hashBodyCanonical(data);
-          const existingIdem = db.idempotency.find(
-            (r) => r.user_id === account.user.id && r.path === pathname && r.key === idem.key,
-          );
+          const existingIdem = findPreviousWrite(ctx, pathname, idem.key);
           if (existingIdem) {
             if (existingIdem.body_hash !== bodyHash) {
               return errorResponse(
@@ -763,15 +803,9 @@ export const ticketHandlers = [
             });
           }
 
-          if (ticket.status !== 'SOLVING' && ticket.status !== 'REJECTED') {
-            return errorResponse(
-              409,
-              'CONFLICT',
-              'Parts can only be added in SOLVING or REJECTED',
-              {
-                status: ticket.status,
-              },
-            );
+          const conflict = checkEditStatus(ticket, 'parts');
+          if (conflict) {
+            return conflict;
           }
 
           const now = new Date();
@@ -821,10 +855,7 @@ export const ticketHandlers = [
             ) {
               return errorResponse(403, 'FORBIDDEN', 'Only assigned engineer can add parts');
             }
-            if (!idem.ok) {
-              return idem.response;
-            }
-            return null;
+            return precheckCreation(ctx, request, checkEditStatus(resolved.ticket, 'parts'));
           },
         },
       );
@@ -888,8 +919,6 @@ export const ticketHandlers = [
   http.post(
     '*/api/v1/tickets/:id/files',
     withMockErrorHandling(({ request, params }) => {
-      const idem = requireIdempotencyKey(request);
-
       return withFreshWrite(
         request,
         addPhotoSchema,
@@ -907,15 +936,14 @@ export const ticketHandlers = [
           ) {
             return errorResponse(403, 'FORBIDDEN', 'Only assigned engineer can attach photos');
           }
+          const idem = requireIdempotencyKey(request);
           if (!idem.ok) {
             return idem.response;
           }
 
           const pathname = new URL(request.url).pathname;
           const bodyHash = hashBodyCanonical(data);
-          const existingIdem = db.idempotency.find(
-            (r) => r.user_id === account.user.id && r.path === pathname && r.key === idem.key,
-          );
+          const existingIdem = findPreviousWrite(ctx, pathname, idem.key);
           if (existingIdem) {
             if (existingIdem.body_hash !== bodyHash) {
               return errorResponse(
@@ -929,15 +957,9 @@ export const ticketHandlers = [
             });
           }
 
-          if (ticket.status !== 'SOLVING' && ticket.status !== 'REJECTED') {
-            return errorResponse(
-              409,
-              'CONFLICT',
-              'Photos can only be attached in SOLVING or REJECTED',
-              {
-                status: ticket.status,
-              },
-            );
+          const conflict = checkEditStatus(ticket, 'files');
+          if (conflict) {
+            return conflict;
           }
 
           if (ticket.files.some((f) => f.sample === data.sample)) {
@@ -988,10 +1010,7 @@ export const ticketHandlers = [
             ) {
               return errorResponse(403, 'FORBIDDEN', 'Only assigned engineer can attach photos');
             }
-            if (!idem.ok) {
-              return idem.response;
-            }
-            return null;
+            return precheckCreation(ctx, request, checkEditStatus(resolved.ticket, 'files'));
           },
         },
       );
@@ -1055,8 +1074,6 @@ export const ticketHandlers = [
   http.post(
     '*/api/v1/tickets/:id/signs',
     withMockErrorHandling(({ request, params }) => {
-      const idem = requireIdempotencyKey(request);
-
       return withFreshWrite(
         request,
         signTicketSchema,
@@ -1081,15 +1098,14 @@ export const ticketHandlers = [
               },
             );
           }
+          const idem = requireIdempotencyKey(request);
           if (!idem.ok) {
             return idem.response;
           }
 
           const pathname = new URL(request.url).pathname;
           const bodyHash = hashBodyCanonical(data);
-          const existingIdem = db.idempotency.find(
-            (r) => r.user_id === account.user.id && r.path === pathname && r.key === idem.key,
-          );
+          const existingIdem = findPreviousWrite(ctx, pathname, idem.key);
           if (existingIdem) {
             if (existingIdem.body_hash !== bodyHash) {
               return errorResponse(
@@ -1127,20 +1143,16 @@ export const ticketHandlers = [
               );
             }
 
+            const conflict = checkFieldSignStatus(ticket);
+            if (conflict) {
+              return conflict;
+            }
+
             const sigStage = getCustomerSignatureStage(db, ticket.customer_id);
             if (sigStage === 'AT_APPROVAL') {
               return errorResponse(409, 'CONFLICT', 'Customer does not require field signatures', {
                 status: ticket.status,
               });
-            }
-
-            if (ticket.status !== 'SOLVED' && ticket.status !== 'REJECTED') {
-              return errorResponse(
-                409,
-                'CONFLICT',
-                'Field signatures are only allowed in SOLVED or REJECTED',
-                { status: ticket.status },
-              );
             }
 
             const nextSigns = invalidateSigns(
@@ -1307,10 +1319,8 @@ export const ticketHandlers = [
                 },
               );
             }
-            if (!idem.ok) {
-              return idem.response;
-            }
-            return null;
+            const conflict = isAssignedEngineer ? checkFieldSignStatus(resolved.ticket) : null;
+            return precheckCreation(ctx, request, conflict);
           },
         },
       );

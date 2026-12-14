@@ -316,6 +316,109 @@ describe('MSW tickets handlers and business rules', () => {
     expect(mockDb.load()).toEqual(snap5);
   });
 
+  it.each(['parts', 'files', 'signs'])(
+    'returns the status conflict before a missing key or invalid body for %s',
+    async (endpoint) => {
+      await signInAs('ktv.mb1');
+      const before = mockDb.load();
+      const path = `/tickets/${DEMO_TICKETS.A_APPROVAL_1}/${endpoint}`;
+      for (const idempotencyKey of [undefined, 'unused-key']) {
+        await expect(
+          http.request('POST', path, { body: {}, idempotencyKey }),
+        ).rejects.toMatchObject({
+          status: 409,
+          code: 'CONFLICT',
+          details: { reason: 'NOT_ALLOWED_FROM_STATUS', status: 'APPROVAL' },
+        });
+        expect(mockDb.load()).toEqual(before);
+      }
+    },
+  );
+
+  it.each([
+    ['ktv.mb1', 'PUT', '', DEMO_TICKETS.A_APPROVAL_1, 'APPROVAL'],
+    ['dieuphoi.mb', 'POST', '/assign', DEMO_TICKETS.REJECTED_1, 'REJECTED'],
+    ['dieuphoi.mb', 'PUT', '/review-comment', DEMO_TICKETS.NEW_FROM_EMAIL, 'NEW'],
+    ['dieuphoi.mb', 'POST', '/approve', DEMO_TICKETS.NEW_FROM_EMAIL, 'NEW'],
+    ['dieuphoi.mb', 'POST', '/reject', DEMO_TICKETS.NEW_FROM_EMAIL, 'NEW'],
+  ] as const)(
+    'returns the status conflict before an invalid body for %s %s /tickets/:id%s',
+    async (username, method, endpoint, id, status) => {
+      await signInAs(username);
+      const before = mockDb.load();
+      await expect(
+        http.request(method, `/tickets/${id}${endpoint}`, { body: { bad: true } }),
+      ).rejects.toMatchObject({
+        status: 409,
+        code: 'CONFLICT',
+        details: { reason: 'NOT_ALLOWED_FROM_STATUS', status },
+      });
+      expect(mockDb.load()).toEqual(before);
+    },
+  );
+
+  it('replays matching writes after submission without allowing new writes', async () => {
+    await signInAs('ktv.mb2');
+    const id = DEMO_TICKETS.REJECTED_1;
+    const part = {
+      kind: 'REPLACE',
+      sparepart_code: 'SP-01',
+      description: 'Cảm biến',
+      qty: 1,
+    } as const;
+    const photo = { kind: 'PHOTO', sample: 'anh-4' } as const;
+    const sign = { stage: 'SOLVED', signer_type: 'ENG', path_d: VALID_PATH } as const;
+    await addPart(http, id, part, 'retry-part');
+    await addPhoto(http, id, photo, 'retry-photo');
+    await signField(http, id, sign, 'retry-sign');
+    await transitionTicket(http, id, { to: 'SOLVED' });
+    await transitionTicket(http, id, { to: 'APPROVAL' });
+
+    const before = mockDb.load();
+    expect((await addPart(http, id, part, 'retry-part')).status).toBe('APPROVAL');
+    expect((await addPhoto(http, id, photo, 'retry-photo')).status).toBe('APPROVAL');
+    expect((await signField(http, id, sign, 'retry-sign')).status).toBe('APPROVAL');
+    await expect(
+      http.request('POST', `/tickets/${id}/parts`, { body: {}, idempotencyKey: 'retry-part' }),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: 'CONFLICT',
+      details: { reason: 'NOT_ALLOWED_FROM_STATUS', status: 'APPROVAL' },
+    });
+    await expect(addPart(http, id, part, 'new-part')).rejects.toMatchObject({
+      status: 409,
+      code: 'CONFLICT',
+      details: { reason: 'NOT_ALLOWED_FROM_STATUS', status: 'APPROVAL' },
+    });
+    expect(mockDb.load()).toEqual(before);
+  });
+
+  it('rechecks status if a ticket leaves APPROVAL while the review body is read', async () => {
+    await signInAs('dieuphoi.mb');
+    const id = DEMO_TICKETS.B_APPROVAL;
+    const changed = mockDb.load();
+    changed.tickets.find((ticket) => ticket.id === id)!.status = 'SUCCESS';
+    const jsonSpy = vi.spyOn(Request.prototype, 'json').mockImplementationOnce(async function (
+      this: Request,
+    ) {
+      const body: unknown = JSON.parse(await this.text());
+      mockDb.save(changed);
+      return body;
+    });
+    try {
+      await expect(
+        saveReviewComment(http, id, { review_comment: 'Ghi chú' }),
+      ).rejects.toMatchObject({
+        status: 409,
+        code: 'CONFLICT',
+        details: { reason: 'NOT_ALLOWED_FROM_STATUS', status: 'SUCCESS' },
+      });
+      expect(mockDb.load()).toEqual(changed);
+    } finally {
+      jsonSpy.mockRestore();
+    }
+  });
+
   it('validates manual creation, idempotency, midnight VN rollover, and blocks unmasked contact data', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(FIXED_TIME);

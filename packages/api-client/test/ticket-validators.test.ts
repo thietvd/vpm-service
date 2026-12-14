@@ -8,6 +8,20 @@ describe('hasForbiddenContactData', () => {
     expect(hasForbiddenContactData('Error @ line 10, mã 123456')).toBe(false);
   });
 
+  it('allows display specifications and @ without an adjacent local part or dotted host', () => {
+    expect(hasForbiddenContactData('LCD 1920x1080 @59.94Hz')).toBe(false);
+    expect(hasForbiddenContactData('@example.org, @example.net')).toBe(false);
+    expect(hasForbiddenContactData('LCD@60Hz')).toBe(false);
+    expect(hasForbiddenContactData('LCD 1920x1080 @59.94Hz,thư@example.com')).toBe(false);
+  });
+
+  it('still detects forbidden addresses after a standalone @ or an allowed address', () => {
+    expect(hasForbiddenContactData('LCD 1920x1080 @59.94Hz,thư@example.org')).toBe(true);
+    expect(hasForbiddenContactData('a@example.com,ư@example.org')).toBe(true);
+    expect(hasForbiddenContactData('a@example.com,𐐀@example.org')).toBe(true);
+    expect(hasForbiddenContactData('a@example.com,x+@example.org')).toBe(true);
+  });
+
   it('rejects non-@example.com emails including separated lists and Unicode local parts', () => {
     expect(hasForbiddenContactData('a@example.com,b@example.org')).toBe(true);
     expect(hasForbiddenContactData('a@example.com;b@example.net')).toBe(true);

@@ -8,6 +8,7 @@ import {
   toBankTicketView,
   toTicketDetail,
   toTicketListItem,
+  type StoredTicket,
 } from '../db/selectors';
 import { mockDb } from '../db/store';
 import {
@@ -16,6 +17,7 @@ import {
   requireSession,
   withFreshWrite,
   withMockErrorHandling,
+  type SessionContext,
 } from './request';
 import { transitionErrorResponse } from './rule-errors';
 import {
@@ -27,6 +29,27 @@ import {
   toRuleTicket,
 } from './scope';
 import { logFieldChange, resolvePrecheckedTicket } from './tickets';
+
+function precheckTransitionStatus(
+  ctx: SessionContext,
+  ticket: StoredTicket,
+  to: 'SUCCESS' | 'REJECTED',
+) {
+  const ruleTicket = toRuleTicket(ctx.db, ticket);
+  const check = canTransition(ruleTicket, toRuleActor(ctx.account), to);
+  return !check.ok && check.reason === 'NOT_ALLOWED_FROM_STATUS'
+    ? transitionErrorResponse(check.reason, ruleTicket, to)
+    : null;
+}
+
+function checkReviewStatus({ status }: StoredTicket): Response | null {
+  return status === 'APPROVAL'
+    ? null
+    : errorResponse(409, 'CONFLICT', 'Review comment can only be saved in APPROVAL status', {
+        reason: 'NOT_ALLOWED_FROM_STATUS',
+        status,
+      });
+}
 
 export const approvalHandlers = [
   http.get(
@@ -175,7 +198,7 @@ export const approvalHandlers = [
                 reason: 'ROLE_NOT_ALLOWED',
               });
             }
-            return null;
+            return precheckTransitionStatus(ctx, resolved.ticket, 'SUCCESS');
           },
         },
       ),
@@ -205,13 +228,9 @@ export const approvalHandlers = [
             );
           }
 
-          if (ticket.status !== 'APPROVAL') {
-            return errorResponse(
-              409,
-              'CONFLICT',
-              'Review comment can only be saved in APPROVAL status',
-              { status: ticket.status },
-            );
+          const conflict = checkReviewStatus(ticket);
+          if (conflict) {
+            return conflict;
           }
 
           const now = new Date();
@@ -238,7 +257,7 @@ export const approvalHandlers = [
                 { reason: 'ROLE_NOT_ALLOWED' },
               );
             }
-            return null;
+            return checkReviewStatus(resolved.ticket);
           },
         },
       ),
@@ -329,7 +348,7 @@ export const approvalHandlers = [
                 { reason: 'ROLE_NOT_ALLOWED' },
               );
             }
-            return null;
+            return precheckTransitionStatus(ctx, resolved.ticket, 'REJECTED');
           },
         },
       ),
