@@ -1,0 +1,22 @@
+{
+  "title": "Chọn ảnh mẫu minh họa",
+  "subtitle": "Bản mẫu dùng ảnh tự vẽ minh họa hiện trường, không dùng camera thật.",
+  "samples": {
+    "anh-1": {
+      "label": "Ảnh mẫu 1 – Đầu đọc thẻ",
+      "alt": "Ảnh minh họa kiểm tra mô-đun đầu đọc thẻ"
+    },
+    "anh-2": {
+      "label": "Ảnh mẫu 2 – Khay cassette",
+      "alt": "Ảnh minh họa kiểm tra khay cassette và trục kéo"
+    },
+    "anh-3": {
+      "label": "Ảnh mẫu 3 – Màn hình chẩn đoán",
+      "alt": "Ảnh minh họa màn hình chẩn đoán trạng thái thiết bị"
+    },
+    "anh-4": {
+      "label": "Ảnh mẫu 4 – Nguồn và mạng",
+      "alt": "Ảnh minh họa kiểm tra kết nối nguồn và mạng"
+    }
+  }
+}

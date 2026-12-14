@@ -125,9 +125,14 @@ describe('Production build vs Demo build isolation (Điểm cần soát 1 & W4)'
         build: { outDir: demoOutDir, emptyOutDir: true },
       });
 
-      // Task 5 adds the four photos. The isolated fixture below always exercises all four.
-      const photos = samplePhotos.filter((file) => existsSync(path.join(demoDir, file)));
-      expectDemoAssets(demoDir, demoOutDir, photos);
+      // Task 5 includes all four sample photos in public-demo/mau/.
+      expectDemoAssets(demoDir, demoOutDir, samplePhotos);
+      const totalPhotoBytes = samplePhotos.reduce(
+        (sum, file) => sum + readFileSync(path.join(demoOutDir, file)).byteLength,
+        0,
+      );
+      expect(totalPhotoBytes).toBeGreaterThan(0);
+      expect(totalPhotoBytes).toBeLessThan(1024 * 1024);
       const jsFiles = collectFiles(path.join(demoOutDir, 'assets')).filter((f) =>
         f.endsWith('.js'),
       );
