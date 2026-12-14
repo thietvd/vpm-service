@@ -210,7 +210,7 @@ export function TicketCreatePage() {
     const errors: FieldErrors = {};
     const missing = missingCreateFields(
       {
-        equipment_id: selectedEquipment?.id ?? null,
+        equipment_id: searchText === selectedOptionLabel ? (selectedEquipment?.id ?? null) : null,
         station_id: selectedEquipment?.station_id ?? null,
         contact_name: contactName,
         contact_phone: contactPhone,
