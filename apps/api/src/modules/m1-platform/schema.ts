@@ -8,10 +8,12 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   unique,
   uuid,
+  type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 
 export const auditLog = pgTable(
@@ -125,5 +127,120 @@ export const userPreferences = pgTable(
   },
   (table) => [
     unique('user_preference_user_id_screen_code_unique').on(table.user_id, table.screen_code),
+  ],
+);
+
+export const roles = pgTable(
+  'role',
+  {
+    id: integer('id').primaryKey().generatedAlwaysAsIdentity(),
+    code: text('code').notNull().unique(),
+    name_vi: text('name_vi').notNull(),
+    name_en: text('name_en').notNull(),
+    created_at: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    created_by: integer('created_by'),
+    updated_at: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updated_by: integer('updated_by'),
+  },
+  (table) => [check('role_code_format_check', sql`${table.code} ~ '^[A-Z][A-Z0-9_]{1,31}$'`)],
+);
+
+export const rolePermissions = pgTable(
+  'role_permission',
+  {
+    role_id: integer('role_id')
+      .notNull()
+      .references(() => roles.id, { onDelete: 'cascade' }),
+    permission: text('permission').notNull(),
+    created_at: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    created_by: integer('created_by'),
+    updated_at: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updated_by: integer('updated_by'),
+  },
+  (table) => [primaryKey({ columns: [table.role_id, table.permission] })],
+);
+
+export const userRoles = pgTable(
+  'user_role',
+  {
+    user_id: integer('user_id')
+      .notNull()
+      .references(() => users.id),
+    role_id: integer('role_id')
+      .notNull()
+      .references(() => roles.id),
+    created_at: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    created_by: integer('created_by'),
+    updated_at: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updated_by: integer('updated_by'),
+  },
+  (table) => [
+    primaryKey({ columns: [table.user_id, table.role_id] }),
+    index('user_role_role_id_idx').on(table.role_id),
+  ],
+);
+
+export const stations = pgTable(
+  'station',
+  {
+    id: integer('id').primaryKey().generatedAlwaysAsIdentity(),
+    parent_id: integer('parent_id').references((): AnyPgColumn => stations.id),
+    name: text('name').notNull(),
+    type: text('type').notNull(),
+    province: text('province'),
+    city: text('city'),
+    active: boolean('active').notNull().default(true),
+    created_at: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    created_by: integer('created_by'),
+    updated_at: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updated_by: integer('updated_by'),
+  },
+  (table) => [
+    check('station_type_check', sql`${table.type} IN ('OPT', 'BRANCH')`),
+    check(
+      'station_no_self_parent_check',
+      sql`${table.parent_id} IS NULL OR ${table.parent_id} <> ${table.id}`,
+    ),
+    index('station_parent_id_idx').on(table.parent_id),
+  ],
+);
+
+export const userStations = pgTable(
+  'user_station',
+  {
+    user_id: integer('user_id')
+      .notNull()
+      .references(() => users.id),
+    station_id: integer('station_id')
+      .notNull()
+      .references(() => stations.id),
+    created_at: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    created_by: integer('created_by'),
+    updated_at: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updated_by: integer('updated_by'),
+  },
+  (table) => [
+    primaryKey({ columns: [table.user_id, table.station_id] }),
+    index('user_station_station_id_idx').on(table.station_id),
   ],
 );

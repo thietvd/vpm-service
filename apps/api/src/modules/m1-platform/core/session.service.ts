@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
-import { and, eq, isNull, lt, ne } from 'drizzle-orm';
+import { and, asc, eq, isNull, lt, ne, or } from 'drizzle-orm';
 import type { AuthSessionContext } from '../../../common/request-context.js';
 import type { Db } from '../../../db/client.js';
 import { DB } from '../../../db/db.module.js';
@@ -134,19 +134,36 @@ export class SessionService {
     };
   }
 
-  async isActiveById(sessionId: string, userId: number, tx: Db = this.db): Promise<boolean> {
-    const [row] = await tx
+  async isActiveById(
+    sessionId: string,
+    userId: number,
+    tx: Db = this.db,
+    revokeForUserId?: number,
+  ): Promise<boolean> {
+    // Lock the exact revokeAllForUser set together with the caller, including self-reset.
+    // A concurrent logout can hold any of these rows until after the caller's deadline.
+    const rows = await tx
       .select({
         id: userSessions.id,
+        user_id: userSessions.user_id,
         created_at: userSessions.created_at,
         last_seen_at: userSessions.last_seen_at,
         expires_at: userSessions.expires_at,
         revoked_at: userSessions.revoked_at,
       })
       .from(userSessions)
-      .where(and(eq(userSessions.id, sessionId), eq(userSessions.user_id, userId)))
+      .where(
+        or(
+          and(eq(userSessions.id, sessionId), eq(userSessions.user_id, userId)),
+          revokeForUserId === undefined
+            ? undefined
+            : and(eq(userSessions.user_id, revokeForUserId), isNull(userSessions.revoked_at)),
+        ),
+      )
+      .orderBy(asc(userSessions.id))
       .for('update');
 
+    const row = rows.find((session) => session.id === sessionId && session.user_id === userId);
     if (!row || row.revoked_at !== null) {
       return false;
     }

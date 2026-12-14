@@ -20,6 +20,8 @@ import {
   hashPassword,
   verifyPassword,
 } from './core/password.js';
+import { PermissionService } from './core/permission.service.js';
+import { ScopeService, type UserScope } from './core/scope.service.js';
 import { SessionService } from './core/session.service.js';
 import { SettingsService } from './core/settings.service.js';
 import { users } from './schema.js';
@@ -36,7 +38,12 @@ interface UserRecord {
   team_id: number | null;
 }
 
-export function toMeDto(user: UserRecord, csrfToken: string): MeDto {
+export function toMeDto(
+  user: UserRecord,
+  csrfToken: string,
+  access?: { roles: string[]; permissions: string[] },
+  scope?: UserScope,
+): MeDto {
   const locale: UserLocale = user.locale === 'en' ? 'en' : 'vi';
   return {
     id: user.id,
@@ -46,11 +53,11 @@ export function toMeDto(user: UserRecord, csrfToken: string): MeDto {
     phone: user.phone,
     locale,
     must_change_password: user.must_change_password,
-    roles: [],
-    permissions: [],
+    roles: access?.roles ?? [],
+    permissions: access?.permissions ?? [],
     stations: {
-      all: user.all_stations,
-      ids: [],
+      all: scope ? scope.allStations : user.all_stations,
+      ids: scope?.stationIds ?? [],
     },
     team_id: user.team_id,
     csrf_token: csrfToken,
@@ -73,7 +80,15 @@ export class AuthService implements OnModuleInit {
     private readonly auditService: AuditService,
     private readonly settingsService: SettingsService,
     private readonly sessionService: SessionService,
+    private readonly permissionService: PermissionService,
+    private readonly scopeService: ScopeService,
   ) {}
+
+  private async buildMeDto(user: UserRecord, csrfToken: string, tx: Db = this.db): Promise<MeDto> {
+    const access = await this.permissionService.accessSummaryOf(user.id, tx);
+    const scope = await this.scopeService.forUser(user.id, tx);
+    return toMeDto(user, csrfToken, access, scope);
+  }
 
   async onModuleInit(): Promise<void> {
     this.dummyPasswordHash = await getDummyPasswordHash();
@@ -224,9 +239,11 @@ export class AuthService implements OnModuleInit {
         },
       ]);
 
+      const meDto = await this.buildMeDto(updatedUser, session.csrfToken, tx);
+
       return {
         kind: 'ok' as const,
-        user: toMeDto(updatedUser, session.csrfToken),
+        user: meDto,
         token: session.token,
       };
     });
@@ -441,7 +458,7 @@ export class AuthService implements OnModuleInit {
     if (!user || user.locked) {
       throw new ApiError(401, 'UNAUTHENTICATED', 'Authentication required');
     }
-    return toMeDto(user, csrfToken);
+    return this.buildMeDto(user, csrfToken);
   }
 
   async updateMe(
@@ -467,7 +484,7 @@ export class AuthService implements OnModuleInit {
         before.locale === input.locale;
 
       if (isUnchanged) {
-        return toMeDto(before, csrfToken);
+        return this.buildMeDto(before, csrfToken, tx);
       }
 
       const now = new Date();
@@ -491,7 +508,7 @@ export class AuthService implements OnModuleInit {
       const diff = auditDiff('user', userId, { ...before }, { ...after });
       await this.auditService.write(tx, actor, diff);
 
-      return toMeDto(after, csrfToken);
+      return this.buildMeDto(after, csrfToken, tx);
     });
   }
 }

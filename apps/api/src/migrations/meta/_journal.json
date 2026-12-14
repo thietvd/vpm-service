@@ -22,6 +22,20 @@
       "when": 1797164509912,
       "tag": "0002_m1_auth_session_settings_preferences",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797182611216,
+      "tag": "0003_m1_roles_stations_users_rbac",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797182621371,
+      "tag": "0004_seed_initial_roles",
+      "breakpoints": true
     }
   ]
 }
