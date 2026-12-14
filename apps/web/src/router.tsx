@@ -1,12 +1,12 @@
 import { Center, Loader } from '@mantine/core';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   createBrowserRouter,
-  Navigate,
   Outlet,
   useLocation,
   useMatches,
+  useNavigate,
   type RouteObject,
 } from 'react-router';
 import { AppLayout } from './layout/AppLayout';
@@ -73,23 +73,47 @@ function RootShell() {
 }
 
 export function ProtectedShell() {
-  const { me, roles, status, endReason, isLoggingOut, isRevalidating } = useSession();
+  const { me, roles, status, endReason, endSeq, isLoggingOut, isRevalidating } = useSession();
   const location = useLocation();
+  const navigate = useNavigate();
+  const redirectedSeqRef = useRef<number | null>(null);
 
-  if (status === 'loading' || isLoggingOut || isRevalidating) {
+  useEffect(() => {
+    if (status === 'loading' || isLoggingOut || isRevalidating) {
+      return;
+    }
+    if (status !== 'anonymous' && me) {
+      return;
+    }
+    if (redirectedSeqRef.current === endSeq) {
+      return;
+    }
+    redirectedSeqRef.current = endSeq;
+
+    if (endReason === 'logout') {
+      void navigate('/dang-nhap', { replace: true });
+      return;
+    }
+    const target = `${location.pathname}${location.search}`;
+    void navigate(`/dang-nhap?next=${encodeURIComponent(target)}`, { replace: true });
+  }, [
+    status,
+    me,
+    isLoggingOut,
+    isRevalidating,
+    endReason,
+    endSeq,
+    location.pathname,
+    location.search,
+    navigate,
+  ]);
+
+  if (status === 'loading' || isLoggingOut || isRevalidating || status === 'anonymous' || !me) {
     return (
       <Center mih="100vh" bg={tokens.colors.background}>
         <Loader />
       </Center>
     );
-  }
-
-  if (status === 'anonymous' || !me) {
-    if (endReason === 'logout') {
-      return <Navigate to="/dang-nhap" replace />;
-    }
-    const target = `${location.pathname}${location.search}`;
-    return <Navigate to={`/dang-nhap?next=${encodeURIComponent(target)}`} replace />;
   }
 
   const isKtvRoute =

@@ -2,7 +2,7 @@ import { MantineProvider } from '@mantine/core';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { http as mswHttp, HttpResponse } from 'msw';
-import { useEffect } from 'react';
+import { StrictMode, useEffect } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { http } from '../api/http';
@@ -23,6 +23,7 @@ afterEach(() => {
   queryClient.clear();
   http.setCsrfToken(null);
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 afterAll(() => {
@@ -31,25 +32,29 @@ afterAll(() => {
 
 function renderWithRealRouter(initialEntry: string) {
   const router = createMemoryRouter(appRoutes, { initialEntries: [initialEntry] });
-  const navUrls: string[] = [];
+  const navEntries: Array<{ url: string; key: string }> = [];
   const unsubscribe = router.subscribe((state) => {
-    navUrls.push(state.location.pathname + state.location.search + state.location.hash);
+    navEntries.push({
+      url: state.location.pathname + state.location.search + state.location.hash,
+      key: state.location.key,
+    });
   });
 
   const view = render(
-    <MantineProvider theme={vpmTheme}>
-      <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>
-    </MantineProvider>,
+    <StrictMode>
+      <MantineProvider theme={vpmTheme}>
+        <QueryClientProvider client={queryClient}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>
+      </MantineProvider>
+    </StrictMode>,
   );
 
-  return { router, navUrls, unsubscribe, ...view };
+  return { router, navEntries, unsubscribe, ...view };
 }
 
-describe('SessionProvider & real ProtectedShell', () => {
-  it('navigates exactly once to /dang-nhap?next=<pathname+search> (without hash) on 401 and strips old CSRF token on subsequent writes', async () => {
-    // Seed an active authenticated session first
+describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
+  it('navigates exactly once (single location key) under StrictMode on 401 and strips old CSRF token on subsequent writes', async () => {
     const loginRes = await fetch('http://localhost/api/v1/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -57,7 +62,7 @@ describe('SessionProvider & real ProtectedShell', () => {
     });
     expect(loginRes.status).toBe(200);
 
-    const { router, navUrls, unsubscribe } = renderWithRealRouter(
+    const { router, navEntries, unsubscribe } = renderWithRealRouter(
       '/ticket?status=SOLVED#section-top',
     );
 
@@ -83,7 +88,7 @@ describe('SessionProvider & real ProtectedShell', () => {
       }),
     );
 
-    navUrls.length = 0;
+    navEntries.length = 0;
 
     await Promise.allSettled([
       http.request('GET', '/expired-a'),
@@ -97,13 +102,290 @@ describe('SessionProvider & real ProtectedShell', () => {
     });
 
     expect(queryClient.getQueryData(['sample-key'])).toBeUndefined();
-    const loginRedirects = navUrls.filter((u) => u.startsWith('/dang-nhap'));
-    expect(loginRedirects).toHaveLength(1);
+    const loginNavs = navEntries.filter((e) => e.url.startsWith('/dang-nhap'));
+    const uniqueLoginKeys = new Set(loginNavs.map((e) => e.key));
+    expect(loginNavs).toHaveLength(1);
+    expect(uniqueLoginKeys.size).toBe(1);
 
-    // Subsequent write must NOT carry the old CSRF token
     await http.request('POST', '/after-401', { body: { a: 1 } });
     expect(capturedWriteCsrf).toBeNull();
 
+    unsubscribe();
+  });
+
+  it('does not get stuck in loading when BroadcastChannel arrives and visibilitychange fires (>60s) while /me is pending (both 200 and 401)', async () => {
+    await fetch('http://localhost/api/v1/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: DEMO_PASSWORD }),
+    });
+
+    const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const { router, unsubscribe } = renderWithRealRouter('/');
+    await waitFor(() => {
+      expect(screen.getByTestId('header-user-name').textContent).toContain('Quản trị viên');
+    });
+
+    // Case 1: /me returns 200 (different user) while BroadcastChannel + visibilitychange overlap
+    let releaseMe200!: () => void;
+    const me200Gate = new Promise<void>((resolve) => {
+      releaseMe200 = resolve;
+    });
+    let markMe200Started!: () => void;
+    const me200Started = new Promise<void>((resolve) => {
+      markMe200Started = resolve;
+    });
+    let meCalls = 0;
+    server.use(
+      mswHttp.get('*/api/v1/me', async () => {
+        meCalls += 1;
+        markMe200Started();
+        await me200Gate;
+        return HttpResponse.json({
+          id: 2,
+          username: 'dieuphoi.mb',
+          full_name: 'Điều phối viên Miền Bắc',
+          email: 'dieuphoi.mb@example.com',
+          phone: '09xx xxx 102',
+          locale: 'vi',
+          must_change_password: false,
+          roles: ['COORD'],
+          permissions: ['customer.view'],
+          stations: { all: false, ids: [1] },
+          team_id: null,
+          csrf_token: 'csrf-from-other-tab',
+        });
+      }),
+    );
+
+    queryClient.setQueryData(['admin-only-cache'], { secret: true });
+    const otherTab = new BroadcastChannel('vpm-session');
+
+    // Advance clock > 60s, receive BroadcastChannel, wait until /me is actually in-flight, then fire visibilitychange
+    dateNowSpy.mockReturnValue(1_061_000);
+    act(() => {
+      otherTab.postMessage({ type: 'switch' });
+    });
+    await me200Started;
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    releaseMe200();
+
+    await waitFor(() => {
+      expect(screen.getByTestId('header-user-name').textContent).toContain(
+        'Điều phối viên Miền Bắc',
+      );
+    });
+    expect(meCalls).toBe(1);
+    expect(queryClient.getQueryData(['admin-only-cache'])).toBeUndefined();
+
+    // Case 2: BroadcastChannel + visibilitychange overlap and /me returns 401 -> leaves loading and redirects
+    let releaseMe401!: () => void;
+    const me401Gate = new Promise<void>((resolve) => {
+      releaseMe401 = resolve;
+    });
+    let markMe401Started!: () => void;
+    const me401Started = new Promise<void>((resolve) => {
+      markMe401Started = resolve;
+    });
+    server.use(
+      mswHttp.get('*/api/v1/me', async () => {
+        markMe401Started();
+        await me401Gate;
+        return HttpResponse.json({ code: 'UNAUTHENTICATED', message: 'Expired' }, { status: 401 });
+      }),
+    );
+
+    dateNowSpy.mockReturnValue(1_130_000);
+    act(() => {
+      otherTab.postMessage({ type: 'logout' });
+    });
+    await me401Started;
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    releaseMe401();
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe('/dang-nhap');
+      expect(router.state.location.search).toBe('');
+    });
+
+    otherTab.close();
+    dateNowSpy.mockRestore();
+    unsubscribe();
+  });
+
+  it('ignores stale out-of-order /me 200 from visibilitychange arriving after logout, and clears cache when /me switches user', async () => {
+    await fetch('http://localhost/api/v1/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: DEMO_PASSWORD }),
+    });
+
+    const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(2_000_000);
+    const { router, unsubscribe } = renderWithRealRouter('/');
+    await waitFor(() => {
+      expect(screen.getByTestId('header-user-name').textContent).toContain('Quản trị viên');
+    });
+
+    // Visibilitychange triggers /me that hangs until AFTER user logs out
+    let releaseLateMe!: () => void;
+    const lateMeGate = new Promise<void>((resolve) => {
+      releaseLateMe = resolve;
+    });
+    server.use(
+      mswHttp.get('*/api/v1/me', async () => {
+        await lateMeGate;
+        return HttpResponse.json({
+          id: 1,
+          username: 'admin',
+          full_name: 'Quản trị viên',
+          email: 'admin@example.com',
+          phone: '09xx xxx 101',
+          locale: 'vi',
+          must_change_password: false,
+          roles: ['ADMIN'],
+          permissions: [],
+          stations: { all: true, ids: [] },
+          team_id: null,
+          csrf_token: 'stale-csrf',
+        });
+      }),
+    );
+
+    dateNowSpy.mockReturnValue(2_065_000);
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    // User clicks logout before the visibilitychange /me resolves
+    const logoutBtn = screen.getByRole('button', { name: 'Đăng xuất' });
+    act(() => {
+      logoutBtn.click();
+    });
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe('/dang-nhap');
+    });
+
+    // Now the late 200 /me arrives — it MUST NOT log the user back in!
+    releaseLateMe();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(router.state.location.pathname).toBe('/dang-nhap');
+
+    dateNowSpy.mockRestore();
+    unsubscribe();
+  });
+
+  it('ignores stale boot /me 200 arriving after BroadcastChannel logout from another tab', async () => {
+    let releaseBootMe!: () => void;
+    const bootMeGate = new Promise<void>((resolve) => {
+      releaseBootMe = resolve;
+    });
+    let callCount = 0;
+    server.use(
+      mswHttp.get('*/api/v1/me', async () => {
+        callCount += 1;
+        if (callCount === 1) {
+          await bootMeGate;
+          return HttpResponse.json({
+            id: 1,
+            username: 'admin',
+            full_name: 'Quản trị viên',
+            email: 'admin@example.com',
+            phone: '09xx xxx 101',
+            locale: 'vi',
+            must_change_password: false,
+            roles: ['ADMIN'],
+            permissions: [],
+            stations: { all: true, ids: [] },
+            team_id: null,
+            csrf_token: 'boot-stale-csrf',
+          });
+        }
+        return HttpResponse.json(
+          { code: 'UNAUTHENTICATED', message: 'Logged out' },
+          { status: 401 },
+        );
+      }),
+    );
+
+    const { router, unsubscribe } = renderWithRealRouter('/');
+
+    // Before boot /me resolves, another tab broadcasts logout -> second /me returns 401 immediately
+    const otherTab = new BroadcastChannel('vpm-session');
+    act(() => {
+      otherTab.postMessage({ type: 'logout' });
+    });
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe('/dang-nhap');
+      expect(router.state.location.search).toBe('');
+    });
+
+    // Now boot /me finally resolves 200 out-of-order — MUST NOT overwrite anonymous state!
+    releaseBootMe();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(router.state.location.pathname).toBe('/dang-nhap');
+
+    otherTab.close();
+    unsubscribe();
+  });
+
+  it('clears queryCache when visibilitychange /me returns a different user', async () => {
+    await fetch('http://localhost/api/v1/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: DEMO_PASSWORD }),
+    });
+
+    const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(3_000_000);
+    const { unsubscribe } = renderWithRealRouter('/');
+    await waitFor(() => {
+      expect(screen.getByTestId('header-user-name').textContent).toContain('Quản trị viên');
+    });
+
+    queryClient.setQueryData(['user-scoped-data'], { forAdmin: true });
+
+    server.use(
+      mswHttp.get('*/api/v1/me', () =>
+        HttpResponse.json({
+          id: 2,
+          username: 'dieuphoi.mb',
+          full_name: 'Điều phối viên Miền Bắc',
+          email: 'dieuphoi.mb@example.com',
+          phone: '09xx xxx 102',
+          locale: 'vi',
+          must_change_password: false,
+          roles: ['COORD'],
+          permissions: ['customer.view'],
+          stations: { all: false, ids: [1] },
+          team_id: null,
+          csrf_token: 'new-user-csrf',
+        }),
+      ),
+    );
+
+    dateNowSpy.mockReturnValue(3_065_000);
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('header-user-name').textContent).toContain(
+        'Điều phối viên Miền Bắc',
+      );
+    });
+    expect(queryClient.getQueryData(['user-scoped-data'])).toBeUndefined();
+
+    dateNowSpy.mockRestore();
     unsubscribe();
   });
 
@@ -134,13 +416,15 @@ describe('SessionProvider & real ProtectedShell', () => {
         {
           path: '/',
           element: (
-            <MantineProvider theme={vpmTheme}>
-              <QueryClientProvider client={queryClient}>
-                <SessionProvider>
-                  <Probe />
-                </SessionProvider>
-              </QueryClientProvider>
-            </MantineProvider>
+            <StrictMode>
+              <MantineProvider theme={vpmTheme}>
+                <QueryClientProvider client={queryClient}>
+                  <SessionProvider>
+                    <Probe />
+                  </SessionProvider>
+                </QueryClientProvider>
+              </MantineProvider>
+            </StrictMode>
           ),
         },
       ],
@@ -155,21 +439,124 @@ describe('SessionProvider & real ProtectedShell', () => {
     });
     await waitFor(() => expect(screen.getByTestId('user').textContent).toBe('admin'));
 
-    // Start request under session #1
     const slowReq = http.request('GET', '/slow-old-session');
 
-    // Re-authenticate as dieuphoi.mb (session #2)
     await act(async () => {
       await sessionRef!.signIn({ username: 'dieuphoi.mb', password: DEMO_PASSWORD });
     });
     await waitFor(() => expect(screen.getByTestId('user').textContent).toBe('dieuphoi.mb'));
 
-    // Now the stale 401 from session #1 arrives
     releaseOld401();
     await expect(slowReq).rejects.toThrow();
 
-    // Session #2 must remain intact
     expect(screen.getByTestId('user').textContent).toBe('dieuphoi.mb');
+  });
+
+  it('rejects old CSRF token after role switch and accepts new token', async () => {
+    const loginRes = await fetch('http://localhost/api/v1/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: DEMO_PASSWORD }),
+    });
+    const { user: adminUser } = (await loginRes.json()) as {
+      user: { csrf_token: string };
+    };
+    const oldToken = adminUser.csrf_token;
+
+    const switchRes = await fetch('http://localhost/api/v1/__mock/switch-role', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': oldToken,
+      },
+      body: JSON.stringify({ username: 'ktv.mb1' }),
+    });
+    expect(switchRes.status).toBe(200);
+    const { user: ktvUser } = (await switchRes.json()) as {
+      user: { username: string; csrf_token: string };
+    };
+    expect(ktvUser.username).toBe('ktv.mb1');
+    expect(ktvUser.csrf_token).not.toBe(oldToken);
+
+    const oldTokenAttempt = await fetch('http://localhost/api/v1/__mock/reset', {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': oldToken },
+    });
+    expect(oldTokenAttempt.status).toBe(403);
+    await expect(oldTokenAttempt.json()).resolves.toMatchObject({ code: 'CSRF_INVALID' });
+
+    const newTokenAttempt = await fetch('http://localhost/api/v1/__mock/reset', {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': ktvUser.csrf_token },
+    });
+    expect(newTokenAttempt.status).toBe(200);
+  });
+
+  it('remains unauthenticated on reload after signOut and emits clean BroadcastChannel events without tokens or user data', async () => {
+    const receivedEvents: unknown[] = [];
+    const observer = new BroadcastChannel('vpm-session');
+    observer.addEventListener('message', (e) => {
+      receivedEvents.push(e.data);
+    });
+
+    let sessionRef: ReturnType<typeof useSession> | null = null;
+    function Probe() {
+      const session = useSession();
+      useEffect(() => {
+        sessionRef = session;
+      }, [session]);
+      return <div data-testid="status">{session.status}</div>;
+    }
+
+    const createProbeRouter = () =>
+      createMemoryRouter(
+        [
+          {
+            path: '/',
+            element: (
+              <StrictMode>
+                <MantineProvider theme={vpmTheme}>
+                  <QueryClientProvider client={queryClient}>
+                    <SessionProvider>
+                      <Probe />
+                    </SessionProvider>
+                  </QueryClientProvider>
+                </MantineProvider>
+              </StrictMode>
+            ),
+          },
+        ],
+        { initialEntries: ['/'] },
+      );
+
+    const first = render(<RouterProvider router={createProbeRouter()} />);
+    await waitFor(() => expect(screen.getByTestId('status').textContent).toBe('anonymous'));
+
+    await act(async () => {
+      await sessionRef!.signIn({ username: 'admin', password: DEMO_PASSWORD });
+    });
+    await waitFor(() => expect(screen.getByTestId('status').textContent).toBe('authenticated'));
+
+    act(() => {
+      sessionRef!.replaceSession({
+        ...sessionRef!.me!,
+      });
+    });
+
+    await act(async () => {
+      await sessionRef!.signOut();
+    });
+    await waitFor(() => expect(screen.getByTestId('status').textContent).toBe('anonymous'));
+    first.unmount();
+
+    // Reload: mount a fresh SessionProvider and confirm still unauthenticated
+    render(<RouterProvider router={createProbeRouter()} />);
+    await waitFor(() => expect(screen.getByTestId('status').textContent).toBe('anonymous'));
+
+    await waitFor(() => expect(receivedEvents).toHaveLength(3));
+    expect(receivedEvents).toEqual([{ type: 'login' }, { type: 'switch' }, { type: 'logout' }]);
+
+    observer.close();
   });
 
   it('redirects to /dang-nhap without next when logout returns 401', async () => {
@@ -208,7 +595,7 @@ describe('SessionProvider & real ProtectedShell', () => {
     unsubscribe();
   });
 
-  it('shows translated error and keeps session when logout fails with network/500 error', async () => {
+  it('shows translated error with close label and keeps session when logout fails with network error', async () => {
     await fetch('http://localhost/api/v1/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -231,48 +618,12 @@ describe('SessionProvider & real ProtectedShell', () => {
 
     await waitFor(() => {
       expect(screen.getByRole('alert')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Đóng' })).toBeTruthy();
     });
 
     expect(router.state.location.pathname).toBe('/tai-khoan');
     expect(screen.getByTestId('header-user-name').textContent).toContain('Điều phối viên Miền Bắc');
 
-    unsubscribe();
-  });
-
-  it('clears cache and revalidates session when another tab posts on BroadcastChannel', async () => {
-    await fetch('http://localhost/api/v1/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: 'admin', password: DEMO_PASSWORD }),
-    });
-
-    const { router, unsubscribe } = renderWithRealRouter('/');
-    await waitFor(() => {
-      expect(screen.getByTestId('header-user-name').textContent).toContain('Quản trị viên');
-    });
-
-    queryClient.setQueryData(['tab-data'], { secret: 123 });
-
-    // Simulate another tab logging out on the server and broadcasting on BroadcastChannel
-    const meRes = await fetch('http://localhost/api/v1/me');
-    const me = (await meRes.json()) as { csrf_token: string };
-    await fetch('http://localhost/api/v1/auth/logout', {
-      method: 'POST',
-      headers: { 'X-CSRF-Token': me.csrf_token },
-    });
-
-    const otherTabChannel = new BroadcastChannel('vpm-session');
-    act(() => {
-      otherTabChannel.postMessage({ type: 'logout' });
-    });
-
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe('/dang-nhap');
-      expect(router.state.location.search).toBe('');
-    });
-    expect(queryClient.getQueryData(['tab-data'])).toBeUndefined();
-
-    otherTabChannel.close();
     unsubscribe();
   });
 
@@ -326,45 +677,6 @@ describe('SessionProvider & real ProtectedShell', () => {
     expect(unauthSpy).not.toHaveBeenCalled();
 
     view.unsubscribe();
-    unsubscribe();
-  });
-
-  it('revalidates via GET /me on visibilitychange after 60 seconds and redirects if expired', async () => {
-    await fetch('http://localhost/api/v1/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: 'admin', password: DEMO_PASSWORD }),
-    });
-
-    const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
-    const { router, unsubscribe } = renderWithRealRouter('/');
-    await waitFor(() => {
-      expect(screen.getByTestId('header-user-name').textContent).toContain('Quản trị viên');
-    });
-
-    // Server session expires while tab was hidden
-    server.use(
-      mswHttp.get('*/api/v1/me', () =>
-        HttpResponse.json({ code: 'UNAUTHENTICATED', message: 'Expired' }, { status: 401 }),
-      ),
-    );
-
-    // Advance clock > 60s and fire visibilitychange -> visible
-    dateNowSpy.mockReturnValue(1_061_000);
-    Object.defineProperty(document, 'visibilityState', {
-      value: 'visible',
-      configurable: true,
-    });
-    act(() => {
-      document.dispatchEvent(new Event('visibilitychange'));
-    });
-
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe('/dang-nhap');
-      expect(router.state.location.search).toBe('?next=%2F');
-    });
-
-    dateNowSpy.mockRestore();
     unsubscribe();
   });
 });

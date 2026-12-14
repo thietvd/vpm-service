@@ -22,6 +22,13 @@ export type SessionEndReason = 'logout' | 'expired' | null;
 
 type SessionBroadcastEvent = { type: 'login' | 'logout' | 'switch' };
 
+interface InFlightRevalidation {
+  gen: number;
+  maskContent: boolean;
+  endReasonOn401: SessionEndReason;
+  promise: Promise<void>;
+}
+
 const SESSION_CHANNEL_NAME = 'vpm-session';
 const VISIBILITY_REVALIDATE_MS = 60_000;
 
@@ -30,6 +37,7 @@ export interface SessionContextValue {
   status: SessionStatus;
   roles: RoleCode[];
   endReason: SessionEndReason;
+  endSeq: number;
   isLoggingOut: boolean;
   isRevalidating: boolean;
   logoutErrorCode: string | null;
@@ -57,59 +65,122 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<MeDto | null>(null);
   const [status, setStatus] = useState<SessionStatus>('loading');
   const [endReason, setEndReason] = useState<SessionEndReason>(null);
+  const [endSeq, setEndSeq] = useState(0);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [isRevalidating, setIsRevalidating] = useState(false);
   const [logoutErrorCode, setLogoutErrorCode] = useState<string | null>(null);
   const [signInSeq, setSignInSeq] = useState(0);
   const [bootErrorCode, setBootErrorCode] = useState<string | null>(null);
-  const [probeAttempt, setProbeAttempt] = useState(0);
 
+  const mountedRef = useRef(true);
   const statusRef = useRef<SessionStatus>('loading');
-  const lastVerifiedAtRef = useRef<number>(0);
+  const meRef = useRef<MeDto | null>(null);
+  const generationRef = useRef(0);
+  const lastVerifiedAtRef = useRef(0);
   const channelRef = useRef<BroadcastChannel | null>(null);
-  const revalidateSeqRef = useRef<number>(0);
+  const revalidateInFlightRef = useRef<InFlightRevalidation | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     statusRef.current = status;
   }, [status]);
 
+  useEffect(() => {
+    meRef.current = me;
+  }, [me]);
+
+  const revalidate = useCallback(
+    (opts: { maskContent?: boolean; endReasonOn401?: SessionEndReason } = {}): Promise<void> => {
+      const gen = generationRef.current;
+      const existing = revalidateInFlightRef.current;
+      if (existing && existing.gen === gen) {
+        if (opts.maskContent && !existing.maskContent) {
+          existing.maskContent = true;
+          setIsRevalidating(true);
+        }
+        if (opts.endReasonOn401 === 'logout') {
+          existing.endReasonOn401 = 'logout';
+        }
+        return existing.promise;
+      }
+
+      const entry: InFlightRevalidation = {
+        gen,
+        maskContent: Boolean(opts.maskContent),
+        endReasonOn401: opts.endReasonOn401 ?? null,
+        promise: Promise.resolve(),
+      };
+
+      if (entry.maskContent) {
+        setIsRevalidating(true);
+      }
+
+      entry.promise = getMe(http, { authProbe: true })
+        .then((user) => {
+          if (!mountedRef.current || generationRef.current !== gen) {
+            return;
+          }
+          const prevUserId = meRef.current?.id ?? null;
+          if (prevUserId !== null && prevUserId !== user.id) {
+            clearDemoActionOnSessionEnd();
+            queryClient.clear();
+          }
+          http.setCsrfToken(user.csrf_token);
+          lastVerifiedAtRef.current = Date.now();
+          meRef.current = user;
+          statusRef.current = 'authenticated';
+          setMe(user);
+          setEndReason(null);
+          setBootErrorCode(null);
+          setStatus('authenticated');
+        })
+        .catch((err: unknown) => {
+          if (!mountedRef.current || generationRef.current !== gen) {
+            return;
+          }
+          if (err instanceof ApiRequestError && err.status === 401) {
+            http.setCsrfToken(null);
+            clearDemoActionOnSessionEnd();
+            queryClient.clear();
+            meRef.current = null;
+            statusRef.current = 'anonymous';
+            setMe(null);
+            setEndReason(entry.endReasonOn401);
+            setBootErrorCode(null);
+            setEndSeq((n) => n + 1);
+            setStatus('anonymous');
+            return;
+          }
+          if (statusRef.current === 'loading' || entry.maskContent) {
+            const code = err instanceof ApiRequestError ? err.code : 'UNKNOWN';
+            setBootErrorCode(code);
+          }
+        })
+        .finally(() => {
+          if (revalidateInFlightRef.current === entry) {
+            revalidateInFlightRef.current = null;
+          }
+          if (mountedRef.current && generationRef.current === gen) {
+            setIsRevalidating(false);
+          }
+        });
+
+      revalidateInFlightRef.current = entry;
+      return entry.promise;
+    },
+    [],
+  );
+
   // Initial session probe
   useEffect(() => {
-    let cancelled = false;
-    void getMe(http, { authProbe: true })
-      .then((user) => {
-        if (cancelled) {
-          return;
-        }
-        http.setCsrfToken(user.csrf_token);
-        lastVerifiedAtRef.current = Date.now();
-        statusRef.current = 'authenticated';
-        setMe(user);
-        setEndReason(null);
-        setStatus('authenticated');
-        setBootErrorCode(null);
-      })
-      .catch((err: unknown) => {
-        if (cancelled) {
-          return;
-        }
-        if (err instanceof ApiRequestError && err.status === 401) {
-          http.setCsrfToken(null);
-          statusRef.current = 'anonymous';
-          setMe(null);
-          setEndReason(null);
-          setStatus('anonymous');
-          setBootErrorCode(null);
-          return;
-        }
-        const code = err instanceof ApiRequestError ? err.code : 'UNKNOWN';
-        setBootErrorCode(code);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [probeAttempt]);
+    void revalidate({ maskContent: false, endReasonOn401: null });
+  }, [revalidate]);
 
   // Unauthorized (401) listener — single redirect handled by ProtectedShell
   useEffect(() => {
@@ -117,13 +188,18 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       if (statusRef.current !== 'authenticated') {
         return;
       }
+      generationRef.current += 1;
+      revalidateInFlightRef.current = null;
       statusRef.current = 'anonymous';
+      meRef.current = null;
       http.setCsrfToken(null);
       clearDemoActionOnSessionEnd();
       queryClient.clear();
+      setIsRevalidating(false);
       setMe(null);
       setLogoutErrorCode(null);
       setEndReason('expired');
+      setEndSeq((n) => n + 1);
       setStatus('anonymous');
     });
   }, []);
@@ -143,46 +219,19 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      const seq = revalidateSeqRef.current + 1;
-      revalidateSeqRef.current = seq;
-
+      generationRef.current += 1;
+      revalidateInFlightRef.current = null;
       http.setCsrfToken(null);
       clearDemoActionOnSessionEnd();
       queryClient.clear();
+      meRef.current = null;
       setMe(null);
       setLogoutErrorCode(null);
-      setIsRevalidating(true);
 
-      void getMe(http, { authProbe: true })
-        .then((user) => {
-          if (revalidateSeqRef.current !== seq) {
-            return;
-          }
-          http.setCsrfToken(user.csrf_token);
-          lastVerifiedAtRef.current = Date.now();
-          statusRef.current = 'authenticated';
-          setMe(user);
-          setEndReason(null);
-          setStatus('authenticated');
-          setIsRevalidating(false);
-        })
-        .catch((err: unknown) => {
-          if (revalidateSeqRef.current !== seq) {
-            return;
-          }
-          if (err instanceof ApiRequestError && err.status === 401) {
-            http.setCsrfToken(null);
-            statusRef.current = 'anonymous';
-            setMe(null);
-            setEndReason(eventType === 'logout' ? 'logout' : 'expired');
-            setStatus('anonymous');
-            setIsRevalidating(false);
-            return;
-          }
-          const code = err instanceof ApiRequestError ? err.code : 'UNKNOWN';
-          setIsRevalidating(false);
-          setBootErrorCode(code);
-        });
+      void revalidate({
+        maskContent: true,
+        endReasonOn401: eventType === 'logout' ? 'logout' : 'expired',
+      });
     };
 
     channel.addEventListener('message', handleMessage);
@@ -193,7 +242,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         channelRef.current = null;
       }
     };
-  }, []);
+  }, [revalidate]);
 
   // Visibility revalidation after 60s
   useEffect(() => {
@@ -210,55 +259,37 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       if (Date.now() - lastVerifiedAtRef.current < VISIBILITY_REVALIDATE_MS) {
         return;
       }
-      const seq = revalidateSeqRef.current + 1;
-      revalidateSeqRef.current = seq;
-      void getMe(http, { authProbe: true })
-        .then((user) => {
-          if (revalidateSeqRef.current !== seq) {
-            return;
-          }
-          http.setCsrfToken(user.csrf_token);
-          lastVerifiedAtRef.current = Date.now();
-          statusRef.current = 'authenticated';
-          setMe(user);
-          setStatus('authenticated');
-        })
-        .catch((err: unknown) => {
-          if (revalidateSeqRef.current !== seq) {
-            return;
-          }
-          if (err instanceof ApiRequestError && err.status === 401) {
-            http.setCsrfToken(null);
-            clearDemoActionOnSessionEnd();
-            queryClient.clear();
-            statusRef.current = 'anonymous';
-            setMe(null);
-            setEndReason('expired');
-            setStatus('anonymous');
-          }
-        });
+      void revalidate({ maskContent: false, endReasonOn401: 'expired' });
     };
 
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, []);
+  }, [revalidate]);
 
   const signIn = useCallback(async (input: LoginInput): Promise<void> => {
     const res = await login(http, input);
+    generationRef.current += 1;
+    revalidateInFlightRef.current = null;
     http.setCsrfToken(res.user.csrf_token);
     lastVerifiedAtRef.current = Date.now();
+    meRef.current = res.user;
     statusRef.current = 'authenticated';
+    setIsRevalidating(false);
     setMe(res.user);
     setEndReason(null);
     setLogoutErrorCode(null);
+    setBootErrorCode(null);
     setSignInSeq((n) => n + 1);
     setStatus('authenticated');
     postSessionEvent(channelRef.current, 'login');
   }, []);
 
   const signOut = useCallback(async (): Promise<void> => {
+    generationRef.current += 1;
+    revalidateInFlightRef.current = null;
+    setIsRevalidating(false);
     setIsLoggingOut(true);
     setLogoutErrorCode(null);
     try {
@@ -272,24 +303,33 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       }
     }
 
+    generationRef.current += 1;
+    revalidateInFlightRef.current = null;
     http.setCsrfToken(null);
     clearDemoActionOnSessionEnd();
     queryClient.clear();
+    meRef.current = null;
     statusRef.current = 'anonymous';
     setMe(null);
     setEndReason('logout');
+    setEndSeq((n) => n + 1);
     setStatus('anonymous');
     setIsLoggingOut(false);
     postSessionEvent(channelRef.current, 'logout');
   }, []);
 
   const replaceSession = useCallback((nextMe: MeDto): void => {
+    generationRef.current += 1;
+    revalidateInFlightRef.current = null;
     http.setCsrfToken(nextMe.csrf_token);
     lastVerifiedAtRef.current = Date.now();
+    meRef.current = nextMe;
     statusRef.current = 'authenticated';
+    setIsRevalidating(false);
     setMe(nextMe);
     setEndReason(null);
     setLogoutErrorCode(null);
+    setBootErrorCode(null);
     setStatus('authenticated');
     postSessionEvent(channelRef.current, 'switch');
   }, []);
@@ -316,6 +356,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       status,
       roles,
       endReason,
+      endSeq,
       isLoggingOut,
       isRevalidating,
       logoutErrorCode,
@@ -331,6 +372,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       status,
       roles,
       endReason,
+      endSeq,
       isLoggingOut,
       isRevalidating,
       logoutErrorCode,
@@ -356,8 +398,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             </Alert>
             <Button
               onClick={() => {
+                generationRef.current += 1;
+                revalidateInFlightRef.current = null;
                 setBootErrorCode(null);
-                setProbeAttempt((n) => n + 1);
+                void revalidate({ maskContent: false, endReasonOn401: null });
               }}
             >
               {t('common:retry')}
