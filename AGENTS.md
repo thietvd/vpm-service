@@ -8,7 +8,7 @@ Hệ thống quản lý dịch vụ bảo trì thiết bị ngân hàng (ATM/VTM
 ## 2. Nguồn sự thật (đọc, không đoán)
 | Tài liệu | Nội dung |
 |---|---|
-| `docs/dac-ta-he-thong-vpm.md` | Đặc tả yêu cầu (FR, máy trạng thái, dữ liệu, màn hình, API, quyết định D1–D44 ở mục 4.2) |
+| `docs/dac-ta-he-thong-vpm.md` | Đặc tả yêu cầu (FR, máy trạng thái, dữ liệu, màn hình, API, quyết định D1–D45 ở mục 4.2) |
 | `docs/thiet-ke/` | Thiết kế chi tiết, mỗi module một file (mục lục + trạng thái ở `README.md`); kiến trúc chung: `kien-truc.md`; bộ đọc email: `bo-doc-email.md`; giao diện: `giao-dien/` |
 | `docs/test-emails/` | 70 thư mẫu đã ẩn danh + `expected.json` (kết quả mong đợi, chuẩn chấm) |
 | `docs/plans/` | Kế hoạch: mỗi giai đoạn một thư mục `gd<N>/`, mỗi đợt một file `<N>-<đợt>-<mô-tả>.md` (mục lục + trạng thái ở `README.md`) |
