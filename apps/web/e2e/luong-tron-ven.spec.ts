@@ -33,7 +33,7 @@ test.describe('Full ticket lifecycle end-to-end (B7)', () => {
 
     // 2. Simulate new email (Ngân hàng A)
     await page.goto('/hop-thu');
-    await page.getByTestId('email-simulate-btn').click();
+    await page.getByTestId('email-simulate-button').click();
     const openNewTicketLink = page.getByTestId('next-step-open-link');
     await expect(openNewTicketLink).toBeVisible();
     await openNewTicketLink.click();
@@ -71,9 +71,9 @@ test.describe('Full ticket lifecycle end-to-end (B7)', () => {
     // Fill 4 required process fields
     await page.getByLabel('Mô tả vấn đề').fill('Cảm biến khe nhận tiền báo lỗi kẹt giấy.');
     await page.getByLabel('Chi tiết xử lý').fill('Vệ sinh cảm biến và chạy kiểm tra toàn bộ khay.');
-    await page.getByLabel('Nguyên nhân lỗi').click();
+    await page.getByRole('combobox', { name: 'Nguyên nhân lỗi' }).click();
     await page.getByRole('option', { name: /THF/ }).click();
-    await page.getByLabel('Trạng thái giải pháp').click();
+    await page.getByRole('combobox', { name: 'Trạng thái giải pháp' }).click();
     await page.getByRole('option', { name: /SWUP/ }).click();
 
     // SOLVING -> SOLVED
@@ -81,7 +81,7 @@ test.describe('Full ticket lifecycle end-to-end (B7)', () => {
     await expect(page.getByTestId('ktv-detail-status')).toContainText('Đã xử lý');
 
     // Field sign: ENG
-    await page.getByTestId('sign-row-eng').getByRole('button').click();
+    await page.getByTestId('sign-btn-ENG').click();
     const engSignModal = page.getByRole('dialog');
     await expect(engSignModal).toBeVisible();
     await drawSignatureOnCanvas(page);
@@ -89,10 +89,10 @@ test.describe('Full ticket lifecycle end-to-end (B7)', () => {
     await expect(engSignModal).toBeHidden();
 
     // Field sign: CUSTOMER (branch officer)
-    await page.getByTestId('sign-row-customer').getByRole('button').click();
+    await page.getByTestId('sign-btn-CUSTOMER').click();
     const custSignModal = page.getByRole('dialog');
     await expect(custSignModal).toBeVisible();
-    await custSignModal.getByLabel('Tên cán bộ chi nhánh').fill('Cán bộ chi nhánh A');
+    await custSignModal.getByLabel('Họ tên cán bộ chi nhánh').fill('Cán bộ chi nhánh A');
     await custSignModal.getByLabel('Chức danh').fill('Giao dịch viên');
     await drawSignatureOnCanvas(page);
     await custSignModal.getByRole('button', { name: 'Xong' }).click();
