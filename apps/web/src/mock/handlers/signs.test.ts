@@ -92,12 +92,33 @@ describe('MSW signatures and approvals handlers', () => {
       fault_cause: afterReject.fault_cause ?? 'CLI',
       solution_status: afterReject.solution_status ?? 'SWUP',
     });
-    await transitionTicket(http, DEMO_TICKETS.A_APPROVAL_2, { to: 'SOLVED' });
+    const afterRecomplete = await transitionTicket(http, DEMO_TICKETS.A_APPROVAL_2, {
+      to: 'SOLVED',
+    });
+    const logCountBeforeSubmit = afterRecomplete.log.length;
+    const prevSubmittedAt = afterRecomplete.submitted_at;
     const resubmitted = await transitionTicket(http, DEMO_TICKETS.A_APPROVAL_2, { to: 'APPROVAL' });
     expect(resubmitted.status).toBe('APPROVAL');
     expect(resubmitted.submission_no).toBe(2);
-    expect(resubmitted.log.map((l) => l.field)).toEqual(
-      expect.arrayContaining(['status', 'submitted_at', 'submission_no']),
+    const submitNewLogs = resubmitted.log.slice(logCountBeforeSubmit);
+    expect(submitNewLogs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          field: 'status',
+          old_value: 'SOLVED',
+          new_value: 'APPROVAL',
+        }),
+        expect.objectContaining({
+          field: 'submission_no',
+          old_value: '1',
+          new_value: '2',
+        }),
+        expect.objectContaining({
+          field: 'submitted_at',
+          old_value: prevSubmittedAt,
+          new_value: resubmitted.submitted_at,
+        }),
+      ]),
     );
 
     await signInAs('nganhang.a');
@@ -159,13 +180,14 @@ describe('MSW signatures and approvals handlers', () => {
       'M 10 20',
       'M 10 20 L 10 20',
       'M 0 0 L - 10 10',
+      'Z M 0 0 L 10 10',
       // Exactly 20,001 chars via trailing spaces (must reject raw length before trim)
       `M 0 0 L 10 10${' '.repeat(20_001 - 13)}`,
       // Exactly 20,001 chars of valid tokens (6 + 3331*6 + 9 = 20,001)
       `M 0 0 ${'L 1 1 '.repeat(3331)}L 100 100`,
     ];
-    expect(invalidPaths[5]!.length).toBe(20_001);
     expect(invalidPaths[6]!.length).toBe(20_001);
+    expect(invalidPaths[7]!.length).toBe(20_001);
 
     for (let i = 0; i < invalidPaths.length; i += 1) {
       const snapBefore = mockDb.load();
@@ -188,6 +210,9 @@ describe('MSW signatures and approvals handlers', () => {
     }
 
     // Valid path of exact 20,000-char boundary passes validation (tested on A_APPROVAL_2)
+    const logCountBeforeBankSign = mockDb
+      .load()
+      .tickets.find((t) => t.id === DEMO_TICKETS.A_APPROVAL_2)!.log.length;
     const boundaryPrefix = 'M 0 0 L 10 10';
     const exact20k = `${boundaryPrefix}${' L 20 20'.repeat(Math.floor((20_000 - boundaryPrefix.length) / 8))}`;
     const padded20k = `${exact20k}${' '.repeat(20_000 - exact20k.length)}`;
@@ -209,20 +234,45 @@ describe('MSW signatures and approvals handlers', () => {
     );
     expect(signed20k.status).toBe('SUCCESS');
 
-    // Verify field-level audit logs recorded status, approved_at, satisfaction, customer_review_comment, sign (without path_d)
+    // Verify ONLY the newly appended field-level audit log entries and their exact old/new values (without path_d)
     await signInAs('dieuphoi.mb');
     const detail20k = await getTicket(http, DEMO_TICKETS.A_APPROVAL_2);
-    const logFields = detail20k.log.map((l) => l.field);
-    expect(logFields).toEqual(
-      expect.arrayContaining([
-        'sign',
-        'status',
-        'approved_at',
-        'satisfaction',
-        'customer_review_comment',
-      ]),
+    const approvalSign = detail20k.signs.find(
+      (s) => s.stage === 'APPROVAL' && s.signer_type === 'CUSTOMER' && s.invalidated_at === null,
     );
-    expect(JSON.stringify(detail20k.log)).not.toContain('M 0 0 L 10 10');
+    expect(approvalSign).toBeDefined();
+    const newBankLogs = detail20k.log.slice(logCountBeforeBankSign);
+    expect(newBankLogs).toHaveLength(5);
+    expect(
+      newBankLogs.map(({ field, old_value, new_value }) => ({ field, old_value, new_value })),
+    ).toEqual([
+      {
+        field: 'sign',
+        old_value: null,
+        new_value: `APPROVAL:CUSTOMER:${approvalSign!.id}`,
+      },
+      {
+        field: 'status',
+        old_value: 'APPROVAL',
+        new_value: 'SUCCESS',
+      },
+      {
+        field: 'approved_at',
+        old_value: null,
+        new_value: detail20k.approved_at,
+      },
+      {
+        field: 'satisfaction',
+        old_value: null,
+        new_value: '2',
+      },
+      {
+        field: 'customer_review_comment',
+        old_value: null,
+        new_value: 'Hoàn tất biên bản 20k',
+      },
+    ]);
+    expect(JSON.stringify(newBankLogs)).not.toContain('M 0 0 L 10 10');
 
     await signInAs('nganhang.a');
 

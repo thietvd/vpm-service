@@ -173,4 +173,45 @@ describe('MSW dashboard widgets match target list totals and independent seed co
     expect(vtmItem?.count).toBe(expectedVtmCm);
     expect(vtmItem?.target.query['ticket_type']).toBe('1');
   });
+
+  it('admin by_station_status returns all 33 station x status cells including 0-count REJECTED/DISCARD in Central and South', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(FIXED_TIME);
+
+    await signInAs('admin');
+    const db = mockDb.load();
+    const matrix = await getWidget(http, 'by_station_status');
+    expect(matrix.items).toHaveLength(3 * TICKET_STATUSES.length);
+
+    let zeroCells = 0;
+    for (const station of db.stations) {
+      for (const status of TICKET_STATUSES) {
+        const cell = matrix.items.find(
+          (i) => i.key === status && i.target.query['station_id'] === String(station.id),
+        );
+        expect(cell, `missing cell station=${station.id} status=${status}`).toBeDefined();
+        expect(cell?.label).toBe(station.name);
+        const expected = db.tickets.filter(
+          (t) => t.station_id === station.id && t.status === status,
+        ).length;
+        expect(cell?.count, `station=${station.id} status=${status}`).toBe(expected);
+        const targetTotal = await fetchTargetTotal(cell!.target);
+        expect(targetTotal, `target station=${station.id} status=${status}`).toBe(expected);
+        if (expected === 0) {
+          zeroCells += 1;
+        }
+      }
+    }
+
+    // Explicitly verify Central (2) & South (3) have 0-count REJECTED and DISCARD cells
+    expect(zeroCells).toBeGreaterThanOrEqual(4);
+    for (const stId of ['2', '3']) {
+      for (const st of ['REJECTED', 'DISCARD']) {
+        const cell = matrix.items.find(
+          (i) => i.key === st && i.target.query['station_id'] === stId,
+        );
+        expect(cell?.count).toBe(0);
+      }
+    }
+  });
 });
