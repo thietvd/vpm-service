@@ -2,6 +2,10 @@ import { expect, test } from '@playwright/test';
 import { expectInViewport, expectNoHorizontalScroll, loginAs, resetDemo } from './helpers';
 
 const FIXED_TIME = '2026-12-14T15:00:00+07:00';
+const EXPECTED_TODAY_FROM = '2026-12-14T00:00:00+07:00';
+const EXPECTED_TODAY_TO = '2026-12-14T23:59:59+07:00';
+const EXPECTED_30D_FROM = '2026-11-15T00:00:00+07:00';
+const EXPECTED_30D_TO = '2026-12-14T23:59:59+07:00';
 const EXPECTED_OPEN_STATUSES = [
   'ARRIVED',
   'ASSIGN',
@@ -12,8 +16,6 @@ const EXPECTED_OPEN_STATUSES = [
   'SOLVING',
   'STARTOFF',
 ];
-const VN_DAY_FROM_RE = /^\d{4}-\d{2}-\d{2}T00:00:00\+07:00$/;
-const VN_DAY_TO_RE = /^\d{4}-\d{2}-\d{2}T23:59:59\+07:00$/;
 
 test.describe('Coordinator screens (HOME-01, EM-01, TK-01..04)', () => {
   test('HOME-01 displays 5 widgets and drills down with exact filters and matching totals on /ticket and /hop-thu', async ({
@@ -65,16 +67,13 @@ test.describe('Coordinator screens (HOME-01, EM-01, TK-01..04)', () => {
 
     await openOnTimeTile.click();
     await expect(page).toHaveURL((url) => {
-      const from = url.searchParams.get('call_in_from') ?? '';
-      const to = url.searchParams.get('call_in_to') ?? '';
       const statuses = [...url.searchParams.getAll('status')].sort();
       return (
         url.pathname === '/ticket' &&
         url.searchParams.get('overtime') === 'false' &&
         JSON.stringify(statuses) === JSON.stringify(EXPECTED_OPEN_STATUSES) &&
-        VN_DAY_FROM_RE.test(from) &&
-        VN_DAY_TO_RE.test(to) &&
-        from.slice(0, 10) === to.slice(0, 10)
+        url.searchParams.get('call_in_from') === EXPECTED_TODAY_FROM &&
+        url.searchParams.get('call_in_to') === EXPECTED_TODAY_TO
       );
     });
     await expect(page.locator('[data-testid="ticket-list-total"]')).toHaveText(
@@ -101,21 +100,12 @@ test.describe('Coordinator screens (HOME-01, EM-01, TK-01..04)', () => {
 
     await topEqFirst.click();
     await expect(page).toHaveURL((url) => {
-      const from = url.searchParams.get('call_in_from') ?? '';
-      const to = url.searchParams.get('call_in_to') ?? '';
-      if (!VN_DAY_FROM_RE.test(from) || !VN_DAY_TO_RE.test(to)) {
-        return false;
-      }
-      const spanDays = Math.round(
-        (Date.parse(`${to.slice(0, 10)}T00:00:00Z`) -
-          Date.parse(`${from.slice(0, 10)}T00:00:00Z`)) /
-          86_400_000,
-      );
       return (
         url.pathname === '/ticket' &&
         url.searchParams.get('equipment_id') === expectedEquipmentId &&
         url.searchParams.get('ticket_type') === '1' &&
-        spanDays === 29
+        url.searchParams.get('call_in_from') === EXPECTED_30D_FROM &&
+        url.searchParams.get('call_in_to') === EXPECTED_30D_TO
       );
     });
     await expect(page.locator('[data-testid="ticket-list-total"]')).toHaveText(
