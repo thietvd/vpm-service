@@ -309,3 +309,64 @@ export function canRedispatch(
   }
   return { ok: true };
 }
+
+export interface BankScopedTicket {
+  status: TicketStatus;
+  signature_stage: SignatureStage;
+  submission_no: number;
+  signs: readonly RuleSign[];
+  missing_fields: readonly string[];
+}
+
+export interface BankSignActionsResult {
+  canSign: boolean;
+  canReject: boolean;
+}
+
+/**
+ * Evaluates bank-signer actions on a BankTicketView already scoped by the server API.
+ * Uses the same transition table and signature rules as canTransition without requiring
+ * synthetic customer_id/branch_id fields in UI components.
+ */
+export function bankSignActions(
+  t: BankScopedTicket,
+  roles: readonly string[],
+): BankSignActionsResult {
+  const actor: RuleActor = {
+    user_id: 0,
+    roles,
+    station_ids: [],
+    led_team_engineer_ids: [],
+    customer_id: 1,
+    branch_ids: 'ALL',
+  };
+  const baseTicket: RuleTicket = {
+    status: t.status,
+    signature_stage: t.signature_stage,
+    engineer_id: null,
+    station_id: 0,
+    customer_id: 1,
+    branch_id: null,
+    submission_no: t.submission_no,
+    signs: t.signs,
+    tms_closed_at: null,
+    missing_fields: t.missing_fields,
+  };
+
+  const canReject = canTransition(baseTicket, actor, 'REJECTED').ok;
+  const draftWithApprovalSign: RuleTicket = {
+    ...baseTicket,
+    signs: [
+      ...baseTicket.signs,
+      {
+        stage: 'APPROVAL',
+        signer_type: 'CUSTOMER',
+        submission_no: t.submission_no,
+        invalidated_at: null,
+      },
+    ],
+  };
+  const canSign = canTransition(draftWithApprovalSign, actor, 'SUCCESS').ok;
+
+  return { canSign, canReject };
+}

@@ -5,9 +5,11 @@ import {
   OPEN_STATUSES,
   OVERDUE_STATUSES,
   allowedTransitions,
+  bankSignActions,
   canRedispatch,
   canTransition,
   statusGroup,
+  type BankScopedTicket,
   type RuleActor,
   type RuleSign,
   type RuleTicket,
@@ -719,5 +721,68 @@ describe('canRedispatch (FR-M5-41 / D4 / D12 / D38 / D42)', () => {
         assignee: { user_id: 12, in_ticket_station: true, is_engineer: true },
       }),
     ).toEqual({ ok: true });
+  });
+});
+
+describe('bankSignActions (API-scoped BankTicketView)', () => {
+  const makeBankTicket = (overrides: Partial<BankScopedTicket> = {}): BankScopedTicket => ({
+    status: 'APPROVAL',
+    signature_stage: 'BOTH',
+    submission_no: 1,
+    signs: [
+      { stage: 'SOLVED', signer_type: 'ENG', submission_no: 1, invalidated_at: null },
+      { stage: 'SOLVED', signer_type: 'CUSTOMER', submission_no: 1, invalidated_at: null },
+    ],
+    missing_fields: [],
+    ...overrides,
+  });
+
+  it('allows sign and reject for CUSTOMER_SIGNER on APPROVAL BOTH with valid field signs', () => {
+    expect(bankSignActions(makeBankTicket(), ['CUSTOMER_SIGNER'])).toEqual({
+      canSign: true,
+      canReject: true,
+    });
+  });
+
+  it('allows sign and reject for CUSTOMER_SIGNER on APPROVAL AT_APPROVAL without field signs', () => {
+    expect(
+      bankSignActions(
+        makeBankTicket({ signature_stage: 'AT_APPROVAL', signs: [] }),
+        ['CUSTOMER_SIGNER'],
+      ),
+    ).toEqual({
+      canSign: true,
+      canReject: true,
+    });
+  });
+
+  it('blocks sign but allows reject when BOTH is missing field signatures', () => {
+    expect(
+      bankSignActions(
+        makeBankTicket({
+          signature_stage: 'BOTH',
+          signs: [{ stage: 'SOLVED', signer_type: 'ENG', submission_no: 1, invalidated_at: null }],
+        }),
+        ['CUSTOMER_SIGNER'],
+      ),
+    ).toEqual({
+      canSign: false,
+      canReject: true,
+    });
+  });
+
+  it('blocks both sign and reject for BEFORE_SUBMIT, non-APPROVAL status, or non-CUSTOMER_SIGNER roles', () => {
+    expect(
+      bankSignActions(makeBankTicket({ signature_stage: 'BEFORE_SUBMIT' }), ['CUSTOMER_SIGNER']),
+    ).toEqual({ canSign: false, canReject: false });
+
+    expect(
+      bankSignActions(makeBankTicket({ status: 'SUCCESS' }), ['CUSTOMER_SIGNER']),
+    ).toEqual({ canSign: false, canReject: false });
+
+    expect(bankSignActions(makeBankTicket(), ['COORD'])).toEqual({
+      canSign: false,
+      canReject: false,
+    });
   });
 });
