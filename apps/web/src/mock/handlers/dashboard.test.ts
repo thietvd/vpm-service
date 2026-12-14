@@ -8,7 +8,7 @@ import {
   type TicketQuery,
   type WidgetTarget,
 } from '@vpm/api-client';
-import { TICKET_TYPE, type EmailState, type TicketStatus } from '@vpm/shared';
+import { TICKET_STATUSES, TICKET_TYPE, type EmailState, type TicketStatus } from '@vpm/shared';
 import { OPEN_STATUSES } from '@vpm/ticket-rules';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DEMO_PASSWORD } from '../db/accounts';
@@ -132,6 +132,18 @@ describe('MSW dashboard widgets match target list totals and independent seed co
     expect(overdueItem?.count).toBe(
       northTickets.filter((t) => getDeadline(t, FIXED_TIME).is_overtime).length,
     );
+
+    // Independent checks on 'by_station_status' (every station x status cell including 0)
+    const matrixWidget = await getWidget(http, 'by_station_status');
+    expect(matrixWidget.items).toHaveLength(TICKET_STATUSES.length);
+    for (const status of TICKET_STATUSES) {
+      const cell = matrixWidget.items.find((i) => i.key === status);
+      expect(cell, `missing by_station_status cell ${status}`).toBeDefined();
+      expect(cell?.label).toBe('Trạm Miền Bắc');
+      const expectedCount = northTickets.filter((t) => t.status === status).length;
+      expect(cell?.count, `wrong count for ${status}`).toBe(expectedCount);
+      expect(cell?.target.query['station_id']).toBe('1');
+    }
 
     // Independent checks on 'email_queue' (excludes South emails)
     const emailWidget = await getWidget(http, 'email_queue');

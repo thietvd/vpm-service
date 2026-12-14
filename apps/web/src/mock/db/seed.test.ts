@@ -1,5 +1,5 @@
 import { TICKET_STATUSES, TICKET_TYPE } from '@vpm/shared';
-import { hasFieldSigns, missingProcessFields } from '@vpm/ticket-rules';
+import { hasFieldSigns, missingCreateFields, missingProcessFields } from '@vpm/ticket-rules';
 import { describe, expect, it } from 'vitest';
 import { DEMO_EQUIPMENT, DEMO_TICKETS, seedData } from './seed';
 import { getDeadline } from './selectors';
@@ -253,5 +253,92 @@ describe('seedData deterministic fixture invariants', () => {
     expect(data.emails.some((e) => e.station_id === 1 && e.state === 'HANG_DOI_TAY')).toBe(true);
     expect(data.emails.some((e) => e.station_id === 1 && e.state === 'CHO_XAC_NHAN')).toBe(true);
     expect(data.emails.some((e) => e.station_id === 3)).toBe(true);
+  });
+
+  it('maintains valid step actors, region-matched branches, bidirectional email links, submission_no=0 field signs, and fault_level=3 on NEW_FROM_EMAIL', () => {
+    const data = seedData(FIXED_ISO);
+    const userById = new Map(data.users.map((u) => [u.id, u]));
+    const custById = new Map(data.customers.map((c) => [c.id, c]));
+    const ticketById = new Map(data.tickets.map((t) => [t.id, t]));
+    const stationCodeById: Record<number, string> = { 1: 'MB', 2: 'MT', 3: 'MN' };
+
+    // VTM-001 in North must have a North branch
+    const vtm1 = data.equipment.find((e) => e.id === DEMO_EQUIPMENT.A_VTM)!;
+    expect(vtm1.branch_name).toContain('-MB-');
+
+    // Every equipment belongs to a branch in the same region/station
+    for (const eq of data.equipment) {
+      expect(eq.branch_name, `eq ${eq.id} branch region mismatch`).toContain(
+        `-${stationCodeById[eq.station_id]!}-`,
+      );
+    }
+
+    // NEW_FROM_EMAIL has fault_level = 3 (Normal)
+    const emailNew = ticketById.get(DEMO_TICKETS.NEW_FROM_EMAIL)!;
+    expect(emailNew.fault_level).toBe(3);
+
+    // Bank C (AT_APPROVAL) has no demo bank signer -> must never be SUCCESS
+    for (const t of data.tickets) {
+      const cust = custById.get(t.customer_id)!;
+      if (cust.signature_stage === 'AT_APPROVAL') {
+        expect(t.status, `Bank C ticket ${t.id} should not be SUCCESS`).not.toBe('SUCCESS');
+      }
+
+      // Every seeded ticket satisfies missingCreateFields
+      expect(
+        missingCreateFields(
+          {
+            equipment_id: t.equipment_id,
+            station_id: t.station_id,
+            contact_name: t.contact_name,
+            contact_phone: t.contact_phone,
+            ticket_type: t.ticket_type,
+            fault_description: t.fault_description,
+            equipment_type: t.equipment_type,
+            tower: t.tower,
+          },
+          { manual: t.source === 'MANUAL' || t.source === 'PHONE' },
+        ),
+      ).toEqual([]);
+
+      // Field signs created prior to first submission carry submission_no = 0
+      for (const s of t.signs) {
+        if (s.stage === 'SOLVED') {
+          expect(s.submission_no, `ticket ${t.id} field sign submission_no`).toBe(0);
+        }
+      }
+
+      // Every step actor must have scope covering the ticket's station/customer
+      for (const step of t.steps) {
+        if (step.user_id === null) {
+          expect(step.source).toBe('SYSTEM');
+          continue;
+        }
+        const actor = userById.get(step.user_id);
+        expect(
+          actor,
+          `ticket ${t.id} step ${step.status} missing actor ${step.user_id}`,
+        ).toBeDefined();
+        if (actor!.roles.includes('CUSTOMER_SIGNER')) {
+          expect(actor!.customer_id).toBe(t.customer_id);
+        } else {
+          expect(
+            actor!.all_stations || actor!.station_ids.includes(t.station_id),
+            `ticket ${t.id} (station ${t.station_id}) step ${step.status} actor ${actor!.username} out of scope`,
+          ).toBe(true);
+        }
+      }
+    }
+
+    // Every DA_TAO_TICKET email has strict bidirectional link with its ticket
+    for (const email of data.emails) {
+      if (email.state === 'DA_TAO_TICKET') {
+        expect(email.ticket_id).not.toBeNull();
+        const linked = ticketById.get(email.ticket_id!);
+        expect(linked).toBeDefined();
+        expect(linked!.email_message_id).toBe(email.id);
+        expect(linked!.ticket_no).toBe(email.ticket_no);
+      }
+    }
   });
 });

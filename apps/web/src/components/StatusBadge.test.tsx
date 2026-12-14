@@ -59,16 +59,17 @@ describe('Shared UI components', () => {
     expect(container.querySelectorAll('[data-testid="loading-skeleton-row"]')).toHaveLength(4);
   });
 
-  it('EmptyState renders message and optional clear button', () => {
+  it('EmptyState renders message and optional clear button with 48px mobile touch class', () => {
     const onClear = vi.fn();
     renderWithMantine(<EmptyState message="Không có ticket nào." onClear={onClear} />);
     expect(screen.getByText('Không có ticket nào.')).toBeTruthy();
     const clearBtn = screen.getByRole('button', { name: 'Xóa bộ lọc' });
+    expect(clearBtn.className).toContain('vpm-touch-control');
     clearBtn.click();
     expect(onClear).toHaveBeenCalledTimes(1);
   });
 
-  it('ErrorState translates ApiRequestError code and invokes onRetry', () => {
+  it('ErrorState translates ApiRequestError code and invokes onRetry with 48px mobile touch class', () => {
     const onRetry = vi.fn();
     renderWithMantine(
       <ErrorState
@@ -78,6 +79,7 @@ describe('Shared UI components', () => {
     );
     expect(screen.getByRole('alert')).toBeTruthy();
     const retryBtn = screen.getByRole('button', { name: 'Thử lại' });
+    expect(retryBtn.className).toContain('vpm-touch-control');
     retryBtn.click();
     expect(onRetry).toHaveBeenCalledTimes(1);
   });

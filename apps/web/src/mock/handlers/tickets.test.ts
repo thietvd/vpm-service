@@ -10,6 +10,7 @@ import {
   deletePhoto,
   getTicket,
   listMyTickets,
+  listTicketReports,
   listTickets,
   login,
   saveReviewComment,
@@ -461,9 +462,13 @@ describe('MSW tickets handlers and business rules', () => {
     expect(solvedPage2.total).toBeGreaterThanOrEqual(6);
     expect(solvedPage2.items.length).toBeGreaterThanOrEqual(1);
 
-    // W-Q4 ordering on /me/tickets
+    // W-Q4 ordering on /me/tickets with explicit non-empty assertions and ID pair checks
     await signInAs('ktv.mb1');
     const mb1 = await listMyTickets(http);
+    expect(mb1.items.length).toBeGreaterThanOrEqual(2);
+    const mb1WithAppt = mb1.items.filter((t) => t.slm_appointment_time !== null);
+    expect(mb1WithAppt.length).toBeGreaterThanOrEqual(2);
+    expect(mb1WithAppt.map((t) => t.id)).toEqual([7, 8]);
     const mb1Keys = mb1.items.map((t) => t.slm_appointment_time ?? t.call_in_time);
     expect(mb1Keys).toEqual([...mb1Keys].sort());
 
@@ -473,8 +478,192 @@ describe('MSW tickets handlers and business rules', () => {
     expect(mb2NoAppt.length).toBeGreaterThanOrEqual(2);
     const mb2CallIns = mb2NoAppt.map((t) => t.call_in_time);
     expect(mb2CallIns).toEqual([...mb2CallIns].sort());
+    expect(mb2NoAppt.map((t) => t.id)).toEqual([15, DEMO_TICKETS.REJECTED_1, 9, 10]);
+  });
 
-    // Ensure failed writes did not corrupt db
-    expect(mockDb.load().tickets.length).toBe(45);
+  it('rejects malformed query filters (non-ISO dates and empty status), Unicode non-example emails, leaves db untouched on blocked writes, keeps manual fault_level=null and allows qty=10001', async () => {
+    await signInAs('dieuphoi.mb');
+
+    // Non-ISO call_in_from and empty status= must fail with 400
+    await expect(listTickets(http, { call_in_from: '1' })).rejects.toMatchObject({
+      status: 400,
+      code: 'VALIDATION_FAILED',
+    });
+    await expect(listTicketReports(http, { call_in_from: '1' })).rejects.toMatchObject({
+      status: 400,
+      code: 'VALIDATION_FAILED',
+    });
+    const emptyStatusRes = await fetch('http://localhost/api/v1/tickets?status=');
+    expect(emptyStatusRes.status).toBe(400);
+    await expect(emptyStatusRes.json()).resolves.toMatchObject({ code: 'VALIDATION_FAILED' });
+
+    // Unicode local-part email outside example.com must fail with 400 and leave db untouched
+    const snapBeforeUnicode = mockDb.load();
+    const unicodeEmail = ['thư', 'example.org'].join('@');
+    await expect(
+      saveReviewComment(http, DEMO_TICKETS.A_APPROVAL_1, {
+        review_comment: `Liên hệ ${unicodeEmail} khi kiểm tra`,
+      }),
+    ).rejects.toMatchObject({ status: 400, code: 'VALIDATION_FAILED' });
+    expect(mockDb.load()).toEqual(snapBeforeUnicode);
+
+    // Blocked write (APPROVE on BOTH) must leave exact db snapshot untouched
+    const snapBeforeBlocked = mockDb.load();
+    await expect(
+      approveTicket(http, DEMO_TICKETS.A_APPROVAL_1, { satisfaction: 2 }),
+    ).rejects.toMatchObject({
+      status: 403,
+      code: 'FORBIDDEN',
+    });
+    expect(mockDb.load()).toEqual(snapBeforeBlocked);
+
+    // Manual CM ticket leaves fault_level = null (does not invent Normal=3)
+    const manualCm = await createTicket(
+      http,
+      {
+        equipment_id: DEMO_EQUIPMENT.A_VTM,
+        contact_name: 'Liên hệ kiểm thử',
+        ticket_type: TICKET_TYPE.CORRECTIVE,
+        fault_description: 'Kiểm tra mức lỗi mặc định null',
+        tower: 'LEFT',
+        source: 'MANUAL',
+      },
+      'idem-manual-fault-level',
+    );
+    expect(manualCm.fault_level).toBeNull();
+
+    // Assign logs status, engineer_id, assigned_at
+    const assigned = await assignTicket(http, manualCm.id, { engineer_id: 3 });
+    expect(assigned.log.map((l) => l.field)).toEqual(
+      expect.arrayContaining(['status', 'engineer_id', 'assigned_at']),
+    );
+
+    // qty = 10001 allowed; deleting highest-ID part/photo never reuses ID
+    await signInAs('ktv.mb1');
+    const my = await listMyTickets(http);
+    const solving = my.items.find((t) => t.status === 'SOLVING')!;
+
+    const withLargePart = await addPart(
+      http,
+      solving.id,
+      {
+        kind: 'REPLACE',
+        sparepart_code: 'SP-BULK-01',
+        description: 'Vật tư tiêu hao số lượng lớn',
+        qty: 10001,
+      },
+      'idem-large-qty',
+    );
+    const largePart = withLargePart.parts[withLargePart.parts.length - 1]!;
+    expect(largePart.qty).toBe(10001);
+
+    await deletePart(http, solving.id, largePart.id);
+    const withSecondPart = await addPart(
+      http,
+      solving.id,
+      {
+        kind: 'REPLACE',
+        sparepart_code: 'SP-BULK-02',
+        description: 'Vật tư mới sau khi xóa',
+        qty: 1,
+      },
+      'idem-part-after-delete',
+    );
+    const secondPart = withSecondPart.parts[withSecondPart.parts.length - 1]!;
+    expect(secondPart.id).toBeGreaterThan(largePart.id);
+    await expect(deletePart(http, solving.id, largePart.id)).rejects.toMatchObject({
+      status: 404,
+      code: 'NOT_FOUND',
+    });
+    expect((await getTicket(http, solving.id)).parts.some((p) => p.id === secondPart.id)).toBe(
+      true,
+    );
+
+    // Same monotonic ID check for photos
+    const withPhotoA = await addPhoto(
+      http,
+      solving.id,
+      { kind: 'PHOTO', sample: 'anh-3' },
+      'idem-photo-mono-1',
+    );
+    const photoA = withPhotoA.files.find((f) => f.sample === 'anh-3')!;
+    await deletePhoto(http, solving.id, photoA.id);
+    const withPhotoB = await addPhoto(
+      http,
+      solving.id,
+      { kind: 'PHOTO', sample: 'anh-4' },
+      'idem-photo-mono-2',
+    );
+    const photoB = withPhotoB.files.find((f) => f.sample === 'anh-4')!;
+    expect(photoB.id).toBeGreaterThan(photoA.id);
+    await expect(deletePhoto(http, solving.id, photoA.id)).rejects.toMatchObject({
+      status: 404,
+      code: 'NOT_FOUND',
+    });
+    expect((await getTicket(http, solving.id)).files.some((f) => f.id === photoB.id)).toBe(true);
+  });
+
+  it('does not overwrite newer session or concurrent bank signature when an in-flight COORD write resumes after await', async () => {
+    await signInAs('dieuphoi.mb');
+    const coordCsrf = mockDb.load().session!.csrf_token;
+
+    const targetUrl = `http://localhost/api/v1/tickets/${DEMO_TICKETS.A_APPROVAL_1}/review-comment`;
+    const bodyReadStarted = Promise.withResolvers<string>();
+    const releaseBody = Promise.withResolvers<void>();
+
+    const jsonSpy = vi.spyOn(Request.prototype, 'json').mockImplementationOnce(async function (
+      this: Request,
+    ) {
+      bodyReadStarted.resolve(this.url);
+      await releaseBody.promise;
+      return JSON.parse(await this.text()) as unknown;
+    });
+
+    const staleWritePromise = fetch(targetUrl, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': coordCsrf,
+      },
+      body: JSON.stringify({ review_comment: 'Nhận xét đến trễ không được ghi đè' }),
+    });
+
+    try {
+      expect(await bodyReadStarted.promise).toBe(targetUrl);
+      jsonSpy.mockRestore();
+
+      // While COORD's write is paused awaiting body, switch to bank signer and sign A_APPROVAL_1
+      await signInAs('nganhang.a');
+      const signed = await signBank(
+        http,
+        DEMO_TICKETS.A_APPROVAL_1,
+        {
+          stage: 'APPROVAL',
+          signer_type: 'CUSTOMER',
+          signer_name: 'Đại diện Ngân hàng A',
+          signer_position: 'Quản lý',
+          signer_phone: '09xx xxx 105',
+          path_d: VALID_PATH,
+          satisfaction: 2,
+          customer_review_comment: 'Ký đồng thời',
+        },
+        'idem-race-bank-sign',
+      );
+      expect(signed.status).toBe('SUCCESS');
+    } finally {
+      releaseBody.resolve();
+    }
+
+    const staleRes = await staleWritePromise;
+    expect(staleRes.status).toBe(403);
+    await expect(staleRes.json()).resolves.toMatchObject({ code: 'CSRF_INVALID' });
+
+    const finalDb = mockDb.load();
+    // Session must remain nganhang.a (id 5), NOT restored to dieuphoi.mb (id 2)
+    expect(finalDb.session?.user_id).toBe(5);
+    const a1 = finalDb.tickets.find((t) => t.id === DEMO_TICKETS.A_APPROVAL_1)!;
+    expect(a1.status).toBe('SUCCESS');
+    expect(a1.signs.some((s) => s.stage === 'APPROVAL')).toBe(true);
+    expect(a1.review_comment).not.toBe('Nhận xét đến trễ không được ghi đè');
   });
 });

@@ -207,23 +207,74 @@ describe('MSW scope enforcement and BankTicketView allowlist', () => {
       status: 404,
       code: 'NOT_FOUND',
     });
+
+    // Branch-restricted signer's lists must exclude out-of-branch tickets completely
+    const restrictedApprovals = await listBankApprovals(http);
+    const restrictedTickets = await listBankTickets(http);
+    expect(restrictedApprovals.total).toBe(restrictedApprovals.items.length);
+    expect(restrictedTickets.total).toBe(restrictedTickets.items.length);
+    expect(restrictedApprovals.items.map((t) => t.id)).not.toContain(DEMO_TICKETS.A_APPROVAL_1);
+    expect(restrictedTickets.items.map((t) => t.id)).not.toContain(DEMO_TICKETS.A_APPROVAL_1);
   });
 
-  it('returns exact allowed key sets for BankTicketListItem and BankTicketView across all endpoints, then 404 after sign/reject', async () => {
+  it('returns exact allowed key sets, exact visible ID sets, and only active SOLVED signs for BankTicketView across all endpoints, then 404 after sign/reject', async () => {
+    // Inject an invalidated SOLVED sign and an old APPROVAL sign onto A_APPROVAL_1 to verify BankTicketView strips them
+    const seededDb = mockDb.load();
+    const a1Seed = seededDb.tickets.find((t) => t.id === DEMO_TICKETS.A_APPROVAL_1)!;
+    a1Seed.signs.push(
+      {
+        id: 9001,
+        stage: 'SOLVED',
+        signer_type: 'ENG',
+        submission_no: 0,
+        signer_name: 'KTV cũ',
+        signer_phone: '09xx xxx 103',
+        signer_position: 'Kỹ thuật viên',
+        path_d: VALID_PATH,
+        signed_at: a1Seed.call_in_time,
+        invalidated_at: a1Seed.call_in_time,
+      },
+      {
+        id: 9002,
+        stage: 'APPROVAL',
+        signer_type: 'CUSTOMER',
+        submission_no: 0,
+        signer_name: 'Người ký cũ',
+        signer_phone: '09xx xxx 105',
+        signer_position: 'Quản lý',
+        path_d: VALID_PATH,
+        signed_at: a1Seed.call_in_time,
+        invalidated_at: a1Seed.call_in_time,
+      },
+    );
+    mockDb.save(seededDb);
+
     await signInAs('nganhang.a');
 
-    const approvals = await listBankApprovals(http);
-    const a1InApprovals = approvals.items.find((t) => t.id === DEMO_TICKETS.A_APPROVAL_1);
-    expect(a1InApprovals).toBeDefined();
-    expect(Object.keys(a1InApprovals!).sort()).toEqual(BANK_LIST_KEYS);
+    const expectedBankAIds = seededDb.tickets
+      .filter((t) => t.customer_id === 1 && t.status === 'APPROVAL')
+      .map((t) => t.id)
+      .sort((a, b) => a - b);
 
-    const bankTickets = await listBankTickets(http);
-    const a1InList = bankTickets.items.find((t) => t.id === DEMO_TICKETS.A_APPROVAL_1);
-    expect(a1InList).toBeDefined();
-    expect(Object.keys(a1InList!).sort()).toEqual(BANK_LIST_KEYS);
+    const approvals = await listBankApprovals(http, { page_size: 100 });
+    expect(approvals.total).toBe(expectedBankAIds.length);
+    expect(approvals.items.map((t) => t.id).sort((a, b) => a - b)).toEqual(expectedBankAIds);
+    for (const item of approvals.items) {
+      expect(Object.keys(item).sort()).toEqual(BANK_LIST_KEYS);
+    }
+
+    const bankTickets = await listBankTickets(http, { page_size: 100 });
+    expect(bankTickets.total).toBe(expectedBankAIds.length);
+    expect(bankTickets.items.map((t) => t.id).sort((a, b) => a - b)).toEqual(expectedBankAIds);
+    for (const item of bankTickets.items) {
+      expect(Object.keys(item).sort()).toEqual(BANK_LIST_KEYS);
+    }
 
     const detail = await getBankTicket(http, DEMO_TICKETS.A_APPROVAL_1);
     expect(Object.keys(detail).sort()).toEqual(BANK_VIEW_KEYS);
+    expect(detail.signs.every((s) => s.stage === 'SOLVED' && s.invalidated_at === null)).toBe(true);
+    expect(detail.signs.map((s) => s.id)).not.toContain(9001);
+    expect(detail.signs.map((s) => s.id)).not.toContain(9002);
 
     const signed = await signBank(
       http,
@@ -239,6 +290,7 @@ describe('MSW scope enforcement and BankTicketView allowlist', () => {
       'idem-scope-sign',
     );
     expect(Object.keys(signed).sort()).toEqual(BANK_VIEW_KEYS);
+    expect(signed.signs.every((s) => s.stage === 'SOLVED' && s.invalidated_at === null)).toBe(true);
 
     // After signing, GET /tickets/{id} returns 404 for CUSTOMER_SIGNER
     await expect(getBankTicket(http, DEMO_TICKETS.A_APPROVAL_1)).rejects.toMatchObject({
@@ -246,9 +298,12 @@ describe('MSW scope enforcement and BankTicketView allowlist', () => {
       code: 'NOT_FOUND',
     });
 
-    // Reject A_APPROVAL_2 -> exact BankTicketView keys, then 404 on re-read
+    // Reject A_APPROVAL_2 -> exact BankTicketView keys and only active SOLVED signs, then 404 on re-read
     const rejected = await rejectBankTicket(http, DEMO_TICKETS.A_APPROVAL_2, {});
     expect(Object.keys(rejected).sort()).toEqual(BANK_VIEW_KEYS);
+    expect(rejected.signs.every((s) => s.stage === 'SOLVED' && s.invalidated_at === null)).toBe(
+      true,
+    );
     await expect(getBankTicket(http, DEMO_TICKETS.A_APPROVAL_2)).rejects.toMatchObject({
       status: 404,
       code: 'NOT_FOUND',

@@ -96,6 +96,9 @@ describe('MSW signatures and approvals handlers', () => {
     const resubmitted = await transitionTicket(http, DEMO_TICKETS.A_APPROVAL_2, { to: 'APPROVAL' });
     expect(resubmitted.status).toBe('APPROVAL');
     expect(resubmitted.submission_no).toBe(2);
+    expect(resubmitted.log.map((l) => l.field)).toEqual(
+      expect.arrayContaining(['status', 'submitted_at', 'submission_no']),
+    );
 
     await signInAs('nganhang.a');
     const bankView = await getBankTicket(http, DEMO_TICKETS.A_APPROVAL_2);
@@ -155,10 +158,17 @@ describe('MSW signatures and approvals handlers', () => {
       '',
       'M 10 20',
       'M 10 20 L 10 20',
-      `M 0 0 L ${'1'.repeat(20_000)} 1`,
+      'M 0 0 L - 10 10',
+      // Exactly 20,001 chars via trailing spaces (must reject raw length before trim)
+      `M 0 0 L 10 10${' '.repeat(20_001 - 13)}`,
+      // Exactly 20,001 chars of valid tokens (6 + 3331*6 + 9 = 20,001)
+      `M 0 0 ${'L 1 1 '.repeat(3331)}L 100 100`,
     ];
+    expect(invalidPaths[5]!.length).toBe(20_001);
+    expect(invalidPaths[6]!.length).toBe(20_001);
 
     for (let i = 0; i < invalidPaths.length; i += 1) {
+      const snapBefore = mockDb.load();
       await expect(
         signBank(
           http,
@@ -174,7 +184,47 @@ describe('MSW signatures and approvals handlers', () => {
           `idem-bad-path-${i}`,
         ),
       ).rejects.toMatchObject({ status: 400, code: 'VALIDATION_FAILED' });
+      expect(mockDb.load()).toEqual(snapBefore);
     }
+
+    // Valid path of exact 20,000-char boundary passes validation (tested on A_APPROVAL_2)
+    const boundaryPrefix = 'M 0 0 L 10 10';
+    const exact20k = `${boundaryPrefix}${' L 20 20'.repeat(Math.floor((20_000 - boundaryPrefix.length) / 8))}`;
+    const padded20k = `${exact20k}${' '.repeat(20_000 - exact20k.length)}`;
+    expect(padded20k.length).toBe(20_000);
+    const signed20k = await signBank(
+      http,
+      DEMO_TICKETS.A_APPROVAL_2,
+      {
+        stage: 'APPROVAL',
+        signer_type: 'CUSTOMER',
+        signer_name: 'Đại diện Ngân hàng A',
+        signer_position: 'Trưởng phòng',
+        signer_phone: '09xx xxx 105',
+        path_d: padded20k,
+        satisfaction: 2,
+        customer_review_comment: 'Hoàn tất biên bản 20k',
+      },
+      'idem-exact-20k-path',
+    );
+    expect(signed20k.status).toBe('SUCCESS');
+
+    // Verify field-level audit logs recorded status, approved_at, satisfaction, customer_review_comment, sign (without path_d)
+    await signInAs('dieuphoi.mb');
+    const detail20k = await getTicket(http, DEMO_TICKETS.A_APPROVAL_2);
+    const logFields = detail20k.log.map((l) => l.field);
+    expect(logFields).toEqual(
+      expect.arrayContaining([
+        'sign',
+        'status',
+        'approved_at',
+        'satisfaction',
+        'customer_review_comment',
+      ]),
+    );
+    expect(JSON.stringify(detail20k.log)).not.toContain('M 0 0 L 10 10');
+
+    await signInAs('nganhang.a');
 
     // Remove ENG field sign of A_APPROVAL_1 directly in mockDb -> bank sign fails with 422, no mutation
     const db = mockDb.load();
