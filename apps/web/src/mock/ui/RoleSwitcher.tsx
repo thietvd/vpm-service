@@ -1,4 +1,5 @@
-import { Badge, Button, Group, Menu, Stack, Text } from '@mantine/core';
+import { ActionIcon, Badge, Button, Group, Menu, Stack, Text } from '@mantine/core';
+import { useMediaQuery } from '@mantine/hooks';
 import { notifications } from '@mantine/notifications';
 import { IconSwitchHorizontal } from '@tabler/icons-react';
 import { ApiRequestError } from '@vpm/api-client';
@@ -12,6 +13,7 @@ export default function RoleSwitcher() {
   const { t } = useTranslation(['demo', 'errors']);
   const { me } = useSession();
   const { switchRole, isSwitching } = useDemoSession();
+  const isCompact = useMediaQuery('(max-width: 47.99em)');
 
   if (!me) {
     return null;
@@ -32,23 +34,37 @@ export default function RoleSwitcher() {
   return (
     <Menu shadow="md" width={280} position="bottom-end">
       <Menu.Target>
-        <Button
-          variant="light"
-          size="xs"
-          px="xs"
-          loading={isSwitching}
-          leftSection={<IconSwitchHorizontal size={16} />}
-          data-testid="role-switcher-trigger"
-          aria-label={t('roleSwitcher.button')}
-          className="vpm-touch-control"
-          styles={{
-            root: {
-              minHeight: tokens.components['button-secondary'].height,
-            },
-          }}
-        >
-          {t('roleSwitcher.button')}
-        </Button>
+        {isCompact ? (
+          <ActionIcon
+            variant="light"
+            size="lg"
+            loading={isSwitching}
+            data-testid="role-switcher-trigger"
+            aria-label={t('roleSwitcher.button')}
+            title={t('roleSwitcher.button')}
+            className="vpm-touch-control"
+          >
+            <IconSwitchHorizontal size={18} aria-hidden="true" />
+          </ActionIcon>
+        ) : (
+          <Button
+            variant="light"
+            size="xs"
+            px="xs"
+            loading={isSwitching}
+            leftSection={<IconSwitchHorizontal size={16} aria-hidden="true" />}
+            data-testid="role-switcher-trigger"
+            aria-label={t('roleSwitcher.button')}
+            className="vpm-touch-control"
+            styles={{
+              root: {
+                minHeight: tokens.components['button-secondary'].height,
+              },
+            }}
+          >
+            {t('roleSwitcher.button')}
+          </Button>
+        )}
       </Menu.Target>
 
       <Menu.Dropdown>

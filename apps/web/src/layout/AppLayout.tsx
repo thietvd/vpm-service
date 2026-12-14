@@ -67,13 +67,14 @@ export function AppLayout() {
               fw={tokens.typography['title-md'].fontWeight}
               size="sm"
               c={tokens.colors.text}
+              visibleFrom="sm"
               style={{ whiteSpace: 'nowrap' }}
             >
               {t('common:appName')}
             </Text>
           </Group>
 
-          <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
+          <Group gap="xs" wrap="nowrap" style={{ minWidth: 0, flex: '0 1 auto' }}>
             <DemoSlot name="role-switcher" />
             {me && (
               <Text
@@ -82,7 +83,7 @@ export function AppLayout() {
                 c={tokens.colors.text}
                 truncate="end"
                 data-testid="header-user-name"
-                style={{ maxWidth: 160 }}
+                style={{ minWidth: 0, maxWidth: 190 }}
               >
                 {me.full_name}
               </Text>

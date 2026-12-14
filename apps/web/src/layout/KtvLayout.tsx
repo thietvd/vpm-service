@@ -54,6 +54,7 @@ export function KtvLayout() {
               fw={tokens.typography['title-md'].fontWeight}
               size="sm"
               c={tokens.colors.text}
+              visibleFrom="sm"
               style={{ whiteSpace: 'nowrap' }}
             >
               {t('common:appName')}
@@ -64,12 +65,12 @@ export function KtvLayout() {
             <DemoSlot name="role-switcher" />
             {me && (
               <Text
-                size="xs"
+                size="sm"
                 fw={tokens.typography['label-md'].fontWeight}
                 c={tokens.colors.text}
                 truncate="end"
                 data-testid="header-user-name"
-                style={{ maxWidth: 110 }}
+                style={{ minWidth: 0, maxWidth: 190 }}
               >
                 {me.full_name}
               </Text>

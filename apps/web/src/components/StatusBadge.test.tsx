@@ -3,6 +3,7 @@ import { render, screen } from '@testing-library/react';
 import { TICKET_STATUSES } from '@vpm/shared';
 import { describe, expect, it, vi } from 'vitest';
 import { ApiRequestError } from '@vpm/api-client';
+import i18n from '../i18n';
 import { vpmTheme } from '../theme/theme';
 import { EmptyState } from './EmptyState';
 import { ErrorState } from './ErrorState';
@@ -84,12 +85,24 @@ describe('Shared UI components', () => {
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
-  it('SignatureView renders SVG with fixed viewBox 0 0 600 240 and path_d', () => {
+  it('SignatureView renders SVG with fixed viewBox 0 0 600 240 and path_d without demo hint in production mode', () => {
     const { container } = renderWithMantine(<SignatureView path_d="M 10 20 L 200 80" />);
     const svg = container.querySelector('svg');
     expect(svg?.getAttribute('viewBox')).toBe('0 0 600 240');
     const path = svg?.querySelector('path');
     expect(path?.getAttribute('d')).toBe('M 10 20 L 200 80');
+    expect(screen.queryByTestId('signature-view-demo-hint')).toBeNull();
+  });
+
+  it('SignatureView renders demo:signatureHint below SVG when demo namespace is loaded', () => {
+    i18n.addResourceBundle('vi', 'demo', { signatureHint: 'Dữ liệu mẫu, chỉ vẽ nét thử' }, true, true);
+    try {
+      renderWithMantine(<SignatureView path_d="M 10 20 L 200 80" />);
+      const hint = screen.getByTestId('signature-view-demo-hint');
+      expect(hint.textContent).toBe('Dữ liệu mẫu, chỉ vẽ nét thử');
+    } finally {
+      i18n.removeResourceBundle('vi', 'demo');
+    }
   });
 
   it('TicketHistory renders empty state when empty and rows when populated', () => {
