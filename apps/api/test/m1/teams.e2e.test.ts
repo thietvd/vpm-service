@@ -12,6 +12,10 @@ import {
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
+// Every 422 TEAM_MEMBER_OUT_OF_SCOPE branch (teams and users) must use this exact message.
+const MEMBER_OUT_OF_SCOPE_MESSAGE =
+  'One or more members do not exist or are outside team station scope';
+
 describe(
   'M1 Teams, Candidates, Scope ledTeamIds & User Team Rules (e2e)',
   { timeout: 20_000 },
@@ -342,6 +346,7 @@ describe(
       expect(outOfScopeMember.status).toBe(422);
       expect(outOfScopeMember.body).toMatchObject({
         code: 'TEAM_MEMBER_OUT_OF_SCOPE',
+        message: MEMBER_OUT_OF_SCOPE_MESSAGE,
         details: { user_ids: [engHcm.id] },
       });
 
@@ -693,7 +698,11 @@ describe(
           locked: false,
         });
       expect(assignOutsideScope.status).toBe(422);
-      expect(assignOutsideScope.body).toMatchObject({ code: 'TEAM_MEMBER_OUT_OF_SCOPE' });
+      // Same message as every other out-of-scope member branch (no scope/team probing via message).
+      expect(assignOutsideScope.body).toMatchObject({
+        code: 'TEAM_MEMBER_OUT_OF_SCOPE',
+        message: MEMBER_OUT_OF_SCOPE_MESSAGE,
+      });
 
       // PUT /users/{id} changing member's station from HN-1 to HCM (omitting team_id keeps existing hnTeam!) -> 422 TEAM_MEMBER_OUT_OF_SCOPE
       const shrinkMemberStation = await request(server)
@@ -1396,8 +1405,9 @@ describe(
           locked: false,
         });
       expect(detachOutScope.status).toBe(422);
-      expect(detachOutScope.body).toMatchObject({
+      expect(detachOutScope.body).toEqual({
         code: 'TEAM_MEMBER_OUT_OF_SCOPE',
+        message: MEMBER_OUT_OF_SCOPE_MESSAGE,
         details: { user_ids: [hnOnlyEng.id] },
       });
 
@@ -1418,8 +1428,9 @@ describe(
           locked: false,
         });
       expect(stealViaUserPut.status).toBe(422);
-      expect(stealViaUserPut.body).toMatchObject({
+      expect(stealViaUserPut.body).toEqual({
         code: 'TEAM_MEMBER_OUT_OF_SCOPE',
+        message: MEMBER_OUT_OF_SCOPE_MESSAGE,
         details: { user_ids: [hnOnlyEng.id] },
       });
 

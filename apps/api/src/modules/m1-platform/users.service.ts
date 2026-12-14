@@ -488,7 +488,7 @@ export class UsersService {
         throw new ApiError(
           422,
           'TEAM_MEMBER_OUT_OF_SCOPE',
-          'User belongs to a team outside caller station scope',
+          'One or more members do not exist or are outside team station scope',
           details,
         );
       }
@@ -503,7 +503,7 @@ export class UsersService {
         throw new ApiError(
           422,
           'TEAM_MEMBER_OUT_OF_SCOPE',
-          'Team does not exist or is outside user station scope',
+          'One or more members do not exist or are outside team station scope',
           details,
         );
       }
