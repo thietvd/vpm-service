@@ -55,10 +55,12 @@ export function SignaturePad({ onDone, onCancel, submitting = false }: Signature
   const { t } = useTranslation(['ktv', 'common']);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const strokesRef = useRef<Point[][]>([]);
+  const pathRef = useRef('');
   const activePointerRef = useRef<number | null>(null);
 
   const [pathD, setPathD] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [limitReached, setLimitReached] = useState(false);
 
   const padToken = tokens.components['signature-pad'];
   const demoHint = t('demo:signatureHint', { defaultValue: '' });
@@ -80,11 +82,12 @@ export function SignaturePad({ onDone, onCancel, submitting = false }: Signature
 
   const syncPath = useCallback(() => {
     const next = strokesToPathD(strokesRef.current);
+    pathRef.current = next;
     setPathD(next);
   }, []);
 
   const handlePointerDown = (event: PointerEvent<HTMLCanvasElement>) => {
-    if (activePointerRef.current !== null) {
+    if (activePointerRef.current !== null || submitting) {
       return;
     }
     const canvas = canvasRef.current;
@@ -129,14 +132,20 @@ export function SignaturePad({ onDone, onCancel, submitting = false }: Signature
       return;
     }
 
-    const nextCandidate = [...currentStroke, pt];
-    const nextStrokes = [...strokesRef.current.slice(0, -1), nextCandidate];
-    const nextPath = strokesToPathD(nextStrokes);
+    const addedCommand =
+      currentStroke.length === 1
+        ? `M ${formatCoord(last!.x)} ${formatCoord(last!.y)} L ${formatCoord(pt.x)} ${formatCoord(pt.y)}`
+        : `L ${formatCoord(pt.x)} ${formatCoord(pt.y)}`;
+    const nextPath = pathRef.current ? `${pathRef.current} ${addedCommand}` : addedCommand;
     if (nextPath.length > MAX_SIGNATURE_PATH_LENGTH) {
+      if (!limitReached) {
+        setLimitReached(true);
+      }
       return;
     }
 
-    strokesRef.current = nextStrokes;
+    currentStroke.push(pt);
+    pathRef.current = nextPath;
     const ctx = canvas.getContext('2d');
     if (ctx) {
       ctx.strokeStyle = padToken.textColor;
@@ -146,7 +155,9 @@ export function SignaturePad({ onDone, onCancel, submitting = false }: Signature
       ctx.lineTo(pt.x, pt.y);
       ctx.stroke();
     }
-    setPathD(nextPath);
+    if (!canSubmit) {
+      setPathD(nextPath);
+    }
   };
 
   const endStroke = (event: PointerEvent<HTMLCanvasElement>) => {
@@ -170,9 +181,11 @@ export function SignaturePad({ onDone, onCancel, submitting = false }: Signature
     const ctx = canvas?.getContext('2d');
     ctx?.clearRect(0, 0, VIEWBOX_WIDTH, VIEWBOX_HEIGHT);
     strokesRef.current = [];
+    pathRef.current = '';
     activePointerRef.current = null;
     setPathD('');
     setErrorMessage(null);
+    setLimitReached(false);
   };
 
   const handleDone = () => {
@@ -217,13 +230,33 @@ export function SignaturePad({ onDone, onCancel, submitting = false }: Signature
           onPointerCancel={endStroke}
           style={{
             width: '100%',
-            height: padToken.height,
+            aspectRatio: '600 / 240',
+            maxHeight: padToken.height,
             display: 'block',
             touchAction: 'none',
             cursor: 'crosshair',
           }}
         />
       </Box>
+
+      {limitReached ? (
+        <Alert
+          role="status"
+          radius="md"
+          styles={{
+            root: {
+              backgroundColor: tokens.components['alert-warning'].backgroundColor,
+              color: tokens.components['alert-warning'].textColor,
+              padding: tokens.components['alert-warning'].padding,
+            },
+            message: {
+              color: tokens.components['alert-warning'].textColor,
+            },
+          }}
+        >
+          {t('ktv:signatures.pad.limitReached')}
+        </Alert>
+      ) : null}
 
       {errorMessage ? (
         <Alert
