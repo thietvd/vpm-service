@@ -362,8 +362,9 @@ describe(
           member_ids: [99_999],
         });
       expect(unknownMember.status).toBe(422);
-      expect(unknownMember.body).toMatchObject({
+      expect(unknownMember.body).toEqual({
         code: 'TEAM_MEMBER_OUT_OF_SCOPE',
+        message: MEMBER_OUT_OF_SCOPE_MESSAGE,
         details: { user_ids: [99_999] },
       });
 
@@ -379,8 +380,9 @@ describe(
           member_ids: [signerUser.id],
         });
       expect(signerMember.status).toBe(422);
-      expect(signerMember.body).toMatchObject({
+      expect(signerMember.body).toEqual({
         code: 'TEAM_MEMBER_OUT_OF_SCOPE',
+        message: MEMBER_OUT_OF_SCOPE_MESSAGE,
         details: { user_ids: [signerUser.id] },
       });
 
@@ -397,8 +399,9 @@ describe(
           member_ids: [engHn1.id, engHcm.id],
         });
       expect(scopeBeforeConflict.status).toBe(422);
-      expect(scopeBeforeConflict.body).toMatchObject({
+      expect(scopeBeforeConflict.body).toEqual({
         code: 'TEAM_MEMBER_OUT_OF_SCOPE',
+        message: MEMBER_OUT_OF_SCOPE_MESSAGE,
         details: { user_ids: [engHcm.id] },
       });
 
@@ -660,7 +663,11 @@ describe(
           team_id: hcmTeam.id,
         });
       expect(createdBadTeam.status).toBe(422);
-      expect(createdBadTeam.body).toMatchObject({ code: 'TEAM_MEMBER_OUT_OF_SCOPE' });
+      // Create has no user id yet, so the body carries no details (pinned on purpose).
+      expect(createdBadTeam.body).toEqual({
+        code: 'TEAM_MEMBER_OUT_OF_SCOPE',
+        message: MEMBER_OUT_OF_SCOPE_MESSAGE,
+      });
 
       // PUT /users/{id} assigning engHn2 to hnTeam -> 200
       const assignViaUserPut = await request(server)
@@ -699,9 +706,10 @@ describe(
         });
       expect(assignOutsideScope.status).toBe(422);
       // Same message as every other out-of-scope member branch (no scope/team probing via message).
-      expect(assignOutsideScope.body).toMatchObject({
+      expect(assignOutsideScope.body).toEqual({
         code: 'TEAM_MEMBER_OUT_OF_SCOPE',
         message: MEMBER_OUT_OF_SCOPE_MESSAGE,
+        details: { user_ids: [engHn2.id] },
       });
 
       // PUT /users/{id} changing member's station from HN-1 to HCM (omitting team_id keeps existing hnTeam!) -> 422 TEAM_MEMBER_OUT_OF_SCOPE
@@ -720,7 +728,11 @@ describe(
           locked: false,
         });
       expect(shrinkMemberStation.status).toBe(422);
-      expect(shrinkMemberStation.body).toMatchObject({ code: 'TEAM_MEMBER_OUT_OF_SCOPE' });
+      expect(shrinkMemberStation.body).toEqual({
+        code: 'TEAM_MEMBER_OUT_OF_SCOPE',
+        message: MEMBER_OUT_OF_SCOPE_MESSAGE,
+        details: { user_ids: [engHn2.id] },
+      });
 
       // PUT /users/{id} removing TEAM_LEAD role from leadHn1 -> 422 TEAM_LEAD_NOT_ELIGIBLE
       const removeLeadRole = await request(server)
@@ -1153,8 +1165,9 @@ describe(
               member_ids: [engHcm.id],
             });
           expect(fastPut.status).toBe(422);
-          expect(fastPut.body).toMatchObject({
+          expect(fastPut.body).toEqual({
             code: 'TEAM_MEMBER_OUT_OF_SCOPE',
+            message: MEMBER_OUT_OF_SCOPE_MESSAGE,
             details: { user_ids: [engHcm.id] },
           });
         } finally {
@@ -1249,8 +1262,9 @@ describe(
           member_ids: [dualEng.id],
         });
       expect(coordStealActive.status).toBe(422);
-      expect(coordStealActive.body).toMatchObject({
+      expect(coordStealActive.body).toEqual({
         code: 'TEAM_MEMBER_OUT_OF_SCOPE',
+        message: MEMBER_OUT_OF_SCOPE_MESSAGE,
         details: { user_ids: [dualEng.id] },
       });
 
