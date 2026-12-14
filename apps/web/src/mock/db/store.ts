@@ -12,8 +12,17 @@ export interface MockSession {
   csrf_token: string;
 }
 
+export interface MockCounters {
+  ticket: number;
+  email: number;
+  part: number;
+  file: number;
+  sign: number;
+}
+
 export interface MockData {
   session: MockSession | null;
+  counters: MockCounters;
   users: UserDto[];
   userBranches: Record<number, number[]>;
   stations: StationDto[];
@@ -84,6 +93,17 @@ function isValidEnvelope(value: unknown): value is StoredEnvelope {
   }
   if (typeof d['userBranches'] !== 'object' || d['userBranches'] === null) {
     return false;
+  }
+  const counters = d['counters'];
+  if (typeof counters !== 'object' || counters === null) {
+    return false;
+  }
+  const c = counters as Record<string, unknown>;
+  for (const key of ['ticket', 'email', 'part', 'file', 'sign']) {
+    const val = c[key];
+    if (typeof val !== 'number' || !Number.isInteger(val) || val < 0) {
+      return false;
+    }
   }
   const session = d['session'];
   if (session === null) {

@@ -11,13 +11,13 @@ import {
 } from '../db/selectors';
 import { mockDb } from '../db/store';
 import {
-  checkOrigin,
   errorResponse,
-  parseJsonBody,
   parsePositiveIntParam,
   parseQueryObject,
   requireSession,
+  withFreshWrite,
   withMockErrorHandling,
+  type SessionContext,
 } from './request';
 import { transitionErrorResponse } from './rule-errors';
 import {
@@ -28,6 +28,17 @@ import {
   toRuleActor,
   toRuleTicket,
 } from './scope';
+import { logFieldChange } from './tickets';
+
+function precheckRead(id: number) {
+  return (ctx: SessionContext): Response | null => {
+    const ticket = ctx.db.tickets.find((t) => t.id === id);
+    if (!ticket || !canReadTicket(ctx.db, ticket, ctx.account)) {
+      return errorResponse(404, 'NOT_FOUND', 'Ticket not found');
+    }
+    return null;
+  };
+}
 
 export const approvalHandlers = [
   http.get(
@@ -80,278 +91,269 @@ export const approvalHandlers = [
 
   http.post(
     '*/api/v1/tickets/:id/approve',
-    withMockErrorHandling(async ({ request, params }) => {
-      const originErr = checkOrigin(request);
-      if (originErr) {
-        return originErr;
-      }
-      const auth = requireSession(request);
-      if (!auth.ok) {
-        return auth.response;
-      }
+    withMockErrorHandling(({ request, params }) => {
       const id = parsePositiveIntParam(params['id']);
       if (id === null) {
         return errorResponse(400, 'VALIDATION_FAILED', 'Invalid ticket id');
       }
-      const { account, db } = auth.ctx;
-      const ticket = db.tickets.find((t) => t.id === id);
-      if (!ticket || !canReadTicket(db, ticket, account)) {
-        return errorResponse(404, 'NOT_FOUND', 'Ticket not found');
-      }
 
-      if (!hasRole(account, 'COORD')) {
-        return errorResponse(403, 'FORBIDDEN', 'Only coordinators can approve tickets', {
-          reason: 'ROLE_NOT_ALLOWED',
-        });
-      }
+      return withFreshWrite(
+        request,
+        approveTicketSchema,
+        ({ account, db }, data) => {
+          const ticket = db.tickets.find((t) => t.id === id);
+          if (!ticket || !canReadTicket(db, ticket, account)) {
+            return errorResponse(404, 'NOT_FOUND', 'Ticket not found');
+          }
 
-      const parsed = await parseJsonBody(request, approveTicketSchema);
-      if (!parsed.ok) {
-        return parsed.response;
-      }
+          if (!hasRole(account, 'COORD')) {
+            return errorResponse(403, 'FORBIDDEN', 'Only coordinators can approve tickets', {
+              reason: 'ROLE_NOT_ALLOWED',
+            });
+          }
 
-      const ruleTicket = toRuleTicket(db, ticket);
-      const actor = toRuleActor(account);
-      const check = canTransition(ruleTicket, actor, 'SUCCESS');
-      if (!check.ok) {
-        return transitionErrorResponse(check.reason, ruleTicket, 'SUCCESS');
-      }
+          const ruleTicket = toRuleTicket(db, ticket);
+          const actor = toRuleActor(account);
+          const check = canTransition(ruleTicket, actor, 'SUCCESS');
+          if (!check.ok) {
+            return transitionErrorResponse(check.reason, ruleTicket, 'SUCCESS');
+          }
 
-      const now = new Date();
-      const nowIso = toVnIso(now);
-      const prevSat = ticket.satisfaction === null ? null : String(ticket.satisfaction);
-      const prevCustComment = ticket.customer_review_comment;
-      const prevReviewComment = ticket.review_comment;
+          const now = new Date();
+          const nowIso = toVnIso(now);
+          const prevStatus = ticket.status;
+          const prevApprovedAt = ticket.approved_at;
+          const prevSat = ticket.satisfaction === null ? null : String(ticket.satisfaction);
+          const prevCustComment = ticket.customer_review_comment;
+          const prevReviewComment = ticket.review_comment;
 
-      ticket.status = 'SUCCESS';
-      ticket.approved_at = nowIso;
-      ticket.satisfaction = parsed.data.satisfaction;
-      if (parsed.data.customer_review_comment !== undefined) {
-        ticket.customer_review_comment = parsed.data.customer_review_comment;
-      }
-      if (parsed.data.review_comment !== undefined) {
-        ticket.review_comment = parsed.data.review_comment;
-      }
+          ticket.status = 'SUCCESS';
+          ticket.approved_at = nowIso;
+          ticket.satisfaction = data.satisfaction;
+          if (data.customer_review_comment !== undefined) {
+            ticket.customer_review_comment = data.customer_review_comment;
+          }
+          if (data.review_comment !== undefined) {
+            ticket.review_comment = data.review_comment;
+          }
 
-      ticket.steps.push({
-        status: 'SUCCESS',
-        at: nowIso,
-        user_id: account.user.id,
-        user_name: account.user.full_name,
-        source: 'WEB',
-        note: null,
-      });
+          ticket.steps.push({
+            status: 'SUCCESS',
+            at: nowIso,
+            user_id: account.user.id,
+            user_name: account.user.full_name,
+            source: 'WEB',
+            note: null,
+          });
 
-      if (prevSat !== String(ticket.satisfaction)) {
-        ticket.log.push({
-          field: 'satisfaction',
-          old_value: prevSat,
-          new_value: String(ticket.satisfaction),
-          user_id: account.user.id,
-          user_name: account.user.full_name,
-          source: 'WEB',
-          at: nowIso,
-        });
-      }
-      if (prevCustComment !== ticket.customer_review_comment) {
-        ticket.log.push({
-          field: 'customer_review_comment',
-          old_value: prevCustComment,
-          new_value: ticket.customer_review_comment,
-          user_id: account.user.id,
-          user_name: account.user.full_name,
-          source: 'WEB',
-          at: nowIso,
-        });
-      }
-      if (prevReviewComment !== ticket.review_comment) {
-        ticket.log.push({
-          field: 'review_comment',
-          old_value: prevReviewComment,
-          new_value: ticket.review_comment,
-          user_id: account.user.id,
-          user_name: account.user.full_name,
-          source: 'WEB',
-          at: nowIso,
-        });
-      }
+          logFieldChange(ticket, 'status', prevStatus, 'SUCCESS', account, 'WEB', nowIso);
+          logFieldChange(ticket, 'approved_at', prevApprovedAt, nowIso, account, 'WEB', nowIso);
+          logFieldChange(
+            ticket,
+            'satisfaction',
+            prevSat,
+            String(ticket.satisfaction),
+            account,
+            'WEB',
+            nowIso,
+          );
+          logFieldChange(
+            ticket,
+            'customer_review_comment',
+            prevCustComment,
+            ticket.customer_review_comment,
+            account,
+            'WEB',
+            nowIso,
+          );
+          logFieldChange(
+            ticket,
+            'review_comment',
+            prevReviewComment,
+            ticket.review_comment,
+            account,
+            'WEB',
+            nowIso,
+          );
 
-      mockDb.save(db);
-      return HttpResponse.json(toTicketDetail(db, ticket, now), { status: 200 });
+          mockDb.save(db);
+          return HttpResponse.json(toTicketDetail(db, ticket, now), { status: 200 });
+        },
+        {
+          precheck: (ctx) => {
+            const readErr = precheckRead(id)(ctx);
+            if (readErr) {
+              return readErr;
+            }
+            if (!hasRole(ctx.account, 'COORD')) {
+              return errorResponse(403, 'FORBIDDEN', 'Only coordinators can approve tickets', {
+                reason: 'ROLE_NOT_ALLOWED',
+              });
+            }
+            return null;
+          },
+        },
+      );
     }),
   ),
 
   http.put(
     '*/api/v1/tickets/:id/review-comment',
-    withMockErrorHandling(async ({ request, params }) => {
-      const originErr = checkOrigin(request);
-      if (originErr) {
-        return originErr;
-      }
-      const auth = requireSession(request);
-      if (!auth.ok) {
-        return auth.response;
-      }
+    withMockErrorHandling(({ request, params }) => {
       const id = parsePositiveIntParam(params['id']);
       if (id === null) {
         return errorResponse(400, 'VALIDATION_FAILED', 'Invalid ticket id');
       }
-      const { account, db } = auth.ctx;
-      const ticket = db.tickets.find((t) => t.id === id);
-      if (!ticket || !canReadTicket(db, ticket, account)) {
-        return errorResponse(404, 'NOT_FOUND', 'Ticket not found');
-      }
 
-      if (!hasRole(account, 'COORD')) {
-        return errorResponse(
-          403,
-          'FORBIDDEN',
-          'Only coordinators can save internal review comments',
-          {
-            reason: 'ROLE_NOT_ALLOWED',
+      return withFreshWrite(
+        request,
+        saveReviewCommentSchema,
+        ({ account, db }, data) => {
+          const ticket = db.tickets.find((t) => t.id === id);
+          if (!ticket || !canReadTicket(db, ticket, account)) {
+            return errorResponse(404, 'NOT_FOUND', 'Ticket not found');
+          }
+
+          if (!hasRole(account, 'COORD')) {
+            return errorResponse(
+              403,
+              'FORBIDDEN',
+              'Only coordinators can save internal review comments',
+              { reason: 'ROLE_NOT_ALLOWED' },
+            );
+          }
+
+          if (ticket.status !== 'APPROVAL') {
+            return errorResponse(
+              409,
+              'CONFLICT',
+              'Review comment can only be saved in APPROVAL status',
+              { status: ticket.status },
+            );
+          }
+
+          const now = new Date();
+          const nowIso = toVnIso(now);
+          const prev = ticket.review_comment;
+          const next = data.review_comment;
+          ticket.review_comment = next;
+          logFieldChange(ticket, 'review_comment', prev, next, account, 'WEB', nowIso);
+
+          mockDb.save(db);
+          return HttpResponse.json(toTicketDetail(db, ticket, now), { status: 200 });
+        },
+        {
+          precheck: (ctx) => {
+            const readErr = precheckRead(id)(ctx);
+            if (readErr) {
+              return readErr;
+            }
+            if (!hasRole(ctx.account, 'COORD')) {
+              return errorResponse(
+                403,
+                'FORBIDDEN',
+                'Only coordinators can save internal review comments',
+                { reason: 'ROLE_NOT_ALLOWED' },
+              );
+            }
+            return null;
           },
-        );
-      }
-
-      if (ticket.status !== 'APPROVAL') {
-        return errorResponse(
-          409,
-          'CONFLICT',
-          'Review comment can only be saved in APPROVAL status',
-          {
-            status: ticket.status,
-          },
-        );
-      }
-
-      const parsed = await parseJsonBody(request, saveReviewCommentSchema);
-      if (!parsed.ok) {
-        return parsed.response;
-      }
-
-      const now = new Date();
-      const nowIso = toVnIso(now);
-      const prev = ticket.review_comment;
-      const next = parsed.data.review_comment;
-      if (prev !== next) {
-        ticket.review_comment = next;
-        ticket.log.push({
-          field: 'review_comment',
-          old_value: prev,
-          new_value: next,
-          user_id: account.user.id,
-          user_name: account.user.full_name,
-          source: 'WEB',
-          at: nowIso,
-        });
-      }
-
-      mockDb.save(db);
-      return HttpResponse.json(toTicketDetail(db, ticket, now), { status: 200 });
+        },
+      );
     }),
   ),
 
   http.post(
     '*/api/v1/tickets/:id/reject',
-    withMockErrorHandling(async ({ request, params }) => {
-      const originErr = checkOrigin(request);
-      if (originErr) {
-        return originErr;
-      }
-      const auth = requireSession(request);
-      if (!auth.ok) {
-        return auth.response;
-      }
+    withMockErrorHandling(({ request, params }) => {
       const id = parsePositiveIntParam(params['id']);
       if (id === null) {
         return errorResponse(400, 'VALIDATION_FAILED', 'Invalid ticket id');
       }
-      const { account, db } = auth.ctx;
-      const ticket = db.tickets.find((t) => t.id === id);
-      if (!ticket || !canReadTicket(db, ticket, account)) {
-        return errorResponse(404, 'NOT_FOUND', 'Ticket not found');
-      }
 
-      if (!hasAnyRole(account, ['COORD', 'CUSTOMER_SIGNER'])) {
-        return errorResponse(
-          403,
-          'FORBIDDEN',
-          'Only coordinators or customer signers can reject tickets',
-          {
-            reason: 'ROLE_NOT_ALLOWED',
+      return withFreshWrite(
+        request,
+        rejectTicketSchema,
+        ({ account, db }, data) => {
+          const ticket = db.tickets.find((t) => t.id === id);
+          if (!ticket || !canReadTicket(db, ticket, account)) {
+            return errorResponse(404, 'NOT_FOUND', 'Ticket not found');
+          }
+
+          if (!hasAnyRole(account, ['COORD', 'CUSTOMER_SIGNER'])) {
+            return errorResponse(
+              403,
+              'FORBIDDEN',
+              'Only coordinators or customer signers can reject tickets',
+              { reason: 'ROLE_NOT_ALLOWED' },
+            );
+          }
+
+          const ruleTicket = toRuleTicket(db, ticket);
+          const actor = toRuleActor(account);
+          const check = canTransition(ruleTicket, actor, 'REJECTED');
+          if (!check.ok) {
+            return transitionErrorResponse(check.reason, ruleTicket, 'REJECTED');
+          }
+
+          const now = new Date();
+          const nowIso = toVnIso(now);
+          const note = data.comment ?? null;
+          const prevStatus = ticket.status;
+
+          ticket.status = 'REJECTED';
+          ticket.signs = invalidateSigns(
+            ticket.signs,
+            { kind: 'TRANSITION', from: 'APPROVAL', to: 'REJECTED' },
+            nowIso,
+          );
+          logFieldChange(ticket, 'status', prevStatus, 'REJECTED', account, 'WEB', nowIso);
+
+          if (note !== null) {
+            if (isCustomerSigner(account)) {
+              const prev = ticket.customer_review_comment;
+              ticket.customer_review_comment = note;
+              logFieldChange(ticket, 'customer_review_comment', prev, note, account, 'WEB', nowIso);
+            } else {
+              const prev = ticket.review_comment;
+              ticket.review_comment = note;
+              logFieldChange(ticket, 'review_comment', prev, note, account, 'WEB', nowIso);
+            }
+          }
+
+          ticket.steps.push({
+            status: 'REJECTED',
+            at: nowIso,
+            user_id: account.user.id,
+            user_name: account.user.full_name,
+            source: 'WEB',
+            note,
+          });
+
+          mockDb.save(db);
+          if (isCustomerSigner(account)) {
+            return HttpResponse.json(toBankTicketView(db, ticket, now), { status: 200 });
+          }
+          return HttpResponse.json(toTicketDetail(db, ticket, now), { status: 200 });
+        },
+        {
+          precheck: (ctx) => {
+            const readErr = precheckRead(id)(ctx);
+            if (readErr) {
+              return readErr;
+            }
+            if (!hasAnyRole(ctx.account, ['COORD', 'CUSTOMER_SIGNER'])) {
+              return errorResponse(
+                403,
+                'FORBIDDEN',
+                'Only coordinators or customer signers can reject tickets',
+                { reason: 'ROLE_NOT_ALLOWED' },
+              );
+            }
+            return null;
           },
-        );
-      }
-
-      const parsed = await parseJsonBody(request, rejectTicketSchema);
-      if (!parsed.ok) {
-        return parsed.response;
-      }
-
-      const ruleTicket = toRuleTicket(db, ticket);
-      const actor = toRuleActor(account);
-      const check = canTransition(ruleTicket, actor, 'REJECTED');
-      if (!check.ok) {
-        return transitionErrorResponse(check.reason, ruleTicket, 'REJECTED');
-      }
-
-      const now = new Date();
-      const nowIso = toVnIso(now);
-      const note = parsed.data.comment ?? null;
-
-      ticket.status = 'REJECTED';
-      ticket.signs = invalidateSigns(
-        ticket.signs,
-        { kind: 'TRANSITION', from: 'APPROVAL', to: 'REJECTED' },
-        nowIso,
+        },
       );
-
-      if (note !== null) {
-        if (isCustomerSigner(account)) {
-          const prev = ticket.customer_review_comment;
-          ticket.customer_review_comment = note;
-          if (prev !== note) {
-            ticket.log.push({
-              field: 'customer_review_comment',
-              old_value: prev,
-              new_value: note,
-              user_id: account.user.id,
-              user_name: account.user.full_name,
-              source: 'WEB',
-              at: nowIso,
-            });
-          }
-        } else {
-          const prev = ticket.review_comment;
-          ticket.review_comment = note;
-          if (prev !== note) {
-            ticket.log.push({
-              field: 'review_comment',
-              old_value: prev,
-              new_value: note,
-              user_id: account.user.id,
-              user_name: account.user.full_name,
-              source: 'WEB',
-              at: nowIso,
-            });
-          }
-        }
-      }
-
-      ticket.steps.push({
-        status: 'REJECTED',
-        at: nowIso,
-        user_id: account.user.id,
-        user_name: account.user.full_name,
-        source: 'WEB',
-        note,
-      });
-
-      mockDb.save(db);
-      if (isCustomerSigner(account)) {
-        return HttpResponse.json(toBankTicketView(db, ticket, now), { status: 200 });
-      }
-      return HttpResponse.json(toTicketDetail(db, ticket, now), { status: 200 });
     }),
   ),
 ];

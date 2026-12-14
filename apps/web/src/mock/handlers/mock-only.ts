@@ -10,11 +10,11 @@ import { mockDb } from '../db/store';
 import {
   checkOrigin,
   errorResponse,
-  parseJsonBody,
   requireSession,
+  withFreshWrite,
   withMockErrorHandling,
 } from './request';
-import { hasAnyRole } from './scope';
+import { hasAnyRole, inStationScope } from './scope';
 
 const switchRoleSchema = loginSchema.pick({ username: true });
 
@@ -42,42 +42,22 @@ export const mockOnlyHandlers = [
 
   http.post(
     '*/api/v1/__mock/switch-role',
-    withMockErrorHandling(async ({ request }) => {
-      const originErr = checkOrigin(request);
-      if (originErr) {
-        return originErr;
-      }
+    withMockErrorHandling(({ request }) =>
+      withFreshWrite(request, switchRoleSchema, ({ db }, data) => {
+        const targetAccount = findAccountByUsername(data.username);
+        if (!targetAccount) {
+          return errorResponse(400, 'VALIDATION_FAILED', 'Unknown demo account', {
+            issues: [{ path: ['username'], code: 'custom' }],
+          });
+        }
 
-      const auth = requireSession(request);
-      if (!auth.ok) {
-        return auth.response;
-      }
+        const nextCsrf = crypto.randomUUID();
+        db.session = { user_id: targetAccount.user.id, csrf_token: nextCsrf };
+        mockDb.save(db);
 
-      const parsed = await parseJsonBody(request, switchRoleSchema);
-      if (!parsed.ok) {
-        return parsed.response;
-      }
-
-      const targetAccount = findAccountByUsername(parsed.data.username);
-      if (!targetAccount) {
-        return errorResponse(400, 'VALIDATION_FAILED', 'Unknown demo account', {
-          issues: [{ path: ['username'], code: 'custom' }],
-        });
-      }
-
-      // Re-verify session and CSRF token immediately before committing new session
-      const recheckAuth = requireSession(request);
-      if (!recheckAuth.ok) {
-        return recheckAuth.response;
-      }
-
-      const nextCsrf = crypto.randomUUID();
-      const db = mockDb.load();
-      db.session = { user_id: targetAccount.user.id, csrf_token: nextCsrf };
-      mockDb.save(db);
-
-      return HttpResponse.json({ user: toMeDto(targetAccount, nextCsrf) }, { status: 200 });
-    }),
+        return HttpResponse.json({ user: toMeDto(targetAccount, nextCsrf) }, { status: 200 });
+      }),
+    ),
   ),
 
   http.post(
@@ -98,14 +78,16 @@ export const mockOnlyHandlers = [
       }
 
       const eq = db.equipment.find((e) => e.id === DEMO_EQUIPMENT.A_VTM);
-      if (!eq) {
-        return errorResponse(500, 'INTERNAL_ERROR', 'Demo VTM equipment missing');
+      if (!eq || !inStationScope(account, eq.station_id)) {
+        return errorResponse(404, 'NOT_FOUND', 'Equipment not found');
       }
 
       const now = new Date();
       const nowIso = toVnIso(now);
-      const nextEmailId = db.emails.reduce((m, e) => Math.max(m, e.id), 0) + 1;
-      const nextTicketId = db.tickets.reduce((m, t) => Math.max(m, t.id), 0) + 1;
+      db.counters.email += 1;
+      const nextEmailId = db.counters.email;
+      db.counters.ticket += 1;
+      const nextTicketId = db.counters.ticket;
       const ticketNo = nextTicketNo(db.tickets, now);
       const refNo = `INC${vnDateKey(now)}${String(nextEmailId).padStart(4, '0')}`;
       const problem = FAULT_DESCRIPTIONS[nextEmailId % FAULT_DESCRIPTIONS.length]!;

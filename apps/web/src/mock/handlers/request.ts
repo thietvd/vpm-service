@@ -218,6 +218,43 @@ export function hashBodyCanonical(value: unknown): string {
   return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}:${str.length}`;
 }
 
+export async function withFreshWrite<T>(
+  request: Request,
+  schema: SafeParseSchema<T>,
+  run: (ctx: SessionContext, data: T) => Response,
+  opts?: { precheck?: (ctx: SessionContext) => Response | null },
+): Promise<Response> {
+  const originErr = checkOrigin(request);
+  if (originErr) {
+    return originErr;
+  }
+
+  const preAuth = requireSession(request);
+  if (!preAuth.ok) {
+    return preAuth.response;
+  }
+
+  if (opts?.precheck) {
+    const preErr = opts.precheck(preAuth.ctx);
+    if (preErr) {
+      return preErr;
+    }
+  }
+
+  const parsed = await parseJsonBody(request, schema);
+  if (!parsed.ok) {
+    return parsed.response;
+  }
+
+  // Re-load DB and re-verify session + CSRF synchronously right before mutating & saving
+  const freshAuth = requireSession(request);
+  if (!freshAuth.ok) {
+    return freshAuth.response;
+  }
+
+  return run(freshAuth.ctx, parsed.data);
+}
+
 export function withMockErrorHandling(resolver: HttpResponseResolver): HttpResponseResolver {
   return async (info) => {
     try {
