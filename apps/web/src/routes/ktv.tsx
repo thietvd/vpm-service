@@ -1,15 +1,16 @@
 import type { RouteObject } from 'react-router';
-import { PlaceholderPage } from '../pages/PlaceholderPage';
+import { MyTicketDetailPage } from '../pages/ktv/MyTicketDetailPage';
+import { MyTicketsPage } from '../pages/ktv/MyTicketsPage';
 
 export const ktvRoutes: RouteObject[] = [
   {
     path: '/viec-cua-toi',
-    element: <PlaceholderPage titleKey="nav:myTickets" />,
+    element: <MyTicketsPage />,
     handle: { titleKey: 'nav:myTickets' },
   },
   {
     path: '/viec-cua-toi/:id',
-    element: <PlaceholderPage titleKey="nav:myTicketDetail" />,
+    element: <MyTicketDetailPage />,
     handle: { titleKey: 'nav:myTicketDetail' },
   },
 ];
