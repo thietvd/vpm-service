@@ -235,6 +235,13 @@ describe('canTransition – NEW -> ASSIGN and REJECTED -> ASSIGN', () => {
         assignee: { user_id: teamLead.user_id, in_ticket_station: true, is_engineer: true },
       }),
     ).toEqual({ ok: false, reason: 'OUT_OF_SCOPE' });
+
+    const tRejectedUnassigned = makeTicket({ status: 'REJECTED', engineer_id: null });
+    expect(
+      canTransition(tRejectedUnassigned, teamLead, 'ASSIGN', {
+        assignee: { user_id: teamLead.user_id, in_ticket_station: true, is_engineer: true },
+      }),
+    ).toEqual({ ok: false, reason: 'OUT_OF_SCOPE' });
   });
 });
 
@@ -321,6 +328,20 @@ describe('canTransition – KTV flow edges (spec 5.5.1)', () => {
           engineer_id: eng.user_id,
           signature_stage: 'BOTH',
           signs: fieldSigns(0),
+          missing_fields: ['fault_cause'],
+        }),
+        eng,
+        'APPROVAL',
+      ),
+    ).toEqual({ ok: false, reason: 'MISSING_FIELDS' });
+
+    expect(
+      canTransition(
+        makeTicket({
+          status: 'SOLVED',
+          engineer_id: eng.user_id,
+          signature_stage: 'BOTH',
+          signs: [],
           missing_fields: ['fault_cause'],
         }),
         eng,
@@ -465,6 +486,44 @@ describe('canTransition – APPROVAL -> SUCCESS and APPROVAL -> REJECTED', () =>
 
     expect(
       canTransition({ ...baseApproval, signature_stage: 'BEFORE_SUBMIT' }, bankSigner, 'REJECTED'),
+    ).toEqual({ ok: false, reason: 'OUT_OF_SCOPE' });
+
+    const signerWithUnknownRole: RuleActor = {
+      ...bankSigner,
+      roles: ['CUSTOMER_SIGNER', 'QA'],
+    };
+    expect(canTransition(baseApproval, signerWithUnknownRole, 'SUCCESS')).toEqual({ ok: true });
+    expect(
+      canTransition(baseApproval, { ...signerWithUnknownRole, customer_id: 2 }, 'SUCCESS'),
+    ).toEqual({ ok: false, reason: 'OUT_OF_SCOPE' });
+    expect(
+      canTransition(
+        { ...baseApproval, signature_stage: 'BEFORE_SUBMIT' },
+        signerWithUnknownRole,
+        'REJECTED',
+      ),
+    ).toEqual({ ok: false, reason: 'OUT_OF_SCOPE' });
+
+    const mixedInternalAndSigner: RuleActor = {
+      user_id: 99,
+      roles: ['COORD', 'CUSTOMER_SIGNER'],
+      station_ids: [1],
+      led_team_engineer_ids: [],
+      customer_id: 1,
+      branch_ids: 'ALL',
+    };
+    expect(canTransition(baseApproval, mixedInternalAndSigner, 'SUCCESS')).toEqual({
+      ok: false,
+      reason: 'OUT_OF_SCOPE',
+    });
+    expect(canTransition(baseApproval, mixedInternalAndSigner, 'REJECTED')).toEqual({
+      ok: false,
+      reason: 'OUT_OF_SCOPE',
+    });
+    expect(
+      canTransition(makeTicket({ status: 'NEW' }), mixedInternalAndSigner, 'ASSIGN', {
+        assignee: { user_id: 3, in_ticket_station: true, is_engineer: true },
+      }),
     ).toEqual({ ok: false, reason: 'OUT_OF_SCOPE' });
   });
 

@@ -11,6 +11,7 @@ export interface RuleActor {
 }
 
 const KNOWN_ROLE_SET: ReadonlySet<string> = new Set(ROLE_CODES);
+const INTERNAL_ROLES: readonly RoleCode[] = ['ADMIN', 'COORD', 'TEAM_LEAD', 'ENG'];
 
 export function knownRoles(actor: RuleActor): Set<RoleCode> {
   const result = new Set<RoleCode>();
@@ -47,10 +48,14 @@ function inCustomerSignerScope(t: RuleTicket, actor: RuleActor): boolean {
 
 export function inTransitionScope(t: RuleTicket, actor: RuleActor): boolean {
   const roles = knownRoles(actor);
-  const isOnlyCustomerSigner =
-    roles.has('CUSTOMER_SIGNER') && actor.roles.every((r) => r === 'CUSTOMER_SIGNER');
+  const hasCustomerSigner = roles.has('CUSTOMER_SIGNER');
+  const hasInternalRole = INTERNAL_ROLES.some((r) => roles.has(r));
 
-  if (isOnlyCustomerSigner) {
+  if (hasCustomerSigner && hasInternalRole) {
+    return false;
+  }
+
+  if (hasCustomerSigner) {
     return inCustomerSignerScope(t, actor);
   }
 
@@ -58,7 +63,10 @@ export function inTransitionScope(t: RuleTicket, actor: RuleActor): boolean {
     return false;
   }
 
-  if (roles.has('TEAM_LEAD') && t.engineer_id !== null) {
+  if (roles.has('TEAM_LEAD')) {
+    if (t.engineer_id === null) {
+      return t.status === 'NEW';
+    }
     return isLedByOrSelf(t.engineer_id, actor);
   }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { TicketStatus } from '@vpm/shared';
+import { SIGNATURE_STAGES, type TicketStatus } from '@vpm/shared';
 import { buttonsFor, type RuleActor, type RuleTicket, type TicketButton } from '../src/index.js';
 
 const engActor: RuleActor = {
@@ -49,9 +49,24 @@ describe('buttonsFor (spec 10.3)', () => {
     ['REJECTED', ['EDIT', 'EDIT_APPOINTMENT', 'TAKE_PHOTO', 'RESIGN', 'RECOMPLETE']],
     ['SUCCESS', []],
     ['DISCARD', []],
-  ])('returns exact ordered buttons for %s', (status, expected) => {
-    expect(buttonsFor(makeTicket(status), engActor)).toEqual(expected);
-    expect(buttonsFor(makeTicket(status), teamLeadActor)).toEqual(expected);
+  ])('returns exact ordered buttons for %s across all signature_stages', (status, expected) => {
+    for (const signature_stage of SIGNATURE_STAGES) {
+      const t = makeTicket(status, { signature_stage });
+      expect(buttonsFor(t, engActor)).toEqual(expected);
+      expect(buttonsFor(t, teamLeadActor)).toEqual(expected);
+    }
+  });
+
+  it('keeps SIGN on SOLVED and RESIGN on REJECTED even when signature_stage is AT_APPROVAL', () => {
+    expect(buttonsFor(makeTicket('SOLVED', { signature_stage: 'AT_APPROVAL' }), engActor)).toEqual([
+      'SIGN',
+      'EDIT_TIMES',
+      'EDIT_APPOINTMENT',
+      'SUBMIT',
+    ]);
+    expect(
+      buttonsFor(makeTicket('REJECTED', { signature_stage: 'AT_APPROVAL' }), engActor),
+    ).toEqual(['EDIT', 'EDIT_APPOINTMENT', 'TAKE_PHOTO', 'RESIGN', 'RECOMPLETE']);
   });
 
   it.each<[TicketStatus, TicketButton[]]>([

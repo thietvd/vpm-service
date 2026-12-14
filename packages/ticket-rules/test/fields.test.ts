@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { TICKET_TYPE } from '@vpm/shared';
-import { PROCESS_FIELDS, missingCreateFields, missingProcessFields } from '../src/index.js';
+import { missingCreateFields, missingProcessFields } from '../src/index.js';
 
 describe('missingProcessFields', () => {
   it('returns all PROCESS_FIELDS in order when all are missing or blank', () => {
-    expect(missingProcessFields({})).toEqual([...PROCESS_FIELDS]);
+    expect(missingProcessFields({})).toEqual([
+      'problem_description',
+      'service_details',
+      'fault_cause',
+      'solution_status',
+    ]);
     expect(
       missingProcessFields({
         problem_description: '',
@@ -12,7 +17,7 @@ describe('missingProcessFields', () => {
         fault_cause: null,
         solution_status: '\t\n',
       }),
-    ).toEqual([...PROCESS_FIELDS]);
+    ).toEqual(['problem_description', 'service_details', 'fault_cause', 'solution_status']);
   });
 
   it('returns only missing/whitespace fields in PROCESS_FIELDS order', () => {
