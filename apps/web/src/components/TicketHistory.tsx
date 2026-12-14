@@ -193,28 +193,24 @@ export function TicketHistory({ history }: TicketHistoryProps) {
   }
 
   return (
-    <Table.ScrollContainer minWidth={1060} data-testid="ticket-history-desktop">
-      <Table striped highlightOnHover verticalSpacing="sm" horizontalSpacing="md">
+    <Table.ScrollContainer minWidth={920} data-testid="ticket-history-desktop">
+      <Table striped highlightOnHover verticalSpacing="sm" horizontalSpacing="xs">
         <Table.Thead style={{ backgroundColor: tokens.components['table-header'].backgroundColor }}>
           <Table.Tr>
             <Table.Th style={{ whiteSpace: 'nowrap' }}>{t('history.columns.callInTime')}</Table.Th>
             <Table.Th style={{ whiteSpace: 'nowrap' }}>{t('history.columns.ticketNo')}</Table.Th>
             <Table.Th style={{ whiteSpace: 'nowrap' }}>{t('history.columns.referenceNo')}</Table.Th>
             <Table.Th style={{ whiteSpace: 'nowrap' }}>{t('history.columns.tower')}</Table.Th>
-            <Table.Th style={{ minWidth: '8.5rem', whiteSpace: 'nowrap' }}>
-              {t('history.columns.status')}
-            </Table.Th>
-            <Table.Th style={{ minWidth: '14rem' }}>
+            <Table.Th style={{ whiteSpace: 'nowrap' }}>{t('history.columns.status')}</Table.Th>
+            <Table.Th style={{ minWidth: '10rem' }}>
               {t('history.columns.faultDescription')}
             </Table.Th>
             <Table.Th style={{ whiteSpace: 'nowrap' }}>
               {t('history.columns.causeAndSolution')}
             </Table.Th>
-            <Table.Th style={{ minWidth: '7rem' }}>{t('history.columns.parts')}</Table.Th>
-            <Table.Th style={{ minWidth: '9.5rem' }}>{t('history.columns.engineer')}</Table.Th>
-            <Table.Th style={{ minWidth: '9rem', whiteSpace: 'nowrap' }}>
-              {t('history.columns.flags')}
-            </Table.Th>
+            <Table.Th>{t('history.columns.parts')}</Table.Th>
+            <Table.Th style={{ minWidth: '6.5rem' }}>{t('history.columns.engineer')}</Table.Th>
+            <Table.Th style={{ minWidth: '6.5rem' }}>{t('history.columns.flags')}</Table.Th>
           </Table.Tr>
         </Table.Thead>
         <Table.Tbody>
@@ -252,18 +248,18 @@ export function TicketHistory({ history }: TicketHistoryProps) {
                   {item.reference_no ?? dash}
                 </Table.Td>
                 <Table.Td style={{ whiteSpace: 'nowrap' }}>{item.tower ?? dash}</Table.Td>
-                <Table.Td style={{ minWidth: '8.5rem' }}>
+                <Table.Td style={{ whiteSpace: 'nowrap' }}>
                   <StatusBadge status={item.status} />
                 </Table.Td>
-                <Table.Td style={{ minWidth: '14rem' }}>
+                <Table.Td style={{ minWidth: '10rem' }}>
                   <Text size="sm">{item.fault_description}</Text>
                 </Table.Td>
                 <Table.Td style={{ whiteSpace: 'nowrap' }}>
                   {causeParts.length > 0 ? causeParts.join(' / ') : dash}
                 </Table.Td>
-                <Table.Td style={{ minWidth: '7rem' }}>{partsLabel}</Table.Td>
-                <Table.Td style={{ minWidth: '9.5rem' }}>{item.engineer_name ?? dash}</Table.Td>
-                <Table.Td style={{ minWidth: '9rem' }}>
+                <Table.Td>{partsLabel}</Table.Td>
+                <Table.Td style={{ minWidth: '6.5rem' }}>{item.engineer_name ?? dash}</Table.Td>
+                <Table.Td style={{ minWidth: '6.5rem' }}>
                   {item.dup_flags.length > 0 ? (
                     <Group gap="xs" wrap="wrap">
                       {item.dup_flags.map((flag) => (
