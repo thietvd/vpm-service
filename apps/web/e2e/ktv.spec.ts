@@ -354,6 +354,74 @@ test.describe('KTV mobile workflow (TK-06, TK-07)', () => {
     await expect(page.getByText('Ký xác nhận – Cán bộ chi nhánh')).toBeVisible();
   });
 
+  for (const [status, code] of [
+    [401, 'UNAUTHENTICATED'],
+    [403, 'FORBIDDEN'],
+    [404, 'NOT_FOUND'],
+  ] as const) {
+    test(`hides cached ticket after GET returns ${status} on reload`, async ({ page }) => {
+      await loginAs(page, 'ktv.mb2');
+      await resetDemo(page);
+      const ticketId = DEMO_TICKET_IDS.REJECTED_1;
+      await page.goto(`/viec-cua-toi/${ticketId}`);
+      await expect(page.getByTestId('ktv-detail-status')).toContainText('Bị trả lại');
+      await page.getByLabel('Chi tiết xử lý').fill('Bản nháp trước khi mất quyền xem');
+
+      await page.evaluate(
+        ({ ticketId, status, code }) => {
+          const origFetch = window.fetch.bind(window);
+          let denied = false;
+          window.fetch = (input, init) => {
+            const url =
+              typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+            if (url.endsWith(`/api/v1/tickets/${ticketId}`)) {
+              if (init?.method === 'PUT') {
+                return Promise.resolve(
+                  Response.json(
+                    { code: 'MISSING_FIELDS', message: 'Missing fields' },
+                    { status: 422 },
+                  ),
+                );
+              }
+              if (init?.method === 'GET') {
+                if (denied) {
+                  return Promise.resolve(
+                    Response.json({ code: 'INTERNAL_ERROR', message: 'Retry' }, { status: 503 }),
+                  );
+                }
+                denied = true;
+                return Promise.resolve(Response.json({ code, message: code }, { status }));
+              }
+            }
+            return origFetch(input, init);
+          };
+        },
+        { ticketId, status, code },
+      );
+
+      await page.getByTestId('ktv-primary-action').click();
+      if (status === 401) {
+        await expect(page).toHaveURL((url) => url.pathname === '/dang-nhap');
+      } else {
+        const message =
+          status === 403
+            ? 'Bạn không có quyền thực hiện thao tác này.'
+            : 'Không tìm thấy dữ liệu yêu cầu.';
+        await expect(page.getByRole('alert').filter({ hasText: message })).toBeVisible();
+        await expect(page.getByTestId('ktv-detail-status')).toHaveCount(0);
+        await expect(page.getByLabel('Chi tiết xử lý')).toHaveCount(0);
+        await expect(page.getByTestId('ktv-primary-action')).toHaveCount(0);
+
+        // A temporary error on retry cannot restore access to the previous ticket.
+        await page.getByRole('button', { name: 'Thử lại' }).click();
+        await expect(page.getByText('Máy chủ gặp sự cố. Vui lòng thử lại sau.')).toBeVisible();
+      }
+      await expect(page.getByTestId('ktv-detail-status')).toHaveCount(0);
+      await expect(page.getByLabel('Chi tiết xử lý')).toHaveCount(0);
+      await expect(page.getByTestId('ktv-primary-action')).toHaveCount(0);
+    });
+  }
+
   test('locks edits during save-transition and blocks double photo pick', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await loginAs(page, 'ktv.mb2');
@@ -455,9 +523,7 @@ test.describe('KTV mobile workflow (TK-06, TK-07)', () => {
     await expectNoHorizontalScroll(page);
   });
 
-  test('loads additional pages with Tải thêm button when engineer has more than 50 open tickets', async ({
-    page,
-  }) => {
+  async function openListWith55Tickets(page: Page) {
     await page.setViewportSize({ width: 390, height: 844 });
     await loginAs(page, 'ktv.mb1');
     await resetDemo(page);
@@ -500,6 +566,91 @@ test.describe('KTV mobile workflow (TK-06, TK-07)', () => {
     await page.reload();
     await expect(page.getByText('55 việc đang mở')).toBeVisible();
     await expect(page.locator('[data-ticket-no]')).toHaveCount(50);
+  }
+
+  async function replaceFirstTicket(page: Page) {
+    await openListWith55Tickets(page);
+    const removedNo = await page.locator('[data-ticket-no]').first().getAttribute('data-ticket-no');
+    return page.evaluate((removedNo) => {
+      const raw = window.localStorage.getItem('vpm-mock-db');
+      if (!raw) {
+        throw new Error('vpm-mock-db missing');
+      }
+      const db = JSON.parse(raw) as {
+        data: { tickets: Array<{ ticket_no: string; status: string; call_in_time: string }> };
+      };
+      const tickets = db.data.tickets;
+      const removed = tickets.find((ticket) => ticket.ticket_no === removedNo);
+      if (!removed) {
+        throw new Error('First ticket missing');
+      }
+      const added = {
+        ...removed,
+        id: 999,
+        ticket_no: 'T202612139999',
+        call_in_time: '2026-12-13T09:00:00+07:00',
+      };
+      removed.status = 'APPROVAL';
+      tickets.push(added);
+      window.localStorage.setItem('vpm-mock-db', JSON.stringify(db));
+
+      return tickets
+        .filter((ticket) => ticket !== removed)
+        .sort((a, b) => Date.parse(a.call_in_time) - Date.parse(b.call_in_time))
+        .map((ticket) => ticket.ticket_no);
+    }, removedNo);
+  }
+
+  async function expectTicketOrder(page: Page, expectedNos: string[]) {
+    const cards = page.locator('[data-ticket-no]');
+    await expect(cards).toHaveCount(expectedNos.length);
+    const renderedNos = await cards.evaluateAll((els) =>
+      els.map((el) => el.getAttribute('data-ticket-no')),
+    );
+    expect(renderedNos).toEqual(expectedNos);
+    await expect(page.getByTestId('ktv-load-more')).toHaveCount(0);
+  }
+
+  test('reloads all pages together when a ticket leaves and a new one arrives', async ({
+    page,
+  }) => {
+    const expectedNos = await replaceFirstTicket(page);
+    await page.getByTestId('ktv-load-more').click();
+    await expectTicketOrder(page, expectedNos);
+  });
+
+  test('reloads all pages together after a failed first page refresh', async ({ page }) => {
+    const expectedNos = await replaceFirstTicket(page);
+    await page.evaluate(() => {
+      // Page 2 succeeds, but page 1 fails once. Never append page 2 to the old first page.
+      const origFetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : input, location.origin);
+        if (url.pathname === '/api/v1/me/tickets' && url.searchParams.get('page') === '1') {
+          window.fetch = origFetch;
+          return Promise.resolve(
+            Response.json({ code: 'INTERNAL_ERROR', message: 'Retry' }, { status: 503 }),
+          );
+        }
+        return origFetch(input, init);
+      };
+    });
+
+    const loadMore = page.getByTestId('ktv-load-more');
+    await loadMore.click();
+    const retry = page.getByRole('button', { name: 'Thử lại' });
+    await expect(retry).toBeVisible();
+    await expect(loadMore).toBeEnabled();
+    await expect(page.locator('[data-ticket-no]')).toHaveCount(50);
+
+    await retry.click();
+    await expectTicketOrder(page, expectedNos);
+  });
+
+  test('loads additional pages with Tải thêm button when engineer has more than 50 open tickets', async ({
+    page,
+  }) => {
+    await openListWith55Tickets(page);
 
     const loadMoreBtn = page.getByTestId('ktv-load-more');
     await expect(loadMoreBtn).toBeVisible();

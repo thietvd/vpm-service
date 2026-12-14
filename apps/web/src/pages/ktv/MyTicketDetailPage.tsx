@@ -111,6 +111,13 @@ type ActionBanner =
   | { kind: 'missing-signatures'; missing: MissingSignature[] }
   | { kind: 'api-error'; code: string };
 
+function isTemporaryReloadError(error: Error): boolean {
+  if (error instanceof ApiRequestError) {
+    return error.status === 408 || (error.status >= 500 && error.status < 600);
+  }
+  return error instanceof TypeError || error.name === 'TimeoutError' || error.name === 'AbortError';
+}
+
 function extractMissingFields(err: ApiRequestError, fallback: ProcessField[]): ProcessField[] {
   const raw = err.details?.['fields'];
   if (Array.isArray(raw)) {
@@ -169,6 +176,7 @@ export function MyTicketDetailPage() {
   const { me, roles } = useSession();
 
   const { data: ticket, isPending, isError, error, refetch } = useGetTicket(ticketId);
+  const [visibleTicketId, setVisibleTicketId] = useState<number | null>(null);
   const updateTicketMutation = useUpdateTicket();
   const transitionMutation = useTransitionTicket();
   const signFieldMutation = useSignField();
@@ -289,7 +297,13 @@ export function MyTicketDetailPage() {
     );
   }
 
-  if (!ticket) {
+  // Lỗi tạm thời chỉ giữ biểu mẫu đang hiện. Sau 403/404, thử lại gặp 503 vẫn phải ẩn.
+  const keepForm = isError && visibleTicketId === ticketId && isTemporaryReloadError(error);
+  const nextVisibleId = ticket && (!isError || keepForm) ? ticketId : null;
+  if (nextVisibleId !== visibleTicketId) {
+    setVisibleTicketId(nextVisibleId);
+  }
+  if (!ticket || nextVisibleId === null) {
     return (
       <Stack gap="md">
         <Button
