@@ -287,4 +287,188 @@ describe('AssignDialog (M4 counts loading/error, M5 error recovery, M6 in-flight
     });
     expect(assignCalls).toBe(1);
   });
+
+  it('R2-Bug4 (403): keeps lock across close and reopen for the same ticket and sends only one POST', async () => {
+    let postCalls = 0;
+    server.use(
+      mswHttp.get('*/api/v1/teams/candidates', () => HttpResponse.json(CANDIDATES)),
+      mswHttp.get('*/api/v1/tickets', () => HttpResponse.json({ total: 0, items: [] })),
+      mswHttp.post('*/api/v1/tickets/:id/assign', () => {
+        postCalls += 1;
+        return HttpResponse.json({ code: 'FORBIDDEN', message: 'Forbidden' }, { status: 403 });
+      }),
+    );
+
+    const qc = createQueryClient();
+    const onClose = vi.fn();
+    const { rerender } = renderDialog({ opened: true, onClose }, qc);
+
+    expect(await screen.findByText('KTV Miền Bắc 1')).toBeTruthy();
+    fireEvent.click(screen.getByText('KTV Miền Bắc 1'));
+    fireEvent.click(screen.getByRole('button', { name: 'Xác nhận giao việc' }));
+
+    await waitFor(() => {
+      expect(postCalls).toBe(1);
+      expect(
+        screen.getByRole('button', { name: 'Xác nhận giao việc' }).hasAttribute('disabled'),
+      ).toBe(true);
+    });
+
+    // Close and immediately reopen the dialog for the same ticket
+    rerender(
+      <MantineProvider theme={vpmTheme}>
+        <QueryClientProvider client={qc}>
+          <AssignDialog opened={false} onClose={onClose} ticket={SAMPLE_TICKET} />
+        </QueryClientProvider>
+      </MantineProvider>,
+    );
+    rerender(
+      <MantineProvider theme={vpmTheme}>
+        <QueryClientProvider client={qc}>
+          <AssignDialog opened={true} onClose={onClose} ticket={SAMPLE_TICKET} />
+        </QueryClientProvider>
+      </MantineProvider>,
+    );
+
+    const reopenedConfirm = await screen.findByRole('button', { name: 'Xác nhận giao việc' });
+    expect(reopenedConfirm.hasAttribute('disabled')).toBe(true);
+    const ktv1Btn = document.querySelector<HTMLButtonElement>(
+      '[data-engineer-username="ktv.mb1"]',
+    )!;
+    expect(ktv1Btn.disabled).toBe(true);
+    fireEvent.click(ktv1Btn);
+    fireEvent.click(reopenedConfirm);
+    expect(postCalls).toBe(1);
+  });
+
+  it('R2-Bug4 (409/404): keeps lock across close and reopen before fresh ticket verification finishes and sends only one POST', async () => {
+    let postCalls = 0;
+    let releaseVerify!: () => void;
+    const verifyDeferred = new Promise<void>((resolve) => {
+      releaseVerify = resolve;
+    });
+
+    server.use(
+      mswHttp.get('*/api/v1/teams/candidates', () => HttpResponse.json(CANDIDATES)),
+      mswHttp.get('*/api/v1/tickets', () => HttpResponse.json({ total: 0, items: [] })),
+      mswHttp.get('*/api/v1/tickets/:id', async () => {
+        await verifyDeferred;
+        return HttpResponse.json({ code: 'NOT_FOUND', message: 'Not found' }, { status: 404 });
+      }),
+      mswHttp.post('*/api/v1/tickets/:id/assign', () => {
+        postCalls += 1;
+        return HttpResponse.json(
+          { code: 'INVALID_STATE', message: 'Ticket changed' },
+          { status: 409 },
+        );
+      }),
+    );
+
+    const qc = createQueryClient();
+    const onClose = vi.fn();
+    const { rerender } = renderDialog({ opened: true, onClose }, qc);
+
+    expect(await screen.findByText('KTV Miền Bắc 1')).toBeTruthy();
+    fireEvent.click(screen.getByText('KTV Miền Bắc 1'));
+    fireEvent.click(screen.getByRole('button', { name: 'Xác nhận giao việc' }));
+
+    await waitFor(() => {
+      expect(postCalls).toBe(1);
+      expect(
+        screen.getByRole('button', { name: 'Xác nhận giao việc' }).hasAttribute('disabled'),
+      ).toBe(true);
+    });
+
+    // Close and reopen BEFORE verification request resolves
+    rerender(
+      <MantineProvider theme={vpmTheme}>
+        <QueryClientProvider client={qc}>
+          <AssignDialog opened={false} onClose={onClose} ticket={SAMPLE_TICKET} />
+        </QueryClientProvider>
+      </MantineProvider>,
+    );
+    rerender(
+      <MantineProvider theme={vpmTheme}>
+        <QueryClientProvider client={qc}>
+          <AssignDialog opened={true} onClose={onClose} ticket={SAMPLE_TICKET} />
+        </QueryClientProvider>
+      </MantineProvider>,
+    );
+
+    const reopenedConfirm = await screen.findByRole('button', { name: 'Xác nhận giao việc' });
+    expect(reopenedConfirm.hasAttribute('disabled')).toBe(true);
+    const ktv1Btn = document.querySelector<HTMLButtonElement>(
+      '[data-engineer-username="ktv.mb1"]',
+    )!;
+    expect(ktv1Btn.disabled).toBe(true);
+    fireEvent.click(ktv1Btn);
+    fireEvent.click(reopenedConfirm);
+    expect(postCalls).toBe(1);
+
+    // Resolve verification with 404 -> remains locked
+    releaseVerify();
+    await waitFor(() => {
+      expect(reopenedConfirm.hasAttribute('disabled')).toBe(true);
+    });
+    expect(postCalls).toBe(1);
+  });
+
+  it('R2-Bug4 (422): blocks re-selecting rejected candidate while candidate list is refetching and sends only one POST', async () => {
+    let postCalls = 0;
+    let candidateCalls = 0;
+    let releaseCandidatesRefetch!: () => void;
+    const refetchDeferred = new Promise<void>((resolve) => {
+      releaseCandidatesRefetch = resolve;
+    });
+
+    server.use(
+      mswHttp.get('*/api/v1/teams/candidates', async () => {
+        candidateCalls += 1;
+        if (candidateCalls === 1) {
+          return HttpResponse.json(CANDIDATES);
+        }
+        await refetchDeferred;
+        return HttpResponse.json([CANDIDATES[1]!]);
+      }),
+      mswHttp.get('*/api/v1/tickets', () => HttpResponse.json({ total: 0, items: [] })),
+      mswHttp.post('*/api/v1/tickets/:id/assign', () => {
+        postCalls += 1;
+        return HttpResponse.json(
+          { code: 'ASSIGNEE_NOT_ALLOWED', message: 'Engineer removed' },
+          { status: 422 },
+        );
+      }),
+    );
+
+    renderDialog();
+    expect(await screen.findByText('KTV Miền Bắc 1')).toBeTruthy();
+    const ktv1Btn = document.querySelector<HTMLButtonElement>(
+      '[data-engineer-username="ktv.mb1"]',
+    )!;
+    fireEvent.click(ktv1Btn);
+    const confirmBtn = screen.getByRole('button', { name: 'Xác nhận giao việc' });
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(postCalls).toBe(1);
+      expect(candidateCalls).toBeGreaterThanOrEqual(2);
+    });
+
+    // While refetch is still in flight: rejected ktv.mb1 and confirm must be disabled
+    expect(ktv1Btn.disabled).toBe(true);
+    expect(confirmBtn.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(ktv1Btn);
+    fireEvent.click(confirmBtn);
+    expect(postCalls).toBe(1);
+
+    // After refetch finishes with updated list [ktv.mb2]: ktv.mb1 disappears, ktv.mb2 is selectable
+    releaseCandidatesRefetch();
+    await waitFor(() => {
+      expect(screen.queryByText('KTV Miền Bắc 1')).toBeNull();
+    });
+    const ktv2Btn = document.querySelector<HTMLButtonElement>(
+      '[data-engineer-username="ktv.mb2"]',
+    )!;
+    expect(ktv2Btn.disabled).toBe(false);
+  });
 });

@@ -15,7 +15,7 @@ import {
 import { notifications } from '@mantine/notifications';
 import { IconAlertCircle, IconSearch } from '@tabler/icons-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiRequestError, listTickets } from '@vpm/api-client';
+import { ApiRequestError, getTicket, listTickets } from '@vpm/api-client';
 import { OVERDUE_STATUSES } from '@vpm/ticket-rules';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -28,6 +28,7 @@ import { useListCandidates } from '../../queries/org';
 import { useAssignTicket } from '../../queries/tickets';
 import { useSession } from '../../session/useSession';
 import { tokens } from '../../theme/tokens.gen';
+import { getTicketCoordinatorActions } from './actions';
 
 export interface AssignDialogTicket {
   id: number;
@@ -41,7 +42,12 @@ export interface AssignDialogProps {
   ticket: AssignDialogTicket | null;
 }
 
-type SubmitLockReason = 'stale' | 'forbidden' | null;
+interface TicketLockState {
+  reason: 'stale' | 'forbidden' | 'reloading';
+  lockedAt: number;
+  errorMessage: string;
+  hint: string;
+}
 
 // TẠM: đếm số việc đang làm của KTV từ danh sách ticket; GĐ3 chốt endpoint riêng.
 async function fetchEngineerActiveCounts(
@@ -88,9 +94,9 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
 
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState<number | null>(null);
-  const [validationError, setValidationError] = useState<string | null>(null);
-  const [recoveryHint, setRecoveryHint] = useState<string | null>(null);
-  const [submitLockReason, setSubmitLockReason] = useState<SubmitLockReason>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [localHint, setLocalHint] = useState<string | null>(null);
+  const [ticketLocks, setTicketLocks] = useState<Record<string, TicketLockState>>({});
   const [isSubmittingState, setIsSubmittingState] = useState(false);
   const [prevOpenTicketId, setPrevOpenTicketId] = useState<number | null>(null);
 
@@ -102,9 +108,8 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
     setPrevOpenTicketId(currentKey);
     setSearch('');
     setSelectedId(null);
-    setValidationError(null);
-    setRecoveryHint(null);
-    setSubmitLockReason(null);
+    setLocalError(null);
+    setLocalHint(null);
     setIsSubmittingState(false);
   }
 
@@ -115,6 +120,12 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
     }
   }, [currentKey]);
 
+  const sessionKey = me
+    ? `${me.id}:${me.roles.join(',')}:${me.stations.all ? 'ALL' : me.stations.ids.join(',')}`
+    : 'anon';
+  const lockKey = ticket ? `${sessionKey}:${ticket.id}` : null;
+  const rawLock = lockKey ? (ticketLocks[lockKey] ?? null) : null;
+
   const stationId = ticket?.station_id ?? 0;
   const candidatesQuery = useListCandidates({ station_id: stationId }, opened && stationId > 0);
   const countsQuery = useQuery<Record<number, number>>({
@@ -123,9 +134,33 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
     enabled: opened && me !== null && stationId > 0,
   });
 
+  const verifyTicketQuery = useQuery({
+    queryKey: ['tickets', 'getTicket', me?.id ?? null, ticket?.id ?? null],
+    queryFn: ({ signal }) => getTicket(http, ticket!.id, signal),
+    enabled: me !== null && ticket !== null && rawLock?.reason === 'stale',
+    retry: false,
+    staleTime: 0,
+  });
+
+  const isStaleVerifiedAssignable =
+    rawLock?.reason === 'stale' &&
+    verifyTicketQuery.isSuccess &&
+    !verifyTicketQuery.isFetching &&
+    verifyTicketQuery.dataUpdatedAt > rawLock.lockedAt &&
+    me !== null &&
+    getTicketCoordinatorActions(verifyTicketQuery.data, me).canAssign;
+
+  const activeLock = isStaleVerifiedAssignable ? null : rawLock;
+
   const assignMutation = useAssignTicket();
   const isSubmitting = isSubmittingState || assignMutation.isPending;
-  const isActionLocked = submitLockReason !== null;
+  const isActionLocked = activeLock !== null;
+  const isCandidatesBusy =
+    activeLock?.reason === 'reloading' || candidatesQuery.isFetching || candidatesQuery.isError;
+  const isInteractionBlocked = isSubmitting || isActionLocked || isCandidatesBusy;
+
+  const displayedError = localError ?? activeLock?.errorMessage ?? null;
+  const displayedHint = localHint ?? activeLock?.hint ?? null;
 
   const engineers = useMemo(() => {
     const list = candidatesQuery.data ?? [];
@@ -150,28 +185,35 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
   };
 
   const handleSelectCandidate = (engineerId: number) => {
-    if (submittingRef.current || assignMutation.isPending || isActionLocked) {
+    if (submittingRef.current || assignMutation.isPending || isInteractionBlocked) {
       return;
     }
     setSelectedId(engineerId);
-    setValidationError(null);
-    setRecoveryHint(null);
+    setLocalError(null);
+    setLocalHint(null);
   };
 
   const handleConfirm = async () => {
-    if (!ticket || submittingRef.current || assignMutation.isPending || isActionLocked) {
+    if (
+      !ticket ||
+      !lockKey ||
+      submittingRef.current ||
+      assignMutation.isPending ||
+      isInteractionBlocked
+    ) {
       return;
     }
     if (selectedId === null) {
-      setValidationError(t('coord:assign.notSelected'));
+      setLocalError(t('coord:assign.notSelected'));
       return;
     }
 
     const submittingTicketId = ticket.id;
+    const submittingLockKey = lockKey;
     submittingRef.current = true;
     setIsSubmittingState(true);
-    setValidationError(null);
-    setRecoveryHint(null);
+    setLocalError(null);
+    setLocalHint(null);
 
     try {
       const updated = await assignMutation.mutateAsync({
@@ -179,6 +221,15 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
         input: { engineer_id: selectedId },
       });
       void qc.invalidateQueries({ queryKey: ['tickets', 'engineerActiveCounts'] });
+
+      setTicketLocks((prev) => {
+        if (!(submittingLockKey in prev)) {
+          return prev;
+        }
+        const next = { ...prev };
+        delete next[submittingLockKey];
+        return next;
+      });
 
       if (updated.engineer_id !== null && updated.engineer_name !== null) {
         notifyDemoAction({
@@ -207,11 +258,21 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
       }
       const status = err instanceof ApiRequestError ? err.status : null;
       const code = err instanceof ApiRequestError ? err.code : 'UNKNOWN';
-      setValidationError(t(`errors:${code}`, { defaultValue: t('errors:UNKNOWN') }));
+      const errorMessage = t(`errors:${code}`, { defaultValue: t('errors:UNKNOWN') });
+      setLocalError(errorMessage);
 
       if (status === 409 || status === 404) {
-        setSubmitLockReason('stale');
-        setRecoveryHint(t('coord:assign.staleTicketNotice'));
+        const hint = t('coord:assign.staleTicketNotice');
+        setLocalHint(hint);
+        setTicketLocks((prev) => ({
+          ...prev,
+          [submittingLockKey]: {
+            reason: 'stale',
+            lockedAt: Date.now(),
+            errorMessage,
+            hint,
+          },
+        }));
         void Promise.all([
           qc.invalidateQueries({ queryKey: ['tickets', 'getTicket'] }),
           qc.invalidateQueries({ queryKey: ['tickets', 'listTickets'] }),
@@ -219,12 +280,50 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
           qc.invalidateQueries({ queryKey: ['tickets', 'engineerActiveCounts'] }),
         ]);
       } else if (status === 422) {
+        const hint = t('coord:assign.reselectAssignee');
+        const reloadStamp = Date.now();
         setSelectedId(null);
-        setRecoveryHint(t('coord:assign.reselectAssignee'));
-        void Promise.all([candidatesQuery.refetch(), countsQuery.refetch()]);
+        setLocalHint(hint);
+        setTicketLocks((prev) => ({
+          ...prev,
+          [submittingLockKey]: {
+            reason: 'reloading',
+            lockedAt: reloadStamp,
+            errorMessage,
+            hint,
+          },
+        }));
+        void Promise.all([candidatesQuery.refetch(), countsQuery.refetch()]).then(
+          ([candResult]) => {
+            if (candResult.status === 'success') {
+              setTicketLocks((prev) => {
+                const current = prev[submittingLockKey];
+                if (
+                  !current ||
+                  current.reason !== 'reloading' ||
+                  current.lockedAt !== reloadStamp
+                ) {
+                  return prev;
+                }
+                const next = { ...prev };
+                delete next[submittingLockKey];
+                return next;
+              });
+            }
+          },
+        );
       } else if (status === 403) {
-        setSubmitLockReason('forbidden');
-        setRecoveryHint(t('coord:assign.forbiddenNotice'));
+        const hint = t('coord:assign.forbiddenNotice');
+        setLocalHint(hint);
+        setTicketLocks((prev) => ({
+          ...prev,
+          [submittingLockKey]: {
+            reason: 'forbidden',
+            lockedAt: Date.now(),
+            errorMessage,
+            hint,
+          },
+        }));
       }
     } finally {
       submittingRef.current = false;
@@ -259,11 +358,11 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
           placeholder={t('coord:assign.searchPlaceholder')}
           leftSection={<IconSearch size={16} aria-hidden="true" />}
           value={search}
-          disabled={isSubmitting || isActionLocked}
+          disabled={isInteractionBlocked}
           onChange={(e) => setSearch(e.currentTarget.value)}
         />
 
-        {validationError ? (
+        {displayedError ? (
           <Alert
             role="alert"
             icon={<IconAlertCircle size={16} aria-hidden="true" />}
@@ -280,11 +379,11 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
           >
             <Stack gap="xs">
               <Text size="sm" c={dangerToken.textColor}>
-                {validationError}
+                {displayedError}
               </Text>
-              {recoveryHint ? (
+              {displayedHint ? (
                 <Text size="xs" c={dangerToken.textColor}>
-                  {recoveryHint}
+                  {displayedHint}
                 </Text>
               ) : null}
             </Stack>
@@ -330,7 +429,18 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
           <ErrorState
             error={candidatesQuery.error}
             onRetry={() => {
-              void candidatesQuery.refetch();
+              void candidatesQuery.refetch().then((res) => {
+                if (res.status === 'success' && lockKey) {
+                  setTicketLocks((prev) => {
+                    if (prev[lockKey]?.reason !== 'reloading') {
+                      return prev;
+                    }
+                    const next = { ...prev };
+                    delete next[lockKey];
+                    return next;
+                  });
+                }
+              });
             }}
           />
         ) : engineers.length === 0 ? (
@@ -362,7 +472,7 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
                       key={eng.id}
                       data-engineer-username={eng.username}
                       data-engineer-id={eng.id}
-                      disabled={isSubmitting || isActionLocked}
+                      disabled={isInteractionBlocked}
                       onClick={() => handleSelectCandidate(eng.id)}
                       style={{
                         display: 'block',
@@ -375,14 +485,14 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
                         border: `${tokens.components.divider.height} solid ${
                           isSelected ? tokens.colors.primary : tokens.colors.border
                         }`,
-                        opacity: isSubmitting || isActionLocked ? 0.7 : 1,
+                        opacity: isInteractionBlocked ? 0.7 : 1,
                       }}
                     >
                       <Group justify="space-between" align="center" wrap="nowrap" gap="sm">
                         <Group gap="sm" wrap="nowrap" style={{ minWidth: 0 }}>
                           <Radio
                             checked={isSelected}
-                            disabled={isSubmitting || isActionLocked}
+                            disabled={isInteractionBlocked}
                             onChange={() => handleSelectCandidate(eng.id)}
                             tabIndex={-1}
                             aria-hidden="true"
@@ -442,7 +552,7 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
           </Button>
           <Button
             loading={isSubmitting}
-            disabled={isSubmitting || isActionLocked}
+            disabled={isInteractionBlocked}
             className="vpm-touch-control"
             onClick={() => {
               void handleConfirm();
