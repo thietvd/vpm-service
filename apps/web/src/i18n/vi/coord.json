@@ -185,7 +185,8 @@
     "faultLevels": {
       "1": "Mức 1 – Nghiêm trọng",
       "2": "Mức 2 – Cao",
-      "3": "Mức 3 – Bình thường"
+      "3": "Mức 3 – Bình thường",
+      "4": "Mức 4 – Thấp"
     },
     "invalidId": "Mã ticket không hợp lệ."
   },

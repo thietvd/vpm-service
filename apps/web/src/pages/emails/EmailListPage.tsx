@@ -12,6 +12,7 @@ import {
   Title,
 } from '@mantine/core';
 import { EMAIL_STATES, type EmailState } from '@vpm/shared';
+import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router';
 import { EmptyState } from '../../components/EmptyState';
@@ -103,6 +104,23 @@ export function EmailListPage() {
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const dash = t('ticket:emptyValue');
 
+  useEffect(() => {
+    if (!data || page <= totalPages) {
+      return;
+    }
+    const params = new URLSearchParams();
+    if (stateFilter) {
+      params.set('state', stateFilter);
+    }
+    if (totalPages > 1) {
+      params.set('page', String(totalPages));
+    }
+    if (pageSize !== DEFAULT_PAGE_SIZE) {
+      params.set('page_size', String(pageSize));
+    }
+    setSearchParams(params, { replace: true });
+  }, [data, page, totalPages, stateFilter, pageSize, setSearchParams]);
+
   return (
     <Stack gap="lg">
       <Group justify="space-between" align="flex-start" wrap="wrap" gap="md">
@@ -189,25 +207,50 @@ export function EmailListPage() {
             overflow: 'hidden',
           }}
         >
-          <Table.ScrollContainer minWidth={780}>
-            <Table highlightOnHover verticalSpacing="sm">
+          <Table.ScrollContainer minWidth={860}>
+            <Table highlightOnHover verticalSpacing="sm" horizontalSpacing="md">
               <Table.Thead
                 style={{ backgroundColor: tokens.components['table-header'].backgroundColor }}
               >
                 <Table.Tr>
-                  <Table.Th style={{ color: tokens.components['table-header'].textColor }}>
+                  <Table.Th
+                    style={{
+                      color: tokens.components['table-header'].textColor,
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
                     {t('email:columns.receivedAt')}
                   </Table.Th>
-                  <Table.Th style={{ color: tokens.components['table-header'].textColor }}>
+                  <Table.Th
+                    style={{
+                      color: tokens.components['table-header'].textColor,
+                      minWidth: '12rem',
+                    }}
+                  >
                     {t('email:columns.sender')}
                   </Table.Th>
-                  <Table.Th style={{ color: tokens.components['table-header'].textColor }}>
+                  <Table.Th
+                    style={{
+                      color: tokens.components['table-header'].textColor,
+                      minWidth: '22rem',
+                    }}
+                  >
                     {t('email:columns.subject')}
                   </Table.Th>
-                  <Table.Th style={{ color: tokens.components['table-header'].textColor }}>
+                  <Table.Th
+                    style={{
+                      color: tokens.components['table-header'].textColor,
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
                     {t('email:columns.state')}
                   </Table.Th>
-                  <Table.Th style={{ color: tokens.components['table-header'].textColor }}>
+                  <Table.Th
+                    style={{
+                      color: tokens.components['table-header'].textColor,
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
                     {t('email:columns.ticket')}
                   </Table.Th>
                 </Table.Tr>
@@ -225,16 +268,21 @@ export function EmailListPage() {
                       >
                         {formatVnDateTime(item.received_at, dash)}
                       </Table.Td>
-                      <Table.Td>
+                      <Table.Td style={{ minWidth: '12rem' }}>
                         <Text
                           size="sm"
-                          style={{ fontFamily: tokens.typography['code-sm'].fontFamily }}
+                          style={{
+                            fontFamily: tokens.typography['code-sm'].fontFamily,
+                            overflowWrap: 'anywhere',
+                          }}
                         >
                           {item.sender}
                         </Text>
                       </Table.Td>
-                      <Table.Td>
-                        <Text size="sm">{item.subject}</Text>
+                      <Table.Td style={{ minWidth: '22rem' }}>
+                        <Text size="sm" style={{ lineHeight: 1.45 }}>
+                          {item.subject}
+                        </Text>
                       </Table.Td>
                       <Table.Td style={{ whiteSpace: 'nowrap', width: '1%' }}>
                         <Badge

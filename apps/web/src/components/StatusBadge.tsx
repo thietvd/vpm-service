@@ -38,6 +38,18 @@ export function StatusBadge({ status }: StatusBadgeProps) {
           lineHeight: styleToken.typography.lineHeight,
           borderRadius: styleToken.rounded,
           textTransform: 'none',
+          overflow: 'visible',
+          height: 'auto',
+          minHeight: 'var(--badge-height)',
+          width: 'fit-content',
+          maxWidth: '100%',
+          paddingBlock: tokens.spacing.xs,
+        },
+        label: {
+          overflow: 'visible',
+          textOverflow: 'clip',
+          whiteSpace: 'normal',
+          textAlign: 'center',
         },
       }}
     >

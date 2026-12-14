@@ -231,6 +231,17 @@ export function TicketListPage() {
   const dash = t('ticket:emptyValue');
   const showCol = (col: ColumnKey) => visibleCols.includes(col);
 
+  useEffect(() => {
+    if (!ticketsQuery.data || page <= totalPages) {
+      return;
+    }
+    const next: TicketQuery = { ...query, page: totalPages };
+    if (totalPages <= 1) {
+      delete next.page;
+    }
+    setSearchParams(toSearchParams(next), { replace: true });
+  }, [ticketsQuery.data, page, totalPages, query, setSearchParams]);
+
   return (
     <Stack gap="lg">
       <Group justify="space-between" align="flex-start" wrap="wrap" gap="md">
