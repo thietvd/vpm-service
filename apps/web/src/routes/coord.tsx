@@ -1,30 +1,34 @@
 import type { RouteObject } from 'react-router';
-import { PlaceholderPage } from '../pages/PlaceholderPage';
+import { EmailListPage } from '../pages/emails/EmailListPage';
+import { HomePage } from '../pages/home/HomePage';
+import { TicketCreatePage } from '../pages/tickets/TicketCreatePage';
+import { TicketDetailPage } from '../pages/tickets/TicketDetailPage';
+import { TicketListPage } from '../pages/tickets/TicketListPage';
 
 export const coordRoutes: RouteObject[] = [
   {
     path: '/',
-    element: <PlaceholderPage titleKey="nav:home" />,
+    element: <HomePage />,
     handle: { titleKey: 'nav:home' },
   },
   {
     path: '/hop-thu',
-    element: <PlaceholderPage titleKey="nav:inbox" />,
+    element: <EmailListPage />,
     handle: { titleKey: 'nav:inbox' },
   },
   {
     path: '/ticket',
-    element: <PlaceholderPage titleKey="nav:tickets" />,
+    element: <TicketListPage />,
     handle: { titleKey: 'nav:tickets' },
   },
   {
     path: '/ticket/moi',
-    element: <PlaceholderPage titleKey="nav:ticketNew" />,
+    element: <TicketCreatePage />,
     handle: { titleKey: 'nav:ticketNew' },
   },
   {
     path: '/ticket/:id',
-    element: <PlaceholderPage titleKey="nav:ticketDetail" />,
+    element: <TicketDetailPage />,
     handle: { titleKey: 'nav:ticketDetail' },
   },
 ];
