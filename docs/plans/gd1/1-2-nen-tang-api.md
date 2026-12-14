@@ -2,7 +2,7 @@
 
 > **Cách thực hiện:** mỗi task là một issue GitHub (nhãn `gđ1` + độ khó), giao worker agy qua Orca theo bảng ở mục [Giao việc](#giao-việc) cuối file. Worker đọc `AGENTS.md`, làm theo đúng task trong issue (đọc cả mục Quyết định kỹ thuật, Ràng buộc chung, Điểm cần soát), viết kiểm thử trước. Tiến độ theo dõi trên issue, không đánh dấu trong file này.
 
-**Mục tiêu:** dựng `apps/api` (NestJS + PostgreSQL) với đủ API và CSDL của M1 Nền tảng, M2 Khách hàng, M3 Thiết bị, M4 SLA và lịch; mọi API phân quyền ở máy chủ theo vai trò × trạm × nhóm KTV và mọi thao tác ghi có nhật ký. Giao diện web của các màn hình GĐ1 làm ở đợt 1.3.
+**Mục tiêu:** dựng `apps/api` (NestJS + PostgreSQL) với đủ API và CSDL của M1 Nền tảng, M2 Khách hàng, M3 Thiết bị, M4 SLA và lịch; mọi API phân quyền ở máy chủ theo vai trò × trạm × nhóm KTV và mọi thao tác ghi có nhật ký. Giao diện web của các màn hình GĐ1 làm ở đợt 1.4 (đợt 1.3 làm khung web và bản mẫu).
 
 **Kiến trúc:** một ứng dụng NestJS, mỗi module đặc tả một thư mục `src/modules/mN-…` (kiến trúc mục 3), Drizzle ORM truy cập CSDL, migration là tệp SQL trong `apps/api/src/migrations/`. Kiểm thử chạy cả ứng dụng thật với CSDL PGlite (PostgreSQL chạy trong tiến trình, không cần cài) và một job CI chạy lại trên PostgreSQL 17 thật. Schema kiểm đầu vào (zod) đặt ở `packages/shared` để web dùng lại.
 
@@ -399,7 +399,7 @@ Trưởng nhóm chốt, khác cột Quyền 9.2 có lý do: `COORD` có `custome
 
 ## Để lại cho đợt sau
 
-- **Đợt 1.3 – giao diện web GĐ1:** 15 màn hình `AUTH-01`, `AUTH-02`, `AD-01` … `AD-06`, `CU-01`, `CU-02`, `EQ-01` … `EQ-03`, `SLA-01`, `SLA-02`; tệp ngôn ngữ vi/en (FR-M1-07), dịch mã lỗi API.
+- **Đợt 1.4 – giao diện web GĐ1** (chuyển từ đợt 1.3 ngày 14/12/2026; đợt 1.3 làm khung web và bản mẫu, xem [1-3-khung-web-ban-mau.md](1-3-khung-web-ban-mau.md)): 15 màn hình `AUTH-01`, `AUTH-02`, `AD-01` … `AD-06`, `CU-01`, `CU-02`, `EQ-01` … `EQ-03`, `SLA-01`, `SLA-02`; tệp ngôn ngữ vi/en (FR-M1-07), dịch mã lỗi API.
 - **GĐ2–GĐ3:** `Idempotency-Key` cho API tạo mới (đặc tả 9.1, chủ yếu cho app mạng yếu); quyền ticket của `ENG`/`TEAM_LEAD`; phạm vi ticket `TEAM_LEAD`; xem nhật ký theo phạm vi nhóm/ticket cho `TEAM_LEAD`, `ENG` (9.2, `TK-03`); khởi tạo các danh mục ticket mục 7 (loại dịch vụ, mức lỗi, tình trạng dịch vụ, trạng thái giải pháp, nguyên nhân lỗi, loại lỗi cấp 1–2, gợi ý lý do tạm dừng D15, mức hài lòng, trạng thái chứng từ giấy); thêm khóa cấu hình hệ thống của các giai đoạn đó (cửa sổ `CANH_BAO_LAP` D20, khung giờ D32, thời hạn lưu D33, ngưỡng cảnh báo 11.4, kênh thông báo).
 - **Sau đợt 1.2:** cảnh báo chất lượng danh mục Terminal No. (FR-M3-08, P2); tìm kiếm không phân biệt dấu tiếng Việt (cần extension `unaccent`); giới hạn tần suất đăng nhập dùng chung nhiều tiến trình API (bản đợt 1.2 giữ trong bộ nhớ một tiến trình).
 
