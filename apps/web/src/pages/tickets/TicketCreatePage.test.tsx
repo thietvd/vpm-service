@@ -330,6 +330,54 @@ describe('TicketCreatePage (M2 paginated search, M3 length/400 mapping, M7 no de
     expect(screen.queryByText(/ATM-001/)).toBeNull();
   });
 
+  it('R3: blocks saving A after typing terminal B and tabbing out, then posts only the selected B', async () => {
+    const bodies: unknown[] = [];
+    server.use(
+      mswHttp.get('*/api/v1/equipment', ({ request }) => {
+        const terminal = new URL(request.url).searchParams.get('terminal_no');
+        return HttpResponse.json({
+          total: 1,
+          items: [terminal === EQ_PAGE2.terminal_no ? EQ_PAGE2 : EQ_PAGE1],
+        });
+      }),
+      mswHttp.post('*/api/v1/tickets', async ({ request }) => {
+        bodies.push(await request.json());
+        return HttpResponse.json({ id: 42, ticket_no: 'VPM-20261214-0042' }, { status: 201 });
+      }),
+    );
+
+    renderCreatePage();
+    const combobox = await screen.findByRole<HTMLInputElement>('combobox', { name: 'Thiết bị' });
+    fireEvent.click(screen.getByRole('radio', { name: /Terminal/i }));
+    combobox.focus();
+    fireEvent.click(await screen.findByText(/ATM-001/));
+    expect(combobox.value).toContain(EQ_PAGE1.serial_no);
+    const contact = screen.getByRole('textbox', { name: 'Người liên hệ' });
+    fireEvent.change(contact, { target: { value: 'Cán bộ A' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Mô tả lỗi' }), {
+      target: { value: 'Máy báo lỗi' },
+    });
+
+    combobox.focus();
+    fireEvent.change(combobox, { target: { value: EQ_PAGE2.terminal_no } });
+    await screen.findByText(/ATM-021/);
+    fireEvent.keyDown(combobox, { key: 'Tab', code: 'Tab' });
+    contact.focus();
+    expect(combobox.value).toBe(EQ_PAGE2.terminal_no);
+    const save = screen.getByRole('button', { name: 'Lưu ticket' });
+    fireEvent.click(save);
+    const error = await screen.findByText(coordVi.create.errors.equipment_id);
+    expect(error.getAttribute('data-field-error')).toBe('equipment_id');
+    expect(bodies).toHaveLength(0);
+
+    combobox.focus();
+    fireEvent.click(await screen.findByText(/ATM-021/));
+    expect(combobox.value).toContain(EQ_PAGE2.serial_no);
+    fireEvent.click(save);
+    await screen.findByTestId('created-detail');
+    expect(bodies).toEqual([expect.objectContaining({ equipment_id: EQ_PAGE2.id })]);
+  });
+
   it('R2-Bug3: preserves search term on Tab blur and paginates within the same query on Enter', async () => {
     const requestedUrls: URL[] = [];
     server.use(

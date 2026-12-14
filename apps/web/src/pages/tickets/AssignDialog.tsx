@@ -16,8 +16,9 @@ import { notifications } from '@mantine/notifications';
 import { IconAlertCircle, IconSearch } from '@tabler/icons-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiRequestError, getTicket, listTickets } from '@vpm/api-client';
+import type { MeDto } from '@vpm/shared';
 import { OVERDUE_STATUSES } from '@vpm/ticket-rules';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { http } from '../../api/http';
 import { EmptyState } from '../../components/EmptyState';
@@ -42,11 +43,30 @@ export interface AssignDialogProps {
   ticket: AssignDialogTicket | null;
 }
 
-interface TicketLockState {
-  reason: 'stale' | 'forbidden' | 'reloading';
+interface StaleTicketLock {
   lockedAt: number;
   errorMessage: string;
   hint: string;
+}
+
+// SessionProvider giữ nguyên me khi đổi màn và thay me khi xác minh lại phiên.
+const forbiddenAssignments = new WeakMap<MeDto, Map<number, string>>();
+const listeners = new Set<() => void>();
+
+function subscribeForbidden(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function lockForbidden(me: MeDto, ticketId: number, code: string) {
+  const locks = forbiddenAssignments.get(me) ?? new Map<number, string>();
+  locks.set(ticketId, code);
+  forbiddenAssignments.set(me, locks);
+  for (const listener of listeners) {
+    listener();
+  }
 }
 
 // TẠM: đếm số việc đang làm của KTV từ danh sách ticket; GĐ3 chốt endpoint riêng.
@@ -96,7 +116,7 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
   const [localHint, setLocalHint] = useState<string | null>(null);
-  const [ticketLocks, setTicketLocks] = useState<Record<string, TicketLockState>>({});
+  const [ticketLocks, setTicketLocks] = useState<Record<string, StaleTicketLock>>({});
   const [isSubmittingState, setIsSubmittingState] = useState(false);
   const [prevOpenTicketId, setPrevOpenTicketId] = useState<number | null>(null);
 
@@ -124,7 +144,10 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
     ? `${me.id}:${me.roles.join(',')}:${me.stations.all ? 'ALL' : me.stations.ids.join(',')}`
     : 'anon';
   const lockKey = ticket ? `${sessionKey}:${ticket.id}` : null;
-  const rawLock = lockKey ? (ticketLocks[lockKey] ?? null) : null;
+  const staleLock = lockKey ? (ticketLocks[lockKey] ?? null) : null;
+  const forbiddenCode = useSyncExternalStore(subscribeForbidden, () =>
+    me && ticket ? (forbiddenAssignments.get(me)?.get(ticket.id) ?? null) : null,
+  );
 
   const stationId = ticket?.station_id ?? 0;
   const candidatesQuery = useListCandidates({ station_id: stationId }, opened && stationId > 0);
@@ -137,26 +160,34 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
   const verifyTicketQuery = useQuery({
     queryKey: ['tickets', 'getTicket', me?.id ?? null, ticket?.id ?? null],
     queryFn: ({ signal }) => getTicket(http, ticket!.id, signal),
-    enabled: me !== null && ticket !== null && rawLock?.reason === 'stale',
+    enabled: me !== null && ticket !== null && staleLock !== null,
     retry: false,
     staleTime: 0,
   });
 
   const isStaleVerifiedAssignable =
-    rawLock?.reason === 'stale' &&
+    staleLock !== null &&
     verifyTicketQuery.isSuccess &&
     !verifyTicketQuery.isFetching &&
-    verifyTicketQuery.dataUpdatedAt > rawLock.lockedAt &&
+    verifyTicketQuery.dataUpdatedAt > staleLock.lockedAt &&
     me !== null &&
     getTicketCoordinatorActions(verifyTicketQuery.data, me).canAssign;
 
-  const activeLock = isStaleVerifiedAssignable ? null : rawLock;
+  const activeLock =
+    forbiddenCode !== null
+      ? {
+          errorMessage: t(`errors:${forbiddenCode}`, { defaultValue: t('errors:UNKNOWN') }),
+          hint: t('coord:assign.forbiddenNotice'),
+        }
+      : isStaleVerifiedAssignable
+        ? null
+        : staleLock;
 
   const assignMutation = useAssignTicket();
   const isSubmitting = isSubmittingState || assignMutation.isPending;
   const isActionLocked = activeLock !== null;
-  const isCandidatesBusy =
-    activeLock?.reason === 'reloading' || candidatesQuery.isFetching || candidatesQuery.isError;
+  // Sau 422, cả tải lại tự động khi mở hộp và Thử lại đều dùng truy vấn của trạm hiện tại.
+  const isCandidatesBusy = !candidatesQuery.isSuccess || candidatesQuery.fetchStatus !== 'idle';
   const isInteractionBlocked = isSubmitting || isActionLocked || isCandidatesBusy;
 
   const displayedError = localError ?? activeLock?.errorMessage ?? null;
@@ -215,13 +246,7 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
     setLocalError(null);
     setLocalHint(null);
 
-    try {
-      const updated = await assignMutation.mutateAsync({
-        id: submittingTicketId,
-        input: { engineer_id: selectedId },
-      });
-      void qc.invalidateQueries({ queryKey: ['tickets', 'engineerActiveCounts'] });
-
+    const clearStaleLock = () => {
       setTicketLocks((prev) => {
         if (!(submittingLockKey in prev)) {
           return prev;
@@ -230,6 +255,15 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
         delete next[submittingLockKey];
         return next;
       });
+    };
+
+    try {
+      const updated = await assignMutation.mutateAsync({
+        id: submittingTicketId,
+        input: { engineer_id: selectedId },
+      });
+      void qc.invalidateQueries({ queryKey: ['tickets', 'engineerActiveCounts'] });
+      clearStaleLock();
 
       if (updated.engineer_id !== null && updated.engineer_name !== null) {
         notifyDemoAction({
@@ -253,11 +287,16 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
         onClose();
       }
     } catch (err: unknown) {
+      const status = err instanceof ApiRequestError ? err.status : null;
+      const code = err instanceof ApiRequestError ? err.code : 'UNKNOWN';
+      if (status === 403 && me) {
+        clearStaleLock();
+        lockForbidden(me, submittingTicketId, code);
+        return;
+      }
       if (activeTicketIdRef.current !== submittingTicketId) {
         return;
       }
-      const status = err instanceof ApiRequestError ? err.status : null;
-      const code = err instanceof ApiRequestError ? err.code : 'UNKNOWN';
       const errorMessage = t(`errors:${code}`, { defaultValue: t('errors:UNKNOWN') });
       setLocalError(errorMessage);
 
@@ -267,7 +306,6 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
         setTicketLocks((prev) => ({
           ...prev,
           [submittingLockKey]: {
-            reason: 'stale',
             lockedAt: Date.now(),
             errorMessage,
             hint,
@@ -280,50 +318,11 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
           qc.invalidateQueries({ queryKey: ['tickets', 'engineerActiveCounts'] }),
         ]);
       } else if (status === 422) {
-        const hint = t('coord:assign.reselectAssignee');
-        const reloadStamp = Date.now();
+        clearStaleLock();
         setSelectedId(null);
-        setLocalHint(hint);
-        setTicketLocks((prev) => ({
-          ...prev,
-          [submittingLockKey]: {
-            reason: 'reloading',
-            lockedAt: reloadStamp,
-            errorMessage,
-            hint,
-          },
-        }));
-        void Promise.all([candidatesQuery.refetch(), countsQuery.refetch()]).then(
-          ([candResult]) => {
-            if (candResult.status === 'success') {
-              setTicketLocks((prev) => {
-                const current = prev[submittingLockKey];
-                if (
-                  !current ||
-                  current.reason !== 'reloading' ||
-                  current.lockedAt !== reloadStamp
-                ) {
-                  return prev;
-                }
-                const next = { ...prev };
-                delete next[submittingLockKey];
-                return next;
-              });
-            }
-          },
-        );
-      } else if (status === 403) {
-        const hint = t('coord:assign.forbiddenNotice');
-        setLocalHint(hint);
-        setTicketLocks((prev) => ({
-          ...prev,
-          [submittingLockKey]: {
-            reason: 'forbidden',
-            lockedAt: Date.now(),
-            errorMessage,
-            hint,
-          },
-        }));
+        setLocalHint(t('coord:assign.reselectAssignee'));
+        void candidatesQuery.refetch();
+        void countsQuery.refetch();
       }
     } finally {
       submittingRef.current = false;
@@ -429,18 +428,7 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
           <ErrorState
             error={candidatesQuery.error}
             onRetry={() => {
-              void candidatesQuery.refetch().then((res) => {
-                if (res.status === 'success' && lockKey) {
-                  setTicketLocks((prev) => {
-                    if (prev[lockKey]?.reason !== 'reloading') {
-                      return prev;
-                    }
-                    const next = { ...prev };
-                    delete next[lockKey];
-                    return next;
-                  });
-                }
-              });
+              void candidatesQuery.refetch();
             }}
           />
         ) : engineers.length === 0 ? (

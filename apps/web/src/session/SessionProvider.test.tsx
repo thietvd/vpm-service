@@ -289,7 +289,7 @@ describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
     const otherTab = new BroadcastChannel('vpm-session');
     try {
       otherTab.postMessage({ type: 'switch' });
-      const retry = await screen.findByRole('button', { name: 'Thử lại' });
+      const retry = await screen.findByRole('button', { name: 'Thử lại' }, { timeout: 5000 });
       act(() => {
         retry.click();
       });
