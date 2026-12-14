@@ -140,6 +140,25 @@ Không có trong bản này: TK-05 (hủy), TK-11, EM-02 đến EM-05, kho, tài
 8. **Đưa lên mạng.** Kế hoạch chỉ chuẩn bị cấu hình: `_headers`, thẻ `noindex`, lệnh build, hướng dẫn tạo project Pages và Access. Việc tạo project, triển khai và nhập danh sách email do trưởng nhóm làm khi chủ dự án đồng ý và đưa danh sách.
 9. **Phạm vi theo trạm vẫn thực thi trong giả lập.** Điều phối viên Miền Bắc chỉ thấy ticket, KTV, thư của Miền Bắc; quản trị thấy cả 3 trạm. Không có tài khoản `TEAM_LEAD` trong bản này.
 
+## 8b. Tham khảo (tra 14/12/2026)
+
+Nguyên tắc chung: chỉ học cách bố trí, không làm giống hệt một sản phẩm nào. Mã có giấy phép MIT thì được chép một phần, ghi nguồn trong PR và đầu tệp. Mã AGPL hoặc giấy phép không rõ thì chỉ xem, không chép dòng nào.
+
+| Nguồn | Giấy phép, độ sôi động | Mượn gì | Không mượn |
+|---|---|---|---|
+| [mantinedev/ui.mantine.dev](https://github.com/mantinedev/ui.mantine.dev): bộ khối giao diện chính thức của Mantine | MIT; ~4k sao; cập nhật 12/2026 | Mã khối có sẵn: menu trái, thanh đầu trang, trang đăng nhập, ô thống kê, bảng. **Nguồn chép mã chính** vì cùng thư viện, cùng phiên bản | – |
+| [design-sparx/mantine-analytics-dashboard](https://github.com/design-sparx/mantine-analytics-dashboard): mẫu trang quản trị | MIT; ~400 sao; cập nhật 12/2026; Mantine 9 | Bố cục khung trang quản trị, cách xếp widget và biểu đồ trang chủ | Phần Next.js (mình dùng Vite); màu và kiểu dáng của mẫu |
+| [frappe/helpdesk](https://github.com/frappe/helpdesk): hệ thống helpdesk | AGPL-3.0; ~3,5k sao; viết bằng Vue | Chỉ xem cách trình bày: danh sách ticket có bộ lọc lưu được, trang chi tiết chia khối, dòng thời gian nhật ký | Không chép mã (AGPL) |
+| [zammad/zammad](https://github.com/zammad/zammad): hệ thống helpdesk | AGPL-3.0; ~6k sao | Chỉ xem: màn chi tiết ticket có cột thông tin bên phải, giao việc ngay trên ticket | Không chép mã (AGPL) |
+| Ứng dụng quản lý dịch vụ hiện trường (sản phẩm thương mại, xem ảnh công khai) | – | Chỉ học mẫu chung của loại ứng dụng này: danh sách việc dạng thẻ, một nút lớn cho bước tiếp theo, danh mục việc cần làm, ký tay toàn màn hình | Không lấy giao diện của sản phẩm cụ thể nào |
+
+Đã loại:
+- `@refinedev/mantine` (khung trang quản trị Refine): chỉ hỗ trợ Mantine 5, trong khi Mantine hiện ở bản 9.
+- Peppermint, Chatwoot: giấy phép không theo chuẩn.
+- Các kho quản lý dịch vụ hiện trường mã nguồn mở: quá nhỏ, ít người dùng.
+
+Phiên bản: dùng Mantine bản mới nhất lúc dựng (hiện là 9.x).
+
 ## 9. Để người làm tự quyết
 
 - Bố cục từng màn trong khuôn khổ đặc tả và `DESIGN.md`.
