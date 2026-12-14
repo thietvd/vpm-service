@@ -1,0 +1,1026 @@
+import {
+  Alert,
+  Badge,
+  Box,
+  Button,
+  Card,
+  Divider,
+  Group,
+  Image,
+  Modal,
+  Select,
+  SimpleGrid,
+  Stack,
+  Text,
+  Textarea,
+  TextInput,
+  Title,
+} from '@mantine/core';
+import { useMediaQuery } from '@mantine/hooks';
+import { IconArrowBackUp, IconArrowLeft, IconCircleCheck, IconPencil } from '@tabler/icons-react';
+import { ApiRequestError, type BankTicketView, type SignBankInput } from '@vpm/api-client';
+import {
+  canTransition,
+  missingProcessFields,
+  type RuleActor,
+  type RuleTicket,
+} from '@vpm/ticket-rules';
+import { useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Link, useParams } from 'react-router';
+import { EmptyState } from '../../components/EmptyState';
+import { ErrorState } from '../../components/ErrorState';
+import { LoadingState } from '../../components/LoadingState';
+import { OvertimeBadge } from '../../components/OvertimeBadge';
+import { StatusBadge } from '../../components/StatusBadge';
+import { notifyDemoAction } from '../../demo-bridge';
+import { useRejectBankTicket, useSignBank } from '../../queries/approvals';
+import { useGetBankTicket } from '../../queries/tickets';
+import { useSession } from '../../session/useSession';
+import { tokens } from '../../theme/tokens.gen';
+import { SignaturePad } from '../ktv/SignaturePad';
+import { SignStatusList } from '../ktv/SignStatusList';
+import { formatVnDate, formatVnDateTime } from '../tickets/format';
+
+interface ValidationIssue {
+  path?: Array<string | number>;
+  code?: string;
+}
+
+function extractFieldErrors(error: unknown, fallbackMsg: string): Record<string, string> {
+  if (!(error instanceof ApiRequestError) || error.code !== 'VALIDATION_FAILED') {
+    return {};
+  }
+  const issues = error.details?.['issues'];
+  if (!Array.isArray(issues)) {
+    return {};
+  }
+  const map: Record<string, string> = {};
+  for (const raw of issues as ValidationIssue[]) {
+    const field = raw.path?.[0];
+    if (typeof field === 'string' && !(field in map)) {
+      map[field] = fallbackMsg;
+    }
+  }
+  return map;
+}
+
+function isTemporaryReloadError(error: Error): boolean {
+  if (error instanceof ApiRequestError) {
+    return error.status === 408 || (error.status >= 500 && error.status < 600);
+  }
+  return error instanceof TypeError || error.name === 'TimeoutError' || error.name === 'AbortError';
+}
+
+function InfoField({ label, value }: { label: string; value: string }) {
+  return (
+    <Stack gap={2}>
+      <Text size="xs" fw={tokens.typography['label-sm'].fontWeight} c={tokens.colors.muted}>
+        {label}
+      </Text>
+      <Text fz={tokens.typography['body-lg'].fontSize} c={tokens.colors.text}>
+        {value}
+      </Text>
+    </Stack>
+  );
+}
+
+export function BankSignDetailPage() {
+  const { t } = useTranslation(['bank', 'coord', 'ticket', 'errors', 'common', 'demo']);
+  const { me, roles } = useSession();
+  const { id } = useParams();
+  const isMobile = useMediaQuery('(max-width: 767px)');
+
+  const parsedId = id && /^\d+$/.test(id) ? Number(id) : null;
+  const ticketId = parsedId !== null && parsedId > 0 ? parsedId : null;
+
+  // Lock GET /tickets/:id while submitting or after completion so cleanupAfterBankAction never triggers a refetch
+  const [actionLocked, setActionLocked] = useState(false);
+  const [completedView, setCompletedView] = useState<BankTicketView | null>(null);
+  const [visibleTicketId, setVisibleTicketId] = useState<number | null>(null);
+
+  const queryEnabled = ticketId !== null && !actionLocked && completedView === null;
+  const {
+    data: ticket,
+    isPending,
+    isError,
+    error,
+    refetch,
+  } = useGetBankTicket(ticketId, queryEnabled);
+
+  const signMutation = useSignBank();
+  const rejectMutation = useRejectBankTicket();
+
+  // Form fields (mobile-first 16px inputs)
+  const [signerName, setSignerName] = useState('');
+  const [signerPosition, setSignerPosition] = useState('');
+  const [signerPhone, setSignerPhone] = useState(() => t('demo:phone', { defaultValue: '' }));
+  const [satisfaction, setSatisfaction] = useState<string | null>(null);
+  const [customerComment, setCustomerComment] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [bannerError, setBannerError] = useState<string | null>(null);
+
+  // Modals
+  const [signModalOpened, setSignModalOpened] = useState(false);
+  const [rejectModalOpened, setRejectModalOpened] = useState(false);
+  const [rejectReason, setRejectReason] = useState('');
+  const [rejectFieldError, setRejectFieldError] = useState<string | null>(null);
+  const [rejectBannerError, setRejectBannerError] = useState<string | null>(null);
+
+  const idempotencyKeyRef = useRef<string | null>(null);
+
+  const satisfactionOptions = useMemo(
+    () =>
+      (['1', '2', '3', '4', '5'] as const).map((value) => ({
+        value,
+        label: t(`coord:satisfactionLabels.${value}`),
+      })),
+    [t],
+  );
+
+  const inputStyles = useMemo(
+    () => ({
+      input: {
+        fontSize: tokens.typography['body-lg'].fontSize,
+        minHeight: tokens.components['input-ktv'].height,
+      },
+    }),
+    [],
+  );
+
+  const dash = t('ticket:emptyValue');
+
+  if (ticketId === null) {
+    return (
+      <Box w="100%" mx="auto" style={{ maxWidth: tokens.spacing['ktv-column'] }}>
+        <Stack gap="md">
+          <Button
+            component={Link}
+            to="/ky-xac-nhan"
+            variant="default"
+            leftSection={<IconArrowLeft size={18} aria-hidden="true" />}
+            className="vpm-touch-control"
+            style={{ alignSelf: 'flex-start' }}
+          >
+            {t('bank:detail.backToList')}
+          </Button>
+          <Card
+            style={{ backgroundColor: tokens.colors.surface, borderColor: tokens.colors.border }}
+          >
+            <Text size="sm" c={tokens.colors.danger}>
+              {t('bank:detail.invalidId')}
+            </Text>
+          </Card>
+        </Stack>
+      </Box>
+    );
+  }
+
+  // Result view immediately rendered from BankTicketView returned by sign/reject (zero extra GET)
+  if (completedView !== null) {
+    const isSigned = completedView.status === 'SUCCESS';
+    const alertToken = isSigned
+      ? tokens.components['alert-success']
+      : tokens.components['alert-warning'];
+
+    return (
+      <Box w="100%" mx="auto" style={{ maxWidth: tokens.spacing['ktv-column'] }}>
+        <Stack gap="lg" data-testid="bank-sign-result">
+          <Card
+            style={{
+              backgroundColor: tokens.colors.surface,
+              borderColor: tokens.colors.border,
+            }}
+          >
+            <Stack gap="md">
+              <Group justify="space-between" align="center" wrap="wrap" gap="sm">
+                <Text
+                  fz={tokens.typography['headline-md'].fontSize}
+                  fw={tokens.typography['headline-md'].fontWeight}
+                  c={tokens.colors.text}
+                  style={{ fontFeatureSettings: tokens.typography['data-md'].fontFeature }}
+                >
+                  {completedView.ticket_no}
+                </Text>
+                <StatusBadge status={completedView.status} />
+              </Group>
+
+              <Alert
+                role="status"
+                radius="md"
+                icon={<IconCircleCheck size={20} aria-hidden="true" />}
+                styles={{
+                  root: {
+                    backgroundColor: alertToken.backgroundColor,
+                    color: alertToken.textColor,
+                    padding: alertToken.padding,
+                  },
+                  message: {
+                    color: alertToken.textColor,
+                  },
+                  icon: {
+                    color: alertToken.textColor,
+                  },
+                }}
+              >
+                <Stack gap={4}>
+                  <Text fw={tokens.typography['label-md'].fontWeight} c={alertToken.textColor}>
+                    {isSigned
+                      ? t('bank:detail.result.signedTitle')
+                      : t('bank:detail.result.rejectedTitle')}
+                  </Text>
+                  <Text size="sm" c={alertToken.textColor}>
+                    {isSigned
+                      ? t('bank:detail.result.signedDescription', {
+                          ticketNo: completedView.ticket_no,
+                        })
+                      : t('bank:detail.result.rejectedDescription', {
+                          ticketNo: completedView.ticket_no,
+                        })}
+                  </Text>
+                </Stack>
+              </Alert>
+
+              <Button
+                component={Link}
+                to="/ky-xac-nhan"
+                fullWidth
+                className="vpm-touch-control"
+                leftSection={<IconArrowLeft size={18} aria-hidden="true" />}
+              >
+                {t('bank:detail.result.backButton')}
+              </Button>
+            </Stack>
+          </Card>
+        </Stack>
+      </Box>
+    );
+  }
+
+  if (isPending && !ticket) {
+    return (
+      <Box w="100%" mx="auto" style={{ maxWidth: tokens.spacing['ktv-column'] }}>
+        <LoadingState rows={6} />
+      </Box>
+    );
+  }
+
+  const keepForm = isError && visibleTicketId === ticketId && isTemporaryReloadError(error);
+  const nextVisibleId = ticket && (!isError || keepForm) ? ticketId : null;
+  if (nextVisibleId !== visibleTicketId) {
+    setVisibleTicketId(nextVisibleId);
+  }
+
+  if (!ticket || nextVisibleId === null) {
+    return (
+      <Box w="100%" mx="auto" style={{ maxWidth: tokens.spacing['ktv-column'] }}>
+        <Stack gap="md">
+          <Button
+            component={Link}
+            to="/ky-xac-nhan"
+            variant="default"
+            leftSection={<IconArrowLeft size={18} aria-hidden="true" />}
+            className="vpm-touch-control"
+            style={{ alignSelf: 'flex-start' }}
+          >
+            {t('bank:detail.backToList')}
+          </Button>
+          <ErrorState
+            error={error}
+            onRetry={() => {
+              void refetch();
+            }}
+          />
+        </Stack>
+      </Box>
+    );
+  }
+
+  // Evaluate actions strictly via @vpm/ticket-rules (server already scoped BankTicketView to the signer's customer & branch)
+  const effectiveCustomerId = 1;
+  const ruleTicket: RuleTicket = {
+    status: ticket.status,
+    signature_stage: ticket.signature_stage,
+    engineer_id: ticket.engineer_id,
+    station_id: 0,
+    customer_id: effectiveCustomerId,
+    branch_id: null,
+    submission_no: ticket.submission_no,
+    signs: ticket.signs,
+    tms_closed_at: null,
+    missing_fields: missingProcessFields(ticket),
+  };
+
+  const ruleActor: RuleActor = {
+    user_id: me?.id ?? -1,
+    roles,
+    station_ids: [],
+    led_team_engineer_ids: [],
+    customer_id: effectiveCustomerId,
+    branch_ids: 'ALL',
+  };
+
+  const canReject = canTransition(ruleTicket, ruleActor, 'REJECTED').ok;
+  const draftTicketWithApprovalSign: RuleTicket = {
+    ...ruleTicket,
+    signs: [
+      ...ruleTicket.signs,
+      {
+        stage: 'APPROVAL',
+        signer_type: 'CUSTOMER',
+        submission_no: ticket.submission_no,
+        invalidated_at: null,
+      },
+    ],
+  };
+  const canSign = canTransition(draftTicketWithApprovalSign, ruleActor, 'SUCCESS').ok;
+  const anySaving = signMutation.isPending || rejectMutation.isPending;
+
+  const translateApiError = (err: unknown): string => {
+    const code = err instanceof ApiRequestError ? err.code : 'UNKNOWN';
+    return t(`errors:${code}`, { defaultValue: t('errors:UNKNOWN') });
+  };
+
+  const validateBeforeSign = (): boolean => {
+    const errors: Record<string, string> = {};
+    if (signerName.trim().length === 0) {
+      errors['signer_name'] = t('bank:detail.form.signerNameRequired');
+    }
+    if (signerPosition.trim().length === 0) {
+      errors['signer_position'] = t('bank:detail.form.signerPositionRequired');
+    }
+    if (signerPhone.trim().length === 0) {
+      errors['signer_phone'] = t('bank:detail.form.signerPhoneRequired');
+    }
+    setFieldErrors(errors);
+    return Object.keys(errors).length === 0;
+  };
+
+  const handleOpenSignModal = () => {
+    setBannerError(null);
+    if (!validateBeforeSign()) {
+      return;
+    }
+    idempotencyKeyRef.current = null;
+    setSignModalOpened(true);
+  };
+
+  const handleConfirmSign = async (pathD: string) => {
+    setBannerError(null);
+    setFieldErrors({});
+    const commentTrim = customerComment.trim();
+    const input: SignBankInput = {
+      stage: 'APPROVAL',
+      signer_type: 'CUSTOMER',
+      signer_name: signerName.trim(),
+      signer_position: signerPosition.trim(),
+      signer_phone: signerPhone.trim(),
+      path_d: pathD,
+      satisfaction: satisfaction ? Number(satisfaction) : null,
+      customer_review_comment: commentTrim.length > 0 ? commentTrim : null,
+    };
+
+    const idempotencyKey = idempotencyKeyRef.current ?? crypto.randomUUID();
+    idempotencyKeyRef.current = idempotencyKey;
+
+    setActionLocked(true);
+    try {
+      const updated = await signMutation.mutateAsync({
+        id: ticket.id,
+        input,
+        idempotencyKey,
+      });
+      setSignModalOpened(false);
+      setCompletedView(updated);
+      notifyDemoAction({
+        kind: 'SIGNED',
+        ticket_id: updated.id,
+        ticket_no: updated.ticket_no,
+      });
+    } catch (err: unknown) {
+      setActionLocked(false);
+      const fields = extractFieldErrors(err, t('bank:detail.form.fieldInvalid'));
+      if (Object.keys(fields).length > 0) {
+        setFieldErrors(fields);
+        if (!fields['path_d']) {
+          setSignModalOpened(false);
+        }
+      } else {
+        setBannerError(translateApiError(err));
+        setSignModalOpened(false);
+      }
+    }
+  };
+
+  const handleOpenRejectModal = () => {
+    setRejectReason('');
+    setRejectFieldError(null);
+    setRejectBannerError(null);
+    setRejectModalOpened(true);
+  };
+
+  const handleConfirmReject = async () => {
+    setRejectFieldError(null);
+    setRejectBannerError(null);
+    const trimmed = rejectReason.trim();
+
+    setActionLocked(true);
+    try {
+      const updated = await rejectMutation.mutateAsync({
+        id: ticket.id,
+        input: { comment: trimmed.length > 0 ? trimmed : null },
+      });
+      setRejectModalOpened(false);
+      setCompletedView(updated);
+      if (updated.engineer_id !== null && updated.engineer_name !== null) {
+        notifyDemoAction({
+          kind: 'REJECTED',
+          ticket_id: updated.id,
+          ticket_no: updated.ticket_no,
+          engineer_id: updated.engineer_id,
+          engineer_name: updated.engineer_name,
+        });
+      }
+    } catch (err: unknown) {
+      setActionLocked(false);
+      const fields = extractFieldErrors(err, t('bank:detail.form.fieldInvalid'));
+      if (fields['comment']) {
+        setRejectFieldError(fields['comment']);
+      } else {
+        setRejectBannerError(translateApiError(err));
+      }
+    }
+  };
+
+  const primaryToken = tokens.components['button-ktv-primary'];
+
+  return (
+    <Box w="100%" mx="auto" style={{ maxWidth: tokens.spacing['ktv-column'] }}>
+      <Stack gap="md">
+        <Button
+          component={Link}
+          to="/ky-xac-nhan"
+          variant="default"
+          leftSection={<IconArrowLeft size={18} aria-hidden="true" />}
+          className="vpm-touch-control"
+          style={{ alignSelf: 'flex-start' }}
+        >
+          {t('bank:detail.backToList')}
+        </Button>
+
+        {keepForm ? (
+          <ErrorState
+            error={error}
+            onRetry={() => {
+              void refetch();
+            }}
+          />
+        ) : null}
+
+        {/* Header */}
+        <Card
+          style={{
+            backgroundColor: tokens.colors.surface,
+            borderColor: tokens.colors.border,
+          }}
+        >
+          <Stack gap="xs">
+            <Group gap="xs" align="center" wrap="wrap">
+              <Text
+                fz={tokens.typography['headline-md'].fontSize}
+                fw={tokens.typography['headline-md'].fontWeight}
+                c={tokens.colors.text}
+                style={{ fontFeatureSettings: tokens.typography['data-md'].fontFeature }}
+              >
+                {ticket.ticket_no}
+              </Text>
+              <StatusBadge status={ticket.status} />
+              <OvertimeBadge is_overtime={ticket.is_overtime} />
+            </Group>
+            <Text size="sm" c={tokens.colors.muted}>
+              {ticket.customer_name}
+              {' · '}
+              {ticket.branch_name}
+            </Text>
+          </Stack>
+        </Card>
+
+        {/* Equipment & Fault summary (BankTicketView fields only) */}
+        <Card
+          style={{
+            backgroundColor: tokens.colors.surface,
+            borderColor: tokens.colors.border,
+          }}
+        >
+          <Stack gap="md">
+            <Title order={3}>{t('bank:detail.sections.summary')}</Title>
+            <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
+              <InfoField label={t('ticket:fields.branch_address')} value={ticket.branch_address} />
+              <InfoField label={t('ticket:fields.equipment_type')} value={ticket.equipment_type} />
+              <InfoField label={t('ticket:fields.serial_no')} value={ticket.serial_no} />
+              <InfoField
+                label={t('ticket:fields.terminal_no')}
+                value={ticket.terminal_no ?? dash}
+              />
+              <InfoField
+                label={t('ticket:fields.tower')}
+                value={ticket.tower ? t(`coord:towers.${ticket.tower}`) : dash}
+              />
+              <InfoField
+                label={t('ticket:fields.warranty_end')}
+                value={formatVnDate(ticket.warranty_end, dash)}
+              />
+              <InfoField
+                label={t('ticket:fields.ticket_type')}
+                value={t(`coord:ticketTypes.${ticket.ticket_type}`)}
+              />
+              <InfoField
+                label={t('ticket:fields.call_in_time')}
+                value={formatVnDateTime(ticket.call_in_time, dash)}
+              />
+              <InfoField
+                label={t('ticket:fields.contact_name')}
+                value={ticket.contact_name ?? dash}
+              />
+              <InfoField
+                label={t('ticket:fields.contact_phone')}
+                value={ticket.contact_phone ?? dash}
+              />
+            </SimpleGrid>
+            <Divider color={tokens.colors.border} />
+            <InfoField
+              label={t('ticket:fields.fault_description')}
+              value={ticket.fault_description}
+            />
+          </Stack>
+        </Card>
+
+        {/* Processing info */}
+        <Card
+          style={{
+            backgroundColor: tokens.colors.surface,
+            borderColor: tokens.colors.border,
+          }}
+        >
+          <Stack gap="md">
+            <Title order={3}>{t('bank:detail.sections.processing')}</Title>
+            {!ticket.engineer_name &&
+            !ticket.problem_description &&
+            !ticket.service_details &&
+            !ticket.fault_cause &&
+            !ticket.solution_status ? (
+              <EmptyState message={t('bank:detail.emptyProcessing')} />
+            ) : (
+              <Stack gap="sm">
+                <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
+                  <InfoField
+                    label={t('ticket:fields.engineer_name')}
+                    value={ticket.engineer_name ?? dash}
+                  />
+                  <InfoField
+                    label={t('coord:detail.timestamps.completion_time')}
+                    value={formatVnDateTime(ticket.completion_time, dash)}
+                  />
+                  <InfoField
+                    label={t('ticket:fields.fault_cause')}
+                    value={
+                      ticket.fault_cause ? t(`ticket:faultCauses.${ticket.fault_cause}`) : dash
+                    }
+                  />
+                  <InfoField
+                    label={t('ticket:fields.solution_status')}
+                    value={
+                      ticket.solution_status
+                        ? t(`ticket:solutionStatuses.${ticket.solution_status}`)
+                        : dash
+                    }
+                  />
+                </SimpleGrid>
+                <InfoField
+                  label={t('ticket:fields.problem_description')}
+                  value={ticket.problem_description ?? dash}
+                />
+                <InfoField
+                  label={t('ticket:fields.service_details')}
+                  value={ticket.service_details ?? dash}
+                />
+              </Stack>
+            )}
+          </Stack>
+        </Card>
+
+        {/* Parts */}
+        <Card
+          style={{
+            backgroundColor: tokens.colors.surface,
+            borderColor: tokens.colors.border,
+          }}
+        >
+          <Stack gap="md">
+            <Title order={3}>{t('bank:detail.sections.parts')}</Title>
+            {ticket.parts.length === 0 ? (
+              <EmptyState message={t('bank:detail.emptyParts')} />
+            ) : (
+              <Stack gap="sm">
+                {ticket.parts.map((part) => (
+                  <Card
+                    key={part.id}
+                    p="sm"
+                    radius="md"
+                    style={{
+                      backgroundColor: tokens.colors.background,
+                      borderColor: tokens.colors.border,
+                    }}
+                  >
+                    <Group justify="space-between" wrap="wrap" gap="xs">
+                      <Badge
+                        variant="filled"
+                        radius="xl"
+                        styles={{
+                          root: {
+                            backgroundColor:
+                              part.kind === 'REPLACE'
+                                ? tokens.colors['info-soft']
+                                : tokens.colors['warning-soft'],
+                            color:
+                              part.kind === 'REPLACE' ? tokens.colors.info : tokens.colors.warning,
+                            textTransform: 'none',
+                          },
+                        }}
+                      >
+                        {t(`coord:detail.partKinds.${part.kind}`)}
+                      </Badge>
+                      <Text
+                        size="sm"
+                        fw={tokens.typography['label-md'].fontWeight}
+                        style={{ fontFeatureSettings: tokens.typography['data-md'].fontFeature }}
+                      >
+                        {`× ${part.qty}`}
+                      </Text>
+                    </Group>
+                    <Text
+                      size="sm"
+                      fw={tokens.typography['label-md'].fontWeight}
+                      mt={4}
+                      style={{ fontFamily: tokens.typography['code-sm'].fontFamily }}
+                    >
+                      {part.sparepart_code}
+                    </Text>
+                    <Text size="sm" c={tokens.colors.muted}>
+                      {part.description}
+                    </Text>
+                  </Card>
+                ))}
+              </Stack>
+            )}
+          </Stack>
+        </Card>
+
+        {/* Photos */}
+        <Card
+          style={{
+            backgroundColor: tokens.colors.surface,
+            borderColor: tokens.colors.border,
+          }}
+        >
+          <Stack gap="md">
+            <Title order={3}>{t('bank:detail.sections.photos')}</Title>
+            {ticket.files.length === 0 ? (
+              <EmptyState message={t('bank:detail.emptyPhotos')} />
+            ) : (
+              <SimpleGrid cols={{ base: 2, sm: 3 }} spacing="sm">
+                {ticket.files.map((file) => (
+                  <Card
+                    key={file.id}
+                    p="xs"
+                    radius="md"
+                    style={{
+                      backgroundColor: tokens.colors.background,
+                      borderColor: tokens.colors.border,
+                    }}
+                  >
+                    <Image
+                      src={file.url}
+                      alt={t('bank:detail.photoAlt', { id: file.id })}
+                      radius="sm"
+                      h={120}
+                      fit="cover"
+                    />
+                  </Card>
+                ))}
+              </SimpleGrid>
+            )}
+          </Stack>
+        </Card>
+
+        {/* Field signatures (reusing SignStatusList) */}
+        <Card
+          style={{
+            backgroundColor: tokens.colors.surface,
+            borderColor: tokens.colors.border,
+          }}
+        >
+          <Stack gap="md">
+            <Title order={3}>{t('bank:detail.sections.fieldSigns')}</Title>
+            <SignStatusList
+              signatureStage={ticket.signature_stage}
+              signs={ticket.signs}
+              canSignField={false}
+            />
+          </Stack>
+        </Card>
+
+        {/* Bank signer form */}
+        {canSign || canReject ? (
+          <Card
+            style={{
+              backgroundColor: tokens.colors.surface,
+              borderColor: tokens.colors.border,
+            }}
+          >
+            <Stack gap="md">
+              <Title order={3}>{t('bank:detail.sections.bankSign')}</Title>
+
+              {bannerError ? (
+                <Alert
+                  role="alert"
+                  radius="md"
+                  styles={{
+                    root: {
+                      backgroundColor: tokens.components['alert-danger'].backgroundColor,
+                      color: tokens.components['alert-danger'].textColor,
+                      padding: tokens.components['alert-danger'].padding,
+                    },
+                    message: {
+                      color: tokens.components['alert-danger'].textColor,
+                    },
+                  }}
+                >
+                  {bannerError}
+                </Alert>
+              ) : null}
+
+              {canSign ? (
+                <Stack gap="sm">
+                  <TextInput
+                    required
+                    label={t('bank:detail.form.signerNameLabel')}
+                    placeholder={t('bank:detail.form.signerNamePlaceholder')}
+                    value={signerName}
+                    error={fieldErrors['signer_name'] ?? null}
+                    disabled={anySaving}
+                    styles={inputStyles}
+                    onChange={(event) => {
+                      setSignerName(event.currentTarget.value);
+                      idempotencyKeyRef.current = null;
+                      setFieldErrors((prev) => {
+                        const next = { ...prev };
+                        delete next['signer_name'];
+                        return next;
+                      });
+                    }}
+                  />
+
+                  <TextInput
+                    required
+                    label={t('bank:detail.form.signerPositionLabel')}
+                    placeholder={t('bank:detail.form.signerPositionPlaceholder')}
+                    value={signerPosition}
+                    error={fieldErrors['signer_position'] ?? null}
+                    disabled={anySaving}
+                    styles={inputStyles}
+                    onChange={(event) => {
+                      setSignerPosition(event.currentTarget.value);
+                      idempotencyKeyRef.current = null;
+                      setFieldErrors((prev) => {
+                        const next = { ...prev };
+                        delete next['signer_position'];
+                        return next;
+                      });
+                    }}
+                  />
+
+                  <TextInput
+                    required
+                    label={t('bank:detail.form.signerPhoneLabel')}
+                    placeholder={t('bank:detail.form.signerPhonePlaceholder')}
+                    value={signerPhone}
+                    error={fieldErrors['signer_phone'] ?? null}
+                    disabled={anySaving}
+                    styles={inputStyles}
+                    onChange={(event) => {
+                      setSignerPhone(event.currentTarget.value);
+                      idempotencyKeyRef.current = null;
+                      setFieldErrors((prev) => {
+                        const next = { ...prev };
+                        delete next['signer_phone'];
+                        return next;
+                      });
+                    }}
+                  />
+
+                  <Select
+                    clearable
+                    label={t('bank:detail.form.satisfactionLabel')}
+                    placeholder={t('bank:detail.form.satisfactionPlaceholder')}
+                    data={satisfactionOptions}
+                    value={satisfaction}
+                    error={fieldErrors['satisfaction'] ?? null}
+                    disabled={anySaving}
+                    styles={inputStyles}
+                    onChange={(val) => {
+                      setSatisfaction(val);
+                      idempotencyKeyRef.current = null;
+                    }}
+                  />
+
+                  <Textarea
+                    label={t('bank:detail.form.commentLabel')}
+                    placeholder={t('bank:detail.form.commentPlaceholder')}
+                    minRows={2}
+                    autosize
+                    value={customerComment}
+                    error={fieldErrors['customer_review_comment'] ?? null}
+                    disabled={anySaving}
+                    styles={{
+                      input: {
+                        fontSize: tokens.typography['body-lg'].fontSize,
+                      },
+                    }}
+                    onChange={(event) => {
+                      setCustomerComment(event.currentTarget.value);
+                      idempotencyKeyRef.current = null;
+                      setFieldErrors((prev) => {
+                        const next = { ...prev };
+                        delete next['customer_review_comment'];
+                        return next;
+                      });
+                    }}
+                  />
+
+                  <Button
+                    type="button"
+                    fullWidth
+                    radius="lg"
+                    className="vpm-touch-control"
+                    data-testid="bank-sign-open-btn"
+                    leftSection={<IconPencil size={18} aria-hidden="true" />}
+                    disabled={anySaving}
+                    onClick={handleOpenSignModal}
+                    styles={{
+                      root: {
+                        minHeight: primaryToken.height,
+                        height: primaryToken.height,
+                        borderRadius: primaryToken.rounded,
+                        fontSize: primaryToken.typography.fontSize,
+                        fontWeight: primaryToken.typography.fontWeight,
+                      },
+                    }}
+                  >
+                    {t('bank:detail.form.signButton')}
+                  </Button>
+                </Stack>
+              ) : null}
+
+              {canReject ? (
+                <Button
+                  type="button"
+                  fullWidth
+                  variant="outline"
+                  color="red"
+                  className="vpm-touch-control"
+                  data-testid="bank-reject-open-btn"
+                  leftSection={<IconArrowBackUp size={18} aria-hidden="true" />}
+                  disabled={anySaving}
+                  onClick={handleOpenRejectModal}
+                  styles={{
+                    root: {
+                      minHeight: tokens.spacing['touch-target'],
+                    },
+                  }}
+                >
+                  {t('bank:detail.form.rejectButton')}
+                </Button>
+              ) : null}
+            </Stack>
+          </Card>
+        ) : null}
+
+        {/* SignaturePad Modal */}
+        <Modal
+          opened={signModalOpened}
+          fullScreen={Boolean(isMobile)}
+          size="lg"
+          radius={isMobile ? 0 : 'lg'}
+          onClose={() => {
+            if (!signMutation.isPending) {
+              setSignModalOpened(false);
+            }
+          }}
+          closeOnClickOutside={!signMutation.isPending}
+          closeOnEscape={!signMutation.isPending}
+          withCloseButton={!signMutation.isPending}
+          title={t('bank:detail.signModal.title')}
+        >
+          <Stack gap="md">
+            <Text size="sm" c={tokens.colors.muted}>
+              {t('bank:detail.signModal.subtitle', { ticketNo: ticket.ticket_no })}
+            </Text>
+            <SignaturePad
+              submitting={signMutation.isPending}
+              onCancel={() => {
+                if (!signMutation.isPending) {
+                  setSignModalOpened(false);
+                }
+              }}
+              onDone={(pathD) => {
+                void handleConfirmSign(pathD);
+              }}
+            />
+          </Stack>
+        </Modal>
+
+        {/* Reject Modal */}
+        <Modal
+          opened={rejectModalOpened}
+          onClose={() => {
+            if (!rejectMutation.isPending) {
+              setRejectModalOpened(false);
+            }
+          }}
+          closeOnClickOutside={!rejectMutation.isPending}
+          closeOnEscape={!rejectMutation.isPending}
+          withCloseButton={!rejectMutation.isPending}
+          title={t('bank:detail.rejectModal.title')}
+          radius="lg"
+        >
+          <Stack gap="md">
+            <Text size="sm" c={tokens.colors.muted}>
+              {t('bank:detail.rejectModal.subtitle', { ticketNo: ticket.ticket_no })}
+            </Text>
+
+            {rejectBannerError ? (
+              <Alert
+                role="alert"
+                radius="md"
+                styles={{
+                  root: {
+                    backgroundColor: tokens.components['alert-danger'].backgroundColor,
+                    color: tokens.components['alert-danger'].textColor,
+                    padding: tokens.components['alert-danger'].padding,
+                  },
+                  message: {
+                    color: tokens.components['alert-danger'].textColor,
+                  },
+                }}
+              >
+                {rejectBannerError}
+              </Alert>
+            ) : null}
+
+            <Textarea
+              label={t('bank:detail.rejectModal.reasonLabel')}
+              placeholder={t('bank:detail.rejectModal.reasonPlaceholder')}
+              minRows={3}
+              autosize
+              value={rejectReason}
+              error={rejectFieldError}
+              disabled={rejectMutation.isPending}
+              styles={{
+                input: {
+                  fontSize: tokens.typography['body-lg'].fontSize,
+                },
+              }}
+              onChange={(event) => {
+                setRejectReason(event.currentTarget.value);
+                setRejectFieldError(null);
+              }}
+            />
+
+            <Group justify="flex-end" gap="sm">
+              <Button
+                variant="default"
+                className="vpm-touch-control"
+                disabled={rejectMutation.isPending}
+                onClick={() => setRejectModalOpened(false)}
+              >
+                {t('bank:detail.rejectModal.cancel')}
+              </Button>
+              <Button
+                color="red"
+                className="vpm-touch-control"
+                loading={rejectMutation.isPending}
+                disabled={rejectMutation.isPending}
+                onClick={() => {
+                  void handleConfirmReject();
+                }}
+              >
+                {t('bank:detail.rejectModal.confirm')}
+              </Button>
+            </Group>
+          </Stack>
+        </Modal>
+      </Stack>
+    </Box>
+  );
+}

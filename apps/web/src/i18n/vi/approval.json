@@ -1,0 +1,55 @@
+{
+  "list": {
+    "title": "Danh sách chờ duyệt",
+    "subtitle": "Các ticket KTV đã gửi duyệt trong phạm vi trạm của bạn.",
+    "total": "Tổng: {{total}} ticket chờ duyệt",
+    "empty": "Hiện không có ticket nào đang chờ duyệt.",
+    "viewAction": "Xem duyệt",
+    "columns": {
+      "ticketNo": "Mã ticket",
+      "status": "Trạng thái",
+      "customer": "Khách hàng",
+      "branch": "Chi nhánh",
+      "equipment": "Thiết bị",
+      "engineer": "KTV",
+      "callInTime": "Giờ gọi vào",
+      "actions": "Thao tác"
+    }
+  },
+  "detail": {
+    "backToList": "Quay lại danh sách chờ duyệt",
+    "invalidId": "Mã ticket không hợp lệ.",
+    "waitingBankNotice": "Chờ ngân hàng ký xác nhận. Điều phối viên có thể ghi nhận xét nội bộ hoặc trả lại ticket cho KTV nếu cần bổ sung.",
+    "internalReviewTitle": "Nhận xét nội bộ",
+    "internalReviewLabel": "Nhận xét nội bộ",
+    "internalReviewPlaceholder": "Nhập nhận xét nội bộ cho biên bản này...",
+    "saveReview": "Lưu nhận xét nội bộ",
+    "reviewSavedSuccess": "Đã lưu nhận xét nội bộ cho ticket {{ticketNo}}.",
+    "approveButton": "Duyệt",
+    "rejectButton": "Trả lại",
+    "approveModal": {
+      "title": "Duyệt hoàn thành ticket",
+      "subtitle": "Ticket {{ticketNo}} – Xác nhận duyệt và chuyển sang Hoàn thành.",
+      "satisfactionLabel": "Mức hài lòng",
+      "satisfactionPlaceholder": "Chọn mức hài lòng (1–5)",
+      "satisfactionRequired": "Vui lòng chọn mức hài lòng.",
+      "customerCommentLabel": "Nhận xét của khách hàng",
+      "customerCommentPlaceholder": "Nhập nhận xét của khách hàng (không bắt buộc)...",
+      "reviewCommentLabel": "Nhận xét duyệt",
+      "reviewCommentPlaceholder": "Nhập nhận xét duyệt nội bộ (không bắt buộc)...",
+      "confirm": "Xác nhận duyệt",
+      "cancel": "Hủy",
+      "success": "Đã duyệt hoàn thành ticket {{ticketNo}}."
+    },
+    "rejectModal": {
+      "title": "Trả lại ticket cho KTV",
+      "subtitle": "Ticket {{ticketNo}} – Chuyển về trạng thái Bị trả lại để KTV cập nhật.",
+      "reasonLabel": "Lý do trả lại",
+      "reasonPlaceholder": "Nhập lý do trả lại (không bắt buộc)...",
+      "confirm": "Xác nhận trả lại",
+      "cancel": "Hủy",
+      "success": "Đã trả lại ticket {{ticketNo}} cho KTV."
+    },
+    "fieldInvalid": "Giá trị không hợp lệ. Vui lòng kiểm tra lại."
+  }
+}

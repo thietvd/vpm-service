@@ -46,3 +46,23 @@ pnpm --filter @vpm/web e2e
 # Kiểm tra token và tương phản trong DESIGN.md
 pnpm design:lint
 ```
+
+## Đưa bản mẫu lên Cloudflare Pages
+
+> Chỉ chuẩn bị cấu hình và hướng dẫn; không tự triển khai từ máy phát triển và không chạy `wrangler`. Danh sách email được phép mở bản mẫu chờ chủ dự án chốt (**W-Q1**).
+
+1. **Tạo project Pages:** vào Cloudflare Dashboard → Workers & Pages → Create → Pages → kết nối kho Git của dự án (tạo project riêng cho bản mẫu, tách biệt bản chính thức).
+2. **Cấu hình build:**
+   - **Root directory:** để trống (thư mục gốc của monorepo để `pnpm` workspace nhận đủ các gói `@vpm/*`).
+   - **Build command:** `pnpm --filter @vpm/web build:demo`
+   - **Build output directory:** `apps/web/dist`
+   - **Node version:** Node.js LTS (như cấu hình CI của kho).
+3. **Bật Cloudflare Access (Zero Trust):**
+   - Tạo ứng dụng Access (Self-hosted) cho domain của project Pages bản mẫu.
+   - Chỉ cho phép danh sách email được chủ dự án chốt (câu hỏi **W-Q1** trong `docs/plans/gd1/1-3-khung-web-ban-mau.md`).
+   - Không mở công khai đường dẫn bản mẫu khi chưa bật Access.
+4. **Kiểm tra `noindex` và SPA routing sau khi triển khai:**
+   - Kiểm tra phản hồi HTTP có các header từ `apps/web/public/_headers`: `X-Robots-Tag: noindex, nofollow`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`.
+   - Kiểm tra `index.html` có thẻ `<meta name="robots" content="noindex, nofollow">`.
+   - Mở trực tiếp hoặc tải lại một đường dẫn con (ví dụ `/cho-duyet`) và xác nhận trả `200` qua `apps/web/public/_redirects` (`/* /index.html 200`).
+   - Xác nhận bản mẫu chạy độc lập từ `dist/` tĩnh có `mockServiceWorker.js` và thư mục `mau/`.

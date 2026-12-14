@@ -1,0 +1,63 @@
+{
+  "list": {
+    "title": "Ký xác nhận biên bản",
+    "subtitle": "Danh sách biên bản đang chờ ngân hàng ký xác nhận hoàn thành.",
+    "total": "{{total}} biên bản chờ ký",
+    "empty": "Hiện không có biên bản nào đang chờ ký xác nhận.",
+    "callInLabel": "Giờ gọi vào",
+    "openAction": "Xem và ký"
+  },
+  "detail": {
+    "backToList": "Quay lại danh sách chờ ký",
+    "invalidId": "Mã ticket không hợp lệ.",
+    "sections": {
+      "summary": "Thông tin thiết bị và sự cố",
+      "processing": "Nội dung xử lý",
+      "parts": "Linh kiện hỏng và thay thế",
+      "photos": "Ảnh hiện trường",
+      "fieldSigns": "Chữ ký hiện trường",
+      "bankSign": "Xác nhận của ngân hàng"
+    },
+    "emptyProcessing": "Chưa có thông tin xử lý.",
+    "emptyParts": "Không có linh kiện thay thế.",
+    "emptyPhotos": "Chưa có ảnh hiện trường.",
+    "photoAlt": "Ảnh hiện trường #{{id}}",
+    "form": {
+      "signerNameLabel": "Họ tên người ký",
+      "signerNamePlaceholder": "Nhập họ tên cán bộ ký xác nhận",
+      "signerNameRequired": "Vui lòng nhập họ tên người ký.",
+      "signerPositionLabel": "Chức vụ",
+      "signerPositionPlaceholder": "Nhập chức vụ",
+      "signerPositionRequired": "Vui lòng nhập chức vụ.",
+      "signerPhoneLabel": "Số điện thoại",
+      "signerPhonePlaceholder": "Nhập số điện thoại liên hệ",
+      "signerPhoneRequired": "Vui lòng nhập số điện thoại.",
+      "satisfactionLabel": "Mức hài lòng (tùy chọn)",
+      "satisfactionPlaceholder": "Chọn mức hài lòng (1–5)",
+      "commentLabel": "Nhận xét của khách hàng (tùy chọn)",
+      "commentPlaceholder": "Nhập nhận xét về chất lượng dịch vụ...",
+      "signButton": "Ký xác nhận",
+      "rejectButton": "Trả lại",
+      "fieldInvalid": "Giá trị không hợp lệ. Vui lòng kiểm tra lại."
+    },
+    "signModal": {
+      "title": "Ký xác nhận biên bản",
+      "subtitle": "Ticket {{ticketNo}} – Vẽ chữ ký để hoàn thành biên bản."
+    },
+    "rejectModal": {
+      "title": "Trả lại biên bản",
+      "subtitle": "Ticket {{ticketNo}} – Chuyển lại cho KTV cập nhật.",
+      "reasonLabel": "Lý do trả lại",
+      "reasonPlaceholder": "Nhập lý do trả lại (không bắt buộc)...",
+      "confirm": "Xác nhận trả lại",
+      "cancel": "Hủy"
+    },
+    "result": {
+      "signedTitle": "Đã ký xác nhận hoàn thành",
+      "signedDescription": "Biên bản {{ticketNo}} đã được ký xác nhận và chuyển sang trạng thái Hoàn thành.",
+      "rejectedTitle": "Đã trả lại biên bản",
+      "rejectedDescription": "Biên bản {{ticketNo}} đã được chuyển về trạng thái Bị trả lại để KTV cập nhật.",
+      "backButton": "Về danh sách chờ ký"
+    }
+  }
+}
