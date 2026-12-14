@@ -47,6 +47,49 @@ describe('createHttp and auth endpoints', () => {
     expect(calls[2]?.url).toBe('http://localhost/api/v1/auth/login');
   });
 
+  it('exempts CSRF only for POST /auth/login regardless of authProbe flag', async () => {
+    const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+    const fetchMock = vi.fn<typeof fetch>((input, init) => {
+      calls.push({ url: inputToUrl(input), init });
+      return Promise.resolve(jsonResponse({ ok: true }));
+    });
+
+    const http = createHttp({ baseUrl: 'http://localhost/api/v1', fetchImpl: fetchMock });
+    http.setCsrfToken('csrf-token-123');
+
+    await http.request('POST', '/other', { body: { x: 1 }, authProbe: true });
+    await http.request('POST', '/auth/login', { body: { username: 'a', password: 'b' } });
+
+    const otherHeaders = new Headers(calls[0]?.init?.headers);
+    expect(otherHeaders.get('X-CSRF-Token')).toBe('csrf-token-123');
+
+    const loginHeaders = new Headers(calls[1]?.init?.headers);
+    expect(loginHeaders.get('X-CSRF-Token')).toBeNull();
+  });
+
+  it('ignores stale 401 from an older session generation after setCsrfToken changes', async () => {
+    let releaseStale!: (res: Response) => void;
+    const stalePromise = new Promise<Response>((resolve) => {
+      releaseStale = resolve;
+    });
+
+    const fetchMock = vi.fn<typeof fetch>(() => stalePromise);
+    const http = createHttp({ baseUrl: 'http://localhost/api/v1', fetchImpl: fetchMock });
+    const onUnauth = vi.fn();
+    http.onUnauthorized(onUnauth);
+
+    http.setCsrfToken('gen-1-token');
+    const pending = http.request('GET', '/slow');
+
+    // User logs out and logs in again with a new session generation
+    http.setCsrfToken(null);
+    http.setCsrfToken('gen-2-token');
+
+    releaseStale(jsonResponse({ code: 'UNAUTHENTICATED', message: 'Expired' }, 401));
+    await expect(pending).rejects.toBeInstanceOf(ApiRequestError);
+    expect(onUnauth).not.toHaveBeenCalled();
+  });
+
   it('builds URL and encodes query params skipping undefined and repeating arrays', async () => {
     let seenUrl = '';
     const fetchMock = vi.fn<typeof fetch>((input) => {

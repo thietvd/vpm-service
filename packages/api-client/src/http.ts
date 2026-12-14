@@ -66,11 +66,13 @@ export function createHttp(opts: CreateHttpOptions): Http {
   const fetchFn =
     opts.fetchImpl ?? ((...args: Parameters<typeof fetch>) => globalThis.fetch(...args));
   let csrfToken: string | null = null;
+  let sessionGeneration = 0;
   const unauthorizedListeners = new Set<() => void>();
 
   return {
     setCsrfToken(token: string | null): void {
       csrfToken = token;
+      sessionGeneration += 1;
     },
 
     onUnauthorized(cb: () => void): () => void {
@@ -81,7 +83,10 @@ export function createHttp(opts: CreateHttpOptions): Http {
     },
 
     async request<T>(method: HttpMethod, path: string, reqOpts?: RequestOptions): Promise<T> {
-      const url = buildUrl(opts.baseUrl, path, reqOpts?.query);
+      const requestGeneration = sessionGeneration;
+      const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+      const isPublicLogin = method === 'POST' && normalizedPath === '/auth/login';
+      const url = buildUrl(opts.baseUrl, normalizedPath, reqOpts?.query);
       const headers = new Headers();
 
       if (reqOpts?.body !== undefined) {
@@ -90,7 +95,7 @@ export function createHttp(opts: CreateHttpOptions): Http {
       if (reqOpts?.idempotencyKey !== undefined) {
         headers.set('Idempotency-Key', reqOpts.idempotencyKey);
       }
-      if (WRITE_METHODS.has(method) && csrfToken !== null && !reqOpts?.authProbe) {
+      if (WRITE_METHODS.has(method) && csrfToken !== null && !isPublicLogin) {
         headers.set('X-CSRF-Token', csrfToken);
       }
 
@@ -108,7 +113,11 @@ export function createHttp(opts: CreateHttpOptions): Http {
 
       const response = await fetchFn(url, init);
 
-      if (response.status === 401 && !reqOpts?.authProbe) {
+      if (
+        response.status === 401 &&
+        !reqOpts?.authProbe &&
+        requestGeneration === sessionGeneration
+      ) {
         for (const listener of [...unauthorizedListeners]) {
           listener();
         }
