@@ -28,17 +28,17 @@ Trạng thái: chủ dự án duyệt hướng 14/12/2026; sửa theo soát ché
 - **Lớp gọi API:**
   - Gói `packages/api-client`, TypeScript thuần (kiến trúc mục 3.1): gọi HTTP, lỗi, token CSRF, hàm gọi từng endpoint và kiểu trả về. Ứng dụng điện thoại sau này dùng lại gói này.
   - `apps/web` chỉ giữ phần gắn với React: phiên đăng nhập và hook TanStack Query.
-  - Theo cơ chế phiên của máy chủ (kế hoạch đợt 1.2, K3 và K4): `POST /auth/login` trả `csrf_token`, yêu cầu ghi khác gửi `X-CSRF-Token`, `GET /me` trả quyền và phạm vi.
+  - Theo cơ chế phiên của máy chủ (kế hoạch đợt 1.2, K3 và K4): `POST /auth/login` trả `user.csrf_token`, yêu cầu ghi khác gửi `X-CSRF-Token`, `GET /me` trả quyền và phạm vi.
 - **Quyền vào trang:** trang quản trị (M1) xét theo danh sách quyền trong `GET /me`, để vai trò tự tạo (D36) vẫn đúng. Trang ticket xét theo mã vai trò, vì M5 chưa có bộ quyền riêng.
 - **Giả lập API:**
   - MSW (Mock Service Worker) chặn `/api/v1/*` khi bật biến `VITE_MOCK_API`.
-  - Mã giả lập đặt riêng trong `apps/web/src/mock/`, gồm cả các nút chỉ có ở bản mẫu (tài khoản mẫu, đổi vai trò, làm lại từ đầu, mô phỏng thư). Màn hình thật chỉ chừa chỗ cắm, không nhập trực tiếp.
+  - Handler, dữ liệu và giao diện giả lập đặt riêng trong `apps/web/src/mock/`, gồm cả các nút chỉ có ở bản mẫu (tài khoản mẫu, đổi vai trò, làm lại từ đầu, mô phỏng thư). Hàm gọi endpoint chỉ cho bản mẫu nằm ở `@vpm/api-client/demo`, chỉ mã giả lập nhập. Màn hình thật chỉ chừa chỗ cắm, không nhập trực tiếp.
   - Bản build thật không chứa mã giả lập, tệp `mockServiceWorker.js` hay ảnh mẫu.
   - Phần đã có ở máy chủ mà bản mẫu dùng (auth, me, stations, teams/candidates, users, catalog) giả lập đúng hợp đồng của `apps/api`, dùng chung schema zod trong `packages/shared` để kiểm dữ liệu giả. Không giả lập roles, settings, audit ở đợt 1.3.
 - **Kiểu dữ liệu chưa có máy chủ:** khách hàng, chi nhánh, thiết bị, SLA (Task 5–7 đợt 1.2), ticket, thư, chữ ký (M5, GĐ3).
   - Kiểu tạm theo đặc tả mục 6, đặt trong `packages/api-client/src/tam/`, mỗi tệp ghi rõ "TẠM".
   - Không đưa vào `packages/shared` để máy chủ không dùng nhầm.
-  - Khi phần máy chủ tương ứng gộp thì đổi sang schema thật và xóa kiểu tạm.
+  - Ở đợt nối API thật, khi phần máy chủ tương ứng đã gộp thì đổi sang schema thật và xóa kiểu tạm.
 - **Quy tắc ticket phía máy:**
   - Gói mới `packages/ticket-rules`, TypeScript thuần, dự kiến GĐ3 máy chủ dùng lại.
   - Bảng chuyển trạng thái 5.5.1 và bảng nút 10.3 viết đủ cho mọi vai trò và mọi `signature_stage`.
@@ -102,7 +102,7 @@ Trạng thái: chủ dự án duyệt hướng 14/12/2026; sửa theo soát ché
 ## A5. Để người làm tự quyết
 
 - Bố cục từng màn trong khuôn khổ đặc tả và `DESIGN.md`.
-- Cấu trúc thư mục bên trong `apps/web`, miễn giữ ranh giới giả lập, kiểu tạm và gói quy tắc ở A2.
+- Cấu trúc thư mục bên trong `apps/web` ở những chỗ kế hoạch chưa quy định, miễn giữ ranh giới giả lập, kiểu tạm và gói quy tắc ở A2.
 - Ghi các quyết định này vào PR.
 
 # Phần B. Bản mẫu cho ban giám đốc (đợt 1.3)
@@ -146,7 +146,7 @@ Mã màn theo đặc tả mục 8 và 10.2. "Thật": bấm được, dữ liệ
 | Mã | Màn | Vai trò xem | Mức | Ghi chú |
 |---|---|---|---|---|
 | AUTH-01 | Đăng nhập | Tất cả | Thật | Danh sách tài khoản mẫu, bấm một dòng là đăng nhập; vẫn có ô tên đăng nhập và mật khẩu, mật khẩu mẫu ghi sẵn trên trang. Một dòng gợi ý: "Nên bắt đầu với Điều phối viên Miền Bắc: mở Hộp thư, bấm Mô phỏng thư mới đến" (chủ dự án chốt 14/12/2026, thay cho nút "Bắt đầu") |
-| HOME-01 | Trang chủ | Theo vai trò | Thật | Điều phối viên và quản trị: một phần widget mục 5.8 (Hôm nay, Việc cần làm, ticket theo trạm × trạng thái, hàng đợi email, máy hay hỏng). KTV vào thẳng "Việc của tôi". Người ký ngân hàng vào thẳng danh sách chờ ký. Bấm số liệu mở danh sách ticket đã lọc (FR-M8-03) |
+| HOME-01 | Trang chủ | Theo vai trò | Thật | Điều phối viên và quản trị: một phần widget mục 5.8 (Hôm nay, Việc cần làm, ticket theo trạm × trạng thái, hàng đợi email, máy hay hỏng). KTV vào thẳng "Việc của tôi". Người ký ngân hàng vào thẳng danh sách chờ ký. Bấm số liệu mở danh sách ticket đã lọc, riêng hàng đợi email mở hộp thư theo trạng thái (FR-M8-03) |
 | EM-01 | Hộp thư cảnh báo | Điều phối viên, quản trị | Thật | Danh sách thư; thư đã tạo ticket có link tới ticket. Nút "Mô phỏng thư mới đến" tạo ngay một ticket `NEW` từ thư mẫu |
 | TK-01 | Danh sách ticket | Điều phối viên, quản trị | Thật | Tìm, lọc theo trạng thái, trạm, khách hàng, quá hạn; phân trang; chọn cột. Ở 1280px mặc định hiện mã, trạng thái, máy, chi nhánh, KTV, giờ gọi vào, hạn, thao tác; ghim dòng tiêu đề; quay lại từ chi tiết giữ bộ lọc, trang, vị trí cuộn |
 | TK-02 | Tạo ticket tay | Điều phối viên, quản trị | Thật | Biểu mẫu ngắn theo 5.5.3 và FR-M5-22 (`tower` bắt buộc khi sửa chữa VTM/CDM/CRS) |
@@ -160,7 +160,7 @@ Mã màn theo đặc tả mục 8 và 10.2. "Thật": bấm được, dữ liệ
 
 - Không có trong bản mẫu: TK-05 (hủy), TK-11, EM-02 đến EM-05, kho, tài liệu kỹ thuật.
 - Thao tác có nút trong bảng 10.3 nhưng chưa làm (tạm dừng, sửa giờ hẹn, sửa giờ hiệu lực, gọi chi nhánh, điều phối lại): vẫn hiện nút, bấm thì báo "Có ở bản chính thức".
-- **Người làm bước tiếp theo:** sau mỗi lần giao việc, gửi duyệt, trả lại, duyệt hoặc ký, bản mẫu hiện thông báo gồm mã ticket, ai làm bước tiếp theo và nút "Chuyển sang <tài khoản>". Người xem không phải tự đoán đổi sang tài khoản nào.
+- **Người làm bước tiếp theo:** sau mô phỏng thư, giao việc, gửi duyệt, lưu nhận xét nội bộ hoặc trả lại, hiện mã ticket và người làm tiếp. Có tài khoản mẫu phù hợp thì hiện nút "Chuyển sang <tài khoản>" mở đúng chi tiết. Đang đúng người thì hiện link. Sau duyệt hoặc ký hoàn tất chỉ báo "Đã hoàn thành".
 - **Mọi màn có trạng thái** đang tải (khung xương theo bố cục thật), rỗng (chữ hướng dẫn; rỗng do lọc có nút "Xóa bộ lọc"), lỗi (nút "Thử lại", giữ dữ liệu đã nhập), đang lưu (khóa nút gửi).
 
 ## B5. Vai trò và tài khoản mẫu
@@ -184,14 +184,14 @@ Mã màn theo đặc tả mục 8 và 10.2. "Thật": bấm được, dữ liệ
 ## B6. Dữ liệu tự dựng
 
 - **Tổ chức:** 3 trạm Miền Bắc, Miền Trung, Miền Nam, đúng cơ cấu thật của VPM; 3 ngân hàng giả A, B, C (trang khách hàng vì thế chỉ có 3 dòng), mỗi ngân hàng vài chục chi nhánh; khoảng 60 máy ATM, CDM, VTM, CRS; khoảng 15 KTV chia theo trạm.
-- **Ticket:** khoảng 40 ticket rải đều mọi trạng thái trong 30 ngày gần nhất. Mốc thời gian tính theo giờ hiện tại của người xem, lúc nào mở cũng thấy "hôm nay". Ở Miền Bắc luôn có sẵn: ticket chờ duyệt của cả 3 ngân hàng, mỗi KTV mẫu có việc, vài ticket quá hạn, một ticket bị trả lại.
+- **Ticket:** khoảng 40 ticket rải đều mọi trạng thái trong 30 ngày gần nhất. Tính mốc theo giờ Việt Nam khi khởi tạo hoặc làm lại. Qua ngày vẫn giữ dữ liệu đã lưu, tính lại bộ lọc "Hôm nay" và cờ quá hạn khi đọc. Ở Miền Bắc luôn có sẵn: ticket chờ duyệt của cả 3 ngân hàng, mỗi KTV mẫu có việc, vài ticket quá hạn, một ticket bị trả lại.
 - **Thư cảnh báo:** khoảng 20 thư, theo dạng thư trong `docs/test-emails/` đã ẩn danh, đổi tên ngân hàng và máy cho khớp dữ liệu mẫu.
 - **Ảnh và chữ ký:** 4 ảnh mẫu là tệp tĩnh chỉ có trong bản mẫu, dữ liệu chỉ lưu tên ảnh. Chữ ký chỉ lưu chuỗi đường nét đã kiểm, hiển thị bằng thẻ SVG của React, không chèn HTML. Ô ký ghi "Dữ liệu mẫu, chỉ vẽ nét thử".
 - **Dữ liệu người thử nhập:** ô số điện thoại, email điền sẵn giá trị mẫu; giả lập từ chối số chưa che và email khác `@example.com`.
 - **Lưu và làm lại:**
   - Thao tác của người xem lưu `localStorage` trong trình duyệt của họ, có kiểm dung lượng, không ảnh hưởng người khác.
   - Nút "Làm lại từ đầu" đưa về dữ liệu ban đầu.
-- **Người làm tự quyết:** số lượng chính xác, widget và biểu đồ cụ thể trên trang chủ.
+- **Người làm tự quyết:** cách trình bày biểu đồ và phần dữ liệu chưa quy định trong kế hoạch đợt 1.3.
 
 ## B7. Kiểm thử riêng của bản mẫu
 
@@ -216,6 +216,6 @@ Playwright chạy một luồng từ đầu đến cuối trên bản build mẫ
 - Chỉ giao việc từ `NEW`. Giao lại từ `REJECTED` (xóa mốc giờ, vô hiệu chữ ký) và điều phối lại chỉ hiện nút.
 - Không ký hàng loạt, không hủy ticket, không tạm dừng, không sửa giờ hẹn hay giờ hiệu lực, không gọi chi nhánh.
 - `GET /tickets/{id}` trả gộp các khối chi tiết thay vì gọi từng bảng con.
-- Hạn xử lý tính đơn giản: giờ hẹn (hoặc giờ nhận) cộng số giờ cam kết, không xét lịch làm việc, ngày lễ, tạm dừng; không đổi giờ cam kết khi có linh kiện thay; trạng thái giải pháp do KTV chọn, không tự suy từ linh kiện.
+- Hạn xử lý tính đơn giản: chỉ tính cho ticket sửa chữa, lấy giờ hẹn SLM (hoặc giờ nhận) cộng số giờ cam kết TAT. Thiếu cả hai giờ thì chưa có hạn, không gắn cờ quá hạn. Không xét lịch làm việc, ngày lễ, tạm dừng. Không đổi giờ cam kết khi có linh kiện thay. KTV chọn trạng thái giải pháp, không tự suy từ linh kiện.
 - Số việc đang làm của KTV ở hộp giao việc đếm tạm từ danh sách ticket.
 - Không có tài khoản `TEAM_LEAD` hay người ký Ngân hàng C.
