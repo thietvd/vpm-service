@@ -706,4 +706,18 @@ describe('canRedispatch (FR-M5-41 / D4 / D12 / D38 / D42)', () => {
       ),
     ).toEqual({ ok: false, reason: 'ASSIGNEE_NOT_ALLOWED' });
   });
+
+  it('blocks redispatch to the same engineer currently assigned to the ticket (D42 / FR-M5-41)', () => {
+    const solvingTicket = makeTicket({ status: 'SOLVING', engineer_id: 11, station_id: 1 });
+    expect(
+      canRedispatch(solvingTicket, coord, {
+        assignee: { user_id: 11, in_ticket_station: true, is_engineer: true },
+      }),
+    ).toEqual({ ok: false, reason: 'ASSIGNEE_NOT_ALLOWED' });
+    expect(
+      canRedispatch(solvingTicket, coord, {
+        assignee: { user_id: 12, in_ticket_station: true, is_engineer: true },
+      }),
+    ).toEqual({ ok: true });
+  });
 });

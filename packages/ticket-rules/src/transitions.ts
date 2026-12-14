@@ -300,6 +300,9 @@ export function canRedispatch(
     if (!assignee || !assignee.is_engineer || !assignee.in_ticket_station) {
       return { ok: false, reason: 'ASSIGNEE_NOT_ALLOWED' };
     }
+    if (t.engineer_id !== null && assignee.user_id === t.engineer_id) {
+      return { ok: false, reason: 'ASSIGNEE_NOT_ALLOWED' };
+    }
     if (actorRoles.has('TEAM_LEAD') && !isLedByOrSelf(assignee.user_id, actor)) {
       return { ok: false, reason: 'ASSIGNEE_NOT_ALLOWED' };
     }
