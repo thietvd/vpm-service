@@ -10,10 +10,12 @@
     "lint": "eslint . && prettier --check .",
     "typecheck": "pnpm -r typecheck",
     "build": "pnpm -r build",
-    "test": "pnpm -r test"
+    "test": "pnpm -r test",
+    "design:lint": "node scripts/design-lint.js"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@google/design.md": "0.5.0",
     "@types/mailparser": "^3.10.0",
     "@types/node": "^24.19.5",
     "eslint": "^10.17.0",
