@@ -1,6 +1,7 @@
 import {
   Alert,
   Badge,
+  Box,
   Button,
   Group,
   Modal,
@@ -13,10 +14,10 @@ import {
 } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { IconAlertCircle, IconSearch } from '@tabler/icons-react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiRequestError, listTickets } from '@vpm/api-client';
 import { OVERDUE_STATUSES } from '@vpm/ticket-rules';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { http } from '../../api/http';
 import { EmptyState } from '../../components/EmptyState';
@@ -39,6 +40,8 @@ export interface AssignDialogProps {
   onClose: () => void;
   ticket: AssignDialogTicket | null;
 }
+
+type SubmitLockReason = 'stale' | 'forbidden' | null;
 
 // TẠM: đếm số việc đang làm của KTV từ danh sách ticket; GĐ3 chốt endpoint riêng.
 async function fetchEngineerActiveCounts(
@@ -81,10 +84,18 @@ async function fetchEngineerActiveCounts(
 export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
   const { t } = useTranslation(['coord', 'errors']);
   const { me } = useSession();
+  const qc = useQueryClient();
+
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [recoveryHint, setRecoveryHint] = useState<string | null>(null);
+  const [submitLockReason, setSubmitLockReason] = useState<SubmitLockReason>(null);
+  const [isSubmittingState, setIsSubmittingState] = useState(false);
   const [prevOpenTicketId, setPrevOpenTicketId] = useState<number | null>(null);
+
+  const submittingRef = useRef(false);
+  const activeTicketIdRef = useRef<number | null>(null);
 
   const currentKey = opened && ticket ? ticket.id : null;
   if (currentKey !== prevOpenTicketId) {
@@ -92,7 +103,17 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
     setSearch('');
     setSelectedId(null);
     setValidationError(null);
+    setRecoveryHint(null);
+    setSubmitLockReason(null);
+    setIsSubmittingState(false);
   }
+
+  useEffect(() => {
+    activeTicketIdRef.current = currentKey;
+    if (currentKey === null) {
+      submittingRef.current = false;
+    }
+  }, [currentKey]);
 
   const stationId = ticket?.station_id ?? 0;
   const candidatesQuery = useListCandidates({ station_id: stationId }, opened && stationId > 0);
@@ -103,6 +124,8 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
   });
 
   const assignMutation = useAssignTicket();
+  const isSubmitting = isSubmittingState || assignMutation.isPending;
+  const isActionLocked = submitLockReason !== null;
 
   const engineers = useMemo(() => {
     const list = candidatesQuery.data ?? [];
@@ -119,20 +142,44 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
     );
   }, [candidatesQuery.data, search]);
 
+  const handleModalClose = () => {
+    if (submittingRef.current || assignMutation.isPending) {
+      return;
+    }
+    onClose();
+  };
+
+  const handleSelectCandidate = (engineerId: number) => {
+    if (submittingRef.current || assignMutation.isPending || isActionLocked) {
+      return;
+    }
+    setSelectedId(engineerId);
+    setValidationError(null);
+    setRecoveryHint(null);
+  };
+
   const handleConfirm = async () => {
-    if (!ticket) {
+    if (!ticket || submittingRef.current || assignMutation.isPending || isActionLocked) {
       return;
     }
     if (selectedId === null) {
       setValidationError(t('coord:assign.notSelected'));
       return;
     }
+
+    const submittingTicketId = ticket.id;
+    submittingRef.current = true;
+    setIsSubmittingState(true);
     setValidationError(null);
+    setRecoveryHint(null);
+
     try {
       const updated = await assignMutation.mutateAsync({
-        id: ticket.id,
+        id: submittingTicketId,
         input: { engineer_id: selectedId },
       });
+      void qc.invalidateQueries({ queryKey: ['tickets', 'engineerActiveCounts'] });
+
       if (updated.engineer_id !== null && updated.engineer_name !== null) {
         notifyDemoAction({
           kind: 'ASSIGNED',
@@ -149,20 +196,52 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
           engineer: updated.engineer_name ?? '',
         }),
       });
-      onClose();
+      if (activeTicketIdRef.current === submittingTicketId) {
+        submittingRef.current = false;
+        setIsSubmittingState(false);
+        onClose();
+      }
     } catch (err: unknown) {
+      if (activeTicketIdRef.current !== submittingTicketId) {
+        return;
+      }
+      const status = err instanceof ApiRequestError ? err.status : null;
       const code = err instanceof ApiRequestError ? err.code : 'UNKNOWN';
       setValidationError(t(`errors:${code}`, { defaultValue: t('errors:UNKNOWN') }));
+
+      if (status === 409 || status === 404) {
+        setSubmitLockReason('stale');
+        setRecoveryHint(t('coord:assign.staleTicketNotice'));
+        void Promise.all([
+          qc.invalidateQueries({ queryKey: ['tickets', 'getTicket'] }),
+          qc.invalidateQueries({ queryKey: ['tickets', 'listTickets'] }),
+          qc.invalidateQueries({ queryKey: ['dashboard'] }),
+          qc.invalidateQueries({ queryKey: ['tickets', 'engineerActiveCounts'] }),
+        ]);
+      } else if (status === 422) {
+        setSelectedId(null);
+        setRecoveryHint(t('coord:assign.reselectAssignee'));
+        void Promise.all([candidatesQuery.refetch(), countsQuery.refetch()]);
+      } else if (status === 403) {
+        setSubmitLockReason('forbidden');
+        setRecoveryHint(t('coord:assign.forbiddenNotice'));
+      }
+    } finally {
+      submittingRef.current = false;
+      setIsSubmittingState(false);
     }
   };
 
-  const activeCounts = countsQuery.data ?? {};
   const dangerToken = tokens.components['alert-danger'];
+  const warningToken = tokens.components['alert-warning'];
 
   return (
     <Modal
       opened={opened}
-      onClose={onClose}
+      onClose={handleModalClose}
+      closeOnEscape={!isSubmitting}
+      closeOnClickOutside={!isSubmitting}
+      withCloseButton={!isSubmitting}
       title={t('coord:assign.title')}
       radius="lg"
       size="md"
@@ -180,6 +259,7 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
           placeholder={t('coord:assign.searchPlaceholder')}
           leftSection={<IconSearch size={16} aria-hidden="true" />}
           value={search}
+          disabled={isSubmitting || isActionLocked}
           onChange={(e) => setSearch(e.currentTarget.value)}
         />
 
@@ -198,7 +278,49 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
               icon: { color: dangerToken.textColor },
             }}
           >
-            {validationError}
+            <Stack gap="xs">
+              <Text size="sm" c={dangerToken.textColor}>
+                {validationError}
+              </Text>
+              {recoveryHint ? (
+                <Text size="xs" c={dangerToken.textColor}>
+                  {recoveryHint}
+                </Text>
+              ) : null}
+            </Stack>
+          </Alert>
+        ) : null}
+
+        {countsQuery.isError ? (
+          <Alert
+            role="alert"
+            icon={<IconAlertCircle size={16} aria-hidden="true" />}
+            styles={{
+              root: {
+                backgroundColor: warningToken.backgroundColor,
+                color: warningToken.textColor,
+                borderRadius: warningToken.rounded,
+                padding: warningToken.padding,
+              },
+              message: { color: warningToken.textColor },
+              icon: { color: warningToken.textColor },
+            }}
+          >
+            <Group justify="space-between" align="center" wrap="wrap" gap="xs">
+              <Text size="xs" c={warningToken.textColor}>
+                {t('coord:assign.countsError')}
+              </Text>
+              <Button
+                size="xs"
+                variant="default"
+                disabled={countsQuery.isFetching || isSubmitting}
+                onClick={() => {
+                  void countsQuery.refetch();
+                }}
+              >
+                {t('coord:assign.retryCounts')}
+              </Button>
+            </Group>
           </Alert>
         ) : null}
 
@@ -214,97 +336,113 @@ export function AssignDialog({ opened, onClose, ticket }: AssignDialogProps) {
         ) : engineers.length === 0 ? (
           <EmptyState message={t('coord:assign.emptyCandidates')} />
         ) : (
-          <ScrollArea.Autosize mah={300}>
-            <Stack gap="xs">
-              {engineers.map((eng) => {
-                const isSelected = selectedId === eng.id;
-                const jobCount = activeCounts[eng.id] ?? 0;
-                return (
-                  <UnstyledButton
-                    key={eng.id}
-                    data-engineer-username={eng.username}
-                    data-engineer-id={eng.id}
-                    onClick={() => {
-                      setSelectedId(eng.id);
-                      setValidationError(null);
-                    }}
-                    style={{
-                      display: 'block',
-                      width: '100%',
-                      padding: tokens.spacing.md,
-                      borderRadius: tokens.rounded.md,
-                      backgroundColor: isSelected
-                        ? tokens.colors['primary-soft']
-                        : tokens.colors.surface,
-                      border: `${tokens.components.divider.height} solid ${
-                        isSelected ? tokens.colors.primary : tokens.colors.border
-                      }`,
-                    }}
-                  >
-                    <Group justify="space-between" align="center" wrap="nowrap" gap="sm">
-                      <Group gap="sm" wrap="nowrap" style={{ minWidth: 0 }}>
-                        <Radio
-                          checked={isSelected}
-                          onChange={() => {
-                            setSelectedId(eng.id);
-                            setValidationError(null);
-                          }}
-                          tabIndex={-1}
-                          aria-hidden="true"
-                        />
-                        <Stack gap={0} style={{ minWidth: 0 }}>
-                          <Text
-                            size="sm"
-                            fw={tokens.typography['label-md'].fontWeight}
-                            c={tokens.colors.text}
-                            truncate="end"
-                          >
-                            {eng.full_name}
-                          </Text>
-                          <Text
-                            size="xs"
-                            c={tokens.colors.muted}
-                            style={{ fontFamily: tokens.typography['code-sm'].fontFamily }}
-                          >
-                            {eng.username}
-                          </Text>
-                        </Stack>
-                      </Group>
+          <Box
+            style={{
+              border: `${tokens.components.divider.height} solid ${tokens.colors.border}`,
+              borderRadius: tokens.rounded.md,
+              backgroundColor: tokens.colors.background,
+              padding: tokens.spacing.xs,
+            }}
+          >
+            <ScrollArea.Autosize mah={380} type="auto">
+              <Stack gap="xs">
+                {engineers.map((eng) => {
+                  const isSelected = selectedId === eng.id;
+                  const hasCounts = countsQuery.isSuccess;
+                  const jobCount = hasCounts ? (countsQuery.data[eng.id] ?? 0) : null;
+                  const badgeLabel = hasCounts
+                    ? t('coord:assign.activeJobs', { count: jobCount ?? 0 })
+                    : countsQuery.isError
+                      ? t('coord:assign.countsUnknown')
+                      : t('coord:assign.countsLoading');
+                  const isBusy = jobCount !== null && jobCount > 0;
 
-                      <Badge
-                        variant="light"
-                        radius="xl"
-                        styles={{
-                          root: {
-                            backgroundColor:
-                              jobCount > 0 ? tokens.colors['info-soft'] : tokens.colors.background,
-                            color: jobCount > 0 ? tokens.colors.info : tokens.colors.muted,
-                            textTransform: 'none',
-                            flexShrink: 0,
-                          },
-                        }}
-                      >
-                        {t('coord:assign.activeJobs', { count: jobCount })}
-                      </Badge>
-                    </Group>
-                  </UnstyledButton>
-                );
-              })}
-            </Stack>
-          </ScrollArea.Autosize>
+                  return (
+                    <UnstyledButton
+                      key={eng.id}
+                      data-engineer-username={eng.username}
+                      data-engineer-id={eng.id}
+                      disabled={isSubmitting || isActionLocked}
+                      onClick={() => handleSelectCandidate(eng.id)}
+                      style={{
+                        display: 'block',
+                        width: '100%',
+                        padding: tokens.spacing.md,
+                        borderRadius: tokens.rounded.md,
+                        backgroundColor: isSelected
+                          ? tokens.colors['primary-soft']
+                          : tokens.colors.surface,
+                        border: `${tokens.components.divider.height} solid ${
+                          isSelected ? tokens.colors.primary : tokens.colors.border
+                        }`,
+                        opacity: isSubmitting || isActionLocked ? 0.7 : 1,
+                      }}
+                    >
+                      <Group justify="space-between" align="center" wrap="nowrap" gap="sm">
+                        <Group gap="sm" wrap="nowrap" style={{ minWidth: 0 }}>
+                          <Radio
+                            checked={isSelected}
+                            disabled={isSubmitting || isActionLocked}
+                            onChange={() => handleSelectCandidate(eng.id)}
+                            tabIndex={-1}
+                            aria-hidden="true"
+                          />
+                          <Stack gap={0} style={{ minWidth: 0 }}>
+                            <Text
+                              size="sm"
+                              fw={tokens.typography['label-md'].fontWeight}
+                              c={tokens.colors.text}
+                              truncate="end"
+                            >
+                              {eng.full_name}
+                            </Text>
+                            <Text
+                              size="xs"
+                              c={tokens.colors.muted}
+                              style={{ fontFamily: tokens.typography['code-sm'].fontFamily }}
+                            >
+                              {eng.username}
+                            </Text>
+                          </Stack>
+                        </Group>
+
+                        <Badge
+                          variant="light"
+                          radius="xl"
+                          styles={{
+                            root: {
+                              backgroundColor: isBusy
+                                ? tokens.colors['info-soft']
+                                : tokens.colors.background,
+                              color: isBusy ? tokens.colors.info : tokens.colors.muted,
+                              textTransform: 'none',
+                              flexShrink: 0,
+                            },
+                          }}
+                        >
+                          {badgeLabel}
+                        </Badge>
+                      </Group>
+                    </UnstyledButton>
+                  );
+                })}
+              </Stack>
+            </ScrollArea.Autosize>
+          </Box>
         )}
 
         <Group justify="flex-end" gap="sm">
           <Button
             variant="default"
-            onClick={onClose}
-            disabled={assignMutation.isPending}
+            onClick={handleModalClose}
+            disabled={isSubmitting}
             className="vpm-touch-control"
           >
             {t('coord:assign.cancel')}
           </Button>
           <Button
-            loading={assignMutation.isPending}
+            loading={isSubmitting}
+            disabled={isSubmitting || isActionLocked}
             className="vpm-touch-control"
             onClick={() => {
               void handleConfirm();
