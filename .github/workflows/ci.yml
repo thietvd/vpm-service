@@ -25,6 +25,22 @@ jobs:
       - run: pnpm build
       - run: pnpm test
 
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @vpm/web exec playwright install --with-deps chromium
+      - run: pnpm design:lint
+      - run: pnpm --filter @vpm/web gen-theme && git diff --exit-code apps/web/src/theme/tokens.gen.ts
+      - run: pnpm --filter @vpm/web test:build
+      - run: pnpm --filter @vpm/web e2e
+
   api-postgres:
     runs-on: ubuntu-latest
     services:

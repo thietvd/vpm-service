@@ -9,3 +9,6 @@ docs/
 scripts/
 reference/
 apps/api/src/migrations/meta/
+apps/web/public-demo/mockServiceWorker.js
+apps/web/playwright-report/
+apps/web/test-results/
