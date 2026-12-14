@@ -1,6 +1,11 @@
 {
   "phone": "09xx xxx 101",
   "signatureHint": "Dữ liệu mẫu, chỉ vẽ nét thử",
+  "createErrors": {
+    "contact_phone": "Bản mẫu chỉ nhận số điện thoại dạng che 09xx xxx 123.",
+    "contact_name": "Bản mẫu không nhận số điện thoại chưa che hoặc email ngoài miền example.com.",
+    "fault_description": "Bản mẫu không nhận số điện thoại chưa che hoặc email ngoài miền example.com."
+  },
   "loginAccounts": {
     "title": "Tài khoản dùng thử bản mẫu",
     "hint": "Nên bắt đầu với Điều phối viên Miền Bắc: mở Hộp thư, bấm Mô phỏng thư mới đến",

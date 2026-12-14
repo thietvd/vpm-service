@@ -5,6 +5,8 @@ import {
   Checkbox,
   Divider,
   Group,
+  Loader,
+  Radio,
   Select,
   SimpleGrid,
   Stack,
@@ -17,11 +19,10 @@ import { notifications } from '@mantine/notifications';
 import { IconAlertCircle, IconArrowLeft } from '@tabler/icons-react';
 import {
   ApiRequestError,
-  hasForbiddenContactData,
-  MASKED_PHONE_RE,
   TICKET_TOWERS,
   type CreateTicketInput,
   type EquipmentItem,
+  type ListEquipmentQuery,
   type TicketTower,
 } from '@vpm/api-client';
 import { TICKET_TYPE, type TicketType } from '@vpm/shared';
@@ -36,6 +37,8 @@ import { useCreateTicket } from '../../queries/tickets';
 import { tokens } from '../../theme/tokens.gen';
 import { formatVnDate } from './format';
 
+type EquipmentLookupMode = 'serial_no' | 'terminal_no';
+
 type FieldName =
   | 'equipment_id'
   | 'station_id'
@@ -46,6 +49,10 @@ type FieldName =
   | 'fault_description';
 
 type FieldErrors = Partial<Record<FieldName, string>>;
+
+const EQUIPMENT_PAGE_SIZE = 20;
+const MAX_CONTACT_NAME_LENGTH = 200;
+const MAX_FAULT_DESCRIPTION_LENGTH = 2000;
 
 function FieldErrorText({ field, message }: { field: FieldName; message?: string }) {
   if (!message) {
@@ -64,7 +71,11 @@ export function TicketCreatePage() {
 
   const defaultPhone = i18n.exists('demo:phone') ? i18n.t('demo:phone') : '';
 
-  const [equipmentIdStr, setEquipmentIdStr] = useState<string | null>(null);
+  const [lookupMode, setLookupMode] = useState<EquipmentLookupMode>('serial_no');
+  const [searchText, setSearchText] = useState('');
+  const [eqPage, setEqPage] = useState(1);
+  const [selectedEquipment, setSelectedEquipment] = useState<EquipmentItem | null>(null);
+
   const [ticketType, setTicketType] = useState<TicketType>(TICKET_TYPE.CORRECTIVE);
   const [tower, setTower] = useState<TicketTower | null>(null);
   const [contactName, setContactName] = useState('');
@@ -79,24 +90,65 @@ export function TicketCreatePage() {
 
   const idempotencyKeyRef = useRef<string | null>(null);
 
-  const equipmentQuery = useListEquipment({ page_size: 200 });
+  const formatEquipmentOption = (eq: EquipmentItem): string =>
+    eq.terminal_no
+      ? t('coord:create.equipmentOption', {
+          serial: eq.serial_no,
+          terminal: eq.terminal_no,
+          type: eq.equipment_type,
+          branch: eq.branch_name,
+        })
+      : t('coord:create.equipmentOptionNoTerminal', {
+          serial: eq.serial_no,
+          type: eq.equipment_type,
+          branch: eq.branch_name,
+        });
+
+  const selectedOptionLabel = selectedEquipment ? formatEquipmentOption(selectedEquipment) : '';
+
+  const trimmedSearch = searchText.trim();
+  const effectiveLookupTerm =
+    trimmedSearch.length > 0 && trimmedSearch !== selectedOptionLabel ? trimmedSearch : undefined;
+
+  const equipmentQueryParams = useMemo<ListEquipmentQuery>(() => {
+    const q: ListEquipmentQuery = {
+      page: eqPage,
+      page_size: EQUIPMENT_PAGE_SIZE,
+    };
+    if (effectiveLookupTerm !== undefined) {
+      if (lookupMode === 'serial_no') {
+        q.serial_no = effectiveLookupTerm;
+      } else {
+        q.terminal_no = effectiveLookupTerm;
+      }
+    }
+    return q;
+  }, [eqPage, effectiveLookupTerm, lookupMode]);
+
+  const equipmentQuery = useListEquipment(equipmentQueryParams);
   const createMutation = useCreateTicket();
+
+  const [lastEquipmentPage, setLastEquipmentPage] = useState(equipmentQuery.data ?? null);
+  if (equipmentQuery.data && equipmentQuery.data !== lastEquipmentPage) {
+    setLastEquipmentPage(equipmentQuery.data);
+  }
+
+  const currentEquipmentItems = useMemo(
+    () => equipmentQuery.data?.items ?? lastEquipmentPage?.items ?? [],
+    [equipmentQuery.data?.items, lastEquipmentPage?.items],
+  );
+  const totalEquipments = equipmentQuery.data?.total ?? lastEquipmentPage?.total ?? 0;
 
   const equipmentMap = useMemo(() => {
     const map = new Map<number, EquipmentItem>();
-    for (const eq of equipmentQuery.data?.items ?? []) {
+    if (selectedEquipment) {
+      map.set(selectedEquipment.id, selectedEquipment);
+    }
+    for (const eq of currentEquipmentItems) {
       map.set(eq.id, eq);
     }
     return map;
-  }, [equipmentQuery.data?.items]);
-
-  const selectedEquipment: EquipmentItem | null = useMemo(() => {
-    if (!equipmentIdStr) {
-      return null;
-    }
-    const id = Number(equipmentIdStr);
-    return equipmentMap.get(id) ?? null;
-  }, [equipmentIdStr, equipmentMap]);
+  }, [currentEquipmentItems, selectedEquipment]);
 
   const requiresTower = useMemo(() => {
     if (!selectedEquipment) {
@@ -160,20 +212,56 @@ export function TicketCreatePage() {
       }
     }
 
-    const trimmedPhone = contactPhone.trim();
-    if (trimmedPhone.length > 0 && !MASKED_PHONE_RE.test(trimmedPhone)) {
-      errors.contact_phone = t('coord:create.errors.contact_phone');
+    if (!errors.contact_name && contactName.trim().length > MAX_CONTACT_NAME_LENGTH) {
+      errors.contact_name = t('coord:create.errors.contact_name_too_long');
     }
 
-    if (contactName.trim().length > 0 && hasForbiddenContactData(contactName)) {
-      errors.contact_name = t('coord:create.errors.forbiddenContact');
-    }
-
-    if (faultDescription.trim().length > 0 && hasForbiddenContactData(faultDescription)) {
-      errors.fault_description = t('coord:create.errors.forbiddenContact');
+    if (
+      !errors.fault_description &&
+      faultDescription.trim().length > MAX_FAULT_DESCRIPTION_LENGTH
+    ) {
+      errors.fault_description = t('coord:create.errors.fault_description_too_long');
     }
 
     return errors;
+  };
+
+  const mapServerIssueToMessage = (field: FieldName, code: string | undefined): string => {
+    if (code === 'too_big') {
+      if (field === 'contact_name') {
+        return t('coord:create.errors.contact_name_too_long');
+      }
+      if (field === 'fault_description') {
+        return t('coord:create.errors.fault_description_too_long');
+      }
+      return t('coord:create.errors.too_long');
+    }
+
+    if (code === 'too_small') {
+      return t(`coord:create.errors.${field}`);
+    }
+
+    if (field === 'contact_phone') {
+      return i18n.exists('demo:createErrors.contact_phone')
+        ? i18n.t('demo:createErrors.contact_phone')
+        : t('coord:create.errors.contact_phone');
+    }
+
+    if (field === 'contact_name' && contactName.trim().length > 0) {
+      return i18n.exists('demo:createErrors.contact_name')
+        ? i18n.t('demo:createErrors.contact_name')
+        : t('coord:create.errors.invalid_format');
+    }
+
+    if (field === 'fault_description' && faultDescription.trim().length > 0) {
+      return i18n.exists('demo:createErrors.fault_description')
+        ? i18n.t('demo:createErrors.fault_description')
+        : t('coord:create.errors.invalid_format');
+    }
+
+    return t(`coord:create.errors.${field}`, {
+      defaultValue: t('coord:create.errors.invalid_format'),
+    });
   };
 
   const clientErrors = computeValidationErrors();
@@ -190,10 +278,11 @@ export function TicketCreatePage() {
 
   const handleEquipmentChange = (nextVal: string | null) => {
     resetAttempt('equipment_id');
-    setEquipmentIdStr(nextVal);
+    const nextEq = nextVal ? (equipmentMap.get(Number(nextVal)) ?? null) : null;
+    setSelectedEquipment(nextEq);
+    setSearchText(nextEq ? formatEquipmentOption(nextEq) : '');
     setTouched((prev) => ({ ...prev, equipment_id: true }));
 
-    const nextEq = nextVal ? (equipmentMap.get(Number(nextVal)) ?? null) : null;
     const nextNeedsTower = nextEq
       ? missingCreateFields(
           {
@@ -279,7 +368,7 @@ export function TicketCreatePage() {
     } catch (err: unknown) {
       if (err instanceof ApiRequestError) {
         const issues = Array.isArray(err.details?.['issues'])
-          ? (err.details['issues'] as Array<{ path?: unknown[] }>)
+          ? (err.details['issues'] as Array<{ path?: unknown[]; code?: string }>)
           : [];
         const mapped: FieldErrors = {};
         for (const issue of issues) {
@@ -293,7 +382,7 @@ export function TicketCreatePage() {
             rawField === 'contact_phone' ||
             rawField === 'fault_description'
           ) {
-            mapped[rawField] = t(`coord:create.errors.${rawField}`);
+            mapped[rawField] = mapServerIssueToMessage(rawField, issue.code);
           }
         }
         if (Object.keys(mapped).length > 0) {
@@ -308,22 +397,24 @@ export function TicketCreatePage() {
   };
 
   const equipmentOptions = useMemo(() => {
-    return (equipmentQuery.data?.items ?? []).map((eq) => ({
+    const list: EquipmentItem[] = [];
+    const seen = new Set<number>();
+    if (selectedEquipment) {
+      seen.add(selectedEquipment.id);
+      list.push(selectedEquipment);
+    }
+    for (const eq of currentEquipmentItems) {
+      if (!seen.has(eq.id)) {
+        seen.add(eq.id);
+        list.push(eq);
+      }
+    }
+    return list.map((eq) => ({
       value: String(eq.id),
-      label: eq.terminal_no
-        ? t('coord:create.equipmentOption', {
-            serial: eq.serial_no,
-            terminal: eq.terminal_no,
-            type: eq.equipment_type,
-            branch: eq.branch_name,
-          })
-        : t('coord:create.equipmentOptionNoTerminal', {
-            serial: eq.serial_no,
-            type: eq.equipment_type,
-            branch: eq.branch_name,
-          }),
+      label: formatEquipmentOption(eq),
     }));
-  }, [equipmentQuery.data?.items, t]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentEquipmentItems, selectedEquipment, t]);
 
   const ticketTypeOptions = [
     { value: String(TICKET_TYPE.CORRECTIVE), label: t('coord:ticketTypes.1') },
@@ -338,11 +429,13 @@ export function TicketCreatePage() {
   const dash = t('ticket:emptyValue');
   const dangerToken = tokens.components['alert-danger'];
 
-  if (equipmentQuery.isLoading) {
+  const totalEqPages = Math.max(1, Math.ceil(totalEquipments / EQUIPMENT_PAGE_SIZE));
+
+  if (equipmentQuery.isLoading && !lastEquipmentPage && !selectedEquipment) {
     return <LoadingState rows={6} />;
   }
 
-  if (equipmentQuery.isError) {
+  if (equipmentQuery.isError && !lastEquipmentPage && !selectedEquipment) {
     return (
       <ErrorState
         error={equipmentQuery.error}
@@ -406,12 +499,42 @@ export function TicketCreatePage() {
             <Stack gap="md">
               <Title order={3}>{t('coord:create.equipmentSection')}</Title>
 
+              <Radio.Group
+                label={t('coord:create.searchModeLabel')}
+                value={lookupMode}
+                onChange={(val) => {
+                  if (val === 'serial_no' || val === 'terminal_no') {
+                    setLookupMode(val);
+                    setEqPage(1);
+                  }
+                }}
+              >
+                <Group gap="lg" mt="xs">
+                  <Radio value="serial_no" label={t('coord:create.searchBySerial')} />
+                  <Radio value="terminal_no" label={t('coord:create.searchByTerminal')} />
+                </Group>
+              </Radio.Group>
+
               <div>
                 <Select
                   label={t('coord:create.equipmentLabel')}
-                  placeholder={t('coord:create.equipmentPlaceholder')}
+                  placeholder={
+                    lookupMode === 'serial_no'
+                      ? t('coord:create.equipmentPlaceholderSerial')
+                      : t('coord:create.equipmentPlaceholderTerminal')
+                  }
+                  nothingFoundMessage={t('coord:create.equipmentNoResults')}
                   data={equipmentOptions}
-                  value={equipmentIdStr}
+                  value={selectedEquipment ? String(selectedEquipment.id) : null}
+                  searchValue={searchText}
+                  onSearchChange={(val) => {
+                    setSearchText(val);
+                    if (val !== selectedOptionLabel) {
+                      setEqPage(1);
+                    }
+                  }}
+                  filter={({ options }) => options}
+                  rightSection={equipmentQuery.isFetching ? <Loader size="xs" /> : undefined}
                   searchable
                   clearable
                   required
@@ -423,6 +546,51 @@ export function TicketCreatePage() {
                   message={visibleError('equipment_id') ?? visibleError('station_id')}
                 />
               </div>
+
+              {totalEqPages > 1 ? (
+                <Group justify="space-between" align="center" wrap="wrap" gap="xs">
+                  <Text size="xs" c={tokens.colors.muted}>
+                    {t('coord:create.equipmentPageInfo', {
+                      page: eqPage,
+                      totalPages: totalEqPages,
+                      total: totalEquipments,
+                    })}
+                  </Text>
+                  <Group gap="xs">
+                    <Button
+                      size="xs"
+                      variant="default"
+                      disabled={eqPage <= 1 || equipmentQuery.isFetching}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                      }}
+                      onClick={() => setEqPage((p) => Math.max(1, p - 1))}
+                    >
+                      {t('coord:create.prevPage')}
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="default"
+                      disabled={eqPage >= totalEqPages || equipmentQuery.isFetching}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                      }}
+                      onClick={() => setEqPage((p) => Math.min(totalEqPages, p + 1))}
+                    >
+                      {t('coord:create.nextPage')}
+                    </Button>
+                  </Group>
+                </Group>
+              ) : null}
+
+              {equipmentQuery.isError && (lastEquipmentPage || selectedEquipment) ? (
+                <ErrorState
+                  error={equipmentQuery.error}
+                  onRetry={() => {
+                    void equipmentQuery.refetch();
+                  }}
+                />
+              ) : null}
 
               {selectedEquipment ? (
                 <>
