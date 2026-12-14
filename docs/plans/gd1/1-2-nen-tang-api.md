@@ -412,8 +412,8 @@ Trưởng nhóm chốt, khác cột Quyền 9.2 có lý do: `COORD` có `custome
 | 1 | phức tạp | `gemini-4-neon-high` | Codex Astra high; `reviewer` Opus lượt 1 | Kết quả ghi sẵn, CI hai job bắt lỗi; độ khó nằm ở ghép công cụ | – |
 | 2 | phức tạp | `gemini-4-carbon-high` (các vòng sửa: `gemini-4-neon-high`) | Codex Astra high; `reviewer` Opus lượt 1; bảo mật Codex Sol (Cloudflare + vbsec) | Bảo mật; lỗi phiên/CSRF dễ lọt kiểm thử | 1 |
 | 3 | phức tạp | `gemini-4-neon-high` | Codex Astra high; `reviewer` Opus lượt 1; bảo mật Codex Sol (Cloudflare + vbsec) | Phân quyền; sai phạm vi là lộ dữ liệu âm thầm | 2 |
-| 4 | vừa | `gemini-4-neon-medium` | Codex Sol medium | Quy tắc ghi sẵn, có kiểm thử | 3; Q6 |
-| 5 | vừa | `gemini-4-neon-medium` | Codex Sol medium | Như Task 4 | 3 |
+| 4 | vừa | `gemini-4-neon-high` | Codex Sol medium | Quy tắc ghi sẵn, có kiểm thử; thêm kiểm thử đồng thời PostgreSQL (`lock_timeout`) sau Task 3 → nâng `high` (chủ dự án duyệt 14/12/2026) | 3; Q6 |
+| 5 | vừa | `gemini-4-neon-medium` | Codex Sol medium | Như Task 4 (giữ `medium`) | 3 |
 | 6 | vừa | `gemini-4-neon-high` | Codex Astra high | Phiên bản và thứ tự chọn lịch dễ sai âm thầm | 5; Q7 |
 | 7 | phức tạp | `gemini-4-neon-high` | Codex Astra high; `reviewer` Opus lượt 1; bảo mật Codex Sol (Cloudflare + vbsec) | Phạm vi trạm, trường nhạy cảm, mã hóa | 4, 5, 6; Q1, Q3, Q4, Q5 |
 | 8 | vừa | `gemini-4-neon-high` | Codex Astra high; `reviewer` Opus lượt 1 | Ghi thẳng dữ liệu thật; ô Excel mất số 0 đầu không báo lỗi | 7; Q2, Q5 |
