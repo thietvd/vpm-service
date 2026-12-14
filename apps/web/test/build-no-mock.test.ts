@@ -9,12 +9,12 @@ import {
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import react from '@vitejs/plugin-react';
 import { build, createServer } from 'vite';
 import { describe, expect, it } from 'vitest';
 import { publicDemoPlugin } from '../vite.config';
 
 const webRoot = path.resolve(import.meta.dirname, '..');
+const samplePhotos = ['mau/anh-1.webp', 'mau/anh-2.webp', 'mau/anh-3.webp', 'mau/anh-4.webp'];
 
 function collectFiles(dir: string): string[] {
   const out: string[] = [];
@@ -27,6 +27,22 @@ function collectFiles(dir: string): string[] {
     }
   }
   return out;
+}
+
+function expectDemoAssets(sourceDir: string, outDir: string, photos: string[]) {
+  const expected = ['mockServiceWorker.js', ...photos];
+  const copied = collectFiles(outDir)
+    .map((file) => path.relative(outDir, file).split(path.sep).join('/'))
+    .filter(
+      (file) =>
+        file.startsWith('mau/') ||
+        file.startsWith('public-demo/') ||
+        existsSync(path.join(sourceDir, file)),
+    );
+  expect(copied.sort()).toEqual(expected.sort());
+  for (const file of expected) {
+    expect(readFileSync(path.join(outDir, file))).toEqual(readFileSync(path.join(sourceDir, file)));
+  }
 }
 
 const FORBIDDEN_STRINGS = [
@@ -97,41 +113,57 @@ describe('Production build vs Demo build isolation (Điểm cần soát 1 & W4)'
     }
   });
 
+  it('builds demo with the real vite.config.ts, mock code and only allowlisted demo assets', async () => {
+    const demoOutDir = mkdtempSync(path.join(os.tmpdir(), 'vpm-web-real-demo-'));
+    const demoDir = path.join(webRoot, 'public-demo');
+    try {
+      await build({
+        root: webRoot,
+        configFile: path.join(webRoot, 'vite.config.ts'),
+        mode: 'demo',
+        logLevel: 'silent',
+        build: { outDir: demoOutDir, emptyOutDir: true },
+      });
+
+      // Task 5 adds the four photos. The isolated fixture below always exercises all four.
+      const photos = samplePhotos.filter((file) => existsSync(path.join(demoDir, file)));
+      expectDemoAssets(demoDir, demoOutDir, photos);
+      const jsFiles = collectFiles(path.join(demoOutDir, 'assets')).filter((f) =>
+        f.endsWith('.js'),
+      );
+      expect(jsFiles.some((file) => readFileSync(file, 'utf8').includes('__mock'))).toBe(true);
+    } finally {
+      rmSync(demoOutDir, { recursive: true, force: true });
+    }
+  });
+
   it('includes allowed demo files and ignores unlisted files in isolated demo dir during build', async () => {
     const tmpRoot = mkdtempSync(path.join(os.tmpdir(), 'vpm-web-demo-'));
     const demoOutDir = path.join(tmpRoot, 'out');
     const customDemoDir = path.join(tmpRoot, 'public-demo');
-    mkdirSync(path.join(customDemoDir, 'mau'), { recursive: true });
-    writeFileSync(path.join(customDemoDir, 'mockServiceWorker.js'), '// mock worker', 'utf8');
-    writeFileSync(path.join(customDemoDir, '_unlisted-sentinel.txt'), 'secret-unlisted', 'utf8');
-    writeFileSync(path.join(customDemoDir, 'mau', 'unlisted.webp'), 'secret-webp', 'utf8');
-
     try {
+      mkdirSync(path.join(customDemoDir, 'mau'), { recursive: true });
+      writeFileSync(path.join(tmpRoot, 'index.html'), '<!doctype html>', 'utf8');
+      writeFileSync(path.join(customDemoDir, 'mockServiceWorker.js'), '// mock worker', 'utf8');
+      for (const file of samplePhotos) {
+        writeFileSync(path.join(customDemoDir, file), file, 'utf8');
+      }
+      writeFileSync(path.join(customDemoDir, '_unlisted-sentinel.txt'), 'secret-unlisted', 'utf8');
+      writeFileSync(path.join(customDemoDir, 'mau', 'unlisted.webp'), 'secret-webp', 'utf8');
+
       await build({
-        root: webRoot,
+        root: tmpRoot,
         configFile: false,
         mode: 'demo',
         logLevel: 'silent',
-        plugins: [react(), publicDemoPlugin(webRoot, customDemoDir)],
-        define: {
-          'import.meta.env.VITE_MOCK_API': JSON.stringify('1'),
-        },
-        resolve: {
-          conditions: ['@vpm/source', 'module', 'browser', 'development|production'],
-        },
+        plugins: [publicDemoPlugin(tmpRoot)],
         build: {
           outDir: demoOutDir,
           emptyOutDir: true,
         },
       });
 
-      expect(existsSync(path.join(demoOutDir, 'mockServiceWorker.js'))).toBe(true);
-      expect(existsSync(path.join(demoOutDir, '_unlisted-sentinel.txt'))).toBe(false);
-      expect(existsSync(path.join(demoOutDir, 'mau', 'unlisted.webp'))).toBe(false);
-
-      const jsFiles = collectFiles(demoOutDir).filter((f) => /\.js$/i.test(f));
-      const hasMock = jsFiles.some((f) => readFileSync(f, 'utf8').includes('__mock'));
-      expect(hasMock).toBe(true);
+      expectDemoAssets(customDemoDir, demoOutDir, samplePhotos);
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }

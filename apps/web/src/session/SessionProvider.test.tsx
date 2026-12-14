@@ -1,6 +1,7 @@
 import { MantineProvider } from '@mantine/core';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, waitFor } from '@testing-library/react';
+import { login } from '@vpm/api-client';
 import { http as mswHttp, HttpResponse } from 'msw';
 import { StrictMode, useEffect } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
@@ -218,6 +219,95 @@ describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
     otherTab.close();
     dateNowSpy.mockRestore();
     unsubscribe();
+  });
+
+  it('finishes logout on 401 before the other tab’s /me resolves and ignores its late 200', async () => {
+    const { user } = await login(http, { username: 'admin', password: DEMO_PASSWORD });
+    const { router, navEntries, unsubscribe } = renderWithRealRouter('/ticket');
+    await screen.findByTestId('header-user-name');
+
+    const logoutStarted = Promise.withResolvers<void>();
+    const finishLogout = Promise.withResolvers<void>();
+    const lateMe = Promise.withResolvers<typeof user>();
+    server.use(
+      mswHttp.post('*/api/v1/auth/logout', async () => {
+        logoutStarted.resolve();
+        await finishLogout.promise;
+        return HttpResponse.json({ code: 'UNAUTHENTICATED', message: 'Expired' }, { status: 401 });
+      }),
+    );
+
+    const otherTab = new BroadcastChannel('vpm-session');
+    try {
+      act(() => {
+        screen.getByRole('button', { name: 'Đăng xuất' }).click();
+      });
+      await logoutStarted.promise;
+      const request = vi.spyOn(http, 'request').mockReturnValueOnce(lateMe.promise);
+      otherTab.postMessage({ type: 'logout' });
+      await waitFor(() => {
+        expect(request).toHaveBeenCalledWith('GET', '/me', { authProbe: true });
+      });
+
+      finishLogout.resolve();
+      await screen.findByRole('heading', { name: 'Đăng nhập hệ thống' });
+      expect(router.state.location).toMatchObject({ pathname: '/dang-nhap', search: '' });
+
+      await act(async () => {
+        lateMe.resolve(user);
+        await lateMe.promise;
+      });
+      expect(navEntries.map((entry) => entry.url)).toEqual(['/dang-nhap']);
+      expect(screen.getByRole('heading', { name: 'Đăng nhập hệ thống' })).toBeTruthy();
+    } finally {
+      finishLogout.resolve();
+      lateMe.resolve(user);
+      otherTab.close();
+      unsubscribe();
+    }
+  });
+
+  it('keeps content masked on retry after a role switch and shows a second /me network error', async () => {
+    await login(http, { username: 'admin', password: DEMO_PASSWORD });
+    const { router, navEntries, unsubscribe } = renderWithRealRouter('/ticket');
+    await screen.findByTestId('header-user-name');
+
+    const retryStarted = Promise.withResolvers<void>();
+    const finishRetry = Promise.withResolvers<void>();
+    let attempts = 0;
+    server.use(
+      mswHttp.get('*/api/v1/me', async () => {
+        attempts += 1;
+        if (attempts === 2) {
+          retryStarted.resolve();
+          await finishRetry.promise;
+        }
+        return HttpResponse.error();
+      }),
+    );
+
+    const otherTab = new BroadcastChannel('vpm-session');
+    try {
+      otherTab.postMessage({ type: 'switch' });
+      const retry = await screen.findByRole('button', { name: 'Thử lại' });
+      act(() => {
+        retry.click();
+      });
+      await retryStarted.promise;
+      expect(screen.queryByTestId('header-user-name')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Thử lại' })).toBeNull();
+      expect(router.state.location.pathname).toBe('/ticket');
+
+      finishRetry.resolve();
+      await screen.findByText('Không thể kết nối máy chủ');
+      expect(screen.getByRole('button', { name: 'Thử lại' })).toBeTruthy();
+      expect(attempts).toBe(2);
+      expect(navEntries).toHaveLength(0);
+    } finally {
+      finishRetry.resolve();
+      otherTab.close();
+      unsubscribe();
+    }
   });
 
   it('ignores stale out-of-order /me 200 from visibilitychange arriving after logout, and clears cache when /me switches user', async () => {

@@ -305,6 +305,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
     generationRef.current += 1;
     revalidateInFlightRef.current = null;
+    setIsRevalidating(false);
     http.setCsrfToken(null);
     clearDemoActionOnSessionEnd();
     queryClient.clear();
@@ -401,7 +402,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
                 generationRef.current += 1;
                 revalidateInFlightRef.current = null;
                 setBootErrorCode(null);
-                void revalidate({ maskContent: false, endReasonOn401: null });
+                void revalidate({ maskContent: true, endReasonOn401: null });
               }}
             >
               {t('common:retry')}

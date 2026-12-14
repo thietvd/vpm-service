@@ -177,44 +177,39 @@ describe('MSW auth and CSRF handlers', () => {
     });
     const { user } = (await loginRes.json()) as { user: { csrf_token: string } };
 
-    let releaseBody!: () => void;
-    let markBodyReadStarted!: () => void;
-    const bodyReadStarted = new Promise<void>((resolve) => {
-      markBodyReadStarted = resolve;
-    });
-    const bodyStream = new ReadableStream<Uint8Array>({
-      pull(controller) {
-        markBodyReadStarted();
-        return new Promise<void>((resolve) => {
-          releaseBody = () => {
-            controller.enqueue(new TextEncoder().encode(JSON.stringify({ username: 'ktv.mb1' })));
-            controller.close();
-            resolve();
-          };
-        });
-      },
+    const switchUrl = 'http://localhost/api/v1/__mock/switch-role';
+    const load = vi.spyOn(mockDb, 'load');
+    const bodyReadStarted = Promise.withResolvers<string>();
+    const releaseBody = Promise.withResolvers<void>();
+    // A stream can pull eagerly. Pause at parseJsonBody's request.json() instead.
+    vi.spyOn(Request.prototype, 'json').mockImplementationOnce(async function (this: Request) {
+      bodyReadStarted.resolve(this.url);
+      await releaseBody.promise;
+      return JSON.parse(await this.text()) as unknown;
     });
 
-    const switchPromise = fetch('http://localhost/api/v1/__mock/switch-role', {
+    const switchPromise = fetch(switchUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'X-CSRF-Token': user.csrf_token,
       },
-      body: bodyStream,
-      duplex: 'half',
-    } as RequestInit);
-
-    // Wait deterministically until handler has actually started reading request body
-    await bodyReadStarted;
-    const logoutRes = await fetch('http://localhost/api/v1/auth/logout', {
-      method: 'POST',
-      headers: { 'X-CSRF-Token': user.csrf_token },
+      body: JSON.stringify({ username: 'ktv.mb1' }),
     });
-    expect(logoutRes.status).toBe(204);
 
-    // Now release the pending switch-role request body
-    releaseBody();
+    try {
+      expect(await bodyReadStarted.promise).toBe(switchUrl);
+      expect(load).toHaveBeenCalledTimes(1);
+      const logoutRes = await fetch('http://localhost/api/v1/auth/logout', {
+        method: 'POST',
+        headers: { 'X-CSRF-Token': user.csrf_token },
+      });
+      expect(logoutRes.status).toBe(204);
+      expect(mockDb.load().session).toBeNull();
+    } finally {
+      releaseBody.resolve();
+    }
+
     const switchRes = await switchPromise;
     expect(switchRes.status).toBe(401);
     await expect(switchRes.json()).resolves.toMatchObject({ code: 'UNAUTHENTICATED' });
