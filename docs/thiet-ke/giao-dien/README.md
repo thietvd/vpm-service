@@ -10,4 +10,4 @@ Chỉ thiết kế màn hình của giai đoạn sắp làm.
 
 | Tài liệu | Nội dung | Trạng thái |
 |---|---|---|
-| [ban-mau-web.md](ban-mau-web.md) | Bản mẫu web dữ liệu tự dựng cho ban giám đốc chốt quy trình và giao diện; phần đầu của `apps/web` | Nháp 14/12/2026, chờ duyệt |
+| [ung-dung-web.md](ung-dung-web.md) | Ứng dụng web `apps/web`: quy ước chung (công nghệ, nhận diện, `DESIGN.md`, giả lập API) và bản mẫu dữ liệu tự dựng cho ban giám đốc (đợt 1.3) | Nháp 14/12/2026, chờ duyệt |
