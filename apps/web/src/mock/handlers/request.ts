@@ -1,5 +1,5 @@
 import type { ApiErrorBody } from '@vpm/shared';
-import { HttpResponse } from 'msw';
+import { HttpResponse, type HttpResponseResolver } from 'msw';
 import { findAccountById, type MockAccount } from '../db/accounts';
 import { mockDb, MockStorageFullError, type MockSession } from '../db/store';
 
@@ -106,12 +106,10 @@ export async function parseJsonBody<T>(
   return { ok: true, data: parsed.data };
 }
 
-export function withMockErrorHandling<TArgs extends unknown[]>(
-  resolver: (...args: TArgs) => Response | Promise<Response>,
-): (...args: TArgs) => Promise<Response> {
-  return async (...args: TArgs): Promise<Response> => {
+export function withMockErrorHandling(resolver: HttpResponseResolver): HttpResponseResolver {
+  return async (info) => {
     try {
-      return await resolver(...args);
+      return await resolver(info);
     } catch (err: unknown) {
       if (err instanceof MockStorageFullError) {
         return errorResponse(507, 'MOCK_STORAGE_FULL', 'Mock storage quota exceeded');

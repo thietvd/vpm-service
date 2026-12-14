@@ -55,6 +55,7 @@
     "msw": "^3.0.10",
     "postcss": "^8.5.35",
     "postcss-preset-mantine": "^1.18.0",
+    "prettier": "^3.10.2",
     "vite": "^8.4.3",
     "yaml": "^2.9.1"
   }

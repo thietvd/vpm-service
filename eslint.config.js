@@ -7,6 +7,11 @@ const MOCK_DYNAMIC_IMPORT_SELECTOR = {
   message: 'Không nhập động mã giả lập ngoài main.tsx và demo-bridge.tsx (W4).',
 };
 
+const DEMO_CLIENT_DYNAMIC_IMPORT_SELECTOR = {
+  selector: "ImportExpression[source.value='@vpm/api-client/demo']",
+  message: 'Chỉ mã trong apps/web/src/mock/ được nhập động @vpm/api-client/demo (W4).',
+};
+
 const HARDCODED_UI_TEXT_SELECTORS = [
   {
     selector: 'JSXText[value=/\\p{L}/u]',
@@ -89,7 +94,11 @@ export default [
           ],
         },
       ],
-      'no-restricted-syntax': ['error', MOCK_DYNAMIC_IMPORT_SELECTOR],
+      'no-restricted-syntax': [
+        'error',
+        MOCK_DYNAMIC_IMPORT_SELECTOR,
+        DEMO_CLIENT_DYNAMIC_IMPORT_SELECTOR,
+      ],
     },
   },
   {
@@ -104,12 +113,23 @@ export default [
       'no-restricted-syntax': [
         'error',
         MOCK_DYNAMIC_IMPORT_SELECTOR,
+        DEMO_CLIENT_DYNAMIC_IMPORT_SELECTOR,
         ...HARDCODED_UI_TEXT_SELECTORS,
       ],
     },
   },
   {
-    files: ['apps/web/src/main.tsx', 'apps/web/src/demo-bridge.tsx', 'apps/web/src/mock/**/*.tsx'],
+    files: ['apps/web/src/main.tsx', 'apps/web/src/demo-bridge.tsx'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        DEMO_CLIENT_DYNAMIC_IMPORT_SELECTOR,
+        ...HARDCODED_UI_TEXT_SELECTORS,
+      ],
+    },
+  },
+  {
+    files: ['apps/web/src/mock/**/*.tsx'],
     ignores: ['apps/web/src/**/*.test.tsx'],
     rules: {
       'no-restricted-syntax': ['error', ...HARDCODED_UI_TEXT_SELECTORS],

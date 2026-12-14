@@ -1,4 +1,4 @@
-import { cpSync, existsSync, readFileSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import react from '@vitejs/plugin-react';
 import { defaultClientConditions, defineConfig, type Plugin } from 'vite';
@@ -12,6 +12,14 @@ const MIME_TYPES: Record<string, string> = {
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
 };
+
+const ALLOWED_DEMO_FILES: ReadonlySet<string> = new Set([
+  'mockServiceWorker.js',
+  'mau/anh-1.webp',
+  'mau/anh-2.webp',
+  'mau/anh-3.webp',
+  'mau/anh-4.webp',
+]);
 
 function publicDemoPlugin(rootDir: string): Plugin {
   const demoDir = path.resolve(rootDir, 'public-demo');
@@ -32,16 +40,11 @@ function publicDemoPlugin(rootDir: string): Plugin {
         }
         const pathname = new URL(req.url, 'http://localhost').pathname;
         const relPath = pathname.replace(/^\/+/, '');
-        if (!relPath) {
+        if (!ALLOWED_DEMO_FILES.has(relPath)) {
           next();
           return;
         }
         const candidate = path.resolve(demoDir, relPath);
-        const relCheck = path.relative(demoDir, candidate);
-        if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
-          next();
-          return;
-        }
         if (!existsSync(candidate) || !statSync(candidate).isFile()) {
           next();
           return;
@@ -56,7 +59,15 @@ function publicDemoPlugin(rootDir: string): Plugin {
       if (!isBuild || !existsSync(demoDir)) {
         return;
       }
-      cpSync(demoDir, resolvedOutDir, { recursive: true, force: true });
+      for (const relPath of ALLOWED_DEMO_FILES) {
+        const src = path.resolve(demoDir, relPath);
+        if (!existsSync(src) || !statSync(src).isFile()) {
+          continue;
+        }
+        const dest = path.resolve(resolvedOutDir, relPath);
+        mkdirSync(path.dirname(dest), { recursive: true });
+        copyFileSync(src, dest);
+      }
     },
   };
 }

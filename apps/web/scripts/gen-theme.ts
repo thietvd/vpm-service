@@ -1,7 +1,5 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import process from 'node:process';
-import { pathToFileURL } from 'node:url';
 import prettier from 'prettier';
 import { parse as parseYaml } from 'yaml';
 
@@ -130,9 +128,6 @@ async function generateTokensFile(): Promise<void> {
   writeFileSync(outputPath, normalizedLf, 'utf8');
 }
 
-const isDirectRun =
-  process.argv[1] !== undefined && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
-
-if (isDirectRun) {
+if (import.meta.main) {
   await generateTokensFile();
 }

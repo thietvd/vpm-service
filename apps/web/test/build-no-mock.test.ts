@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { build } from 'vite';
@@ -29,7 +29,7 @@ const FORBIDDEN_STRINGS = [
 ];
 
 describe('Production build vs Demo build isolation (Điểm cần soát 1)', () => {
-  it('excludes mock code, service worker, demo assets, and mock identifiers from normal build', async () => {
+  it('excludes mock code, service worker, demo assets, and forbidden byte sequences from ALL output files in normal build', async () => {
     const prodOutDir = mkdtempSync(path.join(os.tmpdir(), 'vpm-web-prod-'));
     try {
       await build({
@@ -50,13 +50,10 @@ describe('Production build vs Demo build isolation (Điểm cần soát 1)', () 
       expect(files.length).toBeGreaterThan(0);
 
       for (const file of files) {
-        if (!/\.(js|mjs|css|html|json|txt)$/i.test(file)) {
-          continue;
-        }
-        const content = readFileSync(file, 'utf8');
+        const bytes = readFileSync(file);
         for (const forbidden of FORBIDDEN_STRINGS) {
           expect(
-            content.includes(forbidden),
+            bytes.includes(Buffer.from(forbidden, 'utf8')),
             `Unexpected "${forbidden}" found in ${path.relative(prodOutDir, file)}`,
           ).toBe(false);
         }
@@ -66,8 +63,10 @@ describe('Production build vs Demo build isolation (Điểm cần soát 1)', () 
     }
   });
 
-  it('includes mockServiceWorker.js and __mock endpoints in demo build', async () => {
+  it('includes mockServiceWorker.js and __mock in demo build, and ignores unlisted files in public-demo', async () => {
     const demoOutDir = mkdtempSync(path.join(os.tmpdir(), 'vpm-web-demo-'));
+    const unlistedDemoFile = path.join(webRoot, 'public-demo', '_unlisted-test-sentinel.txt');
+    writeFileSync(unlistedDemoFile, 'should-not-be-copied', 'utf8');
     try {
       await build({
         root: webRoot,
@@ -81,11 +80,13 @@ describe('Production build vs Demo build isolation (Điểm cần soát 1)', () 
       });
 
       expect(existsSync(path.join(demoOutDir, 'mockServiceWorker.js'))).toBe(true);
+      expect(existsSync(path.join(demoOutDir, '_unlisted-test-sentinel.txt'))).toBe(false);
 
       const jsFiles = collectFiles(demoOutDir).filter((f) => /\.js$/i.test(f));
       const hasMock = jsFiles.some((f) => readFileSync(f, 'utf8').includes('__mock'));
       expect(hasMock).toBe(true);
     } finally {
+      rmSync(unlistedDemoFile, { force: true });
       rmSync(demoOutDir, { recursive: true, force: true });
     }
   });
