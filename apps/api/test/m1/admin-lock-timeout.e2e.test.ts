@@ -1,4 +1,4 @@
-import { eq, sql } from 'drizzle-orm';
+import { asc, eq, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ADVISORY_LOCKS, extractRows } from '../../src/db/pg-utils.js';
@@ -8,16 +8,31 @@ import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
 const HAS_POSTGRES = Boolean(process.env['TEST_DATABASE_URL']);
 
+/**
+ * Fixed lock-hold duration well above the configured ADMIN_LOCK_TIMEOUT_MS (200ms) and below the
+ * default 5000ms. With the 5000ms default, the waiter would outlast this hold and succeed (200)
+ * after blocker release instead of timing out with 429 before release.
+ */
+const BLOCKER_HOLD_MS = 3000;
+const MAX_WAIT_TIMEOUT_BUDGET_MS = 1500;
+
+interface ObservedWaiter {
+  pid: number;
+  observedAt: number;
+}
+
 async function waitForAdvisoryWaiter(
   db: TestApp['db'],
   lockKey: readonly [number, number],
-  timeoutMs = 3000,
-): Promise<boolean> {
+  blockerPid: number,
+  isDone: () => boolean,
+  timeoutMs = 2000,
+): Promise<ObservedWaiter | null> {
   const [classId, objId] = lockKey;
   const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const res = await db.execute<{ waiting: number }>(sql`
-      SELECT COUNT(*)::int AS waiting
+  while (!isDone() && Date.now() < deadline) {
+    const res = await db.execute<{ pid: number }>(sql`
+      SELECT pid
       FROM pg_locks
       WHERE locktype = 'advisory'
         AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
@@ -25,17 +40,57 @@ async function waitForAdvisoryWaiter(
         AND objid = ${objId}
         AND objsubid = 2
         AND granted = false
+        AND ${blockerPid} = ANY(pg_blocking_pids(pid))
+      LIMIT 1
     `);
-    const waiting = Number(extractRows<{ waiting: number | string }>(res)[0]?.waiting ?? 0);
-    if (waiting > 0) {
-      return true;
+    const pid = extractRows<{ pid: number | string }>(res)[0]?.pid;
+    if (pid !== undefined) {
+      return { pid: Number(pid), observedAt: Date.now() };
     }
-    await new Promise<void>((resolve) => setTimeout(resolve, 15));
+    await new Promise<void>((resolve) => setTimeout(resolve, 5));
   }
-  return false;
+  return null;
 }
 
-describe.skipIf(!HAS_POSTGRES)('M1 Admin Lock Timeout (Postgres e2e)', { timeout: 20_000 }, () => {
+async function waitForRowLockWaiterHoldingAdvisory(
+  db: TestApp['db'],
+  advisoryLockKey: readonly [number, number],
+  blockerPid: number,
+  isDone: () => boolean,
+  timeoutMs = 2000,
+): Promise<ObservedWaiter | null> {
+  const [classId, objId] = advisoryLockKey;
+  const deadline = Date.now() + timeoutMs;
+  while (!isDone() && Date.now() < deadline) {
+    const res = await db.execute<{ pid: number }>(sql`
+      SELECT l.pid
+      FROM pg_locks l
+      WHERE l.granted = false
+        AND l.locktype <> 'advisory'
+        AND ${blockerPid} = ANY(pg_blocking_pids(l.pid))
+        AND EXISTS (
+          SELECT 1
+          FROM pg_locks a
+          WHERE a.pid = l.pid
+            AND a.locktype = 'advisory'
+            AND a.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+            AND a.classid = ${classId}
+            AND a.objid = ${objId}
+            AND a.objsubid = 2
+            AND a.granted = true
+        )
+      LIMIT 1
+    `);
+    const pid = extractRows<{ pid: number | string }>(res)[0]?.pid;
+    if (pid !== undefined) {
+      return { pid: Number(pid), observedAt: Date.now() };
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 5));
+  }
+  return null;
+}
+
+describe.skipIf(!HAS_POSTGRES)('M1 Admin Lock Timeout (Postgres e2e)', { timeout: 25_000 }, () => {
   let testApp: TestApp;
   let adminUser: LoggedInTestUser;
   let targetEng: LoggedInTestUser;
@@ -75,23 +130,35 @@ describe.skipIf(!HAS_POSTGRES)('M1 Admin Lock Timeout (Postgres e2e)', { timeout
     await testApp.close();
   });
 
-  it('returns 429 RATE_LIMITED (LOCK_TIMEOUT) on PUT /users/{id} when RBAC_ADMIN is held > 200ms and rolls back cleanly', async () => {
+  it('returns 429 RATE_LIMITED (LOCK_TIMEOUT) on PUT /users/{id} before blocker releases (3000ms hold, 200ms timeout) and leaves users/audit_log unchanged', async () => {
     const server = testApp.app.getHttpServer();
 
-    const auditsBefore = await testApp.db.select().from(auditLog);
-    const lockAcquired = Promise.withResolvers<void>();
-    const releaseBlocker = Promise.withResolvers<void>();
+    const usersBefore = await testApp.db.select().from(users).orderBy(asc(users.id));
+    const auditsBefore = await testApp.db.select().from(auditLog).orderBy(asc(auditLog.id));
+
+    const lockAcquired = Promise.withResolvers<number>();
+    let blockerReleasedAt = 0;
 
     const blockerPromise = testApp.db.transaction(async (tx) => {
+      const pidRes = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+      const blockerPid = Number(extractRows<{ pid: number | string }>(pidRes)[0]!.pid);
       await tx.execute(
         sql`SELECT pg_advisory_xact_lock(${ADVISORY_LOCKS.RBAC_ADMIN[0]}, ${ADVISORY_LOCKS.RBAC_ADMIN[1]})`,
       );
-      lockAcquired.resolve();
-      await releaseBlocker.promise;
+      lockAcquired.resolve(blockerPid);
+      await new Promise<void>((resolve) => setTimeout(resolve, BLOCKER_HOLD_MS));
+      blockerReleasedAt = Date.now();
     });
 
-    await lockAcquired.promise;
+    const blockerPid = await lockAcquired.promise;
 
+    let reqDone = false;
+    const waiterPromise = waitForAdvisoryWaiter(
+      testApp.db,
+      ADVISORY_LOCKS.RBAC_ADMIN,
+      blockerPid,
+      () => reqDone,
+    );
     const reqPromise = request(server)
       .put(`/api/v1/users/${targetEng.id}`)
       .set('Cookie', adminUser.cookie)
@@ -105,50 +172,62 @@ describe.skipIf(!HAS_POSTGRES)('M1 Admin Lock Timeout (Postgres e2e)', { timeout
         station_ids: [hnStationId],
         all_stations: false,
         locked: false,
+      })
+      .then((r) => {
+        reqDone = true;
+        return { res: r, responseAt: Date.now() };
       });
 
-    // Confirm the request actually queued on RBAC_ADMIN, then hold until it times out.
-    await waitForAdvisoryWaiter(testApp.db, ADVISORY_LOCKS.RBAC_ADMIN, 1000);
-    const res = await reqPromise;
+    const [waiter, { res, responseAt }] = await Promise.all([waiterPromise, reqPromise]);
 
-    releaseBlocker.resolve();
     await blockerPromise;
 
+    expect(waiter).not.toBeNull();
+    expect(waiter!.pid).not.toBe(blockerPid);
     expect(res.status).toBe(429);
     expect(res.body).toMatchObject({
       code: 'RATE_LIMITED',
       details: { reason: 'LOCK_TIMEOUT' },
     });
     expect(typeof (res.body as { message?: unknown }).message).toBe('string');
+    expect(responseAt).toBeLessThan(blockerReleasedAt);
+    expect(responseAt - waiter!.observedAt).toBeLessThan(MAX_WAIT_TIMEOUT_BUDGET_MS);
 
-    const [targetRow] = await testApp.db
-      .select()
-      .from(users)
-      .where(eq(users.id, targetEng.id))
-      .limit(1);
-    expect(targetRow?.full_name).toBe('Original Name');
-
-    const auditsAfter = await testApp.db.select().from(auditLog);
-    expect(auditsAfter).toHaveLength(auditsBefore.length);
+    const usersAfter = await testApp.db.select().from(users).orderBy(asc(users.id));
+    const auditsAfter = await testApp.db.select().from(auditLog).orderBy(asc(auditLog.id));
+    expect(usersAfter).toEqual(usersBefore);
+    expect(auditsAfter).toEqual(auditsBefore);
   });
 
   it('returns 429 RATE_LIMITED (LOCK_TIMEOUT) when FOR UPDATE on target user times out after RBAC_ADMIN is acquired', async () => {
     const server = testApp.app.getHttpServer();
 
-    const auditsBefore = await testApp.db.select().from(auditLog);
-    const rowLocked = Promise.withResolvers<void>();
-    const releaseRowLock = Promise.withResolvers<void>();
+    const usersBefore = await testApp.db.select().from(users).orderBy(asc(users.id));
+    const auditsBefore = await testApp.db.select().from(auditLog).orderBy(asc(auditLog.id));
+
+    const rowLocked = Promise.withResolvers<number>();
+    let blockerReleasedAt = 0;
 
     // Simulate a Task 2 transaction holding FOR UPDATE on target user row without RBAC_ADMIN.
     const blockerPromise = testApp.db.transaction(async (tx) => {
+      const pidRes = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+      const blockerPid = Number(extractRows<{ pid: number | string }>(pidRes)[0]!.pid);
       await tx.select().from(users).where(eq(users.id, targetEng.id)).for('update');
-      rowLocked.resolve();
-      await releaseRowLock.promise;
+      rowLocked.resolve(blockerPid);
+      await new Promise<void>((resolve) => setTimeout(resolve, BLOCKER_HOLD_MS));
+      blockerReleasedAt = Date.now();
     });
 
-    await rowLocked.promise;
+    const blockerPid = await rowLocked.promise;
 
-    const res = await request(server)
+    let reqDone = false;
+    const waiterPromise = waitForRowLockWaiterHoldingAdvisory(
+      testApp.db,
+      ADVISORY_LOCKS.RBAC_ADMIN,
+      blockerPid,
+      () => reqDone,
+    );
+    const reqPromise = request(server)
       .put(`/api/v1/users/${targetEng.id}`)
       .set('Cookie', adminUser.cookie)
       .set('X-CSRF-Token', adminUser.csrfToken)
@@ -161,47 +240,62 @@ describe.skipIf(!HAS_POSTGRES)('M1 Admin Lock Timeout (Postgres e2e)', { timeout
         station_ids: [hnStationId],
         all_stations: false,
         locked: false,
+      })
+      .then((r) => {
+        reqDone = true;
+        return { res: r, responseAt: Date.now() };
       });
 
-    releaseRowLock.resolve();
+    const [waiter, { res, responseAt }] = await Promise.all([waiterPromise, reqPromise]);
+
     await blockerPromise;
 
+    expect(waiter).not.toBeNull();
+    expect(waiter!.pid).not.toBe(blockerPid);
     expect(res.status).toBe(429);
     expect(res.body).toMatchObject({
       code: 'RATE_LIMITED',
       details: { reason: 'LOCK_TIMEOUT' },
     });
+    expect(responseAt).toBeLessThan(blockerReleasedAt);
+    expect(responseAt - waiter!.observedAt).toBeLessThan(MAX_WAIT_TIMEOUT_BUDGET_MS);
 
-    const [targetRow] = await testApp.db
-      .select()
-      .from(users)
-      .where(eq(users.id, targetEng.id))
-      .limit(1);
-    expect(targetRow?.full_name).toBe('Original Name');
-
-    const auditsAfter = await testApp.db.select().from(auditLog);
-    expect(auditsAfter).toHaveLength(auditsBefore.length);
+    const usersAfter = await testApp.db.select().from(users).orderBy(asc(users.id));
+    const auditsAfter = await testApp.db.select().from(auditLog).orderBy(asc(auditLog.id));
+    expect(usersAfter).toEqual(usersBefore);
+    expect(auditsAfter).toEqual(auditsBefore);
   });
 
-  it('returns 429 RATE_LIMITED (LOCK_TIMEOUT) on POST /teams when RBAC_ADMIN is held > 200ms', async () => {
+  it('returns 429 RATE_LIMITED (LOCK_TIMEOUT) on POST /teams before blocker releases and leaves teams/audit_log unchanged', async () => {
     const server = testApp.app.getHttpServer();
 
-    const auditsBefore = await testApp.db.select().from(auditLog);
-    const teamsBefore = await testApp.db.select().from(teams);
-    const lockAcquired = Promise.withResolvers<void>();
-    const releaseBlocker = Promise.withResolvers<void>();
+    const teamsBefore = await testApp.db.select().from(teams).orderBy(asc(teams.id));
+    const auditsBefore = await testApp.db.select().from(auditLog).orderBy(asc(auditLog.id));
+
+    const lockAcquired = Promise.withResolvers<number>();
+    let blockerReleasedAt = 0;
 
     const blockerPromise = testApp.db.transaction(async (tx) => {
+      const pidRes = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+      const blockerPid = Number(extractRows<{ pid: number | string }>(pidRes)[0]!.pid);
       await tx.execute(
         sql`SELECT pg_advisory_xact_lock(${ADVISORY_LOCKS.RBAC_ADMIN[0]}, ${ADVISORY_LOCKS.RBAC_ADMIN[1]})`,
       );
-      lockAcquired.resolve();
-      await releaseBlocker.promise;
+      lockAcquired.resolve(blockerPid);
+      await new Promise<void>((resolve) => setTimeout(resolve, BLOCKER_HOLD_MS));
+      blockerReleasedAt = Date.now();
     });
 
-    await lockAcquired.promise;
+    const blockerPid = await lockAcquired.promise;
 
-    const res = await request(server)
+    let reqDone = false;
+    const waiterPromise = waitForAdvisoryWaiter(
+      testApp.db,
+      ADVISORY_LOCKS.RBAC_ADMIN,
+      blockerPid,
+      () => reqDone,
+    );
+    const reqPromise = request(server)
       .post('/api/v1/teams')
       .set('Cookie', adminUser.cookie)
       .set('X-CSRF-Token', adminUser.csrfToken)
@@ -210,21 +304,29 @@ describe.skipIf(!HAS_POSTGRES)('M1 Admin Lock Timeout (Postgres e2e)', { timeout
         name: 'Team Timeout Test',
         lead_user_id: leadUser.id,
         active: true,
+      })
+      .then((r) => {
+        reqDone = true;
+        return { res: r, responseAt: Date.now() };
       });
 
-    releaseBlocker.resolve();
+    const [waiter, { res, responseAt }] = await Promise.all([waiterPromise, reqPromise]);
+
     await blockerPromise;
 
+    expect(waiter).not.toBeNull();
+    expect(waiter!.pid).not.toBe(blockerPid);
     expect(res.status).toBe(429);
     expect(res.body).toMatchObject({
       code: 'RATE_LIMITED',
       details: { reason: 'LOCK_TIMEOUT' },
     });
+    expect(responseAt).toBeLessThan(blockerReleasedAt);
+    expect(responseAt - waiter!.observedAt).toBeLessThan(MAX_WAIT_TIMEOUT_BUDGET_MS);
 
-    const teamsAfter = await testApp.db.select().from(teams);
-    expect(teamsAfter).toHaveLength(teamsBefore.length);
-
-    const auditsAfter = await testApp.db.select().from(auditLog);
-    expect(auditsAfter).toHaveLength(auditsBefore.length);
+    const teamsAfter = await testApp.db.select().from(teams).orderBy(asc(teams.id));
+    const auditsAfter = await testApp.db.select().from(auditLog).orderBy(asc(auditLog.id));
+    expect(teamsAfter).toEqual(teamsBefore);
+    expect(auditsAfter).toEqual(auditsBefore);
   });
 });

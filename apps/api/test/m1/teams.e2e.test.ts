@@ -1009,5 +1009,432 @@ describe(
         .limit(1);
       expect(unchangedTeam?.name).toBe('Before Reverify Edit');
     });
+
+    it('returns identical 422 TEAM_LEAD_OUT_OF_SCOPE body for nonexistent, HCM-only, and signer leads and never locks out-of-scope users FOR UPDATE (A1)', async () => {
+      const server = testApp.app.getHttpServer();
+
+      const targetTeamRes = await request(server)
+        .post('/api/v1/teams')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          station_id: hnId,
+          name: 'A1 Team',
+          lead_user_id: leadHn1.id,
+          active: true,
+        });
+      expect(targetTeamRes.status).toBe(201);
+      const a1Team = targetTeamRes.body as TeamDto;
+
+      // POST /teams: nonexistent (99999), HCM-only TEAM_LEAD, HCM-only ENG, and CUSTOMER_SIGNER
+      // must return byte-for-byte identical status, code, message, and details.
+      const postNonexistent = await request(server)
+        .post('/api/v1/teams')
+        .set('Cookie', coordHn.cookie)
+        .set('X-CSRF-Token', coordHn.csrfToken)
+        .send({
+          station_id: hnId,
+          name: 'A1 Probe 1',
+          lead_user_id: 99_999,
+          active: true,
+        });
+      const postHcmLead = await request(server)
+        .post('/api/v1/teams')
+        .set('Cookie', coordHn.cookie)
+        .set('X-CSRF-Token', coordHn.csrfToken)
+        .send({
+          station_id: hnId,
+          name: 'A1 Probe 2',
+          lead_user_id: leadHcm.id,
+          active: true,
+        });
+      const postHcmEng = await request(server)
+        .post('/api/v1/teams')
+        .set('Cookie', coordHn.cookie)
+        .set('X-CSRF-Token', coordHn.csrfToken)
+        .send({
+          station_id: hnId,
+          name: 'A1 Probe 3',
+          lead_user_id: engHcm.id,
+          active: true,
+        });
+      const postSigner = await request(server)
+        .post('/api/v1/teams')
+        .set('Cookie', coordHn.cookie)
+        .set('X-CSRF-Token', coordHn.csrfToken)
+        .send({
+          station_id: hnId,
+          name: 'A1 Probe 4',
+          lead_user_id: signerUser.id,
+          active: true,
+        });
+
+      expect(postNonexistent.status).toBe(422);
+      expect(postHcmLead.status).toBe(422);
+      expect(postHcmEng.status).toBe(422);
+      expect(postSigner.status).toBe(422);
+      expect(postHcmLead.body).toEqual(postNonexistent.body);
+      expect(postHcmEng.body).toEqual(postNonexistent.body);
+      expect(postSigner.body).toEqual(postNonexistent.body);
+      expect(postNonexistent.body).toEqual({
+        code: 'TEAM_LEAD_OUT_OF_SCOPE',
+        message: 'Team lead does not exist or is outside team station scope',
+      });
+
+      // PUT /teams/{id}: identical response body for nonexistent vs HCM-only lead
+      const putNonexistent = await request(server)
+        .put(`/api/v1/teams/${a1Team.id}`)
+        .set('Cookie', coordHn.cookie)
+        .set('X-CSRF-Token', coordHn.csrfToken)
+        .send({
+          name: a1Team.name,
+          lead_user_id: 99_999,
+          active: true,
+          member_ids: [],
+        });
+      const putHcmLead = await request(server)
+        .put(`/api/v1/teams/${a1Team.id}`)
+        .set('Cookie', coordHn.cookie)
+        .set('X-CSRF-Token', coordHn.csrfToken)
+        .send({
+          name: a1Team.name,
+          lead_user_id: leadHcm.id,
+          active: true,
+          member_ids: [],
+        });
+      expect(putNonexistent.status).toBe(422);
+      expect(putHcmLead.status).toBe(422);
+      expect(putHcmLead.body).toEqual(putNonexistent.body);
+      expect(putNonexistent.body).toEqual(postNonexistent.body);
+
+      // On real Postgres, holding FOR UPDATE on out-of-scope user engHcm must NOT block
+      // COORD HN's rejected POST/PUT /teams requests (out-of-scope users are never locked).
+      if (process.env['TEST_DATABASE_URL']) {
+        const locked = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const holdTx = testApp.db.transaction(async (tx) => {
+          await tx.select().from(users).where(eq(users.id, engHcm.id)).for('update');
+          locked.resolve();
+          await release.promise;
+        });
+        await locked.promise;
+
+        try {
+          const fastPost = await request(server)
+            .post('/api/v1/teams')
+            .set('Cookie', coordHn.cookie)
+            .set('X-CSRF-Token', coordHn.csrfToken)
+            .send({
+              station_id: hnId,
+              name: 'No Lock Wait Lead',
+              lead_user_id: engHcm.id,
+              active: true,
+            });
+          expect(fastPost.status).toBe(422);
+          expect(fastPost.body).toEqual(postNonexistent.body);
+
+          const fastPut = await request(server)
+            .put(`/api/v1/teams/${a1Team.id}`)
+            .set('Cookie', coordHn.cookie)
+            .set('X-CSRF-Token', coordHn.csrfToken)
+            .send({
+              name: a1Team.name,
+              lead_user_id: leadHn1.id,
+              active: true,
+              member_ids: [engHcm.id],
+            });
+          expect(fastPut.status).toBe(422);
+          expect(fastPut.body).toMatchObject({
+            code: 'TEAM_MEMBER_OUT_OF_SCOPE',
+            details: { user_ids: [engHcm.id] },
+          });
+        } finally {
+          release.resolve();
+          await holdTx;
+        }
+      }
+    });
+
+    it('blocks cross-scope team stealing in PUT /teams and POST/PUT /users, hides out-of-scope team_id in candidates (A2)', async () => {
+      const server = testApp.app.getHttpServer();
+
+      // KTV with BOTH HN and HCM stations
+      const dualEng = await createAndLoginUser(testApp.db, server, {
+        username: 'teams.a2.dual.eng',
+        full_name: 'Dual Station Engineer',
+        roleCodes: ['ENG'],
+        stationIds: [hnId, hcmId],
+      });
+
+      const hcmTeamRes = await request(server)
+        .post('/api/v1/teams')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          station_id: hcmId,
+          name: 'A2 HCM Team',
+          lead_user_id: leadHcm.id,
+          active: true,
+        });
+      expect(hcmTeamRes.status).toBe(201);
+      const hcmTeam = hcmTeamRes.body as TeamDto;
+
+      const hnTeamRes = await request(server)
+        .post('/api/v1/teams')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          station_id: hnId,
+          name: 'A2 HN Team',
+          lead_user_id: leadHn1.id,
+          active: true,
+        });
+      expect(hnTeamRes.status).toBe(201);
+      const hnTeam = hnTeamRes.body as TeamDto;
+
+      // Assign dualEng to active hcmTeam
+      const assignHcm = await request(server)
+        .put(`/api/v1/teams/${hcmTeam.id}`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          name: hcmTeam.name,
+          lead_user_id: leadHcm.id,
+          active: true,
+          member_ids: [dualEng.id],
+        });
+      expect(assignHcm.status).toBe(200);
+
+      // GET /teams/candidates for COORD HN: dualEng appears with team_id = null (hcmTeam is out of scope)
+      const coordCands = await request(server)
+        .get(`/api/v1/teams/candidates?station_id=${hnId}`)
+        .set('Cookie', coordHn.cookie);
+      expect(coordCands.status).toBe(200);
+      const dualForCoord = (coordCands.body as TeamCandidateDto[]).find((c) => c.id === dualEng.id);
+      expect(dualForCoord).toEqual({
+        id: dualEng.id,
+        username: dualEng.username,
+        full_name: dualEng.full_name,
+        roles: ['ENG'],
+        team_id: null,
+      });
+
+      // ADMIN sees actual team_id in candidates
+      const adminCands = await request(server)
+        .get(`/api/v1/teams/candidates?station_id=${hnId}`)
+        .set('Cookie', adminUser.cookie);
+      expect(adminCands.status).toBe(200);
+      const dualForAdmin = (adminCands.body as TeamCandidateDto[]).find((c) => c.id === dualEng.id);
+      expect(dualForAdmin?.team_id).toBe(hcmTeam.id);
+
+      // Case 1: hcmTeam is ACTIVE -> COORD HN trying to add dualEng to hnTeam -> 422 TEAM_MEMBER_OUT_OF_SCOPE (NOT 409)
+      const auditsBeforeActive = await testApp.db.select().from(auditLog).orderBy(asc(auditLog.id));
+      const coordStealActive = await request(server)
+        .put(`/api/v1/teams/${hnTeam.id}`)
+        .set('Cookie', coordHn.cookie)
+        .set('X-CSRF-Token', coordHn.csrfToken)
+        .send({
+          name: hnTeam.name,
+          lead_user_id: leadHn1.id,
+          active: true,
+          member_ids: [dualEng.id],
+        });
+      expect(coordStealActive.status).toBe(422);
+      expect(coordStealActive.body).toMatchObject({
+        code: 'TEAM_MEMBER_OUT_OF_SCOPE',
+        details: { user_ids: [dualEng.id] },
+      });
+
+      const [dualAfterActive] = await testApp.db
+        .select({ team_id: users.team_id })
+        .from(users)
+        .where(eq(users.id, dualEng.id))
+        .limit(1);
+      expect(dualAfterActive?.team_id).toBe(hcmTeam.id);
+      const auditsAfterActive = await testApp.db.select().from(auditLog).orderBy(asc(auditLog.id));
+      expect(auditsAfterActive).toEqual(auditsBeforeActive);
+
+      // Case 2: Deactivate hcmTeam -> COORD HN STILL gets identical 422 TEAM_MEMBER_OUT_OF_SCOPE (no state leak)
+      const deactivateHcm = await request(server)
+        .put(`/api/v1/teams/${hcmTeam.id}`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          name: hcmTeam.name,
+          lead_user_id: leadHcm.id,
+          active: false,
+          member_ids: [dualEng.id],
+        });
+      expect(deactivateHcm.status).toBe(200);
+
+      const auditsBeforeInactive = await testApp.db
+        .select()
+        .from(auditLog)
+        .orderBy(asc(auditLog.id));
+      const coordStealInactive = await request(server)
+        .put(`/api/v1/teams/${hnTeam.id}`)
+        .set('Cookie', coordHn.cookie)
+        .set('X-CSRF-Token', coordHn.csrfToken)
+        .send({
+          name: hnTeam.name,
+          lead_user_id: leadHn1.id,
+          active: true,
+          member_ids: [dualEng.id],
+        });
+      expect(coordStealInactive.status).toBe(422);
+      expect(coordStealInactive.body).toEqual(coordStealActive.body);
+
+      const [dualAfterInactive] = await testApp.db
+        .select({ team_id: users.team_id })
+        .from(users)
+        .where(eq(users.id, dualEng.id))
+        .limit(1);
+      expect(dualAfterInactive?.team_id).toBe(hcmTeam.id);
+      const auditsAfterInactive = await testApp.db
+        .select()
+        .from(auditLog)
+        .orderBy(asc(auditLog.id));
+      expect(auditsAfterInactive).toEqual(auditsBeforeInactive);
+
+      // ADMIN CAN move dualEng from inactive hcmTeam to hnTeam -> 200
+      const adminMoveFromInactive = await request(server)
+        .put(`/api/v1/teams/${hnTeam.id}`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          name: hnTeam.name,
+          lead_user_id: leadHn1.id,
+          active: true,
+          member_ids: [dualEng.id],
+        });
+      expect(adminMoveFromInactive.status).toBe(200);
+      expect((adminMoveFromInactive.body as TeamDto).members.map((m) => m.id)).toContain(
+        dualEng.id,
+      );
+
+      // POST/PUT /users rules with a station-scoped user.manage caller (HN only)
+      const hnMgrRoleRes = await request(server)
+        .post('/api/v1/roles')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          code: 'A2_HN_USER_MGR',
+          name_vi: 'Quản lý người dùng HN',
+          name_en: 'HN User Manager',
+          permissions: ['user.manage'],
+        });
+      expect(hnMgrRoleRes.status).toBe(201);
+
+      const hnUserMgr = await createAndLoginUser(testApp.db, server, {
+        username: 'teams.a2.hn.usermgr',
+        roleCodes: ['A2_HN_USER_MGR'],
+        stationIds: [hnId],
+      });
+
+      const hnOnlyEng = await createAndLoginUser(testApp.db, server, {
+        username: 'teams.a2.hn.only.eng',
+        full_name: 'HN Only Eng',
+        roleCodes: ['ENG'],
+        stationIds: [hnId],
+      });
+
+      // POST /users with team_id outside caller scope -> 404 NOT_FOUND
+      const postOutScopeTeam = await request(server)
+        .post('/api/v1/users')
+        .set('Cookie', hnUserMgr.cookie)
+        .set('X-CSRF-Token', hnUserMgr.csrfToken)
+        .send({
+          username: 'teams.a2.post.outscope',
+          full_name: 'Out Scope Team User',
+          locale: 'vi',
+          role_codes: ['ENG'],
+          station_ids: [hnId],
+          all_stations: false,
+          team_id: hcmTeam.id,
+        });
+      expect(postOutScopeTeam.status).toBe(404);
+      expect(postOutScopeTeam.body).toMatchObject({ code: 'NOT_FOUND' });
+
+      // PUT /users with team_id outside caller scope -> 404 NOT_FOUND (NOT 422)
+      const putOutScopeTeam = await request(server)
+        .put(`/api/v1/users/${hnOnlyEng.id}`)
+        .set('Cookie', hnUserMgr.cookie)
+        .set('X-CSRF-Token', hnUserMgr.csrfToken)
+        .send({
+          full_name: hnOnlyEng.full_name,
+          email: null,
+          phone: null,
+          locale: 'vi',
+          role_codes: ['ENG'],
+          station_ids: [hnId],
+          all_stations: false,
+          team_id: hcmTeam.id,
+          locked: false,
+        });
+      expect(putOutScopeTeam.status).toBe(404);
+      expect(putOutScopeTeam.body).toMatchObject({ code: 'NOT_FOUND' });
+
+      // Simulate user currently attached to out-of-scope team hcmTeam (e.g. station changed earlier)
+      await testApp.db.update(users).set({ team_id: hcmTeam.id }).where(eq(users.id, hnOnlyEng.id));
+
+      const auditsBeforeDetach = await testApp.db.select().from(auditLog).orderBy(asc(auditLog.id));
+
+      // PUT /users with team_id: null trying to detach from out-of-scope team -> 422 TEAM_MEMBER_OUT_OF_SCOPE
+      const detachOutScope = await request(server)
+        .put(`/api/v1/users/${hnOnlyEng.id}`)
+        .set('Cookie', hnUserMgr.cookie)
+        .set('X-CSRF-Token', hnUserMgr.csrfToken)
+        .send({
+          full_name: hnOnlyEng.full_name,
+          email: null,
+          phone: null,
+          locale: 'vi',
+          role_codes: ['ENG'],
+          station_ids: [hnId],
+          all_stations: false,
+          team_id: null,
+          locked: false,
+        });
+      expect(detachOutScope.status).toBe(422);
+      expect(detachOutScope.body).toMatchObject({
+        code: 'TEAM_MEMBER_OUT_OF_SCOPE',
+        details: { user_ids: [hnOnlyEng.id] },
+      });
+
+      // PUT /users with team_id: hnTeam.id trying to steal from out-of-scope team -> 422 TEAM_MEMBER_OUT_OF_SCOPE
+      const stealViaUserPut = await request(server)
+        .put(`/api/v1/users/${hnOnlyEng.id}`)
+        .set('Cookie', hnUserMgr.cookie)
+        .set('X-CSRF-Token', hnUserMgr.csrfToken)
+        .send({
+          full_name: hnOnlyEng.full_name,
+          email: null,
+          phone: null,
+          locale: 'vi',
+          role_codes: ['ENG'],
+          station_ids: [hnId],
+          all_stations: false,
+          team_id: hnTeam.id,
+          locked: false,
+        });
+      expect(stealViaUserPut.status).toBe(422);
+      expect(stealViaUserPut.body).toMatchObject({
+        code: 'TEAM_MEMBER_OUT_OF_SCOPE',
+        details: { user_ids: [hnOnlyEng.id] },
+      });
+
+      const [stillInHcm] = await testApp.db
+        .select({ team_id: users.team_id })
+        .from(users)
+        .where(eq(users.id, hnOnlyEng.id))
+        .limit(1);
+      expect(stillInHcm?.team_id).toBe(hcmTeam.id);
+
+      const auditsAfterDetach = await testApp.db.select().from(auditLog).orderBy(asc(auditLog.id));
+      expect(auditsAfterDetach).toEqual(auditsBeforeDetach);
+
+      // Clean up
+      await testApp.db.update(users).set({ team_id: null }).where(eq(users.id, hnOnlyEng.id));
+    });
   },
 );

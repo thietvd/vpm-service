@@ -382,6 +382,7 @@ export class UsersService {
       userId: number | null;
       existingTeamId: number | null;
       targetTeamId: number | null;
+      explicitTeamId: boolean;
       roleCodes: readonly string[];
       customerId: number | null;
       allStations: boolean;
@@ -395,6 +396,7 @@ export class UsersService {
       userId,
       existingTeamId,
       targetTeamId,
+      explicitTeamId,
       roleCodes,
       customerId,
       allStations,
@@ -445,36 +447,59 @@ export class UsersService {
       }
     }
 
-    // 2. If user will belong to a team, verify internal user + team existence + scope (422) FIRST,
-    //    then check active other-team conflict (409).
+    // 2. Team membership rules (A2):
+    //    - Explicit target team outside caller scope or nonexistent -> 404 NOT_FOUND.
+    //    - Detaching (team_id: null) or moving a user away from an existing team outside caller
+    //      scope (active OR inactive) -> 422 TEAM_MEMBER_OUT_OF_SCOPE (before 409 CONFLICT).
+    //    - Target team station not covered by target user's scope or non-internal user -> 422.
+    //    - Moving away from an in-scope ACTIVE team -> 409 CONFLICT.
+    const teamIdsToLoad = Array.from(
+      new Set([
+        ...(targetTeamId !== null ? [targetTeamId] : []),
+        ...(existingTeamId !== null && existingTeamId !== targetTeamId ? [existingTeamId] : []),
+      ]),
+    ).sort((a, b) => a - b);
+
+    if (teamIdsToLoad.length === 0) {
+      return;
+    }
+
+    const teamQuery = tx
+      .select({ id: teams.id, station_id: teams.station_id, active: teams.active })
+      .from(teams)
+      .where(inArray(teams.id, teamIdsToLoad))
+      .orderBy(asc(teams.id));
+    const loadedTeams = lockTeams ? await teamQuery.for('share') : await teamQuery;
+    const teamById = new Map(loadedTeams.map((t) => [t.id, t]));
+    const details = userId !== null ? { user_ids: [userId] } : undefined;
+
+    // 2a. Explicit target team nonexistent or outside caller station scope -> 404 NOT_FOUND.
     if (targetTeamId !== null) {
-      const teamIdsToLoad = Array.from(
-        new Set(
-          existingTeamId !== null && existingTeamId !== targetTeamId
-            ? [existingTeamId, targetTeamId]
-            : [targetTeamId],
-        ),
-      ).sort((a, b) => a - b);
-
-      const teamQuery = tx
-        .select({ id: teams.id, station_id: teams.station_id, active: teams.active })
-        .from(teams)
-        .where(inArray(teams.id, teamIdsToLoad))
-        .orderBy(asc(teams.id));
-      const loadedTeams = lockTeams ? await teamQuery.for('share') : await teamQuery;
-      const teamById = new Map(loadedTeams.map((t) => [t.id, t]));
-
       const targetTeam = teamById.get(targetTeamId);
+      if (!targetTeam || (explicitTeamId && !inScope(callerScope, targetTeam.station_id))) {
+        throw new ApiError(404, 'NOT_FOUND', 'Team not found');
+      }
+    }
+
+    // 2b. Existing team outside caller station scope cannot be modified/detached -> 422 (before 409).
+    if (existingTeamId !== null && existingTeamId !== targetTeamId) {
+      const existingTeam = teamById.get(existingTeamId);
+      if (!existingTeam || !inScope(callerScope, existingTeam.station_id)) {
+        throw new ApiError(
+          422,
+          'TEAM_MEMBER_OUT_OF_SCOPE',
+          'User belongs to a team outside caller station scope',
+          details,
+        );
+      }
+    }
+
+    // 2c. Target user must be internal and cover targetTeam.station_id -> 422 (before 409).
+    if (targetTeamId !== null) {
+      const targetTeam = teamById.get(targetTeamId)!;
       const isInternal = !roleCodes.includes('CUSTOMER_SIGNER') && customerId === null;
       const nextScope = await getProposedScope();
-      const details = userId !== null ? { user_ids: [userId] } : undefined;
-
-      if (
-        !targetTeam ||
-        !inScope(callerScope, targetTeam.station_id) ||
-        !isInternal ||
-        !inScope(nextScope, targetTeam.station_id)
-      ) {
+      if (!isInternal || !inScope(nextScope, targetTeam.station_id)) {
         throw new ApiError(
           422,
           'TEAM_MEMBER_OUT_OF_SCOPE',
@@ -482,17 +507,18 @@ export class UsersService {
           details,
         );
       }
+    }
 
-      if (existingTeamId !== null && existingTeamId !== targetTeamId) {
-        const existingTeam = teamById.get(existingTeamId);
-        if (existingTeam?.active) {
-          throw new ApiError(
-            409,
-            'CONFLICT',
-            'User already belongs to another active team',
-            userId !== null ? { user_id: userId } : undefined,
-          );
-        }
+    // 2d. Existing in-scope team is still active -> 409 CONFLICT.
+    if (targetTeamId !== null && existingTeamId !== null && existingTeamId !== targetTeamId) {
+      const existingTeam = teamById.get(existingTeamId);
+      if (existingTeam?.active) {
+        throw new ApiError(
+          409,
+          'CONFLICT',
+          'User already belongs to another active team',
+          userId !== null ? { user_id: userId } : undefined,
+        );
       }
     }
   }
@@ -716,6 +742,7 @@ export class UsersService {
             userId: null,
             existingTeamId: null,
             targetTeamId: teamId,
+            explicitTeamId: teamId !== null,
             roleCodes,
             customerId: input.customer_id,
             allStations: input.all_stations,
@@ -769,6 +796,7 @@ export class UsersService {
           userId: null,
           existingTeamId: null,
           targetTeamId: teamId,
+          explicitTeamId: teamId !== null,
           roleCodes,
           customerId: input.customer_id,
           allStations: input.all_stations,
@@ -924,6 +952,7 @@ export class UsersService {
           userId: id,
           existingTeamId: existing.team_id,
           targetTeamId,
+          explicitTeamId: input.team_id !== undefined && input.team_id !== null,
           roleCodes,
           customerId: input.customer_id,
           allStations: input.all_stations,

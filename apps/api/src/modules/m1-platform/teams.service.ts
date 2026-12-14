@@ -16,15 +16,14 @@ import { DB } from '../../db/db.module.js';
 import { extractRows } from '../../db/pg-utils.js';
 import { auditDiff, type AuditRow } from './core/audit-diff.js';
 import { AuditService } from './core/audit.service.js';
-import {
-  CallerVerificationService,
-  type UserEntityRow,
-} from './core/caller-verification.service.js';
+import { CallerVerificationService } from './core/caller-verification.service.js';
 import { PermissionService } from './core/permission.service.js';
-import { ScopeService, inScope } from './core/scope.service.js';
+import { ScopeService, inScope, type UserScope } from './core/scope.service.js';
 import { roles, stations, teams, userRoles, users } from './schema.js';
 
 type TeamRow = typeof teams.$inferSelect;
+
+const TEAM_LEAD_OUT_OF_SCOPE_MESSAGE = 'Team lead does not exist or is outside team station scope';
 
 function toTeamDto(row: TeamRow, members: TeamMemberDto[]): TeamDto {
   return {
@@ -49,42 +48,66 @@ export class TeamsService {
     private readonly callerVerification: CallerVerificationService,
   ) {}
 
-  private async validateLeadForStation(
-    leadUserId: number,
+  private async isInternalUserInStation(
+    userRow: { id: number; customer_id: number | null } | undefined,
     stationId: number,
-    lockedUsers: Map<number, UserEntityRow>,
+    tx: Db,
+  ): Promise<{ ok: boolean; roles: string[] }> {
+    if (!userRow || userRow.customer_id !== null) {
+      return { ok: false, roles: [] };
+    }
+    const userRoleCodes = await this.permissionService.rolesOf(userRow.id, tx);
+    if (userRoleCodes.includes('CUSTOMER_SIGNER')) {
+      return { ok: false, roles: userRoleCodes };
+    }
+    const userScope = await this.scopeService.forUser(userRow.id, tx);
+    if (!inScope(userScope, stationId)) {
+      return { ok: false, roles: userRoleCodes };
+    }
+    return { ok: true, roles: userRoleCodes };
+  }
+
+  private async isMemberWithinCallerAndTeamScope(
+    memberRow: { id: number; customer_id: number | null; team_id: number | null } | undefined,
+    targetTeamId: number,
+    targetStationId: number,
+    callerScope: UserScope,
+    tx: Db,
+  ): Promise<boolean> {
+    const baseCheck = await this.isInternalUserInStation(memberRow, targetStationId, tx);
+    if (!baseCheck.ok || !memberRow) {
+      return false;
+    }
+
+    // A2: If the member currently belongs to another team whose station is outside the caller's
+    // station scope (active OR inactive), reject as TEAM_MEMBER_OUT_OF_SCOPE before 409 CONFLICT.
+    if (memberRow.team_id !== null && memberRow.team_id !== targetTeamId) {
+      const [currentTeam] = await tx
+        .select({ station_id: teams.station_id })
+        .from(teams)
+        .where(eq(teams.id, memberRow.team_id))
+        .limit(1);
+      if (!currentTeam || !inScope(callerScope, currentTeam.station_id)) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  private async validateLeadForStation(
+    stationId: number,
+    leadRow: { id: number; customer_id: number | null } | undefined,
     tx: Db,
   ): Promise<void> {
-    // Check existence, internal user status, and station scope FIRST so out-of-scope and
-    // non-existent users produce the same 422 TEAM_LEAD_OUT_OF_SCOPE (no role/user probing).
-    const leadRow = lockedUsers.get(leadUserId);
-    if (!leadRow || leadRow.customer_id !== null) {
-      throw new ApiError(
-        422,
-        'TEAM_LEAD_OUT_OF_SCOPE',
-        'Team lead does not exist or is outside team station scope',
-      );
+    // A1: Nonexistent, non-internal, CUSTOMER_SIGNER, and out-of-scope lead MUST all produce the
+    // exact same 422 TEAM_LEAD_OUT_OF_SCOPE status, code, message, and absent details.
+    const check = await this.isInternalUserInStation(leadRow, stationId, tx);
+    if (!check.ok) {
+      throw new ApiError(422, 'TEAM_LEAD_OUT_OF_SCOPE', TEAM_LEAD_OUT_OF_SCOPE_MESSAGE);
     }
 
-    const leadRoles = await this.permissionService.rolesOf(leadUserId, tx);
-    if (leadRoles.includes('CUSTOMER_SIGNER')) {
-      throw new ApiError(
-        422,
-        'TEAM_LEAD_OUT_OF_SCOPE',
-        'Team lead does not exist or is outside team station scope',
-      );
-    }
-
-    const leadScope = await this.scopeService.forUser(leadUserId, tx);
-    if (!inScope(leadScope, stationId)) {
-      throw new ApiError(
-        422,
-        'TEAM_LEAD_OUT_OF_SCOPE',
-        'Team station is outside the station scope of the selected team lead',
-      );
-    }
-
-    if (!leadRoles.includes('TEAM_LEAD')) {
+    if (!check.roles.includes('TEAM_LEAD')) {
       throw new ApiError(
         422,
         'TEAM_LEAD_NOT_ELIGIBLE',
@@ -191,6 +214,17 @@ export class TeamsService {
           throw new ApiError(404, 'NOT_FOUND', 'Station not found');
         }
 
+        // A2: Hide team_id when the candidate's current team belongs to a station outside the
+        // caller's station scope.
+        const visibleTeamIdExpr = callerScope.allStations
+          ? sql`u.team_id`
+          : callerScope.stationIds.length === 0
+            ? sql`NULL::int`
+            : sql`CASE WHEN t.id IS NOT NULL AND t.station_id IN (${sql.join(
+                callerScope.stationIds.map((sid) => sql`${sid}`),
+                sql`, `,
+              )}) THEN u.team_id ELSE NULL END`;
+
         // Internal users whose D37 station scope contains `stationId` (all_stations OR assigned to
         // `stationId` or any ancestor of `stationId`).
         const res = await tx.execute<{
@@ -208,8 +242,9 @@ export class TeamsService {
             FROM "station" parent
             INNER JOIN station_ancestors child ON parent.id = child.parent_id
           )
-          SELECT u.id, u.username, u.full_name, u.team_id
+          SELECT u.id, u.username, u.full_name, ${visibleTeamIdExpr} AS team_id
           FROM "user" u
+          LEFT JOIN "team" t ON t.id = u.team_id
           WHERE u.customer_id IS NULL
             AND NOT EXISTS (
               SELECT 1
@@ -280,12 +315,33 @@ export class TeamsService {
     const name = input.name.normalize('NFC').trim();
 
     return this.callerVerification.runAdminTx(this.db, async (tx) => {
-      // Lock hierarchy: lock_timeout -> RBAC_ADMIN -> "user" (id ASC) -> caller session -> team
+      // A1: Under RBAC_ADMIN, pre-check station & lead scope WITHOUT locking target user rows so
+      // rejected requests never lock or wait on out-of-scope users. Re-verify AFTER locking.
       const { callerScope, lockedUsers } = await this.callerVerification.verifyInTx(
         tx,
         caller,
         ['team.manage'],
-        { lockUserIds: [input.lead_user_id] },
+        {
+          resolveExtraUserIds: async (t) => {
+            const preScope = await this.scopeService.forUser(caller.userId, t);
+            const [st] = await t
+              .select({ id: stations.id })
+              .from(stations)
+              .where(eq(stations.id, input.station_id))
+              .limit(1);
+            if (!st || !inScope(preScope, st.id)) {
+              return [];
+            }
+
+            const [leadRow] = await t
+              .select({ id: users.id, customer_id: users.customer_id })
+              .from(users)
+              .where(eq(users.id, input.lead_user_id))
+              .limit(1);
+            const leadCheck = await this.isInternalUserInStation(leadRow, input.station_id, t);
+            return leadCheck.ok ? [input.lead_user_id] : [];
+          },
+        },
       );
 
       const [st] = await tx
@@ -298,7 +354,9 @@ export class TeamsService {
         throw new ApiError(404, 'NOT_FOUND', 'Station not found');
       }
 
-      await this.validateLeadForStation(input.lead_user_id, input.station_id, lockedUsers, tx);
+      // Re-verify lead after lock acquisition (if pre-check skipped locking, lockedUsers has no
+      // entry -> immediately throws canonical 422 TEAM_LEAD_OUT_OF_SCOPE).
+      await this.validateLeadForStation(input.station_id, lockedUsers.get(input.lead_user_id), tx);
 
       const now = new Date();
       const [created] = await tx
@@ -331,24 +389,70 @@ export class TeamsService {
     const memberIds = Array.from(new Set(input.member_ids)).sort((a, b) => a - b);
 
     return this.callerVerification.runAdminTx(this.db, async (tx) => {
-      // Lock hierarchy:
+      // Lock hierarchy + A1/A2:
       // 1. lock_timeout + RBAC_ADMIN
-      // 2. resolve current team members (safe under RBAC_ADMIN), then lock ALL affected "user"
-      //    rows in strict id ASC order FOR UPDATE
-      // 3. caller session FOR UPDATE + re-verify caller auth/permissions/scope
-      // 4. "team" row(s) in id ASC order FOR UPDATE
+      // 2. Non-locking scope pre-check on team, lead, and all incoming members (including A2
+      //    check on members' existing teams). Only IDs passing scope pre-check are locked FOR
+      //    UPDATE in strict id ASC order (out-of-scope users are never locked).
+      // 3. Caller session FOR UPDATE + re-verify caller auth/permissions/scope
+      // 4. Lock "team" row FOR UPDATE, then re-verify lead, member scope (A2), and active conflict.
+      let precheckRejectedMember = false;
       const { callerScope, lockedUsers } = await this.callerVerification.verifyInTx(
         tx,
         caller,
         ['team.manage'],
         {
-          lockUserIds: [input.lead_user_id, ...memberIds],
           resolveExtraUserIds: async (t) => {
+            const preScope = await this.scopeService.forUser(caller.userId, t);
+            const [teamRow] = await t
+              .select({ id: teams.id, station_id: teams.station_id })
+              .from(teams)
+              .where(eq(teams.id, id))
+              .limit(1);
+            if (!teamRow || !inScope(preScope, teamRow.station_id)) {
+              return [];
+            }
+
+            const [leadRow] = await t
+              .select({ id: users.id, customer_id: users.customer_id })
+              .from(users)
+              .where(eq(users.id, input.lead_user_id))
+              .limit(1);
+            const leadCheck = await this.isInternalUserInStation(leadRow, teamRow.station_id, t);
+            if (!leadCheck.ok) {
+              return [];
+            }
+
+            if (memberIds.length > 0) {
+              const candidateRows = await t
+                .select({
+                  id: users.id,
+                  customer_id: users.customer_id,
+                  team_id: users.team_id,
+                })
+                .from(users)
+                .where(inArray(users.id, memberIds));
+              const byId = new Map(candidateRows.map((r) => [r.id, r]));
+              for (const mid of memberIds) {
+                const ok = await this.isMemberWithinCallerAndTeamScope(
+                  byId.get(mid),
+                  id,
+                  teamRow.station_id,
+                  preScope,
+                  t,
+                );
+                if (!ok) {
+                  precheckRejectedMember = true;
+                  return [];
+                }
+              }
+            }
+
             const currentRows = await t
               .select({ id: users.id })
               .from(users)
               .where(eq(users.team_id, id));
-            return currentRows.map((r) => r.id);
+            return [input.lead_user_id, ...currentRows.map((r) => r.id), ...memberIds];
           },
         },
       );
@@ -359,30 +463,54 @@ export class TeamsService {
         throw new ApiError(404, 'NOT_FOUND', 'Team not found');
       }
 
-      await this.validateLeadForStation(
-        input.lead_user_id,
-        existingTeam.station_id,
-        lockedUsers,
-        tx,
-      );
+      // Re-verify lead after lock acquisition. When pre-check skipped locking targets because an
+      // incoming member failed scope pre-check, read leadRow non-locking so a valid lead still
+      // passes and Pass 1 reports TEAM_MEMBER_OUT_OF_SCOPE (while an ineligible lead still fails
+      // with TEAM_LEAD_NOT_ELIGIBLE).
+      let leadRowForVerify: { id: number; customer_id: number | null } | undefined =
+        lockedUsers.get(input.lead_user_id);
+      if (leadRowForVerify === undefined && precheckRejectedMember) {
+        const [unLockedLead] = await tx
+          .select({ id: users.id, customer_id: users.customer_id })
+          .from(users)
+          .where(eq(users.id, input.lead_user_id))
+          .limit(1);
+        leadRowForVerify = unLockedLead;
+      }
+      await this.validateLeadForStation(existingTeam.station_id, leadRowForVerify, tx);
 
-      // Pass 1 (MUST precede 409 CONFLICT check): every member must exist, be an internal user,
-      // and have station scope covering team.station_id. Non-existent and out-of-scope share one
-      // error code (422 TEAM_MEMBER_OUT_OF_SCOPE) to prevent user enumeration.
+      // Pass 1 (MUST precede 409 CONFLICT check): re-verify every member is an internal user
+      // covering team.station_id AND (A2) not currently in another team outside callerScope.
+      // When pre-check skipped locking targets due to an out-of-scope member, read non-locking
+      // rows solely to compute the exact failing `details.user_ids` without locking them.
+      const unlockedMemberIds = memberIds.filter((mid) => !lockedUsers.has(mid));
+      const fallbackMemberRows =
+        unlockedMemberIds.length > 0
+          ? new Map(
+              (
+                await tx
+                  .select({
+                    id: users.id,
+                    customer_id: users.customer_id,
+                    team_id: users.team_id,
+                  })
+                  .from(users)
+                  .where(inArray(users.id, unlockedMemberIds))
+              ).map((r) => [r.id, r]),
+            )
+          : new Map<number, { id: number; customer_id: number | null; team_id: number | null }>();
+
       const outOfScopeIds: number[] = [];
       for (const memberId of memberIds) {
-        const memberRow = lockedUsers.get(memberId);
-        if (!memberRow || memberRow.customer_id !== null) {
-          outOfScopeIds.push(memberId);
-          continue;
-        }
-        const memberRoles = await this.permissionService.rolesOf(memberId, tx);
-        if (memberRoles.includes('CUSTOMER_SIGNER')) {
-          outOfScopeIds.push(memberId);
-          continue;
-        }
-        const memberScope = await this.scopeService.forUser(memberId, tx);
-        if (!inScope(memberScope, existingTeam.station_id)) {
+        const memberRow = lockedUsers.get(memberId) ?? fallbackMemberRows.get(memberId);
+        const ok = await this.isMemberWithinCallerAndTeamScope(
+          memberRow,
+          id,
+          existingTeam.station_id,
+          callerScope,
+          tx,
+        );
+        if (!ok) {
           outOfScopeIds.push(memberId);
         }
       }
@@ -396,7 +524,12 @@ export class TeamsService {
         );
       }
 
-      // Pass 2 (only after Pass 1 succeeds): no member may already belong to another ACTIVE team.
+      if (precheckRejectedMember) {
+        throw new Error('Invariant violation: target user locks were skipped');
+      }
+
+      // Pass 2 (only after Pass 1 succeeds): no member may already belong to another ACTIVE team
+      // (whose station is already verified within callerScope in Pass 1).
       if (memberIds.length > 0) {
         const memberIdList = sql.join(
           memberIds.map((uid) => sql`${uid}`),

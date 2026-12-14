@@ -1,4 +1,5 @@
 import type { AuditLogDto, Page } from '@vpm/shared';
+import { and, desc, eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
@@ -77,6 +78,12 @@ describe('M1 Audit Log API (e2e)', { timeout: 15_000 }, () => {
   it('returns station audit diffs filtered by entity/entity_id/user_id/from/to sorted by at DESC, id DESC', async () => {
     const server = testApp.app.getHttpServer();
 
+    const otherAdmin = await createAndLoginUser(testApp.db, server, {
+      username: 'audit.admin.other',
+      all_stations: true,
+      roleCodes: ['ADMIN'],
+    });
+
     const updateRes = await request(server)
       .put(`/api/v1/stations/${hnStationId}`)
       .set('Cookie', adminUser.cookie)
@@ -91,13 +98,56 @@ describe('M1 Audit Log API (e2e)', { timeout: 15_000 }, () => {
       });
     expect(updateRes.status).toBe(200);
 
+    // Control rows: second actor updates the EXACT same station in the same time window (A7)
+    const otherUpdateRes = await request(server)
+      .put(`/api/v1/stations/${hnStationId}`)
+      .set('Cookie', otherAdmin.cookie)
+      .set('X-CSRF-Token', otherAdmin.csrfToken)
+      .send({
+        parent_id: null,
+        name: 'HN Audit Renamed By Other',
+        type: 'OPT',
+        province: 'Hà Nội',
+        city: 'Hà Nội',
+        active: true,
+      });
+    expect(otherUpdateRes.status).toBe(200);
+
+    const expectedAdminRows = await testApp.db
+      .select({ id: auditLog.id })
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entity, 'station'),
+          eq(auditLog.entity_id, String(hnStationId)),
+          eq(auditLog.user_id, adminUser.id),
+        ),
+      )
+      .orderBy(desc(auditLog.at), desc(auditLog.id));
+    const expectedOtherRows = await testApp.db
+      .select({ id: auditLog.id })
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entity, 'station'),
+          eq(auditLog.entity_id, String(hnStationId)),
+          eq(auditLog.user_id, otherAdmin.id),
+        ),
+      )
+      .orderBy(desc(auditLog.at), desc(auditLog.id));
+    expect(expectedAdminRows.length).toBeGreaterThanOrEqual(1);
+    expect(expectedOtherRows.length).toBeGreaterThanOrEqual(1);
+
     const res = await request(server)
       .get(`/api/v1/audit?entity=station&entity_id=${hnStationId}&user_id=${adminUser.id}`)
       .set('Cookie', coordUser.cookie);
     expect(res.status).toBe(200);
 
     const page = res.body as Page<AuditLogDto>;
-    expect(page.total).toBeGreaterThanOrEqual(1);
+    expect(page.total).toBe(expectedAdminRows.length);
+    expect(page.items.map((r) => r.id)).toEqual(expectedAdminRows.map((r) => Number(r.id)));
+    expect(page.items.every((r) => r.user_id === adminUser.id)).toBe(true);
+
     const nameRow = page.items.find((r) => r.field === 'name');
     expect(nameRow).toMatchObject({
       entity: 'station',
@@ -108,6 +158,16 @@ describe('M1 Audit Log API (e2e)', { timeout: 15_000 }, () => {
       user_id: adminUser.id,
     });
     expect(nameRow?.at).toMatch(/\+07:00$/);
+
+    // Filter for otherAdmin returns ONLY otherAdmin's exact rows
+    const otherRes = await request(server)
+      .get(`/api/v1/audit?entity=station&entity_id=${hnStationId}&user_id=${otherAdmin.id}`)
+      .set('Cookie', coordUser.cookie);
+    expect(otherRes.status).toBe(200);
+    const otherPage = otherRes.body as Page<AuditLogDto>;
+    expect(otherPage.total).toBe(expectedOtherRows.length);
+    expect(otherPage.items.map((r) => r.id)).toEqual(expectedOtherRows.map((r) => Number(r.id)));
+    expect(otherPage.items.every((r) => r.user_id === otherAdmin.id)).toBe(true);
 
     // Ordering check: at DESC, then id DESC
     for (let i = 1; i < page.items.length; i += 1) {

@@ -86,14 +86,16 @@ export class CallerVerificationService {
     await acquireAdvisoryXactLock(tx, ADVISORY_LOCKS.RBAC_ADMIN);
 
     // 2. Lock "user" row(s) in strict ascending id order.
+    //    When `resolveExtraUserIds` is supplied, run non-locking scope pre-filtering under
+    //    RBAC_ADMIN first so requests that will be rejected never lock out-of-scope users.
     const lockedUsers = new Map<number, UserEntityRow>();
+    const extraResolved = opts?.resolveExtraUserIds ? await opts.resolveExtraUserIds(tx) : [];
     const hasForUpdateUsers =
       opts?.targetUserId !== undefined ||
       (opts?.lockUserIds !== undefined && opts.lockUserIds.length > 0) ||
-      opts?.resolveExtraUserIds !== undefined;
+      extraResolved.length > 0;
 
     if (hasForUpdateUsers) {
-      const extraResolved = opts?.resolveExtraUserIds ? await opts.resolveExtraUserIds(tx) : [];
       const userIdSet = new Set<number>([caller.userId]);
       if (opts?.targetUserId !== undefined) {
         userIdSet.add(opts.targetUserId);
