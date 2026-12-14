@@ -275,4 +275,126 @@ describe('TicketCreatePage (M2 paginated search, M3 length/400 mapping, M7 no de
     expect(phoneErr.textContent).not.toContain('09xx');
     expect((phoneInput as HTMLInputElement).value).toBe('0900001234');
   });
+
+  it('R2-Bug2: never allows selecting stale machine A while terminal query for machine B is pending or errored', async () => {
+    let bAttempts = 0;
+    let releaseDelayedB!: () => void;
+    const delayedB = new Promise<void>((resolve) => {
+      releaseDelayedB = resolve;
+    });
+
+    server.use(
+      mswHttp.get('*/api/v1/equipment', async ({ request }) => {
+        const url = new URL(request.url);
+        const terminal = url.searchParams.get('terminal_no');
+        if (terminal === '0201') {
+          bAttempts += 1;
+          if (bAttempts === 1) {
+            await delayedB;
+            return HttpResponse.json(
+              { code: 'INTERNAL_ERROR', message: 'Temporary error' },
+              { status: 500 },
+            );
+          }
+          return HttpResponse.json({ total: 1, items: [EQ_ITEM_201] });
+        }
+        return HttpResponse.json({ total: 1, items: [EQ_PAGE1] });
+      }),
+    );
+
+    renderCreatePage();
+    const combobox = await screen.findByRole('combobox', { name: 'Thiết bị' });
+    combobox.focus();
+    fireEvent.click(combobox);
+    // Initially machine A is shown
+    expect(await screen.findByText(/ATM-001/)).toBeTruthy();
+
+    // Switch to terminal lookup and type machine B's terminal while response is slow
+    fireEvent.click(screen.getByRole('radio', { name: /Terminal/i }));
+    combobox.focus();
+    fireEvent.change(combobox, { target: { value: '0201' } });
+
+    // While pending: machine A must NOT be shown/selectable
+    await waitFor(() => {
+      expect(screen.queryByText(/ATM-001/)).toBeNull();
+    });
+
+    // Finish delayed request with 500 error: machine A must STILL not be selectable
+    releaseDelayedB();
+    const retryBtn = await screen.findByRole('button', { name: /Thử lại/i });
+    expect(screen.queryByText(/ATM-001/)).toBeNull();
+
+    // Retry succeeds -> machine B appears and machine A does not
+    fireEvent.click(retryBtn);
+    expect(await screen.findByText(/VTM-201/)).toBeTruthy();
+    expect(screen.queryByText(/ATM-001/)).toBeNull();
+  });
+
+  it('R2-Bug3: preserves search term on Tab blur and paginates within the same query on Enter', async () => {
+    const requestedUrls: URL[] = [];
+    server.use(
+      mswHttp.get('*/api/v1/equipment', ({ request }) => {
+        const url = new URL(request.url);
+        requestedUrls.push(url);
+        const serial = url.searchParams.get('serial_no');
+        const page = Number(url.searchParams.get('page') ?? '1');
+        if (serial === 'ATM') {
+          return HttpResponse.json({
+            total: 25,
+            items: page === 2 ? [EQ_PAGE2] : [EQ_PAGE1],
+          });
+        }
+        if (serial === 'VTM') {
+          return HttpResponse.json({
+            total: 25,
+            items: [EQ_ITEM_201],
+          });
+        }
+        return HttpResponse.json({ total: 1, items: [EQ_PAGE1] });
+      }),
+    );
+
+    renderCreatePage();
+    const combobox = await screen.findByRole<HTMLInputElement>('combobox', {
+      name: 'Thiết bị',
+    });
+
+    // 1. Search "ATM" -> 2 pages -> Tab to "Trang sau" -> Enter
+    combobox.focus();
+    fireEvent.change(combobox, { target: { value: 'ATM' } });
+    const nextBtn = await screen.findByRole('button', { name: 'Trang sau' });
+
+    // Simulate Tab moving focus from combobox to "Trang sau" (triggers combobox blur)
+    nextBtn.focus();
+    expect(combobox.value).toBe('ATM');
+
+    fireEvent.click(nextBtn);
+    await waitFor(() => {
+      expect(
+        requestedUrls.some(
+          (u) => u.searchParams.get('serial_no') === 'ATM' && u.searchParams.get('page') === '2',
+        ),
+      ).toBe(true);
+    });
+    expect(combobox.value).toBe('ATM');
+
+    // 2. Select ATM-021, then type new multi-page query "VTM" -> Tab to "Trang sau" -> Enter
+    combobox.focus();
+    fireEvent.click(await screen.findByText(/ATM-021/));
+    combobox.focus();
+    fireEvent.change(combobox, { target: { value: 'VTM' } });
+    const nextBtn2 = await screen.findByRole('button', { name: 'Trang sau' });
+
+    nextBtn2.focus();
+    expect(combobox.value).toBe('VTM');
+
+    fireEvent.click(nextBtn2);
+    await waitFor(() => {
+      expect(
+        requestedUrls.some(
+          (u) => u.searchParams.get('serial_no') === 'VTM' && u.searchParams.get('page') === '2',
+        ),
+      ).toBe(true);
+    });
+  });
 });

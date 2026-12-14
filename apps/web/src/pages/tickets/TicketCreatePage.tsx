@@ -73,8 +73,14 @@ export function TicketCreatePage() {
 
   const [lookupMode, setLookupMode] = useState<EquipmentLookupMode>('serial_no');
   const [searchText, setSearchText] = useState('');
+  const [lookupTerm, setLookupTerm] = useState('');
   const [eqPage, setEqPage] = useState(1);
   const [selectedEquipment, setSelectedEquipment] = useState<EquipmentItem | null>(null);
+  const [hasLoadedEquipmentOnce, setHasLoadedEquipmentOnce] = useState(false);
+  const [paginationSnapshot, setPaginationSnapshot] = useState<{
+    key: string;
+    total: number;
+  } | null>(null);
 
   const [ticketType, setTicketType] = useState<TicketType>(TICKET_TYPE.CORRECTIVE);
   const [tower, setTower] = useState<TicketTower | null>(null);
@@ -89,6 +95,7 @@ export function TicketCreatePage() {
   const [formAlert, setFormAlert] = useState<string | null>(null);
 
   const idempotencyKeyRef = useRef<string | null>(null);
+  const selectInputRef = useRef<HTMLInputElement | null>(null);
 
   const formatEquipmentOption = (eq: EquipmentItem): string =>
     eq.terminal_no
@@ -106,49 +113,65 @@ export function TicketCreatePage() {
 
   const selectedOptionLabel = selectedEquipment ? formatEquipmentOption(selectedEquipment) : '';
 
-  const trimmedSearch = searchText.trim();
-  const effectiveLookupTerm =
-    trimmedSearch.length > 0 && trimmedSearch !== selectedOptionLabel ? trimmedSearch : undefined;
+  const trimmedLookup = lookupTerm.trim();
+  const queryScopeKey = `${lookupMode}:${trimmedLookup}`;
 
   const equipmentQueryParams = useMemo<ListEquipmentQuery>(() => {
     const q: ListEquipmentQuery = {
       page: eqPage,
       page_size: EQUIPMENT_PAGE_SIZE,
     };
-    if (effectiveLookupTerm !== undefined) {
+    if (trimmedLookup.length > 0) {
       if (lookupMode === 'serial_no') {
-        q.serial_no = effectiveLookupTerm;
+        q.serial_no = trimmedLookup;
       } else {
-        q.terminal_no = effectiveLookupTerm;
+        q.terminal_no = trimmedLookup;
       }
     }
     return q;
-  }, [eqPage, effectiveLookupTerm, lookupMode]);
+  }, [eqPage, trimmedLookup, lookupMode]);
 
   const equipmentQuery = useListEquipment(equipmentQueryParams);
   const createMutation = useCreateTicket();
 
-  const [lastEquipmentPage, setLastEquipmentPage] = useState(equipmentQuery.data ?? null);
-  if (equipmentQuery.data && equipmentQuery.data !== lastEquipmentPage) {
-    setLastEquipmentPage(equipmentQuery.data);
+  const hasCurrentQueryResults =
+    equipmentQuery.isSuccess &&
+    !equipmentQuery.isFetching &&
+    !equipmentQuery.isError &&
+    equipmentQuery.data !== undefined;
+
+  if (hasCurrentQueryResults) {
+    if (!hasLoadedEquipmentOnce) {
+      setHasLoadedEquipmentOnce(true);
+    }
+    if (
+      paginationSnapshot?.key !== queryScopeKey ||
+      paginationSnapshot.total !== equipmentQuery.data.total
+    ) {
+      setPaginationSnapshot({ key: queryScopeKey, total: equipmentQuery.data.total });
+    }
   }
 
   const currentEquipmentItems = useMemo(
-    () => equipmentQuery.data?.items ?? lastEquipmentPage?.items ?? [],
-    [equipmentQuery.data?.items, lastEquipmentPage?.items],
+    () => (hasCurrentQueryResults ? equipmentQuery.data.items : []),
+    [hasCurrentQueryResults, equipmentQuery.data],
   );
-  const totalEquipments = equipmentQuery.data?.total ?? lastEquipmentPage?.total ?? 0;
+  const totalEquipments = hasCurrentQueryResults
+    ? equipmentQuery.data.total
+    : paginationSnapshot?.key === queryScopeKey
+      ? paginationSnapshot.total
+      : 0;
 
   const equipmentMap = useMemo(() => {
     const map = new Map<number, EquipmentItem>();
-    if (selectedEquipment) {
+    if (selectedEquipment && trimmedLookup.length === 0 && hasCurrentQueryResults) {
       map.set(selectedEquipment.id, selectedEquipment);
     }
     for (const eq of currentEquipmentItems) {
       map.set(eq.id, eq);
     }
     return map;
-  }, [currentEquipmentItems, selectedEquipment]);
+  }, [currentEquipmentItems, hasCurrentQueryResults, selectedEquipment, trimmedLookup]);
 
   const requiresTower = useMemo(() => {
     if (!selectedEquipment) {
@@ -278,25 +301,38 @@ export function TicketCreatePage() {
 
   const handleEquipmentChange = (nextVal: string | null) => {
     resetAttempt('equipment_id');
-    const nextEq = nextVal ? (equipmentMap.get(Number(nextVal)) ?? null) : null;
+    if (nextVal === null) {
+      setSelectedEquipment(null);
+      setSearchText('');
+      setLookupTerm('');
+      setEqPage(1);
+      setTouched((prev) => ({ ...prev, equipment_id: true }));
+      setTower(null);
+      resetAttempt('tower');
+      return;
+    }
+    const nextEq = equipmentMap.get(Number(nextVal)) ?? null;
+    if (!nextEq) {
+      return;
+    }
     setSelectedEquipment(nextEq);
-    setSearchText(nextEq ? formatEquipmentOption(nextEq) : '');
+    setSearchText(formatEquipmentOption(nextEq));
+    setLookupTerm('');
+    setEqPage(1);
     setTouched((prev) => ({ ...prev, equipment_id: true }));
 
-    const nextNeedsTower = nextEq
-      ? missingCreateFields(
-          {
-            equipment_id: nextEq.id,
-            station_id: nextEq.station_id,
-            contact_name: 'x',
-            ticket_type: ticketType,
-            fault_description: 'x',
-            equipment_type: nextEq.equipment_type,
-            tower: null,
-          },
-          { manual: true },
-        ).includes('tower')
-      : false;
+    const nextNeedsTower = missingCreateFields(
+      {
+        equipment_id: nextEq.id,
+        station_id: nextEq.station_id,
+        contact_name: 'x',
+        ticket_type: ticketType,
+        fault_description: 'x',
+        equipment_type: nextEq.equipment_type,
+        tower: null,
+      },
+      { manual: true },
+    ).includes('tower');
     if (!nextNeedsTower) {
       setTower(null);
       resetAttempt('tower');
@@ -399,7 +435,7 @@ export function TicketCreatePage() {
   const equipmentOptions = useMemo(() => {
     const list: EquipmentItem[] = [];
     const seen = new Set<number>();
-    if (selectedEquipment) {
+    if (selectedEquipment && trimmedLookup.length === 0 && hasCurrentQueryResults) {
       seen.add(selectedEquipment.id);
       list.push(selectedEquipment);
     }
@@ -414,7 +450,7 @@ export function TicketCreatePage() {
       label: formatEquipmentOption(eq),
     }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentEquipmentItems, selectedEquipment, t]);
+  }, [currentEquipmentItems, hasCurrentQueryResults, selectedEquipment, t, trimmedLookup]);
 
   const ticketTypeOptions = [
     { value: String(TICKET_TYPE.CORRECTIVE), label: t('coord:ticketTypes.1') },
@@ -431,11 +467,11 @@ export function TicketCreatePage() {
 
   const totalEqPages = Math.max(1, Math.ceil(totalEquipments / EQUIPMENT_PAGE_SIZE));
 
-  if (equipmentQuery.isLoading && !lastEquipmentPage && !selectedEquipment) {
+  if (equipmentQuery.isLoading && !hasLoadedEquipmentOnce && !selectedEquipment) {
     return <LoadingState rows={6} />;
   }
 
-  if (equipmentQuery.isError && !lastEquipmentPage && !selectedEquipment) {
+  if (equipmentQuery.isError && !hasLoadedEquipmentOnce && !selectedEquipment) {
     return (
       <ErrorState
         error={equipmentQuery.error}
@@ -517,19 +553,34 @@ export function TicketCreatePage() {
 
               <div>
                 <Select
+                  ref={selectInputRef}
                   label={t('coord:create.equipmentLabel')}
                   placeholder={
                     lookupMode === 'serial_no'
                       ? t('coord:create.equipmentPlaceholderSerial')
                       : t('coord:create.equipmentPlaceholderTerminal')
                   }
-                  nothingFoundMessage={t('coord:create.equipmentNoResults')}
+                  nothingFoundMessage={
+                    equipmentQuery.isFetching
+                      ? t('coord:create.equipmentLoading')
+                      : t('coord:create.equipmentNoResults')
+                  }
                   data={equipmentOptions}
                   value={selectedEquipment ? String(selectedEquipment.id) : null}
                   searchValue={searchText}
                   onSearchChange={(val) => {
+                    if (
+                      selectInputRef.current !== null &&
+                      document.activeElement !== selectInputRef.current
+                    ) {
+                      return;
+                    }
                     setSearchText(val);
-                    if (val !== selectedOptionLabel) {
+                    const nextTrimmed = val.trim();
+                    const nextLookup =
+                      selectedEquipment && nextTrimmed === selectedOptionLabel ? '' : nextTrimmed;
+                    if (nextLookup !== lookupTerm) {
+                      setLookupTerm(nextLookup);
                       setEqPage(1);
                     }
                   }}
@@ -583,7 +634,7 @@ export function TicketCreatePage() {
                 </Group>
               ) : null}
 
-              {equipmentQuery.isError && (lastEquipmentPage || selectedEquipment) ? (
+              {equipmentQuery.isError && (hasLoadedEquipmentOnce || selectedEquipment) ? (
                 <ErrorState
                   error={equipmentQuery.error}
                   onRetry={() => {

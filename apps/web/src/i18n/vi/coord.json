@@ -86,6 +86,7 @@
     "equipmentLabel": "Thiết bị",
     "equipmentPlaceholderSerial": "Nhập số S/N để tra cứu...",
     "equipmentPlaceholderTerminal": "Nhập mã Terminal (giữ số 0 đầu)...",
+    "equipmentLoading": "Đang tra cứu thiết bị...",
     "equipmentNoResults": "Không tìm thấy thiết bị phù hợp.",
     "equipmentPageInfo": "Trang {{page}}/{{totalPages}} · {{total}} thiết bị",
     "prevPage": "Trang trước",
