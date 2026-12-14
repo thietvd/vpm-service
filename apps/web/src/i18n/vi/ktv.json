@@ -1,0 +1,118 @@
+{
+  "list": {
+    "title": "Việc của tôi",
+    "count": "{{count}} việc đang mở",
+    "empty": "Chưa có việc nào được giao cho bạn.",
+    "appointment": "Giờ hẹn",
+    "noAppointment": "Chưa có giờ hẹn",
+    "callIn": "Gọi vào",
+    "nextStep": "Bước tiếp theo",
+    "tmsClosedReminder": "Đã có thư Close – cần gọi chi nhánh",
+    "openDetail": "Mở chi tiết ticket {{ticketNo}}",
+    "loadMore": "Tải thêm"
+  },
+  "detail": {
+    "backToList": "Quay lại danh sách việc",
+    "invalidId": "Mã ticket không hợp lệ.",
+    "jobInfoTitle": "Thông tin công việc",
+    "equipment": "Thiết bị",
+    "ticketType": {
+      "1": "Sửa chữa (CM)",
+      "2": "Bảo trì định kỳ (PM)"
+    },
+    "rejectedBannerTitle": "Ticket bị trả lại",
+    "rejectedDefaultReason": "Vui lòng kiểm tra lại thông tin xử lý, ảnh hoặc chữ ký rồi hoàn tất lại.",
+    "approvalReadOnlyBeforeSubmit": "Ticket đang chờ duyệt (chỉ xem). Điều phối viên đang kiểm tra biên bản và duyệt hoàn thành.",
+    "approvalReadOnlyBankSign": "Ticket đang chờ duyệt (chỉ xem). Điều phối viên kiểm biên bản và người ký ngân hàng sẽ ký xác nhận hoàn thành.",
+    "tmsClosedBanner": "Thiết bị đã ghi nhận thư Close lúc {{time}}. Vui lòng gọi chi nhánh xác nhận trước khi đến.",
+    "moreActionsTitle": "Thao tác khác",
+    "officialOnly": "Có ở bản chính thức",
+    "historyTitle": "Lịch sử cùng thiết bị",
+    "logsTitle": "Nhật ký ticket",
+    "missingFieldsTitle": "Chưa đủ thông tin xử lý",
+    "missingFieldsList": "Vui lòng nhập đầy đủ: {{fields}}.",
+    "missingSignaturesTitle": "Chưa đủ chữ ký hiện trường",
+    "missingSignaturesList": "Còn thiếu: {{items}}.",
+    "goToSign": "Đi tới ô ký",
+    "submittedNotice": "Đã gửi duyệt ticket thành công."
+  },
+  "process": {
+    "title": "Kết quả xử lý",
+    "problemPlaceholder": "Mô tả tình trạng thực tế khi kiểm tra thiết bị",
+    "servicePlaceholder": "Mô tả chi tiết thao tác đã xử lý tại hiện trường",
+    "faultCausePlaceholder": "Chọn nguyên nhân lỗi",
+    "solutionStatusPlaceholder": "Chọn trạng thái giải pháp",
+    "requiredError": "Trường này là bắt buộc."
+  },
+  "parts": {
+    "title": "Linh kiện hỏng / thay",
+    "empty": "Chưa ghi nhận linh kiện nào cho ticket này.",
+    "kindLabel": "Loại linh kiện",
+    "kind": {
+      "FAULTY": "Linh kiện hỏng",
+      "REPLACE": "Linh kiện thay"
+    },
+    "codeLabel": "Mã linh kiện",
+    "codePlaceholder": "Ví dụ: SP-CR-001",
+    "descriptionLabel": "Mô tả linh kiện",
+    "descriptionPlaceholder": "Tên hoặc mô tả linh kiện",
+    "qtyLabel": "Số lượng",
+    "decreaseQty": "Giảm số lượng",
+    "increaseQty": "Tăng số lượng",
+    "serialLabel": "Số S/N (tùy chọn)",
+    "serialPlaceholder": "Nhập số S/N nếu có",
+    "moduleLevelLabel": "Cấp mô-đun (tùy chọn)",
+    "moduleLevelPlaceholder": "Ví dụ: L2",
+    "savePart": "Lưu linh kiện",
+    "cancel": "Hủy",
+    "deletePart": "Xóa linh kiện {{code}}",
+    "qtyDisplay": "SL: {{qty}}"
+  },
+  "photos": {
+    "title": "Ảnh hiện trường",
+    "empty": "Chưa có ảnh hiện trường nào được đính kèm.",
+    "modalTitle": "Chụp / chọn ảnh hiện trường",
+    "cameraUnsupported": "Tính năng chụp và tải ảnh hiện trường sẽ mở ở bản chính thức.",
+    "photoAlt": "Ảnh hiện trường {{index}}",
+    "deletePhoto": "Xóa ảnh {{index}}",
+    "duplicateError": "Ảnh này đã được đính kèm vào ticket."
+  },
+  "signatures": {
+    "title": "Chữ ký xác nhận",
+    "missingLabels": {
+      "FIELD_ENG": "Chữ ký KTV",
+      "FIELD_CUSTOMER": "Chữ ký cán bộ chi nhánh",
+      "APPROVAL_CUSTOMER": "Chữ ký ngân hàng duyệt"
+    },
+    "engSigned": "KTV đã ký",
+    "engUnsigned": "KTV chưa ký",
+    "customerSigned": "Cán bộ chi nhánh đã ký",
+    "customerUnsigned": "Cán bộ chi nhánh chưa ký",
+    "bankPending": "Ngân hàng ký sau khi gửi duyệt",
+    "bankSigned": "Ngân hàng đã ký duyệt",
+    "signAction": "Ký",
+    "resignAction": "Ký lại",
+    "signEngAria": "Ký xác nhận – KTV",
+    "resignEngAria": "Ký lại – KTV",
+    "signCustomerAria": "Ký xác nhận – Cán bộ chi nhánh",
+    "resignCustomerAria": "Ký lại – Cán bộ chi nhánh",
+    "modalTitleEng": "Ký xác nhận – Kỹ thuật viên",
+    "modalTitleCustomer": "Ký xác nhận – Cán bộ chi nhánh",
+    "signerNameLabel": "Họ tên cán bộ chi nhánh",
+    "signerNamePlaceholder": "Nhập họ tên người ký",
+    "signerPositionLabel": "Chức danh",
+    "signerPositionPlaceholder": "Ví dụ: Giao dịch viên",
+    "signerPhoneLabel": "Số điện thoại (tùy chọn)",
+    "signerPhonePlaceholder": "Nhập số điện thoại nếu có",
+    "signerNameRequired": "Vui lòng nhập họ tên cán bộ chi nhánh.",
+    "signerPositionRequired": "Vui lòng nhập chức danh người ký.",
+    "pad": {
+      "canvasAria": "Khung vẽ chữ ký tay",
+      "clear": "Xóa nét",
+      "cancel": "Hủy",
+      "done": "Xong",
+      "emptyError": "Vui lòng vẽ chữ ký trước khi hoàn tất.",
+      "limitReached": "Đã đạt giới hạn độ dài nét ký. Bấm Xong để lưu hoặc Xóa nét để ký lại."
+    }
+  }
+}
