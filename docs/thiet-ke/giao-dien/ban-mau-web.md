@@ -121,7 +121,11 @@ Không có trong bản này: TK-05 (hủy), TK-11, EM-02 đến EM-05, kho, tài
 2. **Nguồn nhận diện.**
    - Người làm được đọc `F:\AI\maloivpm\web\src\styles.css` và chép `web/public/logo-vpm.png` cùng bộ biểu tượng PWA vào `apps/web/public/`. Đây là logo của chính VPM; xem câu hỏi cho chủ dự án ở mục 11.
    - `DESIGN.md` do trưởng nhóm viết **trước** khi giao worker, theo định dạng Google. Nguồn gồm: token của maloivpm; skill `ui-ux-pro-max` cho quy tắc UX của màn quản trị và màn điện thoại (mật độ bảng, cỡ chữ, vùng bấm, độ tương phản, trạng thái rỗng, đang tải, lỗi); skill `dataviz` cho bảng màu biểu đồ trang chủ và màu trạng thái ticket. Worker agy có sẵn skill `ui-ux-pro-max` (cài ở `~/.gemini/config/skills`) và được dùng khi dựng từng màn, nhưng `DESIGN.md` vẫn là chuẩn: chỗ nào skill gợi ý khác `DESIGN.md` thì theo `DESIGN.md`. agy không có `dataviz` (skill có sẵn của Claude), nên màu biểu đồ chốt sẵn trong `DESIGN.md`.
-   - `DESIGN.md` viết tay theo định dạng Google. Theme Mantine sinh từ đó bằng một script nhỏ tự viết trong `apps/web` (đọc khối token, xuất tệp TS), chạy trong bước build. Không dùng CLI alpha của Google.
+   - `DESIGN.md` theo định dạng Google (bản alpha):
+     - Token máy đọc nằm ở phần đầu tệp, dạng YAML: `colors`, `typography`, `rounded`, `spacing`, `motion`, `components`.
+     - Phần thân giải thích bằng chữ, đúng thứ tự mục của định dạng: Overview, Colors, Typography, Layout, Elevation & Depth, Shapes, Motion, Voice & Content Strategy, Components, Do's and Don'ts.
+   - Kiểm tra bằng CLI `@google/design.md` (Apache-2.0): lệnh `lint` bắt tham chiếu token hỏng và độ tương phản dưới chuẩn WCAG AA. Chạy trong CI, ghim cứng phiên bản vì định dạng còn đổi.
+   - CLI chỉ xuất ra Tailwind và W3C DTCG, không có Mantine. Vì vậy theme Mantine sinh bằng một script nhỏ tự viết trong `apps/web`: đọc YAML token, xuất tệp TS. Script chạy trong bước build.
 3. **Gói quy tắc là nguồn thật, không phải đồ tạm.**
    - Gói mới `packages/ticket-rules`, TypeScript thuần, dự kiến GĐ3 máy chủ dùng lại.
    - Bảng chuyển trạng thái 5.5.1 và bảng nút 10.3 viết đủ cho mọi vai trò và mọi `signature_stage`, có kiểm thử theo từng dòng bảng.
