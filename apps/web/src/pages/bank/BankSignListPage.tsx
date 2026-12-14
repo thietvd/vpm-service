@@ -161,6 +161,19 @@ export function BankSignListPage() {
                   total={Math.ceil(data.total / PAGE_SIZE)}
                   value={page}
                   onChange={setPage}
+                  classNames={{ control: 'vpm-touch-control' }}
+                  styles={{
+                    control: {
+                      minWidth: tokens.spacing['touch-target'],
+                      minHeight: tokens.spacing['touch-target'],
+                    },
+                  }}
+                  getControlProps={(control) => ({
+                    'aria-label': t(`bank:list.pagination.${control}`),
+                  })}
+                  getItemProps={(p) => ({
+                    'aria-label': t('bank:list.pagination.page', { page: p }),
+                  })}
                 />
               </Group>
             ) : null}

@@ -96,15 +96,19 @@ export function SlaPage() {
         {data.length === 0 ? (
           <EmptyState message={t('samples:sla.empty')} />
         ) : (
-          <Table.ScrollContainer minWidth={560}>
-            <Table highlightOnHover verticalSpacing="sm">
+          <Table.ScrollContainer minWidth={660}>
+            <Table highlightOnHover verticalSpacing="sm" horizontalSpacing="lg">
               <Table.Thead
                 style={{ backgroundColor: tokens.components['table-header'].backgroundColor }}
               >
                 <Table.Tr>
                   <Table.Th>{t('samples:sla.columns.name')}</Table.Th>
-                  <Table.Th ta="right">{t('samples:sla.columns.withoutPart')}</Table.Th>
-                  <Table.Th>{t('samples:sla.columns.withPart')}</Table.Th>
+                  <Table.Th ta="right" pr="xl" style={{ whiteSpace: 'nowrap', minWidth: 180 }}>
+                    {t('samples:sla.columns.withoutPart')}
+                  </Table.Th>
+                  <Table.Th pl="lg" style={{ whiteSpace: 'nowrap', minWidth: 160 }}>
+                    {t('samples:sla.columns.withPart')}
+                  </Table.Th>
                   <Table.Th>{t('samples:sla.columns.status')}</Table.Th>
                 </Table.Tr>
               </Table.Thead>
@@ -114,6 +118,7 @@ export function SlaPage() {
                     <Table.Td fw={tokens.typography['label-md'].fontWeight}>{item.name}</Table.Td>
                     <Table.Td
                       ta="right"
+                      pr="xl"
                       style={{
                         fontFeatureSettings: tokens.typography['data-md'].fontFeature,
                         whiteSpace: 'nowrap',
@@ -123,7 +128,7 @@ export function SlaPage() {
                         hours: item.commitments.without_part.tat_hours,
                       })}
                     </Table.Td>
-                    <Table.Td>
+                    <Table.Td pl="lg" style={{ whiteSpace: 'nowrap' }}>
                       <Text size="sm" c={tokens.colors.muted}>
                         {t('samples:sla.notConfigured')}
                       </Text>

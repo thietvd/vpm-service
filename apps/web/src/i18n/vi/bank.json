@@ -5,11 +5,25 @@
     "total": "{{total}} biên bản chờ ký",
     "empty": "Hiện không có biên bản nào đang chờ ký xác nhận.",
     "callInLabel": "Giờ gọi vào",
-    "openAction": "Xem và ký"
+    "openAction": "Xem và ký",
+    "pagination": {
+      "first": "Trang đầu",
+      "previous": "Trang trước",
+      "next": "Trang sau",
+      "last": "Trang cuối",
+      "page": "Trang {{page}}"
+    }
   },
   "detail": {
     "backToList": "Quay lại danh sách chờ ký",
+    "reload": "Tải lại",
     "invalidId": "Mã ticket không hợp lệ.",
+    "missingDetails": "{{message}} ({{details}})",
+    "signatureNames": {
+      "FIELD_ENG": "Chữ ký KTV",
+      "FIELD_CUSTOMER": "Chữ ký cán bộ chi nhánh",
+      "APPROVAL_CUSTOMER": "Chữ ký ngân hàng"
+    },
     "sections": {
       "summary": "Thông tin thiết bị và sự cố",
       "processing": "Nội dung xử lý",
@@ -34,6 +48,7 @@
       "signerPhoneRequired": "Vui lòng nhập số điện thoại.",
       "satisfactionLabel": "Mức hài lòng (tùy chọn)",
       "satisfactionPlaceholder": "Chọn mức hài lòng (1–5)",
+      "clearSatisfaction": "Xóa mức hài lòng",
       "commentLabel": "Nhận xét của khách hàng (tùy chọn)",
       "commentPlaceholder": "Nhập nhận xét về chất lượng dịch vụ...",
       "signButton": "Ký xác nhận",

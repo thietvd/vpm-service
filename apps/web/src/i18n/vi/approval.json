@@ -18,8 +18,16 @@
   },
   "detail": {
     "backToList": "Quay lại danh sách chờ duyệt",
+    "reload": "Tải lại",
     "invalidId": "Mã ticket không hợp lệ.",
     "waitingBankNotice": "Chờ ngân hàng ký xác nhận. Điều phối viên có thể ghi nhận xét nội bộ hoặc trả lại ticket cho KTV nếu cần bổ sung.",
+    "missingFieldSignsNotice": "Ticket chưa đủ chữ ký hiện trường còn hiệu lực nên chưa thể duyệt: {{missing}}. Bạn có thể trả lại ticket cho KTV bổ sung.",
+    "missingDetails": "{{message}} ({{details}})",
+    "signatureNames": {
+      "FIELD_ENG": "Chữ ký KTV",
+      "FIELD_CUSTOMER": "Chữ ký cán bộ chi nhánh",
+      "APPROVAL_CUSTOMER": "Chữ ký ngân hàng"
+    },
     "internalReviewTitle": "Nhận xét nội bộ",
     "internalReviewLabel": "Nhận xét nội bộ",
     "internalReviewPlaceholder": "Nhập nhận xét nội bộ cho biên bản này...",

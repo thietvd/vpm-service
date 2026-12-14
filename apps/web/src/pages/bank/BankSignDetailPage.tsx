@@ -19,12 +19,7 @@ import {
 import { useMediaQuery } from '@mantine/hooks';
 import { IconArrowBackUp, IconArrowLeft, IconCircleCheck, IconPencil } from '@tabler/icons-react';
 import { ApiRequestError, type BankTicketView, type SignBankInput } from '@vpm/api-client';
-import {
-  canTransition,
-  missingProcessFields,
-  type RuleActor,
-  type RuleTicket,
-} from '@vpm/ticket-rules';
+import { bankSignActions, missingProcessFields } from '@vpm/ticket-rules';
 import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useParams } from 'react-router';
@@ -47,22 +42,24 @@ interface ValidationIssue {
   code?: string;
 }
 
-function extractFieldErrors(error: unknown, fallbackMsg: string): Record<string, string> {
-  if (!(error instanceof ApiRequestError) || error.code !== 'VALIDATION_FAILED') {
-    return {};
-  }
-  const issues = error.details?.['issues'];
-  if (!Array.isArray(issues)) {
-    return {};
-  }
-  const map: Record<string, string> = {};
-  for (const raw of issues as ValidationIssue[]) {
-    const field = raw.path?.[0];
-    if (typeof field === 'string' && !(field in map)) {
-      map[field] = fallbackMsg;
-    }
-  }
-  return map;
+interface ActionErrorState {
+  message: string;
+  recoverable: boolean;
+}
+
+const OUTER_SIGN_FIELDS = new Set([
+  'signer_name',
+  'signer_position',
+  'signer_phone',
+  'satisfaction',
+  'customer_review_comment',
+]);
+
+function isRecoverableStatus(error: unknown): boolean {
+  return (
+    error instanceof ApiRequestError &&
+    (error.status === 403 || error.status === 404 || error.status === 409)
+  );
 }
 
 function isTemporaryReloadError(error: Error): boolean {
@@ -74,20 +71,75 @@ function isTemporaryReloadError(error: Error): boolean {
 
 function InfoField({ label, value }: { label: string; value: string }) {
   return (
-    <Stack gap={2}>
+    <Stack gap={2} style={{ minWidth: 0 }}>
       <Text size="xs" fw={tokens.typography['label-sm'].fontWeight} c={tokens.colors.muted}>
         {label}
       </Text>
-      <Text fz={tokens.typography['body-lg'].fontSize} c={tokens.colors.text}>
+      <Text
+        fz={tokens.typography['body-lg'].fontSize}
+        c={tokens.colors.text}
+        style={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}
+      >
         {value}
       </Text>
     </Stack>
   );
 }
 
+function BankActionErrorAlert({
+  error,
+  onReload,
+  reloadLabel,
+  backLabel,
+}: {
+  error: ActionErrorState;
+  onReload: () => void;
+  reloadLabel: string;
+  backLabel: string;
+}) {
+  return (
+    <Alert
+      role="alert"
+      radius="md"
+      styles={{
+        root: {
+          backgroundColor: tokens.components['alert-danger'].backgroundColor,
+          color: tokens.components['alert-danger'].textColor,
+          padding: tokens.components['alert-danger'].padding,
+        },
+        message: {
+          color: tokens.components['alert-danger'].textColor,
+        },
+      }}
+    >
+      <Stack gap="xs">
+        <Text size="sm" c={tokens.components['alert-danger'].textColor}>
+          {error.message}
+        </Text>
+        {error.recoverable ? (
+          <Group gap="xs" wrap="wrap">
+            <Button size="xs" variant="default" className="vpm-touch-control" onClick={onReload}>
+              {reloadLabel}
+            </Button>
+            <Button
+              component={Link}
+              to="/ky-xac-nhan"
+              size="xs"
+              variant="subtle"
+              className="vpm-touch-control"
+            >
+              {backLabel}
+            </Button>
+          </Group>
+        ) : null}
+      </Stack>
+    </Alert>
+  );
+}
+
 export function BankSignDetailPage() {
   const { t } = useTranslation(['bank', 'coord', 'ticket', 'errors', 'common', 'demo']);
-  const { me, roles } = useSession();
+  const { roles } = useSession();
   const { id } = useParams();
   const isMobile = useMediaQuery('(max-width: 767px)');
 
@@ -118,14 +170,15 @@ export function BankSignDetailPage() {
   const [satisfaction, setSatisfaction] = useState<string | null>(null);
   const [customerComment, setCustomerComment] = useState('');
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-  const [bannerError, setBannerError] = useState<string | null>(null);
+  const [bannerError, setBannerError] = useState<ActionErrorState | null>(null);
 
   // Modals
   const [signModalOpened, setSignModalOpened] = useState(false);
+  const [signModalError, setSignModalError] = useState<ActionErrorState | null>(null);
   const [rejectModalOpened, setRejectModalOpened] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
   const [rejectFieldError, setRejectFieldError] = useState<string | null>(null);
-  const [rejectBannerError, setRejectBannerError] = useState<string | null>(null);
+  const [rejectBannerError, setRejectBannerError] = useState<ActionErrorState | null>(null);
 
   const idempotencyKeyRef = useRef<string | null>(null);
 
@@ -246,6 +299,7 @@ export function BankSignDetailPage() {
                 to="/ky-xac-nhan"
                 fullWidth
                 className="vpm-touch-control"
+                data-testid="bank-result-back-btn"
                 leftSection={<IconArrowLeft size={18} aria-hidden="true" />}
               >
                 {t('bank:detail.result.backButton')}
@@ -296,49 +350,51 @@ export function BankSignDetailPage() {
     );
   }
 
-  // Evaluate actions strictly via @vpm/ticket-rules (server already scoped BankTicketView to the signer's customer & branch)
-  const effectiveCustomerId = 1;
-  const ruleTicket: RuleTicket = {
-    status: ticket.status,
-    signature_stage: ticket.signature_stage,
-    engineer_id: ticket.engineer_id,
-    station_id: 0,
-    customer_id: effectiveCustomerId,
-    branch_id: null,
-    submission_no: ticket.submission_no,
-    signs: ticket.signs,
-    tms_closed_at: null,
-    missing_fields: missingProcessFields(ticket),
-  };
-
-  const ruleActor: RuleActor = {
-    user_id: me?.id ?? -1,
+  // Evaluate actions strictly via @vpm/ticket-rules helper for API-scoped BankTicketView
+  const { canSign, canReject } = bankSignActions(
+    {
+      status: ticket.status,
+      signature_stage: ticket.signature_stage,
+      submission_no: ticket.submission_no,
+      signs: ticket.signs,
+      missing_fields: missingProcessFields(ticket),
+    },
     roles,
-    station_ids: [],
-    led_team_engineer_ids: [],
-    customer_id: effectiveCustomerId,
-    branch_ids: 'ALL',
-  };
-
-  const canReject = canTransition(ruleTicket, ruleActor, 'REJECTED').ok;
-  const draftTicketWithApprovalSign: RuleTicket = {
-    ...ruleTicket,
-    signs: [
-      ...ruleTicket.signs,
-      {
-        stage: 'APPROVAL',
-        signer_type: 'CUSTOMER',
-        submission_no: ticket.submission_no,
-        invalidated_at: null,
-      },
-    ],
-  };
-  const canSign = canTransition(draftTicketWithApprovalSign, ruleActor, 'SUCCESS').ok;
+  );
   const anySaving = signMutation.isPending || rejectMutation.isPending;
 
-  const translateApiError = (err: unknown): string => {
+  const formatApiError = (err: unknown): ActionErrorState => {
     const code = err instanceof ApiRequestError ? err.code : 'UNKNOWN';
-    return t(`errors:${code}`, { defaultValue: t('errors:UNKNOWN') });
+    const baseMsg = t(`errors:${code}`, { defaultValue: t('errors:UNKNOWN') });
+    if (err instanceof ApiRequestError && err.status === 422 && err.details) {
+      const rawFields = err.details['fields'];
+      if (Array.isArray(rawFields) && rawFields.length > 0) {
+        const names = rawFields
+          .filter((f): f is string => typeof f === 'string')
+          .map((f) => t(`ticket:fields.${f}`, { defaultValue: f }))
+          .join(', ');
+        if (names) {
+          return {
+            message: t('bank:detail.missingDetails', { message: baseMsg, details: names }),
+            recoverable: false,
+          };
+        }
+      }
+      const rawMissing = err.details['missing'];
+      if (Array.isArray(rawMissing) && rawMissing.length > 0) {
+        const names = rawMissing
+          .filter((m): m is string => typeof m === 'string')
+          .map((m) => t(`bank:detail.signatureNames.${m}`, { defaultValue: m }))
+          .join(', ');
+        if (names) {
+          return {
+            message: t('bank:detail.missingDetails', { message: baseMsg, details: names }),
+            recoverable: false,
+          };
+        }
+      }
+    }
+    return { message: baseMsg, recoverable: isRecoverableStatus(err) };
   };
 
   const validateBeforeSign = (): boolean => {
@@ -358,15 +414,16 @@ export function BankSignDetailPage() {
 
   const handleOpenSignModal = () => {
     setBannerError(null);
+    setSignModalError(null);
     if (!validateBeforeSign()) {
       return;
     }
-    idempotencyKeyRef.current = null;
     setSignModalOpened(true);
   };
 
   const handleConfirmSign = async (pathD: string) => {
     setBannerError(null);
+    setSignModalError(null);
     setFieldErrors({});
     const commentTrim = customerComment.trim();
     const input: SignBankInput = {
@@ -390,6 +447,7 @@ export function BankSignDetailPage() {
         input,
         idempotencyKey,
       });
+      idempotencyKeyRef.current = null;
       setSignModalOpened(false);
       setCompletedView(updated);
       notifyDemoAction({
@@ -399,15 +457,38 @@ export function BankSignDetailPage() {
       });
     } catch (err: unknown) {
       setActionLocked(false);
-      const fields = extractFieldErrors(err, t('bank:detail.form.fieldInvalid'));
-      if (Object.keys(fields).length > 0) {
-        setFieldErrors(fields);
-        if (!fields['path_d']) {
+      if (err instanceof ApiRequestError && err.code === 'VALIDATION_FAILED') {
+        const issues = err.details?.['issues'];
+        const outerErrors: Record<string, string> = {};
+        let hasPadOrUnknownIssue = false;
+
+        if (Array.isArray(issues) && issues.length > 0) {
+          for (const raw of issues as ValidationIssue[]) {
+            const field = raw.path?.[0];
+            if (typeof field === 'string' && OUTER_SIGN_FIELDS.has(field)) {
+              if (!(field in outerErrors)) {
+                outerErrors[field] = t('bank:detail.form.fieldInvalid');
+              }
+            } else {
+              hasPadOrUnknownIssue = true;
+            }
+          }
+        } else {
+          hasPadOrUnknownIssue = true;
+        }
+
+        setFieldErrors(outerErrors);
+        if (hasPadOrUnknownIssue) {
+          // Keep SignaturePad modal open so drawn strokes and idempotencyKey are preserved for retry
+          setSignModalError({ message: t('errors:VALIDATION_FAILED'), recoverable: false });
+        } else {
+          // Only outer form fields failed: close modal so user can fix them
           setSignModalOpened(false);
+          idempotencyKeyRef.current = null;
         }
       } else {
-        setBannerError(translateApiError(err));
-        setSignModalOpened(false);
+        // Keep SignaturePad modal open so strokes & idempotencyKey are preserved for immediate retry
+        setSignModalError(formatApiError(err));
       }
     }
   };
@@ -443,11 +524,31 @@ export function BankSignDetailPage() {
       }
     } catch (err: unknown) {
       setActionLocked(false);
-      const fields = extractFieldErrors(err, t('bank:detail.form.fieldInvalid'));
-      if (fields['comment']) {
-        setRejectFieldError(fields['comment']);
+      if (err instanceof ApiRequestError && err.code === 'VALIDATION_FAILED') {
+        const issues = err.details?.['issues'];
+        let hasCommentError = false;
+        let hasUnmappedIssue = false;
+
+        if (Array.isArray(issues) && issues.length > 0) {
+          for (const raw of issues as ValidationIssue[]) {
+            if (raw.path?.[0] === 'comment') {
+              hasCommentError = true;
+            } else {
+              hasUnmappedIssue = true;
+            }
+          }
+        } else {
+          hasUnmappedIssue = true;
+        }
+
+        if (hasCommentError) {
+          setRejectFieldError(t('bank:detail.form.fieldInvalid'));
+        }
+        if (hasUnmappedIssue || !hasCommentError) {
+          setRejectBannerError({ message: t('errors:VALIDATION_FAILED'), recoverable: false });
+        }
       } else {
-        setRejectBannerError(translateApiError(err));
+        setRejectBannerError(formatApiError(err));
       }
     }
   };
@@ -455,7 +556,12 @@ export function BankSignDetailPage() {
   const primaryToken = tokens.components['button-ktv-primary'];
 
   return (
-    <Box w="100%" mx="auto" style={{ maxWidth: tokens.spacing['ktv-column'] }}>
+    <Box
+      w="100%"
+      mx="auto"
+      data-testid="bank-detail-container"
+      style={{ maxWidth: tokens.spacing['ktv-column'] }}
+    >
       <Stack gap="md">
         <Button
           component={Link}
@@ -484,7 +590,7 @@ export function BankSignDetailPage() {
             borderColor: tokens.colors.border,
           }}
         >
-          <Stack gap="xs">
+          <Stack gap="xs" style={{ minWidth: 0 }}>
             <Group gap="xs" align="center" wrap="wrap">
               <Text
                 fz={tokens.typography['headline-md'].fontSize}
@@ -497,7 +603,11 @@ export function BankSignDetailPage() {
               <StatusBadge status={ticket.status} />
               <OvertimeBadge is_overtime={ticket.is_overtime} />
             </Group>
-            <Text size="sm" c={tokens.colors.muted}>
+            <Text
+              size="sm"
+              c={tokens.colors.muted}
+              style={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}
+            >
               {ticket.customer_name}
               {' · '}
               {ticket.branch_name}
@@ -512,7 +622,7 @@ export function BankSignDetailPage() {
             borderColor: tokens.colors.border,
           }}
         >
-          <Stack gap="md">
+          <Stack gap="md" style={{ minWidth: 0 }}>
             <Title order={3}>{t('bank:detail.sections.summary')}</Title>
             <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
               <InfoField label={t('ticket:fields.branch_address')} value={ticket.branch_address} />
@@ -562,7 +672,7 @@ export function BankSignDetailPage() {
             borderColor: tokens.colors.border,
           }}
         >
-          <Stack gap="md">
+          <Stack gap="md" style={{ minWidth: 0 }}>
             <Title order={3}>{t('bank:detail.sections.processing')}</Title>
             {!ticket.engineer_name &&
             !ticket.problem_description &&
@@ -571,7 +681,7 @@ export function BankSignDetailPage() {
             !ticket.solution_status ? (
               <EmptyState message={t('bank:detail.emptyProcessing')} />
             ) : (
-              <Stack gap="sm">
+              <Stack gap="sm" style={{ minWidth: 0 }}>
                 <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
                   <InfoField
                     label={t('ticket:fields.engineer_name')}
@@ -616,7 +726,7 @@ export function BankSignDetailPage() {
             borderColor: tokens.colors.border,
           }}
         >
-          <Stack gap="md">
+          <Stack gap="md" style={{ minWidth: 0 }}>
             <Title order={3}>{t('bank:detail.sections.parts')}</Title>
             {ticket.parts.length === 0 ? (
               <EmptyState message={t('bank:detail.emptyParts')} />
@@ -662,11 +772,19 @@ export function BankSignDetailPage() {
                       size="sm"
                       fw={tokens.typography['label-md'].fontWeight}
                       mt={4}
-                      style={{ fontFamily: tokens.typography['code-sm'].fontFamily }}
+                      style={{
+                        fontFamily: tokens.typography['code-sm'].fontFamily,
+                        overflowWrap: 'anywhere',
+                        wordBreak: 'break-word',
+                      }}
                     >
                       {part.sparepart_code}
                     </Text>
-                    <Text size="sm" c={tokens.colors.muted}>
+                    <Text
+                      size="sm"
+                      c={tokens.colors.muted}
+                      style={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}
+                    >
                       {part.description}
                     </Text>
                   </Card>
@@ -742,22 +860,15 @@ export function BankSignDetailPage() {
               <Title order={3}>{t('bank:detail.sections.bankSign')}</Title>
 
               {bannerError ? (
-                <Alert
-                  role="alert"
-                  radius="md"
-                  styles={{
-                    root: {
-                      backgroundColor: tokens.components['alert-danger'].backgroundColor,
-                      color: tokens.components['alert-danger'].textColor,
-                      padding: tokens.components['alert-danger'].padding,
-                    },
-                    message: {
-                      color: tokens.components['alert-danger'].textColor,
-                    },
+                <BankActionErrorAlert
+                  error={bannerError}
+                  onReload={() => {
+                    setBannerError(null);
+                    void refetch();
                   }}
-                >
-                  {bannerError}
-                </Alert>
+                  reloadLabel={t('bank:detail.reload')}
+                  backLabel={t('bank:detail.backToList')}
+                />
               ) : null}
 
               {canSign ? (
@@ -821,6 +932,15 @@ export function BankSignDetailPage() {
 
                   <Select
                     clearable
+                    rightSectionWidth={48}
+                    clearButtonProps={{
+                      className: 'vpm-touch-control',
+                      'aria-label': t('bank:detail.form.clearSatisfaction'),
+                      style: {
+                        minWidth: tokens.spacing['touch-target'],
+                        minHeight: tokens.spacing['touch-target'],
+                      },
+                    }}
                     label={t('bank:detail.form.satisfactionLabel')}
                     placeholder={t('bank:detail.form.satisfactionPlaceholder')}
                     data={satisfactionOptions}
@@ -920,12 +1040,34 @@ export function BankSignDetailPage() {
           closeOnClickOutside={!signMutation.isPending}
           closeOnEscape={!signMutation.isPending}
           withCloseButton={!signMutation.isPending}
+          closeButtonProps={{
+            className: 'vpm-touch-control',
+            'aria-label': t('common:close'),
+            style: {
+              minWidth: tokens.spacing['touch-target'],
+              minHeight: tokens.spacing['touch-target'],
+            },
+          }}
           title={t('bank:detail.signModal.title')}
         >
           <Stack gap="md">
             <Text size="sm" c={tokens.colors.muted}>
               {t('bank:detail.signModal.subtitle', { ticketNo: ticket.ticket_no })}
             </Text>
+
+            {signModalError ? (
+              <BankActionErrorAlert
+                error={signModalError}
+                onReload={() => {
+                  setSignModalOpened(false);
+                  setSignModalError(null);
+                  void refetch();
+                }}
+                reloadLabel={t('bank:detail.reload')}
+                backLabel={t('bank:detail.backToList')}
+              />
+            ) : null}
+
             <SignaturePad
               submitting={signMutation.isPending}
               onCancel={() => {
@@ -951,6 +1093,14 @@ export function BankSignDetailPage() {
           closeOnClickOutside={!rejectMutation.isPending}
           closeOnEscape={!rejectMutation.isPending}
           withCloseButton={!rejectMutation.isPending}
+          closeButtonProps={{
+            className: 'vpm-touch-control',
+            'aria-label': t('common:close'),
+            style: {
+              minWidth: tokens.spacing['touch-target'],
+              minHeight: tokens.spacing['touch-target'],
+            },
+          }}
           title={t('bank:detail.rejectModal.title')}
           radius="lg"
         >
@@ -960,22 +1110,16 @@ export function BankSignDetailPage() {
             </Text>
 
             {rejectBannerError ? (
-              <Alert
-                role="alert"
-                radius="md"
-                styles={{
-                  root: {
-                    backgroundColor: tokens.components['alert-danger'].backgroundColor,
-                    color: tokens.components['alert-danger'].textColor,
-                    padding: tokens.components['alert-danger'].padding,
-                  },
-                  message: {
-                    color: tokens.components['alert-danger'].textColor,
-                  },
+              <BankActionErrorAlert
+                error={rejectBannerError}
+                onReload={() => {
+                  setRejectModalOpened(false);
+                  setRejectBannerError(null);
+                  void refetch();
                 }}
-              >
-                {rejectBannerError}
-              </Alert>
+                reloadLabel={t('bank:detail.reload')}
+                backLabel={t('bank:detail.backToList')}
+              />
             ) : null}
 
             <Textarea

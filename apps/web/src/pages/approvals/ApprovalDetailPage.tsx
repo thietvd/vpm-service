@@ -1,5 +1,6 @@
 import {
   Alert,
+  Box,
   Button,
   Card,
   Group,
@@ -12,6 +13,7 @@ import {
 } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import {
+  IconAlertTriangle,
   IconArrowBackUp,
   IconArrowLeft,
   IconCheck,
@@ -22,6 +24,7 @@ import { ApiRequestError } from '@vpm/api-client';
 import {
   allowedTransitions,
   missingProcessFields,
+  missingSignatures,
   type RuleActor,
   type RuleTicket,
 } from '@vpm/ticket-rules';
@@ -51,22 +54,16 @@ interface ValidationIssue {
   code?: string;
 }
 
-function extractFieldErrors(error: unknown, fallbackMsg: string): Record<string, string> {
-  if (!(error instanceof ApiRequestError) || error.code !== 'VALIDATION_FAILED') {
-    return {};
-  }
-  const issues = error.details?.['issues'];
-  if (!Array.isArray(issues)) {
-    return {};
-  }
-  const map: Record<string, string> = {};
-  for (const raw of issues as ValidationIssue[]) {
-    const field = raw.path?.[0];
-    if (typeof field === 'string' && !(field in map)) {
-      map[field] = fallbackMsg;
-    }
-  }
-  return map;
+interface ActionErrorState {
+  message: string;
+  recoverable: boolean;
+}
+
+function isRecoverableStatus(error: unknown): boolean {
+  return (
+    error instanceof ApiRequestError &&
+    (error.status === 403 || error.status === 404 || error.status === 409)
+  );
 }
 
 function isTemporaryReloadError(error: Error): boolean {
@@ -98,6 +95,57 @@ function DetailSection({
   );
 }
 
+function ActionErrorAlert({
+  error,
+  onReload,
+  reloadLabel,
+  backLabel,
+}: {
+  error: ActionErrorState;
+  onReload: () => void;
+  reloadLabel: string;
+  backLabel: string;
+}) {
+  return (
+    <Alert
+      role="alert"
+      radius="md"
+      styles={{
+        root: {
+          backgroundColor: tokens.components['alert-danger'].backgroundColor,
+          color: tokens.components['alert-danger'].textColor,
+          padding: tokens.components['alert-danger'].padding,
+        },
+        message: {
+          color: tokens.components['alert-danger'].textColor,
+        },
+      }}
+    >
+      <Stack gap="xs">
+        <Text size="sm" c={tokens.components['alert-danger'].textColor}>
+          {error.message}
+        </Text>
+        {error.recoverable ? (
+          <Group gap="xs" wrap="wrap">
+            <Button size="xs" variant="default" className="vpm-touch-control" onClick={onReload}>
+              {reloadLabel}
+            </Button>
+            <Button
+              component={Link}
+              to="/cho-duyet"
+              size="xs"
+              variant="subtle"
+              className="vpm-touch-control"
+            >
+              {backLabel}
+            </Button>
+          </Group>
+        ) : null}
+      </Stack>
+    </Alert>
+  );
+}
+
 export function ApprovalDetailPage() {
   const { t } = useTranslation(['approval', 'coord', 'ticket', 'errors', 'common']);
   const { me, roles } = useSession();
@@ -115,7 +163,7 @@ export function ApprovalDetailPage() {
   const [syncedReviewTicketId, setSyncedReviewTicketId] = useState<number | null>(null);
   const [internalReview, setInternalReview] = useState('');
   const [reviewFieldError, setReviewFieldError] = useState<string | null>(null);
-  const [reviewBannerError, setReviewBannerError] = useState<string | null>(null);
+  const [reviewBannerError, setReviewBannerError] = useState<ActionErrorState | null>(null);
 
   // Approve modal state
   const [approveOpened, setApproveOpened] = useState(false);
@@ -123,13 +171,13 @@ export function ApprovalDetailPage() {
   const [customerComment, setCustomerComment] = useState('');
   const [approveReviewComment, setApproveReviewComment] = useState('');
   const [approveFieldErrors, setApproveFieldErrors] = useState<Record<string, string>>({});
-  const [approveBannerError, setApproveBannerError] = useState<string | null>(null);
+  const [approveBannerError, setApproveBannerError] = useState<ActionErrorState | null>(null);
 
   // Reject modal state
   const [rejectOpened, setRejectOpened] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
   const [rejectFieldError, setRejectFieldError] = useState<string | null>(null);
-  const [rejectBannerError, setRejectBannerError] = useState<string | null>(null);
+  const [rejectBannerError, setRejectBannerError] = useState<ActionErrorState | null>(null);
 
   const satisfactionOptions = useMemo(
     () =>
@@ -230,13 +278,86 @@ export function ApprovalDetailPage() {
   const transitions = allowedTransitions(ruleTicket, ruleActor);
   const canApprove = transitions.includes('SUCCESS');
   const canReject = transitions.includes('REJECTED');
-  const showInternalReview = canReject && !canApprove;
+  // FR-M5-91 & D7: internal review comment flow is ONLY for AT_APPROVAL / BOTH bank-signing stages
+  const isBankSignStage =
+    ticket.signature_stage === 'AT_APPROVAL' || ticket.signature_stage === 'BOTH';
+  const showInternalReview = canReject && isBankSignStage;
+  const beforeSubmitMissingSigs =
+    ticket.signature_stage === 'BEFORE_SUBMIT' && canReject && !canApprove
+      ? missingSignatures(ruleTicket, 'SUCCESS')
+      : [];
   const anySaving =
     approveMutation.isPending || rejectMutation.isPending || saveReviewMutation.isPending;
 
-  const translateApiError = (err: unknown): string => {
+  const formatApiError = (err: unknown): ActionErrorState => {
     const code = err instanceof ApiRequestError ? err.code : 'UNKNOWN';
-    return t(`errors:${code}`, { defaultValue: t('errors:UNKNOWN') });
+    const baseMsg = t(`errors:${code}`, { defaultValue: t('errors:UNKNOWN') });
+    if (err instanceof ApiRequestError && err.status === 422 && err.details) {
+      const rawFields = err.details['fields'];
+      if (Array.isArray(rawFields) && rawFields.length > 0) {
+        const names = rawFields
+          .filter((f): f is string => typeof f === 'string')
+          .map((f) => t(`ticket:fields.${f}`, { defaultValue: f }))
+          .join(', ');
+        if (names) {
+          return {
+            message: t('approval:detail.missingDetails', { message: baseMsg, details: names }),
+            recoverable: false,
+          };
+        }
+      }
+      const rawMissing = err.details['missing'];
+      if (Array.isArray(rawMissing) && rawMissing.length > 0) {
+        const names = rawMissing
+          .filter((m): m is string => typeof m === 'string')
+          .map((m) => t(`approval:detail.signatureNames.${m}`, { defaultValue: m }))
+          .join(', ');
+        if (names) {
+          return {
+            message: t('approval:detail.missingDetails', { message: baseMsg, details: names }),
+            recoverable: false,
+          };
+        }
+      }
+    }
+    return { message: baseMsg, recoverable: isRecoverableStatus(err) };
+  };
+
+  const parseWriteError = (
+    err: unknown,
+    knownFields: readonly string[],
+  ): { fieldErrors: Record<string, string>; bannerError: ActionErrorState | null } => {
+    if (err instanceof ApiRequestError && err.code === 'VALIDATION_FAILED') {
+      const issues = err.details?.['issues'];
+      const knownSet = new Set(knownFields);
+      const fieldErrors: Record<string, string> = {};
+      let hasUnmappedIssue = false;
+
+      if (Array.isArray(issues) && issues.length > 0) {
+        for (const raw of issues as ValidationIssue[]) {
+          const field = raw.path?.[0];
+          if (typeof field === 'string' && knownSet.has(field)) {
+            if (!(field in fieldErrors)) {
+              fieldErrors[field] = t('approval:detail.fieldInvalid');
+            }
+          } else {
+            hasUnmappedIssue = true;
+          }
+        }
+      } else {
+        hasUnmappedIssue = true;
+      }
+
+      return {
+        fieldErrors,
+        bannerError:
+          hasUnmappedIssue || Object.keys(fieldErrors).length === 0
+            ? { message: t('errors:VALIDATION_FAILED'), recoverable: false }
+            : null,
+      };
+    }
+
+    return { fieldErrors: {}, bannerError: formatApiError(err) };
   };
 
   const handleSaveReview = async () => {
@@ -262,12 +383,9 @@ export function ApprovalDetailPage() {
         branch_id: updated.branch_id,
       });
     } catch (err: unknown) {
-      const fields = extractFieldErrors(err, t('approval:detail.fieldInvalid'));
-      if (fields['review_comment']) {
-        setReviewFieldError(fields['review_comment']);
-      } else {
-        setReviewBannerError(translateApiError(err));
-      }
+      const parsed = parseWriteError(err, ['review_comment']);
+      setReviewFieldError(parsed.fieldErrors['review_comment'] ?? null);
+      setReviewBannerError(parsed.bannerError);
     }
   };
 
@@ -313,12 +431,13 @@ export function ApprovalDetailPage() {
         ticket_no: updated.ticket_no,
       });
     } catch (err: unknown) {
-      const fields = extractFieldErrors(err, t('approval:detail.fieldInvalid'));
-      if (Object.keys(fields).length > 0) {
-        setApproveFieldErrors(fields);
-      } else {
-        setApproveBannerError(translateApiError(err));
-      }
+      const parsed = parseWriteError(err, [
+        'satisfaction',
+        'customer_review_comment',
+        'review_comment',
+      ]);
+      setApproveFieldErrors(parsed.fieldErrors);
+      setApproveBannerError(parsed.bannerError);
     }
   };
 
@@ -353,12 +472,9 @@ export function ApprovalDetailPage() {
         });
       }
     } catch (err: unknown) {
-      const fields = extractFieldErrors(err, t('approval:detail.fieldInvalid'));
-      if (fields['comment']) {
-        setRejectFieldError(fields['comment']);
-      } else {
-        setRejectBannerError(translateApiError(err));
-      }
+      const parsed = parseWriteError(err, ['comment']);
+      setRejectFieldError(parsed.fieldErrors['comment'] ?? null);
+      setRejectBannerError(parsed.bannerError);
     }
   };
 
@@ -413,6 +529,34 @@ export function ApprovalDetailPage() {
         />
       ) : null}
 
+      {beforeSubmitMissingSigs.length > 0 ? (
+        <Alert
+          role="status"
+          radius="md"
+          data-testid="approval-missing-signs-notice"
+          icon={<IconAlertTriangle size={18} aria-hidden="true" />}
+          styles={{
+            root: {
+              backgroundColor: tokens.components['alert-warning'].backgroundColor,
+              color: tokens.components['alert-warning'].textColor,
+              padding: tokens.components['alert-warning'].padding,
+            },
+            message: {
+              color: tokens.components['alert-warning'].textColor,
+            },
+            icon: {
+              color: tokens.components['alert-warning'].textColor,
+            },
+          }}
+        >
+          {t('approval:detail.missingFieldSignsNotice', {
+            missing: beforeSubmitMissingSigs
+              .map((m) => t(`approval:detail.signatureNames.${m}`, { defaultValue: m }))
+              .join(', '),
+          })}
+        </Alert>
+      ) : null}
+
       {showInternalReview ? (
         <Card
           data-testid="approval-internal-review-card"
@@ -441,22 +585,15 @@ export function ApprovalDetailPage() {
             </Alert>
 
             {reviewBannerError ? (
-              <Alert
-                role="alert"
-                radius="md"
-                styles={{
-                  root: {
-                    backgroundColor: tokens.components['alert-danger'].backgroundColor,
-                    color: tokens.components['alert-danger'].textColor,
-                    padding: tokens.components['alert-danger'].padding,
-                  },
-                  message: {
-                    color: tokens.components['alert-danger'].textColor,
-                  },
+              <ActionErrorAlert
+                error={reviewBannerError}
+                onReload={() => {
+                  setReviewBannerError(null);
+                  void refetch();
                 }}
-              >
-                {reviewBannerError}
-              </Alert>
+                reloadLabel={t('approval:detail.reload')}
+                backLabel={t('approval:detail.backToList')}
+              />
             ) : null}
 
             <Textarea
@@ -520,7 +657,11 @@ export function ApprovalDetailPage() {
       </DetailSection>
 
       <DetailSection title={t('coord:detail.blocks.history')} testId="detail-block-8">
-        <TicketHistory history={ticket.history} />
+        <Box style={{ overflowX: 'auto' }}>
+          <Box style={{ minWidth: 1120 }}>
+            <TicketHistory history={ticket.history} />
+          </Box>
+        </Box>
       </DetailSection>
 
       <DetailSection title={t('coord:detail.blocks.logs')} testId="detail-block-9">
@@ -546,6 +687,10 @@ export function ApprovalDetailPage() {
         closeOnClickOutside={!approveMutation.isPending}
         closeOnEscape={!approveMutation.isPending}
         withCloseButton={!approveMutation.isPending}
+        closeButtonProps={{
+          className: 'vpm-touch-control',
+          'aria-label': t('common:close'),
+        }}
         title={t('approval:detail.approveModal.title')}
         radius="lg"
       >
@@ -555,22 +700,16 @@ export function ApprovalDetailPage() {
           </Text>
 
           {approveBannerError ? (
-            <Alert
-              role="alert"
-              radius="md"
-              styles={{
-                root: {
-                  backgroundColor: tokens.components['alert-danger'].backgroundColor,
-                  color: tokens.components['alert-danger'].textColor,
-                  padding: tokens.components['alert-danger'].padding,
-                },
-                message: {
-                  color: tokens.components['alert-danger'].textColor,
-                },
+            <ActionErrorAlert
+              error={approveBannerError}
+              onReload={() => {
+                setApproveOpened(false);
+                setApproveBannerError(null);
+                void refetch();
               }}
-            >
-              {approveBannerError}
-            </Alert>
+              reloadLabel={t('approval:detail.reload')}
+              backLabel={t('approval:detail.backToList')}
+            />
           ) : null}
 
           <Select
@@ -660,6 +799,10 @@ export function ApprovalDetailPage() {
         closeOnClickOutside={!rejectMutation.isPending}
         closeOnEscape={!rejectMutation.isPending}
         withCloseButton={!rejectMutation.isPending}
+        closeButtonProps={{
+          className: 'vpm-touch-control',
+          'aria-label': t('common:close'),
+        }}
         title={t('approval:detail.rejectModal.title')}
         radius="lg"
       >
@@ -669,22 +812,16 @@ export function ApprovalDetailPage() {
           </Text>
 
           {rejectBannerError ? (
-            <Alert
-              role="alert"
-              radius="md"
-              styles={{
-                root: {
-                  backgroundColor: tokens.components['alert-danger'].backgroundColor,
-                  color: tokens.components['alert-danger'].textColor,
-                  padding: tokens.components['alert-danger'].padding,
-                },
-                message: {
-                  color: tokens.components['alert-danger'].textColor,
-                },
+            <ActionErrorAlert
+              error={rejectBannerError}
+              onReload={() => {
+                setRejectOpened(false);
+                setRejectBannerError(null);
+                void refetch();
               }}
-            >
-              {rejectBannerError}
-            </Alert>
+              reloadLabel={t('approval:detail.reload')}
+              backLabel={t('approval:detail.backToList')}
+            />
           ) : null}
 
           <Textarea

@@ -111,8 +111,8 @@ export function ReportsPage() {
           <EmptyState message={t('samples:reports.empty')} />
         ) : (
           <Stack gap="md">
-            <Table.ScrollContainer minWidth={880}>
-              <Table highlightOnHover verticalSpacing="sm">
+            <Table.ScrollContainer minWidth={980}>
+              <Table highlightOnHover verticalSpacing="sm" horizontalSpacing="md">
                 <Table.Thead
                   style={{ backgroundColor: tokens.components['table-header'].backgroundColor }}
                 >
@@ -123,8 +123,12 @@ export function ReportsPage() {
                     <Table.Th>{t('samples:reports.columns.branch')}</Table.Th>
                     <Table.Th>{t('samples:reports.columns.equipment')}</Table.Th>
                     <Table.Th>{t('samples:reports.columns.callInTime')}</Table.Th>
-                    <Table.Th ta="right">{t('samples:reports.columns.commitTat')}</Table.Th>
-                    <Table.Th>{t('samples:reports.columns.qualified')}</Table.Th>
+                    <Table.Th ta="right" pr="xl" style={{ whiteSpace: 'nowrap', minWidth: 130 }}>
+                      {t('samples:reports.columns.commitTat')}
+                    </Table.Th>
+                    <Table.Th pl="md" style={{ whiteSpace: 'nowrap', minWidth: 120 }}>
+                      {t('samples:reports.columns.qualified')}
+                    </Table.Th>
                   </Table.Tr>
                 </Table.Thead>
                 <Table.Tbody>
@@ -160,6 +164,7 @@ export function ReportsPage() {
                       </Table.Td>
                       <Table.Td
                         ta="right"
+                        pr="xl"
                         style={{
                           fontFeatureSettings: tokens.typography['data-md'].fontFeature,
                           whiteSpace: 'nowrap',
@@ -169,7 +174,7 @@ export function ReportsPage() {
                           ? t('samples:reports.tatHours', { hours: item.commit_tat_hours })
                           : dash}
                       </Table.Td>
-                      <Table.Td>
+                      <Table.Td pl="md" style={{ whiteSpace: 'nowrap' }}>
                         <Text size="sm" c={tokens.colors.muted}>
                           {t('samples:reports.notCalculated')}
                         </Text>
