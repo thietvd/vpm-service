@@ -1,4 +1,14 @@
-import { ActionIcon, AppShell, Box, Group, Stack, Text, UnstyledButton } from '@mantine/core';
+import {
+  ActionIcon,
+  Alert,
+  AppShell,
+  Box,
+  Button,
+  Group,
+  Stack,
+  Text,
+  UnstyledButton,
+} from '@mantine/core';
 import { IconChecklist, IconLogout, IconUserCircle } from '@tabler/icons-react';
 import { useTranslation } from 'react-i18next';
 import { Link, Outlet, useLocation } from 'react-router';
@@ -12,8 +22,8 @@ const KTV_NAV_ITEMS = [
 ] as const;
 
 export function KtvLayout() {
-  const { t } = useTranslation(['common', 'auth', 'nav']);
-  const { me, signOut } = useSession();
+  const { t } = useTranslation(['common', 'auth', 'nav', 'errors']);
+  const { me, signOut, logoutErrorCode, clearLogoutError } = useSession();
   const location = useLocation();
 
   return (
@@ -88,8 +98,42 @@ export function KtvLayout() {
             fontSize: tokens.typography['body-lg'].fontSize,
           }}
         >
-          <DemoSlot name="next-step-notice" />
-          <Outlet />
+          <Stack gap="md">
+            {logoutErrorCode && (
+              <Alert
+                role="alert"
+                withCloseButton
+                onClose={clearLogoutError}
+                styles={{
+                  root: {
+                    backgroundColor: tokens.colors['danger-soft'],
+                    color: tokens.colors.danger,
+                  },
+                  message: {
+                    color: tokens.colors.danger,
+                  },
+                }}
+              >
+                <Group justify="space-between" align="center" wrap="wrap" gap="sm">
+                  <Text size="sm" c={tokens.colors.danger}>
+                    {t(`errors:${logoutErrorCode}`, { defaultValue: t('errors:UNKNOWN') })}
+                  </Text>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    color="red"
+                    onClick={() => {
+                      void signOut();
+                    }}
+                  >
+                    {t('common:retry')}
+                  </Button>
+                </Group>
+              </Alert>
+            )}
+            <DemoSlot name="next-step-notice" />
+            <Outlet />
+          </Stack>
         </Box>
       </AppShell.Main>
 

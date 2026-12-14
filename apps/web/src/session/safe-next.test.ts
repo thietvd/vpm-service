@@ -13,11 +13,19 @@ describe('safeNext', () => {
     expect(safeNext('/ticket/./5', FALLBACK, ORIGIN)).toBe('/ticket/5');
   });
 
+  it('allows paths that only share the /dang-nhap prefix like /dang-nhap-cu', () => {
+    expect(safeNext('/dang-nhap-cu', FALLBACK, ORIGIN)).toBe('/dang-nhap-cu');
+    expect(safeNext('/dang-nhap-cu?tab=1', FALLBACK, ORIGIN)).toBe('/dang-nhap-cu?tab=1');
+  });
+
   it.each([
     '//evil.example.com',
     'https://evil.example.com',
     '/\\evil',
     '/x\u0000y',
+    '/dang-nhap',
+    '/dang-nhap/',
+    '/dang-nhap/sub',
     '/dang-nhap?next=/',
     '/x/../dang-nhap',
     '/x/..//evil.example.com',

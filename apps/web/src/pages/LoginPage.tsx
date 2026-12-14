@@ -26,8 +26,9 @@ import { tokens } from '../theme/tokens.gen';
 
 export function LoginPage() {
   const { t } = useTranslation(['auth', 'common', 'errors']);
-  const { me, roles, status, signIn } = useSession();
+  const { me, roles, status, signIn, signInSeq } = useSession();
   const [searchParams] = useSearchParams();
+  const [initialSignInSeq] = useState(signInSeq);
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -44,8 +45,13 @@ export function LoginPage() {
 
   if (status === 'authenticated' && me) {
     const landing = landingFor(roles);
-    const candidate = safeNext(searchParams.get('next'), landing);
-    const destination = canEnter(candidate, me) ? candidate : landing;
+    const justSignedIn = signInSeq > initialSignInSeq;
+    const destination = justSignedIn
+      ? (() => {
+          const candidate = safeNext(searchParams.get('next'), landing);
+          return canEnter(candidate, me) ? candidate : landing;
+        })()
+      : landing;
     return <Navigate to={destination} replace />;
   }
 

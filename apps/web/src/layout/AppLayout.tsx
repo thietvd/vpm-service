@@ -1,4 +1,14 @@
-import { ActionIcon, AppShell, Box, Burger, Group, Text } from '@mantine/core';
+import {
+  ActionIcon,
+  Alert,
+  AppShell,
+  Box,
+  Burger,
+  Button,
+  Group,
+  Stack,
+  Text,
+} from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import { IconLogout } from '@tabler/icons-react';
 import { useTranslation } from 'react-i18next';
@@ -10,8 +20,8 @@ import { NavMenu } from './NavMenu';
 
 export function AppLayout() {
   const [opened, { toggle, close }] = useDisclosure(false);
-  const { t } = useTranslation(['common', 'auth']);
-  const { me, signOut } = useSession();
+  const { t } = useTranslation(['common', 'auth', 'errors']);
+  const { me, signOut, logoutErrorCode, clearLogoutError } = useSession();
 
   return (
     <AppShell
@@ -97,8 +107,42 @@ export function AppLayout() {
 
       <AppShell.Main>
         <Box maw={1440} mx="auto" w="100%">
-          <DemoSlot name="next-step-notice" />
-          <Outlet />
+          <Stack gap="md">
+            {logoutErrorCode && (
+              <Alert
+                role="alert"
+                withCloseButton
+                onClose={clearLogoutError}
+                styles={{
+                  root: {
+                    backgroundColor: tokens.colors['danger-soft'],
+                    color: tokens.colors.danger,
+                  },
+                  message: {
+                    color: tokens.colors.danger,
+                  },
+                }}
+              >
+                <Group justify="space-between" align="center" wrap="wrap" gap="sm">
+                  <Text size="sm" c={tokens.colors.danger}>
+                    {t(`errors:${logoutErrorCode}`, { defaultValue: t('errors:UNKNOWN') })}
+                  </Text>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    color="red"
+                    onClick={() => {
+                      void signOut();
+                    }}
+                  >
+                    {t('common:retry')}
+                  </Button>
+                </Group>
+              </Alert>
+            )}
+            <DemoSlot name="next-step-notice" />
+            <Outlet />
+          </Stack>
         </Box>
       </AppShell.Main>
     </AppShell>

@@ -1,7 +1,14 @@
 import { Center, Loader } from '@mantine/core';
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { createBrowserRouter, Navigate, Outlet, useLocation, useMatches } from 'react-router';
+import {
+  createBrowserRouter,
+  Navigate,
+  Outlet,
+  useLocation,
+  useMatches,
+  type RouteObject,
+} from 'react-router';
 import { AppLayout } from './layout/AppLayout';
 import { KtvLayout } from './layout/KtvLayout';
 import { NoAccessPage } from './pages/NoAccessPage';
@@ -25,20 +32,33 @@ interface RouteHandle {
 function DocumentTitle() {
   const { t } = useTranslation(['common', 'nav']);
   const matches = useMatches();
+  const location = useLocation();
+  const { me, status } = useSession();
 
-  const titleKey = [...matches]
+  const routeTitleKey = [...matches]
     .reverse()
     .map((m) => (m.handle as RouteHandle | undefined)?.titleKey)
     .find((k): k is string => typeof k === 'string');
 
+  let effectiveTitleKey = routeTitleKey;
+  if (location.pathname === '/dang-nhap') {
+    effectiveTitleKey = 'nav:login';
+  } else if (status === 'authenticated' && me) {
+    if (!isKnownRoute(location.pathname)) {
+      effectiveTitleKey = 'nav:notFound';
+    } else if (!canEnter(location.pathname, me)) {
+      effectiveTitleKey = 'common:noAccess.title';
+    }
+  }
+
   useEffect(() => {
     const appName = t('common:appName');
-    if (titleKey) {
-      document.title = `${t(titleKey)} – ${appName}`;
+    if (effectiveTitleKey) {
+      document.title = `${t(effectiveTitleKey)} – ${appName}`;
     } else {
       document.title = appName;
     }
-  }, [t, titleKey]);
+  }, [t, effectiveTitleKey]);
 
   return null;
 }
@@ -52,11 +72,11 @@ function RootShell() {
   );
 }
 
-function ProtectedShell() {
-  const { me, roles, status } = useSession();
+export function ProtectedShell() {
+  const { me, roles, status, endReason, isLoggingOut, isRevalidating } = useSession();
   const location = useLocation();
 
-  if (status === 'loading') {
+  if (status === 'loading' || isLoggingOut || isRevalidating) {
     return (
       <Center mih="100vh" bg={tokens.colors.background}>
         <Loader />
@@ -65,7 +85,10 @@ function ProtectedShell() {
   }
 
   if (status === 'anonymous' || !me) {
-    const target = `${location.pathname}${location.search}${location.hash}`;
+    if (endReason === 'logout') {
+      return <Navigate to="/dang-nhap" replace />;
+    }
+    const target = `${location.pathname}${location.search}`;
     return <Navigate to={`/dang-nhap?next=${encodeURIComponent(target)}`} replace />;
   }
 
@@ -96,7 +119,7 @@ function ProtectedContentGuard() {
   return <Outlet />;
 }
 
-export const router = createBrowserRouter([
+export const appRoutes: RouteObject[] = [
   {
     element: <RootShell />,
     children: [
@@ -123,4 +146,6 @@ export const router = createBrowserRouter([
       },
     ],
   },
-]);
+];
+
+export const router = createBrowserRouter(appRoutes);
