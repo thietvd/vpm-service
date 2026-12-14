@@ -20,6 +20,7 @@ export interface ProcessFormValues {
 export interface ProcessFormProps {
   values: ProcessFormValues;
   readOnly: boolean;
+  disabled?: boolean;
   fieldErrors?: Partial<Record<ProcessField, string>>;
   firstInputRef?: RefObject<HTMLTextAreaElement | null>;
   onChange: (next: ProcessFormValues) => void;
@@ -28,6 +29,7 @@ export interface ProcessFormProps {
 export function ProcessForm({
   values,
   readOnly,
+  disabled = false,
   fieldErrors = {},
   firstInputRef,
   onChange,
@@ -152,6 +154,7 @@ export function ProcessForm({
               minRows={3}
               autosize
               withAsterisk
+              disabled={disabled}
               value={values.problem_description}
               error={fieldErrors.problem_description}
               classNames={{ input: 'vpm-touch-input' }}
@@ -167,6 +170,7 @@ export function ProcessForm({
               minRows={3}
               autosize
               withAsterisk
+              disabled={disabled}
               value={values.service_details}
               error={fieldErrors.service_details}
               classNames={{ input: 'vpm-touch-input' }}
@@ -182,6 +186,7 @@ export function ProcessForm({
               data={faultCauseOptions}
               value={values.fault_cause}
               error={fieldErrors.fault_cause}
+              disabled={disabled}
               withAsterisk
               searchable
               clearable
@@ -198,6 +203,7 @@ export function ProcessForm({
               data={solutionStatusOptions}
               value={values.solution_status}
               error={fieldErrors.solution_status}
+              disabled={disabled}
               withAsterisk
               clearable
               classNames={{ input: 'vpm-touch-input' }}

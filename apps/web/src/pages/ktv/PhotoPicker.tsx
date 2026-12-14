@@ -17,7 +17,7 @@ import {
   type DemoPhotoSample,
   type TicketFile,
 } from '@vpm/api-client';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { EmptyState } from '../../components/EmptyState';
 import { DemoSlot } from '../../demo-bridge';
@@ -28,13 +28,69 @@ export interface PhotoPickerProps {
   ticketId: number;
   files: readonly TicketFile[];
   editable: boolean;
+  disabled?: boolean;
 }
 
 function isDemoPhotoSample(value: string): value is DemoPhotoSample {
   return (DEMO_PHOTO_SAMPLES as readonly string[]).includes(value);
 }
 
-export function PhotoPicker({ ticketId, files, editable }: PhotoPickerProps) {
+interface PhotoSourceHostProps {
+  disabled: boolean;
+  onPick: (sample: string) => void;
+}
+
+function PhotoSourceHost({ disabled, onPick }: PhotoSourceHostProps) {
+  const { t } = useTranslation('ktv');
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const [showUnsupported, setShowUnsupported] = useState(false);
+
+  useEffect(() => {
+    const el = hostRef.current;
+    if (!el) {
+      return;
+    }
+
+    const observer = new MutationObserver(() => {
+      if (el.childElementCount > 0) {
+        setShowUnsupported(false);
+      }
+    });
+    observer.observe(el, { childList: true });
+
+    const timer = window.setTimeout(() => {
+      if (el.childElementCount === 0) {
+        setShowUnsupported(true);
+      }
+    }, 150);
+
+    return () => {
+      observer.disconnect();
+      window.clearTimeout(timer);
+    };
+  }, []);
+
+  return (
+    <Box
+      component="fieldset"
+      disabled={disabled}
+      aria-busy={disabled}
+      style={{
+        border: 0,
+        margin: 0,
+        padding: 0,
+        opacity: disabled ? 0.6 : 1,
+      }}
+    >
+      <div ref={hostRef}>
+        <DemoSlot name="photo-source" onPick={onPick} />
+      </div>
+      {showUnsupported ? <EmptyState message={t('photos.cameraUnsupported')} /> : null}
+    </Box>
+  );
+}
+
+export function PhotoPicker({ ticketId, files, editable, disabled = false }: PhotoPickerProps) {
   const { t } = useTranslation(['ktv', 'ticket', 'errors', 'common']);
   const addPhotoMutation = useAddPhoto();
   const deletePhotoMutation = useDeletePhoto();
@@ -42,12 +98,18 @@ export function PhotoPicker({ ticketId, files, editable }: PhotoPickerProps) {
   const [modalOpen, setModalOpen] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [deletingFileId, setDeletingFileId] = useState<number | null>(null);
+  const [isPicking, setIsPicking] = useState(false);
+  const pickingLockRef = useRef(false);
   const idemRef = useRef<{ sample: DemoPhotoSample; key: string } | null>(null);
 
+  const isLocked = disabled || isPicking || addPhotoMutation.isPending || deletingFileId !== null;
+
   const handlePick = (sample: string) => {
-    if (!isDemoPhotoSample(sample)) {
+    if (!isDemoPhotoSample(sample) || pickingLockRef.current || disabled) {
       return;
     }
+    pickingLockRef.current = true;
+    setIsPicking(true);
     setErrorMessage(null);
     if (!idemRef.current || idemRef.current.sample !== sample) {
       idemRef.current = { sample, key: crypto.randomUUID() };
@@ -74,11 +136,17 @@ export function PhotoPicker({ ticketId, files, editable }: PhotoPickerProps) {
           setErrorMessage(t('errors:UNKNOWN'));
         }
         setModalOpen(false);
+      } finally {
+        pickingLockRef.current = false;
+        setIsPicking(false);
       }
     })();
   };
 
   const handleDelete = async (fileId: number) => {
+    if (isLocked) {
+      return;
+    }
     setErrorMessage(null);
     setDeletingFileId(fileId);
     try {
@@ -115,7 +183,8 @@ export function PhotoPicker({ ticketId, files, editable }: PhotoPickerProps) {
               size="sm"
               className="vpm-touch-control"
               leftSection={<IconCamera size={16} aria-hidden="true" />}
-              loading={addPhotoMutation.isPending}
+              loading={addPhotoMutation.isPending || isPicking}
+              disabled={isLocked}
               onClick={() => {
                 setErrorMessage(null);
                 setModalOpen(true);
@@ -188,6 +257,7 @@ export function PhotoPicker({ ticketId, files, editable }: PhotoPickerProps) {
                       className="vpm-touch-control"
                       data-testid={`delete-photo-${file.sample}`}
                       loading={deletingFileId === file.id}
+                      disabled={isLocked}
                       aria-label={t('ktv:photos.deletePhoto', { index: idx + 1 })}
                       onClick={() => {
                         void handleDelete(file.id);
@@ -204,15 +274,20 @@ export function PhotoPicker({ ticketId, files, editable }: PhotoPickerProps) {
 
         <Modal
           opened={modalOpen}
-          onClose={() => setModalOpen(false)}
+          onClose={() => {
+            if (!isPicking) {
+              setModalOpen(false);
+            }
+          }}
           title={t('ktv:photos.modalTitle')}
           radius="lg"
           closeButtonProps={{
             'aria-label': t('common:close'),
             className: 'vpm-touch-control',
+            disabled: isPicking,
           }}
         >
-          <DemoSlot name="photo-source" onPick={handlePick} />
+          {modalOpen ? <PhotoSourceHost disabled={isPicking} onPick={handlePick} /> : null}
         </Modal>
       </Stack>
     </Card>

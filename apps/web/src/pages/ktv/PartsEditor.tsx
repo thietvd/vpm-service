@@ -11,7 +11,7 @@ import {
   Text,
   TextInput,
 } from '@mantine/core';
-import { IconPlus, IconTrash } from '@tabler/icons-react';
+import { IconMinus, IconPlus, IconTrash } from '@tabler/icons-react';
 import {
   ApiRequestError,
   TICKET_PART_KINDS,
@@ -28,9 +28,10 @@ export interface PartsEditorProps {
   ticketId: number;
   parts: readonly TicketPart[];
   editable: boolean;
+  disabled?: boolean;
 }
 
-export function PartsEditor({ ticketId, parts, editable }: PartsEditorProps) {
+export function PartsEditor({ ticketId, parts, editable, disabled = false }: PartsEditorProps) {
   const { t } = useTranslation(['ktv', 'ticket', 'errors']);
   const addPartMutation = useAddPart();
   const deletePartMutation = useDeletePart();
@@ -47,6 +48,8 @@ export function PartsEditor({ ticketId, parts, editable }: PartsEditorProps) {
   const [deletingPartId, setDeletingPartId] = useState<number | null>(null);
 
   const idemRef = useRef<{ fingerprint: string; key: string } | null>(null);
+
+  const isLocked = disabled || addPartMutation.isPending || deletingPartId !== null;
 
   const kindOptions = TICKET_PART_KINDS.map((k) => ({
     value: k,
@@ -79,6 +82,9 @@ export function PartsEditor({ ticketId, parts, editable }: PartsEditorProps) {
   };
 
   const handleSavePart = async () => {
+    if (isLocked) {
+      return;
+    }
     setErrorCode(null);
     setValidationError(null);
 
@@ -116,6 +122,9 @@ export function PartsEditor({ ticketId, parts, editable }: PartsEditorProps) {
   };
 
   const handleDeletePart = async (partId: number) => {
+    if (isLocked) {
+      return;
+    }
     setErrorCode(null);
     setDeletingPartId(partId);
     try {
@@ -150,6 +159,7 @@ export function PartsEditor({ ticketId, parts, editable }: PartsEditorProps) {
               variant="outline"
               size="sm"
               className="vpm-touch-control"
+              disabled={isLocked}
               leftSection={<IconPlus size={16} aria-hidden="true" />}
               onClick={() => {
                 setErrorCode(null);
@@ -195,6 +205,7 @@ export function PartsEditor({ ticketId, parts, editable }: PartsEditorProps) {
               label={t('ktv:parts.kindLabel')}
               data={kindOptions}
               value={kind}
+              disabled={isLocked}
               allowDeselect={false}
               classNames={{ input: 'vpm-touch-input' }}
               styles={inputStyles}
@@ -209,6 +220,7 @@ export function PartsEditor({ ticketId, parts, editable }: PartsEditorProps) {
               label={t('ktv:parts.codeLabel')}
               placeholder={t('ktv:parts.codePlaceholder')}
               value={code}
+              disabled={isLocked}
               withAsterisk
               classNames={{ input: 'vpm-touch-input' }}
               styles={inputStyles}
@@ -219,33 +231,84 @@ export function PartsEditor({ ticketId, parts, editable }: PartsEditorProps) {
               label={t('ktv:parts.descriptionLabel')}
               placeholder={t('ktv:parts.descriptionPlaceholder')}
               value={description}
+              disabled={isLocked}
               withAsterisk
               classNames={{ input: 'vpm-touch-input' }}
               styles={inputStyles}
               onChange={(event) => setDescription(event.currentTarget.value)}
             />
 
-            <NumberInput
-              label={t('ktv:parts.qtyLabel')}
-              value={qty}
-              min={1}
-              step={1}
-              allowDecimal={false}
-              withAsterisk
-              classNames={{ input: 'vpm-touch-input' }}
-              styles={inputStyles}
-              onChange={(val) => {
-                const parsed = typeof val === 'number' ? val : Number(val);
-                if (Number.isFinite(parsed) && parsed >= 1) {
-                  setQty(Math.trunc(parsed));
-                }
-              }}
-            />
+            <Stack gap="xs">
+              <Text
+                component="label"
+                htmlFor="ktv-part-qty-input"
+                style={{
+                  fontSize: tokens.typography['label-md'].fontSize,
+                  fontWeight: tokens.typography['label-md'].fontWeight,
+                  color: tokens.colors.text,
+                }}
+              >
+                {t('ktv:parts.qtyLabel')}
+              </Text>
+              <Group gap="xs" align="center" wrap="nowrap">
+                <ActionIcon
+                  type="button"
+                  variant="default"
+                  size="lg"
+                  className="vpm-touch-control"
+                  disabled={isLocked || qty <= 1}
+                  aria-label={t('ktv:parts.decreaseQty')}
+                  onClick={() => setQty((prev) => Math.max(1, prev - 1))}
+                >
+                  <IconMinus size={18} aria-hidden="true" />
+                </ActionIcon>
+
+                <NumberInput
+                  id="ktv-part-qty-input"
+                  aria-label={t('ktv:parts.qtyLabel')}
+                  value={qty}
+                  min={1}
+                  step={1}
+                  allowDecimal={false}
+                  hideControls
+                  inputMode="numeric"
+                  disabled={isLocked}
+                  style={{ flex: 1 }}
+                  classNames={{ input: 'vpm-touch-input' }}
+                  styles={{
+                    input: {
+                      fontSize: tokens.typography['body-lg'].fontSize,
+                      textAlign: 'center',
+                      fontFeatureSettings: tokens.typography['data-md'].fontFeature,
+                    },
+                  }}
+                  onChange={(val) => {
+                    const parsed = typeof val === 'number' ? val : Number(val);
+                    if (Number.isFinite(parsed) && parsed >= 1) {
+                      setQty(Math.trunc(parsed));
+                    }
+                  }}
+                />
+
+                <ActionIcon
+                  type="button"
+                  variant="default"
+                  size="lg"
+                  className="vpm-touch-control"
+                  disabled={isLocked}
+                  aria-label={t('ktv:parts.increaseQty')}
+                  onClick={() => setQty((prev) => prev + 1)}
+                >
+                  <IconPlus size={18} aria-hidden="true" />
+                </ActionIcon>
+              </Group>
+            </Stack>
 
             <TextInput
               label={t('ktv:parts.serialLabel')}
               placeholder={t('ktv:parts.serialPlaceholder')}
               value={serialNo}
+              disabled={isLocked}
               classNames={{ input: 'vpm-touch-input' }}
               styles={inputStyles}
               onChange={(event) => setSerialNo(event.currentTarget.value)}
@@ -255,6 +318,7 @@ export function PartsEditor({ ticketId, parts, editable }: PartsEditorProps) {
               label={t('ktv:parts.moduleLevelLabel')}
               placeholder={t('ktv:parts.moduleLevelPlaceholder')}
               value={moduleLevel}
+              disabled={isLocked}
               classNames={{ input: 'vpm-touch-input' }}
               styles={inputStyles}
               onChange={(event) => setModuleLevel(event.currentTarget.value)}
@@ -276,7 +340,7 @@ export function PartsEditor({ ticketId, parts, editable }: PartsEditorProps) {
                 type="button"
                 variant="default"
                 className="vpm-touch-control"
-                disabled={addPartMutation.isPending}
+                disabled={isLocked}
                 onClick={resetForm}
               >
                 {t('ktv:parts.cancel')}
@@ -285,6 +349,7 @@ export function PartsEditor({ ticketId, parts, editable }: PartsEditorProps) {
                 type="button"
                 className="vpm-touch-control"
                 loading={addPartMutation.isPending}
+                disabled={isLocked}
                 onClick={() => {
                   void handleSavePart();
                 }}
@@ -302,6 +367,7 @@ export function PartsEditor({ ticketId, parts, editable }: PartsEditorProps) {
             {parts.map((part) => (
               <Group
                 key={part.id}
+                data-testid={`part-item-${part.sparepart_code}`}
                 justify="space-between"
                 align="flex-start"
                 wrap="nowrap"
@@ -372,6 +438,7 @@ export function PartsEditor({ ticketId, parts, editable }: PartsEditorProps) {
                     size="lg"
                     className="vpm-touch-control"
                     loading={deletingPartId === part.id}
+                    disabled={isLocked}
                     aria-label={t('ktv:parts.deletePart', { code: part.sparepart_code })}
                     onClick={() => {
                       void handleDeletePart(part.id);
