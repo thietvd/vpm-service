@@ -1,0 +1,141 @@
+import type { ApiErrorBody } from '@vpm/shared';
+import { ApiRequestError } from './errors.js';
+
+export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+
+export type QueryValue = string | number | boolean | readonly (string | number)[] | undefined;
+
+export interface RequestOptions {
+  query?: Record<string, QueryValue>;
+  body?: unknown;
+  signal?: AbortSignal;
+  idempotencyKey?: string;
+  authProbe?: boolean;
+}
+
+export interface Http {
+  request<T>(method: HttpMethod, path: string, opts?: RequestOptions): Promise<T>;
+  setCsrfToken(t: string | null): void;
+  onUnauthorized(cb: () => void): () => void;
+}
+
+export interface CreateHttpOptions {
+  baseUrl: string;
+  fetchImpl?: typeof fetch;
+}
+
+const WRITE_METHODS = new Set<HttpMethod>(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+function buildUrl(baseUrl: string, path: string, query?: Record<string, QueryValue>): string {
+  const normalizedBase = baseUrl.replace(/\/+$/, '');
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  let url = `${normalizedBase}${normalizedPath}`;
+
+  if (query) {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(query)) {
+      if (value === undefined) {
+        continue;
+      }
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          params.append(key, String(item));
+        }
+      } else {
+        params.append(key, String(value));
+      }
+    }
+    const qs = params.toString();
+    if (qs.length > 0) {
+      url += `?${qs}`;
+    }
+  }
+
+  return url;
+}
+
+function isApiErrorBody(value: unknown): value is ApiErrorBody {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const obj = value as Record<string, unknown>;
+  return typeof obj['code'] === 'string' && typeof obj['message'] === 'string';
+}
+
+export function createHttp(opts: CreateHttpOptions): Http {
+  const fetchFn =
+    opts.fetchImpl ?? ((...args: Parameters<typeof fetch>) => globalThis.fetch(...args));
+  let csrfToken: string | null = null;
+  const unauthorizedListeners = new Set<() => void>();
+
+  return {
+    setCsrfToken(token: string | null): void {
+      csrfToken = token;
+    },
+
+    onUnauthorized(cb: () => void): () => void {
+      unauthorizedListeners.add(cb);
+      return () => {
+        unauthorizedListeners.delete(cb);
+      };
+    },
+
+    async request<T>(method: HttpMethod, path: string, reqOpts?: RequestOptions): Promise<T> {
+      const url = buildUrl(opts.baseUrl, path, reqOpts?.query);
+      const headers = new Headers();
+
+      if (reqOpts?.body !== undefined) {
+        headers.set('Content-Type', 'application/json');
+      }
+      if (reqOpts?.idempotencyKey !== undefined) {
+        headers.set('Idempotency-Key', reqOpts.idempotencyKey);
+      }
+      if (WRITE_METHODS.has(method) && csrfToken !== null && !reqOpts?.authProbe) {
+        headers.set('X-CSRF-Token', csrfToken);
+      }
+
+      const init: RequestInit = {
+        method,
+        credentials: 'include',
+        headers,
+      };
+      if (reqOpts?.body !== undefined) {
+        init.body = JSON.stringify(reqOpts.body);
+      }
+      if (reqOpts?.signal !== undefined) {
+        init.signal = reqOpts.signal;
+      }
+
+      const response = await fetchFn(url, init);
+
+      if (response.status === 401 && !reqOpts?.authProbe) {
+        for (const listener of [...unauthorizedListeners]) {
+          listener();
+        }
+      }
+
+      if (!response.ok) {
+        let parsed: unknown;
+        try {
+          parsed = await response.json();
+        } catch {
+          parsed = null;
+        }
+        if (isApiErrorBody(parsed)) {
+          throw new ApiRequestError(response.status, parsed.code, parsed.message, parsed.details);
+        }
+        throw new ApiRequestError(
+          response.status,
+          'INTERNAL_ERROR',
+          response.statusText || 'Internal error',
+        );
+      }
+
+      if (response.status === 204) {
+        return undefined as T;
+      }
+
+      return (await response.json()) as T;
+    },
+  };
+}
