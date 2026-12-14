@@ -146,9 +146,9 @@ export function LoginPage() {
                     onChange={(e) => setUsername(e.currentTarget.value)}
                     autoComplete="username"
                     disabled={submitting}
+                    classNames={{ input: 'vpm-touch-input' }}
                     styles={{
                       input: {
-                        minHeight: tokens.components.input.height,
                         fontSize: tokens.typography['body-lg'].fontSize,
                       },
                     }}
@@ -161,9 +161,21 @@ export function LoginPage() {
                     onChange={(e) => setPassword(e.currentTarget.value)}
                     autoComplete="current-password"
                     disabled={submitting}
+                    visibilityToggleFocusable
+                    visibilityToggleButtonProps={{
+                      'aria-label': t('auth:togglePasswordVisibility'),
+                      className: 'vpm-touch-control',
+                    }}
+                    classNames={{
+                      input: 'vpm-touch-input',
+                      innerInput: 'vpm-touch-input',
+                      wrapper: 'vpm-touch-password-wrapper',
+                    }}
                     styles={{
                       input: {
-                        minHeight: tokens.components.input.height,
+                        fontSize: tokens.typography['body-lg'].fontSize,
+                      },
+                      innerInput: {
                         fontSize: tokens.typography['body-lg'].fontSize,
                       },
                     }}

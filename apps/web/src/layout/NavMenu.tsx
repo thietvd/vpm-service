@@ -38,9 +38,9 @@ export function NavMenu({ onNavigate }: { onNavigate?: () => void }) {
             leftSection={<Icon size={18} />}
             active={isActive}
             onClick={onNavigate}
+            className="vpm-touch-nav"
             styles={{
               root: {
-                minHeight: tokens.components['nav-item'].height,
                 borderRadius: tokens.components['nav-item'].rounded,
                 backgroundColor: isActive
                   ? tokens.components['nav-item-active'].backgroundColor

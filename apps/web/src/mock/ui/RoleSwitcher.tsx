@@ -35,10 +35,12 @@ export default function RoleSwitcher() {
         <Button
           variant="light"
           size="xs"
+          px="xs"
           loading={isSwitching}
           leftSection={<IconSwitchHorizontal size={16} />}
           data-testid="role-switcher-trigger"
           aria-label={t('roleSwitcher.button')}
+          className="vpm-touch-control"
           styles={{
             root: {
               minHeight: tokens.components['button-secondary'].height,
@@ -57,6 +59,7 @@ export default function RoleSwitcher() {
             <Menu.Item
               key={acc.user.username}
               data-demo-switch={acc.user.username}
+              className="vpm-touch-nav"
               disabled={isSwitching}
               onClick={() => {
                 void handleSwitch(acc.user.username);

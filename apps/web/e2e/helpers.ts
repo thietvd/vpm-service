@@ -98,9 +98,20 @@ export async function expectInViewport(page: Page, locator: Locator): Promise<vo
   const isTopmost = await locator.evaluate(
     (el, pt) => {
       const hit = document.elementFromPoint(pt.x, pt.y);
-      return hit !== null && (el === hit || el.contains(hit) || hit.contains(el));
+      return hit !== null && (el === hit || el.contains(hit));
     },
     { x: centerX, y: centerY },
   );
   expect(isTopmost).toBe(true);
+}
+
+export async function expectTouchTarget(locator: Locator, minPx = 48): Promise<void> {
+  await expect(locator).toBeVisible();
+  const box = await locator.boundingBox();
+  expect(box).not.toBeNull();
+  if (!box) {
+    return;
+  }
+  expect(box.width, `width ${box.width} < ${minPx}`).toBeGreaterThanOrEqual(minPx);
+  expect(box.height, `height ${box.height} < ${minPx}`).toBeGreaterThanOrEqual(minPx);
 }

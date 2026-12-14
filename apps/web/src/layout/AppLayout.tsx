@@ -48,13 +48,14 @@ export function AppLayout() {
       }}
     >
       <AppShell.Header data-testid="app-header">
-        <Group h="100%" px="sm" justify="space-between" wrap="nowrap" gap="xs">
+        <Group h="100%" px="xs" justify="space-between" wrap="nowrap" gap="xs">
           <Group gap="xs" wrap="nowrap" style={{ minWidth: 0, flexShrink: 0 }}>
             <Burger
               opened={opened}
               onClick={toggle}
               hiddenFrom="sm"
               size="sm"
+              className="vpm-touch-control"
               aria-label={t('common:toggleMenu')}
             />
             <img
@@ -90,6 +91,7 @@ export function AppLayout() {
               variant="subtle"
               color="gray"
               size="lg"
+              className="vpm-touch-control"
               aria-label={t('auth:logout')}
               onClick={() => {
                 void signOut();

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { expectNoHorizontalScroll, loginAs, switchRole } from './helpers';
+import { expectNoHorizontalScroll, expectTouchTarget, loginAs, switchRole } from './helpers';
 
 test.describe('Authentication, routing, and layout shell', () => {
   test('login page displays demo accounts and hint; clicking Điều phối viên Miền Bắc enters /', async ({
@@ -13,6 +13,7 @@ test.describe('Authentication, routing, and layout shell', () => {
         'Nên bắt đầu với Điều phối viên Miền Bắc: mở Hộp thư, bấm Mô phỏng thư mới đến',
       ),
     ).toBeVisible();
+    await expect(page.locator('[data-demo-account="dieuphoi.mb"]')).toBeVisible();
     await expectNoHorizontalScroll(page);
 
     await page.locator('[data-demo-account="dieuphoi.mb"]').click();
@@ -20,6 +21,7 @@ test.describe('Authentication, routing, and layout shell', () => {
     await expect(page.locator('[data-testid="header-user-name"]')).toContainText(
       'Điều phối viên Miền Bắc',
     );
+    await expect(page.locator('[data-testid="role-switcher-trigger"]')).toBeVisible();
     await expectNoHorizontalScroll(page);
   });
 
@@ -28,6 +30,7 @@ test.describe('Authentication, routing, and layout shell', () => {
     const ktvPage = await ktvContext.newPage();
     await loginAs(ktvPage, 'ktv.mb1');
     await expect(ktvPage).toHaveURL((url) => url.pathname === '/viec-cua-toi');
+    await expect(ktvPage.locator('[data-testid="role-switcher-trigger"]')).toBeVisible();
     await expectNoHorizontalScroll(ktvPage);
     await ktvContext.close();
 
@@ -35,6 +38,7 @@ test.describe('Authentication, routing, and layout shell', () => {
     const bankPage = await bankContext.newPage();
     await loginAs(bankPage, 'nganhang.a');
     await expect(bankPage).toHaveURL((url) => url.pathname === '/ky-xac-nhan');
+    await expect(bankPage.locator('[data-testid="role-switcher-trigger"]')).toBeVisible();
     await expectNoHorizontalScroll(bankPage);
     await bankContext.close();
   });
@@ -44,7 +48,7 @@ test.describe('Authentication, routing, and layout shell', () => {
   }) => {
     await page.goto('/dang-nhap');
     await page.getByLabel('Tên đăng nhập').fill('admin');
-    await page.getByLabel('Mật khẩu').fill('sai-mat-khau');
+    await page.getByLabel('Mật khẩu', { exact: true }).fill('sai-mat-khau');
     await page.getByRole('button', { name: 'Đăng nhập' }).click();
 
     await expect(page).toHaveURL((url) => url.pathname === '/dang-nhap');
@@ -76,6 +80,7 @@ test.describe('Authentication, routing, and layout shell', () => {
     await loginAs(page, 'ktv.mb1');
     await page.goto('/nguoi-dung');
     await expect(page.getByRole('heading', { name: 'Không có quyền' })).toBeVisible();
+    await expect(page).toHaveTitle('Không có quyền – VPM Service');
     await expectNoHorizontalScroll(page);
   });
 
@@ -100,21 +105,84 @@ test.describe('Authentication, routing, and layout shell', () => {
     await expectNoHorizontalScroll(page);
   });
 
-  test('has no horizontal scroll at 390x844 and 1280x800', async ({ browser }) => {
-    const mobileCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
-    const mobilePage = await mobileCtx.newPage();
-    await mobilePage.goto('/dang-nhap');
-    await expectNoHorizontalScroll(mobilePage);
-    await loginAs(mobilePage, 'ktv.mb1');
-    await expectNoHorizontalScroll(mobilePage);
-    await mobileCtx.close();
-
+  test('active logout from header and from /tai-khoan lands on /dang-nhap with empty search', async ({
+    browser,
+  }) => {
     const desktopCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const desktopPage = await desktopCtx.newPage();
-    await desktopPage.goto('/dang-nhap');
-    await expectNoHorizontalScroll(desktopPage);
     await loginAs(desktopPage, 'dieuphoi.mb');
-    await expectNoHorizontalScroll(desktopPage);
+    await desktopPage.goto('/ticket?status=SOLVED');
+    await desktopPage.getByRole('button', { name: 'Đăng xuất' }).click();
+    await expect(desktopPage).toHaveURL(
+      (url) => url.pathname === '/dang-nhap' && url.search === '',
+    );
     await desktopCtx.close();
+
+    const mobileCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const mobilePage = await mobileCtx.newPage();
+    await loginAs(mobilePage, 'ktv.mb1');
+    await mobilePage.goto('/tai-khoan');
+    await mobilePage.getByRole('main').getByRole('button', { name: 'Đăng xuất' }).click();
+    await expect(mobilePage).toHaveURL((url) => url.pathname === '/dang-nhap' && url.search === '');
+    await mobileCtx.close();
+  });
+
+  test('meets 48x48px mobile touch targets and PasswordInput keyboard/i18n a11y at 390x844', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/dang-nhap');
+    await expect(page.locator('[data-demo-account="ktv.mb1"]')).toBeVisible();
+
+    await expectTouchTarget(page.getByLabel('Tên đăng nhập'));
+    await expectTouchTarget(page.getByLabel('Mật khẩu', { exact: true }));
+
+    const toggleBtn = page.getByRole('button', { name: 'Hiện hoặc ẩn mật khẩu' });
+    await expect(toggleBtn).toHaveAttribute('tabindex', '0');
+    await expectTouchTarget(toggleBtn);
+    await expectTouchTarget(page.getByRole('button', { name: 'Đăng nhập' }));
+    await expectTouchTarget(page.locator('[data-demo-account="ktv.mb1"]'));
+
+    // KtvLayout at 390x844
+    await page.locator('[data-demo-account="ktv.mb1"]').click();
+    await expect(page.locator('[data-testid="role-switcher-trigger"]')).toBeVisible();
+    await expectTouchTarget(page.locator('[data-testid="role-switcher-trigger"]'));
+    await expectTouchTarget(page.getByRole('button', { name: 'Đăng xuất' }));
+    await expectTouchTarget(page.locator('[data-testid="ktv-bottom-nav"] a').first());
+    await expectTouchTarget(page.locator('[data-testid="ktv-bottom-nav"] a').nth(1));
+
+    // AppLayout at 390x844 (drawer + nav menu items)
+    await switchRole(page, 'dieuphoi.mb');
+    await expect(page.locator('[data-testid="role-switcher-trigger"]')).toBeVisible();
+    const burger = page.getByRole('button', { name: 'Mở hoặc đóng thanh điều hướng' });
+    await expectTouchTarget(burger);
+    await expectTouchTarget(page.locator('[data-testid="role-switcher-trigger"]'));
+    await expectTouchTarget(page.getByRole('button', { name: 'Đăng xuất' }));
+
+    await burger.click();
+    const navLink = page.getByRole('link', { name: 'Trang chủ' });
+    await expectTouchTarget(navLink);
+  });
+
+  test('has no horizontal scroll at 360x740, 390x844, 1280x800, and 1440x900 after demo controls load', async ({
+    browser,
+  }) => {
+    for (const vp of [
+      { width: 360, height: 740, user: 'ktv.mb1' },
+      { width: 390, height: 844, user: 'ktv.mb1' },
+      { width: 1280, height: 800, user: 'dieuphoi.mb' },
+      { width: 1440, height: 900, user: 'dieuphoi.mb' },
+    ]) {
+      const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height } });
+      const page = await ctx.newPage();
+      await page.goto('/dang-nhap');
+      await expect(page.locator('[data-demo-account="dieuphoi.mb"]')).toBeVisible();
+      await expectNoHorizontalScroll(page);
+
+      await loginAs(page, vp.user);
+      await expect(page.locator('[data-testid="role-switcher-trigger"]')).toBeVisible();
+      await expectNoHorizontalScroll(page);
+      await ctx.close();
+    }
   });
 });

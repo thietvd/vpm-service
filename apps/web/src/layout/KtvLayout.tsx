@@ -43,7 +43,7 @@ export function KtvLayout() {
       }}
     >
       <AppShell.Header data-testid="app-header">
-        <Group h="100%" px="sm" justify="space-between" wrap="nowrap" gap="xs">
+        <Group h="100%" px="xs" justify="space-between" wrap="nowrap" gap="xs">
           <Group gap="xs" wrap="nowrap" style={{ flexShrink: 0 }}>
             <img
               src="/logo-vpm.png"
@@ -78,6 +78,7 @@ export function KtvLayout() {
               variant="subtle"
               color="gray"
               size="lg"
+              className="vpm-touch-control"
               aria-label={t('auth:logout')}
               onClick={() => {
                 void signOut();

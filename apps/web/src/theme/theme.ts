@@ -84,6 +84,7 @@ export const vpmTheme = createTheme({
     PasswordInput: {
       defaultProps: {
         radius: 'md',
+        visibilityToggleFocusable: true,
       },
     },
   },
@@ -95,6 +96,11 @@ export const vpmCssVariablesResolver: CSSVariablesResolver = () => ({
     '--mantine-color-text': tokens.colors.text,
     '--mantine-color-dimmed': tokens.colors.muted,
     '--mantine-color-default-border': tokens.colors.border,
+    '--vpm-touch-target': tokens.spacing['touch-target'],
+    '--vpm-input-height': tokens.components.input.height,
+    '--vpm-input-ktv-height': tokens.components['input-ktv'].height,
+    '--vpm-nav-item-height': tokens.components['nav-item'].height,
+    '--vpm-button-height': tokens.components['button-secondary'].height,
   },
   light: {
     '--mantine-color-body': tokens.colors.background,
