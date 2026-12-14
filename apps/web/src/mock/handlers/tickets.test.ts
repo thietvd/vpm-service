@@ -181,13 +181,16 @@ describe('MSW tickets handlers and business rules', () => {
     const assignTicketItem = my.items.find((t) => t.status === 'ASSIGN');
     expect(assignTicketItem).toBeDefined();
 
+    const snap1 = mockDb.load();
     await expect(
       assignTicket(http, assignTicketItem!.id, { engineer_id: 3 }),
     ).rejects.toMatchObject({
       status: 403,
       code: 'FORBIDDEN',
     } satisfies Partial<ApiRequestError>);
+    expect(mockDb.load()).toEqual(snap1);
 
+    const snap2 = mockDb.load();
     await expect(
       transitionTicket(http, assignTicketItem!.id, { to: 'SOLVED' }),
     ).rejects.toMatchObject({
@@ -195,8 +198,10 @@ describe('MSW tickets handlers and business rules', () => {
       code: 'CONFLICT',
       details: { status: 'ASSIGN' },
     } satisfies Partial<ApiRequestError>);
+    expect(mockDb.load()).toEqual(snap2);
 
     // KTV cannot edit processing fields when ticket is in APPROVAL
+    const snap3 = mockDb.load();
     await expect(
       updateTicket(http, DEMO_TICKETS.A_APPROVAL_1, {
         problem_description: 'Sửa thử',
@@ -208,15 +213,107 @@ describe('MSW tickets handlers and business rules', () => {
       status: 409,
       code: 'CONFLICT',
     } satisfies Partial<ApiRequestError>);
+    expect(mockDb.load()).toEqual(snap3);
 
     // COORD calling assign on REJECTED -> 409 per B10 even though ticket-rules allows it
     await signInAs('dieuphoi.mb');
+    const snap4 = mockDb.load();
     await expect(
       assignTicket(http, DEMO_TICKETS.REJECTED_1, { engineer_id: 3 }),
     ).rejects.toMatchObject({
       status: 409,
       code: 'CONFLICT',
     } satisfies Partial<ApiRequestError>);
+    expect(mockDb.load()).toEqual(snap4);
+
+    // Error ordering (W5/W6): Origin checked BEFORE path ID; edit permission checked BEFORE Idempotency-Key & body
+    const coordCsrf = mockDb.load().session!.csrf_token;
+    const snap5 = mockDb.load();
+    const badOriginBadIdRes = await fetch('http://localhost/api/v1/tickets/0/assign', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://evil.example.com',
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': coordCsrf,
+      },
+      body: JSON.stringify({ engineer_id: 3 }),
+    });
+    expect(badOriginBadIdRes.status).toBe(403);
+    await expect(badOriginBadIdRes.json()).resolves.toMatchObject({ code: 'CSRF_INVALID' });
+    expect(mockDb.load()).toEqual(snap5);
+
+    const coordAddPartNoKeyRes = await fetch(
+      `http://localhost/api/v1/tickets/${DEMO_TICKETS.A_APPROVAL_1}/parts`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': coordCsrf,
+        },
+        body: JSON.stringify({}),
+      },
+    );
+    expect(coordAddPartNoKeyRes.status).toBe(403);
+    await expect(coordAddPartNoKeyRes.json()).resolves.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockDb.load()).toEqual(snap5);
+
+    const coordAddFileNoKeyRes = await fetch(
+      `http://localhost/api/v1/tickets/${DEMO_TICKETS.A_APPROVAL_1}/files`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': coordCsrf,
+        },
+        body: JSON.stringify({}),
+      },
+    );
+    expect(coordAddFileNoKeyRes.status).toBe(403);
+    await expect(coordAddFileNoKeyRes.json()).resolves.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockDb.load()).toEqual(snap5);
+
+    const coordSignNoKeyRes = await fetch(
+      `http://localhost/api/v1/tickets/${DEMO_TICKETS.A_APPROVAL_1}/signs`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': coordCsrf,
+        },
+        body: JSON.stringify({}),
+      },
+    );
+    expect(coordSignNoKeyRes.status).toBe(403);
+    await expect(coordSignNoKeyRes.json()).resolves.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockDb.load()).toEqual(snap5);
+
+    const coordUpdateInvalidBodyRes = await fetch(
+      `http://localhost/api/v1/tickets/${DEMO_TICKETS.A_APPROVAL_1}`,
+      {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': coordCsrf,
+        },
+        body: JSON.stringify({ bad: true }),
+      },
+    );
+    expect(coordUpdateInvalidBodyRes.status).toBe(403);
+    await expect(coordUpdateInvalidBodyRes.json()).resolves.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockDb.load()).toEqual(snap5);
+
+    const badOriginApproveRes = await fetch('http://localhost/api/v1/tickets/0/approve', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://evil.example.com',
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': coordCsrf,
+      },
+      body: JSON.stringify({ satisfaction: 1 }),
+    });
+    expect(badOriginApproveRes.status).toBe(403);
+    await expect(badOriginApproveRes.json()).resolves.toMatchObject({ code: 'CSRF_INVALID' });
+    expect(mockDb.load()).toEqual(snap5);
   });
 
   it('validates manual creation, idempotency, midnight VN rollover, and blocks unmasked contact data', async () => {
@@ -497,12 +594,20 @@ describe('MSW tickets handlers and business rules', () => {
     expect(emptyStatusRes.status).toBe(400);
     await expect(emptyStatusRes.json()).resolves.toMatchObject({ code: 'VALIDATION_FAILED' });
 
-    // Unicode local-part email outside example.com must fail with 400 and leave db untouched
+    // Unicode local-part email and comma-separated email list outside example.com must fail with 400 and leave db untouched
     const snapBeforeUnicode = mockDb.load();
     const unicodeEmail = ['thư', 'example.org'].join('@');
     await expect(
       saveReviewComment(http, DEMO_TICKETS.A_APPROVAL_1, {
         review_comment: `Liên hệ ${unicodeEmail} khi kiểm tra`,
+      }),
+    ).rejects.toMatchObject({ status: 400, code: 'VALIDATION_FAILED' });
+    expect(mockDb.load()).toEqual(snapBeforeUnicode);
+
+    const commaEmailList = ['a@example.com', ['b', 'example.org'].join('@')].join(',');
+    await expect(
+      saveReviewComment(http, DEMO_TICKETS.A_APPROVAL_1, {
+        review_comment: commaEmailList,
       }),
     ).rejects.toMatchObject({ status: 400, code: 'VALIDATION_FAILED' });
     expect(mockDb.load()).toEqual(snapBeforeUnicode);

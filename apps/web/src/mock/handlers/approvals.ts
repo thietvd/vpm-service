@@ -12,12 +12,10 @@ import {
 import { mockDb } from '../db/store';
 import {
   errorResponse,
-  parsePositiveIntParam,
   parseQueryObject,
   requireSession,
   withFreshWrite,
   withMockErrorHandling,
-  type SessionContext,
 } from './request';
 import { transitionErrorResponse } from './rule-errors';
 import {
@@ -28,17 +26,7 @@ import {
   toRuleActor,
   toRuleTicket,
 } from './scope';
-import { logFieldChange } from './tickets';
-
-function precheckRead(id: number) {
-  return (ctx: SessionContext): Response | null => {
-    const ticket = ctx.db.tickets.find((t) => t.id === id);
-    if (!ticket || !canReadTicket(ctx.db, ticket, ctx.account)) {
-      return errorResponse(404, 'NOT_FOUND', 'Ticket not found');
-    }
-    return null;
-  };
-}
+import { logFieldChange, resolvePrecheckedTicket } from './tickets';
 
 export const approvalHandlers = [
   http.get(
@@ -91,20 +79,17 @@ export const approvalHandlers = [
 
   http.post(
     '*/api/v1/tickets/:id/approve',
-    withMockErrorHandling(({ request, params }) => {
-      const id = parsePositiveIntParam(params['id']);
-      if (id === null) {
-        return errorResponse(400, 'VALIDATION_FAILED', 'Invalid ticket id');
-      }
-
-      return withFreshWrite(
+    withMockErrorHandling(({ request, params }) =>
+      withFreshWrite(
         request,
         approveTicketSchema,
-        ({ account, db }, data) => {
-          const ticket = db.tickets.find((t) => t.id === id);
-          if (!ticket || !canReadTicket(db, ticket, account)) {
-            return errorResponse(404, 'NOT_FOUND', 'Ticket not found');
+        (ctx, data) => {
+          const { account, db } = ctx;
+          const resolved = resolvePrecheckedTicket(params['id'], ctx);
+          if (!resolved.ok) {
+            return resolved.response;
           }
+          const ticket = resolved.ticket;
 
           if (!hasRole(account, 'COORD')) {
             return errorResponse(403, 'FORBIDDEN', 'Only coordinators can approve tickets', {
@@ -181,9 +166,9 @@ export const approvalHandlers = [
         },
         {
           precheck: (ctx) => {
-            const readErr = precheckRead(id)(ctx);
-            if (readErr) {
-              return readErr;
+            const resolved = resolvePrecheckedTicket(params['id'], ctx);
+            if (!resolved.ok) {
+              return resolved.response;
             }
             if (!hasRole(ctx.account, 'COORD')) {
               return errorResponse(403, 'FORBIDDEN', 'Only coordinators can approve tickets', {
@@ -193,26 +178,23 @@ export const approvalHandlers = [
             return null;
           },
         },
-      );
-    }),
+      ),
+    ),
   ),
 
   http.put(
     '*/api/v1/tickets/:id/review-comment',
-    withMockErrorHandling(({ request, params }) => {
-      const id = parsePositiveIntParam(params['id']);
-      if (id === null) {
-        return errorResponse(400, 'VALIDATION_FAILED', 'Invalid ticket id');
-      }
-
-      return withFreshWrite(
+    withMockErrorHandling(({ request, params }) =>
+      withFreshWrite(
         request,
         saveReviewCommentSchema,
-        ({ account, db }, data) => {
-          const ticket = db.tickets.find((t) => t.id === id);
-          if (!ticket || !canReadTicket(db, ticket, account)) {
-            return errorResponse(404, 'NOT_FOUND', 'Ticket not found');
+        (ctx, data) => {
+          const { account, db } = ctx;
+          const resolved = resolvePrecheckedTicket(params['id'], ctx);
+          if (!resolved.ok) {
+            return resolved.response;
           }
+          const ticket = resolved.ticket;
 
           if (!hasRole(account, 'COORD')) {
             return errorResponse(
@@ -244,9 +226,9 @@ export const approvalHandlers = [
         },
         {
           precheck: (ctx) => {
-            const readErr = precheckRead(id)(ctx);
-            if (readErr) {
-              return readErr;
+            const resolved = resolvePrecheckedTicket(params['id'], ctx);
+            if (!resolved.ok) {
+              return resolved.response;
             }
             if (!hasRole(ctx.account, 'COORD')) {
               return errorResponse(
@@ -259,26 +241,23 @@ export const approvalHandlers = [
             return null;
           },
         },
-      );
-    }),
+      ),
+    ),
   ),
 
   http.post(
     '*/api/v1/tickets/:id/reject',
-    withMockErrorHandling(({ request, params }) => {
-      const id = parsePositiveIntParam(params['id']);
-      if (id === null) {
-        return errorResponse(400, 'VALIDATION_FAILED', 'Invalid ticket id');
-      }
-
-      return withFreshWrite(
+    withMockErrorHandling(({ request, params }) =>
+      withFreshWrite(
         request,
         rejectTicketSchema,
-        ({ account, db }, data) => {
-          const ticket = db.tickets.find((t) => t.id === id);
-          if (!ticket || !canReadTicket(db, ticket, account)) {
-            return errorResponse(404, 'NOT_FOUND', 'Ticket not found');
+        (ctx, data) => {
+          const { account, db } = ctx;
+          const resolved = resolvePrecheckedTicket(params['id'], ctx);
+          if (!resolved.ok) {
+            return resolved.response;
           }
+          const ticket = resolved.ticket;
 
           if (!hasAnyRole(account, ['COORD', 'CUSTOMER_SIGNER'])) {
             return errorResponse(
@@ -338,9 +317,9 @@ export const approvalHandlers = [
         },
         {
           precheck: (ctx) => {
-            const readErr = precheckRead(id)(ctx);
-            if (readErr) {
-              return readErr;
+            const resolved = resolvePrecheckedTicket(params['id'], ctx);
+            if (!resolved.ok) {
+              return resolved.response;
             }
             if (!hasAnyRole(ctx.account, ['COORD', 'CUSTOMER_SIGNER'])) {
               return errorResponse(
@@ -353,7 +332,7 @@ export const approvalHandlers = [
             return null;
           },
         },
-      );
-    }),
+      ),
+    ),
   ),
 ];

@@ -101,14 +101,25 @@ export function logFieldChange(
   });
 }
 
-function precheckTicketRead(id: number) {
-  return (ctx: SessionContext): Response | null => {
-    const ticket = ctx.db.tickets.find((t) => t.id === id);
-    if (!ticket || !canReadTicket(ctx.db, ticket, ctx.account)) {
-      return errorResponse(404, 'NOT_FOUND', 'Ticket not found');
-    }
-    return null;
-  };
+export function resolvePrecheckedTicket(
+  rawId: unknown,
+  ctx: SessionContext,
+): { ok: true; ticket: StoredTicket } | { ok: false; response: Response } {
+  const id = parsePositiveIntParam(rawId);
+  if (id === null) {
+    return {
+      ok: false,
+      response: errorResponse(400, 'VALIDATION_FAILED', 'Invalid ticket id'),
+    };
+  }
+  const ticket = ctx.db.tickets.find((t) => t.id === id);
+  if (!ticket || !canReadTicket(ctx.db, ticket, ctx.account)) {
+    return {
+      ok: false,
+      response: errorResponse(404, 'NOT_FOUND', 'Ticket not found'),
+    };
+  }
+  return { ok: true, ticket };
 }
 
 export const ticketHandlers = [
@@ -395,20 +406,17 @@ export const ticketHandlers = [
 
   http.post(
     '*/api/v1/tickets/:id/assign',
-    withMockErrorHandling(({ request, params }) => {
-      const id = parsePositiveIntParam(params['id']);
-      if (id === null) {
-        return errorResponse(400, 'VALIDATION_FAILED', 'Invalid ticket id');
-      }
-
-      return withFreshWrite(
+    withMockErrorHandling(({ request, params }) =>
+      withFreshWrite(
         request,
         assignTicketSchema,
-        ({ account, db }, data) => {
-          const ticket = db.tickets.find((t) => t.id === id);
-          if (!ticket || !canReadTicket(db, ticket, account)) {
-            return errorResponse(404, 'NOT_FOUND', 'Ticket not found');
+        (ctx, data) => {
+          const { account, db } = ctx;
+          const resolved = resolvePrecheckedTicket(params['id'], ctx);
+          if (!resolved.ok) {
+            return resolved.response;
           }
+          const ticket = resolved.ticket;
 
           if (!hasAnyRole(account, ['ADMIN', 'COORD'])) {
             return errorResponse(
@@ -495,9 +503,9 @@ export const ticketHandlers = [
         },
         {
           precheck: (ctx) => {
-            const readErr = precheckTicketRead(id)(ctx);
-            if (readErr) {
-              return readErr;
+            const resolved = resolvePrecheckedTicket(params['id'], ctx);
+            if (!resolved.ok) {
+              return resolved.response;
             }
             if (!hasAnyRole(ctx.account, ['ADMIN', 'COORD'])) {
               return errorResponse(
@@ -512,26 +520,23 @@ export const ticketHandlers = [
             return null;
           },
         },
-      );
-    }),
+      ),
+    ),
   ),
 
   http.post(
     '*/api/v1/tickets/:id/transition',
-    withMockErrorHandling(({ request, params }) => {
-      const id = parsePositiveIntParam(params['id']);
-      if (id === null) {
-        return errorResponse(400, 'VALIDATION_FAILED', 'Invalid ticket id');
-      }
-
-      return withFreshWrite(
+    withMockErrorHandling(({ request, params }) =>
+      withFreshWrite(
         request,
         transitionTicketSchema,
-        ({ account, db }, data) => {
-          const ticket = db.tickets.find((t) => t.id === id);
-          if (!ticket || !canReadTicket(db, ticket, account)) {
-            return errorResponse(404, 'NOT_FOUND', 'Ticket not found');
+        (ctx, data) => {
+          const { account, db } = ctx;
+          const resolved = resolvePrecheckedTicket(params['id'], ctx);
+          if (!resolved.ok) {
+            return resolved.response;
           }
+          const ticket = resolved.ticket;
 
           if (!hasAnyRole(account, ['ENG', 'TEAM_LEAD'])) {
             return errorResponse(
@@ -611,9 +616,9 @@ export const ticketHandlers = [
         },
         {
           precheck: (ctx) => {
-            const readErr = precheckTicketRead(id)(ctx);
-            if (readErr) {
-              return readErr;
+            const resolved = resolvePrecheckedTicket(params['id'], ctx);
+            if (!resolved.ok) {
+              return resolved.response;
             }
             if (!hasAnyRole(ctx.account, ['ENG', 'TEAM_LEAD'])) {
               return errorResponse(
@@ -628,26 +633,23 @@ export const ticketHandlers = [
             return null;
           },
         },
-      );
-    }),
+      ),
+    ),
   ),
 
   http.put(
     '*/api/v1/tickets/:id',
-    withMockErrorHandling(({ request, params }) => {
-      const id = parsePositiveIntParam(params['id']);
-      if (id === null) {
-        return errorResponse(400, 'VALIDATION_FAILED', 'Invalid ticket id');
-      }
-
-      return withFreshWrite(
+    withMockErrorHandling(({ request, params }) =>
+      withFreshWrite(
         request,
         updateTicketSchema,
-        ({ account, db }, data) => {
-          const ticket = db.tickets.find((t) => t.id === id);
-          if (!ticket || !canReadTicket(db, ticket, account)) {
-            return errorResponse(404, 'NOT_FOUND', 'Ticket not found');
+        (ctx, data) => {
+          const { account, db } = ctx;
+          const resolved = resolvePrecheckedTicket(params['id'], ctx);
+          if (!resolved.ok) {
+            return resolved.response;
           }
+          const ticket = resolved.ticket;
 
           if (
             !hasAnyRole(account, ['ENG', 'TEAM_LEAD']) ||
@@ -695,29 +697,43 @@ export const ticketHandlers = [
           return HttpResponse.json(toTicketDetail(db, ticket, now), { status: 200 });
         },
         {
-          precheck: precheckTicketRead(id),
+          precheck: (ctx) => {
+            const resolved = resolvePrecheckedTicket(params['id'], ctx);
+            if (!resolved.ok) {
+              return resolved.response;
+            }
+            if (
+              !hasAnyRole(ctx.account, ['ENG', 'TEAM_LEAD']) ||
+              resolved.ticket.engineer_id !== ctx.account.user.id
+            ) {
+              return errorResponse(
+                403,
+                'FORBIDDEN',
+                'Only assigned engineer can edit processing fields',
+              );
+            }
+            return null;
+          },
         },
-      );
-    }),
+      ),
+    ),
   ),
 
   http.post(
     '*/api/v1/tickets/:id/parts',
     withMockErrorHandling(({ request, params }) => {
-      const id = parsePositiveIntParam(params['id']);
-      if (id === null) {
-        return errorResponse(400, 'VALIDATION_FAILED', 'Invalid ticket id');
-      }
       const idem = requireIdempotencyKey(request);
 
       return withFreshWrite(
         request,
         addPartSchema,
-        ({ account, db }, data) => {
-          const ticket = db.tickets.find((t) => t.id === id);
-          if (!ticket || !canReadTicket(db, ticket, account)) {
-            return errorResponse(404, 'NOT_FOUND', 'Ticket not found');
+        (ctx, data) => {
+          const { account, db } = ctx;
+          const resolved = resolvePrecheckedTicket(params['id'], ctx);
+          if (!resolved.ok) {
+            return resolved.response;
           }
+          const ticket = resolved.ticket;
 
           if (
             !hasAnyRole(account, ['ENG', 'TEAM_LEAD']) ||
@@ -795,9 +811,15 @@ export const ticketHandlers = [
         },
         {
           precheck: (ctx) => {
-            const readErr = precheckTicketRead(id)(ctx);
-            if (readErr) {
-              return readErr;
+            const resolved = resolvePrecheckedTicket(params['id'], ctx);
+            if (!resolved.ok) {
+              return resolved.response;
+            }
+            if (
+              !hasAnyRole(ctx.account, ['ENG', 'TEAM_LEAD']) ||
+              resolved.ticket.engineer_id !== ctx.account.user.id
+            ) {
+              return errorResponse(403, 'FORBIDDEN', 'Only assigned engineer can add parts');
             }
             if (!idem.ok) {
               return idem.response;
@@ -866,20 +888,18 @@ export const ticketHandlers = [
   http.post(
     '*/api/v1/tickets/:id/files',
     withMockErrorHandling(({ request, params }) => {
-      const id = parsePositiveIntParam(params['id']);
-      if (id === null) {
-        return errorResponse(400, 'VALIDATION_FAILED', 'Invalid ticket id');
-      }
       const idem = requireIdempotencyKey(request);
 
       return withFreshWrite(
         request,
         addPhotoSchema,
-        ({ account, db }, data) => {
-          const ticket = db.tickets.find((t) => t.id === id);
-          if (!ticket || !canReadTicket(db, ticket, account)) {
-            return errorResponse(404, 'NOT_FOUND', 'Ticket not found');
+        (ctx, data) => {
+          const { account, db } = ctx;
+          const resolved = resolvePrecheckedTicket(params['id'], ctx);
+          if (!resolved.ok) {
+            return resolved.response;
           }
+          const ticket = resolved.ticket;
 
           if (
             !hasAnyRole(account, ['ENG', 'TEAM_LEAD']) ||
@@ -958,9 +978,15 @@ export const ticketHandlers = [
         },
         {
           precheck: (ctx) => {
-            const readErr = precheckTicketRead(id)(ctx);
-            if (readErr) {
-              return readErr;
+            const resolved = resolvePrecheckedTicket(params['id'], ctx);
+            if (!resolved.ok) {
+              return resolved.response;
+            }
+            if (
+              !hasAnyRole(ctx.account, ['ENG', 'TEAM_LEAD']) ||
+              resolved.ticket.engineer_id !== ctx.account.user.id
+            ) {
+              return errorResponse(403, 'FORBIDDEN', 'Only assigned engineer can attach photos');
             }
             if (!idem.ok) {
               return idem.response;
@@ -1029,19 +1055,31 @@ export const ticketHandlers = [
   http.post(
     '*/api/v1/tickets/:id/signs',
     withMockErrorHandling(({ request, params }) => {
-      const id = parsePositiveIntParam(params['id']);
-      if (id === null) {
-        return errorResponse(400, 'VALIDATION_FAILED', 'Invalid ticket id');
-      }
       const idem = requireIdempotencyKey(request);
 
       return withFreshWrite(
         request,
         signTicketSchema,
-        ({ account, db }, data) => {
-          const ticket = db.tickets.find((t) => t.id === id);
-          if (!ticket || !canReadTicket(db, ticket, account)) {
-            return errorResponse(404, 'NOT_FOUND', 'Ticket not found');
+        (ctx, data) => {
+          const { account, db } = ctx;
+          const resolved = resolvePrecheckedTicket(params['id'], ctx);
+          if (!resolved.ok) {
+            return resolved.response;
+          }
+          const ticket = resolved.ticket;
+          const isAssignedEngineer =
+            hasAnyRole(account, ['ENG', 'TEAM_LEAD']) && ticket.engineer_id === account.user.id;
+          if (!isAssignedEngineer && !isCustomerSigner(account)) {
+            return errorResponse(
+              403,
+              'FORBIDDEN',
+              'Only assigned engineer or customer signer can sign tickets',
+              {
+                reason: hasAnyRole(account, ['ENG', 'TEAM_LEAD'])
+                  ? 'NOT_ASSIGNEE'
+                  : 'ROLE_NOT_ALLOWED',
+              },
+            );
           }
           if (!idem.ok) {
             return idem.response;
@@ -1250,9 +1288,24 @@ export const ticketHandlers = [
         },
         {
           precheck: (ctx) => {
-            const readErr = precheckTicketRead(id)(ctx);
-            if (readErr) {
-              return readErr;
+            const resolved = resolvePrecheckedTicket(params['id'], ctx);
+            if (!resolved.ok) {
+              return resolved.response;
+            }
+            const isAssignedEngineer =
+              hasAnyRole(ctx.account, ['ENG', 'TEAM_LEAD']) &&
+              resolved.ticket.engineer_id === ctx.account.user.id;
+            if (!isAssignedEngineer && !isCustomerSigner(ctx.account)) {
+              return errorResponse(
+                403,
+                'FORBIDDEN',
+                'Only assigned engineer or customer signer can sign tickets',
+                {
+                  reason: hasAnyRole(ctx.account, ['ENG', 'TEAM_LEAD'])
+                    ? 'NOT_ASSIGNEE'
+                    : 'ROLE_NOT_ALLOWED',
+                },
+              );
             }
             if (!idem.ok) {
               return idem.response;
