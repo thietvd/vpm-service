@@ -1,0 +1,26 @@
+.vpm-touch-input {
+  min-height: var(--vpm-input-height);
+}
+
+.vpm-touch-nav {
+  min-height: var(--vpm-nav-item-height);
+}
+
+@media (max-width: 47.99em) {
+  .vpm-touch-control {
+    min-width: var(--vpm-touch-target) !important;
+    min-height: var(--vpm-touch-target) !important;
+  }
+
+  .vpm-touch-input {
+    min-height: var(--vpm-input-ktv-height) !important;
+  }
+
+  .vpm-touch-password-wrapper {
+    --input-right-section-width: var(--vpm-touch-target);
+  }
+
+  .vpm-touch-nav {
+    min-height: var(--vpm-touch-target) !important;
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "phone": "09xx xxx 101",
+  "signatureHint": "Dữ liệu mẫu, chỉ vẽ nét thử",
+  "loginAccounts": {
+    "title": "Tài khoản dùng thử bản mẫu",
+    "hint": "Nên bắt đầu với Điều phối viên Miền Bắc: mở Hộp thư, bấm Mô phỏng thư mới đến",
+    "passwordLabel": "Mật khẩu dùng chung (nhập tay)",
+    "clickHint": "Bấm một dòng để đăng nhập ngay",
+    "scopes": {
+      "admin": "Quản trị · Tất cả trạm",
+      "dieuphoi.mb": "Điều phối viên · Trạm Miền Bắc",
+      "ktv.mb1": "KTV · Trạm Miền Bắc",
+      "ktv.mb2": "KTV · Trạm Miền Bắc",
+      "nganhang.a": "Người ký · Ngân hàng A"
+    }
+  },
+  "roleSwitcher": {
+    "button": "Đổi vai trò",
+    "menuLabel": "Chọn tài khoản bản mẫu",
+    "current": "Đang dùng"
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "appName": "VPM Service",
+  "appSubtitle": "Quản lý dịch vụ bảo trì thiết bị ngân hàng",
+  "loading": "Đang tải...",
+  "retry": "Thử lại",
+  "close": "Đóng",
+  "backHome": "Về trang chính",
+  "toggleMenu": "Mở hoặc đóng thanh điều hướng",
+  "sessionBootErrorTitle": "Không thể kết nối máy chủ",
+  "noAccess": {
+    "title": "Không có quyền",
+    "description": "Tài khoản hiện tại không được phép mở màn hình này."
+  },
+  "notFound": {
+    "title": "Không tìm thấy trang",
+    "description": "Đường dẫn bạn mở không tồn tại trong hệ thống."
+  },
+  "placeholder": {
+    "description": "Màn hình này đang được hoàn thiện ở các bước tiếp theo."
+  },
+  "account": {
+    "title": "Tài khoản",
+    "fullName": "Họ và tên",
+    "username": "Tên đăng nhập",
+    "email": "Email",
+    "phone": "Số điện thoại",
+    "roles": "Vai trò",
+    "stations": "Phạm vi trạm",
+    "allStations": "Tất cả trạm",
+    "noStations": "Không áp dụng",
+    "stationCount": "{{count}} trạm",
+    "signOut": "Đăng xuất",
+    "roleLabels": {
+      "ADMIN": "Quản trị viên",
+      "COORD": "Điều phối viên",
+      "TEAM_LEAD": "Trưởng nhóm KTV",
+      "ENG": "Kỹ thuật viên",
+      "CUSTOMER_SIGNER": "Người ký ngân hàng"
+    }
+  }
+}

@@ -8,4 +8,9 @@ docs/
 .github/ISSUE_TEMPLATE/
 scripts/
 reference/
+.vbsec-tmp/
+vbsec-reports/
 apps/api/src/migrations/meta/
+apps/web/public-demo/mockServiceWorker.js
+apps/web/playwright-report/
+apps/web/test-results/

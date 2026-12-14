@@ -1,0 +1,18 @@
+{
+  "UNKNOWN": "Đã xảy ra lỗi không xác định. Vui lòng thử lại.",
+  "VALIDATION_FAILED": "Dữ liệu nhập chưa hợp lệ. Vui lòng kiểm tra lại.",
+  "UNAUTHENTICATED": "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.",
+  "INVALID_CREDENTIALS": "Sai tên đăng nhập hoặc mật khẩu.",
+  "ACCOUNT_LOCKED": "Tài khoản đang bị tạm khóa do nhập sai nhiều lần. Vui lòng thử lại sau.",
+  "ACCOUNT_DISABLED": "Tài khoản đã bị vô hiệu hóa. Liên hệ quản trị viên để được hỗ trợ.",
+  "FORBIDDEN": "Bạn không có quyền thực hiện thao tác này.",
+  "CSRF_INVALID": "Phiên làm việc không hợp lệ. Vui lòng tải lại trang và thử lại.",
+  "PASSWORD_CHANGE_REQUIRED": "Bạn cần đổi mật khẩu trước khi tiếp tục sử dụng hệ thống.",
+  "NOT_FOUND": "Không tìm thấy dữ liệu yêu cầu.",
+  "CONFLICT": "Thao tác không phù hợp với trạng thái hiện tại.",
+  "STALE_VERSION": "Dữ liệu đã được người khác cập nhật. Vui lòng tải lại trước khi lưu.",
+  "PAYLOAD_TOO_LARGE": "Dữ liệu gửi lên vượt quá giới hạn cho phép.",
+  "RATE_LIMITED": "Bạn thao tác quá nhanh. Vui lòng chờ một lát rồi thử lại.",
+  "INTERNAL_ERROR": "Máy chủ gặp sự cố. Vui lòng thử lại sau.",
+  "MOCK_STORAGE_FULL": "Bộ nhớ dữ liệu bản mẫu đã đầy. Vui lòng chọn Làm lại từ đầu để tiếp tục."
+}

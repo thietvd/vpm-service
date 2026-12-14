@@ -1,0 +1,21 @@
+{
+  "login": "Đăng nhập",
+  "home": "Trang chủ",
+  "inbox": "Hộp thư cảnh báo",
+  "tickets": "Danh sách ticket",
+  "ticketNew": "Tạo ticket mới",
+  "ticketDetail": "Chi tiết ticket",
+  "myTickets": "Việc của tôi",
+  "myTicketDetail": "Xử lý ticket",
+  "approvals": "Chờ duyệt",
+  "approvalDetail": "Chi tiết duyệt",
+  "bankSign": "Ký xác nhận",
+  "bankSignDetail": "Chi tiết ký xác nhận",
+  "customers": "Khách hàng",
+  "equipment": "Thiết bị",
+  "reports": "Báo cáo",
+  "users": "Người dùng",
+  "sla": "Mức SLA",
+  "account": "Tài khoản",
+  "notFound": "Không tìm thấy trang"
+}
