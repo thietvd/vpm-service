@@ -289,7 +289,7 @@ export function MyTicketDetailPage() {
     );
   }
 
-  if (isError || !ticket) {
+  if (!ticket) {
     return (
       <Stack gap="md">
         <Button
@@ -687,6 +687,15 @@ export function MyTicketDetailPage() {
       >
         {t('ktv:detail.backToList')}
       </Button>
+
+      {isError ? (
+        <ErrorState
+          error={error}
+          onRetry={() => {
+            void refetch();
+          }}
+        />
+      ) : null}
 
       <Card
         style={{

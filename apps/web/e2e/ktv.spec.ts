@@ -254,18 +254,23 @@ test.describe('KTV mobile workflow (TK-06, TK-07)', () => {
     await page.goto(`/viec-cua-toi/${DEMO_TICKET_IDS.REJECTED_1}`);
     await expect(page.getByTestId('ktv-detail-status')).toContainText('Bị trả lại');
 
-    // 1) Keep valid local draft in REJECTED, intercept window.fetch on transition to return 422 MISSING_FIELDS
-    const customServiceText = 'Bản nháp chi tiết xử lý cần giữ nguyên khi gặp 422';
+    // 1) Keep unsaved local draft in REJECTED, make PUT itself return 422 MISSING_FIELDS
+    //    AND make the subsequent GET refetch return 503 -> must preserve form, unsaved draft,
+    //    and 422 alert while offering inline retry
+    const customServiceText = 'Bản nháp chưa lưu cần giữ nguyên khi PUT 422 và GET 503';
     await page.getByLabel('Chi tiết xử lý').fill(customServiceText);
 
     await page.evaluate((ticketId) => {
       const origFetch = window.fetch.bind(window);
-      let injected = false;
+      let failPut422 = true;
+      let failNextGet503 = false;
       window.fetch = async (input, init) => {
         const url =
           typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-        if (!injected && url.endsWith(`/api/v1/tickets/${ticketId}/transition`)) {
-          injected = true;
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (failPut422 && method === 'PUT' && url.endsWith(`/api/v1/tickets/${ticketId}`)) {
+          failPut422 = false;
+          failNextGet503 = true;
           return new Response(
             JSON.stringify({
               code: 'MISSING_FIELDS',
@@ -273,6 +278,16 @@ test.describe('KTV mobile workflow (TK-06, TK-07)', () => {
               details: { fields: ['service_details'] },
             }),
             { status: 422, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (failNextGet503 && method === 'GET' && url.endsWith(`/api/v1/tickets/${ticketId}`)) {
+          failNextGet503 = false;
+          return new Response(
+            JSON.stringify({
+              code: 'INTERNAL_ERROR',
+              message: 'Temporary reload error',
+            }),
+            { status: 503, headers: { 'Content-Type': 'application/json' } },
           );
         }
         return origFetch(input, init);
@@ -286,6 +301,15 @@ test.describe('KTV mobile workflow (TK-06, TK-07)', () => {
     await expect(missingFieldsAlert).toContainText('Chi tiết xử lý');
     await expect(page.getByLabel('Chi tiết xử lý')).toHaveAttribute('aria-invalid', 'true');
     await expect(page.getByLabel('Chi tiết xử lý')).toHaveValue(customServiceText);
+
+    // Inline retry error for the failed 503 GET must be visible alongside the intact form & 422 alert
+    const retryReloadBtn = page.getByRole('button', { name: 'Thử lại' });
+    await expect(retryReloadBtn).toBeVisible();
+    await retryReloadBtn.click();
+    await expect(retryReloadBtn).toHaveCount(0);
+    // Unsaved draft and 422 alert still remain intact after reload succeeds
+    await expect(page.getByLabel('Chi tiết xử lý')).toHaveValue(customServiceText);
+    await expect(missingFieldsAlert).toBeVisible();
 
     // Let RECOMPLETE succeed -> SOLVED (locally still shows both ENG and CUSTOMER signs)
     await page.getByTestId('ktv-primary-action').click();
@@ -480,11 +504,108 @@ test.describe('KTV mobile workflow (TK-06, TK-07)', () => {
     const loadMoreBtn = page.getByTestId('ktv-load-more');
     await expect(loadMoreBtn).toBeVisible();
     await expectTouchTarget(loadMoreBtn, 48);
+
+    // Insert a brand-new urgent ticket at the very top of the list BEFORE clicking Tải thêm
+    // (simulating coordinator assigning an urgent job while KTV is on page 1)
+    await page.evaluate(() => {
+      const raw = window.localStorage.getItem('vpm-mock-db');
+      if (!raw) {
+        throw new Error('vpm-mock-db missing');
+      }
+      const parsed = JSON.parse(raw) as {
+        data: {
+          tickets: Array<Record<string, unknown>>;
+        };
+      };
+      const base = parsed.data.tickets[0];
+      if (!base) {
+        throw new Error('Base ticket missing');
+      }
+      parsed.data.tickets.unshift({
+        ...structuredClone(base),
+        id: 999,
+        ticket_no: 'T202612010000',
+        status: 'ASSIGN',
+        engineer_id: 3,
+        slm_appointment_time: '2026-12-01T07:00:00+07:00',
+        call_in_time: '2026-12-01T06:30:00+07:00',
+      });
+      window.localStorage.setItem('vpm-mock-db', JSON.stringify(parsed));
+    });
+
     await loadMoreBtn.click();
 
-    await expect(page.locator('[data-ticket-no]')).toHaveCount(55);
+    // All 56 unique tickets must be rendered (new urgent ticket included, no duplicate 50th item)
+    await expect(page.getByText('56 việc đang mở')).toBeVisible();
+    await expect(page.locator('[data-ticket-no]')).toHaveCount(56);
+    await expect(page.locator('[data-ticket-no]').first()).toHaveAttribute(
+      'data-ticket-no',
+      'T202612010000',
+    );
+    const renderedNos = await page
+      .locator('[data-ticket-no]')
+      .evaluateAll((els) => els.map((el) => el.getAttribute('data-ticket-no')));
+    expect(new Set(renderedNos).size).toBe(56);
     await expect(loadMoreBtn).toHaveCount(0);
     await expectNoHorizontalScroll(page);
+  });
+
+  test('sends unmasked customer phone number without client-side mask rejection for real API', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await loginAs(page, 'ktv.mb2');
+    await resetDemo(page);
+
+    await page.goto(`/viec-cua-toi/${DEMO_TICKET_IDS.REJECTED_1}`);
+    await expect(page.getByTestId('ktv-detail-status')).toContainText('Bị trả lại');
+
+    // Intercept POST /signs like a real production server that accepts unmasked branch staff phones (FR-APP-06)
+    await page.evaluate((ticketId) => {
+      const w = window as unknown as { __sentSignPayload: Record<string, unknown> | null };
+      w.__sentSignPayload = null;
+      const origFetch = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (method === 'POST' && url.endsWith(`/api/v1/tickets/${ticketId}/signs`)) {
+          const rawBody = typeof init?.body === 'string' ? init.body : '{}';
+          const parsedBody = JSON.parse(rawBody) as Record<string, unknown>;
+          w.__sentSignPayload = parsedBody;
+          const detailRes = await origFetch(`/api/v1/tickets/${ticketId}`, {
+            credentials: 'include',
+          });
+          const detail = (await detailRes.json()) as Record<string, unknown>;
+          return new Response(JSON.stringify(detail), {
+            status: 201,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return origFetch(input, init);
+      };
+    }, DEMO_TICKET_IDS.REJECTED_1);
+
+    await page.getByTestId('sign-btn-CUSTOMER').click();
+    const phoneInput = page.getByLabel('Số điện thoại (tùy chọn)');
+    await expect(phoneInput).toHaveAttribute('placeholder', 'Nhập số điện thoại nếu có');
+
+    const unmaskedPhone = ['090', '000', '1234'].join('');
+    await page.getByLabel('Họ tên cán bộ chi nhánh').fill('Cán bộ giao dịch thật');
+    await page.getByLabel('Chức danh').fill('Kiểm soát viên');
+    await phoneInput.fill(unmaskedPhone);
+    await drawSignatureOnCanvas(page);
+    await page.getByRole('button', { name: 'Xong' }).click();
+
+    await expect(page.locator('[role="dialog"]')).toBeHidden();
+    const sentPayload = await page.evaluate(
+      () =>
+        (window as unknown as { __sentSignPayload: Record<string, unknown> | null })
+          .__sentSignPayload,
+    );
+    expect(sentPayload).not.toBeNull();
+    expect(sentPayload?.['signer_phone']).toBe(unmaskedPhone);
+    expect(sentPayload?.['signer_type']).toBe('CUSTOMER');
   });
 
   test('renders empty state cleanly when engineer has no open tickets at 360x740', async ({
