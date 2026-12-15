@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, gt } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
@@ -55,6 +55,36 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
       stationIds: [hn.id],
     });
   });
+
+  async function maxAuditId(): Promise<number> {
+    const [row] = await testApp.db
+      .select({ id: auditLog.id })
+      .from(auditLog)
+      .orderBy(desc(auditLog.id))
+      .limit(1);
+    return row?.id ?? 0;
+  }
+
+  async function auditRowsAfter(afterId: number) {
+    const rows = await testApp.db
+      .select({
+        entity: auditLog.entity,
+        entity_id: auditLog.entity_id,
+        field: auditLog.field,
+        old_value: auditLog.old_value,
+        new_value: auditLog.new_value,
+        user_id: auditLog.user_id,
+        source: auditLog.source,
+      })
+      .from(auditLog)
+      .where(gt(auditLog.id, afterId))
+      .orderBy(asc(auditLog.id));
+    return rows.sort((a, b) =>
+      `${a.entity}:${a.entity_id}:${a.field ?? ''}`.localeCompare(
+        `${b.entity}:${b.entity_id}:${b.field ?? ''}`,
+      ),
+    );
+  }
 
   afterAll(async () => {
     await testApp.close();
@@ -130,6 +160,7 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
     });
 
     // 3. Update response_hours to 8 with base_version: 1 -> version 2; version 1 remains immutable in DB
+    const auditBeforeV2 = await maxAuditId();
     const v2Res = await request(server)
       .put(`/api/v1/sla/levels/${levelA.id}`)
       .set('Cookie', adminUser.cookie)
@@ -168,40 +199,30 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
     expect(dbV1?.tat_hours).toBe(8);
     expect(dbV1?.early_arrival_warn_minutes).toBeNull();
 
-    // Verify audit_log rows for sla_commitment v1 and v2 (Item 7)
-    const levelACommitmentIds = [dbV1!.id, v2Body.commitments.without_part!.id];
-    const v2AuditRows = await testApp.db
-      .select()
-      .from(auditLog)
-      .where(
-        and(
-          eq(auditLog.entity, 'sla_commitment'),
-          eq(auditLog.entity_id, String(levelACommitmentIds[1])),
-        ),
-      );
-    expect(v2AuditRows.length).toBeGreaterThanOrEqual(2);
-    expect(v2AuditRows).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          entity: 'sla_commitment',
-          entity_id: String(levelACommitmentIds[1]),
-          field: 'response_hours',
-          old_value: '4',
-          new_value: '8',
-          user_id: adminUser.id,
-          source: 'WEB',
-        }),
-        expect.objectContaining({
-          entity: 'sla_commitment',
-          entity_id: String(levelACommitmentIds[1]),
-          field: 'version',
-          old_value: '1',
-          new_value: '2',
-          user_id: adminUser.id,
-          source: 'WEB',
-        }),
-      ]),
-    );
+    // Verify exact audit_log row set for sla_commitment v2 (no duplicates)
+    const v2CommitmentId = String(v2Body.commitments.without_part!.id);
+    const v2AuditRows = await auditRowsAfter(auditBeforeV2);
+    expect(v2AuditRows).toHaveLength(2);
+    expect(v2AuditRows).toEqual([
+      {
+        entity: 'sla_commitment',
+        entity_id: v2CommitmentId,
+        field: 'response_hours',
+        old_value: '4',
+        new_value: '8',
+        user_id: adminUser.id,
+        source: 'WEB',
+      },
+      {
+        entity: 'sla_commitment',
+        entity_id: v2CommitmentId,
+        field: 'version',
+        old_value: '1',
+        new_value: '2',
+        user_id: adminUser.id,
+        source: 'WEB',
+      },
+    ]);
 
     // 4. Stale base_version: 1 -> 409 STALE_VERSION
     const staleRes = await request(server)
@@ -349,7 +370,8 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
       .send({ active: false });
     expect(coordPut.status).toBe(403);
 
-    // POST creates with normalizeText
+    // POST creates with normalizeText and writes exact audit rows
+    const auditBeforeCreateE = await maxAuditId();
     const createRes = await request(server)
       .post('/api/v1/sla/levels')
       .set('Cookie', adminUser.cookie)
@@ -358,6 +380,29 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
     expect(createRes.status).toBe(201);
     const levelE = createRes.body as SlaLevelResponse;
     expect(levelE.name).toBe('Service Level E');
+
+    const createEAudit = await auditRowsAfter(auditBeforeCreateE);
+    expect(createEAudit).toHaveLength(2);
+    expect(createEAudit).toEqual([
+      {
+        entity: 'sla_level',
+        entity_id: String(levelE.id),
+        field: 'active',
+        old_value: null,
+        new_value: 'true',
+        user_id: adminUser.id,
+        source: 'WEB',
+      },
+      {
+        entity: 'sla_level',
+        entity_id: String(levelE.id),
+        field: 'name',
+        old_value: null,
+        new_value: 'Service Level E',
+        user_id: adminUser.id,
+        source: 'WEB',
+      },
+    ]);
 
     // Duplicate name (different case / leading quote) -> 409 CONFLICT { field: 'name' }
     const dupRes = await request(server)
@@ -422,27 +467,43 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
       .send({ active: false });
     expect(notFoundRes.status).toBe(404);
 
-    // Verify levelE exists in DB with normalized name and create audit row (Item 7)
-    const [dbLevelE] = await testApp.db.select().from(slaLevels).where(eq(slaLevels.id, levelE.id));
-    expect(dbLevelE?.name).toBe('Service Level E');
+    // Update SLA level name and active -> verify DB and exact audit_log rows (Review round 2 item 1)
+    const auditBeforeUpdateE = await maxAuditId();
+    const updateERes = await request(server)
+      .put(`/api/v1/sla/levels/${levelE.id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({ name: " 'Service Level E2 ", active: false });
+    expect(updateERes.status).toBe(200);
+    expect((updateERes.body as SlaLevelResponse).name).toBe('Service Level E2');
+    expect((updateERes.body as SlaLevelResponse).active).toBe(false);
 
-    const levelEAudit = await testApp.db
-      .select()
-      .from(auditLog)
-      .where(and(eq(auditLog.entity, 'sla_level'), eq(auditLog.entity_id, String(levelE.id))));
-    expect(levelEAudit).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          entity: 'sla_level',
-          entity_id: String(levelE.id),
-          field: 'name',
-          old_value: null,
-          new_value: 'Service Level E',
-          user_id: adminUser.id,
-          source: 'WEB',
-        }),
-      ]),
-    );
+    const [dbLevelE] = await testApp.db.select().from(slaLevels).where(eq(slaLevels.id, levelE.id));
+    expect(dbLevelE?.name).toBe('Service Level E2');
+    expect(dbLevelE?.active).toBe(false);
+
+    const updateEAudit = await auditRowsAfter(auditBeforeUpdateE);
+    expect(updateEAudit).toHaveLength(2);
+    expect(updateEAudit).toEqual([
+      {
+        entity: 'sla_level',
+        entity_id: String(levelE.id),
+        field: 'active',
+        old_value: 'true',
+        new_value: 'false',
+        user_id: adminUser.id,
+        source: 'WEB',
+      },
+      {
+        entity: 'sla_level',
+        entity_id: String(levelE.id),
+        field: 'name',
+        old_value: 'Service Level E',
+        new_value: 'Service Level E2',
+        user_id: adminUser.id,
+        source: 'WEB',
+      },
+    ]);
 
     // Precision validation: 1e-12 -> 400, 4.000000000001 -> 400, 4.25 -> 200 (Item 3)
     const tinyTatRes = await request(server)

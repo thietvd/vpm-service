@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { stations } from '../../src/modules/m1-platform/schema.js';
 import { StationsService } from '../../src/modules/m1-platform/stations.service.js';
 import { CalendarsService } from '../../src/modules/m4-sla-config/calendars.service.js';
 import { holidays, workCalendars } from '../../src/modules/m4-sla-config/schema.js';
@@ -318,8 +319,9 @@ describe('M4 Calendar Resolve & Q7 Station Climbing', { timeout: 20_000 }, () =>
     });
   });
 
-  it('supports running resolve inside an existing caller transaction (Item 8)', async () => {
+  it('supports running resolve inside an existing caller transaction including uncommitted parent-station climbing (Item 8 / Round 2 Item 4)', async () => {
     const custTx = await insertTestCustomer(testApp.db, { name: 'Tx Resolve Bank' });
+    const custOther = await insertTestCustomer(testApp.db, { name: 'Tx Climb Bank B' });
     const eff = new Date('2026-02-01T00:00:00Z');
 
     await testApp.db.transaction(async (tx) => {
@@ -345,7 +347,7 @@ describe('M4 Calendar Resolve & Q7 Station Climbing', { timeout: 20_000 }, () =>
         })
         .returning({ id: workCalendars.id });
 
-      // Calling resolve with the open tx sees the uncommitted calendar inside this tx
+      // Calling resolve with the open tx sees the uncommitted customer calendar inside this tx
       const resolved = await calendarsService.resolve(
         custTx.id,
         null,
@@ -358,6 +360,72 @@ describe('M4 Calendar Resolve & Q7 Station Climbing', { timeout: 20_000 }, () =>
         scope: 'CUSTOMER',
         stationId: null,
         weekday: ['07:45', '16:45'],
+      });
+
+      // Uncommitted parent-child station hierarchy + parent calendar inside the same tx
+      const [parentSt] = await tx
+        .insert(stations)
+        .values({
+          parent_id: null,
+          name: 'Tx Parent Region',
+          type: 'OPT',
+          province: null,
+          city: null,
+          active: true,
+          created_at: now,
+          created_by: null,
+          updated_at: now,
+          updated_by: null,
+        })
+        .returning({ id: stations.id });
+      const [childSt] = await tx
+        .insert(stations)
+        .values({
+          parent_id: parentSt!.id,
+          name: 'Tx Child Branch',
+          type: 'BRANCH',
+          province: null,
+          city: null,
+          active: true,
+          created_at: now,
+          created_by: null,
+          updated_at: now,
+          updated_by: null,
+        })
+        .returning({ id: stations.id });
+      const [parentCal] = await tx
+        .insert(workCalendars)
+        .values({
+          customer_id: null,
+          station_id: parentSt!.id,
+          weekday_start: '07:15',
+          weekday_end: '16:15',
+          saturday_start: null,
+          saturday_end: null,
+          sunday_start: null,
+          sunday_end: null,
+          timezone: '+07:00',
+          version: 1,
+          effective_from: eff,
+          created_at: now,
+          created_by: null,
+          updated_at: now,
+          updated_by: null,
+        })
+        .returning({ id: workCalendars.id });
+
+      const climbedInTx = await calendarsService.resolve(
+        custOther.id,
+        childSt!.id,
+        new Date('2026-03-01T00:00:00Z'),
+        tx,
+      );
+      expect(climbedInTx).toMatchObject({
+        calendarId: parentCal!.id,
+        version: 1,
+        scope: 'STATION',
+        stationId: parentSt!.id,
+        weekday: ['07:15', '16:15'],
       });
     });
   });

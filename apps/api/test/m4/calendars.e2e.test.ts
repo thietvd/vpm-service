@@ -1,4 +1,4 @@
-import { and, asc, eq } from 'drizzle-orm';
+import { asc, desc, eq, gt } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
@@ -72,6 +72,36 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     });
   });
 
+  async function maxAuditId(): Promise<number> {
+    const [row] = await testApp.db
+      .select({ id: auditLog.id })
+      .from(auditLog)
+      .orderBy(desc(auditLog.id))
+      .limit(1);
+    return row?.id ?? 0;
+  }
+
+  async function auditRowsAfter(afterId: number) {
+    const rows = await testApp.db
+      .select({
+        entity: auditLog.entity,
+        entity_id: auditLog.entity_id,
+        field: auditLog.field,
+        old_value: auditLog.old_value,
+        new_value: auditLog.new_value,
+        user_id: auditLog.user_id,
+        source: auditLog.source,
+      })
+      .from(auditLog)
+      .where(gt(auditLog.id, afterId))
+      .orderBy(asc(auditLog.id));
+    return rows.sort((a, b) =>
+      `${a.entity}:${a.entity_id}:${a.field ?? ''}`.localeCompare(
+        `${b.entity}:${b.entity_id}:${b.field ?? ''}`,
+      ),
+    );
+  }
+
   afterAll(async () => {
     await testApp.close();
   });
@@ -104,6 +134,7 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
 
     // 2. Create calendar for customer A (accepts past effective_from)
     const pastEffective = '2025-01-01T00:00:00+07:00';
+    const auditBeforeV1 = await maxAuditId();
     const createRes = await request(server)
       .post('/api/v1/sla/calendars')
       .set('Cookie', adminUser.cookie)
@@ -127,6 +158,106 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     expect(v1.effective_from).toBe(pastEffective);
     expect(v1.holidays).toEqual([]);
 
+    // Capture DB snapshot of v1 IMMEDIATELY after POST (Review round 2 item 3)
+    const [dbV1Before] = await testApp.db
+      .select()
+      .from(workCalendars)
+      .where(eq(workCalendars.id, v1.id));
+    const dbV1HolidaysBefore = await testApp.db
+      .select()
+      .from(holidays)
+      .where(eq(holidays.calendar_id, v1.id))
+      .orderBy(asc(holidays.date));
+    expect(dbV1Before).toBeDefined();
+    expect(dbV1HolidaysBefore).toHaveLength(0);
+
+    // Verify exact audit_log rows for v1 create
+    const v1Audit = await auditRowsAfter(auditBeforeV1);
+    expect(v1Audit).toHaveLength(9);
+    expect(v1Audit).toEqual([
+      {
+        entity: 'work_calendar',
+        entity_id: String(v1.id),
+        field: 'customer_id',
+        old_value: null,
+        new_value: String(customerAId),
+        user_id: adminUser.id,
+        source: 'WEB',
+      },
+      {
+        entity: 'work_calendar',
+        entity_id: String(v1.id),
+        field: 'effective_from',
+        old_value: null,
+        new_value: pastEffective,
+        user_id: adminUser.id,
+        source: 'WEB',
+      },
+      {
+        entity: 'work_calendar',
+        entity_id: String(v1.id),
+        field: 'holidays',
+        old_value: null,
+        new_value: '[]',
+        user_id: adminUser.id,
+        source: 'WEB',
+      },
+      {
+        entity: 'work_calendar',
+        entity_id: String(v1.id),
+        field: 'saturday_end',
+        old_value: null,
+        new_value: '12:00',
+        user_id: adminUser.id,
+        source: 'WEB',
+      },
+      {
+        entity: 'work_calendar',
+        entity_id: String(v1.id),
+        field: 'saturday_start',
+        old_value: null,
+        new_value: '08:00',
+        user_id: adminUser.id,
+        source: 'WEB',
+      },
+      {
+        entity: 'work_calendar',
+        entity_id: String(v1.id),
+        field: 'timezone',
+        old_value: null,
+        new_value: '+07:00',
+        user_id: adminUser.id,
+        source: 'WEB',
+      },
+      {
+        entity: 'work_calendar',
+        entity_id: String(v1.id),
+        field: 'version',
+        old_value: null,
+        new_value: '1',
+        user_id: adminUser.id,
+        source: 'WEB',
+      },
+      {
+        entity: 'work_calendar',
+        entity_id: String(v1.id),
+        field: 'weekday_end',
+        old_value: null,
+        new_value: '17:30',
+        user_id: adminUser.id,
+        source: 'WEB',
+      },
+      {
+        entity: 'work_calendar',
+        entity_id: String(v1.id),
+        field: 'weekday_start',
+        old_value: null,
+        new_value: '08:00',
+        user_id: adminUser.id,
+        source: 'WEB',
+      },
+    ]);
+
     // 3. Second POST for the same scope -> 409 CONFLICT
     const dupScopeRes = await request(server)
       .post('/api/v1/sla/calendars')
@@ -147,6 +278,7 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     expect((dupScopeRes.body as { code: string }).code).toBe('CONFLICT');
 
     // 4. PUT /sla/holidays adds 2027-01-01 -> v2 has holiday, v1 remains untouched
+    const auditBeforeV2 = await maxAuditId();
     const holV2Res = await request(server)
       .put('/api/v1/sla/holidays')
       .set('Cookie', adminUser.cookie)
@@ -181,64 +313,64 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     expect(holV2Get.status).toBe(200);
     expect((holV2Get.body as HolidayResponse[]).map((h) => h.date)).toEqual(['2027-01-01']);
 
-    // Verify DB immutability snapshot BEFORE creating v3/v4 (Item 6)
-    const [dbV1Before] = await testApp.db
+    // Verify v1 is still identical to its post-POST snapshot right after v2 creation (Review round 2 item 3)
+    const [dbV1AfterV2] = await testApp.db
       .select()
       .from(workCalendars)
       .where(eq(workCalendars.id, v1.id));
+    const dbV1HolidaysAfterV2 = await testApp.db
+      .select()
+      .from(holidays)
+      .where(eq(holidays.calendar_id, v1.id))
+      .orderBy(asc(holidays.date));
+    expect(dbV1AfterV2).toEqual(dbV1Before);
+    expect(dbV1HolidaysAfterV2).toEqual(dbV1HolidaysBefore);
+
+    // Capture DB snapshot of v2 right after v2 creation (before v3/v4)
     const [dbV2Before] = await testApp.db
       .select()
       .from(workCalendars)
       .where(eq(workCalendars.id, v2.id));
-    const dbV1HolidaysBefore = await testApp.db
-      .select()
-      .from(holidays)
-      .where(eq(holidays.calendar_id, v1.id));
     const dbV2HolidaysBefore = await testApp.db
       .select()
       .from(holidays)
       .where(eq(holidays.calendar_id, v2.id))
       .orderBy(asc(holidays.date));
-    expect(dbV1Before).toBeDefined();
     expect(dbV2Before).toBeDefined();
-    expect(dbV1HolidaysBefore).toHaveLength(0);
     expect(dbV2HolidaysBefore).toHaveLength(1);
 
-    // Verify audit_log rows for v1 create and v2 holiday update (Item 7)
-    const v1Audit = await testApp.db
-      .select()
-      .from(auditLog)
-      .where(and(eq(auditLog.entity, 'work_calendar'), eq(auditLog.entity_id, String(v1.id))));
-    expect(v1Audit).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          entity: 'work_calendar',
-          entity_id: String(v1.id),
-          field: 'weekday_start',
-          old_value: null,
-          new_value: '08:00',
-          user_id: adminUser.id,
-          source: 'WEB',
-        }),
-      ]),
-    );
-    const v2Audit = await testApp.db
-      .select()
-      .from(auditLog)
-      .where(and(eq(auditLog.entity, 'work_calendar'), eq(auditLog.entity_id, String(v2.id))));
-    expect(v2Audit).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          entity: 'work_calendar',
-          entity_id: String(v2.id),
-          field: 'version',
-          old_value: '1',
-          new_value: '2',
-          user_id: adminUser.id,
-          source: 'WEB',
-        }),
-      ]),
-    );
+    // Verify exact audit_log rows for v2 holiday update
+    const v2Audit = await auditRowsAfter(auditBeforeV2);
+    expect(v2Audit).toHaveLength(3);
+    expect(v2Audit).toEqual([
+      {
+        entity: 'work_calendar',
+        entity_id: String(v2.id),
+        field: 'effective_from',
+        old_value: pastEffective,
+        new_value: '2026-01-01T00:00:00+07:00',
+        user_id: adminUser.id,
+        source: 'WEB',
+      },
+      {
+        entity: 'work_calendar',
+        entity_id: String(v2.id),
+        field: 'holidays',
+        old_value: '[]',
+        new_value: JSON.stringify([{ date: '2027-01-01', name: 'Tết Dương lịch' }]),
+        user_id: adminUser.id,
+        source: 'WEB',
+      },
+      {
+        entity: 'work_calendar',
+        entity_id: String(v2.id),
+        field: 'version',
+        old_value: '1',
+        new_value: '2',
+        user_id: adminUser.id,
+        source: 'WEB',
+      },
+    ]);
 
     // 5. Sending base_version: 1 again -> 409 STALE_VERSION
     const staleHolRes = await request(server)
@@ -334,11 +466,16 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     expect(resolved.weekday).toEqual(['08:15', '17:45']);
     expect(resolved.holidays).toEqual(['2027-01-01']);
 
-    // Re-read v1, v2, and v2 holidays from DB after v3/v4 and compare EVERY field (Item 6)
+    // Re-read v1, v1 holidays, v2, and v2 holidays from DB after v3/v4 and compare EVERY field
     const [dbV1After] = await testApp.db
       .select()
       .from(workCalendars)
       .where(eq(workCalendars.id, v1.id));
+    const dbV1HolidaysAfter = await testApp.db
+      .select()
+      .from(holidays)
+      .where(eq(holidays.calendar_id, v1.id))
+      .orderBy(asc(holidays.date));
     const [dbV2After] = await testApp.db
       .select()
       .from(workCalendars)
@@ -349,6 +486,7 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
       .where(eq(holidays.calendar_id, v2.id))
       .orderBy(asc(holidays.date));
     expect(dbV1After).toEqual(dbV1Before);
+    expect(dbV1HolidaysAfter).toEqual(dbV1HolidaysBefore);
     expect(dbV2After).toEqual(dbV2Before);
     expect(dbV2HolidaysAfter).toEqual(dbV2HolidaysBefore);
 
@@ -415,8 +553,9 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
       .where(eq(auditLog.entity, 'work_calendar'));
     expect(auditAfterReordered.length).toBe(auditBeforeReordered.length);
 
-    // 8. Only changing effective_from (hours & holidays identical) -> creates v6 + audit; sending exact same effective_from -> no-op (Item 7)
+    // 8. Only changing effective_from on PUT /calendars -> creates v6 + exact 2 audit rows (effective_from + version)
     const newEff = '2026-07-01T00:00:00+07:00';
+    const auditBeforeV6 = await maxAuditId();
     const effOnlyRes = await request(server)
       .put(`/api/v1/sla/calendars/${v5.id}`)
       .set('Cookie', adminUser.cookie)
@@ -441,16 +580,30 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     expect(v6.version).toBe(6);
     expect(v6.effective_from).toBe(newEff);
 
-    const v6Audit = await testApp.db
-      .select()
-      .from(auditLog)
-      .where(and(eq(auditLog.entity, 'work_calendar'), eq(auditLog.entity_id, String(v6.id))));
-    expect(v6Audit.length).toBeGreaterThan(0);
+    const v6Audit = await auditRowsAfter(auditBeforeV6);
+    expect(v6Audit).toHaveLength(2);
+    expect(v6Audit).toEqual([
+      {
+        entity: 'work_calendar',
+        entity_id: String(v6.id),
+        field: 'effective_from',
+        old_value: v5.effective_from,
+        new_value: newEff,
+        user_id: adminUser.id,
+        source: 'WEB',
+      },
+      {
+        entity: 'work_calendar',
+        entity_id: String(v6.id),
+        field: 'version',
+        old_value: '5',
+        new_value: '6',
+        user_id: adminUser.id,
+        source: 'WEB',
+      },
+    ]);
 
-    const auditBeforeSameEff = await testApp.db
-      .select()
-      .from(auditLog)
-      .where(eq(auditLog.entity, 'work_calendar'));
+    const auditBeforeSameEff = await maxAuditId();
     const sameEffNoop = await request(server)
       .put(`/api/v1/sla/calendars/${v6.id}`)
       .set('Cookie', adminUser.cookie)
@@ -472,11 +625,51 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
       });
     expect(sameEffNoop.status).toBe(200);
     expect((sameEffNoop.body as WorkCalendarResponse).version).toBe(6);
-    const auditAfterSameEff = await testApp.db
-      .select()
-      .from(auditLog)
-      .where(eq(auditLog.entity, 'work_calendar'));
-    expect(auditAfterSameEff.length).toBe(auditBeforeSameEff.length);
+    expect(await auditRowsAfter(auditBeforeSameEff)).toEqual([]);
+
+    // 9. PUT /sla/holidays changing ONLY effective_from (holidays identical) -> creates v7 + exact 2 audit rows (Review round 2 item 2)
+    const newHolEff = '2026-08-01T00:00:00+07:00';
+    const auditBeforeV7 = await maxAuditId();
+    const holEffOnlyRes = await request(server)
+      .put('/api/v1/sla/holidays')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        calendar_id: v6.id,
+        base_version: 6,
+        effective_from: newHolEff,
+        holidays: [
+          { date: '2027-01-01', name: 'Tết Dương lịch' },
+          { date: '2027-04-30', name: 'Ngày Giải phóng' },
+        ],
+      });
+    expect(holEffOnlyRes.status).toBe(200);
+    const v7 = holEffOnlyRes.body as WorkCalendarResponse;
+    expect(v7.version).toBe(7);
+    expect(v7.effective_from).toBe(newHolEff);
+
+    const v7Audit = await auditRowsAfter(auditBeforeV7);
+    expect(v7Audit).toHaveLength(2);
+    expect(v7Audit).toEqual([
+      {
+        entity: 'work_calendar',
+        entity_id: String(v7.id),
+        field: 'effective_from',
+        old_value: newEff,
+        new_value: newHolEff,
+        user_id: adminUser.id,
+        source: 'WEB',
+      },
+      {
+        entity: 'work_calendar',
+        entity_id: String(v7.id),
+        field: 'version',
+        old_value: '6',
+        new_value: '7',
+        user_id: adminUser.id,
+        source: 'WEB',
+      },
+    ]);
   });
 
   it('truncates effective_from to whole seconds on POST, PUT /calendars, and PUT /holidays so round-trip is a no-op (Item 2)', async () => {
