@@ -244,7 +244,7 @@ export function ApprovalDetailPage() {
     );
   }
 
-  // Sync initial drafts once when opening a different ticket; preserve drafts across Reload and reopen
+  // Reloading the same ticket preserves drafts. Cancel restores the last saved values.
   if (syncedDraftTicketId !== ticket.id) {
     setSyncedDraftTicketId(ticket.id);
     setInternalReview(ticket.review_comment ?? '');
@@ -402,6 +402,14 @@ export function ApprovalDetailPage() {
     setApproveOpened(true);
   };
 
+  const cancelApprove = () => {
+    if (approveMutation.isPending) return;
+    setApproveOpened(false);
+    setSatisfaction(ticket.satisfaction !== null ? String(ticket.satisfaction) : null);
+    setCustomerComment(ticket.customer_review_comment ?? '');
+    setApproveReviewComment(ticket.review_comment ?? '');
+  };
+
   const handleApprove = async () => {
     setApproveFieldErrors({});
     setApproveBannerError(null);
@@ -449,6 +457,12 @@ export function ApprovalDetailPage() {
     setRejectFieldError(null);
     setRejectBannerError(null);
     setRejectOpened(true);
+  };
+
+  const cancelReject = () => {
+    if (rejectMutation.isPending) return;
+    setRejectOpened(false);
+    setRejectReason('');
   };
 
   const handleReject = async () => {
@@ -678,11 +692,7 @@ export function ApprovalDetailPage() {
 
       <Modal
         opened={approveOpened}
-        onClose={() => {
-          if (!approveMutation.isPending) {
-            setApproveOpened(false);
-          }
-        }}
+        onClose={cancelApprove}
         closeOnClickOutside={!approveMutation.isPending}
         closeOnEscape={!approveMutation.isPending}
         withCloseButton={!approveMutation.isPending}
@@ -770,7 +780,7 @@ export function ApprovalDetailPage() {
               variant="default"
               className="vpm-touch-control"
               disabled={approveMutation.isPending}
-              onClick={() => setApproveOpened(false)}
+              onClick={cancelApprove}
             >
               {t('approval:detail.approveModal.cancel')}
             </Button>
@@ -790,11 +800,7 @@ export function ApprovalDetailPage() {
 
       <Modal
         opened={rejectOpened}
-        onClose={() => {
-          if (!rejectMutation.isPending) {
-            setRejectOpened(false);
-          }
-        }}
+        onClose={cancelReject}
         closeOnClickOutside={!rejectMutation.isPending}
         closeOnEscape={!rejectMutation.isPending}
         withCloseButton={!rejectMutation.isPending}
@@ -842,7 +848,7 @@ export function ApprovalDetailPage() {
               variant="default"
               className="vpm-touch-control"
               disabled={rejectMutation.isPending}
-              onClick={() => setRejectOpened(false)}
+              onClick={cancelReject}
             >
               {t('approval:detail.rejectModal.cancel')}
             </Button>

@@ -54,6 +54,12 @@ interface ActionErrorState {
   recoverable: boolean;
 }
 
+interface SignRequest {
+  id: number;
+  input: SignBankInput;
+  idempotencyKey: string;
+}
+
 const OUTER_SIGN_FIELDS = new Set([
   'signer_name',
   'signer_position',
@@ -165,10 +171,11 @@ export function BankSignDetailPage() {
 
   // Lock GET /tickets/:id while submitting or after completion so cleanupAfterBankAction never triggers a refetch
   const [actionLocked, setActionLocked] = useState(false);
+  const [pendingSign, setPendingSign] = useState<SignRequest | null>(null);
   const [completedView, setCompletedView] = useState<BankTicketView | null>(null);
   const [visibleTicketId, setVisibleTicketId] = useState<number | null>(null);
 
-  const queryEnabled = ticketId !== null && !actionLocked && completedView === null;
+  const queryEnabled = ticketId !== null && !actionLocked && !pendingSign && completedView === null;
   const {
     data: ticket,
     isPending,
@@ -191,6 +198,7 @@ export function BankSignDetailPage() {
 
   // Modals
   const [signModalOpened, setSignModalOpened] = useState(false);
+  const [padVersion, setPadVersion] = useState(0);
   const [signModalError, setSignModalError] = useState<ActionErrorState | null>(null);
   const [rejectModalOpened, setRejectModalOpened] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
@@ -379,7 +387,8 @@ export function BankSignDetailPage() {
     },
     roles,
   );
-  const anySaving = signMutation.isPending || rejectMutation.isPending;
+  const signLocked = signMutation.isPending || pendingSign !== null;
+  const anySaving = signLocked || rejectMutation.isPending;
 
   const formatApiError = (err: unknown): ActionErrorState => {
     const code = err instanceof ApiRequestError ? err.code : 'UNKNOWN';
@@ -439,10 +448,15 @@ export function BankSignDetailPage() {
     setSignModalOpened(true);
   };
 
-  const handleConfirmSign = async (pathD: string) => {
-    setBannerError(null);
-    setSignModalError(null);
-    setFieldErrors({});
+  const cancelSign = () => {
+    if (signLocked) return;
+    setSignModalOpened(false);
+    setPadVersion((version) => version + 1);
+    lastSubmissionRef.current = null;
+  };
+
+  const handleConfirmSign = (pathD: string) => {
+    if (signLocked) return;
     const commentTrim = customerComment.trim();
     const input: SignBankInput = {
       stage: 'APPROVAL',
@@ -461,15 +475,18 @@ export function BankSignDetailPage() {
         ? lastSubmissionRef.current.idempotencyKey
         : crypto.randomUUID();
     lastSubmissionRef.current = { payloadKey, idempotencyKey };
+    void submitSign({ id: ticket.id, input, idempotencyKey });
+  };
 
+  const submitSign = async (request: SignRequest) => {
+    setBannerError(null);
+    setSignModalError(null);
+    setFieldErrors({});
     setActionLocked(true);
     try {
-      const updated = await signMutation.mutateAsync({
-        id: ticket.id,
-        input,
-        idempotencyKey,
-      });
+      const updated = await signMutation.mutateAsync(request);
       lastSubmissionRef.current = null;
+      setPendingSign(null);
       setSignModalOpened(false);
       setCompletedView(updated);
       notifyDemoAction({
@@ -478,10 +495,15 @@ export function BankSignDetailPage() {
         ticket_no: updated.ticket_no,
       });
     } catch (err: unknown) {
-      // Keep actionLocked=true when write outcome is uncertain (network/timeout/5xx) so GET never fires 404 and kills the signing session
-      if (!isUncertainWriteError(err)) {
-        setActionLocked(false);
+      // A successful write can also lose its response while parsing the 201 body.
+      // Only replay the original request until the outcome is known.
+      if (isUncertainWriteError(err) || err instanceof SyntaxError) {
+        setPendingSign(request);
+        setSignModalError(formatApiError(err));
+        return;
       }
+      setPendingSign(null);
+      setActionLocked(false);
       if (err instanceof ApiRequestError && err.code === 'VALIDATION_FAILED') {
         const issues = err.details?.['issues'];
         const outerErrors: Record<string, string> = {};
@@ -518,10 +540,15 @@ export function BankSignDetailPage() {
   };
 
   const handleOpenRejectModal = () => {
-    setRejectReason('');
     setRejectFieldError(null);
     setRejectBannerError(null);
     setRejectModalOpened(true);
+  };
+
+  const cancelReject = () => {
+    if (rejectMutation.isPending) return;
+    setRejectModalOpened(false);
+    setRejectReason('');
   };
 
   const handleConfirmReject = async () => {
@@ -1068,14 +1095,10 @@ export function BankSignDetailPage() {
           fullScreen={Boolean(isMobile)}
           size="lg"
           radius={isMobile ? 0 : 'lg'}
-          onClose={() => {
-            if (!signMutation.isPending) {
-              setSignModalOpened(false);
-            }
-          }}
-          closeOnClickOutside={!signMutation.isPending}
-          closeOnEscape={!signMutation.isPending}
-          withCloseButton={!signMutation.isPending}
+          onClose={cancelSign}
+          closeOnClickOutside={!signLocked}
+          closeOnEscape={!signLocked}
+          withCloseButton={!signLocked}
           closeButtonProps={{
             className: 'vpm-touch-control',
             'aria-label': t('common:close'),
@@ -1106,16 +1129,11 @@ export function BankSignDetailPage() {
             ) : null}
 
             <SignaturePad
-              key={ticket.id}
+              key={`${ticket.id}-${padVersion}`}
               submitting={signMutation.isPending}
-              onCancel={() => {
-                if (!signMutation.isPending) {
-                  setSignModalOpened(false);
-                }
-              }}
-              onDone={(pathD) => {
-                void handleConfirmSign(pathD);
-              }}
+              onCancel={cancelSign}
+              onDone={handleConfirmSign}
+              onRetry={pendingSign ? () => void submitSign(pendingSign) : undefined}
             />
           </Stack>
         </Modal>
@@ -1123,11 +1141,7 @@ export function BankSignDetailPage() {
         {/* Reject Modal */}
         <Modal
           opened={rejectModalOpened}
-          onClose={() => {
-            if (!rejectMutation.isPending) {
-              setRejectModalOpened(false);
-            }
-          }}
+          onClose={cancelReject}
           closeOnClickOutside={!rejectMutation.isPending}
           closeOnEscape={!rejectMutation.isPending}
           withCloseButton={!rejectMutation.isPending}
@@ -1185,7 +1199,7 @@ export function BankSignDetailPage() {
                 variant="default"
                 className="vpm-touch-control"
                 disabled={rejectMutation.isPending}
-                onClick={() => setRejectModalOpened(false)}
+                onClick={cancelReject}
               >
                 {t('bank:detail.rejectModal.cancel')}
               </Button>

@@ -9,7 +9,7 @@ import {
   Stack,
   Text,
 } from '@mantine/core';
-import { useDisclosure } from '@mantine/hooks';
+import { useDisclosure, useMediaQuery } from '@mantine/hooks';
 import { IconLogout } from '@tabler/icons-react';
 import { useTranslation } from 'react-i18next';
 import { Outlet } from 'react-router';
@@ -20,6 +20,9 @@ import { NavMenu } from './NavMenu';
 
 export function AppLayout() {
   const [opened, { toggle, close }] = useDisclosure(false);
+  const isMobile = useMediaQuery('(max-width: 47.99em)', undefined, {
+    getInitialValueInEffect: false,
+  });
   const { t } = useTranslation(['common', 'auth', 'errors']);
   const { me, signOut, logoutErrorCode, clearLogoutError } = useSession();
 
@@ -88,9 +91,9 @@ export function AppLayout() {
                 size="sm"
                 fw={tokens.typography['label-md'].fontWeight}
                 c={tokens.colors.text}
-                truncate="end"
+                truncate={isMobile ? false : 'end'}
                 data-testid="header-user-name"
-                style={{ minWidth: 0, flex: '0 1 auto' }}
+                style={{ minWidth: 0, flex: '0 1 auto', overflowWrap: 'anywhere' }}
               >
                 {me.full_name}
               </Text>

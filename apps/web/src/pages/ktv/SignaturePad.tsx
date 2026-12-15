@@ -16,6 +16,7 @@ interface Point {
 export interface SignaturePadProps {
   onDone: (path_d: string) => void;
   onCancel: () => void;
+  onRetry?: () => void;
   submitting?: boolean;
 }
 
@@ -51,8 +52,9 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-export function SignaturePad({ onDone, onCancel, submitting = false }: SignaturePadProps) {
+export function SignaturePad({ onDone, onCancel, onRetry, submitting = false }: SignaturePadProps) {
   const { t } = useTranslation(['ktv', 'common']);
+  const locked = submitting || !!onRetry;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const strokesRef = useRef<Point[][]>([]);
   const pathRef = useRef('');
@@ -87,7 +89,7 @@ export function SignaturePad({ onDone, onCancel, submitting = false }: Signature
   }, []);
 
   const handlePointerDown = (event: PointerEvent<HTMLCanvasElement>) => {
-    if (activePointerRef.current !== null || submitting) {
+    if (activePointerRef.current !== null || locked) {
       return;
     }
     const canvas = canvasRef.current;
@@ -117,7 +119,7 @@ export function SignaturePad({ onDone, onCancel, submitting = false }: Signature
   };
 
   const handlePointerMove = (event: PointerEvent<HTMLCanvasElement>) => {
-    if (activePointerRef.current !== event.pointerId) {
+    if (locked || activePointerRef.current !== event.pointerId) {
       return;
     }
     const canvas = canvasRef.current;
@@ -236,7 +238,7 @@ export function SignaturePad({ onDone, onCancel, submitting = false }: Signature
             maxHeight: padToken.height,
             display: 'block',
             touchAction: 'none',
-            cursor: 'crosshair',
+            cursor: locked ? 'default' : 'crosshair',
           }}
         />
       </Box>
@@ -284,7 +286,7 @@ export function SignaturePad({ onDone, onCancel, submitting = false }: Signature
           type="button"
           variant="default"
           className="vpm-touch-control"
-          disabled={submitting}
+          disabled={locked}
           leftSection={<IconEraser size={18} aria-hidden="true" />}
           onClick={handleClear}
         >
@@ -296,7 +298,7 @@ export function SignaturePad({ onDone, onCancel, submitting = false }: Signature
             type="button"
             variant="default"
             className="vpm-touch-control"
-            disabled={submitting}
+            disabled={locked}
             leftSection={<IconX size={18} aria-hidden="true" />}
             onClick={onCancel}
           >
@@ -307,10 +309,10 @@ export function SignaturePad({ onDone, onCancel, submitting = false }: Signature
             className="vpm-touch-control"
             leftSection={<IconCheck size={18} aria-hidden="true" />}
             loading={submitting}
-            disabled={!canSubmit || submitting}
-            onClick={handleDone}
+            disabled={submitting || (!onRetry && !canSubmit)}
+            onClick={onRetry ?? handleDone}
           >
-            {t('ktv:signatures.pad.done')}
+            {onRetry ? t('common:retry') : t('ktv:signatures.pad.done')}
           </Button>
         </Group>
       </Group>

@@ -40,13 +40,18 @@ async function expectTextNotClippedInCard(page: Page, textContent: string): Prom
   expect(check.pRight).toBeLessThanOrEqual(check.cRight + 1);
 }
 
-async function expectMobileHeaderUnclipped(page: Page): Promise<void> {
+async function expectMobileHeaderUnclipped(
+  page: Page,
+  fullName = 'Người ký Ngân hàng A',
+): Promise<void> {
   const header = page.getByTestId('app-header');
   const switcher = page.getByTestId('role-switcher-trigger');
   const userName = page.getByTestId('header-user-name');
   await expect(header).toBeVisible();
   await expectTouchTarget(switcher, 48);
+  await expect(userName).toHaveText(fullName);
   await expect(userName).toBeVisible();
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
 
   const metrics = await page.evaluate(() => {
     const h = document.querySelector('[data-testid="app-header"]');
@@ -64,6 +69,12 @@ async function expectMobileHeaderUnclipped(page: Page): Promise<void> {
       uLeft: uRect.left,
       uRight: uRect.right,
       uWidth: uRect.width,
+      uScrollWidth: u.scrollWidth,
+      uClientWidth: u.clientWidth,
+      uTop: uRect.top,
+      uBottom: uRect.bottom,
+      hTop: hRect.top,
+      hBottom: hRect.bottom,
       hScrollWidth: h.scrollWidth,
       hClientWidth: h.clientWidth,
     };
@@ -74,6 +85,9 @@ async function expectMobileHeaderUnclipped(page: Page): Promise<void> {
   expect(metrics.sLeft).toBeGreaterThanOrEqual(metrics.hLeft - 1);
   expect(metrics.sRight).toBeLessThanOrEqual(metrics.hRight + 1);
   expect(metrics.uWidth).toBeGreaterThan(24);
+  expect(metrics.uScrollWidth).toBeLessThanOrEqual(metrics.uClientWidth);
+  expect(metrics.uTop).toBeGreaterThanOrEqual(metrics.hTop);
+  expect(metrics.uBottom).toBeLessThanOrEqual(metrics.hBottom);
   expect(metrics.uLeft).toBeGreaterThanOrEqual(metrics.hLeft - 1);
   expect(metrics.uRight).toBeLessThanOrEqual(metrics.hRight + 1);
 }
@@ -107,9 +121,212 @@ function assertNoForbiddenBankKeys(payload: unknown): void {
   }
 }
 
+type PostSnapshot = { key: string; body: string };
+type ResponseFailure = 'lost' | 'invalid-json' | 'timeout';
+type TestWindow = typeof window & {
+  firstPost: PostSnapshot;
+  releasePost?: () => void;
+};
+
+// Intercept one POST. Only the lost, broken JSON and timeout scenarios reach MSW.
+async function failNextPost(
+  page: Page,
+  path: string,
+  failure: 'conflict' | 'signer_name' | 'held-500' | ResponseFailure,
+): Promise<void> {
+  await page.evaluate(
+    ({ path, failure }) => {
+      const original = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (init?.method !== 'POST' || !url.endsWith(path)) return original(input, init);
+        window.fetch = original;
+        const w = window as TestWindow;
+        if (failure === 'lost' || failure === 'invalid-json' || failure === 'timeout') {
+          // Do not deliver a failure until the test verifies the real MSW response.
+          const gate = new Promise<void>((resolve) => {
+            w.releasePost = resolve;
+          });
+          const response = await original(input, init);
+          await gate;
+          if (failure === 'invalid-json') {
+            return new Response('{', {
+              status: response.status,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          if (failure === 'timeout') throw new DOMException('Timed out', 'TimeoutError');
+          throw new TypeError('Failed to fetch');
+        }
+        if (typeof init.body !== 'string') throw new Error('Expected JSON body');
+        w.firstPost = {
+          key: new Headers(init.headers).get('Idempotency-Key') ?? '',
+          body: init.body,
+        };
+        if (failure === 'held-500') {
+          await new Promise<void>((resolve) => {
+            w.releasePost = resolve;
+          });
+          return Response.json(
+            { code: 'INTERNAL_ERROR', message: 'Temporary error' },
+            { status: 500 },
+          );
+        }
+        if (failure === 'signer_name') {
+          return Response.json(
+            {
+              code: 'VALIDATION_FAILED',
+              message: 'Invalid name',
+              details: { issues: [{ path: ['signer_name'] }] },
+            },
+            { status: 400 },
+          );
+        }
+        return Response.json({ code: 'CONFLICT', message: 'Conflict' }, { status: 409 });
+      };
+    },
+    { path, failure },
+  );
+}
+
+async function reloadDraft(page: Page, id: number, action: string, confirm: string, open: Locator) {
+  const modal = page.getByRole('dialog');
+  const detail = `/api/v1/tickets/${id}`;
+  await failNextPost(page, `${detail}/${action}`, 'conflict');
+  await modal.getByRole('button', { name: confirm }).click();
+  const reload = modal.getByRole('button', { name: 'Tải lại' });
+  await expect(reload).toBeVisible();
+  await Promise.all([
+    page.waitForResponse(
+      (res) =>
+        res.request().method() === 'GET' &&
+        new URL(res.url()).pathname === detail &&
+        res.status() === 200,
+    ),
+    reload.click(),
+  ]);
+  await expect(modal).toBeHidden();
+  await open.click();
+  await expect(modal).toBeVisible();
+}
+
+async function checkRejectDraft(page: Page, id: number, open: Locator) {
+  const modal = page.getByRole('dialog');
+  const reason = modal.getByLabel('Lý do trả lại');
+  await reason.fill('Cần bổ sung thông tin');
+  await reloadDraft(page, id, 'reject', 'Xác nhận trả lại', open);
+  await expect(reason).toHaveValue('Cần bổ sung thông tin');
+  await modal.getByRole('button', { name: 'Hủy' }).click();
+  await expect(modal).toBeHidden();
+  await open.click();
+  await expect(reason).toHaveValue('');
+}
+
+async function openBankPad(page: Page) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await loginAs(page, 'dieuphoi.mb');
+  await resetDemo(page);
+  const ticketNo = await demoTicketNo(page, 'A_APPROVAL_1');
+  await switchRole(page, 'nganhang.a');
+  await page.locator(`[data-ticket-no="${ticketNo}"]`).click();
+  await page.getByLabel('Họ tên người ký').fill('Cán bộ Ngân hàng A');
+  await page.getByLabel('Chức vụ').fill('Trưởng phòng vận hành');
+  await page.getByTestId('bank-sign-open-btn').click();
+  await drawSignatureOnCanvas(page);
+}
+
+const bankDetail = `/api/v1/tickets/${DEMO_TICKET_IDS.A_APPROVAL_1}`;
+const signPath = `${bankDetail}/signs`;
+
+async function submitToMsw(page: Page, submit: Locator): Promise<PostSnapshot> {
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (res) => res.request().method() === 'POST' && new URL(res.url()).pathname === signPath,
+    ),
+    submit.click(),
+  ]);
+  expect(response.status()).toBe(201);
+  const result: unknown = await response.json();
+  expect(result).toMatchObject({ id: DEMO_TICKET_IDS.A_APPROVAL_1, status: 'SUCCESS' });
+  assertNoForbiddenBankKeys(result);
+  const request = response.request();
+  const key = await request.headerValue('Idempotency-Key');
+  const body = request.postData();
+  if (!key || !body) throw new Error('Missing bank sign key or body');
+  return { key, body };
+}
+
+async function checkSignReplay(page: Page, failure: ResponseFailure) {
+  const modal = page.getByRole('dialog');
+  const done = modal.getByRole('button', { name: 'Xong' });
+  const retry = modal.getByRole('button', { name: 'Thử lại' });
+  const canvas = modal.getByLabel('Khung vẽ chữ ký tay');
+  const pixels = () => canvas.evaluate((el: HTMLCanvasElement) => el.toDataURL());
+  const signedPixels = await pixels();
+  let detailGets = 0;
+  page.on('request', (req) => {
+    if (req.method() === 'GET' && new URL(req.url()).pathname === bankDetail) detailGets++;
+  });
+
+  // For the lost-response scenario, check the in-flight lock and retry after an initial 500.
+  let first: PostSnapshot | undefined;
+  if (failure === 'lost') {
+    await failNextPost(page, signPath, 'held-500');
+    await done.click();
+    await page.waitForFunction(() => !!(window as TestWindow).releasePost);
+    await expect(done).toBeDisabled();
+    first = await page.evaluate(() => {
+      const w = window as TestWindow;
+      w.releasePost?.();
+      delete w.releasePost;
+      return w.firstPost;
+    });
+    await expect(modal.getByRole('alert')).toBeVisible();
+    await expect(retry).toBeEnabled();
+  }
+
+  await failNextPost(page, signPath, failure);
+  const saved = await submitToMsw(page, first ? retry : done);
+  if (first) expect(saved).toEqual(first);
+  await expect(modal.getByRole('alert')).toBeHidden();
+  await page.evaluate(() => (window as TestWindow).releasePost?.());
+
+  await expect(modal.getByRole('alert')).toBeVisible();
+  await expect(retry).toBeEnabled();
+  await expect(modal.getByRole('button', { name: 'Xóa nét' })).toBeDisabled();
+  await expect(modal.getByRole('button', { name: 'Hủy' })).toBeDisabled();
+  await expect(done).toBeHidden();
+  await page.keyboard.press('Escape');
+  await expect(modal).toBeVisible();
+  await drawSignatureOnCanvas(page, 0.12);
+  expect(await pixels()).toBe(signedPixels);
+  expect(detailGets).toBe(0);
+
+  const replay = await submitToMsw(page, retry);
+  expect(replay).toEqual(saved);
+  await expect(modal).toBeHidden();
+  await expect(page.getByTestId('bank-sign-result')).toContainText('Hoàn thành');
+  await expect(page.getByTestId('next-step-notice')).toContainText('Đã hoàn thành');
+  await expect(page.getByTestId('next-step-switch-button')).toHaveCount(0);
+  await page.getByTestId('bank-result-back-btn').click();
+  await expect(page).toHaveURL(/\/ky-xac-nhan$/);
+  expect(detailGets).toBe(0);
+}
+
 test.describe('Approval & Bank Signing (TK-08, TK-09, TK-10)', () => {
   test.beforeEach(async ({ page }) => {
     await page.clock.setFixedTime(new Date(FIXED_TIME));
+  });
+
+  test('Mobile header shows the full coordinator name at 390 and 360 px', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await loginAs(page, 'dieuphoi.mb');
+    await resetDemo(page);
+    await page.goto('/cho-duyet');
+    await expectMobileHeaderUnclipped(page, 'Điều phối viên Miền Bắc');
+    await page.setViewportSize({ width: 360, height: 740 });
+    await expectMobileHeaderUnclipped(page, 'Điều phối viên Miền Bắc');
   });
 
   test('COORD approves B_APPROVAL with satisfaction 4 -> SUCCESS and checks TK-08, TK-09 & history block at 1280x800 & 1440x900', async ({
@@ -147,7 +364,7 @@ test.describe('Approval & Bank Signing (TK-08, TK-09, TK-10)', () => {
     // SignatureView shows demo caption
     await expect(page.getByTestId('signature-view-demo-hint').first()).toBeVisible();
 
-    // Open approve modal, fill draft, close and reopen -> draft preserved (Item 2)
+    // Reload after a rejected write keeps the draft for the same ticket.
     await page.getByTestId('approval-approve-btn').click();
     const modal = page.getByRole('dialog');
     await expect(modal).toBeVisible();
@@ -155,12 +372,16 @@ test.describe('Approval & Bank Signing (TK-08, TK-09, TK-10)', () => {
     await modal.getByLabel('Mức hài lòng').click();
     await page.getByRole('option', { name: '4 – Kém' }).click();
     await modal.getByLabel('Nhận xét duyệt').fill('Đã kiểm tra đủ chữ ký hiện trường.');
-    await modal.getByRole('button', { name: 'Hủy' }).click();
-    await expect(modal).toBeHidden();
-
-    // Reopen and verify draft is preserved
-    await page.getByTestId('approval-approve-btn').click();
-    await expect(modal).toBeVisible();
+    await modal.getByLabel('Nhận xét của khách hàng').fill('Cần cải thiện');
+    await reloadDraft(
+      page,
+      DEMO_TICKET_IDS.B_APPROVAL,
+      'approve',
+      'Xác nhận duyệt',
+      page.getByTestId('approval-approve-btn'),
+    );
+    await expect(modal.getByLabel('Mức hài lòng')).toHaveValue('4 – Kém');
+    await expect(modal.getByLabel('Nhận xét của khách hàng')).toHaveValue('Cần cải thiện');
     await expect(modal.getByLabel('Nhận xét duyệt')).toHaveValue(
       'Đã kiểm tra đủ chữ ký hiện trường.',
     );
@@ -174,6 +395,25 @@ test.describe('Approval & Bank Signing (TK-08, TK-09, TK-10)', () => {
     await expect(notice).toBeVisible();
     await expect(notice).toContainText('Đã hoàn thành');
     await expect(page.getByTestId('next-step-switch-button')).toHaveCount(0);
+  });
+
+  test('TK-09 Hủy discards all three approval fields', async ({ page }) => {
+    await loginAs(page, 'dieuphoi.mb');
+    await resetDemo(page);
+    await page.goto(`/cho-duyet/${DEMO_TICKET_IDS.B_APPROVAL}`);
+    const open = page.getByTestId('approval-approve-btn');
+    const modal = page.getByRole('dialog');
+    await open.click();
+    await modal.getByLabel('Mức hài lòng').click();
+    await page.getByRole('option', { name: '4 – Kém' }).click();
+    await modal.getByLabel('Nhận xét của khách hàng').fill('Cần cải thiện');
+    await modal.getByLabel('Nhận xét duyệt').fill('Nháp');
+    await modal.getByRole('button', { name: 'Hủy' }).click();
+    await expect(modal).toBeHidden();
+    await open.click();
+    await expect(modal.getByLabel('Mức hài lòng')).toHaveValue('');
+    await expect(modal.getByLabel('Nhận xét của khách hàng')).toHaveValue('');
+    await expect(modal.getByLabel('Nhận xét duyệt')).toHaveValue('');
   });
 
   test('BEFORE_SUBMIT missing field sign does NOT show bank-signing internal review flow on TK-09', async ({
@@ -205,7 +445,7 @@ test.describe('Approval & Bank Signing (TK-08, TK-09, TK-10)', () => {
     await expect(page.getByTestId('approval-reject-btn')).toBeVisible();
   });
 
-  test('COORD saves internal review on A_APPROVAL_1 -> nganhang.a verifies 360 & 390 layout, text wrapping, changed-stroke key, lost-response replay & zero GET after sign', async ({
+  test('COORD saves internal review on A_APPROVAL_1 -> nganhang.a verifies 360 & 390 layout, text wrapping, lost-response replay & zero GET after sign', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
@@ -320,126 +560,76 @@ test.describe('Approval & Bank Signing (TK-08, TK-09, TK-10)', () => {
     await expect(signModal.getByTestId('signature-demo-hint')).toBeVisible();
     await drawSignatureOnCanvas(page, 0);
 
-    // Track GET detail from first sign attempt all the way until clicking "Về danh sách chờ ký"
-    let getDetailAfterSign = 0;
-    page.on('request', (req) => {
-      if (
-        req.method() === 'GET' &&
-        new URL(req.url()).pathname === `/api/v1/tickets/${DEMO_TICKET_IDS.A_APPROVAL_1}`
-      ) {
-        getDetailAfterSign += 1;
-      }
+    await checkSignReplay(page, 'lost');
+  });
+
+  for (const failure of ['invalid-json', 'timeout'] as const) {
+    test(`TK-10 replays the saved signature after ${failure} without a detail GET`, async ({
+      page,
+    }) => {
+      await openBankPad(page);
+      await checkSignReplay(page, failure);
     });
+  }
 
-    // Deterministic window.fetch gate:
-    // Attempt 1: hold POST until test verifies write-lock, then return 500 (not saved on server)
-    // Attempt 2 (after redrawing strokes): actually call server (saves SUCCESS!), then drop response (TypeError)
-    // Attempt 3 (retry WITHOUT redrawing): replay exact same Idempotency-Key -> server returns 201 BankTicketView!
-    await page.evaluate((ticketId: number) => {
-      const w = window as unknown as {
-        __signKeys: string[];
-        __signAttempt: number;
-        __signInFlight: boolean;
-        __releaseAttempt1: (() => void) | null;
-      };
-      w.__signKeys = [];
-      w.__signAttempt = 0;
-      w.__signInFlight = false;
-      w.__releaseAttempt1 = null;
+  test('TK-10 Hủy clears strokes even after a Tải lại that preserved them', async ({ page }) => {
+    await openBankPad(page);
+    const open = page.getByTestId('bank-sign-open-btn');
+    const modal = page.getByRole('dialog');
+    const done = modal.getByRole('button', { name: 'Xong' });
+    const pixels = () =>
+      modal.getByLabel('Khung vẽ chữ ký tay').evaluate((el: HTMLCanvasElement) => el.toDataURL());
+    const before = await pixels();
+    await reloadDraft(page, DEMO_TICKET_IDS.A_APPROVAL_1, 'signs', 'Xong', open);
+    await expect(done).toBeEnabled();
+    expect(await pixels()).toBe(before);
+    await modal.getByRole('button', { name: 'Hủy' }).click();
+    await expect(modal).toBeHidden();
+    await open.click();
+    await expect(done).toBeDisabled();
+    expect(await pixels()).not.toBe(before);
+  });
 
-      const origFetch = window.fetch.bind(window);
-      window.fetch = async (input, init) => {
-        const url =
-          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-        const method = (init?.method ?? 'GET').toUpperCase();
-        if (method === 'POST' && url.endsWith(`/api/v1/tickets/${ticketId}/signs`)) {
-          w.__signAttempt += 1;
-          const headers = new Headers(init?.headers);
-          w.__signKeys.push(headers.get('Idempotency-Key') ?? '');
-
-          if (w.__signAttempt === 1) {
-            w.__signInFlight = true;
-            await new Promise<void>((resolve) => {
-              w.__releaseAttempt1 = resolve;
-            });
-            w.__signInFlight = false;
-            return new Response(
-              JSON.stringify({ code: 'INTERNAL_ERROR', message: 'Temporary error' }),
-              { status: 500, headers: { 'Content-Type': 'application/json' } },
-            );
-          }
-
-          if (w.__signAttempt === 2) {
-            // Server actually commits SUCCESS, then network response is lost!
-            const realRes = await origFetch(input, init);
-            if (!realRes.ok) {
-              return realRes;
-            }
-            throw new TypeError('Failed to fetch');
-          }
-        }
-        return origFetch(input, init);
-      };
-    }, DEMO_TICKET_IDS.A_APPROVAL_1);
-
-    // Attempt 1: verify deterministic write-lock while POST is held
-    await doneBtn.click();
-    await page.waitForFunction(
-      () => (window as unknown as { __signInFlight: boolean }).__signInFlight === true,
-    );
-    await expect(doneBtn).toBeDisabled();
-    await page.evaluate(() => {
-      (window as unknown as { __releaseAttempt1: (() => void) | null }).__releaseAttempt1?.();
-    });
-    await expect(signModal).toBeVisible();
-    await expect(signModal.getByRole('alert')).toBeVisible();
-
-    // Clear & redraw different strokes -> MUST generate a NEW Idempotency-Key (Item 2)
-    await signModal.getByRole('button', { name: 'Xóa nét' }).click();
+  test('TK-10 redrawing after a rejected POST changes the key', async ({ page }) => {
+    await openBankPad(page);
+    const modal = page.getByRole('dialog');
+    const done = modal.getByRole('button', { name: 'Xong' });
+    await failNextPost(page, signPath, 'conflict');
+    await done.click();
+    await expect(modal.getByRole('alert')).toBeVisible();
+    const first = await page.evaluate(() => (window as TestWindow).firstPost);
+    await modal.getByRole('button', { name: 'Xóa nét' }).click();
     await drawSignatureOnCanvas(page, 0.12);
+    const changed = await submitToMsw(page, done);
+    expect(first.key).toBeTruthy();
+    expect(changed.key).not.toBe(first.key);
+    const original = JSON.parse(first.body) as { path_d: string };
+    const redrawn = JSON.parse(changed.body) as { path_d: string };
+    expect(redrawn.path_d).not.toBe(original.path_d);
+    expect(redrawn).toEqual({ ...original, path_d: redrawn.path_d });
+  });
 
-    // Attempt 2: server commits SUCCESS, then response drops -> modal MUST stay open & zero GET 404 (Item 1)
-    await doneBtn.click();
-    await expect(signModal).toBeVisible();
-    await expect(signModal.getByRole('alert')).toBeVisible();
-    expect(getDetailAfterSign).toBe(0);
-
-    // Attempt 3: retry WITHOUT redrawing -> exact same Idempotency-Key as Attempt 2 -> idempotent 201!
-    const [bankSignRes] = await Promise.all([
-      page.waitForResponse(
-        (res) =>
-          res.request().method() === 'POST' &&
-          new URL(res.url()).pathname === `/api/v1/tickets/${DEMO_TICKET_IDS.A_APPROVAL_1}/signs` &&
-          res.status() === 201,
-      ),
-      doneBtn.click(),
-    ]);
-    const bankSignJson: unknown = await bankSignRes.json();
-    assertNoForbiddenBankKeys(bankSignJson);
-
-    await expect(signModal).toBeHidden();
+  test('TK-10 corrects signer_name after HTTP 400 and resends the original strokes', async ({
+    page,
+  }) => {
+    await openBankPad(page);
+    const modal = page.getByRole('dialog');
+    const done = modal.getByRole('button', { name: 'Xong' });
+    await failNextPost(page, signPath, 'signer_name');
+    await done.click();
+    await expect(modal).toBeHidden();
+    await expect(page.getByText('Giá trị không hợp lệ. Vui lòng kiểm tra lại.')).toBeVisible();
+    const first = await page.evaluate(() => (window as TestWindow).firstPost);
+    const original = JSON.parse(first.body) as { path_d: string; signer_name: string };
+    expect(original.path_d).toBeTruthy();
+    const correctedName = 'Đại diện Ngân hàng A';
+    await page.getByLabel('Họ tên người ký').fill(correctedName);
+    await page.getByTestId('bank-sign-open-btn').click();
+    await expect(done).toBeEnabled();
+    const corrected = await submitToMsw(page, done);
+    expect(JSON.parse(corrected.body)).toEqual({ ...original, signer_name: correctedName });
+    expect(corrected.key).not.toBe(first.key);
     await expect(page.getByTestId('bank-sign-result')).toContainText('Hoàn thành');
-
-    const seenKeys = await page.evaluate(
-      () => (window as unknown as { __signKeys: string[] }).__signKeys,
-    );
-    expect(seenKeys.length).toBe(3);
-    expect(seenKeys[0]).toBeTruthy();
-    expect(seenKeys[1]).toBeTruthy();
-    // Changed strokes -> new key!
-    expect(seenKeys[1]).not.toBe(seenKeys[0]);
-    // Lost response retry with same strokes -> same key!
-    expect(seenKeys[2]).toBe(seenKeys[1]);
-
-    const doneNotice = page.getByTestId('next-step-notice');
-    await expect(doneNotice).toBeVisible();
-    await expect(doneNotice).toContainText('Đã hoàn thành');
-    await expect(page.getByTestId('next-step-switch-button')).toHaveCount(0);
-
-    // Click "Về danh sách chờ ký" and assert zero GET detail occurred throughout
-    await page.getByTestId('bank-result-back-btn').click();
-    await expect(page).toHaveURL(/\/ky-xac-nhan$/);
-    expect(getDetailAfterSign).toBe(0);
   });
 
   test('nganhang.a rejects A_APPROVAL_2 without reason -> verifies JSON allowlist & zero GET -> switches to ktv.mb2 -> resubmits without re-signing', async ({
@@ -488,6 +678,7 @@ test.describe('Approval & Bank Signing (TK-08, TK-09, TK-10)', () => {
     await expect(modal).toBeVisible();
     await expectTouchTarget(modal.getByRole('button', { name: 'Đóng' }), 48);
 
+    await checkRejectDraft(page, DEMO_TICKET_IDS.A_APPROVAL_2, rejectBtn);
     rejectSubmitted = true;
     const [bankRejectRes] = await Promise.all([
       page.waitForResponse(
@@ -574,6 +765,11 @@ test.describe('Approval & Bank Signing (TK-08, TK-09, TK-10)', () => {
     await page.getByTestId('approval-reject-btn').click();
     const modal = page.getByRole('dialog');
     await expect(modal).toBeVisible();
+    await checkRejectDraft(
+      page,
+      DEMO_TICKET_IDS.B_APPROVAL,
+      page.getByTestId('approval-reject-btn'),
+    );
     await modal.getByRole('button', { name: 'Xác nhận trả lại' }).click();
 
     await expect(modal).toBeHidden();
