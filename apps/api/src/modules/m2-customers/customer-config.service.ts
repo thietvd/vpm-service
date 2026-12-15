@@ -14,7 +14,7 @@ import { DB } from '../../db/db.module.js';
 import { auditDiff } from '../m1-platform/core/audit-diff.js';
 import { AuditService } from '../m1-platform/core/audit.service.js';
 import { CustomersService } from './customers.service.js';
-import { customerConfigs } from './schema.js';
+import { customerConfigs, customers } from './schema.js';
 
 function defaultBankNotifyConfig(): BankNotifyConfig {
   return {
@@ -84,7 +84,15 @@ export class CustomerConfigService {
     caller: WriteCaller,
   ): Promise<CustomerConfigDto> {
     return this.db.transaction(async (tx) => {
-      if (!(await this.customersService.exists(customerId, tx))) {
+      // Lock parent customer row to serialize concurrent first-time config writes.
+      const [customer] = await tx
+        .select({ id: customers.id })
+        .from(customers)
+        .where(eq(customers.id, customerId))
+        .limit(1)
+        .for('update');
+
+      if (!customer) {
         throw new ApiError(404, 'NOT_FOUND', 'Customer not found');
       }
 

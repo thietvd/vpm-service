@@ -112,6 +112,16 @@ describe('auditDiff', () => {
       },
     ]);
   });
+
+  it('compares nested JSON objects structurally regardless of key order', () => {
+    const rows = auditDiff(
+      'customer_config',
+      1,
+      { cfg: { to: ['a@example.com'], events: { NEW: true, ASSIGN: false } } },
+      { cfg: { events: { ASSIGN: false, NEW: true }, to: ['a@example.com'] } },
+    );
+    expect(rows).toEqual([]);
+  });
 });
 
 describe('actorFrom', () => {

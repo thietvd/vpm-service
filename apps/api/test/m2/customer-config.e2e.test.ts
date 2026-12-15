@@ -69,7 +69,7 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
       is_default: true,
     });
 
-    // COORD GET -> 403
+    // COORD GET -> 403, COORD PUT with valid CSRF -> 403
     const coordGet = await request(server)
       .get(`/api/v1/customers/${customerId}/config`)
       .set('Cookie', coordUser.cookie);
@@ -91,6 +91,13 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
       },
       d10_review_rules: [{ match: 'prefix', pattern: 'Receipt Printer' }],
     };
+
+    const coordPut = await request(server)
+      .put(`/api/v1/customers/${customerId}/config`)
+      .set('Cookie', coordUser.cookie)
+      .set('X-CSRF-Token', coordUser.csrfToken)
+      .send(validPayload);
+    expect(coordPut.status).toBe(403);
 
     // PUT sending signature_stage -> 400 (Chủ dự án chốt 15/12/2026)
     const sigStageRes = await request(server)
@@ -132,55 +139,223 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
       });
     expect(badMatchRes.status).toBe(400);
 
-    // Valid PUT -> 200 and GET returns saved values with is_default: false
-    const saveRes = await request(server)
+    // PUT with whitespace-only pattern -> 400
+    const blankPatternRes = await request(server)
       .put(`/api/v1/customers/${customerId}/config`)
       .set('Cookie', adminUser.cookie)
       .set('X-CSRF-Token', adminUser.csrfToken)
-      .send(validPayload);
-    expect(saveRes.status).toBe(200);
-    expect(saveRes.body).not.toHaveProperty('signature_stage');
-    expect(saveRes.body).toEqual({
-      ...validPayload,
+      .send({
+        ...validPayload,
+        d10_review_rules: [{ match: 'prefix', pattern: '   ' }],
+      });
+    expect(blankPatternRes.status).toBe(400);
+
+    // PUT with leading single quotes and spaces -> normalized via normalizeText
+    const normalizedSaveRes = await request(server)
+      .put(`/api/v1/customers/${customerId}/config`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        bank_notify_config: {
+          to: [" 'ops@example.com "],
+          cc: ["''mgr@example.com "],
+          events: validPayload.bank_notify_config.events,
+        },
+        d10_review_rules: [{ match: 'prefix', pattern: " 'Laser Printer " }],
+      });
+    expect(normalizedSaveRes.status).toBe(200);
+    expect(normalizedSaveRes.body).not.toHaveProperty('signature_stage');
+    expect(normalizedSaveRes.body).toEqual({
+      bank_notify_config: {
+        to: ['ops@example.com'],
+        cc: ['mgr@example.com'],
+        events: validPayload.bank_notify_config.events,
+      },
+      d10_review_rules: [{ match: 'prefix', pattern: 'Laser Printer' }],
       is_default: false,
     });
+
+    // Repeated PUT with identical structure (different key order) -> no new audit rows
+    const auditBeforeRepeat = await request(server)
+      .get(`/api/v1/audit?entity=customer_config&entity_id=${customerId}`)
+      .set('Cookie', adminUser.cookie);
+    const countBeforeRepeat = (auditBeforeRepeat.body as { total: number }).total;
+
+    const repeatRes = await request(server)
+      .put(`/api/v1/customers/${customerId}/config`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        d10_review_rules: [{ pattern: 'Laser Printer', match: 'prefix' }],
+        bank_notify_config: {
+          events: {
+            APPROVAL: true,
+            SOLVED: true,
+            SOLVING: false,
+            ARRIVED: true,
+            PAUSE: false,
+            ASSIGN: true,
+            NEW: true,
+          },
+          cc: ['mgr@example.com'],
+          to: ['ops@example.com'],
+        },
+      });
+    expect(repeatRes.status).toBe(200);
+
+    const auditAfterRepeat = await request(server)
+      .get(`/api/v1/audit?entity=customer_config&entity_id=${customerId}`)
+      .set('Cookie', adminUser.cookie);
+    expect((auditAfterRepeat.body as { total: number }).total).toBe(countBeforeRepeat);
+
+    // Second PUT with different values -> creates update audit rows with both old_value and new_value
+    const secondPayload = {
+      bank_notify_config: {
+        to: ['ops2@example.com'],
+        cc: ['mgr2@example.com'],
+        events: {
+          NEW: true,
+          ASSIGN: false,
+          PAUSE: false,
+          ARRIVED: true,
+          SOLVING: false,
+          SOLVED: true,
+          APPROVAL: true,
+        },
+      },
+      d10_review_rules: [{ match: 'contains', pattern: 'Card Reader' }],
+    };
+    const secondSaveRes = await request(server)
+      .put(`/api/v1/customers/${customerId}/config`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send(secondPayload);
+    expect(secondSaveRes.status).toBe(200);
 
     const afterGet = await request(server)
       .get(`/api/v1/customers/${customerId}/config`)
       .set('Cookie', adminUser.cookie);
     expect(afterGet.status).toBe(200);
     expect(afterGet.body).toEqual({
-      ...validPayload,
+      ...secondPayload,
       is_default: false,
     });
 
-    // Audit masking: COORD sees '***', ADMIN sees actual values
+    // Audit masking: COORD sees '***' on BOTH old_value and new_value; ADMIN sees real values
     const coordAudit = await request(server)
-      .get('/api/v1/audit?entity=customer_config')
+      .get(`/api/v1/audit?entity=customer_config&entity_id=${customerId}`)
       .set('Cookie', coordUser.cookie);
     expect(coordAudit.status).toBe(200);
-    const coordItems = (coordAudit.body as { items: Array<{ new_value: string | null }> }).items;
-    expect(coordItems.length).toBeGreaterThan(0);
-    for (const item of coordItems) {
-      if (item.new_value !== null) {
-        expect(item.new_value).toBe('***');
+    const coordUpdateRow = (
+      coordAudit.body as {
+        items: Array<{
+          entity_id: string;
+          field: string;
+          old_value: string | null;
+          new_value: string | null;
+        }>;
       }
-    }
+    ).items.find(
+      (item) =>
+        item.entity_id === String(customerId) &&
+        item.field === 'bank_notify_config' &&
+        item.old_value !== null,
+    );
+    expect(coordUpdateRow).toBeDefined();
+    expect(coordUpdateRow?.old_value).toBe('***');
+    expect(coordUpdateRow?.new_value).toBe('***');
 
     const adminAudit = await request(server)
-      .get('/api/v1/audit?entity=customer_config')
+      .get(`/api/v1/audit?entity=customer_config&entity_id=${customerId}`)
       .set('Cookie', adminUser.cookie);
     expect(adminAudit.status).toBe(200);
-    const adminItems = (
-      adminAudit.body as { items: Array<{ field: string; new_value: string | null }> }
-    ).items;
-    expect(
-      adminItems.some(
-        (item) =>
-          item.field === 'bank_notify_config' &&
-          item.new_value !== null &&
-          item.new_value.includes('ops@example.com'),
-      ),
-    ).toBe(true);
+    const adminUpdateRow = (
+      adminAudit.body as {
+        items: Array<{
+          entity_id: string;
+          field: string;
+          old_value: string | null;
+          new_value: string | null;
+        }>;
+      }
+    ).items.find(
+      (item) =>
+        item.entity_id === String(customerId) &&
+        item.field === 'bank_notify_config' &&
+        item.old_value !== null,
+    );
+    expect(adminUpdateRow).toBeDefined();
+    expect(adminUpdateRow?.old_value).toContain('ops@example.com');
+    expect(adminUpdateRow?.new_value).toContain('ops2@example.com');
+  });
+
+  it('handles two concurrent first-time PUT /config requests without 500', async () => {
+    const server = testApp.app.getHttpServer();
+
+    const freshCust = await request(server)
+      .post('/api/v1/customers')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({ name: 'Concurrent Config Bank', register_address: '99 Race St' });
+    expect(freshCust.status).toBe(201);
+    const freshId = (freshCust.body as { id: number }).id;
+
+    const payloadA = {
+      bank_notify_config: {
+        to: ['a@example.com'],
+        cc: [],
+        events: {
+          NEW: true,
+          ASSIGN: false,
+          PAUSE: false,
+          ARRIVED: false,
+          SOLVING: false,
+          SOLVED: false,
+          APPROVAL: false,
+        },
+      },
+      d10_review_rules: [{ match: 'prefix', pattern: 'Rule A' }],
+    };
+
+    const payloadB = {
+      bank_notify_config: {
+        to: ['b@example.com'],
+        cc: [],
+        events: {
+          NEW: false,
+          ASSIGN: true,
+          PAUSE: false,
+          ARRIVED: false,
+          SOLVING: false,
+          SOLVED: false,
+          APPROVAL: false,
+        },
+      },
+      d10_review_rules: [{ match: 'contains', pattern: 'Rule B' }],
+    };
+
+    const [resA, resB] = await Promise.all([
+      request(server)
+        .put(`/api/v1/customers/${freshId}/config`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send(payloadA),
+      request(server)
+        .put(`/api/v1/customers/${freshId}/config`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send(payloadB),
+    ]);
+
+    expect(resA.status).toBe(200);
+    expect(resB.status).toBe(200);
+
+    const finalGet = await request(server)
+      .get(`/api/v1/customers/${freshId}/config`)
+      .set('Cookie', adminUser.cookie);
+    expect(finalGet.status).toBe(200);
+    const finalTo = (finalGet.body as { bank_notify_config: { to: string[] } }).bank_notify_config
+      .to;
+    expect([['a@example.com'], ['b@example.com']]).toContainEqual(finalTo);
   });
 });

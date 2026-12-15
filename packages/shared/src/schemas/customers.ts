@@ -43,7 +43,7 @@ const optionalNullableEmail = z
 
 const configEmailAddress = z
   .string()
-  .transform((val) => val.normalize('NFC').trim())
+  .transform((val) => normalizeText(val) ?? '')
   .pipe(z.email().max(254));
 
 const optionalSearchQuery = z
@@ -206,7 +206,7 @@ export const d10ReviewRuleSchema = z.strictObject({
   match: z.enum(['prefix', 'contains']),
   pattern: z
     .string()
-    .transform((val) => val.normalize('NFC').trim())
+    .transform((val) => normalizeText(val) ?? '')
     .pipe(z.string().min(1).max(200)),
 });
 
