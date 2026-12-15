@@ -1,0 +1,457 @@
+import { and, eq } from 'drizzle-orm';
+import request from 'supertest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { auditLog } from '../../src/modules/m1-platform/schema.js';
+import { slaCommitments, slaLevels } from '../../src/modules/m4-sla-config/schema.js';
+import { SlaLevelsService } from '../../src/modules/m4-sla-config/sla-levels.service.js';
+import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
+import { createTestApp, type TestApp } from '../helpers/test-app.js';
+
+interface CommitmentResponse {
+  id: number;
+  sla_level_id: number;
+  with_part: boolean;
+  response_hours: number;
+  handling_hours: number;
+  tat_hours: number;
+  early_arrival_warn_minutes: number | null;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+interface SlaLevelResponse {
+  id: number;
+  name: string;
+  active: boolean;
+  commitments: {
+    without_part: CommitmentResponse | null;
+    with_part: CommitmentResponse | null;
+  };
+  created_at: string;
+  updated_at: string;
+}
+
+describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
+  let testApp: TestApp;
+  let adminUser: LoggedInTestUser;
+  let coordUser: LoggedInTestUser;
+
+  beforeAll(async () => {
+    testApp = await createTestApp();
+    const server = testApp.app.getHttpServer();
+    const hn = await insertTestStation(testApp.db, { name: 'HN', type: 'OPT' });
+
+    adminUser = await createAndLoginUser(testApp.db, server, {
+      username: 'm4.lvl.admin',
+      full_name: 'Admin SLA Levels',
+      all_stations: true,
+      roleCodes: ['ADMIN'],
+    });
+    coordUser = await createAndLoginUser(testApp.db, server, {
+      username: 'm4.lvl.coord',
+      full_name: 'Coord SLA Levels',
+      roleCodes: ['COORD'],
+      stationIds: [hn.id],
+    });
+  });
+
+  afterAll(async () => {
+    await testApp.close();
+  });
+
+  it('seeds Service Level A..D with null commitments, creates versioned commitments, keeps old versions immutable, and enforces STALE_VERSION + no-op', async () => {
+    const server = testApp.app.getHttpServer();
+
+    // 1. Seed check: 4 levels A..D, commitments all null
+    const listRes = await request(server).get('/api/v1/sla/levels').set('Cookie', adminUser.cookie);
+    expect(listRes.status).toBe(200);
+    const seeded = listRes.body as SlaLevelResponse[];
+    expect(seeded.map((l) => l.name)).toEqual([
+      'Service Level A',
+      'Service Level B',
+      'Service Level C',
+      'Service Level D',
+    ]);
+    for (const lvl of seeded) {
+      expect(lvl.active).toBe(true);
+      expect(lvl.commitments).toEqual({ without_part: null, with_part: null });
+    }
+
+    const levelA = seeded[0]!;
+
+    // 2. Declare 4/4/8 (without_part) and 4/14/18 (with_part) for level A -> each version 1
+    const v1Res = await request(server)
+      .put(`/api/v1/sla/levels/${levelA.id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        commitments: [
+          {
+            with_part: false,
+            response_hours: 4,
+            handling_hours: 4,
+            tat_hours: 8,
+            early_arrival_warn_minutes: null,
+            base_version: null,
+          },
+          {
+            with_part: true,
+            response_hours: 4,
+            handling_hours: 14,
+            tat_hours: 18,
+            early_arrival_warn_minutes: 120,
+            base_version: null,
+          },
+        ],
+      });
+    expect(v1Res.status).toBe(200);
+    const v1Body = v1Res.body as SlaLevelResponse;
+    expect(v1Body.commitments.without_part).toMatchObject({
+      sla_level_id: levelA.id,
+      with_part: false,
+      response_hours: 4,
+      handling_hours: 4,
+      tat_hours: 8,
+      early_arrival_warn_minutes: null,
+      version: 1,
+    });
+    expect(typeof v1Body.commitments.without_part?.response_hours).toBe('number');
+    expect(typeof v1Body.commitments.without_part?.handling_hours).toBe('number');
+    expect(typeof v1Body.commitments.without_part?.tat_hours).toBe('number');
+    expect(v1Body.commitments.with_part).toMatchObject({
+      sla_level_id: levelA.id,
+      with_part: true,
+      response_hours: 4,
+      handling_hours: 14,
+      tat_hours: 18,
+      early_arrival_warn_minutes: 120,
+      version: 1,
+    });
+
+    // 3. Update response_hours to 8 with base_version: 1 -> version 2; version 1 remains immutable in DB
+    const v2Res = await request(server)
+      .put(`/api/v1/sla/levels/${levelA.id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        commitments: [
+          {
+            with_part: false,
+            response_hours: 8,
+            handling_hours: 4,
+            tat_hours: 8,
+            early_arrival_warn_minutes: null,
+            base_version: 1,
+          },
+        ],
+      });
+    expect(v2Res.status).toBe(200);
+    const v2Body = v2Res.body as SlaLevelResponse;
+    expect(v2Body.commitments.without_part?.version).toBe(2);
+    expect(v2Body.commitments.without_part?.response_hours).toBe(8);
+
+    // Verify DB immutability of version 1 row field-by-field (Trap 7)
+    const [dbV1] = await testApp.db
+      .select()
+      .from(slaCommitments)
+      .where(
+        and(
+          eq(slaCommitments.sla_level_id, levelA.id),
+          eq(slaCommitments.with_part, false),
+          eq(slaCommitments.version, 1),
+        ),
+      );
+    expect(dbV1).toBeDefined();
+    expect(dbV1?.response_hours).toBe(4);
+    expect(dbV1?.handling_hours).toBe(4);
+    expect(dbV1?.tat_hours).toBe(8);
+    expect(dbV1?.early_arrival_warn_minutes).toBeNull();
+
+    // 4. Stale base_version: 1 -> 409 STALE_VERSION
+    const staleRes = await request(server)
+      .put(`/api/v1/sla/levels/${levelA.id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        commitments: [
+          {
+            with_part: false,
+            response_hours: 12,
+            handling_hours: 4,
+            tat_hours: 8,
+            early_arrival_warn_minutes: null,
+            base_version: 1,
+          },
+        ],
+      });
+    expect(staleRes.status).toBe(409);
+    expect((staleRes.body as { code: string }).code).toBe('STALE_VERSION');
+
+    // 5. Same values with current base_version: 2 -> no new version, no new audit rows
+    const auditBeforeNoop = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.entity, 'sla_commitment'));
+
+    const noopRes = await request(server)
+      .put(`/api/v1/sla/levels/${levelA.id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        commitments: [
+          {
+            with_part: false,
+            response_hours: 8.0,
+            handling_hours: 4.0,
+            tat_hours: 8.0,
+            early_arrival_warn_minutes: null,
+            base_version: 2,
+          },
+        ],
+      });
+    expect(noopRes.status).toBe(200);
+    expect((noopRes.body as SlaLevelResponse).commitments.without_part?.version).toBe(2);
+
+    const auditAfterNoop = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.entity, 'sla_commitment'));
+    expect(auditAfterNoop.length).toBe(auditBeforeNoop.length);
+
+    // 6. Changing early_arrival_warn_minutes from 120 to null IS a real change (Trap 2)
+    const nullWarnRes = await request(server)
+      .put(`/api/v1/sla/levels/${levelA.id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        commitments: [
+          {
+            with_part: true,
+            response_hours: 4,
+            handling_hours: 14,
+            tat_hours: 18,
+            early_arrival_warn_minutes: null,
+            base_version: 1,
+          },
+        ],
+      });
+    expect(nullWarnRes.status).toBe(200);
+    expect((nullWarnRes.body as SlaLevelResponse).commitments.with_part?.version).toBe(2);
+    expect(
+      (nullWarnRes.body as SlaLevelResponse).commitments.with_part?.early_arrival_warn_minutes,
+    ).toBeNull();
+
+    // 7. SlaLevelsService.currentCommitment & findById internal interfaces
+    const slaLevelsService = testApp.app.get(SlaLevelsService);
+    const currentWithout = await slaLevelsService.currentCommitment(levelA.id, false);
+    expect(currentWithout).toMatchObject({
+      sla_level_id: levelA.id,
+      with_part: false,
+      response_hours: 8,
+      version: 2,
+    });
+    const levelB = seeded[1]!;
+    expect(await slaLevelsService.currentCommitment(levelB.id, false)).toBeNull();
+    expect(await slaLevelsService.findById(levelA.id)).toEqual({
+      id: levelA.id,
+      name: 'Service Level A',
+      active: true,
+    });
+  });
+
+  it('validates input constraints, normalizes names, rejects duplicate names with 409 CONFLICT, and blocks COORD with 403', async () => {
+    const server = testApp.app.getHttpServer();
+
+    // COORD -> 403 on all endpoints
+    const coordGet = await request(server)
+      .get('/api/v1/sla/levels')
+      .set('Cookie', coordUser.cookie);
+    expect(coordGet.status).toBe(403);
+
+    const coordPost = await request(server)
+      .post('/api/v1/sla/levels')
+      .set('Cookie', coordUser.cookie)
+      .set('X-CSRF-Token', coordUser.csrfToken)
+      .send({ name: 'Coord Level' });
+    expect(coordPost.status).toBe(403);
+
+    const coordPut = await request(server)
+      .put('/api/v1/sla/levels/1')
+      .set('Cookie', coordUser.cookie)
+      .set('X-CSRF-Token', coordUser.csrfToken)
+      .send({ active: false });
+    expect(coordPut.status).toBe(403);
+
+    // POST creates with normalizeText
+    const createRes = await request(server)
+      .post('/api/v1/sla/levels')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({ name: "  ''Service Level E  " });
+    expect(createRes.status).toBe(201);
+    const levelE = createRes.body as SlaLevelResponse;
+    expect(levelE.name).toBe('Service Level E');
+
+    // Duplicate name (different case / leading quote) -> 409 CONFLICT { field: 'name' }
+    const dupRes = await request(server)
+      .post('/api/v1/sla/levels')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({ name: "'service level e" });
+    expect(dupRes.status).toBe(409);
+    expect((dupRes.body as { code: string; details?: { field?: string } }).code).toBe('CONFLICT');
+    expect((dupRes.body as { details?: { field?: string } }).details?.field).toBe('name');
+
+    // Blank after normalizeText -> 400
+    const blankRes = await request(server)
+      .post('/api/v1/sla/levels')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({ name: "  '''  " });
+    expect(blankRes.status).toBe(400);
+
+    // tat_hours: 0 -> 400, > 1000 -> 400
+    const zeroTatRes = await request(server)
+      .put(`/api/v1/sla/levels/${levelE.id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        commitments: [
+          {
+            with_part: false,
+            response_hours: 4,
+            handling_hours: 4,
+            tat_hours: 0,
+            early_arrival_warn_minutes: null,
+            base_version: null,
+          },
+        ],
+      });
+    expect(zeroTatRes.status).toBe(400);
+
+    const over1000Res = await request(server)
+      .put(`/api/v1/sla/levels/${levelE.id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        commitments: [
+          {
+            with_part: false,
+            response_hours: 1000.01,
+            handling_hours: 4,
+            tat_hours: 8,
+            early_arrival_warn_minutes: null,
+            base_version: null,
+          },
+        ],
+      });
+    expect(over1000Res.status).toBe(400);
+
+    // Non-existent level -> 404
+    const notFoundRes = await request(server)
+      .put('/api/v1/sla/levels/999999')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({ active: false });
+    expect(notFoundRes.status).toBe(404);
+
+    // Verify levelE exists in DB with normalized name
+    const [dbLevelE] = await testApp.db.select().from(slaLevels).where(eq(slaLevels.id, levelE.id));
+    expect(dbLevelE?.name).toBe('Service Level E');
+  });
+
+  it('handles two concurrent PUT commitment updates with the same base_version: one 200 and one 409 STALE_VERSION', async () => {
+    const server = testApp.app.getHttpServer();
+
+    const createRes = await request(server)
+      .post('/api/v1/sla/levels')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({ name: 'Concurrent Level' });
+    expect(createRes.status).toBe(201);
+    const levelId = (createRes.body as SlaLevelResponse).id;
+
+    // Concurrent initial PUT with base_version: null
+    const [firstA, firstB] = await Promise.all([
+      request(server)
+        .put(`/api/v1/sla/levels/${levelId}`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          commitments: [
+            {
+              with_part: false,
+              response_hours: 4,
+              handling_hours: 4,
+              tat_hours: 8,
+              early_arrival_warn_minutes: null,
+              base_version: null,
+            },
+          ],
+        }),
+      request(server)
+        .put(`/api/v1/sla/levels/${levelId}`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          commitments: [
+            {
+              with_part: false,
+              response_hours: 6,
+              handling_hours: 6,
+              tat_hours: 12,
+              early_arrival_warn_minutes: null,
+              base_version: null,
+            },
+          ],
+        }),
+    ]);
+
+    const statuses1 = [firstA.status, firstB.status].sort((a, b) => a - b);
+    expect(statuses1).toEqual([200, 409]);
+    const loser1 = firstA.status === 409 ? firstA : firstB;
+    expect((loser1.body as { code: string }).code).toBe('STALE_VERSION');
+
+    // Concurrent update PUT with base_version: 1
+    const [updA, updB] = await Promise.all([
+      request(server)
+        .put(`/api/v1/sla/levels/${levelId}`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          commitments: [
+            {
+              with_part: false,
+              response_hours: 10,
+              handling_hours: 10,
+              tat_hours: 20,
+              early_arrival_warn_minutes: null,
+              base_version: 1,
+            },
+          ],
+        }),
+      request(server)
+        .put(`/api/v1/sla/levels/${levelId}`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          commitments: [
+            {
+              with_part: false,
+              response_hours: 12,
+              handling_hours: 12,
+              tat_hours: 24,
+              early_arrival_warn_minutes: null,
+              base_version: 1,
+            },
+          ],
+        }),
+    ]);
+
+    const statuses2 = [updA.status, updB.status].sort((a, b) => a - b);
+    expect(statuses2).toEqual([200, 409]);
+    const loser2 = updA.status === 409 ? updA : updB;
+    expect((loser2.body as { code: string }).code).toBe('STALE_VERSION');
+  });
+});
