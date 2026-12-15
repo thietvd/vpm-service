@@ -11,9 +11,10 @@ import { HealthController } from './modules/health/health.controller.js';
 import { CoreModule } from './modules/m1-platform/core/core.module.js';
 import { M1Module } from './modules/m1-platform/m1.module.js';
 import { M2Module } from './modules/m2-customers/m2.module.js';
+import { M4Module } from './modules/m4-sla-config/m4.module.js';
 
 @Module({
-  imports: [DbModule, CoreModule, M1Module, M2Module],
+  imports: [DbModule, CoreModule, M1Module, M2Module, M4Module],
   controllers: [HealthController],
 })
 export class AppModule {}
