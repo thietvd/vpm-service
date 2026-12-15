@@ -251,24 +251,35 @@ test.describe('Approval & Bank Signing (TK-08, TK-09, TK-10)', () => {
     await expect(signModal.getByTestId('signature-demo-hint')).toBeVisible();
     await drawSignatureOnCanvas(page);
 
-    // Simulate one transient 500 error on POST /signs to verify modal stays open, strokes & idempotency key preserved, and write-lock
-    let attemptCount = 0;
-    const seenKeys: string[] = [];
-    await page.route(`**/api/v1/tickets/${DEMO_TICKET_IDS.A_APPROVAL_1}/signs`, async (route) => {
-      attemptCount += 1;
-      const key = route.request().headers()['idempotency-key'] ?? '';
-      seenKeys.push(key);
-      if (attemptCount === 1) {
-        await new Promise((r) => setTimeout(r, 250));
-        await route.fulfill({
-          status: 500,
-          contentType: 'application/json',
-          body: JSON.stringify({ code: 'INTERNAL_ERROR', message: 'Temporary error' }),
-        });
-        return;
-      }
-      await route.continue();
-    });
+    // Simulate one transient 500 error on POST /signs via window.fetch wrapper (runs before MSW SW)
+    await page.evaluate((ticketId: number) => {
+      const w = window as unknown as {
+        __signKeys: string[];
+        __signAttempt: number;
+      };
+      w.__signKeys = [];
+      w.__signAttempt = 0;
+
+      const origFetch = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (method === 'POST' && url.endsWith(`/api/v1/tickets/${ticketId}/signs`)) {
+          w.__signAttempt += 1;
+          const headers = new Headers(init?.headers);
+          w.__signKeys.push(headers.get('Idempotency-Key') ?? '');
+          if (w.__signAttempt === 1) {
+            await new Promise((r) => setTimeout(r, 250));
+            return new Response(
+              JSON.stringify({ code: 'INTERNAL_ERROR', message: 'Temporary error' }),
+              { status: 500, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+        }
+        return origFetch(input, init);
+      };
+    }, DEMO_TICKET_IDS.A_APPROVAL_1);
 
     const doneBtn = signModal.getByRole('button', { name: 'Xong' });
     await doneBtn.click();
@@ -297,6 +308,9 @@ test.describe('Approval & Bank Signing (TK-08, TK-09, TK-10)', () => {
 
     await expect(signModal).toBeHidden();
     await expect(page.getByTestId('bank-sign-result')).toContainText('Hoàn thành');
+    const seenKeys = await page.evaluate(
+      () => (window as unknown as { __signKeys: string[] }).__signKeys,
+    );
     expect(seenKeys.length).toBe(2);
     expect(seenKeys[0]).toBeTruthy();
     expect(seenKeys[1]).toBe(seenKeys[0]);
@@ -383,13 +397,16 @@ test.describe('Approval & Bank Signing (TK-08, TK-09, TK-10)', () => {
     expect(bankRejectJson).not.toBeNull();
     assertNoForbiddenBankKeys(bankRejectJson);
 
-    // Switch directly to ktv.mb2 detail via NextStepNotice (zero GET detail while on result screen)
+    // Assert zero GET detail for nganhang.a while on result screen, then stop counting before switching to ktv.mb2
     const switchToKtv = page.getByTestId('next-step-switch-button');
     await expect(switchToKtv).toContainText('KTV Miền Bắc 2');
+    expect(getDetailAfterReject).toBe(0);
+    rejectSubmitted = false;
+
+    // Switch directly to ktv.mb2 detail via NextStepNotice
     await switchToKtv.click();
 
     await expect(page).toHaveURL(new RegExp(`/viec-cua-toi/${DEMO_TICKET_IDS.A_APPROVAL_2}$`));
-    expect(getDetailAfterReject).toBe(0);
     await expect(page.getByTestId('header-user-name')).toContainText('KTV Miền Bắc 2');
     await expect(page.getByTestId('ktv-detail-status')).toContainText('Bị trả lại');
 

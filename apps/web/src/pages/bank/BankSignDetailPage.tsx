@@ -1,4 +1,5 @@
 import {
+  ActionIcon,
   Alert,
   Badge,
   Box,
@@ -17,7 +18,13 @@ import {
   Title,
 } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { IconArrowBackUp, IconArrowLeft, IconCircleCheck, IconPencil } from '@tabler/icons-react';
+import {
+  IconArrowBackUp,
+  IconArrowLeft,
+  IconCircleCheck,
+  IconPencil,
+  IconX,
+} from '@tabler/icons-react';
 import { ApiRequestError, type BankTicketView, type SignBankInput } from '@vpm/api-client';
 import { bankSignActions, missingProcessFields } from '@vpm/ticket-rules';
 import { useMemo, useRef, useState } from 'react';
@@ -931,16 +938,31 @@ export function BankSignDetailPage() {
                   />
 
                   <Select
-                    clearable
                     rightSectionWidth={48}
-                    clearButtonProps={{
-                      className: 'vpm-touch-control',
-                      'aria-label': t('bank:detail.form.clearSatisfaction'),
-                      style: {
-                        minWidth: tokens.spacing['touch-target'],
-                        minHeight: tokens.spacing['touch-target'],
-                      },
-                    }}
+                    rightSectionPointerEvents={satisfaction !== null ? 'all' : 'none'}
+                    rightSection={
+                      satisfaction !== null ? (
+                        <ActionIcon
+                          type="button"
+                          variant="subtle"
+                          color="gray"
+                          className="vpm-touch-control"
+                          aria-label={t('bank:detail.form.clearSatisfaction')}
+                          disabled={anySaving}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setSatisfaction(null);
+                            idempotencyKeyRef.current = null;
+                          }}
+                          style={{
+                            minWidth: tokens.spacing['touch-target'],
+                            minHeight: tokens.spacing['touch-target'],
+                          }}
+                        >
+                          <IconX size={16} aria-hidden="true" />
+                        </ActionIcon>
+                      ) : undefined
+                    }
                     label={t('bank:detail.form.satisfactionLabel')}
                     placeholder={t('bank:detail.form.satisfactionPlaceholder')}
                     data={satisfactionOptions}

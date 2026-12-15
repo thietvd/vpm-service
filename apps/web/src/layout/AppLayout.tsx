@@ -48,7 +48,14 @@ export function AppLayout() {
       }}
     >
       <AppShell.Header data-testid="app-header">
-        <Group h="100%" px="xs" justify="space-between" wrap="nowrap" gap="xs">
+        <Group
+          h="100%"
+          px="xs"
+          justify="space-between"
+          wrap="nowrap"
+          gap="xs"
+          style={{ overflow: 'hidden' }}
+        >
           <Group gap="xs" wrap="nowrap" style={{ minWidth: 0, flexShrink: 0 }}>
             <Burger
               opened={opened}
@@ -74,7 +81,7 @@ export function AppLayout() {
             </Text>
           </Group>
 
-          <Group gap="xs" wrap="nowrap" style={{ minWidth: 0, flex: '0 1 auto' }}>
+          <Group gap={6} wrap="nowrap" justify="flex-end" style={{ minWidth: 0, flex: 1 }}>
             <DemoSlot name="role-switcher" />
             {me && (
               <Text
@@ -83,7 +90,7 @@ export function AppLayout() {
                 c={tokens.colors.text}
                 truncate="end"
                 data-testid="header-user-name"
-                style={{ minWidth: 0, maxWidth: 190 }}
+                style={{ minWidth: 0, flex: '0 1 auto' }}
               >
                 {me.full_name}
               </Text>
