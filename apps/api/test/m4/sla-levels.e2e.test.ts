@@ -168,6 +168,41 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
     expect(dbV1?.tat_hours).toBe(8);
     expect(dbV1?.early_arrival_warn_minutes).toBeNull();
 
+    // Verify audit_log rows for sla_commitment v1 and v2 (Item 7)
+    const levelACommitmentIds = [dbV1!.id, v2Body.commitments.without_part!.id];
+    const v2AuditRows = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entity, 'sla_commitment'),
+          eq(auditLog.entity_id, String(levelACommitmentIds[1])),
+        ),
+      );
+    expect(v2AuditRows.length).toBeGreaterThanOrEqual(2);
+    expect(v2AuditRows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          entity: 'sla_commitment',
+          entity_id: String(levelACommitmentIds[1]),
+          field: 'response_hours',
+          old_value: '4',
+          new_value: '8',
+          user_id: adminUser.id,
+          source: 'WEB',
+        }),
+        expect.objectContaining({
+          entity: 'sla_commitment',
+          entity_id: String(levelACommitmentIds[1]),
+          field: 'version',
+          old_value: '1',
+          new_value: '2',
+          user_id: adminUser.id,
+          source: 'WEB',
+        }),
+      ]),
+    );
+
     // 4. Stale base_version: 1 -> 409 STALE_VERSION
     const staleRes = await request(server)
       .put(`/api/v1/sla/levels/${levelA.id}`)
@@ -218,6 +253,37 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
       .from(auditLog)
       .where(eq(auditLog.entity, 'sla_commitment'));
     expect(auditAfterNoop.length).toBe(auditBeforeNoop.length);
+
+    // 5.5 Missing early_arrival_warn_minutes when level has 120 -> 400, preserves 120 (Item 1)
+    const missingWarnRes = await request(server)
+      .put(`/api/v1/sla/levels/${levelA.id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        commitments: [
+          {
+            with_part: true,
+            response_hours: 6,
+            handling_hours: 14,
+            tat_hours: 18,
+            base_version: 1,
+          },
+        ],
+      });
+    expect(missingWarnRes.status).toBe(400);
+    expect((missingWarnRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+
+    const [dbWithPartStill120] = await testApp.db
+      .select()
+      .from(slaCommitments)
+      .where(
+        and(
+          eq(slaCommitments.sla_level_id, levelA.id),
+          eq(slaCommitments.with_part, true),
+          eq(slaCommitments.version, 1),
+        ),
+      );
+    expect(dbWithPartStill120?.early_arrival_warn_minutes).toBe(120);
 
     // 6. Changing early_arrival_warn_minutes from 120 to null IS a real change (Trap 2)
     const nullWarnRes = await request(server)
@@ -356,9 +422,87 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
       .send({ active: false });
     expect(notFoundRes.status).toBe(404);
 
-    // Verify levelE exists in DB with normalized name
+    // Verify levelE exists in DB with normalized name and create audit row (Item 7)
     const [dbLevelE] = await testApp.db.select().from(slaLevels).where(eq(slaLevels.id, levelE.id));
     expect(dbLevelE?.name).toBe('Service Level E');
+
+    const levelEAudit = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(and(eq(auditLog.entity, 'sla_level'), eq(auditLog.entity_id, String(levelE.id))));
+    expect(levelEAudit).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          entity: 'sla_level',
+          entity_id: String(levelE.id),
+          field: 'name',
+          old_value: null,
+          new_value: 'Service Level E',
+          user_id: adminUser.id,
+          source: 'WEB',
+        }),
+      ]),
+    );
+
+    // Precision validation: 1e-12 -> 400, 4.000000000001 -> 400, 4.25 -> 200 (Item 3)
+    const tinyTatRes = await request(server)
+      .put(`/api/v1/sla/levels/${levelE.id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        commitments: [
+          {
+            with_part: false,
+            response_hours: 4,
+            handling_hours: 4,
+            tat_hours: 1e-12,
+            early_arrival_warn_minutes: null,
+            base_version: null,
+          },
+        ],
+      });
+    expect(tinyTatRes.status).toBe(400);
+    expect((tinyTatRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+
+    const extraPrecisionRes = await request(server)
+      .put(`/api/v1/sla/levels/${levelE.id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        commitments: [
+          {
+            with_part: false,
+            response_hours: 4.000000000001,
+            handling_hours: 4,
+            tat_hours: 8,
+            early_arrival_warn_minutes: null,
+            base_version: null,
+          },
+        ],
+      });
+    expect(extraPrecisionRes.status).toBe(400);
+    expect((extraPrecisionRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+
+    const validDecimalRes = await request(server)
+      .put(`/api/v1/sla/levels/${levelE.id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        commitments: [
+          {
+            with_part: false,
+            response_hours: 4.25,
+            handling_hours: 4.5,
+            tat_hours: 8.75,
+            early_arrival_warn_minutes: null,
+            base_version: null,
+          },
+        ],
+      });
+    expect(validDecimalRes.status).toBe(200);
+    expect(
+      (validDecimalRes.body as SlaLevelResponse).commitments.without_part?.response_hours,
+    ).toBe(4.25);
   });
 
   it('handles two concurrent PUT commitment updates with the same base_version: one 200 and one 409 STALE_VERSION', async () => {
@@ -413,6 +557,14 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
     const loser1 = firstA.status === 409 ? firstA : firstB;
     expect((loser1.body as { code: string }).code).toBe('STALE_VERSION');
 
+    // Verify DB has exactly one version row after concurrent initial PUT (Item 10)
+    const rowsAfterFirst = await testApp.db
+      .select()
+      .from(slaCommitments)
+      .where(and(eq(slaCommitments.sla_level_id, levelId), eq(slaCommitments.with_part, false)));
+    expect(rowsAfterFirst).toHaveLength(1);
+    expect(rowsAfterFirst[0]?.version).toBe(1);
+
     // Concurrent update PUT with base_version: 1
     const [updA, updB] = await Promise.all([
       request(server)
@@ -453,5 +605,12 @@ describe('M4 SLA Levels & Commitments (e2e)', { timeout: 20_000 }, () => {
     expect(statuses2).toEqual([200, 409]);
     const loser2 = updA.status === 409 ? updA : updB;
     expect((loser2.body as { code: string }).code).toBe('STALE_VERSION');
+
+    // Verify DB has exactly two versions total (only one new version created) (Item 10)
+    const rowsAfterSecond = await testApp.db
+      .select()
+      .from(slaCommitments)
+      .where(and(eq(slaCommitments.sla_level_id, levelId), eq(slaCommitments.with_part, false)));
+    expect(rowsAfterSecond.map((r) => r.version).sort((a, b) => a - b)).toEqual([1, 2]);
   });
 });

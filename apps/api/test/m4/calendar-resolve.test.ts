@@ -194,6 +194,174 @@ describe('M4 Calendar Resolve & Q7 Station Climbing', { timeout: 20_000 }, () =>
     expect(rBHcm.stationId).toBeNull();
   });
 
+  it('orders effective_from DESC before version DESC even when a higher version has an earlier effective_from (Item 4)', async () => {
+    const custOrd = await insertTestCustomer(testApp.db, { name: 'Order Priority Bank' });
+
+    const calV3 = await seedCalendar({
+      customer_id: custOrd.id,
+      station_id: null,
+      weekday_start: '07:00',
+      weekday_end: '16:00',
+      version: 3,
+      effective_from: new Date('2027-12-01T00:00:00Z'),
+    });
+    const calV4 = await seedCalendar({
+      customer_id: custOrd.id,
+      station_id: null,
+      weekday_start: '08:00',
+      weekday_end: '17:00',
+      version: 4,
+      effective_from: new Date('2027-06-01T00:00:00Z'),
+    });
+
+    // At 2028-01-01 both are effective: v3 (2027-12-01) MUST beat v4 (2027-06-01)
+    const r2028 = await calendarsService.resolve(
+      custOrd.id,
+      null,
+      new Date('2028-01-01T00:00:00Z'),
+    );
+    expect(r2028.calendarId).toBe(calV3);
+    expect(r2028.version).toBe(3);
+
+    // At 2027-08-01 only v4 is effective
+    const r2027Aug = await calendarsService.resolve(
+      custOrd.id,
+      null,
+      new Date('2027-08-01T00:00:00Z'),
+    );
+    expect(r2027Aug.calendarId).toBe(calV4);
+    expect(r2027Aug.version).toBe(4);
+  });
+
+  it('breaks effective_from ties by highest version regardless of insert order (Item 4)', async () => {
+    const custTie1 = await insertTestCustomer(testApp.db, { name: 'Tie Bank Asc' });
+    const custTie2 = await insertTestCustomer(testApp.db, { name: 'Tie Bank Desc' });
+    const sameEff = new Date('2026-05-01T00:00:00Z');
+
+    // Insert lower version first, then higher version
+    await seedCalendar({
+      customer_id: custTie1.id,
+      station_id: null,
+      weekday_start: '08:00',
+      weekday_end: '17:00',
+      version: 1,
+      effective_from: sameEff,
+    });
+    const tie1High = await seedCalendar({
+      customer_id: custTie1.id,
+      station_id: null,
+      weekday_start: '08:30',
+      weekday_end: '17:30',
+      version: 2,
+      effective_from: sameEff,
+    });
+
+    // Insert higher version first, then lower version
+    const tie2High = await seedCalendar({
+      customer_id: custTie2.id,
+      station_id: null,
+      weekday_start: '09:00',
+      weekday_end: '18:00',
+      version: 5,
+      effective_from: sameEff,
+    });
+    await seedCalendar({
+      customer_id: custTie2.id,
+      station_id: null,
+      weekday_start: '07:30',
+      weekday_end: '16:30',
+      version: 2,
+      effective_from: sameEff,
+    });
+
+    const r1 = await calendarsService.resolve(custTie1.id, null, sameEff);
+    expect(r1.calendarId).toBe(tie1High);
+    expect(r1.version).toBe(2);
+
+    const r2 = await calendarsService.resolve(custTie2.id, null, sameEff);
+    expect(r2.calendarId).toBe(tie2High);
+    expect(r2.version).toBe(5);
+  });
+
+  it('prefers CUSTOMER (A, null) over STATION (null, HN) when both are effective on the exact same station and no CUSTOMER_STATION exists (Item 5)', async () => {
+    const custIso = await insertTestCustomer(testApp.db, { name: 'Isolated Customer Wins Bank' });
+    const stIso = await insertTestStation(testApp.db, { name: 'Isolated HN', type: 'OPT' });
+    const eff = new Date('2026-01-01T00:00:00Z');
+
+    const calCust = await seedCalendar({
+      customer_id: custIso.id,
+      station_id: null,
+      weekday_start: '08:00',
+      weekday_end: '17:00',
+      version: 1,
+      effective_from: eff,
+    });
+    await seedCalendar({
+      customer_id: null,
+      station_id: stIso.id,
+      weekday_start: '09:00',
+      weekday_end: '18:00',
+      version: 1,
+      effective_from: eff,
+    });
+
+    const resolved = await calendarsService.resolve(
+      custIso.id,
+      stIso.id,
+      new Date('2026-06-01T00:00:00Z'),
+    );
+    expect(resolved).toMatchObject({
+      calendarId: calCust,
+      version: 1,
+      scope: 'CUSTOMER',
+      stationId: null,
+    });
+  });
+
+  it('supports running resolve inside an existing caller transaction (Item 8)', async () => {
+    const custTx = await insertTestCustomer(testApp.db, { name: 'Tx Resolve Bank' });
+    const eff = new Date('2026-02-01T00:00:00Z');
+
+    await testApp.db.transaction(async (tx) => {
+      const now = new Date();
+      const [inserted] = await tx
+        .insert(workCalendars)
+        .values({
+          customer_id: custTx.id,
+          station_id: null,
+          weekday_start: '07:45',
+          weekday_end: '16:45',
+          saturday_start: null,
+          saturday_end: null,
+          sunday_start: null,
+          sunday_end: null,
+          timezone: '+07:00',
+          version: 1,
+          effective_from: eff,
+          created_at: now,
+          created_by: null,
+          updated_at: now,
+          updated_by: null,
+        })
+        .returning({ id: workCalendars.id });
+
+      // Calling resolve with the open tx sees the uncommitted calendar inside this tx
+      const resolved = await calendarsService.resolve(
+        custTx.id,
+        null,
+        new Date('2026-03-01T00:00:00Z'),
+        tx,
+      );
+      expect(resolved).toMatchObject({
+        calendarId: inserted!.id,
+        version: 1,
+        scope: 'CUSTOMER',
+        stationId: null,
+        weekday: ['07:45', '16:45'],
+      });
+    });
+  });
+
   describe('Q7 parent-station climbing (MB -> HN -> HN-1; MN -> HCM)', () => {
     let mbId: number;
     let hnId: number;

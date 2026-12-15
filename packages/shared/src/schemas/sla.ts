@@ -28,8 +28,9 @@ function isValidYmd(value: string): boolean {
   return dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === m && dt.getUTCDate() === d;
 }
 
-function hasAtMostTwoDecimals(value: number): boolean {
-  return Math.abs(value * 100 - Math.round(value * 100)) < 1e-9;
+function isExactPositiveTwoDecimals(value: number): boolean {
+  const rounded = Math.round(value * 100) / 100;
+  return rounded === value && rounded > 0;
 }
 
 const requiredNormalizedText = (maxLen: number) =>
@@ -58,14 +59,17 @@ const commitmentHoursSchema = z
   .finite()
   .gt(0, 'Hours must be greater than 0')
   .lte(1000, 'Hours must not exceed 1000')
-  .refine(hasAtMostTwoDecimals, 'Hours must have at most 2 decimal places');
+  .refine(isExactPositiveTwoDecimals, 'Hours must be positive with at most 2 decimal places');
 
 const runningHoursPerDaySchema = z
   .number()
   .finite()
   .gt(0, 'Running hours per day must be greater than 0')
   .lte(24, 'Running hours per day must not exceed 24')
-  .refine(hasAtMostTwoDecimals, 'Running hours per day must have at most 2 decimal places');
+  .refine(
+    isExactPositiveTwoDecimals,
+    'Running hours per day must be positive with at most 2 decimal places',
+  );
 
 const positiveMinutesSchema = z.number().int().min(1).max(60_000);
 
@@ -83,7 +87,7 @@ export const slaCommitmentInputSchema = z.strictObject({
   response_hours: commitmentHoursSchema,
   handling_hours: commitmentHoursSchema,
   tat_hours: commitmentHoursSchema,
-  early_arrival_warn_minutes: positiveMinutesSchema.nullable().optional().default(null),
+  early_arrival_warn_minutes: positiveMinutesSchema.nullable(),
   base_version: baseVersionSchema,
 });
 
@@ -224,8 +228,8 @@ function validateCalendarHours(
 
 export const createCalendarSchema = z
   .strictObject({
-    customer_id: positiveIntId.nullable().optional().default(null),
-    station_id: positiveIntId.nullable().optional().default(null),
+    customer_id: positiveIntId.nullable(),
+    station_id: positiveIntId.nullable(),
     weekday_start: hhmmSchema,
     weekday_end: hhmmSchema,
     saturday_start: hhmmSchema.nullable(),

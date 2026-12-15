@@ -15,15 +15,18 @@ import { ApiError } from '../../common/errors.js';
 import type { WriteCaller } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
-import { acquireAdvisoryXactLock, extractRows, getPgError } from '../../db/pg-utils.js';
+import {
+  ADVISORY_LOCKS,
+  acquireAdvisoryXactLock,
+  extractRows,
+  getPgError,
+} from '../../db/pg-utils.js';
 import { auditDiff } from '../m1-platform/core/audit-diff.js';
 import { AuditService } from '../m1-platform/core/audit.service.js';
 import { ScopeService } from '../m1-platform/core/scope.service.js';
 import { StationsService } from '../m1-platform/stations.service.js';
 import { CustomersService } from '../m2-customers/customers.service.js';
 import { holidays, workCalendars } from './schema.js';
-
-const M4_CALENDAR_SCOPE_LOCK_NS = 2001;
 
 type WorkCalendarRow = typeof workCalendars.$inferSelect;
 type HolidayRow = typeof holidays.$inferSelect;
@@ -205,7 +208,7 @@ export class CalendarsService {
     stationId: number | null,
   ): Promise<WorkCalendarRow | null> {
     await acquireAdvisoryXactLock(tx, [
-      M4_CALENDAR_SCOPE_LOCK_NS,
+      ADVISORY_LOCKS.M4_CALENDAR_SCOPE_NS,
       scopeLockKey(customerId, stationId),
     ]);
 
@@ -345,8 +348,9 @@ export class CalendarsService {
       }
 
       const now = new Date();
-      const effectiveFrom =
-        input.effective_from !== undefined ? new Date(input.effective_from) : floorToSecond(now);
+      const effectiveFrom = floorToSecond(
+        input.effective_from !== undefined ? new Date(input.effective_from) : now,
+      );
 
       let created: WorkCalendarRow | undefined;
       try {
@@ -490,9 +494,13 @@ export class CalendarsService {
         targetHolidays = baseHolidays;
       }
 
+      const inputEffectiveFrom =
+        input.effective_from !== undefined
+          ? floorToSecond(new Date(input.effective_from))
+          : undefined;
       const effectiveUnchanged =
-        input.effective_from === undefined ||
-        new Date(input.effective_from).getTime() === latest.effective_from.getTime();
+        inputEffectiveFrom === undefined ||
+        inputEffectiveFrom.getTime() === floorToSecond(latest.effective_from).getTime();
 
       if (
         hoursEqual(input, latest) &&
@@ -503,8 +511,7 @@ export class CalendarsService {
       }
 
       const now = new Date();
-      const effectiveFrom =
-        input.effective_from !== undefined ? new Date(input.effective_from) : floorToSecond(now);
+      const effectiveFrom = inputEffectiveFrom ?? floorToSecond(now);
 
       let created: WorkCalendarRow | undefined;
       try {
@@ -603,9 +610,13 @@ export class CalendarsService {
         .orderBy(asc(holidays.date));
 
       const targetHolidays = sortHolidays(input.holidays);
+      const inputEffectiveFrom =
+        input.effective_from !== undefined
+          ? floorToSecond(new Date(input.effective_from))
+          : undefined;
       const effectiveUnchanged =
-        input.effective_from === undefined ||
-        new Date(input.effective_from).getTime() === latest.effective_from.getTime();
+        inputEffectiveFrom === undefined ||
+        inputEffectiveFrom.getTime() === floorToSecond(latest.effective_from).getTime();
 
       if (
         hoursEqual(baseRow, latest) &&
@@ -616,8 +627,7 @@ export class CalendarsService {
       }
 
       const now = new Date();
-      const effectiveFrom =
-        input.effective_from !== undefined ? new Date(input.effective_from) : floorToSecond(now);
+      const effectiveFrom = inputEffectiveFrom ?? floorToSecond(now);
 
       let created: WorkCalendarRow | undefined;
       try {
@@ -683,81 +693,92 @@ export class CalendarsService {
     });
   }
 
-  async resolve(
+  private async resolveInTx(
+    tx: Db,
     customerId: number | null,
     stationId: number | null,
     at: Date,
   ): Promise<ResolvedCalendar> {
-    return this.db.transaction(
-      async (tx) => {
-        const chain =
-          stationId === null
-            ? []
-            : [stationId, ...(await this.stationsService.ancestorIds(stationId, tx))];
+    const chain =
+      stationId === null
+        ? []
+        : [stationId, ...(await this.stationsService.ancestorIds(stationId, tx))];
 
-        const candidates: Array<{
-          scope: CalendarScope;
-          customerId: number | null;
-          stationId: number | null;
-        }> = [];
+    const candidates: Array<{
+      scope: CalendarScope;
+      customerId: number | null;
+      stationId: number | null;
+    }> = [];
 
-        if (customerId !== null) {
-          for (const s of chain) {
-            candidates.push({ scope: 'CUSTOMER_STATION', customerId, stationId: s });
-          }
-          candidates.push({ scope: 'CUSTOMER', customerId, stationId: null });
-        }
+    if (customerId !== null) {
+      for (const s of chain) {
+        candidates.push({ scope: 'CUSTOMER_STATION', customerId, stationId: s });
+      }
+      candidates.push({ scope: 'CUSTOMER', customerId, stationId: null });
+    }
 
-        for (const s of chain) {
-          candidates.push({ scope: 'STATION', customerId: null, stationId: s });
-        }
+    for (const s of chain) {
+      candidates.push({ scope: 'STATION', customerId: null, stationId: s });
+    }
 
-        candidates.push({ scope: 'DEFAULT', customerId: null, stationId: null });
+    candidates.push({ scope: 'DEFAULT', customerId: null, stationId: null });
 
-        for (const candidate of candidates) {
-          const [row] = await tx
-            .select()
-            .from(workCalendars)
-            .where(
-              and(
-                scopeWhere(candidate.customerId, candidate.stationId),
-                lte(workCalendars.effective_from, at),
-              ),
-            )
-            .orderBy(desc(workCalendars.effective_from), desc(workCalendars.version))
-            .limit(1);
+    for (const candidate of candidates) {
+      const [row] = await tx
+        .select()
+        .from(workCalendars)
+        .where(
+          and(
+            scopeWhere(candidate.customerId, candidate.stationId),
+            lte(workCalendars.effective_from, at),
+          ),
+        )
+        .orderBy(desc(workCalendars.effective_from), desc(workCalendars.version))
+        .limit(1);
 
-          if (!row) {
-            continue;
-          }
+      if (!row) {
+        continue;
+      }
 
-          const holidayRows = await tx
-            .select({ date: holidays.date })
-            .from(holidays)
-            .where(eq(holidays.calendar_id, row.id))
-            .orderBy(asc(holidays.date));
+      const holidayRows = await tx
+        .select({ date: holidays.date })
+        .from(holidays)
+        .where(eq(holidays.calendar_id, row.id))
+        .orderBy(asc(holidays.date));
 
-          return {
-            calendarId: row.id,
-            version: row.version,
-            scope: candidate.scope,
-            stationId: row.station_id,
-            weekday: [row.weekday_start, row.weekday_end],
-            saturday:
-              row.saturday_start !== null && row.saturday_end !== null
-                ? [row.saturday_start, row.saturday_end]
-                : null,
-            sunday:
-              row.sunday_start !== null && row.sunday_end !== null
-                ? [row.sunday_start, row.sunday_end]
-                : null,
-            holidays: holidayRows.map((h) => h.date),
-          };
-        }
+      return {
+        calendarId: row.id,
+        version: row.version,
+        scope: candidate.scope,
+        stationId: row.station_id,
+        weekday: [row.weekday_start, row.weekday_end],
+        saturday:
+          row.saturday_start !== null && row.saturday_end !== null
+            ? [row.saturday_start, row.saturday_end]
+            : null,
+        sunday:
+          row.sunday_start !== null && row.sunday_end !== null
+            ? [row.sunday_start, row.sunday_end]
+            : null,
+        holidays: holidayRows.map((h) => h.date),
+      };
+    }
 
-        throw new ApiError(500, 'INTERNAL_ERROR', 'Default work calendar not found');
-      },
-      { isolationLevel: 'repeatable read', accessMode: 'read only' },
-    );
+    throw new ApiError(500, 'INTERNAL_ERROR', 'Default work calendar not found');
+  }
+
+  async resolve(
+    customerId: number | null,
+    stationId: number | null,
+    at: Date,
+    tx?: Db,
+  ): Promise<ResolvedCalendar> {
+    if (tx !== undefined) {
+      return this.resolveInTx(tx, customerId, stationId, at);
+    }
+    return this.db.transaction((innerTx) => this.resolveInTx(innerTx, customerId, stationId, at), {
+      isolationLevel: 'repeatable read',
+      accessMode: 'read only',
+    });
   }
 }

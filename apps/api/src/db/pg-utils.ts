@@ -15,6 +15,8 @@ export const idParamSchema = z
 
 export const ADVISORY_LOCKS = {
   RBAC_ADMIN: [1001, 0] as const,
+  M4_CALENDAR_SCOPE_NS: 2001,
+  M4_SLA_CONFIG_NS: 2002,
 } as const;
 
 export const PG_LOCK_NOT_AVAILABLE_CODE = '55P03';

@@ -5,13 +5,11 @@ import { ApiError } from '../../common/errors.js';
 import type { WriteCaller } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
-import { acquireAdvisoryXactLock, getPgError } from '../../db/pg-utils.js';
+import { ADVISORY_LOCKS, acquireAdvisoryXactLock, getPgError } from '../../db/pg-utils.js';
 import { auditDiff } from '../m1-platform/core/audit-diff.js';
 import { AuditService } from '../m1-platform/core/audit.service.js';
 import { CustomersService } from '../m2-customers/customers.service.js';
 import { slaConfigs } from './schema.js';
-
-const M4_SLA_CONFIG_LOCK_NS = 2002;
 
 type SlaConfigRow = typeof slaConfigs.$inferSelect;
 
@@ -91,7 +89,7 @@ export class SlaConfigService {
       }
 
       // Serialize concurrent versioned writes for the same customer.
-      await acquireAdvisoryXactLock(tx, [M4_SLA_CONFIG_LOCK_NS, customerId]);
+      await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M4_SLA_CONFIG_NS, customerId]);
 
       const [latest] = await tx
         .select()

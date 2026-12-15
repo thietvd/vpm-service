@@ -126,6 +126,43 @@ describe('M4 Customer SLA Config (e2e)', { timeout: 20_000 }, () => {
     expect(dbV1?.subtract_pause).toBe(true);
     expect(dbV1?.running_hours_per_day).toBe(14.5);
 
+    // Verify audit_log rows for sla_config v1 and v2 (Item 7)
+    const cfgAuditRows = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(and(eq(auditLog.entity, 'sla_config'), eq(auditLog.entity_id, String(customerId))));
+    expect(cfgAuditRows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          entity: 'sla_config',
+          entity_id: String(customerId),
+          field: 'feedback_threshold_minutes',
+          old_value: null,
+          new_value: '45',
+          user_id: adminUser.id,
+          source: 'WEB',
+        }),
+        expect.objectContaining({
+          entity: 'sla_config',
+          entity_id: String(customerId),
+          field: 'feedback_threshold_minutes',
+          old_value: '45',
+          new_value: '60',
+          user_id: adminUser.id,
+          source: 'WEB',
+        }),
+        expect.objectContaining({
+          entity: 'sla_config',
+          entity_id: String(customerId),
+          field: 'rule_version',
+          old_value: '1',
+          new_value: '2',
+          user_id: adminUser.id,
+          source: 'WEB',
+        }),
+      ]),
+    );
+
     // 4. Stale base_version: 1 -> 409 STALE_VERSION
     const staleRes = await request(server)
       .put(`/api/v1/customers/${customerId}/sla-config`)
@@ -186,7 +223,50 @@ describe('M4 Customer SLA Config (e2e)', { timeout: 20_000 }, () => {
       });
     expect(notFoundPut.status).toBe(404);
 
-    // 7. COORD -> 403 on GET and PUT
+    // 7. Precision validation on running_hours_per_day: 1e-12 -> 400, 13.000000000001 -> 400, 13.25 -> 200 (Item 3)
+    const tinyRunningRes = await request(server)
+      .put(`/api/v1/customers/${customerId}/sla-config`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        feedback_threshold_minutes: 60,
+        early_arrival_warn_minutes: 180,
+        subtract_pause: false,
+        running_hours_per_day: 1e-12,
+        base_version: 2,
+      });
+    expect(tinyRunningRes.status).toBe(400);
+    expect((tinyRunningRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+
+    const extraPrecisionRunningRes = await request(server)
+      .put(`/api/v1/customers/${customerId}/sla-config`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        feedback_threshold_minutes: 60,
+        early_arrival_warn_minutes: 180,
+        subtract_pause: false,
+        running_hours_per_day: 13.000000000001,
+        base_version: 2,
+      });
+    expect(extraPrecisionRunningRes.status).toBe(400);
+    expect((extraPrecisionRunningRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+
+    const validDecimalRunningRes = await request(server)
+      .put(`/api/v1/customers/${customerId}/sla-config`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        feedback_threshold_minutes: 60,
+        early_arrival_warn_minutes: 180,
+        subtract_pause: false,
+        running_hours_per_day: 13.25,
+        base_version: 2,
+      });
+    expect(validDecimalRunningRes.status).toBe(200);
+    expect((validDecimalRunningRes.body as SlaConfigResponse).running_hours_per_day).toBe(13.25);
+
+    // 8. COORD -> 403 on GET and PUT
     const coordGet = await request(server)
       .get(`/api/v1/customers/${customerId}/sla-config`)
       .set('Cookie', coordUser.cookie);
@@ -201,7 +281,7 @@ describe('M4 Customer SLA Config (e2e)', { timeout: 20_000 }, () => {
         early_arrival_warn_minutes: 180,
         subtract_pause: false,
         running_hours_per_day: 13,
-        base_version: 2,
+        base_version: 3,
       });
     expect(coordPut.status).toBe(403);
   });
@@ -238,5 +318,13 @@ describe('M4 Customer SLA Config (e2e)', { timeout: 20_000 }, () => {
     expect([resA.status, resB.status].sort((a, b) => a - b)).toEqual([200, 409]);
     const loser = resA.status === 409 ? resA : resB;
     expect((loser.body as { code: string }).code).toBe('STALE_VERSION');
+
+    // Verify DB has exactly one version row after concurrent PUT (Item 10)
+    const rowsAfterRace = await testApp.db
+      .select()
+      .from(slaConfigs)
+      .where(eq(slaConfigs.customer_id, raceCust.id));
+    expect(rowsAfterRace).toHaveLength(1);
+    expect(rowsAfterRace[0]?.rule_version).toBe(1);
   });
 });

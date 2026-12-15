@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
@@ -181,20 +181,64 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     expect(holV2Get.status).toBe(200);
     expect((holV2Get.body as HolidayResponse[]).map((h) => h.date)).toEqual(['2027-01-01']);
 
-    // Verify DB immutability of v1 row and its holidays (Trap 7)
-    const [dbV1] = await testApp.db.select().from(workCalendars).where(eq(workCalendars.id, v1.id));
-    expect(dbV1?.version).toBe(1);
-    expect(dbV1?.weekday_start).toBe('08:00');
-    expect(dbV1?.weekday_end).toBe('17:30');
-    expect(dbV1?.saturday_start).toBe('08:00');
-    expect(dbV1?.saturday_end).toBe('12:00');
-    expect(dbV1?.sunday_start).toBeNull();
-    expect(dbV1?.sunday_end).toBeNull();
-    const dbV1Holidays = await testApp.db
+    // Verify DB immutability snapshot BEFORE creating v3/v4 (Item 6)
+    const [dbV1Before] = await testApp.db
+      .select()
+      .from(workCalendars)
+      .where(eq(workCalendars.id, v1.id));
+    const [dbV2Before] = await testApp.db
+      .select()
+      .from(workCalendars)
+      .where(eq(workCalendars.id, v2.id));
+    const dbV1HolidaysBefore = await testApp.db
       .select()
       .from(holidays)
       .where(eq(holidays.calendar_id, v1.id));
-    expect(dbV1Holidays).toHaveLength(0);
+    const dbV2HolidaysBefore = await testApp.db
+      .select()
+      .from(holidays)
+      .where(eq(holidays.calendar_id, v2.id))
+      .orderBy(asc(holidays.date));
+    expect(dbV1Before).toBeDefined();
+    expect(dbV2Before).toBeDefined();
+    expect(dbV1HolidaysBefore).toHaveLength(0);
+    expect(dbV2HolidaysBefore).toHaveLength(1);
+
+    // Verify audit_log rows for v1 create and v2 holiday update (Item 7)
+    const v1Audit = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(and(eq(auditLog.entity, 'work_calendar'), eq(auditLog.entity_id, String(v1.id))));
+    expect(v1Audit).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          entity: 'work_calendar',
+          entity_id: String(v1.id),
+          field: 'weekday_start',
+          old_value: null,
+          new_value: '08:00',
+          user_id: adminUser.id,
+          source: 'WEB',
+        }),
+      ]),
+    );
+    const v2Audit = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(and(eq(auditLog.entity, 'work_calendar'), eq(auditLog.entity_id, String(v2.id))));
+    expect(v2Audit).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          entity: 'work_calendar',
+          entity_id: String(v2.id),
+          field: 'version',
+          old_value: '1',
+          new_value: '2',
+          user_id: adminUser.id,
+          source: 'WEB',
+        }),
+      ]),
+    );
 
     // 5. Sending base_version: 1 again -> 409 STALE_VERSION
     const staleHolRes = await request(server)
@@ -290,6 +334,24 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     expect(resolved.weekday).toEqual(['08:15', '17:45']);
     expect(resolved.holidays).toEqual(['2027-01-01']);
 
+    // Re-read v1, v2, and v2 holidays from DB after v3/v4 and compare EVERY field (Item 6)
+    const [dbV1After] = await testApp.db
+      .select()
+      .from(workCalendars)
+      .where(eq(workCalendars.id, v1.id));
+    const [dbV2After] = await testApp.db
+      .select()
+      .from(workCalendars)
+      .where(eq(workCalendars.id, v2.id));
+    const dbV2HolidaysAfter = await testApp.db
+      .select()
+      .from(holidays)
+      .where(eq(holidays.calendar_id, v2.id))
+      .orderBy(asc(holidays.date));
+    expect(dbV1After).toEqual(dbV1Before);
+    expect(dbV2After).toEqual(dbV2Before);
+    expect(dbV2HolidaysAfter).toEqual(dbV2HolidaysBefore);
+
     // GET /sla/calendars/:id reads v2 accurately
     const getV2 = await request(server)
       .get(`/api/v1/sla/calendars/${v2.id}`)
@@ -352,6 +414,163 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
       .from(auditLog)
       .where(eq(auditLog.entity, 'work_calendar'));
     expect(auditAfterReordered.length).toBe(auditBeforeReordered.length);
+
+    // 8. Only changing effective_from (hours & holidays identical) -> creates v6 + audit; sending exact same effective_from -> no-op (Item 7)
+    const newEff = '2026-07-01T00:00:00+07:00';
+    const effOnlyRes = await request(server)
+      .put(`/api/v1/sla/calendars/${v5.id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        weekday_start: v5.weekday_start,
+        weekday_end: v5.weekday_end,
+        saturday_start: v5.saturday_start,
+        saturday_end: v5.saturday_end,
+        sunday_start: v5.sunday_start,
+        sunday_end: v5.sunday_end,
+        timezone: '+07:00',
+        effective_from: newEff,
+        base_version: 5,
+        holidays: [
+          { date: '2027-01-01', name: 'Tết Dương lịch' },
+          { date: '2027-04-30', name: 'Ngày Giải phóng' },
+        ],
+      });
+    expect(effOnlyRes.status).toBe(200);
+    const v6 = effOnlyRes.body as WorkCalendarResponse;
+    expect(v6.version).toBe(6);
+    expect(v6.effective_from).toBe(newEff);
+
+    const v6Audit = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(and(eq(auditLog.entity, 'work_calendar'), eq(auditLog.entity_id, String(v6.id))));
+    expect(v6Audit.length).toBeGreaterThan(0);
+
+    const auditBeforeSameEff = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.entity, 'work_calendar'));
+    const sameEffNoop = await request(server)
+      .put(`/api/v1/sla/calendars/${v6.id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        weekday_start: v6.weekday_start,
+        weekday_end: v6.weekday_end,
+        saturday_start: v6.saturday_start,
+        saturday_end: v6.saturday_end,
+        sunday_start: v6.sunday_start,
+        sunday_end: v6.sunday_end,
+        timezone: '+07:00',
+        effective_from: v6.effective_from,
+        base_version: 6,
+        holidays: [
+          { date: '2027-01-01', name: 'Tết Dương lịch' },
+          { date: '2027-04-30', name: 'Ngày Giải phóng' },
+        ],
+      });
+    expect(sameEffNoop.status).toBe(200);
+    expect((sameEffNoop.body as WorkCalendarResponse).version).toBe(6);
+    const auditAfterSameEff = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.entity, 'work_calendar'));
+    expect(auditAfterSameEff.length).toBe(auditBeforeSameEff.length);
+  });
+
+  it('truncates effective_from to whole seconds on POST, PUT /calendars, and PUT /holidays so round-trip is a no-op (Item 2)', async () => {
+    const server = testApp.app.getHttpServer();
+    const custSec = await insertTestCustomer(testApp.db, { name: 'Second Precision Bank' });
+
+    // POST with .500ms effective_from
+    const postRes = await request(server)
+      .post('/api/v1/sla/calendars')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        customer_id: custSec.id,
+        station_id: null,
+        weekday_start: '08:00',
+        weekday_end: '17:00',
+        saturday_start: null,
+        saturday_end: null,
+        sunday_start: null,
+        sunday_end: null,
+        timezone: '+07:00',
+        effective_from: '2026-03-01T08:00:00.500+07:00',
+        holidays: [{ date: '2026-05-01', name: 'Labor Day' }],
+      });
+    expect(postRes.status).toBe(201);
+    const v1 = postRes.body as WorkCalendarResponse;
+    expect(v1.effective_from).toBe('2026-03-01T08:00:00+07:00');
+
+    // PUT /sla/calendars/:id sending back the exact effective_from returned by API -> no-op
+    const auditBeforeCalPut = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.entity, 'work_calendar'));
+    const roundTripCal = await request(server)
+      .put(`/api/v1/sla/calendars/${v1.id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        weekday_start: '08:00',
+        weekday_end: '17:00',
+        saturday_start: null,
+        saturday_end: null,
+        sunday_start: null,
+        sunday_end: null,
+        timezone: '+07:00',
+        effective_from: v1.effective_from,
+        base_version: 1,
+        holidays: [{ date: '2026-05-01', name: 'Labor Day' }],
+      });
+    expect(roundTripCal.status).toBe(200);
+    expect((roundTripCal.body as WorkCalendarResponse).version).toBe(1);
+    const auditAfterCalPut = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.entity, 'work_calendar'));
+    expect(auditAfterCalPut.length).toBe(auditBeforeCalPut.length);
+
+    // PUT /sla/holidays with .750ms effective_from -> creates v2, then round-trip -> no-op
+    const holV2Res = await request(server)
+      .put('/api/v1/sla/holidays')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        calendar_id: v1.id,
+        base_version: 1,
+        effective_from: '2026-03-02T09:00:00.750+07:00',
+        holidays: [{ date: '2026-09-02', name: 'National Day' }],
+      });
+    expect(holV2Res.status).toBe(200);
+    const v2 = holV2Res.body as WorkCalendarResponse;
+    expect(v2.version).toBe(2);
+    expect(v2.effective_from).toBe('2026-03-02T09:00:00+07:00');
+
+    const auditBeforeHolPut = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.entity, 'work_calendar'));
+    const roundTripHol = await request(server)
+      .put('/api/v1/sla/holidays')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        calendar_id: v2.id,
+        base_version: 2,
+        effective_from: v2.effective_from,
+        holidays: [{ date: '2026-09-02', name: 'National Day' }],
+      });
+    expect(roundTripHol.status).toBe(200);
+    expect((roundTripHol.body as WorkCalendarResponse).version).toBe(2);
+    const auditAfterHolPut = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.entity, 'work_calendar'));
+    expect(auditAfterHolPut.length).toBe(auditBeforeHolPut.length);
   });
 
   it('validates HH:MM, paired weekend nulls, duplicate holidays, effective_from tz, 404 refs, and blocks COORD with 403', async () => {
@@ -426,6 +645,107 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
       timezone: '+07:00',
       holidays: [] as Array<{ date: string; name: string }>,
     };
+
+    // Missing customer_id or station_id on POST /sla/calendars -> 400 VALIDATION_FAILED (Item 1)
+    const missingCustomerId = {
+      station_id: stationHnId,
+      weekday_start: validBase.weekday_start,
+      weekday_end: validBase.weekday_end,
+      saturday_start: validBase.saturday_start,
+      saturday_end: validBase.saturday_end,
+      sunday_start: validBase.sunday_start,
+      sunday_end: validBase.sunday_end,
+      timezone: validBase.timezone,
+      holidays: validBase.holidays,
+    };
+    const missingCustRes = await request(server)
+      .post('/api/v1/sla/calendars')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send(missingCustomerId);
+    expect(missingCustRes.status).toBe(400);
+    expect((missingCustRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+
+    const missingStationId = {
+      customer_id: customerBId,
+      weekday_start: validBase.weekday_start,
+      weekday_end: validBase.weekday_end,
+      saturday_start: validBase.saturday_start,
+      saturday_end: validBase.saturday_end,
+      sunday_start: validBase.sunday_start,
+      sunday_end: validBase.sunday_end,
+      timezone: validBase.timezone,
+      holidays: validBase.holidays,
+    };
+    const missingStRes = await request(server)
+      .post('/api/v1/sla/calendars')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send(missingStationId);
+    expect(missingStRes.status).toBe(400);
+    expect((missingStRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+
+    // Explicit null customer_id with valid station_id -> 201 (Item 1)
+    const explicitNullCustRes = await request(server)
+      .post('/api/v1/sla/calendars')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({ ...validBase, customer_id: null, station_id: stationHnId });
+    expect(explicitNullCustRes.status).toBe(201);
+    const stationOnlyCal = explicitNullCustRes.body as WorkCalendarResponse;
+
+    // PUT /sla/calendars/:id changing customer_id or station_id -> 400 (Item 10)
+    const changeCustScopeRes = await request(server)
+      .put(`/api/v1/sla/calendars/${stationOnlyCal.id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        customer_id: customerBId,
+        station_id: stationHnId,
+        weekday_start: '08:30',
+        weekday_end: '18:00',
+        saturday_start: null,
+        saturday_end: null,
+        sunday_start: null,
+        sunday_end: null,
+        base_version: 1,
+      });
+    expect(changeCustScopeRes.status).toBe(400);
+    expect((changeCustScopeRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+
+    const changeStationScopeRes = await request(server)
+      .put(`/api/v1/sla/calendars/${stationOnlyCal.id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        customer_id: null,
+        station_id: null,
+        weekday_start: '08:30',
+        weekday_end: '18:00',
+        saturday_start: null,
+        saturday_end: null,
+        sunday_start: null,
+        sunday_end: null,
+        base_version: 1,
+      });
+    expect(changeStationScopeRes.status).toBe(400);
+    expect((changeStationScopeRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+
+    // PUT /sla/calendars/:id with non-existent id -> 404 (Item 10)
+    const putMissingCalRes = await request(server)
+      .put('/api/v1/sla/calendars/999999')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        weekday_start: '08:30',
+        weekday_end: '18:00',
+        saturday_start: null,
+        saturday_end: null,
+        sunday_start: null,
+        sunday_end: null,
+        base_version: 1,
+      });
+    expect(putMissingCalRes.status).toBe(404);
 
     // Half-null saturday -> 400
     expect(
@@ -637,6 +957,14 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     expect((loser.body as { code: string }).code).toBe('CONFLICT');
     const calId = (winner.body as WorkCalendarResponse).id;
 
+    // Verify DB has exactly one version row after concurrent POST (Item 10)
+    const rowsAfterPost = await testApp.db
+      .select()
+      .from(workCalendars)
+      .where(eq(workCalendars.customer_id, custRace.id));
+    expect(rowsAfterPost).toHaveLength(1);
+    expect(rowsAfterPost[0]?.version).toBe(1);
+
     // Two concurrent PUTs with base_version: 1 -> one 200, one 409 STALE_VERSION
     const [putA, putB] = await Promise.all([
       request(server)
@@ -672,5 +1000,12 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     expect([putA.status, putB.status].sort((a, b) => a - b)).toEqual([200, 409]);
     const putLoser = putA.status === 409 ? putA : putB;
     expect((putLoser.body as { code: string }).code).toBe('STALE_VERSION');
+
+    // Verify DB has exactly two versions (only one new version created) (Item 10)
+    const rowsAfterPut = await testApp.db
+      .select()
+      .from(workCalendars)
+      .where(eq(workCalendars.customer_id, custRace.id));
+    expect(rowsAfterPut.map((r) => r.version).sort((a, b) => a - b)).toEqual([1, 2]);
   });
 });
