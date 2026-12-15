@@ -206,6 +206,17 @@ test.describe('KTV mobile workflow (TK-06, TK-07)', () => {
     // Sign CUSTOMER (branch staff)
     await page.getByTestId('sign-btn-CUSTOMER').click();
     await expect(page.getByRole('dialog').getByText('Dữ liệu mẫu, chỉ vẽ nét thử')).toBeVisible();
+    // Chưa có chữ ký cán bộ: điền sẵn tên và SĐT người liên hệ của chính ticket này.
+    const contact = await page.evaluate(async () => {
+      const id = window.location.pathname.split('/').pop();
+      const res = await fetch(`/api/v1/tickets/${id}`, { credentials: 'include' });
+      const t = (await res.json()) as { contact_name: string | null; contact_phone: string | null };
+      return { name: t.contact_name, phone: t.contact_phone };
+    });
+    expect(contact.name).toBeTruthy();
+    expect(contact.phone).toBeTruthy();
+    await expect(page.getByLabel('Họ tên cán bộ chi nhánh')).toHaveValue(contact.name ?? '');
+    await expect(page.getByLabel('Số điện thoại (tùy chọn)')).toHaveValue(contact.phone ?? '');
     await page.getByLabel('Họ tên cán bộ chi nhánh').fill('Cán bộ giao dịch 01');
     await page.getByLabel('Chức danh').fill('Giao dịch viên');
     await drawSignatureOnCanvas(page);
@@ -351,7 +362,13 @@ test.describe('KTV mobile workflow (TK-06, TK-07)', () => {
     await expect(missingSigAlert).not.toContainText('Còn thiếu: .');
 
     await page.getByRole('button', { name: 'Đi tới ô ký' }).click();
-    await expect(page.getByText('Ký xác nhận – Cán bộ chi nhánh')).toBeVisible();
+    // Mở thẳng hộp ký của người còn thiếu (cán bộ chi nhánh), không chỉ cuộn tới khối chữ ký.
+    const signDialog = page.getByRole('dialog');
+    await expect(signDialog).toBeVisible();
+    await expect(
+      signDialog.getByRole('heading', { name: 'Ký xác nhận – Cán bộ chi nhánh' }),
+    ).toBeVisible();
+    await expect(signDialog.getByLabel('Họ tên cán bộ chi nhánh')).toBeVisible();
   });
 
   for (const [status, code] of [

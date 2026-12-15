@@ -400,9 +400,14 @@ export function MyTicketDetailPage() {
       const existingCustomerSign = ticket.signs.find(
         (s) => s.stage === 'SOLVED' && s.signer_type === 'CUSTOMER' && s.invalidated_at === null,
       );
-      setSignerName(existingCustomerSign?.signer_name ?? '');
+      // Chưa có chữ ký cán bộ: điền sẵn người liên hệ của ticket (thường là người ký tại chi nhánh).
+      setSignerName(existingCustomerSign?.signer_name ?? ticket.contact_name ?? '');
       setSignerPosition(existingCustomerSign?.signer_position ?? '');
-      setSignerPhone(existingCustomerSign?.signer_phone ?? t('demo:phone', { defaultValue: '' }));
+      setSignerPhone(
+        existingCustomerSign?.signer_phone ??
+          ticket.contact_phone ??
+          t('demo:phone', { defaultValue: '' }),
+      );
     }
     setSignModalSigner(signerType);
     setSignModalOpen(true);
