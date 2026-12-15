@@ -127,7 +127,7 @@ Trang mặc định sau đăng nhập: `ADMIN`, `COORD` → `/`; `ENG`, `TEAM_LE
 
 | # | Câu hỏi | Ảnh hưởng |
 |---|---|---|
-| W-Q1 | Danh sách email được mở link bản mẫu (Cloudflare Access) | Chỉ ảnh hưởng bước triển khai sau Task 6, không chặn task nào |
+| W-Q1 | Danh sách email được mở link bản mẫu (Cloudflare Access) | **Đã chốt 15/12/2026:** để công khai cho team xem, không bật Access (Zero Trust đòi chọn gói). Bản mẫu chỉ có dữ liệu tự dựng, giữ `noindex`. Cách đưa lên ghi ở `apps/web/README.md`. |
 | W-Q2 | Mục 5.8, ô "Hôm nay" tính "Đã xong" từ lúc KTV hoàn tất hay khi ticket thành `SUCCESS`? Xếp `APPROVAL` và `DISCARD` vào đâu? | Task 3–4 dùng nhãn trạng thái cụ thể và bộ lọc ghi dưới widget, chưa gộp thành chỉ tiêu này. Chốt trước dashboard thật. |
 | W-Q3 | Khi khách hàng chưa có `signature_stage` (đợt 1.2 Task 5 cho phép `null`), xử lý ticket thế nào trước khi có cấu hình ký? | Ba khách hàng mẫu đều có cấu hình. Task 2–3 không đặt kiểu ký mặc định. Cần chốt trước khi nối M5 thật. |
 | W-Q4 | APP-02 dùng giờ hẹn nào để xếp việc nếu có cả SLM và CIT khác nhau? Việc không có hẹn xếp ở đâu? | Task 3–5 dùng dữ liệu có tối đa một giờ hẹn, kiểm riêng thứ tự các việc có hẹn và các việc không có hẹn. Chốt trước khi áp dụng ưu tiên nghiệp vụ. |
@@ -647,7 +647,7 @@ PR riêng, chủ dự án gộp. Task 1 bắt đầu khi PR này đã gộp.
 - Luồng trọn vẹn Playwright qua.
 - Bản build thường không chứa mã giả lập (Điểm 1).
 - Trưởng nhóm đã đi luồng bằng tay ở 1440×900 và 390×844, gửi ảnh cho chủ dự án.
-- Sau khi chủ dự án đồng ý và đưa danh sách email (W-Q1): bản mẫu lên Cloudflare Pages có khóa Access. Việc này không chặn việc gộp các task.
+- ~~Sau khi chủ dự án đồng ý và đưa danh sách email (W-Q1): bản mẫu lên Cloudflare Pages có khóa Access.~~ Đổi theo W-Q1 (15/12/2026): bản mẫu đã lên https://vpm-service.pages.dev, để công khai, không bật Access. Build từ `main` sau PR #70, đưa lên bằng wrangler.
 
 ## Để lại cho đợt sau
 
