@@ -42,7 +42,7 @@ describe('M2 Customer Contacts (e2e)', { timeout: 15_000 }, () => {
       .post('/api/v1/customers')
       .set('Cookie', adminUser.cookie)
       .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({ name: 'Bank Alpha', register_address: '1 Street A' });
+      .send({ name: 'Bank Alpha', register_address: '1 Street A', email: 'alpha@example.com' });
     customerAId = (resA.body as { id: number }).id;
 
     const resB = await request(server)
@@ -163,5 +163,69 @@ describe('M2 Customer Contacts (e2e)', { timeout: 15_000 }, () => {
     expect(await contactsService.belongTo([contact.id], customerAId)).toBe(true);
     expect(await contactsService.belongTo([contact.id], customerBId)).toBe(false);
     expect(await contactsService.belongTo([], customerAId)).toBe(true);
+
+    // Audit masking for custom role with audit.view but WITHOUT customer.view
+    const roleRes = await request(server)
+      .post('/api/v1/roles')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        code: 'AUDIT_ONLY',
+        name_vi: 'Chỉ xem nhật ký',
+        name_en: 'Audit Only',
+        permissions: ['audit.view'],
+      });
+    expect(roleRes.status).toBe(201);
+
+    const auditOnlyUser = await createAndLoginUser(testApp.db, server, {
+      username: 'm2.contact.auditonly',
+      full_name: 'Audit Only User',
+      roleCodes: ['AUDIT_ONLY'],
+      all_stations: true,
+    });
+
+    const auditOnlyContact = await request(server)
+      .get(`/api/v1/audit?entity=contact&entity_id=${contact.id}`)
+      .set('Cookie', auditOnlyUser.cookie);
+    expect(auditOnlyContact.status).toBe(200);
+    const auditOnlyContactItems = (
+      auditOnlyContact.body as { items: Array<{ field: string; new_value: string | null }> }
+    ).items;
+    expect(auditOnlyContactItems.find((i) => i.field === 'mobile_phone')?.new_value).toBe('***');
+    expect(auditOnlyContactItems.find((i) => i.field === 'office_phone')?.new_value).toBe('***');
+    expect(auditOnlyContactItems.find((i) => i.field === 'email')?.new_value).toBe('***');
+    expect(auditOnlyContactItems.find((i) => i.field === 'name')?.new_value).toBe('Tran Thi B');
+
+    const auditOnlyCustomer = await request(server)
+      .get(`/api/v1/audit?entity=customer&entity_id=${customerAId}`)
+      .set('Cookie', auditOnlyUser.cookie);
+    expect(auditOnlyCustomer.status).toBe(200);
+    const auditOnlyCustItems = (
+      auditOnlyCustomer.body as { items: Array<{ field: string; new_value: string | null }> }
+    ).items;
+    expect(auditOnlyCustItems.find((i) => i.field === 'email')?.new_value).toBe('***');
+    expect(auditOnlyCustItems.find((i) => i.field === 'name')?.new_value).toBe('Bank Alpha');
+
+    // COORD and ADMIN (have customer.view) see real values
+    for (const permitted of [coordUser, adminUser]) {
+      const contactAuditRes = await request(server)
+        .get(`/api/v1/audit?entity=contact&entity_id=${contact.id}`)
+        .set('Cookie', permitted.cookie);
+      expect(contactAuditRes.status).toBe(200);
+      const items = (
+        contactAuditRes.body as { items: Array<{ field: string; new_value: string | null }> }
+      ).items;
+      expect(items.find((i) => i.field === 'mobile_phone')?.new_value).toBe('0900 000 123');
+      expect(items.find((i) => i.field === 'email')?.new_value).toBe('tranthib@example.com');
+
+      const custAuditRes = await request(server)
+        .get(`/api/v1/audit?entity=customer&entity_id=${customerAId}`)
+        .set('Cookie', permitted.cookie);
+      expect(custAuditRes.status).toBe(200);
+      const custItems = (
+        custAuditRes.body as { items: Array<{ field: string; new_value: string | null }> }
+      ).items;
+      expect(custItems.find((i) => i.field === 'email')?.new_value).toBe('alpha@example.com');
+    }
   });
 });

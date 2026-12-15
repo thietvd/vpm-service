@@ -43,6 +43,7 @@ export class AuditController {
         }
 
         const canViewEquipmentSensitive = callerPerms.includes('equipment.view_sensitive');
+        const canViewCustomer = callerPerms.includes('customer.view');
         const canManageCustomer = callerPerms.includes('customer.manage');
         const canManageUser = callerPerms.includes('user.manage');
 
@@ -88,6 +89,14 @@ export class AuditController {
         }
         if (!canManageCustomer) {
           maskClauses.push(sql`(${auditLog.entity} = 'customer_config')`);
+        }
+        if (!canViewCustomer) {
+          maskClauses.push(
+            sql`(${auditLog.entity} = 'contact' AND ${auditLog.field} IN ('mobile_phone', 'office_phone', 'home_phone', 'email'))`,
+          );
+          maskClauses.push(
+            sql`(${auditLog.entity} = 'customer' AND ${auditLog.field} IN ('email'))`,
+          );
         }
         if (!canManageUser) {
           maskClauses.push(

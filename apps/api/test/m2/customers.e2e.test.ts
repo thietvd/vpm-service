@@ -140,6 +140,26 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
     expect(wildcardRes.status).toBe(200);
     expect((wildcardRes.body as { total: number }).total).toBe(0);
 
+    // Search q=_ must match ONLY a customer whose name contains a literal underscore
+    const underscoreCustRes = await request(server)
+      .post('/api/v1/customers')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        name: 'Bank_Literal_Underscore',
+        register_address: '300 Duong C',
+      });
+    expect(underscoreCustRes.status).toBe(201);
+    const underscoreCustId = (underscoreCustRes.body as { id: number }).id;
+
+    const underscoreSearch = await request(server)
+      .get('/api/v1/customers?q=_')
+      .set('Cookie', adminUser.cookie);
+    expect(underscoreSearch.status).toBe(200);
+    const underscoreBody = underscoreSearch.body as { total: number; items: Array<{ id: number }> };
+    expect(underscoreBody.total).toBe(1);
+    expect(underscoreBody.items[0]?.id).toBe(underscoreCustId);
+
     // Filter active=false
     const inactiveRes = await request(server)
       .get('/api/v1/customers?active=false')
@@ -180,6 +200,38 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
 
     const engList = await request(server).get('/api/v1/customers').set('Cookie', engUser.cookie);
     expect(engList.status).toBe(403);
+
+    // CUSTOMER_SIGNER gets 403 on customer, branch, and contact read endpoints
+    const signerUser = await createAndLoginUser(testApp.db, server, {
+      username: 'm2.cust.signer',
+      full_name: 'Signer M2',
+      customer_id: customerId,
+      roleCodes: ['CUSTOMER_SIGNER'],
+    });
+    expect(
+      (await request(server).get('/api/v1/customers').set('Cookie', signerUser.cookie)).status,
+    ).toBe(403);
+    expect(
+      (
+        await request(server)
+          .get(`/api/v1/customers/${customerId}`)
+          .set('Cookie', signerUser.cookie)
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await request(server)
+          .get(`/api/v1/customers/${customerId}/branches`)
+          .set('Cookie', signerUser.cookie)
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await request(server)
+          .get(`/api/v1/customers/${customerId}/contacts`)
+          .set('Cookie', signerUser.cookie)
+      ).status,
+    ).toBe(403);
   });
 
   it('updates customer and writes diff audit_log', async () => {

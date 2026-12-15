@@ -163,5 +163,73 @@ describe('M2 CUSTOMER_SIGNER user_branch integration (e2e)', { timeout: 15_000 }
       });
     expect(nonSignerBranch.status).toBe(422);
     expect((nonSignerBranch.body as { code: string }).code).toBe('CUSTOMER_ONLY_FOR_SIGNER');
+
+    // Non-signer sending empty branch_ids: [] on POST -> 422 CUSTOMER_ONLY_FOR_SIGNER
+    const nonSignerEmptyBranchPost = await request(server)
+      .post('/api/v1/users')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        username: 'coord.with.empty.branch',
+        full_name: 'Coord With Empty Branch',
+        role_codes: ['COORD'],
+        station_ids: [hnId],
+        all_stations: false,
+        branch_ids: [],
+      });
+    expect(nonSignerEmptyBranchPost.status).toBe(422);
+    expect((nonSignerEmptyBranchPost.body as { code: string }).code).toBe(
+      'CUSTOMER_ONLY_FOR_SIGNER',
+    );
+
+    // Create valid COORD, then PUT with branch_ids: [] -> 422 CUSTOMER_ONLY_FOR_SIGNER
+    const validCoordRes = await request(server)
+      .post('/api/v1/users')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        username: 'coord.valid.put.check',
+        full_name: 'Coord Valid',
+        role_codes: ['COORD'],
+        station_ids: [hnId],
+        all_stations: false,
+      });
+    expect(validCoordRes.status).toBe(201);
+    const validCoordId = (validCoordRes.body as { user: { id: number } }).user.id;
+
+    const nonSignerEmptyBranchPut = await request(server)
+      .put(`/api/v1/users/${validCoordId}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        full_name: 'Coord Valid',
+        locale: 'vi',
+        role_codes: ['COORD'],
+        station_ids: [hnId],
+        all_stations: false,
+        locked: false,
+        branch_ids: [],
+      });
+    expect(nonSignerEmptyBranchPut.status).toBe(422);
+    expect((nonSignerEmptyBranchPut.body as { code: string }).code).toBe(
+      'CUSTOMER_ONLY_FOR_SIGNER',
+    );
+
+    // Signer sending branch_ids: [] is still valid (means all branches of customer)
+    const signerEmptyBranches = await request(server)
+      .post('/api/v1/users')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        username: 'signer.all.branches',
+        full_name: 'Signer All Branches',
+        role_codes: ['CUSTOMER_SIGNER'],
+        customer_id: customerAId,
+        branch_ids: [],
+      });
+    expect(signerEmptyBranches.status).toBe(201);
+    expect(
+      (signerEmptyBranches.body as { user: { branch_ids: number[] } }).user.branch_ids,
+    ).toEqual([]);
   });
 });

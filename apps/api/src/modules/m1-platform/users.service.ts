@@ -99,7 +99,7 @@ function validateUserRules(
   stationIds: readonly number[],
   allStations: boolean,
   customerId: number | null,
-  branchIds: readonly number[],
+  branchIdsProvided: boolean,
 ): void {
   const hasSigner = roleCodes.includes('CUSTOMER_SIGNER');
   if (!hasSigner && !allStations && stationIds.length === 0) {
@@ -126,7 +126,7 @@ function validateUserRules(
       'CUSTOMER_SIGNER cannot have stations or all_stations',
     );
   }
-  if (!hasSigner && (customerId !== null || branchIds.length > 0)) {
+  if (!hasSigner && (customerId !== null || branchIdsProvided)) {
     throw new ApiError(
       422,
       'CUSTOMER_ONLY_FOR_SIGNER',
@@ -758,10 +758,17 @@ export class UsersService {
       new Set(input.role_codes.map((c) => c.normalize('NFC').trim())),
     ).sort();
     const stationIds = Array.from(new Set(input.station_ids)).sort((a, b) => a - b);
+    const branchIdsProvided = input.branch_ids !== undefined;
     const branchIds = Array.from(new Set(input.branch_ids ?? [])).sort((a, b) => a - b);
     const teamId = input.team_id ?? null;
 
-    validateUserRules(roleCodes, stationIds, input.all_stations, input.customer_id, branchIds);
+    validateUserRules(
+      roleCodes,
+      stationIds,
+      input.all_stations,
+      input.customer_id,
+      branchIdsProvided,
+    );
 
     // A5: Pre-check permissions, role subset (A2), and station scope BEFORE consuming an Argon2 slot.
     await this.db.transaction(
@@ -973,17 +980,17 @@ export class UsersService {
       new Set(input.role_codes.map((c) => c.normalize('NFC').trim())),
     ).sort();
     const stationIds = Array.from(new Set(input.station_ids)).sort((a, b) => a - b);
-    const explicitBranchIds =
-      input.branch_ids !== undefined
-        ? Array.from(new Set(input.branch_ids)).sort((a, b) => a - b)
-        : undefined;
+    const branchIdsProvided = input.branch_ids !== undefined;
+    const explicitBranchIds = branchIdsProvided
+      ? Array.from(new Set(input.branch_ids)).sort((a, b) => a - b)
+      : undefined;
 
     validateUserRules(
       roleCodes,
       stationIds,
       input.all_stations,
       input.customer_id,
-      explicitBranchIds ?? [],
+      branchIdsProvided,
     );
 
     return this.callerVerification.runAdminTx(this.db, async (tx) => {
