@@ -69,6 +69,16 @@ function isRecoverableStatus(error: unknown): boolean {
   );
 }
 
+function isUncertainWriteError(error: unknown): boolean {
+  if (error instanceof ApiRequestError) {
+    return error.status === 408 || (error.status >= 500 && error.status < 600);
+  }
+  return (
+    error instanceof TypeError ||
+    (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError'))
+  );
+}
+
 function isTemporaryReloadError(error: Error): boolean {
   if (error instanceof ApiRequestError) {
     return error.status === 408 || (error.status >= 500 && error.status < 600);
@@ -187,7 +197,8 @@ export function BankSignDetailPage() {
   const [rejectFieldError, setRejectFieldError] = useState<string | null>(null);
   const [rejectBannerError, setRejectBannerError] = useState<ActionErrorState | null>(null);
 
-  const idempotencyKeyRef = useRef<string | null>(null);
+  // Bind each Idempotency-Key strictly to the exact serialized SignBankInput payload (including path_d)
+  const lastSubmissionRef = useRef<{ payloadKey: string; idempotencyKey: string } | null>(null);
 
   const satisfactionOptions = useMemo(
     () =>
@@ -444,8 +455,12 @@ export function BankSignDetailPage() {
       customer_review_comment: commentTrim.length > 0 ? commentTrim : null,
     };
 
-    const idempotencyKey = idempotencyKeyRef.current ?? crypto.randomUUID();
-    idempotencyKeyRef.current = idempotencyKey;
+    const payloadKey = JSON.stringify(input);
+    const idempotencyKey =
+      lastSubmissionRef.current?.payloadKey === payloadKey
+        ? lastSubmissionRef.current.idempotencyKey
+        : crypto.randomUUID();
+    lastSubmissionRef.current = { payloadKey, idempotencyKey };
 
     setActionLocked(true);
     try {
@@ -454,7 +469,7 @@ export function BankSignDetailPage() {
         input,
         idempotencyKey,
       });
-      idempotencyKeyRef.current = null;
+      lastSubmissionRef.current = null;
       setSignModalOpened(false);
       setCompletedView(updated);
       notifyDemoAction({
@@ -463,7 +478,10 @@ export function BankSignDetailPage() {
         ticket_no: updated.ticket_no,
       });
     } catch (err: unknown) {
-      setActionLocked(false);
+      // Keep actionLocked=true when write outcome is uncertain (network/timeout/5xx) so GET never fires 404 and kills the signing session
+      if (!isUncertainWriteError(err)) {
+        setActionLocked(false);
+      }
       if (err instanceof ApiRequestError && err.code === 'VALIDATION_FAILED') {
         const issues = err.details?.['issues'];
         const outerErrors: Record<string, string> = {};
@@ -486,15 +504,14 @@ export function BankSignDetailPage() {
 
         setFieldErrors(outerErrors);
         if (hasPadOrUnknownIssue) {
-          // Keep SignaturePad modal open so drawn strokes and idempotencyKey are preserved for retry
+          // Keep SignaturePad modal open so drawn strokes and payload-bound key are preserved
           setSignModalError({ message: t('errors:VALIDATION_FAILED'), recoverable: false });
         } else {
-          // Only outer form fields failed: close modal so user can fix them
+          // Only outer form fields failed: close modal (keepMounted preserves strokes) so user can fix fields
           setSignModalOpened(false);
-          idempotencyKeyRef.current = null;
         }
       } else {
-        // Keep SignaturePad modal open so strokes & idempotencyKey are preserved for immediate retry
+        // Keep SignaturePad modal open so strokes & payload-bound key are preserved for immediate retry
         setSignModalError(formatApiError(err));
       }
     }
@@ -530,7 +547,9 @@ export function BankSignDetailPage() {
         });
       }
     } catch (err: unknown) {
-      setActionLocked(false);
+      if (!isUncertainWriteError(err)) {
+        setActionLocked(false);
+      }
       if (err instanceof ApiRequestError && err.code === 'VALIDATION_FAILED') {
         const issues = err.details?.['issues'];
         let hasCommentError = false;
@@ -890,7 +909,6 @@ export function BankSignDetailPage() {
                     styles={inputStyles}
                     onChange={(event) => {
                       setSignerName(event.currentTarget.value);
-                      idempotencyKeyRef.current = null;
                       setFieldErrors((prev) => {
                         const next = { ...prev };
                         delete next['signer_name'];
@@ -909,7 +927,6 @@ export function BankSignDetailPage() {
                     styles={inputStyles}
                     onChange={(event) => {
                       setSignerPosition(event.currentTarget.value);
-                      idempotencyKeyRef.current = null;
                       setFieldErrors((prev) => {
                         const next = { ...prev };
                         delete next['signer_position'];
@@ -928,7 +945,6 @@ export function BankSignDetailPage() {
                     styles={inputStyles}
                     onChange={(event) => {
                       setSignerPhone(event.currentTarget.value);
-                      idempotencyKeyRef.current = null;
                       setFieldErrors((prev) => {
                         const next = { ...prev };
                         delete next['signer_phone'];
@@ -952,7 +968,6 @@ export function BankSignDetailPage() {
                           onClick={(event) => {
                             event.stopPropagation();
                             setSatisfaction(null);
-                            idempotencyKeyRef.current = null;
                           }}
                           style={{
                             minWidth: tokens.spacing['touch-target'],
@@ -972,7 +987,6 @@ export function BankSignDetailPage() {
                     styles={inputStyles}
                     onChange={(val) => {
                       setSatisfaction(val);
-                      idempotencyKeyRef.current = null;
                     }}
                   />
 
@@ -991,7 +1005,6 @@ export function BankSignDetailPage() {
                     }}
                     onChange={(event) => {
                       setCustomerComment(event.currentTarget.value);
-                      idempotencyKeyRef.current = null;
                       setFieldErrors((prev) => {
                         const next = { ...prev };
                         delete next['customer_review_comment'];
@@ -1048,9 +1061,10 @@ export function BankSignDetailPage() {
           </Card>
         ) : null}
 
-        {/* SignaturePad Modal */}
+        {/* SignaturePad Modal (keepMounted preserves drawn strokes across outer-field fixes & reload) */}
         <Modal
           opened={signModalOpened}
+          keepMounted
           fullScreen={Boolean(isMobile)}
           size="lg"
           radius={isMobile ? 0 : 'lg'}
@@ -1083,6 +1097,7 @@ export function BankSignDetailPage() {
                 onReload={() => {
                   setSignModalOpened(false);
                   setSignModalError(null);
+                  setActionLocked(false);
                   void refetch();
                 }}
                 reloadLabel={t('bank:detail.reload')}
@@ -1091,6 +1106,7 @@ export function BankSignDetailPage() {
             ) : null}
 
             <SignaturePad
+              key={ticket.id}
               submitting={signMutation.isPending}
               onCancel={() => {
                 if (!signMutation.isPending) {
@@ -1137,6 +1153,7 @@ export function BankSignDetailPage() {
                 onReload={() => {
                   setRejectModalOpened(false);
                   setRejectBannerError(null);
+                  setActionLocked(false);
                   void refetch();
                 }}
                 reloadLabel={t('bank:detail.reload')}

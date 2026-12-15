@@ -96,6 +96,7 @@ export function BankSignListPage() {
                       textDecoration: 'none',
                       color: tokens.colors.text,
                       display: 'block',
+                      overflow: 'hidden',
                     }}
                   >
                     <Group justify="space-between" align="flex-start" wrap="nowrap" gap="sm">
@@ -107,6 +108,7 @@ export function BankSignListPage() {
                             c={tokens.colors.text}
                             style={{
                               fontFeatureSettings: tokens.typography['data-md'].fontFeature,
+                              overflowWrap: 'anywhere',
                             }}
                           >
                             {item.ticket_no}
@@ -118,6 +120,7 @@ export function BankSignListPage() {
                           size="md"
                           fw={tokens.typography['label-md'].fontWeight}
                           c={tokens.colors.text}
+                          style={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}
                         >
                           {item.branch_name}
                         </Text>
@@ -125,7 +128,11 @@ export function BankSignListPage() {
                         <Text
                           size="sm"
                           c={tokens.colors.muted}
-                          style={{ fontFamily: tokens.typography['code-sm'].fontFamily }}
+                          style={{
+                            fontFamily: tokens.typography['code-sm'].fontFamily,
+                            overflowWrap: 'anywhere',
+                            wordBreak: 'break-word',
+                          }}
                         >
                           {[item.serial_no, item.terminal_no].filter(Boolean).join(' · ')}
                         </Text>
@@ -135,6 +142,7 @@ export function BankSignListPage() {
                           c={tokens.colors.muted}
                           style={{
                             fontFeatureSettings: tokens.typography['data-md'].fontFeature,
+                            overflowWrap: 'anywhere',
                           }}
                         >
                           {t('bank:list.callInLabel')}

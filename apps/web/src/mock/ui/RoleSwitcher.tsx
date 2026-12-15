@@ -13,7 +13,9 @@ export default function RoleSwitcher() {
   const { t } = useTranslation(['demo', 'errors']);
   const { me } = useSession();
   const { switchRole, isSwitching } = useDemoSession();
-  const isCompact = useMediaQuery('(max-width: 47.99em)');
+  const isCompact = useMediaQuery('(max-width: 47.99em)', undefined, {
+    getInitialValueInEffect: false,
+  });
 
   if (!me) {
     return null;
@@ -32,7 +34,7 @@ export default function RoleSwitcher() {
   };
 
   return (
-    <Menu shadow="md" width={280} position="bottom-end">
+    <Menu shadow="md" width={260} position="bottom-end" transitionProps={{ duration: 0 }}>
       <Menu.Target>
         {isCompact ? (
           <ActionIcon

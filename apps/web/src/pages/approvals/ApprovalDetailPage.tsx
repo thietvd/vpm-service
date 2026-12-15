@@ -1,6 +1,5 @@
 import {
   Alert,
-  Box,
   Button,
   Card,
   Group,
@@ -160,7 +159,7 @@ export function ApprovalDetailPage() {
   const saveReviewMutation = useSaveReviewComment();
 
   const [visibleTicketId, setVisibleTicketId] = useState<number | null>(null);
-  const [syncedReviewTicketId, setSyncedReviewTicketId] = useState<number | null>(null);
+  const [syncedDraftTicketId, setSyncedDraftTicketId] = useState<number | null>(null);
   const [internalReview, setInternalReview] = useState('');
   const [reviewFieldError, setReviewFieldError] = useState<string | null>(null);
   const [reviewBannerError, setReviewBannerError] = useState<ActionErrorState | null>(null);
@@ -245,12 +244,20 @@ export function ApprovalDetailPage() {
     );
   }
 
-  // Sync initial internal review comment once when opening a ticket
-  if (syncedReviewTicketId !== ticket.id) {
-    setSyncedReviewTicketId(ticket.id);
+  // Sync initial drafts once when opening a different ticket; preserve drafts across Reload and reopen
+  if (syncedDraftTicketId !== ticket.id) {
+    setSyncedDraftTicketId(ticket.id);
     setInternalReview(ticket.review_comment ?? '');
     setReviewFieldError(null);
     setReviewBannerError(null);
+    setSatisfaction(ticket.satisfaction !== null ? String(ticket.satisfaction) : null);
+    setCustomerComment(ticket.customer_review_comment ?? '');
+    setApproveReviewComment(ticket.review_comment ?? '');
+    setApproveFieldErrors({});
+    setApproveBannerError(null);
+    setRejectReason('');
+    setRejectFieldError(null);
+    setRejectBannerError(null);
   }
 
   const ruleTicket: RuleTicket = {
@@ -390,9 +397,6 @@ export function ApprovalDetailPage() {
   };
 
   const openApproveModal = () => {
-    setSatisfaction(ticket.satisfaction !== null ? String(ticket.satisfaction) : null);
-    setCustomerComment(ticket.customer_review_comment ?? '');
-    setApproveReviewComment(ticket.review_comment ?? '');
     setApproveFieldErrors({});
     setApproveBannerError(null);
     setApproveOpened(true);
@@ -442,7 +446,6 @@ export function ApprovalDetailPage() {
   };
 
   const openRejectModal = () => {
-    setRejectReason('');
     setRejectFieldError(null);
     setRejectBannerError(null);
     setRejectOpened(true);
@@ -657,11 +660,7 @@ export function ApprovalDetailPage() {
       </DetailSection>
 
       <DetailSection title={t('coord:detail.blocks.history')} testId="detail-block-8">
-        <Box style={{ overflowX: 'auto' }}>
-          <Box style={{ minWidth: 1120 }}>
-            <TicketHistory history={ticket.history} />
-          </Box>
-        </Box>
+        <TicketHistory history={ticket.history} />
       </DetailSection>
 
       <DetailSection title={t('coord:detail.blocks.logs')} testId="detail-block-9">
