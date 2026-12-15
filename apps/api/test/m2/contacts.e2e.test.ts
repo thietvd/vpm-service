@@ -243,6 +243,13 @@ describe('M2 Customer Contacts (e2e)', { timeout: 15_000 }, () => {
       expect(updateRow, `expected masked update row for ${field}`).toBeDefined();
       expect(updateRow?.old_value).toBe('***');
       expect(updateRow?.new_value).toBe('***');
+
+      // Dòng tạo liên hệ (old_value null) cũng không được lộ giá trị mới.
+      const createRow = auditOnlyContactItems.find(
+        (i) => i.field === field && i.old_value === null,
+      );
+      expect(createRow, `expected masked create row for ${field}`).toBeDefined();
+      expect(createRow?.new_value).toBe('***');
     }
     expect(auditOnlyContactItems.find((i) => i.field === 'name')?.new_value).toBe('Tran Thi B');
 
