@@ -1,0 +1,222 @@
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { build, createServer } from 'vite';
+import { describe, expect, it } from 'vitest';
+import { publicDemoPlugin } from '../vite.config';
+
+const webRoot = path.resolve(import.meta.dirname, '..');
+const samplePhotos = ['mau/anh-1.webp', 'mau/anh-2.webp', 'mau/anh-3.webp', 'mau/anh-4.webp'];
+
+function collectFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...collectFiles(full));
+    } else if (entry.isFile()) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+function expectDemoAssets(sourceDir: string, outDir: string, photos: string[]) {
+  const expected = ['mockServiceWorker.js', ...photos];
+  const copied = collectFiles(outDir)
+    .map((file) => path.relative(outDir, file).split(path.sep).join('/'))
+    .filter(
+      (file) =>
+        file.startsWith('mau/') ||
+        file.startsWith('public-demo/') ||
+        existsSync(path.join(sourceDir, file)),
+    );
+  expect(copied.sort()).toEqual(expected.sort());
+  for (const file of expected) {
+    expect(readFileSync(path.join(outDir, file))).toEqual(readFileSync(path.join(sourceDir, file)));
+  }
+}
+
+const FORBIDDEN_STRINGS = [
+  'msw',
+  '__mock',
+  'vpm-mock-db',
+  'dieuphoi.mb',
+  'nganhang.a',
+  'anh-1.webp',
+];
+
+function findForbiddenByteMatches(dir: string): Array<{ file: string; token: string }> {
+  const hits: Array<{ file: string; token: string }> = [];
+  for (const file of collectFiles(dir)) {
+    const bytes = readFileSync(file);
+    for (const forbidden of FORBIDDEN_STRINGS) {
+      if (bytes.includes(Buffer.from(forbidden, 'utf8'))) {
+        hits.push({ file: path.relative(dir, file), token: forbidden });
+      }
+    }
+  }
+  return hits;
+}
+
+describe('Production build vs Demo build isolation (Điểm cần soát 1 & W4)', () => {
+  it('byte scanner catches forbidden tokens in .map, .svg, and extensionless files', () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'vpm-scan-check-'));
+    try {
+      writeFileSync(path.join(tmpDir, 'bundle.js.map'), '{"sources":["msw/browser"]}', 'utf8');
+      writeFileSync(path.join(tmpDir, 'icon.svg'), '<svg><!-- __mock --></svg>', 'utf8');
+      writeFileSync(path.join(tmpDir, 'noext-asset'), Buffer.from('prefix anh-1.webp suffix'));
+
+      const hits = findForbiddenByteMatches(tmpDir);
+      expect(hits).toEqual(
+        expect.arrayContaining([
+          { file: 'bundle.js.map', token: 'msw' },
+          { file: 'icon.svg', token: '__mock' },
+          { file: 'noext-asset', token: 'anh-1.webp' },
+        ]),
+      );
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('excludes mock code, service worker, demo assets, and forbidden byte sequences from ALL output files in normal build', async () => {
+    const prodOutDir = mkdtempSync(path.join(os.tmpdir(), 'vpm-web-prod-'));
+    try {
+      await build({
+        root: webRoot,
+        configFile: path.join(webRoot, 'vite.config.ts'),
+        mode: 'production',
+        logLevel: 'silent',
+        build: {
+          outDir: prodOutDir,
+          emptyOutDir: true,
+        },
+      });
+
+      expect(existsSync(path.join(prodOutDir, 'mockServiceWorker.js'))).toBe(false);
+      expect(existsSync(path.join(prodOutDir, 'mau'))).toBe(false);
+
+      const files = collectFiles(prodOutDir);
+      expect(files.length).toBeGreaterThan(0);
+      expect(findForbiddenByteMatches(prodOutDir)).toEqual([]);
+    } finally {
+      rmSync(prodOutDir, { recursive: true, force: true });
+    }
+  });
+
+  it('builds demo with the real vite.config.ts, mock code and only allowlisted demo assets', async () => {
+    const demoOutDir = mkdtempSync(path.join(os.tmpdir(), 'vpm-web-real-demo-'));
+    const demoDir = path.join(webRoot, 'public-demo');
+    try {
+      await build({
+        root: webRoot,
+        configFile: path.join(webRoot, 'vite.config.ts'),
+        mode: 'demo',
+        logLevel: 'silent',
+        build: { outDir: demoOutDir, emptyOutDir: true },
+      });
+
+      // Task 5 includes all four sample photos in public-demo/mau/.
+      expectDemoAssets(demoDir, demoOutDir, samplePhotos);
+      const totalPhotoBytes = samplePhotos.reduce(
+        (sum, file) => sum + readFileSync(path.join(demoOutDir, file)).byteLength,
+        0,
+      );
+      expect(totalPhotoBytes).toBeGreaterThan(0);
+      expect(totalPhotoBytes).toBeLessThan(1024 * 1024);
+      const jsFiles = collectFiles(path.join(demoOutDir, 'assets')).filter((f) =>
+        f.endsWith('.js'),
+      );
+      expect(jsFiles.some((file) => readFileSync(file, 'utf8').includes('__mock'))).toBe(true);
+    } finally {
+      rmSync(demoOutDir, { recursive: true, force: true });
+    }
+  });
+
+  it('includes allowed demo files and ignores unlisted files in isolated demo dir during build', async () => {
+    const tmpRoot = mkdtempSync(path.join(os.tmpdir(), 'vpm-web-demo-'));
+    const demoOutDir = path.join(tmpRoot, 'out');
+    const customDemoDir = path.join(tmpRoot, 'public-demo');
+    try {
+      mkdirSync(path.join(customDemoDir, 'mau'), { recursive: true });
+      writeFileSync(path.join(tmpRoot, 'index.html'), '<!doctype html>', 'utf8');
+      writeFileSync(path.join(customDemoDir, 'mockServiceWorker.js'), '// mock worker', 'utf8');
+      for (const file of samplePhotos) {
+        writeFileSync(path.join(customDemoDir, file), file, 'utf8');
+      }
+      writeFileSync(path.join(customDemoDir, '_unlisted-sentinel.txt'), 'secret-unlisted', 'utf8');
+      writeFileSync(path.join(customDemoDir, 'mau', 'unlisted.webp'), 'secret-webp', 'utf8');
+
+      await build({
+        root: tmpRoot,
+        configFile: false,
+        mode: 'demo',
+        logLevel: 'silent',
+        plugins: [publicDemoPlugin(tmpRoot)],
+        build: {
+          outDir: demoOutDir,
+          emptyOutDir: true,
+        },
+      });
+
+      expectDemoAssets(customDemoDir, demoOutDir, samplePhotos);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('serves only allowlisted demo files in Vite dev server and blocks direct /public-demo/* access', async () => {
+    const tmpRoot = mkdtempSync(path.join(os.tmpdir(), 'vpm-web-dev-demo-'));
+    const customDemoDir = path.join(tmpRoot, 'public-demo');
+    mkdirSync(path.join(customDemoDir, 'mau'), { recursive: true });
+    writeFileSync(path.join(customDemoDir, 'mockServiceWorker.js'), '// allowlisted-sw', 'utf8');
+    writeFileSync(path.join(customDemoDir, 'unlisted.txt'), 'must-not-serve', 'utf8');
+    writeFileSync(path.join(customDemoDir, 'mau', 'unlisted.webp'), 'must-not-serve-webp', 'utf8');
+
+    const devServer = await createServer({
+      root: tmpRoot,
+      configFile: false,
+      mode: 'demo',
+      logLevel: 'silent',
+      plugins: [publicDemoPlugin(tmpRoot, customDemoDir)],
+      server: { port: 0, host: '127.0.0.1' },
+    });
+
+    try {
+      await devServer.listen();
+      const address = devServer.httpServer?.address();
+      if (!address || typeof address === 'string') {
+        throw new Error('Failed to get Vite dev server port');
+      }
+      const base = `http://127.0.0.1:${address.port}`;
+
+      const swRes = await fetch(`${base}/mockServiceWorker.js`);
+      expect(swRes.status).toBe(200);
+      expect(await swRes.text()).toContain('allowlisted-sw');
+
+      const directDemoRes = await fetch(`${base}/public-demo/unlisted.txt`);
+      expect(directDemoRes.status).toBe(404);
+
+      const directSwRes = await fetch(`${base}/public-demo/mockServiceWorker.js`);
+      expect(directSwRes.status).toBe(404);
+
+      const unlistedMauRes = await fetch(`${base}/mau/unlisted.webp`);
+      expect(unlistedMauRes.status).toBe(404);
+
+      const rootUnlistedRes = await fetch(`${base}/unlisted.txt`);
+      expect(await rootUnlistedRes.text()).not.toContain('must-not-serve');
+    } finally {
+      await devServer.close();
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});

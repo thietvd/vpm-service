@@ -1,0 +1,51 @@
+{
+  "title": "Trang chủ điều phối",
+  "subtitle": "Tổng quan ticket, hàng đợi email và thiết bị hay hỏng trong phạm vi trạm",
+  "autoRefreshHint": "Tự làm mới mỗi 60 giây",
+  "widgets": {
+    "todo": {
+      "title": "Việc cần làm",
+      "subtitle": "Các nhóm ticket cần điều phối chú ý",
+      "keys": {
+        "NEW": "Mới tạo",
+        "APPROVAL": "Chờ duyệt",
+        "OVERDUE": "Quá hạn"
+      }
+    },
+    "today": {
+      "title": "Hôm nay",
+      "subtitle": "Ticket gọi vào hôm nay (+07:00)",
+      "filterNote": "Hiển thị theo từng nhóm trạng thái cụ thể (chưa gộp thành chỉ tiêu Đã xong).",
+      "totalLabel": "Tổng hôm nay",
+      "emptyChart": "Chưa có ticket nào trong ngày hôm nay.",
+      "keys": {
+        "SUCCESS": "Hoàn thành",
+        "OPEN_ON_TIME": "Đang mở chưa quá hạn",
+        "OPEN_OVERDUE": "Đang mở quá hạn"
+      }
+    },
+    "emailQueue": {
+      "title": "Hàng đợi email",
+      "subtitle": "Thư cảnh báo cần xử lý hoặc xác nhận",
+      "openInbox": "Mở hộp thư",
+      "keys": {
+        "HANG_DOI_TAY": "Hàng đợi xử lý tay",
+        "CHO_XAC_NHAN": "Chờ xác nhận"
+      }
+    },
+    "topFaulty": {
+      "title": "Máy hay hỏng (30 ngày)",
+      "subtitle": "Top 5 thiết bị phát sinh nhiều ticket sửa chữa nhất",
+      "seriesLabel": "Số ticket CM",
+      "ticketCount": "ticket",
+      "empty": "Chưa có thiết bị nào phát sinh ticket sửa chữa trong 30 ngày gần nhất."
+    },
+    "byStationStatus": {
+      "title": "Ticket theo trạm × trạng thái",
+      "subtitle": "Bấm vào từng ô số liệu để mở danh sách ticket đã lọc tương ứng",
+      "stationColumn": "Trạm dịch vụ",
+      "empty": "Chưa có dữ liệu ticket theo trạm.",
+      "cellAria": "{{station}} – {{status}}: {{count}} ticket"
+    }
+  }
+}

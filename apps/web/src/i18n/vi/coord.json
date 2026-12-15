@@ -1,0 +1,213 @@
+{
+  "tickets": {
+    "title": "Danh sách ticket",
+    "createButton": "Tạo ticket",
+    "total": "Tổng: {{total}} ticket",
+    "searchLabel": "Tìm kiếm",
+    "searchPlaceholder": "Mã ticket, Terminal, S/N...",
+    "statusLabel": "Trạng thái",
+    "statusPlaceholder": "Chọn trạng thái",
+    "stationLabel": "Trạm dịch vụ",
+    "stationPlaceholder": "Tất cả trạm",
+    "customerLabel": "Khách hàng",
+    "customerPlaceholder": "Tất cả khách hàng",
+    "overtimeOnly": "Quá hạn",
+    "columnsButton": "Chọn cột",
+    "columnsTitle": "Cột hiển thị",
+    "pageSizeLabel": "Hiển thị",
+    "pageSizeOption": "{{count}} / trang",
+    "activeFilters": {
+      "notOvertime": "Chưa quá hạn",
+      "equipment": "Thiết bị #{{id}}",
+      "engineer": "KTV #{{id}}",
+      "ticketType": "Loại: {{type}}",
+      "dateRange": "Gọi vào: {{from}} – {{to}}"
+    },
+    "columns": {
+      "ticket_no": "Mã ticket",
+      "status": "Trạng thái",
+      "equipment": "Máy",
+      "branch_name": "Chi nhánh",
+      "engineer_name": "KTV",
+      "call_in_time": "Giờ gọi vào",
+      "due_at": "Hạn",
+      "actions": "Thao tác",
+      "customer_name": "Khách hàng",
+      "ticket_type": "Loại dịch vụ",
+      "source": "Nguồn tạo",
+      "slm_appointment_time": "Giờ hẹn SLM"
+    },
+    "actions": {
+      "view": "Xem",
+      "assign": "Giao việc",
+      "reassign": "Giao lại",
+      "redispatch": "Điều phối lại",
+      "back": "Quay lại",
+      "officialOnly": "Có ở bản chính thức"
+    },
+    "empty": "Chưa có ticket nào trong phạm vi của bạn. Hãy tạo ticket mới hoặc mô phỏng thư cảnh báo.",
+    "emptyFiltered": "Không tìm thấy ticket nào phù hợp với bộ lọc hiện tại."
+  },
+  "ticketTypes": {
+    "1": "Sửa chữa (CM)",
+    "2": "Bảo trì phòng ngừa (PM)"
+  },
+  "sources": {
+    "EMAIL": "Email",
+    "MANUAL": "Tạo tay",
+    "APP": "Ứng dụng",
+    "PHONE": "Chi nhánh gọi điện",
+    "SCHEDULED": "Định kỳ",
+    "IMPORT": "Nhập dữ liệu"
+  },
+  "towers": {
+    "LEFT": "Trái (LEFT)",
+    "RIGHT": "Phải (RIGHT)"
+  },
+  "signatureStages": {
+    "BEFORE_SUBMIT": "Ký hiện trường trước khi gửi duyệt",
+    "AT_APPROVAL": "Ngân hàng ký khi duyệt",
+    "BOTH": "Ký hiện trường và ngân hàng ký duyệt"
+  },
+  "satisfactionLabels": {
+    "1": "1 – Rất tốt",
+    "2": "2 – Tốt",
+    "3": "3 – Bình thường",
+    "4": "4 – Kém",
+    "5": "5 – Thất vọng"
+  },
+  "create": {
+    "title": "Tạo ticket mới",
+    "subtitle": "Chọn thiết bị để tự động điền thông tin khách hàng, chi nhánh, trạm và bảo hành",
+    "equipmentSection": "1. Thiết bị",
+    "searchModeLabel": "Tra cứu thiết bị theo",
+    "searchBySerial": "Số S/N",
+    "searchByTerminal": "Mã Terminal",
+    "equipmentLabel": "Thiết bị",
+    "equipmentPlaceholderSerial": "Nhập số S/N để tra cứu...",
+    "equipmentPlaceholderTerminal": "Nhập mã Terminal (giữ số 0 đầu)...",
+    "equipmentLoading": "Đang tra cứu thiết bị...",
+    "equipmentNoResults": "Không tìm thấy thiết bị phù hợp.",
+    "equipmentPageInfo": "Trang {{page}}/{{totalPages}} · {{total}} thiết bị",
+    "prevPage": "Trang trước",
+    "nextPage": "Trang sau",
+    "equipmentOption": "{{serial}} · Terminal {{terminal}} · {{type}} – {{branch}}",
+    "equipmentOptionNoTerminal": "{{serial}} · {{type}} – {{branch}}",
+    "equipmentAutoFilled": "Thông tin tự điền từ thiết bị",
+    "equipmentModel": "Model",
+    "ticketSection": "2. Thông tin sự cố và liên hệ",
+    "ticketTypeLabel": "Loại dịch vụ",
+    "towerLabel": "Tower",
+    "towerPlaceholder": "Chọn Tower (Trái hoặc Phải)",
+    "towerDescription": "Bắt buộc cho ticket sửa chữa máy VTM, CDM, CRS",
+    "contactNameLabel": "Người liên hệ",
+    "contactNamePlaceholder": "Nhập tên cán bộ chi nhánh liên hệ",
+    "contactPhoneLabel": "Điện thoại liên hệ",
+    "contactPhonePlaceholder": "Nhập số điện thoại liên hệ",
+    "phoneSourceLabel": "Chi nhánh gọi điện báo lỗi",
+    "faultDescriptionLabel": "Mô tả lỗi",
+    "faultDescriptionPlaceholder": "Mô tả chi tiết tình trạng sự cố của thiết bị...",
+    "submit": "Lưu ticket",
+    "cancel": "Hủy",
+    "success": "Đã tạo ticket {{ticketNo}}",
+    "errors": {
+      "equipment_id": "Vui lòng chọn thiết bị.",
+      "station_id": "Thiết bị chưa có thông tin trạm dịch vụ.",
+      "ticket_type": "Vui lòng chọn loại dịch vụ.",
+      "contact_name": "Vui lòng nhập tên người liên hệ.",
+      "contact_name_too_long": "Người liên hệ tối đa 200 ký tự.",
+      "contact_phone": "Số điện thoại không đúng định dạng cho phép.",
+      "fault_description": "Vui lòng nhập mô tả lỗi.",
+      "fault_description_too_long": "Mô tả lỗi tối đa 2.000 ký tự.",
+      "tower": "Vui lòng chọn Tower cho ticket sửa chữa VTM/CDM/CRS.",
+      "too_long": "Giá trị vượt quá độ dài cho phép.",
+      "invalid_format": "Giá trị không đúng định dạng cho phép."
+    }
+  },
+  "detail": {
+    "blocks": {
+      "header": "1. Tổng quan ticket",
+      "basicInfo": "2. Thông tin cơ bản",
+      "processing": "3. Thông tin xử lý",
+      "pauses": "4. Tạm dừng",
+      "parts": "5. Linh kiện hỏng và linh kiện thay",
+      "attachments": "6. Đính kèm và chữ ký",
+      "review": "7. Thông tin duyệt",
+      "history": "8. Lịch sử lỗi cùng thiết bị",
+      "logs": "9. Nhật ký ticket",
+      "sla": "10. Kết quả SLA"
+    },
+    "tmsClosed": "TMS đã đóng lúc {{time}}",
+    "submissionNo": "Lượt gửi duyệt: {{count}}",
+    "signatureStage": "Kiểu ký xác nhận",
+    "emailRef": "Thư cảnh báo #{{id}}",
+    "timestamps": {
+      "assigned_at": "Giờ giao việc",
+      "receiving_time": "Giờ nhận việc",
+      "setoff_time": "Giờ khởi hành",
+      "arrive_time": "Giờ đến nơi",
+      "start_time": "Giờ bắt đầu xử lý",
+      "completion_time": "Giờ hoàn tất",
+      "submitted_at": "Giờ gửi duyệt",
+      "approved_at": "Giờ duyệt hoàn thành"
+    },
+    "emptyProcessing": "Ticket chưa có thông tin xử lý từ kỹ thuật viên.",
+    "emptyPauses": "Chưa có lần tạm dừng nào được ghi nhận.",
+    "emptyParts": "Chưa có linh kiện hỏng hoặc linh kiện thay thế.",
+    "emptyPhotos": "Chưa có ảnh hiện trường đính kèm.",
+    "emptySigns": "Chưa có chữ ký xác nhận nào.",
+    "emptyReview": "Chưa có đánh giá mức hài lòng hoặc nhận xét duyệt.",
+    "emptySla": "Chưa có kết quả tính SLA chính thức trong bản mẫu.",
+    "photosTitle": "Ảnh hiện trường",
+    "photoAlt": "Ảnh hiện trường #{{id}}",
+    "signsTitle": "Chữ ký xác nhận",
+    "signStage": {
+      "SOLVED": "Ký hiện trường",
+      "APPROVAL": "Ký duyệt ngân hàng"
+    },
+    "signerType": {
+      "ENG": "Kỹ thuật viên",
+      "CUSTOMER": "Khách hàng / Chi nhánh"
+    },
+    "signInvalidated": "Đã vô hiệu lúc {{time}}",
+    "signSignedAt": "Ký lúc {{time}}",
+    "partKinds": {
+      "FAULTY": "Linh kiện hỏng",
+      "REPLACE": "Linh kiện thay"
+    },
+    "partColumns": {
+      "kind": "Loại",
+      "code": "Mã linh kiện",
+      "description": "Mô tả",
+      "serial": "Số S/N",
+      "qty": "SL",
+      "module": "Cấp module"
+    },
+    "faultLevels": {
+      "1": "Mức 1 – Nghiêm trọng",
+      "2": "Mức 2 – Cao",
+      "3": "Mức 3 – Bình thường",
+      "4": "Mức 4 – Thấp"
+    },
+    "invalidId": "Mã ticket không hợp lệ."
+  },
+  "assign": {
+    "title": "Giao việc cho kỹ thuật viên",
+    "subtitle": "Ticket {{ticketNo}} – Chọn kỹ thuật viên thuộc trạm của ticket",
+    "searchLabel": "Tìm kỹ thuật viên",
+    "searchPlaceholder": "Nhập tên hoặc tên đăng nhập...",
+    "activeJobs": "{{count}} việc đang làm",
+    "countsLoading": "Đang tải số việc...",
+    "countsUnknown": "Không rõ số việc",
+    "countsError": "Không tải được số việc đang làm của kỹ thuật viên.",
+    "retryCounts": "Thử lại",
+    "notSelected": "Chưa chọn kỹ sư",
+    "staleTicketNotice": "Trạng thái ticket đã thay đổi. Đóng hộp thoại để xem dữ liệu mới nhất.",
+    "reselectAssignee": "Danh sách kỹ thuật viên đã được làm mới. Vui lòng chọn lại người phù hợp.",
+    "forbiddenNotice": "Bạn không có quyền giao ticket này.",
+    "emptyCandidates": "Không tìm thấy kỹ thuật viên phù hợp trong trạm này.",
+    "confirm": "Xác nhận giao việc",
+    "cancel": "Hủy",
+    "success": "Đã giao ticket {{ticketNo}} cho {{engineer}}"
+  }
+}

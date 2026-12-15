@@ -1,0 +1,76 @@
+import { z } from 'zod';
+
+export const API_ERROR_CODES = [
+  'VALIDATION_FAILED',
+  'UNAUTHENTICATED',
+  'INVALID_CREDENTIALS',
+  'ACCOUNT_LOCKED',
+  'ACCOUNT_DISABLED',
+  'FORBIDDEN',
+  'CSRF_INVALID',
+  'PASSWORD_CHANGE_REQUIRED',
+  'NOT_FOUND',
+  'CONFLICT',
+  'STALE_VERSION',
+  'PAYLOAD_TOO_LARGE',
+  'RATE_LIMITED',
+  'INTERNAL_ERROR',
+] as const;
+
+export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
+
+export const M1_AUTH_ERROR_CODES = [
+  'CURRENT_PASSWORD_INVALID',
+  'PASSWORD_POLICY',
+  'PASSWORD_REUSED',
+] as const;
+
+export type M1AuthErrorCode = (typeof M1_AUTH_ERROR_CODES)[number];
+
+export const M1_ROLE_ERROR_CODES = ['ROLE_PROTECTED', 'ROLE_NOT_FOUND'] as const;
+export type M1RoleErrorCode = (typeof M1_ROLE_ERROR_CODES)[number];
+
+export const M1_STATION_ERROR_CODES = ['STATION_CYCLE'] as const;
+export type M1StationErrorCode = (typeof M1_STATION_ERROR_CODES)[number];
+
+export const M1_USER_ERROR_CODES = [
+  'SIGNER_CUSTOMER_REQUIRED',
+  'SIGNER_NO_STATIONS',
+  'SIGNER_ROLE_EXCLUSIVE',
+  'CUSTOMER_ONLY_FOR_SIGNER',
+  'LAST_ADMIN',
+  'ADMIN_REQUIRES_ALL_STATIONS',
+] as const;
+export type M1UserErrorCode = (typeof M1_USER_ERROR_CODES)[number];
+
+export const M1_TEAM_ERROR_CODES = [
+  'TEAM_LEAD_NOT_ELIGIBLE',
+  'TEAM_LEAD_OUT_OF_SCOPE',
+  'TEAM_MEMBER_OUT_OF_SCOPE',
+] as const;
+export type M1TeamErrorCode = (typeof M1_TEAM_ERROR_CODES)[number];
+
+export const M1_CATALOG_ERROR_CODES = [
+  'CATALOG_CODE_UNKNOWN',
+  'CATALOG_CODE_INACTIVE',
+  'CATALOG_NOT_EXTENSIBLE',
+] as const;
+export type M1CatalogErrorCode = (typeof M1_CATALOG_ERROR_CODES)[number];
+
+export interface ApiErrorBody {
+  code: string;
+  message: string;
+  details?: Record<string, unknown>;
+}
+
+export const pageQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  page_size: z.coerce.number().int().min(1).max(200).default(50),
+});
+
+export type PageQuery = z.infer<typeof pageQuerySchema>;
+
+export interface Page<T> {
+  total: number;
+  items: T[];
+}

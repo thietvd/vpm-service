@@ -1,0 +1,31 @@
+import path from 'node:path';
+import swc from 'unplugin-swc';
+import { defineConfig } from 'vitest/config';
+
+export default defineConfig({
+  plugins: [
+    swc.vite({
+      jsc: {
+        target: 'esnext',
+        parser: {
+          syntax: 'typescript',
+          decorators: true,
+        },
+        transform: {
+          legacyDecorator: true,
+          decoratorMetadata: true,
+        },
+      },
+    }),
+  ],
+  resolve: {
+    alias: {
+      '@vpm/shared': path.resolve(import.meta.dirname, '../../packages/shared/src/index.ts'),
+      '@vpm/email-parser': path.resolve(
+        import.meta.dirname,
+        '../../packages/email-parser/src/index.ts',
+      ),
+    },
+    conditions: ['@vpm/source'],
+  },
+});

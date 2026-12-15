@@ -1,0 +1,62 @@
+import { randomUUID } from 'node:crypto';
+import pg from 'pg';
+import { createDb, type Db } from '../../src/db/client.js';
+
+export interface TestDb {
+  db: Db;
+  close(): Promise<void>;
+}
+
+async function withAdminClient<T>(
+  adminUrl: string,
+  fn: (client: pg.Client) => Promise<T>,
+): Promise<T> {
+  const client = new pg.Client({ connectionString: adminUrl });
+  await client.connect();
+  try {
+    return await fn(client);
+  } finally {
+    await client.end();
+  }
+}
+
+export async function createTestDb(): Promise<TestDb> {
+  const testDbUrl = process.env['TEST_DATABASE_URL'];
+  if (!testDbUrl) {
+    const handle = await createDb({ kind: 'pglite' });
+    await handle.migrate();
+    return {
+      db: handle.db,
+      close: () => handle.close(),
+    };
+  }
+
+  const dbName = `vpm_test_${randomUUID().replace(/-/g, '')}`;
+  await withAdminClient(testDbUrl, async (client) => {
+    await client.query(`CREATE DATABASE "${dbName}"`);
+  });
+
+  const targetUrl = new URL(testDbUrl);
+  targetUrl.pathname = `/${dbName}`;
+
+  const handle = await createDb({ kind: 'pg', url: targetUrl.toString() });
+  try {
+    await handle.migrate();
+  } catch (err) {
+    await handle.close();
+    await withAdminClient(testDbUrl, async (client) => {
+      await client.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
+    });
+    throw err;
+  }
+
+  return {
+    db: handle.db,
+    close: async () => {
+      await handle.close();
+      await withAdminClient(testDbUrl, async (client) => {
+        await client.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
+      });
+    },
+  };
+}

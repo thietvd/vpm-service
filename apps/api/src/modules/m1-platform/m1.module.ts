@@ -1,0 +1,47 @@
+import { Module } from '@nestjs/common';
+import { AuditController } from './audit.controller.js';
+import { AuthController } from './auth.controller.js';
+import { AuthService } from './auth.service.js';
+import { CatalogController } from './catalog.controller.js';
+import { MeController } from './me.controller.js';
+import { PreferencesService } from './preferences.service.js';
+import { RolesController } from './roles.controller.js';
+import { RolesService } from './roles.service.js';
+import { SettingsController } from './settings.controller.js';
+import { StationsController } from './stations.controller.js';
+import { StationsService } from './stations.service.js';
+import { TeamsController } from './teams.controller.js';
+import { TeamsService } from './teams.service.js';
+import { UsersController } from './users.controller.js';
+import { UsersService } from './users.service.js';
+
+@Module({
+  controllers: [
+    AuthController,
+    MeController,
+    RolesController,
+    StationsController,
+    UsersController,
+    TeamsController,
+    CatalogController,
+    SettingsController,
+    AuditController,
+  ],
+  providers: [
+    AuthService,
+    PreferencesService,
+    RolesService,
+    StationsService,
+    UsersService,
+    TeamsService,
+  ],
+  exports: [
+    AuthService,
+    PreferencesService,
+    RolesService,
+    StationsService,
+    UsersService,
+    TeamsService,
+  ],
+})
+export class M1Module {}

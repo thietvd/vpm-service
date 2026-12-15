@@ -1,0 +1,127 @@
+{
+  "status": {
+    "NEW": "Mới tạo",
+    "ASSIGN": "Đã giao",
+    "RECEIVING": "Đã nhận",
+    "STARTOFF": "Đang đi",
+    "ARRIVED": "Đã đến",
+    "SOLVING": "Đang xử lý",
+    "SOLVED": "Đã xử lý",
+    "APPROVAL": "Chờ duyệt",
+    "REJECTED": "Bị trả lại",
+    "SUCCESS": "Hoàn thành",
+    "DISCARD": "Đã hủy"
+  },
+  "overtime": "Quá hạn",
+  "buttons": {
+    "RECEIVE": "Nhận việc",
+    "SET_OFF": "Khởi hành",
+    "ARRIVE": "Đã đến",
+    "START": "Bắt đầu xử lý",
+    "COMPLETE": "Hoàn tất",
+    "PAUSE": "Tạm dừng",
+    "EDIT_APPOINTMENT": "Sửa giờ hẹn",
+    "ADD_PART": "Thêm linh kiện",
+    "TAKE_PHOTO": "Chụp ảnh",
+    "SIGN": "Ký xác nhận",
+    "EDIT_TIMES": "Sửa giờ hiệu lực",
+    "SUBMIT": "Gửi duyệt",
+    "EDIT": "Sửa",
+    "RESIGN": "Ký lại chữ ký",
+    "RECOMPLETE": "Hoàn tất lại",
+    "CALL_BRANCH": "Gọi chi nhánh"
+  },
+  "fields": {
+    "ticket_no": "Mã ticket",
+    "reference_no": "Mã sự cố",
+    "status": "Trạng thái",
+    "source": "Nguồn tạo",
+    "ticket_type": "Loại dịch vụ",
+    "equipment_id": "Thiết bị",
+    "station_id": "Trạm dịch vụ",
+    "customer_name": "Khách hàng",
+    "branch_name": "Chi nhánh",
+    "branch_address": "Địa chỉ",
+    "serial_no": "Số S/N",
+    "terminal_no": "Mã Terminal",
+    "equipment_type": "Dòng máy",
+    "tower": "Tower",
+    "warranty_end": "Hạn bảo hành",
+    "contact_name": "Người liên hệ",
+    "contact_phone": "Điện thoại liên hệ",
+    "fault_level": "Mức lỗi",
+    "fault_description": "Mô tả lỗi",
+    "call_in_time": "Giờ gọi vào",
+    "slm_appointment_time": "Giờ hẹn SLM",
+    "cit_appointment_time": "Giờ hẹn CIT",
+    "due_at": "Hạn xử lý",
+    "engineer_name": "Kỹ thuật viên",
+    "problem_description": "Mô tả vấn đề",
+    "service_details": "Chi tiết xử lý",
+    "fault_cause": "Nguyên nhân lỗi",
+    "solution_status": "Trạng thái giải pháp",
+    "satisfaction": "Mức hài lòng",
+    "customer_review_comment": "Nhận xét của khách hàng",
+    "review_comment": "Nhận xét nội bộ"
+  },
+  "faultCauses": {
+    "THF": "THF – Lỗi phần cứng",
+    "TSP": "TSP – Lỗi phần mềm",
+    "TNP": "TNP – Lỗi mạng hoặc nguồn",
+    "NQP": "NQP – Lỗi chất lượng tiền",
+    "TFV": "TFV – Phá hoại",
+    "OPS": "OPS – Lỗi vận hành",
+    "CPH": "CPH – Lỗi do chủ thẻ",
+    "ARO": "ARO – Tự phục hồi",
+    "TAC": "TAC – Điều chỉnh, hiệu chuẩn",
+    "CLI": "CLI – Vệ sinh công nghiệp",
+    "EPR": "EPR – Lỗi môi trường",
+    "OTR": "OTR – Lưu kho máy"
+  },
+  "solutionStatuses": {
+    "SUSP": "SUSP – KPSC có thay linh kiện",
+    "SWUP": "SWUP – KPSC không thay linh kiện"
+  },
+  "dupFlags": {
+    "MAY_DANG_CO_TICKET_MO": "Máy đang có ticket mở",
+    "CANH_BAO_LAP": "Cảnh báo lặp"
+  },
+  "stepSources": {
+    "WEB": "Web",
+    "APP": "Ứng dụng",
+    "SYSTEM": "Hệ thống"
+  },
+  "history": {
+    "empty": "Chưa có lịch sử sự cố trước đó cho thiết bị này.",
+    "columns": {
+      "callInTime": "Giờ gọi vào",
+      "ticketNo": "Mã ticket",
+      "referenceNo": "Mã INC",
+      "tower": "Tower",
+      "status": "Trạng thái",
+      "faultDescription": "Mô tả lỗi",
+      "causeAndSolution": "Nguyên nhân / Giải pháp",
+      "parts": "Linh kiện",
+      "engineer": "KTV",
+      "flags": "Cờ"
+    }
+  },
+  "logs": {
+    "tabs": {
+      "steps": "Bước trạng thái",
+      "operations": "Nhật ký thao tác",
+      "appointments": "Nhật ký hẹn giờ",
+      "notes": "Ghi chú"
+    },
+    "emptySteps": "Chưa có bước chuyển trạng thái nào.",
+    "emptyOperations": "Chưa có thay đổi trường dữ liệu nào.",
+    "emptyAppointments": "Chưa có lịch sử chỉnh sửa giờ hẹn.",
+    "emptyNotes": "Chưa có ghi chú nội bộ nào.",
+    "systemUser": "Hệ thống",
+    "changeFormat": "{{field}} FROM '{{oldValue}}' CHANGE_TO '{{newValue}}'"
+  },
+  "signature": {
+    "ariaLabel": "Chữ ký xác nhận"
+  },
+  "emptyValue": "—"
+}
