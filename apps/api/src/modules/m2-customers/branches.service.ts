@@ -1,0 +1,194 @@
+import { Inject, Injectable } from '@nestjs/common';
+import {
+  toVnIso,
+  type BranchDto,
+  type BranchType,
+  type CreateBranchInput,
+  type UpdateBranchInput,
+} from '@vpm/shared';
+import { and, asc, eq, inArray } from 'drizzle-orm';
+import { ApiError } from '../../common/errors.js';
+import type { WriteCaller } from '../../common/request-context.js';
+import type { Db } from '../../db/client.js';
+import { DB } from '../../db/db.module.js';
+import { auditDiff } from '../m1-platform/core/audit-diff.js';
+import { AuditService } from '../m1-platform/core/audit.service.js';
+import { CatalogService } from '../m1-platform/core/catalog.service.js';
+import { CustomersService } from './customers.service.js';
+import { branches } from './schema.js';
+
+type BranchRow = typeof branches.$inferSelect;
+
+function toBranchDto(row: BranchRow): BranchDto {
+  return {
+    id: row.id,
+    customer_id: row.customer_id,
+    name: row.name,
+    address: row.address,
+    type: row.type as BranchType,
+    cit_company: row.cit_company,
+    latitude: row.latitude,
+    longitude: row.longitude,
+    created_at: toVnIso(row.created_at),
+    updated_at: toVnIso(row.updated_at),
+  };
+}
+
+@Injectable()
+export class BranchesService {
+  constructor(
+    @Inject(DB) private readonly db: Db,
+    private readonly customersService: CustomersService,
+    private readonly catalogService: CatalogService,
+    private readonly auditService: AuditService,
+  ) {}
+
+  async belongsTo(branchId: number, customerId: number, tx: Db = this.db): Promise<boolean> {
+    const [row] = await tx
+      .select({ id: branches.id })
+      .from(branches)
+      .where(and(eq(branches.id, branchId), eq(branches.customer_id, customerId)))
+      .limit(1);
+    return row !== undefined;
+  }
+
+  async allBelongTo(
+    branchIds: readonly number[],
+    customerId: number,
+    tx: Db = this.db,
+  ): Promise<boolean> {
+    const unique = Array.from(new Set(branchIds));
+    if (unique.length === 0) {
+      return true;
+    }
+    const found = await tx
+      .select({ id: branches.id })
+      .from(branches)
+      .where(and(eq(branches.customer_id, customerId), inArray(branches.id, unique)));
+    return found.length === unique.length;
+  }
+
+  async listByCustomer(customerId: number): Promise<BranchDto[]> {
+    return this.db.transaction(
+      async (tx) => {
+        if (!(await this.customersService.exists(customerId, tx))) {
+          throw new ApiError(404, 'NOT_FOUND', 'Customer not found');
+        }
+        const rows = await tx
+          .select()
+          .from(branches)
+          .where(eq(branches.customer_id, customerId))
+          .orderBy(asc(branches.id));
+        return rows.map(toBranchDto);
+      },
+      { isolationLevel: 'repeatable read', accessMode: 'read only' },
+    );
+  }
+
+  async create(
+    customerId: number,
+    input: CreateBranchInput,
+    caller: WriteCaller,
+  ): Promise<BranchDto> {
+    return this.db.transaction(async (tx) => {
+      if (!(await this.customersService.exists(customerId, tx))) {
+        throw new ApiError(404, 'NOT_FOUND', 'Customer not found');
+      }
+
+      const canonicalType = await this.catalogService.assertCode('BRANCH_TYPE', input.type, {
+        field: 'type',
+        tx,
+      });
+
+      const now = new Date();
+      const [created] = await tx
+        .insert(branches)
+        .values({
+          customer_id: customerId,
+          name: input.name,
+          address: input.address,
+          type: canonicalType,
+          cit_company: input.cit_company,
+          latitude: input.latitude,
+          longitude: input.longitude,
+          created_at: now,
+          created_by: caller.userId,
+          updated_at: now,
+          updated_by: caller.userId,
+        })
+        .returning();
+
+      if (!created) {
+        throw new Error('Failed to insert branch');
+      }
+
+      const diff = auditDiff('branch', created.id, null, { ...created });
+      await this.auditService.write(tx, caller.actor, diff);
+
+      return toBranchDto(created);
+    });
+  }
+
+  async update(
+    customerId: number,
+    branchId: number,
+    input: UpdateBranchInput,
+    caller: WriteCaller,
+  ): Promise<BranchDto> {
+    return this.db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(branches)
+        .where(and(eq(branches.id, branchId), eq(branches.customer_id, customerId)))
+        .limit(1)
+        .for('update');
+
+      if (!existing) {
+        throw new ApiError(404, 'NOT_FOUND', 'Branch not found');
+      }
+
+      const canonicalType = await this.catalogService.assertCode('BRANCH_TYPE', input.type, {
+        current: existing.type,
+        field: 'type',
+        tx,
+      });
+
+      const unchanged =
+        existing.name === input.name &&
+        existing.address === input.address &&
+        existing.type === canonicalType &&
+        existing.cit_company === input.cit_company &&
+        existing.latitude === input.latitude &&
+        existing.longitude === input.longitude;
+
+      if (unchanged) {
+        return toBranchDto(existing);
+      }
+
+      const now = new Date();
+      const [updated] = await tx
+        .update(branches)
+        .set({
+          name: input.name,
+          address: input.address,
+          type: canonicalType,
+          cit_company: input.cit_company,
+          latitude: input.latitude,
+          longitude: input.longitude,
+          updated_at: now,
+          updated_by: caller.userId,
+        })
+        .where(eq(branches.id, branchId))
+        .returning();
+
+      if (!updated) {
+        throw new Error('Failed to update branch');
+      }
+
+      const diff = auditDiff('branch', branchId, { ...existing }, { ...updated });
+      await this.auditService.write(tx, caller.actor, diff);
+
+      return toBranchDto(updated);
+    });
+  }
+}

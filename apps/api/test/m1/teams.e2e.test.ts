@@ -9,7 +9,12 @@ import {
   raceBlockerThenWaiterOnAdvisoryLock,
   raceWithAdvisoryLockBarrier,
 } from '../helpers/advisory-race.js';
-import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
+import {
+  createAndLoginUser,
+  insertTestCustomer,
+  insertTestStation,
+  type LoggedInTestUser,
+} from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
 // Every 422 TEAM_MEMBER_OUT_OF_SCOPE branch (teams and users) must use this exact message.
@@ -113,9 +118,10 @@ describe(
         roleCodes: ['ENG'],
         stationIds: [hcmId],
       });
+      const cust = await insertTestCustomer(testApp.db);
       signerUser = await createAndLoginUser(testApp.db, server, {
         username: 'teams.signer',
-        customer_id: 1,
+        customer_id: cust.id,
         roleCodes: ['CUSTOMER_SIGNER'],
       });
     });

@@ -50,6 +50,13 @@
       "when": 1797224710783,
       "tag": "0006_seed_initial_catalog",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797314092409,
+      "tag": "0007_m2_customers",
+      "breakpoints": true
     }
   ]
 }

@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ApiError } from '../../src/common/errors.js';
 import { CatalogService } from '../../src/modules/m1-platform/core/catalog.service.js';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
-import { createAndLoginUser, type LoggedInTestUser } from '../helpers/rbac.js';
+import { createAndLoginUser, insertTestCustomer, type LoggedInTestUser } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
 describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
@@ -28,9 +28,10 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
       username: 'catalog.eng',
       roleCodes: ['ENG'],
     });
+    const cust = await insertTestCustomer(testApp.db);
     signerUser = await createAndLoginUser(testApp.db, server, {
       username: 'catalog.signer',
-      customer_id: 1,
+      customer_id: cust.id,
       roleCodes: ['CUSTOMER_SIGNER'],
     });
   });

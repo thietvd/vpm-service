@@ -1,6 +1,7 @@
 export * from './email-codes.js';
 export * from './api.js';
 export * from './time.js';
+export * from './text.js';
 export * from './settings.js';
 export * from './permissions.js';
 export * from './catalog.js';
@@ -12,4 +13,5 @@ export * from './schemas/users.js';
 export * from './schemas/teams.js';
 export * from './schemas/catalog.js';
 export * from './schemas/audit.js';
+export * from './schemas/customers.js';
 export * from './ticket.js';

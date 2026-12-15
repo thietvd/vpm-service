@@ -67,6 +67,7 @@ export const createUserSchema = z
     all_stations: z.boolean().optional().default(false),
     team_id: pgIntIdSchema.nullable().optional(),
     customer_id: pgIntIdSchema.nullable().optional().default(null),
+    branch_ids: z.array(pgIntIdSchema).max(500).optional(),
   })
   .superRefine(enforceInternalUserHasStation);
 
@@ -83,6 +84,7 @@ export const updateUserSchema = z
     all_stations: z.boolean(),
     team_id: pgIntIdSchema.nullable().optional(),
     customer_id: pgIntIdSchema.nullable().optional().default(null),
+    branch_ids: z.array(pgIntIdSchema).max(500).optional(),
     locked: z.boolean(),
   })
   .superRefine(enforceInternalUserHasStation);
@@ -111,6 +113,7 @@ export interface UserDto {
   last_login_at: string | null;
   roles: string[];
   station_ids: number[];
+  branch_ids?: number[];
   created_at: string;
   updated_at: string;
 }

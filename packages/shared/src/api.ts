@@ -57,6 +57,9 @@ export const M1_CATALOG_ERROR_CODES = [
 ] as const;
 export type M1CatalogErrorCode = (typeof M1_CATALOG_ERROR_CODES)[number];
 
+export const M2_CUSTOMER_ERROR_CODES = ['CUSTOMER_NOT_FOUND', 'BRANCH_NOT_OF_CUSTOMER'] as const;
+export type M2CustomerErrorCode = (typeof M2_CUSTOMER_ERROR_CODES)[number];
+
 export interface ApiErrorBody {
   code: string;
   message: string;
