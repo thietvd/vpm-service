@@ -39,6 +39,29 @@ function defaultReviewRules(): D10ReviewRule[] {
   }));
 }
 
+function canonicalBankNotifyConfig(cfg: BankNotifyConfig): BankNotifyConfig {
+  return {
+    to: [...cfg.to],
+    cc: [...cfg.cc],
+    events: {
+      NEW: cfg.events.NEW,
+      ASSIGN: cfg.events.ASSIGN,
+      PAUSE: cfg.events.PAUSE,
+      ARRIVED: cfg.events.ARRIVED,
+      SOLVING: cfg.events.SOLVING,
+      SOLVED: cfg.events.SOLVED,
+      APPROVAL: cfg.events.APPROVAL,
+    },
+  };
+}
+
+function canonicalReviewRules(rules: D10ReviewRule[]): D10ReviewRule[] {
+  return rules.map((rule) => ({
+    match: rule.match,
+    pattern: rule.pattern,
+  }));
+}
+
 @Injectable()
 export class CustomerConfigService {
   constructor(
@@ -103,6 +126,8 @@ export class CustomerConfigService {
         .limit(1)
         .for('update');
 
+      const nextNotify = canonicalBankNotifyConfig(input.bank_notify_config);
+      const nextRules = canonicalReviewRules(input.d10_review_rules);
       const now = new Date();
 
       if (!existing) {
@@ -110,8 +135,8 @@ export class CustomerConfigService {
           .insert(customerConfigs)
           .values({
             customer_id: customerId,
-            bank_notify_config: input.bank_notify_config,
-            d10_review_rules: input.d10_review_rules,
+            bank_notify_config: nextNotify,
+            d10_review_rules: nextRules,
             created_at: now,
             created_by: caller.userId,
             updated_at: now,
@@ -124,8 +149,8 @@ export class CustomerConfigService {
         }
 
         const diff = auditDiff('customer_config', customerId, null, {
-          bank_notify_config: created.bank_notify_config,
-          d10_review_rules: created.d10_review_rules,
+          bank_notify_config: canonicalBankNotifyConfig(created.bank_notify_config),
+          d10_review_rules: canonicalReviewRules(created.d10_review_rules),
         });
         await this.auditService.write(tx, caller.actor, diff);
 
@@ -137,12 +162,12 @@ export class CustomerConfigService {
       }
 
       const beforeAudit = {
-        bank_notify_config: existing.bank_notify_config,
-        d10_review_rules: existing.d10_review_rules,
+        bank_notify_config: canonicalBankNotifyConfig(existing.bank_notify_config),
+        d10_review_rules: canonicalReviewRules(existing.d10_review_rules),
       };
       const afterAudit = {
-        bank_notify_config: input.bank_notify_config,
-        d10_review_rules: input.d10_review_rules,
+        bank_notify_config: nextNotify,
+        d10_review_rules: nextRules,
       };
       const diff = auditDiff('customer_config', customerId, beforeAudit, afterAudit);
 
@@ -157,8 +182,8 @@ export class CustomerConfigService {
       const [updated] = await tx
         .update(customerConfigs)
         .set({
-          bank_notify_config: input.bank_notify_config,
-          d10_review_rules: input.d10_review_rules,
+          bank_notify_config: nextNotify,
+          d10_review_rules: nextRules,
           updated_at: now,
           updated_by: caller.userId,
         })

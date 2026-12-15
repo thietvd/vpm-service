@@ -12,27 +12,6 @@ export const DEFAULT_AUDIT_SECRET_FIELDS = ['password_hash', 'bios_password_enc'
 
 const IGNORED_FIELDS = new Set(['id', 'created_at', 'created_by', 'updated_at', 'updated_by']);
 
-function canonicalizeJson(value: unknown): unknown {
-  if (value === null || value === undefined || typeof value !== 'object') {
-    return value;
-  }
-  if (value instanceof Date) {
-    return toVnIso(value);
-  }
-  if (Array.isArray(value)) {
-    return value.map(canonicalizeJson);
-  }
-  const record = value as Record<string, unknown>;
-  const sorted: Record<string, unknown> = {};
-  for (const key of Object.keys(value).sort()) {
-    const entry = record[key];
-    if (entry !== undefined) {
-      sorted[key] = canonicalizeJson(entry);
-    }
-  }
-  return sorted;
-}
-
 function serializeRaw(value: unknown): string | null {
   if (value === null || value === undefined) {
     return null;
@@ -41,7 +20,7 @@ function serializeRaw(value: unknown): string | null {
     return toVnIso(value);
   }
   if (typeof value === 'object') {
-    return JSON.stringify(canonicalizeJson(value));
+    return JSON.stringify(value);
   }
   if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
     return String(value);

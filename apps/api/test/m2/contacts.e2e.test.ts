@@ -84,6 +84,7 @@ describe('M2 Customer Contacts (e2e)', { timeout: 15_000 }, () => {
         duty: 'ATM Support',
         mobile_phone: '0900 000 123',
         office_phone: '024-3900-4567',
+        home_phone: '024-3800-1111',
         email: 'tranthib@example.com',
       });
     expect(createRes.status).toBe(201);
@@ -164,7 +165,24 @@ describe('M2 Customer Contacts (e2e)', { timeout: 15_000 }, () => {
     expect(await contactsService.belongTo([contact.id], customerBId)).toBe(false);
     expect(await contactsService.belongTo([], customerAId)).toBe(true);
 
-    // Audit masking for custom role with audit.view but WITHOUT customer.view
+    // Update ALL phone fields and email so audit_log has non-null old_value AND new_value
+    const updateRes = await request(server)
+      .put(`/api/v1/customers/${customerAId}/contacts/${contact.id}`)
+      .set('Cookie', coordUser.cookie)
+      .set('X-CSRF-Token', coordUser.csrfToken)
+      .send({
+        name: 'Tran Thi B',
+        gender: 'FEMALE',
+        title: 'GDV',
+        duty: 'ATM Support',
+        mobile_phone: '0900 000 999',
+        office_phone: '024-3900-9999',
+        home_phone: '024-3800-9999',
+        email: 'tranthib.updated@example.com',
+      });
+    expect(updateRes.status).toBe(200);
+
+    // Audit masking for custom role with audit.view ONLY (no customer.view)
     const roleRes = await request(server)
       .post('/api/v1/roles')
       .set('Cookie', adminUser.cookie)
@@ -184,47 +202,77 @@ describe('M2 Customer Contacts (e2e)', { timeout: 15_000 }, () => {
       all_stations: true,
     });
 
+    // Custom role with audit.view + customer.view (NO contact.manage) -> sees real values
+    const customerViewerRoleRes = await request(server)
+      .post('/api/v1/roles')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        code: 'AUDIT_CUST_VIEW',
+        name_vi: 'Xem nhật ký và khách hàng',
+        name_en: 'Audit + Customer View',
+        permissions: ['audit.view', 'customer.view'],
+      });
+    expect(customerViewerRoleRes.status).toBe(201);
+
+    const auditCustViewUser = await createAndLoginUser(testApp.db, server, {
+      username: 'm2.contact.auditcustview',
+      full_name: 'Audit Cust View User',
+      roleCodes: ['AUDIT_CUST_VIEW'],
+      all_stations: true,
+    });
+
+    const sensitiveContactFields = [
+      { field: 'mobile_phone', oldVal: '0900 000 123', newVal: '0900 000 999' },
+      { field: 'office_phone', oldVal: '024-3900-4567', newVal: '024-3900-9999' },
+      { field: 'home_phone', oldVal: '024-3800-1111', newVal: '024-3800-9999' },
+      { field: 'email', oldVal: 'tranthib@example.com', newVal: 'tranthib.updated@example.com' },
+    ] as const;
+
+    type AuditItem = { field: string; old_value: string | null; new_value: string | null };
+
     const auditOnlyContact = await request(server)
       .get(`/api/v1/audit?entity=contact&entity_id=${contact.id}`)
       .set('Cookie', auditOnlyUser.cookie);
     expect(auditOnlyContact.status).toBe(200);
-    const auditOnlyContactItems = (
-      auditOnlyContact.body as { items: Array<{ field: string; new_value: string | null }> }
-    ).items;
-    expect(auditOnlyContactItems.find((i) => i.field === 'mobile_phone')?.new_value).toBe('***');
-    expect(auditOnlyContactItems.find((i) => i.field === 'office_phone')?.new_value).toBe('***');
-    expect(auditOnlyContactItems.find((i) => i.field === 'email')?.new_value).toBe('***');
+    const auditOnlyContactItems = (auditOnlyContact.body as { items: AuditItem[] }).items;
+    for (const { field } of sensitiveContactFields) {
+      const updateRow = auditOnlyContactItems.find(
+        (i) => i.field === field && i.old_value !== null,
+      );
+      expect(updateRow, `expected masked update row for ${field}`).toBeDefined();
+      expect(updateRow?.old_value).toBe('***');
+      expect(updateRow?.new_value).toBe('***');
+    }
     expect(auditOnlyContactItems.find((i) => i.field === 'name')?.new_value).toBe('Tran Thi B');
 
     const auditOnlyCustomer = await request(server)
       .get(`/api/v1/audit?entity=customer&entity_id=${customerAId}`)
       .set('Cookie', auditOnlyUser.cookie);
     expect(auditOnlyCustomer.status).toBe(200);
-    const auditOnlyCustItems = (
-      auditOnlyCustomer.body as { items: Array<{ field: string; new_value: string | null }> }
-    ).items;
+    const auditOnlyCustItems = (auditOnlyCustomer.body as { items: AuditItem[] }).items;
     expect(auditOnlyCustItems.find((i) => i.field === 'email')?.new_value).toBe('***');
     expect(auditOnlyCustItems.find((i) => i.field === 'name')?.new_value).toBe('Bank Alpha');
 
-    // COORD and ADMIN (have customer.view) see real values
-    for (const permitted of [coordUser, adminUser]) {
+    // Role with audit.view + customer.view (no contact.manage), COORD, and ADMIN see real values
+    for (const permitted of [auditCustViewUser, coordUser, adminUser]) {
       const contactAuditRes = await request(server)
         .get(`/api/v1/audit?entity=contact&entity_id=${contact.id}`)
         .set('Cookie', permitted.cookie);
       expect(contactAuditRes.status).toBe(200);
-      const items = (
-        contactAuditRes.body as { items: Array<{ field: string; new_value: string | null }> }
-      ).items;
-      expect(items.find((i) => i.field === 'mobile_phone')?.new_value).toBe('0900 000 123');
-      expect(items.find((i) => i.field === 'email')?.new_value).toBe('tranthib@example.com');
+      const items = (contactAuditRes.body as { items: AuditItem[] }).items;
+      for (const { field, oldVal, newVal } of sensitiveContactFields) {
+        const updateRow = items.find((i) => i.field === field && i.old_value !== null);
+        expect(updateRow, `expected unmasked update row for ${field}`).toBeDefined();
+        expect(updateRow?.old_value).toBe(oldVal);
+        expect(updateRow?.new_value).toBe(newVal);
+      }
 
       const custAuditRes = await request(server)
         .get(`/api/v1/audit?entity=customer&entity_id=${customerAId}`)
         .set('Cookie', permitted.cookie);
       expect(custAuditRes.status).toBe(200);
-      const custItems = (
-        custAuditRes.body as { items: Array<{ field: string; new_value: string | null }> }
-      ).items;
+      const custItems = (custAuditRes.body as { items: AuditItem[] }).items;
       expect(custItems.find((i) => i.field === 'email')?.new_value).toBe('alpha@example.com');
     }
   });
