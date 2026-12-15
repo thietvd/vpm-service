@@ -262,4 +262,25 @@ export class StationsService {
       return toStationDto(updated);
     });
   }
+
+  async ancestorIds(stationId: number, tx: Db = this.db): Promise<number[]> {
+    const res = await tx.execute<{ id: number }>(sql`
+      WITH RECURSIVE ancestors AS (
+        SELECT parent.id, parent.parent_id, 1 AS depth, ARRAY[child.id, parent.id] AS visited
+        FROM "station" child
+        INNER JOIN "station" parent ON parent.id = child.parent_id
+        WHERE child.id = ${stationId}
+          AND parent.id <> child.id
+        UNION ALL
+        SELECT parent.id, parent.parent_id, a.depth + 1 AS depth, a.visited || parent.id AS visited
+        FROM ancestors a
+        INNER JOIN "station" parent ON parent.id = a.parent_id
+        WHERE a.depth < 50
+          AND NOT (parent.id = ANY(a.visited))
+      )
+      SELECT id FROM ancestors ORDER BY depth ASC
+    `);
+
+    return extractRows<{ id: number | string }>(res).map((row) => Number(row.id));
+  }
 }
