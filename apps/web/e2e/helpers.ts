@@ -192,6 +192,9 @@ export async function expectTouchTarget(locator: Locator, minPx = 48): Promise<v
   if (!box) {
     return;
   }
-  expect(box.width, `width ${box.width} < ${minPx}`).toBeGreaterThanOrEqual(minPx);
-  expect(box.height, `height ${box.height} < ${minPx}`).toBeGreaterThanOrEqual(minPx);
+  // Làm tròn 0,01 px: boundingBox có sai số dấu phẩy động (vd 47.99999809 khi hộp thoại vừa mở).
+  const width = Math.round(box.width * 100) / 100;
+  const height = Math.round(box.height * 100) / 100;
+  expect(width, `width ${box.width} < ${minPx}`).toBeGreaterThanOrEqual(minPx);
+  expect(height, `height ${box.height} < ${minPx}`).toBeGreaterThanOrEqual(minPx);
 }
