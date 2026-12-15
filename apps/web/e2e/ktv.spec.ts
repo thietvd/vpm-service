@@ -329,7 +329,7 @@ test.describe('KTV mobile workflow (TK-06, TK-07)', () => {
     await expect(page.getByText('Cán bộ chi nhánh đã ký')).toBeVisible();
 
     // 2) Mutate vpm-mock-db directly (without reloading) so MSW returns a real 422 MISSING_SIGNATURES
-    //    for FIELD_CUSTOMER while UI still shows stale local signs
+    //    for FIELD_ENG while UI still shows stale local signs (BOTH: chữ ký cán bộ tại chỗ là tùy chọn)
     await page.evaluate((ticketId) => {
       const raw = window.localStorage.getItem('vpm-mock-db');
       if (!raw) {
@@ -348,7 +348,7 @@ test.describe('KTV mobile workflow (TK-06, TK-07)', () => {
         throw new Error('Target ticket missing');
       }
       for (const s of target.signs) {
-        if (s.stage === 'SOLVED' && s.signer_type === 'CUSTOMER') {
+        if (s.stage === 'SOLVED' && s.signer_type === 'ENG') {
           s.invalidated_at = '2026-12-14T15:01:00+07:00';
         }
       }
@@ -358,17 +358,17 @@ test.describe('KTV mobile workflow (TK-06, TK-07)', () => {
     await page.getByTestId('ktv-primary-action').click();
     const missingSigAlert = page.getByRole('alert', { name: 'Chưa đủ chữ ký hiện trường' });
     await expect(missingSigAlert).toBeVisible();
-    await expect(missingSigAlert).toContainText('Chữ ký cán bộ chi nhánh');
+    await expect(missingSigAlert).toContainText('Chữ ký KTV');
+    await expect(missingSigAlert).not.toContainText('Chữ ký cán bộ chi nhánh');
     await expect(missingSigAlert).not.toContainText('Còn thiếu: .');
 
     await page.getByRole('button', { name: 'Đi tới ô ký' }).click();
-    // Mở thẳng hộp ký của người còn thiếu (cán bộ chi nhánh), không chỉ cuộn tới khối chữ ký.
+    // Mở thẳng hộp ký của người còn thiếu (KTV), không chỉ cuộn tới khối chữ ký.
     const signDialog = page.getByRole('dialog');
     await expect(signDialog).toBeVisible();
     await expect(
-      signDialog.getByRole('heading', { name: 'Ký xác nhận – Cán bộ chi nhánh' }),
+      signDialog.getByRole('heading', { name: 'Ký xác nhận – Kỹ thuật viên' }),
     ).toBeVisible();
-    await expect(signDialog.getByLabel('Họ tên cán bộ chi nhánh')).toBeVisible();
   });
 
   for (const [status, code] of [
@@ -538,6 +538,55 @@ test.describe('KTV mobile workflow (TK-06, TK-07)', () => {
     await submitBtn.click();
     await expect(page.getByTestId('ktv-detail-status')).toContainText('Chờ duyệt');
     await expectNoHorizontalScroll(page);
+  });
+
+  test('BOTH: submits with only the KTV signature when the branch officer is absent', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await loginAs(page, 'ktv.mb2');
+    await resetDemo(page);
+
+    // Cán bộ chi nhánh không có mặt: bỏ chữ ký cán bộ tại chỗ của REJECTED_1 (Ngân hàng A, BOTH).
+    await page.evaluate((ticketId) => {
+      const raw = window.localStorage.getItem('vpm-mock-db');
+      if (!raw) {
+        throw new Error('vpm-mock-db missing');
+      }
+      const parsed = JSON.parse(raw) as {
+        data: {
+          tickets: Array<{
+            id: number;
+            signs: Array<{ stage: string; signer_type: string; invalidated_at: string | null }>;
+          }>;
+        };
+      };
+      const target = parsed.data.tickets.find((t) => t.id === ticketId);
+      if (!target) {
+        throw new Error('Target ticket missing');
+      }
+      for (const s of target.signs) {
+        if (s.stage === 'SOLVED' && s.signer_type === 'CUSTOMER') {
+          s.invalidated_at = '2026-12-14T15:01:00+07:00';
+        }
+      }
+      window.localStorage.setItem('vpm-mock-db', JSON.stringify(parsed));
+    }, DEMO_TICKET_IDS.REJECTED_1);
+
+    await page.goto(`/viec-cua-toi/${DEMO_TICKET_IDS.REJECTED_1}`);
+    await expect(page.getByTestId('ktv-detail-status')).toContainText('Bị trả lại');
+    await expect(page.getByText('KTV đã ký')).toBeVisible();
+    await expect(page.getByText('Cán bộ chi nhánh chưa ký')).toBeVisible();
+    await expect(page.getByText(/Không bắt buộc/)).toBeVisible();
+
+    await page.getByTestId('ktv-primary-action').click();
+    await expect(page.getByTestId('ktv-detail-status')).toContainText('Đã xử lý');
+
+    const submitBtn = page.getByTestId('ktv-primary-action');
+    await expect(submitBtn).toHaveText('Gửi duyệt');
+    await submitBtn.click();
+    await expect(page.getByTestId('ktv-detail-status')).toContainText('Chờ duyệt');
+    await expect(page.getByRole('alert', { name: 'Chưa đủ chữ ký hiện trường' })).toHaveCount(0);
   });
 
   async function openListWith55Tickets(page: Page) {

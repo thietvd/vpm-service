@@ -88,6 +88,7 @@
     "engUnsigned": "KTV chưa ký",
     "customerSigned": "Cán bộ chi nhánh đã ký",
     "customerUnsigned": "Cán bộ chi nhánh chưa ký",
+    "customerOptionalHint": "Không bắt buộc. Cán bộ chi nhánh vắng mặt thì ký sau trên app sau khi gửi duyệt.",
     "bankPending": "Ngân hàng ký sau khi gửi duyệt",
     "bankSigned": "Ngân hàng đã ký duyệt",
     "signAction": "Ký",

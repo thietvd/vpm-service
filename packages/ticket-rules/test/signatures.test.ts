@@ -121,12 +121,21 @@ describe('missingSignatures', () => {
       expected: ['FIELD_ENG', 'FIELD_CUSTOMER'],
     },
     {
-      label: 'SOLVED -> APPROVAL BOTH missing customer',
+      // Đổi luồng ký 15/12/2026: BOTH gửi duyệt chỉ cần chữ ký KTV; cán bộ chi nhánh ký tại chỗ là tùy chọn.
+      label: 'SOLVED -> APPROVAL BOTH only needs ENG (branch officer optional)',
       status: 'SOLVED',
       to: 'APPROVAL',
       stage: 'BOTH',
       signs: [{ stage: 'SOLVED', signer_type: 'ENG', submission_no: 0, invalidated_at: null }],
-      expected: ['FIELD_CUSTOMER'],
+      expected: [],
+    },
+    {
+      label: 'SOLVED -> APPROVAL BOTH missing ENG',
+      status: 'SOLVED',
+      to: 'APPROVAL',
+      stage: 'BOTH',
+      signs: [{ stage: 'SOLVED', signer_type: 'CUSTOMER', submission_no: 0, invalidated_at: null }],
+      expected: ['FIELD_ENG'],
     },
     {
       label: 'SOLVED -> APPROVAL AT_APPROVAL needs no signs',
@@ -153,12 +162,12 @@ describe('missingSignatures', () => {
       expected: ['APPROVAL_CUSTOMER'],
     },
     {
-      label: 'APPROVAL -> SUCCESS BOTH missing all three in order',
+      label: 'APPROVAL -> SUCCESS BOTH needs ENG and bank approval sign, not branch field sign',
       status: 'APPROVAL',
       to: 'SUCCESS',
       stage: 'BOTH',
       signs: [],
-      expected: ['FIELD_ENG', 'FIELD_CUSTOMER', 'APPROVAL_CUSTOMER'],
+      expected: ['FIELD_ENG', 'APPROVAL_CUSTOMER'],
     },
     {
       label: 'other transitions return empty array',

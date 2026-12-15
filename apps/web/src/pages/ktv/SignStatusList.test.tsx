@@ -51,6 +51,12 @@ describe('SignStatusList', () => {
     expect(screen.getByText('KTV đã ký')).toBeTruthy();
     expect(screen.getByText('Cán bộ chi nhánh chưa ký')).toBeTruthy();
     expect(screen.getByText('Ngân hàng ký sau khi gửi duyệt')).toBeTruthy();
+    // BOTH: chữ ký cán bộ tại chỗ là tùy chọn (đổi luồng 15/12/2026).
+    expect(
+      screen.getByText(
+        'Không bắt buộc. Cán bộ chi nhánh vắng mặt thì ký sau trên app sau khi gửi duyệt.',
+      ),
+    ).toBeTruthy();
 
     const engBtn = screen.getByTestId('sign-btn-ENG');
     expect(engBtn.textContent).toContain('Ký lại');
@@ -95,5 +101,6 @@ describe('SignStatusList', () => {
     expect(screen.getByText('Cán bộ chi nhánh chưa ký')).toBeTruthy();
     expect(screen.queryByText('Ngân hàng ký sau khi gửi duyệt')).toBeNull();
     expect(screen.queryAllByRole('button')).toHaveLength(0);
+    expect(screen.queryByText(/Không bắt buộc/)).toBeNull();
   });
 });
