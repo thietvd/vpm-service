@@ -1,0 +1,75 @@
+{
+  "readOnlyBadge": "Bản mẫu – chỉ xem",
+  "statusActive": "Đang hoạt động",
+  "statusInactive": "Ngừng hoạt động",
+  "statusLocked": "Đang khóa",
+  "customers": {
+    "title": "Khách hàng",
+    "total": "Tổng: {{total}} khách hàng",
+    "empty": "Chưa có dữ liệu khách hàng.",
+    "columns": {
+      "name": "Tên khách hàng",
+      "alias": "Bí danh",
+      "signatureStage": "Kiểu ký",
+      "status": "Trạng thái"
+    }
+  },
+  "equipment": {
+    "title": "Thiết bị",
+    "total": "Tổng: {{total}} thiết bị",
+    "empty": "Chưa có dữ liệu thiết bị.",
+    "columns": {
+      "serialNo": "Số S/N",
+      "terminalNo": "Mã Terminal",
+      "equipmentType": "Dòng máy",
+      "model": "Model",
+      "customer": "Khách hàng",
+      "branch": "Chi nhánh",
+      "station": "Trạm",
+      "warrantyEnd": "Hạn bảo hành"
+    }
+  },
+  "reports": {
+    "title": "Báo cáo ticket",
+    "total": "Tổng: {{total}} dòng báo cáo",
+    "empty": "Chưa có dữ liệu báo cáo.",
+    "tatHours": "{{hours}} giờ",
+    "notCalculated": "Chưa tính",
+    "columns": {
+      "ticketNo": "Mã ticket",
+      "status": "Trạng thái",
+      "customer": "Khách hàng",
+      "branch": "Chi nhánh",
+      "equipment": "Thiết bị",
+      "callInTime": "Giờ gọi vào",
+      "commitTat": "Cam kết TAT",
+      "qualified": "Đạt SLA"
+    }
+  },
+  "users": {
+    "title": "Người dùng",
+    "total": "Tổng: {{total}} người dùng",
+    "empty": "Chưa có dữ liệu người dùng.",
+    "columns": {
+      "username": "Tên đăng nhập",
+      "fullName": "Họ và tên",
+      "email": "Email",
+      "roles": "Vai trò",
+      "stations": "Phạm vi trạm",
+      "status": "Trạng thái"
+    }
+  },
+  "sla": {
+    "title": "Mức SLA",
+    "total": "Tổng: {{total}} mức SLA",
+    "empty": "Chưa có dữ liệu mức SLA.",
+    "tatHours": "{{hours}} giờ",
+    "notConfigured": "Chưa cấu hình",
+    "columns": {
+      "name": "Tên mức SLA",
+      "withoutPart": "TAT không linh kiện",
+      "withPart": "TAT có linh kiện",
+      "status": "Trạng thái"
+    }
+  }
+}

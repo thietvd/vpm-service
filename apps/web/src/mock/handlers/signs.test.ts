@@ -324,4 +324,40 @@ describe('MSW signatures and approvals handlers', () => {
     expect(rejected.status).toBe('REJECTED');
     expect(rejected.steps[rejected.steps.length - 1]?.note).toBeNull();
   });
+
+  it('replays matching bank sign by Idempotency-Key after SUCCESS while rejecting mismatched payload (409) and new key (404)', async () => {
+    await signInAs('nganhang.a');
+
+    const payload = {
+      stage: 'APPROVAL' as const,
+      signer_type: 'CUSTOMER' as const,
+      signer_name: 'Đại diện Ngân hàng A',
+      signer_position: 'Trưởng phòng',
+      signer_phone: '09xx xxx 105',
+      path_d: VALID_PATH,
+    };
+
+    const first = await signBank(http, DEMO_TICKETS.A_APPROVAL_1, payload, 'idem-bank-replay-1');
+    expect(first.status).toBe('SUCCESS');
+
+    // Same signer, same Idempotency-Key, same payload -> idempotent replay returns 201 BankTicketView
+    const replayed = await signBank(http, DEMO_TICKETS.A_APPROVAL_1, payload, 'idem-bank-replay-1');
+    expect(replayed.status).toBe('SUCCESS');
+    expect(replayed.id).toBe(DEMO_TICKETS.A_APPROVAL_1);
+
+    // Same Idempotency-Key, different payload -> 409 CONFLICT
+    await expect(
+      signBank(
+        http,
+        DEMO_TICKETS.A_APPROVAL_1,
+        { ...payload, signer_name: 'Tên khác' },
+        'idem-bank-replay-1',
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'CONFLICT' } satisfies Partial<ApiRequestError>);
+
+    // New Idempotency-Key after SUCCESS -> 404 NOT_FOUND (out of scope)
+    await expect(
+      signBank(http, DEMO_TICKETS.A_APPROVAL_1, payload, 'idem-bank-new-key-after-success'),
+    ).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' } satisfies Partial<ApiRequestError>);
+  });
 });

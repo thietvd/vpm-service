@@ -1,25 +1,28 @@
 import type { RouteObject } from 'react-router';
-import { PlaceholderPage } from '../pages/PlaceholderPage';
+import { ApprovalDetailPage } from '../pages/approvals/ApprovalDetailPage';
+import { ApprovalListPage } from '../pages/approvals/ApprovalListPage';
+import { BankSignDetailPage } from '../pages/bank/BankSignDetailPage';
+import { BankSignListPage } from '../pages/bank/BankSignListPage';
 
 export const approvalsRoutes: RouteObject[] = [
   {
     path: '/cho-duyet',
-    element: <PlaceholderPage titleKey="nav:approvals" />,
+    element: <ApprovalListPage />,
     handle: { titleKey: 'nav:approvals' },
   },
   {
     path: '/cho-duyet/:id',
-    element: <PlaceholderPage titleKey="nav:approvalDetail" />,
+    element: <ApprovalDetailPage />,
     handle: { titleKey: 'nav:approvalDetail' },
   },
   {
     path: '/ky-xac-nhan',
-    element: <PlaceholderPage titleKey="nav:bankSign" />,
+    element: <BankSignListPage />,
     handle: { titleKey: 'nav:bankSign' },
   },
   {
     path: '/ky-xac-nhan/:id',
-    element: <PlaceholderPage titleKey="nav:bankSignDetail" />,
+    element: <BankSignDetailPage />,
     handle: { titleKey: 'nav:bankSignDetail' },
   },
 ];

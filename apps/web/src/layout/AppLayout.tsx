@@ -9,7 +9,7 @@ import {
   Stack,
   Text,
 } from '@mantine/core';
-import { useDisclosure } from '@mantine/hooks';
+import { useDisclosure, useMediaQuery } from '@mantine/hooks';
 import { IconLogout } from '@tabler/icons-react';
 import { useTranslation } from 'react-i18next';
 import { Outlet } from 'react-router';
@@ -20,6 +20,9 @@ import { NavMenu } from './NavMenu';
 
 export function AppLayout() {
   const [opened, { toggle, close }] = useDisclosure(false);
+  const isMobile = useMediaQuery('(max-width: 47.99em)', undefined, {
+    getInitialValueInEffect: false,
+  });
   const { t } = useTranslation(['common', 'auth', 'errors']);
   const { me, signOut, logoutErrorCode, clearLogoutError } = useSession();
 
@@ -48,7 +51,14 @@ export function AppLayout() {
       }}
     >
       <AppShell.Header data-testid="app-header">
-        <Group h="100%" px="xs" justify="space-between" wrap="nowrap" gap="xs">
+        <Group
+          h="100%"
+          px="xs"
+          justify="space-between"
+          wrap="nowrap"
+          gap="xs"
+          style={{ overflow: 'hidden' }}
+        >
           <Group gap="xs" wrap="nowrap" style={{ minWidth: 0, flexShrink: 0 }}>
             <Burger
               opened={opened}
@@ -67,22 +77,23 @@ export function AppLayout() {
               fw={tokens.typography['title-md'].fontWeight}
               size="sm"
               c={tokens.colors.text}
+              visibleFrom="sm"
               style={{ whiteSpace: 'nowrap' }}
             >
               {t('common:appName')}
             </Text>
           </Group>
 
-          <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
+          <Group gap={6} wrap="nowrap" justify="flex-end" style={{ minWidth: 0, flex: 1 }}>
             <DemoSlot name="role-switcher" />
             {me && (
               <Text
                 size="sm"
                 fw={tokens.typography['label-md'].fontWeight}
                 c={tokens.colors.text}
-                truncate="end"
+                truncate={isMobile ? false : 'end'}
                 data-testid="header-user-name"
-                style={{ maxWidth: 160 }}
+                style={{ minWidth: 0, flex: '0 1 auto', overflowWrap: 'anywhere' }}
               >
                 {me.full_name}
               </Text>

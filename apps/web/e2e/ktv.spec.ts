@@ -205,7 +205,7 @@ test.describe('KTV mobile workflow (TK-06, TK-07)', () => {
 
     // Sign CUSTOMER (branch staff)
     await page.getByTestId('sign-btn-CUSTOMER').click();
-    await expect(page.getByText('Dữ liệu mẫu, chỉ vẽ nét thử')).toBeVisible();
+    await expect(page.getByRole('dialog').getByText('Dữ liệu mẫu, chỉ vẽ nét thử')).toBeVisible();
     await page.getByLabel('Họ tên cán bộ chi nhánh').fill('Cán bộ giao dịch 01');
     await page.getByLabel('Chức danh').fill('Giao dịch viên');
     await drawSignatureOnCanvas(page);

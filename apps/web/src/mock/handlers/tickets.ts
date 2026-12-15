@@ -1079,8 +1079,36 @@ export const ticketHandlers = [
         signTicketSchema,
         (ctx, data) => {
           const { account, db } = ctx;
+          const idem = requireIdempotencyKey(request);
+          const pathname = new URL(request.url).pathname;
+          const bodyHash = hashBodyCanonical(data);
           const resolved = resolvePrecheckedTicket(params['id'], ctx);
           if (!resolved.ok) {
+            if (isCustomerSigner(account) && idem.ok) {
+              const existingIdem = findPreviousWrite(ctx, pathname, idem.key);
+              if (existingIdem) {
+                const replayedTicket = db.tickets.find((t) => t.id === existingIdem.ticket_id);
+                const sameCustomer =
+                  replayedTicket !== undefined &&
+                  account.user.customer_id !== null &&
+                  replayedTicket.customer_id === account.user.customer_id &&
+                  (account.branch_ids.length === 0 ||
+                    (replayedTicket.branch_id !== null &&
+                      account.branch_ids.includes(replayedTicket.branch_id)));
+                if (sameCustomer) {
+                  if (existingIdem.body_hash !== bodyHash) {
+                    return errorResponse(
+                      409,
+                      'CONFLICT',
+                      'Idempotency key reused with different payload',
+                    );
+                  }
+                  return HttpResponse.json(toBankTicketView(db, replayedTicket, new Date()), {
+                    status: existingIdem.status,
+                  });
+                }
+              }
+            }
             return resolved.response;
           }
           const ticket = resolved.ticket;
@@ -1098,13 +1126,10 @@ export const ticketHandlers = [
               },
             );
           }
-          const idem = requireIdempotencyKey(request);
           if (!idem.ok) {
             return idem.response;
           }
 
-          const pathname = new URL(request.url).pathname;
-          const bodyHash = hashBodyCanonical(data);
           const existingIdem = findPreviousWrite(ctx, pathname, idem.key);
           if (existingIdem) {
             if (existingIdem.body_hash !== bodyHash) {
@@ -1302,6 +1327,28 @@ export const ticketHandlers = [
           precheck: (ctx) => {
             const resolved = resolvePrecheckedTicket(params['id'], ctx);
             if (!resolved.ok) {
+              if (isCustomerSigner(ctx.account)) {
+                const idem = requireIdempotencyKey(request);
+                if (idem.ok) {
+                  const pathname = new URL(request.url).pathname;
+                  const existingIdem = findPreviousWrite(ctx, pathname, idem.key);
+                  if (existingIdem) {
+                    const replayedTicket = ctx.db.tickets.find(
+                      (t) => t.id === existingIdem.ticket_id,
+                    );
+                    const sameCustomer =
+                      replayedTicket !== undefined &&
+                      ctx.account.user.customer_id !== null &&
+                      replayedTicket.customer_id === ctx.account.user.customer_id &&
+                      (ctx.account.branch_ids.length === 0 ||
+                        (replayedTicket.branch_id !== null &&
+                          ctx.account.branch_ids.includes(replayedTicket.branch_id)));
+                    if (sameCustomer) {
+                      return null;
+                    }
+                  }
+                }
+              }
               return resolved.response;
             }
             const isAssignedEngineer =
