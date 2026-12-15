@@ -354,6 +354,7 @@ describe('canTransition – KTV flow edges (spec 5.5.1)', () => {
   });
 
   it('checks signatures on SOLVED -> APPROVAL per signature_stage and resubmission rule (D7)', () => {
+    // BOTH: chỉ cần chữ ký KTV; cán bộ chi nhánh ký sau trên app ngân hàng (đổi luồng 15/12/2026).
     expect(
       canTransition(
         makeTicket({
@@ -361,6 +362,19 @@ describe('canTransition – KTV flow edges (spec 5.5.1)', () => {
           engineer_id: eng.user_id,
           signature_stage: 'BOTH',
           signs: [{ stage: 'SOLVED', signer_type: 'ENG', submission_no: 0, invalidated_at: null }],
+        }),
+        eng,
+        'APPROVAL',
+      ),
+    ).toEqual({ ok: true });
+
+    expect(
+      canTransition(
+        makeTicket({
+          status: 'SOLVED',
+          engineer_id: eng.user_id,
+          signature_stage: 'BOTH',
+          signs: [],
         }),
         eng,
         'APPROVAL',
@@ -755,12 +769,29 @@ describe('bankSignActions (API-scoped BankTicketView)', () => {
     });
   });
 
-  it('blocks sign but allows reject when BOTH is missing field signatures', () => {
+  it('allows sign when BOTH has only the ENG field signature (branch officer signs here)', () => {
     expect(
       bankSignActions(
         makeBankTicket({
           signature_stage: 'BOTH',
           signs: [{ stage: 'SOLVED', signer_type: 'ENG', submission_no: 1, invalidated_at: null }],
+        }),
+        ['CUSTOMER_SIGNER'],
+      ),
+    ).toEqual({
+      canSign: true,
+      canReject: true,
+    });
+  });
+
+  it('blocks sign but allows reject when BOTH is missing the ENG field signature', () => {
+    expect(
+      bankSignActions(
+        makeBankTicket({
+          signature_stage: 'BOTH',
+          signs: [
+            { stage: 'SOLVED', signer_type: 'CUSTOMER', submission_no: 1, invalidated_at: null },
+          ],
         }),
         ['CUSTOMER_SIGNER'],
       ),

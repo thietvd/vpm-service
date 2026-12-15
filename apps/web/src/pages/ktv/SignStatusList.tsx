@@ -39,6 +39,8 @@ export function SignStatusList({
 
   const showFieldRows = signatureStage === 'BEFORE_SUBMIT' || signatureStage === 'BOTH';
   const showBankRow = signatureStage === 'BOTH' || signatureStage === 'AT_APPROVAL';
+  // BOTH: chữ ký cán bộ tại chỗ là tùy chọn; vắng mặt thì ký trên app ở bước chờ duyệt.
+  const customerFieldOptional = signatureStage === 'BOTH';
 
   const activeEngSign =
     signs.find(
@@ -197,6 +199,17 @@ export function SignStatusList({
                   </Button>
                 ) : null}
               </Group>
+
+              {!activeCustomerSign && customerFieldOptional ? (
+                <Text
+                  style={{
+                    fontSize: tokens.typography['body-sm'].fontSize,
+                    color: tokens.colors.muted,
+                  }}
+                >
+                  {t('signatures.customerOptionalHint')}
+                </Text>
+              ) : null}
 
               {activeCustomerSign ? (
                 <Stack gap="xs">

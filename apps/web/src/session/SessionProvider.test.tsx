@@ -756,6 +756,23 @@ describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
     notFoundView.unsubscribe();
   });
 
+  it.each([
+    ['ktv.mb1', '/viec-cua-toi'],
+    ['nganhang.a', '/ky-xac-nhan'],
+  ])(
+    'redirects %s from / to its own landing page instead of NoAccessPage',
+    async (username, landing) => {
+      await login(http, { username, password: DEMO_PASSWORD });
+
+      const view = renderWithRealRouter('/');
+      await waitFor(() => {
+        expect(view.router.state.location.pathname).toBe(landing);
+      });
+      expect(screen.queryByRole('heading', { name: 'Không có quyền' })).toBeNull();
+      view.unsubscribe();
+    },
+  );
+
   it('does not trigger onUnauthorized during initial /me auth probe 401', async () => {
     const unauthSpy = vi.fn();
     const unsubscribe = http.onUnauthorized(unauthSpy);

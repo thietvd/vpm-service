@@ -3,6 +3,7 @@ import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   createBrowserRouter,
+  Navigate,
   Outlet,
   useLocation,
   useMatches,
@@ -125,7 +126,7 @@ export function ProtectedShell() {
 }
 
 function ProtectedContentGuard() {
-  const { me } = useSession();
+  const { me, roles } = useSession();
   const location = useLocation();
 
   if (!me) {
@@ -137,6 +138,12 @@ function ProtectedContentGuard() {
   }
 
   if (!canEnter(location.pathname, me)) {
+    // `/` là trang chủ điều phối; vai trò khác (KTV, người ký ngân hàng…) mở `/`
+    // thì về trang đầu của vai trò mình thay vì báo "Không có quyền".
+    const landing = landingFor(roles);
+    if (location.pathname === '/' && landing !== '/') {
+      return <Navigate to={landing} replace />;
+    }
     return <NoAccessPage />;
   }
 

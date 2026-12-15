@@ -40,12 +40,17 @@ export function hasApprovalSign(t: Pick<RuleTicket, 'signs' | 'submission_no'>):
 export function missingSignatures(t: RuleTicket, to: TicketStatus): MissingSignature[] {
   const missing: MissingSignature[] = [];
 
+  // Đổi luồng ký (anh Thiết chốt 15/12/2026, đặc tả D7 sẽ sửa theo): với BOTH, KTV gửi duyệt chỉ cần
+  // chữ ký KTV. Cán bộ chi nhánh có mặt thì ký tại chỗ (tùy chọn), vắng thì ký trên app ở bước chờ duyệt.
+  // BEFORE_SUBMIT giữ nguyên: bắt buộc đủ chữ ký KTV và cán bộ chi nhánh tại chỗ.
+  const requiresFieldCustomer = t.signature_stage === 'BEFORE_SUBMIT';
+
   if (t.status === 'SOLVED' && to === 'APPROVAL') {
     if (t.signature_stage === 'BEFORE_SUBMIT' || t.signature_stage === 'BOTH') {
       if (!hasValidFieldSign(t.signs, 'ENG')) {
         missing.push('FIELD_ENG');
       }
-      if (!hasValidFieldSign(t.signs, 'CUSTOMER')) {
+      if (requiresFieldCustomer && !hasValidFieldSign(t.signs, 'CUSTOMER')) {
         missing.push('FIELD_CUSTOMER');
       }
     }
@@ -57,7 +62,7 @@ export function missingSignatures(t: RuleTicket, to: TicketStatus): MissingSigna
       if (!hasValidFieldSign(t.signs, 'ENG')) {
         missing.push('FIELD_ENG');
       }
-      if (!hasValidFieldSign(t.signs, 'CUSTOMER')) {
+      if (requiresFieldCustomer && !hasValidFieldSign(t.signs, 'CUSTOMER')) {
         missing.push('FIELD_CUSTOMER');
       }
     }

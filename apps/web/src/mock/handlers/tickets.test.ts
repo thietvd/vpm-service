@@ -104,7 +104,8 @@ describe('MSW tickets handlers and business rules', () => {
     await expect(transitionTicket(http, created.id, { to: 'APPROVAL' })).rejects.toMatchObject({
       status: 422,
       code: 'MISSING_SIGNATURES',
-      details: { missing: ['FIELD_ENG', 'FIELD_CUSTOMER'] },
+      // BOTH: chỉ thiếu chữ ký KTV; chữ ký cán bộ chi nhánh tại chỗ là tùy chọn (đổi luồng 15/12/2026).
+      details: { missing: ['FIELD_ENG'] },
     } satisfies Partial<ApiRequestError>);
 
     const afterEngSign = await signField(
@@ -173,6 +174,70 @@ describe('MSW tickets handlers and business rules', () => {
     const finalDetail = await getTicket(http, created.id);
     expect(finalDetail.status).toBe('SUCCESS');
     expect(finalDetail.steps).toHaveLength(9);
+  });
+
+  it('BOTH: KTV submits with only the ENG sign, branch officer absent; bank signs on web -> SUCCESS', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(FIXED_TIME);
+
+    await signInAs('dieuphoi.mb');
+    const created = await createTicket(
+      http,
+      {
+        equipment_id: DEMO_EQUIPMENT.A_VTM,
+        contact_name: 'Cán bộ chi nhánh mẫu',
+        contact_phone: '09xx xxx 120',
+        ticket_type: TICKET_TYPE.CORRECTIVE,
+        fault_description: 'Khay trả tiền báo kẹt',
+        tower: 'LEFT',
+        source: 'MANUAL',
+      },
+      'idem-officer-absent-1',
+    );
+    await assignTicket(http, created.id, { engineer_id: 3 });
+
+    await signInAs('ktv.mb1');
+    for (const to of ['RECEIVING', 'STARTOFF', 'ARRIVED', 'SOLVING'] as const) {
+      await transitionTicket(http, created.id, { to });
+    }
+    await updateTicket(http, created.id, {
+      problem_description: 'Kẹt tiền',
+      service_details: 'Vệ sinh cảm biến khay trả tiền',
+      fault_cause: 'TAC',
+      solution_status: 'SWUP',
+    });
+    await transitionTicket(http, created.id, { to: 'SOLVED' });
+    await signField(
+      http,
+      created.id,
+      { stage: 'SOLVED', signer_type: 'ENG', path_d: VALID_PATH },
+      'idem-officer-absent-eng',
+    );
+
+    const submitted = await transitionTicket(http, created.id, { to: 'APPROVAL' });
+    expect(submitted.status).toBe('APPROVAL');
+    expect(
+      submitted.signs.some(
+        (s) => s.stage === 'SOLVED' && s.signer_type === 'CUSTOMER' && s.invalidated_at === null,
+      ),
+    ).toBe(false);
+
+    await signInAs('nganhang.a');
+    const signed = await signBank(
+      http,
+      created.id,
+      {
+        stage: 'APPROVAL',
+        signer_type: 'CUSTOMER',
+        signer_name: 'Cán bộ chi nhánh mẫu',
+        signer_position: 'Giao dịch viên',
+        signer_phone: '09xx xxx 120',
+        path_d: VALID_PATH,
+        satisfaction: 1,
+      },
+      'idem-officer-absent-bank',
+    );
+    expect(signed.status).toBe('SUCCESS');
   });
 
   it('enforces endpoint permissions, transition conflicts, and B10 REJECTED->ASSIGN block', async () => {
