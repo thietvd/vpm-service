@@ -29,10 +29,13 @@ import {
   roles,
   stations,
   teams,
+  userBranches,
   userRoles,
   userStations,
   users,
 } from './schema.js';
+import { BranchesService } from '../m2-customers/branches.service.js';
+import { CustomersService } from '../m2-customers/customers.service.js';
 
 interface PublicUserRow {
   id: number;
@@ -51,7 +54,12 @@ interface PublicUserRow {
   updated_at: Date;
 }
 
-function toUserDto(row: PublicUserRow, roleCodes: string[], stationIds: number[]): UserDto {
+function toUserDto(
+  row: PublicUserRow,
+  roleCodes: string[],
+  stationIds: number[],
+  branchIds: number[],
+): UserDto {
   const locale: UserLocale = row.locale === 'en' ? 'en' : 'vi';
   return {
     id: row.id,
@@ -68,6 +76,7 @@ function toUserDto(row: PublicUserRow, roleCodes: string[], stationIds: number[]
     last_login_at: row.last_login_at !== null ? toVnIso(row.last_login_at) : null,
     roles: roleCodes,
     station_ids: stationIds,
+    branch_ids: branchIds,
     created_at: toVnIso(row.created_at),
     updated_at: toVnIso(row.updated_at),
   };
@@ -90,6 +99,7 @@ function validateUserRules(
   stationIds: readonly number[],
   allStations: boolean,
   customerId: number | null,
+  branchIds: readonly number[],
 ): void {
   const hasSigner = roleCodes.includes('CUSTOMER_SIGNER');
   if (!hasSigner && !allStations && stationIds.length === 0) {
@@ -116,11 +126,11 @@ function validateUserRules(
       'CUSTOMER_SIGNER cannot have stations or all_stations',
     );
   }
-  if (!hasSigner && customerId !== null) {
+  if (!hasSigner && (customerId !== null || branchIds.length > 0)) {
     throw new ApiError(
       422,
       'CUSTOMER_ONLY_FOR_SIGNER',
-      'customer_id is only allowed for users with role CUSTOMER_SIGNER',
+      'customer_id and branch_ids are only allowed for users with role CUSTOMER_SIGNER',
     );
   }
 }
@@ -200,6 +210,8 @@ export class UsersService {
     private readonly scopeService: ScopeService,
     private readonly permissionService: PermissionService,
     private readonly callerVerification: CallerVerificationService,
+    private readonly customersService: CustomersService,
+    private readonly branchesService: BranchesService,
   ) {}
 
   private async loadRelationsForUsers(
@@ -208,11 +220,13 @@ export class UsersService {
   ): Promise<{
     rolesByUser: Map<number, string[]>;
     stationsByUser: Map<number, number[]>;
+    branchesByUser: Map<number, number[]>;
   }> {
     const rolesByUser = new Map<number, string[]>();
     const stationsByUser = new Map<number, number[]>();
+    const branchesByUser = new Map<number, number[]>();
     if (userIds.length === 0) {
-      return { rolesByUser, stationsByUser };
+      return { rolesByUser, stationsByUser, branchesByUser };
     }
 
     const roleRows = await tx
@@ -252,7 +266,48 @@ export class UsersService {
       }
     }
 
-    return { rolesByUser, stationsByUser };
+    const branchRows = await tx
+      .select({
+        user_id: userBranches.user_id,
+        branch_id: userBranches.branch_id,
+      })
+      .from(userBranches)
+      .where(inArray(userBranches.user_id, userIds))
+      .orderBy(asc(userBranches.user_id), asc(userBranches.branch_id));
+
+    for (const row of branchRows) {
+      const list = branchesByUser.get(row.user_id);
+      if (list) {
+        list.push(row.branch_id);
+      } else {
+        branchesByUser.set(row.user_id, [row.branch_id]);
+      }
+    }
+
+    return { rolesByUser, stationsByUser, branchesByUser };
+  }
+
+  private async verifyCustomerAndBranches(
+    customerId: number | null,
+    branchIds: readonly number[],
+    tx: Db,
+  ): Promise<void> {
+    if (customerId === null) {
+      return;
+    }
+    if (!(await this.customersService.exists(customerId, tx))) {
+      throw new ApiError(422, 'CUSTOMER_NOT_FOUND', 'Customer not found');
+    }
+    if (
+      branchIds.length > 0 &&
+      !(await this.branchesService.allBelongTo(branchIds, customerId, tx))
+    ) {
+      throw new ApiError(
+        422,
+        'BRANCH_NOT_OF_CUSTOMER',
+        'One or more branches do not belong to the customer',
+      );
+    }
   }
 
   private async resolveRoleIds(roleCodes: string[], tx: Db): Promise<Map<string, number>> {
@@ -626,7 +681,7 @@ export class UsersService {
           .limit(query.page_size)
           .offset(offset);
 
-        const { rolesByUser, stationsByUser } = await this.loadRelationsForUsers(
+        const { rolesByUser, stationsByUser, branchesByUser } = await this.loadRelationsForUsers(
           rows.map((r) => r.id),
           tx,
         );
@@ -634,7 +689,12 @@ export class UsersService {
         return {
           total,
           items: rows.map((row) =>
-            toUserDto(row, rolesByUser.get(row.id) ?? [], stationsByUser.get(row.id) ?? []),
+            toUserDto(
+              row,
+              rolesByUser.get(row.id) ?? [],
+              stationsByUser.get(row.id) ?? [],
+              branchesByUser.get(row.id) ?? [],
+            ),
           ),
         };
       },
@@ -675,11 +735,15 @@ export class UsersService {
           throw new ApiError(404, 'NOT_FOUND', 'User not found');
         }
 
-        const { rolesByUser, stationsByUser } = await this.loadRelationsForUsers([row.id], tx);
+        const { rolesByUser, stationsByUser, branchesByUser } = await this.loadRelationsForUsers(
+          [row.id],
+          tx,
+        );
         const userRoleCodes = rolesByUser.get(row.id) ?? [];
         const userStationIds = stationsByUser.get(row.id) ?? [];
+        const userBranchIds = branchesByUser.get(row.id) ?? [];
 
-        return toUserDto(row, userRoleCodes, userStationIds);
+        return toUserDto(row, userRoleCodes, userStationIds, userBranchIds);
       },
       { isolationLevel: 'repeatable read', accessMode: 'read only' },
     );
@@ -694,9 +758,10 @@ export class UsersService {
       new Set(input.role_codes.map((c) => c.normalize('NFC').trim())),
     ).sort();
     const stationIds = Array.from(new Set(input.station_ids)).sort((a, b) => a - b);
+    const branchIds = Array.from(new Set(input.branch_ids ?? [])).sort((a, b) => a - b);
     const teamId = input.team_id ?? null;
 
-    validateUserRules(roleCodes, stationIds, input.all_stations, input.customer_id);
+    validateUserRules(roleCodes, stationIds, input.all_stations, input.customer_id, branchIds);
 
     // A5: Pre-check permissions, role subset (A2), and station scope BEFORE consuming an Argon2 slot.
     await this.db.transaction(
@@ -737,6 +802,7 @@ export class UsersService {
           tx,
         );
         await this.verifyStationsExistAndInScope(stationIds, preScope, tx);
+        await this.verifyCustomerAndBranches(input.customer_id, branchIds, tx);
         await this.validateTeamRulesForUserWrite(
           {
             userId: null,
@@ -791,6 +857,7 @@ export class UsersService {
         tx,
       );
       await this.verifyStationsExistAndInScope(stationIds, callerScope, tx);
+      await this.verifyCustomerAndBranches(input.customer_id, branchIds, tx);
       await this.validateTeamRulesForUserWrite(
         {
           userId: null,
@@ -871,14 +938,28 @@ export class UsersService {
         );
       }
 
+      if (branchIds.length > 0) {
+        await tx.insert(userBranches).values(
+          branchIds.map((branchId) => ({
+            user_id: created.id,
+            branch_id: branchId,
+            created_at: now,
+            created_by: caller.userId,
+            updated_at: now,
+            updated_by: caller.userId,
+          })),
+        );
+      }
+
       const diff = auditDiff('user', created.id, null, {
         ...created,
         roles: roleCodes,
         station_ids: stationIds,
+        branch_ids: branchIds,
       });
       await this.auditService.write(tx, caller.actor, diff);
 
-      return toUserDto(created, roleCodes, stationIds);
+      return toUserDto(created, roleCodes, stationIds, branchIds);
     });
 
     return { user, temp_password: tempPassword };
@@ -892,8 +973,18 @@ export class UsersService {
       new Set(input.role_codes.map((c) => c.normalize('NFC').trim())),
     ).sort();
     const stationIds = Array.from(new Set(input.station_ids)).sort((a, b) => a - b);
+    const explicitBranchIds =
+      input.branch_ids !== undefined
+        ? Array.from(new Set(input.branch_ids)).sort((a, b) => a - b)
+        : undefined;
 
-    validateUserRules(roleCodes, stationIds, input.all_stations, input.customer_id);
+    validateUserRules(
+      roleCodes,
+      stationIds,
+      input.all_stations,
+      input.customer_id,
+      explicitBranchIds ?? [],
+    );
 
     return this.callerVerification.runAdminTx(this.db, async (tx) => {
       // C1 + C2: Acquire global RBAC_ADMIN lock, lock [caller.userId, id] ascending FOR UPDATE,
@@ -910,9 +1001,13 @@ export class UsersService {
       }
 
       await this.assertVisibleTarget(id, caller.userId, callerIsAdmin, callerScope, tx);
-      const { rolesByUser, stationsByUser } = await this.loadRelationsForUsers([id], tx);
+      const { rolesByUser, stationsByUser, branchesByUser } = await this.loadRelationsForUsers(
+        [id],
+        tx,
+      );
       const beforeRoles = rolesByUser.get(id) ?? [];
       const beforeStationIds = stationsByUser.get(id) ?? [];
+      const beforeBranchIds = branchesByUser.get(id) ?? [];
 
       if (!callerScope.allStations) {
         if (
@@ -945,6 +1040,21 @@ export class UsersService {
         tx,
       );
       await this.verifyStationsExistAndInScope(stationIds, callerScope, tx);
+
+      const isSigner = roleCodes.includes('CUSTOMER_SIGNER');
+      let targetBranchIds: number[];
+      if (!isSigner) {
+        targetBranchIds = [];
+      } else if (explicitBranchIds !== undefined) {
+        targetBranchIds = explicitBranchIds;
+      } else if (existing.customer_id !== input.customer_id) {
+        // Switching customer_id without sending new branch_ids clears old user_branch rows.
+        targetBranchIds = [];
+      } else {
+        targetBranchIds = beforeBranchIds;
+      }
+
+      await this.verifyCustomerAndBranches(input.customer_id, targetBranchIds, tx);
 
       const targetTeamId = input.team_id === undefined ? existing.team_id : input.team_id;
       await this.validateTeamRulesForUserWrite(
@@ -998,10 +1108,11 @@ export class UsersService {
         existing.customer_id === input.customer_id &&
         existing.locked === input.locked &&
         arraysEqual(beforeRoles, roleCodes) &&
-        arraysEqual(beforeStationIds, stationIds);
+        arraysEqual(beforeStationIds, stationIds) &&
+        arraysEqual(beforeBranchIds, targetBranchIds);
 
       if (unchanged) {
-        return toUserDto(existing, beforeRoles, beforeStationIds);
+        return toUserDto(existing, beforeRoles, beforeStationIds, beforeBranchIds);
       }
 
       const now = new Date();
@@ -1058,6 +1169,22 @@ export class UsersService {
         }
       }
 
+      if (!arraysEqual(beforeBranchIds, targetBranchIds)) {
+        await tx.delete(userBranches).where(eq(userBranches.user_id, id));
+        if (targetBranchIds.length > 0) {
+          await tx.insert(userBranches).values(
+            targetBranchIds.map((branchId) => ({
+              user_id: id,
+              branch_id: branchId,
+              created_at: now,
+              created_by: caller.userId,
+              updated_at: now,
+              updated_by: caller.userId,
+            })),
+          );
+        }
+      }
+
       if (input.locked) {
         await this.sessionService.revokeAllForUser(id, undefined, tx);
       }
@@ -1065,12 +1192,22 @@ export class UsersService {
       const diff = auditDiff(
         'user',
         id,
-        { ...existing, roles: beforeRoles, station_ids: beforeStationIds },
-        { ...updated, roles: roleCodes, station_ids: stationIds },
+        {
+          ...existing,
+          roles: beforeRoles,
+          station_ids: beforeStationIds,
+          branch_ids: beforeBranchIds,
+        },
+        {
+          ...updated,
+          roles: roleCodes,
+          station_ids: stationIds,
+          branch_ids: targetBranchIds,
+        },
       );
       await this.auditService.write(tx, caller.actor, diff);
 
-      return toUserDto(updated, roleCodes, stationIds);
+      return toUserDto(updated, roleCodes, stationIds, targetBranchIds);
     });
   }
 

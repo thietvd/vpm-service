@@ -16,6 +16,7 @@ import {
   uuid,
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
+import { branches, customers } from '../m2-customers/schema.js';
 
 export const auditLog = pgTable(
   'audit_log',
@@ -48,7 +49,7 @@ export const users = pgTable(
     must_change_password: boolean('must_change_password').notNull().default(false),
     all_stations: boolean('all_stations').notNull().default(false),
     team_id: integer('team_id').references((): AnyPgColumn => teams.id),
-    customer_id: integer('customer_id'),
+    customer_id: integer('customer_id').references(() => customers.id),
     locked: boolean('locked').notNull().default(false),
     failed_login_count: integer('failed_login_count').notNull().default(0),
     locked_until: timestamp('locked_until', { withTimezone: true }),
@@ -71,6 +72,7 @@ export const users = pgTable(
     ),
     check('user_failed_login_count_check', sql`${table.failed_login_count} >= 0`),
     index('user_team_id_idx').on(table.team_id),
+    index('user_customer_id_idx').on(table.customer_id),
   ],
 );
 
@@ -244,6 +246,30 @@ export const userStations = pgTable(
   (table) => [
     primaryKey({ columns: [table.user_id, table.station_id] }),
     index('user_station_station_id_idx').on(table.station_id),
+  ],
+);
+
+export const userBranches = pgTable(
+  'user_branch',
+  {
+    user_id: integer('user_id')
+      .notNull()
+      .references(() => users.id),
+    branch_id: integer('branch_id')
+      .notNull()
+      .references(() => branches.id),
+    created_at: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    created_by: integer('created_by'),
+    updated_at: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updated_by: integer('updated_by'),
+  },
+  (table) => [
+    primaryKey({ columns: [table.user_id, table.branch_id] }),
+    index('user_branch_branch_id_idx').on(table.branch_id),
   ],
 );
 

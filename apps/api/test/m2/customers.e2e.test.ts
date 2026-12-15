@@ -1,0 +1,312 @@
+import { and, eq } from 'drizzle-orm';
+import request from 'supertest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { auditLog } from '../../src/modules/m1-platform/schema.js';
+import { BranchesService } from '../../src/modules/m2-customers/branches.service.js';
+import { CustomersService } from '../../src/modules/m2-customers/customers.service.js';
+import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
+import { createTestApp, type TestApp } from '../helpers/test-app.js';
+
+describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
+  let testApp: TestApp;
+  let adminUser: LoggedInTestUser;
+  let coordUser: LoggedInTestUser;
+  let engUser: LoggedInTestUser;
+  let customerId: number;
+
+  beforeAll(async () => {
+    testApp = await createTestApp();
+    const server = testApp.app.getHttpServer();
+    const hn = await insertTestStation(testApp.db, { name: 'HN', type: 'OPT' });
+
+    adminUser = await createAndLoginUser(testApp.db, server, {
+      username: 'm2.cust.admin',
+      full_name: 'Admin M2',
+      all_stations: true,
+      roleCodes: ['ADMIN'],
+    });
+    coordUser = await createAndLoginUser(testApp.db, server, {
+      username: 'm2.cust.coord',
+      full_name: 'Coord M2',
+      roleCodes: ['COORD'],
+      stationIds: [hn.id],
+    });
+    engUser = await createAndLoginUser(testApp.db, server, {
+      username: 'm2.cust.eng',
+      full_name: 'Eng M2',
+      roleCodes: ['ENG'],
+      stationIds: [hn.id],
+    });
+  });
+
+  afterAll(async () => {
+    await testApp.close();
+  });
+
+  it('normalizes leading quotes/spaces on create, writes audit_log, and validates strict schema', async () => {
+    const server = testApp.app.getHttpServer();
+
+    // Missing register_address -> 400
+    const missingAddrRes = await request(server)
+      .post('/api/v1/customers')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        name: 'No Address Bank',
+      });
+    expect(missingAddrRes.status).toBe(400);
+    expect((missingAddrRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+
+    // Unknown bank_account field (D25) -> 400 (zod strict)
+    const extraFieldRes = await request(server)
+      .post('/api/v1/customers')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        name: 'Bank D25',
+        register_address: '100 Duong A',
+        bank_account: '123456789',
+      });
+    expect(extraFieldRes.status).toBe(400);
+    expect((extraFieldRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+
+    // Valid create with leading single quote and spaces
+    const createRes = await request(server)
+      .post('/api/v1/customers')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        name: "'TPBank Test ",
+        alias: "  ''TPB ",
+        register_address: " '57 Ly Thuong Kiet ",
+        email: 'contact@example.com',
+        level: 'VIP',
+      });
+    expect(createRes.status).toBe(201);
+    const created = createRes.body as {
+      id: number;
+      name: string;
+      alias: string | null;
+      register_address: string;
+      email: string | null;
+      level: string | null;
+      active: boolean;
+    };
+    expect(created).toMatchObject({
+      name: 'TPBank Test',
+      alias: 'TPB',
+      register_address: '57 Ly Thuong Kiet',
+      email: 'contact@example.com',
+      level: 'VIP',
+      active: true,
+    });
+    customerId = created.id;
+
+    // Verify audit_log written
+    const logs = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(and(eq(auditLog.entity, 'customer'), eq(auditLog.entity_id, String(customerId))));
+    expect(logs.some((l) => l.field === 'name' && l.new_value === 'TPBank Test')).toBe(true);
+  });
+
+  it('searches customers case-insensitively with escaped LIKE wildcards and active filter', async () => {
+    const server = testApp.app.getHttpServer();
+
+    const create2 = await request(server)
+      .post('/api/v1/customers')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        name: 'Other Bank',
+        register_address: '200 Duong B',
+        active: false,
+      });
+    expect(create2.status).toBe(201);
+
+    // Search q=tpb matches TPBank Test / TPB
+    const searchRes = await request(server)
+      .get('/api/v1/customers?q=tpb')
+      .set('Cookie', adminUser.cookie);
+    expect(searchRes.status).toBe(200);
+    const searchBody = searchRes.body as { total: number; items: Array<{ id: number }> };
+    expect(searchBody.total).toBe(1);
+    expect(searchBody.items[0]?.id).toBe(customerId);
+
+    // Search q=% must NOT return all rows
+    const wildcardRes = await request(server)
+      .get('/api/v1/customers?q=%25')
+      .set('Cookie', adminUser.cookie);
+    expect(wildcardRes.status).toBe(200);
+    expect((wildcardRes.body as { total: number }).total).toBe(0);
+
+    // Filter active=false
+    const inactiveRes = await request(server)
+      .get('/api/v1/customers?active=false')
+      .set('Cookie', adminUser.cookie);
+    expect(inactiveRes.status).toBe(200);
+    expect((inactiveRes.body as { total: number; items: Array<{ name: string }> }).total).toBe(1);
+    expect((inactiveRes.body as { items: Array<{ name: string }> }).items[0]?.name).toBe(
+      'Other Bank',
+    );
+  });
+
+  it('enforces customer permissions: COORD can read, COORD cannot create/update, ENG gets 403', async () => {
+    const server = testApp.app.getHttpServer();
+
+    const coordList = await request(server)
+      .get('/api/v1/customers')
+      .set('Cookie', coordUser.cookie);
+    expect(coordList.status).toBe(200);
+
+    const coordGet = await request(server)
+      .get(`/api/v1/customers/${customerId}`)
+      .set('Cookie', coordUser.cookie);
+    expect(coordGet.status).toBe(200);
+
+    const coordCreate = await request(server)
+      .post('/api/v1/customers')
+      .set('Cookie', coordUser.cookie)
+      .set('X-CSRF-Token', coordUser.csrfToken)
+      .send({ name: 'Blocked Bank', register_address: '123 Street' });
+    expect(coordCreate.status).toBe(403);
+
+    const coordUpdate = await request(server)
+      .put(`/api/v1/customers/${customerId}`)
+      .set('Cookie', coordUser.cookie)
+      .set('X-CSRF-Token', coordUser.csrfToken)
+      .send({ name: 'Blocked Edit', register_address: '123 Street', active: true });
+    expect(coordUpdate.status).toBe(403);
+
+    const engList = await request(server).get('/api/v1/customers').set('Cookie', engUser.cookie);
+    expect(engList.status).toBe(403);
+  });
+
+  it('updates customer and writes diff audit_log', async () => {
+    const server = testApp.app.getHttpServer();
+
+    const updateRes = await request(server)
+      .put(`/api/v1/customers/${customerId}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        name: 'TPBank Test',
+        alias: 'TPBank',
+        register_address: '57 Ly Thuong Kiet',
+        email: 'contact@example.com',
+        level: 'MEDIUM',
+        active: true,
+      });
+    expect(updateRes.status).toBe(200);
+    expect((updateRes.body as { level: string; alias: string }).level).toBe('MEDIUM');
+    expect((updateRes.body as { alias: string }).alias).toBe('TPBank');
+
+    const logs = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(and(eq(auditLog.entity, 'customer'), eq(auditLog.entity_id, String(customerId))));
+    expect(
+      logs.some((l) => l.field === 'level' && l.old_value === 'VIP' && l.new_value === 'MEDIUM'),
+    ).toBe(true);
+  });
+
+  it('validates and manages branches under a customer, including coordinates, type, and service helpers', async () => {
+    const server = testApp.app.getHttpServer();
+
+    // Invalid latitude 91 -> 400
+    const badLatRes = await request(server)
+      .post(`/api/v1/customers/${customerId}/branches`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        name: 'CN Ha Noi',
+        type: 'ONSITE',
+        latitude: 91,
+        longitude: 105.8,
+      });
+    expect(badLatRes.status).toBe(400);
+
+    // Invalid type 'XYZ' -> 400
+    const badTypeRes = await request(server)
+      .post(`/api/v1/customers/${customerId}/branches`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        name: 'CN Ha Noi',
+        type: 'XYZ',
+      });
+    expect(badTypeRes.status).toBe(400);
+
+    // COORD cannot create branch -> 403
+    const coordCreateBranch = await request(server)
+      .post(`/api/v1/customers/${customerId}/branches`)
+      .set('Cookie', coordUser.cookie)
+      .set('X-CSRF-Token', coordUser.csrfToken)
+      .send({ name: 'CN Blocked', type: 'ONSITE' });
+    expect(coordCreateBranch.status).toBe(403);
+
+    // Valid create branch
+    const createBranchRes = await request(server)
+      .post(`/api/v1/customers/${customerId}/branches`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        name: " 'CN Hoan Kiem ",
+        address: '12 Hang Bai',
+        type: 'ONSITE',
+        cit_company: 'CIT Corp',
+        latitude: 21.028511,
+        longitude: 105.804817,
+      });
+    expect(createBranchRes.status).toBe(201);
+    const branch = createBranchRes.body as {
+      id: number;
+      customer_id: number;
+      name: string;
+      type: string;
+      latitude: number | null;
+      longitude: number | null;
+    };
+    expect(branch).toMatchObject({
+      customer_id: customerId,
+      name: 'CN Hoan Kiem',
+      type: 'ONSITE',
+      latitude: 21.028511,
+      longitude: 105.804817,
+    });
+    expect(typeof branch.latitude).toBe('number');
+    expect(typeof branch.longitude).toBe('number');
+
+    // COORD can list branches (flat array)
+    const coordBranches = await request(server)
+      .get(`/api/v1/customers/${customerId}/branches`)
+      .set('Cookie', coordUser.cookie);
+    expect(coordBranches.status).toBe(200);
+    expect(Array.isArray(coordBranches.body)).toBe(true);
+    expect((coordBranches.body as Array<{ id: number }>).map((b) => b.id)).toEqual([branch.id]);
+
+    // Update branch
+    const updateBranchRes = await request(server)
+      .put(`/api/v1/customers/${customerId}/branches/${branch.id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        name: 'CN Hoan Kiem Updated',
+        address: '12 Hang Bai',
+        type: 'OFFSITE',
+        cit_company: 'CIT Corp',
+        latitude: 21.028511,
+        longitude: 105.804817,
+      });
+    expect(updateBranchRes.status).toBe(200);
+    expect((updateBranchRes.body as { type: string }).type).toBe('OFFSITE');
+
+    // Service methods for downstream modules (Task 6, 7, 8)
+    const customersService = testApp.app.get(CustomersService);
+    const branchesService = testApp.app.get(BranchesService);
+    expect(await customersService.exists(customerId)).toBe(true);
+    expect(await customersService.exists(999_999)).toBe(false);
+    expect(await branchesService.belongsTo(branch.id, customerId)).toBe(true);
+    expect(await branchesService.belongsTo(branch.id, 999_999)).toBe(false);
+  });
+});

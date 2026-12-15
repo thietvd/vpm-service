@@ -5,7 +5,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { RequirePermission } from '../../src/modules/m1-platform/core/require-permission.js';
 import { auditLog, rolePermissions, roles } from '../../src/modules/m1-platform/schema.js';
-import { createAndLoginUser, type LoggedInTestUser } from '../helpers/rbac.js';
+import { createAndLoginUser, insertTestCustomer, type LoggedInTestUser } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
 @Controller('test-rbac-probe')
@@ -48,9 +48,10 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
       username: 'roles.eng',
       roleCodes: ['ENG'],
     });
+    const cust = await insertTestCustomer(testApp.db);
     signerUser = await createAndLoginUser(testApp.db, server, {
       username: 'roles.signer',
-      customer_id: 1,
+      customer_id: cust.id,
       roleCodes: ['CUSTOMER_SIGNER'],
     });
   });

@@ -1,0 +1,173 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { DEFAULT_REVIEW_RULES } from '@vpm/email-parser';
+import type {
+  BankNotifyConfig,
+  CustomerConfigDto,
+  D10ReviewRule,
+  UpdateCustomerConfigInput,
+} from '@vpm/shared';
+import { eq } from 'drizzle-orm';
+import { ApiError } from '../../common/errors.js';
+import type { WriteCaller } from '../../common/request-context.js';
+import type { Db } from '../../db/client.js';
+import { DB } from '../../db/db.module.js';
+import { auditDiff } from '../m1-platform/core/audit-diff.js';
+import { AuditService } from '../m1-platform/core/audit.service.js';
+import { CustomersService } from './customers.service.js';
+import { customerConfigs } from './schema.js';
+
+function defaultBankNotifyConfig(): BankNotifyConfig {
+  return {
+    to: [],
+    cc: [],
+    events: {
+      NEW: false,
+      ASSIGN: false,
+      PAUSE: false,
+      ARRIVED: false,
+      SOLVING: false,
+      SOLVED: false,
+      APPROVAL: false,
+    },
+  };
+}
+
+function defaultReviewRules(): D10ReviewRule[] {
+  return DEFAULT_REVIEW_RULES.map((rule) => ({
+    match: rule.match,
+    pattern: rule.pattern,
+  }));
+}
+
+@Injectable()
+export class CustomerConfigService {
+  constructor(
+    @Inject(DB) private readonly db: Db,
+    private readonly customersService: CustomersService,
+    private readonly auditService: AuditService,
+  ) {}
+
+  async getByCustomer(customerId: number): Promise<CustomerConfigDto> {
+    return this.db.transaction(
+      async (tx) => {
+        if (!(await this.customersService.exists(customerId, tx))) {
+          throw new ApiError(404, 'NOT_FOUND', 'Customer not found');
+        }
+
+        const [row] = await tx
+          .select()
+          .from(customerConfigs)
+          .where(eq(customerConfigs.customer_id, customerId))
+          .limit(1);
+
+        if (!row) {
+          return {
+            bank_notify_config: defaultBankNotifyConfig(),
+            d10_review_rules: defaultReviewRules(),
+            is_default: true,
+          };
+        }
+
+        return {
+          bank_notify_config: row.bank_notify_config,
+          d10_review_rules: row.d10_review_rules,
+          is_default: false,
+        };
+      },
+      { isolationLevel: 'repeatable read', accessMode: 'read only' },
+    );
+  }
+
+  async upsert(
+    customerId: number,
+    input: UpdateCustomerConfigInput,
+    caller: WriteCaller,
+  ): Promise<CustomerConfigDto> {
+    return this.db.transaction(async (tx) => {
+      if (!(await this.customersService.exists(customerId, tx))) {
+        throw new ApiError(404, 'NOT_FOUND', 'Customer not found');
+      }
+
+      const [existing] = await tx
+        .select()
+        .from(customerConfigs)
+        .where(eq(customerConfigs.customer_id, customerId))
+        .limit(1)
+        .for('update');
+
+      const now = new Date();
+
+      if (!existing) {
+        const [created] = await tx
+          .insert(customerConfigs)
+          .values({
+            customer_id: customerId,
+            bank_notify_config: input.bank_notify_config,
+            d10_review_rules: input.d10_review_rules,
+            created_at: now,
+            created_by: caller.userId,
+            updated_at: now,
+            updated_by: caller.userId,
+          })
+          .returning();
+
+        if (!created) {
+          throw new Error('Failed to insert customer config');
+        }
+
+        const diff = auditDiff('customer_config', customerId, null, {
+          bank_notify_config: created.bank_notify_config,
+          d10_review_rules: created.d10_review_rules,
+        });
+        await this.auditService.write(tx, caller.actor, diff);
+
+        return {
+          bank_notify_config: created.bank_notify_config,
+          d10_review_rules: created.d10_review_rules,
+          is_default: false,
+        };
+      }
+
+      const beforeAudit = {
+        bank_notify_config: existing.bank_notify_config,
+        d10_review_rules: existing.d10_review_rules,
+      };
+      const afterAudit = {
+        bank_notify_config: input.bank_notify_config,
+        d10_review_rules: input.d10_review_rules,
+      };
+      const diff = auditDiff('customer_config', customerId, beforeAudit, afterAudit);
+
+      if (diff.length === 0) {
+        return {
+          bank_notify_config: existing.bank_notify_config,
+          d10_review_rules: existing.d10_review_rules,
+          is_default: false,
+        };
+      }
+
+      const [updated] = await tx
+        .update(customerConfigs)
+        .set({
+          bank_notify_config: input.bank_notify_config,
+          d10_review_rules: input.d10_review_rules,
+          updated_at: now,
+          updated_by: caller.userId,
+        })
+        .where(eq(customerConfigs.customer_id, customerId))
+        .returning();
+
+      if (!updated) {
+        throw new Error('Failed to update customer config');
+      }
+
+      await this.auditService.write(tx, caller.actor, diff);
+
+      return {
+        bank_notify_config: updated.bank_notify_config,
+        d10_review_rules: updated.d10_review_rules,
+        is_default: false,
+      };
+    });
+  }
+}

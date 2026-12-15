@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { M2Module } from '../m2-customers/m2.module.js';
 import { AuditController } from './audit.controller.js';
 import { AuthController } from './auth.controller.js';
 import { AuthService } from './auth.service.js';
@@ -16,6 +17,7 @@ import { UsersController } from './users.controller.js';
 import { UsersService } from './users.service.js';
 
 @Module({
+  imports: [M2Module],
   controllers: [
     AuthController,
     MeController,
