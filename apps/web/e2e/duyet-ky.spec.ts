@@ -22,7 +22,63 @@ async function expectElementNoHorizontalOverflow(locator: Locator): Promise<void
   expect(dims.scrollWidth).toBeLessThanOrEqual(dims.clientWidth + 1);
 }
 
-async function drawSignatureOnCanvas(page: Page): Promise<void> {
+async function expectTextNotClippedInCard(page: Page, textContent: string): Promise<void> {
+  const paragraph = page.getByText(textContent, { exact: true });
+  await expect(paragraph).toBeVisible();
+  const check = await paragraph.evaluate((el) => {
+    const pRect = el.getBoundingClientRect();
+    const card = el.closest('.mantine-Card-root');
+    const cRect = card ? card.getBoundingClientRect() : null;
+    return {
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+      pRight: pRect.right,
+      cRight: cRect ? cRect.right : pRect.right,
+    };
+  });
+  expect(check.scrollWidth).toBeLessThanOrEqual(check.clientWidth + 1);
+  expect(check.pRight).toBeLessThanOrEqual(check.cRight + 1);
+}
+
+async function expectMobileHeaderUnclipped(page: Page): Promise<void> {
+  const header = page.getByTestId('app-header');
+  const switcher = page.getByTestId('role-switcher-trigger');
+  const userName = page.getByTestId('header-user-name');
+  await expect(header).toBeVisible();
+  await expectTouchTarget(switcher, 48);
+  await expect(userName).toBeVisible();
+
+  const metrics = await page.evaluate(() => {
+    const h = document.querySelector('[data-testid="app-header"]');
+    const s = document.querySelector('[data-testid="role-switcher-trigger"]');
+    const u = document.querySelector('[data-testid="header-user-name"]');
+    if (!h || !s || !u) return null;
+    const hRect = h.getBoundingClientRect();
+    const sRect = s.getBoundingClientRect();
+    const uRect = u.getBoundingClientRect();
+    return {
+      hLeft: hRect.left,
+      hRight: hRect.right,
+      sLeft: sRect.left,
+      sRight: sRect.right,
+      uLeft: uRect.left,
+      uRight: uRect.right,
+      uWidth: uRect.width,
+      hScrollWidth: h.scrollWidth,
+      hClientWidth: h.clientWidth,
+    };
+  });
+  expect(metrics).not.toBeNull();
+  if (!metrics) return;
+  expect(metrics.hScrollWidth).toBeLessThanOrEqual(metrics.hClientWidth + 1);
+  expect(metrics.sLeft).toBeGreaterThanOrEqual(metrics.hLeft - 1);
+  expect(metrics.sRight).toBeLessThanOrEqual(metrics.hRight + 1);
+  expect(metrics.uWidth).toBeGreaterThan(24);
+  expect(metrics.uLeft).toBeGreaterThanOrEqual(metrics.hLeft - 1);
+  expect(metrics.uRight).toBeLessThanOrEqual(metrics.hRight + 1);
+}
+
+async function drawSignatureOnCanvas(page: Page, offsetY = 0): Promise<void> {
   const canvas = page.getByLabel('Khung vẽ chữ ký tay');
   await expect(canvas).toBeVisible();
   const box = await canvas.boundingBox();
@@ -31,10 +87,14 @@ async function drawSignatureOnCanvas(page: Page): Promise<void> {
     return;
   }
 
-  await page.mouse.move(box.x + box.width * 0.15, box.y + box.height * 0.35);
+  await page.mouse.move(box.x + box.width * 0.15, box.y + box.height * (0.35 + offsetY));
   await page.mouse.down();
-  await page.mouse.move(box.x + box.width * 0.55, box.y + box.height * 0.65, { steps: 6 });
-  await page.mouse.move(box.x + box.width * 0.8, box.y + box.height * 0.3, { steps: 6 });
+  await page.mouse.move(box.x + box.width * 0.55, box.y + box.height * (0.65 + offsetY), {
+    steps: 6,
+  });
+  await page.mouse.move(box.x + box.width * 0.8, box.y + box.height * (0.3 + offsetY), {
+    steps: 6,
+  });
   await page.mouse.up();
 }
 
@@ -52,7 +112,7 @@ test.describe('Approval & Bank Signing (TK-08, TK-09, TK-10)', () => {
     await page.clock.setFixedTime(new Date(FIXED_TIME));
   });
 
-  test('COORD approves B_APPROVAL with satisfaction 4 -> SUCCESS and checks TK-08 & TK-09 at 1280x800 & 1440x900', async ({
+  test('COORD approves B_APPROVAL with satisfaction 4 -> SUCCESS and checks TK-08, TK-09 & history block at 1280x800 & 1440x900', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
@@ -77,15 +137,17 @@ test.describe('Approval & Bank Signing (TK-08, TK-09, TK-10)', () => {
     await expect(page).toHaveTitle('Chi tiết duyệt – VPM Service');
     await expect(page.getByText(ticketNo).first()).toBeVisible();
     await expectNoHorizontalScroll(page);
+    await expectElementNoHorizontalOverflow(page.getByTestId('detail-block-8'));
 
     // Check 1440x900 as well
     await page.setViewportSize({ width: 1440, height: 900 });
     await expectNoHorizontalScroll(page);
+    await expectElementNoHorizontalOverflow(page.getByTestId('detail-block-8'));
 
     // SignatureView shows demo caption
     await expect(page.getByTestId('signature-view-demo-hint').first()).toBeVisible();
 
-    // Open approve modal
+    // Open approve modal, fill draft, close and reopen -> draft preserved (Item 2)
     await page.getByTestId('approval-approve-btn').click();
     const modal = page.getByRole('dialog');
     await expect(modal).toBeVisible();
@@ -93,6 +155,16 @@ test.describe('Approval & Bank Signing (TK-08, TK-09, TK-10)', () => {
     await modal.getByLabel('Mức hài lòng').click();
     await page.getByRole('option', { name: '4 – Kém' }).click();
     await modal.getByLabel('Nhận xét duyệt').fill('Đã kiểm tra đủ chữ ký hiện trường.');
+    await modal.getByRole('button', { name: 'Hủy' }).click();
+    await expect(modal).toBeHidden();
+
+    // Reopen and verify draft is preserved
+    await page.getByTestId('approval-approve-btn').click();
+    await expect(modal).toBeVisible();
+    await expect(modal.getByLabel('Nhận xét duyệt')).toHaveValue(
+      'Đã kiểm tra đủ chữ ký hiện trường.',
+    );
+
     await modal.getByRole('button', { name: 'Xác nhận duyệt' }).click();
 
     await expect(modal).toBeHidden();
@@ -111,7 +183,6 @@ test.describe('Approval & Bank Signing (TK-08, TK-09, TK-10)', () => {
     await loginAs(page, 'dieuphoi.mb');
     await resetDemo(page);
 
-    // Invalidate field signs on B_APPROVAL in mock db
     await page.evaluate((ticketId: number) => {
       const raw = localStorage.getItem('vpm-mock-db');
       if (!raw) throw new Error('vpm-mock-db missing');
@@ -134,7 +205,7 @@ test.describe('Approval & Bank Signing (TK-08, TK-09, TK-10)', () => {
     await expect(page.getByTestId('approval-reject-btn')).toBeVisible();
   });
 
-  test('COORD saves internal review on A_APPROVAL_1 -> nganhang.a signs at 360 & 390, verifies JSON allowlist, touch targets, retry preservation & zero GET after sign', async ({
+  test('COORD saves internal review on A_APPROVAL_1 -> nganhang.a verifies 360 & 390 layout, text wrapping, changed-stroke key, lost-response replay & zero GET after sign', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
@@ -143,27 +214,32 @@ test.describe('Approval & Bank Signing (TK-08, TK-09, TK-10)', () => {
 
     const ticketNo = await demoTicketNo(page, 'A_APPROVAL_1');
     const internalNote = 'Ghi chú nội bộ chỉ điều phối thấy';
+    const longFault =
+      'INC_LONG_CODE_WITHOUT_SPACES_20261214_ATM_SENSOR_MODULE_ERROR_CHECK_WRAP_360PX';
+    const longService =
+      'DIAGNOSTIC_TOKEN_LONG_CONTINUOUS_STRING_FOR_MOBILE_CARD_OVERFLOW_VERIFICATION_OK';
 
-    // Add a long unbroken incident string to A_APPROVAL_1 to verify 360px wrapping
-    await page.evaluate((ticketId: number) => {
-      const raw = localStorage.getItem('vpm-mock-db');
-      if (!raw) throw new Error('vpm-mock-db missing');
-      const parsed = JSON.parse(raw) as {
-        data: {
-          tickets: Array<{ id: number; fault_description: string; service_details: string }>;
+    await page.evaluate(
+      ({ ticketId, fault, service }) => {
+        const raw = localStorage.getItem('vpm-mock-db');
+        if (!raw) throw new Error('vpm-mock-db missing');
+        const parsed = JSON.parse(raw) as {
+          data: {
+            tickets: Array<{ id: number; fault_description: string; service_details: string }>;
+          };
         };
-      };
-      const target = parsed.data.tickets.find((t) => t.id === ticketId);
-      if (!target) throw new Error('A_APPROVAL_1 not found');
-      target.fault_description =
-        'INC_LONG_CODE_WITHOUT_SPACES_20261214_ATM_SENSOR_MODULE_ERROR_CHECK_WRAP_360PX';
-      target.service_details =
-        'DIAGNOSTIC_TOKEN_LONG_CONTINUOUS_STRING_FOR_MOBILE_CARD_OVERFLOW_VERIFICATION_OK';
-      localStorage.setItem('vpm-mock-db', JSON.stringify(parsed));
-    }, DEMO_TICKET_IDS.A_APPROVAL_1);
+        const target = parsed.data.tickets.find((t) => t.id === ticketId);
+        if (!target) throw new Error('A_APPROVAL_1 not found');
+        target.fault_description = fault;
+        target.service_details = service;
+        localStorage.setItem('vpm-mock-db', JSON.stringify(parsed));
+      },
+      { ticketId: DEMO_TICKET_IDS.A_APPROVAL_1, fault: longFault, service: longService },
+    );
 
     await page.goto(`/cho-duyet/${DEMO_TICKET_IDS.A_APPROVAL_1}`);
     await expect(page.getByText(ticketNo).first()).toBeVisible();
+    await expectElementNoHorizontalOverflow(page.getByTestId('detail-block-8'));
 
     await expect(page.getByTestId('approval-approve-btn')).toHaveCount(0);
     await expect(page.getByText('Chờ ngân hàng ký xác nhận')).toBeVisible();
@@ -175,56 +251,40 @@ test.describe('Approval & Bank Signing (TK-08, TK-09, TK-10)', () => {
     const switchBtn = page.getByTestId('next-step-switch-button');
     await expect(switchBtn).toContainText('Người ký Ngân hàng A');
 
-    // Capture bank GET detail response JSON
-    let bankGetJson: unknown = null;
-    let bankSignJson: unknown = null;
-    page.on('response', async (res) => {
-      const url = new URL(res.url());
-      if (
-        res.request().method() === 'GET' &&
-        url.pathname === `/api/v1/tickets/${DEMO_TICKET_IDS.A_APPROVAL_1}` &&
-        res.status() === 200
-      ) {
-        try {
-          bankGetJson = await res.json();
-        } catch {
-          // ignore
-        }
-      }
-      if (
-        res.request().method() === 'POST' &&
-        url.pathname === `/api/v1/tickets/${DEMO_TICKET_IDS.A_APPROVAL_1}/signs` &&
-        res.status() === 201
-      ) {
-        try {
-          bankSignJson = await res.json();
-        } catch {
-          // ignore
-        }
-      }
-    });
-
-    // Switch to 390x844 mobile viewport for TK-10
+    // Switch to 390x844 mobile viewport for TK-10 and deterministically await GET /tickets/1 JSON
     await page.setViewportSize({ width: 390, height: 844 });
-    await switchBtn.click();
+    const [bankGetRes] = await Promise.all([
+      page.waitForResponse(
+        (res) =>
+          res.request().method() === 'GET' &&
+          new URL(res.url()).pathname === `/api/v1/tickets/${DEMO_TICKET_IDS.A_APPROVAL_1}` &&
+          res.status() === 200,
+      ),
+      switchBtn.click(),
+    ]);
+    const bankGetJson: unknown = await bankGetRes.json();
+    assertNoForbiddenBankKeys(bankGetJson);
 
     await expect(page).toHaveURL(new RegExp(`/ky-xac-nhan/${DEMO_TICKET_IDS.A_APPROVAL_1}$`));
     await expect(page).toHaveTitle('Chi tiết ký xác nhận – VPM Service');
     await expect(page.getByText(ticketNo).first()).toBeVisible();
     await expect(page.getByText(internalNote)).toHaveCount(0);
 
-    // Assert GET detail JSON obeys BankTicketView allowlist
-    expect(bankGetJson).not.toBeNull();
-    assertNoForbiddenBankKeys(bankGetJson);
-
-    // Check 390x844 and 360x740 layout, container overflow, and last element in viewport
+    // Check 390x844 header, container, and paragraph text wrapping
     await expectNoHorizontalScroll(page);
+    await expectMobileHeaderUnclipped(page);
     await expectElementNoHorizontalOverflow(page.getByTestId('bank-detail-container'));
-    await expectTouchTarget(page.getByTestId('role-switcher-trigger'), 48);
+    await expectTextNotClippedInCard(page, longFault);
+    await expectTextNotClippedInCard(page, longService);
 
+    // Check 360x740 header, container, paragraph text wrapping, and last element in viewport
     await page.setViewportSize({ width: 360, height: 740 });
     await expectNoHorizontalScroll(page);
+    await expectMobileHeaderUnclipped(page);
     await expectElementNoHorizontalOverflow(page.getByTestId('bank-detail-container'));
+    await expectTextNotClippedInCard(page, longFault);
+    await expectTextNotClippedInCard(page, longService);
+
     const rejectBtnAtBottom = page.getByTestId('bank-reject-open-btn');
     await rejectBtnAtBottom.scrollIntoViewIfNeeded();
     await expectInViewport(page, rejectBtnAtBottom);
@@ -243,22 +303,49 @@ test.describe('Approval & Bank Signing (TK-08, TK-09, TK-10)', () => {
 
     const signModal = page.getByRole('dialog');
     await expect(signModal).toBeVisible();
-    // Check Sign Modal at 360x740: no overflow & close button 48x48px
+
+    // Check Sign Modal at BOTH 360x740 and 390x844 + last button ("Xong") in viewport
     await expectNoHorizontalScroll(page);
     await expectElementNoHorizontalOverflow(signModal);
-    const closeSignBtn = signModal.getByRole('button', { name: 'Đóng' });
-    await expectTouchTarget(closeSignBtn, 48);
-    await expect(signModal.getByTestId('signature-demo-hint')).toBeVisible();
-    await drawSignatureOnCanvas(page);
+    await expectTouchTarget(signModal.getByRole('button', { name: 'Đóng' }), 48);
+    const doneBtn = signModal.getByRole('button', { name: 'Xong' });
+    await expectInViewport(page, doneBtn);
 
-    // Simulate one transient 500 error on POST /signs via window.fetch wrapper (runs before MSW SW)
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expectNoHorizontalScroll(page);
+    await expectElementNoHorizontalOverflow(signModal);
+    await expectInViewport(page, doneBtn);
+    await page.setViewportSize({ width: 360, height: 740 });
+
+    await expect(signModal.getByTestId('signature-demo-hint')).toBeVisible();
+    await drawSignatureOnCanvas(page, 0);
+
+    // Track GET detail from first sign attempt all the way until clicking "Về danh sách chờ ký"
+    let getDetailAfterSign = 0;
+    page.on('request', (req) => {
+      if (
+        req.method() === 'GET' &&
+        new URL(req.url()).pathname === `/api/v1/tickets/${DEMO_TICKET_IDS.A_APPROVAL_1}`
+      ) {
+        getDetailAfterSign += 1;
+      }
+    });
+
+    // Deterministic window.fetch gate:
+    // Attempt 1: hold POST until test verifies write-lock, then return 500 (not saved on server)
+    // Attempt 2 (after redrawing strokes): actually call server (saves SUCCESS!), then drop response (TypeError)
+    // Attempt 3 (retry WITHOUT redrawing): replay exact same Idempotency-Key -> server returns 201 BankTicketView!
     await page.evaluate((ticketId: number) => {
       const w = window as unknown as {
         __signKeys: string[];
         __signAttempt: number;
+        __signInFlight: boolean;
+        __releaseAttempt1: (() => void) | null;
       };
       w.__signKeys = [];
       w.__signAttempt = 0;
+      w.__signInFlight = false;
+      w.__releaseAttempt1 = null;
 
       const origFetch = window.fetch.bind(window);
       window.fetch = async (input, init) => {
@@ -269,55 +356,80 @@ test.describe('Approval & Bank Signing (TK-08, TK-09, TK-10)', () => {
           w.__signAttempt += 1;
           const headers = new Headers(init?.headers);
           w.__signKeys.push(headers.get('Idempotency-Key') ?? '');
+
           if (w.__signAttempt === 1) {
-            await new Promise((r) => setTimeout(r, 250));
+            w.__signInFlight = true;
+            await new Promise<void>((resolve) => {
+              w.__releaseAttempt1 = resolve;
+            });
+            w.__signInFlight = false;
             return new Response(
               JSON.stringify({ code: 'INTERNAL_ERROR', message: 'Temporary error' }),
               { status: 500, headers: { 'Content-Type': 'application/json' } },
             );
+          }
+
+          if (w.__signAttempt === 2) {
+            // Server actually commits SUCCESS, then network response is lost!
+            const realRes = await origFetch(input, init);
+            if (!realRes.ok) {
+              return realRes;
+            }
+            throw new TypeError('Failed to fetch');
           }
         }
         return origFetch(input, init);
       };
     }, DEMO_TICKET_IDS.A_APPROVAL_1);
 
-    const doneBtn = signModal.getByRole('button', { name: 'Xong' });
+    // Attempt 1: verify deterministic write-lock while POST is held
     await doneBtn.click();
-    // Write-lock while pending: button disabled
+    await page.waitForFunction(
+      () => (window as unknown as { __signInFlight: boolean }).__signInFlight === true,
+    );
     await expect(doneBtn).toBeDisabled();
-    // After 500: modal stays open and shows error alert right inside the modal
+    await page.evaluate(() => {
+      (window as unknown as { __releaseAttempt1: (() => void) | null }).__releaseAttempt1?.();
+    });
     await expect(signModal).toBeVisible();
     await expect(signModal.getByRole('alert')).toBeVisible();
 
-    // Now track GET detail from final submit ALL THE WAY until clicking "Về danh sách chờ ký"
-    let signSubmitted = false;
-    let getDetailAfterSign = 0;
-    page.on('request', (req) => {
-      if (
-        signSubmitted &&
-        req.method() === 'GET' &&
-        new URL(req.url()).pathname === `/api/v1/tickets/${DEMO_TICKET_IDS.A_APPROVAL_1}`
-      ) {
-        getDetailAfterSign += 1;
-      }
-    });
+    // Clear & redraw different strokes -> MUST generate a NEW Idempotency-Key (Item 2)
+    await signModal.getByRole('button', { name: 'Xóa nét' }).click();
+    await drawSignatureOnCanvas(page, 0.12);
 
-    // Retry WITHOUT redrawing: reuses exact same Idempotency-Key & strokes!
-    signSubmitted = true;
+    // Attempt 2: server commits SUCCESS, then response drops -> modal MUST stay open & zero GET 404 (Item 1)
     await doneBtn.click();
+    await expect(signModal).toBeVisible();
+    await expect(signModal.getByRole('alert')).toBeVisible();
+    expect(getDetailAfterSign).toBe(0);
+
+    // Attempt 3: retry WITHOUT redrawing -> exact same Idempotency-Key as Attempt 2 -> idempotent 201!
+    const [bankSignRes] = await Promise.all([
+      page.waitForResponse(
+        (res) =>
+          res.request().method() === 'POST' &&
+          new URL(res.url()).pathname === `/api/v1/tickets/${DEMO_TICKET_IDS.A_APPROVAL_1}/signs` &&
+          res.status() === 201,
+      ),
+      doneBtn.click(),
+    ]);
+    const bankSignJson: unknown = await bankSignRes.json();
+    assertNoForbiddenBankKeys(bankSignJson);
 
     await expect(signModal).toBeHidden();
     await expect(page.getByTestId('bank-sign-result')).toContainText('Hoàn thành');
+
     const seenKeys = await page.evaluate(
       () => (window as unknown as { __signKeys: string[] }).__signKeys,
     );
-    expect(seenKeys.length).toBe(2);
+    expect(seenKeys.length).toBe(3);
     expect(seenKeys[0]).toBeTruthy();
-    expect(seenKeys[1]).toBe(seenKeys[0]);
-
-    // Assert sign response JSON obeys BankTicketView allowlist
-    expect(bankSignJson).not.toBeNull();
-    assertNoForbiddenBankKeys(bankSignJson);
+    expect(seenKeys[1]).toBeTruthy();
+    // Changed strokes -> new key!
+    expect(seenKeys[1]).not.toBe(seenKeys[0]);
+    // Lost response retry with same strokes -> same key!
+    expect(seenKeys[2]).toBe(seenKeys[1]);
 
     const doneNotice = page.getByTestId('next-step-notice');
     await expect(doneNotice).toBeVisible();
@@ -341,10 +453,12 @@ test.describe('Approval & Bank Signing (TK-08, TK-09, TK-10)', () => {
 
     await switchRole(page, 'nganhang.a');
     await expect(page).toHaveTitle('Ký xác nhận – VPM Service');
-    // Check TK-10 list at both 390x844 and 360x740
+    // Check TK-10 list and mobile header at BOTH 390x844 and 360x740
     await expectNoHorizontalScroll(page);
+    await expectMobileHeaderUnclipped(page);
     await page.setViewportSize({ width: 360, height: 740 });
     await expectNoHorizontalScroll(page);
+    await expectMobileHeaderUnclipped(page);
     await page.setViewportSize({ width: 390, height: 844 });
 
     const card = page.locator(`[data-ticket-no="${ticketNo}"]`);
@@ -356,7 +470,6 @@ test.describe('Approval & Bank Signing (TK-08, TK-09, TK-10)', () => {
 
     let rejectSubmitted = false;
     let getDetailAfterReject = 0;
-    let bankRejectJson: unknown = null;
     page.on('request', (req) => {
       if (
         rejectSubmitted &&
@@ -364,19 +477,6 @@ test.describe('Approval & Bank Signing (TK-08, TK-09, TK-10)', () => {
         new URL(req.url()).pathname === `/api/v1/tickets/${DEMO_TICKET_IDS.A_APPROVAL_2}`
       ) {
         getDetailAfterReject += 1;
-      }
-    });
-    page.on('response', async (res) => {
-      if (
-        res.request().method() === 'POST' &&
-        new URL(res.url()).pathname === `/api/v1/tickets/${DEMO_TICKET_IDS.A_APPROVAL_2}/reject` &&
-        res.status() === 200
-      ) {
-        try {
-          bankRejectJson = await res.json();
-        } catch {
-          // ignore
-        }
       }
     });
 
@@ -389,13 +489,21 @@ test.describe('Approval & Bank Signing (TK-08, TK-09, TK-10)', () => {
     await expectTouchTarget(modal.getByRole('button', { name: 'Đóng' }), 48);
 
     rejectSubmitted = true;
-    await modal.getByRole('button', { name: 'Xác nhận trả lại' }).click();
+    const [bankRejectRes] = await Promise.all([
+      page.waitForResponse(
+        (res) =>
+          res.request().method() === 'POST' &&
+          new URL(res.url()).pathname ===
+            `/api/v1/tickets/${DEMO_TICKET_IDS.A_APPROVAL_2}/reject` &&
+          res.status() === 200,
+      ),
+      modal.getByRole('button', { name: 'Xác nhận trả lại' }).click(),
+    ]);
+    const bankRejectJson: unknown = await bankRejectRes.json();
+    assertNoForbiddenBankKeys(bankRejectJson);
 
     await expect(modal).toBeHidden();
     await expect(page.getByTestId('bank-sign-result')).toContainText('Bị trả lại');
-
-    expect(bankRejectJson).not.toBeNull();
-    assertNoForbiddenBankKeys(bankRejectJson);
 
     // Assert zero GET detail for nganhang.a while on result screen, then stop counting before switching to ktv.mb2
     const switchToKtv = page.getByTestId('next-step-switch-button');
@@ -403,7 +511,6 @@ test.describe('Approval & Bank Signing (TK-08, TK-09, TK-10)', () => {
     expect(getDetailAfterReject).toBe(0);
     rejectSubmitted = false;
 
-    // Switch directly to ktv.mb2 detail via NextStepNotice
     await switchToKtv.click();
 
     await expect(page).toHaveURL(new RegExp(`/viec-cua-toi/${DEMO_TICKET_IDS.A_APPROVAL_2}$`));
