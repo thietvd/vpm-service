@@ -25,7 +25,7 @@ function toBranchDto(row: BranchRow): BranchDto {
     customer_id: row.customer_id,
     name: row.name,
     address: row.address,
-    type: row.type as BranchType,
+    type: (row.type as BranchType | null) ?? null,
     cit_company: row.cit_company,
     latitude: row.latitude,
     longitude: row.longitude,
@@ -83,6 +83,63 @@ export class BranchesService {
       .orderBy(asc(branches.id));
   }
 
+  async findDetailsByIds(
+    ids: readonly number[],
+    tx: Db = this.db,
+  ): Promise<Array<{ id: number; name: string; address: string | null; type: BranchType | null }>> {
+    const uniqueIds = Array.from(new Set(ids));
+    if (uniqueIds.length === 0) {
+      return [];
+    }
+    const rows = await tx
+      .select({
+        id: branches.id,
+        name: branches.name,
+        address: branches.address,
+        type: branches.type,
+      })
+      .from(branches)
+      .where(inArray(branches.id, uniqueIds))
+      .orderBy(asc(branches.id));
+    return rows.map((row) => ({
+      ...row,
+      type: (row.type as BranchType | null) ?? null,
+    }));
+  }
+
+  async findAllByCustomerIds(
+    customerIds: readonly number[],
+    tx: Db = this.db,
+  ): Promise<
+    Array<{
+      id: number;
+      customer_id: number;
+      name: string;
+      address: string | null;
+      type: BranchType | null;
+    }>
+  > {
+    const uniqueIds = Array.from(new Set(customerIds));
+    if (uniqueIds.length === 0) {
+      return [];
+    }
+    const rows = await tx
+      .select({
+        id: branches.id,
+        customer_id: branches.customer_id,
+        name: branches.name,
+        address: branches.address,
+        type: branches.type,
+      })
+      .from(branches)
+      .where(inArray(branches.customer_id, uniqueIds))
+      .orderBy(asc(branches.id));
+    return rows.map((row) => ({
+      ...row,
+      type: (row.type as BranchType | null) ?? null,
+    }));
+  }
+
   async listByCustomer(customerId: number): Promise<BranchDto[]> {
     return this.db.transaction(
       async (tx) => {
@@ -100,48 +157,58 @@ export class BranchesService {
     );
   }
 
+  async createInTx(
+    tx: Db,
+    customerId: number,
+    input: CreateBranchInput,
+    caller: WriteCaller,
+  ): Promise<BranchDto> {
+    if (!(await this.customersService.exists(customerId, tx))) {
+      throw new ApiError(404, 'NOT_FOUND', 'Customer not found');
+    }
+
+    const canonicalType =
+      input.type !== null
+        ? await this.catalogService.assertCode('BRANCH_TYPE', input.type, {
+            field: 'type',
+            tx,
+          })
+        : null;
+
+    const now = new Date();
+    const [created] = await tx
+      .insert(branches)
+      .values({
+        customer_id: customerId,
+        name: input.name,
+        address: input.address,
+        type: canonicalType,
+        cit_company: input.cit_company,
+        latitude: input.latitude,
+        longitude: input.longitude,
+        created_at: now,
+        created_by: caller.userId,
+        updated_at: now,
+        updated_by: caller.userId,
+      })
+      .returning();
+
+    if (!created) {
+      throw new Error('Failed to insert branch');
+    }
+
+    const diff = auditDiff('branch', created.id, null, { ...created });
+    await this.auditService.write(tx, caller.actor, diff);
+
+    return toBranchDto(created);
+  }
+
   async create(
     customerId: number,
     input: CreateBranchInput,
     caller: WriteCaller,
   ): Promise<BranchDto> {
-    return this.db.transaction(async (tx) => {
-      if (!(await this.customersService.exists(customerId, tx))) {
-        throw new ApiError(404, 'NOT_FOUND', 'Customer not found');
-      }
-
-      const canonicalType = await this.catalogService.assertCode('BRANCH_TYPE', input.type, {
-        field: 'type',
-        tx,
-      });
-
-      const now = new Date();
-      const [created] = await tx
-        .insert(branches)
-        .values({
-          customer_id: customerId,
-          name: input.name,
-          address: input.address,
-          type: canonicalType,
-          cit_company: input.cit_company,
-          latitude: input.latitude,
-          longitude: input.longitude,
-          created_at: now,
-          created_by: caller.userId,
-          updated_at: now,
-          updated_by: caller.userId,
-        })
-        .returning();
-
-      if (!created) {
-        throw new Error('Failed to insert branch');
-      }
-
-      const diff = auditDiff('branch', created.id, null, { ...created });
-      await this.auditService.write(tx, caller.actor, diff);
-
-      return toBranchDto(created);
-    });
+    return this.db.transaction(async (tx) => this.createInTx(tx, customerId, input, caller));
   }
 
   async update(
@@ -162,11 +229,14 @@ export class BranchesService {
         throw new ApiError(404, 'NOT_FOUND', 'Branch not found');
       }
 
-      const canonicalType = await this.catalogService.assertCode('BRANCH_TYPE', input.type, {
-        current: existing.type,
-        field: 'type',
-        tx,
-      });
+      const canonicalType =
+        input.type !== null
+          ? await this.catalogService.assertCode('BRANCH_TYPE', input.type, {
+              current: existing.type,
+              field: 'type',
+              tx,
+            })
+          : null;
 
       const unchanged =
         existing.name === input.name &&

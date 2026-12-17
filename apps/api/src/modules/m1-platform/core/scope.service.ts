@@ -3,7 +3,7 @@ import { asc, eq, sql } from 'drizzle-orm';
 import type { Db } from '../../../db/client.js';
 import { DB } from '../../../db/db.module.js';
 import { extractRows } from '../../../db/pg-utils.js';
-import { teams, users } from '../schema.js';
+import { stations, teams, users } from '../schema.js';
 
 export interface UserScope {
   allStations: boolean;
@@ -24,6 +24,13 @@ export class ScopeService {
 
   inScope(scope: UserScope, stationId: number): boolean {
     return inScope(scope, stationId);
+  }
+
+  async listAllStationSummaries(tx: Db = this.db): Promise<Array<{ id: number; name: string }>> {
+    return tx
+      .select({ id: stations.id, name: stations.name })
+      .from(stations)
+      .orderBy(asc(stations.id));
   }
 
   async expandStations(stationIds: readonly number[], tx: Db = this.db): Promise<number[]> {

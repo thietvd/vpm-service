@@ -75,7 +75,7 @@ export class CatalogService {
     return row.code;
   }
 
-  async list(rawGroup: string, includeInactive: boolean): Promise<CatalogItemDto[]> {
+  async listInTx(tx: Db, rawGroup: string, includeInactive: boolean): Promise<CatalogItemDto[]> {
     if (!isCatalogGroup(rawGroup)) {
       throw new ApiError(404, 'NOT_FOUND', 'Catalog group not found');
     }
@@ -84,13 +84,17 @@ export class CatalogService {
       ? eq(catalogs.group, rawGroup)
       : and(eq(catalogs.group, rawGroup), eq(catalogs.active, true));
 
-    const rows = await this.db
+    const rows = await tx
       .select()
       .from(catalogs)
       .where(whereClause)
       .orderBy(asc(catalogs.sort), asc(catalogs.id));
 
     return rows.map(toCatalogItemDto);
+  }
+
+  async list(rawGroup: string, includeInactive: boolean): Promise<CatalogItemDto[]> {
+    return this.listInTx(this.db, rawGroup, includeInactive);
   }
 
   async upsertGroup(

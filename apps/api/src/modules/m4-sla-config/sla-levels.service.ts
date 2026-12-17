@@ -131,6 +131,15 @@ export class SlaLevelsService {
       .orderBy(asc(slaLevels.id));
   }
 
+  async findAllSummaries(
+    tx: Db = this.db,
+  ): Promise<Array<{ id: number; name: string; active: boolean }>> {
+    return tx
+      .select({ id: slaLevels.id, name: slaLevels.name, active: slaLevels.active })
+      .from(slaLevels)
+      .orderBy(asc(slaLevels.id));
+  }
+
   async currentCommitment(
     levelId: number,
     withPart: boolean,
