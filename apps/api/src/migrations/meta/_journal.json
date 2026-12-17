@@ -71,6 +71,20 @@
       "when": 1797326529412,
       "tag": "0009_seed_m4_sla_defaults",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797526196992,
+      "tag": "0010_m3_equipment",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797526207626,
+      "tag": "0011_seed_m3_equipment_catalog",
+      "breakpoints": true
     }
   ]
 }

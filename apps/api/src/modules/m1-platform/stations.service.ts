@@ -6,7 +6,7 @@ import {
   type StationType,
   type UpdateStationInput,
 } from '@vpm/shared';
-import { asc, eq, sql } from 'drizzle-orm';
+import { asc, eq, inArray, sql } from 'drizzle-orm';
 import { ApiError } from '../../common/errors.js';
 import type { WriteCaller } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
@@ -282,5 +282,20 @@ export class StationsService {
     `);
 
     return extractRows<{ id: number | string }>(res).map((row) => Number(row.id));
+  }
+
+  async findSummariesByIds(
+    ids: readonly number[],
+    tx: Db = this.db,
+  ): Promise<Array<{ id: number; name: string }>> {
+    const uniqueIds = Array.from(new Set(ids));
+    if (uniqueIds.length === 0) {
+      return [];
+    }
+    return tx
+      .select({ id: stations.id, name: stations.name })
+      .from(stations)
+      .where(inArray(stations.id, uniqueIds))
+      .orderBy(asc(stations.id));
   }
 }

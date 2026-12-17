@@ -68,6 +68,21 @@ export class BranchesService {
     return found.length === unique.length;
   }
 
+  async findSummariesByIds(
+    ids: readonly number[],
+    tx: Db = this.db,
+  ): Promise<Array<{ id: number; name: string; address: string | null }>> {
+    const uniqueIds = Array.from(new Set(ids));
+    if (uniqueIds.length === 0) {
+      return [];
+    }
+    return tx
+      .select({ id: branches.id, name: branches.name, address: branches.address })
+      .from(branches)
+      .where(inArray(branches.id, uniqueIds))
+      .orderBy(asc(branches.id));
+  }
+
   async listByCustomer(customerId: number): Promise<BranchDto[]> {
     return this.db.transaction(
       async (tx) => {

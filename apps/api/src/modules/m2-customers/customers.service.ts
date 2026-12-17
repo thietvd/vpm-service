@@ -8,7 +8,7 @@ import {
   type Page,
   type UpdateCustomerInput,
 } from '@vpm/shared';
-import { and, asc, eq, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { ApiError } from '../../common/errors.js';
 import type { WriteCaller } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
@@ -48,6 +48,21 @@ export class CustomersService {
       .where(eq(customers.id, id))
       .limit(1);
     return row !== undefined;
+  }
+
+  async findSummariesByIds(
+    ids: readonly number[],
+    tx: Db = this.db,
+  ): Promise<Array<{ id: number; name: string }>> {
+    const uniqueIds = Array.from(new Set(ids));
+    if (uniqueIds.length === 0) {
+      return [];
+    }
+    return tx
+      .select({ id: customers.id, name: customers.name })
+      .from(customers)
+      .where(inArray(customers.id, uniqueIds))
+      .orderBy(asc(customers.id));
   }
 
   async list(query: ListCustomersQuery): Promise<Page<CustomerDto>> {

@@ -6,7 +6,7 @@ import {
   type SlaLevelDto,
   type UpdateSlaLevelInput,
 } from '@vpm/shared';
-import { and, asc, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { ApiError } from '../../common/errors.js';
 import type { WriteCaller } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
@@ -114,6 +114,21 @@ export class SlaLevelsService {
       .where(eq(slaLevels.id, levelId))
       .limit(1);
     return row ?? null;
+  }
+
+  async findSummariesByIds(
+    ids: readonly number[],
+    tx: Db = this.db,
+  ): Promise<Array<{ id: number; name: string; active: boolean }>> {
+    const uniqueIds = Array.from(new Set(ids));
+    if (uniqueIds.length === 0) {
+      return [];
+    }
+    return tx
+      .select({ id: slaLevels.id, name: slaLevels.name, active: slaLevels.active })
+      .from(slaLevels)
+      .where(inArray(slaLevels.id, uniqueIds))
+      .orderBy(asc(slaLevels.id));
   }
 
   async currentCommitment(
