@@ -13,7 +13,7 @@ import {
   type ImportResult,
   type ImportWarningItem,
 } from '@vpm/shared';
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { asc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { ApiError } from '../../common/errors.js';
 import { parseSheetDetailed, type ParsedRow } from '../../common/excel/excel-import.js';
@@ -29,7 +29,7 @@ import type { AuditRow } from '../m1-platform/core/audit-diff.js';
 import { AuditService } from '../m1-platform/core/audit.service.js';
 import { CatalogService } from '../m1-platform/core/catalog.service.js';
 import { PermissionService } from '../m1-platform/core/permission.service.js';
-import { inScope, ScopeService, type UserScope } from '../m1-platform/core/scope.service.js';
+import { inScope, ScopeService } from '../m1-platform/core/scope.service.js';
 import { BranchesService } from '../m2-customers/branches.service.js';
 import { ContactsService } from '../m2-customers/contacts.service.js';
 import { CustomersService } from '../m2-customers/customers.service.js';
@@ -44,8 +44,14 @@ import {
 } from './import-columns.js';
 import { equipment, equipmentContacts, equipmentModules } from './schema.js';
 
-const MAX_CONTACTS_PER_EQUIPMENT = 200;
+export const EXCEL_IMPORT_MAX_CONCURRENT = 2;
+export const EQUIPMENT_IMPORT_MAX_CONCURRENT = Symbol('EQUIPMENT_IMPORT_MAX_CONCURRENT');
 export const MODULE_TEXT_MAX_LENGTH = 1_000;
+
+const MAX_CONTACTS_PER_EQUIPMENT = 200;
+const MODULE_INSERT_BATCH_SIZE = 500;
+const CONTACT_LINK_INSERT_BATCH_SIZE = 1_000;
+const AUDIT_WRITE_BATCH_SIZE = 1_000;
 const YMD_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 const DECIMAL_REGEX = /^-?\d+(\.\d+)?$/;
 const emailValidator = z.email().max(254);
@@ -245,8 +251,11 @@ interface ValidatedContactRow {
 
 @Injectable()
 export class EquipmentImportService {
+  private activeImports = 0;
+
   constructor(
     @Inject(DB) private readonly db: Db,
+    @Inject(EQUIPMENT_IMPORT_MAX_CONCURRENT) private readonly maxConcurrentImports: number,
     private readonly scopeService: ScopeService,
     private readonly permissionService: PermissionService,
     private readonly catalogService: CatalogService,
@@ -258,24 +267,31 @@ export class EquipmentImportService {
     private readonly equipmentService: EquipmentService,
   ) {}
 
+  private async withImportSlot<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.activeImports >= this.maxConcurrentImports) {
+      throw new ApiError(429, 'RATE_LIMITED', 'Too many concurrent import operations');
+    }
+    this.activeImports += 1;
+    try {
+      return await fn();
+    } finally {
+      this.activeImports -= 1;
+    }
+  }
+
   private canViewSensitive(caller: WriteCaller, perms: readonly string[]): boolean {
     return caller.actor.source !== 'APP' && perms.includes('equipment.view_sensitive');
   }
 
-  private async resolveAndAssertCatalog(
-    tx: Db,
+  private resolveAndAssertCatalog(
     group: CatalogGroup,
     items: readonly CatalogItemDto[],
     rawValue: string,
     opts: { current?: string | null; field: string },
-  ): Promise<{ ok: true; code: string } | { ok: false; code: string; message: string }> {
+  ): { ok: true; code: string } | { ok: false; code: string; message: string } {
     const candidate = resolveCatalogCandidate(group, items, rawValue);
     try {
-      const canonical = await this.catalogService.assertCode(group, candidate, {
-        current: opts.current,
-        field: opts.field,
-        tx,
-      });
+      const canonical = this.catalogService.assertCodeFromItems(items, group, candidate, opts);
       return { ok: true, code: canonical };
     } catch (err: unknown) {
       if (err instanceof ApiError) {
@@ -287,31 +303,57 @@ export class EquipmentImportService {
 
   private async runTx<T>(dryRun: boolean, fn: (tx: Db) => Promise<T>): Promise<T> {
     if (dryRun) {
-      return this.db.transaction(fn, {
-        isolationLevel: 'repeatable read',
-        accessMode: 'read only',
-      });
+      return this.db.transaction(
+        async (tx) => {
+          await tx.execute(sql`SET LOCAL statement_timeout = '120s'`);
+          return fn(tx);
+        },
+        {
+          isolationLevel: 'repeatable read',
+          accessMode: 'read only',
+        },
+      );
     }
-    return this.db.transaction(fn);
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL lock_timeout = '5s'`);
+      await tx.execute(sql`SET LOCAL statement_timeout = '120s'`);
+      return fn(tx);
+    });
   }
 
-  private async loadScopedEquipmentBySerials(
+  private async loadEquipmentBySerials(
     tx: Db,
     serialNos: readonly string[],
-    callerScope: UserScope,
-  ): Promise<Map<string, EquipmentRow>> {
+    lockForUpdate: boolean,
+  ): Promise<EquipmentRow[]> {
     const unique = Array.from(new Set(serialNos));
-    if (unique.length === 0 || (!callerScope.allStations && callerScope.stationIds.length === 0)) {
-      return new Map();
+    if (unique.length === 0) {
+      return [];
     }
-    const whereClause = callerScope.allStations
-      ? inArray(equipment.serial_no, unique)
-      : and(
-          inArray(equipment.serial_no, unique),
-          inArray(equipment.station_id, callerScope.stationIds),
-        );
-    const rows = await tx.select().from(equipment).where(whereClause);
-    return new Map(rows.map((r) => [r.serial_no, r]));
+    const baseQuery = tx
+      .select()
+      .from(equipment)
+      .where(inArray(equipment.serial_no, unique))
+      .orderBy(asc(equipment.id));
+    return lockForUpdate ? baseQuery.for('update') : baseQuery;
+  }
+
+  private async writeAuditBatched(
+    tx: Db,
+    actor: WriteCaller['actor'],
+    rows: readonly AuditRow[],
+  ): Promise<void> {
+    for (let i = 0; i < rows.length; i += AUDIT_WRITE_BATCH_SIZE) {
+      const chunk = rows.slice(i, i + AUDIT_WRITE_BATCH_SIZE);
+      await this.auditService.write(tx, actor, chunk);
+    }
+  }
+
+  private rethrowWriteError(err: unknown): never {
+    if (err instanceof ApiError) {
+      throw new Error(`Unexpected error during import write: ${err.code}`, { cause: err });
+    }
+    throw err;
   }
 
   async importEquipment(
@@ -319,42 +361,12 @@ export class EquipmentImportService {
     form: EquipmentImportForm,
     caller: WriteCaller,
   ): Promise<ImportResult> {
-    const validFile = assertValidXlsxFile(file);
+    return this.withImportSlot(async () => {
+      const validFile = assertValidXlsxFile(file);
 
-    // Pre-check create_missing_branches permission before parsing rows (Plan line 393).
-    const prePerms = await this.permissionService.permissionsOf(caller.userId);
-    if (form.create_missing_branches && !prePerms.includes('customer.manage')) {
-      throw new ApiError(
-        403,
-        'FORBIDDEN',
-        'Permission customer.manage is required when create_missing_branches is enabled',
-      );
-    }
-
-    const preCanViewSensitive = this.canViewSensitive(caller, prePerms);
-    let hasSensitiveColumn = false;
-
-    const parsed = await parseSheetDetailed(validFile.buffer, EQUIPMENT_IMPORT_COLUMNS, {
-      onHeadersParsed: (presentColumns) => {
-        // Pre-check sensitive columns BEFORE row checks & BEFORE the 20,000-row limit (Astra 3).
-        hasSensitiveColumn = Array.from(presentColumns).some((col) =>
-          EQUIPMENT_SENSITIVE_IMPORT_KEYS.has(col),
-        );
-        if (hasSensitiveColumn && !preCanViewSensitive) {
-          throw new ApiError(
-            403,
-            'FORBIDDEN',
-            'Insufficient permissions to import sensitive equipment fields',
-          );
-        }
-      },
-    });
-
-    return this.runTx(form.dry_run, async (tx) => {
-      const callerPerms = await this.permissionService.permissionsOf(caller.userId, tx);
-      const callerScope = await this.scopeService.forUser(caller.userId, tx);
-
-      if (form.create_missing_branches && !callerPerms.includes('customer.manage')) {
+      // Pre-check create_missing_branches permission before parsing rows (Plan line 393).
+      const prePerms = await this.permissionService.permissionsOf(caller.userId);
+      if (form.create_missing_branches && !prePerms.includes('customer.manage')) {
         throw new ApiError(
           403,
           'FORBIDDEN',
@@ -362,56 +374,24 @@ export class EquipmentImportService {
         );
       }
 
-      const canViewSensitive = this.canViewSensitive(caller, callerPerms);
-      if (hasSensitiveColumn && !canViewSensitive) {
-        throw new ApiError(
-          403,
-          'FORBIDDEN',
-          'Insufficient permissions to import sensitive equipment fields',
-        );
-      }
+      const preCanViewSensitive = this.canViewSensitive(caller, prePerms);
+      let hasSensitiveColumn = false;
 
-      // Load reference lookups via module services in the same transaction.
-      const [
-        allCustomers,
-        allStations,
-        allSlaLevels,
-        eqTypeCatalog,
-        eqStatusCatalog,
-        svcStatusCatalog,
-        osCatalog,
-        branchTypeCatalog,
-      ] = await Promise.all([
-        this.customersService.findAllSummaries(tx),
-        this.scopeService.listAllStationSummaries(tx),
-        this.slaLevelsService.findAllSummaries(tx),
-        this.catalogService.listInTx(tx, 'EQUIPMENT_TYPE', true),
-        this.catalogService.listInTx(tx, 'EQUIPMENT_STATUS', true),
-        this.catalogService.listInTx(tx, 'SERVICE_STATUS', true),
-        this.catalogService.listInTx(tx, 'OS', true),
-        this.catalogService.listInTx(tx, 'BRANCH_TYPE', true),
-      ]);
-
-      const equipmentLinesByTypeLower = new Map(
-        eqTypeCatalog.map((t) => [t.code.toLowerCase(), t.parent_code]),
-      );
-
-      const customersByLower = new Map<string, Array<{ id: number; name: string }>>();
-      for (const c of allCustomers) {
-        pushToMapArray(customersByLower, normalizeLookupKey(c.name), c);
-      }
-
-      const stationsByLower = new Map<string, Array<{ id: number; name: string }>>();
-      for (const s of allStations) {
-        pushToMapArray(stationsByLower, normalizeLookupKey(s.name), s);
-      }
-
-      const slaByLower = new Map<string, Array<{ id: number; name: string; active: boolean }>>();
-      const slaById = new Map<number, { id: number; name: string; active: boolean }>();
-      for (const l of allSlaLevels) {
-        pushToMapArray(slaByLower, normalizeLookupKey(l.name), l);
-        slaById.set(l.id, l);
-      }
+      const parsed = await parseSheetDetailed(validFile.buffer, EQUIPMENT_IMPORT_COLUMNS, {
+        onHeadersParsed: (presentColumns) => {
+          // Pre-check sensitive columns BEFORE row checks & BEFORE the 20,000-row limit (Astra 3).
+          hasSensitiveColumn = Array.from(presentColumns).some((col) =>
+            EQUIPMENT_SENSITIVE_IMPORT_KEYS.has(col),
+          );
+          if (hasSensitiveColumn && !preCanViewSensitive) {
+            throw new ApiError(
+              403,
+              'FORBIDDEN',
+              'Insufficient permissions to import sensitive equipment fields',
+            );
+          }
+        },
+      });
 
       // Count serial_no occurrences in file (exact case-sensitive after single normalizeText).
       const serialCounts = new Map<string, number>();
@@ -421,724 +401,806 @@ export class EquipmentImportService {
           serialCounts.set(sn, (serialCounts.get(sn) ?? 0) + 1);
         }
       }
-
-      // Load existing equipment by serial_no (unscoped so we can distinguish OUT_OF_SCOPE).
       const uniqueSerials = Array.from(serialCounts.keys());
-      const existingEqRows =
-        uniqueSerials.length > 0
-          ? await tx.select().from(equipment).where(inArray(equipment.serial_no, uniqueSerials))
-          : [];
-      const existingBySerial = new Map<string, EquipmentRow>(
-        existingEqRows.map((r) => [r.serial_no, r]),
-      );
 
-      // Load which existing equipment have linked contacts (for EQUIPMENT_HAS_CONTACTS check).
-      const existingEqIds = existingEqRows.map((r) => r.id);
-      const linkedContactEqRows =
-        existingEqIds.length > 0
-          ? await tx
-              .select({ equipment_id: equipmentContacts.equipment_id })
-              .from(equipmentContacts)
-              .where(inArray(equipmentContacts.equipment_id, existingEqIds))
-          : [];
-      const existingEqWithContacts = new Set(linkedContactEqRows.map((r) => r.equipment_id));
-
-      // Load branches for all customers referenced in the file.
-      const referencedCustomerIds = new Set<number>();
-      for (const row of parsed.rows) {
-        const custName = row.cells['customer_name'];
-        if (custName !== null && custName !== undefined) {
-          const matches = customersByLower.get(custName.toLowerCase());
-          if (matches && matches.length === 1) {
-            referencedCustomerIds.add(matches[0]!.id);
-          }
-        }
-      }
-      const existingBranches = await this.branchesService.findAllByCustomerIds(
-        Array.from(referencedCustomerIds),
-        tx,
-      );
-      const branchesByCustomerAndLower = new Map<
-        string,
-        Array<{ id: number; customer_id: number; name: string }>
-      >();
-      for (const b of existingBranches) {
-        pushToMapArray(
-          branchesByCustomerAndLower,
-          `${b.customer_id}:${normalizeLookupKey(b.name)}`,
-          b,
+      return this.runTx(form.dry_run, async (tx) => {
+        // Lock all targeted existing equipment rows in ascending id order BEFORE reading any
+        // related state (permissions, scope, contacts, branches, catalogs) when writing.
+        const existingEqRows = await this.loadEquipmentBySerials(tx, uniqueSerials, !form.dry_run);
+        const existingBySerial = new Map<string, EquipmentRow>(
+          existingEqRows.map((r) => [r.serial_no, r]),
         );
-      }
 
-      const allErrors: ImportErrorItem[] = [];
-      const validRows: ValidatedEquipmentRow[] = [];
+        const callerPerms = await this.permissionService.permissionsOf(caller.userId, tx);
+        const callerScope = await this.scopeService.forUser(caller.userId, tx);
 
-      for (const parsedRow of parsed.rows) {
-        const rowErrors: ImportErrorItem[] = [...parsedRow.errors];
-        const parseErrCols = new Set(parsedRow.errors.map((e) => e.column));
-        const cells = parsedRow.cells;
-        const excelRow = parsedRow.row;
+        if (form.create_missing_branches && !callerPerms.includes('customer.manage')) {
+          throw new ApiError(
+            403,
+            'FORBIDDEN',
+            'Permission customer.manage is required when create_missing_branches is enabled',
+          );
+        }
 
-        const serialNo = cells['serial_no'] ?? null;
-        const customerNameCell = cells['customer_name'] ?? null;
-        const stationNameCell = cells['station_name'] ?? null;
+        const canViewSensitive = this.canViewSensitive(caller, callerPerms);
+        if (hasSensitiveColumn && !canViewSensitive) {
+          throw new ApiError(
+            403,
+            'FORBIDDEN',
+            'Insufficient permissions to import sensitive equipment fields',
+          );
+        }
 
-        let serialValid = false;
-        if (!parseErrCols.has('serial_no')) {
-          if (serialNo === null) {
-            rowErrors.push({
-              row: excelRow,
-              column: 'serial_no',
-              code: 'VALIDATION_FAILED',
-              message: 'serial_no is required',
-            });
-          } else if (serialNo.startsWith("'")) {
-            rowErrors.push({
-              row: excelRow,
-              column: 'serial_no',
-              code: 'VALIDATION_FAILED',
-              message: 'serial_no must not start with a leading apostrophe after normalization',
-            });
-          } else if (serialNo.length > 100) {
-            rowErrors.push({
-              row: excelRow,
-              column: 'serial_no',
-              code: 'VALIDATION_FAILED',
-              message: 'serial_no must not exceed 100 characters',
-            });
-          } else if ((serialCounts.get(serialNo) ?? 0) > 1) {
-            rowErrors.push({
-              row: excelRow,
-              column: 'serial_no',
-              code: 'DUPLICATE_IN_FILE',
-              message: 'Duplicate serial_no in file',
-            });
-          } else {
-            serialValid = true;
+        // Load reference lookups via module services in the same locked transaction.
+        const [
+          allCustomers,
+          allStations,
+          allSlaLevels,
+          eqTypeCatalog,
+          eqStatusCatalog,
+          svcStatusCatalog,
+          osCatalog,
+          branchTypeCatalog,
+        ] = await Promise.all([
+          this.customersService.findAllSummaries(tx),
+          this.scopeService.listAllStationSummaries(tx),
+          this.slaLevelsService.findAllSummaries(tx),
+          this.catalogService.listInTx(tx, 'EQUIPMENT_TYPE', true),
+          this.catalogService.listInTx(tx, 'EQUIPMENT_STATUS', true),
+          this.catalogService.listInTx(tx, 'SERVICE_STATUS', true),
+          this.catalogService.listInTx(tx, 'OS', true),
+          this.catalogService.listInTx(tx, 'BRANCH_TYPE', true),
+        ]);
+
+        const customersByLower = new Map<string, Array<{ id: number; name: string }>>();
+        for (const c of allCustomers) {
+          pushToMapArray(customersByLower, normalizeLookupKey(c.name), c);
+        }
+
+        const stationsByLower = new Map<string, Array<{ id: number; name: string }>>();
+        for (const s of allStations) {
+          pushToMapArray(stationsByLower, normalizeLookupKey(s.name), s);
+        }
+
+        const slaByLower = new Map<string, Array<{ id: number; name: string; active: boolean }>>();
+        const slaById = new Map<number, { id: number; name: string; active: boolean }>();
+        for (const l of allSlaLevels) {
+          pushToMapArray(slaByLower, normalizeLookupKey(l.name), l);
+          slaById.set(l.id, l);
+        }
+
+        // Load which existing equipment have linked contacts (for EQUIPMENT_HAS_CONTACTS check).
+        const existingEqIds = existingEqRows.map((r) => r.id);
+        const linkedContactEqRows =
+          existingEqIds.length > 0
+            ? await tx
+                .select({ equipment_id: equipmentContacts.equipment_id })
+                .from(equipmentContacts)
+                .where(inArray(equipmentContacts.equipment_id, existingEqIds))
+            : [];
+        const existingEqWithContacts = new Set(linkedContactEqRows.map((r) => r.equipment_id));
+
+        // Load branches for all customers referenced in the file.
+        const referencedCustomerIds = new Set<number>();
+        for (const row of parsed.rows) {
+          const custName = row.cells['customer_name'];
+          if (custName !== null && custName !== undefined) {
+            const matches = customersByLower.get(custName.toLowerCase());
+            if (matches && matches.length === 1) {
+              referencedCustomerIds.add(matches[0]!.id);
+            }
           }
         }
-
-        const existingEq =
-          serialValid && serialNo !== null ? (existingBySerial.get(serialNo) ?? null) : null;
-        if (existingEq !== null && !inScope(callerScope, existingEq.station_id)) {
-          rowErrors.push({
-            row: excelRow,
-            column: 'serial_no',
-            code: 'OUT_OF_SCOPE',
-            message: 'Existing equipment is outside caller station scope',
-          });
+        const existingBranches = await this.branchesService.findAllByCustomerIds(
+          Array.from(referencedCustomerIds),
+          tx,
+        );
+        const branchesByCustomerAndLower = new Map<
+          string,
+          Array<{ id: number; customer_id: number; name: string }>
+        >();
+        for (const b of existingBranches) {
+          pushToMapArray(
+            branchesByCustomerAndLower,
+            `${b.customer_id}:${normalizeLookupKey(b.name)}`,
+            b,
+          );
         }
 
-        // Resolve customer
-        let customer: { id: number; name: string } | null = null;
-        if (customerNameCell === null) {
-          rowErrors.push({
-            row: excelRow,
-            column: 'customer_name',
-            code: 'VALIDATION_FAILED',
-            message: 'customer_name is required',
-          });
-        } else {
-          const matches = customersByLower.get(customerNameCell.toLowerCase()) ?? [];
-          if (matches.length === 0) {
-            rowErrors.push({
-              row: excelRow,
-              column: 'customer_name',
-              code: 'REF_NOT_FOUND',
-              message: 'Customer not found',
-            });
-          } else if (matches.length > 1) {
-            rowErrors.push({
-              row: excelRow,
-              column: 'customer_name',
-              code: 'REF_AMBIGUOUS',
-              message: 'Multiple customers match the given name',
-            });
-          } else {
-            customer = matches[0]!;
+        const allErrors: ImportErrorItem[] = [];
+        const validRows: ValidatedEquipmentRow[] = [];
+
+        for (const parsedRow of parsed.rows) {
+          const rowErrors: ImportErrorItem[] = [...parsedRow.errors];
+          const parseErrCols = new Set(parsedRow.errors.map((e) => e.column));
+          const cells = parsedRow.cells;
+          const excelRow = parsedRow.row;
+
+          const serialNo = cells['serial_no'] ?? null;
+          const customerNameCell = cells['customer_name'] ?? null;
+          const stationNameCell = cells['station_name'] ?? null;
+
+          let serialValid = false;
+          if (!parseErrCols.has('serial_no')) {
+            if (serialNo === null) {
+              rowErrors.push({
+                row: excelRow,
+                column: 'serial_no',
+                code: 'VALIDATION_FAILED',
+                message: 'serial_no is required',
+              });
+            } else if (serialNo.startsWith("'")) {
+              rowErrors.push({
+                row: excelRow,
+                column: 'serial_no',
+                code: 'VALIDATION_FAILED',
+                message: 'serial_no must not start with a leading apostrophe after normalization',
+              });
+            } else if (serialNo.length > 100) {
+              rowErrors.push({
+                row: excelRow,
+                column: 'serial_no',
+                code: 'VALIDATION_FAILED',
+                message: 'serial_no must not exceed 100 characters',
+              });
+            } else if ((serialCounts.get(serialNo) ?? 0) > 1) {
+              rowErrors.push({
+                row: excelRow,
+                column: 'serial_no',
+                code: 'DUPLICATE_IN_FILE',
+                message: 'Duplicate serial_no in file',
+              });
+            } else {
+              serialValid = true;
+            }
           }
-        }
 
-        // Resolve station & check scope
-        let stationId: number | null = null;
-        if (stationNameCell === null) {
-          rowErrors.push({
-            row: excelRow,
-            column: 'station_name',
-            code: 'VALIDATION_FAILED',
-            message: 'station_name is required',
-          });
-        } else {
-          const matches = stationsByLower.get(stationNameCell.toLowerCase()) ?? [];
-          if (matches.length === 0) {
+          const existingEq =
+            serialValid && serialNo !== null ? (existingBySerial.get(serialNo) ?? null) : null;
+          if (existingEq !== null && !inScope(callerScope, existingEq.station_id)) {
             rowErrors.push({
               row: excelRow,
-              column: 'station_name',
-              code: 'REF_NOT_FOUND',
-              message: 'Station not found',
-            });
-          } else if (matches.length > 1) {
-            rowErrors.push({
-              row: excelRow,
-              column: 'station_name',
-              code: 'REF_AMBIGUOUS',
-              message: 'Multiple stations match the given name',
-            });
-          } else if (!inScope(callerScope, matches[0]!.id)) {
-            rowErrors.push({
-              row: excelRow,
-              column: 'station_name',
+              column: 'serial_no',
               code: 'OUT_OF_SCOPE',
-              message: 'Station is outside caller station scope',
+              message: 'Existing equipment is outside caller station scope',
+            });
+            // Stop evaluating immediately so no fields/links of out-of-scope equipment leak (Item 2).
+            allErrors.push(...rowErrors);
+            continue;
+          }
+
+          // Resolve station & check scope BEFORE inspecting cross-entity fields of existingEq.
+          let stationId: number | null = null;
+          if (stationNameCell === null) {
+            rowErrors.push({
+              row: excelRow,
+              column: 'station_name',
+              code: 'VALIDATION_FAILED',
+              message: 'station_name is required',
             });
           } else {
-            stationId = matches[0]!.id;
+            const matches = stationsByLower.get(stationNameCell.toLowerCase()) ?? [];
+            if (matches.length === 0) {
+              rowErrors.push({
+                row: excelRow,
+                column: 'station_name',
+                code: 'REF_NOT_FOUND',
+                message: 'Station not found',
+              });
+            } else if (matches.length > 1) {
+              rowErrors.push({
+                row: excelRow,
+                column: 'station_name',
+                code: 'REF_AMBIGUOUS',
+                message: 'Multiple stations match the given name',
+              });
+            } else if (!inScope(callerScope, matches[0]!.id)) {
+              rowErrors.push({
+                row: excelRow,
+                column: 'station_name',
+                code: 'OUT_OF_SCOPE',
+                message: 'Station is outside caller station scope',
+              });
+              // Stop evaluating immediately after OUT_OF_SCOPE (Item 2).
+              allErrors.push(...rowErrors);
+              continue;
+            } else {
+              stationId = matches[0]!.id;
+            }
           }
-        }
 
-        // Task 7 cross-entity checks on update (changing customer with linked contacts or mismatched preserved branch)
-        const branchNameCell = cells['branch_name'] ?? null;
-        if (existingEq !== null && customer !== null && customer.id !== existingEq.customer_id) {
-          if (existingEqWithContacts.has(existingEq.id)) {
+          // Resolve customer
+          let customer: { id: number; name: string } | null = null;
+          if (customerNameCell === null) {
             rowErrors.push({
               row: excelRow,
               column: 'customer_name',
-              code: 'EQUIPMENT_HAS_CONTACTS',
-              message: 'Cannot change customer while contacts are still linked to this equipment',
-            });
-          }
-          if (branchNameCell === null && existingEq.branch_id !== null) {
-            rowErrors.push({
-              row: excelRow,
-              column: 'branch_name',
-              code: 'BRANCH_NOT_OF_CUSTOMER',
-              message: 'Existing branch does not belong to the new customer',
-            });
-          }
-        }
-
-        // Resolve SLA level (and check existing equipment's SLA level if preserved)
-        const slaNameCell = cells['sla_level_name'] ?? null;
-        let slaLevelId: number | null = null;
-        if (slaNameCell !== null) {
-          const matches = slaByLower.get(slaNameCell.toLowerCase()) ?? [];
-          if (matches.length === 0) {
-            rowErrors.push({
-              row: excelRow,
-              column: 'sla_level_name',
-              code: 'REF_NOT_FOUND',
-              message: 'SLA level not found',
-            });
-          } else if (matches.length > 1) {
-            rowErrors.push({
-              row: excelRow,
-              column: 'sla_level_name',
-              code: 'REF_AMBIGUOUS',
-              message: 'Multiple SLA levels match the given name',
-            });
-          } else if (!matches[0]!.active) {
-            rowErrors.push({
-              row: excelRow,
-              column: 'sla_level_name',
-              code: 'SLA_LEVEL_INVALID',
-              message: 'SLA level is inactive',
+              code: 'VALIDATION_FAILED',
+              message: 'customer_name is required',
             });
           } else {
-            slaLevelId = matches[0]!.id;
+            const matches = customersByLower.get(customerNameCell.toLowerCase()) ?? [];
+            if (matches.length === 0) {
+              rowErrors.push({
+                row: excelRow,
+                column: 'customer_name',
+                code: 'REF_NOT_FOUND',
+                message: 'Customer not found',
+              });
+            } else if (matches.length > 1) {
+              rowErrors.push({
+                row: excelRow,
+                column: 'customer_name',
+                code: 'REF_AMBIGUOUS',
+                message: 'Multiple customers match the given name',
+              });
+            } else {
+              customer = matches[0]!;
+            }
           }
-        } else if (existingEq !== null && existingEq.sla_level_id !== null) {
-          const currentSla = slaById.get(existingEq.sla_level_id);
-          if (!currentSla || !currentSla.active) {
-            rowErrors.push({
-              row: excelRow,
-              column: 'sla_level_name',
-              code: 'SLA_LEVEL_INVALID',
-              message: 'Current equipment SLA level is inactive',
-            });
-          } else {
-            slaLevelId = existingEq.sla_level_id;
-          }
-        }
 
-        // Resolve Branch (D52, D54)
-        let existingBranchId: number | null = null;
-        let missingBranchKey: string | null = null;
-        let branchAddress: string | null = null;
-        let branchTypeRaw: string | null = null;
-        let branchTypeCanonical: BranchType | null = null;
-
-        if (branchNameCell !== null && customer !== null) {
-          const branchLookupKey = `${customer.id}:${branchNameCell.toLowerCase()}`;
-          const matches = branchesByCustomerAndLower.get(branchLookupKey) ?? [];
-          if (matches.length === 1) {
-            existingBranchId = matches[0]!.id;
-          } else if (matches.length > 1) {
-            rowErrors.push({
-              row: excelRow,
-              column: 'branch_name',
-              code: 'REF_AMBIGUOUS',
-              message: 'Multiple branches match the given name for this customer',
-            });
-          } else if (!form.create_missing_branches) {
-            rowErrors.push({
-              row: excelRow,
-              column: 'branch_name',
-              code: 'REF_NOT_FOUND',
-              message: 'Branch not found for this customer',
-            });
-          } else {
-            missingBranchKey = branchLookupKey;
-            if (branchNameCell.length > 200) {
+          // Task 7 cross-entity checks on update (changing customer with linked contacts or mismatched preserved branch)
+          const branchNameCell = cells['branch_name'] ?? null;
+          if (existingEq !== null && customer !== null && customer.id !== existingEq.customer_id) {
+            if (existingEqWithContacts.has(existingEq.id)) {
+              rowErrors.push({
+                row: excelRow,
+                column: 'customer_name',
+                code: 'EQUIPMENT_HAS_CONTACTS',
+                message: 'Cannot change customer while contacts are still linked to this equipment',
+              });
+            }
+            if (branchNameCell === null && existingEq.branch_id !== null) {
               rowErrors.push({
                 row: excelRow,
                 column: 'branch_name',
-                code: 'VALIDATION_FAILED',
-                message: 'branch_name must not exceed 200 characters',
+                code: 'BRANCH_NOT_OF_CUSTOMER',
+                message: 'Existing branch does not belong to the new customer',
               });
             }
-            const rawAddr = cells['branch_address'] ?? null;
-            if (rawAddr !== null && rawAddr.length > 500) {
+          }
+
+          // Resolve SLA level (and check existing equipment's SLA level if preserved)
+          const slaNameCell = cells['sla_level_name'] ?? null;
+          let slaLevelId: number | null = null;
+          if (slaNameCell !== null) {
+            const matches = slaByLower.get(slaNameCell.toLowerCase()) ?? [];
+            if (matches.length === 0) {
               rowErrors.push({
                 row: excelRow,
-                column: 'branch_address',
-                code: 'VALIDATION_FAILED',
-                message: 'branch_address must not exceed 500 characters',
+                column: 'sla_level_name',
+                code: 'REF_NOT_FOUND',
+                message: 'SLA level not found',
+              });
+            } else if (matches.length > 1) {
+              rowErrors.push({
+                row: excelRow,
+                column: 'sla_level_name',
+                code: 'REF_AMBIGUOUS',
+                message: 'Multiple SLA levels match the given name',
+              });
+            } else if (!matches[0]!.active) {
+              rowErrors.push({
+                row: excelRow,
+                column: 'sla_level_name',
+                code: 'SLA_LEVEL_INVALID',
+                message: 'SLA level is inactive',
               });
             } else {
-              branchAddress = rawAddr;
+              slaLevelId = matches[0]!.id;
             }
-            const rawBrType = cells['branch_type'] ?? null;
-            if (rawBrType !== null) {
-              branchTypeRaw = rawBrType;
-              const check = await this.resolveAndAssertCatalog(
-                tx,
-                'BRANCH_TYPE',
-                branchTypeCatalog,
-                rawBrType,
-                { field: 'branch_type' },
-              );
-              if (!check.ok) {
+          } else if (existingEq !== null && existingEq.sla_level_id !== null) {
+            const currentSla = slaById.get(existingEq.sla_level_id);
+            if (!currentSla || !currentSla.active) {
+              rowErrors.push({
+                row: excelRow,
+                column: 'sla_level_name',
+                code: 'SLA_LEVEL_INVALID',
+                message: 'Current equipment SLA level is inactive',
+              });
+            } else {
+              slaLevelId = existingEq.sla_level_id;
+            }
+          }
+
+          // Resolve Branch (D52, D54)
+          let existingBranchId: number | null = null;
+          let missingBranchKey: string | null = null;
+          let branchAddress: string | null = null;
+          let branchTypeRaw: string | null = null;
+          let branchTypeCanonical: BranchType | null = null;
+
+          if (branchNameCell !== null && customer !== null) {
+            const branchLookupKey = `${customer.id}:${branchNameCell.toLowerCase()}`;
+            const matches = branchesByCustomerAndLower.get(branchLookupKey) ?? [];
+            if (matches.length === 1) {
+              existingBranchId = matches[0]!.id;
+            } else if (matches.length > 1) {
+              rowErrors.push({
+                row: excelRow,
+                column: 'branch_name',
+                code: 'REF_AMBIGUOUS',
+                message: 'Multiple branches match the given name for this customer',
+              });
+            } else if (!form.create_missing_branches) {
+              rowErrors.push({
+                row: excelRow,
+                column: 'branch_name',
+                code: 'REF_NOT_FOUND',
+                message: 'Branch not found for this customer',
+              });
+            } else {
+              missingBranchKey = branchLookupKey;
+              if (branchNameCell.length > 200) {
                 rowErrors.push({
                   row: excelRow,
-                  column: 'branch_type',
-                  code: check.code,
-                  message: check.message,
+                  column: 'branch_name',
+                  code: 'VALIDATION_FAILED',
+                  message: 'branch_name must not exceed 200 characters',
+                });
+              }
+              const rawAddr = cells['branch_address'] ?? null;
+              if (rawAddr !== null && rawAddr.length > 500) {
+                rowErrors.push({
+                  row: excelRow,
+                  column: 'branch_address',
+                  code: 'VALIDATION_FAILED',
+                  message: 'branch_address must not exceed 500 characters',
                 });
               } else {
-                branchTypeCanonical = check.code as BranchType;
+                branchAddress = rawAddr;
+              }
+              const rawBrType = cells['branch_type'] ?? null;
+              if (rawBrType !== null) {
+                branchTypeRaw = rawBrType;
+                const check = this.resolveAndAssertCatalog(
+                  'BRANCH_TYPE',
+                  branchTypeCatalog,
+                  rawBrType,
+                  { field: 'branch_type' },
+                );
+                if (!check.ok) {
+                  rowErrors.push({
+                    row: excelRow,
+                    column: 'branch_type',
+                    code: check.code,
+                    message: check.message,
+                  });
+                } else {
+                  branchTypeCanonical = check.code as BranchType;
+                }
+              }
+            }
+          }
+
+          // Validate equipment_type (resolve label_en / legacy code BEFORE checking code length, Astra 6).
+          const eqTypeCell = cells['equipment_type'] ?? null;
+          let canonicalEqType: string | null = null;
+          if (eqTypeCell === null) {
+            if (existingEq === null) {
+              rowErrors.push({
+                row: excelRow,
+                column: 'equipment_type',
+                code: 'VALIDATION_FAILED',
+                message: 'equipment_type is required when creating equipment',
+              });
+            } else {
+              canonicalEqType = existingEq.equipment_type;
+            }
+          } else {
+            const check = this.resolveAndAssertCatalog(
+              'EQUIPMENT_TYPE',
+              eqTypeCatalog,
+              eqTypeCell,
+              {
+                current: existingEq?.equipment_type ?? null,
+                field: 'equipment_type',
+              },
+            );
+            if (!check.ok) {
+              rowErrors.push({
+                row: excelRow,
+                column: 'equipment_type',
+                code: check.code,
+                message: check.message,
+              });
+            } else if (check.code.length > 40) {
+              rowErrors.push({
+                row: excelRow,
+                column: 'equipment_type',
+                code: 'VALIDATION_FAILED',
+                message: 'equipment_type must not exceed 40 characters',
+              });
+            } else {
+              canonicalEqType = check.code;
+            }
+          }
+
+          // Validate equipment_status
+          const eqStatusCell = cells['equipment_status'] ?? null;
+          let canonicalEqStatus: string | null = existingEq?.equipment_status ?? null;
+          if (eqStatusCell !== null) {
+            const check = this.resolveAndAssertCatalog(
+              'EQUIPMENT_STATUS',
+              eqStatusCatalog,
+              eqStatusCell,
+              { current: existingEq?.equipment_status ?? null, field: 'equipment_status' },
+            );
+            if (!check.ok) {
+              rowErrors.push({
+                row: excelRow,
+                column: 'equipment_status',
+                code: check.code,
+                message: check.message,
+              });
+            } else {
+              canonicalEqStatus = check.code;
+            }
+          }
+
+          // Validate service_status
+          const svcStatusCell = cells['service_status'] ?? null;
+          let canonicalSvcStatus: string | null = existingEq?.service_status ?? null;
+          if (svcStatusCell !== null) {
+            const check = this.resolveAndAssertCatalog(
+              'SERVICE_STATUS',
+              svcStatusCatalog,
+              svcStatusCell,
+              { current: existingEq?.service_status ?? null, field: 'service_status' },
+            );
+            if (!check.ok) {
+              rowErrors.push({
+                row: excelRow,
+                column: 'service_status',
+                code: check.code,
+                message: check.message,
+              });
+            } else {
+              canonicalSvcStatus = check.code;
+            }
+          }
+
+          // Validate os
+          const osCell = cells['os'] ?? null;
+          let canonicalOs: string | null = existingEq?.os ?? null;
+          if (osCell !== null) {
+            const check = this.resolveAndAssertCatalog('OS', osCatalog, osCell, {
+              current: existingEq?.os ?? null,
+              field: 'os',
+            });
+            if (!check.ok) {
+              rowErrors.push({
+                row: excelRow,
+                column: 'os',
+                code: check.code,
+                message: check.message,
+              });
+            } else {
+              canonicalOs = check.code;
+            }
+          }
+
+          // Validate text field lengths (skip columns that already failed CELL_MUST_BE_TEXT)
+          for (const [field, maxLen] of EQUIPMENT_TEXT_MAX_LENGTHS) {
+            if (parseErrCols.has(field)) {
+              continue;
+            }
+            const val = cells[field] ?? null;
+            if (val !== null && val.length > maxLen) {
+              rowErrors.push({
+                row: excelRow,
+                column: field,
+                code: 'VALIDATION_FAILED',
+                message: `${field} must not exceed ${maxLen} characters`,
+              });
+            }
+          }
+
+          // Validate dates
+          const parsedDates = {} as Record<(typeof EQUIPMENT_DATE_FIELDS)[number], string | null>;
+          for (const field of EQUIPMENT_DATE_FIELDS) {
+            const val = cells[field] ?? null;
+            if (val !== null) {
+              if (!isValidYmd(val)) {
+                rowErrors.push({
+                  row: excelRow,
+                  column: field,
+                  code: 'VALIDATION_FAILED',
+                  message: `${field} must be a valid YYYY-MM-DD date`,
+                });
+                parsedDates[field] = null;
+              } else {
+                parsedDates[field] = val;
+              }
+            } else {
+              parsedDates[field] = null;
+            }
+          }
+
+          // Validate bios_password (NEVER include value in error message!)
+          const biosCell = cells['bios_password'] ?? null;
+          if (biosCell !== null && biosCell.length > 256) {
+            rowErrors.push({
+              row: excelRow,
+              column: 'bios_password',
+              code: 'VALIDATION_FAILED',
+              message: 'bios_password must not exceed 256 characters',
+            });
+          }
+
+          // Validate price fields
+          const parsedPrices = {} as Record<(typeof EQUIPMENT_PRICE_FIELDS)[number], number | null>;
+          for (const field of EQUIPMENT_PRICE_FIELDS) {
+            const raw = cells[field] ?? null;
+            if (raw !== null) {
+              const num = parseNonNegativePrice(raw);
+              if (num === null) {
+                rowErrors.push({
+                  row: excelRow,
+                  column: field,
+                  code: 'VALIDATION_FAILED',
+                  message: `${field} must be a non-negative number with at most 2 decimal places`,
+                });
+                parsedPrices[field] = null;
+              } else {
+                parsedPrices[field] = num;
+              }
+            } else {
+              parsedPrices[field] = null;
+            }
+          }
+
+          if (rowErrors.length > 0) {
+            allErrors.push(...rowErrors);
+            continue;
+          }
+
+          validRows.push({
+            excelRow,
+            serialNo: serialNo!,
+            existingEquipment: existingEq,
+            customerId: customer!.id,
+            customerName: customer!.name,
+            stationId: stationId!,
+            existingBranchId,
+            missingBranchKey,
+            branchName: branchNameCell,
+            branchAddress,
+            branchTypeRaw,
+            branchTypeCanonical,
+            slaLevelId,
+            equipmentType: canonicalEqType!,
+            equipmentStatus: canonicalEqStatus,
+            serviceStatus: canonicalSvcStatus,
+            os: canonicalOs,
+            terminalNo: cells['terminal_no'] ?? null,
+            model: cells['model'] ?? null,
+            manufacturer: cells['manufacturer'] ?? null,
+            distributor: cells['distributor'] ?? null,
+            contractNo: cells['contract_no'] ?? null,
+            dates: parsedDates,
+            softwareVersion: cells['software_version'] ?? null,
+            firmwareVersion: cells['firmware_version'] ?? null,
+            osVersion: cells['os_version'] ?? null,
+            note: cells['note'] ?? null,
+            biosPassword: biosCell,
+            prices: parsedPrices,
+          });
+        }
+
+        const selectedRows =
+          form.mode === 'ALL_OR_NOTHING' && allErrors.length > 0 ? [] : validRows;
+
+        // D52 branch grouping & warnings from selectedRows in ascending Excel row order.
+        const missingBranchGroups: MissingBranchGroup[] = [];
+        const groupByKey = new Map<string, MissingBranchGroup>();
+        const warnings: ImportWarningItem[] = [];
+
+        for (const row of selectedRows) {
+          if (row.missingBranchKey === null || row.branchName === null) {
+            continue;
+          }
+          const existingGroup = groupByKey.get(row.missingBranchKey);
+          if (!existingGroup) {
+            const group: MissingBranchGroup = {
+              key: row.missingBranchKey,
+              customerId: row.customerId,
+              customerName: row.customerName,
+              branchName: row.branchName,
+              address: row.branchAddress,
+              addressNormLower: row.branchAddress !== null ? row.branchAddress.toLowerCase() : null,
+              typeCanonical: row.branchTypeCanonical,
+              typeRawNormLower: row.branchTypeRaw !== null ? row.branchTypeRaw.toLowerCase() : null,
+            };
+            groupByKey.set(row.missingBranchKey, group);
+            missingBranchGroups.push(group);
+          } else {
+            if (row.branchAddress !== null) {
+              const addrLower = row.branchAddress.toLowerCase();
+              if (existingGroup.address === null) {
+                existingGroup.address = row.branchAddress;
+                existingGroup.addressNormLower = addrLower;
+              } else if (addrLower !== existingGroup.addressNormLower) {
+                warnings.push({
+                  row: row.excelRow,
+                  column: 'branch_address',
+                  code: 'BRANCH_VALUE_MISMATCH',
+                  message: 'branch_address differs from the first non-empty value for this branch',
+                });
+              }
+            }
+
+            if (row.branchTypeRaw !== null) {
+              const typeLower = row.branchTypeRaw.toLowerCase();
+              if (existingGroup.typeRawNormLower === null) {
+                existingGroup.typeRawNormLower = typeLower;
+                existingGroup.typeCanonical = row.branchTypeCanonical;
+              } else if (typeLower !== existingGroup.typeRawNormLower) {
+                warnings.push({
+                  row: row.excelRow,
+                  column: 'branch_type',
+                  code: 'BRANCH_VALUE_MISMATCH',
+                  message: 'branch_type differs from the first non-empty value for this branch',
+                });
               }
             }
           }
         }
 
-        // Validate equipment_type (resolve label_en / legacy code BEFORE checking code length, Astra 6).
-        const eqTypeCell = cells['equipment_type'] ?? null;
-        let canonicalEqType: string | null = null;
-        if (eqTypeCell === null) {
-          if (existingEq === null) {
-            rowErrors.push({
-              row: excelRow,
-              column: 'equipment_type',
-              code: 'VALIDATION_FAILED',
-              message: 'equipment_type is required when creating equipment',
-            });
-          } else {
-            canonicalEqType = existingEq.equipment_type;
-          }
-        } else {
-          const check = await this.resolveAndAssertCatalog(
-            tx,
-            'EQUIPMENT_TYPE',
-            eqTypeCatalog,
-            eqTypeCell,
-            { current: existingEq?.equipment_type ?? null, field: 'equipment_type' },
-          );
-          if (!check.ok) {
-            rowErrors.push({
-              row: excelRow,
-              column: 'equipment_type',
-              code: check.code,
-              message: check.message,
-            });
-          } else if (check.code.length > 40) {
-            rowErrors.push({
-              row: excelRow,
-              column: 'equipment_type',
-              code: 'VALIDATION_FAILED',
-              message: 'equipment_type must not exceed 40 characters',
-            });
-          } else {
-            canonicalEqType = check.code;
-          }
-        }
+        const branchesCreated: ImportCreatedBranch[] = missingBranchGroups.map((g) => ({
+          customer_name: g.customerName,
+          branch_name: g.branchName,
+        }));
 
-        // Validate equipment_status
-        const eqStatusCell = cells['equipment_status'] ?? null;
-        let canonicalEqStatus: string | null = existingEq?.equipment_status ?? null;
-        if (eqStatusCell !== null) {
-          const check = await this.resolveAndAssertCatalog(
-            tx,
-            'EQUIPMENT_STATUS',
-            eqStatusCatalog,
-            eqStatusCell,
-            { current: existingEq?.equipment_status ?? null, field: 'equipment_status' },
-          );
-          if (!check.ok) {
-            rowErrors.push({
-              row: excelRow,
-              column: 'equipment_status',
-              code: check.code,
-              message: check.message,
-            });
-          } else {
-            canonicalEqStatus = check.code;
-          }
-        }
+        let importedRows = 0;
+        let created = 0;
+        let updated = 0;
 
-        // Validate service_status
-        const svcStatusCell = cells['service_status'] ?? null;
-        let canonicalSvcStatus: string | null = existingEq?.service_status ?? null;
-        if (svcStatusCell !== null) {
-          const check = await this.resolveAndAssertCatalog(
-            tx,
-            'SERVICE_STATUS',
-            svcStatusCatalog,
-            svcStatusCell,
-            { current: existingEq?.service_status ?? null, field: 'service_status' },
-          );
-          if (!check.ok) {
-            rowErrors.push({
-              row: excelRow,
-              column: 'service_status',
-              code: check.code,
-              message: check.message,
-            });
-          } else {
-            canonicalSvcStatus = check.code;
-          }
-        }
-
-        // Validate os
-        const osCell = cells['os'] ?? null;
-        let canonicalOs: string | null = existingEq?.os ?? null;
-        if (osCell !== null) {
-          const check = await this.resolveAndAssertCatalog(tx, 'OS', osCatalog, osCell, {
-            current: existingEq?.os ?? null,
-            field: 'os',
-          });
-          if (!check.ok) {
-            rowErrors.push({
-              row: excelRow,
-              column: 'os',
-              code: check.code,
-              message: check.message,
-            });
-          } else {
-            canonicalOs = check.code;
-          }
-        }
-
-        // Validate text field lengths (skip columns that already failed CELL_MUST_BE_TEXT)
-        for (const [field, maxLen] of EQUIPMENT_TEXT_MAX_LENGTHS) {
-          if (parseErrCols.has(field)) {
-            continue;
-          }
-          const val = cells[field] ?? null;
-          if (val !== null && val.length > maxLen) {
-            rowErrors.push({
-              row: excelRow,
-              column: field,
-              code: 'VALIDATION_FAILED',
-              message: `${field} must not exceed ${maxLen} characters`,
-            });
-          }
-        }
-
-        // Validate dates
-        const parsedDates = {} as Record<(typeof EQUIPMENT_DATE_FIELDS)[number], string | null>;
-        for (const field of EQUIPMENT_DATE_FIELDS) {
-          const val = cells[field] ?? null;
-          if (val !== null) {
-            if (!isValidYmd(val)) {
-              rowErrors.push({
-                row: excelRow,
-                column: field,
-                code: 'VALIDATION_FAILED',
-                message: `${field} must be a valid YYYY-MM-DD date`,
-              });
-              parsedDates[field] = null;
-            } else {
-              parsedDates[field] = val;
+        if (!form.dry_run && selectedRows.length > 0) {
+          try {
+            const createdBranchIdByKey = new Map<string, number>();
+            for (const group of missingBranchGroups) {
+              const createdBranch = await this.branchesService.createInTx(
+                tx,
+                group.customerId,
+                {
+                  name: group.branchName,
+                  address: group.address,
+                  type: group.typeCanonical,
+                  cit_company: null,
+                  latitude: null,
+                  longitude: null,
+                },
+                caller,
+                { customerVerified: true, branchTypeItems: branchTypeCatalog },
+              );
+              createdBranchIdByKey.set(group.key, createdBranch.id);
             }
-          } else {
-            parsedDates[field] = null;
-          }
-        }
 
-        // Validate bios_password (NEVER include value in error message!)
-        const biosCell = cells['bios_password'] ?? null;
-        if (biosCell !== null && biosCell.length > 256) {
-          rowErrors.push({
-            row: excelRow,
-            column: 'bios_password',
-            code: 'VALIDATION_FAILED',
-            message: 'bios_password must not exceed 256 characters',
-          });
-        }
+            const equipmentAuditRows: AuditRow[] = [];
 
-        // Validate price fields
-        const parsedPrices = {} as Record<(typeof EQUIPMENT_PRICE_FIELDS)[number], number | null>;
-        for (const field of EQUIPMENT_PRICE_FIELDS) {
-          const raw = cells[field] ?? null;
-          if (raw !== null) {
-            const num = parseNonNegativePrice(raw);
-            if (num === null) {
-              rowErrors.push({
-                row: excelRow,
-                column: field,
-                code: 'VALIDATION_FAILED',
-                message: `${field} must be a non-negative number with at most 2 decimal places`,
-              });
-              parsedPrices[field] = null;
-            } else {
-              parsedPrices[field] = num;
+            for (const row of selectedRows) {
+              const ex = row.existingEquipment;
+              const resolvedBranchId =
+                row.missingBranchKey !== null
+                  ? createdBranchIdByKey.get(row.missingBranchKey)!
+                  : row.existingBranchId !== null
+                    ? row.existingBranchId
+                    : (ex?.branch_id ?? null);
+
+              if (ex === null) {
+                const createInput: CreateEquipmentInput = {
+                  serial_no: row.serialNo,
+                  terminal_no: row.terminalNo,
+                  equipment_type: row.equipmentType,
+                  model: row.model,
+                  manufacturer: row.manufacturer,
+                  distributor: row.distributor,
+                  customer_id: row.customerId,
+                  branch_id: resolvedBranchId,
+                  station_id: row.stationId,
+                  equipment_status: row.equipmentStatus,
+                  service_status: row.serviceStatus,
+                  sla_level_id: row.slaLevelId,
+                  contract_no: row.contractNo,
+                  install_date: row.dates.install_date,
+                  service_date: row.dates.service_date,
+                  relocation_date: row.dates.relocation_date,
+                  manufacture_date: row.dates.manufacture_date,
+                  ship_date: row.dates.ship_date,
+                  warranty_start: row.dates.warranty_start,
+                  warranty_end: row.dates.warranty_end,
+                  software_version: row.softwareVersion,
+                  firmware_version: row.firmwareVersion,
+                  os: row.os,
+                  os_version: row.osVersion,
+                  note: row.note,
+                  ...(canViewSensitive
+                    ? {
+                        bios_password: row.biosPassword ?? undefined,
+                        list_price: row.prices.list_price,
+                        sales_price: row.prices.sales_price,
+                        settlement_price: row.prices.settlement_price,
+                        cost_price: row.prices.cost_price,
+                      }
+                    : {}),
+                };
+                const { auditRows } = await this.equipmentService.createRowInTx(
+                  tx,
+                  createInput,
+                  caller,
+                  { canViewSensitive },
+                );
+                equipmentAuditRows.push(...auditRows);
+                created += 1;
+                importedRows += 1;
+              } else {
+                const updateInput: CreateEquipmentInput = {
+                  serial_no: row.serialNo,
+                  terminal_no: row.terminalNo ?? ex.terminal_no,
+                  equipment_type: row.equipmentType,
+                  model: row.model ?? ex.model,
+                  manufacturer: row.manufacturer ?? ex.manufacturer,
+                  distributor: row.distributor ?? ex.distributor,
+                  customer_id: row.customerId,
+                  branch_id: resolvedBranchId,
+                  station_id: row.stationId,
+                  equipment_status: row.equipmentStatus,
+                  service_status: row.serviceStatus,
+                  sla_level_id: row.slaLevelId,
+                  contract_no: row.contractNo ?? ex.contract_no,
+                  install_date: row.dates.install_date ?? ex.install_date,
+                  service_date: row.dates.service_date ?? ex.service_date,
+                  relocation_date: row.dates.relocation_date ?? ex.relocation_date,
+                  manufacture_date: row.dates.manufacture_date ?? ex.manufacture_date,
+                  ship_date: row.dates.ship_date ?? ex.ship_date,
+                  warranty_start: row.dates.warranty_start ?? ex.warranty_start,
+                  warranty_end: row.dates.warranty_end ?? ex.warranty_end,
+                  software_version: row.softwareVersion ?? ex.software_version,
+                  firmware_version: row.firmwareVersion ?? ex.firmware_version,
+                  os: row.os,
+                  os_version: row.osVersion ?? ex.os_version,
+                  note: row.note ?? ex.note,
+                  ...(canViewSensitive
+                    ? {
+                        bios_password: row.biosPassword ?? undefined,
+                        list_price: row.prices.list_price ?? ex.list_price,
+                        sales_price: row.prices.sales_price ?? ex.sales_price,
+                        settlement_price: row.prices.settlement_price ?? ex.settlement_price,
+                        cost_price: row.prices.cost_price ?? ex.cost_price,
+                      }
+                    : {}),
+                };
+                const { auditRows } = await this.equipmentService.updateRowInTx(
+                  tx,
+                  ex,
+                  updateInput,
+                  caller,
+                  { canViewSensitive },
+                );
+                equipmentAuditRows.push(...auditRows);
+                updated += 1;
+                importedRows += 1;
+              }
             }
-          } else {
-            parsedPrices[field] = null;
+
+            await this.writeAuditBatched(tx, caller.actor, equipmentAuditRows);
+          } catch (err: unknown) {
+            this.rethrowWriteError(err);
           }
         }
 
-        if (rowErrors.length > 0) {
-          allErrors.push(...rowErrors);
-          continue;
-        }
-
-        validRows.push({
-          excelRow,
-          serialNo: serialNo!,
-          existingEquipment: existingEq,
-          customerId: customer!.id,
-          customerName: customer!.name,
-          stationId: stationId!,
-          existingBranchId,
-          missingBranchKey,
-          branchName: branchNameCell,
-          branchAddress,
-          branchTypeRaw,
-          branchTypeCanonical,
-          slaLevelId,
-          equipmentType: canonicalEqType!,
-          equipmentStatus: canonicalEqStatus,
-          serviceStatus: canonicalSvcStatus,
-          os: canonicalOs,
-          terminalNo: cells['terminal_no'] ?? null,
-          model: cells['model'] ?? null,
-          manufacturer: cells['manufacturer'] ?? null,
-          distributor: cells['distributor'] ?? null,
-          contractNo: cells['contract_no'] ?? null,
-          dates: parsedDates,
-          softwareVersion: cells['software_version'] ?? null,
-          firmwareVersion: cells['firmware_version'] ?? null,
-          osVersion: cells['os_version'] ?? null,
-          note: cells['note'] ?? null,
-          biosPassword: biosCell,
-          prices: parsedPrices,
-        });
-      }
-
-      const selectedRows = form.mode === 'ALL_OR_NOTHING' && allErrors.length > 0 ? [] : validRows;
-
-      // D52 branch grouping & warnings from selectedRows in ascending Excel row order.
-      const missingBranchGroups: MissingBranchGroup[] = [];
-      const groupByKey = new Map<string, MissingBranchGroup>();
-      const warnings: ImportWarningItem[] = [];
-
-      for (const row of selectedRows) {
-        if (row.missingBranchKey === null || row.branchName === null) {
-          continue;
-        }
-        const existingGroup = groupByKey.get(row.missingBranchKey);
-        if (!existingGroup) {
-          const group: MissingBranchGroup = {
-            key: row.missingBranchKey,
-            customerId: row.customerId,
-            customerName: row.customerName,
-            branchName: row.branchName,
-            address: row.branchAddress,
-            addressNormLower: row.branchAddress !== null ? row.branchAddress.toLowerCase() : null,
-            typeCanonical: row.branchTypeCanonical,
-            typeRawNormLower: row.branchTypeRaw !== null ? row.branchTypeRaw.toLowerCase() : null,
-          };
-          groupByKey.set(row.missingBranchKey, group);
-          missingBranchGroups.push(group);
-        } else {
-          if (row.branchAddress !== null) {
-            const addrLower = row.branchAddress.toLowerCase();
-            if (existingGroup.address === null) {
-              existingGroup.address = row.branchAddress;
-              existingGroup.addressNormLower = addrLower;
-            } else if (addrLower !== existingGroup.addressNormLower) {
-              warnings.push({
-                row: row.excelRow,
-                column: 'branch_address',
-                code: 'BRANCH_VALUE_MISMATCH',
-                message: 'branch_address differs from the first non-empty value for this branch',
-              });
-            }
-          }
-
-          if (row.branchTypeRaw !== null) {
-            const typeLower = row.branchTypeRaw.toLowerCase();
-            if (existingGroup.typeRawNormLower === null) {
-              existingGroup.typeRawNormLower = typeLower;
-              existingGroup.typeCanonical = row.branchTypeCanonical;
-            } else if (typeLower !== existingGroup.typeRawNormLower) {
-              warnings.push({
-                row: row.excelRow,
-                column: 'branch_type',
-                code: 'BRANCH_VALUE_MISMATCH',
-                message: 'branch_type differs from the first non-empty value for this branch',
-              });
-            }
-          }
-        }
-      }
-
-      const branchesCreated: ImportCreatedBranch[] = missingBranchGroups.map((g) => ({
-        customer_name: g.customerName,
-        branch_name: g.branchName,
-      }));
-
-      let importedRows = 0;
-      let created = 0;
-      let updated = 0;
-
-      if (!form.dry_run && selectedRows.length > 0) {
-        const createdBranchIdByKey = new Map<string, number>();
-        for (const group of missingBranchGroups) {
-          const createdBranch = await this.branchesService.createInTx(
-            tx,
-            group.customerId,
-            {
-              name: group.branchName,
-              address: group.address,
-              type: group.typeCanonical,
-              cit_company: null,
-              latitude: null,
-              longitude: null,
-            },
-            caller,
-          );
-          createdBranchIdByKey.set(group.key, createdBranch.id);
-        }
-
-        for (const row of selectedRows) {
-          const ex = row.existingEquipment;
-          const resolvedBranchId =
-            row.missingBranchKey !== null
-              ? createdBranchIdByKey.get(row.missingBranchKey)!
-              : row.existingBranchId !== null
-                ? row.existingBranchId
-                : (ex?.branch_id ?? null);
-
-          if (ex === null) {
-            const createInput: CreateEquipmentInput = {
-              serial_no: row.serialNo,
-              terminal_no: row.terminalNo,
-              equipment_type: row.equipmentType,
-              model: row.model,
-              manufacturer: row.manufacturer,
-              distributor: row.distributor,
-              customer_id: row.customerId,
-              branch_id: resolvedBranchId,
-              station_id: row.stationId,
-              equipment_status: row.equipmentStatus,
-              service_status: row.serviceStatus,
-              sla_level_id: row.slaLevelId,
-              contract_no: row.contractNo,
-              install_date: row.dates.install_date,
-              service_date: row.dates.service_date,
-              relocation_date: row.dates.relocation_date,
-              manufacture_date: row.dates.manufacture_date,
-              ship_date: row.dates.ship_date,
-              warranty_start: row.dates.warranty_start,
-              warranty_end: row.dates.warranty_end,
-              software_version: row.softwareVersion,
-              firmware_version: row.firmwareVersion,
-              os: row.os,
-              os_version: row.osVersion,
-              note: row.note,
-              ...(canViewSensitive
-                ? {
-                    bios_password: row.biosPassword ?? undefined,
-                    list_price: row.prices.list_price,
-                    sales_price: row.prices.sales_price,
-                    settlement_price: row.prices.settlement_price,
-                    cost_price: row.prices.cost_price,
-                  }
-                : {}),
-            };
-            await this.equipmentService.createInTx(tx, createInput, caller, {
-              equipmentLinesByTypeLower,
-            });
-            created += 1;
-            importedRows += 1;
-          } else {
-            const updateInput: CreateEquipmentInput = {
-              serial_no: row.serialNo,
-              terminal_no: row.terminalNo ?? ex.terminal_no,
-              equipment_type: row.equipmentType,
-              model: row.model ?? ex.model,
-              manufacturer: row.manufacturer ?? ex.manufacturer,
-              distributor: row.distributor ?? ex.distributor,
-              customer_id: row.customerId,
-              branch_id: resolvedBranchId,
-              station_id: row.stationId,
-              equipment_status: row.equipmentStatus,
-              service_status: row.serviceStatus,
-              sla_level_id: row.slaLevelId,
-              contract_no: row.contractNo ?? ex.contract_no,
-              install_date: row.dates.install_date ?? ex.install_date,
-              service_date: row.dates.service_date ?? ex.service_date,
-              relocation_date: row.dates.relocation_date ?? ex.relocation_date,
-              manufacture_date: row.dates.manufacture_date ?? ex.manufacture_date,
-              ship_date: row.dates.ship_date ?? ex.ship_date,
-              warranty_start: row.dates.warranty_start ?? ex.warranty_start,
-              warranty_end: row.dates.warranty_end ?? ex.warranty_end,
-              software_version: row.softwareVersion ?? ex.software_version,
-              firmware_version: row.firmwareVersion ?? ex.firmware_version,
-              os: row.os,
-              os_version: row.osVersion ?? ex.os_version,
-              note: row.note ?? ex.note,
-              ...(canViewSensitive
-                ? {
-                    bios_password: row.biosPassword ?? undefined,
-                    list_price: row.prices.list_price ?? ex.list_price,
-                    sales_price: row.prices.sales_price ?? ex.sales_price,
-                    settlement_price: row.prices.settlement_price ?? ex.settlement_price,
-                    cost_price: row.prices.cost_price ?? ex.cost_price,
-                  }
-                : {}),
-            };
-            await this.equipmentService.updateInTx(tx, ex.id, updateInput, caller, {
-              equipmentLinesByTypeLower,
-            });
-            updated += 1;
-            importedRows += 1;
-          }
-        }
-      }
-
-      return {
-        total_rows: parsed.rows.length,
-        valid_rows: validRows.length,
-        imported_rows: importedRows,
-        created,
-        updated,
-        branches_created: branchesCreated,
-        errors: allErrors,
-        warnings,
-      };
+        return {
+          total_rows: parsed.rows.length,
+          valid_rows: validRows.length,
+          imported_rows: importedRows,
+          created,
+          updated,
+          branches_created: branchesCreated,
+          errors: allErrors,
+          warnings,
+        };
+      });
     });
   }
 
@@ -1147,11 +1209,9 @@ export class EquipmentImportService {
     form: BaseImportForm,
     caller: WriteCaller,
   ): Promise<ImportResult> {
-    const validFile = assertValidXlsxFile(file);
-    const parsed = await parseSheetDetailed(validFile.buffer, MODULE_IMPORT_COLUMNS);
-
-    return this.runTx(form.dry_run, async (tx) => {
-      const callerScope = await this.scopeService.forUser(caller.userId, tx);
+    return this.withImportSlot(async () => {
+      const validFile = assertValidXlsxFile(file);
+      const parsed = await parseSheetDetailed(validFile.buffer, MODULE_IMPORT_COLUMNS);
 
       const serialNos: string[] = [];
       for (const row of parsed.rows) {
@@ -1160,213 +1220,213 @@ export class EquipmentImportService {
           serialNos.push(sn);
         }
       }
-      const scopedEqBySerial = await this.loadScopedEquipmentBySerials(tx, serialNos, callerScope);
 
-      const candidates: ParsedModuleCandidate[] = [];
-      const groupByEquipmentId = new Map<number, ParsedModuleCandidate[]>();
-      const orderedEquipmentIds: number[] = [];
+      return this.runTx(form.dry_run, async (tx) => {
+        // Lock all targeted equipment rows in ascending id order BEFORE reading scope/modules.
+        const matchedEqRows = await this.loadEquipmentBySerials(tx, serialNos, !form.dry_run);
+        const callerScope = await this.scopeService.forUser(caller.userId, tx);
+        const scopedEqBySerial = new Map<string, EquipmentRow>();
+        for (const row of matchedEqRows) {
+          if (inScope(callerScope, row.station_id)) {
+            scopedEqBySerial.set(row.serial_no, row);
+          }
+        }
 
-      for (const parsedRow of parsed.rows) {
-        const rowErrors: ImportErrorItem[] = [...parsedRow.errors];
-        const parseErrCols = new Set(parsedRow.errors.map((e) => e.column));
-        const cells = parsedRow.cells;
-        const excelRow = parsedRow.row;
+        const candidates: ParsedModuleCandidate[] = [];
+        const groupByEquipmentId = new Map<number, ParsedModuleCandidate[]>();
+        const orderedEquipmentIds: number[] = [];
 
-        let equipmentId: number | null = null;
-        const eqSn = cells['equipment_serial_no'] ?? null;
-        if (!parseErrCols.has('equipment_serial_no')) {
-          if (eqSn === null) {
-            rowErrors.push({
-              row: excelRow,
-              column: 'equipment_serial_no',
-              code: 'VALIDATION_FAILED',
-              message: 'equipment_serial_no is required',
-            });
-          } else if (eqSn.startsWith("'")) {
-            rowErrors.push({
-              row: excelRow,
-              column: 'equipment_serial_no',
-              code: 'VALIDATION_FAILED',
-              message:
-                'equipment_serial_no must not start with a leading apostrophe after normalization',
-            });
-          } else {
-            const matchedEq = scopedEqBySerial.get(eqSn);
-            if (!matchedEq) {
+        for (const parsedRow of parsed.rows) {
+          const rowErrors: ImportErrorItem[] = [...parsedRow.errors];
+          const parseErrCols = new Set(parsedRow.errors.map((e) => e.column));
+          const cells = parsedRow.cells;
+          const excelRow = parsedRow.row;
+
+          let equipmentId: number | null = null;
+          const eqSn = cells['equipment_serial_no'] ?? null;
+          if (!parseErrCols.has('equipment_serial_no')) {
+            if (eqSn === null) {
               rowErrors.push({
                 row: excelRow,
                 column: 'equipment_serial_no',
-                code: 'REF_NOT_FOUND',
-                message: 'Equipment not found',
+                code: 'VALIDATION_FAILED',
+                message: 'equipment_serial_no is required',
+              });
+            } else if (eqSn.startsWith("'")) {
+              rowErrors.push({
+                row: excelRow,
+                column: 'equipment_serial_no',
+                code: 'VALIDATION_FAILED',
+                message:
+                  'equipment_serial_no must not start with a leading apostrophe after normalization',
               });
             } else {
-              equipmentId = matchedEq.id;
+              const matchedEq = scopedEqBySerial.get(eqSn);
+              if (!matchedEq) {
+                rowErrors.push({
+                  row: excelRow,
+                  column: 'equipment_serial_no',
+                  code: 'REF_NOT_FOUND',
+                  message: 'Equipment not found',
+                });
+              } else {
+                equipmentId = matchedEq.id;
+              }
             }
           }
-        }
 
-        const sparepartCode = cells['sparepart_code'] ?? null;
-        if (!parseErrCols.has('sparepart_code')) {
-          if (sparepartCode === null) {
+          const sparepartCode = cells['sparepart_code'] ?? null;
+          if (!parseErrCols.has('sparepart_code')) {
+            if (sparepartCode === null) {
+              rowErrors.push({
+                row: excelRow,
+                column: 'sparepart_code',
+                code: 'VALIDATION_FAILED',
+                message: 'sparepart_code is required',
+              });
+            } else if (sparepartCode.length > MODULE_TEXT_MAX_LENGTH) {
+              rowErrors.push({
+                row: excelRow,
+                column: 'sparepart_code',
+                code: 'VALIDATION_FAILED',
+                message: `sparepart_code must not exceed ${MODULE_TEXT_MAX_LENGTH} characters`,
+              });
+            }
+          }
+
+          const serialNo = cells['serial_no'] ?? null;
+          if (
+            !parseErrCols.has('serial_no') &&
+            serialNo !== null &&
+            serialNo.length > MODULE_TEXT_MAX_LENGTH
+          ) {
             rowErrors.push({
               row: excelRow,
-              column: 'sparepart_code',
+              column: 'serial_no',
               code: 'VALIDATION_FAILED',
-              message: 'sparepart_code is required',
+              message: `serial_no must not exceed ${MODULE_TEXT_MAX_LENGTH} characters`,
             });
-          } else if (sparepartCode.length > MODULE_TEXT_MAX_LENGTH) {
-            rowErrors.push({
-              row: excelRow,
-              column: 'sparepart_code',
-              code: 'VALIDATION_FAILED',
-              message: `sparepart_code must not exceed ${MODULE_TEXT_MAX_LENGTH} characters`,
-            });
+          }
+
+          const moduleTextFields = [
+            'description',
+            'brand',
+            'model_type',
+            'factory_serial_no',
+            'hardware_version',
+            'software_version',
+          ] as const;
+          for (const field of moduleTextFields) {
+            const val = cells[field] ?? null;
+            if (val !== null && val.length > MODULE_TEXT_MAX_LENGTH) {
+              rowErrors.push({
+                row: excelRow,
+                column: field,
+                code: 'VALIDATION_FAILED',
+                message: `${field} must not exceed ${MODULE_TEXT_MAX_LENGTH} characters`,
+              });
+            }
+          }
+
+          const moduleDates = ['made_date', 'warranty_start', 'warranty_end'] as const;
+          for (const field of moduleDates) {
+            const val = cells[field] ?? null;
+            if (val !== null && !isValidYmd(val)) {
+              rowErrors.push({
+                row: excelRow,
+                column: field,
+                code: 'VALIDATION_FAILED',
+                message: `${field} must be a valid YYYY-MM-DD date`,
+              });
+            }
+          }
+
+          const candidate: ParsedModuleCandidate = {
+            excelRow,
+            equipmentId,
+            sparepartCode,
+            serialNo,
+            description: cells['description'] ?? null,
+            brand: cells['brand'] ?? null,
+            modelType: cells['model_type'] ?? null,
+            factorySerialNo: cells['factory_serial_no'] ?? null,
+            hardwareVersion: cells['hardware_version'] ?? null,
+            softwareVersion: cells['software_version'] ?? null,
+            madeDate: cells['made_date'] ?? null,
+            warrantyStart: cells['warranty_start'] ?? null,
+            warrantyEnd: cells['warranty_end'] ?? null,
+            errors: rowErrors,
+          };
+          candidates.push(candidate);
+
+          if (equipmentId !== null) {
+            if (!groupByEquipmentId.has(equipmentId)) {
+              orderedEquipmentIds.push(equipmentId);
+            }
+            pushToMapArray(groupByEquipmentId, equipmentId, candidate);
           }
         }
 
-        const serialNo = cells['serial_no'] ?? null;
-        if (
-          !parseErrCols.has('serial_no') &&
-          serialNo !== null &&
-          serialNo.length > MODULE_TEXT_MAX_LENGTH
-        ) {
-          rowErrors.push({
-            row: excelRow,
-            column: 'serial_no',
-            code: 'VALIDATION_FAILED',
-            message: `serial_no must not exceed ${MODULE_TEXT_MAX_LENGTH} characters`,
-          });
-        }
-
-        const moduleTextFields = [
-          'description',
-          'brand',
-          'model_type',
-          'factory_serial_no',
-          'hardware_version',
-          'software_version',
-        ] as const;
-        for (const field of moduleTextFields) {
-          const val = cells[field] ?? null;
-          if (val !== null && val.length > MODULE_TEXT_MAX_LENGTH) {
-            rowErrors.push({
-              row: excelRow,
-              column: field,
-              code: 'VALIDATION_FAILED',
-              message: `${field} must not exceed ${MODULE_TEXT_MAX_LENGTH} characters`,
-            });
-          }
-        }
-
-        const moduleDates = ['made_date', 'warranty_start', 'warranty_end'] as const;
-        for (const field of moduleDates) {
-          const val = cells[field] ?? null;
-          if (val !== null && !isValidYmd(val)) {
-            rowErrors.push({
-              row: excelRow,
-              column: field,
-              code: 'VALIDATION_FAILED',
-              message: `${field} must be a valid YYYY-MM-DD date`,
-            });
-          }
-        }
-
-        const candidate: ParsedModuleCandidate = {
-          excelRow,
-          equipmentId,
-          sparepartCode,
-          serialNo,
-          description: cells['description'] ?? null,
-          brand: cells['brand'] ?? null,
-          modelType: cells['model_type'] ?? null,
-          factorySerialNo: cells['factory_serial_no'] ?? null,
-          hardwareVersion: cells['hardware_version'] ?? null,
-          softwareVersion: cells['software_version'] ?? null,
-          madeDate: cells['made_date'] ?? null,
-          warrantyStart: cells['warranty_start'] ?? null,
-          warrantyEnd: cells['warranty_end'] ?? null,
-          errors: rowErrors,
-        };
-        candidates.push(candidate);
-
-        if (equipmentId !== null) {
-          if (!groupByEquipmentId.has(equipmentId)) {
-            orderedEquipmentIds.push(equipmentId);
-          }
-          pushToMapArray(groupByEquipmentId, equipmentId, candidate);
-        }
-      }
-
-      // In VALID_ONLY mode, if an equipment has ANY error row AND any error-free row,
-      // reject the whole equipment and attach EQUIPMENT_HAS_ERRORS to its error-free rows.
-      if (form.mode === 'VALID_ONLY') {
-        for (const eqId of orderedEquipmentIds) {
-          const group = groupByEquipmentId.get(eqId) ?? [];
-          const hasInvalid = group.some((c) => c.errors.length > 0);
-          const hasValid = group.some((c) => c.errors.length === 0);
-          if (hasInvalid && hasValid) {
-            for (const item of group) {
-              if (item.errors.length === 0) {
-                item.errors.push({
-                  row: item.excelRow,
-                  column: null,
-                  code: 'EQUIPMENT_HAS_ERRORS',
-                  message: 'Equipment skipped because another module row has errors',
-                });
+        // In VALID_ONLY mode, if an equipment has ANY error row AND any error-free row,
+        // reject the whole equipment and attach EQUIPMENT_HAS_ERRORS to its error-free rows.
+        if (form.mode === 'VALID_ONLY') {
+          for (const eqId of orderedEquipmentIds) {
+            const group = groupByEquipmentId.get(eqId) ?? [];
+            const hasInvalid = group.some((c) => c.errors.length > 0);
+            const hasValid = group.some((c) => c.errors.length === 0);
+            if (hasInvalid && hasValid) {
+              for (const item of group) {
+                if (item.errors.length === 0) {
+                  item.errors.push({
+                    row: item.excelRow,
+                    column: null,
+                    code: 'EQUIPMENT_HAS_ERRORS',
+                    message: 'Equipment skipped because another module row has errors',
+                  });
+                }
               }
             }
           }
         }
-      }
 
-      const allErrors: ImportErrorItem[] = [];
-      let validRowsCount = 0;
-      for (const candidate of candidates) {
-        if (candidate.errors.length > 0) {
-          allErrors.push(...candidate.errors);
-        } else {
-          validRowsCount += 1;
-        }
-      }
-
-      const selectedEquipmentIds =
-        form.mode === 'ALL_OR_NOTHING' && allErrors.length > 0
-          ? []
-          : orderedEquipmentIds.filter((eqId) => {
-              const group = groupByEquipmentId.get(eqId) ?? [];
-              return group.length > 0 && group.every((c) => c.errors.length === 0);
-            });
-
-      let importedRows = 0;
-      let created = 0;
-
-      if (!form.dry_run && selectedEquipmentIds.length > 0) {
-        const now = new Date();
-        for (const eqId of selectedEquipmentIds) {
-          const group = groupByEquipmentId.get(eqId)!;
-
-          // Lock parent equipment row for safe replacement.
-          await tx
-            .select({ id: equipment.id })
-            .from(equipment)
-            .where(eq(equipment.id, eqId))
-            .limit(1)
-            .for('update');
-
-          const existingMods = await tx
-            .select()
-            .from(equipmentModules)
-            .where(eq(equipmentModules.equipment_id, eqId))
-            .orderBy(asc(equipmentModules.id));
-
-          if (existingMods.length > 0) {
-            await tx.delete(equipmentModules).where(eq(equipmentModules.equipment_id, eqId));
+        const allErrors: ImportErrorItem[] = [];
+        let validRowsCount = 0;
+        for (const candidate of candidates) {
+          if (candidate.errors.length > 0) {
+            allErrors.push(...candidate.errors);
+          } else {
+            validRowsCount += 1;
           }
+        }
 
-          const insertedMods = await tx
-            .insert(equipmentModules)
-            .values(
-              group.map((item) => ({
+        const selectedEquipmentIds =
+          form.mode === 'ALL_OR_NOTHING' && allErrors.length > 0
+            ? []
+            : orderedEquipmentIds.filter((eqId) => {
+                const group = groupByEquipmentId.get(eqId) ?? [];
+                return group.length > 0 && group.every((c) => c.errors.length === 0);
+              });
+
+        let importedRows = 0;
+        let created = 0;
+
+        if (!form.dry_run && selectedEquipmentIds.length > 0) {
+          try {
+            const now = new Date();
+            for (const eqId of selectedEquipmentIds) {
+              const group = groupByEquipmentId.get(eqId)!;
+
+              const existingMods = await tx
+                .select()
+                .from(equipmentModules)
+                .where(eq(equipmentModules.equipment_id, eqId))
+                .orderBy(asc(equipmentModules.id));
+
+              if (existingMods.length > 0) {
+                await tx.delete(equipmentModules).where(eq(equipmentModules.equipment_id, eqId));
+              }
+
+              const rowsToInsert = group.map((item) => ({
                 equipment_id: eqId,
                 parent_id: null,
                 sparepart_code: item.sparepartCode!,
@@ -1385,43 +1445,52 @@ export class EquipmentImportService {
                 created_by: caller.userId,
                 updated_at: now,
                 updated_by: caller.userId,
-              })),
-            )
-            .returning();
+              }));
 
-          const auditRows: AuditRow[] = [
-            ...existingMods.map((mod) => ({
-              entity: 'equipment_module',
-              entity_id: String(eqId),
-              field: 'module',
-              old_value: JSON.stringify(toModuleAuditPayload(mod)),
-              new_value: null,
-            })),
-            ...insertedMods.map((mod) => ({
-              entity: 'equipment_module',
-              entity_id: String(eqId),
-              field: 'module',
-              old_value: null,
-              new_value: JSON.stringify(toModuleAuditPayload(mod)),
-            })),
-          ];
-          await this.auditService.write(tx, caller.actor, auditRows);
+              const insertedMods: EquipmentModuleRow[] = [];
+              for (let i = 0; i < rowsToInsert.length; i += MODULE_INSERT_BATCH_SIZE) {
+                const chunk = rowsToInsert.slice(i, i + MODULE_INSERT_BATCH_SIZE);
+                const chunkInserted = await tx.insert(equipmentModules).values(chunk).returning();
+                insertedMods.push(...chunkInserted);
+              }
 
-          importedRows += group.length;
-          created += insertedMods.length;
+              const auditRows: AuditRow[] = [
+                ...existingMods.map((mod) => ({
+                  entity: 'equipment_module',
+                  entity_id: String(eqId),
+                  field: 'module',
+                  old_value: JSON.stringify(toModuleAuditPayload(mod)),
+                  new_value: null,
+                })),
+                ...insertedMods.map((mod) => ({
+                  entity: 'equipment_module',
+                  entity_id: String(eqId),
+                  field: 'module',
+                  old_value: null,
+                  new_value: JSON.stringify(toModuleAuditPayload(mod)),
+                })),
+              ];
+              await this.writeAuditBatched(tx, caller.actor, auditRows);
+
+              importedRows += group.length;
+              created += insertedMods.length;
+            }
+          } catch (err: unknown) {
+            this.rethrowWriteError(err);
+          }
         }
-      }
 
-      return {
-        total_rows: parsed.rows.length,
-        valid_rows: validRowsCount,
-        imported_rows: importedRows,
-        created,
-        updated: 0,
-        branches_created: [],
-        errors: allErrors,
-        warnings: [],
-      };
+        return {
+          total_rows: parsed.rows.length,
+          valid_rows: validRowsCount,
+          imported_rows: importedRows,
+          created,
+          updated: 0,
+          branches_created: [],
+          errors: allErrors,
+          warnings: [],
+        };
+      });
     });
   }
 
@@ -1430,12 +1499,9 @@ export class EquipmentImportService {
     form: BaseImportForm,
     caller: WriteCaller,
   ): Promise<ImportResult> {
-    const validFile = assertValidXlsxFile(file);
-    const parsed = await parseSheetDetailed(validFile.buffer, CONTACT_IMPORT_COLUMNS);
-
-    return this.runTx(form.dry_run, async (tx) => {
-      const callerScope = await this.scopeService.forUser(caller.userId, tx);
-      const genderCatalog = await this.catalogService.listInTx(tx, 'GENDER', true);
+    return this.withImportSlot(async () => {
+      const validFile = assertValidXlsxFile(file);
+      const parsed = await parseSheetDetailed(validFile.buffer, CONTACT_IMPORT_COLUMNS);
 
       const serialNos: string[] = [];
       for (const row of parsed.rows) {
@@ -1444,292 +1510,325 @@ export class EquipmentImportService {
           serialNos.push(sn);
         }
       }
-      const scopedEqBySerial = await this.loadScopedEquipmentBySerials(tx, serialNos, callerScope);
 
-      const matchedEqs = Array.from(scopedEqBySerial.values());
-      const customerIds = Array.from(new Set(matchedEqs.map((e) => e.customer_id)));
-      const equipmentIds = matchedEqs.map((e) => e.id);
+      return this.runTx(form.dry_run, async (tx) => {
+        // Lock all targeted equipment rows in ascending id order BEFORE reading scope/contacts/links.
+        const matchedEqRows = await this.loadEquipmentBySerials(tx, serialNos, !form.dry_run);
+        const callerScope = await this.scopeService.forUser(caller.userId, tx);
+        const genderCatalog = await this.catalogService.listInTx(tx, 'GENDER', true);
 
-      const existingContacts = await this.contactsService.findAllByCustomerIds(customerIds, tx);
-      const contactsByKey = new Map<string, Array<{ id: number }>>();
-      for (const c of existingContacts) {
-        const key = `${c.customer_id}:${normalizeLookupKey(c.name)}:${digitsOnly(c.mobile_phone)}`;
-        pushToMapArray(contactsByKey, key, { id: c.id });
-      }
+        const scopedEqBySerial = new Map<string, EquipmentRow>();
+        for (const row of matchedEqRows) {
+          if (inScope(callerScope, row.station_id)) {
+            scopedEqBySerial.set(row.serial_no, row);
+          }
+        }
 
-      const existingLinks =
-        equipmentIds.length > 0
-          ? await tx
-              .select({
-                equipment_id: equipmentContacts.equipment_id,
-                contact_id: equipmentContacts.contact_id,
-              })
-              .from(equipmentContacts)
-              .where(inArray(equipmentContacts.equipment_id, equipmentIds))
-          : [];
+        const matchedEqs = Array.from(scopedEqBySerial.values());
+        const customerIds = Array.from(new Set(matchedEqs.map((e) => e.customer_id)));
+        const equipmentIds = matchedEqs.map((e) => e.id);
 
-      const existingLinkedIdsByEq = new Map<number, Set<number>>();
-      const projectedKeysByEq = new Map<number, Set<string>>();
-      for (const eqId of equipmentIds) {
-        existingLinkedIdsByEq.set(eqId, new Set());
-        projectedKeysByEq.set(eqId, new Set());
-      }
-      for (const link of existingLinks) {
-        existingLinkedIdsByEq.get(link.equipment_id)?.add(link.contact_id);
-        projectedKeysByEq.get(link.equipment_id)?.add(`id:${link.contact_id}`);
-      }
+        const existingContacts = await this.contactsService.findAllByCustomerIds(customerIds, tx);
+        const contactsByKey = new Map<string, Array<{ id: number }>>();
+        for (const c of existingContacts) {
+          const key = `${c.customer_id}:${normalizeLookupKey(c.name)}:${digitsOnly(c.mobile_phone)}`;
+          pushToMapArray(contactsByKey, key, { id: c.id });
+        }
 
-      const allErrors: ImportErrorItem[] = [];
-      const validRows: ValidatedContactRow[] = [];
+        const existingLinks =
+          equipmentIds.length > 0
+            ? await tx
+                .select({
+                  equipment_id: equipmentContacts.equipment_id,
+                  contact_id: equipmentContacts.contact_id,
+                })
+                .from(equipmentContacts)
+                .where(inArray(equipmentContacts.equipment_id, equipmentIds))
+            : [];
 
-      for (const parsedRow of parsed.rows) {
-        const rowErrors: ImportErrorItem[] = [...parsedRow.errors];
-        const parseErrCols = new Set(parsedRow.errors.map((e) => e.column));
-        const cells = parsedRow.cells;
-        const excelRow = parsedRow.row;
+        const existingLinkedIdsByEq = new Map<number, Set<number>>();
+        const projectedKeysByEq = new Map<number, Set<string>>();
+        for (const eqId of equipmentIds) {
+          existingLinkedIdsByEq.set(eqId, new Set());
+          projectedKeysByEq.set(eqId, new Set());
+        }
+        for (const link of existingLinks) {
+          existingLinkedIdsByEq.get(link.equipment_id)?.add(link.contact_id);
+          projectedKeysByEq.get(link.equipment_id)?.add(`id:${link.contact_id}`);
+        }
 
-        let matchedEq: EquipmentRow | null = null;
-        const eqSn = cells['equipment_serial_no'] ?? null;
-        if (!parseErrCols.has('equipment_serial_no')) {
-          if (eqSn === null) {
-            rowErrors.push({
-              row: excelRow,
-              column: 'equipment_serial_no',
-              code: 'VALIDATION_FAILED',
-              message: 'equipment_serial_no is required',
-            });
-          } else if (eqSn.startsWith("'")) {
-            rowErrors.push({
-              row: excelRow,
-              column: 'equipment_serial_no',
-              code: 'VALIDATION_FAILED',
-              message:
-                'equipment_serial_no must not start with a leading apostrophe after normalization',
-            });
-          } else {
-            const eqRow = scopedEqBySerial.get(eqSn);
-            if (!eqRow) {
+        const allErrors: ImportErrorItem[] = [];
+        const validRows: ValidatedContactRow[] = [];
+
+        for (const parsedRow of parsed.rows) {
+          const rowErrors: ImportErrorItem[] = [...parsedRow.errors];
+          const parseErrCols = new Set(parsedRow.errors.map((e) => e.column));
+          const cells = parsedRow.cells;
+          const excelRow = parsedRow.row;
+
+          let matchedEq: EquipmentRow | null = null;
+          const eqSn = cells['equipment_serial_no'] ?? null;
+          if (!parseErrCols.has('equipment_serial_no')) {
+            if (eqSn === null) {
               rowErrors.push({
                 row: excelRow,
                 column: 'equipment_serial_no',
-                code: 'REF_NOT_FOUND',
-                message: 'Equipment not found',
+                code: 'VALIDATION_FAILED',
+                message: 'equipment_serial_no is required',
+              });
+            } else if (eqSn.startsWith("'")) {
+              rowErrors.push({
+                row: excelRow,
+                column: 'equipment_serial_no',
+                code: 'VALIDATION_FAILED',
+                message:
+                  'equipment_serial_no must not start with a leading apostrophe after normalization',
               });
             } else {
-              matchedEq = eqRow;
+              const eqRow = scopedEqBySerial.get(eqSn);
+              if (!eqRow) {
+                rowErrors.push({
+                  row: excelRow,
+                  column: 'equipment_serial_no',
+                  code: 'REF_NOT_FOUND',
+                  message: 'Equipment not found',
+                });
+              } else {
+                matchedEq = eqRow;
+              }
             }
           }
-        }
 
-        const name = cells['name'] ?? null;
-        if (name === null || name.length > 200) {
-          rowErrors.push({
-            row: excelRow,
-            column: 'name',
-            code: 'VALIDATION_FAILED',
-            message: name === null ? 'name is required' : 'name must not exceed 200 characters',
-          });
-        }
-
-        const rawGender = cells['gender'] ?? null;
-        let canonicalGender: ContactGender | null = null;
-        if (rawGender === null) {
-          rowErrors.push({
-            row: excelRow,
-            column: 'gender',
-            code: 'VALIDATION_FAILED',
-            message: 'gender is required',
-          });
-        } else {
-          const check = await this.resolveAndAssertCatalog(tx, 'GENDER', genderCatalog, rawGender, {
-            field: 'gender',
-          });
-          if (!check.ok) {
-            rowErrors.push({
-              row: excelRow,
-              column: 'gender',
-              code: check.code,
-              message: check.message,
-            });
-          } else {
-            canonicalGender = check.code as ContactGender;
-          }
-        }
-
-        const mobilePhone = cells['mobile_phone'] ?? null;
-        if (mobilePhone === null || mobilePhone.length > 30) {
-          rowErrors.push({
-            row: excelRow,
-            column: 'mobile_phone',
-            code: 'VALIDATION_FAILED',
-            message:
-              mobilePhone === null
-                ? 'mobile_phone is required'
-                : 'mobile_phone must not exceed 30 characters',
-          });
-        }
-
-        const optionalContactLimits: ReadonlyArray<readonly [string, number]> = [
-          ['title', 200],
-          ['duty', 200],
-          ['office_phone', 30],
-          ['home_phone', 30],
-        ];
-        for (const [field, maxLen] of optionalContactLimits) {
-          const val = cells[field] ?? null;
-          if (val !== null && val.length > maxLen) {
-            rowErrors.push({
-              row: excelRow,
-              column: field,
-              code: 'VALIDATION_FAILED',
-              message: `${field} must not exceed ${maxLen} characters`,
-            });
-          }
-        }
-
-        const email = cells['email'] ?? null;
-        if (email !== null && !emailValidator.safeParse(email).success) {
-          rowErrors.push({
-            row: excelRow,
-            column: 'email',
-            code: 'VALIDATION_FAILED',
-            message: 'email must be a valid email address',
-          });
-        }
-
-        let existingContactId: number | null = null;
-        let contactKey = '';
-
-        if (matchedEq !== null && name !== null && mobilePhone !== null) {
-          const lookupKey = `${matchedEq.customer_id}:${name.toLowerCase()}:${digitsOnly(mobilePhone)}`;
-          const matches = contactsByKey.get(lookupKey) ?? [];
-          if (matches.length > 1) {
+          const name = cells['name'] ?? null;
+          if (name === null || name.length > 200) {
             rowErrors.push({
               row: excelRow,
               column: 'name',
-              code: 'REF_AMBIGUOUS',
-              message: 'Multiple contacts match the given name and mobile_phone for this customer',
+              code: 'VALIDATION_FAILED',
+              message: name === null ? 'name is required' : 'name must not exceed 200 characters',
             });
-          } else if (matches.length === 1) {
-            existingContactId = matches[0]!.id;
-            contactKey = `id:${existingContactId}`;
-          } else {
-            contactKey = `new:${lookupKey}`;
           }
-        }
 
-        // Enforce Task 7 max 200 contacts per equipment limit on otherwise-valid rows.
-        if (rowErrors.length === 0 && matchedEq !== null) {
-          const projected = projectedKeysByEq.get(matchedEq.id)!;
-          if (!projected.has(contactKey)) {
-            if (projected.size >= MAX_CONTACTS_PER_EQUIPMENT) {
+          const rawGender = cells['gender'] ?? null;
+          let canonicalGender: ContactGender | null = null;
+          if (rawGender === null) {
+            rowErrors.push({
+              row: excelRow,
+              column: 'gender',
+              code: 'VALIDATION_FAILED',
+              message: 'gender is required',
+            });
+          } else {
+            const check = this.resolveAndAssertCatalog('GENDER', genderCatalog, rawGender, {
+              field: 'gender',
+            });
+            if (!check.ok) {
               rowErrors.push({
                 row: excelRow,
-                column: null,
-                code: 'VALIDATION_FAILED',
-                message: `Equipment cannot exceed ${MAX_CONTACTS_PER_EQUIPMENT} linked contacts`,
+                column: 'gender',
+                code: check.code,
+                message: check.message,
               });
             } else {
-              projected.add(contactKey);
-            }
-          }
-        }
-
-        if (rowErrors.length > 0) {
-          allErrors.push(...rowErrors);
-          continue;
-        }
-
-        validRows.push({
-          excelRow,
-          equipmentId: matchedEq!.id,
-          customerId: matchedEq!.customer_id,
-          existingContactId,
-          contactKey,
-          name: name!,
-          gender: canonicalGender!,
-          title: cells['title'] ?? null,
-          duty: cells['duty'] ?? null,
-          officePhone: cells['office_phone'] ?? null,
-          mobilePhone: mobilePhone!,
-          homePhone: cells['home_phone'] ?? null,
-          email,
-        });
-      }
-
-      const selectedRows = form.mode === 'ALL_OR_NOTHING' && allErrors.length > 0 ? [] : validRows;
-
-      let importedRows = 0;
-      let created = 0;
-
-      if (!form.dry_run && selectedRows.length > 0) {
-        const now = new Date();
-        const createdContactIdByKey = new Map<string, number>();
-
-        for (const row of selectedRows) {
-          let contactId = row.existingContactId;
-          if (contactId === null) {
-            const cachedId = createdContactIdByKey.get(row.contactKey);
-            if (cachedId !== undefined) {
-              contactId = cachedId;
-            } else {
-              const createdContact = await this.contactsService.createInTx(
-                tx,
-                row.customerId,
-                {
-                  name: row.name,
-                  gender: row.gender,
-                  title: row.title,
-                  duty: row.duty,
-                  office_phone: row.officePhone,
-                  mobile_phone: row.mobilePhone,
-                  home_phone: row.homePhone,
-                  email: row.email,
-                },
-                caller,
-              );
-              contactId = createdContact.id;
-              createdContactIdByKey.set(row.contactKey, contactId);
-              created += 1;
+              canonicalGender = check.code as ContactGender;
             }
           }
 
-          const linkedSet = existingLinkedIdsByEq.get(row.equipmentId)!;
-          if (!linkedSet.has(contactId)) {
-            await tx.insert(equipmentContacts).values({
-              equipment_id: row.equipmentId,
-              contact_id: contactId,
-              created_at: now,
-              created_by: caller.userId,
-              updated_at: now,
-              updated_by: caller.userId,
+          const mobilePhone = cells['mobile_phone'] ?? null;
+          if (mobilePhone === null || mobilePhone.length > 30) {
+            rowErrors.push({
+              row: excelRow,
+              column: 'mobile_phone',
+              code: 'VALIDATION_FAILED',
+              message:
+                mobilePhone === null
+                  ? 'mobile_phone is required'
+                  : 'mobile_phone must not exceed 30 characters',
             });
-            await this.auditService.write(tx, caller.actor, [
-              {
-                entity: 'equipment_contact',
-                entity_id: String(row.equipmentId),
-                field: 'contact_id',
-                old_value: null,
-                new_value: String(contactId),
-              },
-            ]);
-            linkedSet.add(contactId);
           }
 
-          importedRows += 1;
-        }
-      }
+          const optionalContactLimits: ReadonlyArray<readonly [string, number]> = [
+            ['title', 200],
+            ['duty', 200],
+            ['office_phone', 30],
+            ['home_phone', 30],
+          ];
+          for (const [field, maxLen] of optionalContactLimits) {
+            const val = cells[field] ?? null;
+            if (val !== null && val.length > maxLen) {
+              rowErrors.push({
+                row: excelRow,
+                column: field,
+                code: 'VALIDATION_FAILED',
+                message: `${field} must not exceed ${maxLen} characters`,
+              });
+            }
+          }
 
-      return {
-        total_rows: parsed.rows.length,
-        valid_rows: validRows.length,
-        imported_rows: importedRows,
-        created,
-        updated: 0,
-        branches_created: [],
-        errors: allErrors,
-        warnings: [],
-      };
+          const email = cells['email'] ?? null;
+          if (email !== null && !emailValidator.safeParse(email).success) {
+            rowErrors.push({
+              row: excelRow,
+              column: 'email',
+              code: 'VALIDATION_FAILED',
+              message: 'email must be a valid email address',
+            });
+          }
+
+          let existingContactId: number | null = null;
+          let contactKey = '';
+
+          if (matchedEq !== null && name !== null && mobilePhone !== null) {
+            const lookupKey = `${matchedEq.customer_id}:${name.toLowerCase()}:${digitsOnly(mobilePhone)}`;
+            const matches = contactsByKey.get(lookupKey) ?? [];
+            if (matches.length > 1) {
+              rowErrors.push({
+                row: excelRow,
+                column: 'name',
+                code: 'REF_AMBIGUOUS',
+                message:
+                  'Multiple contacts match the given name and mobile_phone for this customer',
+              });
+            } else if (matches.length === 1) {
+              existingContactId = matches[0]!.id;
+              contactKey = `id:${existingContactId}`;
+            } else {
+              contactKey = `new:${lookupKey}`;
+            }
+          }
+
+          // Enforce Task 7 max 200 contacts per equipment limit on otherwise-valid rows.
+          if (rowErrors.length === 0 && matchedEq !== null) {
+            const projected = projectedKeysByEq.get(matchedEq.id)!;
+            if (!projected.has(contactKey)) {
+              if (projected.size >= MAX_CONTACTS_PER_EQUIPMENT) {
+                rowErrors.push({
+                  row: excelRow,
+                  column: null,
+                  code: 'VALIDATION_FAILED',
+                  message: `Equipment cannot exceed ${MAX_CONTACTS_PER_EQUIPMENT} linked contacts`,
+                });
+              } else {
+                projected.add(contactKey);
+              }
+            }
+          }
+
+          if (rowErrors.length > 0) {
+            allErrors.push(...rowErrors);
+            continue;
+          }
+
+          validRows.push({
+            excelRow,
+            equipmentId: matchedEq!.id,
+            customerId: matchedEq!.customer_id,
+            existingContactId,
+            contactKey,
+            name: name!,
+            gender: canonicalGender!,
+            title: cells['title'] ?? null,
+            duty: cells['duty'] ?? null,
+            officePhone: cells['office_phone'] ?? null,
+            mobilePhone: mobilePhone!,
+            homePhone: cells['home_phone'] ?? null,
+            email,
+          });
+        }
+
+        const selectedRows =
+          form.mode === 'ALL_OR_NOTHING' && allErrors.length > 0 ? [] : validRows;
+
+        let importedRows = 0;
+        let created = 0;
+
+        if (!form.dry_run && selectedRows.length > 0) {
+          try {
+            const now = new Date();
+            const createdContactIdByKey = new Map<string, number>();
+            const linksToInsert: Array<{
+              equipment_id: number;
+              contact_id: number;
+              created_at: Date;
+              created_by: number;
+              updated_at: Date;
+              updated_by: number;
+            }> = [];
+            const linkAuditRows: AuditRow[] = [];
+
+            for (const row of selectedRows) {
+              let contactId = row.existingContactId;
+              if (contactId === null) {
+                const cachedId = createdContactIdByKey.get(row.contactKey);
+                if (cachedId !== undefined) {
+                  contactId = cachedId;
+                } else {
+                  const createdContact = await this.contactsService.createInTx(
+                    tx,
+                    row.customerId,
+                    {
+                      name: row.name,
+                      gender: row.gender,
+                      title: row.title,
+                      duty: row.duty,
+                      office_phone: row.officePhone,
+                      mobile_phone: row.mobilePhone,
+                      home_phone: row.homePhone,
+                      email: row.email,
+                    },
+                    caller,
+                    { customerVerified: true, genderItems: genderCatalog },
+                  );
+                  contactId = createdContact.id;
+                  createdContactIdByKey.set(row.contactKey, contactId);
+                  created += 1;
+                }
+              }
+
+              const linkedSet = existingLinkedIdsByEq.get(row.equipmentId)!;
+              if (!linkedSet.has(contactId)) {
+                linksToInsert.push({
+                  equipment_id: row.equipmentId,
+                  contact_id: contactId,
+                  created_at: now,
+                  created_by: caller.userId,
+                  updated_at: now,
+                  updated_by: caller.userId,
+                });
+                linkAuditRows.push({
+                  entity: 'equipment_contact',
+                  entity_id: String(row.equipmentId),
+                  field: 'contact_id',
+                  old_value: null,
+                  new_value: String(contactId),
+                });
+                linkedSet.add(contactId);
+              }
+
+              importedRows += 1;
+            }
+
+            for (let i = 0; i < linksToInsert.length; i += CONTACT_LINK_INSERT_BATCH_SIZE) {
+              const chunk = linksToInsert.slice(i, i + CONTACT_LINK_INSERT_BATCH_SIZE);
+              await tx.insert(equipmentContacts).values(chunk);
+            }
+            await this.writeAuditBatched(tx, caller.actor, linkAuditRows);
+          } catch (err: unknown) {
+            this.rethrowWriteError(err);
+          }
+        }
+
+        return {
+          total_rows: parsed.rows.length,
+          valid_rows: validRows.length,
+          imported_rows: importedRows,
+          created,
+          updated: 0,
+          branches_created: [],
+          errors: allErrors,
+          warnings: [],
+        };
+      });
     });
   }
 }

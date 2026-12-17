@@ -642,4 +642,70 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       { entity: 'equipment_module', entity_id: String(eq2!.id), field: 'module' },
     ]);
   });
+
+  it(
+    'batches module inserts and audit_log writes for 4,000 modules on 1 equipment (exceeding PG 65,535 bind param limit if unbatched)',
+    { timeout: 60_000 },
+    async () => {
+      const testApp = await createTestApp();
+      activeApp = testApp;
+      const server = testApp.app.getHttpServer();
+
+      const hn = await insertTestStation(testApp.db, { name: 'HN', type: 'OPT' });
+      const admin = await createAndLoginUser(testApp.db, server, {
+        username: 'mod.batch4k.admin',
+        full_name: 'Admin Mod 4k',
+        all_stations: true,
+        roleCodes: ['ADMIN'],
+      });
+      const [cust] = await testApp.db
+        .insert(customers)
+        .values({ name: 'KH Batch', register_address: '10 Duong B' })
+        .returning();
+      const [eqBig] = await testApp.db
+        .insert(equipment)
+        .values({
+          serial_no: 'M-4K',
+          equipment_type: 'I60XL',
+          customer_id: cust!.id,
+          station_id: hn.id,
+        })
+        .returning();
+
+      const rows4k: Row[] = Array.from({ length: 4_000 }, (_, i) => [
+        textCell('M-4K'),
+        textCell(`SP-${String(i + 1).padStart(4, '0')}`),
+      ]);
+      const buf4k = await buildRawXlsx([
+        [strCell('equipment_serial_no'), strCell('sparepart_code')],
+        ...rows4k,
+      ]);
+
+      const auditBefore = await getMaxAuditId(testApp);
+      const res = await postModulesImport(testApp, admin, buf4k, 'VALID_ONLY', 'false');
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        total_rows: 4_000,
+        valid_rows: 4_000,
+        imported_rows: 4_000,
+        created: 4_000,
+        updated: 0,
+        branches_created: [],
+        errors: [],
+        warnings: [],
+      });
+
+      const [modCountRow] = await testApp.db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(equipmentModules)
+        .where(eq(equipmentModules.equipment_id, eqBig!.id));
+      expect(modCountRow?.count).toBe(4_000);
+
+      const [auditCountRow] = await testApp.db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(auditLog)
+        .where(gt(auditLog.id, auditBefore));
+      expect(auditCountRow?.count).toBe(4_000);
+    },
+  );
 });

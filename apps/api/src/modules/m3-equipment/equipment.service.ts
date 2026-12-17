@@ -446,6 +446,239 @@ export class EquipmentService {
     );
   }
 
+  /**
+   * Low-level pre-validated insert for bulk import inside an already-locked transaction.
+   * Skips redundant per-row reference/permission queries and avoids building/discarding a response DTO.
+   */
+  async createRowInTx(
+    tx: Db,
+    input: CreateEquipmentInput,
+    caller: WriteCaller,
+    opts: { canViewSensitive: boolean },
+  ): Promise<{ row: EquipmentRow; auditRows: AuditRow[] }> {
+    const { canViewSensitive } = opts;
+    if (!canViewSensitive && hasAnySensitiveFieldInInput(input)) {
+      throw new ApiError(
+        403,
+        'FORBIDDEN',
+        'Insufficient permissions to set sensitive equipment fields',
+      );
+    }
+
+    const biosPasswordEnc =
+      canViewSensitive &&
+      input.bios_password !== undefined &&
+      input.bios_password !== null &&
+      input.bios_password.length > 0
+        ? encryptSecret(input.bios_password, this.getKeyRing())
+        : null;
+
+    const listPrice = canViewSensitive ? (input.list_price ?? null) : null;
+    const salesPrice = canViewSensitive ? (input.sales_price ?? null) : null;
+    const settlementPrice = canViewSensitive ? (input.settlement_price ?? null) : null;
+    const costPrice = canViewSensitive ? (input.cost_price ?? null) : null;
+
+    const now = new Date();
+    let created: EquipmentRow | undefined;
+    try {
+      [created] = await tx
+        .insert(equipment)
+        .values({
+          serial_no: input.serial_no,
+          terminal_no: input.terminal_no,
+          equipment_type: input.equipment_type,
+          model: input.model,
+          manufacturer: input.manufacturer,
+          distributor: input.distributor,
+          customer_id: input.customer_id,
+          branch_id: input.branch_id,
+          station_id: input.station_id,
+          equipment_status: input.equipment_status,
+          service_status: input.service_status,
+          sla_level_id: input.sla_level_id,
+          contract_no: input.contract_no,
+          install_date: input.install_date,
+          service_date: input.service_date,
+          relocation_date: input.relocation_date,
+          manufacture_date: input.manufacture_date,
+          ship_date: input.ship_date,
+          warranty_start: input.warranty_start,
+          warranty_end: input.warranty_end,
+          software_version: input.software_version,
+          firmware_version: input.firmware_version,
+          os: input.os,
+          os_version: input.os_version,
+          note: input.note,
+          bios_password_enc: biosPasswordEnc,
+          list_price: listPrice,
+          sales_price: salesPrice,
+          settlement_price: settlementPrice,
+          cost_price: costPrice,
+          created_at: now,
+          created_by: caller.userId,
+          updated_at: now,
+          updated_by: caller.userId,
+        })
+        .returning();
+    } catch (err: unknown) {
+      if (isSerialNoConflict(err)) {
+        throw new ApiError(409, 'CONFLICT', 'Equipment serial number already exists', {
+          field: 'serial_no',
+        });
+      }
+      throw err;
+    }
+
+    if (!created) {
+      throw new Error('Failed to create equipment');
+    }
+
+    const auditRows = auditDiff('equipment', created.id, null, { ...created });
+    return { row: created, auditRows };
+  }
+
+  /**
+   * Low-level pre-validated update for bulk import inside an already-locked transaction.
+   * Caller must hold `FOR UPDATE` on `existing` and have validated scope, refs, and catalog codes.
+   */
+  async updateRowInTx(
+    tx: Db,
+    existing: EquipmentRow,
+    input: UpdateEquipmentInput,
+    caller: WriteCaller,
+    opts: { canViewSensitive: boolean },
+  ): Promise<{ row: EquipmentRow; auditRows: AuditRow[] }> {
+    const { canViewSensitive } = opts;
+    if (!canViewSensitive && hasAnySensitiveFieldInInput(input)) {
+      throw new ApiError(
+        403,
+        'FORBIDDEN',
+        'Insufficient permissions to modify sensitive equipment fields',
+      );
+    }
+
+    const nextListPrice = canViewSensitive ? (input.list_price ?? null) : existing.list_price;
+    const nextSalesPrice = canViewSensitive ? (input.sales_price ?? null) : existing.sales_price;
+    const nextSettlementPrice = canViewSensitive
+      ? (input.settlement_price ?? null)
+      : existing.settlement_price;
+    const nextCostPrice = canViewSensitive ? (input.cost_price ?? null) : existing.cost_price;
+
+    let nextBiosPasswordEnc = existing.bios_password_enc;
+    let biosChanged = false;
+    if (canViewSensitive && input.bios_password !== undefined) {
+      if (input.bios_password === null || input.bios_password.length === 0) {
+        if (existing.bios_password_enc !== null) {
+          nextBiosPasswordEnc = null;
+          biosChanged = true;
+        }
+      } else {
+        const ring = this.getKeyRing();
+        const currentPlain =
+          existing.bios_password_enc !== null
+            ? decryptSecret(existing.bios_password_enc, ring)
+            : null;
+        if (currentPlain !== input.bios_password) {
+          nextBiosPasswordEnc = encryptSecret(input.bios_password, ring);
+          biosChanged = true;
+        }
+      }
+    }
+
+    const unchanged =
+      !biosChanged &&
+      existing.serial_no === input.serial_no &&
+      existing.terminal_no === input.terminal_no &&
+      existing.equipment_type === input.equipment_type &&
+      existing.model === input.model &&
+      existing.manufacturer === input.manufacturer &&
+      existing.distributor === input.distributor &&
+      existing.customer_id === input.customer_id &&
+      existing.branch_id === input.branch_id &&
+      existing.station_id === input.station_id &&
+      existing.equipment_status === input.equipment_status &&
+      existing.service_status === input.service_status &&
+      existing.sla_level_id === input.sla_level_id &&
+      existing.contract_no === input.contract_no &&
+      existing.install_date === input.install_date &&
+      existing.service_date === input.service_date &&
+      existing.relocation_date === input.relocation_date &&
+      existing.manufacture_date === input.manufacture_date &&
+      existing.ship_date === input.ship_date &&
+      existing.warranty_start === input.warranty_start &&
+      existing.warranty_end === input.warranty_end &&
+      existing.software_version === input.software_version &&
+      existing.firmware_version === input.firmware_version &&
+      existing.os === input.os &&
+      existing.os_version === input.os_version &&
+      existing.note === input.note &&
+      existing.list_price === nextListPrice &&
+      existing.sales_price === nextSalesPrice &&
+      existing.settlement_price === nextSettlementPrice &&
+      existing.cost_price === nextCostPrice;
+
+    if (unchanged) {
+      return { row: existing, auditRows: [] };
+    }
+
+    const now = new Date();
+    let updated: EquipmentRow | undefined;
+    try {
+      [updated] = await tx
+        .update(equipment)
+        .set({
+          serial_no: input.serial_no,
+          terminal_no: input.terminal_no,
+          equipment_type: input.equipment_type,
+          model: input.model,
+          manufacturer: input.manufacturer,
+          distributor: input.distributor,
+          customer_id: input.customer_id,
+          branch_id: input.branch_id,
+          station_id: input.station_id,
+          equipment_status: input.equipment_status,
+          service_status: input.service_status,
+          sla_level_id: input.sla_level_id,
+          contract_no: input.contract_no,
+          install_date: input.install_date,
+          service_date: input.service_date,
+          relocation_date: input.relocation_date,
+          manufacture_date: input.manufacture_date,
+          ship_date: input.ship_date,
+          warranty_start: input.warranty_start,
+          warranty_end: input.warranty_end,
+          software_version: input.software_version,
+          firmware_version: input.firmware_version,
+          os: input.os,
+          os_version: input.os_version,
+          note: input.note,
+          bios_password_enc: nextBiosPasswordEnc,
+          list_price: nextListPrice,
+          sales_price: nextSalesPrice,
+          settlement_price: nextSettlementPrice,
+          cost_price: nextCostPrice,
+          updated_at: now,
+          updated_by: caller.userId,
+        })
+        .where(eq(equipment.id, existing.id))
+        .returning();
+    } catch (err: unknown) {
+      if (isSerialNoConflict(err)) {
+        throw new ApiError(409, 'CONFLICT', 'Equipment serial number already exists', {
+          field: 'serial_no',
+        });
+      }
+      throw err;
+    }
+
+    if (!updated) {
+      throw new Error('Failed to update equipment');
+    }
+
+    const auditRows = auditDiff('equipment', existing.id, { ...existing }, { ...updated });
+    return { row: updated, auditRows };
+  }
+
   async createInTx(
     tx: Db,
     input: CreateEquipmentInput,

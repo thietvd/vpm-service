@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import {
   digitsOnly,
   toVnIso,
+  type CatalogItemDto,
   type ContactDto,
   type ContactGender,
   type CreateContactInput,
@@ -158,15 +159,20 @@ export class ContactsService {
     customerId: number,
     input: CreateContactInput,
     caller: WriteCaller,
+    opts?: { customerVerified?: boolean; genderItems?: readonly CatalogItemDto[] },
   ): Promise<ContactDto> {
-    if (!(await this.customersService.exists(customerId, tx))) {
+    if (!opts?.customerVerified && !(await this.customersService.exists(customerId, tx))) {
       throw new ApiError(404, 'NOT_FOUND', 'Customer not found');
     }
 
-    const canonicalGender = await this.catalogService.assertCode('GENDER', input.gender, {
-      field: 'gender',
-      tx,
-    });
+    const canonicalGender = opts?.genderItems
+      ? this.catalogService.assertCodeFromItems(opts.genderItems, 'GENDER', input.gender, {
+          field: 'gender',
+        })
+      : await this.catalogService.assertCode('GENDER', input.gender, {
+          field: 'gender',
+          tx,
+        });
 
     const now = new Date();
     const [created] = await tx

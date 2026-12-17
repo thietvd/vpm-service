@@ -238,16 +238,9 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
       .orderBy(asc(equipmentContacts.contact_id));
     expect(linked.map((l) => l.contact_id)).toEqual([c0!.id, c1!.id, c2.id]);
 
-    // Trap 1: exact audit_log check (new contact C2 fields + 2 equipment_contact links for C1 & C2)
+    // Trap 1: exact audit_log check (new contact C2 fields + batched equipment_contact links for C1 & C2)
     const auditReal = await getAuditAfter(testApp, auditBeforeReal);
     expect(auditReal).toEqual([
-      {
-        entity: 'equipment_contact',
-        entity_id: String(eqM1!.id),
-        field: 'contact_id',
-        old_value: null,
-        new_value: String(c1!.id),
-      },
       {
         entity: 'contact',
         entity_id: String(c2.id),
@@ -275,6 +268,13 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
         field: 'mobile_phone',
         old_value: null,
         new_value: '0900000124',
+      },
+      {
+        entity: 'equipment_contact',
+        entity_id: String(eqM1!.id),
+        field: 'contact_id',
+        old_value: null,
+        new_value: String(c1!.id),
       },
       {
         entity: 'equipment_contact',

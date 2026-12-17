@@ -3,6 +3,7 @@ import {
   toVnIso,
   type BranchDto,
   type BranchType,
+  type CatalogItemDto,
   type CreateBranchInput,
   type UpdateBranchInput,
 } from '@vpm/shared';
@@ -162,17 +163,22 @@ export class BranchesService {
     customerId: number,
     input: CreateBranchInput,
     caller: WriteCaller,
+    opts?: { customerVerified?: boolean; branchTypeItems?: readonly CatalogItemDto[] },
   ): Promise<BranchDto> {
-    if (!(await this.customersService.exists(customerId, tx))) {
+    if (!opts?.customerVerified && !(await this.customersService.exists(customerId, tx))) {
       throw new ApiError(404, 'NOT_FOUND', 'Customer not found');
     }
 
     const canonicalType =
       input.type !== null
-        ? await this.catalogService.assertCode('BRANCH_TYPE', input.type, {
-            field: 'type',
-            tx,
-          })
+        ? opts?.branchTypeItems
+          ? this.catalogService.assertCodeFromItems(opts.branchTypeItems, 'BRANCH_TYPE', input.type, {
+              field: 'type',
+            })
+          : await this.catalogService.assertCode('BRANCH_TYPE', input.type, {
+              field: 'type',
+              tx,
+            })
         : null;
 
     const now = new Date();

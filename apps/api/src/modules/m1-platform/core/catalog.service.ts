@@ -41,6 +41,36 @@ export class CatalogService {
     private readonly auditService: AuditService,
   ) {}
 
+  assertCodeFromItems(
+    items: readonly CatalogItemDto[],
+    group: CatalogGroup,
+    code: string,
+    opts?: { current?: string | null; field?: string },
+  ): string {
+    const normalized = code.normalize('NFC').trim();
+    const lower = normalized.toLowerCase();
+    const details = opts?.field !== undefined ? { field: opts.field } : undefined;
+
+    const row = items.find((item) => item.code.toLowerCase() === lower);
+    if (!row) {
+      throw new ApiError(422, 'CATALOG_CODE_UNKNOWN', `Unknown catalog code in ${group}`, details);
+    }
+
+    if (!row.active) {
+      const currentNormalized = opts?.current?.normalize('NFC').trim().toLowerCase();
+      if (currentNormalized !== row.code.toLowerCase()) {
+        throw new ApiError(
+          422,
+          'CATALOG_CODE_INACTIVE',
+          `Catalog code is inactive in ${group}`,
+          details,
+        );
+      }
+    }
+
+    return row.code;
+  }
+
   async assertCode(
     group: CatalogGroup,
     code: string,

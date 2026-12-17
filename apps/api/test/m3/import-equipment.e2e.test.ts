@@ -3,6 +3,8 @@ import { asc, eq, gt, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import writeXlsxFile, { type Row } from 'write-excel-file/node';
+import { ApiError } from '../../src/common/errors.js';
+import { CatalogService } from '../../src/modules/m1-platform/core/catalog.service.js';
 import { auditLog, catalogs, roles } from '../../src/modules/m1-platform/schema.js';
 import { BranchesService } from '../../src/modules/m2-customers/branches.service.js';
 import { branches, contacts, customers } from '../../src/modules/m2-customers/schema.js';
@@ -802,6 +804,8 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
         equipment_type: 'I60XL',
         customer_id: f.custAId,
         station_id: f.hcmId,
+        branch_id: brA!.id,
+        sla_level_id: inactiveSla!.id,
       })
       .returning();
     const [eqHn] = await f.testApp.db
@@ -812,6 +816,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
         customer_id: f.custAId,
         station_id: f.hnId,
         branch_id: brA!.id,
+        sla_level_id: inactiveSla!.id,
       })
       .returning();
     const [eqWithInactiveSla] = await f.testApp.db
@@ -842,9 +847,12 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
         mobile_phone: '0900000111',
       })
       .returning();
-    await f.testApp.db
-      .insert(equipmentContacts)
-      .values({ equipment_id: eqWithContact!.id, contact_id: contactA!.id });
+    await f.testApp.db.insert(equipmentContacts).values([
+      { equipment_id: eqWithContact!.id, contact_id: contactA!.id },
+      // Item 2: link contacts to out-of-scope test machines too so we verify ZERO info leak after OUT_OF_SCOPE
+      { equipment_id: eqHcm!.id, contact_id: contactA!.id },
+      { equipment_id: eqHn!.id, contact_id: contactA!.id },
+    ]);
 
     // Create HN-scoped manager with equipment.manage
     await request(server)
@@ -879,8 +887,10 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
     const scopeBufFinal = await buildXlsx(
       ['serial_no', 'customer_name', 'station_name', 'equipment_type', 'sla_level_name'],
       [
-        [textCell(eqHcm!.serial_no), strCell('KH A'), strCell('HN'), strCell('I60XL'), null],
-        [textCell(eqHn!.serial_no), strCell('KH A'), strCell('HCM'), strCell('I60XL'), null],
+        // Item 2: changing customer on out-of-scope HCM machine (with contact, branch, inactive SLA) -> ONLY OUT_OF_SCOPE at serial_no!
+        [textCell(eqHcm!.serial_no), strCell('KH B'), strCell('HN'), strCell('I60XL'), null],
+        // Item 2: moving HN machine (with contact, branch, inactive SLA) to out-of-scope HCM + changing customer -> ONLY OUT_OF_SCOPE at station_name!
+        [textCell(eqHn!.serial_no), strCell('KH B'), strCell('HCM'), strCell('I60XL'), null],
         [textCell('EQ-NEW-S1'), strCell('KH A'), strCell('HN'), strCell('I60XL'), strCell('S1')],
         [textCell(eqWithInactiveSla!.serial_no), strCell('KH A'), strCell('HN'), null, null],
         [textCell(eqWithContact!.serial_no), strCell('KH B'), strCell('HN'), null, null],
@@ -1518,12 +1528,13 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
     });
     expect(await countRows(f.testApp)).toEqual(baseline);
 
-    // 4. Simulate 500 error on M2 after CN A and M1 are written -> full rollback of branches, equipment, audit_log!
+    // 4. Simulate 500 error & unexpected ApiError(422) on M2 after CN A and M1 are written -> full rollback of branches, equipment, audit_log!
     const eqService = f.testApp.app.get(EquipmentService);
     const brService = f.testApp.app.get(BranchesService);
-    const origCreateInTx = eqService.createInTx.bind(eqService);
+    const origCreateRowInTx = eqService.createRowInTx.bind(eqService);
     const brSpy = vi.spyOn(brService, 'createInTx');
-    const eqSpy = vi.spyOn(eqService, 'createInTx');
+    const eqLegacySpy = vi.spyOn(eqService, 'createInTx');
+    const eqSpy = vi.spyOn(eqService, 'createRowInTx');
 
     // Dry run must NEVER call write functions
     const dryCheck = await postEquipmentImport(f.testApp, f.admin, bufWithErr, {
@@ -1534,6 +1545,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
     expect(dryCheck.status).toBe(200);
     expect(brSpy).not.toHaveBeenCalled();
     expect(eqSpy).not.toHaveBeenCalled();
+    expect(eqLegacySpy).not.toHaveBeenCalled();
 
     let callNum = 0;
     eqSpy.mockImplementation(async (...args) => {
@@ -1541,7 +1553,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       if (callNum === 2) {
         throw new Error('Simulated DB crash on M2');
       }
-      return origCreateInTx(...args);
+      return origCreateRowInTx(...args);
     });
 
     const crashRes = await postEquipmentImport(f.testApp, f.admin, bufWithErr, {
@@ -1553,16 +1565,37 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
     expect((crashRes.body as { code: string }).code).toBe('INTERNAL_ERROR');
     expect(await countRows(f.testApp)).toEqual(baseline);
 
+    // Item 1 (Astra 1): Unexpected ApiError(422, ...) during write step must also roll back & return 500 (NOT 422)!
+    callNum = 0;
+    eqSpy.mockImplementation(async (...args) => {
+      callNum += 1;
+      if (callNum === 2) {
+        throw new ApiError(422, 'EQUIPMENT_HAS_CONTACTS', 'Unexpected write-phase ApiError');
+      }
+      return origCreateRowInTx(...args);
+    });
+
+    const apiErrCrashRes = await postEquipmentImport(f.testApp, f.admin, bufWithErr, {
+      mode: 'VALID_ONLY',
+      dry_run: 'false',
+      create_missing_branches: 'true',
+    });
+    expect(apiErrCrashRes.status).toBe(500);
+    expect((apiErrCrashRes.body as { code: string }).code).toBe('INTERNAL_ERROR');
+    expect(await countRows(f.testApp)).toEqual(baseline);
+
     eqSpy.mockRestore();
     brSpy.mockRestore();
 
-    // 5. VALID_ONLY + dry_run=false -> 2/2/0, creates CN A only, NOT CN B
+    // 5. VALID_ONLY + dry_run=false -> 2/2/0, creates CN A only, NOT CN B (and never calls discarded-DTO createInTx)
     const voReal = await postEquipmentImport(f.testApp, f.admin, bufWithErr, {
       mode: 'VALID_ONLY',
       dry_run: 'false',
       create_missing_branches: 'true',
     });
     expect(voReal.status).toBe(200);
+    expect(eqLegacySpy).not.toHaveBeenCalled();
+    eqLegacySpy.mockRestore();
     expect(voReal.body).toEqual({
       total_rows: 3,
       valid_rows: 2,
@@ -1599,5 +1632,140 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       errors: [],
       warnings: [],
     });
+  });
+
+  it('avoids per-row catalog DB queries and enforces max 2 concurrent imports (429 RATE_LIMITED)', async () => {
+    const f = await setupBase();
+    activeApp = f.testApp;
+
+    // 1. Verify zero per-row catalogService.assertCode DB queries during equipment import (Item 3)
+    const catalogService = f.testApp.app.get(CatalogService);
+    const assertCodeSpy = vi.spyOn(catalogService, 'assertCode');
+
+    const fullCatalogBuf = await buildXlsx(
+      [
+        'serial_no',
+        'customer_name',
+        'station_name',
+        'equipment_type',
+        'equipment_status',
+        'service_status',
+        'os',
+        'branch_name',
+        'branch_type',
+      ],
+      [
+        [
+          textCell('M-CAT-1'),
+          strCell('KH A'),
+          strCell('HN'),
+          strCell('I60XL'),
+          strCell('IN_USE'),
+          strCell('IN_SERVICE'),
+          strCell('WIN_10'),
+          strCell('CN Cat'),
+          strCell('ONSITE'),
+        ],
+        [
+          textCell('M-CAT-2'),
+          strCell('KH A'),
+          strCell('HN'),
+          strCell('H68VL'),
+          strCell('IN_USE'),
+          strCell('IN_SERVICE'),
+          strCell('WIN_10'),
+          strCell('CN Cat'),
+          strCell('ONSITE'),
+        ],
+      ],
+    );
+    const catRes = await postEquipmentImport(f.testApp, f.admin, fullCatalogBuf, {
+      mode: 'VALID_ONLY',
+      dry_run: 'false',
+      create_missing_branches: 'true',
+    });
+    expect(catRes.status).toBe(200);
+    expect((catRes.body as ImportResult).created).toBe(2);
+    expect(assertCodeSpy).not.toHaveBeenCalled();
+    assertCodeSpy.mockRestore();
+
+    // 2. Concurrency limit: 2 in-flight imports -> 3rd returns 429 RATE_LIMITED; after release -> 200 (Item 3)
+    const origTransaction = f.testApp.db.transaction.bind(f.testApp.db);
+
+    let enteredCount = 0;
+    let resolveBothEntered!: () => void;
+    const bothEntered = new Promise<void>((resolve) => {
+      resolveBothEntered = resolve;
+    });
+    let releaseGate!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseGate = resolve;
+    });
+
+    const txSpy = vi
+      .spyOn(f.testApp.db, 'transaction')
+      .mockImplementation(async (...args: Parameters<typeof origTransaction>) => {
+        if (enteredCount < 2) {
+          enteredCount += 1;
+          if (enteredCount === 2) {
+            resolveBothEntered();
+          }
+          await gate;
+        }
+        return origTransaction(...args);
+      });
+
+    const dryBuf = await buildXlsx(
+      ['serial_no', 'customer_name', 'station_name', 'equipment_type'],
+      [[textCell('M-CONC-1'), strCell('KH A'), strCell('HN'), strCell('I60XL')]],
+    );
+    const modBuf = await buildXlsx(
+      ['equipment_serial_no', 'sparepart_code'],
+      [[textCell('M-CAT-1'), textCell('P-CONC')]],
+    );
+
+    // Trigger supertest lazy thenables immediately so both requests are in-flight concurrently
+    const p1 = postEquipmentImport(f.testApp, f.admin, dryBuf, {
+      mode: 'VALID_ONLY',
+      dry_run: 'true',
+    }).then((r) => r);
+    const p2 = postEquipmentImport(f.testApp, f.admin, dryBuf, {
+      mode: 'VALID_ONLY',
+      dry_run: 'true',
+    }).then((r) => r);
+
+    await bothEntered;
+
+    // 3rd concurrent equipment import -> 429 RATE_LIMITED
+    const res3Eq = await postEquipmentImport(f.testApp, f.admin, dryBuf, {
+      mode: 'VALID_ONLY',
+      dry_run: 'true',
+    });
+    expect(res3Eq.status).toBe(429);
+    expect((res3Eq.body as { code: string }).code).toBe('RATE_LIMITED');
+
+    // Concurrent modules import shares the same import concurrency slot -> 429 RATE_LIMITED
+    const res3Mod = await request(f.testApp.app.getHttpServer())
+      .post('/api/v1/equipment/import-modules')
+      .set('Cookie', f.admin.cookie)
+      .set('X-CSRF-Token', f.admin.csrfToken)
+      .field('mode', 'VALID_ONLY')
+      .field('dry_run', 'true')
+      .attach('file', modBuf, 'modules.xlsx');
+    expect(res3Mod.status).toBe(429);
+    expect((res3Mod.body as { code: string }).code).toBe('RATE_LIMITED');
+
+    releaseGate();
+    const [res1, res2] = await Promise.all([p1, p2]);
+    expect(res1.status).toBe(200);
+    expect(res2.status).toBe(200);
+    txSpy.mockRestore();
+
+    // After slots are freed, subsequent import succeeds with 200
+    const resAfter = await postEquipmentImport(f.testApp, f.admin, dryBuf, {
+      mode: 'VALID_ONLY',
+      dry_run: 'true',
+    });
+    expect(resAfter.status).toBe(200);
   });
 });

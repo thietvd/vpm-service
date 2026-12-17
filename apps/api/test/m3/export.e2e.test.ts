@@ -3,7 +3,8 @@ import { Test } from '@nestjs/testing';
 import type { ImportResult } from '@vpm/shared';
 import { readSheet } from 'read-excel-file/node';
 import request from 'supertest';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import writeXlsxFile from 'write-excel-file/node';
 import { AppModule, configureApp } from '../../src/app.module.js';
 import { XLSX_MIME_TYPE } from '../../src/common/excel/excel-export.js';
 import { ENV, loadEnv } from '../../src/config/env.js';
@@ -11,6 +12,7 @@ import type { DbHandle } from '../../src/db/client.js';
 import { DB_HANDLE } from '../../src/db/db.module.js';
 import { branches, customers } from '../../src/modules/m2-customers/schema.js';
 import { EQUIPMENT_EXPORT_MAX_ROWS } from '../../src/modules/m3-equipment/equipment-export.service.js';
+import { EquipmentService } from '../../src/modules/m3-equipment/equipment.service.js';
 import { equipment } from '../../src/modules/m3-equipment/schema.js';
 import { createAndLoginUser, insertTestStation } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
@@ -305,5 +307,112 @@ describe('M3 Templates and Equipment Export (e2e)', { timeout: 30_000 }, () => {
       .set('Cookie', admin.cookie);
     expect(tooManyRes.status).toBe(400);
     expect((tooManyRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+  });
+
+  it('enforces max 2 concurrent exports (429 RATE_LIMITED) independent from import slots', async () => {
+    const testApp = await createTestApp();
+    activeApp = testApp;
+    const server = testApp.app.getHttpServer();
+
+    const hn = await insertTestStation(testApp.db, { name: 'HN', type: 'OPT' });
+    const admin = await createAndLoginUser(testApp.db, server, {
+      username: 'exp.conc.admin',
+      full_name: 'Admin Export Conc',
+      all_stations: true,
+      roleCodes: ['ADMIN'],
+    });
+    const [cust] = await testApp.db
+      .insert(customers)
+      .values({ name: 'KH Conc', register_address: '10 Duong C' })
+      .returning();
+    await testApp.db.insert(equipment).values({
+      serial_no: 'E-CONC-1',
+      equipment_type: 'I60XL',
+      customer_id: cust!.id,
+      station_id: hn.id,
+    });
+
+    const eqService = testApp.app.get(EquipmentService);
+    const origListForExport = eqService.listForExport.bind(eqService);
+
+    let enteredCount = 0;
+    let resolveBothEntered!: () => void;
+    const bothEntered = new Promise<void>((resolve) => {
+      resolveBothEntered = resolve;
+    });
+    let releaseGate!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseGate = resolve;
+    });
+
+    const spy = vi.spyOn(eqService, 'listForExport').mockImplementation(async (...args) => {
+      if (enteredCount < 2) {
+        enteredCount += 1;
+        if (enteredCount === 2) {
+          resolveBothEntered();
+        }
+        await gate;
+      }
+      return origListForExport(...args);
+    });
+
+    // Trigger supertest lazy thenables immediately so both exports are in-flight concurrently
+    const p1 = request(server)
+      .get('/api/v1/equipment/export')
+      .set('Cookie', admin.cookie)
+      .buffer(true)
+      .parse(binaryParser)
+      .then((r) => r);
+    const p2 = request(server)
+      .get('/api/v1/equipment/export')
+      .set('Cookie', admin.cookie)
+      .buffer(true)
+      .parse(binaryParser)
+      .then((r) => r);
+
+    await bothEntered;
+
+    // 3rd concurrent export -> 429 RATE_LIMITED
+    const res3 = await request(server).get('/api/v1/equipment/export').set('Cookie', admin.cookie);
+    expect(res3.status).toBe(429);
+    expect((res3.body as { code: string }).code).toBe('RATE_LIMITED');
+
+    // Import uses a separate concurrency counter and is NOT blocked by 2 in-flight exports
+    const impBuf = await writeXlsxFile([
+      [
+        { value: 'serial_no', type: String },
+        { value: 'customer_name', type: String },
+        { value: 'station_name', type: String },
+        { value: 'equipment_type', type: String },
+      ],
+      [
+        { value: 'E-CONC-2', type: String, format: '@' },
+        { value: 'KH Conc', type: String },
+        { value: 'HN', type: String },
+        { value: 'I60XL', type: String },
+      ],
+    ]).toBuffer();
+    const impRes = await request(server)
+      .post('/api/v1/equipment/import')
+      .set('Cookie', admin.cookie)
+      .set('X-CSRF-Token', admin.csrfToken)
+      .field('mode', 'VALID_ONLY')
+      .field('dry_run', 'true')
+      .attach('file', impBuf, 'equipment.xlsx');
+    expect(impRes.status).toBe(200);
+
+    releaseGate();
+    const [res1, res2] = await Promise.all([p1, p2]);
+    expect(res1.status).toBe(200);
+    expect(res2.status).toBe(200);
+    spy.mockRestore();
+
+    // After slots are freed, subsequent export succeeds with 200
+    const resAfter = await request(server)
+      .get('/api/v1/equipment/export')
+      .set('Cookie', admin.cookie)
+      .buffer(true)
+      .parse(binaryParser);
+    expect(resAfter.status).toBe(200);
   });
 });

@@ -458,7 +458,7 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
     expect(() => assertSafeZipArchive(zip64Zip)).toThrow(ApiError);
 
     // Missing / corrupt EOCD -> 400 VALIDATION_FAILED
-    const corruptEocd = Buffer.from([0x50, 0x4b, 0x03, 0x04, ...new Array(30).fill(0)]);
+    const corruptEocd = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.alloc(30)]);
     expect(() => assertSafeZipArchive(corruptEocd)).toThrow(ApiError);
   });
 });
