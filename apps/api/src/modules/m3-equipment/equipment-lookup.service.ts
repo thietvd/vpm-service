@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import {
   isInUseStatus,
   LOOKUP_MAX_ITEMS,
@@ -19,21 +19,28 @@ import { SlaLevelsService } from '../m4-sla-config/sla-levels.service.js';
 import { toLookupItem } from './equipment-dto.js';
 import { equipment } from './schema.js';
 
+export const EQUIPMENT_LOOKUP_MAX_ITEMS = Symbol('EQUIPMENT_LOOKUP_MAX_ITEMS');
+
 @Injectable()
 export class EquipmentLookupService {
+  private readonly maxItems: number;
+
   constructor(
     @Inject(DB) private readonly db: Db,
     private readonly customersService: CustomersService,
     private readonly branchesService: BranchesService,
     private readonly stationsService: StationsService,
     private readonly slaLevelsService: SlaLevelsService,
-  ) {}
+    @Optional() @Inject(EQUIPMENT_LOOKUP_MAX_ITEMS) maxItems: number = LOOKUP_MAX_ITEMS,
+  ) {
+    const safe = Number.isInteger(maxItems) && maxItems >= 1 ? maxItems : LOOKUP_MAX_ITEMS;
+    this.maxItems = Math.min(safe, LOOKUP_MAX_ITEMS);
+  }
 
   async lookup(
     noType: EquipmentNoType,
     code: string,
     scope?: UserScope,
-    maxItems: number = LOOKUP_MAX_ITEMS,
   ): Promise<EquipmentLookupResponse> {
     if (noType !== 1 && noType !== 2) {
       throw new ApiError(400, 'VALIDATION_FAILED', 'no_type must be 1 (S/N) or 2 (Terminal No.)');
@@ -48,7 +55,7 @@ export class EquipmentLookupService {
       return { result: 'KHONG_TIM_THAY', items: [] };
     }
 
-    const limit = Math.max(1, maxItems);
+    const limit = this.maxItems;
 
     return this.db.transaction(
       async (tx) => {
@@ -62,7 +69,7 @@ export class EquipmentLookupService {
           conditions.push(inArray(equipment.station_id, scope.stationIds));
         }
 
-        // Fetch limit + 1 rows sorted by serial_no so we cap returned items at LOOKUP_MAX_ITEMS
+        // Fetch limit + 1 rows sorted by serial_no so we cap returned items at maxItems (<= 50)
         // without loading an unbounded result set.
         const rows = await tx
           .select()

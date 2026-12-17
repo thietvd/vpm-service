@@ -17,5 +17,6 @@
   "MOCK_STORAGE_FULL": "Bộ nhớ dữ liệu bản mẫu đã đầy. Vui lòng chọn Làm lại từ đầu để tiếp tục.",
   "MISSING_FIELDS": "Vui lòng nhập đầy đủ các trường bắt buộc trước khi tiếp tục.",
   "MISSING_SIGNATURES": "Chưa đủ chữ ký xác nhận để thực hiện thao tác này.",
-  "ASSIGNEE_NOT_ALLOWED": "Kỹ thuật viên được chọn không thuộc phạm vi trạm hợp lệ của ticket."
+  "ASSIGNEE_NOT_ALLOWED": "Kỹ thuật viên được chọn không thuộc phạm vi trạm hợp lệ của ticket.",
+  "EQUIPMENT_HAS_CONTACTS": "Hãy gỡ các liên hệ của máy trước khi đổi khách hàng."
 }

@@ -61,8 +61,8 @@ const biosPasswordField = z.string().max(256).nullable().optional();
 
 const optionalQueryText = z
   .string()
-  .trim()
-  .max(200)
+  .transform((val) => val.normalize('NFC').trim())
+  .pipe(z.string().max(200))
   .transform((val) => (val.length === 0 ? undefined : val))
   .optional();
 
@@ -110,7 +110,12 @@ export const lookupEquipmentQuerySchema = z.object({
       .union([z.literal('1'), z.literal('2'), z.literal(1), z.literal(2)])
       .transform((val): EquipmentNoType => (Number(val) === 1 ? 1 : 2)),
   ),
-  code: z.string().max(200).optional().default(''),
+  code: z
+    .string()
+    .optional()
+    .default('')
+    .transform((val) => normalizeText(val) ?? '')
+    .pipe(z.string().max(200)),
 });
 
 export type LookupEquipmentQuery = z.infer<typeof lookupEquipmentQuerySchema>;

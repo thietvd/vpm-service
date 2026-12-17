@@ -6,7 +6,7 @@ import type {
   EquipmentModuleNodeDto,
   Page,
 } from '@vpm/shared';
-import { and, asc, eq } from 'drizzle-orm';
+import { asc, eq, gt, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
@@ -21,6 +21,49 @@ import {
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
+
+interface SimpleAuditRow {
+  entity: string;
+  entity_id: string;
+  field: string | null;
+  old_value: string | null;
+  new_value: string | null;
+}
+
+function normalizeAuditRows(
+  rows: ReadonlyArray<{
+    entity: string;
+    entity_id: string;
+    field: string | null;
+    old_value: string | null;
+    new_value: string | null;
+  }>,
+): SimpleAuditRow[] {
+  return rows
+    .map((r) => ({
+      entity: r.entity,
+      entity_id: r.entity_id,
+      field: r.field,
+      old_value: r.old_value,
+      new_value: r.new_value,
+    }))
+    .sort((a, b) =>
+      `${a.entity}|${a.entity_id}|${a.field ?? ''}|${a.old_value ?? ''}|${a.new_value ?? ''}`.localeCompare(
+        `${b.entity}|${b.entity_id}|${b.field ?? ''}|${b.old_value ?? ''}|${b.new_value ?? ''}`,
+      ),
+    );
+}
+
+async function getMaxAuditId(db: TestApp['db']): Promise<number> {
+  const [row] = await db
+    .select({ maxId: sql<number>`COALESCE(MAX(${auditLog.id}), 0)::int` })
+    .from(auditLog);
+  return row?.maxId ?? 0;
+}
+
+async function getAuditRowsAfter(db: TestApp['db'], afterId: number) {
+  return db.select().from(auditLog).where(gt(auditLog.id, afterId)).orderBy(asc(auditLog.id));
+}
 
 describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_000 }, () => {
   let testApp: TestApp;
@@ -412,10 +455,7 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
     expect(extraPut.body).toMatchObject({ code: 'VALIDATION_FAILED' });
 
     // Full replacement: omit contract_no and branch_id -> both become null; update model
-    const logsBeforePut = await testApp.db
-      .select()
-      .from(auditLog)
-      .where(and(eq(auditLog.entity, 'equipment'), eq(auditLog.entity_id, String(id))));
+    const maxBeforePut = await getMaxAuditId(testApp.db);
 
     const putRes = await request(server)
       .put(`/api/v1/equipment/${id}`)
@@ -441,46 +481,36 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       equipment_line: 'CDM',
     });
 
-    const logsAfterPut = await testApp.db
-      .select()
-      .from(auditLog)
-      .where(and(eq(auditLog.entity, 'equipment'), eq(auditLog.entity_id, String(id))))
-      .orderBy(asc(auditLog.id));
-    const newLogs = logsAfterPut
-      .slice(logsBeforePut.length)
-      .map((r) => ({
-        entity: r.entity,
-        entity_id: r.entity_id,
-        field: r.field,
-        old_value: r.old_value,
-        new_value: r.new_value,
-      }))
-      .sort((a, b) => (a.field ?? '').localeCompare(b.field ?? ''));
-    expect(newLogs).toEqual([
-      {
-        entity: 'equipment',
-        entity_id: String(id),
-        field: 'branch_id',
-        old_value: String(branchAId),
-        new_value: null,
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(id),
-        field: 'contract_no',
-        old_value: 'HD-001',
-        new_value: null,
-      },
-      {
-        entity: 'equipment',
-        entity_id: String(id),
-        field: 'model',
-        old_value: 'CDM Old',
-        new_value: 'CDM New',
-      },
-    ]);
+    // Unfiltered audit_log capture (id > maxBeforePut) catches any extra row on any entity/entity_id
+    const addedAfterPut = await getAuditRowsAfter(testApp.db, maxBeforePut);
+    expect(normalizeAuditRows(addedAfterPut)).toEqual(
+      normalizeAuditRows([
+        {
+          entity: 'equipment',
+          entity_id: String(id),
+          field: 'branch_id',
+          old_value: String(branchAId),
+          new_value: null,
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(id),
+          field: 'contract_no',
+          old_value: 'HD-001',
+          new_value: null,
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(id),
+          field: 'model',
+          old_value: 'CDM Old',
+          new_value: 'CDM New',
+        },
+      ]),
+    );
 
-    // Unchanged PUT -> 0 new audit rows
+    // Unchanged PUT -> 0 new audit rows across entire audit_log
+    const maxBeforeNoop = await getMaxAuditId(testApp.db);
     const noopPut = await request(server)
       .put(`/api/v1/equipment/${id}`)
       .set('Cookie', adminUser.cookie)
@@ -496,12 +526,7 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
         equipment_status: 'IN_USE',
       });
     expect(noopPut.status).toBe(200);
-
-    const logsAfterNoop = await testApp.db
-      .select()
-      .from(auditLog)
-      .where(and(eq(auditLog.entity, 'equipment'), eq(auditLog.entity_id, String(id))));
-    expect(logsAfterNoop).toHaveLength(logsAfterPut.length);
+    expect(await getAuditRowsAfter(testApp.db, maxBeforeNoop)).toEqual([]);
   });
 
   it('filters GET /equipment by equipment_line, has_sla, has_modules, text & validates boolean queries', async () => {
@@ -705,7 +730,8 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
     expect(ticketsRes.status).toBe(200);
     expect(ticketsRes.body).toEqual({ total: 0, items: [] });
 
-    // GET/PUT /equipment/{id}/contacts + exact audit rows + cross-customer rejection
+    // GET/PUT /equipment/{id}/contacts + separate attach/detach unfiltered audit assertions + cross-customer rejection
+    const maxBeforeBadContact = await getMaxAuditId(testApp.db);
     const badContactRes = await request(server)
       .put(`/api/v1/equipment/${eqVtm1.id}/contacts`)
       .set('Cookie', adminUser.cookie)
@@ -713,7 +739,10 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       .send({ contact_ids: [contactA1Id, contactB1Id] });
     expect(badContactRes.status).toBe(422);
     expect(badContactRes.body).toMatchObject({ code: 'CONTACT_NOT_OF_CUSTOMER' });
+    expect(await getAuditRowsAfter(testApp.db, maxBeforeBadContact)).toEqual([]);
 
+    // Attach [A1, A2] -> exact 2 audit rows across entire audit_log
+    const maxBeforeAttach = await getMaxAuditId(testApp.db);
     const setContacts1 = await request(server)
       .put(`/api/v1/equipment/${eqVtm1.id}/contacts`)
       .set('Cookie', adminUser.cookie)
@@ -724,8 +753,28 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       contactA1Id,
       contactA2Id,
     ]);
+    const attachAuditRows = await getAuditRowsAfter(testApp.db, maxBeforeAttach);
+    expect(normalizeAuditRows(attachAuditRows)).toEqual(
+      normalizeAuditRows([
+        {
+          entity: 'equipment_contact',
+          entity_id: String(eqVtm1.id),
+          field: 'contact_id',
+          old_value: null,
+          new_value: String(contactA1Id),
+        },
+        {
+          entity: 'equipment_contact',
+          entity_id: String(eqVtm1.id),
+          field: 'contact_id',
+          old_value: null,
+          new_value: String(contactA2Id),
+        },
+      ]),
+    );
 
-    // Replace [A1, A2] -> [A2] (removes A1)
+    // Detach A1 ([A1, A2] -> [A2]) -> exact 1 audit row across entire audit_log
+    const maxBeforeDetach = await getMaxAuditId(testApp.db);
     const setContacts2 = await request(server)
       .put(`/api/v1/equipment/${eqVtm1.id}/contacts`)
       .set('Cookie', adminUser.cookie)
@@ -733,47 +782,8 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       .send({ contact_ids: [contactA2Id] });
     expect(setContacts2.status).toBe(200);
     expect((setContacts2.body as ContactDto[]).map((c) => c.id)).toEqual([contactA2Id]);
-
-    const getContacts = await request(server)
-      .get(`/api/v1/equipment/${eqVtm1.id}/contacts`)
-      .set('Cookie', adminUser.cookie);
-    expect(getContacts.status).toBe(200);
-    expect((getContacts.body as ContactDto[]).map((c) => c.id)).toEqual([contactA2Id]);
-
-    // Check GET /equipment/{id}/log contains exact full set of equipment_contact rows (Fix 5)
-    const eqLogRes = await request(server)
-      .get(`/api/v1/equipment/${eqVtm1.id}/log?page_size=200`)
-      .set('Cookie', adminUser.cookie);
-    expect(eqLogRes.status).toBe(200);
-    const contactLogs = (eqLogRes.body as Page<AuditLogDto>).items
-      .filter((r) => r.entity === 'equipment_contact')
-      .map((r) => ({
-        entity: r.entity,
-        entity_id: r.entity_id,
-        field: r.field,
-        old_value: r.old_value,
-        new_value: r.new_value,
-      }))
-      .sort((a, b) =>
-        `${a.old_value ?? ''}:${a.new_value ?? ''}`.localeCompare(
-          `${b.old_value ?? ''}:${b.new_value ?? ''}`,
-        ),
-      );
-    expect(contactLogs).toEqual([
-      {
-        entity: 'equipment_contact',
-        entity_id: String(eqVtm1.id),
-        field: 'contact_id',
-        old_value: null,
-        new_value: String(contactA1Id),
-      },
-      {
-        entity: 'equipment_contact',
-        entity_id: String(eqVtm1.id),
-        field: 'contact_id',
-        old_value: null,
-        new_value: String(contactA2Id),
-      },
+    const detachAuditRows = await getAuditRowsAfter(testApp.db, maxBeforeDetach);
+    expect(normalizeAuditRows(detachAuditRows)).toEqual([
       {
         entity: 'equipment_contact',
         entity_id: String(eqVtm1.id),
@@ -782,6 +792,46 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
         new_value: null,
       },
     ]);
+
+    const getContacts = await request(server)
+      .get(`/api/v1/equipment/${eqVtm1.id}/contacts`)
+      .set('Cookie', adminUser.cookie);
+    expect(getContacts.status).toBe(200);
+    expect((getContacts.body as ContactDto[]).map((c) => c.id)).toEqual([contactA2Id]);
+
+    // Check GET /equipment/{id}/log returns those exact equipment_contact rows
+    const eqLogRes = await request(server)
+      .get(`/api/v1/equipment/${eqVtm1.id}/log?page_size=200`)
+      .set('Cookie', adminUser.cookie);
+    expect(eqLogRes.status).toBe(200);
+    const contactLogs = normalizeAuditRows(
+      (eqLogRes.body as Page<AuditLogDto>).items.filter((r) => r.entity === 'equipment_contact'),
+    );
+    expect(contactLogs).toEqual(
+      normalizeAuditRows([
+        {
+          entity: 'equipment_contact',
+          entity_id: String(eqVtm1.id),
+          field: 'contact_id',
+          old_value: null,
+          new_value: String(contactA1Id),
+        },
+        {
+          entity: 'equipment_contact',
+          entity_id: String(eqVtm1.id),
+          field: 'contact_id',
+          old_value: null,
+          new_value: String(contactA2Id),
+        },
+        {
+          entity: 'equipment_contact',
+          entity_id: String(eqVtm1.id),
+          field: 'contact_id',
+          old_value: String(contactA1Id),
+          new_value: null,
+        },
+      ]),
+    );
   });
 
   it('rejects changing customer_id while contacts are linked (422 EQUIPMENT_HAS_CONTACTS) and allows after unlinking (Fix 1)', async () => {
@@ -802,17 +852,57 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
     const id = (createRes.body as EquipmentDetailDto).id;
 
     // Link contact A1
+    const maxBeforeLink = await getMaxAuditId(testApp.db);
     const linkRes = await request(server)
       .put(`/api/v1/equipment/${id}/contacts`)
       .set('Cookie', adminUser.cookie)
       .set('X-CSRF-Token', adminUser.csrfToken)
       .send({ contact_ids: [contactA1Id] });
     expect(linkRes.status).toBe(200);
+    expect(normalizeAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeLink))).toEqual([
+      {
+        entity: 'equipment_contact',
+        entity_id: String(id),
+        field: 'contact_id',
+        old_value: null,
+        new_value: String(contactA1Id),
+      },
+    ]);
 
-    const auditsBefore = await testApp.db
-      .select()
-      .from(auditLog)
-      .where(eq(auditLog.entity_id, String(id)));
+    // PUT keeping the SAME customer_id while contacts are linked -> 200, contacts preserved, exact audit row
+    const maxBeforeSameCust = await getMaxAuditId(testApp.db);
+    const sameCustPut = await request(server)
+      .put(`/api/v1/equipment/${id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        serial_no: 'SN-CUST-CHG-001',
+        equipment_type: 'I60XL',
+        model: 'Same Customer Update',
+        customer_id: customerAId,
+        station_id: stationHnId,
+        equipment_status: 'IN_USE',
+      });
+    expect(sameCustPut.status).toBe(200);
+    expect(sameCustPut.body).toMatchObject({
+      id,
+      customer_id: customerAId,
+      model: 'Same Customer Update',
+    });
+    expect((sameCustPut.body as EquipmentDetailDto).contacts.map((c) => c.id)).toEqual([
+      contactA1Id,
+    ]);
+    expect(normalizeAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeSameCust))).toEqual([
+      {
+        entity: 'equipment',
+        entity_id: String(id),
+        field: 'model',
+        old_value: null,
+        new_value: 'Same Customer Update',
+      },
+    ]);
+
+    const maxBeforeBlocked = await getMaxAuditId(testApp.db);
 
     // Attempt to change customer_id while contact is still linked -> 422 EQUIPMENT_HAS_CONTACTS
     const blockedChange = await request(server)
@@ -822,6 +912,7 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       .send({
         serial_no: 'SN-CUST-CHG-001',
         equipment_type: 'I60XL',
+        model: 'Same Customer Update',
         customer_id: customerBId,
         station_id: stationHnId,
         equipment_status: 'IN_USE',
@@ -832,7 +923,7 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       details: { field: 'customer_id' },
     });
 
-    // Contacts, equipment customer_id, and audit_log are completely unchanged
+    // Contacts, equipment customer_id, and entire audit_log are completely unchanged
     const remainingLinks = await testApp.db
       .select()
       .from(equipmentContacts)
@@ -845,20 +936,27 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
     expect(detailAfterBlocked.status).toBe(200);
     expect((detailAfterBlocked.body as EquipmentDetailDto).customer_id).toBe(customerAId);
 
-    const auditsAfterBlocked = await testApp.db
-      .select()
-      .from(auditLog)
-      .where(eq(auditLog.entity_id, String(id)));
-    expect(auditsAfterBlocked).toHaveLength(auditsBefore.length);
+    expect(await getAuditRowsAfter(testApp.db, maxBeforeBlocked)).toEqual([]);
 
     // Unlink contacts first, then change customer_id -> 200
+    const maxBeforeUnlink = await getMaxAuditId(testApp.db);
     const unlinkRes = await request(server)
       .put(`/api/v1/equipment/${id}/contacts`)
       .set('Cookie', adminUser.cookie)
       .set('X-CSRF-Token', adminUser.csrfToken)
       .send({ contact_ids: [] });
     expect(unlinkRes.status).toBe(200);
+    expect(normalizeAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeUnlink))).toEqual([
+      {
+        entity: 'equipment_contact',
+        entity_id: String(id),
+        field: 'contact_id',
+        old_value: String(contactA1Id),
+        new_value: null,
+      },
+    ]);
 
+    const maxBeforeAllowed = await getMaxAuditId(testApp.db);
     const allowedChange = await request(server)
       .put(`/api/v1/equipment/${id}`)
       .set('Cookie', adminUser.cookie)
@@ -866,12 +964,22 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       .send({
         serial_no: 'SN-CUST-CHG-001',
         equipment_type: 'I60XL',
+        model: 'Same Customer Update',
         customer_id: customerBId,
         station_id: stationHnId,
         equipment_status: 'IN_USE',
       });
     expect(allowedChange.status).toBe(200);
     expect((allowedChange.body as EquipmentDetailDto).customer_id).toBe(customerBId);
+    expect(normalizeAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeAllowed))).toEqual([
+      {
+        entity: 'equipment',
+        entity_id: String(id),
+        field: 'customer_id',
+        old_value: String(customerAId),
+        new_value: String(customerBId),
+      },
+    ]);
   });
 
   it('rejects PUT keeping an inactive sla_level_id with 422 SLA_LEVEL_INVALID (Fix 2)', async () => {

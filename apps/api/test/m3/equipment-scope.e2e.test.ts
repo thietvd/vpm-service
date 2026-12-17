@@ -357,11 +357,13 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
       });
 
       await acquiredPromise;
+      let putPromise: Promise<request.Response> | undefined;
+      let contactsPromise: Promise<request.Response> | undefined;
       try {
-        // Set a short lock timeout wouldn't even trigger because station_id predicate excludes the locked row.
         const start = Date.now();
-        const res = await request(server)
+        putPromise = request(server)
           .put(`/api/v1/equipment/${eqHcmId}`)
+          .timeout(3000)
           .set('Cookie', eqManagerHn.cookie)
           .set('X-CSRF-Token', eqManagerHn.csrfToken)
           .send({
@@ -371,20 +373,29 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
             station_id: stationHnId,
             equipment_status: 'IN_USE',
           });
+        const res = await putPromise;
         expect(res.status).toBe(404);
         expect(Date.now() - start).toBeLessThan(2000);
 
-        const resContacts = await request(server)
+        const startContacts = Date.now();
+        contactsPromise = request(server)
           .put(`/api/v1/equipment/${eqHcmId}/contacts`)
+          .timeout(3000)
           .set('Cookie', coordHn.cookie)
           .set('X-CSRF-Token', coordHn.csrfToken)
           .send({ contact_ids: [contactId] });
+        const resContacts = await contactsPromise;
         expect(resContacts.status).toBe(404);
+        expect(Date.now() - startContacts).toBeLessThan(2000);
         // Ensure sql import is used for typecheck cleanliness
         expect(sql`1`).toBeDefined();
       } finally {
         releaseLock();
-        await holderPromise;
+        await Promise.allSettled([
+          ...(putPromise ? [putPromise] : []),
+          ...(contactsPromise ? [contactsPromise] : []),
+          holderPromise,
+        ]);
       }
     },
   );

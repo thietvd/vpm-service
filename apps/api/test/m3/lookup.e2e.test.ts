@@ -1,9 +1,17 @@
+import { Test } from '@nestjs/testing';
 import { LOOKUP_MAX_ITEMS, type EquipmentLookupResponse } from '@vpm/shared';
 import { asc } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { AppModule } from '../../src/app.module.js';
+import { ENV, loadEnv } from '../../src/config/env.js';
+import type { DbHandle } from '../../src/db/client.js';
+import { DB_HANDLE } from '../../src/db/db.module.js';
 import { branches } from '../../src/modules/m2-customers/schema.js';
-import { EquipmentLookupService } from '../../src/modules/m3-equipment/equipment-lookup.service.js';
+import {
+  EQUIPMENT_LOOKUP_MAX_ITEMS,
+  EquipmentLookupService,
+} from '../../src/modules/m3-equipment/equipment-lookup.service.js';
 import { slaLevels } from '../../src/modules/m4-sla-config/schema.js';
 import {
   createAndLoginUser,
@@ -217,6 +225,21 @@ describe('M3 Equipment Lookup (e2e + service)', { timeout: 20_000 }, () => {
       station_id: stationHnId,
       equipment_status: 'IN_USE',
     });
+
+    // 9. 70-char Vietnamese NFC serial_no & terminal_no whose NFD form is 210 chars (> 200 raw, <= 200 normalized, Round-2 Fix 1)
+    const nfc70Sn = 'ắ'.repeat(70).normalize('NFC');
+    const nfc70Term = 'ằ'.repeat(70).normalize('NFC');
+    expect(nfc70Sn.length).toBe(70);
+    expect(nfc70Sn.normalize('NFD').length).toBe(210);
+    expect(nfc70Term.normalize('NFD').length).toBe(210);
+    await createEq({
+      serial_no: nfc70Sn,
+      terminal_no: nfc70Term,
+      equipment_type: 'I60XL',
+      customer_id: customerAId,
+      station_id: stationHnId,
+      equipment_status: 'IN_USE',
+    });
   });
 
   afterAll(async () => {
@@ -418,25 +441,146 @@ describe('M3 Equipment Lookup (e2e + service)', { timeout: 20_000 }, () => {
       .set('Cookie', coordUser.cookie);
     expect(termWrongCase.status).toBe(200);
     expect(termWrongCase.body).toEqual({ result: 'KHONG_TIM_THAY', items: [] });
+
+    // Round-2 Fix 1: 70-char NFC saved, queried via 210-char NFD (> 200 raw) -> normalized BEFORE max(200) -> 200 TIM_THAY
+    const nfc70Sn = 'ắ'.repeat(70).normalize('NFC');
+    const nfd210Sn = nfc70Sn.normalize('NFD');
+    const nfc70Term = 'ằ'.repeat(70).normalize('NFC');
+    const nfd210Term = nfc70Term.normalize('NFD');
+
+    const longNfdSnRes = await request(server)
+      .get(`/api/v1/equipment/lookup?no_type=1&code=${encodeURIComponent(nfd210Sn)}`)
+      .set('Cookie', coordUser.cookie);
+    expect(longNfdSnRes.status).toBe(200);
+    expect(longNfdSnRes.body).toMatchObject({
+      result: 'TIM_THAY',
+      items: [{ serial_no: nfc70Sn }],
+    });
+
+    const longNfdTermRes = await request(server)
+      .get(`/api/v1/equipment/lookup?no_type=2&code=${encodeURIComponent(nfd210Term)}`)
+      .set('Cookie', coordUser.cookie);
+    expect(longNfdTermRes.status).toBe(200);
+    expect(longNfdTermRes.body).toMatchObject({
+      result: 'TIM_THAY',
+      items: [{ terminal_no: nfc70Term }],
+    });
   });
 
-  it('handles multiple machines with same terminal_no in same customer and enforces LOOKUP_MAX_ITEMS limit sorted by serial_no (Fix 8 & Fix 9)', async () => {
+  it('handles multiple machines in same customer and enforces SQL LIMIT (51 default, 3 when DI cap is 2, clamped <= 50) (Round-2 Fix 3)', async () => {
     const server = testApp.app.getHttpServer();
     expect(LOOKUP_MAX_ITEMS).toBe(50);
 
-    // Same customer with 3 matching machines -> NHIEU_KET_QUA ordered by serial_no
-    const apiRes = await request(server)
-      .get('/api/v1/equipment/lookup?no_type=2&code=00555')
-      .set('Cookie', coordUser.cookie);
-    expect(apiRes.status).toBe(200);
-    const apiBody = apiRes.body as EquipmentLookupResponse;
-    expect(apiBody.result).toBe('NHIEU_KET_QUA');
-    expect(apiBody.items.map((i) => i.serial_no)).toEqual(['SN-SAME-A', 'SN-SAME-B', 'SN-SAME-C']);
+    const captureEquipmentLookupLimits = async (
+      fn: () => Promise<void>,
+    ): Promise<Array<number | undefined>> => {
+      const limits: Array<number | undefined> = [];
+      const origTransaction = testApp.db.transaction.bind(testApp.db);
+      testApp.db.transaction = ((cb: (tx: typeof testApp.db) => Promise<unknown>, cfg?: unknown) =>
+        origTransaction(async (tx) => {
+          const session = (
+            tx as unknown as {
+              _: {
+                session: {
+                  prepareQuery: (
+                    query: { sql: string; params: unknown[] },
+                    ...rest: unknown[]
+                  ) => unknown;
+                };
+              };
+            }
+          )._.session;
+          const origPrepare = session.prepareQuery.bind(session);
+          session.prepareQuery = (
+            query: { sql: string; params: unknown[] },
+            ...rest: unknown[]
+          ) => {
+            if (/from\s+"equipment"/i.test(query.sql)) {
+              const limitMatch = /\blimit\s+\$(\d+)/i.exec(query.sql);
+              if (limitMatch) {
+                const idx = Number(limitMatch[1]) - 1;
+                limits.push(Number(query.params[idx]));
+              } else {
+                limits.push(undefined);
+              }
+            }
+            return origPrepare(query, ...rest);
+          };
+          return cb(tx);
+        }, cfg as never)) as typeof testApp.db.transaction;
 
-    // Override maxItems = 2 with 3 machines -> NHIEU_KET_QUA capped at 2 items sorted by serial_no
-    const capped = await lookupService.lookup(2, '00555', undefined, 2);
-    expect(capped.result).toBe('NHIEU_KET_QUA');
-    expect(capped.items).toHaveLength(2);
-    expect(capped.items.map((i) => i.serial_no)).toEqual(['SN-SAME-A', 'SN-SAME-B']);
+      try {
+        await fn();
+      } finally {
+        testApp.db.transaction = origTransaction;
+      }
+      return limits;
+    };
+
+    // Default lookup via HTTP: SQL LIMIT must be 51 (LOOKUP_MAX_ITEMS + 1) and returns 3 items sorted by serial_no
+    const defaultLimits = await captureEquipmentLookupLimits(async () => {
+      const apiRes = await request(server)
+        .get('/api/v1/equipment/lookup?no_type=2&code=00555')
+        .set('Cookie', coordUser.cookie);
+      expect(apiRes.status).toBe(200);
+      const apiBody = apiRes.body as EquipmentLookupResponse;
+      expect(apiBody.result).toBe('NHIEU_KET_QUA');
+      expect(apiBody.items.map((i) => i.serial_no)).toEqual([
+        'SN-SAME-A',
+        'SN-SAME-B',
+        'SN-SAME-C',
+      ]);
+    });
+    expect(defaultLimits).toEqual([51]);
+
+    // Override EQUIPMENT_LOOKUP_MAX_ITEMS via DI provider to 2 -> SQL LIMIT must be 3 and returns 2 items sorted by serial_no
+    const createOverriddenService = async (cap: number) => {
+      const env = loadEnv({ NODE_ENV: 'test', LOGIN_RATE_LIMIT_PER_MIN: '0' });
+      const fakeHandle: DbHandle = {
+        db: testApp.db,
+        migrate: async () => {},
+        close: async () => {},
+      };
+      const modRef = await Test.createTestingModule({
+        imports: [AppModule],
+      })
+        .overrideProvider(ENV)
+        .useValue(env)
+        .overrideProvider(DB_HANDLE)
+        .useValue(fakeHandle)
+        .overrideProvider(EQUIPMENT_LOOKUP_MAX_ITEMS)
+        .useValue(cap)
+        .compile();
+      return {
+        service: modRef.get(EquipmentLookupService),
+        close: () => modRef.close(),
+      };
+    };
+
+    const cappedCtx = await createOverriddenService(2);
+    try {
+      const cappedLimits = await captureEquipmentLookupLimits(async () => {
+        const capped = await cappedCtx.service.lookup(2, '00555');
+        expect(capped.result).toBe('NHIEU_KET_QUA');
+        expect(capped.items).toHaveLength(2);
+        expect(capped.items.map((i) => i.serial_no)).toEqual(['SN-SAME-A', 'SN-SAME-B']);
+      });
+      expect(cappedLimits).toEqual([3]);
+    } finally {
+      await cappedCtx.close();
+    }
+
+    // Override above 50 (e.g. 999) is clamped to Math.min(999, 50) = 50 -> SQL LIMIT is 51
+    const clampedCtx = await createOverriddenService(999);
+    try {
+      const clampedLimits = await captureEquipmentLookupLimits(async () => {
+        const clamped = await clampedCtx.service.lookup(2, '00555');
+        expect(clamped.result).toBe('NHIEU_KET_QUA');
+        expect(clamped.items).toHaveLength(3);
+      });
+      expect(clampedLimits).toEqual([51]);
+    } finally {
+      await clampedCtx.close();
+    }
   });
 });
