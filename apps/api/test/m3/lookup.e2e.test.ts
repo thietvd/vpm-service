@@ -240,6 +240,24 @@ describe('M3 Equipment Lookup (e2e + service)', { timeout: 20_000 }, () => {
       station_id: stationHnId,
       equipment_status: 'IN_USE',
     });
+
+    // 10. Swap the codes so both the lookup type and the remaining quote identify the machine.
+    await createEq({
+      serial_no: "' 'SN01",
+      terminal_no: 'SN01',
+      equipment_type: 'I60XL',
+      customer_id: customerAId,
+      station_id: stationHnId,
+      equipment_status: 'IN_USE',
+    });
+    await createEq({
+      serial_no: 'SN01',
+      terminal_no: "' 'SN01",
+      equipment_type: 'I60XL',
+      customer_id: customerAId,
+      station_id: stationHnId,
+      equipment_status: 'IN_USE',
+    });
   });
 
   afterAll(async () => {
@@ -292,12 +310,15 @@ describe('M3 Equipment Lookup (e2e + service)', { timeout: 20_000 }, () => {
     expect(padded.status).toBe(200);
     expect((padded.body as EquipmentLookupResponse).result).toBe('TIM_THAY');
 
-    // Empty string -> KHONG_TIM_THAY
-    const empty = await request(server)
-      .get('/api/v1/equipment/lookup?no_type=2&code=')
-      .set('Cookie', coordUser.cookie);
-    expect(empty.status).toBe(200);
-    expect(empty.body).toEqual({ result: 'KHONG_TIM_THAY', items: [] });
+    // Empty code (also after normalization) -> KHONG_TIM_THAY (spec 5.3.1).
+    for (const code of ['', "%20'%20"]) {
+      const empty = await request(server)
+        .get(`/api/v1/equipment/lookup?no_type=2&code=${code}`)
+        .set('Cookie', coordUser.cookie);
+      expect(empty.status).toBe(200);
+      expect(empty.body).toEqual({ result: 'KHONG_TIM_THAY', items: [] });
+    }
+    expect(await lookupService.lookup(2, '')).toEqual({ result: 'KHONG_TIM_THAY', items: [] });
 
     // Wrong no_type (terminal_no searched as serial_no=1) -> KHONG_TIM_THAY
     const wrongType = await request(server)
@@ -464,6 +485,29 @@ describe('M3 Equipment Lookup (e2e + service)', { timeout: 20_000 }, () => {
     expect(longNfdTermRes.body).toMatchObject({
       result: 'TIM_THAY',
       items: [{ terminal_no: nfc70Term }],
+    });
+  });
+
+  it('preserves the second quote after a space when looking up S/N and Terminal No.', async () => {
+    const server = testApp.app.getHttpServer();
+    const code = encodeURIComponent("' 'SN01");
+
+    const sn = await request(server)
+      .get(`/api/v1/equipment/lookup?no_type=1&code=${code}`)
+      .set('Cookie', coordUser.cookie);
+    expect(sn.status).toBe(200);
+    expect(sn.body).toMatchObject({
+      result: 'TIM_THAY',
+      items: [{ serial_no: "'SN01", terminal_no: 'SN01' }],
+    });
+
+    const term = await request(server)
+      .get(`/api/v1/equipment/lookup?no_type=2&code=${code}`)
+      .set('Cookie', coordUser.cookie);
+    expect(term.status).toBe(200);
+    expect(term.body).toMatchObject({
+      result: 'TIM_THAY',
+      items: [{ serial_no: 'SN01', terminal_no: "'SN01" }],
     });
   });
 

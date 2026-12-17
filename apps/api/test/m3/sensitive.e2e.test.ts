@@ -574,6 +574,27 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
     expect(appDetail.status).toBe(200);
     expectNoSensitiveKeys(appDetail.body as Record<string, unknown>);
 
+    // Update prices on WEB so the APP log includes non-null old values.
+    const updatedPrices = {
+      list_price: 110000,
+      sales_price: 95000,
+      settlement_price: 88000,
+      cost_price: 72000,
+    };
+    const upd = await request(server)
+      .put(`/api/v1/equipment/${eqId}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        serial_no: serialNo,
+        equipment_type: 'I60XL',
+        customer_id: customerId,
+        station_id: stationHnId,
+        equipment_status: 'IN_USE',
+        ...updatedPrices,
+      });
+    expect(upd.status).toBe(200);
+
     // GET /equipment/{id}/log from APP masks all 4 price fields as ***
     const appLog = await request(server)
       .get(`/api/v1/equipment/${eqId}/log?page_size=200`)
@@ -586,11 +607,17 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
         r.field !== null &&
         (EQUIPMENT_SENSITIVE_FIELDS as readonly string[]).includes(r.field),
     );
-    expect(appPriceLogs).toHaveLength(4);
-    for (const row of appPriceLogs) {
-      expect(row.old_value).toBeNull();
-      expect(row.new_value).toBe('***');
-    }
+    expect(normalizeAuditRows(appPriceLogs)).toEqual(
+      normalizeAuditRows(
+        EQUIPMENT_SENSITIVE_FIELDS.flatMap((field) => {
+          const row = { entity: 'equipment', entity_id: String(eqId), field, new_value: '***' };
+          return [
+            { ...row, old_value: null },
+            { ...row, old_value: '***' },
+          ];
+        }),
+      ),
+    );
 
     // GET /equipment/{id}/bios-password from APP -> 403 FORBIDDEN (0 new audit rows)
     const maxBeforeAppBios = await getMaxAuditId(testApp.db);
@@ -764,10 +791,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       .from(equipment)
       .where(eq(equipment.id, eqId))
       .limit(1);
-    expect(rowAfterAppPut?.list_price).toBe(100000.5);
-    expect(rowAfterAppPut?.sales_price).toBe(90000.25);
-    expect(rowAfterAppPut?.settlement_price).toBe(85000);
-    expect(rowAfterAppPut?.cost_price).toBe(70000);
+    expect(rowAfterAppPut).toMatchObject(updatedPrices);
     expect(rowAfterAppPut?.bios_password_enc).not.toBeNull();
 
     // Unchanged PUT /equipment/{id} from APP -> 200, omits price/BIOS keys, 0 new audit rows, DB preserved
@@ -794,10 +818,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       .from(equipment)
       .where(eq(equipment.id, eqId))
       .limit(1);
-    expect(rowAfterAppNoop?.list_price).toBe(100000.5);
-    expect(rowAfterAppNoop?.sales_price).toBe(90000.25);
-    expect(rowAfterAppNoop?.settlement_price).toBe(85000);
-    expect(rowAfterAppNoop?.cost_price).toBe(70000);
+    expect(rowAfterAppNoop).toMatchObject(updatedPrices);
     expect(rowAfterAppNoop?.bios_password_enc).not.toBeNull();
   });
 
@@ -1144,11 +1165,21 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       },
     ]);
 
+    const maxBeforeViewCleared = await getMaxAuditId(testApp.db);
     const biosCleared = await request(server)
       .get(`/api/v1/equipment/${eqId}/bios-password`)
       .set('Cookie', adminUser.cookie);
     expect(biosCleared.status).toBe(200);
     expect(biosCleared.body).toEqual({ bios_password: null });
+    expect(normalizeAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeViewCleared))).toEqual([
+      {
+        entity: 'equipment',
+        entity_id: String(eqId),
+        field: 'BIOS_PASSWORD_VIEWED',
+        old_value: null,
+        new_value: null,
+      },
+    ]);
 
     // Exhaustive scan across ALL rows and ALL 5 columns of audit_log: no plaintext password or ciphertext hex
     const allAuditRows = await testApp.db.select().from(auditLog);

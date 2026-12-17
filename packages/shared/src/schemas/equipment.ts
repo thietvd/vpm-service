@@ -110,12 +110,13 @@ export const lookupEquipmentQuerySchema = z.object({
       .union([z.literal('1'), z.literal('2'), z.literal(1), z.literal(2)])
       .transform((val): EquipmentNoType => (Number(val) === 1 ? 1 : 2)),
   ),
+  // Validate the normalized code but pass the original to EquipmentLookupService.lookup.
+  // Empty code is allowed and resolves to KHONG_TIM_THAY (spec 5.3.1).
   code: z
     .string()
     .optional()
     .default('')
-    .transform((val) => normalizeText(val) ?? '')
-    .pipe(z.string().max(200)),
+    .refine((val) => (normalizeText(val) ?? '').length <= 200),
 });
 
 export type LookupEquipmentQuery = z.infer<typeof lookupEquipmentQuerySchema>;
