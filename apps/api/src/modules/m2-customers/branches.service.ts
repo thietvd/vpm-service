@@ -172,9 +172,14 @@ export class BranchesService {
     const canonicalType =
       input.type !== null
         ? opts?.branchTypeItems
-          ? this.catalogService.assertCodeFromItems(opts.branchTypeItems, 'BRANCH_TYPE', input.type, {
-              field: 'type',
-            })
+          ? this.catalogService.assertCodeFromItems(
+              opts.branchTypeItems,
+              'BRANCH_TYPE',
+              input.type,
+              {
+                field: 'type',
+              },
+            )
           : await this.catalogService.assertCode('BRANCH_TYPE', input.type, {
               field: 'type',
               tx,

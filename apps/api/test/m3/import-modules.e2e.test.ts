@@ -1,11 +1,17 @@
 import type { ImportResult } from '@vpm/shared';
 import { asc, eq, gt, sql } from 'drizzle-orm';
 import request from 'supertest';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import writeXlsxFile, { type Row } from 'write-excel-file/node';
+import { ApiError } from '../../src/common/errors.js';
+import { AuditService } from '../../src/modules/m1-platform/core/audit.service.js';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
-import { customers } from '../../src/modules/m2-customers/schema.js';
-import { equipment, equipmentModules } from '../../src/modules/m3-equipment/schema.js';
+import { branches, contacts, customers } from '../../src/modules/m2-customers/schema.js';
+import {
+  equipment,
+  equipmentContacts,
+  equipmentModules,
+} from '../../src/modules/m3-equipment/schema.js';
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
@@ -28,6 +34,47 @@ async function getMaxAuditId(testApp: TestApp): Promise<number> {
     .select({ maxId: sql<number>`COALESCE(MAX(${auditLog.id}), 0)::int` })
     .from(auditLog);
   return row?.maxId ?? 0;
+}
+
+async function snapshotAllTables(testApp: TestApp) {
+  const [[eqRow], [brRow], [modRow], [ctRow], [ecRow], [auditRow]] = await Promise.all([
+    testApp.db.select({ count: sql<number>`count(*)::int` }).from(equipment),
+    testApp.db.select({ count: sql<number>`count(*)::int` }).from(branches),
+    testApp.db.select({ count: sql<number>`count(*)::int` }).from(equipmentModules),
+    testApp.db.select({ count: sql<number>`count(*)::int` }).from(contacts),
+    testApp.db.select({ count: sql<number>`count(*)::int` }).from(equipmentContacts),
+    testApp.db.select({ maxId: sql<number>`COALESCE(MAX(${auditLog.id}), 0)::int` }).from(auditLog),
+  ]);
+  return {
+    equipment: eqRow?.count ?? 0,
+    branches: brRow?.count ?? 0,
+    equipmentModules: modRow?.count ?? 0,
+    contacts: ctRow?.count ?? 0,
+    equipmentContacts: ecRow?.count ?? 0,
+    maxAuditId: auditRow?.maxId ?? 0,
+  };
+}
+
+function modulePayload(
+  sparepart_code: string,
+  overrides: Partial<Record<string, unknown>> = {},
+): Record<string, unknown> {
+  return {
+    parent_id: null,
+    sparepart_code,
+    description: null,
+    brand: null,
+    model_type: null,
+    serial_no: null,
+    factory_serial_no: null,
+    hardware_version: null,
+    software_version: null,
+    made_date: null,
+    warranty_start: null,
+    warranty_end: null,
+    ticket_id: null,
+    ...overrides,
+  };
 }
 
 async function getAuditAfter(testApp: TestApp, afterId: number) {
@@ -436,10 +483,48 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       { code: 'P2', sn: null, parent: null },
       { code: 'P3', sn: null, parent: null },
     ]);
+    // Item 12: exact full audit_log array (1 remove P0 + 3 adds P1, P2, P3, full 13-key JSON payload)
     const audit1 = await getAuditAfter(testApp, auditBefore1);
-    expect(audit1).toHaveLength(4); // 1 remove P0 + 3 adds P1, P2, P3
+    expect(
+      audit1.map((a) => ({
+        entity: a.entity,
+        entity_id: a.entity_id,
+        field: a.field,
+        old_value: a.old_value !== null ? (JSON.parse(a.old_value) as unknown) : null,
+        new_value: a.new_value !== null ? (JSON.parse(a.new_value) as unknown) : null,
+      })),
+    ).toEqual([
+      {
+        entity: 'equipment_module',
+        entity_id: String(eq1!.id),
+        field: 'module',
+        old_value: modulePayload('P0'),
+        new_value: null,
+      },
+      {
+        entity: 'equipment_module',
+        entity_id: String(eq1!.id),
+        field: 'module',
+        old_value: null,
+        new_value: modulePayload('P1'),
+      },
+      {
+        entity: 'equipment_module',
+        entity_id: String(eq1!.id),
+        field: 'module',
+        old_value: null,
+        new_value: modulePayload('P2'),
+      },
+      {
+        entity: 'equipment_module',
+        entity_id: String(eq1!.id),
+        field: 'module',
+        old_value: null,
+        new_value: modulePayload('P3'),
+      },
+    ]);
 
-    // 2. Replace P1, P2, P3 with P4 -> exact 3 remove rows + 1 add row in audit_log
+    // 2. Replace P1, P2, P3 with P4 -> exact 3 remove rows + 1 add row in audit_log AND direct DB check
     const auditBefore2 = await getMaxAuditId(testApp);
     const buf2 = await buildRawXlsx([
       [strCell('equipment_serial_no'), strCell('sparepart_code')],
@@ -458,61 +543,66 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       warnings: [],
     });
 
+    // Item 14: directly query equipment_module after P4 import
+    const m1ModsAfterP4 = await testApp.db
+      .select()
+      .from(equipmentModules)
+      .where(eq(equipmentModules.equipment_id, eq1!.id))
+      .orderBy(asc(equipmentModules.id));
+    expect(m1ModsAfterP4.map((m) => m.sparepart_code)).toEqual(['P4']);
+
+    // Item 12: exact full audit_log array with full 13-key JSON payload
     const audit2 = await getAuditAfter(testApp, auditBefore2);
-    expect(audit2).toHaveLength(4);
     expect(
       audit2.map((a) => ({
         entity: a.entity,
         entity_id: a.entity_id,
         field: a.field,
-        oldCode: a.old_value
-          ? (JSON.parse(a.old_value) as { sparepart_code: string }).sparepart_code
-          : null,
-        newCode: a.new_value
-          ? (JSON.parse(a.new_value) as { sparepart_code: string }).sparepart_code
-          : null,
+        old_value: a.old_value !== null ? (JSON.parse(a.old_value) as unknown) : null,
+        new_value: a.new_value !== null ? (JSON.parse(a.new_value) as unknown) : null,
       })),
     ).toEqual([
       {
         entity: 'equipment_module',
         entity_id: String(eq1!.id),
         field: 'module',
-        oldCode: 'P1',
-        newCode: null,
+        old_value: modulePayload('P1'),
+        new_value: null,
       },
       {
         entity: 'equipment_module',
         entity_id: String(eq1!.id),
         field: 'module',
-        oldCode: 'P2',
-        newCode: null,
+        old_value: modulePayload('P2'),
+        new_value: null,
       },
       {
         entity: 'equipment_module',
         entity_id: String(eq1!.id),
         field: 'module',
-        oldCode: 'P3',
-        newCode: null,
+        old_value: modulePayload('P3'),
+        new_value: null,
       },
       {
         entity: 'equipment_module',
         entity_id: String(eq1!.id),
         field: 'module',
-        oldCode: null,
-        newCode: 'P4',
+        old_value: null,
+        new_value: modulePayload('P4'),
       },
     ]);
 
-    // 3. 51 modules (P01..P51): dry_run writes nothing, real import writes all 51
-    const rows51: Row[] = Array.from({ length: 51 }, (_, i) => [
-      textCell('M1'),
-      textCell(`P${String(i + 1).padStart(2, '0')}`),
-    ]);
+    // 3. 51 modules (P01..P51): dry_run writes nothing across all tables, real import writes exact P01..P51
+    const expected51Codes = Array.from(
+      { length: 51 },
+      (_, i) => `P${String(i + 1).padStart(2, '0')}`,
+    );
+    const rows51: Row[] = expected51Codes.map((code) => [textCell('M1'), textCell(code)]);
     const buf51 = await buildRawXlsx([
       [strCell('equipment_serial_no'), strCell('sparepart_code')],
       ...rows51,
     ]);
-    const auditBefore51 = await getMaxAuditId(testApp);
+    const snapBefore51Dry = await snapshotAllTables(testApp);
 
     const dry51 = await postModulesImport(testApp, admin, buf51, 'VALID_ONLY', 'true');
     expect(dry51.status).toBe(200);
@@ -526,7 +616,15 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       errors: [],
       warnings: [],
     });
-    expect(await getAuditAfter(testApp, auditBefore51)).toEqual([]);
+    expect(await snapshotAllTables(testApp)).toEqual(snapBefore51Dry);
+    expect(
+      (
+        await testApp.db
+          .select()
+          .from(equipmentModules)
+          .where(eq(equipmentModules.equipment_id, eq1!.id))
+      ).map((m) => m.sparepart_code),
+    ).toEqual(['P4']);
 
     const real51 = await postModulesImport(testApp, admin, buf51, 'VALID_ONLY', 'false');
     expect(real51.status).toBe(200);
@@ -544,7 +642,7 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       .select()
       .from(equipmentModules)
       .where(eq(equipmentModules.equipment_id, eq1!.id));
-    expect(m1Mods51).toHaveLength(51);
+    expect(m1Mods51.map((m) => m.sparepart_code).sort()).toEqual(expected51Codes);
 
     // Reset M1 and M2 to P0 for error grouping tests
     await testApp.db.delete(equipmentModules).where(eq(equipmentModules.equipment_id, eq1!.id));
@@ -584,8 +682,8 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       [textCell('M2'), textCell('P2')],
     ]);
 
-    // ALL_OR_NOTHING -> only row 3 errors, valid_rows = 2, imported_rows = 0, both keep P0, 0 audit rows
-    const auditBeforeAon = await getMaxAuditId(testApp);
+    // ALL_OR_NOTHING -> only row 3 errors, valid_rows = 2, imported_rows = 0, both keep P0, 0 writes across all tables
+    const snapBeforeAon = await snapshotAllTables(testApp);
     const resAon = await postModulesImport(testApp, admin, mixedBuf, 'ALL_OR_NOTHING', 'false');
     expect(resAon.status).toBe(200);
     expect(resAon.body).toEqual({
@@ -600,7 +698,7 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       ],
       warnings: [],
     });
-    expect(await getAuditAfter(testApp, auditBeforeAon)).toEqual([]);
+    expect(await snapshotAllTables(testApp)).toEqual(snapBeforeAon);
 
     // VALID_ONLY -> row 2 gets EQUIPMENT_HAS_ERRORS (column: null), row 3 VALIDATION_FAILED, M1 keeps P0, M2 gets P2
     const auditBeforeVo = await getMaxAuditId(testApp);
@@ -630,17 +728,135 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       .where(eq(equipmentModules.equipment_id, eq2!.id));
     expect(m1Final.map((m) => m.sparepart_code)).toEqual(['P0']);
     expect(m2Final.map((m) => m.sparepart_code)).toEqual(['P2']);
-    // Only M2's P0 removal + P2 addition in audit_log (M1 untouched)
+    // Item 12: exact full audit_log array with 13-key JSON payload (only M2 P0 removal + P2 addition, M1 untouched)
     expect(
       (await getAuditAfter(testApp, auditBeforeVo)).map((a) => ({
         entity: a.entity,
         entity_id: a.entity_id,
         field: a.field,
+        old_value: a.old_value !== null ? (JSON.parse(a.old_value) as unknown) : null,
+        new_value: a.new_value !== null ? (JSON.parse(a.new_value) as unknown) : null,
       })),
     ).toEqual([
-      { entity: 'equipment_module', entity_id: String(eq2!.id), field: 'module' },
-      { entity: 'equipment_module', entity_id: String(eq2!.id), field: 'module' },
+      {
+        entity: 'equipment_module',
+        entity_id: String(eq2!.id),
+        field: 'module',
+        old_value: modulePayload('P0'),
+        new_value: null,
+      },
+      {
+        entity: 'equipment_module',
+        entity_id: String(eq2!.id),
+        field: 'module',
+        old_value: null,
+        new_value: modulePayload('P2'),
+      },
     ]);
+  });
+
+  it('rolls back entire transaction across all tables on 500 error or unexpected write-phase ApiError (Item 14)', async () => {
+    const testApp = await createTestApp();
+    activeApp = testApp;
+    const server = testApp.app.getHttpServer();
+
+    const hn = await insertTestStation(testApp.db, { name: 'HN', type: 'OPT' });
+    const admin = await createAndLoginUser(testApp.db, server, {
+      username: 'mod.rollback.admin',
+      full_name: 'Admin Mod Rollback',
+      all_stations: true,
+      roleCodes: ['ADMIN'],
+    });
+    const [cust] = await testApp.db
+      .insert(customers)
+      .values({ name: 'KH ModRb', register_address: '10 Duong M' })
+      .returning();
+    const [eq1] = await testApp.db
+      .insert(equipment)
+      .values({
+        serial_no: 'M-RB1',
+        equipment_type: 'I60XL',
+        customer_id: cust!.id,
+        station_id: hn.id,
+      })
+      .returning();
+    const [eq2] = await testApp.db
+      .insert(equipment)
+      .values({
+        serial_no: 'M-RB2',
+        equipment_type: 'I60XL',
+        customer_id: cust!.id,
+        station_id: hn.id,
+      })
+      .returning();
+    await testApp.db.insert(equipmentModules).values([
+      { equipment_id: eq1!.id, sparepart_code: 'OLD-1' },
+      { equipment_id: eq2!.id, sparepart_code: 'OLD-2' },
+    ]);
+
+    const buf = await buildRawXlsx([
+      [strCell('equipment_serial_no'), strCell('sparepart_code')],
+      [textCell('M-RB1'), textCell('NEW-1')],
+      [textCell('M-RB2'), textCell('NEW-2')],
+    ]);
+
+    const auditService = testApp.app.get(AuditService);
+    const origAuditWrite = auditService.write.bind(auditService);
+    const baseline = await snapshotAllTables(testApp);
+
+    // 1. Plain Error on 2nd equipment audit write after 1st equipment replaced + audited -> full rollback!
+    let callCount = 0;
+    const spy = vi.spyOn(auditService, 'write').mockImplementation(async (...args) => {
+      callCount += 1;
+      if (callCount === 2) {
+        throw new Error('Simulated crash during 2nd equipment module audit');
+      }
+      return origAuditWrite(...args);
+    });
+    const resErr = await postModulesImport(testApp, admin, buf, 'VALID_ONLY', 'false');
+    expect(resErr.status).toBe(500);
+    expect((resErr.body as { code: string }).code).toBe('INTERNAL_ERROR');
+    expect(await snapshotAllTables(testApp)).toEqual(baseline);
+    expect(
+      (
+        await testApp.db
+          .select()
+          .from(equipmentModules)
+          .where(eq(equipmentModules.equipment_id, eq1!.id))
+      ).map((m) => m.sparepart_code),
+    ).toEqual(['OLD-1']);
+    expect(
+      (
+        await testApp.db
+          .select()
+          .from(equipmentModules)
+          .where(eq(equipmentModules.equipment_id, eq2!.id))
+      ).map((m) => m.sparepart_code),
+    ).toEqual(['OLD-2']);
+
+    // 2. Unexpected write-phase ApiError(422) -> 500 INTERNAL_ERROR + full rollback!
+    callCount = 0;
+    spy.mockImplementation(async (...args) => {
+      callCount += 1;
+      if (callCount === 2) {
+        throw new ApiError(422, 'VALIDATION_FAILED', 'Unexpected module write ApiError');
+      }
+      return origAuditWrite(...args);
+    });
+    const resApiErr = await postModulesImport(testApp, admin, buf, 'VALID_ONLY', 'false');
+    expect(resApiErr.status).toBe(500);
+    expect((resApiErr.body as { code: string }).code).toBe('INTERNAL_ERROR');
+    expect(await snapshotAllTables(testApp)).toEqual(baseline);
+    expect(
+      (
+        await testApp.db
+          .select()
+          .from(equipmentModules)
+          .where(eq(equipmentModules.equipment_id, eq1!.id))
+      ).map((m) => m.sparepart_code),
+    ).toEqual(['OLD-1']);
+
+    spy.mockRestore();
   });
 
   it(

@@ -1,11 +1,17 @@
 import type { ImportResult } from '@vpm/shared';
 import { asc, eq, gt, sql } from 'drizzle-orm';
 import request from 'supertest';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import writeXlsxFile, { type Row } from 'write-excel-file/node';
+import { ApiError } from '../../src/common/errors.js';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
-import { contacts, customers } from '../../src/modules/m2-customers/schema.js';
-import { equipment, equipmentContacts } from '../../src/modules/m3-equipment/schema.js';
+import { ContactsService } from '../../src/modules/m2-customers/contacts.service.js';
+import { branches, contacts, customers } from '../../src/modules/m2-customers/schema.js';
+import {
+  equipment,
+  equipmentContacts,
+  equipmentModules,
+} from '../../src/modules/m3-equipment/schema.js';
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
@@ -28,6 +34,25 @@ async function getMaxAuditId(testApp: TestApp): Promise<number> {
     .select({ maxId: sql<number>`COALESCE(MAX(${auditLog.id}), 0)::int` })
     .from(auditLog);
   return row?.maxId ?? 0;
+}
+
+async function snapshotAllTables(testApp: TestApp) {
+  const [[eqRow], [brRow], [modRow], [ctRow], [ecRow], [auditRow]] = await Promise.all([
+    testApp.db.select({ count: sql<number>`count(*)::int` }).from(equipment),
+    testApp.db.select({ count: sql<number>`count(*)::int` }).from(branches),
+    testApp.db.select({ count: sql<number>`count(*)::int` }).from(equipmentModules),
+    testApp.db.select({ count: sql<number>`count(*)::int` }).from(contacts),
+    testApp.db.select({ count: sql<number>`count(*)::int` }).from(equipmentContacts),
+    testApp.db.select({ maxId: sql<number>`COALESCE(MAX(${auditLog.id}), 0)::int` }).from(auditLog),
+  ]);
+  return {
+    equipment: eqRow?.count ?? 0,
+    branches: brRow?.count ?? 0,
+    equipmentModules: modRow?.count ?? 0,
+    contacts: ctRow?.count ?? 0,
+    equipmentContacts: ecRow?.count ?? 0,
+    maxAuditId: auditRow?.maxId ?? 0,
+  };
 }
 
 async function getAuditAfter(testApp: TestApp, afterId: number) {
@@ -196,7 +221,7 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
         [textCell('M1'), strCell('C2'), strCell('MALE'), strCell('0900000124')],
       ],
     );
-    const auditBeforeDry = await getMaxAuditId(testApp);
+    const snapBeforeDry = await snapshotAllTables(testApp);
     const dryRes = await postContactsImport(testApp, admin, buf1, 'VALID_ONLY', 'true');
     expect(dryRes.status).toBe(200);
     expect(dryRes.body).toEqual({
@@ -209,9 +234,7 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
       errors: [],
       warnings: [],
     });
-    expect(await testApp.db.select().from(contacts)).toHaveLength(2);
-    expect(await testApp.db.select().from(equipmentContacts)).toHaveLength(1);
-    expect(await getAuditAfter(testApp, auditBeforeDry)).toEqual([]);
+    expect(await snapshotAllTables(testApp)).toEqual(snapBeforeDry);
 
     const auditBeforeReal = await getMaxAuditId(testApp);
     const realRes = await postContactsImport(testApp, admin, buf1, 'VALID_ONLY', 'false');
@@ -299,11 +322,11 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
     expect(await testApp.db.select().from(contacts)).toHaveLength(3);
     expect(await getAuditAfter(testApp, auditBeforeBad)).toEqual([]);
 
-    // 3. Ambiguous contact (2 contacts named C1 with 0900000123 under same customer) -> REF_AMBIGUOUS at name
+    // 3a. Case-insensitive ambiguous contact ('C1' vs 'c1' with same digits) -> REF_AMBIGUOUS at name
     await testApp.db
       .insert(contacts)
       .values({ customer_id: cust!.id, name: 'c1', gender: 'MALE', mobile_phone: '0900-000-123' });
-    const auditBeforeAmbig = await getMaxAuditId(testApp);
+    const snapBeforeAmbig = await snapshotAllTables(testApp);
     const ambigBuf = await buildXlsx(
       ['equipment_serial_no', 'name', 'gender', 'mobile_phone'],
       [[textCell('M1'), strCell('C1'), strCell('MALE'), strCell('0900000123')]],
@@ -313,7 +336,30 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
     expect((ambigRes.body as ImportResult).errors).toEqual([
       expect.objectContaining({ row: 2, column: 'name', code: 'REF_AMBIGUOUS' }),
     ]);
-    expect(await getAuditAfter(testApp, auditBeforeAmbig)).toEqual([]);
+    expect(await snapshotAllTables(testApp)).toEqual(snapBeforeAmbig);
+
+    // 3b. Item 17 (Astra Nên sửa 2): exact plan case — 2 contacts BOTH named 'C-Exact' with '0900000125' under same customer -> REF_AMBIGUOUS at name
+    await testApp.db.insert(contacts).values([
+      { customer_id: cust!.id, name: 'C-Exact', gender: 'MALE', mobile_phone: '0900000125' },
+      { customer_id: cust!.id, name: 'C-Exact', gender: 'FEMALE', mobile_phone: '0900000125' },
+    ]);
+    const snapBeforeExactAmbig = await snapshotAllTables(testApp);
+    const exactAmbigBuf = await buildXlsx(
+      ['equipment_serial_no', 'name', 'gender', 'mobile_phone'],
+      [[textCell('M1'), strCell('C-Exact'), strCell('MALE'), strCell('0900000125')]],
+    );
+    const exactAmbigRes = await postContactsImport(
+      testApp,
+      admin,
+      exactAmbigBuf,
+      'VALID_ONLY',
+      'false',
+    );
+    expect(exactAmbigRes.status).toBe(200);
+    expect((exactAmbigRes.body as ImportResult).errors).toEqual([
+      expect.objectContaining({ row: 2, column: 'name', code: 'REF_AMBIGUOUS' }),
+    ]);
+    expect(await snapshotAllTables(testApp)).toEqual(snapBeforeExactAmbig);
 
     // 4. Numeric equipment_serial_no 123 must fail with CELL_MUST_BE_TEXT even when machine '123' exists
     const [eq123] = await testApp.db
@@ -419,6 +465,7 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
         [textCell('M1'), strCell('Contact 201'), strCell('MALE'), strCell('0900000201')],
       ],
     );
+    const auditBeforeLimit = await getMaxAuditId(testApp);
     const res = await postContactsImport(testApp, admin, buf, 'VALID_ONLY', 'false');
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
@@ -436,5 +483,114 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
       .from(equipmentContacts)
       .where(eq(equipmentContacts.equipment_id, eqM1!.id));
     expect(finalLinks).toHaveLength(200);
+    const [created200] = await testApp.db
+      .select()
+      .from(contacts)
+      .where(eq(contacts.name, 'Contact 200'));
+    expect(created200).toBeDefined();
+    // Item 12: exact full audit_log array for Contact 200 creation + link (Contact 201 rejected)
+    expect(await getAuditAfter(testApp, auditBeforeLimit)).toEqual([
+      {
+        entity: 'contact',
+        entity_id: String(created200!.id),
+        field: 'customer_id',
+        old_value: null,
+        new_value: String(cust!.id),
+      },
+      {
+        entity: 'contact',
+        entity_id: String(created200!.id),
+        field: 'name',
+        old_value: null,
+        new_value: 'Contact 200',
+      },
+      {
+        entity: 'contact',
+        entity_id: String(created200!.id),
+        field: 'gender',
+        old_value: null,
+        new_value: 'MALE',
+      },
+      {
+        entity: 'contact',
+        entity_id: String(created200!.id),
+        field: 'mobile_phone',
+        old_value: null,
+        new_value: '0900000200',
+      },
+      {
+        entity: 'equipment_contact',
+        entity_id: String(eqM1!.id),
+        field: 'contact_id',
+        old_value: null,
+        new_value: String(created200!.id),
+      },
+    ]);
+  });
+
+  it('rolls back entire transaction across all tables on 500 error or unexpected write-phase ApiError (Item 14)', async () => {
+    const testApp = await createTestApp();
+    activeApp = testApp;
+    const server = testApp.app.getHttpServer();
+
+    const hn = await insertTestStation(testApp.db, { name: 'HN', type: 'OPT' });
+    const admin = await createAndLoginUser(testApp.db, server, {
+      username: 'ct.rollback.admin',
+      full_name: 'Admin Ct Rollback',
+      all_stations: true,
+      roleCodes: ['ADMIN'],
+    });
+    const [cust] = await testApp.db
+      .insert(customers)
+      .values({ name: 'KH Rb', register_address: '10 Duong R' })
+      .returning();
+    await testApp.db.insert(equipment).values({
+      serial_no: 'M-RB',
+      equipment_type: 'I60XL',
+      customer_id: cust!.id,
+      station_id: hn.id,
+    });
+
+    const buf = await buildXlsx(
+      ['equipment_serial_no', 'name', 'gender', 'mobile_phone'],
+      [
+        [textCell('M-RB'), strCell('C-RB-1'), strCell('MALE'), strCell('0900000301')],
+        [textCell('M-RB'), strCell('C-RB-2'), strCell('FEMALE'), strCell('0900000302')],
+      ],
+    );
+
+    const contactsService = testApp.app.get(ContactsService);
+    const origCreateInTx = contactsService.createInTx.bind(contactsService);
+    const baseline = await snapshotAllTables(testApp);
+
+    // 1. Plain Error on 2nd contact -> 500 INTERNAL_ERROR, 1st contact & audit rolled back completely
+    let callCount = 0;
+    const spy = vi.spyOn(contactsService, 'createInTx').mockImplementation(async (...args) => {
+      callCount += 1;
+      if (callCount === 2) {
+        throw new Error('Simulated crash on 2nd contact');
+      }
+      return origCreateInTx(...args);
+    });
+    const resErr = await postContactsImport(testApp, admin, buf, 'VALID_ONLY', 'false');
+    expect(resErr.status).toBe(500);
+    expect((resErr.body as { code: string }).code).toBe('INTERNAL_ERROR');
+    expect(await snapshotAllTables(testApp)).toEqual(baseline);
+
+    // 2. Unexpected write-phase ApiError(422) -> 500 INTERNAL_ERROR + full rollback across all tables
+    callCount = 0;
+    spy.mockImplementation(async (...args) => {
+      callCount += 1;
+      if (callCount === 2) {
+        throw new ApiError(422, 'VALIDATION_FAILED', 'Unexpected contact write ApiError');
+      }
+      return origCreateInTx(...args);
+    });
+    const resApiErr = await postContactsImport(testApp, admin, buf, 'VALID_ONLY', 'false');
+    expect(resApiErr.status).toBe(500);
+    expect((resApiErr.body as { code: string }).code).toBe('INTERNAL_ERROR');
+    expect(await snapshotAllTables(testApp)).toEqual(baseline);
+
+    spy.mockRestore();
   });
 });

@@ -170,15 +170,18 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
     });
   });
 
-  it('flags numeric cells in every textOnly column of all 3 import kinds with CELL_MUST_BE_TEXT and normalizes strings once', async () => {
+  it('flags numeric cells in every hardcoded textOnly column of all 3 import kinds with CELL_MUST_BE_TEXT and normalizes strings once', async () => {
+    // Hardcoded independently of import-columns.ts so removing textOnly from ANY column fails this test (Item 15).
     const kinds: Array<{
       name: string;
       columns: readonly ColumnSpec[];
+      expectedTextOnlyKeys: readonly string[];
       requiredDefaults: Record<string, string>;
     }> = [
       {
         name: 'equipment',
         columns: EQUIPMENT_IMPORT_COLUMNS,
+        expectedTextOnlyKeys: ['serial_no', 'terminal_no', 'contract_no'],
         requiredDefaults: {
           serial_no: 'SN001',
           customer_name: 'KH A',
@@ -188,6 +191,7 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
       {
         name: 'modules',
         columns: MODULE_IMPORT_COLUMNS,
+        expectedTextOnlyKeys: ['equipment_serial_no', 'sparepart_code', 'serial_no'],
         requiredDefaults: {
           equipment_serial_no: 'SN001',
           sparepart_code: 'SP001',
@@ -196,6 +200,7 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
       {
         name: 'contacts',
         columns: CONTACT_IMPORT_COLUMNS,
+        expectedTextOnlyKeys: ['equipment_serial_no'],
         requiredDefaults: {
           equipment_serial_no: 'SN001',
           name: 'Nguyen A',
@@ -206,34 +211,35 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
     ];
 
     for (const kind of kinds) {
-      const textOnlyCols = kind.columns.filter((c) => c.textOnly);
-      expect(textOnlyCols.length).toBeGreaterThan(0);
+      expect(kind.columns.filter((c) => c.textOnly).map((c) => c.key)).toEqual(
+        kind.expectedTextOnlyKeys,
+      );
 
-      for (const targetCol of textOnlyCols) {
+      for (const targetKey of kind.expectedTextOnlyKeys) {
         const headers = kind.columns.map((c) => ({ value: c.key, type: String }));
         const numRow: Row = kind.columns.map((c) => {
-          if (c.key === targetCol.key) {
+          if (c.key === targetKey) {
             return { value: 123, type: Number };
           }
           const def = kind.requiredDefaults[c.key];
           return def !== undefined ? { value: def, type: String, format: '@' } : null;
         });
         const strRow1: Row = kind.columns.map((c) => {
-          if (c.key === targetCol.key) {
+          if (c.key === targetKey) {
             return { value: '00123', type: String, format: '@' };
           }
           const def = kind.requiredDefaults[c.key];
           return def !== undefined ? { value: def, type: String, format: '@' } : null;
         });
         const strRow2: Row = kind.columns.map((c) => {
-          if (c.key === targetCol.key) {
+          if (c.key === targetKey) {
             return { value: "  ''00123 ", type: String, format: '@' };
           }
           const def = kind.requiredDefaults[c.key];
           return def !== undefined ? { value: def, type: String, format: '@' } : null;
         });
         const singlePassRow: Row = kind.columns.map((c) => {
-          if (c.key === targetCol.key) {
+          if (c.key === targetKey) {
             return { value: "' 'SN01", type: String, format: '@' };
           }
           const def = kind.requiredDefaults[c.key];
@@ -245,20 +251,20 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
 
         expect(rows).toHaveLength(4);
         expect(rows[0]?.row).toBe(2);
-        expect(rows[0]?.cells[targetCol.key]).toBeNull();
+        expect(rows[0]?.cells[targetKey]).toBeNull();
         expect(rows[0]?.errors).toEqual([
           expect.objectContaining({
             row: 2,
-            column: targetCol.key,
+            column: targetKey,
             code: 'CELL_MUST_BE_TEXT',
           }),
         ]);
-        expect(rows[1]?.cells[targetCol.key]).toBe('00123');
+        expect(rows[1]?.cells[targetKey]).toBe('00123');
         expect(rows[1]?.errors).toEqual([]);
-        expect(rows[2]?.cells[targetCol.key]).toBe('00123');
+        expect(rows[2]?.cells[targetKey]).toBe('00123');
         expect(rows[2]?.errors).toEqual([]);
         // Single-pass normalizeText: "' 'SN01" -> "'SN01" (NOT "SN01")
-        expect(rows[3]?.cells[targetCol.key]).toBe("'SN01");
+        expect(rows[3]?.cells[targetKey]).toBe("'SN01");
       }
     }
   });
