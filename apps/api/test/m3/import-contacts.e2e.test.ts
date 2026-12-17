@@ -346,6 +346,25 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
         .from(equipmentContacts)
         .where(eq(equipmentContacts.equipment_id, eq123!.id)),
     ).toEqual([]);
+
+    // 5. Item 10 (Astra 4): "' 'SN01" -> VALIDATION_FAILED at equipment_serial_no, nothing created/linked
+    const auditBeforeQuote = await getMaxAuditId(testApp);
+    const quoteContactBuf = await buildXlsx(
+      ['equipment_serial_no', 'name', 'gender', 'mobile_phone'],
+      [[textCell("' 'SN01"), strCell('C-Quote'), strCell('MALE'), strCell('0900000198')]],
+    );
+    const quoteContactRes = await postContactsImport(
+      testApp,
+      admin,
+      quoteContactBuf,
+      'VALID_ONLY',
+      'false',
+    );
+    expect(quoteContactRes.status).toBe(200);
+    expect((quoteContactRes.body as ImportResult).errors).toEqual([
+      expect.objectContaining({ row: 2, column: 'equipment_serial_no', code: 'VALIDATION_FAILED' }),
+    ]);
+    expect(await getAuditAfter(testApp, auditBeforeQuote)).toEqual([]);
   });
 
   it('enforces max 200 contacts per equipment limit (Task 7 limit)', async () => {

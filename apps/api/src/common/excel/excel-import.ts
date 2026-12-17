@@ -27,6 +27,7 @@ export interface ParsedSheet {
 
 export interface ParseSheetOptions {
   maxDataRows?: number;
+  onHeadersParsed?: (presentColumns: ReadonlySet<string>) => void;
 }
 
 function normalizeHeader(value: string): string {
@@ -177,6 +178,8 @@ export async function parseSheetDetailed(
       { columns: missingRequired },
     );
   }
+
+  opts?.onHeadersParsed?.(headerMatch.matchedKeys);
 
   const parsedRows: ParsedRow[] = [];
 

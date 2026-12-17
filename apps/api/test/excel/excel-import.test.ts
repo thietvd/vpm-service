@@ -9,6 +9,12 @@ import {
 } from '../../src/common/excel/excel-import.js';
 import { ApiError } from '../../src/common/errors.js';
 import {
+  assertSafeZipArchive,
+  ZIP_MAX_ENTRIES,
+  ZIP_MAX_ENTRY_UNCOMPRESSED_BYTES,
+  ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES,
+} from '../../src/common/excel/upload.js';
+import {
   CONTACT_IMPORT_COLUMNS,
   EQUIPMENT_IMPORT_COLUMNS,
   MODULE_IMPORT_COLUMNS,
@@ -345,5 +351,114 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
         errors: [],
       },
     ]);
+  });
+
+  it('assertSafeZipArchive rejects ZIP bombs (>50MB entry, >100MB total, >200 entries, encrypted, corrupt EOCD, ZIP64)', () => {
+    function buildSyntheticZip(
+      entries: Array<{ name: string; uncompressedSize: number; flags?: number; extra?: Buffer }>,
+    ): Buffer {
+      const localParts: Buffer[] = [];
+      const cdParts: Buffer[] = [];
+      let localOffset = 0;
+
+      for (const entry of entries) {
+        const nameBuf = Buffer.from(entry.name, 'utf8');
+        const extra = entry.extra ?? Buffer.alloc(0);
+        const flags = entry.flags ?? 0;
+
+        // Minimal local file header (30 bytes + name)
+        const lfh = Buffer.alloc(30 + nameBuf.length);
+        lfh.writeUInt32LE(0x04034b50, 0);
+        lfh.writeUInt16LE(20, 4);
+        lfh.writeUInt16LE(flags, 6);
+        lfh.writeUInt32LE(entry.uncompressedSize, 22);
+        lfh.writeUInt16LE(nameBuf.length, 26);
+        nameBuf.copy(lfh, 30);
+        localParts.push(lfh);
+
+        // Central directory header (46 bytes + name + extra)
+        const cdh = Buffer.alloc(46 + nameBuf.length + extra.length);
+        cdh.writeUInt32LE(0x02014b50, 0);
+        cdh.writeUInt16LE(20, 4);
+        cdh.writeUInt16LE(20, 6);
+        cdh.writeUInt16LE(flags, 8);
+        cdh.writeUInt32LE(0, 20); // compressed size
+        cdh.writeUInt32LE(entry.uncompressedSize, 24);
+        cdh.writeUInt16LE(nameBuf.length, 28);
+        cdh.writeUInt16LE(extra.length, 30);
+        cdh.writeUInt16LE(0, 32);
+        cdh.writeUInt32LE(localOffset, 42);
+        nameBuf.copy(cdh, 46);
+        extra.copy(cdh, 46 + nameBuf.length);
+        cdParts.push(cdh);
+
+        localOffset += lfh.length;
+      }
+
+      const cdBuf = Buffer.concat(cdParts);
+      const eocd = Buffer.alloc(22);
+      eocd.writeUInt32LE(0x06054b50, 0);
+      eocd.writeUInt16LE(0, 4);
+      eocd.writeUInt16LE(0, 6);
+      eocd.writeUInt16LE(entries.length, 8);
+      eocd.writeUInt16LE(entries.length, 10);
+      eocd.writeUInt32LE(cdBuf.length, 12);
+      eocd.writeUInt32LE(localOffset, 16);
+      eocd.writeUInt16LE(0, 20);
+
+      return Buffer.concat([...localParts, cdBuf, eocd]);
+    }
+
+    // Valid small ZIP passes
+    const okZip = buildSyntheticZip([{ name: 'xl/workbook.xml', uncompressedSize: 1024 }]);
+    expect(() => assertSafeZipArchive(okZip)).not.toThrow();
+
+    // Entry > 50 MB -> 400 VALIDATION_FAILED
+    const bigEntryZip = buildSyntheticZip([
+      { name: 'xl/sheet1.xml', uncompressedSize: ZIP_MAX_ENTRY_UNCOMPRESSED_BYTES + 1 },
+    ]);
+    expect(() => assertSafeZipArchive(bigEntryZip)).toThrow(ApiError);
+    try {
+      assertSafeZipArchive(bigEntryZip);
+    } catch (e) {
+      expect(e).toMatchObject({ status: 400, code: 'VALIDATION_FAILED' });
+    }
+
+    // Total > 100 MB (3 × 40 MB = 120 MB) -> 400 VALIDATION_FAILED
+    const bigTotalZip = buildSyntheticZip([
+      { name: 'a.xml', uncompressedSize: 40 * 1024 * 1024 },
+      { name: 'b.xml', uncompressedSize: 40 * 1024 * 1024 },
+      { name: 'c.xml', uncompressedSize: 40 * 1024 * 1024 },
+    ]);
+    expect(ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES).toBe(100 * 1024 * 1024);
+    expect(() => assertSafeZipArchive(bigTotalZip)).toThrow(ApiError);
+
+    // > 200 entries -> 400 VALIDATION_FAILED
+    const tooManyEntriesZip = buildSyntheticZip(
+      Array.from({ length: ZIP_MAX_ENTRIES + 1 }, (_, i) => ({
+        name: `f${i}.xml`,
+        uncompressedSize: 10,
+      })),
+    );
+    expect(() => assertSafeZipArchive(tooManyEntriesZip)).toThrow(ApiError);
+
+    // Encrypted entry -> 400 VALIDATION_FAILED
+    const encryptedZip = buildSyntheticZip([
+      { name: 'secret.xml', uncompressedSize: 100, flags: 0x0001 },
+    ]);
+    expect(() => assertSafeZipArchive(encryptedZip)).toThrow(ApiError);
+
+    // ZIP64 extra field -> 400 VALIDATION_FAILED
+    const zip64Extra = Buffer.alloc(12);
+    zip64Extra.writeUInt16LE(0x0001, 0);
+    zip64Extra.writeUInt16LE(8, 2);
+    const zip64Zip = buildSyntheticZip([
+      { name: 'z64.xml', uncompressedSize: 100, extra: zip64Extra },
+    ]);
+    expect(() => assertSafeZipArchive(zip64Zip)).toThrow(ApiError);
+
+    // Missing / corrupt EOCD -> 400 VALIDATION_FAILED
+    const corruptEocd = Buffer.from([0x50, 0x4b, 0x03, 0x04, ...new Array(30).fill(0)]);
+    expect(() => assertSafeZipArchive(corruptEocd)).toThrow(ApiError);
   });
 });

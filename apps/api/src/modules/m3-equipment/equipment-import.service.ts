@@ -45,6 +45,7 @@ import {
 import { equipment, equipmentContacts, equipmentModules } from './schema.js';
 
 const MAX_CONTACTS_PER_EQUIPMENT = 200;
+export const MODULE_TEXT_MAX_LENGTH = 1_000;
 const YMD_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 const DECIMAL_REGEX = /^-?\d+(\.\d+)?$/;
 const emailValidator = z.email().max(254);
@@ -330,19 +331,24 @@ export class EquipmentImportService {
       );
     }
 
-    const parsed = await parseSheetDetailed(validFile.buffer, EQUIPMENT_IMPORT_COLUMNS);
+    const preCanViewSensitive = this.canViewSensitive(caller, prePerms);
+    let hasSensitiveColumn = false;
 
-    // Pre-check sensitive columns (prices or bios_password, even with empty cells) before row checks (Bổ sung Item 2).
-    const hasSensitiveColumn = Array.from(parsed.presentColumns).some((col) =>
-      EQUIPMENT_SENSITIVE_IMPORT_KEYS.has(col),
-    );
-    if (hasSensitiveColumn && !this.canViewSensitive(caller, prePerms)) {
-      throw new ApiError(
-        403,
-        'FORBIDDEN',
-        'Insufficient permissions to import sensitive equipment fields',
-      );
-    }
+    const parsed = await parseSheetDetailed(validFile.buffer, EQUIPMENT_IMPORT_COLUMNS, {
+      onHeadersParsed: (presentColumns) => {
+        // Pre-check sensitive columns BEFORE row checks & BEFORE the 20,000-row limit (Astra 3).
+        hasSensitiveColumn = Array.from(presentColumns).some((col) =>
+          EQUIPMENT_SENSITIVE_IMPORT_KEYS.has(col),
+        );
+        if (hasSensitiveColumn && !preCanViewSensitive) {
+          throw new ApiError(
+            403,
+            'FORBIDDEN',
+            'Insufficient permissions to import sensitive equipment fields',
+          );
+        }
+      },
+    });
 
     return this.runTx(form.dry_run, async (tx) => {
       const callerPerms = await this.permissionService.permissionsOf(caller.userId, tx);
@@ -411,7 +417,7 @@ export class EquipmentImportService {
       const serialCounts = new Map<string, number>();
       for (const row of parsed.rows) {
         const sn = row.cells['serial_no'];
-        if (sn !== null && sn !== undefined) {
+        if (sn !== null && sn !== undefined && !sn.startsWith("'")) {
           serialCounts.set(sn, (serialCounts.get(sn) ?? 0) + 1);
         }
       }
@@ -485,6 +491,13 @@ export class EquipmentImportService {
               column: 'serial_no',
               code: 'VALIDATION_FAILED',
               message: 'serial_no is required',
+            });
+          } else if (serialNo.startsWith("'")) {
+            rowErrors.push({
+              row: excelRow,
+              column: 'serial_no',
+              code: 'VALIDATION_FAILED',
+              message: 'serial_no must not start with a leading apostrophe after normalization',
             });
           } else if (serialNo.length > 100) {
             rowErrors.push({
@@ -718,7 +731,7 @@ export class EquipmentImportService {
           }
         }
 
-        // Validate equipment_type
+        // Validate equipment_type (resolve label_en / legacy code BEFORE checking code length, Astra 6).
         const eqTypeCell = cells['equipment_type'] ?? null;
         let canonicalEqType: string | null = null;
         if (eqTypeCell === null) {
@@ -732,13 +745,6 @@ export class EquipmentImportService {
           } else {
             canonicalEqType = existingEq.equipment_type;
           }
-        } else if (eqTypeCell.length > 40) {
-          rowErrors.push({
-            row: excelRow,
-            column: 'equipment_type',
-            code: 'VALIDATION_FAILED',
-            message: 'equipment_type must not exceed 40 characters',
-          });
         } else {
           const check = await this.resolveAndAssertCatalog(
             tx,
@@ -753,6 +759,13 @@ export class EquipmentImportService {
               column: 'equipment_type',
               code: check.code,
               message: check.message,
+            });
+          } else if (check.code.length > 40) {
+            rowErrors.push({
+              row: excelRow,
+              column: 'equipment_type',
+              code: 'VALIDATION_FAILED',
+              message: 'equipment_type must not exceed 40 characters',
             });
           } else {
             canonicalEqType = check.code;
@@ -1143,7 +1156,7 @@ export class EquipmentImportService {
       const serialNos: string[] = [];
       for (const row of parsed.rows) {
         const sn = row.cells['equipment_serial_no'];
-        if (sn !== null && sn !== undefined) {
+        if (sn !== null && sn !== undefined && !sn.startsWith("'")) {
           serialNos.push(sn);
         }
       }
@@ -1169,6 +1182,14 @@ export class EquipmentImportService {
               code: 'VALIDATION_FAILED',
               message: 'equipment_serial_no is required',
             });
+          } else if (eqSn.startsWith("'")) {
+            rowErrors.push({
+              row: excelRow,
+              column: 'equipment_serial_no',
+              code: 'VALIDATION_FAILED',
+              message:
+                'equipment_serial_no must not start with a leading apostrophe after normalization',
+            });
           } else {
             const matchedEq = scopedEqBySerial.get(eqSn);
             if (!matchedEq) {
@@ -1193,42 +1214,46 @@ export class EquipmentImportService {
               code: 'VALIDATION_FAILED',
               message: 'sparepart_code is required',
             });
-          } else if (sparepartCode.length > 100) {
+          } else if (sparepartCode.length > MODULE_TEXT_MAX_LENGTH) {
             rowErrors.push({
               row: excelRow,
               column: 'sparepart_code',
               code: 'VALIDATION_FAILED',
-              message: 'sparepart_code must not exceed 100 characters',
+              message: `sparepart_code must not exceed ${MODULE_TEXT_MAX_LENGTH} characters`,
             });
           }
         }
 
         const serialNo = cells['serial_no'] ?? null;
-        if (!parseErrCols.has('serial_no') && serialNo !== null && serialNo.length > 100) {
+        if (
+          !parseErrCols.has('serial_no') &&
+          serialNo !== null &&
+          serialNo.length > MODULE_TEXT_MAX_LENGTH
+        ) {
           rowErrors.push({
             row: excelRow,
             column: 'serial_no',
             code: 'VALIDATION_FAILED',
-            message: 'serial_no must not exceed 100 characters',
+            message: `serial_no must not exceed ${MODULE_TEXT_MAX_LENGTH} characters`,
           });
         }
 
-        const moduleTextLimits: ReadonlyArray<readonly [string, number]> = [
-          ['description', 500],
-          ['brand', 200],
-          ['model_type', 200],
-          ['factory_serial_no', 100],
-          ['hardware_version', 100],
-          ['software_version', 100],
-        ];
-        for (const [field, maxLen] of moduleTextLimits) {
+        const moduleTextFields = [
+          'description',
+          'brand',
+          'model_type',
+          'factory_serial_no',
+          'hardware_version',
+          'software_version',
+        ] as const;
+        for (const field of moduleTextFields) {
           const val = cells[field] ?? null;
-          if (val !== null && val.length > maxLen) {
+          if (val !== null && val.length > MODULE_TEXT_MAX_LENGTH) {
             rowErrors.push({
               row: excelRow,
               column: field,
               code: 'VALIDATION_FAILED',
-              message: `${field} must not exceed ${maxLen} characters`,
+              message: `${field} must not exceed ${MODULE_TEXT_MAX_LENGTH} characters`,
             });
           }
         }
@@ -1415,7 +1440,7 @@ export class EquipmentImportService {
       const serialNos: string[] = [];
       for (const row of parsed.rows) {
         const sn = row.cells['equipment_serial_no'];
-        if (sn !== null && sn !== undefined) {
+        if (sn !== null && sn !== undefined && !sn.startsWith("'")) {
           serialNos.push(sn);
         }
       }
@@ -1472,6 +1497,14 @@ export class EquipmentImportService {
               column: 'equipment_serial_no',
               code: 'VALIDATION_FAILED',
               message: 'equipment_serial_no is required',
+            });
+          } else if (eqSn.startsWith("'")) {
+            rowErrors.push({
+              row: excelRow,
+              column: 'equipment_serial_no',
+              code: 'VALIDATION_FAILED',
+              message:
+                'equipment_serial_no must not start with a leading apostrophe after normalization',
             });
           } else {
             const eqRow = scopedEqBySerial.get(eqSn);

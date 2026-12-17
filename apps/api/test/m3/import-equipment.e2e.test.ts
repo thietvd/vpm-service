@@ -208,7 +208,134 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
     expect(largeRes.status).toBe(413);
     expect((largeRes.body as { code: string }).code).toBe('PAYLOAD_TOO_LARGE');
 
-    expect(await countRows(f.testApp)).toEqual(before);
+    // 5. ZIP bomb declaring >50MB entry -> 400 VALIDATION_FAILED before read-excel-file (Sol 1)
+    const nameBuf = Buffer.from('xl/sheet1.xml', 'utf8');
+    const lfh = Buffer.alloc(30 + nameBuf.length);
+    lfh.writeUInt32LE(0x04034b50, 0);
+    lfh.writeUInt32LE(60 * 1024 * 1024, 22);
+    lfh.writeUInt16LE(nameBuf.length, 26);
+    nameBuf.copy(lfh, 30);
+    const cdh = Buffer.alloc(46 + nameBuf.length);
+    cdh.writeUInt32LE(0x02014b50, 0);
+    cdh.writeUInt32LE(60 * 1024 * 1024, 24);
+    cdh.writeUInt16LE(nameBuf.length, 28);
+    nameBuf.copy(cdh, 46);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(1, 8);
+    eocd.writeUInt16LE(1, 10);
+    eocd.writeUInt32LE(cdh.length, 12);
+    eocd.writeUInt32LE(lfh.length, 16);
+    const zipBombBuf = Buffer.concat([lfh, cdh, eocd]);
+    const zipBombRes = await postEquipmentImport(f.testApp, f.admin, zipBombBuf, {
+      mode: 'VALID_ONLY',
+      dry_run: 'false',
+    });
+    expect(zipBombRes.status).toBe(400);
+    expect((zipBombRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+
+    // 6. Multipart limits (Sol 5): >5 fields, field >1024 bytes, >1 file -> 400 VALIDATION_FAILED
+    const tooManyFieldsRes = await request(f.testApp.app.getHttpServer())
+      .post('/api/v1/equipment/import')
+      .set('Cookie', f.admin.cookie)
+      .set('X-CSRF-Token', f.admin.csrfToken)
+      .field('mode', 'VALID_ONLY')
+      .field('dry_run', 'false')
+      .field('f3', 'a')
+      .field('f4', 'b')
+      .field('f5', 'c')
+      .field('f6', 'd')
+      .attach('file', validBuf, 'equipment.xlsx');
+    expect(tooManyFieldsRes.status).toBe(400);
+    expect((tooManyFieldsRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+
+    const bigFieldRes = await request(f.testApp.app.getHttpServer())
+      .post('/api/v1/equipment/import')
+      .set('Cookie', f.admin.cookie)
+      .set('X-CSRF-Token', f.admin.csrfToken)
+      .field('mode', 'X'.repeat(1025))
+      .field('dry_run', 'false')
+      .attach('file', validBuf, 'equipment.xlsx');
+    expect(bigFieldRes.status).toBe(400);
+    expect((bigFieldRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+
+    const twoFilesRes = await request(f.testApp.app.getHttpServer())
+      .post('/api/v1/equipment/import')
+      .set('Cookie', f.admin.cookie)
+      .set('X-CSRF-Token', f.admin.csrfToken)
+      .field('mode', 'VALID_ONLY')
+      .field('dry_run', 'false')
+      .attach('file', validBuf, 'a.xlsx')
+      .attach('file', validBuf, 'b.xlsx');
+    expect(twoFilesRes.status).toBe(400);
+    expect((twoFilesRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+
+    // 7. Sensitive column check runs BEFORE 20,000-row limit (Astra 3): 20,001 rows + sales_price without view_sensitive -> 403 (NOT 400)
+    await request(f.testApp.app.getHttpServer())
+      .post('/api/v1/roles')
+      .set('Cookie', f.admin.cookie)
+      .set('X-CSRF-Token', f.admin.csrfToken)
+      .send({
+        code: 'NO_SENS_IMP',
+        name_vi: 'Không nhạy cảm',
+        name_en: 'No Sensitive Importer',
+        permissions: ['equipment.manage'],
+      });
+    const noSensUser = await createAndLoginUser(f.testApp.db, f.testApp.app.getHttpServer(), {
+      username: 'imp.nosens.20k',
+      full_name: 'No Sens 20k',
+      roleCodes: ['NO_SENS_IMP'],
+      stationIds: [f.hnId],
+    });
+    const manyPriceRows: Row[] = Array.from({ length: 20_001 }, (_, idx) => [
+      { value: `P${idx}`, type: String },
+      { value: 'KH A', type: String },
+      { value: 'HN', type: String },
+      null,
+    ]);
+    const bigPriceBuf = await buildXlsx(
+      ['serial_no', 'customer_name', 'station_name', 'sales_price'],
+      manyPriceRows,
+    );
+    const sensBeforeLimitRes = await postEquipmentImport(f.testApp, noSensUser, bigPriceBuf, {
+      mode: 'VALID_ONLY',
+      dry_run: 'true',
+    });
+    expect(sensBeforeLimitRes.status).toBe(403);
+    expect((sensBeforeLimitRes.body as { code: string }).code).toBe('FORBIDDEN');
+
+    expect(await countRows(f.testApp)).toEqual({
+      equipment: before.equipment,
+      branches: before.branches,
+      maxAuditId: (await countRows(f.testApp)).maxAuditId,
+    });
+
+    // 8. Catalog label_en length > 40 (150 chars) resolves to canonical code BEFORE length check (Astra 6)
+    const longLabel = 'Long Equipment Model Label '.repeat(6).trim().slice(0, 150);
+    expect(longLabel.length).toBe(150);
+    await f.testApp.db.insert(catalogs).values({
+      group: 'EQUIPMENT_TYPE',
+      code: 'LONG_LBL_1',
+      label_vi: 'Nhãn dài',
+      label_en: longLabel,
+      sort: 99,
+      active: true,
+    });
+    const longLabelBuf = await buildXlsx(
+      ['serial_no', 'customer_name', 'station_name', 'equipment_type'],
+      [[textCell('M-LONG-LBL'), strCell('KH A'), strCell('HN'), strCell(longLabel)]],
+    );
+    const longLabelRes = await postEquipmentImport(f.testApp, f.admin, longLabelBuf, {
+      mode: 'VALID_ONLY',
+      dry_run: 'false',
+    });
+    expect(longLabelRes.status).toBe(200);
+    expect(longLabelRes.body).toMatchObject({ created: 1, errors: [] });
+    const [longEq] = await f.testApp.db
+      .select()
+      .from(equipment)
+      .where(eq(equipment.serial_no, 'M-LONG-LBL'));
+    expect(longEq?.equipment_type).toBe('LONG_LBL_1');
   });
 
   it('enforces equipment.manage, customer.manage for create_missing_branches, and sensitive field permissions (incl. APP source)', async () => {
@@ -468,7 +595,8 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       },
     ]);
 
-    // 2. Single-pass normalizeText ("' 'SN01" -> "'SN01"), verbatim bios_password, and Task 7 limits (price >= 0, BIOS <= 256)
+    // 2. Item 10 (Astra 4): "' 'SN01" still starts with "'" after normalizeText -> VALIDATION_FAILED (no lookup/write);
+    //    "''00123" normalizes to "00123" and succeeds; verbatim bios_password & Task 7 limits (price >= 0, BIOS <= 256)
     const secretBios = " 'SecBios#123 ";
     const tooLongBios = 'X'.repeat(257);
     const sensitiveBuf = await buildXlsx(
@@ -482,7 +610,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       ],
       [
         [
-          textCell("' 'SN01"),
+          textCell("''00123"),
           strCell('KH A'),
           strCell('HN'),
           strCell('I60XL'),
@@ -497,6 +625,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
           strCell(tooLongBios),
           strCell('-5'),
         ],
+        [textCell("' 'SN01"), strCell('KH A'), strCell('HN'), strCell('I60XL'), null, null],
       ],
     );
     const auditBeforeSens = await getMaxAuditId(f.testApp);
@@ -506,34 +635,92 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
     });
     expect(sensRes.status).toBe(200);
     const sensBody = sensRes.body as ImportResult;
-    expect(sensBody.total_rows).toBe(2);
+    expect(sensBody.total_rows).toBe(3);
     expect(sensBody.valid_rows).toBe(1);
     expect(sensBody.imported_rows).toBe(1);
     expect(sensBody.created).toBe(1);
     expect(sensBody.errors).toEqual([
       expect.objectContaining({ row: 3, column: 'bios_password', code: 'VALIDATION_FAILED' }),
       expect.objectContaining({ row: 3, column: 'sales_price', code: 'VALIDATION_FAILED' }),
+      expect.objectContaining({ row: 4, column: 'serial_no', code: 'VALIDATION_FAILED' }),
     ]);
     // Ensure secret BIOS values NEVER appear in response or audit_log
     expect(JSON.stringify(sensBody)).not.toContain(secretBios);
     expect(JSON.stringify(sensBody)).not.toContain(tooLongBios);
 
-    const [sn01] = await f.testApp.db
+    const [sn00123] = await f.testApp.db
       .select()
       .from(equipment)
-      .where(eq(equipment.serial_no, "'SN01"));
-    expect(sn01).toBeDefined();
-    expect(sn01?.sales_price).toBe(1500.5);
+      .where(eq(equipment.serial_no, '00123'));
+    expect(sn00123).toBeDefined();
+    expect(sn00123?.sales_price).toBe(1500.5);
+    expect(
+      await f.testApp.db.select().from(equipment).where(eq(equipment.serial_no, "'SN01")),
+    ).toEqual([]);
 
+    // Item 12: compare full audit_log array for import BEFORE reading BIOS, then verify BIOS_PASSWORD_VIEWED separately
+    const importAuditRows = await getAuditAfter(f.testApp, auditBeforeSens);
+    expect(JSON.stringify(importAuditRows)).not.toContain(secretBios);
+    expect(importAuditRows).toEqual([
+      {
+        entity: 'equipment',
+        entity_id: String(sn00123!.id),
+        field: 'serial_no',
+        old_value: null,
+        new_value: '00123',
+      },
+      {
+        entity: 'equipment',
+        entity_id: String(sn00123!.id),
+        field: 'equipment_type',
+        old_value: null,
+        new_value: 'I60XL',
+      },
+      {
+        entity: 'equipment',
+        entity_id: String(sn00123!.id),
+        field: 'customer_id',
+        old_value: null,
+        new_value: String(f.custAId),
+      },
+      {
+        entity: 'equipment',
+        entity_id: String(sn00123!.id),
+        field: 'station_id',
+        old_value: null,
+        new_value: String(f.hnId),
+      },
+      {
+        entity: 'equipment',
+        entity_id: String(sn00123!.id),
+        field: 'bios_password_enc',
+        old_value: null,
+        new_value: '***',
+      },
+      {
+        entity: 'equipment',
+        entity_id: String(sn00123!.id),
+        field: 'sales_price',
+        old_value: null,
+        new_value: '1500.5',
+      },
+    ]);
+
+    const auditBeforeBiosGet = await getMaxAuditId(f.testApp);
     const biosGetRes = await request(server)
-      .get(`/api/v1/equipment/${sn01!.id}/bios-password`)
+      .get(`/api/v1/equipment/${sn00123!.id}/bios-password`)
       .set('Cookie', f.admin.cookie);
     expect(biosGetRes.status).toBe(200);
     expect((biosGetRes.body as { bios_password: string }).bios_password).toBe(secretBios);
-
-    const sensAudit = await getAuditAfter(f.testApp, auditBeforeSens);
-    expect(JSON.stringify(sensAudit)).not.toContain(secretBios);
-    expect(sensAudit.find((a) => a.field === 'bios_password_enc')?.new_value).toBe('***');
+    expect(await getAuditAfter(f.testApp, auditBeforeBiosGet)).toEqual([
+      {
+        entity: 'equipment',
+        entity_id: String(sn00123!.id),
+        field: 'BIOS_PASSWORD_VIEWED',
+        old_value: null,
+        new_value: null,
+      },
+    ]);
   });
 
   it('validates missing equipment_type on create, >200 char branch_name, duplicate S/N in file, missing customer, scope, SLA, and Task 7 cross-entity rules', async () => {

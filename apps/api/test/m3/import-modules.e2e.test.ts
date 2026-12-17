@@ -310,6 +310,56 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     expect((badRes.body as ImportResult).errors).toEqual([
       expect.objectContaining({ row: 3, column: 'equipment_serial_no', code: 'REF_NOT_FOUND' }),
     ]);
+
+    // Item 9 (Astra 7): uniform 1,000-char limit for all module text fields (800 OK, 1,001 -> VALIDATION_FAILED)
+    const long800 = 'M'.repeat(800);
+    const long1001 = 'Z'.repeat(1001);
+    const longModBuf = await buildRawXlsx([
+      [
+        strCell('equipment_serial_no'),
+        strCell('sparepart_code'),
+        strCell('description'),
+        strCell('brand'),
+        strCell('hardware_version'),
+      ],
+      [textCell('00123'), textCell(long800), strCell(long800), strCell(long800), strCell(long800)],
+    ]);
+    const longModRes = await postModulesImport(testApp, admin, longModBuf, 'VALID_ONLY', 'false');
+    expect(longModRes.status).toBe(200);
+    expect(longModRes.body).toMatchObject({ imported_rows: 1, created: 1, errors: [] });
+
+    const tooLongModBuf = await buildRawXlsx([
+      [strCell('equipment_serial_no'), strCell('sparepart_code'), strCell('description')],
+      [textCell('00123'), textCell('P-OK'), strCell(long1001)],
+    ]);
+    const tooLongModRes = await postModulesImport(
+      testApp,
+      admin,
+      tooLongModBuf,
+      'VALID_ONLY',
+      'false',
+    );
+    expect(tooLongModRes.status).toBe(200);
+    expect((tooLongModRes.body as ImportResult).errors).toEqual([
+      expect.objectContaining({ row: 2, column: 'description', code: 'VALIDATION_FAILED' }),
+    ]);
+
+    // Item 10 (Astra 4): "' 'SN01" still starts with "'" after normalizeText -> VALIDATION_FAILED (no lookup)
+    const leadingQuoteModBuf = await buildRawXlsx([
+      [strCell('equipment_serial_no'), strCell('sparepart_code')],
+      [textCell("' 'SN01"), textCell('P-Q')],
+    ]);
+    const quoteModRes = await postModulesImport(
+      testApp,
+      admin,
+      leadingQuoteModBuf,
+      'VALID_ONLY',
+      'false',
+    );
+    expect(quoteModRes.status).toBe(200);
+    expect((quoteModRes.body as ImportResult).errors).toEqual([
+      expect.objectContaining({ row: 2, column: 'equipment_serial_no', code: 'VALIDATION_FAILED' }),
+    ]);
   });
 
   it('replaces all modules per equipment, writes exact remove/add audit_log rows, supports >50 modules, and skips whole equipment on VALID_ONLY errors', async () => {
