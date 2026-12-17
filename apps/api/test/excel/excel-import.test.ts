@@ -374,6 +374,7 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
       lfhSignature?: number;
       extra?: Buffer;
       lfhExtra?: Buffer;
+      comment?: Buffer;
       diskNumberStart?: number;
       overrideLocalOffset?: number;
       payload?: Buffer;
@@ -399,6 +400,7 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
         const cdNameBuf = Buffer.from(entry.name, 'utf8');
         const lfhNameBuf = Buffer.from(entry.lfhName ?? entry.name, 'utf8');
         const cdExtra = entry.extra ?? Buffer.alloc(0);
+        const comment = entry.comment ?? Buffer.alloc(0);
         const lfhExtra = entry.lfhExtra ?? Buffer.alloc(0);
         const cdFlags = entry.flags ?? 0;
         const lfhFlags = entry.lfhFlags ?? cdFlags;
@@ -423,8 +425,8 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
         lfhExtra.copy(lfh, 30 + lfhNameBuf.length);
         localParts.push(lfh, payload);
 
-        // Central directory header (46 bytes + cdName + cdExtra)
-        const cdh = Buffer.alloc(46 + cdNameBuf.length + cdExtra.length);
+        // Central directory header (46 bytes + cdName + cdExtra + comment)
+        const cdh = Buffer.alloc(46 + cdNameBuf.length + cdExtra.length + comment.length);
         cdh.writeUInt32LE(0x02014b50, 0);
         cdh.writeUInt16LE(20, 4);
         cdh.writeUInt16LE(20, 6);
@@ -434,11 +436,12 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
         cdh.writeUInt32LE(entry.uncompressedSize, 24);
         cdh.writeUInt16LE(cdNameBuf.length, 28);
         cdh.writeUInt16LE(cdExtra.length, 30);
-        cdh.writeUInt16LE(0, 32);
+        cdh.writeUInt16LE(comment.length, 32);
         cdh.writeUInt16LE(entry.diskNumberStart ?? 0, 34);
         cdh.writeUInt32LE(entry.overrideLocalOffset ?? localOffset, 42);
         cdNameBuf.copy(cdh, 46);
         cdExtra.copy(cdh, 46 + cdNameBuf.length);
+        comment.copy(cdh, 46 + cdNameBuf.length + cdExtra.length);
         cdParts.push(cdh);
 
         localOffset += lfh.length + payload.length;
@@ -479,22 +482,34 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
     );
     expect(() => assertSafeZipArchive(realWorkbook)).not.toThrow();
 
-    // 2. Valid small synthetic ZIP (without bit 3, matching sizes) AND with bit 3 data descriptor (0 in LFH) both pass
+    // 2. With bit 3 set, each LFH size may be zero or match the central directory.
     const okZip = buildSyntheticZip([{ name: 'xl/workbook.xml', uncompressedSize: 1024 }]);
     expect(() => assertSafeZipArchive(okZip)).not.toThrow();
 
-    const okDataDescZip = buildSyntheticZip([
-      {
-        name: 'xl/workbook.xml',
-        flags: 0x0008,
-        uncompressedSize: 1024,
-        lfhUncompressedSize: 0,
-        compressedSize: 4,
-        lfhCompressedSize: 0,
-        payload: Buffer.alloc(4),
-      },
-    ]);
-    expect(() => assertSafeZipArchive(okDataDescZip)).not.toThrow();
+    const dataDescEntry = {
+      name: 'xl/workbook.xml',
+      flags: 0x0008,
+      uncompressedSize: 1024,
+      compressedSize: 4,
+      payload: Buffer.alloc(4),
+    };
+    for (const lfhCompressedSize of [0, 4]) {
+      for (const lfhUncompressedSize of [0, 1024]) {
+        const zip = buildSyntheticZip([
+          { ...dataDescEntry, lfhCompressedSize, lfhUncompressedSize },
+        ]);
+        expect(() => assertSafeZipArchive(zip)).not.toThrow();
+      }
+    }
+    expectValidationFailed(
+      buildSyntheticZip([{ ...dataDescEntry, lfhUncompressedSize: 60 * 1024 * 1024 }]),
+    );
+    expectValidationFailed(
+      buildSyntheticZip([{ ...dataDescEntry, lfhCompressedSize: 0, lfhUncompressedSize: 1025 }]),
+    );
+    expectValidationFailed(
+      buildSyntheticZip([{ ...dataDescEntry, lfhCompressedSize: 2, lfhUncompressedSize: 0 }]),
+    );
 
     // 3. Entry > 50 MB -> 400 VALIDATION_FAILED
     expectValidationFailed(
@@ -592,20 +607,34 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
       }),
     );
 
-    // 15. ZIP64 EOCD Locator / ZIP64 EOCD before EOCD -> 400 VALIDATION_FAILED
+    // 15. The same signature at EOCD - 20 is harmless inside the last entry's comment.
     const zip64Locator = Buffer.alloc(20);
     zip64Locator.writeUInt32LE(0x07064b50, 0);
+    zip64Locator.writeUInt32LE(1, 16); // Total number of disks
+    const commentedZip = buildSyntheticZip([
+      { name: 'a.xml', uncompressedSize: 10, comment: zip64Locator },
+    ]);
+    expect(() => assertSafeZipArchive(commentedZip)).not.toThrow();
     expectValidationFailed(
       buildSyntheticZip([{ name: 'a.xml', uncompressedSize: 10 }], {
         gapBeforeEocd: zip64Locator,
       }),
     );
+    // A real locator points to the ZIP64 EOCD immediately after the central directory.
+    const baseZip = buildSyntheticZip([{ name: 'a.xml', uncompressedSize: 0 }]);
+    const eocd = baseZip.subarray(-22);
     const zip64Eocd = Buffer.alloc(56);
     zip64Eocd.writeUInt32LE(0x06064b50, 0);
+    zip64Eocd.writeBigUInt64LE(44n, 4);
+    zip64Eocd.writeUInt16LE(45, 12);
+    zip64Eocd.writeUInt16LE(45, 14);
+    zip64Eocd.writeBigUInt64LE(1n, 24);
+    zip64Eocd.writeBigUInt64LE(1n, 32);
+    zip64Eocd.writeBigUInt64LE(BigInt(eocd.readUInt32LE(12)), 40);
+    zip64Eocd.writeBigUInt64LE(BigInt(eocd.readUInt32LE(16)), 48);
+    zip64Locator.writeBigUInt64LE(BigInt(baseZip.length - eocd.length), 8);
     expectValidationFailed(
-      buildSyntheticZip([{ name: 'a.xml', uncompressedSize: 10 }], {
-        gapBeforeEocd: Buffer.concat([zip64Eocd, zip64Locator]),
-      }),
+      Buffer.concat([baseZip.subarray(0, -22), zip64Eocd, zip64Locator, eocd]),
     );
 
     // 16. Sentinel fields (0xFFFFFFFF / 0xFFFF) -> 400 VALIDATION_FAILED

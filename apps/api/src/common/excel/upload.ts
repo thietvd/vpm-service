@@ -15,7 +15,6 @@ const XLSX_MAGIC_BYTES = [0x50, 0x4b, 0x03, 0x04] as const;
 const ZIP_LFH_SIGNATURE = 0x04034b50;
 const ZIP_EOCD_SIGNATURE = 0x06054b50;
 const ZIP_CD_HEADER_SIGNATURE = 0x02014b50;
-const ZIP64_EOCD_SIGNATURE = 0x06064b50;
 const ZIP64_EOCD_LOCATOR_SIGNATURE = 0x07064b50;
 const ZIP_EOCD_MIN_SIZE = 22;
 const ZIP64_EOCD_LOCATOR_SIZE = 20;
@@ -133,12 +132,10 @@ export function assertSafeZipArchive(buf: Buffer): void {
     throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid or unsupported ZIP archive structure');
   }
 
-  // Reject ZIP64 EOCD Locator or ZIP64 EOCD immediately preceding EOCD.
-  if (
-    eocdPos >= ZIP64_EOCD_LOCATOR_SIZE &&
-    (buf.readUInt32LE(eocdPos - ZIP64_EOCD_LOCATOR_SIZE) === ZIP64_EOCD_LOCATOR_SIGNATURE ||
-      buf.readUInt32LE(eocdPos - ZIP64_EOCD_LOCATOR_SIZE) === ZIP64_EOCD_SIGNATURE)
-  ) {
+  // A locator signature inside the central directory may be part of an entry comment.
+  const cdEnd = cdOffset + cdSize;
+  const locatorPos = eocdPos - ZIP64_EOCD_LOCATOR_SIZE;
+  if (cdEnd <= locatorPos && buf.readUInt32LE(locatorPos) === ZIP64_EOCD_LOCATOR_SIGNATURE) {
     throw new ApiError(400, 'VALIDATION_FAILED', 'ZIP64 archives are not allowed');
   }
 
@@ -151,11 +148,10 @@ export function assertSafeZipArchive(buf: Buffer): void {
   }
 
   // Central directory must end strictly at EOCD (no extra data or ZIP64 structures between CD and EOCD).
-  if (cdOffset + cdSize !== eocdPos) {
+  if (cdEnd !== eocdPos) {
     throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid ZIP central directory bounds');
   }
 
-  const cdEnd = cdOffset + cdSize;
   let offset = cdOffset;
   let totalUncompressed = 0;
   let minLocalHeaderOffset = Number.POSITIVE_INFINITY;
@@ -272,15 +268,18 @@ export function assertSafeZipArchive(buf: Buffer): void {
       );
     }
 
-    // When bit 3 (data descriptor) is NOT set, local header sizes must match central directory sizes.
-    if ((flags & ZIP_DATA_DESCRIPTOR_FLAG_MASK) === 0) {
-      if (lfhCompressedSize !== compressedSize || lfhUncompressedSize !== uncompressedSize) {
-        throw new ApiError(
-          400,
-          'VALIDATION_FAILED',
-          'ZIP local header and central directory size mismatch',
-        );
-      }
+    // Bit 3 allows zero placeholders, but read-excel-file may allocate from the local size.
+    const hasDataDescriptor = (flags & ZIP_DATA_DESCRIPTOR_FLAG_MASK) !== 0;
+    const compressedSizeMatches =
+      lfhCompressedSize === compressedSize || (hasDataDescriptor && lfhCompressedSize === 0);
+    const uncompressedSizeMatches =
+      lfhUncompressedSize === uncompressedSize || (hasDataDescriptor && lfhUncompressedSize === 0);
+    if (!compressedSizeMatches || !uncompressedSizeMatches) {
+      throw new ApiError(
+        400,
+        'VALIDATION_FAILED',
+        'ZIP local header and central directory size mismatch',
+      );
     }
 
     if (localHeaderOffset < minLocalHeaderOffset) {

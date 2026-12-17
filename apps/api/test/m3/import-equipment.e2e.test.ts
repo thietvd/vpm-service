@@ -1,5 +1,5 @@
 import type { ImportResult } from '@vpm/shared';
-import { asc, eq, gt, sql } from 'drizzle-orm';
+import { asc, eq, gt, type Logger, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import writeXlsxFile, { type Row } from 'write-excel-file/node';
@@ -80,27 +80,23 @@ async function countRows(testApp: TestApp) {
 async function captureTxSql(testApp: TestApp, fn: () => Promise<void>): Promise<string[]> {
   const queries: string[] = [];
   const origTransaction = testApp.db.transaction.bind(testApp.db);
-  testApp.db.transaction = ((cb: (tx: typeof testApp.db) => Promise<unknown>, cfg?: unknown) =>
+  testApp.db.transaction = (cb, cfg) =>
     origTransaction(async (tx) => {
-      const session = (
-        tx as unknown as {
-          _: {
-            session: {
-              prepareQuery: (
-                query: { sql: string; params: unknown[] },
-                ...rest: unknown[]
-              ) => unknown;
-            };
-          };
-        }
-      )._.session;
-      const origPrepare = session.prepareQuery.bind(session);
-      session.prepareQuery = (query: { sql: string; params: unknown[] }, ...rest: unknown[]) => {
-        queries.push(query.sql);
-        return origPrepare(query, ...rest);
+      // Both PGlite and node-postgres call logQuery in execute/all, after preparation.
+      const session = tx._.session as unknown as { logger: Logger };
+      const origLogger = session.logger;
+      session.logger = {
+        logQuery(query, params) {
+          queries.push(query);
+          origLogger.logQuery(query, params);
+        },
       };
-      return cb(tx);
-    }, cfg as never)) as typeof testApp.db.transaction;
+      try {
+        return await cb(tx);
+      } finally {
+        session.logger = origLogger;
+      }
+    }, cfg);
   try {
     await fn();
   } finally {
