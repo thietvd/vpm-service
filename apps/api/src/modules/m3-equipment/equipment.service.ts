@@ -75,6 +75,10 @@ export class EquipmentService {
     private readonly slaLevelsService: SlaLevelsService,
   ) {}
 
+  private canViewSensitive(caller: WriteCaller, perms: readonly string[]): boolean {
+    return caller.actor.source !== 'APP' && perms.includes('equipment.view_sensitive');
+  }
+
   private getKeyRing(): DataKeyRing {
     return {
       keys: this.env.dataKeys,
@@ -165,15 +169,21 @@ export class EquipmentService {
     forUpdate = false,
   ): Promise<{ row: EquipmentRow; callerScope: UserScope }> {
     const callerScope = await this.scopeService.forUser(callerUserId, tx);
-    const baseQuery = tx.select().from(equipment).where(eq(equipment.id, id)).limit(1);
+    if (!callerScope.allStations && callerScope.stationIds.length === 0) {
+      throw new ApiError(404, 'NOT_FOUND', 'Equipment not found');
+    }
+    const whereClause = callerScope.allStations
+      ? eq(equipment.id, id)
+      : and(eq(equipment.id, id), inArray(equipment.station_id, callerScope.stationIds));
+    const baseQuery = tx.select().from(equipment).where(whereClause).limit(1);
     const [row] = forUpdate ? await baseQuery.for('update') : await baseQuery;
-    if (!row || !inScope(callerScope, row.station_id)) {
+    if (!row) {
       throw new ApiError(404, 'NOT_FOUND', 'Equipment not found');
     }
     return { row, callerScope };
   }
 
-  async list(query: ListEquipmentQuery, callerUserId: number): Promise<Page<EquipmentListItemDto>> {
+  async list(query: ListEquipmentQuery, caller: WriteCaller): Promise<Page<EquipmentListItemDto>> {
     // Load EQUIPMENT_TYPE -> parent_code mapping outside transaction (single-connection PGlite safe).
     const equipmentTypes = await this.catalogService.list('EQUIPMENT_TYPE', true);
     const equipmentLinesByTypeLower = new Map(
@@ -193,8 +203,8 @@ export class EquipmentService {
 
     return this.db.transaction(
       async (tx) => {
-        const callerScope = await this.scopeService.forUser(callerUserId, tx);
-        const callerPerms = await this.permissionService.permissionsOf(callerUserId, tx);
+        const callerScope = await this.scopeService.forUser(caller.userId, tx);
+        const callerPerms = await this.permissionService.permissionsOf(caller.userId, tx);
 
         if (!callerScope.allStations && callerScope.stationIds.length === 0) {
           return { total: 0, items: [] };
@@ -297,7 +307,7 @@ export class EquipmentService {
           .offset(offset);
 
         const refs = await this.loadRefMaps(rows, equipmentLinesByTypeLower, tx);
-        const canViewSensitive = callerPerms.includes('equipment.view_sensitive');
+        const canViewSensitive = this.canViewSensitive(caller, callerPerms);
 
         return {
           total,
@@ -308,17 +318,17 @@ export class EquipmentService {
     );
   }
 
-  async getById(id: number, callerUserId: number): Promise<EquipmentDetailDto> {
+  async getById(id: number, caller: WriteCaller): Promise<EquipmentDetailDto> {
     const equipmentLinesByTypeLower = await this.loadEquipmentLineMap();
 
     return this.db.transaction(
       async (tx) => {
-        const { row } = await this.requireScopedEquipment(id, callerUserId, tx);
-        const callerPerms = await this.permissionService.permissionsOf(callerUserId, tx);
+        const { row } = await this.requireScopedEquipment(id, caller.userId, tx);
+        const callerPerms = await this.permissionService.permissionsOf(caller.userId, tx);
         const refs = await this.loadRefMaps([row], equipmentLinesByTypeLower, tx);
         const eqContacts = await this.loadEquipmentContacts(id, tx);
 
-        const canViewSensitive = callerPerms.includes('equipment.view_sensitive');
+        const canViewSensitive = this.canViewSensitive(caller, callerPerms);
         return toEquipmentDetailDto(row, refs, eqContacts, canViewSensitive);
       },
       { isolationLevel: 'repeatable read', accessMode: 'read only' },
@@ -332,7 +342,7 @@ export class EquipmentService {
       const callerPerms = await this.permissionService.permissionsOf(caller.userId, tx);
       const callerScope = await this.scopeService.forUser(caller.userId, tx);
 
-      const canViewSensitive = callerPerms.includes('equipment.view_sensitive');
+      const canViewSensitive = this.canViewSensitive(caller, callerPerms);
       if (!canViewSensitive && hasAnySensitiveFieldInInput(input)) {
         throw new ApiError(
           403,
@@ -473,7 +483,7 @@ export class EquipmentService {
 
     return this.db.transaction(async (tx) => {
       const callerPerms = await this.permissionService.permissionsOf(caller.userId, tx);
-      const canViewSensitive = callerPerms.includes('equipment.view_sensitive');
+      const canViewSensitive = this.canViewSensitive(caller, callerPerms);
 
       if (!canViewSensitive && hasAnySensitiveFieldInInput(input)) {
         throw new ApiError(
@@ -501,6 +511,22 @@ export class EquipmentService {
         throw new ApiError(422, 'CUSTOMER_NOT_FOUND', 'Customer not found');
       }
 
+      if (input.customer_id !== existing.customer_id) {
+        const [linkedContact] = await tx
+          .select({ contact_id: equipmentContacts.contact_id })
+          .from(equipmentContacts)
+          .where(eq(equipmentContacts.equipment_id, id))
+          .limit(1);
+        if (linkedContact) {
+          throw new ApiError(
+            422,
+            'EQUIPMENT_HAS_CONTACTS',
+            'Cannot change customer while contacts are still linked to this equipment',
+            { field: 'customer_id' },
+          );
+        }
+      }
+
       if (
         input.branch_id !== null &&
         !(await this.branchesService.belongsTo(input.branch_id, input.customer_id, tx))
@@ -510,7 +536,7 @@ export class EquipmentService {
 
       if (input.sla_level_id !== null) {
         const slaLevel = await this.slaLevelsService.findById(input.sla_level_id, tx);
-        if (!slaLevel || (!slaLevel.active && input.sla_level_id !== existing.sla_level_id)) {
+        if (!slaLevel || !slaLevel.active) {
           throw new ApiError(422, 'SLA_LEVEL_INVALID', 'SLA level does not exist or is inactive');
         }
       }
@@ -667,28 +693,6 @@ export class EquipmentService {
       }
 
       const auditRows: AuditRow[] = auditDiff('equipment', id, { ...existing }, { ...updated });
-
-      // If customer changed, clear stale cross-customer equipment_contact links and audit them.
-      if (input.customer_id !== existing.customer_id) {
-        const oldLinks = await tx
-          .select({ contact_id: equipmentContacts.contact_id })
-          .from(equipmentContacts)
-          .where(eq(equipmentContacts.equipment_id, id))
-          .orderBy(asc(equipmentContacts.contact_id));
-        if (oldLinks.length > 0) {
-          await tx.delete(equipmentContacts).where(eq(equipmentContacts.equipment_id, id));
-          for (const link of oldLinks) {
-            auditRows.push({
-              entity: 'equipment_contact',
-              entity_id: String(id),
-              field: 'contact_id',
-              old_value: String(link.contact_id),
-              new_value: null,
-            });
-          }
-        }
-      }
-
       await this.auditService.write(tx, caller.actor, auditRows);
 
       const refs = await this.loadRefMaps([updated], equipmentLinesByTypeLower, tx);
@@ -698,6 +702,10 @@ export class EquipmentService {
   }
 
   async getBiosPassword(id: number, caller: WriteCaller): Promise<EquipmentBiosPasswordDto> {
+    if (caller.actor.source === 'APP') {
+      throw new ApiError(403, 'FORBIDDEN', 'BIOS password is not accessible from the mobile app');
+    }
+
     return this.db.transaction(async (tx) => {
       const { row } = await this.requireScopedEquipment(id, caller.userId, tx);
 
@@ -831,11 +839,11 @@ export class EquipmentService {
     });
   }
 
-  async getLog(id: number, page: PageQuery, callerUserId: number): Promise<Page<AuditLogDto>> {
+  async getLog(id: number, page: PageQuery, caller: WriteCaller): Promise<Page<AuditLogDto>> {
     return this.db.transaction(
       async (tx) => {
-        await this.requireScopedEquipment(id, callerUserId, tx);
-        const callerPerms = await this.permissionService.permissionsOf(callerUserId, tx);
+        await this.requireScopedEquipment(id, caller.userId, tx);
+        const callerPerms = await this.permissionService.permissionsOf(caller.userId, tx);
 
         const result = await this.auditService.listForEntities(
           tx,
@@ -843,7 +851,7 @@ export class EquipmentService {
           page,
         );
 
-        const canViewSensitive = callerPerms.includes('equipment.view_sensitive');
+        const canViewSensitive = this.canViewSensitive(caller, callerPerms);
         return {
           total: result.total,
           items: maskEquipmentAuditLogs(result.items, canViewSensitive),

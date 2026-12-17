@@ -55,7 +55,7 @@ export class EquipmentController {
     @Query(new ZodValidationPipe(listEquipmentQuerySchema)) query: ListEquipmentQuery,
     @Req() req: AuthenticatedRequest,
   ): Promise<Page<EquipmentListItemDto>> {
-    return this.equipmentService.list(query, callerFrom(req).userId);
+    return this.equipmentService.list(query, callerFrom(req));
   }
 
   @RequirePermission('equipment.manage')
@@ -111,7 +111,7 @@ export class EquipmentController {
     @Query(new ZodValidationPipe(pageQuerySchema)) page: PageQuery,
     @Req() req: AuthenticatedRequest,
   ): Promise<Page<AuditLogDto>> {
-    return this.equipmentService.getLog(id, page, callerFrom(req).userId);
+    return this.equipmentService.getLog(id, page, callerFrom(req));
   }
 
   @RequirePermission('equipment.view')
@@ -130,7 +130,7 @@ export class EquipmentController {
     @Param('id', new ZodValidationPipe(idParamSchema)) id: number,
     @Req() req: AuthenticatedRequest,
   ): Promise<EquipmentDetailDto> {
-    return this.equipmentService.getById(id, callerFrom(req).userId);
+    return this.equipmentService.getById(id, callerFrom(req));
   }
 
   @RequirePermission('equipment.manage')

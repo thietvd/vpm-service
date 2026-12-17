@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
 import { StationsService } from '../../src/modules/m1-platform/stations.service.js';
 import { branches, contacts } from '../../src/modules/m2-customers/schema.js';
-import { equipmentModules } from '../../src/modules/m3-equipment/schema.js';
+import { equipmentContacts, equipmentModules } from '../../src/modules/m3-equipment/schema.js';
 import { slaLevels } from '../../src/modules/m4-sla-config/schema.js';
 import {
   createAndLoginUser,
@@ -396,6 +396,21 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       });
     expect(badPut.status).toBe(400);
 
+    // Unknown extra field on PUT -> 400 (strictObject, Fix 9)
+    const extraPut = await request(server)
+      .put(`/api/v1/equipment/${id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        serial_no: 'SN-PUT-001',
+        equipment_type: 'CDMP5500',
+        customer_id: customerAId,
+        station_id: stationHnId,
+        unknown_field: 'nope',
+      });
+    expect(extraPut.status).toBe(400);
+    expect(extraPut.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+
     // Full replacement: omit contract_no and branch_id -> both become null; update model
     const logsBeforePut = await testApp.db
       .select()
@@ -431,39 +446,39 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       .from(auditLog)
       .where(and(eq(auditLog.entity, 'equipment'), eq(auditLog.entity_id, String(id))))
       .orderBy(asc(auditLog.id));
-    const newLogs = logsAfterPut.slice(logsBeforePut.length).map((r) => ({
-      entity: r.entity,
-      entity_id: r.entity_id,
-      field: r.field,
-      old_value: r.old_value,
-      new_value: r.new_value,
-    }));
-    expect(newLogs).toEqual(
-      expect.arrayContaining([
-        {
-          entity: 'equipment',
-          entity_id: String(id),
-          field: 'model',
-          old_value: 'CDM Old',
-          new_value: 'CDM New',
-        },
-        {
-          entity: 'equipment',
-          entity_id: String(id),
-          field: 'contract_no',
-          old_value: 'HD-001',
-          new_value: null,
-        },
-        {
-          entity: 'equipment',
-          entity_id: String(id),
-          field: 'branch_id',
-          old_value: String(branchAId),
-          new_value: null,
-        },
-      ]),
-    );
-    expect(newLogs).toHaveLength(3);
+    const newLogs = logsAfterPut
+      .slice(logsBeforePut.length)
+      .map((r) => ({
+        entity: r.entity,
+        entity_id: r.entity_id,
+        field: r.field,
+        old_value: r.old_value,
+        new_value: r.new_value,
+      }))
+      .sort((a, b) => (a.field ?? '').localeCompare(b.field ?? ''));
+    expect(newLogs).toEqual([
+      {
+        entity: 'equipment',
+        entity_id: String(id),
+        field: 'branch_id',
+        old_value: String(branchAId),
+        new_value: null,
+      },
+      {
+        entity: 'equipment',
+        entity_id: String(id),
+        field: 'contract_no',
+        old_value: 'HD-001',
+        new_value: null,
+      },
+      {
+        entity: 'equipment',
+        entity_id: String(id),
+        field: 'model',
+        old_value: 'CDM Old',
+        new_value: 'CDM New',
+      },
+    ]);
 
     // Unchanged PUT -> 0 new audit rows
     const noopPut = await request(server)
@@ -641,6 +656,28 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
     expect(wildcardRes.status).toBe(200);
     expect((wildcardRes.body as Page<EquipmentListItemDto>).total).toBe(0);
 
+    // Pagination on GET /equipment (Fix 9): page=1&page_size=2 and page=2&page_size=2 sorted by serial_no
+    const page1Res = await request(server)
+      .get(`/api/v1/equipment?station_id=${stationDnId}&page=1&page_size=2`)
+      .set('Cookie', adminUser.cookie);
+    expect(page1Res.status).toBe(200);
+    const page1 = page1Res.body as Page<EquipmentListItemDto>;
+    expect(page1.total).toBe(4);
+    expect(page1.items.map((i) => i.serial_no)).toEqual(['FLT-01-I60XL', 'FLT-02-H68VL']);
+
+    const page2Res = await request(server)
+      .get(`/api/v1/equipment?station_id=${stationDnId}&page=2&page_size=2`)
+      .set('Cookie', adminUser.cookie);
+    expect(page2Res.status).toBe(200);
+    const page2 = page2Res.body as Page<EquipmentListItemDto>;
+    expect(page2.total).toBe(4);
+    expect(page2.items.map((i) => i.serial_no)).toEqual(['FLT-03-CDM', 'FLT-04-CM200']);
+
+    const pageTooLarge = await request(server)
+      .get('/api/v1/equipment?page_size=201')
+      .set('Cookie', adminUser.cookie);
+    expect(pageTooLarge.status).toBe(400);
+
     // GET /equipment/{id}/modules returns nested 2-level tree
     const modsRes = await request(server)
       .get(`/api/v1/equipment/${eqVtm1.id}/modules`)
@@ -703,7 +740,7 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
     expect(getContacts.status).toBe(200);
     expect((getContacts.body as ContactDto[]).map((c) => c.id)).toEqual([contactA2Id]);
 
-    // Check GET /equipment/{id}/log contains exact equipment_contact rows with entity_id = equipment id
+    // Check GET /equipment/{id}/log contains exact full set of equipment_contact rows (Fix 5)
     const eqLogRes = await request(server)
       .get(`/api/v1/equipment/${eqVtm1.id}/log?page_size=200`)
       .set('Cookie', adminUser.cookie);
@@ -716,31 +753,179 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
         field: r.field,
         old_value: r.old_value,
         new_value: r.new_value,
-      }));
-    expect(contactLogs).toEqual(
-      expect.arrayContaining([
-        {
-          entity: 'equipment_contact',
-          entity_id: String(eqVtm1.id),
-          field: 'contact_id',
-          old_value: null,
-          new_value: String(contactA1Id),
-        },
-        {
-          entity: 'equipment_contact',
-          entity_id: String(eqVtm1.id),
-          field: 'contact_id',
-          old_value: null,
-          new_value: String(contactA2Id),
-        },
-        {
-          entity: 'equipment_contact',
-          entity_id: String(eqVtm1.id),
-          field: 'contact_id',
-          old_value: String(contactA1Id),
-          new_value: null,
-        },
-      ]),
-    );
+      }))
+      .sort((a, b) =>
+        `${a.old_value ?? ''}:${a.new_value ?? ''}`.localeCompare(
+          `${b.old_value ?? ''}:${b.new_value ?? ''}`,
+        ),
+      );
+    expect(contactLogs).toEqual([
+      {
+        entity: 'equipment_contact',
+        entity_id: String(eqVtm1.id),
+        field: 'contact_id',
+        old_value: null,
+        new_value: String(contactA1Id),
+      },
+      {
+        entity: 'equipment_contact',
+        entity_id: String(eqVtm1.id),
+        field: 'contact_id',
+        old_value: null,
+        new_value: String(contactA2Id),
+      },
+      {
+        entity: 'equipment_contact',
+        entity_id: String(eqVtm1.id),
+        field: 'contact_id',
+        old_value: String(contactA1Id),
+        new_value: null,
+      },
+    ]);
+  });
+
+  it('rejects changing customer_id while contacts are linked (422 EQUIPMENT_HAS_CONTACTS) and allows after unlinking (Fix 1)', async () => {
+    const server = testApp.app.getHttpServer();
+
+    const createRes = await request(server)
+      .post('/api/v1/equipment')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        serial_no: 'SN-CUST-CHG-001',
+        equipment_type: 'I60XL',
+        customer_id: customerAId,
+        station_id: stationHnId,
+        equipment_status: 'IN_USE',
+      });
+    expect(createRes.status).toBe(201);
+    const id = (createRes.body as EquipmentDetailDto).id;
+
+    // Link contact A1
+    const linkRes = await request(server)
+      .put(`/api/v1/equipment/${id}/contacts`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({ contact_ids: [contactA1Id] });
+    expect(linkRes.status).toBe(200);
+
+    const auditsBefore = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.entity_id, String(id)));
+
+    // Attempt to change customer_id while contact is still linked -> 422 EQUIPMENT_HAS_CONTACTS
+    const blockedChange = await request(server)
+      .put(`/api/v1/equipment/${id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        serial_no: 'SN-CUST-CHG-001',
+        equipment_type: 'I60XL',
+        customer_id: customerBId,
+        station_id: stationHnId,
+        equipment_status: 'IN_USE',
+      });
+    expect(blockedChange.status).toBe(422);
+    expect(blockedChange.body).toMatchObject({
+      code: 'EQUIPMENT_HAS_CONTACTS',
+      details: { field: 'customer_id' },
+    });
+
+    // Contacts, equipment customer_id, and audit_log are completely unchanged
+    const remainingLinks = await testApp.db
+      .select()
+      .from(equipmentContacts)
+      .where(eq(equipmentContacts.equipment_id, id));
+    expect(remainingLinks.map((l) => l.contact_id)).toEqual([contactA1Id]);
+
+    const detailAfterBlocked = await request(server)
+      .get(`/api/v1/equipment/${id}`)
+      .set('Cookie', adminUser.cookie);
+    expect(detailAfterBlocked.status).toBe(200);
+    expect((detailAfterBlocked.body as EquipmentDetailDto).customer_id).toBe(customerAId);
+
+    const auditsAfterBlocked = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.entity_id, String(id)));
+    expect(auditsAfterBlocked).toHaveLength(auditsBefore.length);
+
+    // Unlink contacts first, then change customer_id -> 200
+    const unlinkRes = await request(server)
+      .put(`/api/v1/equipment/${id}/contacts`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({ contact_ids: [] });
+    expect(unlinkRes.status).toBe(200);
+
+    const allowedChange = await request(server)
+      .put(`/api/v1/equipment/${id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        serial_no: 'SN-CUST-CHG-001',
+        equipment_type: 'I60XL',
+        customer_id: customerBId,
+        station_id: stationHnId,
+        equipment_status: 'IN_USE',
+      });
+    expect(allowedChange.status).toBe(200);
+    expect((allowedChange.body as EquipmentDetailDto).customer_id).toBe(customerBId);
+  });
+
+  it('rejects PUT keeping an inactive sla_level_id with 422 SLA_LEVEL_INVALID (Fix 2)', async () => {
+    const server = testApp.app.getHttpServer();
+
+    const now = new Date();
+    const [tempSla] = await testApp.db
+      .insert(slaLevels)
+      .values({
+        name: 'Temp SLA To Deactivate',
+        active: true,
+        created_at: now,
+        updated_at: now,
+      })
+      .returning({ id: slaLevels.id });
+    const tempSlaId = tempSla!.id;
+
+    const createRes = await request(server)
+      .post('/api/v1/equipment')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        serial_no: 'SN-SLA-DEACT-001',
+        equipment_type: 'I60XL',
+        model: 'Old Model',
+        customer_id: customerAId,
+        station_id: stationHnId,
+        sla_level_id: tempSlaId,
+        equipment_status: 'IN_USE',
+      });
+    expect(createRes.status).toBe(201);
+    const id = (createRes.body as EquipmentDetailDto).id;
+
+    // Deactivate tempSla
+    await testApp.db
+      .update(slaLevels)
+      .set({ active: false, updated_at: new Date() })
+      .where(eq(slaLevels.id, tempSlaId));
+
+    // PUT keeping tempSlaId while changing model -> 422 SLA_LEVEL_INVALID (no keep-existing exception)
+    const putRes = await request(server)
+      .put(`/api/v1/equipment/${id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        serial_no: 'SN-SLA-DEACT-001',
+        equipment_type: 'I60XL',
+        model: 'New Model',
+        customer_id: customerAId,
+        station_id: stationHnId,
+        sla_level_id: tempSlaId,
+        equipment_status: 'IN_USE',
+      });
+    expect(putRes.status).toBe(422);
+    expect(putRes.body).toMatchObject({ code: 'SLA_LEVEL_INVALID' });
   });
 });

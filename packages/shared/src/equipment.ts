@@ -22,10 +22,4 @@ export function isInUseStatus(status: string | null | undefined): boolean {
   return (IN_USE_STATUSES as readonly string[]).includes(status);
 }
 
-export const M3_EQUIPMENT_ERROR_CODES = [
-  'CATALOG_PARENT_INVALID',
-  'SLA_LEVEL_INVALID',
-  'CONTACT_NOT_OF_CUSTOMER',
-] as const;
-
-export type M3EquipmentErrorCode = (typeof M3_EQUIPMENT_ERROR_CODES)[number];
+export const LOOKUP_MAX_ITEMS = 50;

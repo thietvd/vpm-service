@@ -15,6 +15,16 @@ export interface DataKeyRing {
 
 let ephemeralFallbackRing: DataKeyRing | null = null;
 
+function getOrCreateEphemeralKeyRing(): DataKeyRing {
+  if (ephemeralFallbackRing === null) {
+    ephemeralFallbackRing = {
+      keys: new Map<number, Buffer>([[1, randomBytes(KEY_BYTES)]]),
+      currentKeyId: 1,
+    };
+  }
+  return ephemeralFallbackRing;
+}
+
 function readOptionalTrimmed(env: NodeJS.ProcessEnv, key: string): string | undefined {
   const raw = env[key];
   if (raw === undefined) {
@@ -75,10 +85,7 @@ export function loadDataKeyRing(env: NodeJS.ProcessEnv, isProd: boolean): DataKe
     if (isProd) {
       throw new Error('Missing required environment variable: DATA_KEYS');
     }
-    return {
-      keys: new Map<number, Buffer>([[1, randomBytes(KEY_BYTES)]]),
-      currentKeyId: 1,
-    };
+    return getOrCreateEphemeralKeyRing();
   }
 
   if (rawKeys === undefined) {
@@ -114,13 +121,7 @@ function getDefaultKeyRing(): DataKeyRing {
     if (isProd) {
       throw new Error('Missing required environment variable: DATA_KEYS');
     }
-    if (ephemeralFallbackRing === null) {
-      ephemeralFallbackRing = {
-        keys: new Map<number, Buffer>([[1, randomBytes(KEY_BYTES)]]),
-        currentKeyId: 1,
-      };
-    }
-    return ephemeralFallbackRing;
+    return getOrCreateEphemeralKeyRing();
   }
 
   return loadDataKeyRing(process.env, isProd);

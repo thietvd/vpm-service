@@ -1,6 +1,8 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
   isInUseStatus,
+  LOOKUP_MAX_ITEMS,
+  normalizeText,
   type EquipmentLookupResponse,
   type EquipmentLookupResult,
   type EquipmentNoType,
@@ -31,13 +33,14 @@ export class EquipmentLookupService {
     noType: EquipmentNoType,
     code: string,
     scope?: UserScope,
+    maxItems: number = LOOKUP_MAX_ITEMS,
   ): Promise<EquipmentLookupResponse> {
     if (noType !== 1 && noType !== 2) {
       throw new ApiError(400, 'VALIDATION_FAILED', 'no_type must be 1 (S/N) or 2 (Terminal No.)');
     }
 
-    const trimmed = code.trim();
-    if (trimmed.length === 0) {
+    const normalized = normalizeText(code);
+    if (normalized === null) {
       return { result: 'KHONG_TIM_THAY', items: [] };
     }
 
@@ -45,30 +48,40 @@ export class EquipmentLookupService {
       return { result: 'KHONG_TIM_THAY', items: [] };
     }
 
+    const limit = Math.max(1, maxItems);
+
     return this.db.transaction(
       async (tx) => {
         const conditions: SQL[] = [
-          noType === 1 ? eq(equipment.serial_no, trimmed) : eq(equipment.terminal_no, trimmed),
+          noType === 1
+            ? eq(equipment.serial_no, normalized)
+            : eq(equipment.terminal_no, normalized),
         ];
 
         if (scope !== undefined && !scope.allStations) {
           conditions.push(inArray(equipment.station_id, scope.stationIds));
         }
 
+        // Fetch limit + 1 rows sorted by serial_no so we cap returned items at LOOKUP_MAX_ITEMS
+        // without loading an unbounded result set.
         const rows = await tx
           .select()
           .from(equipment)
           .where(and(...conditions))
-          .orderBy(asc(equipment.id));
+          .orderBy(asc(equipment.serial_no), asc(equipment.id))
+          .limit(limit + 1);
 
         if (rows.length === 0) {
           return { result: 'KHONG_TIM_THAY', items: [] };
         }
 
-        const customerIds = rows.map((r) => r.customer_id);
-        const branchIds = rows.map((r) => r.branch_id).filter((id): id is number => id !== null);
-        const stationIds = rows.map((r) => r.station_id);
-        const slaLevelIds = rows
+        const limitedRows = rows.slice(0, limit);
+        const customerIds = limitedRows.map((r) => r.customer_id);
+        const branchIds = limitedRows
+          .map((r) => r.branch_id)
+          .filter((id): id is number => id !== null);
+        const stationIds = limitedRows.map((r) => r.station_id);
+        const slaLevelIds = limitedRows
           .map((r) => r.sla_level_id)
           .filter((id): id is number => id !== null);
 
@@ -84,12 +97,12 @@ export class EquipmentLookupService {
           slaLevels: new Map(slaRows.map((l) => [l.id, { id: l.id, name: l.name }])),
         };
 
-        const items = rows.map((row) => toLookupItem(row, refs));
+        const items = limitedRows.map((row) => toLookupItem(row, refs));
 
         let result: EquipmentLookupResult;
         if (rows.length >= 2) {
           result = 'NHIEU_KET_QUA';
-        } else if (isInUseStatus(rows[0]!.equipment_status)) {
+        } else if (isInUseStatus(limitedRows[0]!.equipment_status)) {
           result = 'TIM_THAY';
         } else {
           result = 'KHONG_CON_SU_DUNG';

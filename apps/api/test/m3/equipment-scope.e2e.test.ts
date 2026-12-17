@@ -1,9 +1,10 @@
 import type { ContactDto, EquipmentDetailDto, EquipmentListItemDto, Page } from '@vpm/shared';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
 import { contacts } from '../../src/modules/m2-customers/schema.js';
+import { equipment } from '../../src/modules/m3-equipment/schema.js';
 import {
   createAndLoginUser,
   insertTestCustomer,
@@ -274,4 +275,117 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
       .set('Cookie', engHn.cookie);
     expect(engLookup.status).toBe(403);
   });
+
+  it('Fix 7: applies station scope inside SELECT ... FOR UPDATE on PUT /equipment/{id} and PUT /equipment/{id}/contacts', async () => {
+    const server = testApp.app.getHttpServer();
+
+    // Capture executed SQL via Drizzle's session.prepareQuery inside db.transaction (works on both PGlite and pg).
+    const capturedSql: string[] = [];
+    const origTransaction = testApp.db.transaction.bind(testApp.db);
+    testApp.db.transaction = ((cb: (tx: typeof testApp.db) => Promise<unknown>, cfg?: unknown) =>
+      origTransaction(async (tx) => {
+        const session = (
+          tx as unknown as {
+            _: {
+              session: { prepareQuery: (query: { sql: string }, ...rest: unknown[]) => unknown };
+            };
+          }
+        )._.session;
+        const origPrepare = session.prepareQuery.bind(session);
+        session.prepareQuery = (query: { sql: string }, ...rest: unknown[]) => {
+          capturedSql.push(query.sql);
+          return origPrepare(query, ...rest);
+        };
+        return cb(tx);
+      }, cfg as never)) as typeof testApp.db.transaction;
+
+    try {
+      const putRes = await request(server)
+        .put(`/api/v1/equipment/${eqHcmId}`)
+        .set('Cookie', eqManagerHn.cookie)
+        .set('X-CSRF-Token', eqManagerHn.csrfToken)
+        .send({
+          serial_no: 'SN-SCOPE-HCM',
+          equipment_type: 'I60XL',
+          customer_id: customerId,
+          station_id: stationHnId,
+          equipment_status: 'IN_USE',
+        });
+      expect(putRes.status).toBe(404);
+
+      const contactsRes = await request(server)
+        .put(`/api/v1/equipment/${eqHcmId}/contacts`)
+        .set('Cookie', coordHn.cookie)
+        .set('X-CSRF-Token', coordHn.csrfToken)
+        .send({ contact_ids: [contactId] });
+      expect(contactsRes.status).toBe(404);
+    } finally {
+      testApp.db.transaction = origTransaction;
+    }
+
+    const forUpdateQueries = capturedSql.filter(
+      (q) => /from\s+"equipment"/i.test(q) && /for\s+update/i.test(q),
+    );
+    expect(forUpdateQueries.length).toBe(2);
+    for (const q of forUpdateQueries) {
+      expect(q).toMatch(/"station_id"\s+in\s*\(/i);
+    }
+  });
+
+  it.skipIf(!process.env['TEST_DATABASE_URL'])(
+    'Fix 7 (PostgreSQL): out-of-scope PUT returns 404 without waiting on a concurrent FOR UPDATE lock',
+    async () => {
+      const server = testApp.app.getHttpServer();
+
+      let releaseLock!: () => void;
+      const lockHeld = new Promise<void>((resolve) => {
+        releaseLock = resolve;
+      });
+      let lockAcquired!: () => void;
+      const acquiredPromise = new Promise<void>((resolve) => {
+        lockAcquired = resolve;
+      });
+
+      const holderPromise = testApp.db.transaction(async (tx) => {
+        await tx
+          .select({ id: equipment.id })
+          .from(equipment)
+          .where(eq(equipment.id, eqHcmId))
+          .for('update');
+        lockAcquired();
+        await lockHeld;
+      });
+
+      await acquiredPromise;
+      try {
+        // Set a short lock timeout wouldn't even trigger because station_id predicate excludes the locked row.
+        const start = Date.now();
+        const res = await request(server)
+          .put(`/api/v1/equipment/${eqHcmId}`)
+          .set('Cookie', eqManagerHn.cookie)
+          .set('X-CSRF-Token', eqManagerHn.csrfToken)
+          .send({
+            serial_no: 'SN-SCOPE-HCM',
+            equipment_type: 'I60XL',
+            customer_id: customerId,
+            station_id: stationHnId,
+            equipment_status: 'IN_USE',
+          });
+        expect(res.status).toBe(404);
+        expect(Date.now() - start).toBeLessThan(2000);
+
+        const resContacts = await request(server)
+          .put(`/api/v1/equipment/${eqHcmId}/contacts`)
+          .set('Cookie', coordHn.cookie)
+          .set('X-CSRF-Token', coordHn.csrfToken)
+          .send({ contact_ids: [contactId] });
+        expect(resContacts.status).toBe(404);
+        // Ensure sql import is used for typecheck cleanliness
+        expect(sql`1`).toBeDefined();
+      } finally {
+        releaseLock();
+        await holderPromise;
+      }
+    },
+  );
 });

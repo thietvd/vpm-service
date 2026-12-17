@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { decryptSecret, encryptSecret } from '../src/common/crypto.js';
+import { decryptSecret, encryptSecret, loadDataKeyRing } from '../src/common/crypto.js';
+import { loadEnv } from '../src/config/env.js';
 
 function makeKeyBase64(): string {
   return randomBytes(32).toString('base64');
@@ -103,12 +104,27 @@ describe('crypto (AES-256-GCM secret encryption per K8)', () => {
     expect(decryptSecret(encWithKey2)).toBe('rotated-secret-2');
   });
 
-  it('auto-generates an in-memory key in test/development when DATA_KEYS is unset', () => {
+  it('uses a single process-wide ephemeral key ring across loadEnv/loadDataKeyRing and default encrypt/decrypt', () => {
     delete process.env['DATA_KEYS'];
     delete process.env['DATA_KEY_CURRENT'];
     process.env['NODE_ENV'] = 'test';
 
-    const enc = encryptSecret('ephemeral-dev-secret');
-    expect(decryptSecret(enc)).toBe('ephemeral-dev-secret');
+    const ringFromLoader = loadDataKeyRing({}, false);
+    const envRing = loadEnv({ NODE_ENV: 'test' });
+    expect(ringFromLoader.currentKeyId).toBe(envRing.dataKeyCurrent);
+    expect(ringFromLoader.keys.get(1)?.equals(envRing.dataKeys.get(1)!)).toBe(true);
+
+    // Encrypt via loadDataKeyRing path, decrypt via default getDefaultKeyRing path
+    const encFromLoader = encryptSecret('ephemeral-loader-to-default', ringFromLoader);
+    expect(decryptSecret(encFromLoader)).toBe('ephemeral-loader-to-default');
+
+    // Encrypt via default getDefaultKeyRing path, decrypt via loadEnv ring path
+    const encFromDefault = encryptSecret('ephemeral-default-to-loader');
+    expect(
+      decryptSecret(encFromDefault, {
+        keys: envRing.dataKeys,
+        currentKeyId: envRing.dataKeyCurrent,
+      }),
+    ).toBe('ephemeral-default-to-loader');
   });
 });

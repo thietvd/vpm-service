@@ -1,4 +1,4 @@
-import type { EquipmentLookupResponse } from '@vpm/shared';
+import { LOOKUP_MAX_ITEMS, type EquipmentLookupResponse } from '@vpm/shared';
 import { asc } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -173,6 +173,50 @@ describe('M3 Equipment Lookup (e2e + service)', { timeout: 20_000 }, () => {
       station_id: stationHcmId,
       equipment_status: 'IN_USE',
     });
+
+    // 7. Leading single quote and Unicode NFC values (Fix 3)
+    await createEq({
+      serial_no: "'SN-Q-001",
+      terminal_no: "'00777",
+      equipment_type: 'I60XL',
+      customer_id: customerAId,
+      station_id: stationHnId,
+      equipment_status: 'IN_USE',
+    });
+    await createEq({
+      serial_no: 'MÁY-01'.normalize('NFC'),
+      terminal_no: 'MÃ-001'.normalize('NFC'),
+      equipment_type: 'I60XL',
+      customer_id: customerAId,
+      station_id: stationHnId,
+      equipment_status: 'IN_USE',
+    });
+
+    // 8. Three machines sharing the same terminal_no in the SAME customer (Fix 8 & Fix 9)
+    await createEq({
+      serial_no: 'SN-SAME-C',
+      terminal_no: '00555',
+      equipment_type: 'I60XL',
+      customer_id: customerAId,
+      station_id: stationHnId,
+      equipment_status: 'IN_USE',
+    });
+    await createEq({
+      serial_no: 'SN-SAME-A',
+      terminal_no: '00555',
+      equipment_type: 'I60XL',
+      customer_id: customerAId,
+      station_id: stationHnId,
+      equipment_status: 'IN_USE',
+    });
+    await createEq({
+      serial_no: 'SN-SAME-B',
+      terminal_no: '00555',
+      equipment_type: 'I60XL',
+      customer_id: customerAId,
+      station_id: stationHnId,
+      equipment_status: 'IN_USE',
+    });
   });
 
   afterAll(async () => {
@@ -315,5 +359,84 @@ describe('M3 Equipment Lookup (e2e + service)', { timeout: 20_000 }, () => {
       serial_no: 'SN-LK-HCM',
       station: { id: stationHcmId, name: 'HCM Lookup' },
     });
+  });
+
+  it('normalizes lookup code via normalizeText (leading quote, NFD->NFC) while preserving case and leading zeros (Fix 3 & Fix 9)', async () => {
+    const server = testApp.app.getHttpServer();
+
+    // Leading single quote stripped identically to save (both S/N and Terminal No.)
+    const snQuote = await request(server)
+      .get(`/api/v1/equipment/lookup?no_type=1&code=${encodeURIComponent("'SN-Q-001")}`)
+      .set('Cookie', coordUser.cookie);
+    expect(snQuote.status).toBe(200);
+    expect(snQuote.body).toMatchObject({
+      result: 'TIM_THAY',
+      items: [{ serial_no: 'SN-Q-001' }],
+    });
+
+    const termQuote = await request(server)
+      .get(`/api/v1/equipment/lookup?no_type=2&code=${encodeURIComponent("'00777")}`)
+      .set('Cookie', coordUser.cookie);
+    expect(termQuote.status).toBe(200);
+    expect(termQuote.body).toMatchObject({
+      result: 'TIM_THAY',
+      items: [{ terminal_no: '00777' }],
+    });
+
+    // NFD Unicode normalized to NFC matches saved NFC values (both S/N and Terminal No.)
+    const snNfd = await request(server)
+      .get(
+        `/api/v1/equipment/lookup?no_type=1&code=${encodeURIComponent('MÁY-01'.normalize('NFD'))}`,
+      )
+      .set('Cookie', coordUser.cookie);
+    expect(snNfd.status).toBe(200);
+    expect(snNfd.body).toMatchObject({
+      result: 'TIM_THAY',
+      items: [{ serial_no: 'MÁY-01'.normalize('NFC') }],
+    });
+
+    const termNfd = await request(server)
+      .get(
+        `/api/v1/equipment/lookup?no_type=2&code=${encodeURIComponent('MÃ-001'.normalize('NFD'))}`,
+      )
+      .set('Cookie', coordUser.cookie);
+    expect(termNfd.status).toBe(200);
+    expect(termNfd.body).toMatchObject({
+      result: 'TIM_THAY',
+      items: [{ terminal_no: 'MÃ-001'.normalize('NFC') }],
+    });
+
+    // Case-sensitive exact match: wrong case -> KHONG_TIM_THAY (both S/N and Terminal No.)
+    const snWrongCase = await request(server)
+      .get('/api/v1/equipment/lookup?no_type=1&code=sn-q-001')
+      .set('Cookie', coordUser.cookie);
+    expect(snWrongCase.status).toBe(200);
+    expect(snWrongCase.body).toEqual({ result: 'KHONG_TIM_THAY', items: [] });
+
+    const termWrongCase = await request(server)
+      .get(`/api/v1/equipment/lookup?no_type=2&code=${encodeURIComponent('mã-001')}`)
+      .set('Cookie', coordUser.cookie);
+    expect(termWrongCase.status).toBe(200);
+    expect(termWrongCase.body).toEqual({ result: 'KHONG_TIM_THAY', items: [] });
+  });
+
+  it('handles multiple machines with same terminal_no in same customer and enforces LOOKUP_MAX_ITEMS limit sorted by serial_no (Fix 8 & Fix 9)', async () => {
+    const server = testApp.app.getHttpServer();
+    expect(LOOKUP_MAX_ITEMS).toBe(50);
+
+    // Same customer with 3 matching machines -> NHIEU_KET_QUA ordered by serial_no
+    const apiRes = await request(server)
+      .get('/api/v1/equipment/lookup?no_type=2&code=00555')
+      .set('Cookie', coordUser.cookie);
+    expect(apiRes.status).toBe(200);
+    const apiBody = apiRes.body as EquipmentLookupResponse;
+    expect(apiBody.result).toBe('NHIEU_KET_QUA');
+    expect(apiBody.items.map((i) => i.serial_no)).toEqual(['SN-SAME-A', 'SN-SAME-B', 'SN-SAME-C']);
+
+    // Override maxItems = 2 with 3 machines -> NHIEU_KET_QUA capped at 2 items sorted by serial_no
+    const capped = await lookupService.lookup(2, '00555', undefined, 2);
+    expect(capped.result).toBe('NHIEU_KET_QUA');
+    expect(capped.items).toHaveLength(2);
+    expect(capped.items.map((i) => i.serial_no)).toEqual(['SN-SAME-A', 'SN-SAME-B']);
   });
 });
