@@ -1,6 +1,6 @@
 import type { MulterOptions } from '@nestjs/platform-express/multer/interfaces/multer-options.interface.js';
 import { EXCEL_IMPORT_MODES, type ExcelImportMode } from '@vpm/shared';
-import { memoryStorage } from 'multer';
+import type {} from 'multer';
 import { z } from 'zod';
 import { ApiError } from '../errors.js';
 
@@ -8,26 +8,23 @@ export const EXCEL_MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
 
 const XLSX_MAGIC_BYTES = [0x50, 0x4b, 0x03, 0x04] as const;
 
+// Omitting `storage` uses Multer's default in-memory storage (Buffer on `file.buffer`).
 export const EXCEL_UPLOAD_MULTER_OPTIONS: MulterOptions = {
-  storage: memoryStorage(),
   limits: {
     fileSize: EXCEL_MAX_FILE_SIZE_BYTES,
     files: 1,
   },
 };
 
-const multipartBooleanSchema = z.preprocess(
-  (val) => {
-    if (val === 'true' || val === true) {
-      return true;
-    }
-    if (val === 'false' || val === false) {
-      return false;
-    }
-    return val;
-  },
-  z.boolean(),
-);
+const multipartBooleanSchema = z.preprocess((val) => {
+  if (val === 'true' || val === true) {
+    return true;
+  }
+  if (val === 'false' || val === false) {
+    return false;
+  }
+  return val;
+}, z.boolean());
 
 export const baseImportFormSchema = z.strictObject({
   mode: z.enum(EXCEL_IMPORT_MODES),

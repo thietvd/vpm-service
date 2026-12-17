@@ -1,0 +1,1416 @@
+import type { ImportResult } from '@vpm/shared';
+import { asc, eq, gt, sql } from 'drizzle-orm';
+import request from 'supertest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import writeXlsxFile, { type Row } from 'write-excel-file/node';
+import { auditLog, catalogs, roles } from '../../src/modules/m1-platform/schema.js';
+import { BranchesService } from '../../src/modules/m2-customers/branches.service.js';
+import { branches, contacts, customers } from '../../src/modules/m2-customers/schema.js';
+import { EquipmentService } from '../../src/modules/m3-equipment/equipment.service.js';
+import { equipment, equipmentContacts } from '../../src/modules/m3-equipment/schema.js';
+import { slaLevels } from '../../src/modules/m4-sla-config/schema.js';
+import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
+import { createTestApp, type TestApp } from '../helpers/test-app.js';
+
+async function buildXlsx(headers: string[], dataRows: Row[]): Promise<Buffer> {
+  const headerRow: Row = headers.map((h) => ({ value: h, type: String }));
+  return writeXlsxFile([headerRow, ...dataRows]).toBuffer();
+}
+
+function textCell(
+  v: string | null,
+): { value: string; type: StringConstructor; format: '@' } | null {
+  return v === null ? null : { value: v, type: String, format: '@' };
+}
+
+function strCell(v: string | null): { value: string; type: StringConstructor } | null {
+  return v === null ? null : { value: v, type: String };
+}
+
+async function getMaxAuditId(testApp: TestApp): Promise<number> {
+  const [row] = await testApp.db
+    .select({ maxId: sql<number>`COALESCE(MAX(${auditLog.id}), 0)::int` })
+    .from(auditLog);
+  return row?.maxId ?? 0;
+}
+
+async function getAuditAfter(testApp: TestApp, afterId: number) {
+  return testApp.db
+    .select({
+      entity: auditLog.entity,
+      entity_id: auditLog.entity_id,
+      field: auditLog.field,
+      old_value: auditLog.old_value,
+      new_value: auditLog.new_value,
+    })
+    .from(auditLog)
+    .where(gt(auditLog.id, afterId))
+    .orderBy(asc(auditLog.id));
+}
+
+async function countRows(testApp: TestApp) {
+  const [eqCount] = await testApp.db.select({ c: sql<number>`COUNT(*)::int` }).from(equipment);
+  const [brCount] = await testApp.db.select({ c: sql<number>`COUNT(*)::int` }).from(branches);
+  const maxAuditId = await getMaxAuditId(testApp);
+  return {
+    equipment: eqCount?.c ?? 0,
+    branches: brCount?.c ?? 0,
+    maxAuditId,
+  };
+}
+
+interface BaseFixtures {
+  testApp: TestApp;
+  admin: LoggedInTestUser;
+  coord: LoggedInTestUser;
+  hnId: number;
+  hcmId: number;
+  custAId: number;
+  custBId: number;
+}
+
+async function setupBase(): Promise<BaseFixtures> {
+  const testApp = await createTestApp();
+  const server = testApp.app.getHttpServer();
+
+  const hn = await insertTestStation(testApp.db, { name: 'HN', type: 'OPT' });
+  const hcm = await insertTestStation(testApp.db, { name: 'HCM', type: 'OPT' });
+
+  const admin = await createAndLoginUser(testApp.db, server, {
+    username: 'imp.eq.admin',
+    full_name: 'Admin Import Eq',
+    all_stations: true,
+    roleCodes: ['ADMIN'],
+  });
+  const coord = await createAndLoginUser(testApp.db, server, {
+    username: 'imp.eq.coord',
+    full_name: 'Coord Import Eq',
+    roleCodes: ['COORD'],
+    stationIds: [hn.id],
+  });
+
+  const [custA] = await testApp.db
+    .insert(customers)
+    .values({ name: 'KH A', register_address: '10 Duong A' })
+    .returning();
+  const [custB] = await testApp.db
+    .insert(customers)
+    .values({ name: 'KH B', register_address: '20 Duong B' })
+    .returning();
+
+  return {
+    testApp,
+    admin,
+    coord,
+    hnId: hn.id,
+    hcmId: hcm.id,
+    custAId: custA!.id,
+    custBId: custB!.id,
+  };
+}
+
+async function postEquipmentImport(
+  testApp: TestApp,
+  user: LoggedInTestUser,
+  fileBuf: Buffer,
+  opts: {
+    filename?: string;
+    mode?: string;
+    dry_run?: string;
+    create_missing_branches?: string;
+    clientHeader?: string;
+  } = {},
+) {
+  const req = request(testApp.app.getHttpServer())
+    .post('/api/v1/equipment/import')
+    .set('Cookie', user.cookie)
+    .set('X-CSRF-Token', user.csrfToken);
+
+  if (opts.clientHeader) {
+    req.set('X-VPM-Client', opts.clientHeader);
+  }
+  if (opts.mode !== undefined) {
+    req.field('mode', opts.mode);
+  }
+  if (opts.dry_run !== undefined) {
+    req.field('dry_run', opts.dry_run);
+  }
+  if (opts.create_missing_branches !== undefined) {
+    req.field('create_missing_branches', opts.create_missing_branches);
+  }
+
+  return req.attach('file', fileBuf, opts.filename ?? 'equipment.xlsx');
+}
+
+describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
+  let activeApp: TestApp | null = null;
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    if (activeApp) {
+      await activeApp.close();
+      activeApp = null;
+    }
+  });
+
+  it('rejects renamed CSV, >20000 rows, invalid mode (400 VALIDATION_FAILED), and 11 MB file (413 PAYLOAD_TOO_LARGE)', async () => {
+    const f = await setupBase();
+    activeApp = f.testApp;
+    const before = await countRows(f.testApp);
+
+    // 1. CSV renamed to .xlsx -> 400
+    const csvRes = await postEquipmentImport(
+      f.testApp,
+      f.admin,
+      Buffer.from('serial_no,customer_name,station_name\nM1,KH A,HN\n'),
+      { filename: 'fake.xlsx', mode: 'VALID_ONLY', dry_run: 'false' },
+    );
+    expect(csvRes.status).toBe(400);
+    expect((csvRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+
+    // 2. mode=OTHER -> 400
+    const validBuf = await buildXlsx(
+      ['serial_no', 'customer_name', 'station_name', 'equipment_type'],
+      [[textCell('M1'), strCell('KH A'), strCell('HN'), strCell('I60XL')]],
+    );
+    const badModeRes = await postEquipmentImport(f.testApp, f.admin, validBuf, {
+      mode: 'OTHER',
+      dry_run: 'false',
+    });
+    expect(badModeRes.status).toBe(400);
+    expect((badModeRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+
+    // 3. 20,001 rows under 10 MB -> 400 VALIDATION_FAILED
+    const manyRows: Row[] = Array.from({ length: 20_001 }, (_, idx) => [
+      { value: `S${idx}`, type: String },
+      { value: 'KH A', type: String },
+      { value: 'HN', type: String },
+    ]);
+    const bigRowsBuf = await buildXlsx(['serial_no', 'customer_name', 'station_name'], manyRows);
+    expect(bigRowsBuf.length).toBeLessThan(10 * 1024 * 1024);
+    const tooManyRowsRes = await postEquipmentImport(f.testApp, f.admin, bigRowsBuf, {
+      mode: 'VALID_ONLY',
+      dry_run: 'false',
+    });
+    expect(tooManyRowsRes.status).toBe(400);
+    expect((tooManyRowsRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
+
+    // 4. 11 MB file -> 413 PAYLOAD_TOO_LARGE
+    const elevenMb = Buffer.alloc(11 * 1024 * 1024, 0x41);
+    elevenMb[0] = 0x50;
+    elevenMb[1] = 0x4b;
+    elevenMb[2] = 0x03;
+    elevenMb[3] = 0x04;
+    const largeRes = await postEquipmentImport(f.testApp, f.admin, elevenMb, {
+      mode: 'VALID_ONLY',
+      dry_run: 'false',
+    });
+    expect(largeRes.status).toBe(413);
+    expect((largeRes.body as { code: string }).code).toBe('PAYLOAD_TOO_LARGE');
+
+    expect(await countRows(f.testApp)).toEqual(before);
+  });
+
+  it('enforces equipment.manage, customer.manage for create_missing_branches, and sensitive field permissions (incl. APP source)', async () => {
+    const f = await setupBase();
+    activeApp = f.testApp;
+    const server = f.testApp.app.getHttpServer();
+
+    await f.testApp.db.insert(branches).values({
+      customer_id: f.custAId,
+      name: 'CN Cũ',
+      type: 'ONSITE',
+    });
+
+    // COORD -> 403 FORBIDDEN
+    const fileOldBranch = await buildXlsx(
+      ['serial_no', 'customer_name', 'station_name', 'equipment_type', 'branch_name'],
+      [[textCell('M-PERM-1'), strCell('KH A'), strCell('HN'), strCell('I60XL'), strCell('CN Cũ')]],
+    );
+    const coordRes = await postEquipmentImport(f.testApp, f.coord, fileOldBranch, {
+      mode: 'VALID_ONLY',
+      dry_run: 'false',
+    });
+    expect(coordRes.status).toBe(403);
+    expect((coordRes.body as { code: string }).code).toBe('FORBIDDEN');
+
+    // Create custom role with ONLY equipment.manage
+    const createRoleRes = await request(server)
+      .post('/api/v1/roles')
+      .set('Cookie', f.admin.cookie)
+      .set('X-CSRF-Token', f.admin.csrfToken)
+      .send({
+        code: 'EQ_IMPORTER',
+        name_vi: 'Nhập thiết bị',
+        name_en: 'Equipment Importer',
+        permissions: ['equipment.manage'],
+      });
+    expect(createRoleRes.status).toBe(201);
+    const customRoleId = (createRoleRes.body as { id: number }).id;
+
+    const importer = await createAndLoginUser(f.testApp.db, server, {
+      username: 'imp.custom.hn',
+      full_name: 'Importer HN',
+      roleCodes: ['EQ_IMPORTER'],
+      stationIds: [f.hnId],
+    });
+
+    // Omit create_missing_branches -> succeeds
+    const omitRes = await postEquipmentImport(f.testApp, importer, fileOldBranch, {
+      mode: 'VALID_ONLY',
+      dry_run: 'false',
+    });
+    expect(omitRes.status).toBe(200);
+    expect((omitRes.body as ImportResult).created).toBe(1);
+
+    // Send create_missing_branches=false -> succeeds
+    const falseRes = await postEquipmentImport(f.testApp, importer, fileOldBranch, {
+      mode: 'VALID_ONLY',
+      dry_run: 'true',
+      create_missing_branches: 'false',
+    });
+    expect(falseRes.status).toBe(200);
+    expect((falseRes.body as ImportResult).valid_rows).toBe(1);
+
+    // Send create_missing_branches=true without customer.manage -> 403 on BOTH dry_run and real (even though CN Cũ exists!)
+    for (const dryRun of ['true', 'false']) {
+      const forbiddenCreateBranch = await postEquipmentImport(f.testApp, importer, fileOldBranch, {
+        mode: 'VALID_ONLY',
+        dry_run: dryRun,
+        create_missing_branches: 'true',
+      });
+      expect(forbiddenCreateBranch.status).toBe(403);
+      expect((forbiddenCreateBranch.body as { code: string }).code).toBe('FORBIDDEN');
+    }
+
+    // Sensitive column (even empty cell!) without equipment.view_sensitive -> 403 on BOTH dry_run and real
+    const fileWithBlankPrice = await buildXlsx(
+      ['serial_no', 'customer_name', 'station_name', 'equipment_type', 'sales_price'],
+      [[textCell('M-PRICE-1'), strCell('KH A'), strCell('HN'), strCell('I60XL'), null]],
+    );
+    const fileWithBlankBios = await buildXlsx(
+      ['serial_no', 'customer_name', 'station_name', 'equipment_type', 'bios_password'],
+      [[textCell('M-BIOS-1'), strCell('KH A'), strCell('HN'), strCell('I60XL'), null]],
+    );
+    for (const buf of [fileWithBlankPrice, fileWithBlankBios]) {
+      for (const dryRun of ['true', 'false']) {
+        const res = await postEquipmentImport(f.testApp, importer, buf, {
+          mode: 'VALID_ONLY',
+          dry_run: dryRun,
+        });
+        expect(res.status).toBe(403);
+        expect((res.body as { code: string }).code).toBe('FORBIDDEN');
+
+        // ADMIN via APP source also gets 403 on sensitive columns!
+        const appRes = await postEquipmentImport(f.testApp, f.admin, buf, {
+          mode: 'VALID_ONLY',
+          dry_run: dryRun,
+          clientHeader: 'app',
+        });
+        expect(appRes.status).toBe(403);
+        expect((appRes.body as { code: string }).code).toBe('FORBIDDEN');
+      }
+    }
+
+    // Grant customer.manage to EQ_IMPORTER -> now dry_run and real import with CN Mới both succeed!
+    const updateRoleRes = await request(server)
+      .put(`/api/v1/roles/${customRoleId}`)
+      .set('Cookie', f.admin.cookie)
+      .set('X-CSRF-Token', f.admin.csrfToken)
+      .send({
+        name_vi: 'Nhập thiết bị',
+        name_en: 'Equipment Importer',
+        permissions: ['equipment.manage', 'customer.manage'],
+      });
+    expect(updateRoleRes.status).toBe(200);
+
+    const fileNewBranch = await buildXlsx(
+      ['serial_no', 'customer_name', 'station_name', 'equipment_type', 'branch_name'],
+      [[textCell('M-PERM-2'), strCell('KH A'), strCell('HN'), strCell('I60XL'), strCell('CN Mới')]],
+    );
+
+    const beforeDry = await countRows(f.testApp);
+    const dryNewRes = await postEquipmentImport(f.testApp, importer, fileNewBranch, {
+      mode: 'VALID_ONLY',
+      dry_run: 'true',
+      create_missing_branches: 'true',
+    });
+    expect(dryNewRes.status).toBe(200);
+    expect(dryNewRes.body).toEqual({
+      total_rows: 1,
+      valid_rows: 1,
+      imported_rows: 0,
+      created: 0,
+      updated: 0,
+      branches_created: [{ customer_name: 'KH A', branch_name: 'CN Mới' }],
+      errors: [],
+      warnings: [],
+    });
+    expect(await countRows(f.testApp)).toEqual(beforeDry);
+
+    const realNewRes = await postEquipmentImport(f.testApp, importer, fileNewBranch, {
+      mode: 'VALID_ONLY',
+      dry_run: 'false',
+      create_missing_branches: 'true',
+    });
+    expect(realNewRes.status).toBe(200);
+    expect(realNewRes.body).toEqual({
+      total_rows: 1,
+      valid_rows: 1,
+      imported_rows: 1,
+      created: 1,
+      updated: 0,
+      branches_created: [{ customer_name: 'KH A', branch_name: 'CN Mới' }],
+      errors: [],
+      warnings: [],
+    });
+    // Ensure role table still intact
+    expect((await f.testApp.db.select().from(roles)).length).toBeGreaterThan(0);
+  });
+
+  it('handles nullable fields, blank branch_name on create/update, update preservation, single-pass normalize, and bios/price limits', async () => {
+    const f = await setupBase();
+    activeApp = f.testApp;
+    const server = f.testApp.app.getHttpServer();
+
+    const [oldBranch] = await f.testApp.db
+      .insert(branches)
+      .values({ customer_id: f.custAId, name: 'CN Cũ', type: 'ONSITE' })
+      .returning();
+
+    // 1. New M1: empty status & SLA, branch_name = "  '' ", branch_type = 'XYZ' -> NULLs, no branch created
+    const createNullsBuf = await buildXlsx(
+      [
+        'serial_no',
+        'customer_name',
+        'station_name',
+        'equipment_type',
+        'equipment_status',
+        'sla_level_name',
+        'branch_name',
+        'branch_type',
+      ],
+      [
+        [
+          textCell('M1'),
+          strCell('KH A'),
+          strCell('HN'),
+          strCell('I60XL'),
+          null,
+          null,
+          strCell("  '' "),
+          strCell('XYZ'),
+        ],
+      ],
+    );
+    const res1 = await postEquipmentImport(f.testApp, f.admin, createNullsBuf, {
+      mode: 'VALID_ONLY',
+      dry_run: 'false',
+      create_missing_branches: 'true',
+    });
+    expect(res1.status).toBe(200);
+    expect(res1.body).toMatchObject({
+      total_rows: 1,
+      valid_rows: 1,
+      imported_rows: 1,
+      created: 1,
+      updated: 0,
+      branches_created: [],
+      errors: [],
+      warnings: [],
+    });
+
+    const [m1] = await f.testApp.db.select().from(equipment).where(eq(equipment.serial_no, 'M1'));
+    expect(m1?.equipment_status).toBeNull();
+    expect(m1?.branch_id).toBeNull();
+    expect(m1?.sla_level_id).toBeNull();
+
+    // Attach CN Cũ + model 'A' + status IN_USE to M1 via DB update, then test blank branch_name & update preservation
+    await f.testApp.db
+      .update(equipment)
+      .set({ branch_id: oldBranch!.id, model: 'A', equipment_status: 'IN_USE' })
+      .where(eq(equipment.id, m1!.id));
+
+    const auditBeforeUpdate = await getMaxAuditId(f.testApp);
+    const updateBuf = await buildXlsx(
+      ['serial_no', 'customer_name', 'station_name', 'branch_name', 'model', 'equipment_status'],
+      [[textCell('M1'), strCell('KH A'), strCell('HN'), strCell('   '), null, strCell('3')]],
+    );
+    const res2 = await postEquipmentImport(f.testApp, f.admin, updateBuf, {
+      mode: 'VALID_ONLY',
+      dry_run: 'false',
+      create_missing_branches: 'true',
+    });
+    expect(res2.status).toBe(200);
+    expect(res2.body).toEqual({
+      total_rows: 1,
+      valid_rows: 1,
+      imported_rows: 1,
+      created: 0,
+      updated: 1,
+      branches_created: [],
+      errors: [],
+      warnings: [],
+    });
+
+    const [m1After] = await f.testApp.db.select().from(equipment).where(eq(equipment.id, m1!.id));
+    expect(m1After?.branch_id).toBe(oldBranch!.id);
+    expect(m1After?.model).toBe('A');
+    expect(m1After?.equipment_status).toBe('SUSPENDED_SERVICE');
+    // Trap 1: exact full audit_log diff array (NO branch_id change!)
+    expect(await getAuditAfter(f.testApp, auditBeforeUpdate)).toEqual([
+      {
+        entity: 'equipment',
+        entity_id: String(m1!.id),
+        field: 'equipment_status',
+        old_value: 'IN_USE',
+        new_value: 'SUSPENDED_SERVICE',
+      },
+    ]);
+
+    // 2. Single-pass normalizeText ("' 'SN01" -> "'SN01"), verbatim bios_password, and Task 7 limits (price >= 0, BIOS <= 256)
+    const secretBios = " 'SecBios#123 ";
+    const tooLongBios = 'X'.repeat(257);
+    const sensitiveBuf = await buildXlsx(
+      [
+        'serial_no',
+        'customer_name',
+        'station_name',
+        'equipment_type',
+        'bios_password',
+        'sales_price',
+      ],
+      [
+        [
+          textCell("' 'SN01"),
+          strCell('KH A'),
+          strCell('HN'),
+          strCell('I60XL'),
+          strCell(secretBios),
+          strCell('1500.5'),
+        ],
+        [
+          textCell('SN-BAD-LIMIT'),
+          strCell('KH A'),
+          strCell('HN'),
+          strCell('I60XL'),
+          strCell(tooLongBios),
+          strCell('-5'),
+        ],
+      ],
+    );
+    const auditBeforeSens = await getMaxAuditId(f.testApp);
+    const sensRes = await postEquipmentImport(f.testApp, f.admin, sensitiveBuf, {
+      mode: 'VALID_ONLY',
+      dry_run: 'false',
+    });
+    expect(sensRes.status).toBe(200);
+    const sensBody = sensRes.body as ImportResult;
+    expect(sensBody.total_rows).toBe(2);
+    expect(sensBody.valid_rows).toBe(1);
+    expect(sensBody.imported_rows).toBe(1);
+    expect(sensBody.created).toBe(1);
+    expect(sensBody.errors).toEqual([
+      expect.objectContaining({ row: 3, column: 'bios_password', code: 'VALIDATION_FAILED' }),
+      expect.objectContaining({ row: 3, column: 'sales_price', code: 'VALIDATION_FAILED' }),
+    ]);
+    // Ensure secret BIOS values NEVER appear in response or audit_log
+    expect(JSON.stringify(sensBody)).not.toContain(secretBios);
+    expect(JSON.stringify(sensBody)).not.toContain(tooLongBios);
+
+    const [sn01] = await f.testApp.db
+      .select()
+      .from(equipment)
+      .where(eq(equipment.serial_no, "'SN01"));
+    expect(sn01).toBeDefined();
+    expect(sn01?.sales_price).toBe(1500.5);
+
+    const biosGetRes = await request(server)
+      .get(`/api/v1/equipment/${sn01!.id}/bios-password`)
+      .set('Cookie', f.admin.cookie);
+    expect(biosGetRes.status).toBe(200);
+    expect((biosGetRes.body as { bios_password: string }).bios_password).toBe(secretBios);
+
+    const sensAudit = await getAuditAfter(f.testApp, auditBeforeSens);
+    expect(JSON.stringify(sensAudit)).not.toContain(secretBios);
+    expect(sensAudit.find((a) => a.field === 'bios_password_enc')?.new_value).toBe('***');
+  });
+
+  it('validates missing equipment_type on create, >200 char branch_name, duplicate S/N in file, missing customer, scope, SLA, and Task 7 cross-entity rules', async () => {
+    const f = await setupBase();
+    activeApp = f.testApp;
+    const server = f.testApp.app.getHttpServer();
+
+    // 1. Create M1 missing equipment_type + M2 with 201-char branch_name
+    const before1 = await countRows(f.testApp);
+    const badCreateBuf = await buildXlsx(
+      ['serial_no', 'customer_name', 'station_name', 'equipment_type', 'branch_name'],
+      [
+        [textCell('M1'), strCell('KH A'), strCell('HN'), null, null],
+        [
+          textCell('M2'),
+          strCell('KH A'),
+          strCell('HN'),
+          strCell('I60XL'),
+          strCell('B'.repeat(201)),
+        ],
+      ],
+    );
+    const res1 = await postEquipmentImport(f.testApp, f.admin, badCreateBuf, {
+      mode: 'VALID_ONLY',
+      dry_run: 'false',
+      create_missing_branches: 'true',
+    });
+    expect(res1.status).toBe(200);
+    expect(res1.body).toMatchObject({
+      total_rows: 2,
+      valid_rows: 0,
+      imported_rows: 0,
+      created: 0,
+      updated: 0,
+      branches_created: [],
+    });
+    expect((res1.body as ImportResult).errors).toEqual([
+      expect.objectContaining({ row: 2, column: 'equipment_type', code: 'VALIDATION_FAILED' }),
+      expect.objectContaining({ row: 3, column: 'branch_name', code: 'VALIDATION_FAILED' }),
+    ]);
+    expect(await countRows(f.testApp)).toEqual(before1);
+
+    // 2. Duplicate S/N in file (rows 2 & 3) + unknown customer (row 4)
+    const dupBuf = await buildXlsx(
+      ['serial_no', 'customer_name', 'station_name', 'equipment_type'],
+      [
+        [textCell('M1'), strCell('KH A'), strCell('HN'), strCell('I60XL')],
+        [textCell(" 'M1 "), strCell('KH A'), strCell('HN'), strCell('I60XL')],
+        [textCell('M3'), strCell('KH X'), strCell('HN'), strCell('I60XL')],
+      ],
+    );
+    const res2 = await postEquipmentImport(f.testApp, f.admin, dupBuf, {
+      mode: 'VALID_ONLY',
+      dry_run: 'false',
+    });
+    expect(res2.status).toBe(200);
+    expect((res2.body as ImportResult).errors).toEqual([
+      expect.objectContaining({ row: 2, column: 'serial_no', code: 'DUPLICATE_IN_FILE' }),
+      expect.objectContaining({ row: 3, column: 'serial_no', code: 'DUPLICATE_IN_FILE' }),
+      expect.objectContaining({ row: 4, column: 'customer_name', code: 'REF_NOT_FOUND' }),
+    ]);
+    expect(await countRows(f.testApp)).toEqual(before1);
+
+    // 3. Scope (HN manager importing HCM machine / moving HN machine to HCM) + inactive SLA S1 + existing inactive SLA + EQUIPMENT_HAS_CONTACTS + BRANCH_NOT_OF_CUSTOMER
+    const [inactiveSla] = await f.testApp.db
+      .insert(slaLevels)
+      .values({ name: 'S1', active: false })
+      .returning();
+
+    const [brA] = await f.testApp.db
+      .insert(branches)
+      .values({ customer_id: f.custAId, name: 'BrA', type: 'ONSITE' })
+      .returning();
+
+    const [eqHcm] = await f.testApp.db
+      .insert(equipment)
+      .values({
+        serial_no: 'EQ-HCM',
+        equipment_type: 'I60XL',
+        customer_id: f.custAId,
+        station_id: f.hcmId,
+      })
+      .returning();
+    const [eqHn] = await f.testApp.db
+      .insert(equipment)
+      .values({
+        serial_no: 'EQ-HN',
+        equipment_type: 'I60XL',
+        customer_id: f.custAId,
+        station_id: f.hnId,
+        branch_id: brA!.id,
+      })
+      .returning();
+    const [eqWithInactiveSla] = await f.testApp.db
+      .insert(equipment)
+      .values({
+        serial_no: 'EQ-OLD-SLA',
+        equipment_type: 'I60XL',
+        customer_id: f.custAId,
+        station_id: f.hnId,
+        sla_level_id: inactiveSla!.id,
+      })
+      .returning();
+    const [eqWithContact] = await f.testApp.db
+      .insert(equipment)
+      .values({
+        serial_no: 'EQ-CONTACT',
+        equipment_type: 'I60XL',
+        customer_id: f.custAId,
+        station_id: f.hnId,
+      })
+      .returning();
+    const [contactA] = await f.testApp.db
+      .insert(contacts)
+      .values({
+        customer_id: f.custAId,
+        name: 'Contact A',
+        gender: 'MALE',
+        mobile_phone: '0900000111',
+      })
+      .returning();
+    await f.testApp.db
+      .insert(equipmentContacts)
+      .values({ equipment_id: eqWithContact!.id, contact_id: contactA!.id });
+
+    // Create HN-scoped manager with equipment.manage
+    await request(server)
+      .post('/api/v1/roles')
+      .set('Cookie', f.admin.cookie)
+      .set('X-CSRF-Token', f.admin.csrfToken)
+      .send({
+        code: 'HN_EQ_MGR',
+        name_vi: 'QL Thiết bị HN',
+        name_en: 'HN Equipment Manager',
+        permissions: ['equipment.manage'],
+      });
+    const hnMgr = await createAndLoginUser(f.testApp.db, server, {
+      username: 'imp.hn.mgr',
+      full_name: 'HN Manager',
+      roleCodes: ['HN_EQ_MGR'],
+      stationIds: [f.hnId],
+    });
+
+    const beforeScope = await countRows(f.testApp);
+    const [eqWithBrA] = await f.testApp.db
+      .insert(equipment)
+      .values({
+        serial_no: 'EQ-BR-A',
+        equipment_type: 'I60XL',
+        customer_id: f.custAId,
+        station_id: f.hnId,
+        branch_id: brA!.id,
+      })
+      .returning();
+
+    const scopeBufFinal = await buildXlsx(
+      ['serial_no', 'customer_name', 'station_name', 'equipment_type', 'sla_level_name'],
+      [
+        [textCell(eqHcm!.serial_no), strCell('KH A'), strCell('HN'), strCell('I60XL'), null],
+        [textCell(eqHn!.serial_no), strCell('KH A'), strCell('HCM'), strCell('I60XL'), null],
+        [textCell('EQ-NEW-S1'), strCell('KH A'), strCell('HN'), strCell('I60XL'), strCell('S1')],
+        [textCell(eqWithInactiveSla!.serial_no), strCell('KH A'), strCell('HN'), null, null],
+        [textCell(eqWithContact!.serial_no), strCell('KH B'), strCell('HN'), null, null],
+        [textCell(eqWithBrA!.serial_no), strCell('KH B'), strCell('HN'), null, null],
+      ],
+    );
+
+    for (const dryRun of ['true', 'false']) {
+      const res = await postEquipmentImport(f.testApp, hnMgr, scopeBufFinal, {
+        mode: 'VALID_ONLY',
+        dry_run: dryRun,
+      });
+      expect(res.status).toBe(200);
+      expect((res.body as ImportResult).valid_rows).toBe(0);
+      expect((res.body as ImportResult).imported_rows).toBe(0);
+      expect((res.body as ImportResult).errors).toEqual([
+        expect.objectContaining({ row: 2, column: 'serial_no', code: 'OUT_OF_SCOPE' }),
+        expect.objectContaining({ row: 3, column: 'station_name', code: 'OUT_OF_SCOPE' }),
+        expect.objectContaining({ row: 4, column: 'sla_level_name', code: 'SLA_LEVEL_INVALID' }),
+        expect.objectContaining({ row: 5, column: 'sla_level_name', code: 'SLA_LEVEL_INVALID' }),
+        expect.objectContaining({
+          row: 6,
+          column: 'customer_name',
+          code: 'EQUIPMENT_HAS_CONTACTS',
+        }),
+        expect.objectContaining({ row: 7, column: 'branch_name', code: 'BRANCH_NOT_OF_CUSTOMER' }),
+      ]);
+    }
+    expect((await countRows(f.testApp)).maxAuditId).toBe(beforeScope.maxAuditId);
+  });
+
+  it('D52: matches existing customer-scoped branch without warning, detects REF_AMBIGUOUS, creates missing branches per (customer, name), and validates branch_type catalog codes', async () => {
+    const f = await setupBase();
+    activeApp = f.testApp;
+
+    const [brHoiSoA] = await f.testApp.db
+      .insert(branches)
+      .values({ customer_id: f.custAId, name: 'Hội sở', address: 'Addr A', type: 'ONSITE' })
+      .returning();
+    await f.testApp.db
+      .insert(branches)
+      .values({ customer_id: f.custBId, name: 'Hội sở', address: 'Addr B', type: 'OFFSITE' });
+
+    // 1. Existing branch match ignores branch_address & branch_type without warning
+    const matchExistingBuf = await buildXlsx(
+      [
+        'serial_no',
+        'customer_name',
+        'station_name',
+        'equipment_type',
+        'branch_name',
+        'branch_address',
+        'branch_type',
+      ],
+      [
+        [
+          textCell('M-HS-1'),
+          strCell('KH A'),
+          strCell('HN'),
+          strCell('I60XL'),
+          strCell('hội sở'),
+          strCell('B'),
+          strCell('XYZ'),
+        ],
+      ],
+    );
+    const res1 = await postEquipmentImport(f.testApp, f.admin, matchExistingBuf, {
+      mode: 'VALID_ONLY',
+      dry_run: 'false',
+      create_missing_branches: 'true',
+    });
+    expect(res1.status).toBe(200);
+    expect(res1.body).toEqual({
+      total_rows: 1,
+      valid_rows: 1,
+      imported_rows: 1,
+      created: 1,
+      updated: 0,
+      branches_created: [],
+      errors: [],
+      warnings: [],
+    });
+    const [mHs1] = await f.testApp.db
+      .select()
+      .from(equipment)
+      .where(eq(equipment.serial_no, 'M-HS-1'));
+    expect(mHs1?.branch_id).toBe(brHoiSoA!.id);
+    const [brHoiSoAAfter] = await f.testApp.db
+      .select()
+      .from(branches)
+      .where(eq(branches.id, brHoiSoA!.id));
+    expect(brHoiSoAAfter?.address).toBe('Addr A');
+    expect(brHoiSoAAfter?.type).toBe('ONSITE');
+
+    // Add duplicate "HỘI SỞ" to KH A -> REF_AMBIGUOUS even with create_missing_branches=true
+    await f.testApp.db
+      .insert(branches)
+      .values({ customer_id: f.custAId, name: 'HỘI SỞ', type: null });
+    const resAmbig = await postEquipmentImport(f.testApp, f.admin, matchExistingBuf, {
+      mode: 'VALID_ONLY',
+      dry_run: 'false',
+      create_missing_branches: 'true',
+    });
+    expect(resAmbig.status).toBe(200);
+    expect((resAmbig.body as ImportResult).errors).toEqual([
+      expect.objectContaining({ row: 2, column: 'branch_name', code: 'REF_AMBIGUOUS' }),
+    ]);
+
+    // 2. Two machines using new CN A: off -> REF_NOT_FOUND; on -> 1 branch created with null addr & type
+    const twoMachinesBuf = await buildXlsx(
+      [
+        'serial_no',
+        'customer_name',
+        'station_name',
+        'equipment_type',
+        'branch_name',
+        'branch_address',
+      ],
+      [
+        [
+          textCell('M-CNA-1'),
+          strCell('KH A'),
+          strCell('HN'),
+          strCell('I60XL'),
+          strCell('CN A'),
+          strCell(" '' "),
+        ],
+        [
+          textCell('M-CNA-2'),
+          strCell('KH A'),
+          strCell('HN'),
+          strCell('I60XL'),
+          strCell('CN A'),
+          null,
+        ],
+      ],
+    );
+    const resOff = await postEquipmentImport(f.testApp, f.admin, twoMachinesBuf, {
+      mode: 'VALID_ONLY',
+      dry_run: 'false',
+      create_missing_branches: 'false',
+    });
+    expect(resOff.status).toBe(200);
+    expect((resOff.body as ImportResult).errors).toEqual([
+      expect.objectContaining({ row: 2, column: 'branch_name', code: 'REF_NOT_FOUND' }),
+      expect.objectContaining({ row: 3, column: 'branch_name', code: 'REF_NOT_FOUND' }),
+    ]);
+
+    const auditBeforeOn = await getMaxAuditId(f.testApp);
+    const resOn = await postEquipmentImport(f.testApp, f.admin, twoMachinesBuf, {
+      mode: 'VALID_ONLY',
+      dry_run: 'false',
+      create_missing_branches: 'true',
+    });
+    expect(resOn.status).toBe(200);
+    expect(resOn.body).toEqual({
+      total_rows: 2,
+      valid_rows: 2,
+      imported_rows: 2,
+      created: 2,
+      updated: 0,
+      branches_created: [{ customer_name: 'KH A', branch_name: 'CN A' }],
+      errors: [],
+      warnings: [],
+    });
+
+    const [mCna1] = await f.testApp.db
+      .select()
+      .from(equipment)
+      .where(eq(equipment.serial_no, 'M-CNA-1'));
+    const [mCna2] = await f.testApp.db
+      .select()
+      .from(equipment)
+      .where(eq(equipment.serial_no, 'M-CNA-2'));
+    expect(mCna1?.branch_id).not.toBeNull();
+    expect(mCna1?.branch_id).toBe(mCna2?.branch_id);
+
+    const [createdCnA] = await f.testApp.db
+      .select()
+      .from(branches)
+      .where(eq(branches.id, mCna1!.branch_id!));
+    expect(createdCnA?.address).toBeNull();
+    expect(createdCnA?.type).toBeNull();
+
+    // Trap 1: exact audit check — only 1 branch created (name + customer_id) + 2 equipment creations
+    const auditAfterOn = await getAuditAfter(f.testApp, auditBeforeOn);
+    expect(auditAfterOn.filter((a) => a.entity === 'branch' && a.field === 'name')).toEqual([
+      {
+        entity: 'branch',
+        entity_id: String(createdCnA!.id),
+        field: 'name',
+        old_value: null,
+        new_value: 'CN A',
+      },
+    ]);
+    expect(auditAfterOn.filter((a) => a.entity === 'equipment' && a.field === 'serial_no')).toEqual(
+      [
+        {
+          entity: 'equipment',
+          entity_id: String(mCna1!.id),
+          field: 'serial_no',
+          old_value: null,
+          new_value: 'M-CNA-1',
+        },
+        {
+          entity: 'equipment',
+          entity_id: String(mCna2!.id),
+          field: 'serial_no',
+          old_value: null,
+          new_value: 'M-CNA-2',
+        },
+      ],
+    );
+
+    // 3. Same new branch name "CN Chung" under KH A and KH B -> 2 branches_created
+    const twoCustomersBuf = await buildXlsx(
+      ['serial_no', 'customer_name', 'station_name', 'equipment_type', 'branch_name'],
+      [
+        [
+          textCell('M-CHUNG-A'),
+          strCell('KH A'),
+          strCell('HN'),
+          strCell('I60XL'),
+          strCell('CN Chung'),
+        ],
+        [
+          textCell('M-CHUNG-B'),
+          strCell('KH B'),
+          strCell('HN'),
+          strCell('I60XL'),
+          strCell('CN Chung'),
+        ],
+      ],
+    );
+    const resTwoCust = await postEquipmentImport(f.testApp, f.admin, twoCustomersBuf, {
+      mode: 'VALID_ONLY',
+      dry_run: 'false',
+      create_missing_branches: 'true',
+    });
+    expect(resTwoCust.status).toBe(200);
+    expect((resTwoCust.body as ImportResult).branches_created).toEqual([
+      { customer_name: 'KH A', branch_name: 'CN Chung' },
+      { customer_name: 'KH B', branch_name: 'CN Chung' },
+    ]);
+    const [mChungA] = await f.testApp.db
+      .select()
+      .from(equipment)
+      .where(eq(equipment.serial_no, 'M-CHUNG-A'));
+    const [mChungB] = await f.testApp.db
+      .select()
+      .from(equipment)
+      .where(eq(equipment.serial_no, 'M-CHUNG-B'));
+    expect(mChungA?.branch_id).not.toBe(mChungB?.branch_id);
+
+    // 4. Branch type validation: deactivate TEST, test XYZ (UNKNOWN), TEST (INACTIVE), 2 (OFFSITE, addr NULL)
+    await f.testApp.db.update(catalogs).set({ active: false }).where(eq(catalogs.code, 'TEST'));
+
+    const brTypeErrBuf = await buildXlsx(
+      [
+        'serial_no',
+        'customer_name',
+        'station_name',
+        'equipment_type',
+        'branch_name',
+        'branch_address',
+        'branch_type',
+      ],
+      [
+        [
+          textCell('M-BT-1'),
+          strCell('KH A'),
+          strCell('HN'),
+          strCell('I60XL'),
+          strCell('CN TypeErr'),
+          strCell('Phố X'),
+          strCell('XYZ'),
+        ],
+        [
+          textCell('M-BT-2'),
+          strCell('KH A'),
+          strCell('HN'),
+          strCell('I60XL'),
+          strCell('CN TypeErr'),
+          strCell('Phố Y'),
+          strCell('TEST'),
+        ],
+        [
+          textCell('M-BT-3'),
+          strCell('KH A'),
+          strCell('HN'),
+          strCell('I60XL'),
+          strCell('CN TypeErr'),
+          null,
+          strCell('2'),
+        ],
+      ],
+    );
+    const resBt = await postEquipmentImport(f.testApp, f.admin, brTypeErrBuf, {
+      mode: 'VALID_ONLY',
+      dry_run: 'false',
+      create_missing_branches: 'true',
+    });
+    expect(resBt.status).toBe(200);
+    expect(resBt.body).toMatchObject({
+      total_rows: 3,
+      valid_rows: 1,
+      imported_rows: 1,
+      created: 1,
+      updated: 0,
+      branches_created: [{ customer_name: 'KH A', branch_name: 'CN TypeErr' }],
+      warnings: [],
+    });
+    expect((resBt.body as ImportResult).errors).toEqual([
+      expect.objectContaining({ row: 2, column: 'branch_type', code: 'CATALOG_CODE_UNKNOWN' }),
+      expect.objectContaining({ row: 3, column: 'branch_type', code: 'CATALOG_CODE_INACTIVE' }),
+    ]);
+    const [createdBt] = await f.testApp.db
+      .select()
+      .from(branches)
+      .where(eq(branches.name, 'CN TypeErr'));
+    expect(createdBt?.type).toBe('OFFSITE');
+    expect(createdBt?.address).toBeNull();
+
+    // Reactivate TEST and verify legacy '1', label_en 'Offsite', legacy '3' -> ONSITE, OFFSITE, TEST
+    await f.testApp.db.update(catalogs).set({ active: true }).where(eq(catalogs.code, 'TEST'));
+    const brTypeOkBuf = await buildXlsx(
+      [
+        'serial_no',
+        'customer_name',
+        'station_name',
+        'equipment_type',
+        'branch_name',
+        'branch_type',
+      ],
+      [
+        [
+          textCell('M-BT-OK1'),
+          strCell('KH A'),
+          strCell('HN'),
+          strCell('I60XL'),
+          strCell('CN T1'),
+          strCell('1'),
+        ],
+        [
+          textCell('M-BT-OK2'),
+          strCell('KH A'),
+          strCell('HN'),
+          strCell('I60XL'),
+          strCell('CN T2'),
+          strCell('Offsite'),
+        ],
+        [
+          textCell('M-BT-OK3'),
+          strCell('KH A'),
+          strCell('HN'),
+          strCell('I60XL'),
+          strCell('CN T3'),
+          strCell('3'),
+        ],
+      ],
+    );
+    const resBtOk = await postEquipmentImport(f.testApp, f.admin, brTypeOkBuf, {
+      mode: 'VALID_ONLY',
+      dry_run: 'false',
+      create_missing_branches: 'true',
+    });
+    expect(resBtOk.status).toBe(200);
+    expect((resBtOk.body as ImportResult).errors).toEqual([]);
+    const [b1] = await f.testApp.db.select().from(branches).where(eq(branches.name, 'CN T1'));
+    const [b2] = await f.testApp.db.select().from(branches).where(eq(branches.name, 'CN T2'));
+    const [b3] = await f.testApp.db.select().from(branches).where(eq(branches.name, 'CN T3'));
+    expect(b1?.type).toBe('ONSITE');
+    expect(b2?.type).toBe('OFFSITE');
+    expect(b3?.type).toBe('TEST');
+  });
+
+  it('Ca gộp D52: merges branch_address & branch_type independently by ascending Excel row order and emits BRANCH_VALUE_MISMATCH warnings', async () => {
+    // Run 1: original order (rows 2, 3, 4, 5)
+    const f1 = await setupBase();
+    activeApp = f1.testApp;
+
+    const origBuf = await buildXlsx(
+      [
+        'serial_no',
+        'customer_name',
+        'station_name',
+        'equipment_type',
+        'branch_name',
+        'branch_address',
+        'branch_type',
+      ],
+      [
+        [
+          textCell('G1'),
+          strCell('KH A'),
+          strCell('HN'),
+          strCell('I60XL'),
+          strCell("'CN A"),
+          null,
+          strCell('onsite'),
+        ],
+        [
+          textCell('G2'),
+          strCell('KH A'),
+          strCell('HN'),
+          strCell('I60XL'),
+          strCell('cn a'),
+          strCell('Phố A'),
+          null,
+        ],
+        [
+          textCell('G3'),
+          strCell('KH A'),
+          strCell('HN'),
+          strCell('I60XL'),
+          strCell('CN A'),
+          strCell("'phố a "),
+          strCell('Onsite'),
+        ],
+        [
+          textCell('G4'),
+          strCell('KH A'),
+          strCell('HN'),
+          strCell('I60XL'),
+          strCell('CN A'),
+          strCell('Phố B'),
+          strCell('Offsite'),
+        ],
+      ],
+    );
+
+    const beforeDry = await countRows(f1.testApp);
+    const dryRes = await postEquipmentImport(f1.testApp, f1.admin, origBuf, {
+      mode: 'VALID_ONLY',
+      dry_run: 'true',
+      create_missing_branches: 'true',
+    });
+    expect(dryRes.status).toBe(200);
+    expect(dryRes.body).toEqual({
+      total_rows: 4,
+      valid_rows: 4,
+      imported_rows: 0,
+      created: 0,
+      updated: 0,
+      branches_created: [{ customer_name: 'KH A', branch_name: 'CN A' }],
+      errors: [],
+      warnings: [
+        expect.objectContaining({
+          row: 5,
+          column: 'branch_address',
+          code: 'BRANCH_VALUE_MISMATCH',
+        }),
+        expect.objectContaining({ row: 5, column: 'branch_type', code: 'BRANCH_VALUE_MISMATCH' }),
+      ],
+    });
+    expect(await countRows(f1.testApp)).toEqual(beforeDry);
+
+    const realRes = await postEquipmentImport(f1.testApp, f1.admin, origBuf, {
+      mode: 'VALID_ONLY',
+      dry_run: 'false',
+      create_missing_branches: 'true',
+    });
+    expect(realRes.status).toBe(200);
+    expect(realRes.body).toEqual({
+      total_rows: 4,
+      valid_rows: 4,
+      imported_rows: 4,
+      created: 4,
+      updated: 0,
+      branches_created: [{ customer_name: 'KH A', branch_name: 'CN A' }],
+      errors: [],
+      warnings: [
+        expect.objectContaining({
+          row: 5,
+          column: 'branch_address',
+          code: 'BRANCH_VALUE_MISMATCH',
+        }),
+        expect.objectContaining({ row: 5, column: 'branch_type', code: 'BRANCH_VALUE_MISMATCH' }),
+      ],
+    });
+    const [br1] = await f1.testApp.db.select().from(branches).where(eq(branches.name, 'CN A'));
+    expect(br1?.address).toBe('Phố A');
+    expect(br1?.type).toBe('ONSITE');
+
+    await f1.testApp.close();
+    activeApp = null;
+
+    // Run 2: swap row 2 and row 5 on fresh DB -> chooses Phố B, OFFSITE; warns address on rows 3,4 and type on rows 4,5
+    const f2 = await setupBase();
+    activeApp = f2.testApp;
+    const swappedBuf = await buildXlsx(
+      [
+        'serial_no',
+        'customer_name',
+        'station_name',
+        'equipment_type',
+        'branch_name',
+        'branch_address',
+        'branch_type',
+      ],
+      [
+        [
+          textCell('G4'),
+          strCell('KH A'),
+          strCell('HN'),
+          strCell('I60XL'),
+          strCell('CN A'),
+          strCell('Phố B'),
+          strCell('Offsite'),
+        ],
+        [
+          textCell('G2'),
+          strCell('KH A'),
+          strCell('HN'),
+          strCell('I60XL'),
+          strCell('cn a'),
+          strCell('Phố A'),
+          null,
+        ],
+        [
+          textCell('G3'),
+          strCell('KH A'),
+          strCell('HN'),
+          strCell('I60XL'),
+          strCell('CN A'),
+          strCell("'phố a "),
+          strCell('Onsite'),
+        ],
+        [
+          textCell('G1'),
+          strCell('KH A'),
+          strCell('HN'),
+          strCell('I60XL'),
+          strCell("'CN A"),
+          null,
+          strCell('onsite'),
+        ],
+      ],
+    );
+
+    const swappedRes = await postEquipmentImport(f2.testApp, f2.admin, swappedBuf, {
+      mode: 'VALID_ONLY',
+      dry_run: 'false',
+      create_missing_branches: 'true',
+    });
+    expect(swappedRes.status).toBe(200);
+    expect(swappedRes.body).toEqual({
+      total_rows: 4,
+      valid_rows: 4,
+      imported_rows: 4,
+      created: 4,
+      updated: 0,
+      branches_created: [{ customer_name: 'KH A', branch_name: 'CN A' }],
+      errors: [],
+      warnings: [
+        expect.objectContaining({
+          row: 3,
+          column: 'branch_address',
+          code: 'BRANCH_VALUE_MISMATCH',
+        }),
+        expect.objectContaining({
+          row: 4,
+          column: 'branch_address',
+          code: 'BRANCH_VALUE_MISMATCH',
+        }),
+        expect.objectContaining({ row: 4, column: 'branch_type', code: 'BRANCH_VALUE_MISMATCH' }),
+        expect.objectContaining({ row: 5, column: 'branch_type', code: 'BRANCH_VALUE_MISMATCH' }),
+      ],
+    });
+    const [br2] = await f2.testApp.db.select().from(branches).where(eq(branches.name, 'CN A'));
+    expect(br2?.address).toBe('Phố B');
+    expect(br2?.type).toBe('OFFSITE');
+  });
+
+  it('Ca đếm D52: verifies VALID_ONLY vs ALL_OR_NOTHING × dry_run vs real import, and rolls back entire transaction on 500 error', async () => {
+    const f = await setupBase();
+    activeApp = f.testApp;
+
+    const bufWithErr = await buildXlsx(
+      ['serial_no', 'customer_name', 'station_name', 'equipment_type', 'branch_name'],
+      [
+        [textCell('C1'), strCell('KH A'), strCell('HN'), strCell('I60XL'), strCell('CN A')],
+        [textCell('C2'), strCell('KH A'), strCell('HN'), strCell('I60XL'), strCell('CN A')],
+        [textCell('C3'), strCell('KH A'), strCell('ZZ'), strCell('I60XL'), strCell('CN B')],
+      ],
+    );
+
+    const baseline = await countRows(f.testApp);
+
+    // 1. ALL_OR_NOTHING + dry_run=true -> 0/0/0, branches_created: []
+    const aonDry = await postEquipmentImport(f.testApp, f.admin, bufWithErr, {
+      mode: 'ALL_OR_NOTHING',
+      dry_run: 'true',
+      create_missing_branches: 'true',
+    });
+    expect(aonDry.status).toBe(200);
+    expect(aonDry.body).toEqual({
+      total_rows: 3,
+      valid_rows: 2,
+      imported_rows: 0,
+      created: 0,
+      updated: 0,
+      branches_created: [],
+      errors: [expect.objectContaining({ row: 4, column: 'station_name', code: 'REF_NOT_FOUND' })],
+      warnings: [],
+    });
+    expect(await countRows(f.testApp)).toEqual(baseline);
+
+    // 2. ALL_OR_NOTHING + dry_run=false -> 0/0/0, branches_created: [], zero DB/audit writes
+    const aonReal = await postEquipmentImport(f.testApp, f.admin, bufWithErr, {
+      mode: 'ALL_OR_NOTHING',
+      dry_run: 'false',
+      create_missing_branches: 'true',
+    });
+    expect(aonReal.status).toBe(200);
+    expect(aonReal.body).toEqual(aonDry.body);
+    expect(await countRows(f.testApp)).toEqual(baseline);
+
+    // 3. VALID_ONLY + dry_run=true -> 0/0/0, lists CN A only, zero DB/audit writes
+    const voDry = await postEquipmentImport(f.testApp, f.admin, bufWithErr, {
+      mode: 'VALID_ONLY',
+      dry_run: 'true',
+      create_missing_branches: 'true',
+    });
+    expect(voDry.status).toBe(200);
+    expect(voDry.body).toEqual({
+      total_rows: 3,
+      valid_rows: 2,
+      imported_rows: 0,
+      created: 0,
+      updated: 0,
+      branches_created: [{ customer_name: 'KH A', branch_name: 'CN A' }],
+      errors: [expect.objectContaining({ row: 4, column: 'station_name', code: 'REF_NOT_FOUND' })],
+      warnings: [],
+    });
+    expect(await countRows(f.testApp)).toEqual(baseline);
+
+    // 4. Simulate 500 error on M2 after CN A and M1 are written -> full rollback of branches, equipment, audit_log!
+    const eqService = f.testApp.app.get(EquipmentService);
+    const brService = f.testApp.app.get(BranchesService);
+    const origCreateInTx = eqService.createInTx.bind(eqService);
+    const brSpy = vi.spyOn(brService, 'createInTx');
+    const eqSpy = vi.spyOn(eqService, 'createInTx');
+
+    // Dry run must NEVER call write functions
+    const dryCheck = await postEquipmentImport(f.testApp, f.admin, bufWithErr, {
+      mode: 'VALID_ONLY',
+      dry_run: 'true',
+      create_missing_branches: 'true',
+    });
+    expect(dryCheck.status).toBe(200);
+    expect(brSpy).not.toHaveBeenCalled();
+    expect(eqSpy).not.toHaveBeenCalled();
+
+    let callNum = 0;
+    eqSpy.mockImplementation(async (...args) => {
+      callNum += 1;
+      if (callNum === 2) {
+        throw new Error('Simulated DB crash on M2');
+      }
+      return origCreateInTx(...args);
+    });
+
+    const crashRes = await postEquipmentImport(f.testApp, f.admin, bufWithErr, {
+      mode: 'VALID_ONLY',
+      dry_run: 'false',
+      create_missing_branches: 'true',
+    });
+    expect(crashRes.status).toBe(500);
+    expect((crashRes.body as { code: string }).code).toBe('INTERNAL_ERROR');
+    expect(await countRows(f.testApp)).toEqual(baseline);
+
+    eqSpy.mockRestore();
+    brSpy.mockRestore();
+
+    // 5. VALID_ONLY + dry_run=false -> 2/2/0, creates CN A only, NOT CN B
+    const voReal = await postEquipmentImport(f.testApp, f.admin, bufWithErr, {
+      mode: 'VALID_ONLY',
+      dry_run: 'false',
+      create_missing_branches: 'true',
+    });
+    expect(voReal.status).toBe(200);
+    expect(voReal.body).toEqual({
+      total_rows: 3,
+      valid_rows: 2,
+      imported_rows: 2,
+      created: 2,
+      updated: 0,
+      branches_created: [{ customer_name: 'KH A', branch_name: 'CN A' }],
+      errors: [expect.objectContaining({ row: 4, column: 'station_name', code: 'REF_NOT_FOUND' })],
+      warnings: [],
+    });
+    expect(await f.testApp.db.select().from(branches).where(eq(branches.name, 'CN B'))).toEqual([]);
+
+    // 6. Drop row 4 and run ALL_OR_NOTHING on fresh machines -> succeeds like VALID_ONLY
+    const cleanAonBuf = await buildXlsx(
+      ['serial_no', 'customer_name', 'station_name', 'equipment_type', 'branch_name'],
+      [
+        [textCell('C4'), strCell('KH A'), strCell('HN'), strCell('I60XL'), strCell('CN C')],
+        [textCell('C5'), strCell('KH A'), strCell('HN'), strCell('I60XL'), strCell('CN C')],
+      ],
+    );
+    const aonOk = await postEquipmentImport(f.testApp, f.admin, cleanAonBuf, {
+      mode: 'ALL_OR_NOTHING',
+      dry_run: 'false',
+      create_missing_branches: 'true',
+    });
+    expect(aonOk.status).toBe(200);
+    expect(aonOk.body).toEqual({
+      total_rows: 2,
+      valid_rows: 2,
+      imported_rows: 2,
+      created: 2,
+      updated: 0,
+      branches_created: [{ customer_name: 'KH A', branch_name: 'CN C' }],
+      errors: [],
+      warnings: [],
+    });
+  });
+});

@@ -300,7 +300,10 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
   it('throws 400 VALIDATION_FAILED when file is corrupted or exceeds maxDataRows', async () => {
     await expect(
       parseSheet(Buffer.from('not an xlsx zip'), MODULE_IMPORT_COLUMNS),
-    ).rejects.toSatisfy((err: unknown) => err instanceof ApiError && err.status === 400 && err.code === 'VALIDATION_FAILED');
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof ApiError && err.status === 400 && err.code === 'VALIDATION_FAILED',
+    );
 
     const cols: ColumnSpec[] = [{ key: 'a', header: 'A', required: true }];
     const buf = await buildXlsx([
