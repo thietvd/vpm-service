@@ -12,6 +12,8 @@ import {
   equipmentContacts,
   equipmentModules,
 } from '../../src/modules/m3-equipment/schema.js';
+
+const HAS_POSTGRES = Boolean(process.env['TEST_DATABASE_URL']);
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
@@ -37,22 +39,58 @@ async function getMaxAuditId(testApp: TestApp): Promise<number> {
 }
 
 async function snapshotAllTables(testApp: TestApp) {
-  const [[eqRow], [brRow], [modRow], [ctRow], [ecRow], [auditRow]] = await Promise.all([
-    testApp.db.select({ count: sql<number>`count(*)::int` }).from(equipment),
-    testApp.db.select({ count: sql<number>`count(*)::int` }).from(branches),
-    testApp.db.select({ count: sql<number>`count(*)::int` }).from(equipmentModules),
-    testApp.db.select({ count: sql<number>`count(*)::int` }).from(contacts),
-    testApp.db.select({ count: sql<number>`count(*)::int` }).from(equipmentContacts),
-    testApp.db.select({ maxId: sql<number>`COALESCE(MAX(${auditLog.id}), 0)::int` }).from(auditLog),
-  ]);
+  const eqRows = await testApp.db.select().from(equipment).orderBy(asc(equipment.id));
+  const brRows = await testApp.db.select().from(branches).orderBy(asc(branches.id));
+  const modRows = await testApp.db
+    .select()
+    .from(equipmentModules)
+    .orderBy(asc(equipmentModules.id));
+  const ctRows = await testApp.db.select().from(contacts).orderBy(asc(contacts.id));
+  const ecRows = await testApp.db
+    .select()
+    .from(equipmentContacts)
+    .orderBy(asc(equipmentContacts.equipment_id), asc(equipmentContacts.contact_id));
+  const auditRows = await testApp.db.select().from(auditLog).orderBy(asc(auditLog.id));
   return {
-    equipment: eqRow?.count ?? 0,
-    branches: brRow?.count ?? 0,
-    equipmentModules: modRow?.count ?? 0,
-    contacts: ctRow?.count ?? 0,
-    equipmentContacts: ecRow?.count ?? 0,
-    maxAuditId: auditRow?.maxId ?? 0,
+    equipment: eqRows,
+    branches: brRows,
+    equipmentModules: modRows,
+    contacts: ctRows,
+    equipmentContacts: ecRows,
+    auditLog: auditRows,
   };
+}
+
+async function captureTxSql(testApp: TestApp, fn: () => Promise<void>): Promise<string[]> {
+  const queries: string[] = [];
+  const origTransaction = testApp.db.transaction.bind(testApp.db);
+  testApp.db.transaction = ((cb: (tx: typeof testApp.db) => Promise<unknown>, cfg?: unknown) =>
+    origTransaction(async (tx) => {
+      const session = (
+        tx as unknown as {
+          _: {
+            session: {
+              prepareQuery: (
+                query: { sql: string; params: unknown[] },
+                ...rest: unknown[]
+              ) => unknown;
+            };
+          };
+        }
+      )._.session;
+      const origPrepare = session.prepareQuery.bind(session);
+      session.prepareQuery = (query: { sql: string; params: unknown[] }, ...rest: unknown[]) => {
+        queries.push(query.sql);
+        return origPrepare(query, ...rest);
+      };
+      return cb(tx);
+    }, cfg as never)) as typeof testApp.db.transaction;
+  try {
+    await fn();
+  } finally {
+    testApp.db.transaction = origTransaction;
+  }
+  return queries;
 }
 
 function modulePayload(
@@ -175,7 +213,7 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       .values({ equipment_id: eqX1!.id, sparepart_code: 'OLD_X1' });
     void eqM1;
 
-    const auditBefore = await getMaxAuditId(testApp);
+    const snapBeforeScope = await snapshotAllTables(testApp);
     const buf = await buildRawXlsx([
       [strCell('equipment_serial_no'), strCell('sparepart_code')],
       [textCell('X1'), strCell('P1')],
@@ -183,8 +221,21 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       [textCell('m1'), strCell('P3')],
     ]);
 
-    const res = await postModulesImport(testApp, hnUser, buf, 'VALID_ONLY', 'false');
+    let res!: request.Response;
+    const executedSql = await captureTxSql(testApp, async () => {
+      res = await postModulesImport(testApp, hnUser, buf, 'VALID_ONLY', 'false');
+    });
     expect(res.status).toBe(200);
+    // Item 1 & Item 5: real import sets timeouts and filters station_id INSIDE the FOR UPDATE ORDER BY id ASC query!
+    expect(executedSql.some((q) => /SET LOCAL lock_timeout\s*=\s*'5s'/i.test(q))).toBe(true);
+    expect(executedSql.some((q) => /SET LOCAL statement_timeout\s*=\s*'120s'/i.test(q))).toBe(true);
+    expect(
+      executedSql.some((q) =>
+        /select\b[\s\S]*from\s+"equipment"[\s\S]*"equipment"\."station_id"\s+in\s*\([\s\S]*order by\s+"equipment"\."id"\s+asc[\s\S]*for update/i.test(
+          q,
+        ),
+      ),
+    ).toBe(true);
     const body = res.body as ImportResult;
     expect(body.total_rows).toBe(3);
     expect(body.valid_rows).toBe(0);
@@ -213,13 +264,8 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     expect(body.errors[0]?.message).toBe(body.errors[1]?.message);
     expect(body.errors[1]?.message).toBe(body.errors[2]?.message);
 
-    // X1 modules and audit_log untouched
-    const x1Mods = await testApp.db
-      .select()
-      .from(equipmentModules)
-      .where(eq(equipmentModules.equipment_id, eqX1!.id));
-    expect(x1Mods.map((m) => m.sparepart_code)).toEqual(['OLD_X1']);
-    expect(await getAuditAfter(testApp, auditBefore)).toEqual([]);
+    // X1 modules and all tables + audit_log untouched
+    expect(await snapshotAllTables(testApp)).toEqual(snapBeforeScope);
   });
 
   it('imports iService Export Modules Inquiry format (row 1 Model, 10 headers, row 3 data, serial_no & parent_id NULL)', async () => {
@@ -304,6 +350,7 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       ],
     ]);
 
+    const auditBeforeOk = await getMaxAuditId(testApp);
     const res = await postModulesImport(testApp, admin, okBuf, 'VALID_ONLY', 'false');
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
@@ -334,6 +381,31 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       software_version: 'S2',
       ticket_id: null,
     });
+    // Item 3: full 5-field audit_log assertion for iService module import
+    const expectedOkPayload = modulePayload('0012345', {
+      description: 'D',
+      brand: 'B',
+      model_type: 'T3',
+      hardware_version: 'H1',
+      software_version: 'S2',
+    });
+    expect(
+      (await getAuditAfter(testApp, auditBeforeOk)).map((a) => ({
+        entity: a.entity,
+        entity_id: a.entity_id,
+        field: a.field,
+        old_value: a.old_value !== null ? (JSON.parse(a.old_value) as unknown) : null,
+        new_value: a.new_value !== null ? (JSON.parse(a.new_value) as unknown) : null,
+      })),
+    ).toEqual([
+      {
+        entity: 'equipment_module',
+        entity_id: String(eq00123!.id),
+        field: 'module',
+        old_value: null,
+        new_value: expectedOkPayload,
+      },
+    ]);
 
     // Change S/N to X2 -> REF_NOT_FOUND at row: 3, column: 'equipment_serial_no'
     const badBuf = await buildRawXlsx([
@@ -371,9 +443,39 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       ],
       [textCell('00123'), textCell(long800), strCell(long800), strCell(long800), strCell(long800)],
     ]);
+    const auditBeforeLong = await getMaxAuditId(testApp);
     const longModRes = await postModulesImport(testApp, admin, longModBuf, 'VALID_ONLY', 'false');
     expect(longModRes.status).toBe(200);
     expect(longModRes.body).toMatchObject({ imported_rows: 1, created: 1, errors: [] });
+    // Item 3: full 5-field audit_log assertion (remove 0012345 + add long800)
+    expect(
+      (await getAuditAfter(testApp, auditBeforeLong)).map((a) => ({
+        entity: a.entity,
+        entity_id: a.entity_id,
+        field: a.field,
+        old_value: a.old_value !== null ? (JSON.parse(a.old_value) as unknown) : null,
+        new_value: a.new_value !== null ? (JSON.parse(a.new_value) as unknown) : null,
+      })),
+    ).toEqual([
+      {
+        entity: 'equipment_module',
+        entity_id: String(eq00123!.id),
+        field: 'module',
+        old_value: expectedOkPayload,
+        new_value: null,
+      },
+      {
+        entity: 'equipment_module',
+        entity_id: String(eq00123!.id),
+        field: 'module',
+        old_value: null,
+        new_value: modulePayload(long800, {
+          description: long800,
+          brand: long800,
+          hardware_version: long800,
+        }),
+      },
+    ]);
 
     const tooLongModBuf = await buildRawXlsx([
       [strCell('equipment_serial_no'), strCell('sparepart_code'), strCell('description')],
@@ -626,6 +728,7 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
       ).map((m) => m.sparepart_code),
     ).toEqual(['P4']);
 
+    const auditBefore51Real = await getMaxAuditId(testApp);
     const real51 = await postModulesImport(testApp, admin, buf51, 'VALID_ONLY', 'false');
     expect(real51.status).toBe(200);
     expect(real51.body).toEqual({
@@ -641,8 +744,34 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
     const m1Mods51 = await testApp.db
       .select()
       .from(equipmentModules)
-      .where(eq(equipmentModules.equipment_id, eq1!.id));
-    expect(m1Mods51.map((m) => m.sparepart_code).sort()).toEqual(expected51Codes);
+      .where(eq(equipmentModules.equipment_id, eq1!.id))
+      .orderBy(asc(equipmentModules.id));
+    expect(m1Mods51.map((m) => m.sparepart_code)).toEqual(expected51Codes);
+    // Item 3: full 5-field audit_log assertion generated from input (remove P4 + add P01..P51 in exact order)
+    expect(
+      (await getAuditAfter(testApp, auditBefore51Real)).map((a) => ({
+        entity: a.entity,
+        entity_id: a.entity_id,
+        field: a.field,
+        old_value: a.old_value !== null ? (JSON.parse(a.old_value) as unknown) : null,
+        new_value: a.new_value !== null ? (JSON.parse(a.new_value) as unknown) : null,
+      })),
+    ).toEqual([
+      {
+        entity: 'equipment_module',
+        entity_id: String(eq1!.id),
+        field: 'module',
+        old_value: modulePayload('P4'),
+        new_value: null,
+      },
+      ...expected51Codes.map((code) => ({
+        entity: 'equipment_module',
+        entity_id: String(eq1!.id),
+        field: 'module',
+        old_value: null,
+        new_value: modulePayload(code),
+      })),
+    ]);
 
     // Reset M1 and M2 to P0 for error grouping tests
     await testApp.db.delete(equipmentModules).where(eq(equipmentModules.equipment_id, eq1!.id));
@@ -888,10 +1017,11 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
         })
         .returning();
 
-      const rows4k: Row[] = Array.from({ length: 4_000 }, (_, i) => [
-        textCell('M-4K'),
-        textCell(`SP-${String(i + 1).padStart(4, '0')}`),
-      ]);
+      const expected4kCodes = Array.from(
+        { length: 4_000 },
+        (_, i) => `SP-${String(i + 1).padStart(4, '0')}`,
+      );
+      const rows4k: Row[] = expected4kCodes.map((code) => [textCell('M-4K'), textCell(code)]);
       const buf4k = await buildRawXlsx([
         [strCell('equipment_serial_no'), strCell('sparepart_code')],
         ...rows4k,
@@ -911,17 +1041,108 @@ describe('M3 Equipment Modules Import (e2e)', { timeout: 30_000 }, () => {
         warnings: [],
       });
 
-      const [modCountRow] = await testApp.db
-        .select({ count: sql<number>`count(*)::int` })
+      const inserted4k = await testApp.db
+        .select({ sparepart_code: equipmentModules.sparepart_code })
         .from(equipmentModules)
-        .where(eq(equipmentModules.equipment_id, eqBig!.id));
-      expect(modCountRow?.count).toBe(4_000);
+        .where(eq(equipmentModules.equipment_id, eqBig!.id))
+        .orderBy(asc(equipmentModules.id));
+      expect(inserted4k.map((m) => m.sparepart_code)).toEqual(expected4kCodes);
 
-      const [auditCountRow] = await testApp.db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(auditLog)
-        .where(gt(auditLog.id, auditBefore));
-      expect(auditCountRow?.count).toBe(4_000);
+      // Item 3: compare full 4,000-row 5-field audit_log array in exact order across all batches!
+      const audit4k = await getAuditAfter(testApp, auditBefore);
+      expect(audit4k).toEqual(
+        expected4kCodes.map((code) => ({
+          entity: 'equipment_module',
+          entity_id: String(eqBig!.id),
+          field: 'module',
+          old_value: null,
+          new_value: JSON.stringify(modulePayload(code)),
+        })),
+      );
+    },
+  );
+
+  describe.skipIf(!HAS_POSTGRES)(
+    'Postgres lock isolation for out-of-scope equipment (Item 1)',
+    { timeout: 15_000 },
+    () => {
+      it('returns REF_NOT_FOUND immediately without waiting when out-of-scope HCM equipment is locked FOR UPDATE', async () => {
+        const testApp = await createTestApp();
+        activeApp = testApp;
+        const server = testApp.app.getHttpServer();
+
+        const hn = await insertTestStation(testApp.db, { name: 'HN LockMod', type: 'OPT' });
+        const hcm = await insertTestStation(testApp.db, { name: 'HCM LockMod', type: 'OPT' });
+        const admin = await createAndLoginUser(testApp.db, server, {
+          username: 'mod.lock.admin',
+          full_name: 'Admin Mod Lock',
+          all_stations: true,
+          roleCodes: ['ADMIN'],
+        });
+        await request(server)
+          .post('/api/v1/roles')
+          .set('Cookie', admin.cookie)
+          .set('X-CSRF-Token', admin.csrfToken)
+          .send({
+            code: 'MOD_LOCK_HN',
+            name_vi: 'QL Module HN Lock',
+            name_en: 'Mod HN Lock Manager',
+            permissions: ['equipment.manage'],
+          });
+        const hnUser = await createAndLoginUser(testApp.db, server, {
+          username: 'mod.lock.hn',
+          full_name: 'HN Mod Lock User',
+          roleCodes: ['MOD_LOCK_HN'],
+          stationIds: [hn.id],
+        });
+
+        const [cust] = await testApp.db
+          .insert(customers)
+          .values({ name: 'KH LockMod', register_address: '10 Duong L' })
+          .returning();
+        const [eqHcm] = await testApp.db
+          .insert(equipment)
+          .values({
+            serial_no: 'LOCK-HCM-MOD',
+            equipment_type: 'I60XL',
+            customer_id: cust!.id,
+            station_id: hcm.id,
+          })
+          .returning();
+
+        const lockAcquired = Promise.withResolvers<void>();
+        const releaseBlocker = Promise.withResolvers<void>();
+        const blocker = testApp.db.transaction(async (tx) => {
+          await tx.select().from(equipment).where(eq(equipment.id, eqHcm!.id)).for('update');
+          lockAcquired.resolve();
+          await releaseBlocker.promise;
+        });
+
+        await lockAcquired.promise;
+        try {
+          const buf = await buildRawXlsx([
+            [strCell('equipment_serial_no'), strCell('sparepart_code')],
+            [textCell('LOCK-HCM-MOD'), textCell('P-LOCK')],
+          ]);
+          const startedAt = Date.now();
+          const res = await postModulesImport(testApp, hnUser, buf, 'VALID_ONLY', 'false');
+          const elapsedMs = Date.now() - startedAt;
+
+          // Must return 200 REF_NOT_FOUND immediately (NOT 429 LOCK_TIMEOUT, NOT waiting on blocker!)
+          expect(res.status).toBe(200);
+          expect(elapsedMs).toBeLessThan(3_000);
+          expect((res.body as ImportResult).errors).toEqual([
+            expect.objectContaining({
+              row: 2,
+              column: 'equipment_serial_no',
+              code: 'REF_NOT_FOUND',
+            }),
+          ]);
+        } finally {
+          releaseBlocker.resolve();
+          await blocker;
+        }
+      });
     },
   );
 });

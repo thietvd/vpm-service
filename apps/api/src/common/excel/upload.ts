@@ -12,12 +12,18 @@ export const ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES = 100 * 1024 * 1024; // 100 MB
 export const ZIP_MAX_ENTRY_UNCOMPRESSED_BYTES = 50 * 1024 * 1024; // 50 MB
 
 const XLSX_MAGIC_BYTES = [0x50, 0x4b, 0x03, 0x04] as const;
+const ZIP_LFH_SIGNATURE = 0x04034b50;
 const ZIP_EOCD_SIGNATURE = 0x06054b50;
 const ZIP_CD_HEADER_SIGNATURE = 0x02014b50;
+const ZIP64_EOCD_SIGNATURE = 0x06064b50;
+const ZIP64_EOCD_LOCATOR_SIGNATURE = 0x07064b50;
 const ZIP_EOCD_MIN_SIZE = 22;
+const ZIP64_EOCD_LOCATOR_SIZE = 20;
 const ZIP_MAX_COMMENT_LENGTH = 65_535;
 const ZIP_CD_FIXED_SIZE = 46;
+const ZIP_LFH_FIXED_SIZE = 30;
 const ZIP_ENCRYPTED_FLAG_MASK = 0x0001;
+const ZIP_DATA_DESCRIPTOR_FLAG_MASK = 0x0008;
 const ZIP64_EXTRA_HEADER_ID = 0x0001;
 
 // Omitting `storage` uses Multer's default in-memory storage (Buffer on `file.buffer`).
@@ -119,11 +125,21 @@ export function assertSafeZipArchive(buf: Buffer): void {
     diskNumber !== 0 ||
     cdStartDisk !== 0 ||
     entriesOnDisk !== totalEntries ||
+    entriesOnDisk === 0xffff ||
     totalEntries === 0xffff ||
     cdSize === 0xffffffff ||
     cdOffset === 0xffffffff
   ) {
     throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid or unsupported ZIP archive structure');
+  }
+
+  // Reject ZIP64 EOCD Locator or ZIP64 EOCD immediately preceding EOCD.
+  if (
+    eocdPos >= ZIP64_EOCD_LOCATOR_SIZE &&
+    (buf.readUInt32LE(eocdPos - ZIP64_EOCD_LOCATOR_SIZE) === ZIP64_EOCD_LOCATOR_SIGNATURE ||
+      buf.readUInt32LE(eocdPos - ZIP64_EOCD_LOCATOR_SIZE) === ZIP64_EOCD_SIGNATURE)
+  ) {
+    throw new ApiError(400, 'VALIDATION_FAILED', 'ZIP64 archives are not allowed');
   }
 
   if (totalEntries === 0 || totalEntries > ZIP_MAX_ENTRIES) {
@@ -134,13 +150,15 @@ export function assertSafeZipArchive(buf: Buffer): void {
     );
   }
 
-  if (cdOffset + cdSize > eocdPos) {
+  // Central directory must end strictly at EOCD (no extra data or ZIP64 structures between CD and EOCD).
+  if (cdOffset + cdSize !== eocdPos) {
     throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid ZIP central directory bounds');
   }
 
   const cdEnd = cdOffset + cdSize;
   let offset = cdOffset;
   let totalUncompressed = 0;
+  let minLocalHeaderOffset = Number.POSITIVE_INFINITY;
 
   for (let i = 0; i < totalEntries; i += 1) {
     if (offset + ZIP_CD_FIXED_SIZE > cdEnd) {
@@ -156,11 +174,14 @@ export function assertSafeZipArchive(buf: Buffer): void {
       throw new ApiError(400, 'VALIDATION_FAILED', 'Encrypted ZIP entries are not allowed');
     }
 
+    const method = buf.readUInt16LE(offset + 10);
     const compressedSize = buf.readUInt32LE(offset + 20);
     const uncompressedSize = buf.readUInt32LE(offset + 24);
     const fileNameLen = buf.readUInt16LE(offset + 28);
     const extraLen = buf.readUInt16LE(offset + 30);
     const commentLen = buf.readUInt16LE(offset + 32);
+    const diskNumberStart = buf.readUInt16LE(offset + 34);
+    const localHeaderOffset = buf.readUInt32LE(offset + 42);
 
     const entryEnd = offset + ZIP_CD_FIXED_SIZE + fileNameLen + extraLen + commentLen;
     if (entryEnd > cdEnd) {
@@ -168,11 +189,102 @@ export function assertSafeZipArchive(buf: Buffer): void {
     }
 
     if (
+      diskNumberStart !== 0 ||
       compressedSize === 0xffffffff ||
       uncompressedSize === 0xffffffff ||
+      localHeaderOffset === 0xffffffff ||
+      fileNameLen === 0xffff ||
+      extraLen === 0xffff ||
+      commentLen === 0xffff ||
       (extraLen > 0 && hasZip64ExtraField(buf, offset + ZIP_CD_FIXED_SIZE + fileNameLen, extraLen))
     ) {
       throw new ApiError(400, 'VALIDATION_FAILED', 'ZIP64 archives are not allowed');
+    }
+
+    // Validate matching Local File Header at localHeaderOffset.
+    if (localHeaderOffset + ZIP_LFH_FIXED_SIZE > cdOffset) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid ZIP local file header offset');
+    }
+    if (buf.readUInt32LE(localHeaderOffset) !== ZIP_LFH_SIGNATURE) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid ZIP local file header signature');
+    }
+
+    const lfhFlags = buf.readUInt16LE(localHeaderOffset + 6);
+    if ((lfhFlags & ZIP_ENCRYPTED_FLAG_MASK) !== 0) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'Encrypted ZIP entries are not allowed');
+    }
+    if ((lfhFlags & ZIP_DATA_DESCRIPTOR_FLAG_MASK) !== (flags & ZIP_DATA_DESCRIPTOR_FLAG_MASK)) {
+      throw new ApiError(
+        400,
+        'VALIDATION_FAILED',
+        'ZIP local header and central directory flags mismatch',
+      );
+    }
+
+    const lfhMethod = buf.readUInt16LE(localHeaderOffset + 8);
+    if (lfhMethod !== method) {
+      throw new ApiError(
+        400,
+        'VALIDATION_FAILED',
+        'ZIP local header and central directory compression method mismatch',
+      );
+    }
+
+    const lfhCompressedSize = buf.readUInt32LE(localHeaderOffset + 18);
+    const lfhUncompressedSize = buf.readUInt32LE(localHeaderOffset + 22);
+    const lfhFileNameLen = buf.readUInt16LE(localHeaderOffset + 26);
+    const lfhExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
+
+    if (
+      lfhCompressedSize === 0xffffffff ||
+      lfhUncompressedSize === 0xffffffff ||
+      lfhFileNameLen === 0xffff ||
+      lfhExtraLen === 0xffff
+    ) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'ZIP64 archives are not allowed');
+    }
+
+    const lfhDataStart = localHeaderOffset + ZIP_LFH_FIXED_SIZE + lfhFileNameLen + lfhExtraLen;
+    if (lfhDataStart > cdOffset || lfhDataStart + compressedSize > cdOffset) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid ZIP local file header bounds');
+    }
+
+    if (
+      lfhExtraLen > 0 &&
+      hasZip64ExtraField(buf, localHeaderOffset + ZIP_LFH_FIXED_SIZE + lfhFileNameLen, lfhExtraLen)
+    ) {
+      throw new ApiError(400, 'VALIDATION_FAILED', 'ZIP64 archives are not allowed');
+    }
+
+    const cdNameSlice = buf.subarray(
+      offset + ZIP_CD_FIXED_SIZE,
+      offset + ZIP_CD_FIXED_SIZE + fileNameLen,
+    );
+    const lfhNameSlice = buf.subarray(
+      localHeaderOffset + ZIP_LFH_FIXED_SIZE,
+      localHeaderOffset + ZIP_LFH_FIXED_SIZE + lfhFileNameLen,
+    );
+    if (lfhFileNameLen !== fileNameLen || !cdNameSlice.equals(lfhNameSlice)) {
+      throw new ApiError(
+        400,
+        'VALIDATION_FAILED',
+        'ZIP local header and central directory file name mismatch',
+      );
+    }
+
+    // When bit 3 (data descriptor) is NOT set, local header sizes must match central directory sizes.
+    if ((flags & ZIP_DATA_DESCRIPTOR_FLAG_MASK) === 0) {
+      if (lfhCompressedSize !== compressedSize || lfhUncompressedSize !== uncompressedSize) {
+        throw new ApiError(
+          400,
+          'VALIDATION_FAILED',
+          'ZIP local header and central directory size mismatch',
+        );
+      }
+    }
+
+    if (localHeaderOffset < minLocalHeaderOffset) {
+      minLocalHeaderOffset = localHeaderOffset;
     }
 
     if (uncompressedSize > ZIP_MAX_ENTRY_UNCOMPRESSED_BYTES) {
@@ -197,6 +309,11 @@ export function assertSafeZipArchive(buf: Buffer): void {
 
   if (offset !== cdEnd) {
     throw new ApiError(400, 'VALIDATION_FAILED', 'Invalid ZIP central directory size mismatch');
+  }
+
+  // First local entry must start at byte 0 (no prepended data before first entry).
+  if (minLocalHeaderOffset !== 0) {
+    throw new ApiError(400, 'VALIDATION_FAILED', 'Unexpected data before first ZIP entry');
   }
 }
 

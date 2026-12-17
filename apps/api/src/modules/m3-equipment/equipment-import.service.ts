@@ -13,7 +13,7 @@ import {
   type ImportResult,
   type ImportWarningItem,
 } from '@vpm/shared';
-import { asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { ApiError } from '../../common/errors.js';
 import { parseSheetDetailed, type ParsedRow } from '../../common/excel/excel-import.js';
@@ -29,7 +29,7 @@ import type { AuditRow } from '../m1-platform/core/audit-diff.js';
 import { AuditService } from '../m1-platform/core/audit.service.js';
 import { CatalogService } from '../m1-platform/core/catalog.service.js';
 import { PermissionService } from '../m1-platform/core/permission.service.js';
-import { inScope, ScopeService } from '../m1-platform/core/scope.service.js';
+import { inScope, ScopeService, type UserScope } from '../m1-platform/core/scope.service.js';
 import { BranchesService } from '../m2-customers/branches.service.js';
 import { ContactsService } from '../m2-customers/contacts.service.js';
 import { CustomersService } from '../m2-customers/customers.service.js';
@@ -335,6 +335,26 @@ export class EquipmentImportService {
       .from(equipment)
       .where(inArray(equipment.serial_no, unique))
       .orderBy(asc(equipment.id));
+    return lockForUpdate ? baseQuery.for('update') : baseQuery;
+  }
+
+  private async loadScopedEquipmentBySerials(
+    tx: Db,
+    serialNos: readonly string[],
+    callerScope: UserScope,
+    lockForUpdate: boolean,
+  ): Promise<EquipmentRow[]> {
+    const unique = Array.from(new Set(serialNos));
+    if (unique.length === 0 || (!callerScope.allStations && callerScope.stationIds.length === 0)) {
+      return [];
+    }
+    const whereClause = callerScope.allStations
+      ? inArray(equipment.serial_no, unique)
+      : and(
+          inArray(equipment.serial_no, unique),
+          inArray(equipment.station_id, callerScope.stationIds),
+        );
+    const baseQuery = tx.select().from(equipment).where(whereClause).orderBy(asc(equipment.id));
     return lockForUpdate ? baseQuery.for('update') : baseQuery;
   }
 
@@ -1222,12 +1242,22 @@ export class EquipmentImportService {
       }
 
       return this.runTx(form.dry_run, async (tx) => {
-        // Lock all targeted equipment rows in ascending id order BEFORE reading scope/modules.
-        const matchedEqRows = await this.loadEquipmentBySerials(tx, serialNos, !form.dry_run);
-        const callerScope = await this.scopeService.forUser(caller.userId, tx);
+        // Filter station scope inside the FOR UPDATE query (same pattern as PUT /equipment/{id})
+        // so out-of-scope rows are never locked or waited on, ordered by id asc.
+        const initialScope = await this.scopeService.forUser(caller.userId, tx);
+        const matchedEqRows = await this.loadScopedEquipmentBySerials(
+          tx,
+          serialNos,
+          initialScope,
+          !form.dry_run,
+        );
+        const verifiedScope =
+          !form.dry_run && matchedEqRows.length > 0
+            ? await this.scopeService.forUser(caller.userId, tx)
+            : initialScope;
         const scopedEqBySerial = new Map<string, EquipmentRow>();
         for (const row of matchedEqRows) {
-          if (inScope(callerScope, row.station_id)) {
+          if (inScope(verifiedScope, row.station_id)) {
             scopedEqBySerial.set(row.serial_no, row);
           }
         }
@@ -1512,14 +1542,24 @@ export class EquipmentImportService {
       }
 
       return this.runTx(form.dry_run, async (tx) => {
-        // Lock all targeted equipment rows in ascending id order BEFORE reading scope/contacts/links.
-        const matchedEqRows = await this.loadEquipmentBySerials(tx, serialNos, !form.dry_run);
-        const callerScope = await this.scopeService.forUser(caller.userId, tx);
+        // Filter station scope inside the FOR UPDATE query (same pattern as PUT /equipment/{id})
+        // so out-of-scope rows are never locked or waited on, ordered by id asc.
+        const initialScope = await this.scopeService.forUser(caller.userId, tx);
+        const matchedEqRows = await this.loadScopedEquipmentBySerials(
+          tx,
+          serialNos,
+          initialScope,
+          !form.dry_run,
+        );
+        const verifiedScope =
+          !form.dry_run && matchedEqRows.length > 0
+            ? await this.scopeService.forUser(caller.userId, tx)
+            : initialScope;
         const genderCatalog = await this.catalogService.listInTx(tx, 'GENDER', true);
 
         const scopedEqBySerial = new Map<string, EquipmentRow>();
         for (const row of matchedEqRows) {
-          if (inScope(callerScope, row.station_id)) {
+          if (inScope(verifiedScope, row.station_id)) {
             scopedEqBySerial.set(row.serial_no, row);
           }
         }

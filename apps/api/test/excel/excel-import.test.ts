@@ -359,46 +359,89 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
     ]);
   });
 
-  it('assertSafeZipArchive rejects ZIP bombs (>50MB entry, >100MB total, >200 entries, encrypted, corrupt EOCD, ZIP64)', () => {
+  it('assertSafeZipArchive accepts writeSheet output and rejects ZIP bombs, LFH mismatches, prepended/gap data, ZIP64, and sentinels (Item 2)', async () => {
+    interface SyntheticEntry {
+      name: string;
+      lfhName?: string;
+      uncompressedSize: number;
+      lfhUncompressedSize?: number;
+      compressedSize?: number;
+      lfhCompressedSize?: number;
+      method?: number;
+      lfhMethod?: number;
+      flags?: number;
+      lfhFlags?: number;
+      lfhSignature?: number;
+      extra?: Buffer;
+      lfhExtra?: Buffer;
+      diskNumberStart?: number;
+      overrideLocalOffset?: number;
+      payload?: Buffer;
+    }
+
     function buildSyntheticZip(
-      entries: Array<{ name: string; uncompressedSize: number; flags?: number; extra?: Buffer }>,
+      entries: SyntheticEntry[],
+      opts?: {
+        prefix?: Buffer;
+        gapBeforeEocd?: Buffer;
+        overrideTotalEntries?: number;
+        overrideCdSize?: number;
+        overrideCdOffset?: number;
+      },
     ): Buffer {
-      const localParts: Buffer[] = [];
+      const prefix = opts?.prefix ?? Buffer.alloc(0);
+      const gapBeforeEocd = opts?.gapBeforeEocd ?? Buffer.alloc(0);
+      const localParts: Buffer[] = [prefix];
       const cdParts: Buffer[] = [];
-      let localOffset = 0;
+      let localOffset = prefix.length;
 
       for (const entry of entries) {
-        const nameBuf = Buffer.from(entry.name, 'utf8');
-        const extra = entry.extra ?? Buffer.alloc(0);
-        const flags = entry.flags ?? 0;
+        const cdNameBuf = Buffer.from(entry.name, 'utf8');
+        const lfhNameBuf = Buffer.from(entry.lfhName ?? entry.name, 'utf8');
+        const cdExtra = entry.extra ?? Buffer.alloc(0);
+        const lfhExtra = entry.lfhExtra ?? Buffer.alloc(0);
+        const cdFlags = entry.flags ?? 0;
+        const lfhFlags = entry.lfhFlags ?? cdFlags;
+        const cdMethod = entry.method ?? 0;
+        const lfhMethod = entry.lfhMethod ?? cdMethod;
+        const payload = entry.payload ?? Buffer.alloc(0);
+        const cdCompSize = entry.compressedSize ?? payload.length;
+        const lfhCompSize = entry.lfhCompressedSize ?? cdCompSize;
+        const lfhUncompSize = entry.lfhUncompressedSize ?? entry.uncompressedSize;
 
-        // Minimal local file header (30 bytes + name)
-        const lfh = Buffer.alloc(30 + nameBuf.length);
-        lfh.writeUInt32LE(0x04034b50, 0);
+        // Local file header (30 bytes + lfhName + lfhExtra) + payload
+        const lfh = Buffer.alloc(30 + lfhNameBuf.length + lfhExtra.length);
+        lfh.writeUInt32LE(entry.lfhSignature ?? 0x04034b50, 0);
         lfh.writeUInt16LE(20, 4);
-        lfh.writeUInt16LE(flags, 6);
-        lfh.writeUInt32LE(entry.uncompressedSize, 22);
-        lfh.writeUInt16LE(nameBuf.length, 26);
-        nameBuf.copy(lfh, 30);
-        localParts.push(lfh);
+        lfh.writeUInt16LE(lfhFlags, 6);
+        lfh.writeUInt16LE(lfhMethod, 8);
+        lfh.writeUInt32LE(lfhCompSize, 18);
+        lfh.writeUInt32LE(lfhUncompSize, 22);
+        lfh.writeUInt16LE(lfhNameBuf.length, 26);
+        lfh.writeUInt16LE(lfhExtra.length, 28);
+        lfhNameBuf.copy(lfh, 30);
+        lfhExtra.copy(lfh, 30 + lfhNameBuf.length);
+        localParts.push(lfh, payload);
 
-        // Central directory header (46 bytes + name + extra)
-        const cdh = Buffer.alloc(46 + nameBuf.length + extra.length);
+        // Central directory header (46 bytes + cdName + cdExtra)
+        const cdh = Buffer.alloc(46 + cdNameBuf.length + cdExtra.length);
         cdh.writeUInt32LE(0x02014b50, 0);
         cdh.writeUInt16LE(20, 4);
         cdh.writeUInt16LE(20, 6);
-        cdh.writeUInt16LE(flags, 8);
-        cdh.writeUInt32LE(0, 20); // compressed size
+        cdh.writeUInt16LE(cdFlags, 8);
+        cdh.writeUInt16LE(cdMethod, 10);
+        cdh.writeUInt32LE(cdCompSize, 20);
         cdh.writeUInt32LE(entry.uncompressedSize, 24);
-        cdh.writeUInt16LE(nameBuf.length, 28);
-        cdh.writeUInt16LE(extra.length, 30);
+        cdh.writeUInt16LE(cdNameBuf.length, 28);
+        cdh.writeUInt16LE(cdExtra.length, 30);
         cdh.writeUInt16LE(0, 32);
-        cdh.writeUInt32LE(localOffset, 42);
-        nameBuf.copy(cdh, 46);
-        extra.copy(cdh, 46 + nameBuf.length);
+        cdh.writeUInt16LE(entry.diskNumberStart ?? 0, 34);
+        cdh.writeUInt32LE(entry.overrideLocalOffset ?? localOffset, 42);
+        cdNameBuf.copy(cdh, 46);
+        cdExtra.copy(cdh, 46 + cdNameBuf.length);
         cdParts.push(cdh);
 
-        localOffset += lfh.length;
+        localOffset += lfh.length + payload.length;
       }
 
       const cdBuf = Buffer.concat(cdParts);
@@ -406,65 +449,190 @@ describe('Shared Excel import/export (parseSheet & writeSheet)', () => {
       eocd.writeUInt32LE(0x06054b50, 0);
       eocd.writeUInt16LE(0, 4);
       eocd.writeUInt16LE(0, 6);
-      eocd.writeUInt16LE(entries.length, 8);
-      eocd.writeUInt16LE(entries.length, 10);
-      eocd.writeUInt32LE(cdBuf.length, 12);
-      eocd.writeUInt32LE(localOffset, 16);
+      eocd.writeUInt16LE(opts?.overrideTotalEntries ?? entries.length, 8);
+      eocd.writeUInt16LE(opts?.overrideTotalEntries ?? entries.length, 10);
+      eocd.writeUInt32LE(opts?.overrideCdSize ?? cdBuf.length, 12);
+      eocd.writeUInt32LE(opts?.overrideCdOffset ?? localOffset, 16);
       eocd.writeUInt16LE(0, 20);
 
-      return Buffer.concat([...localParts, cdBuf, eocd]);
+      return Buffer.concat([...localParts, cdBuf, gapBeforeEocd, eocd]);
     }
 
-    // Valid small ZIP passes
+    const expectValidationFailed = (buf: Buffer) => {
+      let caught: unknown;
+      try {
+        assertSafeZipArchive(buf);
+      } catch (err: unknown) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(ApiError);
+      expect(caught).toMatchObject({ status: 400, code: 'VALIDATION_FAILED' });
+    };
+
+    // 1. Real .xlsx produced by project's writeSheet MUST pass!
+    const realWorkbook = await writeSheet(
+      [
+        { key: 'serial_no', header: 'Số seri (S/N)', required: true, textOnly: true },
+        { key: 'note', header: 'Ghi chú', required: false },
+      ],
+      [{ serial_no: '00123', note: 'OK' }],
+    );
+    expect(() => assertSafeZipArchive(realWorkbook)).not.toThrow();
+
+    // 2. Valid small synthetic ZIP (without bit 3, matching sizes) AND with bit 3 data descriptor (0 in LFH) both pass
     const okZip = buildSyntheticZip([{ name: 'xl/workbook.xml', uncompressedSize: 1024 }]);
     expect(() => assertSafeZipArchive(okZip)).not.toThrow();
 
-    // Entry > 50 MB -> 400 VALIDATION_FAILED
-    const bigEntryZip = buildSyntheticZip([
-      { name: 'xl/sheet1.xml', uncompressedSize: ZIP_MAX_ENTRY_UNCOMPRESSED_BYTES + 1 },
+    const okDataDescZip = buildSyntheticZip([
+      {
+        name: 'xl/workbook.xml',
+        flags: 0x0008,
+        uncompressedSize: 1024,
+        lfhUncompressedSize: 0,
+        compressedSize: 4,
+        lfhCompressedSize: 0,
+        payload: Buffer.alloc(4),
+      },
     ]);
-    expect(() => assertSafeZipArchive(bigEntryZip)).toThrow(ApiError);
-    try {
-      assertSafeZipArchive(bigEntryZip);
-    } catch (e) {
-      expect(e).toMatchObject({ status: 400, code: 'VALIDATION_FAILED' });
-    }
+    expect(() => assertSafeZipArchive(okDataDescZip)).not.toThrow();
 
-    // Total > 100 MB (3 × 40 MB = 120 MB) -> 400 VALIDATION_FAILED
-    const bigTotalZip = buildSyntheticZip([
-      { name: 'a.xml', uncompressedSize: 40 * 1024 * 1024 },
-      { name: 'b.xml', uncompressedSize: 40 * 1024 * 1024 },
-      { name: 'c.xml', uncompressedSize: 40 * 1024 * 1024 },
-    ]);
-    expect(ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES).toBe(100 * 1024 * 1024);
-    expect(() => assertSafeZipArchive(bigTotalZip)).toThrow(ApiError);
-
-    // > 200 entries -> 400 VALIDATION_FAILED
-    const tooManyEntriesZip = buildSyntheticZip(
-      Array.from({ length: ZIP_MAX_ENTRIES + 1 }, (_, i) => ({
-        name: `f${i}.xml`,
-        uncompressedSize: 10,
-      })),
+    // 3. Entry > 50 MB -> 400 VALIDATION_FAILED
+    expectValidationFailed(
+      buildSyntheticZip([
+        { name: 'xl/sheet1.xml', uncompressedSize: ZIP_MAX_ENTRY_UNCOMPRESSED_BYTES + 1 },
+      ]),
     );
-    expect(() => assertSafeZipArchive(tooManyEntriesZip)).toThrow(ApiError);
 
-    // Encrypted entry -> 400 VALIDATION_FAILED
-    const encryptedZip = buildSyntheticZip([
-      { name: 'secret.xml', uncompressedSize: 100, flags: 0x0001 },
-    ]);
-    expect(() => assertSafeZipArchive(encryptedZip)).toThrow(ApiError);
+    // 4. Total > 100 MB (3 × 40 MB = 120 MB) -> 400 VALIDATION_FAILED
+    expect(ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES).toBe(100 * 1024 * 1024);
+    expectValidationFailed(
+      buildSyntheticZip([
+        { name: 'a.xml', uncompressedSize: 40 * 1024 * 1024 },
+        { name: 'b.xml', uncompressedSize: 40 * 1024 * 1024 },
+        { name: 'c.xml', uncompressedSize: 40 * 1024 * 1024 },
+      ]),
+    );
 
-    // ZIP64 extra field -> 400 VALIDATION_FAILED
+    // 5. > 200 entries -> 400 VALIDATION_FAILED
+    expectValidationFailed(
+      buildSyntheticZip(
+        Array.from({ length: ZIP_MAX_ENTRIES + 1 }, (_, i) => ({
+          name: `f${i}.xml`,
+          uncompressedSize: 10,
+        })),
+      ),
+    );
+
+    // 6. Encrypted entry -> 400 VALIDATION_FAILED
+    expectValidationFailed(
+      buildSyntheticZip([{ name: 'secret.xml', uncompressedSize: 100, flags: 0x0001 }]),
+    );
+
+    // 7. ZIP64 extra field in CD AND in LFH -> 400 VALIDATION_FAILED
     const zip64Extra = Buffer.alloc(12);
     zip64Extra.writeUInt16LE(0x0001, 0);
     zip64Extra.writeUInt16LE(8, 2);
-    const zip64Zip = buildSyntheticZip([
-      { name: 'z64.xml', uncompressedSize: 100, extra: zip64Extra },
-    ]);
-    expect(() => assertSafeZipArchive(zip64Zip)).toThrow(ApiError);
+    expectValidationFailed(
+      buildSyntheticZip([{ name: 'z64-cd.xml', uncompressedSize: 100, extra: zip64Extra }]),
+    );
+    expectValidationFailed(
+      buildSyntheticZip([{ name: 'z64-lfh.xml', uncompressedSize: 100, lfhExtra: zip64Extra }]),
+    );
 
-    // Missing / corrupt EOCD -> 400 VALIDATION_FAILED
+    // 8. LFH bad signature -> 400 VALIDATION_FAILED
+    expectValidationFailed(
+      buildSyntheticZip([{ name: 'a.xml', uncompressedSize: 10, lfhSignature: 0x12345678 }]),
+    );
+
+    // 9. LFH filename mismatch vs CD -> 400 VALIDATION_FAILED
+    expectValidationFailed(
+      buildSyntheticZip([{ name: 'a.xml', lfhName: 'b.xml', uncompressedSize: 10 }]),
+    );
+
+    // 10. LFH compression method mismatch vs CD -> 400 VALIDATION_FAILED
+    expectValidationFailed(
+      buildSyntheticZip([{ name: 'a.xml', uncompressedSize: 10, method: 8, lfhMethod: 0 }]),
+    );
+
+    // 11. LFH offset out of bounds -> 400 VALIDATION_FAILED
+    expectValidationFailed(
+      buildSyntheticZip([{ name: 'a.xml', uncompressedSize: 10, overrideLocalOffset: 9999 }]),
+    );
+
+    // 12. Bit 3 OFF + LFH size mismatch (uncompressed AND compressed) -> 400 VALIDATION_FAILED
+    expectValidationFailed(
+      buildSyntheticZip([
+        { name: 'a.xml', flags: 0, uncompressedSize: 100, lfhUncompressedSize: 999 },
+      ]),
+    );
+    expectValidationFailed(
+      buildSyntheticZip([
+        {
+          name: 'a.xml',
+          flags: 0,
+          uncompressedSize: 100,
+          compressedSize: 4,
+          lfhCompressedSize: 2,
+          payload: Buffer.alloc(4),
+        },
+      ]),
+    );
+
+    // 13. Extra data prepended before first entry -> 400 VALIDATION_FAILED
+    expectValidationFailed(
+      buildSyntheticZip([{ name: 'a.xml', uncompressedSize: 10 }], {
+        prefix: Buffer.from('POLYGLOT_PREFIX'),
+      }),
+    );
+
+    // 14. Extra data between CD and EOCD -> 400 VALIDATION_FAILED
+    expectValidationFailed(
+      buildSyntheticZip([{ name: 'a.xml', uncompressedSize: 10 }], {
+        gapBeforeEocd: Buffer.from('TRAILING_GAP_BYTES'),
+      }),
+    );
+
+    // 15. ZIP64 EOCD Locator / ZIP64 EOCD before EOCD -> 400 VALIDATION_FAILED
+    const zip64Locator = Buffer.alloc(20);
+    zip64Locator.writeUInt32LE(0x07064b50, 0);
+    expectValidationFailed(
+      buildSyntheticZip([{ name: 'a.xml', uncompressedSize: 10 }], {
+        gapBeforeEocd: zip64Locator,
+      }),
+    );
+    const zip64Eocd = Buffer.alloc(56);
+    zip64Eocd.writeUInt32LE(0x06064b50, 0);
+    expectValidationFailed(
+      buildSyntheticZip([{ name: 'a.xml', uncompressedSize: 10 }], {
+        gapBeforeEocd: Buffer.concat([zip64Eocd, zip64Locator]),
+      }),
+    );
+
+    // 16. Sentinel fields (0xFFFFFFFF / 0xFFFF) -> 400 VALIDATION_FAILED
+    expectValidationFailed(
+      buildSyntheticZip([{ name: 'a.xml', uncompressedSize: 10, overrideLocalOffset: 0xffffffff }]),
+    );
+    expectValidationFailed(
+      buildSyntheticZip([{ name: 'a.xml', uncompressedSize: 10, diskNumberStart: 0xffff }]),
+    );
+    expectValidationFailed(
+      buildSyntheticZip([{ name: 'a.xml', uncompressedSize: 10 }], {
+        overrideTotalEntries: 0xffff,
+      }),
+    );
+    expectValidationFailed(
+      buildSyntheticZip([{ name: 'a.xml', uncompressedSize: 10 }], {
+        overrideCdSize: 0xffffffff,
+      }),
+    );
+    expectValidationFailed(
+      buildSyntheticZip([{ name: 'a.xml', uncompressedSize: 10 }], {
+        overrideCdOffset: 0xffffffff,
+      }),
+    );
+
+    // 17. Missing / corrupt EOCD -> 400 VALIDATION_FAILED
     const corruptEocd = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.alloc(30)]);
-    expect(() => assertSafeZipArchive(corruptEocd)).toThrow(ApiError);
+    expectValidationFailed(corruptEocd);
   });
 });

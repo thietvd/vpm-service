@@ -2,7 +2,7 @@ import { inflateRawSync } from 'node:zlib';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import type { ImportResult } from '@vpm/shared';
-import { sql } from 'drizzle-orm';
+import { asc } from 'drizzle-orm';
 import { readSheet } from 'read-excel-file/node';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -107,21 +107,25 @@ function assertCellHasTextAtFormat(xlsxBuf: Buffer, cellRef: string): void {
 }
 
 async function snapshotAllTables(testApp: TestApp) {
-  const [[eqRow], [brRow], [modRow], [ctRow], [ecRow], [auditRow]] = await Promise.all([
-    testApp.db.select({ count: sql<number>`count(*)::int` }).from(equipment),
-    testApp.db.select({ count: sql<number>`count(*)::int` }).from(branches),
-    testApp.db.select({ count: sql<number>`count(*)::int` }).from(equipmentModules),
-    testApp.db.select({ count: sql<number>`count(*)::int` }).from(contacts),
-    testApp.db.select({ count: sql<number>`count(*)::int` }).from(equipmentContacts),
-    testApp.db.select({ maxId: sql<number>`COALESCE(MAX(${auditLog.id}), 0)::int` }).from(auditLog),
-  ]);
+  const eqRows = await testApp.db.select().from(equipment).orderBy(asc(equipment.id));
+  const brRows = await testApp.db.select().from(branches).orderBy(asc(branches.id));
+  const modRows = await testApp.db
+    .select()
+    .from(equipmentModules)
+    .orderBy(asc(equipmentModules.id));
+  const ctRows = await testApp.db.select().from(contacts).orderBy(asc(contacts.id));
+  const ecRows = await testApp.db
+    .select()
+    .from(equipmentContacts)
+    .orderBy(asc(equipmentContacts.equipment_id), asc(equipmentContacts.contact_id));
+  const auditRows = await testApp.db.select().from(auditLog).orderBy(asc(auditLog.id));
   return {
-    equipment: eqRow?.count ?? 0,
-    branches: brRow?.count ?? 0,
-    equipmentModules: modRow?.count ?? 0,
-    contacts: ctRow?.count ?? 0,
-    equipmentContacts: ecRow?.count ?? 0,
-    maxAuditId: auditRow?.maxId ?? 0,
+    equipment: eqRows,
+    branches: brRows,
+    equipmentModules: modRows,
+    contacts: ctRows,
+    equipmentContacts: ecRows,
+    auditLog: auditRows,
   };
 }
 
