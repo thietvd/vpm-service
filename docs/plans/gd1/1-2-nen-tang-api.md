@@ -8,7 +8,7 @@
 
 **Công nghệ:** NestJS 12 (`@nestjs/platform-express`), Drizzle ORM + drizzle-kit, `pg`, `@electric-sql/pglite`, zod 4, `@node-rs/argon2`, `cookie-parser`, `read-excel-file` + `write-excel-file` (Task 8); kiểm thử Vitest + `supertest` + `unplugin-swc`.
 
-**Căn cứ:** [đặc tả](../../dac-ta-he-thong-vpm.md) mục 3 (vai trò, phạm vi, ma trận quyền), 5.1–5.4 (FR-M1 … FR-M4), 6.2–6.4, 6.9, 7, 9.1–9.2, 11.1–11.2, 11.6, 13.4; quyết định D3, D7, D9, D10, D12, D25, D31, D36–D38, D40, D43, D45–D53; [kiến trúc](../../thiet-ke/kien-truc.md) mục 3–4, 6.
+**Căn cứ:** [đặc tả](../../dac-ta-he-thong-vpm.md) mục 3 (vai trò, phạm vi, ma trận quyền), 5.1–5.4 (FR-M1 … FR-M4), 6.2–6.4, 6.9, 7, 9.1–9.2, 11.1–11.2, 11.6, 13.4; quyết định D3, D7, D9, D10, D12, D25, D31, D36–D38, D40, D43, D45–D54; [kiến trúc](../../thiet-ke/kien-truc.md) mục 3–4, 6.
 
 ## Quyết định kỹ thuật của đợt
 
@@ -60,7 +60,7 @@ Trưởng nhóm điền câu trả lời vào task bị chặn trước khi giao
 | # | Câu hỏi và kết luận | Ảnh hưởng |
 |---|---|---|
 | Q1 | **✔ Đã chốt 17/12/2026, xem D46.** `equipment_type` lưu mã model (`EQUIPMENT_TYPE`) như trên iService. Dòng máy (`EQUIPMENT_LINE`) suy từ `parent_code` của mã model. Khi chưa biết dòng, để trống cho `ADMIN` bổ sung ở màn hình danh mục. | Task 7 (danh mục, bộ lọc), Task 8 (cột nhập) |
-| Q2 | **✔ Đã chốt 17/12/2026, xem D52.** Khi nhập thiết bị, tên chi nhánh chưa có trong danh mục của khách hàng thì **tự tạo** chi nhánh từ tên và địa chỉ ở cùng dòng, chỉ khi bật tùy chọn `create_missing_branches`; chạy thử liệt kê trước các chi nhánh sẽ tạo. | Task 8 |
+| Q2 | **✔ Đã chốt 17/12/2026, xem D52, D54.** Chỉ tự tạo chi nhánh còn thiếu khi bật `create_missing_branches` và đủ quyền. Gộp theo khách hàng và tên. Lấy địa chỉ và loại riêng theo thứ tự dòng, cho phép để trống. Chạy thử liệt kê chi nhánh dự kiến và cảnh báo. | Task 8 |
 | Q3 | **✔ Đã chốt 17/12/2026, xem D47.** Khi tra mã khớp đúng một máy, chỉ `IN_USE` là đang sử dụng. Mọi trạng thái khác và trạng thái trống đều trả `KHONG_CON_SU_DUNG`. | Task 7 |
 | Q4 | **✔ Đã chốt 17/12/2026, xem D47.** `equipment_status` cho phép `NULL` vì dữ liệu cũ trên iService có máy trống trạng thái. | Task 7, 8 |
 | Q5 | **✔ Đã chốt 17/12/2026, xem D48, D53.** `branch_id`, `sla_level_id` cho phép `NULL`. `customer_id`, `station_id` vẫn bắt buộc. Cây module **nhập phẳng một cấp** (chốt 17/12/2026, xem D53): tệp nhập không có cột cha, `parent_id = NULL`. | Task 7 (cột, bộ lọc `has_sla`), Task 8 (cột nhập, module một cấp) |
@@ -367,39 +367,207 @@ Trưởng nhóm chốt, khác cột Quyền 9.2 có lý do: `COORD` có `custome
 
 ### Task 8: Nhập và xuất Excel dùng chung; nhập thiết bị, cấu hình module, danh bạ theo máy
 
-Độ khó: **vừa** (nhiều quy tắc dữ liệu, ghi thẳng dữ liệu thật). Căn cứ: FR-M1-09, FR-M3-01, 03, 07; 11.1 mục 5; 11.7 (tiêu đề tiếng Việt); D48, D52, D53. Q2 và Q5 đã chốt.
-
-**Dữ kiện cho Task 8:** trên iService, chi nhánh là ô chữ nhập tay theo từng máy. Cây module của các máy đã xem chỉ có một cấp. Tệp Export của Modules Inquiry: dòng 1 là tiêu đề "Model", **dòng 2 là tiêu đề cột** (`No.`, `Equipment S/N`, `Installation Date`, `Service Station`, `Part Description`, `Part No.`, `Hardware Version`, `Software Version`, `Module Type`, `EQUIPMENT_BRAND`), mọi ô là chữ, `Part No.` có khoảng trắng ở đầu, **không có cột serial của module**, mỗi lần xuất tối đa 50 dòng. Mục Equipment Information **không xuất được** với tài khoản VPM. Khi nhập dữ liệu, quyết định có nhập nhóm máy eKYC hay không và đặt trạng thái gì nếu nhập.
+Độ khó: **vừa** (quy tắc dữ liệu, giao dịch qua M2 và M3). Căn cứ: FR-M1-09, FR-M2-07, FR-M3-01, 03, 07, mục 6.2–6.3, 11.1 điểm 5, 11.7, 12.1, D48, D52–D54. Làm sau Task 7.
 
 **Files:**
 - Create: `apps/api/src/common/excel/{excel-import.ts,excel-export.ts,upload.ts}`, `apps/api/src/modules/m3-equipment/{equipment-import.service.ts,equipment-export.service.ts,import-columns.ts}`
-- Modify: `equipment.controller.ts`
-- Test: `apps/api/test/excel/{excel-import.test.ts}`, `apps/api/test/m3/{import-equipment.e2e.test.ts,import-modules.e2e.test.ts,import-contacts.e2e.test.ts,export.e2e.test.ts}` (tệp `.xlsx` mẫu sinh trong kiểm thử bằng `write-excel-file`, không lưu tệp nhị phân vào kho)
+- Create: migration kế tiếp trong `apps/api/src/migrations/` theo K1, sau migration của Task 7. SQL duy nhất là `ALTER TABLE "branch" ALTER COLUMN "type" DROP NOT NULL;`. Sinh snapshot và cập nhật `meta/_journal.json` bằng `drizzle-kit generate`. Giữ nguyên `0007_m2_customers.sql`.
+- Modify: `apps/api/src/modules/m2-customers/schema.ts`, `packages/shared/src/schemas/customers.ts` (D54)
+- Modify: `apps/api/src/modules/m2-customers/branches.service.ts` (tra theo khóa, tạo trong giao dịch, xử lý `type` trống)
+- Modify: `apps/api/src/modules/m2-customers/{customers.service.ts,contacts.service.ts}`, `apps/api/src/modules/m1-platform/core/{scope.service.ts,catalog.service.ts}`, `apps/api/src/modules/m4-sla-config/sla-levels.service.ts` (tra cứu qua service với `tx`, tạo liên hệ trong `tx`)
+- Modify: `apps/api/src/modules/m3-equipment/{m3.module.ts,equipment.controller.ts,equipment.service.ts}` (đăng ký service, route, dùng chung phần kiểm và ghi của Task 7)
+- Modify: `packages/shared/src/api.ts` (mã lỗi, cảnh báo và kiểu kết quả dùng chung), `apps/api/package.json`, `pnpm-lock.yaml` (`read-excel-file` và `write-excel-file` khi chạy, `@types/multer` khi phát triển)
+- Test: `apps/api/test/m2/customers.e2e.test.ts`, `apps/api/test/excel/excel-import.test.ts`, `apps/api/test/m3/{import-equipment.e2e.test.ts,import-modules.e2e.test.ts,import-contacts.e2e.test.ts,export.e2e.test.ts}`. Sinh tệp `.xlsx` trong kiểm thử bằng `write-excel-file`. Không lưu tệp mẫu vào kho.
 
 **Interfaces:**
-- Produces (`apps/api`):
-  - `parseSheet(buf: Buffer, columns: ColumnSpec[]): Promise<ParsedRow[]>` – đọc sheet đầu bằng `read-excel-file` (bản Node); dòng 1 là tiêu đề, khớp `ColumnSpec.header` (tiếng Việt) **hoặc** `ColumnSpec.key` sau khi cắt khoảng trắng, không phân biệt hoa thường; thiếu cột bắt buộc → lỗi cả tệp `MISSING_COLUMN`; mọi ô trả về **chuỗi** (ngày → `YYYY-MM-DD`, số → chuỗi số); `ColumnSpec { key; header; required: boolean; textOnly?: boolean }` – ô mà thư viện đọc ra kiểu số ở cột `textOnly` → lỗi dòng `CELL_MUST_BE_TEXT`.
-  - `interface ImportResult { total_rows; valid_rows; imported_rows; created; updated; branches_created: { customer_name: string; branch_name: string }[]; errors: { row: number; column: string | null; code: string; message: string }[] }` (`row` là số dòng Excel).
-  - `writeSheet(columns: ColumnSpec[], rows: Record<string, string | null>[]): Promise<Buffer>` – bằng `write-excel-file`; dòng tiêu đề tiếng Việt (`header`); cột `textOnly` ghi kiểu chuỗi, định dạng Text (`@`). Controller trả tệp qua `StreamableFile` với `Content-Type` `.xlsx`.
-- Tải lên: `multipart/form-data` trường `file` (`FileInterceptor` của `@nestjs/platform-express`, bộ nhớ trong, giới hạn 10 MB ở chính multer); chỉ `.xlsx` (đuôi tệp và 4 byte đầu `PK\x03\x04`), tối đa 10 MB, tối đa 20.000 dòng dữ liệu; sai loại tệp hoặc quá số dòng → 400 `VALIDATION_FAILED`, tệp quá 10 MB → 413 `PAYLOAD_TOO_LARGE`; trường `mode` = `VALID_ONLY` | `ALL_OR_NOTHING` (FR-M1-09), `dry_run` = `true|false` (chỉ kiểm, không ghi). Ghi trong **một giao dịch**; `ALL_OR_NOTHING` có lỗi → không ghi gì, `imported_rows = 0`.
-- API (nhập `equipment.manage`, xuất `equipment.view`):
-  - `GET /equipment/import/template?kind=equipment|modules|contacts` → tệp mẫu chỉ có dòng tiêu đề.
-  - `POST /equipment/import` – cột = tên cột `equipment` đặc tả 6.3 trừ `id`, `bios_password_enc`, khóa ngoại; thay khóa ngoại bằng `customer_name`, `branch_name`, `station_name`, `sla_level_name`. `customer_name`, `station_name` bắt buộc. `equipment_status`, `branch_name`, `sla_level_name` được để trống. `equipment_type` là mã model, không nhập riêng dòng máy. Với ô tên có giá trị, khớp sau `normalizeText`, không phân biệt hoa thường. `branch_name` chỉ tìm trong chi nhánh của khách hàng đã khớp ở cùng dòng. Không thấy hoặc thấy nhiều → lỗi dòng `REF_NOT_FOUND`/`REF_AMBIGUOUS` với `column` là cột tên. **Chi nhánh chưa có (D52):** thêm hai cột tùy chọn `branch_address`, `branch_type` (chỉ dùng khi tạo chi nhánh mới, không ghi đè chi nhánh đã có) và trường form `create_missing_branches` = `true|false` (mặc định `false`). `false` → `branch_name` không thấy là lỗi dòng `REF_NOT_FOUND`. `true` → tạo chi nhánh của khách hàng ở dòng đó với `name` = `branch_name` sau `normalizeText`, `address` = `branch_address`, `type` theo `branch_type` nếu có; nhiều dòng cùng (khách hàng, tên chi nhánh) chỉ tạo **một** chi nhánh; tạo trong cùng giao dịch nhập, có dòng `audit_log` `entity = 'branch'`; `dry_run` không tạo nhưng vẫn trả `branches_created` (danh sách sẽ tạo); `ALL_OR_NOTHING` có lỗi → không tạo chi nhánh nào. Bật `create_missing_branches` cần thêm quyền `customer.manage`, thiếu → 403. Trạm của dòng hoặc của máy đang có ngoài phạm vi người gọi → lỗi dòng `OUT_OF_SCOPE`; thêm cột `bios_password`. `serial_no`, `terminal_no`, `contract_no` là `textOnly`. Mã danh mục nhận mã, mã số cũ (`CATALOG_LEGACY_CODES`) hoặc `label_en`. Khóa dòng là `serial_no`: đã có → cập nhật các ô **có giá trị** (ô trống giữ nguyên), chưa có → tạo mới. Hai dòng cùng `serial_no` trong tệp → cả hai lỗi `DUPLICATE_IN_FILE`. Quy tắc kiểm như Task 7.
-  - `POST /equipment/import-modules` – cột `equipment_serial_no`, `serial_no`, `sparepart_code`, `description`, `brand`, `model_type`, `factory_serial_no`, `hardware_version`, `software_version`, `made_date`, `warranty_start`, `warranty_end` (không có `id`, `equipment_id`, `parent_id`, `ticket_id`); với mỗi máy có trong tệp, **thay toàn bộ** cây module của máy đó. **Nhập phẳng một cấp (D53):** không có cột cha, mọi module lưu `parent_id = NULL`. `serial_no` được trống. **Nhận tệp Export của iService:** nếu dòng 1 chỉ có một ô chữ và dòng 2 khớp tiêu đề cột thì dòng 2 là tiêu đề; nhận tiêu đề iService làm tên khác của cột: `Equipment S/N` → `equipment_serial_no`, `Part No.` → `sparepart_code`, `Part Description` → `description`, `Hardware Version`, `Software Version`, `Module Type` → `model_type`, `EQUIPMENT_BRAND` → `brand`; bỏ qua `No.`, `Installation Date`, `Service Station`. Ô chữ cắt khoảng trắng đầu cuối qua `normalizeText`. Không có `equipment_serial_no` trong danh mục → lỗi dòng `REF_NOT_FOUND`.
-  - `POST /equipment/import-contacts` – cột `equipment_serial_no`, `name`, `gender`, `mobile_phone`, `title`, `duty`, `office_phone`, `home_phone`, `email`; tìm liên hệ cùng khách hàng của máy theo `name` + chữ số `mobile_phone`, không có thì tạo; **thêm** liên kết `equipment_contact` (không gỡ liên kết cũ).
-  - `GET /equipment/export` (cùng bộ lọc `GET /equipment`, lọc theo phạm vi, tối đa 50.000 dòng) → cùng cột với mẫu nhập thiết bị, nên xuất ra nhập lại được; cột giá chỉ có khi người gọi có `equipment.view_sensitive`; không bao giờ xuất `bios_password`.
 
-- [ ] **Bước 1: Viết kiểm thử thất bại:**
-  - `excel-import.test.ts`: ô `terminal_no` kiểu chuỗi `'00123'` → `'00123'`; ô kiểu số 123 → lỗi `CELL_MUST_BE_TEXT` ở đúng dòng; tiêu đề ` Serial_No ` vẫn khớp; thiếu cột bắt buộc → `MISSING_COLUMN`; ô ngày → `'2026-12-12'`.
-  - `import-equipment.e2e.test.ts`: tệp 3 dòng (1 lỗi `REF_NOT_FOUND`, `column: 'customer_name'`): `VALID_ONLY` → `imported_rows: 2`, `errors` có `row: 4`; `ALL_OR_NOTHING` → `imported_rows: 0`, CSDL không thêm máy nào; `dry_run: true` → kết quả kiểm như trên, CSDL không đổi; nhập lại tệp có ô `model` trống → máy giữ `model` cũ; `equipment_status` `'3'` → lưu `SUSPENDED_SERVICE`; hai khách hàng cùng có chi nhánh `Hội sở` → dòng khớp đúng chi nhánh của khách hàng mình, không `REF_AMBIGUOUS`; tiêu đề tiếng Việt và tiêu đề theo `key` đều nhận; tệp `.csv` đổi đuôi `.xlsx` → 400; 20.001 dòng → 400; `COORD` → 403; mỗi máy tạo có nhật ký.
-  - `import-equipment.e2e.test.ts`: nhập máy mới có `equipment_status`, `branch_name`, `sla_level_name` trống → tạo được máy, cả ba trường tương ứng đều `NULL`.
-  - `import-modules.e2e.test.ts`: nhập 3 module cho một máy → 3 dòng `parent_id = NULL`; nhập lại tệp khác cho cùng máy → module cũ bị thay; tệp dạng Export iService (dòng 1 "Model", tiêu đề tiếng Anh ở dòng 2, `Part No.` ` 0012345` có khoảng trắng đầu) → nhập đúng, `sparepart_code = '0012345'`; `Equipment S/N` không có trong danh mục → `REF_NOT_FOUND`.
-  - `import-equipment.e2e.test.ts` (D52): hai dòng cùng khách hàng, cùng chi nhánh mới `CN Mới` → `create_missing_branches=false` → cả hai lỗi `REF_NOT_FOUND`; `true` → tạo **một** chi nhánh, hai máy cùng trỏ về; `dry_run` → `branches_created` có 1 mục, CSDL không có chi nhánh mới; người không có `customer.manage` bật tùy chọn → 403; chi nhánh đã có thì `branch_address` khác không ghi đè.
-  - `import-contacts.e2e.test.ts`: liên hệ đã có (cùng tên + SĐT `0900 000 123` ghi `0900000123`) → không tạo mới, chỉ gắn máy; liên hệ mới → tạo và gắn.
-  - `export.e2e.test.ts`: xuất rồi nhập lại chính tệp đó (`dry_run`) → 0 lỗi; `terminal_no` `'00123'` giữ số 0; `COORD` xuất không có cột giá và không thấy máy ngoài phạm vi.
-- [ ] **Bước 2: Chạy** → FAIL. **Bước 3: Viết** mã (ghi lý do chọn `read-excel-file`/`write-excel-file` và kết quả `pnpm audit --prod` trong PR). **Bước 4: Chạy** lệnh kiểm tra xong → PASS. **Bước 5: Commit** – "Nhập/xuất Excel dùng chung; nhập thiết bị, module, danh bạ theo máy".
+#### M2 – thay đổi so với Task 5 (D54)
 
-**Nghiệm thu với dữ liệu thật** (chủ dự án làm ngoài kho, không đưa tệp vào kho): chạy `POST /equipment/import` với `dry_run: true` trên tệp danh mục thiết bị hiện có → 0 lỗi; nhập thật; đối chiếu số máy theo khách hàng/trạm với nguồn (tiêu chí GĐ1 mục 13.4).
+- Bỏ `.notNull()` ở `branches.type`. Trong `createBranchSchema` dùng `type: branchTypeField.nullable().optional().default(null)`. `updateBranchSchema` vẫn dùng chung schema đó. `CreateBranchInput` và `UpdateBranchInput` suy kiểu từ schema. Đổi `BranchDto.type` thành `BranchType | null` và sửa `toBranchDto` tương ứng. Giữ nguyên `BRANCH_TYPES`.
+- `POST /customers/{id}/branches` và `PUT /customers/{id}/branches/{branchId}` vẫn bắt buộc `name`. Không gửi `type` hoặc gửi `null` → lưu `NULL`, trả `type: null`, kể cả khi sửa loại cũ. Chỉ gọi `CatalogService.assertCode` khi có mã. Khi sửa truyền `current: existing.type` như cũ.
+- Thêm `BranchesService.createInTx(tx: Db, customerId: number, input: CreateBranchInput, caller: WriteCaller): Promise<BranchDto>`. Kiểm khách hàng, kiểm mã nếu có, ghi chi nhánh với `caller.userId`. Gọi `auditService.write(tx, caller.actor, auditDiff('branch', created.id, null, { ...created }))`. Không mở giao dịch riêng. `create` giữ chữ ký, giao dịch và hành vi hiện có ngoài thay đổi D54. Có thể gọi lại `createInTx`.
+
+#### Tệp và quyền
+
+- Ba API `POST` bên dưới và `GET /equipment/import/template?kind=equipment|modules|contacts` cần `equipment.manage`. Mẫu của từng loại chỉ có một dòng tiêu đề tiếng Việt. `GET /equipment/export` cần `equipment.view`. Thiếu quyền → 403 `FORBIDDEN`.
+- `multipart/form-data` gồm `file`, `mode` (`VALID_ONLY` hoặc `ALL_OR_NOTHING`), `dry_run` (`true` hoặc `false`). Chỉ `POST /equipment/import` nhận thêm `create_missing_branches` (`true` hoặc `false`, mặc định `false`). Bật thì dùng `PermissionService.permissionsOf` kiểm thêm `customer.manage` trước khi xét dòng, kể cả chạy thử và khi mọi chi nhánh đã có. Thiếu quyền → 403 `FORBIDDEN`.
+- `FileInterceptor` lưu trong bộ nhớ. Giới hạn 10 MB ngay tại multer. Quá dung lượng → 413 `PAYLOAD_TOO_LARGE`. Chỉ nhận đuôi `.xlsx` với 4 byte đầu `PK\x03\x04`. Sai loại, không đọc được, sai trường form hoặc quá 20.000 dòng dữ liệu → 400 `VALIDATION_FAILED`. Lỗi cả tệp dừng trước khi ghi.
+- `parseSheet(buf: Buffer, columns: ColumnSpec[]): Promise<ParsedRow[]>` đọc sheet đầu bằng `read-excel-file` bản Node. Mỗi `ParsedRow` giữ số dòng Excel thật, các ô theo `key` và lỗi của dòng. Không đánh số lại sau khi bỏ tiêu đề hoặc dòng trống.
+
+```ts
+interface ColumnSpec {
+  key: string;
+  header: string;
+  aliases?: string[];
+  required: boolean;
+  textOnly?: boolean;
+}
+```
+
+1. Khớp từng tiêu đề với `header` tiếng Việt, `key` hoặc một tên trong `aliases`. Cắt khoảng trắng hai đầu và so không phân biệt hoa thường. Cho phép trộn cả ba cách trong một tệp. Bỏ qua tiêu đề lạ.
+2. Dùng dòng 1 làm tiêu đề. Chỉ chọn dòng 2 nếu dòng 1 có đúng một ô có chữ, các ô khác trống và dòng 2 khớp đủ các cột `required`. Không yêu cầu chữ đó là `Model`. Dữ liệu bắt đầu ngay sau dòng tiêu đề.
+3. Trên dòng tiêu đề đã chọn, hai cột trỏ cùng `key` → 400 `DUPLICATE_COLUMN`. Thiếu cột `required` → 400 `MISSING_COLUMN`. Ô bắt buộc trống hoặc sai định dạng → lỗi dòng `VALIDATION_FAILED` ở `key` tương ứng. Nếu có mã lỗi cụ thể ở dưới thì dùng mã đó, không thêm `VALIDATION_FAILED` cho cùng lỗi.
+4. Kiểm kiểu gốc trước khi đổi ô thành chuỗi. Ô số ở cột `textOnly` → lỗi dòng `CELL_MUST_BE_TEXT`, không dùng số đó để tra mã. Các số khác đổi thành chuỗi, ngày thành `YYYY-MM-DD`. Với chữ, dùng `normalizeText` của Task 5. Chuẩn hóa NFC, cắt hai đầu, bỏ mọi dấu nháy đơn liên tiếp ở đầu rồi cắt lại. Thiếu, `null` hoặc rỗng → `null`. Riêng `bios_password` giữ nguyên ký tự.
+5. Với mã danh mục, nhận mã chuẩn, mã số cũ trong `CATALOG_LEGACY_CODES` hoặc `label_en` của đúng nhóm. So không phân biệt hoa thường. Quy đổi rồi kiểm bằng `CatalogService.assertCode` như Task 7. Mã lạ → `CATALOG_CODE_UNKNOWN`. Mã ngừng dùng → `CATALOG_CODE_INACTIVE`, trừ khi giữ mã hiện tại theo Task 7. Báo tại cột nguồn, kể cả chạy thử.
+
+#### Kết quả chung của ba API nhập
+
+```ts
+interface ImportResult {
+  total_rows: number;
+  valid_rows: number;
+  imported_rows: number;
+  created: number;
+  updated: number;
+  branches_created: { customer_name: string; branch_name: string }[];
+  errors: { row: number; column: string | null; code: string; message: string }[];
+  warnings: { row: number; column: string; code: 'BRANCH_VALUE_MISMATCH'; message: string }[];
+}
+```
+
+- Lỗi dòng nằm trong `errors`. `row` là số dòng Excel, `column` là `key` hoặc `null` nếu lỗi của cả dòng. `message` theo Ràng buộc chung. Cảnh báo không làm dòng sai. Mảng không có phần tử trả `[]`.
+- `total_rows` đếm dòng dữ liệu, bỏ dòng trống và tiêu đề. `valid_rows` đếm dòng không lỗi sau mọi kiểm tra, kể cả bước loại nhóm module có lỗi. Một dòng có nhiều lỗi chỉ bị trừ một lần. Giữ hai số này cả khi không ghi.
+- `imported_rows` đếm dòng dữ liệu đã nhập. `created` và `updated` đếm máy tạo và máy cập nhật khi nhập thiết bị. Không cộng chi nhánh vào hai số này. Khi không ghi, cả ba số bằng 0.
+- **Cách đếm khi nhập module hoặc liên hệ (trưởng nhóm chốt 17/12/2026):** `created` đếm số module thêm hoặc số liên hệ tạo mới, `updated = 0`. Không cộng lần gỡ hay liên kết. Ví dụ thay `P0` bằng `P1`, `P2`, `P3` → `3 / 3 / 0`. Gắn `C1` cũ và tạo rồi gắn `C2` → `2 / 1 / 0` (thứ tự `imported_rows / created / updated`).
+- Kiểm quyền, phạm vi, dữ liệu, tham chiếu và trùng trong tệp trước khi chọn dòng ghi. `VALID_ONLY` chỉ lấy dòng hợp lệ. `ALL_OR_NOTHING` có lỗi thì không lấy dòng nào. Không có lỗi thì cả hai chế độ lấy tất cả. `branches_created` liệt kê mỗi khóa mới một lần theo thứ tự dòng đầu tiên được chọn. Chạy thử trả danh sách dự kiến, nhập thật trả danh sách thực tạo. Không có khóa được chọn → `branches_created: []`. Nhập module và liên hệ luôn trả `branches_created: []`, `warnings: []`.
+- `dry_run=true` chạy cùng các bước kiểm và tính cảnh báo, không ghi dữ liệu hay `audit_log`. Nhập thật dùng **một giao dịch cho cả tệp**. Truyền cùng `tx` qua service M1, M2, M3, M4 khi tra và ghi. Không gọi hàm tự mở giao dịch riêng. Lỗi bất ngờ khi ghi → hoàn tác cả dữ liệu và nhật ký, trả 500 `INTERNAL_ERROR`.
+- Dùng `ScopeService` để tra tên trạm và kiểm phạm vi. Tra danh mục qua `CatalogService`, kể cả mã đã ngừng để phân biệt với mã lạ. Tra khách hàng, chi nhánh, liên hệ và mức SLA qua service tương ứng. Thêm hàm **mới** nhận `tx` ở các service trong Files nếu chưa có; **không đổi chữ ký hay hành vi của hàm đang có** (các hàm cũ được gọi lại hàm mới). Không truy vấn thẳng bảng của module khác.
+
+#### Nhập thiết bị – `POST /equipment/import`
+
+- Dùng cột `equipment` mục 6.3, bỏ `id`, `bios_password_enc` và các khóa ngoại. Thay khóa ngoại bằng `customer_name`, `station_name`, `branch_name`, `sla_level_name`. Thêm `bios_password`, `branch_address`, `branch_type` tùy chọn. `serial_no`, `terminal_no`, `contract_no` là `textOnly`.
+- Bắt buộc `serial_no`, `customer_name`, `station_name`. Không nhập riêng dòng máy. Khi tạo, ô `equipment_type` phải có mã model. Thiếu cột này hoặc ô trống khi tạo → lỗi dòng `VALIDATION_FAILED` ở `equipment_type`. Kiểm và ghi như Task 7. S/N là chuỗi chính xác sau `normalizeText`. S/N trùng trong tệp → `DUPLICATE_IN_FILE` ở `serial_no` trên mọi dòng trùng. Chưa có máy thì tạo. Khi cập nhật, giữ nguyên trường thiếu cột hoặc ô trống, kể cả `bios_password` và `branch_name` (ô chi nhánh trống **không** gỡ chi nhánh đang gắn).
+- Tra tên sau `normalizeText`, không phân biệt hoa thường. Không thấy → `REF_NOT_FOUND`, nhiều kết quả → `REF_AMBIGUOUS` tại cột tên. Ngoại lệ tạo chi nhánh ở bảng dưới. Mức SLA đã ngừng → `SLA_LEVEL_INVALID` tại `sla_level_name`. Trạm của dòng ngoài phạm vi → `OUT_OF_SCOPE` tại `station_name`. Máy hiện có ngoài phạm vi → `OUT_OF_SCOPE` tại `serial_no`. Kiểm cả hai trước khi tạo chi nhánh.
+- Máy mới có `equipment_status`, `branch_name`, `sla_level_name` trống → lưu `equipment_status`, `branch_id`, `sla_level_id` tương ứng là `NULL`.
+
+**Chi nhánh (D52, D54).** Tra cứu, gộp và chạy thử dùng cùng khóa `(customer_id, normalizeText(branch_name))`. Dùng id khách hàng đã khớp trên dòng. So tên không phân biệt hoa thường. Chuẩn hóa cả tên trong danh mục.
+
+| Đầu vào | Kết quả |
+|---|---|
+| Có cột `branch_name` nhưng tên thành `null` | Không tạo, không xét địa chỉ hay loại. Máy mới → `branch_id = NULL`. Máy đã có → giữ nguyên `branch_id`. |
+| Khớp một chi nhánh | Gắn id đã có. Bỏ qua cả `branch_address` và `branch_type`, không ghi đè hay cảnh báo. |
+| Khớp nhiều chi nhánh | `REF_AMBIGUOUS` tại `branch_name` kể cả khi bật tạo mới. |
+| Không khớp, tùy chọn tắt hoặc không gửi | `REF_NOT_FOUND` tại `branch_name`. |
+| Không khớp, tùy chọn bật | Kiểm từng dòng như dưới đây. Chỉ tạo một chi nhánh cho mỗi khóa được nhập. |
+
+1. Với chi nhánh mới, kiểm `branch_type` của **từng dòng** trước khi gộp. Trống → `null`. Nhận `BRANCH_TYPE` theo quy tắc danh mục ở trên. `1` hoặc `Onsite` → `ONSITE`, `2` hoặc `Offsite` → `OFFSITE`, `3` hoặc `TEST` → `TEST`. Mã lạ → `CATALOG_CODE_UNKNOWN`, mã ngừng → `CATALOG_CODE_INACTIVE` tại `branch_type`. Dòng lỗi không góp giá trị. Kiểm tên và địa chỉ theo `createBranchSchema`, sai → `VALIDATION_FAILED` tại `branch_name` hoặc `branch_address`.
+2. Xét các dòng được chọn theo **số dòng Excel tăng dần**. Lấy tên sau `normalizeText` ở dòng đầu. Với `branch_address` và `branch_type`, lấy **riêng từng trường** từ dòng đầu có giá trị. Bỏ qua ô trống. Trường không có giá trị ở bất kỳ dòng nào → `NULL`. Không tự gán loại. Ghi vào `address` và `type`.
+3. So từng ô có giá trị với giá trị đã chọn, sau `normalizeText` và không phân biệt hoa thường. So `branch_type` theo chữ trong ô đã chuẩn hóa. Dùng mã quy đổi khi kiểm danh mục và khi lưu. Mỗi ô khác → thêm một `BRANCH_VALUE_MISMATCH` vào `warnings` ở đúng dòng và cột. Dòng vẫn hợp lệ. Nhập thật gọi `createInTx` một lần cho mỗi khóa và gắn cùng id cho các máy trong nhóm.
+
+#### Nhập module và liên hệ – tra máy chung
+
+`equipment_serial_no` bắt buộc và `textOnly`. So **chuỗi chính xác** sau `normalizeText` với `equipment.serial_no`, giữ số 0 đầu và phân biệt hoa thường. Chỉ tra trong phạm vi trạm của người gọi theo `ScopeService.forUser`. Ngoài phạm vi hoặc không tồn tại → cùng lỗi dòng `REF_NOT_FOUND` tại `equipment_serial_no`, cùng thông báo. Không ghi dữ liệu hay nhật ký cho máy đó.
+
+**`POST /equipment/import-modules` (D53).** Các máy đã xem trên iService chỉ có một cấp. Nhập phẳng một cấp, luôn ghi `parent_id = NULL`. Không nhận `id`, `equipment_id`, `parent_id`, `ticket_id` làm cột nhập.
+
+- Hai cột bắt buộc là `equipment_serial_no` và `sparepart_code`. Các cột tùy chọn gồm `serial_no` (serial module), `description`, `brand`, `model_type`, `factory_serial_no`, `hardware_version`, `software_version`, `made_date`, `warranty_start`, `warranty_end`. Đặt `textOnly` cho `equipment_serial_no`, `serial_no` và `sparepart_code`. Thiếu hẳn cột `serial_no` hoặc ô trống → `NULL`.
+- **Tệp phải đủ module của mỗi máy có trong tệp.** Mỗi lần nhập **thay toàn bộ** module của từng máy được chọn. Giữ nguyên máy vắng mặt. Export Modules Inquiry của iService tối đa 50 dòng mỗi lần xuất. Người nhập phải gộp các phần của cùng máy vào một tệp trước khi chạy thử và nhập thật. Không áp giới hạn 50 dòng cho API nhập.
+- Nhóm theo id máy đã tra được, kể cả các dòng sai ở cột module. Với `VALID_ONLY`, chỉ một dòng lỗi cũng loại cả máy. Giữ lỗi gốc của từng dòng sai. Mỗi dòng còn lại của máy nhận `EQUIPMENT_HAS_ERRORS`, `column: null`. Nếu mọi dòng đều sai thì không thêm lỗi này. Giữ nguyên module và nhật ký của máy bị loại. Với `ALL_OR_NOTHING`, một lỗi làm cả tệp không được ghi.
+- Ghi nhật ký gỡ từng module cũ và thêm từng module mới theo Task 7. `entity = 'equipment_module'`, `entity_id` là id máy, `field = 'module'`. Gỡ ghi JSON cũ vào `old_value`, thêm ghi JSON mới vào `new_value`. Phía còn lại là `null`.
+
+**Định dạng Export Modules Inquiry.** Điều kiện nguồn ở mục 12.1. Tệp có một ô chữ `Model` ở dòng 1, tiêu đề ở dòng 2 và dữ liệu từ dòng 3. Khai báo `aliases` riêng cho nhập module.
+
+| Tiêu đề iService | `key` |
+|---|---|
+| `Equipment S/N` | `equipment_serial_no` |
+| `Part No.` | `sparepart_code` |
+| `Part Description` | `description` |
+| `Hardware Version` | `hardware_version` |
+| `Software Version` | `software_version` |
+| `Module Type` | `model_type` |
+| `EQUIPMENT_BRAND` | `brand` |
+| `No.` | Bỏ qua |
+| `Installation Date` | Bỏ qua |
+| `Service Station` | Bỏ qua |
+
+**`POST /equipment/import-contacts`.** Cột `equipment_serial_no` và các trường của `createContactSchema` ở Task 5. Bắt buộc `name`, `gender`, `mobile_phone`. Tùy chọn `title`, `duty`, `office_phone`, `home_phone`, `email`. Trong khách hàng của máy, tìm theo `normalizeText(name)` và `digitsOnly(mobile_phone)`. Khớp một liên hệ thì dùng lại. Chưa có thì tạo qua `ContactsService.createInTx` với `tx` và `caller` như khi tạo chi nhánh. Ghi nhật ký liên hệ như `ContactsService.create`. Chỉ thêm liên kết `equipment_contact` còn thiếu. Giữ mọi liên kết cũ. Khi thêm, ghi `entity_id` là id máy, `field = 'contact_id'`, `new_value` là id liên hệ theo Task 7.
+
+**Nhiều liên hệ cùng khớp (trưởng nhóm chốt 17/12/2026):** báo `REF_AMBIGUOUS` ở `name`. Ví dụ cùng khách hàng có hai liên hệ tên `C1`, cùng số `0900000123` → bỏ dòng, không gắn hoặc tạo liên hệ.
+
+#### Xuất thiết bị – `GET /equipment/export`
+
+- Dùng bộ lọc và phạm vi của `GET /equipment`, tối đa `EXPORT_MAX_ROWS = 50000` dòng (hằng số, kiểm thử ghi đè được). Kết quả lọc vượt giới hạn → 400 `VALIDATION_FAILED` kèm thông báo cần lọc hẹp hơn, không xuất cắt cụt. Cùng cột với mẫu nhập thiết bị, luôn bỏ `bios_password`. Chỉ xuất bốn cột giá `EQUIPMENT_SENSITIVE_FIELDS` khi có `equipment.view_sensitive`.
+- `writeSheet(columns: ColumnSpec[], rows: Record<string, string | null>[]): Promise<Buffer>` dùng `write-excel-file`. Ghi `header` tiếng Việt ở dòng 1. Cột `textOnly` ghi chuỗi, định dạng Text (`@`). Trả `StreamableFile` với `Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`. Nếu tệp xuất vượt 20.000 dòng hoặc 10 MB, chia tệp trước khi nhập lại.
+
+#### Kiểm thử và triển khai
+
+- [ ] **Bước 1: Viết kiểm thử thất bại** theo các ca dưới đây. Mỗi ca bắt đầu với dữ liệu độc lập. Nếu không nói khác, dùng người đủ quyền, `VALID_ONLY`, `dry_run=false`. Ca không có lỗi dòng trả `errors: []`. Chỉ các ô được nêu là có cảnh báo.
+
+**`customers.e2e.test.ts` và `excel-import.test.ts`**
+
+| Đầu vào | Kết quả cần kiểm |
+|---|---|
+| `POST` chi nhánh `CN A` với `type: null`, `CN B` không gửi `type`. Sau đó đổi cả hai thành `ONSITE` rồi `PUT` về trống bằng hai cách trên. | `POST` 201, `PUT` 200. CSDL lưu `NULL`. Phản hồi và `GET` đều có `type: null`. |
+| `POST` chi nhánh `CN C` với `type: 'onsite'`, rồi `PUT` cùng tên với `type: 'XYZ'` | Lưu `ONSITE`. Lần sửa trả 400 `VALIDATION_FAILED`, loại cũ giữ nguyên. |
+| Dòng 1 có ` Serial_No `, `Ngày lắp đặt`, `Lạ`. Dòng 2 có `"00123"`, ngày 12/12/2026, `X`. | Khớp `serial_no` và `install_date` theo cấu hình. Nhận `"00123"` và `"2026-12-12"`. Bỏ cột lạ. |
+| Dòng 1 chỉ có `Báo cáo`. Dòng 2 có `Equipment S/N`, `sparepart_code` và `Mô tả` (`header` của `description`). | Nhận cả ba cột ở dòng 2. Nếu thêm ô `X` vào dòng 1 hoặc bỏ `sparepart_code` khỏi dòng 2 thì chọn dòng 1 và trả 400 `MISSING_COLUMN`. |
+| Dòng 1 là `Model`, dòng 2 có `Equipment S/N`, `Part No.` và ` sparepart_CODE ` | 400 `DUPLICATE_COLUMN`. Dòng 1 chỉ có `Equipment S/N`, dòng 2 là dữ liệu `M1` → 400 `MISSING_COLUMN`. |
+| Lần lượt đặt ô số `123` vào từng cột `textOnly` của cả ba loại tệp, kể cả khi có máy `123`. Sau đó thử chuỗi `"00123"` và `"  ''00123 "`. | Ô số → `CELL_MUST_BE_TEXT` đúng dòng và `key`. Hai chuỗi đều cho `"00123"` sau chuẩn hóa. Mã máy chỉ khớp máy `00123`. |
+
+**`import-equipment.e2e.test.ts`**
+
+Dùng khách hàng `KH A`, trạm `HN`, `equipment_type = 'I60XL'`, S/N khác nhau. Kiểm cả chạy thử và nhập thật cho các ca D52 trên cùng dữ liệu ban đầu. Các kết quả ghi và bộ đếm ghi chỉ áp dụng khi nhập thật. Bật `create_missing_branches=true` trừ ca kiểm tùy chọn tắt.
+
+| Đầu vào | Kết quả cần kiểm |
+|---|---|
+| Tệp CSV đổi đuôi `.xlsx`, tệp 20.001 dòng dưới 10 MB, `mode=OTHER`, tệp 11 MB | Ba ca đầu → 400 `VALIDATION_FAILED`. Ca cuối → 413 `PAYLOAD_TOO_LARGE`. Không ghi. |
+| `COORD` nhập. Vai trò tự tạo chỉ có `equipment.manage` trong phạm vi `HN` nhập máy dùng `CN Cũ` đã có. | `COORD` → 403 `FORBIDDEN`. Vai trò tự tạo bỏ tùy chọn hoặc gửi `false` → nhập được. Gửi `true` → 403 `FORBIDDEN` cả hai lượt. Thêm `customer.manage` → chạy thử và nhập được cả `CN Mới`. |
+| `M1` mới, trạng thái và SLA trống, tên chi nhánh `"  '' "`, loại `XYZ` | `equipment_status`, `branch_id` và `sla_level_id` đều là `NULL`. Không tạo chi nhánh. |
+| Máy `M1` đang gắn `CN Cũ`, ô `branch_name` chỉ có khoảng trắng. | Giữ nguyên `CN Cũ`, không có nhật ký đổi chi nhánh. Không tạo chi nhánh. |
+| Tạo `M1` thiếu mã model. Tạo `M2` với `branch_name` mới dài 201 ký tự. | `VALIDATION_FAILED` lần lượt ở `equipment_type` và `branch_name`. Không ghi. |
+| `M1` có `model = 'A'`. Nhập lại với `model` trống, `equipment_status = '3'`. | Giữ `A`, lưu `SUSPENDED_SERVICE`. `imported_rows = 1`, `created = 0`, `updated = 1`. Có nhật ký đổi trạng thái. |
+| Dòng 2, 3 có S/N `M1` và `" 'M1 "`. Dòng 4 có `customer_name = 'KH X'` không tồn tại. | Cả hai dòng đầu lỗi `DUPLICATE_IN_FILE` ở `serial_no`. Dòng 4 lỗi `REF_NOT_FOUND` ở `customer_name`. Không ghi. |
+| Người chỉ quản lý `HN` nhập máy của `HCM` với trạm mới `HN`, hoặc máy `HN` với trạm mới `HCM`. Mức `S1` đã ngừng trên một dòng khác. | Hai ca đầu → `OUT_OF_SCOPE` lần lượt ở `serial_no`, `station_name`. Dòng sau → `SLA_LEVEL_INVALID` ở `sla_level_name`. |
+| `KH A` và `KH B` đều có `Hội sở`. Nhập cho `KH A` với tên `hội sở`, địa chỉ `B`, loại `XYZ`. Sau đó thêm `HỘI SỞ` cho `KH A` rồi thử lại. | Lần đầu gắn đúng chi nhánh của `KH A`, không đổi địa chỉ và loại, không cảnh báo. Lần sau → `REF_AMBIGUOUS` ở `branch_name`. |
+| Hai máy dùng `CN A` mới, tắt tạo. Sau đó bật tạo, địa chỉ `" '' "`, không có loại. | Tắt → cả hai lỗi `REF_NOT_FOUND` ở `branch_name`. Bật → một mục `{ customer_name: 'KH A', branch_name: 'CN A' }`, địa chỉ và loại `NULL`. Hai máy cùng id chi nhánh. Mỗi máy có nhật ký. |
+| Cùng khóa mới, dòng 2 có địa chỉ `Phố X` và loại `XYZ`, dòng 3 có `TEST` đã ngừng, dòng 4 có `2`. | Hai lỗi tại `branch_type` lần lượt là `CATALOG_CODE_UNKNOWN`, `CATALOG_CODE_INACTIVE`. Chỉ dòng 4 hợp lệ, chọn `OFFSITE` và lưu địa chỉ `NULL`. Thử riêng `1`, `Offsite`, `3` khi các mã đang dùng → `ONSITE`, `OFFSITE`, `TEST`. |
+| Hai dòng cùng tên mới `CN A` nhưng thuộc `KH A` và `KH B`. | Hai mục trong `branches_created`. Mỗi máy gắn đúng chi nhánh của khách hàng mình. |
+| Sau khi ghi `CN A` mới và máy `M1`, giả lập lỗi khi ghi máy `M2`. | 500 `INTERNAL_ERROR`. Không còn `CN A`, `M1`, `M2` hoặc nhật ký của lần nhập. Chạy thử cùng tệp không gọi hàm ghi. |
+
+**Ca gộp D52.** Bốn máy mới cùng `KH A`. Để trống ô ghi dấu “–”.
+
+| Dòng Excel | `branch_name` | `branch_address` | `branch_type` | Cảnh báo |
+|---|---|---|---|---|
+| 2 | `'CN A` | – | `onsite` | – |
+| 3 | `cn a` | `Phố A` | – | – |
+| 4 | `CN A` | `'phố a ` | `Onsite` | – |
+| 5 | `CN A` | `Phố B` | `Offsite` | `branch_address` và `branch_type` |
+
+Cả hai lượt có `valid_rows = 4`, một mục `CN A` và đúng hai cảnh báo `BRANCH_VALUE_MISMATCH` ở dòng 5. Nhập thật lưu `Phố A`, `ONSITE`. Đổi chỗ dòng 2 và 5 trên CSDL ban đầu → chọn `Phố B`, `OFFSITE`. Cảnh báo địa chỉ ở dòng 3, 4 và loại ở dòng 4, 5. Không có lỗi dòng.
+
+**Ca đếm D52.** Dòng 2, 3 là hai máy mới hợp lệ dùng `CN A`. Dòng 4 dùng `CN B` mới nhưng trạm `ZZ` không tồn tại. Cả bốn ca trả `total_rows = 3`, `valid_rows = 2`, `REF_NOT_FOUND` tại `row: 4`, `column: 'station_name'`. Không tạo `CN B`. Ba số trong bảng theo thứ tự `imported_rows / created / updated`.
+
+| Chế độ | Nhập thật | Chạy thử |
+|---|---|---|
+| `VALID_ONLY` | `2 / 2 / 0`, chỉ tạo và liệt kê `CN A` | `0 / 0 / 0`, chỉ liệt kê `CN A` |
+| `ALL_OR_NOTHING` có lỗi | `0 / 0 / 0`, `branches_created: []` | `0 / 0 / 0`, `branches_created: []` |
+
+Bỏ dòng 4 và chạy lại `ALL_OR_NOTHING` → kết quả như hàng `VALID_ONLY`. Mọi ca không ghi đều giữ nguyên dữ liệu và nhật ký. Khi hai máy cùng dùng `CN A` mới, kiểm một lần tạo qua đúng một dòng `entity = 'branch'`, `entity_id` bằng id chi nhánh, `field = 'name'`, `old_value = null`. Các trường khác vẫn có nhật ký riêng theo `auditDiff`.
+
+**`import-modules.e2e.test.ts`, `import-contacts.e2e.test.ts` và `export.e2e.test.ts`**
+
+| Đầu vào | Kết quả cần kiểm |
+|---|---|
+| Cả hai API nhập module và liên hệ. Người có `equipment.manage` chỉ ở `HN` nhập S/N `X1` ở `HCM` và `X2` không tồn tại. | Cùng `REF_NOT_FOUND` ở `equipment_serial_no`. Dữ liệu, liên kết và nhật ký máy `X1` giữ nguyên. Không tạo liên hệ. Thử `m1` khi chỉ có `M1` ở `HN` → cùng lỗi. |
+| Tệp Modules Inquiry đủ 10 tiêu đề theo bảng, dòng 1 `Model`. Dòng 3 có `Equipment S/N = " '00123 "`, `Part No. = " 0012345"`, mô tả `D`, hãng `B`, phần cứng `H1`, phần mềm `S2`, loại `T3`. | Máy `00123` nhận `sparepart_code = '0012345'`, `description = 'D'`, `brand = 'B'`, `hardware_version = 'H1'`, `software_version = 'S2'`, `model_type = 'T3'`. `serial_no` và `parent_id` đều `NULL`. Đổi S/N thành `X2` không tồn tại → `REF_NOT_FOUND` tại `row: 3`, `column: 'equipment_serial_no'`. |
+| Máy id `17` có module `P0`. Nhập `P1`, `P2`, `P3` với serial module trống. Sau đó nhập riêng `P4` cho cùng máy. | Lần đầu còn ba module một cấp, serial `NULL`. Lần sau chỉ còn `P4`. Kiểm ba dòng gỡ và một dòng thêm với `entity_id = '17'`, `field = 'module'` và JSON cũ/mới đúng từng mã. |
+| Gộp hai phần xuất của máy `M1` gồm `P01`–`P50` và `P51` vào một tệp. | Nhập đủ 51 module, không lỗi. Chạy thử giữ nguyên cấu hình và nhật ký. |
+| `VALID_ONLY`, máy `M1` có hai dòng với `sparepart_code` trống và ô số `123`. | `VALIDATION_FAILED` và `CELL_MUST_BE_TEXT` tại `sparepart_code`. `valid_rows = 0`, không ghi, không thêm lỗi nhóm. |
+| Dòng 2, 3 của `M1` lần lượt có `P1` và mã linh kiện trống. Dòng 4 của `M2` có `P2`. Cả hai máy đang có `P0`. | `VALID_ONLY` → lỗi `EQUIPMENT_HAS_ERRORS` ở dòng 2 (`column: null`), `VALIDATION_FAILED` ở dòng 3, `valid_rows = imported_rows = 1`. `M1` giữ `P0` và nhật ký cũ. `M2` chỉ còn `P2`. `ALL_OR_NOTHING` → chỉ dòng 3 lỗi, `valid_rows = 2`, `imported_rows = 0`. Cả hai giữ `P0`, không ghi nhật ký. |
+| Máy `M1` đã gắn liên hệ `C0`. Khách hàng có `C1` với số `0900 000 123`. Nhập `C1` cùng tên với số `0900000123` và `C2` mới với số `0900000124`, cả hai `gender = 'MALE'`. | Chỉ tạo `C2`. Máy có `C0`, `C1`, `C2`. Hai dòng nhật ký thêm `contact_id` theo id máy. Chạy thử không tạo hay gắn liên hệ. |
+| Nhập liên hệ cho `M1` với `name = 'C3'`, `gender = 'MALE'`, `mobile_phone` trống. | `VALIDATION_FAILED` ở `mobile_phone`. Không tạo hay gắn `C3`. |
+| Tải mẫu lần lượt với `equipment`, `modules`, `contacts`. `ADMIN` xuất hai máy có tên tham chiếu khớp duy nhất ra tệp dưới 10 MB rồi nhập lại chính tệp đó với `dry_run=true`. | Ba mẫu chỉ có tiêu đề tiếng Việt. Tệp xuất có cột giá, không có mật khẩu. `terminal_no = "00123"` vẫn là chuỗi. Nhập lại có `valid_rows = 2`, không lỗi, không ghi. |
+| `COORD` ở `HN` xuất khi có một máy `HN` và một máy `HCM`. | Chỉ có máy `HN`. Không có bốn cột giá hay mật khẩu. |
+| Ghi đè `EXPORT_MAX_ROWS = 3` trong kiểm thử. Xuất khi có 3 máy, rồi khi có 4 máy trong phạm vi. | 3 máy → tệp có 3 dòng dữ liệu. 4 máy → 400 `VALIDATION_FAILED`. Không tạo 50.000 máy trong kiểm thử. |
+
+- [ ] **Bước 2: Chạy** → FAIL. **Bước 3: Viết** mã theo Interfaces. Ghi lý do chọn `read-excel-file`, `write-excel-file` và kết quả `pnpm audit --prod` trong PR. **Bước 4: Chạy** lệnh kiểm tra xong → PASS. **Bước 5: Commit** – "Nhập/xuất Excel dùng chung, nhập thiết bị, module, danh bạ theo máy".
+
+**Nghiệm thu với dữ liệu thật** (chủ dự án làm ngoài kho, không đưa tệp vào kho)
+
+1. Theo mục 12.1, dùng tệp VPM chuẩn bị theo mẫu. Chỉ dùng tệp xuất iService nếu đối tác cung cấp. Tài khoản VPM không xuất được Equipment Information. Chủ dự án quyết định có nhập nhóm máy eKYC và trạng thái nếu nhập.
+2. Nếu nhập module, kiểm **đủ module của từng máy**. Mỗi lần Export Modules Inquiry tối đa 50 dòng. Gộp các phần của cùng máy vào một tệp vì mỗi lần nhập thay toàn bộ module của máy. Khi chia tệp lớn, giữ tất cả dòng của một máy trong cùng tệp. Chạy thử và đối chiếu từng máy với nguồn trước khi nhập thật. Tệp thiếu một phần vẫn có thể qua kiểm tra định dạng.
+3. Chạy `POST /equipment/import` với `dry_run=true`. Khi cần tạo chi nhánh mới, người có cả `equipment.manage` và `customer.manage` bật `create_missing_branches=true` **ở cả lượt chạy thử và lượt nhập thật**. Kiểm `errors`, xem `branches_created` và `warnings`. Đối chiếu tên, địa chỉ và loại theo thứ tự dòng. Sửa tệp nếu cần và chạy thử lại đến khi không còn lỗi.
+4. Nhập thật cùng tệp, cùng `mode` và tùy chọn với `dry_run=false`. Đối chiếu chi nhánh thực tạo và máy đã gắn với danh sách dự kiến. So số máy theo khách hàng và trạm với nguồn (mục 13.4).
 
 ---
 
@@ -424,7 +592,7 @@ Trưởng nhóm chốt, khác cột Quyền 9.2 có lý do: `COORD` có `custome
 | 5 | vừa | `gemini-4-neon-medium` | Codex Sol medium | Như Task 4 (giữ `medium`) | 3 |
 | 6 | vừa | `gemini-4-neon-high` | Codex Astra high | Phiên bản và thứ tự chọn lịch dễ sai âm thầm | 5 |
 | 7 | phức tạp | `gemini-4-neon-high` | Codex Astra high; `reviewer` Opus lượt 1; bảo mật Codex Sol (Cloudflare + vbsec) | Phạm vi trạm, trường nhạy cảm, mã hóa | 4, 5, 6 |
-| 8 | vừa | `gemini-4-neon-high` | Codex Astra high; `reviewer` Opus lượt 1 | Ghi thẳng dữ liệu thật; ô Excel mất số 0 đầu không báo lỗi | 7 |
+| 8 | vừa | `gemini-4-neon-high` | Codex Astra high; `reviewer` Opus lượt 1 | Migration D54, giao dịch M2 và M3, thay toàn bộ module theo máy, giữ số 0 đầu | 7 |
 
 - **Cập nhật 13/12/2026 (chủ dự án duyệt):** mặc định `gemini-4-neon-high` cho task phức tạp có CI, chỉ dùng Carbon khi chủ dự án đồng ý – ở Task 2, Carbon High tốn 69% hạn mức 5 giờ trong ~15 phút, còn Neon High làm trọn Task 1 tốn ~31%. Lỗi khó bù bằng người soát: Codex (`codex exec`, khác họ model với agy) soát cả 3 lượt, `reviewer` Opus thêm ở lượt 1 cho task phức tạp; soát bảo mật bằng Codex Sol chạy cả skill Cloudflare `security-audit` lẫn vbsec (Codex Astra từ chối soát bảo mật). Số liệu ở issue #47.
 - Task 4 và 5 chạy song song được (cùng sửa `m1-platform/schema.ts`, `users.service.ts`, `packages/shared/src/index.ts` nên task gộp sau phải giải xung đột). Migration nối tiếp nhau trong `src/migrations/meta/_journal.json`; task gộp sau làm đúng trình tự: (1) chép riêng nội dung SQL các migration `--custom` của mình; (2) hợp nhất `dev` mới nhất; (3) `git checkout origin/dev -- apps/api/src/migrations` và xóa các tệp migration/snapshot của mình chưa có trên `dev`; (4) `drizzle-kit generate`, rồi `drizzle-kit generate --custom` và dán lại SQL đã chép; (5) chạy lại toàn bộ kiểm thử. Không sửa tay journal, không sửa migration đã gộp.
