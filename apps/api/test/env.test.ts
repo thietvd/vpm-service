@@ -1,6 +1,10 @@
+import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { defaultMigrationsDir, loadEnv, resolveMigrationsDir } from '../src/config/env.js';
+
+const TEST_KEY_1 = randomBytes(32).toString('base64');
+const TEST_KEY_2 = randomBytes(32).toString('base64');
 
 describe('resolveMigrationsDir', () => {
   it('prefers explicit opts override over MIGRATIONS_DIR and default', () => {
@@ -17,7 +21,7 @@ describe('resolveMigrationsDir', () => {
 });
 
 describe('loadEnv', () => {
-  it('loads sensible defaults in development', () => {
+  it('loads sensible defaults in development including auto-generated data key ring', () => {
     const env = loadEnv({});
     expect(env.nodeEnv).toBe('development');
     expect(env.port).toBe(3000);
@@ -26,6 +30,8 @@ describe('loadEnv', () => {
     expect(env.loginRateLimitPerMin).toBe(10);
     expect(env.adminLockTimeoutMs).toBe(5000);
     expect(env.migrationsDir).toBe(path.resolve(import.meta.dirname, '..', 'src', 'migrations'));
+    expect(env.dataKeyCurrent).toBe(1);
+    expect(env.dataKeys.get(1)?.length).toBe(32);
   });
 
   it('parses ADMIN_LOCK_TIMEOUT_MS and rejects invalid values', () => {
@@ -39,6 +45,8 @@ describe('loadEnv', () => {
       loadEnv({
         NODE_ENV: 'production',
         APP_ORIGIN: 'https://vpm.example.com',
+        DATA_KEYS: `1:${TEST_KEY_1}`,
+        DATA_KEY_CURRENT: '1',
       }),
     ).toThrow(/DATABASE_URL/);
   });
@@ -48,19 +56,72 @@ describe('loadEnv', () => {
       loadEnv({
         NODE_ENV: 'production',
         DATABASE_URL: 'postgres://user:secret@localhost:5432/vpm',
+        DATA_KEYS: `1:${TEST_KEY_1}`,
+        DATA_KEY_CURRENT: '1',
       }),
     ).toThrow(/APP_ORIGIN/);
   });
 
-  it('defaults COOKIE_SECURE to true in production', () => {
+  it('throws naming DATA_KEYS or DATA_KEY_CURRENT when missing or malformed in production', () => {
+    const baseProd = {
+      NODE_ENV: 'production',
+      DATABASE_URL: 'postgres://user:secret@localhost:5432/vpm',
+      APP_ORIGIN: 'https://vpm.example.com',
+    };
+
+    expect(() => loadEnv(baseProd)).toThrow(/DATA_KEYS/);
+    expect(() => loadEnv({ ...baseProd, DATA_KEYS: `1:${TEST_KEY_1}` })).toThrow(
+      /DATA_KEY_CURRENT/,
+    );
+    expect(() =>
+      loadEnv({ ...baseProd, DATA_KEYS: `1:${TEST_KEY_1}`, DATA_KEY_CURRENT: '2' }),
+    ).toThrow(/DATA_KEY_CURRENT/);
+
+    // Wrong key length (16 bytes instead of 32)
+    const shortKey = randomBytes(16).toString('base64');
+    let caught: Error | undefined;
+    try {
+      loadEnv({ ...baseProd, DATA_KEYS: `1:${shortKey}`, DATA_KEY_CURRENT: '1' });
+    } catch (err) {
+      caught = err as Error;
+    }
+    expect(caught?.message).toMatch(/DATA_KEYS/);
+    expect(caught?.message).not.toContain(shortKey);
+
+    // Duplicate key id
+    expect(() =>
+      loadEnv({
+        ...baseProd,
+        DATA_KEYS: `1:${TEST_KEY_1},1:${TEST_KEY_2}`,
+        DATA_KEY_CURRENT: '1',
+      }),
+    ).toThrow(/DATA_KEYS/);
+
+    // Out-of-range key id (> 255)
+    expect(() =>
+      loadEnv({
+        ...baseProd,
+        DATA_KEYS: `256:${TEST_KEY_1}`,
+        DATA_KEY_CURRENT: '256',
+      }),
+    ).toThrow(/DATA_KEYS/);
+  });
+
+  it('defaults COOKIE_SECURE to true and parses multiple DATA_KEYS in production', () => {
     const env = loadEnv({
       NODE_ENV: 'production',
       DATABASE_URL: 'postgres://user:secret@localhost:5432/vpm',
       APP_ORIGIN: 'https://vpm.example.com',
       TRUST_PROXY: '1',
+      DATA_KEYS: `1:${TEST_KEY_1},2:${TEST_KEY_2}`,
+      DATA_KEY_CURRENT: '2',
     });
     expect(env.cookieSecure).toBe(true);
     expect(env.trustProxy).toBe(1);
+    expect(env.dataKeyCurrent).toBe(2);
+    expect(env.dataKeys.size).toBe(2);
+    expect(env.dataKeys.get(1)?.toString('base64')).toBe(TEST_KEY_1);
+    expect(env.dataKeys.get(2)?.toString('base64')).toBe(TEST_KEY_2);
   });
 
   it('does not leak invalid variable values in error message', () => {

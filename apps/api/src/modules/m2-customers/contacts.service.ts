@@ -61,6 +61,19 @@ export class ContactsService {
     return found.length === unique.length;
   }
 
+  async findByIds(ids: readonly number[], tx: Db = this.db): Promise<ContactDto[]> {
+    const uniqueIds = Array.from(new Set(ids));
+    if (uniqueIds.length === 0) {
+      return [];
+    }
+    const rows = await tx
+      .select()
+      .from(contacts)
+      .where(inArray(contacts.id, uniqueIds))
+      .orderBy(asc(contacts.id));
+    return rows.map(toContactDto);
+  }
+
   async listByCustomer(customerId: number, query: ListContactsQuery): Promise<Page<ContactDto>> {
     return this.db.transaction(
       async (tx) => {

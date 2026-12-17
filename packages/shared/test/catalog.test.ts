@@ -9,16 +9,18 @@ import {
 } from '../src/index.js';
 
 describe('catalog constants and bidirectional legacy mapping', () => {
-  it('defines extensibility flags for all 6 GĐ1 catalog groups', () => {
+  it('defines extensibility flags and parentGroup for all GĐ1 catalog groups', () => {
     expect(CATALOG_GROUPS).toEqual({
       EQUIPMENT_STATUS: { extensible: false },
       SERVICE_STATUS: { extensible: false },
       BRANCH_TYPE: { extensible: false },
       GENDER: { extensible: false },
       OS: { extensible: true },
-      EQUIPMENT_TYPE: { extensible: true },
+      EQUIPMENT_LINE: { extensible: true },
+      EQUIPMENT_TYPE: { extensible: true, parentGroup: 'EQUIPMENT_LINE' },
     });
     expect(isCatalogGroup('OS')).toBe(true);
+    expect(isCatalogGroup('EQUIPMENT_LINE')).toBe(true);
     expect(isCatalogGroup('UNKNOWN')).toBe(false);
   });
 
