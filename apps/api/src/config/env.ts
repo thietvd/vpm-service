@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { loadDataKeyRing } from '../common/crypto.js';
 
 export const ENV = Symbol('ENV');
 
@@ -16,6 +17,8 @@ export interface Env {
   loginRateLimitPerMin: number;
   adminLockTimeoutMs: number;
   migrationsDir: string;
+  dataKeys: ReadonlyMap<number, Buffer>;
+  dataKeyCurrent: number;
 }
 
 const VALID_NODE_ENVS = new Set<string>(['development', 'test', 'production']);
@@ -138,6 +141,7 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): Env {
   const loginRateLimitPerMin = parseInteger(env, 'LOGIN_RATE_LIMIT_PER_MIN', 10, 0, 10000);
   const adminLockTimeoutMs = parseInteger(env, 'ADMIN_LOCK_TIMEOUT_MS', 5000, 1, 300000);
   const migrationsDir = resolveMigrationsDir(undefined, env);
+  const dataKeyRing = loadDataKeyRing(env, isProd);
 
   return {
     nodeEnv,
@@ -150,5 +154,7 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): Env {
     loginRateLimitPerMin,
     adminLockTimeoutMs,
     migrationsDir,
+    dataKeys: dataKeyRing.keys,
+    dataKeyCurrent: dataKeyRing.currentKeyId,
   };
 }
