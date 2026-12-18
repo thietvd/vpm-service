@@ -1,15 +1,26 @@
 import { Badge, Card, Group, Pagination, Stack, Table, Text, Title } from '@mantine/core';
 import { ApiRequestError } from '@vpm/api-client';
+import type { CustomerLevel } from '@vpm/shared';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { EmptyState } from '../../components/EmptyState';
 import { ErrorState } from '../../components/ErrorState';
 import { LoadingState } from '../../components/LoadingState';
 import { useListCustomers } from '../../queries/customers';
-import { useSession } from '../../session/useSession';
 import { tokens } from '../../theme/tokens.gen';
 
 const PAGE_SIZE = 20;
+
+const CUSTOMER_LEVEL_KEYS: Record<
+  CustomerLevel,
+  | 'samples:customers.levels.VIP'
+  | 'samples:customers.levels.MEDIUM'
+  | 'samples:customers.levels.NORMAL'
+> = {
+  VIP: 'samples:customers.levels.VIP',
+  MEDIUM: 'samples:customers.levels.MEDIUM',
+  NORMAL: 'samples:customers.levels.NORMAL',
+};
 
 function isTemporaryReloadError(error: Error): boolean {
   if (error instanceof ApiRequestError) {
@@ -19,11 +30,9 @@ function isTemporaryReloadError(error: Error): boolean {
 }
 
 export function CustomersPage() {
-  const { t } = useTranslation(['samples', 'coord', 'ticket']);
-  const { can } = useSession();
+  const { t } = useTranslation(['samples', 'ticket']);
   const [page, setPage] = useState(1);
 
-  const canManageCustomers = can('customer.manage');
   const { data, isPending, isError, error, refetch } = useListCustomers({
     page,
     page_size: PAGE_SIZE,
@@ -119,9 +128,7 @@ export function CustomersPage() {
                   <Table.Tr>
                     <Table.Th>{t('samples:customers.columns.name')}</Table.Th>
                     <Table.Th>{t('samples:customers.columns.alias')}</Table.Th>
-                    {canManageCustomers ? (
-                      <Table.Th>{t('samples:customers.columns.signatureStage')}</Table.Th>
-                    ) : null}
+                    <Table.Th>{t('samples:customers.columns.level')}</Table.Th>
                     <Table.Th>{t('samples:customers.columns.status')}</Table.Th>
                   </Table.Tr>
                 </Table.Thead>
@@ -130,15 +137,9 @@ export function CustomersPage() {
                     <Table.Tr key={item.id} data-testid="sample-customer-row">
                       <Table.Td fw={tokens.typography['label-md'].fontWeight}>{item.name}</Table.Td>
                       <Table.Td style={{ fontFamily: tokens.typography['code-sm'].fontFamily }}>
-                        {item.alias}
+                        {item.alias ?? dash}
                       </Table.Td>
-                      {canManageCustomers ? (
-                        <Table.Td>
-                          {item.signature_stage
-                            ? t(`coord:signatureStages.${item.signature_stage}`)
-                            : dash}
-                        </Table.Td>
-                      ) : null}
+                      <Table.Td>{item.level ? t(CUSTOMER_LEVEL_KEYS[item.level]) : dash}</Table.Td>
                       <Table.Td>
                         <Badge
                           variant="light"

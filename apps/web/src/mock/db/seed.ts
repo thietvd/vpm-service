@@ -1,21 +1,17 @@
-import type {
-  BranchItem,
-  EquipmentItem,
-  SlaLevelItem,
-  TicketPart,
-  TicketSign,
-  TicketStep,
-  TicketTower,
-} from '@vpm/api-client';
+import type { TicketPart, TicketSign, TicketStep, TicketTower } from '@vpm/api-client';
 import {
   FAULT_CAUSES,
   FIELD_SOLUTION_STATUSES,
   TICKET_TYPE,
   toVnIso,
+  type BranchDto,
   type CatalogItemDto,
+  type CustomerLevel,
   type EmailState,
+  type EquipmentListItemDto,
   type FaultCause,
   type FieldSolutionStatus,
+  type SlaLevelDto,
   type StationDto,
   type TicketSource,
   type TicketStatus,
@@ -81,18 +77,47 @@ function buildStations(seededAt: string): StationDto[] {
   }));
 }
 
-function buildCustomers(): StoredCustomer[] {
-  return CUSTOMER_SPECS.map((c) => ({
-    id: c.id,
-    name: c.name,
-    alias: c.alias,
-    active: true,
-    signature_stage: c.signature_stage,
-  }));
+const CUSTOMER_SEED_META: Record<
+  number,
+  { level: CustomerLevel; register_address: string; email: string }
+> = {
+  1: {
+    level: 'VIP',
+    register_address: 'Số 01 Đường Mẫu Bắc 01, Quận Hoàn Kiếm, Hà Nội',
+    email: 'contact.nha@example.com',
+  },
+  2: {
+    level: 'MEDIUM',
+    register_address: 'Số 02 Đường Mẫu Trung 01, Quận Hải Châu, Đà Nẵng',
+    email: 'contact.nhb@example.com',
+  },
+  3: {
+    level: 'NORMAL',
+    register_address: 'Số 03 Đường Mẫu Nam 01, Quận 1, TP. Hồ Chí Minh',
+    email: 'contact.nhc@example.com',
+  },
+};
+
+function buildCustomers(seededAt: string): StoredCustomer[] {
+  return CUSTOMER_SPECS.map((c) => {
+    const meta = CUSTOMER_SEED_META[c.id];
+    return {
+      id: c.id,
+      name: c.name,
+      alias: c.alias,
+      register_address: meta?.register_address ?? `Số ${c.id} Đường Mẫu`,
+      email: meta?.email ?? null,
+      level: meta?.level ?? null,
+      active: true,
+      created_at: seededAt,
+      updated_at: seededAt,
+      signature_stage: c.signature_stage,
+    };
+  });
 }
 
-function buildBranches(): BranchItem[] {
-  const branches: BranchItem[] = [];
+function buildBranches(seededAt: string): BranchDto[] {
+  const branches: BranchDto[] = [];
   let id = 1;
   for (const customer of CUSTOMER_SPECS) {
     for (let i = 1; i <= 20; i += 1) {
@@ -105,6 +130,12 @@ function buildBranches(): BranchItem[] {
         customer_id: customer.id,
         name: `Chi nhánh ${customer.alias}-${station.code}-${num}`,
         address: `Số ${10 + i * 3} ${street}`,
+        type: i % 2 === 1 ? 'ONSITE' : 'OFFSITE',
+        cit_company: null,
+        latitude: null,
+        longitude: null,
+        created_at: seededAt,
+        updated_at: seededAt,
       });
       id += 1;
     }
@@ -112,21 +143,34 @@ function buildBranches(): BranchItem[] {
   return branches;
 }
 
-function buildSlaLevels(): SlaLevelItem[] {
+function buildSlaLevels(seededAt: string): SlaLevelDto[] {
   const specs = [
-    { id: 1, name: 'Service Level A', tat: 4 },
-    { id: 2, name: 'Service Level B', tat: 6 },
-    { id: 3, name: 'Service Level C', tat: 8 },
-    { id: 4, name: 'Service Level D', tat: 12 },
+    { id: 1, name: 'Service Level A', response: 1, handling: 3, tat: 4 },
+    { id: 2, name: 'Service Level B', response: 2, handling: 4, tat: 6 },
+    { id: 3, name: 'Service Level C', response: 2, handling: 6, tat: 8 },
+    { id: 4, name: 'Service Level D', response: 4, handling: 8, tat: 12 },
   ];
   return specs.map((s) => ({
     id: s.id,
     name: s.name,
     active: true,
     commitments: {
-      without_part: { tat_hours: s.tat },
+      without_part: {
+        id: s.id,
+        sla_level_id: s.id,
+        with_part: false,
+        response_hours: s.response,
+        handling_hours: s.handling,
+        tat_hours: s.tat,
+        early_arrival_warn_minutes: null,
+        version: 1,
+        created_at: seededAt,
+        updated_at: seededAt,
+      },
       with_part: null,
     },
+    created_at: seededAt,
+    updated_at: seededAt,
   }));
 }
 
@@ -324,9 +368,12 @@ function buildUsers(seededAt: string): UserDto[] {
 function buildEquipment(
   stations: readonly StationDto[],
   customers: readonly StoredCustomer[],
-  branches: readonly BranchItem[],
-): EquipmentItem[] {
-  const equipment: EquipmentItem[] = [];
+  branches: readonly BranchDto[],
+  slaLevels: readonly SlaLevelDto[],
+  seededAt: string,
+): EquipmentListItemDto[] {
+  const equipment: EquipmentListItemDto[] = [];
+  const slaById = new Map(slaLevels.map((s) => [s.id, s]));
   let eqId = 1;
   const typeCounters: Record<string, number> = { VTM: 0, ATM: 0, CDM: 0, CRS: 0 };
 
@@ -350,7 +397,8 @@ function buildEquipment(
       const terminalNo = eqId === DEMO_EQUIPMENT.A_VTM ? '0001' : String(eqId).padStart(4, '0');
       const models = SYNTHETIC_MODELS[eqType];
       const model = models[i % models.length]!;
-      const slaLevelId = (i % 4) + 1;
+      const resolvedSlaLevelId = eqId === DEMO_EQUIPMENT.A_VTM ? 1 : (i % 4) + 1;
+      const slaLevel = slaById.get(resolvedSlaLevelId) ?? null;
       const warrantyYear = i % 3 === 0 ? 2027 : 2028;
       const warrantyMonth = String((i % 12) + 1).padStart(2, '0');
 
@@ -359,16 +407,37 @@ function buildEquipment(
         serial_no: serialNo,
         terminal_no: terminalNo,
         equipment_type: eqType,
+        equipment_line: null,
         model,
+        manufacturer: null,
+        distributor: null,
         customer_id: customer.id,
-        customer_name: customer.name,
-        station_id: station.id,
-        station_name: station.name,
+        customer: { id: customer.id, name: customer.name },
         branch_id: branch.id,
-        branch_name: branch.name,
-        branch_address: branch.address,
+        branch: { id: branch.id, name: branch.name, address: branch.address },
+        station_id: station.id,
+        station: { id: station.id, name: station.name },
+        equipment_status: 'IN_USE',
+        service_status: 'IN_SERVICE',
+        sla_level_id: slaLevel ? slaLevel.id : null,
+        sla_level: slaLevel ? { id: slaLevel.id, name: slaLevel.name } : null,
+        contract_no: null,
+        install_date: null,
+        service_date: null,
+        relocation_date: null,
+        manufacture_date: null,
+        ship_date: null,
+        warranty_start: null,
         warranty_end: `${warrantyYear}-${warrantyMonth}-28`,
-        sla_level_id: eqId === DEMO_EQUIPMENT.A_VTM ? 1 : slaLevelId,
+        software_version: null,
+        firmware_version: null,
+        os: 'WIN10',
+        os_version: null,
+        note: null,
+        has_bios_password: false,
+        module_count: 0,
+        created_at: seededAt,
+        updated_at: seededAt,
       });
       eqId += 1;
     }
@@ -378,7 +447,7 @@ function buildEquipment(
 
 interface BuildTicketSpec {
   id: number;
-  equipment: EquipmentItem;
+  equipment: EquipmentListItemDto;
   status: TicketStatus;
   source: TicketSource;
   ticketType: TicketType;
@@ -393,7 +462,7 @@ interface BuildTicketSpec {
   faultDescription: string;
   referenceNo: string | null;
   emailMessageId: number | null;
-  slaTatHours: number;
+  slaTatHours: number | null;
   customerSignatureStage: 'BEFORE_SUBMIT' | 'AT_APPROVAL' | 'BOTH';
   includeFieldSigns: boolean;
   includeApprovalSign?: boolean;
@@ -611,7 +680,7 @@ function createStoredTicket(spec: BuildTicketSpec): StoredTicket {
       stage: 'APPROVAL',
       signer_type: 'CUSTOMER',
       submission_no: submissionNo,
-      signer_name: `Đại diện ${spec.equipment.customer_name}`,
+      signer_name: `Đại diện ${spec.equipment.customer.name}`,
       signer_phone: maskedPhone(500 + spec.id),
       signer_position: 'Quản lý dịch vụ',
       path_d: SAMPLE_SIGN_PATH_CUSTOMER,
@@ -659,11 +728,11 @@ function createStoredTicket(spec: BuildTicketSpec): StoredTicket {
     source: spec.source,
     ticket_type: spec.ticketType,
     customer_id: spec.equipment.customer_id,
-    customer_name: spec.equipment.customer_name,
+    customer_name: spec.equipment.customer.name,
     station_id: spec.equipment.station_id,
     branch_id: spec.equipment.branch_id,
-    branch_name: spec.equipment.branch_name,
-    branch_address: spec.equipment.branch_address,
+    branch_name: spec.equipment.branch?.name ?? '',
+    branch_address: spec.equipment.branch?.address ?? '',
     equipment_id: spec.equipment.id,
     equipment_type: spec.equipment.equipment_type,
     terminal_no: spec.equipment.terminal_no,
@@ -735,12 +804,12 @@ export function seedData(seededAt: string): MockData {
   }
 
   const stations = buildStations(seededAt);
-  const customers = buildCustomers();
-  const branches = buildBranches();
-  const slaLevels = buildSlaLevels();
+  const customers = buildCustomers(seededAt);
+  const branches = buildBranches(seededAt);
+  const slaLevels = buildSlaLevels(seededAt);
   const catalogs = buildCatalogs(seededAt);
   const users = buildUsers(seededAt);
-  const equipment = buildEquipment(stations, customers, branches);
+  const equipment = buildEquipment(stations, customers, branches, slaLevels, seededAt);
 
   const slaById = new Map(slaLevels.map((s) => [s.id, s]));
   const custById = new Map(customers.map((c) => [c.id, c]));
@@ -770,9 +839,13 @@ export function seedData(seededAt: string): MockData {
   const nextFileId = () => fileSeq++;
 
   const tickets: StoredTicket[] = [];
-  const tatOf = (eq: EquipmentItem) =>
-    slaById.get(eq.sla_level_id)!.commitments.without_part.tat_hours;
-  const stageOf = (eq: EquipmentItem) => custById.get(eq.customer_id)!.signature_stage;
+  const tatOf = (eq: EquipmentListItemDto): number | null => {
+    if (eq.sla_level_id === null) {
+      return null;
+    }
+    return slaById.get(eq.sla_level_id)?.commitments.without_part?.tat_hours ?? null;
+  };
+  const stageOf = (eq: EquipmentListItemDto) => custById.get(eq.customer_id)!.signature_stage;
 
   const pushTicket = (
     partial: Omit<
@@ -1238,7 +1311,7 @@ export function seedData(seededAt: string): MockData {
     const content = buildManualQueueEmailContent({
       customerName: custSpec.name,
       customerEmailPrefix: custSpec.emailDomainPrefix,
-      branchName: eq.branch_name,
+      branchName: eq.branch?.name ?? '',
       problem: FAULT_DESCRIPTIONS[emailId % FAULT_DESCRIPTIONS.length]!,
       reasonNote,
     });

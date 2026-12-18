@@ -42,9 +42,6 @@ export { listEmails, getEmail } from './endpoints/emails.js';
 export { getWidget } from './endpoints/dashboard.js';
 export { listTicketReports } from './endpoints/reports.js';
 
-export * from './tam/customer.js';
-export * from './tam/equipment.js';
-export * from './tam/sla.js';
 export * from './tam/ticket.js';
 export * from './tam/email.js';
 export * from './tam/dashboard.js';

@@ -1,5 +1,6 @@
-import { listCustomersQuerySchema, type CustomerItem } from '@vpm/api-client';
+import { listCustomersQuerySchema, type CustomerDto } from '@vpm/shared';
 import { http, HttpResponse } from 'msw';
+import { toCustomerDto } from '../db/selectors';
 import {
   errorResponse,
   parsePositiveIntParam,
@@ -34,9 +35,11 @@ export const customerHandlers = [
       const q = parsed.data;
       let list = [...db.customers];
       if (q.q !== undefined) {
-        const needle = q.q.toLowerCase();
+        const needle = q.q.normalize('NFC').toLowerCase();
         list = list.filter(
-          (c) => c.name.toLowerCase().includes(needle) || c.alias.toLowerCase().includes(needle),
+          (c) =>
+            c.name.normalize('NFC').toLowerCase().includes(needle) ||
+            (c.alias ?? '').normalize('NFC').toLowerCase().includes(needle),
         );
       }
       if (q.active !== undefined) {
@@ -44,21 +47,9 @@ export const customerHandlers = [
       }
 
       list.sort((a, b) => a.id - b.id);
-      const canManage = hasPermission(account, 'customer.manage');
       const total = list.length;
       const offset = (q.page - 1) * q.page_size;
-      const items: CustomerItem[] = list.slice(offset, offset + q.page_size).map((c) => {
-        const base: CustomerItem = {
-          id: c.id,
-          name: c.name,
-          alias: c.alias,
-          active: c.active,
-        };
-        if (canManage) {
-          base.signature_stage = c.signature_stage;
-        }
-        return base;
-      });
+      const items: CustomerDto[] = list.slice(offset, offset + q.page_size).map(toCustomerDto);
 
       return HttpResponse.json({ total, items }, { status: 200 });
     }),

@@ -7,6 +7,7 @@ import {
   listBankApprovals,
   listBankTickets,
   listCandidates,
+  listCustomers,
   listTickets,
   listUsers,
   login,
@@ -173,6 +174,14 @@ describe('MSW scope enforcement and BankTicketView allowlist', () => {
       status: 404,
       code: 'NOT_FOUND',
     });
+
+    // Internal signature_stage mutation never leaks into GET /customers for ADMIN or COORD
+    await signInAs('admin');
+    const adminCustomers = await listCustomers(http);
+    expect(adminCustomers.items.every((c) => !Object.hasOwn(c, 'signature_stage'))).toBe(true);
+    await signInAs('dieuphoi.mb');
+    const coordCustomers = await listCustomers(http);
+    expect(coordCustomers.items.every((c) => !Object.hasOwn(c, 'signature_stage'))).toBe(true);
 
     // Restore BOTH and test branch-restricted signer scoped to A_APPROVAL_2's branch
     const db2 = mockDb.load();

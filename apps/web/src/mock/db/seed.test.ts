@@ -44,9 +44,24 @@ describe('seedData deterministic fixture invariants', () => {
       'BEFORE_SUBMIT',
       'AT_APPROVAL',
     ]);
+    expect(data.customers.map((c) => c.level)).toEqual(['VIP', 'MEDIUM', 'NORMAL']);
+    for (const customer of data.customers) {
+      expect(customer.register_address.length).toBeGreaterThan(0);
+      expect(customer.created_at).toBe(FIXED_ISO);
+      expect(customer.updated_at).toBe(FIXED_ISO);
+    }
+
     expect(data.branches).toHaveLength(60);
     for (const customer of data.customers) {
-      expect(data.branches.filter((b) => b.customer_id === customer.id)).toHaveLength(20);
+      const custBranches = data.branches.filter((b) => b.customer_id === customer.id);
+      expect(custBranches).toHaveLength(20);
+      for (const b of custBranches) {
+        expect(b.created_at).toBe(FIXED_ISO);
+        expect(b.updated_at).toBe(FIXED_ISO);
+        expect(b.cit_company).toBeNull();
+        expect(b.latitude).toBeNull();
+        expect(b.longitude).toBeNull();
+      }
     }
 
     expect(data.equipment).toHaveLength(60);
@@ -56,6 +71,32 @@ describe('seedData deterministic fixture invariants', () => {
       expect(new Set(stEq.map((e) => e.equipment_type))).toEqual(
         new Set(['ATM', 'CDM', 'VTM', 'CRS']),
       );
+    }
+    for (const eq of data.equipment) {
+      expect(eq.customer).toEqual({
+        id: eq.customer_id,
+        name: data.customers.find((c) => c.id === eq.customer_id)?.name,
+      });
+      expect(eq.station).toEqual({
+        id: eq.station_id,
+        name: data.stations.find((s) => s.id === eq.station_id)?.name,
+      });
+      expect(eq.branch).not.toBeNull();
+      expect(eq.branch?.id).toBe(eq.branch_id);
+      expect(eq.sla_level).not.toBeNull();
+      expect(eq.sla_level?.id).toBe(eq.sla_level_id);
+      expect(eq.has_bios_password).toBe(false);
+      expect(eq.module_count).toBe(0);
+      expect(eq.created_at).toBe(FIXED_ISO);
+      expect(eq.updated_at).toBe(FIXED_ISO);
+      expect(Object.hasOwn(eq, 'list_price')).toBe(false);
+      expect(Object.hasOwn(eq, 'sales_price')).toBe(false);
+      expect(Object.hasOwn(eq, 'settlement_price')).toBe(false);
+      expect(Object.hasOwn(eq, 'cost_price')).toBe(false);
+      expect(Object.hasOwn(eq, 'customer_name')).toBe(false);
+      expect(Object.hasOwn(eq, 'station_name')).toBe(false);
+      expect(Object.hasOwn(eq, 'branch_name')).toBe(false);
+      expect(Object.hasOwn(eq, 'branch_address')).toBe(false);
     }
 
     const vtm1 = data.equipment.find((e) => e.id === DEMO_EQUIPMENT.A_VTM);
@@ -74,7 +115,18 @@ describe('seedData deterministic fixture invariants', () => {
     }
 
     expect(data.slaLevels).toHaveLength(4);
-    expect(data.slaLevels.map((s) => s.commitments.without_part.tat_hours)).toEqual([4, 6, 8, 12]);
+    expect(data.slaLevels.map((s) => s.commitments.without_part?.tat_hours)).toEqual([4, 6, 8, 12]);
+    for (const sla of data.slaLevels) {
+      expect(sla.created_at).toBe(FIXED_ISO);
+      expect(sla.updated_at).toBe(FIXED_ISO);
+      expect(sla.commitments.with_part).toBeNull();
+      expect(sla.commitments.without_part).not.toBeNull();
+      expect(sla.commitments.without_part?.sla_level_id).toBe(sla.id);
+      expect(sla.commitments.without_part?.with_part).toBe(false);
+      expect(sla.commitments.without_part?.version).toBe(1);
+      expect(sla.commitments.without_part?.created_at).toBe(FIXED_ISO);
+      expect(sla.commitments.without_part?.updated_at).toBe(FIXED_ISO);
+    }
     expect(data.tickets).toHaveLength(45);
     expect(data.emails).toHaveLength(20);
   });
@@ -264,11 +316,11 @@ describe('seedData deterministic fixture invariants', () => {
 
     // VTM-001 in North must have a North branch
     const vtm1 = data.equipment.find((e) => e.id === DEMO_EQUIPMENT.A_VTM)!;
-    expect(vtm1.branch_name).toContain('-MB-');
+    expect(vtm1.branch?.name).toContain('-MB-');
 
     // Every equipment belongs to a branch in the same region/station
     for (const eq of data.equipment) {
-      expect(eq.branch_name, `eq ${eq.id} branch region mismatch`).toContain(
+      expect(eq.branch?.name, `eq ${eq.id} branch region mismatch`).toContain(
         `-${stationCodeById[eq.station_id]!}-`,
       );
     }

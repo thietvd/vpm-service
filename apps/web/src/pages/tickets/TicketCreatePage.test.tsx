@@ -1,7 +1,7 @@
 import { MantineProvider } from '@mantine/core';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { EquipmentItem } from '@vpm/api-client';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { EquipmentListItemDto } from '@vpm/shared';
 import { http as mswHttp, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,56 +18,91 @@ vi.mock('../../session/useSession', () => ({
   useSession: () => mockUseSession() as unknown,
 }));
 
-const EQ_PAGE1: EquipmentItem = {
+const FIXED_ISO = '2026-12-14T15:00:00+07:00';
+
+function makeEquipmentDto(
+  overrides: Partial<EquipmentListItemDto> & {
+    id: number;
+    serial_no: string;
+    equipment_type: string;
+  },
+): EquipmentListItemDto {
+  return {
+    terminal_no: null,
+    equipment_line: null,
+    model: null,
+    manufacturer: null,
+    distributor: null,
+    customer_id: 1,
+    customer: { id: 1, name: 'Ngân hàng A' },
+    branch_id: 1,
+    branch: { id: 1, name: 'Chi nhánh NHA-MB-01', address: 'Số 10 Đường Mẫu' },
+    station_id: 1,
+    station: { id: 1, name: 'Trạm Miền Bắc' },
+    equipment_status: 'IN_USE',
+    service_status: 'IN_SERVICE',
+    sla_level_id: 1,
+    sla_level: { id: 1, name: 'Service Level A' },
+    contract_no: null,
+    install_date: null,
+    service_date: null,
+    relocation_date: null,
+    manufacture_date: null,
+    ship_date: null,
+    warranty_start: null,
+    warranty_end: '2027-01-28',
+    software_version: null,
+    firmware_version: null,
+    os: 'WIN10',
+    os_version: null,
+    note: null,
+    has_bios_password: false,
+    module_count: 0,
+    created_at: FIXED_ISO,
+    updated_at: FIXED_ISO,
+    ...overrides,
+  };
+}
+
+const EQ_PAGE1: EquipmentListItemDto = makeEquipmentDto({
   id: 1,
   serial_no: 'ATM-001',
   terminal_no: '0001',
   equipment_type: 'ATM',
   model: 'VPM-A100',
-  customer_id: 1,
-  customer_name: 'Ngân hàng A',
-  station_id: 1,
-  station_name: 'Trạm Miền Bắc',
-  branch_id: 1,
-  branch_name: 'Chi nhánh NHA-MB-01',
-  branch_address: 'Số 10 Đường Mẫu',
-  warranty_end: '2027-01-28',
-  sla_level_id: 1,
-};
+});
 
-const EQ_PAGE2: EquipmentItem = {
+const EQ_PAGE2: EquipmentListItemDto = makeEquipmentDto({
   id: 21,
   serial_no: 'ATM-021',
   terminal_no: '0021',
   equipment_type: 'ATM',
   model: 'VPM-A100',
-  customer_id: 1,
-  customer_name: 'Ngân hàng A',
-  station_id: 1,
-  station_name: 'Trạm Miền Bắc',
-  branch_id: 1,
-  branch_name: 'Chi nhánh NHA-MB-01',
-  branch_address: 'Số 10 Đường Mẫu',
-  warranty_end: '2027-01-28',
-  sla_level_id: 1,
-};
+});
 
-const EQ_ITEM_201: EquipmentItem = {
+const EQ_ITEM_201: EquipmentListItemDto = makeEquipmentDto({
   id: 201,
   serial_no: 'VTM-201',
   terminal_no: '0201',
   equipment_type: 'VTM',
   model: 'VPM-V200',
-  customer_id: 1,
-  customer_name: 'Ngân hàng A',
-  station_id: 1,
-  station_name: 'Trạm Miền Bắc',
   branch_id: 2,
-  branch_name: 'Chi nhánh NHA-MB-02',
-  branch_address: 'Số 20 Đường Mẫu',
+  branch: { id: 2, name: 'Chi nhánh NHA-MB-02', address: 'Số 20 Đường Mẫu' },
   warranty_end: '2028-06-28',
-  sla_level_id: 1,
-};
+});
+
+const EQ_NULL_FIELDS: EquipmentListItemDto = makeEquipmentDto({
+  id: 305,
+  serial_no: 'ATM-NULL-305',
+  terminal_no: null,
+  equipment_type: 'ATM',
+  model: null,
+  branch_id: null,
+  branch: null,
+  sla_level_id: null,
+  sla_level: null,
+  warranty_end: null,
+});
 
 function renderCreatePage() {
   const qc = new QueryClient({
@@ -444,5 +479,90 @@ describe('TicketCreatePage (M2 paginated search, M3 length/400 mapping, M7 no de
         ),
       ).toBe(true);
     });
+  });
+
+  it('renders and submits equipment with null branch, model, terminal_no, and SLA cleanly', async () => {
+    const bodies: unknown[] = [];
+    server.use(
+      mswHttp.get('*/api/v1/equipment', () =>
+        HttpResponse.json({ total: 1, items: [EQ_NULL_FIELDS] }),
+      ),
+      mswHttp.post('*/api/v1/tickets', async ({ request }) => {
+        bodies.push(await request.json());
+        return HttpResponse.json({ id: 55, ticket_no: 'T202612140055' }, { status: 201 });
+      }),
+    );
+
+    renderCreatePage();
+    const combobox = await screen.findByRole<HTMLInputElement>('combobox', { name: 'Thiết bị' });
+    combobox.focus();
+    fireEvent.click(combobox);
+    fireEvent.click(await screen.findByText(/ATM-NULL-305/));
+
+    // Verify each auto-filled field individually by its label inside the auto-filled summary grid
+    const summaryGrid = screen.getByTestId('equipment-autofill-summary');
+    const readSummaryField = (label: string): string | null => {
+      const labelNode = Array.from(summaryGrid.querySelectorAll('p')).find(
+        (el) => el.textContent === label,
+      );
+      return labelNode?.nextElementSibling?.textContent ?? null;
+    };
+    expect(readSummaryField('Trạm dịch vụ')).toBe('Trạm Miền Bắc');
+    expect(readSummaryField('Khách hàng')).toBe('Ngân hàng A');
+    expect(readSummaryField('Chi nhánh')).toBe('—');
+    expect(readSummaryField('Địa chỉ')).toBe('—');
+    expect(readSummaryField('Dòng máy')).toBe('ATM');
+    expect(readSummaryField('Model')).toBe('—');
+    expect(readSummaryField('Số S/N')).toBe('ATM-NULL-305');
+    expect(readSummaryField('Mã Terminal')).toBe('—');
+    expect(readSummaryField('Hạn bảo hành')).toBe('—');
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Người liên hệ' }), {
+      target: { value: 'Cán bộ chi nhánh A' },
+    });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Mô tả lỗi' }), {
+      target: { value: 'Máy báo lỗi màn hình' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu ticket' }));
+
+    await screen.findByTestId('created-detail');
+    expect(bodies).toEqual([expect.objectContaining({ equipment_id: EQ_NULL_FIELDS.id })]);
+  });
+
+  it('hides wrapped equipment overlay while combobox is focused or typing and shows it on blur after selection', async () => {
+    server.use(
+      mswHttp.get('*/api/v1/equipment', () => HttpResponse.json({ total: 1, items: [EQ_PAGE1] })),
+    );
+
+    renderCreatePage();
+    const combobox = await screen.findByRole<HTMLInputElement>('combobox', { name: 'Thiết bị' });
+
+    // Select equipment while combobox is focused -> overlay MUST stay hidden so input caret/selection align
+    act(() => {
+      combobox.focus();
+    });
+    fireEvent.click(combobox);
+    fireEvent.click(await screen.findByText(/ATM-001/));
+    expect(screen.queryByTestId('selected-equipment-display')).toBeNull();
+
+    // Blur combobox after selecting equipment -> wrapped overlay appears with full option text
+    act(() => {
+      combobox.blur();
+    });
+    const overlay = screen.getByTestId('selected-equipment-display');
+    expect(overlay.textContent).toBe('ATM-001 · Terminal 0001 · ATM – Chi nhánh NHA-MB-01');
+
+    // Focus combobox again -> overlay hides immediately
+    act(() => {
+      combobox.focus();
+    });
+    expect(screen.queryByTestId('selected-equipment-display')).toBeNull();
+
+    // Type a search term and blur without selecting -> overlay remains hidden
+    fireEvent.change(combobox, { target: { value: 'ATM' } });
+    act(() => {
+      combobox.blur();
+    });
+    expect(screen.queryByTestId('selected-equipment-display')).toBeNull();
   });
 });

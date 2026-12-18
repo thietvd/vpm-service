@@ -10,8 +10,13 @@
     "columns": {
       "name": "Customer name",
       "alias": "Alias",
-      "signatureStage": "Signature stage",
+      "level": "Customer level",
       "status": "Status"
+    },
+    "levels": {
+      "VIP": "VIP",
+      "MEDIUM": "Medium",
+      "NORMAL": "Normal"
     }
   },
   "equipment": {

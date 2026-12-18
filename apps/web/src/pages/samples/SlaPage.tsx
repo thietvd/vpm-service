@@ -124,14 +124,32 @@ export function SlaPage() {
                         whiteSpace: 'nowrap',
                       }}
                     >
-                      {t('samples:sla.tatHours', {
-                        hours: item.commitments.without_part.tat_hours,
-                      })}
+                      {item.commitments.without_part ? (
+                        t('samples:sla.tatHours', {
+                          hours: item.commitments.without_part.tat_hours,
+                        })
+                      ) : (
+                        <Text size="sm" c={tokens.colors.muted}>
+                          {t('samples:sla.notConfigured')}
+                        </Text>
+                      )}
                     </Table.Td>
-                    <Table.Td pl="lg" style={{ whiteSpace: 'nowrap' }}>
-                      <Text size="sm" c={tokens.colors.muted}>
-                        {t('samples:sla.notConfigured')}
-                      </Text>
+                    <Table.Td
+                      pl="lg"
+                      style={{
+                        fontFeatureSettings: tokens.typography['data-md'].fontFeature,
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {item.commitments.with_part ? (
+                        t('samples:sla.tatHours', {
+                          hours: item.commitments.with_part.tat_hours,
+                        })
+                      ) : (
+                        <Text size="sm" c={tokens.colors.muted}>
+                          {t('samples:sla.notConfigured')}
+                        </Text>
+                      )}
                     </Table.Td>
                     <Table.Td>
                       <Badge
