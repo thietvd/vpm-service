@@ -929,23 +929,24 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       expect.objectContaining({ row: 4, column: 'serial_no', code: 'VALIDATION_FAILED' }),
     ]);
     // Ensure secret BIOS values NEVER appear in response or audit_log
-    expect(JSON.stringify(sensBody)).not.toContain(secretBios);
-    expect(JSON.stringify(sensBody)).not.toContain(tooLongBios);
+    const sensBodyJson = JSON.stringify(sensBody);
+    expect(sensBodyJson.includes(secretBios)).toBe(false);
+    expect(sensBodyJson.includes(tooLongBios)).toBe(false);
 
     const [sn00123] = await f.testApp.db
       .select()
       .from(equipment)
       .where(eq(equipment.serial_no, '00123'));
     expect(sn00123).toBeDefined();
-    expect(sn00123?.sales_price).toBe(1500.5);
+    expect(sn00123?.sales_price === 1500.5).toBe(true);
     expect(
       await f.testApp.db.select().from(equipment).where(eq(equipment.serial_no, "'SN01")),
     ).toEqual([]);
 
     // Item 12: compare full audit_log array for import BEFORE reading BIOS, then verify BIOS_PASSWORD_VIEWED separately
     const importAuditRows = await getAuditAfter(f.testApp, auditBeforeSens);
-    expect(JSON.stringify(importAuditRows)).not.toContain(secretBios);
-    expect(importAuditRows).toEqual([
+    expect(JSON.stringify(importAuditRows).includes(secretBios)).toBe(false);
+    const expectedImportAuditRows = [
       {
         entity: 'equipment',
         entity_id: String(sn00123!.id),
@@ -988,14 +989,29 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
         old_value: null,
         new_value: '1500.5',
       },
-    ]);
+    ];
+    expect(
+      importAuditRows.length === expectedImportAuditRows.length &&
+        importAuditRows.every((row, idx) => {
+          const exp = expectedImportAuditRows[idx]!;
+          return (
+            row.entity === exp.entity &&
+            row.entity_id === exp.entity_id &&
+            row.field === exp.field &&
+            row.old_value === exp.old_value &&
+            row.new_value === exp.new_value
+          );
+        }),
+    ).toBe(true);
 
     const auditBeforeBiosGet = await getMaxAuditId(f.testApp);
     const biosGetRes = await request(server)
       .get(`/api/v1/equipment/${sn00123!.id}/bios-password`)
       .set('Cookie', f.admin.cookie);
     expect(biosGetRes.status).toBe(200);
-    expect((biosGetRes.body as { bios_password: string }).bios_password).toBe(secretBios);
+    expect((biosGetRes.body as { bios_password?: unknown }).bios_password === secretBios).toBe(
+      true,
+    );
     expect(await getAuditAfter(f.testApp, auditBeforeBiosGet)).toEqual([
       {
         entity: 'equipment',

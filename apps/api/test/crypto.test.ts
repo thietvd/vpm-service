@@ -46,7 +46,7 @@ describe('crypto (AES-256-GCM secret encryption per K8)', () => {
       expect(Buffer.isBuffer(enc)).toBe(true);
       expect(enc.length).toBeGreaterThanOrEqual(29);
       expect(enc[0]).toBe(1);
-      expect(decryptSecret(enc)).toBe(plain);
+      expect(decryptSecret(enc) === plain).toBe(true);
     }
   });
 
@@ -57,8 +57,8 @@ describe('crypto (AES-256-GCM secret encryption per K8)', () => {
     const enc1 = encryptSecret('same-secret');
     const enc2 = encryptSecret('same-secret');
     expect(enc1.equals(enc2)).toBe(false);
-    expect(decryptSecret(enc1)).toBe('same-secret');
-    expect(decryptSecret(enc2)).toBe('same-secret');
+    expect(decryptSecret(enc1) === 'same-secret').toBe(true);
+    expect(decryptSecret(enc2) === 'same-secret').toBe(true);
   });
 
   it('throws when ciphertext is shorter than 29 bytes or any byte is tampered', () => {
@@ -100,8 +100,8 @@ describe('crypto (AES-256-GCM secret encryption per K8)', () => {
     expect(encWithKey2[0]).toBe(2);
 
     // Key 1 ciphertext still decrypts cleanly after rotation
-    expect(decryptSecret(encWithKey1)).toBe('rotated-secret');
-    expect(decryptSecret(encWithKey2)).toBe('rotated-secret-2');
+    expect(decryptSecret(encWithKey1) === 'rotated-secret').toBe(true);
+    expect(decryptSecret(encWithKey2) === 'rotated-secret-2').toBe(true);
   });
 
   it('uses a single process-wide ephemeral key ring across loadEnv/loadDataKeyRing and default encrypt/decrypt', () => {
@@ -116,7 +116,7 @@ describe('crypto (AES-256-GCM secret encryption per K8)', () => {
 
     // Encrypt via loadDataKeyRing path, decrypt via default getDefaultKeyRing path
     const encFromLoader = encryptSecret('ephemeral-loader-to-default', ringFromLoader);
-    expect(decryptSecret(encFromLoader)).toBe('ephemeral-loader-to-default');
+    expect(decryptSecret(encFromLoader) === 'ephemeral-loader-to-default').toBe(true);
 
     // Encrypt via default getDefaultKeyRing path, decrypt via loadEnv ring path
     const encFromDefault = encryptSecret('ephemeral-default-to-loader');
@@ -124,7 +124,7 @@ describe('crypto (AES-256-GCM secret encryption per K8)', () => {
       decryptSecret(encFromDefault, {
         keys: envRing.dataKeys,
         currentKeyId: envRing.dataKeyCurrent,
-      }),
-    ).toBe('ephemeral-default-to-loader');
+      }) === 'ephemeral-default-to-loader',
+    ).toBe(true);
   });
 });

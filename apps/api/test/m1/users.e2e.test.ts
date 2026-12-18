@@ -115,8 +115,8 @@ describe(
         user: Record<string, unknown> & { id: number; username: string };
         temp_password: string;
       };
-      expect(body.temp_password).toHaveLength(16);
-      expect(body.user).not.toHaveProperty('password_hash');
+      expect(body.temp_password.length).toBe(16);
+      expect('password_hash' in body.user).toBe(false);
       expect(body.user).toMatchObject({
         username: 'nv.ktv01',
         full_name: 'Nguyễn Kỹ Thuật',
@@ -193,8 +193,8 @@ describe(
       expect(userAudits.length).toBeGreaterThan(0);
       const pwAudit = userAudits.find((r) => r.field === 'password_hash');
       expect(pwAudit).toMatchObject({ old_value: null, new_value: '***' });
-      expect(JSON.stringify(userAudits)).not.toContain(body.temp_password);
-      expect(capturedLogs.join('\n')).not.toContain(body.temp_password);
+      expect(JSON.stringify(userAudits).includes(body.temp_password)).toBe(false);
+      expect(capturedLogs.join('\n').includes(body.temp_password)).toBe(false);
 
       // Duplicate username -> 409 CONFLICT
       const dupRes = await request(server)
@@ -514,7 +514,7 @@ describe(
         .send({});
       expect(resetRes.status).toBe(200);
       const { temp_password } = resetRes.body as { temp_password: string };
-      expect(temp_password).toHaveLength(16);
+      expect(temp_password.length).toBe(16);
 
       // Old session immediately gets 401
       const oldSessionRes = await request(server).get('/api/v1/me').set('Cookie', target.cookie);
@@ -538,8 +538,8 @@ describe(
         .orderBy(asc(auditLog.id));
       const pwAudit = audits.find((r) => r.field === 'password_hash');
       expect(pwAudit).toMatchObject({ old_value: '***', new_value: '***' });
-      expect(JSON.stringify(audits)).not.toContain(temp_password);
-      expect(capturedLogs.join('\n')).not.toContain(temp_password);
+      expect(JSON.stringify(audits).includes(temp_password)).toBe(false);
+      expect(capturedLogs.join('\n').includes(temp_password)).toBe(false);
 
       // Login again with new temp_password -> works, then lock user -> session revoked
       const relogin = await request(server)
@@ -1747,7 +1747,7 @@ describe(
         fullName: 'Quản Trị CLI',
       });
       expect(created.username).toBe('cli.admin');
-      expect(created.tempPassword).toHaveLength(16);
+      expect(created.tempPassword.length).toBe(16);
 
       const [dbUser] = await testApp.db
         .select()
@@ -1781,7 +1781,7 @@ describe(
         .orderBy(asc(auditLog.id));
       expect(audits.length).toBeGreaterThan(0);
       expect(audits.every((a) => a.source === 'SYSTEM' && a.user_id === null)).toBe(true);
-      expect(JSON.stringify(audits)).not.toContain(created.tempPassword);
+      expect(JSON.stringify(audits).includes(created.tempPassword)).toBe(false);
 
       // Duplicate username fails without writing extra audit rows
       const beforeAuditCount = audits.length;
@@ -1858,7 +1858,7 @@ describe(
         },
       );
       expect(codeDbErr).toBe(1);
-      expect(err3).not.toContain(secretHashSentinel);
+      expect(err3.includes(secretHashSentinel)).toBe(false);
       expect(err3).toContain('23514');
 
       // A8: End-to-end runCreateAdminCli with temporary PGLITE_DIR creates user cleanly

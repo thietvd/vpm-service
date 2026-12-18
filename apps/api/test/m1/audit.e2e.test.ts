@@ -314,28 +314,22 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       .set('Cookie', adminUser.cookie);
     expect(adminEq.status).toBe(200);
     const adminEqItems = (adminEq.body as Page<AuditLogDto>).items;
-    expect(adminEqItems.find((r) => r.field === 'sales_price')).toMatchObject({
-      old_value: '100000',
-      new_value: '200000',
-    });
-    expect(adminEqItems.find((r) => r.field === 'cost_price')).toMatchObject({
-      old_value: null,
-      new_value: '80000',
-    });
+    const adminSalesRow = adminEqItems.find((r) => r.field === 'sales_price');
+    expect(adminSalesRow?.old_value === '100000' && adminSalesRow.new_value === '200000').toBe(
+      true,
+    );
+    const adminCostRow = adminEqItems.find((r) => r.field === 'cost_price');
+    expect(adminCostRow?.old_value === null && adminCostRow.new_value === '80000').toBe(true);
 
     const coordEq = await request(server)
       .get(`/api/v1/audit?entity=equipment&entity_id=${hnEqId}&${dec10Range}`)
       .set('Cookie', coordUser.cookie);
     expect(coordEq.status).toBe(200);
     const coordEqItems = (coordEq.body as Page<AuditLogDto>).items;
-    expect(coordEqItems.find((r) => r.field === 'sales_price')).toMatchObject({
-      old_value: '***',
-      new_value: '***',
-    });
-    expect(coordEqItems.find((r) => r.field === 'cost_price')).toMatchObject({
-      old_value: null,
-      new_value: '***',
-    });
+    const coordSalesRow = coordEqItems.find((r) => r.field === 'sales_price');
+    expect(coordSalesRow?.old_value === '***' && coordSalesRow.new_value === '***').toBe(true);
+    const coordCostRow = coordEqItems.find((r) => r.field === 'cost_price');
+    expect(coordCostRow?.old_value === null && coordCostRow.new_value === '***').toBe(true);
     expect(coordEqItems.find((r) => r.field === 'model')).toMatchObject({
       old_value: 'H68N',
       new_value: 'H68VL',
@@ -348,12 +342,13 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     expect(coordEqPage2.status).toBe(200);
     const page2Body = coordEqPage2.body as Page<AuditLogDto>;
     expect(page2Body.total).toBe(3);
-    expect(page2Body.items).toHaveLength(1);
-    expect(page2Body.items[0]).toMatchObject({
-      field: 'sales_price',
-      old_value: '***',
-      new_value: '***',
-    });
+    expect(page2Body.items.length).toBe(1);
+    const page2Row = page2Body.items[0];
+    expect(
+      page2Row?.field === 'sales_price' &&
+        page2Row.old_value === '***' &&
+        page2Row.new_value === '***',
+    ).toBe(true);
 
     // 2. customer_config audit: ADMIN sees real JSON, COORD sees '***' (null stays null)
     const adminCfg = await request(server)
@@ -433,12 +428,10 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       .get(`/api/v1/audit?entity=equipment&entity_id=${hnEqId}&${dec10Range}`)
       .set('Cookie', priceAuditor.cookie);
     expect(paEq.status).toBe(200);
-    expect(
-      (paEq.body as Page<AuditLogDto>).items.find((r) => r.field === 'sales_price'),
-    ).toMatchObject({
-      old_value: '100000',
-      new_value: '200000',
-    });
+    const paSalesRow = (paEq.body as Page<AuditLogDto>).items.find(
+      (r) => r.field === 'sales_price',
+    );
+    expect(paSalesRow?.old_value === '100000' && paSalesRow.new_value === '200000').toBe(true);
 
     const paCfg = await request(server)
       .get(`/api/v1/audit?entity=customer_config&entity_id=9&${dec10Range}`)
@@ -905,10 +898,8 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     expect(basicHnRes.status).toBe(200);
     const basicHnBody = basicHnRes.body as Page<AuditLogDto>;
     expect(basicHnBody.total).toBe(4);
-    expect(basicHnBody.items.find((r) => r.field === 'sales_price')).toMatchObject({
-      old_value: null,
-      new_value: '***',
-    });
+    const basicHnSalesRow = basicHnBody.items.find((r) => r.field === 'sales_price');
+    expect(basicHnSalesRow?.old_value === null && basicHnSalesRow.new_value === '***').toBe(true);
 
     // 3. Direct entity_id filter WITHOUT entity when station & HCM equipment share the same id:
     //    HN COORD sees ONLY the non-equipment station row, never the HCM equipment rows
@@ -965,10 +956,8 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
         true,
       );
       const priceRow = body.items.find((r) => r.field === 'sales_price');
-      expect(priceRow).toMatchObject({
-        old_value: null,
-        new_value: fullViewer === adminUser ? '555000' : '***',
-      });
+      const expectedPriceVal = fullViewer === adminUser ? '555000' : '***';
+      expect(priceRow?.old_value === null && priceRow.new_value === expectedPriceVal).toBe(true);
     }
 
     // 7. Equipment transferred from HN to HCM: ALL historical audit rows move to HCM scope

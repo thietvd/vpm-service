@@ -86,7 +86,7 @@ describe('loadEnv', () => {
       caught = err as Error;
     }
     expect(caught?.message).toMatch(/DATA_KEYS/);
-    expect(caught?.message).not.toContain(shortKey);
+    expect(caught?.message.includes(shortKey)).toBe(false);
 
     // Duplicate key id
     expect(() =>
@@ -120,8 +120,8 @@ describe('loadEnv', () => {
     expect(env.trustProxy).toBe(1);
     expect(env.dataKeyCurrent).toBe(2);
     expect(env.dataKeys.size).toBe(2);
-    expect(env.dataKeys.get(1)?.toString('base64')).toBe(TEST_KEY_1);
-    expect(env.dataKeys.get(2)?.toString('base64')).toBe(TEST_KEY_2);
+    expect(env.dataKeys.get(1)?.toString('base64') === TEST_KEY_1).toBe(true);
+    expect(env.dataKeys.get(2)?.toString('base64') === TEST_KEY_2).toBe(true);
   });
 
   it('does not leak invalid variable values in error message', () => {
@@ -134,6 +134,6 @@ describe('loadEnv', () => {
     }
     expect(caught).toBeDefined();
     expect(caught?.message).toMatch(/PORT/);
-    expect(caught?.message).not.toContain(secret);
+    expect(caught?.message.includes(secret)).toBe(false);
   });
 });

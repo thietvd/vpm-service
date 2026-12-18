@@ -90,26 +90,24 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     expect(cookie1Attrs.some((a) => a.toLowerCase() === 'secure')).toBe(false);
     expect(cookie1.token.length).toBeGreaterThanOrEqual(40);
 
-    expect(res.body).toEqual({
-      user: {
-        id: user.id,
-        username: 'login.ok',
-        full_name: 'Trần Văn Hợp Lệ',
-        email: 'hop.le@example.com',
-        phone: '0900000111',
-        locale: 'vi',
-        must_change_password: false,
-        roles: [],
-        permissions: [],
-        stations: { all: false, ids: [] },
-        team_id: null,
-        csrf_token: expect.any(String) as string,
-      },
-    });
     const loginBody = res.body as { user: Record<string, unknown> & { csrf_token: string } };
-    const csrf1 = loginBody.user.csrf_token;
-    expect(csrf1.length).toBeGreaterThanOrEqual(32);
-    expect(loginBody.user).not.toHaveProperty('password_hash');
+    expect(Object.keys(loginBody)).toEqual(['user']);
+    const { csrf_token: csrf1, ...userWithoutCsrf } = loginBody.user;
+    expect(typeof csrf1 === 'string' && csrf1.length >= 32).toBe(true);
+    expect(userWithoutCsrf).toEqual({
+      id: user.id,
+      username: 'login.ok',
+      full_name: 'Trần Văn Hợp Lệ',
+      email: 'hop.le@example.com',
+      phone: '0900000111',
+      locale: 'vi',
+      must_change_password: false,
+      roles: [],
+      permissions: [],
+      stations: { all: false, ids: [] },
+      team_id: null,
+    });
+    expect('password_hash' in loginBody.user).toBe(false);
 
     const [updatedUser] = await testApp.db.select().from(users).where(eq(users.id, user.id));
     expect(updatedUser?.last_login_at).toBeInstanceOf(Date);
@@ -120,10 +118,10 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .from(userSessions)
       .where(eq(userSessions.user_id, user.id))
       .orderBy(asc(userSessions.created_at));
-    expect(sessions).toHaveLength(1);
-    expect(sessions[0]?.token_hash).toBe(expectedTokenHash);
-    expect(sessions[0]?.token_hash).not.toBe(cookie1.token);
-    expect(sessions[0]?.csrf_token).toBe(csrf1);
+    expect(sessions.length).toBe(1);
+    expect(sessions[0]?.token_hash === expectedTokenHash).toBe(true);
+    expect(sessions[0]?.token_hash !== cookie1.token).toBe(true);
+    expect(sessions[0]?.csrf_token === csrf1).toBe(true);
     expect(sessions[0]?.user_agent).toBe('VPM-TestAgent/1.0');
     expect(sessions[0]?.revoked_at).toBeNull();
 
@@ -151,7 +149,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .send({ username: 'login.ok', password: user.password });
     expect(reloginRes.status).toBe(200);
     const cookie2 = extractSessionCookie(reloginRes.headers['set-cookie']);
-    expect(cookie2.token).not.toBe(cookie1.token);
+    expect(cookie2.token !== cookie1.token).toBe(true);
 
     const oldMeRes = await request(testApp.app.getHttpServer())
       .get('/api/v1/me')
@@ -282,13 +280,13 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       capturedLogs.join('\n'),
     ].join('\n');
 
-    expect(haystack).not.toContain(unknownUsername);
-    expect(haystack).not.toContain(wrongPassword1);
-    expect(haystack).not.toContain(wrongPassword2);
-    expect(haystack).not.toContain(invalidBodySecret);
-    expect(haystack).not.toContain(oversizedPwPrefix);
-    expect(haystack).not.toContain(badSessionToken);
-    expect(haystack).not.toContain('ValidSentinelPassword#77');
+    expect(haystack.includes(unknownUsername)).toBe(false);
+    expect(haystack.includes(wrongPassword1)).toBe(false);
+    expect(haystack.includes(wrongPassword2)).toBe(false);
+    expect(haystack.includes(invalidBodySecret)).toBe(false);
+    expect(haystack.includes(oversizedPwPrefix)).toBe(false);
+    expect(haystack.includes(badSessionToken)).toBe(false);
+    expect(haystack.includes('ValidSentinelPassword#77')).toBe(false);
   });
 
   it('resets failed_login_count after 3 failures + 1 success, locks for 15m on 5th failure (+07:00 locked_until), does not increment while locked, and unlocks after 15m', async () => {
@@ -576,9 +574,10 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
         .send({ full_name: 'New Name', email: null, phone: null, locale: 'vi' });
       expect(wrongCsrf.status).toBe(403);
       expect(wrongCsrf.body).toMatchObject({ code: 'CSRF_INVALID' });
-      expect(JSON.stringify(wrongCsrf.body)).not.toContain(wrongCsrfSentinel);
-      expect(JSON.stringify(wrongCsrf.body)).not.toContain(csrfToken);
-      expect(JSON.stringify(wrongCsrf.body)).not.toContain(cookie.token);
+      const wrongCsrfJson = JSON.stringify(wrongCsrf.body);
+      expect(wrongCsrfJson.includes(wrongCsrfSentinel)).toBe(false);
+      expect(wrongCsrfJson.includes(csrfToken)).toBe(false);
+      expect(wrongCsrfJson.includes(cookie.token)).toBe(false);
 
       // Valid X-CSRF-Token -> 200
       const validCsrf = await request(originApp.app.getHttpServer())
@@ -806,8 +805,9 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       new_value: '***',
       user_id: user.id,
     });
-    expect(JSON.stringify(userAudits)).not.toContain(newSecretPw);
-    expect(JSON.stringify(userAudits)).not.toContain('$argon2id$');
+    const userAuditsJson = JSON.stringify(userAudits);
+    expect(userAuditsJson.includes(newSecretPw)).toBe(false);
+    expect(userAuditsJson.includes('$argon2id$')).toBe(false);
   });
 
   it('enforces must_change_password=true (allows GET /me, POST /auth/password, POST /auth/logout; blocks PUT /me with 403 PASSWORD_CHANGE_REQUIRED after CSRF check) and clears flag after password change', async () => {
@@ -899,7 +899,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .set('X-CSRF-Token', csrf);
     expect(logoutRes.status).toBe(204);
     const clearedCookie = extractSessionCookie(logoutRes.headers['set-cookie']);
-    expect(clearedCookie.token).toBe('');
+    expect(clearedCookie.token === '').toBe(true);
     const clearedAttrs = parseCookieAttributes(clearedCookie.rawHeader);
     expect(clearedAttrs).toContain('HttpOnly');
     expect(clearedAttrs.find((a) => a.toLowerCase().startsWith('path='))).toBe('Path=/api');
@@ -924,9 +924,9 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
 
     const allAudits = await testApp.db.select().from(auditLog).orderBy(asc(auditLog.id));
     const logsAndAudit = `${JSON.stringify(allAudits)}\n${capturedLogs.join('\n')}`;
-    expect(logsAndAudit).not.toContain(cookie.token);
-    expect(logsAndAudit).not.toContain(tokenHash);
-    expect(logsAndAudit).not.toContain(csrf);
+    expect(logsAndAudit.includes(cookie.token)).toBe(false);
+    expect(logsAndAudit.includes(tokenHash)).toBe(false);
+    expect(logsAndAudit.includes(csrf)).toBe(false);
   });
 
   it('prevents concurrent POST /auth/password race with the same current_password and honors dynamic SettingsService auth thresholds', async () => {
@@ -1446,7 +1446,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     expect(hashSpy).not.toHaveBeenCalled();
 
     const [after] = await testApp.db.select().from(users).where(eq(users.id, user.id));
-    expect(after?.password_hash).toBe(before?.password_hash);
+    expect(after?.password_hash === before?.password_hash).toBe(true);
     expect(after?.failed_login_count).toBe(0);
     hashSpy.mockRestore();
   });
@@ -1487,7 +1487,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
 
     const [afterFalse] = await testApp.db.select().from(users).where(eq(users.id, user.id));
     expect(afterFalse?.failed_login_count).toBe(0);
-    expect(afterFalse?.password_hash).toBe(replacementHash1);
+    expect(afterFalse?.password_hash === replacementHash1).toBe(true);
 
     // Also verify when verifyPassword returns true but password_hash changed concurrently
     const replacementHash2 = await passwordModule.hashPassword('ConcurrentUpdatedPass#2');
@@ -1513,7 +1513,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
 
     const [afterTrue] = await testApp.db.select().from(users).where(eq(users.id, user.id));
     expect(afterTrue?.failed_login_count).toBe(0);
-    expect(afterTrue?.password_hash).toBe(replacementHash2);
+    expect(afterTrue?.password_hash === replacementHash2).toBe(true);
   });
 
   it('persists user_session.client_type at login (including APP header), uses session client_type for audit sources across PUT /me, password change, last_seen_at refresh, logout, and re-login', async () => {
