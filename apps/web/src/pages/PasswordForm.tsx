@@ -151,6 +151,7 @@ export function PasswordForm({ forced = false }: PasswordFormProps) {
 
       {forced && (
         <Alert
+          role="note"
           color="orange"
           styles={{
             root: {
@@ -186,6 +187,7 @@ export function PasswordForm({ forced = false }: PasswordFormProps) {
       {alertMessage && (
         <Alert
           role="alert"
+          data-testid="password-error-alert"
           styles={{
             root: {
               backgroundColor: tokens.colors['danger-soft'],
