@@ -1,0 +1,475 @@
+import { and, eq } from 'drizzle-orm';
+import request from 'supertest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import * as cryptoModule from '../../src/common/crypto.js';
+import {
+  rolePermissions,
+  roles,
+  userStations,
+  users,
+} from '../../src/modules/m1-platform/schema.js';
+import { equipment, equipmentContacts } from '../../src/modules/m3-equipment/schema.js';
+import {
+  assignRolesToUser,
+  assignStationsToUser,
+  createAndLoginUser,
+  insertTestCustomer,
+  insertTestStation,
+  type LoggedInTestUser,
+} from '../helpers/rbac.js';
+import { createTestApp, type TestApp } from '../helpers/test-app.js';
+import { insertTestUser } from '../helpers/test-user.js';
+import {
+  HAS_POSTGRES,
+  captureTxSql,
+  createCustomRole,
+  expectWriterVerificationSql,
+  getAuditRowsAfter,
+  getMaxAuditId,
+  loginFresh,
+  runRevokeFirstRace,
+  runWriterFirstRace,
+} from '../helpers/writer-verification.js';
+
+describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, () => {
+  let testApp: TestApp;
+  let adminUser: LoggedInTestUser;
+  let m3Writer: LoggedInTestUser;
+  let hnStationId: number;
+  let hcmStationId: number;
+  let customerId: number;
+  let contactId: number;
+  let otherCustomerContactId: number;
+  let baseEqId: number;
+
+  beforeAll(async () => {
+    testApp = await createTestApp();
+    const server = testApp.app.getHttpServer();
+
+    const hn = await insertTestStation(testApp.db, { name: 'HN M3 WV', type: 'OPT' });
+    const hcm = await insertTestStation(testApp.db, { name: 'HCM M3 WV', type: 'OPT' });
+    hnStationId = hn.id;
+    hcmStationId = hcm.id;
+
+    adminUser = await createAndLoginUser(testApp.db, server, {
+      username: 'm3.wv.admin',
+      all_stations: true,
+      roleCodes: ['ADMIN'],
+    });
+
+    const role = await createCustomRole(testApp.db, {
+      code: 'M3_WRITER_CUSTOM',
+      permissions: [
+        'equipment.view',
+        'equipment.manage',
+        'equipment.view_sensitive',
+        'contact.manage',
+      ],
+    });
+
+    m3Writer = await createAndLoginUser(testApp.db, server, {
+      username: 'm3.wv.writer',
+      roleCodes: [role.code],
+      stationIds: [hnStationId],
+    });
+
+    const cust = await insertTestCustomer(testApp.db, { name: 'M3 WV Bank' });
+    customerId = cust.id;
+    const otherCust = await insertTestCustomer(testApp.db, { name: 'M3 WV Other Bank' });
+
+    const ctRes = await request(server)
+      .post(`/api/v1/customers/${customerId}/contacts`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({ name: 'M3 Contact', gender: 'MALE', mobile_phone: '0902000001' });
+    expect(ctRes.status).toBe(201);
+    contactId = (ctRes.body as { id: number }).id;
+
+    const otherCtRes = await request(server)
+      .post(`/api/v1/customers/${otherCust.id}/contacts`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({ name: 'Other Bank Contact', gender: 'MALE', mobile_phone: '0902000002' });
+    expect(otherCtRes.status).toBe(201);
+    otherCustomerContactId = (otherCtRes.body as { id: number }).id;
+
+    const eqRes = await request(server)
+      .post('/api/v1/equipment')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        serial_no: 'SN-M3-WV-BASE',
+        equipment_type: 'I60XL',
+        customer_id: customerId,
+        station_id: hnStationId,
+        equipment_status: 'IN_USE',
+        bios_password: 'BiosSecret-WV-1',
+        list_price: 1000,
+      });
+    expect(eqRes.status).toBe(201);
+    baseEqId = (eqRes.body as { id: number }).id;
+  });
+
+  afterAll(async () => {
+    await testApp.close();
+  });
+
+  it('runs verifyWriterInTx in strict lock order on POST/PUT equipment, GET bios-password, and PUT contacts while preserving station_id IN (...) in FOR UPDATE', async () => {
+    const server = testApp.app.getHttpServer();
+
+    // 1. POST /equipment
+    let createdId = 0;
+    const postSql = await captureTxSql(testApp.db, async () => {
+      const res = await request(server)
+        .post('/api/v1/equipment')
+        .set('Cookie', m3Writer.cookie)
+        .set('X-CSRF-Token', m3Writer.csrfToken)
+        .send({
+          serial_no: 'SN-M3-WV-NEW',
+          equipment_type: 'I60XL',
+          customer_id: customerId,
+          station_id: hnStationId,
+          equipment_status: 'IN_USE',
+          bios_password: 'BiosSecret-New',
+        });
+      expect(res.status).toBe(201);
+      createdId = (res.body as { id: number }).id;
+    });
+    expectWriterVerificationSql(postSql, { beforeSql: /insert\s+into\s+"equipment"/i });
+
+    // 2. PUT /equipment/:id (must keep station_id IN (...) in FOR UPDATE)
+    const putSql = await captureTxSql(testApp.db, async () => {
+      const res = await request(server)
+        .put(`/api/v1/equipment/${createdId}`)
+        .set('Cookie', m3Writer.cookie)
+        .set('X-CSRF-Token', m3Writer.csrfToken)
+        .send({
+          serial_no: 'SN-M3-WV-NEW',
+          terminal_no: 'TERM-WV-1',
+          equipment_type: 'I60XL',
+          customer_id: customerId,
+          station_id: hnStationId,
+          equipment_status: 'IN_USE',
+        });
+      expect(res.status).toBe(200);
+    });
+    expectWriterVerificationSql(putSql, {
+      beforeSql: /from\s+"equipment"[\s\S]*"equipment"\."station_id"\s+in\s*\([\s\S]*for\s+update/i,
+    });
+
+    // 3. GET /equipment/:id/bios-password (verifies BEFORE reading equipment & writing audit)
+    const biosSql = await captureTxSql(testApp.db, async () => {
+      const res = await request(server)
+        .get(`/api/v1/equipment/${createdId}/bios-password`)
+        .set('Cookie', m3Writer.cookie);
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ bios_password: 'BiosSecret-New' });
+    });
+    expectWriterVerificationSql(biosSql, { beforeSql: /from\s+"equipment"/i });
+
+    // 4. PUT /equipment/:id/contacts (must keep station_id IN (...) in FOR UPDATE)
+    const contactsSql = await captureTxSql(testApp.db, async () => {
+      const res = await request(server)
+        .put(`/api/v1/equipment/${createdId}/contacts`)
+        .set('Cookie', m3Writer.cookie)
+        .set('X-CSRF-Token', m3Writer.csrfToken)
+        .send({ contact_ids: [contactId] });
+      expect(res.status).toBe(200);
+    });
+    expectWriterVerificationSql(contactsSql, {
+      beforeSql: /from\s+"equipment"[\s\S]*"equipment"\."station_id"\s+in\s*\([\s\S]*for\s+update/i,
+    });
+  });
+
+  it('rolls back M3 write transaction cleanly on mid-tx error (contact from another customer)', async () => {
+    const server = testApp.app.getHttpServer();
+    const auditBefore = await getMaxAuditId(testApp.db);
+
+    const res = await request(server)
+      .put(`/api/v1/equipment/${baseEqId}/contacts`)
+      .set('Cookie', m3Writer.cookie)
+      .set('X-CSRF-Token', m3Writer.csrfToken)
+      .send({ contact_ids: [contactId, otherCustomerContactId] });
+
+    expect(res.status).toBe(422);
+    expect(res.body).toMatchObject({ code: 'CONTACT_NOT_OF_CUSTOMER' });
+
+    const links = await testApp.db
+      .select()
+      .from(equipmentContacts)
+      .where(eq(equipmentContacts.equipment_id, baseEqId));
+    expect(links).toHaveLength(0);
+
+    const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
+      entity: 'equipment_contact',
+      entityId: String(baseEqId),
+      userId: m3Writer.id,
+    });
+    expect(audits).toHaveLength(0);
+  });
+
+  describe.runIf(HAS_POSTGRES)('PostgreSQL real concurrency races (M3 & GET BIOS)', () => {
+    it('revoke-first (station scope removed): PUT /equipment/:id blocks on user lock, then rejects 404 with zero mutation/audit', async () => {
+      const server = testApp.app.getHttpServer();
+      const actor = await insertTestUser(testApp.db, { username: 'm3.race.scope.actor' });
+      await assignRolesToUser(testApp.db, actor.id, ['M3_WRITER_CUSTOM']);
+      await assignStationsToUser(testApp.db, actor.id, [hnStationId]);
+      const fresh = await loginFresh(testApp.db, server, actor.username, actor.password);
+
+      const auditBefore = await getMaxAuditId(testApp.db);
+
+      const { res } = await runRevokeFirstRace({
+        db: testApp.db,
+        holdAndMutate: async (tx) => {
+          await tx.select().from(users).where(eq(users.id, actor.id)).for('update');
+          await tx.delete(userStations).where(eq(userStations.user_id, actor.id));
+          await tx.insert(userStations).values({
+            user_id: actor.id,
+            station_id: hcmStationId,
+            created_at: new Date(),
+            updated_at: new Date(),
+          });
+        },
+        sendRequest: () =>
+          request(server)
+            .put(`/api/v1/equipment/${baseEqId}`)
+            .set('Cookie', fresh.cookie)
+            .set('X-CSRF-Token', fresh.csrfToken)
+            .send({
+              serial_no: 'SN-M3-WV-BASE',
+              terminal_no: 'MUST-NOT-SET',
+              equipment_type: 'I60XL',
+              customer_id: customerId,
+              station_id: hnStationId,
+              equipment_status: 'IN_USE',
+            }),
+      });
+
+      expect(res.status).toBe(404);
+      const [row] = await testApp.db.select().from(equipment).where(eq(equipment.id, baseEqId));
+      expect(row?.terminal_no).toBeNull();
+      const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
+        entity: 'equipment',
+        entityId: String(baseEqId),
+        userId: actor.id,
+      });
+      expect(audits).toHaveLength(0);
+    });
+
+    it('revoke-first (GET BIOS permission revoked): blocks on role lock, returns 403 BEFORE decryptSecret and writes zero BIOS_PASSWORD_VIEWED audit', async () => {
+      const server = testApp.app.getHttpServer();
+      const role = await createCustomRole(testApp.db, {
+        code: 'M3_BIOS_REVOKE_ROLE',
+        permissions: ['equipment.view', 'equipment.view_sensitive'],
+      });
+      const actor = await insertTestUser(testApp.db, { username: 'm3.bios.revoke.actor' });
+      await assignRolesToUser(testApp.db, actor.id, [role.code]);
+      await assignStationsToUser(testApp.db, actor.id, [hnStationId]);
+      const fresh = await loginFresh(testApp.db, server, actor.username, actor.password);
+
+      const auditBefore = await getMaxAuditId(testApp.db);
+      const decryptSpy = vi.spyOn(cryptoModule, 'decryptSecret');
+
+      try {
+        const { res } = await runRevokeFirstRace({
+          db: testApp.db,
+          holdAndMutate: async (tx) => {
+            await tx.update(roles).set({ updated_at: new Date() }).where(eq(roles.id, role.id));
+            await tx
+              .delete(rolePermissions)
+              .where(
+                and(
+                  eq(rolePermissions.role_id, role.id),
+                  eq(rolePermissions.permission, 'equipment.view_sensitive'),
+                ),
+              );
+          },
+          sendRequest: () =>
+            request(server)
+              .get(`/api/v1/equipment/${baseEqId}/bios-password`)
+              .set('Cookie', fresh.cookie),
+        });
+
+        expect(res.status).toBe(403);
+        expect(res.body).toMatchObject({ code: 'FORBIDDEN' });
+        expect(decryptSpy).not.toHaveBeenCalled();
+
+        const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
+          entity: 'equipment',
+          entityId: String(baseEqId),
+          userId: actor.id,
+        });
+        expect(audits).toHaveLength(0);
+      } finally {
+        decryptSpy.mockRestore();
+      }
+    });
+
+    it('revoke-first (GET BIOS station removed): blocks on user lock, returns 404 BEFORE decryptSecret and writes zero BIOS_PASSWORD_VIEWED audit', async () => {
+      const server = testApp.app.getHttpServer();
+      const actor = await insertTestUser(testApp.db, { username: 'm3.bios.scope.actor' });
+      await assignRolesToUser(testApp.db, actor.id, ['M3_WRITER_CUSTOM']);
+      await assignStationsToUser(testApp.db, actor.id, [hnStationId]);
+      const fresh = await loginFresh(testApp.db, server, actor.username, actor.password);
+
+      const auditBefore = await getMaxAuditId(testApp.db);
+      const decryptSpy = vi.spyOn(cryptoModule, 'decryptSecret');
+
+      try {
+        const { res } = await runRevokeFirstRace({
+          db: testApp.db,
+          holdAndMutate: async (tx) => {
+            await tx.select().from(users).where(eq(users.id, actor.id)).for('update');
+            await tx.delete(userStations).where(eq(userStations.user_id, actor.id));
+          },
+          sendRequest: () =>
+            request(server)
+              .get(`/api/v1/equipment/${baseEqId}/bios-password`)
+              .set('Cookie', fresh.cookie),
+        });
+
+        expect(res.status).toBe(404);
+        expect(decryptSpy).not.toHaveBeenCalled();
+
+        const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
+          entity: 'equipment',
+          entityId: String(baseEqId),
+          userId: actor.id,
+        });
+        expect(audits).toHaveLength(0);
+      } finally {
+        decryptSpy.mockRestore();
+      }
+    });
+
+    it('writer-first (PUT /equipment/:id vs PUT /users/:id station change): PUT /users waits for writer, follow-up PUT /equipment returns 404', async () => {
+      const server = testApp.app.getHttpServer();
+      const eqRes = await request(server)
+        .post('/api/v1/equipment')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          serial_no: 'SN-M3-WF-STATION',
+          equipment_type: 'I60XL',
+          customer_id: customerId,
+          station_id: hnStationId,
+          equipment_status: 'IN_USE',
+        });
+      expect(eqRes.status).toBe(201);
+      const eqId = (eqRes.body as { id: number }).id;
+
+      const actor = await insertTestUser(testApp.db, { username: 'm3.wf.station.actor' });
+      await assignRolesToUser(testApp.db, actor.id, ['M3_WRITER_CUSTOM']);
+      await assignStationsToUser(testApp.db, actor.id, [hnStationId]);
+      const actorFresh = await loginFresh(testApp.db, server, actor.username, actor.password);
+      const adminFresh = await loginFresh(
+        testApp.db,
+        server,
+        adminUser.username,
+        adminUser.password,
+      );
+
+      const { writeRes, revokeRes } = await runWriterFirstRace({
+        db: testApp.db,
+        holdBusinessLock: async (tx) => {
+          await tx.select().from(equipment).where(eq(equipment.id, eqId)).for('update');
+        },
+        sendWrite: () =>
+          request(server)
+            .put(`/api/v1/equipment/${eqId}`)
+            .set('Cookie', actorFresh.cookie)
+            .set('X-CSRF-Token', actorFresh.csrfToken)
+            .send({
+              serial_no: 'SN-M3-WF-STATION',
+              terminal_no: 'WF-OK-1',
+              equipment_type: 'I60XL',
+              customer_id: customerId,
+              station_id: hnStationId,
+              equipment_status: 'IN_USE',
+            }),
+        sendRevoke: () =>
+          request(server)
+            .put(`/api/v1/users/${actor.id}`)
+            .set('Cookie', adminFresh.cookie)
+            .set('X-CSRF-Token', adminFresh.csrfToken)
+            .send({
+              full_name: actor.full_name,
+              email: null,
+              phone: null,
+              locale: 'vi',
+              role_codes: ['M3_WRITER_CUSTOM'],
+              station_ids: [hcmStationId],
+              all_stations: false,
+              locked: false,
+            }),
+      });
+
+      expect(writeRes.status).toBe(200);
+      expect(revokeRes.status).toBe(200);
+
+      const followUp = await request(server)
+        .put(`/api/v1/equipment/${eqId}`)
+        .set('Cookie', actorFresh.cookie)
+        .set('X-CSRF-Token', actorFresh.csrfToken)
+        .send({
+          serial_no: 'SN-M3-WF-STATION',
+          terminal_no: 'WF-MUST-FAIL',
+          equipment_type: 'I60XL',
+          customer_id: customerId,
+          station_id: hnStationId,
+          equipment_status: 'IN_USE',
+        });
+      expect(followUp.status).toBe(404);
+    });
+
+    it('writer-first (PUT /equipment/:id/contacts vs POST /auth/logout): session revoke waits for writer, follow-up returns 401', async () => {
+      const server = testApp.app.getHttpServer();
+      const eqRes = await request(server)
+        .post('/api/v1/equipment')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          serial_no: 'SN-M3-WF-LOGOUT',
+          equipment_type: 'I60XL',
+          customer_id: customerId,
+          station_id: hnStationId,
+          equipment_status: 'IN_USE',
+        });
+      expect(eqRes.status).toBe(201);
+      const eqId = (eqRes.body as { id: number }).id;
+
+      const actor = await insertTestUser(testApp.db, { username: 'm3.wf.logout.actor' });
+      await assignRolesToUser(testApp.db, actor.id, ['M3_WRITER_CUSTOM']);
+      await assignStationsToUser(testApp.db, actor.id, [hnStationId]);
+      const actorFresh = await loginFresh(testApp.db, server, actor.username, actor.password);
+
+      const { writeRes, revokeRes } = await runWriterFirstRace({
+        db: testApp.db,
+        holdBusinessLock: async (tx) => {
+          await tx.select().from(equipment).where(eq(equipment.id, eqId)).for('update');
+        },
+        sendWrite: () =>
+          request(server)
+            .put(`/api/v1/equipment/${eqId}/contacts`)
+            .set('Cookie', actorFresh.cookie)
+            .set('X-CSRF-Token', actorFresh.csrfToken)
+            .send({ contact_ids: [contactId] }),
+        sendRevoke: () =>
+          request(server)
+            .post('/api/v1/auth/logout')
+            .set('Cookie', actorFresh.cookie)
+            .set('X-CSRF-Token', actorFresh.csrfToken),
+      });
+
+      expect(writeRes.status).toBe(200);
+      expect(revokeRes.status).toBe(200);
+
+      const followUp = await request(server)
+        .put(`/api/v1/equipment/${eqId}/contacts`)
+        .set('Cookie', actorFresh.cookie)
+        .set('X-CSRF-Token', actorFresh.csrfToken)
+        .send({ contact_ids: [] });
+      expect(followUp.status).toBe(401);
+    });
+  });
+});
