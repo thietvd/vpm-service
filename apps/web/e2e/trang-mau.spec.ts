@@ -333,6 +333,45 @@ test.describe('Sample pages (CU-01, EQ-01, RP-01, AD-01, SLA-01)', () => {
     await expectNoHorizontalScroll(page);
     await expectNoOverflowInPageAndDialogs(page);
 
+    // At 360x740 on /khach-hang with >20 customers: pagination controls have aria-label and >= 48x48 touch targets
+    await page.evaluate(() => {
+      const raw = window.localStorage.getItem('vpm-mock-db');
+      if (!raw) throw new Error('vpm-mock-db missing');
+      const parsed = JSON.parse(raw) as {
+        data: {
+          customers: Array<Record<string, unknown> & { id: number }>;
+        };
+      };
+      const base = parsed.data.customers[0];
+      if (!base) throw new Error('customers[0] missing');
+      let maxId = 0;
+      for (const c of parsed.data.customers) {
+        if (typeof c.id === 'number' && c.id > maxId) {
+          maxId = c.id;
+        }
+      }
+      for (let i = 1; i <= 22; i += 1) {
+        parsed.data.customers.push({
+          ...base,
+          id: maxId + i,
+          name: `Ngân hàng Mẫu ${i}`,
+          alias: `NHM${i}`,
+        });
+      }
+      window.localStorage.setItem('vpm-mock-db', JSON.stringify(parsed));
+    });
+    await page.goto('/khach-hang');
+    await expect(page.locator('[data-testid="sample-customers-mobile"]')).toBeVisible();
+    await expect(page.locator('[data-testid="sample-customers-desktop"]')).toHaveCount(0);
+    await expect(page.locator('table')).toHaveCount(0);
+    for (const label of ['Previous page', 'Next page', 'Page 1', 'Page 2']) {
+      const btn = page.getByRole('button', { name: label });
+      await expect(btn).toHaveAttribute('aria-label', label);
+      await expectTouchTarget(btn, 48);
+    }
+    await expectNoHorizontalScroll(page);
+    await expectNoOverflowInPageAndDialogs(page);
+
     // TK-02 at 390x844: selected equipment value wraps cleanly without horizontal clipping,
     // and select input + pagination buttons meet >=48x48px mobile touch target
     await page.evaluate(() => {

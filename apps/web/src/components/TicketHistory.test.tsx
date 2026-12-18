@@ -101,6 +101,15 @@ const UNKNOWN_CODE_HISTORY: TicketHistoryItem[] = [
     solution_status: 'toString' as unknown as TicketHistoryItem['solution_status'],
     dup_flags: [],
   },
+  {
+    ...SAMPLE_HISTORY[0]!,
+    id: 34,
+    ticket_no: 'VPM-20261214-0034',
+    tower: null,
+    fault_cause: null,
+    solution_status: null,
+    dup_flags: [],
+  },
 ];
 
 function mockDesktopViewport(isDesktop: boolean) {
@@ -294,6 +303,36 @@ describe('TicketHistory bilingual fault_cause, solution_status, and unknown code
   });
 
   it('handles null, non-string malformed values, unknown fault_cause/solution_status codes, and restores dash for non-LEFT/RIGHT tower without throwing', async () => {
+    const getRecordField = (
+      root: HTMLElement,
+      isDesktop: boolean,
+      ticketNo: string,
+      label: string,
+    ): string => {
+      if (isDesktop) {
+        const headers = Array.from(root.querySelectorAll('thead th')).map(
+          (th) => th.textContent?.trim() ?? '',
+        );
+        const colIdx = headers.indexOf(label);
+        expect(colIdx, `column "${label}" must exist`).toBeGreaterThanOrEqual(0);
+        const row = Array.from(root.querySelectorAll('tbody tr')).find((tr) =>
+          tr.textContent?.includes(ticketNo),
+        );
+        expect(row, `row "${ticketNo}" must exist`).toBeTruthy();
+        return row?.querySelectorAll('td')[colIdx]?.textContent?.trim() ?? '';
+      }
+
+      const card = Array.from(root.querySelectorAll('.mantine-Card-root')).find((el) =>
+        el.textContent?.includes(ticketNo),
+      );
+      expect(card, `card "${ticketNo}" must exist`).toBeTruthy();
+      const labelEl = Array.from(card?.querySelectorAll('p') ?? []).find(
+        (p) => p.textContent?.trim() === label,
+      );
+      expect(labelEl, `field "${label}" in card "${ticketNo}" must exist`).toBeTruthy();
+      return labelEl?.nextElementSibling?.textContent?.trim() ?? '';
+    };
+
     for (const isDesktop of [true, false]) {
       mockDesktopViewport(isDesktop);
       await i18next.changeLanguage('vi');
@@ -307,20 +346,32 @@ describe('TicketHistory bilingual fault_cause, solution_status, and unknown code
       const root = screen.getByTestId(
         isDesktop ? 'ticket-history-desktop' : 'ticket-history-mobile',
       );
-      expect(root.textContent).not.toContain('CENTER');
-      expect(root.textContent).toContain('XYZ_LA / UNKNOWN_SOL');
-      expect(root.textContent).toContain('__proto__ / toString');
-      expect(root.textContent).toContain('—');
-      expect(root.textContent).not.toContain('faultCauses.');
-      expect(root.textContent).not.toContain('solutionStatuses.');
+
+      const assertAllRecords = () => {
+        const causeLabel = i18next.t('ticket:history.columns.causeAndSolution');
+        const towerLabel = i18next.t('ticket:history.columns.tower');
+
+        expect(getRecordField(root, isDesktop, 'VPM-20261214-0031', towerLabel)).toBe('—');
+        expect(getRecordField(root, isDesktop, 'VPM-20261214-0031', causeLabel)).toBe(
+          'XYZ_LA / UNKNOWN_SOL',
+        );
+        expect(getRecordField(root, isDesktop, 'VPM-20261214-0032', causeLabel)).toBe('—');
+        expect(getRecordField(root, isDesktop, 'VPM-20261214-0033', causeLabel)).toBe(
+          '__proto__ / toString',
+        );
+        expect(getRecordField(root, isDesktop, 'VPM-20261214-0034', causeLabel)).toBe('—');
+        expect(root.textContent).not.toContain('CENTER');
+        expect(root.textContent).not.toContain('faultCauses.');
+        expect(root.textContent).not.toContain('solutionStatuses.');
+      };
+
+      assertAllRecords();
 
       await act(async () => {
         await i18next.changeLanguage('en');
       });
 
-      expect(root.textContent).not.toContain('CENTER');
-      expect(root.textContent).toContain('XYZ_LA / UNKNOWN_SOL');
-      expect(root.textContent).toContain('__proto__ / toString');
+      assertAllRecords();
 
       unmount();
     }
