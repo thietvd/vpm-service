@@ -52,6 +52,14 @@ const FORBIDDEN_STRINGS = [
   'dieuphoi.mb',
   'nganhang.a',
   'anh-1.webp',
+  '/viec-cua-toi',
+  '/hop-thu',
+  '/cho-duyet',
+  '/ky-xac-nhan',
+  '/bao-cao',
+  '/dashboard/widget',
+  '/reports/tickets',
+  'ktv-bottom-nav',
 ];
 
 function findForbiddenByteMatches(dir: string): Array<{ file: string; token: string }> {

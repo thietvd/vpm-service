@@ -8,10 +8,15 @@ function hasControlChar(value: string): boolean {
   return false;
 }
 
+export interface SafeNextOptions {
+  stripQuery?: boolean;
+}
+
 export function safeNext(
   raw: string | null,
   fallback: string,
   origin: string = typeof window !== 'undefined' ? window.location.origin : 'http://localhost',
+  options?: SafeNextOptions,
 ): string {
   if (!raw || !raw.startsWith('/') || raw.startsWith('//')) {
     return fallback;
@@ -35,6 +40,10 @@ export function safeNext(
   }
   if (parsed.pathname === '/dang-nhap' || parsed.pathname.startsWith('/dang-nhap/')) {
     return fallback;
+  }
+
+  if (options?.stripQuery) {
+    return parsed.pathname;
   }
 
   return `${parsed.pathname}${parsed.search}${parsed.hash}`;

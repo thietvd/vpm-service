@@ -1,33 +1,43 @@
 import { NavLink, Stack } from '@mantine/core';
 import { useTranslation } from 'react-i18next';
 import { Link, useLocation } from 'react-router';
+import { useActiveManagementRoutes } from '../routes/management';
 import { hasRouteAccess } from '../routes/route-access';
 import { useSession } from '../session/useSession';
 import { tokens } from '../theme/tokens.gen';
-import { NAV_ITEMS } from './nav-items';
+import { getNavItems } from './nav-items';
 
 export function NavMenu({ onNavigate }: { onNavigate?: () => void }) {
   const { t } = useTranslation(['nav']);
   const { me } = useSession();
   const location = useLocation();
+  const routes = useActiveManagementRoutes();
 
   if (!me) {
     return null;
   }
 
-  const visibleItems = NAV_ITEMS.filter((item) => {
-    const anyAuthenticated = !item.access.roles && !item.access.permission;
+  const visibleItems = getNavItems(routes).filter((item) => {
+    const anyAuthenticated =
+      item.access.anyAuthenticated ??
+      (!item.access.roles && !item.access.permission && !item.access.anyOfPermissions);
     return hasRouteAccess(me, { ...item.access, anyAuthenticated });
   });
+
+  const activePath =
+    visibleItems
+      .filter((item) =>
+        item.path === '/'
+          ? location.pathname === '/'
+          : location.pathname === item.path || location.pathname.startsWith(`${item.path}/`),
+      )
+      .sort((a, b) => b.path.length - a.path.length)[0]?.path ?? null;
 
   return (
     <Stack gap="xs" p="md">
       {visibleItems.map((item) => {
         const Icon = item.icon;
-        const isActive =
-          item.path === '/'
-            ? location.pathname === '/'
-            : location.pathname === item.path || location.pathname.startsWith(`${item.path}/`);
+        const isActive = item.path === activePath;
 
         return (
           <NavLink

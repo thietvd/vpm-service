@@ -6,13 +6,15 @@ import type { MeDto } from '@vpm/shared';
 import { http as mswHttp, HttpResponse } from 'msw';
 import { StrictMode, useEffect, useState } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { IconUsers } from '@tabler/icons-react';
 import { http } from '../api/http';
 import i18n from '../i18n';
 import { DEMO_PASSWORD } from '../mock/db/accounts';
 import { server } from '../mock/node';
 import { queryClient } from '../queries/query-client';
-import { appRoutes } from '../router';
+import { buildAppRoutes } from '../router';
+import type { ManagementRoute } from '../routes/management';
 import { vpmTheme } from '../theme/theme';
 import { SessionProvider } from './SessionProvider';
 import { useSession } from './useSession';
@@ -27,14 +29,18 @@ afterEach(() => {
   http.setCsrfToken(null);
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 afterAll(() => {
   server.close();
 });
 
-function renderWithRealRouter(initialEntry: string) {
-  const router = createMemoryRouter(appRoutes, { initialEntries: [initialEntry] });
+function renderWithRealRouter(
+  initialEntry: string,
+  opts?: { managementRoutes?: readonly ManagementRoute[] },
+) {
+  const router = createMemoryRouter(buildAppRoutes(opts), { initialEntries: [initialEntry] });
   const navEntries: Array<{ url: string; key: string }> = [];
   const unsubscribe = router.subscribe((state) => {
     navEntries.push({
@@ -57,6 +63,9 @@ function renderWithRealRouter(initialEntry: string) {
 }
 
 describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
+  beforeEach(() => {
+    vi.stubEnv('VITE_MOCK_API', '1');
+  });
   it('navigates exactly once (single location key) under StrictMode on 401 and strips old CSRF token on subsequent writes', async () => {
     const loginRes = await fetch('http://localhost/api/v1/auth/login', {
       method: 'POST',
@@ -1134,5 +1143,119 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
     meGate.resolve();
     await new Promise((r) => setTimeout(r, 30));
     expect(meCalls).toBe(2);
+  });
+
+  it('enforces must_change_password before layout and business routes, and renders AppLayout (never KtvLayout) in real mode', async () => {
+    let businessMounted = false;
+    function FakeUsersPage() {
+      useEffect(() => {
+        businessMounted = true;
+      }, []);
+      return <div data-testid="fake-users">Users</div>;
+    }
+    function FakeCustomerDetail() {
+      useEffect(() => {
+        businessMounted = true;
+      }, []);
+      return <div data-testid="fake-customer-detail">Customer Detail</div>;
+    }
+
+    const sampleRoutes: readonly ManagementRoute[] = [
+      {
+        path: '/nguoi-dung',
+        component: FakeUsersPage,
+        titleKey: 'nav:users',
+        access: { anyOfPermissions: ['user.manage', 'role.manage'] },
+        nav: { order: 40, labelKey: 'nav:users', icon: IconUsers },
+      },
+      {
+        path: '/khach-hang/:id',
+        component: FakeCustomerDetail,
+        titleKey: 'nav:customerDetail',
+        access: { permission: 'customer.view' },
+      },
+    ];
+
+    // 1. must_change_password=true blocks /nguoi-dung before mounting component or NavMenu
+    server.use(
+      mswHttp.get('*/api/v1/me', () =>
+        HttpResponse.json(
+          makeBaseMe({
+            roles: ['ADMIN'],
+            permissions: ['user.manage', 'customer.view'],
+            must_change_password: true,
+          }),
+        ),
+      ),
+    );
+
+    const forcedView = renderWithRealRouter('/nguoi-dung', { managementRoutes: sampleRoutes });
+    await waitFor(() => {
+      expect(forcedView.router.state.location.pathname).toBe('/tai-khoan');
+    });
+    expect(businessMounted).toBe(false);
+    expect(screen.queryByRole('link', { name: 'Người dùng' })).toBeNull();
+    forcedView.unsubscribe();
+    forcedView.unmount();
+
+    // 2. Real mode ENG uses AppLayout on /tai-khoan (never KtvLayout), invalid :id -> NotFoundPage without mounting component, unauthorized route -> NoAccessPage
+    server.use(
+      mswHttp.get('*/api/v1/me', () =>
+        HttpResponse.json(
+          makeBaseMe({
+            roles: ['ENG'],
+            permissions: ['customer.view'],
+            must_change_password: false,
+          }),
+        ),
+      ),
+    );
+
+    const engView = renderWithRealRouter('/tai-khoan', { managementRoutes: sampleRoutes });
+    await waitFor(() => {
+      expect(screen.getByTestId('header-user-name').textContent).toContain('Scope Tester');
+    });
+    expect(screen.queryByTestId('ktv-bottom-nav')).toBeNull();
+    engView.unsubscribe();
+    engView.unmount();
+
+    const badIdView = renderWithRealRouter('/khach-hang/2147483648', {
+      managementRoutes: sampleRoutes,
+    });
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Không tìm thấy trang' })).toBeTruthy();
+    });
+    expect(businessMounted).toBe(false);
+    badIdView.unsubscribe();
+    badIdView.unmount();
+
+    const noAccessView = renderWithRealRouter('/nguoi-dung', {
+      managementRoutes: sampleRoutes,
+    });
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Không có quyền' })).toBeTruthy();
+    });
+    expect(businessMounted).toBe(false);
+    noAccessView.unsubscribe();
+    noAccessView.unmount();
+
+    // 3. Custom role with role.manage enters /nguoi-dung via anyOfPermissions
+    server.use(
+      mswHttp.get('*/api/v1/me', () =>
+        HttpResponse.json(
+          makeBaseMe({
+            roles: ['CUSTOM_ROLE_ADMIN'],
+            permissions: ['role.manage'],
+            must_change_password: false,
+          }),
+        ),
+      ),
+    );
+    const customView = renderWithRealRouter('/nguoi-dung', { managementRoutes: sampleRoutes });
+    await waitFor(() => {
+      expect(screen.getByTestId('fake-users')).toBeTruthy();
+    });
+    expect(businessMounted).toBe(true);
+    customView.unsubscribe();
   });
 });
