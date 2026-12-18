@@ -45,6 +45,7 @@ describe('RBAC permissions and schemas', () => {
       'CUSTOMER_ONLY_FOR_SIGNER',
       'LAST_ADMIN',
       'ADMIN_REQUIRES_ALL_STATIONS',
+      'SELF_RESET_FORBIDDEN',
     ];
     expect(apiModule.M1_ROLE_ERROR_CODES).toEqual(expectedRoleErrors);
     expect(apiModule.M1_STATION_ERROR_CODES).toEqual(expectedStationErrors);

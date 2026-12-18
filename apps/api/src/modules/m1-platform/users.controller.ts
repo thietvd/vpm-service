@@ -19,6 +19,7 @@ import { ZodValidationPipe } from '../../common/zod.pipe.js';
 import { idParamSchema } from '../../db/pg-utils.js';
 import type { AuthenticatedRequest } from './core/auth.guard.js';
 import { RequirePermission } from './core/require-permission.js';
+import { RequireWebSession } from './core/web-session.guard.js';
 import { UsersService } from './users.service.js';
 
 @RequirePermission('user.manage')
@@ -48,6 +49,7 @@ export class UsersController {
     return this.usersService.getById(id, req.user.id);
   }
 
+  @RequireWebSession()
   @Post()
   async create(
     @Body(new ZodValidationPipe(createUserSchema)) body: CreateUserInput,
@@ -56,6 +58,7 @@ export class UsersController {
     return this.usersService.create(body, callerFrom(req));
   }
 
+  @RequireWebSession()
   @Put(':id')
   async update(
     @Param('id', new ZodValidationPipe(idParamSchema)) id: number,
@@ -65,6 +68,7 @@ export class UsersController {
     return this.usersService.update(id, body, callerFrom(req));
   }
 
+  @RequireWebSession()
   @Post(':id/reset-password')
   @HttpCode(200)
   async resetPassword(

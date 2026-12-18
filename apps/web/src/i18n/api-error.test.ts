@@ -75,6 +75,15 @@ describe('translateApiError', () => {
       const d45 = new ApiRequestError(422, 'ADMIN_REQUIRES_ALL_STATIONS', 'Admin needs all');
       expect(translateApiError(t, d45)).toBe(t('errors:ADMIN_REQUIRES_ALL_STATIONS'));
 
+      // #109: WEB_SESSION_REQUIRED & SELF_RESET_FORBIDDEN
+      const webOnly = new ApiRequestError(403, 'WEB_SESSION_REQUIRED', 'Web session required');
+      expect(translateApiError(t, webOnly)).toBe(t('errors:WEB_SESSION_REQUIRED'));
+      expect(translateApiError(t, webOnly)).not.toBe(t('errors:UNKNOWN'));
+
+      const selfReset = new ApiRequestError(403, 'SELF_RESET_FORBIDDEN', 'Self reset forbidden');
+      expect(translateApiError(t, selfReset)).toBe(t('errors:SELF_RESET_FORBIDDEN'));
+      expect(translateApiError(t, selfReset)).not.toBe(t('errors:UNKNOWN'));
+
       // AUDIT_RANGE_INVALID
       const auditRange = new ApiRequestError(400, 'AUDIT_RANGE_INVALID', 'Range too large');
       expect(translateApiError(t, auditRange)).toBe(t('errors:AUDIT_RANGE_INVALID'));

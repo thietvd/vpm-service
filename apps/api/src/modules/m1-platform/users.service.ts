@@ -1238,6 +1238,13 @@ export class UsersService {
         if (!prePermissions.includes('user.manage')) {
           throw new ApiError(403, 'FORBIDDEN', 'Insufficient permissions');
         }
+        if (id === caller.userId) {
+          throw new ApiError(
+            403,
+            'SELF_RESET_FORBIDDEN',
+            'Cannot reset your own password; use POST /auth/password instead',
+          );
+        }
         const preIsAdmin = preRoles.includes('ADMIN');
         const preScope = await this.scopeService.forUser(caller.userId, tx);
 
@@ -1265,6 +1272,14 @@ export class UsersService {
       const before = lockedUsers.get(id);
       if (!before) {
         throw new ApiError(404, 'NOT_FOUND', 'User not found');
+      }
+
+      if (id === caller.userId) {
+        throw new ApiError(
+          403,
+          'SELF_RESET_FORBIDDEN',
+          'Cannot reset your own password; use POST /auth/password instead',
+        );
       }
 
       await this.assertVisibleTarget(id, caller.userId, callerIsAdmin, callerScope, tx);
