@@ -473,7 +473,7 @@ test.describe('Sample pages (CU-01, EQ-01, RP-01, AD-01, SLA-01)', () => {
       .first()
       .click();
 
-    await page.getByRole('textbox', { name: 'Tower' }).click();
+    await page.getByRole('combobox', { name: 'Tower' }).click();
     await page.getByRole('option', { name: /Trái \(LEFT\)/ }).click();
 
     await page.getByLabel('Người liên hệ').fill(typedName);
