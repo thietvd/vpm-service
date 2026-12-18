@@ -7,7 +7,7 @@ import { AppModule, configureApp } from '../../src/app.module.js';
 import { ENV, loadEnv } from '../../src/config/env.js';
 import type { Db, DbHandle } from '../../src/db/client.js';
 import { DB_HANDLE } from '../../src/db/db.module.js';
-import { createTestDb } from './test-db.js';
+import { createTestDb, type TestDb } from './test-db.js';
 
 export interface TestApp {
   app: INestApplication<Server>;
@@ -19,6 +19,8 @@ export interface CreateTestAppOptions {
   controllers?: Type[];
   env?: Partial<NodeJS.ProcessEnv>;
   logger?: LoggerService;
+  port?: number;
+  testDb?: TestDb;
 }
 
 export async function createTestApp(options?: CreateTestAppOptions): Promise<TestApp> {
@@ -28,7 +30,7 @@ export async function createTestApp(options?: CreateTestAppOptions): Promise<Tes
     ...options?.env,
   });
 
-  const testDb = await createTestDb();
+  const testDb = options?.testDb ?? (await createTestDb());
 
   const fakeHandle: DbHandle = {
     db: testDb.db,
@@ -36,6 +38,7 @@ export async function createTestApp(options?: CreateTestAppOptions): Promise<Tes
     close: async () => {},
   };
 
+  let app: NestExpressApplication | undefined;
   try {
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
@@ -47,7 +50,7 @@ export async function createTestApp(options?: CreateTestAppOptions): Promise<Tes
       .useValue(fakeHandle)
       .compile();
 
-    const app = moduleRef.createNestApplication<NestExpressApplication>(
+    app = moduleRef.createNestApplication<NestExpressApplication>(
       options?.logger !== undefined ? { logger: options.logger } : undefined,
     );
     configureApp(app, env, options?.logger);
@@ -71,22 +74,34 @@ export async function createTestApp(options?: CreateTestAppOptions): Promise<Tes
       });
     }
 
-    await app.listen(0, '127.0.0.1');
+    await app.listen(options?.port ?? 0, '127.0.0.1');
 
+    const listeningApp = app;
+    let closed = false;
     return {
-      app,
+      app: listeningApp,
       db: testDb.db,
       close: async () => {
+        if (closed) {
+          return;
+        }
+        closed = true;
         closing = true;
         try {
-          await app.close();
+          await listeningApp.close();
         } finally {
           await testDb.close();
         }
       },
     };
   } catch (err) {
-    await testDb.close();
+    try {
+      if (app) {
+        await app.close();
+      }
+    } finally {
+      await testDb.close();
+    }
     throw err;
   }
 }

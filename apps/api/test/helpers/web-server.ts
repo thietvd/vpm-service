@@ -1,0 +1,267 @@
+import 'reflect-metadata';
+import { PGlite } from '@electric-sql/pglite';
+import type { LoggerService } from '@nestjs/common';
+import { sql } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/pglite';
+import { migrate } from 'drizzle-orm/pglite/migrator';
+import { createAdminUser } from '../../src/cli/create-admin.js';
+import { defaultMigrationsDir, ENV, type Env } from '../../src/config/env.js';
+import type { Db } from '../../src/db/client.js';
+import * as schema from '../../src/db/schema.js';
+import { AuditService } from '../../src/modules/m1-platform/core/audit.service.js';
+import { auditLog } from '../../src/modules/m1-platform/schema.js';
+import { createTestApp, type TestApp } from './test-app.js';
+import type { TestDb } from './test-db.js';
+
+const DEFAULT_API_PORT = 4175;
+const DEFAULT_WEB_ORIGIN = 'http://127.0.0.1:4174';
+const DEFAULT_ADMIN_USERNAME = 'admin';
+const DEFAULT_ADMIN_FULL_NAME = 'Quản trị hệ thống';
+
+const SILENT_LOGGER: LoggerService = {
+  log: () => undefined,
+  error: () => undefined,
+  warn: () => undefined,
+  debug: () => undefined,
+  verbose: () => undefined,
+  fatal: () => undefined,
+};
+
+type IpcRequest =
+  | {
+      id: number;
+      type: 'reset';
+      port?: number;
+      webOrigin?: string;
+      adminUsername?: string;
+      adminFullName?: string;
+    }
+  | {
+      id: number;
+      type: 'setLoginRateLimit';
+      limit: number;
+    }
+  | {
+      id: number;
+      type: 'closeCurrent';
+    }
+  | {
+      id: number;
+      type: 'shutdown';
+    };
+
+type IpcResponse =
+  | { type: 'booted' }
+  | { type: 'boot_error'; message: string }
+  | { id: number; type: 'ready'; username: string; tempPassword: string }
+  | { id: number; type: 'ok' }
+  | { id: number; type: 'error'; message: string };
+
+function sendIpc(message: IpcResponse): void {
+  if (typeof process.send === 'function' && process.connected) {
+    process.send(message);
+  }
+}
+
+function safeErrorMessage(err: unknown): string {
+  if (err instanceof Error) {
+    return `${err.name}: ${err.message.slice(0, 200)}`;
+  }
+  return 'Unexpected error in web-server';
+}
+
+function isIpcRequest(value: unknown): value is IpcRequest {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  return typeof record['id'] === 'number' && typeof record['type'] === 'string';
+}
+
+async function createBaseDump(): Promise<File | Blob> {
+  const basePglite = new PGlite();
+  try {
+    await basePglite.waitReady;
+    const db = drizzle(basePglite, { schema });
+    await migrate(db, { migrationsFolder: defaultMigrationsDir() });
+
+    const [countRow] = await db.select({ total: sql<number>`COUNT(*)::int` }).from(auditLog);
+    const total = countRow?.total ?? 0;
+    if (total !== 0) {
+      throw new Error(`Expected empty audit_log after migrations, found ${total}`);
+    }
+
+    return await basePglite.dumpDataDir('none');
+  } finally {
+    await basePglite.close();
+  }
+}
+
+async function openSnapshotDb(baseDump: File | Blob): Promise<TestDb> {
+  const client = new PGlite({ loadDataDir: baseDump });
+  try {
+    await client.waitReady;
+  } catch (err) {
+    await client.close().catch(() => undefined);
+    throw err;
+  }
+
+  const db = drizzle(client, { schema }) as unknown as Db;
+  let closed = false;
+  return {
+    db,
+    close: async () => {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      await client.close();
+    },
+  };
+}
+
+let currentApp: TestApp | null = null;
+let baseDump: File | Blob | null = null;
+let commandQueue: Promise<void> = Promise.resolve();
+let shuttingDown = false;
+
+async function closeCurrentApp(): Promise<void> {
+  const active = currentApp;
+  currentApp = null;
+  if (active) {
+    await active.close();
+  }
+}
+
+async function handleMessage(msg: IpcRequest): Promise<void> {
+  if (shuttingDown && msg.type !== 'shutdown') {
+    sendIpc({ id: msg.id, type: 'error', message: 'Server is shutting down' });
+    return;
+  }
+
+  switch (msg.type) {
+    case 'reset': {
+      await closeCurrentApp();
+      if (!baseDump) {
+        sendIpc({ id: msg.id, type: 'error', message: 'Base database snapshot not initialized' });
+        return;
+      }
+
+      const port = msg.port ?? DEFAULT_API_PORT;
+      const webOrigin = msg.webOrigin ?? DEFAULT_WEB_ORIGIN;
+      const username = msg.adminUsername ?? DEFAULT_ADMIN_USERNAME;
+      const fullName = msg.adminFullName ?? DEFAULT_ADMIN_FULL_NAME;
+
+      const testDb = await openSnapshotDb(baseDump);
+      const testApp = await createTestApp({
+        port,
+        testDb,
+        env: {
+          APP_ORIGIN: webOrigin,
+          LOGIN_RATE_LIMIT_PER_MIN: '0',
+        },
+        logger: SILENT_LOGGER,
+      });
+
+      try {
+        const created = await createAdminUser(testApp.db, testApp.app.get(AuditService), {
+          username,
+          fullName,
+        });
+        currentApp = testApp;
+        sendIpc({
+          id: msg.id,
+          type: 'ready',
+          username: created.username,
+          tempPassword: created.tempPassword,
+        });
+      } catch (err) {
+        await testApp.close();
+        throw err;
+      }
+      return;
+    }
+
+    case 'setLoginRateLimit': {
+      if (!currentApp) {
+        sendIpc({ id: msg.id, type: 'error', message: 'No active TestApp instance' });
+        return;
+      }
+      if (!Number.isSafeInteger(msg.limit) || msg.limit < 0 || msg.limit > 10_000) {
+        sendIpc({ id: msg.id, type: 'error', message: 'Invalid login rate limit value' });
+        return;
+      }
+      const env = currentApp.app.get<Env>(ENV);
+      env.loginRateLimitPerMin = msg.limit;
+      sendIpc({ id: msg.id, type: 'ok' });
+      return;
+    }
+
+    case 'closeCurrent': {
+      await closeCurrentApp();
+      sendIpc({ id: msg.id, type: 'ok' });
+      return;
+    }
+
+    case 'shutdown': {
+      shuttingDown = true;
+      await closeCurrentApp();
+      sendIpc({ id: msg.id, type: 'ok' });
+      if (process.connected && typeof process.disconnect === 'function') {
+        process.disconnect();
+      }
+      process.exit(0);
+      return;
+    }
+  }
+}
+
+function enqueue(raw: unknown): void {
+  if (!isIpcRequest(raw)) {
+    return;
+  }
+  commandQueue = commandQueue
+    .then(() => handleMessage(raw))
+    .catch((err: unknown) => {
+      sendIpc({ id: raw.id, type: 'error', message: safeErrorMessage(err) });
+    });
+}
+
+async function shutdownFromSignal(): Promise<void> {
+  if (shuttingDown) {
+    return;
+  }
+  shuttingDown = true;
+  commandQueue = commandQueue
+    .then(() => closeCurrentApp())
+    .catch(() => undefined)
+    .finally(() => {
+      process.exit(0);
+    });
+  await commandQueue;
+}
+
+async function main(): Promise<void> {
+  try {
+    baseDump = await createBaseDump();
+  } catch (err) {
+    sendIpc({ type: 'boot_error', message: safeErrorMessage(err) });
+    process.exit(1);
+    return;
+  }
+
+  process.on('message', enqueue);
+  process.on('disconnect', () => {
+    void shutdownFromSignal();
+  });
+  process.on('SIGINT', () => {
+    void shutdownFromSignal();
+  });
+  process.on('SIGTERM', () => {
+    void shutdownFromSignal();
+  });
+
+  sendIpc({ type: 'booted' });
+}
+
+void main();
