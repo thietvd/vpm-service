@@ -2,14 +2,13 @@ import { ConsoleLogger, type LoggerService } from '@nestjs/common';
 import { DrizzleQueryError } from 'drizzle-orm';
 
 // Broad email matcher for free-form text (logs, SQL queries, JSON):
-// - local part: RFC 5322 atext (excluding '/') + Unicode letters/marks/digits; '.' cannot start,
-//   and "'" may only appear inside the local part (never at start or end).
-// - domain: multi-level Unicode/ASCII labels with case-insensitive punycode ('xn--...') or
-//   alphanumeric TLD of length >= 2 containing at least one letter (rejects all-digit TLDs).
-// - preserves surrounding punctuation like (), <>, ",", "'...'", and trailing ".".
-// - disjoint character runs avoid nested-quantifier backtracking (linear time).
+// - lookbehind includes '.' and "'" so matching starts once per cluster (linear time);
+//   group 1 `([.']*)` captures leading dots/apostrophes to preserve them via '$1[email]'.
+// - local part: RFC 5322 atext (excluding '/') + Unicode letters/marks/digits; "'" only inside.
+// - domain: multi-level Unicode/ASCII labels ending with case-insensitive punycode ('xn--...')
+//   or alphanumeric TLD of length >= 2 with >= 1 letter; final lookahead rejects non-final labels.
 const EMAIL_RE =
-  /(?<![\p{L}\p{M}\p{N}!#$%&*+=?^_`{|}~-])[\p{L}\p{M}\p{N}!#$%&*+=?^_`{|}~-][\p{L}\p{M}\p{N}.!#$%&*+=?^_`{|}~-]*(?:'+[\p{L}\p{M}\p{N}.!#$%&*+=?^_`{|}~-]+)*@[\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)*\.(?:[xX][nN]--[a-zA-Z0-9-]{2,}|\p{N}+[\p{L}][\p{L}\p{M}\p{N}]*|[\p{L}][\p{L}\p{M}\p{N}]+)(?![\p{L}\p{M}\p{N}-])/gu;
+  /(?<![\p{L}\p{M}\p{N}!#$%&*+=?^_`{|}~\-.'])([.']*)[\p{L}\p{M}\p{N}!#$%&*+=?^_`{|}~-][\p{L}\p{M}\p{N}!#$%&*+=?^_`{|}~\-.]*(?:'+[\p{L}\p{M}\p{N}!#$%&*+=?^_`{|}~\-.]+)*@[\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)*\.(?:[xX][nN]--[a-zA-Z0-9-]{2,}|\p{N}+\p{L}[\p{L}\p{M}\p{N}]*|\p{L}[\p{L}\p{M}\p{N}]+)(?![\p{L}\p{M}\p{N}-]|\.[\p{L}\p{M}\p{N}-])/gu;
 const LANDLINE_RE =
   /(?<![\p{L}\p{N}+])\(0\d{1,3}\)[\s.-]?(?:\d[\s.-]?){5,8}\d(?![\p{L}\p{N}]|:\d)/gu;
 const PHONE_RE =
@@ -33,7 +32,7 @@ export function maskPii(s: string): string {
   const truncated = s.length > MAX_MASK_INPUT_LENGTH;
   const input = truncated ? s.slice(0, MAX_MASK_INPUT_LENGTH) : s;
   const masked = input
-    .replace(EMAIL_RE, '[email]')
+    .replace(EMAIL_RE, '$1[email]')
     .replace(LANDLINE_RE, (match) => {
       const digits = match.replace(/\D/g, '').length;
       return digits >= 9 && digits <= 11 ? '[phone]' : match;

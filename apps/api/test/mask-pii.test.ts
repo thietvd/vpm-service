@@ -61,6 +61,12 @@ describe('maskPii', () => {
     ],
     ['single quotes preserved around email', `'${['a', 'b.vn'].join('@')}'`, "'[email]'"],
     ['leading dot not swallowed', `.${['a', 'b.vn'].join('@')}`, '.[email]'],
+    ['leading dots and apostrophe preserved', `..'${['a', 'b.vn'].join('@')}`, "..'[email]"],
+    [
+      'multiple emails separated by space',
+      `${['a', 'b.vn'].join('@')} ${['a', 'c.vn'].join('@')}`,
+      '[email] [email]',
+    ],
     [
       'double quotes and JSON preserved',
       `{"email":"${['name!', 'sub.example.com'].join('@')}"}`,
@@ -75,16 +81,13 @@ describe('maskPii', () => {
     expect(maskPii(input)).toBe(expected);
   });
 
-  it('masks landline and mobile phone numbers adjacent to slash-separated emails without leaking digits', () => {
-    const landlineWithEmail = `(024) 0000 0123/${['a', 'b.vn'].join('@')}`;
-    const landlineMasked = maskPii(landlineWithEmail);
-    expect(landlineMasked).toBe('[phone]/[email]');
-    expect(landlineMasked).not.toContain('0123');
-
-    const mobileWithEmail = `0900000123/${['a', 'b.vn'].join('@')}`;
-    const mobileMasked = maskPii(mobileWithEmail);
-    expect(mobileMasked).toBe('[phone]/[email]');
-    expect(mobileMasked).not.toContain('0123');
+  it.each([
+    ['landline adjacent to slash-separated email', `(024) 0000 0123/${['a', 'b.vn'].join('@')}`],
+    ['mobile adjacent to slash-separated email', `0900000123/${['a', 'b.vn'].join('@')}`],
+  ])('masks phone adjacent to email without leaking digits: %s', (_label, input) => {
+    const masked = maskPii(input);
+    expect(masked).toBe('[phone]/[email]');
+    expect(masked).not.toContain('0123');
   });
 
   it.each([
@@ -97,10 +100,28 @@ describe('maskPii', () => {
     ['single-char TLD', ['a.b', 'c.d'].join('@')],
     ['trailing apostrophe before @', ["a'", 'b.vn'].join('@')],
     ['all-digit TLD', ['a', 'b.123'].join('@')],
+    ['non-final alphanumeric label followed by all-digit TLD', ['a', 'b.3com.123'].join('@')],
     ['semver package specs', 'pkg@1.2.3 and lodash@4.17.21'],
     ['GitHub Action tag', 'actions/checkout@v7'],
   ])('does not mask non-email string: %s', (_label, input) => {
     expect(maskPii(input)).toBe(input);
+  });
+
+  it('stays linear-time across repeated adversarial dot/apostrophe/domain inputs (50x < 250ms)', () => {
+    const adversarialInputs = [
+      'a.'.repeat(1000),
+      "a'".repeat(1000),
+      '.a'.repeat(1000),
+      `x@${'a.'.repeat(999)}`,
+    ];
+    for (const input of adversarialInputs) {
+      const start = performance.now();
+      for (let i = 0; i < 50; i += 1) {
+        maskPii(input);
+      }
+      const elapsed = performance.now() - start;
+      expect(elapsed).toBeLessThan(250);
+    }
   });
 
   it('sanitizes messages in AppLogger', () => {
