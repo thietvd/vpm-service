@@ -42,6 +42,58 @@ const TOWER_HISTORY: TicketHistoryItem[] = [
   { ...SAMPLE_HISTORY[0]!, id: 13, ticket_no: 'VPM-20261214-0003', tower: null },
 ];
 
+const CAUSE_SOLUTION_HISTORY: TicketHistoryItem[] = [
+  {
+    ...SAMPLE_HISTORY[0]!,
+    id: 21,
+    ticket_no: 'VPM-20261214-0021',
+    fault_cause: 'THF',
+    solution_status: 'SUSP',
+  },
+  {
+    ...SAMPLE_HISTORY[0]!,
+    id: 22,
+    ticket_no: 'VPM-20261214-0022',
+    fault_cause: 'TNP',
+    solution_status: 'SWUP',
+  },
+  {
+    ...SAMPLE_HISTORY[0]!,
+    id: 23,
+    ticket_no: 'VPM-20261214-0023',
+    fault_cause: 'CLI',
+    solution_status: null,
+  },
+  {
+    ...SAMPLE_HISTORY[0]!,
+    id: 24,
+    ticket_no: 'VPM-20261214-0024',
+    fault_cause: null,
+    solution_status: null,
+  },
+];
+
+const UNKNOWN_CODE_HISTORY: TicketHistoryItem[] = [
+  {
+    ...SAMPLE_HISTORY[0]!,
+    id: 31,
+    ticket_no: 'VPM-20261214-0031',
+    tower: 'CENTER' as unknown as TicketHistoryItem['tower'],
+    fault_cause: 'UNKNOWN_CAUSE' as unknown as TicketHistoryItem['fault_cause'],
+    solution_status: 'UNKNOWN_SOL' as unknown as TicketHistoryItem['solution_status'],
+    dup_flags: ['UNKNOWN_FLAG' as unknown as TicketHistoryItem['dup_flags'][number]],
+  },
+  {
+    ...SAMPLE_HISTORY[0]!,
+    id: 32,
+    ticket_no: 'VPM-20261214-0032',
+    tower: 'constructor' as unknown as TicketHistoryItem['tower'],
+    fault_cause: '__proto__' as unknown as TicketHistoryItem['fault_cause'],
+    solution_status: 'toString' as unknown as TicketHistoryItem['solution_status'],
+    dup_flags: [],
+  },
+];
+
 function mockDesktopViewport(isDesktop: boolean) {
   vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
     matches: query.includes('min-width: 48em') ? isDesktop : false,
@@ -163,6 +215,109 @@ describe('TicketHistory bilingual tower rendering', () => {
     expect(mobile.textContent).toContain(i18next.t('coord:towers.RIGHT'));
     expect(mobile.textContent).not.toContain('Trái (LEFT)');
     expect(mobile.textContent).not.toContain('Phải (RIGHT)');
+  });
+});
+
+describe('TicketHistory bilingual fault_cause, solution_status, and unknown code fallback', () => {
+  it('translates fault_cause and solution_status in desktop table across vi and en', async () => {
+    mockDesktopViewport(true);
+    await i18next.changeLanguage('vi');
+
+    render(
+      <MantineProvider theme={vpmTheme}>
+        <TicketHistory history={CAUSE_SOLUTION_HISTORY} />
+      </MantineProvider>,
+    );
+
+    const desktop = screen.getByTestId('ticket-history-desktop');
+    expect(desktop.textContent).toContain('THF – Lỗi phần cứng / SUSP – KPSC có thay linh kiện');
+    expect(desktop.textContent).toContain(
+      'TNP – Lỗi mạng hoặc nguồn / SWUP – KPSC không thay linh kiện',
+    );
+    expect(desktop.textContent).toContain('CLI – Vệ sinh công nghiệp');
+    expect(desktop.textContent).not.toContain('THF / SUSP');
+    expect(desktop.textContent).not.toContain('TNP / SWUP');
+
+    await act(async () => {
+      await i18next.changeLanguage('en');
+    });
+
+    expect(desktop.textContent).toContain(
+      'THF – Hardware fault / SUSP – Repaired with part replacement',
+    );
+    expect(desktop.textContent).toContain(
+      'TNP – Network or power issue / SWUP – Repaired without part replacement',
+    );
+    expect(desktop.textContent).toContain('CLI – Industrial cleaning');
+    expect(desktop.textContent).not.toContain('Lỗi phần cứng');
+  });
+
+  it('translates fault_cause and solution_status in mobile cards across vi and en', async () => {
+    mockDesktopViewport(false);
+    await i18next.changeLanguage('vi');
+
+    render(
+      <MantineProvider theme={vpmTheme}>
+        <TicketHistory history={CAUSE_SOLUTION_HISTORY} />
+      </MantineProvider>,
+    );
+
+    const mobile = screen.getByTestId('ticket-history-mobile');
+    expect(mobile.textContent).toContain('THF – Lỗi phần cứng / SUSP – KPSC có thay linh kiện');
+    expect(mobile.textContent).toContain(
+      'TNP – Lỗi mạng hoặc nguồn / SWUP – KPSC không thay linh kiện',
+    );
+    expect(mobile.textContent).toContain('CLI – Vệ sinh công nghiệp');
+    expect(mobile.textContent).not.toContain('THF / SUSP');
+
+    await act(async () => {
+      await i18next.changeLanguage('en');
+    });
+
+    expect(mobile.textContent).toContain(
+      'THF – Hardware fault / SUSP – Repaired with part replacement',
+    );
+    expect(mobile.textContent).toContain(
+      'TNP – Network or power issue / SWUP – Repaired without part replacement',
+    );
+    expect(mobile.textContent).toContain('CLI – Industrial cleaning');
+    expect(mobile.textContent).not.toContain('Lỗi phần cứng');
+  });
+
+  it('renders raw codes safely without crashing for unknown tower, cause, solution, flags, and prototype keys', async () => {
+    for (const isDesktop of [true, false]) {
+      mockDesktopViewport(isDesktop);
+      await i18next.changeLanguage('vi');
+
+      const { unmount } = render(
+        <MantineProvider theme={vpmTheme}>
+          <TicketHistory history={UNKNOWN_CODE_HISTORY} />
+        </MantineProvider>,
+      );
+
+      const root = screen.getByTestId(
+        isDesktop ? 'ticket-history-desktop' : 'ticket-history-mobile',
+      );
+      expect(root.textContent).toContain('CENTER');
+      expect(root.textContent).toContain('UNKNOWN_CAUSE / UNKNOWN_SOL');
+      expect(root.textContent).toContain('UNKNOWN_FLAG');
+      expect(root.textContent).toContain('constructor');
+      expect(root.textContent).toContain('__proto__ / toString');
+      expect(root.textContent).not.toContain('faultCauses.');
+      expect(root.textContent).not.toContain('solutionStatuses.');
+      expect(root.textContent).not.toContain('dupFlags.');
+      expect(root.textContent).not.toContain('towers.');
+
+      await act(async () => {
+        await i18next.changeLanguage('en');
+      });
+
+      expect(root.textContent).toContain('CENTER');
+      expect(root.textContent).toContain('UNKNOWN_CAUSE / UNKNOWN_SOL');
+      expect(root.textContent).toContain('UNKNOWN_FLAG');
+
+      unmount();
+    }
   });
 });
 

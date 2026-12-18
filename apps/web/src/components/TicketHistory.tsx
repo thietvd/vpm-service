@@ -4,7 +4,36 @@ import type { TicketHistoryItem } from '@vpm/api-client';
 import { useTranslation } from 'react-i18next';
 import { tokens } from '../theme/tokens.gen';
 import { EmptyState } from './EmptyState';
+import { MobileField } from './MobileField';
 import { StatusBadge } from './StatusBadge';
+
+const SAFE_CODE_RE = /^[A-Za-z0-9_-]+$/;
+const FORBIDDEN_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'prototype',
+  'constructor',
+  'toString',
+  'valueOf',
+]);
+
+function translateCode(
+  t: (key: string, options?: { defaultValue?: string }) => string,
+  exists: (key: string) => boolean,
+  prefix: 'coord:towers' | 'ticket:faultCauses' | 'ticket:solutionStatuses' | 'ticket:dupFlags',
+  code: string | null | undefined,
+): string | null {
+  if (!code) {
+    return null;
+  }
+  if (!SAFE_CODE_RE.test(code) || FORBIDDEN_KEYS.has(code)) {
+    return code;
+  }
+  const key = `${prefix}.${code}`;
+  if (!exists(key)) {
+    return code;
+  }
+  return t(key, { defaultValue: code });
+}
 
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
 
@@ -56,39 +85,8 @@ function DupFlagBadge({ label }: { label: string }) {
   );
 }
 
-function MobileField({
-  label,
-  value,
-  tabular = false,
-  mono = false,
-}: {
-  label: string;
-  value: string;
-  tabular?: boolean;
-  mono?: boolean;
-}) {
-  return (
-    <Stack gap={0} style={{ minWidth: 0 }}>
-      <Text size="xs" fw={tokens.typography['label-sm'].fontWeight} c={tokens.colors.muted}>
-        {label}
-      </Text>
-      <Text
-        size="sm"
-        c={tokens.colors.text}
-        style={{
-          fontFamily: mono ? tokens.typography['code-sm'].fontFamily : undefined,
-          fontFeatureSettings: tabular ? tokens.typography['data-md'].fontFeature : undefined,
-          overflowWrap: 'anywhere',
-        }}
-      >
-        {value}
-      </Text>
-    </Stack>
-  );
-}
-
 export function TicketHistory({ history }: TicketHistoryProps) {
-  const { t } = useTranslation(['ticket', 'coord']);
+  const { t, i18n } = useTranslation(['ticket', 'coord']);
   const isDesktop = useMediaQuery('(min-width: 48em)', false, {
     getInitialValueInEffect: false,
   });
@@ -98,15 +96,18 @@ export function TicketHistory({ history }: TicketHistoryProps) {
   }
 
   const dash = t('ticket:emptyValue');
-  const formatTower = (tower: TicketHistoryItem['tower']): string => {
-    if (tower === 'LEFT') {
-      return t('coord:towers.LEFT');
-    }
-    if (tower === 'RIGHT') {
-      return t('coord:towers.RIGHT');
-    }
-    return dash;
+  const exists = (key: string): boolean => i18n.exists(key);
+  const formatTower = (tower: TicketHistoryItem['tower']): string =>
+    translateCode(t, exists, 'coord:towers', tower) ?? dash;
+  const formatCauseAndSolution = (item: TicketHistoryItem): string => {
+    const parts = [
+      translateCode(t, exists, 'ticket:faultCauses', item.fault_cause),
+      translateCode(t, exists, 'ticket:solutionStatuses', item.solution_status),
+    ].filter((part): part is string => part !== null);
+    return parts.length > 0 ? parts.join(' / ') : dash;
   };
+  const formatDupFlag = (flag: string): string =>
+    translateCode(t, exists, 'ticket:dupFlags', flag) ?? flag;
 
   if (!isDesktop) {
     return (
@@ -116,8 +117,7 @@ export function TicketHistory({ history }: TicketHistoryProps) {
             item.parts.length > 0
               ? item.parts.map((p) => `${p.sparepart_code} (${p.qty})`).join(', ')
               : dash;
-          const causeParts = [item.fault_cause, item.solution_status].filter((x) => x !== null);
-          const causeLabel = causeParts.length > 0 ? causeParts.join(' / ') : dash;
+          const causeLabel = formatCauseAndSolution(item);
 
           return (
             <Card
@@ -188,7 +188,7 @@ export function TicketHistory({ history }: TicketHistoryProps) {
                     </Text>
                     <Group gap="xs" wrap="wrap">
                       {item.dup_flags.map((flag) => (
-                        <DupFlagBadge key={flag} label={t(`dupFlags.${flag}`)} />
+                        <DupFlagBadge key={flag} label={formatDupFlag(flag)} />
                       ))}
                     </Group>
                   </Stack>
@@ -214,7 +214,7 @@ export function TicketHistory({ history }: TicketHistoryProps) {
             <Table.Th style={{ minWidth: '10rem' }}>
               {t('history.columns.faultDescription')}
             </Table.Th>
-            <Table.Th style={{ whiteSpace: 'nowrap' }}>
+            <Table.Th style={{ minWidth: '10rem' }}>
               {t('history.columns.causeAndSolution')}
             </Table.Th>
             <Table.Th>{t('history.columns.parts')}</Table.Th>
@@ -228,7 +228,7 @@ export function TicketHistory({ history }: TicketHistoryProps) {
               item.parts.length > 0
                 ? item.parts.map((p) => `${p.sparepart_code} (${p.qty})`).join(', ')
                 : dash;
-            const causeParts = [item.fault_cause, item.solution_status].filter((x) => x !== null);
+            const causeLabel = formatCauseAndSolution(item);
 
             return (
               <Table.Tr key={item.id}>
@@ -263,8 +263,8 @@ export function TicketHistory({ history }: TicketHistoryProps) {
                 <Table.Td style={{ minWidth: '10rem' }}>
                   <Text size="sm">{item.fault_description}</Text>
                 </Table.Td>
-                <Table.Td style={{ whiteSpace: 'nowrap' }}>
-                  {causeParts.length > 0 ? causeParts.join(' / ') : dash}
+                <Table.Td style={{ minWidth: '10rem' }}>
+                  <Text size="sm">{causeLabel}</Text>
                 </Table.Td>
                 <Table.Td>{partsLabel}</Table.Td>
                 <Table.Td style={{ minWidth: '6.5rem' }}>{item.engineer_name ?? dash}</Table.Td>
@@ -272,7 +272,7 @@ export function TicketHistory({ history }: TicketHistoryProps) {
                   {item.dup_flags.length > 0 ? (
                     <Group gap="xs" wrap="wrap">
                       {item.dup_flags.map((flag) => (
-                        <DupFlagBadge key={flag} label={t(`dupFlags.${flag}`)} />
+                        <DupFlagBadge key={flag} label={formatDupFlag(flag)} />
                       ))}
                     </Group>
                   ) : (
