@@ -61,9 +61,9 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .send({ username: 'never.existed.startup.check', password: 'SomePassword#2026' });
 
     expectUnifiedInvalidCredentials(res);
-    expect(verifySpy).toHaveBeenCalledTimes(1);
-    expect(hashSpy).not.toHaveBeenCalled();
-    expect(dummySpy).not.toHaveBeenCalled();
+    expect(verifySpy.mock.calls.length).toBe(1);
+    expect(hashSpy.mock.calls.length).toBe(0);
+    expect(dummySpy.mock.calls.length).toBe(0);
   });
 
   it('logs in with valid credentials, sets secure session cookie, stores SHA-256 token_hash, records LOGIN_OK audit, and revokes old cookie on re-login', async () => {
@@ -1091,7 +1091,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .select()
       .from(userSessions)
       .where(eq(userSessions.user_id, user.id));
-    expect(sessions).toHaveLength(0);
+    expect(sessions.length).toBe(0);
   });
 
   it('rejects login with unified 401 INVALID_CREDENTIALS (no details) and creates no session when account is locked concurrently between verify and login transaction', async () => {
@@ -1226,21 +1226,20 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .from(auditLog)
       .where(eq(auditLog.entity_id, String(user.id)))
       .orderBy(asc(auditLog.id));
-    expect(audits).toContainEqual(
-      expect.objectContaining({
-        entity: 'auth',
-        entity_id: String(user.id),
-        field: 'CURRENT_PASSWORD_INVALID',
-        new_value: '4',
-      }),
-    );
-    expect(audits).toContainEqual(
-      expect.objectContaining({
-        entity: 'auth',
-        entity_id: String(user.id),
-        field: 'LOCKED',
-      }),
-    );
+    expect(
+      audits.some(
+        (r) =>
+          r.entity === 'auth' &&
+          r.entity_id === String(user.id) &&
+          r.field === 'CURRENT_PASSWORD_INVALID' &&
+          r.new_value === '4',
+      ),
+    ).toBe(true);
+    expect(
+      audits.some(
+        (r) => r.entity === 'auth' && r.entity_id === String(user.id) && r.field === 'LOCKED',
+      ),
+    ).toBe(true);
 
     // Login with right password while locked -> unified 401 INVALID_CREDENTIALS (no details)
     const loginWhileLocked = await awaitSensitiveRequest(
@@ -1290,7 +1289,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     expect(res.status).toBe(400);
     expect(elapsed).toBeLessThan(1000);
     expect(res.body).toMatchObject({ code: 'VALIDATION_FAILED' });
-    expect(JSON.stringify(res.body)).not.toContain(hugeKey);
+    expect(JSON.stringify(res.body).includes(hugeKey)).toBe(false);
   });
 
   it('skips overwriting last_seen_at when a concurrent request already refreshed it within 60s', async () => {
@@ -1374,7 +1373,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
 
     expect(res.status).toBe(401);
     expect(res.body).toMatchObject({ code: 'UNAUTHENTICATED' });
-    expect(verify).not.toHaveBeenCalled();
+    expect(verify.mock.calls.length).toBe(0);
     const [session] = await db.select().from(userSessions).where(eq(userSessions.user_id, user.id));
     expect(session?.last_seen_at.getTime()).toBe(start);
   });
@@ -1522,8 +1521,8 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     expect(res.status).toBe(401);
     expect(res.body).toMatchObject({ code: 'UNAUTHENTICATED' });
     // Chỉ một lần verify (current_password); kiểm trùng và băm mật khẩu mới không được chạy.
-    expect(verifySpy).toHaveBeenCalledTimes(1);
-    expect(hashSpy).not.toHaveBeenCalled();
+    expect(verifySpy.mock.calls.length).toBe(1);
+    expect(hashSpy.mock.calls.length).toBe(0);
 
     const [after] = await testApp.db.select().from(users).where(eq(users.id, user.id));
     expect(after?.password_hash === before?.password_hash).toBe(true);

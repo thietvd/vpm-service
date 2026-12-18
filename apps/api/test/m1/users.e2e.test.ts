@@ -193,8 +193,8 @@ describe(
       expect(userAudits.length).toBeGreaterThan(0);
       const pwAudit = userAudits.find((r) => r.field === 'password_hash');
       expect(pwAudit).toMatchObject({ old_value: null, new_value: '***' });
-      expect(JSON.stringify(userAudits)).not.toContain(body.temp_password);
-      expect(capturedLogs.join('\n')).not.toContain(body.temp_password);
+      expect(JSON.stringify(userAudits).includes(body.temp_password)).toBe(false);
+      expect(capturedLogs.join('\n').includes(body.temp_password)).toBe(false);
 
       // Duplicate username -> 409 CONFLICT
       const dupRes = await request(server)
@@ -538,8 +538,8 @@ describe(
         .orderBy(asc(auditLog.id));
       const pwAudit = audits.find((r) => r.field === 'password_hash');
       expect(pwAudit).toMatchObject({ old_value: '***', new_value: '***' });
-      expect(JSON.stringify(audits)).not.toContain(temp_password);
-      expect(capturedLogs.join('\n')).not.toContain(temp_password);
+      expect(JSON.stringify(audits).includes(temp_password)).toBe(false);
+      expect(capturedLogs.join('\n').includes(temp_password)).toBe(false);
 
       // Login again with new temp_password -> works, then lock user -> session revoked
       const relogin = await request(server)
@@ -868,7 +868,7 @@ describe(
       ).toBe(404);
       const adminResetCount = queryCount();
       expect(adminGetCount).toBeGreaterThan(0);
-      expect(hashSpy).not.toHaveBeenCalled();
+      expect(hashSpy.mock.calls.length).toBe(0);
 
       // C3 + A5: Narrow-scope manager (lacking role.manage) targeting same-station user with role.manage -> 404 without Argon2
       expect(
@@ -905,7 +905,7 @@ describe(
         ).status,
       ).toBe(404);
       expect(queryCount()).toBe(adminResetCount);
-      expect(hashSpy).not.toHaveBeenCalled();
+      expect(hashSpy.mock.calls.length).toBe(0);
 
       // A13: Out-of-scope GET, PUT, reset-password -> 404 (no hashPassword)
       expect(
@@ -943,7 +943,7 @@ describe(
       ).toBe(404);
       expect(queryCount()).toBe(adminResetCount);
       queries.mockRestore();
-      expect(hashSpy).not.toHaveBeenCalled();
+      expect(hashSpy.mock.calls.length).toBe(0);
 
       // A13: Valid PUT /users in-scope -> 200
       const validInScopePut = await request(server)
@@ -1019,7 +1019,7 @@ describe(
           .send(branch.payload);
         expect(res.status).toBe(branch.expected);
       }
-      expect(hashSpy).not.toHaveBeenCalled();
+      expect(hashSpy.mock.calls.length).toBe(0);
 
       // A2 + A5: Global non-ADMIN manager trying to grant ADMIN to self -> 403
       const selfAddAdmin = await request(server)
@@ -1052,7 +1052,7 @@ describe(
         });
       expect(postEscalateRole.status).toBe(403);
       expect(postEscalateRole.body).toMatchObject({ code: 'FORBIDDEN' });
-      expect(hashSpy).not.toHaveBeenCalled();
+      expect(hashSpy.mock.calls.length).toBe(0);
 
       const putEscalateRole = await request(server)
         .put(`/api/v1/users/${inScopeEng.id}`)
@@ -1214,7 +1214,7 @@ describe(
             )
           ).waiterResult
         : await reset();
-      expect(hashSpy).toHaveBeenCalledTimes(1);
+      expect(hashSpy.mock.calls.length).toBe(1);
       expect(response.status).toBe(404);
       expect(response.body).toMatchObject({ code: 'NOT_FOUND' });
       expect((await readPassword()) === before).toBe(true);
@@ -1781,7 +1781,7 @@ describe(
         .orderBy(asc(auditLog.id));
       expect(audits.length).toBeGreaterThan(0);
       expect(audits.every((a) => a.source === 'SYSTEM' && a.user_id === null)).toBe(true);
-      expect(JSON.stringify(audits)).not.toContain(created.tempPassword);
+      expect(JSON.stringify(audits).includes(created.tempPassword)).toBe(false);
 
       // Duplicate username fails without writing extra audit rows
       const beforeAuditCount = audits.length;
@@ -1858,8 +1858,8 @@ describe(
         },
       );
       expect(codeDbErr).toBe(1);
-      expect(err3).not.toContain(secretHashSentinel);
-      expect(err3).toContain('23514');
+      expect(err3.includes(secretHashSentinel)).toBe(false);
+      expect(err3.includes('23514')).toBe(true);
 
       // A8: End-to-end runCreateAdminCli with temporary PGLITE_DIR creates user cleanly
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vpm-cli-admin-'));

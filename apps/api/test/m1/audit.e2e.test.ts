@@ -355,19 +355,17 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       .get(`/api/v1/audit?entity=customer_config&entity_id=9&${dec10Range}`)
       .set('Cookie', adminUser.cookie);
     expect(adminCfg.status).toBe(200);
-    expect((adminCfg.body as Page<AuditLogDto>).items[0]).toMatchObject({
-      old_value: null,
-      new_value: '{"to":["bank@example.com"]}',
-    });
+    const adminCfgRow = (adminCfg.body as Page<AuditLogDto>).items[0];
+    expect(
+      adminCfgRow?.old_value === null && adminCfgRow.new_value === '{"to":["bank@example.com"]}',
+    ).toBe(true);
 
     const coordCfg = await request(server)
       .get(`/api/v1/audit?entity=customer_config&entity_id=9&${dec10Range}`)
       .set('Cookie', coordUser.cookie);
     expect(coordCfg.status).toBe(200);
-    expect((coordCfg.body as Page<AuditLogDto>).items[0]).toMatchObject({
-      old_value: null,
-      new_value: '***',
-    });
+    const coordCfgRow = (coordCfg.body as Page<AuditLogDto>).items[0];
+    expect(coordCfgRow?.old_value === null && coordCfgRow.new_value === '***').toBe(true);
 
     // 3. user email/phone audit: ADMIN sees real values, COORD sees '***' with null preserved, full_name unmasked
     const adminUserAudit = await request(server)
@@ -375,34 +373,31 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       .set('Cookie', adminUser.cookie);
     expect(adminUserAudit.status).toBe(200);
     const adminUserItems = (adminUserAudit.body as Page<AuditLogDto>).items;
-    expect(adminUserItems.find((r) => r.field === 'email')).toMatchObject({
-      old_value: null,
-      new_value: 'target@example.com',
-    });
-    expect(adminUserItems.find((r) => r.field === 'phone' && r.new_value === null)).toMatchObject({
-      old_value: '0900000111',
-      new_value: null,
-    });
+    const adminEmailRow = adminUserItems.find((r) => r.field === 'email');
+    expect(
+      adminEmailRow?.old_value === null && adminEmailRow.new_value === 'target@example.com',
+    ).toBe(true);
+    const adminPhoneRow = adminUserItems.find((r) => r.field === 'phone' && r.new_value === null);
+    expect(adminPhoneRow?.old_value === '0900000111' && adminPhoneRow.new_value === null).toBe(
+      true,
+    );
 
     const coordUserAudit = await request(server)
       .get(`/api/v1/audit?entity=user&entity_id=${targetId}`)
       .set('Cookie', coordUser.cookie);
     expect(coordUserAudit.status).toBe(200);
     const coordUserItems = (coordUserAudit.body as Page<AuditLogDto>).items;
-    expect(coordUserItems.find((r) => r.field === 'email')).toMatchObject({
-      old_value: null,
-      new_value: '***',
-    });
-    expect(coordUserItems.find((r) => r.field === 'phone' && r.new_value === null)).toMatchObject({
-      old_value: '***',
-      new_value: null,
-    });
+    const coordEmailRow = coordUserItems.find((r) => r.field === 'email');
+    expect(coordEmailRow?.old_value === null && coordEmailRow.new_value === '***').toBe(true);
+    const coordPhoneRow = coordUserItems.find((r) => r.field === 'phone' && r.new_value === null);
+    expect(coordPhoneRow?.old_value === '***' && coordPhoneRow.new_value === null).toBe(true);
+    const coordFullNameRow = coordUserItems.find(
+      (r) => r.field === 'full_name' && r.old_value === 'Target Before',
+    );
     expect(
-      coordUserItems.find((r) => r.field === 'full_name' && r.old_value === 'Target Before'),
-    ).toMatchObject({
-      old_value: 'Target Before',
-      new_value: 'Target After',
-    });
+      coordFullNameRow?.old_value === 'Target Before' &&
+        coordFullNameRow.new_value === 'Target After',
+    ).toBe(true);
 
     // 4. Custom role with audit.view + equipment.view_sensitive only: sees real sales_price,
     //    still masked for customer_config and user email/phone
@@ -437,21 +432,15 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       .get(`/api/v1/audit?entity=customer_config&entity_id=9&${dec10Range}`)
       .set('Cookie', priceAuditor.cookie);
     expect(paCfg.status).toBe(200);
-    expect((paCfg.body as Page<AuditLogDto>).items[0]).toMatchObject({
-      old_value: null,
-      new_value: '***',
-    });
+    const paCfgRow = (paCfg.body as Page<AuditLogDto>).items[0];
+    expect(paCfgRow?.old_value === null && paCfgRow.new_value === '***').toBe(true);
 
     const paUser = await request(server)
       .get(`/api/v1/audit?entity=user&entity_id=${targetId}`)
       .set('Cookie', priceAuditor.cookie);
     expect(paUser.status).toBe(200);
-    expect((paUser.body as Page<AuditLogDto>).items.find((r) => r.field === 'email')).toMatchObject(
-      {
-        old_value: null,
-        new_value: '***',
-      },
-    );
+    const paEmailRow = (paUser.body as Page<AuditLogDto>).items.find((r) => r.field === 'email');
+    expect(paEmailRow?.old_value === null && paEmailRow.new_value === '***').toBe(true);
 
     // 5. Date range filter (from/to) isolates the synthetic rows
     const rangeRes = await request(server)
@@ -866,7 +855,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     expect(hnPage1.status).toBe(200);
     const hnPage1Body = hnPage1.body as Page<AuditLogDto>;
     expect(hnPage1Body.total).toBe(4);
-    expect(hnPage1Body.items).toHaveLength(2);
+    expect(hnPage1Body.items.length).toBe(2);
     expect(hnPage1Body.items.map((r) => `${r.entity}:${r.entity_id}`)).toEqual([
       `station:${hcmEqId}`,
       `equipment_contact:${hnChildEqId}`,
@@ -878,18 +867,19 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     expect(hnPage2.status).toBe(200);
     const hnPage2Body = hnPage2.body as Page<AuditLogDto>;
     expect(hnPage2Body.total).toBe(4);
-    expect(hnPage2Body.items).toHaveLength(2);
+    expect(hnPage2Body.items.length).toBe(2);
     expect(hnPage2Body.items.map((r) => `${r.entity}:${r.entity_id}`)).toEqual([
       `equipment_module:${hnChildEqId}`,
       `equipment:${hnChildEqId}`,
     ]);
     // Price masking still enforced on page 2 with null preserved
-    expect(hnPage2Body.items[1]).toMatchObject({
-      entity: 'equipment',
-      field: 'sales_price',
-      old_value: null,
-      new_value: '***',
-    });
+    const hnPage2Sales = hnPage2Body.items[1];
+    expect(
+      hnPage2Sales?.entity === 'equipment' &&
+        hnPage2Sales.field === 'sales_price' &&
+        hnPage2Sales.old_value === null &&
+        hnPage2Sales.new_value === '***',
+    ).toBe(true);
 
     // 2. Custom role (audit.view only, no equipment.view_sensitive) scoped to HN: same scope + price masked
     const basicHnRes = await request(server)
@@ -909,7 +899,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     expect(collisionRes.status).toBe(200);
     const collisionBody = collisionRes.body as Page<AuditLogDto>;
     expect(collisionBody.total).toBe(1);
-    expect(collisionBody.items).toHaveLength(1);
+    expect(collisionBody.items.length).toBe(1);
     expect(collisionBody.items[0]).toMatchObject({
       entity: 'station',
       entity_id: hcmEqId,
@@ -928,7 +918,12 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
         .get(`/api/v1/audit?${qs}&${scopeRange}`)
         .set('Cookie', coordUser.cookie);
       expect(res.status, `expected 200 empty for ${qs}`).toBe(200);
-      expect(res.body).toEqual({ total: 0, items: [] });
+      const emptyBody = res.body as Page<AuditLogDto>;
+      expect(
+        emptyBody.total === 0 &&
+          emptyBody.items.length === 0 &&
+          Object.keys(emptyBody).length === 2,
+      ).toBe(true);
     }
 
     // 5. User with NO stations sees ONLY non-equipment entities (station row), zero equipment* rows
