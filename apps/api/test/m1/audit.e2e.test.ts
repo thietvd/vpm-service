@@ -1,7 +1,7 @@
 import type { AuditLogDto, Page } from '@vpm/shared';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
 import { equipment } from '../../src/modules/m3-equipment/schema.js';
 import {
@@ -470,189 +470,222 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
   it('enforces default 30-day window, single bounds, +07:00 midnight microsecond inclusivity, 366-day max, and 422 AUDIT_RANGE_INVALID without affecting /equipment/:id/log', async () => {
     const server = testApp.app.getHttpServer();
 
-    // 1. Default 30-day window relative to current +07:00 calendar date
-    const now = new Date();
-    const todayVnDay = Math.floor((now.getTime() + VN_OFFSET_MS) / DAY_MS);
-    const defaultStart = startOfVnDay(todayVnDay - 29);
-    const beforeDefaultStart = new Date(defaultStart.getTime() - 1000);
-    const todayYmd = formatVnYmd(todayVnDay);
-    const nextDayStart = startOfVnDay(todayVnDay + 1);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const fixedNow = new Date('2026-08-15T23:59:59.900+07:00');
+    vi.setSystemTime(fixedNow);
+    try {
+      // Fresh session created under fixedNow so idle/absolute expiry never depends on real wall clock
+      const clockAdmin = await createAndLoginUser(testApp.db, server, {
+        username: 'audit.admin.fixedclock',
+        all_stations: true,
+        roleCodes: ['ADMIN'],
+      });
 
-    const defaultEntity = 'audit_range_default_test';
-    await testApp.db.insert(auditLog).values([
-      {
-        entity: defaultEntity,
-        entity_id: '1',
-        field: 'before_window',
-        old_value: null,
-        new_value: 'excluded_old',
-        user_id: adminUser.id,
-        at: beforeDefaultStart,
-        source: 'WEB',
-      },
-      {
-        entity: defaultEntity,
-        entity_id: '1',
-        field: 'at_start',
-        old_value: null,
-        new_value: 'included_start',
-        user_id: adminUser.id,
-        at: defaultStart,
-        source: 'WEB',
-      },
-      {
-        entity: defaultEntity,
-        entity_id: '1',
-        field: 'after_window',
-        old_value: null,
-        new_value: 'excluded_future',
-        user_id: adminUser.id,
-        at: nextDayStart,
-        source: 'WEB',
-      },
-    ]);
-    // Insert microsecond row at today 23:59:59.999500+07:00
-    await testApp.db.execute(sql`
-      INSERT INTO "audit_log" ("entity", "entity_id", "field", "old_value", "new_value", "user_id", "at", "source")
-      VALUES (
-        ${defaultEntity},
-        '1',
+      // 1. Default 30-day window pinned just before +07:00 midnight (2026-08-15 23:59:59.900+07:00)
+      const todayVnDay = Math.floor((fixedNow.getTime() + VN_OFFSET_MS) / DAY_MS);
+      const defaultStart = startOfVnDay(todayVnDay - 29);
+      const beforeDefaultStart = new Date(defaultStart.getTime() - 1000);
+      const todayYmd = formatVnYmd(todayVnDay);
+      const nextDayStart = startOfVnDay(todayVnDay + 1);
+
+      const defaultEntity = 'audit_range_default_test';
+      await testApp.db.insert(auditLog).values([
+        {
+          entity: defaultEntity,
+          entity_id: '1',
+          field: 'before_window',
+          old_value: null,
+          new_value: 'excluded_old',
+          user_id: clockAdmin.id,
+          at: beforeDefaultStart,
+          source: 'WEB',
+        },
+        {
+          entity: defaultEntity,
+          entity_id: '1',
+          field: 'at_start',
+          old_value: null,
+          new_value: 'included_start',
+          user_id: clockAdmin.id,
+          at: defaultStart,
+          source: 'WEB',
+        },
+        {
+          entity: defaultEntity,
+          entity_id: '1',
+          field: 'after_window',
+          old_value: null,
+          new_value: 'excluded_future',
+          user_id: clockAdmin.id,
+          at: nextDayStart,
+          source: 'WEB',
+        },
+      ]);
+      // Insert microsecond row at today 23:59:59.999500+07:00
+      await testApp.db.execute(sql`
+        INSERT INTO "audit_log" ("entity", "entity_id", "field", "old_value", "new_value", "user_id", "at", "source")
+        VALUES (
+          ${defaultEntity},
+          '1',
+          'today_end_micro',
+          NULL,
+          'included_micro',
+          ${clockAdmin.id},
+          (${`${todayYmd}T23:59:59.999500+07:00`})::timestamptz,
+          'WEB'
+        )
+      `);
+
+      const defaultRes = await request(server)
+        .get(`/api/v1/audit?entity=${defaultEntity}`)
+        .set('Cookie', clockAdmin.cookie);
+      expect(defaultRes.status).toBe(200);
+      const defaultBody = defaultRes.body as Page<AuditLogDto>;
+      expect(defaultBody.total).toBe(2);
+      expect(defaultBody.items.map((r) => r.field)).toEqual(['today_end_micro', 'at_start']);
+
+      // Crossing +07:00 midnight (+100ms -> 2026-08-16 00:00:00.000+07:00) shifts the 30-day window by 1 day
+      vi.setSystemTime(new Date('2026-08-16T00:00:00.000+07:00'));
+      const afterMidnightRes = await request(server)
+        .get(`/api/v1/audit?entity=${defaultEntity}`)
+        .set('Cookie', clockAdmin.cookie);
+      expect(afterMidnightRes.status).toBe(200);
+      const afterMidnightBody = afterMidnightRes.body as Page<AuditLogDto>;
+      expect(afterMidnightBody.total).toBe(2);
+      expect(afterMidnightBody.items.map((r) => r.field)).toEqual([
+        'after_window',
         'today_end_micro',
-        NULL,
-        'included_micro',
-        ${adminUser.id},
-        (${`${todayYmd}T23:59:59.999500+07:00`})::timestamptz,
-        'WEB'
-      )
-    `);
+      ]);
 
-    const defaultRes = await request(server)
-      .get(`/api/v1/audit?entity=${defaultEntity}`)
-      .set('Cookie', adminUser.cookie);
-    expect(defaultRes.status).toBe(200);
-    const defaultBody = defaultRes.body as Page<AuditLogDto>;
-    expect(defaultBody.total).toBe(2);
-    expect(defaultBody.items.map((r) => r.field)).toEqual(['today_end_micro', 'at_start']);
+      // Restore fixedNow for remaining assertions in this test
+      vi.setSystemTime(fixedNow);
 
-    // 2. Date-only upper bound uses `< nextDay 00:00:00+07:00` (includes 23:59:59.999500+07:00, excludes next midnight)
-    const boundaryEntity = 'audit_range_boundary_test';
-    await testApp.db.execute(sql`
-      INSERT INTO "audit_log" ("entity", "entity_id", "field", "old_value", "new_value", "user_id", "at", "source")
-      VALUES
-        (${boundaryEntity}, '1', 'prev_day_end', NULL, 'a', ${adminUser.id}, '2026-03-01T23:59:59.999500+07:00'::timestamptz, 'WEB'),
-        (${boundaryEntity}, '1', 'day1_start', NULL, 'b', ${adminUser.id}, '2026-03-02T00:00:00.000000+07:00'::timestamptz, 'WEB'),
-        (${boundaryEntity}, '1', 'day30_end_micro', NULL, 'c', ${adminUser.id}, '2026-03-31T23:59:59.999500+07:00'::timestamptz, 'WEB'),
-        (${boundaryEntity}, '1', 'day31_start', NULL, 'd', ${adminUser.id}, '2026-04-01T00:00:00.000000+07:00'::timestamptz, 'WEB')
-    `);
+      // 2. Date-only upper bound uses `< nextDay 00:00:00+07:00` (includes 23:59:59.999500+07:00, excludes next midnight)
+      const boundaryEntity = 'audit_range_boundary_test';
+      await testApp.db.execute(sql`
+        INSERT INTO "audit_log" ("entity", "entity_id", "field", "old_value", "new_value", "user_id", "at", "source")
+        VALUES
+          (${boundaryEntity}, '1', 'prev_day_end', NULL, 'a', ${clockAdmin.id}, '2026-03-01T23:59:59.999500+07:00'::timestamptz, 'WEB'),
+          (${boundaryEntity}, '1', 'day1_start', NULL, 'b', ${clockAdmin.id}, '2026-03-02T00:00:00.000000+07:00'::timestamptz, 'WEB'),
+          (${boundaryEntity}, '1', 'day30_end_micro', NULL, 'c', ${clockAdmin.id}, '2026-03-31T23:59:59.999500+07:00'::timestamptz, 'WEB'),
+          (${boundaryEntity}, '1', 'day31_start', NULL, 'd', ${clockAdmin.id}, '2026-04-01T00:00:00.000000+07:00'::timestamptz, 'WEB')
+      `);
 
-    // Only `from=2026-03-02` -> day 30 is 2026-03-31 (inclusive of .999500 microseconds, excludes 2026-04-01 00:00)
-    const fromOnlyRes = await request(server)
-      .get(`/api/v1/audit?entity=${boundaryEntity}&from=2026-03-02`)
-      .set('Cookie', adminUser.cookie);
-    expect(fromOnlyRes.status).toBe(200);
-    expect((fromOnlyRes.body as Page<AuditLogDto>).items.map((r) => r.field)).toEqual([
-      'day30_end_micro',
-      'day1_start',
-    ]);
+      // Only `from=2026-03-02` -> day 30 is 2026-03-31 (inclusive of .999500 microseconds, excludes 2026-04-01 00:00)
+      const fromOnlyRes = await request(server)
+        .get(`/api/v1/audit?entity=${boundaryEntity}&from=2026-03-02`)
+        .set('Cookie', clockAdmin.cookie);
+      expect(fromOnlyRes.status).toBe(200);
+      expect((fromOnlyRes.body as Page<AuditLogDto>).items.map((r) => r.field)).toEqual([
+        'day30_end_micro',
+        'day1_start',
+      ]);
 
-    // Only `to=2026-03-31` -> from is 2026-03-02 00:00+07:00 (excludes 2026-03-01 23:59:59.999500, includes 2026-03-31 23:59:59.999500)
-    const toOnlyRes = await request(server)
-      .get(`/api/v1/audit?entity=${boundaryEntity}&to=2026-03-31`)
-      .set('Cookie', adminUser.cookie);
-    expect(toOnlyRes.status).toBe(200);
-    expect((toOnlyRes.body as Page<AuditLogDto>).items.map((r) => r.field)).toEqual([
-      'day30_end_micro',
-      'day1_start',
-    ]);
+      // Only `to=2026-03-31` -> from is 2026-03-02 00:00+07:00 (excludes 2026-03-01 23:59:59.999500, includes 2026-03-31 23:59:59.999500)
+      const toOnlyRes = await request(server)
+        .get(`/api/v1/audit?entity=${boundaryEntity}&to=2026-03-31`)
+        .set('Cookie', clockAdmin.cookie);
+      expect(toOnlyRes.status).toBe(200);
+      expect((toOnlyRes.body as Page<AuditLogDto>).items.map((r) => r.field)).toEqual([
+        'day30_end_micro',
+        'day1_start',
+      ]);
 
-    // 3. Exactly 366 calendar days -> 200; 367 calendar days -> 422 AUDIT_RANGE_INVALID (details.field = 'to')
-    const ok366 = await request(server)
-      .get('/api/v1/audit?from=2026-01-01&to=2027-01-01')
-      .set('Cookie', adminUser.cookie);
-    expect(ok366.status).toBe(200);
+      // 3. Exactly 366 calendar days -> 200; 367 calendar days -> 422 AUDIT_RANGE_INVALID (details.field = 'to')
+      const ok366 = await request(server)
+        .get('/api/v1/audit?from=2026-01-01&to=2027-01-01')
+        .set('Cookie', clockAdmin.cookie);
+      expect(ok366.status).toBe(200);
 
-    const err367 = await request(server)
-      .get('/api/v1/audit?from=2026-01-01&to=2027-01-02')
-      .set('Cookie', adminUser.cookie);
-    expect(err367.status).toBe(422);
-    expect(err367.body).toMatchObject({
-      code: 'AUDIT_RANGE_INVALID',
-      details: { field: 'to' },
-    });
-
-    // +07:00 midnight crossover: 366 UTC days but 367 VN calendar days -> 422
-    const errVn367 = await request(server)
-      .get('/api/v1/audit?from=2026-01-01T16:59:59Z&to=2027-01-01T17:00:00Z')
-      .set('Cookie', adminUser.cookie);
-    expect(errVn367.status).toBe(422);
-    expect(errVn367.body).toMatchObject({
-      code: 'AUDIT_RANGE_INVALID',
-      details: { field: 'to' },
-    });
-
-    // 4. Inverted bounds -> 422 AUDIT_RANGE_INVALID (details.field = 'to')
-    for (const qs of [
-      'from=2026-12-13&to=2026-12-12',
-      'from=2026-12-12T10:00:00%2B07:00&to=2026-12-12T09:59:59%2B07:00',
-      'from=2026-12-13T00:00:00%2B07:00&to=2026-12-12',
-    ]) {
-      const res = await request(server).get(`/api/v1/audit?${qs}`).set('Cookie', adminUser.cookie);
-      expect(res.status, `expected 422 for ${qs}`).toBe(422);
-      expect(res.body).toMatchObject({
+      const err367 = await request(server)
+        .get('/api/v1/audit?from=2026-01-01&to=2027-01-02')
+        .set('Cookie', clockAdmin.cookie);
+      expect(err367.status).toBe(422);
+      expect(err367.body).toMatchObject({
         code: 'AUDIT_RANGE_INVALID',
         details: { field: 'to' },
       });
+
+      // +07:00 midnight crossover: 366 UTC days but 367 VN calendar days -> 422
+      const errVn367 = await request(server)
+        .get('/api/v1/audit?from=2026-01-01T16:59:59Z&to=2027-01-01T17:00:00Z')
+        .set('Cookie', clockAdmin.cookie);
+      expect(errVn367.status).toBe(422);
+      expect(errVn367.body).toMatchObject({
+        code: 'AUDIT_RANGE_INVALID',
+        details: { field: 'to' },
+      });
+
+      // 4. Inverted bounds -> 422 AUDIT_RANGE_INVALID (details.field = 'to')
+      for (const qs of [
+        'from=2026-12-13&to=2026-12-12',
+        'from=2026-12-12T10:00:00%2B07:00&to=2026-12-12T09:59:59%2B07:00',
+        'from=2026-12-13T00:00:00%2B07:00&to=2026-12-12',
+      ]) {
+        const res = await request(server)
+          .get(`/api/v1/audit?${qs}`)
+          .set('Cookie', clockAdmin.cookie);
+        expect(res.status, `expected 422 for ${qs}`).toBe(422);
+        expect(res.body).toMatchObject({
+          code: 'AUDIT_RANGE_INVALID',
+          details: { field: 'to' },
+        });
+      }
+
+      // 5. Invalid syntax / calendar date / pagination remain 400 VALIDATION_FAILED
+      for (const qs of ['from=2026-02-30', 'to=not-a-date', 'page=0', 'page_size=201']) {
+        const res = await request(server)
+          .get(`/api/v1/audit?${qs}`)
+          .set('Cookie', clockAdmin.cookie);
+        expect(res.status, `expected 400 for ${qs}`).toBe(400);
+        expect(res.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+      }
+
+      // 6. GET /equipment/:id/log is NOT restricted by the 30-day default window
+      const [oldLogEq] = await testApp.db
+        .insert(equipment)
+        .values({
+          serial_no: 'SN-AUDIT-OLD-LOG',
+          equipment_type: 'I60XL',
+          customer_id: customerId,
+          station_id: hnStationId,
+        })
+        .returning({ id: equipment.id });
+      const oldLogDate = startOfVnDay(todayVnDay - 90);
+      await testApp.db.insert(auditLog).values({
+        entity: 'equipment',
+        entity_id: String(oldLogEq!.id),
+        field: 'note',
+        old_value: null,
+        new_value: 'old-history-90d',
+        user_id: clockAdmin.id,
+        at: oldLogDate,
+        source: 'WEB',
+      });
+
+      const auditDefaultOld = await request(server)
+        .get(`/api/v1/audit?entity=equipment&entity_id=${oldLogEq!.id}`)
+        .set('Cookie', clockAdmin.cookie);
+      expect(auditDefaultOld.status).toBe(200);
+      expect((auditDefaultOld.body as Page<AuditLogDto>).total).toBe(0);
+
+      const eqLogOld = await request(server)
+        .get(`/api/v1/equipment/${oldLogEq!.id}/log`)
+        .set('Cookie', clockAdmin.cookie);
+      expect(eqLogOld.status).toBe(200);
+      expect((eqLogOld.body as Page<AuditLogDto>).items).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            entity: 'equipment',
+            entity_id: String(oldLogEq!.id),
+            field: 'note',
+            new_value: 'old-history-90d',
+          }),
+        ]),
+      );
+    } finally {
+      vi.useRealTimers();
     }
-
-    // 5. Invalid syntax / calendar date / pagination remain 400 VALIDATION_FAILED
-    for (const qs of ['from=2026-02-30', 'to=not-a-date', 'page=0', 'page_size=201']) {
-      const res = await request(server).get(`/api/v1/audit?${qs}`).set('Cookie', adminUser.cookie);
-      expect(res.status, `expected 400 for ${qs}`).toBe(400);
-      expect(res.body).toMatchObject({ code: 'VALIDATION_FAILED' });
-    }
-
-    // 6. GET /equipment/:id/log is NOT restricted by the 30-day default window
-    const [oldLogEq] = await testApp.db
-      .insert(equipment)
-      .values({
-        serial_no: 'SN-AUDIT-OLD-LOG',
-        equipment_type: 'I60XL',
-        customer_id: customerId,
-        station_id: hnStationId,
-      })
-      .returning({ id: equipment.id });
-    const oldLogDate = startOfVnDay(todayVnDay - 90);
-    await testApp.db.insert(auditLog).values({
-      entity: 'equipment',
-      entity_id: String(oldLogEq!.id),
-      field: 'note',
-      old_value: null,
-      new_value: 'old-history-90d',
-      user_id: adminUser.id,
-      at: oldLogDate,
-      source: 'WEB',
-    });
-
-    const auditDefaultOld = await request(server)
-      .get(`/api/v1/audit?entity=equipment&entity_id=${oldLogEq!.id}`)
-      .set('Cookie', adminUser.cookie);
-    expect(auditDefaultOld.status).toBe(200);
-    expect((auditDefaultOld.body as Page<AuditLogDto>).total).toBe(0);
-
-    const eqLogOld = await request(server)
-      .get(`/api/v1/equipment/${oldLogEq!.id}/log`)
-      .set('Cookie', adminUser.cookie);
-    expect(eqLogOld.status).toBe(200);
-    expect((eqLogOld.body as Page<AuditLogDto>).items).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          entity: 'equipment',
-          entity_id: String(oldLogEq!.id),
-          field: 'note',
-          new_value: 'old-history-90d',
-        }),
-      ]),
-    );
   });
 
   it('filters equipment, equipment_module, and equipment_contact audit rows by current station scope in SQL before pagination (Part E)', async () => {
