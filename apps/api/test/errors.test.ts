@@ -104,11 +104,15 @@ describe('ApiExceptionFilter and ZodValidationPipe', () => {
 
     const res = invokeFilter(queryErr, logger);
     expect(res.status).toBe(500);
-    expect(res.body).toEqual({
-      code: 'INTERNAL_ERROR',
-      message: 'Internal server error',
-    });
-    expect(res.body).not.toHaveProperty('stack');
+    const bodyObj = res.body as Record<string, unknown> | null;
+    expect(
+      bodyObj !== null &&
+        typeof bodyObj === 'object' &&
+        Object.keys(bodyObj).length === 2 &&
+        bodyObj['code'] === 'INTERNAL_ERROR' &&
+        bodyObj['message'] === 'Internal server error',
+    ).toBe(true);
+    expect(bodyObj !== null && typeof bodyObj === 'object' && 'stack' in bodyObj).toBe(false);
 
     const logged = lines.join('\n');
     expect(logged.includes('s3cr3t-token')).toBe(false);
@@ -203,17 +207,19 @@ describe('ApiExceptionFilter and ZodValidationPipe', () => {
     expect(res.status).toBe(400);
     const serialized = JSON.stringify(res.body);
     expect(serialized.includes(hugeUnknownKey)).toBe(false);
-    expect(res.body).toMatchObject({
-      code: 'VALIDATION_FAILED',
-      details: {
-        issues: [
-          expect.objectContaining({
-            code: 'unrecognized_keys',
-            unrecognized_key_count: 1,
-          }),
-        ],
-      },
-    });
+    const bodyObj = res.body as {
+      code?: unknown;
+      details?: { issues?: unknown };
+    } | null;
+    const issues = bodyObj?.details?.issues;
+    const firstIssue = Array.isArray(issues) ? (issues[0] as Record<string, unknown>) : undefined;
+    expect(
+      bodyObj?.code === 'VALIDATION_FAILED' &&
+        Array.isArray(issues) &&
+        issues.length === 1 &&
+        firstIssue?.['code'] === 'unrecognized_keys' &&
+        firstIssue?.['unrecognized_key_count'] === 1,
+    ).toBe(true);
   });
 
   it('does not leak partial email or phone straddling the 2000-char truncation point in 404 NotFoundException', () => {

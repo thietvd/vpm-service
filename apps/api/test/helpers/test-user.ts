@@ -30,12 +30,16 @@ export interface InsertedTestUser {
 }
 
 function safePgErrorCode(err: unknown): string {
-  const direct = (err as { code?: unknown } | null | undefined)?.code;
-  const nested = (err as { cause?: { code?: unknown } } | null | undefined)?.cause?.code;
-  const candidate = typeof direct === 'string' ? direct : nested;
-  return typeof candidate === 'string' && /^[0-9A-Z]{5}$/i.test(candidate)
-    ? ` (code=${candidate})`
-    : '';
+  const candidates = [
+    (err as { code?: unknown } | null | undefined)?.code,
+    (err as { cause?: { code?: unknown } } | null | undefined)?.cause?.code,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && /^[0-9A-Z]{5}$/.test(candidate)) {
+      return ` (code=${candidate})`;
+    }
+  }
+  return '';
 }
 
 export async function insertTestUser(

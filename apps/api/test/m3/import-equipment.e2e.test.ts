@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { ImportResult } from '@vpm/shared';
 import { asc, eq, gt, type Logger, sql } from 'drizzle-orm';
 import request from 'supertest';
@@ -913,10 +914,13 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       ],
     );
     const auditBeforeSens = await getMaxAuditId(f.testApp);
-    const sensRes = await postEquipmentImport(f.testApp, f.admin, sensitiveBuf, {
-      mode: 'VALID_ONLY',
-      dry_run: 'false',
-    });
+    const sensRes = await awaitSensitiveRequest(
+      'POST equipment import sensitive values',
+      postEquipmentImport(f.testApp, f.admin, sensitiveBuf, {
+        mode: 'VALID_ONLY',
+        dry_run: 'false',
+      }),
+    );
     expect(sensRes.status).toBe(200);
     const sensBody = sensRes.body as ImportResult;
     expect(sensBody.total_rows).toBe(3);
@@ -929,7 +933,8 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       { row: 4, column: 'serial_no', code: 'VALIDATION_FAILED' },
     ];
     expect(
-      sensBody.errors.length === expectedSensErrors.length &&
+      Array.isArray(sensBody.errors) &&
+        sensBody.errors.length === expectedSensErrors.length &&
         expectedSensErrors.every(
           (exp, idx) =>
             sensBody.errors[idx]?.row === exp.row &&
@@ -1068,7 +1073,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
     expect((numSnRes.body as ImportResult).errors).toEqual([
       expect.objectContaining({ row: 2, column: 'serial_no', code: 'CELL_MUST_BE_TEXT' }),
     ]);
-    expect(await countRows(f.testApp)).toEqual(beforeNumSn);
+    expect(isDeepStrictEqual(await countRows(f.testApp), beforeNumSn)).toBe(true);
 
     const auditBeforeText00123 = await getMaxAuditId(f.testApp);
     const text00123Buf = await buildXlsx(
@@ -1091,15 +1096,15 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       .where(eq(equipment.id, sn00123!.id));
     expect(sn123After?.model).toBe('Orig-123');
     expect(sn00123After?.model).toBe('Updated-00123');
-    expect(await getAuditAfter(f.testApp, auditBeforeText00123)).toEqual([
-      {
-        entity: 'equipment',
-        entity_id: String(sn00123!.id),
-        field: 'model',
-        old_value: null,
-        new_value: 'Updated-00123',
-      },
-    ]);
+    const text00123Audits = await getAuditAfter(f.testApp, auditBeforeText00123);
+    expect(
+      text00123Audits.length === 1 &&
+        text00123Audits[0]?.entity === 'equipment' &&
+        text00123Audits[0]?.entity_id === String(sn00123!.id) &&
+        text00123Audits[0]?.field === 'model' &&
+        text00123Audits[0]?.old_value === null &&
+        text00123Audits[0]?.new_value === 'Updated-00123',
+    ).toBe(true);
   });
 
   it('validates missing equipment_type on create, >200 char branch_name, duplicate S/N in file, missing customer, scope, SLA, and Task 7 cross-entity rules', async () => {

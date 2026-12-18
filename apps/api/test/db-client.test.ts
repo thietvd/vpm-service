@@ -11,6 +11,15 @@ function poolOf(handle: DbHandle): pg.Pool {
   return (handle.db as unknown as { $client: pg.Pool }).$client;
 }
 
+function doesNotThrow(fn: () => unknown): boolean {
+  try {
+    fn();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 describe('createDb (pg) pool error handling', () => {
   let handle: DbHandle | undefined;
 
@@ -34,9 +43,9 @@ describe('createDb (pg) pool error handling', () => {
     );
     err.code = '57P01';
     // Without a listener, EventEmitter#emit('error') throws (and crashes the process in production).
-    expect(() => pool.emit('error', err)).not.toThrow();
+    expect(doesNotThrow(() => pool.emit('error', err))).toBe(true);
 
-    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls.length).toBe(1);
     const logged = warn.mock.calls.map((call) => call.map(String).join(' ')).join('\n');
     expect(logged.includes('57P01')).toBe(true);
     // Only the SQLSTATE code is logged, never the driver message or connection details.
@@ -56,15 +65,25 @@ describe('createDb (pg) pool error handling', () => {
     // pg-pool emits connect once but acquire on every checkout, including reuse.
     pool.emit('connect', client);
     pool.emit('acquire', client);
-    expect(() => client.emit('error', serverError)).not.toThrow();
+    expect(doesNotThrow(() => client.emit('error', serverError))).toBe(true);
     pool.emit('release', undefined, client);
     expect(client.listenerCount('error')).toBe(0);
     pool.emit('acquire', client);
-    expect(() => client.emit('error', socketError)).not.toThrow();
+    expect(doesNotThrow(() => client.emit('error', socketError))).toBe(true);
 
     expect(warn.mock.calls.length).toBe(2);
-    expect(String(warn.mock.calls[0]?.[0] ?? '').includes('code=57P01')).toBe(true);
-    expect(String(warn.mock.calls[1]?.[0] ?? '').includes('code=UNKNOWN')).toBe(true);
+    const firstCall = warn.mock.calls[0];
+    const secondCall = warn.mock.calls[1];
+    expect(
+      firstCall?.length === 1 &&
+        typeof firstCall[0] === 'string' &&
+        firstCall[0].includes('code=57P01'),
+    ).toBe(true);
+    expect(
+      secondCall?.length === 1 &&
+        typeof secondCall[0] === 'string' &&
+        secondCall[0].includes('code=UNKNOWN'),
+    ).toBe(true);
     const logged = warn.mock.calls.map((call) => call.map(String).join(' ')).join('\n');
     expect(/secret-detail|EPERM|unused/.test(logged)).toBe(false);
   });
@@ -73,7 +92,9 @@ describe('createDb (pg) pool error handling', () => {
     const warn = vi.spyOn(ConsoleLogger.prototype, 'warn').mockImplementation(() => undefined);
     handle = await createDb({ kind: 'pg', url: UNREACHABLE_URL });
 
-    expect(() => poolOf(handle!).emit('error', new Error('socket hang up'))).not.toThrow();
+    expect(doesNotThrow(() => poolOf(handle!).emit('error', new Error('socket hang up')))).toBe(
+      true,
+    );
 
     const logged = warn.mock.calls.map((call) => call.map(String).join(' ')).join('\n');
     expect(logged.includes('UNKNOWN')).toBe(true);
@@ -85,7 +106,7 @@ describe('createDb (pg) pool error handling', () => {
     handle = await createDb({ kind: 'pg', url: UNREACHABLE_URL });
 
     const nodeErr = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
-    expect(() => poolOf(handle!).emit('error', nodeErr)).not.toThrow();
+    expect(doesNotThrow(() => poolOf(handle!).emit('error', nodeErr))).toBe(true);
 
     const logged = warn.mock.calls.map((call) => call.map(String).join(' ')).join('\n');
     expect(logged.includes('code=UNKNOWN')).toBe(true);

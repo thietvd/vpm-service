@@ -176,14 +176,14 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     expect(page.items.every((r) => r.user_id === adminUser.id)).toBe(true);
 
     const nameRow = page.items.find((r) => r.field === 'name');
-    expect(nameRow).toMatchObject({
-      entity: 'station',
-      entity_id: String(hnStationId),
-      field: 'name',
-      old_value: 'HN Audit',
-      new_value: 'HN Audit Renamed',
-      user_id: adminUser.id,
-    });
+    expect(
+      nameRow?.entity === 'station' &&
+        nameRow.entity_id === String(hnStationId) &&
+        nameRow.field === 'name' &&
+        nameRow.old_value === 'HN Audit' &&
+        nameRow.new_value === 'HN Audit Renamed' &&
+        nameRow.user_id === adminUser.id,
+    ).toBe(true);
     expect(nameRow?.at).toMatch(/\+07:00$/);
 
     // Filter for otherAdmin returns ONLY otherAdmin's exact rows
@@ -330,10 +330,8 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     expect(coordSalesRow?.old_value === '***' && coordSalesRow.new_value === '***').toBe(true);
     const coordCostRow = coordEqItems.find((r) => r.field === 'cost_price');
     expect(coordCostRow?.old_value === null && coordCostRow.new_value === '***').toBe(true);
-    expect(coordEqItems.find((r) => r.field === 'model')).toMatchObject({
-      old_value: 'H68N',
-      new_value: 'H68VL',
-    });
+    const coordModelRow = coordEqItems.find((r) => r.field === 'model');
+    expect(coordModelRow?.old_value === 'H68N' && coordModelRow.new_value === 'H68VL').toBe(true);
 
     // Verify masking also holds on page 2 with page_size=2 (t1 sales_price is on page 2!)
     const coordEqPage2 = await request(server)
@@ -661,16 +659,17 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
         .get(`/api/v1/equipment/${oldLogEq!.id}/log`)
         .set('Cookie', clockAdmin.cookie);
       expect(eqLogOld.status).toBe(200);
-      expect((eqLogOld.body as Page<AuditLogDto>).items).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            entity: 'equipment',
-            entity_id: String(oldLogEq!.id),
-            field: 'note',
-            new_value: 'old-history-90d',
-          }),
-        ]),
-      );
+      const oldLogItems = (eqLogOld.body as Page<AuditLogDto>).items;
+      expect(
+        Array.isArray(oldLogItems) &&
+          oldLogItems.some(
+            (r) =>
+              r.entity === 'equipment' &&
+              r.entity_id === String(oldLogEq!.id) &&
+              r.field === 'note' &&
+              r.new_value === 'old-history-90d',
+          ),
+      ).toBe(true);
     } finally {
       vi.useRealTimers();
     }
@@ -900,11 +899,12 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     const collisionBody = collisionRes.body as Page<AuditLogDto>;
     expect(collisionBody.total).toBe(1);
     expect(collisionBody.items.length).toBe(1);
-    expect(collisionBody.items[0]).toMatchObject({
-      entity: 'station',
-      entity_id: hcmEqId,
-      new_value: 'New Station',
-    });
+    const collisionRow = collisionBody.items[0];
+    expect(
+      collisionRow?.entity === 'station' &&
+        collisionRow.entity_id === hcmEqId &&
+        collisionRow.new_value === 'New Station',
+    ).toBe(true);
 
     // 4. Direct filter on out-of-scope, deleted, and non-numeric equipment entity_id -> 200 empty (no 500 cast error)
     for (const qs of [
@@ -921,6 +921,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       const emptyBody = res.body as Page<AuditLogDto>;
       expect(
         emptyBody.total === 0 &&
+          Array.isArray(emptyBody.items) &&
           emptyBody.items.length === 0 &&
           Object.keys(emptyBody).length === 2,
       ).toBe(true);

@@ -392,27 +392,34 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
     const maxBeforeDenied = await getMaxAuditId(testApp.db);
 
     // COORD -> 403
-    const coordBios = await request(server)
-      .get(`/api/v1/equipment/${eqId}/bios-password`)
-      .set('Cookie', coordUser.cookie);
+    const coordBios = await awaitSensitiveRequest(
+      'COORD GET equipment bios-password',
+      request(server)
+        .get(`/api/v1/equipment/${eqId}/bios-password`)
+        .set('Cookie', coordUser.cookie),
+    );
     expect(coordBios.status).toBe(403);
 
     // Out-of-scope viewer WITH equipment.view_sensitive -> 404
-    const hcmBios = await request(server)
-      .get(`/api/v1/equipment/${eqId}/bios-password`)
-      .set('Cookie', hcmSensitiveViewer.cookie);
+    const hcmBios = await awaitSensitiveRequest(
+      'Out-of-scope GET equipment bios-password',
+      request(server)
+        .get(`/api/v1/equipment/${eqId}/bios-password`)
+        .set('Cookie', hcmSensitiveViewer.cookie),
+    );
     expect(hcmBios.status).toBe(404);
 
     // Neither denied request writes any audit_log row
-    expect(
-      (await getAuditRowsAfter(testApp.db, maxBeforeDenied)).map((r) => `${r.entity}.${r.field}`),
-    ).toEqual([]);
+    expect((await getAuditRowsAfter(testApp.db, maxBeforeDenied)).length).toBe(0);
 
     // ADMIN on WEB -> 200 with exact verbatim password "'abc "
     const maxBeforeAdminView = await getMaxAuditId(testApp.db);
-    const adminBios = await request(server)
-      .get(`/api/v1/equipment/${eqId}/bios-password`)
-      .set('Cookie', adminUser.cookie);
+    const adminBios = await awaitSensitiveRequest(
+      'ADMIN GET equipment bios-password',
+      request(server)
+        .get(`/api/v1/equipment/${eqId}/bios-password`)
+        .set('Cookie', adminUser.cookie),
+    );
     expect(adminBios.status).toBe(200);
     const adminBiosBody = adminBios.body as Record<string, unknown>;
     expect(
@@ -1379,7 +1386,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
           ...extra,
         });
       expect(res.status).toBe(403);
-      expect(res.body).toMatchObject({ code: 'FORBIDDEN' });
+      expect((res.body as { code?: unknown } | null)?.code === 'FORBIDDEN').toBe(true);
     }
 
     // POST sending price (number OR null) or bios_password (string OR null) -> 403 (0 audit rows)
@@ -1401,11 +1408,9 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
           ...extra,
         });
       expect(res.status).toBe(403);
-      expect(res.body).toMatchObject({ code: 'FORBIDDEN' });
+      expect((res.body as { code?: unknown } | null)?.code === 'FORBIDDEN').toBe(true);
     }
-    expect(
-      (await getAuditRowsAfter(testApp.db, maxBeforeDenied)).map((r) => `${r.entity}.${r.field}`),
-    ).toEqual([]);
+    expect((await getAuditRowsAfter(testApp.db, maxBeforeDenied)).length).toBe(0);
 
     // POST omitting prices & bios_password -> 201 with NULLs in DB and no sensitive keys in response
     const postOk = await request(server)
@@ -1509,9 +1514,12 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
     ).toBe(true);
 
     const maxBeforeViewStill = await getMaxAuditId(testApp.db);
-    const biosStillThere = await request(server)
-      .get(`/api/v1/equipment/${eqId}/bios-password`)
-      .set('Cookie', adminUser.cookie);
+    const biosStillThere = await awaitSensitiveRequest(
+      'ADMIN GET equipment bios-password after omit',
+      request(server)
+        .get(`/api/v1/equipment/${eqId}/bios-password`)
+        .set('Cookie', adminUser.cookie),
+    );
     expect(biosStillThere.status).toBe(200);
     const biosStillBody = biosStillThere.body as Record<string, unknown>;
     expect(
@@ -1582,9 +1590,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
         bios_password: 'new-secret-999',
       });
     expect(sameBios.status).toBe(200);
-    expect(
-      (await getAuditRowsAfter(testApp.db, maxBeforeSame)).map((r) => `${r.entity}.${r.field}`),
-    ).toEqual([]);
+    expect((await getAuditRowsAfter(testApp.db, maxBeforeSame)).length).toBe(0);
 
     // Clearing bios_password via null -> exact 1 row across entire audit_log: old='***', new=null
     const maxBeforeClearNull = await getMaxAuditId(testApp.db);
@@ -1602,7 +1608,9 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
         bios_password: null,
       });
     expect(clearNull.status).toBe(200);
-    expect(clearNull.body).toMatchObject({ has_bios_password: false });
+    expect(
+      (clearNull.body as { has_bios_password?: unknown } | null)?.has_bios_password === false,
+    ).toBe(true);
 
     expect(
       sameAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeClearNull), [
@@ -1632,7 +1640,9 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
         bios_password: 'temp-bios-clear-empty',
       });
     expect(setAgain.status).toBe(200);
-    expect(setAgain.body).toMatchObject({ has_bios_password: true });
+    expect(
+      (setAgain.body as { has_bios_password?: unknown } | null)?.has_bios_password === true,
+    ).toBe(true);
 
     const [reSetRow] = await testApp.db
       .select({ bios_password_enc: equipment.bios_password_enc })
@@ -1668,7 +1678,9 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
         bios_password: '',
       });
     expect(clearEmpty.status).toBe(200);
-    expect(clearEmpty.body).toMatchObject({ has_bios_password: false });
+    expect(
+      (clearEmpty.body as { has_bios_password?: unknown } | null)?.has_bios_password === false,
+    ).toBe(true);
 
     expect(
       sameAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeClearEmpty), [
@@ -1683,9 +1695,12 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
     ).toBe(true);
 
     const maxBeforeViewCleared = await getMaxAuditId(testApp.db);
-    const biosCleared = await request(server)
-      .get(`/api/v1/equipment/${eqId}/bios-password`)
-      .set('Cookie', adminUser.cookie);
+    const biosCleared = await awaitSensitiveRequest(
+      'ADMIN GET equipment bios-password after clear',
+      request(server)
+        .get(`/api/v1/equipment/${eqId}/bios-password`)
+        .set('Cookie', adminUser.cookie),
+    );
     expect(biosCleared.status).toBe(200);
     const biosClearedBody = biosCleared.body as Record<string, unknown>;
     expect(

@@ -115,20 +115,26 @@ describe(
         user: Record<string, unknown> & { id: number; username: string };
         temp_password: string;
       };
-      expect(body.temp_password).toHaveLength(16);
-      expect(body.user).not.toHaveProperty('password_hash');
-      expect(body.user).toMatchObject({
-        username: 'nv.ktv01',
-        full_name: 'Nguyễn Kỹ Thuật',
-        email: 'ktv01@example.com',
-        phone: '0900000101',
-        locale: 'vi',
-        must_change_password: true,
-        locked: false,
-        all_stations: false,
-        roles: ['COORD'],
-        station_ids: [hn1Id],
-      });
+      expect(typeof body.temp_password === 'string' && body.temp_password.length === 16).toBe(true);
+      expect('password_hash' in body.user).toBe(false);
+      const userRolesList = body.user['roles'];
+      const userStationIds = body.user['station_ids'];
+      expect(
+        body.user['username'] === 'nv.ktv01' &&
+          body.user['full_name'] === 'Nguyễn Kỹ Thuật' &&
+          body.user['email'] === 'ktv01@example.com' &&
+          body.user['phone'] === '0900000101' &&
+          body.user['locale'] === 'vi' &&
+          body.user['must_change_password'] === true &&
+          body.user['locked'] === false &&
+          body.user['all_stations'] === false &&
+          Array.isArray(userRolesList) &&
+          userRolesList.length === 1 &&
+          userRolesList[0] === 'COORD' &&
+          Array.isArray(userStationIds) &&
+          userStationIds.length === 1 &&
+          userStationIds[0] === hn1Id,
+      ).toBe(true);
       expect(body.user['created_at']).toMatch(/\+07:00$/);
 
       // Login with temp_password
@@ -145,15 +151,18 @@ describe(
           stations: { all: boolean; ids: number[] };
         };
       };
-      expect(loginBody.user).toMatchObject({
-        username: 'nv.ktv01',
-        must_change_password: true,
-        roles: ['COORD'],
-        stations: {
-          all: false,
-          ids: [hn1Id, hn1aId].sort((a, b) => a - b),
-        },
-      });
+      const expectedLoginStationIds = [hn1Id, hn1aId].sort((a, b) => a - b);
+      expect(
+        loginBody.user.username === 'nv.ktv01' &&
+          loginBody.user.must_change_password === true &&
+          Array.isArray(loginBody.user.roles) &&
+          loginBody.user.roles.length === 1 &&
+          loginBody.user.roles[0] === 'COORD' &&
+          loginBody.user.stations.all === false &&
+          Array.isArray(loginBody.user.stations.ids) &&
+          loginBody.user.stations.ids.length === expectedLoginStationIds.length &&
+          expectedLoginStationIds.every((id, idx) => loginBody.user.stations.ids[idx] === id),
+      ).toBe(true);
       expect(loginBody.user.permissions).toEqual([
         'team.view',
         'team.manage',
@@ -192,7 +201,7 @@ describe(
         .orderBy(asc(auditLog.id));
       expect(userAudits.length).toBeGreaterThan(0);
       const pwAudit = userAudits.find((r) => r.field === 'password_hash');
-      expect(pwAudit).toMatchObject({ old_value: null, new_value: '***' });
+      expect(pwAudit?.old_value === null && pwAudit.new_value === '***').toBe(true);
       expect(JSON.stringify(userAudits).includes(body.temp_password)).toBe(false);
       expect(capturedLogs.join('\n').includes(body.temp_password)).toBe(false);
 
@@ -514,7 +523,7 @@ describe(
         .send({});
       expect(resetRes.status).toBe(200);
       const { temp_password } = resetRes.body as { temp_password: string };
-      expect(temp_password).toHaveLength(16);
+      expect(typeof temp_password === 'string' && temp_password.length === 16).toBe(true);
 
       // Old session immediately gets 401
       const oldSessionRes = await request(server).get('/api/v1/me').set('Cookie', target.cookie);
@@ -537,7 +546,7 @@ describe(
         .where(eq(auditLog.entity_id, String(target.id)))
         .orderBy(asc(auditLog.id));
       const pwAudit = audits.find((r) => r.field === 'password_hash');
-      expect(pwAudit).toMatchObject({ old_value: '***', new_value: '***' });
+      expect(pwAudit?.old_value === '***' && pwAudit.new_value === '***').toBe(true);
       expect(JSON.stringify(audits).includes(temp_password)).toBe(false);
       expect(capturedLogs.join('\n').includes(temp_password)).toBe(false);
 
@@ -561,7 +570,11 @@ describe(
           locked: true,
         });
       expect(lockRes.status).toBe(200);
-      expect(lockRes.body).not.toHaveProperty('password_hash');
+      expect(
+        lockRes.body !== null &&
+          typeof lockRes.body === 'object' &&
+          'password_hash' in (lockRes.body as object),
+      ).toBe(false);
       expect((lockRes.body as { locked: boolean }).locked).toBe(true);
 
       const afterLockMe = await request(server).get('/api/v1/me').set('Cookie', newCookie);
@@ -807,7 +820,7 @@ describe(
       expect(localIds).not.toContain(coordUser.id);
       expect(localBody.total).toBe(localBody.items.length);
       for (const item of localBody.items) {
-        expect(item).not.toHaveProperty('password_hash');
+        expect('password_hash' in item).toBe(false);
       }
 
       const globalList = await request(server)
@@ -822,7 +835,7 @@ describe(
       expect(globalIds).not.toContain(scopedAdmin.id);
       expect(globalIds).not.toContain(sameStationHigherPerm.id);
       for (const item of globalItems) {
-        expect(item).not.toHaveProperty('password_hash');
+        expect('password_hash' in item).toBe(false);
       }
 
       // A1 + A5: Narrow-scope manager resetting/reading/editing ADMIN in scope -> 404 without calling hashPassword
@@ -1098,7 +1111,7 @@ describe(
       expect(hnSubBody.items.map((u) => u.id)).not.toContain(outScopeEng.id);
       expect(hnSubBody.total).toBe(hnSubBody.items.length);
       for (const item of hnSubBody.items) {
-        expect(item).not.toHaveProperty('password_hash');
+        expect('password_hash' in item).toBe(false);
       }
 
       // C5: GET /users?station_id=HCM returns exactly the single HCM user
@@ -1112,7 +1125,7 @@ describe(
       };
       expect(hcmBody.total).toBe(1);
       expect(hcmBody.items.map((u) => u.id)).toEqual([outScopeEng.id]);
-      expect(hcmBody.items[0]).not.toHaveProperty('password_hash');
+      expect(hcmBody.items[0] !== undefined && 'password_hash' in hcmBody.items[0]).toBe(false);
 
       // Query filters: q, role, locked, wildcard escape
       const byQuery = await request(server)
@@ -1747,20 +1760,22 @@ describe(
         fullName: 'Quản Trị CLI',
       });
       expect(created.username).toBe('cli.admin');
-      expect(created.tempPassword).toHaveLength(16);
+      expect(typeof created.tempPassword === 'string' && created.tempPassword.length === 16).toBe(
+        true,
+      );
 
       const [dbUser] = await testApp.db
         .select()
         .from(users)
         .where(eq(users.id, created.userId))
         .limit(1);
-      expect(dbUser).toMatchObject({
-        username: 'cli.admin',
-        full_name: 'Quản Trị CLI',
-        all_stations: true,
-        must_change_password: true,
-        locked: false,
-      });
+      expect(
+        dbUser?.username === 'cli.admin' &&
+          dbUser.full_name === 'Quản Trị CLI' &&
+          dbUser.all_stations === true &&
+          dbUser.must_change_password === true &&
+          dbUser.locked === false,
+      ).toBe(true);
 
       // A8: Verify user_role actually links to ADMIN role
       const [adminRole] = await testApp.db
@@ -1795,7 +1810,7 @@ describe(
         .select()
         .from(auditLog)
         .where(eq(auditLog.entity_id, String(created.userId)));
-      expect(afterAudits).toHaveLength(beforeAuditCount);
+      expect(afterAudits.length).toBe(beforeAuditCount);
 
       // A8: CLI missing both DATABASE_URL and PGLITE_DIR -> non-zero exit, clear error, creates nothing
       let out1 = '';

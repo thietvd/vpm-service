@@ -276,7 +276,7 @@ describe('maskPii', () => {
   it('keeps normal non-PG Error message masked with maskPii', () => {
     const sanitized = sanitizeForLog(new Error('gọi a.b@example.com')) as Error;
     expect(sanitized).toBeInstanceOf(Error);
-    expect(sanitized.message).toBe('gọi [email]');
+    expect(sanitized.message === 'gọi [email]').toBe(true);
   });
 
   it('sanitizes plain query object and raw PG error when logged via AppLogger', () => {
