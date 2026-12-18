@@ -3,6 +3,13 @@
   "statusActive": "Đang hoạt động",
   "statusInactive": "Ngừng hoạt động",
   "statusLocked": "Đang khóa",
+  "pagination": {
+    "first": "Trang đầu",
+    "previous": "Trang trước",
+    "next": "Trang sau",
+    "last": "Trang cuối",
+    "page": "Trang {{page}}"
+  },
   "customers": {
     "title": "Khách hàng",
     "total": "Tổng: {{total}} khách hàng",

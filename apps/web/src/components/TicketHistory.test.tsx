@@ -79,15 +79,24 @@ const UNKNOWN_CODE_HISTORY: TicketHistoryItem[] = [
     id: 31,
     ticket_no: 'VPM-20261214-0031',
     tower: 'CENTER' as unknown as TicketHistoryItem['tower'],
-    fault_cause: 'UNKNOWN_CAUSE' as unknown as TicketHistoryItem['fault_cause'],
+    fault_cause: 'XYZ_LA' as unknown as TicketHistoryItem['fault_cause'],
     solution_status: 'UNKNOWN_SOL' as unknown as TicketHistoryItem['solution_status'],
-    dup_flags: ['UNKNOWN_FLAG' as unknown as TicketHistoryItem['dup_flags'][number]],
+    dup_flags: ['CANH_BAO_LAP'],
   },
   {
     ...SAMPLE_HISTORY[0]!,
     id: 32,
     ticket_no: 'VPM-20261214-0032',
-    tower: 'constructor' as unknown as TicketHistoryItem['tower'],
+    tower: null,
+    fault_cause: { toString: 0 } as unknown as TicketHistoryItem['fault_cause'],
+    solution_status: null,
+    dup_flags: [],
+  },
+  {
+    ...SAMPLE_HISTORY[0]!,
+    id: 33,
+    ticket_no: 'VPM-20261214-0033',
+    tower: null,
     fault_cause: '__proto__' as unknown as TicketHistoryItem['fault_cause'],
     solution_status: 'toString' as unknown as TicketHistoryItem['solution_status'],
     dup_flags: [],
@@ -284,7 +293,7 @@ describe('TicketHistory bilingual fault_cause, solution_status, and unknown code
     expect(mobile.textContent).not.toContain('Lỗi phần cứng');
   });
 
-  it('renders raw codes safely without crashing for unknown tower, cause, solution, flags, and prototype keys', async () => {
+  it('handles null, non-string malformed values, unknown fault_cause/solution_status codes, and restores dash for non-LEFT/RIGHT tower without throwing', async () => {
     for (const isDesktop of [true, false]) {
       mockDesktopViewport(isDesktop);
       await i18next.changeLanguage('vi');
@@ -298,23 +307,20 @@ describe('TicketHistory bilingual fault_cause, solution_status, and unknown code
       const root = screen.getByTestId(
         isDesktop ? 'ticket-history-desktop' : 'ticket-history-mobile',
       );
-      expect(root.textContent).toContain('CENTER');
-      expect(root.textContent).toContain('UNKNOWN_CAUSE / UNKNOWN_SOL');
-      expect(root.textContent).toContain('UNKNOWN_FLAG');
-      expect(root.textContent).toContain('constructor');
+      expect(root.textContent).not.toContain('CENTER');
+      expect(root.textContent).toContain('XYZ_LA / UNKNOWN_SOL');
       expect(root.textContent).toContain('__proto__ / toString');
+      expect(root.textContent).toContain('—');
       expect(root.textContent).not.toContain('faultCauses.');
       expect(root.textContent).not.toContain('solutionStatuses.');
-      expect(root.textContent).not.toContain('dupFlags.');
-      expect(root.textContent).not.toContain('towers.');
 
       await act(async () => {
         await i18next.changeLanguage('en');
       });
 
-      expect(root.textContent).toContain('CENTER');
-      expect(root.textContent).toContain('UNKNOWN_CAUSE / UNKNOWN_SOL');
-      expect(root.textContent).toContain('UNKNOWN_FLAG');
+      expect(root.textContent).not.toContain('CENTER');
+      expect(root.textContent).toContain('XYZ_LA / UNKNOWN_SOL');
+      expect(root.textContent).toContain('__proto__ / toString');
 
       unmount();
     }

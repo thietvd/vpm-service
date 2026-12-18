@@ -185,7 +185,24 @@ export function CustomersPage() {
 
             {totalPages > 1 ? (
               <Group justify="flex-end">
-                <Pagination total={totalPages} value={page} onChange={setPage} />
+                <Pagination
+                  total={totalPages}
+                  value={page}
+                  onChange={setPage}
+                  classNames={{ control: 'vpm-touch-control' }}
+                  styles={{
+                    control: {
+                      minWidth: tokens.spacing['touch-target'],
+                      minHeight: tokens.spacing['touch-target'],
+                    },
+                  }}
+                  getControlProps={(control) => ({
+                    'aria-label': t(`samples:pagination.${control}`),
+                  })}
+                  getItemProps={(p) => ({
+                    'aria-label': t('samples:pagination.page', { page: p }),
+                  })}
+                />
               </Group>
             ) : null}
           </Stack>
@@ -245,7 +262,25 @@ export function CustomersPage() {
 
           {totalPages > 1 ? (
             <Group justify="center">
-              <Pagination total={totalPages} value={page} onChange={setPage} siblings={0} />
+              <Pagination
+                total={totalPages}
+                value={page}
+                onChange={setPage}
+                siblings={0}
+                classNames={{ control: 'vpm-touch-control' }}
+                styles={{
+                  control: {
+                    minWidth: tokens.spacing['touch-target'],
+                    minHeight: tokens.spacing['touch-target'],
+                  },
+                }}
+                getControlProps={(control) => ({
+                  'aria-label': t(`samples:pagination.${control}`),
+                })}
+                getItemProps={(p) => ({
+                  'aria-label': t('samples:pagination.page', { page: p }),
+                })}
+              />
             </Group>
           ) : null}
         </Stack>

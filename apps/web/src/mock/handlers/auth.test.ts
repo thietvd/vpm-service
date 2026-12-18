@@ -304,7 +304,7 @@ describe('MSW auth and CSRF handlers', () => {
     expect(rawAfter).not.toContain(typedPhone);
     expect(rawAfter).not.toContain(typedNameNoPhone);
 
-    // Log back in and verify tickets are kept with synthetic contact placeholders,
+    // Log back in and verify tickets are kept with null contacts (UI shows "—"),
     // while seeded and simulated-email contacts remain untouched.
     const reloginRes = await fetch('http://localhost/api/v1/auth/login', {
       method: 'POST',
@@ -321,9 +321,8 @@ describe('MSW auth and CSRF handlers', () => {
       fault_description: string;
     };
     expect(t1After.fault_description).toBe('Mô tả sự cố thử nghiệm liên hệ 1');
-    expect(t1After.contact_name).toBe('Liên hệ mẫu');
-    expect(t1After.contact_phone).toMatch(/^09xx xxx \d{3}$/);
-    expect(t1After.contact_phone).not.toBe(typedPhone);
+    expect(t1After.contact_name).toBeNull();
+    expect(t1After.contact_phone).toBeNull();
 
     const t2After = (await (
       await fetch(`http://localhost/api/v1/tickets/${manualTicket2.id}`)
@@ -333,7 +332,7 @@ describe('MSW auth and CSRF handlers', () => {
       fault_description: string;
     };
     expect(t2After.fault_description).toBe('Mô tả sự cố thử nghiệm liên hệ 2');
-    expect(t2After.contact_name).toBe('Liên hệ mẫu');
+    expect(t2After.contact_name).toBeNull();
     expect(t2After.contact_phone).toBeNull();
 
     const seededAfter = (await (await fetch('http://localhost/api/v1/tickets/1')).json()) as {

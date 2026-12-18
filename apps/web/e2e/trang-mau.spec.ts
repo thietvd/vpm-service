@@ -321,6 +321,18 @@ test.describe('Sample pages (CU-01, EQ-01, RP-01, AD-01, SLA-01)', () => {
       }
     }
 
+    // At 360x740 on /thiet-bi (60 items -> 3 pages): pagination controls have aria-label and >= 48x48 touch targets
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.goto('/thiet-bi');
+    await expect(page.locator('[data-testid="sample-equipment-mobile"]')).toBeVisible();
+    for (const label of ['Previous page', 'Next page', 'Page 1', 'Page 2']) {
+      const btn = page.getByRole('button', { name: label });
+      await expect(btn).toHaveAttribute('aria-label', label);
+      await expectTouchTarget(btn, 48);
+    }
+    await expectNoHorizontalScroll(page);
+    await expectNoOverflowInPageAndDialogs(page);
+
     // TK-02 at 390x844: selected equipment value wraps cleanly without horizontal clipping,
     // and select input + pagination buttons meet >=48x48px mobile touch target
     await page.evaluate(() => {
@@ -498,8 +510,10 @@ test.describe('Sample pages (CU-01, EQ-01, RP-01, AD-01, SLA-01)', () => {
     await loginAs(page, 'dieuphoi.mb');
     await page.goto(createdPath);
     await expect(page.getByText(faultText)).toBeVisible();
-    await expect(page.getByText('Liên hệ mẫu')).toBeVisible();
     await expect(page.getByText(typedName)).toHaveCount(0);
     await expect(page.getByText(typedPhone)).toHaveCount(0);
+    const basicInfo = page.getByTestId('detail-block-2');
+    await expect(basicInfo.getByText('Người liên hệ').locator('..')).toContainText('—');
+    await expect(basicInfo.getByText('Điện thoại liên hệ').locator('..')).toContainText('—');
   });
 });

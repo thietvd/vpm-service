@@ -19,10 +19,10 @@ const FORBIDDEN_KEYS: ReadonlySet<string> = new Set([
 function translateCode(
   t: (key: string, options: { defaultValue: string }) => string,
   exists: (key: string) => boolean,
-  prefix: 'coord:towers' | 'ticket:faultCauses' | 'ticket:solutionStatuses' | 'ticket:dupFlags',
-  code: string | null | undefined,
+  prefix: 'ticket:faultCauses' | 'ticket:solutionStatuses',
+  code: unknown,
 ): string | null {
-  if (!code) {
+  if (typeof code !== 'string' || code === '') {
     return null;
   }
   if (!SAFE_CODE_RE.test(code) || FORBIDDEN_KEYS.has(code)) {
@@ -97,8 +97,15 @@ export function TicketHistory({ history }: TicketHistoryProps) {
 
   const dash = t('ticket:emptyValue');
   const exists = (key: string): boolean => i18n.exists(key);
-  const formatTower = (tower: TicketHistoryItem['tower']): string =>
-    translateCode(t, exists, 'coord:towers', tower) ?? dash;
+  const formatTower = (tower: TicketHistoryItem['tower']): string => {
+    if (tower === 'LEFT') {
+      return t('coord:towers.LEFT');
+    }
+    if (tower === 'RIGHT') {
+      return t('coord:towers.RIGHT');
+    }
+    return dash;
+  };
   const formatCauseAndSolution = (item: TicketHistoryItem): string => {
     const parts = [
       translateCode(t, exists, 'ticket:faultCauses', item.fault_cause),
@@ -106,8 +113,6 @@ export function TicketHistory({ history }: TicketHistoryProps) {
     ].filter((part): part is string => part !== null);
     return parts.length > 0 ? parts.join(' / ') : dash;
   };
-  const formatDupFlag = (flag: string): string =>
-    translateCode(t, exists, 'ticket:dupFlags', flag) ?? flag;
 
   if (!isDesktop) {
     return (
@@ -188,7 +193,7 @@ export function TicketHistory({ history }: TicketHistoryProps) {
                     </Text>
                     <Group gap="xs" wrap="wrap">
                       {item.dup_flags.map((flag) => (
-                        <DupFlagBadge key={flag} label={formatDupFlag(flag)} />
+                        <DupFlagBadge key={flag} label={t(`dupFlags.${flag}`)} />
                       ))}
                     </Group>
                   </Stack>
@@ -272,7 +277,7 @@ export function TicketHistory({ history }: TicketHistoryProps) {
                   {item.dup_flags.length > 0 ? (
                     <Group gap="xs" wrap="wrap">
                       {item.dup_flags.map((flag) => (
-                        <DupFlagBadge key={flag} label={formatDupFlag(flag)} />
+                        <DupFlagBadge key={flag} label={t(`dupFlags.${flag}`)} />
                       ))}
                     </Group>
                   ) : (
