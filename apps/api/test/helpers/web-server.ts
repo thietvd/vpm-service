@@ -17,6 +17,7 @@ const DEFAULT_API_PORT = 4175;
 const DEFAULT_WEB_ORIGIN = 'http://127.0.0.1:4174';
 const DEFAULT_ADMIN_USERNAME = 'admin';
 const DEFAULT_ADMIN_FULL_NAME = 'Quản trị hệ thống';
+const DRAIN_IN_FLIGHT_TIMEOUT_MS = 5_000;
 
 const SILENT_LOGGER: LoggerService = {
   log: () => undefined,
@@ -99,25 +100,26 @@ async function createBaseDump(): Promise<File | Blob> {
 
 async function openSnapshotDb(baseDump: File | Blob): Promise<TestDb> {
   const client = new PGlite({ loadDataDir: baseDump });
+  let closed = false;
+  const closeOnce = async (): Promise<void> => {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    await client.close();
+  };
+
   try {
     await client.waitReady;
+    const db = drizzle(client, { schema }) as unknown as Db;
+    return {
+      db,
+      close: closeOnce,
+    };
   } catch (err) {
-    await client.close().catch(() => undefined);
+    await closeOnce().catch(() => undefined);
     throw err;
   }
-
-  const db = drizzle(client, { schema }) as unknown as Db;
-  let closed = false;
-  return {
-    db,
-    close: async () => {
-      if (closed) {
-        return;
-      }
-      closed = true;
-      await client.close();
-    },
-  };
 }
 
 let currentApp: TestApp | null = null;
@@ -152,18 +154,26 @@ async function handleMessage(msg: IpcRequest): Promise<void> {
       const username = msg.adminUsername ?? DEFAULT_ADMIN_USERNAME;
       const fullName = msg.adminFullName ?? DEFAULT_ADMIN_FULL_NAME;
 
-      const testDb = await openSnapshotDb(baseDump);
-      const testApp = await createTestApp({
-        port,
-        testDb,
-        env: {
-          APP_ORIGIN: webOrigin,
-          LOGIN_RATE_LIMIT_PER_MIN: '0',
-        },
-        logger: SILENT_LOGGER,
-      });
-
+      let testDb: TestDb | undefined;
+      let testApp: TestApp | undefined;
       try {
+        testDb = await openSnapshotDb(baseDump);
+        testApp = await createTestApp({
+          port,
+          testDb,
+          drainInFlightTimeoutMs: DRAIN_IN_FLIGHT_TIMEOUT_MS,
+          env: {
+            APP_ORIGIN: webOrigin,
+            LOGIN_RATE_LIMIT_PER_MIN: '0',
+          },
+          logger: SILENT_LOGGER,
+        });
+
+        const address = testApp.app.getHttpServer().address();
+        if (!address || typeof address === 'string' || address.port !== port) {
+          throw new Error(`API server bound to unexpected port (expected ${port})`);
+        }
+
         const created = await createAdminUser(testApp.db, testApp.app.get(AuditService), {
           username,
           fullName,
@@ -176,7 +186,11 @@ async function handleMessage(msg: IpcRequest): Promise<void> {
           tempPassword: created.tempPassword,
         });
       } catch (err) {
-        await testApp.close();
+        if (testApp) {
+          await testApp.close().catch(() => undefined);
+        } else if (testDb) {
+          await testDb.close().catch(() => undefined);
+        }
         throw err;
       }
       return;

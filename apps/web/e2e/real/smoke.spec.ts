@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import type { APIResponse } from '@playwright/test';
 import type {
   AuditLogDto,
@@ -7,6 +8,7 @@ import type {
   RoleDto,
   SlaLevelDto,
   SystemSettingsResponse,
+  WorkCalendarDto,
 } from '@vpm/shared';
 import {
   expectNoHorizontalScroll,
@@ -22,10 +24,22 @@ async function readErrorCode(res: { json(): Promise<unknown> }): Promise<string 
   return typeof body.code === 'string' ? body.code : undefined;
 }
 
+function safeTransportReason(err: unknown): string {
+  if (err instanceof Error) {
+    const firstLine = err.message.split(/\r?\n/, 1)[0] ?? '';
+    const match =
+      /\b(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|ENOTFOUND|ERR_[A-Z0-9_]+|Timeout \d+ms exceeded)\b/.exec(
+        firstLine,
+      );
+    if (match?.[1]) {
+      return match[1];
+    }
+  }
+  return 'network request error';
+}
+
 function sanitizeRequestError(label: string, err: unknown): Error {
-  const firstLine =
-    err instanceof Error ? (err.message.split(/\r?\n/, 1)[0] ?? 'request error') : 'request error';
-  return new Error(`${label} failed: ${firstLine}`);
+  return new Error(`${label} failed: ${safeTransportReason(err)}`);
 }
 
 async function safeRequest(fn: () => Promise<APIResponse>, label: string): Promise<APIResponse> {
@@ -34,6 +48,50 @@ async function safeRequest(fn: () => Promise<APIResponse>, label: string): Promi
   } catch (err) {
     throw sanitizeRequestError(label, err);
   }
+}
+
+function assertBaselineAdminAudit(auditPage: Page<AuditLogDto>, adminUserId: number): void {
+  const createAdminRows = auditPage.items.filter(
+    (row) => row.source === 'SYSTEM' && row.entity === 'user' && row.user_id === null,
+  );
+  const loginOkRows = auditPage.items.filter(
+    (row) =>
+      row.source === 'WEB' &&
+      row.entity === 'auth' &&
+      row.field === 'LOGIN_OK' &&
+      row.user_id === adminUserId,
+  );
+  const passwordChangeRows = auditPage.items.filter(
+    (row) =>
+      row.source === 'WEB' &&
+      row.entity === 'user' &&
+      row.user_id === adminUserId &&
+      (row.field === 'password_hash' || row.field === 'must_change_password'),
+  );
+
+  expect(
+    createAdminRows.some((row) => row.field === 'username' && row.new_value === 'admin'),
+    'expected SYSTEM audit row for ADMIN creation',
+  ).toBe(true);
+  expect(loginOkRows.length, 'expected exactly one WEB LOGIN_OK audit row').toBe(1);
+  expect(
+    passwordChangeRows.some(
+      (row) =>
+        row.field === 'must_change_password' &&
+        row.old_value === 'true' &&
+        row.new_value === 'false',
+    ),
+    'expected WEB audit row for must_change_password transition',
+  ).toBe(true);
+  expect(
+    passwordChangeRows.some(
+      (row) => row.field === 'password_hash' && row.old_value === '***' && row.new_value === '***',
+    ),
+    'expected masked WEB audit row for password_hash change',
+  ).toBe(true);
+  expect(createAdminRows.length + loginOkRows.length + passwordChangeRows.length).toBe(
+    auditPage.total,
+  );
 }
 
 test.describe('Real API E2E infrastructure smoke suite', () => {
@@ -45,14 +103,20 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
     await page.goto('/dang-nhap');
 
     // 1. Proxy forwards GET /api/v1/health to NestJS + PGlite.
-    const healthRes = await page.request.get('/api/v1/health');
+    const healthRes = await safeRequest(
+      () => page.request.get('/api/v1/health', { maxRedirects: 0 }),
+      'GET /api/v1/health',
+    );
     expect(healthRes.status()).toBe(200);
     expect(healthRes.headers()['content-type'] ?? '').toContain('application/json');
     const healthBody = (await healthRes.json()) as { status: string; db: string };
     expect(healthBody).toEqual({ status: 'ok', db: 'ok' });
 
     // 2. Unauthenticated GET /api/v1/me returns 401.
-    const unauthMeRes = await page.request.get('/api/v1/me');
+    const unauthMeRes = await safeRequest(
+      () => page.request.get('/api/v1/me', { maxRedirects: 0 }),
+      'GET /api/v1/me (unauthenticated)',
+    );
     expect(unauthMeRes.status()).toBe(401);
     expect(await readErrorCode(unauthMeRes)).toBe('UNAUTHENTICATED');
 
@@ -64,6 +128,7 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
           headers: { Origin: WEB_ORIGIN },
           data: adminCredentials,
           failOnStatusCode: false,
+          maxRedirects: 0,
         }),
       'POST /api/v1/auth/login',
     );
@@ -72,6 +137,7 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
     expect(loginBody.user.username).toBe(adminCredentials.username);
     expect(loginBody.user.must_change_password).toBe(true);
 
+    const nextPassword = `VpmSmoke!${randomBytes(12).toString('hex')}`;
     const changePwdRes = await safeRequest(
       () =>
         page.context().request.fetch(`${WEB_ORIGIN}/api/v1/auth/password`, {
@@ -82,9 +148,10 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
           },
           data: {
             current_password: adminCredentials.password,
-            new_password: 'VpmSmokeNewPassword!2026',
+            new_password: nextPassword,
           },
           failOnStatusCode: false,
+          maxRedirects: 0,
         }),
       'POST /api/v1/auth/password',
     );
@@ -107,35 +174,48 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
     expect(browserMe.mustChange).toBe(false);
     expect(browserMe.csrfLen).toBeGreaterThan(0);
 
-    // Fetch fresh MeDto to construct RealSession for apiCall CSRF/Origin checks.
-    const meRes = await page.context().request.get(`${WEB_ORIGIN}/api/v1/me`);
+    // Fetch fresh MeDto via safeRequest to construct RealSession for apiCall CSRF/Origin checks.
+    const meRes = await safeRequest(
+      () =>
+        page.context().request.fetch(`${WEB_ORIGIN}/api/v1/me`, {
+          method: 'GET',
+          failOnStatusCode: false,
+          maxRedirects: 0,
+        }),
+      'GET /api/v1/me',
+    );
     expect(meRes.status()).toBe(200);
     const me = (await meRes.json()) as MeDto;
     const session = { context: page.context(), me };
 
-    // 5. Wrong Origin, missing CSRF, and wrong CSRF all fail with 403 CSRF_INVALID.
+    // 5. Wrong Origin, missing CSRF, and wrong CSRF all fail with 403 CSRF_INVALID and do not mutate data.
     const badOriginRes = await apiCall(session, 'PUT', '/settings', {
-      data: { bam_don_threshold_seconds: 95 },
+      data: { bam_don_threshold_seconds: 111 },
       origin: 'http://evil.invalid',
     });
     expect(badOriginRes.status()).toBe(403);
     expect(await readErrorCode(badOriginRes)).toBe('CSRF_INVALID');
 
     const missingCsrfRes = await apiCall(session, 'PUT', '/settings', {
-      data: { bam_don_threshold_seconds: 95 },
+      data: { bam_don_threshold_seconds: 112 },
       csrf: null,
     });
     expect(missingCsrfRes.status()).toBe(403);
     expect(await readErrorCode(missingCsrfRes)).toBe('CSRF_INVALID');
 
     const wrongCsrfRes = await apiCall(session, 'PUT', '/settings', {
-      data: { bam_don_threshold_seconds: 95 },
+      data: { bam_don_threshold_seconds: 113 },
       csrf: 'invalid-csrf-token-value',
     });
     expect(wrongCsrfRes.status()).toBe(403);
     expect(await readErrorCode(wrongCsrfRes)).toBe('CSRF_INVALID');
 
-    // 6. Valid write succeeds and read-back reflects the persisted change.
+    const unchangedRes = await apiCall(session, 'GET', '/settings');
+    expect(unchangedRes.status()).toBe(200);
+    const unchangedSettings = (await unchangedRes.json()) as SystemSettingsResponse;
+    expect(unchangedSettings.bam_don_threshold_seconds.value).toBe(60);
+
+    // 6. Valid write with a distinct value succeeds and read-back reflects the persisted change.
     const validWriteRes = await apiCall(session, 'PUT', '/settings', {
       data: { bam_don_threshold_seconds: 95 },
     });
@@ -186,13 +266,16 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
     expect(mockRequests).toEqual([]);
   });
 
-  test.describe('isolation across consecutive tests on the same preview and API process', () => {
+  test.describe
+    .serial('isolation across consecutive tests on the same preview and API process', () => {
     let priorSessionCookie: string | null = null;
     let firstTestOrigin: string | null = null;
+    let testAMarkerVerified = false;
 
     test.afterAll(() => {
       priorSessionCookie = null;
       firstTestOrigin = null;
+      testAMarkerVerified = false;
     });
 
     test('test A mutates seeded catalog and settings and writes recognizable audit entries', async ({
@@ -253,6 +336,7 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
             row.new_value === '123',
         ),
       ).toBe(true);
+      testAMarkerVerified = true;
     });
 
     test('test B has clean DB with all default seeds, no test A audit markers, and rejects test A session cookie', async ({
@@ -264,30 +348,31 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
       await page.goto('/dang-nhap');
       const currentOrigin = new URL(page.url()).origin;
       expect(currentOrigin).toBe(WEB_ORIGIN);
-      if (firstTestOrigin !== null) {
-        expect(currentOrigin).toBe(firstTestOrigin);
-      }
+      expect(firstTestOrigin, 'test A must establish the shared web origin').toBe(WEB_ORIGIN);
+      expect(currentOrigin).toBe(firstTestOrigin);
+      expect(testAMarkerVerified, 'test A must have written recognizable audit markers').toBe(true);
+      expect(priorSessionCookie, 'test A must provide a prior session cookie').not.toBeNull();
 
       // Old cookie from test A must be rejected with 401.
-      if (priorSessionCookie !== null) {
-        const probeCtx = await browser.newContext();
-        try {
-          const oldCookieRes = await safeRequest(
-            () =>
-              probeCtx.request.fetch(`${WEB_ORIGIN}/api/v1/me`, {
-                method: 'GET',
-                headers: { Cookie: `vpm_session=${priorSessionCookie}` },
-                failOnStatusCode: false,
-              }),
-            'GET /api/v1/me (prior session cookie)',
-          );
-          expect(oldCookieRes.status()).toBe(401);
-        } finally {
-          await probeCtx.close();
-        }
+      const probeCtx = await browser.newContext();
+      try {
+        const oldCookieRes = await safeRequest(
+          () =>
+            probeCtx.request.fetch(`${WEB_ORIGIN}/api/v1/me`, {
+              method: 'GET',
+              headers: { Cookie: `vpm_session=${priorSessionCookie}` },
+              failOnStatusCode: false,
+              maxRedirects: 0,
+            }),
+          'GET /api/v1/me (prior session cookie)',
+        );
+        expect(oldCookieRes.status()).toBe(401);
+        expect(await readErrorCode(oldCookieRes)).toBe('UNAUTHENTICATED');
+      } finally {
+        await probeCtx.close();
       }
 
-      // Verify seeded roles (0004), catalog (0006 & 0011), SLA levels (0009), and default settings.
+      // Verify seeded roles (0004).
       const rolesRes = await apiCall(adminSession, 'GET', '/roles');
       expect(rolesRes.status()).toBe(200);
       const roles = (await rolesRes.json()) as RoleDto[];
@@ -295,11 +380,49 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
         expect.arrayContaining(['ADMIN', 'COORD', 'TEAM_LEAD', 'ENG', 'CUSTOMER_SIGNER']),
       );
 
+      // Verify all seeded catalog groups from 0006 and 0011.
       const statusCatalogRes = await apiCall(adminSession, 'GET', '/catalog/EQUIPMENT_STATUS');
       expect(statusCatalogRes.status()).toBe(200);
       const statusItems = (await statusCatalogRes.json()) as CatalogItemDto[];
-      const inUse = statusItems.find((item) => item.code === 'IN_USE');
-      expect(inUse?.label_vi).toBe('Đang sử dụng');
+      expect(statusItems.find((item) => item.code === 'IN_USE')?.label_vi).toBe('Đang sử dụng');
+      expect(statusItems.map((i) => i.code)).toEqual(
+        expect.arrayContaining([
+          'IN_USE',
+          'TO_BE_INSTALLED',
+          'SUSPENDED_SERVICE',
+          'SCRAPPED',
+          'RETURNED_BACK',
+          'DEMO',
+          'PILOT',
+          'TEST',
+        ]),
+      );
+
+      const serviceStatusRes = await apiCall(adminSession, 'GET', '/catalog/SERVICE_STATUS');
+      expect(serviceStatusRes.status()).toBe(200);
+      const serviceStatusItems = (await serviceStatusRes.json()) as CatalogItemDto[];
+      expect(serviceStatusItems.map((i) => i.code)).toEqual(
+        expect.arrayContaining(['IN_SERVICE', 'OUT_OF_SERVICE']),
+      );
+
+      const branchTypeRes = await apiCall(adminSession, 'GET', '/catalog/BRANCH_TYPE');
+      expect(branchTypeRes.status()).toBe(200);
+      const branchTypeItems = (await branchTypeRes.json()) as CatalogItemDto[];
+      expect(branchTypeItems.map((i) => i.code)).toEqual(
+        expect.arrayContaining(['ONSITE', 'OFFSITE', 'TEST']),
+      );
+
+      const genderRes = await apiCall(adminSession, 'GET', '/catalog/GENDER');
+      expect(genderRes.status()).toBe(200);
+      const genderItems = (await genderRes.json()) as CatalogItemDto[];
+      expect(genderItems.map((i) => i.code)).toEqual(expect.arrayContaining(['MALE', 'FEMALE']));
+
+      const osRes = await apiCall(adminSession, 'GET', '/catalog/OS');
+      expect(osRes.status()).toBe(200);
+      const osItems = (await osRes.json()) as CatalogItemDto[];
+      expect(osItems.map((i) => i.code)).toEqual(
+        expect.arrayContaining(['WIN_XP', 'WIN_2000', 'WIN_NT', 'WIN_XPE', 'WIN_7', 'WIN_10']),
+      );
 
       const lineCatalogRes = await apiCall(adminSession, 'GET', '/catalog/EQUIPMENT_LINE');
       expect(lineCatalogRes.status()).toBe(200);
@@ -308,6 +431,15 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
         expect.arrayContaining(['VTM', 'CDM', 'CRS', 'ATM', 'EKYC']),
       );
 
+      const typeCatalogRes = await apiCall(adminSession, 'GET', '/catalog/EQUIPMENT_TYPE');
+      expect(typeCatalogRes.status()).toBe(200);
+      const typeItems = (await typeCatalogRes.json()) as CatalogItemDto[];
+      expect(typeItems.length).toBeGreaterThanOrEqual(22);
+      expect(typeItems.find((i) => i.code === 'CDMP5500')?.parent_code).toBe('CDM');
+      expect(typeItems.find((i) => i.code === 'I60XL')?.parent_code).toBe('VTM');
+      expect(typeItems.find((i) => i.code === 'S005')?.parent_code).toBe('EKYC');
+
+      // Verify seeded SLA levels and default work calendar (0009).
       const slaRes = await apiCall(adminSession, 'GET', '/sla/levels');
       expect(slaRes.status()).toBe(200);
       const slaLevels = (await slaRes.json()) as SlaLevelDto[];
@@ -320,12 +452,28 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
         ]),
       );
 
+      const calendarsRes = await apiCall(adminSession, 'GET', '/sla/calendars');
+      expect(calendarsRes.status()).toBe(200);
+      const calendars = (await calendarsRes.json()) as WorkCalendarDto[];
+      const defaultCalendar = calendars.find(
+        (c) => c.customer_id === null && c.station_id === null,
+      );
+      expect(defaultCalendar).toBeDefined();
+      expect(defaultCalendar?.weekday_start).toBe('08:30');
+      expect(defaultCalendar?.weekday_end).toBe('18:00');
+      expect(defaultCalendar?.saturday_start).toBe('08:30');
+      expect(defaultCalendar?.saturday_end).toBe('12:00');
+      expect(defaultCalendar?.sunday_start).toBeNull();
+      expect(defaultCalendar?.sunday_end).toBeNull();
+      expect(defaultCalendar?.timezone).toBe('+07:00');
+      expect(defaultCalendar?.version).toBe(1);
+
       const settingsRes = await apiCall(adminSession, 'GET', '/settings');
       expect(settingsRes.status()).toBe(200);
       const settings = (await settingsRes.json()) as SystemSettingsResponse;
       expect(settings.bam_don_threshold_seconds.value).toBe(60);
 
-      // Verify audit_log has no test A markers and only baseline ADMIN creation & login/password rows.
+      // Verify audit_log has no test A markers and only baseline ADMIN creation, LOGIN_OK, and password change rows.
       const auditRes = await apiCall(adminSession, 'GET', '/audit?page=1&page_size=200');
       expect(auditRes.status()).toBe(200);
       const auditPage = (await auditRes.json()) as Page<AuditLogDto>;
@@ -333,17 +481,11 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
       expect(auditPage.items.some((row) => row.entity === 'catalog')).toBe(false);
       expect(auditPage.items.some((row) => row.entity === 'system_setting')).toBe(false);
 
-      const adminCreateRows = auditPage.items.filter(
-        (row) => row.source === 'SYSTEM' && row.entity === 'user',
-      );
-      const authActionRows = auditPage.items.filter((row) => row.source === 'WEB');
-      expect(adminCreateRows.length).toBeGreaterThan(0);
-      expect(authActionRows.length).toBeGreaterThan(0);
-      expect(adminCreateRows.length + authActionRows.length).toBe(auditPage.total);
+      assertBaselineAdminAudit(auditPage, adminSession.me.id);
     });
   });
 
-  test('standalone test starts with fresh seeds and distinguishes ADMIN creation vs login audit logs', async ({
+  test('standalone test starts with fresh seeds and distinguishes ADMIN creation vs login and password-change audit logs', async ({
     adminSession,
     apiCall,
   }) => {
@@ -351,75 +493,94 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
     expect(auditRes.status()).toBe(200);
     const auditPage = (await auditRes.json()) as Page<AuditLogDto>;
 
-    const createAdminLogs = auditPage.items.filter(
-      (row) => row.source === 'SYSTEM' && row.entity === 'user' && row.user_id === null,
-    );
-    const webSessionLogs = auditPage.items.filter(
-      (row) =>
-        row.source === 'WEB' &&
-        row.user_id === adminSession.me.id &&
-        (row.entity === 'auth' || row.entity === 'user'),
-    );
-
-    expect(createAdminLogs.length).toBeGreaterThan(0);
-    expect(webSessionLogs.length).toBeGreaterThan(0);
-    expect(createAdminLogs.length + webSessionLogs.length).toBe(auditPage.total);
+    assertBaselineAdminAudit(auditPage, adminSession.me.id);
   });
 
-  test('setLoginRateLimit enables 429 on the same proxy port without restarting servers', async ({
-    page,
-    adminCredentials,
-    setLoginRateLimit,
-  }) => {
-    await page.goto('/dang-nhap');
-    const originBefore = new URL(page.url()).origin;
-    expect(originBefore).toBe(WEB_ORIGIN);
+  test.describe
+    .serial('login rate limit configuration and automatic reset on the same proxy port', () => {
+    let rateLimitTriggered = false;
 
-    await setLoginRateLimit(2);
-
-    // Proxy port remains unchanged and healthy.
-    const healthRes = await page.request.get(`${WEB_ORIGIN}/api/v1/health`);
-    expect(healthRes.status()).toBe(200);
-    expect(await healthRes.json()).toEqual({ status: 'ok', db: 'ok' });
-
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const res = await page.context().request.fetch(`${WEB_ORIGIN}/api/v1/auth/login`, {
-        method: 'POST',
-        headers: { Origin: WEB_ORIGIN },
-        data: { username: adminCredentials.username, password: 'wrong-password-for-429-test' },
-        failOnStatusCode: false,
-      });
-      expect(res.status()).toBe(401);
-      expect(await readErrorCode(res)).toBe('INVALID_CREDENTIALS');
-    }
-
-    const rateLimitedRes = await page.context().request.fetch(`${WEB_ORIGIN}/api/v1/auth/login`, {
-      method: 'POST',
-      headers: { Origin: WEB_ORIGIN },
-      data: { username: adminCredentials.username, password: 'wrong-password-for-429-test' },
-      failOnStatusCode: false,
+    test.afterAll(() => {
+      rateLimitTriggered = false;
     });
-    expect(rateLimitedRes.status()).toBe(429);
-    expect(await readErrorCode(rateLimitedRes)).toBe('RATE_LIMITED');
-  });
 
-  test('login rate limit resets back to 0 on the next test on the same proxy port', async ({
-    page,
-    adminCredentials,
-  }) => {
-    await page.goto('/dang-nhap');
-    expect(new URL(page.url()).origin).toBe(WEB_ORIGIN);
+    test('setLoginRateLimit enables 429 on the same proxy port without restarting servers', async ({
+      page,
+      adminCredentials,
+      setLoginRateLimit,
+    }) => {
+      await page.goto('/dang-nhap');
+      const originBefore = new URL(page.url()).origin;
+      expect(originBefore).toBe(WEB_ORIGIN);
 
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const res = await page.context().request.fetch(`${WEB_ORIGIN}/api/v1/auth/login`, {
-        method: 'POST',
-        headers: { Origin: WEB_ORIGIN },
-        data: { username: adminCredentials.username, password: 'wrong-password-after-reset' },
-        failOnStatusCode: false,
-      });
-      expect(res.status()).toBe(401);
-      expect(await readErrorCode(res)).toBe('INVALID_CREDENTIALS');
-    }
+      await setLoginRateLimit(2);
+
+      // Proxy port remains unchanged and healthy.
+      const healthRes = await safeRequest(
+        () => page.request.get(`${WEB_ORIGIN}/api/v1/health`, { maxRedirects: 0 }),
+        'GET /api/v1/health',
+      );
+      expect(healthRes.status()).toBe(200);
+      expect(await healthRes.json()).toEqual({ status: 'ok', db: 'ok' });
+
+      const badPassword = `wrong-${randomBytes(8).toString('hex')}`;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const res = await safeRequest(
+          () =>
+            page.context().request.fetch(`${WEB_ORIGIN}/api/v1/auth/login`, {
+              method: 'POST',
+              headers: { Origin: WEB_ORIGIN },
+              data: { username: adminCredentials.username, password: badPassword },
+              failOnStatusCode: false,
+              maxRedirects: 0,
+            }),
+          'POST /api/v1/auth/login (rate limit warm-up)',
+        );
+        expect(res.status()).toBe(401);
+        expect(await readErrorCode(res)).toBe('INVALID_CREDENTIALS');
+      }
+
+      const rateLimitedRes = await safeRequest(
+        () =>
+          page.context().request.fetch(`${WEB_ORIGIN}/api/v1/auth/login`, {
+            method: 'POST',
+            headers: { Origin: WEB_ORIGIN },
+            data: { username: adminCredentials.username, password: badPassword },
+            failOnStatusCode: false,
+            maxRedirects: 0,
+          }),
+        'POST /api/v1/auth/login (expect 429)',
+      );
+      expect(rateLimitedRes.status()).toBe(429);
+      expect(await readErrorCode(rateLimitedRes)).toBe('RATE_LIMITED');
+      rateLimitTriggered = true;
+    });
+
+    test('login rate limit resets back to 0 on the next test on the same proxy port', async ({
+      page,
+      adminCredentials,
+    }) => {
+      expect(rateLimitTriggered, 'prior test must have triggered 429 first').toBe(true);
+      await page.goto('/dang-nhap');
+      expect(new URL(page.url()).origin).toBe(WEB_ORIGIN);
+
+      const badPassword = `wrong-${randomBytes(8).toString('hex')}`;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const res = await safeRequest(
+          () =>
+            page.context().request.fetch(`${WEB_ORIGIN}/api/v1/auth/login`, {
+              method: 'POST',
+              headers: { Origin: WEB_ORIGIN },
+              data: { username: adminCredentials.username, password: badPassword },
+              failOnStatusCode: false,
+              maxRedirects: 0,
+            }),
+          'POST /api/v1/auth/login (after reset)',
+        );
+        expect(res.status()).toBe(401);
+        expect(await readErrorCode(res)).toBe('INVALID_CREDENTIALS');
+      }
+    });
   });
 
   test('expectNoOverflowInPageAndDialogs catches dialog horizontal overflow while root does not overflow, and checks touch targets with 0.01px rounding', async ({
@@ -465,15 +626,9 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
     // Old helper only checks documentElement, so it passes even though the dialog overflows.
     await expectNoHorizontalScroll(page);
 
-    // New helper MUST fail when the open dialog overflows horizontally.
-    let overflowCaught = false;
-    try {
-      await expectNoOverflowInPageAndDialogs(page);
-    } catch {
-      overflowCaught = true;
-    }
-    expect(overflowCaught, 'expectNoOverflowInPageAndDialogs must fail on overflowing dialog').toBe(
-      true,
+    // New helper MUST fail specifically with a dialog overflow error.
+    await expect(expectNoOverflowInPageAndDialogs(page)).rejects.toThrow(
+      /dialog.*(?:scrollWidth|exceeds container)/i,
     );
 
     // Render a properly fitting dialog with touch targets after opening.
@@ -519,12 +674,8 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
     await expectTouchTarget(page.getByTestId('ok-btn'));
     await expectTouchTarget(page.getByTestId('subpixel-btn'));
 
-    let smallCaught = false;
-    try {
-      await expectTouchTarget(page.getByTestId('small-btn'));
-    } catch {
-      smallCaught = true;
-    }
-    expect(smallCaught, 'expectTouchTarget must reject a 40x40px control').toBe(true);
+    await expect(expectTouchTarget(page.getByTestId('small-btn'))).rejects.toThrow(
+      /width 40 < 48/i,
+    );
   });
 });

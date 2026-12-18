@@ -17,6 +17,11 @@ export const WEB_ORIGIN = `http://127.0.0.1:${WEB_PORT}`;
 export const API_ORIGIN = `http://127.0.0.1:${API_PORT}`;
 
 const WRITE_METHODS = new Set<HttpMethod>(['POST', 'PUT', 'PATCH', 'DELETE']);
+const ANSI_ESCAPE_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[a-zA-Z]`, 'g');
+const API_BOOT_TIMEOUT_MS = 30_000;
+const API_IPC_TIMEOUT_MS = 30_000;
+const PREVIEW_BIND_TIMEOUT_MS = 20_000;
+const PREVIEW_PROBE_TIMEOUT_MS = 3_000;
 
 type PlaywrightFetchOptions = NonNullable<Parameters<APIRequestContext['fetch']>[1]>;
 
@@ -76,6 +81,7 @@ function buildCleanEnv(overrides: Record<string, string>): NodeJS.ProcessEnv {
   delete env['MIGRATIONS_DIR'];
   delete env['APP_ORIGIN'];
   delete env['VPM_API_TARGET'];
+  delete env['VPM_DISABLE_DOTENV'];
   return { ...env, ...overrides };
 }
 
@@ -203,9 +209,27 @@ async function startRealApiProcess(apiRoot: string): Promise<RealApiController> 
     }
     const id = nextId++;
     return new Promise<ServerIpcMessage>((resolve, reject) => {
-      pending.set(id, { resolve, reject });
+      const timer = setTimeout(() => {
+        if (pending.delete(id)) {
+          reject(
+            new Error(`Timed out waiting for web-server IPC reply (${String(payload['type'])})`),
+          );
+        }
+      }, API_IPC_TIMEOUT_MS);
+
+      pending.set(id, {
+        resolve: (msg) => {
+          clearTimeout(timer);
+          resolve(msg);
+        },
+        reject: (err) => {
+          clearTimeout(timer);
+          reject(err);
+        },
+      });
       child.send({ id, ...payload }, (err) => {
         if (err) {
+          clearTimeout(timer);
           pending.delete(id);
           reject(new Error(`Failed to send IPC message to web-server: ${err.message}`));
         }
@@ -214,7 +238,25 @@ async function startRealApiProcess(apiRoot: string): Promise<RealApiController> 
   };
 
   try {
-    await bootPromise;
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(
+          new Error(
+            `Timed out waiting for real API web-server boot after ${API_BOOT_TIMEOUT_MS}ms`,
+          ),
+        );
+      }, API_BOOT_TIMEOUT_MS);
+      bootPromise.then(
+        () => {
+          clearTimeout(timer);
+          resolve();
+        },
+        (err: unknown) => {
+          clearTimeout(timer);
+          reject(err instanceof Error ? err : new Error('Real API web-server boot failed'));
+        },
+      );
+    });
   } catch (err) {
     await stopChildProcess(child);
     throw err;
@@ -264,45 +306,128 @@ async function startVitePreviewProcess(webRoot: string): Promise<ChildProcess> {
   const viteBin = path.resolve(webRoot, 'node_modules/vite/bin/vite.js');
   const child = spawn(
     process.execPath,
-    [viteBin, 'preview', '--host', '127.0.0.1', '--port', String(WEB_PORT), '--strictPort'],
+    [
+      viteBin,
+      'preview',
+      '--mode',
+      'e2e-real',
+      '--host',
+      '127.0.0.1',
+      '--port',
+      String(WEB_PORT),
+      '--strictPort',
+    ],
     {
       cwd: webRoot,
       env: buildCleanEnv({
         VPM_API_TARGET: API_ORIGIN,
+        VPM_DISABLE_DOTENV: '1',
       }),
-      stdio: 'ignore',
+      stdio: ['ignore', 'pipe', 'pipe'],
     },
   );
 
   let exited = false;
   let exitReason = '';
+  let bound = false;
+  let stdoutBuffer = '';
+
+  const expectedBoundUrl = `${WEB_ORIGIN}/`;
+  let onBoundResolve: (() => void) | null = null;
+  let onBoundReject: ((err: Error) => void) | null = null;
+  const boundPromise = new Promise<void>((resolve, reject) => {
+    onBoundResolve = resolve;
+    onBoundReject = reject;
+  });
+
+  const settleBoundReject = (err: Error): void => {
+    if (onBoundReject) {
+      const fn = onBoundReject;
+      onBoundResolve = null;
+      onBoundReject = null;
+      fn(err);
+    }
+  };
+
+  child.stdout?.setEncoding('utf8');
+  child.stdout?.on('data', (chunk: string) => {
+    if (bound) {
+      return;
+    }
+    stdoutBuffer += chunk.replace(ANSI_ESCAPE_RE, '');
+    if (stdoutBuffer.length > 8_192) {
+      stdoutBuffer = stdoutBuffer.slice(-4_096);
+    }
+    if (stdoutBuffer.includes(expectedBoundUrl) || stdoutBuffer.includes(WEB_ORIGIN)) {
+      bound = true;
+      stdoutBuffer = '';
+      if (onBoundResolve) {
+        const fn = onBoundResolve;
+        onBoundResolve = null;
+        onBoundReject = null;
+        fn();
+      }
+    }
+  });
+  // Drain stderr continuously so the child never blocks on a full pipe buffer.
+  child.stderr?.resume();
+
   child.once('exit', (code, signal) => {
     exited = true;
     exitReason = `code=${code}, signal=${signal}`;
+    settleBoundReject(
+      new Error(`Vite preview exited before binding ${WEB_ORIGIN} (${exitReason})`),
+    );
   });
   child.once('error', (err) => {
     exited = true;
     exitReason = err.message;
+    settleBoundReject(new Error(`Vite preview spawn failed: ${err.message}`));
   });
 
-  const deadline = Date.now() + 20_000;
-  while (Date.now() < deadline) {
-    if (exited) {
-      throw new Error(`Vite preview exited before ready (${exitReason})`);
-    }
-    try {
-      const res = await fetch(`${WEB_ORIGIN}/`);
-      if (res.ok) {
-        return child;
-      }
-    } catch {
-      // Server not listening yet.
-    }
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error(`Timed out waiting for Vite preview to bind ${WEB_ORIGIN}`));
+      }, PREVIEW_BIND_TIMEOUT_MS);
+      boundPromise.then(
+        () => {
+          clearTimeout(timer);
+          resolve();
+        },
+        (err: unknown) => {
+          clearTimeout(timer);
+          reject(
+            err instanceof Error ? err : new Error(`Vite preview failed to bind ${WEB_ORIGIN}`),
+          );
+        },
+      );
+    });
 
-  await stopChildProcess(child);
-  throw new Error(`Timed out waiting for Vite preview on ${WEB_ORIGIN}`);
+    const probeDeadline = Date.now() + 5_000;
+    while (Date.now() < probeDeadline) {
+      if (exited) {
+        throw new Error(`Vite preview exited after binding ${WEB_ORIGIN} (${exitReason})`);
+      }
+      try {
+        const res = await fetch(expectedBoundUrl, {
+          redirect: 'manual',
+          signal: AbortSignal.timeout(PREVIEW_PROBE_TIMEOUT_MS),
+        });
+        if (res.ok && !exited) {
+          return child;
+        }
+      } catch {
+        // Retry briefly until socket accepts connections.
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+
+    throw new Error(`Vite preview bound ${WEB_ORIGIN} but did not answer healthy HTTP probe`);
+  } catch (err) {
+    await stopChildProcess(child);
+    throw err;
+  }
 }
 
 function resolveApiUrl(apiPath: string): URL {
@@ -321,10 +446,22 @@ function resolveApiUrl(apiPath: string): URL {
   return url;
 }
 
+function safeTransportReason(err: unknown): string {
+  if (err instanceof Error) {
+    const firstLine = err.message.split(/\r?\n/, 1)[0] ?? '';
+    const match =
+      /\b(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|ENOTFOUND|ERR_[A-Z0-9_]+|Timeout \d+ms exceeded)\b/.exec(
+        firstLine,
+      );
+    if (match?.[1]) {
+      return match[1];
+    }
+  }
+  return 'network request error';
+}
+
 function sanitizeFetchError(method: string, pathname: string, err: unknown): Error {
-  const firstLine =
-    err instanceof Error ? (err.message.split(/\r?\n/, 1)[0] ?? 'request error') : 'request error';
-  return new Error(`API ${method} ${pathname} failed: ${firstLine}`);
+  return new Error(`API ${method} ${pathname} failed: ${safeTransportReason(err)}`);
 }
 
 async function safeRequestFetch(
@@ -376,6 +513,7 @@ async function performApiCall(
     method,
     headers,
     failOnStatusCode: false,
+    maxRedirects: 0,
   };
   if (options?.data !== undefined) {
     fetchOpts.data = options.data;
@@ -443,6 +581,7 @@ export const test = base.extend<RealTestFixtures, RealWorkerFixtures>({
           password: _resetRealApi.tempPassword,
         },
         failOnStatusCode: false,
+        maxRedirects: 0,
       },
     );
     expect(loginRes.status(), 'ADMIN login failed in adminSession fixture').toBe(200);
@@ -464,6 +603,7 @@ export const test = base.extend<RealTestFixtures, RealWorkerFixtures>({
           new_password: newPassword,
         },
         failOnStatusCode: false,
+        maxRedirects: 0,
       },
     );
     expect(changeRes.status(), 'ADMIN password change failed in adminSession fixture').toBe(204);
@@ -471,6 +611,7 @@ export const test = base.extend<RealTestFixtures, RealWorkerFixtures>({
     const meRes = await safeRequestFetch(context.request, `${WEB_ORIGIN}/api/v1/me`, '/api/v1/me', {
       method: 'GET',
       failOnStatusCode: false,
+      maxRedirects: 0,
     });
     expect(meRes.status(), 'GET /me failed after ADMIN password change').toBe(200);
     const me = (await meRes.json()) as MeDto;

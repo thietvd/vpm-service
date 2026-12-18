@@ -1,5 +1,6 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
 import react from '@vitejs/plugin-react';
 import { defaultClientConditions, defineConfig, type Plugin } from 'vite';
@@ -104,8 +105,16 @@ export function publicDemoPlugin(rootDir: string, customDemoDir?: string): Plugi
   };
 }
 
+function createProxyAgent(target: string): http.Agent | https.Agent {
+  const protocol = new URL(target).protocol;
+  return protocol === 'https:'
+    ? new https.Agent({ keepAlive: false })
+    : new http.Agent({ keepAlive: false });
+}
+
 export default defineConfig(({ mode }) => {
   const isDemo = mode === 'demo';
+  const disableDotEnv = mode === 'e2e-real' || process.env.VPM_DISABLE_DOTENV === '1';
   const apiTarget = process.env.VPM_API_TARGET?.trim() || 'http://127.0.0.1:3000';
   const apiProxy = isDemo
     ? undefined
@@ -113,11 +122,12 @@ export default defineConfig(({ mode }) => {
         '/api': {
           target: apiTarget,
           changeOrigin: false,
-          agent: new http.Agent({ keepAlive: false }),
+          agent: createProxyAgent(apiTarget),
         },
       };
 
   return {
+    ...(disableDotEnv ? { envDir: false } : {}),
     plugins: [
       react(),
       blockDirectPublicDemoMiddleware(),
