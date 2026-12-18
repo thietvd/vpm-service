@@ -324,13 +324,13 @@ export class EquipmentImportService {
       );
     }
     return this.callerVerification.runAdminTx(this.db, async (tx) => {
-      await tx.execute(sql`SET LOCAL lock_timeout = '5s'`);
-      await tx.execute(sql`SET LOCAL statement_timeout = '120s'`);
       const verified = await this.callerVerification.verifyWriterInTx(
         tx,
         caller,
         'equipment.manage',
       );
+      await tx.execute(sql`SET LOCAL lock_timeout = '5s'`);
+      await tx.execute(sql`SET LOCAL statement_timeout = '120s'`);
       return fn(tx, verified);
     });
   }
