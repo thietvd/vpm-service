@@ -187,6 +187,15 @@ export class CatalogService {
 
       const now = new Date();
       const auditRows: AuditRow[] = [];
+      const itemsToUpdate: Array<{
+        exactMatch: CatalogRow;
+        item: (typeof normalizedItems)[number];
+        resolvedParentCode: string | null;
+      }> = [];
+      const itemsToInsert: Array<{
+        item: (typeof normalizedItems)[number];
+        resolvedParentCode: string | null;
+      }> = [];
 
       for (const item of normalizedItems) {
         let resolvedParentCode = item.parent_code;
@@ -205,36 +214,7 @@ export class CatalogService {
 
         const exactMatch = byExact.get(item.code);
         if (exactMatch) {
-          const unchanged =
-            exactMatch.parent_code === resolvedParentCode &&
-            exactMatch.label_vi === item.label_vi &&
-            exactMatch.label_en === item.label_en &&
-            exactMatch.sort === item.sort &&
-            exactMatch.active === item.active;
-
-          if (!unchanged) {
-            const [updated] = await tx
-              .update(catalogs)
-              .set({
-                parent_code: resolvedParentCode,
-                label_vi: item.label_vi,
-                label_en: item.label_en,
-                sort: item.sort,
-                active: item.active,
-                updated_at: now,
-                updated_by: caller.userId,
-              })
-              .where(eq(catalogs.id, exactMatch.id))
-              .returning();
-
-            if (!updated) {
-              throw new Error('Failed to update catalog item');
-            }
-
-            auditRows.push(
-              ...auditDiff('catalog', exactMatch.id, { ...exactMatch }, { ...updated }),
-            );
-          }
+          itemsToUpdate.push({ exactMatch, item, resolvedParentCode });
           continue;
         }
 
@@ -253,6 +233,47 @@ export class CatalogService {
           );
         }
 
+        itemsToInsert.push({ item, resolvedParentCode });
+      }
+
+      for (const { exactMatch, item, resolvedParentCode } of itemsToUpdate) {
+        const unchanged =
+          exactMatch.parent_code === resolvedParentCode &&
+          exactMatch.label_vi === item.label_vi &&
+          exactMatch.label_en === item.label_en &&
+          exactMatch.sort === item.sort &&
+          exactMatch.active === item.active;
+
+        if (!unchanged) {
+          const [updated] = await tx
+            .update(catalogs)
+            .set({
+              parent_code: resolvedParentCode,
+              label_vi: item.label_vi,
+              label_en: item.label_en,
+              sort: item.sort,
+              active: item.active,
+              updated_at: now,
+              updated_by: caller.userId,
+            })
+            .where(eq(catalogs.id, exactMatch.id))
+            .returning();
+
+          if (!updated) {
+            throw new Error('Failed to update catalog item');
+          }
+
+          auditRows.push(...auditDiff('catalog', exactMatch.id, { ...exactMatch }, { ...updated }));
+        }
+      }
+
+      // Insert new codes in ascending ASCII order of normalized `lower` to prevent deadlocks
+      // on the (group, lower(code)) unique index when concurrent writes hit an empty group.
+      itemsToInsert.sort((a, b) =>
+        a.item.lower < b.item.lower ? -1 : a.item.lower > b.item.lower ? 1 : 0,
+      );
+
+      for (const { item, resolvedParentCode } of itemsToInsert) {
         let created: CatalogRow | undefined;
         try {
           [created] = await tx
