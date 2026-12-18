@@ -9,7 +9,7 @@ import {
 } from '@vpm/shared';
 import { eq } from 'drizzle-orm';
 import { ApiError } from '../../common/errors.js';
-import type { AuditActor, AuditSource } from '../../common/request-context.js';
+import type { AuditActor, ClientType } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
 import { auditDiff } from './core/audit-diff.js';
@@ -68,7 +68,7 @@ export interface LoginRequestMeta {
   ip: string | null;
   userAgent: string | null;
   oldSessionToken: string | undefined;
-  source: AuditSource;
+  source: ClientType;
 }
 
 @Injectable()
@@ -227,7 +227,13 @@ export class AuthService implements OnModuleInit {
         throw new Error('Failed to update user on login');
       }
 
-      const session = await this.sessionService.create(fresh.id, meta.ip, meta.userAgent, tx);
+      const session = await this.sessionService.create(
+        fresh.id,
+        meta.ip,
+        meta.userAgent,
+        meta.source,
+        tx,
+      );
 
       await this.auditService.write(tx, { userId: fresh.id, source: meta.source }, [
         {

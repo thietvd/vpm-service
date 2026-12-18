@@ -2,6 +2,8 @@ import type { AuditLogDto, Page } from '@vpm/shared';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { AuditController } from '../../src/modules/m1-platform/audit.controller.js';
+import type { AuthenticatedRequest } from '../../src/modules/m1-platform/core/auth.guard.js';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
 import { equipment } from '../../src/modules/m3-equipment/schema.js';
 import {
@@ -11,6 +13,7 @@ import {
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
+import { awaitSensitiveRequest } from '../helpers/writer-verification.js';
 
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -1051,5 +1054,595 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       .set('Cookie', hcmCoord.cookie);
     expect(hcmAfterMove.status).toBe(200);
     expect((hcmAfterMove.body as Page<AuditLogDto>).total).toBe(3);
+  });
+
+  it('rejects AuditController.list with 401 UNAUTHENTICATED when req.user or req.authSession is missing', async () => {
+    const controller = testApp.app.get(AuditController);
+    const validQuery = { page: 1, page_size: 50 };
+
+    await expect(
+      controller.list(validQuery, {
+        headers: {},
+        user: { id: adminUser.id, sessionId: 'sess-missing-ctx' },
+      } as AuthenticatedRequest),
+    ).rejects.toMatchObject({ status: 401, code: 'UNAUTHENTICATED' });
+
+    await expect(
+      controller.list(validQuery, {
+        headers: {},
+        authSession: {
+          sessionId: 'sess-missing-user',
+          userId: adminUser.id,
+          csrfToken: 'csrf',
+          mustChangePassword: false,
+          clientType: 'WEB',
+        },
+      } as AuthenticatedRequest),
+    ).rejects.toMatchObject({ status: 401, code: 'UNAUTHENTICATED' });
+  });
+
+  it('masks email-shaped username per side when lacking user.manage (#53 item 6) across pages and filters without altering DTO or raw DB', async () => {
+    const server = testApp.app.getHttpServer();
+
+    // Custom roles: AUDIT_ONLY (audit.view only) and USER_AUDITOR (audit.view + user.manage)
+    const auditOnlyRoleRes = await awaitSensitiveRequest(
+      'Create AUDIT_ONLY role',
+      request(server)
+        .post('/api/v1/roles')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          code: 'USERNAME_AUDIT_ONLY',
+          name_vi: 'Chỉ xem nhật ký',
+          name_en: 'Audit Only',
+          permissions: ['audit.view'],
+        }),
+    );
+    expect(auditOnlyRoleRes.status).toBe(201);
+
+    const userAuditorRoleRes = await awaitSensitiveRequest(
+      'Create USER_AUDITOR role',
+      request(server)
+        .post('/api/v1/roles')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          code: 'USERNAME_USER_AUDITOR',
+          name_vi: 'Xem nhật ký quản lý người dùng',
+          name_en: 'User Auditor',
+          permissions: ['audit.view', 'user.manage'],
+        }),
+    );
+    expect(userAuditorRoleRes.status).toBe(201);
+
+    const auditOnlyUser = await createAndLoginUser(testApp.db, server, {
+      username: 'audit.username.only',
+      roleCodes: ['USERNAME_AUDIT_ONLY'],
+      stationIds: [hnStationId],
+    });
+    const userAuditor = await createAndLoginUser(testApp.db, server, {
+      username: 'audit.username.manager',
+      roleCodes: ['USERNAME_USER_AUDITOR'],
+      stationIds: [hnStationId],
+    });
+
+    // Synthetic test values constructed cleanly so pre-commit real-email checks do not false-positive on test domains.
+    const bangSubEmail = ['name!', 'sub.example.com'].join('@');
+    const hashVnEmail = ['a#b', 'x.vn'].join('@');
+    const spaceNotEmail = ['a b', 'x.vn'].join('@');
+    const atPrefixNotEmail = ['', 'x.vn'].join('@');
+
+    // Synthetic rows on an isolated date (2026-07-10) covering email-shaped & non-email username transitions + controls
+    const isoDate = '2026-07-10';
+    const usernameRange = `from=${isoDate}&to=${isoDate}`;
+    const syntheticUserId = '777001';
+    await testApp.db.insert(auditLog).values([
+      // 1. email -> plain (oldest, lands on page 2)
+      {
+        entity: 'user',
+        entity_id: syntheticUserId,
+        field: 'username',
+        old_value: 'legacy.mail@example.com',
+        new_value: 'plain.after',
+        user_id: adminUser.id,
+        at: new Date('2026-07-10T01:00:00Z'),
+        source: 'WEB',
+      },
+      // 2. plain -> email with '+' and uppercase
+      {
+        entity: 'user',
+        entity_id: syntheticUserId,
+        field: 'username',
+        old_value: 'plain.before',
+        new_value: 'User+Tag@Example.COM',
+        user_id: adminUser.id,
+        at: new Date('2026-07-10T02:00:00Z'),
+        source: 'APP',
+      },
+      // 3. null -> email
+      {
+        entity: 'user',
+        entity_id: syntheticUserId,
+        field: 'username',
+        old_value: null,
+        new_value: 'created.mail@example.com',
+        user_id: adminUser.id,
+        at: new Date('2026-07-10T03:00:00Z'),
+        source: 'WEB',
+      },
+      // 4. email -> null
+      {
+        entity: 'user',
+        entity_id: syntheticUserId,
+        field: 'username',
+        old_value: 'removed.mail@example.com',
+        new_value: null,
+        user_id: adminUser.id,
+        at: new Date('2026-07-10T04:00:00Z'),
+        source: 'WEB',
+      },
+      // 5. plain -> plain
+      {
+        entity: 'user',
+        entity_id: syntheticUserId,
+        field: 'username',
+        old_value: 'plain.one',
+        new_value: 'plain.two',
+        user_id: adminUser.id,
+        at: new Date('2026-07-10T05:00:00Z'),
+        source: 'WEB',
+      },
+      // 6. Special-char email (local with '!' + subdomain) -> non-email ('abc@')
+      {
+        entity: 'user',
+        entity_id: syntheticUserId,
+        field: 'username',
+        old_value: bangSubEmail,
+        new_value: 'abc@',
+        user_id: adminUser.id,
+        at: new Date('2026-07-10T05:10:00Z'),
+        source: 'WEB',
+      },
+      // 7. Non-email (missing local part) -> special-char email (local with '#' + short TLD)
+      {
+        entity: 'user',
+        entity_id: syntheticUserId,
+        field: 'username',
+        old_value: atPrefixNotEmail,
+        new_value: hashVnEmail,
+        user_id: adminUser.id,
+        at: new Date('2026-07-10T05:20:00Z'),
+        source: 'WEB',
+      },
+      // 8. Non-email containing whitespace -> plain
+      {
+        entity: 'user',
+        entity_id: syntheticUserId,
+        field: 'username',
+        old_value: spaceNotEmail,
+        new_value: 'plain.space',
+        user_id: adminUser.id,
+        at: new Date('2026-07-10T05:30:00Z'),
+        source: 'WEB',
+      },
+      // 9. Control: user.full_name containing an email-like string must NOT be masked by username rule
+      {
+        entity: 'user',
+        entity_id: syntheticUserId,
+        field: 'full_name',
+        old_value: 'old.name@example.com',
+        new_value: 'new.name@example.com',
+        user_id: adminUser.id,
+        at: new Date('2026-07-10T06:00:00Z'),
+        source: 'WEB',
+      },
+      // 10. Control: similar field name 'user_name' on entity 'user' must NOT be masked
+      {
+        entity: 'user',
+        entity_id: syntheticUserId,
+        field: 'user_name',
+        old_value: 'sim.old@example.com',
+        new_value: 'sim.new@example.com',
+        user_id: adminUser.id,
+        at: new Date('2026-07-10T07:00:00Z'),
+        source: 'WEB',
+      },
+      // 11. Control: field 'username' on non-user entity must NOT be masked
+      {
+        entity: 'station',
+        entity_id: String(hnStationId),
+        field: 'username',
+        old_value: 'station.old@example.com',
+        new_value: 'station.new@example.com',
+        user_id: adminUser.id,
+        at: new Date('2026-07-10T08:00:00Z'),
+        source: 'WEB',
+      },
+      // 12. Control: user.email and user.phone still masked as before
+      {
+        entity: 'user',
+        entity_id: syntheticUserId,
+        field: 'email',
+        old_value: null,
+        new_value: 'ctrl.email@example.com',
+        user_id: adminUser.id,
+        at: new Date('2026-07-10T09:00:00Z'),
+        source: 'WEB',
+      },
+      {
+        entity: 'user',
+        entity_id: syntheticUserId,
+        field: 'phone',
+        old_value: '0900000555',
+        new_value: null,
+        user_id: adminUser.id,
+        at: new Date('2026-07-10T10:00:00Z'),
+        source: 'WEB',
+      },
+    ]);
+
+    const expectedMaskedUserRows = [
+      { field: 'phone', old_value: '***', new_value: null, source: 'WEB' },
+      { field: 'email', old_value: null, new_value: '***', source: 'WEB' },
+      {
+        field: 'user_name',
+        old_value: 'sim.old@example.com',
+        new_value: 'sim.new@example.com',
+        source: 'WEB',
+      },
+      {
+        field: 'full_name',
+        old_value: 'old.name@example.com',
+        new_value: 'new.name@example.com',
+        source: 'WEB',
+      },
+      { field: 'username', old_value: spaceNotEmail, new_value: 'plain.space', source: 'WEB' },
+      { field: 'username', old_value: atPrefixNotEmail, new_value: '***', source: 'WEB' },
+      { field: 'username', old_value: '***', new_value: 'abc@', source: 'WEB' },
+      { field: 'username', old_value: 'plain.one', new_value: 'plain.two', source: 'WEB' },
+      { field: 'username', old_value: '***', new_value: null, source: 'WEB' },
+      { field: 'username', old_value: null, new_value: '***', source: 'WEB' },
+      { field: 'username', old_value: 'plain.before', new_value: '***', source: 'APP' },
+      { field: 'username', old_value: '***', new_value: 'plain.after', source: 'WEB' },
+    ];
+
+    const expectedUnmaskedUserRows = [
+      { field: 'phone', old_value: '0900000555', new_value: null, source: 'WEB' },
+      { field: 'email', old_value: null, new_value: 'ctrl.email@example.com', source: 'WEB' },
+      {
+        field: 'user_name',
+        old_value: 'sim.old@example.com',
+        new_value: 'sim.new@example.com',
+        source: 'WEB',
+      },
+      {
+        field: 'full_name',
+        old_value: 'old.name@example.com',
+        new_value: 'new.name@example.com',
+        source: 'WEB',
+      },
+      { field: 'username', old_value: spaceNotEmail, new_value: 'plain.space', source: 'WEB' },
+      { field: 'username', old_value: atPrefixNotEmail, new_value: hashVnEmail, source: 'WEB' },
+      { field: 'username', old_value: bangSubEmail, new_value: 'abc@', source: 'WEB' },
+      { field: 'username', old_value: 'plain.one', new_value: 'plain.two', source: 'WEB' },
+      { field: 'username', old_value: 'removed.mail@example.com', new_value: null, source: 'WEB' },
+      { field: 'username', old_value: null, new_value: 'created.mail@example.com', source: 'WEB' },
+      {
+        field: 'username',
+        old_value: 'plain.before',
+        new_value: 'User+Tag@Example.COM',
+        source: 'APP',
+      },
+      {
+        field: 'username',
+        old_value: 'legacy.mail@example.com',
+        new_value: 'plain.after',
+        source: 'WEB',
+      },
+    ];
+
+    const expectedMaskedAllRows = [
+      { entity: 'user', field: 'phone', old_value: '***', new_value: null, source: 'WEB' },
+      { entity: 'user', field: 'email', old_value: null, new_value: '***', source: 'WEB' },
+      {
+        entity: 'station',
+        field: 'username',
+        old_value: 'station.old@example.com',
+        new_value: 'station.new@example.com',
+        source: 'WEB',
+      },
+      {
+        entity: 'user',
+        field: 'user_name',
+        old_value: 'sim.old@example.com',
+        new_value: 'sim.new@example.com',
+        source: 'WEB',
+      },
+      {
+        entity: 'user',
+        field: 'full_name',
+        old_value: 'old.name@example.com',
+        new_value: 'new.name@example.com',
+        source: 'WEB',
+      },
+      {
+        entity: 'user',
+        field: 'username',
+        old_value: spaceNotEmail,
+        new_value: 'plain.space',
+        source: 'WEB',
+      },
+      {
+        entity: 'user',
+        field: 'username',
+        old_value: atPrefixNotEmail,
+        new_value: '***',
+        source: 'WEB',
+      },
+      { entity: 'user', field: 'username', old_value: '***', new_value: 'abc@', source: 'WEB' },
+      {
+        entity: 'user',
+        field: 'username',
+        old_value: 'plain.one',
+        new_value: 'plain.two',
+        source: 'WEB',
+      },
+      { entity: 'user', field: 'username', old_value: '***', new_value: null, source: 'WEB' },
+      { entity: 'user', field: 'username', old_value: null, new_value: '***', source: 'WEB' },
+      {
+        entity: 'user',
+        field: 'username',
+        old_value: 'plain.before',
+        new_value: '***',
+        source: 'APP',
+      },
+      {
+        entity: 'user',
+        field: 'username',
+        old_value: '***',
+        new_value: 'plain.after',
+        source: 'WEB',
+      },
+    ];
+
+    const matchesAuditRows = (
+      actual: readonly AuditLogDto[],
+      expected: ReadonlyArray<{
+        entity?: string;
+        field: string;
+        old_value: string | null;
+        new_value: string | null;
+        source: string;
+      }>,
+    ): boolean =>
+      actual.length === expected.length &&
+      actual.every((row, idx) => {
+        const exp = expected[idx]!;
+        return (
+          (exp.entity === undefined || row.entity === exp.entity) &&
+          row.field === exp.field &&
+          row.old_value === exp.old_value &&
+          row.new_value === exp.new_value &&
+          row.source === exp.source
+        );
+      });
+
+    const hasAuditRow = (
+      items: readonly AuditLogDto[],
+      userId: number,
+      field: string,
+      oldValue: string | null,
+      newValue: string | null,
+    ): boolean => {
+      const matching = items.filter(
+        (r) => r.entity === 'user' && r.entity_id === String(userId) && r.field === field,
+      );
+      return (
+        matching.length > 0 &&
+        matching.every((r) => r.old_value === oldValue && r.new_value === newValue)
+      );
+    };
+
+    // Check COORD & AUDIT_ONLY: masked per side, with entity=user filter, without entity filter, and across pages
+    for (const viewer of [coordUser, auditOnlyUser]) {
+      // With entity=user filter
+      const filteredRes = await awaitSensitiveRequest(
+        'GET /audit filtered user',
+        request(server)
+          .get(
+            `/api/v1/audit?entity=user&entity_id=${syntheticUserId}&${usernameRange}&page_size=50`,
+          )
+          .set('Cookie', viewer.cookie),
+      );
+      expect(filteredRes.status).toBe(200);
+      const filteredBody = filteredRes.body as Page<AuditLogDto>;
+      expect(filteredBody.total).toBe(12);
+      expect(matchesAuditRows(filteredBody.items, expectedMaskedUserRows)).toBe(true);
+
+      // Page 2 with entity=user (page_size=7 -> page 2 has the 5 oldest username rows)
+      const page2Filtered = await awaitSensitiveRequest(
+        'GET /audit filtered user page 2',
+        request(server)
+          .get(
+            `/api/v1/audit?entity=user&entity_id=${syntheticUserId}&${usernameRange}&page=2&page_size=7`,
+          )
+          .set('Cookie', viewer.cookie),
+      );
+      expect(page2Filtered.status).toBe(200);
+      const page2Body = page2Filtered.body as Page<AuditLogDto>;
+      expect(page2Body.total).toBe(12);
+      expect(matchesAuditRows(page2Body.items, expectedMaskedUserRows.slice(7))).toBe(true);
+
+      // Without entity filter (13 rows total including station.username): same page_size=7 across page 1 (0..6) & page 2 (7..12)
+      const unfilteredP1 = await awaitSensitiveRequest(
+        'GET /audit unfiltered page 1',
+        request(server)
+          .get(`/api/v1/audit?${usernameRange}&page=1&page_size=7`)
+          .set('Cookie', viewer.cookie),
+      );
+      expect(unfilteredP1.status).toBe(200);
+      const p1Body = unfilteredP1.body as Page<AuditLogDto>;
+      expect(p1Body.total).toBe(13);
+      expect(matchesAuditRows(p1Body.items, expectedMaskedAllRows.slice(0, 7))).toBe(true);
+
+      const unfilteredP2 = await awaitSensitiveRequest(
+        'GET /audit unfiltered page 2',
+        request(server)
+          .get(`/api/v1/audit?${usernameRange}&page=2&page_size=7`)
+          .set('Cookie', viewer.cookie),
+      );
+      expect(unfilteredP2.status).toBe(200);
+      const p2Body = unfilteredP2.body as Page<AuditLogDto>;
+      expect(p2Body.total).toBe(13);
+      expect(matchesAuditRows(p2Body.items, expectedMaskedAllRows.slice(7))).toBe(true);
+    }
+
+    // Check ADMIN & USER_AUDITOR (audit.view + user.manage): see real values across all pages
+    for (const viewer of [adminUser, userAuditor]) {
+      const res = await awaitSensitiveRequest(
+        'GET /audit privileged user',
+        request(server)
+          .get(
+            `/api/v1/audit?entity=user&entity_id=${syntheticUserId}&${usernameRange}&page_size=50`,
+          )
+          .set('Cookie', viewer.cookie),
+      );
+      expect(res.status).toBe(200);
+      const body = res.body as Page<AuditLogDto>;
+      expect(body.total).toBe(12);
+      expect(matchesAuditRows(body.items, expectedUnmaskedUserRows)).toBe(true);
+    }
+
+    // Real user creation via POST /api/v1/users: email-shaped username + email + phone
+    // (wrapped in awaitSensitiveRequest because response carries temp_password)
+    const emailUserRes = await awaitSensitiveRequest(
+      'Create email-username user',
+      request(server)
+        .post('/api/v1/users')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          username: 'api.created+01@example.com',
+          full_name: 'API Email Username User',
+          email: 'api.contact@example.com',
+          phone: '0900000666',
+          locale: 'vi',
+          role_codes: ['ENG'],
+          station_ids: [hnStationId],
+          all_stations: false,
+        }),
+    );
+    expect(emailUserRes.status).toBe(201);
+    const createdEmailUser = (
+      emailUserRes.body as {
+        user: { id: number; username: string; email: string | null; phone: string | null };
+      }
+    ).user;
+    expect(
+      createdEmailUser.username === 'api.created+01@example.com' &&
+        createdEmailUser.email === 'api.contact@example.com' &&
+        createdEmailUser.phone === '0900000666',
+    ).toBe(true);
+
+    // User DTO from GET /api/v1/users/:id still returns real username/email/phone
+    const getUserRes = await awaitSensitiveRequest(
+      'GET created email-username user',
+      request(server).get(`/api/v1/users/${createdEmailUser.id}`).set('Cookie', adminUser.cookie),
+    );
+    expect(getUserRes.status).toBe(200);
+    const fetchedEmailUser = getUserRes.body as {
+      username?: unknown;
+      email?: unknown;
+      phone?: unknown;
+    };
+    expect(
+      fetchedEmailUser.username === 'api.created+01@example.com' &&
+        fetchedEmailUser.email === 'api.contact@example.com' &&
+        fetchedEmailUser.phone === '0900000666',
+    ).toBe(true);
+
+    // Raw audit_log in DB still stores the real unmasked values
+    const rawAuditRows = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(and(eq(auditLog.entity, 'user'), eq(auditLog.entity_id, String(createdEmailUser.id))));
+    expect(
+      rawAuditRows.find((r) => r.field === 'username')?.new_value ===
+        'api.created+01@example.com' &&
+        rawAuditRows.find((r) => r.field === 'email')?.new_value === 'api.contact@example.com' &&
+        rawAuditRows.find((r) => r.field === 'phone')?.new_value === '0900000666',
+    ).toBe(true);
+
+    // COORD & AUDIT_ONLY see '***' for username, email, phone (null old_value preserved) and real full_name
+    for (const viewer of [coordUser, auditOnlyUser]) {
+      const res = await awaitSensitiveRequest(
+        'GET /audit created email user (unprivileged)',
+        request(server)
+          .get(`/api/v1/audit?entity=user&entity_id=${createdEmailUser.id}`)
+          .set('Cookie', viewer.cookie),
+      );
+      expect(res.status).toBe(200);
+      const items = (res.body as Page<AuditLogDto>).items;
+      expect(hasAuditRow(items, createdEmailUser.id, 'username', null, '***')).toBe(true);
+      expect(hasAuditRow(items, createdEmailUser.id, 'email', null, '***')).toBe(true);
+      expect(hasAuditRow(items, createdEmailUser.id, 'phone', null, '***')).toBe(true);
+      expect(
+        hasAuditRow(items, createdEmailUser.id, 'full_name', null, 'API Email Username User'),
+      ).toBe(true);
+    }
+
+    // ADMIN & USER_AUDITOR see real username, email, phone
+    for (const viewer of [adminUser, userAuditor]) {
+      const res = await awaitSensitiveRequest(
+        'GET /audit created email user (privileged)',
+        request(server)
+          .get(`/api/v1/audit?entity=user&entity_id=${createdEmailUser.id}`)
+          .set('Cookie', viewer.cookie),
+      );
+      expect(res.status).toBe(200);
+      const items = (res.body as Page<AuditLogDto>).items;
+      expect(
+        hasAuditRow(items, createdEmailUser.id, 'username', null, 'api.created+01@example.com'),
+      ).toBe(true);
+      expect(
+        hasAuditRow(items, createdEmailUser.id, 'email', null, 'api.contact@example.com'),
+      ).toBe(true);
+      expect(hasAuditRow(items, createdEmailUser.id, 'phone', null, '0900000666')).toBe(true);
+    }
+
+    // Real user with plain username: COORD sees plain username unmasked while email/phone are masked
+    const plainUserRes = await awaitSensitiveRequest(
+      'Create plain-username user',
+      request(server)
+        .post('/api/v1/users')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          username: 'api.plain.username',
+          full_name: 'API Plain Username User',
+          email: 'plain.contact@example.com',
+          phone: '0900000777',
+          locale: 'vi',
+          role_codes: ['ENG'],
+          station_ids: [hnStationId],
+          all_stations: false,
+        }),
+    );
+    expect(plainUserRes.status).toBe(201);
+    const plainUserId = (plainUserRes.body as { user: { id: number } }).user.id;
+
+    const coordPlainRes = await awaitSensitiveRequest(
+      'GET /audit plain user',
+      request(server)
+        .get(`/api/v1/audit?entity=user&entity_id=${plainUserId}`)
+        .set('Cookie', coordUser.cookie),
+    );
+    expect(coordPlainRes.status).toBe(200);
+    const coordPlainItems = (coordPlainRes.body as Page<AuditLogDto>).items;
+    expect(hasAuditRow(coordPlainItems, plainUserId, 'username', null, 'api.plain.username')).toBe(
+      true,
+    );
+    expect(hasAuditRow(coordPlainItems, plainUserId, 'email', null, '***')).toBe(true);
+    expect(hasAuditRow(coordPlainItems, plainUserId, 'phone', null, '***')).toBe(true);
   });
 });

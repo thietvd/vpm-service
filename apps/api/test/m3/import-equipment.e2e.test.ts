@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import type { ImportResult } from '@vpm/shared';
 import { asc, eq, gt, type Logger, sql } from 'drizzle-orm';
 import request from 'supertest';
@@ -17,6 +18,7 @@ import {
 import { slaLevels } from '../../src/modules/m4-sla-config/schema.js';
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
+import { awaitSensitiveRequest } from '../helpers/writer-verification.js';
 
 async function buildXlsx(headers: string[], dataRows: Row[]): Promise<Buffer> {
   const headerRow: Row = headers.map((h) => ({ value: h, type: String }));
@@ -591,15 +593,6 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
         });
         expect(res.status).toBe(403);
         expect((res.body as { code: string }).code).toBe('FORBIDDEN');
-
-        // ADMIN via APP source also gets 403 on sensitive columns!
-        const appRes = await postEquipmentImport(f.testApp, f.admin, buf, {
-          mode: 'VALID_ONLY',
-          dry_run: dryRun,
-          clientHeader: 'app',
-        });
-        expect(appRes.status).toBe(403);
-        expect((appRes.body as { code: string }).code).toBe('FORBIDDEN');
       }
     }
 
@@ -3025,5 +3018,295 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       dry_run: 'true',
     });
     expect(resAfter.status).toBe(200);
+  });
+
+  function sameSnapshotValue(a: unknown, b: unknown): boolean {
+    if (a === b) {
+      return true;
+    }
+    if (a instanceof Date && b instanceof Date) {
+      return a.getTime() === b.getTime();
+    }
+    if (Buffer.isBuffer(a) && Buffer.isBuffer(b)) {
+      return a.equals(b);
+    }
+    if (Array.isArray(a) && Array.isArray(b)) {
+      return a.length === b.length && a.every((item, idx) => sameSnapshotValue(item, b[idx]));
+    }
+    if (a && b && typeof a === 'object' && typeof b === 'object') {
+      const recA = a as Record<string, unknown>;
+      const recB = b as Record<string, unknown>;
+      const keysA = Object.keys(recA);
+      const keysB = Object.keys(recB);
+      return (
+        keysA.length === keysB.length &&
+        keysA.every(
+          (k) =>
+            Object.prototype.hasOwnProperty.call(recB, k) && sameSnapshotValue(recA[k], recB[k]),
+        )
+      );
+    }
+    return false;
+  }
+
+  it('việc 35 (WEB -> opposite app header): WEB ADMIN sending X-VPM-Client: app can dry-run and real-import sensitive price & BIOS columns with audit source=WEB', async () => {
+    const f = await setupBase();
+    activeApp = f.testApp;
+    const server = f.testApp.app.getHttpServer();
+
+    const generatedBios = `bios-imp-web-${randomBytes(12).toString('base64url')}`;
+    const fileWithPriceAndBios = await buildXlsx(
+      [
+        'serial_no',
+        'customer_name',
+        'station_name',
+        'equipment_type',
+        'list_price',
+        'sales_price',
+        'settlement_price',
+        'cost_price',
+        'bios_password',
+      ],
+      [
+        [
+          textCell('M-V35-WEB-IMP-1'),
+          strCell('KH A'),
+          strCell('HN'),
+          strCell('I60XL'),
+          { value: 210000, type: Number },
+          { value: 195000.5, type: Number },
+          { value: 180000, type: Number },
+          { value: 150000, type: Number },
+          strCell(generatedBios),
+        ],
+      ],
+    );
+
+    const beforeDry = await countRows(f.testApp);
+    const webDryRes = await awaitSensitiveRequest(
+      'WEB dry-run import with app header',
+      postEquipmentImport(f.testApp, f.admin, fileWithPriceAndBios, {
+        mode: 'VALID_ONLY',
+        dry_run: 'true',
+        clientHeader: 'app',
+      }),
+    );
+    expect(webDryRes.status).toBe(200);
+    expect((webDryRes.body as ImportResult).valid_rows).toBe(1);
+    expect(sameSnapshotValue(await countRows(f.testApp), beforeDry)).toBe(true);
+
+    const maxBeforeWebImp = await getMaxAuditId(f.testApp);
+    const webRealRes = await awaitSensitiveRequest(
+      'WEB real import with app header',
+      postEquipmentImport(f.testApp, f.admin, fileWithPriceAndBios, {
+        mode: 'VALID_ONLY',
+        dry_run: 'false',
+        clientHeader: 'app',
+      }),
+    );
+    expect(webRealRes.status).toBe(200);
+    expect((webRealRes.body as ImportResult).created).toBe(1);
+
+    const webAudits = await f.testApp.db
+      .select()
+      .from(auditLog)
+      .where(gt(auditLog.id, maxBeforeWebImp));
+    expect(webAudits.length).toBeGreaterThan(0);
+    expect(webAudits.every((r) => r.source === 'WEB')).toBe(true);
+
+    const [created] = await f.testApp.db
+      .select()
+      .from(equipment)
+      .where(eq(equipment.serial_no, 'M-V35-WEB-IMP-1'))
+      .limit(1);
+    const createdMatches =
+      created !== undefined &&
+      created.list_price === 210000 &&
+      created.sales_price === 195000.5 &&
+      created.settlement_price === 180000 &&
+      created.cost_price === 150000 &&
+      created.bios_password_enc !== null;
+    expect(createdMatches).toBe(true);
+
+    const biosCheckRes = await awaitSensitiveRequest(
+      'WEB read imported BIOS',
+      request(server)
+        .get(`/api/v1/equipment/${created!.id}/bios-password`)
+        .set('Cookie', f.admin.cookie),
+    );
+    expect(biosCheckRes.status).toBe(200);
+    expect((biosCheckRes.body as { bios_password?: unknown }).bios_password === generatedBios).toBe(
+      true,
+    );
+  });
+
+  async function verifyAppImportRestrictions(reqHdr: 'web' | undefined, suffix: string) {
+    const f = await setupBase();
+    activeApp = f.testApp;
+    const server = f.testApp.app.getHttpServer();
+
+    const appAdmin = await createAndLoginUser(f.testApp.db, server, {
+      username: `imp.app.${suffix}`,
+      all_stations: true,
+      roleCodes: ['ADMIN'],
+      clientType: 'APP',
+    });
+
+    // Seed an existing machine via WEB with all 4 prices + generated BIOS
+    const generatedBios = `bios-imp-app-${randomBytes(12).toString('base64url')}`;
+    const serialNo = `M-V35-APP-${suffix}`;
+    const seedPrices = {
+      list_price: 310000,
+      sales_price: 295000.5,
+      settlement_price: 280000,
+      cost_price: 250000,
+    };
+    const seedRes = await awaitSensitiveRequest(
+      'WEB seed equipment for APP import test',
+      request(server)
+        .post('/api/v1/equipment')
+        .set('Cookie', f.admin.cookie)
+        .set('X-CSRF-Token', f.admin.csrfToken)
+        .send({
+          serial_no: serialNo,
+          equipment_type: 'I60XL',
+          customer_id: f.custAId,
+          station_id: f.hnId,
+          equipment_status: 'IN_USE',
+          ...seedPrices,
+          bios_password: generatedBios,
+        }),
+    );
+    expect(seedRes.status).toBe(201);
+    const seededId = (seedRes.body as { id: number }).id;
+
+    const [seededRow] = await f.testApp.db
+      .select()
+      .from(equipment)
+      .where(eq(equipment.id, seededId))
+      .limit(1);
+    expect(seededRow !== undefined && seededRow.bios_password_enc !== null).toBe(true);
+    const initialBiosCipherHex = seededRow!.bios_password_enc!.toString('hex');
+
+    // 1. Sensitive columns (both blank/null AND non-null values) -> 403 on dry_run=true and dry_run=false,
+    //    with ZERO DB changes (no machines created/modified, 0 audit rows)
+    const deniedFiles = [
+      await buildXlsx(
+        ['serial_no', 'customer_name', 'station_name', 'equipment_type', 'sales_price'],
+        [[textCell(`M-DENY-P0-${suffix}`), strCell('KH A'), strCell('HN'), strCell('I60XL'), null]],
+      ),
+      await buildXlsx(
+        ['serial_no', 'customer_name', 'station_name', 'equipment_type', 'sales_price'],
+        [
+          [
+            textCell(serialNo),
+            strCell('KH A'),
+            strCell('HN'),
+            strCell('I60XL'),
+            { value: 999999, type: Number },
+          ],
+        ],
+      ),
+      await buildXlsx(
+        ['serial_no', 'customer_name', 'station_name', 'equipment_type', 'bios_password'],
+        [[textCell(`M-DENY-B0-${suffix}`), strCell('KH A'), strCell('HN'), strCell('I60XL'), null]],
+      ),
+      await buildXlsx(
+        ['serial_no', 'customer_name', 'station_name', 'equipment_type', 'bios_password'],
+        [
+          [
+            textCell(serialNo),
+            strCell('KH A'),
+            strCell('HN'),
+            strCell('I60XL'),
+            strCell(`deny-bios-${randomBytes(6).toString('base64url')}`),
+          ],
+        ],
+      ),
+    ];
+
+    const snapshotBeforeDenies = await countRows(f.testApp);
+    for (const buf of deniedFiles) {
+      for (const dryRun of ['true', 'false']) {
+        const res = await awaitSensitiveRequest(
+          'APP import sensitive denied',
+          postEquipmentImport(f.testApp, appAdmin, buf, {
+            mode: 'VALID_ONLY',
+            dry_run: dryRun,
+            ...(reqHdr !== undefined ? { clientHeader: reqHdr } : {}),
+          }),
+        );
+        expect(res.status).toBe(403);
+        expect((res.body as { code?: unknown }).code === 'FORBIDDEN').toBe(true);
+      }
+    }
+    expect(sameSnapshotValue(await countRows(f.testApp), snapshotBeforeDenies)).toBe(true);
+
+    // 2. Non-sensitive import from APP updates model, records audit source='APP',
+    //    and preserves EXACT all 4 prices + exact BIOS ciphertext and decrypted plaintext
+    const fileUpdateNonSens = await buildXlsx(
+      ['serial_no', 'customer_name', 'station_name', 'equipment_type', 'model'],
+      [
+        [
+          textCell(serialNo),
+          strCell('KH A'),
+          strCell('HN'),
+          strCell('I60XL'),
+          strCell(`AppModel-${suffix}`),
+        ],
+      ],
+    );
+    const maxBeforeAppImp = await getMaxAuditId(f.testApp);
+    const appUpdateRes = await awaitSensitiveRequest(
+      'APP non-sensitive real import',
+      postEquipmentImport(f.testApp, appAdmin, fileUpdateNonSens, {
+        mode: 'VALID_ONLY',
+        dry_run: 'false',
+        ...(reqHdr !== undefined ? { clientHeader: reqHdr } : {}),
+      }),
+    );
+    expect(appUpdateRes.status).toBe(200);
+    expect((appUpdateRes.body as ImportResult).updated).toBe(1);
+
+    const appImpAudits = await f.testApp.db
+      .select()
+      .from(auditLog)
+      .where(gt(auditLog.id, maxBeforeAppImp));
+    expect(appImpAudits.length).toBeGreaterThan(0);
+    expect(appImpAudits.every((r) => r.source === 'APP')).toBe(true);
+
+    const [preservedRow] = await f.testApp.db
+      .select()
+      .from(equipment)
+      .where(eq(equipment.id, seededId))
+      .limit(1);
+    const preservedMatches =
+      preservedRow !== undefined &&
+      preservedRow.model === `AppModel-${suffix}` &&
+      preservedRow.list_price === seedPrices.list_price &&
+      preservedRow.sales_price === seedPrices.sales_price &&
+      preservedRow.settlement_price === seedPrices.settlement_price &&
+      preservedRow.cost_price === seedPrices.cost_price &&
+      preservedRow.bios_password_enc?.toString('hex') === initialBiosCipherHex;
+    expect(preservedMatches).toBe(true);
+
+    const biosAfterImp = await awaitSensitiveRequest(
+      'WEB verify BIOS preserved after APP import',
+      request(server)
+        .get(`/api/v1/equipment/${seededId}/bios-password`)
+        .set('Cookie', f.admin.cookie),
+    );
+    expect(biosAfterImp.status).toBe(200);
+    expect((biosAfterImp.body as { bios_password?: unknown }).bios_password === generatedBios).toBe(
+      true,
+    );
+  }
+
+  it('việc 35 (APP -> opposite web header): APP ADMIN sending X-VPM-Client: web gets 403 on sensitive import columns (zero DB/audit writes) and preserves exact prices & BIOS when omitted (source=APP)', async () => {
+    await verifyAppImportRestrictions('web', 'web-hdr');
+  });
+
+  it('việc 35 (APP -> omitted header): APP ADMIN omitting X-VPM-Client gets 403 on sensitive import columns (zero DB/audit writes) and preserves exact prices & BIOS when omitted (source=APP)', async () => {
+    await verifyAppImportRestrictions(undefined, 'no-hdr');
   });
 });

@@ -8,7 +8,7 @@ import {
 } from '@vpm/shared';
 import type { CookieOptions, Response } from 'express';
 import { ApiError } from '../../common/errors.js';
-import { actorFrom } from '../../common/request-context.js';
+import { actorFrom, loginClientType } from '../../common/request-context.js';
 import { ZodValidationPipe } from '../../common/zod.pipe.js';
 import { ENV, type Env } from '../../config/env.js';
 import { AuthService } from './auth.service.js';
@@ -52,13 +52,13 @@ export class AuthController {
     const rawUa = req.headers['user-agent'];
     const userAgent = typeof rawUa === 'string' ? rawUa : null;
     const ip = req.ip || req.socket.remoteAddress || null;
-    const actor = actorFrom(req);
+    const source = loginClientType(req);
 
     const { user, token } = await this.authService.login(body, {
       ip,
       userAgent,
       oldSessionToken,
-      source: actor.source,
+      source,
     });
 
     res.cookie(SESSION_COOKIE_NAME, token, sessionCookieOptions(this.env));
@@ -72,7 +72,7 @@ export class AuthController {
     @Req() req: AuthenticatedRequest,
     @Res({ passthrough: true }) res: Response,
   ): Promise<void> {
-    if (!req.user) {
+    if (!req.user || !req.authSession) {
       throw new ApiError(401, 'UNAUTHENTICATED', 'Authentication required');
     }
     await this.authService.logout(req.user.id, req.user.sessionId, actorFrom(req));
@@ -86,7 +86,7 @@ export class AuthController {
     @Body(new ZodValidationPipe(changePasswordSchema)) body: ChangePasswordInput,
     @Req() req: AuthenticatedRequest,
   ): Promise<void> {
-    if (!req.user) {
+    if (!req.user || !req.authSession) {
       throw new ApiError(401, 'UNAUTHENTICATED', 'Authentication required');
     }
     await this.authService.changePassword(req.user.id, req.user.sessionId, body, actorFrom(req));

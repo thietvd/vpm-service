@@ -1,6 +1,8 @@
 import { ApiError } from './errors.js';
 
-export type AuditSource = 'WEB' | 'APP' | 'SYSTEM' | 'EMAIL';
+export type ClientType = 'WEB' | 'APP';
+
+export type AuditSource = ClientType | 'SYSTEM' | 'EMAIL';
 
 export interface AuditActor {
   userId: number | null;
@@ -23,6 +25,7 @@ export interface AuthSessionContext {
   userId: number;
   csrfToken: string;
   mustChangePassword: boolean;
+  clientType: ClientType;
 }
 
 export interface RequestWithActor {
@@ -31,19 +34,31 @@ export interface RequestWithActor {
   authSession?: AuthSessionContext;
 }
 
-export function actorFrom(req: RequestWithActor): AuditActor {
+export function loginClientType(req: RequestWithActor): ClientType {
   const rawHeader = req.headers['x-vpm-client'];
   const clientHeader = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
-  const source: AuditSource =
-    typeof clientHeader === 'string' && clientHeader.trim().toLowerCase() === 'app' ? 'APP' : 'WEB';
+  return typeof clientHeader === 'string' && clientHeader.trim().toLowerCase() === 'app'
+    ? 'APP'
+    : 'WEB';
+}
+
+export function actorFrom(req: RequestWithActor): AuditActor {
+  if (!req.user || !req.authSession) {
+    throw new ApiError(401, 'UNAUTHENTICATED', 'Authentication required');
+  }
   return {
-    userId: req.user?.id ?? null,
-    source,
+    userId: req.user.id,
+    source: req.authSession.clientType,
   };
 }
 
 export function callerFrom(req: RequestWithActor): WriteCaller {
-  if (!req.user || typeof req.user.sessionId !== 'string' || req.user.sessionId.length === 0) {
+  if (
+    !req.user ||
+    typeof req.user.sessionId !== 'string' ||
+    req.user.sessionId.length === 0 ||
+    !req.authSession
+  ) {
     throw new ApiError(401, 'UNAUTHENTICATED', 'Authentication required');
   }
   return {

@@ -92,6 +92,13 @@
       "when": 1797530971222,
       "tag": "0012_m2_branch_type_nullable",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797587239264,
+      "tag": "0013_m1_session_client_type",
+      "breakpoints": true
     }
   ]
 }
