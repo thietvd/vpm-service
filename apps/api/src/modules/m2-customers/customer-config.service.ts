@@ -13,6 +13,7 @@ import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
 import { auditDiff } from '../m1-platform/core/audit-diff.js';
 import { AuditService } from '../m1-platform/core/audit.service.js';
+import { CallerVerificationService } from '../m1-platform/core/caller-verification.service.js';
 import { CustomersService } from './customers.service.js';
 import { customerConfigs, customers } from './schema.js';
 
@@ -68,6 +69,7 @@ export class CustomerConfigService {
     @Inject(DB) private readonly db: Db,
     private readonly customersService: CustomersService,
     private readonly auditService: AuditService,
+    private readonly callerVerification: CallerVerificationService,
   ) {}
 
   async getByCustomer(customerId: number): Promise<CustomerConfigDto> {
@@ -106,7 +108,9 @@ export class CustomerConfigService {
     input: UpdateCustomerConfigInput,
     caller: WriteCaller,
   ): Promise<CustomerConfigDto> {
-    return this.db.transaction(async (tx) => {
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      await this.callerVerification.verifyWriterInTx(tx, caller, 'customer.manage');
+
       // Lock parent customer row to serialize concurrent first-time config writes.
       const [customer] = await tx
         .select({ id: customers.id })

@@ -18,6 +18,7 @@ import { DB } from '../../db/db.module.js';
 import { escapeLikePattern } from '../../db/pg-utils.js';
 import { auditDiff } from '../m1-platform/core/audit-diff.js';
 import { AuditService } from '../m1-platform/core/audit.service.js';
+import { CallerVerificationService } from '../m1-platform/core/caller-verification.service.js';
 import { CatalogService } from '../m1-platform/core/catalog.service.js';
 import { CustomersService } from './customers.service.js';
 import { contacts } from './schema.js';
@@ -48,6 +49,7 @@ export class ContactsService {
     private readonly customersService: CustomersService,
     private readonly catalogService: CatalogService,
     private readonly auditService: AuditService,
+    private readonly callerVerification: CallerVerificationService,
   ) {}
 
   async belongTo(contactIds: number[], customerId: number, tx: Db = this.db): Promise<boolean> {
@@ -209,7 +211,10 @@ export class ContactsService {
     input: CreateContactInput,
     caller: WriteCaller,
   ): Promise<ContactDto> {
-    return this.db.transaction(async (tx) => this.createInTx(tx, customerId, input, caller));
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      await this.callerVerification.verifyWriterInTx(tx, caller, 'contact.manage');
+      return this.createInTx(tx, customerId, input, caller);
+    });
   }
 
   async update(
@@ -218,7 +223,9 @@ export class ContactsService {
     input: UpdateContactInput,
     caller: WriteCaller,
   ): Promise<ContactDto> {
-    return this.db.transaction(async (tx) => {
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      await this.callerVerification.verifyWriterInTx(tx, caller, 'contact.manage');
+
       const [existing] = await tx
         .select()
         .from(contacts)

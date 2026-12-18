@@ -16,6 +16,7 @@ import { DB } from '../../db/db.module.js';
 import { escapeLikePattern } from '../../db/pg-utils.js';
 import { auditDiff } from '../m1-platform/core/audit-diff.js';
 import { AuditService } from '../m1-platform/core/audit.service.js';
+import { CallerVerificationService } from '../m1-platform/core/caller-verification.service.js';
 import { customers } from './schema.js';
 
 type CustomerRow = typeof customers.$inferSelect;
@@ -39,6 +40,7 @@ export class CustomersService {
   constructor(
     @Inject(DB) private readonly db: Db,
     private readonly auditService: AuditService,
+    private readonly callerVerification: CallerVerificationService,
   ) {}
 
   async exists(id: number, tx: Db = this.db): Promise<boolean> {
@@ -128,7 +130,9 @@ export class CustomersService {
   }
 
   async create(input: CreateCustomerInput, caller: WriteCaller): Promise<CustomerDto> {
-    return this.db.transaction(async (tx) => {
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      await this.callerVerification.verifyWriterInTx(tx, caller, 'customer.manage');
+
       const now = new Date();
       const [created] = await tx
         .insert(customers)
@@ -158,7 +162,9 @@ export class CustomersService {
   }
 
   async update(id: number, input: UpdateCustomerInput, caller: WriteCaller): Promise<CustomerDto> {
-    return this.db.transaction(async (tx) => {
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      await this.callerVerification.verifyWriterInTx(tx, caller, 'customer.manage');
+
       const [existing] = await tx
         .select()
         .from(customers)
