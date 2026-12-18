@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import type {
   AuditLogDto,
@@ -16,7 +17,8 @@ import {
   expectNoOverflowInPageAndDialogs,
   expectTouchTarget,
 } from '../helpers';
-import { expect, safeSessionFetch, test, WEB_ORIGIN } from './fixture';
+import { assertSafeReporters } from '../../playwright.real.config';
+import { createPreviewLineMatcher, createServerGuard, expect, test, WEB_ORIGIN } from './fixture';
 
 const ISOLATION_MARKER = 'ISOLATION_MARKER_CA_1';
 
@@ -72,95 +74,69 @@ function assertBaselineAdminAudit(auditPage: Page<AuditLogDto>, adminUserId: num
 test.describe('Real API E2E infrastructure smoke suite', () => {
   test('proxies /api/v1/health, rejects unauth /me, logs in in browser context across reload, and enforces Origin/CSRF', async ({
     page,
+    withLiveServers,
     adminCredentials,
+    sessionFetch,
     apiCall,
   }) => {
-    await page.goto('/dang-nhap');
+    await withLiveServers(() => page.goto('/dang-nhap'));
 
     // 1. Proxy forwards GET /api/v1/health to NestJS + PGlite.
-    const healthRes = await safeSessionFetch(
-      page.request,
-      'GET',
-      '/api/v1/health',
-      `${WEB_ORIGIN}/api/v1/health`,
-      {},
-    );
+    const healthRes = await sessionFetch(page.request, 'GET', '/health');
     expect(healthRes.status()).toBe(200);
     expect(healthRes.headers()['content-type'] ?? '').toContain('application/json');
     const healthBody = (await healthRes.json()) as { status: string; db: string };
     expect(healthBody).toEqual({ status: 'ok', db: 'ok' });
 
     // 2. Unauthenticated GET /api/v1/me returns 401.
-    const unauthMeRes = await safeSessionFetch(
-      page.request,
-      'GET',
-      '/api/v1/me',
-      `${WEB_ORIGIN}/api/v1/me`,
-      {},
-    );
+    const unauthMeRes = await sessionFetch(page.request, 'GET', '/me');
     expect(unauthMeRes.status()).toBe(401);
     expect(await readErrorCode(unauthMeRes)).toBe('UNAUTHENTICATED');
 
     // 3. Log in over HTTP in the same browser context and change temporary password.
-    const loginRes = await safeSessionFetch(
-      page.context().request,
-      'POST',
-      '/api/v1/auth/login',
-      `${WEB_ORIGIN}/api/v1/auth/login`,
-      {
-        headers: { Origin: WEB_ORIGIN },
-        data: adminCredentials,
-      },
-    );
+    const loginRes = await sessionFetch(page.context().request, 'POST', '/auth/login', {
+      headers: { Origin: WEB_ORIGIN },
+      data: adminCredentials,
+    });
     expect(loginRes.status()).toBe(200);
     const loginBody = (await loginRes.json()) as { user: MeDto };
     expect(loginBody.user.username).toBe(adminCredentials.username);
     expect(loginBody.user.must_change_password).toBe(true);
 
     const nextPassword = `VpmSmoke!${randomBytes(12).toString('hex')}`;
-    const changePwdRes = await safeSessionFetch(
-      page.context().request,
-      'POST',
-      '/api/v1/auth/password',
-      `${WEB_ORIGIN}/api/v1/auth/password`,
-      {
-        headers: {
-          Origin: WEB_ORIGIN,
-          'X-CSRF-Token': loginBody.user.csrf_token,
-        },
-        data: {
-          current_password: adminCredentials.password,
-          new_password: nextPassword,
-        },
+    const changePwdRes = await sessionFetch(page.context().request, 'POST', '/auth/password', {
+      headers: {
+        Origin: WEB_ORIGIN,
+        'X-CSRF-Token': loginBody.user.csrf_token,
       },
-    );
+      data: {
+        current_password: adminCredentials.password,
+        new_password: nextPassword,
+      },
+    });
     expect(changePwdRes.status()).toBe(204);
 
     // 4. Reload browser page and verify browser cookie jar reads the authenticated user.
-    await page.reload();
-    const browserMe = await page.evaluate(async () => {
-      const res = await fetch('/api/v1/me', { credentials: 'include' });
-      const body = res.ok ? ((await res.json()) as MeDto) : null;
-      return {
-        status: res.status,
-        username: body?.username ?? null,
-        mustChange: body?.must_change_password ?? null,
-        csrfLen: body?.csrf_token?.length ?? 0,
-      };
-    });
+    await withLiveServers(() => page.reload());
+    const browserMe = await withLiveServers(() =>
+      page.evaluate(async () => {
+        const res = await fetch('/api/v1/me', { credentials: 'include' });
+        const body = res.ok ? ((await res.json()) as MeDto) : null;
+        return {
+          status: res.status,
+          username: body?.username ?? null,
+          mustChange: body?.must_change_password ?? null,
+          csrfLen: body?.csrf_token?.length ?? 0,
+        };
+      }),
+    );
     expect(browserMe.status).toBe(200);
     expect(browserMe.username).toBe(adminCredentials.username);
     expect(browserMe.mustChange).toBe(false);
     expect(browserMe.csrfLen).toBeGreaterThan(0);
 
     // Fetch fresh MeDto via boxed safeSessionFetch to construct RealSession for apiCall checks.
-    const meRes = await safeSessionFetch(
-      page.context().request,
-      'GET',
-      '/api/v1/me',
-      `${WEB_ORIGIN}/api/v1/me`,
-      {},
-    );
+    const meRes = await sessionFetch(page.context().request, 'GET', '/me');
     expect(meRes.status()).toBe(200);
     const me = (await meRes.json()) as MeDto;
     const session = { context: page.context(), me };
@@ -214,6 +190,7 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
 
   test('normal build has no MSW service worker controller, demo account buttons, or /__mock requests', async ({
     page,
+    withLiveServers,
   }) => {
     const mockRequests: string[] = [];
     page.on('request', (req) => {
@@ -223,7 +200,7 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
       }
     });
 
-    await page.goto('/dang-nhap');
+    await withLiveServers(() => page.goto('/dang-nhap'));
     await expect(page.getByRole('button', { name: 'Đăng nhập' })).toBeVisible();
 
     const swState = await page.evaluate(async () => {
@@ -257,10 +234,11 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
 
     test('test A mutates seeded catalog and settings and writes recognizable audit entries', async ({
       page,
+      withLiveServers,
       adminSession,
       apiCall,
     }) => {
-      await page.goto('/dang-nhap');
+      await withLiveServers(() => page.goto('/dang-nhap'));
       firstTestOrigin = new URL(page.url()).origin;
       expect(firstTestOrigin).toBe(WEB_ORIGIN);
 
@@ -318,11 +296,13 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
 
     test('test B has clean DB with all default seeds, no test A audit markers, and rejects test A session cookie', async ({
       browser,
+      sessionFetch,
       page,
+      withLiveServers,
       adminSession,
       apiCall,
     }) => {
-      await page.goto('/dang-nhap');
+      await withLiveServers(() => page.goto('/dang-nhap'));
       const currentOrigin = new URL(page.url()).origin;
       expect(currentOrigin).toBe(WEB_ORIGIN);
       expect(firstTestOrigin, 'test A must establish the shared web origin').toBe(WEB_ORIGIN);
@@ -333,15 +313,9 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
       // Old cookie from test A must be rejected with 401.
       const probeCtx = await browser.newContext();
       try {
-        const oldCookieRes = await safeSessionFetch(
-          probeCtx.request,
-          'GET',
-          '/api/v1/me',
-          `${WEB_ORIGIN}/api/v1/me`,
-          {
-            headers: { Cookie: `vpm_session=${priorSessionCookie}` },
-          },
-        );
+        const oldCookieRes = await sessionFetch(probeCtx.request, 'GET', '/me', {
+          headers: { Cookie: `vpm_session=${priorSessionCookie}` },
+        });
         expect(oldCookieRes.status()).toBe(401);
         expect(await readErrorCode(oldCookieRes)).toBe('UNAUTHENTICATED');
       } finally {
@@ -482,52 +456,36 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
 
     test('setLoginRateLimit enables 429 on the same proxy port without restarting servers', async ({
       page,
+      withLiveServers,
       adminCredentials,
+      sessionFetch,
       setLoginRateLimit,
     }) => {
-      await page.goto('/dang-nhap');
+      await withLiveServers(() => page.goto('/dang-nhap'));
       const originBefore = new URL(page.url()).origin;
       expect(originBefore).toBe(WEB_ORIGIN);
 
       await setLoginRateLimit(2);
 
       // Proxy port remains unchanged and healthy.
-      const healthRes = await safeSessionFetch(
-        page.request,
-        'GET',
-        '/api/v1/health',
-        `${WEB_ORIGIN}/api/v1/health`,
-        {},
-      );
+      const healthRes = await sessionFetch(page.request, 'GET', '/health');
       expect(healthRes.status()).toBe(200);
       expect(await healthRes.json()).toEqual({ status: 'ok', db: 'ok' });
 
       const badPassword = `wrong-${randomBytes(8).toString('hex')}`;
       for (let attempt = 0; attempt < 2; attempt += 1) {
-        const res = await safeSessionFetch(
-          page.context().request,
-          'POST',
-          '/api/v1/auth/login',
-          `${WEB_ORIGIN}/api/v1/auth/login`,
-          {
-            headers: { Origin: WEB_ORIGIN },
-            data: { username: adminCredentials.username, password: badPassword },
-          },
-        );
+        const res = await sessionFetch(page.context().request, 'POST', '/auth/login', {
+          headers: { Origin: WEB_ORIGIN },
+          data: { username: adminCredentials.username, password: badPassword },
+        });
         expect(res.status()).toBe(401);
         expect(await readErrorCode(res)).toBe('INVALID_CREDENTIALS');
       }
 
-      const rateLimitedRes = await safeSessionFetch(
-        page.context().request,
-        'POST',
-        '/api/v1/auth/login',
-        `${WEB_ORIGIN}/api/v1/auth/login`,
-        {
-          headers: { Origin: WEB_ORIGIN },
-          data: { username: adminCredentials.username, password: badPassword },
-        },
-      );
+      const rateLimitedRes = await sessionFetch(page.context().request, 'POST', '/auth/login', {
+        headers: { Origin: WEB_ORIGIN },
+        data: { username: adminCredentials.username, password: badPassword },
+      });
       expect(rateLimitedRes.status()).toBe(429);
       expect(await readErrorCode(rateLimitedRes)).toBe('RATE_LIMITED');
       rateLimitTriggered = true;
@@ -535,31 +493,97 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
 
     test('login rate limit resets back to 0 on the next test on the same proxy port', async ({
       page,
+      withLiveServers,
       adminCredentials,
+      sessionFetch,
     }) => {
       expect(rateLimitTriggered, 'prior test must have triggered 429 first').toBe(true);
-      await page.goto('/dang-nhap');
+      await withLiveServers(() => page.goto('/dang-nhap'));
       expect(new URL(page.url()).origin).toBe(WEB_ORIGIN);
 
       const badPassword = `wrong-${randomBytes(8).toString('hex')}`;
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        const res = await safeSessionFetch(
-          page.context().request,
-          'POST',
-          '/api/v1/auth/login',
-          `${WEB_ORIGIN}/api/v1/auth/login`,
-          {
-            headers: { Origin: WEB_ORIGIN },
-            data: { username: adminCredentials.username, password: badPassword },
-          },
-        );
+        const res = await sessionFetch(page.context().request, 'POST', '/auth/login', {
+          headers: { Origin: WEB_ORIGIN },
+          data: { username: adminCredentials.username, password: badPassword },
+        });
         expect(res.status()).toBe(401);
         expect(await readErrorCode(res)).toBe('INVALID_CREDENTIALS');
       }
     });
   });
 
-  test('safeSessionFetch strips Cookie, CSRF token, and Playwright call log from thrown errors', async () => {
+  test('blocks the next login and closes all contexts on preview or API exit', async ({
+    browser,
+  }) => {
+    for (const server of ['preview', 'api']) {
+      const preview = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null });
+      const api = new EventEmitter();
+      const guard = createServerGuard(
+        { isExited: () => false, onUnexpectedExit: (cb) => api.once('exit', cb) },
+        preview,
+        browser,
+      );
+      const first = await browser.newContext();
+      const second = await browser.newContext();
+      let sent = false;
+      const request = {
+        fetch: () => {
+          sent = true;
+          return Promise.reject(new Error('Unexpected login request'));
+        },
+      };
+      const message =
+        server === 'preview'
+          ? 'Real E2E web preview process exited unexpectedly'
+          : 'Real E2E API server process exited unexpectedly';
+      try {
+        const login = () =>
+          guard.sessionFetch(request, 'POST', '/auth/login', {
+            headers: { Origin: WEB_ORIGIN },
+            data: { username: 'admin', password: randomBytes(12).toString('hex') },
+          });
+        (server === 'preview' ? preview : api).emit('exit');
+        await expect(login()).rejects.toThrow(message);
+        expect(sent).toBe(false);
+        await guard.waitForContexts();
+        expect(browser.contexts().includes(first)).toBe(false);
+        expect(browser.contexts().includes(second)).toBe(false);
+        expect(guard.assertAlive).toThrow(message);
+      } finally {
+        guard.dispose();
+        await Promise.all([first.close(), second.close()]);
+      }
+    }
+  });
+
+  test('only permits console reporters in config, environment and CLI', () => {
+    const message = 'Reporter không được phép dùng cho E2E thật';
+    assertSafeReporters([['list'], ['github']], { PLAYWRIGHT_REPORTER: 'line' }, [
+      '--reporter=dot,github',
+      '--reporter',
+      'list',
+    ]);
+    for (const name of ['html', 'json', 'blob', 'junit', './custom.js']) {
+      expect(() => assertSafeReporters([['list'], [name]], {}, [])).toThrow(message);
+      expect(() => assertSafeReporters('list', { PLAYWRIGHT_REPORTER: name }, [])).toThrow(message);
+      expect(() => assertSafeReporters('list', { PW_TEST_REPORTER: name }, [])).toThrow(message);
+      expect(() => assertSafeReporters('list', {}, ['--reporter', name])).toThrow(message);
+      expect(() => assertSafeReporters('list', {}, [`--reporter=dot,${name}`])).toThrow(message);
+    }
+  });
+
+  test('matches the Vite Local line when ANSI codes span chunks', () => {
+    const matches = createPreviewLineMatcher();
+    expect(matches(`other ➜ Local: ${WEB_ORIGIN}/\n➜ Local: ${WEB_ORIGIN}0/\n`)).toBe(false);
+    expect(matches('  ➜  Local:   \x1b[3')).toBe(false);
+    expect(matches(`6m${WEB_ORIGIN}/\x1b[0m\r`)).toBe(false);
+    expect(matches('\n')).toBe(true);
+  });
+
+  test('safeSessionFetch strips Cookie, CSRF token, and Playwright call log from thrown errors', async ({
+    sessionFetch,
+  }) => {
     const fakeCookie = `vpm_secret_cookie_${randomBytes(6).toString('hex')}`;
     const fakeCsrf = `vpm_secret_csrf_${randomBytes(6).toString('hex')}`;
     const stubRequest = {
@@ -579,7 +603,7 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
 
     let caught: Error | null = null;
     try {
-      await safeSessionFetch(stubRequest, 'GET', '/api/v1/me', `${WEB_ORIGIN}/api/v1/me`, {});
+      await sessionFetch(stubRequest, 'GET', '/me');
     } catch (err) {
       caught = err instanceof Error ? err : new Error(String(err));
     }

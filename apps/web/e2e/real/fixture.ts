@@ -6,6 +6,7 @@ import {
   expect,
   type APIRequestContext,
   type APIResponse,
+  type Browser,
   type BrowserContext,
 } from '@playwright/test';
 import type { HttpMethod } from '@vpm/api-client';
@@ -66,10 +67,18 @@ interface RealApiController {
   onUnexpectedExit(cb: () => void): void;
 }
 
+type SessionFetch = (
+  request: Pick<APIRequestContext, 'fetch'>,
+  method: HttpMethod,
+  apiPath: string,
+  options?: PlaywrightFetchOptions,
+) => Promise<APIResponse>;
+
 interface RealServerRuntime {
   api: RealApiController;
   assertAlive: () => void;
-  getUnexpectedExitError: () => Error | null;
+  sessionFetch: SessionFetch;
+  waitForContexts: () => Promise<void>;
 }
 
 interface RealWorkerFixtures {
@@ -78,6 +87,8 @@ interface RealWorkerFixtures {
 
 interface RealTestFixtures {
   _resetRealApi: ResetResult;
+  sessionFetch: SessionFetch;
+  withLiveServers: <T>(action: () => Promise<T>) => Promise<T>;
   adminCredentials: LoginInput;
   adminSession: RealSession;
   apiCall: (
@@ -332,6 +343,15 @@ async function startRealApiProcess(apiRoot: string): Promise<RealApiController> 
   };
 }
 
+export function createPreviewLineMatcher(): (chunk: string) => boolean {
+  let pendingLine = '';
+  return (chunk) => {
+    const lines = (pendingLine + chunk).split(/\r?\n/);
+    pendingLine = (lines.pop() ?? '').slice(-4_096);
+    return lines.some((line) => VITE_LOCAL_BOUND_LINE_RE.test(line.replace(ANSI_ESCAPE_RE, '')));
+  };
+}
+
 async function startVitePreviewProcess(webRoot: string): Promise<ChildProcess> {
   const viteBin = path.resolve(webRoot, 'node_modules/vite/bin/vite.js');
   const child = spawn(
@@ -359,7 +379,7 @@ async function startVitePreviewProcess(webRoot: string): Promise<ChildProcess> {
   let exited = false;
   let exitReason = '';
   let bound = false;
-  let pendingLine = '';
+  const matchesLocalLine = createPreviewLineMatcher();
 
   const expectedBoundUrl = `${WEB_ORIGIN}/`;
   let onBoundResolve: (() => void) | null = null;
@@ -380,24 +400,15 @@ async function startVitePreviewProcess(webRoot: string): Promise<ChildProcess> {
 
   child.stdout?.setEncoding('utf8');
   child.stdout?.on('data', (chunk: string) => {
-    if (bound) {
+    if (bound || !matchesLocalLine(chunk)) {
       return;
     }
-    const cleaned = chunk.replace(ANSI_ESCAPE_RE, '');
-    const lines = (pendingLine + cleaned).split(/\r?\n/);
-    pendingLine = (lines.pop() ?? '').slice(-4_096);
-    for (const line of lines) {
-      if (VITE_LOCAL_BOUND_LINE_RE.test(line)) {
-        bound = true;
-        pendingLine = '';
-        if (onBoundResolve) {
-          const fn = onBoundResolve;
-          onBoundResolve = null;
-          onBoundReject = null;
-          fn();
-        }
-        break;
-      }
+    bound = true;
+    if (onBoundResolve) {
+      const fn = onBoundResolve;
+      onBoundResolve = null;
+      onBoundReject = null;
+      fn();
     }
   });
   // Drain stderr continuously so the child never blocks on a full pipe buffer.
@@ -495,27 +506,28 @@ export function sanitizeFetchError(method: string, pathname: string, err: unknow
   return new Error(`API ${method} ${pathname} failed: ${safeTransportReason(err)}`);
 }
 
-export async function safeSessionFetch(
+async function safeSessionFetch(
   request: Pick<APIRequestContext, 'fetch'>,
   method: HttpMethod,
-  pathname: string,
-  url: string,
+  url: URL,
   options: PlaywrightFetchOptions,
-  assertAlive?: () => void,
+  assertAlive: () => void,
 ): Promise<APIResponse> {
-  assertAlive?.();
+  assertAlive();
   return base.step(
-    `API ${method} ${pathname}`,
+    `API ${method} ${url.pathname}`,
     async () => {
+      assertAlive();
       try {
-        return await request.fetch(url, {
+        return await request.fetch(url.toString(), {
           ...options,
           method,
           failOnStatusCode: false,
           maxRedirects: 0,
         });
       } catch (err) {
-        throw sanitizeFetchError(method, pathname, err);
+        assertAlive();
+        throw sanitizeFetchError(method, url.pathname, err);
       }
     },
     { box: true },
@@ -526,8 +538,8 @@ async function performApiCall(
   session: RealSession,
   method: HttpMethod,
   apiPath: string,
-  options?: ApiCallOptions,
-  assertAlive?: () => void,
+  options: ApiCallOptions | undefined,
+  assertAlive: () => void,
 ): Promise<APIResponse> {
   if (options?.data !== undefined && options?.multipart !== undefined) {
     throw new Error('apiCall accepts either data or multipart, not both');
@@ -555,12 +567,7 @@ async function performApiCall(
     headers['X-CSRF-Token'] = session.me.csrf_token;
   }
 
-  const fetchOpts: PlaywrightFetchOptions = {
-    method,
-    headers,
-    failOnStatusCode: false,
-    maxRedirects: 0,
-  };
+  const fetchOpts: PlaywrightFetchOptions = { headers };
   if (options?.data !== undefined) {
     fetchOpts.data = options.data;
   }
@@ -568,72 +575,86 @@ async function performApiCall(
     fetchOpts.multipart = options.multipart;
   }
 
-  return safeSessionFetch(
-    session.context.request,
-    method,
-    url.pathname,
-    url.toString(),
-    fetchOpts,
+  return safeSessionFetch(session.context.request, method, url, fetchOpts, assertAlive);
+}
+
+export function createServerGuard(
+  api: Pick<RealApiController, 'isExited' | 'onUnexpectedExit'>,
+  preview: Pick<ChildProcess, 'exitCode' | 'signalCode'> & {
+    once(event: 'exit' | 'error', listener: () => void): void;
+  },
+  browser: Browser,
+) {
+  let expectedShutdown = false;
+  let failure: Error | null = null;
+  const closing: Promise<void>[] = [];
+
+  const closeIfFailed = (context: BrowserContext): void => {
+    if (failure) {
+      // Context có thể đang được Playwright đóng khi ca kết thúc.
+      closing.push(context.close({ reason: failure.message }).catch(() => {}));
+    }
+  };
+  const fail = (message: string): void => {
+    if (!expectedShutdown && !failure) {
+      failure = new Error(message);
+      // Kể cả context đang được tạo khi nhận sự kiện thoát.
+      browser.on('context', closeIfFailed);
+      browser.contexts().forEach(closeIfFailed);
+    }
+  };
+  const previewExited = () => fail('Real E2E web preview process exited unexpectedly');
+  const apiExited = () => fail('Real E2E API server process exited unexpectedly');
+  preview.once('exit', previewExited);
+  preview.once('error', previewExited);
+  api.onUnexpectedExit(apiExited);
+
+  const assertAlive = (): void => {
+    if (preview.exitCode !== null || preview.signalCode !== null) {
+      previewExited();
+    }
+    if (api.isExited()) {
+      apiExited();
+    }
+    if (failure) {
+      throw failure;
+    }
+  };
+  const sessionFetch: SessionFetch = (request, method, apiPath, options = {}) =>
+    safeSessionFetch(request, method, resolveApiUrl(apiPath), options, assertAlive);
+
+  return {
     assertAlive,
-  );
+    sessionFetch,
+    async waitForContexts(): Promise<void> {
+      await Promise.all(closing);
+    },
+    dispose(): void {
+      expectedShutdown = true;
+      browser.off('context', closeIfFailed);
+    },
+  };
 }
 
 export const test = base.extend<RealTestFixtures, RealWorkerFixtures>({
   _realServers: [
-    // eslint-disable-next-line no-empty-pattern
-    async ({}, provide) => {
+    async ({ browser }, provide) => {
       const webRoot = path.resolve(import.meta.dirname, '../..');
       const apiRoot = path.resolve(webRoot, '../api');
 
       const apiController = await startRealApiProcess(apiRoot);
-      let previewProc: ChildProcess | null = null;
-      let expectedShutdown = false;
-      let unexpectedExitError: Error | null = null;
-
-      const markUnexpectedExit = (message: string): void => {
-        if (!expectedShutdown && unexpectedExitError === null) {
-          unexpectedExitError = new Error(message);
-        }
-      };
-
-      apiController.onUnexpectedExit(() => {
-        markUnexpectedExit('Real E2E API server process exited unexpectedly');
-      });
-
-      const assertAlive = (): void => {
-        if (unexpectedExitError !== null) {
-          throw unexpectedExitError;
-        }
-        if (previewProc && (previewProc.exitCode !== null || previewProc.signalCode !== null)) {
-          markUnexpectedExit('Real E2E web preview process exited unexpectedly');
-          throw unexpectedExitError!;
-        }
-        if (apiController.isExited()) {
-          markUnexpectedExit('Real E2E API server process exited unexpectedly');
-          throw unexpectedExitError!;
-        }
-      };
-
       try {
-        previewProc = await startVitePreviewProcess(webRoot);
-        previewProc.once('exit', () => {
-          markUnexpectedExit('Real E2E web preview process exited unexpectedly');
-        });
-        previewProc.once('error', () => {
-          markUnexpectedExit('Real E2E web preview process exited unexpectedly');
-        });
-        assertAlive();
-
-        await provide({
-          api: apiController,
-          assertAlive,
-          getUnexpectedExitError: () => unexpectedExitError,
-        });
-      } finally {
-        expectedShutdown = true;
-        if (previewProc) {
-          await stopChildProcess(previewProc);
+        const preview = await startVitePreviewProcess(webRoot);
+        const guard = createServerGuard(apiController, preview, browser);
+        try {
+          guard.assertAlive();
+          await provide({ api: apiController, ...guard });
+        } finally {
+          guard.dispose();
+          await guard.waitForContexts();
+          await stopChildProcess(preview);
         }
+      } finally {
         await apiController.shutdown();
       }
     },
@@ -643,19 +664,52 @@ export const test = base.extend<RealTestFixtures, RealWorkerFixtures>({
   _resetRealApi: [
     async ({ _realServers }, provide) => {
       _realServers.assertAlive();
-      const creds = await _realServers.api.reset();
-      _realServers.assertAlive();
       try {
+        const creds = await _realServers.api.reset();
+        _realServers.assertAlive();
         await provide(creds);
       } finally {
+        await _realServers.waitForContexts();
         if (!_realServers.api.isExited()) {
           await _realServers.api.closeCurrent();
         }
+        _realServers.assertAlive();
       }
-      _realServers.assertAlive();
     },
     { auto: true },
   ],
+
+  context: async ({ context, _realServers }, provide) => {
+    _realServers.assertAlive();
+    // Kiểm cả điều hướng, tải lại và fetch do trang tự gửi kèm cookie.
+    await context.route('**/*', (route) => {
+      try {
+        _realServers.assertAlive();
+      } catch {
+        return route.abort();
+      }
+      return route.fallback();
+    });
+    _realServers.assertAlive();
+    await provide(context);
+  },
+
+  sessionFetch: async ({ _realServers }, provide) => {
+    await provide(_realServers.sessionFetch);
+  },
+
+  withLiveServers: async ({ _realServers }, provide) => {
+    await provide(async (action) => {
+      _realServers.assertAlive();
+      try {
+        return await action();
+      } catch (err) {
+        // Nếu context bị đóng giữa lúc điều hướng, báo đúng tiến trình đã thoát.
+        _realServers.assertAlive();
+        throw err;
+      }
+    });
+  },
 
   adminCredentials: async ({ _realServers, _resetRealApi }, provide) => {
     _realServers.assertAlive();
@@ -665,54 +719,25 @@ export const test = base.extend<RealTestFixtures, RealWorkerFixtures>({
     });
   },
 
-  adminSession: async ({ context, _realServers, _resetRealApi }, provide) => {
-    const loginRes = await safeSessionFetch(
-      context.request,
-      'POST',
-      '/api/v1/auth/login',
-      `${WEB_ORIGIN}/api/v1/auth/login`,
-      {
-        headers: {
-          Origin: WEB_ORIGIN,
-        },
-        data: {
-          username: _resetRealApi.username,
-          password: _resetRealApi.tempPassword,
-        },
-      },
-      _realServers.assertAlive,
-    );
+  adminSession: async ({ context, sessionFetch, adminCredentials }, provide) => {
+    const loginRes = await sessionFetch(context.request, 'POST', '/auth/login', {
+      headers: { Origin: WEB_ORIGIN },
+      data: adminCredentials,
+    });
     expect(loginRes.status(), 'ADMIN login failed in adminSession fixture').toBe(200);
     const loginBody = (await loginRes.json()) as { user: MeDto };
 
     const newPassword = `VpmAdmin!${randomBytes(12).toString('hex')}`;
-    const changeRes = await safeSessionFetch(
-      context.request,
-      'POST',
-      '/api/v1/auth/password',
-      `${WEB_ORIGIN}/api/v1/auth/password`,
-      {
-        headers: {
-          Origin: WEB_ORIGIN,
-          'X-CSRF-Token': loginBody.user.csrf_token,
-        },
-        data: {
-          current_password: _resetRealApi.tempPassword,
-          new_password: newPassword,
-        },
+    const changeRes = await sessionFetch(context.request, 'POST', '/auth/password', {
+      headers: { Origin: WEB_ORIGIN, 'X-CSRF-Token': loginBody.user.csrf_token },
+      data: {
+        current_password: adminCredentials.password,
+        new_password: newPassword,
       },
-      _realServers.assertAlive,
-    );
+    });
     expect(changeRes.status(), 'ADMIN password change failed in adminSession fixture').toBe(204);
 
-    const meRes = await safeSessionFetch(
-      context.request,
-      'GET',
-      '/api/v1/me',
-      `${WEB_ORIGIN}/api/v1/me`,
-      {},
-      _realServers.assertAlive,
-    );
+    const meRes = await sessionFetch(context.request, 'GET', '/me');
     expect(meRes.status(), 'GET /me failed after ADMIN password change').toBe(200);
     const me = (await meRes.json()) as MeDto;
     expect(me.must_change_password).toBe(false);
