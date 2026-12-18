@@ -1,7 +1,7 @@
 import type { AuditLogDto, Page } from '@vpm/shared';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
 import { equipment } from '../../src/modules/m3-equipment/schema.js';
 import {
@@ -471,6 +471,9 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     const server = testApp.app.getHttpServer();
 
     vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const fixedNow = new Date('2026-08-15T23:59:59.900+07:00');
     vi.setSystemTime(fixedNow);
     try {
