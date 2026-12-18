@@ -23,6 +23,14 @@ const API_IPC_TIMEOUT_MS = 30_000;
 const PREVIEW_BIND_TIMEOUT_MS = 20_000;
 const PREVIEW_PROBE_TIMEOUT_MS = 3_000;
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const VITE_LOCAL_BOUND_LINE_RE = new RegExp(
+  `^\\s*➜\\s+Local:\\s+${escapeRegExp(WEB_ORIGIN)}\\/?\\s*$`,
+);
+
 type PlaywrightFetchOptions = NonNullable<Parameters<APIRequestContext['fetch']>[1]>;
 
 export interface RealSession {
@@ -54,10 +62,18 @@ interface RealApiController {
   closeCurrent(): Promise<void>;
   setLoginRateLimit(limit: number): Promise<void>;
   shutdown(): Promise<void>;
+  isExited(): boolean;
+  onUnexpectedExit(cb: () => void): void;
+}
+
+interface RealServerRuntime {
+  api: RealApiController;
+  assertAlive: () => void;
+  getUnexpectedExitError: () => Error | null;
 }
 
 interface RealWorkerFixtures {
-  _realServers: RealApiController;
+  _realServers: RealServerRuntime;
 }
 
 interface RealTestFixtures {
@@ -81,7 +97,6 @@ function buildCleanEnv(overrides: Record<string, string>): NodeJS.ProcessEnv {
   delete env['MIGRATIONS_DIR'];
   delete env['APP_ORIGIN'];
   delete env['VPM_API_TARGET'];
-  delete env['VPM_DISABLE_DOTENV'];
   return { ...env, ...overrides };
 }
 
@@ -138,6 +153,8 @@ async function startRealApiProcess(apiRoot: string): Promise<RealApiController> 
   });
 
   let nextId = 1;
+  let exited = false;
+  let unexpectedExitHandler: (() => void) | null = null;
   const pending = new Map<
     number,
     { resolve: (msg: ServerIpcMessage) => void; reject: (err: Error) => void }
@@ -194,10 +211,14 @@ async function startRealApiProcess(apiRoot: string): Promise<RealApiController> 
   });
 
   child.once('error', (err) => {
+    exited = true;
+    unexpectedExitHandler?.();
     rejectAllPending(new Error(`Real API web-server spawn failed: ${err.message}`));
   });
 
   child.once('exit', (code, signal) => {
+    exited = true;
+    unexpectedExitHandler?.();
     rejectAllPending(
       new Error(`Real API web-server exited unexpectedly (code=${code}, signal=${signal})`),
     );
@@ -299,6 +320,15 @@ async function startRealApiProcess(apiRoot: string): Promise<RealApiController> 
       }
       await stopChildProcess(child, 5_000);
     },
+    isExited(): boolean {
+      return exited || child.exitCode !== null || child.signalCode !== null;
+    },
+    onUnexpectedExit(cb: () => void): void {
+      unexpectedExitHandler = cb;
+      if (exited || child.exitCode !== null || child.signalCode !== null) {
+        cb();
+      }
+    },
   };
 }
 
@@ -321,7 +351,6 @@ async function startVitePreviewProcess(webRoot: string): Promise<ChildProcess> {
       cwd: webRoot,
       env: buildCleanEnv({
         VPM_API_TARGET: API_ORIGIN,
-        VPM_DISABLE_DOTENV: '1',
       }),
       stdio: ['ignore', 'pipe', 'pipe'],
     },
@@ -330,7 +359,7 @@ async function startVitePreviewProcess(webRoot: string): Promise<ChildProcess> {
   let exited = false;
   let exitReason = '';
   let bound = false;
-  let stdoutBuffer = '';
+  let pendingLine = '';
 
   const expectedBoundUrl = `${WEB_ORIGIN}/`;
   let onBoundResolve: (() => void) | null = null;
@@ -354,18 +383,20 @@ async function startVitePreviewProcess(webRoot: string): Promise<ChildProcess> {
     if (bound) {
       return;
     }
-    stdoutBuffer += chunk.replace(ANSI_ESCAPE_RE, '');
-    if (stdoutBuffer.length > 8_192) {
-      stdoutBuffer = stdoutBuffer.slice(-4_096);
-    }
-    if (stdoutBuffer.includes(expectedBoundUrl) || stdoutBuffer.includes(WEB_ORIGIN)) {
-      bound = true;
-      stdoutBuffer = '';
-      if (onBoundResolve) {
-        const fn = onBoundResolve;
-        onBoundResolve = null;
-        onBoundReject = null;
-        fn();
+    const cleaned = chunk.replace(ANSI_ESCAPE_RE, '');
+    const lines = (pendingLine + cleaned).split(/\r?\n/);
+    pendingLine = (lines.pop() ?? '').slice(-4_096);
+    for (const line of lines) {
+      if (VITE_LOCAL_BOUND_LINE_RE.test(line)) {
+        bound = true;
+        pendingLine = '';
+        if (onBoundResolve) {
+          const fn = onBoundResolve;
+          onBoundResolve = null;
+          onBoundReject = null;
+          fn();
+        }
+        break;
       }
     }
   });
@@ -460,21 +491,35 @@ function safeTransportReason(err: unknown): string {
   return 'network request error';
 }
 
-function sanitizeFetchError(method: string, pathname: string, err: unknown): Error {
+export function sanitizeFetchError(method: string, pathname: string, err: unknown): Error {
   return new Error(`API ${method} ${pathname} failed: ${safeTransportReason(err)}`);
 }
 
-async function safeRequestFetch(
-  request: APIRequestContext,
-  url: string,
+export async function safeSessionFetch(
+  request: Pick<APIRequestContext, 'fetch'>,
+  method: HttpMethod,
   pathname: string,
+  url: string,
   options: PlaywrightFetchOptions,
+  assertAlive?: () => void,
 ): Promise<APIResponse> {
-  try {
-    return await request.fetch(url, options);
-  } catch (err) {
-    throw sanitizeFetchError(options.method ?? 'GET', pathname, err);
-  }
+  assertAlive?.();
+  return base.step(
+    `API ${method} ${pathname}`,
+    async () => {
+      try {
+        return await request.fetch(url, {
+          ...options,
+          method,
+          failOnStatusCode: false,
+          maxRedirects: 0,
+        });
+      } catch (err) {
+        throw sanitizeFetchError(method, pathname, err);
+      }
+    },
+    { box: true },
+  );
 }
 
 async function performApiCall(
@@ -482,6 +527,7 @@ async function performApiCall(
   method: HttpMethod,
   apiPath: string,
   options?: ApiCallOptions,
+  assertAlive?: () => void,
 ): Promise<APIResponse> {
   if (options?.data !== undefined && options?.multipart !== undefined) {
     throw new Error('apiCall accepts either data or multipart, not both');
@@ -522,7 +568,14 @@ async function performApiCall(
     fetchOpts.multipart = options.multipart;
   }
 
-  return safeRequestFetch(session.context.request, url.toString(), url.pathname, fetchOpts);
+  return safeSessionFetch(
+    session.context.request,
+    method,
+    url.pathname,
+    url.toString(),
+    fetchOpts,
+    assertAlive,
+  );
 }
 
 export const test = base.extend<RealTestFixtures, RealWorkerFixtures>({
@@ -534,10 +587,50 @@ export const test = base.extend<RealTestFixtures, RealWorkerFixtures>({
 
       const apiController = await startRealApiProcess(apiRoot);
       let previewProc: ChildProcess | null = null;
+      let expectedShutdown = false;
+      let unexpectedExitError: Error | null = null;
+
+      const markUnexpectedExit = (message: string): void => {
+        if (!expectedShutdown && unexpectedExitError === null) {
+          unexpectedExitError = new Error(message);
+        }
+      };
+
+      apiController.onUnexpectedExit(() => {
+        markUnexpectedExit('Real E2E API server process exited unexpectedly');
+      });
+
+      const assertAlive = (): void => {
+        if (unexpectedExitError !== null) {
+          throw unexpectedExitError;
+        }
+        if (previewProc && (previewProc.exitCode !== null || previewProc.signalCode !== null)) {
+          markUnexpectedExit('Real E2E web preview process exited unexpectedly');
+          throw unexpectedExitError!;
+        }
+        if (apiController.isExited()) {
+          markUnexpectedExit('Real E2E API server process exited unexpectedly');
+          throw unexpectedExitError!;
+        }
+      };
+
       try {
         previewProc = await startVitePreviewProcess(webRoot);
-        await provide(apiController);
+        previewProc.once('exit', () => {
+          markUnexpectedExit('Real E2E web preview process exited unexpectedly');
+        });
+        previewProc.once('error', () => {
+          markUnexpectedExit('Real E2E web preview process exited unexpectedly');
+        });
+        assertAlive();
+
+        await provide({
+          api: apiController,
+          assertAlive,
+          getUnexpectedExitError: () => unexpectedExitError,
+        });
       } finally {
+        expectedShutdown = true;
         if (previewProc) {
           await stopChildProcess(previewProc);
         }
@@ -549,30 +642,36 @@ export const test = base.extend<RealTestFixtures, RealWorkerFixtures>({
 
   _resetRealApi: [
     async ({ _realServers }, provide) => {
-      const creds = await _realServers.reset();
+      _realServers.assertAlive();
+      const creds = await _realServers.api.reset();
+      _realServers.assertAlive();
       try {
         await provide(creds);
       } finally {
-        await _realServers.closeCurrent();
+        if (!_realServers.api.isExited()) {
+          await _realServers.api.closeCurrent();
+        }
       }
+      _realServers.assertAlive();
     },
     { auto: true },
   ],
 
-  adminCredentials: async ({ _resetRealApi }, provide) => {
+  adminCredentials: async ({ _realServers, _resetRealApi }, provide) => {
+    _realServers.assertAlive();
     await provide({
       username: _resetRealApi.username,
       password: _resetRealApi.tempPassword,
     });
   },
 
-  adminSession: async ({ context, _resetRealApi }, provide) => {
-    const loginRes = await safeRequestFetch(
+  adminSession: async ({ context, _realServers, _resetRealApi }, provide) => {
+    const loginRes = await safeSessionFetch(
       context.request,
-      `${WEB_ORIGIN}/api/v1/auth/login`,
+      'POST',
       '/api/v1/auth/login',
+      `${WEB_ORIGIN}/api/v1/auth/login`,
       {
-        method: 'POST',
         headers: {
           Origin: WEB_ORIGIN,
         },
@@ -580,20 +679,19 @@ export const test = base.extend<RealTestFixtures, RealWorkerFixtures>({
           username: _resetRealApi.username,
           password: _resetRealApi.tempPassword,
         },
-        failOnStatusCode: false,
-        maxRedirects: 0,
       },
+      _realServers.assertAlive,
     );
     expect(loginRes.status(), 'ADMIN login failed in adminSession fixture').toBe(200);
     const loginBody = (await loginRes.json()) as { user: MeDto };
 
     const newPassword = `VpmAdmin!${randomBytes(12).toString('hex')}`;
-    const changeRes = await safeRequestFetch(
+    const changeRes = await safeSessionFetch(
       context.request,
-      `${WEB_ORIGIN}/api/v1/auth/password`,
+      'POST',
       '/api/v1/auth/password',
+      `${WEB_ORIGIN}/api/v1/auth/password`,
       {
-        method: 'POST',
         headers: {
           Origin: WEB_ORIGIN,
           'X-CSRF-Token': loginBody.user.csrf_token,
@@ -602,17 +700,19 @@ export const test = base.extend<RealTestFixtures, RealWorkerFixtures>({
           current_password: _resetRealApi.tempPassword,
           new_password: newPassword,
         },
-        failOnStatusCode: false,
-        maxRedirects: 0,
       },
+      _realServers.assertAlive,
     );
     expect(changeRes.status(), 'ADMIN password change failed in adminSession fixture').toBe(204);
 
-    const meRes = await safeRequestFetch(context.request, `${WEB_ORIGIN}/api/v1/me`, '/api/v1/me', {
-      method: 'GET',
-      failOnStatusCode: false,
-      maxRedirects: 0,
-    });
+    const meRes = await safeSessionFetch(
+      context.request,
+      'GET',
+      '/api/v1/me',
+      `${WEB_ORIGIN}/api/v1/me`,
+      {},
+      _realServers.assertAlive,
+    );
     expect(meRes.status(), 'GET /me failed after ADMIN password change').toBe(200);
     const me = (await meRes.json()) as MeDto;
     expect(me.must_change_password).toBe(false);
@@ -621,13 +721,17 @@ export const test = base.extend<RealTestFixtures, RealWorkerFixtures>({
     await provide({ context, me });
   },
 
-  // eslint-disable-next-line no-empty-pattern
-  apiCall: async ({}, provide) => {
-    await provide(performApiCall);
+  apiCall: async ({ _realServers }, provide) => {
+    await provide((session, method, apiPath, options) =>
+      performApiCall(session, method, apiPath, options, _realServers.assertAlive),
+    );
   },
 
   setLoginRateLimit: async ({ _realServers }, provide) => {
-    await provide((limit: number) => _realServers.setLoginRateLimit(limit));
+    await provide((limit: number) => {
+      _realServers.assertAlive();
+      return _realServers.api.setLoginRateLimit(limit);
+    });
   },
 });
 

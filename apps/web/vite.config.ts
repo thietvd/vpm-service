@@ -114,7 +114,7 @@ function createProxyAgent(target: string): http.Agent | https.Agent {
 
 export default defineConfig(({ mode }) => {
   const isDemo = mode === 'demo';
-  const disableDotEnv = mode === 'e2e-real' || process.env.VPM_DISABLE_DOTENV === '1';
+  const isE2eReal = mode === 'e2e-real';
   const apiTarget = process.env.VPM_API_TARGET?.trim() || 'http://127.0.0.1:3000';
   const apiProxy = isDemo
     ? undefined
@@ -127,7 +127,7 @@ export default defineConfig(({ mode }) => {
       };
 
   return {
-    ...(disableDotEnv ? { envDir: false } : {}),
+    ...(isE2eReal ? { envDir: false } : {}),
     plugins: [
       react(),
       blockDirectPublicDemoMiddleware(),

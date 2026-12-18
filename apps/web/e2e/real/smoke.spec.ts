@@ -1,5 +1,6 @@
+import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import type { APIResponse } from '@playwright/test';
+import path from 'node:path';
 import type {
   AuditLogDto,
   CatalogItemDto,
@@ -15,39 +16,13 @@ import {
   expectNoOverflowInPageAndDialogs,
   expectTouchTarget,
 } from '../helpers';
-import { expect, test, WEB_ORIGIN } from './fixture';
+import { expect, safeSessionFetch, test, WEB_ORIGIN } from './fixture';
 
 const ISOLATION_MARKER = 'ISOLATION_MARKER_CA_1';
 
 async function readErrorCode(res: { json(): Promise<unknown> }): Promise<string | undefined> {
   const body = (await res.json()) as { code?: unknown };
   return typeof body.code === 'string' ? body.code : undefined;
-}
-
-function safeTransportReason(err: unknown): string {
-  if (err instanceof Error) {
-    const firstLine = err.message.split(/\r?\n/, 1)[0] ?? '';
-    const match =
-      /\b(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|ENOTFOUND|ERR_[A-Z0-9_]+|Timeout \d+ms exceeded)\b/.exec(
-        firstLine,
-      );
-    if (match?.[1]) {
-      return match[1];
-    }
-  }
-  return 'network request error';
-}
-
-function sanitizeRequestError(label: string, err: unknown): Error {
-  return new Error(`${label} failed: ${safeTransportReason(err)}`);
-}
-
-async function safeRequest(fn: () => Promise<APIResponse>, label: string): Promise<APIResponse> {
-  try {
-    return await fn();
-  } catch (err) {
-    throw sanitizeRequestError(label, err);
-  }
 }
 
 function assertBaselineAdminAudit(auditPage: Page<AuditLogDto>, adminUserId: number): void {
@@ -103,9 +78,12 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
     await page.goto('/dang-nhap');
 
     // 1. Proxy forwards GET /api/v1/health to NestJS + PGlite.
-    const healthRes = await safeRequest(
-      () => page.request.get('/api/v1/health', { maxRedirects: 0 }),
-      'GET /api/v1/health',
+    const healthRes = await safeSessionFetch(
+      page.request,
+      'GET',
+      '/api/v1/health',
+      `${WEB_ORIGIN}/api/v1/health`,
+      {},
     );
     expect(healthRes.status()).toBe(200);
     expect(healthRes.headers()['content-type'] ?? '').toContain('application/json');
@@ -113,24 +91,26 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
     expect(healthBody).toEqual({ status: 'ok', db: 'ok' });
 
     // 2. Unauthenticated GET /api/v1/me returns 401.
-    const unauthMeRes = await safeRequest(
-      () => page.request.get('/api/v1/me', { maxRedirects: 0 }),
-      'GET /api/v1/me (unauthenticated)',
+    const unauthMeRes = await safeSessionFetch(
+      page.request,
+      'GET',
+      '/api/v1/me',
+      `${WEB_ORIGIN}/api/v1/me`,
+      {},
     );
     expect(unauthMeRes.status()).toBe(401);
     expect(await readErrorCode(unauthMeRes)).toBe('UNAUTHENTICATED');
 
     // 3. Log in over HTTP in the same browser context and change temporary password.
-    const loginRes = await safeRequest(
-      () =>
-        page.context().request.fetch(`${WEB_ORIGIN}/api/v1/auth/login`, {
-          method: 'POST',
-          headers: { Origin: WEB_ORIGIN },
-          data: adminCredentials,
-          failOnStatusCode: false,
-          maxRedirects: 0,
-        }),
-      'POST /api/v1/auth/login',
+    const loginRes = await safeSessionFetch(
+      page.context().request,
+      'POST',
+      '/api/v1/auth/login',
+      `${WEB_ORIGIN}/api/v1/auth/login`,
+      {
+        headers: { Origin: WEB_ORIGIN },
+        data: adminCredentials,
+      },
     );
     expect(loginRes.status()).toBe(200);
     const loginBody = (await loginRes.json()) as { user: MeDto };
@@ -138,22 +118,21 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
     expect(loginBody.user.must_change_password).toBe(true);
 
     const nextPassword = `VpmSmoke!${randomBytes(12).toString('hex')}`;
-    const changePwdRes = await safeRequest(
-      () =>
-        page.context().request.fetch(`${WEB_ORIGIN}/api/v1/auth/password`, {
-          method: 'POST',
-          headers: {
-            Origin: WEB_ORIGIN,
-            'X-CSRF-Token': loginBody.user.csrf_token,
-          },
-          data: {
-            current_password: adminCredentials.password,
-            new_password: nextPassword,
-          },
-          failOnStatusCode: false,
-          maxRedirects: 0,
-        }),
-      'POST /api/v1/auth/password',
+    const changePwdRes = await safeSessionFetch(
+      page.context().request,
+      'POST',
+      '/api/v1/auth/password',
+      `${WEB_ORIGIN}/api/v1/auth/password`,
+      {
+        headers: {
+          Origin: WEB_ORIGIN,
+          'X-CSRF-Token': loginBody.user.csrf_token,
+        },
+        data: {
+          current_password: adminCredentials.password,
+          new_password: nextPassword,
+        },
+      },
     );
     expect(changePwdRes.status()).toBe(204);
 
@@ -174,15 +153,13 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
     expect(browserMe.mustChange).toBe(false);
     expect(browserMe.csrfLen).toBeGreaterThan(0);
 
-    // Fetch fresh MeDto via safeRequest to construct RealSession for apiCall CSRF/Origin checks.
-    const meRes = await safeRequest(
-      () =>
-        page.context().request.fetch(`${WEB_ORIGIN}/api/v1/me`, {
-          method: 'GET',
-          failOnStatusCode: false,
-          maxRedirects: 0,
-        }),
-      'GET /api/v1/me',
+    // Fetch fresh MeDto via boxed safeSessionFetch to construct RealSession for apiCall checks.
+    const meRes = await safeSessionFetch(
+      page.context().request,
+      'GET',
+      '/api/v1/me',
+      `${WEB_ORIGIN}/api/v1/me`,
+      {},
     );
     expect(meRes.status()).toBe(200);
     const me = (await meRes.json()) as MeDto;
@@ -356,15 +333,14 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
       // Old cookie from test A must be rejected with 401.
       const probeCtx = await browser.newContext();
       try {
-        const oldCookieRes = await safeRequest(
-          () =>
-            probeCtx.request.fetch(`${WEB_ORIGIN}/api/v1/me`, {
-              method: 'GET',
-              headers: { Cookie: `vpm_session=${priorSessionCookie}` },
-              failOnStatusCode: false,
-              maxRedirects: 0,
-            }),
-          'GET /api/v1/me (prior session cookie)',
+        const oldCookieRes = await safeSessionFetch(
+          probeCtx.request,
+          'GET',
+          '/api/v1/me',
+          `${WEB_ORIGIN}/api/v1/me`,
+          {
+            headers: { Cookie: `vpm_session=${priorSessionCookie}` },
+          },
         );
         expect(oldCookieRes.status()).toBe(401);
         expect(await readErrorCode(oldCookieRes)).toBe('UNAUTHENTICATED');
@@ -516,40 +492,41 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
       await setLoginRateLimit(2);
 
       // Proxy port remains unchanged and healthy.
-      const healthRes = await safeRequest(
-        () => page.request.get(`${WEB_ORIGIN}/api/v1/health`, { maxRedirects: 0 }),
-        'GET /api/v1/health',
+      const healthRes = await safeSessionFetch(
+        page.request,
+        'GET',
+        '/api/v1/health',
+        `${WEB_ORIGIN}/api/v1/health`,
+        {},
       );
       expect(healthRes.status()).toBe(200);
       expect(await healthRes.json()).toEqual({ status: 'ok', db: 'ok' });
 
       const badPassword = `wrong-${randomBytes(8).toString('hex')}`;
       for (let attempt = 0; attempt < 2; attempt += 1) {
-        const res = await safeRequest(
-          () =>
-            page.context().request.fetch(`${WEB_ORIGIN}/api/v1/auth/login`, {
-              method: 'POST',
-              headers: { Origin: WEB_ORIGIN },
-              data: { username: adminCredentials.username, password: badPassword },
-              failOnStatusCode: false,
-              maxRedirects: 0,
-            }),
-          'POST /api/v1/auth/login (rate limit warm-up)',
+        const res = await safeSessionFetch(
+          page.context().request,
+          'POST',
+          '/api/v1/auth/login',
+          `${WEB_ORIGIN}/api/v1/auth/login`,
+          {
+            headers: { Origin: WEB_ORIGIN },
+            data: { username: adminCredentials.username, password: badPassword },
+          },
         );
         expect(res.status()).toBe(401);
         expect(await readErrorCode(res)).toBe('INVALID_CREDENTIALS');
       }
 
-      const rateLimitedRes = await safeRequest(
-        () =>
-          page.context().request.fetch(`${WEB_ORIGIN}/api/v1/auth/login`, {
-            method: 'POST',
-            headers: { Origin: WEB_ORIGIN },
-            data: { username: adminCredentials.username, password: badPassword },
-            failOnStatusCode: false,
-            maxRedirects: 0,
-          }),
-        'POST /api/v1/auth/login (expect 429)',
+      const rateLimitedRes = await safeSessionFetch(
+        page.context().request,
+        'POST',
+        '/api/v1/auth/login',
+        `${WEB_ORIGIN}/api/v1/auth/login`,
+        {
+          headers: { Origin: WEB_ORIGIN },
+          data: { username: adminCredentials.username, password: badPassword },
+        },
       );
       expect(rateLimitedRes.status()).toBe(429);
       expect(await readErrorCode(rateLimitedRes)).toBe('RATE_LIMITED');
@@ -566,21 +543,175 @@ test.describe('Real API E2E infrastructure smoke suite', () => {
 
       const badPassword = `wrong-${randomBytes(8).toString('hex')}`;
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        const res = await safeRequest(
-          () =>
-            page.context().request.fetch(`${WEB_ORIGIN}/api/v1/auth/login`, {
-              method: 'POST',
-              headers: { Origin: WEB_ORIGIN },
-              data: { username: adminCredentials.username, password: badPassword },
-              failOnStatusCode: false,
-              maxRedirects: 0,
-            }),
-          'POST /api/v1/auth/login (after reset)',
+        const res = await safeSessionFetch(
+          page.context().request,
+          'POST',
+          '/api/v1/auth/login',
+          `${WEB_ORIGIN}/api/v1/auth/login`,
+          {
+            headers: { Origin: WEB_ORIGIN },
+            data: { username: adminCredentials.username, password: badPassword },
+          },
         );
         expect(res.status()).toBe(401);
         expect(await readErrorCode(res)).toBe('INVALID_CREDENTIALS');
       }
     });
+  });
+
+  test('safeSessionFetch strips Cookie, CSRF token, and Playwright call log from thrown errors', async () => {
+    const fakeCookie = `vpm_secret_cookie_${randomBytes(6).toString('hex')}`;
+    const fakeCsrf = `vpm_secret_csrf_${randomBytes(6).toString('hex')}`;
+    const stubRequest = {
+      fetch: () =>
+        Promise.reject(
+          new Error(
+            [
+              'apiRequestContext.fetch: read ECONNRESET',
+              'Call log:',
+              '  - → GET http://127.0.0.1:4174/api/v1/me',
+              `    - Cookie: vpm_session=${fakeCookie}`,
+              `    - X-CSRF-Token: ${fakeCsrf}`,
+            ].join('\n'),
+          ),
+        ),
+    };
+
+    let caught: Error | null = null;
+    try {
+      await safeSessionFetch(stubRequest, 'GET', '/api/v1/me', `${WEB_ORIGIN}/api/v1/me`, {});
+    } catch (err) {
+      caught = err instanceof Error ? err : new Error(String(err));
+    }
+
+    expect(caught).not.toBeNull();
+    expect(caught?.message).toBe('API GET /api/v1/me failed: ECONNRESET');
+    expect(caught?.message).not.toContain('Cookie');
+    expect(caught?.message).not.toContain('cookie');
+    expect(caught?.message).not.toContain('vpm_session');
+    expect(caught?.message).not.toContain(fakeCookie);
+    expect(caught?.message).not.toContain(fakeCsrf);
+    expect(caught?.message).not.toContain('Call log');
+    expect((caught as Error & { cause?: unknown })?.cause).toBeUndefined();
+  });
+
+  test('createTestApp drains slow guard after aborted socket before closing DB and enforces bounded shutdown timeout', () => {
+    const apiRoot = path.resolve(import.meta.dirname, '../../../api');
+    const probeScript = `
+      import 'reflect-metadata';
+      import http from 'node:http';
+      import { Controller, Get, UseGuards } from '@nestjs/common';
+      import { Public } from './dist/web-test/src/modules/m1-platform/core/auth.guard.js';
+      import { createTestApp } from './dist/web-test/test/helpers/test-app.js';
+
+      const silentLogger = { log() {}, error() {}, warn() {}, debug() {}, verbose() {}, fatal() {} };
+
+      async function runScenario(guardDelayMs, drainTimeoutMs) {
+        let guardStartedResolve;
+        const guardStarted = new Promise((r) => { guardStartedResolve = r; });
+        let guardFinished = false;
+        let dbClosed = false;
+        let dbClosedDuringGuard = false;
+        let dbCloseCount = 0;
+
+        class SlowGuard {
+          async canActivate() {
+            guardStartedResolve();
+            await new Promise((r) => setTimeout(r, guardDelayMs));
+            dbClosedDuringGuard = dbClosed;
+            guardFinished = true;
+            return true;
+          }
+        }
+
+        class ProbeController {
+          ping() { return { ok: true }; }
+        }
+        Public()(ProbeController);
+        Controller('__drain-probe')(ProbeController);
+        UseGuards(SlowGuard)(ProbeController);
+        Get()(
+          ProbeController.prototype,
+          'ping',
+          Object.getOwnPropertyDescriptor(ProbeController.prototype, 'ping'),
+        );
+
+        const fakeDb = {
+          db: {},
+          close: async () => {
+            dbCloseCount += 1;
+            dbClosed = true;
+          },
+        };
+
+        const testApp = await createTestApp({
+          controllers: [ProbeController],
+          testDb: fakeDb,
+          drainInFlightTimeoutMs: drainTimeoutMs,
+          logger: silentLogger,
+        });
+
+        const addr = testApp.app.getHttpServer().address();
+        const req = http.request({
+          host: '127.0.0.1',
+          port: addr.port,
+          path: '/api/v1/__drain-probe',
+          method: 'GET',
+        });
+        req.on('error', () => {});
+        req.end();
+
+        await guardStarted;
+        req.destroy();
+        await new Promise((r) => setTimeout(r, 30));
+
+        let closeError = null;
+        try {
+          await testApp.close();
+        } catch (err) {
+          closeError = err instanceof Error ? err.message : String(err);
+        }
+
+        return { guardFinished, dbClosedDuringGuard, dbCloseCount, closeError };
+      }
+
+      const drained = await runScenario(200, 3000);
+      const timedOut = await runScenario(1200, 120);
+      console.log(JSON.stringify({ drained, timedOut }));
+      process.exit(0);
+    `;
+
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', probeScript], {
+      cwd: apiRoot,
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(result.status, 'drain probe subprocess should exit 0').toBe(0);
+
+    const lastLine = result.stdout.trim().split(/\r?\n/).pop() ?? '';
+    const parsed = JSON.parse(lastLine) as {
+      drained: {
+        guardFinished: boolean;
+        dbClosedDuringGuard: boolean;
+        dbCloseCount: number;
+        closeError: string | null;
+      };
+      timedOut: {
+        guardFinished: boolean;
+        dbClosedDuringGuard: boolean;
+        dbCloseCount: number;
+        closeError: string | null;
+      };
+    };
+
+    expect(parsed.drained).toEqual({
+      guardFinished: true,
+      dbClosedDuringGuard: false,
+      dbCloseCount: 1,
+      closeError: null,
+    });
+    expect(parsed.timedOut.dbCloseCount).toBe(1);
+    expect(parsed.timedOut.closeError).toMatch(/TestApp shutdown timed out after 120ms/i);
   });
 
   test('expectNoOverflowInPageAndDialogs catches dialog horizontal overflow while root does not overflow, and checks touch targets with 0.01px rounding', async ({
