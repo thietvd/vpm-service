@@ -7,8 +7,8 @@ export {
   type QueryValue,
   type RequestOptions,
 } from './http.js';
-export { login, logout } from './endpoints/auth.js';
-export { getMe } from './endpoints/me.js';
+export { changePassword, login, logout } from './endpoints/auth.js';
+export { getMe, updateMe } from './endpoints/me.js';
 export { listStations, listCandidates, listUsers, listCatalog } from './endpoints/org.js';
 export { listCustomers, listBranches } from './endpoints/customers.js';
 export { listEquipment } from './endpoints/equipment.js';

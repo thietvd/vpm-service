@@ -17,6 +17,7 @@ export interface Http {
   request<T>(method: HttpMethod, path: string, opts?: RequestOptions): Promise<T>;
   setCsrfToken(t: string | null): void;
   onUnauthorized(cb: () => void): () => void;
+  onForbidden(cb: (error: ApiRequestError) => void): () => void;
 }
 
 export interface CreateHttpOptions {
@@ -25,6 +26,7 @@ export interface CreateHttpOptions {
 }
 
 const WRITE_METHODS = new Set<HttpMethod>(['POST', 'PUT', 'PATCH', 'DELETE']);
+const FORBIDDEN_NOTIFY_CODES = new Set<string>(['FORBIDDEN', 'PASSWORD_CHANGE_REQUIRED']);
 
 function buildUrl(baseUrl: string, path: string, query?: Record<string, QueryValue>): string {
   const normalizedBase = baseUrl.replace(/\/+$/, '');
@@ -68,6 +70,7 @@ export function createHttp(opts: CreateHttpOptions): Http {
   let csrfToken: string | null = null;
   let sessionGeneration = 0;
   const unauthorizedListeners = new Set<() => void>();
+  const forbiddenListeners = new Set<(error: ApiRequestError) => void>();
 
   return {
     setCsrfToken(token: string | null): void {
@@ -79,6 +82,13 @@ export function createHttp(opts: CreateHttpOptions): Http {
       unauthorizedListeners.add(cb);
       return () => {
         unauthorizedListeners.delete(cb);
+      };
+    },
+
+    onForbidden(cb: (error: ApiRequestError) => void): () => void {
+      forbiddenListeners.add(cb);
+      return () => {
+        forbiddenListeners.delete(cb);
       };
     },
 
@@ -130,14 +140,26 @@ export function createHttp(opts: CreateHttpOptions): Http {
         } catch {
           parsed = null;
         }
-        if (isApiErrorBody(parsed)) {
-          throw new ApiRequestError(response.status, parsed.code, parsed.message, parsed.details);
+        const apiError = isApiErrorBody(parsed)
+          ? new ApiRequestError(response.status, parsed.code, parsed.message, parsed.details)
+          : new ApiRequestError(
+              response.status,
+              'INTERNAL_ERROR',
+              response.statusText || 'Internal error',
+            );
+
+        if (
+          apiError.status === 403 &&
+          FORBIDDEN_NOTIFY_CODES.has(apiError.code) &&
+          !reqOpts?.authProbe &&
+          requestGeneration === sessionGeneration
+        ) {
+          for (const listener of [...forbiddenListeners]) {
+            listener(apiError);
+          }
         }
-        throw new ApiRequestError(
-          response.status,
-          'INTERNAL_ERROR',
-          response.statusText || 'Internal error',
-        );
+
+        throw apiError;
       }
 
       if (response.status === 204) {
