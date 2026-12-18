@@ -23,8 +23,12 @@ export type DbConfig =
 
 const poolLogger = new AppLogger('Db');
 
+/** SQLSTATE of a PostgreSQL server error; anything else (Node socket codes like EPIPE) is UNKNOWN. */
 function sqlStateOf(err: unknown): string {
-  const code = (err as { code?: unknown } | null)?.code;
+  if (!(err instanceof pg.DatabaseError)) {
+    return 'UNKNOWN';
+  }
+  const code = err.code;
   return typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) ? code : 'UNKNOWN';
 }
 

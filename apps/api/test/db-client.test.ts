@@ -1,5 +1,5 @@
 import { ConsoleLogger } from '@nestjs/common';
-import type pg from 'pg';
+import pg from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDb, type DbHandle } from '../src/db/client.js';
 
@@ -27,10 +27,12 @@ describe('createDb (pg) pool error handling', () => {
 
     expect(pool.listenerCount('error')).toBeGreaterThan(0);
 
-    const err = Object.assign(
-      new Error('terminating connection due to administrator command secret-detail'),
-      { code: '57P01' },
+    const err = new pg.DatabaseError(
+      'terminating connection due to administrator command secret-detail',
+      116,
+      'error',
     );
+    err.code = '57P01';
     // Without a listener, EventEmitter#emit('error') throws (and crashes the process in production).
     expect(() => pool.emit('error', err)).not.toThrow();
 
@@ -51,6 +53,18 @@ describe('createDb (pg) pool error handling', () => {
     const logged = warn.mock.calls.map((call) => call.map(String).join(' ')).join('\n');
     expect(logged.includes('UNKNOWN')).toBe(true);
     expect(logged.includes('socket hang up')).toBe(false);
+  });
+
+  it('does not mistake 5-letter Node error codes (EPIPE) for SQLSTATE', async () => {
+    const warn = vi.spyOn(ConsoleLogger.prototype, 'warn').mockImplementation(() => undefined);
+    handle = await createDb({ kind: 'pg', url: UNREACHABLE_URL });
+
+    const nodeErr = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
+    expect(() => poolOf(handle!).emit('error', nodeErr)).not.toThrow();
+
+    const logged = warn.mock.calls.map((call) => call.map(String).join(' ')).join('\n');
+    expect(logged.includes('code=UNKNOWN')).toBe(true);
+    expect(logged.includes('EPIPE')).toBe(false);
   });
 
   it('passes connectionTimeoutMillis to the pool only when given', async () => {
