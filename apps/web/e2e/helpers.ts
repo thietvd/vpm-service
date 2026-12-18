@@ -76,6 +76,140 @@ export async function expectNoHorizontalScroll(page: Page): Promise<void> {
   expect(dims.scrollWidth).toBeLessThanOrEqual(dims.clientWidth);
 }
 
+export async function expectNoOverflowInPageAndDialogs(page: Page): Promise<void> {
+  const violations = await page.evaluate(() => {
+    const round01 = (n: number): number => Math.round(n * 100) / 100;
+    const viewportWidth = document.documentElement.clientWidth;
+    const issues: string[] = [];
+
+    const describeEl = (el: Element): string => {
+      const tag = el.tagName.toLowerCase();
+      const role = el.getAttribute('role');
+      const testId = el.getAttribute('data-testid');
+      const parts = [tag];
+      if (role) {
+        parts.push(`[role="${role}"]`);
+      }
+      if (testId) {
+        parts.push(`[data-testid="${testId}"]`);
+      }
+      return parts.join('');
+    };
+
+    const isVisible = (el: Element): boolean => {
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+        return false;
+      }
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    };
+
+    const isInsideAllowedHorizontalScroll = (el: Element): boolean =>
+      el.closest(
+        '[data-allow-horizontal-scroll], .mantine-TableScrollContainer-scrollContainer',
+      ) !== null;
+
+    // 1. Document root and body.
+    if (document.documentElement.scrollWidth > document.documentElement.clientWidth) {
+      issues.push(
+        `documentElement scrollWidth (${document.documentElement.scrollWidth}) > clientWidth (${document.documentElement.clientWidth})`,
+      );
+    }
+    if (document.body && document.body.scrollWidth > viewportWidth) {
+      issues.push(
+        `body scrollWidth (${document.body.scrollWidth}) > viewportWidth (${viewportWidth})`,
+      );
+    }
+
+    // 2. Visible cards / papers on the page.
+    const cardSelectors = [
+      '[class*="mantine-Card-root"]',
+      '[class*="mantine-Paper-root"]',
+      'article',
+      '[data-testid*="card"]',
+    ].join(', ');
+    for (const card of document.querySelectorAll(cardSelectors)) {
+      if (!isVisible(card) || isInsideAllowedHorizontalScroll(card)) {
+        continue;
+      }
+      const rect = card.getBoundingClientRect();
+      if (round01(rect.left) < 0 || round01(rect.right) > viewportWidth) {
+        issues.push(
+          `card ${describeEl(card)} exceeds viewport [${round01(rect.left)}, ${round01(rect.right)}] vs [0, ${viewportWidth}]`,
+        );
+      }
+      if (card.scrollWidth > card.clientWidth) {
+        issues.push(
+          `card ${describeEl(card)} scrollWidth (${card.scrollWidth}) > clientWidth (${card.clientWidth})`,
+        );
+      }
+    }
+
+    // 3. Open dialogs, drawers, and their content/body containers.
+    const dialogSelectors = [
+      '[role="dialog"]',
+      '[role="alertdialog"]',
+      'dialog[open]',
+      '[class*="mantine-Modal-content"]',
+      '[class*="mantine-Modal-body"]',
+      '[class*="mantine-Drawer-content"]',
+      '[class*="mantine-Drawer-body"]',
+    ].join(', ');
+    const checkedDialogs = new Set<Element>();
+    for (const dialog of document.querySelectorAll(dialogSelectors)) {
+      if (checkedDialogs.has(dialog) || !isVisible(dialog)) {
+        continue;
+      }
+      checkedDialogs.add(dialog);
+
+      const dialogRect = dialog.getBoundingClientRect();
+      if (round01(dialogRect.left) < 0 || round01(dialogRect.right) > viewportWidth) {
+        issues.push(
+          `dialog ${describeEl(dialog)} exceeds viewport [${round01(dialogRect.left)}, ${round01(dialogRect.right)}] vs [0, ${viewportWidth}]`,
+        );
+      }
+      if (dialog.scrollWidth > dialog.clientWidth) {
+        issues.push(
+          `dialog ${describeEl(dialog)} scrollWidth (${dialog.scrollWidth}) > clientWidth (${dialog.clientWidth})`,
+        );
+      }
+
+      for (const child of dialog.querySelectorAll('*')) {
+        if (!isVisible(child) || isInsideAllowedHorizontalScroll(child)) {
+          continue;
+        }
+        if (child.scrollWidth > child.clientWidth) {
+          const style = window.getComputedStyle(child);
+          if (
+            style.overflowX === 'auto' ||
+            style.overflowX === 'scroll' ||
+            style.overflowX === 'hidden' ||
+            style.overflowX === 'clip'
+          ) {
+            issues.push(
+              `dialog descendant ${describeEl(child)} scrollWidth (${child.scrollWidth}) > clientWidth (${child.clientWidth})`,
+            );
+          }
+        }
+        const childRect = child.getBoundingClientRect();
+        if (
+          round01(childRect.left) < round01(dialogRect.left) ||
+          round01(childRect.right) > round01(dialogRect.right)
+        ) {
+          issues.push(
+            `dialog descendant ${describeEl(child)} exceeds container [${round01(childRect.left)}, ${round01(childRect.right)}] vs [${round01(dialogRect.left)}, ${round01(dialogRect.right)}]`,
+          );
+        }
+      }
+    }
+
+    return issues;
+  });
+
+  expect(violations, violations.join('\n')).toEqual([]);
+}
+
 export async function expectInViewport(page: Page, locator: Locator): Promise<void> {
   await expect(locator).toBeVisible();
   const box = await locator.boundingBox();

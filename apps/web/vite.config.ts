@@ -1,4 +1,5 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import react from '@vitejs/plugin-react';
 import { defaultClientConditions, defineConfig, type Plugin } from 'vite';
@@ -105,6 +106,17 @@ export function publicDemoPlugin(rootDir: string, customDemoDir?: string): Plugi
 
 export default defineConfig(({ mode }) => {
   const isDemo = mode === 'demo';
+  const apiTarget = process.env.VPM_API_TARGET?.trim() || 'http://127.0.0.1:3000';
+  const apiProxy = isDemo
+    ? undefined
+    : {
+        '/api': {
+          target: apiTarget,
+          changeOrigin: false,
+          agent: new http.Agent({ keepAlive: false }),
+        },
+      };
+
   return {
     plugins: [
       react(),
@@ -117,5 +129,15 @@ export default defineConfig(({ mode }) => {
     resolve: {
       conditions: ['@vpm/source', ...defaultClientConditions],
     },
+    ...(apiProxy
+      ? {
+          server: {
+            proxy: apiProxy,
+          },
+          preview: {
+            proxy: apiProxy,
+          },
+        }
+      : {}),
   };
 });
