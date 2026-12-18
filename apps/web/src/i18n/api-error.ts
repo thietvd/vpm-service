@@ -48,14 +48,17 @@ const FORBIDDEN_PATH_SEGMENTS: ReadonlySet<string> = new Set([
   'constructor',
 ]);
 
-const NON_NEGATIVE_INT_RE = /^(?:0|[1-9]\d*)$/;
-const FIELD_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_-]*$/;
+const NEGATIVE_INDEX_RE = /^-\d/;
+const DECIMAL_INDEX_RE = /^\d+\.\d+$/;
 
 function isSafeSegment(segment: string): boolean {
   if (segment.length === 0 || segment !== segment.trim() || FORBIDDEN_PATH_SEGMENTS.has(segment)) {
     return false;
   }
-  return NON_NEGATIVE_INT_RE.test(segment) || FIELD_NAME_RE.test(segment);
+  if (NEGATIVE_INDEX_RE.test(segment) || DECIMAL_INDEX_RE.test(segment)) {
+    return false;
+  }
+  return true;
 }
 
 function normalizeStringFieldPath(raw: unknown): string | null {

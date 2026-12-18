@@ -19,7 +19,7 @@
   "CURRENT_PASSWORD_INVALID": "Mật khẩu hiện tại không đúng.",
   "PASSWORD_POLICY": "Mật khẩu mới chưa đáp ứng yêu cầu bảo mật.",
   "PASSWORD_REUSED": "Mật khẩu mới không được trùng với mật khẩu gần đây.",
-  "ROLE_PROTECTED": "Không thể thay đổi quyền của vai trò hệ thống được bảo vệ này.",
+  "ROLE_PROTECTED": "Vai trò hệ thống được bảo vệ, không thực hiện được thao tác này.",
   "ROLE_NOT_FOUND": "Không tìm thấy vai trò yêu cầu.",
   "STATION_CYCLE": "Không thể đặt trạm cha tạo thành vòng lặp trong cây trạm.",
   "SIGNER_CUSTOMER_REQUIRED": "Tài khoản người ký ngân hàng bắt buộc phải gắn một khách hàng.",

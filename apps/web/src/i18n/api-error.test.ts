@@ -162,6 +162,22 @@ describe('extractFieldErrors', () => {
     expect(Object.prototype.hasOwnProperty.call(fields, 'constructor')).toBe(false);
   });
 
+  it('accepts Unicode field names in both details.field string and details.issues[].path array', () => {
+    const t = i18next.getFixedT('vi');
+    const err = new ApiRequestError(400, 'VALIDATION_FAILED', 'Bad', {
+      field: 'metadata.mã',
+      issues: [
+        { path: ['metadata', 'tên_hiển_thị'], message: 'raw' },
+        { path: ['items', 0, 'mã'], message: 'raw' },
+      ],
+    });
+    expect(extractFieldErrors(t, err)).toEqual({
+      'metadata.mã': t('errors:VALIDATION_FAILED'),
+      'metadata.tên_hiển_thị': t('errors:VALIDATION_FAILED'),
+      'items.0.mã': t('errors:VALIDATION_FAILED'),
+    });
+  });
+
   it('rejects negative index and invalid segments in details.field string', () => {
     const t = i18next.getFixedT('en');
     const negFieldErr = new ApiRequestError(400, 'VALIDATION_FAILED', 'Bad', {

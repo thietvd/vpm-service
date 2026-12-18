@@ -7,7 +7,7 @@ import demoVi from '../mock/ui/vi.json';
 const viModules = import.meta.glob<{ default: unknown }>('./vi/*.json', { eager: true });
 const enModules = import.meta.glob<{ default: unknown }>('./en/*.json', { eager: true });
 
-const INTERPOLATION_RE = /\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}/g;
+const INTERPOLATION_RE = /\{\{\s*([^}]+?)\s*\}\}/g;
 
 function extractNamespaceMap(modules: Record<string, { default: unknown }>): Map<string, unknown> {
   const out = new Map<string, unknown>();
@@ -24,9 +24,9 @@ function extractNamespaceMap(modules: Record<string, { default: unknown }>): Map
 function extractPlaceholders(value: string): string[] {
   const matches: string[] = [];
   for (const m of value.matchAll(INTERPOLATION_RE)) {
-    const name = m[1];
-    if (name) {
-      matches.push(name);
+    const raw = m[1];
+    if (raw) {
+      matches.push(raw.trim().replace(/\s*,\s*/g, ', '));
     }
   }
   return matches.sort();
@@ -116,6 +116,18 @@ describe('i18n JSON resources parity (vi vs en)', () => {
 
     const dottedWrongNameEn = { info: '{{user.id}} ({{user.id}})' };
     expect(() => compareLocaleObjects('dotted-name', dottedVi, dottedWrongNameEn)).toThrow();
+
+    const formattedVi = { price: '{{amount, number}} VND' };
+    const formattedSameEn = { price: '{{amount, number}} VND' };
+    expect(() =>
+      compareLocaleObjects('formatted-same', formattedVi, formattedSameEn),
+    ).not.toThrow();
+
+    const formattedWrongVarEn = { price: '{{total, number}} VND' };
+    expect(() => compareLocaleObjects('formatted-var', formattedVi, formattedWrongVarEn)).toThrow();
+
+    const formattedWrongFmtEn = { price: '{{amount, currency}} VND' };
+    expect(() => compareLocaleObjects('formatted-fmt', formattedVi, formattedWrongFmtEn)).toThrow();
   });
 
   it('does not include demo account usernames in regular i18n JSON files', () => {
