@@ -1,0 +1,22 @@
+{
+  "title": "Choose a sample illustration",
+  "subtitle": "Demo mode uses sample field illustrations instead of a live camera.",
+  "samples": {
+    "anh-1": {
+      "label": "Sample photo 1 – Card reader",
+      "alt": "Illustration of inspecting the card reader module"
+    },
+    "anh-2": {
+      "label": "Sample photo 2 – Cash cassette",
+      "alt": "Illustration of inspecting the cash cassette and rollers"
+    },
+    "anh-3": {
+      "label": "Sample photo 3 – Diagnostics screen",
+      "alt": "Illustration of the equipment status diagnostics screen"
+    },
+    "anh-4": {
+      "label": "Sample photo 4 – Power and network",
+      "alt": "Illustration of checking power and network connections"
+    }
+  }
+}

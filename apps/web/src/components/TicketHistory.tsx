@@ -88,16 +88,25 @@ function MobileField({
 }
 
 export function TicketHistory({ history }: TicketHistoryProps) {
-  const { t } = useTranslation('ticket');
+  const { t } = useTranslation(['ticket', 'coord']);
   const isDesktop = useMediaQuery('(min-width: 48em)', false, {
     getInitialValueInEffect: false,
   });
 
   if (history.length === 0) {
-    return <EmptyState message={t('history.empty')} />;
+    return <EmptyState message={t('ticket:history.empty')} />;
   }
 
-  const dash = t('emptyValue');
+  const dash = t('ticket:emptyValue');
+  const formatTower = (tower: TicketHistoryItem['tower']): string => {
+    if (tower === 'LEFT') {
+      return t('coord:towers.LEFT');
+    }
+    if (tower === 'RIGHT') {
+      return t('coord:towers.RIGHT');
+    }
+    return dash;
+  };
 
   if (!isDesktop) {
     return (
@@ -153,7 +162,7 @@ export function TicketHistory({ history }: TicketHistoryProps) {
                     value={item.reference_no ?? dash}
                     mono
                   />
-                  <MobileField label={t('history.columns.tower')} value={item.tower ?? dash} />
+                  <MobileField label={t('history.columns.tower')} value={formatTower(item.tower)} />
                   <MobileField label={t('history.columns.causeAndSolution')} value={causeLabel} />
                   <MobileField
                     label={t('history.columns.engineer')}
@@ -247,7 +256,7 @@ export function TicketHistory({ history }: TicketHistoryProps) {
                 >
                   {item.reference_no ?? dash}
                 </Table.Td>
-                <Table.Td style={{ whiteSpace: 'nowrap' }}>{item.tower ?? dash}</Table.Td>
+                <Table.Td style={{ whiteSpace: 'nowrap' }}>{formatTower(item.tower)}</Table.Td>
                 <Table.Td style={{ whiteSpace: 'nowrap' }}>
                   <StatusBadge status={item.status} />
                 </Table.Td>

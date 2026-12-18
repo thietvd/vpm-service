@@ -1,0 +1,32 @@
+{
+  "title": "Alert inbox",
+  "subtitle": "Bank alert emails within your station scope and links to created tickets",
+  "total": "Total: {{total}} emails",
+  "filters": {
+    "stateLabel": "Email state",
+    "statePlaceholder": "All states",
+    "pageSizeLabel": "Show",
+    "pageSizeOption": "{{count}} / page"
+  },
+  "columns": {
+    "receivedAt": "Received at",
+    "sender": "Sender",
+    "subject": "Subject",
+    "state": "State",
+    "ticket": "Created ticket"
+  },
+  "states": {
+    "MOI": "New",
+    "BO_QUA": "Ignored",
+    "DA_PHAN_TICH": "Parsed",
+    "CHO_XAC_NHAN": "Pending confirmation",
+    "HANG_DOI_TAY": "Manual queue",
+    "TRUNG": "Duplicate",
+    "DA_CAP_NHAT_TICKET": "Ticket updated",
+    "TMS_KHONG_KHOP": "TMS mismatch",
+    "DA_TAO_TICKET": "Ticket created",
+    "LOI": "Processing error"
+  },
+  "empty": "No alert emails in your scope yet.",
+  "emptyFiltered": "No emails match the current state filter."
+}

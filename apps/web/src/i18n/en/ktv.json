@@ -1,0 +1,119 @@
+{
+  "list": {
+    "title": "My tickets",
+    "count": "{{count}} open jobs",
+    "empty": "No jobs are currently assigned to you.",
+    "appointment": "Appointment",
+    "noAppointment": "No appointment set",
+    "callIn": "Call-in",
+    "nextStep": "Next step",
+    "tmsClosedReminder": "Close email received – call branch first",
+    "openDetail": "Open ticket {{ticketNo}} details",
+    "loadMore": "Load more"
+  },
+  "detail": {
+    "backToList": "Back to my tickets",
+    "invalidId": "Invalid ticket ID.",
+    "jobInfoTitle": "Job information",
+    "equipment": "Equipment",
+    "ticketType": {
+      "1": "Corrective maintenance (CM)",
+      "2": "Preventive maintenance (PM)"
+    },
+    "rejectedBannerTitle": "Ticket returned",
+    "rejectedDefaultReason": "Please review the service details, photos, or signatures and complete again.",
+    "approvalReadOnlyBeforeSubmit": "Ticket is pending approval (read-only). The coordinator is reviewing the report for completion.",
+    "approvalReadOnlyBankSign": "Ticket is pending approval (read-only). The coordinator reviews the report and the bank signer will sign off.",
+    "tmsClosedBanner": "A Close email was recorded for this device at {{time}}. Please call the branch to confirm before arriving.",
+    "moreActionsTitle": "More actions",
+    "officialOnly": "Available in official release",
+    "historyTitle": "Equipment fault history",
+    "logsTitle": "Ticket logs",
+    "missingFieldsTitle": "Incomplete service details",
+    "missingFieldsList": "Please complete: {{fields}}.",
+    "missingSignaturesTitle": "Missing field signatures",
+    "missingSignaturesList": "Still missing: {{items}}.",
+    "goToSign": "Go to signature section",
+    "submittedNotice": "Ticket submitted for approval."
+  },
+  "process": {
+    "title": "Service result",
+    "problemPlaceholder": "Describe actual findings when inspecting the equipment",
+    "servicePlaceholder": "Describe the repair actions taken on site",
+    "faultCausePlaceholder": "Select fault cause",
+    "solutionStatusPlaceholder": "Select solution status",
+    "requiredError": "This field is required."
+  },
+  "parts": {
+    "title": "Faulty / replacement parts",
+    "empty": "No parts recorded for this ticket yet.",
+    "kindLabel": "Part kind",
+    "kind": {
+      "FAULTY": "Faulty part",
+      "REPLACE": "Replacement part"
+    },
+    "codeLabel": "Part code",
+    "codePlaceholder": "Example: SP-CR-001",
+    "descriptionLabel": "Part description",
+    "descriptionPlaceholder": "Part name or description",
+    "qtyLabel": "Quantity",
+    "decreaseQty": "Decrease quantity",
+    "increaseQty": "Increase quantity",
+    "serialLabel": "Serial No. (optional)",
+    "serialPlaceholder": "Enter S/N if available",
+    "moduleLevelLabel": "Module level (optional)",
+    "moduleLevelPlaceholder": "Example: L2",
+    "savePart": "Save part",
+    "cancel": "Cancel",
+    "deletePart": "Delete part {{code}}",
+    "qtyDisplay": "Qty: {{qty}}"
+  },
+  "photos": {
+    "title": "Field photos",
+    "empty": "No field photos attached yet.",
+    "modalTitle": "Take / choose field photo",
+    "cameraUnsupported": "Camera capture and photo upload will be available in the official release.",
+    "photoAlt": "Field photo {{index}}",
+    "deletePhoto": "Delete photo {{index}}",
+    "duplicateError": "This photo is already attached to the ticket."
+  },
+  "signatures": {
+    "title": "Confirmation signatures",
+    "missingLabels": {
+      "FIELD_ENG": "Technician signature",
+      "FIELD_CUSTOMER": "Branch staff signature",
+      "APPROVAL_CUSTOMER": "Bank approval signature"
+    },
+    "engSigned": "Technician signed",
+    "engUnsigned": "Technician not signed",
+    "customerSigned": "Branch staff signed",
+    "customerUnsigned": "Branch staff not signed",
+    "customerOptionalHint": "Optional. If branch staff is unavailable, they can sign later in the app after submission.",
+    "bankPending": "Bank signs after submission",
+    "bankSigned": "Bank signed off",
+    "signAction": "Sign",
+    "resignAction": "Re-sign",
+    "signEngAria": "Sign confirmation – Technician",
+    "resignEngAria": "Re-sign – Technician",
+    "signCustomerAria": "Sign confirmation – Branch staff",
+    "resignCustomerAria": "Re-sign – Branch staff",
+    "modalTitleEng": "Sign confirmation – Technician",
+    "modalTitleCustomer": "Sign confirmation – Branch staff",
+    "signerNameLabel": "Branch staff full name",
+    "signerNamePlaceholder": "Enter signer full name",
+    "signerPositionLabel": "Position",
+    "signerPositionPlaceholder": "Example: Teller",
+    "signerPhoneLabel": "Phone number (optional)",
+    "signerPhonePlaceholder": "Enter phone number if available",
+    "signerNameRequired": "Please enter the branch staff's full name.",
+    "signerPositionRequired": "Please enter the signer's position.",
+    "pad": {
+      "canvasAria": "Handwritten signature canvas",
+      "clear": "Clear",
+      "cancel": "Cancel",
+      "done": "Done",
+      "emptyError": "Please draw a signature before saving.",
+      "limitReached": "Maximum signature stroke length reached. Tap Done to save or Clear to redraw."
+    }
+  }
+}

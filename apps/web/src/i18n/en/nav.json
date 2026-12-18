@@ -1,0 +1,21 @@
+{
+  "login": "Sign in",
+  "home": "Home",
+  "inbox": "Alert inbox",
+  "tickets": "Tickets",
+  "ticketNew": "New ticket",
+  "ticketDetail": "Ticket detail",
+  "myTickets": "My tickets",
+  "myTicketDetail": "Handle ticket",
+  "approvals": "Pending approvals",
+  "approvalDetail": "Approval detail",
+  "bankSign": "Bank sign-off",
+  "bankSignDetail": "Sign-off detail",
+  "customers": "Customers",
+  "equipment": "Equipment",
+  "reports": "Reports",
+  "users": "Users",
+  "sla": "SLA levels",
+  "account": "Account",
+  "notFound": "Page not found"
+}

@@ -1,0 +1,42 @@
+{
+  "appName": "VPM Service",
+  "appSubtitle": "Banking equipment maintenance service management",
+  "loading": "Loading...",
+  "retry": "Retry",
+  "clearFilters": "Clear filters",
+  "close": "Close",
+  "backHome": "Back to home",
+  "toggleMenu": "Open or close navigation menu",
+  "sessionBootErrorTitle": "Unable to connect to server",
+  "noAccess": {
+    "title": "Access denied",
+    "description": "Your current account does not have permission to open this screen."
+  },
+  "notFound": {
+    "title": "Page not found",
+    "description": "The page you requested does not exist in the system."
+  },
+  "placeholder": {
+    "description": "This screen is being completed in upcoming steps."
+  },
+  "account": {
+    "title": "Account",
+    "fullName": "Full name",
+    "username": "Username",
+    "email": "Email",
+    "phone": "Phone number",
+    "roles": "Roles",
+    "stations": "Station scope",
+    "allStations": "All stations",
+    "noStations": "Not applicable",
+    "stationCount": "{{count}} stations",
+    "signOut": "Sign out",
+    "roleLabels": {
+      "ADMIN": "Administrator",
+      "COORD": "Coordinator",
+      "TEAM_LEAD": "Team Lead",
+      "ENG": "Technician",
+      "CUSTOMER_SIGNER": "Bank Signer"
+    }
+  }
+}
