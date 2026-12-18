@@ -8,6 +8,7 @@ import { Public } from '../../src/modules/m1-platform/core/auth.guard.js';
 import * as passwordModule from '../../src/modules/m1-platform/core/password.js';
 import { SettingsService } from '../../src/modules/m1-platform/core/settings.service.js';
 import { auditLog, userSessions, users } from '../../src/modules/m1-platform/schema.js';
+import { expectUnifiedInvalidCredentials } from '../helpers/auth-assertions.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import {
   extractSessionCookie,
@@ -23,17 +24,6 @@ class TestLogProbeController {
   boom(): never {
     throw new Error('IntentionalLogProbe500_Sentinel');
   }
-}
-
-const UNIFIED_LOGIN_ERROR_MESSAGE = 'Invalid username or password';
-
-function expectUnifiedInvalidCredentials(res: request.Response): void {
-  expect(res.status).toBe(401);
-  const body = res.body as Record<string, unknown>;
-  expect(body['code']).toBe('INVALID_CREDENTIALS');
-  expect(body['message']).toBe(UNIFIED_LOGIN_ERROR_MESSAGE);
-  expect('details' in body).toBe(false);
-  expect(Object.keys(body).sort()).toEqual(['code', 'message']);
 }
 
 describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () => {
@@ -70,8 +60,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .post('/api/v1/auth/login')
       .send({ username: 'never.existed.startup.check', password: 'SomePassword#2026' });
 
-    expect(res.status).toBe(401);
-    expect(res.body).toMatchObject({ code: 'INVALID_CREDENTIALS' });
+    expectUnifiedInvalidCredentials(res);
     expect(verifySpy).toHaveBeenCalledTimes(1);
     expect(hashSpy).not.toHaveBeenCalled();
     expect(dummySpy).not.toHaveBeenCalled();
@@ -234,11 +223,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     const unknownRes = await request(testApp.app.getHttpServer())
       .post('/api/v1/auth/login')
       .send({ username: unknownUsername, password: wrongPassword1 });
-    expect(unknownRes.status).toBe(401);
-    expect(unknownRes.body).toEqual({
-      code: 'INVALID_CREDENTIALS',
-      message: 'Invalid username or password',
-    });
+    expectUnifiedInvalidCredentials(unknownRes);
 
     const auditsAfterUnknown = await testApp.db.select().from(auditLog).orderBy(asc(auditLog.id));
     expect(auditsAfterUnknown).toHaveLength(auditsBefore.length);
@@ -246,11 +231,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     const wrongRes = await request(testApp.app.getHttpServer())
       .post('/api/v1/auth/login')
       .send({ username: user.username, password: wrongPassword2 });
-    expect(wrongRes.status).toBe(401);
-    expect(wrongRes.body).toEqual({
-      code: 'INVALID_CREDENTIALS',
-      message: 'Invalid username or password',
-    });
+    expectUnifiedInvalidCredentials(wrongRes);
 
     const [afterWrongUser] = await testApp.db.select().from(users).where(eq(users.id, user.id));
     expect(afterWrongUser?.failed_login_count).toBe(1);
@@ -453,8 +434,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     const wrongRes = await request(testApp.app.getHttpServer())
       .post('/api/v1/auth/login')
       .send({ username: disabledUser.username, password: 'WrongDisabledUserPass!' });
-    expect(wrongRes.status).toBe(401);
-    expect(wrongRes.body).toMatchObject({ code: 'INVALID_CREDENTIALS' });
+    expectUnifiedInvalidCredentials(wrongRes);
 
     const rightRes = await request(testApp.app.getHttpServer())
       .post('/api/v1/auth/login')
@@ -514,7 +494,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
           .post('/api/v1/auth/login')
           .set('X-Forwarded-For', '198.51.100.10')
           .send({ username: 'nonexistent.rate', password: 'WrongPassword#123' });
-        expect(res.status).toBe(401);
+        expectUnifiedInvalidCredentials(res);
       }
 
       const eleventhRes = await request(rateApp.app.getHttpServer())
@@ -551,7 +531,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
           .post('/api/v1/auth/login')
           .set('X-Forwarded-For', `203.0.113.${i}`)
           .send({ username: 'spoof.test', password: 'WrongPassword#123' });
-        expect(res.status).toBe(401);
+        expectUnifiedInvalidCredentials(res);
       }
 
       const eleventhRes = await request(noProxyApp.app.getHttpServer())
@@ -1045,8 +1025,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
         const r = await request(customSettingsApp.app.getHttpServer())
           .post('/api/v1/auth/login')
           .send({ username: u2.username, password: `WrongDyn#${i}` });
-        expect(r.status).toBe(401);
-        expect(r.body).toMatchObject({ code: 'INVALID_CREDENTIALS' });
+        expectUnifiedInvalidCredentials(r);
       }
       const third = await awaitSensitiveRequest(
         'Dynamic settings 3rd wrong login',
@@ -1106,8 +1085,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .post('/api/v1/auth/login')
       .send({ username: user.username, password: user.password });
 
-    expect(res.status).toBe(401);
-    expect(res.body).toMatchObject({ code: 'INVALID_CREDENTIALS' });
+    expectUnifiedInvalidCredentials(res);
 
     const sessions = await testApp.db
       .select()
@@ -1637,7 +1615,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
         .set('X-VPM-Client', 'app')
         .send({ username: user.username, password: 'WrongPassword#99' }),
     );
-    expect(badLoginRes.status).toBe(401);
+    expectUnifiedInvalidCredentials(badLoginRes);
     const failAudits = await testApp.db
       .select()
       .from(auditLog)

@@ -7,7 +7,7 @@ import {
   type SystemSettingsPatch,
   type SystemSettingsResponse,
 } from '@vpm/shared';
-import { and, eq, isNull, lt } from 'drizzle-orm';
+import { and, eq, isNull, lt, ne } from 'drizzle-orm';
 import { sanitizeErrorDetails } from '../../../common/error.filter.js';
 import { ApiError } from '../../../common/errors.js';
 import type { AuditActor } from '../../../common/request-context.js';
@@ -84,18 +84,32 @@ export class SettingsService {
     return entries;
   }
 
-  private async revokeIdleExpiredSessionsInTx(tx: Db, oldIdleMinutes: number): Promise<void> {
+  private async revokeIdleExpiredSessionsInTx(
+    tx: Db,
+    oldIdleMinutes: number,
+    keepSessionId?: string,
+  ): Promise<void> {
     const revokeNow = new Date();
     const cutoff = new Date(
       revokeNow.getTime() - oldIdleMinutes * 60 * 1000 + IDLE_REVOKE_GRACE_MS,
     );
-    await tx
-      .update(userSessions)
-      .set({ revoked_at: revokeNow })
-      .where(and(isNull(userSessions.revoked_at), lt(userSessions.last_seen_at, cutoff)));
+    const condition =
+      keepSessionId !== undefined
+        ? and(
+            isNull(userSessions.revoked_at),
+            lt(userSessions.last_seen_at, cutoff),
+            ne(userSessions.id, keepSessionId),
+          )
+        : and(isNull(userSessions.revoked_at), lt(userSessions.last_seen_at, cutoff));
+    await tx.update(userSessions).set({ revoked_at: revokeNow }).where(condition);
   }
 
-  async setManyInTx(tx: Db, actor: AuditActor, values: SystemSettingsPatch): Promise<void> {
+  async setManyInTx(
+    tx: Db,
+    actor: AuditActor,
+    values: SystemSettingsPatch,
+    options?: { keepSessionId?: string },
+  ): Promise<void> {
     const entries = this.parseEntries(values);
     if (entries.length === 0) {
       return;
@@ -132,7 +146,7 @@ export class SettingsService {
             const oldIdleMinutes = idleSpec.default;
             const newIdleMinutes = idleSpec.schema.parse(newValue);
             if (newIdleMinutes !== oldIdleMinutes) {
-              await this.revokeIdleExpiredSessionsInTx(tx, oldIdleMinutes);
+              await this.revokeIdleExpiredSessionsInTx(tx, oldIdleMinutes, options?.keepSessionId);
             }
           }
           continue;
@@ -165,7 +179,7 @@ export class SettingsService {
           const oldIdleMinutes = idleSpec.schema.parse(existing.value);
           const newIdleMinutes = idleSpec.schema.parse(newValue);
           if (newIdleMinutes !== oldIdleMinutes) {
-            await this.revokeIdleExpiredSessionsInTx(tx, oldIdleMinutes);
+            await this.revokeIdleExpiredSessionsInTx(tx, oldIdleMinutes, options?.keepSessionId);
           }
         }
       }

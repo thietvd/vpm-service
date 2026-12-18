@@ -3,19 +3,11 @@ import { eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { auditLog, users } from '../../src/modules/m1-platform/schema.js';
+import { expectUnifiedInvalidCredentials } from '../helpers/auth-assertions.js';
 import { createAndLoginUser, type LoggedInTestUser } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { insertTestUser } from '../helpers/test-user.js';
 import { awaitSensitiveRequest } from '../helpers/writer-verification.js';
-
-function expectUnifiedInvalidCredentials(res: request.Response): void {
-  expect(res.status).toBe(401);
-  const body = res.body as Record<string, unknown>;
-  expect(body['code']).toBe('INVALID_CREDENTIALS');
-  expect(body['message']).toBe('Invalid username or password');
-  expect('details' in body).toBe(false);
-  expect(Object.keys(body).sort()).toEqual(['code', 'message']);
-}
 
 describe('M1 System Settings API (e2e)', { timeout: 15_000 }, () => {
   let testApp: TestApp;
@@ -139,8 +131,7 @@ describe('M1 System Settings API (e2e)', { timeout: 15_000 }, () => {
       const failRes = await request(server)
         .post('/api/v1/auth/login')
         .send({ username: victim.username, password: 'WrongPassword123!' });
-      expect(failRes.status).toBe(401);
-      expect(failRes.body).toMatchObject({ code: 'INVALID_CREDENTIALS' });
+      expectUnifiedInvalidCredentials(failRes);
     }
 
     const thirdFail = await awaitSensitiveRequest(

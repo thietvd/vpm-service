@@ -1,6 +1,7 @@
 import { eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { CallerVerificationService } from '../../src/modules/m1-platform/core/caller-verification.service.js';
 import { stations, systemSettings, userSessions } from '../../src/modules/m1-platform/schema.js';
 import {
   assignRolesToUser,
@@ -106,6 +107,7 @@ describe(
     });
 
     afterEach(() => {
+      vi.useRealTimers();
       vi.restoreAllMocks();
     });
 
@@ -677,6 +679,98 @@ describe(
       expect(row45!.revoked_at).toBeNull();
       expect(row75).toBeDefined();
       expect(row75!.revoked_at).toBeInstanceOf(Date);
+    });
+
+    it('never revokes the saving ADMIN WEB session even when its last_seen_at is 4m old under a 5m idle limit (inside the 2m grace window), while still revoking another user session that is 4m old', async () => {
+      const server = testApp.app.getHttpServer();
+      const callerVerification = testApp.app.get(CallerVerificationService);
+
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const t0 = new Date('2026-12-18T10:00:00.000Z');
+      vi.setSystemTime(t0);
+
+      const savingAdmin = await insertTestUser(testApp.db, {
+        username: 'idle.keep.self.admin',
+        full_name: 'Idle Keep Self Admin',
+        all_stations: true,
+      });
+      await assignRolesToUser(testApp.db, savingAdmin.id, ['ADMIN']);
+      const savingAdminWeb = await loginWithClient(
+        testApp,
+        savingAdmin.id,
+        savingAdmin.username,
+        savingAdmin.password,
+        'WEB',
+      );
+
+      // Set old idle limit to the minimum allowed (5 minutes)
+      const set5Res = await request(server)
+        .put('/api/v1/settings')
+        .set('Cookie', savingAdminWeb.cookie)
+        .set('X-CSRF-Token', savingAdminWeb.csrfToken)
+        .send({ 'auth.session_idle_minutes': 5 });
+      expect(set5Res.status).toBe(200);
+
+      const otherUser = await insertTestUser(testApp.db, {
+        username: 'idle.keep.other.user',
+        full_name: 'Idle Keep Other User',
+      });
+      await assignRolesToUser(testApp.db, otherUser.id, ['ENG']);
+      const otherSession = await loginWithClient(
+        testApp,
+        otherUser.id,
+        otherUser.username,
+        otherUser.password,
+        'WEB',
+      );
+
+      // Move 50s past login (within AuthGuard's 60s throttle so validate() does not refresh last_seen_at)
+      vi.setSystemTime(new Date(t0.getTime() + 50 * 1000));
+
+      // Simulate a lock wait before verifyWriterInTx/setManyInTx so both sessions' last_seen_at (t0)
+      // are 4 minutes before revokeNow (still valid under 5m, but inside the 2m grace cutoff = now - 3m).
+      const origVerifyWriter = callerVerification.verifyWriterInTx.bind(callerVerification);
+      vi.spyOn(callerVerification, 'verifyWriterInTx').mockImplementationOnce(
+        async (tx, caller, requiredPermission) => {
+          vi.setSystemTime(new Date(t0.getTime() + 4 * 60 * 1000));
+          return origVerifyWriter(tx, caller, requiredPermission);
+        },
+      );
+
+      const widenRes = await request(server)
+        .put('/api/v1/settings')
+        .set('Cookie', savingAdminWeb.cookie)
+        .set('X-CSRF-Token', savingAdminWeb.csrfToken)
+        .send({ 'auth.session_idle_minutes': 480 });
+      expect(widenRes.status).toBe(200);
+
+      // Saving ADMIN's own session must stay active (revoked_at is null, GET /me -> 200)
+      const meSelf = await awaitSensitiveRequest(
+        'Saving ADMIN WEB GET /me after 5 -> 480 widen',
+        request(server).get('/api/v1/me').set('Cookie', savingAdminWeb.cookie),
+      );
+      expect(meSelf.status).toBe(200);
+
+      const [selfRow] = await testApp.db
+        .select({ revoked_at: userSessions.revoked_at })
+        .from(userSessions)
+        .where(eq(userSessions.id, savingAdminWeb.sessionId));
+      expect(selfRow).toBeDefined();
+      expect(selfRow!.revoked_at).toBeNull();
+
+      // Another user's session that is also 4m old must still be revoked by the 2m grace window
+      const meOther = await awaitSensitiveRequest(
+        'Other user 4m session GET /me after 5 -> 480 widen',
+        request(server).get('/api/v1/me').set('Cookie', otherSession.cookie),
+      );
+      expect(meOther.status).toBe(401);
+
+      const [otherRow] = await testApp.db
+        .select({ revoked_at: userSessions.revoked_at })
+        .from(userSessions)
+        .where(eq(userSessions.id, otherSession.sessionId));
+      expect(otherRow).toBeDefined();
+      expect(otherRow!.revoked_at).toBeInstanceOf(Date);
     });
   },
 );
