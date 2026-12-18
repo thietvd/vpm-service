@@ -229,7 +229,9 @@ describe('M1 Web Session Boundary & Self-Reset Guard (#109)', { timeout: 20_000 
     expect(targetAfterPut.body).toMatchObject({
       id: targetUser.id,
       full_name: 'Boundary Target Original',
+      locale: 'vi',
       roles: ['ENG'],
+      station_ids: [stationId],
       locked: false,
       all_stations: false,
     });
@@ -279,9 +281,10 @@ describe('M1 Web Session Boundary & Self-Reset Guard (#109)', { timeout: 20_000 
     expect(targetHashAfterRow?.must_change_password).toBe(
       targetHashBeforeRow?.must_change_password,
     );
-    const targetMeStillOk = await request(server)
-      .get('/api/v1/me')
-      .set('Cookie', targetUser.cookie);
+    const targetMeStillOk = await awaitSensitiveRequest(
+      'Target GET /me after blocked APP reset',
+      request(server).get('/api/v1/me').set('Cookie', targetUser.cookie),
+    );
     expect(targetMeStillOk.status).toBe(200);
 
     // Self from APP -> WEB_SESSION_REQUIRED (check order: A before B)
@@ -538,8 +541,8 @@ describe('M1 Web Session Boundary & Self-Reset Guard (#109)', { timeout: 20_000 
     expect(resNoBody.status).toBe(403);
     expect(resNoBody.body).toMatchObject({ code: 'SELF_RESET_FORBIDDEN' });
 
-    // No Argon2 slot consumed
-    expect(hashSpy).not.toHaveBeenCalled();
+    // No Argon2 slot consumed (never pass secret-bearing spy to toHaveBeenCalled*)
+    expect(hashSpy.mock.calls.length).toBe(0);
 
     // DB state & audit unchanged
     const [adminAfter] = await testApp.db
@@ -554,7 +557,10 @@ describe('M1 Web Session Boundary & Self-Reset Guard (#109)', { timeout: 20_000 
     expect(await getAuditRowsAfter(testApp.db, maxAuditBefore)).toHaveLength(0);
 
     // Existing WEB session still valid
-    const meRes = await request(server).get('/api/v1/me').set('Cookie', adminWeb.cookie);
+    const meRes = await awaitSensitiveRequest(
+      'Admin WEB GET /me after blocked self reset',
+      request(server).get('/api/v1/me').set('Cookie', adminWeb.cookie),
+    );
     expect(meRes.status).toBe(200);
 
     // Old password still logs in successfully
@@ -616,7 +622,10 @@ describe('M1 Web Session Boundary & Self-Reset Guard (#109)', { timeout: 20_000 
     expect(chpwRes.status).toBe(204);
 
     // APP session remains valid
-    const meRes = await request(server).get('/api/v1/me').set('Cookie', appUser.cookie);
+    const meRes = await awaitSensitiveRequest(
+      'APP GET /me after password change',
+      request(server).get('/api/v1/me').set('Cookie', appUser.cookie),
+    );
     expect(meRes.status).toBe(200);
 
     // Old password no longer works, new password works
@@ -640,68 +649,86 @@ describe('M1 Web Session Boundary & Self-Reset Guard (#109)', { timeout: 20_000 
   it('returns 403 FORBIDDEN (not WEB_SESSION_REQUIRED or SELF_RESET_FORBIDDEN) when an unauthorized user calls write endpoints from an APP session', async () => {
     const server = testApp.app.getHttpServer();
 
-    const calls = [
-      request(server)
-        .post('/api/v1/users')
-        .set('Cookie', coordApp.cookie)
-        .set('X-CSRF-Token', coordApp.csrfToken)
-        .send({
-          username: 'unauth.app.user',
-          full_name: 'Unauth',
-          email: null,
-          phone: null,
-          locale: 'vi',
-          role_codes: ['ENG'],
-          station_ids: [stationId],
-          all_stations: false,
-        }),
-      request(server)
-        .put(`/api/v1/users/${targetUser.id}`)
-        .set('Cookie', coordApp.cookie)
-        .set('X-CSRF-Token', coordApp.csrfToken)
-        .send({
-          full_name: 'Unauth Edit',
-          email: null,
-          phone: null,
-          locale: 'vi',
-          role_codes: ['ENG'],
-          station_ids: [stationId],
-          all_stations: false,
-          locked: false,
-        }),
-      request(server)
-        .post(`/api/v1/users/${targetUser.id}/reset-password`)
-        .set('Cookie', coordApp.cookie)
-        .set('X-CSRF-Token', coordApp.csrfToken)
-        .send({}),
-      request(server)
-        .post(`/api/v1/users/${coordApp.id}/reset-password`)
-        .set('Cookie', coordApp.cookie)
-        .set('X-CSRF-Token', coordApp.csrfToken)
-        .send({}),
-      request(server)
-        .post('/api/v1/roles')
-        .set('Cookie', coordApp.cookie)
-        .set('X-CSRF-Token', coordApp.csrfToken)
-        .send({
-          code: 'UNAUTH_APP_ROLE',
-          name_vi: 'Không quyền',
-          name_en: 'No Perm',
-          permissions: [],
-        }),
-      request(server)
-        .put(`/api/v1/roles/${editableRole.id}`)
-        .set('Cookie', coordApp.cookie)
-        .set('X-CSRF-Token', coordApp.csrfToken)
-        .send({
-          name_vi: 'Không quyền',
-          name_en: 'No Perm',
-          permissions: [],
-        }),
+    const calls: Array<[string, PromiseLike<request.Response>]> = [
+      [
+        'Unauth APP POST /users',
+        request(server)
+          .post('/api/v1/users')
+          .set('Cookie', coordApp.cookie)
+          .set('X-CSRF-Token', coordApp.csrfToken)
+          .send({
+            username: 'unauth.app.user',
+            full_name: 'Unauth',
+            email: null,
+            phone: null,
+            locale: 'vi',
+            role_codes: ['ENG'],
+            station_ids: [stationId],
+            all_stations: false,
+          }),
+      ],
+      [
+        'Unauth APP PUT /users/:id',
+        request(server)
+          .put(`/api/v1/users/${targetUser.id}`)
+          .set('Cookie', coordApp.cookie)
+          .set('X-CSRF-Token', coordApp.csrfToken)
+          .send({
+            full_name: 'Unauth Edit',
+            email: null,
+            phone: null,
+            locale: 'vi',
+            role_codes: ['ENG'],
+            station_ids: [stationId],
+            all_stations: false,
+            locked: false,
+          }),
+      ],
+      [
+        'Unauth APP POST /users/:other/reset-password',
+        request(server)
+          .post(`/api/v1/users/${targetUser.id}/reset-password`)
+          .set('Cookie', coordApp.cookie)
+          .set('X-CSRF-Token', coordApp.csrfToken)
+          .send({}),
+      ],
+      [
+        'Unauth APP POST /users/:self/reset-password',
+        request(server)
+          .post(`/api/v1/users/${coordApp.id}/reset-password`)
+          .set('Cookie', coordApp.cookie)
+          .set('X-CSRF-Token', coordApp.csrfToken)
+          .send({}),
+      ],
+      [
+        'Unauth APP POST /roles',
+        request(server)
+          .post('/api/v1/roles')
+          .set('Cookie', coordApp.cookie)
+          .set('X-CSRF-Token', coordApp.csrfToken)
+          .send({
+            code: 'UNAUTH_APP_ROLE',
+            name_vi: 'Không quyền',
+            name_en: 'No Perm',
+            permissions: [],
+          }),
+      ],
+      [
+        'Unauth APP PUT /roles/:id',
+        request(server)
+          .put(`/api/v1/roles/${editableRole.id}`)
+          .set('Cookie', coordApp.cookie)
+          .set('X-CSRF-Token', coordApp.csrfToken)
+          .send({
+            name_vi: 'Không quyền',
+            name_en: 'No Perm',
+            permissions: [],
+          }),
+      ],
     ];
 
-    for (const reqPromise of calls) {
-      const res = await reqPromise;
+    for (const [label, reqPromise] of calls) {
+      const res = await awaitSensitiveRequest(label, reqPromise);
       expect(res.status).toBe(403);
       expect(res.body).toMatchObject({ code: 'FORBIDDEN' });
     }
