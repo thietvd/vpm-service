@@ -9,6 +9,7 @@ import { PreferencesService } from './preferences.service.js';
 import { RolesController } from './roles.controller.js';
 import { RolesService } from './roles.service.js';
 import { SettingsController } from './settings.controller.js';
+import { SettingsWriteService } from './settings-write.service.js';
 import { StationsController } from './stations.controller.js';
 import { StationsService } from './stations.service.js';
 import { TeamsController } from './teams.controller.js';
@@ -33,6 +34,7 @@ import { UsersService } from './users.service.js';
     AuthService,
     PreferencesService,
     RolesService,
+    SettingsWriteService,
     StationsService,
     UsersService,
     TeamsService,
@@ -41,6 +43,7 @@ import { UsersService } from './users.service.js';
     AuthService,
     PreferencesService,
     RolesService,
+    SettingsWriteService,
     StationsService,
     UsersService,
     TeamsService,

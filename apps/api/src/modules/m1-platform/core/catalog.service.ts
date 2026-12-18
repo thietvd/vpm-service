@@ -16,6 +16,7 @@ import { getPgError } from '../../../db/pg-utils.js';
 import { catalogs } from '../schema.js';
 import { auditDiff, type AuditRow } from './audit-diff.js';
 import { AuditService } from './audit.service.js';
+import { CallerVerificationService } from './caller-verification.service.js';
 
 type CatalogRow = typeof catalogs.$inferSelect;
 
@@ -39,6 +40,7 @@ export class CatalogService {
   constructor(
     @Inject(DB) private readonly db: Db,
     private readonly auditService: AuditService,
+    private readonly callerVerification: CallerVerificationService,
   ) {}
 
   assertCodeFromItems(
@@ -161,7 +163,9 @@ export class CatalogService {
       };
     });
 
-    return this.db.transaction(async (tx) => {
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      await this.callerVerification.verifyWriterInTx(tx, caller, 'catalog.manage');
+
       let activeParentByLower: Map<string, string> | null = null;
       if (parentGroup !== undefined) {
         const parentRows = await tx

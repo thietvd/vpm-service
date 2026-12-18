@@ -14,6 +14,7 @@ import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
 import { auditDiff } from '../m1-platform/core/audit-diff.js';
 import { AuditService } from '../m1-platform/core/audit.service.js';
+import { CallerVerificationService } from '../m1-platform/core/caller-verification.service.js';
 import { CatalogService } from '../m1-platform/core/catalog.service.js';
 import { CustomersService } from './customers.service.js';
 import { branches } from './schema.js';
@@ -42,6 +43,7 @@ export class BranchesService {
     private readonly customersService: CustomersService,
     private readonly catalogService: CatalogService,
     private readonly auditService: AuditService,
+    private readonly callerVerification: CallerVerificationService,
   ) {}
 
   async belongsTo(branchId: number, customerId: number, tx: Db = this.db): Promise<boolean> {
@@ -219,7 +221,10 @@ export class BranchesService {
     input: CreateBranchInput,
     caller: WriteCaller,
   ): Promise<BranchDto> {
-    return this.db.transaction(async (tx) => this.createInTx(tx, customerId, input, caller));
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      await this.callerVerification.verifyWriterInTx(tx, caller, 'customer.manage');
+      return this.createInTx(tx, customerId, input, caller);
+    });
   }
 
   async update(
@@ -228,7 +233,9 @@ export class BranchesService {
     input: UpdateBranchInput,
     caller: WriteCaller,
   ): Promise<BranchDto> {
-    return this.db.transaction(async (tx) => {
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      await this.callerVerification.verifyWriterInTx(tx, caller, 'customer.manage');
+
       const [existing] = await tx
         .select()
         .from(branches)

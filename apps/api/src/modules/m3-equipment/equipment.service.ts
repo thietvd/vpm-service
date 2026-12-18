@@ -25,6 +25,10 @@ import { DB } from '../../db/db.module.js';
 import { escapeLikePattern, getPgError } from '../../db/pg-utils.js';
 import { auditDiff, type AuditRow } from '../m1-platform/core/audit-diff.js';
 import { AuditService } from '../m1-platform/core/audit.service.js';
+import {
+  CallerVerificationService,
+  type VerifiedWriterCaller,
+} from '../m1-platform/core/caller-verification.service.js';
 import { CatalogService } from '../m1-platform/core/catalog.service.js';
 import { PermissionService } from '../m1-platform/core/permission.service.js';
 import { inScope, ScopeService, type UserScope } from '../m1-platform/core/scope.service.js';
@@ -81,6 +85,7 @@ export class EquipmentService {
     private readonly permissionService: PermissionService,
     private readonly catalogService: CatalogService,
     private readonly auditService: AuditService,
+    private readonly callerVerification: CallerVerificationService,
     private readonly stationsService: StationsService,
     private readonly customersService: CustomersService,
     private readonly branchesService: BranchesService,
@@ -180,8 +185,9 @@ export class EquipmentService {
     callerUserId: number,
     tx: Db,
     forUpdate = false,
+    prefetchedScope?: UserScope,
   ): Promise<{ row: EquipmentRow; callerScope: UserScope }> {
-    const callerScope = await this.scopeService.forUser(callerUserId, tx);
+    const callerScope = prefetchedScope ?? (await this.scopeService.forUser(callerUserId, tx));
     if (!callerScope.allStations && callerScope.stationIds.length === 0) {
       throw new ApiError(404, 'NOT_FOUND', 'Equipment not found');
     }
@@ -683,7 +689,10 @@ export class EquipmentService {
     tx: Db,
     input: CreateEquipmentInput,
     caller: WriteCaller,
-    opts?: { equipmentLinesByTypeLower?: ReadonlyMap<string, string | null> },
+    opts?: {
+      equipmentLinesByTypeLower?: ReadonlyMap<string, string | null>;
+      verified?: VerifiedWriterCaller;
+    },
   ): Promise<EquipmentDetailDto> {
     const equipmentLinesByTypeLower =
       opts?.equipmentLinesByTypeLower ??
@@ -694,8 +703,11 @@ export class EquipmentService {
         ]),
       );
 
-    const callerPerms = await this.permissionService.permissionsOf(caller.userId, tx);
-    const callerScope = await this.scopeService.forUser(caller.userId, tx);
+    const callerPerms =
+      opts?.verified?.callerPermissions ??
+      (await this.permissionService.permissionsOf(caller.userId, tx));
+    const callerScope =
+      opts?.verified?.callerScope ?? (await this.scopeService.forUser(caller.userId, tx));
 
     const canViewSensitive = this.canViewSensitive(caller, callerPerms);
     if (!canViewSensitive && hasAnySensitiveFieldInInput(input)) {
@@ -831,9 +843,14 @@ export class EquipmentService {
   async create(input: CreateEquipmentInput, caller: WriteCaller): Promise<EquipmentDetailDto> {
     const equipmentLinesByTypeLower = await this.loadEquipmentLineMap();
 
-    return this.db.transaction(async (tx) =>
-      this.createInTx(tx, input, caller, { equipmentLinesByTypeLower }),
-    );
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      const verified = await this.callerVerification.verifyWriterInTx(
+        tx,
+        caller,
+        'equipment.manage',
+      );
+      return this.createInTx(tx, input, caller, { equipmentLinesByTypeLower, verified });
+    });
   }
 
   async updateInTx(
@@ -841,7 +858,10 @@ export class EquipmentService {
     id: number,
     input: UpdateEquipmentInput,
     caller: WriteCaller,
-    opts?: { equipmentLinesByTypeLower?: ReadonlyMap<string, string | null> },
+    opts?: {
+      equipmentLinesByTypeLower?: ReadonlyMap<string, string | null>;
+      verified?: VerifiedWriterCaller;
+    },
   ): Promise<EquipmentDetailDto> {
     const equipmentLinesByTypeLower =
       opts?.equipmentLinesByTypeLower ??
@@ -852,7 +872,9 @@ export class EquipmentService {
         ]),
       );
 
-    const callerPerms = await this.permissionService.permissionsOf(caller.userId, tx);
+    const callerPerms =
+      opts?.verified?.callerPermissions ??
+      (await this.permissionService.permissionsOf(caller.userId, tx));
     const canViewSensitive = this.canViewSensitive(caller, callerPerms);
 
     if (!canViewSensitive && hasAnySensitiveFieldInInput(input)) {
@@ -868,6 +890,7 @@ export class EquipmentService {
       caller.userId,
       tx,
       true,
+      opts?.verified?.callerScope,
     );
 
     // Check new station_id existence + scope BEFORE other business rules (Task 7).
@@ -1077,9 +1100,14 @@ export class EquipmentService {
   ): Promise<EquipmentDetailDto> {
     const equipmentLinesByTypeLower = await this.loadEquipmentLineMap();
 
-    return this.db.transaction(async (tx) =>
-      this.updateInTx(tx, id, input, caller, { equipmentLinesByTypeLower }),
-    );
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      const verified = await this.callerVerification.verifyWriterInTx(
+        tx,
+        caller,
+        'equipment.manage',
+      );
+      return this.updateInTx(tx, id, input, caller, { equipmentLinesByTypeLower, verified });
+    });
   }
 
   async getBiosPassword(id: number, caller: WriteCaller): Promise<EquipmentBiosPasswordDto> {
@@ -1087,8 +1115,19 @@ export class EquipmentService {
       throw new ApiError(403, 'FORBIDDEN', 'BIOS password is not accessible from the mobile app');
     }
 
-    return this.db.transaction(async (tx) => {
-      const { row } = await this.requireScopedEquipment(id, caller.userId, tx);
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      const verified = await this.callerVerification.verifyWriterInTx(
+        tx,
+        caller,
+        'equipment.view_sensitive',
+      );
+      const { row } = await this.requireScopedEquipment(
+        id,
+        caller.userId,
+        tx,
+        false,
+        verified.callerScope,
+      );
 
       const biosPassword =
         row.bios_password_enc !== null
@@ -1141,8 +1180,15 @@ export class EquipmentService {
   ): Promise<ContactDto[]> {
     const nextIds = Array.from(new Set(input.contact_ids)).sort((a, b) => a - b);
 
-    return this.db.transaction(async (tx) => {
-      const { row: existing } = await this.requireScopedEquipment(id, caller.userId, tx, true);
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      const verified = await this.callerVerification.verifyWriterInTx(tx, caller, 'contact.manage');
+      const { row: existing } = await this.requireScopedEquipment(
+        id,
+        caller.userId,
+        tx,
+        true,
+        verified.callerScope,
+      );
 
       if (
         nextIds.length > 0 &&

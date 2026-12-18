@@ -4,16 +4,20 @@ import {
   type SystemSettingsPatch,
   type SystemSettingsResponse,
 } from '@vpm/shared';
-import { actorFrom } from '../../common/request-context.js';
+import { callerFrom } from '../../common/request-context.js';
 import { ZodValidationPipe } from '../../common/zod.pipe.js';
 import type { AuthenticatedRequest } from './core/auth.guard.js';
 import { RequirePermission } from './core/require-permission.js';
 import { SettingsService } from './core/settings.service.js';
+import { SettingsWriteService } from './settings-write.service.js';
 
 @RequirePermission('settings.manage')
 @Controller('settings')
 export class SettingsController {
-  constructor(private readonly settingsService: SettingsService) {}
+  constructor(
+    private readonly settingsService: SettingsService,
+    private readonly settingsWriteService: SettingsWriteService,
+  ) {}
 
   @Get()
   async getAll(): Promise<SystemSettingsResponse> {
@@ -25,7 +29,6 @@ export class SettingsController {
     @Body(new ZodValidationPipe(systemSettingsPatchSchema)) body: SystemSettingsPatch,
     @Req() req: AuthenticatedRequest,
   ): Promise<SystemSettingsResponse> {
-    await this.settingsService.setMany(actorFrom(req), body);
-    return this.settingsService.getAll();
+    return this.settingsWriteService.update(body, callerFrom(req));
   }
 }
