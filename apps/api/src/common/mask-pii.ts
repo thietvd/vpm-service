@@ -1,8 +1,12 @@
 import { ConsoleLogger, type LoggerService } from '@nestjs/common';
 import { DrizzleQueryError } from 'drizzle-orm';
 
-const EMAIL_RE =
-  /(?<![a-zA-Z0-9._%+-])[a-zA-Z0-9._%+-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.[a-zA-Z]{2,}/g;
+// Broad email matcher for logs. Keep '/' outside clusters so adjacent phones stay separate.
+const EMAIL_CLUSTER_RE = /[\p{L}\p{M}\p{N}!#$%&*+=?^_`{|}~.'@-]+/gu;
+// Match whole labels ending in a punycode or alphanumeric TLD with at least one letter.
+const EMAIL_DOMAIN_RE =
+  /^[\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)*\.(?:[xX][nN]--[a-zA-Z0-9-]{2,}|\p{N}+\p{L}[\p{L}\p{M}\p{N}]*|\p{L}[\p{L}\p{M}\p{N}]+)(?![\p{L}\p{M}\p{N}-])/u;
+
 const LANDLINE_RE =
   /(?<![\p{L}\p{N}+])\(0\d{1,3}\)[\s.-]?(?:\d[\s.-]?){5,8}\d(?![\p{L}\p{N}]|:\d)/gu;
 const PHONE_RE =
@@ -22,11 +26,46 @@ const SAFE_PG_CAUSE_FIELDS = [
   'schema',
 ] as const;
 
+function maskEmailCluster(cluster: string): string {
+  if (!cluster.includes('@')) {
+    return cluster;
+  }
+
+  // Linear time: each part between @ signs is scanned a bounded number of times.
+  const parts = cluster.split('@');
+  let local = parts.shift() ?? '';
+  let output = '';
+  for (const [i, part] of parts.entries()) {
+    const first = local.search(/[^.']/u);
+    const next = parts[i + 1];
+    const adjacent = next !== undefined && EMAIL_DOMAIN_RE.test(next);
+    let domain = EMAIL_DOMAIN_RE.exec(part)?.[0];
+    if (adjacent && domain === part) {
+      // Reserve the last label for the next address if the shorter domain is valid.
+      domain = EMAIL_DOMAIN_RE.exec(part.slice(0, part.lastIndexOf('.')))?.[0] ?? domain;
+    }
+    // Without a following address, don't stop at a non-final label (b.3com.123).
+    if (
+      first < 0 ||
+      local.endsWith("'") ||
+      !domain ||
+      (!adjacent && /^\.[\p{L}\p{M}\p{N}-]/u.test(part.slice(domain.length)))
+    ) {
+      output += local + '@';
+      local = part;
+      continue;
+    }
+    output += local.slice(0, first) + '[email]';
+    local = part.slice(domain.length);
+  }
+  return output + local;
+}
+
 export function maskPii(s: string): string {
   const truncated = s.length > MAX_MASK_INPUT_LENGTH;
   const input = truncated ? s.slice(0, MAX_MASK_INPUT_LENGTH) : s;
   const masked = input
-    .replace(EMAIL_RE, '[email]')
+    .replace(EMAIL_CLUSTER_RE, maskEmailCluster)
     .replace(LANDLINE_RE, (match) => {
       const digits = match.replace(/\D/g, '').length;
       return digits >= 9 && digits <= 11 ? '[phone]' : match;

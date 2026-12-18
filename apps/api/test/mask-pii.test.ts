@@ -27,6 +27,129 @@ describe('maskPii', () => {
     expect(maskPii('mail user0900000123@example.com')).toBe('mail [email]');
   });
 
+  it.each([
+    [
+      'plus, multiple dots, multi-level subdomain, uppercase',
+      ['First.Middle.Last+Tag', 'Sub.Dept.Example.COM'].join('@'),
+      '[email]',
+    ],
+    ['deep subdomain with plus', ['user+tag', 'a.b.c.example.com'].join('@'), '[email]'],
+    ['RFC 5322 atext bang (!)', ['name!', 'sub.example.com'].join('@'), '[email]'],
+    ['RFC 5322 atext hash (#)', ['a#b', 'x.vn'].join('@'), '[email]'],
+    ['RFC 5322 atext dollar ($)', 'user$tag@example.com', '[email]'],
+    ['RFC 5322 atext ampersand (&)', ['first&last', 'sub.example.com'].join('@'), '[email]'],
+    ['RFC 5322 atext apostrophe inside local part', ["O'Brien", 'x.com'].join('@'), '[email]'],
+    [
+      'RFC 5322 atext remaining symbols (* = ? ^ _ ` { | } ~)',
+      ["u!#$&'*=?^_`{|}~1", 'sub.example.com'].join('@'),
+      '[email]',
+    ],
+    ['Unicode precomposed local and domain', ['nguyễn.văn', 'tênmiền.vn'].join('@'), '[email]'],
+    ['Unicode combining mark in local part', ['e\u0301', 'b.vn'].join('@'), '[email]'],
+    ['Unicode combining mark in domain label', ['a', 'e\u0301.vn'].join('@'), '[email]'],
+    ['lowercase punycode TLD', ['user', 'sub.xn--p1ai'].join('@'), '[email]'],
+    ['uppercase punycode TLD', ['a', 'b.XN--P1AI'].join('@'), '[email]'],
+    ['alphanumeric TLD starting with letter', ['user', 'sub.tld2'].join('@'), '[email]'],
+    ['alphanumeric TLD starting with digit', ['a', 'b.3com'].join('@'), '[email]'],
+    ['parentheses preserved', `(${['a', 'b.vn'].join('@')})`, '([email])'],
+    ['trailing comma preserved', `${['a', 'b.vn'].join('@')},`, '[email],'],
+    ['angle brackets preserved', `<${['a', 'b.vn'].join('@')}>`, '<[email]>'],
+    [
+      'trailing sentence period preserved',
+      `Sent to ${['a', 'b.vn'].join('@')}.`,
+      'Sent to [email].',
+    ],
+    ['single quotes preserved around email', `'${['a', 'b.vn'].join('@')}'`, "'[email]'"],
+    ['leading dot not swallowed', `.${['a', 'b.vn'].join('@')}`, '.[email]'],
+    ['leading dots and apostrophe preserved', `..'${['a', 'b.vn'].join('@')}`, "..'[email]"],
+    [
+      'multiple emails separated by space',
+      `${['a', 'b.vn'].join('@')} ${['a', 'c.vn'].join('@')}`,
+      '[email] [email]',
+    ],
+    [
+      'adjacent single-quoted emails',
+      `'${['a', 'b.vn'].join('@')}''${['c', 'd.vn'].join('@')}'`,
+      "'[email]''[email]'",
+    ],
+    [
+      'emails separated by an apostrophe',
+      `${['a', 'b.vn'].join('@')}'${['c', 'd.vn'].join('@')}`,
+      "[email]'[email]",
+    ],
+    [
+      'emails separated by a dot',
+      `${['a', 'b.vn'].join('@')}.${['c', 'd.vn'].join('@')}`,
+      '[email].[email]',
+    ],
+    [
+      'emails separated by two dots',
+      `${['a', 'b.vn'].join('@')}..${['c', 'd.vn'].join('@')}`,
+      '[email]..[email]',
+    ],
+    [
+      'double quotes and JSON preserved',
+      `{"email":"${['name!', 'sub.example.com'].join('@')}"}`,
+      '{"email":"[email]"}',
+    ],
+    [
+      'path prefix separated by slash preserved',
+      `/var/log/${['agent', 'release.v2'].join('@')}`,
+      '/var/log/[email]',
+    ],
+  ])('masks email case: %s', (_label, input, expected) => {
+    expect(maskPii(input)).toBe(expected);
+  });
+
+  it.each([
+    ['landline adjacent to slash-separated email', `(024) 0000 0123/${['a', 'b.vn'].join('@')}`],
+    ['mobile adjacent to slash-separated email', `0900000123/${['a', 'b.vn'].join('@')}`],
+  ])('masks phone adjacent to email without leaking digits: %s', (_label, input) => {
+    const masked = maskPii(input);
+    expect(masked).toBe('[phone]/[email]');
+    expect(masked).not.toContain('0123');
+  });
+
+  it.each([
+    ['missing domain', 'abc@'],
+    ['missing local part', '@example.com'],
+    ['host without dot', 'user@host'],
+    ['trailing dot without TLD', 'user@domain.'],
+    ['leading dot in domain', ['user', '.example.com'].join('@')],
+    ['double @', 'foo@@example.com'],
+    ['single-char TLD', ['a.b', 'c.d'].join('@')],
+    ['trailing apostrophe before @', ["a'", 'b.vn'].join('@')],
+    ['all-digit TLD', ['a', 'b.123'].join('@')],
+    ['non-final alphanumeric label followed by all-digit TLD', ['a', 'b.3com.123'].join('@')],
+    ['semver package specs', 'pkg@1.2.3 and lodash@4.17.21'],
+    ['GitHub Action tag', 'actions/checkout@v7'],
+  ])('does not mask non-email string: %s', (_label, input) => {
+    expect(maskPii(input)).toBe(input);
+  });
+
+  it('stays linear-time across repeated adversarial dot/apostrophe/domain inputs (50x < 250ms)', () => {
+    const email = ['a', 'b.vn'].join('@');
+    const adjacentEmails = [`'${email}'`.repeat(220), `${email}.`.repeat(285)];
+    const adversarialInputs = [
+      'a.'.repeat(1000),
+      "a'".repeat(1000),
+      '.a'.repeat(1000),
+      `x@${'a.'.repeat(999)}`,
+      ...adjacentEmails,
+    ];
+    for (const input of adversarialInputs) {
+      const start = performance.now();
+      for (let i = 0; i < 50; i += 1) {
+        maskPii(input);
+      }
+      const elapsed = performance.now() - start;
+      expect(elapsed).toBeLessThan(250);
+    }
+    for (const input of adjacentEmails) {
+      expect(maskPii(input)).not.toContain('@');
+    }
+  });
+
   it('sanitizes messages in AppLogger', () => {
     const lines: string[] = [];
     const logger = new AppLogger('Test', {

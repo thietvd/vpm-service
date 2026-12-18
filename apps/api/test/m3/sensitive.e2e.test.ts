@@ -355,13 +355,15 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       .get(`/api/v1/equipment/${eqId}`)
       .set('Cookie', adminUser.cookie);
     expect(adminDetail.status).toBe(200);
-    expect(adminDetail.body).toMatchObject({
-      list_price: 100000.5,
-      sales_price: 90000.25,
-      settlement_price: 85000,
-      cost_price: 70000,
-      has_bios_password: true,
-    });
+    expect(
+      hasExactPrices(adminDetail.body, {
+        list_price: 100000.5,
+        sales_price: 90000.25,
+        settlement_price: 85000,
+        cost_price: 70000,
+      }),
+    ).toBe(true);
+    expect((adminDetail.body as EquipmentDetailDto).has_bios_password).toBe(true);
     expect('bios_password_enc' in (adminDetail.body as Record<string, unknown>)).toBe(false);
     expect('bios_password' in (adminDetail.body as Record<string, unknown>)).toBe(false);
 
@@ -410,7 +412,11 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       .get(`/api/v1/equipment/${eqId}/bios-password`)
       .set('Cookie', adminUser.cookie);
     expect(adminBios.status).toBe(200);
-    expect(adminBios.body).toEqual({ bios_password: "'abc " });
+    const adminBiosBody = adminBios.body as Record<string, unknown>;
+    expect(
+      Object.keys(adminBiosBody).join(',') === 'bios_password' &&
+        adminBiosBody['bios_password'] === "'abc ",
+    ).toBe(true);
 
     // Exactly 1 new audit row across entire audit_log: BIOS_PASSWORD_VIEWED with null old/new
     const added = await getAuditRowsAfter(testApp.db, maxBeforeAdminView);
@@ -452,8 +458,8 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
 
     // Exact 4 new audit rows across entire audit_log
     const addedAfterUpdate = await getAuditRowsAfter(testApp.db, maxBeforeUpdate);
-    expect(normalizeAuditRows(addedAfterUpdate)).toEqual(
-      normalizeAuditRows([
+    expect(
+      sameAuditRows(addedAfterUpdate, [
         {
           entity: 'equipment',
           entity_id: String(eqId),
@@ -483,7 +489,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
           new_value: '72000',
         },
       ]),
-    );
+    ).toBe(true);
 
     const expectedMaskedPriceLogs = normalizeAuditRows([
       {
@@ -614,8 +620,11 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       .set('Cookie', coordUser.cookie);
     expect(coordEqLog.status).toBe(200);
     expect(
-      normalizeAuditRows((coordEqLog.body as Page<AuditLogDto>).items.filter(isPriceRow)),
-    ).toEqual(expectedMaskedPriceLogs);
+      sameAuditRows(
+        (coordEqLog.body as Page<AuditLogDto>).items.filter(isPriceRow),
+        expectedMaskedPriceLogs,
+      ),
+    ).toBe(true);
 
     // ADMIN GET /equipment/{id}/log -> ALL 4 prices show exact values
     const adminEqLog = await request(server)
@@ -623,8 +632,11 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       .set('Cookie', adminUser.cookie);
     expect(adminEqLog.status).toBe(200);
     expect(
-      normalizeAuditRows((adminEqLog.body as Page<AuditLogDto>).items.filter(isPriceRow)),
-    ).toEqual(expectedRealPriceLogs);
+      sameAuditRows(
+        (adminEqLog.body as Page<AuditLogDto>).items.filter(isPriceRow),
+        expectedRealPriceLogs,
+      ),
+    ).toBe(true);
 
     // GET /audit -> ALL 4 prices masked for COORD, exact values for ADMIN
     const coordAudit = await request(server)
@@ -632,16 +644,22 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       .set('Cookie', coordUser.cookie);
     expect(coordAudit.status).toBe(200);
     expect(
-      normalizeAuditRows((coordAudit.body as Page<AuditLogDto>).items.filter(isPriceRow)),
-    ).toEqual(expectedMaskedPriceLogs);
+      sameAuditRows(
+        (coordAudit.body as Page<AuditLogDto>).items.filter(isPriceRow),
+        expectedMaskedPriceLogs,
+      ),
+    ).toBe(true);
 
     const adminAudit = await request(server)
       .get(`/api/v1/audit?entity=equipment&entity_id=${eqId}&page_size=200`)
       .set('Cookie', adminUser.cookie);
     expect(adminAudit.status).toBe(200);
     expect(
-      normalizeAuditRows((adminAudit.body as Page<AuditLogDto>).items.filter(isPriceRow)),
-    ).toEqual(expectedRealPriceLogs);
+      sameAuditRows(
+        (adminAudit.body as Page<AuditLogDto>).items.filter(isPriceRow),
+        expectedRealPriceLogs,
+      ),
+    ).toBe(true);
   });
 
   it('việc 35 (WEB -> opposite app header & omitted): WEB sessions keep all 4 prices, BIOS, unmasked /log & /audit, and source=WEB', async () => {
@@ -1325,11 +1343,15 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       .from(equipment)
       .where(eq(equipment.id, eqId))
       .limit(1);
-    expect(dbRow?.list_price).toBe(100000.5);
-    expect(dbRow?.sales_price).toBe(90000.25);
-    expect(dbRow?.settlement_price).toBe(85000);
-    expect(dbRow?.cost_price).toBe(70000);
-    expect(dbRow?.bios_password_enc).not.toBeNull();
+    expect(
+      hasExactPrices(dbRow, {
+        list_price: 100000.5,
+        sales_price: 90000.25,
+        settlement_price: 85000,
+        cost_price: 70000,
+      }),
+    ).toBe(true);
+    expect(dbRow?.bios_password_enc !== null).toBe(true);
 
     // PUT sending sales_price (number OR null) or bios_password (string OR null) -> 403 (0 audit rows)
     const maxBeforeDenied = await getMaxAuditId(testApp.db);
@@ -1396,11 +1418,14 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       .from(equipment)
       .where(eq(equipment.id, createdId))
       .limit(1);
-    expect(createdRow?.list_price).toBeNull();
-    expect(createdRow?.sales_price).toBeNull();
-    expect(createdRow?.settlement_price).toBeNull();
-    expect(createdRow?.cost_price).toBeNull();
-    expect(createdRow?.bios_password_enc).toBeNull();
+    expect(
+      createdRow !== undefined &&
+        createdRow.list_price === null &&
+        createdRow.sales_price === null &&
+        createdRow.settlement_price === null &&
+        createdRow.cost_price === null &&
+        createdRow.bios_password_enc === null,
+    ).toBe(true);
   });
 
   it('handles bios_password omit, change, clear by null and empty string with exact audit_log and zero plaintext/ciphertext leakage (Fix 5 & Fix 9)', async () => {
@@ -1426,16 +1451,17 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
         equipment_status: 'IN_USE',
       });
     expect(omitRes.status).toBe(200);
-    expect(omitRes.body).toMatchObject({
-      has_bios_password: true,
-      list_price: null,
-      sales_price: null,
-      settlement_price: null,
-      cost_price: null,
-    });
+    const omitBody = omitRes.body as EquipmentDetailDto;
+    expect(
+      omitBody.has_bios_password === true &&
+        omitBody.list_price === null &&
+        omitBody.sales_price === null &&
+        omitBody.settlement_price === null &&
+        omitBody.cost_price === null,
+    ).toBe(true);
 
-    expect(normalizeAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeOmit))).toEqual(
-      normalizeAuditRows([
+    expect(
+      sameAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeOmit), [
         {
           entity: 'equipment',
           entity_id: String(eqId),
@@ -1472,14 +1498,18 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
           new_value: null,
         },
       ]),
-    );
+    ).toBe(true);
 
     const maxBeforeViewStill = await getMaxAuditId(testApp.db);
     const biosStillThere = await request(server)
       .get(`/api/v1/equipment/${eqId}/bios-password`)
       .set('Cookie', adminUser.cookie);
     expect(biosStillThere.status).toBe(200);
-    expect(biosStillThere.body).toEqual({ bios_password: "'abc " });
+    const biosStillBody = biosStillThere.body as Record<string, unknown>;
+    expect(
+      Object.keys(biosStillBody).join(',') === 'bios_password' &&
+        biosStillBody['bios_password'] === "'abc ",
+    ).toBe(true);
     expect(normalizeAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeViewStill))).toEqual([
       {
         entity: 'equipment',
@@ -1637,7 +1667,11 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       .get(`/api/v1/equipment/${eqId}/bios-password`)
       .set('Cookie', adminUser.cookie);
     expect(biosCleared.status).toBe(200);
-    expect(biosCleared.body).toEqual({ bios_password: null });
+    const biosClearedBody = biosCleared.body as Record<string, unknown>;
+    expect(
+      Object.keys(biosClearedBody).join(',') === 'bios_password' &&
+        biosClearedBody['bios_password'] === null,
+    ).toBe(true);
     expect(normalizeAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeViewCleared))).toEqual([
       {
         entity: 'equipment',
@@ -1668,7 +1702,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       ];
       for (const col of columns) {
         for (const secret of forbiddenSubstrings) {
-          expect(col).not.toContain(secret);
+          expect(col.includes(secret)).toBe(false);
         }
       }
     }
