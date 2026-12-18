@@ -6,8 +6,10 @@ import { rolePermissions, roles, users } from '../../src/modules/m1-platform/sch
 import { branches, customerConfigs, customers } from '../../src/modules/m2-customers/schema.js';
 import {
   assignRolesToUser,
+  assignStationsToUser,
   createAndLoginUser,
   insertTestCustomer,
+  insertTestStation,
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
@@ -45,11 +47,15 @@ describe('M2 Writer Caller Verification (e2e)', { timeout: 25_000 }, () => {
   let testApp: TestApp;
   let adminUser: LoggedInTestUser;
   let m2Writer: LoggedInTestUser;
+  let hnStationId: number;
   let customerId: number;
 
   beforeAll(async () => {
     testApp = await createTestApp();
     const server = testApp.app.getHttpServer();
+
+    const hn = await insertTestStation(testApp.db, { name: 'HN M2 WV', type: 'OPT' });
+    hnStationId = hn.id;
 
     adminUser = await createAndLoginUser(testApp.db, server, {
       username: 'm2.wv.admin',
@@ -172,7 +178,7 @@ describe('M2 Writer Caller Verification (e2e)', { timeout: 25_000 }, () => {
     });
   });
 
-  it('rolls back M2 write transaction cleanly on mid-tx error with no partial writes or audit_log', async () => {
+  it('[regression] rolls back M2 write transaction cleanly on mid-tx error with no partial writes or audit_log', async () => {
     const server = testApp.app.getHttpServer();
     const auditBefore = await getMaxAuditId(testApp.db);
     const auditService = testApp.app.get(AuditService);
@@ -297,6 +303,7 @@ describe('M2 Writer Caller Verification (e2e)', { timeout: 25_000 }, () => {
       const targetCust = await insertTestCustomer(testApp.db, { name: 'WriterFirst M2 Bank' });
       const actor = await insertTestUser(testApp.db, { username: 'm2.wf.actor' });
       await assignRolesToUser(testApp.db, actor.id, ['M2_WRITER_CUSTOM']);
+      await assignStationsToUser(testApp.db, actor.id, [hnStationId]);
       const actorFresh = await loginFresh(testApp.db, server, actor.username, actor.password);
       const adminFresh = await loginFresh(
         testApp.db,
@@ -327,7 +334,7 @@ describe('M2 Writer Caller Verification (e2e)', { timeout: 25_000 }, () => {
               phone: null,
               locale: 'vi',
               role_codes: ['M2_WRITER_CUSTOM'],
-              station_ids: [],
+              station_ids: [hnStationId],
               all_stations: false,
               locked: true,
             }),

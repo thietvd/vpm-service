@@ -166,9 +166,10 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
         expect.arrayContaining([expect.objectContaining({ code: 'OUT_OF_SCOPE' })]),
       );
     });
-    expect(dryEqSql.some((q) => /for\s+(share|update)\b/i.test(q))).toBe(false);
+    expect(dryEqSql.queries.some((q) => /for\s+(share|update)\b/i.test(q))).toBe(false);
 
-    // 2. POST /equipment/import (dry_run=false -> verify ONCE even with 2 rows + 2 new branches)
+    // 2. POST /equipment/import (dry_run=false -> verify ONCE even with 2 rows + 2 new branches;
+    //    SET LOCAL lock_timeout = '5s' runs AFTER verifyWriterInTx and BEFORE locking equipment)
     const realEqSql = await captureTxSql(testApp.db, async () => {
       const res = await request(server)
         .post('/api/v1/equipment/import')
@@ -186,13 +187,21 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
         expect.arrayContaining([expect.objectContaining({ code: 'OUT_OF_SCOPE' })]),
       );
     });
-    expect(realEqSql.some((q) => /SET LOCAL lock_timeout\s*=\s*'5s'/i.test(q))).toBe(true);
-    expect(realEqSql.some((q) => /SET LOCAL statement_timeout\s*=\s*'120s'/i.test(q))).toBe(true);
     expectWriterVerificationSql(realEqSql, {
       expectedCount: 1,
-      beforeSql:
-        /from\s+"equipment"[\s\S]*order\s+by\s+"equipment"\."id"\s+asc[\s\S]*for\s+update/i,
+      beforeSql: /SET LOCAL lock_timeout\s*=\s*'5s'/i,
     });
+    const eqLock5sIdx = realEqSql.queries.findIndex((q) =>
+      /SET LOCAL lock_timeout\s*=\s*'5s'/i.test(q),
+    );
+    const eqStmt120sIdx = realEqSql.queries.findIndex((q) =>
+      /SET LOCAL statement_timeout\s*=\s*'120s'/i.test(q),
+    );
+    const eqLockRowsIdx = realEqSql.queries.findIndex((q) =>
+      /from\s+"equipment"[\s\S]*order\s+by\s+"equipment"\."id"\s+asc[\s\S]*for\s+update/i.test(q),
+    );
+    expect(eqStmt120sIdx).toBeGreaterThan(eqLock5sIdx);
+    expect(eqLockRowsIdx).toBeGreaterThan(eqStmt120sIdx);
 
     // 3. POST /equipment/import-modules (dry_run=true vs dry_run=false)
     const modBuf = await buildXlsx(
@@ -213,7 +222,7 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
         .attach('file', modBuf, 'mod.xlsx');
       expect(res.status).toBe(200);
     });
-    expect(dryModSql.some((q) => /for\s+(share|update)\b/i.test(q))).toBe(false);
+    expect(dryModSql.queries.some((q) => /for\s+(share|update)\b/i.test(q))).toBe(false);
 
     const realModSql = await captureTxSql(testApp.db, async () => {
       const res = await request(server)
@@ -226,13 +235,23 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
       expect(res.status).toBe(200);
       expect((res.body as ImportResult).created).toBe(2);
     });
-    expect(realModSql.some((q) => /SET LOCAL lock_timeout\s*=\s*'5s'/i.test(q))).toBe(true);
-    expect(realModSql.some((q) => /SET LOCAL statement_timeout\s*=\s*'120s'/i.test(q))).toBe(true);
     expectWriterVerificationSql(realModSql, {
       expectedCount: 1,
-      beforeSql:
-        /from\s+"equipment"[\s\S]*"equipment"\."station_id"\s+in\s*\([\s\S]*order\s+by\s+"equipment"\."id"\s+asc[\s\S]*for\s+update/i,
+      beforeSql: /SET LOCAL lock_timeout\s*=\s*'5s'/i,
     });
+    const modLock5sIdx = realModSql.queries.findIndex((q) =>
+      /SET LOCAL lock_timeout\s*=\s*'5s'/i.test(q),
+    );
+    const modStmt120sIdx = realModSql.queries.findIndex((q) =>
+      /SET LOCAL statement_timeout\s*=\s*'120s'/i.test(q),
+    );
+    const modLockRowsIdx = realModSql.queries.findIndex((q) =>
+      /from\s+"equipment"[\s\S]*"equipment"\."station_id"\s+in\s*\([\s\S]*order\s+by\s+"equipment"\."id"\s+asc[\s\S]*for\s+update/i.test(
+        q,
+      ),
+    );
+    expect(modStmt120sIdx).toBeGreaterThan(modLock5sIdx);
+    expect(modLockRowsIdx).toBeGreaterThan(modStmt120sIdx);
 
     // 4. POST /equipment/import-contacts (dry_run=true vs dry_run=false, keeps equipment.manage only)
     const ctBuf = await buildXlsx(
@@ -263,7 +282,7 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
         .attach('file', ctBuf, 'ct.xlsx');
       expect(res.status).toBe(200);
     });
-    expect(dryCtSql.some((q) => /for\s+(share|update)\b/i.test(q))).toBe(false);
+    expect(dryCtSql.queries.some((q) => /for\s+(share|update)\b/i.test(q))).toBe(false);
 
     const realCtSql = await captureTxSql(testApp.db, async () => {
       const res = await request(server)
@@ -276,13 +295,23 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
       expect(res.status).toBe(200);
       expect((res.body as ImportResult).created).toBe(2);
     });
-    expect(realCtSql.some((q) => /SET LOCAL lock_timeout\s*=\s*'5s'/i.test(q))).toBe(true);
-    expect(realCtSql.some((q) => /SET LOCAL statement_timeout\s*=\s*'120s'/i.test(q))).toBe(true);
     expectWriterVerificationSql(realCtSql, {
       expectedCount: 1,
-      beforeSql:
-        /from\s+"equipment"[\s\S]*"equipment"\."station_id"\s+in\s*\([\s\S]*order\s+by\s+"equipment"\."id"\s+asc[\s\S]*for\s+update/i,
+      beforeSql: /SET LOCAL lock_timeout\s*=\s*'5s'/i,
     });
+    const ctLock5sIdx = realCtSql.queries.findIndex((q) =>
+      /SET LOCAL lock_timeout\s*=\s*'5s'/i.test(q),
+    );
+    const ctStmt120sIdx = realCtSql.queries.findIndex((q) =>
+      /SET LOCAL statement_timeout\s*=\s*'120s'/i.test(q),
+    );
+    const ctLockRowsIdx = realCtSql.queries.findIndex((q) =>
+      /from\s+"equipment"[\s\S]*"equipment"\."station_id"\s+in\s*\([\s\S]*order\s+by\s+"equipment"\."id"\s+asc[\s\S]*for\s+update/i.test(
+        q,
+      ),
+    );
+    expect(ctStmt120sIdx).toBeGreaterThan(ctLock5sIdx);
+    expect(ctLockRowsIdx).toBeGreaterThan(ctStmt120sIdx);
   });
 
   describe.runIf(HAS_POSTGRES)('PostgreSQL real concurrency races (Excel import)', () => {
@@ -351,8 +380,16 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
         .where(eq(equipment.serial_no, 'SN-IMP-RACE-BR-1'));
       expect(createdEq).toHaveLength(0);
 
-      const audits = await getAuditRowsAfter(testApp.db, auditBefore, { userId: actor.id });
-      expect(audits).toHaveLength(0);
+      const eqAudits = await getAuditRowsAfter(testApp.db, auditBefore, {
+        entity: 'equipment',
+        userId: actor.id,
+      });
+      const brAudits = await getAuditRowsAfter(testApp.db, auditBefore, {
+        entity: 'branch',
+        userId: actor.id,
+      });
+      expect(eqAudits).toHaveLength(0);
+      expect(brAudits).toHaveLength(0);
     });
 
     it('revoke-first (user scope changed during POST /equipment/import): blocks on user lock, then returns 200 with OUT_OF_SCOPE and zero writes', async () => {
@@ -400,8 +437,17 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
         expect.arrayContaining([expect.objectContaining({ code: 'OUT_OF_SCOPE' })]),
       );
 
-      const audits = await getAuditRowsAfter(testApp.db, auditBefore, { userId: actor.id });
-      expect(audits).toHaveLength(0);
+      const createdEq = await testApp.db
+        .select()
+        .from(equipment)
+        .where(eq(equipment.serial_no, 'SN-IMP-RACE-SCOPE-1'));
+      expect(createdEq).toHaveLength(0);
+
+      const eqAudits = await getAuditRowsAfter(testApp.db, auditBefore, {
+        entity: 'equipment',
+        userId: actor.id,
+      });
+      expect(eqAudits).toHaveLength(0);
     });
 
     it('writer-first (POST /equipment/import-modules vs PUT /roles/:id): role update waits for import, follow-up import gets 403', async () => {

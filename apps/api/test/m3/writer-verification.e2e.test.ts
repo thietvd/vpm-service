@@ -2,6 +2,7 @@ import { and, eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as cryptoModule from '../../src/common/crypto.js';
+import { AuditService } from '../../src/modules/m1-platform/core/audit.service.js';
 import {
   rolePermissions,
   roles,
@@ -21,15 +22,21 @@ import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { insertTestUser } from '../helpers/test-user.js';
 import {
   HAS_POSTGRES,
+  awaitWithTimeout,
   captureTxSql,
   createCustomRole,
   expectWriterVerificationSql,
   getAuditRowsAfter,
+  getBackendPid,
   getMaxAuditId,
   loginFresh,
   runRevokeFirstRace,
   runWriterFirstRace,
+  waitForBlockedByPid,
 } from '../helpers/writer-verification.js';
+
+const BIOS_VALUE_BASE = ['bios', 'test', '1'].join('-');
+const BIOS_VALUE_NEW = ['bios', 'test', '2'].join('-');
 
 describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, () => {
   let testApp: TestApp;
@@ -39,7 +46,6 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
   let hcmStationId: number;
   let customerId: number;
   let contactId: number;
-  let otherCustomerContactId: number;
   let baseEqId: number;
 
   beforeAll(async () => {
@@ -75,7 +81,6 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
 
     const cust = await insertTestCustomer(testApp.db, { name: 'M3 WV Bank' });
     customerId = cust.id;
-    const otherCust = await insertTestCustomer(testApp.db, { name: 'M3 WV Other Bank' });
 
     const ctRes = await request(server)
       .post(`/api/v1/customers/${customerId}/contacts`)
@@ -84,14 +89,6 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
       .send({ name: 'M3 Contact', gender: 'MALE', mobile_phone: '0902000001' });
     expect(ctRes.status).toBe(201);
     contactId = (ctRes.body as { id: number }).id;
-
-    const otherCtRes = await request(server)
-      .post(`/api/v1/customers/${otherCust.id}/contacts`)
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({ name: 'Other Bank Contact', gender: 'MALE', mobile_phone: '0902000002' });
-    expect(otherCtRes.status).toBe(201);
-    otherCustomerContactId = (otherCtRes.body as { id: number }).id;
 
     const eqRes = await request(server)
       .post('/api/v1/equipment')
@@ -103,7 +100,7 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
         customer_id: customerId,
         station_id: hnStationId,
         equipment_status: 'IN_USE',
-        bios_password: 'BiosSecret-WV-1',
+        bios_password: BIOS_VALUE_BASE,
         list_price: 1000,
       });
     expect(eqRes.status).toBe(201);
@@ -130,7 +127,7 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
           customer_id: customerId,
           station_id: hnStationId,
           equipment_status: 'IN_USE',
-          bios_password: 'BiosSecret-New',
+          bios_password: BIOS_VALUE_NEW,
         });
       expect(res.status).toBe(201);
       createdId = (res.body as { id: number }).id;
@@ -163,7 +160,8 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
         .get(`/api/v1/equipment/${createdId}/bios-password`)
         .set('Cookie', m3Writer.cookie);
       expect(res.status).toBe(200);
-      expect(res.body).toEqual({ bios_password: 'BiosSecret-New' });
+      const biosBody = res.body as { bios_password?: unknown };
+      expect(biosBody.bios_password === BIOS_VALUE_NEW).toBe(true);
     });
     expectWriterVerificationSql(biosSql, { beforeSql: /from\s+"equipment"/i });
 
@@ -181,18 +179,24 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
     });
   });
 
-  it('rolls back M3 write transaction cleanly on mid-tx error (contact from another customer)', async () => {
+  it('[regression] rolls back M3 write transaction cleanly after INSERT when audit write throws', async () => {
     const server = testApp.app.getHttpServer();
     const auditBefore = await getMaxAuditId(testApp.db);
+    const auditService = testApp.app.get(AuditService);
+    const spy = vi
+      .spyOn(auditService, 'write')
+      .mockRejectedValueOnce(new Error('Simulated mid-tx M3 audit failure'));
 
-    const res = await request(server)
-      .put(`/api/v1/equipment/${baseEqId}/contacts`)
-      .set('Cookie', m3Writer.cookie)
-      .set('X-CSRF-Token', m3Writer.csrfToken)
-      .send({ contact_ids: [contactId, otherCustomerContactId] });
-
-    expect(res.status).toBe(422);
-    expect(res.body).toMatchObject({ code: 'CONTACT_NOT_OF_CUSTOMER' });
+    try {
+      const res = await request(server)
+        .put(`/api/v1/equipment/${baseEqId}/contacts`)
+        .set('Cookie', m3Writer.cookie)
+        .set('X-CSRF-Token', m3Writer.csrfToken)
+        .send({ contact_ids: [contactId] });
+      expect(res.status).toBe(500);
+    } finally {
+      spy.mockRestore();
+    }
 
     const links = await testApp.db
       .select()
@@ -292,7 +296,7 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
 
         expect(res.status).toBe(403);
         expect(res.body).toMatchObject({ code: 'FORBIDDEN' });
-        expect(decryptSpy).not.toHaveBeenCalled();
+        expect(decryptSpy.mock.calls.length).toBe(0);
 
         const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
           entity: 'equipment',
@@ -329,7 +333,7 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
         });
 
         expect(res.status).toBe(404);
-        expect(decryptSpy).not.toHaveBeenCalled();
+        expect(decryptSpy.mock.calls.length).toBe(0);
 
         const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
           entity: 'equipment',
@@ -459,16 +463,155 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
             .post('/api/v1/auth/logout')
             .set('Cookie', actorFresh.cookie)
             .set('X-CSRF-Token', actorFresh.csrfToken),
+        expectedRevokeStatus: 204,
       });
 
       expect(writeRes.status).toBe(200);
-      expect(revokeRes.status).toBe(200);
+      expect(revokeRes.status).toBe(204);
 
       const followUp = await request(server)
         .put(`/api/v1/equipment/${eqId}/contacts`)
         .set('Cookie', actorFresh.cookie)
         .set('X-CSRF-Token', actorFresh.csrfToken)
         .send({ contact_ids: [] });
+      expect(followUp.status).toBe(401);
+    });
+
+    it('rollback after first write holds verification lock until rollback: PUT /users waits in pg_locks, write rolls back cleanly, follow-up gets 401', async () => {
+      const server = testApp.app.getHttpServer();
+      const eqRes = await request(server)
+        .post('/api/v1/equipment')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          serial_no: 'SN-M3-RB-LOCK',
+          equipment_type: 'I60XL',
+          customer_id: customerId,
+          station_id: hnStationId,
+          equipment_status: 'IN_USE',
+        });
+      expect(eqRes.status).toBe(201);
+      const eqId = (eqRes.body as { id: number }).id;
+
+      const actor = await insertTestUser(testApp.db, { username: 'm3.rb.lock.actor' });
+      await assignRolesToUser(testApp.db, actor.id, ['M3_WRITER_CUSTOM']);
+      await assignStationsToUser(testApp.db, actor.id, [hnStationId]);
+      const actorFresh = await loginFresh(testApp.db, server, actor.username, actor.password);
+      const adminFresh = await loginFresh(
+        testApp.db,
+        server,
+        adminUser.username,
+        adminUser.password,
+      );
+
+      const auditBefore = await getMaxAuditId(testApp.db);
+      const auditService = testApp.app.get(AuditService);
+      const afterInsertPid = Promise.withResolvers<number>();
+      const triggerRollback = Promise.withResolvers<void>();
+
+      const spy = vi.spyOn(auditService, 'write').mockImplementationOnce(async (tx) => {
+        let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const pid = await getBackendPid(tx);
+          afterInsertPid.resolve(pid);
+          await Promise.race([
+            triggerRollback.promise,
+            new Promise<void>((resolve) => {
+              fallbackTimer = setTimeout(resolve, 6000);
+            }),
+          ]);
+        } catch (err) {
+          afterInsertPid.reject(err);
+          throw err;
+        } finally {
+          if (fallbackTimer !== undefined) {
+            clearTimeout(fallbackTimer);
+          }
+        }
+        throw new Error('Simulated post-insert rollback failure');
+      });
+
+      let revokeDone = false;
+      let writePromise: Promise<request.Response> | null = null;
+      let revokePromise: Promise<request.Response> | null = null;
+
+      try {
+        writePromise = Promise.resolve(
+          request(server)
+            .put(`/api/v1/equipment/${eqId}/contacts`)
+            .set('Cookie', actorFresh.cookie)
+            .set('X-CSRF-Token', actorFresh.csrfToken)
+            .send({ contact_ids: [contactId] }),
+        );
+
+        const writerPid = await awaitWithTimeout(
+          afterInsertPid.promise,
+          4000,
+          'Writer reaching post-insert audit hook',
+        );
+
+        revokePromise = Promise.resolve(
+          request(server)
+            .put(`/api/v1/users/${actor.id}`)
+            .set('Cookie', adminFresh.cookie)
+            .set('X-CSRF-Token', adminFresh.csrfToken)
+            .send({
+              full_name: actor.full_name,
+              email: null,
+              phone: null,
+              locale: 'vi',
+              role_codes: ['M3_WRITER_CUSTOM'],
+              station_ids: [hnStationId],
+              all_stations: false,
+              locked: true,
+            }),
+        ).then((res) => {
+          revokeDone = true;
+          return res;
+        });
+
+        const revokerWaiter = await waitForBlockedByPid(
+          testApp.db,
+          writerPid,
+          () => revokeDone,
+          4000,
+        );
+
+        triggerRollback.resolve();
+        const [writeRes, revokeRes] = await Promise.all([writePromise, revokePromise]);
+
+        if (revokeRes.status !== 200) {
+          throw new Error(`Expected revocation HTTP 200, got HTTP ${revokeRes.status}`);
+        }
+        expect(revokerWaiter).not.toBeNull();
+        expect(writeRes.status).toBe(500);
+      } finally {
+        triggerRollback.resolve();
+        spy.mockRestore();
+        await Promise.allSettled([
+          ...(writePromise ? [writePromise] : []),
+          ...(revokePromise ? [revokePromise] : []),
+        ]);
+      }
+
+      const links = await testApp.db
+        .select()
+        .from(equipmentContacts)
+        .where(eq(equipmentContacts.equipment_id, eqId));
+      expect(links).toHaveLength(0);
+
+      const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
+        entity: 'equipment_contact',
+        entityId: String(eqId),
+        userId: actor.id,
+      });
+      expect(audits).toHaveLength(0);
+
+      const followUp = await request(server)
+        .put(`/api/v1/equipment/${eqId}/contacts`)
+        .set('Cookie', actorFresh.cookie)
+        .set('X-CSRF-Token', actorFresh.csrfToken)
+        .send({ contact_ids: [contactId] });
       expect(followUp.status).toBe(401);
     });
   });

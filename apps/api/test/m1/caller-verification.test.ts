@@ -20,6 +20,7 @@ import {
 import { assignRolesToUser, assignStationsToUser, insertTestStation } from '../helpers/rbac.js';
 import { createTestDb, type TestDb } from '../helpers/test-db.js';
 import { insertTestUser } from '../helpers/test-user.js';
+import { captureTxSql, expectWriterVerificationSql } from '../helpers/writer-verification.js';
 
 function captureSessionSql(tx: Db): string[] {
   const captured: string[] = [];
@@ -281,7 +282,7 @@ describe('CallerVerificationService.verifyWriterInTx', () => {
     );
   });
 
-  it('keeps existing verifyInTx acquiring RBAC_ADMIN advisory lock unchanged', async () => {
+  it('keeps existing verifyInTx acquiring RBAC_ADMIN advisory lock unchanged (and captureTxSql detects parameterized RBAC_ADMIN)', async () => {
     const admin = await insertTestUser(testDb.db, {
       username: 'vw.legacy.admin',
       all_stations: true,
@@ -289,12 +290,22 @@ describe('CallerVerificationService.verifyWriterInTx', () => {
     await assignRolesToUser(testDb.db, admin.id, ['ADMIN']);
     const sess = await sessionService.create(admin.id, '127.0.0.1', 'vitest');
 
-    let capturedSql: string[] = [];
-    await verifier.runAdminTx(testDb.db, async (tx) => {
-      capturedSql = captureSessionSql(tx);
-      await verifier.verifyInTx(tx, makeCaller(admin.id, sess.sessionId), ['user.manage']);
+    const legacyTrace = await captureTxSql(testDb.db, async () => {
+      await verifier.runAdminTx(testDb.db, async (tx) => {
+        await verifier.verifyInTx(tx, makeCaller(admin.id, sess.sessionId), ['user.manage']);
+      });
     });
+    expect(legacyTrace.acquiredRbacAdmin).toBe(true);
 
-    expect(capturedSql.some((q) => /pg_advisory_xact_lock/i.test(q))).toBe(true);
+    const writerTrace = await captureTxSql(testDb.db, async () => {
+      await verifier.runAdminTx(testDb.db, async (tx) => {
+        await verifier.verifyWriterInTx(
+          tx,
+          makeCaller(admin.id, sess.sessionId),
+          'customer.manage',
+        );
+      });
+    });
+    expectWriterVerificationSql(writerTrace);
   });
 });

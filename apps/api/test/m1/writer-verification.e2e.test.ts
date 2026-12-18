@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import writeXlsxFile from 'write-excel-file/node';
@@ -26,20 +26,21 @@ import {
   createCustomRole,
   expectWriterVerificationSql,
   getAuditRowsAfter,
-  getBackendPid,
   getMaxAuditId,
   loginFresh,
+  runLockTimeoutRace,
   runRevokeFirstRace,
   runWriterFirstRace,
-  waitForRowLockWaiter,
 } from '../helpers/writer-verification.js';
 
 const BLOCKER_HOLD_MS = 2500;
 const MAX_WAIT_TIMEOUT_BUDGET_MS = 1500;
+const IMPORT_BLOCKER_HOLD_MS = 7000;
+const IMPORT_MAX_WAIT_TIMEOUT_BUDGET_MS = 6500;
 
 describe(
   'M1 Catalog & Settings Writer Caller Verification + Lock Timeout (e2e)',
-  { timeout: 30_000 },
+  { timeout: 40_000 },
   () => {
     let testApp: TestApp;
     let adminUser: LoggedInTestUser;
@@ -130,7 +131,7 @@ describe(
       });
     });
 
-    it('rolls back PUT /catalog/:group cleanly on mid-tx error (second item fails after first item updates)', async () => {
+    it('[regression] rolls back PUT /catalog/:group cleanly on mid-tx error (second item fails after first item updates)', async () => {
       const server = testApp.app.getHttpServer();
       const auditBefore = await getMaxAuditId(testApp.db);
 
@@ -319,6 +320,12 @@ describe(
           actorEmpty.password,
         );
 
+        const settingsBeforeEmpty = await testApp.db
+          .select({ key: systemSettings.key, value: systemSettings.value })
+          .from(systemSettings)
+          .orderBy(asc(systemSettings.key));
+        const auditBeforeEmpty = await getMaxAuditId(testApp.db);
+
         const { res: emptyRes } = await runRevokeFirstRace({
           db: testApp.db,
           holdAndMutate: async (tx) => {
@@ -335,11 +342,26 @@ describe(
         expect(emptyRes.status).toBe(401);
         expect(emptyRes.body).toMatchObject({ code: 'UNAUTHENTICATED' });
 
+        const settingsAfterEmpty = await testApp.db
+          .select({ key: systemSettings.key, value: systemSettings.value })
+          .from(systemSettings)
+          .orderBy(asc(systemSettings.key));
+        expect(settingsAfterEmpty).toEqual(settingsBeforeEmpty);
+        const emptyAudits = await getAuditRowsAfter(testApp.db, auditBeforeEmpty, {
+          entity: 'system_setting',
+          userId: actorEmpty.id,
+        });
+        expect(emptyAudits).toHaveLength(0);
+
         // Non-empty body
         const actorVal = await insertTestUser(testApp.db, { username: 'set.race.val.actor' });
         await assignRolesToUser(testApp.db, actorVal.id, ['CAT_SETTINGS_CUSTOM']);
         const freshVal = await loginFresh(testApp.db, server, actorVal.username, actorVal.password);
 
+        const [lockoutBefore] = await testApp.db
+          .select({ value: systemSettings.value })
+          .from(systemSettings)
+          .where(eq(systemSettings.key, 'auth.lockout_minutes'));
         const auditBefore = await getMaxAuditId(testApp.db);
         const { res: valRes } = await runRevokeFirstRace({
           db: testApp.db,
@@ -356,6 +378,12 @@ describe(
         });
 
         expect(valRes.status).toBe(401);
+        const [lockoutAfter] = await testApp.db
+          .select({ value: systemSettings.value })
+          .from(systemSettings)
+          .where(eq(systemSettings.key, 'auth.lockout_minutes'));
+        expect(lockoutAfter?.value).toEqual(lockoutBefore?.value);
+        expect(lockoutAfter?.value).not.toBe(29);
         const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
           entity: 'system_setting',
           entityId: 'auth.lockout_minutes',
@@ -486,35 +514,25 @@ describe(
             timeoutAdmin.username,
             timeoutAdmin.password,
           );
+          const [settingBefore] = await timeoutApp.db
+            .select({ value: systemSettings.value })
+            .from(systemSettings)
+            .where(eq(systemSettings.key, 'auth.max_failed_logins'));
           const auditBefore = await getMaxAuditId(timeoutApp.db);
 
-          const lockAcquired = Promise.withResolvers<number>();
-          let blockerReleasedAt = 0;
-
-          const blockerPromise = timeoutApp.db.transaction(async (tx) => {
-            const pid = await getBackendPid(tx);
-            await tx.select().from(users).where(eq(users.id, timeoutAdmin.id)).for('update');
-            lockAcquired.resolve(pid);
-            await new Promise<void>((resolve) => setTimeout(resolve, BLOCKER_HOLD_MS));
-            blockerReleasedAt = Date.now();
+          const { waiter, res, responseAt, blockerReleasedAt } = await runLockTimeoutRace({
+            db: timeoutApp.db,
+            holdMs: BLOCKER_HOLD_MS,
+            holdLock: async (tx) => {
+              await tx.select().from(users).where(eq(users.id, timeoutAdmin.id)).for('update');
+            },
+            sendRequest: () =>
+              request(server)
+                .put('/api/v1/settings')
+                .set('Cookie', fresh.cookie)
+                .set('X-CSRF-Token', fresh.csrfToken)
+                .send({ 'auth.max_failed_logins': 8 }),
           });
-
-          const blockerPid = await lockAcquired.promise;
-          let reqDone = false;
-          const waiterPromise = waitForRowLockWaiter(timeoutApp.db, blockerPid, () => reqDone);
-          const reqPromise = Promise.resolve(
-            request(server)
-              .put('/api/v1/settings')
-              .set('Cookie', fresh.cookie)
-              .set('X-CSRF-Token', fresh.csrfToken)
-              .send({ 'auth.max_failed_logins': 8 }),
-          ).then((r) => {
-            reqDone = true;
-            return { res: r, responseAt: Date.now() };
-          });
-
-          const [waiter, { res, responseAt }] = await Promise.all([waiterPromise, reqPromise]);
-          await blockerPromise;
 
           expect(waiter).not.toBeNull();
           expect(res.status).toBe(429);
@@ -525,8 +543,16 @@ describe(
           expect(responseAt).toBeLessThan(blockerReleasedAt);
           expect(responseAt - waiter!.observedAt).toBeLessThan(MAX_WAIT_TIMEOUT_BUDGET_MS);
 
+          const [settingAfter] = await timeoutApp.db
+            .select({ value: systemSettings.value })
+            .from(systemSettings)
+            .where(eq(systemSettings.key, 'auth.max_failed_logins'));
+          expect(settingAfter?.value).toEqual(settingBefore?.value);
+          expect(settingAfter?.value).not.toBe(8);
+
           const audits = await getAuditRowsAfter(timeoutApp.db, auditBefore, {
             entity: 'system_setting',
+            entityId: 'auth.max_failed_logins',
             userId: timeoutAdmin.id,
           });
           expect(audits).toHaveLength(0);
@@ -541,50 +567,51 @@ describe(
             timeoutAdmin.password,
           );
 
-          // Part A: PUT /customers/:id blocked on customer row lock
-          const lockCust = Promise.withResolvers<number>();
-          let custReleasedAt = 0;
-          const custBlocker = timeoutApp.db.transaction(async (tx) => {
-            const pid = await getBackendPid(tx);
-            await tx.select().from(customers).where(eq(customers.id, timeoutCustId)).for('update');
-            lockCust.resolve(pid);
-            await new Promise<void>((resolve) => setTimeout(resolve, BLOCKER_HOLD_MS));
-            custReleasedAt = Date.now();
+          // Part A: PUT /customers/:id blocked on customer row lock (uses ADMIN_LOCK_TIMEOUT_MS=200ms)
+          const custAuditBefore = await getMaxAuditId(timeoutApp.db);
+          const custOutcome = await runLockTimeoutRace({
+            db: timeoutApp.db,
+            holdMs: BLOCKER_HOLD_MS,
+            holdLock: async (tx) => {
+              await tx
+                .select()
+                .from(customers)
+                .where(eq(customers.id, timeoutCustId))
+                .for('update');
+            },
+            sendRequest: () =>
+              request(server)
+                .put(`/api/v1/customers/${timeoutCustId}`)
+                .set('Cookie', fresh.cookie)
+                .set('X-CSRF-Token', fresh.csrfToken)
+                .send({ name: 'Should Timeout', register_address: '1 St', active: true }),
           });
 
-          const custBlockerPid = await lockCust.promise;
-          let custReqDone = false;
-          const custWaiterPromise = waitForRowLockWaiter(
-            timeoutApp.db,
-            custBlockerPid,
-            () => custReqDone,
-          );
-          const custReqPromise = Promise.resolve(
-            request(server)
-              .put(`/api/v1/customers/${timeoutCustId}`)
-              .set('Cookie', fresh.cookie)
-              .set('X-CSRF-Token', fresh.csrfToken)
-              .send({ name: 'Should Timeout', register_address: '1 St', active: true }),
-          ).then((r) => {
-            custReqDone = true;
-            return { res: r, responseAt: Date.now() };
-          });
-
-          const [custWaiter, custOutcome] = await Promise.all([custWaiterPromise, custReqPromise]);
-          await custBlocker;
-
-          expect(custWaiter).not.toBeNull();
+          expect(custOutcome.waiter).not.toBeNull();
           expect(custOutcome.res.status).toBe(429);
           expect(custOutcome.res.body).toMatchObject({
             code: 'RATE_LIMITED',
             details: { reason: 'LOCK_TIMEOUT' },
           });
-          expect(custOutcome.responseAt).toBeLessThan(custReleasedAt);
-          expect(custOutcome.responseAt - custWaiter!.observedAt).toBeLessThan(
+          expect(custOutcome.responseAt).toBeLessThan(custOutcome.blockerReleasedAt);
+          expect(custOutcome.responseAt - custOutcome.waiter!.observedAt).toBeLessThan(
             MAX_WAIT_TIMEOUT_BUDGET_MS,
           );
 
-          // Part B: POST /equipment/import (dry_run=false) blocked on equipment row lock -> 429 LOCK_TIMEOUT
+          const [custAfter] = await timeoutApp.db
+            .select()
+            .from(customers)
+            .where(eq(customers.id, timeoutCustId));
+          expect(custAfter?.name).toBe(timeoutCustName);
+          const custAudits = await getAuditRowsAfter(timeoutApp.db, custAuditBefore, {
+            entity: 'customer',
+            entityId: String(timeoutCustId),
+            userId: timeoutAdmin.id,
+          });
+          expect(custAudits).toHaveLength(0);
+
+          // Part B: POST /equipment/import (dry_run=false) sets SET LOCAL lock_timeout = '5s'
+          // AFTER verifyWriterInTx, so business row lock times out at 5s -> 429 LOCK_TIMEOUT
           // (distinct from import concurrency-slot 429 which has no details.reason === 'LOCK_TIMEOUT')
           const impBuf = await writeXlsxFile([
             [
@@ -592,58 +619,56 @@ describe(
               { value: 'Loại thiết bị', type: String },
               { value: 'Khách hàng', type: String },
               { value: 'Trạm dịch vụ', type: String },
+              { value: 'Ghi chú', type: String },
             ],
             [
               { value: 'SN-429-WV-EQ', type: String, format: '@' },
               { value: 'I60XL', type: String },
               { value: timeoutCustName, type: String },
               { value: timeoutStationName, type: String },
+              { value: 'Must Not Persist', type: String },
             ],
           ]).toBuffer();
 
-          const lockEq = Promise.withResolvers<number>();
-          let eqReleasedAt = 0;
-          const eqBlocker = timeoutApp.db.transaction(async (tx) => {
-            const pid = await getBackendPid(tx);
-            await tx.select().from(equipment).where(eq(equipment.id, timeoutEqId)).for('update');
-            lockEq.resolve(pid);
-            await new Promise<void>((resolve) => setTimeout(resolve, BLOCKER_HOLD_MS));
-            eqReleasedAt = Date.now();
+          const eqAuditBefore = await getMaxAuditId(timeoutApp.db);
+          const eqOutcome = await runLockTimeoutRace({
+            db: timeoutApp.db,
+            holdMs: IMPORT_BLOCKER_HOLD_MS,
+            holdLock: async (tx) => {
+              await tx.select().from(equipment).where(eq(equipment.id, timeoutEqId)).for('update');
+            },
+            sendRequest: () =>
+              request(server)
+                .post('/api/v1/equipment/import')
+                .set('Cookie', fresh.cookie)
+                .set('X-CSRF-Token', fresh.csrfToken)
+                .field('mode', 'ALL_OR_NOTHING')
+                .field('dry_run', 'false')
+                .attach('file', impBuf, 'timeout-eq.xlsx'),
           });
 
-          const eqBlockerPid = await lockEq.promise;
-          let eqReqDone = false;
-          const eqWaiterPromise = waitForRowLockWaiter(
-            timeoutApp.db,
-            eqBlockerPid,
-            () => eqReqDone,
-          );
-          const eqReqPromise = Promise.resolve(
-            request(server)
-              .post('/api/v1/equipment/import')
-              .set('Cookie', fresh.cookie)
-              .set('X-CSRF-Token', fresh.csrfToken)
-              .field('mode', 'ALL_OR_NOTHING')
-              .field('dry_run', 'false')
-              .attach('file', impBuf, 'timeout-eq.xlsx'),
-          ).then((r) => {
-            eqReqDone = true;
-            return { res: r, responseAt: Date.now() };
-          });
-
-          const [eqWaiter, eqOutcome] = await Promise.all([eqWaiterPromise, eqReqPromise]);
-          await eqBlocker;
-
-          expect(eqWaiter).not.toBeNull();
+          expect(eqOutcome.waiter).not.toBeNull();
           expect(eqOutcome.res.status).toBe(429);
           expect(eqOutcome.res.body).toMatchObject({
             code: 'RATE_LIMITED',
             details: { reason: 'LOCK_TIMEOUT' },
           });
-          expect(eqOutcome.responseAt).toBeLessThan(eqReleasedAt);
-          expect(eqOutcome.responseAt - eqWaiter!.observedAt).toBeLessThan(
-            MAX_WAIT_TIMEOUT_BUDGET_MS,
+          expect(eqOutcome.responseAt).toBeLessThan(eqOutcome.blockerReleasedAt);
+          expect(eqOutcome.responseAt - eqOutcome.waiter!.observedAt).toBeLessThan(
+            IMPORT_MAX_WAIT_TIMEOUT_BUDGET_MS,
           );
+
+          const [eqAfter] = await timeoutApp.db
+            .select()
+            .from(equipment)
+            .where(eq(equipment.id, timeoutEqId));
+          expect(eqAfter?.note).toBeNull();
+          const eqAudits = await getAuditRowsAfter(timeoutApp.db, eqAuditBefore, {
+            entity: 'equipment',
+            entityId: String(timeoutEqId),
+            userId: timeoutAdmin.id,
+          });
+          expect(eqAudits).toHaveLength(0);
         });
       },
     );

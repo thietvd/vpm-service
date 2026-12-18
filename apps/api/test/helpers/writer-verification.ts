@@ -4,7 +4,7 @@ import { and, asc, eq, gt, sql, type Logger } from 'drizzle-orm';
 import request from 'supertest';
 import { expect } from 'vitest';
 import type { Db } from '../../src/db/client.js';
-import { extractRows } from '../../src/db/pg-utils.js';
+import { ADVISORY_LOCKS, extractRows } from '../../src/db/pg-utils.js';
 import {
   auditLog,
   rolePermissions,
@@ -26,20 +26,72 @@ export interface ObservedWaiter {
   observedAt: number;
 }
 
+export interface CapturedTxTrace {
+  queries: string[];
+  acquiredRbacAdmin: boolean;
+}
+
+function isRbacAdminAdvisoryLock(query: string, params: unknown[]): boolean {
+  if (!/pg_advisory_xact_lock/i.test(query)) {
+    return false;
+  }
+  if (params.length >= 2) {
+    return (
+      Number(params[0]) === ADVISORY_LOCKS.RBAC_ADMIN[0] &&
+      Number(params[1]) === ADVISORY_LOCKS.RBAC_ADMIN[1]
+    );
+  }
+  return new RegExp(
+    `pg_advisory_xact_lock\\s*\\(\\s*${ADVISORY_LOCKS.RBAC_ADMIN[0]}\\s*,\\s*${ADVISORY_LOCKS.RBAC_ADMIN[1]}\\s*\\)`,
+    'i',
+  ).test(query);
+}
+
 /**
- * Captures every SQL statement prepared inside `db.transaction` during `fn`.
- * Works on both PGlite and PostgreSQL.
+ * Awaits a promise with a hard timeout, always clearing the timer in `finally`.
  */
-export async function captureTxSql(db: Db, fn: () => Promise<void>): Promise<string[]> {
-  const capturedSql: string[] = [];
+export async function awaitWithTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  label: string,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`${label} timed out after ${timeoutMs}ms`)),
+          timeoutMs,
+        );
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
+
+/**
+ * Captures SQL queries and whether `RBAC_ADMIN` advisory lock `(1001, 0)` was acquired,
+ * grouped per `db.transaction` invocation. Never stores query parameter values.
+ */
+export async function capturePerTxSql(db: Db, fn: () => Promise<void>): Promise<CapturedTxTrace[]> {
+  const traces: CapturedTxTrace[] = [];
   const origTransaction = db.transaction.bind(db);
   db.transaction = ((cb: (tx: Db) => Promise<unknown>, cfg?: unknown) =>
     origTransaction(async (tx) => {
+      const trace: CapturedTxTrace = { queries: [], acquiredRbacAdmin: false };
+      traces.push(trace);
       const session = tx._.session as unknown as { logger: Logger };
       const origLogger = session.logger;
       session.logger = {
         logQuery(query, params) {
-          capturedSql.push(query);
+          trace.queries.push(query);
+          if (isRbacAdminAdvisoryLock(query, params)) {
+            trace.acquiredRbacAdmin = true;
+          }
           origLogger.logQuery(query, params);
         },
       };
@@ -56,21 +108,36 @@ export async function captureTxSql(db: Db, fn: () => Promise<void>): Promise<str
     db.transaction = origTransaction;
   }
 
-  return capturedSql;
+  return traces;
+}
+
+/**
+ * Captures every SQL statement executed inside `db.transaction` during `fn`,
+ * plus whether `RBAC_ADMIN (1001, 0)` was acquired. Works on both PGlite and PostgreSQL.
+ */
+export async function captureTxSql(db: Db, fn: () => Promise<void>): Promise<CapturedTxTrace> {
+  const traces = await capturePerTxSql(db, fn);
+  return {
+    queries: traces.flatMap((t) => t.queries),
+    acquiredRbacAdmin: traces.some((t) => t.acquiredRbacAdmin),
+  };
 }
 
 /**
  * Asserts that `verifyWriterInTx` executed in strict lock order without acquiring `RBAC_ADMIN`:
  *   lock_timeout -> "user" FOR SHARE -> "user_session" FOR UPDATE -> "role" ORDER BY id ASC FOR SHARE OF "role"
- * Optionally verifies that a subsequent business lock SQL statement ran AFTER role locking.
+ * Optionally verifies that a subsequent SQL statement (`beforeSql`) ran AFTER role locking.
  */
 export function expectWriterVerificationSql(
-  capturedSql: readonly string[],
+  trace: CapturedTxTrace,
   opts?: {
     beforeSql?: RegExp;
     expectedCount?: number;
   },
 ): void {
+  expect(trace.acquiredRbacAdmin).toBe(false);
+
+  const capturedSql = trace.queries;
   const lockTimeoutIndices: number[] = [];
   const userShareIndices: number[] = [];
   const sessionUpdateIndices: number[] = [];
@@ -94,8 +161,6 @@ export function expectWriterVerificationSql(
     ) {
       roleShareIndices.push(i);
     }
-    // Must NEVER acquire RBAC_ADMIN (1001, 0).
-    expect(q).not.toMatch(/pg_advisory_xact_lock\s*\(\s*1001/i);
   }
 
   if (opts?.expectedCount !== undefined) {
@@ -164,7 +229,7 @@ export async function createCustomRole(
 
 /**
  * Logs in fresh right before racing so AuthGuard's 60s last_seen_at throttle
- * does not interfere with lock points.
+ * does not interfere with lock points. Never logs response bodies.
  */
 export async function loginFresh(
   db: Db,
@@ -174,9 +239,9 @@ export async function loginFresh(
 ): Promise<FreshLoginSession> {
   const res = await request(server).post('/api/v1/auth/login').send({ username, password });
   if (res.status !== 200) {
-    throw new Error(
-      `Fresh login failed for ${username}: ${res.status} ${JSON.stringify(res.body)}`,
-    );
+    const body = res.body as { code?: unknown } | null;
+    const errCode = typeof body?.code === 'string' ? body.code : 'UNKNOWN';
+    throw new Error(`Fresh login failed for ${username}: HTTP ${res.status} (${errCode})`);
   }
   const { cookiePair } = extractSessionCookie(res.headers['set-cookie']);
   const csrfToken = (res.body as { user: { csrf_token: string } }).user.csrf_token;
@@ -299,9 +364,10 @@ export async function waitForRowLockWaiter(
 /**
  * Order 1 ("bên thu hồi đi trước"):
  * - Runs `holdAndMutate(tx)` which locks user/session/role and mutates uncommitted state.
+ * - Propagates any early blocker failure immediately into `locked.reject` (never hangs until Vitest timeout).
  * - Starts `sendRequest()` while the revocation tx is still open.
  * - Confirms via `pg_locks` that the HTTP request is blocked on `blockerPid`.
- * - Commits the revocation tx (always released in `finally`) and returns the HTTP response.
+ * - Commits the revocation tx (always released in `finally` with a fallback timer) and returns the HTTP response.
  */
 export async function runRevokeFirstRace<TRes>(opts: {
   db: Db;
@@ -310,21 +376,41 @@ export async function runRevokeFirstRace<TRes>(opts: {
   timeoutMs?: number;
 }): Promise<{ res: TRes; waiter: ObservedWaiter }> {
   const timeoutMs = opts.timeoutMs ?? 4000;
+  const fallbackHoldMs = timeoutMs + 3000;
   const locked = Promise.withResolvers<number>();
   const releaseRevoker = Promise.withResolvers<void>();
 
   const revokerTx = opts.db.transaction(async (tx) => {
-    const pid = await getBackendPid(tx);
-    await opts.holdAndMutate(tx);
-    locked.resolve(pid);
-    await releaseRevoker.promise;
+    let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const pid = await getBackendPid(tx);
+      await opts.holdAndMutate(tx);
+      locked.resolve(pid);
+      await Promise.race([
+        releaseRevoker.promise,
+        new Promise<void>((resolve) => {
+          fallbackTimer = setTimeout(resolve, fallbackHoldMs);
+        }),
+      ]);
+    } catch (err) {
+      locked.reject(err);
+      throw err;
+    } finally {
+      if (fallbackTimer !== undefined) {
+        clearTimeout(fallbackTimer);
+      }
+    }
   });
 
   let reqDone = false;
   let reqPromise: Promise<TRes> | null = null;
 
   try {
-    const blockerPid = await locked.promise;
+    const blockerPid = await awaitWithTimeout(
+      locked.promise,
+      timeoutMs,
+      'Revoker tx acquiring lock',
+    );
     reqPromise = Promise.resolve(opts.sendRequest()).then((res) => {
       reqDone = true;
       return res;
@@ -350,18 +436,22 @@ export async function runRevokeFirstRace<TRes>(opts: {
 
 /**
  * Order 2 ("bên ghi đi trước"):
- * - Holds a business row/advisory lock in `holdBusinessLock(tx)`.
+ * - Holds a business row/advisory lock in `holdBusinessLock(tx)` (propagates early errors immediately).
  * - Starts the writer HTTP request (`sendWrite()`) and proves via `pg_locks` that the writer
  *   is blocked on the business lock (after completing `verifyWriterInTx`).
  * - Starts the revocation HTTP request (`sendRevoke()`) without awaiting it, and proves via
- *   `pg_locks` that the revoker is blocked waiting on the writer's verification lock!
- * - Releases the business lock in `finally`, then returns both responses.
+ *   `pg_locks` that the revoker is blocked waiting on the writer's verification lock.
+ * - Releases the business lock in `finally` (with a fallback timer), then returns both responses.
  */
-export async function runWriterFirstRace<TWriteRes, TRevokeRes>(opts: {
+export async function runWriterFirstRace<
+  TWriteRes extends { status: number },
+  TRevokeRes extends { status: number },
+>(opts: {
   db: Db;
   holdBusinessLock: (tx: Db) => Promise<void>;
   sendWrite: () => PromiseLike<TWriteRes>;
   sendRevoke: () => PromiseLike<TRevokeRes>;
+  expectedRevokeStatus?: number;
   timeoutMs?: number;
 }): Promise<{
   writeRes: TWriteRes;
@@ -370,14 +460,31 @@ export async function runWriterFirstRace<TWriteRes, TRevokeRes>(opts: {
   revokerWaiter: ObservedWaiter;
 }> {
   const timeoutMs = opts.timeoutMs ?? 4000;
+  const fallbackHoldMs = timeoutMs * 2 + 3000;
+  const expectedRevokeStatus = opts.expectedRevokeStatus ?? 200;
   const businessLocked = Promise.withResolvers<number>();
   const releaseBusiness = Promise.withResolvers<void>();
 
   const blockerTx = opts.db.transaction(async (tx) => {
-    const pid = await getBackendPid(tx);
-    await opts.holdBusinessLock(tx);
-    businessLocked.resolve(pid);
-    await releaseBusiness.promise;
+    let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const pid = await getBackendPid(tx);
+      await opts.holdBusinessLock(tx);
+      businessLocked.resolve(pid);
+      await Promise.race([
+        releaseBusiness.promise,
+        new Promise<void>((resolve) => {
+          fallbackTimer = setTimeout(resolve, fallbackHoldMs);
+        }),
+      ]);
+    } catch (err) {
+      businessLocked.reject(err);
+      throw err;
+    } finally {
+      if (fallbackTimer !== undefined) {
+        clearTimeout(fallbackTimer);
+      }
+    }
   });
 
   let writeDone = false;
@@ -386,7 +493,11 @@ export async function runWriterFirstRace<TWriteRes, TRevokeRes>(opts: {
   let revokePromise: Promise<TRevokeRes> | null = null;
 
   try {
-    const businessBlockerPid = await businessLocked.promise;
+    const businessBlockerPid = await awaitWithTimeout(
+      businessLocked.promise,
+      timeoutMs,
+      'Business blocker tx acquiring lock',
+    );
 
     writePromise = Promise.resolve(opts.sendWrite()).then((res) => {
       writeDone = true;
@@ -400,8 +511,10 @@ export async function runWriterFirstRace<TWriteRes, TRevokeRes>(opts: {
       timeoutMs,
     );
     if (!writerWaiter) {
+      releaseBusiness.resolve();
+      const earlyWrite = await writePromise;
       throw new Error(
-        'Expected writer request to block on business lock in pg_locks, but no waiter was observed',
+        `Expected writer request to block on business lock in pg_locks, but it did not (HTTP ${earlyWrite.status})`,
       );
     }
 
@@ -421,9 +534,15 @@ export async function runWriterFirstRace<TWriteRes, TRevokeRes>(opts: {
     await blockerTx;
     const [writeRes, revokeRes] = await Promise.all([writePromise, revokePromise]);
 
+    if (revokeRes.status !== expectedRevokeStatus) {
+      throw new Error(
+        `Expected revocation request to return HTTP ${expectedRevokeStatus}, got HTTP ${revokeRes.status}`,
+      );
+    }
+
     if (!revokerWaiter) {
       throw new Error(
-        'Expected revocation request to wait on writer verification lock in pg_locks, but revoker completed or timed out without waiting',
+        `Expected revocation request (HTTP ${revokeRes.status}) to wait on writer verification lock in pg_locks, but no waiter was observed`,
       );
     }
 
@@ -435,5 +554,82 @@ export async function runWriterFirstRace<TWriteRes, TRevokeRes>(opts: {
       ...(writePromise ? [writePromise] : []),
       ...(revokePromise ? [revokePromise] : []),
     ]);
+  }
+}
+
+/**
+ * Holds a row lock for up to `holdMs` while sending a request expected to time out with 429 LOCK_TIMEOUT.
+ * Propagates early blocker errors immediately, releases in `finally`, and keeps `holdMs` as fallback timer.
+ */
+export async function runLockTimeoutRace<TRes>(opts: {
+  db: Db;
+  holdLock: (tx: Db) => Promise<void>;
+  sendRequest: () => PromiseLike<TRes>;
+  holdMs: number;
+  acquireTimeoutMs?: number;
+}): Promise<{
+  waiter: ObservedWaiter | null;
+  res: TRes;
+  responseAt: number;
+  blockerReleasedAt: number;
+}> {
+  const acquireTimeoutMs = opts.acquireTimeoutMs ?? 4000;
+  const lockAcquired = Promise.withResolvers<number>();
+  const releaseBlocker = Promise.withResolvers<void>();
+  let blockerReleasedAt = 0;
+
+  const blockerPromise = opts.db.transaction(async (tx) => {
+    let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const pid = await getBackendPid(tx);
+      await opts.holdLock(tx);
+      lockAcquired.resolve(pid);
+      await Promise.race([
+        releaseBlocker.promise,
+        new Promise<void>((resolve) => {
+          fallbackTimer = setTimeout(resolve, opts.holdMs);
+        }),
+      ]);
+      blockerReleasedAt = Date.now();
+    } catch (err) {
+      lockAcquired.reject(err);
+      throw err;
+    } finally {
+      if (fallbackTimer !== undefined) {
+        clearTimeout(fallbackTimer);
+      }
+    }
+  });
+
+  let reqDone = false;
+  let reqPromise: Promise<{ res: TRes; responseAt: number }> | null = null;
+
+  try {
+    const blockerPid = await awaitWithTimeout(
+      lockAcquired.promise,
+      acquireTimeoutMs,
+      'Lock-timeout blocker acquiring lock',
+    );
+    const waiterPromise = waitForRowLockWaiter(
+      opts.db,
+      blockerPid,
+      () => reqDone,
+      Math.max(acquireTimeoutMs, opts.holdMs),
+    );
+    reqPromise = Promise.resolve(opts.sendRequest()).then((res) => {
+      reqDone = true;
+      return { res, responseAt: Date.now() };
+    });
+
+    const [waiter, { res, responseAt }] = await Promise.all([waiterPromise, reqPromise]);
+    // Brief pause before releasing early so blockerReleasedAt > responseAt strictly when 429 fired before holdMs.
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+    releaseBlocker.resolve();
+    await blockerPromise;
+
+    return { waiter, res, responseAt, blockerReleasedAt };
+  } finally {
+    releaseBlocker.resolve();
+    await Promise.allSettled([blockerPromise, ...(reqPromise ? [reqPromise] : [])]);
   }
 }

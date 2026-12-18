@@ -6,14 +6,17 @@ import { rolePermissions, roles, userSessions } from '../../src/modules/m1-platf
 import { slaConfigs, slaLevels, workCalendars } from '../../src/modules/m4-sla-config/schema.js';
 import {
   assignRolesToUser,
+  assignStationsToUser,
   createAndLoginUser,
   insertTestCustomer,
+  insertTestStation,
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { insertTestUser } from '../helpers/test-user.js';
 import {
   HAS_POSTGRES,
+  capturePerTxSql,
   captureTxSql,
   createCustomRole,
   expectWriterVerificationSql,
@@ -29,11 +32,15 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
   let adminUser: LoggedInTestUser;
   let m4Writer: LoggedInTestUser;
   let m4Writer2: LoggedInTestUser;
+  let hnStationId: number;
   let customerId: number;
 
   beforeAll(async () => {
     testApp = await createTestApp();
     const server = testApp.app.getHttpServer();
+
+    const hn = await insertTestStation(testApp.db, { name: 'HN M4 WV', type: 'OPT' });
+    hnStationId = hn.id;
 
     adminUser = await createAndLoginUser(testApp.db, server, {
       username: 'm4.wv.admin',
@@ -167,11 +174,11 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
     expectWriterVerificationSql(putCfgSql, { beforeSql: /pg_advisory_xact_lock/i });
   });
 
-  it('handles concurrent M4 writes from TWO DIFFERENT sessions cleanly (one 200/201, one 409)', async () => {
+  it('handles concurrent M4 writes from TWO DIFFERENT sessions cleanly (one 200/201, one 409) and verifies caller BEFORE M4 lock in each session', async () => {
     const server = testApp.app.getHttpServer();
     const cust = await insertTestCustomer(testApp.db, { name: 'M4 TwoSession Bank' });
 
-    // Calendars POST
+    // Calendars POST: both sessions must run verifyWriterInTx BEFORE M4_CALENDAR_SCOPE_NS advisory lock
     const calPayload = {
       customer_id: cust.id,
       station_id: null,
@@ -183,48 +190,70 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
       sunday_end: null,
       holidays: [],
     };
-    const [calA, calB] = await Promise.all([
-      request(server)
-        .post('/api/v1/sla/calendars')
-        .set('Cookie', m4Writer.cookie)
-        .set('X-CSRF-Token', m4Writer.csrfToken)
-        .send(calPayload),
-      request(server)
-        .post('/api/v1/sla/calendars')
-        .set('Cookie', m4Writer2.cookie)
-        .set('X-CSRF-Token', m4Writer2.csrfToken)
-        .send(calPayload),
-    ]);
-    expect([calA.status, calB.status].sort((a, b) => a - b)).toEqual([201, 409]);
+    let calStatuses: number[] = [];
+    const calTraces = await capturePerTxSql(testApp.db, async () => {
+      const [calA, calB] = await Promise.all([
+        request(server)
+          .post('/api/v1/sla/calendars')
+          .set('Cookie', m4Writer.cookie)
+          .set('X-CSRF-Token', m4Writer.csrfToken)
+          .send(calPayload),
+        request(server)
+          .post('/api/v1/sla/calendars')
+          .set('Cookie', m4Writer2.cookie)
+          .set('X-CSRF-Token', m4Writer2.csrfToken)
+          .send(calPayload),
+      ]);
+      calStatuses = [calA.status, calB.status].sort((a, b) => a - b);
+    });
+    expect(calStatuses).toEqual([201, 409]);
+    const calWriteTraces = calTraces.filter((t) =>
+      t.queries.some((q) => /pg_advisory_xact_lock/i.test(q)),
+    );
+    expect(calWriteTraces).toHaveLength(2);
+    for (const trace of calWriteTraces) {
+      expectWriterVerificationSql(trace, { beforeSql: /pg_advisory_xact_lock/i });
+    }
 
-    // SLA config PUT
-    const [cfgA, cfgB] = await Promise.all([
-      request(server)
-        .put(`/api/v1/customers/${cust.id}/sla-config`)
-        .set('Cookie', m4Writer.cookie)
-        .set('X-CSRF-Token', m4Writer.csrfToken)
-        .send({
-          feedback_threshold_minutes: 25,
-          early_arrival_warn_minutes: 120,
-          subtract_pause: false,
-          running_hours_per_day: 12,
-          base_version: null,
-        }),
-      request(server)
-        .put(`/api/v1/customers/${cust.id}/sla-config`)
-        .set('Cookie', m4Writer2.cookie)
-        .set('X-CSRF-Token', m4Writer2.csrfToken)
-        .send({
-          feedback_threshold_minutes: 35,
-          early_arrival_warn_minutes: 120,
-          subtract_pause: true,
-          running_hours_per_day: 14,
-          base_version: null,
-        }),
-    ]);
-    expect([cfgA.status, cfgB.status].sort((a, b) => a - b)).toEqual([200, 409]);
+    // SLA config PUT: both sessions must run verifyWriterInTx BEFORE M4_SLA_CONFIG_NS advisory lock
+    let cfgStatuses: number[] = [];
+    const cfgTraces = await capturePerTxSql(testApp.db, async () => {
+      const [cfgA, cfgB] = await Promise.all([
+        request(server)
+          .put(`/api/v1/customers/${cust.id}/sla-config`)
+          .set('Cookie', m4Writer.cookie)
+          .set('X-CSRF-Token', m4Writer.csrfToken)
+          .send({
+            feedback_threshold_minutes: 25,
+            early_arrival_warn_minutes: 120,
+            subtract_pause: false,
+            running_hours_per_day: 12,
+            base_version: null,
+          }),
+        request(server)
+          .put(`/api/v1/customers/${cust.id}/sla-config`)
+          .set('Cookie', m4Writer2.cookie)
+          .set('X-CSRF-Token', m4Writer2.csrfToken)
+          .send({
+            feedback_threshold_minutes: 35,
+            early_arrival_warn_minutes: 120,
+            subtract_pause: true,
+            running_hours_per_day: 14,
+            base_version: null,
+          }),
+      ]);
+      cfgStatuses = [cfgA.status, cfgB.status].sort((a, b) => a - b);
+    });
+    expect(cfgStatuses).toEqual([200, 409]);
+    const cfgWriteTraces = cfgTraces.filter((t) =>
+      t.queries.some((q) => /pg_advisory_xact_lock/i.test(q)),
+    );
+    expect(cfgWriteTraces).toHaveLength(2);
+    for (const trace of cfgWriteTraces) {
+      expectWriterVerificationSql(trace, { beforeSql: /pg_advisory_xact_lock/i });
+    }
 
-    // SLA level commitment PUT
+    // SLA level commitment PUT: both sessions must run verifyWriterInTx BEFORE sla_level FOR UPDATE
     const lvlRes = await request(server)
       .post('/api/v1/sla/levels')
       .set('Cookie', m4Writer.cookie)
@@ -233,41 +262,54 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
     expect(lvlRes.status).toBe(201);
     const lvlId = (lvlRes.body as { id: number }).id;
 
-    const [lvlA, lvlB] = await Promise.all([
-      request(server)
-        .put(`/api/v1/sla/levels/${lvlId}`)
-        .set('Cookie', m4Writer.cookie)
-        .set('X-CSRF-Token', m4Writer.csrfToken)
-        .send({
-          commitments: [
-            {
-              with_part: false,
-              response_hours: 4,
-              handling_hours: 4,
-              tat_hours: 8,
-              early_arrival_warn_minutes: null,
-              base_version: null,
-            },
-          ],
-        }),
-      request(server)
-        .put(`/api/v1/sla/levels/${lvlId}`)
-        .set('Cookie', m4Writer2.cookie)
-        .set('X-CSRF-Token', m4Writer2.csrfToken)
-        .send({
-          commitments: [
-            {
-              with_part: false,
-              response_hours: 6,
-              handling_hours: 6,
-              tat_hours: 12,
-              early_arrival_warn_minutes: null,
-              base_version: null,
-            },
-          ],
-        }),
-    ]);
-    expect([lvlA.status, lvlB.status].sort((a, b) => a - b)).toEqual([200, 409]);
+    let lvlStatuses: number[] = [];
+    const lvlTraces = await capturePerTxSql(testApp.db, async () => {
+      const [lvlA, lvlB] = await Promise.all([
+        request(server)
+          .put(`/api/v1/sla/levels/${lvlId}`)
+          .set('Cookie', m4Writer.cookie)
+          .set('X-CSRF-Token', m4Writer.csrfToken)
+          .send({
+            commitments: [
+              {
+                with_part: false,
+                response_hours: 4,
+                handling_hours: 4,
+                tat_hours: 8,
+                early_arrival_warn_minutes: null,
+                base_version: null,
+              },
+            ],
+          }),
+        request(server)
+          .put(`/api/v1/sla/levels/${lvlId}`)
+          .set('Cookie', m4Writer2.cookie)
+          .set('X-CSRF-Token', m4Writer2.csrfToken)
+          .send({
+            commitments: [
+              {
+                with_part: false,
+                response_hours: 6,
+                handling_hours: 6,
+                tat_hours: 12,
+                early_arrival_warn_minutes: null,
+                base_version: null,
+              },
+            ],
+          }),
+      ]);
+      lvlStatuses = [lvlA.status, lvlB.status].sort((a, b) => a - b);
+    });
+    expect(lvlStatuses).toEqual([200, 409]);
+    const lvlWriteTraces = lvlTraces.filter((t) =>
+      t.queries.some((q) => /from\s+"sla_level"[\s\S]*for\s+update/i.test(q)),
+    );
+    expect(lvlWriteTraces).toHaveLength(2);
+    for (const trace of lvlWriteTraces) {
+      expectWriterVerificationSql(trace, {
+        beforeSql: /from\s+"sla_level"[\s\S]*for\s+update/i,
+      });
+    }
   });
 
   describe.runIf(HAS_POSTGRES)('PostgreSQL real concurrency races (M4)', () => {
@@ -412,6 +454,7 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
 
       const actor = await insertTestUser(testApp.db, { username: 'm4.wf.lvl.actor' });
       await assignRolesToUser(testApp.db, actor.id, ['M4_WRITER_CUSTOM']);
+      await assignStationsToUser(testApp.db, actor.id, [hnStationId]);
       const actorFresh = await loginFresh(testApp.db, server, actor.username, actor.password);
       const adminFresh = await loginFresh(
         testApp.db,
@@ -442,7 +485,7 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
               phone: null,
               locale: 'vi',
               role_codes: ['M4_WRITER_CUSTOM'],
-              station_ids: [],
+              station_ids: [hnStationId],
               all_stations: false,
               locked: true,
             }),
