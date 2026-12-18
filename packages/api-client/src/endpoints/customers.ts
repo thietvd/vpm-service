@@ -1,12 +1,11 @@
-import type { Page } from '@vpm/shared';
+import type { BranchDto, CustomerDto, ListCustomersQuery, Page } from '@vpm/shared';
 import type { Http, QueryValue } from '../http.js';
-import type { BranchItem, CustomerItem, ListCustomersQuery } from '../tam/customer.js';
 
 export function listCustomers(
   http: Http,
-  query?: ListCustomersQuery,
+  query?: Partial<ListCustomersQuery>,
   signal?: AbortSignal,
-): Promise<Page<CustomerItem>> {
+): Promise<Page<CustomerDto>> {
   const q: Record<string, QueryValue> | undefined = query
     ? {
         q: query.q,
@@ -15,7 +14,7 @@ export function listCustomers(
         page_size: query.page_size,
       }
     : undefined;
-  return http.request<Page<CustomerItem>>('GET', '/customers', {
+  return http.request<Page<CustomerDto>>('GET', '/customers', {
     ...(q ? { query: q } : {}),
     ...(signal ? { signal } : {}),
   });
@@ -25,8 +24,8 @@ export function listBranches(
   http: Http,
   customerId: number,
   signal?: AbortSignal,
-): Promise<BranchItem[]> {
-  return http.request<BranchItem[]>(
+): Promise<BranchDto[]> {
+  return http.request<BranchDto[]>(
     'GET',
     `/customers/${customerId}/branches`,
     signal ? { signal } : undefined,
