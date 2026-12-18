@@ -5,13 +5,28 @@ import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core';
 import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
 import { migrate as migratePglite } from 'drizzle-orm/pglite/migrator';
 import pg from 'pg';
+import { AppLogger } from '../common/mask-pii.js';
 import { resolveMigrationsDir } from '../config/env.js';
 import * as schema from './schema.js';
 
 export type DbSchema = typeof schema;
 export type Db = PgDatabase<PgQueryResultHKT, DbSchema>;
 
-export type DbConfig = { kind: 'pg'; url: string } | { kind: 'pglite'; dataDir?: string };
+export type DbConfig =
+  | {
+      kind: 'pg';
+      url: string;
+      /** Max wait (ms) to open a new pool connection. Omitted: pg default (0, no timeout). */
+      connectionTimeoutMillis?: number;
+    }
+  | { kind: 'pglite'; dataDir?: string };
+
+const poolLogger = new AppLogger('Db');
+
+function sqlStateOf(err: unknown): string {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) ? code : 'UNKNOWN';
+}
 
 export interface DbHandle {
   db: Db;
@@ -26,7 +41,19 @@ export async function createDb(
   const migrationsFolder = resolveMigrationsDir(opts?.migrationsDir);
 
   if (cfg.kind === 'pg') {
-    const pool = new pg.Pool({ connectionString: cfg.url });
+    const pool = new pg.Pool({
+      connectionString: cfg.url,
+      ...(cfg.connectionTimeoutMillis !== undefined
+        ? { connectionTimeoutMillis: cfg.connectionTimeoutMillis }
+        : {}),
+    });
+    // An idle client can error while connected (backend restart, admin termination 57P01,
+    // network partition). pg terminates and removes that client; without a listener the
+    // pool's 'error' event is an uncaught exception that crashes the process. Log only the
+    // SQLSTATE code: the driver message may carry connection details.
+    pool.on('error', (err) => {
+      poolLogger.warn(`Idle PostgreSQL client error (code=${sqlStateOf(err)}); client discarded`);
+    });
     const db = drizzlePg(pool, { schema });
     return {
       db: db as unknown as Db,

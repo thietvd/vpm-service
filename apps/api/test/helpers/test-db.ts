@@ -39,7 +39,13 @@ export async function createTestDb(): Promise<TestDb> {
   const targetUrl = new URL(testDbUrl);
   targetUrl.pathname = `/${dbName}`;
 
-  const handle = await createDb({ kind: 'pg', url: targetUrl.toString() });
+  // Bounded connect wait: if the pool is exhausted, a race helper fails fast instead of
+  // waiting until the Vitest timeout.
+  const handle = await createDb({
+    kind: 'pg',
+    url: targetUrl.toString(),
+    connectionTimeoutMillis: 3000,
+  });
   try {
     await handle.migrate();
   } catch (err) {
