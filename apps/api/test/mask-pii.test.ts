@@ -27,6 +27,43 @@ describe('maskPii', () => {
     expect(maskPii('mail user0900000123@example.com')).toBe('mail [email]');
   });
 
+  it('masks broad valid email formats including +, multiple dots, subdomains, uppercase, special local chars, and punycode TLDs', () => {
+    const multiSubUpper = ['First.Middle.Last+Tag', 'Sub.Dept.Example.COM'].join('@');
+    const deepSub = ['user+tag', 'a.b.c.example.com'].join('@');
+    const bangSub = ['name!', 'sub.example.com'].join('@');
+    const hashShortTld = ['a#b', 'x.vn'].join('@');
+    const ampSub = ['first&last', 'sub.example.com'].join('@');
+    const punycodeTld = ['user', 'sub.xn--p1ai'].join('@');
+
+    expect(maskPii(multiSubUpper)).toBe('[email]');
+    expect(maskPii(deepSub)).toBe('[email]');
+    expect(maskPii(bangSub)).toBe('[email]');
+    expect(maskPii(hashShortTld)).toBe('[email]');
+    expect(maskPii('user$tag@example.com')).toBe('[email]');
+    expect(maskPii(ampSub)).toBe('[email]');
+    expect(maskPii('user~1@example.com')).toBe('[email]');
+    expect(maskPii(punycodeTld)).toBe('[email]');
+    expect(maskPii(`contact "${bangSub}" or <${hashShortTld}>`)).toBe(
+      'contact "[email]" or <[email]>',
+    );
+    expect(maskPii(`WHERE email = '${hashShortTld}' AND note = (User+Tag@Example.COM),`)).toBe(
+      "WHERE email = '[email]' AND note = ([email]),",
+    );
+    expect(maskPii(`{"email":"${bangSub}"}`)).toBe('{"email":"[email]"}');
+  });
+
+  it('does not mask non-email strings containing @', () => {
+    const leadingDotDomain = ['user', '.example.com'].join('@');
+    expect(maskPii('abc@')).toBe('abc@');
+    expect(maskPii('@example.com')).toBe('@example.com');
+    expect(maskPii('user@localhost')).toBe('user@localhost');
+    expect(maskPii('user@domain.')).toBe('user@domain.');
+    expect(maskPii(leadingDotDomain)).toBe(leadingDotDomain);
+    expect(maskPii('foo@@example.com')).toBe('foo@@example.com');
+    expect(maskPii('pkg@1.2.3 and lodash@4.17.21')).toBe('pkg@1.2.3 and lodash@4.17.21');
+    expect(maskPii('actions/checkout@v7')).toBe('actions/checkout@v7');
+  });
+
   it('sanitizes messages in AppLogger', () => {
     const lines: string[] = [];
     const logger = new AppLogger('Test', {

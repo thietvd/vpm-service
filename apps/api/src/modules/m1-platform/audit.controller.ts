@@ -11,6 +11,7 @@ import {
 } from '@vpm/shared';
 import { and, desc, eq, gte, lt, lte, sql, type SQL } from 'drizzle-orm';
 import { ApiError } from '../../common/errors.js';
+import { EMAIL_VALUE_PG_REGEX } from '../../common/mask-pii.js';
 import { ZodValidationPipe } from '../../common/zod.pipe.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
@@ -20,9 +21,6 @@ import { PermissionService } from './core/permission.service.js';
 import { RequirePermission } from './core/require-permission.js';
 import { ScopeService } from './core/scope.service.js';
 import { auditLog } from './schema.js';
-
-// Broad email-shaped username matcher (PostgreSQL ARE, evaluated per side in SQL).
-const EMAIL_VALUE_PG_REGEX = '^[^[:space:]@]+@[^[:space:]@]+\\.[^[:space:]@]+$';
 
 @RequirePermission('audit.view')
 @Controller('audit')

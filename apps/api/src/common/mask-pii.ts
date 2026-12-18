@@ -1,8 +1,17 @@
 import { ConsoleLogger, type LoggerService } from '@nestjs/common';
 import { DrizzleQueryError } from 'drizzle-orm';
 
+/**
+ * Broad email-shaped matcher for PostgreSQL ARE (evaluated against a single column value in SQL).
+ * Shared with AuditController so SQL and log masking stay documented together.
+ */
+export const EMAIL_VALUE_PG_REGEX = '^[^[:space:]@]+@[^[:space:]@]+\\.[^[:space:]@]+$';
+
+// Broad email matcher for free-form text (logs, SQL queries, JSON):
+// accepts RFC 5322 unquoted local-part characters (excluding delimiters like quotes/brackets/slashes)
+// and multi-level domains with alphabetic or punycode TLDs, without swallowing surrounding punctuation.
 const EMAIL_RE =
-  /(?<![a-zA-Z0-9._%+-])[a-zA-Z0-9._%+-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.[a-zA-Z]{2,}/g;
+  /(?<![^\s@"'<>()[\]{},;:\\/])[^\s@"'<>()[\]{},;:\\/]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.(?:xn--[a-zA-Z0-9-]{2,}|[\p{L}]{2,})(?![\p{L}\p{N}-])/gu;
 const LANDLINE_RE =
   /(?<![\p{L}\p{N}+])\(0\d{1,3}\)[\s.-]?(?:\d[\s.-]?){5,8}\d(?![\p{L}\p{N}]|:\d)/gu;
 const PHONE_RE =
