@@ -11,6 +11,7 @@ import { ZodValidationPipe } from '../../common/zod.pipe.js';
 import { idParamSchema } from '../../db/pg-utils.js';
 import type { AuthenticatedRequest } from './core/auth.guard.js';
 import { RequirePermission } from './core/require-permission.js';
+import { RequireWebSession } from './core/web-session.guard.js';
 import { RolesService } from './roles.service.js';
 
 @RequirePermission('role.manage')
@@ -23,6 +24,7 @@ export class RolesController {
     return this.rolesService.list();
   }
 
+  @RequireWebSession()
   @Post()
   async create(
     @Body(new ZodValidationPipe(createRoleSchema)) body: CreateRoleInput,
@@ -31,6 +33,7 @@ export class RolesController {
     return this.rolesService.create(body, callerFrom(req));
   }
 
+  @RequireWebSession()
   @Put(':id')
   async update(
     @Param('id', new ZodValidationPipe(idParamSchema)) id: number,
