@@ -1,6 +1,8 @@
 import { Box, SimpleGrid, Stack, Text, UnstyledButton } from '@mantine/core';
 import { DEMO_PHOTO_SAMPLES, type DemoPhotoSample } from '@vpm/api-client';
+import { useTranslation } from 'react-i18next';
 import { tokens } from '../../theme/tokens.gen';
+import photoEn from './photo.en.json';
 import photoVi from './photo.vi.json';
 
 interface PhotoSourceProps {
@@ -15,6 +17,9 @@ const SAMPLE_URLS: Record<DemoPhotoSample, string> = {
 };
 
 export default function PhotoSource({ onPick }: PhotoSourceProps) {
+  const { i18n } = useTranslation();
+  const photoCopy = i18n.language.toLowerCase().startsWith('en') ? photoEn : photoVi;
+
   return (
     <Stack gap="md">
       <Stack gap="xs">
@@ -22,7 +27,7 @@ export default function PhotoSource({ onPick }: PhotoSourceProps) {
           fw={tokens.typography['title-md'].fontWeight}
           style={{ fontSize: tokens.typography['title-md'].fontSize, color: tokens.colors.text }}
         >
-          {photoVi.title}
+          {photoCopy.title}
         </Text>
         <Text
           style={{
@@ -30,13 +35,13 @@ export default function PhotoSource({ onPick }: PhotoSourceProps) {
             color: tokens.colors.muted,
           }}
         >
-          {photoVi.subtitle}
+          {photoCopy.subtitle}
         </Text>
       </Stack>
 
       <SimpleGrid cols={2} spacing="sm">
         {DEMO_PHOTO_SAMPLES.map((sample) => {
-          const meta = photoVi.samples[sample];
+          const meta = photoCopy.samples[sample];
           return (
             <UnstyledButton
               key={sample}

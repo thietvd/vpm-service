@@ -1,0 +1,52 @@
+{
+  "phone": "09xx xxx 101",
+  "signatureHint": "Demo data – draw a sample stroke only",
+  "createErrors": {
+    "contact_phone": "Demo mode only accepts masked phone numbers like 09xx xxx 123.",
+    "contact_name": "Demo mode does not accept unmasked phone numbers or emails outside example.com.",
+    "fault_description": "Demo mode does not accept unmasked phone numbers or emails outside example.com."
+  },
+  "loginAccounts": {
+    "title": "Demo accounts",
+    "hint": "Suggested start with North Coordinator: open Alert inbox and click Simulate incoming email",
+    "passwordLabel": "Shared password (manual login)",
+    "clickHint": "Click a row to sign in immediately",
+    "scopes": {
+      "admin": "Administrator · All stations",
+      "dieuphoi.mb": "Coordinator · North Station",
+      "ktv.mb1": "Technician · North Station",
+      "ktv.mb2": "Technician · North Station",
+      "nganhang.a": "Bank Signer · Bank A"
+    }
+  },
+  "roleSwitcher": {
+    "button": "Switch role",
+    "menuLabel": "Choose a demo account",
+    "current": "Active"
+  },
+  "homeReset": {
+    "button": "Reset demo data",
+    "title": "Reset demo data",
+    "description": "Restore all tickets, alert emails, and history to their initial state. Your current sign-in session will be preserved.",
+    "confirm": "Reset demo data",
+    "cancel": "Cancel",
+    "success": "Demo data has been restored to initial state."
+  },
+  "emailSimulate": {
+    "button": "Simulate incoming email",
+    "created": "Created ticket {{ticketNo}} from a new alert email.",
+    "openTicket": "Open ticket {{ticketNo}}"
+  },
+  "nextStep": {
+    "label": "Next step",
+    "switchTo": "Switch to {{name}}",
+    "openDetail": "Open details {{ticketNo}}",
+    "completed": "Ticket {{ticketNo}} – Completed.",
+    "emailSimulated": "Ticket {{ticketNo}} created from alert email. Next step: Coordinator assigns a technician.",
+    "assigned": "Ticket {{ticketNo}} assigned to {{name}}. Next step: Technician accepts and handles the job.",
+    "rejected": "Ticket {{ticketNo}} returned to {{name}}. Next step: Technician updates and resubmits.",
+    "submitted": "Ticket {{ticketNo}} submitted for approval. Next step: Coordinator reviews the report.",
+    "submittedNoDemo": "Ticket {{ticketNo}} submitted for approval. Next step: Station #{{stationId}} coordinator reviews the report.",
+    "reviewSaved": "Ticket {{ticketNo}} internal review comment saved. Next step: {{customerName}} signer signs off."
+  }
+}
