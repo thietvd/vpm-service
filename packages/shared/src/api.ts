@@ -57,6 +57,65 @@ export const M1_CATALOG_ERROR_CODES = [
 ] as const;
 export type M1CatalogErrorCode = (typeof M1_CATALOG_ERROR_CODES)[number];
 
+export const M2_CUSTOMER_ERROR_CODES = ['CUSTOMER_NOT_FOUND', 'BRANCH_NOT_OF_CUSTOMER'] as const;
+export type M2CustomerErrorCode = (typeof M2_CUSTOMER_ERROR_CODES)[number];
+
+export const M3_EQUIPMENT_ERROR_CODES = [
+  'CATALOG_PARENT_INVALID',
+  'SLA_LEVEL_INVALID',
+  'CONTACT_NOT_OF_CUSTOMER',
+  'EQUIPMENT_HAS_CONTACTS',
+] as const;
+export type M3EquipmentErrorCode = (typeof M3_EQUIPMENT_ERROR_CODES)[number];
+
+export const EXCEL_IMPORT_ERROR_CODES = [
+  'MISSING_COLUMN',
+  'DUPLICATE_COLUMN',
+  'CELL_MUST_BE_TEXT',
+  'DUPLICATE_IN_FILE',
+  'REF_NOT_FOUND',
+  'REF_AMBIGUOUS',
+  'OUT_OF_SCOPE',
+  'EQUIPMENT_HAS_ERRORS',
+] as const;
+export type ExcelImportErrorCode = (typeof EXCEL_IMPORT_ERROR_CODES)[number];
+
+export const EXCEL_IMPORT_WARNING_CODES = ['BRANCH_VALUE_MISMATCH'] as const;
+export type ExcelImportWarningCode = (typeof EXCEL_IMPORT_WARNING_CODES)[number];
+
+export const EXCEL_IMPORT_MODES = ['VALID_ONLY', 'ALL_OR_NOTHING'] as const;
+export type ExcelImportMode = (typeof EXCEL_IMPORT_MODES)[number];
+
+export interface ImportErrorItem {
+  row: number;
+  column: string | null;
+  code: string;
+  message: string;
+}
+
+export interface ImportWarningItem {
+  row: number;
+  column: string;
+  code: ExcelImportWarningCode;
+  message: string;
+}
+
+export interface ImportCreatedBranch {
+  customer_name: string;
+  branch_name: string;
+}
+
+export interface ImportResult {
+  total_rows: number;
+  valid_rows: number;
+  imported_rows: number;
+  created: number;
+  updated: number;
+  branches_created: ImportCreatedBranch[];
+  errors: ImportErrorItem[];
+  warnings: ImportWarningItem[];
+}
+
 export interface ApiErrorBody {
   code: string;
   message: string;

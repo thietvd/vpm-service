@@ -3,7 +3,12 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { auditLog, stations } from '../../src/modules/m1-platform/schema.js';
 import { raceWithAdvisoryLockBarrier } from '../helpers/advisory-race.js';
-import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
+import {
+  createAndLoginUser,
+  insertTestCustomer,
+  insertTestStation,
+  type LoggedInTestUser,
+} from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
 describe('M1 Stations & Cycle Protection (e2e)', { timeout: 15_000 }, () => {
@@ -24,9 +29,10 @@ describe('M1 Stations & Cycle Protection (e2e)', { timeout: 15_000 }, () => {
       username: 'stations.coord',
       roleCodes: ['COORD'],
     });
+    const cust = await insertTestCustomer(testApp.db);
     signerUser = await createAndLoginUser(testApp.db, server, {
       username: 'stations.signer',
-      customer_id: 1,
+      customer_id: cust.id,
       roleCodes: ['CUSTOMER_SIGNER'],
     });
   });

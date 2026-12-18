@@ -112,6 +112,32 @@ describe('auditDiff', () => {
       },
     ]);
   });
+
+  it('preserves __proto__ own-property changes in JSON values', () => {
+    const before = { filters_json: JSON.parse('{"status":{"__proto__":"A"}}') as unknown };
+    const after = { filters_json: JSON.parse('{"status":{"__proto__":"B"}}') as unknown };
+    const rows = auditDiff('user_preference', 1, before, after);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      entity: 'user_preference',
+      entity_id: '1',
+      field: 'filters_json',
+      old_value: '{"status":{"__proto__":"A"}}',
+      new_value: '{"status":{"__proto__":"B"}}',
+    });
+  });
+
+  it('handles deeply nested JSON arrays (~3200 levels) without throwing RangeError', () => {
+    let deepA: unknown = 'a';
+    let deepB: unknown = 'b';
+    for (let i = 0; i < 3200; i += 1) {
+      deepA = [deepA];
+      deepB = [deepB];
+    }
+    const rows = auditDiff('user_preference', 2, { filters_json: deepA }, { filters_json: deepB });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.field).toBe('filters_json');
+  });
 });
 
 describe('actorFrom', () => {

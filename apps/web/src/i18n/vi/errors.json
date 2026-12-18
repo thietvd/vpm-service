@@ -17,5 +17,14 @@
   "MOCK_STORAGE_FULL": "Bộ nhớ dữ liệu bản mẫu đã đầy. Vui lòng chọn Làm lại từ đầu để tiếp tục.",
   "MISSING_FIELDS": "Vui lòng nhập đầy đủ các trường bắt buộc trước khi tiếp tục.",
   "MISSING_SIGNATURES": "Chưa đủ chữ ký xác nhận để thực hiện thao tác này.",
-  "ASSIGNEE_NOT_ALLOWED": "Kỹ thuật viên được chọn không thuộc phạm vi trạm hợp lệ của ticket."
+  "ASSIGNEE_NOT_ALLOWED": "Kỹ thuật viên được chọn không thuộc phạm vi trạm hợp lệ của ticket.",
+  "EQUIPMENT_HAS_CONTACTS": "Hãy gỡ các liên hệ của máy trước khi đổi khách hàng.",
+  "MISSING_COLUMN": "Tệp thiếu cột bắt buộc.",
+  "DUPLICATE_COLUMN": "Tệp có nhiều cột bị trùng tiêu đề.",
+  "CELL_MUST_BE_TEXT": "Ô dữ liệu phải ở định dạng văn bản (Text).",
+  "DUPLICATE_IN_FILE": "Mã bị trùng trong cùng tệp nhập.",
+  "REF_NOT_FOUND": "Không tìm thấy bản ghi tham chiếu.",
+  "REF_AMBIGUOUS": "Tìm thấy nhiều bản ghi tham chiếu trùng tên.",
+  "OUT_OF_SCOPE": "Dữ liệu nằm ngoài phạm vi trạm được phép.",
+  "EQUIPMENT_HAS_ERRORS": "Thiết bị bị bỏ qua vì có dòng dữ liệu khác bị lỗi."
 }

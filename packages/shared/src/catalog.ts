@@ -4,8 +4,12 @@ export const CATALOG_GROUPS = {
   BRANCH_TYPE: { extensible: false },
   GENDER: { extensible: false },
   OS: { extensible: true },
-  EQUIPMENT_TYPE: { extensible: true },
-} as const;
+  EQUIPMENT_LINE: { extensible: true },
+  EQUIPMENT_TYPE: { extensible: true, parentGroup: 'EQUIPMENT_LINE' },
+} as const satisfies Record<
+  string,
+  { readonly extensible: boolean; readonly parentGroup?: string }
+>;
 
 export type CatalogGroup = keyof typeof CATALOG_GROUPS;
 

@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ApiError } from '../../src/common/errors.js';
 import { CatalogService } from '../../src/modules/m1-platform/core/catalog.service.js';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
-import { createAndLoginUser, type LoggedInTestUser } from '../helpers/rbac.js';
+import { createAndLoginUser, insertTestCustomer, type LoggedInTestUser } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
 describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
@@ -28,9 +28,10 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
       username: 'catalog.eng',
       roleCodes: ['ENG'],
     });
+    const cust = await insertTestCustomer(testApp.db);
     signerUser = await createAndLoginUser(testApp.db, server, {
       username: 'catalog.signer',
-      customer_id: 1,
+      customer_id: cust.id,
       roleCodes: ['CUSTOMER_SIGNER'],
     });
   });
@@ -86,11 +87,61 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
       'WIN_10',
     ]);
 
+    const eqLineRes = await request(server)
+      .get('/api/v1/catalog/EQUIPMENT_LINE')
+      .set('Cookie', adminUser.cookie);
+    expect(eqLineRes.status).toBe(200);
+    expect(
+      (eqLineRes.body as Array<{ code: string; label_vi: string; label_en: string }>).map((i) => ({
+        code: i.code,
+        label_vi: i.label_vi,
+        label_en: i.label_en,
+      })),
+    ).toEqual([
+      { code: 'VTM', label_vi: 'VTM', label_en: 'VTM' },
+      { code: 'CDM', label_vi: 'CDM', label_en: 'CDM' },
+      { code: 'CRS', label_vi: 'CRS', label_en: 'CRS' },
+      { code: 'ATM', label_vi: 'ATM', label_en: 'ATM' },
+      { code: 'EKYC', label_vi: 'eKYC', label_en: 'eKYC' },
+    ]);
+
     const eqTypeRes = await request(server)
       .get('/api/v1/catalog/EQUIPMENT_TYPE')
       .set('Cookie', adminUser.cookie);
     expect(eqTypeRes.status).toBe(200);
-    expect(eqTypeRes.body).toEqual([]);
+    const eqTypes = eqTypeRes.body as Array<{ code: string; parent_code: string | null }>;
+    expect(eqTypes.map((i) => i.code)).toEqual([
+      'CM100VA',
+      'CM200',
+      'CM200V',
+      'CM400',
+      'CM600',
+      'H22T',
+      'H34N',
+      'H34NL',
+      'H68N',
+      'H68NL',
+      'H68V',
+      'i62',
+      'i66',
+      'I93',
+      'PS2800L',
+      'STM1000',
+      'CDMP5500',
+      'I60XL',
+      'I60NL',
+      'H68VL',
+      'CRS',
+      'S005',
+    ]);
+    const parentByCode = new Map(eqTypes.map((i) => [i.code, i.parent_code]));
+    expect(parentByCode.get('S005')).toBe('EKYC');
+    expect(parentByCode.get('CDMP5500')).toBe('CDM');
+    expect(parentByCode.get('I60XL')).toBe('VTM');
+    expect(parentByCode.get('H68VL')).toBe('VTM');
+    expect(parentByCode.get('CRS')).toBe('CRS');
+    expect(parentByCode.get('CM200')).toBeNull();
+    expect(parentByCode.get('i62')).toBeNull();
   });
 
   it('returns 404 for unknown catalog groups and 403 when non-catalog.manage calls PUT', async () => {
@@ -329,5 +380,141 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
     expect(await catalogService.assertCode('EQUIPMENT_STATUS', 'demo', { current: 'DEMO' })).toBe(
       'DEMO',
     );
+  });
+
+  it('validates parent_code against active parentGroup for EQUIPMENT_TYPE while preserving OS behavior', async () => {
+    const server = testApp.app.getHttpServer();
+
+    // Case-insensitive match against active EQUIPMENT_LINE stores canonical code
+    const addWithParent = await request(server)
+      .put('/api/v1/catalog/EQUIPMENT_TYPE')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        items: [
+          {
+            code: 'X1',
+            parent_code: 'vtm',
+            label_vi: 'X1',
+            label_en: 'X1',
+            sort: 100,
+            active: true,
+          },
+        ],
+      });
+    expect(addWithParent.status).toBe(200);
+    const x1 = (addWithParent.body as Array<{ code: string; parent_code: string | null }>).find(
+      (i) => i.code === 'X1',
+    );
+    expect(x1?.parent_code).toBe('VTM');
+
+    // Unknown parent_code -> 422 CATALOG_PARENT_INVALID with details.field = 'parent_code'
+    const badParent = await request(server)
+      .put('/api/v1/catalog/EQUIPMENT_TYPE')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        items: [
+          {
+            code: 'X2',
+            parent_code: 'ABC',
+            label_vi: 'X2',
+            label_en: 'X2',
+            sort: 101,
+            active: true,
+          },
+        ],
+      });
+    expect(badParent.status).toBe(422);
+    expect(badParent.body).toMatchObject({
+      code: 'CATALOG_PARENT_INVALID',
+      details: { field: 'parent_code' },
+    });
+
+    // Deactivate ATM line -> assigning ATM as parent_code must also fail with 422 CATALOG_PARENT_INVALID
+    const deactivateAtm = await request(server)
+      .put('/api/v1/catalog/EQUIPMENT_LINE')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        items: [
+          {
+            code: 'ATM',
+            label_vi: 'ATM',
+            label_en: 'ATM',
+            sort: 4,
+            active: false,
+          },
+        ],
+      });
+    expect(deactivateAtm.status).toBe(200);
+
+    const inactiveParent = await request(server)
+      .put('/api/v1/catalog/EQUIPMENT_TYPE')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        items: [
+          {
+            code: 'X3',
+            parent_code: 'atm',
+            label_vi: 'X3',
+            label_en: 'X3',
+            sort: 102,
+            active: true,
+          },
+        ],
+      });
+    expect(inactiveParent.status).toBe(422);
+    expect(inactiveParent.body).toMatchObject({
+      code: 'CATALOG_PARENT_INVALID',
+      details: { field: 'parent_code' },
+    });
+
+    // parent_code: null is allowed
+    const nullParent = await request(server)
+      .put('/api/v1/catalog/EQUIPMENT_TYPE')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        items: [
+          {
+            code: 'X1',
+            parent_code: null,
+            label_vi: 'X1',
+            label_en: 'X1',
+            sort: 100,
+            active: true,
+          },
+        ],
+      });
+    expect(nullParent.status).toBe(200);
+    const x1Cleared = (nullParent.body as Array<{ code: string; parent_code: string | null }>).find(
+      (i) => i.code === 'X1',
+    );
+    expect(x1Cleared?.parent_code).toBeNull();
+
+    // Group without parentGroup (OS) keeps existing behavior with arbitrary parent_code
+    const osWithParent = await request(server)
+      .put('/api/v1/catalog/OS')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        items: [
+          {
+            code: 'WIN_CUSTOM',
+            parent_code: 'ABC',
+            label_vi: 'Windows Custom',
+            label_en: 'Windows Custom',
+            sort: 99,
+            active: true,
+          },
+        ],
+      });
+    expect(osWithParent.status).toBe(200);
+    const osCustom = (
+      osWithParent.body as Array<{ code: string; parent_code: string | null }>
+    ).find((i) => i.code === 'WIN_CUSTOM');
+    expect(osCustom?.parent_code).toBe('ABC');
   });
 });

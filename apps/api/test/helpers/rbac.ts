@@ -3,6 +3,7 @@ import request from 'supertest';
 import type { Server } from 'node:http';
 import type { Db } from '../../src/db/client.js';
 import { roles, stations, userRoles, userStations } from '../../src/modules/m1-platform/schema.js';
+import { customers } from '../../src/modules/m2-customers/schema.js';
 import {
   extractSessionCookie,
   insertTestUser,
@@ -96,6 +97,36 @@ export async function insertTestStation(
     .returning({ id: stations.id, name: stations.name, parent_id: stations.parent_id });
   if (!created) {
     throw new Error('Failed to insert test station');
+  }
+  return created;
+}
+
+export async function insertTestCustomer(
+  db: Db,
+  opts: {
+    name?: string;
+    register_address?: string;
+    active?: boolean;
+  } = {},
+): Promise<{ id: number; name: string }> {
+  const now = new Date();
+  const [created] = await db
+    .insert(customers)
+    .values({
+      name: opts.name ?? 'Test Bank',
+      alias: null,
+      register_address: opts.register_address ?? '1 Test Street',
+      email: null,
+      level: null,
+      active: opts.active ?? true,
+      created_at: now,
+      created_by: null,
+      updated_at: now,
+      updated_by: null,
+    })
+    .returning({ id: customers.id, name: customers.name });
+  if (!created) {
+    throw new Error('Failed to insert test customer');
   }
   return created;
 }

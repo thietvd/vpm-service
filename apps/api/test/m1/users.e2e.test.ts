@@ -21,7 +21,12 @@ import {
   raceBlockerThenWaiterOnAdvisoryLock,
   raceWithAdvisoryLockBarrier,
 } from '../helpers/advisory-race.js';
-import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
+import {
+  createAndLoginUser,
+  insertTestCustomer,
+  insertTestStation,
+  type LoggedInTestUser,
+} from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { extractSessionCookie } from '../helpers/test-user.js';
 
@@ -445,6 +450,7 @@ describe(
       expect(coordWithCust.status).toBe(422);
       expect(coordWithCust.body).toMatchObject({ code: 'CUSTOMER_ONLY_FOR_SIGNER' });
 
+      const signerCust = await insertTestCustomer(testApp.db, { name: 'Signer Bank' });
       const validSigner = await request(server)
         .post('/api/v1/users')
         .set('Cookie', adminUser.cookie)
@@ -456,12 +462,12 @@ describe(
           role_codes: ['CUSTOMER_SIGNER'],
           station_ids: [],
           all_stations: false,
-          customer_id: 10,
+          customer_id: signerCust.id,
         });
       expect(validSigner.status).toBe(201);
       expect((validSigner.body as { user: Record<string, unknown> }).user).toMatchObject({
         roles: ['CUSTOMER_SIGNER'],
-        customer_id: 10,
+        customer_id: signerCust.id,
         station_ids: [],
         all_stations: false,
       });

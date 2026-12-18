@@ -41,6 +41,36 @@ export class CatalogService {
     private readonly auditService: AuditService,
   ) {}
 
+  assertCodeFromItems(
+    items: readonly CatalogItemDto[],
+    group: CatalogGroup,
+    code: string,
+    opts?: { current?: string | null; field?: string },
+  ): string {
+    const normalized = code.normalize('NFC').trim();
+    const lower = normalized.toLowerCase();
+    const details = opts?.field !== undefined ? { field: opts.field } : undefined;
+
+    const row = items.find((item) => item.code.toLowerCase() === lower);
+    if (!row) {
+      throw new ApiError(422, 'CATALOG_CODE_UNKNOWN', `Unknown catalog code in ${group}`, details);
+    }
+
+    if (!row.active) {
+      const currentNormalized = opts?.current?.normalize('NFC').trim().toLowerCase();
+      if (currentNormalized !== row.code.toLowerCase()) {
+        throw new ApiError(
+          422,
+          'CATALOG_CODE_INACTIVE',
+          `Catalog code is inactive in ${group}`,
+          details,
+        );
+      }
+    }
+
+    return row.code;
+  }
+
   async assertCode(
     group: CatalogGroup,
     code: string,
@@ -75,7 +105,7 @@ export class CatalogService {
     return row.code;
   }
 
-  async list(rawGroup: string, includeInactive: boolean): Promise<CatalogItemDto[]> {
+  async listInTx(tx: Db, rawGroup: string, includeInactive: boolean): Promise<CatalogItemDto[]> {
     if (!isCatalogGroup(rawGroup)) {
       throw new ApiError(404, 'NOT_FOUND', 'Catalog group not found');
     }
@@ -84,13 +114,17 @@ export class CatalogService {
       ? eq(catalogs.group, rawGroup)
       : and(eq(catalogs.group, rawGroup), eq(catalogs.active, true));
 
-    const rows = await this.db
+    const rows = await tx
       .select()
       .from(catalogs)
       .where(whereClause)
       .orderBy(asc(catalogs.sort), asc(catalogs.id));
 
     return rows.map(toCatalogItemDto);
+  }
+
+  async list(rawGroup: string, includeInactive: boolean): Promise<CatalogItemDto[]> {
+    return this.listInTx(this.db, rawGroup, includeInactive);
   }
 
   async upsertGroup(
@@ -102,7 +136,10 @@ export class CatalogService {
       throw new ApiError(404, 'NOT_FOUND', 'Catalog group not found');
     }
     const group: CatalogGroup = rawGroup;
-    const { extensible } = CATALOG_GROUPS[group];
+    const groupConfig = CATALOG_GROUPS[group];
+    const { extensible } = groupConfig;
+    const parentGroup: CatalogGroup | undefined =
+      'parentGroup' in groupConfig ? groupConfig.parentGroup : undefined;
 
     // Check case-insensitive duplicate codes within the same request payload first.
     const seenLower = new Set<string>();
@@ -125,6 +162,15 @@ export class CatalogService {
     });
 
     return this.db.transaction(async (tx) => {
+      let activeParentByLower: Map<string, string> | null = null;
+      if (parentGroup !== undefined) {
+        const parentRows = await tx
+          .select({ code: catalogs.code })
+          .from(catalogs)
+          .where(and(eq(catalogs.group, parentGroup), eq(catalogs.active, true)));
+        activeParentByLower = new Map(parentRows.map((row) => [row.code.toLowerCase(), row.code]));
+      }
+
       const existingRows = await tx
         .select()
         .from(catalogs)
@@ -143,10 +189,24 @@ export class CatalogService {
       const auditRows: AuditRow[] = [];
 
       for (const item of normalizedItems) {
+        let resolvedParentCode = item.parent_code;
+        if (activeParentByLower !== null && resolvedParentCode !== null) {
+          const canonicalParent = activeParentByLower.get(resolvedParentCode.toLowerCase());
+          if (canonicalParent === undefined) {
+            throw new ApiError(
+              422,
+              'CATALOG_PARENT_INVALID',
+              `Parent catalog code is invalid or inactive in ${parentGroup}`,
+              { field: 'parent_code' },
+            );
+          }
+          resolvedParentCode = canonicalParent;
+        }
+
         const exactMatch = byExact.get(item.code);
         if (exactMatch) {
           const unchanged =
-            exactMatch.parent_code === item.parent_code &&
+            exactMatch.parent_code === resolvedParentCode &&
             exactMatch.label_vi === item.label_vi &&
             exactMatch.label_en === item.label_en &&
             exactMatch.sort === item.sort &&
@@ -156,7 +216,7 @@ export class CatalogService {
             const [updated] = await tx
               .update(catalogs)
               .set({
-                parent_code: item.parent_code,
+                parent_code: resolvedParentCode,
                 label_vi: item.label_vi,
                 label_en: item.label_en,
                 sort: item.sort,
@@ -200,7 +260,7 @@ export class CatalogService {
             .values({
               group,
               code: item.code,
-              parent_code: item.parent_code,
+              parent_code: resolvedParentCode,
               label_vi: item.label_vi,
               label_en: item.label_en,
               sort: item.sort,

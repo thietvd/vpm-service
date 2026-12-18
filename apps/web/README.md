@@ -49,20 +49,50 @@ pnpm design:lint
 
 ## Đưa bản mẫu lên Cloudflare Pages
 
-> Chỉ chuẩn bị cấu hình và hướng dẫn; không tự triển khai từ máy phát triển và không chạy `wrangler`. Danh sách email được phép mở bản mẫu chờ chủ dự án chốt (**W-Q1**).
+Bản mẫu đang chạy ở https://vpm-service.pages.dev (project Pages `vpm-service`, build từ nhánh `main`).
 
-1. **Tạo project Pages:** vào Cloudflare Dashboard → Workers & Pages → Create → Pages → kết nối kho Git của dự án (tạo project riêng cho bản mẫu, tách biệt bản chính thức).
-2. **Cấu hình build:**
-   - **Root directory:** để trống (thư mục gốc của monorepo để `pnpm` workspace nhận đủ các gói `@vpm/*`).
+> **Để công khai cho team xem, không bật Access** (chủ dự án chốt W-Q1 ngày 15/12/2026).
+> - Ai có link cũng mở được. Màn đăng nhập bản mẫu có sẵn nút tài khoản demo nên không chặn ai.
+> - Chỉ dùng dữ liệu tự dựng, không có máy chủ hay CSDL thật.
+> - Có `noindex` để không lên kết quả tìm kiếm.
+>
+> Không đưa dữ liệu thật vào bản mẫu.
+
+### Cách 1 (đang dùng): build trên máy, đưa lên bằng wrangler
+
+Chạy từ thư mục gốc kho, đứng ở nhánh `main` đã cập nhật:
+
+```bash
+pnpm --filter @vpm/web build:demo
+npx wrangler@4 pages deploy apps/web/dist --project-name vpm-service --branch main
+```
+
+- Lần đầu cần `npx wrangler@4 login` bằng tài khoản Cloudflare của chủ dự án.
+- Project `vpm-service` là project Pages kiểu tải lên trực tiếp (Direct Upload). Nó đã được tạo với `--force` để không bị chuyển sang Workers. Các lệnh sau **không** cần `--force`.
+
+### Cách 2 (sau này): nối GitHub, push là tự build
+
+Project kiểu tải lên trực tiếp **không đổi sang nối Git được**, nên phải tạo project mới:
+
+1. **Chọn tên project:**
+   - Muốn giữ link `vpm-service.pages.dev` thì xóa project `vpm-service` hiện tại trước. Link sẽ trống trong lúc build lần đầu.
+   - Hoặc đặt tên khác; link đổi theo tên mới.
+2. **Tạo project:** Cloudflare Dashboard → Workers & Pages → Create → Pages → kết nối kho Git của dự án.
+3. **Cấu hình build:**
+   - **Production branch:** `main`
+   - **Root directory:** để trống (thư mục gốc của monorepo, để `pnpm` workspace nhận đủ các gói `@vpm/*`).
    - **Build command:** `pnpm --filter @vpm/web build:demo`
    - **Build output directory:** `apps/web/dist`
    - **Node version:** Node.js LTS (như cấu hình CI của kho).
-3. **Bật Cloudflare Access (Zero Trust):**
-   - Tạo ứng dụng Access (Self-hosted) cho domain của project Pages bản mẫu.
-   - Chỉ cho phép danh sách email được chủ dự án chốt (câu hỏi **W-Q1** trong `docs/plans/gd1/1-3-khung-web-ban-mau.md`).
-   - Không mở công khai đường dẫn bản mẫu khi chưa bật Access.
-4. **Kiểm tra `noindex` và SPA routing sau khi triển khai:**
-   - Kiểm tra phản hồi HTTP có các header từ `apps/web/public/_headers`: `X-Robots-Tag: noindex, nofollow`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`.
-   - Kiểm tra `index.html` có thẻ `<meta name="robots" content="noindex, nofollow">`.
-   - Mở trực tiếp hoặc tải lại một đường dẫn con (ví dụ `/cho-duyet`) và xác nhận trả `200` qua `apps/web/public/_redirects` (`/* /index.html 200`).
-   - Xác nhận bản mẫu chạy độc lập từ `dist/` tĩnh có `mockServiceWorker.js` và thư mục `mau/`.
+
+### Muốn chặn người ngoài (tùy chọn)
+
+- **Cloudflare Access (Zero Trust):** tạo ứng dụng Self-hosted cho `vpm-service.pages.dev` và `*.vpm-service.pages.dev`, chỉ cho phép danh sách email. Cần chọn gói Zero Trust (gói Free có thể đòi khai thẻ). Nút "Access policy" trong cài đặt project Pages chỉ chặn các bản xem trước, không chặn link chính.
+- **Mật khẩu chung:** thêm Pages Function kiểm tra Basic Auth, mật khẩu đặt trong biến bí mật của project (không ghi vào code).
+
+### Kiểm tra sau mỗi lần đưa lên
+
+- Phản hồi HTTP có các header từ `apps/web/public/_headers`: `X-Robots-Tag: noindex, nofollow`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`.
+- `index.html` có thẻ `<meta name="robots" content="noindex, nofollow">`.
+- Mở trực tiếp hoặc tải lại một đường dẫn con (ví dụ `/cho-duyet`) phải trả `200`, nhờ `apps/web/public/_redirects` (`/* /index.html 200`).
+- Bản mẫu chạy độc lập từ `dist/` tĩnh, có `mockServiceWorker.js` và thư mục `mau/`. Đăng nhập thử một tài khoản demo.

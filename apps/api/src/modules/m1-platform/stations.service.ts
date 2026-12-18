@@ -6,7 +6,7 @@ import {
   type StationType,
   type UpdateStationInput,
 } from '@vpm/shared';
-import { asc, eq, sql } from 'drizzle-orm';
+import { asc, eq, inArray, sql } from 'drizzle-orm';
 import { ApiError } from '../../common/errors.js';
 import type { WriteCaller } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
@@ -261,5 +261,41 @@ export class StationsService {
 
       return toStationDto(updated);
     });
+  }
+
+  async ancestorIds(stationId: number, tx: Db = this.db): Promise<number[]> {
+    const res = await tx.execute<{ id: number }>(sql`
+      WITH RECURSIVE ancestors AS (
+        SELECT parent.id, parent.parent_id, 1 AS depth, ARRAY[child.id, parent.id] AS visited
+        FROM "station" child
+        INNER JOIN "station" parent ON parent.id = child.parent_id
+        WHERE child.id = ${stationId}
+          AND parent.id <> child.id
+        UNION ALL
+        SELECT parent.id, parent.parent_id, a.depth + 1 AS depth, a.visited || parent.id AS visited
+        FROM ancestors a
+        INNER JOIN "station" parent ON parent.id = a.parent_id
+        WHERE a.depth < 50
+          AND NOT (parent.id = ANY(a.visited))
+      )
+      SELECT id FROM ancestors ORDER BY depth ASC
+    `);
+
+    return extractRows<{ id: number | string }>(res).map((row) => Number(row.id));
+  }
+
+  async findSummariesByIds(
+    ids: readonly number[],
+    tx: Db = this.db,
+  ): Promise<Array<{ id: number; name: string }>> {
+    const uniqueIds = Array.from(new Set(ids));
+    if (uniqueIds.length === 0) {
+      return [];
+    }
+    return tx
+      .select({ id: stations.id, name: stations.name })
+      .from(stations)
+      .where(inArray(stations.id, uniqueIds))
+      .orderBy(asc(stations.id));
   }
 }
