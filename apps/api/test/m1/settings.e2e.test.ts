@@ -8,6 +8,15 @@ import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { insertTestUser } from '../helpers/test-user.js';
 import { awaitSensitiveRequest } from '../helpers/writer-verification.js';
 
+function expectUnifiedInvalidCredentials(res: request.Response): void {
+  expect(res.status).toBe(401);
+  const body = res.body as Record<string, unknown>;
+  expect(body['code']).toBe('INVALID_CREDENTIALS');
+  expect(body['message']).toBe('Invalid username or password');
+  expect('details' in body).toBe(false);
+  expect(Object.keys(body).sort()).toEqual(['code', 'message']);
+}
+
 describe('M1 System Settings API (e2e)', { timeout: 15_000 }, () => {
   let testApp: TestApp;
   let adminUser: LoggedInTestUser;
@@ -140,12 +149,7 @@ describe('M1 System Settings API (e2e)', { timeout: 15_000 }, () => {
         .post('/api/v1/auth/login')
         .send({ username: victim.username, password: 'WrongPassword123!' }),
     );
-    expect(thirdFail.status).toBe(401);
-    expect(thirdFail.body).toEqual({
-      code: 'INVALID_CREDENTIALS',
-      message: expect.any(String) as string,
-    });
-    expect('details' in (thirdFail.body as Record<string, unknown>)).toBe(false);
+    expectUnifiedInvalidCredentials(thirdFail);
 
     const [victimRow] = await testApp.db
       .select({
@@ -154,8 +158,9 @@ describe('M1 System Settings API (e2e)', { timeout: 15_000 }, () => {
       })
       .from(users)
       .where(eq(users.id, victim.id));
-    expect(victimRow?.failed_login_count).toBe(0);
-    expect(victimRow?.locked_until).not.toBeNull();
+    expect(victimRow).toBeDefined();
+    expect(victimRow!.failed_login_count).toBe(0);
+    expect(victimRow!.locked_until).toBeInstanceOf(Date);
 
     const rightWhileLocked = await awaitSensitiveRequest(
       'Settings lockout right password while locked',
@@ -163,11 +168,6 @@ describe('M1 System Settings API (e2e)', { timeout: 15_000 }, () => {
         .post('/api/v1/auth/login')
         .send({ username: victim.username, password: victim.password }),
     );
-    expect(rightWhileLocked.status).toBe(401);
-    expect(rightWhileLocked.body).toEqual({
-      code: 'INVALID_CREDENTIALS',
-      message: expect.any(String) as string,
-    });
-    expect('details' in (rightWhileLocked.body as Record<string, unknown>)).toBe(false);
+    expectUnifiedInvalidCredentials(rightWhileLocked);
   });
 });

@@ -25,6 +25,17 @@ class TestLogProbeController {
   }
 }
 
+const UNIFIED_LOGIN_ERROR_MESSAGE = 'Invalid username or password';
+
+function expectUnifiedInvalidCredentials(res: request.Response): void {
+  expect(res.status).toBe(401);
+  const body = res.body as Record<string, unknown>;
+  expect(body['code']).toBe('INVALID_CREDENTIALS');
+  expect(body['message']).toBe(UNIFIED_LOGIN_ERROR_MESSAGE);
+  expect('details' in body).toBe(false);
+  expect(Object.keys(body).sort()).toEqual(['code', 'message']);
+}
+
 describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () => {
   let testApp: TestApp;
   const capturedLogs: string[] = [];
@@ -326,15 +337,9 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
         .post('/api/v1/auth/login')
         .send({ username: 'lockout.nonexistent.user', password: 'AnyPassword#123' }),
     );
-    expect(unknownRes.status).toBe(401);
-    expect(unknownRes.body).toEqual({
-      code: 'INVALID_CREDENTIALS',
-      message: expect.any(String) as string,
-    });
-    expect('details' in (unknownRes.body as Record<string, unknown>)).toBe(false);
+    expectUnifiedInvalidCredentials(unknownRes);
 
     // 3 wrong attempts -> failed_login_count = 3, then right password -> 200 and reset to 0
-    let wrongPwRes: request.Response | undefined;
     for (let i = 1; i <= 3; i += 1) {
       const r = await awaitSensitiveRequest(
         `Login wrong attempt ${i}`,
@@ -342,9 +347,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
           .post('/api/v1/auth/login')
           .send({ username: user.username, password: `WrongAttempt#${i}` }),
       );
-      expect(r.status).toBe(401);
-      expect(r.body).toEqual(unknownRes.body);
-      wrongPwRes = r;
+      expectUnifiedInvalidCredentials(r);
     }
     const [after3] = await testApp.db.select().from(users).where(eq(users.id, user.id));
     expect(after3?.failed_login_count).toBe(3);
@@ -367,8 +370,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
           .post('/api/v1/auth/login')
           .send({ username: user.username, password: `ConsecutiveWrong#${i}` }),
       );
-      expect(r.status).toBe(401);
-      expect(r.body).toEqual(unknownRes.body);
+      expectUnifiedInvalidCredentials(r);
     }
 
     const fifthRes = await awaitSensitiveRequest(
@@ -377,9 +379,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
         .post('/api/v1/auth/login')
         .send({ username: user.username, password: 'ConsecutiveWrong#5' }),
     );
-    expect(fifthRes.status).toBe(401);
-    expect(fifthRes.body).toEqual(unknownRes.body);
-    expect('details' in (fifthRes.body as Record<string, unknown>)).toBe(false);
+    expectUnifiedInvalidCredentials(fifthRes);
 
     const [lockedRow] = await testApp.db.select().from(users).where(eq(users.id, user.id));
     expect(lockedRow?.failed_login_count).toBe(0);
@@ -409,10 +409,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
         .post('/api/v1/auth/login')
         .send({ username: user.username, password: user.password }),
     );
-    expect(rightWhileLocked.status).toBe(401);
-    expect(rightWhileLocked.body).toEqual(unknownRes.body);
-    expect(rightWhileLocked.body).toEqual(wrongPwRes?.body);
-    expect('details' in (rightWhileLocked.body as Record<string, unknown>)).toBe(false);
+    expectUnifiedInvalidCredentials(rightWhileLocked);
 
     const sessionsAfterLockedAttempt = await testApp.db
       .select({ id: userSessions.id })
@@ -427,9 +424,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
         .post('/api/v1/auth/login')
         .send({ username: user.username, password: 'AnotherWrongWhileLocked!' }),
     );
-    expect(wrongWhileLocked.status).toBe(401);
-    expect(wrongWhileLocked.body).toEqual(unknownRes.body);
-    expect('details' in (wrongWhileLocked.body as Record<string, unknown>)).toBe(false);
+    expectUnifiedInvalidCredentials(wrongWhileLocked);
     const [afterWrongLocked] = await testApp.db.select().from(users).where(eq(users.id, user.id));
     expect(afterWrongLocked?.failed_login_count).toBe(0);
 
@@ -1059,12 +1054,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
           .post('/api/v1/auth/login')
           .send({ username: u2.username, password: 'WrongDyn#3' }),
       );
-      expect(third.status).toBe(401);
-      expect(third.body).toEqual({
-        code: 'INVALID_CREDENTIALS',
-        message: expect.any(String) as string,
-      });
-      expect('details' in (third.body as Record<string, unknown>)).toBe(false);
+      expectUnifiedInvalidCredentials(third);
 
       const [u2LockedRow] = await customSettingsApp.db
         .select({
@@ -1084,12 +1074,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
           .post('/api/v1/auth/login')
           .send({ username: u2.username, password: u2.password }),
       );
-      expect(at4m59s.status).toBe(401);
-      expect(at4m59s.body).toEqual({
-        code: 'INVALID_CREDENTIALS',
-        message: expect.any(String) as string,
-      });
-      expect('details' in (at4m59s.body as Record<string, unknown>)).toBe(false);
+      expectUnifiedInvalidCredentials(at4m59s);
 
       // At 5m 01s -> unlocked and login succeeds
       vi.setSystemTime(new Date(lockStart.getTime() + (5 * 60 + 1) * 1000));
@@ -1152,12 +1137,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
         .send({ username: user.username, password: user.password }),
     );
 
-    expect(res.status).toBe(401);
-    expect(res.body).toEqual({
-      code: 'INVALID_CREDENTIALS',
-      message: expect.any(String) as string,
-    });
-    expect('details' in (res.body as Record<string, unknown>)).toBe(false);
+    expectUnifiedInvalidCredentials(res);
 
     const sessions = await testApp.db
       .select({ id: userSessions.id })
@@ -1291,12 +1271,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
         .post('/api/v1/auth/login')
         .send({ username: user.username, password: 'PwLockoutPassword#2' }),
     );
-    expect(loginWhileLocked.status).toBe(401);
-    expect(loginWhileLocked.body).toEqual({
-      code: 'INVALID_CREDENTIALS',
-      message: expect.any(String) as string,
-    });
-    expect('details' in (loginWhileLocked.body as Record<string, unknown>)).toBe(false);
+    expectUnifiedInvalidCredentials(loginWhileLocked);
 
     // Advance past 15m -> login succeeds again
     vi.setSystemTime(new Date(t0.getTime() + 15 * 60 * 1000 + 1000));

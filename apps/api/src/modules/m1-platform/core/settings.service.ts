@@ -18,6 +18,8 @@ import { auditDiff, type AuditRow } from './audit-diff.js';
 import { AuditService } from './audit.service.js';
 
 const ORDERED_SETTING_KEYS = Object.keys(SYSTEM_SETTINGS) as SettingKey[];
+// Bù thời gian giao dịch khi đổi hạn nhàn rỗi; phiên sắp hết hạn trong 2 phút bị thu hồi sớm là chấp nhận được vì đổi cấu hình rất hiếm.
+const IDLE_REVOKE_GRACE_MS = 2 * 60 * 1000;
 
 @Injectable()
 export class SettingsService {
@@ -84,7 +86,9 @@ export class SettingsService {
 
   private async revokeIdleExpiredSessionsInTx(tx: Db, oldIdleMinutes: number): Promise<void> {
     const revokeNow = new Date();
-    const cutoff = new Date(revokeNow.getTime() - oldIdleMinutes * 60 * 1000);
+    const cutoff = new Date(
+      revokeNow.getTime() - oldIdleMinutes * 60 * 1000 + IDLE_REVOKE_GRACE_MS,
+    );
     await tx
       .update(userSessions)
       .set({ revoked_at: revokeNow })

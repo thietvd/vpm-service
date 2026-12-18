@@ -113,7 +113,7 @@ describe(
       await testApp.close();
     });
 
-    it('rejects POST /stations and PUT /stations/:id from an ADMIN APP session with 403 WEB_SESSION_REQUIRED, leaves data unchanged, and writes no audit log', async () => {
+    it('rejects POST/PUT /stations from ADMIN APP with 403 WEB_SESSION_REQUIRED (unchanged data, no audit), allows ADMIN WEB, keeps GET /stations 200 on APP, and returns 403 FORBIDDEN for non-station.manage on APP', async () => {
       const server = testApp.app.getHttpServer();
       const maxAuditBefore = await getMaxAuditId(testApp.db);
 
@@ -183,11 +183,8 @@ describe(
       });
 
       expect(await getAuditRowsAfter(testApp.db, maxAuditBefore)).toHaveLength(0);
-    });
 
-    it('allows POST /stations and PUT /stations/:id from an ADMIN WEB session, keeps GET /stations 200 from APP, and returns 403 FORBIDDEN for non-station.manage from APP', async () => {
-      const server = testApp.app.getHttpServer();
-
+      // Control checks: APP GET works, non-station.manage on APP gets FORBIDDEN, ADMIN WEB writes work
       const getFromApp = await request(server)
         .get('/api/v1/stations')
         .set('Cookie', adminApp.cookie);
@@ -317,7 +314,7 @@ describe(
       });
     });
 
-    it('revokes idle-expired sessions in the same tx when auth.session_idle_minutes changes (existing row and default row), without revoking active sessions or on unrelated settings updates', async () => {
+    it('revokes idle-expired and grace-window sessions in the same tx when auth.session_idle_minutes changes (existing row and default row), without revoking active sessions or on unrelated settings updates', async () => {
       const server = testApp.app.getHttpServer();
 
       // Ensure auth.session_idle_minutes is explicitly saved as 30 first
@@ -338,6 +335,32 @@ describe(
         userA.id,
         userA.username,
         userA.password,
+        'WEB',
+      );
+
+      const userGrace = await insertTestUser(testApp.db, {
+        username: 'idle.revoke.user.grace',
+        full_name: 'Idle User Grace',
+      });
+      await assignRolesToUser(testApp.db, userGrace.id, ['ENG']);
+      const sessionGrace = await loginWithClient(
+        testApp,
+        userGrace.id,
+        userGrace.username,
+        userGrace.password,
+        'WEB',
+      );
+
+      const userActive20 = await insertTestUser(testApp.db, {
+        username: 'idle.revoke.user.active20',
+        full_name: 'Idle User Active 20m',
+      });
+      await assignRolesToUser(testApp.db, userActive20.id, ['ENG']);
+      const sessionActive20 = await loginWithClient(
+        testApp,
+        userActive20.id,
+        userActive20.username,
+        userActive20.password,
         'WEB',
       );
 
@@ -369,6 +392,8 @@ describe(
 
       const nowMs = Date.now();
       const expiredLastSeen = new Date(nowMs - 45 * 60 * 1000);
+      const graceLastSeen = new Date(nowMs - 29 * 60 * 1000);
+      const active20LastSeen = new Date(nowMs - 20 * 60 * 1000);
       const activeLastSeen = new Date(nowMs - 10 * 60 * 1000);
       const alreadyRevokedAt = new Date(nowMs - 60 * 60 * 1000);
 
@@ -376,6 +401,14 @@ describe(
         .update(userSessions)
         .set({ last_seen_at: expiredLastSeen })
         .where(eq(userSessions.id, sessionA.sessionId));
+      await testApp.db
+        .update(userSessions)
+        .set({ last_seen_at: graceLastSeen })
+        .where(eq(userSessions.id, sessionGrace.sessionId));
+      await testApp.db
+        .update(userSessions)
+        .set({ last_seen_at: active20LastSeen })
+        .where(eq(userSessions.id, sessionActive20.sessionId));
       await testApp.db
         .update(userSessions)
         .set({ last_seen_at: activeLastSeen })
@@ -400,7 +433,8 @@ describe(
         .select({ revoked_at: userSessions.revoked_at })
         .from(userSessions)
         .where(eq(userSessions.id, sessionA.sessionId));
-      expect(aAfterOther?.revoked_at).toBeNull();
+      expect(aAfterOther).toBeDefined();
+      expect(aAfterOther!.revoked_at).toBeNull();
 
       // Saving the same auth.session_idle_minutes value (30 -> 30) must NOT revoke any session
       const sameIdleRes = await request(server)
@@ -414,9 +448,10 @@ describe(
         .select({ revoked_at: userSessions.revoked_at })
         .from(userSessions)
         .where(eq(userSessions.id, sessionA.sessionId));
-      expect(aAfterSame?.revoked_at).toBeNull();
+      expect(aAfterSame).toBeDefined();
+      expect(aAfterSame!.revoked_at).toBeNull();
 
-      // Widening auth.session_idle_minutes from 30 -> 480 must revoke session A, keep B and adminWeb active
+      // Widening auth.session_idle_minutes from 30 -> 480 revokes 45m & 29m (within 2m grace), keeps 20m, 10m, and adminWeb active
       const widenRes = await request(server)
         .put('/api/v1/settings')
         .set('Cookie', adminWeb.cookie)
@@ -428,13 +463,25 @@ describe(
       });
 
       const meA = await awaitSensitiveRequest(
-        'Session A GET /me after idle widen',
+        'Session A (45m) GET /me after idle widen',
         request(server).get('/api/v1/me').set('Cookie', sessionA.cookie),
       );
       expect(meA.status).toBe(401);
 
+      const meGrace = await awaitSensitiveRequest(
+        'Session Grace (29m) GET /me after idle widen',
+        request(server).get('/api/v1/me').set('Cookie', sessionGrace.cookie),
+      );
+      expect(meGrace.status).toBe(401);
+
+      const meActive20 = await awaitSensitiveRequest(
+        'Session Active (20m) GET /me after idle widen',
+        request(server).get('/api/v1/me').set('Cookie', sessionActive20.cookie),
+      );
+      expect(meActive20.status).toBe(200);
+
       const meB = await awaitSensitiveRequest(
-        'Session B GET /me after idle widen',
+        'Session B (10m) GET /me after idle widen',
         request(server).get('/api/v1/me').set('Cookie', sessionB.cookie),
       );
       expect(meB.status).toBe(200);
@@ -449,6 +496,14 @@ describe(
         .select({ revoked_at: userSessions.revoked_at })
         .from(userSessions)
         .where(eq(userSessions.id, sessionA.sessionId));
+      const [graceAfterWiden] = await testApp.db
+        .select({ revoked_at: userSessions.revoked_at })
+        .from(userSessions)
+        .where(eq(userSessions.id, sessionGrace.sessionId));
+      const [active20AfterWiden] = await testApp.db
+        .select({ revoked_at: userSessions.revoked_at })
+        .from(userSessions)
+        .where(eq(userSessions.id, sessionActive20.sessionId));
       const [bAfterWiden] = await testApp.db
         .select({ revoked_at: userSessions.revoked_at })
         .from(userSessions)
@@ -458,9 +513,17 @@ describe(
         .from(userSessions)
         .where(eq(userSessions.id, sessionC.sessionId));
 
-      expect(aAfterWiden?.revoked_at).not.toBeNull();
-      expect(bAfterWiden?.revoked_at).toBeNull();
-      expect(cAfterWiden?.revoked_at?.getTime()).toBe(alreadyRevokedAt.getTime());
+      expect(aAfterWiden).toBeDefined();
+      expect(aAfterWiden!.revoked_at).toBeInstanceOf(Date);
+      expect(graceAfterWiden).toBeDefined();
+      expect(graceAfterWiden!.revoked_at).toBeInstanceOf(Date);
+      expect(active20AfterWiden).toBeDefined();
+      expect(active20AfterWiden!.revoked_at).toBeNull();
+      expect(bAfterWiden).toBeDefined();
+      expect(bAfterWiden!.revoked_at).toBeNull();
+      expect(cAfterWiden).toBeDefined();
+      expect(cAfterWiden!.revoked_at).toBeInstanceOf(Date);
+      expect(cAfterWiden!.revoked_at!.getTime()).toBe(alreadyRevokedAt.getTime());
 
       // Also verify when no DB row exists yet (falls back to default 30 -> 120)
       await testApp.db
@@ -530,8 +593,90 @@ describe(
         .select({ revoked_at: userSessions.revoked_at })
         .from(userSessions)
         .where(eq(userSessions.id, sessionE.sessionId));
-      expect(dAfterWiden?.revoked_at).not.toBeNull();
-      expect(eAfterWiden?.revoked_at).toBeNull();
+      expect(dAfterWiden).toBeDefined();
+      expect(dAfterWiden!.revoked_at).toBeInstanceOf(Date);
+      expect(eAfterWiden).toBeDefined();
+      expect(eAfterWiden!.revoked_at).toBeNull();
+    });
+
+    it('uses the persisted non-default old auth.session_idle_minutes (60 -> 480): keeps 45m idle session active and revokes 75m idle session', async () => {
+      const server = testApp.app.getHttpServer();
+
+      const set60Res = await request(server)
+        .put('/api/v1/settings')
+        .set('Cookie', adminWeb.cookie)
+        .set('X-CSRF-Token', adminWeb.csrfToken)
+        .send({ 'auth.session_idle_minutes': 60 });
+      expect(set60Res.status).toBe(200);
+
+      const user45 = await insertTestUser(testApp.db, {
+        username: 'idle.nondefault.45m',
+        full_name: 'Idle NonDefault 45m',
+      });
+      await assignRolesToUser(testApp.db, user45.id, ['ENG']);
+      const session45 = await loginWithClient(
+        testApp,
+        user45.id,
+        user45.username,
+        user45.password,
+        'WEB',
+      );
+
+      const user75 = await insertTestUser(testApp.db, {
+        username: 'idle.nondefault.75m',
+        full_name: 'Idle NonDefault 75m',
+      });
+      await assignRolesToUser(testApp.db, user75.id, ['ENG']);
+      const session75 = await loginWithClient(
+        testApp,
+        user75.id,
+        user75.username,
+        user75.password,
+        'WEB',
+      );
+
+      const nowMs = Date.now();
+      await testApp.db
+        .update(userSessions)
+        .set({ last_seen_at: new Date(nowMs - 45 * 60 * 1000) })
+        .where(eq(userSessions.id, session45.sessionId));
+      await testApp.db
+        .update(userSessions)
+        .set({ last_seen_at: new Date(nowMs - 75 * 60 * 1000) })
+        .where(eq(userSessions.id, session75.sessionId));
+
+      const widen60To480Res = await request(server)
+        .put('/api/v1/settings')
+        .set('Cookie', adminWeb.cookie)
+        .set('X-CSRF-Token', adminWeb.csrfToken)
+        .send({ 'auth.session_idle_minutes': 480 });
+      expect(widen60To480Res.status).toBe(200);
+
+      const me45 = await awaitSensitiveRequest(
+        'Session 45m GET /me after 60 -> 480 widen',
+        request(server).get('/api/v1/me').set('Cookie', session45.cookie),
+      );
+      expect(me45.status).toBe(200);
+
+      const me75 = await awaitSensitiveRequest(
+        'Session 75m GET /me after 60 -> 480 widen',
+        request(server).get('/api/v1/me').set('Cookie', session75.cookie),
+      );
+      expect(me75.status).toBe(401);
+
+      const [row45] = await testApp.db
+        .select({ revoked_at: userSessions.revoked_at })
+        .from(userSessions)
+        .where(eq(userSessions.id, session45.sessionId));
+      const [row75] = await testApp.db
+        .select({ revoked_at: userSessions.revoked_at })
+        .from(userSessions)
+        .where(eq(userSessions.id, session75.sessionId));
+
+      expect(row45).toBeDefined();
+      expect(row45!.revoked_at).toBeNull();
+      expect(row75).toBeDefined();
+      expect(row75!.revoked_at).toBeInstanceOf(Date);
     });
   },
 );
