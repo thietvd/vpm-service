@@ -61,7 +61,7 @@ export class SettingsService {
     return result as SystemSettingsResponse;
   }
 
-  async setMany(actor: AuditActor, values: SystemSettingsPatch): Promise<void> {
+  private parseEntries(values: SystemSettingsPatch): Array<[SettingKey, unknown]> {
     const parsed = systemSettingsPatchSchema.safeParse(values);
     if (!parsed.success) {
       throw new ApiError(
@@ -79,72 +79,80 @@ export class SettingsService {
         entries.push([key, val]);
       }
     }
+    return entries;
+  }
 
+  async setManyInTx(tx: Db, actor: AuditActor, values: SystemSettingsPatch): Promise<void> {
+    const entries = this.parseEntries(values);
+    if (entries.length === 0) {
+      return;
+    }
+
+    const now = new Date();
+    const auditRows: AuditRow[] = [];
+
+    for (const [key, newValue] of entries) {
+      let [existing] = await tx
+        .select({ key: systemSettings.key, value: systemSettings.value })
+        .from(systemSettings)
+        .where(eq(systemSettings.key, key))
+        .for('update');
+
+      if (!existing) {
+        const [created] = await tx
+          .insert(systemSettings)
+          .values({
+            key,
+            value: newValue,
+            created_at: now,
+            created_by: actor.userId,
+            updated_at: now,
+            updated_by: actor.userId,
+          })
+          .onConflictDoNothing({ target: systemSettings.key })
+          .returning({ key: systemSettings.key });
+
+        if (created) {
+          auditRows.push(...auditDiff('system_setting', key, null, { value: newValue }));
+          continue;
+        }
+
+        [existing] = await tx
+          .select({ key: systemSettings.key, value: systemSettings.value })
+          .from(systemSettings)
+          .where(eq(systemSettings.key, key))
+          .for('update');
+      }
+
+      if (!existing) {
+        throw new Error(`Failed to lock existing setting: ${key}`);
+      }
+
+      const diff = auditDiff('system_setting', key, { value: existing.value }, { value: newValue });
+      if (diff.length > 0) {
+        await tx
+          .update(systemSettings)
+          .set({
+            value: newValue,
+            updated_at: now,
+            updated_by: actor.userId,
+          })
+          .where(eq(systemSettings.key, key));
+        auditRows.push(...diff);
+      }
+    }
+
+    await this.auditService.write(tx, actor, auditRows);
+  }
+
+  async setMany(actor: AuditActor, values: SystemSettingsPatch): Promise<void> {
+    const entries = this.parseEntries(values);
     if (entries.length === 0) {
       return;
     }
 
     await this.db.transaction(async (tx) => {
-      const now = new Date();
-      const auditRows: AuditRow[] = [];
-
-      for (const [key, newValue] of entries) {
-        let [existing] = await tx
-          .select({ key: systemSettings.key, value: systemSettings.value })
-          .from(systemSettings)
-          .where(eq(systemSettings.key, key))
-          .for('update');
-
-        if (!existing) {
-          const [created] = await tx
-            .insert(systemSettings)
-            .values({
-              key,
-              value: newValue,
-              created_at: now,
-              created_by: actor.userId,
-              updated_at: now,
-              updated_by: actor.userId,
-            })
-            .onConflictDoNothing({ target: systemSettings.key })
-            .returning({ key: systemSettings.key });
-
-          if (created) {
-            auditRows.push(...auditDiff('system_setting', key, null, { value: newValue }));
-            continue;
-          }
-
-          [existing] = await tx
-            .select({ key: systemSettings.key, value: systemSettings.value })
-            .from(systemSettings)
-            .where(eq(systemSettings.key, key))
-            .for('update');
-        }
-
-        if (!existing) {
-          throw new Error(`Failed to lock existing setting: ${key}`);
-        }
-
-        const diff = auditDiff(
-          'system_setting',
-          key,
-          { value: existing.value },
-          { value: newValue },
-        );
-        if (diff.length > 0) {
-          await tx
-            .update(systemSettings)
-            .set({
-              value: newValue,
-              updated_at: now,
-              updated_by: actor.userId,
-            })
-            .where(eq(systemSettings.key, key));
-          auditRows.push(...diff);
-        }
-      }
-
-      await this.auditService.write(tx, actor, auditRows);
+      await this.setManyInTx(tx, actor, values);
     });
   }
 }

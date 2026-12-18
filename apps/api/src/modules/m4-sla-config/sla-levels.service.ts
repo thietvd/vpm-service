@@ -14,6 +14,7 @@ import { DB } from '../../db/db.module.js';
 import { extractRows, getPgError } from '../../db/pg-utils.js';
 import { auditDiff } from '../m1-platform/core/audit-diff.js';
 import { AuditService } from '../m1-platform/core/audit.service.js';
+import { CallerVerificationService } from '../m1-platform/core/caller-verification.service.js';
 import { slaCommitments, slaLevels } from './schema.js';
 
 type SlaLevelRow = typeof slaLevels.$inferSelect;
@@ -98,6 +99,7 @@ export class SlaLevelsService {
   constructor(
     @Inject(DB) private readonly db: Db,
     private readonly auditService: AuditService,
+    private readonly callerVerification: CallerVerificationService,
   ) {}
 
   async findById(
@@ -193,7 +195,9 @@ export class SlaLevelsService {
   }
 
   async create(input: CreateSlaLevelInput, caller: WriteCaller): Promise<SlaLevelDto> {
-    return this.db.transaction(async (tx) => {
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      await this.callerVerification.verifyWriterInTx(tx, caller, 'sla.manage');
+
       const now = new Date();
       let created: SlaLevelRow | undefined;
       try {
@@ -227,7 +231,9 @@ export class SlaLevelsService {
   }
 
   async update(id: number, input: UpdateSlaLevelInput, caller: WriteCaller): Promise<SlaLevelDto> {
-    return this.db.transaction(async (tx) => {
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      await this.callerVerification.verifyWriterInTx(tx, caller, 'sla.manage');
+
       // Lock parent sla_level row to serialize concurrent commitment & metadata updates.
       const [existing] = await tx
         .select()

@@ -8,6 +8,7 @@ import { DB } from '../../db/db.module.js';
 import { ADVISORY_LOCKS, acquireAdvisoryXactLock, getPgError } from '../../db/pg-utils.js';
 import { auditDiff } from '../m1-platform/core/audit-diff.js';
 import { AuditService } from '../m1-platform/core/audit.service.js';
+import { CallerVerificationService } from '../m1-platform/core/caller-verification.service.js';
 import { CustomersService } from '../m2-customers/customers.service.js';
 import { slaConfigs } from './schema.js';
 
@@ -53,6 +54,7 @@ export class SlaConfigService {
     @Inject(DB) private readonly db: Db,
     private readonly customersService: CustomersService,
     private readonly auditService: AuditService,
+    private readonly callerVerification: CallerVerificationService,
   ) {}
 
   async current(customerId: number, tx: Db = this.db): Promise<SlaConfigDto> {
@@ -83,7 +85,9 @@ export class SlaConfigService {
     input: UpdateSlaConfigInput,
     caller: WriteCaller,
   ): Promise<SlaConfigDto> {
-    return this.db.transaction(async (tx) => {
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      await this.callerVerification.verifyWriterInTx(tx, caller, 'sla.manage');
+
       if (!(await this.customersService.exists(customerId, tx))) {
         throw new ApiError(404, 'NOT_FOUND', 'Customer not found');
       }
