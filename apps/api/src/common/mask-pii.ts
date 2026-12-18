@@ -2,10 +2,14 @@ import { ConsoleLogger, type LoggerService } from '@nestjs/common';
 import { DrizzleQueryError } from 'drizzle-orm';
 
 // Broad email matcher for free-form text (logs, SQL queries, JSON):
-// covers RFC 5322 atext local-part characters, Unicode letters/digits, multi-level domains,
-// and punycode or alphanumeric TLDs without swallowing surrounding punctuation like (), <>, ",", or trailing ".".
+// - local part: RFC 5322 atext (excluding '/') + Unicode letters/marks/digits; '.' cannot start,
+//   and "'" may only appear inside the local part (never at start or end).
+// - domain: multi-level Unicode/ASCII labels with case-insensitive punycode ('xn--...') or
+//   alphanumeric TLD of length >= 2 containing at least one letter (rejects all-digit TLDs).
+// - preserves surrounding punctuation like (), <>, ",", "'...'", and trailing ".".
+// - disjoint character runs avoid nested-quantifier backtracking (linear time).
 const EMAIL_RE =
-  /(?<![\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-])[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.(?:xn--[a-zA-Z0-9-]{2,}|[\p{L}][\p{L}\p{N}]{1,})(?![\p{L}\p{N}-])/gu;
+  /(?<![\p{L}\p{M}\p{N}!#$%&*+=?^_`{|}~-])[\p{L}\p{M}\p{N}!#$%&*+=?^_`{|}~-][\p{L}\p{M}\p{N}.!#$%&*+=?^_`{|}~-]*(?:'+[\p{L}\p{M}\p{N}.!#$%&*+=?^_`{|}~-]+)*@[\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)*\.(?:[xX][nN]--[a-zA-Z0-9-]{2,}|\p{N}+[\p{L}][\p{L}\p{M}\p{N}]*|[\p{L}][\p{L}\p{M}\p{N}]+)(?![\p{L}\p{M}\p{N}-])/gu;
 const LANDLINE_RE =
   /(?<![\p{L}\p{N}+])\(0\d{1,3}\)[\s.-]?(?:\d[\s.-]?){5,8}\d(?![\p{L}\p{N}]|:\d)/gu;
 const PHONE_RE =

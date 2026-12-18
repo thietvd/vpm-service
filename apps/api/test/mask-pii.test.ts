@@ -27,48 +27,80 @@ describe('maskPii', () => {
     expect(maskPii('mail user0900000123@example.com')).toBe('mail [email]');
   });
 
-  it('masks broad valid email formats including RFC 5322 atext, Unicode, multi-level domains, punycode/alphanumeric TLDs, and preserves surrounding punctuation', () => {
-    const multiSubUpper = ['First.Middle.Last+Tag', 'Sub.Dept.Example.COM'].join('@');
-    const deepSub = ['user+tag', 'a.b.c.example.com'].join('@');
-    const bangSub = ['name!', 'sub.example.com'].join('@');
-    const hashShortTld = ['a#b', 'x.vn'].join('@');
-    const ampSub = ['first&last', 'sub.example.com'].join('@');
-    const atextAll = ["u!#$&'*/=?^_`{|}~1", 'sub.example.com'].join('@');
-    const unicodeEmail = ['nguyễn.văn', 'tênmiền.vn'].join('@');
-    const punycodeTld = ['user', 'sub.xn--p1ai'].join('@');
-    const digitTld = ['user', 'sub.tld2'].join('@');
-    const shortEmail = ['a', 'b.vn'].join('@');
-
-    expect(maskPii(multiSubUpper)).toBe('[email]');
-    expect(maskPii(deepSub)).toBe('[email]');
-    expect(maskPii(bangSub)).toBe('[email]');
-    expect(maskPii(hashShortTld)).toBe('[email]');
-    expect(maskPii('user$tag@example.com')).toBe('[email]');
-    expect(maskPii(ampSub)).toBe('[email]');
-    expect(maskPii(atextAll)).toBe('[email]');
-    expect(maskPii(unicodeEmail)).toBe('[email]');
-    expect(maskPii(punycodeTld)).toBe('[email]');
-    expect(maskPii(digitTld)).toBe('[email]');
-    expect(maskPii(`(${shortEmail})`)).toBe('([email])');
-    expect(maskPii(`${shortEmail},`)).toBe('[email],');
-    expect(maskPii(`<${shortEmail}>`)).toBe('<[email]>');
-    expect(maskPii(`Sent to ${shortEmail}.`)).toBe('Sent to [email].');
-    expect(maskPii(`contact "${bangSub}" or <${hashShortTld}>`)).toBe(
-      'contact "[email]" or <[email]>',
-    );
-    expect(maskPii(`{"email":"${bangSub}"}`)).toBe('{"email":"[email]"}');
+  it.each([
+    [
+      'plus, multiple dots, multi-level subdomain, uppercase',
+      ['First.Middle.Last+Tag', 'Sub.Dept.Example.COM'].join('@'),
+      '[email]',
+    ],
+    ['deep subdomain with plus', ['user+tag', 'a.b.c.example.com'].join('@'), '[email]'],
+    ['RFC 5322 atext bang (!)', ['name!', 'sub.example.com'].join('@'), '[email]'],
+    ['RFC 5322 atext hash (#)', ['a#b', 'x.vn'].join('@'), '[email]'],
+    ['RFC 5322 atext dollar ($)', 'user$tag@example.com', '[email]'],
+    ['RFC 5322 atext ampersand (&)', ['first&last', 'sub.example.com'].join('@'), '[email]'],
+    ['RFC 5322 atext apostrophe inside local part', ["O'Brien", 'x.com'].join('@'), '[email]'],
+    [
+      'RFC 5322 atext remaining symbols (* = ? ^ _ ` { | } ~)',
+      ["u!#$&'*=?^_`{|}~1", 'sub.example.com'].join('@'),
+      '[email]',
+    ],
+    ['Unicode precomposed local and domain', ['nguyễn.văn', 'tênmiền.vn'].join('@'), '[email]'],
+    ['Unicode combining mark in local part', ['e\u0301', 'b.vn'].join('@'), '[email]'],
+    ['Unicode combining mark in domain label', ['a', 'e\u0301.vn'].join('@'), '[email]'],
+    ['lowercase punycode TLD', ['user', 'sub.xn--p1ai'].join('@'), '[email]'],
+    ['uppercase punycode TLD', ['a', 'b.XN--P1AI'].join('@'), '[email]'],
+    ['alphanumeric TLD starting with letter', ['user', 'sub.tld2'].join('@'), '[email]'],
+    ['alphanumeric TLD starting with digit', ['a', 'b.3com'].join('@'), '[email]'],
+    ['parentheses preserved', `(${['a', 'b.vn'].join('@')})`, '([email])'],
+    ['trailing comma preserved', `${['a', 'b.vn'].join('@')},`, '[email],'],
+    ['angle brackets preserved', `<${['a', 'b.vn'].join('@')}>`, '<[email]>'],
+    [
+      'trailing sentence period preserved',
+      `Sent to ${['a', 'b.vn'].join('@')}.`,
+      'Sent to [email].',
+    ],
+    ['single quotes preserved around email', `'${['a', 'b.vn'].join('@')}'`, "'[email]'"],
+    ['leading dot not swallowed', `.${['a', 'b.vn'].join('@')}`, '.[email]'],
+    [
+      'double quotes and JSON preserved',
+      `{"email":"${['name!', 'sub.example.com'].join('@')}"}`,
+      '{"email":"[email]"}',
+    ],
+    [
+      'path prefix separated by slash preserved',
+      `/var/log/${['agent', 'release.v2'].join('@')}`,
+      '/var/log/[email]',
+    ],
+  ])('masks email case: %s', (_label, input, expected) => {
+    expect(maskPii(input)).toBe(expected);
   });
 
-  it('does not mask non-email strings containing @', () => {
-    const leadingDotDomain = ['user', '.example.com'].join('@');
-    expect(maskPii('abc@')).toBe('abc@');
-    expect(maskPii('@example.com')).toBe('@example.com');
-    expect(maskPii('user@localhost')).toBe('user@localhost');
-    expect(maskPii('user@domain.')).toBe('user@domain.');
-    expect(maskPii(leadingDotDomain)).toBe(leadingDotDomain);
-    expect(maskPii('foo@@example.com')).toBe('foo@@example.com');
-    expect(maskPii('pkg@1.2.3 and lodash@4.17.21')).toBe('pkg@1.2.3 and lodash@4.17.21');
-    expect(maskPii('actions/checkout@v7')).toBe('actions/checkout@v7');
+  it('masks landline and mobile phone numbers adjacent to slash-separated emails without leaking digits', () => {
+    const landlineWithEmail = `(024) 0000 0123/${['a', 'b.vn'].join('@')}`;
+    const landlineMasked = maskPii(landlineWithEmail);
+    expect(landlineMasked).toBe('[phone]/[email]');
+    expect(landlineMasked).not.toContain('0123');
+
+    const mobileWithEmail = `0900000123/${['a', 'b.vn'].join('@')}`;
+    const mobileMasked = maskPii(mobileWithEmail);
+    expect(mobileMasked).toBe('[phone]/[email]');
+    expect(mobileMasked).not.toContain('0123');
+  });
+
+  it.each([
+    ['missing domain', 'abc@'],
+    ['missing local part', '@example.com'],
+    ['host without dot', 'user@host'],
+    ['trailing dot without TLD', 'user@domain.'],
+    ['leading dot in domain', ['user', '.example.com'].join('@')],
+    ['double @', 'foo@@example.com'],
+    ['single-char TLD', ['a.b', 'c.d'].join('@')],
+    ['trailing apostrophe before @', ["a'", 'b.vn'].join('@')],
+    ['all-digit TLD', ['a', 'b.123'].join('@')],
+    ['semver package specs', 'pkg@1.2.3 and lodash@4.17.21'],
+    ['GitHub Action tag', 'actions/checkout@v7'],
+  ])('does not mask non-email string: %s', (_label, input) => {
+    expect(maskPii(input)).toBe(input);
   });
 
   it('sanitizes messages in AppLogger', () => {

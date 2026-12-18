@@ -94,20 +94,42 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     expect(Object.keys(loginBody)).toEqual(['user']);
     const { csrf_token: csrf1, ...userWithoutCsrf } = loginBody.user;
     expect(typeof csrf1 === 'string' && csrf1.length >= 32).toBe(true);
-    expect(userWithoutCsrf).toEqual({
-      id: user.id,
-      username: 'login.ok',
-      full_name: 'Trần Văn Hợp Lệ',
-      email: 'hop.le@example.com',
-      phone: '0900000111',
-      locale: 'vi',
-      must_change_password: false,
-      roles: [],
-      permissions: [],
-      stations: { all: false, ids: [] },
-      team_id: null,
-    });
+    const expectedUserKeys = [
+      'email',
+      'full_name',
+      'id',
+      'locale',
+      'must_change_password',
+      'permissions',
+      'phone',
+      'roles',
+      'stations',
+      'team_id',
+      'username',
+    ];
+    expect(Object.keys(userWithoutCsrf).sort()).toEqual(expectedUserKeys);
     expect('password_hash' in loginBody.user).toBe(false);
+    const stationsObj = userWithoutCsrf['stations'] as Record<string, unknown> | null;
+    const matchesExpectedUser =
+      userWithoutCsrf['id'] === user.id &&
+      userWithoutCsrf['username'] === 'login.ok' &&
+      userWithoutCsrf['full_name'] === 'Trần Văn Hợp Lệ' &&
+      userWithoutCsrf['email'] === 'hop.le@example.com' &&
+      userWithoutCsrf['phone'] === '0900000111' &&
+      userWithoutCsrf['locale'] === 'vi' &&
+      userWithoutCsrf['must_change_password'] === false &&
+      Array.isArray(userWithoutCsrf['roles']) &&
+      userWithoutCsrf['roles'].length === 0 &&
+      Array.isArray(userWithoutCsrf['permissions']) &&
+      userWithoutCsrf['permissions'].length === 0 &&
+      typeof stationsObj === 'object' &&
+      stationsObj !== null &&
+      Object.keys(stationsObj).sort().join(',') === 'all,ids' &&
+      stationsObj['all'] === false &&
+      Array.isArray(stationsObj['ids']) &&
+      stationsObj['ids'].length === 0 &&
+      userWithoutCsrf['team_id'] === null;
+    expect(matchesExpectedUser).toBe(true);
 
     const [updatedUser] = await testApp.db.select().from(users).where(eq(users.id, user.id));
     expect(updatedUser?.last_login_at).toBeInstanceOf(Date);
