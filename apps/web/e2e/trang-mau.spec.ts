@@ -263,11 +263,31 @@ test.describe('Sample pages (CU-01, EQ-01, RP-01, AD-01, SLA-01)', () => {
     await expect(enSlaRows.nth(5).locator('td').nth(2)).toHaveText('10 hrs');
     await expectNoOverflowInPageAndDialogs(page);
 
-    // Check mobile viewports (390x844 and 360x740): WAIT for data rows before measuring page + card overflow
-    const sampleChecks: Array<{ path: string; rowSelector: string }> = [
-      { path: '/khach-hang', rowSelector: '[data-testid="sample-customer-row"]' },
-      { path: '/thiet-bi', rowSelector: '[data-testid="sample-equipment-row"]' },
-      { path: '/sla', rowSelector: '[data-testid="sample-sla-row"]' },
+    // Check mobile viewports (390x844 and 360x740): render stacked cards, hide desktop tables, no inner horizontal scroll
+    const sampleChecks: Array<{
+      path: string;
+      mobileSelector: string;
+      cardSelector: string;
+      desktopSelector: string;
+    }> = [
+      {
+        path: '/khach-hang',
+        mobileSelector: '[data-testid="sample-customers-mobile"]',
+        cardSelector: '[data-testid="sample-customer-card"]',
+        desktopSelector: '[data-testid="sample-customers-desktop"]',
+      },
+      {
+        path: '/thiet-bi',
+        mobileSelector: '[data-testid="sample-equipment-mobile"]',
+        cardSelector: '[data-testid="sample-equipment-card"]',
+        desktopSelector: '[data-testid="sample-equipment-desktop"]',
+      },
+      {
+        path: '/sla',
+        mobileSelector: '[data-testid="sample-sla-mobile"]',
+        cardSelector: '[data-testid="sample-sla-card"]',
+        desktopSelector: '[data-testid="sample-sla-desktop"]',
+      },
     ];
     for (const vp of [
       { width: 390, height: 844 },
@@ -276,10 +296,81 @@ test.describe('Sample pages (CU-01, EQ-01, RP-01, AD-01, SLA-01)', () => {
       await page.setViewportSize(vp);
       for (const check of sampleChecks) {
         await page.goto(check.path);
-        await expect(page.locator(check.rowSelector).first()).toBeVisible();
+        await expect(page.locator(check.mobileSelector)).toBeVisible();
+        await expect(page.locator(check.cardSelector).first()).toBeVisible();
+        await expect(page.locator(check.desktopSelector)).toHaveCount(0);
+        await expect(page.locator('table')).toHaveCount(0);
+        await expect(page.locator('.mantine-TableScrollContainer-scrollContainer')).toHaveCount(0);
+        await expectNoHorizontalScroll(page);
         await expectNoOverflowInPageAndDialogs(page);
+        const innerHorizontalScrollers = await page.evaluate(() => {
+          const main = document.querySelector('main');
+          if (!main) return [];
+          const bad: string[] = [];
+          for (const el of main.querySelectorAll<HTMLElement>('*')) {
+            if (el.scrollWidth > el.clientWidth + 1) {
+              const style = window.getComputedStyle(el);
+              if (style.overflowX === 'auto' || style.overflowX === 'scroll') {
+                bad.push(`${el.tagName}.${el.className}`);
+              }
+            }
+          }
+          return bad;
+        });
+        expect(innerHorizontalScrollers).toEqual([]);
       }
     }
+
+    // At 360x740 on /thiet-bi (60 items -> 3 pages): pagination controls have aria-label and >= 48x48 touch targets
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.goto('/thiet-bi');
+    await expect(page.locator('[data-testid="sample-equipment-mobile"]')).toBeVisible();
+    for (const label of ['Previous page', 'Next page', 'Page 1', 'Page 2']) {
+      const btn = page.getByRole('button', { name: label });
+      await expect(btn).toHaveAttribute('aria-label', label);
+      await expectTouchTarget(btn, 48);
+    }
+    await expectNoHorizontalScroll(page);
+    await expectNoOverflowInPageAndDialogs(page);
+
+    // At 360x740 on /khach-hang with >20 customers: pagination controls have aria-label and >= 48x48 touch targets
+    await page.evaluate(() => {
+      const raw = window.localStorage.getItem('vpm-mock-db');
+      if (!raw) throw new Error('vpm-mock-db missing');
+      const parsed = JSON.parse(raw) as {
+        data: {
+          customers: Array<Record<string, unknown> & { id: number }>;
+        };
+      };
+      const base = parsed.data.customers[0];
+      if (!base) throw new Error('customers[0] missing');
+      let maxId = 0;
+      for (const c of parsed.data.customers) {
+        if (typeof c.id === 'number' && c.id > maxId) {
+          maxId = c.id;
+        }
+      }
+      for (let i = 1; i <= 22; i += 1) {
+        parsed.data.customers.push({
+          ...base,
+          id: maxId + i,
+          name: `Ngân hàng Mẫu ${i}`,
+          alias: `NHM${i}`,
+        });
+      }
+      window.localStorage.setItem('vpm-mock-db', JSON.stringify(parsed));
+    });
+    await page.goto('/khach-hang');
+    await expect(page.locator('[data-testid="sample-customers-mobile"]')).toBeVisible();
+    await expect(page.locator('[data-testid="sample-customers-desktop"]')).toHaveCount(0);
+    await expect(page.locator('table')).toHaveCount(0);
+    for (const label of ['Previous page', 'Next page', 'Page 1', 'Page 2']) {
+      const btn = page.getByRole('button', { name: label });
+      await expect(btn).toHaveAttribute('aria-label', label);
+      await expectTouchTarget(btn, 48);
+    }
+    await expectNoHorizontalScroll(page);
+    await expectNoOverflowInPageAndDialogs(page);
 
     // TK-02 at 390x844: selected equipment value wraps cleanly without horizontal clipping,
     // and select input + pagination buttons meet >=48x48px mobile touch target
@@ -384,5 +475,84 @@ test.describe('Sample pages (CU-01, EQ-01, RP-01, AD-01, SLA-01)', () => {
     await expect(page.getByTestId('sample-equipment-total')).toContainText('60');
     await expect(page.locator('[data-testid="sample-equipment-row"]').first()).toBeVisible();
     await expectNoHorizontalScroll(page);
+  });
+
+  test('TicketHistory at 390x844 shows mobile cards with no desktop table, no horizontal scroll, and bilingual fault cause/solution labels', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await loginAs(page, 'dieuphoi.mb');
+    await resetDemo(page);
+
+    await page.goto('/ticket/1');
+    const historyMobile = page.getByTestId('ticket-history-mobile');
+    await expect(historyMobile).toBeVisible();
+    await expect(page.getByTestId('ticket-history-desktop')).toHaveCount(0);
+    await expect(historyMobile.locator('table')).toHaveCount(0);
+    await expect(historyMobile).toContainText(/KPSC (có|không) thay linh kiện/);
+    await expectNoHorizontalScroll(page);
+    await expectNoOverflowInPageAndDialogs(page);
+
+    await page.evaluate(() => {
+      window.sessionStorage.setItem('vpm.locale', 'en');
+    });
+    await page.goto('/ticket/1');
+    await expect(historyMobile).toBeVisible();
+    await expect(page.getByTestId('ticket-history-desktop')).toHaveCount(0);
+    await expect(historyMobile).toContainText(/Repaired (with|without) part replacement/);
+    await expect(historyMobile).not.toContainText('KPSC');
+    await expectNoHorizontalScroll(page);
+  });
+
+  test('demo logout redacts manually entered ticket contact fields from localStorage and UI while keeping the ticket', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await loginAs(page, 'dieuphoi.mb');
+    await resetDemo(page);
+
+    const typedName = 'Cán bộ nhập tay kiểm thử';
+    const typedPhone = '09xx xxx 888';
+    const faultText = 'Kiểm thử ẩn thông tin liên hệ sau đăng xuất';
+
+    await page.goto('/ticket/moi');
+    const eqCombobox = page.getByRole('combobox', { name: 'Thiết bị' });
+    await eqCombobox.click();
+    await eqCombobox.fill('VTM-001');
+    await page
+      .getByRole('option', { name: /VTM-001/ })
+      .first()
+      .click();
+
+    await page.getByRole('combobox', { name: 'Tower' }).click();
+    await page.getByRole('option', { name: /Trái \(LEFT\)/ }).click();
+
+    await page.getByLabel('Người liên hệ').fill(typedName);
+    await page.getByLabel('Điện thoại liên hệ').fill(typedPhone);
+    await page.getByLabel('Mô tả lỗi').fill(faultText);
+    await page.getByRole('button', { name: 'Lưu ticket' }).click();
+
+    await expect(page).toHaveURL(/\/ticket\/\d+$/);
+    const createdPath = new URL(page.url()).pathname;
+    await expect(page.getByText(typedName)).toBeVisible();
+    await expect(page.getByText(typedPhone)).toBeVisible();
+
+    await page.getByRole('button', { name: 'Đăng xuất' }).click();
+    await expect(page).toHaveURL((url) => url.pathname === '/dang-nhap');
+
+    const rawAfterLogout = await page.evaluate(
+      () => window.localStorage.getItem('vpm-mock-db') ?? '',
+    );
+    expect(rawAfterLogout).not.toContain(typedName);
+    expect(rawAfterLogout).not.toContain(typedPhone);
+
+    await loginAs(page, 'dieuphoi.mb');
+    await page.goto(createdPath);
+    await expect(page.getByText(faultText)).toBeVisible();
+    await expect(page.getByText(typedName)).toHaveCount(0);
+    await expect(page.getByText(typedPhone)).toHaveCount(0);
+    const basicInfo = page.getByTestId('detail-block-2');
+    await expect(basicInfo.getByText('Người liên hệ').locator('..')).toContainText('—');
+    await expect(basicInfo.getByText('Điện thoại liên hệ').locator('..')).toContainText('—');
   });
 });

@@ -11,7 +11,7 @@ import { seedData } from './seed';
 import type { IdempotencyRecord, StoredCustomer, StoredEmail, StoredTicket } from './selectors';
 
 export const MOCK_DB_KEY = 'vpm-mock-db';
-export const MOCK_DB_VERSION = 3;
+export const MOCK_DB_VERSION = 4;
 const MAX_STORAGE_BYTES = 4 * 1024 * 1024;
 
 export interface MockSession {

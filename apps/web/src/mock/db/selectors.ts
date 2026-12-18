@@ -60,6 +60,7 @@ export interface StoredTicket {
   reference_no: string | null;
   contact_name: string | null;
   contact_phone: string | null;
+  has_manual_contact?: boolean;
   tower: TicketTower | null;
   fault_level: number | null;
   fault_description: string;

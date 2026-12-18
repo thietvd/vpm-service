@@ -25,8 +25,36 @@ describe('mockDb store', () => {
     expect(reloaded.tickets).toHaveLength(45);
   });
 
-  it('recreates v3 seeded data when stored version is legacy v2 (flat equipment/customer/sla shape) or JSON is corrupt', () => {
-    expect(MOCK_DB_VERSION).toBeGreaterThanOrEqual(3);
+  it('recreates v4 seeded data when stored version is legacy v3 with unflagged manual contact', () => {
+    expect(MOCK_DB_VERSION).toBe(4);
+
+    const legacyV3Data = seedData(FIXED_ISO);
+    legacyV3Data.session = { user_id: 2, csrf_token: 'old-v3-csrf' };
+    legacyV3Data.tickets[0]!.contact_name = 'Liên hệ gõ tay cũ v3';
+    legacyV3Data.tickets[0]!.contact_phone = '09xx xxx 777';
+
+    localStorage.setItem(
+      MOCK_DB_KEY,
+      JSON.stringify({
+        version: 3,
+        seeded_at: FIXED_ISO,
+        data: legacyV3Data,
+      }),
+    );
+
+    const recreated = mockDb.load();
+    expect(recreated.session).toBeNull();
+    expect(recreated.tickets).toHaveLength(45);
+
+    const persistedRaw = localStorage.getItem(MOCK_DB_KEY) ?? '';
+    expect(persistedRaw).not.toContain('Liên hệ gõ tay cũ v3');
+    expect(persistedRaw).not.toContain('09xx xxx 777');
+    const persisted = JSON.parse(persistedRaw) as { version?: number };
+    expect(persisted.version).toBe(4);
+  });
+
+  it('recreates v4 seeded data when stored version is legacy v2 (flat equipment/customer/sla shape) or JSON is corrupt', () => {
+    expect(MOCK_DB_VERSION).toBeGreaterThanOrEqual(4);
 
     const legacyV2Envelope = {
       version: 2,
