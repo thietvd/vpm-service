@@ -1,6 +1,6 @@
 import { MantineProvider } from '@mantine/core';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { EquipmentListItemDto } from '@vpm/shared';
 import { http as mswHttp, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes } from 'react-router';
@@ -527,5 +527,42 @@ describe('TicketCreatePage (M2 paginated search, M3 length/400 mapping, M7 no de
 
     await screen.findByTestId('created-detail');
     expect(bodies).toEqual([expect.objectContaining({ equipment_id: EQ_NULL_FIELDS.id })]);
+  });
+
+  it('hides wrapped equipment overlay while combobox is focused or typing and shows it on blur after selection', async () => {
+    server.use(
+      mswHttp.get('*/api/v1/equipment', () => HttpResponse.json({ total: 1, items: [EQ_PAGE1] })),
+    );
+
+    renderCreatePage();
+    const combobox = await screen.findByRole<HTMLInputElement>('combobox', { name: 'Thiết bị' });
+
+    // Select equipment while combobox is focused -> overlay MUST stay hidden so input caret/selection align
+    act(() => {
+      combobox.focus();
+    });
+    fireEvent.click(combobox);
+    fireEvent.click(await screen.findByText(/ATM-001/));
+    expect(screen.queryByTestId('selected-equipment-display')).toBeNull();
+
+    // Blur combobox after selecting equipment -> wrapped overlay appears with full option text
+    act(() => {
+      combobox.blur();
+    });
+    const overlay = screen.getByTestId('selected-equipment-display');
+    expect(overlay.textContent).toBe('ATM-001 · Terminal 0001 · ATM – Chi nhánh NHA-MB-01');
+
+    // Focus combobox again -> overlay hides immediately
+    act(() => {
+      combobox.focus();
+    });
+    expect(screen.queryByTestId('selected-equipment-display')).toBeNull();
+
+    // Type a search term and blur without selecting -> overlay remains hidden
+    fireEvent.change(combobox, { target: { value: 'ATM' } });
+    act(() => {
+      combobox.blur();
+    });
+    expect(screen.queryByTestId('selected-equipment-display')).toBeNull();
   });
 });

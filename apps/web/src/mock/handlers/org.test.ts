@@ -354,12 +354,16 @@ describe('MSW org, customers, equipment, SLA, catalog handlers', () => {
     expect(combinedEq.items[0]?.model).toBeNull();
     expect(combinedEq.items[0]?.sla_level).toBeNull();
 
-    // Pagination page 2: verify exact total and exact sorted ID slice
-    const allSorted = await listEquipment(http, { page: 1, page_size: 100 });
-    expect(allSorted.total).toBe(62);
+    // Pagination page 1 & page 2: hardcoded expected IDs derived independently from seed.ts
+    // Sort order: serial_no ASC ('00999'=999, '999'=998, 'ATM-001'=2, 'ATM-002'=6, 'ATM-003'=10,
+    // 'ATM-004'=14, 'ATM-005'=18, 'ATM-006'=22, 'ATM-007'=26, 'ATM-008'=30, ...), id ASC.
+    const eqPage1 = await listEquipment(http, { page: 1, page_size: 5 });
+    expect(eqPage1.total).toBe(62);
+    expect(eqPage1.items.map((e) => e.id)).toEqual([999, 998, 2, 6, 10]);
+
     const eqPage2 = await listEquipment(http, { page: 2, page_size: 5 });
     expect(eqPage2.total).toBe(62);
-    expect(eqPage2.items.map((e) => e.id)).toEqual(allSorted.items.slice(5, 10).map((e) => e.id));
+    expect(eqPage2.items.map((e) => e.id)).toEqual([14, 18, 22, 26, 30]);
 
     // SLA levels include level with both commitments null
     const levels = await listSlaLevels(http);
@@ -384,18 +388,27 @@ describe('MSW org, customers, equipment, SLA, catalog handlers', () => {
       name: 'AbortError',
     });
 
+    let markRequestReceived!: () => void;
+    const requestReceived = new Promise<void>((resolve) => {
+      markRequestReceived = resolve;
+    });
     let releaseDelayed!: () => void;
     const delayed = new Promise<void>((resolve) => {
       releaseDelayed = resolve;
     });
+    let handlerEntered = false;
     server.use(
       mswHttp.get('*/api/v1/equipment', async () => {
+        handlerEntered = true;
+        markRequestReceived();
         await delayed;
         return HttpResponse.json({ total: 0, items: [] }, { status: 200 });
       }),
     );
     const inFlightController = new AbortController();
     const pendingEq = listEquipment(http, { page: 1 }, inFlightController.signal);
+    await requestReceived;
+    expect(handlerEntered).toBe(true);
     inFlightController.abort();
     await expect(pendingEq).rejects.toMatchObject({ name: 'AbortError' });
     releaseDelayed();

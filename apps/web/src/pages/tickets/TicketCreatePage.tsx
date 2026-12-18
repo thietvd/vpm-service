@@ -80,6 +80,7 @@ export function TicketCreatePage() {
   const [lookupTerm, setLookupTerm] = useState('');
   const [eqPage, setEqPage] = useState(1);
   const [selectedEquipment, setSelectedEquipment] = useState<EquipmentListItemDto | null>(null);
+  const [isEquipmentFocused, setIsEquipmentFocused] = useState(false);
   const [hasLoadedEquipmentOnce, setHasLoadedEquipmentOnce] = useState(false);
   const [paginationSnapshot, setPaginationSnapshot] = useState<{
     key: string;
@@ -120,7 +121,7 @@ export function TicketCreatePage() {
 
   const selectedOptionLabel = selectedEquipment ? formatEquipmentOption(selectedEquipment) : '';
   const showWrappedEquipmentValue =
-    selectedEquipment !== null && searchText === selectedOptionLabel;
+    !isEquipmentFocused && selectedEquipment !== null && searchText === selectedOptionLabel;
 
   const trimmedLookup = lookupTerm.trim();
   const queryScopeKey = `${lookupMode}:${trimmedLookup}`;
@@ -624,6 +625,8 @@ export function TicketCreatePage() {
                           minHeight: '44px',
                         },
                       }}
+                      onFocus={() => setIsEquipmentFocused(true)}
+                      onBlur={() => setIsEquipmentFocused(false)}
                       onChange={handleEquipmentChange}
                     />
                     {showWrappedEquipmentValue ? (

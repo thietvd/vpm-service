@@ -301,7 +301,12 @@ test.describe('Sample pages (CU-01, EQ-01, RP-01, AD-01, SLA-01)', () => {
       .first()
       .click();
 
+    // While combobox retains focus, overlay stays hidden so caret/selection align with the input
     const wrappedValue = page.getByTestId('selected-equipment-display');
+    await expect(wrappedValue).toHaveCount(0);
+
+    // On blur after selection, full selected equipment text wraps cleanly without clipping
+    await eqCombobox.blur();
     await expect(wrappedValue).toBeVisible();
     await expect(wrappedValue).toHaveText('VTM-001 · Terminal 0001 · VTM – Chi nhánh NHA-MB-01');
     const wrapMetrics = await wrappedValue.evaluate((el) => {
@@ -323,6 +328,10 @@ test.describe('Sample pages (CU-01, EQ-01, RP-01, AD-01, SLA-01)', () => {
     await expectTouchTarget(page.getByRole('button', { name: 'Trang trước' }), 48);
     await expectTouchTarget(page.getByRole('button', { name: 'Trang sau' }), 48);
     await expectNoOverflowInPageAndDialogs(page);
+
+    // Refocusing combobox hides the overlay again
+    await eqCombobox.focus();
+    await expect(wrappedValue).toHaveCount(0);
 
     // Legacy v2 localStorage payload does not break next open; recovers cleanly
     await page.evaluate(() => {

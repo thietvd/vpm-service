@@ -1014,7 +1014,7 @@ describe('MSW tickets handlers and business rules', () => {
     const storedManualNull = mockDb.load().tickets.find((t) => t.id === created.id);
     expect(storedManualNull?.commit_tat_hours).toBeNull();
 
-    // Control case: default A_VTM (SLA Level A = 4h) saves commit_tat_hours = 4 on both manual create and simulateEmail
+    // Control case: default A_VTM (seeded SLA Level A = 4h, branch NHA-MB-01) saves commit_tat_hours = 4
     const createdDefault = await createTicket(
       http,
       {
@@ -1031,17 +1031,33 @@ describe('MSW tickets handlers and business rules', () => {
     const storedDefaultManual = mockDb.load().tickets.find((t) => t.id === createdDefault.id);
     expect(storedDefaultManual?.commit_tat_hours).toBe(4);
 
+    // simulateEmail always targets DEMO_EQUIPMENT.A_VTM (mock-only.ts):
+    // 1) Default A_VTM (seeded SLA Level A -> 4h)
     const simDefault = await simulateEmail(http);
     const simDefaultTicket = await getTicket(http, simDefault.ticket_id);
+    expect(simDefaultTicket.equipment_id).toBe(DEMO_EQUIPMENT.A_VTM);
     expect(simDefaultTicket.customer_name).toBe('Ngân hàng A');
-    expect(simDefaultTicket.branch_name).toContain('Chi nhánh NHA-MB-');
-    expect(simDefaultTicket.branch_address.length).toBeGreaterThan(0);
+    expect(simDefaultTicket.branch_name).toBe('Chi nhánh NHA-MB-01');
+    expect(simDefaultTicket.branch_address).toBe('Số 13 Đường Mẫu Bắc 03, Quận Cầu Giấy, Hà Nội');
     const storedSimDefault = mockDb.load().tickets.find((t) => t.id === simDefault.ticket_id);
     expect(storedSimDefault?.commit_tat_hours).toBe(4);
 
-    // Missing commitment & null branch on A_VTM: simulateEmail saves commit_tat_hours = null without crashing
+    // 2) Contrasting seeded SLA Level B (id=2 -> 6h) on A_VTM
+    const dbLevelB = mockDb.load();
+    const vtmLevelB = dbLevelB.equipment.find((e) => e.id === DEMO_EQUIPMENT.A_VTM);
+    if (!vtmLevelB) throw new Error('Expected DEMO_EQUIPMENT.A_VTM in mockDb');
+    vtmLevelB.sla_level_id = 2;
+    vtmLevelB.sla_level = { id: 2, name: 'Service Level B' };
+    mockDb.save(dbLevelB);
+
+    const simLevelB = await simulateEmail(http);
+    const storedSimLevelB = mockDb.load().tickets.find((t) => t.id === simLevelB.ticket_id);
+    expect(storedSimLevelB?.commit_tat_hours).toBe(6);
+
+    // 3) Missing without_part commitment (SLA id=50) & null branch on A_VTM -> commit_tat_hours = null
     const dbMissing = mockDb.load();
-    const vtmEq = dbMissing.equipment.find((e) => e.id === DEMO_EQUIPMENT.A_VTM)!;
+    const vtmEq = dbMissing.equipment.find((e) => e.id === DEMO_EQUIPMENT.A_VTM);
+    if (!vtmEq) throw new Error('Expected DEMO_EQUIPMENT.A_VTM in mockDb');
     vtmEq.branch_id = null;
     vtmEq.branch = null;
     vtmEq.sla_level_id = 50;
@@ -1056,5 +1072,17 @@ describe('MSW tickets handlers and business rules', () => {
     expect(simMissingTicket.branch_address).toBe('');
     const storedSimMissing = mockDb.load().tickets.find((t) => t.id === simMissing.ticket_id);
     expect(storedSimMissing?.commit_tat_hours).toBeNull();
+
+    // 4) Null sla_level_id on A_VTM -> commit_tat_hours = null
+    const dbNoSla = mockDb.load();
+    const vtmNoSla = dbNoSla.equipment.find((e) => e.id === DEMO_EQUIPMENT.A_VTM);
+    if (!vtmNoSla) throw new Error('Expected DEMO_EQUIPMENT.A_VTM in mockDb');
+    vtmNoSla.sla_level_id = null;
+    vtmNoSla.sla_level = null;
+    mockDb.save(dbNoSla);
+
+    const simNoSla = await simulateEmail(http);
+    const storedSimNoSla = mockDb.load().tickets.find((t) => t.id === simNoSla.ticket_id);
+    expect(storedSimNoSla?.commit_tat_hours).toBeNull();
   });
 });
