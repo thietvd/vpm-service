@@ -6,6 +6,7 @@ import {
   isCatalogGroup,
   legacyCodeOf,
   listAuditQuerySchema,
+  resolveAuditDateRange,
 } from '../src/index.js';
 
 describe('catalog constants and bidirectional legacy mapping', () => {
@@ -66,13 +67,26 @@ describe('listAuditQuerySchema', () => {
       to: '2026-12-12',
     });
     expect(bounded.user_id).toBe(7);
-    expect(bounded.from?.toISOString()).toBe('2026-12-11T17:00:00.000Z');
-    expect(bounded.to?.toISOString()).toBe('2026-12-12T16:59:59.999Z');
+    expect(bounded.from).toBe('2026-12-12');
+    expect(bounded.to).toBe('2026-12-12');
+
+    const resolvedBounded = resolveAuditDateRange(bounded);
+    expect(resolvedBounded.ok).toBe(true);
+    if (resolvedBounded.ok) {
+      expect(resolvedBounded.range.from.toISOString()).toBe('2026-12-11T17:00:00.000Z');
+      expect(resolvedBounded.range.to.toISOString()).toBe('2026-12-12T17:00:00.000Z');
+      expect(resolvedBounded.range.toExclusive).toBe(true);
+    }
 
     const iso = listAuditQuerySchema.parse({
       from: '2026-12-12T08:30:00+07:00',
     });
-    expect(iso.from?.toISOString()).toBe('2026-12-12T01:30:00.000Z');
+    expect(iso.from).toBe('2026-12-12T08:30:00+07:00');
+    const resolvedIso = resolveAuditDateRange(iso);
+    expect(resolvedIso.ok).toBe(true);
+    if (resolvedIso.ok) {
+      expect(resolvedIso.range.from.toISOString()).toBe('2026-12-12T01:30:00.000Z');
+    }
   });
 
   it('rejects page_size > 200 and invalid dates', () => {

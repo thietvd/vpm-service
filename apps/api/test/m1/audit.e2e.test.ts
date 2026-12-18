@@ -1,18 +1,40 @@
 import type { AuditLogDto, Page } from '@vpm/shared';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
-import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
+import { equipment } from '../../src/modules/m3-equipment/schema.js';
+import {
+  createAndLoginUser,
+  insertTestCustomer,
+  insertTestStation,
+  type LoggedInTestUser,
+} from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
-describe('M1 Audit Log API (e2e)', { timeout: 15_000 }, () => {
+const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function formatVnYmd(vnDayIndex: number): string {
+  const d = new Date(vnDayIndex * DAY_MS);
+  const y = String(d.getUTCFullYear()).padStart(4, '0');
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function startOfVnDay(vnDayIndex: number): Date {
+  return new Date(vnDayIndex * DAY_MS - VN_OFFSET_MS);
+}
+
+describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
   let testApp: TestApp;
   let adminUser: LoggedInTestUser;
   let coordUser: LoggedInTestUser;
   let teamLeadUser: LoggedInTestUser;
   let engUser: LoggedInTestUser;
   let hnStationId: number;
+  let customerId: number;
 
   beforeAll(async () => {
     testApp = await createTestApp();
@@ -20,6 +42,8 @@ describe('M1 Audit Log API (e2e)', { timeout: 15_000 }, () => {
 
     const hn = await insertTestStation(testApp.db, { name: 'HN Audit', type: 'OPT' });
     hnStationId = hn.id;
+    const cust = await insertTestCustomer(testApp.db, { name: 'Audit Test Bank' });
+    customerId = cust.id;
 
     adminUser = await createAndLoginUser(testApp.db, server, {
       username: 'audit.admin',
@@ -219,6 +243,18 @@ describe('M1 Audit Log API (e2e)', { timeout: 15_000 }, () => {
       });
     expect(updatedUserRes.status).toBe(200);
 
+    // Create a real equipment in HN so station-scoped viewers (COORD, PRICE_AUDITOR) see its audit rows
+    const [hnEq] = await testApp.db
+      .insert(equipment)
+      .values({
+        serial_no: 'SN-AUDIT-MASK-HN',
+        equipment_type: 'I60XL',
+        customer_id: customerId,
+        station_id: hnStationId,
+      })
+      .returning({ id: equipment.id });
+    const hnEqId = String(hnEq!.id);
+
     // Insert synthetic equipment price, equipment non-sensitive, and customer_config rows with distinct timestamps
     const t1 = new Date('2026-12-10T01:00:00Z');
     const t2 = new Date('2026-12-10T02:00:00Z');
@@ -227,7 +263,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 15_000 }, () => {
     await testApp.db.insert(auditLog).values([
       {
         entity: 'equipment',
-        entity_id: '501',
+        entity_id: hnEqId,
         field: 'sales_price',
         old_value: '100000',
         new_value: '200000',
@@ -237,7 +273,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 15_000 }, () => {
       },
       {
         entity: 'equipment',
-        entity_id: '501',
+        entity_id: hnEqId,
         field: 'cost_price',
         old_value: null,
         new_value: '80000',
@@ -247,7 +283,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 15_000 }, () => {
       },
       {
         entity: 'equipment',
-        entity_id: '501',
+        entity_id: hnEqId,
         field: 'model',
         old_value: 'H68N',
         new_value: 'H68VL',
@@ -267,9 +303,11 @@ describe('M1 Audit Log API (e2e)', { timeout: 15_000 }, () => {
       },
     ]);
 
+    const dec10Range = 'from=2026-12-10&to=2026-12-10';
+
     // 1. Equipment audit: ADMIN sees real price, COORD sees '***' (null stays null) and unmasked model
     const adminEq = await request(server)
-      .get('/api/v1/audit?entity=equipment&entity_id=501')
+      .get(`/api/v1/audit?entity=equipment&entity_id=${hnEqId}&${dec10Range}`)
       .set('Cookie', adminUser.cookie);
     expect(adminEq.status).toBe(200);
     const adminEqItems = (adminEq.body as Page<AuditLogDto>).items;
@@ -283,7 +321,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 15_000 }, () => {
     });
 
     const coordEq = await request(server)
-      .get('/api/v1/audit?entity=equipment&entity_id=501')
+      .get(`/api/v1/audit?entity=equipment&entity_id=${hnEqId}&${dec10Range}`)
       .set('Cookie', coordUser.cookie);
     expect(coordEq.status).toBe(200);
     const coordEqItems = (coordEq.body as Page<AuditLogDto>).items;
@@ -302,7 +340,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 15_000 }, () => {
 
     // Verify masking also holds on page 2 with page_size=2 (t1 sales_price is on page 2!)
     const coordEqPage2 = await request(server)
-      .get('/api/v1/audit?entity=equipment&entity_id=501&page=2&page_size=2')
+      .get(`/api/v1/audit?entity=equipment&entity_id=${hnEqId}&${dec10Range}&page=2&page_size=2`)
       .set('Cookie', coordUser.cookie);
     expect(coordEqPage2.status).toBe(200);
     const page2Body = coordEqPage2.body as Page<AuditLogDto>;
@@ -316,7 +354,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 15_000 }, () => {
 
     // 2. customer_config audit: ADMIN sees real JSON, COORD sees '***' (null stays null)
     const adminCfg = await request(server)
-      .get('/api/v1/audit?entity=customer_config&entity_id=9')
+      .get(`/api/v1/audit?entity=customer_config&entity_id=9&${dec10Range}`)
       .set('Cookie', adminUser.cookie);
     expect(adminCfg.status).toBe(200);
     expect((adminCfg.body as Page<AuditLogDto>).items[0]).toMatchObject({
@@ -325,7 +363,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 15_000 }, () => {
     });
 
     const coordCfg = await request(server)
-      .get('/api/v1/audit?entity=customer_config&entity_id=9')
+      .get(`/api/v1/audit?entity=customer_config&entity_id=9&${dec10Range}`)
       .set('Cookie', coordUser.cookie);
     expect(coordCfg.status).toBe(200);
     expect((coordCfg.body as Page<AuditLogDto>).items[0]).toMatchObject({
@@ -389,7 +427,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 15_000 }, () => {
     });
 
     const paEq = await request(server)
-      .get('/api/v1/audit?entity=equipment&entity_id=501')
+      .get(`/api/v1/audit?entity=equipment&entity_id=${hnEqId}&${dec10Range}`)
       .set('Cookie', priceAuditor.cookie);
     expect(paEq.status).toBe(200);
     expect(
@@ -400,7 +438,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 15_000 }, () => {
     });
 
     const paCfg = await request(server)
-      .get('/api/v1/audit?entity=customer_config&entity_id=9')
+      .get(`/api/v1/audit?entity=customer_config&entity_id=9&${dec10Range}`)
       .set('Cookie', priceAuditor.cookie);
     expect(paCfg.status).toBe(200);
     expect((paCfg.body as Page<AuditLogDto>).items[0]).toMatchObject({
@@ -427,5 +465,591 @@ describe('M1 Audit Log API (e2e)', { timeout: 15_000 }, () => {
     const rangeBody = rangeRes.body as Page<AuditLogDto>;
     expect(rangeBody.total).toBe(2);
     expect(rangeBody.items.map((r) => r.field)).toEqual(['model', 'cost_price']);
+  });
+
+  it('enforces default 30-day window, single bounds, +07:00 midnight microsecond inclusivity, 366-day max, and 422 AUDIT_RANGE_INVALID without affecting /equipment/:id/log', async () => {
+    const server = testApp.app.getHttpServer();
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const fixedNow = new Date('2026-08-15T23:59:59.900+07:00');
+    vi.setSystemTime(fixedNow);
+    try {
+      // Fresh session created under fixedNow so idle/absolute expiry never depends on real wall clock
+      const clockAdmin = await createAndLoginUser(testApp.db, server, {
+        username: 'audit.admin.fixedclock',
+        all_stations: true,
+        roleCodes: ['ADMIN'],
+      });
+
+      // 1. Default 30-day window pinned just before +07:00 midnight (2026-08-15 23:59:59.900+07:00)
+      const todayVnDay = Math.floor((fixedNow.getTime() + VN_OFFSET_MS) / DAY_MS);
+      const defaultStart = startOfVnDay(todayVnDay - 29);
+      const beforeDefaultStart = new Date(defaultStart.getTime() - 1000);
+      const todayYmd = formatVnYmd(todayVnDay);
+      const nextDayStart = startOfVnDay(todayVnDay + 1);
+
+      const defaultEntity = 'audit_range_default_test';
+      await testApp.db.insert(auditLog).values([
+        {
+          entity: defaultEntity,
+          entity_id: '1',
+          field: 'before_window',
+          old_value: null,
+          new_value: 'excluded_old',
+          user_id: clockAdmin.id,
+          at: beforeDefaultStart,
+          source: 'WEB',
+        },
+        {
+          entity: defaultEntity,
+          entity_id: '1',
+          field: 'at_start',
+          old_value: null,
+          new_value: 'included_start',
+          user_id: clockAdmin.id,
+          at: defaultStart,
+          source: 'WEB',
+        },
+        {
+          entity: defaultEntity,
+          entity_id: '1',
+          field: 'after_window',
+          old_value: null,
+          new_value: 'excluded_future',
+          user_id: clockAdmin.id,
+          at: nextDayStart,
+          source: 'WEB',
+        },
+      ]);
+      // Insert microsecond row at today 23:59:59.999500+07:00
+      await testApp.db.execute(sql`
+        INSERT INTO "audit_log" ("entity", "entity_id", "field", "old_value", "new_value", "user_id", "at", "source")
+        VALUES (
+          ${defaultEntity},
+          '1',
+          'today_end_micro',
+          NULL,
+          'included_micro',
+          ${clockAdmin.id},
+          (${`${todayYmd}T23:59:59.999500+07:00`})::timestamptz,
+          'WEB'
+        )
+      `);
+
+      const defaultRes = await request(server)
+        .get(`/api/v1/audit?entity=${defaultEntity}`)
+        .set('Cookie', clockAdmin.cookie);
+      expect(defaultRes.status).toBe(200);
+      const defaultBody = defaultRes.body as Page<AuditLogDto>;
+      expect(defaultBody.total).toBe(2);
+      expect(defaultBody.items.map((r) => r.field)).toEqual(['today_end_micro', 'at_start']);
+
+      // Crossing +07:00 midnight (+100ms -> 2026-08-16 00:00:00.000+07:00) shifts the 30-day window by 1 day
+      vi.setSystemTime(new Date('2026-08-16T00:00:00.000+07:00'));
+      const afterMidnightRes = await request(server)
+        .get(`/api/v1/audit?entity=${defaultEntity}`)
+        .set('Cookie', clockAdmin.cookie);
+      expect(afterMidnightRes.status).toBe(200);
+      const afterMidnightBody = afterMidnightRes.body as Page<AuditLogDto>;
+      expect(afterMidnightBody.total).toBe(2);
+      expect(afterMidnightBody.items.map((r) => r.field)).toEqual([
+        'after_window',
+        'today_end_micro',
+      ]);
+
+      // Restore fixedNow for remaining assertions in this test
+      vi.setSystemTime(fixedNow);
+
+      // 2. Date-only upper bound uses `< nextDay 00:00:00+07:00` (includes 23:59:59.999500+07:00, excludes next midnight)
+      const boundaryEntity = 'audit_range_boundary_test';
+      await testApp.db.execute(sql`
+        INSERT INTO "audit_log" ("entity", "entity_id", "field", "old_value", "new_value", "user_id", "at", "source")
+        VALUES
+          (${boundaryEntity}, '1', 'prev_day_end', NULL, 'a', ${clockAdmin.id}, '2026-03-01T23:59:59.999500+07:00'::timestamptz, 'WEB'),
+          (${boundaryEntity}, '1', 'day1_start', NULL, 'b', ${clockAdmin.id}, '2026-03-02T00:00:00.000000+07:00'::timestamptz, 'WEB'),
+          (${boundaryEntity}, '1', 'day30_end_micro', NULL, 'c', ${clockAdmin.id}, '2026-03-31T23:59:59.999500+07:00'::timestamptz, 'WEB'),
+          (${boundaryEntity}, '1', 'day31_start', NULL, 'd', ${clockAdmin.id}, '2026-04-01T00:00:00.000000+07:00'::timestamptz, 'WEB')
+      `);
+
+      // Only `from=2026-03-02` -> day 30 is 2026-03-31 (inclusive of .999500 microseconds, excludes 2026-04-01 00:00)
+      const fromOnlyRes = await request(server)
+        .get(`/api/v1/audit?entity=${boundaryEntity}&from=2026-03-02`)
+        .set('Cookie', clockAdmin.cookie);
+      expect(fromOnlyRes.status).toBe(200);
+      expect((fromOnlyRes.body as Page<AuditLogDto>).items.map((r) => r.field)).toEqual([
+        'day30_end_micro',
+        'day1_start',
+      ]);
+
+      // Only `to=2026-03-31` -> from is 2026-03-02 00:00+07:00 (excludes 2026-03-01 23:59:59.999500, includes 2026-03-31 23:59:59.999500)
+      const toOnlyRes = await request(server)
+        .get(`/api/v1/audit?entity=${boundaryEntity}&to=2026-03-31`)
+        .set('Cookie', clockAdmin.cookie);
+      expect(toOnlyRes.status).toBe(200);
+      expect((toOnlyRes.body as Page<AuditLogDto>).items.map((r) => r.field)).toEqual([
+        'day30_end_micro',
+        'day1_start',
+      ]);
+
+      // 3. Exactly 366 calendar days -> 200; 367 calendar days -> 422 AUDIT_RANGE_INVALID (details.field = 'to')
+      const ok366 = await request(server)
+        .get('/api/v1/audit?from=2026-01-01&to=2027-01-01')
+        .set('Cookie', clockAdmin.cookie);
+      expect(ok366.status).toBe(200);
+
+      const err367 = await request(server)
+        .get('/api/v1/audit?from=2026-01-01&to=2027-01-02')
+        .set('Cookie', clockAdmin.cookie);
+      expect(err367.status).toBe(422);
+      expect(err367.body).toMatchObject({
+        code: 'AUDIT_RANGE_INVALID',
+        details: { field: 'to' },
+      });
+
+      // +07:00 midnight crossover: 366 UTC days but 367 VN calendar days -> 422
+      const errVn367 = await request(server)
+        .get('/api/v1/audit?from=2026-01-01T16:59:59Z&to=2027-01-01T17:00:00Z')
+        .set('Cookie', clockAdmin.cookie);
+      expect(errVn367.status).toBe(422);
+      expect(errVn367.body).toMatchObject({
+        code: 'AUDIT_RANGE_INVALID',
+        details: { field: 'to' },
+      });
+
+      // 4. Inverted bounds -> 422 AUDIT_RANGE_INVALID (details.field = 'to')
+      for (const qs of [
+        'from=2026-12-13&to=2026-12-12',
+        'from=2026-12-12T10:00:00%2B07:00&to=2026-12-12T09:59:59%2B07:00',
+        'from=2026-12-13T00:00:00%2B07:00&to=2026-12-12',
+      ]) {
+        const res = await request(server)
+          .get(`/api/v1/audit?${qs}`)
+          .set('Cookie', clockAdmin.cookie);
+        expect(res.status, `expected 422 for ${qs}`).toBe(422);
+        expect(res.body).toMatchObject({
+          code: 'AUDIT_RANGE_INVALID',
+          details: { field: 'to' },
+        });
+      }
+
+      // 5. Invalid syntax / calendar date / pagination remain 400 VALIDATION_FAILED
+      for (const qs of ['from=2026-02-30', 'to=not-a-date', 'page=0', 'page_size=201']) {
+        const res = await request(server)
+          .get(`/api/v1/audit?${qs}`)
+          .set('Cookie', clockAdmin.cookie);
+        expect(res.status, `expected 400 for ${qs}`).toBe(400);
+        expect(res.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+      }
+
+      // 6. GET /equipment/:id/log is NOT restricted by the 30-day default window
+      const [oldLogEq] = await testApp.db
+        .insert(equipment)
+        .values({
+          serial_no: 'SN-AUDIT-OLD-LOG',
+          equipment_type: 'I60XL',
+          customer_id: customerId,
+          station_id: hnStationId,
+        })
+        .returning({ id: equipment.id });
+      const oldLogDate = startOfVnDay(todayVnDay - 90);
+      await testApp.db.insert(auditLog).values({
+        entity: 'equipment',
+        entity_id: String(oldLogEq!.id),
+        field: 'note',
+        old_value: null,
+        new_value: 'old-history-90d',
+        user_id: clockAdmin.id,
+        at: oldLogDate,
+        source: 'WEB',
+      });
+
+      const auditDefaultOld = await request(server)
+        .get(`/api/v1/audit?entity=equipment&entity_id=${oldLogEq!.id}`)
+        .set('Cookie', clockAdmin.cookie);
+      expect(auditDefaultOld.status).toBe(200);
+      expect((auditDefaultOld.body as Page<AuditLogDto>).total).toBe(0);
+
+      const eqLogOld = await request(server)
+        .get(`/api/v1/equipment/${oldLogEq!.id}/log`)
+        .set('Cookie', clockAdmin.cookie);
+      expect(eqLogOld.status).toBe(200);
+      expect((eqLogOld.body as Page<AuditLogDto>).items).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            entity: 'equipment',
+            entity_id: String(oldLogEq!.id),
+            field: 'note',
+            new_value: 'old-history-90d',
+          }),
+        ]),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('filters equipment, equipment_module, and equipment_contact audit rows by current station scope in SQL before pagination (Part E)', async () => {
+    const server = testApp.app.getHttpServer();
+
+    const hnChild = await insertTestStation(testApp.db, {
+      name: 'HN-Child Audit',
+      type: 'BRANCH',
+      parent_id: hnStationId,
+    });
+    const hcm = await insertTestStation(testApp.db, { name: 'HCM Audit', type: 'OPT' });
+
+    const allStationsCoord = await createAndLoginUser(testApp.db, server, {
+      username: 'audit.coord.allstations',
+      roleCodes: ['COORD'],
+      all_stations: true,
+    });
+    const hcmCoord = await createAndLoginUser(testApp.db, server, {
+      username: 'audit.coord.hcm',
+      roleCodes: ['COORD'],
+      stationIds: [hcm.id],
+    });
+
+    const basicAuditorRole = await request(server)
+      .post('/api/v1/roles')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        code: 'BASIC_AUDITOR',
+        name_vi: 'Xem nhật ký cơ bản',
+        name_en: 'Basic Auditor',
+        permissions: ['audit.view'],
+      });
+    expect(basicAuditorRole.status).toBe(201);
+
+    const noStationAuditor = await createAndLoginUser(testApp.db, server, {
+      username: 'audit.nostation',
+      roleCodes: ['BASIC_AUDITOR'],
+      all_stations: false,
+      stationIds: [],
+    });
+    const hnBasicAuditor = await createAndLoginUser(testApp.db, server, {
+      username: 'audit.hn.basic',
+      roleCodes: ['BASIC_AUDITOR'],
+      all_stations: false,
+      stationIds: [hnStationId],
+    });
+
+    const [eqHnChild] = await testApp.db
+      .insert(equipment)
+      .values({
+        serial_no: 'SN-SCOPE-AUDIT-HN-CHILD',
+        equipment_type: 'I60XL',
+        customer_id: customerId,
+        station_id: hnChild.id,
+      })
+      .returning({ id: equipment.id });
+
+    const [eqHcm] = await testApp.db
+      .insert(equipment)
+      .values({
+        serial_no: 'SN-SCOPE-AUDIT-HCM',
+        equipment_type: 'I60XL',
+        customer_id: customerId,
+        station_id: hcm.id,
+      })
+      .returning({ id: equipment.id });
+
+    const hnChildEqId = String(eqHnChild!.id);
+    const hcmEqId = String(eqHcm!.id);
+    const missingEqId = '999999';
+    const nonNumericEqId = 'not-a-number';
+
+    // Fixed isolated date: 2026-06-15.
+    // Out-of-scope (HCM / missing / non-numeric) rows are placed at NEWER timestamps than in-scope rows,
+    // so filtering AFTER LIMIT/OFFSET would return an empty page 1 and fail immediately.
+    await testApp.db.insert(auditLog).values([
+      // In-scope (HN child) — older timestamps (01:00..04:00Z)
+      {
+        entity: 'equipment',
+        entity_id: hnChildEqId,
+        field: 'sales_price',
+        old_value: null,
+        new_value: '555000',
+        user_id: adminUser.id,
+        at: new Date('2026-06-15T01:00:00Z'),
+        source: 'WEB',
+      },
+      {
+        entity: 'equipment_module',
+        entity_id: hnChildEqId,
+        field: 'sparepart_code',
+        old_value: null,
+        new_value: 'SP-HN-01',
+        user_id: adminUser.id,
+        at: new Date('2026-06-15T02:00:00Z'),
+        source: 'WEB',
+      },
+      {
+        entity: 'equipment_contact',
+        entity_id: hnChildEqId,
+        field: 'contact_id',
+        old_value: null,
+        new_value: '11',
+        user_id: adminUser.id,
+        at: new Date('2026-06-15T03:00:00Z'),
+        source: 'WEB',
+      },
+      // Non-equipment entity with the EXACT SAME entity_id as eqHcm (collision test!)
+      {
+        entity: 'station',
+        entity_id: hcmEqId,
+        field: 'name',
+        old_value: 'Old Station',
+        new_value: 'New Station',
+        user_id: adminUser.id,
+        at: new Date('2026-06-15T04:00:00Z'),
+        source: 'WEB',
+      },
+      // Out-of-scope (HCM, missing, non-numeric) — NEWER timestamps (05:00..09:00Z)
+      {
+        entity: 'equipment',
+        entity_id: hcmEqId,
+        field: 'model',
+        old_value: 'M1',
+        new_value: 'M2',
+        user_id: adminUser.id,
+        at: new Date('2026-06-15T05:00:00Z'),
+        source: 'WEB',
+      },
+      {
+        entity: 'equipment_module',
+        entity_id: hcmEqId,
+        field: 'sparepart_code',
+        old_value: null,
+        new_value: 'SP-HCM-01',
+        user_id: adminUser.id,
+        at: new Date('2026-06-15T06:00:00Z'),
+        source: 'WEB',
+      },
+      {
+        entity: 'equipment_contact',
+        entity_id: hcmEqId,
+        field: 'contact_id',
+        old_value: null,
+        new_value: '22',
+        user_id: adminUser.id,
+        at: new Date('2026-06-15T07:00:00Z'),
+        source: 'WEB',
+      },
+      {
+        entity: 'equipment',
+        entity_id: missingEqId,
+        field: 'model',
+        old_value: null,
+        new_value: 'DELETED_EQ',
+        user_id: adminUser.id,
+        at: new Date('2026-06-15T08:00:00Z'),
+        source: 'WEB',
+      },
+      {
+        entity: 'equipment_module',
+        entity_id: nonNumericEqId,
+        field: 'sparepart_code',
+        old_value: null,
+        new_value: 'SP-NON-NUMERIC',
+        user_id: adminUser.id,
+        at: new Date('2026-06-15T09:00:00Z'),
+        source: 'WEB',
+      },
+    ]);
+
+    const scopeRange = 'from=2026-06-15&to=2026-06-15';
+
+    // 1. HN COORD without `entity` filter: sees 4 rows (3 HN-child + 1 station), exact COUNT, full page 1 & page 2
+    const hnPage1 = await request(server)
+      .get(`/api/v1/audit?${scopeRange}&page=1&page_size=2`)
+      .set('Cookie', coordUser.cookie);
+    expect(hnPage1.status).toBe(200);
+    const hnPage1Body = hnPage1.body as Page<AuditLogDto>;
+    expect(hnPage1Body.total).toBe(4);
+    expect(hnPage1Body.items).toHaveLength(2);
+    expect(hnPage1Body.items.map((r) => `${r.entity}:${r.entity_id}`)).toEqual([
+      `station:${hcmEqId}`,
+      `equipment_contact:${hnChildEqId}`,
+    ]);
+
+    const hnPage2 = await request(server)
+      .get(`/api/v1/audit?${scopeRange}&page=2&page_size=2`)
+      .set('Cookie', coordUser.cookie);
+    expect(hnPage2.status).toBe(200);
+    const hnPage2Body = hnPage2.body as Page<AuditLogDto>;
+    expect(hnPage2Body.total).toBe(4);
+    expect(hnPage2Body.items).toHaveLength(2);
+    expect(hnPage2Body.items.map((r) => `${r.entity}:${r.entity_id}`)).toEqual([
+      `equipment_module:${hnChildEqId}`,
+      `equipment:${hnChildEqId}`,
+    ]);
+    // Price masking still enforced on page 2 with null preserved
+    expect(hnPage2Body.items[1]).toMatchObject({
+      entity: 'equipment',
+      field: 'sales_price',
+      old_value: null,
+      new_value: '***',
+    });
+
+    // 2. Custom role (audit.view only, no equipment.view_sensitive) scoped to HN: same scope + price masked
+    const basicHnRes = await request(server)
+      .get(`/api/v1/audit?${scopeRange}&page_size=50`)
+      .set('Cookie', hnBasicAuditor.cookie);
+    expect(basicHnRes.status).toBe(200);
+    const basicHnBody = basicHnRes.body as Page<AuditLogDto>;
+    expect(basicHnBody.total).toBe(4);
+    expect(basicHnBody.items.find((r) => r.field === 'sales_price')).toMatchObject({
+      old_value: null,
+      new_value: '***',
+    });
+
+    // 3. Direct entity_id filter WITHOUT entity when station & HCM equipment share the same id:
+    //    HN COORD sees ONLY the non-equipment station row, never the HCM equipment rows
+    const collisionRes = await request(server)
+      .get(`/api/v1/audit?entity_id=${hcmEqId}&${scopeRange}`)
+      .set('Cookie', coordUser.cookie);
+    expect(collisionRes.status).toBe(200);
+    const collisionBody = collisionRes.body as Page<AuditLogDto>;
+    expect(collisionBody.total).toBe(1);
+    expect(collisionBody.items).toHaveLength(1);
+    expect(collisionBody.items[0]).toMatchObject({
+      entity: 'station',
+      entity_id: hcmEqId,
+      new_value: 'New Station',
+    });
+
+    // 4. Direct filter on out-of-scope, deleted, and non-numeric equipment entity_id -> 200 empty (no 500 cast error)
+    for (const qs of [
+      `entity=equipment&entity_id=${hcmEqId}`,
+      `entity=equipment_module&entity_id=${hcmEqId}`,
+      `entity=equipment_contact&entity_id=${hcmEqId}`,
+      `entity=equipment&entity_id=${missingEqId}`,
+      `entity=equipment_module&entity_id=${nonNumericEqId}`,
+    ]) {
+      const res = await request(server)
+        .get(`/api/v1/audit?${qs}&${scopeRange}`)
+        .set('Cookie', coordUser.cookie);
+      expect(res.status, `expected 200 empty for ${qs}`).toBe(200);
+      expect(res.body).toEqual({ total: 0, items: [] });
+    }
+
+    // 5. User with NO stations sees ONLY non-equipment entities (station row), zero equipment* rows
+    const noStationRes = await request(server)
+      .get(`/api/v1/audit?${scopeRange}&page_size=50`)
+      .set('Cookie', noStationAuditor.cookie);
+    expect(noStationRes.status).toBe(200);
+    const noStationBody = noStationRes.body as Page<AuditLogDto>;
+    expect(noStationBody.total).toBe(1);
+    expect(noStationBody.items.map((r) => `${r.entity}:${r.entity_id}`)).toEqual([
+      `station:${hcmEqId}`,
+    ]);
+
+    // 6. all_stations=true (non-ADMIN COORD) and ADMIN see all 9 rows including HCM, missing, and non-numeric
+    for (const fullViewer of [allStationsCoord, adminUser]) {
+      const res = await request(server)
+        .get(`/api/v1/audit?${scopeRange}&page_size=50`)
+        .set('Cookie', fullViewer.cookie);
+      expect(res.status).toBe(200);
+      const body = res.body as Page<AuditLogDto>;
+      expect(body.total).toBe(9);
+      expect(body.items.some((r) => r.entity_id === missingEqId)).toBe(true);
+      expect(body.items.some((r) => r.entity_id === nonNumericEqId)).toBe(true);
+      expect(body.items.some((r) => r.entity === 'equipment' && r.entity_id === hcmEqId)).toBe(
+        true,
+      );
+      const priceRow = body.items.find((r) => r.field === 'sales_price');
+      expect(priceRow).toMatchObject({
+        old_value: null,
+        new_value: fullViewer === adminUser ? '555000' : '***',
+      });
+    }
+
+    // 7. Equipment transferred from HN to HCM: ALL historical audit rows move to HCM scope
+    const [eqMoved] = await testApp.db
+      .insert(equipment)
+      .values({
+        serial_no: 'SN-SCOPE-AUDIT-MOVED',
+        equipment_type: 'I60XL',
+        customer_id: customerId,
+        station_id: hnStationId,
+      })
+      .returning({ id: equipment.id });
+    const movedId = String(eqMoved!.id);
+    const moveRange = 'from=2026-06-16&to=2026-06-16';
+    await testApp.db.insert(auditLog).values([
+      {
+        entity: 'equipment',
+        entity_id: movedId,
+        field: 'model',
+        old_value: 'OLD',
+        new_value: 'BEFORE_MOVE',
+        user_id: adminUser.id,
+        at: new Date('2026-06-16T01:00:00Z'),
+        source: 'WEB',
+      },
+      {
+        entity: 'equipment_module',
+        entity_id: movedId,
+        field: 'sparepart_code',
+        old_value: null,
+        new_value: 'SP-MOVED',
+        user_id: adminUser.id,
+        at: new Date('2026-06-16T02:00:00Z'),
+        source: 'WEB',
+      },
+      {
+        entity: 'equipment_contact',
+        entity_id: movedId,
+        field: 'contact_id',
+        old_value: null,
+        new_value: '33',
+        user_id: adminUser.id,
+        at: new Date('2026-06-16T03:00:00Z'),
+        source: 'WEB',
+      },
+    ]);
+
+    // Before transfer: HN sees 3, HCM sees 0
+    const hnBeforeMove = await request(server)
+      .get(`/api/v1/audit?entity_id=${movedId}&${moveRange}`)
+      .set('Cookie', coordUser.cookie);
+    expect(hnBeforeMove.status).toBe(200);
+    expect((hnBeforeMove.body as Page<AuditLogDto>).total).toBe(3);
+
+    const hcmBeforeMove = await request(server)
+      .get(`/api/v1/audit?entity_id=${movedId}&${moveRange}`)
+      .set('Cookie', hcmCoord.cookie);
+    expect(hcmBeforeMove.status).toBe(200);
+    expect((hcmBeforeMove.body as Page<AuditLogDto>).total).toBe(0);
+
+    // Transfer machine from HN to HCM via PUT /api/v1/equipment/:id
+    const transferRes = await request(server)
+      .put(`/api/v1/equipment/${eqMoved!.id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({
+        serial_no: 'SN-SCOPE-AUDIT-MOVED',
+        equipment_type: 'I60XL',
+        customer_id: customerId,
+        station_id: hcm.id,
+      });
+    expect(transferRes.status).toBe(200);
+
+    // After transfer: HN sees 0 of the historical rows, HCM sees all 3 historical rows (and the transfer row today)
+    const hnAfterMove = await request(server)
+      .get(`/api/v1/audit?entity_id=${movedId}&${moveRange}`)
+      .set('Cookie', coordUser.cookie);
+    expect(hnAfterMove.status).toBe(200);
+    expect((hnAfterMove.body as Page<AuditLogDto>).total).toBe(0);
+
+    const hcmAfterMove = await request(server)
+      .get(`/api/v1/audit?entity_id=${movedId}&${moveRange}`)
+      .set('Cookie', hcmCoord.cookie);
+    expect(hcmAfterMove.status).toBe(200);
+    expect((hcmAfterMove.body as Page<AuditLogDto>).total).toBe(3);
   });
 });
