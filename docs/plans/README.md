@@ -14,4 +14,4 @@ Cuối mỗi đợt, PR `dev → main` kèm báo cáo nghiệm thu gồm:
 | GĐ1 đợt 1.1 – Lõi phân tích thư (monorepo, CI, 70/70 thư mẫu) | [gd1/1-1-loi-phan-tich-thu.md](gd1/1-1-loi-phan-tich-thu.md) | Xong (12/12/2026) | #15–#20 |
 | GĐ1 đợt 1.2 – Máy chủ API và nền tảng M1–M4 | [gd1/1-2-nen-tang-api.md](gd1/1-2-nen-tang-api.md) | Xong 8/8 task (18/12/2026), nghiệm thu ở PR `dev → main` | #36–#43 |
 | GĐ1 đợt 1.3 – Khung web và bản mẫu luồng ticket (dữ liệu tự dựng) | [gd1/1-3-khung-web-ban-mau.md](gd1/1-3-khung-web-ban-mau.md) | Xong (gộp `main` 15/12/2026, PR #70) | #55–#61 |
-| GĐ1 đợt 1.4 – Giao diện quản trị GĐ1 nối API thật | (chưa viết) | Chưa bắt đầu | – |
+| GĐ1 đợt 1.4 – Giao diện quản trị GĐ1 nối API thật | [gd1/1-4-giao-dien-quan-tri.md](gd1/1-4-giao-dien-quan-tri.md) | Kế hoạch chờ duyệt | – |
