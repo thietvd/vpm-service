@@ -247,7 +247,7 @@ Xuất `ApiCallOptions` gồm `data?`, `multipart?` theo tùy chọn `APIRequest
 
 | Ca | Kết quả cần kiểm |
 |---|---|
-| Sai mật khẩu, khóa tạm, khóa tài khoản, 429 | Lỗi dịch tại AUTH-01, không lặp chuyển hướng. Đổi vi/en đổi cả lỗi. Có hướng dẫn liên hệ quản trị |
+| Sai mật khẩu, khóa tạm, khóa tài khoản, 429 | Sai mật khẩu và khóa tạm hiện **cùng một thông báo** `INVALID_CREDENTIALS` (không lộ trạng thái khóa; #112/#113, 18/12/2026); khóa tài khoản (`ACCOUNT_DISABLED`) và 429 vẫn hiện thông báo riêng. Lỗi dịch tại AUTH-01, không lặp chuyển hướng. Đổi vi/en đổi cả lỗi. Có hướng dẫn liên hệ quản trị |
 | Đăng nhập bằng mật khẩu tạm, có `next` hợp lệ, tải lại hoặc gõ URL quản trị | Chỉ hiện đổi mật khẩu và thoát. Không phát yêu cầu nghiệp vụ hay preferences. Gọi thẳng PUT hồ sơ với CSRF đúng → 403 `PASSWORD_CHANGE_REQUIRED` |
 | Sai mật khẩu hiện tại, mật khẩu yếu hoặc trùng | Lần lượt `CURRENT_PASSWORD_INVALID`, `PASSWORD_POLICY`, `PASSWORD_REUSED`. Chưa mở menu |
 | Đổi thành công ở một trong hai phiên độc lập | 204 rồi GET /me có cờ false. Phiên hiện tại dùng tiếp được. Phiên khác nhận 401. Mật khẩu cũ không đăng nhập được |
