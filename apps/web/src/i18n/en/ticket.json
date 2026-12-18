@@ -1,0 +1,127 @@
+{
+  "status": {
+    "NEW": "New",
+    "ASSIGN": "Assigned",
+    "RECEIVING": "Received",
+    "STARTOFF": "En route",
+    "ARRIVED": "Arrived",
+    "SOLVING": "In progress",
+    "SOLVED": "Solved",
+    "APPROVAL": "Pending approval",
+    "REJECTED": "Returned",
+    "SUCCESS": "Completed",
+    "DISCARD": "Cancelled"
+  },
+  "overtime": "Overdue",
+  "buttons": {
+    "RECEIVE": "Accept job",
+    "SET_OFF": "Depart",
+    "ARRIVE": "Arrived",
+    "START": "Start work",
+    "COMPLETE": "Complete",
+    "PAUSE": "Pause",
+    "EDIT_APPOINTMENT": "Edit appointment",
+    "ADD_PART": "Add part",
+    "TAKE_PHOTO": "Take photo",
+    "SIGN": "Sign",
+    "EDIT_TIMES": "Edit effective times",
+    "SUBMIT": "Submit for approval",
+    "EDIT": "Edit",
+    "RESIGN": "Re-sign",
+    "RECOMPLETE": "Complete again",
+    "CALL_BRANCH": "Call branch"
+  },
+  "fields": {
+    "ticket_no": "Ticket No.",
+    "reference_no": "Incident No.",
+    "status": "Status",
+    "source": "Source",
+    "ticket_type": "Service type",
+    "equipment_id": "Equipment",
+    "station_id": "Service station",
+    "customer_name": "Customer",
+    "branch_name": "Branch",
+    "branch_address": "Address",
+    "serial_no": "Serial No.",
+    "terminal_no": "Terminal ID",
+    "equipment_type": "Equipment type",
+    "tower": "Tower",
+    "warranty_end": "Warranty end",
+    "contact_name": "Contact person",
+    "contact_phone": "Contact phone",
+    "fault_level": "Fault level",
+    "fault_description": "Fault description",
+    "call_in_time": "Call-in time",
+    "slm_appointment_time": "SLM appointment",
+    "cit_appointment_time": "CIT appointment",
+    "due_at": "Due time",
+    "engineer_name": "Technician",
+    "problem_description": "Problem description",
+    "service_details": "Service details",
+    "fault_cause": "Fault cause",
+    "solution_status": "Solution status",
+    "satisfaction": "Satisfaction",
+    "customer_review_comment": "Customer comment",
+    "review_comment": "Internal comment"
+  },
+  "faultCauses": {
+    "THF": "THF – Hardware fault",
+    "TSP": "TSP – Software fault",
+    "TNP": "TNP – Network or power issue",
+    "NQP": "NQP – Note quality issue",
+    "TFV": "TFV – Vandalism",
+    "OPS": "OPS – Operational error",
+    "CPH": "CPH – Cardholder issue",
+    "ARO": "ARO – Auto recovery",
+    "TAC": "TAC – Adjustment & calibration",
+    "CLI": "CLI – Industrial cleaning",
+    "EPR": "EPR – Environmental issue",
+    "OTR": "OTR – Equipment storage"
+  },
+  "solutionStatuses": {
+    "SUSP": "SUSP – Repaired with part replacement",
+    "SWUP": "SWUP – Repaired without part replacement"
+  },
+  "dupFlags": {
+    "MAY_DANG_CO_TICKET_MO": "Equipment has open ticket",
+    "CANH_BAO_LAP": "Repeated alert"
+  },
+  "stepSources": {
+    "WEB": "Web",
+    "APP": "App",
+    "SYSTEM": "System"
+  },
+  "history": {
+    "empty": "No previous fault history for this equipment.",
+    "columns": {
+      "callInTime": "Call-in time",
+      "ticketNo": "Ticket No.",
+      "referenceNo": "INC No.",
+      "tower": "Tower",
+      "status": "Status",
+      "faultDescription": "Fault description",
+      "causeAndSolution": "Cause / Solution",
+      "parts": "Parts",
+      "engineer": "Technician",
+      "flags": "Flags"
+    }
+  },
+  "logs": {
+    "tabs": {
+      "steps": "Status steps",
+      "operations": "Operation log",
+      "appointments": "Appointment log",
+      "notes": "Notes"
+    },
+    "emptySteps": "No status transitions recorded yet.",
+    "emptyOperations": "No field changes recorded yet.",
+    "emptyAppointments": "No appointment edits recorded yet.",
+    "emptyNotes": "No internal notes recorded yet.",
+    "systemUser": "System",
+    "changeFormat": "{{field}} FROM '{{oldValue}}' CHANGE_TO '{{newValue}}'"
+  },
+  "signature": {
+    "ariaLabel": "Confirmation signature"
+  },
+  "emptyValue": "—"
+}

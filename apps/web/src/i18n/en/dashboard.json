@@ -1,0 +1,51 @@
+{
+  "title": "Dispatch dashboard",
+  "subtitle": "Overview of tickets, alert email queue, and frequently failing equipment in your station scope",
+  "autoRefreshHint": "Auto-refreshes every 60 seconds",
+  "widgets": {
+    "todo": {
+      "title": "To do",
+      "subtitle": "Ticket groups requiring coordinator attention",
+      "keys": {
+        "NEW": "New",
+        "APPROVAL": "Pending approval",
+        "OVERDUE": "Overdue"
+      }
+    },
+    "today": {
+      "title": "Today",
+      "subtitle": "Tickets called in today (+07:00)",
+      "filterNote": "Shown by specific status groups (not merged into a single Done metric).",
+      "totalLabel": "Today total",
+      "emptyChart": "No tickets recorded today yet.",
+      "keys": {
+        "SUCCESS": "Completed",
+        "OPEN_ON_TIME": "Open on time",
+        "OPEN_OVERDUE": "Open overdue"
+      }
+    },
+    "emailQueue": {
+      "title": "Email queue",
+      "subtitle": "Alert emails needing manual processing or confirmation",
+      "openInbox": "Open inbox",
+      "keys": {
+        "HANG_DOI_TAY": "Manual queue",
+        "CHO_XAC_NHAN": "Pending confirmation"
+      }
+    },
+    "topFaulty": {
+      "title": "Top faulty equipment (30 days)",
+      "subtitle": "Top 5 devices with the most corrective maintenance tickets",
+      "seriesLabel": "CM tickets",
+      "ticketCount": "tickets",
+      "empty": "No equipment has corrective maintenance tickets in the last 30 days."
+    },
+    "byStationStatus": {
+      "title": "Tickets by station × status",
+      "subtitle": "Click any count cell to open the filtered ticket list",
+      "stationColumn": "Service station",
+      "empty": "No station ticket data available.",
+      "cellAria": "{{station}} – {{status}}: {{count}} tickets"
+    }
+  }
+}

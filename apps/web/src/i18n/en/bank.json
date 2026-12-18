@@ -1,0 +1,78 @@
+{
+  "list": {
+    "title": "Service report sign-off",
+    "subtitle": "Service reports waiting for bank confirmation signature.",
+    "total": "{{total}} reports pending signature",
+    "empty": "There are currently no reports waiting for signature.",
+    "callInLabel": "Call-in time",
+    "openAction": "View & sign",
+    "pagination": {
+      "first": "First page",
+      "previous": "Previous page",
+      "next": "Next page",
+      "last": "Last page",
+      "page": "Page {{page}}"
+    }
+  },
+  "detail": {
+    "backToList": "Back to pending sign-off list",
+    "reload": "Reload",
+    "invalidId": "Invalid ticket ID.",
+    "missingDetails": "{{message}} ({{details}})",
+    "signatureNames": {
+      "FIELD_ENG": "Technician signature",
+      "FIELD_CUSTOMER": "Branch staff signature",
+      "APPROVAL_CUSTOMER": "Bank signature"
+    },
+    "sections": {
+      "summary": "Equipment & fault details",
+      "processing": "Service details",
+      "parts": "Faulty & replacement parts",
+      "photos": "Field photos",
+      "fieldSigns": "Field signatures",
+      "bankSign": "Bank confirmation"
+    },
+    "emptyProcessing": "No service details recorded yet.",
+    "emptyParts": "No replacement parts recorded.",
+    "emptyPhotos": "No field photos attached.",
+    "photoAlt": "Field photo #{{id}}",
+    "form": {
+      "signerNameLabel": "Signer full name",
+      "signerNamePlaceholder": "Enter full name of confirming officer",
+      "signerNameRequired": "Please enter the signer's full name.",
+      "signerPositionLabel": "Position",
+      "signerPositionPlaceholder": "Enter position",
+      "signerPositionRequired": "Please enter the position.",
+      "signerPhoneLabel": "Phone number",
+      "signerPhonePlaceholder": "Enter contact phone number",
+      "signerPhoneRequired": "Please enter the phone number.",
+      "satisfactionLabel": "Satisfaction rating (optional)",
+      "satisfactionPlaceholder": "Select satisfaction rating (1–5)",
+      "clearSatisfaction": "Clear satisfaction rating",
+      "commentLabel": "Customer comment (optional)",
+      "commentPlaceholder": "Enter feedback on service quality...",
+      "signButton": "Sign & confirm",
+      "rejectButton": "Return",
+      "fieldInvalid": "Invalid value. Please check and try again."
+    },
+    "signModal": {
+      "title": "Sign service report",
+      "subtitle": "Ticket {{ticketNo}} – Draw your signature to complete the report."
+    },
+    "rejectModal": {
+      "title": "Return service report",
+      "subtitle": "Ticket {{ticketNo}} – Send back to technician for updates.",
+      "reasonLabel": "Return reason",
+      "reasonPlaceholder": "Enter return reason (optional)...",
+      "confirm": "Confirm return",
+      "cancel": "Cancel"
+    },
+    "result": {
+      "signedTitle": "Signed and completed",
+      "signedDescription": "Report {{ticketNo}} has been signed and moved to Completed status.",
+      "rejectedTitle": "Report returned",
+      "rejectedDescription": "Report {{ticketNo}} has been moved back to Rejected status for technician updates.",
+      "backButton": "Back to pending sign-off list"
+    }
+  }
+}
