@@ -140,12 +140,11 @@ describe('extractFieldErrors', () => {
         { path: ['items', 0, 'serial_no'], message: 'raw' },
         { path: ['email'], message: 'duplicate should keep first' },
         { path: [], message: 'empty path ignored' },
+        { path: ['items', '', 'code'], message: 'empty segment ignored' },
         { path: ['__proto__', 'polluted'], message: 'proto ignored' },
         { path: ['prototype', 'x'], message: 'prototype ignored' },
         { path: ['constructor', 'y'], message: 'constructor ignored' },
         { path: ['items', -1, 'code'], message: 'negative index ignored' },
-        { path: ['items', '-1', 'code'], message: 'negative string index ignored' },
-        { path: ['items', '1.5', 'code'], message: 'float string segment ignored' },
         { path: ['items', 1.5, 'code'], message: 'non-integer index ignored' },
         { path: ['items', true], message: 'non-string/number ignored' },
         { path: 'not-an-array', message: 'bad shape ignored' },
@@ -160,6 +159,22 @@ describe('extractFieldErrors', () => {
     expect(Object.prototype.hasOwnProperty.call(fields, '__proto__')).toBe(false);
     expect(Object.prototype.hasOwnProperty.call(fields, 'prototype')).toBe(false);
     expect(Object.prototype.hasOwnProperty.call(fields, 'constructor')).toBe(false);
+  });
+
+  it('preserves numeric-looking strings and spaces in details.issues[].path', () => {
+    const t = i18next.getFixedT('vi');
+    const err = new ApiRequestError(400, 'VALIDATION_FAILED', 'Bad', {
+      issues: [
+        { path: ['items', '-1', 'code'] },
+        { path: ['items', '1.5', 'code'] },
+        { path: ['metadata', ' mã '] },
+      ],
+    });
+    expect(extractFieldErrors(t, err)).toEqual({
+      'items.-1.code': t('errors:VALIDATION_FAILED'),
+      'items.1.5.code': t('errors:VALIDATION_FAILED'),
+      'metadata. mã ': t('errors:VALIDATION_FAILED'),
+    });
   });
 
   it('accepts Unicode field names in both details.field string and details.issues[].path array', () => {
@@ -178,17 +193,27 @@ describe('extractFieldErrors', () => {
     });
   });
 
-  it('rejects negative index and invalid segments in details.field string', () => {
-    const t = i18next.getFixedT('en');
-    const negFieldErr = new ApiRequestError(400, 'VALIDATION_FAILED', 'Bad', {
-      field: 'items.-1.code',
-    });
-    expect(extractFieldErrors(t, negFieldErr)).toEqual({});
+  it.each(['metadata. mã ', 'items.0.code', 'metadata.-mã'])(
+    'preserves details.field %s',
+    (field) => {
+      const t = i18next.getFixedT('en');
+      const err = new ApiRequestError(400, 'VALIDATION_FAILED', 'Bad', { field });
+      expect(extractFieldErrors(t, err)).toEqual({ [field]: t('errors:VALIDATION_FAILED') });
+    },
+  );
 
-    const negOnlyErr = new ApiRequestError(400, 'VALIDATION_FAILED', 'Bad', {
-      field: '-1',
-    });
-    expect(extractFieldErrors(t, negOnlyErr)).toEqual({});
+  it.each([
+    'items.-1.code',
+    '-1',
+    'items.-1abc.code',
+    'items..code',
+    'items.__proto__.code',
+    'items.prototype.code',
+    'items.constructor.code',
+  ])('rejects invalid details.field %s', (field) => {
+    const t = i18next.getFixedT('en');
+    const err = new ApiRequestError(400, 'VALIDATION_FAILED', 'Bad', { field });
+    expect(extractFieldErrors(t, err)).toEqual({});
   });
 
   it('returns empty object for D45 without details.field and for non-API errors', () => {

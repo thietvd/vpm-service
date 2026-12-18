@@ -49,27 +49,20 @@ const FORBIDDEN_PATH_SEGMENTS: ReadonlySet<string> = new Set([
 ]);
 
 const NEGATIVE_INDEX_RE = /^-\d/;
-const DECIMAL_INDEX_RE = /^\d+\.\d+$/;
 
 function isSafeSegment(segment: string): boolean {
-  if (segment.length === 0 || segment !== segment.trim() || FORBIDDEN_PATH_SEGMENTS.has(segment)) {
-    return false;
-  }
-  if (NEGATIVE_INDEX_RE.test(segment) || DECIMAL_INDEX_RE.test(segment)) {
-    return false;
-  }
-  return true;
+  return segment.length > 0 && !FORBIDDEN_PATH_SEGMENTS.has(segment);
 }
 
 function normalizeStringFieldPath(raw: unknown): string | null {
-  if (typeof raw !== 'string' || raw.length === 0) {
+  if (typeof raw !== 'string') {
     return null;
   }
   const parts = raw.split('.');
-  if (parts.length === 0 || parts.some((part) => !isSafeSegment(part))) {
+  if (parts.some((part) => !isSafeSegment(part) || NEGATIVE_INDEX_RE.test(part))) {
     return null;
   }
-  return parts.join('.');
+  return raw;
 }
 
 function normalizeIssuePath(raw: unknown): string | null {

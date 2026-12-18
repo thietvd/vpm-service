@@ -45,13 +45,21 @@ async function expectUnobstructed(page: Page, locator: Locator): Promise<void> {
 async function expectPhotoPickerSamples(page: Page, photoCopy: typeof photoVi): Promise<void> {
   await expect(page.getByText(photoCopy.title)).toBeVisible();
   await expect(page.getByText(photoCopy.subtitle)).toBeVisible();
-  for (const key of PHOTO_SAMPLE_KEYS) {
+  const buttons = page.locator('[data-demo-photo]');
+  await expect(buttons).toHaveCount(PHOTO_SAMPLE_KEYS.length);
+  for (const [index, key] of PHOTO_SAMPLE_KEYS.entries()) {
     const meta = photoCopy.samples[key];
-    const btn = page.locator(`[data-demo-photo="${key}"]`);
+    const btn = buttons.nth(index);
     await expect(btn).toBeVisible();
+    await expect(btn).toHaveAttribute('data-demo-photo', key);
     await expect(btn).toHaveAttribute('aria-label', meta.label);
-    await expect(btn).toContainText(meta.label);
-    await expect(btn.locator('img')).toHaveAttribute('alt', meta.alt);
+    const label = btn.locator('.mantine-Text-root');
+    await expect(label).toBeVisible();
+    await expect(label).toHaveText(meta.label);
+    const img = btn.locator('img');
+    await expect(img).toBeVisible();
+    await expect(img).toHaveAttribute('src', `/mau/${key}.webp`);
+    await expect(img).toHaveAttribute('alt', meta.alt);
   }
 }
 
@@ -220,20 +228,27 @@ test.describe('Demo bilingual switching (vi <-> en)', () => {
       await expectNoOverflowAnywhere(page);
 
       // Last item of TicketHistory must not be covered by fixed bottom controls (elementFromPoint check)
-      const lastHistoryItem =
-        vp.width >= 768
-          ? page
-              .locator('[data-testid="ticket-history-desktop"] tbody tr')
-              .last()
-              .locator('td')
-              .first()
-          : page.locator('[data-testid="ticket-history-mobile"] .mantine-Card-root').last();
-      await expectUnobstructed(page, lastHistoryItem);
+      if (vp.width >= 768) {
+        const lastRow = page.getByTestId('ticket-history-desktop').locator('tbody tr').last();
+        await expect(lastRow).toBeVisible();
+        const cells = await lastRow.locator('td').all();
+        expect(cells.length).toBeGreaterThan(0);
+        for (const cell of cells) {
+          await expectUnobstructed(page, cell);
+        }
+      } else {
+        const lastCard = page
+          .getByTestId('ticket-history-mobile')
+          .locator('.mantine-Card-root')
+          .last();
+        await expectUnobstructed(page, lastCard);
+      }
 
       const takePhotoBtn = page.getByRole('button', { name: /Chụp ảnh|Take photo/ });
       await takePhotoBtn.scrollIntoViewIfNeeded();
-      // .vpm-touch-control enforces 48x48px on mobile (@media max-width: 47.99em in touch.css)
-      if (vp.width <= 390) {
+      // 48×48 touch targets apply to phone widths only (ung-dung-web.md A3, touch.css < 48em).
+      const isPhone = vp.width < 768;
+      if (isPhone) {
         await expectTouchTarget(takePhotoBtn, 48);
       }
       await takePhotoBtn.click();
@@ -241,11 +256,11 @@ test.describe('Demo bilingual switching (vi <-> en)', () => {
       await expectNoOverflowAnywhere(page);
 
       // Last sample photo in picker must not be obstructed (elementFromPoint check)
-      const lastPhoto = page.locator('[data-demo-photo="anh-4"]');
+      const lastPhoto = page.locator('[data-demo-photo]').last();
       await expectUnobstructed(page, lastPhoto);
 
-      const closeBtn = page.getByRole('button', { name: /Đóng|Close/ });
-      if (vp.width <= 390) {
+      const closeBtn = page.getByRole('dialog').getByRole('button', { name: /Đóng|Close/ });
+      if (isPhone) {
         await expectTouchTarget(closeBtn, 48);
       }
       await closeBtn.click();
