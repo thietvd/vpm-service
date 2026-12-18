@@ -24,14 +24,20 @@ Dùng lại khung [đợt 1.3](1-3-khung-web-ban-mau.md) và API [đợt 1.2](1-
 | K4 | `createHttp` là nơi duy nhất gọi fetch trong ứng dụng. Giữ `credentials: 'include'`. Lấy CSRF từ `user.csrf_token` khi đăng nhập, từ `MeDto.csrf_token` khi đọc lại phiên. Mọi yêu cầu ghi trừ login gửi `X-CSRF-Token`, kể cả multipart. Không tự gửi lại lệnh ghi khi gặp lỗi. Phân biệt 204, JSON, tệp Excel. |
 | K5 | Tách route theo giá trị lúc build `import.meta.env.VITE_MOCK_API === '1'`. Giữ hai điểm nhập động MSW ở `main.tsx`, `demo-bridge.tsx` và lệnh cấm nhập của 1.3 W4. Bản mẫu giữ menu, trang mặc định, `routes/samples.tsx`, ticket và KTV. Bản thường chỉ đăng ký các màn ở bảng dưới. Không gọi dashboard, thư, báo cáo, API M5 hay `/__mock` khi chạy thật. |
 | K6 | Dùng `me.permissions` cho menu, route, nút và truy vấn phụ. Dùng `me.stations.all` hoặc `ids` đã mở rộng, giữ riêng trạm gán trực tiếp trong `UserDto.station_ids`. Không suy quyền từ tên vai trò. Kiểm cả tài khoản kiêm nhiệm và vai trò tự tạo. Máy chủ kiểm lại từng yêu cầu, kể cả khi gọi thẳng bằng id. |
-| K7 | Khóa truy vấn gồm người xem, tài nguyên, id, bộ lọc và trang nếu có. Truyền `signal` qua client. Khi đọc lại `/me` thấy đổi phiên, mất quyền hoặc thu hẹp trạm, hủy truy vấn cũ, xóa dữ liệu không còn được thấy và đóng biểu mẫu liên quan. Chống phản hồi cũ đến trễ, kể cả cùng id người dùng. Ghi xong làm mới cả danh sách, chi tiết, lựa chọn liên quan và nhật ký. |
+| K7 | Dùng khóa và quy tắc làm mới bên dưới. Truyền `signal` qua client. Task 5 quản lý thay đổi phiên, quyền và trạm tập trung qua `scopeSeq`. Mọi màn bỏ phản hồi cũ, kể cả khi cùng id người dùng. |
 | K8 | Dùng `Page<T>` cho người dùng, nhật ký, khách hàng, liên hệ khách hàng, thiết bị, lịch sử ticket và nhật ký máy. Gửi `page` từ 1, `page_size` mặc định 50, tối đa 200. Hiện đúng `total`. Đổi lọc về trang 1. Tra cứu tham chiếu phải tìm được cả trang sau. Danh sách nhỏ trả mảng như controller. Không tự thêm phân trang vào hợp đồng mảng. |
 | K9 | Trường gửi theo schema đầu vào, tách khỏi DTO đọc. Giữ `false`, `0`, `null` và trường bỏ qua đúng nghĩa. Thời điểm hiện `dd/MM/yyyy HH:mm` theo `+07:00`. Ngày thuần giữ `YYYY-MM-DD` khi gửi, không đổi ngày qua UTC. Mã nghiệp vụ giữ nguyên khi truyền. |
 | K10 | Hai bộ chữ `i18n/{vi,en}/<khu-vực>.json`. Dịch lỗi theo `code`, mã lạ dùng `errors:UNKNOWN`. Dùng đường dẫn trường đã kiểm để đặt lỗi dưới ô. Không in `message`, JSON lỗi, token hay nội dung trường bí mật. Không đưa mật khẩu, BIOS vào Query cache, kể cả biến và kết quả mutation. Giữ trong bộ nhớ cục bộ tối thiểu, xóa khi đóng, đổi bản ghi hay kết thúc phiên. |
 
+### Khóa truy vấn và làm mới dữ liệu (K7)
+
+- Bản thật dùng `[nhóm, tênHàmĐọc, userId, ...thamSố]`, nối id cha, id bản ghi rồi query gồm cả trang nếu có. Giữ `query ?? null` của các hook list. Chỉ bật khi có phiên hợp lệ, đã đổi mật khẩu và đủ quyền. Không đưa token vào khóa. Sau ghi thành công dùng `queryClient.invalidateQueries({ queryKey: [nhóm] })` theo tiền tố, kể cả nhật ký `['audit']`. Không ghép các nhóm vào một khóa. Kiểm cả truy vấn đang mở và lần trở lại màn đã lưu cache.
+- Giữ nguyên bốn nhánh `['org', 'listStations']`, `['org', 'listCandidates']`, `['org', 'listUsers']`, `['org', 'listCatalog']` trong `queries/org.ts`. Chi tiết người dùng dùng `['org', 'getUser', userId, id]`. Các nhóm còn lại là `customers`, `sla`, `equipment`, `audit`, `preferences`, `teams`, `roles`, `settings`. Tất cả truy vấn EQ-01 và EQ-02 dùng chung `equipment`, kể cả tra nhanh, chi tiết, module, liên hệ, ticket và nhật ký máy. Tên bộ tệp `equipment-detail` không phải khóa cache.
+- Khi đổi `scopeSeq`, dựng lại cây màn được bảo vệ và đóng cả hộp thoại, ngăn kéo, xóa dữ liệu tạm. Hủy công việc đang chờ, bỏ qua kết quả đọc hoặc ghi từ phạm vi cũ trước khi cập nhật cache, mở hộp thoại hay điều hướng. Không tự gửi lại lệnh ghi. Mỗi task kiểm bằng cache có sẵn và phản hồi đến muộn, dùng đúng tiền tố của bên đọc kể cả khi bên đọc được giao sau.
+
 ### Bảng route bản thường
 
-Giữ các đường dẫn đã có. Trang con dùng id nguyên dương. Cột `nav` ghi khóa tiêu đề ở cả hai ngôn ngữ. Menu trái dùng cùng khóa, xếp theo `order` tăng dần sau khi lọc quyền. Dấu – là màn không có mục riêng trên menu. Các thao tác bên trong còn kiểm theo task.
+Giữ các đường dẫn đã có. Trang con dùng id nguyên dương 32-bit theo Task 5. Cột `nav` ghi khóa tiêu đề ở cả hai ngôn ngữ. Menu trái dùng cùng khóa, xếp theo `order` tăng dần sau khi lọc quyền. Dấu – là màn không có mục riêng trên menu. Các thao tác bên trong còn kiểm theo task.
 
 | Màn | Đường dẫn web | Quyền | `nav` | `order` | Task |
 |---|---|---|---|---|---|
@@ -122,11 +128,11 @@ ALTER TABLE "user_session"
 ```
 
 - Ghi tác động buộc đăng nhập lại, cách nâng cấp và hoàn tác trong PR. Không phục hồi phiên đã thu hồi. Không suy loại từ log, IP hay user-agent.
-- Tách đọc header khỏi `actorFrom`. Controller login truyền cùng giá trị K3 cho nhật ký đăng nhập và `SessionService.create` trong giao dịch hiện có. `validate` trả `AuthSessionContext.clientType`, guard đặt `req.authSession`. `actorFrom` và `callerFrom` dùng loại phiên. Thiếu ngữ cảnh phiên trên đường cần đăng nhập thì từ chối. Giữ nguồn `SYSTEM` và `EMAIL`.
+- Trong `request-context.ts` xuất `type ClientType = 'WEB' | 'APP'` và `loginClientType(req: RequestWithActor): ClientType` theo K3. Chỉ controller login gọi hàm này, thu hẹp `LoginRequestMeta.source` thành `ClientType`. Dùng cùng `meta.source` cho audit và `SessionService.create(userId: number, ip: string | null, userAgent: string | null, clientType: ClientType, tx: Db = this.db)`. Sửa cả các lời gọi trực tiếp trong kiểm thử. `validate` đọc cột mới, trả `AuthSessionContext.clientType: ClientType`, guard đặt `req.authSession`. `actorFrom` và `callerFrom` dùng loại phiên. Thiếu ngữ cảnh phiên trên đường cần đăng nhập thì từ chối. Giữ nguồn `SYSTEM` và `EMAIL`.
 - M3 đã dùng `caller.actor.source`. Trong `AuditController.list`, trả 401 `UNAUTHENTICATED` nếu thiếu `req.user` hoặc `req.authSession`. Chỉ cho thấy giá khi có `equipment.view_sensitive` và phiên WEB, kể cả ADMIN. Không thay bộ lọc trạm. Không cần thêm loại client vào `MeDto`.
 - Trong SELECT SQL tham số hóa, chỉ thêm nhánh che khi `!canManageUser` và `entity = 'user' AND field = 'username'`. Kiểm riêng mẫu email trên `old_value` ở `oldValueSelect` và `new_value` ở `newValueSelect`. Giữ điều kiện che `email`, `phone` hiện có. Dùng mẫu nhận diện email đang có ở `apps/api/src/common/mask-pii.ts` làm căn cứ, kiểm tương thích PostgreSQL. Giữ giao dịch đọc và `whereClause` chung.
 
-**Bẫy** Các ca cũ đặt `app` trên yêu cầu nghiệp vụ. Cho `createAndLoginUser` trong `apps/api/test/helpers/rbac.ts` nhận loại client tùy chọn. Chuyển khâu dựng phiên sang login APP, giữ toàn bộ kiểm tra cũ. Ca WEB gửi `app` và APP gửi `web` phải cùng đỏ trên cách đọc header cũ. Không in cookie, mật khẩu hay thân phản hồi khi kiểm thất bại (#86). Dùng chung một điều kiện nhận diện cho hai vế sẽ che cả tên thường. Không sửa tên tài khoản ở API khác, không sửa dữ liệu ghi, không đổi `filters_json`.
+**Bẫy** Các ca cũ đặt `app` trên yêu cầu nghiệp vụ. Trong `apps/api/test/helpers/rbac.ts` mở rộng chữ ký thành `createAndLoginUser(db: Db, server: Server, opts: InsertTestUserOptions & { roleCodes?: string[]; stationIds?: number[]; clientType?: 'WEB' | 'APP' }): Promise<LoggedInTestUser>`. Chỉ khi có `opts.clientType` mới đặt `X-VPM-Client` tương ứng trên POST login, mặc định bỏ header (WEB). Chuyển khâu dựng phiên sang login APP, giữ toàn bộ kiểm tra cũ. Ca WEB gửi `app` và APP gửi `web` phải cùng đỏ trên cách đọc header cũ. Không in cookie, mật khẩu hay thân phản hồi khi kiểm thất bại (#86). Dùng chung một điều kiện nhận diện cho hai vế sẽ che cả tên thường. Không sửa tên tài khoản ở API khác, không sửa dữ liệu ghi, không đổi `filters_json`.
 
 **Kiểm tra xong** Chạy riêng `pnpm --filter @vpm/api test m1/session-migration.test.ts m1/audit.e2e.test.ts m1/auth.e2e.test.ts m3/sensitive.e2e.test.ts`, sau đó chạy A và kiểm job `api-postgres`. Soát cả SQL mới.
 
@@ -148,14 +154,17 @@ ALTER TABLE "user_session"
 
 **Làm**
 
-| Hàm cũ giữ tên | Kiểu mới lấy từ `@vpm/shared` |
-|---|---|
-| `listCustomers`, `listBranches` | `Partial<ListCustomersQuery>` → `Page<CustomerDto>`, theo id khách hàng → `BranchDto[]` |
-| `listEquipment` | `Partial<ListEquipmentQuery>` → `Page<EquipmentListItemDto>`. Truyền đủ bộ lọc Task 12 |
-| `listSlaLevels` | `SlaLevelDto[]`, hai nhánh cam kết đều có thể null |
+| Hàm xuất từ `@vpm/api-client` | Hook xuất từ `queries/{customers,equipment,sla}.ts` | Dữ liệu `T` từ `@vpm/shared` |
+|---|---|---|
+| `listCustomers(http, query?: Partial<ListCustomersQuery>, signal?)` | `useListCustomers(query?: Partial<ListCustomersQuery>, enabled?)` | `Page<CustomerDto>` |
+| `listBranches(http, customerId: number, signal?)` | `useListBranches(customerId: number \| null \| undefined, enabled?)` | `BranchDto[]` |
+| `listEquipment(http, query?: Partial<ListEquipmentQuery>, signal?)` | `useListEquipment(query?: Partial<ListEquipmentQuery>, enabled?)` | `Page<EquipmentListItemDto>`, đủ bộ lọc Task 12 |
+| `listSlaLevels(http, signal?)` | `useListSlaLevels(enabled?)` | `SlaLevelDto[]`, hai nhánh cam kết đều có thể null |
+
+Ở đây và các task sau, `http: Http`, `signal?: AbortSignal`, `enabled?: boolean` mặc định true. Hàm HTTP trả `Promise<T>`, hook đọc trả `UseQueryResult<T, Error>` của TanStack Query. Giữ named export và khóa K7 khi mở rộng tệp. Theo thứ tự bảng trên, giữ nguyên `['customers', 'listCustomers', userId, query ?? null]`, `['customers', 'listBranches', userId, customerId ?? null]`, `['equipment', 'listEquipment', userId, query ?? null]`, `['sla', 'listSlaLevels', userId]`. `useListBranches` chỉ chạy khi có id hợp lệ. Task 8, 11 gọi trực tiếp các hook này. Màn thật truyền `enabled` theo Q4, giữ hành vi bản mẫu.
 
 - Đổi cả query schema trong handler sang shared. Dựng đủ DTO và thời điểm từ `seeded_at`. Đổi nơi đọc tên phẳng sang `customer.name`, `station.name`, `branch?.name`, `branch?.address`. Khi tạo bản sao ticket mẫu, giữ tên trường của ticket và kiểm giá trị có thể null trước khi chuyển. Tăng `MOCK_DB_VERSION` khi đổi cấu trúc lưu.
-- Chỉ giữ `signature_stage` nội bộ trong `mock/db` cho luồng ticket mẫu M5. Handler khách hàng dựng đúng các trường DTO. Trong `pages/samples/CustomersPage.tsx` thay cột “Kiểu ký” bằng `level`, thay khóa `samples:customers.columns.signatureStage` bằng `samples:customers.columns.level` và kiểm cả trường hợp trống.
+- Chỉ giữ `signature_stage` nội bộ trong `mock/db` cho luồng ticket mẫu M5. Handler khách hàng dựng đúng các trường DTO. Trong `pages/samples/CustomersPage.tsx` thay cột “Kiểu ký” bằng `level`, thay khóa `samples:customers.columns.signatureStage` bằng `samples:customers.columns.level` cho cả ADMIN lẫn COORD. Dùng `samples:customers.levels.VIP`, `samples:customers.levels.MEDIUM`, `samples:customers.levels.NORMAL` theo `CUSTOMER_LEVELS`, null dùng `ticket:emptyValue`. Kiểm đủ ba giá trị và null. PR gộp sau giữa Task 2 và 3 đồng bộ cả tiêu đề và ba nhãn vi/en.
 
 **Bẫy** Không ép kiểu để giấu thiếu trường. Không đổi quy tắc ticket hay thêm giá vào dữ liệu mẫu.
 
@@ -170,10 +179,17 @@ ALTER TABLE "user_session"
 **Kiểm thử viết trước**
 
 - So cây khóa, số lượng biến nội suy và chuỗi không rỗng giữa hai bộ, kể cả tệp mẫu riêng. Kiểm trực tiếp JSON để fallback vi không che khóa thiếu. Xóa thử một khóa en hoặc đổi tên biến phải đỏ.
-- Duyệt `API_ERROR_CODES`, mọi mảng `M1_*_ERROR_CODES`, M2, M3, lỗi và cảnh báo Excel trong `packages/shared/src/api.ts` ở cả hai ngôn ngữ. Thử 422 D45, `AUDIT_RANGE_INVALID`, `PASSWORD_POLICY`, 429 có và không có `details.reason='LOCK_TIMEOUT'`, mã lạ, lỗi mạng và lỗi có dữ liệu nhạy cảm giả trong message.
+- Duyệt `API_ERROR_CODES`, mọi mảng `M1_*_ERROR_CODES`, M2, M3, lỗi và cảnh báo Excel trong `packages/shared/src/api.ts` ở cả hai ngôn ngữ. Thử 422 D45, `AUDIT_RANGE_INVALID`, `PASSWORD_POLICY`, 429 có và không có `details.reason='LOCK_TIMEOUT'`, mã lạ, lỗi mạng và lỗi có dữ liệu nhạy cảm giả trong message. Kiểm riêng `details.field`, `issues` có chỉ số mảng, đường dẫn lạ, lý do mật khẩu lạ, cảnh báo và `EQUIPMENT_HAS_ERRORS` không có cột.
 - Đổi ngôn ngữ khi đang hiện lỗi, nhãn thay ngay. Kiểm `TicketHistory` cả bảng và thẻ với `LEFT`, `RIGHT`, null. Trong `mock/ui/PhotoSource.test.tsx` tự đăng ký bundle `demo` vi/en cho i18n của kiểm thử, kiểm bản dịch và nhãn ảnh khi đổi ngôn ngữ. Playwright chuyển vi → en ở `/dang-nhap`, kiểm lỗi đăng nhập sai, đăng nhập KTV, mở lịch sử và bộ chọn ảnh ở `/viec-cua-toi/:id`. Đăng xuất về `/dang-nhap` rồi chuyển lại vi và kiểm nhãn.
 
-**Làm** Nạp hai glob riêng theo namespace, mặc định và dự phòng vi. Cung cấp hàm dịch theo mã cho `ErrorState`, biểu mẫu và lỗi từng dòng. Dùng `coord:towers.LEFT` và `coord:towers.RIGHT` cho lịch sử. Dịch nhãn, tiêu đề tab, trợ năng và gợi ý. Chỉ đăng ký hai bundle `demo` trong `mock/browser.ts` khi chạy mẫu. `PhotoSource.tsx` chọn `photo.vi.json` hoặc `photo.en.json` theo `i18n.language`, kể cả tiêu đề, nhãn và alt. Đặt bộ chọn ngôn ngữ ở trang đăng nhập. Giữ lựa chọn trong tab khi chạy demo. Task 5 gắn lựa chọn vào phiên thật.
+**Làm** Nạp hai glob riêng theo namespace, mặc định và dự phòng vi. Dùng `coord:towers.LEFT` và `coord:towers.RIGHT` cho lịch sử. Dịch nhãn, tiêu đề tab, trợ năng và gợi ý. Chỉ đăng ký hai bundle `demo` trong `mock/browser.ts` khi chạy mẫu. `PhotoSource.tsx` chọn `photo.vi.json` hoặc `photo.en.json` theo `i18n.language`, kể cả tiêu đề, nhãn và alt. Đặt bộ chọn ngôn ngữ ở trang đăng nhập. Giữ lựa chọn trong tab khi chạy demo. Task 5 gắn lựa chọn vào phiên thật.
+
+**Hợp đồng cho Task 5–14** Dùng named export. Trong `i18n/api-error.ts`, `t` có kiểu `TFunction` từ i18next. Dịch lại khi render, giữ mã và dữ kiện cần thiết thay vì lưu chuỗi đã dịch.
+
+- `translateApiError(t: TFunction, error: unknown): string` đọc `ApiRequestError`. Tạo `errors:<code>` cho các mảng mã ở trên, giữ khóa demo cũ. Với 429 `RATE_LIMITED`, dùng `errors:LOCK_TIMEOUT` khi `details.reason === 'LOCK_TIMEOUT'`, còn lại `errors:RATE_LIMITED`. Với `PASSWORD_POLICY` dùng `errors:passwordPolicy.<reason>` cho từng `PASSWORD_POLICY_REASONS`, còn lại `errors:PASSWORD_POLICY`. Lỗi mạng dùng `errors:NETWORK`, mã lạ dùng `errors:UNKNOWN`. Giữ `ErrorState({ error, onRetry }: ErrorStateProps)` dùng cùng hàm.
+- `extractFieldErrors(t: TFunction, error: unknown): Record<string, string>` lấy `details.field` dạng chuỗi và từng `details.issues[].path` dạng mảng tên trường hoặc chỉ số không âm, nối bằng dấu chấm. Bỏ đường dẫn rỗng, sai kiểu hoặc chứa `__proto__`, `prototype`, `constructor`. Mỗi đường dẫn lấy lỗi đầu tiên, dịch theo mã lỗi ngoài. Biểu mẫu chỉ gắn vào trường của chính nó, vẫn báo lỗi chung nếu không khớp. D45 không có `details.field`, Task 8 gắn `ADMIN_REQUIRES_ALL_STATIONS` vào `all_stations` theo mã.
+- `translateImportIssue(t: TFunction, item: Pick<ImportErrorItem, 'row' | 'column' | 'code'>): string` nhận cả `ImportWarningItem`. Dịch mã đã biết như trên, dùng `errors:importCell` với `{{row}}, {{column}}, {{reason}}` hoặc `errors:importRow` chỉ có `{{row}}, {{reason}}` nếu `column === null`. Không dùng `message` hoặc nội suy dữ liệu ô.
+- `components/LanguagePicker.tsx` xuất `LanguagePicker` và `LanguagePickerProps` gồm `value?: UserLocale`, `onChange?: (locale: UserLocale) => void`. Có callback thì chuyển giá trị cho biểu mẫu, chỉ áp locale tài khoản sau khi lưu thành công. Khi dùng độc lập lấy ngôn ngữ từ i18next, đổi ngay và nhớ trong `sessionStorage` khóa `vpm.locale` (chỉ `USER_LOCALES`). Dùng `auth:language.label`, `auth:language.vi`, `auth:language.en` ở cả hai nơi.
 
 **Bẫy** Không dùng thông báo tiếng Anh từ API làm bản dịch. Không dịch mã khi gửi. Không đưa khóa có tên tài khoản mẫu vào glob thường.
 
@@ -188,16 +204,29 @@ ALTER TABLE "user_session"
 **Kiểm thử viết trước**
 
 1. Mở bản thường, đi qua proxy tới `GET /api/v1/health`, kiểm JSON có `db='ok'`. `GET /me` chưa đăng nhập trả 401. Đăng nhập qua HTTP cùng ngữ cảnh trình duyệt, tải lại đọc đúng người. Ghi sai Origin, thiếu hoặc sai CSRF → 403. Ghi hợp lệ → đọc lại thấy thay đổi. Chạy khi thiếu proxy phải đỏ.
-2. Bản thường không có controller MSW trong trình duyệt, nút tài khoản mẫu hay yêu cầu `/__mock`. Hai ca liên tiếp trong cùng spec dùng cùng preview và API, ca sau không thấy dữ liệu hay phiên ca trước, vẫn có đủ dữ liệu mặc định. Kiểm cổng proxy không đổi khi chuyển sang cấu hình riêng cho ca 429. Không dựa vào thứ tự tệp, không dùng `page.route` trả dữ liệu cho ca nghiệm thu.
+2. Bản thường không có controller MSW trong trình duyệt, nút tài khoản mẫu hay yêu cầu `/__mock`. Hai ca liên tiếp trong cùng spec dùng cùng preview, tiến trình API và cổng, ca sau không thấy dữ liệu hay phiên ca trước, vẫn có đủ dữ liệu mặc định. Kiểm cổng proxy không đổi khi chuyển sang cấu hình riêng cho ca 429. Không dựa vào thứ tự tệp, không dùng `page.route` trả dữ liệu cho ca nghiệm thu. Đổi dữ liệu seed và tạo dòng audit có dấu nhận biết ở ca đầu. Ca sau đối chiếu seed, kiểm không có dấu đó và cookie cũ trả 401. Kiểm thêm một ca chạy độc lập. Phân biệt log do chính bước tạo ADMIN và đăng nhập sinh ra.
 3. Tạo trang kiểm có hộp thoại tràn ngang nhưng tài liệu gốc không tràn. Hàm đo mới phải bắt được (#61). Kiểm vùng chạm sau khi mở xong, giữ sai số làm tròn 0,01px của helper cũ.
 
 **Làm**
 
 - Giữ `e2e` cho demo ở cổng 4173, loại thư mục `e2e/real/` khỏi lượt đó. Trong `apps/web/package.json`, script `e2e:real` tự chạy `pnpm --filter @vpm/shared build && pnpm --filter @vpm/email-parser build` trước `pnpm --filter @vpm/api exec tsc -p tsconfig.web-test.json`, rồi `pnpm --filter @vpm/web build` và cuối cùng `playwright test --config playwright.real.config.ts`. Nối bằng `&&`, chuyển đối số chọn spec cho Playwright. Chỉ thu `e2e/real/*.spec.ts`. Không chạy đồng thời hai build cùng `dist/`.
 - `apps/api/tsconfig.web-test.json` kế thừa `tsconfig.build.json`, đặt `rootDir: "."`, `outDir: "dist/web-test"`, gồm `src` và `test/helpers/web-server.ts` cùng các phụ thuộc. Chạy `node dist/web-test/test/helpers/web-server.js` từ gốc gói API. Chọn `apps/api/dist/web-test` vì ESLint và Prettier đã bỏ qua `dist/`, tách khỏi `dist/main.js` và `findApiPackageRoot()` vẫn tìm được gốc API từ `dist/web-test/src/config` trong năm lượt.
-- Đặt `workers: 1`. Fixture cấp worker khởi động `vite preview` **một lần** ở cổng web riêng (ví dụ 4174), chuyển tiếp `/api` đến cổng loopback cố định của worker. Không dùng lại tiến trình lạ. Truyền `APP_ORIGIN` đúng K2. Thêm tùy chọn cổng cho `createTestApp` trong `apps/api/test/helpers/test-app.ts`, mặc định vẫn là 0 trên `127.0.0.1` cho các bộ cũ.
-- Dùng chung một NestApplication và PGlite trong bộ nhớ đã chạy migration thật cho các ca thường trong cùng tệp spec. Đóng cả hai cuối tệp. Chỉ dựng lại `createTestApp` trong tệp khi đổi môi trường, như bật `LOGIN_RATE_LIMIT_PER_MIN` riêng cho ca 429 rồi trả về mặc định 0. Đóng app trước khi dùng lại cùng cổng, giữ preview đến cuối worker. Không đọc `.env`, không truyền `TEST_DATABASE_URL`, `DATABASE_URL` hay `PGLITE_DIR`.
-- Trước mỗi ca, helper trong `apps/api/test/helpers/web-server.ts` làm sạch bảng dữ liệu kiểm thử, khôi phục đúng dữ liệu gốc sau migration (kể cả quyền, danh mục, SLA và lịch), tạo lại ADMIN bằng `createAdminUser` trong tiến trình kiểm thử. Truyền thông tin tạm trong bộ nhớ qua IPC, đổi mật khẩu qua API khi ca cần phiên thường. Dựng dữ liệu riêng cho từng ca qua API. Không thêm route chuẩn bị dữ liệu vào máy chủ. Cung cấp helper đăng nhập, gọi thẳng API kèm CSRF và kiểm bố cục cho task sau.
+- Đặt `workers: 1`. Fixture cấp worker khởi động một `vite preview` ở cổng web riêng và một tiến trình Node `web-server.js` qua IPC. Dùng cố định `http://127.0.0.1:4174` cho web và `127.0.0.1:4175` cho API trong lượt này. Dùng `--strictPort`, không dùng lại tiến trình lạ. Đặt `baseURL` của Playwright trùng origin web. Trong `vite.config.ts` dùng `process.env.VPM_API_TARGET` cho `server.proxy` và `preview.proxy` tại `/api`, mặc định `http://127.0.0.1:3000` khi phát triển bản thường. Fixture truyền `VPM_API_TARGET=http://127.0.0.1:4175` cho preview thật. Tắt proxy ở mode demo, thêm `--mode demo` cho lệnh preview của `playwright.config.ts`. Truyền `APP_ORIGIN` đúng K2. Đóng cả hai cuối worker, kể cả khi lỗi. Không đọc `.env`, không truyền `TEST_DATABASE_URL`, `DATABASE_URL`, `PGLITE_DIR` hay `MIGRATIONS_DIR`.
+- Trong `web-server.ts`, khởi động một `basePglite = new PGlite()`, đợi `waitReady`, dùng `drizzle(basePglite, { schema })` với `src/db/schema.ts` và `migrate` của `drizzle-orm/pglite/migrator` với `migrationsFolder: defaultMigrationsDir()` như `src/db/client.ts`. Sau migration, trước tạo ADMIN, kiểm `audit_log` rỗng, giữ `const baseDump = await basePglite.dumpDataDir('none')` trong bộ nhớ và đóng bản mẫu trong `finally`. `apps/api/package.json` khai `^0.6.3`, lockfile chốt 0.6.3. Kiểu trả `Promise<File | Blob>` khớp tùy chọn `loadDataDir?: Blob | File`. Bản chụp có đủ seed 0004, 0006, 0009, 0011 và trigger 0001. Giữ nguyên trigger, không dùng `DELETE` hoặc `TRUNCATE` trên `audit_log`, không chép SQL seed.
+- Thêm `port?: number` và `testDb?: TestDb` vào `CreateTestAppOptions` ở `test-app.ts`. Dùng `options?.testDb ?? await createTestDb()`, giữ `.overrideProvider(DB_HANDLE).useValue(fakeHandle)` hiện có. `DbModule` tạo `DB` từ `handle.db` khi khởi tạo Nest. Dựng lại Nest trong cùng tiến trình cho mỗi ca để gắn đúng DB và có `LoginRateLimiter` mới, không cần `Proxy`. Giữ mặc định cổng 0, loopback và cách đóng của bộ cũ.
+- Fixture tự động cấp test gửi `reset` qua IPC trước mỗi ca. Xử lý tuần tự, đợi `TestApp.close()` cũ nếu còn, mở `new PGlite({ loadDataDir: baseDump })`, đợi `waitReady`, bọc Drizzle như trên thành `TestDb` có `close` đóng đúng client. Gọi `createTestApp({ port: 4175, testDb, env: { APP_ORIGIN: webOrigin, LOGIN_RATE_LIMIT_PER_MIN: '0' } })`, không chạy lại migration. Dùng `createAdminUser(testApp.db, testApp.app.get(AuditService), { username, fullName })` rồi mới trả `ready` kèm `username, tempPassword` qua IPC.
+- Dọn context và đợi yêu cầu kết thúc trước khi đóng app rồi DB đúng một lần trong teardown, kể cả lỗi khởi tạo. Mỗi ca tốn thêm thời gian nạp bản chụp và khởi tạo Nest, tiết kiệm thời gian chạy lại migration và khởi động tiến trình. Ghi thời gian thực tế trên CI, không giả định số ms.
+- Dựng dữ liệu còn lại qua API. Không thêm route chuẩn bị dữ liệu. `e2e/real/fixture.ts` xuất `test` mở rộng từ Playwright, `expect`, kiểu `RealSession = { context: BrowserContext; me: MeDto }` và các fixture dưới đây. Mỗi spec nhập `{ test, expect }` từ `./fixture`. Chỉ dùng dữ liệu trong bộ nhớ, không ghi `storageState`.
+
+| Fixture Task 4 | Hợp đồng |
+|---|---|
+| `adminCredentials: LoginInput` | Đổi tên `tempPassword` thành `password` từ `ready`, chưa login, dùng cho UI buộc đổi ở Task 5. Không dùng cùng `adminSession` khi cần giữ mật khẩu tạm. |
+| `adminSession: RealSession` | Chỉ khởi tạo khi được yêu cầu. Đăng nhập ADMIN trong `context` của `page`, đổi mật khẩu tự sinh qua POST, GET /me xác nhận `must_change_password=false` và lấy `me` mới. |
+| `apiCall(session: RealSession, method: HttpMethod, path: string, options?: ApiCallOptions): Promise<APIResponse>` | Dùng `session.context.request.fetch` qua web với đường dẫn tương đối bắt đầu bằng `/` sau `/api/v1`. Chỉ nhận đường dẫn nội bộ. Lệnh ghi gửi Origin của web, trừ login còn gửi CSRF từ `session.me.csrf_token`. Trả nguyên phản hồi kể cả 4xx, 204 và tệp. |
+| `setLoginRateLimit(limit: number): Promise<void>` | Gửi IPC `setLoginRateLimit`, đợi xác nhận sau khi đặt `testApp.app.get<Env>(ENV).loginRateLimitPerMin`. Gọi trước login trong ca 429, giữ nguyên cổng. `LoginRateLimiter.consume` đọc giá trị này mỗi lần. Ca kế tiếp mặc định 0. |
+
+Xuất `ApiCallOptions` gồm `data?`, `multipart?` theo tùy chọn `APIRequestContext.fetch` của Playwright (chỉ truyền một), `origin?: string | null`, `csrf?: string | null`. Chuỗi ghi đè, null bỏ header để kiểm trường hợp thiếu header. Dùng `HttpMethod` từ `@vpm/api-client`. Trong `e2e/helpers.ts` xuất `expectNoOverflowInPageAndDialogs(page: Page): Promise<void>` đo cả trang, thẻ và phần nội dung từng dialog/drawer đang mở, giữ `expectNoHorizontalScroll` và `expectTouchTarget` cho demo.
+
 - Job `web` đặt `timeout-minutes: 25`, giữ các bước hiện tại và chạy `pnpm --filter @vpm/web e2e:real` sau demo. Hướng dẫn dev, biến môi trường, hai lệnh e2e và cách lấy ảnh trong README.
 
 **Bẫy** Tắt trace, video, ảnh tự động trên bộ thật. Không đính cookie, mật khẩu, body lỗi vào assertion hay output tiến trình con. Không bỏ kiểm Origin, không dùng đường dẫn mock để seed.
@@ -210,7 +239,7 @@ ALTER TABLE "user_session"
 
 **Tệp được sửa**
 
-- `client/{endpoints/auth.ts,endpoints/me.ts,index.ts}`, `packages/api-client/test/{http,auth}.test.ts`.
+- `client/{http.ts,endpoints/auth.ts,endpoints/me.ts,index.ts}`, `packages/api-client/test/{http,auth}.test.ts`.
 - `router.tsx`, `routes/{account.tsx,auth.tsx,route-access.ts,route-access.test.ts,management.tsx}`, `layout/{nav-items.ts,NavMenu.tsx,AppLayout.tsx,KtvLayout.tsx}`, `session/{landing.ts,safe-next.ts,safe-next.test.ts,SessionProvider.tsx,SessionProvider.test.tsx,useSession.ts}`.
 - `pages/{LoginPage,AccountPage,AccountPage.test,PasswordForm}.tsx`, `queries/auth.ts`, `i18n/{vi,en}/{auth,nav,common}.json`, `test/build-no-mock.test.ts`, `e2e/real/{auth,route}.spec.ts`, `e2e/real/fixture.ts`.
 
@@ -224,16 +253,28 @@ ALTER TABLE "user_session"
 | Đổi thành công ở một trong hai phiên độc lập | 204 rồi GET /me có cờ false. Phiên hiện tại dùng tiếp được. Phiên khác nhận 401. Mật khẩu cũ không đăng nhập được |
 | Sửa hồ sơ, đổi locale, tải lại | Dữ liệu, ngôn ngữ và tiêu đề tab đúng. Không gửi lại roles, stations hay token trong body |
 | Hai yêu cầu 401 cùng lúc, 401 cũ tới sau đăng nhập mới, đổi người ở tab khác, Back | Chuyển một lần khi hết phiên, bỏ phản hồi cũ, không hiện dữ liệu người trước. Đăng xuất chủ động không giữ `next` |
+| 403 hiện tại, 403 cũ, 403 CSRF và hai lỗi quyền đồng thời | Chỉ làm mới phiên cho lỗi quyền hoặc buộc đổi mật khẩu còn hiệu lực, gộp yêu cầu đồng thời. Không lặp GET /me hay tự ghi lại |
+| Cùng id, lần lượt đổi quyền, `stations.all`, `stations.ids`, `must_change_password` qua `refreshSession` và `replaceSession` | Gieo cache `org` và truy vấn chậm. Kiểm tăng `scopeSeq`, hủy trước khi xóa, đóng hộp thoại và không thấy dữ liệu cũ. Đảo thứ tự cùng tập quyền/trạm hoặc chỉ đổi locale thì giữ phạm vi |
 | URL ngoài origin, đường dẫn của demo, id sai, route thiếu quyền | Không chuyển ra ngoài hay gọi API demo. Tách trang không tồn tại và không có quyền. Vai trò tự tạo vẫn vào đúng mục được cấp |
+
+Kiểm riêng hai mẫu `:id` với `0`, `01`, `abc`, `-1`, `1.5`, `2147483648` và hai biên hợp lệ. Dùng mảng route giả ở Task 5, kiểm URL thật ở Task 10, 13 và 15. Sai id vào `NotFoundPage`, không gọi API chi tiết. `/thiet-bi/nhap` luôn được xét như đường dẫn tĩnh khi đã đăng ký.
 
 **Làm**
 
-- Dùng lại `login` với `LoginInput` → `{ user: MeDto }`, `getMe` → `MeDto`, `logout` → 204. Giữ `authProbe` cho login và dò phiên. Giữ `BroadcastChannel` và kiểm lại phiên khi trở lại tab. Cung cấp hàm đọc lại `/me` sau thay đổi quyền hoặc trạm và khi nhận 403 `FORBIDDEN`. Không lặp vô hạn nếu vẫn thiếu quyền. Không gọi song song hai nguồn quản lý phiên. Dùng bộ chọn ngôn ngữ trước đăng nhập, sau đăng nhập thật theo `me.locale`. Lưu lựa chọn tài khoản bằng `PUT /me` với `UpdateMeInput` gồm `full_name,email,phone,locale`. Dùng `MeDto` trả về để cập nhật phiên.
-- Thêm hàm gọi `POST /auth/password` với `ChangePasswordInput` gồm `current_password,new_password`. Ô xác nhận chỉ kiểm trên web. Xử lý `must_change_password` trước khi dựng layout và trước `next`, kể cả khi khôi phục phiên. Nếu nhận 403 `PASSWORD_CHANGE_REQUIRED` thì đọc lại phiên, không phát lại lệnh ghi. Đổi xong chỉ mở quyền sau khi đọc lại `/me` thành công. Giữ guard Origin → phiên → CSRF → cờ mật khẩu → quyền của máy chủ.
+- Dùng lại `login` với `LoginInput` → `{ user: MeDto }`, `getMe` → `MeDto`, `logout` → 204. Giữ `authProbe` cho login và dò phiên. Giữ `BroadcastChannel` và kiểm lại phiên khi trở lại tab. Cung cấp hàm đọc lại `/me` sau thay đổi quyền hoặc trạm và khi nhận 403 `FORBIDDEN`. Không lặp vô hạn nếu vẫn thiếu quyền. Không gọi song song hai nguồn quản lý phiên. Dùng bộ chọn ngôn ngữ trước đăng nhập, sau đăng nhập thật theo `me.locale`. Lưu lựa chọn tài khoản bằng `PUT /me` với `UpdateMeInput` gồm `full_name,email,phone,locale`. Gọi `replaceSession` với `MeDto` trả về nếu phiên vẫn còn hiệu lực.
+- Xuất `updateMe(http: Http, input: UpdateMeInput): Promise<MeDto>` từ `client/endpoints/me.ts` và `changePassword(http: Http, input: ChangePasswordInput): Promise<void>` từ `client/endpoints/auth.ts`, xuất lại cả hai qua `client/index.ts`. Dùng `LanguagePicker` độc lập lúc login, có `value, onChange` ở hồ sơ. Dùng `translateApiError`, `extractFieldErrors` của Task 3. Không dùng `useLogin` lưu mật khẩu trong mutation hay `useMe` làm nguồn phiên thứ hai.
+- Mở rộng `SessionContextValue` trả bởi `useSession()` với `refreshSession: () => Promise<MeDto | null>` và `scopeSeq: number` khởi đầu 0. Dùng chung cơ chế `revalidate` và kiểm thế hệ hiện có. Trả DTO đã áp dụng, null nếu hết phiên hoặc kết quả đã lỗi thời, reject khi lỗi mạng hoặc máy chủ để màn báo tải lại. Sau ghi thay đổi quyền/trạm, phải đọc kết quả của GET bắt đầu sau lệnh ghi. Không dùng kết quả dò cũ.
+- Khi nhận `MeDto` từ login, đọc lại hoặc `replaceSession`, so với phiên trước. Đổi người, đổi phiên (kể cả cùng id nhưng đổi `csrf_token`), đổi tập `permissions`, `stations.all`, tập `stations.ids` hoặc `must_change_password` đều làm mất hiệu lực phạm vi cũ. Che màn ngay, vô hiệu phản hồi cũ, `await queryClient.cancelQueries()`, kiểm lại thế hệ, `queryClient.clear()`, tăng `scopeSeq` và áp phiên mới trước khi hiện lại. Dùng `key={scopeSeq}` trên cây giao diện được bảo vệ. Thu dọn tương tự khi kết thúc phiên. Giữ `replaceSession: (me: MeDto) => void` cho demo, chuyển việc bất đồng bộ qua cùng thủ tục nội bộ, xử lý lỗi trong provider.
+- Thêm `Http.onForbidden(cb: (error: ApiRequestError) => void): () => void` trong `client/http.ts` theo mẫu `onUnauthorized`. Chỉ báo 403 `FORBIDDEN` hoặc `PASSWORD_CHANGE_REQUIRED` thuộc thế hệ hiện tại, bỏ qua `authProbe`, vẫn trả lỗi cho màn. `SessionProvider` đăng ký một lần, gộp các lần đọc lại đồng thời. 403 CSRF xử lý tại màn.
+- Tạo trước `common:missingPermission` có biến `{{permission}}` cho Q4, dùng cùng `common:retry`, `common:clearFilters`, `common:close` trong các task sau.
+- Dùng `changePassword` gọi `POST /auth/password` với `ChangePasswordInput` gồm `current_password,new_password`. Ô xác nhận chỉ kiểm trên web. Xử lý `must_change_password` trước khi dựng layout và trước `next`, kể cả khi khôi phục phiên. Nếu nhận 403 `PASSWORD_CHANGE_REQUIRED` thì đọc lại phiên, không phát lại lệnh ghi. Đổi xong chỉ mở quyền sau khi đọc lại `/me` thành công. Giữ guard Origin → phiên → CSRF → cờ mật khẩu → quyền của máy chủ.
 - Bản thật dùng `/tai-khoan` làm đích an toàn cho `/` và khi thiếu `next` hợp lệ. Sau đăng nhập chỉ đi `next` đã qua `safeNext`, lọc query và kiểm quyền. Dùng `AppLayout` cho quản trị. Giữ cách vào trang theo vai trò và hồ sơ chỉ xem của demo. Không thêm PUT hồ sơ vào MSW.
-- Tạo `routes/management.tsx` thu các tệp `routes/management/*.tsx` bằng `import.meta.glob`. Mỗi tệp xuất mặc định một **mảng** `readonly ManagementRoute[]`, mỗi phần tử có `path`, `component`, `titleKey`, `access` và `nav?: { order: number; labelKey: string; icon: NavItem['icon'] }`. `access` nhận `permission` hoặc `anyOfPermissions` (AD-01 cho vào nếu có ít nhất một trong `user.manage`, `role.manage`, mỗi thẻ vẫn kiểm riêng).
-- Ghép các phần tử thành một danh sách, dùng cùng danh sách cho router, menu, `isKnownRoute`, `canEnter`. Chỉ đăng ký route có component. Ghép hai route AUTH của Task 5 với các route quản trị. Dùng khóa và thứ tự ở bảng route, bỏ `nav` khi không có `order`. Tạo trước đủ khóa `nav.json` vi/en. Kiểm bằng mảng mẫu có hai route, đảo thứ tự tệp, thử từng quyền AD-01 và `customer.view` cho CU-01. Giữ các ca route 1.3 cho demo.
-- Mở rộng fixture Task 4 cho ca mật khẩu tạm, hai phiên và tài khoản theo quyền. Cho các task sau dùng lại helper, không sửa chung fixture.
+- `routes/management.tsx` xuất kiểu `ManagementRoute` gồm `path: string`, `component: ComponentType` không cần props, `titleKey: string`, `access: { permission: Permission } | { anyOfPermissions: readonly Permission[] }`, `nav?: { order: number; labelKey: string; icon: NavItem['icon'] }`. Mỗi `routes/management/*.tsx` xuất mặc định một mảng `readonly ManagementRoute[]`. Thu bằng `import.meta.glob` với `eager: true`, `import: 'default'`. Xuất `managementRoutes: readonly ManagementRoute[]` đã ghép cho router và Task 15. Giữ `authRoutes`, `accountRoutes` riêng. AD-01 dùng `anyOfPermissions` với `user.manage`, `role.manage`, mỗi thẻ kiểm riêng. Bổ sung kiểu và phép kiểm tương ứng vào `NavItem` và `hasRouteAccess`.
+- Dùng cùng danh sách cho router, menu, `isKnownRoute`, `canEnter`. Chỉ đăng ký route có component. Ghép hai route AUTH của Task 5 với các route quản trị. Dùng khóa và thứ tự ở bảng route, bỏ `nav` khi không có `order`. Tạo trước đủ khóa `nav.json` vi/en. Kiểm bằng mảng mẫu có hai route, đảo thứ tự tệp, thử từng quyền AD-01 và `customer.view` cho CU-01. Giữ các ca route 1.3 cho demo.
+- Dùng cùng một bộ khớp cho `isKnownRoute(path: string)` và `canEnter(path: string, me: MeDto)`, ưu tiên route tĩnh, kiểm toàn bộ pathname. Đoạn `:id` phải khớp `/^[1-9]\d*$/`, sau đổi sang số thỏa `Number.isSafeInteger` và `1..2147483647` như `idParamSchema` tại `apps/api/src/db/pg-utils.ts`. Kiểm trước khi dựng component và khi duyệt `next`. Bản thật chỉ giữ pathname hợp lệ cho `next`.
+- Trong `e2e/real/fixture.ts` giữ nguyên Task 4, thêm fixture `loginSession(context: BrowserContext, input: LoginInput, clientType?: 'WEB' | 'APP'): Promise<RealSession>`. Chỉ gửi header K3 ở login, giữ cờ đổi mật khẩu. Dùng hai `browser.newContext()` riêng với cùng thông tin đăng nhập để kiểm hai phiên, đóng sau ca.
+- Thêm fixture `loginWithPermissions(options: LoginOptions): Promise<RealSession>`. Xuất `LoginOptions` gồm `permissions: readonly Permission[]`, `stationIds?: readonly number[]`, `allStations?: boolean`, `context?: BrowserContext`, `clientType?: 'WEB' | 'APP'`. Dùng ADMIN đã đổi mật khẩu tạo vai trò riêng đúng tập quyền qua POST /roles và tài khoản nội bộ qua POST /users. Không truyền trạm thì mặc định tất cả, có danh sách trạm thì mặc định `all_stations=false`. Tuân thủ `createUserSchema`. Đăng nhập vào context riêng được truyền hoặc context mới do fixture đóng, đều đặt `baseURL` theo Task 4, đổi mật khẩu, đọc lại `me`. Dùng `session.context.newPage()` cho đúng người. Kiểm ADMIN và người hạn quyền không chia sẻ cookie.
+- Với vai trò có sẵn như COORD, dùng `apiCall` tạo người có `role_codes` rồi `loginSession`. Task 6–15 dùng nguyên các tên trên, chỉ Task 14 thêm helper Excel.
 
 **Bẫy** 204 không có JSON. Không mở hồ sơ đầy đủ trong lúc buộc đổi. Khi CSRF sai, báo tải lại. Không biến mọi 403 thành hết phiên. Không đưa mật khẩu tạm vào cache, kể cả qua hook đăng nhập. Không để nhánh thật kích hoạt request M5.
 
@@ -251,7 +292,7 @@ ALTER TABLE "user_session"
 | Hook và giao diện | `queries/<k>.ts`, `routes/management/<k>.tsx`, `pages/<k>/*.tsx` gồm cả `*.test.tsx`, `i18n/{vi,en}/<k>.json` |
 | Playwright | `e2e/real/<k>.spec.ts` và dữ liệu dựng riêng ở `e2e/real/<k>.fixture.ts` nếu cần |
 
-Giữ các hàm list sẵn có. Với `customers`, `sla`, `equipment` thì mở rộng tệp đã có của Task 2. Mỗi task kiểm URL, query, body bằng Vitest, kiểm quyền bằng cả màn hình và gọi thẳng API có phiên hợp lệ, kiểm kết quả sau tải lại bằng Playwright. Mỗi danh sách dùng bộ cột và lọc của Task 6 theo Q5. Mọi task có ảnh theo quy ước chung.
+Giữ các hàm list sẵn có. Với `customers`, `sla`, `equipment` thì mở rộng tệp đã có của Task 2. Mỗi task kiểm URL, query, body bằng Vitest, kiểm quyền bằng cả màn hình và gọi thẳng API có phiên hợp lệ, kiểm kết quả sau tải lại bằng Playwright. Mỗi danh sách dùng bộ cột và lọc của Task 6 theo Q5. Mọi task có ảnh theo quy ước chung. Mọi hàm HTTP và hàm dựng query dùng chéo đều là named export từ tệp endpoint và `client/index.ts`. Hook, component, kiểu props xuất theo tên từ tệp quy định. Chỉ mảng route dùng default export theo Task 5. Dùng `http` từ `api/http.ts`, `useSession` từ `session/useSession.ts` và `expectNoOverflowInPageAndDialogs` của Task 4.
 
 **Tham chiếu theo Q4** Kiểm `me.permissions` trước khi bật truy vấn, kể cả tìm kiếm, phân trang và tải trước. `GET /roles` cần `role.manage`, `/teams` cần `team.view` hoặc `team.manage`, `/teams/candidates` cần `team.manage`, `/customers`, chi nhánh và liên hệ cần `customer.view`, `/sla/levels` cần `sla.manage`. Giữ ngoại lệ hiện có của API cho `GET /catalog/:group` (đã đăng nhập) và `GET /stations` (người nội bộ trong phạm vi trạm). Khi thiếu quyền, kiểm không phát GET, ô chọn bị khóa, thông báo vi/en nêu đúng quyền cần cấp và lưu trường khác không làm mất giá trị đang có. Không tự gán null, mảng rỗng hoặc giá trị thay thế.
 
@@ -266,14 +307,45 @@ Giữ các hàm list sẵn có. Với `customers`, `sla`, `equipment` thì mở 
 1. Dựng máy ở trạm con, máy ngoài trạm, ba thực thể `equipment`, `equipment_module`, `equipment_contact` và một dòng khách hàng. Với COORD đối chiếu tổng và từng trang với API, cả khi lọc thẳng `entity_id`. Chuyển máy sang trạm khác, tải lại, toàn bộ lịch sử đi theo trạm mới. Không trạm chỉ còn thực thể khác. ADMIN thấy toàn bộ. Giữ ca API #83 cho máy đã mất và id sai dạng.
 2. Mặc định 30 ngày lịch gồm hôm nay, từng biên đơn, đúng 366 ngày, 367 ngày, ngược biên và qua nửa đêm +07. Hai ca sai khoảng → 422 `AUDIT_RANGE_INVALID` tại `to`. Ngày không tồn tại → 400 nếu gửi thẳng. Kiểm thứ tự khi trùng thời điểm.
 3. Giữ phân biệt null với `***`. Đối chiếu hai vế `username` dạng email với Task 1 khi có và thiếu `user.manage`. Không lộ giá, cấu hình hoặc thông tin người dùng bị che. Không gọi `/users` dưới quyền COORD. ENG gọi thẳng `/audit` → 403.
-4. Hai người và hai mã màn có cấu hình khác nhau. Lưu, tải lại, đặt lại, thiếu cấu hình, cấu hình cũ chứa khóa lạ hay cột vừa mất quyền. Không hồi sinh cột cấm. Bộ lọc thao tác hiện tại ưu tiên hơn mặc định.
+4. Hai người và hai mã màn có cấu hình khác nhau. Lưu, tải lại, đặt lại, thiếu cấu hình, cấu hình cũ chứa khóa lạ hay cột vừa mất quyền. Không hồi sinh cột cấm. Bộ lọc thao tác hiện tại ưu tiên hơn mặc định. Thử hai bảng cùng màn lưu lần lượt rồi đặt lại một bảng, kiểm thân PUT vẫn giữ cột hợp lệ của bảng kia. Mô phỏng mất quyền một thẻ. Kiểm `AuditTable` với dữ liệu truyền vào mà không gọi GET. Kiểm `useListView` với hai mục lịch sử khác nhau, Back và sau khi xóa cache.
 5. Viết ca đỏ cho thao tác lưu có khóa ngoài danh sách trắng, ví dụ `{ entity: 'user', q: 'mau' }`. Bắt PUT và đòi `filters_json` chỉ có `entity`. Bỏ kiểm danh sách trắng ở giao diện phải làm ca này đỏ. Thử thêm khóa lạ, ID, ngày, mã tự gõ ở khóa hợp lệ, chuỗi thay boolean, dữ liệu cũ và cờ `false` hợp lệ.
 
 **Làm**
 
-- `GET /audit` nhận `Partial<ListAuditQuery>` gồm `entity,entity_id,user_id,from,to,page,page_size`, trả `Page<AuditLogDto>`. `entity_id` là chuỗi. Dùng `listAuditQuerySchema` và `resolveAuditDateRange`. Hiện ai (`user_id` có thể null), thời điểm, nguồn, thực thể, id, trường, cũ, mới. Giữ `at DESC, id DESC` và `total` của máy chủ. Chỉ đọc. Xuất `AuditTable` dùng lại cho EQ-02.
-- `GET /me/preferences?screen_code=AD-05` → `UserPreferenceDto` chưa lưu có hai giá trị null. `PUT /me/preferences` dùng `UpsertPreferenceInput` gồm `screen_code,columns_json,filters_json`, tối đa 100 cột và 10 KB cho lọc. Hook nhận mã màn, danh sách cột được phép và bộ kiểm lọc. Chỉ lưu khi người dùng chọn. Màn nhiều bảng giữ lựa chọn cột của bảng khác trong `columns_json`. Không lưu số trang hoặc tự thêm khóa con vào `filters_json`.
+- `GET /audit` nhận `Partial<ListAuditQuery>` gồm `entity,entity_id,user_id,from,to,page,page_size`, trả `Page<AuditLogDto>`. `entity_id` là chuỗi. Dùng `listAuditQuerySchema` và `resolveAuditDateRange`. Hiện ai (`user_id` có thể null), thời điểm, nguồn, thực thể, id, trường, cũ, mới. Giữ `at DESC, id DESC` và `total` của máy chủ. Chỉ đọc. Xuất `listAudit(http: Http, query?: Partial<ListAuditQuery>, signal?: AbortSignal): Promise<Page<AuditLogDto>>`. `queries/audit.ts` dùng `['audit', 'listAudit', userId, query ?? null]`.
+- `client/endpoints/me.ts` xuất `getPreference(http: Http, query: PreferenceQuery, signal?: AbortSignal): Promise<UserPreferenceDto>` cho `GET /me/preferences?screen_code=AD-05` và `upsertPreference(http: Http, input: UpsertPreferenceInput): Promise<UserPreferenceDto>` cho `PUT /me/preferences`. Chưa lưu thì `columns_json` và `filters_json` đều null. PUT luôn gửi đủ `screen_code, columns_json, filters_json`. Kiểm `upsertPreferenceSchema` sau ghép, tối đa 100 cột, 100 ký tự mỗi tên và 10 KB cho lọc.
 - **Danh sách trắng Q5 tại giao diện** Chỉ nhận cờ boolean `active`, `locked`, `has_sla`, `has_modules` và mã liệt kê `role`, `equipment_status`, `service_status`, `equipment_type`, `equipment_line`, `entity`. Khi đọc cấu hình và trước PUT, chỉ lấy phần giao với bộ lọc của màn. Kiểm kiểu và mã thuộc tập lựa chọn hợp lệ, kể cả khi API nhận chuỗi tùy ý. Giữ `false`. Không lưu ô tìm tự do (`q`, `serial_no`, `terminal_no`, `contract_no`), bất kỳ ID nào (gồm `entity_id`, `user_id`, `customer_id`, `branch_id`, `station_id`, `sla_level_id`) hay khoảng ngày (`from`, `to`). AD-05 chỉ lưu `entity` chọn từ danh sách.
+
+**Hợp đồng Task 6 cho các màn sau**
+
+- `queries/preferences.ts` xuất `useListPreferences({ screenCode, tableKey, allowedColumns, allowedFilters }: ListPreferenceOptions): ListPreferenceState` và các kiểu dưới đây. Dùng một khóa `['preferences', 'getPreference', userId, screenCode]` cho toàn màn, kể cả khi có nhiều bảng. Khi PUT, lấy DTO mới nhất trong cache, thay riêng phần bảng đang lưu, giữ phần hợp lệ của các bảng còn lại. Khóa lưu theo màn khi đang ghi, cập nhật cache bằng DTO trả về. Không ghi khi GET chưa xong hoặc lỗi, nguồn mã chưa tải xong hoặc chưa có thao tác lưu/đặt lại.
+
+```ts
+type ListFilters = Record<string, string | boolean>
+type ListPreferenceOptions = {
+  screenCode: string
+  tableKey?: string
+  allowedColumns: readonly string[]
+  allowedFilters: Readonly<Record<string, 'boolean' | readonly string[]>>
+}
+type ListPreferenceState = {
+  columns: readonly string[]
+  filters: ListFilters
+  isPending: boolean
+  isSaving: boolean
+  error: unknown
+  retry: () => void
+  save: (columns: readonly string[], filters: Record<string, unknown>) => Promise<void>
+  reset: () => Promise<void>
+}
+```
+
+- Màn một bảng bỏ `tableKey`, dùng tên cột trần. Với nhiều bảng, `allowedColumns` là danh sách **toàn màn** sau kiểm quyền, có tiền tố `<tableKey>.<col>` như `users.username`. `columns_json` lưu đúng dạng này. Hook trả `columns` và nhận `save` bằng tên trần của bảng đang thao tác.
+- Dùng `users`, `roles` cho AD-01, `branches`, `contacts` cho CU-02, `calendars`, `holidays` cho SLA-02, `contacts`, `modules`, `tickets`, `log` cho các bảng tương ứng ở EQ-02. Không ghép hậu tố vào `screen_code` vì `SCREEN_CODE_RE` chỉ nhận `^[A-Z]+-\d{2}$`. Bảng chưa lưu hoặc hết cột hợp lệ hiện tất cả cột được phép. Đặt lại trả về các cột được phép và lọc mặc định rỗng của bảng đó.
+- `allowedFilters` liệt kê quy tắc **toàn màn** theo Q5. Chỉ AD-01 bảng `users` sở hữu `locked,role`, bảng `roles` không thay hai khóa này. CU-01 có `active`, AD-05 có `entity`, EQ-01 có sáu khóa Task 12. Ví dụ CU-01 truyền `{ active: 'boolean' }`. Màn không có bộ lọc thuộc Q5 truyền `{}`. Không thêm tiền tố vào `filters_json`. `filters` là mặc định đã lọc, chỉ dùng khởi tạo nếu chưa có thao tác hoặc trạng thái Back.
+- `components/ListPreferences.tsx` xuất `ListPreferences` với `ListPreferencesProps` gồm `state: ListPreferenceState`, `options: readonly { value: string; label: string }[]` (tên cột trần, nhãn đã dịch), `filters: Record<string, unknown>` đang áp dụng, `onReset: () => void` để màn xóa lọc và về trang 1 sau reset thành công. Chọn cột trong bản nháp, lưu qua `state.save`, đặt lại qua `state.reset`. Task 6 tạo `preferences:columns`, `preferences:save`, `preferences:reset`.
+- `components/AuditTable.tsx` xuất `AuditTable` với `AuditTableProps` gồm `data: Page<AuditLogDto>`, `page: number`, `pageSize: number`, `onPageChange: (page: number) => void`, `columns: readonly string[]`. Xuất `AUDIT_COLUMNS` theo thứ tự `at,user_id,source,entity,entity_id,field,old_value,new_value`. Nhãn `audit:columns.<tên cột>`, `audit:empty` và `ticket:emptyValue` cho null. Component chỉ hiển thị dữ liệu, tổng và phân trang. Màn cha quản lý tải, lỗi, bộ lọc và quyền. EQ-02 truyền trang từ `/equipment/:id/log`, không cần `audit.view`.
+- Cho CU-01 và EQ-01, `queries/preferences.ts` xuất `useListView<T>(screenCode: 'CU-01' | 'EQ-01'): { restored: T | undefined; remember: (view: T) => void }`. Dùng khóa của mục lịch sử React Router (`useLocation().key` từ `history.state.key` hoặc `default` ở mục đầu) làm tham chiếu. Giữ `{ page, page_size, ...bộ lọc đang áp dụng }` **chỉ trong bộ nhớ tab** dưới `['preferences', 'view', userId, scopeSeq, screenCode, location.key]`, giữ đến hết phiên (`gcTime: Infinity` cho riêng nhánh này). Chỉ gọi `remember` sau khi đã khởi tạo theo mặc định hoặc `restored` và mỗi lần áp dụng trang/lọc mới, khôi phục ngay trước truy vấn đầu khi Back. Không ghi nội dung tìm kiếm vào history, URL, `next`, storage hay PUT. `queryClient.clear()` theo K7 xóa cả bản nhớ này. Tải mới hoặc đổi phạm vi chỉ dùng mặc định Q5.
 
 **Bẫy** Không suy trạm từ giá trị cũ/mới. Không lọc lại sau phân trang. Không dựng bộ lọc trạm không có ở API. Không áp khoảng mặc định AD-05 lên nhật ký máy. Không render HTML trong nhật ký. `PreferencesService.upsert` ghi JSON vào nhật ký, không sao chép toàn bộ query vào cấu hình.
 
@@ -293,9 +365,9 @@ Giữ các hàm list sẵn có. Với `customers`, `sla`, `equipment` thì mở 
 
 **Làm**
 
-- `GET /stations` → `StationDto[]`. Đọc theo Q4. Đặt hàm ghi và hook ghi trong hai tệp `stations.ts`. Dựng cây theo `parent_id`, giữ nút có cha ngoài danh sách. `POST /stations`, `PUT /stations/:id` theo `CreateStationInput`, `UpdateStationInput`. Loại `OPT` hoặc `BRANCH`. Chỉ quản lý trạm được ghi. Làm mới phạm vi sau đổi cây.
-- `GET /teams?station_id=…` → `TeamDto[]` kèm `members`. `GET /teams/candidates?station_id=…` → `TeamCandidateDto[]`. Chọn trưởng trong ứng viên có `TEAM_LEAD`. Không dùng `/users` cho COORD. Khóa chọn nếu thiếu quyền hoặc ngoài phạm vi.
-- `POST /teams` gửi `station_id,name,lead_user_id,active`. `PUT /teams/:id` gửi `name,lead_user_id,active,member_ids` (đủ danh sách, tối đa 500). Thêm thành viên sau khi tạo. Hiện rõ nếu chỉ bước tạo thành công. Làm mới dữ liệu nhóm, ứng viên và người dùng.
+- `GET /stations` → `StationDto[]`. Đọc theo Q4. Đặt hàm ghi và hook ghi trong hai tệp `stations.ts`. Dựng cây theo `parent_id`, giữ nút có cha ngoài danh sách. `POST /stations`, `PUT /stations/:id` theo `CreateStationInput`, `UpdateStationInput`. Loại `OPT` hoặc `BRANCH`. Chỉ quản lý trạm được ghi. Sau ghi trạm, `await refreshSession()` trước khi tải lại. Làm mới `['org', 'listStations']`, `['org', 'listCandidates']`, `['org', 'listUsers']`, `['org', 'getUser']`, `teams`, `equipment`, `sla` theo K7.
+- `GET /teams?station_id=…` → `TeamDto[]` kèm `members`. `GET /teams/candidates?station_id=…` → `TeamCandidateDto[]`. Chọn trưởng trong ứng viên có `TEAM_LEAD`. Không dùng `/users` cho COORD. Khóa chọn nếu thiếu quyền hoặc ngoài phạm vi. Xuất `listTeams(http: Http, query?: Partial<ListTeamsQuery>, signal?: AbortSignal): Promise<TeamDto[]>` và `useListTeams(query?: Partial<ListTeamsQuery>, enabled?: boolean): UseQueryResult<TeamDto[], Error>` ở `queries/teams.ts` cho Task 8. Khóa `['teams', 'listTeams', userId, query ?? null]`, kiểm Q4 cả khi `enabled` mặc định true.
+- `POST /teams` gửi `station_id,name,lead_user_id,active`. `PUT /teams/:id` gửi `name,lead_user_id,active,member_ids` (đủ danh sách, tối đa 500). Thêm thành viên sau khi tạo. Hiện rõ nếu chỉ bước tạo thành công. Làm mới `teams`, `['org', 'listCandidates']`, `['org', 'listUsers']`, `['org', 'getUser']` và đọc lại phiên nếu thay đổi nhóm của mình.
 
 **Bẫy** `team_id` của thành viên khác `lead_user_id`. Không gửi danh sách rỗng do chưa tải xong. Không in nguyên id ngoài phạm vi từ details. #53 mục 1, 12 về đổi cha còn mở, không tự sửa quy tắc máy chủ.
 
@@ -305,7 +377,7 @@ Giữ các hàm list sẵn có. Với `customers`, `sla`, `equipment` thì mở 
 
 **Phức tạp.** FR-M1-02, 12, 13, D36–D38, D43, D45. Sau 7 để dùng lại danh sách nhóm. Áp dụng Q4, Q5.
 
-**Tệp được sửa** Bộ `users`. Dùng lại truy vấn người dùng, trạm, nhóm, khách hàng và chi nhánh. Chọn khách hàng qua hook Task 2, không đợi Task 10.
+**Tệp được sửa** Bộ `users`. Dùng lại truy vấn người dùng, trạm, nhóm, khách hàng và chi nhánh. Chọn khách hàng qua hook Task 2, không đợi Task 10. Dùng `useListUsers`, `useListStations` từ `queries/org.ts`, `useListTeams` Task 7, `useListCustomers`, `useListBranches` Task 2.
 
 **Kiểm thử viết trước**
 
@@ -320,6 +392,7 @@ Giữ các hàm list sẵn có. Với `customers`, `sla`, `equipment` thì mở 
 - Thẻ `user.manage` dùng `GET /users` (`q,role,station_id,locked` và trang) → `Page<UserDto>`. Đọc `GET /users/:id` trước sửa. `POST /users` → `CreateUserResponse` gồm `user,temp_password`. `PUT /users/:id` → `UserDto`. `POST /users/:id/reset-password` gửi `{}` → `ResetPasswordResponse` có `temp_password`. Xác nhận trước khi cấp lại.
 - Dùng `CreateUserInput`, `UpdateUserInput`. Đọc `roles`, ghi `role_codes`. Tên đăng nhập chỉ tạo, `locked` chỉ sửa. Không gửi `branch_ids` cho người nội bộ, kể cả mảng rỗng. Với `CUSTOMER_SIGNER` dùng riêng vai trò này, bắt buộc `customer_id`, không gán trạm. Giải thích rõ không chọn chi nhánh nghĩa là toàn khách hàng.
 - Thẻ `role.manage` dùng `GET /roles` → `RoleDto[]`, `POST /roles`, `PUT /roles/:id`. Tên `name_vi,name_en`, bộ quyền từ `PERMISSIONS`. Mã không đổi. ADMIN chỉ đọc, CUSTOMER_SIGNER chỉ sửa tên với quyền rỗng. Xử lý `ROLE_PROTECTED`, `ROLE_NOT_FOUND`, 409 trùng tên đăng nhập và 429 chờ khóa. Kiểm nhật ký đổi quyền.
+- Sau ghi người dùng hoặc vai trò có thể ảnh hưởng phiên hiện tại, `await refreshSession()`. Làm mới `['org', 'listUsers']`, `['org', 'getUser']`, `['org', 'listCandidates']`, `teams`, `roles` và `audit`. Khi tự cấp lại mật khẩu giữ kết quả theo bẫy dưới đây. Dùng `['roles', 'listRoles', userId]` cho GET vai trò.
 
 **Bẫy** D45 với mảng trạm rỗng có thể bị schema trả 400 trước khi tới kiểm 422. Không lấy quyền gán từ `ROLE_CODES` cố định. Không lưu bí mật trong mutation. Khi tự cấp lại mật khẩu, tránh để truy vấn nền 401 làm mất kết quả trước khi người dùng nhận.
 
@@ -338,8 +411,8 @@ Giữ các hàm list sẵn có. Với `customers`, `sla`, `equipment` thì mở 
 
 **Làm**
 
-- `GET /catalog/:group?include_inactive=true` → `CatalogItemDto[]`. `PUT /catalog/:group` nhận `UpsertCatalogInput` với `items` tối đa 500, mỗi dòng có `code,parent_code,label_vi,label_en,sort,active`. Dựa vào `CATALOG_GROUPS` cho phép thêm. `EQUIPMENT_TYPE.parent_code` trỏ `EQUIPMENT_LINE`. Không xóa mã. Làm mới cả nhãn và lọc thiết bị.
-- `GET /settings` và `PUT /settings` trả `SystemSettingsResponse` gồm `value,default` từng khóa. Gửi `SystemSettingsPatch` chỉ gồm khóa đổi, đúng đơn vị theo `SYSTEM_SETTINGS`. Múi giờ chỉ đọc. Hiện ngưỡng bấm dồn, trễ offline, lưu thư và bốn khóa xác thực. Không thêm khóa thông báo chưa có.
+- `GET /catalog/:group?include_inactive=true` → `CatalogItemDto[]`. `PUT /catalog/:group` nhận `UpsertCatalogInput` với `items` tối đa 500, mỗi dòng có `code,parent_code,label_vi,label_en,sort,active`. Dựa vào `CATALOG_GROUPS` cho phép thêm. `EQUIPMENT_TYPE.parent_code` trỏ `EQUIPMENT_LINE`. Không xóa mã. Dùng `useListCatalog(group, query, enabled)` hiện có. Làm mới `['org', 'listCatalog']` cho mọi biến thể gồm cả mã ngừng và `['equipment']` cho nhãn, lọc và chi tiết thiết bị.
+- `GET /settings` và `PUT /settings` trả `SystemSettingsResponse` gồm `value,default` từng khóa. Gửi `SystemSettingsPatch` chỉ gồm khóa đổi, đúng đơn vị theo `SYSTEM_SETTINGS`. Múi giờ chỉ đọc. Hiện ngưỡng bấm dồn, trễ offline, lưu thư và bốn khóa xác thực. Không thêm khóa thông báo chưa có. Khóa `['settings', 'getSettings', userId]`, sau PUT làm mới `settings` và `audit`.
 
 **Bẫy** Đọc danh mục được không đồng nghĩa được sửa. Giữ nguyên dấu chấm trong khóa `auth.*`. Không lồng JSON theo dấu chấm. Không mặc định ghi đè ngưỡng từ web.
 
@@ -353,9 +426,10 @@ Giữ các hàm list sẵn có. Với `customers`, `sla`, `equipment` thì mở 
 
 **Kiểm thử viết trước**
 
-1. Tạo pháp nhân có tên với khoảng trắng và nháy đơn thừa. Tải lại thấy tên đã chuẩn hóa. Tìm, lọc hoạt động, phân trang, mở theo id rồi Back giữ trang. Đổi tên, địa chỉ, email, mức và trạng thái. Thiếu tên hoặc địa chỉ → lỗi tại ô. Q5 chỉ lưu `active`, bỏ `q` của khách hàng và liên hệ.
+1. Tạo pháp nhân có tên với khoảng trắng và nháy đơn thừa. Tải lại thấy tên đã chuẩn hóa. Tìm, lọc hoạt động, phân trang, mở theo id rồi Back giữ cả trang và lọc. Kiểm URL sạch và đổi phiên không khôi phục lượt tìm cũ. Đổi tên, địa chỉ, email, mức và trạng thái. Thiếu tên hoặc địa chỉ → lỗi tại ô. Q5 chỉ lưu `active`, bỏ `q` của khách hàng và liên hệ.
 2. Tạo chi nhánh không loại, chọn loại rồi xóa về null. Kiểm biên tọa độ, kể cả 0. Tìm liên hệ theo tên và số, thêm, sửa, chuyển trang. Không dùng liên hệ khác khách hàng. COORD mở CU-01 chỉ xem, vào CU-02 thêm và sửa liên hệ, không có nút ghi khách hàng hoặc chi nhánh, không thấy hay tải cấu hình. Gọi thẳng GET và PUT cấu hình với phiên và CSRF hợp lệ → 403. Kiểm cả vai trò thiếu `customer.view` không tải danh sách tham chiếu theo Q4.
 3. ADMIN đọc cấu hình mặc định, sửa To/Cc, bật tắt từng sự kiện, thêm hai kiểu quy tắc D10 rồi tải lại. Kiểm email sai, sự kiện lạ, pattern trống, trường ngoài schema. COORD xem nhật ký cấu hình chỉ thấy `***`. Chuyển người hoặc chuyển id trong lúc đang tải không lộ cấu hình trước.
+4. Kiểm riêng `CustomerPicker` với khách hàng ở trang 2, nhãn dự phòng khi đổi trang và khi thiếu quyền, đổi id, xóa lọc, ô bắt buộc và không gọi GET khi bị khóa.
 
 **Làm**
 
@@ -368,7 +442,9 @@ Giữ các hàm list sẵn có. Với `customers`, `sla`, `equipment` thì mở 
 | `GET/PUT /customers/:id/config` | Cả hai cần `customer.manage`. Đọc `CustomerConfigDto`, gửi `UpdateCustomerConfigInput`. Thiếu quyền thì không dựng thẻ cấu hình hoặc phát yêu cầu |
 
 - Cấu hình hiện tại có `is_default` chỉ đọc. Ghi đủ `bank_notify_config` gồm `to,cc` tối đa 20 địa chỉ mỗi danh sách, `events` đủ bảy cờ theo `BANK_NOTIFY_EVENTS`, và `d10_review_rules` tối đa 50 dòng `{ match, pattern }` với `prefix` hoặc `contains`. Không tự đặt mặc định, không gửi thư.
-- Cập nhật lại danh sách liên hệ ở máy sau khi sửa. Việc gắn liên hệ vào máy ở Task 13.
+- CU-01 dùng `useListView<Partial<ListCustomersQuery>>('CU-01')` theo Task 6. Mở chi tiết bằng cách thêm mục lịch sử mới. Sau ghi khách hàng, chi nhánh hoặc liên hệ làm mới `customers`, `equipment` và `audit` để cả chi tiết và liên hệ máy ở Task 13 đọc lại.
+- `client/endpoints/customers.ts` xuất `listContacts(http: Http, customerId: number, query?: Partial<ListContactsQuery>, signal?: AbortSignal): Promise<Page<ContactDto>>`. `queries/customers.ts` xuất `useListContacts(customerId: number | null, query?: Partial<ListContactsQuery>, enabled?: boolean): UseQueryResult<Page<ContactDto>, Error>`. Khóa `['customers', 'listContacts', userId, customerId, query ?? null]`. Chỉ bật khi có id hợp lệ và `customer.view`. Task 13 dùng để tìm liên hệ theo khách hàng, tách khỏi GET liên hệ đã gắn vào máy.
+- `components/CustomerPicker.tsx` xuất `CustomerPicker` và `CustomerPickerProps` gồm `value: number | null`, `onChange: (value: number | null) => void`, `fallbackLabel?: string | null`, `clearable?: boolean`, `required?: boolean`, `disabled?: boolean`, `error?: string`, `label?: string`. Các cờ mặc định false. Dùng `customers:picker.label`, `customers:picker.search`, `common:missingPermission`. Tự kiểm `customer.view` theo Q4. Thiếu quyền hoặc `disabled` thì khóa, không tải hay phát `onChange`. Tìm và phân trang bằng `useListCustomers`, giữ nhãn đã chọn theo id hoặc `fallbackLabel` khi ngoài trang. Xóa trả null nếu `clearable` và không bắt buộc. Task 12 cho xóa, Task 13 bắt buộc và truyền `equipment.customer.name` cho id hiện tại.
 
 **Bẫy** Giao diện ẩn nhưng máy chủ vẫn phải chặn. `customers.controller.ts` dòng 146–155 đã yêu cầu `customer.manage` cho cả GET và PUT, `apps/api/test/m2/customer-config.e2e.test.ts` dòng 72–100 kiểm COORD nhận 403. Giữ kiểm hồi quy, không đổi API. Không dùng DTO danh sách làm cấu hình. Dùng `active` để ngừng khách hàng. Không gọi DELETE khi API chưa có. Không thêm tài khoản ngân hàng. Không chuyển bộ kiểm SĐT của demo sang màn thật. Không ghi dữ liệu tìm liên hệ vào URL trang hay mặc định.
 
@@ -397,6 +473,8 @@ Giữ các hàm list sẵn có. Với `customers`, `sla`, `equipment` thì mở 
 | `GET/POST /sla/calendars`, `GET/PUT /sla/calendars/:id` | Đọc danh sách hoặc một `WorkCalendarDto`. Cặp `customer_id,station_id` cho bốn phạm vi D50, không đổi phạm vi trên PUT. Nhập cặp giờ `weekday_*`, `saturday_*`, `sunday_*` dạng HH:mm, cuối tuần nghỉ gửi cả cặp null. Hiện `effective_from` theo +07. PUT gửi `base_version=version` |
 | `GET /sla/holidays?calendar_id=…`, `PUT /sla/holidays` | Đọc `HolidayDto[]`. Gửi `calendar_id,base_version,holidays` đủ danh sách ngày và tên, tối đa 500. Cả lịch và lễ cho gửi `effective_from` có múi giờ. PUT trả `WorkCalendarDto`, dùng id và version vừa trả cho lượt kế tiếp |
 
+Sau ghi làm mới `['sla']` và `['audit']`. Khi thay đổi mức, làm mới cả `['equipment']`. Giữ `useListSlaLevels(enabled?)` của Task 2 cho Task 12–13.
+
 **Bẫy** Không tự ánh xạ mức A–D sang ví dụ hợp đồng, không tự tính giờ lễ (mục 16.2). Không nhầm phiên bản mới nhất với lịch đang hiệu lực. Ghi rõ ưu tiên khách hàng + trạm → khách hàng → trạm → mặc định, xét từ trạm con lên gốc ở hai lượt có trạm. Không viết lại bộ chọn lịch.
 
 **Kiểm tra xong** Chạy riêng `pnpm --filter @vpm/web e2e:real sla.spec.ts`, sau đó chạy B. **Ảnh** Hai nhánh cam kết, cấu hình mặc định, lịch và lễ, xung đột phiên bản ở 1440×900 và 390×844.
@@ -405,19 +483,21 @@ Giữ các hàm list sẵn có. Với `customers`, `sla`, `equipment` thì mở 
 
 **Phức tạp.** FR-M3-02, 06, mục 5.3.1, D3, D37, D46–D48. Sau 9–11. Áp dụng Q4, Q5.
 
-**Tệp được sửa** Bộ `equipment`. Dùng `CustomerPicker` và các hook đã có. Đặt tên trang danh sách là `pages/equipment/EquipmentListPage.tsx`. Xuất hàm dựng query lọc cho Task 14.
+**Tệp được sửa** Bộ `equipment`. Dùng `CustomerPicker` và các hook đã có. Đặt tên trang danh sách là `pages/equipment/EquipmentListPage.tsx`. Tệp này xuất `EquipmentListPage()` và giữ biến `appliedQuery: Partial<ListEquipmentQuery>` dùng chung cho danh sách và nút xuất ở Task 14.
 
 **Kiểm thử viết trước**
 
-1. Máy ở trạm con, máy ngoài trạm, máy chưa khai chi nhánh, trạng thái, SLA. Kiểm riêng từng bộ lọc, kết hợp dòng máy và `has_sla=false`, kết quả rỗng, trang 2, đổi lọc về trang 1. So `total` với API. Không thấy hoặc đếm được máy ngoài phạm vi.
+1. Máy ở trạm con, máy ngoài trạm, máy chưa khai chi nhánh, trạng thái, SLA. Kiểm riêng từng bộ lọc, kết hợp dòng máy và `has_sla=false`, kết quả rỗng, trang 2, đổi lọc về trang 1. So `total` với API. Không thấy hoặc đếm được máy ngoài phạm vi. Ngay ở Task 12, đi từ trang 2 có lọc tới `/tai-khoan` rồi Back, kiểm cả query đầu tiên và giao diện khôi phục đúng, URL không chứa bộ lọc. Đổi phiên rồi Back không khôi phục dữ liệu cũ.
 2. Tra chuỗi giữ số 0 đầu và khoảng trắng biên. Kiểm bốn kết quả theo mục 5.3.1, kể cả null → `KHONG_CON_SU_DUNG` khi khớp một máy. Phản hồi tra mã luôn thiếu trường nhạy cảm.
 3. Thiếu `customer.view` hoặc `sla.manage` thì kiểm Q4 với khách hàng, chi nhánh và mức SLA. Theo Q5, EQ-01 chỉ lưu `equipment_status`, `service_status`, `equipment_type`, `equipment_line`, `has_sla`, `has_modules`. Kiểm cả lưu rồi tải lại khi có mã tìm tự do, ID và cờ false.
 4. Đối chiếu danh sách giữa WEB đủ quyền nhạy cảm, WEB thiếu quyền và APP. Không có khóa giá khi bị chặn, kể cả sau khi đổi người.
+5. So query do `toEquipmentExportQuery` dựng với query danh sách đủ 13 bộ lọc, có `false`, mã có số 0 đầu và phân trang. Kiểm không sửa đối số, không lấy giá trị ô đang nhập dở.
 
 **Làm**
 
 - `GET /equipment` theo `ListEquipmentQuery`. Cho lọc `serial_no,terminal_no,equipment_type,equipment_line,station_id,customer_id,branch_id,equipment_status,service_status,has_modules,sla_level_id,has_sla,contract_no`. Đổi khách hàng thì bỏ chi nhánh cũ. Dùng nhãn danh mục theo locale. Dòng máy lấy từ model theo D46. Không gọi `/sla/levels` khi thiếu `sla.manage`, tên mức hiện có lấy từ `sla_level`.
-- `GET /equipment/lookup?no_type=1&code=…` (S/N), loại 2 cho Terminal No. Dùng `EquipmentLookupResponse` gồm `result,items`, id ở `LookupItem.equipment_id`. Hiện `TIM_THAY`, `KHONG_TIM_THAY`, `KHONG_CON_SU_DUNG`, `NHIEU_KET_QUA` qua bản dịch. Không chuyển sang tạo ticket thật.
+- Dùng `useListView<Partial<ListEquipmentQuery>>('EQ-01')` của Task 6 với `appliedQuery`. Khi đổi lọc và về trang 1, ghi cả hai cùng lúc. Trong `client/endpoints/equipment.ts` xuất `type EquipmentExportQuery = Omit<Partial<ListEquipmentQuery>, 'page' | 'page_size'>` và `toEquipmentExportQuery(filters: Partial<ListEquipmentQuery>): EquipmentExportQuery` qua `client/index.ts`. Sao chép đúng 13 trường lọc đã áp dụng, bỏ `undefined`, giữ `false` và chuỗi nguyên dạng. Dùng chung hàm này khi dựng query list rồi thêm hai trường phân trang cho riêng list. `exportEquipmentQuerySchema` của API cũng bỏ hai trường này.
+- `GET /equipment/lookup?no_type=1&code=…` (S/N), loại 2 cho Terminal No. Dùng `EquipmentLookupResponse` gồm `result,items`, id ở `LookupItem.equipment_id`. Hiện `TIM_THAY`, `KHONG_TIM_THAY`, `KHONG_CON_SU_DUNG`, `NHIEU_KET_QUA` qua bản dịch. Không chuyển sang tạo ticket thật. Xuất `lookupEquipment(http: Http, query: LookupEquipmentQuery, signal?: AbortSignal): Promise<EquipmentLookupResponse>` và `useEquipmentLookup(query: LookupEquipmentQuery | null, enabled?: boolean): UseQueryResult<EquipmentLookupResponse, Error>` ở `queries/equipment.ts`. Không gọi khi query null. Dùng `['equipment', 'lookupEquipment', userId, query]`. Nếu tách `EquipmentLookup.tsx`, xuất `EquipmentLookup` với `onOpen?: (equipmentId: number) => void`, chỉ bật mở khi được truyền callback.
 
 **Bẫy** Không ép mã thành số, không tính lại tổng sau phân trang. Chỉ bật liên kết chi tiết và thao tác tạo máy khi Task 13 bổ sung EQ-02. Task 14 dùng lại chính bộ lọc đang áp dụng để xuất.
 
@@ -427,11 +507,11 @@ Giữ các hàm list sẵn có. Với `customers`, `sla`, `equipment` thì mở 
 
 **Phức tạp.** FR-M2-03, FR-M3-01, 04, 05, D3, D37, D46–D49. Sau 12. Áp dụng Q4.
 
-**Tệp được sửa** Bộ `equipment-detail` và `pages/equipment/EquipmentListPage.tsx` để mở chi tiết, thêm nút tạo theo quyền và giữ trang khi quay lại. Dùng lại `CustomerPicker`, `AuditTable` và hook danh sách của Task 12.
+**Tệp được sửa** Bộ `equipment-detail` và `pages/equipment/*.tsx` (kể cả tra nhanh và kiểm thử) để mở chi tiết, thêm nút tạo theo quyền và giữ trang khi quay lại. Dùng lại `CustomerPicker`, `AuditTable` và hook danh sách của Task 12.
 
 **Kiểm thử viết trước**
 
-1. Từ danh sách hoặc tra nhanh, mở đúng máy, kiểm bảy khối kể cả giá trị null, cây module và hai lịch sử chưa có dữ liệu GĐ1. Back giữ trang và bộ lọc. Gọi thẳng chi tiết và các route con ngoài phạm vi → 404 với người có quyền chức năng.
+1. Từ danh sách hoặc tra nhanh, mở đúng máy, kiểm bảy khối kể cả giá trị null, cây module và hai lịch sử chưa có dữ liệu GĐ1. Back giữ trang và bộ lọc. Gọi thẳng chi tiết và các route con ngoài phạm vi → 404 với người có quyền chức năng. Kiểm id sai theo Task 5 và kiểm tạo máy không đăng ký `/thiet-bi/moi`.
 2. Tạo máy, gán SLA từng máy, bỏ mức về null, thay trạm ngoài phạm vi → 404. Trùng serial → 409. Thử chi nhánh khác khách, mức ngừng, đổi khách khi còn liên hệ. Gắn hai liên hệ, gỡ một và đọc lại. COORD làm được phần liên hệ, không ghi được máy.
 3. Với ADMIN WEB, đổi một ô thường giữ đủ bốn giá và BIOS. Đọc BIOS theo thao tác riêng có nhật ký `BIOS_PASSWORD_VIEWED`. Bỏ qua, thay nguyên văn có khoảng trắng, xóa rõ ràng. Kiểm đóng hộp và đổi người không còn giá trị cũ.
 4. Với COORD, vai trò quản lý máy thiếu quyền nhạy cảm và phiên APP có quyền, kiểm JSON không có khóa giá, nhật ký che cả hai vế, không có điều khiển nhạy cảm khi thiếu quyền. Đọc BIOS → 403. Gửi thẳng một giá null hoặc BIOS → 403 với người có quyền ghi nhưng thiếu quyền nhạy cảm. Kiểm ghi bình thường vẫn giữ dữ liệu gốc.
@@ -450,8 +530,9 @@ Giữ các hàm list sẵn có. Với `customers`, `sla`, `equipment` thì mở 
 | Lịch sử ticket | `GET /equipment/:id/tickets` → `Page<never>` rỗng ở GĐ1 |
 | Nhật ký thay đổi | `GET /equipment/:id/log` → `Page<AuditLogDto>`, chỉ gửi phân trang |
 
-- Từ EQ-01 mở biểu mẫu tạo khi có `equipment.manage`. Quyền này cho phép `POST /equipment`, `PUT /equipment/:id` theo `createEquipmentSchema`, `updateEquipmentSchema`. Gửi đủ trường thay thế, gồm serial, mã model, khách hàng và trạm bắt buộc. Không gửi các đối tượng đọc, `equipment_line` hay `module_count`. Dùng `has_bios_password` làm chỉ báo, không suy ra quyền.
+- Từ EQ-01 mở hộp thoại hoặc ngăn kéo tạo ngay trên `/thiet-bi` khi có `equipment.manage`. Không thêm route. Tạo thành công dùng `EquipmentDetailDto.id` trả về để đi tới `/thiet-bi/:id`. Danh sách và tra nhanh đều mở chi tiết bằng điều hướng thêm mục lịch sử, giữ nguyên bản nhớ Task 12. Quyền này cho phép `POST /equipment`, `PUT /equipment/:id` theo `createEquipmentSchema`, `updateEquipmentSchema`. Gửi đủ trường thay thế, gồm serial, mã model, khách hàng và trạm bắt buộc. Không gửi các đối tượng đọc, `equipment_line` hay `module_count`. Dùng `has_bios_password` làm chỉ báo, không suy ra quyền.
 - Trên web có `equipment.view_sensitive` mới hiển thị giá và nút xem riêng `GET /equipment/:id/bios-password` → `EquipmentBiosPasswordDto`. Không tải trước. Phân biệt giá bị bỏ khỏi DTO và giá null. Thiếu khóa giá trên bản đọc thì không tự điền null vào PUT. Thu hồi dữ liệu cũ khi nhận 403 hoặc 404, kể cả khi có dữ liệu trong cache. Khi được phép sửa giá, gửi đủ `list_price,sales_price,settlement_price,cost_price`. Bỏ `bios_password` để giữ, gửi null khi xác nhận xóa, không trim khi đặt mới.
+- Dùng `useListContacts` Task 10 để tìm, `AuditTable` Task 6 để đọc nhật ký. Các khóa trong `queries/equipment-detail.ts` có dạng `['equipment', tênHàmĐọc, userId, id, ...]` với `getEquipment`, `getEquipmentModules`, `getEquipmentContacts`, `getEquipmentTickets`, `getEquipmentLog`. Hai danh sách phân trang nối thêm query. Ghi máy, liên hệ và đọc BIOS có ghi nhật ký thì làm mới `equipment` và `audit`. Không lưu BIOS trong cache.
 
 **Bẫy** PUT thiếu giá của người đủ quyền có thể xóa giá. Người thiếu quyền không gửi cả khóa rỗng. APP không nhận giá kể cả ADMIN. Kiểm cả cache, DOM, hộp thoại và lỗi khi đổi quyền. Không thêm API thay linh kiện giả.
 
@@ -461,7 +542,7 @@ Giữ các hàm list sẵn có. Với `customers`, `sla`, `equipment` thì mở 
 
 **Phức tạp.** FR-M1-09, FR-M3-03, 07, D3, D52–D54. Sau 13.
 
-**Tệp được sửa** Bộ `excel`, `client/http.ts`, `packages/api-client/test/http.test.ts`, `pages/equipment/EquipmentListPage.tsx` (Task 12 đặt tên này), `apps/api/test/helpers/{web-server,web-excel}.ts`, `e2e/real/fixture.ts`. Dùng thư viện Excel đã có ở gói API để dựng và đọc tệp kiểm thử qua fixture. Không thêm thư viện Excel vào web.
+**Tệp được sửa** Bộ `excel`, `client/http.ts`, `packages/api-client/test/http.test.ts`, `pages/equipment/*.tsx` (gắn nút xuất ở `EquipmentListPage.tsx` và kiểm thử), `apps/api/test/helpers/{web-server,web-excel}.ts`, `e2e/real/fixture.ts`. Dùng thư viện Excel đã có ở gói API để dựng và đọc tệp kiểm thử qua fixture. Không thêm thư viện Excel vào web.
 
 **Kiểm thử viết trước**
 
@@ -478,10 +559,11 @@ Giữ các hàm list sẵn có. Với `customers`, `sla`, `equipment` thì mở 
 
 **Làm**
 
-- Mở rộng `createHttp` hỗ trợ FormData và trả Blob khi thành công, giữ xử lý JSON lỗi cả khi tải tệp, 401 theo thế hệ phiên, hủy yêu cầu và CSRF. Không gán Content-Type cho FormData để trình duyệt đặt boundary. Thu hồi object URL sau tải.
+- Mở rộng `createHttp` hỗ trợ FormData và trả Blob khi thành công, giữ xử lý JSON lỗi cả khi tải tệp, 401 theo thế hệ phiên, hủy yêu cầu và CSRF. Không gán Content-Type cho FormData để trình duyệt đặt boundary. Thu hồi object URL sau tải. Bổ sung `RequestOptions.responseType?: 'json' | 'blob'`, mặc định JSON. Giữ `Http.onForbidden` Task 5. `client/endpoints/excel.ts` xuất `exportEquipment(http: Http, query: EquipmentExportQuery, signal?: AbortSignal): Promise<Blob>`.
 - `GET /equipment/import/template?kind=…` với `equipment`, `modules` hoặc `contacts` và các lệnh nhập cần `equipment.manage`. Gửi `file,mode,dry_run` vào `POST /equipment/import`, `/equipment/import-modules`, `/equipment/import-contacts`. Boolean dạng chuỗi `true` hoặc `false`. Riêng thiết bị có `create_missing_branches`, mặc định tắt, cần thêm `customer.manage` để bật.
-- Hiện rõ cảnh báo thay toàn bộ cấu hình từng máy trước khi nhập module. Yêu cầu gom đủ dòng cùng máy. Chạy thử trước, xác nhận nhập thật cùng tệp và tham số, chỉ đổi `dry_run`. Hiện `ImportResult` gồm `total_rows,valid_rows,imported_rows,created,updated,branches_created,errors,warnings`. Phân biệt dự kiến và đã tạo. Lỗi từng dòng dùng `row,column,code`, không in `message`. Nhập xong làm mới máy, chi nhánh, module, liên hệ và nhật ký.
-- `GET /equipment/export` cần `equipment.view`, gửi bộ lọc đang áp dụng từ hàm Task 12 (không lấy từ `filters_json`) và bỏ `page,page_size`. Vượt 50.000 dòng → 400 `VALIDATION_FAILED`, hướng dẫn lọc hẹp hơn. Giữ ca kiểm giới hạn trong API, dùng tệp nhỏ ở trình duyệt.
+- Hiện rõ cảnh báo thay toàn bộ cấu hình từng máy trước khi nhập module. Yêu cầu gom đủ dòng cùng máy. Chạy thử trước, xác nhận nhập thật cùng tệp và tham số, chỉ đổi `dry_run`. Hiện `ImportResult` gồm `total_rows,valid_rows,imported_rows,created,updated,branches_created,errors,warnings`. Phân biệt dự kiến và đã tạo. Dùng `translateImportIssue(t, item)` Task 3 cho cả `errors` và `warnings`. Sau nhập thật, kể cả ghi một phần, làm mới `['equipment']`, `['customers']` và `['audit']` theo K7, gồm cả chi tiết máy, module, chi nhánh và liên hệ.
+- `GET /equipment/export` cần `equipment.view`, gọi `exportEquipment(http, toEquipmentExportQuery(appliedQuery), signal)` ngay tại EQ-01. Không lấy từ `filters_json` hay gửi `page,page_size`. Vượt 50.000 dòng → 400 `VALIDATION_FAILED`, hướng dẫn lọc hẹp hơn. Giữ ca kiểm giới hạn trong API, dùng tệp nhỏ ở trình duyệt.
+- Cho Task 15, bổ sung vào `e2e/real/fixture.ts` hai fixture `makeWorkbook(rows: ExcelCell[][]): Promise<Buffer>` (dòng đầu là tiêu đề) và `readWorkbook(file: Buffer): Promise<ExcelCell[][]>` (trang tính đầu, gồm tiêu đề). Xuất `type ExcelCell = string | number | boolean | Date | null`. Qua IPC dùng `serialization: 'advanced'` để giữ Buffer và Date. `web-excel.ts` dùng `writeXlsxFile` và `readSheet` như kiểm thử M3, giữ kiểu ô. Không đưa dữ liệu tệp ra đĩa hay log.
 
 **Bẫy** HTTP 200 vẫn có thể chứa lỗi dòng. Không tự gộp chi nhánh, đếm số ghi từ `valid_rows` hay bỏ tùy chọn ở lượt nhập thật. Không lưu tệp hoặc nội dung ô trong cache bền, log, ảnh hay kho.
 
@@ -497,9 +579,9 @@ Giữ các hàm list sẵn có. Với `customers`, `sla`, `equipment` thì mở 
 
 **Kiểm thử viết trước**
 
-1. Lập bảng kỳ vọng độc lập theo 15 dòng route, đối chiếu khóa và thứ tự menu (kể cả màn không lên menu), tiêu đề, quyền mở thẳng, nội dung và API phát ra cho từng màn ở cả hai ngôn ngữ. Bỏ một route, bỏ điều kiện quyền hoặc để lẫn trang mẫu phải làm kiểm thử đỏ. Không sinh kỳ vọng từ chính danh sách route đang kiểm.
+1. Lập bảng kỳ vọng độc lập theo 15 dòng route, đối chiếu khóa và thứ tự menu (kể cả màn không lên menu), tiêu đề, quyền mở thẳng, nội dung và API phát ra cho từng màn ở cả hai ngôn ngữ. Bỏ một route, bỏ điều kiện quyền hoặc để lẫn trang mẫu phải làm kiểm thử đỏ. Không sinh kỳ vọng từ chính danh sách route đang kiểm. Đối chiếu `authRoutes`, `accountRoutes` và `managementRoutes` với bảng độc lập. Thử cả id sai, đường dẫn nhập tĩnh và `/thiet-bi/moi` không tồn tại.
 2. Qua UI thật, ADMIN tạo trạm cha và con, tạo người dùng và trưởng nhóm, cấp lại mật khẩu. COORD đổi mật khẩu bắt buộc, đổi trưởng nhóm trạm con. ADMIN lập khách hàng, chi nhánh, mức SLA, lịch có lễ, gán dòng máy, chạy thử và nhập máy. COORD vào CU-01 chỉ xem, thêm và sửa liên hệ ở CU-02 mà không thấy hay tải cấu hình, gắn liên hệ, lọc máy, xuất Excel, đọc nhật ký. Đối chiếu thay đổi sau tải lại và số ghi với dữ liệu dựng ban đầu.
-3. ADMIN chuyển máy ra ngoài phạm vi. COORD tải lại danh sách, mở URL cũ, xem nhật ký và xuất lại. Không còn dòng hoặc số đếm của máy. Kiểm đăng xuất, đổi người, Back và hai tab. Thử vai trò tự tạo không cùng bộ quyền với vai trò mặc định. Kiểm Q4 khi thiếu quyền đọc nguồn, Q5 trên PUT tùy chọn và hai vế `username` dạng email theo `user.manage` trên AD-05.
+3. ADMIN chuyển máy ra ngoài phạm vi. COORD tải lại danh sách, mở URL cũ, xem nhật ký và xuất lại. Không còn dòng hoặc số đếm của máy. Kiểm đăng xuất, đổi người, Back và hai tab. Thử vai trò tự tạo không cùng bộ quyền với vai trò mặc định. Kiểm Q4 khi thiếu quyền đọc nguồn, Q5 trên PUT tùy chọn và hai vế `username` dạng email theo `user.manage` trên AD-05. Thêm ca giữ cùng user id, rút quyền hoặc thu hẹp trạm khi hộp thoại đang mở, kích hoạt đọc lại phiên qua 403 `FORBIDDEN` hoặc trở lại tab sau mốc kiểm phiên và kiểm phản hồi chậm không phục hồi dữ liệu. Kiểm Back ở CU-01, EQ-01 và dùng `makeWorkbook`, `readWorkbook` của Task 14 cho nhập, xuất.
 4. Mở bản thường không có MSW, tài khoản mẫu, ảnh mẫu, màn chỉ xem hoặc API ticket. Build demo và đi lại luồng thư → giao → KTV xử lý, ký → điều phối xem → ngân hàng ký, cả nhánh trả lại. Bảo toàn các ca của #61.
 
 **Làm** Bổ sung các ca liên màn và kiểm ranh giới build. Dùng dữ liệu tự dựng mới mỗi lần. Có lỗi ở màn nào thì trưởng nhóm giao lại đúng task hoặc mở issue sửa riêng. Không thay đổi kết quả mong đợi cho khớp lỗi.
@@ -567,7 +649,7 @@ Giao agy qua Orca. Bảng ghi model đầy đủ của người làm. Người s
 **Thứ tự và giải xung đột**
 
 - Khởi động 1–4 độc lập. 5 chờ đủ 1–4, tiếp đến 6. Sau 6, chạy 7 → 8 song song với 9, 10, 11. Khi 9–11 đã gộp, chạy 12 → 13 → 14. Task 15 chờ cả 8 và 14. Mỗi nhánh có worktree riêng. Tránh chạy nhiều bộ e2e trên máy thiếu RAM.
-- Giữa Task 2 và 3, PR gộp sau đồng bộ khóa `samples:customers.columns.level` vi/en và kiểm lại bản mẫu. Tệp chung của các task song song 7–14 là `packages/api-client/src/index.ts`. Chỉ thêm export của tệp mình. PR gộp sau hợp nhất `dev` mới nhất, giữ đủ export mỗi nhóm đúng một lần, chạy lại B. Không sửa chung router, menu, `nav.json`, `errors.json` hoặc fixture ngoài phân công. Nếu cần thay giao diện chung, trưởng nhóm xếp nối tiếp trước khi giao.
+- Giữa Task 2 và 3, PR gộp sau đồng bộ khóa `samples:customers.columns.level` và `samples:customers.levels.{VIP,MEDIUM,NORMAL}` vi/en và kiểm lại bản mẫu. Tệp chung của các task song song 7–14 là `packages/api-client/src/index.ts`. Chỉ thêm export của tệp mình. PR gộp sau hợp nhất `dev` mới nhất, giữ đủ export mỗi nhóm đúng một lần, chạy lại B. Không sửa chung router, menu, `nav.json`, `errors.json` hoặc fixture ngoài phân công. Nếu cần thay giao diện chung, trưởng nhóm xếp nối tiếp trước khi giao.
 - Chủ dự án gộp Task 1 (migration và kiểm quyền), 4 (CI), 5 (điều hướng theo quyền) và mọi PR đụng mã phân quyền, migration hay tệp cần duyệt theo `AGENTS.md` mục 6. Đối chiếu cả quyền trên web và logic che dữ liệu. PR còn lại trưởng nhóm gộp khi CI xanh và soát đạt. Worker không tự gộp.
 
 **Vòng soát**
@@ -577,6 +659,6 @@ Giao agy qua Orca. Bảng ghi model đầy đủ của người làm. Người s
 
 ### Prompt giao việc mẫu
 
-Chép nguyên task, bộ tệp tương ứng, kết luận Q, bẫy của task, cảnh báo chữ viết cứng trong Ràng buộc chung cho mọi màn và lệnh kiểm tra vào issue.
+Chép nguyên task, bộ tệp tương ứng, K7, chữ ký và khóa dùng chung từ các task nguồn, kết luận Q, bẫy của task, cảnh báo chữ viết cứng trong Ràng buộc chung cho mọi màn và lệnh kiểm tra vào issue.
 
 > Đọc `AGENTS.md`, `REVIEW.md` và issue #<số>. Làm Task <N> trong `docs/plans/gd1/1-4-giao-dien-quan-tri.md`. Đọc mục Quyết định kỹ thuật, bảng route, Ràng buộc chung, Điểm cần soát, task phụ thuộc và các mục đặc tả liên quan. Đối chiếu controller và kiểu shared trước khi viết. Với giao diện, đọc phần A của `ung-dung-web.md` và `DESIGN.md`. Dùng skill `ui-ux-pro-max` nếu có, theo DESIGN.md khi khác nhau. Chú ý ngay từ đầu các bẫy <chép bẫy của task>. Tạo nhánh `gd1/<số>-<mô-tả>` từ `dev`. Chỉ sửa tệp được giao. Viết và chạy kiểm thử đỏ trước, rồi viết mã và chạy đủ <chép từng lệnh A hoặc B>. Dán kết quả đã loại bí mật và ảnh hai khổ nếu có giao diện. Chỗ chưa rõ dừng phần đó và hỏi trong issue. Lỗi môi trường hoặc công cụ quá 15 phút thì commit phần đã làm, push nhánh task và báo hiện tượng. Mở PR vào `dev` theo mẫu, ghi `Closes #<số>`, căn cứ, rủi ro, hoàn tác và câu hỏi còn mở. Không tự gộp. Báo `ĐẠT` hoặc `CHƯA ĐẠT` kèm lý do và `TIẾP THEO`.
