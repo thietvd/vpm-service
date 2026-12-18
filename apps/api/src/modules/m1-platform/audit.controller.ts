@@ -1,20 +1,24 @@
 import { Controller, Get, Inject, Query, Req } from '@nestjs/common';
 import {
+  AUDIT_MAX_RANGE_DAYS,
   EQUIPMENT_SENSITIVE_FIELDS,
   listAuditQuerySchema,
+  resolveAuditDateRange,
   toVnIso,
   type AuditLogDto,
   type ListAuditQuery,
   type Page,
 } from '@vpm/shared';
-import { and, desc, eq, gte, lte, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, gte, lt, lte, sql, type SQL } from 'drizzle-orm';
 import { ApiError } from '../../common/errors.js';
 import { ZodValidationPipe } from '../../common/zod.pipe.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
+import { EquipmentAuditScopeService } from '../m3-equipment/equipment-audit-scope.service.js';
 import type { AuthenticatedRequest } from './core/auth.guard.js';
 import { PermissionService } from './core/permission.service.js';
 import { RequirePermission } from './core/require-permission.js';
+import { ScopeService } from './core/scope.service.js';
 import { auditLog } from './schema.js';
 
 @RequirePermission('audit.view')
@@ -23,6 +27,8 @@ export class AuditController {
   constructor(
     @Inject(DB) private readonly db: Db,
     private readonly permissionService: PermissionService,
+    private readonly scopeService: ScopeService,
+    private readonly equipmentAuditScopeService: EquipmentAuditScopeService,
   ) {}
 
   @Get()
@@ -35,6 +41,19 @@ export class AuditController {
     }
     const callerUserId = req.user.id;
 
+    const rangeResult = resolveAuditDateRange(query);
+    if (!rangeResult.ok) {
+      throw new ApiError(
+        422,
+        rangeResult.code,
+        rangeResult.reason === 'INVERTED'
+          ? 'from must be less than or equal to to'
+          : `Date range must not exceed ${AUDIT_MAX_RANGE_DAYS} days`,
+        { field: rangeResult.field },
+      );
+    }
+    const { range } = rangeResult;
+
     return this.db.transaction(
       async (tx) => {
         const callerPerms = await this.permissionService.permissionsOf(callerUserId, tx);
@@ -42,12 +61,17 @@ export class AuditController {
           throw new ApiError(403, 'FORBIDDEN', 'Insufficient permissions');
         }
 
+        const callerScope = await this.scopeService.forUser(callerUserId, tx);
+
         const canViewEquipmentSensitive = callerPerms.includes('equipment.view_sensitive');
         const canViewCustomer = callerPerms.includes('customer.view');
         const canManageCustomer = callerPerms.includes('customer.manage');
         const canManageUser = callerPerms.includes('user.manage');
 
-        const conditions: SQL[] = [];
+        const conditions: SQL[] = [
+          gte(auditLog.at, range.from),
+          range.toExclusive ? lt(auditLog.at, range.to) : lte(auditLog.at, range.to),
+        ];
         if (query.entity !== undefined) {
           conditions.push(eq(auditLog.entity, query.entity));
         }
@@ -57,14 +81,16 @@ export class AuditController {
         if (query.user_id !== undefined) {
           conditions.push(eq(auditLog.user_id, query.user_id));
         }
-        if (query.from !== undefined) {
-          conditions.push(gte(auditLog.at, query.from));
-        }
-        if (query.to !== undefined) {
-          conditions.push(lte(auditLog.at, query.to));
+
+        const scopeCondition = this.equipmentAuditScopeService.buildAuditScopeCondition(
+          callerScope,
+          { entity: auditLog.entity, entityId: auditLog.entity_id },
+        );
+        if (scopeCondition !== undefined) {
+          conditions.push(scopeCondition);
         }
 
-        const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+        const whereClause = and(...conditions);
 
         const [countRow] = await tx
           .select({ total: sql<number>`COUNT(*)::int` })
