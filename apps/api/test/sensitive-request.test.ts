@@ -1,5 +1,29 @@
 import { describe, expect, it } from 'vitest';
+import { extractSessionCookie } from './helpers/test-user.js';
 import { awaitSensitiveRequest } from './helpers/writer-verification.js';
+
+describe('extractSessionCookie', () => {
+  it('reports only the count and names when the session cookie is missing', () => {
+    let caught: unknown;
+    try {
+      extractSessionCookie([
+        'renamed_session=secret-token==; Path=/secret-path; HttpOnly',
+        'other=secret-value; Secure',
+        'secret-malformed; Path=/',
+      ]);
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught instanceof Error).toBe(true);
+    const err = caught as Error;
+    expect(err.message.includes('secret-')).toBe(false);
+    expect(err.stack?.includes('secret-')).toBe(false);
+    expect(err.cause).toBeUndefined();
+    expect(err.message).toContain('3 cookies (renamed_session, other, <invalid>)');
+    expect(err.message).not.toMatch(/Path|HttpOnly|Secure/);
+  });
+});
 
 describe('awaitSensitiveRequest', () => {
   it('returns the response unchanged when the request succeeds', async () => {

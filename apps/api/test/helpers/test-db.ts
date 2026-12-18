@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
-import { createDb, type Db } from '../../src/db/client.js';
+import { AppLogger } from '../../src/common/mask-pii.js';
+import { createDb, type Db, sqlStateOf } from '../../src/db/client.js';
+
+const adminLogger = new AppLogger('TestDb');
 
 export interface TestDb {
   db: Db;
@@ -12,6 +15,9 @@ async function withAdminClient<T>(
   fn: (client: pg.Client) => Promise<T>,
 ): Promise<T> {
   const client = new pg.Client({ connectionString: adminUrl });
+  client.on('error', (err) => {
+    adminLogger.warn(`Admin PostgreSQL client error (code=${sqlStateOf(err)})`);
+  });
   await client.connect();
   try {
     return await fn(client);

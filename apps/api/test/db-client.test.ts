@@ -44,6 +44,31 @@ describe('createDb (pg) pool error handling', () => {
     expect(logged.includes('unused')).toBe(false);
   });
 
+  it('handles client errors across checkouts without duplicating the idle listener', async () => {
+    const warn = vi.spyOn(ConsoleLogger.prototype, 'warn').mockImplementation(() => undefined);
+    handle = await createDb({ kind: 'pg', url: UNREACHABLE_URL });
+    const pool = poolOf(handle);
+    const client = new pg.Client({ connectionString: UNREACHABLE_URL });
+    const serverError = new pg.DatabaseError('secret-detail', 116, 'error');
+    serverError.code = '57P01';
+    const socketError = Object.assign(new Error('secret-detail'), { code: 'EPERM' });
+
+    // pg-pool emits connect once but acquire on every checkout, including reuse.
+    pool.emit('connect', client);
+    pool.emit('acquire', client);
+    expect(() => client.emit('error', serverError)).not.toThrow();
+    pool.emit('release', undefined, client);
+    expect(client.listenerCount('error')).toBe(0);
+    pool.emit('acquire', client);
+    expect(() => client.emit('error', socketError)).not.toThrow();
+
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenNthCalledWith(1, expect.stringContaining('code=57P01'));
+    expect(warn).toHaveBeenNthCalledWith(2, expect.stringContaining('code=UNKNOWN'));
+    const logged = warn.mock.calls.map((call) => call.map(String).join(' ')).join('\n');
+    expect(logged).not.toMatch(/secret-detail|EPERM|unused/);
+  });
+
   it('logs UNKNOWN when the pool error has no SQLSTATE code', async () => {
     const warn = vi.spyOn(ConsoleLogger.prototype, 'warn').mockImplementation(() => undefined);
     handle = await createDb({ kind: 'pg', url: UNREACHABLE_URL });

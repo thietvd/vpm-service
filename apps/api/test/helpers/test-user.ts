@@ -92,7 +92,10 @@ export function extractSessionCookie(setCookieHeader: string | string[] | undefi
       : [];
   const sessionHeader = list.find((item) => item.startsWith('vpm_session='));
   if (!sessionHeader) {
-    throw new Error(`Expected Set-Cookie header with vpm_session, got: ${JSON.stringify(list)}`);
+    const names = list.map((header) => /^([^=;\s]+)=/.exec(header)?.[1] ?? '<invalid>');
+    throw new Error(
+      `Expected Set-Cookie header with vpm_session, got ${list.length} cookies (${names.join(', ')})`,
+    );
   }
   const cookiePair = sessionHeader.split(';')[0] ?? '';
   const token = decodeURIComponent(cookiePair.slice('vpm_session='.length));

@@ -24,7 +24,7 @@ export type DbConfig =
 const poolLogger = new AppLogger('Db');
 
 /** SQLSTATE of a PostgreSQL server error; anything else (Node socket codes like EPIPE) is UNKNOWN. */
-function sqlStateOf(err: unknown): string {
+export function sqlStateOf(err: unknown): string {
   if (!(err instanceof pg.DatabaseError)) {
     return 'UNKNOWN';
   }
@@ -57,6 +57,17 @@ export async function createDb(
     // SQLSTATE code: the driver message may carry connection details.
     pool.on('error', (err) => {
       poolLogger.warn(`Idle PostgreSQL client error (code=${sqlStateOf(err)}); client discarded`);
+    });
+    // pg-pool detaches its idle listener during checkout. Drizzle uses pool.connect()
+    // for transactions, so pool.query()'s temporary listener does not cover them.
+    const onClientError = (err: Error) => {
+      poolLogger.warn(`Checked-out PostgreSQL client error (code=${sqlStateOf(err)})`);
+    };
+    pool.on('acquire', (client) => {
+      client.on('error', onClientError);
+    });
+    pool.on('release', (_err, client) => {
+      client.off('error', onClientError);
     });
     const db = drizzlePg(pool, { schema });
     return {
