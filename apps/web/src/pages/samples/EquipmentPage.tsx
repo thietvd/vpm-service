@@ -135,10 +135,10 @@ export function EquipmentPage() {
                         {item.terminal_no ?? dash}
                       </Table.Td>
                       <Table.Td>{item.equipment_type}</Table.Td>
-                      <Table.Td>{item.model}</Table.Td>
-                      <Table.Td>{item.customer_name}</Table.Td>
-                      <Table.Td>{item.branch_name}</Table.Td>
-                      <Table.Td>{item.station_name}</Table.Td>
+                      <Table.Td>{item.model ?? dash}</Table.Td>
+                      <Table.Td>{item.customer.name}</Table.Td>
+                      <Table.Td>{item.branch?.name ?? dash}</Table.Td>
+                      <Table.Td>{item.station.name}</Table.Td>
                       <Table.Td
                         style={{
                           fontFeatureSettings: tokens.typography['data-md'].fontFeature,

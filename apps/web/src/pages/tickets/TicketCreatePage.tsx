@@ -21,11 +21,14 @@ import {
   ApiRequestError,
   TICKET_TOWERS,
   type CreateTicketInput,
-  type EquipmentItem,
-  type ListEquipmentQuery,
   type TicketTower,
 } from '@vpm/api-client';
-import { TICKET_TYPE, type TicketType } from '@vpm/shared';
+import {
+  TICKET_TYPE,
+  type EquipmentListItemDto,
+  type ListEquipmentQuery,
+  type TicketType,
+} from '@vpm/shared';
 import { missingCreateFields } from '@vpm/ticket-rules';
 import { useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -75,7 +78,7 @@ export function TicketCreatePage() {
   const [searchText, setSearchText] = useState('');
   const [lookupTerm, setLookupTerm] = useState('');
   const [eqPage, setEqPage] = useState(1);
-  const [selectedEquipment, setSelectedEquipment] = useState<EquipmentItem | null>(null);
+  const [selectedEquipment, setSelectedEquipment] = useState<EquipmentListItemDto | null>(null);
   const [hasLoadedEquipmentOnce, setHasLoadedEquipmentOnce] = useState(false);
   const [paginationSnapshot, setPaginationSnapshot] = useState<{
     key: string;
@@ -97,18 +100,20 @@ export function TicketCreatePage() {
   const idempotencyKeyRef = useRef<string | null>(null);
   const selectInputRef = useRef<HTMLInputElement | null>(null);
 
-  const formatEquipmentOption = (eq: EquipmentItem): string =>
+  const dash = t('ticket:emptyValue');
+
+  const formatEquipmentOption = (eq: EquipmentListItemDto): string =>
     eq.terminal_no
       ? t('coord:create.equipmentOption', {
           serial: eq.serial_no,
           terminal: eq.terminal_no,
           type: eq.equipment_type,
-          branch: eq.branch_name,
+          branch: eq.branch?.name ?? dash,
         })
       : t('coord:create.equipmentOptionNoTerminal', {
           serial: eq.serial_no,
           type: eq.equipment_type,
-          branch: eq.branch_name,
+          branch: eq.branch?.name ?? dash,
         });
 
   const selectedOptionLabel = selectedEquipment ? formatEquipmentOption(selectedEquipment) : '';
@@ -116,8 +121,8 @@ export function TicketCreatePage() {
   const trimmedLookup = lookupTerm.trim();
   const queryScopeKey = `${lookupMode}:${trimmedLookup}`;
 
-  const equipmentQueryParams = useMemo<ListEquipmentQuery>(() => {
-    const q: ListEquipmentQuery = {
+  const equipmentQueryParams = useMemo<Partial<ListEquipmentQuery>>(() => {
+    const q: Partial<ListEquipmentQuery> = {
       page: eqPage,
       page_size: EQUIPMENT_PAGE_SIZE,
     };
@@ -163,7 +168,7 @@ export function TicketCreatePage() {
       : 0;
 
   const equipmentMap = useMemo(() => {
-    const map = new Map<number, EquipmentItem>();
+    const map = new Map<number, EquipmentListItemDto>();
     if (selectedEquipment && trimmedLookup.length === 0 && hasCurrentQueryResults) {
       map.set(selectedEquipment.id, selectedEquipment);
     }
@@ -433,7 +438,7 @@ export function TicketCreatePage() {
   };
 
   const equipmentOptions = useMemo(() => {
-    const list: EquipmentItem[] = [];
+    const list: EquipmentListItemDto[] = [];
     const seen = new Set<number>();
     if (selectedEquipment && trimmedLookup.length === 0 && hasCurrentQueryResults) {
       seen.add(selectedEquipment.id);
@@ -462,7 +467,6 @@ export function TicketCreatePage() {
     label: t(`coord:towers.${tw}`),
   }));
 
-  const dash = t('ticket:emptyValue');
   const dangerToken = tokens.components['alert-danger'];
 
   const totalEqPages = Math.max(1, Math.ceil(totalEquipments / EQUIPMENT_PAGE_SIZE));
@@ -659,26 +663,26 @@ export function TicketCreatePage() {
                         {t('ticket:fields.station_id')}
                       </Text>
                       <Text size="sm" fw={tokens.typography['label-md'].fontWeight}>
-                        {selectedEquipment.station_name}
+                        {selectedEquipment.station.name}
                       </Text>
                     </Stack>
                     <Stack gap={0}>
                       <Text size="xs" c={tokens.colors.muted}>
                         {t('ticket:fields.customer_name')}
                       </Text>
-                      <Text size="sm">{selectedEquipment.customer_name}</Text>
+                      <Text size="sm">{selectedEquipment.customer.name}</Text>
                     </Stack>
                     <Stack gap={0}>
                       <Text size="xs" c={tokens.colors.muted}>
                         {t('ticket:fields.branch_name')}
                       </Text>
-                      <Text size="sm">{selectedEquipment.branch_name}</Text>
+                      <Text size="sm">{selectedEquipment.branch?.name ?? dash}</Text>
                     </Stack>
                     <Stack gap={0}>
                       <Text size="xs" c={tokens.colors.muted}>
                         {t('ticket:fields.branch_address')}
                       </Text>
-                      <Text size="sm">{selectedEquipment.branch_address}</Text>
+                      <Text size="sm">{selectedEquipment.branch?.address ?? dash}</Text>
                     </Stack>
                     <Stack gap={0}>
                       <Text size="xs" c={tokens.colors.muted}>
@@ -690,7 +694,7 @@ export function TicketCreatePage() {
                       <Text size="xs" c={tokens.colors.muted}>
                         {t('coord:create.equipmentModel')}
                       </Text>
-                      <Text size="sm">{selectedEquipment.model}</Text>
+                      <Text size="sm">{selectedEquipment.model ?? dash}</Text>
                     </Stack>
                     <Stack gap={0}>
                       <Text size="xs" c={tokens.colors.muted}>

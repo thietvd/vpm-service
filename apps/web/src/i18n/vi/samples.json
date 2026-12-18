@@ -10,8 +10,13 @@
     "columns": {
       "name": "Tên khách hàng",
       "alias": "Bí danh",
-      "signatureStage": "Kiểu ký",
+      "level": "Mức khách hàng",
       "status": "Trạng thái"
+    },
+    "levels": {
+      "VIP": "VIP",
+      "MEDIUM": "Trung bình",
+      "NORMAL": "Thông thường"
     }
   },
   "equipment": {

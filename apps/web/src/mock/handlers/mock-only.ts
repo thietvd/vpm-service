@@ -115,11 +115,11 @@ export const mockOnlyHandlers = [
 
       const custSpec = CUSTOMER_SPECS.find((c) => c.id === eq.customer_id)!;
       const content = buildAlertEmailContent({
-        customerName: eq.customer_name,
+        customerName: eq.customer.name,
         customerEmailPrefix: custSpec.emailDomainPrefix,
         equipmentType: eq.equipment_type,
-        branchName: eq.branch_name,
-        branchAddress: eq.branch_address,
+        branchName: eq.branch?.name ?? '',
+        branchAddress: eq.branch?.address ?? '',
         terminalNo: eq.terminal_no,
         serialNo: eq.serial_no,
         referenceNo: refNo,
@@ -131,7 +131,8 @@ export const mockOnlyHandlers = [
         receivedAt: nowIso,
       });
 
-      const sla = db.slaLevels.find((s) => s.id === eq.sla_level_id);
+      const sla =
+        eq.sla_level_id !== null ? db.slaLevels.find((s) => s.id === eq.sla_level_id) : undefined;
       const newEmail: StoredEmail = {
         id: nextEmailId,
         station_id: eq.station_id,
@@ -151,17 +152,17 @@ export const mockOnlyHandlers = [
         source: 'EMAIL',
         ticket_type: TICKET_TYPE.CORRECTIVE,
         customer_id: eq.customer_id,
-        customer_name: eq.customer_name,
+        customer_name: eq.customer.name,
         station_id: eq.station_id,
         branch_id: eq.branch_id,
-        branch_name: eq.branch_name,
-        branch_address: eq.branch_address,
+        branch_name: eq.branch?.name ?? '',
+        branch_address: eq.branch?.address ?? '',
         equipment_id: eq.id,
         equipment_type: eq.equipment_type,
         terminal_no: eq.terminal_no,
         serial_no: eq.serial_no,
         warranty_end: eq.warranty_end,
-        commit_tat_hours: sla?.commitments.without_part.tat_hours ?? null,
+        commit_tat_hours: sla?.commitments.without_part?.tat_hours ?? null,
         submission_no: 0,
         reference_no: refNo,
         contact_name: contactName,

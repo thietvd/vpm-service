@@ -350,10 +350,13 @@ export const ticketHandlers = [
 
           const now = new Date();
           const nowIso = toVnIso(now);
-          const sla = db.slaLevels.find((s) => s.id === eq.sla_level_id);
+          const sla =
+            eq.sla_level_id !== null
+              ? db.slaLevels.find((s) => s.id === eq.sla_level_id)
+              : undefined;
           const commitTat =
             data.ticket_type === TICKET_TYPE.CORRECTIVE
-              ? (sla?.commitments.without_part.tat_hours ?? null)
+              ? (sla?.commitments.without_part?.tat_hours ?? null)
               : null;
           const source = stepSourceFor(account);
 
@@ -365,11 +368,11 @@ export const ticketHandlers = [
             source: data.source,
             ticket_type: data.ticket_type,
             customer_id: eq.customer_id,
-            customer_name: eq.customer_name,
+            customer_name: eq.customer.name,
             station_id: eq.station_id,
             branch_id: eq.branch_id,
-            branch_name: eq.branch_name,
-            branch_address: eq.branch_address,
+            branch_name: eq.branch?.name ?? '',
+            branch_address: eq.branch?.address ?? '',
             equipment_id: eq.id,
             equipment_type: eq.equipment_type,
             terminal_no: eq.terminal_no,

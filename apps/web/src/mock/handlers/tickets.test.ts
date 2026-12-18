@@ -19,6 +19,7 @@ import {
   transitionTicket,
   updateTicket,
 } from '@vpm/api-client';
+import { simulateEmail } from '@vpm/api-client/demo';
 import { TICKET_TYPE } from '@vpm/shared';
 import { PROCESS_FIELDS } from '@vpm/ticket-rules';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -938,5 +939,84 @@ describe('MSW tickets handlers and business rules', () => {
     expect(a1.status).toBe('SUCCESS');
     expect(a1.signs.some((s) => s.stage === 'APPROVAL')).toBe(true);
     expect(a1.review_comment).not.toBe('Nhận xét đến trễ không được ghi đè');
+  });
+
+  it('creates ticket and simulates email safely when equipment has nullable branch, model, and SLA commitment', async () => {
+    const db = mockDb.load();
+    const seededAt = db.customers[0]!.created_at;
+    db.slaLevels.push({
+      id: 50,
+      name: 'Service Level Empty',
+      active: true,
+      commitments: { without_part: null, with_part: null },
+      created_at: seededAt,
+      updated_at: seededAt,
+    });
+    db.equipment.push({
+      id: 501,
+      serial_no: 'ATM-NULL-01',
+      terminal_no: null,
+      equipment_type: 'ATM',
+      equipment_line: null,
+      model: null,
+      manufacturer: null,
+      distributor: null,
+      customer_id: 1,
+      customer: { id: 1, name: 'Ngân hàng A' },
+      branch_id: null,
+      branch: null,
+      station_id: 1,
+      station: { id: 1, name: 'Trạm Miền Bắc' },
+      equipment_status: null,
+      service_status: null,
+      sla_level_id: 50,
+      sla_level: { id: 50, name: 'Service Level Empty' },
+      contract_no: null,
+      install_date: null,
+      service_date: null,
+      relocation_date: null,
+      manufacture_date: null,
+      ship_date: null,
+      warranty_start: null,
+      warranty_end: null,
+      software_version: null,
+      firmware_version: null,
+      os: null,
+      os_version: null,
+      note: null,
+      has_bios_password: false,
+      module_count: 0,
+      created_at: seededAt,
+      updated_at: seededAt,
+    });
+    mockDb.save(db);
+
+    await signInAs('dieuphoi.mb');
+    const created = await createTicket(
+      http,
+      {
+        equipment_id: 501,
+        contact_name: 'Cán bộ chi nhánh mẫu',
+        contact_phone: '09xx xxx 121',
+        ticket_type: TICKET_TYPE.CORRECTIVE,
+        fault_description: 'Thiết bị chưa gắn chi nhánh và mức SLA trống',
+        tower: null,
+        source: 'MANUAL',
+      },
+      'idem-null-eq-1',
+    );
+
+    expect(created.customer_name).toBe('Ngân hàng A');
+    expect(created.branch_id).toBeNull();
+    expect(created.branch_name).toBe('');
+    expect(created.branch_address).toBe('');
+    expect(created.due_at).toBeNull();
+
+    // simulateEmail reads nested DTO fields on A_VTM and preserves expected ticket values
+    const sim = await simulateEmail(http);
+    const simTicket = await getTicket(http, sim.ticket_id);
+    expect(simTicket.customer_name).toBe('Ngân hàng A');
+    expect(simTicket.branch_name).toContain('Chi nhánh NHA-MB-');
+    expect(simTicket.branch_address.length).toBeGreaterThan(0);
   });
 });

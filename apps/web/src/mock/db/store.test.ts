@@ -25,20 +25,83 @@ describe('mockDb store', () => {
     expect(reloaded.tickets).toHaveLength(45);
   });
 
-  it('recreates seeded data when stored version is outdated or JSON is corrupt', () => {
-    localStorage.setItem(
-      MOCK_DB_KEY,
-      JSON.stringify({
-        version: MOCK_DB_VERSION - 1,
-        seeded_at: '2026-01-01T00:00:00+07:00',
-        data: { session: { user_id: 1, csrf_token: 'old' } },
-      }),
-    );
+  it('recreates v3 seeded data when stored version is legacy v2 (flat equipment/customer/sla shape) or JSON is corrupt', () => {
+    expect(MOCK_DB_VERSION).toBeGreaterThanOrEqual(3);
+
+    const legacyV2Envelope = {
+      version: 2,
+      seeded_at: '2026-12-14T15:00:00+07:00',
+      data: {
+        session: { user_id: 1, csrf_token: 'old-v2-csrf' },
+        counters: { ticket: 1, email: 1, part: 0, file: 0, sign: 0 },
+        users: [],
+        userBranches: {},
+        stations: [],
+        catalogs: [],
+        customers: [
+          {
+            id: 1,
+            name: 'Ngân hàng A',
+            alias: 'NHA',
+            active: true,
+            signature_stage: 'BOTH',
+          },
+        ],
+        branches: [
+          {
+            id: 1,
+            customer_id: 1,
+            name: 'Chi nhánh NHA-MB-01',
+            address: 'Số 10 Đường Mẫu',
+          },
+        ],
+        equipment: [
+          {
+            id: 1,
+            serial_no: 'VTM-001',
+            terminal_no: '0001',
+            equipment_type: 'VTM',
+            model: 'VPM-V100',
+            customer_id: 1,
+            customer_name: 'Ngân hàng A',
+            station_id: 1,
+            station_name: 'Trạm Miền Bắc',
+            branch_id: 1,
+            branch_name: 'Chi nhánh NHA-MB-01',
+            branch_address: 'Số 10 Đường Mẫu',
+            warranty_end: '2027-01-28',
+            sla_level_id: 1,
+          },
+        ],
+        slaLevels: [
+          {
+            id: 1,
+            name: 'Service Level A',
+            active: true,
+            commitments: { without_part: { tat_hours: 4 }, with_part: null },
+          },
+        ],
+        tickets: [],
+        emails: [],
+        idempotency: [],
+      },
+    };
+    localStorage.setItem(MOCK_DB_KEY, JSON.stringify(legacyV2Envelope));
 
     const recreated = mockDb.load();
     expect(recreated.session).toBeNull();
     expect(recreated.tickets).toHaveLength(45);
     expect(recreated.equipment).toHaveLength(60);
+    expect(recreated.equipment[0]?.customer.name).toBeTruthy();
+    expect(recreated.customers[0]?.level).toBe('VIP');
+    expect(recreated.customers[0]?.register_address).toBeTruthy();
+    expect(recreated.slaLevels[0]?.commitments.without_part?.response_hours).toBeGreaterThan(0);
+
+    // Next load uses the upgraded stored version cleanly
+    const persisted = JSON.parse(localStorage.getItem(MOCK_DB_KEY) ?? '{}') as { version?: number };
+    expect(persisted.version).toBe(MOCK_DB_VERSION);
+    const secondLoad = mockDb.load();
+    expect(secondLoad.equipment[0]?.customer.name).toBe(recreated.equipment[0]?.customer.name);
 
     localStorage.setItem(MOCK_DB_KEY, '{not-valid-json');
     const afterCorrupt = mockDb.load();
@@ -59,7 +122,7 @@ describe('mockDb store', () => {
     expect(localStorage.getItem(MOCK_DB_KEY)).toBe(rawBefore);
   });
 
-  it('preserves v2 data without counters by deriving counters from max IDs without reseeding', () => {
+  it('preserves current-version data without counters by deriving counters from max IDs without reseeding', () => {
     const legacy = seedData(FIXED_ISO);
     legacy.session = { user_id: 2, csrf_token: 'keep-v2-session' };
     legacy.tickets[0]!.review_comment = 'Nhận xét đã lưu từ v2 cũ';
