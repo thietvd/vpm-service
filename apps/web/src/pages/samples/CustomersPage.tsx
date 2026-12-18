@@ -1,4 +1,16 @@
-import { Badge, Card, Group, Pagination, Stack, Table, Text, Title } from '@mantine/core';
+import {
+  Badge,
+  Card,
+  Divider,
+  Group,
+  Pagination,
+  SimpleGrid,
+  Stack,
+  Table,
+  Text,
+  Title,
+} from '@mantine/core';
+import { useMediaQuery } from '@mantine/hooks';
 import { ApiRequestError } from '@vpm/api-client';
 import type { CustomerLevel } from '@vpm/shared';
 import { useState } from 'react';
@@ -6,6 +18,7 @@ import { useTranslation } from 'react-i18next';
 import { EmptyState } from '../../components/EmptyState';
 import { ErrorState } from '../../components/ErrorState';
 import { LoadingState } from '../../components/LoadingState';
+import { MobileField } from '../../components/MobileField';
 import { useListCustomers } from '../../queries/customers';
 import { tokens } from '../../theme/tokens.gen';
 
@@ -32,6 +45,9 @@ function isTemporaryReloadError(error: Error): boolean {
 export function CustomersPage() {
   const { t } = useTranslation(['samples', 'ticket']);
   const [page, setPage] = useState(1);
+  const isDesktop = useMediaQuery('(min-width: 48em)', false, {
+    getInitialValueInEffect: false,
+  });
 
   const { data, isPending, isError, error, refetch } = useListCustomers({
     page,
@@ -115,12 +131,14 @@ export function CustomersPage() {
         />
       ) : null}
 
-      <Card style={{ backgroundColor: tokens.colors.surface, borderColor: tokens.colors.border }}>
-        {data.items.length === 0 ? (
+      {data.items.length === 0 ? (
+        <Card style={{ backgroundColor: tokens.colors.surface, borderColor: tokens.colors.border }}>
           <EmptyState message={t('samples:customers.empty')} />
-        ) : (
+        </Card>
+      ) : isDesktop ? (
+        <Card style={{ backgroundColor: tokens.colors.surface, borderColor: tokens.colors.border }}>
           <Stack gap="md">
-            <Table.ScrollContainer minWidth={600}>
+            <Table.ScrollContainer minWidth={600} data-testid="sample-customers-desktop">
               <Table highlightOnHover verticalSpacing="sm">
                 <Table.Thead
                   style={{ backgroundColor: tokens.components['table-header'].backgroundColor }}
@@ -171,8 +189,67 @@ export function CustomersPage() {
               </Group>
             ) : null}
           </Stack>
-        )}
-      </Card>
+        </Card>
+      ) : (
+        <Stack gap="sm" data-testid="sample-customers-mobile">
+          {data.items.map((item) => (
+            <Card
+              key={item.id}
+              data-testid="sample-customer-card"
+              style={{ backgroundColor: tokens.colors.surface, borderColor: tokens.colors.border }}
+            >
+              <Stack gap="sm">
+                <Group justify="space-between" align="flex-start" wrap="wrap" gap="xs">
+                  <Text
+                    size="sm"
+                    fw={tokens.typography['label-md'].fontWeight}
+                    style={{ overflowWrap: 'anywhere' }}
+                  >
+                    {item.name}
+                  </Text>
+                  <Badge
+                    variant="light"
+                    radius="xl"
+                    styles={{
+                      root: {
+                        backgroundColor: item.active
+                          ? tokens.colors['success-soft']
+                          : tokens.colors['status-discard-bg'],
+                        color: item.active
+                          ? tokens.colors.success
+                          : tokens.colors['status-discard-text'],
+                        textTransform: 'none',
+                      },
+                    }}
+                  >
+                    {item.active ? t('samples:statusActive') : t('samples:statusInactive')}
+                  </Badge>
+                </Group>
+
+                <Divider color={tokens.colors.border} />
+
+                <SimpleGrid cols={2} spacing="sm">
+                  <MobileField
+                    label={t('samples:customers.columns.alias')}
+                    value={item.alias ?? dash}
+                    mono
+                  />
+                  <MobileField
+                    label={t('samples:customers.columns.level')}
+                    value={item.level ? t(CUSTOMER_LEVEL_KEYS[item.level]) : dash}
+                  />
+                </SimpleGrid>
+              </Stack>
+            </Card>
+          ))}
+
+          {totalPages > 1 ? (
+            <Group justify="center">
+              <Pagination total={totalPages} value={page} onChange={setPage} siblings={0} />
+            </Group>
+          ) : null}
+        </Stack>
+      )}
     </Stack>
   );
 }

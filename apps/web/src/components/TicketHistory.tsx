@@ -17,7 +17,7 @@ const FORBIDDEN_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 function translateCode(
-  t: (key: string, options?: { defaultValue?: string }) => string,
+  t: (key: string, options: { defaultValue: string }) => string,
   exists: (key: string) => boolean,
   prefix: 'coord:towers' | 'ticket:faultCauses' | 'ticket:solutionStatuses' | 'ticket:dupFlags',
   code: string | null | undefined,
