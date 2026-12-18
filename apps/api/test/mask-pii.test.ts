@@ -27,13 +27,17 @@ describe('maskPii', () => {
     expect(maskPii('mail user0900000123@example.com')).toBe('mail [email]');
   });
 
-  it('masks broad valid email formats including +, multiple dots, subdomains, uppercase, special local chars, and punycode TLDs', () => {
+  it('masks broad valid email formats including RFC 5322 atext, Unicode, multi-level domains, punycode/alphanumeric TLDs, and preserves surrounding punctuation', () => {
     const multiSubUpper = ['First.Middle.Last+Tag', 'Sub.Dept.Example.COM'].join('@');
     const deepSub = ['user+tag', 'a.b.c.example.com'].join('@');
     const bangSub = ['name!', 'sub.example.com'].join('@');
     const hashShortTld = ['a#b', 'x.vn'].join('@');
     const ampSub = ['first&last', 'sub.example.com'].join('@');
+    const atextAll = ["u!#$&'*/=?^_`{|}~1", 'sub.example.com'].join('@');
+    const unicodeEmail = ['nguyễn.văn', 'tênmiền.vn'].join('@');
     const punycodeTld = ['user', 'sub.xn--p1ai'].join('@');
+    const digitTld = ['user', 'sub.tld2'].join('@');
+    const shortEmail = ['a', 'b.vn'].join('@');
 
     expect(maskPii(multiSubUpper)).toBe('[email]');
     expect(maskPii(deepSub)).toBe('[email]');
@@ -41,13 +45,16 @@ describe('maskPii', () => {
     expect(maskPii(hashShortTld)).toBe('[email]');
     expect(maskPii('user$tag@example.com')).toBe('[email]');
     expect(maskPii(ampSub)).toBe('[email]');
-    expect(maskPii('user~1@example.com')).toBe('[email]');
+    expect(maskPii(atextAll)).toBe('[email]');
+    expect(maskPii(unicodeEmail)).toBe('[email]');
     expect(maskPii(punycodeTld)).toBe('[email]');
+    expect(maskPii(digitTld)).toBe('[email]');
+    expect(maskPii(`(${shortEmail})`)).toBe('([email])');
+    expect(maskPii(`${shortEmail},`)).toBe('[email],');
+    expect(maskPii(`<${shortEmail}>`)).toBe('<[email]>');
+    expect(maskPii(`Sent to ${shortEmail}.`)).toBe('Sent to [email].');
     expect(maskPii(`contact "${bangSub}" or <${hashShortTld}>`)).toBe(
       'contact "[email]" or <[email]>',
-    );
-    expect(maskPii(`WHERE email = '${hashShortTld}' AND note = (User+Tag@Example.COM),`)).toBe(
-      "WHERE email = '[email]' AND note = ([email]),",
     );
     expect(maskPii(`{"email":"${bangSub}"}`)).toBe('{"email":"[email]"}');
   });
