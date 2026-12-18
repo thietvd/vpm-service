@@ -51,7 +51,7 @@
     },
     "rejectModal": {
       "title": "Return ticket to technician",
-      "subtitle": "Ticket {{ticketNo}} – Move back to Rejected status for technician updates.",
+      "subtitle": "Ticket {{ticketNo}} – Move back to Returned status for technician updates.",
       "reasonLabel": "Return reason",
       "reasonPlaceholder": "Enter return reason (optional)...",
       "confirm": "Confirm return",

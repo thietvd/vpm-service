@@ -71,7 +71,7 @@
       "signedTitle": "Signed and completed",
       "signedDescription": "Report {{ticketNo}} has been signed and moved to Completed status.",
       "rejectedTitle": "Report returned",
-      "rejectedDescription": "Report {{ticketNo}} has been moved back to Rejected status for technician updates.",
+      "rejectedDescription": "Report {{ticketNo}} has been moved back to Returned status for technician updates.",
       "backButton": "Back to pending sign-off list"
     }
   }

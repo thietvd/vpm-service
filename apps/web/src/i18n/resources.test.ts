@@ -7,7 +7,7 @@ import demoVi from '../mock/ui/vi.json';
 const viModules = import.meta.glob<{ default: unknown }>('./vi/*.json', { eager: true });
 const enModules = import.meta.glob<{ default: unknown }>('./en/*.json', { eager: true });
 
-const INTERPOLATION_RE = /\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g;
+const INTERPOLATION_RE = /\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}/g;
 
 function extractNamespaceMap(modules: Record<string, { default: unknown }>): Map<string, unknown> {
   const out = new Map<string, unknown>();
@@ -109,6 +109,13 @@ describe('i18n JSON resources parity (vi vs en)', () => {
 
     const wrongVarEn = { greeting: 'Hello {{user}}', count: 'Total {{total}}' };
     expect(() => compareLocaleObjects('wrong-var', sampleVi, wrongVarEn)).toThrow();
+
+    const dottedVi = { info: '{{user.name}} ({{user.name}})' };
+    const dottedWrongCountEn = { info: '{{user.name}}' };
+    expect(() => compareLocaleObjects('dotted-count', dottedVi, dottedWrongCountEn)).toThrow();
+
+    const dottedWrongNameEn = { info: '{{user.id}} ({{user.id}})' };
+    expect(() => compareLocaleObjects('dotted-name', dottedVi, dottedWrongNameEn)).toThrow();
   });
 
   it('does not include demo account usernames in regular i18n JSON files', () => {

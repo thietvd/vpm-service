@@ -19,7 +19,7 @@
   "CURRENT_PASSWORD_INVALID": "Current password is incorrect.",
   "PASSWORD_POLICY": "The new password does not meet security requirements.",
   "PASSWORD_REUSED": "The new password cannot reuse a recent password.",
-  "ROLE_PROTECTED": "This built-in system role cannot be modified or deleted.",
+  "ROLE_PROTECTED": "Permissions of this protected system role cannot be modified.",
   "ROLE_NOT_FOUND": "The requested role was not found.",
   "STATION_CYCLE": "Cannot set a parent station that creates a cycle in the station hierarchy.",
   "SIGNER_CUSTOMER_REQUIRED": "A bank signer account must be assigned to a customer.",

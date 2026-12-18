@@ -57,6 +57,7 @@ describe('translateApiError', () => {
         const err = new ApiRequestError(400, code, 'Raw English backend message');
         const translated = translateApiError(t, err);
         expect(translated.trim().length, `${lng}:${code} must be non-empty`).toBeGreaterThan(0);
+        expect(translated, `${lng}:${code} must match errors:${code}`).toBe(t(`errors:${code}`));
         expect(translated, `${lng}:${code} must not fall back to UNKNOWN`).not.toBe(unknownText);
         expect(translated, `${lng}:${code} must not leak raw API message`).not.toContain(
           'Raw English backend message',
@@ -97,6 +98,12 @@ describe('translateApiError', () => {
       });
       expect(translateApiError(t, lockTimeout)).toBe(t('errors:LOCK_TIMEOUT'));
       expect(translateApiError(t, lockTimeout)).not.toBe(translateApiError(t, rateLimit));
+
+      // Non-429 status with RATE_LIMITED + LOCK_TIMEOUT must NOT map to LOCK_TIMEOUT
+      const non429LockTimeout = new ApiRequestError(400, 'RATE_LIMITED', 'Busy', {
+        reason: 'LOCK_TIMEOUT',
+      });
+      expect(translateApiError(t, non429LockTimeout)).toBe(t('errors:RATE_LIMITED'));
     }
   });
 
@@ -137,6 +144,8 @@ describe('extractFieldErrors', () => {
         { path: ['prototype', 'x'], message: 'prototype ignored' },
         { path: ['constructor', 'y'], message: 'constructor ignored' },
         { path: ['items', -1, 'code'], message: 'negative index ignored' },
+        { path: ['items', '-1', 'code'], message: 'negative string index ignored' },
+        { path: ['items', '1.5', 'code'], message: 'float string segment ignored' },
         { path: ['items', 1.5, 'code'], message: 'non-integer index ignored' },
         { path: ['items', true], message: 'non-string/number ignored' },
         { path: 'not-an-array', message: 'bad shape ignored' },
@@ -151,6 +160,19 @@ describe('extractFieldErrors', () => {
     expect(Object.prototype.hasOwnProperty.call(fields, '__proto__')).toBe(false);
     expect(Object.prototype.hasOwnProperty.call(fields, 'prototype')).toBe(false);
     expect(Object.prototype.hasOwnProperty.call(fields, 'constructor')).toBe(false);
+  });
+
+  it('rejects negative index and invalid segments in details.field string', () => {
+    const t = i18next.getFixedT('en');
+    const negFieldErr = new ApiRequestError(400, 'VALIDATION_FAILED', 'Bad', {
+      field: 'items.-1.code',
+    });
+    expect(extractFieldErrors(t, negFieldErr)).toEqual({});
+
+    const negOnlyErr = new ApiRequestError(400, 'VALIDATION_FAILED', 'Bad', {
+      field: '-1',
+    });
+    expect(extractFieldErrors(t, negOnlyErr)).toEqual({});
   });
 
   it('returns empty object for D45 without details.field and for non-API errors', () => {

@@ -48,8 +48,14 @@ const FORBIDDEN_PATH_SEGMENTS: ReadonlySet<string> = new Set([
   'constructor',
 ]);
 
+const NON_NEGATIVE_INT_RE = /^(?:0|[1-9]\d*)$/;
+const FIELD_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_-]*$/;
+
 function isSafeSegment(segment: string): boolean {
-  return segment.length > 0 && segment === segment.trim() && !FORBIDDEN_PATH_SEGMENTS.has(segment);
+  if (segment.length === 0 || segment !== segment.trim() || FORBIDDEN_PATH_SEGMENTS.has(segment)) {
+    return false;
+  }
+  return NON_NEGATIVE_INT_RE.test(segment) || FIELD_NAME_RE.test(segment);
 }
 
 function normalizeStringFieldPath(raw: unknown): string | null {
@@ -70,11 +76,10 @@ function normalizeIssuePath(raw: unknown): string | null {
   const segments: string[] = [];
   for (const item of raw) {
     if (typeof item === 'string') {
-      const normalized = normalizeStringFieldPath(item);
-      if (normalized === null) {
+      if (!isSafeSegment(item)) {
         return null;
       }
-      segments.push(normalized);
+      segments.push(item);
     } else if (typeof item === 'number') {
       if (!Number.isInteger(item) || item < 0) {
         return null;
@@ -106,7 +111,11 @@ function isNetworkError(error: unknown): boolean {
 
 export function translateApiError(t: TFunction, error: unknown): string {
   if (error instanceof ApiRequestError) {
-    if (error.code === 'RATE_LIMITED' && error.details?.['reason'] === 'LOCK_TIMEOUT') {
+    if (
+      error.status === 429 &&
+      error.code === 'RATE_LIMITED' &&
+      error.details?.['reason'] === 'LOCK_TIMEOUT'
+    ) {
       return t('errors:LOCK_TIMEOUT', { defaultValue: t('errors:RATE_LIMITED') });
     }
     if (error.code === 'PASSWORD_POLICY') {

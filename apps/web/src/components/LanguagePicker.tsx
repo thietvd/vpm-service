@@ -65,7 +65,8 @@ export function LanguagePicker({ value, onChange }: LanguagePickerProps) {
           minHeight: tokens.spacing['touch-target'],
         },
         label: {
-          minHeight: `calc(${tokens.spacing['touch-target']} - 8px)`,
+          minHeight: tokens.spacing['touch-target'],
+          minWidth: tokens.spacing['touch-target'],
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
