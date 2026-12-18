@@ -52,7 +52,7 @@ test.describe('Authentication, routing, and layout shell', () => {
     await page.getByRole('button', { name: 'Đăng nhập' }).click();
 
     await expect(page).toHaveURL((url) => url.pathname === '/dang-nhap');
-    await expect(page.getByRole('alert')).toContainText('Sai tên đăng nhập hoặc mật khẩu');
+    await expect(page.getByRole('alert')).toContainText('hoặc tài khoản đang tạm khóa');
   });
 
   test('redirects anonymous user to /dang-nhap?next=... and honors next only when allowed', async ({

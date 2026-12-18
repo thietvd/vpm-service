@@ -3,7 +3,7 @@
   "NETWORK": "Không thể kết nối tới máy chủ. Vui lòng kiểm tra mạng và thử lại.",
   "VALIDATION_FAILED": "Dữ liệu nhập chưa hợp lệ. Vui lòng kiểm tra lại.",
   "UNAUTHENTICATED": "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.",
-  "INVALID_CREDENTIALS": "Sai tên đăng nhập hoặc mật khẩu.",
+  "INVALID_CREDENTIALS": "Tên đăng nhập hoặc mật khẩu không đúng, hoặc tài khoản đang tạm khóa do nhập sai nhiều lần. Vui lòng thử lại sau ít phút hoặc liên hệ quản trị viên.",
   "ACCOUNT_LOCKED": "Tài khoản đang bị tạm khóa do nhập sai nhiều lần. Vui lòng thử lại sau.",
   "ACCOUNT_DISABLED": "Tài khoản đã bị vô hiệu hóa. Liên hệ quản trị viên để được hỗ trợ.",
   "FORBIDDEN": "Bạn không có quyền thực hiện thao tác này.",

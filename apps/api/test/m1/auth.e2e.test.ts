@@ -311,7 +311,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     expect(haystack.includes('ValidSentinelPassword#77')).toBe(false);
   });
 
-  it('resets failed_login_count after 3 failures + 1 success, locks for 15m on 5th failure (+07:00 locked_until), does not increment while locked, and unlocks after 15m', async () => {
+  it('resets failed_login_count after 3 failures + 1 success, locks for 15m on 5th failure with unified INVALID_CREDENTIALS response (no details/locked_until), does not increment or create session while locked, and unlocks after 15m', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-12-13T01:00:00.000Z')); // 2026-12-13T08:00:00+07:00
 
@@ -320,44 +320,66 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       password: 'LockoutValidPassword#1',
     });
 
-    // 3 wrong attempts -> failed_login_count = 3, then right password -> 200 and reset to 0
-    for (let i = 1; i <= 3; i += 1) {
-      const r = await request(testApp.app.getHttpServer())
+    const unknownRes = await awaitSensitiveRequest(
+      'Login unknown user baseline',
+      request(testApp.app.getHttpServer())
         .post('/api/v1/auth/login')
-        .send({ username: user.username, password: `WrongAttempt#${i}` });
+        .send({ username: 'lockout.nonexistent.user', password: 'AnyPassword#123' }),
+    );
+    expect(unknownRes.status).toBe(401);
+    expect(unknownRes.body).toEqual({
+      code: 'INVALID_CREDENTIALS',
+      message: expect.any(String) as string,
+    });
+    expect('details' in (unknownRes.body as Record<string, unknown>)).toBe(false);
+
+    // 3 wrong attempts -> failed_login_count = 3, then right password -> 200 and reset to 0
+    let wrongPwRes: request.Response | undefined;
+    for (let i = 1; i <= 3; i += 1) {
+      const r = await awaitSensitiveRequest(
+        `Login wrong attempt ${i}`,
+        request(testApp.app.getHttpServer())
+          .post('/api/v1/auth/login')
+          .send({ username: user.username, password: `WrongAttempt#${i}` }),
+      );
       expect(r.status).toBe(401);
-      expect(r.body).toMatchObject({ code: 'INVALID_CREDENTIALS' });
+      expect(r.body).toEqual(unknownRes.body);
+      wrongPwRes = r;
     }
     const [after3] = await testApp.db.select().from(users).where(eq(users.id, user.id));
     expect(after3?.failed_login_count).toBe(3);
 
-    const okAfter3 = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: user.username, password: user.password });
+    const okAfter3 = await awaitSensitiveRequest(
+      'Login right password after 3 fails',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: user.password }),
+    );
     expect(okAfter3.status).toBe(200);
     const [afterReset] = await testApp.db.select().from(users).where(eq(users.id, user.id));
     expect(afterReset?.failed_login_count).toBe(0);
 
-    // 5 consecutive wrong attempts -> 1..4 INVALID_CREDENTIALS, 5th -> 401 ACCOUNT_LOCKED
+    // 5 consecutive wrong attempts -> 1..5 all return unified 401 INVALID_CREDENTIALS (no details)
     for (let i = 1; i <= 4; i += 1) {
-      const r = await request(testApp.app.getHttpServer())
-        .post('/api/v1/auth/login')
-        .send({ username: user.username, password: `ConsecutiveWrong#${i}` });
+      const r = await awaitSensitiveRequest(
+        `Login consecutive wrong ${i}`,
+        request(testApp.app.getHttpServer())
+          .post('/api/v1/auth/login')
+          .send({ username: user.username, password: `ConsecutiveWrong#${i}` }),
+      );
       expect(r.status).toBe(401);
-      expect(r.body).toMatchObject({ code: 'INVALID_CREDENTIALS' });
+      expect(r.body).toEqual(unknownRes.body);
     }
 
-    const fifthRes = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: user.username, password: 'ConsecutiveWrong#5' });
+    const fifthRes = await awaitSensitiveRequest(
+      'Login 5th consecutive wrong',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: 'ConsecutiveWrong#5' }),
+    );
     expect(fifthRes.status).toBe(401);
-    expect(fifthRes.body).toEqual({
-      code: 'ACCOUNT_LOCKED',
-      message: expect.any(String) as string,
-      details: {
-        locked_until: '2026-12-13T08:15:00+07:00',
-      },
-    });
+    expect(fifthRes.body).toEqual(unknownRes.body);
+    expect('details' in (fifthRes.body as Record<string, unknown>)).toBe(false);
 
     const [lockedRow] = await testApp.db.select().from(users).where(eq(users.id, user.id));
     expect(lockedRow?.failed_login_count).toBe(0);
@@ -375,30 +397,50 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       field: 'LOCKED',
     });
 
-    // 6th attempt with RIGHT password while still locked -> still ACCOUNT_LOCKED
-    const rightWhileLocked = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: user.username, password: user.password });
-    expect(rightWhileLocked.status).toBe(401);
-    expect(rightWhileLocked.body).toMatchObject({
-      code: 'ACCOUNT_LOCKED',
-      details: { locked_until: '2026-12-13T08:15:00+07:00' },
-    });
+    const sessionsBeforeLockedAttempt = await testApp.db
+      .select({ id: userSessions.id })
+      .from(userSessions)
+      .where(eq(userSessions.user_id, user.id));
 
-    // Wrong password while temporarily locked -> still ACCOUNT_LOCKED and failed_login_count stays 0
-    const wrongWhileLocked = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: user.username, password: 'AnotherWrongWhileLocked!' });
+    // 6th attempt with RIGHT password while still locked -> identical 401 INVALID_CREDENTIALS, no details, no new session
+    const rightWhileLocked = await awaitSensitiveRequest(
+      'Login right password while locked',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: user.password }),
+    );
+    expect(rightWhileLocked.status).toBe(401);
+    expect(rightWhileLocked.body).toEqual(unknownRes.body);
+    expect(rightWhileLocked.body).toEqual(wrongPwRes?.body);
+    expect('details' in (rightWhileLocked.body as Record<string, unknown>)).toBe(false);
+
+    const sessionsAfterLockedAttempt = await testApp.db
+      .select({ id: userSessions.id })
+      .from(userSessions)
+      .where(eq(userSessions.user_id, user.id));
+    expect(sessionsAfterLockedAttempt).toHaveLength(sessionsBeforeLockedAttempt.length);
+
+    // Wrong password while temporarily locked -> identical 401 INVALID_CREDENTIALS, no details, and failed_login_count stays 0
+    const wrongWhileLocked = await awaitSensitiveRequest(
+      'Login wrong password while locked',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: 'AnotherWrongWhileLocked!' }),
+    );
     expect(wrongWhileLocked.status).toBe(401);
-    expect(wrongWhileLocked.body).toMatchObject({ code: 'ACCOUNT_LOCKED' });
+    expect(wrongWhileLocked.body).toEqual(unknownRes.body);
+    expect('details' in (wrongWhileLocked.body as Record<string, unknown>)).toBe(false);
     const [afterWrongLocked] = await testApp.db.select().from(users).where(eq(users.id, user.id));
     expect(afterWrongLocked?.failed_login_count).toBe(0);
 
     // Advance past 15 minutes -> login succeeds, counter = 0, locked_until = null
     vi.setSystemTime(new Date('2026-12-13T01:15:01.000Z'));
-    const unlockedRes = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: user.username, password: user.password });
+    const unlockedRes = await awaitSensitiveRequest(
+      'Login right password after unlock',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: user.password }),
+    );
     expect(unlockedRes.status).toBe(200);
 
     const [unlockedRow] = await testApp.db.select().from(users).where(eq(users.id, user.id));
@@ -1011,22 +1053,43 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
         expect(r.status).toBe(401);
         expect(r.body).toMatchObject({ code: 'INVALID_CREDENTIALS' });
       }
-      const third = await request(customSettingsApp.app.getHttpServer())
-        .post('/api/v1/auth/login')
-        .send({ username: u2.username, password: 'WrongDyn#3' });
+      const third = await awaitSensitiveRequest(
+        'Dynamic settings 3rd wrong login',
+        request(customSettingsApp.app.getHttpServer())
+          .post('/api/v1/auth/login')
+          .send({ username: u2.username, password: 'WrongDyn#3' }),
+      );
       expect(third.status).toBe(401);
-      expect(third.body).toMatchObject({
-        code: 'ACCOUNT_LOCKED',
-        details: { locked_until: '2026-12-13T12:05:00+07:00' },
+      expect(third.body).toEqual({
+        code: 'INVALID_CREDENTIALS',
+        message: expect.any(String) as string,
       });
+      expect('details' in (third.body as Record<string, unknown>)).toBe(false);
 
-      // At 4m 59s -> still locked even with the right password
+      const [u2LockedRow] = await customSettingsApp.db
+        .select({
+          failed_login_count: users.failed_login_count,
+          locked_until: users.locked_until,
+        })
+        .from(users)
+        .where(eq(users.id, u2.id));
+      expect(u2LockedRow?.failed_login_count).toBe(0);
+      expect(u2LockedRow?.locked_until?.toISOString()).toBe('2026-12-13T05:05:00.000Z');
+
+      // At 4m 59s -> still locked even with the right password (unified INVALID_CREDENTIALS, no details)
       vi.setSystemTime(new Date(lockStart.getTime() + (4 * 60 + 59) * 1000));
-      const at4m59s = await request(customSettingsApp.app.getHttpServer())
-        .post('/api/v1/auth/login')
-        .send({ username: u2.username, password: u2.password });
+      const at4m59s = await awaitSensitiveRequest(
+        'Dynamic settings login at 4m59s',
+        request(customSettingsApp.app.getHttpServer())
+          .post('/api/v1/auth/login')
+          .send({ username: u2.username, password: u2.password }),
+      );
       expect(at4m59s.status).toBe(401);
-      expect(at4m59s.body).toMatchObject({ code: 'ACCOUNT_LOCKED' });
+      expect(at4m59s.body).toEqual({
+        code: 'INVALID_CREDENTIALS',
+        message: expect.any(String) as string,
+      });
+      expect('details' in (at4m59s.body as Record<string, unknown>)).toBe(false);
 
       // At 5m 01s -> unlocked and login succeeds
       vi.setSystemTime(new Date(lockStart.getTime() + (5 * 60 + 1) * 1000));
@@ -1063,6 +1126,41 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
 
     const sessions = await testApp.db
       .select()
+      .from(userSessions)
+      .where(eq(userSessions.user_id, user.id));
+    expect(sessions).toHaveLength(0);
+  });
+
+  it('rejects login with unified 401 INVALID_CREDENTIALS (no details) and creates no session when account is locked concurrently between verify and login transaction', async () => {
+    const user = await insertTestUser(testApp.db, {
+      username: 'race.login.locked',
+      password: 'RaceLockPassword#2026',
+    });
+
+    vi.spyOn(passwordModule, 'verifyPassword').mockImplementationOnce(async () => {
+      await testApp.db
+        .update(users)
+        .set({ locked_until: new Date(Date.now() + 15 * 60 * 1000) })
+        .where(eq(users.id, user.id));
+      return true;
+    });
+
+    const res = await awaitSensitiveRequest(
+      'Concurrent lock login race',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: user.password }),
+    );
+
+    expect(res.status).toBe(401);
+    expect(res.body).toEqual({
+      code: 'INVALID_CREDENTIALS',
+      message: expect.any(String) as string,
+    });
+    expect('details' in (res.body as Record<string, unknown>)).toBe(false);
+
+    const sessions = await testApp.db
+      .select({ id: userSessions.id })
       .from(userSessions)
       .where(eq(userSessions.user_id, user.id));
     expect(sessions).toHaveLength(0);
@@ -1186,12 +1284,19 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       }),
     );
 
-    // Login with right password while locked -> 401 ACCOUNT_LOCKED
-    const loginWhileLocked = await request(testApp.app.getHttpServer())
-      .post('/api/v1/auth/login')
-      .send({ username: user.username, password: 'PwLockoutPassword#2' });
+    // Login with right password while locked -> unified 401 INVALID_CREDENTIALS (no details)
+    const loginWhileLocked = await awaitSensitiveRequest(
+      'Login right password after changePassword lockout',
+      request(testApp.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: 'PwLockoutPassword#2' }),
+    );
     expect(loginWhileLocked.status).toBe(401);
-    expect(loginWhileLocked.body).toMatchObject({ code: 'ACCOUNT_LOCKED' });
+    expect(loginWhileLocked.body).toEqual({
+      code: 'INVALID_CREDENTIALS',
+      message: expect.any(String) as string,
+    });
+    expect('details' in (loginWhileLocked.body as Record<string, unknown>)).toBe(false);
 
     // Advance past 15m -> login succeeds again
     vi.setSystemTime(new Date(t0.getTime() + 15 * 60 * 1000 + 1000));
