@@ -68,6 +68,26 @@ describe('maskPii', () => {
       '[email] [email]',
     ],
     [
+      'adjacent single-quoted emails',
+      `'${['a', 'b.vn'].join('@')}''${['c', 'd.vn'].join('@')}'`,
+      "'[email]''[email]'",
+    ],
+    [
+      'emails separated by an apostrophe',
+      `${['a', 'b.vn'].join('@')}'${['c', 'd.vn'].join('@')}`,
+      "[email]'[email]",
+    ],
+    [
+      'emails separated by a dot',
+      `${['a', 'b.vn'].join('@')}.${['c', 'd.vn'].join('@')}`,
+      '[email].[email]',
+    ],
+    [
+      'emails separated by two dots',
+      `${['a', 'b.vn'].join('@')}..${['c', 'd.vn'].join('@')}`,
+      '[email]..[email]',
+    ],
+    [
       'double quotes and JSON preserved',
       `{"email":"${['name!', 'sub.example.com'].join('@')}"}`,
       '{"email":"[email]"}',
@@ -108,11 +128,14 @@ describe('maskPii', () => {
   });
 
   it('stays linear-time across repeated adversarial dot/apostrophe/domain inputs (50x < 250ms)', () => {
+    const email = ['a', 'b.vn'].join('@');
+    const adjacentEmails = [`'${email}'`.repeat(220), `${email}.`.repeat(285)];
     const adversarialInputs = [
       'a.'.repeat(1000),
       "a'".repeat(1000),
       '.a'.repeat(1000),
       `x@${'a.'.repeat(999)}`,
+      ...adjacentEmails,
     ];
     for (const input of adversarialInputs) {
       const start = performance.now();
@@ -121,6 +144,9 @@ describe('maskPii', () => {
       }
       const elapsed = performance.now() - start;
       expect(elapsed).toBeLessThan(250);
+    }
+    for (const input of adjacentEmails) {
+      expect(maskPii(input)).not.toContain('@');
     }
   });
 
