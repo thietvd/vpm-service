@@ -275,8 +275,8 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
     const { id: eqId, serialNo, createAuditRows } = await createFreshSensitiveEq('SN-SENS-VIS-001');
 
     // Verify exact unfiltered creation audit_log rows (no entity/entity_id filter)
-    expect(normalizeAuditRows(createAuditRows)).toEqual(
-      normalizeAuditRows([
+    expect(
+      sameAuditRows(createAuditRows, [
         {
           entity: 'equipment',
           entity_id: String(eqId),
@@ -348,7 +348,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
           new_value: '70000',
         },
       ]),
-    );
+    ).toBe(true);
 
     // ADMIN sees prices on detail and list; never sees bios_password_enc
     const adminDetail = await request(server)
@@ -404,7 +404,9 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
     expect(hcmBios.status).toBe(404);
 
     // Neither denied request writes any audit_log row
-    expect(await getAuditRowsAfter(testApp.db, maxBeforeDenied)).toEqual([]);
+    expect(
+      (await getAuditRowsAfter(testApp.db, maxBeforeDenied)).map((r) => `${r.entity}.${r.field}`),
+    ).toEqual([]);
 
     // ADMIN on WEB -> 200 with exact verbatim password "'abc "
     const maxBeforeAdminView = await getMaxAuditId(testApp.db);
@@ -420,15 +422,17 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
 
     // Exactly 1 new audit row across entire audit_log: BIOS_PASSWORD_VIEWED with null old/new
     const added = await getAuditRowsAfter(testApp.db, maxBeforeAdminView);
-    expect(normalizeAuditRows(added)).toEqual([
-      {
-        entity: 'equipment',
-        entity_id: String(eqId),
-        field: 'BIOS_PASSWORD_VIEWED',
-        old_value: null,
-        new_value: null,
-      },
-    ]);
+    expect(
+      sameAuditRows(added, [
+        {
+          entity: 'equipment',
+          entity_id: String(eqId),
+          field: 'BIOS_PASSWORD_VIEWED',
+          old_value: null,
+          new_value: null,
+        },
+      ]),
+    ).toBe(true);
     expect(added[0]?.user_id).toBe(adminUser.id);
   });
 
@@ -1327,15 +1331,17 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       });
     expect(safePut.status).toBe(200);
     expectNoSensitiveKeys(safePut.body as Record<string, unknown>);
-    expect(normalizeAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeSafePut))).toEqual([
-      {
-        entity: 'equipment',
-        entity_id: String(eqId),
-        field: 'model',
-        old_value: null,
-        new_value: 'Updated By Non-Sensitive Mgr',
-      },
-    ]);
+    expect(
+      sameAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeSafePut), [
+        {
+          entity: 'equipment',
+          entity_id: String(eqId),
+          field: 'model',
+          old_value: null,
+          new_value: 'Updated By Non-Sensitive Mgr',
+        },
+      ]),
+    ).toBe(true);
 
     // Read directly from DB: prices and bios_password_enc are intact!
     const [dbRow] = await testApp.db
@@ -1397,7 +1403,9 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       expect(res.status).toBe(403);
       expect(res.body).toMatchObject({ code: 'FORBIDDEN' });
     }
-    expect(await getAuditRowsAfter(testApp.db, maxBeforeDenied)).toEqual([]);
+    expect(
+      (await getAuditRowsAfter(testApp.db, maxBeforeDenied)).map((r) => `${r.entity}.${r.field}`),
+    ).toEqual([]);
 
     // POST omitting prices & bios_password -> 201 with NULLs in DB and no sensitive keys in response
     const postOk = await request(server)
@@ -1510,15 +1518,17 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       Object.keys(biosStillBody).join(',') === 'bios_password' &&
         biosStillBody['bios_password'] === "'abc ",
     ).toBe(true);
-    expect(normalizeAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeViewStill))).toEqual([
-      {
-        entity: 'equipment',
-        entity_id: String(eqId),
-        field: 'BIOS_PASSWORD_VIEWED',
-        old_value: null,
-        new_value: null,
-      },
-    ]);
+    expect(
+      sameAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeViewStill), [
+        {
+          entity: 'equipment',
+          entity_id: String(eqId),
+          field: 'BIOS_PASSWORD_VIEWED',
+          old_value: null,
+          new_value: null,
+        },
+      ]),
+    ).toBe(true);
 
     // Changing bios_password -> exact 1 row across entire audit_log: old='***', new='***'
     const maxBeforeChange = await getMaxAuditId(testApp.db);
@@ -1544,15 +1554,17 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       .limit(1);
     const changedCipherHex = changedRow!.bios_password_enc!.toString('hex');
 
-    expect(normalizeAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeChange))).toEqual([
-      {
-        entity: 'equipment',
-        entity_id: String(eqId),
-        field: 'bios_password_enc',
-        old_value: '***',
-        new_value: '***',
-      },
-    ]);
+    expect(
+      sameAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeChange), [
+        {
+          entity: 'equipment',
+          entity_id: String(eqId),
+          field: 'bios_password_enc',
+          old_value: '***',
+          new_value: '***',
+        },
+      ]),
+    ).toBe(true);
 
     // Sending exact same bios_password writes 0 audit rows across entire audit_log
     const maxBeforeSame = await getMaxAuditId(testApp.db);
@@ -1570,7 +1582,9 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
         bios_password: 'new-secret-999',
       });
     expect(sameBios.status).toBe(200);
-    expect(await getAuditRowsAfter(testApp.db, maxBeforeSame)).toEqual([]);
+    expect(
+      (await getAuditRowsAfter(testApp.db, maxBeforeSame)).map((r) => `${r.entity}.${r.field}`),
+    ).toEqual([]);
 
     // Clearing bios_password via null -> exact 1 row across entire audit_log: old='***', new=null
     const maxBeforeClearNull = await getMaxAuditId(testApp.db);
@@ -1590,15 +1604,17 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
     expect(clearNull.status).toBe(200);
     expect(clearNull.body).toMatchObject({ has_bios_password: false });
 
-    expect(normalizeAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeClearNull))).toEqual([
-      {
-        entity: 'equipment',
-        entity_id: String(eqId),
-        field: 'bios_password_enc',
-        old_value: '***',
-        new_value: null,
-      },
-    ]);
+    expect(
+      sameAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeClearNull), [
+        {
+          entity: 'equipment',
+          entity_id: String(eqId),
+          field: 'bios_password_enc',
+          old_value: '***',
+          new_value: null,
+        },
+      ]),
+    ).toBe(true);
 
     // Set BIOS again, then clear with empty string '' -> exact set + clear rows (Fix 9)
     const maxBeforeReSet = await getMaxAuditId(testApp.db);
@@ -1625,15 +1641,17 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       .limit(1);
     const reSetCipherHex = reSetRow!.bios_password_enc!.toString('hex');
 
-    expect(normalizeAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeReSet))).toEqual([
-      {
-        entity: 'equipment',
-        entity_id: String(eqId),
-        field: 'bios_password_enc',
-        old_value: null,
-        new_value: '***',
-      },
-    ]);
+    expect(
+      sameAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeReSet), [
+        {
+          entity: 'equipment',
+          entity_id: String(eqId),
+          field: 'bios_password_enc',
+          old_value: null,
+          new_value: '***',
+        },
+      ]),
+    ).toBe(true);
 
     const maxBeforeClearEmpty = await getMaxAuditId(testApp.db);
     const clearEmpty = await request(server)
@@ -1652,15 +1670,17 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
     expect(clearEmpty.status).toBe(200);
     expect(clearEmpty.body).toMatchObject({ has_bios_password: false });
 
-    expect(normalizeAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeClearEmpty))).toEqual([
-      {
-        entity: 'equipment',
-        entity_id: String(eqId),
-        field: 'bios_password_enc',
-        old_value: '***',
-        new_value: null,
-      },
-    ]);
+    expect(
+      sameAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeClearEmpty), [
+        {
+          entity: 'equipment',
+          entity_id: String(eqId),
+          field: 'bios_password_enc',
+          old_value: '***',
+          new_value: null,
+        },
+      ]),
+    ).toBe(true);
 
     const maxBeforeViewCleared = await getMaxAuditId(testApp.db);
     const biosCleared = await request(server)
@@ -1672,15 +1692,17 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       Object.keys(biosClearedBody).join(',') === 'bios_password' &&
         biosClearedBody['bios_password'] === null,
     ).toBe(true);
-    expect(normalizeAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeViewCleared))).toEqual([
-      {
-        entity: 'equipment',
-        entity_id: String(eqId),
-        field: 'BIOS_PASSWORD_VIEWED',
-        old_value: null,
-        new_value: null,
-      },
-    ]);
+    expect(
+      sameAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeViewCleared), [
+        {
+          entity: 'equipment',
+          entity_id: String(eqId),
+          field: 'BIOS_PASSWORD_VIEWED',
+          old_value: null,
+          new_value: null,
+        },
+      ]),
+    ).toBe(true);
 
     // Exhaustive scan across ALL rows and ALL 5 columns of audit_log: no plaintext password or ciphertext hex
     const allAuditRows = await testApp.db.select().from(auditLog);
