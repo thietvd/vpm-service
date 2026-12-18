@@ -7,13 +7,13 @@ import {
   type SystemSettingsPatch,
   type SystemSettingsResponse,
 } from '@vpm/shared';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull, lt } from 'drizzle-orm';
 import { sanitizeErrorDetails } from '../../../common/error.filter.js';
 import { ApiError } from '../../../common/errors.js';
 import type { AuditActor } from '../../../common/request-context.js';
 import type { Db } from '../../../db/client.js';
 import { DB } from '../../../db/db.module.js';
-import { systemSettings } from '../schema.js';
+import { systemSettings, userSessions } from '../schema.js';
 import { auditDiff, type AuditRow } from './audit-diff.js';
 import { AuditService } from './audit.service.js';
 
@@ -82,6 +82,15 @@ export class SettingsService {
     return entries;
   }
 
+  private async revokeIdleExpiredSessionsInTx(tx: Db, oldIdleMinutes: number): Promise<void> {
+    const revokeNow = new Date();
+    const cutoff = new Date(revokeNow.getTime() - oldIdleMinutes * 60 * 1000);
+    await tx
+      .update(userSessions)
+      .set({ revoked_at: revokeNow })
+      .where(and(isNull(userSessions.revoked_at), lt(userSessions.last_seen_at, cutoff)));
+  }
+
   async setManyInTx(tx: Db, actor: AuditActor, values: SystemSettingsPatch): Promise<void> {
     const entries = this.parseEntries(values);
     if (entries.length === 0) {
@@ -114,6 +123,14 @@ export class SettingsService {
 
         if (created) {
           auditRows.push(...auditDiff('system_setting', key, null, { value: newValue }));
+          if (key === 'auth.session_idle_minutes') {
+            const idleSpec = SYSTEM_SETTINGS['auth.session_idle_minutes'];
+            const oldIdleMinutes = idleSpec.default;
+            const newIdleMinutes = idleSpec.schema.parse(newValue);
+            if (newIdleMinutes !== oldIdleMinutes) {
+              await this.revokeIdleExpiredSessionsInTx(tx, oldIdleMinutes);
+            }
+          }
           continue;
         }
 
@@ -139,6 +156,14 @@ export class SettingsService {
           })
           .where(eq(systemSettings.key, key));
         auditRows.push(...diff);
+        if (key === 'auth.session_idle_minutes') {
+          const idleSpec = SYSTEM_SETTINGS['auth.session_idle_minutes'];
+          const oldIdleMinutes = idleSpec.schema.parse(existing.value);
+          const newIdleMinutes = idleSpec.schema.parse(newValue);
+          if (newIdleMinutes !== oldIdleMinutes) {
+            await this.revokeIdleExpiredSessionsInTx(tx, oldIdleMinutes);
+          }
+        }
       }
     }
 
