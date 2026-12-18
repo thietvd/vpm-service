@@ -37,7 +37,10 @@ const BLOCKER_HOLD_AFTER_WAITER_MS = 2500;
 const MAX_WAIT_TIMEOUT_BUDGET_MS = 1500;
 const IMPORT_BLOCKER_HOLD_AFTER_WAITER_MS = 7000;
 const IMPORT_WAITER_OBSERVE_TIMEOUT_MS = 8000;
-const IMPORT_MIN_WAIT_TIMEOUT_MS = 4500;
+// Lower bound only has to separate the import's own 5s lock_timeout from the 200ms
+// ADMIN_LOCK_TIMEOUT_MS of this app. `observedAt` is taken in Node after the pg_locks probe,
+// i.e. later than PostgreSQL's real wait start, so a tight bound (4500ms) can flake on slow CI.
+const IMPORT_MIN_WAIT_TIMEOUT_MS = 2500;
 const IMPORT_MAX_WAIT_TIMEOUT_BUDGET_MS = 6500;
 
 describe(
