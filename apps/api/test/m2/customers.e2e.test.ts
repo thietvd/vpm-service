@@ -1,9 +1,10 @@
-import { and, eq } from 'drizzle-orm';
+import { and, asc, eq, gt, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
 import { BranchesService } from '../../src/modules/m2-customers/branches.service.js';
 import { CustomersService } from '../../src/modules/m2-customers/customers.service.js';
+import { branches } from '../../src/modules/m2-customers/schema.js';
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
@@ -360,5 +361,190 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
     expect(await customersService.exists(999_999)).toBe(false);
     expect(await branchesService.belongsTo(branch.id, customerId)).toBe(true);
     expect(await branchesService.belongsTo(branch.id, 999_999)).toBe(false);
+  });
+
+  it('D54: allows null/omitted branch.type on POST and PUT, rejects invalid type preserving old value', async () => {
+    const server = testApp.app.getHttpServer();
+
+    const getMaxAuditId = async (): Promise<number> => {
+      const [row] = await testApp.db
+        .select({ maxId: sql<number>`COALESCE(MAX(${auditLog.id}), 0)::int` })
+        .from(auditLog);
+      return row?.maxId ?? 0;
+    };
+
+    const getAuditAfter = async (afterId: number) =>
+      testApp.db
+        .select({
+          entity: auditLog.entity,
+          entity_id: auditLog.entity_id,
+          field: auditLog.field,
+          old_value: auditLog.old_value,
+          new_value: auditLog.new_value,
+        })
+        .from(auditLog)
+        .where(gt(auditLog.id, afterId))
+        .orderBy(asc(auditLog.id));
+
+    const custRes = await request(server)
+      .post('/api/v1/customers')
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({ name: 'D54 Customer', register_address: '10 Duong D54' });
+    expect(custRes.status).toBe(201);
+    const d54CustomerId = (custRes.body as { id: number }).id;
+
+    // 1. POST CN A with type: null
+    const auditBeforeA = await getMaxAuditId();
+    const resA = await request(server)
+      .post(`/api/v1/customers/${d54CustomerId}/branches`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({ name: 'CN A', type: null });
+    expect(resA.status).toBe(201);
+    const branchA = resA.body as { id: number; name: string; type: string | null };
+    expect(branchA.name).toBe('CN A');
+    expect(branchA.type).toBeNull();
+
+    const [dbA] = await testApp.db.select().from(branches).where(eq(branches.id, branchA.id));
+    expect(dbA?.type).toBeNull();
+
+    expect(await getAuditAfter(auditBeforeA)).toEqual([
+      {
+        entity: 'branch',
+        entity_id: String(branchA.id),
+        field: 'customer_id',
+        old_value: null,
+        new_value: String(d54CustomerId),
+      },
+      {
+        entity: 'branch',
+        entity_id: String(branchA.id),
+        field: 'name',
+        old_value: null,
+        new_value: 'CN A',
+      },
+    ]);
+
+    // 2. POST CN B omitting type
+    const resB = await request(server)
+      .post(`/api/v1/customers/${d54CustomerId}/branches`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({ name: 'CN B' });
+    expect(resB.status).toBe(201);
+    const branchB = resB.body as { id: number; name: string; type: string | null };
+    expect(branchB.name).toBe('CN B');
+    expect(branchB.type).toBeNull();
+
+    const [dbB] = await testApp.db.select().from(branches).where(eq(branches.id, branchB.id));
+    expect(dbB?.type).toBeNull();
+
+    // GET list returns type: null for both
+    const list1 = await request(server)
+      .get(`/api/v1/customers/${d54CustomerId}/branches`)
+      .set('Cookie', adminUser.cookie);
+    expect(list1.status).toBe(200);
+    expect(
+      (list1.body as Array<{ name: string; type: string | null }>).map((b) => ({
+        name: b.name,
+        type: b.type,
+      })),
+    ).toEqual([
+      { name: 'CN A', type: null },
+      { name: 'CN B', type: null },
+    ]);
+
+    // Update both to ONSITE
+    const upA1 = await request(server)
+      .put(`/api/v1/customers/${d54CustomerId}/branches/${branchA.id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({ name: 'CN A', type: 'ONSITE' });
+    expect(upA1.status).toBe(200);
+    expect((upA1.body as { type: string | null }).type).toBe('ONSITE');
+
+    const upB1 = await request(server)
+      .put(`/api/v1/customers/${d54CustomerId}/branches/${branchB.id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({ name: 'CN B', type: 'ONSITE' });
+    expect(upB1.status).toBe(200);
+    expect((upB1.body as { type: string | null }).type).toBe('ONSITE');
+
+    // Clear both back to null: CN A with type: null, CN B omitting type
+    const auditBeforeClearA = await getMaxAuditId();
+    const upA2 = await request(server)
+      .put(`/api/v1/customers/${d54CustomerId}/branches/${branchA.id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({ name: 'CN A', type: null });
+    expect(upA2.status).toBe(200);
+    expect((upA2.body as { type: string | null }).type).toBeNull();
+    expect(await getAuditAfter(auditBeforeClearA)).toEqual([
+      {
+        entity: 'branch',
+        entity_id: String(branchA.id),
+        field: 'type',
+        old_value: 'ONSITE',
+        new_value: null,
+      },
+    ]);
+
+    const upB2 = await request(server)
+      .put(`/api/v1/customers/${d54CustomerId}/branches/${branchB.id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({ name: 'CN B' });
+    expect(upB2.status).toBe(200);
+    expect((upB2.body as { type: string | null }).type).toBeNull();
+
+    const list2 = await request(server)
+      .get(`/api/v1/customers/${d54CustomerId}/branches`)
+      .set('Cookie', adminUser.cookie);
+    expect(list2.status).toBe(200);
+    expect(
+      (list2.body as Array<{ name: string; type: string | null }>).map((b) => ({
+        name: b.name,
+        type: b.type,
+      })),
+    ).toEqual([
+      { name: 'CN A', type: null },
+      { name: 'CN B', type: null },
+    ]);
+
+    const [dbACleared] = await testApp.db
+      .select()
+      .from(branches)
+      .where(eq(branches.id, branchA.id));
+    const [dbBCleared] = await testApp.db
+      .select()
+      .from(branches)
+      .where(eq(branches.id, branchB.id));
+    expect(dbACleared?.type).toBeNull();
+    expect(dbBCleared?.type).toBeNull();
+
+    // 3. POST CN C with type: 'onsite', then PUT same name with type: 'XYZ' -> 400 VALIDATION_FAILED, keeps ONSITE
+    const resC = await request(server)
+      .post(`/api/v1/customers/${d54CustomerId}/branches`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({ name: 'CN C', type: 'onsite' });
+    expect(resC.status).toBe(201);
+    const branchC = resC.body as { id: number; type: string | null };
+    expect(branchC.type).toBe('ONSITE');
+
+    const auditBeforeBadC = await getMaxAuditId();
+    const badUpC = await request(server)
+      .put(`/api/v1/customers/${d54CustomerId}/branches/${branchC.id}`)
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send({ name: 'CN C', type: 'XYZ' });
+    expect(badUpC.status).toBe(400);
+    expect((badUpC.body as { code: string }).code).toBe('VALIDATION_FAILED');
+
+    const [dbC] = await testApp.db.select().from(branches).where(eq(branches.id, branchC.id));
+    expect(dbC?.type).toBe('ONSITE');
+    expect(await getAuditAfter(auditBeforeBadC)).toEqual([]);
   });
 });

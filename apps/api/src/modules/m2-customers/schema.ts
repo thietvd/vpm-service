@@ -48,7 +48,7 @@ export const branches = pgTable(
       .references(() => customers.id),
     name: text('name').notNull(),
     address: text('address'),
-    type: text('type').notNull(),
+    type: text('type'),
     cit_company: text('cit_company'),
     latitude: numeric('latitude', { precision: 9, scale: 6, mode: 'number' }),
     longitude: numeric('longitude', { precision: 9, scale: 6, mode: 'number' }),

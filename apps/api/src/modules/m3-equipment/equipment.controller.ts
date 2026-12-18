@@ -1,4 +1,18 @@
-import { Body, Controller, Get, Param, Post, Put, Query, Req } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Param,
+  Post,
+  Put,
+  Query,
+  Req,
+  StreamableFile,
+  UploadedFile,
+  UseInterceptors,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import {
   createEquipmentSchema,
   listEquipmentQuerySchema,
@@ -14,6 +28,7 @@ import {
   type EquipmentListItemDto,
   type EquipmentLookupResponse,
   type EquipmentModuleNodeDto,
+  type ImportResult,
   type ListEquipmentQuery,
   type LookupEquipmentQuery,
   type Page,
@@ -21,12 +36,28 @@ import {
   type UpdateEquipmentContactsInput,
   type UpdateEquipmentInput,
 } from '@vpm/shared';
+import { XLSX_MIME_TYPE } from '../../common/excel/excel-export.js';
+import {
+  baseImportFormSchema,
+  EXCEL_UPLOAD_MULTER_OPTIONS,
+  equipmentImportFormSchema,
+  type BaseImportForm,
+  type EquipmentImportForm,
+} from '../../common/excel/upload.js';
 import { callerFrom } from '../../common/request-context.js';
 import { ZodValidationPipe } from '../../common/zod.pipe.js';
 import { idParamSchema } from '../../db/pg-utils.js';
 import type { AuthenticatedRequest } from '../m1-platform/core/auth.guard.js';
 import { RequirePermission } from '../m1-platform/core/require-permission.js';
 import { ScopeService } from '../m1-platform/core/scope.service.js';
+import {
+  EquipmentExportService,
+  exportEquipmentQuerySchema,
+  templateKindQuerySchema,
+  type ExportEquipmentQuery,
+  type TemplateKindQuery,
+} from './equipment-export.service.js';
+import { EquipmentImportService } from './equipment-import.service.js';
 import { EquipmentLookupService } from './equipment-lookup.service.js';
 import { EquipmentService } from './equipment.service.js';
 
@@ -35,10 +66,12 @@ export class EquipmentController {
   constructor(
     private readonly equipmentService: EquipmentService,
     private readonly equipmentLookupService: EquipmentLookupService,
+    private readonly equipmentImportService: EquipmentImportService,
+    private readonly equipmentExportService: EquipmentExportService,
     private readonly scopeService: ScopeService,
   ) {}
 
-  // Static route MUST be declared before `:id` routes.
+  // Static routes MUST be declared before `:id` routes.
   @RequirePermission('equipment.view')
   @Get('lookup')
   async lookup(
@@ -47,6 +80,68 @@ export class EquipmentController {
   ): Promise<EquipmentLookupResponse> {
     const scope = await this.scopeService.forUser(callerFrom(req).userId);
     return this.equipmentLookupService.lookup(query.no_type, query.code, scope);
+  }
+
+  @RequirePermission('equipment.manage')
+  @Get('import/template')
+  async downloadImportTemplate(
+    @Query(new ZodValidationPipe(templateKindQuerySchema)) query: TemplateKindQuery,
+    @Req() req: AuthenticatedRequest,
+  ): Promise<StreamableFile> {
+    const buf = await this.equipmentExportService.generateTemplate(query.kind, callerFrom(req));
+    return new StreamableFile(buf, {
+      type: XLSX_MIME_TYPE,
+      disposition: `attachment; filename="vpm-${query.kind}-template.xlsx"`,
+    });
+  }
+
+  @RequirePermission('equipment.view')
+  @Get('export')
+  async exportEquipment(
+    @Query(new ZodValidationPipe(exportEquipmentQuerySchema)) query: ExportEquipmentQuery,
+    @Req() req: AuthenticatedRequest,
+  ): Promise<StreamableFile> {
+    const buf = await this.equipmentExportService.exportEquipment(query, callerFrom(req));
+    return new StreamableFile(buf, {
+      type: XLSX_MIME_TYPE,
+      disposition: 'attachment; filename="vpm-equipment-export.xlsx"',
+    });
+  }
+
+  @RequirePermission('equipment.manage')
+  @Post('import')
+  @HttpCode(200)
+  @UseInterceptors(FileInterceptor('file', EXCEL_UPLOAD_MULTER_OPTIONS))
+  async importEquipment(
+    @UploadedFile() file: Express.Multer.File | undefined,
+    @Body(new ZodValidationPipe(equipmentImportFormSchema)) body: EquipmentImportForm,
+    @Req() req: AuthenticatedRequest,
+  ): Promise<ImportResult> {
+    return this.equipmentImportService.importEquipment(file, body, callerFrom(req));
+  }
+
+  @RequirePermission('equipment.manage')
+  @Post('import-modules')
+  @HttpCode(200)
+  @UseInterceptors(FileInterceptor('file', EXCEL_UPLOAD_MULTER_OPTIONS))
+  async importModules(
+    @UploadedFile() file: Express.Multer.File | undefined,
+    @Body(new ZodValidationPipe(baseImportFormSchema)) body: BaseImportForm,
+    @Req() req: AuthenticatedRequest,
+  ): Promise<ImportResult> {
+    return this.equipmentImportService.importModules(file, body, callerFrom(req));
+  }
+
+  @RequirePermission('equipment.manage')
+  @Post('import-contacts')
+  @HttpCode(200)
+  @UseInterceptors(FileInterceptor('file', EXCEL_UPLOAD_MULTER_OPTIONS))
+  async importContacts(
+    @UploadedFile() file: Express.Multer.File | undefined,
+    @Body(new ZodValidationPipe(baseImportFormSchema)) body: BaseImportForm,
+    @Req() req: AuthenticatedRequest,
+  ): Promise<ImportResult> {
+    return this.equipmentImportService.importContacts(file, body, callerFrom(req));
   }
 
   @RequirePermission('equipment.view')

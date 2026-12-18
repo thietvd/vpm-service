@@ -41,6 +41,36 @@ export class CatalogService {
     private readonly auditService: AuditService,
   ) {}
 
+  assertCodeFromItems(
+    items: readonly CatalogItemDto[],
+    group: CatalogGroup,
+    code: string,
+    opts?: { current?: string | null; field?: string },
+  ): string {
+    const normalized = code.normalize('NFC').trim();
+    const lower = normalized.toLowerCase();
+    const details = opts?.field !== undefined ? { field: opts.field } : undefined;
+
+    const row = items.find((item) => item.code.toLowerCase() === lower);
+    if (!row) {
+      throw new ApiError(422, 'CATALOG_CODE_UNKNOWN', `Unknown catalog code in ${group}`, details);
+    }
+
+    if (!row.active) {
+      const currentNormalized = opts?.current?.normalize('NFC').trim().toLowerCase();
+      if (currentNormalized !== row.code.toLowerCase()) {
+        throw new ApiError(
+          422,
+          'CATALOG_CODE_INACTIVE',
+          `Catalog code is inactive in ${group}`,
+          details,
+        );
+      }
+    }
+
+    return row.code;
+  }
+
   async assertCode(
     group: CatalogGroup,
     code: string,
@@ -75,7 +105,7 @@ export class CatalogService {
     return row.code;
   }
 
-  async list(rawGroup: string, includeInactive: boolean): Promise<CatalogItemDto[]> {
+  async listInTx(tx: Db, rawGroup: string, includeInactive: boolean): Promise<CatalogItemDto[]> {
     if (!isCatalogGroup(rawGroup)) {
       throw new ApiError(404, 'NOT_FOUND', 'Catalog group not found');
     }
@@ -84,13 +114,17 @@ export class CatalogService {
       ? eq(catalogs.group, rawGroup)
       : and(eq(catalogs.group, rawGroup), eq(catalogs.active, true));
 
-    const rows = await this.db
+    const rows = await tx
       .select()
       .from(catalogs)
       .where(whereClause)
       .orderBy(asc(catalogs.sort), asc(catalogs.id));
 
     return rows.map(toCatalogItemDto);
+  }
+
+  async list(rawGroup: string, includeInactive: boolean): Promise<CatalogItemDto[]> {
+    return this.listInTx(this.db, rawGroup, includeInactive);
   }
 
   async upsertGroup(

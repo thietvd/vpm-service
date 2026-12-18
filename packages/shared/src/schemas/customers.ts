@@ -112,7 +112,7 @@ const longitudeField = z.number().finite().min(-180).max(180).nullable().optiona
 export const createBranchSchema = z.strictObject({
   name: requiredNormalizedText(200),
   address: optionalNullableNormalizedText(500),
-  type: branchTypeField,
+  type: branchTypeField.nullable().optional().default(null),
   cit_company: optionalNullableNormalizedText(200),
   latitude: latitudeField,
   longitude: longitudeField,
@@ -128,7 +128,7 @@ export interface BranchDto {
   customer_id: number;
   name: string;
   address: string | null;
-  type: BranchType;
+  type: BranchType | null;
   cit_company: string | null;
   latitude: number | null;
   longitude: number | null;

@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import {
   digitsOnly,
   toVnIso,
+  type CatalogItemDto,
   type ContactDto,
   type ContactGender,
   type CreateContactInput,
@@ -74,6 +75,26 @@ export class ContactsService {
     return rows.map(toContactDto);
   }
 
+  async findAllByCustomerIds(
+    customerIds: readonly number[],
+    tx: Db = this.db,
+  ): Promise<Array<{ id: number; customer_id: number; name: string; mobile_phone: string }>> {
+    const uniqueIds = Array.from(new Set(customerIds));
+    if (uniqueIds.length === 0) {
+      return [];
+    }
+    return tx
+      .select({
+        id: contacts.id,
+        customer_id: contacts.customer_id,
+        name: contacts.name,
+        mobile_phone: contacts.mobile_phone,
+      })
+      .from(contacts)
+      .where(inArray(contacts.customer_id, uniqueIds))
+      .orderBy(asc(contacts.id));
+  }
+
   async listByCustomer(customerId: number, query: ListContactsQuery): Promise<Page<ContactDto>> {
     return this.db.transaction(
       async (tx) => {
@@ -133,50 +154,62 @@ export class ContactsService {
     );
   }
 
+  async createInTx(
+    tx: Db,
+    customerId: number,
+    input: CreateContactInput,
+    caller: WriteCaller,
+    opts?: { customerVerified?: boolean; genderItems?: readonly CatalogItemDto[] },
+  ): Promise<ContactDto> {
+    if (!opts?.customerVerified && !(await this.customersService.exists(customerId, tx))) {
+      throw new ApiError(404, 'NOT_FOUND', 'Customer not found');
+    }
+
+    const canonicalGender = opts?.genderItems
+      ? this.catalogService.assertCodeFromItems(opts.genderItems, 'GENDER', input.gender, {
+          field: 'gender',
+        })
+      : await this.catalogService.assertCode('GENDER', input.gender, {
+          field: 'gender',
+          tx,
+        });
+
+    const now = new Date();
+    const [created] = await tx
+      .insert(contacts)
+      .values({
+        customer_id: customerId,
+        name: input.name,
+        gender: canonicalGender,
+        title: input.title,
+        duty: input.duty,
+        office_phone: input.office_phone,
+        mobile_phone: input.mobile_phone,
+        home_phone: input.home_phone,
+        email: input.email,
+        created_at: now,
+        created_by: caller.userId,
+        updated_at: now,
+        updated_by: caller.userId,
+      })
+      .returning();
+
+    if (!created) {
+      throw new Error('Failed to insert contact');
+    }
+
+    const diff = auditDiff('contact', created.id, null, { ...created });
+    await this.auditService.write(tx, caller.actor, diff);
+
+    return toContactDto(created);
+  }
+
   async create(
     customerId: number,
     input: CreateContactInput,
     caller: WriteCaller,
   ): Promise<ContactDto> {
-    return this.db.transaction(async (tx) => {
-      if (!(await this.customersService.exists(customerId, tx))) {
-        throw new ApiError(404, 'NOT_FOUND', 'Customer not found');
-      }
-
-      const canonicalGender = await this.catalogService.assertCode('GENDER', input.gender, {
-        field: 'gender',
-        tx,
-      });
-
-      const now = new Date();
-      const [created] = await tx
-        .insert(contacts)
-        .values({
-          customer_id: customerId,
-          name: input.name,
-          gender: canonicalGender,
-          title: input.title,
-          duty: input.duty,
-          office_phone: input.office_phone,
-          mobile_phone: input.mobile_phone,
-          home_phone: input.home_phone,
-          email: input.email,
-          created_at: now,
-          created_by: caller.userId,
-          updated_at: now,
-          updated_by: caller.userId,
-        })
-        .returning();
-
-      if (!created) {
-        throw new Error('Failed to insert contact');
-      }
-
-      const diff = auditDiff('contact', created.id, null, { ...created });
-      await this.auditService.write(tx, caller.actor, diff);
-
-      return toContactDto(created);
-    });
+    return this.db.transaction(async (tx) => this.createInTx(tx, customerId, input, caller));
   }
 
   async update(

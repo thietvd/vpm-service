@@ -65,6 +65,13 @@ export class CustomersService {
       .orderBy(asc(customers.id));
   }
 
+  async findAllSummaries(tx: Db = this.db): Promise<Array<{ id: number; name: string }>> {
+    return tx
+      .select({ id: customers.id, name: customers.name })
+      .from(customers)
+      .orderBy(asc(customers.id));
+  }
+
   async list(query: ListCustomersQuery): Promise<Page<CustomerDto>> {
     return this.db.transaction(
       async (tx) => {

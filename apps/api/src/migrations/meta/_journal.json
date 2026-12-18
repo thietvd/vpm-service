@@ -85,6 +85,13 @@
       "when": 1797526207626,
       "tag": "0011_seed_m3_equipment_catalog",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797530971222,
+      "tag": "0012_m2_branch_type_nullable",
+      "breakpoints": true
     }
   ]
 }
