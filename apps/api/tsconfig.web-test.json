@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.build.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "dist/web-test",
+    "declaration": false
+  },
+  "include": [
+    "src",
+    "test/helpers/web-server.ts",
+    "test/helpers/test-app.ts",
+    "test/helpers/test-db.ts"
+  ]
+}
