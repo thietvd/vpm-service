@@ -586,7 +586,8 @@ describe('M1 Catalog concurrent insert ordering (e2e)', { timeout: 25_000 }, () 
       }, cfg as never)) as typeof testApp.db.transaction;
 
     try {
-      // Mixed casing ('Z_SORT', 'a_sort', 'M_SORT'): ASCII raw order is M < Z < a,
+      // Mixed casing ('Z_SORT', 'a_sort', 'M_SORT') with `sort` reversed against `lower(code)`:
+      // raw ASCII order is M < Z < a, `sort` order is Z(1) < M(2) < a(3),
       // while normalized lower(code) ASCII order is a_sort < m_sort < z_sort.
       const res = await request(server)
         .put('/api/v1/catalog/OS')
@@ -594,15 +595,16 @@ describe('M1 Catalog concurrent insert ordering (e2e)', { timeout: 25_000 }, () 
         .set('X-CSRF-Token', admin1.csrfToken)
         .send({
           items: [
-            { code: 'Z_SORT', label_vi: 'Z', label_en: 'Z', sort: 3, active: true },
-            { code: 'a_sort', label_vi: 'A', label_en: 'A', sort: 1, active: true },
+            { code: 'Z_SORT', label_vi: 'Z', label_en: 'Z', sort: 1, active: true },
+            { code: 'a_sort', label_vi: 'A', label_en: 'A', sort: 3, active: true },
             { code: 'M_SORT', label_vi: 'M', label_en: 'M', sort: 2, active: true },
           ],
         });
       expect(res.status).toBe(200);
       expect(insertedCodes).toEqual(['a_sort', 'M_SORT', 'Z_SORT']);
 
-      // Mix exact-match update with unsorted new codes -> updates preserved, new inserts sorted by lower(code).
+      // Mix exact-match update with unsorted new codes whose `sort` is reversed against `lower(code)`
+      // -> updates preserved, new inserts still sorted by lower(code).
       insertedCodes.length = 0;
       const mixedRes = await request(server)
         .put('/api/v1/catalog/OS')
@@ -610,9 +612,9 @@ describe('M1 Catalog concurrent insert ordering (e2e)', { timeout: 25_000 }, () 
         .set('X-CSRF-Token', admin1.csrfToken)
         .send({
           items: [
-            { code: 'Z_EXTRA', label_vi: 'Z Extra', label_en: 'Z Extra', sort: 5, active: true },
-            { code: 'a_sort', label_vi: 'A Updated', label_en: 'A Updated', sort: 1, active: true },
-            { code: 'b_extra', label_vi: 'B Extra', label_en: 'B Extra', sort: 4, active: true },
+            { code: 'Z_EXTRA', label_vi: 'Z Extra', label_en: 'Z Extra', sort: 4, active: true },
+            { code: 'a_sort', label_vi: 'A Updated', label_en: 'A Updated', sort: 3, active: true },
+            { code: 'b_extra', label_vi: 'B Extra', label_en: 'B Extra', sort: 5, active: true },
           ],
         });
       expect(mixedRes.status).toBe(200);
@@ -745,13 +747,18 @@ describe('M1 Catalog concurrent insert ordering (e2e)', { timeout: 25_000 }, () 
           }
         }
 
-        // T2 sends [B, A] from session 2.
+        // T2 sends [B, A] from session 2 with reversed `sort` (B=1, A=2), opposite of `lower(code)`.
         const t2Promise = Promise.resolve(
           request(server)
             .put('/api/v1/catalog/OS')
             .set('Cookie', admin2.cookie)
             .set('X-CSRF-Token', admin2.csrfToken)
-            .send({ items: [itemB, itemA] }),
+            .send({
+              items: [
+                { ...itemB, sort: 1 },
+                { ...itemA, sort: 2 },
+              ],
+            }),
         ).then((res) => {
           if (!observedWaiter) {
             t2CompletedEarly = true;
