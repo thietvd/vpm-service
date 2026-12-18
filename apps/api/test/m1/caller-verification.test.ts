@@ -110,7 +110,7 @@ describe('CallerVerificationService.verifyWriterInTx', () => {
     const user = await insertTestUser(testDb.db, { username: 'vw.custom.ok' });
     await assignRolesToUser(testDb.db, user.id, ['WRITER_VERIFY_CUSTOM']);
     await assignStationsToUser(testDb.db, user.id, [stationId]);
-    const session = await sessionService.create(user.id, '127.0.0.1', 'vitest');
+    const session = await sessionService.create(user.id, '127.0.0.1', 'vitest', 'WEB');
 
     let capturedSql: string[] = [];
     const result = await verifier.runAdminTx(testDb.db, async (tx) => {
@@ -164,7 +164,7 @@ describe('CallerVerificationService.verifyWriterInTx', () => {
       all_stations: true,
     });
     await assignRolesToUser(testDb.db, admin.id, ['ADMIN']);
-    const session = await sessionService.create(admin.id, '127.0.0.1', 'vitest');
+    const session = await sessionService.create(admin.id, '127.0.0.1', 'vitest', 'WEB');
 
     const result = await verifier.runAdminTx(testDb.db, (tx) =>
       verifier.verifyWriterInTx(tx, makeCaller(admin.id, session.sessionId), 'settings.manage'),
@@ -182,7 +182,7 @@ describe('CallerVerificationService.verifyWriterInTx', () => {
       locked: true,
     });
     await assignRolesToUser(testDb.db, lockedUser.id, ['WRITER_VERIFY_CUSTOM']);
-    const lockedSess = await sessionService.create(lockedUser.id, '127.0.0.1', 'vitest');
+    const lockedSess = await sessionService.create(lockedUser.id, '127.0.0.1', 'vitest', 'WEB');
 
     await expect(
       verifier.runAdminTx(testDb.db, (tx) =>
@@ -204,7 +204,7 @@ describe('CallerVerificationService.verifyWriterInTx', () => {
       .update(users)
       .set({ locked_until: new Date(Date.now() + 15 * 60 * 1000) })
       .where(eq(users.id, throttleUser.id));
-    const throttleSess = await sessionService.create(throttleUser.id, '127.0.0.1', 'vitest');
+    const throttleSess = await sessionService.create(throttleUser.id, '127.0.0.1', 'vitest', 'WEB');
 
     const ok = await verifier.runAdminTx(testDb.db, (tx) =>
       verifier.verifyWriterInTx(
@@ -226,7 +226,7 @@ describe('CallerVerificationService.verifyWriterInTx', () => {
 
     const user = await insertTestUser(testDb.db, { username: 'vw.revoked.sess' });
     await assignRolesToUser(testDb.db, user.id, ['WRITER_VERIFY_CUSTOM']);
-    const sess = await sessionService.create(user.id, '127.0.0.1', 'vitest');
+    const sess = await sessionService.create(user.id, '127.0.0.1', 'vitest', 'WEB');
     await testDb.db
       .update(userSessions)
       .set({ revoked_at: new Date() })
@@ -242,7 +242,7 @@ describe('CallerVerificationService.verifyWriterInTx', () => {
   it('rejects missing required permission and user with no roles with 403 FORBIDDEN', async () => {
     const user = await insertTestUser(testDb.db, { username: 'vw.missing.perm' });
     await assignRolesToUser(testDb.db, user.id, ['WRITER_VERIFY_CUSTOM']);
-    const sess = await sessionService.create(user.id, '127.0.0.1', 'vitest');
+    const sess = await sessionService.create(user.id, '127.0.0.1', 'vitest', 'WEB');
 
     await expect(
       verifier.runAdminTx(testDb.db, (tx) =>
@@ -288,7 +288,7 @@ describe('CallerVerificationService.verifyWriterInTx', () => {
       all_stations: true,
     });
     await assignRolesToUser(testDb.db, admin.id, ['ADMIN']);
-    const sess = await sessionService.create(admin.id, '127.0.0.1', 'vitest');
+    const sess = await sessionService.create(admin.id, '127.0.0.1', 'vitest', 'WEB');
 
     const legacyTrace = await captureTxSql(testDb.db, async () => {
       await verifier.runAdminTx(testDb.db, async (tx) => {

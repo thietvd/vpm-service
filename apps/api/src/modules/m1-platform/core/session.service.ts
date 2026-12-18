@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { and, asc, eq, isNull, lt, ne, or } from 'drizzle-orm';
-import type { AuthSessionContext } from '../../../common/request-context.js';
+import type { AuthSessionContext, ClientType } from '../../../common/request-context.js';
 import type { Db } from '../../../db/client.js';
 import { DB } from '../../../db/db.module.js';
 import { userSessions, users } from '../schema.js';
@@ -30,6 +30,7 @@ export class SessionService {
     userId: number,
     ip: string | null,
     userAgent: string | null,
+    clientType: ClientType,
     tx: Db = this.db,
   ): Promise<{ token: string; csrfToken: string; sessionId: string }> {
     const token = randomBytes(SESSION_TOKEN_BYTES).toString('base64url');
@@ -49,6 +50,7 @@ export class SessionService {
       token_hash: tokenHash,
       csrf_token: csrfToken,
       user_id: userId,
+      client_type: clientType,
       created_at: now,
       last_seen_at: now,
       expires_at: expiresAt,
@@ -71,6 +73,7 @@ export class SessionService {
         id: userSessions.id,
         user_id: userSessions.user_id,
         csrf_token: userSessions.csrf_token,
+        client_type: userSessions.client_type,
         created_at: userSessions.created_at,
         last_seen_at: userSessions.last_seen_at,
         expires_at: userSessions.expires_at,
@@ -83,6 +86,11 @@ export class SessionService {
       .limit(1);
 
     if (!row || row.user_locked) {
+      return null;
+    }
+
+    const clientType = row.client_type;
+    if (clientType !== 'WEB' && clientType !== 'APP') {
       return null;
     }
 
@@ -131,6 +139,7 @@ export class SessionService {
       userId: row.user_id,
       csrfToken: row.csrf_token,
       mustChangePassword: row.must_change_password,
+      clientType,
     };
   }
 

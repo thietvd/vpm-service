@@ -412,21 +412,74 @@ describe('M3 Templates and Equipment Export (e2e)', { timeout: 30_000 }, () => {
     const snIdx = coordHeaders.indexOf('Số seri (S/N)');
     expect(coordRows[1]?.[snIdx]).toBe('00001');
 
-    // 5. ADMIN from APP source -> NO 4 price columns, NO bios_password (Bổ sung Item 3)
-    const appExpRes = await request(server)
+    // 5. Bidirectional session client_type checks on template & export (việc 35)
+    const adminApp = await createAndLoginUser(testApp.db, server, {
+      username: 'exp.admin.app',
+      full_name: 'Admin Export App',
+      all_stations: true,
+      roleCodes: ['ADMIN'],
+      clientType: 'APP',
+    });
+
+    // 5a. WEB ADMIN sending opposite header (X-VPM-Client: app) STILL gets price/BIOS template cols and price export cols (no BIOS in export)
+    const webTplWithAppHdr = await request(server)
+      .get('/api/v1/equipment/import/template?kind=equipment')
+      .set('Cookie', admin.cookie)
+      .set('X-VPM-Client', 'app')
+      .buffer(true)
+      .parse(binaryParser);
+    expect(webTplWithAppHdr.status).toBe(200);
+    const webTplRows = await readSheet(webTplWithAppHdr.body as Buffer, { trim: false });
+    expect(webTplRows).toEqual([expectedAdminEquipmentTemplateHeaders]);
+
+    const webExpWithAppHdr = await request(server)
       .get('/api/v1/equipment/export')
       .set('Cookie', admin.cookie)
       .set('X-VPM-Client', 'app')
       .buffer(true)
       .parse(binaryParser);
-    expect(appExpRes.status).toBe(200);
-    const appRows = await readSheet(appExpRes.body as Buffer, { trim: false });
-    const appHeaders = appRows[0] as string[];
-    expect(appHeaders).not.toContain('Giá niêm yết');
-    expect(appHeaders).not.toContain('Giá bán');
-    expect(appHeaders).not.toContain('Giá quyết toán');
-    expect(appHeaders).not.toContain('Giá vốn');
-    expect(appHeaders).not.toContain('Mật khẩu BIOS');
+    expect(webExpWithAppHdr.status).toBe(200);
+    const webExpRows = await readSheet(webExpWithAppHdr.body as Buffer, { trim: false });
+    const webExpHeaders = webExpRows[0] as string[];
+    expect(webExpHeaders).toContain('Giá niêm yết');
+    expect(webExpHeaders).toContain('Giá bán');
+    expect(webExpHeaders).toContain('Giá quyết toán');
+    expect(webExpHeaders).toContain('Giá vốn');
+    expect(webExpHeaders).not.toContain('Mật khẩu BIOS');
+
+    // 5b. APP ADMIN (both omitting header AND sending opposite X-VPM-Client: web) -> NO 4 price columns, NO bios_password in template or export
+    for (const overrideHeader of [undefined, 'web']) {
+      const tplReq = request(server)
+        .get('/api/v1/equipment/import/template?kind=equipment')
+        .set('Cookie', adminApp.cookie)
+        .buffer(true)
+        .parse(binaryParser);
+      if (overrideHeader !== undefined) {
+        tplReq.set('X-VPM-Client', overrideHeader);
+      }
+      const appTplRes = await tplReq;
+      expect(appTplRes.status).toBe(200);
+      const appTplRows = await readSheet(appTplRes.body as Buffer, { trim: false });
+      expect(appTplRows).toEqual([expectedNonSensitiveEquipmentHeaders]);
+
+      const expReq = request(server)
+        .get('/api/v1/equipment/export')
+        .set('Cookie', adminApp.cookie)
+        .buffer(true)
+        .parse(binaryParser);
+      if (overrideHeader !== undefined) {
+        expReq.set('X-VPM-Client', overrideHeader);
+      }
+      const appExpRes = await expReq;
+      expect(appExpRes.status).toBe(200);
+      const appRows = await readSheet(appExpRes.body as Buffer, { trim: false });
+      const appHeaders = appRows[0] as string[];
+      expect(appHeaders).not.toContain('Giá niêm yết');
+      expect(appHeaders).not.toContain('Giá bán');
+      expect(appHeaders).not.toContain('Giá quyết toán');
+      expect(appHeaders).not.toContain('Giá vốn');
+      expect(appHeaders).not.toContain('Mật khẩu BIOS');
+    }
   });
 
   it('enforces EXPORT_MAX_ROWS override (3 rows OK, 4 rows -> 400 VALIDATION_FAILED)', async () => {

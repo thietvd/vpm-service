@@ -583,6 +583,14 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       ['serial_no', 'customer_name', 'station_name', 'equipment_type', 'bios_password'],
       [[textCell('M-BIOS-1'), strCell('KH A'), strCell('HN'), strCell('I60XL'), null]],
     );
+    // Bidirectional session client_type on equipment import (việc 35):
+    const appAdmin = await createAndLoginUser(f.testApp.db, server, {
+      username: 'imp.admin.app',
+      all_stations: true,
+      roleCodes: ['ADMIN'],
+      clientType: 'APP',
+    });
+
     for (const buf of [fileWithBlankPrice, fileWithBlankBios]) {
       for (const dryRun of ['true', 'false']) {
         const res = await postEquipmentImport(f.testApp, importer, buf, {
@@ -592,16 +600,102 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
         expect(res.status).toBe(403);
         expect((res.body as { code: string }).code).toBe('FORBIDDEN');
 
-        // ADMIN via APP source also gets 403 on sensitive columns!
-        const appRes = await postEquipmentImport(f.testApp, f.admin, buf, {
-          mode: 'VALID_ONLY',
-          dry_run: dryRun,
-          clientHeader: 'app',
-        });
-        expect(appRes.status).toBe(403);
-        expect((appRes.body as { code: string }).code).toBe('FORBIDDEN');
+        // ADMIN logged in via APP gets 403 on sensitive columns whether header is omitted or 'web' (0 audit rows)
+        for (const reqHdr of [undefined, 'web']) {
+          const maxBeforeDeny = await getMaxAuditId(f.testApp);
+          const appRes = await postEquipmentImport(f.testApp, appAdmin, buf, {
+            mode: 'VALID_ONLY',
+            dry_run: dryRun,
+            ...(reqHdr !== undefined ? { clientHeader: reqHdr } : {}),
+          });
+          expect(appRes.status).toBe(403);
+          expect((appRes.body as { code: string }).code).toBe('FORBIDDEN');
+          expect(await getAuditAfter(f.testApp, maxBeforeDeny)).toEqual([]);
+        }
       }
     }
+
+    // WEB ADMIN sending opposite header (X-VPM-Client: app) can still dry-run and real-import sensitive columns with source='WEB'
+    const fileWithPriceAndBios = await buildXlsx(
+      [
+        'serial_no',
+        'customer_name',
+        'station_name',
+        'equipment_type',
+        'sales_price',
+        'bios_password',
+      ],
+      [
+        [
+          textCell('M-CLIENT-SENS-1'),
+          strCell('KH A'),
+          strCell('HN'),
+          strCell('I60XL'),
+          { value: 123000, type: Number },
+          strCell('bios-init-pw'),
+        ],
+      ],
+    );
+    const webDrySensRes = await postEquipmentImport(f.testApp, f.admin, fileWithPriceAndBios, {
+      mode: 'VALID_ONLY',
+      dry_run: 'true',
+      clientHeader: 'app',
+    });
+    expect(webDrySensRes.status).toBe(200);
+    expect((webDrySensRes.body as ImportResult).valid_rows).toBe(1);
+
+    const maxBeforeWebImp = await getMaxAuditId(f.testApp);
+    const webRealSensRes = await postEquipmentImport(f.testApp, f.admin, fileWithPriceAndBios, {
+      mode: 'VALID_ONLY',
+      dry_run: 'false',
+      clientHeader: 'app',
+    });
+    expect(webRealSensRes.status).toBe(200);
+    expect((webRealSensRes.body as ImportResult).created).toBe(1);
+    const webImpAudits = await f.testApp.db
+      .select()
+      .from(auditLog)
+      .where(gt(auditLog.id, maxBeforeWebImp));
+    expect(webImpAudits.length).toBeGreaterThan(0);
+    expect(webImpAudits.every((r) => r.source === 'WEB')).toBe(true);
+
+    // APP ADMIN omitting sensitive columns (sending opposite X-VPM-Client: web) updates the machine,
+    // preserves existing price & BIOS, and writes audit rows with source='APP'
+    const fileUpdateNonSens = await buildXlsx(
+      ['serial_no', 'customer_name', 'station_name', 'equipment_type', 'model'],
+      [
+        [
+          textCell('M-CLIENT-SENS-1'),
+          strCell('KH A'),
+          strCell('HN'),
+          strCell('I60XL'),
+          strCell('AppModel'),
+        ],
+      ],
+    );
+    const maxBeforeAppImp = await getMaxAuditId(f.testApp);
+    const appUpdateRes = await postEquipmentImport(f.testApp, appAdmin, fileUpdateNonSens, {
+      mode: 'VALID_ONLY',
+      dry_run: 'false',
+      clientHeader: 'web',
+    });
+    expect(appUpdateRes.status).toBe(200);
+    expect((appUpdateRes.body as ImportResult).updated).toBe(1);
+    const appImpAudits = await f.testApp.db
+      .select()
+      .from(auditLog)
+      .where(gt(auditLog.id, maxBeforeAppImp));
+    expect(appImpAudits.length).toBeGreaterThan(0);
+    expect(appImpAudits.every((r) => r.source === 'APP')).toBe(true);
+
+    const [preservedRow] = await f.testApp.db
+      .select()
+      .from(equipment)
+      .where(eq(equipment.serial_no, 'M-CLIENT-SENS-1'))
+      .limit(1);
+    expect(preservedRow?.model).toBe('AppModel');
+    expect(preservedRow?.sales_price).toBe(123000);
+    expect(preservedRow?.bios_password_enc).not.toBeNull();
 
     // Grant customer.manage to EQ_IMPORTER -> now dry_run and real import with CN Mới both succeed!
     const updateRoleRes = await request(server)
