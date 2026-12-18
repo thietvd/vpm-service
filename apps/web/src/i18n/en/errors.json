@@ -3,7 +3,7 @@
   "NETWORK": "Unable to reach the server. Please check your connection and try again.",
   "VALIDATION_FAILED": "The submitted data is invalid. Please review and try again.",
   "UNAUTHENTICATED": "Your session has expired. Please sign in again.",
-  "INVALID_CREDENTIALS": "Invalid username or password.",
+  "INVALID_CREDENTIALS": "Incorrect username or password, or the account is temporarily locked after too many failed attempts. Please try again in a few minutes or contact your administrator.",
   "ACCOUNT_LOCKED": "Account is temporarily locked due to too many failed attempts. Please try again later.",
   "ACCOUNT_DISABLED": "Account is disabled. Please contact your administrator for assistance.",
   "FORBIDDEN": "You do not have permission to perform this action.",

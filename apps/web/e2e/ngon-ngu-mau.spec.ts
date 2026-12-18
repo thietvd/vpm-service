@@ -84,7 +84,9 @@ test.describe('Demo bilingual switching (vi <-> en)', () => {
 
     const alert = page.getByRole('alert');
     await expect(alert).toBeVisible();
-    await expect(alert).toHaveText('Sai tên đăng nhập hoặc mật khẩu.');
+    await expect(alert).toHaveText(
+      'Tên đăng nhập hoặc mật khẩu không đúng, hoặc tài khoản đang tạm khóa do nhập sai nhiều lần. Vui lòng thử lại sau ít phút hoặc liên hệ quản trị viên.',
+    );
 
     // Switch to English while error is visible -> error, labels, aria-label, lang, and title update immediately
     const picker = page.getByTestId('language-picker');
@@ -95,7 +97,9 @@ test.describe('Demo bilingual switching (vi <-> en)', () => {
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sign in');
     await expect(page).toHaveTitle(/Sign in/);
     await expect(page.getByRole('radiogroup', { name: 'Language' })).toBeVisible();
-    await expect(alert).toHaveText('Invalid username or password.');
+    await expect(alert).toHaveText(
+      'Incorrect username or password, or the account is temporarily locked after too many failed attempts. Please try again in a few minutes or contact your administrator.',
+    );
     await expect(page.getByText('Demo accounts')).toBeVisible();
     await expectNoOverflowAnywhere(page);
 

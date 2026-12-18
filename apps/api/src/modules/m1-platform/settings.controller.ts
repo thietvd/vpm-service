@@ -9,6 +9,7 @@ import { ZodValidationPipe } from '../../common/zod.pipe.js';
 import type { AuthenticatedRequest } from './core/auth.guard.js';
 import { RequirePermission } from './core/require-permission.js';
 import { SettingsService } from './core/settings.service.js';
+import { RequireWebSession } from './core/web-session.guard.js';
 import { SettingsWriteService } from './settings-write.service.js';
 
 @RequirePermission('settings.manage')
@@ -24,6 +25,7 @@ export class SettingsController {
     return this.settingsService.getAll();
   }
 
+  @RequireWebSession()
   @Put()
   async update(
     @Body(new ZodValidationPipe(systemSettingsPatchSchema)) body: SystemSettingsPatch,

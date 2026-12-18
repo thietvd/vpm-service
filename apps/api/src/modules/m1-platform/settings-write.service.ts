@@ -17,7 +17,9 @@ export class SettingsWriteService {
   async update(values: SystemSettingsPatch, caller: WriteCaller): Promise<SystemSettingsResponse> {
     return this.callerVerification.runAdminTx(this.db, async (tx) => {
       await this.callerVerification.verifyWriterInTx(tx, caller, 'settings.manage');
-      await this.settingsService.setManyInTx(tx, caller.actor, values);
+      await this.settingsService.setManyInTx(tx, caller.actor, values, {
+        keepSessionId: caller.sessionId,
+      });
       return this.settingsService.getAll(tx);
     });
   }

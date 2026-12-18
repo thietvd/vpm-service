@@ -12,6 +12,7 @@ import { ZodValidationPipe } from '../../common/zod.pipe.js';
 import { idParamSchema } from '../../db/pg-utils.js';
 import type { AuthenticatedRequest } from './core/auth.guard.js';
 import { RequirePermission } from './core/require-permission.js';
+import { RequireWebSession } from './core/web-session.guard.js';
 import { StationsService } from './stations.service.js';
 
 @Controller('stations')
@@ -27,6 +28,7 @@ export class StationsController {
   }
 
   @RequirePermission('station.manage')
+  @RequireWebSession()
   @Post()
   async create(
     @Body(new ZodValidationPipe(createStationSchema)) body: CreateStationInput,
@@ -36,6 +38,7 @@ export class StationsController {
   }
 
   @RequirePermission('station.manage')
+  @RequireWebSession()
   @Put(':id')
   async update(
     @Param('id', new ZodValidationPipe(idParamSchema)) id: number,
