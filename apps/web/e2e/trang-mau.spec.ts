@@ -1,5 +1,12 @@
 import { expect, test } from '@playwright/test';
-import { expectNoHorizontalScroll, loginAs, resetDemo, switchRole } from './helpers';
+import {
+  expectNoHorizontalScroll,
+  expectNoOverflowInPageAndDialogs,
+  expectTouchTarget,
+  loginAs,
+  resetDemo,
+  switchRole,
+} from './helpers';
 
 const FIXED_TIME = '2026-12-14T15:00:00+07:00';
 
@@ -15,49 +22,47 @@ test.describe('Sample pages (CU-01, EQ-01, RP-01, AD-01, SLA-01)', () => {
     await loginAs(page, 'admin');
     await resetDemo(page);
 
-    // CU-01: customer level column (VIP, Trung bình, Thông thường), no signature stage column
+    // CU-01: customer level column (exact level cell text: VIP, Trung bình, Thông thường), no signature stage column
     await page.goto('/khach-hang');
     await expect(page).toHaveTitle('Khách hàng – VPM Service');
     await expect(page.getByText('Bản mẫu – chỉ xem')).toBeVisible();
-    await expect(page.locator('[data-testid="sample-customer-row"]')).toHaveCount(3);
+    const adminCustRows = page.locator('[data-testid="sample-customer-row"]');
+    await expect(adminCustRows).toHaveCount(3);
     await expect(page.getByRole('columnheader', { name: 'Mức khách hàng' })).toBeVisible();
     await expect(page.getByRole('columnheader', { name: 'Kiểu ký' })).toHaveCount(0);
-    await expect(page.locator('[data-testid="sample-customer-row"]').nth(0)).toContainText('VIP');
-    await expect(page.locator('[data-testid="sample-customer-row"]').nth(1)).toContainText(
-      'Trung bình',
-    );
-    await expect(page.locator('[data-testid="sample-customer-row"]').nth(2)).toContainText(
-      'Thông thường',
-    );
-    await expectNoHorizontalScroll(page);
+    await expect(adminCustRows.nth(0).locator('td').nth(2)).toHaveText('VIP');
+    await expect(adminCustRows.nth(1).locator('td').nth(2)).toHaveText('Trung bình');
+    await expect(adminCustRows.nth(2).locator('td').nth(2)).toHaveText('Thông thường');
+    await expectNoOverflowInPageAndDialogs(page);
 
     // EQ-01
     await page.goto('/thiet-bi');
     await expect(page).toHaveTitle('Thiết bị – VPM Service');
     await expect(page.getByText('Bản mẫu – chỉ xem')).toBeVisible();
     await expect(page.getByTestId('sample-equipment-total')).toContainText('60');
-    await expectNoHorizontalScroll(page);
+    await expect(page.locator('[data-testid="sample-equipment-row"]').first()).toBeVisible();
+    await expectNoOverflowInPageAndDialogs(page);
 
     // RP-01
     await page.goto('/bao-cao');
     await expect(page).toHaveTitle('Báo cáo – VPM Service');
     await expect(page.getByText('Bản mẫu – chỉ xem')).toBeVisible();
     await expect(page.locator('[data-testid="sample-report-row"]').first()).toBeVisible();
-    await expectNoHorizontalScroll(page);
+    await expectNoOverflowInPageAndDialogs(page);
 
     // AD-01
     await page.goto('/nguoi-dung');
     await expect(page).toHaveTitle('Người dùng – VPM Service');
     await expect(page.getByText('Bản mẫu – chỉ xem')).toBeVisible();
     await expect(page.locator('[data-testid="sample-user-row"]').first()).toBeVisible();
-    await expectNoHorizontalScroll(page);
+    await expectNoOverflowInPageAndDialogs(page);
 
     // SLA-01
     await page.goto('/sla');
     await expect(page).toHaveTitle('Mức SLA – VPM Service');
     await expect(page.getByText('Bản mẫu – chỉ xem')).toBeVisible();
     await expect(page.locator('[data-testid="sample-sla-row"]')).toHaveCount(4);
-    await expectNoHorizontalScroll(page);
+    await expectNoOverflowInPageAndDialogs(page);
 
     // Switch to dieuphoi.mb (COORD)
     await switchRole(page, 'dieuphoi.mb');
@@ -82,24 +87,21 @@ test.describe('Sample pages (CU-01, EQ-01, RP-01, AD-01, SLA-01)', () => {
     for (let i = 0; i < eqRowCount; i += 1) {
       await expect(eqRows.nth(i)).toContainText('Miền Bắc');
     }
-    await expectNoHorizontalScroll(page);
+    await expectNoOverflowInPageAndDialogs(page);
 
-    // CU-01: 3 rows, COORD ALSO sees customer level column and NO signature stage column
+    // CU-01: 3 rows, COORD ALSO sees exact customer level column values and NO signature stage column
     await page.goto('/khach-hang');
-    await expect(page.locator('[data-testid="sample-customer-row"]')).toHaveCount(3);
+    const coordCustRows = page.locator('[data-testid="sample-customer-row"]');
+    await expect(coordCustRows).toHaveCount(3);
     await expect(page.getByRole('columnheader', { name: 'Mức khách hàng' })).toBeVisible();
     await expect(page.getByRole('columnheader', { name: 'Kiểu ký' })).toHaveCount(0);
-    await expect(page.locator('[data-testid="sample-customer-row"]').nth(0)).toContainText('VIP');
-    await expect(page.locator('[data-testid="sample-customer-row"]').nth(1)).toContainText(
-      'Trung bình',
-    );
-    await expect(page.locator('[data-testid="sample-customer-row"]').nth(2)).toContainText(
-      'Thông thường',
-    );
-    await expectNoHorizontalScroll(page);
+    await expect(coordCustRows.nth(0).locator('td').nth(2)).toHaveText('VIP');
+    await expect(coordCustRows.nth(1).locator('td').nth(2)).toHaveText('Trung bình');
+    await expect(coordCustRows.nth(2).locator('td').nth(2)).toHaveText('Thông thường');
+    await expectNoOverflowInPageAndDialogs(page);
   });
 
-  test('renders nullable customer/equipment/SLA fields, supports vi/en switch, recovers from legacy v2 localStorage, and fits 1440/390/360 viewports', async ({
+  test('renders nullable customer/equipment/SLA fields, supports vi/en switch, verifies TK-02 mobile wrap & 48px touch targets, recovers from legacy v2 localStorage, and fits 1440/390/360 viewports', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -204,13 +206,17 @@ test.describe('Sample pages (CU-01, EQ-01, RP-01, AD-01, SLA-01)', () => {
       window.localStorage.setItem('vpm-mock-db', JSON.stringify(parsed));
     });
 
-    // CU-01: null alias and null level render "—" alongside VIP/Trung bình/Thông thường
+    // CU-01: null alias and null level render "—" alongside exact VIP/Trung bình/Thông thường
     await page.goto('/khach-hang');
-    const nullCustRow = page.locator('[data-testid="sample-customer-row"]').nth(3);
-    await expect(nullCustRow).toContainText('Ngân hàng Trống');
-    await expect(nullCustRow.locator('td').nth(1)).toHaveText('—');
-    await expect(nullCustRow.locator('td').nth(2)).toHaveText('—');
-    await expectNoHorizontalScroll(page);
+    const custRows = page.locator('[data-testid="sample-customer-row"]');
+    await expect(custRows).toHaveCount(4);
+    await expect(custRows.nth(0).locator('td').nth(2)).toHaveText('VIP');
+    await expect(custRows.nth(1).locator('td').nth(2)).toHaveText('Trung bình');
+    await expect(custRows.nth(2).locator('td').nth(2)).toHaveText('Thông thường');
+    await expect(custRows.nth(3).locator('td').nth(0)).toHaveText('Ngân hàng Trống');
+    await expect(custRows.nth(3).locator('td').nth(1)).toHaveText('—');
+    await expect(custRows.nth(3).locator('td').nth(2)).toHaveText('—');
+    await expectNoOverflowInPageAndDialogs(page);
 
     // EQ-01: equipment with null branch, model, terminal_no, SLA renders "—" (sorts first because '000-NULL-EQ')
     await page.goto('/thiet-bi');
@@ -219,62 +225,107 @@ test.describe('Sample pages (CU-01, EQ-01, RP-01, AD-01, SLA-01)', () => {
     await expect(nullEqRow.locator('td').nth(1)).toHaveText('—');
     await expect(nullEqRow.locator('td').nth(3)).toHaveText('—');
     await expect(nullEqRow.locator('td').nth(5)).toHaveText('—');
-    await expectNoHorizontalScroll(page);
+    await expectNoOverflowInPageAndDialogs(page);
 
     // SLA-01: both commitments null renders "Chưa cấu hình", with_part configured renders "10 giờ"
     await page.goto('/sla');
-    const emptySlaRow = page.locator('[data-testid="sample-sla-row"]').nth(4);
+    const slaRows = page.locator('[data-testid="sample-sla-row"]');
+    await expect(slaRows).toHaveCount(6);
+    const emptySlaRow = slaRows.nth(4);
     await expect(emptySlaRow).toContainText('Service Level Trống');
     await expect(emptySlaRow.locator('td').nth(1)).toHaveText('Chưa cấu hình');
     await expect(emptySlaRow.locator('td').nth(2)).toHaveText('Chưa cấu hình');
-    const withPartRow = page.locator('[data-testid="sample-sla-row"]').nth(5);
+    const withPartRow = slaRows.nth(5);
     await expect(withPartRow).toContainText('Service Level Có Linh Kiện');
     await expect(withPartRow.locator('td').nth(1)).toHaveText('Chưa cấu hình');
     await expect(withPartRow.locator('td').nth(2)).toHaveText('10 giờ');
-    await expectNoHorizontalScroll(page);
+    await expectNoOverflowInPageAndDialogs(page);
 
-    // Switch language to English via /dang-nhap LanguagePicker and verify EN headers & customer levels
+    // Switch language to English and verify EN headers & exact customer level cells
     await page.evaluate(() => {
       window.sessionStorage.setItem('vpm.locale', 'en');
     });
     await page.goto('/khach-hang');
     await expect(page.getByRole('columnheader', { name: 'Customer level' })).toBeVisible();
     await expect(page.getByRole('columnheader', { name: 'Signature stage' })).toHaveCount(0);
-    await expect(page.locator('[data-testid="sample-customer-row"]').nth(0)).toContainText('VIP');
-    await expect(page.locator('[data-testid="sample-customer-row"]').nth(1)).toContainText(
-      'Medium',
-    );
-    await expect(page.locator('[data-testid="sample-customer-row"]').nth(2)).toContainText(
-      'Normal',
-    );
-    await expect(
-      page.locator('[data-testid="sample-customer-row"]').nth(3).locator('td').nth(2),
-    ).toHaveText('—');
-    await expectNoHorizontalScroll(page);
+    const enCustRows = page.locator('[data-testid="sample-customer-row"]');
+    await expect(enCustRows).toHaveCount(4);
+    await expect(enCustRows.nth(0).locator('td').nth(2)).toHaveText('VIP');
+    await expect(enCustRows.nth(1).locator('td').nth(2)).toHaveText('Medium');
+    await expect(enCustRows.nth(2).locator('td').nth(2)).toHaveText('Normal');
+    await expect(enCustRows.nth(3).locator('td').nth(2)).toHaveText('—');
+    await expectNoOverflowInPageAndDialogs(page);
 
     await page.goto('/sla');
-    await expect(
-      page.locator('[data-testid="sample-sla-row"]').nth(4).locator('td').nth(1),
-    ).toHaveText('Not configured');
-    await expect(
-      page.locator('[data-testid="sample-sla-row"]').nth(5).locator('td').nth(2),
-    ).toHaveText('10 hrs');
+    const enSlaRows = page.locator('[data-testid="sample-sla-row"]');
+    await expect(enSlaRows).toHaveCount(6);
+    await expect(enSlaRows.nth(4).locator('td').nth(1)).toHaveText('Not configured');
+    await expect(enSlaRows.nth(5).locator('td').nth(2)).toHaveText('10 hrs');
+    await expectNoOverflowInPageAndDialogs(page);
 
-    // Check mobile viewports (390x844 and 360x740)
+    // Check mobile viewports (390x844 and 360x740): WAIT for data rows before measuring page + card overflow
+    const sampleChecks: Array<{ path: string; rowSelector: string }> = [
+      { path: '/khach-hang', rowSelector: '[data-testid="sample-customer-row"]' },
+      { path: '/thiet-bi', rowSelector: '[data-testid="sample-equipment-row"]' },
+      { path: '/sla', rowSelector: '[data-testid="sample-sla-row"]' },
+    ];
     for (const vp of [
       { width: 390, height: 844 },
       { width: 360, height: 740 },
     ]) {
       await page.setViewportSize(vp);
-      for (const path of ['/khach-hang', '/thiet-bi', '/sla']) {
-        await page.goto(path);
-        await expectNoHorizontalScroll(page);
+      for (const check of sampleChecks) {
+        await page.goto(check.path);
+        await expect(page.locator(check.rowSelector).first()).toBeVisible();
+        await expectNoOverflowInPageAndDialogs(page);
       }
     }
 
-    // Legacy v2 localStorage payload does not break next open; recovers cleanly
+    // TK-02 at 390x844: selected equipment value wraps cleanly without horizontal clipping,
+    // and select input + pagination buttons meet >=48x48px mobile touch target
     await page.evaluate(() => {
       window.sessionStorage.setItem('vpm.locale', 'vi');
+    });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/ticket/moi');
+    const eqCombobox = page.getByRole('combobox', { name: 'Thiết bị' });
+    await expect(eqCombobox).toBeVisible();
+    await expectTouchTarget(eqCombobox, 48);
+    await expectTouchTarget(page.getByRole('button', { name: 'Trang trước' }), 48);
+    await expectTouchTarget(page.getByRole('button', { name: 'Trang sau' }), 48);
+
+    await eqCombobox.click();
+    await eqCombobox.fill('VTM-001');
+    await page
+      .getByRole('option', { name: /VTM-001/ })
+      .first()
+      .click();
+
+    const wrappedValue = page.getByTestId('selected-equipment-display');
+    await expect(wrappedValue).toBeVisible();
+    await expect(wrappedValue).toHaveText('VTM-001 · Terminal 0001 · VTM – Chi nhánh NHA-MB-01');
+    const wrapMetrics = await wrappedValue.evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      const style = window.getComputedStyle(el);
+      return {
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+        height: rect.height,
+        zIndex: Number(style.zIndex),
+        color: style.color,
+      };
+    });
+    expect(wrapMetrics.scrollWidth).toBeLessThanOrEqual(wrapMetrics.clientWidth);
+    expect(wrapMetrics.height).toBeGreaterThanOrEqual(48);
+    expect(wrapMetrics.zIndex).toBeGreaterThanOrEqual(1);
+    expect(wrapMetrics.color).not.toBe('rgba(0, 0, 0, 0)');
+    await expectTouchTarget(eqCombobox, 48);
+    await expectTouchTarget(page.getByRole('button', { name: 'Trang trước' }), 48);
+    await expectTouchTarget(page.getByRole('button', { name: 'Trang sau' }), 48);
+    await expectNoOverflowInPageAndDialogs(page);
+
+    // Legacy v2 localStorage payload does not break next open; recovers cleanly
+    await page.evaluate(() => {
       window.localStorage.setItem(
         'vpm-mock-db',
         JSON.stringify({
@@ -322,5 +373,7 @@ test.describe('Sample pages (CU-01, EQ-01, RP-01, AD-01, SLA-01)', () => {
     await expect(page.getByRole('columnheader', { name: 'Mức khách hàng' })).toBeVisible();
     await page.goto('/thiet-bi');
     await expect(page.getByTestId('sample-equipment-total')).toContainText('60');
+    await expect(page.locator('[data-testid="sample-equipment-row"]').first()).toBeVisible();
+    await expectNoHorizontalScroll(page);
   });
 });

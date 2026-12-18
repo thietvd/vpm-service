@@ -499,10 +499,23 @@ describe('TicketCreatePage (M2 paginated search, M3 length/400 mapping, M7 no de
     fireEvent.click(combobox);
     fireEvent.click(await screen.findByText(/ATM-NULL-305/));
 
-    // Auto-filled fields show nested customer & station names and emptyValue dash for nulls
-    expect(screen.getByText('Trạm Miền Bắc')).toBeTruthy();
-    expect(screen.getByText('Ngân hàng A')).toBeTruthy();
-    expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(4);
+    // Verify each auto-filled field individually by its label inside the auto-filled summary grid
+    const summaryGrid = screen.getByTestId('equipment-autofill-summary');
+    const readSummaryField = (label: string): string | null => {
+      const labelNode = Array.from(summaryGrid.querySelectorAll('p')).find(
+        (el) => el.textContent === label,
+      );
+      return labelNode?.nextElementSibling?.textContent ?? null;
+    };
+    expect(readSummaryField('Trạm dịch vụ')).toBe('Trạm Miền Bắc');
+    expect(readSummaryField('Khách hàng')).toBe('Ngân hàng A');
+    expect(readSummaryField('Chi nhánh')).toBe('—');
+    expect(readSummaryField('Địa chỉ')).toBe('—');
+    expect(readSummaryField('Dòng máy')).toBe('ATM');
+    expect(readSummaryField('Model')).toBe('—');
+    expect(readSummaryField('Số S/N')).toBe('ATM-NULL-305');
+    expect(readSummaryField('Mã Terminal')).toBe('—');
+    expect(readSummaryField('Hạn bảo hành')).toBe('—');
 
     fireEvent.change(screen.getByRole('textbox', { name: 'Người liên hệ' }), {
       target: { value: 'Cán bộ chi nhánh A' },

@@ -12,6 +12,7 @@ import {
   login,
 } from '@vpm/api-client';
 import type { BranchDto, CustomerDto, EquipmentListItemDto, SlaLevelDto } from '@vpm/shared';
+import { http as mswHttp, HttpResponse } from 'msw';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { DEMO_PASSWORD } from '../db/accounts';
 import { mockDb } from '../db/store';
@@ -128,7 +129,7 @@ describe('MSW org, customers, equipment, SLA, catalog handlers', () => {
     } satisfies Partial<ApiRequestError>);
   });
 
-  it('handles nullable CustomerDto, EquipmentListItemDto, SlaLevelDto and filters active=false, has_sla=false, has_modules=false, leading-zero codes', async () => {
+  it('filters each customer/equipment query parameter individually and combined with contrasting control records, verifies page 2 exact IDs, and honors AbortSignal', async () => {
     await signInAs('admin');
 
     const db = mockDb.load();
@@ -145,6 +146,7 @@ describe('MSW org, customers, equipment, SLA, catalog handlers', () => {
       updated_at: seededAt,
       signature_stage: 'BEFORE_SUBMIT',
     });
+    // Target equipment with leading-zero codes, null branch/model/SLA, module_count=0
     db.equipment.push({
       id: 999,
       serial_no: '00999',
@@ -182,6 +184,44 @@ describe('MSW org, customers, equipment, SLA, catalog handlers', () => {
       created_at: seededAt,
       updated_at: seededAt,
     });
+    // Contrasting control equipment: non-zero modules, non-leading-zero codes ('999', '99', '77'), different type/line/branch/status/SLA
+    db.equipment.push({
+      id: 998,
+      serial_no: '999',
+      terminal_no: '99',
+      equipment_type: 'VTM',
+      equipment_line: 'VTM_LINE',
+      model: 'VPM-V998',
+      manufacturer: null,
+      distributor: null,
+      customer_id: 1,
+      customer: { id: 1, name: 'Ngân hàng A' },
+      branch_id: 1,
+      branch: { id: 1, name: 'Chi nhánh NHA-MB-01', address: 'Số 13 Đường Mẫu' },
+      station_id: 1,
+      station: { id: 1, name: 'Trạm Miền Bắc' },
+      equipment_status: 'IN_USE',
+      service_status: 'IN_SERVICE',
+      sla_level_id: 2,
+      sla_level: { id: 2, name: 'Service Level B' },
+      contract_no: '77',
+      install_date: null,
+      service_date: null,
+      relocation_date: null,
+      manufacture_date: null,
+      ship_date: null,
+      warranty_start: null,
+      warranty_end: null,
+      software_version: null,
+      firmware_version: null,
+      os: 'WIN10',
+      os_version: null,
+      note: null,
+      has_bios_password: false,
+      module_count: 3,
+      created_at: seededAt,
+      updated_at: seededAt,
+    });
     db.slaLevels.push({
       id: 99,
       name: 'Service Level Trống',
@@ -195,12 +235,25 @@ describe('MSW org, customers, equipment, SLA, catalog handlers', () => {
     });
     mockDb.save(db);
 
-    // active=false + search with alias=null + level=null
-    const inactiveCustomers = await listCustomers(http, { active: false, q: 'Chưa Phân Hạng' });
+    // Customers: individual active=false, active=true, q with alias=null, and page 2 exact IDs
+    const inactiveCustomers = await listCustomers(http, { active: false });
     expect(inactiveCustomers.total).toBe(1);
+    expect(inactiveCustomers.items.map((c) => c.id)).toEqual([99]);
     expect(inactiveCustomers.items[0]?.alias).toBeNull();
     expect(inactiveCustomers.items[0]?.level).toBeNull();
     expect(Object.hasOwn(inactiveCustomers.items[0]!, 'signature_stage')).toBe(false);
+
+    const activeCustomers = await listCustomers(http, { active: true });
+    expect(activeCustomers.total).toBe(3);
+    expect(activeCustomers.items.map((c) => c.id)).toEqual([1, 2, 3]);
+
+    const searchedNullAlias = await listCustomers(http, { q: 'Chưa Phân Hạng' });
+    expect(searchedNullAlias.total).toBe(1);
+    expect(searchedNullAlias.items.map((c) => c.id)).toEqual([99]);
+
+    const customersPage2 = await listCustomers(http, { page: 2, page_size: 2 });
+    expect(customersPage2.total).toBe(4);
+    expect(customersPage2.items.map((c) => c.id)).toEqual([3, 99]);
 
     // COORD also sees level=null without signature_stage
     await signInAs('dieuphoi.mb');
@@ -209,9 +262,82 @@ describe('MSW org, customers, equipment, SLA, catalog handlers', () => {
     expect(coordInactive.items[0]?.level).toBeNull();
     expect(Object.hasOwn(coordInactive.items[0]!, 'signature_stage')).toBe(false);
 
-    // Equipment filters: has_sla=false, has_modules=false, equipment_line, contract_no, terminal_no leading zeros
     await signInAs('admin');
-    const noSlaEq = await listEquipment(http, {
+
+    // Equipment: test EACH filter individually against the contrasting control record (998 vs 999 + 60 seeded)
+    const bySerial = await listEquipment(http, { serial_no: '00999' });
+    expect(bySerial.total).toBe(1);
+    expect(bySerial.items.map((e) => e.id)).toEqual([999]);
+
+    const byTerminal = await listEquipment(http, { terminal_no: '00099' });
+    expect(byTerminal.total).toBe(1);
+    expect(byTerminal.items.map((e) => e.id)).toEqual([999]);
+
+    const byContract = await listEquipment(http, { contract_no: '0077' });
+    expect(byContract.total).toBe(1);
+    expect(byContract.items.map((e) => e.id)).toEqual([999]);
+
+    const byType = await listEquipment(http, { equipment_type: 'VTM', page_size: 100 });
+    expect(byType.items.every((e) => e.equipment_type === 'VTM')).toBe(true);
+    expect(byType.items.some((e) => e.id === 998)).toBe(true);
+    expect(byType.items.some((e) => e.id === 999)).toBe(false);
+
+    const byLineAtm = await listEquipment(http, { equipment_line: 'ATM_LINE' });
+    expect(byLineAtm.total).toBe(1);
+    expect(byLineAtm.items.map((e) => e.id)).toEqual([999]);
+
+    const byLineVtm = await listEquipment(http, { equipment_line: 'VTM_LINE' });
+    expect(byLineVtm.total).toBe(1);
+    expect(byLineVtm.items.map((e) => e.id)).toEqual([998]);
+
+    const byStation = await listEquipment(http, { station_id: 2, page_size: 100 });
+    expect(byStation.total).toBe(20);
+    expect(byStation.items.every((e) => e.station_id === 2)).toBe(true);
+
+    const byCustomer = await listEquipment(http, { customer_id: 99 });
+    expect(byCustomer.total).toBe(1);
+    expect(byCustomer.items.map((e) => e.id)).toEqual([999]);
+
+    const byBranch = await listEquipment(http, { branch_id: 1, page_size: 100 });
+    expect(byBranch.items.length).toBeGreaterThan(0);
+    expect(byBranch.items.every((e) => e.branch_id === 1)).toBe(true);
+    expect(byBranch.items.some((e) => e.id === 998)).toBe(true);
+    expect(byBranch.items.some((e) => e.id === 999)).toBe(false);
+
+    const byEqStatus = await listEquipment(http, { equipment_status: 'SUSPENDED_SERVICE' });
+    expect(byEqStatus.total).toBe(1);
+    expect(byEqStatus.items.map((e) => e.id)).toEqual([999]);
+
+    const bySvcStatus = await listEquipment(http, { service_status: 'OUT_OF_SERVICE' });
+    expect(bySvcStatus.total).toBe(1);
+    expect(bySvcStatus.items.map((e) => e.id)).toEqual([999]);
+
+    const hasModulesTrue = await listEquipment(http, { has_modules: true });
+    expect(hasModulesTrue.total).toBe(1);
+    expect(hasModulesTrue.items.map((e) => e.id)).toEqual([998]);
+
+    const hasModulesFalse = await listEquipment(http, { has_modules: false, page_size: 100 });
+    expect(hasModulesFalse.total).toBe(61);
+    expect(hasModulesFalse.items.some((e) => e.id === 998)).toBe(false);
+    expect(hasModulesFalse.items.some((e) => e.id === 999)).toBe(true);
+
+    const bySlaLevel = await listEquipment(http, { sla_level_id: 2, page_size: 100 });
+    expect(bySlaLevel.items.every((e) => e.sla_level_id === 2)).toBe(true);
+    expect(bySlaLevel.items.some((e) => e.id === 998)).toBe(true);
+    expect(bySlaLevel.items.some((e) => e.id === 999)).toBe(false);
+
+    const hasSlaFalse = await listEquipment(http, { has_sla: false });
+    expect(hasSlaFalse.total).toBe(1);
+    expect(hasSlaFalse.items.map((e) => e.id)).toEqual([999]);
+
+    const hasSlaTrue = await listEquipment(http, { has_sla: true, page_size: 100 });
+    expect(hasSlaTrue.total).toBe(61);
+    expect(hasSlaTrue.items.every((e) => e.sla_level_id !== null)).toBe(true);
+    expect(hasSlaTrue.items.some((e) => e.id === 998)).toBe(true);
+    expect(hasSlaTrue.items.some((e) => e.id === 999)).toBe(false);
+
+    // Combined filter case
+    const combinedEq = await listEquipment(http, {
       has_sla: false,
       has_modules: false,
       equipment_type: 'ATM',
@@ -222,16 +348,18 @@ describe('MSW org, customers, equipment, SLA, catalog handlers', () => {
       terminal_no: '00099',
       serial_no: '00999',
     });
-    expect(noSlaEq.total).toBe(1);
-    expect(noSlaEq.items[0]?.id).toBe(999);
-    expect(noSlaEq.items[0]?.branch).toBeNull();
-    expect(noSlaEq.items[0]?.model).toBeNull();
-    expect(noSlaEq.items[0]?.sla_level).toBeNull();
+    expect(combinedEq.total).toBe(1);
+    expect(combinedEq.items.map((e) => e.id)).toEqual([999]);
+    expect(combinedEq.items[0]?.branch).toBeNull();
+    expect(combinedEq.items[0]?.model).toBeNull();
+    expect(combinedEq.items[0]?.sla_level).toBeNull();
 
-    // has_sla=true excludes the null-SLA equipment
-    const withSlaEq = await listEquipment(http, { has_sla: true, page_size: 100 });
-    expect(withSlaEq.total).toBe(60);
-    expect(withSlaEq.items.every((e) => e.sla_level_id !== null)).toBe(true);
+    // Pagination page 2: verify exact total and exact sorted ID slice
+    const allSorted = await listEquipment(http, { page: 1, page_size: 100 });
+    expect(allSorted.total).toBe(62);
+    const eqPage2 = await listEquipment(http, { page: 2, page_size: 5 });
+    expect(eqPage2.total).toBe(62);
+    expect(eqPage2.items.map((e) => e.id)).toEqual(allSorted.items.slice(5, 10).map((e) => e.id));
 
     // SLA levels include level with both commitments null
     const levels = await listSlaLevels(http);
@@ -239,6 +367,38 @@ describe('MSW org, customers, equipment, SLA, catalog handlers', () => {
     expect(emptyLevel).toBeDefined();
     expect(emptyLevel?.commitments.without_part).toBeNull();
     expect(emptyLevel?.commitments.with_part).toBeNull();
+
+    // AbortSignal cancellation across list endpoints (pre-aborted and in-flight)
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await expect(listCustomers(http, undefined, preAborted.signal)).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    await expect(listBranches(http, 1, preAborted.signal)).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    await expect(listEquipment(http, undefined, preAborted.signal)).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    await expect(listSlaLevels(http, preAborted.signal)).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+
+    let releaseDelayed!: () => void;
+    const delayed = new Promise<void>((resolve) => {
+      releaseDelayed = resolve;
+    });
+    server.use(
+      mswHttp.get('*/api/v1/equipment', async () => {
+        await delayed;
+        return HttpResponse.json({ total: 0, items: [] }, { status: 200 });
+      }),
+    );
+    const inFlightController = new AbortController();
+    const pendingEq = listEquipment(http, { page: 1 }, inFlightController.signal);
+    inFlightController.abort();
+    await expect(pendingEq).rejects.toMatchObject({ name: 'AbortError' });
+    releaseDelayed();
   });
 
   it('nganhang.a gets 403 on stations, 200 on valid catalog group, 404 on unknown catalog group', async () => {

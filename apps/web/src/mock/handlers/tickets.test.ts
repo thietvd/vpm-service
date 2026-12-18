@@ -1011,12 +1011,50 @@ describe('MSW tickets handlers and business rules', () => {
     expect(created.branch_name).toBe('');
     expect(created.branch_address).toBe('');
     expect(created.due_at).toBeNull();
+    const storedManualNull = mockDb.load().tickets.find((t) => t.id === created.id);
+    expect(storedManualNull?.commit_tat_hours).toBeNull();
 
-    // simulateEmail reads nested DTO fields on A_VTM and preserves expected ticket values
-    const sim = await simulateEmail(http);
-    const simTicket = await getTicket(http, sim.ticket_id);
-    expect(simTicket.customer_name).toBe('Ngân hàng A');
-    expect(simTicket.branch_name).toContain('Chi nhánh NHA-MB-');
-    expect(simTicket.branch_address.length).toBeGreaterThan(0);
+    // Control case: default A_VTM (SLA Level A = 4h) saves commit_tat_hours = 4 on both manual create and simulateEmail
+    const createdDefault = await createTicket(
+      http,
+      {
+        equipment_id: DEMO_EQUIPMENT.A_VTM,
+        contact_name: 'Cán bộ chi nhánh mẫu',
+        contact_phone: '09xx xxx 122',
+        ticket_type: TICKET_TYPE.CORRECTIVE,
+        fault_description: 'Đối chứng mức SLA gốc 4 giờ',
+        tower: 'LEFT',
+        source: 'MANUAL',
+      },
+      'idem-default-vtm-1',
+    );
+    const storedDefaultManual = mockDb.load().tickets.find((t) => t.id === createdDefault.id);
+    expect(storedDefaultManual?.commit_tat_hours).toBe(4);
+
+    const simDefault = await simulateEmail(http);
+    const simDefaultTicket = await getTicket(http, simDefault.ticket_id);
+    expect(simDefaultTicket.customer_name).toBe('Ngân hàng A');
+    expect(simDefaultTicket.branch_name).toContain('Chi nhánh NHA-MB-');
+    expect(simDefaultTicket.branch_address.length).toBeGreaterThan(0);
+    const storedSimDefault = mockDb.load().tickets.find((t) => t.id === simDefault.ticket_id);
+    expect(storedSimDefault?.commit_tat_hours).toBe(4);
+
+    // Missing commitment & null branch on A_VTM: simulateEmail saves commit_tat_hours = null without crashing
+    const dbMissing = mockDb.load();
+    const vtmEq = dbMissing.equipment.find((e) => e.id === DEMO_EQUIPMENT.A_VTM)!;
+    vtmEq.branch_id = null;
+    vtmEq.branch = null;
+    vtmEq.sla_level_id = 50;
+    vtmEq.sla_level = { id: 50, name: 'Service Level Empty' };
+    mockDb.save(dbMissing);
+
+    const simMissing = await simulateEmail(http);
+    const simMissingTicket = await getTicket(http, simMissing.ticket_id);
+    expect(simMissingTicket.customer_name).toBe('Ngân hàng A');
+    expect(simMissingTicket.branch_id).toBeNull();
+    expect(simMissingTicket.branch_name).toBe('');
+    expect(simMissingTicket.branch_address).toBe('');
+    const storedSimMissing = mockDb.load().tickets.find((t) => t.id === simMissing.ticket_id);
+    expect(storedSimMissing?.commit_tat_hours).toBeNull();
   });
 });

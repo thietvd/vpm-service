@@ -5,6 +5,7 @@ import {
   Checkbox,
   Divider,
   Group,
+  Input,
   Loader,
   Radio,
   Select,
@@ -30,7 +31,7 @@ import {
   type TicketType,
 } from '@vpm/shared';
 import { missingCreateFields } from '@vpm/ticket-rules';
-import { useMemo, useRef, useState, type FormEvent } from 'react';
+import { useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate } from 'react-router';
 import { ErrorState } from '../../components/ErrorState';
@@ -99,6 +100,7 @@ export function TicketCreatePage() {
 
   const idempotencyKeyRef = useRef<string | null>(null);
   const selectInputRef = useRef<HTMLInputElement | null>(null);
+  const equipmentInputId = useId();
 
   const dash = t('ticket:emptyValue');
 
@@ -117,6 +119,8 @@ export function TicketCreatePage() {
         });
 
   const selectedOptionLabel = selectedEquipment ? formatEquipmentOption(selectedEquipment) : '';
+  const showWrappedEquipmentValue =
+    selectedEquipment !== null && searchText === selectedOptionLabel;
 
   const trimmedLookup = lookupTerm.trim();
   const queryScopeKey = `${lookupMode}:${trimmedLookup}`;
@@ -556,46 +560,98 @@ export function TicketCreatePage() {
               </Radio.Group>
 
               <div>
-                <Select
-                  ref={selectInputRef}
+                <Input.Wrapper
                   label={t('coord:create.equipmentLabel')}
-                  placeholder={
-                    lookupMode === 'serial_no'
-                      ? t('coord:create.equipmentPlaceholderSerial')
-                      : t('coord:create.equipmentPlaceholderTerminal')
-                  }
-                  nothingFoundMessage={
-                    equipmentQuery.isFetching
-                      ? t('coord:create.equipmentLoading')
-                      : t('coord:create.equipmentNoResults')
-                  }
-                  data={equipmentOptions}
-                  value={selectedEquipment ? String(selectedEquipment.id) : null}
-                  searchValue={searchText}
-                  onSearchChange={(val) => {
-                    if (
-                      selectInputRef.current !== null &&
-                      document.activeElement !== selectInputRef.current
-                    ) {
-                      return;
-                    }
-                    setSearchText(val);
-                    const nextTrimmed = val.trim();
-                    const nextLookup =
-                      selectedEquipment && nextTrimmed === selectedOptionLabel ? '' : nextTrimmed;
-                    if (nextLookup !== lookupTerm) {
-                      setLookupTerm(nextLookup);
-                      setEqPage(1);
-                    }
-                  }}
-                  filter={({ options }) => options}
-                  rightSection={equipmentQuery.isFetching ? <Loader size="xs" /> : undefined}
-                  searchable
-                  clearable
                   required
-                  error={Boolean(visibleError('equipment_id') || visibleError('station_id'))}
-                  onChange={handleEquipmentChange}
-                />
+                  labelProps={{ htmlFor: equipmentInputId }}
+                >
+                  <div style={{ display: 'grid', position: 'relative' }}>
+                    <Select
+                      id={equipmentInputId}
+                      ref={selectInputRef}
+                      placeholder={
+                        lookupMode === 'serial_no'
+                          ? t('coord:create.equipmentPlaceholderSerial')
+                          : t('coord:create.equipmentPlaceholderTerminal')
+                      }
+                      nothingFoundMessage={
+                        equipmentQuery.isFetching
+                          ? t('coord:create.equipmentLoading')
+                          : t('coord:create.equipmentNoResults')
+                      }
+                      data={equipmentOptions}
+                      value={selectedEquipment ? String(selectedEquipment.id) : null}
+                      searchValue={searchText}
+                      onSearchChange={(val) => {
+                        if (
+                          selectInputRef.current !== null &&
+                          document.activeElement !== selectInputRef.current
+                        ) {
+                          return;
+                        }
+                        setSearchText(val);
+                        const nextTrimmed = val.trim();
+                        const nextLookup =
+                          selectedEquipment && nextTrimmed === selectedOptionLabel
+                            ? ''
+                            : nextTrimmed;
+                        if (nextLookup !== lookupTerm) {
+                          setLookupTerm(nextLookup);
+                          setEqPage(1);
+                        }
+                      }}
+                      filter={({ options }) => options}
+                      rightSection={equipmentQuery.isFetching ? <Loader size="xs" /> : undefined}
+                      rightSectionWidth={64}
+                      searchable
+                      clearable
+                      required
+                      error={Boolean(visibleError('equipment_id') || visibleError('station_id'))}
+                      classNames={{ input: 'vpm-touch-input' }}
+                      styles={{
+                        root: { gridArea: '1 / 1' },
+                        wrapper: { height: '100%' },
+                        input: {
+                          height: '100%',
+                          fontSize: tokens.typography['body-lg'].fontSize,
+                          ...(showWrappedEquipmentValue
+                            ? { color: 'transparent', caretColor: tokens.colors.text }
+                            : {}),
+                        },
+                        option: {
+                          whiteSpace: 'normal',
+                          overflowWrap: 'anywhere',
+                          minHeight: '44px',
+                        },
+                      }}
+                      onChange={handleEquipmentChange}
+                    />
+                    {showWrappedEquipmentValue ? (
+                      <div
+                        data-testid="selected-equipment-display"
+                        aria-hidden="true"
+                        style={{
+                          gridArea: '1 / 1',
+                          position: 'relative',
+                          zIndex: 1,
+                          pointerEvents: 'none',
+                          display: 'flex',
+                          alignItems: 'center',
+                          padding: '10px 68px 10px 12px',
+                          fontSize: tokens.typography['body-lg'].fontSize,
+                          lineHeight: tokens.typography['body-lg'].lineHeight,
+                          color: tokens.colors.text,
+                          whiteSpace: 'normal',
+                          overflowWrap: 'anywhere',
+                          wordBreak: 'break-word',
+                          minHeight: '100%',
+                        }}
+                      >
+                        {selectedOptionLabel}
+                      </div>
+                    ) : null}
+                  </div>
+                </Input.Wrapper>
                 <FieldErrorText
                   field="equipment_id"
                   message={visibleError('equipment_id') ?? visibleError('station_id')}
@@ -615,6 +671,7 @@ export function TicketCreatePage() {
                     <Button
                       size="xs"
                       variant="default"
+                      className="vpm-touch-control"
                       disabled={eqPage <= 1 || equipmentQuery.isFetching}
                       onMouseDown={(e) => {
                         e.preventDefault();
@@ -626,6 +683,7 @@ export function TicketCreatePage() {
                     <Button
                       size="xs"
                       variant="default"
+                      className="vpm-touch-control"
                       disabled={eqPage >= totalEqPages || equipmentQuery.isFetching}
                       onMouseDown={(e) => {
                         e.preventDefault();
@@ -657,7 +715,11 @@ export function TicketCreatePage() {
                   >
                     {t('coord:create.equipmentAutoFilled')}
                   </Text>
-                  <SimpleGrid cols={{ base: 1, sm: 2, md: 3 }} spacing="md">
+                  <SimpleGrid
+                    cols={{ base: 1, sm: 2, md: 3 }}
+                    spacing="md"
+                    data-testid="equipment-autofill-summary"
+                  >
                     <Stack gap={0}>
                       <Text size="xs" c={tokens.colors.muted}>
                         {t('ticket:fields.station_id')}
@@ -750,6 +812,8 @@ export function TicketCreatePage() {
                     allowDeselect={false}
                     required
                     error={Boolean(visibleError('ticket_type'))}
+                    classNames={{ input: 'vpm-touch-input' }}
+                    styles={{ input: { fontSize: tokens.typography['body-lg'].fontSize } }}
                     onChange={handleTicketTypeChange}
                   />
                   <FieldErrorText field="ticket_type" message={visibleError('ticket_type')} />
@@ -765,6 +829,8 @@ export function TicketCreatePage() {
                       value={tower}
                       required
                       error={Boolean(visibleError('tower'))}
+                      classNames={{ input: 'vpm-touch-input' }}
+                      styles={{ input: { fontSize: tokens.typography['body-lg'].fontSize } }}
                       onChange={(val) => {
                         resetAttempt('tower');
                         setTower(val === 'LEFT' || val === 'RIGHT' ? val : null);
@@ -784,6 +850,8 @@ export function TicketCreatePage() {
                     value={contactName}
                     required
                     error={Boolean(visibleError('contact_name'))}
+                    classNames={{ input: 'vpm-touch-input' }}
+                    styles={{ input: { fontSize: tokens.typography['body-lg'].fontSize } }}
                     onChange={(e) => {
                       resetAttempt('contact_name');
                       setContactName(e.currentTarget.value);
@@ -799,6 +867,8 @@ export function TicketCreatePage() {
                     placeholder={t('coord:create.contactPhonePlaceholder')}
                     value={contactPhone}
                     error={Boolean(visibleError('contact_phone'))}
+                    classNames={{ input: 'vpm-touch-input' }}
+                    styles={{ input: { fontSize: tokens.typography['body-lg'].fontSize } }}
                     onChange={(e) => {
                       resetAttempt('contact_phone');
                       setContactPhone(e.currentTarget.value);
@@ -826,6 +896,8 @@ export function TicketCreatePage() {
                   value={faultDescription}
                   required
                   error={Boolean(visibleError('fault_description'))}
+                  classNames={{ input: 'vpm-touch-input' }}
+                  styles={{ input: { fontSize: tokens.typography['body-lg'].fontSize } }}
                   onChange={(e) => {
                     resetAttempt('fault_description');
                     setFaultDescription(e.currentTarget.value);

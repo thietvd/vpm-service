@@ -97,10 +97,15 @@ describe('mockDb store', () => {
     expect(recreated.customers[0]?.register_address).toBeTruthy();
     expect(recreated.slaLevels[0]?.commitments.without_part?.response_hours).toBeGreaterThan(0);
 
-    // Next load uses the upgraded stored version cleanly
+    // Next load persists upgrades and preserves a distinguishable mutation without reseeding
     const persisted = JSON.parse(localStorage.getItem(MOCK_DB_KEY) ?? '{}') as { version?: number };
     expect(persisted.version).toBe(MOCK_DB_VERSION);
+    recreated.tickets[0]!.review_comment = 'Thay đổi sau nâng cấp v3 phải được giữ nguyên';
+    mockDb.save(recreated);
     const secondLoad = mockDb.load();
+    expect(secondLoad.tickets[0]?.review_comment).toBe(
+      'Thay đổi sau nâng cấp v3 phải được giữ nguyên',
+    );
     expect(secondLoad.equipment[0]?.customer.name).toBe(recreated.equipment[0]?.customer.name);
 
     localStorage.setItem(MOCK_DB_KEY, '{not-valid-json');
