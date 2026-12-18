@@ -1429,11 +1429,19 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
 
     const hasAuditRow = (
       items: readonly AuditLogDto[],
+      userId: number,
       field: string,
       oldValue: string | null,
       newValue: string | null,
-    ): boolean =>
-      items.some((r) => r.field === field && r.old_value === oldValue && r.new_value === newValue);
+    ): boolean => {
+      const matching = items.filter(
+        (r) => r.entity === 'user' && r.entity_id === String(userId) && r.field === field,
+      );
+      return (
+        matching.length > 0 &&
+        matching.every((r) => r.old_value === oldValue && r.new_value === newValue)
+      );
+    };
 
     // Check COORD & AUDIT_ONLY: masked per side, with entity=user filter, without entity filter, and across pages
     for (const viewer of [coordUser, auditOnlyUser]) {
@@ -1575,10 +1583,12 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       );
       expect(res.status).toBe(200);
       const items = (res.body as Page<AuditLogDto>).items;
-      expect(hasAuditRow(items, 'username', null, '***')).toBe(true);
-      expect(hasAuditRow(items, 'email', null, '***')).toBe(true);
-      expect(hasAuditRow(items, 'phone', null, '***')).toBe(true);
-      expect(hasAuditRow(items, 'full_name', null, 'API Email Username User')).toBe(true);
+      expect(hasAuditRow(items, createdEmailUser.id, 'username', null, '***')).toBe(true);
+      expect(hasAuditRow(items, createdEmailUser.id, 'email', null, '***')).toBe(true);
+      expect(hasAuditRow(items, createdEmailUser.id, 'phone', null, '***')).toBe(true);
+      expect(
+        hasAuditRow(items, createdEmailUser.id, 'full_name', null, 'API Email Username User'),
+      ).toBe(true);
     }
 
     // ADMIN & USER_AUDITOR see real username, email, phone
@@ -1591,9 +1601,13 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       );
       expect(res.status).toBe(200);
       const items = (res.body as Page<AuditLogDto>).items;
-      expect(hasAuditRow(items, 'username', null, 'api.created+01@example.com')).toBe(true);
-      expect(hasAuditRow(items, 'email', null, 'api.contact@example.com')).toBe(true);
-      expect(hasAuditRow(items, 'phone', null, '0900000666')).toBe(true);
+      expect(
+        hasAuditRow(items, createdEmailUser.id, 'username', null, 'api.created+01@example.com'),
+      ).toBe(true);
+      expect(
+        hasAuditRow(items, createdEmailUser.id, 'email', null, 'api.contact@example.com'),
+      ).toBe(true);
+      expect(hasAuditRow(items, createdEmailUser.id, 'phone', null, '0900000666')).toBe(true);
     }
 
     // Real user with plain username: COORD sees plain username unmasked while email/phone are masked
@@ -1625,8 +1639,10 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     );
     expect(coordPlainRes.status).toBe(200);
     const coordPlainItems = (coordPlainRes.body as Page<AuditLogDto>).items;
-    expect(hasAuditRow(coordPlainItems, 'username', null, 'api.plain.username')).toBe(true);
-    expect(hasAuditRow(coordPlainItems, 'email', null, '***')).toBe(true);
-    expect(hasAuditRow(coordPlainItems, 'phone', null, '***')).toBe(true);
+    expect(hasAuditRow(coordPlainItems, plainUserId, 'username', null, 'api.plain.username')).toBe(
+      true,
+    );
+    expect(hasAuditRow(coordPlainItems, plainUserId, 'email', null, '***')).toBe(true);
+    expect(hasAuditRow(coordPlainItems, plainUserId, 'phone', null, '***')).toBe(true);
   });
 });
