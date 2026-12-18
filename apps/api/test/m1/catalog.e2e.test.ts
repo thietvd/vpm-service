@@ -1,9 +1,10 @@
-import { asc, eq } from 'drizzle-orm';
+import { and, asc, eq, gt, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ApiError } from '../../src/common/errors.js';
+import { extractRows } from '../../src/db/pg-utils.js';
 import { CatalogService } from '../../src/modules/m1-platform/core/catalog.service.js';
-import { auditLog } from '../../src/modules/m1-platform/schema.js';
+import { auditLog, catalogs } from '../../src/modules/m1-platform/schema.js';
 import { createAndLoginUser, insertTestCustomer, type LoggedInTestUser } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
@@ -517,4 +518,302 @@ describe('M1 Catalog (e2e)', { timeout: 15_000 }, () => {
     ).find((i) => i.code === 'WIN_CUSTOM');
     expect(osCustom?.parent_code).toBe('ABC');
   });
+});
+
+describe('M1 Catalog concurrent insert ordering (e2e)', { timeout: 25_000 }, () => {
+  let testApp: TestApp;
+  let admin1: LoggedInTestUser;
+  let admin2: LoggedInTestUser;
+
+  beforeAll(async () => {
+    testApp = await createTestApp();
+    const server = testApp.app.getHttpServer();
+
+    admin1 = await createAndLoginUser(testApp.db, server, {
+      username: 'catalog.race.admin1',
+      all_stations: true,
+      roleCodes: ['ADMIN'],
+    });
+    admin2 = await createAndLoginUser(testApp.db, server, {
+      username: 'catalog.race.admin2',
+      all_stations: true,
+      roleCodes: ['ADMIN'],
+    });
+  });
+
+  afterAll(async () => {
+    await testApp.close();
+  });
+
+  it('inserts new catalog codes in ascending ASCII lower(code) order regardless of payload order', async () => {
+    const server = testApp.app.getHttpServer();
+
+    // Ensure extensible group OS is truly empty before inserting.
+    await testApp.db.delete(catalogs).where(eq(catalogs.group, 'OS'));
+    const beforeRows = await testApp.db
+      .select({ id: catalogs.id })
+      .from(catalogs)
+      .where(eq(catalogs.group, 'OS'));
+    expect(beforeRows).toHaveLength(0);
+
+    const insertedCodes: string[] = [];
+    const origTransaction = testApp.db.transaction.bind(testApp.db);
+    testApp.db.transaction = ((cb: (tx: typeof testApp.db) => Promise<unknown>, cfg?: unknown) =>
+      origTransaction(async (tx) => {
+        const session = (
+          tx as unknown as {
+            _: {
+              session: {
+                prepareQuery: (
+                  query: { sql: string; params: unknown[] },
+                  ...rest: unknown[]
+                ) => unknown;
+              };
+            };
+          }
+        )._.session;
+        const origPrepare = session.prepareQuery.bind(session);
+        session.prepareQuery = (query: { sql: string; params: unknown[] }, ...rest: unknown[]) => {
+          if (
+            /^\s*insert\s+into\s+"catalog"/i.test(query.sql) &&
+            typeof query.params[1] === 'string'
+          ) {
+            insertedCodes.push(query.params[1]);
+          }
+          return origPrepare(query, ...rest);
+        };
+        return cb(tx);
+      }, cfg as never)) as typeof testApp.db.transaction;
+
+    try {
+      // Mixed casing ('Z_SORT', 'a_sort', 'M_SORT') with `sort` reversed against `lower(code)`:
+      // raw ASCII order is M < Z < a, `sort` order is Z(1) < M(2) < a(3),
+      // while normalized lower(code) ASCII order is a_sort < m_sort < z_sort.
+      const res = await request(server)
+        .put('/api/v1/catalog/OS')
+        .set('Cookie', admin1.cookie)
+        .set('X-CSRF-Token', admin1.csrfToken)
+        .send({
+          items: [
+            { code: 'Z_SORT', label_vi: 'Z', label_en: 'Z', sort: 1, active: true },
+            { code: 'a_sort', label_vi: 'A', label_en: 'A', sort: 3, active: true },
+            { code: 'M_SORT', label_vi: 'M', label_en: 'M', sort: 2, active: true },
+          ],
+        });
+      expect(res.status).toBe(200);
+      expect(insertedCodes).toEqual(['a_sort', 'M_SORT', 'Z_SORT']);
+
+      // Mix exact-match update with unsorted new codes whose `sort` is reversed against `lower(code)`
+      // -> updates preserved, new inserts still sorted by lower(code).
+      insertedCodes.length = 0;
+      const mixedRes = await request(server)
+        .put('/api/v1/catalog/OS')
+        .set('Cookie', admin1.cookie)
+        .set('X-CSRF-Token', admin1.csrfToken)
+        .send({
+          items: [
+            { code: 'Z_EXTRA', label_vi: 'Z Extra', label_en: 'Z Extra', sort: 4, active: true },
+            { code: 'a_sort', label_vi: 'A Updated', label_en: 'A Updated', sort: 3, active: true },
+            { code: 'b_extra', label_vi: 'B Extra', label_en: 'B Extra', sort: 5, active: true },
+          ],
+        });
+      expect(mixedRes.status).toBe(200);
+      expect(insertedCodes).toEqual(['b_extra', 'Z_EXTRA']);
+      const aSort = (mixedRes.body as Array<{ code: string; label_vi: string }>).find(
+        (i) => i.code === 'a_sort',
+      );
+      expect(aSort?.label_vi).toBe('A Updated');
+    } finally {
+      testApp.db.transaction = origTransaction;
+    }
+  });
+
+  it.runIf(process.env['TEST_DATABASE_URL'])(
+    'serializes concurrent reversed inserts into an empty extensible group without deadlock (PostgreSQL)',
+    { timeout: 20_000 },
+    async () => {
+      const server = testApp.app.getHttpServer();
+
+      // Empty extensible group OS so existingRows SELECT ... FOR UPDATE locks 0 rows.
+      await testApp.db.delete(catalogs).where(eq(catalogs.group, 'OS'));
+      const beforeRows = await testApp.db
+        .select({ id: catalogs.id })
+        .from(catalogs)
+        .where(eq(catalogs.group, 'OS'));
+      expect(beforeRows).toHaveLength(0);
+
+      const [maxAuditRow] = await testApp.db
+        .select({ maxId: sql<number>`coalesce(max(${auditLog.id}), 0)::int` })
+        .from(auditLog);
+      const maxAuditId = Number(maxAuditRow?.maxId ?? 0);
+
+      const itemA = {
+        code: 'RACE_A',
+        label_vi: 'Race A',
+        label_en: 'Race A',
+        sort: 1,
+        active: true,
+      };
+      const itemB = {
+        code: 'RACE_B',
+        label_vi: 'Race B',
+        label_en: 'Race B',
+        sort: 2,
+        active: true,
+      };
+
+      const t1InsertedA = Promise.withResolvers<number>();
+      const releaseT1 = Promise.withResolvers<void>();
+      let hookedT1 = false;
+
+      const origTransaction = testApp.db.transaction.bind(testApp.db);
+      testApp.db.transaction = ((cb: (tx: typeof testApp.db) => Promise<unknown>, cfg?: unknown) =>
+        origTransaction(async (tx) => {
+          const session = (
+            tx as unknown as {
+              _: {
+                session: {
+                  prepareQuery: (
+                    query: { sql: string; params: unknown[] },
+                    ...rest: unknown[]
+                  ) => { execute: (...args: unknown[]) => Promise<unknown> };
+                };
+              };
+            }
+          )._.session;
+          const origPrepare = session.prepareQuery.bind(session);
+          session.prepareQuery = (
+            query: { sql: string; params: unknown[] },
+            ...rest: unknown[]
+          ) => {
+            const prepared = origPrepare(query, ...rest);
+            if (
+              !hookedT1 &&
+              /^\s*insert\s+into\s+"catalog"/i.test(query.sql) &&
+              query.params.includes('RACE_A')
+            ) {
+              hookedT1 = true;
+              const origExecute = prepared.execute.bind(prepared);
+              prepared.execute = async (...args: unknown[]) => {
+                try {
+                  const result = await origExecute(...args);
+                  const pidResult = await tx.execute(sql`SELECT pg_backend_pid() AS pid`);
+                  const pid = extractRows<{ pid: number }>(pidResult)[0]?.pid;
+                  if (pid === undefined) {
+                    throw new Error('Missing backend PID for T1');
+                  }
+                  t1InsertedA.resolve(pid);
+                  await releaseT1.promise;
+                  return result;
+                } catch (err) {
+                  t1InsertedA.reject(err);
+                  throw err;
+                }
+              };
+            }
+            return prepared;
+          };
+          return cb(tx);
+        }, cfg as never)) as typeof testApp.db.transaction;
+
+      let observedWaiter = false;
+      let t2CompletedEarly = false;
+
+      try {
+        // T1 sends [A, B] from session 1 and pauses right after INSERT A succeeds, before INSERT B.
+        const t1Promise = Promise.resolve(
+          request(server)
+            .put('/api/v1/catalog/OS')
+            .set('Cookie', admin1.cookie)
+            .set('X-CSRF-Token', admin1.csrfToken)
+            .send({ items: [itemA, itemB] }),
+        );
+
+        let insertTimeoutId: ReturnType<typeof setTimeout> | undefined;
+        let t1Pid: number;
+        try {
+          t1Pid = await Promise.race([
+            t1InsertedA.promise,
+            new Promise<never>((_resolve, reject) => {
+              insertTimeoutId = setTimeout(
+                () => reject(new Error('T1 did not complete INSERT A within timeout')),
+                10_000,
+              );
+            }),
+          ]);
+        } finally {
+          if (insertTimeoutId !== undefined) {
+            clearTimeout(insertTimeoutId);
+          }
+        }
+
+        // T2 sends [B, A] from session 2 with reversed `sort` (B=1, A=2), opposite of `lower(code)`.
+        const t2Promise = Promise.resolve(
+          request(server)
+            .put('/api/v1/catalog/OS')
+            .set('Cookie', admin2.cookie)
+            .set('X-CSRF-Token', admin2.csrfToken)
+            .send({
+              items: [
+                { ...itemB, sort: 1 },
+                { ...itemA, sort: 2 },
+              ],
+            }),
+        ).then((res) => {
+          if (!observedWaiter) {
+            t2CompletedEarly = true;
+          }
+          return res;
+        });
+
+        // Wait until pg_locks proves T2 is actively blocked by T1, then release T1.
+        const deadline = Date.now() + 10_000;
+        while (!t2CompletedEarly && Date.now() < deadline) {
+          const blocked = await testApp.db.execute(sql`
+            SELECT 1 FROM pg_locks
+            WHERE NOT granted AND ${t1Pid} = ANY(pg_blocking_pids(pid))
+            LIMIT 1
+          `);
+          if (extractRows(blocked).length > 0) {
+            observedWaiter = true;
+            break;
+          }
+          await new Promise<void>((resolve) => setTimeout(resolve, 15));
+        }
+
+        releaseT1.resolve();
+        const [res1, res2] = await Promise.all([t1Promise, t2Promise]);
+
+        expect(observedWaiter).toBe(true);
+        expect(t2CompletedEarly).toBe(false);
+        expect([res1.status, res2.status]).not.toContain(500);
+        expect(res1.status).toBe(200);
+        expect(res2.status).toBe(409);
+        expect(res2.body).toMatchObject({
+          code: 'CONFLICT',
+          details: { field: 'code' },
+        });
+
+        // Exactly two unique codes persisted.
+        const persisted = await testApp.db
+          .select({ code: catalogs.code })
+          .from(catalogs)
+          .where(eq(catalogs.group, 'OS'))
+          .orderBy(asc(catalogs.code));
+        expect(persisted.map((r) => r.code)).toEqual(['RACE_A', 'RACE_B']);
+
+        // Rolled-back T2 wrote zero audit_log rows; only T1's audit rows exist.
+        const newAudits = await testApp.db
+          .select({ user_id: auditLog.user_id, entity: auditLog.entity })
+          .from(auditLog)
+          .where(and(eq(auditLog.entity, 'catalog'), gt(auditLog.id, maxAuditId)));
+        expect(newAudits.length).toBeGreaterThan(0);
+        expect(newAudits.every((r) => r.user_id === admin1.id)).toBe(true);
+        expect(newAudits.some((r) => r.user_id === admin2.id)).toBe(false);
+      } finally {
+        releaseT1.resolve();
+        testApp.db.transaction = origTransaction;
+      }
+    },
+  );
 });

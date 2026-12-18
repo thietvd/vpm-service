@@ -1463,6 +1463,283 @@ describe(
       expect(dbVictim?.full_name).toBe('C2 Victim Original');
     });
 
+    it('locks led, existing, and target teams in one ascending FOR SHARE query on PUT /users and enforces detach rules (#53 item 4)', async () => {
+      const server = testApp.app.getHttpServer();
+
+      const helperLead = await createAndLoginUser(testApp.db, server, {
+        username: 'teamlock.helper.lead',
+        full_name: 'Helper Lead',
+        roleCodes: ['TEAM_LEAD'],
+        stationIds: [hnId],
+      });
+      const subjectUser = await createAndLoginUser(testApp.db, server, {
+        username: 'teamlock.subject',
+        full_name: 'Team Lock Subject',
+        roleCodes: ['TEAM_LEAD', 'ENG'],
+        stationIds: [hnId],
+      });
+
+      // Create targetTeam FIRST (smaller id) and ledTeam SECOND (larger id led by subjectUser).
+      const targetTeamRes = await request(server)
+        .post('/api/v1/teams')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          station_id: hnId,
+          name: 'Team Lock Target (Lower ID)',
+          lead_user_id: helperLead.id,
+          active: true,
+        });
+      expect(targetTeamRes.status).toBe(201);
+      const targetTeamId = (targetTeamRes.body as { id: number }).id;
+
+      const ledTeamRes = await request(server)
+        .post('/api/v1/teams')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          station_id: hnId,
+          name: 'Team Lock Led (Higher ID)',
+          lead_user_id: subjectUser.id,
+          active: true,
+        });
+      expect(ledTeamRes.status).toBe(201);
+      const ledTeamId = (ledTeamRes.body as { id: number }).id;
+      expect(ledTeamId).toBeGreaterThan(targetTeamId);
+
+      const captureTeamQueries = async <T>(fn: () => Promise<T>) => {
+        const queries: Array<{ sql: string; params: unknown[] }> = [];
+        const origTransaction = testApp.db.transaction.bind(testApp.db);
+        testApp.db.transaction = ((
+          cb: (tx: typeof testApp.db) => Promise<unknown>,
+          cfg?: unknown,
+        ) =>
+          origTransaction(async (tx) => {
+            const session = (
+              tx as unknown as {
+                _: {
+                  session: {
+                    prepareQuery: (
+                      query: { sql: string; params: unknown[] },
+                      ...rest: unknown[]
+                    ) => unknown;
+                  };
+                };
+              }
+            )._.session;
+            const origPrepare = session.prepareQuery.bind(session);
+            session.prepareQuery = (
+              query: { sql: string; params: unknown[] },
+              ...rest: unknown[]
+            ) => {
+              if (/\bfrom\s+"team"/i.test(query.sql)) {
+                queries.push({ sql: query.sql, params: [...query.params] });
+              }
+              return origPrepare(query, ...rest);
+            };
+            return cb(tx);
+          }, cfg as never)) as typeof testApp.db.transaction;
+        try {
+          const result = await fn();
+          return { result, queries };
+        } finally {
+          testApp.db.transaction = origTransaction;
+        }
+      };
+
+      // 1. PUT /users assigning subjectUser (who leads ledTeamId > targetTeamId) to targetTeamId:
+      //    must issue ONE SELECT ... FROM "team" ... ORDER BY "team"."id" ASC FOR SHARE.
+      const assignCapture = await captureTeamQueries(() =>
+        request(server)
+          .put(`/api/v1/users/${subjectUser.id}`)
+          .set('Cookie', adminUser.cookie)
+          .set('X-CSRF-Token', adminUser.csrfToken)
+          .send({
+            full_name: subjectUser.full_name,
+            locale: 'vi',
+            role_codes: ['TEAM_LEAD', 'ENG'],
+            station_ids: [hnId],
+            all_stations: false,
+            team_id: targetTeamId,
+            locked: false,
+          }),
+      );
+      expect(assignCapture.result.status).toBe(200);
+      expect((assignCapture.result.body as { team_id: number | null }).team_id).toBe(targetTeamId);
+      const assignLockQueries = assignCapture.queries.filter((q) => /\bfor\s+share\b/i.test(q.sql));
+      expect(assignLockQueries).toHaveLength(1);
+      const assignSql = assignLockQueries[0]!.sql;
+      expect(assignSql).toMatch(/"lead_user_id"/i);
+      expect(assignSql).toMatch(/"active"/i);
+      expect(assignSql).toMatch(/\bor\b/i);
+      expect(assignSql).toMatch(/order\s+by\s+"team"\."id"\s+asc/i);
+      expect(assignLockQueries[0]!.params).toEqual(
+        expect.arrayContaining([subjectUser.id, targetTeamId]),
+      );
+
+      // 2. Preserve error precedence: lead rule (422 TEAM_LEAD_NOT_ELIGIBLE with details.team_ids)
+      //    beats nonexistent target team (404 NOT_FOUND).
+      const leadRuleFirst = await request(server)
+        .put(`/api/v1/users/${subjectUser.id}`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          full_name: subjectUser.full_name,
+          locale: 'vi',
+          role_codes: ['ENG'],
+          station_ids: [hnId],
+          all_stations: false,
+          team_id: 999_999,
+          locked: false,
+        });
+      expect(leadRuleFirst.status).toBe(422);
+      expect(leadRuleFirst.body).toMatchObject({
+        code: 'TEAM_LEAD_NOT_ELIGIBLE',
+        details: { team_ids: [ledTeamId] },
+      });
+
+      // 3. Omitting team_id keeps existing targetTeamId; passing team_id: null detaches
+      //    and still locks existing team in the single FOR SHARE query.
+      const omitTeamRes = await request(server)
+        .put(`/api/v1/users/${subjectUser.id}`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          full_name: 'Team Lock Subject Renamed',
+          locale: 'vi',
+          role_codes: ['TEAM_LEAD', 'ENG'],
+          station_ids: [hnId],
+          all_stations: false,
+          locked: false,
+        });
+      expect(omitTeamRes.status).toBe(200);
+      expect((omitTeamRes.body as { team_id: number | null }).team_id).toBe(targetTeamId);
+
+      const detachCapture = await captureTeamQueries(() =>
+        request(server)
+          .put(`/api/v1/users/${subjectUser.id}`)
+          .set('Cookie', adminUser.cookie)
+          .set('X-CSRF-Token', adminUser.csrfToken)
+          .send({
+            full_name: 'Team Lock Subject Renamed',
+            locale: 'vi',
+            role_codes: ['TEAM_LEAD', 'ENG'],
+            station_ids: [hnId],
+            all_stations: false,
+            team_id: null,
+            locked: false,
+          }),
+      );
+      expect(detachCapture.result.status).toBe(200);
+      expect((detachCapture.result.body as { team_id: number | null }).team_id).toBeNull();
+      const detachLockQueries = detachCapture.queries.filter((q) => /\bfor\s+share\b/i.test(q.sql));
+      expect(detachLockQueries).toHaveLength(1);
+      expect(detachLockQueries[0]!.sql).toMatch(/order\s+by\s+"team"\."id"\s+asc/i);
+      expect(detachLockQueries[0]!.params).toEqual(
+        expect.arrayContaining([subjectUser.id, targetTeamId]),
+      );
+
+      // 4. Detaching from an out-of-scope old team (active or inactive) by a narrow-scope manager
+      //    still returns 422 TEAM_MEMBER_OUT_OF_SCOPE with details.user_ids and loads the old team.
+      const hcmLead = await createAndLoginUser(testApp.db, server, {
+        username: 'teamlock.hcm.lead',
+        full_name: 'HCM Lead',
+        roleCodes: ['TEAM_LEAD'],
+        stationIds: [hcmId],
+      });
+      const hcmInactiveTeamRes = await request(server)
+        .post('/api/v1/teams')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          station_id: hcmId,
+          name: 'Team Lock HCM Inactive',
+          lead_user_id: hcmLead.id,
+          active: false,
+        });
+      expect(hcmInactiveTeamRes.status).toBe(201);
+      const hcmInactiveTeamId = (hcmInactiveTeamRes.body as { id: number }).id;
+
+      const scopedMgrRole = await request(server)
+        .post('/api/v1/roles')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          code: 'TEAMLOCK_HN_MGR',
+          name_vi: 'Quản lý khóa nhóm HN',
+          name_en: 'Team Lock HN Manager',
+          permissions: ['user.manage'],
+        });
+      expect(scopedMgrRole.status).toBe(201);
+
+      const hnMgr = await createAndLoginUser(testApp.db, server, {
+        username: 'teamlock.hn.mgr',
+        roleCodes: ['TEAMLOCK_HN_MGR'],
+        stationIds: [hnId],
+      });
+      const attachedEng = await createAndLoginUser(testApp.db, server, {
+        username: 'teamlock.attached.eng',
+        roleCodes: ['ENG'],
+        stationIds: [hnId],
+      });
+      await testApp.db
+        .update(users)
+        .set({ team_id: hcmInactiveTeamId })
+        .where(eq(users.id, attachedEng.id));
+
+      const outScopeDetach = await captureTeamQueries(() =>
+        request(server)
+          .put(`/api/v1/users/${attachedEng.id}`)
+          .set('Cookie', hnMgr.cookie)
+          .set('X-CSRF-Token', hnMgr.csrfToken)
+          .send({
+            full_name: attachedEng.full_name,
+            locale: 'vi',
+            role_codes: ['ENG'],
+            station_ids: [hnId],
+            all_stations: false,
+            team_id: null,
+            locked: false,
+          }),
+      );
+      expect(outScopeDetach.result.status).toBe(422);
+      expect(outScopeDetach.result.body).toMatchObject({
+        code: 'TEAM_MEMBER_OUT_OF_SCOPE',
+        details: { user_ids: [attachedEng.id] },
+      });
+      const outScopeLockQueries = outScopeDetach.queries.filter((q) =>
+        /\bfor\s+share\b/i.test(q.sql),
+      );
+      expect(outScopeLockQueries).toHaveLength(1);
+      expect(outScopeLockQueries[0]!.params).toEqual(
+        expect.arrayContaining([attachedEng.id, hcmInactiveTeamId]),
+      );
+
+      // Clean up attachedEng team_id
+      await testApp.db.update(users).set({ team_id: null }).where(eq(users.id, attachedEng.id));
+
+      // 5. POST /users without team_id skips querying "team" in validateTeamRulesForUserWrite.
+      const postNoTeamCapture = await captureTeamQueries(() =>
+        request(server)
+          .post('/api/v1/users')
+          .set('Cookie', adminUser.cookie)
+          .set('X-CSRF-Token', adminUser.csrfToken)
+          .send({
+            username: 'teamlock.post.noteam',
+            full_name: 'No Team Created',
+            locale: 'vi',
+            role_codes: ['ENG'],
+            station_ids: [hnId],
+            all_stations: false,
+          }),
+      );
+      expect(postNoTeamCapture.result.status).toBe(201);
+      expect(postNoTeamCapture.queries.filter((q) => /"station_id"/i.test(q.sql))).toHaveLength(0);
+      expect(postNoTeamCapture.queries.filter((q) => /\bfor\s+share\b/i.test(q.sql))).toHaveLength(
+        0,
+      );
+    });
+
     it('creates initial ADMIN via CLI (A8): verifies user_role, rejects missing DB config, rejects duplicate, and never leaks password_hash on DB error', async () => {
       const auditService = new AuditService();
       const created = await createAdminUser(testApp.db, auditService, {
