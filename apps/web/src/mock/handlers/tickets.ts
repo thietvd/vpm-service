@@ -383,6 +383,7 @@ export const ticketHandlers = [
             reference_no: null,
             contact_name: data.contact_name,
             contact_phone: data.contact_phone ?? null,
+            has_manual_contact: true,
             tower: data.tower ?? null,
             fault_level: null,
             fault_description: data.fault_description,

@@ -1,6 +1,7 @@
 import { loginSchema } from '@vpm/shared';
 import { http, HttpResponse } from 'msw';
 import { DEMO_PASSWORD, findAccountByUsername, toMeDto } from '../db/accounts';
+import { maskedPhone } from '../db/names';
 import { mockDb } from '../db/store';
 import {
   checkOrigin,
@@ -9,6 +10,16 @@ import {
   requireSession,
   withMockErrorHandling,
 } from './request';
+
+const REDACTED_CONTACT_NAME = 'Liên hệ mẫu';
+
+function redactedContactPhone(ticketId: number, currentPhone: string | null): string | null {
+  if (currentPhone === null) {
+    return null;
+  }
+  const candidate = maskedPhone(ticketId);
+  return candidate === currentPhone ? maskedPhone(ticketId + 1) : candidate;
+}
 
 export const authHandlers = [
   http.post(
@@ -53,6 +64,13 @@ export const authHandlers = [
 
       const db = mockDb.load();
       db.session = null;
+      for (const ticket of db.tickets) {
+        if (ticket.has_manual_contact) {
+          ticket.contact_name = REDACTED_CONTACT_NAME;
+          ticket.contact_phone = redactedContactPhone(ticket.id, ticket.contact_phone);
+          delete ticket.has_manual_contact;
+        }
+      }
       mockDb.save(db);
 
       return new HttpResponse(null, { status: 204 });
