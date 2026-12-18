@@ -1,6 +1,6 @@
 import { asc, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { actorFrom } from '../src/common/request-context.js';
+import { actorFrom, callerFrom, loginClientType } from '../src/common/request-context.js';
 import { auditDiff } from '../src/modules/m1-platform/core/audit-diff.js';
 import { AuditService } from '../src/modules/m1-platform/core/audit.service.js';
 import { auditLog } from '../src/modules/m1-platform/schema.js';
@@ -140,16 +140,75 @@ describe('auditDiff', () => {
   });
 });
 
-describe('actorFrom', () => {
-  it('returns APP when X-VPM-Client is app and WEB otherwise', () => {
-    expect(actorFrom({ headers: { 'x-vpm-client': 'app' }, user: { id: 9 } })).toEqual({
+describe('loginClientType, actorFrom and callerFrom', () => {
+  it('loginClientType parses X-VPM-Client case-insensitively and trimmed, defaulting to WEB', () => {
+    expect(loginClientType({ headers: { 'x-vpm-client': 'app' } })).toBe('APP');
+    expect(loginClientType({ headers: { 'x-vpm-client': '  APP  ' } })).toBe('APP');
+    expect(loginClientType({ headers: { 'x-vpm-client': ['App', 'web'] } })).toBe('APP');
+    expect(loginClientType({ headers: { 'x-vpm-client': 'web' } })).toBe('WEB');
+    expect(loginClientType({ headers: { 'x-vpm-client': 'mobile' } })).toBe('WEB');
+    expect(loginClientType({ headers: {} })).toBe('WEB');
+  });
+
+  it('actorFrom and callerFrom use req.authSession.clientType, ignore X-VPM-Client headers, and reject missing session context with 401', () => {
+    const webSession = {
+      sessionId: 'sess-web',
+      userId: 9,
+      csrfToken: 'csrf',
+      mustChangePassword: false,
+      clientType: 'WEB' as const,
+    };
+    const appSession = {
+      sessionId: 'sess-app',
+      userId: 9,
+      csrfToken: 'csrf',
+      mustChangePassword: false,
+      clientType: 'APP' as const,
+    };
+
+    expect(
+      actorFrom({
+        headers: { 'x-vpm-client': 'app' },
+        user: { id: 9, sessionId: 'sess-web' },
+        authSession: webSession,
+      }),
+    ).toEqual({
+      userId: 9,
+      source: 'WEB',
+    });
+
+    expect(
+      actorFrom({
+        headers: { 'x-vpm-client': 'web' },
+        user: { id: 9, sessionId: 'sess-app' },
+        authSession: appSession,
+      }),
+    ).toEqual({
       userId: 9,
       source: 'APP',
     });
-    expect(actorFrom({ headers: {} })).toEqual({
-      userId: null,
-      source: 'WEB',
+
+    expect(
+      callerFrom({
+        headers: { 'x-vpm-client': 'web' },
+        user: { id: 9, sessionId: 'sess-app' },
+        authSession: appSession,
+      }),
+    ).toEqual({
+      userId: 9,
+      sessionId: 'sess-app',
+      actor: { userId: 9, source: 'APP' },
     });
+
+    expect(() => actorFrom({ headers: { 'x-vpm-client': 'app' }, user: { id: 9 } })).toThrow(
+      expect.objectContaining({ status: 401, code: 'UNAUTHENTICATED' }),
+    );
+    expect(() => actorFrom({ headers: {} })).toThrow(
+      expect.objectContaining({ status: 401, code: 'UNAUTHENTICATED' }),
+    );
+    expect(() => callerFrom({ headers: {}, user: { id: 9, sessionId: 'sess-missing' } })).toThrow(
+      expect.objectContaining({ status: 401, code: 'UNAUTHENTICATED' }),
+    );
   });
 });
 

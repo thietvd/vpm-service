@@ -87,6 +87,7 @@ export const userSessions = pgTable(
     user_id: integer('user_id')
       .notNull()
       .references(() => users.id),
+    client_type: text('client_type').notNull(),
     created_at: timestamp('created_at', { withTimezone: true }).notNull(),
     last_seen_at: timestamp('last_seen_at', { withTimezone: true }).notNull(),
     expires_at: timestamp('expires_at', { withTimezone: true }).notNull(),
@@ -94,7 +95,10 @@ export const userSessions = pgTable(
     ip: text('ip'),
     user_agent: text('user_agent'),
   },
-  (table) => [index('user_session_user_id_idx').on(table.user_id)],
+  (table) => [
+    check('user_session_client_type_check', sql`${table.client_type} IN ('WEB', 'APP')`),
+    index('user_session_user_id_idx').on(table.user_id),
+  ],
 );
 
 export const systemSettings = pgTable('system_setting', {

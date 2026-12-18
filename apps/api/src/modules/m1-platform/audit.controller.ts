@@ -21,6 +21,9 @@ import { RequirePermission } from './core/require-permission.js';
 import { ScopeService } from './core/scope.service.js';
 import { auditLog } from './schema.js';
 
+// Broad email-shaped username matcher (PostgreSQL ARE, evaluated per side in SQL).
+const EMAIL_VALUE_PG_REGEX = '^[^[:space:]@]+@[^[:space:]@]+\\.[^[:space:]@]+$';
+
 @RequirePermission('audit.view')
 @Controller('audit')
 export class AuditController {
@@ -36,10 +39,11 @@ export class AuditController {
     @Query(new ZodValidationPipe(listAuditQuerySchema)) query: ListAuditQuery,
     @Req() req: AuthenticatedRequest,
   ): Promise<Page<AuditLogDto>> {
-    if (!req.user) {
+    if (!req.user || !req.authSession) {
       throw new ApiError(401, 'UNAUTHENTICATED', 'Authentication required');
     }
     const callerUserId = req.user.id;
+    const callerClientType = req.authSession.clientType;
 
     const rangeResult = resolveAuditDateRange(query);
     if (!rangeResult.ok) {
@@ -63,7 +67,8 @@ export class AuditController {
 
         const callerScope = await this.scopeService.forUser(callerUserId, tx);
 
-        const canViewEquipmentSensitive = callerPerms.includes('equipment.view_sensitive');
+        const canViewEquipmentSensitive =
+          callerClientType === 'WEB' && callerPerms.includes('equipment.view_sensitive');
         const canViewCustomer = callerPerms.includes('customer.view');
         const canManageCustomer = callerPerms.includes('customer.manage');
         const canManageUser = callerPerms.includes('user.manage');
@@ -130,16 +135,30 @@ export class AuditController {
           );
         }
 
-        const maskCondition = maskClauses.length > 0 ? sql.join(maskClauses, sql` OR `) : null;
-        const oldValueSelect = maskCondition
+        const oldMaskClauses: SQL[] = [...maskClauses];
+        const newMaskClauses: SQL[] = [...maskClauses];
+        if (!canManageUser) {
+          oldMaskClauses.push(
+            sql`(${auditLog.entity} = 'user' AND ${auditLog.field} = 'username' AND ${auditLog.old_value} ~ ${EMAIL_VALUE_PG_REGEX})`,
+          );
+          newMaskClauses.push(
+            sql`(${auditLog.entity} = 'user' AND ${auditLog.field} = 'username' AND ${auditLog.new_value} ~ ${EMAIL_VALUE_PG_REGEX})`,
+          );
+        }
+
+        const oldMaskCondition =
+          oldMaskClauses.length > 0 ? sql.join(oldMaskClauses, sql` OR `) : null;
+        const newMaskCondition =
+          newMaskClauses.length > 0 ? sql.join(newMaskClauses, sql` OR `) : null;
+        const oldValueSelect = oldMaskCondition
           ? sql<
               string | null
-            >`CASE WHEN ${auditLog.old_value} IS NOT NULL AND (${maskCondition}) THEN '***' ELSE ${auditLog.old_value} END`
+            >`CASE WHEN ${auditLog.old_value} IS NOT NULL AND (${oldMaskCondition}) THEN '***' ELSE ${auditLog.old_value} END`
           : auditLog.old_value;
-        const newValueSelect = maskCondition
+        const newValueSelect = newMaskCondition
           ? sql<
               string | null
-            >`CASE WHEN ${auditLog.new_value} IS NOT NULL AND (${maskCondition}) THEN '***' ELSE ${auditLog.new_value} END`
+            >`CASE WHEN ${auditLog.new_value} IS NOT NULL AND (${newMaskCondition}) THEN '***' ELSE ${auditLog.new_value} END`
           : auditLog.new_value;
 
         const offset = (query.page - 1) * query.page_size;

@@ -1,6 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import type { AuditLogDto, EquipmentDetailDto, EquipmentListItemDto, Page } from '@vpm/shared';
 import { EQUIPMENT_SENSITIVE_FIELDS } from '@vpm/shared';
-import { asc, eq, gt, sql } from 'drizzle-orm';
+import { asc, eq, gt, inArray, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
@@ -12,6 +13,8 @@ import {
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
+import { extractSessionCookie } from '../helpers/test-user.js';
+import { awaitSensitiveRequest } from '../helpers/writer-verification.js';
 
 interface SimpleAuditRow {
   entity: string;
@@ -56,6 +59,76 @@ async function getAuditRowsAfter(db: TestApp['db'], afterId: number) {
   return db.select().from(auditLog).where(gt(auditLog.id, afterId)).orderBy(asc(auditLog.id));
 }
 
+function hasExactPrices(
+  obj: unknown,
+  expected: {
+    list_price: number;
+    sales_price: number;
+    settlement_price: number;
+    cost_price: number;
+  },
+): boolean {
+  if (!obj || typeof obj !== 'object') {
+    return false;
+  }
+  const rec = obj as Record<string, unknown>;
+  return (
+    rec['list_price'] === expected.list_price &&
+    rec['sales_price'] === expected.sales_price &&
+    rec['settlement_price'] === expected.settlement_price &&
+    rec['cost_price'] === expected.cost_price
+  );
+}
+
+function sameDbValue(a: unknown, b: unknown): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (a instanceof Date && b instanceof Date) {
+    return a.getTime() === b.getTime();
+  }
+  if (Buffer.isBuffer(a) && Buffer.isBuffer(b)) {
+    return a.equals(b);
+  }
+  return false;
+}
+
+function sameEquipmentRecord(
+  a: Record<string, unknown> | undefined,
+  b: Record<string, unknown> | undefined,
+): boolean {
+  if (!a || !b) {
+    return false;
+  }
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) {
+    return false;
+  }
+  return keysA.every((k) => Object.prototype.hasOwnProperty.call(b, k) && sameDbValue(a[k], b[k]));
+}
+
+function sameAuditRows(
+  actual: ReadonlyArray<SimpleAuditRow>,
+  expected: ReadonlyArray<SimpleAuditRow>,
+): boolean {
+  const normA = normalizeAuditRows(actual);
+  const normB = normalizeAuditRows(expected);
+  if (normA.length !== normB.length) {
+    return false;
+  }
+  return normA.every((row, idx) => {
+    const exp = normB[idx]!;
+    return (
+      row.entity === exp.entity &&
+      row.entity_id === exp.entity_id &&
+      row.field === exp.field &&
+      row.old_value === exp.old_value &&
+      row.new_value === exp.new_value
+    );
+  });
+}
+
 function expectNoSensitiveKeys(obj: Record<string, unknown>) {
   for (const field of EQUIPMENT_SENSITIVE_FIELDS) {
     expect(field in obj).toBe(false);
@@ -74,26 +147,29 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
   let stationHcmId: number;
   let customerId: number;
 
-  async function createFreshSensitiveEq(serialNo: string) {
+  async function createFreshSensitiveEq(serialNo: string, biosPassword = "'abc ") {
     const server = testApp.app.getHttpServer();
     const maxBefore = await getMaxAuditId(testApp.db);
 
-    const createRes = await request(server)
-      .post('/api/v1/equipment')
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({
-        serial_no: serialNo,
-        equipment_type: 'I60XL',
-        customer_id: customerId,
-        station_id: stationHnId,
-        equipment_status: 'IN_USE',
-        list_price: 100000.5,
-        sales_price: 90000.25,
-        settlement_price: 85000,
-        cost_price: 70000,
-        bios_password: "'abc ",
-      });
+    const createRes = await awaitSensitiveRequest(
+      'Create fresh sensitive equipment',
+      request(server)
+        .post('/api/v1/equipment')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          serial_no: serialNo,
+          equipment_type: 'I60XL',
+          customer_id: customerId,
+          station_id: stationHnId,
+          equipment_status: 'IN_USE',
+          list_price: 100000.5,
+          sales_price: 90000.25,
+          settlement_price: 85000,
+          cost_price: 70000,
+          bios_password: biosPassword,
+        }),
+    );
     expect(createRes.status).toBe(201);
     const id = (createRes.body as EquipmentDetailDto).id;
 
@@ -104,10 +180,28 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       .from(equipment)
       .where(eq(equipment.id, id))
       .limit(1);
-    expect(createdRow?.bios_password_enc).not.toBeNull();
+    expect(
+      createdRow?.bios_password_enc !== null && createdRow?.bios_password_enc !== undefined,
+    ).toBe(true);
     const initialBiosCipherHex = createdRow!.bios_password_enc!.toString('hex');
 
     return { id, serialNo, initialBiosCipherHex, createAuditRows };
+  }
+
+  async function loginAdminSession(headerValue?: string) {
+    const server = testApp.app.getHttpServer();
+    const req = request(server).post('/api/v1/auth/login');
+    if (headerValue !== undefined) {
+      req.set('X-VPM-Client', headerValue);
+    }
+    const res = await awaitSensitiveRequest(
+      'Test admin login',
+      req.send({ username: adminUser.username, password: adminUser.password }),
+    );
+    expect(res.status).toBe(200);
+    const { cookiePair } = extractSessionCookie(res.headers['set-cookie']);
+    const csrfToken = (res.body as { user: { csrf_token: string } }).user.csrf_token;
+    return { cookie: cookiePair, csrfToken };
   }
 
   beforeAll(async () => {
@@ -550,130 +644,337 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
     ).toEqual(expectedRealPriceLogs);
   });
 
-  it('Fix 4: blocks sensitive fields and BIOS password when called from APP (X-VPM-Client: app) even for ADMIN', async () => {
+  it('việc 35 (WEB -> opposite app header & omitted): WEB sessions keep all 4 prices, BIOS, unmasked /log & /audit, and source=WEB', async () => {
     const server = testApp.app.getHttpServer();
-    const { id: eqId, serialNo } = await createFreshSensitiveEq('SN-SENS-APP-001');
+    const generatedBios = `bios-web-${randomBytes(12).toString('base64url')}`;
+    const { id: eqId, serialNo } = await createFreshSensitiveEq(
+      'SN-V35-WEB-OPP-001',
+      generatedBios,
+    );
+    const explicitWebSession = await loginAdminSession('web');
 
-    // GET /equipment from APP omits all 4 price fields
-    const appList = await request(server)
-      .get('/api/v1/equipment')
-      .set('Cookie', adminUser.cookie)
-      .set('X-VPM-Client', 'app');
-    expect(appList.status).toBe(200);
-    const appListItem = (appList.body as Page<EquipmentListItemDto>).items.find(
-      (i) => i.id === eqId,
-    ) as unknown as Record<string, unknown>;
-    expect(appListItem).toBeDefined();
-    expectNoSensitiveKeys(appListItem);
-
-    // GET /equipment/{id} from APP omits all 4 price fields
-    const appDetail = await request(server)
-      .get(`/api/v1/equipment/${eqId}`)
-      .set('Cookie', adminUser.cookie)
-      .set('X-VPM-Client', 'app');
-    expect(appDetail.status).toBe(200);
-    expectNoSensitiveKeys(appDetail.body as Record<string, unknown>);
-
-    // Update prices on WEB so the APP log includes non-null old values.
+    // Update all 4 prices from default WEB session while sending opposite header (X-VPM-Client: app)
     const updatedPrices = {
       list_price: 110000,
       sales_price: 95000,
       settlement_price: 88000,
       cost_price: 72000,
     };
-    const upd = await request(server)
-      .put(`/api/v1/equipment/${eqId}`)
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({
-        serial_no: serialNo,
-        equipment_type: 'I60XL',
-        customer_id: customerId,
-        station_id: stationHnId,
-        equipment_status: 'IN_USE',
-        ...updatedPrices,
-      });
-    expect(upd.status).toBe(200);
-
-    // GET /equipment/{id}/log from APP masks all 4 price fields as ***
-    const appLog = await request(server)
-      .get(`/api/v1/equipment/${eqId}/log?page_size=200`)
-      .set('Cookie', adminUser.cookie)
-      .set('X-VPM-Client', 'app');
-    expect(appLog.status).toBe(200);
-    const appPriceLogs = (appLog.body as Page<AuditLogDto>).items.filter(
-      (r) =>
-        r.entity === 'equipment' &&
-        r.field !== null &&
-        (EQUIPMENT_SENSITIVE_FIELDS as readonly string[]).includes(r.field),
-    );
-    expect(normalizeAuditRows(appPriceLogs)).toEqual(
-      normalizeAuditRows(
-        EQUIPMENT_SENSITIVE_FIELDS.flatMap((field) => {
-          const row = { entity: 'equipment', entity_id: String(eqId), field, new_value: '***' };
-          return [
-            { ...row, old_value: null },
-            { ...row, old_value: '***' },
-          ];
+    const maxBeforeWebPut = await getMaxAuditId(testApp.db);
+    const upd = await awaitSensitiveRequest(
+      'WEB PUT prices with app header',
+      request(server)
+        .put(`/api/v1/equipment/${eqId}`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .set('X-VPM-Client', 'app')
+        .send({
+          serial_no: serialNo,
+          equipment_type: 'I60XL',
+          customer_id: customerId,
+          station_id: stationHnId,
+          equipment_status: 'IN_USE',
+          ...updatedPrices,
         }),
-      ),
+    );
+    expect(upd.status).toBe(200);
+    expect(hasExactPrices(upd.body, updatedPrices)).toBe(true);
+    const webPutAudits = await getAuditRowsAfter(testApp.db, maxBeforeWebPut);
+    expect(webPutAudits.length).toBeGreaterThanOrEqual(4);
+    expect(webPutAudits.every((r) => r.source === 'WEB')).toBe(true);
+
+    const expectedRealPriceLogs = normalizeAuditRows([
+      {
+        entity: 'equipment',
+        entity_id: String(eqId),
+        field: 'list_price',
+        old_value: null,
+        new_value: '100000.5',
+      },
+      {
+        entity: 'equipment',
+        entity_id: String(eqId),
+        field: 'sales_price',
+        old_value: null,
+        new_value: '90000.25',
+      },
+      {
+        entity: 'equipment',
+        entity_id: String(eqId),
+        field: 'settlement_price',
+        old_value: null,
+        new_value: '85000',
+      },
+      {
+        entity: 'equipment',
+        entity_id: String(eqId),
+        field: 'cost_price',
+        old_value: null,
+        new_value: '70000',
+      },
+      {
+        entity: 'equipment',
+        entity_id: String(eqId),
+        field: 'list_price',
+        old_value: '100000.5',
+        new_value: '110000',
+      },
+      {
+        entity: 'equipment',
+        entity_id: String(eqId),
+        field: 'sales_price',
+        old_value: '90000.25',
+        new_value: '95000',
+      },
+      {
+        entity: 'equipment',
+        entity_id: String(eqId),
+        field: 'settlement_price',
+        old_value: '85000',
+        new_value: '88000',
+      },
+      {
+        entity: 'equipment',
+        entity_id: String(eqId),
+        field: 'cost_price',
+        old_value: '70000',
+        new_value: '72000',
+      },
+    ]);
+
+    // Check both default WEB login & explicit 'web' login, both with opposite 'app' header and omitted header
+    for (const webSess of [adminUser, explicitWebSession]) {
+      for (const reqHdr of ['app', undefined]) {
+        const listReq = request(server).get('/api/v1/equipment').set('Cookie', webSess.cookie);
+        if (reqHdr !== undefined) listReq.set('X-VPM-Client', reqHdr);
+        const listRes = await awaitSensitiveRequest('WEB GET /equipment', listReq);
+        expect(listRes.status).toBe(200);
+        const listItem = (listRes.body as Page<EquipmentListItemDto>).items.find(
+          (i) => i.id === eqId,
+        );
+        expect(hasExactPrices(listItem, updatedPrices)).toBe(true);
+
+        const detailReq = request(server)
+          .get(`/api/v1/equipment/${eqId}`)
+          .set('Cookie', webSess.cookie);
+        if (reqHdr !== undefined) detailReq.set('X-VPM-Client', reqHdr);
+        const detailRes = await awaitSensitiveRequest('WEB GET /equipment/:id', detailReq);
+        expect(detailRes.status).toBe(200);
+        expect(hasExactPrices(detailRes.body, updatedPrices)).toBe(true);
+
+        const biosReq = request(server)
+          .get(`/api/v1/equipment/${eqId}/bios-password`)
+          .set('Cookie', webSess.cookie);
+        if (reqHdr !== undefined) biosReq.set('X-VPM-Client', reqHdr);
+        const biosRes = await awaitSensitiveRequest('WEB GET bios-password', biosReq);
+        expect(biosRes.status).toBe(200);
+        const fetchedBios = (biosRes.body as { bios_password?: unknown }).bios_password;
+        expect(fetchedBios === generatedBios).toBe(true);
+
+        for (const auditPath of [
+          `/api/v1/equipment/${eqId}/log?page_size=200`,
+          `/api/v1/audit?entity=equipment&entity_id=${eqId}&page_size=200`,
+        ]) {
+          const auditReq = request(server).get(auditPath).set('Cookie', webSess.cookie);
+          if (reqHdr !== undefined) auditReq.set('X-VPM-Client', reqHdr);
+          const auditRes = await awaitSensitiveRequest('WEB GET price audit', auditReq);
+          expect(auditRes.status).toBe(200);
+          const priceRows = (auditRes.body as Page<AuditLogDto>).items.filter(
+            (r) =>
+              r.entity === 'equipment' &&
+              r.field !== null &&
+              (EQUIPMENT_SENSITIVE_FIELDS as readonly string[]).includes(r.field),
+          );
+          expect(sameAuditRows(priceRows, expectedRealPriceLogs)).toBe(true);
+        }
+      }
+    }
+
+    // POST /equipment from WEB sending opposite X-VPM-Client: app with price & generated BIOS -> 201, source='WEB'
+    const postBios = `bios-post-${randomBytes(12).toString('base64url')}`;
+    const maxBeforeWebPost = await getMaxAuditId(testApp.db);
+    const webPostWithAppHdr = await awaitSensitiveRequest(
+      'WEB POST with app header',
+      request(server)
+        .post('/api/v1/equipment')
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .set('X-VPM-Client', 'app')
+        .send({
+          serial_no: 'SN-V35-WEB-POST-APP-HDR',
+          equipment_type: 'I60XL',
+          customer_id: customerId,
+          station_id: stationHnId,
+          equipment_status: 'IN_USE',
+          sales_price: 55000,
+          bios_password: postBios,
+        }),
+    );
+    expect(webPostWithAppHdr.status).toBe(201);
+    expect((webPostWithAppHdr.body as EquipmentDetailDto).sales_price === 55000).toBe(true);
+    const webPostAudits = await getAuditRowsAfter(testApp.db, maxBeforeWebPost);
+    expect(webPostAudits.length).toBeGreaterThan(0);
+    expect(webPostAudits.every((r) => r.source === 'WEB')).toBe(true);
+  });
+
+  async function verifyAppSessionRestrictions(reqHdr: 'web' | undefined, suffix: string) {
+    const server = testApp.app.getHttpServer();
+    const generatedBios = `bios-app-${randomBytes(12).toString('base64url')}`;
+    const {
+      id: eqId,
+      serialNo,
+      initialBiosCipherHex,
+    } = await createFreshSensitiveEq(`SN-V35-APP-${suffix}`, generatedBios);
+    const appSession = await loginAdminSession('app');
+
+    // Update all 4 prices from WEB so /log and /audit contain both null->old and old->new price rows
+    const updatedPrices = {
+      list_price: 115000,
+      sales_price: 97000,
+      settlement_price: 89000,
+      cost_price: 73000,
+    };
+    const webUpd = await awaitSensitiveRequest(
+      'WEB seed updated prices',
+      request(server)
+        .put(`/api/v1/equipment/${eqId}`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          serial_no: serialNo,
+          equipment_type: 'I60XL',
+          customer_id: customerId,
+          station_id: stationHnId,
+          equipment_status: 'IN_USE',
+          ...updatedPrices,
+        }),
+    );
+    expect(webUpd.status).toBe(200);
+
+    const expectedMaskedPriceLogs = normalizeAuditRows(
+      EQUIPMENT_SENSITIVE_FIELDS.flatMap((field) => {
+        const row = { entity: 'equipment', entity_id: String(eqId), field, new_value: '***' };
+        return [
+          { ...row, old_value: null },
+          { ...row, old_value: '***' },
+        ];
+      }),
     );
 
-    // GET /equipment/{id}/bios-password from APP -> 403 FORBIDDEN (0 new audit rows)
+    // 1. GET /equipment & GET /equipment/:id omit all 4 price keys and BIOS keys
+    const listReq = request(server).get('/api/v1/equipment').set('Cookie', appSession.cookie);
+    if (reqHdr !== undefined) listReq.set('X-VPM-Client', reqHdr);
+    const appList = await awaitSensitiveRequest('APP GET /equipment', listReq);
+    expect(appList.status).toBe(200);
+    const appListItem = (appList.body as Page<EquipmentListItemDto>).items.find(
+      (i) => i.id === eqId,
+    ) as unknown as Record<string, unknown>;
+    expect(appListItem !== undefined).toBe(true);
+    expectNoSensitiveKeys(appListItem);
+
+    const detailReq = request(server)
+      .get(`/api/v1/equipment/${eqId}`)
+      .set('Cookie', appSession.cookie);
+    if (reqHdr !== undefined) detailReq.set('X-VPM-Client', reqHdr);
+    const appDetail = await awaitSensitiveRequest('APP GET /equipment/:id', detailReq);
+    expect(appDetail.status).toBe(200);
+    expectNoSensitiveKeys(appDetail.body as Record<string, unknown>);
+
+    // 2. GET /equipment/:id/log & GET /audit mask all 4 price fields as *** while preserving null
+    for (const auditPath of [
+      `/api/v1/equipment/${eqId}/log?page_size=200`,
+      `/api/v1/audit?entity=equipment&entity_id=${eqId}&page_size=200`,
+    ]) {
+      const auditReq = request(server).get(auditPath).set('Cookie', appSession.cookie);
+      if (reqHdr !== undefined) auditReq.set('X-VPM-Client', reqHdr);
+      const appAuditRes = await awaitSensitiveRequest('APP GET price audit', auditReq);
+      expect(appAuditRes.status).toBe(200);
+      const appPriceLogs = (appAuditRes.body as Page<AuditLogDto>).items.filter(
+        (r) =>
+          r.entity === 'equipment' &&
+          r.field !== null &&
+          (EQUIPMENT_SENSITIVE_FIELDS as readonly string[]).includes(r.field),
+      );
+      expect(sameAuditRows(appPriceLogs, expectedMaskedPriceLogs)).toBe(true);
+    }
+
+    // 3. GET /equipment/:id/bios-password -> 403 FORBIDDEN (0 audit rows, never leaks body)
     const maxBeforeAppBios = await getMaxAuditId(testApp.db);
-    const appBios = await request(server)
+    const biosReq = request(server)
       .get(`/api/v1/equipment/${eqId}/bios-password`)
-      .set('Cookie', adminUser.cookie)
-      .set('X-VPM-Client', 'app');
+      .set('Cookie', appSession.cookie);
+    if (reqHdr !== undefined) biosReq.set('X-VPM-Client', reqHdr);
+    const appBios = await awaitSensitiveRequest('APP GET bios-password', biosReq);
     expect(appBios.status).toBe(403);
-    expect(appBios.body).toMatchObject({ code: 'FORBIDDEN' });
-    expect(await getAuditRowsAfter(testApp.db, maxBeforeAppBios)).toEqual([]);
+    expect((appBios.body as { code?: unknown }).code === 'FORBIDDEN').toBe(true);
+    expect(
+      (await getAuditRowsAfter(testApp.db, maxBeforeAppBios)).map((r) => `${r.entity}.${r.field}`),
+    ).toEqual([]);
 
-    // POST /equipment from APP sending price or bios_password -> 403 (0 new audit rows)
+    // 4. POST /equipment sending price or bios_password (both non-null AND null) -> 403, 0 machines created, 0 audit rows
+    const deniedSerials = [
+      `SN-APP-DENY-P-${suffix}`,
+      `SN-APP-DENY-PN-${suffix}`,
+      `SN-APP-DENY-B-${suffix}`,
+      `SN-APP-DENY-BN-${suffix}`,
+    ];
     const maxBeforeAppPostDeny = await getMaxAuditId(testApp.db);
-    const appPostPrice = await request(server)
-      .post('/api/v1/equipment')
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .set('X-VPM-Client', 'app')
-      .send({
-        serial_no: 'SN-APP-DENY-1',
-        equipment_type: 'I60XL',
-        customer_id: customerId,
-        station_id: stationHnId,
-        sales_price: 100,
-      });
-    expect(appPostPrice.status).toBe(403);
+    const deniedPayloads = [
+      { serial_no: deniedSerials[0]!, sales_price: 100 },
+      { serial_no: deniedSerials[1]!, list_price: null },
+      {
+        serial_no: deniedSerials[2]!,
+        bios_password: `deny-${randomBytes(8).toString('base64url')}`,
+      },
+      { serial_no: deniedSerials[3]!, bios_password: null },
+    ];
+    for (const payload of deniedPayloads) {
+      const req = request(server)
+        .post('/api/v1/equipment')
+        .set('Cookie', appSession.cookie)
+        .set('X-CSRF-Token', appSession.csrfToken);
+      if (reqHdr !== undefined) req.set('X-VPM-Client', reqHdr);
+      const res = await awaitSensitiveRequest(
+        'APP POST sensitive denied',
+        req.send({
+          equipment_type: 'I60XL',
+          customer_id: customerId,
+          station_id: stationHnId,
+          ...payload,
+        }),
+      );
+      expect(res.status).toBe(403);
+      expect((res.body as { code?: unknown }).code === 'FORBIDDEN').toBe(true);
+    }
+    expect(
+      (await getAuditRowsAfter(testApp.db, maxBeforeAppPostDeny)).map(
+        (r) => `${r.entity}.${r.field}`,
+      ),
+    ).toEqual([]);
+    const createdDeniedRows = await testApp.db
+      .select({ id: equipment.id })
+      .from(equipment)
+      .where(inArray(equipment.serial_no, deniedSerials));
+    expect(createdDeniedRows.length).toBe(0);
 
-    const appPostBios = await request(server)
-      .post('/api/v1/equipment')
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .set('X-VPM-Client', 'app')
-      .send({
-        serial_no: 'SN-APP-DENY-2',
-        equipment_type: 'I60XL',
-        customer_id: customerId,
-        station_id: stationHnId,
-        bios_password: 'secret',
-      });
-    expect(appPostBios.status).toBe(403);
-    expect(await getAuditRowsAfter(testApp.db, maxBeforeAppPostDeny)).toEqual([]);
-
-    // POST /equipment from APP omitting price & bios -> 201, response omits price/BIOS keys, DB has NULLs
+    // 5. POST /equipment omitting price & BIOS -> 201, no sensitive keys, DB NULLs, audit source='APP'
+    const okSerial = `SN-APP-OK-${suffix}`;
     const maxBeforeAppPostOk = await getMaxAuditId(testApp.db);
-    const appPostOk = await request(server)
+    const postOkReq = request(server)
       .post('/api/v1/equipment')
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .set('X-VPM-Client', 'app')
-      .send({
-        serial_no: 'SN-APP-OK-1',
+      .set('Cookie', appSession.cookie)
+      .set('X-CSRF-Token', appSession.csrfToken);
+    if (reqHdr !== undefined) postOkReq.set('X-VPM-Client', reqHdr);
+    const appPostOk = await awaitSensitiveRequest(
+      'APP POST non-sensitive',
+      postOkReq.send({
+        serial_no: okSerial,
         equipment_type: 'I60XL',
         customer_id: customerId,
         station_id: stationHnId,
         equipment_status: 'IN_USE',
-      });
+      }),
+    );
     expect(appPostOk.status).toBe(201);
     expectNoSensitiveKeys(appPostOk.body as Record<string, unknown>);
     const appCreatedId = (appPostOk.body as EquipmentDetailDto).id;
@@ -683,19 +984,24 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       .from(equipment)
       .where(eq(equipment.id, appCreatedId))
       .limit(1);
-    expect(appCreatedRow?.list_price).toBeNull();
-    expect(appCreatedRow?.sales_price).toBeNull();
-    expect(appCreatedRow?.settlement_price).toBeNull();
-    expect(appCreatedRow?.cost_price).toBeNull();
-    expect(appCreatedRow?.bios_password_enc).toBeNull();
-    expect(normalizeAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeAppPostOk))).toEqual(
-      normalizeAuditRows([
+    expect(
+      appCreatedRow !== undefined &&
+        appCreatedRow.list_price === null &&
+        appCreatedRow.sales_price === null &&
+        appCreatedRow.settlement_price === null &&
+        appCreatedRow.cost_price === null &&
+        appCreatedRow.bios_password_enc === null,
+    ).toBe(true);
+    const appPostAudits = await getAuditRowsAfter(testApp.db, maxBeforeAppPostOk);
+    expect(appPostAudits.every((r) => r.source === 'APP')).toBe(true);
+    expect(
+      sameAuditRows(appPostAudits, [
         {
           entity: 'equipment',
           entity_id: String(appCreatedId),
           field: 'serial_no',
           old_value: null,
-          new_value: 'SN-APP-OK-1',
+          new_value: okSerial,
         },
         {
           entity: 'equipment',
@@ -726,100 +1032,261 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
           new_value: 'IN_USE',
         },
       ]),
-    );
+    ).toBe(true);
 
-    // PUT /equipment/{id} from APP sending price or bios_password -> 403 (0 new audit rows)
+    // 6. PUT /equipment/:id sending price or bios_password (BOTH non-null AND null) -> 403, DB row unchanged, 0 audit rows
+    const [rowBeforeAppPutDeny] = await testApp.db
+      .select()
+      .from(equipment)
+      .where(eq(equipment.id, eqId))
+      .limit(1);
     const maxBeforeAppPutDeny = await getMaxAuditId(testApp.db);
-    const appPutPrice = await request(server)
-      .put(`/api/v1/equipment/${eqId}`)
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .set('X-VPM-Client', 'app')
-      .send({
-        serial_no: serialNo,
-        equipment_type: 'I60XL',
-        customer_id: customerId,
-        station_id: stationHnId,
-        list_price: null,
-      });
-    expect(appPutPrice.status).toBe(403);
+    const deniedPutPatches: Array<Record<string, unknown>> = [
+      { model: 'Should Not Persist Price', sales_price: 999999 },
+      { model: 'Should Not Persist Null Price', list_price: null },
+      {
+        model: 'Should Not Persist Bios',
+        bios_password: `overwrite-${randomBytes(8).toString('base64url')}`,
+      },
+      { model: 'Should Not Persist Null Bios', bios_password: null },
+    ];
+    for (const patch of deniedPutPatches) {
+      const req = request(server)
+        .put(`/api/v1/equipment/${eqId}`)
+        .set('Cookie', appSession.cookie)
+        .set('X-CSRF-Token', appSession.csrfToken);
+      if (reqHdr !== undefined) req.set('X-VPM-Client', reqHdr);
+      const res = await awaitSensitiveRequest(
+        'APP PUT sensitive denied',
+        req.send({
+          serial_no: serialNo,
+          equipment_type: 'I60XL',
+          customer_id: customerId,
+          station_id: stationHnId,
+          equipment_status: 'IN_USE',
+          ...patch,
+        }),
+      );
+      expect(res.status).toBe(403);
+      expect((res.body as { code?: unknown }).code === 'FORBIDDEN').toBe(true);
+    }
+    expect(
+      (await getAuditRowsAfter(testApp.db, maxBeforeAppPutDeny)).map(
+        (r) => `${r.entity}.${r.field}`,
+      ),
+    ).toEqual([]);
+    const [rowAfterAppPutDeny] = await testApp.db
+      .select()
+      .from(equipment)
+      .where(eq(equipment.id, eqId))
+      .limit(1);
+    expect(sameEquipmentRecord(rowAfterAppPutDeny, rowBeforeAppPutDeny)).toBe(true);
 
-    const appPutBios = await request(server)
-      .put(`/api/v1/equipment/${eqId}`)
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .set('X-VPM-Client', 'app')
-      .send({
-        serial_no: serialNo,
-        equipment_type: 'I60XL',
-        customer_id: customerId,
-        station_id: stationHnId,
-        bios_password: null,
-      });
-    expect(appPutBios.status).toBe(403);
-    expect(await getAuditRowsAfter(testApp.db, maxBeforeAppPutDeny)).toEqual([]);
-
-    // PUT /equipment/{id} from APP omitting price & bios -> 200, preserves DB values, exact 1 audit row
+    // 7. PUT /equipment/:id omitting price & BIOS -> 200, preserves exact prices & exact BIOS ciphertext + plaintext, source='APP'
     const maxBeforeAppPutSafe = await getMaxAuditId(testApp.db);
-    const appPutSafe = await request(server)
+    const putSafeReq = request(server)
       .put(`/api/v1/equipment/${eqId}`)
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .set('X-VPM-Client', 'app')
-      .send({
+      .set('Cookie', appSession.cookie)
+      .set('X-CSRF-Token', appSession.csrfToken);
+    if (reqHdr !== undefined) putSafeReq.set('X-VPM-Client', reqHdr);
+    const appPutSafe = await awaitSensitiveRequest(
+      'APP PUT non-sensitive',
+      putSafeReq.send({
         serial_no: serialNo,
         equipment_type: 'I60XL',
-        model: 'Updated From App',
+        model: `Updated From App ${suffix}`,
         customer_id: customerId,
         station_id: stationHnId,
         equipment_status: 'IN_USE',
-      });
+      }),
+    );
     expect(appPutSafe.status).toBe(200);
     expectNoSensitiveKeys(appPutSafe.body as Record<string, unknown>);
-    expect(normalizeAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeAppPutSafe))).toEqual([
-      {
-        entity: 'equipment',
-        entity_id: String(eqId),
-        field: 'model',
-        old_value: null,
-        new_value: 'Updated From App',
-      },
-    ]);
+    const appPutAudits = await getAuditRowsAfter(testApp.db, maxBeforeAppPutSafe);
+    expect(appPutAudits.every((r) => r.source === 'APP')).toBe(true);
+    expect(
+      sameAuditRows(appPutAudits, [
+        {
+          entity: 'equipment',
+          entity_id: String(eqId),
+          field: 'model',
+          old_value: null,
+          new_value: `Updated From App ${suffix}`,
+        },
+      ]),
+    ).toBe(true);
 
     const [rowAfterAppPut] = await testApp.db
       .select()
       .from(equipment)
       .where(eq(equipment.id, eqId))
       .limit(1);
-    expect(rowAfterAppPut).toMatchObject(updatedPrices);
-    expect(rowAfterAppPut?.bios_password_enc).not.toBeNull();
+    expect(
+      hasExactPrices(rowAfterAppPut, updatedPrices) &&
+        rowAfterAppPut?.bios_password_enc?.toString('hex') === initialBiosCipherHex,
+    ).toBe(true);
 
-    // Unchanged PUT /equipment/{id} from APP -> 200, omits price/BIOS keys, 0 new audit rows, DB preserved
+    // Verify via WEB GET /bios-password that decrypted BIOS still matches the exact original generated BIOS
+    const verifyBiosAfterPut = await awaitSensitiveRequest(
+      'WEB verify BIOS preserved after APP PUT',
+      request(server)
+        .get(`/api/v1/equipment/${eqId}/bios-password`)
+        .set('Cookie', adminUser.cookie),
+    );
+    expect(verifyBiosAfterPut.status).toBe(200);
+    expect(
+      (verifyBiosAfterPut.body as { bios_password?: unknown }).bios_password === generatedBios,
+    ).toBe(true);
+
+    // 8. Unchanged PUT /equipment/:id from APP -> 200, omits sensitive keys, 0 new audit rows, exact DB values preserved
     const maxBeforeAppPutNoop = await getMaxAuditId(testApp.db);
-    const appPutNoop = await request(server)
+    const putNoopReq = request(server)
       .put(`/api/v1/equipment/${eqId}`)
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .set('X-VPM-Client', 'app')
-      .send({
+      .set('Cookie', appSession.cookie)
+      .set('X-CSRF-Token', appSession.csrfToken);
+    if (reqHdr !== undefined) putNoopReq.set('X-VPM-Client', reqHdr);
+    const appPutNoop = await awaitSensitiveRequest(
+      'APP PUT noop',
+      putNoopReq.send({
         serial_no: serialNo,
         equipment_type: 'I60XL',
-        model: 'Updated From App',
+        model: `Updated From App ${suffix}`,
         customer_id: customerId,
         station_id: stationHnId,
         equipment_status: 'IN_USE',
-      });
+      }),
+    );
     expect(appPutNoop.status).toBe(200);
     expectNoSensitiveKeys(appPutNoop.body as Record<string, unknown>);
-    expect(await getAuditRowsAfter(testApp.db, maxBeforeAppPutNoop)).toEqual([]);
+    expect(
+      (await getAuditRowsAfter(testApp.db, maxBeforeAppPutNoop)).map(
+        (r) => `${r.entity}.${r.field}`,
+      ),
+    ).toEqual([]);
 
     const [rowAfterAppNoop] = await testApp.db
       .select()
       .from(equipment)
       .where(eq(equipment.id, eqId))
       .limit(1);
-    expect(rowAfterAppNoop).toMatchObject(updatedPrices);
-    expect(rowAfterAppNoop?.bios_password_enc).not.toBeNull();
+    expect(
+      hasExactPrices(rowAfterAppNoop, updatedPrices) &&
+        rowAfterAppNoop?.bios_password_enc?.toString('hex') === initialBiosCipherHex,
+    ).toBe(true);
+  }
+
+  it('việc 35 (APP -> opposite web header): APP session blocks prices, BIOS, and sensitive writes while masking /log & /audit and logging source=APP', async () => {
+    await verifyAppSessionRestrictions('web', 'WEB-HDR');
+  });
+
+  it('việc 35 (APP -> omitted header): APP session blocks prices, BIOS, and sensitive writes while masking /log & /audit and logging source=APP', async () => {
+    await verifyAppSessionRestrictions(undefined, 'NO-HDR');
+  });
+
+  it('việc 35 (WEB without equipment.view_sensitive): blocks prices & BIOS and logs source=WEB regardless of X-VPM-Client header', async () => {
+    const server = testApp.app.getHttpServer();
+    const generatedBios = `bios-nonsens-${randomBytes(12).toString('base64url')}`;
+    const { id: eqId, serialNo } = await createFreshSensitiveEq(
+      'SN-V35-NONSENS-WEB-001',
+      generatedBios,
+    );
+
+    const webUpd = await awaitSensitiveRequest(
+      'WEB update prices for non-sensitive test',
+      request(server)
+        .put(`/api/v1/equipment/${eqId}`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          serial_no: serialNo,
+          equipment_type: 'I60XL',
+          customer_id: customerId,
+          station_id: stationHnId,
+          equipment_status: 'IN_USE',
+          list_price: 120000,
+          sales_price: 98000,
+          settlement_price: 90000,
+          cost_price: 75000,
+        }),
+    );
+    expect(webUpd.status).toBe(200);
+
+    const expectedMaskedPriceLogs = normalizeAuditRows(
+      EQUIPMENT_SENSITIVE_FIELDS.flatMap((field) => {
+        const row = { entity: 'equipment', entity_id: String(eqId), field, new_value: '***' };
+        return [
+          { ...row, old_value: null },
+          { ...row, old_value: '***' },
+        ];
+      }),
+    );
+
+    for (const reqHdr of ['app', 'web', undefined]) {
+      const listReq = request(server).get('/api/v1/equipment').set('Cookie', coordUser.cookie);
+      if (reqHdr !== undefined) listReq.set('X-VPM-Client', reqHdr);
+      const listRes = await awaitSensitiveRequest('COORD GET /equipment', listReq);
+      expect(listRes.status).toBe(200);
+      const item = (listRes.body as Page<EquipmentListItemDto>).items.find(
+        (i) => i.id === eqId,
+      ) as unknown as Record<string, unknown>;
+      expect(item !== undefined).toBe(true);
+      expectNoSensitiveKeys(item);
+
+      const detailReq = request(server)
+        .get(`/api/v1/equipment/${eqId}`)
+        .set('Cookie', coordUser.cookie);
+      if (reqHdr !== undefined) detailReq.set('X-VPM-Client', reqHdr);
+      const detailRes = await awaitSensitiveRequest('COORD GET /equipment/:id', detailReq);
+      expect(detailRes.status).toBe(200);
+      expectNoSensitiveKeys(detailRes.body as Record<string, unknown>);
+
+      const biosReq = request(server)
+        .get(`/api/v1/equipment/${eqId}/bios-password`)
+        .set('Cookie', coordUser.cookie);
+      if (reqHdr !== undefined) biosReq.set('X-VPM-Client', reqHdr);
+      const biosRes = await awaitSensitiveRequest('COORD GET bios-password', biosReq);
+      expect(biosRes.status).toBe(403);
+      expect((biosRes.body as { code?: unknown }).code === 'FORBIDDEN').toBe(true);
+
+      for (const auditPath of [
+        `/api/v1/equipment/${eqId}/log?page_size=200`,
+        `/api/v1/audit?entity=equipment&entity_id=${eqId}&page_size=200`,
+      ]) {
+        const resReq = request(server).get(auditPath).set('Cookie', coordUser.cookie);
+        if (reqHdr !== undefined) resReq.set('X-VPM-Client', reqHdr);
+        const res = await awaitSensitiveRequest('COORD GET audit', resReq);
+        expect(res.status).toBe(200);
+        const priceRows = (res.body as Page<AuditLogDto>).items.filter(
+          (r) =>
+            r.entity === 'equipment' &&
+            r.field !== null &&
+            (EQUIPMENT_SENSITIVE_FIELDS as readonly string[]).includes(r.field),
+        );
+        expect(sameAuditRows(priceRows, expectedMaskedPriceLogs)).toBe(true);
+      }
+
+      // Non-sensitive WEB write with opposite 'app' header still logs source='WEB'
+      const maxBeforeNonSensWrite = await getMaxAuditId(testApp.db);
+      const nonSensReq = request(server)
+        .post('/api/v1/equipment')
+        .set('Cookie', nonSensitiveMgr.cookie)
+        .set('X-CSRF-Token', nonSensitiveMgr.csrfToken);
+      if (reqHdr !== undefined) nonSensReq.set('X-VPM-Client', reqHdr);
+      const nonSensWrite = await awaitSensitiveRequest(
+        'Non-sensitive WEB POST',
+        nonSensReq.send({
+          serial_no: `SN-NONSENS-WEB-${reqHdr ?? 'none'}`,
+          equipment_type: 'I60XL',
+          customer_id: customerId,
+          station_id: stationHnId,
+          equipment_status: 'IN_USE',
+        }),
+      );
+      expect(nonSensWrite.status).toBe(201);
+      const nonSensAudits = await getAuditRowsAfter(testApp.db, maxBeforeNonSensWrite);
+      expect(nonSensAudits.length).toBeGreaterThan(0);
+      expect(nonSensAudits.every((r) => r.source === 'WEB')).toBe(true);
+    }
   });
 
   it('Điểm 2 & Fix 9: equipment.manage without view_sensitive preserves prices/BIOS when omitted and gets 403 even when sending null', async () => {

@@ -135,7 +135,11 @@ export async function insertTestCustomer(
 export async function createAndLoginUser(
   db: Db,
   server: Server,
-  opts: InsertTestUserOptions & { roleCodes?: string[]; stationIds?: number[] },
+  opts: InsertTestUserOptions & {
+    roleCodes?: string[];
+    stationIds?: number[];
+    clientType?: 'WEB' | 'APP';
+  },
 ): Promise<LoggedInTestUser> {
   const user = await insertTestUser(db, opts);
   if (opts.roleCodes && opts.roleCodes.length > 0) {
@@ -145,11 +149,14 @@ export async function createAndLoginUser(
     await assignStationsToUser(db, user.id, opts.stationIds);
   }
 
+  const loginReq = request(server).post('/api/v1/auth/login');
+  if (opts.clientType !== undefined) {
+    loginReq.set('X-VPM-Client', opts.clientType === 'APP' ? 'app' : 'web');
+  }
+
   const res = await awaitSensitiveRequest(
     'Test login',
-    request(server)
-      .post('/api/v1/auth/login')
-      .send({ username: user.username, password: user.password }),
+    loginReq.send({ username: user.username, password: user.password }),
   );
 
   if (res.status !== 200) {

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { Controller, Get } from '@nestjs/common';
-import { asc, eq } from 'drizzle-orm';
+import { asc, eq, gt, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AppLogger } from '../../src/common/mask-pii.js';
@@ -14,6 +14,7 @@ import {
   insertTestUser,
   parseCookieAttributes,
 } from '../helpers/test-user.js';
+import { awaitSensitiveRequest } from '../helpers/writer-verification.js';
 
 @Public()
 @Controller('test-log-probe')
@@ -1513,5 +1514,240 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     const [afterTrue] = await testApp.db.select().from(users).where(eq(users.id, user.id));
     expect(afterTrue?.failed_login_count).toBe(0);
     expect(afterTrue?.password_hash).toBe(replacementHash2);
+  });
+
+  it('persists user_session.client_type at login (including APP header), uses session client_type for audit sources across PUT /me, password change, last_seen_at refresh, logout, and re-login', async () => {
+    const server = testApp.app.getHttpServer();
+    const user = await insertTestUser(testApp.db, {
+      username: 'session.client.type',
+      password: 'SessionClientPass#1',
+      full_name: 'Client Type Initial',
+    });
+
+    // 0. Failed login with X-VPM-Client: app records LOGIN_FAIL with source='APP'
+    const [maxBeforeFail] = await testApp.db
+      .select({ maxId: sql<number>`COALESCE(MAX(${auditLog.id}), 0)::int` })
+      .from(auditLog);
+    const badLoginRes = await awaitSensitiveRequest(
+      'Failed APP login',
+      request(server)
+        .post('/api/v1/auth/login')
+        .set('X-VPM-Client', 'app')
+        .send({ username: user.username, password: 'WrongPassword#99' }),
+    );
+    expect(badLoginRes.status).toBe(401);
+    const failAudits = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(gt(auditLog.id, maxBeforeFail?.maxId ?? 0));
+    expect(
+      failAudits.some(
+        (r) =>
+          r.entity === 'auth' &&
+          r.entity_id === String(user.id) &&
+          r.field === 'LOGIN_FAIL' &&
+          r.source === 'APP',
+      ),
+    ).toBe(true);
+
+    // 1. Login without header -> WEB session & LOGIN_OK source='WEB'
+    const webLoginRes = await awaitSensitiveRequest(
+      'WEB login',
+      request(server)
+        .post('/api/v1/auth/login')
+        .send({ username: user.username, password: user.password }),
+    );
+    expect(webLoginRes.status).toBe(200);
+    const webCookie = extractSessionCookie(webLoginRes.headers['set-cookie']);
+    const webCsrf = (webLoginRes.body as { user: { csrf_token: string } }).user.csrf_token;
+    const webTokenHash = createHash('sha256').update(webCookie.token, 'utf8').digest('hex');
+
+    const webSessRows = await testApp.db
+      .select()
+      .from(userSessions)
+      .where(eq(userSessions.token_hash, webTokenHash));
+    expect(webSessRows.length).toBe(1);
+    expect(webSessRows[0]?.client_type).toBe('WEB');
+    expect(webSessRows[0]?.revoked_at).toBeNull();
+
+    // PUT /me with opposite header X-VPM-Client: app on WEB session -> audit source='WEB'
+    const [maxBeforeWebMe] = await testApp.db
+      .select({ maxId: sql<number>`COALESCE(MAX(${auditLog.id}), 0)::int` })
+      .from(auditLog);
+    const webMeRes = await awaitSensitiveRequest(
+      'WEB PUT /me with app header',
+      request(server)
+        .put('/api/v1/me')
+        .set('Cookie', webCookie.cookiePair)
+        .set('X-CSRF-Token', webCsrf)
+        .set('X-VPM-Client', 'app')
+        .send({
+          full_name: 'Client Type Web Edit',
+          email: null,
+          phone: null,
+          locale: 'vi',
+        }),
+    );
+    expect(webMeRes.status).toBe(200);
+    const webMeAudits = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(gt(auditLog.id, maxBeforeWebMe?.maxId ?? 0));
+    expect(webMeAudits.length).toBeGreaterThan(0);
+    expect(webMeAudits.every((r) => r.source === 'WEB')).toBe(true);
+
+    // 2. Re-login sending old WEB cookie with X-VPM-Client: '  APP  ' -> new APP session, old cookie returns 401
+    const [maxBeforeAppLogin] = await testApp.db
+      .select({ maxId: sql<number>`COALESCE(MAX(${auditLog.id}), 0)::int` })
+      .from(auditLog);
+    const appLoginRes = await awaitSensitiveRequest(
+      'APP relogin',
+      request(server)
+        .post('/api/v1/auth/login')
+        .set('Cookie', webCookie.cookiePair)
+        .set('X-VPM-Client', '  APP  ')
+        .send({ username: user.username, password: user.password }),
+    );
+    expect(appLoginRes.status).toBe(200);
+    const appCookie = extractSessionCookie(appLoginRes.headers['set-cookie']);
+    const appCsrf = (appLoginRes.body as { user: { csrf_token: string } }).user.csrf_token;
+    const appTokenHash = createHash('sha256').update(appCookie.token, 'utf8').digest('hex');
+
+    // Old WEB cookie is revoked -> 401
+    const oldCookieMe = await awaitSensitiveRequest(
+      'Old WEB cookie GET /me',
+      request(server).get('/api/v1/me').set('Cookie', webCookie.cookiePair),
+    );
+    expect(oldCookieMe.status).toBe(401);
+
+    const appSessRows = await testApp.db
+      .select()
+      .from(userSessions)
+      .where(eq(userSessions.token_hash, appTokenHash));
+    expect(appSessRows.length).toBe(1);
+    expect(appSessRows[0]?.client_type).toBe('APP');
+    expect(appSessRows[0]?.revoked_at).toBeNull();
+    const appSessionId = appSessRows[0]!.id;
+
+    // LOGIN_OK audit source='APP'
+    const appLoginAudits = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(gt(auditLog.id, maxBeforeAppLogin?.maxId ?? 0));
+    expect(
+      appLoginAudits.some(
+        (r) =>
+          r.entity === 'auth' &&
+          r.entity_id === String(user.id) &&
+          r.field === 'LOGIN_OK' &&
+          r.source === 'APP',
+      ),
+    ).toBe(true);
+
+    // 3. Trigger last_seen_at refresh on APP session with opposite header X-VPM-Client: web -> client_type stays 'APP'
+    const staleLastSeen = new Date(Date.now() - 5 * 60 * 1000);
+    await testApp.db
+      .update(userSessions)
+      .set({ last_seen_at: staleLastSeen })
+      .where(eq(userSessions.id, appSessionId));
+
+    const refreshedMe = await awaitSensitiveRequest(
+      'APP GET /me refresh',
+      request(server)
+        .get('/api/v1/me')
+        .set('Cookie', appCookie.cookiePair)
+        .set('X-VPM-Client', 'web'),
+    );
+    expect(refreshedMe.status).toBe(200);
+
+    const [afterRefresh] = await testApp.db
+      .select()
+      .from(userSessions)
+      .where(eq(userSessions.id, appSessionId));
+    expect(afterRefresh?.client_type).toBe('APP');
+    expect(afterRefresh!.last_seen_at.getTime()).toBeGreaterThan(staleLastSeen.getTime());
+
+    // 4. PUT /me on APP session with opposite header X-VPM-Client: web -> audit source='APP'
+    const [maxBeforeAppMe] = await testApp.db
+      .select({ maxId: sql<number>`COALESCE(MAX(${auditLog.id}), 0)::int` })
+      .from(auditLog);
+    const appMeRes = await awaitSensitiveRequest(
+      'APP PUT /me with web header',
+      request(server)
+        .put('/api/v1/me')
+        .set('Cookie', appCookie.cookiePair)
+        .set('X-CSRF-Token', appCsrf)
+        .set('X-VPM-Client', 'web')
+        .send({
+          full_name: 'Client Type App Edit',
+          email: null,
+          phone: null,
+          locale: 'vi',
+        }),
+    );
+    expect(appMeRes.status).toBe(200);
+    const appMeAudits = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(gt(auditLog.id, maxBeforeAppMe?.maxId ?? 0));
+    expect(appMeAudits.length).toBeGreaterThan(0);
+    expect(appMeAudits.every((r) => r.source === 'APP')).toBe(true);
+
+    // 5. POST /auth/password on APP session with opposite header X-VPM-Client: web -> client_type stays 'APP', audit source='APP'
+    const [maxBeforeChpw] = await testApp.db
+      .select({ maxId: sql<number>`COALESCE(MAX(${auditLog.id}), 0)::int` })
+      .from(auditLog);
+    const chpwRes = await awaitSensitiveRequest(
+      'APP POST /auth/password',
+      request(server)
+        .post('/api/v1/auth/password')
+        .set('Cookie', appCookie.cookiePair)
+        .set('X-CSRF-Token', appCsrf)
+        .set('X-VPM-Client', 'web')
+        .send({
+          current_password: user.password,
+          new_password: 'SessionClientPass#2',
+        }),
+    );
+    expect(chpwRes.status).toBe(204);
+    const [afterChpw] = await testApp.db
+      .select()
+      .from(userSessions)
+      .where(eq(userSessions.id, appSessionId));
+    expect(afterChpw?.client_type).toBe('APP');
+    expect(afterChpw?.revoked_at).toBeNull();
+    const chpwAudits = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(gt(auditLog.id, maxBeforeChpw?.maxId ?? 0));
+    expect(chpwAudits.length).toBeGreaterThan(0);
+    expect(chpwAudits.every((r) => r.source === 'APP')).toBe(true);
+
+    // 6. POST /auth/logout on APP session with opposite header X-VPM-Client: web -> LOGOUT audit source='APP'
+    const [maxBeforeLogout] = await testApp.db
+      .select({ maxId: sql<number>`COALESCE(MAX(${auditLog.id}), 0)::int` })
+      .from(auditLog);
+    const logoutRes = await awaitSensitiveRequest(
+      'APP POST /auth/logout',
+      request(server)
+        .post('/api/v1/auth/logout')
+        .set('Cookie', appCookie.cookiePair)
+        .set('X-CSRF-Token', appCsrf)
+        .set('X-VPM-Client', 'web'),
+    );
+    expect(logoutRes.status).toBe(204);
+    const logoutAudits = await testApp.db
+      .select()
+      .from(auditLog)
+      .where(gt(auditLog.id, maxBeforeLogout?.maxId ?? 0));
+    expect(
+      logoutAudits.some(
+        (r) =>
+          r.entity === 'auth' &&
+          r.entity_id === String(user.id) &&
+          r.field === 'LOGOUT' &&
+          r.source === 'APP',
+      ),
+    ).toBe(true);
   });
 });
