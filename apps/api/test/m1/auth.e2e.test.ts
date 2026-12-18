@@ -1528,10 +1528,13 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     const [maxBeforeFail] = await testApp.db
       .select({ maxId: sql<number>`COALESCE(MAX(${auditLog.id}), 0)::int` })
       .from(auditLog);
-    const badLoginRes = await request(server)
-      .post('/api/v1/auth/login')
-      .set('X-VPM-Client', 'app')
-      .send({ username: user.username, password: 'WrongPassword#99' });
+    const badLoginRes = await awaitSensitiveRequest(
+      'Failed APP login',
+      request(server)
+        .post('/api/v1/auth/login')
+        .set('X-VPM-Client', 'app')
+        .send({ username: user.username, password: 'WrongPassword#99' }),
+    );
     expect(badLoginRes.status).toBe(401);
     const failAudits = await testApp.db
       .select()
@@ -1572,17 +1575,20 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     const [maxBeforeWebMe] = await testApp.db
       .select({ maxId: sql<number>`COALESCE(MAX(${auditLog.id}), 0)::int` })
       .from(auditLog);
-    const webMeRes = await request(server)
-      .put('/api/v1/me')
-      .set('Cookie', webCookie.cookiePair)
-      .set('X-CSRF-Token', webCsrf)
-      .set('X-VPM-Client', 'app')
-      .send({
-        full_name: 'Client Type Web Edit',
-        email: null,
-        phone: null,
-        locale: 'vi',
-      });
+    const webMeRes = await awaitSensitiveRequest(
+      'WEB PUT /me with app header',
+      request(server)
+        .put('/api/v1/me')
+        .set('Cookie', webCookie.cookiePair)
+        .set('X-CSRF-Token', webCsrf)
+        .set('X-VPM-Client', 'app')
+        .send({
+          full_name: 'Client Type Web Edit',
+          email: null,
+          phone: null,
+          locale: 'vi',
+        }),
+    );
     expect(webMeRes.status).toBe(200);
     const webMeAudits = await testApp.db
       .select()
@@ -1609,7 +1615,10 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     const appTokenHash = createHash('sha256').update(appCookie.token, 'utf8').digest('hex');
 
     // Old WEB cookie is revoked -> 401
-    const oldCookieMe = await request(server).get('/api/v1/me').set('Cookie', webCookie.cookiePair);
+    const oldCookieMe = await awaitSensitiveRequest(
+      'Old WEB cookie GET /me',
+      request(server).get('/api/v1/me').set('Cookie', webCookie.cookiePair),
+    );
     expect(oldCookieMe.status).toBe(401);
 
     const appSessRows = await testApp.db
@@ -1644,10 +1653,13 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .set({ last_seen_at: staleLastSeen })
       .where(eq(userSessions.id, appSessionId));
 
-    const refreshedMe = await request(server)
-      .get('/api/v1/me')
-      .set('Cookie', appCookie.cookiePair)
-      .set('X-VPM-Client', 'web');
+    const refreshedMe = await awaitSensitiveRequest(
+      'APP GET /me refresh',
+      request(server)
+        .get('/api/v1/me')
+        .set('Cookie', appCookie.cookiePair)
+        .set('X-VPM-Client', 'web'),
+    );
     expect(refreshedMe.status).toBe(200);
 
     const [afterRefresh] = await testApp.db
@@ -1661,17 +1673,20 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     const [maxBeforeAppMe] = await testApp.db
       .select({ maxId: sql<number>`COALESCE(MAX(${auditLog.id}), 0)::int` })
       .from(auditLog);
-    const appMeRes = await request(server)
-      .put('/api/v1/me')
-      .set('Cookie', appCookie.cookiePair)
-      .set('X-CSRF-Token', appCsrf)
-      .set('X-VPM-Client', 'web')
-      .send({
-        full_name: 'Client Type App Edit',
-        email: null,
-        phone: null,
-        locale: 'vi',
-      });
+    const appMeRes = await awaitSensitiveRequest(
+      'APP PUT /me with web header',
+      request(server)
+        .put('/api/v1/me')
+        .set('Cookie', appCookie.cookiePair)
+        .set('X-CSRF-Token', appCsrf)
+        .set('X-VPM-Client', 'web')
+        .send({
+          full_name: 'Client Type App Edit',
+          email: null,
+          phone: null,
+          locale: 'vi',
+        }),
+    );
     expect(appMeRes.status).toBe(200);
     const appMeAudits = await testApp.db
       .select()
@@ -1684,15 +1699,18 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     const [maxBeforeChpw] = await testApp.db
       .select({ maxId: sql<number>`COALESCE(MAX(${auditLog.id}), 0)::int` })
       .from(auditLog);
-    const chpwRes = await request(server)
-      .post('/api/v1/auth/password')
-      .set('Cookie', appCookie.cookiePair)
-      .set('X-CSRF-Token', appCsrf)
-      .set('X-VPM-Client', 'web')
-      .send({
-        current_password: user.password,
-        new_password: 'SessionClientPass#2',
-      });
+    const chpwRes = await awaitSensitiveRequest(
+      'APP POST /auth/password',
+      request(server)
+        .post('/api/v1/auth/password')
+        .set('Cookie', appCookie.cookiePair)
+        .set('X-CSRF-Token', appCsrf)
+        .set('X-VPM-Client', 'web')
+        .send({
+          current_password: user.password,
+          new_password: 'SessionClientPass#2',
+        }),
+    );
     expect(chpwRes.status).toBe(204);
     const [afterChpw] = await testApp.db
       .select()
@@ -1711,11 +1729,14 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     const [maxBeforeLogout] = await testApp.db
       .select({ maxId: sql<number>`COALESCE(MAX(${auditLog.id}), 0)::int` })
       .from(auditLog);
-    const logoutRes = await request(server)
-      .post('/api/v1/auth/logout')
-      .set('Cookie', appCookie.cookiePair)
-      .set('X-CSRF-Token', appCsrf)
-      .set('X-VPM-Client', 'web');
+    const logoutRes = await awaitSensitiveRequest(
+      'APP POST /auth/logout',
+      request(server)
+        .post('/api/v1/auth/logout')
+        .set('Cookie', appCookie.cookiePair)
+        .set('X-CSRF-Token', appCsrf)
+        .set('X-VPM-Client', 'web'),
+    );
     expect(logoutRes.status).toBe(204);
     const logoutAudits = await testApp.db
       .select()

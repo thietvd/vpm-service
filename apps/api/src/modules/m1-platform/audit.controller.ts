@@ -21,8 +21,8 @@ import { RequirePermission } from './core/require-permission.js';
 import { ScopeService } from './core/scope.service.js';
 import { auditLog } from './schema.js';
 
-// PostgreSQL ARE equivalent of EMAIL_RE in common/mask-pii.ts (no lookbehind; boolean match is identical).
-const EMAIL_VALUE_PG_REGEX = '[a-zA-Z0-9._%+-]+@[a-zA-Z0-9-]+(?:\\.[a-zA-Z0-9-]+)*\\.[a-zA-Z]{2,}';
+// Broad email-shaped username matcher (PostgreSQL ARE, evaluated per side in SQL).
+const EMAIL_VALUE_PG_REGEX = '^[^[:space:]@]+@[^[:space:]@]+\\.[^[:space:]@]+$';
 
 @RequirePermission('audit.view')
 @Controller('audit')

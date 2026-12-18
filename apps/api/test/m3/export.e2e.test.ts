@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { inflateRawSync } from 'node:zlib';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
@@ -24,6 +25,7 @@ import {
 import { createAndLoginUser, insertTestStation } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { createTestDb } from '../helpers/test-db.js';
+import { awaitSensitiveRequest } from '../helpers/writer-verification.js';
 
 function readZipEntryText(zipBuf: Buffer, targetName: string): string {
   // Locate End of Central Directory (PK\x05\x06)
@@ -411,75 +413,209 @@ describe('M3 Templates and Equipment Export (e2e)', { timeout: 30_000 }, () => {
     expect(coordHeaders).not.toContain('Mật khẩu BIOS');
     const snIdx = coordHeaders.indexOf('Số seri (S/N)');
     expect(coordRows[1]?.[snIdx]).toBe('00001');
+  });
 
-    // 5. Bidirectional session client_type checks on template & export (việc 35)
-    const adminApp = await createAndLoginUser(testApp.db, server, {
-      username: 'exp.admin.app',
-      full_name: 'Admin Export App',
+  async function setupExportClientTypeFixture(clientType: 'WEB' | 'APP', suffix: string) {
+    const testApp = await createTestApp();
+    activeApp = testApp;
+    const server = testApp.app.getHttpServer();
+
+    const hn = await insertTestStation(testApp.db, { name: `HN-${suffix}`, type: 'OPT' });
+    const [cust] = await testApp.db
+      .insert(customers)
+      .values({ name: `KH-${suffix}`, register_address: '10 Duong E' })
+      .returning();
+
+    const webAdmin = await createAndLoginUser(testApp.db, server, {
+      username: `exp.web.${suffix}`,
+      full_name: 'Admin Web Export',
       all_stations: true,
       roleCodes: ['ADMIN'],
-      clientType: 'APP',
     });
 
-    // 5a. WEB ADMIN sending opposite header (X-VPM-Client: app) STILL gets price/BIOS template cols and price export cols (no BIOS in export)
-    const webTplWithAppHdr = await request(server)
-      .get('/api/v1/equipment/import/template?kind=equipment')
-      .set('Cookie', admin.cookie)
-      .set('X-VPM-Client', 'app')
-      .buffer(true)
-      .parse(binaryParser);
-    expect(webTplWithAppHdr.status).toBe(200);
-    const webTplRows = await readSheet(webTplWithAppHdr.body as Buffer, { trim: false });
-    expect(webTplRows).toEqual([expectedAdminEquipmentTemplateHeaders]);
+    const biosSecret = `bios-exp-${randomBytes(12).toString('base64url')}`;
+    const prices = {
+      list_price: 411111,
+      sales_price: 422222.5,
+      settlement_price: 433333,
+      cost_price: 444444,
+    };
 
-    const webExpWithAppHdr = await request(server)
-      .get('/api/v1/equipment/export')
-      .set('Cookie', admin.cookie)
-      .set('X-VPM-Client', 'app')
-      .buffer(true)
-      .parse(binaryParser);
-    expect(webExpWithAppHdr.status).toBe(200);
-    const webExpRows = await readSheet(webExpWithAppHdr.body as Buffer, { trim: false });
-    const webExpHeaders = webExpRows[0] as string[];
-    expect(webExpHeaders).toContain('Giá niêm yết');
-    expect(webExpHeaders).toContain('Giá bán');
-    expect(webExpHeaders).toContain('Giá quyết toán');
-    expect(webExpHeaders).toContain('Giá vốn');
-    expect(webExpHeaders).not.toContain('Mật khẩu BIOS');
+    const createRes = await awaitSensitiveRequest(
+      'Seed machine for export clientType test',
+      request(server)
+        .post('/api/v1/equipment')
+        .set('Cookie', webAdmin.cookie)
+        .set('X-CSRF-Token', webAdmin.csrfToken)
+        .send({
+          serial_no: `SN-EXP-${suffix}`,
+          terminal_no: '00991',
+          equipment_type: 'I60XL',
+          customer_id: cust!.id,
+          station_id: hn.id,
+          equipment_status: 'IN_USE',
+          ...prices,
+          bios_password: biosSecret,
+        }),
+    );
+    expect(createRes.status).toBe(201);
 
-    // 5b. APP ADMIN (both omitting header AND sending opposite X-VPM-Client: web) -> NO 4 price columns, NO bios_password in template or export
-    for (const overrideHeader of [undefined, 'web']) {
-      const tplReq = request(server)
-        .get('/api/v1/equipment/import/template?kind=equipment')
-        .set('Cookie', adminApp.cookie)
-        .buffer(true)
-        .parse(binaryParser);
-      if (overrideHeader !== undefined) {
-        tplReq.set('X-VPM-Client', overrideHeader);
-      }
-      const appTplRes = await tplReq;
-      expect(appTplRes.status).toBe(200);
-      const appTplRows = await readSheet(appTplRes.body as Buffer, { trim: false });
-      expect(appTplRows).toEqual([expectedNonSensitiveEquipmentHeaders]);
+    const caller =
+      clientType === 'WEB'
+        ? webAdmin
+        : await createAndLoginUser(testApp.db, server, {
+            username: `exp.app.${suffix}`,
+            full_name: 'Admin App Export',
+            all_stations: true,
+            roleCodes: ['ADMIN'],
+            clientType: 'APP',
+          });
 
-      const expReq = request(server)
-        .get('/api/v1/equipment/export')
-        .set('Cookie', adminApp.cookie)
-        .buffer(true)
-        .parse(binaryParser);
-      if (overrideHeader !== undefined) {
-        expReq.set('X-VPM-Client', overrideHeader);
-      }
-      const appExpRes = await expReq;
-      expect(appExpRes.status).toBe(200);
-      const appRows = await readSheet(appExpRes.body as Buffer, { trim: false });
-      const appHeaders = appRows[0] as string[];
-      expect(appHeaders).not.toContain('Giá niêm yết');
-      expect(appHeaders).not.toContain('Giá bán');
-      expect(appHeaders).not.toContain('Giá quyết toán');
-      expect(appHeaders).not.toContain('Giá vốn');
-      expect(appHeaders).not.toContain('Mật khẩu BIOS');
+    return { server, caller, biosSecret, prices };
+  }
+
+  function cellToText(cell: unknown): string {
+    if (cell === null || cell === undefined) {
+      return '';
     }
+    if (typeof cell === 'string' || typeof cell === 'number' || typeof cell === 'boolean') {
+      return String(cell);
+    }
+    if (cell instanceof Date) {
+      return cell.toISOString();
+    }
+    return JSON.stringify(cell);
+  }
+
+  function assertNoCellContains(
+    rows: ReadonlyArray<ReadonlyArray<unknown>>,
+    forbidden: readonly string[],
+  ) {
+    for (const row of rows) {
+      for (const cell of row) {
+        const cellText = cellToText(cell);
+        if (cellText.length === 0) {
+          continue;
+        }
+        for (const token of forbidden) {
+          expect(cellText.includes(token)).toBe(false);
+        }
+      }
+    }
+  }
+
+  it('việc 35 (WEB -> opposite app header): WEB ADMIN sending X-VPM-Client: app still gets sensitive template and price export columns without leaking BIOS in any cell', async () => {
+    const { server, caller, biosSecret, prices } = await setupExportClientTypeFixture(
+      'WEB',
+      'web-opp',
+    );
+
+    const tplRes = await awaitSensitiveRequest(
+      'WEB template with app header',
+      request(server)
+        .get('/api/v1/equipment/import/template?kind=equipment')
+        .set('Cookie', caller.cookie)
+        .set('X-VPM-Client', 'app')
+        .buffer(true)
+        .parse(binaryParser),
+    );
+    expect(tplRes.status).toBe(200);
+    const tplHeaders = (await readSheet(tplRes.body as Buffer, { trim: false }))[0] as string[];
+    expect(tplHeaders).toContain('Mật khẩu BIOS');
+    expect(tplHeaders).toContain('Giá niêm yết');
+    expect(tplHeaders).toContain('Giá bán');
+    expect(tplHeaders).toContain('Giá quyết toán');
+    expect(tplHeaders).toContain('Giá vốn');
+
+    const expRes = await awaitSensitiveRequest(
+      'WEB export with app header',
+      request(server)
+        .get('/api/v1/equipment/export')
+        .set('Cookie', caller.cookie)
+        .set('X-VPM-Client', 'app')
+        .buffer(true)
+        .parse(binaryParser),
+    );
+    expect(expRes.status).toBe(200);
+    const expRows = await readSheet(expRes.body as Buffer, { trim: false });
+    expect(expRows).toHaveLength(2);
+    const headers = expRows[0] as string[];
+    expect(headers).toContain('Giá niêm yết');
+    expect(headers).toContain('Giá bán');
+    expect(headers).toContain('Giá quyết toán');
+    expect(headers).toContain('Giá vốn');
+    expect(headers).not.toContain('Mật khẩu BIOS');
+
+    const dataRow = expRows[1] as unknown[];
+    expect(cellToText(dataRow[headers.indexOf('Giá niêm yết')])).toBe(String(prices.list_price));
+    expect(cellToText(dataRow[headers.indexOf('Giá bán')])).toBe(String(prices.sales_price));
+    expect(cellToText(dataRow[headers.indexOf('Giá quyết toán')])).toBe(
+      String(prices.settlement_price),
+    );
+    expect(cellToText(dataRow[headers.indexOf('Giá vốn')])).toBe(String(prices.cost_price));
+
+    // No export cell may ever contain the BIOS password
+    assertNoCellContains(expRows, [biosSecret]);
+  });
+
+  async function verifyAppExportRestrictions(overrideHeader: 'web' | undefined, suffix: string) {
+    const { server, caller, biosSecret, prices } = await setupExportClientTypeFixture(
+      'APP',
+      suffix,
+    );
+
+    const tplReq = request(server)
+      .get('/api/v1/equipment/import/template?kind=equipment')
+      .set('Cookie', caller.cookie)
+      .buffer(true)
+      .parse(binaryParser);
+    if (overrideHeader !== undefined) {
+      tplReq.set('X-VPM-Client', overrideHeader);
+    }
+    const tplRes = await awaitSensitiveRequest('APP template', tplReq);
+    expect(tplRes.status).toBe(200);
+    const tplHeaders = (await readSheet(tplRes.body as Buffer, { trim: false }))[0] as string[];
+    expect(tplHeaders).not.toContain('Giá niêm yết');
+    expect(tplHeaders).not.toContain('Giá bán');
+    expect(tplHeaders).not.toContain('Giá quyết toán');
+    expect(tplHeaders).not.toContain('Giá vốn');
+    expect(tplHeaders).not.toContain('Mật khẩu BIOS');
+
+    const expReq = request(server)
+      .get('/api/v1/equipment/export')
+      .set('Cookie', caller.cookie)
+      .buffer(true)
+      .parse(binaryParser);
+    if (overrideHeader !== undefined) {
+      expReq.set('X-VPM-Client', overrideHeader);
+    }
+    const expRes = await awaitSensitiveRequest('APP export', expReq);
+    expect(expRes.status).toBe(200);
+    const expRows = await readSheet(expRes.body as Buffer, { trim: false });
+    expect(expRows).toHaveLength(2);
+    const headers = expRows[0] as string[];
+    expect(headers).not.toContain('Giá niêm yết');
+    expect(headers).not.toContain('Giá bán');
+    expect(headers).not.toContain('Giá quyết toán');
+    expect(headers).not.toContain('Giá vốn');
+    expect(headers).not.toContain('Mật khẩu BIOS');
+
+    // Scan every cell of the workbook to ensure neither BIOS nor any of the 4 forbidden prices leaked
+    assertNoCellContains(expRows, [
+      biosSecret,
+      String(prices.list_price),
+      String(prices.sales_price),
+      String(prices.settlement_price),
+      String(prices.cost_price),
+    ]);
+  }
+
+  it('việc 35 (APP -> opposite web header): APP ADMIN sending X-VPM-Client: web gets no price/BIOS columns or values in template or export', async () => {
+    await verifyAppExportRestrictions('web', 'app-web-hdr');
+  });
+
+  it('việc 35 (APP -> omitted header): APP ADMIN omitting X-VPM-Client gets no price/BIOS columns or values in template or export', async () => {
+    await verifyAppExportRestrictions(undefined, 'app-no-hdr');
   });
 
   it('enforces EXPORT_MAX_ROWS override (3 rows OK, 4 rows -> 400 VALIDATION_FAILED)', async () => {

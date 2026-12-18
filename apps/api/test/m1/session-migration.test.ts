@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -200,8 +200,8 @@ describe('Migration 0013: user_session.client_type (Q1)', { timeout: 30_000 }, (
       password: 'MigrationUserPass#1',
     });
 
-    const activeToken = 'legacy-active-session-token-for-migration-test';
-    const revokedToken = 'legacy-revoked-session-token-for-migration-test';
+    const activeToken = randomBytes(24).toString('base64url');
+    const revokedToken = randomBytes(24).toString('base64url');
     const activeSessionId = randomUUID();
     const revokedSessionId = randomUUID();
     const preservedRevokedAt = new Date('2026-12-01T10:00:00.000Z');
@@ -213,8 +213,8 @@ describe('Migration 0013: user_session.client_type (Q1)', { timeout: 30_000 }, (
       INSERT INTO "user_session"
         ("id", "token_hash", "csrf_token", "user_id", "created_at", "last_seen_at", "expires_at", "revoked_at", "ip", "user_agent")
       VALUES
-        (${activeSessionId}, ${hashSessionToken(activeToken)}, 'csrf-active', ${user.id}, ${now}, ${now}, ${futureExpiry}, NULL, '127.0.0.1', 'LegacyBrowser'),
-        (${revokedSessionId}, ${hashSessionToken(revokedToken)}, 'csrf-revoked', ${user.id}, ${now}, ${now}, ${futureExpiry}, ${preservedRevokedAt}, '127.0.0.1', 'LegacyBrowser')
+        (${activeSessionId}, ${hashSessionToken(activeToken)}, ${randomBytes(16).toString('base64url')}, ${user.id}, ${now}, ${now}, ${futureExpiry}, NULL, '127.0.0.1', 'LegacyBrowser'),
+        (${revokedSessionId}, ${hashSessionToken(revokedToken)}, ${randomBytes(16).toString('base64url')}, ${user.id}, ${now}, ${now}, ${futureExpiry}, ${preservedRevokedAt}, '127.0.0.1', 'LegacyBrowser')
     `);
 
     // 3. Apply full migrations (0013 runs on top of 0000..0012)
@@ -248,11 +248,13 @@ describe('Migration 0013: user_session.client_type (Q1)', { timeout: 30_000 }, (
     apps.push(nest);
     const server = nest.app.getHttpServer();
 
-    const oldCookieRes = await request(server)
-      .get('/api/v1/me')
-      .set('Cookie', `vpm_session=${activeToken}`);
+    const oldCookieRes = await awaitSensitiveRequest(
+      'Pre-migration cookie GET /me',
+      request(server).get('/api/v1/me').set('Cookie', `vpm_session=${activeToken}`),
+    );
     expect(oldCookieRes.status).toBe(401);
-    expect(oldCookieRes.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+    const oldCookieCode = (oldCookieRes.body as { code?: unknown }).code;
+    expect(oldCookieCode === 'UNAUTHENTICATED').toBe(true);
 
     const webRelogin = await awaitSensitiveRequest(
       'Post-migration WEB login',
@@ -273,21 +275,19 @@ describe('Migration 0013: user_session.client_type (Q1)', { timeout: 30_000 }, (
     expect(appRelogin.status).toBe(200);
     const appCookie = extractSessionCookie(appRelogin.headers['set-cookie']);
 
+    const webTokenHash = hashSessionToken(webCookie.token);
+    const appTokenHash = hashSessionToken(appCookie.token);
     const newRows = extractRows<{ token_hash: string; client_type: string; revoked_at: unknown }>(
       await upgraded.db.execute(sql`
         SELECT token_hash, client_type, revoked_at
         FROM "user_session"
-        WHERE token_hash IN (${hashSessionToken(webCookie.token)}, ${hashSessionToken(appCookie.token)})
+        WHERE token_hash IN (${webTokenHash}, ${appTokenHash})
       `),
     );
-    expect(newRows.find((r) => r.token_hash === hashSessionToken(webCookie.token))).toMatchObject({
-      client_type: 'WEB',
-      revoked_at: null,
-    });
-    expect(newRows.find((r) => r.token_hash === hashSessionToken(appCookie.token))).toMatchObject({
-      client_type: 'APP',
-      revoked_at: null,
-    });
+    const webRow = newRows.find((r) => r.token_hash === webTokenHash);
+    const appRow = newRows.find((r) => r.token_hash === appTokenHash);
+    expect(webRow?.client_type === 'WEB' && webRow.revoked_at === null).toBe(true);
+    expect(appRow?.client_type === 'APP' && appRow.revoked_at === null).toBe(true);
   });
 
   it('migrates a fresh database cleanly and enforces NOT NULL, no default, and CHECK constraint on client_type', async () => {
