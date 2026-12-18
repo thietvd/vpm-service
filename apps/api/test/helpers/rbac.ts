@@ -10,6 +10,7 @@ import {
   type InsertTestUserOptions,
   type InsertedTestUser,
 } from './test-user.js';
+import { awaitSensitiveRequest } from './writer-verification.js';
 
 export interface LoggedInTestUser extends InsertedTestUser {
   cookie: string;
@@ -144,14 +145,15 @@ export async function createAndLoginUser(
     await assignStationsToUser(db, user.id, opts.stationIds);
   }
 
-  const res = await request(server)
-    .post('/api/v1/auth/login')
-    .send({ username: user.username, password: user.password });
+  const res = await awaitSensitiveRequest(
+    'Test login',
+    request(server)
+      .post('/api/v1/auth/login')
+      .send({ username: user.username, password: user.password }),
+  );
 
   if (res.status !== 200) {
-    throw new Error(
-      `Test login failed for ${user.username}: ${res.status} ${JSON.stringify(res.body)}`,
-    );
+    throw new Error(`Test login failed: HTTP ${res.status}`);
   }
 
   const { cookiePair } = extractSessionCookie(res.headers['set-cookie']);

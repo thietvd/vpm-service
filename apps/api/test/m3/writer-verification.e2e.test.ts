@@ -22,6 +22,7 @@ import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { insertTestUser } from '../helpers/test-user.js';
 import {
   HAS_POSTGRES,
+  awaitSensitiveRequest,
   awaitWithTimeout,
   captureTxSql,
   createCustomRole,
@@ -156,9 +157,12 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
 
     // 3. GET /equipment/:id/bios-password (verifies BEFORE reading equipment & writing audit)
     const biosSql = await captureTxSql(testApp.db, async () => {
-      const res = await request(server)
-        .get(`/api/v1/equipment/${createdId}/bios-password`)
-        .set('Cookie', m3Writer.cookie);
+      const res = await awaitSensitiveRequest(
+        'GET bios-password',
+        request(server)
+          .get(`/api/v1/equipment/${createdId}/bios-password`)
+          .set('Cookie', m3Writer.cookie),
+      );
       expect(res.status).toBe(200);
       const biosBody = res.body as Record<string, unknown>;
       expect(Object.keys(biosBody).join(',') === 'bios_password').toBe(true);
@@ -290,9 +294,12 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
               );
           },
           sendRequest: () =>
-            request(server)
-              .get(`/api/v1/equipment/${baseEqId}/bios-password`)
-              .set('Cookie', fresh.cookie),
+            awaitSensitiveRequest(
+              'GET bios-password',
+              request(server)
+                .get(`/api/v1/equipment/${baseEqId}/bios-password`)
+                .set('Cookie', fresh.cookie),
+            ),
         });
 
         const errBody = res.body as Record<string, unknown>;
@@ -330,9 +337,12 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
             await tx.delete(userStations).where(eq(userStations.user_id, actor.id));
           },
           sendRequest: () =>
-            request(server)
-              .get(`/api/v1/equipment/${baseEqId}/bios-password`)
-              .set('Cookie', fresh.cookie),
+            awaitSensitiveRequest(
+              'GET bios-password',
+              request(server)
+                .get(`/api/v1/equipment/${baseEqId}/bios-password`)
+                .set('Cookie', fresh.cookie),
+            ),
         });
 
         const errBody = res.body as Record<string, unknown>;

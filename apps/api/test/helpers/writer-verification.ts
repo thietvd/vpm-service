@@ -17,6 +17,23 @@ export const HAS_POSTGRES = Boolean(process.env['TEST_DATABASE_URL']);
 
 const ALLOWED_LOGIN_ERROR_CODES: ReadonlySet<string> = new Set<string>(API_ERROR_CODES);
 
+/**
+ * Awaits a Supertest request whose response may carry secrets (BIOS password, session token).
+ * If the response cannot be parsed, SuperAgent rejects with an error that holds `rawResponse`
+ * and `headers`, which Vitest would print. Replace it with a fresh error that carries only
+ * the label: no message, no `cause`.
+ */
+export async function awaitSensitiveRequest<TRes>(
+  label: string,
+  req: PromiseLike<TRes>,
+): Promise<TRes> {
+  try {
+    return await req;
+  } catch {
+    throw new Error(`${label}: request failed (response withheld)`);
+  }
+}
+
 export interface FreshLoginSession {
   cookie: string;
   csrfToken: string;
@@ -239,7 +256,10 @@ export async function loginFresh(
   username: string,
   password: string,
 ): Promise<FreshLoginSession> {
-  const res = await request(server).post('/api/v1/auth/login').send({ username, password });
+  const res = await awaitSensitiveRequest(
+    `Fresh login for ${username}`,
+    request(server).post('/api/v1/auth/login').send({ username, password }),
+  );
   if (res.status !== 200) {
     const body = res.body as { code?: unknown } | null;
     const rawCode = typeof body?.code === 'string' ? body.code : '';
