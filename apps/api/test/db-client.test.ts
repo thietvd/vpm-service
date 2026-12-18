@@ -62,11 +62,11 @@ describe('createDb (pg) pool error handling', () => {
     pool.emit('acquire', client);
     expect(() => client.emit('error', socketError)).not.toThrow();
 
-    expect(warn).toHaveBeenCalledTimes(2);
-    expect(warn).toHaveBeenNthCalledWith(1, expect.stringContaining('code=57P01'));
-    expect(warn).toHaveBeenNthCalledWith(2, expect.stringContaining('code=UNKNOWN'));
+    expect(warn.mock.calls.length).toBe(2);
+    expect(String(warn.mock.calls[0]?.[0] ?? '').includes('code=57P01')).toBe(true);
+    expect(String(warn.mock.calls[1]?.[0] ?? '').includes('code=UNKNOWN')).toBe(true);
     const logged = warn.mock.calls.map((call) => call.map(String).join(' ')).join('\n');
-    expect(logged).not.toMatch(/secret-detail|EPERM|unused/);
+    expect(/secret-detail|EPERM|unused/.test(logged)).toBe(false);
   });
 
   it('logs UNKNOWN when the pool error has no SQLSTATE code', async () => {

@@ -29,6 +29,15 @@ export interface InsertedTestUser {
   locale: UserLocale;
 }
 
+function safePgErrorCode(err: unknown): string {
+  const direct = (err as { code?: unknown } | null | undefined)?.code;
+  const nested = (err as { cause?: { code?: unknown } } | null | undefined)?.cause?.code;
+  const candidate = typeof direct === 'string' ? direct : nested;
+  return typeof candidate === 'string' && /^[0-9A-Z]{5}$/i.test(candidate)
+    ? ` (code=${candidate})`
+    : '';
+}
+
 export async function insertTestUser(
   db: Db,
   opts: InsertTestUserOptions,
@@ -42,28 +51,34 @@ export async function insertTestUser(
   const phone = opts.phone === undefined ? null : opts.phone;
   const locale: UserLocale = opts.locale ?? 'vi';
 
-  const [created] = await db
-    .insert(users)
-    .values({
-      username: normalizedUsername,
-      full_name: fullName,
-      email,
-      phone,
-      password_hash: passwordHash,
-      must_change_password: opts.must_change_password ?? false,
-      all_stations: opts.all_stations ?? false,
-      team_id: opts.team_id ?? null,
-      customer_id: opts.customer_id ?? null,
-      locked: opts.locked ?? false,
-      failed_login_count: opts.failed_login_count ?? 0,
-      locked_until: opts.locked_until ?? null,
-      locale,
-      created_at: now,
-      created_by: null,
-      updated_at: now,
-      updated_by: null,
-    })
-    .returning({ id: users.id });
+  let created: { id: number } | undefined;
+  try {
+    [created] = await db
+      .insert(users)
+      .values({
+        username: normalizedUsername,
+        full_name: fullName,
+        email,
+        phone,
+        password_hash: passwordHash,
+        must_change_password: opts.must_change_password ?? false,
+        all_stations: opts.all_stations ?? false,
+        team_id: opts.team_id ?? null,
+        customer_id: opts.customer_id ?? null,
+        locked: opts.locked ?? false,
+        failed_login_count: opts.failed_login_count ?? 0,
+        locked_until: opts.locked_until ?? null,
+        locale,
+        created_at: now,
+        created_by: null,
+        updated_at: now,
+        updated_by: null,
+      })
+      .returning({ id: users.id });
+  } catch (err) {
+    // eslint-disable-next-line preserve-caught-error -- intentionally omit cause so Drizzle bind values (password_hash) are never printed
+    throw new Error(`insertTestUser: insert failed${safePgErrorCode(err)}`);
+  }
 
   if (!created) {
     throw new Error('Failed to insert test user');
