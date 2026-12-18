@@ -1540,16 +1540,15 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .select()
       .from(auditLog)
       .where(gt(auditLog.id, maxBeforeFail?.maxId ?? 0));
-    expect(failAudits).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          entity: 'auth',
-          entity_id: String(user.id),
-          field: 'LOGIN_FAIL',
-          source: 'APP',
-        }),
-      ]),
-    );
+    expect(
+      failAudits.some(
+        (r) =>
+          r.entity === 'auth' &&
+          r.entity_id === String(user.id) &&
+          r.field === 'LOGIN_FAIL' &&
+          r.source === 'APP',
+      ),
+    ).toBe(true);
 
     // 1. Login without header -> WEB session & LOGIN_OK source='WEB'
     const webLoginRes = await awaitSensitiveRequest(
@@ -1567,7 +1566,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .select()
       .from(userSessions)
       .where(eq(userSessions.token_hash, webTokenHash));
-    expect(webSessRows).toHaveLength(1);
+    expect(webSessRows.length).toBe(1);
     expect(webSessRows[0]?.client_type).toBe('WEB');
     expect(webSessRows[0]?.revoked_at).toBeNull();
 
@@ -1625,7 +1624,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .select()
       .from(userSessions)
       .where(eq(userSessions.token_hash, appTokenHash));
-    expect(appSessRows).toHaveLength(1);
+    expect(appSessRows.length).toBe(1);
     expect(appSessRows[0]?.client_type).toBe('APP');
     expect(appSessRows[0]?.revoked_at).toBeNull();
     const appSessionId = appSessRows[0]!.id;
@@ -1635,16 +1634,15 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .select()
       .from(auditLog)
       .where(gt(auditLog.id, maxBeforeAppLogin?.maxId ?? 0));
-    expect(appLoginAudits).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          entity: 'auth',
-          entity_id: String(user.id),
-          field: 'LOGIN_OK',
-          source: 'APP',
-        }),
-      ]),
-    );
+    expect(
+      appLoginAudits.some(
+        (r) =>
+          r.entity === 'auth' &&
+          r.entity_id === String(user.id) &&
+          r.field === 'LOGIN_OK' &&
+          r.source === 'APP',
+      ),
+    ).toBe(true);
 
     // 3. Trigger last_seen_at refresh on APP session with opposite header X-VPM-Client: web -> client_type stays 'APP'
     const staleLastSeen = new Date(Date.now() - 5 * 60 * 1000);
@@ -1742,15 +1740,14 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .select()
       .from(auditLog)
       .where(gt(auditLog.id, maxBeforeLogout?.maxId ?? 0));
-    expect(logoutAudits).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          entity: 'auth',
-          entity_id: String(user.id),
-          field: 'LOGOUT',
-          source: 'APP',
-        }),
-      ]),
-    );
+    expect(
+      logoutAudits.some(
+        (r) =>
+          r.entity === 'auth' &&
+          r.entity_id === String(user.id) &&
+          r.field === 'LOGOUT' &&
+          r.source === 'APP',
+      ),
+    ).toBe(true);
   });
 });

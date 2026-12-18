@@ -3020,6 +3020,35 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
     expect(resAfter.status).toBe(200);
   });
 
+  function sameSnapshotValue(a: unknown, b: unknown): boolean {
+    if (a === b) {
+      return true;
+    }
+    if (a instanceof Date && b instanceof Date) {
+      return a.getTime() === b.getTime();
+    }
+    if (Buffer.isBuffer(a) && Buffer.isBuffer(b)) {
+      return a.equals(b);
+    }
+    if (Array.isArray(a) && Array.isArray(b)) {
+      return a.length === b.length && a.every((item, idx) => sameSnapshotValue(item, b[idx]));
+    }
+    if (a && b && typeof a === 'object' && typeof b === 'object') {
+      const recA = a as Record<string, unknown>;
+      const recB = b as Record<string, unknown>;
+      const keysA = Object.keys(recA);
+      const keysB = Object.keys(recB);
+      return (
+        keysA.length === keysB.length &&
+        keysA.every(
+          (k) =>
+            Object.prototype.hasOwnProperty.call(recB, k) && sameSnapshotValue(recA[k], recB[k]),
+        )
+      );
+    }
+    return false;
+  }
+
   it('việc 35 (WEB -> opposite app header): WEB ADMIN sending X-VPM-Client: app can dry-run and real-import sensitive price & BIOS columns with audit source=WEB', async () => {
     const f = await setupBase();
     activeApp = f.testApp;
@@ -3064,7 +3093,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
     );
     expect(webDryRes.status).toBe(200);
     expect((webDryRes.body as ImportResult).valid_rows).toBe(1);
-    expect(await countRows(f.testApp)).toEqual(beforeDry);
+    expect(sameSnapshotValue(await countRows(f.testApp), beforeDry)).toBe(true);
 
     const maxBeforeWebImp = await getMaxAuditId(f.testApp);
     const webRealRes = await awaitSensitiveRequest(
@@ -3090,13 +3119,14 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       .from(equipment)
       .where(eq(equipment.serial_no, 'M-V35-WEB-IMP-1'))
       .limit(1);
-    expect(created).toMatchObject({
-      list_price: 210000,
-      sales_price: 195000.5,
-      settlement_price: 180000,
-      cost_price: 150000,
-    });
-    expect(created?.bios_password_enc).not.toBeNull();
+    const createdMatches =
+      created !== undefined &&
+      created.list_price === 210000 &&
+      created.sales_price === 195000.5 &&
+      created.settlement_price === 180000 &&
+      created.cost_price === 150000 &&
+      created.bios_password_enc !== null;
+    expect(createdMatches).toBe(true);
 
     const biosCheckRes = await awaitSensitiveRequest(
       'WEB read imported BIOS',
@@ -3155,7 +3185,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       .from(equipment)
       .where(eq(equipment.id, seededId))
       .limit(1);
-    expect(seededRow?.bios_password_enc).not.toBeNull();
+    expect(seededRow !== undefined && seededRow.bios_password_enc !== null).toBe(true);
     const initialBiosCipherHex = seededRow!.bios_password_enc!.toString('hex');
 
     // 1. Sensitive columns (both blank/null AND non-null values) -> 403 on dry_run=true and dry_run=false,
@@ -3210,7 +3240,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
         expect((res.body as { code?: unknown }).code === 'FORBIDDEN').toBe(true);
       }
     }
-    expect(await countRows(f.testApp)).toEqual(snapshotBeforeDenies);
+    expect(sameSnapshotValue(await countRows(f.testApp), snapshotBeforeDenies)).toBe(true);
 
     // 2. Non-sensitive import from APP updates model, records audit source='APP',
     //    and preserves EXACT all 4 prices + exact BIOS ciphertext and decrypted plaintext
@@ -3250,11 +3280,15 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       .from(equipment)
       .where(eq(equipment.id, seededId))
       .limit(1);
-    expect(preservedRow).toMatchObject({
-      model: `AppModel-${suffix}`,
-      ...seedPrices,
-    });
-    expect(preservedRow?.bios_password_enc?.toString('hex') === initialBiosCipherHex).toBe(true);
+    const preservedMatches =
+      preservedRow !== undefined &&
+      preservedRow.model === `AppModel-${suffix}` &&
+      preservedRow.list_price === seedPrices.list_price &&
+      preservedRow.sales_price === seedPrices.sales_price &&
+      preservedRow.settlement_price === seedPrices.settlement_price &&
+      preservedRow.cost_price === seedPrices.cost_price &&
+      preservedRow.bios_password_enc?.toString('hex') === initialBiosCipherHex;
+    expect(preservedMatches).toBe(true);
 
     const biosAfterImp = await awaitSensitiveRequest(
       'WEB verify BIOS preserved after APP import',

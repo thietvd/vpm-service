@@ -1341,7 +1341,101 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       },
     ];
 
-    // Check COORD & AUDIT_ONLY: masked per side, with entity=user filter, without entity filter, and on page 2
+    const expectedMaskedAllRows = [
+      { entity: 'user', field: 'phone', old_value: '***', new_value: null, source: 'WEB' },
+      { entity: 'user', field: 'email', old_value: null, new_value: '***', source: 'WEB' },
+      {
+        entity: 'station',
+        field: 'username',
+        old_value: 'station.old@example.com',
+        new_value: 'station.new@example.com',
+        source: 'WEB',
+      },
+      {
+        entity: 'user',
+        field: 'user_name',
+        old_value: 'sim.old@example.com',
+        new_value: 'sim.new@example.com',
+        source: 'WEB',
+      },
+      {
+        entity: 'user',
+        field: 'full_name',
+        old_value: 'old.name@example.com',
+        new_value: 'new.name@example.com',
+        source: 'WEB',
+      },
+      {
+        entity: 'user',
+        field: 'username',
+        old_value: spaceNotEmail,
+        new_value: 'plain.space',
+        source: 'WEB',
+      },
+      {
+        entity: 'user',
+        field: 'username',
+        old_value: atPrefixNotEmail,
+        new_value: '***',
+        source: 'WEB',
+      },
+      { entity: 'user', field: 'username', old_value: '***', new_value: 'abc@', source: 'WEB' },
+      {
+        entity: 'user',
+        field: 'username',
+        old_value: 'plain.one',
+        new_value: 'plain.two',
+        source: 'WEB',
+      },
+      { entity: 'user', field: 'username', old_value: '***', new_value: null, source: 'WEB' },
+      { entity: 'user', field: 'username', old_value: null, new_value: '***', source: 'WEB' },
+      {
+        entity: 'user',
+        field: 'username',
+        old_value: 'plain.before',
+        new_value: '***',
+        source: 'APP',
+      },
+      {
+        entity: 'user',
+        field: 'username',
+        old_value: '***',
+        new_value: 'plain.after',
+        source: 'WEB',
+      },
+    ];
+
+    const matchesAuditRows = (
+      actual: readonly AuditLogDto[],
+      expected: ReadonlyArray<{
+        entity?: string;
+        field: string;
+        old_value: string | null;
+        new_value: string | null;
+        source: string;
+      }>,
+    ): boolean =>
+      actual.length === expected.length &&
+      actual.every((row, idx) => {
+        const exp = expected[idx]!;
+        return (
+          (exp.entity === undefined || row.entity === exp.entity) &&
+          row.field === exp.field &&
+          row.old_value === exp.old_value &&
+          row.new_value === exp.new_value &&
+          row.source === exp.source
+        );
+      });
+
+    const hasAuditRow = (
+      items: readonly AuditLogDto[],
+      field: string,
+      oldValue: string | null,
+      newValue: string | null,
+    ): boolean =>
+      items.some((r) => r.field === field && r.old_value === oldValue && r.new_value === newValue);
+
+    // Check COORD & AUDIT_ONLY: masked per side, with entity=user filter, without entity filter, and across pages
     for (const viewer of [coordUser, auditOnlyUser]) {
       // With entity=user filter
       const filteredRes = await awaitSensitiveRequest(
@@ -1355,14 +1449,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       expect(filteredRes.status).toBe(200);
       const filteredBody = filteredRes.body as Page<AuditLogDto>;
       expect(filteredBody.total).toBe(12);
-      expect(
-        filteredBody.items.map((r) => ({
-          field: r.field,
-          old_value: r.old_value,
-          new_value: r.new_value,
-          source: r.source,
-        })),
-      ).toEqual(expectedMaskedUserRows);
+      expect(matchesAuditRows(filteredBody.items, expectedMaskedUserRows)).toBe(true);
 
       // Page 2 with entity=user (page_size=7 -> page 2 has the 5 oldest username rows)
       const page2Filtered = await awaitSensitiveRequest(
@@ -1376,49 +1463,30 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       expect(page2Filtered.status).toBe(200);
       const page2Body = page2Filtered.body as Page<AuditLogDto>;
       expect(page2Body.total).toBe(12);
-      expect(
-        page2Body.items.map((r) => ({
-          field: r.field,
-          old_value: r.old_value,
-          new_value: r.new_value,
-          source: r.source,
-        })),
-      ).toEqual(expectedMaskedUserRows.slice(7));
+      expect(matchesAuditRows(page2Body.items, expectedMaskedUserRows.slice(7))).toBe(true);
 
-      // Without entity filter (13 rows total including station.username) — check page 1 & page 2
+      // Without entity filter (13 rows total including station.username): same page_size=7 across page 1 (0..6) & page 2 (7..12)
       const unfilteredP1 = await awaitSensitiveRequest(
         'GET /audit unfiltered page 1',
         request(server)
-          .get(`/api/v1/audit?${usernameRange}&page=1&page_size=5`)
+          .get(`/api/v1/audit?${usernameRange}&page=1&page_size=7`)
           .set('Cookie', viewer.cookie),
       );
       expect(unfilteredP1.status).toBe(200);
       const p1Body = unfilteredP1.body as Page<AuditLogDto>;
       expect(p1Body.total).toBe(13);
-      expect(
-        p1Body.items.find((r) => r.entity === 'station' && r.field === 'username'),
-      ).toMatchObject({
-        old_value: 'station.old@example.com',
-        new_value: 'station.new@example.com',
-      });
+      expect(matchesAuditRows(p1Body.items, expectedMaskedAllRows.slice(0, 7))).toBe(true);
 
       const unfilteredP2 = await awaitSensitiveRequest(
         'GET /audit unfiltered page 2',
         request(server)
-          .get(`/api/v1/audit?${usernameRange}&page=2&page_size=8`)
+          .get(`/api/v1/audit?${usernameRange}&page=2&page_size=7`)
           .set('Cookie', viewer.cookie),
       );
       expect(unfilteredP2.status).toBe(200);
       const p2Body = unfilteredP2.body as Page<AuditLogDto>;
       expect(p2Body.total).toBe(13);
-      expect(
-        p2Body.items.map((r) => ({
-          field: r.field,
-          old_value: r.old_value,
-          new_value: r.new_value,
-          source: r.source,
-        })),
-      ).toEqual(expectedMaskedUserRows.slice(7));
+      expect(matchesAuditRows(p2Body.items, expectedMaskedAllRows.slice(7))).toBe(true);
     }
 
     // Check ADMIN & USER_AUDITOR (audit.view + user.manage): see real values across all pages
@@ -1434,14 +1502,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       expect(res.status).toBe(200);
       const body = res.body as Page<AuditLogDto>;
       expect(body.total).toBe(12);
-      expect(
-        body.items.map((r) => ({
-          field: r.field,
-          old_value: r.old_value,
-          new_value: r.new_value,
-          source: r.source,
-        })),
-      ).toEqual(expectedUnmaskedUserRows);
+      expect(matchesAuditRows(body.items, expectedUnmaskedUserRows)).toBe(true);
     }
 
     // Real user creation via POST /api/v1/users: email-shaped username + email + phone
@@ -1469,9 +1530,11 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
         user: { id: number; username: string; email: string | null; phone: string | null };
       }
     ).user;
-    expect(createdEmailUser.username).toBe('api.created+01@example.com');
-    expect(createdEmailUser.email).toBe('api.contact@example.com');
-    expect(createdEmailUser.phone).toBe('0900000666');
+    expect(
+      createdEmailUser.username === 'api.created+01@example.com' &&
+        createdEmailUser.email === 'api.contact@example.com' &&
+        createdEmailUser.phone === '0900000666',
+    ).toBe(true);
 
     // User DTO from GET /api/v1/users/:id still returns real username/email/phone
     const getUserRes = await awaitSensitiveRequest(
@@ -1479,24 +1542,28 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       request(server).get(`/api/v1/users/${createdEmailUser.id}`).set('Cookie', adminUser.cookie),
     );
     expect(getUserRes.status).toBe(200);
-    expect(getUserRes.body).toMatchObject({
-      username: 'api.created+01@example.com',
-      email: 'api.contact@example.com',
-      phone: '0900000666',
-    });
+    const fetchedEmailUser = getUserRes.body as {
+      username?: unknown;
+      email?: unknown;
+      phone?: unknown;
+    };
+    expect(
+      fetchedEmailUser.username === 'api.created+01@example.com' &&
+        fetchedEmailUser.email === 'api.contact@example.com' &&
+        fetchedEmailUser.phone === '0900000666',
+    ).toBe(true);
 
     // Raw audit_log in DB still stores the real unmasked values
     const rawAuditRows = await testApp.db
       .select()
       .from(auditLog)
       .where(and(eq(auditLog.entity, 'user'), eq(auditLog.entity_id, String(createdEmailUser.id))));
-    expect(rawAuditRows.find((r) => r.field === 'username')?.new_value).toBe(
-      'api.created+01@example.com',
-    );
-    expect(rawAuditRows.find((r) => r.field === 'email')?.new_value).toBe(
-      'api.contact@example.com',
-    );
-    expect(rawAuditRows.find((r) => r.field === 'phone')?.new_value).toBe('0900000666');
+    expect(
+      rawAuditRows.find((r) => r.field === 'username')?.new_value ===
+        'api.created+01@example.com' &&
+        rawAuditRows.find((r) => r.field === 'email')?.new_value === 'api.contact@example.com' &&
+        rawAuditRows.find((r) => r.field === 'phone')?.new_value === '0900000666',
+    ).toBe(true);
 
     // COORD & AUDIT_ONLY see '***' for username, email, phone (null old_value preserved) and real full_name
     for (const viewer of [coordUser, auditOnlyUser]) {
@@ -1508,22 +1575,10 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       );
       expect(res.status).toBe(200);
       const items = (res.body as Page<AuditLogDto>).items;
-      expect(items.find((r) => r.field === 'username')).toMatchObject({
-        old_value: null,
-        new_value: '***',
-      });
-      expect(items.find((r) => r.field === 'email')).toMatchObject({
-        old_value: null,
-        new_value: '***',
-      });
-      expect(items.find((r) => r.field === 'phone')).toMatchObject({
-        old_value: null,
-        new_value: '***',
-      });
-      expect(items.find((r) => r.field === 'full_name')).toMatchObject({
-        old_value: null,
-        new_value: 'API Email Username User',
-      });
+      expect(hasAuditRow(items, 'username', null, '***')).toBe(true);
+      expect(hasAuditRow(items, 'email', null, '***')).toBe(true);
+      expect(hasAuditRow(items, 'phone', null, '***')).toBe(true);
+      expect(hasAuditRow(items, 'full_name', null, 'API Email Username User')).toBe(true);
     }
 
     // ADMIN & USER_AUDITOR see real username, email, phone
@@ -1536,18 +1591,9 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       );
       expect(res.status).toBe(200);
       const items = (res.body as Page<AuditLogDto>).items;
-      expect(items.find((r) => r.field === 'username')).toMatchObject({
-        old_value: null,
-        new_value: 'api.created+01@example.com',
-      });
-      expect(items.find((r) => r.field === 'email')).toMatchObject({
-        old_value: null,
-        new_value: 'api.contact@example.com',
-      });
-      expect(items.find((r) => r.field === 'phone')).toMatchObject({
-        old_value: null,
-        new_value: '0900000666',
-      });
+      expect(hasAuditRow(items, 'username', null, 'api.created+01@example.com')).toBe(true);
+      expect(hasAuditRow(items, 'email', null, 'api.contact@example.com')).toBe(true);
+      expect(hasAuditRow(items, 'phone', null, '0900000666')).toBe(true);
     }
 
     // Real user with plain username: COORD sees plain username unmasked while email/phone are masked
@@ -1579,17 +1625,8 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     );
     expect(coordPlainRes.status).toBe(200);
     const coordPlainItems = (coordPlainRes.body as Page<AuditLogDto>).items;
-    expect(coordPlainItems.find((r) => r.field === 'username')).toMatchObject({
-      old_value: null,
-      new_value: 'api.plain.username',
-    });
-    expect(coordPlainItems.find((r) => r.field === 'email')).toMatchObject({
-      old_value: null,
-      new_value: '***',
-    });
-    expect(coordPlainItems.find((r) => r.field === 'phone')).toMatchObject({
-      old_value: null,
-      new_value: '***',
-    });
+    expect(hasAuditRow(coordPlainItems, 'username', null, 'api.plain.username')).toBe(true);
+    expect(hasAuditRow(coordPlainItems, 'email', null, '***')).toBe(true);
+    expect(hasAuditRow(coordPlainItems, 'phone', null, '***')).toBe(true);
   });
 });

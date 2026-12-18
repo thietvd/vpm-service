@@ -59,6 +59,76 @@ async function getAuditRowsAfter(db: TestApp['db'], afterId: number) {
   return db.select().from(auditLog).where(gt(auditLog.id, afterId)).orderBy(asc(auditLog.id));
 }
 
+function hasExactPrices(
+  obj: unknown,
+  expected: {
+    list_price: number;
+    sales_price: number;
+    settlement_price: number;
+    cost_price: number;
+  },
+): boolean {
+  if (!obj || typeof obj !== 'object') {
+    return false;
+  }
+  const rec = obj as Record<string, unknown>;
+  return (
+    rec['list_price'] === expected.list_price &&
+    rec['sales_price'] === expected.sales_price &&
+    rec['settlement_price'] === expected.settlement_price &&
+    rec['cost_price'] === expected.cost_price
+  );
+}
+
+function sameDbValue(a: unknown, b: unknown): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (a instanceof Date && b instanceof Date) {
+    return a.getTime() === b.getTime();
+  }
+  if (Buffer.isBuffer(a) && Buffer.isBuffer(b)) {
+    return a.equals(b);
+  }
+  return false;
+}
+
+function sameEquipmentRecord(
+  a: Record<string, unknown> | undefined,
+  b: Record<string, unknown> | undefined,
+): boolean {
+  if (!a || !b) {
+    return false;
+  }
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) {
+    return false;
+  }
+  return keysA.every((k) => Object.prototype.hasOwnProperty.call(b, k) && sameDbValue(a[k], b[k]));
+}
+
+function sameAuditRows(
+  actual: ReadonlyArray<SimpleAuditRow>,
+  expected: ReadonlyArray<SimpleAuditRow>,
+): boolean {
+  const normA = normalizeAuditRows(actual);
+  const normB = normalizeAuditRows(expected);
+  if (normA.length !== normB.length) {
+    return false;
+  }
+  return normA.every((row, idx) => {
+    const exp = normB[idx]!;
+    return (
+      row.entity === exp.entity &&
+      row.entity_id === exp.entity_id &&
+      row.field === exp.field &&
+      row.old_value === exp.old_value &&
+      row.new_value === exp.new_value
+    );
+  });
+}
+
 function expectNoSensitiveKeys(obj: Record<string, unknown>) {
   for (const field of EQUIPMENT_SENSITIVE_FIELDS) {
     expect(field in obj).toBe(false);
@@ -110,7 +180,9 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       .from(equipment)
       .where(eq(equipment.id, id))
       .limit(1);
-    expect(createdRow?.bios_password_enc).not.toBeNull();
+    expect(
+      createdRow?.bios_password_enc !== null && createdRow?.bios_password_enc !== undefined,
+    ).toBe(true);
     const initialBiosCipherHex = createdRow!.bios_password_enc!.toString('hex');
 
     return { id, serialNo, initialBiosCipherHex, createAuditRows };
@@ -606,7 +678,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
         }),
     );
     expect(upd.status).toBe(200);
-    expect(upd.body).toMatchObject(updatedPrices);
+    expect(hasExactPrices(upd.body, updatedPrices)).toBe(true);
     const webPutAudits = await getAuditRowsAfter(testApp.db, maxBeforeWebPut);
     expect(webPutAudits.length).toBeGreaterThanOrEqual(4);
     expect(webPutAudits.every((r) => r.source === 'WEB')).toBe(true);
@@ -680,7 +752,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
         const listItem = (listRes.body as Page<EquipmentListItemDto>).items.find(
           (i) => i.id === eqId,
         );
-        expect(listItem).toMatchObject(updatedPrices);
+        expect(hasExactPrices(listItem, updatedPrices)).toBe(true);
 
         const detailReq = request(server)
           .get(`/api/v1/equipment/${eqId}`)
@@ -688,7 +760,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
         if (reqHdr !== undefined) detailReq.set('X-VPM-Client', reqHdr);
         const detailRes = await awaitSensitiveRequest('WEB GET /equipment/:id', detailReq);
         expect(detailRes.status).toBe(200);
-        expect(detailRes.body).toMatchObject(updatedPrices);
+        expect(hasExactPrices(detailRes.body, updatedPrices)).toBe(true);
 
         const biosReq = request(server)
           .get(`/api/v1/equipment/${eqId}/bios-password`)
@@ -713,7 +785,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
               r.field !== null &&
               (EQUIPMENT_SENSITIVE_FIELDS as readonly string[]).includes(r.field),
           );
-          expect(normalizeAuditRows(priceRows)).toEqual(expectedRealPriceLogs);
+          expect(sameAuditRows(priceRows, expectedRealPriceLogs)).toBe(true);
         }
       }
     }
@@ -739,7 +811,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
         }),
     );
     expect(webPostWithAppHdr.status).toBe(201);
-    expect((webPostWithAppHdr.body as EquipmentDetailDto).sales_price).toBe(55000);
+    expect((webPostWithAppHdr.body as EquipmentDetailDto).sales_price === 55000).toBe(true);
     const webPostAudits = await getAuditRowsAfter(testApp.db, maxBeforeWebPost);
     expect(webPostAudits.length).toBeGreaterThan(0);
     expect(webPostAudits.every((r) => r.source === 'WEB')).toBe(true);
@@ -797,7 +869,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
     const appListItem = (appList.body as Page<EquipmentListItemDto>).items.find(
       (i) => i.id === eqId,
     ) as unknown as Record<string, unknown>;
-    expect(appListItem).toBeDefined();
+    expect(appListItem !== undefined).toBe(true);
     expectNoSensitiveKeys(appListItem);
 
     const detailReq = request(server)
@@ -823,7 +895,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
           r.field !== null &&
           (EQUIPMENT_SENSITIVE_FIELDS as readonly string[]).includes(r.field),
       );
-      expect(normalizeAuditRows(appPriceLogs)).toEqual(expectedMaskedPriceLogs);
+      expect(sameAuditRows(appPriceLogs, expectedMaskedPriceLogs)).toBe(true);
     }
 
     // 3. GET /equipment/:id/bios-password -> 403 FORBIDDEN (0 audit rows, never leaks body)
@@ -835,7 +907,9 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
     const appBios = await awaitSensitiveRequest('APP GET bios-password', biosReq);
     expect(appBios.status).toBe(403);
     expect((appBios.body as { code?: unknown }).code === 'FORBIDDEN').toBe(true);
-    expect(await getAuditRowsAfter(testApp.db, maxBeforeAppBios)).toEqual([]);
+    expect(
+      (await getAuditRowsAfter(testApp.db, maxBeforeAppBios)).map((r) => `${r.entity}.${r.field}`),
+    ).toEqual([]);
 
     // 4. POST /equipment sending price or bios_password (both non-null AND null) -> 403, 0 machines created, 0 audit rows
     const deniedSerials = [
@@ -872,12 +946,16 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       expect(res.status).toBe(403);
       expect((res.body as { code?: unknown }).code === 'FORBIDDEN').toBe(true);
     }
-    expect(await getAuditRowsAfter(testApp.db, maxBeforeAppPostDeny)).toEqual([]);
+    expect(
+      (await getAuditRowsAfter(testApp.db, maxBeforeAppPostDeny)).map(
+        (r) => `${r.entity}.${r.field}`,
+      ),
+    ).toEqual([]);
     const createdDeniedRows = await testApp.db
       .select({ id: equipment.id })
       .from(equipment)
       .where(inArray(equipment.serial_no, deniedSerials));
-    expect(createdDeniedRows).toEqual([]);
+    expect(createdDeniedRows.length).toBe(0);
 
     // 5. POST /equipment omitting price & BIOS -> 201, no sensitive keys, DB NULLs, audit source='APP'
     const okSerial = `SN-APP-OK-${suffix}`;
@@ -906,15 +984,18 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       .from(equipment)
       .where(eq(equipment.id, appCreatedId))
       .limit(1);
-    expect(appCreatedRow?.list_price).toBeNull();
-    expect(appCreatedRow?.sales_price).toBeNull();
-    expect(appCreatedRow?.settlement_price).toBeNull();
-    expect(appCreatedRow?.cost_price).toBeNull();
-    expect(appCreatedRow?.bios_password_enc).toBeNull();
+    expect(
+      appCreatedRow !== undefined &&
+        appCreatedRow.list_price === null &&
+        appCreatedRow.sales_price === null &&
+        appCreatedRow.settlement_price === null &&
+        appCreatedRow.cost_price === null &&
+        appCreatedRow.bios_password_enc === null,
+    ).toBe(true);
     const appPostAudits = await getAuditRowsAfter(testApp.db, maxBeforeAppPostOk);
     expect(appPostAudits.every((r) => r.source === 'APP')).toBe(true);
-    expect(normalizeAuditRows(appPostAudits)).toEqual(
-      normalizeAuditRows([
+    expect(
+      sameAuditRows(appPostAudits, [
         {
           entity: 'equipment',
           entity_id: String(appCreatedId),
@@ -951,7 +1032,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
           new_value: 'IN_USE',
         },
       ]),
-    );
+    ).toBe(true);
 
     // 6. PUT /equipment/:id sending price or bios_password (BOTH non-null AND null) -> 403, DB row unchanged, 0 audit rows
     const [rowBeforeAppPutDeny] = await testApp.db
@@ -989,13 +1070,17 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       expect(res.status).toBe(403);
       expect((res.body as { code?: unknown }).code === 'FORBIDDEN').toBe(true);
     }
-    expect(await getAuditRowsAfter(testApp.db, maxBeforeAppPutDeny)).toEqual([]);
+    expect(
+      (await getAuditRowsAfter(testApp.db, maxBeforeAppPutDeny)).map(
+        (r) => `${r.entity}.${r.field}`,
+      ),
+    ).toEqual([]);
     const [rowAfterAppPutDeny] = await testApp.db
       .select()
       .from(equipment)
       .where(eq(equipment.id, eqId))
       .limit(1);
-    expect(rowAfterAppPutDeny).toEqual(rowBeforeAppPutDeny);
+    expect(sameEquipmentRecord(rowAfterAppPutDeny, rowBeforeAppPutDeny)).toBe(true);
 
     // 7. PUT /equipment/:id omitting price & BIOS -> 200, preserves exact prices & exact BIOS ciphertext + plaintext, source='APP'
     const maxBeforeAppPutSafe = await getMaxAuditId(testApp.db);
@@ -1019,23 +1104,27 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
     expectNoSensitiveKeys(appPutSafe.body as Record<string, unknown>);
     const appPutAudits = await getAuditRowsAfter(testApp.db, maxBeforeAppPutSafe);
     expect(appPutAudits.every((r) => r.source === 'APP')).toBe(true);
-    expect(normalizeAuditRows(appPutAudits)).toEqual([
-      {
-        entity: 'equipment',
-        entity_id: String(eqId),
-        field: 'model',
-        old_value: null,
-        new_value: `Updated From App ${suffix}`,
-      },
-    ]);
+    expect(
+      sameAuditRows(appPutAudits, [
+        {
+          entity: 'equipment',
+          entity_id: String(eqId),
+          field: 'model',
+          old_value: null,
+          new_value: `Updated From App ${suffix}`,
+        },
+      ]),
+    ).toBe(true);
 
     const [rowAfterAppPut] = await testApp.db
       .select()
       .from(equipment)
       .where(eq(equipment.id, eqId))
       .limit(1);
-    expect(rowAfterAppPut).toMatchObject(updatedPrices);
-    expect(rowAfterAppPut?.bios_password_enc?.toString('hex') === initialBiosCipherHex).toBe(true);
+    expect(
+      hasExactPrices(rowAfterAppPut, updatedPrices) &&
+        rowAfterAppPut?.bios_password_enc?.toString('hex') === initialBiosCipherHex,
+    ).toBe(true);
 
     // Verify via WEB GET /bios-password that decrypted BIOS still matches the exact original generated BIOS
     const verifyBiosAfterPut = await awaitSensitiveRequest(
@@ -1069,15 +1158,21 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
     );
     expect(appPutNoop.status).toBe(200);
     expectNoSensitiveKeys(appPutNoop.body as Record<string, unknown>);
-    expect(await getAuditRowsAfter(testApp.db, maxBeforeAppPutNoop)).toEqual([]);
+    expect(
+      (await getAuditRowsAfter(testApp.db, maxBeforeAppPutNoop)).map(
+        (r) => `${r.entity}.${r.field}`,
+      ),
+    ).toEqual([]);
 
     const [rowAfterAppNoop] = await testApp.db
       .select()
       .from(equipment)
       .where(eq(equipment.id, eqId))
       .limit(1);
-    expect(rowAfterAppNoop).toMatchObject(updatedPrices);
-    expect(rowAfterAppNoop?.bios_password_enc?.toString('hex') === initialBiosCipherHex).toBe(true);
+    expect(
+      hasExactPrices(rowAfterAppNoop, updatedPrices) &&
+        rowAfterAppNoop?.bios_password_enc?.toString('hex') === initialBiosCipherHex,
+    ).toBe(true);
   }
 
   it('việc 35 (APP -> opposite web header): APP session blocks prices, BIOS, and sensitive writes while masking /log & /audit and logging source=APP', async () => {
@@ -1134,7 +1229,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       const item = (listRes.body as Page<EquipmentListItemDto>).items.find(
         (i) => i.id === eqId,
       ) as unknown as Record<string, unknown>;
-      expect(item).toBeDefined();
+      expect(item !== undefined).toBe(true);
       expectNoSensitiveKeys(item);
 
       const detailReq = request(server)
@@ -1167,7 +1262,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
             r.field !== null &&
             (EQUIPMENT_SENSITIVE_FIELDS as readonly string[]).includes(r.field),
         );
-        expect(normalizeAuditRows(priceRows)).toEqual(expectedMaskedPriceLogs);
+        expect(sameAuditRows(priceRows, expectedMaskedPriceLogs)).toBe(true);
       }
 
       // Non-sensitive WEB write with opposite 'app' header still logs source='WEB'

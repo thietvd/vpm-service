@@ -4,7 +4,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import type { ImportResult } from '@vpm/shared';
 import { asc } from 'drizzle-orm';
-import { readSheet } from 'read-excel-file/node';
+import readXlsxFile, { readSheet, type Sheet } from 'read-excel-file/node';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import writeXlsxFile from 'write-excel-file/node';
@@ -139,6 +139,45 @@ function binaryParser(res: request.Response, callback: (err: Error | null, body:
   res.on('end', () => callback(null, Buffer.concat(chunks)));
   res.on('error', (err: Error) => callback(err, Buffer.alloc(0)));
 }
+
+const EXPECTED_NON_SENSITIVE_EQUIPMENT_HEADERS = [
+  'Số seri (S/N)',
+  'Mã máy (Terminal No.)',
+  'Loại thiết bị',
+  'Model',
+  'Hãng sản xuất',
+  'Nhà phân phối',
+  'Khách hàng',
+  'Chi nhánh',
+  'Địa chỉ chi nhánh',
+  'Loại chi nhánh',
+  'Trạm dịch vụ',
+  'Trạng thái thiết bị',
+  'Trạng thái dịch vụ',
+  'Mức SLA',
+  'Số hợp đồng',
+  'Ngày lắp đặt',
+  'Ngày dịch vụ',
+  'Ngày di dời',
+  'Ngày sản xuất',
+  'Ngày xuất xưởng',
+  'Ngày bắt đầu bảo hành',
+  'Ngày kết thúc bảo hành',
+  'Phiên bản phần mềm',
+  'Phiên bản firmware',
+  'Hệ điều hành',
+  'Phiên bản hệ điều hành',
+  'Ghi chú',
+];
+
+const EXPECTED_ADMIN_EQUIPMENT_TEMPLATE_HEADERS = [
+  ...EXPECTED_NON_SENSITIVE_EQUIPMENT_HEADERS,
+  'Mật khẩu BIOS',
+  'Giá niêm yết',
+  'Giá bán',
+  'Giá quyết toán',
+  'Giá vốn',
+];
 
 describe('M3 Templates and Equipment Export (e2e)', { timeout: 30_000 }, () => {
   let activeApp: TestApp | null = null;
@@ -487,21 +526,24 @@ describe('M3 Templates and Equipment Export (e2e)', { timeout: 30_000 }, () => {
     return JSON.stringify(cell);
   }
 
-  function assertNoCellContains(
-    rows: ReadonlyArray<ReadonlyArray<unknown>>,
-    forbidden: readonly string[],
-  ) {
-    for (const row of rows) {
-      for (const cell of row) {
-        const cellText = cellToText(cell);
-        if (cellText.length === 0) {
-          continue;
-        }
-        for (const token of forbidden) {
-          expect(cellText.includes(token)).toBe(false);
+  function workbookContainsAny(sheets: readonly Sheet[], forbidden: readonly string[]): boolean {
+    for (const sheet of sheets) {
+      if (forbidden.some((token) => sheet.sheet.includes(token))) {
+        return true;
+      }
+      for (const row of sheet.data) {
+        for (const cell of row) {
+          const cellText = cellToText(cell);
+          if (cellText.length === 0) {
+            continue;
+          }
+          if (forbidden.some((token) => cellText.includes(token))) {
+            return true;
+          }
         }
       }
     }
+    return false;
   }
 
   it('việc 35 (WEB -> opposite app header): WEB ADMIN sending X-VPM-Client: app still gets sensitive template and price export columns without leaking BIOS in any cell', async () => {
@@ -520,12 +562,12 @@ describe('M3 Templates and Equipment Export (e2e)', { timeout: 30_000 }, () => {
         .parse(binaryParser),
     );
     expect(tplRes.status).toBe(200);
-    const tplHeaders = (await readSheet(tplRes.body as Buffer, { trim: false }))[0] as string[];
-    expect(tplHeaders).toContain('Mật khẩu BIOS');
-    expect(tplHeaders).toContain('Giá niêm yết');
-    expect(tplHeaders).toContain('Giá bán');
-    expect(tplHeaders).toContain('Giá quyết toán');
-    expect(tplHeaders).toContain('Giá vốn');
+    const tplSheets = await readXlsxFile(tplRes.body as Buffer, { trim: false });
+    expect(workbookContainsAny(tplSheets, [biosSecret])).toBe(false);
+    expect(tplSheets.length).toBe(1);
+    const tplRows = tplSheets[0]!.data;
+    expect(tplRows.length).toBe(1);
+    expect(tplRows).toEqual([EXPECTED_ADMIN_EQUIPMENT_TEMPLATE_HEADERS]);
 
     const expRes = await awaitSensitiveRequest(
       'WEB export with app header',
@@ -537,25 +579,27 @@ describe('M3 Templates and Equipment Export (e2e)', { timeout: 30_000 }, () => {
         .parse(binaryParser),
     );
     expect(expRes.status).toBe(200);
-    const expRows = await readSheet(expRes.body as Buffer, { trim: false });
-    expect(expRows).toHaveLength(2);
-    const headers = expRows[0] as string[];
+    const expSheets = await readXlsxFile(expRes.body as Buffer, { trim: false });
+    // Scan every sheet & every cell for BIOS secret immediately after reading, before any other assertion
+    expect(workbookContainsAny(expSheets, [biosSecret])).toBe(false);
+    expect(expSheets.length).toBe(1);
+
+    const expRows = expSheets[0]!.data;
+    expect(expRows.length).toBe(2);
+    const headers = expRows[0]!.map((h) => cellToText(h));
     expect(headers).toContain('Giá niêm yết');
     expect(headers).toContain('Giá bán');
     expect(headers).toContain('Giá quyết toán');
     expect(headers).toContain('Giá vốn');
     expect(headers).not.toContain('Mật khẩu BIOS');
 
-    const dataRow = expRows[1] as unknown[];
-    expect(cellToText(dataRow[headers.indexOf('Giá niêm yết')])).toBe(String(prices.list_price));
-    expect(cellToText(dataRow[headers.indexOf('Giá bán')])).toBe(String(prices.sales_price));
-    expect(cellToText(dataRow[headers.indexOf('Giá quyết toán')])).toBe(
-      String(prices.settlement_price),
-    );
-    expect(cellToText(dataRow[headers.indexOf('Giá vốn')])).toBe(String(prices.cost_price));
-
-    // No export cell may ever contain the BIOS password
-    assertNoCellContains(expRows, [biosSecret]);
+    const dataRow = expRows[1]!;
+    const hasAllExpectedPrices =
+      cellToText(dataRow[headers.indexOf('Giá niêm yết')]) === String(prices.list_price) &&
+      cellToText(dataRow[headers.indexOf('Giá bán')]) === String(prices.sales_price) &&
+      cellToText(dataRow[headers.indexOf('Giá quyết toán')]) === String(prices.settlement_price) &&
+      cellToText(dataRow[headers.indexOf('Giá vốn')]) === String(prices.cost_price);
+    expect(hasAllExpectedPrices).toBe(true);
   });
 
   async function verifyAppExportRestrictions(overrideHeader: 'web' | undefined, suffix: string) {
@@ -563,6 +607,13 @@ describe('M3 Templates and Equipment Export (e2e)', { timeout: 30_000 }, () => {
       'APP',
       suffix,
     );
+    const forbiddenTokens = [
+      biosSecret,
+      String(prices.list_price),
+      String(prices.sales_price),
+      String(prices.settlement_price),
+      String(prices.cost_price),
+    ];
 
     const tplReq = request(server)
       .get('/api/v1/equipment/import/template?kind=equipment')
@@ -574,12 +625,12 @@ describe('M3 Templates and Equipment Export (e2e)', { timeout: 30_000 }, () => {
     }
     const tplRes = await awaitSensitiveRequest('APP template', tplReq);
     expect(tplRes.status).toBe(200);
-    const tplHeaders = (await readSheet(tplRes.body as Buffer, { trim: false }))[0] as string[];
-    expect(tplHeaders).not.toContain('Giá niêm yết');
-    expect(tplHeaders).not.toContain('Giá bán');
-    expect(tplHeaders).not.toContain('Giá quyết toán');
-    expect(tplHeaders).not.toContain('Giá vốn');
-    expect(tplHeaders).not.toContain('Mật khẩu BIOS');
+    const tplSheets = await readXlsxFile(tplRes.body as Buffer, { trim: false });
+    expect(workbookContainsAny(tplSheets, forbiddenTokens)).toBe(false);
+    expect(tplSheets.length).toBe(1);
+    const tplRows = tplSheets[0]!.data;
+    expect(tplRows.length).toBe(1);
+    expect(tplRows).toEqual([EXPECTED_NON_SENSITIVE_EQUIPMENT_HEADERS]);
 
     const expReq = request(server)
       .get('/api/v1/equipment/export')
@@ -591,23 +642,19 @@ describe('M3 Templates and Equipment Export (e2e)', { timeout: 30_000 }, () => {
     }
     const expRes = await awaitSensitiveRequest('APP export', expReq);
     expect(expRes.status).toBe(200);
-    const expRows = await readSheet(expRes.body as Buffer, { trim: false });
-    expect(expRows).toHaveLength(2);
-    const headers = expRows[0] as string[];
+    const expSheets = await readXlsxFile(expRes.body as Buffer, { trim: false });
+    // Scan every sheet & every cell for BIOS and forbidden prices immediately after reading, before any other assertion
+    expect(workbookContainsAny(expSheets, forbiddenTokens)).toBe(false);
+    expect(expSheets.length).toBe(1);
+
+    const expRows = expSheets[0]!.data;
+    expect(expRows.length).toBe(2);
+    const headers = expRows[0]!.map((h) => cellToText(h));
     expect(headers).not.toContain('Giá niêm yết');
     expect(headers).not.toContain('Giá bán');
     expect(headers).not.toContain('Giá quyết toán');
     expect(headers).not.toContain('Giá vốn');
     expect(headers).not.toContain('Mật khẩu BIOS');
-
-    // Scan every cell of the workbook to ensure neither BIOS nor any of the 4 forbidden prices leaked
-    assertNoCellContains(expRows, [
-      biosSecret,
-      String(prices.list_price),
-      String(prices.sales_price),
-      String(prices.settlement_price),
-      String(prices.cost_price),
-    ]);
   }
 
   it('việc 35 (APP -> opposite web header): APP ADMIN sending X-VPM-Client: web gets no price/BIOS columns or values in template or export', async () => {
