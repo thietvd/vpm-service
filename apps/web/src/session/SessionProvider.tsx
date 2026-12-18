@@ -13,6 +13,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { http } from '../api/http';
 import { clearDemoActionOnSessionEnd } from '../demo-bridge';
+import i18n from '../i18n';
 import { queryClient } from '../queries/query-client';
 import { tokens } from '../theme/tokens.gen';
 import { extractRoleCodes } from './landing';
@@ -24,9 +25,10 @@ type SessionBroadcastEvent = { type: 'login' | 'logout' | 'switch' };
 
 interface InFlightRevalidation {
   gen: number;
+  seq: number;
   maskContent: boolean;
   endReasonOn401: SessionEndReason;
-  promise: Promise<void>;
+  promise: Promise<MeDto | null>;
 }
 
 const SESSION_CHANNEL_NAME = 'vpm-session';
@@ -38,6 +40,7 @@ export interface SessionContextValue {
   roles: RoleCode[];
   endReason: SessionEndReason;
   endSeq: number;
+  scopeSeq: number;
   isLoggingOut: boolean;
   isRevalidating: boolean;
   logoutErrorCode: string | null;
@@ -47,6 +50,7 @@ export interface SessionContextValue {
   signIn: (input: LoginInput) => Promise<void>;
   signOut: () => Promise<void>;
   replaceSession: (me: MeDto) => void;
+  refreshSession: () => Promise<MeDto | null>;
 }
 
 export const SessionContext = createContext<SessionContextValue | null>(null);
@@ -59,6 +63,51 @@ function postSessionEvent(channel: BroadcastChannel | null, type: SessionBroadca
   }
 }
 
+function sameSet<T>(a: readonly T[], b: readonly T[]): boolean {
+  const setA = new Set(a);
+  const setB = new Set(b);
+  if (setA.size !== setB.size) {
+    return false;
+  }
+  for (const item of setA) {
+    if (!setB.has(item)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function hasScopeChanged(prev: MeDto, next: MeDto): boolean {
+  if (prev.id !== next.id) {
+    return true;
+  }
+  if (prev.csrf_token !== next.csrf_token) {
+    return true;
+  }
+  if (prev.must_change_password !== next.must_change_password) {
+    return true;
+  }
+  if (prev.stations.all !== next.stations.all) {
+    return true;
+  }
+  if (!sameSet(prev.permissions, next.permissions)) {
+    return true;
+  }
+  if (!sameSet(prev.stations.ids, next.stations.ids)) {
+    return true;
+  }
+  return false;
+}
+
+function syncRealSessionLocale(me: MeDto): void {
+  if (import.meta.env.VITE_MOCK_API === '1') {
+    return;
+  }
+  if (i18n.language !== me.locale) {
+    void i18n.changeLanguage(me.locale);
+  }
+}
+
 export function SessionProvider({ children }: { children: ReactNode }) {
   const { t } = useTranslation(['common', 'errors']);
 
@@ -66,6 +115,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<SessionStatus>('loading');
   const [endReason, setEndReason] = useState<SessionEndReason>(null);
   const [endSeq, setEndSeq] = useState(0);
+  const [scopeSeq, setScopeSeq] = useState(0);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [isRevalidating, setIsRevalidating] = useState(false);
   const [logoutErrorCode, setLogoutErrorCode] = useState<string | null>(null);
@@ -76,6 +126,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const statusRef = useRef<SessionStatus>('loading');
   const meRef = useRef<MeDto | null>(null);
   const generationRef = useRef(0);
+  const revalidateSeqRef = useRef(0);
   const lastVerifiedAtRef = useRef(0);
   const channelRef = useRef<BroadcastChannel | null>(null);
   const revalidateInFlightRef = useRef<InFlightRevalidation | null>(null);
@@ -95,11 +146,132 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     meRef.current = me;
   }, [me]);
 
+  const applyAuthenticatedSession = useCallback(
+    async (
+      nextMe: MeDto,
+      gen: number,
+      opts: {
+        bumpSignInSeq?: boolean;
+        broadcast?: SessionBroadcastEvent['type'];
+        expectedRevalidateSeq?: number;
+      } = {},
+    ): Promise<MeDto | null> => {
+      const isStale = (): boolean =>
+        !mountedRef.current ||
+        generationRef.current !== gen ||
+        (opts.expectedRevalidateSeq !== undefined &&
+          revalidateSeqRef.current !== opts.expectedRevalidateSeq);
+
+      if (isStale()) {
+        return null;
+      }
+
+      const prevMe = meRef.current;
+      const scopeChanged = prevMe !== null && hasScopeChanged(prevMe, nextMe);
+
+      if (scopeChanged) {
+        setIsRevalidating(true);
+        http.setCsrfToken(nextMe.csrf_token);
+        clearDemoActionOnSessionEnd();
+        await queryClient.cancelQueries();
+        if (isStale()) {
+          return null;
+        }
+        queryClient.clear();
+        setScopeSeq((n) => n + 1);
+      } else if (prevMe === null) {
+        http.setCsrfToken(nextMe.csrf_token);
+      }
+
+      lastVerifiedAtRef.current = Date.now();
+      meRef.current = nextMe;
+      statusRef.current = 'authenticated';
+      setMe(nextMe);
+      setEndReason(null);
+      setLogoutErrorCode(null);
+      setBootErrorCode(null);
+      if (opts.bumpSignInSeq) {
+        setSignInSeq((n) => n + 1);
+      }
+      setStatus('authenticated');
+      setIsRevalidating(false);
+      syncRealSessionLocale(nextMe);
+      if (opts.broadcast) {
+        postSessionEvent(channelRef.current, opts.broadcast);
+      }
+      return nextMe;
+    },
+    [],
+  );
+
+  const endSession = useCallback(
+    async (
+      reason: SessionEndReason,
+      gen: number,
+      opts: {
+        broadcast?: SessionBroadcastEvent['type'];
+        keepRevalidating?: boolean;
+        expectedRevalidateSeq?: number;
+      } = {},
+    ): Promise<void> => {
+      const isStale = (): boolean =>
+        !mountedRef.current ||
+        generationRef.current !== gen ||
+        (opts.expectedRevalidateSeq !== undefined &&
+          revalidateSeqRef.current !== opts.expectedRevalidateSeq);
+
+      if (isStale()) {
+        return;
+      }
+
+      const hadSession = meRef.current !== null;
+      http.setCsrfToken(null);
+      clearDemoActionOnSessionEnd();
+      meRef.current = null;
+      setMe(null);
+      if (hadSession || opts.keepRevalidating) {
+        setIsRevalidating(true);
+      }
+
+      await queryClient.cancelQueries();
+      if (isStale()) {
+        return;
+      }
+      queryClient.clear();
+      if (hadSession) {
+        setScopeSeq((n) => n + 1);
+      }
+
+      if (!opts.keepRevalidating) {
+        statusRef.current = 'anonymous';
+        setEndReason(reason);
+        setBootErrorCode(null);
+        setLogoutErrorCode(null);
+        setEndSeq((n) => n + 1);
+        setStatus('anonymous');
+        setIsRevalidating(false);
+        setIsLoggingOut(false);
+      }
+
+      if (opts.broadcast) {
+        postSessionEvent(channelRef.current, opts.broadcast);
+      }
+    },
+    [],
+  );
+
   const revalidate = useCallback(
-    (opts: { maskContent?: boolean; endReasonOn401?: SessionEndReason } = {}): Promise<void> => {
+    (
+      opts: {
+        maskContent?: boolean;
+        endReasonOn401?: SessionEndReason;
+        fresh?: boolean;
+        rethrowError?: boolean;
+      } = {},
+    ): Promise<MeDto | null> => {
       const gen = generationRef.current;
       const existing = revalidateInFlightRef.current;
-      if (existing && existing.gen === gen) {
+      if (!opts.fresh && existing && existing.gen === gen) {
         if (opts.maskContent && !existing.maskContent) {
           existing.maskContent = true;
           setIsRevalidating(true);
@@ -110,11 +282,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         return existing.promise;
       }
 
+      const seq = revalidateSeqRef.current + 1;
+      revalidateSeqRef.current = seq;
+
       const entry: InFlightRevalidation = {
         gen,
+        seq,
         maskContent: Boolean(opts.maskContent),
         endReasonOn401: opts.endReasonOn401 ?? null,
-        promise: Promise.resolve(),
+        promise: Promise.resolve(null),
       };
 
       if (entry.maskContent) {
@@ -123,50 +299,37 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
       entry.promise = getMe(http, { authProbe: true })
         .then((user) => {
-          if (!mountedRef.current || generationRef.current !== gen) {
-            return;
+          if (!mountedRef.current || generationRef.current !== gen || revalidateSeqRef.current !== seq) {
+            return null;
           }
-          const prevUserId = meRef.current?.id ?? null;
-          if (prevUserId !== null && prevUserId !== user.id) {
-            clearDemoActionOnSessionEnd();
-            queryClient.clear();
-          }
-          http.setCsrfToken(user.csrf_token);
-          lastVerifiedAtRef.current = Date.now();
-          meRef.current = user;
-          statusRef.current = 'authenticated';
-          setMe(user);
-          setEndReason(null);
-          setBootErrorCode(null);
-          setStatus('authenticated');
+          return applyAuthenticatedSession(user, gen, { expectedRevalidateSeq: seq });
         })
-        .catch((err: unknown) => {
-          if (!mountedRef.current || generationRef.current !== gen) {
-            return;
+        .catch(async (err: unknown) => {
+          if (!mountedRef.current || generationRef.current !== gen || revalidateSeqRef.current !== seq) {
+            return null;
           }
           if (err instanceof ApiRequestError && err.status === 401) {
-            http.setCsrfToken(null);
-            clearDemoActionOnSessionEnd();
-            queryClient.clear();
-            meRef.current = null;
-            statusRef.current = 'anonymous';
-            setMe(null);
-            setEndReason(entry.endReasonOn401);
-            setBootErrorCode(null);
-            setEndSeq((n) => n + 1);
-            setStatus('anonymous');
-            return;
+            await endSession(entry.endReasonOn401, gen, { expectedRevalidateSeq: seq });
+            return null;
+          }
+          if (opts.rethrowError) {
+            throw err;
           }
           if (statusRef.current === 'loading' || entry.maskContent) {
             const code = err instanceof ApiRequestError ? err.code : 'UNKNOWN';
             setBootErrorCode(code);
           }
+          return null;
         })
         .finally(() => {
           if (revalidateInFlightRef.current === entry) {
             revalidateInFlightRef.current = null;
           }
-          if (mountedRef.current && generationRef.current === gen) {
+          if (
+            mountedRef.current &&
+            generationRef.current === gen &&
+            revalidateSeqRef.current === seq
+          ) {
             setIsRevalidating(false);
           }
         });
@@ -174,7 +337,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       revalidateInFlightRef.current = entry;
       return entry.promise;
     },
-    [],
+    [applyAuthenticatedSession, endSession],
   );
 
   // Initial session probe
@@ -188,21 +351,25 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       if (statusRef.current !== 'authenticated') {
         return;
       }
-      generationRef.current += 1;
+      const gen = generationRef.current + 1;
+      generationRef.current = gen;
       revalidateInFlightRef.current = null;
       statusRef.current = 'anonymous';
-      meRef.current = null;
-      http.setCsrfToken(null);
-      clearDemoActionOnSessionEnd();
-      queryClient.clear();
-      setIsRevalidating(false);
-      setMe(null);
-      setLogoutErrorCode(null);
-      setEndReason('expired');
-      setEndSeq((n) => n + 1);
-      setStatus('anonymous');
+      void endSession('expired', gen).catch(() => {
+        // Handled inside SessionProvider
+      });
     });
-  }, []);
+  }, [endSession]);
+
+  // Forbidden (403 FORBIDDEN / PASSWORD_CHANGE_REQUIRED) listener — coalesced refresh
+  useEffect(() => {
+    return http.onForbidden(() => {
+      if (statusRef.current !== 'authenticated') {
+        return;
+      }
+      void revalidate({ maskContent: false, endReasonOn401: 'expired' });
+    });
+  }, [revalidate]);
 
   // Multi-tab BroadcastChannel synchronization
   useEffect(() => {
@@ -219,19 +386,26 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      generationRef.current += 1;
+      const gen = generationRef.current + 1;
+      generationRef.current = gen;
       revalidateInFlightRef.current = null;
-      http.setCsrfToken(null);
-      clearDemoActionOnSessionEnd();
-      queryClient.clear();
-      meRef.current = null;
-      setMe(null);
       setLogoutErrorCode(null);
 
-      void revalidate({
-        maskContent: true,
-        endReasonOn401: eventType === 'logout' ? 'logout' : 'expired',
-      });
+      void endSession(eventType === 'logout' ? 'logout' : 'expired', gen, {
+        keepRevalidating: true,
+      })
+        .then(() => {
+          if (!mountedRef.current || generationRef.current !== gen) {
+            return;
+          }
+          return revalidate({
+            maskContent: true,
+            endReasonOn401: eventType === 'logout' ? 'logout' : 'expired',
+          });
+        })
+        .catch(() => {
+          // Handled inside SessionProvider
+        });
     };
 
     channel.addEventListener('message', handleMessage);
@@ -242,7 +416,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         channelRef.current = null;
       }
     };
-  }, [revalidate]);
+  }, [endSession, revalidate]);
 
   // Visibility revalidation after 60s
   useEffect(() => {
@@ -268,23 +442,19 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     };
   }, [revalidate]);
 
-  const signIn = useCallback(async (input: LoginInput): Promise<void> => {
-    const res = await login(http, input);
-    generationRef.current += 1;
-    revalidateInFlightRef.current = null;
-    http.setCsrfToken(res.user.csrf_token);
-    lastVerifiedAtRef.current = Date.now();
-    meRef.current = res.user;
-    statusRef.current = 'authenticated';
-    setIsRevalidating(false);
-    setMe(res.user);
-    setEndReason(null);
-    setLogoutErrorCode(null);
-    setBootErrorCode(null);
-    setSignInSeq((n) => n + 1);
-    setStatus('authenticated');
-    postSessionEvent(channelRef.current, 'login');
-  }, []);
+  const signIn = useCallback(
+    async (input: LoginInput): Promise<void> => {
+      const res = await login(http, input);
+      const gen = generationRef.current + 1;
+      generationRef.current = gen;
+      revalidateInFlightRef.current = null;
+      await applyAuthenticatedSession(res.user, gen, {
+        bumpSignInSeq: true,
+        broadcast: 'login',
+      });
+    },
+    [applyAuthenticatedSession],
+  );
 
   const signOut = useCallback(async (): Promise<void> => {
     generationRef.current += 1;
@@ -303,37 +473,34 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       }
     }
 
-    generationRef.current += 1;
+    const gen = generationRef.current + 1;
+    generationRef.current = gen;
     revalidateInFlightRef.current = null;
-    setIsRevalidating(false);
-    http.setCsrfToken(null);
-    clearDemoActionOnSessionEnd();
-    queryClient.clear();
-    meRef.current = null;
-    statusRef.current = 'anonymous';
-    setMe(null);
-    setEndReason('logout');
-    setEndSeq((n) => n + 1);
-    setStatus('anonymous');
-    setIsLoggingOut(false);
-    postSessionEvent(channelRef.current, 'logout');
-  }, []);
+    await endSession('logout', gen, { broadcast: 'logout' });
+  }, [endSession]);
 
-  const replaceSession = useCallback((nextMe: MeDto): void => {
-    generationRef.current += 1;
-    revalidateInFlightRef.current = null;
-    http.setCsrfToken(nextMe.csrf_token);
-    lastVerifiedAtRef.current = Date.now();
-    meRef.current = nextMe;
-    statusRef.current = 'authenticated';
-    setIsRevalidating(false);
-    setMe(nextMe);
-    setEndReason(null);
-    setLogoutErrorCode(null);
-    setBootErrorCode(null);
-    setStatus('authenticated');
-    postSessionEvent(channelRef.current, 'switch');
-  }, []);
+  const replaceSession = useCallback(
+    (nextMe: MeDto): void => {
+      const gen = generationRef.current + 1;
+      generationRef.current = gen;
+      revalidateInFlightRef.current = null;
+      void applyAuthenticatedSession(nextMe, gen, { broadcast: 'switch' }).catch(() => {
+        if (mountedRef.current && generationRef.current === gen) {
+          setIsRevalidating(false);
+        }
+      });
+    },
+    [applyAuthenticatedSession],
+  );
+
+  const refreshSession = useCallback((): Promise<MeDto | null> => {
+    return revalidate({
+      maskContent: false,
+      endReasonOn401: 'expired',
+      fresh: true,
+      rethrowError: true,
+    });
+  }, [revalidate]);
 
   const clearLogoutError = useCallback(() => {
     setLogoutErrorCode(null);
@@ -358,6 +525,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       roles,
       endReason,
       endSeq,
+      scopeSeq,
       isLoggingOut,
       isRevalidating,
       logoutErrorCode,
@@ -367,6 +535,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       signIn,
       signOut,
       replaceSession,
+      refreshSession,
     }),
     [
       me,
@@ -374,6 +543,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       roles,
       endReason,
       endSeq,
+      scopeSeq,
       isLoggingOut,
       isRevalidating,
       logoutErrorCode,
@@ -383,6 +553,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       signIn,
       signOut,
       replaceSession,
+      refreshSession,
     ],
   );
 

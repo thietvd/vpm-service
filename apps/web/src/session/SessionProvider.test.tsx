@@ -1,12 +1,14 @@
 import { MantineProvider } from '@mantine/core';
-import { QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { login } from '@vpm/api-client';
+import type { MeDto } from '@vpm/shared';
 import { http as mswHttp, HttpResponse } from 'msw';
-import { StrictMode, useEffect } from 'react';
+import { StrictMode, useEffect, useState } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { http } from '../api/http';
+import i18n from '../i18n';
 import { DEMO_PASSWORD } from '../mock/db/accounts';
 import { server } from '../mock/node';
 import { queryClient } from '../queries/query-client';
@@ -785,5 +787,352 @@ describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
 
     view.unsubscribe();
     unsubscribe();
+  });
+});
+
+function makeBaseMe(overrides: Partial<MeDto> = {}): MeDto {
+  return {
+    id: 10,
+    username: 'scope.tester',
+    full_name: 'Scope Tester',
+    email: 'scope@example.com',
+    phone: null,
+    locale: 'vi',
+    must_change_password: false,
+    roles: ['COORD'],
+    permissions: ['customer.view', 'equipment.view'],
+    stations: { all: false, ids: [1, 2] },
+    team_id: null,
+    csrf_token: 'csrf-scope-1',
+    ...overrides,
+  };
+}
+
+describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and locale sync', () => {
+  afterEach(async () => {
+    await i18n.changeLanguage('vi');
+  });
+
+  it('cancels slow queries before clearing cache, increments scopeSeq, and remounts dialog when permissions, stations.all, stations.ids, must_change_password, or csrf_token change via refreshSession and replaceSession', async () => {
+    let currentMe = makeBaseMe();
+    server.use(mswHttp.get('*/api/v1/me', () => HttpResponse.json(currentMe)));
+
+    let sessionRef: ReturnType<typeof useSession> | null = null;
+    const abortedSignals: boolean[] = [];
+
+    function DialogAndQueryChild() {
+      const [dialogOpen, setDialogOpen] = useState(false);
+      const { data } = useQuery({
+        queryKey: ['org', 'listStations', 10],
+        queryFn: ({ signal }) =>
+          new Promise<string>((resolve, reject) => {
+            signal.addEventListener('abort', () => {
+              abortedSignals.push(true);
+              reject(new DOMException('Aborted', 'AbortError'));
+            });
+            // Keep slow query pending until aborted
+            void resolve;
+          }),
+      });
+      return (
+        <div>
+          <button type="button" onClick={() => setDialogOpen(true)}>
+            Open dialog
+          </button>
+          {dialogOpen && <div role="dialog">Temp dialog</div>}
+          <span data-testid="org-data">{data ?? 'none'}</span>
+        </div>
+      );
+    }
+
+    function Harness() {
+      const session = useSession();
+      useEffect(() => {
+        sessionRef = session;
+      }, [session]);
+      if (session.status !== 'authenticated' || session.isRevalidating) {
+        return <div data-testid="masked">loading</div>;
+      }
+      return (
+        <div key={session.scopeSeq} data-testid="scope-root">
+          <span data-testid="scope-seq">{session.scopeSeq}</span>
+          <DialogAndQueryChild />
+        </div>
+      );
+    }
+
+    render(
+      <StrictMode>
+        <MantineProvider theme={vpmTheme}>
+          <QueryClientProvider client={queryClient}>
+            <SessionProvider>
+              <Harness />
+            </SessionProvider>
+          </QueryClientProvider>
+        </MantineProvider>
+      </StrictMode>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('scope-seq').textContent).toBe('0'));
+
+    const callOrder: string[] = [];
+    const origCancel = queryClient.cancelQueries.bind(queryClient);
+    const origClear = queryClient.clear.bind(queryClient);
+    const cancelSpy = vi.spyOn(queryClient, 'cancelQueries').mockImplementation((...args) => {
+      callOrder.push('cancel');
+      return origCancel(...args);
+    });
+    const clearSpy = vi.spyOn(queryClient, 'clear').mockImplementation(() => {
+      callOrder.push('clear');
+      origClear();
+    });
+
+    const scopeChanges: Array<{ label: string; via: 'refresh' | 'replace'; next: MeDto }> = [
+      {
+        label: 'permissions change via refreshSession',
+        via: 'refresh',
+        next: makeBaseMe({ permissions: ['customer.view'] }),
+      },
+      {
+        label: 'stations.all change via refreshSession',
+        via: 'refresh',
+        next: makeBaseMe({ permissions: ['customer.view'], stations: { all: true, ids: [1, 2] } }),
+      },
+      {
+        label: 'stations.ids change via replaceSession',
+        via: 'replace',
+        next: makeBaseMe({ permissions: ['customer.view'], stations: { all: true, ids: [1, 3] } }),
+      },
+      {
+        label: 'must_change_password change via refreshSession',
+        via: 'refresh',
+        next: makeBaseMe({
+          permissions: ['customer.view'],
+          stations: { all: true, ids: [1, 3] },
+          must_change_password: true,
+        }),
+      },
+      {
+        label: 'csrf_token change (same id) via replaceSession',
+        via: 'replace',
+        next: makeBaseMe({
+          permissions: ['customer.view'],
+          stations: { all: true, ids: [1, 3] },
+          must_change_password: true,
+          csrf_token: 'csrf-scope-2',
+        }),
+      },
+    ];
+
+    let expectedSeq = 0;
+    for (const step of scopeChanges) {
+      // Seed org cache and open a dialog inside the protected tree
+      queryClient.setQueryData(['org', 'listUsers', 10], [{ id: 99 }]);
+      act(() => {
+        screen.getByRole('button', { name: 'Open dialog' }).click();
+      });
+      expect(screen.getByRole('dialog')).toBeTruthy();
+
+      callOrder.length = 0;
+      currentMe = step.next;
+
+      if (step.via === 'refresh') {
+        await act(async () => {
+          const applied = await sessionRef!.refreshSession();
+          expect(applied?.id).toBe(10);
+        });
+      } else {
+        act(() => {
+          sessionRef!.replaceSession(step.next);
+        });
+      }
+
+      expectedSeq += 1;
+      await waitFor(() => {
+        expect(screen.getByTestId('scope-seq').textContent).toBe(String(expectedSeq));
+      });
+      expect(callOrder[0], step.label).toBe('cancel');
+      expect(callOrder[1], step.label).toBe('clear');
+      expect(queryClient.getQueryData(['org', 'listUsers', 10]), step.label).toBeUndefined();
+      expect(screen.queryByRole('dialog'), step.label).toBeNull();
+    }
+
+    expect(abortedSignals.length).toBeGreaterThan(0);
+
+    // Reordering same permissions/stations or changing only locale/full_name MUST preserve scopeSeq, cache, and dialog
+    queryClient.setQueryData(['org', 'listUsers', 10], [{ id: 123 }]);
+    act(() => {
+      screen.getByRole('button', { name: 'Open dialog' }).click();
+    });
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    currentMe = makeBaseMe({
+      permissions: ['customer.view'],
+      stations: { all: true, ids: [3, 1] },
+      must_change_password: true,
+      csrf_token: 'csrf-scope-2',
+      locale: 'en',
+      full_name: 'Renamed Scope Tester',
+    });
+    await act(async () => {
+      const applied = await sessionRef!.refreshSession();
+      expect(applied?.locale).toBe('en');
+    });
+
+    expect(screen.getByTestId('scope-seq').textContent).toBe(String(expectedSeq));
+    expect(queryClient.getQueryData(['org', 'listUsers', 10])).toEqual([{ id: 123 }]);
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(i18n.language).toBe('en');
+
+    cancelSpy.mockRestore();
+    clearSpy.mockRestore();
+  });
+
+  it('refreshSession starts a fresh GET /me after write instead of reusing an older in-flight probe, and rejects on server/network error', async () => {
+    const initialMe = makeBaseMe({ permissions: ['customer.view'] });
+    const oldProbeGate = Promise.withResolvers<void>();
+    const oldProbeStarted = Promise.withResolvers<void>();
+    let meCalls = 0;
+
+    server.use(
+      mswHttp.get('*/api/v1/me', async () => {
+        meCalls += 1;
+        if (meCalls === 1) {
+          return HttpResponse.json(initialMe);
+        }
+        if (meCalls === 2) {
+          // Slow background visibilitychange probe returning stale permissions
+          oldProbeStarted.resolve();
+          await oldProbeGate.promise;
+          return HttpResponse.json(initialMe);
+        }
+        if (meCalls === 3) {
+          // Fresh GET /me started by refreshSession after a write
+          return HttpResponse.json(makeBaseMe({ permissions: ['customer.view', 'user.manage'] }));
+        }
+        return HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'Boom' }, { status: 500 });
+      }),
+    );
+
+    const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(5_000_000);
+    let sessionRef: ReturnType<typeof useSession> | null = null;
+    function Probe() {
+      const session = useSession();
+      useEffect(() => {
+        sessionRef = session;
+      }, [session]);
+      return <div data-testid="perms">{session.me?.permissions.join(',') ?? 'none'}</div>;
+    }
+
+    render(
+      <MantineProvider theme={vpmTheme}>
+        <QueryClientProvider client={queryClient}>
+          <SessionProvider>
+            <Probe />
+          </SessionProvider>
+        </QueryClientProvider>
+      </MantineProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('perms').textContent).toBe('customer.view'));
+
+    // Trigger a slow background probe via visibilitychange
+    dateNowSpy.mockReturnValue(5_065_000);
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await oldProbeStarted.promise;
+
+    // Call refreshSession() while old probe is still in flight -> must NOT reuse old probe
+    let refreshed: MeDto | null = null;
+    await act(async () => {
+      refreshed = await sessionRef!.refreshSession();
+    });
+    expect(refreshed).not.toBeNull();
+    expect(refreshed!.permissions).toEqual(['customer.view', 'user.manage']);
+    await waitFor(() =>
+      expect(screen.getByTestId('perms').textContent).toBe('customer.view,user.manage'),
+    );
+
+    // Release old stale probe -> must NOT overwrite fresh permissions!
+    oldProbeGate.resolve();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByTestId('perms').textContent).toBe('customer.view,user.manage');
+
+    // Server 500 on refreshSession rejects for the calling screen without wiping authenticated state
+    await expect(
+      act(async () => {
+        await sessionRef!.refreshSession();
+      }),
+    ).rejects.toMatchObject({ status: 500, code: 'INTERNAL_ERROR' });
+    expect(screen.getByTestId('perms').textContent).toBe('customer.view,user.manage');
+
+    dateNowSpy.mockRestore();
+  });
+
+  it('coalesces concurrent 403 FORBIDDEN refreshes, ignores 403 CSRF_INVALID and stale 403, and does not loop GET /me when still forbidden', async () => {
+    let meCalls = 0;
+    const meGate = Promise.withResolvers<void>();
+    const meStarted = Promise.withResolvers<void>();
+
+    server.use(
+      mswHttp.get('*/api/v1/me', async () => {
+        meCalls += 1;
+        if (meCalls === 1) {
+          return HttpResponse.json(makeBaseMe({ permissions: ['customer.view'] }));
+        }
+        meStarted.resolve();
+        await meGate.promise;
+        return HttpResponse.json(makeBaseMe({ permissions: ['customer.view'] }));
+      }),
+      mswHttp.get('*/api/v1/forbidden-a', () =>
+        HttpResponse.json({ code: 'FORBIDDEN', message: 'No' }, { status: 403 }),
+      ),
+      mswHttp.get('*/api/v1/forbidden-b', () =>
+        HttpResponse.json({ code: 'FORBIDDEN', message: 'No' }, { status: 403 }),
+      ),
+      mswHttp.post('*/api/v1/csrf-fail', () =>
+        HttpResponse.json({ code: 'CSRF_INVALID', message: 'Bad csrf' }, { status: 403 }),
+      ),
+    );
+
+    function Probe() {
+      const session = useSession();
+      return <div data-testid="user">{session.me?.username ?? 'none'}</div>;
+    }
+
+    render(
+      <MantineProvider theme={vpmTheme}>
+        <QueryClientProvider client={queryClient}>
+          <SessionProvider>
+            <Probe />
+          </SessionProvider>
+        </QueryClientProvider>
+      </MantineProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('user').textContent).toBe('scope.tester'));
+    expect(meCalls).toBe(1);
+
+    // 403 CSRF_INVALID must NOT trigger GET /me
+    await expect(http.request('POST', '/csrf-fail', { body: {} })).rejects.toMatchObject({
+      status: 403,
+      code: 'CSRF_INVALID',
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(meCalls).toBe(1);
+
+    // Two concurrent 403 FORBIDDEN requests trigger only ONE coalesced GET /me
+    const [resA, resB] = await Promise.allSettled([
+      http.request('GET', '/forbidden-a'),
+      http.request('GET', '/forbidden-b'),
+    ]);
+    expect(resA.status).toBe('rejected');
+    expect(resB.status).toBe('rejected');
+    await meStarted.promise;
+    meGate.resolve();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(meCalls).toBe(2);
   });
 });
