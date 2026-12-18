@@ -160,8 +160,9 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
         .get(`/api/v1/equipment/${createdId}/bios-password`)
         .set('Cookie', m3Writer.cookie);
       expect(res.status).toBe(200);
-      const biosBody = res.body as { bios_password?: unknown };
-      expect(biosBody.bios_password === BIOS_VALUE_NEW).toBe(true);
+      const biosBody = res.body as Record<string, unknown>;
+      expect(Object.keys(biosBody).join(',') === 'bios_password').toBe(true);
+      expect(biosBody['bios_password'] === BIOS_VALUE_NEW).toBe(true);
     });
     expectWriterVerificationSql(biosSql, { beforeSql: /from\s+"equipment"/i });
 
@@ -294,8 +295,10 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
               .set('Cookie', fresh.cookie),
         });
 
+        const errBody = res.body as Record<string, unknown>;
         expect(res.status).toBe(403);
-        expect(res.body).toMatchObject({ code: 'FORBIDDEN' });
+        expect(errBody['code'] === 'FORBIDDEN').toBe(true);
+        expect('bios_password' in errBody).toBe(false);
         expect(decryptSpy.mock.calls.length).toBe(0);
 
         const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
@@ -332,7 +335,10 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
               .set('Cookie', fresh.cookie),
         });
 
+        const errBody = res.body as Record<string, unknown>;
         expect(res.status).toBe(404);
+        expect(errBody['code'] === 'NOT_FOUND').toBe(true);
+        expect('bios_password' in errBody).toBe(false);
         expect(decryptSpy.mock.calls.length).toBe(0);
 
         const audits = await getAuditRowsAfter(testApp.db, auditBefore, {
@@ -534,15 +540,28 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
       let revokeDone = false;
       let writePromise: Promise<request.Response> | null = null;
       let revokePromise: Promise<request.Response> | null = null;
+      let revokerWaiterPromise: Promise<{ pid: number; observedAt: number } | null> | null = null;
 
       try {
-        writePromise = Promise.resolve(
-          request(server)
-            .put(`/api/v1/equipment/${eqId}/contacts`)
-            .set('Cookie', actorFresh.cookie)
-            .set('X-CSRF-Token', actorFresh.csrfToken)
-            .send({ contact_ids: [contactId] }),
-        );
+        writePromise = Promise.resolve()
+          .then(() =>
+            request(server)
+              .put(`/api/v1/equipment/${eqId}/contacts`)
+              .set('Cookie', actorFresh.cookie)
+              .set('X-CSRF-Token', actorFresh.csrfToken)
+              .send({ contact_ids: [contactId] }),
+          )
+          .then((res) => {
+            afterInsertPid.reject(
+              new Error(`Write finished before post-insert hook (HTTP ${res.status})`),
+            );
+            return res;
+          })
+          .catch((err: unknown) => {
+            afterInsertPid.reject(err);
+            throw err;
+          });
+        writePromise.catch(() => undefined);
 
         const writerPid = await awaitWithTimeout(
           afterInsertPid.promise,
@@ -550,32 +569,30 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
           'Writer reaching post-insert audit hook',
         );
 
-        revokePromise = Promise.resolve(
-          request(server)
-            .put(`/api/v1/users/${actor.id}`)
-            .set('Cookie', adminFresh.cookie)
-            .set('X-CSRF-Token', adminFresh.csrfToken)
-            .send({
-              full_name: actor.full_name,
-              email: null,
-              phone: null,
-              locale: 'vi',
-              role_codes: ['M3_WRITER_CUSTOM'],
-              station_ids: [hnStationId],
-              all_stations: false,
-              locked: true,
-            }),
-        ).then((res) => {
-          revokeDone = true;
-          return res;
-        });
+        revokePromise = Promise.resolve()
+          .then(() =>
+            request(server)
+              .put(`/api/v1/users/${actor.id}`)
+              .set('Cookie', adminFresh.cookie)
+              .set('X-CSRF-Token', adminFresh.csrfToken)
+              .send({
+                full_name: actor.full_name,
+                email: null,
+                phone: null,
+                locale: 'vi',
+                role_codes: ['M3_WRITER_CUSTOM'],
+                station_ids: [hnStationId],
+                all_stations: false,
+                locked: true,
+              }),
+          )
+          .finally(() => {
+            revokeDone = true;
+          });
+        revokePromise.catch(() => undefined);
 
-        const revokerWaiter = await waitForBlockedByPid(
-          testApp.db,
-          writerPid,
-          () => revokeDone,
-          4000,
-        );
+        revokerWaiterPromise = waitForBlockedByPid(testApp.db, writerPid, () => revokeDone, 4000);
+        const revokerWaiter = await revokerWaiterPromise;
 
         triggerRollback.resolve();
         const [writeRes, revokeRes] = await Promise.all([writePromise, revokePromise]);
@@ -586,9 +603,11 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
         expect(revokerWaiter).not.toBeNull();
         expect(writeRes.status).toBe(500);
       } finally {
+        revokeDone = true;
         triggerRollback.resolve();
         spy.mockRestore();
         await Promise.allSettled([
+          ...(revokerWaiterPromise ? [revokerWaiterPromise] : []),
           ...(writePromise ? [writePromise] : []),
           ...(revokePromise ? [revokePromise] : []),
         ]);

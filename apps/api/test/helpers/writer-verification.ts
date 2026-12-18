@@ -1,10 +1,10 @@
 import type { Server } from 'node:http';
-import type { Permission } from '@vpm/shared';
+import { API_ERROR_CODES, type Permission } from '@vpm/shared';
 import { and, asc, eq, gt, sql, type Logger } from 'drizzle-orm';
 import request from 'supertest';
 import { expect } from 'vitest';
 import type { Db } from '../../src/db/client.js';
-import { ADVISORY_LOCKS, extractRows } from '../../src/db/pg-utils.js';
+import { ADVISORY_LOCKS, extractRows, setTransactionLockTimeout } from '../../src/db/pg-utils.js';
 import {
   auditLog,
   rolePermissions,
@@ -14,6 +14,8 @@ import {
 import { extractSessionCookie } from './test-user.js';
 
 export const HAS_POSTGRES = Boolean(process.env['TEST_DATABASE_URL']);
+
+const ALLOWED_LOGIN_ERROR_CODES: ReadonlySet<string> = new Set<string>(API_ERROR_CODES);
 
 export interface FreshLoginSession {
   cookie: string;
@@ -240,7 +242,8 @@ export async function loginFresh(
   const res = await request(server).post('/api/v1/auth/login').send({ username, password });
   if (res.status !== 200) {
     const body = res.body as { code?: unknown } | null;
-    const errCode = typeof body?.code === 'string' ? body.code : 'UNKNOWN';
+    const rawCode = typeof body?.code === 'string' ? body.code : '';
+    const errCode = ALLOWED_LOGIN_ERROR_CODES.has(rawCode) ? rawCode : 'UNKNOWN';
     throw new Error(`Fresh login failed for ${username}: HTTP ${res.status} (${errCode})`);
   }
   const { cookiePair } = extractSessionCookie(res.headers['set-cookie']);
@@ -380,30 +383,36 @@ export async function runRevokeFirstRace<TRes>(opts: {
   const locked = Promise.withResolvers<number>();
   const releaseRevoker = Promise.withResolvers<void>();
 
-  const revokerTx = opts.db.transaction(async (tx) => {
-    let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const pid = await getBackendPid(tx);
-      await opts.holdAndMutate(tx);
-      locked.resolve(pid);
-      await Promise.race([
-        releaseRevoker.promise,
-        new Promise<void>((resolve) => {
-          fallbackTimer = setTimeout(resolve, fallbackHoldMs);
-        }),
-      ]);
-    } catch (err) {
+  const revokerTx = opts.db
+    .transaction(async (tx) => {
+      let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await setTransactionLockTimeout(tx, timeoutMs);
+        const pid = await getBackendPid(tx);
+        await opts.holdAndMutate(tx);
+        locked.resolve(pid);
+        await Promise.race([
+          releaseRevoker.promise,
+          new Promise<void>((resolve) => {
+            fallbackTimer = setTimeout(resolve, fallbackHoldMs);
+          }),
+        ]);
+      } finally {
+        if (fallbackTimer !== undefined) {
+          clearTimeout(fallbackTimer);
+        }
+      }
+    })
+    .catch((err: unknown) => {
       locked.reject(err);
       throw err;
-    } finally {
-      if (fallbackTimer !== undefined) {
-        clearTimeout(fallbackTimer);
-      }
-    }
-  });
+    });
+  // Avoid Node unhandledRejection if the caller exits via another path before finally settles.
+  revokerTx.catch(() => undefined);
 
   let reqDone = false;
   let reqPromise: Promise<TRes> | null = null;
+  let waiterPromise: Promise<ObservedWaiter | null> | null = null;
 
   try {
     const blockerPid = await awaitWithTimeout(
@@ -411,12 +420,15 @@ export async function runRevokeFirstRace<TRes>(opts: {
       timeoutMs,
       'Revoker tx acquiring lock',
     );
-    reqPromise = Promise.resolve(opts.sendRequest()).then((res) => {
-      reqDone = true;
-      return res;
-    });
+    reqPromise = Promise.resolve()
+      .then(() => opts.sendRequest())
+      .finally(() => {
+        reqDone = true;
+      });
+    reqPromise.catch(() => undefined);
 
-    const waiter = await waitForBlockedByPid(opts.db, blockerPid, () => reqDone, timeoutMs);
+    waiterPromise = waitForBlockedByPid(opts.db, blockerPid, () => reqDone, timeoutMs);
+    const waiter = await waiterPromise;
     releaseRevoker.resolve();
     await revokerTx;
     const res = await reqPromise;
@@ -429,14 +441,20 @@ export async function runRevokeFirstRace<TRes>(opts: {
 
     return { res, waiter };
   } finally {
+    reqDone = true;
     releaseRevoker.resolve();
-    await Promise.allSettled([revokerTx, ...(reqPromise ? [reqPromise] : [])]);
+    await Promise.allSettled([
+      revokerTx,
+      ...(waiterPromise ? [waiterPromise] : []),
+      ...(reqPromise ? [reqPromise] : []),
+    ]);
   }
 }
 
 /**
  * Order 2 ("bên ghi đi trước"):
- * - Holds a business row/advisory lock in `holdBusinessLock(tx)` (propagates early errors immediately).
+ * - Holds a business row/advisory lock in `holdBusinessLock(tx)` (bounded by `SET LOCAL lock_timeout`;
+ *   forwards any early/connection errors immediately to `businessLocked.reject`).
  * - Starts the writer HTTP request (`sendWrite()`) and proves via `pg_locks` that the writer
  *   is blocked on the business lock (after completing `verifyWriterInTx`).
  * - Starts the revocation HTTP request (`sendRevoke()`) without awaiting it, and proves via
@@ -465,32 +483,38 @@ export async function runWriterFirstRace<
   const businessLocked = Promise.withResolvers<number>();
   const releaseBusiness = Promise.withResolvers<void>();
 
-  const blockerTx = opts.db.transaction(async (tx) => {
-    let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const pid = await getBackendPid(tx);
-      await opts.holdBusinessLock(tx);
-      businessLocked.resolve(pid);
-      await Promise.race([
-        releaseBusiness.promise,
-        new Promise<void>((resolve) => {
-          fallbackTimer = setTimeout(resolve, fallbackHoldMs);
-        }),
-      ]);
-    } catch (err) {
+  const blockerTx = opts.db
+    .transaction(async (tx) => {
+      let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await setTransactionLockTimeout(tx, timeoutMs);
+        const pid = await getBackendPid(tx);
+        await opts.holdBusinessLock(tx);
+        businessLocked.resolve(pid);
+        await Promise.race([
+          releaseBusiness.promise,
+          new Promise<void>((resolve) => {
+            fallbackTimer = setTimeout(resolve, fallbackHoldMs);
+          }),
+        ]);
+      } finally {
+        if (fallbackTimer !== undefined) {
+          clearTimeout(fallbackTimer);
+        }
+      }
+    })
+    .catch((err: unknown) => {
       businessLocked.reject(err);
       throw err;
-    } finally {
-      if (fallbackTimer !== undefined) {
-        clearTimeout(fallbackTimer);
-      }
-    }
-  });
+    });
+  blockerTx.catch(() => undefined);
 
   let writeDone = false;
   let revokeDone = false;
   let writePromise: Promise<TWriteRes> | null = null;
   let revokePromise: Promise<TRevokeRes> | null = null;
+  let writerWaiterPromise: Promise<ObservedWaiter | null> | null = null;
+  let revokerWaiterPromise: Promise<ObservedWaiter | null> | null = null;
 
   try {
     const businessBlockerPid = await awaitWithTimeout(
@@ -499,17 +523,20 @@ export async function runWriterFirstRace<
       'Business blocker tx acquiring lock',
     );
 
-    writePromise = Promise.resolve(opts.sendWrite()).then((res) => {
-      writeDone = true;
-      return res;
-    });
+    writePromise = Promise.resolve()
+      .then(() => opts.sendWrite())
+      .finally(() => {
+        writeDone = true;
+      });
+    writePromise.catch(() => undefined);
 
-    const writerWaiter = await waitForBlockedByPid(
+    writerWaiterPromise = waitForBlockedByPid(
       opts.db,
       businessBlockerPid,
       () => writeDone,
       timeoutMs,
     );
+    const writerWaiter = await writerWaiterPromise;
     if (!writerWaiter) {
       releaseBusiness.resolve();
       const earlyWrite = await writePromise;
@@ -518,17 +545,20 @@ export async function runWriterFirstRace<
       );
     }
 
-    revokePromise = Promise.resolve(opts.sendRevoke()).then((res) => {
-      revokeDone = true;
-      return res;
-    });
+    revokePromise = Promise.resolve()
+      .then(() => opts.sendRevoke())
+      .finally(() => {
+        revokeDone = true;
+      });
+    revokePromise.catch(() => undefined);
 
-    const revokerWaiter = await waitForBlockedByPid(
+    revokerWaiterPromise = waitForBlockedByPid(
       opts.db,
       writerWaiter.pid,
       () => revokeDone,
       timeoutMs,
     );
+    const revokerWaiter = await revokerWaiterPromise;
 
     releaseBusiness.resolve();
     await blockerTx;
@@ -548,9 +578,13 @@ export async function runWriterFirstRace<
 
     return { writeRes, revokeRes, writerWaiter, revokerWaiter };
   } finally {
+    writeDone = true;
+    revokeDone = true;
     releaseBusiness.resolve();
     await Promise.allSettled([
       blockerTx,
+      ...(writerWaiterPromise ? [writerWaiterPromise] : []),
+      ...(revokerWaiterPromise ? [revokerWaiterPromise] : []),
       ...(writePromise ? [writePromise] : []),
       ...(revokePromise ? [revokePromise] : []),
     ]);
@@ -558,14 +592,20 @@ export async function runWriterFirstRace<
 }
 
 /**
- * Holds a row lock for up to `holdMs` while sending a request expected to time out with 429 LOCK_TIMEOUT.
- * Propagates early blocker errors immediately, releases in `finally`, and keeps `holdMs` as fallback timer.
+ * Holds a row lock while sending a request expected to time out with 429 LOCK_TIMEOUT.
+ * - Bounds the holder's own lock acquisition via `SET LOCAL lock_timeout`.
+ * - Forwards any early/connection transaction errors immediately to `lockAcquired.reject`.
+ * - Measures `holdAfterWaiterMs` starting FROM when the waiter is observed in `pg_locks`,
+ *   with a separate fallback timer (`waiterObserveTimeoutMs + 2000ms`) before observation.
+ * - Stops `pg_locks` polling immediately if the HTTP request fails early, and always releases
+ *   the holder lock and awaits all promises in `finally`.
  */
 export async function runLockTimeoutRace<TRes>(opts: {
   db: Db;
   holdLock: (tx: Db) => Promise<void>;
   sendRequest: () => PromiseLike<TRes>;
-  holdMs: number;
+  holdAfterWaiterMs: number;
+  waiterObserveTimeoutMs?: number;
   acquireTimeoutMs?: number;
 }): Promise<{
   waiter: ObservedWaiter | null;
@@ -574,34 +614,58 @@ export async function runLockTimeoutRace<TRes>(opts: {
   blockerReleasedAt: number;
 }> {
   const acquireTimeoutMs = opts.acquireTimeoutMs ?? 4000;
+  const waiterObserveTimeoutMs = opts.waiterObserveTimeoutMs ?? 5000;
+  const preWaiterFallbackMs = waiterObserveTimeoutMs + 2000;
   const lockAcquired = Promise.withResolvers<number>();
+  const waiterObserved = Promise.withResolvers<void>();
   const releaseBlocker = Promise.withResolvers<void>();
   let blockerReleasedAt = 0;
 
-  const blockerPromise = opts.db.transaction(async (tx) => {
-    let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const pid = await getBackendPid(tx);
-      await opts.holdLock(tx);
-      lockAcquired.resolve(pid);
-      await Promise.race([
-        releaseBlocker.promise,
-        new Promise<void>((resolve) => {
-          fallbackTimer = setTimeout(resolve, opts.holdMs);
-        }),
-      ]);
-      blockerReleasedAt = Date.now();
-    } catch (err) {
+  const blockerPromise = opts.db
+    .transaction(async (tx) => {
+      let preWaiterTimer: ReturnType<typeof setTimeout> | undefined;
+      let postWaiterTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await setTransactionLockTimeout(tx, acquireTimeoutMs);
+        const pid = await getBackendPid(tx);
+        await opts.holdLock(tx);
+        lockAcquired.resolve(pid);
+
+        const preOutcome = await Promise.race([
+          releaseBlocker.promise.then(() => 'released' as const),
+          waiterObserved.promise.then(() => 'observed' as const),
+          new Promise<'fallback'>((resolve) => {
+            preWaiterTimer = setTimeout(() => resolve('fallback'), preWaiterFallbackMs);
+          }),
+        ]);
+
+        if (preOutcome === 'observed') {
+          await Promise.race([
+            releaseBlocker.promise,
+            new Promise<void>((resolve) => {
+              postWaiterTimer = setTimeout(resolve, opts.holdAfterWaiterMs);
+            }),
+          ]);
+        }
+
+        blockerReleasedAt = Date.now();
+      } finally {
+        if (preWaiterTimer !== undefined) {
+          clearTimeout(preWaiterTimer);
+        }
+        if (postWaiterTimer !== undefined) {
+          clearTimeout(postWaiterTimer);
+        }
+      }
+    })
+    .catch((err: unknown) => {
       lockAcquired.reject(err);
       throw err;
-    } finally {
-      if (fallbackTimer !== undefined) {
-        clearTimeout(fallbackTimer);
-      }
-    }
-  });
+    });
+  blockerPromise.catch(() => undefined);
 
   let reqDone = false;
+  let waiterPromise: Promise<ObservedWaiter | null> | null = null;
   let reqPromise: Promise<{ res: TRes; responseAt: number }> | null = null;
 
   try {
@@ -610,26 +674,38 @@ export async function runLockTimeoutRace<TRes>(opts: {
       acquireTimeoutMs,
       'Lock-timeout blocker acquiring lock',
     );
-    const waiterPromise = waitForRowLockWaiter(
+    waiterPromise = waitForRowLockWaiter(
       opts.db,
       blockerPid,
       () => reqDone,
-      Math.max(acquireTimeoutMs, opts.holdMs),
-    );
-    reqPromise = Promise.resolve(opts.sendRequest()).then((res) => {
-      reqDone = true;
-      return { res, responseAt: Date.now() };
+      waiterObserveTimeoutMs,
+    ).then((observed) => {
+      if (observed !== null) {
+        waiterObserved.resolve();
+      }
+      return observed;
     });
+    reqPromise = Promise.resolve()
+      .then(() => opts.sendRequest())
+      .then((res) => ({ res, responseAt: Date.now() }))
+      .finally(() => {
+        reqDone = true;
+      });
 
     const [waiter, { res, responseAt }] = await Promise.all([waiterPromise, reqPromise]);
-    // Brief pause before releasing early so blockerReleasedAt > responseAt strictly when 429 fired before holdMs.
+    // Brief pause before releasing early so blockerReleasedAt > responseAt strictly when 429 fired before holdAfterWaiterMs.
     await new Promise<void>((resolve) => setTimeout(resolve, 25));
     releaseBlocker.resolve();
     await blockerPromise;
 
     return { waiter, res, responseAt, blockerReleasedAt };
   } finally {
+    reqDone = true;
     releaseBlocker.resolve();
-    await Promise.allSettled([blockerPromise, ...(reqPromise ? [reqPromise] : [])]);
+    await Promise.allSettled([
+      ...(waiterPromise ? [waiterPromise] : []),
+      ...(reqPromise ? [reqPromise] : []),
+      blockerPromise,
+    ]);
   }
 }

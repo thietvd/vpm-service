@@ -33,9 +33,11 @@ import {
   runWriterFirstRace,
 } from '../helpers/writer-verification.js';
 
-const BLOCKER_HOLD_MS = 2500;
+const BLOCKER_HOLD_AFTER_WAITER_MS = 2500;
 const MAX_WAIT_TIMEOUT_BUDGET_MS = 1500;
-const IMPORT_BLOCKER_HOLD_MS = 7000;
+const IMPORT_BLOCKER_HOLD_AFTER_WAITER_MS = 7000;
+const IMPORT_WAITER_OBSERVE_TIMEOUT_MS = 8000;
+const IMPORT_MIN_WAIT_TIMEOUT_MS = 4500;
 const IMPORT_MAX_WAIT_TIMEOUT_BUDGET_MS = 6500;
 
 describe(
@@ -522,7 +524,7 @@ describe(
 
           const { waiter, res, responseAt, blockerReleasedAt } = await runLockTimeoutRace({
             db: timeoutApp.db,
-            holdMs: BLOCKER_HOLD_MS,
+            holdAfterWaiterMs: BLOCKER_HOLD_AFTER_WAITER_MS,
             holdLock: async (tx) => {
               await tx.select().from(users).where(eq(users.id, timeoutAdmin.id)).for('update');
             },
@@ -571,7 +573,7 @@ describe(
           const custAuditBefore = await getMaxAuditId(timeoutApp.db);
           const custOutcome = await runLockTimeoutRace({
             db: timeoutApp.db,
-            holdMs: BLOCKER_HOLD_MS,
+            holdAfterWaiterMs: BLOCKER_HOLD_AFTER_WAITER_MS,
             holdLock: async (tx) => {
               await tx
                 .select()
@@ -633,7 +635,8 @@ describe(
           const eqAuditBefore = await getMaxAuditId(timeoutApp.db);
           const eqOutcome = await runLockTimeoutRace({
             db: timeoutApp.db,
-            holdMs: IMPORT_BLOCKER_HOLD_MS,
+            holdAfterWaiterMs: IMPORT_BLOCKER_HOLD_AFTER_WAITER_MS,
+            waiterObserveTimeoutMs: IMPORT_WAITER_OBSERVE_TIMEOUT_MS,
             holdLock: async (tx) => {
               await tx.select().from(equipment).where(eq(equipment.id, timeoutEqId)).for('update');
             },
@@ -654,9 +657,9 @@ describe(
             details: { reason: 'LOCK_TIMEOUT' },
           });
           expect(eqOutcome.responseAt).toBeLessThan(eqOutcome.blockerReleasedAt);
-          expect(eqOutcome.responseAt - eqOutcome.waiter!.observedAt).toBeLessThan(
-            IMPORT_MAX_WAIT_TIMEOUT_BUDGET_MS,
-          );
+          const importWaitedMs = eqOutcome.responseAt - eqOutcome.waiter!.observedAt;
+          expect(importWaitedMs).toBeGreaterThanOrEqual(IMPORT_MIN_WAIT_TIMEOUT_MS);
+          expect(importWaitedMs).toBeLessThan(IMPORT_MAX_WAIT_TIMEOUT_BUDGET_MS);
 
           const [eqAfter] = await timeoutApp.db
             .select()
