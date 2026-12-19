@@ -14,16 +14,19 @@ import { vpmTheme } from '../../theme/theme';
 import { AUDIT_ENTITY_OPTIONS, getAllowedAuditEntities } from './audit-entities';
 import { getDefaultAuditDateInputs } from './AuditLogPage';
 
+// Fixed timestamp: 2026-12-18T17:15:00.000Z === 2026-12-19 00:15:00 +07:00 (just past +07 midnight)
+const FIXED_NOW_UTC = new Date('2026-12-18T17:15:00.000Z');
+
 beforeAll(() => {
   server.listen({ onUnhandledFrame: 'error' });
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   server.resetHandlers();
   queryClient.clear();
   queryClient.getMutationCache().clear();
   http.setCsrfToken(null);
-  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   await i18n.changeLanguage('vi');
@@ -75,6 +78,14 @@ function renderAuditApp(initialEntry = '/nhat-ky') {
   );
 }
 
+function getLinkedErrorText(input: HTMLElement): string | null {
+  const errorId = input.getAttribute('aria-describedby');
+  if (!errorId) {
+    return null;
+  }
+  return document.getElementById(errorId)?.textContent ?? null;
+}
+
 describe('AD-05 helpers', () => {
   it('defines all 19 audit entities in exact order and filters auth by audit.view_auth', () => {
     expect(AUDIT_ENTITY_OPTIONS).toEqual([
@@ -104,8 +115,7 @@ describe('AD-05 helpers', () => {
   });
 
   it('computes 30-day inclusive default range in +07:00 across UTC midnight', () => {
-    // 2026-12-18T17:15:00Z is 2026-12-19 00:15:00 +07:00
-    const range = getDefaultAuditDateInputs(new Date('2026-12-18T17:15:00.000Z'));
+    const range = getDefaultAuditDateInputs(FIXED_NOW_UTC);
     expect(range).toEqual({
       from: '2026-11-20',
       to: '2026-12-19',
@@ -114,7 +124,9 @@ describe('AD-05 helpers', () => {
 });
 
 describe('AuditLogPage (AD-05)', () => {
-  it('loads default 30-day range, never calls /users under COORD, preserves order/total, and switches vi <-> en', async () => {
+  it('loads default 30-day range across +07 midnight, never calls /users under COORD, preserves order/total, and switches vi <-> en', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(FIXED_NOW_UTC);
     mockDesktop(true);
     const auditCalls: URL[] = [];
     let usersCalled = false;
@@ -170,14 +182,14 @@ describe('AuditLogPage (AD-05)', () => {
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Nhật ký thao tác' })).toBeTruthy();
     await waitFor(() => {
-      expect(auditCalls.length).toBeGreaterThanOrEqual(1);
+      expect(auditCalls.length).toBe(1);
     });
 
     const firstCall = auditCalls[0]!;
     expect(firstCall.searchParams.get('page')).toBe('1');
     expect(firstCall.searchParams.get('page_size')).toBe('50');
-    expect(firstCall.searchParams.get('from')).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-    expect(firstCall.searchParams.get('to')).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(firstCall.searchParams.get('from')).toBe('2026-11-20');
+    expect(firstCall.searchParams.get('to')).toBe('2026-12-19');
     expect(usersCalled).toBe(false);
 
     // Same timestamp preserves server order (502 before 501) and masked *** vs null —
@@ -196,86 +208,188 @@ describe('AuditLogPage (AD-05)', () => {
     expect(screen.getByLabelText('To date')).toBeTruthy();
   });
 
-  it('validates inverted range and >366 days client-side without sending GET, supports single boundary and 366 days, and shows 422 AUDIT_RANGE_INVALID under to', async () => {
-    mockDesktop(true);
-    const auditCalls: URL[] = [];
-    let force422 = false;
-
-    server.use(
-      mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
-      mswHttp.get('*/api/v1/me/preferences', () =>
-        HttpResponse.json({
-          screen_code: 'AD-05',
-          columns_json: null,
-          filters_json: null,
-        } satisfies UserPreferenceDto),
-      ),
-      mswHttp.get('*/api/v1/audit', ({ request }) => {
-        auditCalls.push(new URL(request.url));
-        if (force422) {
-          return HttpResponse.json(
-            {
-              code: 'AUDIT_RANGE_INVALID',
-              message: 'Date range invalid',
-              details: { field: 'to' },
-            },
-            { status: 422 },
-          );
-        }
-        return HttpResponse.json({ total: 0, items: [] } satisfies Page<AuditLogDto>);
-      }),
-    );
-
-    renderAuditApp('/nhat-ky');
-    await waitFor(() => {
-      expect(auditCalls.length).toBe(1);
-    });
-
-    const fromInput = screen.getByLabelText<HTMLInputElement>('Từ ngày');
-    const toInput = screen.getByLabelText<HTMLInputElement>('Đến ngày');
-
-    // 1. Inverted range: from > to -> client-side AUDIT_RANGE_INVALID under `to`, NO GET issued
-    fireEvent.change(fromInput, { target: { value: '2026-12-19' } });
-    fireEvent.change(toInput, { target: { value: '2026-12-01' } });
-    expect(await screen.findByText('Khoảng thời gian tra cứu nhật ký không hợp lệ.')).toBeTruthy();
-    expect(auditCalls.length).toBe(1);
-
-    // 2. 367 calendar days -> client-side AUDIT_RANGE_INVALID under `to`, NO GET issued
-    fireEvent.change(fromInput, { target: { value: '2025-12-18' } });
-    fireEvent.change(toInput, { target: { value: '2026-12-19' } });
-    expect(screen.getByText('Khoảng thời gian tra cứu nhật ký không hợp lệ.')).toBeTruthy();
-    expect(auditCalls.length).toBe(1);
-
-    // 3. Exactly 366 calendar days -> valid, GET issued
-    fireEvent.change(fromInput, { target: { value: '2025-12-19' } });
-    await waitFor(() => {
-      expect(auditCalls.length).toBe(2);
-    });
-    expect(auditCalls[1]!.searchParams.get('from')).toBe('2025-12-19');
-    expect(auditCalls[1]!.searchParams.get('to')).toBe('2026-12-19');
-
-    // 4. Clearing `to` sends single boundary (`from` only, no `to`)
-    fireEvent.change(toInput, { target: { value: '' } });
-    await waitFor(() => {
-      expect(auditCalls.length).toBe(3);
-    });
-    expect(auditCalls[2]!.searchParams.get('from')).toBe('2025-12-19');
-    expect(auditCalls[2]!.searchParams.has('to')).toBe(false);
-
-    // 5. Server 422 AUDIT_RANGE_INVALID placed under `to`
-    force422 = true;
-    fireEvent.change(toInput, { target: { value: '2026-01-10' } });
-    await waitFor(() => {
-      expect(toInput.getAttribute('aria-invalid')).toBe('true');
-      const errorId = toInput.getAttribute('aria-describedby');
-      expect(errorId).toBeTruthy();
-      expect(document.getElementById(errorId!)?.textContent).toBe(
-        'Khoảng thời gian tra cứu nhật ký không hợp lệ.',
+  describe('date range & listAuditQuerySchema validation with fixed +07 clock (Review #6 & #11)', () => {
+    function setupBaseHandlers(auditCalls: URL[], force422?: () => boolean) {
+      server.use(
+        mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
+        mswHttp.get('*/api/v1/me/preferences', () =>
+          HttpResponse.json({
+            screen_code: 'AD-05',
+            columns_json: null,
+            filters_json: null,
+          } satisfies UserPreferenceDto),
+        ),
+        mswHttp.get('*/api/v1/audit', ({ request }) => {
+          auditCalls.push(new URL(request.url));
+          if (force422?.()) {
+            return HttpResponse.json(
+              {
+                code: 'AUDIT_RANGE_INVALID',
+                message: 'Date range invalid',
+                details: { field: 'to' },
+              },
+              { status: 422 },
+            );
+          }
+          return HttpResponse.json({ total: 0, items: [] } satisfies Page<AuditLogDto>);
+        }),
       );
+    }
+
+    it('blocks inverted range (from > to) with error attached to `to` and zero extra GETs', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(FIXED_NOW_UTC);
+      mockDesktop(true);
+      const auditCalls: URL[] = [];
+      setupBaseHandlers(auditCalls);
+
+      renderAuditApp('/nhat-ky');
+      await waitFor(() => expect(auditCalls).toHaveLength(1));
+
+      const fromInput = screen.getByLabelText<HTMLInputElement>('Từ ngày');
+      const toInput = screen.getByLabelText<HTMLInputElement>('Đến ngày');
+
+      // Default `to` is 2026-12-19; changing `from` to 2026-12-20 is immediately inverted with zero intermediate GET
+      fireEvent.change(fromInput, { target: { value: '2026-12-20' } });
+
+      await waitFor(() => {
+        expect(toInput.getAttribute('aria-invalid')).toBe('true');
+        expect(getLinkedErrorText(toInput)).toBe('Khoảng thời gian tra cứu nhật ký không hợp lệ.');
+      });
+      expect(auditCalls).toHaveLength(1);
+    });
+
+    it('blocks 367 calendar days with error attached to `to` and zero extra GETs', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(FIXED_NOW_UTC);
+      mockDesktop(true);
+      const auditCalls: URL[] = [];
+      setupBaseHandlers(auditCalls);
+
+      renderAuditApp('/nhat-ky');
+      await waitFor(() => expect(auditCalls).toHaveLength(1));
+
+      const fromInput = screen.getByLabelText<HTMLInputElement>('Từ ngày');
+      const toInput = screen.getByLabelText<HTMLInputElement>('Đến ngày');
+
+      // Default `to` is 2026-12-19; 2025-12-18..2026-12-19 is 367 calendar days
+      fireEvent.change(fromInput, { target: { value: '2025-12-18' } });
+
+      await waitFor(() => {
+        expect(toInput.getAttribute('aria-invalid')).toBe('true');
+        expect(getLinkedErrorText(toInput)).toBe('Khoảng thời gian tra cứu nhật ký không hợp lệ.');
+      });
+      expect(auditCalls).toHaveLength(1);
+    });
+
+    it('allows exactly 366 calendar days and issues GET with exact from/to', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(FIXED_NOW_UTC);
+      mockDesktop(true);
+      const auditCalls: URL[] = [];
+      setupBaseHandlers(auditCalls);
+
+      renderAuditApp('/nhat-ky');
+      await waitFor(() => expect(auditCalls).toHaveLength(1));
+
+      const fromInput = screen.getByLabelText<HTMLInputElement>('Từ ngày');
+      const toInput = screen.getByLabelText<HTMLInputElement>('Đến ngày');
+
+      // 2025-12-19..2026-12-19 is 366 calendar days
+      fireEvent.change(fromInput, { target: { value: '2025-12-19' } });
+
+      await waitFor(() => expect(auditCalls).toHaveLength(2));
+      expect(toInput.getAttribute('aria-invalid')).not.toBe('true');
+      expect(auditCalls[1]!.searchParams.get('from')).toBe('2025-12-19');
+      expect(auditCalls[1]!.searchParams.get('to')).toBe('2026-12-19');
+    });
+
+    it('sends single boundary `from` when `to` is cleared, and single boundary `to` when `from` is cleared', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(FIXED_NOW_UTC);
+      mockDesktop(true);
+      const auditCalls: URL[] = [];
+      setupBaseHandlers(auditCalls);
+
+      renderAuditApp('/nhat-ky');
+      await waitFor(() => expect(auditCalls).toHaveLength(1));
+
+      const fromInput = screen.getByLabelText<HTMLInputElement>('Từ ngày');
+      const toInput = screen.getByLabelText<HTMLInputElement>('Đến ngày');
+
+      // Clear `to` -> sends `from` only
+      fireEvent.change(toInput, { target: { value: '' } });
+      await waitFor(() => expect(auditCalls).toHaveLength(2));
+      expect(auditCalls[1]!.searchParams.get('from')).toBe('2026-11-20');
+      expect(auditCalls[1]!.searchParams.has('to')).toBe(false);
+
+      // Restore `to` and clear `from` -> sends `to` only
+      fireEvent.change(toInput, { target: { value: '2026-12-19' } });
+      await waitFor(() => expect(auditCalls).toHaveLength(3));
+      fireEvent.change(fromInput, { target: { value: '' } });
+      await waitFor(() => expect(auditCalls).toHaveLength(4));
+      expect(auditCalls[3]!.searchParams.has('from')).toBe(false);
+      expect(auditCalls[3]!.searchParams.get('to')).toBe('2026-12-19');
+    });
+
+    it('places server 422 AUDIT_RANGE_INVALID under `to` input', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(FIXED_NOW_UTC);
+      mockDesktop(true);
+      const auditCalls: URL[] = [];
+      let should422 = false;
+      setupBaseHandlers(auditCalls, () => should422);
+
+      renderAuditApp('/nhat-ky');
+      await waitFor(() => expect(auditCalls).toHaveLength(1));
+
+      const toInput = screen.getByLabelText<HTMLInputElement>('Đến ngày');
+      should422 = true;
+      fireEvent.change(toInput, { target: { value: '2026-12-18' } });
+
+      await waitFor(() => {
+        expect(toInput.getAttribute('aria-invalid')).toBe('true');
+        expect(getLinkedErrorText(toInput)).toBe('Khoảng thời gian tra cứu nhật ký không hợp lệ.');
+      });
+    });
+
+    it('uses listAuditQuerySchema to normalize user_id="001" -> 1 and show error under user_id without GET on invalid values (Review #6)', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(FIXED_NOW_UTC);
+      mockDesktop(true);
+      const auditCalls: URL[] = [];
+      setupBaseHandlers(auditCalls);
+
+      renderAuditApp('/nhat-ky');
+      await waitFor(() => expect(auditCalls).toHaveLength(1));
+
+      const userIdInput = screen.getByLabelText<HTMLInputElement>('ID người thực hiện');
+
+      // "001" is normalized to 1 by listAuditQuerySchema (z.coerce.number().int().min(1))
+      fireEvent.change(userIdInput, { target: { value: '001' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Lọc' }));
+      await waitFor(() => expect(auditCalls).toHaveLength(2));
+      expect(auditCalls[1]!.searchParams.get('user_id')).toBe('1');
+      expect(userIdInput.getAttribute('aria-invalid')).not.toBe('true');
+
+      // Invalid values ("0", "abc", "2147483648") -> error under user_id, NO GET sent
+      for (const bad of ['0', 'abc', '2147483648']) {
+        fireEvent.change(userIdInput, { target: { value: bad } });
+        fireEvent.click(screen.getByRole('button', { name: 'Lọc' }));
+        await waitFor(() => {
+          expect(userIdInput.getAttribute('aria-invalid')).toBe('true');
+          expect(getLinkedErrorText(userIdInput)).toBe(
+            'ID người thực hiện phải là số nguyên dương.',
+          );
+        });
+        expect(auditCalls).toHaveLength(2);
+      }
     });
   });
 
   it('drops saved entity="auth" when lacking audit.view_auth, and blocks route for user without audit.view', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(FIXED_NOW_UTC);
     mockDesktop(true);
     const auditCalls: URL[] = [];
 
@@ -314,18 +428,95 @@ describe('AuditLogPage (AD-05)', () => {
     expect(auditCalls.length).toBe(0);
   });
 
-  it('prioritizes current user filter over saved preference arriving late and resets page to 1 when filter changes', async () => {
+  it('treats page navigation on cached remount as user interaction so late GET preference cannot overwrite active entity or page (Review #5)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(FIXED_NOW_UTC);
     mockDesktop(true);
     const prefGate = Promise.withResolvers<Response>();
     const auditCalls: URL[] = [];
+
+    // Seed audit cache for page 1 so returning to AD-05 immediately renders table + pagination even while GET preference is in flight
+    const cachedPage1: Page<AuditLogDto> = {
+      total: 120,
+      items: [
+        {
+          id: 10,
+          entity: 'customer',
+          entity_id: '5',
+          field: 'name',
+          old_value: 'A',
+          new_value: 'B',
+          user_id: 1,
+          at: '2026-12-19T08:00:00+07:00',
+          source: 'WEB',
+        },
+      ],
+    };
+    queryClient.setQueryData(
+      ['audit', 'listAudit', 50, { page: 1, page_size: 50, from: '2026-11-20', to: '2026-12-19' }],
+      cachedPage1,
+    );
 
     server.use(
       mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
       mswHttp.get('*/api/v1/me/preferences', () => prefGate.promise),
       mswHttp.get('*/api/v1/audit', ({ request }) => {
         auditCalls.push(new URL(request.url));
+        return HttpResponse.json(cachedPage1);
+      }),
+    );
+
+    renderAuditApp('/nhat-ky');
+    await screen.findByRole('heading', { level: 1, name: 'Nhật ký thao tác' });
+
+    // User immediately clicks Page 2 BEFORE GET /me/preferences resolves
+    fireEvent.click(await screen.findByRole('button', { name: 'Trang 2' }));
+    await waitFor(() => {
+      expect(auditCalls.some((u) => u.searchParams.get('page') === '2')).toBe(true);
+    });
+
+    // Late GET /me/preferences resolves with entity='station' -> MUST NOT overwrite entity or reset page 2!
+    prefGate.resolve(
+      HttpResponse.json({
+        screen_code: 'AD-05',
+        columns_json: null,
+        filters_json: { entity: 'station' },
+      } satisfies UserPreferenceDto),
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const lastCall = auditCalls.at(-1)!;
+    expect(lastCall.searchParams.get('page')).toBe('2');
+    expect(lastCall.searchParams.has('entity')).toBe(false);
+    expect(screen.getByRole<HTMLInputElement>('combobox', { name: 'Thực thể' }).value).toBe('');
+  });
+
+  it('clamps out-of-range page down to last valid page when total shrinks, and exposes onClear in EmptyState (Review #13)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(FIXED_NOW_UTC);
+    mockDesktop(true);
+    let totalCount = 120;
+    const auditCalls: URL[] = [];
+
+    server.use(
+      mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
+      mswHttp.get('*/api/v1/me/preferences', () =>
+        HttpResponse.json({
+          screen_code: 'AD-05',
+          columns_json: null,
+          filters_json: null,
+        } satisfies UserPreferenceDto),
+      ),
+      mswHttp.get('*/api/v1/audit', ({ request }) => {
+        const url = new URL(request.url);
+        auditCalls.push(url);
+        if (url.searchParams.get('entity_id') === 'missing') {
+          return HttpResponse.json({ total: 0, items: [] } satisfies Page<AuditLogDto>);
+        }
         return HttpResponse.json({
-          total: 120,
+          total: totalCount,
           items: [
             {
               id: 1,
@@ -344,42 +535,22 @@ describe('AuditLogPage (AD-05)', () => {
     );
 
     renderAuditApp('/nhat-ky');
-    await screen.findByRole('heading', { level: 1, name: 'Nhật ký thao tác' });
+    await screen.findByRole('button', { name: 'Trang 3' });
 
-    // User sets entity_id filter BEFORE GET /me/preferences resolves
-    const entityIdInput = screen.getByLabelText<HTMLInputElement>('Mã đối tượng');
-    fireEvent.change(entityIdInput, { target: { value: ' 42 ' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Lọc' }));
-
-    await waitFor(() => {
-      expect(auditCalls.length).toBe(1);
-    });
-    expect(auditCalls[0]!.searchParams.get('entity_id')).toBe('42');
-
-    // Now late preference arrives with entity: 'station' -> must NOT overwrite user's active filter!
-    prefGate.resolve(
-      HttpResponse.json({
-        screen_code: 'AD-05',
-        columns_json: null,
-        filters_json: { entity: 'station' },
-      } satisfies UserPreferenceDto),
-    );
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(auditCalls.every((u) => !u.searchParams.has('entity'))).toBe(true);
-
-    // Go to page 2, then change filter -> resets back to page 1
-    fireEvent.click(await screen.findByRole('button', { name: 'Trang 2' }));
-    await waitFor(() => {
-      expect(auditCalls.at(-1)?.searchParams.get('page')).toBe('2');
-    });
-
-    fireEvent.change(entityIdInput, { target: { value: '99' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Lọc' }));
+    // Move to page 3, where server now returns total=10 (only 1 valid page) -> page clamps to 1
+    totalCount = 10;
+    fireEvent.click(screen.getByRole('button', { name: 'Trang 3' }));
     await waitFor(() => {
       expect(auditCalls.at(-1)?.searchParams.get('page')).toBe('1');
-      expect(auditCalls.at(-1)?.searchParams.get('entity_id')).toBe('99');
     });
+
+    // Empty result exposes clearFilters button inside EmptyState
+    fireEvent.change(screen.getByLabelText('Mã đối tượng'), { target: { value: 'missing' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Lọc' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('audit-table-total').textContent).toBe('Tổng 0 bản ghi');
+    });
+    const clearButtons = screen.getAllByRole('button', { name: 'Xóa bộ lọc' });
+    expect(clearButtons.length).toBeGreaterThanOrEqual(2);
   });
 });

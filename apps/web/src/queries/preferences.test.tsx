@@ -12,6 +12,7 @@ import { SessionProvider } from '../session/SessionProvider';
 import { useSession } from '../session/useSession';
 import { vpmTheme } from '../theme/theme';
 import {
+  PreferencesNotReadyError,
   sanitizePreferenceFilters,
   useListPreferences,
   useListView,
@@ -113,20 +114,19 @@ describe('Q5 whitelist filter sanitizer', () => {
 describe('useListPreferences', () => {
   it('MANDATORY Q5 RED-PROOF: saving { entity: "user", q: "mau" } sends PUT filters_json with strictly { entity: "user" }', async () => {
     const putBodies: Array<Record<string, unknown>> = [];
+    let stored: UserPreferenceDto = {
+      screen_code: 'AD-05',
+      columns_json: null,
+      filters_json: null,
+    };
 
     server.use(
       mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
-      mswHttp.get('*/api/v1/me/preferences', ({ request }) => {
-        const code = new URL(request.url).searchParams.get('screen_code') ?? 'AD-05';
-        return HttpResponse.json({
-          screen_code: code,
-          columns_json: null,
-          filters_json: null,
-        } satisfies UserPreferenceDto);
-      }),
+      mswHttp.get('*/api/v1/me/preferences', () => HttpResponse.json(stored)),
       mswHttp.put('*/api/v1/me/preferences', async ({ request }) => {
         const body = (await request.json()) as Record<string, unknown>;
         putBodies.push(body);
+        stored = body as unknown as UserPreferenceDto;
         return HttpResponse.json(body);
       }),
     );
@@ -168,19 +168,19 @@ describe('useListPreferences', () => {
 
   it('drops entity="auth" on read and save when audit.view_auth is absent, and allows it when present', async () => {
     const putBodies: Array<Record<string, unknown>> = [];
+    let stored: UserPreferenceDto = {
+      screen_code: 'AD-05',
+      columns_json: ['at', 'entity'],
+      filters_json: { entity: 'auth' },
+    };
 
     server.use(
       mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe({ permissions: ['audit.view'] }))),
-      mswHttp.get('*/api/v1/me/preferences', () =>
-        HttpResponse.json({
-          screen_code: 'AD-05',
-          columns_json: ['at', 'entity'],
-          filters_json: { entity: 'auth' },
-        } satisfies UserPreferenceDto),
-      ),
+      mswHttp.get('*/api/v1/me/preferences', () => HttpResponse.json(stored)),
       mswHttp.put('*/api/v1/me/preferences', async ({ request }) => {
         const body = (await request.json()) as Record<string, unknown>;
         putBodies.push(body);
+        stored = body as unknown as UserPreferenceDto;
         return HttpResponse.json(body);
       }),
     );
@@ -213,17 +213,15 @@ describe('useListPreferences', () => {
     view.unmount();
     queryClient.clear();
     putBodies.length = 0;
+    stored = {
+      screen_code: 'AD-05',
+      columns_json: ['at', 'entity'],
+      filters_json: { entity: 'auth' },
+    };
 
     server.use(
       mswHttp.get('*/api/v1/me', () =>
         HttpResponse.json(makeMe({ permissions: ['audit.view', 'audit.view_auth'] })),
-      ),
-      mswHttp.get('*/api/v1/me/preferences', () =>
-        HttpResponse.json({
-          screen_code: 'AD-05',
-          columns_json: ['at', 'entity'],
-          filters_json: { entity: 'auth' },
-        } satisfies UserPreferenceDto),
       ),
     );
 
@@ -236,6 +234,104 @@ describe('useListPreferences', () => {
       await latestState!.save(['at', 'entity'], { entity: 'auth' });
     });
     expect(putBodies[0]?.['filters_json']).toEqual({ entity: 'auth' });
+  });
+
+  it('blocks writes, hides saved filters, and reports isPending=true while sourcesReady=false (Review #1)', async () => {
+    const putBodies: Array<Record<string, unknown>> = [];
+    let stored: UserPreferenceDto = {
+      screen_code: 'AD-01',
+      columns_json: ['users.username', 'roles.code'],
+      filters_json: { role: 'ADMIN', locked: false },
+    };
+
+    server.use(
+      mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
+      mswHttp.get('*/api/v1/me/preferences', () => HttpResponse.json(stored)),
+      mswHttp.put('*/api/v1/me/preferences', async ({ request }) => {
+        const body = (await request.json()) as UserPreferenceDto;
+        putBodies.push(body as unknown as Record<string, unknown>);
+        stored = body;
+        return HttpResponse.json(stored);
+      }),
+    );
+
+    const ALL_COLS = ['users.username', 'users.full_name', 'roles.code', 'roles.name'] as const;
+    let rolesState: ListPreferenceState | null = null;
+    let usersState: ListPreferenceState | null = null;
+
+    function Ad01Harness({ rolesLoaded }: { rolesLoaded: boolean }) {
+      const allowedFilters = {
+        locked: 'boolean' as const,
+        role: rolesLoaded ? (['ADMIN', 'COORD'] as const) : ([] as const),
+      };
+      usersState = useListPreferences({
+        screenCode: 'AD-01',
+        tableKey: 'users',
+        allowedColumns: ALL_COLS,
+        allowedFilters,
+        sourcesReady: rolesLoaded,
+      });
+      rolesState = useListPreferences({
+        screenCode: 'AD-01',
+        tableKey: 'roles',
+        allowedColumns: ALL_COLS,
+        allowedFilters,
+        sourcesReady: rolesLoaded,
+      });
+      return (
+        <div>
+          <span data-testid="users-pending">{String(usersState.isPending)}</span>
+          <span data-testid="users-filters">{JSON.stringify(usersState.filters)}</span>
+          <span data-testid="roles-pending">{String(rolesState.isPending)}</span>
+        </div>
+      );
+    }
+
+    const view = renderWithSession(<Ad01Harness rolesLoaded={false} />);
+
+    // Wait until GET /me/preferences has actually settled into cache
+    await waitFor(() => {
+      expect(queryClient.getQueryData(['preferences', 'getPreference', 10, 'AD-01'])).toEqual(
+        stored,
+      );
+    });
+
+    // While sourcesReady=false: isPending is true, saved filters are NOT applied, and save/reset reject with PreferencesNotReadyError without sending PUT
+    expect(screen.getByTestId('users-pending').textContent).toBe('true');
+    expect(screen.getByTestId('roles-pending').textContent).toBe('true');
+    expect(screen.getByTestId('users-filters').textContent).toBe('{}');
+
+    await expect(rolesState!.save(['name'], {})).rejects.toBeInstanceOf(PreferencesNotReadyError);
+    await expect(rolesState!.reset()).rejects.toBeInstanceOf(PreferencesNotReadyError);
+    expect(putBodies).toHaveLength(0);
+
+    // Once role catalog loads (sourcesReady=true): filters appear and roles.save preserves users' role filter
+    view.rerender(
+      <MantineProvider theme={vpmTheme}>
+        <QueryClientProvider client={queryClient}>
+          <SessionProvider>
+            <Ad01Harness rolesLoaded={true} />
+          </SessionProvider>
+        </QueryClientProvider>
+      </MantineProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('users-pending').textContent).toBe('false');
+      expect(screen.getByTestId('users-filters').textContent).toBe(
+        '{"locked":false,"role":"ADMIN"}',
+      );
+    });
+
+    await act(async () => {
+      await rolesState!.save(['name'], {});
+    });
+    expect(putBodies).toHaveLength(1);
+    expect(putBodies[0]).toEqual({
+      screen_code: 'AD-01',
+      columns_json: ['users.username', 'roles.name'],
+      filters_json: { locked: false, role: 'ADMIN' },
+    });
   });
 
   it('merges two tables on the same screen (users/roles), preserves other table on reset, and drops revoked tab columns without resurrecting them', async () => {
@@ -301,6 +397,9 @@ describe('useListPreferences', () => {
     await act(async () => {
       await usersState!.save(['username'], { locked: false, role: 'ADMIN' });
     });
+    await waitFor(() => {
+      expect(screen.getByTestId('ready').textContent).toBe('ready');
+    });
     expect(putBodies.at(-1)).toEqual({
       screen_code: 'AD-01',
       columns_json: ['users.username'],
@@ -311,6 +410,9 @@ describe('useListPreferences', () => {
     await act(async () => {
       await rolesState!.save(['code'], {});
     });
+    await waitFor(() => {
+      expect(screen.getByTestId('ready').textContent).toBe('ready');
+    });
     expect(putBodies.at(-1)).toEqual({
       screen_code: 'AD-01',
       columns_json: ['users.username', 'roles.code'],
@@ -320,6 +422,9 @@ describe('useListPreferences', () => {
     // 3. Reset roles table: removes roles.* so roles resets to all columns, keeps users.username AND users' filters
     await act(async () => {
       await rolesState!.reset();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('ready').textContent).toBe('ready');
     });
     expect(putBodies.at(-1)).toEqual({
       screen_code: 'AD-01',
@@ -333,8 +438,14 @@ describe('useListPreferences', () => {
     await act(async () => {
       await rolesState!.save(['code'], {});
     });
+    await waitFor(() => {
+      expect(screen.getByTestId('ready').textContent).toBe('ready');
+    });
     await act(async () => {
       await usersState!.reset();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('ready').textContent).toBe('ready');
     });
     expect(putBodies.at(-1)).toEqual({
       screen_code: 'AD-01',
@@ -363,10 +474,15 @@ describe('useListPreferences', () => {
     });
   });
 
-  it('blocks writes while GET preference is pending or errored, and locks concurrent saves to a single PUT', async () => {
+  it('rejects with PreferencesNotReadyError while GET is pending/errored or while another save is in flight (Review #2)', async () => {
     const getGate = Promise.withResolvers<Response>();
     const putGate = Promise.withResolvers<Response>();
     let putCount = 0;
+    let stored: UserPreferenceDto = {
+      screen_code: 'AD-05',
+      columns_json: null,
+      filters_json: null,
+    };
 
     server.use(
       mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
@@ -387,7 +503,7 @@ describe('useListPreferences', () => {
       captured = state;
       return (
         <div data-testid="state">
-          {state.isPending ? 'pending' : state.error ? 'error' : state.isSaving ? 'saving' : 'idle'}
+          {state.isSaving ? 'saving' : state.isPending ? 'pending' : state.error ? 'error' : 'idle'}
         </div>
       );
     }
@@ -395,38 +511,31 @@ describe('useListPreferences', () => {
     renderWithSession(<Harness />);
     await waitFor(() => {
       expect(captured).not.toBeNull();
+      expect(screen.getByTestId('state').textContent).toBe('pending');
     });
 
-    // While GET is still pending: save & reset must not fire PUT
-    await act(async () => {
-      await captured!.save(['at'], { entity: 'user' });
-      await captured!.reset();
-    });
+    // While GET is pending: save & reset MUST reject with PreferencesNotReadyError, 0 PUTs
+    await expect(captured!.save(['at'], { entity: 'user' })).rejects.toBeInstanceOf(
+      PreferencesNotReadyError,
+    );
+    await expect(captured!.reset()).rejects.toBeInstanceOf(PreferencesNotReadyError);
     expect(putCount).toBe(0);
 
-    // Fail GET with 500: error state must also block writes
+    // Fail GET with 500: error state MUST also reject with PreferencesNotReadyError
     getGate.resolve(
       HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'boom' }, { status: 500 }),
     );
     await waitFor(() => {
       expect(screen.getByTestId('state').textContent).toBe('error');
     });
-    await act(async () => {
-      await captured!.save(['at'], { entity: 'user' });
-      await captured!.reset();
-    });
+    await expect(captured!.save(['at'], { entity: 'user' })).rejects.toBeInstanceOf(
+      PreferencesNotReadyError,
+    );
+    await expect(captured!.reset()).rejects.toBeInstanceOf(PreferencesNotReadyError);
     expect(putCount).toBe(0);
 
     // Retry and succeed GET
-    server.use(
-      mswHttp.get('*/api/v1/me/preferences', () =>
-        HttpResponse.json({
-          screen_code: 'AD-05',
-          columns_json: null,
-          filters_json: null,
-        } satisfies UserPreferenceDto),
-      ),
-    );
+    server.use(mswHttp.get('*/api/v1/me/preferences', () => HttpResponse.json(stored)));
     act(() => {
       captured!.retry();
     });
@@ -434,31 +543,221 @@ describe('useListPreferences', () => {
       expect(screen.getByTestId('state').textContent).toBe('idle');
     });
 
-    // Double-invoke save concurrently: must only send ONE PUT
-    let p1: Promise<void>;
-    let p2: Promise<void>;
+    // Double-invoke save concurrently: 1st issues PUT, 2nd rejects with PreferencesNotReadyError without a 2nd PUT
+    let firstPromise: Promise<void>;
+    let secondError: unknown = null;
     act(() => {
-      p1 = captured!.save(['at'], { entity: 'user' });
-      p2 = captured!.save(['at', 'entity'], { entity: 'user' });
+      firstPromise = captured!.save(['at'], { entity: 'user' });
+      void captured!.save(['at', 'entity'], { entity: 'user' }).catch((err: unknown) => {
+        secondError = err;
+      });
     });
 
     await waitFor(() => {
       expect(screen.getByTestId('state').textContent).toBe('saving');
+      expect(secondError).toBeInstanceOf(PreferencesNotReadyError);
     });
     expect(putCount).toBe(1);
 
-    putGate.resolve(
+    stored = {
+      screen_code: 'AD-05',
+      columns_json: ['at'],
+      filters_json: { entity: 'user' },
+    };
+    putGate.resolve(HttpResponse.json(stored));
+    await act(async () => {
+      await firstPromise!;
+    });
+    expect(putCount).toBe(1);
+    await waitFor(() => {
+      expect(screen.getByTestId('state').textContent).toBe('idle');
+    });
+  });
+
+  it('cancels competing slow GET before writing PUT DTO, invalidates ["preferences","getPreference"] + ["audit"], and preserves ["preferences","view"] (Review #3)', async () => {
+    const putGate = Promise.withResolvers<Response>();
+    const putStarted = Promise.withResolvers<void>();
+    const slowGetGate = Promise.withResolvers<Response>();
+    const slowGetStarted = Promise.withResolvers<void>();
+    let getCalls = 0;
+    let slowGetAborted = false;
+
+    const initialDto: UserPreferenceDto = {
+      screen_code: 'AD-05',
+      columns_json: ['at', 'entity'],
+      filters_json: {},
+    };
+    const savedDto: UserPreferenceDto = {
+      screen_code: 'AD-05',
+      columns_json: ['at'],
+      filters_json: { entity: 'user' },
+    };
+
+    server.use(
+      mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
+      mswHttp.get('*/api/v1/me/preferences', ({ request }) => {
+        getCalls += 1;
+        if (getCalls === 1) {
+          return HttpResponse.json(initialDto);
+        }
+        if (getCalls === 2) {
+          slowGetStarted.resolve();
+          request.signal.addEventListener('abort', () => {
+            slowGetAborted = true;
+          });
+          return slowGetGate.promise;
+        }
+        return HttpResponse.json(savedDto);
+      }),
+      mswHttp.put('*/api/v1/me/preferences', () => {
+        putStarted.resolve();
+        return putGate.promise;
+      }),
+    );
+
+    let captured: ListPreferenceState | null = null;
+    function Harness() {
+      const state = useListPreferences({
+        screenCode: 'AD-05',
+        allowedColumns: ['at', 'entity'],
+        allowedFilters: { entity: ['user'] },
+      });
+      captured = state;
+      return <div data-testid="ready">{state.isPending ? 'pending' : 'ready'}</div>;
+    }
+
+    renderWithSession(<Harness />);
+    await waitFor(() => {
+      expect(screen.getByTestId('ready').textContent).toBe('ready');
+    });
+
+    // Seed a view cache entry and an audit entry to verify invalidation boundaries
+    const viewKey = ['preferences', 'view', 10, 0, 'CU-01', 'hist-1'] as const;
+    queryClient.setQueryDefaults(['preferences', 'view'], { gcTime: Infinity });
+    queryClient.setQueryData(viewKey, { page: 3, q: 'kept' });
+    queryClient.setQueryData(['audit', 'listAudit', 10, null], { total: 0, items: [] });
+
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    // Start PUT, wait until PUT is in-flight, then trigger a competing slow GET
+    const savePromise = captured!.save(['at'], { entity: 'user' });
+    await putStarted.promise;
+
+    const refetchPromise = queryClient.refetchQueries({
+      queryKey: ['preferences', 'getPreference', 10, 'AD-05'],
+    });
+    await slowGetStarted.promise;
+
+    // Resolve PUT -> must cancel slow GET, write savedDto, invalidate ['preferences','getPreference'] and ['audit']
+    putGate.resolve(HttpResponse.json(savedDto));
+    await act(async () => {
+      await savePromise;
+    });
+
+    expect(slowGetAborted).toBe(true);
+
+    // Resolve stale slow GET late with old data -> cache MUST stay savedDto
+    slowGetGate.resolve(HttpResponse.json(initialDto));
+    await act(async () => {
+      await refetchPromise.catch(() => undefined);
+    });
+
+    expect(queryClient.getQueryData(['preferences', 'getPreference', 10, 'AD-05'])).toEqual(
+      savedDto,
+    );
+
+    const invalidatedKeys = invalidateSpy.mock.calls.map((args) => args[0]?.queryKey);
+    expect(invalidatedKeys).toContainEqual(['audit']);
+    expect(invalidatedKeys).toContainEqual(['preferences', 'getPreference']);
+    expect(invalidatedKeys).not.toContainEqual(['preferences']);
+    expect(queryClient.getQueryData(viewKey)).toEqual({ page: 3, q: 'kept' });
+  });
+
+  it('rejects stale save callback captured before scopeSeq change AND ignores late PUT finishing after scope change (Review #4 & #12)', async () => {
+    let currentMe = makeMe({ id: 10, stations: { all: false, ids: [1] } });
+    let putCount = 0;
+    const latePutGate = Promise.withResolvers<Response>();
+    const latePutStarted = Promise.withResolvers<void>();
+
+    server.use(
+      mswHttp.get('*/api/v1/me', () => HttpResponse.json(currentMe)),
+      mswHttp.get('*/api/v1/me/preferences', () =>
+        HttpResponse.json({
+          screen_code: 'AD-05',
+          columns_json: ['at', 'entity'],
+          filters_json: {},
+        } satisfies UserPreferenceDto),
+      ),
+      mswHttp.put('*/api/v1/me/preferences', () => {
+        putCount += 1;
+        latePutStarted.resolve();
+        return latePutGate.promise;
+      }),
+    );
+
+    let capturedState: ListPreferenceState | null = null;
+    let triggerRefresh: (() => Promise<MeDto | null>) | null = null;
+
+    function Harness() {
+      const { refreshSession, scopeSeq } = useSession();
+      triggerRefresh = refreshSession;
+      const state = useListPreferences({
+        screenCode: 'AD-05',
+        allowedColumns: ['at', 'entity'],
+        allowedFilters: { entity: ['user'] },
+      });
+      capturedState = state;
+      return (
+        <div>
+          <span data-testid="scope">{scopeSeq}</span>
+          <span data-testid="ready">{state.isPending ? 'pending' : 'ready'}</span>
+        </div>
+      );
+    }
+
+    renderWithSession(<Harness />);
+    await waitFor(() => {
+      expect(screen.getByTestId('ready').textContent).toBe('ready');
+    });
+
+    // Capture old save callback from scope 0
+    const staleSave = capturedState!.save;
+
+    // 1. Start a PUT in scope 0 that finishes AFTER scope shifts to 1
+    const inFlightPut = staleSave(['at'], { entity: 'user' });
+    await latePutStarted.promise;
+    expect(putCount).toBe(1);
+
+    // Shift scope (station 1 -> station 2, same userId)
+    currentMe = makeMe({ id: 10, stations: { all: false, ids: [2] } });
+    await act(async () => {
+      await triggerRefresh!();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('scope').textContent).toBe('1');
+      expect(screen.getByTestId('ready').textContent).toBe('ready');
+    });
+
+    // Late PUT resolves now -> must reject with PreferencesNotReadyError and NOT overwrite scope 1 cache!
+    latePutGate.resolve(
       HttpResponse.json({
         screen_code: 'AD-05',
         columns_json: ['at'],
         filters_json: { entity: 'user' },
       } satisfies UserPreferenceDto),
     );
-    await act(async () => {
-      await Promise.all([p1!, p2!]);
+    await expect(inFlightPut).rejects.toBeInstanceOf(PreferencesNotReadyError);
+    expect(queryClient.getQueryData(['preferences', 'getPreference', 10, 'AD-05'])).toEqual({
+      screen_code: 'AD-05',
+      columns_json: ['at', 'entity'],
+      filters_json: {},
     });
+
+    // 2. Invoking the stale save callback captured in scope 0 now must reject WITHOUT sending a PUT
+    await expect(staleSave(['at'], { entity: 'user' })).rejects.toBeInstanceOf(
+      PreferencesNotReadyError,
+    );
     expect(putCount).toBe(1);
-    expect(screen.getByTestId('state').textContent).toBe('idle');
   });
 
   it('isolates preferences across two users and two screen codes', async () => {
@@ -522,20 +821,28 @@ describe('useListPreferences', () => {
 });
 
 describe('useListView (CU-01 / EQ-01 memory restoration)', () => {
-  it('restores view per history entry key on Back, keeps gcTime=Infinity, wipes on queryClient.clear(), and never touches storage or URL', async () => {
-    server.use(mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe({ id: 77 }))));
+  it('restores view per history entry key on Back, blocks stale remember callback after scopeSeq change, keeps gcTime=Infinity, wipes on clear(), and never touches storage (Review #4 & #12)', async () => {
+    let currentMe = makeMe({ id: 77, stations: { all: false, ids: [1] } });
+    server.use(mswHttp.get('*/api/v1/me', () => HttpResponse.json(currentMe)));
 
     interface CustomerView {
       page: number;
       q?: string;
     }
 
+    let capturedRemember: ((v: CustomerView) => void) | null = null;
+    let triggerRefresh: (() => Promise<MeDto | null>) | null = null;
+
     function ListScreen() {
+      const { status, scopeSeq, refreshSession } = useSession();
+      triggerRefresh = refreshSession;
       const navigate = useNavigate();
       const location = useLocation();
       const { restored, remember } = useListView<CustomerView>('CU-01');
+      capturedRemember = remember;
       return (
         <div>
+          <span data-testid="auth-status">{`${status}:${scopeSeq}`}</span>
           <span data-testid="loc-key">{location.key}</span>
           <span data-testid="restored">{restored ? JSON.stringify(restored) : 'none'}</span>
           <button type="button" onClick={() => remember({ page: 2, q: 'secret-search' })}>
@@ -568,14 +875,8 @@ describe('useListView (CU-01 / EQ-01 memory restoration)', () => {
 
     const router = createMemoryRouter(
       [
-        {
-          path: '/khach-hang',
-          element: <ListScreen />,
-        },
-        {
-          path: '/khach-hang/:id',
-          element: <DetailScreen />,
-        },
+        { path: '/khach-hang', element: <ListScreen /> },
+        { path: '/khach-hang/:id', element: <DetailScreen /> },
       ],
       { initialEntries: ['/khach-hang'] },
     );
@@ -590,20 +891,14 @@ describe('useListView (CU-01 / EQ-01 memory restoration)', () => {
       </MantineProvider>,
     );
 
+    // Deterministically wait for authenticated session (no setTimeout)
     await waitFor(() => {
-      expect(screen.getByTestId('restored').textContent).toBe('none');
-    });
-
-    // Wait for SessionProvider boot GET /me
-    await waitFor(() => {
-      expect(queryClient.getQueryCache().getAll()).toBeDefined();
-    });
-    // Ensure session authenticated before remember
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 20));
+      expect(screen.getByTestId('auth-status').textContent).toBe('authenticated:0');
     });
 
     const firstKey = screen.getByTestId('loc-key').textContent;
+    const staleRemember = capturedRemember!;
+
     act(() => {
       screen.getByRole('button', { name: 'remember-p2' }).click();
     });
@@ -647,16 +942,25 @@ describe('useListView (CU-01 / EQ-01 memory restoration)', () => {
       expect(screen.getByTestId('restored').textContent).toBe('{"page":2,"q":"secret-search"}');
     });
 
-    // Clear cache (K7 scope change / logout) -> restored becomes undefined
-    act(() => {
-      queryClient.clear();
-    });
-    // Re-trigger navigation to observe cleared cache
-    act(() => {
-      void router.navigate(1);
+    // Change scope (station 1 -> station 2) -> clears cache, increments scopeSeq
+    currentMe = makeMe({ id: 77, stations: { all: false, ids: [2] } });
+    await act(async () => {
+      await triggerRefresh!();
     });
     await waitFor(() => {
+      expect(screen.getByTestId('auth-status').textContent).toBe('authenticated:1');
       expect(screen.getByTestId('restored').textContent).toBe('none');
     });
+
+    // Calling staleRemember captured in scope 0 MUST NOT write to cache
+    act(() => {
+      staleRemember({ page: 99, q: 'stale-write' });
+    });
+    expect(
+      queryClient.getQueryData(['preferences', 'view', 77, 0, 'CU-01', firstKey]),
+    ).toBeUndefined();
+    expect(
+      queryClient.getQueryData(['preferences', 'view', 77, 1, 'CU-01', firstKey]),
+    ).toBeUndefined();
   });
 });

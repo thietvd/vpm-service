@@ -138,8 +138,9 @@ describe('AuditTable', () => {
     expect(screen.getByText('User')).toBeTruthy();
   });
 
-  it('renders EmptyState when items is empty and mobile cards below 48em', () => {
+  it('renders EmptyState with optional onClear callback when items is empty and mobile cards below 48em (Review #13)', () => {
     mockDesktopMatchMedia(false);
+    const onClear = vi.fn();
     const { rerender } = render(
       <MantineProvider theme={vpmTheme}>
         <AuditTable
@@ -148,11 +149,14 @@ describe('AuditTable', () => {
           pageSize={50}
           onPageChange={vi.fn()}
           columns={AUDIT_COLUMNS}
+          onClear={onClear}
         />
       </MantineProvider>,
     );
 
     expect(screen.getByText(/Chưa có nhật ký/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Xóa bộ lọc' }));
+    expect(onClear).toHaveBeenCalledTimes(1);
 
     rerender(
       <MantineProvider theme={vpmTheme}>

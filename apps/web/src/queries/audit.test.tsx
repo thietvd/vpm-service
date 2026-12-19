@@ -180,6 +180,7 @@ describe('useListAudit (K7)', () => {
     const slowScope = Promise.withResolvers<Response>();
     const scopeStarted = Promise.withResolvers<void>();
     let meCalls = 0;
+    let stationCalls = 0;
     let firstAborted = false;
     let scopeAborted = false;
 
@@ -204,11 +205,15 @@ describe('useListAudit (K7)', () => {
         if (entity === 'equipment') {
           return HttpResponse.json(makeAuditPage([200]));
         }
-        scopeStarted.resolve();
-        request.signal.addEventListener('abort', () => {
-          scopeAborted = true;
-        });
-        return slowScope.promise;
+        stationCalls += 1;
+        if (stationCalls === 1) {
+          scopeStarted.resolve();
+          request.signal.addEventListener('abort', () => {
+            scopeAborted = true;
+          });
+          return slowScope.promise;
+        }
+        return HttpResponse.json(makeAuditPage([777]));
       }),
     );
 
@@ -277,11 +282,16 @@ describe('useListAudit (K7)', () => {
     });
     expect(scopeAborted).toBe(true);
 
-    // Resolve old scope's late response: must NOT populate cache or UI
+    // Resolve old scope's late response: must NOT overwrite scope 1's [777] in cache or UI
     slowScope.resolve(HttpResponse.json(makeAuditPage([999])));
     await act(async () => {
       await Promise.resolve();
     });
-    expect(screen.getByTestId('result').textContent).not.toContain('999');
+    await waitFor(() => {
+      expect(screen.getByTestId('result').textContent).toBe('777');
+    });
+    expect(queryClient.getQueryData(['audit', 'listAudit', 42, { entity: 'station' }])).toEqual(
+      makeAuditPage([777]),
+    );
   });
 });

@@ -3,7 +3,7 @@ import { ApiRequestError } from '@vpm/api-client';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../i18n';
-import type { ListPreferenceState } from '../queries/preferences';
+import { PreferencesNotReadyError, type ListPreferenceState } from '../queries/preferences';
 import { vpmTheme } from '../theme/theme';
 import { ListPreferences } from './ListPreferences';
 
@@ -70,6 +70,67 @@ describe('ListPreferences', () => {
     });
     expect(save).toHaveBeenCalledWith(['at'], { entity: 'user', q: 'ignored' });
     expect(onReset).not.toHaveBeenCalled();
+  });
+
+  it('resyncs draft columns when preferences finish loading while modal is already open, keeps modal open and shows preferences:notReady when save/reset rejects with PreferencesNotReadyError (Review #2)', async () => {
+    const notReadySave = vi.fn().mockRejectedValue(new PreferencesNotReadyError('Not ready'));
+    const notReadyReset = vi.fn().mockRejectedValue(new PreferencesNotReadyError('Not ready'));
+    const onReset = vi.fn();
+
+    // Open modal while GET is still pending (columns currently fallback to all 3)
+    const { rerender } = render(
+      <MantineProvider theme={vpmTheme}>
+        <ListPreferences
+          state={makeState({ isPending: true, columns: ['at', 'user_id', 'entity'] })}
+          options={OPTIONS}
+          filters={{}}
+          onReset={onReset}
+        />
+      </MantineProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cột hiển thị' }));
+    const saveBtn = await screen.findByRole<HTMLButtonElement>('button', { name: 'Lưu tùy chọn' });
+    const resetBtn = screen.getByRole<HTMLButtonElement>('button', { name: 'Đặt lại mặc định' });
+    expect(saveBtn.disabled).toBe(true);
+    expect(resetBtn.disabled).toBe(true);
+
+    // Now preferences finish loading with only ['at', 'entity'] -> draft MUST sync because user hasn't edited yet!
+    rerender(
+      <MantineProvider theme={vpmTheme}>
+        <ListPreferences
+          state={makeState({
+            isPending: false,
+            columns: ['at', 'entity'],
+            save: notReadySave,
+            reset: notReadyReset,
+          })}
+          options={OPTIONS}
+          filters={{}}
+          onReset={onReset}
+        />
+      </MantineProvider>,
+    );
+
+    const userCheckbox = await screen.findByLabelText<HTMLInputElement>('Người thực hiện');
+    const atCheckbox = screen.getByLabelText<HTMLInputElement>('Thời điểm');
+    expect(userCheckbox.checked).toBe(false);
+    expect(atCheckbox.checked).toBe(true);
+
+    // If save rejects with PreferencesNotReadyError -> modal stays open and displays preferences:notReady
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu tùy chọn' }));
+    expect(
+      await screen.findByText('Tùy chọn chưa sẵn sàng để lưu. Vui lòng thử lại sau giây lát.'),
+    ).toBeTruthy();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    // If reset rejects with PreferencesNotReadyError -> modal stays open and onReset is NOT called
+    fireEvent.click(screen.getByRole('button', { name: 'Đặt lại mặc định' }));
+    await waitFor(() => {
+      expect(notReadyReset).toHaveBeenCalledTimes(1);
+    });
+    expect(onReset).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog')).toBeTruthy();
   });
 
   it('calls state.reset() then onReset() on success, and keeps modal open with translated error on reset failure', async () => {
