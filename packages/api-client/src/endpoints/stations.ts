@@ -7,7 +7,11 @@ import {
 } from '@vpm/shared';
 import type { Http } from '../http.js';
 
-export function createStation(http: Http, input: CreateStationInput): Promise<StationDto> {
+export function createStation(
+  http: Http,
+  input: CreateStationInput,
+  signal?: AbortSignal,
+): Promise<StationDto> {
   const parsed = createStationSchema.parse(input);
   return http.request<StationDto>('POST', '/stations', {
     body: {
@@ -18,6 +22,7 @@ export function createStation(http: Http, input: CreateStationInput): Promise<St
       city: parsed.city,
       active: parsed.active,
     },
+    ...(signal ? { signal } : {}),
   });
 }
 
@@ -25,6 +30,7 @@ export function updateStation(
   http: Http,
   id: number,
   input: UpdateStationInput,
+  signal?: AbortSignal,
 ): Promise<StationDto> {
   const parsed = updateStationSchema.parse(input);
   return http.request<StationDto>('PUT', `/stations/${encodeURIComponent(String(id))}`, {
@@ -36,5 +42,6 @@ export function updateStation(
       city: parsed.city,
       active: parsed.active,
     },
+    ...(signal ? { signal } : {}),
   });
 }

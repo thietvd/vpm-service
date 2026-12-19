@@ -2,6 +2,12 @@ import type { CreateStationInput, StationDto, UpdateStationInput } from '@vpm/sh
 import { describe, expect, it, vi } from 'vitest';
 import { ApiRequestError, createHttp, createStation, updateStation } from '../src/index.js';
 
+function expectSafe(condition: boolean, fixedMessage: string): void {
+  if (condition !== true) {
+    throw new Error(fixedMessage);
+  }
+}
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -21,7 +27,7 @@ function getHeader(headers: HeadersInit | undefined, name: string): string | nul
 }
 
 describe('stations endpoints (@vpm/api-client — AD-02)', () => {
-  it('createStation calls POST /stations with CSRF header, credentials include, and preserves false and null fields', async () => {
+  it('createStation calls POST /stations with CSRF header, credentials include, optional AbortSignal, and preserves false and null fields', async () => {
     const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
     const created: StationDto = {
       id: 12,
@@ -41,8 +47,10 @@ describe('stations endpoints (@vpm/api-client — AD-02)', () => {
     });
 
     const http = createHttp({ baseUrl: 'http://localhost/api/v1', fetchImpl: fetchMock });
-    http.setCsrfToken('csrf-station-create');
+    const csrfValue = 'csrf-station-create';
+    http.setCsrfToken(csrfValue);
 
+    const controller = new AbortController();
     const input: CreateStationInput = {
       parent_id: 2,
       name: 'Trạm Con B',
@@ -52,18 +60,23 @@ describe('stations endpoints (@vpm/api-client — AD-02)', () => {
       active: false,
     };
 
-    const result = await createStation(http, input);
+    const result = await createStation(http, input, controller.signal);
 
     expect(result).toEqual(created);
-    expect(calls).toHaveLength(1);
+    expectSafe(calls.length === 1, 'Expected exactly one POST /stations request');
 
-    const parsed = new URL(calls[0]!.url);
+    const firstCall = calls[0];
+    const parsed = new URL(firstCall!.url);
     expect(parsed.pathname).toBe('/api/v1/stations');
-    expect(calls[0]?.init?.method).toBe('POST');
-    expect(calls[0]?.init?.credentials).toBe('include');
-    expect(getHeader(calls[0]?.init?.headers, 'X-CSRF-Token')).toBe('csrf-station-create');
+    expect(firstCall?.init?.method).toBe('POST');
+    expect(firstCall?.init?.credentials).toBe('include');
+    expect(firstCall?.init?.signal).toBe(controller.signal);
+    expectSafe(
+      getHeader(firstCall?.init?.headers, 'X-CSRF-Token') === csrfValue,
+      'POST /stations must include the active X-CSRF-Token header',
+    );
 
-    const rawBody = calls[0]?.init?.body;
+    const rawBody = firstCall?.init?.body;
     expect(typeof rawBody).toBe('string');
     const sentBody = JSON.parse(rawBody as string) as Record<string, unknown>;
     expect(sentBody).toStrictEqual({
@@ -76,7 +89,7 @@ describe('stations endpoints (@vpm/api-client — AD-02)', () => {
     });
   });
 
-  it('updateStation calls PUT /stations/:id preserving parent_id, OPT/BRANCH, active=false, and nullable province/city', async () => {
+  it('updateStation calls PUT /stations/:id preserving parent_id, OPT/BRANCH, active=false, nullable province/city, and optional AbortSignal', async () => {
     const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
     const updated: StationDto = {
       id: 25,
@@ -96,8 +109,10 @@ describe('stations endpoints (@vpm/api-client — AD-02)', () => {
     });
 
     const http = createHttp({ baseUrl: 'http://localhost/api/v1', fetchImpl: fetchMock });
-    http.setCsrfToken('csrf-station-update');
+    const csrfValue = 'csrf-station-update';
+    http.setCsrfToken(csrfValue);
 
+    const controller = new AbortController();
     const input: UpdateStationInput = {
       parent_id: 10,
       name: 'Trạm Đầu Phạm Vi Đổi Tên',
@@ -107,18 +122,23 @@ describe('stations endpoints (@vpm/api-client — AD-02)', () => {
       active: false,
     };
 
-    const result = await updateStation(http, 25, input);
+    const result = await updateStation(http, 25, input, controller.signal);
 
     expect(result).toEqual(updated);
-    expect(calls).toHaveLength(1);
+    expectSafe(calls.length === 1, 'Expected exactly one PUT /stations/:id request');
 
-    const parsed = new URL(calls[0]!.url);
+    const firstCall = calls[0];
+    const parsed = new URL(firstCall!.url);
     expect(parsed.pathname).toBe('/api/v1/stations/25');
-    expect(calls[0]?.init?.method).toBe('PUT');
-    expect(calls[0]?.init?.credentials).toBe('include');
-    expect(getHeader(calls[0]?.init?.headers, 'X-CSRF-Token')).toBe('csrf-station-update');
+    expect(firstCall?.init?.method).toBe('PUT');
+    expect(firstCall?.init?.credentials).toBe('include');
+    expect(firstCall?.init?.signal).toBe(controller.signal);
+    expectSafe(
+      getHeader(firstCall?.init?.headers, 'X-CSRF-Token') === csrfValue,
+      'PUT /stations/:id must include the active X-CSRF-Token header',
+    );
 
-    const rawBody = calls[0]?.init?.body;
+    const rawBody = firstCall?.init?.body;
     expect(typeof rawBody).toBe('string');
     const sentBody = JSON.parse(rawBody as string) as Record<string, unknown>;
     expect(sentBody).toStrictEqual({
