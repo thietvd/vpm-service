@@ -80,6 +80,14 @@ async function countRows(testApp: TestApp) {
   };
 }
 
+type RowSnapshot = Awaited<ReturnType<typeof countRows>>;
+
+function expectSameSnapshot(label: string, actual: RowSnapshot, expected: RowSnapshot): void {
+  // Hai lần SELECT trả cùng tập cột, dùng null cho SQL NULL và giữ thứ tự hàng.
+  const same = isDeepStrictEqual(actual, expected);
+  expect(same, label).toBe(true);
+}
+
 async function captureTxSql(testApp: TestApp, fn: () => Promise<void>): Promise<string[]> {
   const queries: string[] = [];
   const origTransaction = testApp.db.transaction.bind(testApp.db);
@@ -364,7 +372,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       code: 'VALIDATION_FAILED',
       message: 'Too many files',
     });
-    expect(await countRows(f.testApp)).toEqual(before);
+    expectSameSnapshot('Tệp không hợp lệ', await countRows(f.testApp), before);
 
     // 7. Sensitive column check runs BEFORE 20,000-row limit (Astra 3): 20,001 rows + sales_price without view_sensitive -> 403 (NOT 400)
     await request(f.testApp.app.getHttpServer())
@@ -401,7 +409,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
     expect(sensBeforeLimitRes.status).toBe(403);
     expect((sensBeforeLimitRes.body as { code: string }).code).toBe('FORBIDDEN');
 
-    expect(await countRows(f.testApp)).toEqual(beforeSensLimit);
+    expectSameSnapshot('Thiếu quyền nhập giá', await countRows(f.testApp), beforeSensLimit);
 
     // 8. Catalog label_en length > 40 (150 chars) resolves to canonical code BEFORE length check (Astra 6)
     const longLabel = 'Long Equipment Model Label '.repeat(6).trim().slice(0, 150);
@@ -634,7 +642,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       errors: [],
       warnings: [],
     });
-    expect(await countRows(f.testApp)).toEqual(beforeDry);
+    expectSameSnapshot('Chạy thử tạo chi nhánh', await countRows(f.testApp), beforeDry);
 
     const auditBeforeNewBr = await getMaxAuditId(f.testApp);
     const realNewRes = await postEquipmentImport(f.testApp, importer, fileNewBranch, {
@@ -765,7 +773,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       errors: [],
       warnings: [],
     });
-    expect(await countRows(f.testApp)).toEqual(beforeCreateDry);
+    expectSameSnapshot('Chạy thử tạo thiết bị', await countRows(f.testApp), beforeCreateDry);
 
     const auditBeforeCreate = await getMaxAuditId(f.testApp);
     const res1 = await postEquipmentImport(f.testApp, f.admin, createNullsBuf, {
@@ -848,7 +856,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       errors: [],
       warnings: [],
     });
-    expect(await countRows(f.testApp)).toEqual(beforeUpdateDry);
+    expectSameSnapshot('Chạy thử cập nhật', await countRows(f.testApp), beforeUpdateDry);
 
     const auditBeforeUpdate = await getMaxAuditId(f.testApp);
     const res2 = await postEquipmentImport(f.testApp, f.admin, updateBuf, {
@@ -954,7 +962,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       .select()
       .from(equipment)
       .where(eq(equipment.serial_no, '00123'));
-    expect(sn00123).toBeDefined();
+    expect(sn00123 !== undefined).toBe(true);
     expect(sn00123?.sales_price === 1500.5).toBe(true);
     const sn01Rows = await f.testApp.db
       .select()
@@ -1152,7 +1160,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       expect.objectContaining({ row: 2, column: 'equipment_type', code: 'VALIDATION_FAILED' }),
       expect.objectContaining({ row: 3, column: 'branch_name', code: 'VALIDATION_FAILED' }),
     ]);
-    expect(await countRows(f.testApp)).toEqual(before1);
+    expectSameSnapshot('Dữ liệu tạo không hợp lệ', await countRows(f.testApp), before1);
 
     // 2. Duplicate S/N in file (rows 2 & 3) + unknown customer (row 4)
     const dupBuf = await buildXlsx(
@@ -1173,7 +1181,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       expect.objectContaining({ row: 3, column: 'serial_no', code: 'DUPLICATE_IN_FILE' }),
       expect.objectContaining({ row: 4, column: 'customer_name', code: 'REF_NOT_FOUND' }),
     ]);
-    expect(await countRows(f.testApp)).toEqual(before1);
+    expectSameSnapshot('Trùng số sê-ri', await countRows(f.testApp), before1);
 
     // 3. Scope (HN manager importing HCM machine / moving HN machine to HCM) + inactive SLA S1 + existing inactive SLA + EQUIPMENT_HAS_CONTACTS + BRANCH_NOT_OF_CUSTOMER
     const [inactiveSla] = await f.testApp.db
@@ -1308,7 +1316,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
         expect.objectContaining({ row: 7, column: 'branch_name', code: 'BRANCH_NOT_OF_CUSTOMER' }),
       ]);
     }
-    expect(await countRows(f.testApp)).toEqual(beforeScope);
+    expectSameSnapshot('Lỗi phạm vi và liên kết', await countRows(f.testApp), beforeScope);
   });
 
   it('D52: matches existing customer-scoped branch without warning, detects REF_AMBIGUOUS, creates missing branches per (customer, name), and validates branch_type catalog codes', async () => {
@@ -1363,7 +1371,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       errors: [],
       warnings: [],
     });
-    expect(await countRows(f.testApp)).toEqual(beforeRes1Dry);
+    expectSameSnapshot('Chạy thử khớp chi nhánh', await countRows(f.testApp), beforeRes1Dry);
 
     const auditBeforeHs1 = await getMaxAuditId(f.testApp);
     const res1 = await postEquipmentImport(f.testApp, f.admin, matchExistingBuf, {
@@ -1447,7 +1455,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       expect((resAmbig.body as ImportResult).errors).toEqual([
         expect.objectContaining({ row: 2, column: 'branch_name', code: 'REF_AMBIGUOUS' }),
       ]);
-      expect(await countRows(f.testApp)).toEqual(beforeAmbig);
+      expectSameSnapshot('Chi nhánh trùng tên', await countRows(f.testApp), beforeAmbig);
     }
 
     // 2. Two machines using new CN A: off -> REF_NOT_FOUND (dry_run + real); on -> 1 branch created with null addr & type (dry_run + real)
@@ -1491,7 +1499,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
         expect.objectContaining({ row: 2, column: 'branch_name', code: 'REF_NOT_FOUND' }),
         expect.objectContaining({ row: 3, column: 'branch_name', code: 'REF_NOT_FOUND' }),
       ]);
-      expect(await countRows(f.testApp)).toEqual(beforeOff);
+      expectSameSnapshot('Tắt tạo chi nhánh', await countRows(f.testApp), beforeOff);
     }
 
     const beforeOnDry = await countRows(f.testApp);
@@ -1511,7 +1519,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       errors: [],
       warnings: [],
     });
-    expect(await countRows(f.testApp)).toEqual(beforeOnDry);
+    expectSameSnapshot('Chạy thử tạo chi nhánh mới', await countRows(f.testApp), beforeOnDry);
 
     const auditBeforeOn = await getMaxAuditId(f.testApp);
     const resOn = await postEquipmentImport(f.testApp, f.admin, twoMachinesBuf, {
@@ -1678,7 +1686,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       errors: [],
       warnings: [],
     });
-    expect(await countRows(f.testApp)).toEqual(beforeTwoCustDry);
+    expectSameSnapshot('Chạy thử hai khách hàng', await countRows(f.testApp), beforeTwoCustDry);
 
     const auditBeforeTwoCust = await getMaxAuditId(f.testApp);
     const resTwoCust = await postEquipmentImport(f.testApp, f.admin, twoCustomersBuf, {
@@ -1877,7 +1885,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       ],
       warnings: [],
     });
-    expect(await countRows(f.testApp)).toEqual(beforeBtDry);
+    expectSameSnapshot('Chạy thử sai loại chi nhánh', await countRows(f.testApp), beforeBtDry);
 
     const auditBeforeBt = await getMaxAuditId(f.testApp);
     const resBt = await postEquipmentImport(f.testApp, f.admin, brTypeErrBuf, {
@@ -2028,7 +2036,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       errors: [],
       warnings: [],
     });
-    expect(await countRows(f.testApp)).toEqual(beforeBtOkDry);
+    expectSameSnapshot('Chạy thử đúng loại chi nhánh', await countRows(f.testApp), beforeBtOkDry);
 
     const auditBeforeBtOk = await getMaxAuditId(f.testApp);
     const resBtOk = await postEquipmentImport(f.testApp, f.admin, brTypeOkBuf, {
@@ -2208,7 +2216,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
         expect.objectContaining({ row: 5, column: 'branch_type', code: 'BRANCH_VALUE_MISMATCH' }),
       ],
     });
-    expect(await countRows(f1.testApp)).toEqual(beforeDry);
+    expectSameSnapshot('Chạy thử gộp dòng', await countRows(f1.testApp), beforeDry);
 
     const auditBeforeReal1 = await getMaxAuditId(f1.testApp);
     const realRes = await postEquipmentImport(f1.testApp, f1.admin, origBuf, {
@@ -2393,7 +2401,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
         expect.objectContaining({ row: 5, column: 'branch_type', code: 'BRANCH_VALUE_MISMATCH' }),
       ],
     });
-    expect(await countRows(f2.testApp)).toEqual(beforeSwappedDry);
+    expectSameSnapshot('Chạy thử đảo dòng', await countRows(f2.testApp), beforeSwappedDry);
 
     const auditBeforeSwapped = await getMaxAuditId(f2.testApp);
     const swappedRes = await postEquipmentImport(f2.testApp, f2.admin, swappedBuf, {
@@ -2532,7 +2540,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       errors: [expect.objectContaining({ row: 4, column: 'station_name', code: 'REF_NOT_FOUND' })],
       warnings: [],
     });
-    expect(await countRows(f.testApp)).toEqual(baseline);
+    expectSameSnapshot('ALL_OR_NOTHING chạy thử', await countRows(f.testApp), baseline);
 
     // 2. ALL_OR_NOTHING + dry_run=false -> 0/0/0, branches_created: [], zero DB/audit writes
     const aonReal = await postEquipmentImport(f.testApp, f.admin, bufWithErr, {
@@ -2542,7 +2550,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
     });
     expect(aonReal.status).toBe(200);
     expect(aonReal.body).toEqual(aonDry.body);
-    expect(await countRows(f.testApp)).toEqual(baseline);
+    expectSameSnapshot('ALL_OR_NOTHING có lỗi', await countRows(f.testApp), baseline);
 
     // 3. VALID_ONLY + dry_run=true -> 0/0/0, lists CN A only, zero DB/audit writes
     const voDry = await postEquipmentImport(f.testApp, f.admin, bufWithErr, {
@@ -2561,7 +2569,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       errors: [expect.objectContaining({ row: 4, column: 'station_name', code: 'REF_NOT_FOUND' })],
       warnings: [],
     });
-    expect(await countRows(f.testApp)).toEqual(baseline);
+    expectSameSnapshot('VALID_ONLY chạy thử', await countRows(f.testApp), baseline);
 
     // 4. Simulate 500 error & unexpected ApiError(422) on M2 after CN A and M1 are written -> full rollback of branches, equipment, audit_log!
     const eqService = f.testApp.app.get(EquipmentService);
@@ -2598,7 +2606,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
     });
     expect(crashRes.status).toBe(500);
     expect((crashRes.body as { code: string }).code).toBe('INTERNAL_ERROR');
-    expect(await countRows(f.testApp)).toEqual(baseline);
+    expectSameSnapshot('Hoàn tác khi lỗi CSDL', await countRows(f.testApp), baseline);
 
     // Item 1 (Astra 1): Unexpected ApiError(422, ...) during write step must also roll back & return 500 (NOT 422)!
     callNum = 0;
@@ -2617,7 +2625,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
     });
     expect(apiErrCrashRes.status).toBe(500);
     expect((apiErrCrashRes.body as { code: string }).code).toBe('INTERNAL_ERROR');
-    expect(await countRows(f.testApp)).toEqual(baseline);
+    expectSameSnapshot('Hoàn tác khi gặp ApiError', await countRows(f.testApp), baseline);
 
     eqSpy.mockRestore();
     brSpy.mockRestore();
@@ -2726,7 +2734,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
       errors: [],
       warnings: [],
     });
-    expect(await countRows(f.testApp)).toEqual(beforeAonCleanDry);
+    expectSameSnapshot('Chạy thử tệp hợp lệ', await countRows(f.testApp), beforeAonCleanDry);
 
     const auditBeforeAonOk = await getMaxAuditId(f.testApp);
     const aonOk = await postEquipmentImport(f.testApp, f.admin, cleanAonBuf, {

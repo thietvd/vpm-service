@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import request from 'supertest';
@@ -167,35 +168,28 @@ describe(
           loginBody.user.stations.ids.length === expectedLoginStationIds.length &&
           expectedLoginStationIds.every((id, idx) => loginBody.user.stations.ids[idx] === id),
       ).toBe(true);
-      expect(loginBody.user.permissions).toEqual([
+      const expectedPermissions = [
         'team.view',
         'team.manage',
         'audit.view',
         'customer.view',
         'contact.manage',
         'equipment.view',
-      ]);
+      ];
+      expect(loginBody.user.permissions).toEqual(expectedPermissions);
 
       const { cookiePair } = extractSessionCookie(loginRes.headers['set-cookie']);
 
       // GET /me returns exact roles, permissions, inherited stations
       const meRes = await request(server).get('/api/v1/me').set('Cookie', cookiePair);
       expect(meRes.status).toBe(200);
-      expect(meRes.body).toMatchObject({
-        roles: ['COORD'],
-        permissions: [
-          'team.view',
-          'team.manage',
-          'audit.view',
-          'customer.view',
-          'contact.manage',
-          'equipment.view',
-        ],
-        stations: {
-          all: false,
-          ids: [hn1Id, hn1aId].sort((a, b) => a - b),
-        },
-      });
+      const me = meRes.body as typeof loginBody.user | null;
+      const meMatches =
+        isDeepStrictEqual(me?.roles, ['COORD']) &&
+        isDeepStrictEqual(me?.permissions, expectedPermissions) &&
+        me?.stations?.all === false &&
+        isDeepStrictEqual(me.stations.ids, expectedLoginStationIds);
+      expect(meMatches).toBe(true);
 
       // temp_password never appears in audit_log or application logs
       const userAudits = await testApp.db
@@ -1800,12 +1794,16 @@ describe(
 
       // Duplicate username fails without writing extra audit rows
       const beforeAuditCount = audits.length;
-      await expect(
-        createAdminUser(testApp.db, auditService, {
+      let threw = false;
+      try {
+        await createAdminUser(testApp.db, auditService, {
           username: 'cli.admin',
           fullName: 'Duplicate CLI',
-        }),
-      ).rejects.toThrow();
+        });
+      } catch {
+        threw = true;
+      }
+      expect(threw).toBe(true);
       const afterAudits = await testApp.db
         .select()
         .from(auditLog)

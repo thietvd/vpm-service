@@ -477,7 +477,8 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
   it('allows login with NFD password when password was stored from NFC form', async () => {
     const nfcPw = 'MậtKhẩuTiếngViệt#2026'.normalize('NFC');
     const nfdPw = 'MậtKhẩuTiếngViệt#2026'.normalize('NFD');
-    expect(nfcPw).not.toBe(nfdPw);
+    const formsDiffer = nfcPw !== nfdPw;
+    expect(formsDiffer).toBe(true);
 
     const user = await insertTestUser(testApp.db, {
       username: 'unicode.user',
@@ -636,7 +637,9 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
         .set('X-CSRF-Token', csrfToken)
         .send({ full_name: 'Tên Đã Cập Nhật', email: null, phone: null, locale: 'vi' });
       expect(validCsrf.status).toBe(200);
-      expect(validCsrf.body).toMatchObject({ full_name: 'Tên Đã Cập Nhật' });
+      const nameMatches =
+        (validCsrf.body as { full_name?: unknown } | null)?.full_name === 'Tên Đã Cập Nhật';
+      expect(nameMatches).toBe(true);
     } finally {
       await originApp.close();
     }
@@ -883,7 +886,9 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .get('/api/v1/me')
       .set('Cookie', cookie.cookiePair);
     expect(meRes.status).toBe(200);
-    expect(meRes.body).toMatchObject({ must_change_password: true });
+    const changeRequired =
+      (meRes.body as { must_change_password?: unknown } | null)?.must_change_password === true;
+    expect(changeRequired).toBe(true);
 
     // K4 (3) runs before K4 (4): PUT /me without CSRF -> 403 CSRF_INVALID
     const putNoCsrf = await request(testApp.app.getHttpServer())
@@ -926,10 +931,13 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .set('X-CSRF-Token', csrf)
       .send({ full_name: 'Đã Đổi Mật Khẩu', email: null, phone: null, locale: 'vi' });
     expect(putAllowed.status).toBe(200);
-    expect(putAllowed.body).toMatchObject({
-      must_change_password: false,
-      full_name: 'Đã Đổi Mật Khẩu',
-    });
+    const updated = putAllowed.body as {
+      must_change_password?: unknown;
+      full_name?: unknown;
+    } | null;
+    const profileMatches =
+      updated?.must_change_password === false && updated.full_name === 'Đã Đổi Mật Khẩu';
+    expect(profileMatches).toBe(true);
   });
 
   it('logs out (204), revokes session in DB, and rejects subsequent GET /me with 401 UNAUTHENTICATED', async () => {

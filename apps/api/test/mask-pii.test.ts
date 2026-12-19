@@ -263,7 +263,7 @@ describe('maskPii', () => {
     );
 
     const sanitized = sanitizeForLog(rawPgErr) as Error;
-    expect(sanitized).toBeInstanceOf(Error);
+    expect(sanitized instanceof Error).toBe(true);
     expect(sanitized.name).toBe('DatabaseError');
     expect(sanitized.message.includes('s3cr3t-token')).toBe(false);
     expect(sanitized.message.includes('22P02')).toBe(true);
