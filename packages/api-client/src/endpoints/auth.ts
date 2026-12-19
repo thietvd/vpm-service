@@ -1,4 +1,4 @@
-import type { LoginInput, MeDto } from '@vpm/shared';
+import type { ChangePasswordInput, LoginInput, MeDto } from '@vpm/shared';
 import type { Http } from '../http.js';
 
 export function login(http: Http, input: LoginInput): Promise<{ user: MeDto }> {
@@ -9,5 +9,13 @@ export function login(http: Http, input: LoginInput): Promise<{ user: MeDto }> {
 }
 
 export function logout(http: Http): Promise<void> {
-  return http.request<void>('POST', '/auth/logout');
+  return http.request<void>('POST', '/auth/logout', {
+    authProbe: true,
+  });
+}
+
+export function changePassword(http: Http, input: ChangePasswordInput): Promise<void> {
+  return http.request<void>('POST', '/auth/password', {
+    body: input,
+  });
 }

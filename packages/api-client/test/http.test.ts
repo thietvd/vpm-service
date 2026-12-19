@@ -195,4 +195,81 @@ describe('createHttp and auth endpoints', () => {
     const result = await logout(http);
     expect(result).toBeUndefined();
   });
+
+  it('invokes onForbidden only for current-generation 403 FORBIDDEN and PASSWORD_CHANGE_REQUIRED, skips authProbe/CSRF/stale, and still rejects', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ code: 'FORBIDDEN', message: 'Denied' }, 403))
+      .mockResolvedValueOnce(
+        jsonResponse({ code: 'PASSWORD_CHANGE_REQUIRED', message: 'Change password' }, 403),
+      )
+      .mockResolvedValueOnce(jsonResponse({ code: 'CSRF_INVALID', message: 'Bad CSRF' }, 403))
+      .mockResolvedValueOnce(
+        jsonResponse({ code: 'WEB_SESSION_REQUIRED', message: 'Web only' }, 403),
+      )
+      .mockResolvedValueOnce(new Response('<html>403</html>', { status: 403 }))
+      .mockResolvedValueOnce(jsonResponse({ code: 'FORBIDDEN', message: 'Probe denied' }, 403))
+      .mockResolvedValueOnce(jsonResponse({ code: 'FORBIDDEN', message: 'After unsub' }, 403));
+
+    const http = createHttp({ baseUrl: 'http://localhost/api/v1', fetchImpl: fetchMock });
+    const receivedCodes: string[] = [];
+    const unsubscribe = http.onForbidden((err) => {
+      receivedCodes.push(err.code);
+    });
+
+    await expect(http.request('GET', '/admin')).rejects.toMatchObject({
+      status: 403,
+      code: 'FORBIDDEN',
+    });
+    await expect(http.request('PUT', '/me', { body: {} })).rejects.toMatchObject({
+      status: 403,
+      code: 'PASSWORD_CHANGE_REQUIRED',
+    });
+    await expect(http.request('POST', '/write', { body: {} })).rejects.toMatchObject({
+      status: 403,
+      code: 'CSRF_INVALID',
+    });
+    await expect(http.request('PUT', '/settings', { body: {} })).rejects.toMatchObject({
+      status: 403,
+      code: 'WEB_SESSION_REQUIRED',
+    });
+    await expect(http.request('GET', '/html-403')).rejects.toMatchObject({
+      status: 403,
+      code: 'INTERNAL_ERROR',
+    });
+    await expect(http.request('GET', '/probe-403', { authProbe: true })).rejects.toMatchObject({
+      status: 403,
+      code: 'FORBIDDEN',
+    });
+
+    expect(receivedCodes).toEqual(['FORBIDDEN', 'PASSWORD_CHANGE_REQUIRED']);
+
+    unsubscribe();
+    await expect(http.request('GET', '/after-unsub')).rejects.toMatchObject({
+      status: 403,
+      code: 'FORBIDDEN',
+    });
+    expect(receivedCodes).toEqual(['FORBIDDEN', 'PASSWORD_CHANGE_REQUIRED']);
+  });
+
+  it('ignores stale 403 FORBIDDEN from an older session generation after setCsrfToken changes', async () => {
+    let releaseStale!: (res: Response) => void;
+    const stalePromise = new Promise<Response>((resolve) => {
+      releaseStale = resolve;
+    });
+
+    const fetchMock = vi.fn<typeof fetch>(() => stalePromise);
+    const http = createHttp({ baseUrl: 'http://localhost/api/v1', fetchImpl: fetchMock });
+    const onForbid = vi.fn();
+    http.onForbidden(onForbid);
+
+    http.setCsrfToken('gen-1-token');
+    const pending = http.request('GET', '/slow-forbidden');
+
+    http.setCsrfToken('gen-2-token');
+
+    releaseStale(jsonResponse({ code: 'FORBIDDEN', message: 'Stale forbidden' }, 403));
+    await expect(pending).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+    expect(onForbid).not.toHaveBeenCalled();
+  });
 });

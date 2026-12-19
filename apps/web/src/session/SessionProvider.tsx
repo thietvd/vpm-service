@@ -1,18 +1,19 @@
 import { Alert, Button, Center, Paper, Stack, Text } from '@mantine/core';
-import { ApiRequestError, getMe, login, logout } from '@vpm/api-client';
-import type { LoginInput, MeDto, Permission, RoleCode } from '@vpm/shared';
-import {
-  createContext,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react';
+import { ApiRequestError, changePassword, login, logout, updateMe } from '@vpm/api-client';
+import type {
+  ChangePasswordInput,
+  LoginInput,
+  MeDto,
+  Permission,
+  RoleCode,
+  UpdateMeInput,
+} from '@vpm/shared';
+import { createContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { http } from '../api/http';
 import { clearDemoActionOnSessionEnd } from '../demo-bridge';
+import i18n from '../i18n';
+import { invalidateSelfAccountQueries } from '../queries/auth';
 import { queryClient } from '../queries/query-client';
 import { tokens } from '../theme/tokens.gen';
 import { extractRoleCodes } from './landing';
@@ -20,17 +21,24 @@ import { extractRoleCodes } from './landing';
 export type SessionStatus = 'loading' | 'authenticated' | 'anonymous';
 export type SessionEndReason = 'logout' | 'expired' | null;
 
-type SessionBroadcastEvent = { type: 'login' | 'logout' | 'switch' };
-
-interface InFlightRevalidation {
-  gen: number;
-  maskContent: boolean;
-  endReasonOn401: SessionEndReason;
-  promise: Promise<void>;
-}
+type SessionBroadcastEvent = { type: 'login' | 'logout' | 'switch' | 'refresh' };
 
 const SESSION_CHANNEL_NAME = 'vpm-session';
 const VISIBILITY_REVALIDATE_MS = 60_000;
+
+export interface ReplaceSessionOptions {
+  expectedScopeGeneration?: number;
+  broadcast?: 'switch' | 'refresh';
+}
+
+export interface RefreshSessionOptions {
+  broadcast?: boolean;
+}
+
+export type PasswordChangeResult =
+  | { status: 'succeeded'; me: MeDto }
+  | { status: 'refresh_failed'; error: unknown }
+  | { status: 'stale' };
 
 export interface SessionContextValue {
   me: MeDto | null;
@@ -38,15 +46,23 @@ export interface SessionContextValue {
   roles: RoleCode[];
   endReason: SessionEndReason;
   endSeq: number;
+  scopeSeq: number;
   isLoggingOut: boolean;
   isRevalidating: boolean;
   logoutErrorCode: string | null;
   signInSeq: number;
   clearLogoutError: () => void;
+  getScopeGeneration: () => number;
   can: (p: Permission) => boolean;
   signIn: (input: LoginInput) => Promise<void>;
   signOut: () => Promise<void>;
-  replaceSession: (me: MeDto) => void;
+  replaceSession: (me: MeDto, opts?: ReplaceSessionOptions) => void;
+  refreshSession: (opts?: RefreshSessionOptions) => Promise<MeDto | null>;
+  updateProfile: (input: UpdateMeInput) => Promise<MeDto | null>;
+  changeUserPassword: (
+    input: ChangePasswordInput,
+    opts?: { onPasswordUpdated?: () => void },
+  ) => Promise<PasswordChangeResult>;
 }
 
 export const SessionContext = createContext<SessionContextValue | null>(null);
@@ -59,331 +75,499 @@ function postSessionEvent(channel: BroadcastChannel | null, type: SessionBroadca
   }
 }
 
-export function SessionProvider({ children }: { children: ReactNode }) {
-  const { t } = useTranslation(['common', 'errors']);
+function sameSet<T>(a: readonly T[], b: readonly T[]): boolean {
+  const setA = new Set(a);
+  const setB = new Set(b);
+  if (setA.size !== setB.size) {
+    return false;
+  }
+  for (const item of setA) {
+    if (!setB.has(item)) {
+      return false;
+    }
+  }
+  return true;
+}
 
-  const [me, setMe] = useState<MeDto | null>(null);
-  const [status, setStatus] = useState<SessionStatus>('loading');
-  const [endReason, setEndReason] = useState<SessionEndReason>(null);
-  const [endSeq, setEndSeq] = useState(0);
-  const [isLoggingOut, setIsLoggingOut] = useState(false);
-  const [isRevalidating, setIsRevalidating] = useState(false);
-  const [logoutErrorCode, setLogoutErrorCode] = useState<string | null>(null);
-  const [signInSeq, setSignInSeq] = useState(0);
-  const [bootErrorCode, setBootErrorCode] = useState<string | null>(null);
+function hasScopeChanged(prev: MeDto, next: MeDto): boolean {
+  if (!sameIdentity(prev, next) || prev.must_change_password !== next.must_change_password) {
+    return true;
+  }
+  if (prev.stations.all !== next.stations.all) {
+    return true;
+  }
+  if (!sameSet(prev.permissions, next.permissions)) {
+    return true;
+  }
+  if (!sameSet(prev.stations.ids, next.stations.ids)) {
+    return true;
+  }
+  return false;
+}
 
-  const mountedRef = useRef(true);
-  const statusRef = useRef<SessionStatus>('loading');
-  const meRef = useRef<MeDto | null>(null);
-  const generationRef = useRef(0);
-  const lastVerifiedAtRef = useRef(0);
-  const channelRef = useRef<BroadcastChannel | null>(null);
-  const revalidateInFlightRef = useRef<InFlightRevalidation | null>(null);
+function syncRealSessionLocale(me: MeDto): void {
+  if (import.meta.env.VITE_MOCK_API === '1') {
+    return;
+  }
+  if (i18n.language !== me.locale) {
+    void i18n.changeLanguage(me.locale);
+  }
+}
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+type ReconcileReason =
+  | 'boot'
+  | 'login'
+  | 'switch'
+  | 'logout'
+  | 'refresh'
+  | 'visibility'
+  | 'forbidden'
+  | 'passwordRequired'
+  | 'write'
+  | 'retry';
 
-  useEffect(() => {
-    statusRef.current = status;
-  }, [status]);
+interface Batch {
+  result: PromiseWithResolvers<MeDto | null>;
+  request?: AbortController;
+  reason: ReconcileReason;
+  again: boolean;
+  broadcast: boolean;
+  on401: SessionEndReason;
+}
 
-  useEffect(() => {
-    meRef.current = me;
-  }, [me]);
+interface Epoch {
+  id: number;
+  profileVersion: number;
+  lock?: 'checking' | 'required';
+  logout?: { unauthorized: boolean };
+  batch?: Batch;
+  clearing?: Promise<boolean>;
+}
 
-  const revalidate = useCallback(
-    (opts: { maskContent?: boolean; endReasonOn401?: SessionEndReason } = {}): Promise<void> => {
-      const gen = generationRef.current;
-      const existing = revalidateInFlightRef.current;
-      if (existing && existing.gen === gen) {
-        if (opts.maskContent && !existing.maskContent) {
-          existing.maskContent = true;
-          setIsRevalidating(true);
-        }
-        if (opts.endReasonOn401 === 'logout') {
-          existing.endReasonOn401 = 'logout';
-        }
-        return existing.promise;
-      }
+const initialState = {
+  me: null as MeDto | null,
+  status: 'loading' as SessionStatus,
+  endReason: null as SessionEndReason,
+  endSeq: 0,
+  scopeSeq: 0,
+  isLoggingOut: false,
+  isRevalidating: false,
+  logoutErrorCode: null as string | null,
+  signInSeq: 0,
+  bootErrorCode: null as string | null,
+};
 
-      const entry: InFlightRevalidation = {
-        gen,
-        maskContent: Boolean(opts.maskContent),
-        endReasonOn401: opts.endReasonOn401 ?? null,
-        promise: Promise.resolve(),
-      };
+function errorCode(error: unknown) {
+  return error instanceof ApiRequestError ? error.code : 'UNKNOWN';
+}
 
-      if (entry.maskContent) {
-        setIsRevalidating(true);
-      }
+function sameIdentity(a: MeDto, b: MeDto) {
+  return a.id === b.id && a.csrf_token === b.csrf_token;
+}
 
-      entry.promise = getMe(http, { authProbe: true })
-        .then((user) => {
-          if (!mountedRef.current || generationRef.current !== gen) {
-            return;
-          }
-          const prevUserId = meRef.current?.id ?? null;
-          if (prevUserId !== null && prevUserId !== user.id) {
-            clearDemoActionOnSessionEnd();
-            queryClient.clear();
-          }
-          http.setCsrfToken(user.csrf_token);
-          lastVerifiedAtRef.current = Date.now();
-          meRef.current = user;
-          statusRef.current = 'authenticated';
-          setMe(user);
-          setEndReason(null);
-          setBootErrorCode(null);
-          setStatus('authenticated');
-        })
-        .catch((err: unknown) => {
-          if (!mountedRef.current || generationRef.current !== gen) {
-            return;
-          }
-          if (err instanceof ApiRequestError && err.status === 401) {
-            http.setCsrfToken(null);
-            clearDemoActionOnSessionEnd();
-            queryClient.clear();
-            meRef.current = null;
-            statusRef.current = 'anonymous';
-            setMe(null);
-            setEndReason(entry.endReasonOn401);
-            setBootErrorCode(null);
-            setEndSeq((n) => n + 1);
-            setStatus('anonymous');
-            return;
-          }
-          if (statusRef.current === 'loading' || entry.maskContent) {
-            const code = err instanceof ApiRequestError ? err.code : 'UNKNOWN';
-            setBootErrorCode(code);
-          }
-        })
-        .finally(() => {
-          if (revalidateInFlightRef.current === entry) {
-            revalidateInFlightRef.current = null;
-          }
-          if (mountedRef.current && generationRef.current === gen) {
-            setIsRevalidating(false);
-          }
-        });
+// Mỗi provider có một bộ điều phối. Cập nhật ảnh chụp đồng bộ trước khi React dựng lại.
+function createSession(publish: (state: typeof initialState) => void) {
+  let state = initialState;
+  let mounted = false;
+  let epoch: Epoch = { id: 0, profileVersion: 0 };
+  let scopeGeneration = 0;
+  let lastVerifiedAt = 0;
+  let channel: BroadcastChannel | null = null;
 
-      revalidateInFlightRef.current = entry;
-      return entry.promise;
-    },
-    [],
-  );
+  function patch(changes: Partial<typeof state>) {
+    state = { ...state, ...changes };
+    if (mounted) publish(state);
+  }
 
-  // Initial session probe
-  useEffect(() => {
-    void revalidate({ maskContent: false, endReasonOn401: null });
-  }, [revalidate]);
+  function current(owner: Epoch) {
+    return mounted && owner.id === epoch.id;
+  }
 
-  // Unauthorized (401) listener — single redirect handled by ProtectedShell
-  useEffect(() => {
-    return http.onUnauthorized(() => {
-      if (statusRef.current !== 'authenticated') {
-        return;
-      }
-      generationRef.current += 1;
-      revalidateInFlightRef.current = null;
-      statusRef.current = 'anonymous';
-      meRef.current = null;
-      http.setCsrfToken(null);
-      clearDemoActionOnSessionEnd();
-      queryClient.clear();
-      setIsRevalidating(false);
-      setMe(null);
-      setLogoutErrorCode(null);
-      setEndReason('expired');
-      setEndSeq((n) => n + 1);
-      setStatus('anonymous');
+  function advanceEpoch() {
+    const previous = epoch;
+    epoch = { id: previous.id + 1, profileVersion: 0 };
+    previous.batch?.result.resolve(null);
+    previous.batch?.request?.abort();
+    return epoch;
+  }
+
+  // Đóng phạm vi ngay trước await, kể cả khi chỉ đổi quyền của cùng người.
+  async function clearScope(owner: Epoch, next: MeDto | null) {
+    const scope = ++scopeGeneration;
+    const hadSession = state.me !== null;
+    patch({ isRevalidating: true });
+    http.setCsrfToken(next?.csrf_token ?? null);
+    clearDemoActionOnSessionEnd();
+    await queryClient.cancelQueries();
+    if (!current(owner) || scope !== scopeGeneration) return false;
+    queryClient.clear();
+    if (hadSession) patch({ scopeSeq: state.scopeSeq + 1 });
+    return true;
+  }
+
+  async function reset(
+    reason: SessionEndReason,
+    probe?: 'login' | 'logout' | 'switch',
+    broadcast = false,
+  ) {
+    const owner = advanceEpoch();
+    patch({
+      status: 'loading',
+      isLoggingOut: false,
+      isRevalidating: true,
+      logoutErrorCode: null,
+      bootErrorCode: null,
     });
-  }, []);
-
-  // Multi-tab BroadcastChannel synchronization
-  useEffect(() => {
-    if (typeof BroadcastChannel === 'undefined') {
+    if (!(await clearScope(owner, null)) || !current(owner)) return;
+    if (probe) {
+      patch({ me: null, status: 'loading' });
+      background(probe);
       return;
     }
-    const channel = new BroadcastChannel(SESSION_CHANNEL_NAME);
-    channelRef.current = channel;
+    patch({
+      me: null,
+      status: 'anonymous',
+      endReason: reason,
+      endSeq: state.endSeq + 1,
+      isRevalidating: false,
+    });
+    if (broadcast) postSessionEvent(channel, 'logout');
+  }
 
-    const handleMessage = (event: MessageEvent<unknown>) => {
-      const data = event.data as Partial<SessionBroadcastEvent> | null;
-      const eventType = data?.type;
-      if (eventType !== 'login' && eventType !== 'logout' && eventType !== 'switch') {
-        return;
-      }
-
-      generationRef.current += 1;
-      revalidateInFlightRef.current = null;
-      http.setCsrfToken(null);
-      clearDemoActionOnSessionEnd();
-      queryClient.clear();
-      meRef.current = null;
-      setMe(null);
-      setLogoutErrorCode(null);
-
-      void revalidate({
-        maskContent: true,
-        endReasonOn401: eventType === 'logout' ? 'logout' : 'expired',
-      });
-    };
-
-    channel.addEventListener('message', handleMessage);
-    return () => {
-      channel.removeEventListener('message', handleMessage);
-      channel.close();
-      if (channelRef.current === channel) {
-        channelRef.current = null;
-      }
-    };
-  }, [revalidate]);
-
-  // Visibility revalidation after 60s
-  useEffect(() => {
-    if (typeof document === 'undefined') {
-      return;
+  async function apply(next: MeDto, source: 'login' | 'replace' | 'probe' | 'put') {
+    const prev = state.me;
+    const changed = source === 'login' || (prev !== null && !sameIdentity(prev, next));
+    const owner = changed ? advanceEpoch() : epoch;
+    const scopeChanged = prev !== null && (source === 'login' || hasScopeChanged(prev, next));
+    if (changed) {
+      patch({ isLoggingOut: false, logoutErrorCode: null, isRevalidating: true });
     }
-    const handleVisibility = () => {
-      if (document.visibilityState !== 'visible') {
-        return;
+    if (next.must_change_password) owner.lock = 'required';
+    if (scopeChanged) {
+      const clearing = clearScope(owner, next);
+      owner.clearing = clearing;
+      try {
+        if (!(await clearing) || !current(owner) || owner.clearing !== clearing) return null;
+      } finally {
+        if (owner.clearing === clearing) owner.clearing = undefined;
       }
-      if (statusRef.current !== 'authenticated') {
-        return;
-      }
-      if (Date.now() - lastVerifiedAtRef.current < VISIBILITY_REVALIDATE_MS) {
-        return;
-      }
-      void revalidate({ maskContent: false, endReasonOn401: 'expired' });
-    };
+    } else if (!prev) {
+      http.setCsrfToken(next.csrf_token);
+    }
 
-    document.addEventListener('visibilitychange', handleVisibility);
+    // Chỉ GET bắt đầu sau khi khóa mới có thể mở lại nghiệp vụ.
+    if (source === 'probe' && !next.must_change_password && !owner.batch?.again) {
+      owner.lock = undefined;
+    }
+    lastVerifiedAt = Date.now();
+    patch({
+      me: next,
+      status: 'authenticated',
+      endReason: null,
+      bootErrorCode: null,
+      signInSeq: state.signInSeq + Number(source === 'login'),
+      isRevalidating: Boolean(owner.lock && !next.must_change_password),
+    });
+    syncRealSessionLocale(next);
+    return next;
+  }
+
+  function reconcile(reason: ReconcileReason, broadcast = false): Promise<MeDto | null> {
+    const owner = epoch;
+    const existing = owner.batch;
+    if (existing) {
+      existing.broadcast ||= broadcast;
+      if (reason === 'logout') existing.on401 = 'logout';
+      // Các lỗi quyền đồng thời dùng chung một lần dò. Yêu cầu mới cần một GET sau nó.
+      if (reason !== existing.reason || (reason !== 'forbidden' && reason !== 'visibility')) {
+        existing.reason = reason;
+        existing.again = true;
+        // PUT vẫn cần xét phạm vi từ GET cũ. Với refresh, hủy và đợi GET kết thúc.
+        if (reason !== 'write') existing.request?.abort();
+      }
+      return existing.result.promise;
+    }
+
+    const batch: Batch = {
+      result: Promise.withResolvers<MeDto | null>(),
+      reason,
+      again: false,
+      broadcast,
+      on401: reason === 'logout' ? 'logout' : reason === 'boot' ? null : 'expired',
+    };
+    owner.batch = batch;
+
+    async function drain() {
+      try {
+        while (current(owner)) {
+          if (owner.clearing) {
+            await owner.clearing;
+            continue;
+          }
+          batch.again = false;
+          const version = owner.profileVersion;
+          const scope = scopeGeneration;
+          batch.request = new AbortController();
+          const { signal } = batch.request;
+          try {
+            let dto = await http.request<MeDto>('GET', '/me', { authProbe: true, signal });
+            if (!current(owner)) return;
+            if (signal.aborted || scope !== scopeGeneration) continue;
+            if (batch.again && version === owner.profileVersion) continue;
+            const saved = state.me;
+            if (saved && sameIdentity(saved, dto) && version !== owner.profileVersion) {
+              const { full_name, email, phone, locale } = saved;
+              dto = { ...dto, full_name, email, phone, locale };
+            }
+            const applied = await apply(dto, 'probe');
+            if (!current(owner)) return;
+            if (batch.again) continue;
+            if (batch.broadcast) postSessionEvent(channel, 'refresh');
+            batch.result.resolve(applied);
+            return;
+          } catch (error) {
+            if (!current(owner)) return;
+            if (batch.again || signal.aborted) continue;
+            if (error instanceof ApiRequestError && error.status === 401) {
+              if (owner.logout) owner.logout.unauthorized = true;
+              else await reset(batch.on401);
+              batch.result.resolve(null);
+              return;
+            }
+            if (state.status === 'loading' || state.isRevalidating || owner.lock) {
+              patch({ bootErrorCode: errorCode(error) });
+            }
+            batch.result.reject(error);
+            return;
+          }
+        }
+      } finally {
+        if (owner.batch === batch) owner.batch = undefined;
+      }
+    }
+
+    void drain().catch(batch.result.reject);
+    return batch.result.promise;
+  }
+
+  function background(reason: ReconcileReason) {
+    void reconcile(reason).catch(() => {
+      // Lỗi khởi động hoặc đang khóa đã được đưa lên màn Thử lại.
+    });
+  }
+
+  function onMessage({ data }: MessageEvent<SessionBroadcastEvent>) {
+    const type = data?.type;
+    if (type === 'refresh') {
+      if (state.status === 'authenticated' || epoch.batch) background(type);
+    } else if (type === 'logout' && epoch.logout) {
+      // Cả hai tab cùng đăng xuất. Chỉ chuyển phiên nếu GET xác nhận danh tính khác.
+      background(type);
+    } else if (type === 'login' || type === 'switch' || type === 'logout') {
+      void reset(null, type);
+    }
+  }
+
+  function onVisibility() {
+    if (
+      document.visibilityState === 'visible' &&
+      state.status === 'authenticated' &&
+      !epoch.logout &&
+      Date.now() - lastVerifiedAt >= VISIBILITY_REVALIDATE_MS
+    ) {
+      background('visibility');
+    }
+  }
+
+  function connect() {
+    mounted = true;
+    const off401 = http.onUnauthorized(() => {
+      if (state.status !== 'authenticated') return;
+      if (epoch.logout) epoch.logout.unauthorized = true;
+      else void reset('expired');
+    });
+    const off403 = http.onForbidden((error) => {
+      if (state.status !== 'authenticated') return;
+      if (error.code === 'PASSWORD_CHANGE_REQUIRED') {
+        epoch.lock = 'checking';
+        patch({ isRevalidating: true });
+        background('passwordRequired');
+      } else {
+        background('forbidden');
+      }
+    });
+    if (typeof BroadcastChannel !== 'undefined') {
+      channel = new BroadcastChannel(SESSION_CHANNEL_NAME);
+      channel.addEventListener('message', onMessage);
+    }
+    document.addEventListener('visibilitychange', onVisibility);
+    const owner = epoch;
+    queueMicrotask(() => {
+      if (current(owner)) background('boot');
+    });
     return () => {
-      document.removeEventListener('visibilitychange', handleVisibility);
+      mounted = false;
+      advanceEpoch();
+      off401();
+      off403();
+      document.removeEventListener('visibilitychange', onVisibility);
+      channel?.removeEventListener('message', onMessage);
+      channel?.close();
+      channel = null;
     };
-  }, [revalidate]);
+  }
 
-  const signIn = useCallback(async (input: LoginInput): Promise<void> => {
-    const res = await login(http, input);
-    generationRef.current += 1;
-    revalidateInFlightRef.current = null;
-    http.setCsrfToken(res.user.csrf_token);
-    lastVerifiedAtRef.current = Date.now();
-    meRef.current = res.user;
-    statusRef.current = 'authenticated';
-    setIsRevalidating(false);
-    setMe(res.user);
-    setEndReason(null);
-    setLogoutErrorCode(null);
-    setBootErrorCode(null);
-    setSignInSeq((n) => n + 1);
-    setStatus('authenticated');
-    postSessionEvent(channelRef.current, 'login');
-  }, []);
+  async function signIn(input: LoginInput) {
+    const owner = epoch;
+    let user: MeDto;
+    try {
+      user = (await login(http, input)).user;
+    } catch (error) {
+      if (!current(owner)) return;
+      throw error;
+    }
+    if (!current(owner)) return;
+    const applied = await apply(user, 'login');
+    if (applied && state.me === applied) postSessionEvent(channel, 'login');
+  }
 
-  const signOut = useCallback(async (): Promise<void> => {
-    generationRef.current += 1;
-    revalidateInFlightRef.current = null;
-    setIsRevalidating(false);
-    setIsLoggingOut(true);
-    setLogoutErrorCode(null);
+  async function signOut() {
+    const owner = epoch;
+    if (!state.me || owner.logout || state.status !== 'authenticated') return;
+    const attempt = { unauthorized: false };
+    owner.logout = attempt;
+    patch({ isLoggingOut: true, logoutErrorCode: null });
     try {
       await logout(http);
-    } catch (err: unknown) {
-      if (!(err instanceof ApiRequestError && err.status === 401)) {
-        const code = err instanceof ApiRequestError ? err.code : 'UNKNOWN';
-        setIsLoggingOut(false);
-        setLogoutErrorCode(code);
+    } catch (error) {
+      if (!current(owner)) return;
+      if (!(error instanceof ApiRequestError && error.status === 401)) {
+        owner.logout = undefined;
+        if (attempt.unauthorized) {
+          await reset('expired');
+        } else {
+          patch({ isLoggingOut: false, logoutErrorCode: errorCode(error) });
+        }
         return;
       }
     }
+    if (current(owner)) await reset('logout', undefined, true);
+  }
 
-    generationRef.current += 1;
-    revalidateInFlightRef.current = null;
-    setIsRevalidating(false);
-    http.setCsrfToken(null);
-    clearDemoActionOnSessionEnd();
-    queryClient.clear();
-    meRef.current = null;
-    statusRef.current = 'anonymous';
-    setMe(null);
-    setEndReason('logout');
-    setEndSeq((n) => n + 1);
-    setStatus('anonymous');
-    setIsLoggingOut(false);
-    postSessionEvent(channelRef.current, 'logout');
-  }, []);
+  function replaceSession(next: MeDto, opts?: ReplaceSessionOptions) {
+    const expected = opts?.expectedScopeGeneration;
+    if (
+      expected !== undefined &&
+      (expected !== scopeGeneration || epoch.logout || epoch.lock || state.me?.id !== next.id)
+    ) {
+      return;
+    }
+    const applied = apply(next, 'replace');
+    const owner = epoch;
+    void applied
+      .then((dto) => {
+        if (current(owner) && dto) {
+          if (owner.lock && !dto.must_change_password) background('passwordRequired');
+          postSessionEvent(
+            channel,
+            opts?.broadcast ?? (expected === undefined ? 'switch' : 'refresh'),
+          );
+        }
+      })
+      .catch((error: unknown) => {
+        if (current(owner)) patch({ bootErrorCode: errorCode(error) });
+      });
+  }
 
-  const replaceSession = useCallback((nextMe: MeDto): void => {
-    generationRef.current += 1;
-    revalidateInFlightRef.current = null;
-    http.setCsrfToken(nextMe.csrf_token);
-    lastVerifiedAtRef.current = Date.now();
-    meRef.current = nextMe;
-    statusRef.current = 'authenticated';
-    setIsRevalidating(false);
-    setMe(nextMe);
-    setEndReason(null);
-    setLogoutErrorCode(null);
-    setBootErrorCode(null);
-    setStatus('authenticated');
-    postSessionEvent(channelRef.current, 'switch');
-  }, []);
+  // Không chờ logout hay component: nếu logout thất bại, việc sau ghi vẫn hoàn tất.
+  function afterWrite(owner: Epoch) {
+    if (!current(owner)) return Promise.resolve(null);
+    void invalidateSelfAccountQueries();
+    postSessionEvent(channel, 'refresh');
+    return reconcile('write');
+  }
 
-  const clearLogoutError = useCallback(() => {
-    setLogoutErrorCode(null);
-  }, []);
+  async function updateProfile(input: UpdateMeInput) {
+    const owner = epoch;
+    const scope = scopeGeneration;
+    if (!state.me || owner.logout || owner.lock || state.isRevalidating) return null;
+    let updated: MeDto;
+    try {
+      updated = await updateMe(http, input);
+    } catch (error) {
+      if (!current(owner) || scope !== scopeGeneration) return null;
+      throw error;
+    }
+    if (!current(owner) || scope !== scopeGeneration) return null;
+    owner.profileVersion++;
+    if (!sameIdentity(state.me, updated)) {
+      // Chỉ GET được xác nhận danh tính mới sau một phản hồi PUT bất thường.
+      await afterWrite(owner).catch(() => null);
+      return null;
+    }
+    const applied = apply(updated, 'put');
+    const verified = afterWrite(owner).catch(() => null);
+    const saved = await applied;
+    const latest = await verified;
+    return current(owner) ? (latest ?? saved) : null;
+  }
 
-  const roles = useMemo(() => (me ? extractRoleCodes(me.roles) : []), [me]);
+  async function changeUserPassword(
+    input: ChangePasswordInput,
+    opts?: { onPasswordUpdated?: () => void },
+  ): Promise<PasswordChangeResult> {
+    const owner = epoch;
+    if (!state.me || owner.logout || state.isRevalidating) return { status: 'stale' };
+    try {
+      await changePassword(http, input);
+    } catch (error) {
+      if (!current(owner)) return { status: 'stale' };
+      throw error;
+    }
+    if (!current(owner)) return { status: 'stale' };
+    opts?.onPasswordUpdated?.();
+    try {
+      const me = await afterWrite(owner);
+      if (!current(owner) || !me) return { status: 'stale' };
+      return { status: 'succeeded', me };
+    } catch (error) {
+      return current(owner) ? { status: 'refresh_failed', error } : { status: 'stale' };
+    }
+  }
 
-  const can = useCallback(
-    (p: Permission): boolean => {
-      if (!me) {
-        return false;
-      }
-      return me.permissions.includes(p);
+  return {
+    connect,
+    retry: () => {
+      patch({ bootErrorCode: null, isRevalidating: true });
+      background('retry');
     },
-    [me],
-  );
+    actions: {
+      getScopeGeneration: () => scopeGeneration,
+      clearLogoutError: () => patch({ logoutErrorCode: null }),
+      refreshSession: (opts?: RefreshSessionOptions) => reconcile('refresh', opts?.broadcast),
+      signIn,
+      signOut,
+      replaceSession,
+      updateProfile,
+      changeUserPassword,
+    },
+  };
+}
 
+export function SessionProvider({ children }: { children: ReactNode }) {
+  const { t } = useTranslation(['common', 'errors']);
+  const [state, setState] = useState(initialState);
+  const [session] = useState(() => createSession(setState));
+  useEffect(() => session.connect(), [session]);
+  const { bootErrorCode, me } = state;
   const value = useMemo<SessionContextValue>(
     () => ({
-      me,
-      status,
-      roles,
-      endReason,
-      endSeq,
-      isLoggingOut,
-      isRevalidating,
-      logoutErrorCode,
-      signInSeq,
-      clearLogoutError,
-      can,
-      signIn,
-      signOut,
-      replaceSession,
+      ...state,
+      ...session.actions,
+      roles: me ? extractRoleCodes(me.roles) : [],
+      can: (permission) => me?.permissions.includes(permission) ?? false,
     }),
-    [
-      me,
-      status,
-      roles,
-      endReason,
-      endSeq,
-      isLoggingOut,
-      isRevalidating,
-      logoutErrorCode,
-      signInSeq,
-      clearLogoutError,
-      can,
-      signIn,
-      signOut,
-      replaceSession,
-    ],
+    [state, session, me],
   );
 
   if (bootErrorCode !== null) {
@@ -397,16 +581,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             <Alert color="red" title={t('common:sessionBootErrorTitle')}>
               <Text size="sm">{translatedError}</Text>
             </Alert>
-            <Button
-              onClick={() => {
-                generationRef.current += 1;
-                revalidateInFlightRef.current = null;
-                setBootErrorCode(null);
-                void revalidate({ maskContent: true, endReasonOn401: null });
-              }}
-            >
-              {t('common:retry')}
-            </Button>
+            <Button onClick={session.retry}>{t('common:retry')}</Button>
           </Stack>
         </Paper>
       </Center>

@@ -1,5 +1,17 @@
-import { Center, Loader } from '@mantine/core';
-import { useEffect, useRef } from 'react';
+import {
+  ActionIcon,
+  Alert,
+  AppShell,
+  Box,
+  Button,
+  Center,
+  Group,
+  Loader,
+  Stack,
+  Text,
+} from '@mantine/core';
+import { IconLogout } from '@tabler/icons-react';
+import { useEffect, useRef, type ComponentType } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   createBrowserRouter,
@@ -11,16 +23,17 @@ import {
   type RouteObject,
 } from 'react-router';
 import { AppLayout } from './layout/AppLayout';
-import { KtvLayout } from './layout/KtvLayout';
 import { NoAccessPage } from './pages/NoAccessPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { accountRoutes } from './routes/account';
-import { approvalsRoutes } from './routes/approvals';
 import { authRoutes } from './routes/auth';
-import { coordRoutes } from './routes/coord';
-import { ktvRoutes } from './routes/ktv';
+import {
+  ManagementRoutesContext,
+  managementRoutes,
+  useActiveManagementRoutes,
+  type ManagementRoute,
+} from './routes/management';
 import { canEnter, isKnownRoute } from './routes/route-access';
-import { samplesRoutes } from './routes/samples';
 import { landingFor } from './session/landing';
 import { SessionProvider } from './session/SessionProvider';
 import { useSession } from './session/useSession';
@@ -30,11 +43,60 @@ interface RouteHandle {
   titleKey?: string;
 }
 
+let demoRoutesCache: RouteObject[] = [];
+let DemoKtvLayout: ComponentType | null = null;
+
+export async function ensureDemoRoutesLoaded(): Promise<void> {
+  if (import.meta.env.VITE_MOCK_API !== '1') {
+    return;
+  }
+  if (demoRoutesCache.length > 0 && DemoKtvLayout !== null) {
+    return;
+  }
+  const [coord, ktv, approvals, samples, ktvLayout] = await Promise.all([
+    import('./routes/coord'),
+    import('./routes/ktv'),
+    import('./routes/approvals'),
+    import('./routes/samples'),
+    import('./layout/KtvLayout'),
+  ]);
+  demoRoutesCache = [
+    ...coord.coordRoutes,
+    ...ktv.ktvRoutes,
+    ...approvals.approvalsRoutes,
+    ...samples.samplesRoutes,
+  ];
+  DemoKtvLayout = ktvLayout.KtvLayout;
+}
+
+if (import.meta.env.VITE_MOCK_API === '1') {
+  await ensureDemoRoutesLoaded();
+}
+
+function buildDemoRoutes(): RouteObject[] {
+  if (import.meta.env.VITE_MOCK_API !== '1') {
+    return [];
+  }
+  return demoRoutesCache;
+}
+
+function toManagementRouteObjects(routes: readonly ManagementRoute[]): RouteObject[] {
+  return routes.map((route) => {
+    const Page = route.component;
+    return {
+      path: route.path,
+      element: <Page />,
+      handle: { titleKey: route.titleKey },
+    };
+  });
+}
+
 function DocumentTitle() {
   const { t } = useTranslation(['common', 'nav']);
   const matches = useMatches();
   const location = useLocation();
   const { me, status } = useSession();
+  const activeRoutes = useActiveManagementRoutes();
 
   const routeTitleKey = [...matches]
     .reverse()
@@ -45,9 +107,13 @@ function DocumentTitle() {
   if (location.pathname === '/dang-nhap') {
     effectiveTitleKey = 'nav:login';
   } else if (status === 'authenticated' && me) {
-    if (!isKnownRoute(location.pathname)) {
+    if (me.must_change_password) {
+      effectiveTitleKey = 'nav:account';
+    } else if (import.meta.env.VITE_MOCK_API !== '1' && location.pathname === '/') {
+      effectiveTitleKey = 'nav:account';
+    } else if (!isKnownRoute(location.pathname, activeRoutes)) {
       effectiveTitleKey = 'nav:notFound';
-    } else if (!canEnter(location.pathname, me)) {
+    } else if (!canEnter(location.pathname, me, activeRoutes)) {
       effectiveTitleKey = 'common:noAccess.title';
     }
   }
@@ -64,17 +130,145 @@ function DocumentTitle() {
   return null;
 }
 
-function RootShell() {
+function RootShell({
+  overrideManagementRoutes,
+}: {
+  overrideManagementRoutes?: readonly ManagementRoute[];
+}) {
   return (
-    <SessionProvider>
-      <DocumentTitle />
-      <Outlet />
-    </SessionProvider>
+    <ManagementRoutesContext.Provider value={overrideManagementRoutes}>
+      <SessionProvider>
+        <DocumentTitle />
+        <Outlet />
+      </SessionProvider>
+    </ManagementRoutesContext.Provider>
+  );
+}
+
+function ForcedPasswordShell() {
+  const { t } = useTranslation(['common', 'auth', 'errors']);
+  const { me, signOut, logoutErrorCode, clearLogoutError } = useSession();
+
+  return (
+    <AppShell
+      header={{ height: tokens.components.header.height }}
+      padding="lg"
+      styles={{
+        main: {
+          backgroundColor: tokens.colors.background,
+          minHeight: '100vh',
+        },
+        header: {
+          backgroundColor: tokens.components.header.backgroundColor,
+          borderBottom: `1px solid ${tokens.colors.border}`,
+        },
+      }}
+    >
+      <AppShell.Header data-testid="app-header">
+        <Group
+          h="100%"
+          px="xs"
+          justify="space-between"
+          wrap="nowrap"
+          gap="xs"
+          style={{ overflow: 'hidden' }}
+        >
+          <Group gap="xs" wrap="nowrap" style={{ minWidth: 0, flexShrink: 0 }}>
+            <img
+              src="/logo-vpm.png"
+              alt={t('common:appName')}
+              style={{ height: tokens.components.logo.height, width: 'auto', display: 'block' }}
+            />
+            <Text
+              fw={tokens.typography['title-md'].fontWeight}
+              size="sm"
+              c={tokens.colors.text}
+              visibleFrom="sm"
+              style={{ whiteSpace: 'nowrap' }}
+            >
+              {t('common:appName')}
+            </Text>
+          </Group>
+
+          <Group gap={6} wrap="nowrap" justify="flex-end" style={{ minWidth: 0, flex: 1 }}>
+            {me && (
+              <Text
+                size="sm"
+                fw={tokens.typography['label-md'].fontWeight}
+                c={tokens.colors.text}
+                truncate="end"
+                data-testid="header-user-name"
+                style={{ minWidth: 0, flex: '0 1 auto', overflowWrap: 'anywhere' }}
+              >
+                {me.full_name}
+              </Text>
+            )}
+            <ActionIcon
+              variant="subtle"
+              color="gray"
+              size="lg"
+              className="vpm-touch-control"
+              aria-label={t('auth:logout')}
+              onClick={() => {
+                void signOut();
+              }}
+            >
+              <IconLogout size={18} />
+            </ActionIcon>
+          </Group>
+        </Group>
+      </AppShell.Header>
+
+      <AppShell.Main>
+        <Box maw={600} mx="auto" w="100%">
+          <Stack gap="md">
+            {logoutErrorCode && (
+              <Alert
+                role="alert"
+                withCloseButton
+                closeButtonLabel={t('common:close')}
+                onClose={clearLogoutError}
+                classNames={{ closeButton: 'vpm-touch-control' }}
+                styles={{
+                  root: {
+                    backgroundColor: tokens.colors['danger-soft'],
+                    color: tokens.colors.danger,
+                  },
+                  message: {
+                    color: tokens.colors.danger,
+                  },
+                }}
+              >
+                <Group justify="space-between" align="center" wrap="wrap" gap="sm">
+                  <Text size="sm" c={tokens.colors.danger}>
+                    {t(`errors:${logoutErrorCode}`, { defaultValue: t('errors:UNKNOWN') })}
+                  </Text>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    color="red"
+                    className="vpm-touch-control"
+                    onClick={() => {
+                      void signOut();
+                    }}
+                  >
+                    {t('common:retry')}
+                  </Button>
+                </Group>
+              </Alert>
+            )}
+            <Outlet />
+          </Stack>
+        </Box>
+      </AppShell.Main>
+    </AppShell>
   );
 }
 
 export function ProtectedShell() {
-  const { me, roles, status, endReason, endSeq, isLoggingOut, isRevalidating } = useSession();
+  const { me, roles, status, endReason, endSeq, scopeSeq, isLoggingOut, isRevalidating } =
+    useSession();
+  const activeRoutes = useActiveManagementRoutes();
   const location = useLocation();
   const navigate = useNavigate();
   const redirectedSeqRef = useRef<number | null>(null);
@@ -95,8 +289,16 @@ export function ProtectedShell() {
       void navigate('/dang-nhap', { replace: true });
       return;
     }
-    const target = `${location.pathname}${location.search}`;
-    void navigate(`/dang-nhap?next=${encodeURIComponent(target)}`, { replace: true });
+    if (import.meta.env.VITE_MOCK_API === '1') {
+      const target = `${location.pathname}${location.search}`;
+      void navigate(`/dang-nhap?next=${encodeURIComponent(target)}`, { replace: true });
+      return;
+    }
+    if (isKnownRoute(location.pathname, activeRoutes)) {
+      void navigate(`/dang-nhap?next=${encodeURIComponent(location.pathname)}`, { replace: true });
+      return;
+    }
+    void navigate('/dang-nhap', { replace: true });
   }, [
     status,
     me,
@@ -106,6 +308,7 @@ export function ProtectedShell() {
     endSeq,
     location.pathname,
     location.search,
+    activeRoutes,
     navigate,
   ]);
 
@@ -117,29 +320,53 @@ export function ProtectedShell() {
     );
   }
 
-  const isKtvRoute =
-    location.pathname === '/viec-cua-toi' || location.pathname.startsWith('/viec-cua-toi/');
-  const isKtvUser = landingFor(roles) === '/viec-cua-toi';
-  const useKtvLayout = isKtvRoute || (location.pathname === '/tai-khoan' && isKtvUser);
+  if (me.must_change_password) {
+    if (location.pathname !== '/tai-khoan') {
+      return <Navigate to="/tai-khoan" replace />;
+    }
+    return <ForcedPasswordShell key={scopeSeq} />;
+  }
 
-  return useKtvLayout ? <KtvLayout /> : <AppLayout />;
+  if (import.meta.env.VITE_MOCK_API === '1' && DemoKtvLayout) {
+    const isKtvRoute =
+      location.pathname === '/viec-cua-toi' || location.pathname.startsWith('/viec-cua-toi/');
+    const isKtvUser = landingFor(roles) === '/viec-cua-toi';
+    const useKtvLayout = isKtvRoute || (location.pathname === '/tai-khoan' && isKtvUser);
+    if (useKtvLayout) {
+      const KtvLayoutComp = DemoKtvLayout;
+      return <KtvLayoutComp key={scopeSeq} />;
+    }
+  }
+
+  return <AppLayout key={scopeSeq} />;
 }
 
 function ProtectedContentGuard() {
   const { me, roles } = useSession();
   const location = useLocation();
+  const activeRoutes = useActiveManagementRoutes();
 
   if (!me) {
     return null;
   }
 
-  if (!isKnownRoute(location.pathname)) {
+  if (me.must_change_password) {
+    if (location.pathname !== '/tai-khoan') {
+      return <Navigate to="/tai-khoan" replace />;
+    }
+    return <Outlet />;
+  }
+
+  if (import.meta.env.VITE_MOCK_API !== '1' && location.pathname === '/') {
+    return <Navigate to="/tai-khoan" replace />;
+  }
+
+  if (!isKnownRoute(location.pathname, activeRoutes)) {
     return <NotFoundPage />;
   }
 
-  if (!canEnter(location.pathname, me)) {
-    // `/` là trang chủ điều phối; vai trò khác (KTV, người ký ngân hàng…) mở `/`
-    // thì về trang đầu của vai trò mình thay vì báo "Không có quyền".
+  if (!canEnter(location.pathname, me, activeRoutes)) {
+    // `/` là trang chủ điều phối ở bản mẫu; vai trò khác mở `/` về trang đầu của vai trò mình.
     const landing = landingFor(roles);
     if (location.pathname === '/' && landing !== '/') {
       return <Navigate to={landing} replace />;
@@ -150,33 +377,53 @@ function ProtectedContentGuard() {
   return <Outlet />;
 }
 
-export const appRoutes: RouteObject[] = [
-  {
-    element: <RootShell />,
-    children: [
-      ...authRoutes,
-      {
-        element: <ProtectedShell />,
-        children: [
-          {
-            element: <ProtectedContentGuard />,
-            children: [
-              ...coordRoutes,
-              ...ktvRoutes,
-              ...approvalsRoutes,
-              ...samplesRoutes,
-              ...accountRoutes,
-              {
-                path: '*',
-                element: <NotFoundPage />,
-                handle: { titleKey: 'nav:notFound' },
-              },
-            ],
-          },
-        ],
-      },
-    ],
-  },
-];
+export function buildAppRoutes(opts?: {
+  managementRoutes?: readonly ManagementRoute[];
+}): RouteObject[] {
+  const overrideRoutes = opts?.managementRoutes;
+  const featureRoutes: RouteObject[] =
+    overrideRoutes !== undefined
+      ? toManagementRouteObjects(overrideRoutes)
+      : import.meta.env.VITE_MOCK_API === '1'
+        ? buildDemoRoutes()
+        : toManagementRouteObjects(managementRoutes);
+
+  return [
+    {
+      element: <RootShell overrideManagementRoutes={overrideRoutes} />,
+      children: [
+        ...authRoutes,
+        {
+          element: <ProtectedShell />,
+          children: [
+            {
+              element: <ProtectedContentGuard />,
+              children: [
+                ...featureRoutes,
+                ...accountRoutes,
+                ...(import.meta.env.VITE_MOCK_API !== '1' || overrideRoutes !== undefined
+                  ? [
+                      {
+                        path: '/',
+                        element: <Navigate to="/tai-khoan" replace />,
+                        handle: { titleKey: 'nav:account' },
+                      },
+                    ]
+                  : []),
+                {
+                  path: '*',
+                  element: <NotFoundPage />,
+                  handle: { titleKey: 'nav:notFound' },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ];
+}
+
+export const appRoutes: RouteObject[] = buildAppRoutes();
 
 export const router = createBrowserRouter(appRoutes);

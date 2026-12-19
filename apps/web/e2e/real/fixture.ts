@@ -8,9 +8,10 @@ import {
   type APIResponse,
   type Browser,
   type BrowserContext,
+  type Locator,
 } from '@playwright/test';
 import type { HttpMethod } from '@vpm/api-client';
-import type { LoginInput, MeDto } from '@vpm/shared';
+import type { CreateUserResponse, LoginInput, MeDto, Permission, RoleDto } from '@vpm/shared';
 
 export const WEB_PORT = 4174;
 export const API_PORT = 4175;
@@ -44,6 +45,26 @@ export interface ApiCallOptions {
   multipart?: PlaywrightFetchOptions['multipart'];
   origin?: string | null;
   csrf?: string | null;
+}
+
+export interface LoginOptions {
+  permissions: readonly Permission[];
+  stationIds?: readonly number[];
+  allStations?: boolean;
+  context?: BrowserContext;
+  clientType?: 'WEB' | 'APP';
+}
+
+export async function fillSecret(
+  locator: Locator,
+  value: string,
+  fieldLabel: string,
+): Promise<void> {
+  try {
+    await locator.fill(value);
+  } catch {
+    throw new Error(`Failed to fill secret input: ${fieldLabel}`);
+  }
 }
 
 type ServerIpcMessage =
@@ -91,6 +112,12 @@ interface RealTestFixtures {
   withLiveServers: <T>(action: () => Promise<T>) => Promise<T>;
   adminCredentials: LoginInput;
   adminSession: RealSession;
+  loginSession: (
+    context: BrowserContext,
+    input: LoginInput,
+    clientType?: 'WEB' | 'APP',
+  ) => Promise<RealSession>;
+  loginWithPermissions: (options: LoginOptions) => Promise<RealSession>;
   apiCall: (
     session: RealSession,
     method: HttpMethod,
@@ -744,6 +771,130 @@ export const test = base.extend<RealTestFixtures, RealWorkerFixtures>({
     expect(me.csrf_token.length).toBeGreaterThan(0);
 
     await provide({ context, me });
+  },
+
+  loginSession: async ({ sessionFetch }, provide) => {
+    await provide(async (targetContext, input, clientType) => {
+      const headers: Record<string, string> = { Origin: WEB_ORIGIN };
+      if (clientType === 'APP') {
+        headers['X-VPM-Client'] = 'app';
+      } else if (clientType === 'WEB') {
+        headers['X-VPM-Client'] = 'web';
+      }
+
+      const loginRes = await sessionFetch(targetContext.request, 'POST', '/auth/login', {
+        headers,
+        data: input,
+      });
+      expect(loginRes.status(), 'loginSession POST /auth/login failed').toBe(200);
+      const loginBody = (await loginRes.json()) as { user: MeDto };
+      expect(loginBody.user.csrf_token.length).toBeGreaterThan(0);
+
+      return { context: targetContext, me: loginBody.user };
+    });
+  },
+
+  loginWithPermissions: async (
+    { browser, _realServers, adminSession, apiCall, loginSession, sessionFetch },
+    provide,
+  ) => {
+    const createdContexts: BrowserContext[] = [];
+    try {
+      await provide(async (options) => {
+        _realServers.assertAlive();
+        if (options.context === adminSession.context) {
+          throw new Error(
+            'loginWithPermissions must not reuse adminSession.context; pass a separate context or omit context',
+          );
+        }
+
+        const stationIdsProvided = options.stationIds !== undefined;
+        const stationIds = stationIdsProvided ? [...options.stationIds!] : [];
+        const allStations = options.allStations ?? !stationIdsProvided;
+        if (!allStations && stationIds.length === 0) {
+          throw new Error(
+            'loginWithPermissions: stationIds cannot be empty when allStations is false',
+          );
+        }
+
+        const suffix = randomBytes(4).toString('hex');
+        const roleCode = `E2E_ROLE_${suffix.toUpperCase()}`;
+        const uniquePermissions = [...new Set(options.permissions)];
+
+        const roleRes = await apiCall(adminSession, 'POST', '/roles', {
+          data: {
+            code: roleCode,
+            name_vi: `Vai tro E2E ${suffix}`,
+            name_en: `E2E Role ${suffix}`,
+            permissions: uniquePermissions,
+          },
+        });
+        expect(roleRes.status(), 'loginWithPermissions POST /roles failed').toBe(201);
+        const createdRole = (await roleRes.json()) as RoleDto;
+        expect(createdRole.code).toBe(roleCode);
+
+        const userRes = await apiCall(adminSession, 'POST', '/users', {
+          data: {
+            username: `e2e.user.${suffix}`,
+            full_name: `E2E User ${suffix}`,
+            email: null,
+            phone: null,
+            locale: 'vi',
+            role_codes: [roleCode],
+            station_ids: stationIds,
+            all_stations: allStations,
+          },
+        });
+        expect(userRes.status(), 'loginWithPermissions POST /users failed').toBe(201);
+        const createdUser = (await userRes.json()) as CreateUserResponse;
+
+        let targetContext = options.context;
+        if (!targetContext) {
+          targetContext = await browser.newContext({ baseURL: WEB_ORIGIN });
+          await targetContext.route('**/*', (route) => {
+            try {
+              _realServers.assertAlive();
+            } catch {
+              return route.abort();
+            }
+            return route.fallback();
+          });
+          createdContexts.push(targetContext);
+        }
+
+        const loggedIn = await loginSession(
+          targetContext,
+          {
+            username: createdUser.user.username,
+            password: createdUser.temp_password,
+          },
+          options.clientType,
+        );
+
+        const nextPassword = `VpmUser!${randomBytes(12).toString('hex')}`;
+        const changeRes = await sessionFetch(targetContext.request, 'POST', '/auth/password', {
+          headers: {
+            Origin: WEB_ORIGIN,
+            'X-CSRF-Token': loggedIn.me.csrf_token,
+          },
+          data: {
+            current_password: createdUser.temp_password,
+            new_password: nextPassword,
+          },
+        });
+        expect(changeRes.status(), 'loginWithPermissions POST /auth/password failed').toBe(204);
+
+        const meRes = await sessionFetch(targetContext.request, 'GET', '/me');
+        expect(meRes.status(), 'loginWithPermissions GET /me failed').toBe(200);
+        const me = (await meRes.json()) as MeDto;
+        expect(me.must_change_password).toBe(false);
+        expect(me.csrf_token.length).toBeGreaterThan(0);
+
+        return { context: targetContext, me };
+      });
+    } finally {
+      await Promise.all(createdContexts.map((ctx) => ctx.close().catch(() => {})));
+    }
   },
 
   apiCall: async ({ _realServers }, provide) => {

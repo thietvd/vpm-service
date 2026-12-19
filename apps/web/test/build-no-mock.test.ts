@@ -52,6 +52,27 @@ const FORBIDDEN_STRINGS = [
   'dieuphoi.mb',
   'nganhang.a',
   'anh-1.webp',
+  '/viec-cua-toi',
+  '/hop-thu',
+  '/cho-duyet',
+  '/ky-xac-nhan',
+  '/bao-cao',
+  '/dashboard/widget',
+  '/reports/tickets',
+  '/tickets',
+  '/me/tickets',
+  '/emails',
+  'ktv-bottom-nav',
+  'mantine-BarChart',
+  'mantine-DonutChart',
+  'mantine-AreaChart',
+  'mantine-LineChart',
+  '.recharts-surface',
+  '.recharts-brush-slide',
+  '.recharts-brush-traveller',
+  '--chart-grid-color',
+  '--chart-cursor-fill',
+  '--chart-bar-label-color',
 ];
 
 function findForbiddenByteMatches(dir: string): Array<{ file: string; token: string }> {
@@ -85,6 +106,97 @@ describe('Production build vs Demo build isolation (Điểm cần soát 1 & W4)'
       );
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('catches @mantine/charts/styles.css when imported without any chart JS (counterfactual for L2-6)', async () => {
+    const tmpRoot = mkdtempSync(path.join(os.tmpdir(), 'vpm-charts-css-only-'));
+    const outDir = path.join(tmpRoot, 'out');
+    try {
+      const chartsCssPath = path
+        .resolve(webRoot, 'node_modules/@mantine/charts/styles.css')
+        .replace(/\\/g, '/');
+      writeFileSync(
+        path.join(tmpRoot, 'index.html'),
+        '<!doctype html><html><body><script type="module" src="/entry.js"></script></body></html>',
+        'utf8',
+      );
+      writeFileSync(path.join(tmpRoot, 'entry.js'), `import '${chartsCssPath}';\n`, 'utf8');
+
+      await build({
+        root: tmpRoot,
+        configFile: false,
+        mode: 'production',
+        logLevel: 'silent',
+        build: {
+          outDir,
+          emptyOutDir: true,
+        },
+      });
+
+      const hits = findForbiddenByteMatches(outDir);
+      expect(hits.length).toBeGreaterThan(0);
+      expect(hits.some((h) => h.file.endsWith('.css'))).toBe(true);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects demo JS modules, M5/email/ticket endpoints, and @mantine/charts CSS from normal build', async () => {
+    const prodOutDir = mkdtempSync(path.join(os.tmpdir(), 'vpm-web-prod-modules-'));
+    try {
+      const output = await build({
+        root: webRoot,
+        configFile: path.join(webRoot, 'vite.config.ts'),
+        mode: 'production',
+        logLevel: 'silent',
+        build: {
+          outDir: prodOutDir,
+          emptyOutDir: true,
+        },
+      });
+
+      const outputs = Array.isArray(output) ? output : [output];
+      const bundledModules: Array<{ file: string; id: string; renderedLength: number }> = [];
+      for (const roll of outputs) {
+        if (!('output' in roll)) continue;
+        for (const item of roll.output) {
+          if (item.type === 'chunk') {
+            for (const [modId, info] of Object.entries(item.modules)) {
+              const normalizedId = modId.replace(/\\/g, '/');
+              if (info.renderedLength > 0 || normalizedId.includes('@mantine/charts')) {
+                bundledModules.push({
+                  file: item.fileName,
+                  id: normalizedId,
+                  renderedLength: info.renderedLength,
+                });
+              }
+            }
+          }
+        }
+      }
+
+      const forbiddenModulePatterns = [
+        '/src/routes/coord.tsx',
+        '/src/routes/ktv.tsx',
+        '/src/routes/approvals.tsx',
+        '/src/routes/samples.tsx',
+        '/src/layout/KtvLayout.tsx',
+        '/src/pages/tickets/',
+        '/src/pages/emails/',
+        '/src/pages/home/',
+        '/src/pages/ktv/',
+        '/src/pages/approvals/',
+        '/src/pages/bank/',
+        '/src/pages/samples/',
+        '@mantine/charts',
+      ];
+      const leakedModules = bundledModules.filter((m) =>
+        forbiddenModulePatterns.some((pattern) => m.id.includes(pattern)),
+      );
+      expect(leakedModules).toEqual([]);
+    } finally {
+      rmSync(prodOutDir, { recursive: true, force: true });
     }
   });
 

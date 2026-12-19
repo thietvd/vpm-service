@@ -13,12 +13,14 @@ import {
   TextInput,
   Title,
 } from '@mantine/core';
+import { ApiRequestError } from '@vpm/api-client';
 import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Navigate, useSearchParams } from 'react-router';
 import { LanguagePicker } from '../components/LanguagePicker';
 import { DemoSlot } from '../demo-bridge';
-import { translateApiError } from '../i18n/api-error';
+import { extractFieldErrors, translateApiError } from '../i18n/api-error';
+import { useActiveManagementRoutes } from '../routes/management';
 import { canEnter } from '../routes/route-access';
 import { landingFor } from '../session/landing';
 import { safeNext } from '../session/safe-next';
@@ -30,6 +32,7 @@ type LoginError = { kind: 'validation' } | { kind: 'api'; error: unknown } | nul
 export function LoginPage() {
   const { t } = useTranslation(['auth', 'common', 'errors']);
   const { me, roles, status, signIn, signInSeq } = useSession();
+  const activeRoutes = useActiveManagementRoutes();
   const [searchParams] = useSearchParams();
   const [initialSignInSeq] = useState(signInSeq);
 
@@ -37,6 +40,8 @@ export function LoginPage() {
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [loginError, setLoginError] = useState<LoginError>(null);
+
+  const isDemo = import.meta.env.VITE_MOCK_API === '1';
 
   if (status === 'loading') {
     return (
@@ -47,12 +52,17 @@ export function LoginPage() {
   }
 
   if (status === 'authenticated' && me) {
+    if (me.must_change_password) {
+      return <Navigate to="/tai-khoan" replace />;
+    }
     const landing = landingFor(roles);
     const justSignedIn = signInSeq > initialSignInSeq;
     const destination = justSignedIn
       ? (() => {
-          const candidate = safeNext(searchParams.get('next'), landing);
-          return canEnter(candidate, me) ? candidate : landing;
+          const candidate = safeNext(searchParams.get('next'), landing, undefined, {
+            stripQuery: !isDemo,
+          });
+          return canEnter(candidate, me, activeRoutes) ? candidate : landing;
         })()
       : landing;
     return <Navigate to={destination} replace />;
@@ -70,6 +80,7 @@ export function LoginPage() {
     setLoginError(null);
     try {
       await signIn({ username: trimmed, password });
+      setPassword('');
     } catch (err: unknown) {
       setLoginError({ kind: 'api', error: err });
     } finally {
@@ -84,7 +95,12 @@ export function LoginPage() {
         ? t('auth:validationRequired')
         : translateApiError(t, loginError.error);
 
-  const isDemo = import.meta.env.VITE_MOCK_API === '1';
+  const isValidationApiError =
+    loginError?.kind === 'api' &&
+    loginError.error instanceof ApiRequestError &&
+    loginError.error.status === 422 &&
+    loginError.error.code === 'VALIDATION_FAILED';
+  const fieldErrors = isValidationApiError ? extractFieldErrors(t, loginError.error) : {};
 
   return (
     <Box
@@ -155,6 +171,7 @@ export function LoginPage() {
                     onChange={(e) => setUsername(e.currentTarget.value)}
                     autoComplete="username"
                     disabled={submitting}
+                    error={fieldErrors['username']}
                     classNames={{ input: 'vpm-touch-input' }}
                     styles={{
                       input: {
@@ -170,6 +187,7 @@ export function LoginPage() {
                     onChange={(e) => setPassword(e.currentTarget.value)}
                     autoComplete="current-password"
                     disabled={submitting}
+                    error={fieldErrors['password']}
                     visibilityToggleFocusable
                     visibilityToggleButtonProps={{
                       'aria-label': t('auth:togglePasswordVisibility'),
@@ -204,6 +222,10 @@ export function LoginPage() {
                   </Button>
                 </Stack>
               </form>
+
+              <Text size="sm" c={tokens.colors.muted}>
+                {t('auth:forgotPasswordHint')}
+              </Text>
             </Stack>
           </Paper>
 
