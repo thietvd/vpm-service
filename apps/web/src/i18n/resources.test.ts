@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { expectSafe } from '../../e2e/helpers-core';
 import demoEn from '../mock/ui/en.json';
 import photoEn from '../mock/ui/photo.en.json';
 import photoVi from '../mock/ui/photo.vi.json';
@@ -139,7 +140,10 @@ describe('i18n JSON resources parity (vi vs en)', () => {
       for (const [ns, json] of map.entries()) {
         const raw = JSON.stringify(json);
         for (const token of forbidden) {
-          expect(raw, `${label}/${ns}.json must not contain "${token}"`).not.toContain(token);
+          expectSafe(
+            !raw.includes(token),
+            `${label}/${ns}.json must not contain forbidden demo username`,
+          );
         }
       }
     }

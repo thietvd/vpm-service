@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { expectSafe } from '../../../e2e/helpers-core';
 import { seedData } from './seed';
 import { MOCK_DB_KEY, MOCK_DB_VERSION, mockDb } from './store';
 
@@ -21,7 +22,10 @@ describe('mockDb store', () => {
     loaded.tickets.pop();
 
     const reloaded = mockDb.load();
-    expect(reloaded.session?.csrf_token).toBe('tok-abc');
+    expectSafe(
+      reloaded.session?.csrf_token === 'tok-abc',
+      'Reloaded session must preserve original csrf_token',
+    );
     expect(reloaded.tickets).toHaveLength(45);
   });
 
@@ -173,7 +177,13 @@ describe('mockDb store', () => {
     );
 
     const loaded = mockDb.load();
-    expect(loaded.session).toEqual({ user_id: 2, csrf_token: 'keep-v2-session' });
+    expectSafe(
+      loaded.session !== null &&
+        Object.keys(loaded.session).length === 2 &&
+        loaded.session.user_id === 2 &&
+        loaded.session.csrf_token === 'keep-v2-session',
+      'Loaded session must keep user_id and csrf_token with exact keys',
+    );
     expect(loaded.tickets[0]!.review_comment).toBe('Nhận xét đã lưu từ v2 cũ');
     expect(loaded.counters).toEqual(expectedCounters);
 
@@ -198,7 +208,13 @@ describe('mockDb store', () => {
 
     mockDb.reset();
     const after = mockDb.load();
-    expect(after.session).toEqual({ user_id: 2, csrf_token: 'keep-me' });
+    expectSafe(
+      after.session !== null &&
+        Object.keys(after.session).length === 2 &&
+        after.session.user_id === 2 &&
+        after.session.csrf_token === 'keep-me',
+      'Session after reset must keep user_id and csrf_token with exact keys',
+    );
     expect(after.tickets).toHaveLength(45);
     expect(after.idempotency).toEqual([]);
   });
