@@ -304,7 +304,25 @@ describe('AuditLogPage (AD-05)', () => {
       expect(auditCalls[1]!.searchParams.get('to')).toBe('2026-12-19');
     });
 
-    it('sends single boundary `from` when `to` is cleared, and single boundary `to` when `from` is cleared', async () => {
+    it('sends single boundary `from` only when `to` is cleared (Round 2 #9)', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(FIXED_NOW_UTC);
+      mockDesktop(true);
+      const auditCalls: URL[] = [];
+      setupBaseHandlers(auditCalls);
+
+      renderAuditApp('/nhat-ky');
+      await waitFor(() => expect(auditCalls).toHaveLength(1));
+
+      const toInput = screen.getByLabelText<HTMLInputElement>('Đến ngày');
+
+      fireEvent.change(toInput, { target: { value: '' } });
+      await waitFor(() => expect(auditCalls).toHaveLength(2));
+      expect(auditCalls[1]!.searchParams.get('from')).toBe('2026-11-20');
+      expect(auditCalls[1]!.searchParams.has('to')).toBe(false);
+    });
+
+    it('sends single boundary `to` only when `from` is cleared (Round 2 #9)', async () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(FIXED_NOW_UTC);
       mockDesktop(true);
@@ -315,21 +333,11 @@ describe('AuditLogPage (AD-05)', () => {
       await waitFor(() => expect(auditCalls).toHaveLength(1));
 
       const fromInput = screen.getByLabelText<HTMLInputElement>('Từ ngày');
-      const toInput = screen.getByLabelText<HTMLInputElement>('Đến ngày');
 
-      // Clear `to` -> sends `from` only
-      fireEvent.change(toInput, { target: { value: '' } });
-      await waitFor(() => expect(auditCalls).toHaveLength(2));
-      expect(auditCalls[1]!.searchParams.get('from')).toBe('2026-11-20');
-      expect(auditCalls[1]!.searchParams.has('to')).toBe(false);
-
-      // Restore `to` and clear `from` -> sends `to` only
-      fireEvent.change(toInput, { target: { value: '2026-12-19' } });
-      await waitFor(() => expect(auditCalls).toHaveLength(3));
       fireEvent.change(fromInput, { target: { value: '' } });
-      await waitFor(() => expect(auditCalls).toHaveLength(4));
-      expect(auditCalls[3]!.searchParams.has('from')).toBe(false);
-      expect(auditCalls[3]!.searchParams.get('to')).toBe('2026-12-19');
+      await waitFor(() => expect(auditCalls).toHaveLength(2));
+      expect(auditCalls[1]!.searchParams.has('from')).toBe(false);
+      expect(auditCalls[1]!.searchParams.get('to')).toBe('2026-12-19');
     });
 
     it('places server 422 AUDIT_RANGE_INVALID under `to` input', async () => {
@@ -428,14 +436,53 @@ describe('AuditLogPage (AD-05)', () => {
     expect(auditCalls.length).toBe(0);
   });
 
-  it('treats page navigation on cached remount as user interaction so late GET preference cannot overwrite active entity or page (Review #5)', async () => {
+  it('locks entity when user starts typing entity_id/user_id before clicking Filter so late GET preference cannot overwrite entity (Round 2 #3)', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(FIXED_NOW_UTC);
     mockDesktop(true);
     const prefGate = Promise.withResolvers<Response>();
     const auditCalls: URL[] = [];
 
-    // Seed audit cache for page 1 so returning to AD-05 immediately renders table + pagination even while GET preference is in flight
+    server.use(
+      mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
+      mswHttp.get('*/api/v1/me/preferences', () => prefGate.promise),
+      mswHttp.get('*/api/v1/audit', ({ request }) => {
+        auditCalls.push(new URL(request.url));
+        return HttpResponse.json({ total: 0, items: [] } satisfies Page<AuditLogDto>);
+      }),
+    );
+
+    renderAuditApp('/nhat-ky');
+    await screen.findByRole('heading', { level: 1, name: 'Nhật ký thao tác' });
+
+    // User types into entity_id BEFORE clicking Filter and BEFORE GET /me/preferences resolves
+    fireEvent.change(screen.getByLabelText('Mã đối tượng'), { target: { value: '42' } });
+
+    const latePref: UserPreferenceDto = {
+      screen_code: 'AD-05',
+      columns_json: null,
+      filters_json: { entity: 'station' },
+    };
+    prefGate.resolve(HttpResponse.json(latePref));
+
+    // Wait genuinely for the late preference DTO to settle in Query cache
+    await waitFor(() => {
+      expect(queryClient.getQueryData(['preferences', 'getPreference', 50, 'AD-05'])).toEqual(
+        latePref,
+      );
+    });
+
+    expect(screen.getByRole<HTMLInputElement>('combobox', { name: 'Thực thể' }).value).toBe('');
+    expect(auditCalls.every((u) => !u.searchParams.has('entity'))).toBe(true);
+  });
+
+  it('treats page navigation on cached remount as user interaction so late GET preference cannot overwrite active entity or page (Round 2 #3)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(FIXED_NOW_UTC);
+    mockDesktop(true);
+    const prefGate = Promise.withResolvers<Response>();
+    const auditCalls: URL[] = [];
+
     const cachedPage1: Page<AuditLogDto> = {
       total: 120,
       items: [
@@ -475,16 +522,18 @@ describe('AuditLogPage (AD-05)', () => {
       expect(auditCalls.some((u) => u.searchParams.get('page') === '2')).toBe(true);
     });
 
-    // Late GET /me/preferences resolves with entity='station' -> MUST NOT overwrite entity or reset page 2!
-    prefGate.resolve(
-      HttpResponse.json({
-        screen_code: 'AD-05',
-        columns_json: null,
-        filters_json: { entity: 'station' },
-      } satisfies UserPreferenceDto),
-    );
-    await act(async () => {
-      await Promise.resolve();
+    const latePref: UserPreferenceDto = {
+      screen_code: 'AD-05',
+      columns_json: null,
+      filters_json: { entity: 'station' },
+    };
+    prefGate.resolve(HttpResponse.json(latePref));
+
+    // Wait genuinely for the late preference DTO to enter cache
+    await waitFor(() => {
+      expect(queryClient.getQueryData(['preferences', 'getPreference', 50, 'AD-05'])).toEqual(
+        latePref,
+      );
     });
 
     const lastCall = auditCalls.at(-1)!;
@@ -493,12 +542,121 @@ describe('AuditLogPage (AD-05)', () => {
     expect(screen.getByRole<HTMLInputElement>('combobox', { name: 'Thực thể' }).value).toBe('');
   });
 
-  it('clamps out-of-range page down to last valid page when total shrinks, and exposes onClear in EmptyState (Review #13)', async () => {
+  it('renders two-sided user.username rows cell-by-cell (email->email, email->plain, plain->email, null->email) both masked and unmasked (Round 2 #5)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(FIXED_NOW_UTC);
+    mockDesktop(true);
+
+    const maskedRows: Page<AuditLogDto> = {
+      total: 4,
+      items: [
+        {
+          id: 901,
+          entity: 'user',
+          entity_id: '77',
+          field: 'username',
+          old_value: '***',
+          new_value: '***',
+          user_id: 1,
+          at: '2026-12-19T09:00:00+07:00',
+          source: 'WEB',
+        },
+        {
+          id: 902,
+          entity: 'user',
+          entity_id: '77',
+          field: 'username',
+          old_value: '***',
+          new_value: 'plain.after',
+          user_id: 1,
+          at: '2026-12-19T08:50:00+07:00',
+          source: 'WEB',
+        },
+        {
+          id: 903,
+          entity: 'user',
+          entity_id: '77',
+          field: 'username',
+          old_value: 'plain.before',
+          new_value: '***',
+          user_id: 1,
+          at: '2026-12-19T08:40:00+07:00',
+          source: 'WEB',
+        },
+        {
+          id: 904,
+          entity: 'user',
+          entity_id: '77',
+          field: 'username',
+          old_value: null,
+          new_value: '***',
+          user_id: 1,
+          at: '2026-12-19T08:30:00+07:00',
+          source: 'WEB',
+        },
+      ],
+    };
+
+    const unmaskedRows: Page<AuditLogDto> = {
+      total: 4,
+      items: [
+        { ...maskedRows.items[0]!, old_value: 'old.a@example.com', new_value: 'new.b@example.com' },
+        { ...maskedRows.items[1]!, old_value: 'old.a@example.com', new_value: 'plain.after' },
+        { ...maskedRows.items[2]!, old_value: 'plain.before', new_value: 'new.b@example.com' },
+        { ...maskedRows.items[3]!, old_value: null, new_value: 'init.c@example.com' },
+      ],
+    };
+
+    let currentRows = maskedRows;
+    server.use(
+      mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
+      mswHttp.get('*/api/v1/me/preferences', () =>
+        HttpResponse.json({
+          screen_code: 'AD-05',
+          columns_json: null,
+          filters_json: null,
+        } satisfies UserPreferenceDto),
+      ),
+      mswHttp.get('*/api/v1/audit', () => HttpResponse.json(currentRows)),
+    );
+
+    const readCell = (id: number, col: 'old_value' | 'new_value') =>
+      document
+        .querySelector(`tr[data-audit-id="${id}"] td[data-audit-col="${col}"]`)
+        ?.textContent?.trim();
+
+    const first = renderAuditApp('/nhat-ky');
+    await screen.findAllByTestId('audit-log-row');
+    expect(readCell(901, 'old_value')).toBe('***');
+    expect(readCell(901, 'new_value')).toBe('***');
+    expect(readCell(902, 'old_value')).toBe('***');
+    expect(readCell(902, 'new_value')).toBe('plain.after');
+    expect(readCell(903, 'old_value')).toBe('plain.before');
+    expect(readCell(903, 'new_value')).toBe('***');
+    expect(readCell(904, 'old_value')).toBe('—');
+    expect(readCell(904, 'new_value')).toBe('***');
+    first.unmount();
+
+    queryClient.clear();
+    currentRows = unmaskedRows;
+    renderAuditApp('/nhat-ky');
+    await screen.findAllByTestId('audit-log-row');
+    expect(readCell(901, 'old_value')).toBe('old.a@example.com');
+    expect(readCell(901, 'new_value')).toBe('new.b@example.com');
+    expect(readCell(902, 'old_value')).toBe('old.a@example.com');
+    expect(readCell(902, 'new_value')).toBe('plain.after');
+    expect(readCell(903, 'old_value')).toBe('plain.before');
+    expect(readCell(903, 'new_value')).toBe('new.b@example.com');
+    expect(readCell(904, 'old_value')).toBe('—');
+    expect(readCell(904, 'new_value')).toBe('init.c@example.com');
+  });
+
+  it('clamps out-of-range page along sequence 1 -> 3 -> 2 when total shrinks to 80, and exposes onClear in EmptyState (Round 2 #7)', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(FIXED_NOW_UTC);
     mockDesktop(true);
     let totalCount = 120;
-    const auditCalls: URL[] = [];
+    const requestedPages: string[] = [];
 
     server.use(
       mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
@@ -511,15 +669,16 @@ describe('AuditLogPage (AD-05)', () => {
       ),
       mswHttp.get('*/api/v1/audit', ({ request }) => {
         const url = new URL(request.url);
-        auditCalls.push(url);
+        const p = url.searchParams.get('page') ?? '1';
         if (url.searchParams.get('entity_id') === 'missing') {
           return HttpResponse.json({ total: 0, items: [] } satisfies Page<AuditLogDto>);
         }
+        requestedPages.push(p);
         return HttpResponse.json({
           total: totalCount,
           items: [
             {
-              id: 1,
+              id: Number(p),
               entity: 'customer',
               entity_id: '5',
               field: 'name',
@@ -536,12 +695,13 @@ describe('AuditLogPage (AD-05)', () => {
 
     renderAuditApp('/nhat-ky');
     await screen.findByRole('button', { name: 'Trang 3' });
+    expect(requestedPages).toEqual(['1']);
 
-    // Move to page 3, where server now returns total=10 (only 1 valid page) -> page clamps to 1
-    totalCount = 10;
+    // Move to page 3 where server now returns total=80 (last valid page is 2 at page_size=50) -> clamps 1 -> 3 -> 2
+    totalCount = 80;
     fireEvent.click(screen.getByRole('button', { name: 'Trang 3' }));
     await waitFor(() => {
-      expect(auditCalls.at(-1)?.searchParams.get('page')).toBe('1');
+      expect(requestedPages).toEqual(['1', '3', '2']);
     });
 
     // Empty result exposes clearFilters button inside EmptyState
