@@ -63,17 +63,23 @@ function compareLocaleObjects(
 
   const viKeys = [...viMap.keys()].sort();
   const enKeys = [...enMap.keys()].sort();
-  expect(enKeys, `${label}: EN keys must match VI keys exactly`).toEqual(viKeys);
+  expectSafe(
+    enKeys.length === viKeys.length && enKeys.every((key, i) => key === viKeys[i]),
+    `${label}: EN keys must match VI keys exactly`,
+  );
 
   for (const key of viKeys) {
     const viVal = viMap.get(key) ?? '';
     const enVal = enMap.get(key) ?? '';
-    expect(viVal.trim().length, `${label} [vi] "${key}" must be non-empty`).toBeGreaterThan(0);
-    expect(enVal.trim().length, `${label} [en] "${key}" must be non-empty`).toBeGreaterThan(0);
+    expectSafe(viVal.trim().length > 0, `${label} [vi] translation value must be non-empty`);
+    expectSafe(enVal.trim().length > 0, `${label} [en] translation value must be non-empty`);
 
     const viVars = extractPlaceholders(viVal);
     const enVars = extractPlaceholders(enVal);
-    expect(enVars, `${label} "${key}" interpolation variables mismatch`).toEqual(viVars);
+    expectSafe(
+      enVars.length === viVars.length && enVars.every((v, i) => v === viVars[i]),
+      `${label}: interpolation variables mismatch`,
+    );
   }
 
   return { viMap, enMap };

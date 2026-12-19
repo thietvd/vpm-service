@@ -58,10 +58,17 @@ describe('translateApiError', () => {
         const err = new ApiRequestError(400, code, 'Raw English backend message');
         const translated = translateApiError(t, err);
         expect(translated.trim().length, `${lng}:${code} must be non-empty`).toBeGreaterThan(0);
-        expect(translated, `${lng}:${code} must match errors:${code}`).toBe(t(`errors:${code}`));
-        expect(translated, `${lng}:${code} must not fall back to UNKNOWN`).not.toBe(unknownText);
-        expect(translated, `${lng}:${code} must not leak raw API message`).not.toContain(
-          'Raw English backend message',
+        expectSafe(
+          translated === t(`errors:${code}`),
+          'Translated shared/legacy error must match errors catalog entry',
+        );
+        expectSafe(
+          translated !== unknownText,
+          'Translated shared/legacy error must not fall back to UNKNOWN',
+        );
+        expectSafe(
+          !translated.includes('Raw English backend message'),
+          'Translated shared/legacy error must not leak raw API message',
         );
       }
     },
@@ -74,46 +81,82 @@ describe('translateApiError', () => {
 
       // D45: ADMIN_REQUIRES_ALL_STATIONS
       const d45 = new ApiRequestError(422, 'ADMIN_REQUIRES_ALL_STATIONS', 'Admin needs all');
-      expect(translateApiError(t, d45)).toBe(t('errors:ADMIN_REQUIRES_ALL_STATIONS'));
+      expectSafe(
+        translateApiError(t, d45) === t('errors:ADMIN_REQUIRES_ALL_STATIONS'),
+        'ADMIN_REQUIRES_ALL_STATIONS must translate to its catalog entry',
+      );
 
       // #109: WEB_SESSION_REQUIRED & SELF_RESET_FORBIDDEN
       const webOnly = new ApiRequestError(403, 'WEB_SESSION_REQUIRED', 'Web session required');
-      expect(translateApiError(t, webOnly)).toBe(t('errors:WEB_SESSION_REQUIRED'));
-      expect(translateApiError(t, webOnly)).not.toBe(t('errors:UNKNOWN'));
+      expectSafe(
+        translateApiError(t, webOnly) === t('errors:WEB_SESSION_REQUIRED'),
+        'WEB_SESSION_REQUIRED must translate to its catalog entry',
+      );
+      expectSafe(
+        translateApiError(t, webOnly) !== t('errors:UNKNOWN'),
+        'WEB_SESSION_REQUIRED must not fall back to UNKNOWN',
+      );
 
       const selfReset = new ApiRequestError(403, 'SELF_RESET_FORBIDDEN', 'Self reset forbidden');
-      expect(translateApiError(t, selfReset)).toBe(t('errors:SELF_RESET_FORBIDDEN'));
-      expect(translateApiError(t, selfReset)).not.toBe(t('errors:UNKNOWN'));
+      expectSafe(
+        translateApiError(t, selfReset) === t('errors:SELF_RESET_FORBIDDEN'),
+        'SELF_RESET_FORBIDDEN must translate to its catalog entry',
+      );
+      expectSafe(
+        translateApiError(t, selfReset) !== t('errors:UNKNOWN'),
+        'SELF_RESET_FORBIDDEN must not fall back to UNKNOWN',
+      );
 
       // AUDIT_RANGE_INVALID
       const auditRange = new ApiRequestError(400, 'AUDIT_RANGE_INVALID', 'Range too large');
-      expect(translateApiError(t, auditRange)).toBe(t('errors:AUDIT_RANGE_INVALID'));
+      expectSafe(
+        translateApiError(t, auditRange) === t('errors:AUDIT_RANGE_INVALID'),
+        'AUDIT_RANGE_INVALID must translate to its catalog entry',
+      );
 
       // PASSWORD_POLICY with known reasons and unknown reason
       for (const reason of PASSWORD_POLICY_REASONS) {
         const policyErr = new ApiRequestError(400, 'PASSWORD_POLICY', 'Weak password', { reason });
-        expect(translateApiError(t, policyErr)).toBe(t(`errors:passwordPolicy.${reason}`));
+        expectSafe(
+          translateApiError(t, policyErr) === t(`errors:passwordPolicy.${reason}`),
+          'PASSWORD_POLICY known reason must translate to its policy entry',
+        );
       }
       const unknownReason = new ApiRequestError(400, 'PASSWORD_POLICY', 'Weak password', {
         reason: 'UNKNOWN_REASON',
       });
-      expect(translateApiError(t, unknownReason)).toBe(t('errors:PASSWORD_POLICY'));
+      expectSafe(
+        translateApiError(t, unknownReason) === t('errors:PASSWORD_POLICY'),
+        'PASSWORD_POLICY unknown reason must fall back to errors:PASSWORD_POLICY',
+      );
 
       // 429 RATE_LIMITED with and without LOCK_TIMEOUT
       const rateLimit = new ApiRequestError(429, 'RATE_LIMITED', 'Too many requests');
-      expect(translateApiError(t, rateLimit)).toBe(t('errors:RATE_LIMITED'));
+      expectSafe(
+        translateApiError(t, rateLimit) === t('errors:RATE_LIMITED'),
+        '429 RATE_LIMITED must translate to errors:RATE_LIMITED',
+      );
 
       const lockTimeout = new ApiRequestError(429, 'RATE_LIMITED', 'Busy', {
         reason: 'LOCK_TIMEOUT',
       });
-      expect(translateApiError(t, lockTimeout)).toBe(t('errors:LOCK_TIMEOUT'));
-      expect(translateApiError(t, lockTimeout)).not.toBe(translateApiError(t, rateLimit));
+      expectSafe(
+        translateApiError(t, lockTimeout) === t('errors:LOCK_TIMEOUT'),
+        '429 RATE_LIMITED with LOCK_TIMEOUT must translate to errors:LOCK_TIMEOUT',
+      );
+      expectSafe(
+        translateApiError(t, lockTimeout) !== translateApiError(t, rateLimit),
+        '429 LOCK_TIMEOUT message must differ from RATE_LIMITED message',
+      );
 
       // Non-429 status with RATE_LIMITED + LOCK_TIMEOUT must NOT map to LOCK_TIMEOUT
       const non429LockTimeout = new ApiRequestError(400, 'RATE_LIMITED', 'Busy', {
         reason: 'LOCK_TIMEOUT',
       });
-      expect(translateApiError(t, non429LockTimeout)).toBe(t('errors:RATE_LIMITED'));
+      expectSafe(
+        translateApiError(t, non429LockTimeout) === t('errors:RATE_LIMITED'),
+        'Non-429 RATE_LIMITED with LOCK_TIMEOUT must map to errors:RATE_LIMITED',
+      );
     }
   });
 
@@ -125,7 +168,10 @@ describe('translateApiError', () => {
       const secret = 'SuperSecretPass! 09xx xxx 999 secret@example.com';
       const unknownCode = new ApiRequestError(400, 'TOTALLY_UNKNOWN_CODE', secret);
       const translatedUnknown = translateApiError(t, unknownCode);
-      expect(translatedUnknown).toBe(t('errors:UNKNOWN'));
+      expectSafe(
+        translatedUnknown === t('errors:UNKNOWN'),
+        'Unknown API error code must translate to errors:UNKNOWN',
+      );
       expectSafe(
         !translatedUnknown.includes(secret),
         'Translated unknown error must not leak raw error message',
@@ -133,14 +179,20 @@ describe('translateApiError', () => {
 
       const netErr = new TypeError(`Failed to fetch: ${secret}`);
       const translatedNet = translateApiError(t, netErr);
-      expect(translatedNet).toBe(t('errors:NETWORK'));
+      expectSafe(
+        translatedNet === t('errors:NETWORK'),
+        'Network error must translate to errors:NETWORK',
+      );
       expectSafe(
         !translatedNet.includes(secret),
         'Translated network error must not leak raw error message',
       );
 
       const genericErr = new Error(secret);
-      expect(translateApiError(t, genericErr)).toBe(t('errors:UNKNOWN'));
+      expectSafe(
+        translateApiError(t, genericErr) === t('errors:UNKNOWN'),
+        'Generic Error must translate to errors:UNKNOWN',
+      );
     }
   });
 });
@@ -266,14 +318,19 @@ describe('translateImportIssue', () => {
         message: 'Raw cell content secret_value',
       };
       const translatedWarning = translateImportIssue(t, warning);
-      expect(translatedWarning).toBe(
-        t('errors:importCell', {
-          row: 7,
-          column: 'branch_name',
-          reason: t('errors:BRANCH_VALUE_MISMATCH'),
-        }),
+      expectSafe(
+        translatedWarning ===
+          t('errors:importCell', {
+            row: 7,
+            column: 'branch_name',
+            reason: t('errors:BRANCH_VALUE_MISMATCH'),
+          }),
+        'Translated import warning must match errors:importCell format',
       );
-      expect(translatedWarning).not.toContain('secret_value');
+      expectSafe(
+        !translatedWarning.includes('secret_value'),
+        'Translated import warning must not leak raw message',
+      );
 
       const rowErr = translateImportIssue(t, {
         row: 9,

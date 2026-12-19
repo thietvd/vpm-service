@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { expectSafe } from '../../../e2e/helpers-core';
+import { expectSafeEqual, expectSafeThrow } from '../../../test/helpers/safe-expect';
 import { seedData } from './seed';
 import { MOCK_DB_KEY, MOCK_DB_VERSION, mockDb } from './store';
 
@@ -12,9 +13,9 @@ describe('mockDb store', () => {
     mockDb.save(data);
 
     const loaded = mockDb.load();
-    expect(loaded).toEqual(data);
-    expect(loaded).not.toBe(data);
-    expect(loaded.tickets).toHaveLength(45);
+    expectSafeEqual(loaded, data, 'Loaded MockData must equal saved data');
+    expectSafe(loaded !== data, 'Loaded MockData must be a separate copy');
+    expectSafe(loaded.tickets.length === 45, 'Loaded MockData must have 45 tickets');
 
     if (loaded.session) {
       loaded.session.csrf_token = 'mutated';
@@ -26,7 +27,7 @@ describe('mockDb store', () => {
       reloaded.session?.csrf_token === 'tok-abc',
       'Reloaded session must preserve original csrf_token',
     );
-    expect(reloaded.tickets).toHaveLength(45);
+    expectSafe(reloaded.tickets.length === 45, 'Reloaded MockData must keep 45 tickets');
   });
 
   it('recreates v4 seeded data when stored version is legacy v3 with unflagged manual contact', () => {
@@ -47,12 +48,18 @@ describe('mockDb store', () => {
     );
 
     const recreated = mockDb.load();
-    expect(recreated.session).toBeNull();
-    expect(recreated.tickets).toHaveLength(45);
+    expectSafe(recreated.session === null, 'Recreated v4 data from v3 must clear session');
+    expectSafe(recreated.tickets.length === 45, 'Recreated v4 data from v3 must have 45 tickets');
 
     const persistedRaw = localStorage.getItem(MOCK_DB_KEY) ?? '';
-    expect(persistedRaw).not.toContain('Liên hệ gõ tay cũ v3');
-    expect(persistedRaw).not.toContain('09xx xxx 777');
+    expectSafe(
+      !persistedRaw.includes('Liên hệ gõ tay cũ v3'),
+      'Persisted v4 data must not contain legacy v3 contact name',
+    );
+    expectSafe(
+      !persistedRaw.includes('09xx xxx 777'),
+      'Persisted v4 data must not contain legacy v3 contact phone',
+    );
     const persisted = JSON.parse(persistedRaw) as { version?: number };
     expect(persisted.version).toBe(4);
   });
@@ -121,9 +128,12 @@ describe('mockDb store', () => {
     localStorage.setItem(MOCK_DB_KEY, JSON.stringify(legacyV2Envelope));
 
     const recreated = mockDb.load();
-    expect(recreated.session).toBeNull();
-    expect(recreated.tickets).toHaveLength(45);
-    expect(recreated.equipment).toHaveLength(60);
+    expectSafe(recreated.session === null, 'Recreated v4 data from v2 must clear session');
+    expectSafe(recreated.tickets.length === 45, 'Recreated v4 data from v2 must have 45 tickets');
+    expectSafe(
+      recreated.equipment.length === 60,
+      'Recreated v4 data from v2 must have 60 equipment items',
+    );
     expect(recreated.equipment[0]?.customer.name).toBeTruthy();
     expect(recreated.customers[0]?.level).toBe('VIP');
     expect(recreated.customers[0]?.register_address).toBeTruthy();
@@ -135,15 +145,25 @@ describe('mockDb store', () => {
     recreated.tickets[0]!.review_comment = 'Thay đổi sau nâng cấp v3 phải được giữ nguyên';
     mockDb.save(recreated);
     const secondLoad = mockDb.load();
-    expect(secondLoad.tickets[0]?.review_comment).toBe(
-      'Thay đổi sau nâng cấp v3 phải được giữ nguyên',
+    expectSafe(
+      secondLoad.tickets[0]?.review_comment === 'Thay đổi sau nâng cấp v3 phải được giữ nguyên',
+      'Second load must preserve updated review_comment',
     );
-    expect(secondLoad.equipment[0]?.customer.name).toBe(recreated.equipment[0]?.customer.name);
+    expectSafe(
+      secondLoad.equipment[0]?.customer.name === recreated.equipment[0]?.customer.name,
+      'Second load must preserve first equipment customer name',
+    );
 
     localStorage.setItem(MOCK_DB_KEY, '{not-valid-json');
     const afterCorrupt = mockDb.load();
-    expect(afterCorrupt.session).toBeNull();
-    expect(afterCorrupt.tickets).toHaveLength(45);
+    expectSafe(
+      afterCorrupt.session === null,
+      'Data recreated after corrupt JSON must clear session',
+    );
+    expectSafe(
+      afterCorrupt.tickets.length === 45,
+      'Data recreated after corrupt JSON must have 45 tickets',
+    );
   });
 
   it('throws MOCK_STORAGE_FULL and leaves localStorage untouched when exceeding 4 MiB', () => {
@@ -154,9 +174,16 @@ describe('mockDb store', () => {
 
     const oversized = seedData(FIXED_ISO);
     oversized.session = { user_id: 1, csrf_token: 'x'.repeat(4 * 1024 * 1024 + 1024) };
-    expect(() => mockDb.save(oversized)).toThrow(/MOCK_STORAGE_FULL/);
+    expectSafeThrow(
+      () => mockDb.save(oversized),
+      /MOCK_STORAGE_FULL/,
+      'Saving oversized MockData must throw MOCK_STORAGE_FULL',
+    );
 
-    expect(localStorage.getItem(MOCK_DB_KEY)).toBe(rawBefore);
+    expectSafe(
+      localStorage.getItem(MOCK_DB_KEY) === rawBefore,
+      'Failed oversized save must leave localStorage unchanged',
+    );
   });
 
   it('preserves current-version data without counters by deriving counters from max IDs without reseeding', () => {
@@ -184,7 +211,10 @@ describe('mockDb store', () => {
         loaded.session.csrf_token === 'keep-v2-session',
       'Loaded session must keep user_id and csrf_token with exact keys',
     );
-    expect(loaded.tickets[0]!.review_comment).toBe('Nhận xét đã lưu từ v2 cũ');
+    expectSafe(
+      loaded.tickets[0]!.review_comment === 'Nhận xét đã lưu từ v2 cũ',
+      'Loaded data without counters must preserve saved review_comment',
+    );
     expect(loaded.counters).toEqual(expectedCounters);
 
     loaded.counters.part += 1;
@@ -215,7 +245,10 @@ describe('mockDb store', () => {
         after.session.csrf_token === 'keep-me',
       'Session after reset must keep user_id and csrf_token with exact keys',
     );
-    expect(after.tickets).toHaveLength(45);
-    expect(after.idempotency).toEqual([]);
+    expectSafe(after.tickets.length === 45, 'MockData after reset must have 45 tickets');
+    expectSafe(
+      Array.isArray(after.idempotency) && after.idempotency.length === 0,
+      'MockData after reset must clear idempotency array',
+    );
   });
 });
