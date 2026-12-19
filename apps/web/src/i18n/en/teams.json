@@ -1,0 +1,65 @@
+{
+  "stations": {
+    "title": "Service stations",
+    "subtitle": "Manage the parent-child station hierarchy and service coverage.",
+    "treeAriaLabel": "Service station tree",
+    "summaryCount": "Total {{count}} stations",
+    "scopeRootBadge": "Scope root",
+    "types": {
+      "OPT": "Operations team (OPT)",
+      "BRANCH": "Branch (BRANCH)"
+    },
+    "status": {
+      "active": "Active",
+      "inactive": "Inactive"
+    },
+    "filters": {
+      "searchLabel": "Search stations",
+      "searchPlaceholder": "Search by station name, province, or city",
+      "clearSearch": "Clear station search",
+      "expandAll": "Expand all",
+      "collapseAll": "Collapse all"
+    },
+    "actions": {
+      "addRoot": "Add root station",
+      "addChild": "Add child",
+      "addChildOf": "Add child station under {{name}}",
+      "edit": "Edit",
+      "editStation": "Edit station {{name}}",
+      "expandBranch": "Expand branch {{name}}",
+      "collapseBranch": "Collapse branch {{name}}",
+      "save": "Save",
+      "saving": "Saving...",
+      "cancel": "Cancel",
+      "retryReload": "Retry reload",
+      "retrySession": "Retry session refresh"
+    },
+    "empty": {
+      "noStations": "No service stations are available in your scope.",
+      "noSearchMatches": "No stations matched your search query."
+    },
+    "notices": {
+      "saved": "Saved station \"{{name}}\".",
+      "savedReloadFailed": "Saved station \"{{name}}\", but the station list could not be reloaded.",
+      "savedSessionFailed": "Saved station \"{{name}}\", but the session could not be refreshed."
+    },
+    "form": {
+      "createRootTitle": "Add root station",
+      "createChildTitle": "Add child station",
+      "editTitle": "Edit service station",
+      "parent": "Parent station",
+      "parentRoot": "None (Root station)",
+      "parentOutsideScope": "Parent outside scope (#{{id}})",
+      "parentOutsideScopeHint": "Keep this selection to preserve the current parent station outside your scope.",
+      "name": "Station name",
+      "namePlaceholder": "Enter service station name",
+      "nameRequired": "Please enter a station name.",
+      "type": "Station type",
+      "province": "Province",
+      "provincePlaceholder": "Enter province (optional)",
+      "city": "City",
+      "cityPlaceholder": "Enter city (optional)",
+      "active": "Active"
+    }
+  }
+}
