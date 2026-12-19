@@ -111,6 +111,11 @@ describe('MSW signatures and approvals handlers', () => {
       expectedSubmitLogs.every((expected) =>
         submitNewLogs.some(
           (entry) =>
+            entry !== null &&
+            typeof entry === 'object' &&
+            'field' in entry &&
+            'old_value' in entry &&
+            'new_value' in entry &&
             entry.field === expected.field &&
             entry.old_value === expected.old_value &&
             entry.new_value === expected.new_value,
