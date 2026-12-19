@@ -126,13 +126,104 @@ it('giữ nền khi dịch dòng, chặn bản sao dư và mã mới dù cùng t
   expect(output).not.toContain('old.test.ts:1 ');
 });
 
-function checkSensitive(lines: string[]) {
+function checkRule(rule: string, lines: string[]) {
   write('cases.test.ts', lines.join(';\n'));
   const output = run(1);
   for (let i = 1; i <= lines.length; i++) {
-    expect(output).toContain(`cases.test.ts:${i} sensitive-expect `);
+    expect(output).toContain(`cases.test.ts:${i} ${rule} `);
   }
 }
+
+function checkSensitive(lines: string[]) {
+  checkRule('sensitive-expect', lines);
+}
+
+it('chặn thông điệp động ở đối số cuối của các helper expectSafe', () => {
+  checkRule('unsafe-safe-message', [
+    'expectSafe(ok, `SENTINEL-9f3a ${value}`)',
+    'expectSafeEqual(a, b, "SENTINEL-9f3a" + suffix)',
+    'expectSafeThrow(() => fn(a, b), /error/, prefix + message)',
+    'await expectSafeRejects(run(), { code: 1 }, format("SENTINEL-9f3a", value),)',
+    'expectSafeEqual<number>(a, b, `SENTINEL-9f3a ${a}`)',
+    'expectK7Invalidated(qc, keys, `SENTINEL-9f3a ${JSON.stringify(keys)}`)',
+    'expectK7Untouched(qc, keys, "SENTINEL-9f3a" + keys.length)',
+  ]);
+});
+
+it('cho phép thông điệp cố định và bỏ qua khai báo helper', () => {
+  write(
+    'ok.test.ts',
+    [
+      'function expectSafe(ok: boolean, fixedMessage: string) {}',
+      "expectSafe(ok, 'SENTINEL-9f3a')",
+      'expectSafeEqual(a + b, c, "cố định, có dấu +")',
+      'expectSafeThrow(() => fn(a, b), /error/, `cố định`)',
+      'await expectSafeRejects(run(), { code: 1 }, "cố định",)',
+      'expectSafe(ok, fixedMessage)',
+      'expectSafeEqual<number>(a, b, "cố định")',
+      'expectK7Invalidated(qc, keys, "cố định")',
+    ].join(';\n'),
+  );
+  run(0);
+});
+
+it('chặn expect trên header và toàn bộ mảng request', () => {
+  checkRule('request-header-expect', [
+    'expect(getHeader(req, "SENTINEL-9f3a")).toBeDefined()',
+    'expect(request?.headers).not.toEqual({})',
+    'expect(req.headers.get("X-CSRF-Token")).toBe("SENTINEL-9f3a")',
+    'expect(`SENTINEL-9f3a ${getHeader(req, "a")}`).toBe("ok")',
+    'expect(req["X-CsRf-Token"]).toBeTruthy()',
+    'expect(calls).toEqual([])',
+    'expect(requests).not.toContainEqual(req)',
+    'expect(fetchCalls).toMatchObject([])',
+  ]);
+});
+
+it('cho phép đếm request, dùng expectSafe và so các chủ thể khác', () => {
+  write(
+    'ok.test.ts',
+    [
+      'expect(calls.length).toBe(1)',
+      'expect(calls).toHaveLength(1)',
+      'expect(requests).not.toHaveLength(0)',
+      'expectSafe(getHeader(req, "x-csrf-token") === value, "cố định")',
+      'expect(fetchCallsCount).toBe(1)',
+      'expect(name).toBe("x-csrf-token")',
+      'expect("getHeader(").toBeDefined()',
+      'expect(req.headers.get("Accept")).toBe("text/html")',
+      'expect((await send({ "x-csrf-token": t })).status).toBe(200)',
+    ].join(';\n'),
+  );
+  run(0);
+});
+
+it('chặn khai báo hàm so sánh sâu tự viết', () => {
+  checkRule('custom-deep-equal', [
+    'function deepEqual(a, b) { return a === "SENTINEL-9f3a" }',
+    'function isDeep_Equal<T>(a: T, b: T): boolean { return a === b }',
+    'const DEEPEQUAL = (a, b) => a === b',
+    'const isEqual = (a: unknown, b: unknown): boolean => a === b',
+    'const isDeepEqual = x => x === "SENTINEL-9f3a"',
+    'const deep_equal = <T,>(a: T, b: T) => a === b',
+    'const isDeepEqual: Compare = async (a, b) => a === b',
+  ]);
+});
+
+it('bỏ qua lời gọi, tên gần giống và biến không phải hàm mũi tên', () => {
+  write(
+    'ok.test.ts',
+    [
+      'expectSafeEqual(a, b, "SENTINEL-9f3a")',
+      'function isEqualDate(a, b) { return a === b }',
+      'const deepEqualRows = (a, b) => a === b',
+      'const deepEqual = importedComparator',
+      'const isEqual = compare(a, b)',
+      'deepEqual(a, b)',
+    ].join(';\n'),
+  );
+  run(0);
+});
 
 it('kiểm vế trái và các đối số của not.toHaveProperty', () => {
   checkSensitive([

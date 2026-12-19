@@ -700,6 +700,62 @@
     "count": 1
   },
   {
+    "file": "apps/web/e2e/helpers-core.ts",
+    "rule": "unsafe-safe-message",
+    "hash": "f5c1ce3a96f35db211a0c6cad3c5d8b1a069c6c92b745dfe9220184c45ac8f8b",
+    "snippet": "expectSafe ( actual . every ( isId ) && expected . every ( isId ) , … )",
+    "count": 1
+  },
+  {
+    "file": "apps/web/e2e/helpers-core.ts",
+    "rule": "unsafe-safe-message",
+    "hash": "b543e54997208c393b96661e8c4bdbfe4ecb0e793f162c760daae53d58a47fe6",
+    "snippet": "expectSafe ( missing + extra + repeated + repeatedExpected === 0 , … , )",
+    "count": 1
+  },
+  {
+    "file": "apps/web/e2e/helpers-core.ts",
+    "rule": "unsafe-safe-message",
+    "hash": "5576f22e5432d001b9613539bc12638d6b0c8a907cf90c227a8994003b875e18",
+    "snippet": "expectSafe ( actual . every ( ( id , i ) => id === expected [ i ] ) , … , )",
+    "count": 1
+  },
+  {
+    "file": "apps/web/e2e/helpers-core.ts",
+    "rule": "unsafe-safe-message",
+    "hash": "84c1b708938a36380128a0f1c1bddeac3edeb19164322a3e577ac99a328f19cd",
+    "snippet": "expectSafe ( Number . isSafeInteger ( maxPages ) && maxPages > 0 , prefix + … )",
+    "count": 1
+  },
+  {
+    "file": "apps/web/e2e/helpers-core.ts",
+    "rule": "unsafe-safe-message",
+    "hash": "678ce5a5e84d538fdf89b860c590617636608ca6b9183e90449b2a33f0732567",
+    "snippet": "expectSafe ( Number . isSafeInteger ( pageSize ) && pageSize > 0 , prefix + … )",
+    "count": 1
+  },
+  {
+    "file": "apps/web/e2e/helpers-core.ts",
+    "rule": "unsafe-safe-message",
+    "hash": "91aadfeaf2b40b3179ea835566a61c82fee1020b82debf52f202beee0f15e22e",
+    "snippet": "expectSafe ( Number . isSafeInteger ( total ) && total > = 0 && total === data . total , prefix + … , )",
+    "count": 1
+  },
+  {
+    "file": "apps/web/e2e/helpers-core.ts",
+    "rule": "unsafe-safe-message",
+    "hash": "d7a5633183942180a03d9105984cbaf508fc05744661760d7103e30ef4eb498a",
+    "snippet": "expectSafe ( ( total === 0 || ids . length > 0 ) && ids . length === Math . min ( pageSize , total - rows . length ) , … , )",
+    "count": 1
+  },
+  {
+    "file": "apps/web/e2e/helpers-core.ts",
+    "rule": "unsafe-safe-message",
+    "hash": "649e84e95d0ad4d0ca65b93a1d6310af83fff4fa6607cb077333af898112da8c",
+    "snippet": "expectSafe ( ! seen . has ( id ) , … )",
+    "count": 1
+  },
+  {
     "file": "apps/web/e2e/ktv.spec.ts",
     "rule": "fixed-wait",
     "hash": "be8bea71a4b050e29e2655000b1aeacde3712221c646c51ec5ee58281f867cd0",
@@ -732,6 +788,62 @@
     "rule": "fixed-wait",
     "hash": "f229ce33b9ed31de1506d79d6af0db882777cc1640a7e267cb11629a1a2d847f",
     "snippet": "setTimeout ( resolve , 100 )",
+    "count": 1
+  },
+  {
+    "file": "apps/web/e2e/real/teams.spec.ts",
+    "rule": "unsafe-safe-message",
+    "hash": "b1b1c84b07a5157ece6689a24aaea6343b1dfc65878ceab671fe9d70471f12dd",
+    "snippet": "expectSafe ( allMatch , … )",
+    "count": 1
+  },
+  {
+    "file": "apps/web/e2e/real/teams.spec.ts",
+    "rule": "unsafe-safe-message",
+    "hash": "c441f0e4f2bc5be8952695b5d6099b434d8eef9c825be3c1e3e733f998821363",
+    "snippet": "expectSafe ( searchFontPx > = 16 , … , )",
+    "count": 1
+  },
+  {
+    "file": "apps/web/e2e/real/teams.spec.ts",
+    "rule": "unsafe-safe-message",
+    "hash": "148e683b957b01d78f3c8a16bed8f20c2782284d382b47207e88fa05273778ac",
+    "snippet": "expectSafe ( minInputFontPx > = 16 , … , )",
+    "count": 1
+  },
+  {
+    "file": "apps/web/src/i18n/resources.test.ts",
+    "rule": "unsafe-safe-message",
+    "hash": "e5f332864aae50179301e509519e37d5cbe15d96a9f7f112a7301dbc8f498810",
+    "snippet": "expectSafe ( enKeys . length === viKeys . length && enKeys . every ( ( key , i ) => key === viKeys [ i ] ) , … , )",
+    "count": 1
+  },
+  {
+    "file": "apps/web/src/i18n/resources.test.ts",
+    "rule": "unsafe-safe-message",
+    "hash": "74bf413c70cfaea1dcc673b96785c02dc143c0fc6c72f003bfc1c2d8c9b70d1d",
+    "snippet": "expectSafe ( viVal . trim ( ) . length > 0 , … )",
+    "count": 1
+  },
+  {
+    "file": "apps/web/src/i18n/resources.test.ts",
+    "rule": "unsafe-safe-message",
+    "hash": "5b7ca5a5da0a3ff9125af457e82c82e762ffbad2e12924da427e274e57f542bb",
+    "snippet": "expectSafe ( enVal . trim ( ) . length > 0 , … )",
+    "count": 1
+  },
+  {
+    "file": "apps/web/src/i18n/resources.test.ts",
+    "rule": "unsafe-safe-message",
+    "hash": "63493c419bef827bebba56f6fad4ad3eb70f0a8736a03cb6f64fda2f3e91b261",
+    "snippet": "expectSafe ( enVars . length === viVars . length && enVars . every ( ( v , i ) => v === viVars [ i ] ) , … , )",
+    "count": 1
+  },
+  {
+    "file": "apps/web/src/i18n/resources.test.ts",
+    "rule": "unsafe-safe-message",
+    "hash": "a963838395351cebb16e809c49010ccfaf49941617bb3e2a7d981214a242c760",
+    "snippet": "expectSafe ( ! raw . includes ( token ) , … , )",
     "count": 1
   },
   {
@@ -802,6 +914,34 @@
     "rule": "sensitive-expect",
     "hash": "0b441815faf6ca893a9b051445c672ced3ad48196a09b0c8543830cc5074e24e",
     "snippet": "expect ( changePassword ( http , { current_password : … , new_password : … } ) , ) . rejects . toMatchObject ( { status : 422 , code : … } )",
+    "count": 1
+  },
+  {
+    "file": "packages/api-client/test/http.test.ts",
+    "rule": "request-header-expect",
+    "hash": "4569ab7c832425454cc50cc3fb21e92fcfcdb4d7cbb461c378f798ce5cb69000",
+    "snippet": "expect ( postHeaders . get ( … ) ) . toBe ( … )",
+    "count": 1
+  },
+  {
+    "file": "packages/api-client/test/http.test.ts",
+    "rule": "request-header-expect",
+    "hash": "f74e8a389a8b8f135648327e3de3a6c42236f6aec685aca082d07dc7d5e0892b",
+    "snippet": "expect ( getHeaders . get ( … ) ) . toBeNull ( )",
+    "count": 1
+  },
+  {
+    "file": "packages/api-client/test/http.test.ts",
+    "rule": "request-header-expect",
+    "hash": "9f428e0a65c85761e3471ece7e5e0830ff4e973da79b7b30c62494601de05137",
+    "snippet": "expect ( loginHeaders . get ( … ) ) . toBeNull ( )",
+    "count": 2
+  },
+  {
+    "file": "packages/api-client/test/http.test.ts",
+    "rule": "request-header-expect",
+    "hash": "57a0d78e2d31c0ac1910a7bdf0b46f045abaf5471535684b2f41e297a9f50d68",
+    "snippet": "expect ( otherHeaders . get ( … ) ) . toBe ( … )",
     "count": 1
   },
   {
