@@ -4,9 +4,10 @@ import type { CreateStationInput, MeDto, StationDto, UpdateStationInput } from '
 import { useCallback, useSyncExternalStore } from 'react';
 import { http } from '../api/http';
 import { useSession } from '../session/useSession';
+import { listStationsPrefix } from './org';
 
 export const STATION_INVALIDATION_KEYS = [
-  ['org', 'listStations'],
+  listStationsPrefix(),
   ['org', 'listCandidates'],
   ['org', 'listUsers'],
   ['org', 'getUser'],
@@ -203,7 +204,7 @@ export function useStationMutations(): StationMutationsState {
         }
 
         // Cancel any pre-write in-flight GET /stations so a stale snapshot can never win.
-        await queryClient.cancelQueries({ queryKey: ['org', 'listStations'] });
+        await queryClient.cancelQueries({ queryKey: listStationsPrefix() });
         if (getScopeGeneration() !== capturedScopeGen) {
           setScopeSyncState(scopeKey, IDLE_SYNC_STATE);
           return { status: 'stale' };
@@ -279,7 +280,7 @@ export function useStationMutations(): StationMutationsState {
         return { status: 'stale' };
       }
 
-      await queryClient.cancelQueries({ queryKey: ['org', 'listStations'] });
+      await queryClient.cancelQueries({ queryKey: listStationsPrefix() });
       if (getScopeGeneration() !== capturedScopeGen) {
         setScopeSyncState(scopeKey, IDLE_SYNC_STATE);
         return { status: 'stale' };

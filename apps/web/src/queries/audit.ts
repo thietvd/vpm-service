@@ -4,6 +4,11 @@ import type { AuditLogDto, ListAuditQuery, Page } from '@vpm/shared';
 import { http } from '../api/http';
 import { useSession } from '../session/useSession';
 
+export const auditKeys = {
+  listAudit: (userId: number | null, query?: Partial<ListAuditQuery>) =>
+    ['audit', 'listAudit', userId, query ?? null] as const,
+};
+
 export function useListAudit(
   query?: Partial<ListAuditQuery>,
   enabled = true,
@@ -19,7 +24,7 @@ export function useListAudit(
     can('audit.view');
 
   return useQuery<Page<AuditLogDto>, Error>({
-    queryKey: ['audit', 'listAudit', userId, query ?? null],
+    queryKey: auditKeys.listAudit(userId, query),
     queryFn: async ({ signal }) => {
       const expectedScope = getScopeGeneration();
       const result = await listAudit(http, query, signal);

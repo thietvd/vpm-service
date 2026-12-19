@@ -7,6 +7,8 @@ import { useState } from 'react';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../../e2e/helpers-core';
 import { createDeferred } from '../../../test/helpers/deferred';
+import { expectK7Invalidated, expectK7Untouched, seedK7Cache } from '../../../test/helpers/k7';
+import { expectSafeEqual } from '../../../test/helpers/safe-expect';
 import { http } from '../../api/http';
 import i18n from '../../i18n';
 import { server } from '../../mock/node';
@@ -103,6 +105,14 @@ const SAMPLE_UPDATE: UpdateStationInput = {
   active: false,
 };
 
+function expectStationPrefixes(calls: Parameters<typeof queryClient.invalidateQueries>[]) {
+  expectSafeEqual(
+    calls.map(([filters]) => filters?.queryKey),
+    expect.arrayContaining([...STATION_INVALIDATION_KEYS]),
+    'Phải yêu cầu làm mới từng tiền tố K7 của trạm',
+  );
+}
+
 describe('useStationMutations (07A-6, 07A-S2, 07A-S3, K7)', () => {
   it('locks duplicate submit so double click only sends one POST, awaits refreshSession BEFORE invalidating all 8 K7 prefixes, and unlocks after completion', async () => {
     const postDeferred = createDeferred<Response>();
@@ -160,6 +170,7 @@ describe('useStationMutations (07A-6, 07A-S2, 07A-S3, K7)', () => {
       expect(screen.getByTestId('status').textContent).toBe('authenticated:idle');
     });
 
+    const keys = seedK7Cache(queryClient, 1);
     act(() => {
       screen.getByRole('button', { name: 'double-submit' }).click();
     });
@@ -180,6 +191,7 @@ describe('useStationMutations (07A-6, 07A-S2, 07A-S3, K7)', () => {
 
     // Must NOT invalidate queries while refreshSession is still pending!
     expect(invalidateSpy).not.toHaveBeenCalled();
+    expectK7Untouched(queryClient, keys, 'POST phải chờ làm mới phiên');
 
     // Now resolve GET /me refresh (same scope)
     refreshDeferred.resolve(HttpResponse.json(makeMe()));
@@ -196,12 +208,8 @@ describe('useStationMutations (07A-6, 07A-S2, 07A-S3, K7)', () => {
     });
 
     // Verify all 8 required K7 prefixes were invalidated
-    const invalidatedPrefixes = invalidateSpy.mock.calls.map((call) =>
-      JSON.stringify(call[0]?.queryKey),
-    );
-    for (const key of STATION_INVALIDATION_KEYS) {
-      expect(invalidatedPrefixes).toContain(JSON.stringify(key));
-    }
+    expectK7Invalidated(queryClient, keys, 'POST phải làm mới đủ tám khóa');
+    expectStationPrefixes(invalidateSpy.mock.calls);
     expect(STATION_INVALIDATION_KEYS).toEqual([
       ['org', 'listStations'],
       ['org', 'listCandidates'],
@@ -215,18 +223,6 @@ describe('useStationMutations (07A-6, 07A-S2, 07A-S3, K7)', () => {
   });
 
   it('Item 4 (Astra 4): invalidates REAL cached TanStack Query entries for all 8 K7 branches, locks duplicate PUT to one request, and ignores late PUT success after scope change without calling /me', async () => {
-    // 1. Seed real query cache entries for all 8 K7 prefixes with realistic userId + params
-    const realCacheKeys = [
-      ['org', 'listStations', 1],
-      ['org', 'listCandidates', 1, { station_id: 10 }],
-      ['org', 'listUsers', 1, { page: 1, page_size: 50 }],
-      ['org', 'getUser', 1, 7],
-      ['teams', 'listTeams', 1, null],
-      ['equipment', 'listEquipment', 1, { page: 1, page_size: 50 }],
-      ['sla', 'listSlaLevels', 1],
-      ['audit', 'listAudit', 1, { page: 1, page_size: 50 }],
-    ] as const;
-
     const putDeferred = createDeferred<Response>();
     const putStarted = createDeferred<void>();
     const refreshDeferred = createDeferred<Response>();
@@ -277,13 +273,8 @@ describe('useStationMutations (07A-6, 07A-S2, 07A-S3, K7)', () => {
       expect(screen.getByTestId('put-status').textContent).toBe('authenticated');
     });
 
-    for (const key of realCacheKeys) {
-      queryClient.setQueryData(key, { seeded: true });
-      expectSafe(
-        queryClient.getQueryState(key)?.isInvalidated === false,
-        'Seeded K7 cache entry must start non-invalidated',
-      );
-    }
+    const keys = seedK7Cache(queryClient, 1);
+    expectK7Untouched(queryClient, keys, 'Cache ban đầu phải còn hiệu lực');
 
     // Duplicate PUT click sends only ONE PUT request
     act(() => {
@@ -296,28 +287,12 @@ describe('useStationMutations (07A-6, 07A-S2, 07A-S3, K7)', () => {
     putDeferred.resolve(HttpResponse.json(makeStation({ id: 10, name: 'Updated' })));
     await refreshStarted.promise;
 
-    // While refreshSession is pending, NONE of the 8 real cache entries are invalidated
-    for (const key of realCacheKeys) {
-      expectSafe(
-        queryClient.getQueryState(key)?.isInvalidated === false,
-        'Real K7 cache entry must stay non-invalidated while refreshSession is pending',
-      );
-    }
+    expectK7Untouched(queryClient, keys, 'PUT phải chờ làm mới phiên');
 
     refreshDeferred.resolve(HttpResponse.json(makeMe({ id: 1 })));
     expect((await firstPut!).status).toBe('succeeded');
 
-    // After refreshSession resolves in same scope, ALL 8 real cache entries are marked isInvalidated
-    expectSafe(
-      queryClient.getQueryState(['sla', 'listSlaLevels', 1])?.isInvalidated === true,
-      'Station write must invalidate the SLA reader cache key',
-    );
-    for (const key of realCacheKeys) {
-      expectSafe(
-        queryClient.getQueryState(key)?.isInvalidated === true,
-        'Real K7 cache entry must be invalidated after station write + session refresh',
-      );
-    }
+    expectK7Invalidated(queryClient, keys, 'PUT phải làm mới đủ tám khóa sau khi làm mới phiên');
     first.unmount();
 
     // 2. Late PUT SUCCESS after scope change: must NOT call GET /me again and must NOT invalidate new scope cache
@@ -388,15 +363,16 @@ describe('useStationMutations (07A-6, 07A-S2, 07A-S3, K7)', () => {
     expect(meCalls2).toBe(2);
 
     // Seed cache in the new scope (scope 1)
-    queryClient.setQueryData(['org', 'listStations', 1], [makeStation({ id: 2 })]);
+    const newScopeKeys = seedK7Cache(queryClient, 1);
 
     // Old PUT now resolves with 200 OK -> MUST return stale, NOT call /me a 3rd time, and NOT invalidate scope 1 cache!
     latePutDeferred.resolve(HttpResponse.json(makeStation({ id: 10, name: 'Late Success' })));
     const lateResult = await latePutPromise!;
     expect(lateResult.status).toBe('stale');
     expect(meCalls2).toBe(2);
-    expectSafe(
-      queryClient.getQueryState(['org', 'listStations', 1])?.isInvalidated === false,
+    expectK7Untouched(
+      queryClient,
+      newScopeKeys,
       'Late PUT success from old scope must not invalidate new scope cache',
     );
   });
@@ -545,6 +521,7 @@ describe('useStationMutations (07A-6, 07A-S2, 07A-S3, K7)', () => {
       expect(screen.getByTestId('status').textContent).toBe('authenticated');
     });
 
+    const keys = seedK7Cache(queryClient, 1);
     act(() => {
       screen.getByRole('button', { name: 'run-update' }).click();
     });
@@ -560,17 +537,14 @@ describe('useStationMutations (07A-6, 07A-S2, 07A-S3, K7)', () => {
     putDeferred.resolve(HttpResponse.json(makeStation({ id: 10, name: 'Trạm Đã Sửa' })));
     await refreshStarted.promise;
     expect(invalidateSpy).not.toHaveBeenCalled();
+    expectK7Untouched(queryClient, keys, 'Rời màn hình vẫn phải chờ làm mới phiên');
 
     refreshDeferred.resolve(HttpResponse.json(makeMe()));
 
     const result = await updatePromise!;
     expect(result.status).toBe('succeeded');
-    const invalidatedPrefixes = invalidateSpy.mock.calls.map((call) =>
-      JSON.stringify(call[0]?.queryKey),
-    );
-    for (const key of STATION_INVALIDATION_KEYS) {
-      expect(invalidatedPrefixes).toContain(JSON.stringify(key));
-    }
+    expectK7Invalidated(queryClient, keys, 'Rời màn hình vẫn phải làm mới đủ tám khóa');
+    expectStationPrefixes(invalidateSpy.mock.calls);
   });
 
   it('07A-S3 (scope change): skips old-scope invalidation when refreshSession detects station scope change (Task 5 clears cache and rebuilds screen)', async () => {
@@ -770,6 +744,7 @@ describe('useStationMutations (07A-6, 07A-S2, 07A-S3, K7)', () => {
       expect(screen.getByTestId('status').textContent).toBe('authenticated');
     });
 
+    const keys = seedK7Cache(queryClient, 1);
     act(() => {
       screen.getByRole('button', { name: 'create' }).click();
     });
@@ -781,6 +756,7 @@ describe('useStationMutations (07A-6, 07A-S2, 07A-S3, K7)', () => {
       'session_refresh_failed preserves saved station DTO',
     );
     expect(invalidateSpy).not.toHaveBeenCalled();
+    expectK7Untouched(queryClient, keys, 'Làm mới phiên thất bại phải giữ nguyên cache');
     expect(postCalls).toBe(1);
 
     // Retry only refreshes session and invalidates queries — NEVER sends another POST!
@@ -791,12 +767,8 @@ describe('useStationMutations (07A-6, 07A-S2, 07A-S3, K7)', () => {
     expect(retryRes.status).toBe('succeeded');
     expect(postCalls).toBe(1);
     expect(meCalls).toBe(3);
-    const invalidatedPrefixes = invalidateSpy.mock.calls.map((call) =>
-      JSON.stringify(call[0]?.queryKey),
-    );
-    for (const key of STATION_INVALIDATION_KEYS) {
-      expect(invalidatedPrefixes).toContain(JSON.stringify(key));
-    }
+    expectK7Invalidated(queryClient, keys, 'Thử lại thành công phải làm mới đủ tám khóa');
+    expectStationPrefixes(invalidateSpy.mock.calls);
   });
 
   it('common async rule: ignores late PUT error if scope changed while PUT was in flight and unlocks lock for new scope', async () => {

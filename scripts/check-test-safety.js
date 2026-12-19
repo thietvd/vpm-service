@@ -9,7 +9,11 @@ const hints = {
   'sensitive-expect': 'So trong bộ nhớ rồi dùng expectSafe với boolean và thông điệp cố định.',
   'fixed-wait': 'Chờ tín hiệu hoàn tất hoặc dùng createDeferred.',
   'password-fill': 'Dùng fillSecret trong e2e/real/fixture.ts.',
+  'unsafe-safe-message': 'Truyền chuỗi cố định làm thông điệp cuối của helper expectSafe.',
+  'request-header-expect': 'So header hoặc request trong bộ nhớ rồi dùng expectSafe với boolean.',
+  'custom-deep-equal': 'Dùng expectSafeEqual thay cho hàm so sánh sâu tự viết.',
 };
+const safeHelpers = new Set(['expectSafe', 'expectSafeEqual', 'expectSafeThrow', 'expectSafeRejects']);
 const matchers = new Set([
   'toEqual',
   'toStrictEqual',
@@ -149,7 +153,7 @@ function safeResult(expr) {
 }
 
 // Dùng lại bộ tách token để bỏ qua cả ngoặc trong chuỗi và chú thích của nội suy.
-function unsafeTemplate(token) {
+function unsafeTemplate(token, check = unsafe) {
   for (let i = 1; i < token.length - 1; i++) {
     if (token[i] === '\\') {
       i++;
@@ -157,7 +161,7 @@ function unsafeTemplate(token) {
     }
     if (!token.startsWith('${', i)) continue;
     const { tokens, size } = tokenize(token.slice(i + 1, -1), true);
-    if (unsafe(tokens.slice(1, size ? -1 : undefined))) return true;
+    if (check(tokens.slice(1, size ? -1 : undefined))) return true;
     if (size) i += size;
   }
   return false;
@@ -205,6 +209,64 @@ function unsafe(expr, property = false) {
   });
 }
 
+function fixedMessage(arg) {
+  if (arg?.length !== 1) return false;
+  const [token] = arg;
+  // Định danh trơn (tham số helper, hằng thông điệp) được phép; chỉ chặn ghép chuỗi và nội suy.
+  return (
+    /^['"]/.test(token) ||
+    (token.startsWith('`') && !token.includes('${')) ||
+    /^[A-Za-z_$][\w$]*$/.test(token)
+  );
+}
+
+function requestSubject(expr, matcher) {
+  if (expr.length === 1 && ['calls', 'requests', 'fetchCalls'].includes(expr[0])) {
+    return matcher !== 'toHaveLength';
+  }
+  // Chỉ lấy mã trạng thái, cờ ok hoặc độ dài của phản hồi thì không in header.
+  const last = expr[expr.length - 1];
+  if (['.', '?.'].includes(expr[expr.length - 2]) && ['status', 'ok', 'length'].includes(last)) {
+    return false;
+  }
+  return expr.some(
+    (token, i) =>
+      (token === 'getHeader' && expr[i + 1] === '(') ||
+      (token === 'headers' && ['.', '?.'].includes(expr[i - 1]) && i === expr.length - 1) ||
+      /x-csrf-token/i.test(token) ||
+      (token.startsWith('`') && unsafeTemplate(token, requestSubject)),
+  );
+}
+
+// Chỉ xét phần khai báo, tránh nhầm lời gọi hay biến nhận một hàm có sẵn.
+function deepEqualDeclaration(t, ends, i) {
+  if (!/^(?:is)?deep.?equal$|^isEqual$/i.test(t[i])) return;
+  if (t[i - 1] === 'function') return i;
+  if (t[i - 1] !== 'const') return;
+  let j = i + 1;
+  if (t[j] === ':') {
+    while (j < t.length && !['=', ';'].includes(t[j])) j = (ends.get(j) ?? j) + 1;
+  }
+  if (t[j] !== '=') return;
+  j++;
+  if (t[j] === 'async') j++;
+  if (t[j] === '<') {
+    let depth = 1;
+    while (depth && ++j < t.length) {
+      if (t[j] === '<') depth++;
+      if (t[j] === '>') depth--;
+    }
+    j++;
+  }
+  if (t[j] === '(' && ends.has(j)) j = ends.get(j) + 1;
+  else if (/^[\w$]+$/.test(t[j])) j++;
+  else return;
+  if (t[j] === ':') {
+    while (j < t.length && !['=>', ';'].includes(t[j])) j = (ends.get(j) ?? j) + 1;
+  }
+  if (t[j] === '=>') return j;
+}
+
 function scan(file) {
   const source = readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
   const { tokens: t, lines, ends, ignore } = tokenize(source);
@@ -224,16 +286,25 @@ function scan(file) {
   }
   for (let i = 0; i < t.length; i++) {
     const name = t[i];
+    const declaration = deepEqualDeclaration(t, ends, i);
+    if (declaration !== undefined) report(i - 1, declaration, 'custom-deep-equal');
     const modifier = name === 'expect' && t[i + 1] === '.' ? t[i + 2] : undefined;
     const open = ['soft', 'poll'].includes(modifier) ? i + 3 : i + 1;
     if (t[open] !== '(' || !ends.has(open)) continue;
     const end = ends.get(open);
-    if (name === 'expect') {
+    if (safeHelpers.has(name) && t[i - 1] !== 'function') {
+      if (!fixedMessage(args(t, ends, open).at(-1))) report(i, end, 'unsafe-safe-message');
+    } else if (name === 'expect') {
       let j = end + 1;
       while (t[j] === '.' && ['not', 'resolves', 'rejects'].includes(t[j + 1])) j += 2;
-      if (t[j] !== '.' || !matchers.has(t[j + 1]) || !ends.has(j + 2)) continue;
+      const params = args(t, ends, open);
+      const matcher = t[j] === '.' && ends.has(j + 2) ? t[j + 1] : undefined;
+      if (requestSubject(params[0] ?? [], matcher)) {
+        report(i, matcher ? ends.get(j + 2) : end, 'request-header-expect');
+      }
+      if (!matchers.has(matcher)) continue;
       const expected = args(t, ends, j + 2);
-      const property = t[j + 1] === 'toHaveProperty';
+      const property = matcher === 'toHaveProperty';
       const absentField =
         property &&
         t.slice(end + 1, j).includes('not') &&
@@ -241,14 +312,14 @@ function scan(file) {
         expected[0].length === 1 &&
         /^['"]/.test(expected[0].at(0));
       if (
-        args(t, ends, open).some((arg, k) => {
+        params.some((arg, k) => {
           if (k !== 0) return unsafe(arg);
           if (modifier === 'poll') {
             const start = arg[0] === 'async' ? 1 : 0;
             if (arg.slice(start, start + 3).join(' ') === '( ) =>')
               return unsafe(arg.slice(start + 3));
           }
-          return unsafe(arg) && !safeMeasurement(arg, t[j + 1], expected);
+          return unsafe(arg) && !safeMeasurement(arg, matcher, expected);
         }) ||
         (!absentField && expected.some((arg, k) => unsafe(arg, property && k === 0)))
       ) {
