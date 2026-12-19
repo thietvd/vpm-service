@@ -1,0 +1,50 @@
+{
+  "title": "System settings",
+  "save": "Save changes",
+  "saving": "Saving...",
+  "saved": "System settings saved.",
+  "defaultValue": "Default: {{value}} {{unit}}",
+  "timezoneReadOnly": "Timezone is fixed and read-only.",
+  "groups": {
+    "system": "System",
+    "auth": "Authentication and sessions"
+  },
+  "fields": {
+    "timezone": {
+      "label": "System timezone"
+    },
+    "bam_don_threshold_seconds": {
+      "label": "Rapid click threshold"
+    },
+    "offline_max_delay_hours": {
+      "label": "Maximum offline sync delay"
+    },
+    "eml_retention_months": {
+      "label": "Alert email retention period"
+    },
+    "auth.max_failed_logins": {
+      "label": "Maximum failed login attempts"
+    },
+    "auth.lockout_minutes": {
+      "label": "Account lockout duration"
+    },
+    "auth.session_idle_minutes": {
+      "label": "Idle session timeout"
+    },
+    "auth.session_absolute_hours": {
+      "label": "Absolute session lifetime"
+    }
+  },
+  "units": {
+    "seconds": "seconds",
+    "hours": "hours",
+    "months": "months",
+    "times": "times",
+    "minutes": "minutes"
+  },
+  "validation": {
+    "required": "Please enter a value.",
+    "integer": "Please enter a non-negative integer.",
+    "range": "Value must be between {{min}} and {{max}}."
+  }
+}

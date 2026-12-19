@@ -1,0 +1,50 @@
+{
+  "title": "Cấu hình hệ thống",
+  "save": "Lưu thay đổi",
+  "saving": "Đang lưu...",
+  "saved": "Đã lưu cấu hình hệ thống.",
+  "defaultValue": "Mặc định: {{value}} {{unit}}",
+  "timezoneReadOnly": "Múi giờ cố định, chỉ đọc.",
+  "groups": {
+    "system": "Hệ thống",
+    "auth": "Xác thực và phiên"
+  },
+  "fields": {
+    "timezone": {
+      "label": "Múi giờ hệ thống"
+    },
+    "bam_don_threshold_seconds": {
+      "label": "Ngưỡng bấm dồn"
+    },
+    "offline_max_delay_hours": {
+      "label": "Độ trễ đồng bộ ngoại tuyến tối đa"
+    },
+    "eml_retention_months": {
+      "label": "Thời gian lưu thư cảnh báo"
+    },
+    "auth.max_failed_logins": {
+      "label": "Số lần đăng nhập sai tối đa"
+    },
+    "auth.lockout_minutes": {
+      "label": "Thời gian khóa tài khoản"
+    },
+    "auth.session_idle_minutes": {
+      "label": "Thời gian chờ phiên nhàn rỗi"
+    },
+    "auth.session_absolute_hours": {
+      "label": "Thời hạn phiên tối đa"
+    }
+  },
+  "units": {
+    "seconds": "giây",
+    "hours": "giờ",
+    "months": "tháng",
+    "times": "lần",
+    "minutes": "phút"
+  },
+  "validation": {
+    "required": "Vui lòng nhập giá trị.",
+    "integer": "Vui lòng nhập số nguyên không âm.",
+    "range": "Giá trị phải nằm trong khoảng từ {{min}} đến {{max}}."
+  }
+}
