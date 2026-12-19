@@ -84,7 +84,7 @@ test.describe('Real API E2E — AD-02 Service Stations', () => {
       allStations: true,
     });
 
-    // 07A-5 [Regression]: user without station.manage has no menu item, cannot enter /tram, and gets 403 on write APIs
+    // 07A-5 [Hồi quy]: user without station.manage has no menu item, cannot enter /tram, and gets 403 on write APIs
     const noPermPage = await noStationPerm.context.newPage();
     await noPermPage.setViewportSize({ width: 1440, height: 900 });
     await withLiveServers(() => noPermPage.goto('/tai-khoan'));
@@ -119,7 +119,7 @@ test.describe('Real API E2E — AD-02 Service Stations', () => {
     });
     expect(noPermPut.status()).toBe(403);
 
-    // 07A-5 [Regression]: narrow-scope manager creating root station via API returns 403
+    // 07A-5 [Hồi quy]: narrow-scope manager creating root station via API returns 403
     const narrowRootPost = await apiCall(narrowMgr, 'POST', '/stations', {
       data: {
         parent_id: null,
@@ -310,7 +310,7 @@ test.describe('Real API E2E — AD-02 Service Stations', () => {
     await maybeCaptureScreenshot(mgrPage, 'ad02-edit-scope-root-en-390x844.png');
   });
 
-  test('07A-1 (ADMIN), 07A-2, 07A-4 [Regression]: create child, edit all fields including false/null across reload, and 422 STATION_CYCLE regression', async ({
+  test('07A-1 (ADMIN), 07A-2, 07A-4 [Hồi quy]: create child, edit all fields including false/null across reload, and 422 STATION_CYCLE regression', async ({
     adminSession,
     apiCall,
     withLiveServers,
@@ -435,7 +435,7 @@ test.describe('Real API E2E — AD-02 Service Stations', () => {
       'Edited station preserves OPT, null province/city, and active=true after reload',
     );
 
-    // 07A-4 [Regression]: Real API rejects self-parent and descendant-parent with 422 STATION_CYCLE and leaves tree unchanged
+    // 07A-4 [Hồi quy]: Real API rejects self-parent and descendant-parent with 422 STATION_CYCLE and leaves tree unchanged
     const selfCycleRes = await apiCall(adminSession, 'PUT', `/stations/${tree.level2.id}`, {
       data: {
         parent_id: tree.level2.id,
