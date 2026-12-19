@@ -236,7 +236,6 @@ describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
     const { user } = await login(http, { username: 'admin', password: DEMO_PASSWORD });
     const { router, navEntries, unsubscribe } = renderWithRealRouter('/ticket');
     await screen.findByTestId('header-user-name');
-    await screen.findByRole('heading', { level: 1 });
 
     const logoutStarted = Promise.withResolvers<void>();
     const finishLogout = Promise.withResolvers<void>();

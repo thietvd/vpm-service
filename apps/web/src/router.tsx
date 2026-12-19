@@ -11,7 +11,7 @@ import {
   Text,
 } from '@mantine/core';
 import { IconLogout } from '@tabler/icons-react';
-import { lazy, Suspense, useEffect, useRef, type ComponentType } from 'react';
+import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   createBrowserRouter,
@@ -23,10 +23,14 @@ import {
   type RouteObject,
 } from 'react-router';
 import { AppLayout } from './layout/AppLayout';
+import { KtvLayout } from './layout/KtvLayout';
 import { NoAccessPage } from './pages/NoAccessPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { accountRoutes } from './routes/account';
+import { approvalsRoutes } from './routes/approvals';
 import { authRoutes } from './routes/auth';
+import { coordRoutes } from './routes/coord';
+import { ktvRoutes } from './routes/ktv';
 import {
   ManagementRoutesContext,
   managementRoutes,
@@ -34,6 +38,7 @@ import {
   type ManagementRoute,
 } from './routes/management';
 import { canEnter, isKnownRoute } from './routes/route-access';
+import { samplesRoutes } from './routes/samples';
 import { landingFor } from './session/landing';
 import { SessionProvider } from './session/SessionProvider';
 import { useSession } from './session/useSession';
@@ -43,68 +48,11 @@ interface RouteHandle {
   titleKey?: string;
 }
 
-const LazyKtvLayout = lazy(() => {
-  if (import.meta.env.VITE_MOCK_API !== '1') {
-    return Promise.resolve({ default: AppLayout });
-  }
-  return import('./layout/KtvLayout').then((m) => ({ default: m.KtvLayout }));
-});
-
-function lazyDemoRoute(
-  loader: () => Promise<RouteObject[]>,
-  routePath: string,
-  titleKey: string,
-): RouteObject {
-  const LazyPage = lazy(async () => {
-    const routes = await loader();
-    const matched = routes.find((r) => r.path === routePath);
-    const ElementComp: ComponentType = () => <>{matched?.element ?? null}</>;
-    return { default: ElementComp };
-  });
-  return {
-    path: routePath,
-    element: (
-      <Suspense
-        fallback={
-          <Center mih="50vh">
-            <Loader />
-          </Center>
-        }
-      >
-        <LazyPage />
-      </Suspense>
-    ),
-    handle: { titleKey },
-  };
-}
-
 function buildDemoRoutes(): RouteObject[] {
   if (import.meta.env.VITE_MOCK_API !== '1') {
     return [];
   }
-  const loadCoord = () => import('./routes/coord').then((m) => m.coordRoutes);
-  const loadKtv = () => import('./routes/ktv').then((m) => m.ktvRoutes);
-  const loadApprovals = () => import('./routes/approvals').then((m) => m.approvalsRoutes);
-  const loadSamples = () => import('./routes/samples').then((m) => m.samplesRoutes);
-
-  return [
-    lazyDemoRoute(loadCoord, '/', 'nav:home'),
-    lazyDemoRoute(loadCoord, '/hop-thu', 'nav:inbox'),
-    lazyDemoRoute(loadCoord, '/ticket', 'nav:tickets'),
-    lazyDemoRoute(loadCoord, '/ticket/moi', 'nav:ticketNew'),
-    lazyDemoRoute(loadCoord, '/ticket/:id', 'nav:ticketDetail'),
-    lazyDemoRoute(loadKtv, '/viec-cua-toi', 'nav:myTickets'),
-    lazyDemoRoute(loadKtv, '/viec-cua-toi/:id', 'nav:myTicketDetail'),
-    lazyDemoRoute(loadApprovals, '/cho-duyet', 'nav:approvals'),
-    lazyDemoRoute(loadApprovals, '/cho-duyet/:id', 'nav:approvalDetail'),
-    lazyDemoRoute(loadApprovals, '/ky-xac-nhan', 'nav:bankSign'),
-    lazyDemoRoute(loadApprovals, '/ky-xac-nhan/:id', 'nav:bankSignDetail'),
-    lazyDemoRoute(loadSamples, '/khach-hang', 'nav:customers'),
-    lazyDemoRoute(loadSamples, '/thiet-bi', 'nav:equipment'),
-    lazyDemoRoute(loadSamples, '/bao-cao', 'nav:reports'),
-    lazyDemoRoute(loadSamples, '/nguoi-dung', 'nav:users'),
-    lazyDemoRoute(loadSamples, '/sla', 'nav:sla'),
-  ];
+  return [...coordRoutes, ...ktvRoutes, ...approvalsRoutes, ...samplesRoutes];
 }
 
 function toManagementRouteObjects(routes: readonly ManagementRoute[]): RouteObject[] {
@@ -353,17 +301,7 @@ export function ProtectedShell() {
     const isKtvUser = landingFor(roles) === '/viec-cua-toi';
     const useKtvLayout = isKtvRoute || (location.pathname === '/tai-khoan' && isKtvUser);
     if (useKtvLayout) {
-      return (
-        <Suspense
-          fallback={
-            <Center mih="100vh" bg={tokens.colors.background}>
-              <Loader />
-            </Center>
-          }
-        >
-          <LazyKtvLayout key={scopeSeq} />
-        </Suspense>
-      );
+      return <KtvLayout key={scopeSeq} />;
     }
   }
 
