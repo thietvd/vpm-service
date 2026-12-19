@@ -280,6 +280,8 @@ test.describe('Real API E2E — Routing, isolation, and fixtures', () => {
       await burgerBtn.click();
       const navLink = engPage.getByRole('link', { name: 'Tài khoản' });
       await expect(navLink).toBeVisible();
+      // Navbar slides in with a CSS transition: wait until fully on-screen before measuring.
+      await expect(navLink).toBeInViewport({ ratio: 1 });
       await expectTouchTarget(navLink, 48);
       await expectInViewport(engPage, navLink);
       await expectNoOverflowInPageAndDialogs(engPage);

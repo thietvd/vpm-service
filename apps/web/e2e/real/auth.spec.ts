@@ -442,6 +442,8 @@ test.describe('Real API E2E — AUTH-01 & AUTH-02', () => {
     await expectTouchTarget(burgerBtn, 48);
     await burgerBtn.click();
     const accountNavLink = page.getByRole('link', { name: 'Account' });
+    // Navbar slides in with a CSS transition: wait until fully on-screen before measuring.
+    await expect(accountNavLink).toBeInViewport({ ratio: 1 });
     await expectTouchTarget(accountNavLink, 48);
     await expectInViewport(page, accountNavLink);
     await expectNoOverflowInPageAndDialogs(page);
