@@ -223,7 +223,7 @@ describe('useStationMutations (07A-6, 07A-S2, 07A-S3, K7)', () => {
       ['org', 'getUser', 1, 7],
       ['teams', 'listTeams', 1, null],
       ['equipment', 'listEquipment', 1, { page: 1, page_size: 50 }],
-      ['sla', 'listLevels', 1],
+      ['sla', 'listSlaLevels', 1],
       ['audit', 'listAudit', 1, { page: 1, page_size: 50 }],
     ] as const;
 
@@ -308,6 +308,10 @@ describe('useStationMutations (07A-6, 07A-S2, 07A-S3, K7)', () => {
     expect((await firstPut!).status).toBe('succeeded');
 
     // After refreshSession resolves in same scope, ALL 8 real cache entries are marked isInvalidated
+    expectSafe(
+      queryClient.getQueryState(['sla', 'listSlaLevels', 1])?.isInvalidated === true,
+      'Station write must invalidate the SLA reader cache key',
+    );
     for (const key of realCacheKeys) {
       expectSafe(
         queryClient.getQueryState(key)?.isInvalidated === true,

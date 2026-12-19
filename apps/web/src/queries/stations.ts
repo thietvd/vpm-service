@@ -102,7 +102,7 @@ function getScopeSyncState(key: string): StationSyncState {
   return scopeSyncStates.get(key) ?? IDLE_SYNC_STATE;
 }
 
-/** Clears module-level station sync state (used in test teardown). */
+/** Clears module-level station sync state when the session scope ends. */
 export function clearStationSyncState(): void {
   inFlightWrites.clear();
   inFlightSessionRetries.clear();

@@ -3,7 +3,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { MeDto, StationDto } from '@vpm/shared';
 import { http as mswHttp, HttpResponse } from 'msw';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { expectExactIdSet, expectSafe } from '../../../e2e/helpers-core';
 import { createDeferred } from '../../../test/helpers/deferred';
@@ -16,6 +16,7 @@ import { clearStationSyncState } from '../../queries/stations';
 import teamsRoutes from '../../routes/management/teams';
 import { canEnter, isKnownRoute } from '../../routes/route-access';
 import { SessionProvider } from '../../session/SessionProvider';
+import { useSession } from '../../session/useSession';
 import { vpmTheme } from '../../theme/theme';
 import {
   buildStationTree,
@@ -80,16 +81,22 @@ function makeStation(overrides: Partial<StationDto> = {}): StationDto {
   };
 }
 
-function renderPage() {
+function renderPage(page: ReactNode = <StationsPage />) {
   return render(
     <MantineProvider env="test" theme={vpmTheme}>
       <QueryClientProvider client={queryClient}>
-        <SessionProvider>
-          <StationsPage />
-        </SessionProvider>
+        <SessionProvider>{page}</SessionProvider>
       </QueryClientProvider>
     </MantineProvider>,
   );
+}
+
+function stationWriteButtons(stationName: string) {
+  return [
+    screen.getByRole<HTMLButtonElement>('button', { name: `Sửa trạm ${stationName}` }),
+    screen.getByRole<HTMLButtonElement>('button', { name: `Thêm trạm con cho ${stationName}` }),
+    screen.getByRole<HTMLButtonElement>('button', { name: 'Thêm trạm gốc' }),
+  ] as const;
 }
 
 describe('AD-02 station tree building (07A-1)', () => {
@@ -572,10 +579,10 @@ describe(
       expect(parentInput2.value).toBe('Không có (Trạm gốc)');
     });
 
-    it('common async rule (reload failure after save): distinguishes saved from reload-failed and retries GET without re-sending POST', async () => {
+    it('review 2 item 1c: shows ErrorState instead of an empty tree after a saved POST and retries only GET', async () => {
       let getCalls = 0;
       let postCalls = 0;
-      const stations: StationDto[] = [makeStation({ id: 1, parent_id: null, name: 'Trạm Gốc' })];
+      const stations: StationDto[] = [];
 
       server.use(
         mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
@@ -604,7 +611,10 @@ describe(
 
       renderPage();
       await waitFor(() => {
-        expect(screen.getByText('Trạm Gốc')).toBeTruthy();
+        expectSafe(
+          !screen.getByRole<HTMLButtonElement>('button', { name: 'Thêm trạm gốc' }).disabled,
+          'Root creation must be enabled once the initial empty tree loads',
+        );
       });
 
       fireEvent.click(screen.getByRole('button', { name: 'Thêm trạm gốc' }));
@@ -614,14 +624,20 @@ describe(
       });
       fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
 
-      // Save succeeded, modal closed, reload GET #2 failed -> alert must distinguish saved vs reload failed!
+      // The failed GET has its own retry alert and the saved notice stays visible.
       const alert = await screen.findByRole('alert');
-      expect(alert.textContent).toContain('Đã lưu trạm');
-      expect(alert.textContent).toContain('chưa tải lại được');
+      expectSafe(
+        screen.queryByText(/^Đã lưu trạm.*chưa tải lại được/) !== null,
+        'Saved notice must remain visible on tree reload failure',
+      );
+      expectSafe(
+        screen.queryByText('Chưa có trạm dịch vụ nào trong phạm vi của bạn.') === null,
+        'Failed tree reload must not show the empty tree state',
+      );
       expect(postCalls).toBe(1);
 
       // Clicking retry only retries GET /stations, never sends another POST
-      fireEvent.click(within(alert).getByRole('button', { name: 'Thử tải lại' }));
+      fireEvent.click(within(alert).getByRole('button', { name: 'Thử lại' }));
       await waitFor(() => {
         expect(screen.getByText('Trạm Mới Đã Lưu')).toBeTruthy();
       });
@@ -629,7 +645,74 @@ describe(
       expect(getCalls).toBe(3);
     });
 
-    it('Item 1 (Astra 1): locks Edit/Create actions after write until fresh GET /stations completes, keeps locked on reload error, and unlocks with fresh DTO', async () => {
+    it.each([0, -1])(
+      'review 2 items 1a–1b: keeps station writes locked when GET time differs from write time by %i ms',
+      async (reloadOffset) => {
+        const reload = createDeferred<Response>();
+        const reloadStarted = createDeferred<void>();
+        const initialStation = makeStation();
+        const savedStation = makeStation({ name: 'Trạm Đã Lưu' });
+        let getCalls = 0;
+
+        server.use(
+          mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
+          mswHttp.get('*/api/v1/stations', () => {
+            getCalls += 1;
+            if (getCalls === 1) return HttpResponse.json([initialStation]);
+            if (getCalls === 2) {
+              reloadStarted.resolve();
+              return reload.promise;
+            }
+            return HttpResponse.json([savedStation]);
+          }),
+          mswHttp.put('*/api/v1/stations/1', () => HttpResponse.json(savedStation)),
+        );
+
+        renderPage();
+        await screen.findByText(initialStation.name);
+        fireEvent.click(stationWriteButtons(initialStation.name)[0]);
+        const dialog = await screen.findByRole('dialog');
+        const writeCompletedAt = Date.now() + 1_000;
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(writeCompletedAt);
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+        await reloadStarted.promise;
+
+        const reloadAt = writeCompletedAt + reloadOffset;
+        clock.mockReturnValue(reloadAt);
+        reload.resolve(HttpResponse.json([savedStation]));
+
+        await waitFor(() => {
+          const query = queryClient.getQueryState(['org', 'listStations', 1]);
+          expectSafe(
+            query?.status === 'success' &&
+              query.fetchStatus === 'idle' &&
+              query.dataUpdatedAt === reloadAt,
+            'Post-write GET must complete with the controlled timestamp',
+          );
+        });
+        await screen.findByText(savedStation.name);
+        expectSafe(
+          stationWriteButtons(savedStation.name).every((button) => button.disabled),
+          'All three station write actions must stay locked until a newer GET succeeds',
+        );
+        expectSafe(
+          screen.queryByText(/^Đã lưu trạm/) !== null,
+          'Saved notice must remain visible while the tree timestamp is too old',
+        );
+
+        clock.mockReturnValue(writeCompletedAt + 1);
+        fireEvent.click(screen.getByRole('button', { name: 'Tải lại' }));
+        await waitFor(() => {
+          expectSafe(
+            getCalls === 3 &&
+              stationWriteButtons(savedStation.name).every((button) => !button.disabled),
+            'Manual GET with a newer timestamp must unlock all three actions',
+          );
+        });
+      },
+    );
+
+    it('review 2 item 1c: shows ErrorState and locks all three actions on cached rows until a fresh GET succeeds', async () => {
       const reloadGet2 = createDeferred<Response>();
       const reloadGet2Started = createDeferred<void>();
       let getCalls = 0;
@@ -687,18 +770,20 @@ describe(
       fireEvent.click(editBtnDuringReload);
       expect(screen.queryByRole('dialog')).toBeNull();
 
-      // Fail GET #2 -> still locked from editing stale DTO, retry button visible
-      reloadGet2.resolve(
-        HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'Reload failed' }, { status: 500 }),
-      );
+      // Fail GET #2 -> keep saved notice and cached rows with disabled actions.
+      reloadGet2.reject(new Error('Synthetic tree reload failure'));
       const alert = await screen.findByRole('alert');
-      expect(alert.textContent).toContain('chưa tải lại được');
-      expect(
-        screen.getByRole<HTMLButtonElement>('button', { name: 'Sửa trạm Trạm Gốc Cũ' }).disabled,
-      ).toBe(true);
+      expectSafe(
+        screen.queryByText(/^Đã lưu trạm.*chưa tải lại được/) !== null,
+        'Saved notice must remain visible on tree reload failure',
+      );
+      expectSafe(
+        stationWriteButtons('Trạm Gốc Cũ').every((button) => button.disabled),
+        'Tree reload failure must keep all three actions locked',
+      );
 
       // Click Retry -> GET #3 returns fresh DTO -> Edit unlocks and opens with fresh DTO!
-      fireEvent.click(within(alert).getByRole('button', { name: 'Thử tải lại' }));
+      fireEvent.click(within(alert).getByRole('button', { name: 'Thử lại' }));
       await waitFor(() => {
         expect(screen.getByText('Trạm Gốc Mới Từ Server')).toBeTruthy();
       });
@@ -756,7 +841,7 @@ describe(
         ['org', 'getUser', 1, 1],
         ['teams', 'listTeams', 1, null],
         ['equipment', 'listEquipment', 1, { page: 1, page_size: 50 }],
-        ['sla', 'listLevels', 1],
+        ['sla', 'listSlaLevels', 1],
         ['audit', 'listAudit', 1, { page: 1, page_size: 50 }],
       ] as const;
 
@@ -835,6 +920,10 @@ describe(
       expect(putCalls).toBe(1);
       expect(meCalls).toBe(3);
       expect(getStationsCalls).toBe(2);
+      expectSafe(
+        queryClient.getQueryState(['sla', 'listSlaLevels', 1])?.isInvalidated === true,
+        'Retry after station write must invalidate the SLA reader cache key',
+      );
       for (const key of realCacheKeys) {
         if (key[1] !== 'listStations') {
           expectSafe(
@@ -843,6 +932,70 @@ describe(
           );
         }
       }
+    });
+
+    it('review 2 item 3a: clears the failed station sync when scope changes with the page unmounted', async () => {
+      let meCalls = 0;
+      const station = makeStation();
+      server.use(
+        mswHttp.get('*/api/v1/me', () => {
+          meCalls += 1;
+          return meCalls === 2
+            ? HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'Me failed' }, { status: 500 })
+            : HttpResponse.json(makeMe());
+        }),
+        mswHttp.get('*/api/v1/stations', () => HttpResponse.json([station])),
+        mswHttp.put('*/api/v1/stations/1', () => HttpResponse.json(station)),
+      );
+
+      function ScopeHarness() {
+        const [onStationsPage, setOnStationsPage] = useState(true);
+        const { replaceSession, scopeSeq } = useSession();
+        if (onStationsPage) {
+          return (
+            <>
+              <button type="button" onClick={() => setOnStationsPage(false)}>
+                leave-stations
+              </button>
+              <StationsPage />
+            </>
+          );
+        }
+        return (
+          <button
+            type="button"
+            disabled={scopeSeq === 1}
+            onClick={() => replaceSession(makeMe({ stations: { all: false, ids: [1] } }))}
+          >
+            change-station-scope
+          </button>
+        );
+      }
+
+      const first = renderPage(<ScopeHarness />);
+      await screen.findByText(station.name);
+      fireEvent.click(stationWriteButtons(station.name)[0]);
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+      await screen.findByRole('button', { name: 'Thử lại cập nhật phiên' });
+      fireEvent.click(screen.getByRole('button', { name: 'leave-stations' }));
+      const changeScope = screen.getByRole<HTMLButtonElement>('button', {
+        name: 'change-station-scope',
+      });
+      fireEvent.click(changeScope);
+      await waitFor(() => expectSafe(changeScope.disabled, 'Provider must finish changing scope'));
+      first.unmount();
+
+      // A fresh provider boots at generation 0 with the original user ID.
+      renderPage();
+      await waitFor(() => {
+        expectSafe(
+          screen.queryByRole('button', { name: 'Thử lại cập nhật phiên' }) === null &&
+            screen.queryByText(/^Đã lưu trạm/) === null &&
+            screen.queryByText(station.name) !== null,
+          'A provider reusing the old sync key must load the tree without the previous failure',
+        );
+      });
     });
 
     it('Item 10 (Terra 3): renders nested semantic list without role=tree/treeitem and toggles aria-expanded on branch button', async () => {

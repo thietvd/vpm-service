@@ -31,7 +31,7 @@
       "save": "Save",
       "saving": "Saving...",
       "cancel": "Cancel",
-      "retryReload": "Retry reload",
+      "retryReload": "Reload",
       "retrySession": "Retry session refresh"
     },
     "empty": {

@@ -321,7 +321,7 @@ export function StationsPage() {
     stationsQuery.status === 'success' &&
     !stationsQuery.isFetching &&
     stationsQueryState?.isInvalidated === false &&
-    stationsQuery.dataUpdatedAt >= syncState.writeCompletedAt;
+    stationsQuery.dataUpdatedAt > syncState.writeCompletedAt;
 
   useEffect(() => {
     if (isTreeFreshAfterWrite) {
@@ -443,6 +443,10 @@ export function StationsPage() {
     syncState.phase === 'refreshing_session' ||
     syncState.phase === 'session_refresh_failed' ||
     (syncState.phase === 'writing' && modalTarget === null);
+  const hideTreeOnError = stationsQuery.isError && (!awaitingFreshTree || stations.length === 0);
+  const retryTreeReload = () => {
+    void stationsQuery.refetch();
+  };
 
   return (
     <Stack gap="lg">
@@ -508,7 +512,7 @@ export function StationsPage() {
         </Alert>
       ) : showPostSaveReloadError ? (
         <Alert
-          role="alert"
+          role="status"
           radius="md"
           icon={<IconAlertCircle size={18} stroke={2} aria-hidden="true" />}
           styles={{
@@ -522,28 +526,11 @@ export function StationsPage() {
             icon: { color: warningToken.textColor },
           }}
         >
-          <Group justify="space-between" align="center" wrap="wrap" gap="sm">
-            <Stack gap={2} style={{ minWidth: 0, flex: 1 }}>
-              <Text size="sm" fw={600} style={{ color: warningToken.textColor }}>
-                {t('teams:stations.notices.savedReloadFailed', { name: activeSavedName })}
-              </Text>
-              <Text size="xs" style={{ color: warningToken.textColor }}>
-                {translateApiError(t, stationsQuery.error)}
-              </Text>
-            </Stack>
-            <Button
-              type="button"
-              variant="default"
-              className="vpm-touch-control"
-              onClick={() => {
-                void stationsQuery.refetch();
-              }}
-            >
-              {t('teams:stations.actions.retryReload')}
-            </Button>
-          </Group>
+          <Text size="sm" fw={600} style={{ color: warningToken.textColor }}>
+            {t('teams:stations.notices.savedReloadFailed', { name: activeSavedName })}
+          </Text>
         </Alert>
-      ) : savedStationName !== null && !hideStaleTreeForSessionSync ? (
+      ) : activeSavedName !== null && !hideStaleTreeForSessionSync ? (
         <Alert
           role="status"
           radius="md"
@@ -561,18 +548,31 @@ export function StationsPage() {
         >
           <Group justify="space-between" align="center" wrap="wrap" gap="sm">
             <Text size="sm" style={{ color: successToken.textColor }}>
-              {t('teams:stations.notices.saved', { name: savedStationName })}
+              {t('teams:stations.notices.saved', { name: activeSavedName })}
             </Text>
-            <ActionIcon
-              type="button"
-              variant="subtle"
-              color="gray"
-              className="vpm-touch-control"
-              aria-label={t('common:close')}
-              onClick={() => setSavedStationName(null)}
-            >
-              <IconX size={16} aria-hidden="true" />
-            </ActionIcon>
+            {awaitingFreshTree ? (
+              !stationsQuery.isFetching && (
+                <Button
+                  type="button"
+                  variant="default"
+                  className="vpm-touch-control"
+                  onClick={retryTreeReload}
+                >
+                  {t('teams:stations.actions.retryReload')}
+                </Button>
+              )
+            ) : (
+              <ActionIcon
+                type="button"
+                variant="subtle"
+                color="gray"
+                className="vpm-touch-control"
+                aria-label={t('common:close')}
+                onClick={() => setSavedStationName(null)}
+              >
+                <IconX size={16} aria-hidden="true" />
+              </ActionIcon>
+            )}
           </Group>
         </Alert>
       ) : null}
@@ -648,16 +648,13 @@ export function StationsPage() {
         </Group>
       </Card>
 
+      {stationsQuery.isError && !hideStaleTreeForSessionSync ? (
+        <ErrorState error={stationsQuery.error} onRetry={retryTreeReload} />
+      ) : null}
+
       {showSessionRefreshFailed ? null : hideStaleTreeForSessionSync || stationsQuery.isPending ? (
         <LoadingState rows={6} />
-      ) : stationsQuery.isError && !showPostSaveReloadError ? (
-        <ErrorState
-          error={stationsQuery.error}
-          onRetry={() => {
-            void stationsQuery.refetch();
-          }}
-        />
-      ) : stations.length === 0 ? (
+      ) : hideTreeOnError ? null : stations.length === 0 ? (
         <EmptyState message={t('teams:stations.empty.noStations')} />
       ) : visibleTree.length === 0 ? (
         <EmptyState
