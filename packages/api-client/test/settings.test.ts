@@ -8,6 +8,34 @@ function expectSafe(condition: boolean, fixedMessage: string): void {
   }
 }
 
+function expectExactKeys(
+  actual: readonly string[],
+  expected: readonly string[],
+  fixedMessage: string,
+): void {
+  const actualSet = new Set(actual);
+  const expectedSet = new Set(expected);
+  const missing = [...expectedSet].filter((k) => !actualSet.has(k)).length;
+  const extra = [...actualSet].filter((k) => !expectedSet.has(k)).length;
+  const repeated = actual.length - actualSet.size;
+  expectSafe(missing + extra + repeated === 0, fixedMessage);
+}
+
+function expectSettingsDtoEqual(
+  actual: SystemSettingsResponse,
+  expected: SystemSettingsResponse,
+  fixedMessage: string,
+): void {
+  const expectedKeys = Object.keys(expected) as Array<keyof SystemSettingsResponse>;
+  expectExactKeys(Object.keys(actual), expectedKeys, fixedMessage);
+  for (const key of expectedKeys) {
+    expectSafe(
+      actual[key].value === expected[key].value && actual[key].default === expected[key].default,
+      fixedMessage,
+    );
+  }
+}
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -50,7 +78,7 @@ describe('settings endpoints (@vpm/api-client — AD-04)', () => {
 
     const result = await getSettings(http, controller.signal);
 
-    expect(result).toStrictEqual(SAMPLE_RESPONSE);
+    expectSettingsDtoEqual(result, SAMPLE_RESPONSE, 'GET /settings response must match fixture');
     expectSafe(calls.length === 1, 'Expected exactly one GET /settings request');
 
     const firstCall = calls[0]!;
@@ -80,7 +108,7 @@ describe('settings endpoints (@vpm/api-client — AD-04)', () => {
 
     const result = await updateSettings(http, patch, controller.signal);
 
-    expect(result).toStrictEqual(SAMPLE_RESPONSE);
+    expectSettingsDtoEqual(result, SAMPLE_RESPONSE, 'PUT /settings response must match fixture');
     expectSafe(calls.length === 1, 'Expected exactly one PUT /settings request');
 
     const firstCall = calls[0]!;
@@ -95,10 +123,58 @@ describe('settings endpoints (@vpm/api-client — AD-04)', () => {
     );
 
     const rawBody = firstCall.init?.body;
-    expect(typeof rawBody).toBe('string');
+    expectSafe(typeof rawBody === 'string', 'PUT /settings body must be serialized JSON string');
     const sentBody = JSON.parse(rawBody as string) as Record<string, unknown>;
-    expect(Object.keys(sentBody)).toStrictEqual(['auth.lockout_minutes']);
-    expect(sentBody).toStrictEqual({ 'auth.lockout_minutes': 20 });
+    expectExactKeys(
+      Object.keys(sentBody),
+      ['auth.lockout_minutes'],
+      'PUT /settings body must contain only auth.lockout_minutes',
+    );
+    expectSafe(
+      sentBody['auth.lockout_minutes'] === 20,
+      'PUT /settings body must carry exact auth.lockout_minutes value',
+    );
+  });
+
+  it('updateSettings forwards patch verbatim over HTTP without client-side schema parsing', async () => {
+    const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+    const fetchMock = vi.fn<typeof fetch>((input, init) => {
+      calls.push({ url: inputToUrl(input), init });
+      return Promise.resolve(jsonResponse({ code: 'VALIDATION_FAILED', message: 'invalid' }, 400));
+    });
+
+    const http = createHttp({ baseUrl: 'http://localhost/api/v1', fetchImpl: fetchMock });
+    http.setCsrfToken('csrf-settings-raw');
+
+    let caughtStatus: number | null = null;
+    let caughtCode: string | null = null;
+    try {
+      await updateSettings(http, { 'auth.lockout_minutes': 0 });
+    } catch (err) {
+      if (err && typeof err === 'object') {
+        caughtStatus = 'status' in err && typeof err.status === 'number' ? err.status : null;
+        caughtCode = 'code' in err && typeof err.code === 'string' ? err.code : null;
+      }
+    }
+
+    expectSafe(
+      calls.length === 1,
+      'updateSettings must still send PUT /settings without pre-parse',
+    );
+    const sentBody = JSON.parse(calls[0]!.init!.body as string) as Record<string, unknown>;
+    expectExactKeys(
+      Object.keys(sentBody),
+      ['auth.lockout_minutes'],
+      'PUT /settings must forward exact patch key without adding extra keys',
+    );
+    expectSafe(
+      sentBody['auth.lockout_minutes'] === 0,
+      'PUT /settings must forward unparsed patch value to server',
+    );
+    expectSafe(
+      caughtStatus === 400 && caughtCode === 'VALIDATION_FAILED',
+      'updateSettings must surface server HTTP validation error via ApiRequestError',
+    );
   });
 
   it('updateSettings preserves a single top-level key without adding extra keys', async () => {
@@ -114,7 +190,14 @@ describe('settings endpoints (@vpm/api-client — AD-04)', () => {
     await updateSettings(http, { bam_don_threshold_seconds: 120 });
 
     const sentBody = JSON.parse(calls[0]!.init!.body as string) as Record<string, unknown>;
-    expect(Object.keys(sentBody)).toStrictEqual(['bam_don_threshold_seconds']);
-    expect(sentBody).toStrictEqual({ bam_don_threshold_seconds: 120 });
+    expectExactKeys(
+      Object.keys(sentBody),
+      ['bam_don_threshold_seconds'],
+      'PUT /settings body must contain only bam_don_threshold_seconds',
+    );
+    expectSafe(
+      sentBody['bam_don_threshold_seconds'] === 120,
+      'PUT /settings body must carry exact bam_don_threshold_seconds value',
+    );
   });
 });

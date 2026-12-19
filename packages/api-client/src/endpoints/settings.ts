@@ -1,8 +1,4 @@
-import {
-  systemSettingsPatchSchema,
-  type SystemSettingsPatch,
-  type SystemSettingsResponse,
-} from '@vpm/shared';
+import type { SystemSettingsPatch, SystemSettingsResponse } from '@vpm/shared';
 import type { Http } from '../http.js';
 
 export function getSettings(http: Http, signal?: AbortSignal): Promise<SystemSettingsResponse> {
@@ -16,9 +12,8 @@ export function updateSettings(
   patch: SystemSettingsPatch,
   signal?: AbortSignal,
 ): Promise<SystemSettingsResponse> {
-  const parsed = systemSettingsPatchSchema.parse(patch);
   return http.request<SystemSettingsResponse>('PUT', '/settings', {
-    body: parsed,
+    body: patch,
     ...(signal ? { signal } : {}),
   });
 }

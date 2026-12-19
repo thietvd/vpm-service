@@ -5,7 +5,6 @@ import { expectSafeEqual } from '../../../test/helpers/safe-expect';
 import {
   buildSettingsPatch,
   createSettingsDraft,
-  getSettingBounds,
   isSettingsDraftDirty,
   SETTING_NUMERIC_KEYS,
   SETTING_UNIT_KEYS,
@@ -19,7 +18,7 @@ const LOADED_DIFFERENT_FROM_DEFAULT: SystemSettingsResponse = {
   offline_max_delay_hours: { value: 12, default: 24 },
   eml_retention_months: { value: 36, default: 24 },
   'auth.max_failed_logins': { value: 7, default: 5 },
-  'auth.lockout_minutes': { value: 15, default: 15 },
+  'auth.lockout_minutes': { value: 20, default: 15 },
   'auth.session_idle_minutes': { value: 45, default: 30 },
   'auth.session_absolute_hours': { value: 24, default: 12 },
 };
@@ -48,12 +47,11 @@ describe('settings-form (AD-04)', () => {
         draft[key] === String(LOADED_DIFFERENT_FROM_DEFAULT[key].value),
         'draft entry must come from loaded value',
       );
+      expectSafe(
+        draft[key] !== String(LOADED_DIFFERENT_FROM_DEFAULT[key].default),
+        'draft must not fall back to default when value differs',
+      );
     }
-    expectSafe(
-      draft.bam_don_threshold_seconds !==
-        String(LOADED_DIFFERENT_FROM_DEFAULT.bam_don_threshold_seconds.default),
-      'draft must not fall back to default when value differs',
-    );
     expectSafe(
       !isSettingsDraftDirty(LOADED_DIFFERENT_FROM_DEFAULT, draft),
       'fresh draft must not be dirty',
@@ -82,7 +80,7 @@ describe('settings-form (AD-04)', () => {
 
   it('09-11: buildSettingsPatch emits flat dotted key auth.lockout_minutes without nesting auth', () => {
     const draft = createSettingsDraft(LOADED_DIFFERENT_FROM_DEFAULT);
-    draft['auth.lockout_minutes'] = '20';
+    draft['auth.lockout_minutes'] = '25';
 
     const result = buildSettingsPatch(LOADED_DIFFERENT_FROM_DEFAULT, draft);
     expectSafe(result.ok, 'auth.lockout_minutes patch must be valid');
@@ -102,7 +100,7 @@ describe('settings-form (AD-04)', () => {
       );
       expectSafeEqual(
         result.patch,
-        { 'auth.lockout_minutes': 20 },
+        { 'auth.lockout_minutes': 25 },
         'patch must contain exact flat auth.lockout_minutes value',
       );
     }
@@ -110,8 +108,8 @@ describe('settings-form (AD-04)', () => {
 
   it('09-11: reverting edited field back to loaded value yields empty patch and clean draft', () => {
     const draft = createSettingsDraft(LOADED_DIFFERENT_FROM_DEFAULT);
+    draft['auth.lockout_minutes'] = '25';
     draft['auth.lockout_minutes'] = '20';
-    draft['auth.lockout_minutes'] = '15';
 
     expectSafe(
       !isSettingsDraftDirty(LOADED_DIFFERENT_FROM_DEFAULT, draft),
@@ -124,73 +122,138 @@ describe('settings-form (AD-04)', () => {
     }
   });
 
-  describe('09-12: boundary matrix (7 keys x 5 boundaries = 35 cases)', () => {
+  it('D2: numerically equal leading-zero inputs (090, " 090 ") are clean while invalid input keeps draft actionable', () => {
+    const draftLeadingZero = createSettingsDraft(LOADED_DIFFERENT_FROM_DEFAULT);
+    draftLeadingZero.bam_don_threshold_seconds = '090';
+    expectSafe(
+      !isSettingsDraftDirty(LOADED_DIFFERENT_FROM_DEFAULT, draftLeadingZero),
+      '090 when loaded value is 90 must not be dirty',
+    );
+
+    const draftPaddedZero = createSettingsDraft(LOADED_DIFFERENT_FROM_DEFAULT);
+    draftPaddedZero.bam_don_threshold_seconds = ' 090 ';
+    expectSafe(
+      !isSettingsDraftDirty(LOADED_DIFFERENT_FROM_DEFAULT, draftPaddedZero),
+      'padded 090 when loaded value is 90 must not be dirty',
+    );
+
+    const draftInvalid = createSettingsDraft(LOADED_DIFFERENT_FROM_DEFAULT);
+    draftInvalid.bam_don_threshold_seconds = '1.5';
+    expectSafe(
+      isSettingsDraftDirty(LOADED_DIFFERENT_FROM_DEFAULT, draftInvalid),
+      'invalid draft must be actionable so submit can show field error',
+    );
+  });
+
+  describe('09-12: boundary matrix through buildSettingsPatch (7 keys x 5 boundaries = 35 cases)', () => {
     const cases: Array<{
       key: NumericSettingKey;
       label: string;
       raw: string;
+      min: number;
+      max: number;
       expectedOk: boolean;
       expectedValue?: number;
       expectedErrorCode?: 'integer' | 'range';
     }> = [];
 
     for (const key of SETTING_NUMERIC_KEYS) {
-      const { min, max } = getSettingBounds(key);
+      const schema = SYSTEM_SETTINGS[key].schema;
+      const min = schema.minValue;
+      const max = schema.maxValue;
+      expectSafe(min !== null && max !== null, 'SYSTEM_SETTINGS schema must define min and max');
       cases.push(
-        { key, label: 'min', raw: String(min), expectedOk: true, expectedValue: min },
-        { key, label: 'max', raw: String(max), expectedOk: true, expectedValue: max },
+        {
+          key,
+          label: 'min',
+          raw: String(min),
+          min: min!,
+          max: max!,
+          expectedOk: true,
+          expectedValue: min!,
+        },
+        {
+          key,
+          label: 'max',
+          raw: String(max),
+          min: min!,
+          max: max!,
+          expectedOk: true,
+          expectedValue: max!,
+        },
         {
           key,
           label: 'min-1',
-          raw: String(min - 1),
+          raw: String(min! - 1),
+          min: min!,
+          max: max!,
           expectedOk: false,
           expectedErrorCode: 'range',
         },
         {
           key,
           label: 'max+1',
-          raw: String(max + 1),
+          raw: String(max! + 1),
+          min: min!,
+          max: max!,
           expectedOk: false,
           expectedErrorCode: 'range',
         },
         {
           key,
           label: 'min+0.5',
-          raw: `${min}.5`,
+          raw: `${min!}.5`,
+          min: min!,
+          max: max!,
           expectedOk: false,
           expectedErrorCode: 'integer',
         },
       );
     }
 
-    it('covers all 35 boundary cases accurately using schema bounds', () => {
+    it('covers all 35 boundary cases via buildSettingsPatch using SYSTEM_SETTINGS schema bounds', () => {
       expectSafe(cases.length === 35, 'boundary matrix must contain exactly 35 cases');
 
       for (const item of cases) {
-        const res = validateSettingField(item.key, item.raw);
-        const { min, max } = getSettingBounds(item.key);
+        const draft = createSettingsDraft(LOADED_DIFFERENT_FROM_DEFAULT);
+        draft[item.key] = item.raw;
+        const res = buildSettingsPatch(LOADED_DIFFERENT_FROM_DEFAULT, draft);
 
         if (item.expectedOk) {
-          expectSafe(res.ok, 'valid boundary must pass validation');
+          expectSafe(res.ok, 'valid boundary must produce ok patch');
           if (res.ok) {
+            expectExactIdSet(
+              Object.keys(res.patch),
+              [item.key],
+              'valid boundary patch must have single key',
+            );
             expectSafeEqual(
-              res.value,
+              res.patch[item.key],
               item.expectedValue,
               'valid boundary must return exact number',
             );
           }
         } else {
-          expectSafe(!res.ok, 'invalid boundary must fail validation');
+          expectSafe(!res.ok, 'invalid boundary must fail buildSettingsPatch');
+          expectSafe(
+            !('patch' in res),
+            'invalid buildSettingsPatch result must not contain patch property',
+          );
           if (!res.ok) {
+            expectExactIdSet(
+              Object.keys(res.errors),
+              [item.key],
+              'error must attach to offending key only',
+            );
             if (item.expectedErrorCode === 'range') {
               expectSafeEqual(
-                res.error,
-                { code: 'range', min, max },
+                res.errors[item.key],
+                { code: 'range', min: item.min, max: item.max },
                 'range error must carry schema min and max',
               );
             } else {
               expectSafeEqual(
-                res.error,
+                res.errors[item.key],
                 { code: 'integer' },
                 'decimal boundary must fail integer check without rounding',
               );
@@ -226,7 +289,7 @@ describe('settings-form (AD-04)', () => {
     }
   });
 
-  it('09-12: buildSettingsPatch reports error on exact offending key and omits patch', () => {
+  it('09-12: buildSettingsPatch reports error on exact offending key and omits patch property', () => {
     const draft = createSettingsDraft(LOADED_DIFFERENT_FROM_DEFAULT);
     draft['auth.max_failed_logins'] = '2';
     draft['auth.session_idle_minutes'] = '1441';
@@ -234,6 +297,7 @@ describe('settings-form (AD-04)', () => {
 
     const result = buildSettingsPatch(LOADED_DIFFERENT_FROM_DEFAULT, draft);
     expectSafe(!result.ok, 'draft with invalid fields must fail');
+    expectSafe(!('patch' in result), 'failed buildSettingsPatch must omit patch property');
     if (!result.ok) {
       expectExactIdSet(
         Object.keys(result.errors),

@@ -51,12 +51,17 @@ export function SettingsPage() {
   const submittingRef = useRef(false);
 
   useEffect(() => {
-    if (!initializedRef.current && settingsQuery.data) {
+    if (
+      !initializedRef.current &&
+      settingsQuery.isFetchedAfterMount &&
+      !settingsQuery.isError &&
+      settingsQuery.data
+    ) {
       initializedRef.current = true;
       setLoaded(settingsQuery.data);
       setDraft(createSettingsDraft(settingsQuery.data));
     }
-  }, [settingsQuery.data]);
+  }, [settingsQuery.data, settingsQuery.isError, settingsQuery.isFetchedAfterMount]);
 
   function translateFieldError(error: SettingFieldError | undefined): string | undefined {
     if (!error) {
@@ -121,16 +126,7 @@ export function SettingsPage() {
     });
   }
 
-  if (settingsQuery.isLoading && !loaded) {
-    return (
-      <Stack gap="md">
-        <Title order={2}>{t('settings:title')}</Title>
-        <LoadingState rows={6} />
-      </Stack>
-    );
-  }
-
-  if (settingsQuery.isError && !loaded) {
+  if (!loaded && settingsQuery.isError) {
     return (
       <Stack gap="md">
         <Title order={2}>{t('settings:title')}</Title>
@@ -140,7 +136,12 @@ export function SettingsPage() {
   }
 
   if (!loaded || !draft) {
-    return null;
+    return (
+      <Stack gap="md">
+        <Title order={2}>{t('settings:title')}</Title>
+        <LoadingState rows={6} />
+      </Stack>
+    );
   }
 
   const isDirty = isSettingsDraftDirty(loaded, draft);
@@ -163,7 +164,13 @@ export function SettingsPage() {
           onChange={(event) => handleFieldChange(key, event.currentTarget.value)}
           inputMode="numeric"
           rightSection={
-            <Text size="xs" c="dimmed" pr="xs" style={{ whiteSpace: 'nowrap' }}>
+            <Text
+              size="xs"
+              c="dimmed"
+              pr="xs"
+              data-setting-unit={SETTING_UNIT_KEYS[key]}
+              style={{ whiteSpace: 'nowrap' }}
+            >
               {unit}
             </Text>
           }

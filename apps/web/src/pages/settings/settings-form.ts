@@ -77,12 +77,11 @@ export function isSettingsDraftDirty(
   loaded: SystemSettingsResponse,
   draft: SettingsDraft,
 ): boolean {
-  for (const key of SETTING_NUMERIC_KEYS) {
-    if (draft[key].trim() !== String(loaded[key].value)) {
-      return true;
-    }
+  const result = buildSettingsPatch(loaded, draft);
+  if (!result.ok) {
+    return true;
   }
-  return false;
+  return Object.keys(result.patch).length > 0;
 }
 
 export function buildSettingsPatch(
