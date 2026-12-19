@@ -1,0 +1,891 @@
+[
+  {
+    "file": "apps/api/test/audit.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "d6557b1e821bce70bebbd5d62b72ac2183c5240526f817839a37dfc3f68d7f8f",
+    "snippet": "expect ( rows ) . toEqual ( [ { entity : … , entity_id : … , field : … , old_value : null , new_value : … , } , ] )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/audit.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "322c7155ac82074df8d521f1e83427ffc82f92b53f45c9754af15dcf55c4de3a",
+    "snippet": "expect ( rows ) . toEqual ( [ { entity : … , entity_id : … , field : … , old_value : … , new_value : … , } , { entity : … , entity_id : … , field : … , old_valu",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/audit.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "3a488534dacc93c47f066bcc93b4eb4a11a202c5f6dd1ce9dc9d1e2e5531778f",
+    "snippet": "expect ( defaultOnly ) . toEqual ( [ { entity : … , entity_id : … , field : … , old_value : … , new_value : … , } , ] )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/audit.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "f639cdf6693ae47809a0ade405fec93d71809c9633f5e0c2d76bb5fdda2db827",
+    "snippet": "expect ( rows ) . toEqual ( [ { entity : … , entity_id : … , field : … , old_value : … , new_value : null , } , ] )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/audit.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "7e1e369cc706ecf68d5213c3d1749365039da1987125d40d21bd0c6ef594bd24",
+    "snippet": "expect ( rows ) . toEqual ( [ { entity : … , entity_id : … , field : … , old_value : … , new_value : … , } , { entity : … , entity_id : … , field : … , old_valu",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/audit.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "24da1eac243bca21a538c62e2e921594f4c49a29f1b2df3d18aed0375557be6f",
+    "snippet": "expect ( rows [ 0 ] ) . toMatchObject ( { entity : … , entity_id : … , field : … , old_value : … , new_value : … , } )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/audit.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "301d41ecae65368a67ba5eb3e3d2e82c34e6449c4e820050524b36c94b12a728",
+    "snippet": "expect ( rows [ 0 ] ) . toMatchObject ( { entity : … , entity_id : … , field : … , old_value : null , new_value : … , user_id : 1 , source : … , } )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/audit.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "f33ee0ee2db9006ba50ded6aef7d9b47a3356abb4e7764881551ee4e24a7f06f",
+    "snippet": "expect ( rows [ 1 ] ) . toMatchObject ( { entity : … , entity_id : … , field : … , old_value : … , new_value : … , } )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/excel/excel-import.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "995291d4cfcab8b98a7edce5d1aec38d6e543708a2f2bd2e10c7d2ad31626c6c",
+    "snippet": "expect ( rows [ 0 ] ) . toEqual ( { row : 3 , cells : { serial_no : … , bios_password : … } , errors : [ ] , } )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/excel/excel-import.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "0bf494ffbc13121af1427aa9a1b65a56e36d0d60514e43d2157bad5e189aa4a9",
+    "snippet": "expect ( rows [ 1 ] ) . toEqual ( { row : 5 , cells : { serial_no : … , bios_password : … } , errors : [ ] , } )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/admin-lock-timeout.e2e.test.ts",
+    "rule": "fixed-wait",
+    "hash": "767d1042f0e64c38bc5ca41e5ea7d19ad5aecf62917b7b71de6bb86b5aa2a933",
+    "snippet": "setTimeout ( resolve , 5 )",
+    "count": 2
+  },
+  {
+    "file": "apps/api/test/m1/audit.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "79ed93f6dfd2e72ec97d1aa41682cc29d2cb054c9ba74308d2b2ab6d83ddaa77",
+    "snippet": "expect ( controller . list ( validQuery , { headers : { } , authSession : { sessionId : … , userId : adminUser . id , csrfToken : … , mustChangePassword : false",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/catalog.e2e.test.ts",
+    "rule": "fixed-wait",
+    "hash": "7b4179f5299ee82dd3580e482185369613e49eee29497c1df80e21451f8c2ac7",
+    "snippet": "setTimeout ( ( ) => reject ( new Error ( … ) ) , 10_000 , )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/catalog.e2e.test.ts",
+    "rule": "fixed-wait",
+    "hash": "41feecf4af4fadbee2fd0d55aea069a4bb081ed94c6321eda2bc718cf5e2bd7a",
+    "snippet": "setTimeout ( resolve , 15 )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/me.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "fb0ace009589f2eb6c3678f1705188a5418f117b4e32b0bf5fca82d2cb7f91ef",
+    "snippet": "expect ( putRes . body ) . toEqual ( { id : user . id , username : … , full_name : … , email : … , phone : … , locale : … , must_change_password : false , roles",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/me.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "e66184b7b80580030641d54ea8c6cae986bb2213b05d70320fe1a1b17267c511",
+    "snippet": "expect ( profileAudits [ 0 ] ) . toMatchObject ( { entity : … , entity_id : String ( user . id ) , field : … , old_value : … , new_value : … , user_id : user . ",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/me.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "e293543e6fdca74c0a120a09562b309029ec21cfa39080afdafb8fa3d11016ac",
+    "snippet": "expect ( colAudits [ 1 ] ?. old_value ) . toBe ( colAudits [ 0 ] ?. new_value )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/me.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "b3b020887c9f281b145f1f1e78eef1c904f4b07b32c49ca52b18be26d63c7fe5",
+    "snippet": "expect ( colAudits [ 1 ] ?. new_value ) . not . toBe ( colAudits [ 0 ] ?. new_value )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/me.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "5a9f7e627d71b7ea6b70c890dda3147de0e415d4128cc5e27ce5a36eb8f81536",
+    "snippet": "expect ( new Set ( [ colAudits [ 0 ] ?. new_value , colAudits [ 1 ] ?. new_value ] ) ) . toEqual ( new Set ( [ JSON . stringify ( [ … , … ] ) , JSON . stringify",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/me.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "2d93cce3e00bb4d2c674ee2b4ea11daadf335049e77542cf73b5e18c3b345450",
+    "snippet": "expect ( JSON . stringify ( prefRow ! . columns_json ) ) . toBe ( colAudits [ 1 ] ?. new_value )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/me.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "865dd0497ff6705afd8bee23e54d165645ddf07a21dfc51659e3ab358cb367cc",
+    "snippet": "expect ( filterAudits [ 1 ] ?. old_value ) . toBe ( filterAudits [ 0 ] ?. new_value )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/me.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "0fea9489da4649e275b08b25a8d82c2bfc26474156edf85ca05a1b6976cb3337",
+    "snippet": "expect ( filterAudits [ 1 ] ?. new_value ) . not . toBe ( filterAudits [ 0 ] ?. new_value )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/me.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "900a466039f710615b7b4e5baf280681b3fb8153ea86344270125262aa7b0b4b",
+    "snippet": "expect ( new Set ( [ filterAudits [ 0 ] ?. new_value , filterAudits [ 1 ] ?. new_value ] ) ) . toEqual ( new Set ( [ JSON . stringify ( { status : … } ) , JSON ",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/me.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "23dba72eb44e36a5858dc028136ac9ac85317839cbb9b006de0591e82457bfd2",
+    "snippet": "expect ( JSON . stringify ( prefRow ! . filters_json ) ) . toBe ( filterAudits [ 1 ] ?. new_value )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/password.test.ts",
+    "rule": "fixed-wait",
+    "hash": "79a184f92a4e3c67e60a654f63bee4e42b650c74a164cb4a9da6aa4670608792",
+    "snippet": "setTimeout ( resolve , 0 )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/roles.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "3b615cd4a72d85bfa25fd79168de955a64a184a6d4c15239724a398fd728628c",
+    "snippet": "expect ( JSON . parse ( addPermAudit . old_value ! ) ) . toEqual ( expectedCoordBasePerms )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/roles.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "1e6a10191b79637688b9114dd72561aad8654ec69794345282b84e7ec89d8e1c",
+    "snippet": "expect ( JSON . parse ( addPermAudit . new_value ! ) ) . toEqual ( expectedCoordWithSlaPerms )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/roles.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "c0247ea5a0ba32a26b111071c6d279ca628beb02d4b3a1d7295d4c435d86c49e",
+    "snippet": "expect ( JSON . parse ( removePermAudit . old_value ! ) ) . toEqual ( expectedCoordWithSlaPerms )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/roles.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "318b49dbfc48dbe984a620d2c8cd6cb4b7d985c1a88275507c346591291720f7",
+    "snippet": "expect ( JSON . parse ( removePermAudit . new_value ! ) ) . toEqual ( expectedCoordBasePerms )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/settings.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "fd18d2bd0a07e4b8d81bce520911ca68def88202b102fec777e1c58e15f62a61",
+    "snippet": "expect ( audits [ 0 ] ) . toMatchObject ( { entity : … , entity_id : … , field : … , old_value : null , new_value : … , user_id : 42 , source : … , } )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/settings.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "626ab6ddf0f60585c9773cf0760569bb676185440a8df1f55003412891bf247f",
+    "snippet": "expect ( audits [ 1 ] ) . toMatchObject ( { entity : … , entity_id : … , field : … , old_value : null , new_value : … , user_id : 42 , source : … , } )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/settings.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "50bf3310f34a4e2f254d7ddaed882ccda94ce9b8a0895074849996a46f933287",
+    "snippet": "expect ( audits [ 2 ] ) . toMatchObject ( { entity : … , entity_id : … , field : … , old_value : … , new_value : … , user_id : 42 , source : … , } )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/settings.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "fd5108d3430ba84e9bc36ac45a669a233600c789352e358374bc3b9c5ed65679",
+    "snippet": "expect ( idleAudits [ 1 ] ?. old_value ) . toBe ( idleAudits [ 0 ] ?. new_value )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/settings.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "fea0cc1c5e74e9aabe527f3abda943b539a92c9c6a9f75012b179e37dbece2de",
+    "snippet": "expect ( idleAudits [ 1 ] ?. new_value ) . not . toBe ( idleAudits [ 0 ] ?. new_value )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/settings.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "ae75da09cb73fb7809ddf57099ef86dd286b845a97c9034be4f44c47818d8d8c",
+    "snippet": "expect ( new Set ( [ idleAudits [ 0 ] ?. new_value , idleAudits [ 1 ] ?. new_value ] ) ) . toEqual ( new Set ( [ … , … ] ) , )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/settings.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "9563bebc1723897a9f77c17b2bc8c4d5ab36c980249db5eb789e50c1a7b31e78",
+    "snippet": "expect ( String ( finalIdle ) ) . toBe ( idleAudits [ 1 ] ?. new_value )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/settings.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "dbdc1fa87583c9f967f512211aff59bda2c34e3ec48b2f09aec48d7c0e342701",
+    "snippet": "expect ( absAudits [ 1 ] ?. old_value ) . toBe ( absAudits [ 0 ] ?. new_value )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/settings.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "b1bd94ce07e5400c7e27053e8cf89fce7aa83d0847e70f8bc9c1d29441d95db7",
+    "snippet": "expect ( absAudits [ 1 ] ?. new_value ) . not . toBe ( absAudits [ 0 ] ?. new_value )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/settings.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "18dbf70a5f0627160679e58fb5d8ec9f310f061fe65222e018ed9c3bd08f1578",
+    "snippet": "expect ( new Set ( [ absAudits [ 0 ] ?. new_value , absAudits [ 1 ] ?. new_value ] ) ) . toEqual ( new Set ( [ … , … ] ) , )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/settings.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "f879a04f455633b7373fb9cfa770d3dac8fe18078416213d000098e214dbcc3b",
+    "snippet": "expect ( String ( finalAbs ) ) . toBe ( absAudits [ 1 ] ?. new_value )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m1/users.e2e.test.ts",
+    "rule": "fixed-wait",
+    "hash": "41feecf4af4fadbee2fd0d55aea069a4bb081ed94c6321eda2bc718cf5e2bd7a",
+    "snippet": "setTimeout ( resolve , 15 )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m2/contacts.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "9214fbdeb81e54a488b0800d74b5ca9ef3d9d0ec4111208e1963185649997aed",
+    "snippet": "expect ( updateRow ?. old_value ) . toBe ( … )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m2/contacts.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "79cab08974a396c2aa5ee2a0b8d8efd46eac6d77f63879f96baed5de3d8f4c89",
+    "snippet": "expect ( updateRow ?. new_value ) . toBe ( … )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m2/contacts.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "b1e3173ffbefa4991b346c1f1a2a6be4fe65dd792499f5ca069dd94f42967a6d",
+    "snippet": "expect ( createRow ?. new_value ) . toBe ( … )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m2/contacts.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "a0b05e562f4abaa71e0bf8b672ae1ef20a0a7d4c1877db93cbde5e5929164f42",
+    "snippet": "expect ( auditOnlyContactItems . find ( ( i ) => i . field === … ) ?. new_value ) . toBe ( … )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m2/contacts.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "67bfc80f0469fc8c608a094bf1ca1eefd408d8b31f1f6fc13fa6a877a2d55ef6",
+    "snippet": "expect ( auditOnlyCustItems . find ( ( i ) => i . field === … ) ?. new_value ) . toBe ( … )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m2/contacts.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "26e34a7b7957a00710928ab073ab5936f19f98ea6f92facf5c23af98d4899b4c",
+    "snippet": "expect ( auditOnlyCustItems . find ( ( i ) => i . field === … ) ?. new_value ) . toBe ( … )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m2/contacts.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "a812ced116a1ba469070fcbf881dc8c7d9c2f35f8682b26adc6345bc220a8a95",
+    "snippet": "expect ( updateRow ?. old_value ) . toBe ( oldVal )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m2/contacts.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "e248358f63b35b9b48af11e3c3dcb10183807111e6cc2f8c7163dae8b712ba45",
+    "snippet": "expect ( updateRow ?. new_value ) . toBe ( newVal )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m2/contacts.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "9a7ec6125869e7f340240f32e7f8596fab4ab5fa7f12e767b5458985d5ae0c4e",
+    "snippet": "expect ( custItems . find ( ( i ) => i . field === … ) ?. new_value ) . toBe ( … )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m2/customer-config.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "939fc0d32a1e480ac004ab597c2487cc268eb9aaead51f4e7a0e98aa69505468",
+    "snippet": "expect ( coordUpdateRow ?. old_value ) . toBe ( … )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m2/customer-config.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "7f57ce009434f4297ae6aa23b3205c9cef2f5eaf72ee6a4d31b5be884b1049b7",
+    "snippet": "expect ( coordUpdateRow ?. new_value ) . toBe ( … )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m2/customer-config.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "0c8a5ad04715f393713d8a2fd21e9a7bb582c1100dbef4522d95f00f4acb0e21",
+    "snippet": "expect ( adminUpdateRow ?. old_value ) . toContain ( … )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m2/customer-config.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "59d4c682eee6033ab5f653fbe6cf4b46aed9b2a91ec52764f753fa39a79e2ab6",
+    "snippet": "expect ( adminUpdateRow ?. new_value ) . toContain ( … )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m2/customers.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "d54abe683bb55e8db50254c9c2fe70e70d476ea4beb92751bd31295e4b254fcc",
+    "snippet": "expect ( await getAuditAfter ( auditBeforeA ) ) . toEqual ( [ { entity : … , entity_id : String ( branchA . id ) , field : … , old_value : null , new_value : St",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m2/customers.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "5c77d87d0f395951b1467444d07bf850da7dce7af9096d1391d3ff2dd8e155d7",
+    "snippet": "expect ( await getAuditAfter ( auditBeforeClearA ) ) . toEqual ( [ { entity : … , entity_id : String ( branchA . id ) , field : … , old_value : … , new_value : ",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/equipment-scope.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "285a4d82abd6b58119b6d4791fdca59e0f834b1881324353ffc3502d22463cbc",
+    "snippet": "expect ( contactAudits [ 0 ] ) . toMatchObject ( { entity : … , entity_id : String ( eqHn1Id ) , field : … , old_value : null , new_value : String ( contactId )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/equipment.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "688c735cdd1e883f6c29b3c001ec165b08a68298a384e9d08824a43c757e30d7",
+    "snippet": "expect ( normalizeAuditRows ( addedAfterPut ) ) . toEqual ( normalizeAuditRows ( [ { entity : … , entity_id : String ( id ) , field : … , old_value : String ( b",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/equipment.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "a0abc61ddb5282f921204cfd247a6ee74f93dc1f98a7166bd52ba1ecd719712c",
+    "snippet": "expect ( normalizeAuditRows ( attachAuditRows ) ) . toEqual ( normalizeAuditRows ( [ { entity : … , entity_id : String ( eqVtm1 . id ) , field : … , old_value :",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/equipment.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "3939fc6ede4c68c8951c2b978118c7ae5527b20923c9d73328841eb6c35ed8df",
+    "snippet": "expect ( normalizeAuditRows ( detachAuditRows ) ) . toEqual ( [ { entity : … , entity_id : String ( eqVtm1 . id ) , field : … , old_value : String ( contactA1Id",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/equipment.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "b6266504814e54e8d9c7e56fe91afa96918ff0b4bd19098cb61ecccc8f81ea9a",
+    "snippet": "expect ( contactLogs ) . toEqual ( normalizeAuditRows ( [ { entity : … , entity_id : String ( eqVtm1 . id ) , field : … , old_value : null , new_value : String ",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/equipment.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "77fd2596c2ef30df8d31a34f095b871b328b64b4d58dc9962fd6aeb6c26ab7ac",
+    "snippet": "expect ( normalizeAuditRows ( await getAuditRowsAfter ( testApp . db , maxBeforeLink ) ) ) . toEqual ( [ { entity : … , entity_id : String ( id ) , field : … , ",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/equipment.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "c92aa079984335ad33b2690d2f5f4b1282f5f72f92387837f62ef5af1da191ba",
+    "snippet": "expect ( normalizeAuditRows ( await getAuditRowsAfter ( testApp . db , maxBeforeSameCust ) ) ) . toEqual ( [ { entity : … , entity_id : String ( id ) , field : ",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/equipment.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "6af719a76e1d28ba9deb4b52ae5f643aaeb66d3769b81064d963faf90d8550b0",
+    "snippet": "expect ( normalizeAuditRows ( await getAuditRowsAfter ( testApp . db , maxBeforeUnlink ) ) ) . toEqual ( [ { entity : … , entity_id : String ( id ) , field : … ",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/equipment.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "fd941114d9c58729b022948b6cf07aea505ac3ffc34a9fae3309699bbf633103",
+    "snippet": "expect ( normalizeAuditRows ( await getAuditRowsAfter ( testApp . db , maxBeforeAllowed ) ) ) . toEqual ( [ { entity : … , entity_id : String ( id ) , field : …",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/import-contacts.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "b1f1338a64c6d41af678374f44dc4bfa5e785b25e59b311d1d62a337bc311f49",
+    "snippet": "expect ( auditReal ) . toEqual ( [ { entity : … , entity_id : String ( c2 . id ) , field : … , old_value : null , new_value : String ( cust ! . id ) , } , { ent",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/import-contacts.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "49a4ccca88189cb96e7c217453770792043af62843309f109ab7ffdd1ff4c795",
+    "snippet": "expect ( await getAuditAfter ( testApp , auditBeforeZeros ) ) . toEqual ( [ { entity : … , entity_id : String ( cZ1 ! . id ) , field : … , old_value : null , ne",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/import-contacts.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "737007c1a1375fd8b4cb70542bbe067b746b94421671ad97a78bf9262f285da7",
+    "snippet": "expect ( await getAuditAfter ( testApp , auditBeforeLimit ) ) . toEqual ( [ { entity : … , entity_id : String ( created200 ! . id ) , field : … , old_value : nu",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "23520e60acaed2c4e2145576d6c61fcc89076294f699184e0679bedf5e9cc215",
+    "snippet": "expect ( await getAuditAfter ( f . testApp , auditBeforeLongLbl ) ) . toEqual ( [ { entity : … , entity_id : String ( longEq ! . id ) , field : … , old_value : ",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "15e0657ff97746a8be50ea6c226d1339549d14f872c8da75cd7a4e453df8c162",
+    "snippet": "expect ( await getAuditAfter ( f . testApp , auditBeforeOmit ) ) . toEqual ( [ { entity : … , entity_id : String ( mPerm1 ! . id ) , field : … , old_value : nul",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "08309557af6892b457180c7d9eafc2cc01688e9cec989dbb0b88354d28e91d6d",
+    "snippet": "expect ( await getAuditAfter ( f . testApp , auditBeforeNewBr ) ) . toEqual ( [ { entity : … , entity_id : String ( cnMoi ! . id ) , field : … , old_value : nul",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "b898a489b860f8d89a28b357d51b0574a2e9548a7225be655d5635b8ea785d2d",
+    "snippet": "expect ( await getAuditAfter ( f . testApp , auditBeforeCreate ) ) . toEqual ( [ { entity : … , entity_id : String ( m1 ! . id ) , field : … , old_value : null ",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "737b412f35a959626c1dae049c3c117cbdbed8b082558d4dc8fc5d0466d0e886",
+    "snippet": "expect ( await getAuditAfter ( f . testApp , auditBeforeUpdate ) ) . toEqual ( [ { entity : … , entity_id : String ( m1 ! . id ) , field : … , old_value : … , n",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "0df6f01328c2b33a44d28857188cb9a3e10e93cce009cf83f82f420bb52f7a1c",
+    "snippet": "expect ( await getAuditAfter ( f . testApp , auditBeforeHs1 ) ) . toEqual ( [ { entity : … , entity_id : String ( mHs1 ! . id ) , field : … , old_value : null ,",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "198fda8b0fd858a7da7bc2878b3048b9d5c64f87d859148fed75df180a7ea767",
+    "snippet": "expect ( auditAfterOn ) . toEqual ( [ { entity : … , entity_id : String ( createdCnA ! . id ) , field : … , old_value : null , new_value : String ( f . custAId ",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "503848915c2b4765d0597abc1676abe14d0e8ea77b1390cb1a20e82357ab5691",
+    "snippet": "expect ( await getAuditAfter ( f . testApp , auditBeforeTwoCust ) ) . toEqual ( [ { entity : … , entity_id : String ( branchA ! . id ) , field : … , old_value :",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "5b03b5fc9fb0b5d25f94b33d34df73b4b373d30afea807cc68ed937fcd419d85",
+    "snippet": "expect ( await getAuditAfter ( f . testApp , auditBeforeBt ) ) . toEqual ( [ { entity : … , entity_id : String ( createdBt ! . id ) , field : … , old_value : nu",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "567b68eec0ceeae1f497950dac33679850a502635722d28eb37b81379596ccf7",
+    "snippet": "expect ( await getAuditAfter ( f . testApp , auditBeforeBtOk ) ) . toEqual ( [ . . . [ { br : b1 ! , name : … , type : … } , { br : b2 ! , name : … , type : … }",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "dd3f33be5983d72fed57fb78709b958fa2c8226d718f81e8098d855fc2041dae",
+    "snippet": "expect ( await getAuditAfter ( f1 . testApp , auditBeforeReal1 ) ) . toEqual ( [ { entity : … , entity_id : String ( br1 ! . id ) , field : … , old_value : null",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "b0460126ef93e3810fe828f302a6a4931a48605cf847ae32c67b6271b2bac163",
+    "snippet": "expect ( await getAuditAfter ( f2 . testApp , auditBeforeSwapped ) ) . toEqual ( [ { entity : … , entity_id : String ( br2 ! . id ) , field : … , old_value : nu",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "d88ee85ac43e7af325a0c51da546e3082bc828675f701eb5c4d339ef04c748ce",
+    "snippet": "expect ( await getAuditAfter ( f . testApp , auditBeforeVoReal ) ) . toEqual ( [ { entity : … , entity_id : String ( cnA ! . id ) , field : … , old_value : null",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "dfb07f989c66421469f2544cd292312201d8e893fc1774870bb61dd5928cfe58",
+    "snippet": "expect ( await getAuditAfter ( f . testApp , auditBeforeAonOk ) ) . toEqual ( [ { entity : … , entity_id : String ( cnC ! . id ) , field : … , old_value : null ",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/import-equipment.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "9a1e81b64d68d43034549c513d1ef75931db9eeba70eeadb9ef3a342ef66c517",
+    "snippet": "expect ( await getAuditAfter ( f . testApp , auditBeforeCat ) ) . toEqual ( [ { entity : … , entity_id : String ( cnCat ! . id ) , field : … , old_value : null ",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/import-modules.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "a12efb6034c4261745482ddd9f674f4d7715d53fd3e250fb3f9dd2ff1e5d4024",
+    "snippet": "expect ( ( await getAuditAfter ( testApp , auditBeforeOk ) ) . map ( ( a ) => ( { entity : a . entity , entity_id : a . entity_id , field : a . field , old_valu",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/import-modules.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "f200221a6b107b392eb16fd7a975006fee50bb74eb77dfad73bd38a4e6252ee5",
+    "snippet": "expect ( ( await getAuditAfter ( testApp , auditBeforeLong ) ) . map ( ( a ) => ( { entity : a . entity , entity_id : a . entity_id , field : a . field , old_va",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/import-modules.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "0dabb6ee5cf21ace53c9a537a7831f316a9436e4a59698ed22585effae8ae269",
+    "snippet": "expect ( audit1 . map ( ( a ) => ( { entity : a . entity , entity_id : a . entity_id , field : a . field , old_value : a . old_value !== null ? ( JSON . parse (",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/import-modules.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "ae5c301c6b9b4a6e186e649bf732b3a797e89a7017e058546dad24b23cf81eb8",
+    "snippet": "expect ( audit2 . map ( ( a ) => ( { entity : a . entity , entity_id : a . entity_id , field : a . field , old_value : a . old_value !== null ? ( JSON . parse (",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/import-modules.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "d49ff4be2889ca512b08c24f290a8d9e20abf30e750d36efc076e69422a30f49",
+    "snippet": "expect ( ( await getAuditAfter ( testApp , auditBefore51Real ) ) . map ( ( a ) => ( { entity : a . entity , entity_id : a . entity_id , field : a . field , old_",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/import-modules.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "8e10c7affe93e9474c60d2be36b56a11e2fa9d8b324bccb3c2fdbbfeeef07155",
+    "snippet": "expect ( ( await getAuditAfter ( testApp , auditBeforeVo ) ) . map ( ( a ) => ( { entity : a . entity , entity_id : a . entity_id , field : a . field , old_valu",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/import-modules.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "1101bf9db0ca18cdb4584927bba520f7061b188b79c188dbf49b1f57e9ea1ffe",
+    "snippet": "expect ( audit4k ) . toEqual ( expected4kCodes . map ( ( code ) => ( { entity : … , entity_id : String ( eqBig ! . id ) , field : … , old_value : null , new_val",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m3/writer-verification.e2e.test.ts",
+    "rule": "fixed-wait",
+    "hash": "73843b49167814fba313c60fa6c25e938fd3ac220a0b6f7dd0b0f635c0c84078",
+    "snippet": "setTimeout ( resolve , 6000 )",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m4/calendars.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "7e832aeb8ce6bb4a1b38b18b7af7b0450ebfcc149df72e25ba7e4ebf1eff8486",
+    "snippet": "expect ( v1Audit ) . toEqual ( [ { entity : … , entity_id : String ( v1 . id ) , field : … , old_value : null , new_value : String ( customerAId ) , user_id : a",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m4/calendars.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "009988f89a3d687aedd95810705572c4ff6bab8ae600802dadb773a5d90416bb",
+    "snippet": "expect ( v2Audit ) . toEqual ( [ { entity : … , entity_id : String ( v2 . id ) , field : … , old_value : pastEffective , new_value : … , user_id : adminUser . i",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m4/calendars.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "f75f0709cf875f453b3815d0de514049042626442cad3f4b92e2c0aa85767b37",
+    "snippet": "expect ( v6Audit ) . toEqual ( [ { entity : … , entity_id : String ( v6 . id ) , field : … , old_value : v5 . effective_from , new_value : newEff , user_id : ad",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m4/calendars.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "1b96856060aa2ecd6dea7f110cb9e8e5e71235b5116b2404f8e9262cd88afa39",
+    "snippet": "expect ( v7Audit ) . toEqual ( [ { entity : … , entity_id : String ( v7 . id ) , field : … , old_value : newEff , new_value : newHolEff , user_id : adminUser . ",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m4/sla-config.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "30eade3a80e8814d68abe184967d8d50dbe62df5cfb772217bb2bf256d98fe6c",
+    "snippet": "expect ( v1AuditRows ) . toEqual ( [ { entity : … , entity_id : String ( customerId ) , field : … , old_value : null , new_value : … , user_id : adminUser . id ",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m4/sla-config.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "64a52d2b862fd1d676f52e8c8f30a337157fafa0c93570444908c69402f5f55f",
+    "snippet": "expect ( v2AuditRows ) . toEqual ( [ { entity : … , entity_id : String ( customerId ) , field : … , old_value : … , new_value : … , user_id : adminUser . id , s",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m4/sla-levels.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "2bf17f64a66ae396a6fcfe318cb28aa4668c2952eb96911c524a764af7165054",
+    "snippet": "expect ( v2AuditRows ) . toEqual ( [ { entity : … , entity_id : v2CommitmentId , field : … , old_value : … , new_value : … , user_id : adminUser . id , source :",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m4/sla-levels.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "a91a2f437bac36605c0843e18c46e1e8c23474c37a67a2c221e5b2220d267602",
+    "snippet": "expect ( createEAudit ) . toEqual ( [ { entity : … , entity_id : String ( levelE . id ) , field : … , old_value : null , new_value : … , user_id : adminUser . i",
+    "count": 1
+  },
+  {
+    "file": "apps/api/test/m4/sla-levels.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "e99c62fb548c22701ce3d4428b52485091cac0c6453ce860874a4e0789085567",
+    "snippet": "expect ( updateEAudit ) . toEqual ( [ { entity : … , entity_id : String ( levelE . id ) , field : … , old_value : … , new_value : … , user_id : adminUser . id ,",
+    "count": 1
+  },
+  {
+    "file": "apps/web/e2e/ktv.spec.ts",
+    "rule": "fixed-wait",
+    "hash": "be8bea71a4b050e29e2655000b1aeacde3712221c646c51ec5ee58281f867cd0",
+    "snippet": "setTimeout ( r , 250 )",
+    "count": 1
+  },
+  {
+    "file": "apps/web/e2e/login.spec.ts",
+    "rule": "password-fill",
+    "hash": "ace470eb3b8b15423d07804e6186c155a02fcbedf28660e5a45f9db2c27da833",
+    "snippet": "getByLabel ( … , { exact : true } ) . fill ( … )",
+    "count": 1
+  },
+  {
+    "file": "apps/web/e2e/ngon-ngu-mau.spec.ts",
+    "rule": "password-fill",
+    "hash": "a7540874b152f66d7b51071f981c452d2304c54774723fa6eba7185a10f9e2d5",
+    "snippet": "getByLabel ( … , { exact : true } ) . fill ( … )",
+    "count": 1
+  },
+  {
+    "file": "apps/web/e2e/real/fixture.ts",
+    "rule": "fixed-wait",
+    "hash": "c2c24c9db855b8e7c64497c192b7ccfd94a419029b31b473d6113b713df9660c",
+    "snippet": "setTimeout ( resolve , 5_000 )",
+    "count": 1
+  },
+  {
+    "file": "apps/web/e2e/real/fixture.ts",
+    "rule": "fixed-wait",
+    "hash": "f229ce33b9ed31de1506d79d6af0db882777cc1640a7e267cb11629a1a2d847f",
+    "snippet": "setTimeout ( resolve , 100 )",
+    "count": 1
+  },
+  {
+    "file": "apps/web/src/i18n/api-error.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "240e3d4b3c95c654bafd4e90cb446493db6a86138bae72c1d38789aeae3f7f63",
+    "snippet": "expect ( translatedUnknown ) . not . toContain ( secret )",
+    "count": 1
+  },
+  {
+    "file": "apps/web/src/i18n/api-error.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "fb29e39b38f2246f32a39525d8eece0108dc42d03206b635f74a67d415a03e0b",
+    "snippet": "expect ( translatedNet ) . not . toContain ( secret )",
+    "count": 1
+  },
+  {
+    "file": "apps/web/src/i18n/resources.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "da3ec2227286f90c366c4a053d786f8196ca3d2469271f0de0ef49563b448fb1",
+    "snippet": "expect ( raw , … ) . not . toContain ( token )",
+    "count": 1
+  },
+  {
+    "file": "apps/web/src/mock/db/store.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "1df17f441c370040bd946183f432c06836bd2d952a41b8a8d3d688ef99e74188",
+    "snippet": "expect ( reloaded . session ?. csrf_token ) . toBe ( … )",
+    "count": 1
+  },
+  {
+    "file": "apps/web/src/mock/db/store.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "16ec809d3306c50a813806b2a71e1c09e7de2e4819389906bced6575dcd201d5",
+    "snippet": "expect ( loaded . session ) . toEqual ( { user_id : 2 , csrf_token : … } )",
+    "count": 1
+  },
+  {
+    "file": "apps/web/src/mock/db/store.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "bcb91c75e7c6ba6d503fa0b90231e52d660793a607460dfd8d6a3c3cd24f150d",
+    "snippet": "expect ( after . session ) . toEqual ( { user_id : 2 , csrf_token : … } )",
+    "count": 1
+  },
+  {
+    "file": "apps/web/src/mock/handlers/signs.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "2ebea97e24a2bb1d1d786d65f12b1dc579aa3247075ac66d1c1ef438245ebcfe",
+    "snippet": "expect ( submitNewLogs ) . toEqual ( expect . arrayContaining ( [ expect . objectContaining ( { field : … , old_value : … , new_value : … , } ) , expect . objec",
+    "count": 1
+  },
+  {
+    "file": "apps/web/src/mock/handlers/signs.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "a7b04b84b75b5ad716f0ad3b1d7345a4dad7fff6b721695adf42ddf0ea9ddb0f",
+    "snippet": "expect ( newBankLogs . map ( ( { field , old_value , new_value } ) => ( { field , old_value , new_value } ) ) , ) . toEqual ( [ { field : … , old_value : null ,",
+    "count": 1
+  },
+  {
+    "file": "apps/web/src/pages/AccountPage.test.tsx",
+    "rule": "fixed-wait",
+    "hash": "4eeb611f3480d39d094dff1d550e0459009043b8c14d6784f5b347237cc447c8",
+    "snippet": "setTimeout ( r , 30 )",
+    "count": 1
+  },
+  {
+    "file": "apps/web/src/session/SessionProvider.test.tsx",
+    "rule": "fixed-wait",
+    "hash": "4eeb611f3480d39d094dff1d550e0459009043b8c14d6784f5b347237cc447c8",
+    "snippet": "setTimeout ( r , 30 )",
+    "count": 4
+  },
+  {
+    "file": "apps/web/src/session/SessionProvider.test.tsx",
+    "rule": "sensitive-expect",
+    "hash": "de61e8431f1fbec7f4aa61877745af1093316f0fcb32d4fc9bfdb20b438fd7b5",
+    "snippet": "expect ( ktvUser . csrf_token ) . not . toBe ( oldToken )",
+    "count": 1
+  },
+  {
+    "file": "apps/web/src/session/SessionProvider.test.tsx",
+    "rule": "fixed-wait",
+    "hash": "2dba69674e8de6de79e7316ff4d76fca3557b49abb3450ccfa7d80b1df6ed3c3",
+    "snippet": "setTimeout ( r , 20 )",
+    "count": 4
+  },
+  {
+    "file": "apps/web/test/build-no-mock.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "56e75c81d9992dc69f55253415a3da85afbbca7b02a17b4d5c23cd36c83fb1cf",
+    "snippet": "expect ( hits ) . toEqual ( expect . arrayContaining ( [ { file : … , token : … } , { file : … , token : … } , { file : … , token : … } , ] ) , )",
+    "count": 1
+  },
+  {
+    "file": "packages/api-client/test/audit.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "808ccbce291ed8bacf9dee5f947996659dedf40e7bc303b52d3c86440e2989e5",
+    "snippet": "expect ( res . items [ 0 ] ?. old_value ) . toBe ( … )",
+    "count": 1
+  },
+  {
+    "file": "packages/api-client/test/auth.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "f2a2a9bd8c128d52d7caf45a93353695b3b9a79275916550edb1463bd38575d7",
+    "snippet": "expect ( login ( http , { username : … , password : … } ) , ) . rejects . toMatchObject ( { status : 401 , code : … , } )",
+    "count": 1
+  },
+  {
+    "file": "packages/api-client/test/auth.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "e9694ceaaf56c3105be3ea8f1c41eb96449661e9796d86fbec4d88260eb220c8",
+    "snippet": "expect ( changePassword ( http , { current_password : … , new_password : … } ) , ) . rejects . toMatchObject ( { status : 422 , code : … } )",
+    "count": 1
+  },
+  {
+    "file": "packages/api-client/test/auth.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "5404df5670a6f6369a80745dd4afa80ed28b6faec770644e69d67b1b7e11792e",
+    "snippet": "expect ( changePassword ( http , { current_password : … , new_password : … } ) , ) . rejects . toMatchObject ( { status : 422 , code : … , details : { reason : ",
+    "count": 1
+  },
+  {
+    "file": "packages/api-client/test/auth.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "0b441815faf6ca893a9b051445c672ced3ad48196a09b0c8543830cc5074e24e",
+    "snippet": "expect ( changePassword ( http , { current_password : … , new_password : … } ) , ) . rejects . toMatchObject ( { status : 422 , code : … } )",
+    "count": 1
+  },
+  {
+    "file": "packages/shared/test/auth-settings.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "ab36f09d17c067f738935fe6d384381264db890ba7502a520baa391f448e1587",
+    "snippet": "expect ( loginSchema . parse ( { username : … , password : … } ) ) . toEqual ( { username : … , password : … , } )",
+    "count": 1
+  },
+  {
+    "file": "packages/shared/test/auth-settings.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "8b5e4985dc9eefb000733865c051ec28404595edb87890eb0e400b792900e0f4",
+    "snippet": "expect ( changePasswordSchema . parse ( { current_password : … , new_password : … } ) ) . toEqual ( { current_password : … , new_password : … , } )",
+    "count": 1
+  },
+  {
+    "file": "packages/shared/test/auth-settings.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "0d4d3630abc8e66c3ea76fc00ed6d11aadf865002f4f2ddfcb872ea144f7acf7",
+    "snippet": "expect ( changePasswordSchema . parse ( { current_password : … , new_password : … . repeat ( 129 ) } ) , ) . toEqual ( { current_password : … , new_password : …",
+    "count": 1
+  },
+  {
+    "file": "packages/ticket-rules/test/signatures.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "210395eb6d154c1e33a667223777fe3f80ef873490193338a0bc3892faf03c77",
+    "snippet": "expect ( input ) . toEqual ( snapshot )",
+    "count": 3
+  }
+]

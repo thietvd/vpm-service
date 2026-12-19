@@ -332,3 +332,120 @@ export async function expectTouchTarget(locator: Locator, minPx = 48): Promise<v
   expect(width, `width ${box.width} < ${minPx}`).toBeGreaterThanOrEqual(minPx);
   expect(height, `height ${box.height} < ${minPx}`).toBeGreaterThanOrEqual(minPx);
 }
+
+export {
+  expectSafe,
+  expectExactIdSet,
+  collectAllApiPages,
+  expectUiIdsMatchApi,
+} from './helpers-core';
+
+/** Gọi sau khi vùng đã tải xong. Chỉ đưa nhãn cố định đã biết ra khỏi trình duyệt. */
+export async function expectAllTouchTargets(container: Locator, minPx = 48): Promise<void> {
+  if (!Number.isFinite(minPx) || minPx <= 0) throw new Error('Sai kích thước vùng bấm');
+  const { count, violations } = await container.evaluate((root, minimum) => {
+    const roles = [
+      'button',
+      'link',
+      'checkbox',
+      'radio',
+      'switch',
+      'combobox',
+      'option',
+      'menuitem',
+      'menuitemcheckbox',
+      'menuitemradio',
+      'tab',
+      'slider',
+      'spinbutton',
+      'textbox',
+      'treeitem',
+    ];
+    const selector = [
+      'button',
+      'input:not([type=hidden])',
+      'select',
+      'textarea',
+      'summary',
+      'a[href]',
+      '.mantine-NavLink-root',
+      '.mantine-Anchor-root',
+      '.mantine-UnstyledButton-root',
+      '[contenteditable=true]',
+      '[onclick]',
+      '[tabindex]:not([tabindex="-1"])',
+      ...roles.map((role) => `[role="${role}"]`),
+    ].join(',');
+    const safeNames = new Set([
+      'Đóng',
+      'Close',
+      'Xóa',
+      'Clear',
+      'Lọc',
+      'Filter',
+      'Xóa bộ lọc thực thể',
+      'Clear entity filter',
+      'Lưu tùy chọn',
+      'Save preferences',
+      'Đặt lại mặc định',
+      'Reset to default',
+      'Lưu',
+      'Save',
+      'Hủy',
+      'Cancel',
+    ]);
+    const visible = (el: Element) => {
+      const rect = el.getBoundingClientRect();
+      return (
+        rect.width > 0 &&
+        rect.height > 0 &&
+        el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+      );
+    };
+    const large = (el: Element) => {
+      const rect = el.getBoundingClientRect();
+      return [rect.width, rect.height].every((size) => Math.round(size * 100) / 100 >= minimum);
+    };
+    const violations: string[] = [];
+    let count = 0;
+    for (const control of root.querySelectorAll(selector)) {
+      const checkable =
+        control instanceof HTMLInputElement && ['checkbox', 'radio'].includes(control.type);
+      const labels = checkable
+        ? [...(control.labels ?? [])].filter((label) => root.contains(label) && visible(label))
+        : [];
+      if (!visible(control) && !labels.length) continue;
+      count++;
+      const role = control.getAttribute('role') ?? '';
+      // Hộp treeitem mở gồm cả cây con. Chỉ hàng nhãn của chính nút này nhận thao tác.
+      let target: Element | undefined = control;
+      if (role === 'treeitem' && control.querySelector(':scope > [role="group"]')) {
+        target =
+          control.querySelector(':scope > .mantine-Tree-label') ??
+          [...control.children].find(
+            (child) => child.getAttribute('role') !== 'group' && visible(child),
+          );
+      }
+      if (labels.length ? labels.every(large) : target && large(target)) continue;
+      const kind = roles.includes(role)
+        ? role
+        : checkable
+          ? control.type
+          : control.localName === 'a'
+            ? 'link'
+            : control.localName;
+      const name = (
+        control.getAttribute('aria-label') ??
+        labels[0]?.textContent ??
+        control.textContent ??
+        ''
+      ).trim();
+      violations.push(`${kind} #${count}${safeNames.has(name) ? ' ' + name : ''}`);
+    }
+    return { count, violations };
+  }, minPx);
+  if (!count) throw new Error('Không tìm thấy điều khiển hiển thị');
+  if (violations.length) {
+    throw new Error(`${violations.length} vùng bấm dưới ${minPx}px — ${violations.join(', ')}`);
+  }
+}
