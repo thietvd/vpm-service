@@ -9,7 +9,7 @@ import {
   type ListAuditQuery,
   type Page,
 } from '@vpm/shared';
-import { and, desc, eq, gte, lt, lte, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, gte, lt, lte, ne, sql, type SQL } from 'drizzle-orm';
 import { ApiError } from '../../common/errors.js';
 import { ZodValidationPipe } from '../../common/zod.pipe.js';
 import type { Db } from '../../db/client.js';
@@ -67,6 +67,7 @@ export class AuditController {
 
         const callerScope = await this.scopeService.forUser(callerUserId, tx);
 
+        const canViewAuthAudit = callerPerms.includes('audit.view_auth');
         const canViewEquipmentSensitive =
           callerClientType === 'WEB' && callerPerms.includes('equipment.view_sensitive');
         const canViewCustomer = callerPerms.includes('customer.view');
@@ -77,6 +78,9 @@ export class AuditController {
           gte(auditLog.at, range.from),
           range.toExclusive ? lt(auditLog.at, range.to) : lte(auditLog.at, range.to),
         ];
+        if (!canViewAuthAudit) {
+          conditions.push(ne(auditLog.entity, 'auth'));
+        }
         if (query.entity !== undefined) {
           conditions.push(eq(auditLog.entity, query.entity));
         }

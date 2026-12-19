@@ -27,6 +27,7 @@ describe('RBAC permissions and schemas', () => {
       'catalog.manage',
       'settings.manage',
       'audit.view',
+      'audit.view_auth',
       'customer.view',
       'customer.manage',
       'contact.manage',

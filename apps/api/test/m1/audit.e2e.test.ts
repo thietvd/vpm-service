@@ -1638,7 +1638,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       code: 'AUTH_AUDITOR',
       nameVi: 'Kiểm toán xác thực',
       nameEn: 'Auth Auditor',
-      permissions: ['audit.view', 'audit.view_auth' as never],
+      permissions: ['audit.view', 'audit.view_auth'],
     });
     const authAuditor = await createAndLoginUser(testApp.db, server, {
       username: 'audit.auth.auditor',
@@ -1650,7 +1650,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       code: 'AUTH_ONLY_NO_VIEW',
       nameVi: 'Chỉ có audit.view_auth',
       nameEn: 'Auth View Only',
-      permissions: ['audit.view_auth' as never],
+      permissions: ['audit.view_auth'],
     });
     const authOnlyUser = await createAndLoginUser(testApp.db, server, {
       username: 'audit.auth.only',

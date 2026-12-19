@@ -7,6 +7,7 @@ export const PERMISSIONS = [
   'catalog.manage',
   'settings.manage',
   'audit.view',
+  'audit.view_auth',
   'customer.view',
   'customer.manage',
   'contact.manage',
