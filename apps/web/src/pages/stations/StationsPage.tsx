@@ -29,7 +29,7 @@ import { EmptyState } from '../../components/EmptyState';
 import { ErrorState } from '../../components/ErrorState';
 import { LoadingState } from '../../components/LoadingState';
 import { translateApiError } from '../../i18n/api-error';
-import { useListStations } from '../../queries/org';
+import { orgKeys, useListStations } from '../../queries/org';
 import { useStationMutations } from '../../queries/stations';
 import { useSession } from '../../session/useSession';
 import { tokens } from '../../theme/tokens.gen';
@@ -315,7 +315,7 @@ export function StationsPage() {
   const [savedStationName, setSavedStationName] = useState<string | null>(null);
 
   const stationsQueryState =
-    userId !== null ? queryClient.getQueryState(['org', 'listStations', userId]) : undefined;
+    userId !== null ? queryClient.getQueryState(orgKeys.listStations(userId)) : undefined;
   const isTreeFreshAfterWrite =
     syncState.phase === 'awaiting_tree_reload' &&
     stationsQuery.status === 'success' &&

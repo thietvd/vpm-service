@@ -4,6 +4,11 @@ import type { EquipmentListItemDto, ListEquipmentQuery, Page } from '@vpm/shared
 import { http } from '../api/http';
 import { useSession } from '../session/useSession';
 
+export const equipmentKeys = {
+  listEquipment: (userId: number | null, query?: Partial<ListEquipmentQuery>) =>
+    ['equipment', 'listEquipment', userId, query ?? null] as const,
+};
+
 export function useListEquipment(
   query?: Partial<ListEquipmentQuery>,
   enabled = true,
@@ -11,7 +16,7 @@ export function useListEquipment(
   const { me } = useSession();
   const userId = me?.id ?? null;
   return useQuery<Page<EquipmentListItemDto>, Error>({
-    queryKey: ['equipment', 'listEquipment', userId, query ?? null],
+    queryKey: equipmentKeys.listEquipment(userId, query),
     queryFn: ({ signal }) => listEquipment(http, query, signal),
     enabled: enabled && userId !== null,
   });
