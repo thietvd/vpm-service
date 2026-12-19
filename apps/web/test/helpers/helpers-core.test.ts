@@ -84,3 +84,26 @@ it('đọc độc lập mọi trang UI và API, phát hiện sai tập, sai th�
   await failure(() => expectUiIdsMatchApi(api, pages([1, 3], [3]), 'Bảng'), /trùng/);
   await failure(() => expectUiIdsMatchApi(api, pages([1, 3]), 'Bảng'), /thiếu 1/);
 });
+
+it('gắn nhãn cố định cho lỗi đọc trang trực tiếp và lỗi từng phía', async () => {
+  const broken = () => Promise.reject(new Error(sentinel));
+  await failure(() => collectAllApiPages(broken, { label: 'Trạm' }), /^Trạm — Không đọc.*trang 1$/);
+  await failure(
+    () => expectUiIdsMatchApi(pages([sentinel], [sentinel]), pages([]), 'Trạm'),
+    /^Trạm \(API\) — ID trùng ở trang 2$/,
+  );
+  await failure(
+    () => expectUiIdsMatchApi(pages([]), broken, 'Trạm'),
+    /^Trạm \(UI\) — Không đọc.*trang 1$/,
+  );
+});
+
+it('kiểm cỡ trang UI độc lập với API, kể cả khi đủ ID', async () => {
+  const api = pages([1, 2], [3]);
+  const ui = pages([1], [2], [3]);
+  await expectUiIdsMatchApi(api, ui, 'Trạm', { pageSize: 2, uiPageSize: 1 });
+  await failure(
+    () => expectUiIdsMatchApi(api, ui, 'Trạm', { pageSize: 2, uiPageSize: 2 }),
+    /^Trạm \(UI\) — Sai số dòng trang 1$/,
+  );
+});

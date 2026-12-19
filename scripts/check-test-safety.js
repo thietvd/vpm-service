@@ -24,7 +24,19 @@ const matchers = new Set([
   'toContainText',
 ]);
 const sensitive =
-  /^(password|passwd|csrf|token|secret|bios|tempPassword|oldVal|newVal|old_value|new_value|allItems|snapshot|price)$/i;
+  /^(password|passwd|csrf|token|secret|bios|oldVal|newVal|old_value|new_value|allItems|snapshot|price|tempPassword|csrf_token|password_hash|token_hash|bios_password_enc|biosPasswordEnc|(?:temp|bios|current|new|old)_password|(?:cost|list|sales|settlement)_price)$/i;
+// Ranh giới từ camelCase để không khớp passwordless, tokenizer hoặc cờ snake_case.
+const camelSensitive =
+  /^(?:[pP]assword|[pP]asswd|[tT]oken|[sS]ecret|[pP]rice)[A-Z]|(?:Password|Passwd|Token|Secret|Price|Pwd(?:Input)?)$/;
+const locators = new Set([
+  'getByLabel',
+  'getByLabelText',
+  'getByRole',
+  'locator',
+  'getByPlaceholder',
+  'getByTestId',
+]);
+const passwordLabel = /password|mật\s+khẩu/i;
 const skipped = new Set(['node_modules', 'dist', '.git', 'reference', '.pnpm-store']);
 
 function* tests(dir = '') {
@@ -32,7 +44,10 @@ function* tests(dir = '') {
     const file = dir + entry.name;
     if (entry.isDirectory()) {
       if (!skipped.has(entry.name)) yield* tests(file + '/');
-    } else if (entry.isFile() && (/\.test\.tsx?$/.test(file) || /(^|\/)e2e\/.*\.ts$/.test(file))) {
+    } else if (
+      entry.isFile() &&
+      (/\.test\.tsx?$/.test(file) || /(^|\/)e2e\/.*\.tsx?$/.test(file))
+    ) {
       yield file;
     }
   }
@@ -47,7 +62,7 @@ const closing = new Map([
   ['{', '}'],
 ]);
 
-function tokenize(source) {
+function tokenize(source, interpolation = false) {
   const tokens = [];
   const lines = [];
   const ignore = new Set();
@@ -67,6 +82,7 @@ function tokenize(source) {
     if (closing.get(tokens[stack.at(-1)]) === token) ends.set(stack.pop(), tokens.length);
     tokens.push(token);
     lines.push(line);
+    if (interpolation && !stack.length) return { tokens, size: match.index + token.length };
   }
   return { tokens, lines, ends, ignore };
 }
@@ -100,9 +116,13 @@ function safeResult(expr) {
   }
   if (!outer.length && expr[0] === '(' && expr.at(-1) === ')') return safeResult(expr.slice(1, -1));
   if (outer.some((t) => ['?', '??', '=>'].includes(t))) return false;
-  if (outer.some((t) => ['===', '!==', '==', '!='].includes(t))) return true;
-  if (['!', 'typeof'].includes(outer[0]) && !outer.includes('+')) return true;
-  if (expr.at(-1) === 'length' && ['.', '?.'].includes(expr.at(-2)) && !outer.includes('+'))
+  if (outer.some((t) => ['===', '!==', '==', '!=', 'in', 'instanceof'].includes(t))) return true;
+  if (outer.includes('+')) return false;
+  if (['!', 'typeof'].includes(outer[0])) return true;
+  // Mã HTTP của Supertest và Playwright, kể cả khi đã gửi CSRF trong header.
+  if (expr.at(-1) === 'status' && expr.at(-2) === '.') return true;
+  if (expr.slice(-4).join(' ') === '. status ( )') return true;
+  if (['length', 'disabled'].includes(expr.at(-1)) && ['.', '?.'].includes(expr.at(-2)))
     return true;
   return (
     expr.at(-1) === ')' &&
@@ -119,32 +139,74 @@ function safeResult(expr) {
         'isFinite',
         'isInteger',
         'isSafeInteger',
+        // Các hàm trả về boolean trong bộ kiểm thử API.
+        'verifyPassword',
+        'workbookContainsAny',
+        'sameAuditRows',
+        'hasExactPrices',
       ].includes(outer.at(-1)))
   );
+}
+
+// Dùng lại bộ tách token để bỏ qua cả ngoặc trong chuỗi và chú thích của nội suy.
+function unsafeTemplate(token) {
+  for (let i = 1; i < token.length - 1; i++) {
+    if (token[i] === '\\') {
+      i++;
+      continue;
+    }
+    if (!token.startsWith('${', i)) continue;
+    const { tokens, size } = tokenize(token.slice(i + 1, -1), true);
+    if (unsafe(tokens.slice(1, size ? -1 : undefined))) return true;
+    if (size) i += size;
+  }
+  return false;
+}
+
+function passwordLocator(expr, open) {
+  // Testing Library cho phép getByLabelText<HTMLInputElement>(...).
+  if (expr[open] === '<' && expr[open + 2] === '>') open += 3;
+  if (expr[open] !== '(') return false;
+  let depth = 1;
+  for (let j = open + 1; j < expr.length; j++) {
+    if (expr[j] === '(') depth++;
+    if (expr[j] === ')' && --depth === 0) return false;
+    if (passwordLabel.test(expr[j])) return true;
+  }
+  return false;
+}
+
+// Chỉ miễn phép so cụ thể trên số đếm, cờ và nhãn lỗi. Không miễn tên biến
+// nếu nó xuất hiện trong DTO, đối số khác hoặc ở vế phải của matcher.
+function safeMeasurement(expr, matcher, expected) {
+  const value = expr.join(' ');
+  if (matcher === 'toContain') {
+    return /^document \. getElementById \( \w+ErrId (?:! )?\) \??\. textContent$/.test(value);
+  }
+  if (matcher !== 'toBe' || expected.length !== 1) return false;
+  if (value === 'passwordPosts') return /^\d+$/.test(expected[0].join(' '));
+  if (value === 'summary . leakedSecret') return /^(true|false)$/.test(expected[0].join(' '));
+  return /^[\w$]+ \. length(?: \+ [\w$]+ \. length)+$/.test(value);
 }
 
 function unsafe(expr, property = false) {
   if (safeResult(expr)) return false;
   return expr.some((token, i) => {
+    if (locators.has(token) && passwordLocator(expr, i + 1)) return true;
     if (/^['"\x60]/.test(token)) {
       if (token.startsWith('\x60') && /\$\{/.test(token)) {
-        return [...token.matchAll(/\$\{([^}]+)\}/g)].some((m) => unsafe(tokenize(m[1]).tokens));
+        return unsafeTemplate(token);
       }
       const field = expr[i - 1] === '[' && /^[\w$)\]]/.test(expr[i - 2] ?? '');
       if (!property && !field && expr[i + 1] !== ':') return false;
       token = token.slice(1, -1);
     }
-    return (
-      sensitive.test(token) ||
-      /^(csrf_token|(?:temp|bios|current|new|old)_password|(?:cost|list|sales|settlement)_price)$/i.test(
-        token,
-      )
-    );
+    return sensitive.test(token) || camelSensitive.test(token);
   });
 }
 
 function scan(file) {
-  const source = readFileSync(file, 'utf8');
+  const source = readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
   const { tokens: t, lines, ends, ignore } = tokenize(source);
   const findings = [];
   function report(start, end, rule) {
@@ -162,7 +224,8 @@ function scan(file) {
   }
   for (let i = 0; i < t.length; i++) {
     const name = t[i];
-    const open = i + 1;
+    const modifier = name === 'expect' && t[i + 1] === '.' ? t[i + 2] : undefined;
+    const open = ['soft', 'poll'].includes(modifier) ? i + 3 : i + 1;
     if (t[open] !== '(' || !ends.has(open)) continue;
     const end = ends.get(open);
     if (name === 'expect') {
@@ -171,25 +234,44 @@ function scan(file) {
       if (t[j] !== '.' || !matchers.has(t[j + 1]) || !ends.has(j + 2)) continue;
       const expected = args(t, ends, j + 2);
       const property = t[j + 1] === 'toHaveProperty';
-      if (
+      const absentField =
         property &&
         t.slice(end + 1, j).includes('not') &&
         expected.length === 1 &&
-        /^['"]/.test(expected[0][0])
-      )
-        continue;
+        expected[0].length === 1 &&
+        /^['"]/.test(expected[0].at(0));
       if (
-        args(t, ends, open).some((arg) => unsafe(arg)) ||
-        expected.some((arg, k) => unsafe(arg, property && k === 0))
+        args(t, ends, open).some((arg, k) => {
+          if (k !== 0) return unsafe(arg);
+          if (modifier === 'poll') {
+            const start = arg[0] === 'async' ? 1 : 0;
+            if (arg.slice(start, start + 3).join(' ') === '( ) =>')
+              return unsafe(arg.slice(start + 3));
+          }
+          return unsafe(arg) && !safeMeasurement(arg, t[j + 1], expected);
+        }) ||
+        (!absentField && expected.some((arg, k) => unsafe(arg, property && k === 0)))
       ) {
         report(i, ends.get(j + 2), 'sensitive-expect');
       }
     } else if (name === 'waitForTimeout') {
       report(i, end, 'fixed-wait');
-    } else if (name === 'setTimeout' && t[i - 2] !== 'test') {
+    } else if (
+      name === 'setTimeout' &&
+      (!['.', '?.'].includes(t[i - 1]) ||
+        ['window', 'globalThis', 'global', 'self'].includes(t[i - 2]))
+    ) {
       const params = args(t, ends, open);
-      const delay = params[0]?.length === 1 && /^\d/.test(params[0][0]) ? params[0] : params[1];
-      if (delay && /^\d[\d_]*(\.\d+)?$/.test(delay.join(''))) report(i, end, 'fixed-wait');
+      // timers/promises nhận thời gian ở đối số đầu, timer có callback nhận ở vị trí thứ hai.
+      if (
+        params
+          .slice(0, 2)
+          .some(
+            (delay) => /^[\d_()+*/.-]+$/.test(delay.join('')) && delay.some((s) => /^\d/.test(s)),
+          )
+      ) {
+        report(i, end, 'fixed-wait');
+      }
     } else if (name === 'fill' && t[i - 1] === '.') {
       // Chỉ xét chuỗi locator trực tiếp, không xét giá trị điền.
       let j = i - 2;
@@ -197,12 +279,7 @@ function scan(file) {
         let k = j - 1;
         while (k >= 0 && ends.get(k) !== j) k--;
         if (k < 1) break;
-        if (
-          ['getByLabel', 'getByRole', 'locator', 'getByPlaceholder', 'getByTestId'].includes(
-            t[k - 1],
-          ) &&
-          /password|mật\s+khẩu/i.test(t.slice(k + 1, j).join(' '))
-        ) {
+        if (locators.has(t[k - 1]) && passwordLocator(t, k)) {
           report(k - 1, end, 'password-fill');
           break;
         }

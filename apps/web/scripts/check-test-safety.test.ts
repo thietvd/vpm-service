@@ -125,3 +125,199 @@ it('giữ nền khi dịch dòng, chặn bản sao dư và mã mới dù cùng t
   expect(output).toContain('old.test.ts:3 sensitive-expect');
   expect(output).not.toContain('old.test.ts:1 ');
 });
+
+function checkSensitive(lines: string[]) {
+  write('cases.test.ts', lines.join(';\n'));
+  const output = run(1);
+  for (let i = 1; i <= lines.length; i++) {
+    expect(output).toContain(`cases.test.ts:${i} sensitive-expect `);
+  }
+}
+
+it('kiểm vế trái và các đối số của not.toHaveProperty', () => {
+  checkSensitive([
+    'expect(snapshot).not.toHaveProperty("id")',
+    'expect(allItems[0]).not.toHaveProperty("x")',
+    'expect(data).not.toHaveProperty("a" + secret)',
+    'expect(data).not.toHaveProperty("id", csrfToken)',
+    'expect(data).not.toHaveProperty("password_hash", null)',
+    'expect(data).not.toHaveProperty("password" + suffix)',
+    'expect(data, password).not.toHaveProperty("password")',
+  ]);
+});
+
+it('kiểm expect.soft và expect.poll ở cả hai vế', () => {
+  checkSensitive([
+    'expect.soft(user.password).toBe("SENTINEL-9f3a")',
+    'await expect.poll(() => data.token).not.toEqual("SENTINEL-9f3a")',
+    'expect.soft(data).resolves.toBe(secret)',
+    'expect.poll(() => data).rejects.toEqual(newPassword)',
+  ]);
+});
+
+it('không miễn phép nối và không cắt nội suy ở ngoặc lồng', () => {
+  checkSensitive([
+    'expect(password + foo.includes("x")).toBe("y")',
+    'expect(password + Boolean(x)).toEqual(x)',
+    'expect(`${fn({ a: 1 }, password)}`).toBe("x")',
+    'expect(ok).toEqual(`SENTINEL-9f3a${n}${fn({ a: { b: "}" } }, token)}`)',
+  ]);
+});
+
+it('chặn mẫu băm, BIOS, mật khẩu tạm và snapshot của PR 117', () => {
+  checkSensitive([
+    'expect(row.bios_password_enc).toBe(null)',
+    'expect(body.user).toHaveProperty("password_hash")',
+    'expect(row["token_hash"]).toEqual(x)',
+    'expect(body.tempPassword).toHaveLength(16)',
+    'expect(snapshot).toEqual(before)',
+    'expect(stdout).toContain(tempPassword)',
+    'expect(result).rejects.toMatchObject({ password_hash: x })',
+  ]);
+});
+
+it('bắt tên camelCase ở cả đầu và cuối, giá và dữ liệu audit của PR 120', () => {
+  const names = [
+    'newPassword',
+    'currentPassword',
+    'oldPassword',
+    'biosPassword',
+    'passwordHash',
+    'tokenHash',
+    'biosPasswordEnc',
+    'csrfToken',
+    'oldToken',
+    'newToken',
+    'accessToken',
+    'refreshToken',
+    'sessionToken',
+    'costPrice',
+    'listPrice',
+    'salesPrice',
+    'settlementPrice',
+    'newPasswd',
+    'passwdInput',
+    'apiSecret',
+    'secretKey',
+    'priceField',
+  ];
+  checkSensitive([
+    ...names.map((name) => `expect(x).toEqual(${name})`),
+    'expect(allItems).toHaveLength(total)',
+    'expect(oldVal).toContain(bios)',
+    'expect(newVal).toHaveText(x)',
+    'expect(row.old_value).toBe(x)',
+    'expect(row.new_value).toEqual(x)',
+    'expect(cell).toContainText(price)',
+  ]);
+});
+
+it('chặn giá trị ô mật khẩu của PR 118 qua biến và locator', () => {
+  checkSensitive([
+    'expect(passwordInput.value).toBe("")',
+    'expect(curPwdInput.value).toBe("")',
+    'expect(newPwdInput.value).toBe("")',
+    'expect(confirmPwdInput.value).toBe("")',
+    'expect(input.value).toBe(tempPwd)',
+    'expect(screen.getByLabelText<HTMLInputElement>("Mật khẩu hiện tại").value).toBe("")',
+    'await expect(page.getByLabel("Mật khẩu mới")).toHaveValue("")',
+    'expect(screen.getByLabelText("Password").value).toBe("")',
+    'expect(page.getByRole("textbox", {name: /mật khẩu/i})).toHaveValue("")',
+    'expect(page.getByPlaceholder(/PASSWORD/i)).toHaveValue("")',
+    'expect(page.locator("input[type=password]")).toHaveValue("")',
+    'expect(x).toEqual(screen.getByLabelText("Password").value)',
+  ]);
+});
+
+it('miễn kiểm tra boolean, cờ, tên gần giống và tên trường vắng mặt', () => {
+  write(
+    'ok.test.ts',
+    [
+      'expect("password_hash" in Object(snapshot)).toBe(false)',
+      'expect(passwordInput instanceof HTMLInputElement).toBe(true)',
+      'expect(row.password_hash !== null).toBe(true)',
+      'expect(row.token_hash === x).toBe(false)',
+      'expect(keys.includes(row.bios_password_enc)).toBe(false)',
+      'expect.soft(body).not.toHaveProperty("password_hash")',
+      'expect.poll(() => row.token_hash === x).toBe(true)',
+      'expect.poll(async () => Boolean(row.password)).toBe(true)',
+      'expect(curPwdInput.value === "").toBe(true)',
+      'expect(curPwdInput.disabled).toBe(false)',
+      'expect(screen.getByRole<HTMLButtonElement>("button", { name: "Đổi mật khẩu" }).disabled).toBe(true)',
+      'expect(screen.getByLabelText<HTMLInputElement>("Mật khẩu hiện tại").value === "").toBe(true)',
+      'expect(user.must_change_password).toBe(user.has_bios_password)',
+      'expect(passwordless).toEqual(tokenizer)',
+      'expect(screen.getByLabelText("Password").value === "").toBe(true)',
+      'expect(page.getByRole("textbox", { name: "Tên" })).toHaveValue("")',
+      'expect(title).toHaveText("Mật khẩu mới")',
+      'expect(`${fn({ a: 1 }, token === x) === true}`).toEqual("true")',
+    ].join(';\n'),
+  );
+  run(0);
+});
+
+it('dùng cùng khóa nền LF và CRLF cho template nhiều dòng', () => {
+  const code = 'expect(token).toEqual(`SENTINEL-9f3a\nend`)';
+  write('a.test.ts', code);
+  run(0, '--update-baseline');
+  write('a.test.ts', code.replace('\n', '\r\n'));
+  expect(run(0)).toContain('0 mới, 1 đã có trong nền');
+});
+
+it('không chặn cấu hình timeout Playwright hoặc độ trễ động', () => {
+  write(
+    'e2e/timeout.ts',
+    [
+      'testInfo.setTimeout(60_000)',
+      'test.info().setTimeout(60_000)',
+      'test.setTimeout(60_000)',
+      'setTimeout(fn, n * 1000)',
+    ].join(';\n'),
+  );
+  run(0);
+});
+
+it('chặn chờ cố định bằng phép tính, kể cả trong e2e TSX', () => {
+  const file = 'web/e2e/sub/timers.tsx';
+  const lines = [
+    'setTimeout(fn, 2 * 1000)',
+    'window.setTimeout(fn, 1000 / 2)',
+    'globalThis.setTimeout(fn, (1 + 2) * 1_000)',
+    'self.setTimeout(fn, 500 - 20)',
+    'global.setTimeout(1000)',
+  ];
+  write(file, lines.join(';\n'));
+  const output = run(1);
+  for (let i = 1; i <= lines.length; i++) expect(output).toContain(`${file}:${i} fixed-wait `);
+});
+
+it('chỉ miễn kết quả an toàn đã rà trong kho, vẫn chặn giá trị gốc', () => {
+  write(
+    'ok.test.ts',
+    [
+      'expect((await request(s).set(header, user.csrfToken)).status).toBe(404)',
+      'expect(priceAuditorRole.status).toBe(201)',
+      'expect(priceUpdateRes.status()).toBe(200)',
+      'expect(await verifyPassword(hash, password)).toBe(true)',
+      'expect(workbookContainsAny(sheet, [biosSecret])).toBe(false)',
+      'expect(sameAuditRows(priceRows, expected)).toBe(true)',
+      'expect(hasExactPrices(row, prices) && row.bios_password_enc === cipher).toBe(true)',
+      'expect(a.length + b.length + passwordChangeRows.length).toBe(total)',
+      'expect(passwordPosts).toBe(0)',
+      'expect(summary.leakedSecret).toBe(false)',
+      'expect(document.getElementById(passwordErrId!)?.textContent).toContain("Lỗi")',
+    ].join(';\n'),
+  );
+  run(0);
+  checkSensitive([
+    'expect(controller.list(query, {authSession: {csrfToken: "x"}})).rejects.toMatchObject({status: 401})',
+    'expect(priceRows).toEqual(expected)',
+    'expect(password + status.length).toBe(0)',
+    'expect(secret + response.status()).toBe(x)',
+    'expect(passwordInput.value).toBe("")',
+    'expect(response.status).toBe(csrfToken)',
+    'expect(passwordPosts).toContain(x)',
+    'expect(summary.leakedSecret).toBe(x)',
+    'expect(data).toHaveProperty("passwordPosts")',
+  ]);
+});

@@ -368,6 +368,9 @@ export async function expectAllTouchTargets(container: Locator, minPx = 48): Pro
       'textarea',
       'summary',
       'a[href]',
+      '.mantine-NavLink-root',
+      '.mantine-Anchor-root',
+      '.mantine-UnstyledButton-root',
       '[contenteditable=true]',
       '[onclick]',
       '[tabindex]:not([tabindex="-1"])',
@@ -413,12 +416,21 @@ export async function expectAllTouchTargets(container: Locator, minPx = 48): Pro
         : [];
       if (!visible(control) && !labels.length) continue;
       count++;
-      if (labels.length ? labels.every(large) : large(control)) continue;
       const role = control.getAttribute('role') ?? '';
-      const kind = checkable
-        ? control.type
-        : roles.includes(role)
-          ? role
+      // Hộp treeitem mở gồm cả cây con. Chỉ hàng nhãn của chính nút này nhận thao tác.
+      let target: Element | undefined = control;
+      if (role === 'treeitem' && control.querySelector(':scope > [role="group"]')) {
+        target =
+          control.querySelector(':scope > .mantine-Tree-label') ??
+          [...control.children].find(
+            (child) => child.getAttribute('role') !== 'group' && visible(child),
+          );
+      }
+      if (labels.length ? labels.every(large) : target && large(target)) continue;
+      const kind = roles.includes(role)
+        ? role
+        : checkable
+          ? control.type
           : control.localName === 'a'
             ? 'link'
             : control.localName;

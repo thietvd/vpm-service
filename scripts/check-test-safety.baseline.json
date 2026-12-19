@@ -77,6 +77,13 @@
     "count": 2
   },
   {
+    "file": "apps/api/test/m1/audit.e2e.test.ts",
+    "rule": "sensitive-expect",
+    "hash": "79ed93f6dfd2e72ec97d1aa41682cc29d2cb054c9ba74308d2b2ab6d83ddaa77",
+    "snippet": "expect ( controller . list ( validQuery , { headers : { } , authSession : { sessionId : … , userId : adminUser . id , csrfToken : … , mustChangePassword : false",
+    "count": 1
+  },
+  {
     "file": "apps/api/test/m1/catalog.e2e.test.ts",
     "rule": "fixed-wait",
     "hash": "7b4179f5299ee82dd3580e482185369613e49eee29497c1df80e21451f8c2ac7",
@@ -620,111 +627,6 @@
     "rule": "sensitive-expect",
     "hash": "1101bf9db0ca18cdb4584927bba520f7061b188b79c188dbf49b1f57e9ea1ffe",
     "snippet": "expect ( audit4k ) . toEqual ( expected4kCodes . map ( ( code ) => ( { entity : … , entity_id : String ( eqBig ! . id ) , field : … , old_value : null , new_val",
-    "count": 1
-  },
-  {
-    "file": "apps/api/test/m3/sensitive.e2e.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "c715cc1aff8cce65fbc1cf46fd06d79a8b00daffaf900753c91ac242742c4f5e",
-    "snippet": "expect ( sameAuditRows ( createAuditRows , [ { entity : … , entity_id : String ( eqId ) , field : … , old_value : null , new_value : serialNo , } , { entity : …",
-    "count": 1
-  },
-  {
-    "file": "apps/api/test/m3/sensitive.e2e.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "f4b61049f4ed3469ace32dc10b12d3b61717c167cbff877214135b8b6499c2b3",
-    "snippet": "expect ( hasExactPrices ( adminDetail . body , { list_price : 100000 . 5 , sales_price : 90000 . 25 , settlement_price : 85000 , cost_price : 70000 , } ) , ) . ",
-    "count": 1
-  },
-  {
-    "file": "apps/api/test/m3/sensitive.e2e.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "77e05a31e3b25678a49de64aa4e03fa9294f5f22b21e87472846e81d923ff64e",
-    "snippet": "expect ( sameAuditRows ( added , [ { entity : … , entity_id : String ( eqId ) , field : … , old_value : null , new_value : null , } , ] ) , ) . toBe ( true )",
-    "count": 1
-  },
-  {
-    "file": "apps/api/test/m3/sensitive.e2e.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "1c7677b72011d23c84d18a0c16b8d3dc604d8129da359398e2974e33d6bf9812",
-    "snippet": "expect ( sameAuditRows ( addedAfterUpdate , [ { entity : … , entity_id : String ( eqId ) , field : … , old_value : … , new_value : … , } , { entity : … , entity",
-    "count": 1
-  },
-  {
-    "file": "apps/api/test/m3/sensitive.e2e.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "9e06ebde333999a4197e3e73049e2bc2e8073bebf7d48d1f07323bc613bccc1a",
-    "snippet": "expect ( sameAuditRows ( appPostAudits , [ { entity : … , entity_id : String ( appCreatedId ) , field : … , old_value : null , new_value : okSerial , } , { enti",
-    "count": 1
-  },
-  {
-    "file": "apps/api/test/m3/sensitive.e2e.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "835df99c907241bc9b5817de67418e3fbd62d44bdce0202e37861640722720d9",
-    "snippet": "expect ( sameAuditRows ( appPutAudits , [ { entity : … , entity_id : String ( eqId ) , field : … , old_value : null , new_value : … , } , ] ) , ) . toBe ( true ",
-    "count": 1
-  },
-  {
-    "file": "apps/api/test/m3/sensitive.e2e.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "492cf893b38f71817e76d9e2e355ee06898b5953fa9526de52d13b86ed7861b0",
-    "snippet": "expect ( sameAuditRows ( await getAuditRowsAfter ( testApp . db , maxBeforeSafePut ) , [ { entity : … , entity_id : String ( eqId ) , field : … , old_value : nu",
-    "count": 1
-  },
-  {
-    "file": "apps/api/test/m3/sensitive.e2e.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "b9ca5137caf497779a596ecf1769674bc00a623c78b5c60612eba73648475b63",
-    "snippet": "expect ( hasExactPrices ( dbRow , { list_price : 100000 . 5 , sales_price : 90000 . 25 , settlement_price : 85000 , cost_price : 70000 , } ) , ) . toBe ( true )",
-    "count": 1
-  },
-  {
-    "file": "apps/api/test/m3/sensitive.e2e.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "aa05a40dfaaa7ada55f7136628a6ab3ff0456dcdc5f0b0e435d6549225dac64b",
-    "snippet": "expect ( sameAuditRows ( await getAuditRowsAfter ( testApp . db , maxBeforeOmit ) , [ { entity : … , entity_id : String ( eqId ) , field : … , old_value : null ",
-    "count": 1
-  },
-  {
-    "file": "apps/api/test/m3/sensitive.e2e.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "46f605febd006910e335fff98aac7f260764ebd73ddc8c5e06174f1ee6b7ca67",
-    "snippet": "expect ( sameAuditRows ( await getAuditRowsAfter ( testApp . db , maxBeforeViewStill ) , [ { entity : … , entity_id : String ( eqId ) , field : … , old_value : ",
-    "count": 1
-  },
-  {
-    "file": "apps/api/test/m3/sensitive.e2e.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "3b164f83bdbc4aafeeedc54d9cd93b35bf6ffc80f60ddd85c3078f413b982afc",
-    "snippet": "expect ( sameAuditRows ( await getAuditRowsAfter ( testApp . db , maxBeforeChange ) , [ { entity : … , entity_id : String ( eqId ) , field : … , old_value : … ,",
-    "count": 1
-  },
-  {
-    "file": "apps/api/test/m3/sensitive.e2e.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "f9903b96df5e234662f9db6bb95eeb00ea1a0f424aff0a081cbffa0bfd9aff34",
-    "snippet": "expect ( sameAuditRows ( await getAuditRowsAfter ( testApp . db , maxBeforeClearNull ) , [ { entity : … , entity_id : String ( eqId ) , field : … , old_value : ",
-    "count": 1
-  },
-  {
-    "file": "apps/api/test/m3/sensitive.e2e.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "a7e333701f8fd9a25de40fc3f0877d0ee5591e73587f8420fa2424c4eee0b477",
-    "snippet": "expect ( sameAuditRows ( await getAuditRowsAfter ( testApp . db , maxBeforeReSet ) , [ { entity : … , entity_id : String ( eqId ) , field : … , old_value : null",
-    "count": 1
-  },
-  {
-    "file": "apps/api/test/m3/sensitive.e2e.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "7961cf84479c64a5f1168cb8e8be1254f6988b2b6e6bcb8ca1e0c07ec542793f",
-    "snippet": "expect ( sameAuditRows ( await getAuditRowsAfter ( testApp . db , maxBeforeClearEmpty ) , [ { entity : … , entity_id : String ( eqId ) , field : … , old_value :",
-    "count": 1
-  },
-  {
-    "file": "apps/api/test/m3/sensitive.e2e.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "5c077c7509aeb48cc52af7ce9043b4863de27de41fb6401cfa0839a792f38a9d",
-    "snippet": "expect ( sameAuditRows ( await getAuditRowsAfter ( testApp . db , maxBeforeViewCleared ) , [ { entity : … , entity_id : String ( eqId ) , field : … , old_value ",
     "count": 1
   },
   {
