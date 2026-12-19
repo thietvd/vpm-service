@@ -1,0 +1,65 @@
+{
+  "stations": {
+    "title": "Trạm dịch vụ",
+    "subtitle": "Quản lý cây trạm cha – con và phạm vi phục vụ.",
+    "treeAriaLabel": "Cây trạm dịch vụ",
+    "summaryCount": "Tổng {{count}} trạm",
+    "scopeRootBadge": "Đầu phạm vi",
+    "types": {
+      "OPT": "Đội vận hành (OPT)",
+      "BRANCH": "Chi nhánh (BRANCH)"
+    },
+    "status": {
+      "active": "Đang hoạt động",
+      "inactive": "Ngừng hoạt động"
+    },
+    "filters": {
+      "searchLabel": "Tìm trạm",
+      "searchPlaceholder": "Tên trạm, tỉnh, thành phố",
+      "clearSearch": "Xóa từ khóa tìm trạm",
+      "expandAll": "Mở tất cả",
+      "collapseAll": "Thu gọn tất cả"
+    },
+    "actions": {
+      "addRoot": "Thêm trạm gốc",
+      "addChild": "Thêm con",
+      "addChildOf": "Thêm trạm con cho {{name}}",
+      "edit": "Sửa",
+      "editStation": "Sửa trạm {{name}}",
+      "expandBranch": "Mở nhánh {{name}}",
+      "collapseBranch": "Thu gọn nhánh {{name}}",
+      "save": "Lưu",
+      "saving": "Đang lưu...",
+      "cancel": "Hủy",
+      "retryReload": "Tải lại",
+      "retrySession": "Thử lại cập nhật phiên"
+    },
+    "empty": {
+      "noStations": "Chưa có trạm dịch vụ nào trong phạm vi của bạn.",
+      "noSearchMatches": "Không tìm thấy trạm phù hợp với từ khóa đã nhập."
+    },
+    "notices": {
+      "saved": "Đã lưu trạm \"{{name}}\".",
+      "savedReloadFailed": "Đã lưu trạm \"{{name}}\", nhưng chưa tải lại được danh sách trạm.",
+      "savedSessionFailed": "Đã lưu trạm \"{{name}}\", nhưng chưa cập nhật được phiên làm việc."
+    },
+    "form": {
+      "createRootTitle": "Thêm trạm gốc",
+      "createChildTitle": "Thêm trạm con",
+      "editTitle": "Sửa trạm dịch vụ",
+      "parent": "Trạm cha",
+      "parentRoot": "Không có (Trạm gốc)",
+      "parentOutsideScope": "Trạm cha ngoài phạm vi (#{{id}})",
+      "parentOutsideScopeHint": "Giữ nguyên lựa chọn này để không làm thay đổi trạm cha nằm ngoài phạm vi của bạn.",
+      "name": "Tên trạm",
+      "namePlaceholder": "Nhập tên trạm dịch vụ",
+      "nameRequired": "Vui lòng nhập tên trạm.",
+      "type": "Loại trạm",
+      "province": "Tỉnh",
+      "provincePlaceholder": "Nhập tỉnh (không bắt buộc)",
+      "city": "Thành phố",
+      "cityPlaceholder": "Nhập thành phố (không bắt buộc)",
+      "active": "Đang hoạt động"
+    }
+  }
+}
