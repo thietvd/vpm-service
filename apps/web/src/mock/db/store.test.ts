@@ -13,14 +13,29 @@ function isDeepEqual(a: unknown, b: unknown): boolean {
   }
   if (Array.isArray(a) || Array.isArray(b)) {
     if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-    return a.every((item, index) => isDeepEqual(item, b[index]));
+    const arrA: unknown[] = a;
+    const arrB: unknown[] = b;
+    for (let i = 0; i < arrA.length; i += 1) {
+      const hasA = Object.prototype.hasOwnProperty.call(arrA, i);
+      const hasB = Object.prototype.hasOwnProperty.call(arrB, i);
+      const valA = hasA ? arrA[i] : undefined;
+      const valB = hasB ? arrB[i] : undefined;
+      if (hasA !== hasB && (valA !== undefined || valB !== undefined)) return false;
+      if (!isDeepEqual(valA, valB)) return false;
+    }
+    return true;
   }
   const objA = a as Record<string, unknown>;
   const objB = b as Record<string, unknown>;
   const keysA = Object.keys(objA).filter((k) => objA[k] !== undefined);
   const keysB = Object.keys(objB).filter((k) => objB[k] !== undefined);
   if (keysA.length !== keysB.length) return false;
-  return keysA.every((key) => objB[key] !== undefined && isDeepEqual(objA[key], objB[key]));
+  return keysA.every(
+    (key) =>
+      Object.prototype.hasOwnProperty.call(objB, key) &&
+      objB[key] !== undefined &&
+      isDeepEqual(objA[key], objB[key]),
+  );
 }
 
 describe('mockDb store', () => {
@@ -197,7 +212,11 @@ describe('mockDb store', () => {
       mockDb.save(oversized);
     } catch (error) {
       storageFullThrew = true;
-      storageFullMatched = error instanceof Error && /MOCK_STORAGE_FULL/.test(error.message);
+      const message =
+        typeof error === 'object' && error !== null && 'message' in error
+          ? String(error.message)
+          : String(error);
+      storageFullMatched = /MOCK_STORAGE_FULL/.test(message);
     }
     expectSafe(
       storageFullThrew && storageFullMatched,

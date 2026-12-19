@@ -71,14 +71,14 @@ function compareLocaleObjects(
   for (const key of viKeys) {
     const viVal = viMap.get(key) ?? '';
     const enVal = enMap.get(key) ?? '';
-    expect(viVal.trim().length, `${label} [vi] "${key}" must be non-empty`).toBeGreaterThan(0);
-    expect(enVal.trim().length, `${label} [en] "${key}" must be non-empty`).toBeGreaterThan(0);
+    expectSafe(viVal.trim().length > 0, `${label} [vi] translation value must be non-empty`);
+    expectSafe(enVal.trim().length > 0, `${label} [en] translation value must be non-empty`);
 
     const viVars = extractPlaceholders(viVal);
     const enVars = extractPlaceholders(enVal);
     expectSafe(
       enVars.length === viVars.length && enVars.every((v, i) => v === viVars[i]),
-      `${label} "${key}" interpolation variables mismatch`,
+      `${label}: interpolation variables mismatch`,
     );
   }
 

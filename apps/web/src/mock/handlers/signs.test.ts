@@ -1,5 +1,4 @@
 import {
-  ApiRequestError,
   approveTicket,
   createHttp,
   getBankTicket,
@@ -32,14 +31,40 @@ function isDeepEqual(a: unknown, b: unknown): boolean {
   }
   if (Array.isArray(a) || Array.isArray(b)) {
     if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-    return a.every((item, index) => isDeepEqual(item, b[index]));
+    const arrA: unknown[] = a;
+    const arrB: unknown[] = b;
+    for (let i = 0; i < arrA.length; i += 1) {
+      const hasA = Object.prototype.hasOwnProperty.call(arrA, i);
+      const hasB = Object.prototype.hasOwnProperty.call(arrB, i);
+      const valA = hasA ? arrA[i] : undefined;
+      const valB = hasB ? arrB[i] : undefined;
+      if (hasA !== hasB && (valA !== undefined || valB !== undefined)) return false;
+      if (!isDeepEqual(valA, valB)) return false;
+    }
+    return true;
   }
   const objA = a as Record<string, unknown>;
   const objB = b as Record<string, unknown>;
   const keysA = Object.keys(objA).filter((k) => objA[k] !== undefined);
   const keysB = Object.keys(objB).filter((k) => objB[k] !== undefined);
   if (keysA.length !== keysB.length) return false;
-  return keysA.every((key) => objB[key] !== undefined && isDeepEqual(objA[key], objB[key]));
+  return keysA.every(
+    (key) =>
+      Object.prototype.hasOwnProperty.call(objB, key) &&
+      objB[key] !== undefined &&
+      isDeepEqual(objA[key], objB[key]),
+  );
+}
+
+function isErrorWithStatusCode(error: unknown, status: number, code: string): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'status' in error &&
+    'code' in error &&
+    error.status === status &&
+    error.code === code
+  );
 }
 
 async function signInAs(username: string): Promise<void> {
@@ -245,10 +270,7 @@ describe('MSW signatures and approvals handlers', () => {
         );
       } catch (error) {
         badPathThrew = true;
-        badPathMatched =
-          error instanceof ApiRequestError &&
-          error.status === 400 &&
-          error.code === 'VALIDATION_FAILED';
+        badPathMatched = isErrorWithStatusCode(error, 400, 'VALIDATION_FAILED');
       }
       expectSafe(
         badPathThrew && badPathMatched,
@@ -368,14 +390,16 @@ describe('MSW signatures and approvals handlers', () => {
     } catch (error) {
       missingEngThrew = true;
       missingEngMatched =
-        error instanceof ApiRequestError &&
-        error.status === 422 &&
-        error.code === 'MISSING_SIGNATURES' &&
-        error.details !== null &&
+        isErrorWithStatusCode(error, 422, 'MISSING_SIGNATURES') &&
+        typeof error === 'object' &&
+        error !== null &&
+        'details' in error &&
         typeof error.details === 'object' &&
+        error.details !== null &&
         'missing' in error.details &&
         Array.isArray(error.details.missing) &&
         error.details.missing.length === 1 &&
+        Object.prototype.hasOwnProperty.call(error.details.missing, 0) &&
         error.details.missing[0] === 'FIELD_ENG';
     }
     expectSafe(
@@ -445,8 +469,7 @@ describe('MSW signatures and approvals handlers', () => {
       );
     } catch (error) {
       conflictThrew = true;
-      conflictMatched =
-        error instanceof ApiRequestError && error.status === 409 && error.code === 'CONFLICT';
+      conflictMatched = isErrorWithStatusCode(error, 409, 'CONFLICT');
     }
     expectSafe(
       conflictThrew && conflictMatched,
@@ -460,8 +483,7 @@ describe('MSW signatures and approvals handlers', () => {
       await signBank(http, DEMO_TICKETS.A_APPROVAL_1, payload, 'idem-bank-new-key-after-success');
     } catch (error) {
       notFoundThrew = true;
-      notFoundMatched =
-        error instanceof ApiRequestError && error.status === 404 && error.code === 'NOT_FOUND';
+      notFoundMatched = isErrorWithStatusCode(error, 404, 'NOT_FOUND');
     }
     expectSafe(
       notFoundThrew && notFoundMatched,
