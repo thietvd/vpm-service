@@ -1,42 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { expectSafe } from '../../../e2e/helpers-core';
+import { expectSafeEqual, expectSafeThrow } from '../../../test/helpers/safe-expect';
 import { seedData } from './seed';
 import { MOCK_DB_KEY, MOCK_DB_VERSION, mockDb } from './store';
 
 const FIXED_ISO = '2026-12-14T15:00:00+07:00';
-
-/** So bằng sâu theo ngữ nghĩa toEqual (bỏ qua khóa có giá trị undefined, không phụ thuộc thứ tự khóa). */
-function isDeepEqual(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
-  if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null) {
-    return false;
-  }
-  if (Array.isArray(a) || Array.isArray(b)) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-    const arrA: unknown[] = a;
-    const arrB: unknown[] = b;
-    for (let i = 0; i < arrA.length; i += 1) {
-      const hasA = Object.prototype.hasOwnProperty.call(arrA, i);
-      const hasB = Object.prototype.hasOwnProperty.call(arrB, i);
-      const valA = hasA ? arrA[i] : undefined;
-      const valB = hasB ? arrB[i] : undefined;
-      if (hasA !== hasB && (valA !== undefined || valB !== undefined)) return false;
-      if (!isDeepEqual(valA, valB)) return false;
-    }
-    return true;
-  }
-  const objA = a as Record<string, unknown>;
-  const objB = b as Record<string, unknown>;
-  const keysA = Object.keys(objA).filter((k) => objA[k] !== undefined);
-  const keysB = Object.keys(objB).filter((k) => objB[k] !== undefined);
-  if (keysA.length !== keysB.length) return false;
-  return keysA.every(
-    (key) =>
-      Object.prototype.hasOwnProperty.call(objB, key) &&
-      objB[key] !== undefined &&
-      isDeepEqual(objA[key], objB[key]),
-  );
-}
 
 describe('mockDb store', () => {
   it('saves and loads full MockData as an isolated copy', () => {
@@ -45,7 +13,7 @@ describe('mockDb store', () => {
     mockDb.save(data);
 
     const loaded = mockDb.load();
-    expectSafe(isDeepEqual(loaded, data), 'Loaded MockData must equal saved data');
+    expectSafeEqual(loaded, data, 'Loaded MockData must equal saved data');
     expectSafe(loaded !== data, 'Loaded MockData must be a separate copy');
     expectSafe(loaded.tickets.length === 45, 'Loaded MockData must have 45 tickets');
 
@@ -206,20 +174,9 @@ describe('mockDb store', () => {
 
     const oversized = seedData(FIXED_ISO);
     oversized.session = { user_id: 1, csrf_token: 'x'.repeat(4 * 1024 * 1024 + 1024) };
-    let storageFullThrew = false;
-    let storageFullMatched = false;
-    try {
-      mockDb.save(oversized);
-    } catch (error) {
-      storageFullThrew = true;
-      const message =
-        typeof error === 'object' && error !== null && 'message' in error
-          ? String(error.message)
-          : String(error);
-      storageFullMatched = /MOCK_STORAGE_FULL/.test(message);
-    }
-    expectSafe(
-      storageFullThrew && storageFullMatched,
+    expectSafeThrow(
+      () => mockDb.save(oversized),
+      /MOCK_STORAGE_FULL/,
       'Saving oversized MockData must throw MOCK_STORAGE_FULL',
     );
 

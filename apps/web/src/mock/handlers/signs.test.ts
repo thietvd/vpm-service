@@ -1,4 +1,5 @@
 import {
+  type ApiRequestError,
   approveTicket,
   createHttp,
   getBankTicket,
@@ -15,6 +16,7 @@ import {
 import { hasFieldSigns } from '@vpm/ticket-rules';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { expectSafe } from '../../../e2e/helpers-core';
+import { expectSafeEqual, expectSafeRejects } from '../../../test/helpers/safe-expect';
 import { DEMO_PASSWORD } from '../db/accounts';
 import { DEMO_TICKETS } from '../db/seed';
 import { mockDb } from '../db/store';
@@ -22,50 +24,6 @@ import { server } from '../node';
 
 const http = createHttp({ baseUrl: 'http://localhost/api/v1' });
 const VALID_PATH = 'M 12 24 L 180 60';
-
-/** So bằng sâu theo ngữ nghĩa toEqual (bỏ qua khóa có giá trị undefined, không phụ thuộc thứ tự khóa). */
-function isDeepEqual(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
-  if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null) {
-    return false;
-  }
-  if (Array.isArray(a) || Array.isArray(b)) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-    const arrA: unknown[] = a;
-    const arrB: unknown[] = b;
-    for (let i = 0; i < arrA.length; i += 1) {
-      const hasA = Object.prototype.hasOwnProperty.call(arrA, i);
-      const hasB = Object.prototype.hasOwnProperty.call(arrB, i);
-      const valA = hasA ? arrA[i] : undefined;
-      const valB = hasB ? arrB[i] : undefined;
-      if (hasA !== hasB && (valA !== undefined || valB !== undefined)) return false;
-      if (!isDeepEqual(valA, valB)) return false;
-    }
-    return true;
-  }
-  const objA = a as Record<string, unknown>;
-  const objB = b as Record<string, unknown>;
-  const keysA = Object.keys(objA).filter((k) => objA[k] !== undefined);
-  const keysB = Object.keys(objB).filter((k) => objB[k] !== undefined);
-  if (keysA.length !== keysB.length) return false;
-  return keysA.every(
-    (key) =>
-      Object.prototype.hasOwnProperty.call(objB, key) &&
-      objB[key] !== undefined &&
-      isDeepEqual(objA[key], objB[key]),
-  );
-}
-
-function isErrorWithStatusCode(error: unknown, status: number, code: string): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'status' in error &&
-    'code' in error &&
-    error.status === status &&
-    error.code === code
-  );
-}
 
 async function signInAs(username: string): Promise<void> {
   const { user } = await login(http, { username, password: DEMO_PASSWORD });
@@ -252,10 +210,8 @@ describe('MSW signatures and approvals handlers', () => {
 
     for (let i = 0; i < invalidPaths.length; i += 1) {
       const snapBefore = mockDb.load();
-      let badPathThrew = false;
-      let badPathMatched = false;
-      try {
-        await signBank(
+      await expectSafeRejects(
+        signBank(
           http,
           DEMO_TICKETS.A_APPROVAL_1,
           {
@@ -267,19 +223,11 @@ describe('MSW signatures and approvals handlers', () => {
             path_d: invalidPaths[i]!,
           },
           `idem-bad-path-${i}`,
-        );
-      } catch (error) {
-        badPathThrew = true;
-        badPathMatched = isErrorWithStatusCode(error, 400, 'VALIDATION_FAILED');
-      }
-      expectSafe(
-        badPathThrew && badPathMatched,
+        ),
+        { status: 400, code: 'VALIDATION_FAILED' },
         'Invalid path_d signBank must reject with 400 VALIDATION_FAILED',
       );
-      expectSafe(
-        isDeepEqual(mockDb.load(), snapBefore),
-        'Invalid path_d signBank must not mutate mockDb',
-      );
+      expectSafeEqual(mockDb.load(), snapBefore, 'Invalid path_d signBank must not mutate mockDb');
     }
 
     // Valid path of exact 20,000-char boundary passes validation (tested on A_APPROVAL_2)
@@ -371,10 +319,8 @@ describe('MSW signatures and approvals handlers', () => {
     const stepsBefore = target.steps.length;
     mockDb.save(db);
 
-    let missingEngThrew = false;
-    let missingEngMatched = false;
-    try {
-      await signBank(
+    await expectSafeRejects(
+      signBank(
         http,
         DEMO_TICKETS.A_APPROVAL_1,
         {
@@ -386,24 +332,12 @@ describe('MSW signatures and approvals handlers', () => {
           path_d: VALID_PATH,
         },
         'idem-missing-eng-sign',
-      );
-    } catch (error) {
-      missingEngThrew = true;
-      missingEngMatched =
-        isErrorWithStatusCode(error, 422, 'MISSING_SIGNATURES') &&
-        typeof error === 'object' &&
-        error !== null &&
-        'details' in error &&
-        typeof error.details === 'object' &&
-        error.details !== null &&
-        'missing' in error.details &&
-        Array.isArray(error.details.missing) &&
-        error.details.missing.length === 1 &&
-        Object.prototype.hasOwnProperty.call(error.details.missing, 0) &&
-        error.details.missing[0] === 'FIELD_ENG';
-    }
-    expectSafe(
-      missingEngThrew && missingEngMatched,
+      ),
+      {
+        status: 422,
+        code: 'MISSING_SIGNATURES',
+        details: { missing: ['FIELD_ENG'] },
+      } satisfies Partial<ApiRequestError>,
       'Bank sign without ENG field sign must reject with 422 MISSING_SIGNATURES',
     );
 
@@ -458,35 +392,21 @@ describe('MSW signatures and approvals handlers', () => {
     expect(replayed.id).toBe(DEMO_TICKETS.A_APPROVAL_1);
 
     // Same Idempotency-Key, different payload -> 409 CONFLICT
-    let conflictThrew = false;
-    let conflictMatched = false;
-    try {
-      await signBank(
+    await expectSafeRejects(
+      signBank(
         http,
         DEMO_TICKETS.A_APPROVAL_1,
         { ...payload, signer_name: 'Tên khác' },
         'idem-bank-replay-1',
-      );
-    } catch (error) {
-      conflictThrew = true;
-      conflictMatched = isErrorWithStatusCode(error, 409, 'CONFLICT');
-    }
-    expectSafe(
-      conflictThrew && conflictMatched,
+      ),
+      { status: 409, code: 'CONFLICT' } satisfies Partial<ApiRequestError>,
       'Reused Idempotency-Key with different payload must reject with 409 CONFLICT',
     );
 
     // New Idempotency-Key after SUCCESS -> 404 NOT_FOUND (out of scope)
-    let notFoundThrew = false;
-    let notFoundMatched = false;
-    try {
-      await signBank(http, DEMO_TICKETS.A_APPROVAL_1, payload, 'idem-bank-new-key-after-success');
-    } catch (error) {
-      notFoundThrew = true;
-      notFoundMatched = isErrorWithStatusCode(error, 404, 'NOT_FOUND');
-    }
-    expectSafe(
-      notFoundThrew && notFoundMatched,
+    await expectSafeRejects(
+      signBank(http, DEMO_TICKETS.A_APPROVAL_1, payload, 'idem-bank-new-key-after-success'),
+      { status: 404, code: 'NOT_FOUND' } satisfies Partial<ApiRequestError>,
       'New Idempotency-Key after SUCCESS must reject with 404 NOT_FOUND',
     );
   });
