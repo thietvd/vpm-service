@@ -79,7 +79,7 @@ Trưởng nhóm chép kết luận liên quan vào từng issue. Giữ số câu
 - **Lệnh B** gồm toàn bộ A rồi `pnpm --filter @vpm/web e2e:real` (Task 4). Kể cả khi chạy riêng một spec để kiểm đỏ trên worktree mới, script này tự build `@vpm/shared`, `@vpm/email-parser`, biên dịch máy chủ kiểm thử rồi build lại web bản thường vì `e2e` ghi bản mẫu vào `dist/`. Task 4 và mọi PR sau khi Task 4 gộp chạy B. Chạy Playwright một worker như #61. Dán kết quả từng lệnh vào PR.
 - **Màn hình** dùng token từ `DESIGN.md`, `AppLayout`, bảng có tiêu đề ghim trên máy tính, thẻ hoặc khối xếp dọc trên điện thoại. Có `LoadingState`, `EmptyState` hướng dẫn bước tiếp hoặc xóa bộ lọc, `ErrorState` cho thử tải lại. Khóa nút khi đang lưu. Giữ dữ liệu nhập an toàn khi lỗi. Có nhãn, tiêu điểm và thao tác bàn phím.
 - **Bẫy chữ viết cứng** Chép vào mọi issue giao diện, gồm Task 5–14. ESLint chỉ bắt chữ trực tiếp trong JSX và literal ở `label`, `placeholder`, `title`, `aria-label`, `description`. Soát cả biến, tiêu đề cột, mảng `data` của Mantine, nhãn `Select`, `SegmentedControl`, `Tabs`, chuỗi nội suy và thông báo. Đổi vi ↔ en và đối chiếu chữ thực tế trên màn, kể cả lỗi và nhãn trợ năng.
-- **Ảnh** đính vào PR, không đưa vào kho. Mỗi cảnh ghi trong task chụp ở **1440×900 và 390×844**. Từ Task 3, mỗi PR giao diện có ví dụ cả vi và en. Kiểm thêm 1280×800, 360×740 bằng Playwright. Đo cả trang, thẻ, hộp thoại và ngăn kéo. Không cuộn ngang, không cắt chữ, ô cuối và nút lưu không bị che. Ô nhập điện thoại từ 16px, vùng bấm ít nhất 48×48px.
+- **Ảnh** đính vào PR, không đưa vào kho. Mỗi cảnh ghi trong task chụp ở **1440×900 và 390×844**. Từ Task 3, mỗi PR giao diện có ví dụ cả vi và en. Kiểm thêm 1280×800, 360×740 bằng Playwright. Ở cả bốn khổ, kiểm tràn và khung nhìn trên trang, thẻ, hộp thoại và ngăn kéo. Không cuộn ngang, không cắt chữ, ô cuối và nút lưu không bị che. Chỉ ở hai khổ điện thoại (390×844, 360×740), kiểm cỡ chữ ô nhập từ 16px và vùng bấm ít nhất 48×48px.
 - Chỉ dữ liệu tự dựng. Không đọc `reference/`. Không lưu thông tin cá nhân hoặc bí mật trong URL trang, `next`, log, ảnh, trace, video, báo cáo lỗi hay tệp kèm PR. Chỉ áp quy tắc dữ liệu mẫu của #61 trong MSW. Không thêm dữ liệu thật để kiểm thử.
 
 ---
@@ -205,7 +205,7 @@ ALTER TABLE "user_session"
 
 1. Mở bản thường, đi qua proxy tới `GET /api/v1/health`, kiểm JSON có `db='ok'`. `GET /me` chưa đăng nhập trả 401. Đăng nhập qua HTTP cùng ngữ cảnh trình duyệt, tải lại đọc đúng người. Ghi sai Origin, thiếu hoặc sai CSRF → 403. Ghi hợp lệ → đọc lại thấy thay đổi. Chạy khi thiếu proxy phải đỏ.
 2. Bản thường không có controller MSW trong trình duyệt, nút tài khoản mẫu hay yêu cầu `/__mock`. Hai ca liên tiếp trong cùng spec dùng cùng preview, tiến trình API và cổng, ca sau không thấy dữ liệu hay phiên ca trước, vẫn có đủ dữ liệu mặc định. Kiểm cổng proxy không đổi khi chuyển sang cấu hình riêng cho ca 429. Không dựa vào thứ tự tệp, không dùng `page.route` trả dữ liệu cho ca nghiệm thu. Đổi dữ liệu seed và tạo dòng audit có dấu nhận biết ở ca đầu. Ca sau đối chiếu seed, kiểm không có dấu đó và cookie cũ trả 401. Kiểm thêm một ca chạy độc lập. Phân biệt log do chính bước tạo ADMIN và đăng nhập sinh ra.
-3. Tạo trang kiểm có hộp thoại tràn ngang nhưng tài liệu gốc không tràn. Hàm đo mới phải bắt được (#61). Kiểm vùng chạm sau khi mở xong, giữ sai số làm tròn 0,01px của helper cũ.
+3. Tạo trang kiểm có hộp thoại tràn ngang nhưng tài liệu gốc không tràn. Hàm đo mới phải bắt được (#61). Chỉ kiểm vùng chạm ở hai khổ điện thoại sau khi hộp thoại mở xong, giữ sai số làm tròn 0,01px của helper cũ.
 
 **Làm**
 
@@ -314,7 +314,12 @@ Giữ các hàm list sẵn có. Với `customers`, `sla`, `equipment` thì mở 
 - Nếu cập nhật cache bằng DTO, `await queryClient.cancelQueries` cho GET cạnh tranh, kiểm lại thế hệ rồi mới `setQueryData` (`queries/preferences.ts:326–339`). Giữ bản nháp từ thao tác đầu tiên như `pages/audit/AuditLogPage.tsx:163–180,319–329`.
 - Đặt `invalidateQueries` theo K7 và `refreshSession` khi task yêu cầu ở tầng hàm gọi hoặc provider, độc lập với việc màn còn mở. Xem `session/SessionProvider.tsx:194–205,275–288,482–488,545–547` về đổi thế hệ, gộp yêu cầu và xử lý sau ghi. Thứ tự làm mới theo từng task.
 
-**Helper bắt buộc từ #121 việc 2** Dùng `test/helpers/deferred.ts` (`createDeferred<T>()`) trong Vitest để điều khiển thứ tự phản hồi, không chờ theo số mili giây. Trong `e2e/helpers.ts` dùng `expectSafe(condition, fixedMessage)` cho dữ liệu nhạy cảm, `expectExactIdSet` cho mảng (kiểm thiếu, thừa, trùng), `collectAllApiPages` và `expectUiIdsMatchApi` cho danh sách phân trang. Trạm, nhóm và ứng viên trả mảng theo K8. Dùng `expectNoOverflowInPageAndDialogs`, `expectInViewport` và `expectAllTouchTargets(container)` trên trang và từng hộp thoại, ngăn kéo ở bốn khổ theo Ràng buộc chung.
+**Helper bắt buộc từ #121 việc 2**
+
+- Playwright nhập các helper từ `apps/web/e2e/helpers.ts`. Vitest nhập `expectSafe` và `expectExactIdSet` từ `apps/web/e2e/helpers-core.ts`, nhập `createDeferred` từ `apps/web/test/helpers/deferred.ts`. Dùng `createDeferred<T>()` để điều khiển thứ tự phản hồi, không chờ theo số mili giây.
+- Dùng `expectSafe(condition, fixedMessage)` cho dữ liệu nhạy cảm, `expectExactIdSet` cho mảng (kiểm thiếu, thừa, trùng), `collectAllApiPages` và `expectUiIdsMatchApi` cho danh sách phân trang. Trạm, nhóm và ứng viên trả mảng theo K8.
+- Ở cả bốn khổ (1440×900, 1280×800, 390×844, 360×740), dùng `expectNoOverflowInPageAndDialogs` và `expectInViewport` để kiểm tràn và khung nhìn trên trang và từng hộp thoại, ngăn kéo đang mở.
+- Chỉ ở hai khổ điện thoại (390×844, 360×740), dùng `expectAllTouchTargets(container)` để kiểm vùng bấm tối thiểu 48×48px trong vùng nội dung chính (`main`) và từng hộp thoại, ngăn kéo đang mở.
 
 ### Task 6 – AD-05 và bộ cột, bộ lọc từng danh sách
 
@@ -389,7 +394,7 @@ type ListPreferenceState = {
 | Tự làm cha hoặc chọn hậu duệ | Cả hai PUT trả 422 `STATION_CYCLE`, cây không đổi. Màn dịch lỗi vi/en, không hiện lỗi thô. | API thật `[Hồi quy]`, Vitest mô phỏng 422 | Bỏ dịch mã lỗi. |
 | Thiếu quyền hoặc thiếu phạm vi tất cả trạm | Thiếu `station.manage` không có menu, không mở được route, ghi trả 403. Quản lý hẹp tạo gốc trả 403. | Vitest route, e2e và `apiCall` `[Hồi quy]` | Bỏ chặn route. |
 | POST/PUT và GET nền theo bảng trạng thái | Bấm lặp chỉ ghi một lần. Chưa tải lại khi phiên chưa về. Kiểm đủ tiền tố K7, giữ bản nháp, bỏ kết quả cũ. | Vitest `createDeferred` | Bỏ chờ phiên, bỏ kiểm thế hệ hoặc chỉ làm mới khi màn còn mở. |
-| `[Bố cục]` Cây mở ba cấp, hộp sửa | Không tràn, ô cuối và nút lưu không bị che. Đo cả nút mở nhánh và điều khiển trong hộp theo quy ước chung. | E2E, helper bố cục chung | Vùng bấm mở nhánh dưới 48×48px trên điện thoại. |
+| `[Bố cục]` Cây mở ba cấp, hộp sửa | Ở cả bốn khổ, không tràn, ô cuối và nút lưu không bị che. Chỉ ở hai khổ điện thoại, đo cả vùng bấm của nút mở nhánh và các điều khiển trong hộp. | E2E, helper bố cục chung | Vùng bấm mở nhánh dưới 48×48px trên điện thoại. |
 
 **Làm** Dựng cây theo `parent_id` từ `GET /stations` → `StationDto[]`. Đặt hàm ghi và hook ghi trong hai tệp `stations.ts`. Gọi `POST /stations`, `PUT /stations/:id` theo `CreateStationInput`, `UpdateStationInput`.
 
@@ -425,12 +430,13 @@ type ListPreferenceState = {
 | Trưởng trong trạm thiếu vai trò, trưởng ngoài trạm, thành viên ngoài trạm | Lần lượt 422 `TEAM_LEAD_NOT_ELIGIBLE`, `TEAM_LEAD_OUT_OF_SCOPE`, `TEAM_MEMBER_OUT_OF_SCOPE`. Dịch vi/en, không in id từ `details`. | API thật `[Hồi quy]`, Vitest mô phỏng từng mã | Dùng lỗi thô hoặc nhầm hai lỗi trưởng nhóm. |
 | Thành viên vừa được thêm vào nhóm hoạt động khác trong phạm vi | Chọn người còn tự do, dùng phiên khác gán vào nhóm kia trước khi lưu. PUT trả 409 `CONFLICT`, hiện bản dịch, đọc lại không mất thành viên cũ. | E2E hai phiên, `expectExactIdSet`, Vitest lỗi vi/en | Báo lưu thành công hoặc hiển thị `details.user_id`. |
 | Chưa tải đủ nhóm, bấm lặp, rời màn, đổi phạm vi, lỗi sau ghi | Chưa có danh sách thì 0 PUT. Bấm lặp chỉ ghi một lần. Kiểm tập id, tiền tố làm mới, đọc lại phiên khi đổi nhóm mình và thông báo từng bước theo bảng trạng thái. | Vitest `createDeferred` | Gửi `[]` khi chưa tải, lặp POST sau lỗi PUT hoặc bỏ làm mới khi rời màn. |
-| `[Bố cục]` Nhóm trống, hộp sửa thành viên | Không tràn, thấy nút lưu và ô cuối. Đo cả hàng chọn thành viên và nút xóa lựa chọn nếu có. | E2E, helper bố cục chung | Vùng bấm chọn thành viên dưới 48×48px trên điện thoại. |
+| `[Bố cục]` Nhóm trống, hộp sửa thành viên | Ở cả bốn khổ, không tràn, thấy nút lưu và ô cuối. Chỉ ở hai khổ điện thoại, đo cả vùng bấm của hàng chọn thành viên và nút xóa lựa chọn nếu có. | E2E, helper bố cục chung | Vùng bấm chọn thành viên dưới 48×48px trên điện thoại. |
 
 **Làm**
 
 - `GET /teams?station_id=…` → `TeamDto[]` kèm `members`. Cho Task 8, xuất `listTeams(http: Http, query?: Partial<ListTeamsQuery>, signal?: AbortSignal): Promise<TeamDto[]>` ở client và `useListTeams(query?: Partial<ListTeamsQuery>, enabled?: boolean): UseQueryResult<TeamDto[], Error>` ở `queries/teams.ts`. Khóa `['teams', 'listTeams', userId, query ?? null]`. Kiểm `team.view` hoặc `team.manage` theo Q4 kể cả khi `enabled` mặc định true.
 - `GET /teams/candidates?station_id=…` → `TeamCandidateDto[]`. Truyền `enabled` theo `team.manage` và phạm vi vào `useListCandidates`. Khóa ô chọn khi thiếu quyền hoặc ngoài phạm vi. Không dùng `/users` cho COORD.
+- Form tạo nhóm cho phép chọn sẵn thành viên. Không chọn thì chỉ gọi `POST /teams`. Có chọn thì sau khi `POST /teams` thành công, gọi tiếp `PUT /teams/:id` theo bảng trạng thái.
 - `POST /teams` gửi `station_id,name,lead_user_id,active`. `PUT /teams/:id` gửi `name,lead_user_id,active,member_ids` (thay toàn bộ, tối đa 500). `team_id` của thành viên khác `lead_user_id`. Không in id ngoài phạm vi từ `details`.
 
 **Bảng trạng thái bất đồng bộ** Áp dụng cả các dòng chung.
@@ -670,7 +676,7 @@ Sau ghi làm mới `['sla']` và `['audit']`. Khi thay đổi mức, làm mới 
 | Bí mật và dữ liệu cá nhân | So JSON, nhật ký, biểu mẫu, cache, lỗi, ảnh và báo cáo CI. Giá bị loại khỏi DTO khi không được xem. BIOS chỉ hiện qua thao tác riêng. Cấu hình không nạp trước khi thiếu quyền | 1–2, 4–15 |
 | Ranh giới hai bản | Kiểm toàn bộ tệp build thường theo `test/build-no-mock.test.ts`, kể cả source map. Không có worker, `mau/`, `msw`, `__mock`, `vpm-mock-db`, tài khoản và tên ảnh mẫu. Demo vẫn chặn yêu cầu chưa có handler | 2–5, 15 |
 | Dữ liệu cũ | Phiên cũ, truy vấn đến muộn, mất quyền cùng user id, khóa ngoài null, phiên bản SLA cũ, thay module thiếu dòng, giá bị xóa do bỏ trường | 1, 2, 5–8, 10–15 |
-| Chữ và bố cục | Khóa vi/en, thông báo từng dòng, nhãn trợ năng, `LEFT/RIGHT`, vùng bấm, tràn bên trong hộp thoại và phần tử cuối trang (#61) | 2–15 |
+| Chữ và bố cục | Khóa vi/en, thông báo từng dòng, nhãn trợ năng, `LEFT/RIGHT`, vùng bấm chỉ ở hai khổ điện thoại, tràn bên trong hộp thoại và phần tử cuối trang (#61) | 2–15 |
 | Độ tin cậy kiểm thử | Ca đỏ đúng nguyên nhân và xanh sau sửa. Không chỉ kiểm mã HTTP. Có đối chứng dữ liệu trước/sau. CI không có lỗi chưa xử lý khi đóng CSDL như #81 | Tất cả |
 
 ## Xong đợt khi
@@ -726,7 +732,9 @@ Giao agy qua Orca. Bảng ghi model đầy đủ của người làm. Người s
 
 **Vòng soát**
 
-- Lượt đầu soát toàn diff. Lượt 2–3 chỉ xem lỗi đã báo và diff mới. Lỗi cùng loại báo một lần. Lỗi có từ trước ghi issue riêng. Còn lỗi Phải sửa sau lượt 3 thì dừng vòng worker, báo và hỏi chủ dự án trước, không tự hạ nhãn. Khi được đồng ý xử lý lỗi đã rõ, trưởng nhóm giao Astra high sửa trong worktree, không commit hay push. Trưởng nhóm tự kiểm đỏ → xanh và CI.
+- Lượt đầu soát toàn diff. Lượt 2–3 chỉ kiểm mục chưa đóng và diff mới từ lượt trước. Lỗi cùng loại báo một lần. Lỗi có từ trước ghi issue riêng.
+- Chỉ chuyển người sửa sớm sau lượt 2 khi worker sửa sai cùng một mục hai lần hoặc cần thiết kế lại. Hết lượt 3 còn **Phải sửa** thì dừng, báo và hỏi chủ dự án trước khi xử lý tiếp. Không tự hạ nhãn.
+- Khi chuyển người sửa, trưởng nhóm giao lỗi khoanh vùng cho `gpt-6.2-sol` high, lỗi kiến trúc cho `gpt-6.3-astra` high. Model đã soát PR không tự sửa lỗi mình bắt. Người được giao sửa trong worktree, không commit hay push. Trưởng nhóm tự kiểm đỏ → xanh và CI.
 - Không dùng Carbon. Nếu Sol hoặc Astra hết hạn mức khi soát mã agy, dùng reviewer Sonnet cho việc vừa, Opus cho việc phức tạp. Nếu Gemini hết hạn mức, báo chủ dự án, tiếp tục trên cùng nhánh bằng Codex theo độ khó, sau đó mới đến Claude qua agy. Mã Codex viết do reviewer Sonnet soát việc vừa, Opus soát việc phức tạp. Giữ nguyên nguyên tắc khác họ model và ghi rõ mọi thay đổi người làm, người soát trong báo cáo.
 
 ### Prompt giao việc mẫu

@@ -44,7 +44,8 @@ Hệ thống quản lý dịch vụ bảo trì thiết bị ngân hàng (ATM/VTM
 2. Tạo nhánh `gd<N>/<số-issue>-<mô-tả-ngắn>` **từ `dev`** (ví dụ `gd1/12-loc-nguon-header`).
 3. **Viết kiểm thử trước** (TDD), rồi mới viết code cho kiểm thử qua.
    - Với mỗi ca logic, hook, component trong bảng tiêu chí đạt, tạm bỏ riêng phần sửa, chạy **Vitest một tệp**, dán đúng dòng `FAIL` thật vào PR, khôi phục phần sửa và chạy lại cho xanh. Ghi `[Hồi quy]` cho hành vi đã có, `[Bố cục]` cho ca bố cục. Không ghi “đã đỏ” khi chưa chạy.
-   - Từ khi #121 việc 2 gộp, dùng helper chung của web. Trong `apps/web/e2e/helpers.ts` dùng `expectSafe(condition, fixedMessage)`, `expectExactIdSet`, `collectAllApiPages`, `expectUiIdsMatchApi`, `expectAllTouchTargets(container)` theo từng ca, không tự viết so sánh có thể in dữ liệu. Vitest dùng `createDeferred<T>()` trong `apps/web/test/helpers/deferred.ts` để điều khiển phản hồi.
+   - Từ khi #121 việc 2 gộp, dùng helper chung của web, không tự viết so sánh có thể in dữ liệu. Playwright nhập `expectSafe`, `expectExactIdSet`, `collectAllApiPages`, `expectUiIdsMatchApi` và `expectAllTouchTargets` từ `apps/web/e2e/helpers.ts`. Chỉ dùng `expectAllTouchTargets(container)` để đo vùng bấm tối thiểu 48×48px ở hai khổ điện thoại (390×844, 360×740).
+   - Vitest nhập `expectSafe` và `expectExactIdSet` từ `apps/web/e2e/helpers-core.ts`, nhập `createDeferred` từ `apps/web/test/helpers/deferred.ts` để điều khiển phản hồi.
 4. Commit nhỏ, thông điệp rõ (tiếng Việt hoặc Anh), không gộp việc ngoài phạm vi.
 5. Trước khi báo xong, chạy và dán kết quả: lint, typecheck, toàn bộ kiểm thử. Với bộ đọc email: **khớp 100% `expected.json` (70/70 thư)**.
 6. Chạy `pnpm check:test-safety` trước khi mở PR (từ khi #121 việc 2 gộp). Mở Pull Request **vào `dev`** theo mẫu, ghi `Closes #<số>`, liệt kê: đã làm gì, căn cứ mục đặc tả nào, kết quả kiểm thử, rủi ro, cách hoàn tác, câu hỏi còn mở.

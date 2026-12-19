@@ -24,7 +24,7 @@ Chốt ngưỡng từ lượt 1. Xét những gì PR gây ra hoặc làm nặng 
 
 | Nhãn | Khi nào | Chặn gộp? |
 |---|---|---|
-| **Phải sửa** | Sai hành vi theo đặc tả, quyết định đã chốt hoặc hợp đồng task. Vi phạm bảo mật, quyền, phạm vi hoặc lộ dữ liệu, kể cả qua lỗi, log, kiểm thử. Thiếu ca bắt buộc trong bảng tiêu chí đạt của kế hoạch hoặc bỏ riêng phần sửa mà ca đối chứng vẫn xanh. | Có |
+| **Phải sửa** | Sai hành vi theo đặc tả, quyết định đã chốt hoặc hợp đồng task. Vi phạm bảo mật, quyền, phạm vi hoặc lộ dữ liệu, kể cả qua lỗi, log, kiểm thử. Thiếu ca bắt buộc trong bảng tiêu chí đạt của kế hoạch, hoặc ca bắt buộc/ca kiểm của mục Phải sửa vẫn xanh khi bỏ riêng phần sửa. | Có |
 | **Nên sửa** | Mở rộng tổ hợp kiểm thử, tăng độ bền hoặc đề xuất cách làm khác khi chưa chứng minh được vi phạm tiêu chí bắt buộc. Tối đa 5 mục. | Không |
 | **Có từ trước** | Lỗi có sẵn trên `dev` mà PR không làm nặng thêm. Trưởng nhóm ghi issue riêng. | Không |
 
@@ -44,7 +44,7 @@ Chốt ngưỡng từ lượt 1. Xét những gì PR gây ra hoặc làm nặng 
 - Công cụ soát bảo mật nạp tệp này làm luật dự án (ví dụ `--context REVIEW.md`).
 - CI tự quét khóa bí mật (gitleaks) và thư viện có lỗ hổng (osv-scanner); người soát không cần làm lại phần này.
 
-## 7. Mẫu lời giao soát
+## 6. Mẫu lời giao soát
 
 **Lượt 1**
 
@@ -54,10 +54,10 @@ Chốt ngưỡng từ lượt 1. Xét những gì PR gây ra hoặc làm nặng 
 
 **Lượt 2–3**
 
-> Đọc `AGENTS.md`, `REVIEW.md`, báo cáo và danh sách sửa lượt trước. Chỉ kiểm mục chưa đóng theo căn cứ và bảng tiêu chí đã chốt, cùng diff từ `<SHA trước>` đến `<SHA mới>`. Giữ ngưỡng mục 3, không nâng Nên sửa. Chỉ mở Phải sửa mới theo hai trường hợp ở mục 4, ghi nhãn và lý do nếu sót.
+> Soát lượt <2|3> PR #<số>, chỉ đọc. Đọc `AGENTS.md`, `REVIEW.md`, báo cáo và danh sách sửa lượt trước. Chỉ kiểm mục chưa đóng theo căn cứ và bảng tiêu chí đã chốt, cùng diff từ `<SHA trước>` đến `<SHA mới>`. Giữ ngưỡng mục 3, không nâng Nên sửa. Chỉ mở Phải sửa mới theo hai trường hợp ở mục 4, ghi nhãn và lý do nếu sót.
 >
 > Ghi dòng đếm và kết luận như lượt 1, tiếp theo là bảng dưới đây rồi các lỗi mới theo mục 3. Hết lượt 3 còn Phải sửa thì dừng, báo chủ dự án.
-
-| Mục lượt trước | Đã sửa / chưa | Bằng chứng (`tệp:dòng`, ca kiểm hoặc kết quả `rg`) |
-|---|---|---|
-| `<số, nhãn>` | `<kết quả>` | `<căn cứ>` |
+>
+> | Mục lượt trước | Đã sửa / chưa | Bằng chứng (`tệp:dòng`, ca kiểm hoặc kết quả `rg`) |
+> |---|---|---|
+> | `<số, nhãn>` | `<kết quả>` | `<căn cứ>` |
