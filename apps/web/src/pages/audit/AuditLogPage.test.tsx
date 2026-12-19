@@ -476,6 +476,63 @@ describe('AuditLogPage (AD-05)', () => {
     expect(auditCalls.every((u) => !u.searchParams.has('entity'))).toBe(true);
   });
 
+  it('preserves typed entity search and keeps the audit unfiltered when preferences arrive late', async () => {
+    mockDesktop(true);
+    const prefKey = ['preferences', 'getPreference', 50, 'AD-05'];
+    const prefGate = Promise.withResolvers<Response>();
+    const auditCalls: URL[] = [];
+    const latePref: UserPreferenceDto = {
+      screen_code: 'AD-05',
+      columns_json: ['entity'],
+      filters_json: { entity: 'station' },
+    };
+    const auditPage: Page<AuditLogDto> = {
+      total: 1,
+      items: [
+        {
+          id: 10,
+          entity: 'equipment',
+          entity_id: '5',
+          field: 'name',
+          old_value: 'A',
+          new_value: 'B',
+          user_id: 1,
+          at: '2026-12-19T08:00:00+07:00',
+          source: 'WEB',
+        },
+      ],
+    };
+
+    server.use(
+      mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
+      mswHttp.get('*/api/v1/me/preferences', () => prefGate.promise),
+      mswHttp.get('*/api/v1/audit', ({ request }) => {
+        auditCalls.push(new URL(request.url));
+        return HttpResponse.json(auditPage);
+      }),
+    );
+
+    renderAuditApp('/nhat-ky');
+    const entityInput = await screen.findByRole<HTMLInputElement>('combobox', { name: 'Thực thể' });
+    await waitFor(() => expect(queryClient.getQueryState(prefKey)?.fetchStatus).toBe('fetching'));
+    act(() => entityInput.focus());
+    fireEvent.input(entityInput, { target: { value: 'Thiết' } });
+    expect(entityInput.value).toBe('Thiết');
+
+    prefGate.resolve(HttpResponse.json(latePref));
+    await waitFor(() => {
+      expect(queryClient.getQueryData(prefKey)).toEqual(latePref);
+      // The sole saved column proves the screen has rendered with the late preferences.
+      expect(screen.getAllByRole('columnheader').map((header) => header.textContent)).toEqual([
+        'Thực thể',
+      ]);
+      expect(entityInput.value).toBe('Thiết');
+    });
+
+    expect(screen.queryByRole('button', { name: 'Xóa bộ lọc thực thể' })).toBeNull();
+    expect(auditCalls.map((url) => url.searchParams.get('entity'))).toEqual([null]);
+  });
+
   it('treats page navigation on cached remount as user interaction so late GET preference cannot overwrite active entity or page (Round 2 #3)', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(FIXED_NOW_UTC);
@@ -651,12 +708,28 @@ describe('AuditLogPage (AD-05)', () => {
     expect(readCell(904, 'new_value')).toBe('init.c@example.com');
   });
 
-  it('clamps out-of-range page along sequence 1 -> 3 -> 2 when total shrinks to 80, and exposes onClear in EmptyState (Round 2 #7)', async () => {
+  it('waits for page 3 to refetch before clamping to page 2 and exposes onClear in EmptyState', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(FIXED_NOW_UTC);
     mockDesktop(true);
-    let totalCount = 120;
+    const page3Gate = Promise.withResolvers<Response>();
     const requestedPages: string[] = [];
+    const auditPage = (page: number, total: number): Page<AuditLogDto> => ({
+      total,
+      items: [
+        {
+          id: page,
+          entity: 'customer',
+          entity_id: '5',
+          field: 'name',
+          old_value: 'A',
+          new_value: 'B',
+          user_id: 1,
+          at: '2026-12-19T08:00:00+07:00',
+          source: 'WEB',
+        },
+      ],
+    });
 
     server.use(
       mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
@@ -669,27 +742,17 @@ describe('AuditLogPage (AD-05)', () => {
       ),
       mswHttp.get('*/api/v1/audit', ({ request }) => {
         const url = new URL(request.url);
-        const p = url.searchParams.get('page') ?? '1';
+        const requestedPage = url.searchParams.get('page') ?? '1';
         if (url.searchParams.get('entity_id') === 'missing') {
           return HttpResponse.json({ total: 0, items: [] } satisfies Page<AuditLogDto>);
         }
-        requestedPages.push(p);
-        return HttpResponse.json({
-          total: totalCount,
-          items: [
-            {
-              id: Number(p),
-              entity: 'customer',
-              entity_id: '5',
-              field: 'name',
-              old_value: 'A',
-              new_value: 'B',
-              user_id: 1,
-              at: '2026-12-19T08:00:00+07:00',
-              source: 'WEB',
-            },
-          ],
-        } satisfies Page<AuditLogDto>);
+        requestedPages.push(requestedPage);
+        if (requestedPage === '3') {
+          return page3Gate.promise;
+        }
+        return HttpResponse.json(
+          auditPage(Number(requestedPage), requestedPage === '1' ? 120 : 80),
+        );
       }),
     );
 
@@ -697,11 +760,27 @@ describe('AuditLogPage (AD-05)', () => {
     await screen.findByRole('button', { name: 'Trang 3' });
     expect(requestedPages).toEqual(['1']);
 
-    // Move to page 3 where server now returns total=80 (last valid page is 2 at page_size=50) -> clamps 1 -> 3 -> 2
-    totalCount = 80;
+    // Page 1 offers page 3. Its stale cache would incorrectly clamp the selection to page 1.
+    const page3Key = [
+      'audit',
+      'listAudit',
+      50,
+      { page: 3, page_size: 50, from: '2026-11-20', to: '2026-12-19' },
+    ];
+    queryClient.setQueryData(page3Key, auditPage(3, 50), {
+      updatedAt: FIXED_NOW_UTC.getTime() - 1,
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Trang 3' }));
     await waitFor(() => {
+      expect(requestedPages).toEqual(['1', '3']);
+      expect(queryClient.getQueryState(page3Key)?.fetchStatus).toBe('fetching');
+      expect(screen.getByTestId('audit-log-row').getAttribute('data-audit-id')).toBe('3');
+    });
+
+    page3Gate.resolve(HttpResponse.json({ total: 80, items: [] } satisfies Page<AuditLogDto>));
+    await waitFor(() => {
       expect(requestedPages).toEqual(['1', '3', '2']);
+      expect(screen.getByTestId('audit-log-row').getAttribute('data-audit-id')).toBe('2');
     });
 
     // Empty result exposes clearFilters button inside EmptyState

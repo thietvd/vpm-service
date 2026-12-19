@@ -316,6 +316,7 @@ export function AuditLogPage() {
                 data={entityOptions}
                 value={activeEntity}
                 searchable
+                onInput={() => setHasUserInteracted(true)}
                 rightSection={
                   activeEntity !== null ? (
                     <ActionIcon

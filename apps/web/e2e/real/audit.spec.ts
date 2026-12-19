@@ -39,9 +39,8 @@ async function fetchAllAuditPages(
   const pages: Page<AuditLogDto>[] = [];
   const allItems: AuditLogDto[] = [];
   let total = 0;
-  let pageNum = 1;
 
-  while (true) {
+  for (let pageNum = 1; pageNum <= Math.max(1, Math.ceil(total / PAGE_SIZE)); pageNum += 1) {
     const res = await apiCall(
       session,
       'GET',
@@ -54,21 +53,27 @@ async function fetchAllAuditPages(
     } else {
       expect(body.total).toBe(total);
     }
+    const expectedPageSize = Math.min(PAGE_SIZE, total - (pageNum - 1) * PAGE_SIZE);
+    expect(body.items.length, 'Số dòng API trên trang khớp total và page_size').toBe(
+      expectedPageSize,
+    );
     pages.push(body);
     allItems.push(...body.items);
-    if (allItems.length >= total || body.items.length === 0) {
-      break;
-    }
-    pageNum += 1;
   }
 
-  expect(allItems).toHaveLength(total);
+  const allIds = allItems.map((item) => item.id);
+  expect(allIds.length, 'Số dòng API khớp total').toBe(total);
+  expect(new Set(allIds).size, 'API trả đủ ID duy nhất').toBe(total);
   return {
     total,
     pages,
     allItems,
-    allIds: allItems.map((item) => item.id),
+    allIds,
   };
+}
+
+function countMissingIds(expected: Iterable<number>, actual: ReadonlySet<number>): number {
+  return [...expected].filter((id) => !actual.has(id)).length;
 }
 
 async function expectUiMatchesApiPage(
@@ -81,14 +86,22 @@ async function expectUiMatchesApiPage(
   await expect(page.getByTestId('audit-table-total')).toHaveText(expectedTotalText);
 
   const expectedIds = apiPage.items.map((item) => item.id);
+  let renderedIds: number[] = [];
   await expect
-    .poll(async () =>
-      page
-        .getByTestId('audit-log-row')
-        .evaluateAll((rows) => rows.map((el) => Number(el.getAttribute('data-audit-id')))),
+    .poll(
+      async () => {
+        renderedIds = await page
+          .getByTestId('audit-log-row')
+          .evaluateAll((rows) => rows.map((el) => Number(el.getAttribute('data-audit-id'))));
+        return (
+          renderedIds.length === expectedIds.length &&
+          renderedIds.every((id, index) => id === expectedIds[index])
+        );
+      },
+      { message: 'ID giao diện khớp thứ tự ID API trên trang' },
     )
-    .toEqual(expectedIds);
-  return expectedIds;
+    .toBe(true);
+  return renderedIds;
 }
 
 async function expectUiMatchesAllPages(
@@ -100,12 +113,17 @@ async function expectUiMatchesAllPages(
   for (let i = 0; i < allData.pages.length; i += 1) {
     if (i > 0) {
       const pageBtnName = locale === 'vi' ? `Trang ${i + 1}` : `Page ${i + 1}`;
-      await page.getByRole('button', { name: pageBtnName }).click();
+      await page.getByRole('button', { name: pageBtnName, exact: true }).click();
     }
     const pageIds = await expectUiMatchesApiPage(page, allData.pages[i]!, locale);
     collectedIds.push(...pageIds);
   }
-  expect(collectedIds).toEqual(allData.allIds);
+  const uiIds = new Set(collectedIds);
+  const apiIds = new Set(allData.allIds);
+  expect(collectedIds.length, 'Số dòng giao diện khớp total').toBe(allData.total);
+  expect(uiIds.size, 'Giao diện có đủ ID duy nhất').toBe(allData.total);
+  expect(countMissingIds(apiIds, uiIds), 'Giao diện thiếu ID so với API').toBe(0);
+  expect(countMissingIds(uiIds, apiIds), 'Giao diện thừa ID so với API').toBe(0);
   return collectedIds;
 }
 
@@ -126,7 +144,6 @@ test.describe('Real API E2E — AD-05 Audit Log & List Preferences', () => {
     adminSession,
     apiCall,
     loginSession,
-    loginWithPermissions,
     withLiveServers,
   }) => {
     const suffix = randomBytes(3).toString('hex');
@@ -278,6 +295,18 @@ test.describe('Real API E2E — AD-05 Audit Log & List Preferences', () => {
       roleCodes: ['ENG'],
       stationIds: [childA1.id],
     });
+    const newStationCoord = await createAndLoginRoleUser(
+      browser,
+      apiCall,
+      loginSession,
+      adminSession,
+      {
+        username: `coord.new.audit.${suffix}`,
+        fullName: `Dieu phoi tram moi ${suffix}`,
+        roleCodes: ['COORD'],
+        stationIds: [otherB.id],
+      },
+    );
 
     try {
       // 4. ENG calling /audit directly -> 403; opening /nhat-ky -> NoAccessPage
@@ -291,10 +320,10 @@ test.describe('Real API E2E — AD-05 Audit Log & List Preferences', () => {
 
       // 5. COORD at ParentA opens /nhat-ky
       const coordPage = await coord.session.context.newPage();
-      const usersCallsByCoord: string[] = [];
+      let usersCallsByCoord = 0;
       coordPage.on('request', (req) => {
         if (new URL(req.url()).pathname.startsWith('/api/v1/users')) {
-          usersCallsByCoord.push(req.url());
+          usersCallsByCoord += 1;
         }
       });
 
@@ -329,19 +358,17 @@ test.describe('Real API E2E — AD-05 Audit Log & List Preferences', () => {
       expect(Math.abs((afterScrollHeaderBox?.y ?? 0) - (initialHeaderBox?.y ?? 0))).toBeLessThan(2);
 
       // Verify remaining pages (Page 2..N) for COORD
-      for (let p = 2; p <= coordAllBefore.pages.length; p += 1) {
-        await coordPage.getByRole('button', { name: `Trang ${p}` }).click();
-        await expectUiMatchesApiPage(coordPage, coordAllBefore.pages[p - 1]!);
-      }
+      await expectUiMatchesAllPages(coordPage, coordAllBefore);
 
       // Filter by entity_id = eqIn.id -> exact match of ALL pages; includes all preMoveMachineIds
       const eqInCoordAll = await fetchAllAuditPages(apiCall, coord.session, `entity_id=${eqIn.id}`);
       await coordPage.getByLabel('Mã đối tượng', { exact: true }).fill(String(eqIn.id));
       await coordPage.getByRole('button', { name: 'Lọc', exact: true }).click();
       const eqInCoordUiIds = new Set(await expectUiMatchesAllPages(coordPage, eqInCoordAll));
-      for (const id of preMoveMachineIds) {
-        expect(eqInCoordUiIds.has(id)).toBe(true);
-      }
+      expect(
+        countMissingIds(preMoveMachineIds, eqInCoordUiIds),
+        'Lịch sử máy đủ trước khi chuyển',
+      ).toBe(0);
 
       // Round 2 #5: secret-safe cell-by-cell price masking (compare in memory, NEVER pass raw values into expect)
       const eqInTableText = await coordPage.locator('table').innerText();
@@ -357,12 +384,12 @@ test.describe('Real API E2E — AD-05 Audit Log & List Preferences', () => {
       const listPriceRows = eqInCoordAll.allItems.filter(
         (r) => r.entity === 'equipment' && r.field === 'list_price',
       );
-      const listPriceUpdateRow = listPriceRows.find((r) => r.old_value !== null);
-      const listPriceCreateRow = listPriceRows.find((r) => r.old_value === null);
-      expect(listPriceUpdateRow).toBeDefined();
-      expect(listPriceCreateRow).toBeDefined();
+      const listPriceUpdateId = listPriceRows.find((r) => r.old_value !== null)?.id;
+      const listPriceCreateId = listPriceRows.find((r) => r.old_value === null)?.id;
+      expect(listPriceUpdateId !== undefined, 'Có dòng cập nhật giá thiết bị').toBe(true);
+      expect(listPriceCreateId !== undefined, 'Có dòng tạo giá thiết bị').toBe(true);
 
-      const coordUpdateCells = await readRowValueCells(coordPage, listPriceUpdateRow!.id);
+      const coordUpdateCells = await readRowValueCells(coordPage, listPriceUpdateId!);
       const coordPriceMaskedBothSides =
         coordUpdateCells.oldVal === '***' && coordUpdateCells.newVal === '***';
       expect(
@@ -370,7 +397,7 @@ test.describe('Real API E2E — AD-05 Audit Log & List Preferences', () => {
         'COORD must see *** on both old_value and new_value of updated equipment list_price',
       ).toBe(true);
 
-      const coordCreateCells = await readRowValueCells(coordPage, listPriceCreateRow!.id);
+      const coordCreateCells = await readRowValueCells(coordPage, listPriceCreateId!);
       const coordCreatePriceMasked =
         coordCreateCells.oldVal === '—' && coordCreateCells.newVal === '***';
       expect(
@@ -383,8 +410,14 @@ test.describe('Real API E2E — AD-05 Audit Log & List Preferences', () => {
       await coordPage.getByRole('option', { name: 'Thiết bị', exact: true }).click();
       await coordPage.getByLabel('Mã đối tượng', { exact: true }).fill(String(eqOut.id));
       await coordPage.getByRole('button', { name: 'Lọc', exact: true }).click();
-      await expect(coordPage.getByTestId('audit-table-total')).toHaveText('Tổng 0 bản ghi');
-      expect(usersCallsByCoord).toEqual([]);
+      const outOfScopeAudit = await fetchAllAuditPages(
+        apiCall,
+        coord.session,
+        `entity=equipment&entity_id=${eqOut.id}`,
+      );
+      expect(outOfScopeAudit.total, 'COORD không thấy nhật ký máy ngoài trạm').toBe(0);
+      await expectUiMatchesAllPages(coordPage, outOfScopeAudit);
+      expect(usersCallsByCoord).toBe(0);
 
       // 6. Relocate eqIn from ChildA1 to OtherB -> ENTIRE history follows machine to OtherB
       const moveRes = await apiCall(adminSession, 'PUT', `/equipment/${eqIn.id}`, {
@@ -407,14 +440,40 @@ test.describe('Real API E2E — AD-05 Audit Log & List Preferences', () => {
       });
       expect(moveRes.status()).toBe(200);
 
+      // Snapshot audit rows added by the relocation before performing other mutations.
+      const postMoveEq = await fetchAllAuditPages(
+        apiCall,
+        adminSession,
+        `entity=equipment&entity_id=${eqIn.id}`,
+      );
+      const moveRows = postMoveEq.allItems.filter((row) => !preMoveMachineIds.has(row.id));
+      const moveIds = new Set(moveRows.map((row) => row.id));
+      expect(
+        moveRows.some((row) => row.field === 'station_id'),
+        'Thao tác chuyển máy sinh dòng đổi trạm',
+      ).toBe(true);
+
       // COORD at ParentA (now has 0 equipment in scope) reloads: 0 rows for eqIn across all 3 equipment entities
       await withLiveServers(() => coordPage.reload());
-      for (const entityLabel of ['Thiết bị', 'Module thiết bị', 'Liên hệ thiết bị']) {
+      for (const [entity, entityLabel] of [
+        ['equipment', 'Thiết bị'],
+        ['equipment_module', 'Module thiết bị'],
+        ['equipment_contact', 'Liên hệ thiết bị'],
+      ]) {
         await coordPage.getByRole('combobox', { name: 'Thực thể', exact: true }).click();
         await coordPage.getByRole('option', { name: entityLabel, exact: true }).click();
         await coordPage.getByLabel('Mã đối tượng', { exact: true }).fill(String(eqIn.id));
         await coordPage.getByRole('button', { name: 'Lọc', exact: true }).click();
-        await expect(coordPage.getByTestId('audit-table-total')).toHaveText('Tổng 0 bản ghi');
+        const oldStationMachineAudit = await fetchAllAuditPages(
+          apiCall,
+          coord.session,
+          `entity=${entity}&entity_id=${eqIn.id}`,
+        );
+        expect(
+          oldStationMachineAudit.total,
+          'Lọc theo thực thể máy ở trạm cũ trả tổng bằng 0',
+        ).toBe(0);
+        await expectUiMatchesAllPages(coordPage, oldStationMachineAudit);
       }
 
       // Clearing filters shows ALL pages matching API for empty-equipment COORD, and ZERO IDs from preMoveMachineIds appear anywhere
@@ -427,25 +486,36 @@ test.describe('Real API E2E — AD-05 Audit Log & List Preferences', () => {
           ['equipment', 'equipment_module', 'equipment_contact'].includes(r.entity),
         ),
       ).toBe(false);
-      const coordAfterMoveUiIds = await expectUiMatchesAllPages(coordPage, coordAfterMoveAll);
-      for (const movedId of preMoveMachineIds) {
-        expect(coordAfterMoveUiIds).not.toContain(movedId);
-      }
+      const coordAfterMoveUiIds = new Set(
+        await expectUiMatchesAllPages(coordPage, coordAfterMoveAll),
+      );
+      const preMoveIdsAtOldStation = [...preMoveMachineIds].filter((id) =>
+        coordAfterMoveUiIds.has(id),
+      ).length;
+      const moveIdsAtOldStation = [...moveIds].filter((id) => coordAfterMoveUiIds.has(id)).length;
+      expect(preMoveIdsAtOldStation, 'Trạm cũ không còn lịch sử trước khi chuyển').toBe(0);
+      expect(moveIdsAtOldStation, 'Trạm cũ không thấy các dòng do chuyển máy').toBe(0);
 
-      // User scoped to OtherB sees the ENTIRE relocated machine history (all pages, exact set including 100% of preMoveMachineIds)
-      const otherBViewer = await loginWithPermissions({
-        permissions: ['audit.view'],
-        stationIds: [otherB.id],
-      });
-      const otherBEqInAll = await fetchAllAuditPages(apiCall, otherBViewer, `entity_id=${eqIn.id}`);
-      const otherBPage = await otherBViewer.context.newPage();
+      // COORD at OtherB sees the full relocated history in both the full and filtered lists.
+      const otherBAll = await fetchAllAuditPages(apiCall, newStationCoord.session);
+      const otherBEqInAll = await fetchAllAuditPages(
+        apiCall,
+        newStationCoord.session,
+        `entity_id=${eqIn.id}`,
+      );
+      const otherBPage = await newStationCoord.session.context.newPage();
       await otherBPage.setViewportSize({ width: 1440, height: 900 });
       await withLiveServers(() => otherBPage.goto('/nhat-ky'));
+      const otherBAllUiIds = new Set(await expectUiMatchesAllPages(otherBPage, otherBAll));
       await otherBPage.getByLabel('Mã đối tượng', { exact: true }).fill(String(eqIn.id));
       await otherBPage.getByRole('button', { name: 'Lọc', exact: true }).click();
-      const otherBUiIds = new Set(await expectUiMatchesAllPages(otherBPage, otherBEqInAll));
-      for (const id of preMoveMachineIds) {
-        expect(otherBUiIds.has(id)).toBe(true);
+      const otherBFilteredUiIds = new Set(await expectUiMatchesAllPages(otherBPage, otherBEqInAll));
+      for (const uiIds of [otherBAllUiIds, otherBFilteredUiIds]) {
+        expect(
+          countMissingIds(preMoveMachineIds, uiIds),
+          'Trạm mới nhận đủ lịch sử trước khi chuyển',
+        ).toBe(0);
+        expect(countMissingIds(moveIds, uiIds), 'Trạm mới nhận đủ các dòng do chuyển máy').toBe(0);
       }
 
       // 7. ADMIN opens AD-05 UI: verifies ALL pages matching API, sees BOTH eqIn and eqOut histories, and sees exact unmasked WEB prices
@@ -455,12 +525,17 @@ test.describe('Real API E2E — AD-05 Audit Log & List Preferences', () => {
       const adminAll = await fetchAllAuditPages(apiCall, adminSession);
       expect(adminAll.total).toBeGreaterThan(coordAfterMoveAll.total);
       const adminUiIdSet = new Set(await expectUiMatchesAllPages(adminPage, adminAll));
-      for (const id of preMoveMachineIds) {
-        expect(adminUiIdSet.has(id)).toBe(true);
-      }
-      for (const id of eqOutAll.allIds) {
-        expect(adminUiIdSet.has(id)).toBe(true);
-      }
+      expect(
+        countMissingIds(preMoveMachineIds, adminUiIdSet),
+        'ADMIN thấy đủ lịch sử trước khi chuyển',
+      ).toBe(0);
+      expect(countMissingIds(moveIds, adminUiIdSet), 'ADMIN thấy đủ các dòng do chuyển máy').toBe(
+        0,
+      );
+      expect(
+        countMissingIds(eqOutAll.allIds, adminUiIdSet),
+        'ADMIN thấy đủ lịch sử máy ngoài trạm cũ',
+      ).toBe(0);
 
       // ADMIN WEB (with equipment.view_sensitive) sees exact unmasked eqIn list_price on both old_value and new_value
       const adminEqInAll = await fetchAllAuditPages(
@@ -474,7 +549,7 @@ test.describe('Real API E2E — AD-05 Audit Log & List Preferences', () => {
       await adminPage.getByRole('button', { name: 'Lọc', exact: true }).click();
       await expectUiMatchesAllPages(adminPage, adminEqInAll);
 
-      const adminPriceCells = await readRowValueCells(adminPage, listPriceUpdateRow!.id);
+      const adminPriceCells = await readRowValueCells(adminPage, listPriceUpdateId!);
       const adminSeesExactPrices =
         adminPriceCells.oldVal === String(priceInitial) &&
         adminPriceCells.newVal === String(priceUpdated);
@@ -485,6 +560,7 @@ test.describe('Real API E2E — AD-05 Audit Log & List Preferences', () => {
     } finally {
       await coord.session.context.close();
       await eng.session.context.close();
+      await newStationCoord.session.context.close();
     }
   });
 
@@ -587,21 +663,21 @@ test.describe('Real API E2E — AD-05 Audit Log & List Preferences', () => {
       'User without user.manage must never see unmasked email-shaped username or email',
     ).toBe(false);
 
-    const usernameRowDto = emailUserAuditAll.allItems.find((r) => r.field === 'username');
-    const emailUpdateRowDto = emailUserAuditAll.allItems.find(
+    const usernameRowId = emailUserAuditAll.allItems.find((r) => r.field === 'username')?.id;
+    const emailUpdateRowId = emailUserAuditAll.allItems.find(
       (r) => r.field === 'email' && r.old_value !== null,
-    );
-    expect(usernameRowDto).toBeDefined();
-    expect(emailUpdateRowDto).toBeDefined();
+    )?.id;
+    expect(usernameRowId !== undefined, 'Có dòng tạo tên đăng nhập dạng email').toBe(true);
+    expect(emailUpdateRowId !== undefined, 'Có dòng cập nhật email người dùng').toBe(true);
 
-    const usernameCells = await readRowValueCells(page, usernameRowDto!.id);
+    const usernameCells = await readRowValueCells(page, usernameRowId!);
     const maskedUsernameOk = usernameCells.oldVal === '—' && usernameCells.newVal === '***';
     expect(
       maskedUsernameOk,
       'User without user.manage must see dash and *** on email-shaped username row',
     ).toBe(true);
 
-    const emailUpdateCells = await readRowValueCells(page, emailUpdateRowDto!.id);
+    const emailUpdateCells = await readRowValueCells(page, emailUpdateRowId!);
     const maskedEmailBothSidesOk =
       emailUpdateCells.oldVal === '***' && emailUpdateCells.newVal === '***';
     expect(
@@ -619,11 +695,16 @@ test.describe('Real API E2E — AD-05 Audit Log & List Preferences', () => {
     await page.getByRole('button', { name: 'Lọc', exact: true }).click();
     await expectUiMatchesAllPages(page, plainAuditAll);
 
-    const plainUsernameRowDto = plainAuditAll.allItems.find((r) => r.field === 'username');
-    expect(plainUsernameRowDto).toBeDefined();
-    const plainCells = await readRowValueCells(page, plainUsernameRowDto!.id);
-    const plainUsernameOk = plainCells.oldVal === '—' && plainCells.newVal === plainUsername;
-    expect(plainUsernameOk, 'Non-email username must remain unmasked on AD-05').toBe(true);
+    const plainUsernameRowId = plainAuditAll.allItems.find((r) => r.field === 'username')?.id;
+    expect(plainUsernameRowId !== undefined, 'Có dòng tạo tên đăng nhập thường').toBe(true);
+    const plainCells = await readRowValueCells(page, plainUsernameRowId!);
+    expect(plainCells.oldVal === '—', 'audit.view: ô cũ của tên đăng nhập thường là dấu gạch').toBe(
+      true,
+    );
+    expect(
+      plainCells.newVal === plainUsername,
+      'audit.view: ô mới hiện đúng tên đăng nhập thường',
+    ).toBe(true);
 
     // 2. Date range validation: inverted range & >366 days -> client-side AUDIT_RANGE_INVALID under `to`, no GET sent
     const currentToValue = await page.getByLabel('Đến ngày', { exact: true }).inputValue();
@@ -677,10 +758,23 @@ test.describe('Real API E2E — AD-05 Audit Log & List Preferences', () => {
     await modal.getByRole('button', { name: 'Lưu tùy chọn' }).click();
     const putReq = await putReqPromise;
     const putPayload = putReq.postDataJSON() as Record<string, unknown>;
-    expect(putPayload['screen_code']).toBe('AD-05');
-    expect(putPayload['filters_json']).toEqual({ entity: 'user' });
-    expect(putPayload['columns_json']).not.toContain('source');
-    expect(putPayload['columns_json']).not.toContain('field');
+    const savedFilters = putPayload['filters_json'];
+    const savedColumns = putPayload['columns_json'];
+    expect(putPayload['screen_code'] === 'AD-05', 'PUT lưu tùy chọn đúng màn').toBe(true);
+    expect(
+      typeof savedFilters === 'object' &&
+        savedFilters !== null &&
+        'entity' in savedFilters &&
+        savedFilters.entity === 'user' &&
+        Object.keys(savedFilters).length === 1,
+      'PUT chỉ lưu bộ lọc thực thể đã chọn',
+    ).toBe(true);
+    expect(
+      Array.isArray(savedColumns) &&
+        !savedColumns.includes('source') &&
+        !savedColumns.includes('field'),
+      'PUT loại hai cột đã bỏ chọn',
+    ).toBe(true);
 
     await expect(modal).toBeHidden();
     await expect(page.getByRole('columnheader', { name: 'Nguồn' })).toHaveCount(0);
@@ -756,8 +850,8 @@ test.describe('Real API E2E — AD-05 Audit Log & List Preferences', () => {
     );
     await expectUiMatchesAllPages(adminPage, adminUserAuditAll);
 
-    const adminUsernameCells = await readRowValueCells(adminPage, usernameRowDto!.id);
-    const adminEmailCells = await readRowValueCells(adminPage, emailUpdateRowDto!.id);
+    const adminUsernameCells = await readRowValueCells(adminPage, usernameRowId!);
+    const adminEmailCells = await readRowValueCells(adminPage, emailUpdateRowId!);
     const adminSeesUnmaskedUser =
       adminUsernameCells.oldVal === '—' &&
       adminUsernameCells.newVal === emailUsername &&
@@ -766,6 +860,24 @@ test.describe('Real API E2E — AD-05 Audit Log & List Preferences', () => {
     expect(
       adminSeesUnmaskedUser,
       'ADMIN with user.manage must see unmasked username and old/new email cells',
+    ).toBe(true);
+
+    const adminPlainAuditAll = await fetchAllAuditPages(
+      apiCall,
+      adminSession,
+      `entity=user&entity_id=${plainUser.user.id}`,
+    );
+    await adminPage.getByLabel('Mã đối tượng', { exact: true }).fill(String(plainUser.user.id));
+    await adminPage.getByRole('button', { name: 'Lọc', exact: true }).click();
+    await expectUiMatchesAllPages(adminPage, adminPlainAuditAll);
+
+    const adminPlainCells = await readRowValueCells(adminPage, plainUsernameRowId!);
+    expect(adminPlainCells.oldVal === '—', 'ADMIN: ô cũ của tên đăng nhập thường là dấu gạch').toBe(
+      true,
+    );
+    expect(
+      adminPlainCells.newVal === plainUsername,
+      'ADMIN: ô mới hiện đúng tên đăng nhập thường',
     ).toBe(true);
 
     // Switch ADMIN profile locale to EN and verify English AD-05 labels, clear button aria-label, & zero overflow
