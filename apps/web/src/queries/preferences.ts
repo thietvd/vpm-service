@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getPreference, upsertPreference } from '@vpm/api-client';
 import { SCREEN_CODE_RE, type UserPreferenceDto } from '@vpm/shared';
-import { useCallback, useMemo, useSyncExternalStore } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useLocation } from 'react-router';
 import { http } from '../api/http';
 import { useSession } from '../session/useSession';
@@ -56,7 +56,6 @@ const TABLE_FILTER_OWNERS: Readonly<Record<string, string>> = {
 };
 
 const inFlightScreenSaves = new Set<string>();
-const screenWriteEpochs = new Map<string, number>();
 const lockListeners = new Set<() => void>();
 
 function subscribeScreenLocks(listener: () => void): () => void {
@@ -85,14 +84,6 @@ function releaseScreenLock(lockKey: string): void {
   if (inFlightScreenSaves.delete(lockKey)) {
     notifyScreenLocks();
   }
-}
-
-function getScreenWriteEpoch(lockKey: string): number {
-  return screenWriteEpochs.get(lockKey) ?? 0;
-}
-
-function bumpScreenWriteEpoch(lockKey: string): void {
-  screenWriteEpochs.set(lockKey, getScreenWriteEpoch(lockKey) + 1);
 }
 
 function dedupeStrings(items: readonly string[]): string[] {
@@ -230,6 +221,10 @@ export function useListPreferences({
 
   // Capture scope generation at render time so stale callbacks from an older scope always reject.
   const capturedScopeGen = getScopeGeneration();
+  const sourcesReadyRef = useRef(sourcesReady);
+  useLayoutEffect(() => {
+    sourcesReadyRef.current = sourcesReady;
+  }, [sourcesReady]);
 
   const sessionReady =
     status === 'authenticated' &&
@@ -249,13 +244,8 @@ export function useListPreferences({
     queryKey,
     queryFn: async ({ signal }) => {
       const expectedScope = getScopeGeneration();
-      const expectedWriteEpoch = getScreenWriteEpoch(lockKey);
       const dto = await getPreference(http, { screen_code: screenCode }, signal);
-      if (
-        signal.aborted ||
-        getScopeGeneration() !== expectedScope ||
-        getScreenWriteEpoch(lockKey) !== expectedWriteEpoch
-      ) {
+      if (signal.aborted || getScopeGeneration() !== expectedScope) {
         throw new DOMException('Aborted', 'AbortError');
       }
       return dto;
@@ -294,17 +284,21 @@ export function useListPreferences({
         !sessionReady ||
         !validScreenCode ||
         !sourcesReady ||
+        !sourcesReadyRef.current ||
         getScopeGeneration() !== capturedScopeGen
       ) {
         throw new PreferencesNotReadyError();
       }
-      if (query.isPending || query.isFetching || query.isError) {
+      const liveState = queryClient.getQueryState<UserPreferenceDto, Error>(queryKey);
+      if (
+        !liveState ||
+        liveState.status !== 'success' ||
+        liveState.fetchStatus === 'fetching' ||
+        liveState.data === undefined
+      ) {
         throw new PreferencesNotReadyError();
       }
-      const cached = queryClient.getQueryData<UserPreferenceDto>(queryKey);
-      if (!cached) {
-        throw new PreferencesNotReadyError();
-      }
+      const cached = liveState.data;
       if (!acquireScreenLock(lockKey)) {
         throw new PreferencesNotReadyError('A preference save is already in progress');
       }
@@ -334,7 +328,6 @@ export function useListPreferences({
         }
 
         // Cancel any competing in-flight GET for this screen before committing PUT result.
-        bumpScreenWriteEpoch(lockKey);
         await queryClient.cancelQueries({ queryKey });
 
         if (getScopeGeneration() !== capturedScopeGen) {
@@ -362,9 +355,6 @@ export function useListPreferences({
       sourcesReady,
       capturedScopeGen,
       getScopeGeneration,
-      query.isPending,
-      query.isFetching,
-      query.isError,
       queryClient,
       queryKey,
       lockKey,

@@ -162,10 +162,7 @@ export function AuditLogPage() {
   const [defaultDates] = useState(() => getDefaultAuditDateInputs());
   const [hasUserInteracted, setHasUserInteracted] = useState(false);
   const [prefsSettledOnce, setPrefsSettledOnce] = useState(false);
-
-  if (!prefs.isPending && !prefsSettledOnce) {
-    setPrefsSettledOnce(true);
-  }
+  const [initialEntityApplied, setInitialEntityApplied] = useState(false);
 
   const [selectedEntity, setSelectedEntity] = useState<string | null>(null);
   const [entityIdDraft, setEntityIdDraft] = useState('');
@@ -177,8 +174,19 @@ export function AuditLogPage() {
   const [toInput, setToInput] = useState(defaultDates.to);
   const [page, setPage] = useState(1);
 
-  const savedEntity = typeof prefs.filters['entity'] === 'string' ? prefs.filters['entity'] : null;
-  const activeEntity = hasUserInteracted ? selectedEntity : savedEntity;
+  if (!prefs.isPending && !prefsSettledOnce) {
+    setPrefsSettledOnce(true);
+  }
+  if (!prefs.isPending && !hasUserInteracted && !initialEntityApplied) {
+    const savedEntity =
+      typeof prefs.filters['entity'] === 'string' ? prefs.filters['entity'] : null;
+    if (savedEntity !== null) {
+      setSelectedEntity(savedEntity);
+    }
+    setInitialEntityApplied(true);
+  }
+
+  const activeEntity = selectedEntity;
 
   const validated = useMemo(
     () =>
@@ -204,8 +212,8 @@ export function AuditLogPage() {
 
   const auditQuery = useListAudit(validated.ok ? validated.query : undefined, queryReady);
 
-  // Clamp out-of-range page down to the last valid page when total shrinks (Review #13).
-  if (auditQuery.data) {
+  // Clamp out-of-range page down to the last valid page only from current settled query data (Round 2 #7).
+  if (auditQuery.isSuccess && !auditQuery.isPlaceholderData && !auditQuery.isFetching) {
     const totalPages = Math.max(1, Math.ceil(auditQuery.data.total / DEFAULT_PAGE_SIZE));
     if (page > totalPages) {
       setPage(totalPages);
@@ -354,6 +362,7 @@ export function AuditLogPage() {
                   },
                 }}
                 onChange={(e) => {
+                  setHasUserInteracted(true);
                   setEntityIdDraft(e.currentTarget.value);
                 }}
               />
@@ -371,6 +380,7 @@ export function AuditLogPage() {
                   },
                 }}
                 onChange={(e) => {
+                  setHasUserInteracted(true);
                   setUserIdDraft(e.currentTarget.value);
                 }}
               />
