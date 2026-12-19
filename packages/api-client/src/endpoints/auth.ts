@@ -9,7 +9,9 @@ export function login(http: Http, input: LoginInput): Promise<{ user: MeDto }> {
 }
 
 export function logout(http: Http): Promise<void> {
-  return http.request<void>('POST', '/auth/logout');
+  return http.request<void>('POST', '/auth/logout', {
+    authProbe: true,
+  });
 }
 
 export function changePassword(http: Http, input: ChangePasswordInput): Promise<void> {

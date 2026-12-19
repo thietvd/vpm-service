@@ -21,18 +21,28 @@ import { extractRoleCodes } from './landing';
 export type SessionStatus = 'loading' | 'authenticated' | 'anonymous';
 export type SessionEndReason = 'logout' | 'expired' | null;
 
-type SessionBroadcastEvent = { type: 'login' | 'logout' | 'switch' };
+type SessionBroadcastEvent = { type: 'login' | 'logout' | 'switch' | 'refresh' };
 
 interface InFlightRevalidation {
   gen: number;
   seq: number;
   maskContent: boolean;
+  forPasswordChange: boolean;
   endReasonOn401: SessionEndReason;
   promise: Promise<MeDto | null>;
 }
 
 const SESSION_CHANNEL_NAME = 'vpm-session';
 const VISIBILITY_REVALIDATE_MS = 60_000;
+
+export interface ReplaceSessionOptions {
+  expectedGeneration?: number;
+  broadcast?: 'switch' | 'refresh';
+}
+
+export interface RefreshSessionOptions {
+  broadcast?: boolean;
+}
 
 export interface SessionContextValue {
   me: MeDto | null;
@@ -46,11 +56,12 @@ export interface SessionContextValue {
   logoutErrorCode: string | null;
   signInSeq: number;
   clearLogoutError: () => void;
+  getSessionGeneration: () => number;
   can: (p: Permission) => boolean;
   signIn: (input: LoginInput) => Promise<void>;
   signOut: () => Promise<void>;
-  replaceSession: (me: MeDto) => void;
-  refreshSession: () => Promise<MeDto | null>;
+  replaceSession: (me: MeDto, opts?: ReplaceSessionOptions) => void;
+  refreshSession: (opts?: RefreshSessionOptions) => Promise<MeDto | null>;
 }
 
 export const SessionContext = createContext<SessionContextValue | null>(null);
@@ -125,6 +136,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const mountedRef = useRef(true);
   const statusRef = useRef<SessionStatus>('loading');
   const meRef = useRef<MeDto | null>(null);
+  const isLoggingOutRef = useRef(false);
   const generationRef = useRef(0);
   const revalidateSeqRef = useRef(0);
   const lastVerifiedAtRef = useRef(0);
@@ -244,6 +256,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
       if (!opts.keepRevalidating) {
         statusRef.current = 'anonymous';
+        isLoggingOutRef.current = false;
         setEndReason(reason);
         setBootErrorCode(null);
         setLogoutErrorCode(null);
@@ -266,7 +279,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         maskContent?: boolean;
         endReasonOn401?: SessionEndReason;
         fresh?: boolean;
+        forPasswordChange?: boolean;
         rethrowError?: boolean;
+        broadcastOnSuccess?: SessionBroadcastEvent['type'];
       } = {},
     ): Promise<MeDto | null> => {
       const gen = generationRef.current;
@@ -289,6 +304,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         gen,
         seq,
         maskContent: Boolean(opts.maskContent),
+        forPasswordChange: Boolean(opts.forPasswordChange),
         endReasonOn401: opts.endReasonOn401 ?? null,
         promise: Promise.resolve(null),
       };
@@ -306,7 +322,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           ) {
             return null;
           }
-          return applyAuthenticatedSession(user, gen, { expectedRevalidateSeq: seq });
+          return applyAuthenticatedSession(user, gen, {
+            expectedRevalidateSeq: seq,
+            broadcast: opts.broadcastOnSuccess,
+          });
         })
         .catch(async (err: unknown) => {
           if (
@@ -356,7 +375,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   // Unauthorized (401) listener — single redirect handled by ProtectedShell
   useEffect(() => {
     return http.onUnauthorized(() => {
-      if (statusRef.current !== 'authenticated') {
+      if (statusRef.current !== 'authenticated' || isLoggingOutRef.current) {
         return;
       }
       const gen = generationRef.current + 1;
@@ -369,10 +388,23 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     });
   }, [endSession]);
 
-  // Forbidden (403 FORBIDDEN / PASSWORD_CHANGE_REQUIRED) listener — coalesced refresh
+  // Forbidden (403 FORBIDDEN / PASSWORD_CHANGE_REQUIRED) listener
   useEffect(() => {
-    return http.onForbidden(() => {
-      if (statusRef.current !== 'authenticated') {
+    return http.onForbidden((error) => {
+      if (statusRef.current !== 'authenticated' || isLoggingOutRef.current) {
+        return;
+      }
+      if (error.code === 'PASSWORD_CHANGE_REQUIRED') {
+        const existing = revalidateInFlightRef.current;
+        if (existing && existing.gen === generationRef.current && existing.forPasswordChange) {
+          return;
+        }
+        void revalidate({
+          maskContent: true,
+          fresh: true,
+          forPasswordChange: true,
+          endReasonOn401: 'expired',
+        });
         return;
       }
       void revalidate({ maskContent: false, endReasonOn401: 'expired' });
@@ -390,7 +422,24 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const handleMessage = (event: MessageEvent<unknown>) => {
       const data = event.data as Partial<SessionBroadcastEvent> | null;
       const eventType = data?.type;
-      if (eventType !== 'login' && eventType !== 'logout' && eventType !== 'switch') {
+      if (
+        eventType !== 'login' &&
+        eventType !== 'logout' &&
+        eventType !== 'switch' &&
+        eventType !== 'refresh'
+      ) {
+        return;
+      }
+
+      if (eventType === 'refresh') {
+        if (statusRef.current !== 'authenticated' || isLoggingOutRef.current) {
+          return;
+        }
+        void revalidate({
+          maskContent: false,
+          fresh: true,
+          endReasonOn401: 'expired',
+        });
         return;
       }
 
@@ -435,7 +484,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       if (document.visibilityState !== 'visible') {
         return;
       }
-      if (statusRef.current !== 'authenticated') {
+      if (statusRef.current !== 'authenticated' || isLoggingOutRef.current) {
         return;
       }
       if (Date.now() - lastVerifiedAtRef.current < VISIBILITY_REVALIDATE_MS) {
@@ -467,6 +516,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(async (): Promise<void> => {
     generationRef.current += 1;
     revalidateInFlightRef.current = null;
+    isLoggingOutRef.current = true;
     setIsRevalidating(false);
     setIsLoggingOut(true);
     setLogoutErrorCode(null);
@@ -475,6 +525,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     } catch (err: unknown) {
       if (!(err instanceof ApiRequestError && err.status === 401)) {
         const code = err instanceof ApiRequestError ? err.code : 'UNKNOWN';
+        isLoggingOutRef.current = false;
         setIsLoggingOut(false);
         setLogoutErrorCode(code);
         return;
@@ -488,11 +539,23 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, [endSession]);
 
   const replaceSession = useCallback(
-    (nextMe: MeDto): void => {
+    (nextMe: MeDto, opts?: ReplaceSessionOptions): void => {
+      if (opts?.expectedGeneration !== undefined) {
+        if (
+          statusRef.current !== 'authenticated' ||
+          isLoggingOutRef.current ||
+          generationRef.current !== opts.expectedGeneration ||
+          meRef.current?.id !== nextMe.id
+        ) {
+          return;
+        }
+      }
       const gen = generationRef.current + 1;
       generationRef.current = gen;
       revalidateInFlightRef.current = null;
-      void applyAuthenticatedSession(nextMe, gen, { broadcast: 'switch' }).catch(() => {
+      void applyAuthenticatedSession(nextMe, gen, {
+        broadcast: opts?.broadcast ?? 'switch',
+      }).catch(() => {
         if (mountedRef.current && generationRef.current === gen) {
           setIsRevalidating(false);
         }
@@ -501,14 +564,20 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     [applyAuthenticatedSession],
   );
 
-  const refreshSession = useCallback((): Promise<MeDto | null> => {
-    return revalidate({
-      maskContent: false,
-      endReasonOn401: 'expired',
-      fresh: true,
-      rethrowError: true,
-    });
-  }, [revalidate]);
+  const refreshSession = useCallback(
+    (opts?: RefreshSessionOptions): Promise<MeDto | null> => {
+      return revalidate({
+        maskContent: false,
+        endReasonOn401: 'expired',
+        fresh: true,
+        rethrowError: true,
+        broadcastOnSuccess: opts?.broadcast ? 'refresh' : undefined,
+      });
+    },
+    [revalidate],
+  );
+
+  const getSessionGeneration = useCallback(() => generationRef.current, []);
 
   const clearLogoutError = useCallback(() => {
     setLogoutErrorCode(null);
@@ -539,6 +608,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       logoutErrorCode,
       signInSeq,
       clearLogoutError,
+      getSessionGeneration,
       can,
       signIn,
       signOut,
@@ -557,6 +627,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       logoutErrorCode,
       signInSeq,
       clearLogoutError,
+      getSessionGeneration,
       can,
       signIn,
       signOut,
@@ -581,7 +652,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
                 generationRef.current += 1;
                 revalidateInFlightRef.current = null;
                 setBootErrorCode(null);
-                void revalidate({ maskContent: true, endReasonOn401: null });
+                void revalidate({ maskContent: true, fresh: true, endReasonOn401: null });
               }}
             >
               {t('common:retry')}

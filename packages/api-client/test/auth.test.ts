@@ -44,9 +44,14 @@ function sampleMe(overrides: Partial<MeDto> = {}): MeDto {
 
 describe('auth and me endpoints', () => {
   it('login posts to /auth/login without CSRF and skips onUnauthorized on 401', async () => {
-    const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+    const calls: Array<{ url: string; method: string | undefined; hasCsrf: boolean }> = [];
     const fetchMock = vi.fn<typeof fetch>((input, init) => {
-      calls.push({ url: inputToUrl(input), init });
+      const headers = new Headers(init?.headers);
+      calls.push({
+        url: inputToUrl(input),
+        method: init?.method,
+        hasCsrf: headers.get('X-CSRF-Token') !== null,
+      });
       return Promise.resolve(
         jsonResponse({ code: 'INVALID_CREDENTIALS', message: 'Invalid' }, 401),
       );
@@ -65,23 +70,67 @@ describe('auth and me endpoints', () => {
     });
 
     expect(onUnauth).not.toHaveBeenCalled();
-    expect(calls).toHaveLength(1);
+    expect(calls.length).toBe(1);
     expect(calls[0]?.url).toBe('http://localhost/api/v1/auth/login');
-    expect(calls[0]?.init?.method).toBe('POST');
-    const headers = new Headers(calls[0]?.init?.headers);
-    expect(headers.get('X-CSRF-Token')).toBeNull();
+    expect(calls[0]?.method).toBe('POST');
+    expect(calls[0]?.hasCsrf).toBe(false);
+  });
+
+  it('logout sends CSRF token and skips onUnauthorized when receiving 401 (A-2)', async () => {
+    const csrfToken = 'csrf-logout-401';
+    let seenUrl = '';
+    let seenMethod: string | undefined;
+    let csrfMatched = false;
+
+    const fetchMock = vi.fn<typeof fetch>((input, init) => {
+      seenUrl = inputToUrl(input);
+      seenMethod = init?.method;
+      const headers = new Headers(init?.headers);
+      csrfMatched = headers.get('X-CSRF-Token') === csrfToken;
+      return Promise.resolve(
+        jsonResponse({ code: 'UNAUTHENTICATED', message: 'Already expired' }, 401),
+      );
+    });
+
+    const http = createHttp({ baseUrl: 'http://localhost/api/v1', fetchImpl: fetchMock });
+    http.setCsrfToken(csrfToken);
+    const onUnauth = vi.fn();
+    http.onUnauthorized(onUnauth);
+
+    await expect(logout(http)).rejects.toMatchObject({ status: 401, code: 'UNAUTHENTICATED' });
+    expect(onUnauth).not.toHaveBeenCalled();
+    expect(seenUrl).toBe('http://localhost/api/v1/auth/logout');
+    expect(seenMethod).toBe('POST');
+    expect(csrfMatched).toBe(true);
   });
 
   it('changePassword posts to /auth/password with CSRF token and resolves undefined on 204', async () => {
-    const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
-    const fetchMock = vi.fn<typeof fetch>((input, init) => {
-      calls.push({ url: inputToUrl(input), init });
-      return Promise.resolve(new Response(null, { status: 204 }));
-    });
+    let callCount = 0;
+    let seenUrl = '';
+    let seenMethod: string | undefined;
+    let seenCredentials: RequestCredentials | undefined;
+    let csrfMatched = false;
+    let bodyKeys: string[] = [];
+    let bodyMatched = false;
 
     const csrfToken = 'csrf-for-password-change';
     const currentPwd = 'sample-old-pwd-1';
     const nextPwd = 'sample-new-pwd-2';
+
+    const fetchMock = vi.fn<typeof fetch>((input, init) => {
+      callCount += 1;
+      seenUrl = inputToUrl(input);
+      seenMethod = init?.method;
+      seenCredentials = init?.credentials;
+      const headers = new Headers(init?.headers);
+      csrfMatched = headers.get('X-CSRF-Token') === csrfToken;
+      const rawBody = typeof init?.body === 'string' ? init.body : '{}';
+      const parsedBody = JSON.parse(rawBody) as Record<string, unknown>;
+      bodyKeys = Object.keys(parsedBody).sort();
+      bodyMatched =
+        parsedBody['current_password'] === currentPwd && parsedBody['new_password'] === nextPwd;
+      return Promise.resolve(new Response(null, { status: 204 }));
+    });
 
     const http = createHttp({ baseUrl: 'http://localhost/api/v1', fetchImpl: fetchMock });
     http.setCsrfToken(csrfToken);
@@ -92,20 +141,12 @@ describe('auth and me endpoints', () => {
     });
 
     expect(res).toBeUndefined();
-    expect(calls).toHaveLength(1);
-    expect(calls[0]?.url).toBe('http://localhost/api/v1/auth/password');
-    expect(calls[0]?.init?.method).toBe('POST');
-    expect(calls[0]?.init?.credentials).toBe('include');
-
-    const headers = new Headers(calls[0]?.init?.headers);
-    const csrfMatched = headers.get('X-CSRF-Token') === csrfToken;
+    expect(callCount).toBe(1);
+    expect(seenUrl).toBe('http://localhost/api/v1/auth/password');
+    expect(seenMethod).toBe('POST');
+    expect(seenCredentials).toBe('include');
     expect(csrfMatched).toBe(true);
-
-    const rawBody = typeof calls[0]?.init?.body === 'string' ? calls[0].init.body : '{}';
-    const parsedBody = JSON.parse(rawBody) as Record<string, unknown>;
-    expect(Object.keys(parsedBody).sort()).toEqual(['current_password', 'new_password']);
-    const bodyMatched =
-      parsedBody['current_password'] === currentPwd && parsedBody['new_password'] === nextPwd;
+    expect(bodyKeys).toEqual(['current_password', 'new_password']);
     expect(bodyMatched).toBe(true);
   });
 
@@ -144,19 +185,42 @@ describe('auth and me endpoints', () => {
   });
 
   it('updateMe puts only UpdateMeInput fields to /me with CSRF token and returns MeDto', async () => {
-    const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+    let callCount = 0;
+    let seenUrl = '';
+    let seenMethod: string | undefined;
+    let seenCredentials: RequestCredentials | undefined;
+    let csrfMatched = false;
+    let sentKeys: string[] = [];
+    let sentFullName: unknown;
+    let sentEmail: unknown;
+    let sentPhone: unknown;
+    let sentLocale: unknown;
+
     const updatedMe = sampleMe({
       full_name: 'Updated Name',
       email: 'updated@example.com',
       phone: null,
       locale: 'en',
     });
+    const csrfToken = 'csrf-for-update-me';
+
     const fetchMock = vi.fn<typeof fetch>((input, init) => {
-      calls.push({ url: inputToUrl(input), init });
+      callCount += 1;
+      seenUrl = inputToUrl(input);
+      seenMethod = init?.method;
+      seenCredentials = init?.credentials;
+      const headers = new Headers(init?.headers);
+      csrfMatched = headers.get('X-CSRF-Token') === csrfToken;
+      const rawSentBody = typeof init?.body === 'string' ? init.body : '{}';
+      const sentBody = JSON.parse(rawSentBody) as Record<string, unknown>;
+      sentKeys = Object.keys(sentBody).sort();
+      sentFullName = sentBody['full_name'];
+      sentEmail = sentBody['email'];
+      sentPhone = sentBody['phone'];
+      sentLocale = sentBody['locale'];
       return Promise.resolve(jsonResponse(updatedMe, 200));
     });
 
-    const csrfToken = 'csrf-for-update-me';
     const http = createHttp({ baseUrl: 'http://localhost/api/v1', fetchImpl: fetchMock });
     http.setCsrfToken(csrfToken);
 
@@ -172,19 +236,16 @@ describe('auth and me endpoints', () => {
     expect(result.locale).toBe('en');
     expect(result.phone).toBeNull();
 
-    expect(calls).toHaveLength(1);
-    expect(calls[0]?.url).toBe('http://localhost/api/v1/me');
-    expect(calls[0]?.init?.method).toBe('PUT');
-    expect(calls[0]?.init?.credentials).toBe('include');
-
-    const headers = new Headers(calls[0]?.init?.headers);
-    const csrfMatched = headers.get('X-CSRF-Token') === csrfToken;
+    expect(callCount).toBe(1);
+    expect(seenUrl).toBe('http://localhost/api/v1/me');
+    expect(seenMethod).toBe('PUT');
+    expect(seenCredentials).toBe('include');
     expect(csrfMatched).toBe(true);
-
-    const rawSentBody = typeof calls[0]?.init?.body === 'string' ? calls[0].init.body : '{}';
-    const sentBody = JSON.parse(rawSentBody) as Record<string, unknown>;
-    expect(Object.keys(sentBody).sort()).toEqual(['email', 'full_name', 'locale', 'phone']);
-    expect(sentBody).toEqual(payload);
+    expect(sentKeys).toEqual(['email', 'full_name', 'locale', 'phone']);
+    expect(sentFullName).toBe('Updated Name');
+    expect(sentEmail).toBe('updated@example.com');
+    expect(sentPhone).toBeNull();
+    expect(sentLocale).toBe('en');
   });
 
   it('updateMe triggers onForbidden on 403 PASSWORD_CHANGE_REQUIRED and still rejects', async () => {

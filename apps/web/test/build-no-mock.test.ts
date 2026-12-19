@@ -59,7 +59,14 @@ const FORBIDDEN_STRINGS = [
   '/bao-cao',
   '/dashboard/widget',
   '/reports/tickets',
+  '/tickets',
+  '/me/tickets',
+  '/emails',
   'ktv-bottom-nav',
+  'mantine-BarChart',
+  'mantine-DonutChart',
+  'mantine-AreaChart',
+  'mantine-LineChart',
 ];
 
 function findForbiddenByteMatches(dir: string): Array<{ file: string; token: string }> {
@@ -93,6 +100,63 @@ describe('Production build vs Demo build isolation (Điểm cần soát 1 & W4)'
       );
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects demo JS modules, M5/email/ticket endpoints, and @mantine/charts CSS from normal build', async () => {
+    const prodOutDir = mkdtempSync(path.join(os.tmpdir(), 'vpm-web-prod-modules-'));
+    try {
+      const output = await build({
+        root: webRoot,
+        configFile: path.join(webRoot, 'vite.config.ts'),
+        mode: 'production',
+        logLevel: 'silent',
+        build: {
+          outDir: prodOutDir,
+          emptyOutDir: true,
+        },
+      });
+
+      const outputs = Array.isArray(output) ? output : [output];
+      const bundledModules: Array<{ file: string; id: string; renderedLength: number }> = [];
+      for (const roll of outputs) {
+        if (!('output' in roll)) continue;
+        for (const item of roll.output) {
+          if (item.type === 'chunk') {
+            for (const [modId, info] of Object.entries(item.modules)) {
+              if (info.renderedLength > 0) {
+                bundledModules.push({
+                  file: item.fileName,
+                  id: modId.replace(/\\/g, '/'),
+                  renderedLength: info.renderedLength,
+                });
+              }
+            }
+          }
+        }
+      }
+
+      const forbiddenModulePatterns = [
+        '/src/routes/coord.tsx',
+        '/src/routes/ktv.tsx',
+        '/src/routes/approvals.tsx',
+        '/src/routes/samples.tsx',
+        '/src/layout/KtvLayout.tsx',
+        '/src/pages/tickets/',
+        '/src/pages/emails/',
+        '/src/pages/home/',
+        '/src/pages/ktv/',
+        '/src/pages/approvals/',
+        '/src/pages/bank/',
+        '/src/pages/samples/',
+        '@mantine/charts',
+      ];
+      const leakedModules = bundledModules.filter((m) =>
+        forbiddenModulePatterns.some((pattern) => m.id.includes(pattern)),
+      );
+      expect(leakedModules).toEqual([]);
+    } finally {
+      rmSync(prodOutDir, { recursive: true, force: true });
     }
   });
 

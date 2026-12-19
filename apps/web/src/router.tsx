@@ -11,7 +11,7 @@ import {
   Text,
 } from '@mantine/core';
 import { IconLogout } from '@tabler/icons-react';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type ComponentType } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   createBrowserRouter,
@@ -23,14 +23,10 @@ import {
   type RouteObject,
 } from 'react-router';
 import { AppLayout } from './layout/AppLayout';
-import { KtvLayout } from './layout/KtvLayout';
 import { NoAccessPage } from './pages/NoAccessPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { accountRoutes } from './routes/account';
-import { approvalsRoutes } from './routes/approvals';
 import { authRoutes } from './routes/auth';
-import { coordRoutes } from './routes/coord';
-import { ktvRoutes } from './routes/ktv';
 import {
   ManagementRoutesContext,
   managementRoutes,
@@ -38,7 +34,6 @@ import {
   type ManagementRoute,
 } from './routes/management';
 import { canEnter, isKnownRoute } from './routes/route-access';
-import { samplesRoutes } from './routes/samples';
 import { landingFor } from './session/landing';
 import { SessionProvider } from './session/SessionProvider';
 import { useSession } from './session/useSession';
@@ -48,11 +43,41 @@ interface RouteHandle {
   titleKey?: string;
 }
 
+let demoRoutesCache: RouteObject[] = [];
+let DemoKtvLayout: ComponentType | null = null;
+
+export async function ensureDemoRoutesLoaded(): Promise<void> {
+  if (import.meta.env.VITE_MOCK_API !== '1') {
+    return;
+  }
+  if (demoRoutesCache.length > 0 && DemoKtvLayout !== null) {
+    return;
+  }
+  const [coord, ktv, approvals, samples, ktvLayout] = await Promise.all([
+    import('./routes/coord'),
+    import('./routes/ktv'),
+    import('./routes/approvals'),
+    import('./routes/samples'),
+    import('./layout/KtvLayout'),
+  ]);
+  demoRoutesCache = [
+    ...coord.coordRoutes,
+    ...ktv.ktvRoutes,
+    ...approvals.approvalsRoutes,
+    ...samples.samplesRoutes,
+  ];
+  DemoKtvLayout = ktvLayout.KtvLayout;
+}
+
+if (import.meta.env.VITE_MOCK_API === '1') {
+  await ensureDemoRoutesLoaded();
+}
+
 function buildDemoRoutes(): RouteObject[] {
   if (import.meta.env.VITE_MOCK_API !== '1') {
     return [];
   }
-  return [...coordRoutes, ...ktvRoutes, ...approvalsRoutes, ...samplesRoutes];
+  return demoRoutesCache;
 }
 
 function toManagementRouteObjects(routes: readonly ManagementRoute[]): RouteObject[] {
@@ -243,6 +268,7 @@ function ForcedPasswordShell() {
 export function ProtectedShell() {
   const { me, roles, status, endReason, endSeq, scopeSeq, isLoggingOut, isRevalidating } =
     useSession();
+  const activeRoutes = useActiveManagementRoutes();
   const location = useLocation();
   const navigate = useNavigate();
   const redirectedSeqRef = useRef<number | null>(null);
@@ -263,11 +289,16 @@ export function ProtectedShell() {
       void navigate('/dang-nhap', { replace: true });
       return;
     }
-    const target =
-      import.meta.env.VITE_MOCK_API === '1'
-        ? `${location.pathname}${location.search}`
-        : location.pathname;
-    void navigate(`/dang-nhap?next=${encodeURIComponent(target)}`, { replace: true });
+    if (import.meta.env.VITE_MOCK_API === '1') {
+      const target = `${location.pathname}${location.search}`;
+      void navigate(`/dang-nhap?next=${encodeURIComponent(target)}`, { replace: true });
+      return;
+    }
+    if (isKnownRoute(location.pathname, activeRoutes)) {
+      void navigate(`/dang-nhap?next=${encodeURIComponent(location.pathname)}`, { replace: true });
+      return;
+    }
+    void navigate('/dang-nhap', { replace: true });
   }, [
     status,
     me,
@@ -277,6 +308,7 @@ export function ProtectedShell() {
     endSeq,
     location.pathname,
     location.search,
+    activeRoutes,
     navigate,
   ]);
 
@@ -295,13 +327,14 @@ export function ProtectedShell() {
     return <ForcedPasswordShell key={scopeSeq} />;
   }
 
-  if (import.meta.env.VITE_MOCK_API === '1') {
+  if (import.meta.env.VITE_MOCK_API === '1' && DemoKtvLayout) {
     const isKtvRoute =
       location.pathname === '/viec-cua-toi' || location.pathname.startsWith('/viec-cua-toi/');
     const isKtvUser = landingFor(roles) === '/viec-cua-toi';
     const useKtvLayout = isKtvRoute || (location.pathname === '/tai-khoan' && isKtvUser);
     if (useKtvLayout) {
-      return <KtvLayout key={scopeSeq} />;
+      const KtvLayoutComp = DemoKtvLayout;
+      return <KtvLayoutComp key={scopeSeq} />;
     }
   }
 

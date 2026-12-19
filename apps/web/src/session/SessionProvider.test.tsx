@@ -13,7 +13,7 @@ import i18n from '../i18n';
 import { DEMO_PASSWORD } from '../mock/db/accounts';
 import { server } from '../mock/node';
 import { queryClient } from '../queries/query-client';
-import { buildAppRoutes } from '../router';
+import { buildAppRoutes, ensureDemoRoutesLoaded } from '../router';
 import type { ManagementRoute } from '../routes/management';
 import { vpmTheme } from '../theme/theme';
 import { SessionProvider } from './SessionProvider';
@@ -63,8 +63,9 @@ function renderWithRealRouter(
 }
 
 describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.stubEnv('VITE_MOCK_API', '1');
+    await ensureDemoRoutesLoaded();
   });
   it('navigates exactly once (single location key) under StrictMode on 401 and strips old CSRF token on subsequent writes', async () => {
     const loginRes = await fetch('http://localhost/api/v1/auth/login', {
@@ -887,9 +888,14 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
     const callOrder: string[] = [];
     const origCancel = queryClient.cancelQueries.bind(queryClient);
     const origClear = queryClient.clear.bind(queryClient);
-    const cancelSpy = vi.spyOn(queryClient, 'cancelQueries').mockImplementation((...args) => {
-      callOrder.push('cancel');
-      return origCancel(...args);
+    let activeCancelGate: PromiseWithResolvers<void> | null = null;
+    const cancelSpy = vi.spyOn(queryClient, 'cancelQueries').mockImplementation(async (...args) => {
+      callOrder.push('cancel-start');
+      await origCancel(...args);
+      if (activeCancelGate) {
+        await activeCancelGate.promise;
+      }
+      callOrder.push('cancel-end');
     });
     const clearSpy = vi.spyOn(queryClient, 'clear').mockImplementation(() => {
       callOrder.push('clear');
@@ -900,23 +906,29 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
       {
         label: 'permissions change via refreshSession',
         via: 'refresh',
-        next: makeBaseMe({ permissions: ['customer.view'] }),
+        next: makeBaseMe({ permissions: ['customer.view', 'user.manage'] }),
       },
       {
         label: 'stations.all change via refreshSession',
         via: 'refresh',
-        next: makeBaseMe({ permissions: ['customer.view'], stations: { all: true, ids: [1, 2] } }),
+        next: makeBaseMe({
+          permissions: ['customer.view', 'user.manage'],
+          stations: { all: true, ids: [1, 2] },
+        }),
       },
       {
         label: 'stations.ids change via replaceSession',
         via: 'replace',
-        next: makeBaseMe({ permissions: ['customer.view'], stations: { all: true, ids: [1, 3] } }),
+        next: makeBaseMe({
+          permissions: ['customer.view', 'user.manage'],
+          stations: { all: true, ids: [1, 3] },
+        }),
       },
       {
         label: 'must_change_password change via refreshSession',
         via: 'refresh',
         next: makeBaseMe({
-          permissions: ['customer.view'],
+          permissions: ['customer.view', 'user.manage'],
           stations: { all: true, ids: [1, 3] },
           must_change_password: true,
         }),
@@ -925,7 +937,7 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
         label: 'csrf_token change (same id) via replaceSession',
         via: 'replace',
         next: makeBaseMe({
-          permissions: ['customer.view'],
+          permissions: ['customer.view', 'user.manage'],
           stations: { all: true, ids: [1, 3] },
           must_change_password: true,
           csrf_token: 'csrf-scope-2',
@@ -934,7 +946,7 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
     ];
 
     let expectedSeq = 0;
-    for (const step of scopeChanges) {
+    for (const [idx, step] of scopeChanges.entries()) {
       // Seed org cache and open a dialog inside the protected tree
       queryClient.setQueryData(['org', 'listUsers', 10], [{ id: 99 }]);
       act(() => {
@@ -945,7 +957,28 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
       callOrder.length = 0;
       currentMe = step.next;
 
-      if (step.via === 'refresh') {
+      // On first step, hold cancelQueries with a deferred promise to prove clear() WAITS for cancelQueries() to finish (A-9)
+      if (idx === 0) {
+        activeCancelGate = Promise.withResolvers<void>();
+        let refreshPromise: Promise<MeDto | null> = Promise.resolve(null);
+        act(() => {
+          refreshPromise = sessionRef!.refreshSession();
+        });
+        await waitFor(() => {
+          expect(callOrder).toEqual(['cancel-start']);
+        });
+        // While cancelQueries is pending: screen masked, clear NOT called yet, cache NOT cleared yet
+        expect(screen.getByTestId('masked')).toBeTruthy();
+        expect(callOrder.includes('clear')).toBe(false);
+        expect(queryClient.getQueryData(['org', 'listUsers', 10])).toEqual([{ id: 99 }]);
+
+        activeCancelGate.resolve();
+        activeCancelGate = null;
+        await act(async () => {
+          const applied = await refreshPromise;
+          expect(applied?.id).toBe(10);
+        });
+      } else if (step.via === 'refresh') {
         await act(async () => {
           const applied = await sessionRef!.refreshSession();
           expect(applied?.id).toBe(10);
@@ -960,15 +993,14 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
       await waitFor(() => {
         expect(screen.getByTestId('scope-seq').textContent).toBe(String(expectedSeq));
       });
-      expect(callOrder[0], step.label).toBe('cancel');
-      expect(callOrder[1], step.label).toBe('clear');
+      expect(callOrder.slice(0, 3), step.label).toEqual(['cancel-start', 'cancel-end', 'clear']);
       expect(queryClient.getQueryData(['org', 'listUsers', 10]), step.label).toBeUndefined();
       expect(screen.queryByRole('dialog'), step.label).toBeNull();
     }
 
     expect(abortedSignals.length).toBeGreaterThan(0);
 
-    // Reordering same permissions/stations or changing only locale/full_name MUST preserve scopeSeq, cache, and dialog
+    // Reordering 2 permissions AND 2 stations, plus changing locale/full_name MUST preserve scopeSeq, cache, and dialog (A-9)
     queryClient.setQueryData(['org', 'listUsers', 10], [{ id: 123 }]);
     act(() => {
       screen.getByRole('button', { name: 'Open dialog' }).click();
@@ -976,7 +1008,7 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
     expect(screen.getByRole('dialog')).toBeTruthy();
 
     currentMe = makeBaseMe({
-      permissions: ['customer.view'],
+      permissions: ['user.manage', 'customer.view'],
       stations: { all: true, ids: [3, 1] },
       must_change_password: true,
       csrf_token: 'csrf-scope-2',
@@ -1257,5 +1289,327 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
     });
     expect(businessMounted).toBe(true);
     customView.unsubscribe();
+  });
+
+  it('keeps logout without ?next= when POST /auth/logout returns 401 with delayed JSON body (A-2)', async () => {
+    const bodyGate = Promise.withResolvers<void>();
+    const headersSent = Promise.withResolvers<void>();
+
+    server.use(
+      mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeBaseMe())),
+      mswHttp.post('*/api/v1/auth/logout', () => {
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream({
+          async start(controller) {
+            headersSent.resolve();
+            await bodyGate.promise;
+            controller.enqueue(
+              encoder.encode(JSON.stringify({ code: 'UNAUTHENTICATED', message: 'Expired' })),
+            );
+            controller.close();
+          },
+        });
+        return new HttpResponse(stream, {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }),
+    );
+
+    const { router, navEntries, unsubscribe } = renderWithRealRouter('/tai-khoan');
+    await waitFor(() => {
+      expect(screen.getByTestId('header-user-name').textContent).toContain('Scope Tester');
+    });
+
+    navEntries.length = 0;
+    act(() => {
+      screen.getAllByRole('button', { name: 'Đăng xuất' })[0]!.click();
+    });
+    await headersSent.promise;
+    // Wait a beat while body is still pending — MUST NOT prematurely redirect with ?next=
+    await new Promise((r) => setTimeout(r, 30));
+    expect(navEntries.length).toBe(0);
+
+    bodyGate.resolve();
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe('/dang-nhap');
+    });
+    expect(router.state.location.search).toBe('');
+    expect(navEntries.map((e) => e.url)).toEqual(['/dang-nhap']);
+    unsubscribe();
+  });
+
+  it('masks immediately on 403 PASSWORD_CHANGE_REQUIRED, starts a fresh GET /me superseding older probe, and stays locked when GET /me fails (A-3)', async () => {
+    const oldProbeGate = Promise.withResolvers<void>();
+    const oldProbeStarted = Promise.withResolvers<void>();
+    let meCalls = 0;
+    let failFreshMe = true;
+
+    server.use(
+      mswHttp.get('*/api/v1/me', async () => {
+        meCalls += 1;
+        if (meCalls === 1) {
+          return HttpResponse.json(makeBaseMe({ must_change_password: false }));
+        }
+        if (meCalls === 2) {
+          // Slow background visibilitychange probe returning stale must_change_password=false
+          oldProbeStarted.resolve();
+          await oldProbeGate.promise;
+          return HttpResponse.json(makeBaseMe({ must_change_password: false }));
+        }
+        if (failFreshMe) {
+          failFreshMe = false;
+          return HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'Boom' }, { status: 500 });
+        }
+        return HttpResponse.json(makeBaseMe({ must_change_password: true }));
+      }),
+      mswHttp.post('*/api/v1/write-pcr', () =>
+        HttpResponse.json(
+          { code: 'PASSWORD_CHANGE_REQUIRED', message: 'Change password' },
+          { status: 403 },
+        ),
+      ),
+    );
+
+    const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(6_000_000);
+    const { router, unsubscribe } = renderWithRealRouter('/tai-khoan');
+    await waitFor(() => {
+      expect(screen.getByTestId('header-user-name').textContent).toContain('Scope Tester');
+    });
+
+    // Start slow background probe first
+    dateNowSpy.mockReturnValue(6_065_000);
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await oldProbeStarted.promise;
+
+    // Trigger 403 PASSWORD_CHANGE_REQUIRED while old probe is in flight
+    await expect(http.request('POST', '/write-pcr', { body: {} })).rejects.toMatchObject({
+      status: 403,
+      code: 'PASSWORD_CHANGE_REQUIRED',
+    });
+
+    // Fresh GET /me failed with 500 -> screen MUST stay locked on retry screen, NOT reopen menu
+    const retryBtn = await screen.findByRole('button', { name: 'Thử lại' });
+    expect(screen.queryByTestId('header-user-name')).toBeNull();
+    expect(meCalls).toBe(3);
+
+    // Release stale old probe (returns must_change_password=false) -> MUST NOT unlock screen!
+    oldProbeGate.resolve();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByTestId('header-user-name')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Thử lại' })).toBeTruthy();
+
+    // Retry succeeds with must_change_password=true -> enters ForcedPasswordShell
+    act(() => {
+      retryBtn.click();
+    });
+    await screen.findByRole('heading', { name: 'Đổi mật khẩu bắt buộc' });
+    expect(router.state.location.pathname).toBe('/tai-khoan');
+    expect(screen.queryByRole('link', { name: 'Tài khoản' })).toBeNull();
+
+    dateNowSpy.mockRestore();
+    unsubscribe();
+  });
+
+  it('preserves scopeSeq, cache, and open dialogs on another tab when receiving a profile refresh broadcast (A-4)', async () => {
+    let meDto = makeBaseMe({ full_name: 'Original Name', locale: 'vi' });
+    server.use(mswHttp.get('*/api/v1/me', () => HttpResponse.json(meDto)));
+
+    function DialogChild() {
+      const [open, setOpen] = useState(false);
+      return (
+        <div>
+          <button type="button" onClick={() => setOpen(true)}>
+            Open dialog
+          </button>
+          {open && <div role="dialog">Stay open</div>}
+        </div>
+      );
+    }
+
+    function Harness() {
+      const session = useSession();
+      if (session.status !== 'authenticated' || session.isRevalidating) {
+        return <div data-testid="masked">loading</div>;
+      }
+      return (
+        <div key={session.scopeSeq}>
+          <span data-testid="scope-seq">{session.scopeSeq}</span>
+          <span data-testid="full-name">{session.me?.full_name}</span>
+          <DialogChild />
+        </div>
+      );
+    }
+
+    render(
+      <MantineProvider theme={vpmTheme}>
+        <QueryClientProvider client={queryClient}>
+          <SessionProvider>
+            <Harness />
+          </SessionProvider>
+        </QueryClientProvider>
+      </MantineProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('full-name').textContent).toBe('Original Name'));
+    queryClient.setQueryData(['org', 'listStations', 10], [{ id: 1 }]);
+    act(() => {
+      screen.getByRole('button', { name: 'Open dialog' }).click();
+    });
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    // Another tab updates profile (name + locale only) and broadcasts { type: 'refresh' }
+    meDto = makeBaseMe({ full_name: 'Updated Name', locale: 'en' });
+    const otherTab = new BroadcastChannel('vpm-session');
+    try {
+      act(() => {
+        otherTab.postMessage({ type: 'refresh' });
+      });
+      await waitFor(() => expect(screen.getByTestId('full-name').textContent).toBe('Updated Name'));
+      expect(screen.getByTestId('scope-seq').textContent).toBe('0');
+      expect(queryClient.getQueryData(['org', 'listStations', 10])).toEqual([{ id: 1 }]);
+      expect(screen.getByRole('dialog')).toBeTruthy();
+      expect(i18n.language).toBe('en');
+    } finally {
+      otherTab.close();
+    }
+  });
+
+  it('omits ?next= in real mode when unauthenticated user opens unknown/demo/bad-id routes, and keeps valid registered pathname (A-7)', async () => {
+    const sampleRoutes: readonly ManagementRoute[] = [
+      {
+        path: '/nguoi-dung',
+        component: () => <div>Users</div>,
+        titleKey: 'nav:users',
+        access: { anyOfPermissions: ['user.manage', 'role.manage'] },
+      },
+      {
+        path: '/khach-hang/:id',
+        component: () => <div>Customer</div>,
+        titleKey: 'nav:customerDetail',
+        access: { permission: 'customer.view' },
+      },
+    ];
+
+    server.use(
+      mswHttp.get('*/api/v1/me', () =>
+        HttpResponse.json({ code: 'UNAUTHENTICATED', message: 'Anon' }, { status: 401 }),
+      ),
+    );
+
+    for (const invalidPath of ['/ticket/1', '/khach-hang/0', '/khong-ton-tai']) {
+      const view = renderWithRealRouter(invalidPath, { managementRoutes: sampleRoutes });
+      await waitFor(() => {
+        expect(view.router.state.location.pathname).toBe('/dang-nhap');
+      });
+      expect(view.router.state.location.search, invalidPath).toBe('');
+      view.unsubscribe();
+      view.unmount();
+    }
+
+    const validView = renderWithRealRouter('/nguoi-dung?secret=123', {
+      managementRoutes: sampleRoutes,
+    });
+    await waitFor(() => {
+      expect(validView.router.state.location.pathname).toBe('/dang-nhap');
+    });
+    expect(validView.router.state.location.search).toBe('?next=%2Fnguoi-dung');
+    validView.unsubscribe();
+  });
+
+  it('returns null from refreshSession on 401 and when superseded, and never replays a 403 write (A-9)', async () => {
+    let meCalls = 0;
+    let writeCalls = 0;
+    const staleGate = Promise.withResolvers<void>();
+    const staleStarted = Promise.withResolvers<void>();
+
+    server.use(
+      mswHttp.get('*/api/v1/me', async () => {
+        meCalls += 1;
+        if (meCalls === 1) {
+          return HttpResponse.json(makeBaseMe());
+        }
+        if (meCalls === 2) {
+          // For 403 write check: same permissions
+          return HttpResponse.json(makeBaseMe());
+        }
+        if (meCalls === 3) {
+          // Will be superseded by a subsequent refreshSession call
+          staleStarted.resolve();
+          await staleGate.promise;
+          return HttpResponse.json(makeBaseMe({ full_name: 'Stale' }));
+        }
+        if (meCalls === 4) {
+          return HttpResponse.json(makeBaseMe({ full_name: 'Fresh' }));
+        }
+        // 5th call returns 401
+        return HttpResponse.json({ code: 'UNAUTHENTICATED', message: 'Expired' }, { status: 401 });
+      }),
+      mswHttp.post('*/api/v1/forbidden-write', () => {
+        writeCalls += 1;
+        return HttpResponse.json({ code: 'FORBIDDEN', message: 'Denied' }, { status: 403 });
+      }),
+    );
+
+    let sessionRef: ReturnType<typeof useSession> | null = null;
+    function Probe() {
+      const session = useSession();
+      useEffect(() => {
+        sessionRef = session;
+      }, [session]);
+      return <div data-testid="status">{session.status}</div>;
+    }
+
+    render(
+      <MantineProvider theme={vpmTheme}>
+        <QueryClientProvider client={queryClient}>
+          <SessionProvider>
+            <Probe />
+          </SessionProvider>
+        </QueryClientProvider>
+      </MantineProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('status').textContent).toBe('authenticated'));
+
+    // 1. 403 write triggers exactly 1 POST (never replayed) and 1 GET /me
+    await expect(
+      http.request('POST', '/forbidden-write', { body: { x: 1 } }),
+    ).rejects.toMatchObject({
+      status: 403,
+      code: 'FORBIDDEN',
+    });
+    await waitFor(() => expect(meCalls).toBe(2));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(writeCalls).toBe(1);
+    expect(meCalls).toBe(2);
+
+    // 2. Superseded refreshSession returns null while newer one returns Fresh DTO
+    let stalePromise: Promise<MeDto | null> = Promise.resolve(null);
+    act(() => {
+      stalePromise = sessionRef!.refreshSession();
+    });
+    await staleStarted.promise;
+
+    const freshBox: { value: MeDto | null } = { value: null };
+    await act(async () => {
+      freshBox.value = await sessionRef!.refreshSession();
+    });
+    expect(freshBox.value?.full_name).toBe('Fresh');
+
+    staleGate.resolve();
+    const staleResult = await stalePromise;
+    expect(staleResult).toBeNull();
+
+    // 3. refreshSession on 401 returns null and transitions to anonymous
+    let expiredResult: MeDto | null = makeBaseMe();
+    await act(async () => {
+      expiredResult = await sessionRef!.refreshSession();
+    });
+    expect(expiredResult).toBeNull();
+    await waitFor(() => expect(screen.getByTestId('status').textContent).toBe('anonymous'));
   });
 });
