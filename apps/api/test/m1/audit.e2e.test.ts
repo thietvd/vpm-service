@@ -1695,8 +1695,8 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
         entity_id: String(engUser.id),
         field: 'LOCKED',
         old_value: null,
-        new_value: 'locked_5_fails',
-        user_id: engUser.id,
+        new_value: '2026-05-20T11:15:00+07:00',
+        user_id: null,
         at: new Date('2026-05-20T04:00:00Z'),
         source: 'WEB',
       },
@@ -1712,10 +1712,10 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       },
       {
         entity: 'auth',
-        entity_id: '0',
+        entity_id: String(engUser.id),
         field: 'LOGIN_FAIL',
         old_value: null,
-        new_value: 'unknown_account',
+        new_value: '1',
         user_id: null,
         at: new Date('2026-05-20T06:00:00Z'),
         source: 'WEB',
@@ -1794,6 +1794,195 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       );
       expect(deniedRes.status).toBe(403);
       expect((deniedRes.body as { code?: unknown }).code === 'FORBIDDEN').toBe(true);
+    }
+
+    // 4. Real failed login via POST /api/v1/auth/login produces a real LOGIN_FAIL row hidden from COORD and visible to ADMIN & AUTH_AUDITOR
+    const realFailTarget = await createAndLoginUser(testApp.db, server, {
+      username: 'audit.real.fail.target',
+      roleCodes: ['ENG'],
+      stationIds: [hnStationId],
+    });
+    const wrongLoginRes = await awaitSensitiveRequest(
+      'POST /auth/login wrong password',
+      request(server)
+        .post('/api/v1/auth/login')
+        .send({ username: realFailTarget.username, password: 'WrongPassword!123' }),
+    );
+    expect(wrongLoginRes.status).toBe(401);
+
+    const coordRealFail = await awaitSensitiveRequest(
+      'GET /audit real LOGIN_FAIL COORD',
+      request(server)
+        .get(`/api/v1/audit?entity=auth&entity_id=${realFailTarget.id}`)
+        .set('Cookie', coordUser.cookie),
+    );
+    expect(coordRealFail.status).toBe(200);
+    const coordRealFailBody = coordRealFail.body as Page<AuditLogDto>;
+    expect(coordRealFailBody.total).toBe(0);
+    expect(coordRealFailBody.items.length).toBe(0);
+
+    for (const viewer of [adminUser, authAuditor]) {
+      const privRealFail = await awaitSensitiveRequest(
+        'GET /audit real LOGIN_FAIL privileged',
+        request(server)
+          .get(`/api/v1/audit?entity=auth&entity_id=${realFailTarget.id}`)
+          .set('Cookie', viewer.cookie),
+      );
+      expect(privRealFail.status).toBe(200);
+      const privRealFailBody = privRealFail.body as Page<AuditLogDto>;
+      expect(privRealFailBody.total).toBe(2);
+      expect(
+        privRealFailBody.items.some(
+          (r) => r.entity === 'auth' && r.field === 'LOGIN_FAIL' && r.new_value === '1',
+        ),
+      ).toBe(true);
+    }
+
+    // 5. User lock-state fields (failed_login_count, locked_until, locked) also require audit.view_auth (#112 G1)
+    // Isolated date 2026-05-21 with 3 hidden user lock rows interleaved with 3 visible rows (DESC order)
+    await testApp.db.insert(auditLog).values([
+      {
+        entity: 'user',
+        entity_id: String(engUser.id),
+        field: 'locale',
+        old_value: 'vi',
+        new_value: 'en',
+        user_id: adminUser.id,
+        at: new Date('2026-05-21T01:00:00Z'),
+        source: 'WEB',
+      },
+      {
+        entity: 'user',
+        entity_id: String(engUser.id),
+        field: 'failed_login_count',
+        old_value: '4',
+        new_value: '0',
+        user_id: adminUser.id,
+        at: new Date('2026-05-21T02:00:00Z'),
+        source: 'WEB',
+      },
+      {
+        entity: 'station',
+        entity_id: String(hnStationId),
+        field: 'locked',
+        old_value: null,
+        new_value: 'non_user_control',
+        user_id: adminUser.id,
+        at: new Date('2026-05-21T03:00:00Z'),
+        source: 'WEB',
+      },
+      {
+        entity: 'user',
+        entity_id: String(engUser.id),
+        field: 'locked_until',
+        old_value: null,
+        new_value: '2026-05-21T11:15:00+07:00',
+        user_id: adminUser.id,
+        at: new Date('2026-05-21T04:00:00Z'),
+        source: 'WEB',
+      },
+      {
+        entity: 'user',
+        entity_id: String(engUser.id),
+        field: 'full_name',
+        old_value: 'Before Lock Test',
+        new_value: 'After Lock Test',
+        user_id: adminUser.id,
+        at: new Date('2026-05-21T05:00:00Z'),
+        source: 'WEB',
+      },
+      {
+        entity: 'user',
+        entity_id: String(engUser.id),
+        field: 'locked',
+        old_value: 'false',
+        new_value: 'true',
+        user_id: adminUser.id,
+        at: new Date('2026-05-21T06:00:00Z'),
+        source: 'WEB',
+      },
+    ]);
+
+    const userLockRange = 'from=2026-05-21&to=2026-05-21';
+
+    // COORD: hidden from COUNT and pagination before LIMIT/OFFSET; non-lock user fields and non-user locked field remain visible
+    const coordLockP1 = await awaitSensitiveRequest(
+      'GET /audit user lock filter COORD page 1',
+      request(server)
+        .get(`/api/v1/audit?${userLockRange}&page=1&page_size=2`)
+        .set('Cookie', coordUser.cookie),
+    );
+    expect(coordLockP1.status).toBe(200);
+    const coordLockP1Body = coordLockP1.body as Page<AuditLogDto>;
+    expect(coordLockP1Body.total).toBe(3);
+    expect(coordLockP1Body.items.length).toBe(2);
+    expect(
+      coordLockP1Body.items[0]?.entity === 'user' &&
+        coordLockP1Body.items[0]?.field === 'full_name' &&
+        coordLockP1Body.items[1]?.entity === 'station' &&
+        coordLockP1Body.items[1]?.field === 'locked',
+    ).toBe(true);
+
+    const coordLockP2 = await awaitSensitiveRequest(
+      'GET /audit user lock filter COORD page 2',
+      request(server)
+        .get(`/api/v1/audit?${userLockRange}&page=2&page_size=2`)
+        .set('Cookie', coordUser.cookie),
+    );
+    expect(coordLockP2.status).toBe(200);
+    const coordLockP2Body = coordLockP2.body as Page<AuditLogDto>;
+    expect(coordLockP2Body.total).toBe(3);
+    expect(coordLockP2Body.items.length).toBe(1);
+    expect(
+      coordLockP2Body.items[0]?.entity === 'user' && coordLockP2Body.items[0]?.field === 'locale',
+    ).toBe(true);
+
+    // COORD with ?entity=user only sees non-lock user fields
+    const coordUserOnly = await awaitSensitiveRequest(
+      'GET /audit?entity=user lock filter COORD',
+      request(server)
+        .get(`/api/v1/audit?entity=user&${userLockRange}&page_size=50`)
+        .set('Cookie', coordUser.cookie),
+    );
+    expect(coordUserOnly.status).toBe(200);
+    const coordUserOnlyBody = coordUserOnly.body as Page<AuditLogDto>;
+    expect(coordUserOnlyBody.total).toBe(2);
+    expect(coordUserOnlyBody.items.length).toBe(2);
+    expect(
+      coordUserOnlyBody.items[0]?.field === 'full_name' &&
+        coordUserOnlyBody.items[1]?.field === 'locale',
+    ).toBe(true);
+
+    // ADMIN & AUTH_AUDITOR see all 6 rows (and all 5 user rows including failed_login_count, locked_until, locked)
+    for (const viewer of [adminUser, authAuditor]) {
+      const privAll = await awaitSensitiveRequest(
+        'GET /audit user lock filter privileged (all)',
+        request(server)
+          .get(`/api/v1/audit?${userLockRange}&page_size=50`)
+          .set('Cookie', viewer.cookie),
+      );
+      expect(privAll.status).toBe(200);
+      const privAllBody = privAll.body as Page<AuditLogDto>;
+      expect(privAllBody.total).toBe(6);
+      expect(privAllBody.items.length).toBe(6);
+
+      const privUser = await awaitSensitiveRequest(
+        'GET /audit?entity=user lock filter privileged',
+        request(server)
+          .get(`/api/v1/audit?entity=user&${userLockRange}&page_size=50`)
+          .set('Cookie', viewer.cookie),
+      );
+      expect(privUser.status).toBe(200);
+      const privUserBody = privUser.body as Page<AuditLogDto>;
+      expect(privUserBody.total).toBe(5);
+      const userFields = new Set(privUserBody.items.map((r) => r.field));
+      expect(
+        userFields.has('locked') &&
+          userFields.has('locked_until') &&
+          userFields.has('failed_login_count') &&
+          userFields.has('full_name') &&
+          userFields.has('locale'),
+      ).toBe(true);
     }
   });
 });
