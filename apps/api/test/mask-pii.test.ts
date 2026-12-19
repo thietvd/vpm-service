@@ -107,7 +107,7 @@ describe('maskPii', () => {
   ])('masks phone adjacent to email without leaking digits: %s', (_label, input) => {
     const masked = maskPii(input);
     expect(masked).toBe('[phone]/[email]');
-    expect(masked).not.toContain('0123');
+    expect(masked.includes('0123')).toBe(false);
   });
 
   it.each([
@@ -146,7 +146,7 @@ describe('maskPii', () => {
       expect(elapsed).toBeLessThan(250);
     }
     for (const input of adjacentEmails) {
-      expect(maskPii(input)).not.toContain('@');
+      expect(maskPii(input).includes('@')).toBe(false);
     }
   });
 
@@ -159,11 +159,12 @@ describe('maskPii', () => {
     });
     logger.log('user a.b@example.com phone 0900 000 123');
     logger.error(new Error('failed for +84900000123'));
-    expect(lines.join('\n')).not.toContain('a.b@example.com');
-    expect(lines.join('\n')).not.toContain('0900 000 123');
-    expect(lines.join('\n')).not.toContain('+84900000123');
-    expect(lines.join('\n')).toContain('[email]');
-    expect(lines.join('\n')).toContain('[phone]');
+    const logged = lines.join('\n');
+    expect(logged.includes('a.b@example.com')).toBe(false);
+    expect(logged.includes('0900 000 123')).toBe(false);
+    expect(logged.includes('+84900000123')).toBe(false);
+    expect(logged.includes('[email]')).toBe(true);
+    expect(logged.includes('[phone]')).toBe(true);
   });
 
   it('strips SQL params and cause message/detail/hint/where from DrizzleQueryError while keeping SQL and safe DB metadata', () => {
@@ -195,16 +196,16 @@ describe('maskPii', () => {
 
     logger.error(err);
     const logged = lines.join('\n');
-    expect(logged).not.toContain('s3cr3t-token');
-    expect(logged).not.toContain('params:');
-    expect(logged).not.toContain('invalid input syntax');
-    expect(logged).not.toContain('Key (x)');
-    expect(logged).not.toContain('secret-hint-value');
-    expect(logged).not.toContain('secret-where-value');
-    expect(logged).toContain('INSERT INTO "user_session" ("token_hash") VALUES ($1)');
-    expect(logged).toContain('22P02');
-    expect(logged).toContain('audit_log_source_check');
-    expect(logged).toContain('audit_log');
+    expect(logged.includes('s3cr3t-token')).toBe(false);
+    expect(logged.includes('params:')).toBe(false);
+    expect(logged.includes('invalid input syntax')).toBe(false);
+    expect(logged.includes('Key (x)')).toBe(false);
+    expect(logged.includes('secret-hint-value')).toBe(false);
+    expect(logged.includes('secret-where-value')).toBe(false);
+    expect(logged.includes('INSERT INTO "user_session" ("token_hash") VALUES ($1)')).toBe(true);
+    expect(logged.includes('22P02')).toBe(true);
+    expect(logged.includes('audit_log_source_check')).toBe(true);
+    expect(logged.includes('audit_log')).toBe(true);
   });
 
   it('strips multiline params block from string messages and generic Error wrapping Drizzle text', () => {
@@ -219,13 +220,13 @@ describe('maskPii', () => {
     logger.error(new Error('Failed query: SELECT 2\nparams: first\ns3cr3t-wrapped\n    at fake'));
 
     const logged = lines.join('\n');
-    expect(logged).toContain('Failed query: SELECT 1');
-    expect(logged).toContain('Failed query: SELECT 2');
-    expect(logged).not.toContain('params:');
-    expect(logged).not.toContain('s3cr3t-line2');
-    expect(logged).not.toContain('s3cr3t-line3');
-    expect(logged).not.toContain('s3cr3t-wrapped');
-    expect(logged).not.toContain('at fake');
+    expect(logged.includes('Failed query: SELECT 1')).toBe(true);
+    expect(logged.includes('Failed query: SELECT 2')).toBe(true);
+    expect(logged.includes('params:')).toBe(false);
+    expect(logged.includes('s3cr3t-line2')).toBe(false);
+    expect(logged.includes('s3cr3t-line3')).toBe(false);
+    expect(logged.includes('s3cr3t-wrapped')).toBe(false);
+    expect(logged.includes('at fake')).toBe(false);
   });
 
   it('sanitizes plain objects with query+params and replaces cause with safe PG metadata', () => {
@@ -242,11 +243,11 @@ describe('maskPii', () => {
 
     const sanitized = sanitizeForLog(input);
     const json = JSON.stringify(sanitized);
-    expect(json).not.toContain('s3cr3t-token');
-    expect(json).not.toContain('invalid input syntax');
-    expect(json).not.toContain('Key (x)');
-    expect(json).toContain('22P02');
-    expect(json).toContain('SELECT $1');
+    expect(json.includes('s3cr3t-token')).toBe(false);
+    expect(json.includes('invalid input syntax')).toBe(false);
+    expect(json.includes('Key (x)')).toBe(false);
+    expect(json.includes('22P02')).toBe(true);
+    expect(json.includes('SELECT $1')).toBe(true);
   });
 
   it('sanitizes raw PostgreSQL DatabaseError without leaking message/detail/hint/where', () => {
@@ -262,20 +263,20 @@ describe('maskPii', () => {
     );
 
     const sanitized = sanitizeForLog(rawPgErr) as Error;
-    expect(sanitized).toBeInstanceOf(Error);
+    expect(sanitized instanceof Error).toBe(true);
     expect(sanitized.name).toBe('DatabaseError');
-    expect(sanitized.message).not.toContain('s3cr3t-token');
-    expect(sanitized.message).toContain('22P02');
-    expect(sanitized.message).toContain('c1');
-    expect(sanitized.stack ?? '').not.toContain('s3cr3t-token');
-    expect(sanitized.stack ?? '').toContain('22P02');
-    expect(sanitized.stack ?? '').toContain('c1');
+    expect(sanitized.message.includes('s3cr3t-token')).toBe(false);
+    expect(sanitized.message.includes('22P02')).toBe(true);
+    expect(sanitized.message.includes('c1')).toBe(true);
+    expect((sanitized.stack ?? '').includes('s3cr3t-token')).toBe(false);
+    expect((sanitized.stack ?? '').includes('22P02')).toBe(true);
+    expect((sanitized.stack ?? '').includes('c1')).toBe(true);
   });
 
   it('keeps normal non-PG Error message masked with maskPii', () => {
     const sanitized = sanitizeForLog(new Error('gọi a.b@example.com')) as Error;
     expect(sanitized).toBeInstanceOf(Error);
-    expect(sanitized.message).toBe('gọi [email]');
+    expect(sanitized.message === 'gọi [email]').toBe(true);
   });
 
   it('sanitizes plain query object and raw PG error when logged via AppLogger', () => {
@@ -307,9 +308,9 @@ describe('maskPii', () => {
     );
 
     const logged = lines.join('\n');
-    expect(logged).not.toContain('s3cr3t-token');
-    expect(logged).toContain('22P02');
-    expect(logged).toContain('c1');
+    expect(logged.includes('s3cr3t-token')).toBe(false);
+    expect(logged.includes('22P02')).toBe(true);
+    expect(logged.includes('c1')).toBe(true);
   });
 
   it('truncates oversized inputs before running regexes so adversarial strings finish in < 200ms', () => {
@@ -340,29 +341,29 @@ describe('maskPii', () => {
       const emailInputWithSep = `${'a'.repeat(2000 - offset - 1)} ${email} ${'b'.repeat(50)}`;
       const emailOutWithSep = maskPii(emailInputWithSep);
       expect(emailOutWithSep.endsWith('…[truncated]')).toBe(true);
-      expect(emailOutWithSep).not.toContain('user.test');
-      expect(emailOutWithSep).not.toContain('example');
-      expect(emailOutWithSep).not.toContain('@');
+      expect(emailOutWithSep.includes('user.test')).toBe(false);
+      expect(emailOutWithSep.includes('example')).toBe(false);
+      expect(emailOutWithSep.includes('@')).toBe(false);
 
       const emailInputNoSep = `${'a'.repeat(2000 - offset)}${email}${'b'.repeat(50)}`;
       const emailOutNoSep = maskPii(emailInputNoSep);
       expect(emailOutNoSep.endsWith('…[truncated]')).toBe(true);
-      expect(emailOutNoSep).not.toContain('user.test');
-      expect(emailOutNoSep).not.toContain('example');
-      expect(emailOutNoSep).not.toContain('@');
+      expect(emailOutNoSep.includes('user.test')).toBe(false);
+      expect(emailOutNoSep.includes('example')).toBe(false);
+      expect(emailOutNoSep.includes('@')).toBe(false);
 
       const phoneInputWithSep = `${'a'.repeat(2000 - offset - 1)}/${phone}/${'b'.repeat(50)}`;
       const phoneOutWithSep = maskPii(phoneInputWithSep);
       expect(phoneOutWithSep.endsWith('…[truncated]')).toBe(true);
       for (const chunk of phoneFourDigitChunks) {
-        expect(phoneOutWithSep).not.toContain(chunk);
+        expect(phoneOutWithSep.includes(chunk)).toBe(false);
       }
 
       const phoneInputNoSep = `${'a'.repeat(2000 - offset)}${phone}${'b'.repeat(50)}`;
       const phoneOutNoSep = maskPii(phoneInputNoSep);
       expect(phoneOutNoSep.endsWith('…[truncated]')).toBe(true);
       for (const chunk of phoneFourDigitChunks) {
-        expect(phoneOutNoSep).not.toContain(chunk);
+        expect(phoneOutNoSep.includes(chunk)).toBe(false);
       }
     }
   });

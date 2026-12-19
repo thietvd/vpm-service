@@ -61,9 +61,9 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .send({ username: 'never.existed.startup.check', password: 'SomePassword#2026' });
 
     expectUnifiedInvalidCredentials(res);
-    expect(verifySpy).toHaveBeenCalledTimes(1);
-    expect(hashSpy).not.toHaveBeenCalled();
-    expect(dummySpy).not.toHaveBeenCalled();
+    expect(verifySpy.mock.calls.length).toBe(1);
+    expect(hashSpy.mock.calls.length).toBe(0);
+    expect(dummySpy.mock.calls.length).toBe(0);
   });
 
   it('logs in with valid credentials, sets secure session cookie, stores SHA-256 token_hash, records LOGIN_OK audit, and revokes old cookie on re-login', async () => {
@@ -152,16 +152,17 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .from(auditLog)
       .where(eq(auditLog.entity_id, String(user.id)))
       .orderBy(asc(auditLog.id));
-    expect(audits).toHaveLength(1);
-    expect(audits[0]).toMatchObject({
-      entity: 'auth',
-      entity_id: String(user.id),
-      field: 'LOGIN_OK',
-      old_value: null,
-      new_value: null,
-      user_id: user.id,
-      source: 'WEB',
-    });
+    expect(audits.length).toBe(1);
+    const loginAudit = audits[0];
+    expect(
+      loginAudit?.entity === 'auth' &&
+        loginAudit.entity_id === String(user.id) &&
+        loginAudit.field === 'LOGIN_OK' &&
+        loginAudit.old_value === null &&
+        loginAudit.new_value === null &&
+        loginAudit.user_id === user.id &&
+        loginAudit.source === 'WEB',
+    ).toBe(true);
 
     // Re-login while browser still sends old cookie -> 200 and old session is revoked
     const reloginRes = await request(testApp.app.getHttpServer())
@@ -226,7 +227,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     expectUnifiedInvalidCredentials(unknownRes);
 
     const auditsAfterUnknown = await testApp.db.select().from(auditLog).orderBy(asc(auditLog.id));
-    expect(auditsAfterUnknown).toHaveLength(auditsBefore.length);
+    expect(auditsAfterUnknown.length).toBe(auditsBefore.length);
 
     const wrongRes = await request(testApp.app.getHttpServer())
       .post('/api/v1/auth/login')
@@ -241,14 +242,15 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .from(auditLog)
       .where(eq(auditLog.entity_id, String(user.id)))
       .orderBy(asc(auditLog.id));
-    expect(failAudits).toContainEqual(
-      expect.objectContaining({
-        entity: 'auth',
-        entity_id: String(user.id),
-        field: 'LOGIN_FAIL',
-        new_value: '1',
-      }),
-    );
+    expect(
+      failAudits.some(
+        (r) =>
+          r.entity === 'auth' &&
+          r.entity_id === String(user.id) &&
+          r.field === 'LOGIN_FAIL' &&
+          r.new_value === '1',
+      ),
+    ).toBe(true);
 
     // Malformed validation request containing secret password must not echo password either
     const invalidBodySecret = 'InvalidBodyPw_Sentinel_5566!';
@@ -256,7 +258,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .post('/api/v1/auth/login')
       .send({ username: user.username, password: invalidBodySecret, extra_field: 'x' });
     expect(badBodyRes.status).toBe(400);
-    expect(badBodyRes.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+    expect((badBodyRes.body as { code?: unknown } | null)?.code === 'VALIDATION_FAILED').toBe(true);
 
     // Oversized password failing Zod max(1024) must not echo password value either
     const oversizedPwPrefix = 'OversizedPw_Sentinel_7788_';
@@ -264,7 +266,9 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .post('/api/v1/auth/login')
       .send({ username: user.username, password: `${oversizedPwPrefix}${'a'.repeat(1050)}` });
     expect(oversizedRes.status).toBe(400);
-    expect(oversizedRes.body).toMatchObject({ code: 'VALIDATION_FAILED' });
+    expect((oversizedRes.body as { code?: unknown } | null)?.code === 'VALIDATION_FAILED').toBe(
+      true,
+    );
 
     // Invalid session token must not leak into error body, logs, or audit_log
     const badSessionToken = 'BadSessionToken_Sentinel_9900!';
@@ -272,16 +276,23 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .get('/api/v1/me')
       .set('Cookie', `vpm_session=${badSessionToken}`);
     expect(badCookieRes.status).toBe(401);
-    expect(badCookieRes.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+    expect((badCookieRes.body as { code?: unknown } | null)?.code === 'UNAUTHENTICATED').toBe(true);
 
     // Positive control: intentional 500 proves capturedLogs actually records server error logs
     const boomLogStart = capturedLogs.length;
     const boomRes = await request(testApp.app.getHttpServer()).get('/api/v1/test-log-probe/boom');
     expect(boomRes.status).toBe(500);
-    expect(boomRes.body).toEqual({ code: 'INTERNAL_ERROR', message: 'Internal server error' });
-    expect(capturedLogs.slice(boomLogStart).join('\n')).toContain(
-      'IntentionalLogProbe500_Sentinel',
-    );
+    const boomBody = boomRes.body as Record<string, unknown> | null;
+    expect(
+      boomBody !== null &&
+        typeof boomBody === 'object' &&
+        Object.keys(boomBody).length === 2 &&
+        boomBody['code'] === 'INTERNAL_ERROR' &&
+        boomBody['message'] === 'Internal server error',
+    ).toBe(true);
+    expect(
+      capturedLogs.slice(boomLogStart).join('\n').includes('IntentionalLogProbe500_Sentinel'),
+    ).toBe(true);
 
     const allAudits = await testApp.db.select().from(auditLog).orderBy(asc(auditLog.id));
     const haystack = [
@@ -372,11 +383,11 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .where(eq(auditLog.entity_id, String(user.id)))
       .orderBy(asc(auditLog.id));
     const lockedAudit = lockAudits.find((a) => a.field === 'LOCKED');
-    expect(lockedAudit).toMatchObject({
-      entity: 'auth',
-      entity_id: String(user.id),
-      field: 'LOCKED',
-    });
+    expect(
+      lockedAudit?.entity === 'auth' &&
+        lockedAudit.entity_id === String(user.id) &&
+        lockedAudit.field === 'LOCKED',
+    ).toBe(true);
 
     const sessionsBeforeLockedAttempt = await testApp.db
       .select({ id: userSessions.id })
@@ -396,7 +407,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .select({ id: userSessions.id })
       .from(userSessions)
       .where(eq(userSessions.user_id, user.id));
-    expect(sessionsAfterLockedAttempt).toHaveLength(sessionsBeforeLockedAttempt.length);
+    expect(sessionsAfterLockedAttempt.length).toBe(sessionsBeforeLockedAttempt.length);
 
     // Wrong password while temporarily locked -> identical 401 INVALID_CREDENTIALS, no details, and failed_login_count stays 0
     const wrongWhileLocked = await awaitSensitiveRequest(
@@ -466,7 +477,8 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
   it('allows login with NFD password when password was stored from NFC form', async () => {
     const nfcPw = 'MậtKhẩuTiếngViệt#2026'.normalize('NFC');
     const nfdPw = 'MậtKhẩuTiếngViệt#2026'.normalize('NFD');
-    expect(nfcPw).not.toBe(nfdPw);
+    const formsDiffer = nfcPw !== nfdPw;
+    expect(formsDiffer).toBe(true);
 
     const user = await insertTestUser(testApp.db, {
       username: 'unicode.user',
@@ -625,7 +637,9 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
         .set('X-CSRF-Token', csrfToken)
         .send({ full_name: 'Tên Đã Cập Nhật', email: null, phone: null, locale: 'vi' });
       expect(validCsrf.status).toBe(200);
-      expect(validCsrf.body).toMatchObject({ full_name: 'Tên Đã Cập Nhật' });
+      const nameMatches =
+        (validCsrf.body as { full_name?: unknown } | null)?.full_name === 'Tên Đã Cập Nhật';
+      expect(nameMatches).toBe(true);
     } finally {
       await originApp.close();
     }
@@ -836,14 +850,14 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .where(eq(auditLog.entity_id, String(user.id)))
       .orderBy(asc(auditLog.id));
     const pwAudit = userAudits.find((a) => a.entity === 'user' && a.field === 'password_hash');
-    expect(pwAudit).toMatchObject({
-      entity: 'user',
-      entity_id: String(user.id),
-      field: 'password_hash',
-      old_value: '***',
-      new_value: '***',
-      user_id: user.id,
-    });
+    expect(
+      pwAudit?.entity === 'user' &&
+        pwAudit.entity_id === String(user.id) &&
+        pwAudit.field === 'password_hash' &&
+        pwAudit.old_value === '***' &&
+        pwAudit.new_value === '***' &&
+        pwAudit.user_id === user.id,
+    ).toBe(true);
     const userAuditsJson = JSON.stringify(userAudits);
     expect(userAuditsJson.includes(newSecretPw)).toBe(false);
     expect(userAuditsJson.includes('$argon2id$')).toBe(false);
@@ -860,7 +874,10 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .post('/api/v1/auth/login')
       .send({ username: user.username, password: user.password });
     expect(loginRes.status).toBe(200);
-    expect(loginRes.body).toMatchObject({ user: { must_change_password: true } });
+    expect(
+      (loginRes.body as { user?: { must_change_password?: unknown } } | null)?.user
+        ?.must_change_password === true,
+    ).toBe(true);
     const cookie = extractSessionCookie(loginRes.headers['set-cookie']);
     const csrf = (loginRes.body as { user: { csrf_token: string } }).user.csrf_token;
 
@@ -869,7 +886,9 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .get('/api/v1/me')
       .set('Cookie', cookie.cookiePair);
     expect(meRes.status).toBe(200);
-    expect(meRes.body).toMatchObject({ must_change_password: true });
+    const changeRequired =
+      (meRes.body as { must_change_password?: unknown } | null)?.must_change_password === true;
+    expect(changeRequired).toBe(true);
 
     // K4 (3) runs before K4 (4): PUT /me without CSRF -> 403 CSRF_INVALID
     const putNoCsrf = await request(testApp.app.getHttpServer())
@@ -912,10 +931,13 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .set('X-CSRF-Token', csrf)
       .send({ full_name: 'Đã Đổi Mật Khẩu', email: null, phone: null, locale: 'vi' });
     expect(putAllowed.status).toBe(200);
-    expect(putAllowed.body).toMatchObject({
-      must_change_password: false,
-      full_name: 'Đã Đổi Mật Khẩu',
-    });
+    const updated = putAllowed.body as {
+      must_change_password?: unknown;
+      full_name?: unknown;
+    } | null;
+    const profileMatches =
+      updated?.must_change_password === false && updated.full_name === 'Đã Đổi Mật Khẩu';
+    expect(profileMatches).toBe(true);
   });
 
   it('logs out (204), revokes session in DB, and rejects subsequent GET /me with 401 UNAUTHENTICATED', async () => {
@@ -956,10 +978,17 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     const boomLogStart = capturedLogs.length;
     const boomRes = await request(testApp.app.getHttpServer()).get('/api/v1/test-log-probe/boom');
     expect(boomRes.status).toBe(500);
-    expect(boomRes.body).toEqual({ code: 'INTERNAL_ERROR', message: 'Internal server error' });
-    expect(capturedLogs.slice(boomLogStart).join('\n')).toContain(
-      'IntentionalLogProbe500_Sentinel',
-    );
+    const boomBody = boomRes.body as Record<string, unknown> | null;
+    expect(
+      boomBody !== null &&
+        typeof boomBody === 'object' &&
+        Object.keys(boomBody).length === 2 &&
+        boomBody['code'] === 'INTERNAL_ERROR' &&
+        boomBody['message'] === 'Internal server error',
+    ).toBe(true);
+    expect(
+      capturedLogs.slice(boomLogStart).join('\n').includes('IntentionalLogProbe500_Sentinel'),
+    ).toBe(true);
 
     const allAudits = await testApp.db.select().from(auditLog).orderBy(asc(auditLog.id));
     const logsAndAudit = `${JSON.stringify(allAudits)}\n${capturedLogs.join('\n')}`;
@@ -1091,7 +1120,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .select()
       .from(userSessions)
       .where(eq(userSessions.user_id, user.id));
-    expect(sessions).toHaveLength(0);
+    expect(sessions.length).toBe(0);
   });
 
   it('rejects login with unified 401 INVALID_CREDENTIALS (no details) and creates no session when account is locked concurrently between verify and login transaction', async () => {
@@ -1226,21 +1255,20 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .from(auditLog)
       .where(eq(auditLog.entity_id, String(user.id)))
       .orderBy(asc(auditLog.id));
-    expect(audits).toContainEqual(
-      expect.objectContaining({
-        entity: 'auth',
-        entity_id: String(user.id),
-        field: 'CURRENT_PASSWORD_INVALID',
-        new_value: '4',
-      }),
-    );
-    expect(audits).toContainEqual(
-      expect.objectContaining({
-        entity: 'auth',
-        entity_id: String(user.id),
-        field: 'LOCKED',
-      }),
-    );
+    expect(
+      audits.some(
+        (r) =>
+          r.entity === 'auth' &&
+          r.entity_id === String(user.id) &&
+          r.field === 'CURRENT_PASSWORD_INVALID' &&
+          r.new_value === '4',
+      ),
+    ).toBe(true);
+    expect(
+      audits.some(
+        (r) => r.entity === 'auth' && r.entity_id === String(user.id) && r.field === 'LOCKED',
+      ),
+    ).toBe(true);
 
     // Login with right password while locked -> unified 401 INVALID_CREDENTIALS (no details)
     const loginWhileLocked = await awaitSensitiveRequest(
@@ -1289,8 +1317,8 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
 
     expect(res.status).toBe(400);
     expect(elapsed).toBeLessThan(1000);
-    expect(res.body).toMatchObject({ code: 'VALIDATION_FAILED' });
-    expect(JSON.stringify(res.body)).not.toContain(hugeKey);
+    expect((res.body as { code?: unknown } | null)?.code === 'VALIDATION_FAILED').toBe(true);
+    expect(JSON.stringify(res.body).includes(hugeKey)).toBe(false);
   });
 
   it('skips overwriting last_seen_at when a concurrent request already refreshed it within 60s', async () => {
@@ -1374,7 +1402,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
 
     expect(res.status).toBe(401);
     expect(res.body).toMatchObject({ code: 'UNAUTHENTICATED' });
-    expect(verify).not.toHaveBeenCalled();
+    expect(verify.mock.calls.length).toBe(0);
     const [session] = await db.select().from(userSessions).where(eq(userSessions.user_id, user.id));
     expect(session?.last_seen_at.getTime()).toBe(start);
   });
@@ -1522,8 +1550,8 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
     expect(res.status).toBe(401);
     expect(res.body).toMatchObject({ code: 'UNAUTHENTICATED' });
     // Chỉ một lần verify (current_password); kiểm trùng và băm mật khẩu mới không được chạy.
-    expect(verifySpy).toHaveBeenCalledTimes(1);
-    expect(hashSpy).not.toHaveBeenCalled();
+    expect(verifySpy.mock.calls.length).toBe(1);
+    expect(hashSpy.mock.calls.length).toBe(0);
 
     const [after] = await testApp.db.select().from(users).where(eq(users.id, user.id));
     expect(after?.password_hash === before?.password_hash).toBe(true);
