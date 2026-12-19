@@ -22,6 +22,7 @@ import {
   IconSearch,
   IconX,
 } from '@tabler/icons-react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { EmptyState } from '../../components/EmptyState';
@@ -44,13 +45,13 @@ import {
   type StationModalTarget,
 } from './StationFormModal';
 
-type SavedNotice =
-  | { kind: 'saved'; stationName: string }
-  | { kind: 'session_refresh_failed'; stationName: string; error: unknown };
+const MOBILE_MAX_INDENT_DEPTH = 3;
+const DESKTOP_MAX_INDENT_DEPTH = 6;
 
 interface StationNodeViewProps {
   node: StationTreeNode;
   collapsedIds: ReadonlySet<number>;
+  actionsLocked: boolean;
   onToggleCollapse: (stationId: number) => void;
   onAddChild: (node: StationTreeNode) => void;
   onEdit: (node: StationTreeNode) => void;
@@ -59,6 +60,7 @@ interface StationNodeViewProps {
 function StationNodeView({
   node,
   collapsedIds,
+  actionsLocked,
   onToggleCollapse,
   onAddChild,
   onEdit,
@@ -81,14 +83,16 @@ function StationNodeView({
     ? tokens.components['badge-status-success']
     : tokens.components['badge-status-discard'];
 
+  const indentMobile = depth < MOBILE_MAX_INDENT_DEPTH;
+  const indentDesktop = depth < DESKTOP_MAX_INDENT_DEPTH;
+
   return (
     <Box
-      role="treeitem"
-      aria-expanded={hasChildren ? isExpanded : undefined}
-      aria-level={depth + 1}
+      component="li"
       data-testid="station-tree-node"
       data-station-id={station.id}
       data-station-depth={depth}
+      style={{ listStyle: 'none', minWidth: 0 }}
     >
       <Paper
         withBorder
@@ -99,6 +103,7 @@ function StationNodeView({
           backgroundColor: tokens.colors.surface,
           borderColor: tokens.colors.border,
           minHeight: tokens.spacing['touch-target'],
+          minWidth: 0,
         }}
       >
         <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm">
@@ -106,7 +111,7 @@ function StationNodeView({
             align="flex-start"
             wrap="nowrap"
             gap="xs"
-            style={{ flex: '1 1 200px', minWidth: 0 }}
+            style={{ flex: '1 1 180px', minWidth: 0 }}
           >
             {hasChildren ? (
               <ActionIcon
@@ -134,11 +139,11 @@ function StationNodeView({
             )}
 
             <Stack gap={4} style={{ minWidth: 0, flex: 1 }}>
-              <Group gap="xs" wrap="wrap" align="center">
+              <Group gap="xs" wrap="wrap" align="center" style={{ minWidth: 0 }}>
                 <Text
                   fw={tokens.typography['title-md'].fontWeight}
                   size="sm"
-                  style={{ overflowWrap: 'anywhere' }}
+                  style={{ overflowWrap: 'anywhere', wordBreak: 'break-word', minWidth: 0 }}
                 >
                   {station.name}
                 </Text>
@@ -151,6 +156,7 @@ function StationNodeView({
                       backgroundColor: typeBadgeToken.backgroundColor,
                       color: typeBadgeToken.textColor,
                       textTransform: 'none',
+                      maxWidth: '100%',
                     },
                   }}
                 >
@@ -165,6 +171,7 @@ function StationNodeView({
                       backgroundColor: statusBadgeToken.backgroundColor,
                       color: statusBadgeToken.textColor,
                       textTransform: 'none',
+                      maxWidth: '100%',
                     },
                   }}
                 >
@@ -180,6 +187,7 @@ function StationNodeView({
                         backgroundColor: tokens.components['alert-info'].backgroundColor,
                         color: tokens.components['alert-info'].textColor,
                         textTransform: 'none',
+                        maxWidth: '100%',
                       },
                     }}
                   >
@@ -189,19 +197,24 @@ function StationNodeView({
               </Group>
 
               {locationText.length > 0 ? (
-                <Text size="xs" c={tokens.colors.muted} style={{ overflowWrap: 'anywhere' }}>
+                <Text
+                  size="xs"
+                  c={tokens.colors.muted}
+                  style={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}
+                >
                   {locationText}
                 </Text>
               ) : null}
             </Stack>
           </Group>
 
-          <Group gap="xs" wrap="wrap" style={{ flexShrink: 0 }}>
+          <Group gap="xs" wrap="wrap" style={{ minWidth: 0, maxWidth: '100%' }}>
             <Button
               type="button"
               variant="default"
               size="sm"
               className="vpm-touch-control"
+              disabled={actionsLocked}
               leftSection={<IconPlus size={14} aria-hidden="true" />}
               aria-label={t('stations.actions.addChildOf', { name: station.name })}
               onClick={() => onAddChild(node)}
@@ -214,6 +227,7 @@ function StationNodeView({
               variant="default"
               size="sm"
               className="vpm-touch-control"
+              disabled={actionsLocked}
               leftSection={<IconEdit size={14} aria-hidden="true" />}
               aria-label={t('stations.actions.editStation', { name: station.name })}
               onClick={() => onEdit(node)}
@@ -226,16 +240,28 @@ function StationNodeView({
 
       {hasChildren && isExpanded ? (
         <Box
-          role="group"
-          ml={{ base: 12, sm: 24 }}
-          pl={{ base: 'xs', sm: 'sm' }}
-          style={{ borderLeft: `2px solid ${tokens.colors.border}` }}
+          component="ul"
+          data-testid={`station-children-${station.id}`}
+          ml={{ base: indentMobile ? 12 : 0, sm: indentDesktop ? 24 : 0 }}
+          pl={{ base: indentMobile ? 'xs' : 0, sm: indentDesktop ? 'sm' : 0 }}
+          style={{
+            listStyle: 'none',
+            marginTop: 0,
+            marginBottom: 0,
+            marginRight: 0,
+            paddingTop: 0,
+            paddingBottom: 0,
+            paddingRight: 0,
+            borderLeft:
+              indentMobile || indentDesktop ? `2px solid ${tokens.colors.border}` : undefined,
+          }}
         >
           {children.map((child) => (
             <StationNodeView
               key={child.station.id}
               node={child}
               collapsedIds={collapsedIds}
+              actionsLocked={actionsLocked}
               onToggleCollapse={onToggleCollapse}
               onAddChild={onAddChild}
               onEdit={onEdit}
@@ -250,6 +276,7 @@ function StationNodeView({
 export function StationsPage() {
   const { t } = useTranslation(['teams', 'common', 'errors']);
   const { me, status, isLoggingOut, isRevalidating, can } = useSession();
+  const queryClient = useQueryClient();
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -268,15 +295,47 @@ export function StationsPage() {
     can('station.manage');
 
   const canCreateRoot = me?.stations.all === true;
+  const userId = me?.id ?? null;
 
-  const stationsQuery = useListStations(sessionReady);
   const mutations = useStationMutations();
+  const { syncState, acknowledgeTreeReloaded } = mutations;
+
+  const blockingSessionSync =
+    syncState.phase === 'writing' ||
+    syncState.phase === 'refreshing_session' ||
+    syncState.phase === 'session_refresh_failed';
+
+  const treeQueryEnabled = sessionReady && !blockingSessionSync;
+  const stationsQuery = useListStations(treeQueryEnabled);
 
   const [search, setSearch] = useState('');
   const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<number>>(() => new Set());
   const [modalTarget, setModalTarget] = useState<StationModalTarget | null>(null);
   const [submitError, setSubmitError] = useState<unknown>(null);
-  const [notice, setNotice] = useState<SavedNotice | null>(null);
+  const [savedStationName, setSavedStationName] = useState<string | null>(null);
+
+  const stationsQueryState =
+    userId !== null ? queryClient.getQueryState(['org', 'listStations', userId]) : undefined;
+  const isTreeFreshAfterWrite =
+    syncState.phase === 'awaiting_tree_reload' &&
+    stationsQuery.status === 'success' &&
+    !stationsQuery.isFetching &&
+    stationsQueryState?.isInvalidated === false &&
+    stationsQuery.dataUpdatedAt >= syncState.writeCompletedAt;
+
+  useEffect(() => {
+    if (isTreeFreshAfterWrite) {
+      acknowledgeTreeReloaded();
+    }
+  }, [isTreeFreshAfterWrite, acknowledgeTreeReloaded]);
+
+  const awaitingFreshTree = syncState.phase === 'awaiting_tree_reload' && !isTreeFreshAfterWrite;
+  const actionsLocked =
+    mutations.isSaving ||
+    blockingSessionSync ||
+    awaitingFreshTree ||
+    stationsQuery.isPending ||
+    stationsQuery.isError;
 
   const stations = useMemo(() => stationsQuery.data ?? [], [stationsQuery.data]);
   const fullTree = useMemo(() => buildStationTree(stations), [stations]);
@@ -304,7 +363,7 @@ export function StationsPage() {
   };
 
   const openCreateRoot = () => {
-    if (!canCreateRoot) {
+    if (!canCreateRoot || actionsLocked) {
       return;
     }
     setSubmitError(null);
@@ -312,11 +371,17 @@ export function StationsPage() {
   };
 
   const openCreateChild = (node: StationTreeNode) => {
+    if (actionsLocked) {
+      return;
+    }
     setSubmitError(null);
     setModalTarget({ kind: 'create-child', parent: node.station });
   };
 
   const openEdit = (node: StationTreeNode) => {
+    if (actionsLocked) {
+      return;
+    }
     setSubmitError(null);
     setModalTarget({ kind: 'edit', station: node.station });
   };
@@ -340,18 +405,14 @@ export function StationsPage() {
     if (result.status === 'succeeded') {
       setModalTarget(null);
       setSubmitError(null);
-      setNotice({ kind: 'saved', stationName: result.station.name });
+      setSavedStationName(result.station.name);
       return;
     }
 
     if (result.status === 'session_refresh_failed') {
       setModalTarget(null);
       setSubmitError(null);
-      setNotice({
-        kind: 'session_refresh_failed',
-        stationName: result.station.name,
-        error: result.error,
-      });
+      setSavedStationName(result.station.name);
       return;
     }
 
@@ -365,20 +426,23 @@ export function StationsPage() {
     if (!mountedRef.current) {
       return;
     }
-    if (result.status === 'succeeded' && notice) {
-      setNotice({ kind: 'saved', stationName: notice.stationName });
-    } else if (result.status === 'session_refresh_failed' && notice) {
-      setNotice({
-        kind: 'session_refresh_failed',
-        stationName: notice.stationName,
-        error: result.error,
-      });
+    if (result.status === 'succeeded' && syncState.phase === 'session_refresh_failed') {
+      setSavedStationName(syncState.station.name);
     }
   };
 
   const warningToken = tokens.components['alert-warning'];
   const successToken = tokens.components['alert-success'];
-  const showPostSaveReloadError = notice?.kind === 'saved' && stationsQuery.isError;
+
+  const activeSavedName =
+    syncState.phase === 'awaiting_tree_reload' ? syncState.station.name : savedStationName;
+  const showSessionRefreshFailed = syncState.phase === 'session_refresh_failed';
+  const showPostSaveReloadError =
+    !showSessionRefreshFailed && activeSavedName !== null && stationsQuery.isError;
+  const hideStaleTreeForSessionSync =
+    syncState.phase === 'refreshing_session' ||
+    syncState.phase === 'session_refresh_failed' ||
+    (syncState.phase === 'writing' && modalTarget === null);
 
   return (
     <Stack gap="lg">
@@ -394,6 +458,7 @@ export function StationsPage() {
           <Button
             type="button"
             className="vpm-touch-control"
+            disabled={actionsLocked}
             leftSection={<IconPlus size={16} aria-hidden="true" />}
             onClick={openCreateRoot}
           >
@@ -402,7 +467,7 @@ export function StationsPage() {
         ) : null}
       </Group>
 
-      {notice?.kind === 'session_refresh_failed' ? (
+      {showSessionRefreshFailed ? (
         <Alert
           role="alert"
           radius="md"
@@ -421,10 +486,10 @@ export function StationsPage() {
           <Group justify="space-between" align="center" wrap="wrap" gap="sm">
             <Stack gap={2} style={{ minWidth: 0, flex: 1 }}>
               <Text size="sm" fw={600} style={{ color: warningToken.textColor }}>
-                {t('teams:stations.notices.savedSessionFailed', { name: notice.stationName })}
+                {t('teams:stations.notices.savedSessionFailed', { name: syncState.station.name })}
               </Text>
               <Text size="xs" style={{ color: warningToken.textColor }}>
-                {translateApiError(t, notice.error)}
+                {translateApiError(t, syncState.error)}
               </Text>
             </Stack>
             <Button
@@ -460,7 +525,7 @@ export function StationsPage() {
           <Group justify="space-between" align="center" wrap="wrap" gap="sm">
             <Stack gap={2} style={{ minWidth: 0, flex: 1 }}>
               <Text size="sm" fw={600} style={{ color: warningToken.textColor }}>
-                {t('teams:stations.notices.savedReloadFailed', { name: notice.stationName })}
+                {t('teams:stations.notices.savedReloadFailed', { name: activeSavedName })}
               </Text>
               <Text size="xs" style={{ color: warningToken.textColor }}>
                 {translateApiError(t, stationsQuery.error)}
@@ -478,7 +543,7 @@ export function StationsPage() {
             </Button>
           </Group>
         </Alert>
-      ) : notice?.kind === 'saved' ? (
+      ) : savedStationName !== null && !hideStaleTreeForSessionSync ? (
         <Alert
           role="status"
           radius="md"
@@ -496,7 +561,7 @@ export function StationsPage() {
         >
           <Group justify="space-between" align="center" wrap="wrap" gap="sm">
             <Text size="sm" style={{ color: successToken.textColor }}>
-              {t('teams:stations.notices.saved', { name: notice.stationName })}
+              {t('teams:stations.notices.saved', { name: savedStationName })}
             </Text>
             <ActionIcon
               type="button"
@@ -504,7 +569,7 @@ export function StationsPage() {
               color="gray"
               className="vpm-touch-control"
               aria-label={t('common:close')}
-              onClick={() => setNotice(null)}
+              onClick={() => setSavedStationName(null)}
             >
               <IconX size={16} aria-hidden="true" />
             </ActionIcon>
@@ -551,13 +616,13 @@ export function StationsPage() {
           />
 
           <Group gap="xs" wrap="wrap" align="center">
-            {stationsQuery.isSuccess ? (
+            {stationsQuery.isSuccess && !hideStaleTreeForSessionSync ? (
               <Text size="sm" c={tokens.colors.muted} data-testid="stations-total">
                 {t('teams:stations.summaryCount', { count: stations.length })}
               </Text>
             ) : null}
 
-            {branchIds.length > 0 ? (
+            {branchIds.length > 0 && !hideStaleTreeForSessionSync ? (
               <>
                 <Button
                   type="button"
@@ -583,7 +648,7 @@ export function StationsPage() {
         </Group>
       </Card>
 
-      {stationsQuery.isPending ? (
+      {showSessionRefreshFailed ? null : hideStaleTreeForSessionSync || stationsQuery.isPending ? (
         <LoadingState rows={6} />
       ) : stationsQuery.isError && !showPostSaveReloadError ? (
         <ErrorState
@@ -600,12 +665,17 @@ export function StationsPage() {
           onClear={() => setSearch('')}
         />
       ) : (
-        <Box role="tree" aria-label={t('teams:stations.treeAriaLabel')}>
+        <Box
+          component="ul"
+          aria-label={t('teams:stations.treeAriaLabel')}
+          style={{ listStyle: 'none', margin: 0, padding: 0 }}
+        >
           {visibleTree.map((node) => (
             <StationNodeView
               key={node.station.id}
               node={node}
               collapsedIds={collapsedIds}
+              actionsLocked={actionsLocked}
               onToggleCollapse={toggleCollapse}
               onAddChild={openCreateChild}
               onEdit={openEdit}

@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import type { Page as PwPage } from '@playwright/test';
+import type { StationDto } from '@vpm/shared';
 import {
   expectAllTouchTargets,
   expectExactIdSet,
@@ -10,7 +11,11 @@ import {
   expectSafe,
 } from '../helpers';
 import { expect, test } from './fixture';
-import { createFourLevelStationTree, listStationsViaApi } from './teams.fixture';
+import {
+  createFourLevelStationTree,
+  createStationViaApi,
+  listStationsViaApi,
+} from './teams.fixture';
 
 async function readRenderedStationIds(page: PwPage): Promise<number[]> {
   return page
@@ -61,8 +66,34 @@ async function waitModalReady(dialog: ReturnType<PwPage['getByRole']>): Promise<
     .toBe(1);
 }
 
+function expectStationsUnchanged(
+  before: readonly StationDto[],
+  after: readonly StationDto[],
+  label: string,
+): void {
+  expectExactIdSet(
+    after.map((s) => s.id),
+    before.map((s) => s.id),
+    `${label} — ID set unchanged`,
+  );
+  const beforeById = new Map(before.map((s) => [s.id, s]));
+  const allMatch = after.every((cur) => {
+    const prev = beforeById.get(cur.id);
+    return (
+      prev !== undefined &&
+      cur.parent_id === prev.parent_id &&
+      cur.name === prev.name &&
+      cur.type === prev.type &&
+      cur.province === prev.province &&
+      cur.city === prev.city &&
+      cur.active === prev.active
+    );
+  });
+  expectSafe(allMatch, `${label} — every station field must remain unchanged`);
+}
+
 test.describe('Real API E2E — AD-02 Service Stations', () => {
-  test('07A-1, 07A-3, 07A-5, 07A-7: scoped 3-level tree, scope-root rename keeps parent_id, access guards, 4-viewport layout, mobile 48x48 touch targets, and vi/en', async ({
+  test('07A-1, 07A-3, 07A-5, 07A-7: scoped 3-level tree, scope-root rename keeps parent_id, access guards with before/after snapshot, 4-viewport layout, mobile 48x48 touch targets including Select dropdowns, and vi/en', async ({
     adminSession,
     apiCall,
     loginWithPermissions,
@@ -95,6 +126,8 @@ test.describe('Real API E2E — AD-02 Service Stations', () => {
     await expect(noPermPage.getByRole('heading', { level: 1 })).toHaveText('Không có quyền');
     await expect(noPermPage.getByTestId('station-tree-node')).toHaveCount(0);
 
+    // Item 6: snapshot before -> call -> verify unchanged IMMEDIATELY after each rejected write
+    const beforeNoPermPost = await listStationsViaApi(apiCall, adminSession);
     const noPermPost = await apiCall(noStationPerm, 'POST', '/stations', {
       data: {
         parent_id: null,
@@ -106,7 +139,13 @@ test.describe('Real API E2E — AD-02 Service Stations', () => {
       },
     });
     expect(noPermPost.status()).toBe(403);
+    expectStationsUnchanged(
+      beforeNoPermPost,
+      await listStationsViaApi(apiCall, adminSession),
+      'After 403 POST without station.manage',
+    );
 
+    const beforeNoPermPut = await listStationsViaApi(apiCall, adminSession);
     const noPermPut = await apiCall(noStationPerm, 'PUT', `/stations/${tree.level1.id}`, {
       data: {
         parent_id: null,
@@ -118,8 +157,14 @@ test.describe('Real API E2E — AD-02 Service Stations', () => {
       },
     });
     expect(noPermPut.status()).toBe(403);
+    expectStationsUnchanged(
+      beforeNoPermPut,
+      await listStationsViaApi(apiCall, adminSession),
+      'After 403 PUT without station.manage',
+    );
 
     // 07A-5 [Hồi quy]: narrow-scope manager creating root station via API returns 403
+    const beforeNarrowRoot = await listStationsViaApi(apiCall, adminSession);
     const narrowRootPost = await apiCall(narrowMgr, 'POST', '/stations', {
       data: {
         parent_id: null,
@@ -131,6 +176,11 @@ test.describe('Real API E2E — AD-02 Service Stations', () => {
       },
     });
     expect(narrowRootPost.status()).toBe(403);
+    expectStationsUnchanged(
+      beforeNarrowRoot,
+      await listStationsViaApi(apiCall, adminSession),
+      'After 403 POST root by narrow manager',
+    );
 
     // 07A-1: Narrow manager opens /tram -> sees exact 3-level hierarchy [level2, level3, level4]
     const narrowApiStations = await listStationsViaApi(apiCall, narrowMgr);
@@ -182,6 +232,15 @@ test.describe('Real API E2E — AD-02 Service Stations', () => {
       }
 
       if (vp.mobile) {
+        // Item 7: verify search input font-size >= 16px on mobile
+        const searchFontPx = await mgrPage
+          .getByLabel('Tìm trạm', { exact: true })
+          .evaluate((el) => Number.parseFloat(window.getComputedStyle(el).fontSize));
+        expectSafe(
+          searchFontPx >= 16,
+          `Mobile search input font-size must be >= 16px at ${vp.width}x${vp.height}`,
+        );
+
         // Measure all interactive touch targets inside main (including branch expand/collapse buttons)
         await expectAllTouchTargets(mgrPage.getByRole('main'), 48);
 
@@ -217,6 +276,18 @@ test.describe('Real API E2E — AD-02 Service Stations', () => {
       if (vp.mobile) {
         await expectAllTouchTargets(dialog, 48);
 
+        // Item 7: open BOTH Select dropdowns (parent + type) and measure portaled options >= 48px
+        for (const comboRegex of [/Trạm cha/i, /Loại trạm/i]) {
+          const combo = dialog.getByRole('combobox', { name: comboRegex });
+          await combo.scrollIntoViewIfNeeded();
+          await combo.click();
+          const listbox = mgrPage.locator('[role="listbox"]:visible').first();
+          await expect(listbox).toBeVisible();
+          await expectAllTouchTargets(listbox, 48);
+          await mgrPage.keyboard.press('Escape');
+          await expect(listbox).toBeHidden();
+        }
+
         // Verify all visible text/select inputs inside modal have font-size >= 16px
         const minInputFontPx = await dialog
           .locator('input:not([type="checkbox"])')
@@ -242,7 +313,7 @@ test.describe('Real API E2E — AD-02 Service Stations', () => {
       .getByRole('button', { name: `Sửa trạm ${tree.level2.name}`, exact: true })
       .click();
     const renameDialog = mgrPage.getByRole('dialog');
-    await expect(renameDialog).toBeVisible();
+    await waitModalReady(renameDialog);
 
     const renamedL2 = `Tầng 2 Đã Đổi Tên ${suffix}`;
     await renameDialog.getByLabel(/Tên trạm/i).fill(renamedL2);
@@ -310,7 +381,7 @@ test.describe('Real API E2E — AD-02 Service Stations', () => {
     await maybeCaptureScreenshot(mgrPage, 'ad02-edit-scope-root-en-390x844.png');
   });
 
-  test('07A-1 (ADMIN), 07A-2, 07A-4 [Hồi quy]: create child, edit all fields including false/null across reload, and 422 STATION_CYCLE regression', async ({
+  test('07A-1 (ADMIN), 07A-2, 07A-4 [Hồi quy], Item 5, Item 6, Item 8: create child, edit all fields including false/null across reload, 422 STATION_CYCLE per-call unchanged check, and >=6-level deep tree with unbroken long name on mobile', async ({
     adminSession,
     apiCall,
     withLiveServers,
@@ -318,12 +389,31 @@ test.describe('Real API E2E — AD-02 Service Stations', () => {
     const suffix = randomBytes(3).toString('hex');
     const tree = await createFourLevelStationTree(apiCall, adminSession, suffix);
 
+    // Item 8: extend tree to 6 levels deep with a long unbroken station name
+    const level5 = await createStationViaApi(apiCall, adminSession, {
+      parent_id: tree.level4.id,
+      name: `Tầng 5 Khu Vực Chi Tiết Rất Dài ${suffix}`,
+      type: 'BRANCH',
+      province: 'Hà Nội',
+      city: 'Hai Bà Trưng',
+      active: true,
+    });
+    const longUnbrokenName = `TramCap6KhongKhoangTrangABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_${suffix}`;
+    const level6 = await createStationViaApi(apiCall, adminSession, {
+      parent_id: level5.id,
+      name: longUnbrokenName,
+      type: 'BRANCH',
+      province: 'Hà Nội',
+      city: 'Long Biên',
+      active: true,
+    });
+
     const adminPage = await adminSession.context.newPage();
     await adminPage.setViewportSize({ width: 1440, height: 900 });
     await withLiveServers(() => adminPage.goto('/tram'));
     await expect(adminPage.getByRole('heading', { level: 1 })).toHaveText('Trạm dịch vụ');
 
-    // ADMIN sees exact set matching GET /stations (including all 4 levels + unrelated branch)
+    // ADMIN sees exact set matching GET /stations (including all 6 levels + unrelated branch)
     const adminApiBefore = await listStationsViaApi(apiCall, adminSession);
     await expect(adminPage.getByTestId('station-tree-node')).toHaveCount(adminApiBefore.length);
     const renderedAdminIds = await readRenderedStationIds(adminPage);
@@ -333,26 +423,41 @@ test.describe('Real API E2E — AD-02 Service Stations', () => {
       'UI tree IDs for ADMIN',
     );
     await expect(
-      adminPage.locator(`[data-testid="station-tree-node"][data-station-id="${tree.level4.id}"]`),
-    ).toHaveAttribute('data-station-depth', '3');
+      adminPage.locator(`[data-testid="station-tree-node"][data-station-id="${level6.id}"]`),
+    ).toHaveAttribute('data-station-depth', '5');
 
-    // 07A-2: Create child under level2
+    // Item 8: verify 6-level deep tree with long unbroken name has zero overflow and >=48px targets on 360x740 & 390x844
+    for (const mobileVp of [
+      { width: 390, height: 844 },
+      { width: 360, height: 740 },
+    ]) {
+      await setViewportAndWaitLayout(adminPage, mobileVp.width, mobileVp.height);
+      await expect(adminPage.getByText(longUnbrokenName)).toBeVisible();
+      await expectNoOverflowInPageAndDialogs(adminPage);
+      await expectAllTouchTargets(adminPage.getByRole('main'), 48);
+      await maybeCaptureScreenshot(
+        adminPage,
+        `ad02-deep-tree-vi-${mobileVp.width}x${mobileVp.height}.png`,
+      );
+    }
+
+    await setViewportAndWaitLayout(adminPage, 1440, 900);
+
+    // 07A-2 & Item 5: Create child under level2
     const childName = `Trạm Con Mới ${suffix}`;
     await adminPage
       .getByRole('button', { name: `Thêm trạm con cho ${tree.level2.name}`, exact: true })
       .click();
     const createDialog = adminPage.getByRole('dialog');
-    await expect(createDialog).toBeVisible();
+    await waitModalReady(createDialog);
     await createDialog.getByLabel(/Tên trạm/i).fill(childName);
     await createDialog.getByLabel(/^Tỉnh$/i).fill('Đà Nẵng');
     await createDialog.getByLabel(/^Thành phố$/i).fill('Hải Châu');
     await createDialog.getByRole('button', { name: 'Lưu', exact: true }).click();
     await expect(createDialog).toBeHidden();
 
-    // Reload and confirm created child in both UI and GET /stations
+    // Reload and confirm created child under exact parent level2 in UI + GET /stations
     await withLiveServers(() => adminPage.reload());
-    await expect(adminPage.getByText(childName)).toBeVisible();
-
     const afterCreate = await listStationsViaApi(apiCall, adminSession);
     const createdStation = afterCreate.find((s) => s.name === childName);
     expectSafe(
@@ -362,14 +467,23 @@ test.describe('Real API E2E — AD-02 Service Stations', () => {
         createdStation.province === 'Đà Nẵng' &&
         createdStation.city === 'Hải Châu' &&
         createdStation.active === true,
-      'Created child station matches all submitted fields after reload',
+      'Created child station matches all submitted fields including parent_id after reload',
     );
+
+    const createdNodeUnderL2 = adminPage
+      .getByTestId(`station-children-${tree.level2.id}`)
+      .locator(`> [data-testid="station-tree-node"][data-station-id="${createdStation!.id}"]`);
+    await expect(createdNodeUnderL2).toBeVisible();
+    await expect(createdNodeUnderL2).toContainText(childName);
+    await expect(createdNodeUnderL2).toContainText('Đội vận hành (OPT)');
+    await expect(createdNodeUnderL2).toContainText('Đang hoạt động');
+    await expect(createdNodeUnderL2).toContainText('Đà Nẵng · Hải Châu');
 
     // Edit child: OPT -> BRANCH, new name/province/city, active -> false
     const updatedName1 = `Trạm Con Sửa 1 ${suffix}`;
     await adminPage.getByRole('button', { name: `Sửa trạm ${childName}`, exact: true }).click();
     const editDialog = adminPage.getByRole('dialog');
-    await expect(editDialog).toBeVisible();
+    await waitModalReady(editDialog);
 
     await editDialog.getByLabel(/Tên trạm/i).fill(updatedName1);
     await editDialog.getByRole('combobox', { name: /Loại trạm/i }).click();
@@ -381,9 +495,10 @@ test.describe('Real API E2E — AD-02 Service Stations', () => {
     await expect(editDialog).toBeHidden();
 
     await withLiveServers(() => adminPage.reload());
-    const editedNode1 = adminPage.locator(
-      `[data-testid="station-tree-node"][data-station-id="${createdStation!.id}"]`,
-    );
+    const editedNode1 = adminPage
+      .getByTestId(`station-children-${tree.level2.id}`)
+      .locator(`> [data-testid="station-tree-node"][data-station-id="${createdStation!.id}"]`);
+    await expect(editedNode1).toBeVisible();
     await expect(editedNode1).toContainText(updatedName1);
     await expect(editedNode1).toContainText('Chi nhánh (BRANCH)');
     await expect(editedNode1).toContainText('Ngừng hoạt động');
@@ -399,13 +514,13 @@ test.describe('Real API E2E — AD-02 Service Stations', () => {
         stationEdit1.province === 'Quảng Nam' &&
         stationEdit1.city === 'Hội An' &&
         stationEdit1.active === false,
-      'Edited station preserves BRANCH, location, and active=false after reload',
+      'Edited station preserves parent_id, BRANCH, location, and active=false after reload',
     );
 
     // Edit again: BRANCH -> OPT, clear province & city -> null, active -> true
     const updatedName2 = `Trạm Con Sửa 2 ${suffix}`;
     await adminPage.getByRole('button', { name: `Sửa trạm ${updatedName1}`, exact: true }).click();
-    await expect(editDialog).toBeVisible();
+    await waitModalReady(editDialog);
     await editDialog.getByLabel(/Tên trạm/i).fill(updatedName2);
     await editDialog.getByRole('combobox', { name: /Loại trạm/i }).click();
     await adminPage.getByRole('option', { name: 'Đội vận hành (OPT)', exact: true }).click();
@@ -416,26 +531,39 @@ test.describe('Real API E2E — AD-02 Service Stations', () => {
     await expect(editDialog).toBeHidden();
 
     await withLiveServers(() => adminPage.reload());
-    const editedNode2 = adminPage.locator(
-      `[data-testid="station-tree-node"][data-station-id="${createdStation!.id}"]`,
-    );
+    const editedNode2 = adminPage
+      .getByTestId(`station-children-${tree.level2.id}`)
+      .locator(`> [data-testid="station-tree-node"][data-station-id="${createdStation!.id}"]`);
+    await expect(editedNode2).toBeVisible();
     await expect(editedNode2).toContainText(updatedName2);
     await expect(editedNode2).toContainText('Đội vận hành (OPT)');
     await expect(editedNode2).toContainText('Đang hoạt động');
+    await expect(editedNode2).not.toContainText('Quảng Nam');
+    await expect(editedNode2).not.toContainText('Hội An');
 
     const afterEdit2 = await listStationsViaApi(apiCall, adminSession);
     const stationEdit2 = afterEdit2.find((s) => s.id === createdStation!.id);
     expectSafe(
       stationEdit2 !== undefined &&
+        stationEdit2.parent_id === tree.level2.id &&
         stationEdit2.name === updatedName2 &&
         stationEdit2.type === 'OPT' &&
         stationEdit2.province === null &&
         stationEdit2.city === null &&
         stationEdit2.active === true,
-      'Edited station preserves OPT, null province/city, and active=true after reload',
+      'Edited station preserves parent_id, OPT, null province/city, and active=true after reload',
     );
 
-    // 07A-4 [Hồi quy]: Real API rejects self-parent and descendant-parent with 422 STATION_CYCLE and leaves tree unchanged
+    // Item 5: re-open Edit modal after reload and confirm province & city inputs are empty for null values
+    await adminPage.getByRole('button', { name: `Sửa trạm ${updatedName2}`, exact: true }).click();
+    await waitModalReady(editDialog);
+    await expect(editDialog.getByLabel(/^Tỉnh$/i)).toHaveValue('');
+    await expect(editDialog.getByLabel(/^Thành phố$/i)).toHaveValue('');
+    await editDialog.getByRole('button', { name: 'Đóng', exact: true }).click();
+    await expect(editDialog).toBeHidden();
+
+    // 07A-4 [Hồi quy] & Item 6: Real API rejects self-parent and descendant-parent with 422 STATION_CYCLE; verify full tree unchanged immediately after EACH call
+    const beforeSelfCycle = await listStationsViaApi(apiCall, adminSession);
     const selfCycleRes = await apiCall(adminSession, 'PUT', `/stations/${tree.level2.id}`, {
       data: {
         parent_id: tree.level2.id,
@@ -452,7 +580,13 @@ test.describe('Real API E2E — AD-02 Service Stations', () => {
       selfCycleBody.code === 'STATION_CYCLE',
       'Self-parent PUT must return code STATION_CYCLE',
     );
+    expectStationsUnchanged(
+      beforeSelfCycle,
+      await listStationsViaApi(apiCall, adminSession),
+      'After 422 self-parent STATION_CYCLE',
+    );
 
+    const beforeDescCycle = await listStationsViaApi(apiCall, adminSession);
     const descCycleRes = await apiCall(adminSession, 'PUT', `/stations/${tree.level2.id}`, {
       data: {
         parent_id: tree.level4.id,
@@ -469,13 +603,10 @@ test.describe('Real API E2E — AD-02 Service Stations', () => {
       descCycleBody.code === 'STATION_CYCLE',
       'Descendant-parent PUT must return code STATION_CYCLE',
     );
-
-    const afterCycle = await listStationsViaApi(apiCall, adminSession);
-    const l2Unchanged = afterCycle.find((s) => s.id === tree.level2.id);
-    const l4Unchanged = afterCycle.find((s) => s.id === tree.level4.id);
-    expectSafe(
-      l2Unchanged?.parent_id === tree.level1.id && l4Unchanged?.parent_id === tree.level3.id,
-      'Station hierarchy remains unchanged after 422 STATION_CYCLE rejections',
+    expectStationsUnchanged(
+      beforeDescCycle,
+      await listStationsViaApi(apiCall, adminSession),
+      'After 422 descendant-parent STATION_CYCLE',
     );
   });
 });

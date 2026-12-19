@@ -23,6 +23,7 @@ export interface ResolveParentOptionsParams {
   outsideScopeLabel: (parentId: number) => string;
 }
 
+/** Builds a station forest iteratively (non-recursive) from a flat StationDto[] list. */
 export function buildStationTree(stations: readonly StationDto[]): StationTreeNode[] {
   const byId = new Map<number, StationDto>();
   const childrenByParent = new Map<number, StationDto[]>();
@@ -46,69 +47,91 @@ export function buildStationTree(stations: readonly StationDto[]): StationTreeNo
   }
 
   const visited = new Set<number>();
+  const result: StationTreeNode[] = [];
 
-  const buildNode = (station: StationDto, depth: number): StationTreeNode => {
-    visited.add(station.id);
-    const isScopeRoot = station.parent_id !== null && !byId.has(station.parent_id);
-    const directChildren = childrenByParent.get(station.id) ?? [];
-    const children: StationTreeNode[] = [];
+  const attachRoot = (rootStation: StationDto): void => {
+    if (visited.has(rootStation.id)) {
+      return;
+    }
+    const rootNode: StationTreeNode = {
+      station: rootStation,
+      depth: 0,
+      isScopeRoot: rootStation.parent_id !== null && !byId.has(rootStation.parent_id),
+      children: [],
+    };
+    visited.add(rootStation.id);
+    result.push(rootNode);
 
-    for (const child of directChildren) {
-      if (!visited.has(child.id)) {
-        children.push(buildNode(child, depth + 1));
+    const queue: StationTreeNode[] = [rootNode];
+    let head = 0;
+    while (head < queue.length) {
+      const current = queue[head++]!;
+      const directChildren = childrenByParent.get(current.station.id);
+      if (!directChildren) {
+        continue;
+      }
+      for (const childStation of directChildren) {
+        if (visited.has(childStation.id)) {
+          continue;
+        }
+        visited.add(childStation.id);
+        const childNode: StationTreeNode = {
+          station: childStation,
+          depth: current.depth + 1,
+          isScopeRoot: false,
+          children: [],
+        };
+        current.children.push(childNode);
+        queue.push(childNode);
       }
     }
-
-    return {
-      station,
-      depth,
-      isScopeRoot,
-      children,
-    };
   };
 
-  const result: StationTreeNode[] = [];
   for (const root of roots) {
-    if (!visited.has(root.id)) {
-      result.push(buildNode(root, 0));
-    }
+    attachRoot(root);
   }
 
   // Fallback for any disconnected cycle nodes so no station is silently dropped.
   for (const station of stations) {
-    if (!visited.has(station.id)) {
-      result.push(buildNode(station, 0));
-    }
+    attachRoot(station);
   }
 
   return result;
 }
 
+/** Collects station IDs in pre-order traversal iteratively (non-recursive). */
 export function collectStationTreeIds(nodes: readonly StationTreeNode[]): number[] {
   const ids: number[] = [];
-  const walk = (items: readonly StationTreeNode[]) => {
-    for (const node of items) {
-      ids.push(node.station.id);
-      if (node.children.length > 0) {
-        walk(node.children);
-      }
+  const stack: StationTreeNode[] = [];
+  for (let i = nodes.length - 1; i >= 0; i -= 1) {
+    stack.push(nodes[i]!);
+  }
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    ids.push(node.station.id);
+    for (let i = node.children.length - 1; i >= 0; i -= 1) {
+      stack.push(node.children[i]!);
     }
-  };
-  walk(nodes);
+  }
   return ids;
 }
 
+/** Collects IDs of nodes that have children iteratively (non-recursive). */
 export function collectBranchStationIds(nodes: readonly StationTreeNode[]): number[] {
   const ids: number[] = [];
-  const walk = (items: readonly StationTreeNode[]) => {
-    for (const node of items) {
-      if (node.children.length > 0) {
-        ids.push(node.station.id);
-        walk(node.children);
+  const stack: StationTreeNode[] = [];
+  for (let i = nodes.length - 1; i >= 0; i -= 1) {
+    stack.push(nodes[i]!);
+  }
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (node.children.length > 0) {
+      ids.push(node.station.id);
+      for (let i = node.children.length - 1; i >= 0; i -= 1) {
+        stack.push(node.children[i]!);
       }
     }
-  };
-  walk(nodes);
+  }
   return ids;
 }
 
@@ -145,6 +168,7 @@ export function collectDescendantIds(stations: readonly StationDto[], rootId: nu
   return descendants;
 }
 
+/** Filters a station tree iteratively while preserving ancestors of matching nodes. */
 export function filterStationTree(
   nodes: readonly StationTreeNode[],
   rawQuery: string,
@@ -161,21 +185,45 @@ export function filterStationTree(
     return haystack.includes(normalized);
   };
 
-  const filterNodes = (items: readonly StationTreeNode[]): StationTreeNode[] => {
-    const kept: StationTreeNode[] = [];
-    for (const node of items) {
-      const filteredChildren = filterNodes(node.children);
-      if (matchesSelf(node.station) || filteredChildren.length > 0) {
-        kept.push({
-          ...node,
-          children: filteredChildren,
-        });
+  // Post-order iterative traversal to build filtered subtrees bottom-up.
+  const ordered: StationTreeNode[] = [];
+  const stack: StationTreeNode[] = [];
+  for (let i = nodes.length - 1; i >= 0; i -= 1) {
+    stack.push(nodes[i]!);
+  }
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    ordered.push(current);
+    for (let i = current.children.length - 1; i >= 0; i -= 1) {
+      stack.push(current.children[i]!);
+    }
+  }
+
+  const filteredByNode = new Map<StationTreeNode, StationTreeNode | null>();
+  for (let i = ordered.length - 1; i >= 0; i -= 1) {
+    const node = ordered[i]!;
+    const keptChildren: StationTreeNode[] = [];
+    for (const child of node.children) {
+      const keptChild = filteredByNode.get(child);
+      if (keptChild) {
+        keptChildren.push(keptChild);
       }
     }
-    return kept;
-  };
+    if (matchesSelf(node.station) || keptChildren.length > 0) {
+      filteredByNode.set(node, { ...node, children: keptChildren });
+    } else {
+      filteredByNode.set(node, null);
+    }
+  }
 
-  return filterNodes(nodes);
+  const result: StationTreeNode[] = [];
+  for (const root of nodes) {
+    const keptRoot = filteredByNode.get(root);
+    if (keptRoot) {
+      result.push(keptRoot);
+    }
+  }
+  return result;
 }
 
 export function resolveStationParentOptions({
@@ -187,12 +235,21 @@ export function resolveStationParentOptions({
   outsideScopeLabel,
 }: ResolveParentOptionsParams): { options: ParentOption[]; hasExternalParent: boolean } {
   const byId = new Map<number, StationDto>();
+  const nameCounts = new Map<string, number>();
+
   for (const station of stations) {
     byId.set(station.id, station);
+    nameCounts.set(station.name, (nameCounts.get(station.name) ?? 0) + 1);
   }
 
   const options: ParentOption[] = [];
-  if (allStations) {
+  const editingRootWithNullParent =
+    mode === 'edit' &&
+    editingStation !== null &&
+    editingStation !== undefined &&
+    editingStation.parent_id === null;
+
+  if (allStations || editingRootWithNullParent) {
     options.push({
       value: ROOT_PARENT_VALUE,
       label: rootLabel,
@@ -219,9 +276,10 @@ export function resolveStationParentOptions({
 
   for (const station of stations) {
     if (!excludedIds.has(station.id)) {
+      const hasDuplicateName = (nameCounts.get(station.name) ?? 0) > 1;
       options.push({
         value: String(station.id),
-        label: station.name,
+        label: hasDuplicateName ? `${station.name} (#${station.id})` : station.name,
       });
     }
   }

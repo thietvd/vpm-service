@@ -10,6 +10,7 @@ import {
   TextInput,
 } from '@mantine/core';
 import { IconAlertCircle } from '@tabler/icons-react';
+import { ApiRequestError } from '@vpm/api-client';
 import {
   STATION_TYPES,
   type CreateStationInput,
@@ -103,7 +104,7 @@ function StationFormBody({
   const [active, setActive] = useState<boolean>(() =>
     target.kind === 'edit' ? target.station.active : true,
   );
-  const [nameClientError, setNameClientError] = useState<string | null>(null);
+  const [nameRequiredError, setNameRequiredError] = useState<boolean>(false);
 
   const editingStation = target.kind === 'edit' ? target.station : null;
   const mode = target.kind === 'edit' ? 'edit' : 'create';
@@ -135,6 +136,10 @@ function StationFormBody({
     [submitError, t],
   );
   const translatedError = submitError ? translateApiError(t, submitError) : null;
+  const cycleParentError =
+    submitError instanceof ApiRequestError && submitError.code === 'STATION_CYCLE'
+      ? translatedError
+      : undefined;
 
   const parentSelectValue = parentId === null ? ROOT_PARENT_VALUE : String(parentId);
   const keepingExternalParent =
@@ -148,10 +153,10 @@ function StationFormBody({
 
     const trimmedName = name.trim();
     if (trimmedName.length === 0) {
-      setNameClientError(t('teams:stations.form.nameRequired'));
+      setNameRequiredError(true);
       return;
     }
-    setNameClientError(null);
+    setNameRequiredError(false);
 
     const normalizedProvince = province.trim();
     const normalizedCity = city.trim();
@@ -193,8 +198,8 @@ function StationFormBody({
           allowDeselect={false}
           searchable={parentOptions.length > 8}
           disabled={isSubmitting}
-          error={serverFieldErrors['parent_id']}
-          classNames={{ input: 'vpm-touch-input' }}
+          error={serverFieldErrors['parent_id'] ?? cycleParentError}
+          classNames={{ input: 'vpm-touch-input', option: 'vpm-touch-control' }}
           styles={{
             input: {
               fontSize: tokens.typography['body-lg'].fontSize,
@@ -222,7 +227,9 @@ function StationFormBody({
           value={name}
           maxLength={200}
           disabled={isSubmitting}
-          error={nameClientError ?? serverFieldErrors['name']}
+          error={
+            nameRequiredError ? t('teams:stations.form.nameRequired') : serverFieldErrors['name']
+          }
           classNames={{ input: 'vpm-touch-input' }}
           styles={{
             input: {
@@ -231,8 +238,8 @@ function StationFormBody({
           }}
           onChange={(e) => {
             setName(e.currentTarget.value);
-            if (nameClientError) {
-              setNameClientError(null);
+            if (nameRequiredError) {
+              setNameRequiredError(false);
             }
           }}
         />
@@ -245,7 +252,7 @@ function StationFormBody({
           allowDeselect={false}
           disabled={isSubmitting}
           error={serverFieldErrors['type']}
-          classNames={{ input: 'vpm-touch-input' }}
+          classNames={{ input: 'vpm-touch-input', option: 'vpm-touch-control' }}
           styles={{
             input: {
               fontSize: tokens.typography['body-lg'].fontSize,

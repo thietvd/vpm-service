@@ -3,6 +3,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { MeDto, StationDto } from '@vpm/shared';
 import { http as mswHttp, HttpResponse } from 'msw';
+import { useState } from 'react';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { expectExactIdSet, expectSafe } from '../../../e2e/helpers-core';
 import { createDeferred } from '../../../test/helpers/deferred';
@@ -11,11 +12,17 @@ import i18n from '../../i18n';
 import { buildManagementNavItems } from '../../layout/nav-items';
 import { server } from '../../mock/node';
 import { queryClient } from '../../queries/query-client';
+import { clearStationSyncState } from '../../queries/stations';
 import teamsRoutes from '../../routes/management/teams';
 import { canEnter, isKnownRoute } from '../../routes/route-access';
 import { SessionProvider } from '../../session/SessionProvider';
 import { vpmTheme } from '../../theme/theme';
-import { buildStationTree, collectStationTreeIds } from './station-tree';
+import {
+  buildStationTree,
+  collectStationTreeIds,
+  resolveStationParentOptions,
+  ROOT_PARENT_VALUE,
+} from './station-tree';
 import { StationsPage } from './StationsPage';
 
 beforeAll(() => {
@@ -26,6 +33,7 @@ beforeAll(() => {
 });
 
 afterEach(async () => {
+  clearStationSyncState();
   server.resetHandlers();
   queryClient.clear();
   queryClient.getMutationCache().clear();
@@ -127,6 +135,59 @@ describe('AD-02 station tree building (07A-1)', () => {
     expect(tree[0]?.children[0]?.children[0]?.children[0]?.station.id).toBe(4);
     expect(tree[0]?.children[0]?.children[0]?.children[0]?.depth).toBe(3);
     expectExactIdSet(collectStationTreeIds(tree), [1, 2, 3, 4, 5], '4-level full tree');
+  });
+
+  it('Astra 10 & BM 4: builds correct hierarchy iteratively even when children appear before their parents in input', () => {
+    const reversedOrder: StationDto[] = [
+      makeStation({ id: 40, parent_id: 30, name: 'Cấp 4' }),
+      makeStation({ id: 30, parent_id: 20, name: 'Cấp 3' }),
+      makeStation({ id: 20, parent_id: 10, name: 'Cấp 2' }),
+      makeStation({ id: 10, parent_id: null, name: 'Cấp 1' }),
+    ];
+
+    const tree = buildStationTree(reversedOrder);
+    expect(tree).toHaveLength(1);
+    expect(tree[0]?.station.id).toBe(10);
+    expect(tree[0]?.children[0]?.station.id).toBe(20);
+    expect(tree[0]?.children[0]?.children[0]?.station.id).toBe(30);
+    expect(tree[0]?.children[0]?.children[0]?.children[0]?.station.id).toBe(40);
+    expectExactIdSet(collectStationTreeIds(tree), [10, 20, 30, 40], 'child-before-parent tree', {
+      ordered: true,
+    });
+  });
+
+  it('Astra 11: disambiguates duplicate parent station names with (#id) and keeps root option when narrow manager edits a null-parent station', () => {
+    const stations: StationDto[] = [
+      makeStation({ id: 1, parent_id: null, name: 'Trạm Trùng Tên' }),
+      makeStation({ id: 2, parent_id: 1, name: 'Trạm Trùng Tên' }),
+      makeStation({ id: 3, parent_id: null, name: 'Trạm Riêng' }),
+    ];
+
+    const createOpts = resolveStationParentOptions({
+      stations,
+      allStations: true,
+      mode: 'create',
+      rootLabel: 'Không có (Trạm gốc)',
+      outsideScopeLabel: (id) => `Ngoài phạm vi (#${id})`,
+    });
+    expect(createOpts.options.map((o) => o.label)).toEqual([
+      'Không có (Trạm gốc)',
+      'Trạm Trùng Tên (#1)',
+      'Trạm Trùng Tên (#2)',
+      'Trạm Riêng',
+    ]);
+
+    const narrowEditNullRoot = resolveStationParentOptions({
+      stations: [stations[0]!],
+      allStations: false,
+      mode: 'edit',
+      editingStation: stations[0]!,
+      rootLabel: 'Không có (Trạm gốc)',
+      outsideScopeLabel: (id) => `Ngoài phạm vi (#${id})`,
+    });
+    expect(narrowEditNullRoot.options).toEqual([
+      { value: ROOT_PARENT_VALUE, label: 'Không có (Trạm gốc)' },
+    ]);
   });
 });
 
@@ -566,6 +627,253 @@ describe(
       });
       expect(postCalls).toBe(1);
       expect(getCalls).toBe(3);
+    });
+
+    it('Item 1 (Astra 1): locks Edit/Create actions after write until fresh GET /stations completes, keeps locked on reload error, and unlocks with fresh DTO', async () => {
+      const reloadGet2 = createDeferred<Response>();
+      const reloadGet2Started = createDeferred<void>();
+      let getCalls = 0;
+
+      const initialStations: StationDto[] = [
+        makeStation({ id: 1, parent_id: null, name: 'Trạm Gốc Cũ' }),
+      ];
+      const updatedStations: StationDto[] = [
+        makeStation({ id: 1, parent_id: null, name: 'Trạm Gốc Mới Từ Server' }),
+      ];
+
+      server.use(
+        mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
+        mswHttp.get('*/api/v1/stations', () => {
+          getCalls += 1;
+          if (getCalls === 1) {
+            return HttpResponse.json(initialStations);
+          }
+          if (getCalls === 2) {
+            reloadGet2Started.resolve();
+            return reloadGet2.promise;
+          }
+          return HttpResponse.json(updatedStations);
+        }),
+        mswHttp.put('*/api/v1/stations/1', () =>
+          HttpResponse.json(
+            makeStation({ id: 1, parent_id: null, name: 'Trạm Gốc Mới Từ Server' }),
+          ),
+        ),
+      );
+
+      renderPage();
+      await waitFor(() => {
+        expect(screen.getByText('Trạm Gốc Cũ')).toBeTruthy();
+      });
+
+      // Perform PUT edit
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm Gốc Cũ' }));
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.change(within(dialog).getByLabelText(/Tên trạm/i), {
+        target: { value: 'Trạm Gốc Mới Từ Server' },
+      });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+
+      await reloadGet2Started.promise;
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).toBeNull();
+      });
+
+      // While post-write GET #2 is still pending: Edit/Add buttons MUST be disabled and cannot open modal with stale DTO!
+      const editBtnDuringReload = screen.getByRole<HTMLButtonElement>('button', {
+        name: 'Sửa trạm Trạm Gốc Cũ',
+      });
+      expect(editBtnDuringReload.disabled).toBe(true);
+      fireEvent.click(editBtnDuringReload);
+      expect(screen.queryByRole('dialog')).toBeNull();
+
+      // Fail GET #2 -> still locked from editing stale DTO, retry button visible
+      reloadGet2.resolve(
+        HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'Reload failed' }, { status: 500 }),
+      );
+      const alert = await screen.findByRole('alert');
+      expect(alert.textContent).toContain('chưa tải lại được');
+      expect(
+        screen.getByRole<HTMLButtonElement>('button', { name: 'Sửa trạm Trạm Gốc Cũ' }).disabled,
+      ).toBe(true);
+
+      // Click Retry -> GET #3 returns fresh DTO -> Edit unlocks and opens with fresh DTO!
+      fireEvent.click(within(alert).getByRole('button', { name: 'Thử tải lại' }));
+      await waitFor(() => {
+        expect(screen.getByText('Trạm Gốc Mới Từ Server')).toBeTruthy();
+      });
+
+      const editBtnFresh = screen.getByRole<HTMLButtonElement>('button', {
+        name: 'Sửa trạm Trạm Gốc Mới Từ Server',
+      });
+      await waitFor(() => {
+        expect(editBtnFresh.disabled).toBe(false);
+      });
+      fireEvent.click(editBtnFresh);
+      const freshDialog = await screen.findByRole('dialog');
+      expect(within(freshDialog).getByLabelText<HTMLInputElement>(/Tên trạm/i).value).toBe(
+        'Trạm Gốc Mới Từ Server',
+      );
+    });
+
+    it('Item 3 (Astra 3 + BM 2): preserves session-refresh-pending and session-refresh-failed state across unmount/remount, blocking stale tree and GET until /me succeeds', async () => {
+      const putDeferred = createDeferred<Response>();
+      const putStarted = createDeferred<void>();
+      const meRefresh2 = createDeferred<Response>();
+      const meRefresh2Started = createDeferred<void>();
+      let meCalls = 0;
+      let getStationsCalls = 0;
+      let putCalls = 0;
+
+      server.use(
+        mswHttp.get('*/api/v1/me', () => {
+          meCalls += 1;
+          if (meCalls === 1) {
+            return HttpResponse.json(makeMe());
+          }
+          if (meCalls === 2) {
+            meRefresh2Started.resolve();
+            return meRefresh2.promise;
+          }
+          return HttpResponse.json(makeMe());
+        }),
+        mswHttp.get('*/api/v1/stations', () => {
+          getStationsCalls += 1;
+          return HttpResponse.json([makeStation({ id: 1, parent_id: null, name: 'Trạm A' })]);
+        }),
+        mswHttp.put('*/api/v1/stations/1', () => {
+          putCalls += 1;
+          putStarted.resolve();
+          return putDeferred.promise;
+        }),
+      );
+
+      // Seed real K7 cache keys to verify retry invalidates all 8
+      const realCacheKeys = [
+        ['org', 'listStations', 1],
+        ['org', 'listCandidates', 1, { station_id: 1 }],
+        ['org', 'listUsers', 1, { page: 1, page_size: 50 }],
+        ['org', 'getUser', 1, 1],
+        ['teams', 'listTeams', 1, null],
+        ['equipment', 'listEquipment', 1, { page: 1, page_size: 50 }],
+        ['sla', 'listLevels', 1],
+        ['audit', 'listAudit', 1, { page: 1, page_size: 50 }],
+      ] as const;
+
+      function MountableHarness() {
+        const [mounted, setMounted] = useState(true);
+        return (
+          <div>
+            <button type="button" onClick={() => setMounted((v) => !v)}>
+              toggle-stations-screen
+            </button>
+            {mounted ? <StationsPage /> : <span data-testid="other-screen">other</span>}
+          </div>
+        );
+      }
+
+      render(
+        <MantineProvider env="test" theme={vpmTheme}>
+          <QueryClientProvider client={queryClient}>
+            <SessionProvider>
+              <MountableHarness />
+            </SessionProvider>
+          </QueryClientProvider>
+        </MantineProvider>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText('Trạm A')).toBeTruthy();
+      });
+      expect(getStationsCalls).toBe(1);
+
+      for (const key of realCacheKeys) {
+        if (key[1] !== 'listStations') {
+          queryClient.setQueryData(key, { seeded: true });
+        }
+      }
+
+      // Start PUT, then leave /tram while PUT is in flight
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa trạm Trạm A' }));
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+      await putStarted.promise;
+
+      fireEvent.click(screen.getByRole('button', { name: 'toggle-stations-screen' }));
+      expect(screen.getByTestId('other-screen')).toBeTruthy();
+
+      // PUT finishes while unmounted -> refreshSession (/me #2) starts and stays pending
+      putDeferred.resolve(
+        HttpResponse.json(makeStation({ id: 1, parent_id: null, name: 'Trạm A' })),
+      );
+      await meRefresh2Started.promise;
+
+      // Return to /tram while /me #2 is STILL pending -> MUST NOT fire GET /stations or render stale tree!
+      fireEvent.click(screen.getByRole('button', { name: 'toggle-stations-screen' }));
+      expect(screen.queryByText('Trạm A')).toBeNull();
+      expect(getStationsCalls).toBe(1);
+
+      // Leave again and fail /me #2 while away, then return to /tram -> MUST show session-refresh retry button!
+      fireEvent.click(screen.getByRole('button', { name: 'toggle-stations-screen' }));
+      meRefresh2.resolve(
+        HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'Me failed' }, { status: 500 }),
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'toggle-stations-screen' }));
+      const retryAlert = await screen.findByRole('alert');
+      expect(retryAlert.textContent).toContain('chưa cập nhật được phiên');
+      expect(getStationsCalls).toBe(1);
+
+      // Click Retry session refresh -> calls /me #3 once, NEVER re-sends PUT, invalidates all 8 K7 keys & reloads tree!
+      fireEvent.click(within(retryAlert).getByRole('button', { name: 'Thử lại cập nhật phiên' }));
+      await waitFor(() => {
+        expect(screen.getByText('Trạm A')).toBeTruthy();
+      });
+      expect(putCalls).toBe(1);
+      expect(meCalls).toBe(3);
+      expect(getStationsCalls).toBe(2);
+      for (const key of realCacheKeys) {
+        if (key[1] !== 'listStations') {
+          expectSafe(
+            queryClient.getQueryState(key)?.isInvalidated === true,
+            'Retry session refresh must invalidate all 8 K7 prefixes',
+          );
+        }
+      }
+    });
+
+    it('Item 10 (Terra 3): renders nested semantic list without role=tree/treeitem and toggles aria-expanded on branch button', async () => {
+      const stations: StationDto[] = [
+        makeStation({ id: 1, parent_id: null, name: 'Trạm Cha' }),
+        makeStation({ id: 2, parent_id: 1, name: 'Trạm Con' }),
+      ];
+
+      server.use(
+        mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
+        mswHttp.get('*/api/v1/stations', () => HttpResponse.json(stations)),
+      );
+
+      renderPage();
+      await waitFor(() => {
+        expect(screen.getByText('Trạm Con')).toBeTruthy();
+      });
+
+      expect(screen.queryByRole('tree')).toBeNull();
+      expect(screen.queryByRole('treeitem')).toBeNull();
+
+      const toggleBtn = screen.getByTestId('station-toggle-1');
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
+
+      fireEvent.click(toggleBtn);
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByText('Trạm Con')).toBeNull();
+
+      fireEvent.click(toggleBtn);
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
+      expect(screen.getByText('Trạm Con')).toBeTruthy();
     });
   },
 );

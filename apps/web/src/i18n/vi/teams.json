@@ -15,7 +15,7 @@
     },
     "filters": {
       "searchLabel": "Tìm trạm",
-      "searchPlaceholder": "Tìm theo tên trạm, tỉnh hoặc thành phố",
+      "searchPlaceholder": "Tên trạm, tỉnh, thành phố",
       "clearSearch": "Xóa từ khóa tìm trạm",
       "expandAll": "Mở tất cả",
       "collapseAll": "Thu gọn tất cả"

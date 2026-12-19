@@ -15,7 +15,7 @@
     },
     "filters": {
       "searchLabel": "Search stations",
-      "searchPlaceholder": "Search by station name, province, or city",
+      "searchPlaceholder": "Station name, province, city",
       "clearSearch": "Clear station search",
       "expandAll": "Expand all",
       "collapseAll": "Collapse all"
