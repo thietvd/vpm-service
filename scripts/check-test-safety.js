@@ -13,7 +13,14 @@ const hints = {
   'request-header-expect': 'So header hoặc request trong bộ nhớ rồi dùng expectSafe với boolean.',
   'custom-deep-equal': 'Dùng expectSafeEqual thay cho hàm so sánh sâu tự viết.',
 };
-const safeHelpers = new Set(['expectSafe', 'expectSafeEqual', 'expectSafeThrow', 'expectSafeRejects']);
+const safeHelpers = new Set([
+  'expectSafe',
+  'expectSafeEqual',
+  'expectSafeThrow',
+  'expectSafeRejects',
+  'expectK7Invalidated',
+  'expectK7Untouched',
+]);
 const matchers = new Set([
   'toEqual',
   'toStrictEqual',
@@ -289,7 +296,16 @@ function scan(file) {
     const declaration = deepEqualDeclaration(t, ends, i);
     if (declaration !== undefined) report(i - 1, declaration, 'custom-deep-equal');
     const modifier = name === 'expect' && t[i + 1] === '.' ? t[i + 2] : undefined;
-    const open = ['soft', 'poll'].includes(modifier) ? i + 3 : i + 1;
+    let open = ['soft', 'poll'].includes(modifier) ? i + 3 : i + 1;
+    // Bỏ qua tham số kiểu `expectSafeEqual<T>(...)` để vẫn kiểm thông điệp.
+    if (safeHelpers.has(name) && t[open] === '<') {
+      let depth = 1;
+      while (depth && ++open < t.length) {
+        if (t[open] === '<') depth++;
+        if (t[open] === '>') depth--;
+      }
+      open++;
+    }
     if (t[open] !== '(' || !ends.has(open)) continue;
     const end = ends.get(open);
     if (safeHelpers.has(name) && t[i - 1] !== 'function') {

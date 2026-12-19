@@ -144,6 +144,9 @@ it('chặn thông điệp động ở đối số cuối của các helper expec
     'expectSafeEqual(a, b, "SENTINEL-9f3a" + suffix)',
     'expectSafeThrow(() => fn(a, b), /error/, prefix + message)',
     'await expectSafeRejects(run(), { code: 1 }, format("SENTINEL-9f3a", value),)',
+    'expectSafeEqual<number>(a, b, `SENTINEL-9f3a ${a}`)',
+    'expectK7Invalidated(qc, keys, `SENTINEL-9f3a ${JSON.stringify(keys)}`)',
+    'expectK7Untouched(qc, keys, "SENTINEL-9f3a" + keys.length)',
   ]);
 });
 
@@ -157,6 +160,8 @@ it('cho phép thông điệp cố định và bỏ qua khai báo helper', () => 
       'expectSafeThrow(() => fn(a, b), /error/, `cố định`)',
       'await expectSafeRejects(run(), { code: 1 }, "cố định",)',
       'expectSafe(ok, fixedMessage)',
+      'expectSafeEqual<number>(a, b, "cố định")',
+      'expectK7Invalidated(qc, keys, "cố định")',
     ].join(';\n'),
   );
   run(0);
