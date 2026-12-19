@@ -735,62 +735,6 @@
     "count": 1
   },
   {
-    "file": "apps/web/src/i18n/api-error.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "240e3d4b3c95c654bafd4e90cb446493db6a86138bae72c1d38789aeae3f7f63",
-    "snippet": "expect ( translatedUnknown ) . not . toContain ( secret )",
-    "count": 1
-  },
-  {
-    "file": "apps/web/src/i18n/api-error.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "fb29e39b38f2246f32a39525d8eece0108dc42d03206b635f74a67d415a03e0b",
-    "snippet": "expect ( translatedNet ) . not . toContain ( secret )",
-    "count": 1
-  },
-  {
-    "file": "apps/web/src/i18n/resources.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "da3ec2227286f90c366c4a053d786f8196ca3d2469271f0de0ef49563b448fb1",
-    "snippet": "expect ( raw , … ) . not . toContain ( token )",
-    "count": 1
-  },
-  {
-    "file": "apps/web/src/mock/db/store.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "1df17f441c370040bd946183f432c06836bd2d952a41b8a8d3d688ef99e74188",
-    "snippet": "expect ( reloaded . session ?. csrf_token ) . toBe ( … )",
-    "count": 1
-  },
-  {
-    "file": "apps/web/src/mock/db/store.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "16ec809d3306c50a813806b2a71e1c09e7de2e4819389906bced6575dcd201d5",
-    "snippet": "expect ( loaded . session ) . toEqual ( { user_id : 2 , csrf_token : … } )",
-    "count": 1
-  },
-  {
-    "file": "apps/web/src/mock/db/store.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "bcb91c75e7c6ba6d503fa0b90231e52d660793a607460dfd8d6a3c3cd24f150d",
-    "snippet": "expect ( after . session ) . toEqual ( { user_id : 2 , csrf_token : … } )",
-    "count": 1
-  },
-  {
-    "file": "apps/web/src/mock/handlers/signs.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "2ebea97e24a2bb1d1d786d65f12b1dc579aa3247075ac66d1c1ef438245ebcfe",
-    "snippet": "expect ( submitNewLogs ) . toEqual ( expect . arrayContaining ( [ expect . objectContaining ( { field : … , old_value : … , new_value : … , } ) , expect . objec",
-    "count": 1
-  },
-  {
-    "file": "apps/web/src/mock/handlers/signs.test.ts",
-    "rule": "sensitive-expect",
-    "hash": "a7b04b84b75b5ad716f0ad3b1d7345a4dad7fff6b721695adf42ddf0ea9ddb0f",
-    "snippet": "expect ( newBankLogs . map ( ( { field , old_value , new_value } ) => ( { field , old_value , new_value } ) ) , ) . toEqual ( [ { field : … , old_value : null ,",
-    "count": 1
-  },
-  {
     "file": "apps/web/src/pages/AccountPage.test.tsx",
     "rule": "fixed-wait",
     "hash": "4eeb611f3480d39d094dff1d550e0459009043b8c14d6784f5b347237cc447c8",

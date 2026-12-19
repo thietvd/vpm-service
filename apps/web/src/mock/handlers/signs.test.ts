@@ -15,6 +15,7 @@ import {
 } from '@vpm/api-client';
 import { hasFieldSigns } from '@vpm/ticket-rules';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { expectSafe } from '../../../e2e/helpers-core';
 import { DEMO_PASSWORD } from '../db/accounts';
 import { DEMO_TICKETS } from '../db/seed';
 import { mockDb } from '../db/store';
@@ -101,24 +102,26 @@ describe('MSW signatures and approvals handlers', () => {
     expect(resubmitted.status).toBe('APPROVAL');
     expect(resubmitted.submission_no).toBe(2);
     const submitNewLogs = resubmitted.log.slice(logCountBeforeSubmit);
-    expect(submitNewLogs).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          field: 'status',
-          old_value: 'SOLVED',
-          new_value: 'APPROVAL',
-        }),
-        expect.objectContaining({
-          field: 'submission_no',
-          old_value: '1',
-          new_value: '2',
-        }),
-        expect.objectContaining({
-          field: 'submitted_at',
-          old_value: prevSubmittedAt,
-          new_value: resubmitted.submitted_at,
-        }),
-      ]),
+    const expectedSubmitLogs = [
+      { field: 'status', old_value: 'SOLVED', new_value: 'APPROVAL' },
+      { field: 'submission_no', old_value: '1', new_value: '2' },
+      { field: 'submitted_at', old_value: prevSubmittedAt, new_value: resubmitted.submitted_at },
+    ];
+    expectSafe(
+      expectedSubmitLogs.every((expected) =>
+        submitNewLogs.some(
+          (entry) =>
+            entry !== null &&
+            typeof entry === 'object' &&
+            'field' in entry &&
+            'old_value' in entry &&
+            'new_value' in entry &&
+            entry.field === expected.field &&
+            entry.old_value === expected.old_value &&
+            entry.new_value === expected.new_value,
+        ),
+      ),
+      'Resubmit audit logs must contain status, submission_no, and submitted_at transitions',
     );
 
     await signInAs('nganhang.a');
@@ -243,9 +246,7 @@ describe('MSW signatures and approvals handlers', () => {
     expect(approvalSign).toBeDefined();
     const newBankLogs = detail20k.log.slice(logCountBeforeBankSign);
     expect(newBankLogs).toHaveLength(5);
-    expect(
-      newBankLogs.map(({ field, old_value, new_value }) => ({ field, old_value, new_value })),
-    ).toEqual([
+    const expectedBankLogs = [
       {
         field: 'sign',
         old_value: null,
@@ -271,7 +272,20 @@ describe('MSW signatures and approvals handlers', () => {
         old_value: null,
         new_value: 'Hoàn tất biên bản 20k',
       },
-    ]);
+    ];
+    expectSafe(
+      newBankLogs.length === expectedBankLogs.length &&
+        expectedBankLogs.every((expected, index) => {
+          const entry = newBankLogs[index];
+          return (
+            entry !== undefined &&
+            entry.field === expected.field &&
+            entry.old_value === expected.old_value &&
+            entry.new_value === expected.new_value
+          );
+        }),
+      'Bank sign audit logs must match exact expected sequence of field changes',
+    );
     expect(JSON.stringify(newBankLogs)).not.toContain('M 0 0 L 10 10');
 
     await signInAs('nganhang.a');

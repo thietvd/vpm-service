@@ -16,6 +16,7 @@ import {
   type ImportWarningItem,
 } from '@vpm/shared';
 import { afterEach, describe, expect, it } from 'vitest';
+import { expectSafe } from '../../e2e/helpers-core';
 import { extractFieldErrors, translateApiError, translateImportIssue } from './api-error';
 import i18next from './index';
 
@@ -125,12 +126,18 @@ describe('translateApiError', () => {
       const unknownCode = new ApiRequestError(400, 'TOTALLY_UNKNOWN_CODE', secret);
       const translatedUnknown = translateApiError(t, unknownCode);
       expect(translatedUnknown).toBe(t('errors:UNKNOWN'));
-      expect(translatedUnknown).not.toContain(secret);
+      expectSafe(
+        !translatedUnknown.includes(secret),
+        'Translated unknown error must not leak raw error message',
+      );
 
       const netErr = new TypeError(`Failed to fetch: ${secret}`);
       const translatedNet = translateApiError(t, netErr);
       expect(translatedNet).toBe(t('errors:NETWORK'));
-      expect(translatedNet).not.toContain(secret);
+      expectSafe(
+        !translatedNet.includes(secret),
+        'Translated network error must not leak raw error message',
+      );
 
       const genericErr = new Error(secret);
       expect(translateApiError(t, genericErr)).toBe(t('errors:UNKNOWN'));
