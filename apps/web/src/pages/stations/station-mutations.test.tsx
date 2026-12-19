@@ -12,11 +12,13 @@ import i18n from '../../i18n';
 import { server } from '../../mock/node';
 import { queryClient } from '../../queries/query-client';
 import {
+  clearStationSyncState,
   STATION_INVALIDATION_KEYS,
   useStationMutations,
   type StationSessionRetryResult,
   type StationWriteResult,
 } from '../../queries/stations';
+import { useListStations } from '../../queries/org';
 import { SessionProvider } from '../../session/SessionProvider';
 import { useSession } from '../../session/useSession';
 import { vpmTheme } from '../../theme/theme';
@@ -26,6 +28,7 @@ beforeAll(() => {
 });
 
 afterEach(async () => {
+  clearStationSyncState();
   server.resetHandlers();
   queryClient.clear();
   queryClient.getMutationCache().clear();
@@ -209,6 +212,274 @@ describe('useStationMutations (07A-6, 07A-S2, 07A-S3, K7)', () => {
       ['sla'],
       ['audit'],
     ]);
+  });
+
+  it('Item 4 (Astra 4): invalidates REAL cached TanStack Query entries for all 8 K7 branches, locks duplicate PUT to one request, and ignores late PUT success after scope change without calling /me', async () => {
+    // 1. Seed real query cache entries for all 8 K7 prefixes with realistic userId + params
+    const realCacheKeys = [
+      ['org', 'listStations', 1],
+      ['org', 'listCandidates', 1, { station_id: 10 }],
+      ['org', 'listUsers', 1, { page: 1, page_size: 50 }],
+      ['org', 'getUser', 1, 7],
+      ['teams', 'listTeams', 1, null],
+      ['equipment', 'listEquipment', 1, { page: 1, page_size: 50 }],
+      ['sla', 'listLevels', 1],
+      ['audit', 'listAudit', 1, { page: 1, page_size: 50 }],
+    ] as const;
+
+    const putDeferred = createDeferred<Response>();
+    const putStarted = createDeferred<void>();
+    const refreshDeferred = createDeferred<Response>();
+    const refreshStarted = createDeferred<void>();
+    let meCalls = 0;
+    let putCalls = 0;
+
+    server.use(
+      mswHttp.get('*/api/v1/me', () => {
+        meCalls += 1;
+        if (meCalls === 1) {
+          return HttpResponse.json(makeMe({ id: 1 }));
+        }
+        refreshStarted.resolve();
+        return refreshDeferred.promise;
+      }),
+      mswHttp.put('*/api/v1/stations/10', () => {
+        putCalls += 1;
+        putStarted.resolve();
+        return putDeferred.promise;
+      }),
+    );
+
+    let firstPut: Promise<StationWriteResult> | null = null;
+    let secondPut: Promise<StationWriteResult> | null = null;
+
+    function PutProbe() {
+      const { status } = useSession();
+      const mutations = useStationMutations();
+      return (
+        <div>
+          <span data-testid="put-status">{status}</span>
+          <button
+            type="button"
+            onClick={() => {
+              firstPut = mutations.update(10, SAMPLE_UPDATE);
+              secondPut = mutations.update(10, SAMPLE_UPDATE);
+            }}
+          >
+            double-put
+          </button>
+        </div>
+      );
+    }
+
+    const first = renderWithProviders(<PutProbe />);
+    await waitFor(() => {
+      expect(screen.getByTestId('put-status').textContent).toBe('authenticated');
+    });
+
+    for (const key of realCacheKeys) {
+      queryClient.setQueryData(key, { seeded: true });
+      expectSafe(
+        queryClient.getQueryState(key)?.isInvalidated === false,
+        'Seeded K7 cache entry must start non-invalidated',
+      );
+    }
+
+    // Duplicate PUT click sends only ONE PUT request
+    act(() => {
+      screen.getByRole('button', { name: 'double-put' }).click();
+    });
+    await putStarted.promise;
+    expect(putCalls).toBe(1);
+    expect((await secondPut!).status).toBe('busy');
+
+    putDeferred.resolve(HttpResponse.json(makeStation({ id: 10, name: 'Updated' })));
+    await refreshStarted.promise;
+
+    // While refreshSession is pending, NONE of the 8 real cache entries are invalidated
+    for (const key of realCacheKeys) {
+      expectSafe(
+        queryClient.getQueryState(key)?.isInvalidated === false,
+        'Real K7 cache entry must stay non-invalidated while refreshSession is pending',
+      );
+    }
+
+    refreshDeferred.resolve(HttpResponse.json(makeMe({ id: 1 })));
+    expect((await firstPut!).status).toBe('succeeded');
+
+    // After refreshSession resolves in same scope, ALL 8 real cache entries are marked isInvalidated
+    for (const key of realCacheKeys) {
+      expectSafe(
+        queryClient.getQueryState(key)?.isInvalidated === true,
+        'Real K7 cache entry must be invalidated after station write + session refresh',
+      );
+    }
+    first.unmount();
+
+    // 2. Late PUT SUCCESS after scope change: must NOT call GET /me again and must NOT invalidate new scope cache
+    queryClient.clear();
+    const latePutDeferred = createDeferred<Response>();
+    const latePutStarted = createDeferred<void>();
+    let meCalls2 = 0;
+
+    server.use(
+      mswHttp.get('*/api/v1/me', () => {
+        meCalls2 += 1;
+        if (meCalls2 === 1) {
+          return HttpResponse.json(makeMe({ id: 1, stations: { all: false, ids: [1] } }));
+        }
+        return HttpResponse.json(makeMe({ id: 1, stations: { all: false, ids: [2] } }));
+      }),
+      mswHttp.put('*/api/v1/stations/10', () => {
+        latePutStarted.resolve();
+        return latePutDeferred.promise;
+      }),
+    );
+
+    let latePutPromise: Promise<StationWriteResult> | null = null;
+    function LateSuccessProbe() {
+      const { status, scopeSeq, refreshSession } = useSession();
+      const mutations = useStationMutations();
+      return (
+        <div>
+          <span data-testid="late-state">
+            {status}:{scopeSeq}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              latePutPromise = mutations.update(10, SAMPLE_UPDATE);
+            }}
+          >
+            start-put
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void refreshSession();
+            }}
+          >
+            switch-scope
+          </button>
+        </div>
+      );
+    }
+
+    renderWithProviders(<LateSuccessProbe />);
+    await waitFor(() => {
+      expect(screen.getByTestId('late-state').textContent).toBe('authenticated:0');
+    });
+
+    act(() => {
+      screen.getByRole('button', { name: 'start-put' }).click();
+    });
+    await latePutStarted.promise;
+
+    act(() => {
+      screen.getByRole('button', { name: 'switch-scope' }).click();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('late-state').textContent).toBe('authenticated:1');
+    });
+    expect(meCalls2).toBe(2);
+
+    // Seed cache in the new scope (scope 1)
+    queryClient.setQueryData(['org', 'listStations', 1], [makeStation({ id: 2 })]);
+
+    // Old PUT now resolves with 200 OK -> MUST return stale, NOT call /me a 3rd time, and NOT invalidate scope 1 cache!
+    latePutDeferred.resolve(HttpResponse.json(makeStation({ id: 10, name: 'Late Success' })));
+    const lateResult = await latePutPromise!;
+    expect(lateResult.status).toBe('stale');
+    expect(meCalls2).toBe(2);
+    expectSafe(
+      queryClient.getQueryState(['org', 'listStations', 1])?.isInvalidated === false,
+      'Late PUT success from old scope must not invalidate new scope cache',
+    );
+  });
+
+  it('Item 2 (Astra 2): cancels an in-flight pre-write GET /stations before invalidating so stale snapshot never wins over post-write GET', async () => {
+    const staleGetDeferred = createDeferred<Response>();
+    const staleGetStarted = createDeferred<void>();
+    const postDeferred = createDeferred<Response>();
+    const postStarted = createDeferred<void>();
+    let getCalls = 0;
+    let staleGetAborted = false;
+
+    const oldSnapshot = [makeStation({ id: 1, name: 'Ảnh Cũ' })];
+    const newSnapshot = [
+      makeStation({ id: 1, name: 'Ảnh Cũ' }),
+      makeStation({ id: 99, parent_id: 1, name: 'Trạm Mới Sau POST' }),
+    ];
+
+    server.use(
+      mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
+      mswHttp.get('*/api/v1/stations', ({ request }) => {
+        getCalls += 1;
+        if (getCalls === 1) {
+          staleGetStarted.resolve();
+          request.signal.addEventListener('abort', () => {
+            staleGetAborted = true;
+          });
+          return staleGetDeferred.promise;
+        }
+        return HttpResponse.json(newSnapshot);
+      }),
+      mswHttp.post('*/api/v1/stations', () => {
+        postStarted.resolve();
+        return postDeferred.promise;
+      }),
+    );
+
+    let createPromise: Promise<StationWriteResult> | null = null;
+    function RaceProbe() {
+      const { status } = useSession();
+      const stationsQuery = useListStations(status === 'authenticated');
+      const mutations = useStationMutations();
+      return (
+        <div>
+          <span data-testid="race-names">
+            {(stationsQuery.data ?? []).map((s) => s.name).join(',')}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              createPromise = mutations.create(SAMPLE_CREATE);
+            }}
+          >
+            do-post
+          </button>
+        </div>
+      );
+    }
+
+    renderWithProviders(<RaceProbe />);
+    await staleGetStarted.promise;
+
+    // Trigger POST while GET #1 is still pending
+    act(() => {
+      screen.getByRole('button', { name: 'do-post' }).click();
+    });
+    await postStarted.promise;
+
+    // POST succeeds -> must cancel GET #1 before issuing GET #2!
+    postDeferred.resolve(
+      HttpResponse.json(makeStation({ id: 99, parent_id: 1, name: 'Trạm Mới Sau POST' }), {
+        status: 201,
+      }),
+    );
+    expect((await createPromise!).status).toBe('succeeded');
+
+    // Now resolve the old pre-write GET #1 late with oldSnapshot
+    staleGetDeferred.resolve(HttpResponse.json(oldSnapshot));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(staleGetAborted).toBe(true);
+    await waitFor(() => {
+      expect(screen.getByTestId('race-names').textContent).toContain('Trạm Mới Sau POST');
+    });
+    expect(getCalls).toBe(2);
   });
 
   it('07A-S2: still awaits refreshSession and invalidates all 8 K7 prefixes even if the component unmounts while PUT is in flight', async () => {
