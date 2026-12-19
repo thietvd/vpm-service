@@ -1,6 +1,6 @@
 # ĐẶC TẢ HỆ THỐNG QUẢN LÝ DỊCH VỤ BẢO TRÌ THIẾT BỊ (VPM)
 
-Phiên bản: 0.1 (bản nháp để VPM duyệt) · Cập nhật: 18/12/2026
+Phiên bản: 0.1 (bản nháp để VPM duyệt) · Cập nhật: 19/12/2026
 Mục đích: là tài liệu yêu cầu và đặc tả chi tiết để thiết kế, xây dựng và nghiệm thu hệ thống quản lý dịch vụ bảo trì thiết bị của công ty VPM.
 
 **Lịch sử sửa đổi**
@@ -13,6 +13,7 @@ Mục đích: là tài liệu yêu cầu và đặc tả chi tiết để thiế
 | 0.1       | 18/12/2026 | Thêm việc còn mở 34 (phạm vi trạm khi xem nhật ký thao tác) và 35 (phân biệt yêu cầu từ app hay web) ở mục 16.1, phát hiện khi soát bảo mật Task 7–8 |
 | 0.1       | 18/12/2026 | Chốt ranh giới phiên WEB/APP (#109): ghi rõ giới hạn loại client tự khai lúc đăng nhập ở mục 16.1 dòng 35; thao tác ghi quản trị tài khoản và vai trò (`user.manage`, `role.manage`) chỉ nhận từ phiên `WEB` (`403 WEB_SESSION_REQUIRED`) và chặn tự cấp lại mật khẩu cho chính mình (`403 SELF_RESET_FORBIDDEN`) ở mục 3.3 và mục 16.1 dòng 35 |
 | 0.1       | 18/12/2026 | Bổ sung ranh giới phiên WEB/APP và chuẩn hóa lỗi đăng nhập (#112, #113): thao tác ghi cây trạm (`POST /stations`, `PUT /stations/{id}`) và cấu hình hệ thống (`PUT /settings`) chỉ nhận từ phiên `WEB` (`403 WEB_SESSION_REQUIRED`); ghi nhận `team.manage` giữ cho phiên `APP` có chủ đích; khi đổi `auth.session_idle_minutes` thu hồi trong cùng giao dịch các phiên đã quá hạn nhàn rỗi theo giá trị cũ; đăng nhập (`FR-M1-01`) trả một lỗi chung `INVALID_CREDENTIALS` cho sai mật khẩu, tài khoản không tồn tại và đang khóa tạm |
+| 0.1       | 19/12/2026 | Thêm quyền `audit.view_auth` (#116): chỉ người có quyền mới xem dòng nhật ký xác thực (`entity = 'auth'`, đăng nhập sai, khóa tài khoản) và các dòng `user` của ba trường `failed_login_count`, `locked_until`, `locked` trên `GET /audit`; mặc định chỉ `ADMIN` có, gán được cho vai trò khác; người có `audit.view` nhưng không có `audit.view_auth` bị loại các dòng này trong `WHERE` dùng chung cho `COUNT` và phân trang, lọc `?entity=auth` trả `{ total: 0, items: [] }` |
 
 
 > **Cách đọc tài liệu**
@@ -236,6 +237,7 @@ Ký hiệu: ✔ có quyền; ◐ chỉ với dữ liệu trong phạm vi hẹp (
 | Xuất dữ liệu (Excel, PDF)                                                          | ✔     | ✔                         | ◐ (Excel/CSV phạm vi nhóm)               | —                                        |
 | Quản lý người dùng, vai trò, nhóm KTV, danh mục, SLA                               | ✔     | ◐ (nhóm KTV trạm mình)    | —                       | —                       |
 | Xem nhật ký thao tác                                                               | ✔     | ✔                         | ◐ (nhóm)                | ◐                       |
+| Xem nhật ký xác thực (đăng nhập sai, khóa tài khoản)                               | ✔     | —                         | —                       | —                       |
 
 
 Bảng trên gồm 4 vai trò nội bộ (D36; quyết định D12 bổ sung `TEAM_LEAD`). Quyền của `WH_MGR`, `WH_KEEPER` nằm ở mục 5.10 (kho), của `TECH_DOC` ở mục 5.3, 5.10, 5.11 (thiết bị, linh kiện, BOM, tài liệu).
@@ -243,6 +245,8 @@ Bảng trên gồm 4 vai trò nội bộ (D36; quyết định D12 bổ sung `TE
 **Vai trò `CUSTOMER_SIGNER`** (cần cho TPBank ở GĐ3, quyết định D7 và mục 16.1 dòng 17): chỉ xem ticket thuộc phạm vi khách hàng/chi nhánh của đơn vị mình (mục 3.2) khi ticket đang ở trạng thái `APPROVAL` (`signature_stage` là `AT_APPROVAL` hoặc `BOTH`, quyết định D7); được thực hiện hai thao tác: (1) **ký xác nhận biên bản** trên hệ thống (lưu họ tên, SĐT, chức vụ, chữ ký, kèm chọn mức hài lòng và nhận xét khách hàng nếu có) — thao tác ký này **đồng thời hoàn tất ticket sang `SUCCESS`**, hỗ trợ **ký nhiều ticket một lần** (chọn nhiều ticket chờ ký của đơn vị rồi ký xác nhận một lần; căn cứ: CC-09) **[Đề xuất ký lô, cần TPBank đồng ý]**; (2) **trả lại / yêu cầu sửa biên bản** — chuyển ticket về `REJECTED`. Vai trò này không xem giá, danh bạ hay ticket của đơn vị khác, và không sửa bất kỳ dữ liệu nào khác trên ticket. Về hình thức truy cập (mục 16.1 dòng 17): **khuyến nghị dùng tài khoản `CUSTOMER_SIGNER`** vì phương án liên kết ký có thời hạn chỉ mở đúng một ticket (hết hạn sau thời gian cấu hình) nên không ký nhiều ticket một lần được.
 
 **Trường nhạy cảm của thiết bị** (giá bán, giá thanh toán, giá vốn, mật khẩu BIOS): chỉ `ADMIN` và `TECH_DOC` xem; **không trả về** cho giao diện tạo ticket hay app VPM Service.
+
+**Nhật ký xác thực (`audit.view_auth`):** dòng nhật ký có `entity = 'auth'` (đăng nhập sai, khóa tài khoản và các sự kiện xác thực) và các dòng `entity = 'user'` của ba trường `failed_login_count`, `locked_until`, `locked` chỉ hiển thị cho người có quyền `audit.view_auth` (mặc định chỉ `ADMIN` có, gán được cho vai trò khác; vẫn cần đồng thời quyền `audit.view`). Người có `audit.view` nhưng không có `audit.view_auth` bị máy chủ loại các dòng này trong điều kiện `WHERE` dùng chung cho cả truy vấn đếm (`COUNT`) và truy vấn lấy trang trước `LIMIT`/`OFFSET`; lọc `?entity=auth` trả trang rỗng `{ total: 0, items: [] }`, không trả `403` (#116, 19/12/2026).
 
 **Quản trị tài khoản, vai trò, cây trạm và cấu hình (`user.manage`, `role.manage`, `station.manage`, `settings.manage`):** các thao tác ghi (`POST /users`, `PUT /users/{id}`, `POST /users/{id}/reset-password`, `POST /roles`, `PUT /roles/{id}`, `POST /stations`, `PUT /stations/{id}`, `PUT /settings`) chỉ nhận từ phiên `WEB` — phiên `APP` bị từ chối với `403 WEB_SESSION_REQUIRED`, không thay đổi dữ liệu và không ghi nhật ký thao tác thành công (các API đọc `GET /users`, `GET /users/{id}`, `GET /roles`, `GET /stations`, `GET /settings` giữ nguyên cho cả hai loại phiên). Riêng quản lý nhóm KTV (`team.manage`) vẫn nhận từ phiên `APP` có chủ đích (vận hành hằng ngày, đã giới hạn phạm vi trạm, có nhật ký; #112/#113, 18/12/2026). Khi `PUT /settings` thay đổi `auth.session_idle_minutes` sang giá trị khác giá trị cũ, máy chủ thu hồi (`revoked_at = now`) trong cùng giao dịch mọi phiên chưa thu hồi đã quá hạn nhàn rỗi theo giá trị cũ (`last_seen_at < now − giá trị cũ`) để việc nới hạn không làm sống lại phiên đã hết hạn (#112/#113). Thao tác `POST /users/{id}/reset-password` không cho phép tự cấp lại mật khẩu cho chính tài khoản đang đăng nhập kể cả từ phiên `WEB` (`403 SELF_RESET_FORBIDDEN`); người dùng tự đổi mật khẩu qua `POST /auth/password` có mật khẩu cũ (giữ nguyên cho cả phiên `APP`). Thứ tự kiểm tra: xác thực → quyền (`user.manage`/`role.manage`/`station.manage`/`settings.manage`) → loại phiên → tự cấp lại → nghiệp vụ.
 

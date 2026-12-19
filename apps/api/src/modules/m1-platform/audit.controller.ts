@@ -9,7 +9,20 @@ import {
   type ListAuditQuery,
   type Page,
 } from '@vpm/shared';
-import { and, desc, eq, gte, lt, lte, sql, type SQL } from 'drizzle-orm';
+import {
+  and,
+  desc,
+  eq,
+  gte,
+  isNull,
+  lt,
+  lte,
+  ne,
+  notInArray,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
 import { ApiError } from '../../common/errors.js';
 import { ZodValidationPipe } from '../../common/zod.pipe.js';
 import type { Db } from '../../db/client.js';
@@ -23,6 +36,9 @@ import { auditLog } from './schema.js';
 
 // Broad email-shaped username matcher (PostgreSQL ARE, evaluated per side in SQL).
 const EMAIL_VALUE_PG_REGEX = '^[^[:space:]@]+@[^[:space:]@]+\\.[^[:space:]@]+$';
+
+// User audit fields that expose account lock / failed-login state (require audit.view_auth).
+const USER_AUTH_AUDIT_FIELDS = ['failed_login_count', 'locked_until', 'locked'] as const;
 
 @RequirePermission('audit.view')
 @Controller('audit')
@@ -67,6 +83,7 @@ export class AuditController {
 
         const callerScope = await this.scopeService.forUser(callerUserId, tx);
 
+        const canViewAuthAudit = callerPerms.includes('audit.view_auth');
         const canViewEquipmentSensitive =
           callerClientType === 'WEB' && callerPerms.includes('equipment.view_sensitive');
         const canViewCustomer = callerPerms.includes('customer.view');
@@ -77,6 +94,17 @@ export class AuditController {
           gte(auditLog.at, range.from),
           range.toExclusive ? lt(auditLog.at, range.to) : lte(auditLog.at, range.to),
         ];
+        if (!canViewAuthAudit) {
+          conditions.push(ne(auditLog.entity, 'auth'));
+          const userAuthFieldExclusion = or(
+            ne(auditLog.entity, 'user'),
+            isNull(auditLog.field),
+            notInArray(auditLog.field, [...USER_AUTH_AUDIT_FIELDS]),
+          );
+          if (userAuthFieldExclusion !== undefined) {
+            conditions.push(userAuthFieldExclusion);
+          }
+        }
         if (query.entity !== undefined) {
           conditions.push(eq(auditLog.entity, query.entity));
         }
