@@ -1,0 +1,66 @@
+{
+  "title": "Audit log",
+  "total": "Total {{total}} records",
+  "empty": "No audit log entries match the current filters. Try widening the date range or clearing filters.",
+  "actorId": "#{{id}}",
+  "columns": {
+    "at": "Timestamp",
+    "user_id": "Actor",
+    "source": "Source",
+    "entity": "Entity",
+    "entity_id": "Entity ID",
+    "field": "Field",
+    "old_value": "Old value",
+    "new_value": "New value"
+  },
+  "sources": {
+    "WEB": "Web",
+    "APP": "App",
+    "SYSTEM": "System",
+    "EMAIL": "Email"
+  },
+  "entities": {
+    "auth": "Authentication",
+    "branch": "Branch",
+    "catalog": "Catalog",
+    "contact": "Contact",
+    "customer": "Customer",
+    "customer_config": "Customer config",
+    "equipment": "Equipment",
+    "equipment_contact": "Equipment contact",
+    "equipment_module": "Equipment module",
+    "role": "Role",
+    "sla_commitment": "SLA commitment",
+    "sla_config": "SLA config",
+    "sla_level": "SLA level",
+    "station": "Service station",
+    "system_setting": "System setting",
+    "team": "Technician team",
+    "user": "User",
+    "user_preference": "User preference",
+    "work_calendar": "Work calendar"
+  },
+  "filters": {
+    "entity": "Entity",
+    "entityPlaceholder": "All entities",
+    "clearEntity": "Clear entity filter",
+    "entityId": "Entity ID",
+    "entityIdPlaceholder": "Enter entity ID",
+    "invalidEntityId": "Entity ID must be at most 100 characters.",
+    "userId": "Actor user ID",
+    "userIdPlaceholder": "Enter positive integer",
+    "from": "From date",
+    "to": "To date",
+    "apply": "Filter",
+    "invalidUserId": "Actor user ID must be a positive integer.",
+    "invalidDate": "Invalid date value."
+  },
+  "pagination": {
+    "next": "Next page",
+    "previous": "Previous page",
+    "first": "First page",
+    "last": "Last page",
+    "dots": "More pages",
+    "page": "Page {{page}}"
+  }
+}

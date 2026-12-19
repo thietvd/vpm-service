@@ -1,0 +1,10 @@
+{
+  "columns": "Visible columns",
+  "save": "Save preferences",
+  "reset": "Reset to default",
+  "description": "Choose visible columns and save them with your current allowed default filters.",
+  "minOneColumn": "At least one column must remain visible.",
+  "saving": "Saving...",
+  "resetting": "Resetting...",
+  "notReady": "Preferences are not ready to save yet. Please try again in a moment."
+}
