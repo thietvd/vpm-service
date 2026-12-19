@@ -1,4 +1,5 @@
 import type { UserLocale } from '@vpm/shared';
+import pg from 'pg';
 import type { Db } from '../../src/db/client.js';
 import { hashPassword } from '../../src/modules/m1-platform/core/password.js';
 import { users } from '../../src/modules/m1-platform/schema.js';
@@ -29,14 +30,26 @@ export interface InsertedTestUser {
   locale: UserLocale;
 }
 
+function isPgErrorSource(value: unknown): value is { code?: unknown } {
+  if (value instanceof pg.DatabaseError) {
+    return true;
+  }
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+  const rec = value as { severity?: unknown; routine?: unknown };
+  return typeof rec.severity === 'string' || typeof rec.routine === 'string';
+}
+
 function safePgErrorCode(err: unknown): string {
-  const candidates = [
-    (err as { code?: unknown } | null | undefined)?.code,
-    (err as { cause?: { code?: unknown } } | null | undefined)?.cause?.code,
-  ];
+  const candidates = [err, (err as { cause?: unknown } | null | undefined)?.cause];
   for (const candidate of candidates) {
-    if (typeof candidate === 'string' && /^[0-9A-Z]{5}$/.test(candidate)) {
-      return ` (code=${candidate})`;
+    if (
+      isPgErrorSource(candidate) &&
+      typeof candidate.code === 'string' &&
+      /^[0-9A-Z]{5}$/.test(candidate.code)
+    ) {
+      return ` (code=${candidate.code})`;
     }
   }
   return '';

@@ -351,9 +351,10 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
     ).toBe(true);
 
     // ADMIN sees prices on detail and list; never sees bios_password_enc
-    const adminDetail = await request(server)
-      .get(`/api/v1/equipment/${eqId}`)
-      .set('Cookie', adminUser.cookie);
+    const adminDetail = await awaitSensitiveRequest(
+      'ADMIN GET equipment detail',
+      request(server).get(`/api/v1/equipment/${eqId}`).set('Cookie', adminUser.cookie),
+    );
     expect(adminDetail.status).toBe(200);
     expect(
       hasExactPrices(adminDetail.body, {
@@ -368,20 +369,22 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
     expect('bios_password' in (adminDetail.body as Record<string, unknown>)).toBe(false);
 
     // COORD does NOT have any of the 4 price keys or bios_password_enc in detail OR list
-    const coordDetail = await request(server)
-      .get(`/api/v1/equipment/${eqId}`)
-      .set('Cookie', coordUser.cookie);
+    const coordDetail = await awaitSensitiveRequest(
+      'COORD GET equipment detail',
+      request(server).get(`/api/v1/equipment/${eqId}`).set('Cookie', coordUser.cookie),
+    );
     expect(coordDetail.status).toBe(200);
     expectNoSensitiveKeys(coordDetail.body as Record<string, unknown>);
 
-    const coordList = await request(server)
-      .get('/api/v1/equipment')
-      .set('Cookie', coordUser.cookie);
+    const coordList = await awaitSensitiveRequest(
+      'COORD GET equipment list',
+      request(server).get('/api/v1/equipment').set('Cookie', coordUser.cookie),
+    );
     expect(coordList.status).toBe(200);
     const listItem = (coordList.body as Page<EquipmentListItemDto>).items.find(
       (i) => i.id === eqId,
     ) as unknown as Record<string, unknown>;
-    expect(listItem).toBeDefined();
+    expect(listItem !== undefined).toBe(true);
     expectNoSensitiveKeys(listItem);
   });
 
@@ -450,21 +453,24 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
     const maxBeforeUpdate = await getMaxAuditId(testApp.db);
 
     // ADMIN updates ALL 4 prices (preserving bios_password by omitting it)
-    const upd = await request(server)
-      .put(`/api/v1/equipment/${eqId}`)
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({
-        serial_no: serialNo,
-        equipment_type: 'I60XL',
-        customer_id: customerId,
-        station_id: stationHnId,
-        equipment_status: 'IN_USE',
-        list_price: 110000,
-        sales_price: 95000,
-        settlement_price: 88000,
-        cost_price: 72000,
-      });
+    const upd = await awaitSensitiveRequest(
+      'ADMIN PUT equipment prices',
+      request(server)
+        .put(`/api/v1/equipment/${eqId}`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          serial_no: serialNo,
+          equipment_type: 'I60XL',
+          customer_id: customerId,
+          station_id: stationHnId,
+          equipment_status: 'IN_USE',
+          list_price: 110000,
+          sales_price: 95000,
+          settlement_price: 88000,
+          cost_price: 72000,
+        }),
+    );
     expect(upd.status).toBe(200);
 
     // Exact 4 new audit rows across entire audit_log
@@ -626,9 +632,12 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       (EQUIPMENT_SENSITIVE_FIELDS as readonly string[]).includes(r.field);
 
     // COORD GET /equipment/{id}/log -> ALL 4 prices masked as ***
-    const coordEqLog = await request(server)
-      .get(`/api/v1/equipment/${eqId}/log?page_size=200`)
-      .set('Cookie', coordUser.cookie);
+    const coordEqLog = await awaitSensitiveRequest(
+      'COORD GET equipment log',
+      request(server)
+        .get(`/api/v1/equipment/${eqId}/log?page_size=200`)
+        .set('Cookie', coordUser.cookie),
+    );
     expect(coordEqLog.status).toBe(200);
     expect(
       sameAuditRows(
@@ -638,9 +647,12 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
     ).toBe(true);
 
     // ADMIN GET /equipment/{id}/log -> ALL 4 prices show exact values
-    const adminEqLog = await request(server)
-      .get(`/api/v1/equipment/${eqId}/log?page_size=200`)
-      .set('Cookie', adminUser.cookie);
+    const adminEqLog = await awaitSensitiveRequest(
+      'ADMIN GET equipment log',
+      request(server)
+        .get(`/api/v1/equipment/${eqId}/log?page_size=200`)
+        .set('Cookie', adminUser.cookie),
+    );
     expect(adminEqLog.status).toBe(200);
     expect(
       sameAuditRows(
@@ -650,9 +662,12 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
     ).toBe(true);
 
     // GET /audit -> ALL 4 prices masked for COORD, exact values for ADMIN
-    const coordAudit = await request(server)
-      .get(`/api/v1/audit?entity=equipment&entity_id=${eqId}&page_size=200`)
-      .set('Cookie', coordUser.cookie);
+    const coordAudit = await awaitSensitiveRequest(
+      'COORD GET equipment audit',
+      request(server)
+        .get(`/api/v1/audit?entity=equipment&entity_id=${eqId}&page_size=200`)
+        .set('Cookie', coordUser.cookie),
+    );
     expect(coordAudit.status).toBe(200);
     expect(
       sameAuditRows(
@@ -661,9 +676,12 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       ),
     ).toBe(true);
 
-    const adminAudit = await request(server)
-      .get(`/api/v1/audit?entity=equipment&entity_id=${eqId}&page_size=200`)
-      .set('Cookie', adminUser.cookie);
+    const adminAudit = await awaitSensitiveRequest(
+      'ADMIN GET equipment audit',
+      request(server)
+        .get(`/api/v1/audit?entity=equipment&entity_id=${eqId}&page_size=200`)
+        .set('Cookie', adminUser.cookie),
+    );
     expect(adminAudit.status).toBe(200);
     expect(
       sameAuditRows(
@@ -936,9 +954,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
     const appBios = await awaitSensitiveRequest('APP GET bios-password', biosReq);
     expect(appBios.status).toBe(403);
     expect((appBios.body as { code?: unknown }).code === 'FORBIDDEN').toBe(true);
-    expect(
-      (await getAuditRowsAfter(testApp.db, maxBeforeAppBios)).map((r) => `${r.entity}.${r.field}`),
-    ).toEqual([]);
+    expect((await getAuditRowsAfter(testApp.db, maxBeforeAppBios)).length).toBe(0);
 
     // 4. POST /equipment sending price or bios_password (both non-null AND null) -> 403, 0 machines created, 0 audit rows
     const deniedSerials = [
@@ -975,11 +991,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       expect(res.status).toBe(403);
       expect((res.body as { code?: unknown }).code === 'FORBIDDEN').toBe(true);
     }
-    expect(
-      (await getAuditRowsAfter(testApp.db, maxBeforeAppPostDeny)).map(
-        (r) => `${r.entity}.${r.field}`,
-      ),
-    ).toEqual([]);
+    expect((await getAuditRowsAfter(testApp.db, maxBeforeAppPostDeny)).length).toBe(0);
     const createdDeniedRows = await testApp.db
       .select({ id: equipment.id })
       .from(equipment)
@@ -1099,11 +1111,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       expect(res.status).toBe(403);
       expect((res.body as { code?: unknown }).code === 'FORBIDDEN').toBe(true);
     }
-    expect(
-      (await getAuditRowsAfter(testApp.db, maxBeforeAppPutDeny)).map(
-        (r) => `${r.entity}.${r.field}`,
-      ),
-    ).toEqual([]);
+    expect((await getAuditRowsAfter(testApp.db, maxBeforeAppPutDeny)).length).toBe(0);
     const [rowAfterAppPutDeny] = await testApp.db
       .select()
       .from(equipment)
@@ -1187,11 +1195,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
     );
     expect(appPutNoop.status).toBe(200);
     expectNoSensitiveKeys(appPutNoop.body as Record<string, unknown>);
-    expect(
-      (await getAuditRowsAfter(testApp.db, maxBeforeAppPutNoop)).map(
-        (r) => `${r.entity}.${r.field}`,
-      ),
-    ).toEqual([]);
+    expect((await getAuditRowsAfter(testApp.db, maxBeforeAppPutNoop)).length).toBe(0);
 
     const [rowAfterAppNoop] = await testApp.db
       .select()
@@ -1324,18 +1328,21 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
 
     // PUT without price fields or bios_password -> 200, preserves existing prices + BIOS, exact 1 audit row
     const maxBeforeSafePut = await getMaxAuditId(testApp.db);
-    const safePut = await request(server)
-      .put(`/api/v1/equipment/${eqId}`)
-      .set('Cookie', nonSensitiveMgr.cookie)
-      .set('X-CSRF-Token', nonSensitiveMgr.csrfToken)
-      .send({
-        serial_no: serialNo,
-        equipment_type: 'I60XL',
-        model: 'Updated By Non-Sensitive Mgr',
-        customer_id: customerId,
-        station_id: stationHnId,
-        equipment_status: 'IN_USE',
-      });
+    const safePut = await awaitSensitiveRequest(
+      'Non-sensitive PUT equipment safe',
+      request(server)
+        .put(`/api/v1/equipment/${eqId}`)
+        .set('Cookie', nonSensitiveMgr.cookie)
+        .set('X-CSRF-Token', nonSensitiveMgr.csrfToken)
+        .send({
+          serial_no: serialNo,
+          equipment_type: 'I60XL',
+          model: 'Updated By Non-Sensitive Mgr',
+          customer_id: customerId,
+          station_id: stationHnId,
+          equipment_status: 'IN_USE',
+        }),
+    );
     expect(safePut.status).toBe(200);
     expectNoSensitiveKeys(safePut.body as Record<string, unknown>);
     expect(
@@ -1374,17 +1381,20 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       { bios_password: 'hack' },
       { bios_password: null },
     ]) {
-      const res = await request(server)
-        .put(`/api/v1/equipment/${eqId}`)
-        .set('Cookie', nonSensitiveMgr.cookie)
-        .set('X-CSRF-Token', nonSensitiveMgr.csrfToken)
-        .send({
-          serial_no: serialNo,
-          equipment_type: 'I60XL',
-          customer_id: customerId,
-          station_id: stationHnId,
-          ...extra,
-        });
+      const res = await awaitSensitiveRequest(
+        'Non-sensitive PUT equipment denied',
+        request(server)
+          .put(`/api/v1/equipment/${eqId}`)
+          .set('Cookie', nonSensitiveMgr.cookie)
+          .set('X-CSRF-Token', nonSensitiveMgr.csrfToken)
+          .send({
+            serial_no: serialNo,
+            equipment_type: 'I60XL',
+            customer_id: customerId,
+            station_id: stationHnId,
+            ...extra,
+          }),
+      );
       expect(res.status).toBe(403);
       expect((res.body as { code?: unknown } | null)?.code === 'FORBIDDEN').toBe(true);
     }
@@ -1396,33 +1406,39 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       { bios_password: 'abc' },
       { bios_password: null },
     ].entries()) {
-      const res = await request(server)
-        .post('/api/v1/equipment')
-        .set('Cookie', nonSensitiveMgr.cookie)
-        .set('X-CSRF-Token', nonSensitiveMgr.csrfToken)
-        .send({
-          serial_no: `SN-NOSENS-POST-${idx}`,
-          equipment_type: 'I60XL',
-          customer_id: customerId,
-          station_id: stationHnId,
-          ...extra,
-        });
+      const res = await awaitSensitiveRequest(
+        'Non-sensitive POST equipment denied',
+        request(server)
+          .post('/api/v1/equipment')
+          .set('Cookie', nonSensitiveMgr.cookie)
+          .set('X-CSRF-Token', nonSensitiveMgr.csrfToken)
+          .send({
+            serial_no: `SN-NOSENS-POST-${idx}`,
+            equipment_type: 'I60XL',
+            customer_id: customerId,
+            station_id: stationHnId,
+            ...extra,
+          }),
+      );
       expect(res.status).toBe(403);
       expect((res.body as { code?: unknown } | null)?.code === 'FORBIDDEN').toBe(true);
     }
     expect((await getAuditRowsAfter(testApp.db, maxBeforeDenied)).length).toBe(0);
 
     // POST omitting prices & bios_password -> 201 with NULLs in DB and no sensitive keys in response
-    const postOk = await request(server)
-      .post('/api/v1/equipment')
-      .set('Cookie', nonSensitiveMgr.cookie)
-      .set('X-CSRF-Token', nonSensitiveMgr.csrfToken)
-      .send({
-        serial_no: 'SN-NOSENS-POST-OK',
-        equipment_type: 'I60XL',
-        customer_id: customerId,
-        station_id: stationHnId,
-      });
+    const postOk = await awaitSensitiveRequest(
+      'Non-sensitive POST equipment ok',
+      request(server)
+        .post('/api/v1/equipment')
+        .set('Cookie', nonSensitiveMgr.cookie)
+        .set('X-CSRF-Token', nonSensitiveMgr.csrfToken)
+        .send({
+          serial_no: 'SN-NOSENS-POST-OK',
+          equipment_type: 'I60XL',
+          customer_id: customerId,
+          station_id: stationHnId,
+        }),
+    );
     expect(postOk.status).toBe(201);
     expectNoSensitiveKeys(postOk.body as Record<string, unknown>);
     const createdId = (postOk.body as EquipmentDetailDto).id;
@@ -1451,18 +1467,21 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
 
     // Omitting bios_password keeps "'abc " intact; omitting prices by ADMIN clears them (Điểm 3)
     const maxBeforeOmit = await getMaxAuditId(testApp.db);
-    const omitRes = await request(server)
-      .put(`/api/v1/equipment/${eqId}`)
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({
-        serial_no: serialNo,
-        equipment_type: 'I60XL',
-        model: 'Keep BIOS',
-        customer_id: customerId,
-        station_id: stationHnId,
-        equipment_status: 'IN_USE',
-      });
+    const omitRes = await awaitSensitiveRequest(
+      'ADMIN PUT equipment omit bios',
+      request(server)
+        .put(`/api/v1/equipment/${eqId}`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          serial_no: serialNo,
+          equipment_type: 'I60XL',
+          model: 'Keep BIOS',
+          customer_id: customerId,
+          station_id: stationHnId,
+          equipment_status: 'IN_USE',
+        }),
+    );
     expect(omitRes.status).toBe(200);
     const omitBody = omitRes.body as EquipmentDetailDto;
     expect(
@@ -1540,19 +1559,22 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
 
     // Changing bios_password -> exact 1 row across entire audit_log: old='***', new='***'
     const maxBeforeChange = await getMaxAuditId(testApp.db);
-    const changeBios = await request(server)
-      .put(`/api/v1/equipment/${eqId}`)
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({
-        serial_no: serialNo,
-        equipment_type: 'I60XL',
-        model: 'Keep BIOS',
-        customer_id: customerId,
-        station_id: stationHnId,
-        equipment_status: 'IN_USE',
-        bios_password: 'new-secret-999',
-      });
+    const changeBios = await awaitSensitiveRequest(
+      'ADMIN PUT change bios_password',
+      request(server)
+        .put(`/api/v1/equipment/${eqId}`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          serial_no: serialNo,
+          equipment_type: 'I60XL',
+          model: 'Keep BIOS',
+          customer_id: customerId,
+          station_id: stationHnId,
+          equipment_status: 'IN_USE',
+          bios_password: 'new-secret-999',
+        }),
+    );
     expect(changeBios.status).toBe(200);
 
     const [changedRow] = await testApp.db
@@ -1576,37 +1598,43 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
 
     // Sending exact same bios_password writes 0 audit rows across entire audit_log
     const maxBeforeSame = await getMaxAuditId(testApp.db);
-    const sameBios = await request(server)
-      .put(`/api/v1/equipment/${eqId}`)
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({
-        serial_no: serialNo,
-        equipment_type: 'I60XL',
-        model: 'Keep BIOS',
-        customer_id: customerId,
-        station_id: stationHnId,
-        equipment_status: 'IN_USE',
-        bios_password: 'new-secret-999',
-      });
+    const sameBios = await awaitSensitiveRequest(
+      'ADMIN PUT same bios_password',
+      request(server)
+        .put(`/api/v1/equipment/${eqId}`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          serial_no: serialNo,
+          equipment_type: 'I60XL',
+          model: 'Keep BIOS',
+          customer_id: customerId,
+          station_id: stationHnId,
+          equipment_status: 'IN_USE',
+          bios_password: 'new-secret-999',
+        }),
+    );
     expect(sameBios.status).toBe(200);
     expect((await getAuditRowsAfter(testApp.db, maxBeforeSame)).length).toBe(0);
 
     // Clearing bios_password via null -> exact 1 row across entire audit_log: old='***', new=null
     const maxBeforeClearNull = await getMaxAuditId(testApp.db);
-    const clearNull = await request(server)
-      .put(`/api/v1/equipment/${eqId}`)
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({
-        serial_no: serialNo,
-        equipment_type: 'I60XL',
-        model: 'Keep BIOS',
-        customer_id: customerId,
-        station_id: stationHnId,
-        equipment_status: 'IN_USE',
-        bios_password: null,
-      });
+    const clearNull = await awaitSensitiveRequest(
+      'ADMIN PUT clear bios_password null',
+      request(server)
+        .put(`/api/v1/equipment/${eqId}`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          serial_no: serialNo,
+          equipment_type: 'I60XL',
+          model: 'Keep BIOS',
+          customer_id: customerId,
+          station_id: stationHnId,
+          equipment_status: 'IN_USE',
+          bios_password: null,
+        }),
+    );
     expect(clearNull.status).toBe(200);
     expect(
       (clearNull.body as { has_bios_password?: unknown } | null)?.has_bios_password === false,
@@ -1626,19 +1654,22 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
 
     // Set BIOS again, then clear with empty string '' -> exact set + clear rows (Fix 9)
     const maxBeforeReSet = await getMaxAuditId(testApp.db);
-    const setAgain = await request(server)
-      .put(`/api/v1/equipment/${eqId}`)
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({
-        serial_no: serialNo,
-        equipment_type: 'I60XL',
-        model: 'Keep BIOS',
-        customer_id: customerId,
-        station_id: stationHnId,
-        equipment_status: 'IN_USE',
-        bios_password: 'temp-bios-clear-empty',
-      });
+    const setAgain = await awaitSensitiveRequest(
+      'ADMIN PUT set bios_password again',
+      request(server)
+        .put(`/api/v1/equipment/${eqId}`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          serial_no: serialNo,
+          equipment_type: 'I60XL',
+          model: 'Keep BIOS',
+          customer_id: customerId,
+          station_id: stationHnId,
+          equipment_status: 'IN_USE',
+          bios_password: 'temp-bios-clear-empty',
+        }),
+    );
     expect(setAgain.status).toBe(200);
     expect(
       (setAgain.body as { has_bios_password?: unknown } | null)?.has_bios_password === true,
@@ -1664,19 +1695,22 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
     ).toBe(true);
 
     const maxBeforeClearEmpty = await getMaxAuditId(testApp.db);
-    const clearEmpty = await request(server)
-      .put(`/api/v1/equipment/${eqId}`)
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({
-        serial_no: serialNo,
-        equipment_type: 'I60XL',
-        model: 'Keep BIOS',
-        customer_id: customerId,
-        station_id: stationHnId,
-        equipment_status: 'IN_USE',
-        bios_password: '',
-      });
+    const clearEmpty = await awaitSensitiveRequest(
+      'ADMIN PUT clear bios_password empty',
+      request(server)
+        .put(`/api/v1/equipment/${eqId}`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          serial_no: serialNo,
+          equipment_type: 'I60XL',
+          model: 'Keep BIOS',
+          customer_id: customerId,
+          station_id: stationHnId,
+          equipment_status: 'IN_USE',
+          bios_password: '',
+        }),
+    );
     expect(clearEmpty.status).toBe(200);
     expect(
       (clearEmpty.body as { has_bios_password?: unknown } | null)?.has_bios_password === false,

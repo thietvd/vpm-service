@@ -188,7 +188,10 @@ async function postEquipmentImport(
     req.field('create_missing_branches', opts.create_missing_branches);
   }
 
-  return req.attach('file', fileBuf, opts.filename ?? 'equipment.xlsx');
+  return awaitSensitiveRequest(
+    'POST equipment import',
+    req.attach('file', fileBuf, opts.filename ?? 'equipment.xlsx'),
+  );
 }
 
 describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
@@ -1097,13 +1100,17 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
     expect(sn123After?.model).toBe('Orig-123');
     expect(sn00123After?.model).toBe('Updated-00123');
     const text00123Audits = await getAuditAfter(f.testApp, auditBeforeText00123);
+    const text00123Audit = text00123Audits[0];
     expect(
       text00123Audits.length === 1 &&
-        text00123Audits[0]?.entity === 'equipment' &&
-        text00123Audits[0]?.entity_id === String(sn00123!.id) &&
-        text00123Audits[0]?.field === 'model' &&
-        text00123Audits[0]?.old_value === null &&
-        text00123Audits[0]?.new_value === 'Updated-00123',
+        text00123Audit !== undefined &&
+        Object.keys(text00123Audit).sort().join(',') ===
+          'entity,entity_id,field,new_value,old_value' &&
+        text00123Audit.entity === 'equipment' &&
+        text00123Audit.entity_id === String(sn00123!.id) &&
+        text00123Audit.field === 'model' &&
+        text00123Audit.old_value === null &&
+        text00123Audit.new_value === 'Updated-00123',
     ).toBe(true);
   });
 

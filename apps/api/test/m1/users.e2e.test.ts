@@ -30,6 +30,10 @@ import {
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { extractSessionCookie } from '../helpers/test-user.js';
 
+function hasNoPasswordHash(value: unknown): boolean {
+  return value !== null && value !== undefined && !('password_hash' in Object(value));
+}
+
 describe(
   'M1 Users, Signer Rules, LAST_ADMIN, Scope, A1-A9 & CLI (e2e)',
   { timeout: 15_000 },
@@ -116,7 +120,7 @@ describe(
         temp_password: string;
       };
       expect(typeof body.temp_password === 'string' && body.temp_password.length === 16).toBe(true);
-      expect('password_hash' in body.user).toBe(false);
+      expect(hasNoPasswordHash(body.user)).toBe(true);
       const userRolesList = body.user['roles'];
       const userStationIds = body.user['station_ids'];
       expect(
@@ -570,11 +574,7 @@ describe(
           locked: true,
         });
       expect(lockRes.status).toBe(200);
-      expect(
-        lockRes.body !== null &&
-          typeof lockRes.body === 'object' &&
-          'password_hash' in (lockRes.body as object),
-      ).toBe(false);
+      expect(hasNoPasswordHash(lockRes.body)).toBe(true);
       expect((lockRes.body as { locked: boolean }).locked).toBe(true);
 
       const afterLockMe = await request(server).get('/api/v1/me').set('Cookie', newCookie);
@@ -820,7 +820,7 @@ describe(
       expect(localIds).not.toContain(coordUser.id);
       expect(localBody.total).toBe(localBody.items.length);
       for (const item of localBody.items) {
-        expect('password_hash' in item).toBe(false);
+        expect(hasNoPasswordHash(item)).toBe(true);
       }
 
       const globalList = await request(server)
@@ -835,7 +835,7 @@ describe(
       expect(globalIds).not.toContain(scopedAdmin.id);
       expect(globalIds).not.toContain(sameStationHigherPerm.id);
       for (const item of globalItems) {
-        expect('password_hash' in item).toBe(false);
+        expect(hasNoPasswordHash(item)).toBe(true);
       }
 
       // A1 + A5: Narrow-scope manager resetting/reading/editing ADMIN in scope -> 404 without calling hashPassword
@@ -1111,7 +1111,7 @@ describe(
       expect(hnSubBody.items.map((u) => u.id)).not.toContain(outScopeEng.id);
       expect(hnSubBody.total).toBe(hnSubBody.items.length);
       for (const item of hnSubBody.items) {
-        expect('password_hash' in item).toBe(false);
+        expect(hasNoPasswordHash(item)).toBe(true);
       }
 
       // C5: GET /users?station_id=HCM returns exactly the single HCM user
@@ -1125,7 +1125,7 @@ describe(
       };
       expect(hcmBody.total).toBe(1);
       expect(hcmBody.items.map((u) => u.id)).toEqual([outScopeEng.id]);
-      expect(hcmBody.items[0] !== undefined && 'password_hash' in hcmBody.items[0]).toBe(false);
+      expect(hasNoPasswordHash(hcmBody.items[0])).toBe(true);
 
       // Query filters: q, role, locked, wildcard escape
       const byQuery = await request(server)
@@ -1894,8 +1894,8 @@ describe(
           },
         );
         expect(codeOk).toBe(0);
-        expect(errOk).toBe('');
-        expect(outOk).toContain('cli.e2e');
+        expect(errOk.length === 0).toBe(true);
+        expect(outOk.includes('cli.e2e')).toBe(true);
       } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
       }

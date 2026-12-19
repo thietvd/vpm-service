@@ -407,7 +407,7 @@ describe('M1 Auth, Session, CSRF and Password (e2e)', { timeout: 15_000 }, () =>
       .select({ id: userSessions.id })
       .from(userSessions)
       .where(eq(userSessions.user_id, user.id));
-    expect(sessionsAfterLockedAttempt).toHaveLength(sessionsBeforeLockedAttempt.length);
+    expect(sessionsAfterLockedAttempt.length).toBe(sessionsBeforeLockedAttempt.length);
 
     // Wrong password while temporarily locked -> identical 401 INVALID_CREDENTIALS, no details, and failed_login_count stays 0
     const wrongWhileLocked = await awaitSensitiveRequest(

@@ -664,10 +664,10 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
         Array.isArray(oldLogItems) &&
           oldLogItems.some(
             (r) =>
-              r.entity === 'equipment' &&
-              r.entity_id === String(oldLogEq!.id) &&
-              r.field === 'note' &&
-              r.new_value === 'old-history-90d',
+              r?.entity === 'equipment' &&
+              r?.entity_id === String(oldLogEq!.id) &&
+              r?.field === 'note' &&
+              r?.new_value === 'old-history-90d',
           ),
       ).toBe(true);
     } finally {
