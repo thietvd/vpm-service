@@ -1,9 +1,9 @@
 import { Alert, Button, Checkbox, Group, Modal, Stack, Text } from '@mantine/core';
 import { IconAlertCircle, IconColumns3 } from '@tabler/icons-react';
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { translateApiError } from '../i18n/api-error';
-import type { ListPreferenceState } from '../queries/preferences';
+import { PreferencesNotReadyError, type ListPreferenceState } from '../queries/preferences';
 import { tokens } from '../theme/tokens.gen';
 import { ErrorState } from './ErrorState';
 import { LoadingState } from './LoadingState';
@@ -23,15 +23,24 @@ export interface ListPreferencesProps {
 export function ListPreferences({ state, options, filters, onReset }: ListPreferencesProps) {
   const { t } = useTranslation(['preferences', 'common', 'errors']);
   const [opened, setOpened] = useState(false);
+  const [hasEditedDraft, setHasEditedDraft] = useState(false);
   const [draftColumns, setDraftColumns] = useState<string[]>([]);
   const [actionError, setActionError] = useState<unknown>(null);
   const [activeAction, setActiveAction] = useState<'save' | 'reset' | null>(null);
   const busyRef = useRef(false);
 
-  const openModal = () => {
+  const syncedColumns = useMemo(() => {
     const validSet = new Set(options.map((opt) => opt.value));
     const initial = state.columns.filter((col) => validSet.has(col));
-    setDraftColumns(initial.length > 0 ? initial : options.map((opt) => opt.value));
+    return initial.length > 0 ? initial : options.map((opt) => opt.value);
+  }, [options, state.columns]);
+
+  // Keep draft synchronized with latest loaded columns until the user manually edits checkboxes.
+  const effectiveDraftColumns = hasEditedDraft ? draftColumns : syncedColumns;
+
+  const openModal = () => {
+    setHasEditedDraft(false);
+    setDraftColumns(syncedColumns);
     setActionError(null);
     setOpened(true);
   };
@@ -41,35 +50,40 @@ export function ListPreferences({ state, options, filters, onReset }: ListPrefer
       return;
     }
     setOpened(false);
+    setHasEditedDraft(false);
     setActionError(null);
   };
 
   const toggleColumn = (value: string) => {
-    setDraftColumns((prev) => {
-      if (prev.includes(value)) {
-        if (prev.length <= 1) {
-          return prev;
-        }
-        return prev.filter((item) => item !== value);
+    const base = hasEditedDraft ? draftColumns : syncedColumns;
+    let next: string[];
+    if (base.includes(value)) {
+      if (base.length <= 1) {
+        return;
       }
-      const nextSet = new Set([...prev, value]);
-      return options.map((opt) => opt.value).filter((col) => nextSet.has(col));
-    });
+      next = base.filter((item) => item !== value);
+    } else {
+      const nextSet = new Set([...base, value]);
+      next = options.map((opt) => opt.value).filter((col) => nextSet.has(col));
+    }
+    setHasEditedDraft(true);
+    setDraftColumns(next);
   };
 
   const isBusy = state.isSaving || activeAction !== null;
   const actionsDisabled = state.isPending || Boolean(state.error) || isBusy;
 
   const handleSave = async () => {
-    if (actionsDisabled || busyRef.current || draftColumns.length === 0) {
+    if (actionsDisabled || busyRef.current || effectiveDraftColumns.length === 0) {
       return;
     }
     busyRef.current = true;
     setActiveAction('save');
     setActionError(null);
     try {
-      await state.save(draftColumns, filters);
+      await state.save(effectiveDraftColumns, filters);
       setOpened(false);
+      setHasEditedDraft(false);
     } catch (err) {
       setActionError(err);
     } finally {
@@ -88,6 +102,7 @@ export function ListPreferences({ state, options, filters, onReset }: ListPrefer
     try {
       await state.reset();
       setOpened(false);
+      setHasEditedDraft(false);
       onReset();
     } catch (err) {
       setActionError(err);
@@ -98,6 +113,12 @@ export function ListPreferences({ state, options, filters, onReset }: ListPrefer
   };
 
   const alertToken = tokens.components['alert-danger'];
+  const translatedActionError =
+    actionError instanceof PreferencesNotReadyError
+      ? t('preferences:notReady')
+      : actionError
+        ? translateApiError(t, actionError)
+        : null;
 
   return (
     <>
@@ -131,10 +152,10 @@ export function ListPreferences({ state, options, filters, onReset }: ListPrefer
           ) : state.error ? (
             <ErrorState error={state.error} onRetry={state.retry} />
           ) : (
-            <Stack gap="xs">
+            <Stack gap={0}>
               {options.map((opt) => {
-                const checked = draftColumns.includes(opt.value);
-                const isLastChecked = checked && draftColumns.length <= 1;
+                const checked = effectiveDraftColumns.includes(opt.value);
+                const isLastChecked = checked && effectiveDraftColumns.length <= 1;
                 return (
                   <Checkbox
                     key={opt.value}
@@ -142,16 +163,37 @@ export function ListPreferences({ state, options, filters, onReset }: ListPrefer
                     checked={checked}
                     disabled={isBusy || isLastChecked}
                     onChange={() => toggleColumn(opt.value)}
+                    styles={{
+                      root: {
+                        minHeight: tokens.spacing['touch-target'],
+                        display: 'flex',
+                        alignItems: 'center',
+                      },
+                      body: {
+                        width: '100%',
+                        alignItems: 'center',
+                      },
+                      labelWrapper: {
+                        flex: 1,
+                      },
+                      label: {
+                        display: 'flex',
+                        alignItems: 'center',
+                        minHeight: tokens.spacing['touch-target'],
+                        width: '100%',
+                        cursor: isBusy || isLastChecked ? 'not-allowed' : 'pointer',
+                      },
+                    }}
                   />
                 );
               })}
-              <Text size="xs" c={tokens.colors.muted}>
+              <Text size="xs" c={tokens.colors.muted} mt="xs">
                 {t('preferences:minOneColumn')}
               </Text>
             </Stack>
           )}
 
-          {actionError ? (
+          {translatedActionError ? (
             <Alert
               role="alert"
               radius="md"
@@ -172,7 +214,7 @@ export function ListPreferences({ state, options, filters, onReset }: ListPrefer
               }}
             >
               <Text size="sm" style={{ color: alertToken.textColor }}>
-                {translateApiError(t, actionError)}
+                {translatedActionError}
               </Text>
             </Alert>
           ) : null}
@@ -192,7 +234,7 @@ export function ListPreferences({ state, options, filters, onReset }: ListPrefer
 
             <Button
               className="vpm-touch-control"
-              disabled={actionsDisabled || draftColumns.length === 0}
+              disabled={actionsDisabled || effectiveDraftColumns.length === 0}
               loading={activeAction === 'save'}
               onClick={() => {
                 void handleSave();

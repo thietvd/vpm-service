@@ -13,6 +13,7 @@ export type ListPreferenceOptions = {
   tableKey?: string;
   allowedColumns: readonly string[];
   allowedFilters: Readonly<Record<string, 'boolean' | readonly string[]>>;
+  sourcesReady?: boolean;
 };
 
 export type ListPreferenceState = {
@@ -25,6 +26,13 @@ export type ListPreferenceState = {
   save: (columns: readonly string[], filters: Record<string, unknown>) => Promise<void>;
   reset: () => Promise<void>;
 };
+
+export class PreferencesNotReadyError extends Error {
+  constructor(message = 'Preferences are not ready for writing') {
+    super(message);
+    this.name = 'PreferencesNotReadyError';
+  }
+}
 
 const Q5_BOOLEAN_FILTER_KEYS: ReadonlySet<string> = new Set([
   'active',
@@ -48,6 +56,7 @@ const TABLE_FILTER_OWNERS: Readonly<Record<string, string>> = {
 };
 
 const inFlightScreenSaves = new Set<string>();
+const screenWriteEpochs = new Map<string, number>();
 const lockListeners = new Set<() => void>();
 
 function subscribeScreenLocks(listener: () => void): () => void {
@@ -76,6 +85,14 @@ function releaseScreenLock(lockKey: string): void {
   if (inFlightScreenSaves.delete(lockKey)) {
     notifyScreenLocks();
   }
+}
+
+function getScreenWriteEpoch(lockKey: string): number {
+  return screenWriteEpochs.get(lockKey) ?? 0;
+}
+
+function bumpScreenWriteEpoch(lockKey: string): void {
+  screenWriteEpochs.set(lockKey, getScreenWriteEpoch(lockKey) + 1);
 }
 
 function dedupeStrings(items: readonly string[]): string[] {
@@ -205,10 +222,14 @@ export function useListPreferences({
   tableKey,
   allowedColumns,
   allowedFilters,
+  sourcesReady = true,
 }: ListPreferenceOptions): ListPreferenceState {
   const { me, status, scopeSeq, isLoggingOut, isRevalidating, getScopeGeneration } = useSession();
   const queryClient = useQueryClient();
   const userId = me?.id ?? null;
+
+  // Capture scope generation at render time so stale callbacks from an older scope always reject.
+  const capturedScopeGen = getScopeGeneration();
 
   const sessionReady =
     status === 'authenticated' &&
@@ -222,13 +243,19 @@ export function useListPreferences({
     () => ['preferences', 'getPreference', userId, screenCode] as const,
     [userId, screenCode],
   );
+  const lockKey = `${userId ?? 'anon'}:${scopeSeq}:${screenCode}`;
 
   const query = useQuery<UserPreferenceDto, Error>({
     queryKey,
     queryFn: async ({ signal }) => {
       const expectedScope = getScopeGeneration();
+      const expectedWriteEpoch = getScreenWriteEpoch(lockKey);
       const dto = await getPreference(http, { screen_code: screenCode }, signal);
-      if (signal.aborted || getScopeGeneration() !== expectedScope) {
+      if (
+        signal.aborted ||
+        getScopeGeneration() !== expectedScope ||
+        getScreenWriteEpoch(lockKey) !== expectedWriteEpoch
+      ) {
         throw new DOMException('Aborted', 'AbortError');
       }
       return dto;
@@ -236,7 +263,6 @@ export function useListPreferences({
     enabled: sessionReady && validScreenCode,
   });
 
-  const lockKey = `${userId ?? 'anon'}:${scopeSeq}:${screenCode}`;
   const isSaving = useSyncExternalStore(
     subscribeScreenLocks,
     () => inFlightScreenSaves.has(lockKey),
@@ -249,8 +275,8 @@ export function useListPreferences({
   );
 
   const filters = useMemo(
-    () => sanitizePreferenceFilters(query.data?.filters_json, allowedFilters),
-    [query.data?.filters_json, allowedFilters],
+    () => (sourcesReady ? sanitizePreferenceFilters(query.data?.filters_json, allowedFilters) : {}),
+    [sourcesReady, query.data?.filters_json, allowedFilters],
   );
 
   const retry = useCallback(() => {
@@ -264,21 +290,25 @@ export function useListPreferences({
       nextTableColumns: readonly string[] | null,
       nextRawFilters: Record<string, unknown> | null,
     ): Promise<void> => {
-      if (!sessionReady || !validScreenCode) {
-        return;
+      if (
+        !sessionReady ||
+        !validScreenCode ||
+        !sourcesReady ||
+        getScopeGeneration() !== capturedScopeGen
+      ) {
+        throw new PreferencesNotReadyError();
       }
       if (query.isPending || query.isFetching || query.isError) {
-        return;
+        throw new PreferencesNotReadyError();
       }
       const cached = queryClient.getQueryData<UserPreferenceDto>(queryKey);
       if (!cached) {
-        return;
+        throw new PreferencesNotReadyError();
       }
       if (!acquireScreenLock(lockKey)) {
-        return;
+        throw new PreferencesNotReadyError('A preference save is already in progress');
       }
 
-      const expectedScope = getScopeGeneration();
       try {
         const columnsJson = mergeColumnsForPut(
           cached.columns_json,
@@ -299,14 +329,27 @@ export function useListPreferences({
           filters_json: filtersJson,
         });
 
-        if (getScopeGeneration() !== expectedScope) {
-          return;
+        if (getScopeGeneration() !== capturedScopeGen) {
+          throw new PreferencesNotReadyError('Session scope changed during preference save');
         }
+
+        // Cancel any competing in-flight GET for this screen before committing PUT result.
+        bumpScreenWriteEpoch(lockKey);
+        await queryClient.cancelQueries({ queryKey });
+
+        if (getScopeGeneration() !== capturedScopeGen) {
+          throw new PreferencesNotReadyError('Session scope changed during preference save');
+        }
+
         queryClient.setQueryData<UserPreferenceDto>(queryKey, saved);
+        void queryClient.invalidateQueries({ queryKey: ['preferences', 'getPreference'] });
         void queryClient.invalidateQueries({ queryKey: ['audit'] });
       } catch (err) {
-        if (getScopeGeneration() !== expectedScope) {
-          return;
+        if (err instanceof PreferencesNotReadyError) {
+          throw err;
+        }
+        if (getScopeGeneration() !== capturedScopeGen) {
+          throw new PreferencesNotReadyError('Session scope changed during preference save');
         }
         throw err;
       } finally {
@@ -316,13 +359,15 @@ export function useListPreferences({
     [
       sessionReady,
       validScreenCode,
+      sourcesReady,
+      capturedScopeGen,
+      getScopeGeneration,
       query.isPending,
       query.isFetching,
       query.isError,
       queryClient,
       queryKey,
       lockKey,
-      getScopeGeneration,
       allowedColumns,
       allowedFilters,
       screenCode,
@@ -341,7 +386,7 @@ export function useListPreferences({
   return {
     columns,
     filters,
-    isPending: query.isPending,
+    isPending: query.isPending || query.isFetching || !sourcesReady,
     isSaving,
     error: query.error ?? null,
     retry,
@@ -360,6 +405,7 @@ export function useListView<T>(screenCode: 'CU-01' | 'EQ-01'): {
 
   const userId = me?.id ?? null;
   const locationKey = location.key || 'default';
+  const capturedScopeGen = getScopeGeneration();
   const sessionReady =
     status === 'authenticated' &&
     me !== null &&
@@ -376,17 +422,13 @@ export function useListView<T>(screenCode: 'CU-01' | 'EQ-01'): {
 
   const remember = useCallback(
     (view: T) => {
-      if (!sessionReady || userId === null) {
-        return;
-      }
-      const expectedScope = getScopeGeneration();
-      if (getScopeGeneration() !== expectedScope) {
+      if (!sessionReady || userId === null || getScopeGeneration() !== capturedScopeGen) {
         return;
       }
       queryClient.setQueryDefaults(['preferences', 'view'], { gcTime: Infinity });
       queryClient.setQueryData<T>(viewKey, view);
     },
-    [sessionReady, userId, getScopeGeneration, queryClient, viewKey],
+    [sessionReady, userId, capturedScopeGen, getScopeGeneration, queryClient, viewKey],
   );
 
   return { restored, remember };

@@ -5,5 +5,6 @@
   "description": "Chọn cột hiển thị và lưu kèm bộ lọc mặc định hợp lệ cho tài khoản của bạn.",
   "minOneColumn": "Cần giữ ít nhất một cột hiển thị.",
   "saving": "Đang lưu...",
-  "resetting": "Đang đặt lại..."
+  "resetting": "Đang đặt lại...",
+  "notReady": "Tùy chọn chưa sẵn sàng để lưu. Vui lòng thử lại sau giây lát."
 }

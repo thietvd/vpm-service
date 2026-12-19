@@ -1,7 +1,7 @@
 {
   "title": "Nhật ký thao tác",
   "total": "Tổng {{total}} bản ghi",
-  "empty": "Chưa có nhật ký nào phù hợp với bộ lọc hiện tại.",
+  "empty": "Chưa có nhật ký nào phù hợp. Thử mở rộng khoảng ngày hoặc xóa bộ lọc.",
   "actorId": "#{{id}}",
   "columns": {
     "at": "Thời điểm",
@@ -43,8 +43,10 @@
   "filters": {
     "entity": "Thực thể",
     "entityPlaceholder": "Tất cả thực thể",
+    "clearEntity": "Xóa bộ lọc thực thể",
     "entityId": "Mã đối tượng",
     "entityIdPlaceholder": "Nhập mã đối tượng",
+    "invalidEntityId": "Mã đối tượng tối đa 100 ký tự.",
     "userId": "ID người thực hiện",
     "userIdPlaceholder": "Nhập số nguyên dương",
     "from": "Từ ngày",

@@ -57,9 +57,17 @@ export interface AuditTableProps {
   pageSize: number;
   onPageChange: (page: number) => void;
   columns: readonly string[];
+  onClear?: () => void;
 }
 
-export function AuditTable({ data, page, pageSize, onPageChange, columns }: AuditTableProps) {
+export function AuditTable({
+  data,
+  page,
+  pageSize,
+  onPageChange,
+  columns,
+  onClear,
+}: AuditTableProps) {
   const { t } = useTranslation(['audit', 'ticket']);
   const isDesktop = useMediaQuery('(min-width: 48em)', false, {
     getInitialValueInEffect: false,
@@ -117,7 +125,7 @@ export function AuditTable({ data, page, pageSize, onPageChange, columns }: Audi
 
     if (col === 'source') {
       return (
-        <Table.Td key={col} style={{ whiteSpace: 'nowrap' }}>
+        <Table.Td key={col} data-audit-col={col} style={{ whiteSpace: 'nowrap' }}>
           <Badge
             variant="light"
             radius="xl"
@@ -142,6 +150,7 @@ export function AuditTable({ data, page, pageSize, onPageChange, columns }: Audi
     return (
       <Table.Td
         key={col}
+        data-audit-col={col}
         style={{
           whiteSpace: col === 'at' || col === 'user_id' ? 'nowrap' : undefined,
           fontFeatureSettings: isTabular ? tokens.typography['data-md'].fontFeature : undefined,
@@ -171,7 +180,7 @@ export function AuditTable({ data, page, pageSize, onPageChange, columns }: Audi
       </Group>
 
       {data.items.length === 0 ? (
-        <EmptyState message={t('audit:empty')} />
+        <EmptyState message={t('audit:empty')} onClear={onClear} />
       ) : isDesktop ? (
         <Card
           style={{
@@ -180,11 +189,23 @@ export function AuditTable({ data, page, pageSize, onPageChange, columns }: Audi
           }}
         >
           <Stack gap="md">
-            <Table.ScrollContainer minWidth={720} data-testid="audit-table-desktop">
-              <Table stickyHeader highlightOnHover verticalSpacing="xs" horizontalSpacing="sm">
+            <Table.ScrollContainer
+              minWidth={720}
+              maxHeight={`calc(100dvh - ${tokens.components.header.height} - 14rem)`}
+              type="native"
+              data-testid="audit-table-desktop"
+            >
+              <Table
+                stickyHeader
+                stickyHeaderOffset={0}
+                highlightOnHover
+                verticalSpacing="xs"
+                horizontalSpacing="sm"
+              >
                 <Table.Thead
                   style={{
                     backgroundColor: tokens.components['table-header'].backgroundColor,
+                    zIndex: 2,
                   }}
                 >
                   <Table.Tr>
@@ -193,6 +214,7 @@ export function AuditTable({ data, page, pageSize, onPageChange, columns }: Audi
                         key={col}
                         style={{
                           color: tokens.components['table-header'].textColor,
+                          backgroundColor: tokens.components['table-header'].backgroundColor,
                           whiteSpace: 'nowrap',
                         }}
                       >

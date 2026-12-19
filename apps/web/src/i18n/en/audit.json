@@ -1,7 +1,7 @@
 {
   "title": "Audit log",
   "total": "Total {{total}} records",
-  "empty": "No audit log entries match the current filters.",
+  "empty": "No audit log entries match the current filters. Try widening the date range or clearing filters.",
   "actorId": "#{{id}}",
   "columns": {
     "at": "Timestamp",
@@ -43,8 +43,10 @@
   "filters": {
     "entity": "Entity",
     "entityPlaceholder": "All entities",
+    "clearEntity": "Clear entity filter",
     "entityId": "Entity ID",
     "entityIdPlaceholder": "Enter entity ID",
+    "invalidEntityId": "Entity ID must be at most 100 characters.",
     "userId": "Actor user ID",
     "userIdPlaceholder": "Enter positive integer",
     "from": "From date",

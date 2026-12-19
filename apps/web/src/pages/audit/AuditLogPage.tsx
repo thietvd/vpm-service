@@ -1,5 +1,17 @@
-import { Button, Card, Group, Select, SimpleGrid, Stack, TextInput, Title } from '@mantine/core';
-import { resolveAuditDateRange, type ListAuditQuery } from '@vpm/shared';
+import {
+  ActionIcon,
+  Button,
+  Card,
+  Group,
+  Select,
+  SimpleGrid,
+  Stack,
+  TextInput,
+  Title,
+} from '@mantine/core';
+import { IconX } from '@tabler/icons-react';
+import { useQueryClient } from '@tanstack/react-query';
+import { listAuditQuerySchema, resolveAuditDateRange, type ListAuditQuery } from '@vpm/shared';
 import { useMemo, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AUDIT_COLUMNS, AuditTable } from '../../components/AuditTable';
@@ -16,9 +28,6 @@ import { getAllowedAuditEntities } from './audit-entities';
 const SCREEN_CODE = 'AD-05';
 const DEFAULT_PAGE_SIZE = 50;
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
-const PG_INT_MAX = 2_147_483_647;
-const POSITIVE_INT_RE = /^[1-9]\d*$/;
-const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function formatVnDateInput(date: Date): string {
   const shifted = new Date(date.getTime() + VN_OFFSET_MS);
@@ -42,69 +51,102 @@ export function getDefaultAuditDateInputs(now: Date = new Date()): { from: strin
   };
 }
 
-type DateValidationResult =
-  | { ok: true; from?: string; to?: string }
-  | {
-      ok: false;
-      field: 'from' | 'to';
-      errorKey: 'errors:AUDIT_RANGE_INVALID' | 'audit:filters.invalidDate';
-    };
+type AuditFilterField = 'entity' | 'entity_id' | 'user_id' | 'from' | 'to';
 
-function validateDateInputs(fromRaw: string, toRaw: string): DateValidationResult {
-  const from = fromRaw.trim();
-  const to = toRaw.trim();
+type ValidatedAuditQuery =
+  | { ok: true; query: Partial<ListAuditQuery> }
+  | { ok: false; errors: Partial<Record<AuditFilterField, string>> };
 
-  if (from.length > 0 && !DATE_ONLY_RE.test(from)) {
-    return { ok: false, field: 'from', errorKey: 'audit:filters.invalidDate' };
+function validateAuditQuery(input: {
+  page: number;
+  pageSize: number;
+  entity: string | null;
+  entityId: string;
+  userId: string;
+  from: string;
+  to: string;
+}): ValidatedAuditQuery {
+  const trimmedEntityId = input.entityId.trim();
+  const trimmedUserId = input.userId.trim();
+  const trimmedFrom = input.from.trim();
+  const trimmedTo = input.to.trim();
+
+  const candidate: Record<string, unknown> = {
+    page: input.page,
+    page_size: input.pageSize,
+  };
+  if (input.entity !== null) {
+    candidate['entity'] = input.entity;
   }
-  if (to.length > 0 && !DATE_ONLY_RE.test(to)) {
-    return { ok: false, field: 'to', errorKey: 'audit:filters.invalidDate' };
+  if (trimmedEntityId.length > 0) {
+    candidate['entity_id'] = trimmedEntityId;
+  }
+  if (trimmedUserId.length > 0) {
+    candidate['user_id'] = trimmedUserId;
+  }
+  if (trimmedFrom.length > 0) {
+    candidate['from'] = trimmedFrom;
+  }
+  if (trimmedTo.length > 0) {
+    candidate['to'] = trimmedTo;
   }
 
-  try {
-    const res = resolveAuditDateRange({
-      ...(from.length > 0 ? { from } : {}),
-      ...(to.length > 0 ? { to } : {}),
-    });
-    if (!res.ok) {
-      return { ok: false, field: 'to', errorKey: 'errors:AUDIT_RANGE_INVALID' };
-    }
-    return {
-      ok: true,
-      ...(from.length > 0 ? { from } : {}),
-      ...(to.length > 0 ? { to } : {}),
-    };
-  } catch {
-    // Non-existent calendar date (e.g. 2026-02-30) throws RangeError in resolveAuditDateRange
-    try {
-      if (from.length > 0) {
-        resolveAuditDateRange({ from });
+  const parsed = listAuditQuerySchema.safeParse(candidate);
+  if (!parsed.success) {
+    const errors: Partial<Record<AuditFilterField, string>> = {};
+    for (const issue of parsed.error.issues) {
+      const field = issue.path[0];
+      if (field === 'user_id' && !errors.user_id) {
+        errors.user_id = 'audit:filters.invalidUserId';
+      } else if (field === 'entity_id' && !errors.entity_id) {
+        errors.entity_id = 'audit:filters.invalidEntityId';
+      } else if (field === 'from' && !errors.from) {
+        errors.from = 'audit:filters.invalidDate';
+      } else if (field === 'to' && !errors.to) {
+        errors.to = 'audit:filters.invalidDate';
       }
-    } catch {
-      return { ok: false, field: 'from', errorKey: 'audit:filters.invalidDate' };
     }
-    return { ok: false, field: 'to', errorKey: 'audit:filters.invalidDate' };
+    return { ok: false, errors };
   }
-}
 
-function parseUserIdInput(raw: string): { ok: true; value?: number } | { ok: false } {
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) {
-    return { ok: true };
+  const rangeRes = resolveAuditDateRange({
+    from: parsed.data.from,
+    to: parsed.data.to,
+  });
+  if (!rangeRes.ok) {
+    return {
+      ok: false,
+      errors: { to: 'errors:AUDIT_RANGE_INVALID' },
+    };
   }
-  if (!POSITIVE_INT_RE.test(trimmed)) {
-    return { ok: false };
+
+  const normalized: Partial<ListAuditQuery> = {
+    page: parsed.data.page,
+    page_size: parsed.data.page_size,
+  };
+  if (parsed.data.entity !== undefined) {
+    normalized.entity = parsed.data.entity;
   }
-  const num = Number(trimmed);
-  if (!Number.isSafeInteger(num) || num < 1 || num > PG_INT_MAX) {
-    return { ok: false };
+  if (parsed.data.entity_id !== undefined) {
+    normalized.entity_id = parsed.data.entity_id;
   }
-  return { ok: true, value: num };
+  if (parsed.data.user_id !== undefined) {
+    normalized.user_id = parsed.data.user_id;
+  }
+  if (parsed.data.from !== undefined) {
+    normalized.from = parsed.data.from;
+  }
+  if (parsed.data.to !== undefined) {
+    normalized.to = parsed.data.to;
+  }
+
+  return { ok: true, query: normalized };
 }
 
 export function AuditLogPage() {
   const { t } = useTranslation(['audit', 'preferences', 'common', 'errors', 'ticket']);
-  const { can } = useSession();
+  const { me, can } = useSession();
+  const queryClient = useQueryClient();
 
   const canViewAuth = can('audit.view_auth');
   const allowedEntities = useMemo(() => getAllowedAuditEntities(canViewAuth), [canViewAuth]);
@@ -114,17 +156,22 @@ export function AuditLogPage() {
     screenCode: SCREEN_CODE,
     allowedColumns: AUDIT_COLUMNS,
     allowedFilters,
+    sourcesReady: true,
   });
 
   const [defaultDates] = useState(() => getDefaultAuditDateInputs());
   const [hasUserInteracted, setHasUserInteracted] = useState(false);
+  const [prefsSettledOnce, setPrefsSettledOnce] = useState(false);
+
+  if (!prefs.isPending && !prefsSettledOnce) {
+    setPrefsSettledOnce(true);
+  }
 
   const [selectedEntity, setSelectedEntity] = useState<string | null>(null);
   const [entityIdDraft, setEntityIdDraft] = useState('');
-  const [appliedEntityId, setAppliedEntityId] = useState<string | undefined>(undefined);
+  const [appliedEntityId, setAppliedEntityId] = useState('');
   const [userIdDraft, setUserIdDraft] = useState('');
-  const [appliedUserId, setAppliedUserId] = useState<number | undefined>(undefined);
-  const [userIdError, setUserIdError] = useState(false);
+  const [appliedUserId, setAppliedUserId] = useState('');
 
   const [fromInput, setFromInput] = useState(defaultDates.from);
   const [toInput, setToInput] = useState(defaultDates.to);
@@ -133,57 +180,51 @@ export function AuditLogPage() {
   const savedEntity = typeof prefs.filters['entity'] === 'string' ? prefs.filters['entity'] : null;
   const activeEntity = hasUserInteracted ? selectedEntity : savedEntity;
 
-  const dateValidation = useMemo(
-    () => validateDateInputs(fromInput, toInput),
-    [fromInput, toInput],
+  const validated = useMemo(
+    () =>
+      validateAuditQuery({
+        page,
+        pageSize: DEFAULT_PAGE_SIZE,
+        entity: activeEntity,
+        entityId: appliedEntityId,
+        userId: appliedUserId,
+        from: fromInput,
+        to: toInput,
+      }),
+    [page, activeEntity, appliedEntityId, appliedUserId, fromInput, toInput],
   );
 
-  const auditQueryParams = useMemo<Partial<ListAuditQuery>>(() => {
-    const query: Partial<ListAuditQuery> = {
-      page,
-      page_size: DEFAULT_PAGE_SIZE,
-    };
-    if (activeEntity !== null) {
-      query.entity = activeEntity;
-    }
-    if (appliedEntityId !== undefined) {
-      query.entity_id = appliedEntityId;
-    }
-    if (appliedUserId !== undefined) {
-      query.user_id = appliedUserId;
-    }
-    if (dateValidation.ok) {
-      if (dateValidation.from !== undefined) {
-        query.from = dateValidation.from;
-      }
-      if (dateValidation.to !== undefined) {
-        query.to = dateValidation.to;
-      }
-    }
-    return query;
-  }, [page, activeEntity, appliedEntityId, appliedUserId, dateValidation]);
+  const hasCachedAudit =
+    validated.ok &&
+    queryClient.getQueryData(['audit', 'listAudit', me?.id ?? null, validated.query]) !== undefined;
 
-  const queryReady = dateValidation.ok && !userIdError && (hasUserInteracted || !prefs.isPending);
+  // Never hide or block cached data while preferences refetch; only wait for initial preferences when cache is empty and user hasn't interacted.
+  const queryReady =
+    validated.ok && (hasUserInteracted || prefsSettledOnce || !prefs.isPending || hasCachedAudit);
 
-  const auditQuery = useListAudit(auditQueryParams, queryReady);
+  const auditQuery = useListAudit(validated.ok ? validated.query : undefined, queryReady);
+
+  // Clamp out-of-range page down to the last valid page when total shrinks (Review #13).
+  if (auditQuery.data) {
+    const totalPages = Math.max(1, Math.ceil(auditQuery.data.total / DEFAULT_PAGE_SIZE));
+    if (page > totalPages) {
+      setPage(totalPages);
+    }
+  }
 
   const serverFieldErrors = useMemo(
     () => (auditQuery.isError ? extractFieldErrors(t, auditQuery.error) : {}),
     [auditQuery.isError, auditQuery.error, t],
   );
 
-  const fromError =
-    !dateValidation.ok && dateValidation.field === 'from'
-      ? t(dateValidation.errorKey)
-      : serverFieldErrors['from'];
-
-  const toError =
-    !dateValidation.ok && dateValidation.field === 'to'
-      ? t(dateValidation.errorKey)
-      : serverFieldErrors['to'];
-
-  const userIdFieldError = userIdError
-    ? t('audit:filters.invalidUserId')
+  const clientErrors = validated.ok ? {} : validated.errors;
+  const fromError = clientErrors.from ? t(clientErrors.from) : serverFieldErrors['from'];
+  const toError = clientErrors.to ? t(clientErrors.to) : serverFieldErrors['to'];
+  const entityIdError = clientErrors.entity_id
+    ? t(clientErrors.entity_id)
+    : serverFieldErrors['entity_id'];
+  const userIdFieldError = clientErrors.user_id
+    ? t(clientErrors.user_id)
     : serverFieldErrors['user_id'];
 
   const entityOptions = useMemo(
@@ -208,18 +249,15 @@ export function AuditLogPage() {
     e?.preventDefault();
     setHasUserInteracted(true);
     setSelectedEntity(activeEntity);
-
-    const parsedUserId = parseUserIdInput(userIdDraft);
-    if (!parsedUserId.ok) {
-      setUserIdError(true);
-      return;
-    }
-    setUserIdError(false);
-
-    const trimmedEntityId = entityIdDraft.trim().slice(0, 100);
-    setAppliedEntityId(trimmedEntityId.length > 0 ? trimmedEntityId : undefined);
-    setAppliedUserId(parsedUserId.value);
+    setAppliedEntityId(entityIdDraft);
+    setAppliedUserId(userIdDraft);
     setPage(1);
+  };
+
+  const handlePageChange = (nextPage: number) => {
+    setHasUserInteracted(true);
+    setSelectedEntity(activeEntity);
+    setPage(nextPage);
   };
 
   const handleClearFilters = () => {
@@ -227,10 +265,9 @@ export function AuditLogPage() {
     setHasUserInteracted(true);
     setSelectedEntity(null);
     setEntityIdDraft('');
-    setAppliedEntityId(undefined);
+    setAppliedEntityId('');
     setUserIdDraft('');
-    setAppliedUserId(undefined);
-    setUserIdError(false);
+    setAppliedUserId('');
     setFromInput(freshDefaults.from);
     setToInput(freshDefaults.to);
     setPage(1);
@@ -270,8 +307,27 @@ export function AuditLogPage() {
                 placeholder={t('audit:filters.entityPlaceholder')}
                 data={entityOptions}
                 value={activeEntity}
-                clearable
                 searchable
+                rightSection={
+                  activeEntity !== null ? (
+                    <ActionIcon
+                      type="button"
+                      variant="subtle"
+                      color="gray"
+                      aria-label={t('audit:filters.clearEntity')}
+                      className="vpm-touch-control"
+                      onClick={() => {
+                        setHasUserInteracted(true);
+                        setSelectedEntity(null);
+                        setPage(1);
+                      }}
+                    >
+                      <IconX size={16} aria-hidden="true" />
+                    </ActionIcon>
+                  ) : undefined
+                }
+                rightSectionPointerEvents={activeEntity !== null ? 'all' : 'none'}
+                rightSectionWidth={tokens.spacing['touch-target']}
                 classNames={{ input: 'vpm-touch-input' }}
                 styles={{
                   input: {
@@ -290,6 +346,7 @@ export function AuditLogPage() {
                 placeholder={t('audit:filters.entityIdPlaceholder')}
                 value={entityIdDraft}
                 maxLength={100}
+                error={entityIdError}
                 classNames={{ input: 'vpm-touch-input' }}
                 styles={{
                   input: {
@@ -314,11 +371,7 @@ export function AuditLogPage() {
                   },
                 }}
                 onChange={(e) => {
-                  const val = e.currentTarget.value;
-                  setUserIdDraft(val);
-                  if (userIdError && parseUserIdInput(val).ok) {
-                    setUserIdError(false);
-                  }
+                  setUserIdDraft(e.currentTarget.value);
                 }}
               />
 
@@ -378,7 +431,7 @@ export function AuditLogPage() {
         </form>
       </Card>
 
-      {!dateValidation.ok || userIdError ? null : auditQuery.isPending ? (
+      {!validated.ok ? null : auditQuery.isPending ? (
         <LoadingState rows={8} />
       ) : auditQuery.isError ? (
         <ErrorState
@@ -392,8 +445,9 @@ export function AuditLogPage() {
           data={auditQuery.data}
           page={page}
           pageSize={DEFAULT_PAGE_SIZE}
-          onPageChange={setPage}
+          onPageChange={handlePageChange}
           columns={prefs.columns}
+          onClear={handleClearFilters}
         />
       )}
     </Stack>
