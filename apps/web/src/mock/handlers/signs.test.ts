@@ -24,6 +24,24 @@ import { server } from '../node';
 const http = createHttp({ baseUrl: 'http://localhost/api/v1' });
 const VALID_PATH = 'M 12 24 L 180 60';
 
+/** So bằng sâu theo ngữ nghĩa toEqual (bỏ qua khóa có giá trị undefined, không phụ thuộc thứ tự khóa). */
+function isDeepEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null) {
+    return false;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((item, index) => isDeepEqual(item, b[index]));
+  }
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  const keysA = Object.keys(objA).filter((k) => objA[k] !== undefined);
+  const keysB = Object.keys(objB).filter((k) => objB[k] !== undefined);
+  if (keysA.length !== keysB.length) return false;
+  return keysA.every((key) => objB[key] !== undefined && isDeepEqual(objA[key], objB[key]));
+}
+
 async function signInAs(username: string): Promise<void> {
   const { user } = await login(http, { username, password: DEMO_PASSWORD });
   http.setCsrfToken(user.csrf_token);
@@ -80,8 +98,14 @@ describe('MSW signatures and approvals handlers', () => {
       comment: 'Cần bổ sung mô tả chi tiết hơn',
     });
     expect(rejected.status).toBe('REJECTED');
-    expect(rejected.customer_review_comment).toBe('Cần bổ sung mô tả chi tiết hơn');
-    expect(JSON.stringify(rejected)).not.toContain('Ghi chú nội bộ');
+    expectSafe(
+      rejected.customer_review_comment === 'Cần bổ sung mô tả chi tiết hơn',
+      'Rejected ticket must keep customer_review_comment',
+    );
+    expectSafe(
+      !JSON.stringify(rejected).includes('Ghi chú nội bộ'),
+      'Rejected bank response must not leak internal review comment',
+    );
 
     await signInAs('ktv.mb2');
     const afterReject = await getTicket(http, DEMO_TICKETS.A_APPROVAL_2);
@@ -127,7 +151,10 @@ describe('MSW signatures and approvals handlers', () => {
     await signInAs('nganhang.a');
     const bankView = await getBankTicket(http, DEMO_TICKETS.A_APPROVAL_2);
     expect('review_comment' in bankView).toBe(false);
-    expect(JSON.stringify(bankView)).not.toContain('Ghi chú nội bộ');
+    expectSafe(
+      !JSON.stringify(bankView).includes('Ghi chú nội bộ'),
+      'Bank view must not leak internal review comment',
+    );
 
     const finalSigned = await signBank(
       http,
@@ -169,9 +196,15 @@ describe('MSW signatures and approvals handlers', () => {
     const activeEngSigns = after.signs.filter(
       (s) => s.stage === 'SOLVED' && s.signer_type === 'ENG' && s.invalidated_at === null,
     );
-    expect(activeEngSigns).toHaveLength(1);
+    expectSafe(
+      activeEngSigns.length === 1,
+      'Ticket must have exactly one active ENG field sign after re-signing',
+    );
     expect(after.completion_time).toBe(before.completion_time);
-    expect(after.steps).toHaveLength(before.steps.length);
+    expectSafe(
+      after.steps.length === before.steps.length,
+      'Re-signing field at REJECTED must not add extra steps',
+    );
   });
 
   it('rejects invalid path_d and missing field signatures when bank tries to sign', async () => {
@@ -194,8 +227,10 @@ describe('MSW signatures and approvals handlers', () => {
 
     for (let i = 0; i < invalidPaths.length; i += 1) {
       const snapBefore = mockDb.load();
-      await expect(
-        signBank(
+      let badPathThrew = false;
+      let badPathMatched = false;
+      try {
+        await signBank(
           http,
           DEMO_TICKETS.A_APPROVAL_1,
           {
@@ -207,9 +242,22 @@ describe('MSW signatures and approvals handlers', () => {
             path_d: invalidPaths[i]!,
           },
           `idem-bad-path-${i}`,
-        ),
-      ).rejects.toMatchObject({ status: 400, code: 'VALIDATION_FAILED' });
-      expect(mockDb.load()).toEqual(snapBefore);
+        );
+      } catch (error) {
+        badPathThrew = true;
+        badPathMatched =
+          error instanceof ApiRequestError &&
+          error.status === 400 &&
+          error.code === 'VALIDATION_FAILED';
+      }
+      expectSafe(
+        badPathThrew && badPathMatched,
+        'Invalid path_d signBank must reject with 400 VALIDATION_FAILED',
+      );
+      expectSafe(
+        isDeepEqual(mockDb.load(), snapBefore),
+        'Invalid path_d signBank must not mutate mockDb',
+      );
     }
 
     // Valid path of exact 20,000-char boundary passes validation (tested on A_APPROVAL_2)
@@ -245,7 +293,7 @@ describe('MSW signatures and approvals handlers', () => {
     );
     expect(approvalSign).toBeDefined();
     const newBankLogs = detail20k.log.slice(logCountBeforeBankSign);
-    expect(newBankLogs).toHaveLength(5);
+    expectSafe(newBankLogs.length === 5, 'Valid 20k bank sign must append 5 audit log entries');
     const expectedBankLogs = [
       {
         field: 'sign',
@@ -286,7 +334,10 @@ describe('MSW signatures and approvals handlers', () => {
         }),
       'Bank sign audit logs must match exact expected sequence of field changes',
     );
-    expect(JSON.stringify(newBankLogs)).not.toContain('M 0 0 L 10 10');
+    expectSafe(
+      !JSON.stringify(newBankLogs).includes('M 0 0 L 10 10'),
+      'Bank sign audit logs must not store signature path_d',
+    );
 
     await signInAs('nganhang.a');
 
@@ -298,8 +349,10 @@ describe('MSW signatures and approvals handlers', () => {
     const stepsBefore = target.steps.length;
     mockDb.save(db);
 
-    await expect(
-      signBank(
+    let missingEngThrew = false;
+    let missingEngMatched = false;
+    try {
+      await signBank(
         http,
         DEMO_TICKETS.A_APPROVAL_1,
         {
@@ -311,17 +364,35 @@ describe('MSW signatures and approvals handlers', () => {
           path_d: VALID_PATH,
         },
         'idem-missing-eng-sign',
-      ),
-    ).rejects.toMatchObject({
-      status: 422,
-      code: 'MISSING_SIGNATURES',
-      details: { missing: ['FIELD_ENG'] },
-    } satisfies Partial<ApiRequestError>);
+      );
+    } catch (error) {
+      missingEngThrew = true;
+      missingEngMatched =
+        error instanceof ApiRequestError &&
+        error.status === 422 &&
+        error.code === 'MISSING_SIGNATURES' &&
+        error.details !== null &&
+        typeof error.details === 'object' &&
+        'missing' in error.details &&
+        Array.isArray(error.details.missing) &&
+        error.details.missing.length === 1 &&
+        error.details.missing[0] === 'FIELD_ENG';
+    }
+    expectSafe(
+      missingEngThrew && missingEngMatched,
+      'Bank sign without ENG field sign must reject with 422 MISSING_SIGNATURES',
+    );
 
     const dbAfter = mockDb.load();
     const targetAfter = dbAfter.tickets.find((t) => t.id === DEMO_TICKETS.A_APPROVAL_1)!;
-    expect(targetAfter.signs).toHaveLength(signsBefore);
-    expect(targetAfter.steps).toHaveLength(stepsBefore);
+    expectSafe(
+      targetAfter.signs.length === signsBefore,
+      'Failed bank sign due to missing ENG sign must not change signs count',
+    );
+    expectSafe(
+      targetAfter.steps.length === stepsBefore,
+      'Failed bank sign due to missing ENG sign must not change steps count',
+    );
     expect(targetAfter.status).toBe('APPROVAL');
   });
 
@@ -336,7 +407,10 @@ describe('MSW signatures and approvals handlers', () => {
 
     const rejected = await rejectTicket(http, DEMO_TICKETS.C_APPROVAL, {});
     expect(rejected.status).toBe('REJECTED');
-    expect(rejected.steps[rejected.steps.length - 1]?.note).toBeNull();
+    expectSafe(
+      rejected.steps[rejected.steps.length - 1]?.note === null,
+      'COORD reject without reason must record null step note',
+    );
   });
 
   it('replays matching bank sign by Idempotency-Key after SUCCESS while rejecting mismatched payload (409) and new key (404)', async () => {
@@ -360,18 +434,38 @@ describe('MSW signatures and approvals handlers', () => {
     expect(replayed.id).toBe(DEMO_TICKETS.A_APPROVAL_1);
 
     // Same Idempotency-Key, different payload -> 409 CONFLICT
-    await expect(
-      signBank(
+    let conflictThrew = false;
+    let conflictMatched = false;
+    try {
+      await signBank(
         http,
         DEMO_TICKETS.A_APPROVAL_1,
         { ...payload, signer_name: 'Tên khác' },
         'idem-bank-replay-1',
-      ),
-    ).rejects.toMatchObject({ status: 409, code: 'CONFLICT' } satisfies Partial<ApiRequestError>);
+      );
+    } catch (error) {
+      conflictThrew = true;
+      conflictMatched =
+        error instanceof ApiRequestError && error.status === 409 && error.code === 'CONFLICT';
+    }
+    expectSafe(
+      conflictThrew && conflictMatched,
+      'Reused Idempotency-Key with different payload must reject with 409 CONFLICT',
+    );
 
     // New Idempotency-Key after SUCCESS -> 404 NOT_FOUND (out of scope)
-    await expect(
-      signBank(http, DEMO_TICKETS.A_APPROVAL_1, payload, 'idem-bank-new-key-after-success'),
-    ).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' } satisfies Partial<ApiRequestError>);
+    let notFoundThrew = false;
+    let notFoundMatched = false;
+    try {
+      await signBank(http, DEMO_TICKETS.A_APPROVAL_1, payload, 'idem-bank-new-key-after-success');
+    } catch (error) {
+      notFoundThrew = true;
+      notFoundMatched =
+        error instanceof ApiRequestError && error.status === 404 && error.code === 'NOT_FOUND';
+    }
+    expectSafe(
+      notFoundThrew && notFoundMatched,
+      'New Idempotency-Key after SUCCESS must reject with 404 NOT_FOUND',
+    );
   });
 });
