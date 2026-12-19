@@ -13,7 +13,7 @@ import {
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
-import { awaitSensitiveRequest } from '../helpers/writer-verification.js';
+import { awaitSensitiveRequest, createCustomRole } from '../helpers/writer-verification.js';
 
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -1629,5 +1629,171 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     );
     expect(hasAuditRow(coordPlainItems, plainUserId, 'email', null, '***')).toBe(true);
     expect(hasAuditRow(coordPlainItems, plainUserId, 'phone', null, '***')).toBe(true);
+  });
+
+  it('requires audit.view_auth to view entity=auth audit rows, excluding them from COUNT and pagination before LIMIT/OFFSET (#116)', async () => {
+    const server = testApp.app.getHttpServer();
+
+    await createCustomRole(testApp.db, {
+      code: 'AUTH_AUDITOR',
+      nameVi: 'Kiểm toán xác thực',
+      nameEn: 'Auth Auditor',
+      permissions: ['audit.view', 'audit.view_auth' as never],
+    });
+    const authAuditor = await createAndLoginUser(testApp.db, server, {
+      username: 'audit.auth.auditor',
+      roleCodes: ['AUTH_AUDITOR'],
+      stationIds: [hnStationId],
+    });
+
+    await createCustomRole(testApp.db, {
+      code: 'AUTH_ONLY_NO_VIEW',
+      nameVi: 'Chỉ có audit.view_auth',
+      nameEn: 'Auth View Only',
+      permissions: ['audit.view_auth' as never],
+    });
+    const authOnlyUser = await createAndLoginUser(testApp.db, server, {
+      username: 'audit.auth.only',
+      roleCodes: ['AUTH_ONLY_NO_VIEW'],
+      stationIds: [hnStationId],
+    });
+
+    // Isolated date 2026-05-20 with auth rows interleaved between non-auth rows (DESC order: auth, station, auth, station, auth, station)
+    await testApp.db.insert(auditLog).values([
+      {
+        entity: 'station',
+        entity_id: String(hnStationId),
+        field: 'auth_filter_note_1',
+        old_value: null,
+        new_value: 'v1',
+        user_id: adminUser.id,
+        at: new Date('2026-05-20T01:00:00Z'),
+        source: 'WEB',
+      },
+      {
+        entity: 'auth',
+        entity_id: String(engUser.id),
+        field: 'LOGIN_OK',
+        old_value: null,
+        new_value: null,
+        user_id: engUser.id,
+        at: new Date('2026-05-20T02:00:00Z'),
+        source: 'WEB',
+      },
+      {
+        entity: 'station',
+        entity_id: String(hnStationId),
+        field: 'auth_filter_note_2',
+        old_value: null,
+        new_value: 'v2',
+        user_id: adminUser.id,
+        at: new Date('2026-05-20T03:00:00Z'),
+        source: 'WEB',
+      },
+      {
+        entity: 'auth',
+        entity_id: String(engUser.id),
+        field: 'LOCKED',
+        old_value: null,
+        new_value: 'locked_5_fails',
+        user_id: engUser.id,
+        at: new Date('2026-05-20T04:00:00Z'),
+        source: 'WEB',
+      },
+      {
+        entity: 'station',
+        entity_id: String(hnStationId),
+        field: 'auth_filter_note_3',
+        old_value: null,
+        new_value: 'v3',
+        user_id: adminUser.id,
+        at: new Date('2026-05-20T05:00:00Z'),
+        source: 'WEB',
+      },
+      {
+        entity: 'auth',
+        entity_id: '0',
+        field: 'LOGIN_FAIL',
+        old_value: null,
+        new_value: 'unknown_account',
+        user_id: null,
+        at: new Date('2026-05-20T06:00:00Z'),
+        source: 'WEB',
+      },
+    ]);
+
+    const authRange = 'from=2026-05-20&to=2026-05-20';
+
+    // 1. COORD (has audit.view, lacks audit.view_auth): auth rows excluded from COUNT and pagination before LIMIT/OFFSET
+    const coordPage1 = await awaitSensitiveRequest(
+      'GET /audit COORD page 1',
+      request(server)
+        .get(`/api/v1/audit?${authRange}&page=1&page_size=2`)
+        .set('Cookie', coordUser.cookie),
+    );
+    expect(coordPage1.status).toBe(200);
+    const coordPage1Body = coordPage1.body as Page<AuditLogDto>;
+    expect(coordPage1Body.total).toBe(3);
+    expect(coordPage1Body.items.length).toBe(2);
+    expect(coordPage1Body.items.every((r) => r.entity !== 'auth')).toBe(true);
+    expect(
+      coordPage1Body.items[0]?.field === 'auth_filter_note_3' &&
+        coordPage1Body.items[1]?.field === 'auth_filter_note_2',
+    ).toBe(true);
+
+    const coordPage2 = await awaitSensitiveRequest(
+      'GET /audit COORD page 2',
+      request(server)
+        .get(`/api/v1/audit?${authRange}&page=2&page_size=2`)
+        .set('Cookie', coordUser.cookie),
+    );
+    expect(coordPage2.status).toBe(200);
+    const coordPage2Body = coordPage2.body as Page<AuditLogDto>;
+    expect(coordPage2Body.total).toBe(3);
+    expect(coordPage2Body.items.length).toBe(1);
+    expect(coordPage2Body.items.every((r) => r.entity !== 'auth')).toBe(true);
+    expect(coordPage2Body.items[0]?.field === 'auth_filter_note_1').toBe(true);
+
+    // Filtering ?entity=auth without audit.view_auth returns empty page { total: 0, items: [] }, not 403
+    const coordAuthOnly = await awaitSensitiveRequest(
+      'GET /audit?entity=auth COORD',
+      request(server).get(`/api/v1/audit?entity=auth&${authRange}`).set('Cookie', coordUser.cookie),
+    );
+    expect(coordAuthOnly.status).toBe(200);
+    const coordAuthOnlyBody = coordAuthOnly.body as Page<AuditLogDto>;
+    expect(coordAuthOnlyBody.total).toBe(0);
+    expect(coordAuthOnlyBody.items.length).toBe(0);
+
+    // 2. ADMIN & custom role AUTH_AUDITOR (audit.view + audit.view_auth, non-ADMIN): both see auth rows and total includes them
+    for (const viewer of [adminUser, authAuditor]) {
+      const allRes = await awaitSensitiveRequest(
+        'GET /audit privileged auth viewer (all)',
+        request(server).get(`/api/v1/audit?${authRange}&page_size=50`).set('Cookie', viewer.cookie),
+      );
+      expect(allRes.status).toBe(200);
+      const allBody = allRes.body as Page<AuditLogDto>;
+      expect(allBody.total).toBe(6);
+      expect(allBody.items.filter((r) => r.entity === 'auth').length).toBe(3);
+
+      const authRes = await awaitSensitiveRequest(
+        'GET /audit?entity=auth privileged auth viewer',
+        request(server).get(`/api/v1/audit?entity=auth&${authRange}`).set('Cookie', viewer.cookie),
+      );
+      expect(authRes.status).toBe(200);
+      const authBody = authRes.body as Page<AuditLogDto>;
+      expect(authBody.total).toBe(3);
+      expect(authBody.items.length).toBe(3);
+      expect(authBody.items.every((r) => r.entity === 'auth')).toBe(true);
+    }
+
+    // 3. Custom role with ONLY audit.view_auth (no audit.view): still 403 FORBIDDEN
+    for (const qs of [authRange, `entity=auth&${authRange}`]) {
+      const deniedRes = await awaitSensitiveRequest(
+        'GET /audit auth-only role without audit.view',
+        request(server).get(`/api/v1/audit?${qs}`).set('Cookie', authOnlyUser.cookie),
+      );
+      expect(deniedRes.status).toBe(403);
+      expect((deniedRes.body as { code?: unknown }).code === 'FORBIDDEN').toBe(true);
+    }
   });
 });
