@@ -11,6 +11,7 @@ export { changePassword, login, logout } from './endpoints/auth.js';
 export { getMe, getPreference, updateMe, upsertPreference } from './endpoints/me.js';
 export { listAudit } from './endpoints/audit.js';
 export { listStations, listCandidates, listUsers, listCatalog } from './endpoints/org.js';
+export { createStation, updateStation } from './endpoints/stations.js';
 export { listCustomers, listBranches } from './endpoints/customers.js';
 export { listEquipment } from './endpoints/equipment.js';
 export { listSlaLevels } from './endpoints/sla.js';
