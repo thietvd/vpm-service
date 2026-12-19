@@ -39,9 +39,9 @@ describe('safeNext', () => {
     expect(
       safeNext('/khach-hang/5?q=secret&page=2#top', '/tai-khoan', ORIGIN, { stripQuery: true }),
     ).toBe('/khach-hang/5');
-    expect(
-      safeNext('/nguoi-dung?search=phone', '/tai-khoan', ORIGIN, { stripQuery: true }),
-    ).toBe('/nguoi-dung');
+    expect(safeNext('/nguoi-dung?search=phone', '/tai-khoan', ORIGIN, { stripQuery: true })).toBe(
+      '/nguoi-dung',
+    );
     expect(
       safeNext('https://evil.example.com/tai-khoan', '/tai-khoan', ORIGIN, { stripQuery: true }),
     ).toBe('/tai-khoan');

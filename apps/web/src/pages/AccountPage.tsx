@@ -29,10 +29,13 @@ export function AccountPage() {
   const updateMeMutation = useUpdateMe();
 
   const [signingOut, setSigningOut] = useState(false);
-  const [fullName, setFullName] = useState(me?.full_name ?? '');
-  const [email, setEmail] = useState(me?.email ?? '');
-  const [phone, setPhone] = useState(me?.phone ?? '');
-  const [locale, setLocale] = useState<UserLocale>(me?.locale ?? 'vi');
+  const [draft, setDraft] = useState<{
+    baseKey: string;
+    fullName: string;
+    email: string;
+    phone: string;
+    locale: UserLocale;
+  } | null>(null);
   const [profileError, setProfileError] = useState<ProfileError>(null);
   const [profileSaved, setProfileSaved] = useState(false);
 
@@ -42,19 +45,29 @@ export function AccountPage() {
     scopeSeqRef.current = scopeSeq;
   }, [scopeSeq]);
 
-  useEffect(() => {
-    if (!me) {
-      return;
-    }
-    setFullName(me.full_name);
-    setEmail(me.email ?? '');
-    setPhone(me.phone ?? '');
-    setLocale(me.locale);
-  }, [me]);
-
   if (!me) {
     return null;
   }
+
+  const baseKey = `${me.full_name}\0${me.email ?? ''}\0${me.phone ?? ''}\0${me.locale}`;
+  const currentDraft = draft && draft.baseKey === baseKey ? draft : null;
+  const fullName = currentDraft ? currentDraft.fullName : me.full_name;
+  const email = currentDraft ? currentDraft.email : (me.email ?? '');
+  const phone = currentDraft ? currentDraft.phone : (me.phone ?? '');
+  const locale = currentDraft ? currentDraft.locale : me.locale;
+
+  const updateDraft = (
+    patch: Partial<{ fullName: string; email: string; phone: string; locale: UserLocale }>,
+  ) => {
+    setDraft({
+      baseKey,
+      fullName,
+      email,
+      phone,
+      locale,
+      ...patch,
+    });
+  };
 
   const isDemo = import.meta.env.VITE_MOCK_API === '1';
 
@@ -227,6 +240,7 @@ export function AccountPage() {
         return;
       }
       replaceSession(updated);
+      setDraft(null);
       setProfileSaved(true);
     } catch (err: unknown) {
       if (scopeSeqRef.current !== capturedScopeSeq) {
@@ -236,8 +250,7 @@ export function AccountPage() {
     }
   };
 
-  const fieldErrors =
-    profileError?.kind === 'api' ? extractFieldErrors(t, profileError.error) : {};
+  const fieldErrors = profileError?.kind === 'api' ? extractFieldErrors(t, profileError.error) : {};
   const profileAlertMessage =
     profileError === null || profileError.kind === 'fullNameRequired'
       ? null
@@ -330,7 +343,7 @@ export function AccountPage() {
                 label={t('common:account.fullName')}
                 placeholder={t('common:account.fullNamePlaceholder')}
                 value={fullName}
-                onChange={(e) => setFullName(e.currentTarget.value)}
+                onChange={(e) => updateDraft({ fullName: e.currentTarget.value })}
                 disabled={isSavingProfile}
                 error={
                   profileError?.kind === 'fullNameRequired'
@@ -349,7 +362,7 @@ export function AccountPage() {
                 label={t('common:account.email')}
                 placeholder={t('common:account.emailPlaceholder')}
                 value={email}
-                onChange={(e) => setEmail(e.currentTarget.value)}
+                onChange={(e) => updateDraft({ email: e.currentTarget.value })}
                 disabled={isSavingProfile}
                 error={fieldErrors['email']}
                 classNames={{ input: 'vpm-touch-input' }}
@@ -364,7 +377,7 @@ export function AccountPage() {
                 label={t('common:account.phone')}
                 placeholder={t('common:account.phonePlaceholder')}
                 value={phone}
-                onChange={(e) => setPhone(e.currentTarget.value)}
+                onChange={(e) => updateDraft({ phone: e.currentTarget.value })}
                 disabled={isSavingProfile}
                 error={fieldErrors['phone']}
                 classNames={{ input: 'vpm-touch-input' }}
@@ -380,7 +393,10 @@ export function AccountPage() {
                   {t('common:account.language')}
                 </Text>
                 <BoxInline>
-                  <LanguagePicker value={locale} onChange={setLocale} />
+                  <LanguagePicker
+                    value={locale}
+                    onChange={(nextLocale) => updateDraft({ locale: nextLocale })}
+                  />
                 </BoxInline>
               </Stack>
 

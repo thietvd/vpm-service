@@ -81,9 +81,7 @@ describe('AccountPage & PasswordForm (AUTH-02)', () => {
           failNextMe = false;
           return HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'Boom' }, { status: 500 });
         }
-        return HttpResponse.json(
-          makeMe({ must_change_password: mustChange, csrf_token: csrfVal }),
-        );
+        return HttpResponse.json(makeMe({ must_change_password: mustChange, csrf_token: csrfVal }));
       }),
       mswHttp.post('*/api/v1/auth/password', async ({ request }) => {
         passwordPosts += 1;
@@ -103,10 +101,7 @@ describe('AccountPage & PasswordForm (AUTH-02)', () => {
           );
         }
         if (passwordPosts === 3) {
-          return HttpResponse.json(
-            { code: 'PASSWORD_REUSED', message: 'Reused' },
-            { status: 422 },
-          );
+          return HttpResponse.json({ code: 'PASSWORD_REUSED', message: 'Reused' }, { status: 422 });
         }
         mustChange = false;
         return new HttpResponse(null, { status: 204 });
@@ -169,7 +164,10 @@ describe('AccountPage & PasswordForm (AUTH-02)', () => {
 
     // Passwords must NOT be stored anywhere in QueryCache or MutationCache
     const cacheDump = JSON.stringify([
-      queryClient.getQueryCache().getAll().map((q) => ({ k: q.queryKey, d: q.state.data })),
+      queryClient
+        .getQueryCache()
+        .getAll()
+        .map((q) => ({ k: q.queryKey, d: q.state.data })),
       queryClient
         .getMutationCache()
         .getAll()
@@ -212,9 +210,9 @@ describe('AccountPage & PasswordForm (AUTH-02)', () => {
 
     renderApp('/tai-khoan');
 
-    const fullNameInput = (await screen.findByLabelText('Họ và tên')) as HTMLInputElement;
-    const emailInput = screen.getByLabelText('Email') as HTMLInputElement;
-    const phoneInput = screen.getByLabelText('Số điện thoại') as HTMLInputElement;
+    const fullNameInput = await screen.findByLabelText<HTMLInputElement>('Họ và tên');
+    const emailInput = screen.getByLabelText<HTMLInputElement>('Email');
+    const phoneInput = screen.getByLabelText<HTMLInputElement>('Số điện thoại');
 
     fireEvent.change(fullNameInput, { target: { value: 'Tên đã cập nhật' } });
     fireEvent.change(emailInput, { target: { value: 'moi@example.com' } });
@@ -340,7 +338,10 @@ describe('LoginPage (AUTH-01 Task 5)', () => {
 
     // Password must NOT be in QueryCache or MutationCache
     const cacheDump = JSON.stringify([
-      queryClient.getQueryCache().getAll().map((q) => ({ k: q.queryKey, d: q.state.data })),
+      queryClient
+        .getQueryCache()
+        .getAll()
+        .map((q) => ({ k: q.queryKey, d: q.state.data })),
       queryClient
         .getMutationCache()
         .getAll()

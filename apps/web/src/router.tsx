@@ -43,19 +43,12 @@ interface RouteHandle {
   titleKey?: string;
 }
 
-let cachedLazyKtvLayout: ReturnType<typeof lazy> | null = null;
-
-function getLazyKtvLayout(): ReturnType<typeof lazy> | null {
+const LazyKtvLayout = lazy(() => {
   if (import.meta.env.VITE_MOCK_API !== '1') {
-    return null;
+    return Promise.resolve({ default: AppLayout });
   }
-  if (!cachedLazyKtvLayout) {
-    cachedLazyKtvLayout = lazy(() =>
-      import('./layout/KtvLayout').then((m) => ({ default: m.KtvLayout })),
-    );
-  }
-  return cachedLazyKtvLayout;
-}
+  return import('./layout/KtvLayout').then((m) => ({ default: m.KtvLayout }));
+});
 
 function lazyDemoRoute(
   loader: () => Promise<RouteObject[]>,
@@ -355,12 +348,11 @@ export function ProtectedShell() {
   }
 
   if (import.meta.env.VITE_MOCK_API === '1') {
-    const KtvLayoutComp = getLazyKtvLayout();
     const isKtvRoute =
       location.pathname === '/viec-cua-toi' || location.pathname.startsWith('/viec-cua-toi/');
     const isKtvUser = landingFor(roles) === '/viec-cua-toi';
     const useKtvLayout = isKtvRoute || (location.pathname === '/tai-khoan' && isKtvUser);
-    if (useKtvLayout && KtvLayoutComp) {
+    if (useKtvLayout) {
       return (
         <Suspense
           fallback={
@@ -369,7 +361,7 @@ export function ProtectedShell() {
             </Center>
           }
         >
-          <KtvLayoutComp key={scopeSeq} />
+          <LazyKtvLayout key={scopeSeq} />
         </Suspense>
       );
     }

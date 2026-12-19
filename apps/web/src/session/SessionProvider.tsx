@@ -299,13 +299,21 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
       entry.promise = getMe(http, { authProbe: true })
         .then((user) => {
-          if (!mountedRef.current || generationRef.current !== gen || revalidateSeqRef.current !== seq) {
+          if (
+            !mountedRef.current ||
+            generationRef.current !== gen ||
+            revalidateSeqRef.current !== seq
+          ) {
             return null;
           }
           return applyAuthenticatedSession(user, gen, { expectedRevalidateSeq: seq });
         })
         .catch(async (err: unknown) => {
-          if (!mountedRef.current || generationRef.current !== gen || revalidateSeqRef.current !== seq) {
+          if (
+            !mountedRef.current ||
+            generationRef.current !== gen ||
+            revalidateSeqRef.current !== seq
+          ) {
             return null;
           }
           if (err instanceof ApiRequestError && err.status === 401) {

@@ -101,7 +101,8 @@ describe('auth and me endpoints', () => {
     const csrfMatched = headers.get('X-CSRF-Token') === csrfToken;
     expect(csrfMatched).toBe(true);
 
-    const parsedBody = JSON.parse(String(calls[0]?.init?.body ?? '{}')) as Record<string, unknown>;
+    const rawBody = typeof calls[0]?.init?.body === 'string' ? calls[0].init.body : '{}';
+    const parsedBody = JSON.parse(rawBody) as Record<string, unknown>;
     expect(Object.keys(parsedBody).sort()).toEqual(['current_password', 'new_password']);
     const bodyMatched =
       parsedBody['current_password'] === currentPwd && parsedBody['new_password'] === nextPwd;
@@ -180,7 +181,8 @@ describe('auth and me endpoints', () => {
     const csrfMatched = headers.get('X-CSRF-Token') === csrfToken;
     expect(csrfMatched).toBe(true);
 
-    const sentBody = JSON.parse(String(calls[0]?.init?.body ?? '{}')) as Record<string, unknown>;
+    const rawSentBody = typeof calls[0]?.init?.body === 'string' ? calls[0].init.body : '{}';
+    const sentBody = JSON.parse(rawSentBody) as Record<string, unknown>;
     expect(Object.keys(sentBody).sort()).toEqual(['email', 'full_name', 'locale', 'phone']);
     expect(sentBody).toEqual(payload);
   });

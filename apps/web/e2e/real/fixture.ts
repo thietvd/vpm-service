@@ -10,13 +10,7 @@ import {
   type BrowserContext,
 } from '@playwright/test';
 import type { HttpMethod } from '@vpm/api-client';
-import type {
-  CreateUserResponse,
-  LoginInput,
-  MeDto,
-  Permission,
-  RoleDto,
-} from '@vpm/shared';
+import type { CreateUserResponse, LoginInput, MeDto, Permission, RoleDto } from '@vpm/shared';
 
 export const WEB_PORT = 4174;
 export const API_PORT = 4175;

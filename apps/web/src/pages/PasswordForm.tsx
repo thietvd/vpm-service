@@ -119,8 +119,7 @@ export function PasswordForm({ forced = false }: PasswordFormProps) {
     }
   };
 
-  const fieldErrors =
-    formError?.kind === 'api' ? extractFieldErrors(t, formError.error) : {};
+  const fieldErrors = formError?.kind === 'api' ? extractFieldErrors(t, formError.error) : {};
 
   const confirmError =
     formError?.kind === 'mismatch' ? t('auth:password.confirmMismatch') : undefined;

@@ -3,8 +3,7 @@ import { createContext, useContext, type ComponentType } from 'react';
 import type { NavItem } from '../layout/nav-items';
 
 export type ManagementRouteAccess =
-  | { permission: Permission }
-  | { anyOfPermissions: readonly Permission[] };
+  { permission: Permission } | { anyOfPermissions: readonly Permission[] };
 
 export interface ManagementRouteNav {
   order: number;

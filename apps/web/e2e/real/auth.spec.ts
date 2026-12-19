@@ -129,7 +129,9 @@ test.describe('Real API E2E — AUTH-01 & AUTH-02', () => {
       await picker.getByText('English', { exact: true }).click();
       await expect(page.locator('html')).toHaveAttribute('lang', 'en');
       await expect(alert).toContainText('Incorrect username or password');
-      await expect(page.getByText(/Forgot your password.*contact your administrator/i)).toBeVisible();
+      await expect(
+        page.getByText(/Forgot your password.*contact your administrator/i),
+      ).toBeVisible();
 
       // 3. Disabled account -> distinct ACCOUNT_DISABLED message (en & vi)
       await page.getByLabel('Username', { exact: true }).fill(disabledUser.user.username);
@@ -235,19 +237,14 @@ test.describe('Real API E2E — AUTH-01 & AUTH-02', () => {
       const meBefore = (await meBeforeRes.json()) as MeDto;
       expect(meBefore.must_change_password).toBe(true);
 
-      const blockedPut = await apiCall(
-        { context: page.context(), me: meBefore },
-        'PUT',
-        '/me',
-        {
-          data: {
-            full_name: 'Blocked Update',
-            email: null,
-            phone: null,
-            locale: 'vi',
-          },
+      const blockedPut = await apiCall({ context: page.context(), me: meBefore }, 'PUT', '/me', {
+        data: {
+          full_name: 'Blocked Update',
+          email: null,
+          phone: null,
+          locale: 'vi',
         },
-      );
+      });
       expect(blockedPut.status()).toBe(403);
       expect(await readErrorCode(blockedPut)).toBe('PASSWORD_CHANGE_REQUIRED');
 

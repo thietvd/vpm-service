@@ -237,9 +237,7 @@ describe('createHttp and auth endpoints', () => {
       status: 403,
       code: 'INTERNAL_ERROR',
     });
-    await expect(
-      http.request('GET', '/probe-403', { authProbe: true }),
-    ).rejects.toMatchObject({
+    await expect(http.request('GET', '/probe-403', { authProbe: true })).rejects.toMatchObject({
       status: 403,
       code: 'FORBIDDEN',
     });

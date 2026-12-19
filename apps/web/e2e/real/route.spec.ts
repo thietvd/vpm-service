@@ -48,7 +48,9 @@ test.describe('Real API E2E — Routing, isolation, and fixtures', () => {
       await loginPage.getByRole('button', { name: 'Đăng nhập' }).click();
 
       // Forced password change first
-      await expect(loginPage).toHaveURL((url) => url.origin === WEB_ORIGIN && url.pathname === '/tai-khoan');
+      await expect(loginPage).toHaveURL(
+        (url) => url.origin === WEB_ORIGIN && url.pathname === '/tai-khoan',
+      );
       const nextPwd = `RoutePass!${randomBytes(8).toString('hex')}`;
       await loginPage.getByLabel('Mật khẩu hiện tại', { exact: true }).fill(created.temp_password);
       await loginPage.getByLabel('Mật khẩu mới', { exact: true }).fill(nextPwd);
@@ -60,9 +62,7 @@ test.describe('Real API E2E — Routing, isolation, and fixtures', () => {
       await loginPage.getByRole('main').getByRole('button', { name: 'Đăng xuất' }).click();
       await expect(loginPage).toHaveURL((url) => url.pathname === '/dang-nhap');
 
-      await withLiveServers(() =>
-        loginPage.goto('/dang-nhap?next=%2F%2Fevil.example.com%2Fphish'),
-      );
+      await withLiveServers(() => loginPage.goto('/dang-nhap?next=%2F%2Fevil.example.com%2Fphish'));
       await loginPage.getByLabel('Tên đăng nhập', { exact: true }).fill(created.user.username);
       await loginPage.getByLabel('Mật khẩu', { exact: true }).fill(nextPwd);
       await loginPage.getByRole('button', { name: 'Đăng nhập' }).click();
