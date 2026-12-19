@@ -1,0 +1,9 @@
+{
+  "columns": "Cột hiển thị",
+  "save": "Lưu tùy chọn",
+  "reset": "Đặt lại mặc định",
+  "description": "Chọn cột hiển thị và lưu kèm bộ lọc mặc định hợp lệ cho tài khoản của bạn.",
+  "minOneColumn": "Cần giữ ít nhất một cột hiển thị.",
+  "saving": "Đang lưu...",
+  "resetting": "Đang đặt lại..."
+}

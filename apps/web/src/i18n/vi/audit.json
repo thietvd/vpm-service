@@ -1,0 +1,64 @@
+{
+  "title": "Nhật ký thao tác",
+  "total": "Tổng {{total}} bản ghi",
+  "empty": "Chưa có nhật ký nào phù hợp với bộ lọc hiện tại.",
+  "actorId": "#{{id}}",
+  "columns": {
+    "at": "Thời điểm",
+    "user_id": "Người thực hiện",
+    "source": "Nguồn",
+    "entity": "Thực thể",
+    "entity_id": "Mã đối tượng",
+    "field": "Trường",
+    "old_value": "Giá trị cũ",
+    "new_value": "Giá trị mới"
+  },
+  "sources": {
+    "WEB": "Web",
+    "APP": "Ứng dụng",
+    "SYSTEM": "Hệ thống",
+    "EMAIL": "Email"
+  },
+  "entities": {
+    "auth": "Xác thực",
+    "branch": "Chi nhánh",
+    "catalog": "Danh mục",
+    "contact": "Liên hệ",
+    "customer": "Khách hàng",
+    "customer_config": "Cấu hình khách hàng",
+    "equipment": "Thiết bị",
+    "equipment_contact": "Liên hệ thiết bị",
+    "equipment_module": "Module thiết bị",
+    "role": "Vai trò",
+    "sla_commitment": "Cam kết SLA",
+    "sla_config": "Cấu hình SLA",
+    "sla_level": "Mức SLA",
+    "station": "Trạm dịch vụ",
+    "system_setting": "Cấu hình hệ thống",
+    "team": "Nhóm KTV",
+    "user": "Người dùng",
+    "user_preference": "Tùy chọn người dùng",
+    "work_calendar": "Lịch làm việc"
+  },
+  "filters": {
+    "entity": "Thực thể",
+    "entityPlaceholder": "Tất cả thực thể",
+    "entityId": "Mã đối tượng",
+    "entityIdPlaceholder": "Nhập mã đối tượng",
+    "userId": "ID người thực hiện",
+    "userIdPlaceholder": "Nhập số nguyên dương",
+    "from": "Từ ngày",
+    "to": "Đến ngày",
+    "apply": "Lọc",
+    "invalidUserId": "ID người thực hiện phải là số nguyên dương.",
+    "invalidDate": "Ngày nhập không hợp lệ."
+  },
+  "pagination": {
+    "next": "Trang sau",
+    "previous": "Trang trước",
+    "first": "Trang đầu",
+    "last": "Trang cuối",
+    "dots": "Thêm trang",
+    "page": "Trang {{page}}"
+  }
+}
