@@ -1,7 +1,7 @@
 import { MantineProvider } from '@mantine/core';
 import { QueryClientProvider, useQuery } from '@tanstack/react-query';
-import { act, render, screen, waitFor } from '@testing-library/react';
-import { login } from '@vpm/api-client';
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { ApiRequestError, login } from '@vpm/api-client';
 import type { MeDto } from '@vpm/shared';
 import { http as mswHttp, HttpResponse } from 'msw';
 import { StrictMode, useEffect, useState } from 'react';
@@ -258,7 +258,11 @@ describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
       const request = vi.spyOn(http, 'request').mockReturnValueOnce(lateMe.promise);
       otherTab.postMessage({ type: 'logout' });
       await waitFor(() => {
-        expect(request).toHaveBeenCalledWith('GET', '/me', { authProbe: true });
+        expect(request).toHaveBeenCalledWith(
+          'GET',
+          '/me',
+          expect.objectContaining({ authProbe: true }),
+        );
       });
 
       finishLogout.resolve();
@@ -818,9 +822,222 @@ function makeBaseMe(overrides: Partial<MeDto> = {}): MeDto {
   };
 }
 
+async function renderSession() {
+  server.use(mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeBaseMe())));
+  const { result } = renderHook(useSession, {
+    wrapper: ({ children }) => (
+      <MantineProvider theme={vpmTheme}>
+        <SessionProvider>{children}</SessionProvider>
+      </MantineProvider>
+    ),
+  });
+  await waitFor(() => expect(result.current.status).toBe('authenticated'));
+  return result;
+}
+
+const profile = { full_name: 'B', email: null, phone: null, locale: 'en' } as const;
+const passwordChange = { current_password: DEMO_PASSWORD, new_password: DEMO_PASSWORD + '1' };
+
 describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and locale sync', () => {
   afterEach(async () => {
     await i18n.changeLanguage('vi');
+  });
+
+  it.each([false, true])(
+    'L3-1 preserves the PUT profile when the older password GET returns (narrow scope = %s)',
+    async (narrow) => {
+      const session = await renderSession();
+      const old = Promise.withResolvers<MeDto>();
+      const fresh = Promise.withResolvers<MeDto>();
+      const permissions: MeDto['permissions'] = narrow
+        ? ['customer.view']
+        : makeBaseMe().permissions;
+      const request = vi
+        .spyOn(http, 'request')
+        .mockResolvedValueOnce(undefined)
+        .mockReturnValueOnce(old.promise)
+        .mockResolvedValueOnce(makeBaseMe(profile))
+        .mockReturnValueOnce(fresh.promise);
+
+      const password = session.current.changeUserPassword(passwordChange);
+      await waitFor(() => expect(request.mock.calls.length).toBe(2));
+      let save!: Promise<MeDto | null>;
+      await act(async () => {
+        save = session.current.updateProfile(profile);
+        await request.mock.results[2]!.value;
+      });
+      expect(session.current.me?.full_name).toBe('B');
+      expect(i18n.language).toBe('en');
+      expect(request.mock.calls.length).toBe(3);
+
+      await act(async () => {
+        old.resolve(makeBaseMe({ full_name: 'A', permissions }));
+        await old.promise;
+      });
+      expect(session.current.me?.full_name).toBe('B');
+      expect(session.current.me?.email).toBeNull();
+      expect(i18n.language).toBe('en');
+      expect(session.current.can('equipment.view')).toBe(!narrow);
+      expect(session.current.scopeSeq).toBe(narrow ? 1 : 0);
+      expect(request.mock.calls.length).toBe(4);
+      await act(async () => {
+        fresh.resolve(makeBaseMe({ ...profile, permissions }));
+        await save;
+        const result = await password;
+        expect(result.status === 'succeeded' && result.me.full_name === 'B').toBe(true);
+      });
+    },
+  );
+
+  it('shares one trailing GET with all waiters even when the transport ignores cancellation', async () => {
+    const session = await renderSession();
+    const old = Promise.withResolvers<MeDto>();
+    const fresh = Promise.withResolvers<MeDto>();
+    const request = vi
+      .spyOn(http, 'request')
+      .mockReturnValueOnce(old.promise)
+      .mockReturnValueOnce(fresh.promise);
+    const first = session.current.refreshSession();
+    await waitFor(() => expect(request.mock.calls.length).toBe(1));
+    const second = session.current.refreshSession();
+    const third = session.current.refreshSession();
+    expect(request.mock.calls.length).toBe(1);
+    await act(async () => {
+      old.resolve(makeBaseMe({ full_name: 'Stale' }));
+      await old.promise;
+    });
+    expect(request.mock.calls.length).toBe(2);
+    expect(session.current.me?.full_name).toBe('Scope Tester');
+    await act(async () => {
+      fresh.resolve(makeBaseMe({ full_name: 'Fresh' }));
+      const results = await Promise.all([first, second, third]);
+      expect(results.map((dto) => dto?.full_name)).toEqual(['Fresh', 'Fresh', 'Fresh']);
+    });
+    expect(request.mock.calls.length).toBe(2);
+  });
+
+  it('does not return a different identity discovered by GET to callers of the old epoch', async () => {
+    const session = await renderSession();
+    vi.spyOn(http, 'request').mockResolvedValueOnce(makeBaseMe({ csrf_token: 'csrf-next' }));
+    await act(async () => {
+      const dto = await session.current.refreshSession();
+      expect(dto === null).toBe(true);
+    });
+    expect(session.current.scopeSeq).toBe(1);
+    expect(session.current.isRevalidating).toBe(false);
+  });
+
+  it('L3-2 discards the business 401 and failed logout of A after another tab signs in B', async () => {
+    const session = await renderSession();
+    const pending = Promise.withResolvers<void>();
+    const otherTab = new BroadcastChannel('vpm-session');
+    server.use(
+      mswHttp.get('*/api/v1/customers', () =>
+        HttpResponse.json({ code: 'UNAUTHENTICATED', message: 'Expired' }, { status: 401 }),
+      ),
+      mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeBaseMe({ id: 20 }))),
+    );
+    try {
+      vi.spyOn(http, 'request').mockReturnValueOnce(pending.promise);
+      let logout!: Promise<void>;
+      act(() => {
+        logout = session.current.signOut();
+      });
+      await expect(http.request('GET', '/customers')).rejects.toMatchObject({ status: 401 });
+      otherTab.postMessage({ type: 'login' });
+      await waitFor(() => expect(session.current.me?.id).toBe(20));
+      await act(async () => {
+        pending.reject(new TypeError('Offline'));
+        await logout;
+      });
+      expect(session.current.status).toBe('authenticated');
+      expect(session.current.me?.id).toBe(20);
+      expect(session.current.isLoggingOut).toBe(false);
+      expect(session.current.endReason).toBeNull();
+      expect(session.current.logoutErrorCode).toBeNull();
+    } finally {
+      otherTab.close();
+    }
+  });
+
+  it.each(['PUT', 'POST'])(
+    'L3-3 reconciles %s completed during a failed logout',
+    async (method) => {
+      const session = await renderSession();
+      const write = Promise.withResolvers<MeDto | void>();
+      const pending = Promise.withResolvers<void>();
+      const saved = makeBaseMe(method === 'PUT' ? profile : {});
+      const request = vi
+        .spyOn(http, 'request')
+        .mockReturnValueOnce(write.promise)
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce(saved);
+      const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+      const post = vi.spyOn(BroadcastChannel.prototype, 'postMessage');
+      const saving =
+        method === 'PUT'
+          ? session.current.updateProfile(profile)
+          : session.current.changeUserPassword(passwordChange);
+      let logout!: Promise<void>;
+      act(() => {
+        logout = session.current.signOut();
+      });
+      await act(async () => {
+        write.resolve(method === 'PUT' ? saved : undefined);
+        await write.promise;
+      });
+      await act(async () => {
+        pending.reject(new ApiRequestError(500, 'INTERNAL_ERROR', 'Failed'));
+        await logout;
+        await saving;
+      });
+      expect(session.current.status).toBe('authenticated');
+      expect(session.current.isLoggingOut).toBe(false);
+      expect(invalidate.mock.calls.map(([options]) => options?.queryKey)).toEqual([
+        ['org', 'listUsers'],
+        ['org', 'getUser'],
+        ['org', 'listCandidates'],
+        ['audit'],
+      ]);
+      expect(post.mock.calls.length).toBe(1);
+      expect((post.mock.calls[0]?.[0] as { type?: string })?.type === 'refresh').toBe(true);
+      expect(request.mock.calls.map(([verb, path]) => [verb, path])).toEqual([
+        [method, method === 'PUT' ? '/me' : '/auth/password'],
+        ['POST', '/auth/logout'],
+        ['GET', '/me'],
+      ]);
+      expect(session.current.me?.full_name).toBe(saved.full_name);
+    },
+  );
+
+  it('L3-4 settles password change of A as stale before its GET returns, never with B', async () => {
+    const session = await renderSession();
+    const old = Promise.withResolvers<MeDto>();
+    const otherTab = new BroadcastChannel('vpm-session');
+    const request = vi
+      .spyOn(http, 'request')
+      .mockResolvedValueOnce(undefined)
+      .mockReturnValueOnce(old.promise)
+      .mockResolvedValueOnce(makeBaseMe({ id: 20 }));
+    try {
+      let status = 'pending';
+      const password = session.current.changeUserPassword(passwordChange).then((result) => {
+        status = result.status;
+      });
+      await waitFor(() => expect(request.mock.calls.length).toBe(2));
+      otherTab.postMessage({ type: 'login' });
+      await waitFor(() => expect(session.current.me?.id).toBe(20));
+      expect(status).toBe('stale');
+      await act(async () => {
+        old.resolve(makeBaseMe());
+        await password;
+      });
+      expect(status).toBe('stale');
+      expect(session.current.me?.id).toBe(20);
+    } finally {
+      old.resolve(makeBaseMe());
+      otherTab.close();
+    }
   });
 
   it('cancels slow queries before clearing cache, increments scopeSeq, and remounts dialog when permissions, stations.all, stations.ids, must_change_password, or csrf_token change via refreshSession and replaceSession', async () => {
@@ -1520,7 +1737,7 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
     validView.unsubscribe();
   });
 
-  it('returns null from refreshSession on 401 and when superseded, and never replays a 403 write (A-9)', async () => {
+  it('returns null on 401 and shares the latest refreshSession result, and never replays a 403 write (A-9)', async () => {
     let meCalls = 0;
     let writeCalls = 0;
     const staleGate = Promise.withResolvers<void>();
@@ -1587,7 +1804,7 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
     expect(writeCalls).toBe(1);
     expect(meCalls).toBe(2);
 
-    // 2. Superseded refreshSession returns null while newer one returns Fresh DTO
+    // 2. Both callers receive the final DTO, even when the older transport ignores abort
     let stalePromise: Promise<MeDto | null> = Promise.resolve(null);
     act(() => {
       stalePromise = sessionRef!.refreshSession();
@@ -1596,13 +1813,14 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
 
     const freshBox: { value: MeDto | null } = { value: null };
     await act(async () => {
-      freshBox.value = await sessionRef!.refreshSession();
+      const fresh = sessionRef!.refreshSession();
+      staleGate.resolve();
+      freshBox.value = await fresh;
     });
     expect(freshBox.value?.full_name).toBe('Fresh');
 
-    staleGate.resolve();
     const staleResult = await stalePromise;
-    expect(staleResult === null).toBe(true);
+    expect(staleResult?.full_name).toBe('Fresh');
 
     // 3. refreshSession on 401 returns null and transitions to anonymous
     let expiredResult: MeDto | null = makeBaseMe();

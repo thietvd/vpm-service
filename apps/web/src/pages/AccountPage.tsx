@@ -12,7 +12,7 @@ import {
 } from '@mantine/core';
 import { IconLogout } from '@tabler/icons-react';
 import type { UpdateMeInput, UserLocale } from '@vpm/shared';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { LanguagePicker } from '../components/LanguagePicker';
 import { extractFieldErrors, translateApiError } from '../i18n/api-error';
@@ -24,9 +24,8 @@ type ProfileError = { kind: 'fullNameRequired' } | { kind: 'api'; error: unknown
 
 export function AccountPage() {
   const { t } = useTranslation(['common', 'auth', 'errors']);
-  const { me, signOut, updateProfile, scopeSeq, getScopeGeneration } = useSession();
+  const { me, signOut, updateProfile, isLoggingOut } = useSession();
 
-  const [signingOut, setSigningOut] = useState(false);
   const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [draft, setDraft] = useState<{
     baseKey: string;
@@ -37,20 +36,6 @@ export function AccountPage() {
   } | null>(null);
   const [profileError, setProfileError] = useState<ProfileError>(null);
   const [profileSaved, setProfileSaved] = useState(false);
-
-  const scopeSeqRef = useRef(scopeSeq);
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    scopeSeqRef.current = scopeSeq;
-  }, [scopeSeq]);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
 
   if (!me) {
     return null;
@@ -79,8 +64,7 @@ export function AccountPage() {
   const isDemo = import.meta.env.VITE_MOCK_API === '1';
 
   const handleSignOut = () => {
-    setSigningOut(true);
-    void signOut().finally(() => setSigningOut(false));
+    void signOut();
   };
 
   // Forced password change mode (real mode only): only password form + sign-out
@@ -99,7 +83,7 @@ export function AccountPage() {
               <Button
                 variant="outline"
                 color="red"
-                loading={signingOut}
+                loading={isLoggingOut}
                 leftSection={<IconLogout size={16} />}
                 styles={{
                   root: {
@@ -201,7 +185,7 @@ export function AccountPage() {
               <Button
                 variant="outline"
                 color="red"
-                loading={signingOut}
+                loading={isLoggingOut}
                 leftSection={<IconLogout size={16} />}
                 styles={{
                   root: {
@@ -238,37 +222,17 @@ export function AccountPage() {
       locale,
     };
 
-    const capturedScopeSeq = scopeSeqRef.current;
-    const capturedScopeGen = getScopeGeneration();
     setProfileError(null);
     setIsSavingProfile(true);
-
     try {
-      const applied = await updateProfile(payload);
-      if (
-        !mountedRef.current ||
-        scopeSeqRef.current !== capturedScopeSeq ||
-        getScopeGeneration() !== capturedScopeGen
-      ) {
-        return;
-      }
-      if (applied) {
+      if (await updateProfile(payload)) {
         setDraft(null);
         setProfileSaved(true);
       }
-    } catch (err: unknown) {
-      if (
-        !mountedRef.current ||
-        scopeSeqRef.current !== capturedScopeSeq ||
-        getScopeGeneration() !== capturedScopeGen
-      ) {
-        return;
-      }
-      setProfileError({ kind: 'api', error: err });
+    } catch (error) {
+      setProfileError({ kind: 'api', error });
     } finally {
-      if (mountedRef.current) {
-        setIsSavingProfile(false);
-      }
+      setIsSavingProfile(false);
     }
   };
 
@@ -462,7 +426,7 @@ export function AccountPage() {
         <Button
           variant="outline"
           color="red"
-          loading={signingOut}
+          loading={isLoggingOut}
           leftSection={<IconLogout size={16} />}
           styles={{
             root: {

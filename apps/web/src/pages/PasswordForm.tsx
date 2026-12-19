@@ -1,5 +1,5 @@
 import { Alert, Button, Group, PasswordInput, Stack, Text, Title } from '@mantine/core';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { extractFieldErrors, translateApiError } from '../i18n/api-error';
 import { useSession } from '../session/useSession';
@@ -18,30 +18,17 @@ type PasswordFormError =
 
 export function PasswordForm({ forced = false }: PasswordFormProps) {
   const { t } = useTranslation(['auth', 'common', 'errors']);
-  const { changeUserPassword, refreshSession, scopeSeq, getScopeGeneration } = useSession();
+  const { changeUserPassword, refreshSession } = useSession();
 
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [pendingRefresh, setPendingRefresh] = useState(false);
   const [retryingRefresh, setRetryingRefresh] = useState(false);
   const [formError, setFormError] = useState<PasswordFormError>(null);
   const [succeeded, setSucceeded] = useState(false);
 
-  const scopeSeqRef = useRef(scopeSeq);
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    scopeSeqRef.current = scopeSeq;
-  }, [scopeSeq]);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+  const pendingRefresh = formError?.kind === 'refresh';
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -60,92 +47,38 @@ export function PasswordForm({ forced = false }: PasswordFormProps) {
       return;
     }
 
-    const capturedScopeSeq = scopeSeqRef.current;
-    const capturedScopeGen = getScopeGeneration();
     setSubmitting(true);
     setFormError(null);
-
+    setCurrentPassword('');
+    setNewPassword('');
+    setConfirmPassword('');
     try {
-      const result = await changeUserPassword(
-        {
-          current_password: currentPassword,
-          new_password: newPassword,
-        },
-        {
-          onPasswordUpdated: () => {
-            if (mountedRef.current) {
-              // Clear password fields from local memory and lock form immediately after 204
-              setCurrentPassword('');
-              setNewPassword('');
-              setConfirmPassword('');
-              setPendingRefresh(true);
-            }
-          },
-        },
-      );
-
-      if (!mountedRef.current) {
-        return;
-      }
-
+      const result = await changeUserPassword({
+        current_password: currentPassword,
+        new_password: newPassword,
+      });
       if (result.status === 'succeeded') {
-        setPendingRefresh(false);
-        setFormError(null);
         setSucceeded(true);
       } else if (result.status === 'refresh_failed') {
-        setPendingRefresh(true);
         setFormError({ kind: 'refresh', error: result.error });
-      } else {
-        setPendingRefresh(false);
       }
-    } catch (err: unknown) {
-      if (
-        mountedRef.current &&
-        scopeSeqRef.current === capturedScopeSeq &&
-        getScopeGeneration() === capturedScopeGen
-      ) {
-        setFormError({ kind: 'api', error: err });
-      }
+    } catch (error) {
+      setFormError({ kind: 'api', error });
     } finally {
-      if (mountedRef.current) {
-        setSubmitting(false);
-      }
+      setSubmitting(false);
     }
   };
 
   const handleRetryRefresh = async () => {
-    const capturedScopeSeq = scopeSeqRef.current;
-    const capturedScopeGen = getScopeGeneration();
     setRetryingRefresh(true);
     try {
       const updated = await refreshSession();
-      if (
-        !mountedRef.current ||
-        scopeSeqRef.current !== capturedScopeSeq ||
-        getScopeGeneration() !== capturedScopeGen
-      ) {
-        return;
-      }
-      if (updated) {
-        setPendingRefresh(false);
-        setFormError(null);
-        setSucceeded(true);
-      } else {
-        setFormError({ kind: 'refresh', error: null });
-      }
-    } catch (err: unknown) {
-      if (
-        !mountedRef.current ||
-        scopeSeqRef.current !== capturedScopeSeq ||
-        getScopeGeneration() !== capturedScopeGen
-      ) {
-        return;
-      }
-      setFormError({ kind: 'refresh', error: err });
+      setFormError(null);
+      setSucceeded(updated !== null);
+    } catch (error) {
+      setFormError({ kind: 'refresh', error });
     } finally {
-      if (mountedRef.current) {
-        setRetryingRefresh(false);
-      }
+      setRetryingRefresh(false);
     }
   };
 

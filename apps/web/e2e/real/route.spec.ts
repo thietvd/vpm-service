@@ -176,15 +176,12 @@ test.describe('Real API E2E — Routing, isolation, and fixtures', () => {
       : (rolesBefore.items?.length ?? 0);
 
     let threwEmptyStationIds = false;
-    let emptyStationIdsMessage = '';
     try {
       await loginWithPermissions({ permissions: ['equipment.view'], stationIds: [] });
     } catch (err: unknown) {
-      threwEmptyStationIds = true;
-      emptyStationIdsMessage = err instanceof Error ? err.message : 'non-error';
+      threwEmptyStationIds = err instanceof Error && /stationIds/i.test(err.message);
     }
     expect(threwEmptyStationIds).toBe(true);
-    expect(emptyStationIdsMessage).toMatch(/stationIds/i);
 
     const rolesAfterRes = await apiCall(adminSession, 'GET', '/roles');
     expect(rolesAfterRes.status()).toBe(200);
