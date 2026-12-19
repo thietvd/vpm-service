@@ -98,9 +98,8 @@ export function LoginPage() {
   const isValidationApiError =
     loginError?.kind === 'api' &&
     loginError.error instanceof ApiRequestError &&
-    (loginError.error.status === 400 ||
-      loginError.error.status === 422 ||
-      loginError.error.code === 'VALIDATION_FAILED');
+    loginError.error.status === 422 &&
+    loginError.error.code === 'VALIDATION_FAILED';
   const fieldErrors = isValidationApiError ? extractFieldErrors(t, loginError.error) : {};
 
   return (

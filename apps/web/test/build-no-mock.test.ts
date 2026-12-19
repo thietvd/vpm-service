@@ -67,6 +67,12 @@ const FORBIDDEN_STRINGS = [
   'mantine-DonutChart',
   'mantine-AreaChart',
   'mantine-LineChart',
+  '.recharts-surface',
+  '.recharts-brush-slide',
+  '.recharts-brush-traveller',
+  '--chart-grid-color',
+  '--chart-cursor-fill',
+  '--chart-bar-label-color',
 ];
 
 function findForbiddenByteMatches(dir: string): Array<{ file: string; token: string }> {
@@ -103,6 +109,39 @@ describe('Production build vs Demo build isolation (Điểm cần soát 1 & W4)'
     }
   });
 
+  it('catches @mantine/charts/styles.css when imported without any chart JS (counterfactual for L2-6)', async () => {
+    const tmpRoot = mkdtempSync(path.join(os.tmpdir(), 'vpm-charts-css-only-'));
+    const outDir = path.join(tmpRoot, 'out');
+    try {
+      const chartsCssPath = path
+        .resolve(webRoot, 'node_modules/@mantine/charts/styles.css')
+        .replace(/\\/g, '/');
+      writeFileSync(
+        path.join(tmpRoot, 'index.html'),
+        '<!doctype html><html><body><script type="module" src="/entry.js"></script></body></html>',
+        'utf8',
+      );
+      writeFileSync(path.join(tmpRoot, 'entry.js'), `import '${chartsCssPath}';\n`, 'utf8');
+
+      await build({
+        root: tmpRoot,
+        configFile: false,
+        mode: 'production',
+        logLevel: 'silent',
+        build: {
+          outDir,
+          emptyOutDir: true,
+        },
+      });
+
+      const hits = findForbiddenByteMatches(outDir);
+      expect(hits.length).toBeGreaterThan(0);
+      expect(hits.some((h) => h.file.endsWith('.css'))).toBe(true);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
   it('rejects demo JS modules, M5/email/ticket endpoints, and @mantine/charts CSS from normal build', async () => {
     const prodOutDir = mkdtempSync(path.join(os.tmpdir(), 'vpm-web-prod-modules-'));
     try {
@@ -124,10 +163,11 @@ describe('Production build vs Demo build isolation (Điểm cần soát 1 & W4)'
         for (const item of roll.output) {
           if (item.type === 'chunk') {
             for (const [modId, info] of Object.entries(item.modules)) {
-              if (info.renderedLength > 0) {
+              const normalizedId = modId.replace(/\\/g, '/');
+              if (info.renderedLength > 0 || normalizedId.includes('@mantine/charts')) {
                 bundledModules.push({
                   file: item.fileName,
-                  id: modId.replace(/\\/g, '/'),
+                  id: normalizedId,
                   renderedLength: info.renderedLength,
                 });
               }

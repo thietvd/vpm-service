@@ -166,10 +166,33 @@ test.describe('Real API E2E — Routing, isolation, and fixtures', () => {
     loginWithPermissions,
     withLiveServers,
   }) => {
-    // A-10: Explicit empty stationIds without allStations=true must throw instead of silently becoming all_stations=true
-    await expect(
-      loginWithPermissions({ permissions: ['equipment.view'], stationIds: [] }),
-    ).rejects.toThrow(/stationIds/i);
+    // A-10 / L2-7 / L2-10: Explicit empty stationIds without allStations=true must throw BEFORE creating any role
+    // and without passing the resolved session object (which contains csrf_token) into expect()
+    const rolesBeforeRes = await apiCall(adminSession, 'GET', '/roles');
+    expect(rolesBeforeRes.status()).toBe(200);
+    const rolesBefore = (await rolesBeforeRes.json()) as { items?: unknown[] } | unknown[];
+    const roleCountBefore = Array.isArray(rolesBefore)
+      ? rolesBefore.length
+      : (rolesBefore.items?.length ?? 0);
+
+    let threwEmptyStationIds = false;
+    let emptyStationIdsMessage = '';
+    try {
+      await loginWithPermissions({ permissions: ['equipment.view'], stationIds: [] });
+    } catch (err: unknown) {
+      threwEmptyStationIds = true;
+      emptyStationIdsMessage = err instanceof Error ? err.message : 'non-error';
+    }
+    expect(threwEmptyStationIds).toBe(true);
+    expect(emptyStationIdsMessage).toMatch(/stationIds/i);
+
+    const rolesAfterRes = await apiCall(adminSession, 'GET', '/roles');
+    expect(rolesAfterRes.status()).toBe(200);
+    const rolesAfter = (await rolesAfterRes.json()) as { items?: unknown[] } | unknown[];
+    const roleCountAfter = Array.isArray(rolesAfter)
+      ? rolesAfter.length
+      : (rolesAfter.items?.length ?? 0);
+    expect(roleCountAfter).toBe(roleCountBefore);
 
     // 1. Create a station to test stationIds option in loginWithPermissions
     const stationRes = await apiCall(adminSession, 'POST', '/stations', {

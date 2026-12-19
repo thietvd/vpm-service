@@ -808,6 +808,15 @@ export const test = base.extend<RealTestFixtures, RealWorkerFixtures>({
           );
         }
 
+        const stationIdsProvided = options.stationIds !== undefined;
+        const stationIds = stationIdsProvided ? [...options.stationIds!] : [];
+        const allStations = options.allStations ?? !stationIdsProvided;
+        if (!allStations && stationIds.length === 0) {
+          throw new Error(
+            'loginWithPermissions: stationIds cannot be empty when allStations is false',
+          );
+        }
+
         const suffix = randomBytes(4).toString('hex');
         const roleCode = `E2E_ROLE_${suffix.toUpperCase()}`;
         const uniquePermissions = [...new Set(options.permissions)];
@@ -823,15 +832,6 @@ export const test = base.extend<RealTestFixtures, RealWorkerFixtures>({
         expect(roleRes.status(), 'loginWithPermissions POST /roles failed').toBe(201);
         const createdRole = (await roleRes.json()) as RoleDto;
         expect(createdRole.code).toBe(roleCode);
-
-        const stationIdsProvided = options.stationIds !== undefined;
-        const stationIds = stationIdsProvided ? [...options.stationIds!] : [];
-        const allStations = options.allStations ?? !stationIdsProvided;
-        if (!allStations && stationIds.length === 0) {
-          throw new Error(
-            'loginWithPermissions: stationIds cannot be empty when allStations is false',
-          );
-        }
 
         const userRes = await apiCall(adminSession, 'POST', '/users', {
           data: {

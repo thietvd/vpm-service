@@ -50,6 +50,16 @@ function makeMe(overrides: Partial<MeDto> = {}): MeDto {
   };
 }
 
+const SAMPLE_ROUTES: readonly ManagementRoute[] = [
+  {
+    path: '/nguoi-dung',
+    component: () => <div data-testid="users-screen">Users Screen</div>,
+    titleKey: 'nav:users',
+    access: { anyOfPermissions: ['user.manage', 'role.manage'] },
+    nav: { order: 40, labelKey: 'nav:users', icon: IconUsers },
+  },
+];
+
 function renderApp(initialEntry: string, opts?: { managementRoutes?: readonly ManagementRoute[] }) {
   const router = createMemoryRouter(buildAppRoutes(opts), { initialEntries: [initialEntry] });
   const view = render(
@@ -60,6 +70,28 @@ function renderApp(initialEntry: string, opts?: { managementRoutes?: readonly Ma
     </MantineProvider>,
   );
   return { router, ...view };
+}
+
+/**
+ * Safely summarizes BroadcastChannel payloads so expect() assertions NEVER receive raw
+ * event objects (which could print CSRF tokens or DTOs on failure) (L2-7).
+ */
+function summarizeBroadcastEvents(events: readonly unknown[], secrets: readonly string[]) {
+  let leakedSecret = false;
+  const summaries = events.map((ev) => {
+    const raw = JSON.stringify(ev) ?? '';
+    if (secrets.some((s) => s.length > 0 && raw.includes(s))) {
+      leakedSecret = true;
+    }
+    if (typeof ev === 'object' && ev !== null && !Array.isArray(ev)) {
+      const rec = ev as Record<string, unknown>;
+      const keys = Object.keys(rec).sort();
+      const eventType = typeof rec['type'] === 'string' ? rec['type'] : 'non-string';
+      return { keys, type: eventType };
+    }
+    return { keys: [] as string[], type: typeof ev };
+  });
+  return { count: events.length, summaries, leakedSecret };
 }
 
 describe('AccountPage & PasswordForm (AUTH-02)', () => {
@@ -183,47 +215,35 @@ describe('AccountPage & PasswordForm (AUTH-02)', () => {
         cacheDump.includes(tempPwd) || cacheDump.includes(nextPwd) || cacheDump.includes(csrfVal);
       expect(hasSecretInCache).toBe(false);
 
-      // Click Retry -> GET /me succeeds -> unlocks full profile page and emits clean BroadcastChannel event (B-3)
+      // BroadcastChannel event emitted cleanly without token/DTO (L2-7 safe assertion)
+      await waitFor(() => {
+        expect(broadcastEvents.length).toBeGreaterThan(0);
+      });
+      const summary = summarizeBroadcastEvents(broadcastEvents, [csrfVal, nextPwd, 'user.test']);
+      expect(summary.leakedSecret).toBe(false);
+      expect(summary.summaries).toContainEqual({ keys: ['type'], type: 'refresh' });
+
+      // Click Retry -> GET /me succeeds -> unlocks full profile page without re-posting
       const meCallsBeforeRetry = meCalls;
       fireEvent.click(retryBtn);
       await screen.findByLabelText('Họ và tên');
       expect(passwordPosts).toBe(4);
       expect(meCalls).toBe(meCallsBeforeRetry + 1);
-
-      await waitFor(() => {
-        expect(broadcastEvents.length).toBeGreaterThan(0);
-      });
-      expect(broadcastEvents).toContainEqual({ type: 'refresh' });
-      const rawEvents = JSON.stringify(broadcastEvents);
-      const eventLeakedSecret =
-        rawEvents.includes(csrfVal) ||
-        rawEvents.includes(nextPwd) ||
-        rawEvents.includes('user.test');
-      expect(eventLeakedSecret).toBe(false);
     } finally {
       observer.close();
     }
   });
 
-  it('edits profile via PUT /me without sending extra fields or caching csrf_token in MutationCache (B-2), locks LanguagePicker while saving (A-11), invalidates org/audit caches (A-5), and preserves edits on CSRF error', async () => {
+  it('edits profile via PUT /me without sending extra fields and preserves unsaved edits on CSRF_INVALID', async () => {
     let putCount = 0;
     let lastPutKeys: string[] = [];
     let lastPutFullName: unknown;
     let lastPutEmail: unknown;
     let lastPutPhone: unknown;
     let lastPutLocale: unknown;
-    const secondPutGate = Promise.withResolvers<void>();
-    const secondPutStarted = Promise.withResolvers<void>();
-    const csrfVal = 'csrf-profile-no-cache';
-
-    const broadcastEvents: unknown[] = [];
-    const observer = new BroadcastChannel('vpm-session');
-    observer.addEventListener('message', (e) => {
-      broadcastEvents.push(e.data);
-    });
 
     server.use(
-      mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe({ csrf_token: csrfVal }))),
+      mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
       mswHttp.put('*/api/v1/me', async ({ request }) => {
         putCount += 1;
         const body = (await request.json()) as Record<string, unknown>;
@@ -235,11 +255,8 @@ describe('AccountPage & PasswordForm (AUTH-02)', () => {
         if (putCount === 1) {
           return HttpResponse.json({ code: 'CSRF_INVALID', message: 'Bad CSRF' }, { status: 403 });
         }
-        secondPutStarted.resolve();
-        await secondPutGate.promise;
         return HttpResponse.json(
           makeMe({
-            csrf_token: csrfVal,
             full_name: String(body['full_name']),
             email: (body['email'] as string | null) ?? null,
             phone: (body['phone'] as string | null) ?? null,
@@ -249,86 +266,550 @@ describe('AccountPage & PasswordForm (AUTH-02)', () => {
       }),
     );
 
+    renderApp('/tai-khoan');
+
+    const fullNameInput = await screen.findByLabelText<HTMLInputElement>('Họ và tên');
+    const emailInput = screen.getByLabelText<HTMLInputElement>('Email');
+    const phoneInput = screen.getByLabelText<HTMLInputElement>('Số điện thoại');
+
+    fireEvent.change(fullNameInput, { target: { value: 'Tên đã cập nhật' } });
+    fireEvent.change(emailInput, { target: { value: 'moi@example.com' } });
+    fireEvent.change(phoneInput, { target: { value: '' } });
+
+    // Selecting English in profile LanguagePicker must NOT switch UI language before save succeeds
+    const englishRadio = screen.getByRole<HTMLInputElement>('radio', { name: 'English' });
+    fireEvent.click(englishRadio);
+    expect(i18n.language).toBe('vi');
+
+    // 1. First save hits 403 CSRF_INVALID -> keeps unsaved values and stays vi
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu thông tin' }));
+    expect(
+      await screen.findByText('Phiên làm việc không hợp lệ. Vui lòng tải lại trang và thử lại.'),
+    ).toBeTruthy();
+    expect(fullNameInput.value).toBe('Tên đã cập nhật');
+    expect(i18n.language).toBe('vi');
+
+    // 2. Second save succeeds -> applies English locale and sends exact UpdateMeInput keys
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu thông tin' }));
+    await waitFor(() => {
+      expect(i18n.language).toBe('en');
+    });
+    expect(await screen.findByText('Account profile updated.')).toBeTruthy();
+    expect(putCount).toBe(2);
+    expect(lastPutKeys).toEqual(['email', 'full_name', 'locale', 'phone']);
+    expect(lastPutFullName).toBe('Tên đã cập nhật');
+    expect(lastPutEmail).toBe('moi@example.com');
+    expect(lastPutPhone).toBeNull();
+    expect(lastPutLocale).toBe('en');
+  });
+
+  it('locks LanguagePicker inside disabled fieldset and ignores clicks while PUT /me is in-flight (A-11 / L2-11)', async () => {
+    const putGate = Promise.withResolvers<void>();
+    const putStarted = Promise.withResolvers<void>();
+
+    server.use(
+      mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
+      mswHttp.put('*/api/v1/me', async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        putStarted.resolve();
+        await putGate.promise;
+        return HttpResponse.json(
+          makeMe({
+            full_name: String(body['full_name']),
+            locale: body['locale'] === 'en' ? 'en' : 'vi',
+          }),
+        );
+      }),
+    );
+
+    renderApp('/tai-khoan');
+    await screen.findByLabelText('Họ và tên');
+
+    const viRadio = screen.getByRole<HTMLInputElement>('radio', { name: 'Tiếng Việt' });
+    const enRadio = screen.getByRole<HTMLInputElement>('radio', { name: 'English' });
+    fireEvent.click(enRadio);
+    expect(enRadio.checked).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu thông tin' }));
+    await putStarted.promise;
+
+    expect(viRadio.matches(':disabled')).toBe(true);
+    expect(enRadio.matches(':disabled')).toBe(true);
+    fireEvent.click(viRadio);
+    expect(enRadio.checked).toBe(true);
+
+    putGate.resolve();
+    expect(await screen.findByText('Account profile updated.')).toBeTruthy();
+  });
+
+  it('does not store csrf_token in MutationCache after saving profile via PUT /me (B-2 / L2-11)', async () => {
+    const csrfVal = 'csrf-profile-no-cache-b2';
+    server.use(
+      mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe({ csrf_token: csrfVal }))),
+      mswHttp.put('*/api/v1/me', async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json(
+          makeMe({ csrf_token: csrfVal, full_name: String(body['full_name']) }),
+        );
+      }),
+    );
+
+    renderApp('/tai-khoan');
+    const fullNameInput = await screen.findByLabelText<HTMLInputElement>('Họ và tên');
+    fireEvent.change(fullNameInput, { target: { value: 'Tên mới B2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu thông tin' }));
+    expect(await screen.findByText('Đã cập nhật thông tin tài khoản.')).toBeTruthy();
+
+    const mutationCacheDump = JSON.stringify(
+      queryClient
+        .getMutationCache()
+        .getAll()
+        .map((m) => ({ v: m.state.variables, d: m.state.data })),
+    );
+    const hasCsrfInMutationCache = mutationCacheDump.includes(csrfVal);
+    expect(hasCsrfInMutationCache).toBe(false);
+  });
+
+  it('broadcasts only { type: "refresh" } without DTO or token after saving profile (A-4 / L2-7 / L2-11)', async () => {
+    const csrfVal = 'csrf-broadcast-a4';
+    const broadcastEvents: unknown[] = [];
+    const observer = new BroadcastChannel('vpm-session');
+    observer.addEventListener('message', (e) => {
+      broadcastEvents.push(e.data);
+    });
+
+    server.use(
+      mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe({ csrf_token: csrfVal }))),
+      mswHttp.put('*/api/v1/me', async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json(
+          makeMe({ csrf_token: csrfVal, full_name: String(body['full_name']) }),
+        );
+      }),
+    );
+
     try {
       renderApp('/tai-khoan');
-
       const fullNameInput = await screen.findByLabelText<HTMLInputElement>('Họ và tên');
-      const emailInput = screen.getByLabelText<HTMLInputElement>('Email');
-      const phoneInput = screen.getByLabelText<HTMLInputElement>('Số điện thoại');
+      fireEvent.change(fullNameInput, { target: { value: 'Tên mới A4' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Lưu thông tin' }));
+      expect(await screen.findByText('Đã cập nhật thông tin tài khoản.')).toBeTruthy();
 
-      // Seed org + audit caches to verify invalidation after save (A-5)
-      queryClient.setQueryData(['org', 'listUsers', 42, null], { items: [] });
-      queryClient.setQueryData(['org', 'getUser', 42, 42], { id: 42 });
-      queryClient.setQueryData(['audit', 'listAudit', 42, null], { items: [] });
+      await waitFor(() => {
+        expect(broadcastEvents.length).toBe(1);
+      });
+      const summary = summarizeBroadcastEvents(broadcastEvents, [
+        csrfVal,
+        'Tên mới A4',
+        'user.test',
+      ]);
+      expect(summary.leakedSecret).toBe(false);
+      expect(summary.summaries).toEqual([{ keys: ['type'], type: 'refresh' }]);
+    } finally {
+      observer.close();
+    }
+  });
+
+  it('invalidates org and audit caches after saving profile (A-5 / L2-11)', async () => {
+    server.use(
+      mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
+      mswHttp.put('*/api/v1/me', async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json(makeMe({ full_name: String(body['full_name']) }));
+      }),
+    );
+
+    renderApp('/tai-khoan');
+    const fullNameInput = await screen.findByLabelText<HTMLInputElement>('Họ và tên');
+
+    queryClient.setQueryData(['org', 'listUsers', 42, null], { items: [] });
+    queryClient.setQueryData(['org', 'getUser', 42, 42], { id: 42 });
+    queryClient.setQueryData(['audit', 'listAudit', 42, null], { items: [] });
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    fireEvent.change(fullNameInput, { target: { value: 'Tên mới A5' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu thông tin' }));
+    expect(await screen.findByText('Đã cập nhật thông tin tài khoản.')).toBeTruthy();
+
+    const invalidatedKeys = invalidateSpy.mock.calls.map((args) => args[0]?.queryKey);
+    expect(invalidatedKeys).toContainEqual(['org', 'listUsers']);
+    expect(invalidatedKeys).toContainEqual(['org', 'getUser']);
+    expect(invalidatedKeys).toContainEqual(['org', 'listCandidates']);
+    expect(invalidatedKeys).toContainEqual(['audit']);
+  });
+
+  it('ignores PUT /me returning while GET /me scope change (same id, changed permissions) is awaiting cancelQueries (L2-1)', async () => {
+    let meCalls = 0;
+    const putGate = Promise.withResolvers<void>();
+    const putStarted = Promise.withResolvers<void>();
+    const cancelGate = Promise.withResolvers<void>();
+    const cancelStarted = Promise.withResolvers<void>();
+
+    const originalCancel = queryClient.cancelQueries.bind(queryClient);
+    vi.spyOn(queryClient, 'cancelQueries').mockImplementation(async (...args) => {
+      cancelStarted.resolve();
+      await cancelGate.promise;
+      return originalCancel(...args);
+    });
+
+    server.use(
+      mswHttp.get('*/api/v1/me', () => {
+        meCalls += 1;
+        if (meCalls === 1) {
+          return HttpResponse.json(
+            makeMe({
+              id: 42,
+              full_name: 'Initial Name',
+              permissions: ['user.manage', 'customer.view'],
+              csrf_token: 'csrf-same-id-1',
+            }),
+          );
+        }
+        // Scope change for SAME user id (permissions narrowed, same csrf_token)
+        return HttpResponse.json(
+          makeMe({
+            id: 42,
+            full_name: 'Server Narrowed Scope',
+            permissions: ['customer.view'],
+            csrf_token: 'csrf-same-id-1',
+          }),
+        );
+      }),
+      mswHttp.put('*/api/v1/me', async () => {
+        putStarted.resolve();
+        await putGate.promise;
+        return HttpResponse.json(
+          makeMe({
+            id: 42,
+            full_name: 'Stale Put Overwrite',
+            permissions: ['user.manage', 'customer.view'],
+            csrf_token: 'csrf-same-id-1',
+          }),
+        );
+      }),
+      mswHttp.get('*/api/v1/customers', () =>
+        HttpResponse.json({ code: 'FORBIDDEN', message: 'Scope changed' }, { status: 403 }),
+      ),
+    );
+
+    renderApp('/tai-khoan', { managementRoutes: SAMPLE_ROUTES });
+    const fullNameInput = await screen.findByLabelText<HTMLInputElement>('Họ và tên');
+    // Users link is initially visible because user has user.manage
+    expect(screen.getByRole('link', { name: 'Người dùng' })).toBeTruthy();
+
+    // 1. Start PUT /me (holds on putGate)
+    fireEvent.change(fullNameInput, { target: { value: 'Stale Put Overwrite' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu thông tin' }));
+    await putStarted.promise;
+
+    // 2. Trigger 403 FORBIDDEN -> GET /me sees changed permissions for same id -> pauses in cancelQueries
+    await expect(http.request('GET', '/customers')).rejects.toMatchObject({
+      status: 403,
+      code: 'FORBIDDEN',
+    });
+    await cancelStarted.promise;
+
+    // 3. Stale PUT /me resolves WHILE cancelQueries is still awaiting -> MUST be rejected by provider
+    putGate.resolve();
+    await new Promise((r) => setTimeout(r, 25));
+
+    // 4. Release cancelQueries -> narrowed scope from GET /me MUST win
+    cancelGate.resolve();
+    await waitFor(() => {
+      expect(screen.getByTestId('header-user-name').textContent).toBe('Server Narrowed Scope');
+    });
+    expect(screen.queryByRole('link', { name: 'Người dùng' })).toBeNull();
+  });
+
+  it('completes password change cleanly (clears inputs, refreshes GET /me, clears submitting) even if a profile PUT /me finishes first (L2-2)', async () => {
+    let meCalls = 0;
+    const pwdGate = Promise.withResolvers<void>();
+    const pwdStarted = Promise.withResolvers<void>();
+
+    server.use(
+      mswHttp.get('*/api/v1/me', () => {
+        meCalls += 1;
+        return HttpResponse.json(
+          makeMe({
+            full_name: meCalls === 1 ? 'Tên ban đầu' : 'Tên đã lưu trước',
+            must_change_password: false,
+          }),
+        );
+      }),
+      mswHttp.put('*/api/v1/me', async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json(makeMe({ full_name: String(body['full_name']) }));
+      }),
+      mswHttp.post('*/api/v1/auth/password', async () => {
+        pwdStarted.resolve();
+        await pwdGate.promise;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    renderApp('/tai-khoan');
+    const fullNameInput = await screen.findByLabelText<HTMLInputElement>('Họ và tên');
+    const curPwdInput = screen.getByLabelText<HTMLInputElement>('Mật khẩu hiện tại');
+    const newPwdInput = screen.getByLabelText<HTMLInputElement>('Mật khẩu mới');
+    const confirmPwdInput = screen.getByLabelText<HTMLInputElement>('Xác nhận mật khẩu mới');
+
+    // 1. Submit password change (holds on pwdGate)
+    fireEvent.change(curPwdInput, { target: { value: 'OldPass!123' } });
+    fireEvent.change(newPwdInput, { target: { value: 'NewPass!456' } });
+    fireEvent.change(confirmPwdInput, { target: { value: 'NewPass!456' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Cập nhật mật khẩu' }));
+    await pwdStarted.promise;
+
+    // 2. Save profile while POST /auth/password is still pending -> completes BEFORE POST returns
+    fireEvent.change(fullNameInput, { target: { value: 'Tên đã lưu trước' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu thông tin' }));
+    expect(await screen.findByText('Đã cập nhật thông tin tài khoản.')).toBeTruthy();
+
+    // 3. POST /auth/password now returns 204 -> MUST clear inputs, run GET /me, show success, and stop submitting
+    const meCallsBeforePwdDone = meCalls;
+    pwdGate.resolve();
+
+    expect(await screen.findByText('Đã đổi mật khẩu thành công.')).toBeTruthy();
+    expect(curPwdInput.value).toBe('');
+    expect(newPwdInput.value).toBe('');
+    expect(confirmPwdInput.value).toBe('');
+    expect(meCalls).toBe(meCallsBeforePwdDone + 1);
+    const pwdSubmitBtn = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Cập nhật mật khẩu',
+    });
+    expect(pwdSubmitBtn.disabled).toBe(false);
+  });
+
+  it('still updates session, broadcasts refresh, and invalidates caches when user leaves AccountPage while PUT /me is in-flight (L2-5)', async () => {
+    const putGate = Promise.withResolvers<void>();
+    const putStarted = Promise.withResolvers<void>();
+    const csrfVal = 'csrf-leave-page-l25';
+
+    const broadcastEvents: unknown[] = [];
+    const observer = new BroadcastChannel('vpm-session');
+    observer.addEventListener('message', (e) => {
+      broadcastEvents.push(e.data);
+    });
+
+    server.use(
+      mswHttp.get('*/api/v1/me', () =>
+        HttpResponse.json(makeMe({ full_name: 'Before Leave', locale: 'vi', csrf_token: csrfVal })),
+      ),
+      mswHttp.put('*/api/v1/me', async () => {
+        putStarted.resolve();
+        await putGate.promise;
+        return HttpResponse.json(
+          makeMe({ full_name: 'Saved After Leaving', locale: 'en', csrf_token: csrfVal }),
+        );
+      }),
+    );
+
+    try {
+      const { router } = renderApp('/tai-khoan', { managementRoutes: SAMPLE_ROUTES });
+      const fullNameInput = await screen.findByLabelText<HTMLInputElement>('Họ và tên');
       const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
 
-      fireEvent.change(fullNameInput, { target: { value: 'Tên đã cập nhật' } });
-      fireEvent.change(emailInput, { target: { value: 'moi@example.com' } });
-      fireEvent.change(phoneInput, { target: { value: '' } });
-
-      // Selecting English in profile LanguagePicker must NOT switch UI language before save succeeds
-      const englishRadio = screen.getByRole<HTMLInputElement>('radio', { name: 'English' });
-      fireEvent.click(englishRadio);
-      expect(i18n.language).toBe('vi');
-
-      // 1. First save hits 403 CSRF_INVALID -> shows reload error, keeps unsaved input values, stays vi
+      fireEvent.change(fullNameInput, { target: { value: 'Saved After Leaving' } });
       fireEvent.click(screen.getByRole('button', { name: 'Lưu thông tin' }));
-      expect(
-        await screen.findByText('Phiên làm việc không hợp lệ. Vui lòng tải lại trang và thử lại.'),
-      ).toBeTruthy();
-      expect(fullNameInput.value).toBe('Tên đã cập nhật');
-      expect(i18n.language).toBe('vi');
+      await putStarted.promise;
 
-      // 2. Second save in-flight: LanguagePicker MUST be disabled inside disabled fieldset and ignore clicks (A-11)
-      fireEvent.click(screen.getByRole('button', { name: 'Lưu thông tin' }));
-      await secondPutStarted.promise;
-      const viRadio = screen.getByRole<HTMLInputElement>('radio', { name: 'Tiếng Việt' });
-      const enRadio = screen.getByRole<HTMLInputElement>('radio', { name: 'English' });
-      expect(viRadio.matches(':disabled')).toBe(true);
-      expect(enRadio.matches(':disabled')).toBe(true);
-      // Attempting to switch back to vi during save must be ignored
-      fireEvent.click(viRadio);
-      expect(enRadio.checked).toBe(true);
+      // Navigate away (unmounts AccountPage) in the SAME session while PUT /me is pending
+      fireEvent.click(screen.getByRole('link', { name: 'Người dùng' }));
+      await screen.findByTestId('users-screen');
+      expect(router.state.location.pathname).toBe('/nguoi-dung');
 
-      secondPutGate.resolve();
+      // PUT /me finishes -> provider MUST still apply DTO, switch locale, broadcast refresh, and invalidate caches
+      putGate.resolve();
       await waitFor(() => {
-        expect(i18n.language).toBe('en');
+        expect(screen.getByTestId('header-user-name').textContent).toBe('Saved After Leaving');
       });
-      expect(await screen.findByText('Account profile updated.')).toBeTruthy();
+      expect(i18n.language).toBe('en');
 
-      expect(putCount).toBe(2);
-      expect(lastPutKeys).toEqual(['email', 'full_name', 'locale', 'phone']);
-      expect(lastPutFullName).toBe('Tên đã cập nhật');
-      expect(lastPutEmail).toBe('moi@example.com');
-      expect(lastPutPhone).toBeNull();
-      expect(lastPutLocale).toBe('en');
-
-      // B-2: MutationCache must NOT contain csrf_token after profile save
-      const mutationCacheDump = JSON.stringify(
-        queryClient
-          .getMutationCache()
-          .getAll()
-          .map((m) => ({ v: m.state.variables, d: m.state.data })),
-      );
-      const hasCsrfInMutationCache = mutationCacheDump.includes(csrfVal);
-      expect(hasCsrfInMutationCache).toBe(false);
-
-      // A-4: Profile save broadcasts { type: 'refresh' }, NOT { type: 'switch' }
       await waitFor(() => {
-        expect(broadcastEvents).toEqual([{ type: 'refresh' }]);
+        expect(broadcastEvents.length).toBe(1);
       });
+      const summary = summarizeBroadcastEvents(broadcastEvents, [csrfVal, 'Saved After Leaving']);
+      expect(summary.leakedSecret).toBe(false);
+      expect(summary.summaries).toEqual([{ keys: ['type'], type: 'refresh' }]);
 
-      // A-5: Related org & audit cache prefixes were invalidated
       const invalidatedKeys = invalidateSpy.mock.calls.map((args) => args[0]?.queryKey);
       expect(invalidatedKeys).toContainEqual(['org', 'listUsers']);
       expect(invalidatedKeys).toContainEqual(['org', 'getUser']);
+      expect(invalidatedKeys).toContainEqual(['org', 'listCandidates']);
       expect(invalidatedKeys).toContainEqual(['audit']);
     } finally {
       observer.close();
     }
   });
 
-  it('ignores late PUT /me response after sign-out or scope change without restoring stale session or CSRF (A-1 / B-1)', async () => {
+  it('broadcasts refresh and invalidates caches immediately after password 204, and keeps password form locally locked when GET /me fails without re-posting (L2-5)', async () => {
+    let meCalls = 0;
+    let passwordPosts = 0;
+    let failNextMe = true;
+    const csrfVal = 'csrf-pwd-l25';
+
+    const broadcastEvents: unknown[] = [];
+    const observer = new BroadcastChannel('vpm-session');
+    observer.addEventListener('message', (e) => {
+      broadcastEvents.push(e.data);
+    });
+
+    server.use(
+      mswHttp.get('*/api/v1/me', () => {
+        meCalls += 1;
+        if (meCalls > 1 && failNextMe) {
+          failNextMe = false;
+          return HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'Down' }, { status: 500 });
+        }
+        return HttpResponse.json(makeMe({ must_change_password: false, csrf_token: csrfVal }));
+      }),
+      mswHttp.post('*/api/v1/auth/password', () => {
+        passwordPosts += 1;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    try {
+      renderApp('/tai-khoan');
+      const curPwdInput = await screen.findByLabelText<HTMLInputElement>('Mật khẩu hiện tại');
+      const newPwdInput = screen.getByLabelText<HTMLInputElement>('Mật khẩu mới');
+      const confirmPwdInput = screen.getByLabelText<HTMLInputElement>('Xác nhận mật khẩu mới');
+      const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+      fireEvent.change(curPwdInput, { target: { value: 'OldPass!123' } });
+      fireEvent.change(newPwdInput, { target: { value: 'NewPass!456' } });
+      fireEvent.change(confirmPwdInput, { target: { value: 'NewPass!456' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Cập nhật mật khẩu' }));
+
+      // GET /me returns 500 -> Retry button shown
+      const retryBtn = await screen.findByRole('button', { name: 'Thử lại' });
+
+      // BEFORE Retry: refresh broadcast and cache invalidation MUST already have happened after 204
+      await waitFor(() => {
+        expect(broadcastEvents.length).toBe(1);
+      });
+      const summary = summarizeBroadcastEvents(broadcastEvents, [
+        csrfVal,
+        'OldPass!123',
+        'NewPass!456',
+      ]);
+      expect(summary.leakedSecret).toBe(false);
+      expect(summary.summaries).toEqual([{ keys: ['type'], type: 'refresh' }]);
+
+      const invalidatedKeys = invalidateSpy.mock.calls.map((args) => args[0]?.queryKey);
+      expect(invalidatedKeys).toContainEqual(['org', 'listUsers']);
+      expect(invalidatedKeys).toContainEqual(['org', 'getUser']);
+      expect(invalidatedKeys).toContainEqual(['org', 'listCandidates']);
+      expect(invalidatedKeys).toContainEqual(['audit']);
+
+      // Password inputs cleared AND locally locked (disabled) until GET /me succeeds; submit cannot re-POST
+      expect(curPwdInput.value).toBe('');
+      expect(newPwdInput.value).toBe('');
+      expect(confirmPwdInput.value).toBe('');
+      expect(curPwdInput.disabled).toBe(true);
+      expect(newPwdInput.disabled).toBe(true);
+      expect(confirmPwdInput.disabled).toBe(true);
+      const submitBtn = screen.getByRole<HTMLButtonElement>('button', {
+        name: 'Cập nhật mật khẩu',
+      });
+      expect(submitBtn.disabled).toBe(true);
+      fireEvent.submit(submitBtn.closest('form')!);
+      expect(passwordPosts).toBe(1);
+
+      // Clicking Retry runs GET /me only (never re-POSTs) and unlocks form
+      fireEvent.click(retryBtn);
+      expect(await screen.findByText('Đã đổi mật khẩu thành công.')).toBeTruthy();
+      expect(passwordPosts).toBe(1);
+      expect(curPwdInput.disabled).toBe(false);
+      expect(submitBtn.disabled).toBe(false);
+    } finally {
+      observer.close();
+    }
+  });
+
+  it('still broadcasts refresh, invalidates caches, and keeps local lock when password 204 GET /me is superseded by another tab refresh that fails with 500 (L2-5)', async () => {
+    let meCalls = 0;
+    let passwordPosts = 0;
+    const firstPostGetGate = Promise.withResolvers<void>();
+    const firstPostGetStarted = Promise.withResolvers<void>();
+    const csrfVal = 'csrf-pwd-superseded-l25';
+
+    const broadcastEvents: unknown[] = [];
+    const observer = new BroadcastChannel('vpm-session');
+    observer.addEventListener('message', (e) => {
+      broadcastEvents.push(e.data);
+    });
+
+    server.use(
+      mswHttp.get('*/api/v1/me', async () => {
+        meCalls += 1;
+        if (meCalls === 1) {
+          return HttpResponse.json(makeMe({ must_change_password: false, csrf_token: csrfVal }));
+        }
+        if (meCalls === 2) {
+          // GET started right after 204 -> superseded while paused
+          firstPostGetStarted.resolve();
+          await firstPostGetGate.promise;
+          return HttpResponse.json(makeMe({ must_change_password: false, csrf_token: csrfVal }));
+        }
+        if (meCalls === 3) {
+          // Superseding GET from another tab's refresh fails with 500
+          return HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'Boom' }, { status: 500 });
+        }
+        // Retry succeeds
+        return HttpResponse.json(makeMe({ must_change_password: false, csrf_token: csrfVal }));
+      }),
+      mswHttp.post('*/api/v1/auth/password', () => {
+        passwordPosts += 1;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    const otherTab = new BroadcastChannel('vpm-session');
+    try {
+      renderApp('/tai-khoan');
+      const curPwdInput = await screen.findByLabelText<HTMLInputElement>('Mật khẩu hiện tại');
+      const newPwdInput = screen.getByLabelText<HTMLInputElement>('Mật khẩu mới');
+      const confirmPwdInput = screen.getByLabelText<HTMLInputElement>('Xác nhận mật khẩu mới');
+      const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+      fireEvent.change(curPwdInput, { target: { value: 'OldPass!123' } });
+      fireEvent.change(newPwdInput, { target: { value: 'NewPass!456' } });
+      fireEvent.change(confirmPwdInput, { target: { value: 'NewPass!456' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Cập nhật mật khẩu' }));
+
+      await firstPostGetStarted.promise;
+
+      // Another tab triggers refresh broadcast -> supersedes GET #2 with GET #3 (500)
+      act(() => {
+        otherTab.postMessage({ type: 'refresh' });
+      });
+      await waitFor(() => expect(meCalls).toBe(3));
+      firstPostGetGate.resolve();
+
+      const retryBtn = await screen.findByRole('button', { name: 'Thử lại' });
+      expect(curPwdInput.disabled).toBe(true);
+      expect(passwordPosts).toBe(1);
+
+      const summary = summarizeBroadcastEvents(broadcastEvents, [csrfVal, 'OldPass!123']);
+      expect(summary.leakedSecret).toBe(false);
+      expect(summary.summaries).toContainEqual({ keys: ['type'], type: 'refresh' });
+
+      const invalidatedKeys = invalidateSpy.mock.calls.map((args) => args[0]?.queryKey);
+      expect(invalidatedKeys).toContainEqual(['org', 'listUsers']);
+      expect(invalidatedKeys).toContainEqual(['audit']);
+
+      // Retry succeeds without re-posting
+      fireEvent.click(retryBtn);
+      expect(await screen.findByText('Đã đổi mật khẩu thành công.')).toBeTruthy();
+      expect(passwordPosts).toBe(1);
+    } finally {
+      otherTab.close();
+      observer.close();
+    }
+  });
+
+  it('ignores late PUT /me response after sign-out without restoring stale session or CSRF (A-1 / B-1)', async () => {
     const putGate = Promise.withResolvers<void>();
     const putStarted = Promise.withResolvers<void>();
     const staleCsrf = 'csrf-stale-before-logout';
@@ -397,6 +878,7 @@ describe('AccountPage & PasswordForm (AUTH-02)', () => {
     const invalidatedKeys = invalidateSpy.mock.calls.map((args) => args[0]?.queryKey);
     expect(invalidatedKeys).toContainEqual(['org', 'listUsers']);
     expect(invalidatedKeys).toContainEqual(['org', 'getUser']);
+    expect(invalidatedKeys).toContainEqual(['org', 'listCandidates']);
     expect(invalidatedKeys).toContainEqual(['audit']);
   });
 
@@ -415,17 +897,7 @@ describe('AccountPage & PasswordForm (AUTH-02)', () => {
 });
 
 describe('LoginPage (AUTH-01 Task 5)', () => {
-  const SAMPLE_ROUTES: readonly ManagementRoute[] = [
-    {
-      path: '/nguoi-dung',
-      component: () => <div data-testid="users-screen">Users Screen</div>,
-      titleKey: 'nav:users',
-      access: { anyOfPermissions: ['user.manage', 'role.manage'] },
-      nav: { order: 40, labelKey: 'nav:users', icon: IconUsers },
-    },
-  ];
-
-  it('shows admin-contact hint, binds 422 validation errors to inputs (T-1) while keeping auth errors general, and enforces must_change_password over a valid registered next=/nguoi-dung (A-9)', async () => {
+  it('shows admin-contact hint, binds 422 VALIDATION_FAILED errors to inputs (T-1) while keeping auth errors general, and navigates directly to /tai-khoan without ever visiting /nguoi-dung when must_change_password=true (A-9 / L2-8)', async () => {
     let loginAttempts = 0;
     const tempPwd = 'LoginTemp!999';
 
@@ -530,12 +1002,22 @@ describe('LoginPage (AUTH-01 Task 5)', () => {
     expect(usernameInput.getAttribute('aria-invalid')).not.toBe('true');
     expect(passwordInput.closest('[data-error="true"]')).toBeNull();
 
-    // 5. Login with must_change_password=true -> goes to /tai-khoan even though next=/nguoi-dung is registered & permitted (A-9)
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe('/tai-khoan');
+    // 5. Login with must_change_password=true -> record full navigation history (L2-8)
+    // MUST navigate straight to /tai-khoan and NEVER even transiently visit /nguoi-dung
+    const visitedPaths: string[] = [router.state.location.pathname];
+    const unsubNav = router.subscribe((state) => {
+      visitedPaths.push(state.location.pathname);
     });
-    expect(screen.queryByTestId('users-screen')).toBeNull();
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe('/tai-khoan');
+      });
+      expect(visitedPaths).not.toContain('/nguoi-dung');
+      expect(screen.queryByTestId('users-screen')).toBeNull();
+    } finally {
+      unsubNav();
+    }
 
     // Password must NOT be in QueryCache or MutationCache
     const cacheDump = JSON.stringify([
@@ -550,6 +1032,39 @@ describe('LoginPage (AUTH-01 Task 5)', () => {
     ]);
     const leaked = cacheDump.includes(tempPwd);
     expect(leaked).toBe(false);
+  });
+
+  it('does not attach field errors on 400 API error even when details.field is present (L2-9)', async () => {
+    server.use(
+      mswHttp.get('*/api/v1/me', () =>
+        HttpResponse.json({ code: 'UNAUTHENTICATED', message: 'Anon' }, { status: 401 }),
+      ),
+      mswHttp.post('*/api/v1/auth/login', () =>
+        HttpResponse.json(
+          {
+            code: 'BAD_REQUEST',
+            message: 'Malformed request',
+            details: {
+              field: 'username',
+              issues: [{ path: ['username'] }, { path: ['password'] }],
+            },
+          },
+          { status: 400 },
+        ),
+      ),
+    );
+
+    renderApp('/dang-nhap', { managementRoutes: SAMPLE_ROUTES });
+
+    const usernameInput = await screen.findByLabelText<HTMLInputElement>('Tên đăng nhập');
+    const passwordInput = screen.getByLabelText<HTMLInputElement>('Mật khẩu');
+    fireEvent.change(usernameInput, { target: { value: 'user.test' } });
+    fireEvent.change(passwordInput, { target: { value: 'AnyPass!123' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Đăng nhập' }));
+
+    await screen.findByRole('alert');
+    expect(usernameInput.getAttribute('aria-invalid')).not.toBe('true');
+    expect(passwordInput.closest('[data-error="true"]')).toBeNull();
   });
 
   it('follows valid registered next=/nguoi-dung when must_change_password is false (counterfactual for A-9)', async () => {
