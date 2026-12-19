@@ -18,26 +18,46 @@ Dành cho mọi người soát, người hay agent (reviewer Claude, Codex, agy,
 8. **Dữ liệu thật trong kho:** tên người, số điện thoại, email thật, số liệu nội bộ.
 
 ## 3. Cách báo lỗi
-Mở đầu báo cáo bằng dòng đếm: `Phải sửa: N · Nên sửa: M · Có từ trước: K`, rồi kết luận **ĐẠT** (N = 0) hoặc **CẦN SỬA**.
+Mở đầu báo cáo bằng dòng đếm `Phải sửa: N · Nên sửa: M · Có từ trước: K`, rồi kết luận **ĐẠT** (N = 0) hoặc **CẦN SỬA**.
 
-Mỗi lỗi ghi đủ: nhãn, `tệp:dòng`, căn cứ (mục đặc tả, quyết định D, task kế hoạch), tình huống hỏng cụ thể (đầu vào nào → kết quả sai gì), đề xuất sửa.
+Chốt ngưỡng từ lượt 1. Xét những gì PR gây ra hoặc làm nặng thêm.
 
 | Nhãn | Khi nào | Chặn gộp? |
 |---|---|---|
-| **Phải sửa** | Lỗi do PR này gây ra hoặc làm nặng thêm | Có |
-| **Nên sửa** | Cải thiện không bắt buộc. Tối đa 5 mục | Không |
-| **Có từ trước** | Lỗi có sẵn trước PR này | Không; trưởng nhóm ghi lại thành issue riêng |
+| **Phải sửa** | Sai hành vi theo đặc tả, quyết định đã chốt hoặc hợp đồng task. Vi phạm bảo mật, quyền, phạm vi hoặc lộ dữ liệu, kể cả qua lỗi, log, kiểm thử. Thiếu ca bắt buộc trong bảng tiêu chí đạt của kế hoạch hoặc bỏ riêng phần sửa mà ca đối chứng vẫn xanh. | Có |
+| **Nên sửa** | Mở rộng tổ hợp kiểm thử, tăng độ bền hoặc đề xuất cách làm khác khi chưa chứng minh được vi phạm tiêu chí bắt buộc. Tối đa 5 mục. | Không |
+| **Có từ trước** | Lỗi có sẵn trên `dev` mà PR không làm nặng thêm. Trưởng nhóm ghi issue riêng. | Không |
 
-- Không chắc thì ghi thành **câu hỏi**, không ghi thành lỗi.
-- Không báo lỗi định dạng (Prettier, ESLint đã lo) hay sở thích cá nhân.
-- Lỗi cùng một loại xuất hiện nhiều chỗ: báo **một lần cho cả loại**, liệt kê các chỗ.
+- **Assertion hoặc log có thể in bí mật hoặc dữ liệu cá nhân khi kiểm thử đỏ luôn là Phải sửa ở mọi lượt** (mục 2.3–2.4). Không chép dữ liệu đó vào báo cáo.
+- Mỗi lỗi ghi nhãn, `tệp:dòng`, căn cứ (mục đặc tả, quyết định D, task, dòng tiêu chí), đầu vào → kết quả sai, đề xuất sửa và điều kiện đóng.
+- Báo một lần cho cả loại. Ngay lượt 1 liệt kê **mọi vị trí** cùng loại trong các tệp của PR. Với mỗi loại có mẫu cú pháp, kèm một lệnh `rg` kiểm chứng, tìm được lỗi trước khi sửa và ra 0 dòng khi sửa hết.
+- Không chắc thì ghi thành **câu hỏi**. Không báo lỗi định dạng (Prettier, ESLint đã lo) hay sở thích cá nhân.
 
 ## 4. Lượt soát
-- Tối đa **3 lượt** (lượt đầu + 2 lượt sau khi sửa).
-- Từ lượt 2: chỉ kiểm các lỗi đã báo đã sửa đúng chưa và phần diff mới; không soát lại toàn bộ; không nhắc lại lỗi đã báo.
-- Lượt 3 vẫn còn lỗi Phải sửa: dừng; trưởng nhóm xem lại cách làm hoặc đặc tả.
+- Tối đa **3 lượt**. Lượt 1 soát toàn diff so với `dev`, ưu tiên mục 2 và từng dòng trong bảng tiêu chí đạt.
+- Lượt 2–3 chỉ kiểm mục chưa đóng và diff mới từ lượt trước. Mục chưa sửa đúng giữ nguyên nhãn. Không nâng **Nên sửa** lên **Phải sửa**, kể cả khi đã giao làm thêm.
+- Chỉ mở **Phải sửa** mới khi phần sửa gây lỗi mới đạt ngưỡng mục 3, hoặc sót lỗi nguy hiểm thuộc mục 2 từ lượt 1. Trường hợp sót ghi `[Sót từ L1 – mục 2.x]` (thay x bằng số tương ứng) và lý do bỏ sót.
+- Hết lượt 3 còn **Phải sửa** thì dừng, báo chủ dự án và hỏi trước khi xử lý tiếp. Không tự hạ nhãn.
 
 ## 5. Soát bảo mật
 - PR đụng đăng nhập, phiên, quyền, phạm vi, dữ liệu nhạy cảm, tệp tải lên, mã hóa hay log có thêm một lượt soát bảo mật, chạy song song với lượt soát code. Trưởng nhóm gộp hai danh sách lỗi, bỏ trùng và bỏ lỗi sai trước khi giao sửa.
 - Công cụ soát bảo mật nạp tệp này làm luật dự án (ví dụ `--context REVIEW.md`).
 - CI tự quét khóa bí mật (gitleaks) và thư viện có lỗ hổng (osv-scanner); người soát không cần làm lại phần này.
+
+## 7. Mẫu lời giao soát
+
+**Lượt 1**
+
+> Soát PR `#<số>` tại `<SHA>`, chỉ đọc. Đọc `AGENTS.md`, `REVIEW.md`, issue, mục đặc tả và task liên quan theo mục 1. Soát toàn diff so với `dev`. Kiểm mục 2 trước, rồi đối chiếu từng ca, khẳng định bắt buộc và bằng chứng đối chứng trong bảng tiêu chí đạt với mã và kiểm thử.
+>
+> Chốt nhãn theo mục 3. Assertion/log có thể in bí mật hoặc dữ liệu cá nhân khi đỏ luôn là Phải sửa. Ghi dòng đếm, kết luận, rồi từng lỗi theo mục 3. Đánh số, gộp cùng loại, liệt kê đủ `tệp:dòng` và kèm lệnh `rg` cho từng mẫu cú pháp.
+
+**Lượt 2–3**
+
+> Đọc `AGENTS.md`, `REVIEW.md`, báo cáo và danh sách sửa lượt trước. Chỉ kiểm mục chưa đóng theo căn cứ và bảng tiêu chí đã chốt, cùng diff từ `<SHA trước>` đến `<SHA mới>`. Giữ ngưỡng mục 3, không nâng Nên sửa. Chỉ mở Phải sửa mới theo hai trường hợp ở mục 4, ghi nhãn và lý do nếu sót.
+>
+> Ghi dòng đếm và kết luận như lượt 1, tiếp theo là bảng dưới đây rồi các lỗi mới theo mục 3. Hết lượt 3 còn Phải sửa thì dừng, báo chủ dự án.
+
+| Mục lượt trước | Đã sửa / chưa | Bằng chứng (`tệp:dòng`, ca kiểm hoặc kết quả `rg`) |
+|---|---|---|
+| `<số, nhãn>` | `<kết quả>` | `<căn cứ>` |

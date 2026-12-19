@@ -44,11 +44,11 @@ Giữ các đường dẫn đã có. Trang con dùng id nguyên dương 32-bit t
 | AUTH-01 | `/dang-nhap` | Công khai | `nav:login` | – | 5 |
 | AUTH-02 | `/tai-khoan` | Đã đăng nhập. Khi buộc đổi mật khẩu chỉ mở phần đổi mật khẩu và đăng xuất | `nav:account` | 120 | 5 |
 | AD-01 | `/nguoi-dung` | `user.manage` hoặc `role.manage`, tách hai thẻ | `nav:users` | 40 | 8 |
-| AD-02 | `/tram` | `station.manage` | `nav:stations` | 50 | 7 |
+| AD-02 | `/tram` | `station.manage` | `nav:stations` | 50 | 7A |
 | AD-03 | `/danh-muc` | `catalog.manage` | `nav:catalog` | 70 | 9 |
 | AD-04 | `/cau-hinh` | `settings.manage` | `nav:settings` | 80 | 9 |
 | AD-05 | `/nhat-ky` | `audit.view` | `nav:audit` | 110 | 6 |
-| AD-06 | `/nhom-ktv` | `team.manage` theo mục 8. `team.view` riêng chỉ cho phép đọc API nhóm theo phạm vi | `nav:teams` | 60 | 7 |
+| AD-06 | `/nhom-ktv` | `team.manage` theo mục 8. `team.view` riêng chỉ cho phép đọc API nhóm theo phạm vi | `nav:teams` | 60 | 7B |
 | CU-01 | `/khach-hang` | `customer.view`, COORD chỉ xem | `nav:customers` | 10 | 10 |
 | CU-02 | `/khach-hang/:id` | `customer.view`, COORD chỉ thêm, sửa liên hệ và không xem cấu hình | `nav:customerDetail` | – | 10 |
 | EQ-01 | `/thiet-bi` | `equipment.view` | `nav:equipment` | 20 | 12 |
@@ -65,7 +65,7 @@ Trưởng nhóm chép kết luận liên quan vào từng issue. Giữ số câu
 |---|---|---|
 | Q1 | **✔ Đã chốt 18/12/2026:** Migration 0013 thu hồi một lần mọi phiên cũ đang mở, gán `client_type = 'WEB'` cho mọi dòng cũ rồi áp `NOT NULL` và `CHECK`. Người dùng phải đăng nhập lại vì không thể nhận diện phiên APP cũ. | 1 |
 | Q3 | **✔ Đã chốt 18/12/2026:** Theo mục 8 tại `a8dc084`, COORD mở CU-01 chỉ xem bằng `customer.view`. Tại CU-02 chỉ được thêm, sửa liên hệ bằng `contact.manage`, không xem cấu hình khách hàng. | 5, 10, 15 |
-| Q4 | **✔ Đã chốt 18/12/2026:** Giữ quyền API, không thêm endpoint tra cứu. Chỉ tải tham chiếu khi đủ quyền theo `me.permissions`. Khi thiếu, khóa ô chọn, giữ giá trị hiện có và dùng tệp ngôn ngữ để nêu rõ quyền cần cấp thêm. | 7, 8, 10–13, 15 |
+| Q4 | **✔ Đã chốt 18/12/2026:** Giữ quyền API, không thêm endpoint tra cứu. Chỉ tải tham chiếu khi đủ quyền theo `me.permissions`. Khi thiếu, khóa ô chọn, giữ giá trị hiện có và dùng tệp ngôn ngữ để nêu rõ quyền cần cấp thêm. | 7A, 7B, 8, 10–13, 15 |
 | Q5 | **✔ Đã chốt 18/12/2026:** Giao diện chỉ lưu mã liệt kê và cờ boolean trong danh sách trắng của Task 6 vào `filters_json`. Loại tìm tự do, mọi ID và khoảng ngày. | 6–14 (các danh sách), 15 |
 | #53 mục 6 | **✔ Đã chốt 18/12/2026:** Trong `GET /audit`, chỉ che `username` dạng email khi thiếu `user.manage`, cùng điều kiện quyền như `email` và `phone`. Xét riêng từng giá trị cũ và mới. | 1, 6, 15 |
 
@@ -296,6 +296,26 @@ Giữ các hàm list sẵn có. Với `customers`, `sla`, `equipment` thì mở 
 
 **Tham chiếu theo Q4** Kiểm `me.permissions` trước khi bật truy vấn, kể cả tìm kiếm, phân trang và tải trước. `GET /roles` cần `role.manage`, `/teams` cần `team.view` hoặc `team.manage`, `/teams/candidates` cần `team.manage`, `/customers`, chi nhánh và liên hệ cần `customer.view`, `/sla/levels` cần `sla.manage`. Giữ ngoại lệ hiện có của API cho `GET /catalog/:group` (đã đăng nhập) và `GET /stations` (người nội bộ trong phạm vi trạm). Khi thiếu quyền, kiểm không phát GET, ô chọn bị khóa, thông báo vi/en nêu đúng quyền cần cấp và lưu trường khác không làm mất giá trị đang có. Không tự gán null, mảng rỗng hoặc giá trị thay thế.
 
+**Bảng tiêu chí đạt** Viết kiểm thử trước theo từng dòng `Ca bắt buộc | Khẳng định bắt buộc | Tầng kiểm/helper | Đối chứng phải đỏ`. Ghi rõ đầu vào, kết quả quan sát được và phần sửa cần bỏ riêng để ca đỏ. Dán dòng `FAIL` thật khi chạy Vitest một tệp theo `AGENTS.md` mục 6. Ghi `[Hồi quy]` cho hành vi đã có, `[Bố cục]` cho kiểm kích thước, ảnh. Không sửa máy chủ để tạo ca đỏ cho web.
+
+**Bảng trạng thái bất đồng bộ** Với mỗi thao tác ghi hoặc đọc có đua, ghi `Thao tác và điều kiện bắt đầu | Tình huống | Hành động bắt buộc`. Kiểm cả phản hồi muộn, đổi phạm vi (`scopeSeq`), rời màn, ghi đồng thời và lỗi sau ghi. Các dòng chung dưới đây áp dụng cho cả hai bảng 7A, 7B.
+
+| Thao tác và điều kiện bắt đầu | Tình huống | Hành động bắt buộc |
+|---|---|---|
+| Đọc đúng quyền, phạm vi và khóa K7 | Đổi bản ghi, sửa bản nháp hoặc rời màn khi GET đang chờ | Hủy qua `signal` hoặc bỏ kết quả cũ. Không điền đè dữ liệu đang nhập, kể cả khi tải nền cùng khóa. |
+| Đọc, ghi trong phiên hợp lệ | Đổi phạm vi, kể cả cùng người | Bỏ kết quả và lỗi cũ ngay khi đổi thế hệ. Không ghi cache, báo lỗi, điều hướng hay phát bước ghi tiếp theo sang phiên mới. |
+| Ghi khi đủ dữ liệu | Bấm lặp hoặc gọi lại trong lúc ghi | Khóa ngay thao tác đang ghi, chỉ gửi một lần. Mở khóa khi kết thúc, kể cả khi lỗi. |
+| Ghi đã gửi, cùng phạm vi | Rời màn rồi ghi thành công | Vẫn làm mới dữ liệu và phiên theo task. Không cập nhật giao diện đã đóng. |
+| Ghi thành công | Đọc lại lỗi | Phân biệt “đã lưu” với “chưa tải lại được”, cho thử lại bước đọc. Không tự gửi lại lệnh ghi. |
+
+**Mẫu ghi bất đồng bộ** Đối chiếu mã trên `dev` tại `fe03567`.
+
+- Chụp `scopeSeq` và thế hệ lúc phát lệnh. So thế hệ của callback với `getScopeGeneration()` trước khi gửi và sau mỗi lần chờ. Đọc `queryClient.getQueryState` theo đúng khóa ngay trước khi ghi dựa trên dữ liệu đã tải. Không dựa vào trạng thái lần render cũ. Task 6 dùng `sourcesReady` và `PreferencesNotReadyError` để chặn khi nguồn chưa sẵn sàng (`queries/preferences.ts:218–227,278–304`).
+- Nếu cập nhật cache bằng DTO, `await queryClient.cancelQueries` cho GET cạnh tranh, kiểm lại thế hệ rồi mới `setQueryData` (`queries/preferences.ts:326–339`). Giữ bản nháp từ thao tác đầu tiên như `pages/audit/AuditLogPage.tsx:163–180,319–329`.
+- Đặt `invalidateQueries` theo K7 và `refreshSession` khi task yêu cầu ở tầng hàm gọi hoặc provider, độc lập với việc màn còn mở. Xem `session/SessionProvider.tsx:194–205,275–288,482–488,545–547` về đổi thế hệ, gộp yêu cầu và xử lý sau ghi. Thứ tự làm mới theo từng task.
+
+**Helper bắt buộc từ #121 việc 2** Dùng `test/helpers/deferred.ts` (`createDeferred<T>()`) trong Vitest để điều khiển thứ tự phản hồi, không chờ theo số mili giây. Trong `e2e/helpers.ts` dùng `expectSafe(condition, fixedMessage)` cho dữ liệu nhạy cảm, `expectExactIdSet` cho mảng (kiểm thiếu, thừa, trùng), `collectAllApiPages` và `expectUiIdsMatchApi` cho danh sách phân trang. Trạm, nhóm và ứng viên trả mảng theo K8. Dùng `expectNoOverflowInPageAndDialogs`, `expectInViewport` và `expectAllTouchTargets(container)` trên trang và từng hộp thoại, ngăn kéo ở bốn khổ theo Ràng buộc chung.
+
 ### Task 6 – AD-05 và bộ cột, bộ lọc từng danh sách
 
 **Phức tạp.** FR-M1-05, 08, #53, #81, việc 34. Sau 5. Áp dụng Q5.
@@ -351,33 +371,84 @@ type ListPreferenceState = {
 
 **Kiểm tra xong** Chạy riêng `pnpm --filter @vpm/web e2e:real audit.spec.ts`, sau đó chạy B. **Ảnh** Hai trang nhật ký có che dữ liệu, lỗi khoảng ngày và chọn cột ở 1440×900 và 390×844.
 
-### Task 7 – AD-02 cây trạm và AD-06 nhóm KTV
+### Task 7A – AD-02 cây trạm
 
-**Phức tạp.** FR-M1-04, 11, D37, D38. Sau 6.
+**Phức tạp.** FR-M1-04, D37, Q4. Sau 6. Một PR trọn luồng `/tram`, quyền `station.manage`.
 
-**Tệp được sửa** Bộ `teams` và `client/endpoints/stations.ts`, `queries/stations.ts`, `pages/stations/*.tsx` gồm cả kiểm thử. Dùng chung `routes/management/teams.tsx` cho AD-02, AD-06, cùng tệp chữ và kiểm thử API, Playwright của bộ `teams`. Dùng lại `listStations`, `listCandidates` và hook `queries/org.ts` không sửa.
+**Tệp được sửa** `client/endpoints/stations.ts`, `queries/stations.ts`, `pages/stations/*.tsx` gồm cả `*.test.tsx`. Tạo phần AD-02 trong các tệp dùng chung với 7B của bộ `teams` gồm `routes/management/teams.tsx`, `i18n/{vi,en}/teams.json`, `packages/api-client/test/teams.test.ts`, `e2e/real/teams.spec.ts` và `e2e/real/teams.fixture.ts` nếu cần. Thêm export vào `client/index.ts`. Dùng lại `listStations`, `useListStations`, không sửa `queries/org.ts`.
 
-**Kiểm thử viết trước**
+**Tiền kiểm khả thi** M1 `stations.controller.ts:22–48`, `stations.service.ts:60–98,112–129,171–225` và `packages/shared/src/schemas/stations.ts:19–37`. GET dành cho người nội bộ theo phạm vi. Ghi cần phiên WEB và `station.manage`. PUT nhận đủ trường, bắt buộc có `parent_id`, chỉ kiểm lại phạm vi cha khi đổi cha. Dựng quản lý hẹp bằng `loginWithPermissions` với vai trò tự tạo. Gọi thẳng API cho lựa chọn bị giao diện chặn, mô phỏng lỗi và thứ tự phản hồi bằng Vitest.
 
-- Gán trạm cha, thấy con và cháu, không thấy trạm khác. Tạo con, sửa tên, loại, tỉnh, thành phố, trạng thái. Chọn chính mình hoặc hậu duệ làm cha → API 422 `STATION_CYCLE`. Quản lý hẹp sửa tên trạm đầu phạm vi không làm mất cha ngoài phạm vi. Tạo gốc thiếu phạm vi tất cả trạm → 403.
-- COORD được chọn trưởng nhóm mới tại trạm con, lưu và đọc lại đúng `lead_user_id`, thành viên giữ nguyên. Một trưởng phụ trách hai nhóm. Đổi sang trạm khác thì xóa ứng viên cũ. Gọi thẳng PUT nhóm ngoài trạm hoặc GET ứng viên ngoài trạm → 404. Chỉ có `team.view` không thấy điều khiển quản lý, ghi trực tiếp → 403.
-- Trưởng thiếu vai trò → `TEAM_LEAD_NOT_ELIGIBLE`, thiếu phạm vi → `TEAM_LEAD_OUT_OF_SCOPE`. Thành viên ngoài trạm → `TEAM_MEMBER_OUT_OF_SCOPE`. Đã thuộc nhóm hoạt động khác → 409. Gỡ thành viên, đọc lại. Kiểm chữ dịch cả hai ngôn ngữ.
+**Bảng tiêu chí đạt** Viết trước. E2E dùng API thật và helper chung ở trên.
+
+| Ca bắt buộc | Khẳng định bắt buộc | Tầng kiểm/helper | Đối chứng phải đỏ |
+|---|---|---|---|
+| ADMIN dựng cây bốn cấp và nhánh khác, chỉ gán trạm cấp hai cho quản lý | Mở cây thấy đúng ba cấp cha → con → cháu. Tập ID trên màn và GET đều bằng tập đã dựng, không lộ nhánh ngoài. | Vitest dựng cây, e2e `expectExactIdSet` | Bỏ nút có cha ngoài danh sách hoặc bỏ cấp cháu. |
+| Tạo con, sửa và tải lại | POST đúng cha. PUT đổi tên, loại `OPT` ↔ `BRANCH`, tỉnh, thành phố, trạng thái. GET và màn sau tải lại đúng từng trường, kể cả `false` và `null`. | Vitest client, e2e `expectSafe` | Bỏ `active: false` hoặc gửi sai loại, tỉnh, thành phố. |
+| Chỉ sửa tên trạm đầu phạm vi | PUT giữ `parent_id` gốc dù ô chọn thiếu cha. Đọc lại đúng tên và quan hệ cha. | Vitest kiểm body, e2e `expectSafe` | Thay cha ngoài danh sách bằng `null`. |
+| Tự làm cha hoặc chọn hậu duệ | Cả hai PUT trả 422 `STATION_CYCLE`, cây không đổi. Màn dịch lỗi vi/en, không hiện lỗi thô. | API thật `[Hồi quy]`, Vitest mô phỏng 422 | Bỏ dịch mã lỗi. |
+| Thiếu quyền hoặc thiếu phạm vi tất cả trạm | Thiếu `station.manage` không có menu, không mở được route, ghi trả 403. Quản lý hẹp tạo gốc trả 403. | Vitest route, e2e và `apiCall` `[Hồi quy]` | Bỏ chặn route. |
+| POST/PUT và GET nền theo bảng trạng thái | Bấm lặp chỉ ghi một lần. Chưa tải lại khi phiên chưa về. Kiểm đủ tiền tố K7, giữ bản nháp, bỏ kết quả cũ. | Vitest `createDeferred` | Bỏ chờ phiên, bỏ kiểm thế hệ hoặc chỉ làm mới khi màn còn mở. |
+| `[Bố cục]` Cây mở ba cấp, hộp sửa | Không tràn, ô cuối và nút lưu không bị che. Đo cả nút mở nhánh và điều khiển trong hộp theo quy ước chung. | E2E, helper bố cục chung | Vùng bấm mở nhánh dưới 48×48px trên điện thoại. |
+
+**Làm** Dựng cây theo `parent_id` từ `GET /stations` → `StationDto[]`. Đặt hàm ghi và hook ghi trong hai tệp `stations.ts`. Gọi `POST /stations`, `PUT /stations/:id` theo `CreateStationInput`, `UpdateStationInput`.
+
+**Bảng trạng thái bất đồng bộ** Áp dụng cả các dòng chung.
+
+| Thao tác và điều kiện bắt đầu | Tình huống | Hành động bắt buộc |
+|---|---|---|
+| Sửa từ trạm đã tải, tạo con từ cha trong phạm vi | GET nền về muộn hoặc đổi nút đang sửa | Giữ bản nháp đúng nút. Không dùng cha của nút trước, không suy cha từ danh sách đang lọc. |
+| POST/PUT hợp lệ, kể cả khi vừa rời màn | Ghi thành công | `await refreshSession()` trước khi tải lại. Nếu phiên còn hợp lệ và cùng thế hệ, làm mới `['org', 'listStations']`, `['org', 'listCandidates']`, `['org', 'listUsers']`, `['org', 'getUser']`, `teams`, `equipment`, `sla` và `audit` theo K7. |
+| Đang chờ phiên sau ghi | Đổi phạm vi, trả `null` hoặc lỗi | Đổi phạm vi thì để Task 5 xóa cache và dựng lại màn. Không tải bằng phạm vi cũ. Nếu lỗi đọc phiên khi vẫn cùng phạm vi, cho thử lại từ bước đọc phiên. |
+
+**Bẫy** #53 mục 1, 12 về đổi cha và quan hệ nhóm còn mở. Không tự sửa quy tắc máy chủ.
+
+**Kiểm tra xong** Chạy riêng `pnpm --filter @vpm/web e2e:real teams.spec.ts`, sau đó chạy B và `pnpm check:test-safety`. **Ảnh** Cây ba cấp và sửa trạm đầu phạm vi ở 1440×900 và 390×844, đủ vi/en theo quy ước chung.
+
+### Task 7B – AD-06 nhóm KTV
+
+**Phức tạp.** FR-M1-11, D37, D38, Q4. Sau 7A. Một PR trọn luồng `/nhom-ktv`, quyền `team.manage`.
+
+**Tệp được sửa** Bộ `teams` theo quy ước tệp Task 6–14. Thêm `client/endpoints/teams.ts`, `queries/teams.ts`, `pages/teams/*.tsx` gồm cả `*.test.tsx`. Mở rộng các tệp chung ghi ở 7A và `client/index.ts`, giữ nguyên route và ca kiểm AD-02. Dùng lại `listStations`, `listCandidates` và hook trong `queries/org.ts`, không sửa tệp này.
+
+**Tiền kiểm khả thi** M1 `teams.controller.ts:26–66`, `teams.service.ts:98–116,119–193,199–219,383–389,460–480,518–554` và `packages/shared/src/schemas/teams.ts:12–64`. Đổi trạm trên **form tạo** hoặc bộ lọc. PUT không nhận `station_id`. GET danh sách đã kèm `members`, không có GET thành viên riêng. POST tạo nhóm trống. Dùng API thật cho phân quyền, ghi và đọc lại. Dựng COORD, TEAM_LEAD bằng mã vai trò thật qua `POST /users` với dữ liệu tự dựng. `loginWithPermissions` tạo vai trò mới, không thay được mã `TEAM_LEAD`. Với lựa chọn bị lọc, gọi thẳng API rồi kiểm bản dịch bằng Vitest. Dùng Vitest cho đua phản hồi, dữ liệu chưa tải và lỗi giữa hai bước.
+
+**Bảng tiêu chí đạt** Viết trước. E2E dùng API thật và helper chung ở trên.
+
+| Ca bắt buộc | Khẳng định bắt buộc | Tầng kiểm/helper | Đối chứng phải đỏ |
+|---|---|---|---|
+| COORD tạo nhóm tại trạm con, thêm rồi gỡ thành viên | POST trả nhóm trống. PUT theo id vừa tạo. Tải lại sau mỗi lần, đúng trạm, tên, trạng thái, trưởng và đủ tập thành viên đã chọn, kể cả khi chủ ý gỡ hết. | Vitest client, e2e `expectExactIdSet`, `expectSafe` | Gửi thành viên trong POST hoặc bỏ một id khi PUT. |
+| COORD đổi trưởng ở trạm con sang người đang phụ trách nhóm khác. Nhóm cần sửa đã có hai thành viên | Chỉ chọn ứng viên có `TEAM_LEAD` ở trạm đó. Không gọi `/users`. GET lại cả hai nhóm đúng `lead_user_id`, giữ nguyên tập thành viên trước đổi, không trùng. | Vitest kiểm body, e2e đếm yêu cầu và `expectExactIdSet` | Dùng `team_id` để suy trưởng, làm mất thành viên hoặc gọi `/users`. |
+| Khi tạo, chọn trưởng chỉ thuộc A, cho tải lại ứng viên A rồi đổi sang B. GET A về sau B | Xóa ngay lựa chọn và ứng viên A trước khi B về. Không gửi trưởng A. Sau cả hai phản hồi chỉ còn ứng viên B. | Vitest `createDeferred`, e2e đổi trạm | Giữ lựa chọn A khi đang tải B hoặc áp kết quả A muộn. |
+| Chỉ có `team.view`, hoặc thiếu cả hai quyền đọc nhóm | Chỉ xem được nhóm phụ trách hoặc tham gia qua API với `team.view`. Không mở AD-06, không có điều khiển quản lý, không GET ứng viên. Thiếu cả hai quyền không GET nhóm kể cả khi bỏ đối số `enabled`. | Vitest hook và route, e2e đếm yêu cầu, `apiCall` và `expectExactIdSet` | Mở route cho `team.view` hoặc bỏ kiểm quyền ở hook. |
+| Gọi thẳng với phiên và CSRF hợp lệ | Người chỉ có `team.view` gọi POST/PUT nhóm hoặc GET ứng viên → 403. COORD PUT nhóm hoặc GET ứng viên ngoài phạm vi → 404. Dữ liệu nhóm không đổi. | `apiCall`, đọc lại bằng người đủ quyền | `[Hồi quy]` Sai mã hoặc thay đổi dữ liệu. |
+| Trưởng trong trạm thiếu vai trò, trưởng ngoài trạm, thành viên ngoài trạm | Lần lượt 422 `TEAM_LEAD_NOT_ELIGIBLE`, `TEAM_LEAD_OUT_OF_SCOPE`, `TEAM_MEMBER_OUT_OF_SCOPE`. Dịch vi/en, không in id từ `details`. | API thật `[Hồi quy]`, Vitest mô phỏng từng mã | Dùng lỗi thô hoặc nhầm hai lỗi trưởng nhóm. |
+| Thành viên vừa được thêm vào nhóm hoạt động khác trong phạm vi | Chọn người còn tự do, dùng phiên khác gán vào nhóm kia trước khi lưu. PUT trả 409 `CONFLICT`, hiện bản dịch, đọc lại không mất thành viên cũ. | E2E hai phiên, `expectExactIdSet`, Vitest lỗi vi/en | Báo lưu thành công hoặc hiển thị `details.user_id`. |
+| Chưa tải đủ nhóm, bấm lặp, rời màn, đổi phạm vi, lỗi sau ghi | Chưa có danh sách thì 0 PUT. Bấm lặp chỉ ghi một lần. Kiểm tập id, tiền tố làm mới, đọc lại phiên khi đổi nhóm mình và thông báo từng bước theo bảng trạng thái. | Vitest `createDeferred` | Gửi `[]` khi chưa tải, lặp POST sau lỗi PUT hoặc bỏ làm mới khi rời màn. |
+| `[Bố cục]` Nhóm trống, hộp sửa thành viên | Không tràn, thấy nút lưu và ô cuối. Đo cả hàng chọn thành viên và nút xóa lựa chọn nếu có. | E2E, helper bố cục chung | Vùng bấm chọn thành viên dưới 48×48px trên điện thoại. |
 
 **Làm**
 
-- `GET /stations` → `StationDto[]`. Đọc theo Q4. Đặt hàm ghi và hook ghi trong hai tệp `stations.ts`. Dựng cây theo `parent_id`, giữ nút có cha ngoài danh sách. `POST /stations`, `PUT /stations/:id` theo `CreateStationInput`, `UpdateStationInput`. Loại `OPT` hoặc `BRANCH`. Chỉ quản lý trạm được ghi. Sau ghi trạm, `await refreshSession()` trước khi tải lại. Làm mới `['org', 'listStations']`, `['org', 'listCandidates']`, `['org', 'listUsers']`, `['org', 'getUser']`, `teams`, `equipment`, `sla` theo K7.
-- `GET /teams?station_id=…` → `TeamDto[]` kèm `members`. `GET /teams/candidates?station_id=…` → `TeamCandidateDto[]`. Chọn trưởng trong ứng viên có `TEAM_LEAD`. Không dùng `/users` cho COORD. Khóa chọn nếu thiếu quyền hoặc ngoài phạm vi. Xuất `listTeams(http: Http, query?: Partial<ListTeamsQuery>, signal?: AbortSignal): Promise<TeamDto[]>` và `useListTeams(query?: Partial<ListTeamsQuery>, enabled?: boolean): UseQueryResult<TeamDto[], Error>` ở `queries/teams.ts` cho Task 8. Khóa `['teams', 'listTeams', userId, query ?? null]`, kiểm Q4 cả khi `enabled` mặc định true.
-- `POST /teams` gửi `station_id,name,lead_user_id,active`. `PUT /teams/:id` gửi `name,lead_user_id,active,member_ids` (đủ danh sách, tối đa 500). Thêm thành viên sau khi tạo. Hiện rõ nếu chỉ bước tạo thành công. Làm mới `teams`, `['org', 'listCandidates']`, `['org', 'listUsers']`, `['org', 'getUser']` và đọc lại phiên nếu thay đổi nhóm của mình.
+- `GET /teams?station_id=…` → `TeamDto[]` kèm `members`. Cho Task 8, xuất `listTeams(http: Http, query?: Partial<ListTeamsQuery>, signal?: AbortSignal): Promise<TeamDto[]>` ở client và `useListTeams(query?: Partial<ListTeamsQuery>, enabled?: boolean): UseQueryResult<TeamDto[], Error>` ở `queries/teams.ts`. Khóa `['teams', 'listTeams', userId, query ?? null]`. Kiểm `team.view` hoặc `team.manage` theo Q4 kể cả khi `enabled` mặc định true.
+- `GET /teams/candidates?station_id=…` → `TeamCandidateDto[]`. Truyền `enabled` theo `team.manage` và phạm vi vào `useListCandidates`. Khóa ô chọn khi thiếu quyền hoặc ngoài phạm vi. Không dùng `/users` cho COORD.
+- `POST /teams` gửi `station_id,name,lead_user_id,active`. `PUT /teams/:id` gửi `name,lead_user_id,active,member_ids` (thay toàn bộ, tối đa 500). `team_id` của thành viên khác `lead_user_id`. Không in id ngoài phạm vi từ `details`.
 
-**Bẫy** `team_id` của thành viên khác `lead_user_id`. Không gửi danh sách rỗng do chưa tải xong. Không in nguyên id ngoài phạm vi từ details. #53 mục 1, 12 về đổi cha còn mở, không tự sửa quy tắc máy chủ.
+**Bảng trạng thái bất đồng bộ** Áp dụng cả các dòng chung.
 
-**Kiểm tra xong** Chạy riêng `pnpm --filter @vpm/web e2e:real teams.spec.ts`, sau đó chạy B. **Ảnh** Cây ba cấp, nhóm trống, COORD đổi trưởng nhóm và xung đột thành viên ở 1440×900 và 390×844.
+| Thao tác và điều kiện bắt đầu | Tình huống | Hành động bắt buộc |
+|---|---|---|
+| GET ứng viên khi đã chọn trạm hợp lệ | Đổi trạm khi đang tải hoặc đã có dữ liệu cũ | Xóa ứng viên, trưởng và thành viên đã chọn của trạm cũ ngay khi đổi. Chỉ cho chọn và lưu với dữ liệu đúng trạm mới. Bỏ phản hồi cũ. |
+| PUT đổi trưởng hoặc thay thành viên | Chưa có `members` đúng nhóm, đang tải lại hoặc tải lỗi | Khóa lưu, kiểm lại ngay khi gọi, kể cả callback cũ. Không phát PUT. Khi đã tải, đổi riêng trưởng phải gửi đủ thành viên cũ. GET nền không ghi đè bản nháp. |
+| POST đã tạo, sau đó PUT thêm thành viên | PUT lỗi hoặc đổi phạm vi giữa hai bước | Nếu lỗi trong cùng phạm vi, báo đã tạo nhưng chưa thêm được, giữ id nhóm để sửa tiếp, không tạo lần nữa. Đổi phạm vi thì bỏ bước tiếp và bản nháp cũ. |
+| POST/PUT thành công, kể cả khi chỉ bước tạo thành công | Còn cùng phạm vi, kể cả khi rời màn | Làm mới `teams`, `['org', 'listCandidates']`, `['org', 'listUsers']`, `['org', 'getUser']` và `audit` theo K7. Nếu thay đổi nhóm của mình, `await refreshSession()`. Không trông chờ `scopeSeq` tăng chỉ vì đổi `team_id`. |
+
+**Kiểm tra xong** Chạy riêng `pnpm --filter @vpm/web e2e:real teams.spec.ts` cho cả hai màn, sau đó chạy B và `pnpm check:test-safety`. **Ảnh** Nhóm trống, COORD đổi trưởng nhóm và xung đột thành viên ở 1440×900 và 390×844, đủ vi/en theo quy ước chung.
 
 ### Task 8 – AD-01 người dùng, vai trò và cấp lại mật khẩu
 
-**Phức tạp.** FR-M1-02, 12, 13, D36–D38, D43, D45. Sau 7 để dùng lại danh sách nhóm. Áp dụng Q4, Q5.
+**Phức tạp.** FR-M1-02, 12, 13, D36–D38, D43, D45. Sau 7B để dùng lại danh sách nhóm. Áp dụng Q4, Q5.
 
-**Tệp được sửa** Bộ `users`. Dùng lại truy vấn người dùng, trạm, nhóm, khách hàng và chi nhánh. Chọn khách hàng qua hook Task 2, không đợi Task 10. Dùng `useListUsers`, `useListStations` từ `queries/org.ts`, `useListTeams` Task 7, `useListCustomers`, `useListBranches` Task 2.
+**Tệp được sửa** Bộ `users`. Dùng lại truy vấn người dùng, trạm, nhóm, khách hàng và chi nhánh. Chọn khách hàng qua hook Task 2, không đợi Task 10. Dùng `useListUsers`, `useListStations` từ `queries/org.ts`, `useListTeams` Task 7B, `useListCustomers`, `useListBranches` Task 2.
 
 **Kiểm thử viết trước**
 
@@ -606,7 +677,7 @@ Sau ghi làm mới `['sla']` và `['audit']`. Khi thay đổi mức, làm mới 
 
 Trưởng nhóm lập bảng **ĐẠT / CHƯA ĐẠT** cho từng dòng, kèm liên kết PR, lần chạy CI, ca kiểm và ảnh. Kết luận **ĐẠT** khi đủ mọi dòng. Còn thiếu bằng chứng hoặc quyết định chặn thì ghi **CHƯA ĐẠT**, nêu rõ task, lỗi và bước tiếp.
 
-- 15/15 task đã gộp vào `dev`, gồm một PR máy chủ (Task 1) và hai PR riêng cho EQ-01 (Task 12), EQ-02 (Task 13). Không còn lỗi **Phải sửa**.
+- 16/16 task đã gộp vào `dev`, gồm một PR máy chủ (Task 1), hai PR riêng cho AD-02 (Task 7A), AD-06 (Task 7B) và hai PR riêng cho EQ-01 (Task 12), EQ-02 (Task 13). Không còn lỗi **Phải sửa**.
 - Trên cùng commit `dev`, bốn job `check`, `web`, `api-postgres`, `quet-bao-mat` xanh. Dán kết quả lint, typecheck, build, test, 70/70 thư, design:lint, test:build, e2e demo và e2e thật. Ghi số qua/tổng từng bộ, giải thích ca chỉ chạy trên PostgreSQL. Không có lỗi chưa xử lý.
 - 15/15 màn chạy với API thật. Có bảng đối chiếu quyền, cả vi/en, ít nhất 30 ảnh cuối đợt ở hai khổ. Kiểm bốn chiều rộng theo quy ước. Kiểm Q3 cho COORD ở CU-01, CU-02, Q4 giữ tham chiếu khi thiếu quyền và Q5 chỉ lưu bộ lọc trong danh sách trắng. Luồng liên màn Task 15 và các ca từ chối đều qua.
 - Task 1 nâng cấp theo Q1 thu hồi phiên cũ một lần, giữ mốc đã thu hồi. Việc 35 qua hai chiều, nguồn ghi đúng, APP không lấy được giá và BIOS. #53 mục 6 kiểm riêng hai vế `username` dạng email, chỉ che khi thiếu `user.manage`. AD-05 đúng phạm vi việc 34. Không lộ dữ liệu khi đổi người hoặc đổi quyền. D38 và D45 qua cả UI lẫn API.
@@ -636,8 +707,9 @@ Giao agy qua Orca. Bảng ghi model đầy đủ của người làm. Người s
 | 4. E2E thật | phức tạp | `gemini-4-neon-high` | Astra + BM | Cookie, CSRF, CI và cách ly dữ liệu | – |
 | 5. AUTH và route | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Buộc đổi, nhiều tab, quyền động | 1–4 |
 | 6. AD-05, tùy chọn | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Che dữ liệu, phạm vi, bộ lọc từng người | 5 |
-| 7. AD-02, AD-06 | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Cây trạm, quyền đổi trưởng, thành viên | 6 |
-| 8. AD-01 | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Gán quyền, cấp lại mật khẩu, D45 | 7 |
+| 7A. AD-02 | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Cây trạm, phạm vi và làm mới phiên | 6 |
+| 7B. AD-06 | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Quyền đổi trưởng, thay thành viên | 7A |
+| 8. AD-01 | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Gán quyền, cấp lại mật khẩu, D45 | 7B |
 | 9. AD-03, AD-04 | vừa | `gemini-4-neon-medium` | Sol + Terra | Schema cố định, kiểm được từng giới hạn | 6 |
 | 10. CU | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Quyền đọc, ghi khác nhau và cấu hình nhạy cảm | 6 |
 | 11. SLA | phức tạp | `gemini-4-neon-high` | Astra + Terra | Phiên bản độc lập và thay lịch, lễ | 6 |
@@ -648,8 +720,8 @@ Giao agy qua Orca. Bảng ghi model đầy đủ của người làm. Người s
 
 **Thứ tự và giải xung đột**
 
-- Khởi động 1–4 độc lập. 5 chờ đủ 1–4, tiếp đến 6. Sau 6, chạy 7 → 8 song song với 9, 10, 11. Khi 9–11 đã gộp, chạy 12 → 13 → 14. Task 15 chờ cả 8 và 14. Mỗi nhánh có worktree riêng. Tránh chạy nhiều bộ e2e trên máy thiếu RAM.
-- Giữa Task 2 và 3, PR gộp sau đồng bộ khóa `samples:customers.columns.level` và `samples:customers.levels.{VIP,MEDIUM,NORMAL}` vi/en và kiểm lại bản mẫu. Tệp chung của các task song song 7–14 là `packages/api-client/src/index.ts`. Chỉ thêm export của tệp mình. PR gộp sau hợp nhất `dev` mới nhất, giữ đủ export mỗi nhóm đúng một lần, chạy lại B. Không sửa chung router, menu, `nav.json`, `errors.json` hoặc fixture ngoài phân công. Nếu cần thay giao diện chung, trưởng nhóm xếp nối tiếp trước khi giao.
+- Khởi động 1–4 độc lập. 5 chờ đủ 1–4, tiếp đến 6. Sau 6, chạy 7A → 7B → 8 song song với 9, 10, 11. Khi 9–11 đã gộp, chạy 12 → 13 → 14. Task 15 chờ cả 8 và 14. Mỗi nhánh có worktree riêng. Tránh chạy nhiều bộ e2e trên máy thiếu RAM.
+- Giữa Task 2 và 3, PR gộp sau đồng bộ khóa `samples:customers.columns.level` và `samples:customers.levels.{VIP,MEDIUM,NORMAL}` vi/en và kiểm lại bản mẫu. Tệp chung của các task song song 7A, 7B và 8–14 là `packages/api-client/src/index.ts`. Chỉ thêm export của tệp mình. PR gộp sau hợp nhất `dev` mới nhất, giữ đủ export mỗi nhóm đúng một lần, chạy lại B. Không sửa chung router, menu, `nav.json`, `errors.json` hoặc fixture ngoài phân công. Nếu cần thay giao diện chung, trưởng nhóm xếp nối tiếp trước khi giao.
 - Chủ dự án gộp Task 1 (migration và kiểm quyền), 4 (CI), 5 (điều hướng theo quyền) và mọi PR đụng mã phân quyền, migration hay tệp cần duyệt theo `AGENTS.md` mục 6. Đối chiếu cả quyền trên web và logic che dữ liệu. PR còn lại trưởng nhóm gộp khi CI xanh và soát đạt. Worker không tự gộp.
 
 **Vòng soát**
