@@ -16,7 +16,6 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { LanguagePicker } from '../components/LanguagePicker';
 import { extractFieldErrors, translateApiError } from '../i18n/api-error';
-import { invalidateSelfAccountQueries, useUpdateMe } from '../queries/auth';
 import { useSession } from '../session/useSession';
 import { tokens } from '../theme/tokens.gen';
 import { PasswordForm } from './PasswordForm';
@@ -25,10 +24,10 @@ type ProfileError = { kind: 'fullNameRequired' } | { kind: 'api'; error: unknown
 
 export function AccountPage() {
   const { t } = useTranslation(['common', 'auth', 'errors']);
-  const { me, signOut, replaceSession, scopeSeq, getSessionGeneration } = useSession();
-  const updateMeMutation = useUpdateMe();
+  const { me, signOut, updateProfile, scopeSeq, getScopeGeneration } = useSession();
 
   const [signingOut, setSigningOut] = useState(false);
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [draft, setDraft] = useState<{
     baseKey: string;
     fullName: string;
@@ -240,34 +239,36 @@ export function AccountPage() {
     };
 
     const capturedScopeSeq = scopeSeqRef.current;
-    const capturedGen = getSessionGeneration();
+    const capturedScopeGen = getScopeGeneration();
     setProfileError(null);
+    setIsSavingProfile(true);
 
     try {
-      const updated = await updateMeMutation.mutateAsync(payload);
+      const applied = await updateProfile(payload);
       if (
         !mountedRef.current ||
         scopeSeqRef.current !== capturedScopeSeq ||
-        getSessionGeneration() !== capturedGen
+        getScopeGeneration() !== capturedScopeGen
       ) {
         return;
       }
-      replaceSession(updated, {
-        expectedGeneration: capturedGen,
-        broadcast: 'refresh',
-      });
-      void invalidateSelfAccountQueries();
-      setDraft(null);
-      setProfileSaved(true);
+      if (applied) {
+        setDraft(null);
+        setProfileSaved(true);
+      }
     } catch (err: unknown) {
       if (
         !mountedRef.current ||
         scopeSeqRef.current !== capturedScopeSeq ||
-        getSessionGeneration() !== capturedGen
+        getScopeGeneration() !== capturedScopeGen
       ) {
         return;
       }
       setProfileError({ kind: 'api', error: err });
+    } finally {
+      if (mountedRef.current) {
+        setIsSavingProfile(false);
+      }
     }
   };
 
@@ -276,8 +277,6 @@ export function AccountPage() {
     profileError === null || profileError.kind === 'fullNameRequired'
       ? null
       : translateApiError(t, profileError.error);
-
-  const isSavingProfile = updateMeMutation.isPending;
 
   return (
     <Stack gap="lg">

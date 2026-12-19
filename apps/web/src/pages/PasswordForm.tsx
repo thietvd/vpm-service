@@ -1,10 +1,7 @@
 import { Alert, Button, Group, PasswordInput, Stack, Text, Title } from '@mantine/core';
-import { changePassword } from '@vpm/api-client';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { http } from '../api/http';
 import { extractFieldErrors, translateApiError } from '../i18n/api-error';
-import { invalidateSelfAccountQueries } from '../queries/auth';
 import { useSession } from '../session/useSession';
 import { tokens } from '../theme/tokens.gen';
 
@@ -21,12 +18,13 @@ type PasswordFormError =
 
 export function PasswordForm({ forced = false }: PasswordFormProps) {
   const { t } = useTranslation(['auth', 'common', 'errors']);
-  const { refreshSession, scopeSeq, getSessionGeneration } = useSession();
+  const { changeUserPassword, refreshSession, scopeSeq, getScopeGeneration } = useSession();
 
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [pendingRefresh, setPendingRefresh] = useState(false);
   const [retryingRefresh, setRetryingRefresh] = useState(false);
   const [formError, setFormError] = useState<PasswordFormError>(null);
   const [succeeded, setSucceeded] = useState(false);
@@ -45,38 +43,12 @@ export function PasswordForm({ forced = false }: PasswordFormProps) {
     };
   }, []);
 
-  const runSessionRefresh = async (
-    capturedScopeSeq: number,
-    capturedGen: number,
-  ): Promise<void> => {
-    try {
-      const updated = await refreshSession({ broadcast: true });
-      if (
-        !mountedRef.current ||
-        scopeSeqRef.current !== capturedScopeSeq ||
-        getSessionGeneration() !== capturedGen
-      ) {
-        return;
-      }
-      if (updated) {
-        void invalidateSelfAccountQueries();
-        setFormError(null);
-        setSucceeded(true);
-      }
-    } catch (err: unknown) {
-      if (
-        !mountedRef.current ||
-        scopeSeqRef.current !== capturedScopeSeq ||
-        getSessionGeneration() !== capturedGen
-      ) {
-        return;
-      }
-      setFormError({ kind: 'refresh', error: err });
-    }
-  };
-
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    // Never re-POST /auth/password while waiting for post-204 GET /me verification
+    if (submitting || retryingRefresh || pendingRefresh) {
+      return;
+    }
     setSucceeded(false);
 
     if (!currentPassword || !newPassword || !confirmPassword) {
@@ -89,62 +61,89 @@ export function PasswordForm({ forced = false }: PasswordFormProps) {
     }
 
     const capturedScopeSeq = scopeSeqRef.current;
-    const capturedGen = getSessionGeneration();
+    const capturedScopeGen = getScopeGeneration();
     setSubmitting(true);
     setFormError(null);
 
     try {
-      await changePassword(http, {
-        current_password: currentPassword,
-        new_password: newPassword,
-      });
+      const result = await changeUserPassword(
+        {
+          current_password: currentPassword,
+          new_password: newPassword,
+        },
+        {
+          onPasswordUpdated: () => {
+            if (mountedRef.current) {
+              // Clear password fields from local memory and lock form immediately after 204
+              setCurrentPassword('');
+              setNewPassword('');
+              setConfirmPassword('');
+              setPendingRefresh(true);
+            }
+          },
+        },
+      );
+
+      if (!mountedRef.current) {
+        return;
+      }
+
+      if (result.status === 'succeeded') {
+        setPendingRefresh(false);
+        setFormError(null);
+        setSucceeded(true);
+      } else if (result.status === 'refresh_failed') {
+        setPendingRefresh(true);
+        setFormError({ kind: 'refresh', error: result.error });
+      } else {
+        setPendingRefresh(false);
+      }
     } catch (err: unknown) {
       if (
         mountedRef.current &&
         scopeSeqRef.current === capturedScopeSeq &&
-        getSessionGeneration() === capturedGen
+        getScopeGeneration() === capturedScopeGen
       ) {
         setFormError({ kind: 'api', error: err });
+      }
+    } finally {
+      if (mountedRef.current) {
         setSubmitting(false);
       }
-      return;
-    }
-
-    if (
-      !mountedRef.current ||
-      scopeSeqRef.current !== capturedScopeSeq ||
-      getSessionGeneration() !== capturedGen
-    ) {
-      return;
-    }
-
-    // Clear password fields from local memory immediately after 204
-    setCurrentPassword('');
-    setNewPassword('');
-    setConfirmPassword('');
-
-    await runSessionRefresh(capturedScopeSeq, capturedGen);
-    if (
-      mountedRef.current &&
-      scopeSeqRef.current === capturedScopeSeq &&
-      getSessionGeneration() === capturedGen
-    ) {
-      setSubmitting(false);
     }
   };
 
   const handleRetryRefresh = async () => {
     const capturedScopeSeq = scopeSeqRef.current;
-    const capturedGen = getSessionGeneration();
+    const capturedScopeGen = getScopeGeneration();
     setRetryingRefresh(true);
     try {
-      await runSessionRefresh(capturedScopeSeq, capturedGen);
-    } finally {
+      const updated = await refreshSession();
       if (
-        mountedRef.current &&
-        scopeSeqRef.current === capturedScopeSeq &&
-        getSessionGeneration() === capturedGen
+        !mountedRef.current ||
+        scopeSeqRef.current !== capturedScopeSeq ||
+        getScopeGeneration() !== capturedScopeGen
       ) {
+        return;
+      }
+      if (updated) {
+        setPendingRefresh(false);
+        setFormError(null);
+        setSucceeded(true);
+      } else {
+        setFormError({ kind: 'refresh', error: null });
+      }
+    } catch (err: unknown) {
+      if (
+        !mountedRef.current ||
+        scopeSeqRef.current !== capturedScopeSeq ||
+        getScopeGeneration() !== capturedScopeGen
+      ) {
+        return;
+      }
+      setFormError({ kind: 'refresh', error: err });
+    } finally {
+      if (mountedRef.current) {
         setRetryingRefresh(false);
       }
     }
@@ -164,7 +163,7 @@ export function PasswordForm({ forced = false }: PasswordFormProps) {
           ? t('auth:password.refreshFailed')
           : translateApiError(t, formError.error);
 
-  const busy = submitting || retryingRefresh;
+  const busy = submitting || retryingRefresh || pendingRefresh;
 
   const passwordInputStyles = {
     input: {

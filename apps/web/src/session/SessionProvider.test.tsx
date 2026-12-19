@@ -1090,7 +1090,7 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
     await act(async () => {
       refreshed = await sessionRef!.refreshSession();
     });
-    expect(refreshed).not.toBeNull();
+    expect(refreshed !== null).toBe(true);
     expect(refreshed!.permissions).toEqual(['customer.view', 'user.manage']);
     await waitFor(() =>
       expect(screen.getByTestId('perms').textContent).toBe('customer.view,user.manage'),
@@ -1602,14 +1602,130 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
 
     staleGate.resolve();
     const staleResult = await stalePromise;
-    expect(staleResult).toBeNull();
+    expect(staleResult === null).toBe(true);
 
     // 3. refreshSession on 401 returns null and transitions to anonymous
     let expiredResult: MeDto | null = makeBaseMe();
     await act(async () => {
       expiredResult = await sessionRef!.refreshSession();
     });
-    expect(expiredResult).toBeNull();
+    expect(expiredResult === null).toBe(true);
     await waitFor(() => expect(screen.getByTestId('status').textContent).toBe('anonymous'));
+  });
+
+  it('keeps screen locked on retry when 403 PASSWORD_CHANGE_REQUIRED is superseded by a refresh broadcast whose GET /me fails with 500 (L2-3)', async () => {
+    let meCalls = 0;
+    const pcrGetGate = Promise.withResolvers<void>();
+    const pcrGetStarted = Promise.withResolvers<void>();
+    const refreshGetDone = Promise.withResolvers<void>();
+
+    server.use(
+      mswHttp.get('*/api/v1/me', async () => {
+        meCalls += 1;
+        if (meCalls === 1) {
+          return HttpResponse.json(makeBaseMe({ must_change_password: false }));
+        }
+        if (meCalls === 2) {
+          // PCR revalidation GET (masked)
+          pcrGetStarted.resolve();
+          await pcrGetGate.promise;
+          return HttpResponse.json(makeBaseMe({ must_change_password: true }));
+        }
+        if (meCalls === 3) {
+          // Superseding GET triggered by another tab's refresh broadcast -> fails with 500
+          refreshGetDone.resolve();
+          return HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'Boom' }, { status: 500 });
+        }
+        // Retry GET succeeds with must_change_password=false -> unlocks
+        return HttpResponse.json(makeBaseMe({ must_change_password: false }));
+      }),
+      mswHttp.get('*/api/v1/customers', () =>
+        HttpResponse.json(
+          { code: 'PASSWORD_CHANGE_REQUIRED', message: 'Must change password' },
+          { status: 403 },
+        ),
+      ),
+    );
+
+    const { unsubscribe } = renderWithRealRouter('/tai-khoan');
+    await screen.findByTestId('header-user-name');
+
+    // 1. Business call receives 403 PASSWORD_CHANGE_REQUIRED -> masks screen immediately
+    await expect(http.request('GET', '/customers')).rejects.toMatchObject({
+      status: 403,
+      code: 'PASSWORD_CHANGE_REQUIRED',
+    });
+    await pcrGetStarted.promise;
+    await waitFor(() => {
+      expect(screen.queryByTestId('header-user-name')).toBeNull();
+    });
+
+    // 2. Another tab broadcasts { type: 'refresh' } while PCR GET is in-flight, and the replacement GET returns 500
+    const otherTab = new BroadcastChannel('vpm-session');
+    try {
+      act(() => {
+        otherTab.postMessage({ type: 'refresh' });
+      });
+      await refreshGetDone.promise;
+      pcrGetGate.resolve();
+
+      // Screen MUST remain locked on Retry and NEVER reopen old business content
+      const retryBtn = await screen.findByRole('button', { name: 'Thử lại' });
+      expect(screen.queryByTestId('header-user-name')).toBeNull();
+
+      // 3. Clicking Retry runs a fresh GET /me; once verified must_change_password=false, screen unlocks
+      act(() => {
+        retryBtn.click();
+      });
+      await screen.findByTestId('header-user-name');
+    } finally {
+      otherTab.close();
+      unsubscribe();
+    }
+  });
+
+  it('transitions to expired session instead of reopening when a business 401 arrives during a logout that fails with 500 (L2-4)', async () => {
+    const logoutGate = Promise.withResolvers<void>();
+    const logoutStarted = Promise.withResolvers<void>();
+
+    server.use(
+      mswHttp.get('*/api/v1/me', () =>
+        HttpResponse.json(makeBaseMe({ must_change_password: false })),
+      ),
+      mswHttp.post('*/api/v1/auth/logout', async () => {
+        logoutStarted.resolve();
+        await logoutGate.promise;
+        return HttpResponse.json(
+          { code: 'INTERNAL_ERROR', message: 'Server down' },
+          { status: 500 },
+        );
+      }),
+      mswHttp.get('*/api/v1/customers', () =>
+        HttpResponse.json({ code: 'UNAUTHENTICATED', message: 'Expired' }, { status: 401 }),
+      ),
+    );
+
+    const { router, unsubscribe } = renderWithRealRouter('/tai-khoan');
+    await screen.findByTestId('header-user-name');
+
+    // 1. Start sign-out (pauses on POST /auth/logout)
+    act(() => {
+      screen.getAllByRole('button', { name: 'Đăng xuất' })[0]!.click();
+    });
+    await logoutStarted.promise;
+
+    // 2. Concurrent business request receives 401 while logout is pending
+    await expect(http.request('GET', '/customers')).rejects.toMatchObject({
+      status: 401,
+      code: 'UNAUTHENTICATED',
+    });
+
+    // 3. Logout fails with 500 -> MUST NOT reopen the expired session; must transition to /dang-nhap
+    logoutGate.resolve();
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe('/dang-nhap');
+    });
+    expect(screen.queryByTestId('header-user-name')).toBeNull();
+    unsubscribe();
   });
 });

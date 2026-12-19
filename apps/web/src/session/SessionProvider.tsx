@@ -1,6 +1,13 @@
 import { Alert, Button, Center, Paper, Stack, Text } from '@mantine/core';
-import { ApiRequestError, getMe, login, logout } from '@vpm/api-client';
-import type { LoginInput, MeDto, Permission, RoleCode } from '@vpm/shared';
+import { ApiRequestError, changePassword, getMe, login, logout, updateMe } from '@vpm/api-client';
+import type {
+  ChangePasswordInput,
+  LoginInput,
+  MeDto,
+  Permission,
+  RoleCode,
+  UpdateMeInput,
+} from '@vpm/shared';
 import {
   createContext,
   useCallback,
@@ -14,6 +21,7 @@ import { useTranslation } from 'react-i18next';
 import { http } from '../api/http';
 import { clearDemoActionOnSessionEnd } from '../demo-bridge';
 import i18n from '../i18n';
+import { invalidateSelfAccountQueries } from '../queries/auth';
 import { queryClient } from '../queries/query-client';
 import { tokens } from '../theme/tokens.gen';
 import { extractRoleCodes } from './landing';
@@ -36,13 +44,18 @@ const SESSION_CHANNEL_NAME = 'vpm-session';
 const VISIBILITY_REVALIDATE_MS = 60_000;
 
 export interface ReplaceSessionOptions {
-  expectedGeneration?: number;
+  expectedScopeGeneration?: number;
   broadcast?: 'switch' | 'refresh';
 }
 
 export interface RefreshSessionOptions {
   broadcast?: boolean;
 }
+
+export type PasswordChangeResult =
+  | { status: 'succeeded'; me: MeDto }
+  | { status: 'refresh_failed'; error: unknown }
+  | { status: 'stale' };
 
 export interface SessionContextValue {
   me: MeDto | null;
@@ -56,12 +69,17 @@ export interface SessionContextValue {
   logoutErrorCode: string | null;
   signInSeq: number;
   clearLogoutError: () => void;
-  getSessionGeneration: () => number;
+  getScopeGeneration: () => number;
   can: (p: Permission) => boolean;
   signIn: (input: LoginInput) => Promise<void>;
   signOut: () => Promise<void>;
   replaceSession: (me: MeDto, opts?: ReplaceSessionOptions) => void;
   refreshSession: (opts?: RefreshSessionOptions) => Promise<MeDto | null>;
+  updateProfile: (input: UpdateMeInput) => Promise<MeDto | null>;
+  changeUserPassword: (
+    input: ChangePasswordInput,
+    opts?: { onPasswordUpdated?: () => void },
+  ) => Promise<PasswordChangeResult>;
 }
 
 export const SessionContext = createContext<SessionContextValue | null>(null);
@@ -129,6 +147,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [scopeSeq, setScopeSeq] = useState(0);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [isRevalidating, setIsRevalidating] = useState(false);
+  const [passwordChangeLocked, setPasswordChangeLocked] = useState(false);
   const [logoutErrorCode, setLogoutErrorCode] = useState<string | null>(null);
   const [signInSeq, setSignInSeq] = useState(0);
   const [bootErrorCode, setBootErrorCode] = useState<string | null>(null);
@@ -137,8 +156,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const statusRef = useRef<SessionStatus>('loading');
   const meRef = useRef<MeDto | null>(null);
   const isLoggingOutRef = useRef(false);
-  const generationRef = useRef(0);
+  const pendingUnauthorizedDuringLogoutRef = useRef(false);
+  const pendingPcrDuringLogoutRef = useRef(false);
+  const scopeGenerationRef = useRef(0);
+  const profileUpdateSeqRef = useRef(0);
   const revalidateSeqRef = useRef(0);
+  const lastAppliedRevalidateSeqRef = useRef(0);
+  const passwordChangeLockRef = useRef(false);
+  const passwordChangeLockSinceSeqRef = useRef(0);
   const lastVerifiedAtRef = useRef(0);
   const channelRef = useRef<BroadcastChannel | null>(null);
   const revalidateInFlightRef = useRef<InFlightRevalidation | null>(null);
@@ -161,16 +186,17 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const applyAuthenticatedSession = useCallback(
     async (
       nextMe: MeDto,
-      gen: number,
+      expectedScopeGen: number,
       opts: {
         bumpSignInSeq?: boolean;
         broadcast?: SessionBroadcastEvent['type'];
         expectedRevalidateSeq?: number;
       } = {},
     ): Promise<MeDto | null> => {
+      let activeScopeGen = expectedScopeGen;
       const isStale = (): boolean =>
         !mountedRef.current ||
-        generationRef.current !== gen ||
+        scopeGenerationRef.current !== activeScopeGen ||
         (opts.expectedRevalidateSeq !== undefined &&
           revalidateSeqRef.current !== opts.expectedRevalidateSeq);
 
@@ -182,6 +208,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       const scopeChanged = prevMe !== null && hasScopeChanged(prevMe, nextMe);
 
       if (scopeChanged) {
+        // L2-1: Bump scopeGeneration immediately BEFORE awaiting cancelQueries()
+        // so any concurrent in-flight write from the previous scope is rejected at the provider.
+        const nextScopeGen = scopeGenerationRef.current + 1;
+        scopeGenerationRef.current = nextScopeGen;
+        activeScopeGen = nextScopeGen;
+
         setIsRevalidating(true);
         http.setCsrfToken(nextMe.csrf_token);
         clearDemoActionOnSessionEnd();
@@ -196,6 +228,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       }
 
       lastVerifiedAtRef.current = Date.now();
+      if (opts.expectedRevalidateSeq !== undefined) {
+        lastAppliedRevalidateSeqRef.current = opts.expectedRevalidateSeq;
+        if (
+          passwordChangeLockRef.current &&
+          opts.expectedRevalidateSeq > passwordChangeLockSinceSeqRef.current
+        ) {
+          passwordChangeLockRef.current = false;
+          setPasswordChangeLocked(false);
+        }
+      }
       meRef.current = nextMe;
       statusRef.current = 'authenticated';
       setMe(nextMe);
@@ -203,6 +245,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       setLogoutErrorCode(null);
       setBootErrorCode(null);
       if (opts.bumpSignInSeq) {
+        passwordChangeLockRef.current = false;
+        setPasswordChangeLocked(false);
         setSignInSeq((n) => n + 1);
       }
       setStatus('authenticated');
@@ -228,7 +272,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     ): Promise<void> => {
       const isStale = (): boolean =>
         !mountedRef.current ||
-        generationRef.current !== gen ||
+        scopeGenerationRef.current !== gen ||
         (opts.expectedRevalidateSeq !== undefined &&
           revalidateSeqRef.current !== opts.expectedRevalidateSeq);
 
@@ -257,6 +301,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       if (!opts.keepRevalidating) {
         statusRef.current = 'anonymous';
         isLoggingOutRef.current = false;
+        pendingUnauthorizedDuringLogoutRef.current = false;
+        pendingPcrDuringLogoutRef.current = false;
+        passwordChangeLockRef.current = false;
+        setPasswordChangeLocked(false);
         setEndReason(reason);
         setBootErrorCode(null);
         setLogoutErrorCode(null);
@@ -284,12 +332,19 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         broadcastOnSuccess?: SessionBroadcastEvent['type'];
       } = {},
     ): Promise<MeDto | null> => {
-      const gen = generationRef.current;
+      const gen = scopeGenerationRef.current;
+      const inheritsLock = passwordChangeLockRef.current;
+      const effectiveMaskContent = Boolean(opts.maskContent) || inheritsLock;
+      const effectiveForPasswordChange = Boolean(opts.forPasswordChange) || inheritsLock;
+
       const existing = revalidateInFlightRef.current;
       if (!opts.fresh && existing && existing.gen === gen) {
-        if (opts.maskContent && !existing.maskContent) {
+        if (effectiveMaskContent && !existing.maskContent) {
           existing.maskContent = true;
           setIsRevalidating(true);
+        }
+        if (effectiveForPasswordChange) {
+          existing.forPasswordChange = true;
         }
         if (opts.endReasonOn401 === 'logout') {
           existing.endReasonOn401 = 'logout';
@@ -303,8 +358,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       const entry: InFlightRevalidation = {
         gen,
         seq,
-        maskContent: Boolean(opts.maskContent),
-        forPasswordChange: Boolean(opts.forPasswordChange),
+        maskContent: effectiveMaskContent,
+        forPasswordChange: effectiveForPasswordChange,
         endReasonOn401: opts.endReasonOn401 ?? null,
         promise: Promise.resolve(null),
       };
@@ -317,7 +372,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         .then((user) => {
           if (
             !mountedRef.current ||
-            generationRef.current !== gen ||
+            scopeGenerationRef.current !== gen ||
             revalidateSeqRef.current !== seq
           ) {
             return null;
@@ -330,21 +385,27 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         .catch(async (err: unknown) => {
           if (
             !mountedRef.current ||
-            generationRef.current !== gen ||
+            scopeGenerationRef.current !== gen ||
             revalidateSeqRef.current !== seq
           ) {
             return null;
           }
           if (err instanceof ApiRequestError && err.status === 401) {
-            await endSession(entry.endReasonOn401, gen, { expectedRevalidateSeq: seq });
+            const endGen = scopeGenerationRef.current + 1;
+            scopeGenerationRef.current = endGen;
+            await endSession(entry.endReasonOn401, endGen, { expectedRevalidateSeq: seq });
             return null;
+          }
+          if (
+            statusRef.current === 'loading' ||
+            entry.maskContent ||
+            passwordChangeLockRef.current
+          ) {
+            const code = err instanceof ApiRequestError ? err.code : 'UNKNOWN';
+            setBootErrorCode(code);
           }
           if (opts.rethrowError) {
             throw err;
-          }
-          if (statusRef.current === 'loading' || entry.maskContent) {
-            const code = err instanceof ApiRequestError ? err.code : 'UNKNOWN';
-            setBootErrorCode(code);
           }
           return null;
         })
@@ -354,8 +415,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           }
           if (
             mountedRef.current &&
-            generationRef.current === gen &&
-            revalidateSeqRef.current === seq
+            revalidateSeqRef.current === seq &&
+            !passwordChangeLockRef.current
           ) {
             setIsRevalidating(false);
           }
@@ -375,11 +436,17 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   // Unauthorized (401) listener — single redirect handled by ProtectedShell
   useEffect(() => {
     return http.onUnauthorized(() => {
-      if (statusRef.current !== 'authenticated' || isLoggingOutRef.current) {
+      if (statusRef.current !== 'authenticated') {
         return;
       }
-      const gen = generationRef.current + 1;
-      generationRef.current = gen;
+      if (isLoggingOutRef.current) {
+        // L2-4: Record concurrent business 401 during logout so a failed logout still expires session
+        pendingUnauthorizedDuringLogoutRef.current = true;
+        return;
+      }
+      const gen = scopeGenerationRef.current + 1;
+      scopeGenerationRef.current = gen;
+      revalidateSeqRef.current += 1;
       revalidateInFlightRef.current = null;
       statusRef.current = 'anonymous';
       void endSession('expired', gen).catch(() => {
@@ -391,14 +458,29 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   // Forbidden (403 FORBIDDEN / PASSWORD_CHANGE_REQUIRED) listener
   useEffect(() => {
     return http.onForbidden((error) => {
-      if (statusRef.current !== 'authenticated' || isLoggingOutRef.current) {
+      if (statusRef.current !== 'authenticated') {
+        return;
+      }
+      if (isLoggingOutRef.current) {
+        if (error.code === 'PASSWORD_CHANGE_REQUIRED') {
+          pendingPcrDuringLogoutRef.current = true;
+        }
         return;
       }
       if (error.code === 'PASSWORD_CHANGE_REQUIRED') {
         const existing = revalidateInFlightRef.current;
-        if (existing && existing.gen === generationRef.current && existing.forPasswordChange) {
+        if (
+          passwordChangeLockRef.current &&
+          existing &&
+          existing.gen === scopeGenerationRef.current &&
+          existing.forPasswordChange &&
+          existing.seq > passwordChangeLockSinceSeqRef.current
+        ) {
           return;
         }
+        passwordChangeLockRef.current = true;
+        setPasswordChangeLocked(true);
+        passwordChangeLockSinceSeqRef.current = revalidateSeqRef.current;
         void revalidate({
           maskContent: true,
           fresh: true,
@@ -443,16 +525,19 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      const gen = generationRef.current + 1;
-      generationRef.current = gen;
+      const gen = scopeGenerationRef.current + 1;
+      scopeGenerationRef.current = gen;
+      revalidateSeqRef.current += 1;
       revalidateInFlightRef.current = null;
+      passwordChangeLockRef.current = false;
+      setPasswordChangeLocked(false);
       setLogoutErrorCode(null);
 
       void endSession(eventType === 'logout' ? 'logout' : 'expired', gen, {
         keepRevalidating: true,
       })
         .then(() => {
-          if (!mountedRef.current || generationRef.current !== gen) {
+          if (!mountedRef.current || scopeGenerationRef.current !== gen) {
             return;
           }
           return revalidate({
@@ -502,8 +587,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const signIn = useCallback(
     async (input: LoginInput): Promise<void> => {
       const res = await login(http, input);
-      const gen = generationRef.current + 1;
-      generationRef.current = gen;
+      const gen = scopeGenerationRef.current + 1;
+      scopeGenerationRef.current = gen;
+      revalidateSeqRef.current += 1;
       revalidateInFlightRef.current = null;
       await applyAuthenticatedSession(res.user, gen, {
         bumpSignInSeq: true,
@@ -514,9 +600,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   );
 
   const signOut = useCallback(async (): Promise<void> => {
-    generationRef.current += 1;
-    revalidateInFlightRef.current = null;
+    pendingUnauthorizedDuringLogoutRef.current = false;
+    pendingPcrDuringLogoutRef.current = false;
     isLoggingOutRef.current = true;
+    revalidateSeqRef.current += 1;
+    revalidateInFlightRef.current = null;
     setIsRevalidating(false);
     setIsLoggingOut(true);
     setLogoutErrorCode(null);
@@ -524,39 +612,80 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       await logout(http);
     } catch (err: unknown) {
       if (!(err instanceof ApiRequestError && err.status === 401)) {
+        const saw401 = pendingUnauthorizedDuringLogoutRef.current;
+        const sawPcr = pendingPcrDuringLogoutRef.current;
+        pendingUnauthorizedDuringLogoutRef.current = false;
+        pendingPcrDuringLogoutRef.current = false;
+        if (saw401) {
+          // L2-4: Business request saw 401 while logout was pending -> expire session instead of reopening
+          const gen = scopeGenerationRef.current + 1;
+          scopeGenerationRef.current = gen;
+          revalidateSeqRef.current += 1;
+          revalidateInFlightRef.current = null;
+          statusRef.current = 'anonymous';
+          await endSession('expired', gen);
+          return;
+        }
         const code = err instanceof ApiRequestError ? err.code : 'UNKNOWN';
         isLoggingOutRef.current = false;
         setIsLoggingOut(false);
         setLogoutErrorCode(code);
+        if (sawPcr) {
+          passwordChangeLockRef.current = true;
+          setPasswordChangeLocked(true);
+          passwordChangeLockSinceSeqRef.current = revalidateSeqRef.current;
+          void revalidate({
+            maskContent: true,
+            fresh: true,
+            forPasswordChange: true,
+            endReasonOn401: 'expired',
+          });
+        }
         return;
       }
     }
 
-    const gen = generationRef.current + 1;
-    generationRef.current = gen;
+    pendingUnauthorizedDuringLogoutRef.current = false;
+    pendingPcrDuringLogoutRef.current = false;
+    const gen = scopeGenerationRef.current + 1;
+    scopeGenerationRef.current = gen;
+    revalidateSeqRef.current += 1;
     revalidateInFlightRef.current = null;
     await endSession('logout', gen, { broadcast: 'logout' });
-  }, [endSession]);
+  }, [endSession, revalidate]);
 
   const replaceSession = useCallback(
     (nextMe: MeDto, opts?: ReplaceSessionOptions): void => {
-      if (opts?.expectedGeneration !== undefined) {
+      if (opts?.expectedScopeGeneration !== undefined) {
         if (
           statusRef.current !== 'authenticated' ||
           isLoggingOutRef.current ||
-          generationRef.current !== opts.expectedGeneration ||
+          passwordChangeLockRef.current ||
+          scopeGenerationRef.current !== opts.expectedScopeGeneration ||
           meRef.current?.id !== nextMe.id
         ) {
           return;
         }
+        const expectedGen = opts.expectedScopeGeneration;
+        profileUpdateSeqRef.current += 1;
+        void applyAuthenticatedSession(nextMe, expectedGen, {
+          broadcast: opts.broadcast ?? 'refresh',
+        }).catch(() => {
+          if (mountedRef.current && !passwordChangeLockRef.current) {
+            setIsRevalidating(false);
+          }
+        });
+        return;
       }
-      const gen = generationRef.current + 1;
-      generationRef.current = gen;
+
+      const gen = scopeGenerationRef.current + 1;
+      scopeGenerationRef.current = gen;
+      revalidateSeqRef.current += 1;
       revalidateInFlightRef.current = null;
       void applyAuthenticatedSession(nextMe, gen, {
         broadcast: opts?.broadcast ?? 'switch',
       }).catch(() => {
-        if (mountedRef.current && generationRef.current === gen) {
+        if (mountedRef.current && !passwordChangeLockRef.current) {
           setIsRevalidating(false);
         }
       });
@@ -577,7 +706,112 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     [revalidate],
   );
 
-  const getSessionGeneration = useCallback(() => generationRef.current, []);
+  const updateProfile = useCallback(
+    async (input: UpdateMeInput): Promise<MeDto | null> => {
+      if (
+        statusRef.current !== 'authenticated' ||
+        isLoggingOutRef.current ||
+        passwordChangeLockRef.current
+      ) {
+        return null;
+      }
+      const capturedScopeGen = scopeGenerationRef.current;
+      const capturedUserId = meRef.current?.id;
+      const profileReqSeq = profileUpdateSeqRef.current + 1;
+      profileUpdateSeqRef.current = profileReqSeq;
+
+      const updated = await updateMe(http, input);
+
+      if (
+        !mountedRef.current ||
+        statusRef.current !== 'authenticated' ||
+        isLoggingOutRef.current ||
+        passwordChangeLockRef.current ||
+        scopeGenerationRef.current !== capturedScopeGen ||
+        meRef.current?.id !== capturedUserId ||
+        meRef.current?.id !== updated.id ||
+        profileUpdateSeqRef.current !== profileReqSeq
+      ) {
+        return null;
+      }
+
+      const applied = await applyAuthenticatedSession(updated, capturedScopeGen, {
+        broadcast: 'refresh',
+      });
+      if (applied) {
+        void invalidateSelfAccountQueries();
+      }
+      return applied;
+    },
+    [applyAuthenticatedSession],
+  );
+
+  const changeUserPassword = useCallback(
+    async (
+      input: ChangePasswordInput,
+      opts?: { onPasswordUpdated?: () => void },
+    ): Promise<PasswordChangeResult> => {
+      if (statusRef.current !== 'authenticated' || isLoggingOutRef.current) {
+        return { status: 'stale' };
+      }
+      const capturedScopeGen = scopeGenerationRef.current;
+
+      await changePassword(http, input);
+
+      // Clear local password inputs immediately after 204
+      opts?.onPasswordUpdated?.();
+
+      if (
+        !mountedRef.current ||
+        statusRef.current !== 'authenticated' ||
+        isLoggingOutRef.current ||
+        scopeGenerationRef.current !== capturedScopeGen
+      ) {
+        return { status: 'stale' };
+      }
+
+      // L2-5: Broadcast refresh and invalidate caches immediately after 204 without waiting for GET /me
+      postSessionEvent(channelRef.current, 'refresh');
+      void invalidateSelfAccountQueries();
+
+      const seqBeforeRefresh = revalidateSeqRef.current;
+      let updated: MeDto | null;
+      try {
+        updated = await revalidate({
+          maskContent: false,
+          endReasonOn401: 'expired',
+          fresh: true,
+          rethrowError: true,
+        });
+        while (
+          updated === null &&
+          mountedRef.current &&
+          statusRef.current === 'authenticated' &&
+          !isLoggingOutRef.current &&
+          revalidateInFlightRef.current !== null &&
+          revalidateInFlightRef.current.gen === scopeGenerationRef.current
+        ) {
+          updated = await revalidateInFlightRef.current.promise;
+        }
+      } catch (err: unknown) {
+        return { status: 'refresh_failed', error: err };
+      }
+
+      if (updated) {
+        return { status: 'succeeded', me: updated };
+      }
+      if (mountedRef.current && statusRef.current === 'authenticated' && !isLoggingOutRef.current) {
+        if (lastAppliedRevalidateSeqRef.current > seqBeforeRefresh && meRef.current) {
+          return { status: 'succeeded', me: meRef.current };
+        }
+        return { status: 'refresh_failed', error: null };
+      }
+      return { status: 'stale' };
+    },
+    [revalidate],
+  );
+
+  const getScopeGeneration = useCallback(() => scopeGenerationRef.current, []);
 
   const clearLogoutError = useCallback(() => {
     setLogoutErrorCode(null);
@@ -595,6 +829,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     [me],
   );
 
+  const effectiveIsRevalidating = isRevalidating || passwordChangeLocked;
+
   const value = useMemo<SessionContextValue>(
     () => ({
       me,
@@ -604,16 +840,18 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       endSeq,
       scopeSeq,
       isLoggingOut,
-      isRevalidating,
+      isRevalidating: effectiveIsRevalidating,
       logoutErrorCode,
       signInSeq,
       clearLogoutError,
-      getSessionGeneration,
+      getScopeGeneration,
       can,
       signIn,
       signOut,
       replaceSession,
       refreshSession,
+      updateProfile,
+      changeUserPassword,
     }),
     [
       me,
@@ -623,16 +861,18 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       endSeq,
       scopeSeq,
       isLoggingOut,
-      isRevalidating,
+      effectiveIsRevalidating,
       logoutErrorCode,
       signInSeq,
       clearLogoutError,
-      getSessionGeneration,
+      getScopeGeneration,
       can,
       signIn,
       signOut,
       replaceSession,
       refreshSession,
+      updateProfile,
+      changeUserPassword,
     ],
   );
 
@@ -649,7 +889,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             </Alert>
             <Button
               onClick={() => {
-                generationRef.current += 1;
+                revalidateSeqRef.current += 1;
                 revalidateInFlightRef.current = null;
                 setBootErrorCode(null);
                 void revalidate({ maskContent: true, fresh: true, endReasonOn401: null });
