@@ -734,7 +734,7 @@ Giao agy qua Orca. Bảng ghi model đầy đủ của người làm. Người s
 
 - Lượt đầu soát toàn diff. Lượt 2–3 chỉ kiểm mục chưa đóng và diff mới từ lượt trước. Lỗi cùng loại báo một lần. Lỗi có từ trước ghi issue riêng.
 - Chỉ chuyển người sửa sớm sau lượt 2 khi worker sửa sai cùng một mục hai lần hoặc cần thiết kế lại. Hết lượt 3 còn **Phải sửa** thì dừng, báo và hỏi chủ dự án trước khi xử lý tiếp. Không tự hạ nhãn.
-- Khi chuyển người sửa, trưởng nhóm giao lỗi khoanh vùng cho `gpt-6.2-sol` high, lỗi kiến trúc cho `gpt-6.3-astra` high. Model đã soát PR không tự sửa lỗi mình bắt. Người được giao sửa trong worktree, không commit hay push. Trưởng nhóm tự kiểm đỏ → xanh và CI.
+- Khi chuyển người sửa, trưởng nhóm giao lỗi khoanh vùng cho `gpt-6.2-sol` high, lỗi kiến trúc cho `gpt-6.3-astra` high. Model đã soát PR không tự sửa lỗi mình bắt, trừ lỗi kiến trúc cần Astra trên PR do Astra soát: vẫn giao Astra, ghi rõ trong PR, phần sửa do reviewer Opus soát. Người được giao sửa trong worktree, không commit hay push. Trưởng nhóm tự kiểm đỏ → xanh và CI.
 - Không dùng Carbon. Nếu Sol hoặc Astra hết hạn mức khi soát mã agy, dùng reviewer Sonnet cho việc vừa, Opus cho việc phức tạp. Nếu Gemini hết hạn mức, báo chủ dự án, tiếp tục trên cùng nhánh bằng Codex theo độ khó, sau đó mới đến Claude qua agy. Mã Codex viết do reviewer Sonnet soát việc vừa, Opus soát việc phức tạp. Giữ nguyên nguyên tắc khác họ model và ghi rõ mọi thay đổi người làm, người soát trong báo cáo.
 
 ### Prompt giao việc mẫu
