@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { http } from '../api/http';
 import { extractFieldErrors, translateApiError } from '../i18n/api-error';
+import { invalidateSelfAccountQueries } from '../queries/auth';
 import { useSession } from '../session/useSession';
 import { tokens } from '../theme/tokens.gen';
 
@@ -20,7 +21,7 @@ type PasswordFormError =
 
 export function PasswordForm({ forced = false }: PasswordFormProps) {
   const { t } = useTranslation(['auth', 'common', 'errors']);
-  const { refreshSession, scopeSeq } = useSession();
+  const { refreshSession, scopeSeq, getSessionGeneration } = useSession();
 
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -44,18 +45,30 @@ export function PasswordForm({ forced = false }: PasswordFormProps) {
     };
   }, []);
 
-  const runSessionRefresh = async (capturedScopeSeq: number): Promise<void> => {
+  const runSessionRefresh = async (
+    capturedScopeSeq: number,
+    capturedGen: number,
+  ): Promise<void> => {
     try {
-      const updated = await refreshSession();
-      if (!mountedRef.current || scopeSeqRef.current !== capturedScopeSeq) {
+      const updated = await refreshSession({ broadcast: true });
+      if (
+        !mountedRef.current ||
+        scopeSeqRef.current !== capturedScopeSeq ||
+        getSessionGeneration() !== capturedGen
+      ) {
         return;
       }
       if (updated) {
+        void invalidateSelfAccountQueries();
         setFormError(null);
         setSucceeded(true);
       }
     } catch (err: unknown) {
-      if (!mountedRef.current || scopeSeqRef.current !== capturedScopeSeq) {
+      if (
+        !mountedRef.current ||
+        scopeSeqRef.current !== capturedScopeSeq ||
+        getSessionGeneration() !== capturedGen
+      ) {
         return;
       }
       setFormError({ kind: 'refresh', error: err });
@@ -76,6 +89,7 @@ export function PasswordForm({ forced = false }: PasswordFormProps) {
     }
 
     const capturedScopeSeq = scopeSeqRef.current;
+    const capturedGen = getSessionGeneration();
     setSubmitting(true);
     setFormError(null);
 
@@ -85,14 +99,22 @@ export function PasswordForm({ forced = false }: PasswordFormProps) {
         new_password: newPassword,
       });
     } catch (err: unknown) {
-      if (mountedRef.current && scopeSeqRef.current === capturedScopeSeq) {
+      if (
+        mountedRef.current &&
+        scopeSeqRef.current === capturedScopeSeq &&
+        getSessionGeneration() === capturedGen
+      ) {
         setFormError({ kind: 'api', error: err });
         setSubmitting(false);
       }
       return;
     }
 
-    if (!mountedRef.current || scopeSeqRef.current !== capturedScopeSeq) {
+    if (
+      !mountedRef.current ||
+      scopeSeqRef.current !== capturedScopeSeq ||
+      getSessionGeneration() !== capturedGen
+    ) {
       return;
     }
 
@@ -101,19 +123,28 @@ export function PasswordForm({ forced = false }: PasswordFormProps) {
     setNewPassword('');
     setConfirmPassword('');
 
-    await runSessionRefresh(capturedScopeSeq);
-    if (mountedRef.current && scopeSeqRef.current === capturedScopeSeq) {
+    await runSessionRefresh(capturedScopeSeq, capturedGen);
+    if (
+      mountedRef.current &&
+      scopeSeqRef.current === capturedScopeSeq &&
+      getSessionGeneration() === capturedGen
+    ) {
       setSubmitting(false);
     }
   };
 
   const handleRetryRefresh = async () => {
     const capturedScopeSeq = scopeSeqRef.current;
+    const capturedGen = getSessionGeneration();
     setRetryingRefresh(true);
     try {
-      await runSessionRefresh(capturedScopeSeq);
+      await runSessionRefresh(capturedScopeSeq, capturedGen);
     } finally {
-      if (mountedRef.current && scopeSeqRef.current === capturedScopeSeq) {
+      if (
+        mountedRef.current &&
+        scopeSeqRef.current === capturedScopeSeq &&
+        getSessionGeneration() === capturedGen
+      ) {
         setRetryingRefresh(false);
       }
     }

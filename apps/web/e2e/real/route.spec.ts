@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { AuditLogDto, CreateUserResponse, Page, StationDto } from '@vpm/shared';
-import { expectNoOverflowInPageAndDialogs, expectTouchTarget } from '../helpers';
-import { expect, test, WEB_ORIGIN } from './fixture';
+import { expectInViewport, expectNoOverflowInPageAndDialogs, expectTouchTarget } from '../helpers';
+import { expect, fillSecret, test, WEB_ORIGIN } from './fixture';
 
 const FORBIDDEN_REAL_API_PREFIXES = [
   '/api/v1/tickets',
@@ -12,14 +12,14 @@ const FORBIDDEN_REAL_API_PREFIXES = [
 ];
 
 test.describe('Real API E2E — Routing, isolation, and fixtures', () => {
-  test('blocks external next URLs, redirects / to /tai-khoan, renders NotFoundPage for demo routes and bad IDs without calling demo APIs', async ({
+  test('omits ?next= for unknown unauth paths, blocks external next URLs, redirects / to /tai-khoan, renders NotFoundPage for demo routes and bad IDs without calling demo APIs', async ({
     browser,
     adminSession,
     apiCall,
     loginWithPermissions,
     withLiveServers,
   }) => {
-    // 1. Test external next rejection during real login using a fresh user
+    // 1. Test unauth invalid paths drop ?next= (A-7) and external next rejection during real login
     const suffix = randomBytes(4).toString('hex');
     const userRes = await apiCall(adminSession, 'POST', '/users', {
       data: {
@@ -38,13 +38,32 @@ test.describe('Real API E2E — Routing, isolation, and fixtures', () => {
 
     const userCtx = await browser.newContext({ baseURL: WEB_ORIGIN });
     try {
-      // Login + change password first so must_change_password=false
       const loginPage = await userCtx.newPage();
+
+      // Unauthenticated visit to unknown/demo/bad-id paths must redirect to /dang-nhap WITHOUT ?next= (A-7)
+      for (const badPath of ['/ticket/1', '/khach-hang/0', '/khong-ton-tai']) {
+        await withLiveServers(() => loginPage.goto(badPath));
+        await expect(loginPage).toHaveURL(
+          (url) => url.pathname === '/dang-nhap' && url.search === '',
+        );
+      }
+
+      // Unauthenticated visit to valid registered path keeps pathname only in ?next=
+      await withLiveServers(() => loginPage.goto('/tai-khoan?q=secret'));
+      await expect(loginPage).toHaveURL(
+        (url) => url.pathname === '/dang-nhap' && url.search === '?next=%2Ftai-khoan',
+      );
+
+      // Login + change password first so must_change_password=false
       await withLiveServers(() =>
         loginPage.goto('/dang-nhap?next=https%3A%2F%2Fevil.example.com%2Fsteal'),
       );
       await loginPage.getByLabel('Tên đăng nhập', { exact: true }).fill(created.user.username);
-      await loginPage.getByLabel('Mật khẩu', { exact: true }).fill(created.temp_password);
+      await fillSecret(
+        loginPage.getByLabel('Mật khẩu', { exact: true }),
+        created.temp_password,
+        'Mật khẩu',
+      );
       await loginPage.getByRole('button', { name: 'Đăng nhập' }).click();
 
       // Forced password change first
@@ -52,19 +71,31 @@ test.describe('Real API E2E — Routing, isolation, and fixtures', () => {
         (url) => url.origin === WEB_ORIGIN && url.pathname === '/tai-khoan',
       );
       const nextPwd = `RoutePass!${randomBytes(8).toString('hex')}`;
-      await loginPage.getByLabel('Mật khẩu hiện tại', { exact: true }).fill(created.temp_password);
-      await loginPage.getByLabel('Mật khẩu mới', { exact: true }).fill(nextPwd);
-      await loginPage.getByLabel('Xác nhận mật khẩu mới', { exact: true }).fill(nextPwd);
+      await fillSecret(
+        loginPage.getByLabel('Mật khẩu hiện tại', { exact: true }),
+        created.temp_password,
+        'Mật khẩu hiện tại',
+      );
+      await fillSecret(
+        loginPage.getByLabel('Mật khẩu mới', { exact: true }),
+        nextPwd,
+        'Mật khẩu mới',
+      );
+      await fillSecret(
+        loginPage.getByLabel('Xác nhận mật khẩu mới', { exact: true }),
+        nextPwd,
+        'Xác nhận mật khẩu mới',
+      );
       await loginPage.getByRole('button', { name: 'Cập nhật mật khẩu' }).click();
       await expect(loginPage.getByRole('heading', { level: 1 })).toHaveText('Tài khoản');
 
-      // Log out, then log in again with external next and query-bearing next
+      // Log out, then log in again with protocol-relative external next
       await loginPage.getByRole('main').getByRole('button', { name: 'Đăng xuất' }).click();
       await expect(loginPage).toHaveURL((url) => url.pathname === '/dang-nhap');
 
       await withLiveServers(() => loginPage.goto('/dang-nhap?next=%2F%2Fevil.example.com%2Fphish'));
       await loginPage.getByLabel('Tên đăng nhập', { exact: true }).fill(created.user.username);
-      await loginPage.getByLabel('Mật khẩu', { exact: true }).fill(nextPwd);
+      await fillSecret(loginPage.getByLabel('Mật khẩu', { exact: true }), nextPwd, 'Mật khẩu');
       await loginPage.getByRole('button', { name: 'Đăng nhập' }).click();
       await expect(loginPage).toHaveURL(
         (url) => url.origin === WEB_ORIGIN && url.pathname === '/tai-khoan' && url.search === '',
@@ -127,7 +158,7 @@ test.describe('Real API E2E — Routing, isolation, and fixtures', () => {
     expect(adminUsersRes.status()).toBe(200);
   });
 
-  test('renders AppLayout (never KtvLayout) for ENG on /tai-khoan, supports collapsed mobile menu, station-scoped loginWithPermissions, and APP loginSession', async ({
+  test('renders AppLayout (never KtvLayout) for ENG on /tai-khoan, supports collapsed mobile menu, rejects empty stationIds in loginWithPermissions, and APP loginSession', async ({
     browser,
     adminSession,
     apiCall,
@@ -135,6 +166,11 @@ test.describe('Real API E2E — Routing, isolation, and fixtures', () => {
     loginWithPermissions,
     withLiveServers,
   }) => {
+    // A-10: Explicit empty stationIds without allStations=true must throw instead of silently becoming all_stations=true
+    await expect(
+      loginWithPermissions({ permissions: ['equipment.view'], stationIds: [] }),
+    ).rejects.toThrow(/stationIds/i);
+
     // 1. Create a station to test stationIds option in loginWithPermissions
     const stationRes = await apiCall(adminSession, 'POST', '/stations', {
       data: {
@@ -222,7 +258,10 @@ test.describe('Real API E2E — Routing, isolation, and fixtures', () => {
       await expectNoOverflowInPageAndDialogs(engPage);
 
       await burgerBtn.click();
-      await expect(engPage.getByRole('link', { name: 'Tài khoản' })).toBeVisible();
+      const navLink = engPage.getByRole('link', { name: 'Tài khoản' });
+      await expect(navLink).toBeVisible();
+      await expectTouchTarget(navLink, 48);
+      await expectInViewport(engPage, navLink);
       await expectNoOverflowInPageAndDialogs(engPage);
     } finally {
       await engCtx.close();

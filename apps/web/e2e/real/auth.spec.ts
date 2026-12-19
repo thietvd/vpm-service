@@ -6,8 +6,8 @@ import type {
   Page,
   SystemSettingsResponse,
 } from '@vpm/shared';
-import { expectNoOverflowInPageAndDialogs, expectTouchTarget } from '../helpers';
-import { expect, test, WEB_ORIGIN } from './fixture';
+import { expectInViewport, expectNoOverflowInPageAndDialogs, expectTouchTarget } from '../helpers';
+import { expect, fillSecret, test, WEB_ORIGIN } from './fixture';
 
 async function readErrorCode(res: { json(): Promise<unknown> }): Promise<string | undefined> {
   const body = (await res.json()) as { code?: unknown };
@@ -92,7 +92,7 @@ test.describe('Real API E2E — AUTH-01 & AUTH-02', () => {
 
       // 1. Wrong password -> INVALID_CREDENTIALS
       await usernameInput.fill(lockUser.user.username);
-      await passwordInput.fill(wrongPwd);
+      await fillSecret(passwordInput, wrongPwd, 'Mật khẩu');
       await submitBtn.click();
 
       const alert = page.getByRole('alert');
@@ -118,7 +118,7 @@ test.describe('Real API E2E — AUTH-01 & AUTH-02', () => {
       ).toBe(true);
 
       // 2. Temporary lockout with CORRECT password -> MUST show identical INVALID_CREDENTIALS message
-      await passwordInput.fill(lockUser.temp_password);
+      await fillSecret(passwordInput, lockUser.temp_password, 'Mật khẩu');
       await submitBtn.click();
       await expect(alert).toBeVisible();
       const lockedMsgVi = (await alert.textContent())?.trim() ?? '';
@@ -135,7 +135,11 @@ test.describe('Real API E2E — AUTH-01 & AUTH-02', () => {
 
       // 3. Disabled account -> distinct ACCOUNT_DISABLED message (en & vi)
       await page.getByLabel('Username', { exact: true }).fill(disabledUser.user.username);
-      await page.getByLabel('Password', { exact: true }).fill(disabledUser.temp_password);
+      await fillSecret(
+        page.getByLabel('Password', { exact: true }),
+        disabledUser.temp_password,
+        'Password',
+      );
       await page.getByRole('button', { name: 'Sign in' }).click();
       await expect(alert).toContainText('Account is disabled');
 
@@ -145,7 +149,7 @@ test.describe('Real API E2E — AUTH-01 & AUTH-02', () => {
       // 4. Rate limit 429 -> distinct RATE_LIMITED message
       await setLoginRateLimit(2);
       await page.getByLabel('Tên đăng nhập', { exact: true }).fill('nonexistent.rl.user');
-      await page.getByLabel('Mật khẩu', { exact: true }).fill(wrongPwd);
+      await fillSecret(page.getByLabel('Mật khẩu', { exact: true }), wrongPwd, 'Mật khẩu');
       for (let i = 0; i < 3; i += 1) {
         await page.getByRole('button', { name: 'Đăng nhập' }).click();
         await expect(alert).toBeVisible();
@@ -211,7 +215,11 @@ test.describe('Real API E2E — AUTH-01 & AUTH-02', () => {
       await withLiveServers(() => page.goto('/dang-nhap?next=%2Fnguoi-dung'));
 
       await page.getByLabel('Tên đăng nhập', { exact: true }).fill(adminCredentials.username);
-      await page.getByLabel('Mật khẩu', { exact: true }).fill(adminCredentials.password);
+      await fillSecret(
+        page.getByLabel('Mật khẩu', { exact: true }),
+        adminCredentials.password,
+        'Mật khẩu',
+      );
       await page.getByRole('button', { name: 'Đăng nhập' }).click();
 
       await expect(page).toHaveURL((url) => url.pathname === '/tai-khoan');
@@ -221,6 +229,23 @@ test.describe('Real API E2E — AUTH-01 & AUTH-02', () => {
       await expect(page.getByRole('link', { name: 'Tài khoản' })).toHaveCount(0);
       expect(businessRequests).toEqual([]);
       await expectNoOverflowInPageAndDialogs(page);
+
+      // Mobile 390x844 check on forced password screen: input >= 16px, touch >= 48px, bottom button unobstructed (T-3)
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expectNoOverflowInPageAndDialogs(page);
+      for (const label of ['Mật khẩu hiện tại', 'Mật khẩu mới', 'Xác nhận mật khẩu mới']) {
+        const fz = await page
+          .getByLabel(label, { exact: true })
+          .evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+        expect(fz, label).toBeGreaterThanOrEqual(16);
+      }
+      const forcedUpdateBtn = page.getByRole('button', { name: 'Cập nhật mật khẩu' });
+      const forcedSignOutBtn = page.getByRole('main').getByRole('button', { name: 'Đăng xuất' });
+      await expectTouchTarget(forcedUpdateBtn, 48);
+      await expectTouchTarget(forcedSignOutBtn, 48);
+      await forcedSignOutBtn.scrollIntoViewIfNeeded();
+      await expectInViewport(page, forcedSignOutBtn);
+      await page.setViewportSize({ width: 1440, height: 900 });
 
       // Reload & direct navigation to management URL keep forced password screen
       await withLiveServers(() => page.reload());
@@ -256,33 +281,37 @@ test.describe('Real API E2E — AUTH-01 & AUTH-02', () => {
 
       // 1. CURRENT_PASSWORD_INVALID
       const strongNewPwd = `VpmNewPass!${randomBytes(8).toString('hex')}`;
-      await currentInput.fill(`WrongCurrent!${randomBytes(4).toString('hex')}`);
-      await newInput.fill(strongNewPwd);
-      await confirmInput.fill(strongNewPwd);
+      await fillSecret(
+        currentInput,
+        `WrongCurrent!${randomBytes(4).toString('hex')}`,
+        'Mật khẩu hiện tại',
+      );
+      await fillSecret(newInput, strongNewPwd, 'Mật khẩu mới');
+      await fillSecret(confirmInput, strongNewPwd, 'Xác nhận mật khẩu mới');
       await updateBtn.click();
       await expect(alert).toContainText('Mật khẩu hiện tại không đúng');
       await expect(page.getByLabel('Họ và tên', { exact: true })).toHaveCount(0);
 
       // 2. PASSWORD_POLICY (too short)
-      await currentInput.fill(adminCredentials.password);
-      await newInput.fill('short');
-      await confirmInput.fill('short');
+      await fillSecret(currentInput, adminCredentials.password, 'Mật khẩu hiện tại');
+      await fillSecret(newInput, 'short', 'Mật khẩu mới');
+      await fillSecret(confirmInput, 'short', 'Xác nhận mật khẩu mới');
       await updateBtn.click();
       await expect(alert).toContainText('Mật khẩu quá ngắn');
       await expect(page.getByLabel('Họ và tên', { exact: true })).toHaveCount(0);
 
       // 3. PASSWORD_REUSED (same as current)
-      await currentInput.fill(adminCredentials.password);
-      await newInput.fill(adminCredentials.password);
-      await confirmInput.fill(adminCredentials.password);
+      await fillSecret(currentInput, adminCredentials.password, 'Mật khẩu hiện tại');
+      await fillSecret(newInput, adminCredentials.password, 'Mật khẩu mới');
+      await fillSecret(confirmInput, adminCredentials.password, 'Xác nhận mật khẩu mới');
       await updateBtn.click();
       await expect(alert).toContainText('Mật khẩu mới không được trùng');
       await expect(page.getByLabel('Họ và tên', { exact: true })).toHaveCount(0);
 
       // 4. Valid password change -> 204 -> GET /me -> unlocks full AccountPage + AppLayout menu
-      await currentInput.fill(adminCredentials.password);
-      await newInput.fill(strongNewPwd);
-      await confirmInput.fill(strongNewPwd);
+      await fillSecret(currentInput, adminCredentials.password, 'Mật khẩu hiện tại');
+      await fillSecret(newInput, strongNewPwd, 'Mật khẩu mới');
+      await fillSecret(confirmInput, strongNewPwd, 'Xác nhận mật khẩu mới');
       await updateBtn.click();
 
       await expect(page.getByRole('heading', { level: 1 })).toHaveText('Tài khoản');
@@ -312,25 +341,37 @@ test.describe('Real API E2E — AUTH-01 & AUTH-02', () => {
     }
   });
 
-  test('updates profile and locale via PUT /me without extra fields, persists across reload, and clears session cleanly on sign-out', async ({
+  test('updates profile and locale via PUT /me without extra fields, checks 390x844 touch/font/bottom layout, persists across reload, and clears session on real browser Back after sign-out', async ({
     page,
     adminSession,
     withLiveServers,
   }) => {
     void adminSession;
     await page.setViewportSize({ width: 1440, height: 900 });
+    await withLiveServers(() => page.goto('/khong-ton-tai'));
     await withLiveServers(() => page.goto('/tai-khoan'));
 
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Tài khoản');
     await expect(page).toHaveTitle('Tài khoản – VPM Service');
     await expectNoOverflowInPageAndDialogs(page);
 
-    const putPayloads: Array<Record<string, unknown>> = [];
+    let putCount = 0;
+    let putKeys: string[] = [];
+    let putFullName: unknown;
+    let putEmail: unknown;
+    let putPhone: unknown;
+    let putLocale: unknown;
     page.on('request', (req) => {
       if (req.method() === 'PUT' && new URL(req.url()).pathname === '/api/v1/me') {
         const raw = req.postData();
         if (raw) {
-          putPayloads.push(JSON.parse(raw) as Record<string, unknown>);
+          putCount += 1;
+          const parsed = JSON.parse(raw) as Record<string, unknown>;
+          putKeys = Object.keys(parsed).sort();
+          putFullName = parsed['full_name'];
+          putEmail = parsed['email'];
+          putPhone = parsed['phone'];
+          putLocale = parsed['locale'];
         }
       }
     });
@@ -352,14 +393,12 @@ test.describe('Real API E2E — AUTH-01 & AUTH-02', () => {
     await expect(page.getByTestId('header-user-name')).toContainText('Quản trị viên cập nhật');
     await expect(page.getByText('Account profile updated.')).toBeVisible();
 
-    expect(putPayloads).toHaveLength(1);
-    expect(Object.keys(putPayloads[0]!).sort()).toEqual(['email', 'full_name', 'locale', 'phone']);
-    expect(putPayloads[0]).toEqual({
-      full_name: 'Quản trị viên cập nhật',
-      email: 'quantri.moi@example.com',
-      phone: '0900000222',
-      locale: 'en',
-    });
+    expect(putCount).toBe(1);
+    expect(putKeys).toEqual(['email', 'full_name', 'locale', 'phone']);
+    expect(putFullName).toBe('Quản trị viên cập nhật');
+    expect(putEmail).toBe('quantri.moi@example.com');
+    expect(putPhone).toBe('0900000222');
+    expect(putLocale).toBe('en');
 
     // Reload persists profile, locale, and title
     await withLiveServers(() => page.reload());
@@ -372,17 +411,51 @@ test.describe('Real API E2E — AUTH-01 & AUTH-02', () => {
     await expect(page.getByLabel('Email', { exact: true })).toHaveValue('quantri.moi@example.com');
     await expect(page.getByLabel('Phone number', { exact: true })).toHaveValue('0900000222');
 
-    // Check mobile viewport layout on AccountPage
+    // Check mobile 390x844 layout: input >= 16px, touch targets >= 48px, bottom button unobstructed, mobile menu (T-3)
     await page.setViewportSize({ width: 390, height: 844 });
     await expectNoOverflowInPageAndDialogs(page);
+    for (const label of [
+      'Full name',
+      'Email',
+      'Phone number',
+      'Current password',
+      'New password',
+      'Confirm new password',
+    ]) {
+      const fz = await page
+        .getByLabel(label, { exact: true })
+        .evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+      expect(fz, label).toBeGreaterThanOrEqual(16);
+    }
+    const saveProfileBtn = page.getByRole('button', { name: 'Save profile' });
+    const updatePasswordBtn = page.getByRole('button', { name: 'Update password' });
+    const signOutBtn = page.getByRole('main').getByRole('button', { name: 'Sign out' });
+    await expectTouchTarget(saveProfileBtn, 48);
+    await updatePasswordBtn.scrollIntoViewIfNeeded();
+    await expectTouchTarget(updatePasswordBtn, 48);
+    await signOutBtn.scrollIntoViewIfNeeded();
+    await expectTouchTarget(signOutBtn, 48);
+    await expectInViewport(page, signOutBtn);
 
-    // Voluntary sign-out must redirect to /dang-nhap WITHOUT ?next= and not expose previous data on Back
-    await page.getByRole('main').getByRole('button', { name: 'Sign out' }).click();
+    // Check mobile burger menu touch target and opened nav link touch target + viewport
+    const burgerBtn = page.getByRole('button', { name: 'Open or close navigation menu' });
+    await expectTouchTarget(burgerBtn, 48);
+    await burgerBtn.click();
+    const accountNavLink = page.getByRole('link', { name: 'Account' });
+    await expectTouchTarget(accountNavLink, 48);
+    await expectInViewport(page, accountNavLink);
+    await expectNoOverflowInPageAndDialogs(page);
+    await burgerBtn.click();
+
+    // Voluntary sign-out must redirect to /dang-nhap WITHOUT ?next= and real Back must not expose previous user (A-9)
+    await signOutBtn.scrollIntoViewIfNeeded();
+    await signOutBtn.click();
     await expect(page).toHaveURL((url) => url.pathname === '/dang-nhap' && url.search === '');
     await expect(page.getByTestId('header-user-name')).toHaveCount(0);
 
-    await withLiveServers(() => page.goto('/tai-khoan'));
+    await page.goBack();
     await expect(page).toHaveURL((url) => url.pathname === '/dang-nhap');
     await expect(page.getByTestId('header-user-name')).toHaveCount(0);
+    await expect(page.getByText('Quản trị viên cập nhật')).toHaveCount(0);
   });
 });

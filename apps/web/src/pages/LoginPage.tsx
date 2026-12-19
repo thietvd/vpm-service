@@ -13,12 +13,13 @@ import {
   TextInput,
   Title,
 } from '@mantine/core';
+import { ApiRequestError } from '@vpm/api-client';
 import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Navigate, useSearchParams } from 'react-router';
 import { LanguagePicker } from '../components/LanguagePicker';
 import { DemoSlot } from '../demo-bridge';
-import { translateApiError } from '../i18n/api-error';
+import { extractFieldErrors, translateApiError } from '../i18n/api-error';
 import { useActiveManagementRoutes } from '../routes/management';
 import { canEnter } from '../routes/route-access';
 import { landingFor } from '../session/landing';
@@ -94,6 +95,14 @@ export function LoginPage() {
         ? t('auth:validationRequired')
         : translateApiError(t, loginError.error);
 
+  const isValidationApiError =
+    loginError?.kind === 'api' &&
+    loginError.error instanceof ApiRequestError &&
+    (loginError.error.status === 400 ||
+      loginError.error.status === 422 ||
+      loginError.error.code === 'VALIDATION_FAILED');
+  const fieldErrors = isValidationApiError ? extractFieldErrors(t, loginError.error) : {};
+
   return (
     <Box
       mih="100vh"
@@ -163,6 +172,7 @@ export function LoginPage() {
                     onChange={(e) => setUsername(e.currentTarget.value)}
                     autoComplete="username"
                     disabled={submitting}
+                    error={fieldErrors['username']}
                     classNames={{ input: 'vpm-touch-input' }}
                     styles={{
                       input: {
@@ -178,6 +188,7 @@ export function LoginPage() {
                     onChange={(e) => setPassword(e.currentTarget.value)}
                     autoComplete="current-password"
                     disabled={submitting}
+                    error={fieldErrors['password']}
                     visibilityToggleFocusable
                     visibilityToggleButtonProps={{
                       'aria-label': t('auth:togglePasswordVisibility'),

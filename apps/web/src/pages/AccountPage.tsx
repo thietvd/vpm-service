@@ -16,7 +16,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { LanguagePicker } from '../components/LanguagePicker';
 import { extractFieldErrors, translateApiError } from '../i18n/api-error';
-import { useUpdateMe } from '../queries/auth';
+import { invalidateSelfAccountQueries, useUpdateMe } from '../queries/auth';
 import { useSession } from '../session/useSession';
 import { tokens } from '../theme/tokens.gen';
 import { PasswordForm } from './PasswordForm';
@@ -25,7 +25,7 @@ type ProfileError = { kind: 'fullNameRequired' } | { kind: 'api'; error: unknown
 
 export function AccountPage() {
   const { t } = useTranslation(['common', 'auth', 'errors']);
-  const { me, signOut, replaceSession, scopeSeq } = useSession();
+  const { me, signOut, replaceSession, scopeSeq, getSessionGeneration } = useSession();
   const updateMeMutation = useUpdateMe();
 
   const [signingOut, setSigningOut] = useState(false);
@@ -40,10 +40,18 @@ export function AccountPage() {
   const [profileSaved, setProfileSaved] = useState(false);
 
   const scopeSeqRef = useRef(scopeSeq);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
     scopeSeqRef.current = scopeSeq;
   }, [scopeSeq]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   if (!me) {
     return null;
@@ -232,18 +240,31 @@ export function AccountPage() {
     };
 
     const capturedScopeSeq = scopeSeqRef.current;
+    const capturedGen = getSessionGeneration();
     setProfileError(null);
 
     try {
       const updated = await updateMeMutation.mutateAsync(payload);
-      if (scopeSeqRef.current !== capturedScopeSeq) {
+      if (
+        !mountedRef.current ||
+        scopeSeqRef.current !== capturedScopeSeq ||
+        getSessionGeneration() !== capturedGen
+      ) {
         return;
       }
-      replaceSession(updated);
+      replaceSession(updated, {
+        expectedGeneration: capturedGen,
+        broadcast: 'refresh',
+      });
+      void invalidateSelfAccountQueries();
       setDraft(null);
       setProfileSaved(true);
     } catch (err: unknown) {
-      if (scopeSeqRef.current !== capturedScopeSeq) {
+      if (
+        !mountedRef.current ||
+        scopeSeqRef.current !== capturedScopeSeq ||
+        getSessionGeneration() !== capturedGen
+      ) {
         return;
       }
       setProfileError({ kind: 'api', error: err });
@@ -392,12 +413,25 @@ export function AccountPage() {
                 <Text size="sm" fw={tokens.typography['label-md'].fontWeight}>
                   {t('common:account.language')}
                 </Text>
-                <BoxInline>
+                <fieldset
+                  disabled={isSavingProfile}
+                  style={{
+                    border: 0,
+                    padding: 0,
+                    margin: 0,
+                    display: 'inline-flex',
+                    maxWidth: '100%',
+                  }}
+                >
                   <LanguagePicker
                     value={locale}
-                    onChange={(nextLocale) => updateDraft({ locale: nextLocale })}
+                    onChange={(nextLocale) => {
+                      if (!isSavingProfile) {
+                        updateDraft({ locale: nextLocale });
+                      }
+                    }}
                   />
-                </BoxInline>
+                </fieldset>
               </Stack>
 
               <Group justify="flex-end">
@@ -443,8 +477,4 @@ export function AccountPage() {
       </Group>
     </Stack>
   );
-}
-
-function BoxInline({ children }: { children: React.ReactNode }) {
-  return <div style={{ display: 'inline-flex', maxWidth: '100%' }}>{children}</div>;
 }

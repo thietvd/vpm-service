@@ -8,6 +8,7 @@ import {
   type APIResponse,
   type Browser,
   type BrowserContext,
+  type Locator,
 } from '@playwright/test';
 import type { HttpMethod } from '@vpm/api-client';
 import type { CreateUserResponse, LoginInput, MeDto, Permission, RoleDto } from '@vpm/shared';
@@ -52,6 +53,18 @@ export interface LoginOptions {
   allStations?: boolean;
   context?: BrowserContext;
   clientType?: 'WEB' | 'APP';
+}
+
+export async function fillSecret(
+  locator: Locator,
+  value: string,
+  fieldLabel: string,
+): Promise<void> {
+  try {
+    await locator.fill(value);
+  } catch {
+    throw new Error(`Failed to fill secret input: ${fieldLabel}`);
+  }
 }
 
 type ServerIpcMessage =
@@ -811,8 +824,14 @@ export const test = base.extend<RealTestFixtures, RealWorkerFixtures>({
         const createdRole = (await roleRes.json()) as RoleDto;
         expect(createdRole.code).toBe(roleCode);
 
-        const stationIds = options.stationIds ? [...options.stationIds] : [];
-        const allStations = options.allStations ?? stationIds.length === 0;
+        const stationIdsProvided = options.stationIds !== undefined;
+        const stationIds = stationIdsProvided ? [...options.stationIds!] : [];
+        const allStations = options.allStations ?? !stationIdsProvided;
+        if (!allStations && stationIds.length === 0) {
+          throw new Error(
+            'loginWithPermissions: stationIds cannot be empty when allStations is false',
+          );
+        }
 
         const userRes = await apiCall(adminSession, 'POST', '/users', {
           data: {
