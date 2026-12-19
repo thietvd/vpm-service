@@ -452,48 +452,128 @@ type ListPreferenceState = {
 
 ### Task 8 – AD-01 người dùng, vai trò và cấp lại mật khẩu
 
-**Phức tạp.** FR-M1-02, 12, 13, D36–D38, D43, D45. Sau 7B để dùng lại danh sách nhóm. Áp dụng Q4, Q5.
+**Phức tạp.** FR-M1-02, FR-M1-12, FR-M1-13, D36–D38, D43, D45, Q4, Q5. Sau 7B. Một PR trọn luồng `/nguoi-dung`. Thẻ người dùng và cấp lại mật khẩu cần `user.manage`. Thẻ vai trò cần `role.manage`.
 
-**Tệp được sửa** Bộ `users`. Dùng lại truy vấn người dùng, trạm, nhóm, khách hàng và chi nhánh. Chọn khách hàng qua hook Task 2, không đợi Task 10. Dùng `useListUsers`, `useListStations` từ `queries/org.ts`, `useListTeams` Task 7B, `useListCustomers`, `useListBranches` Task 2.
+**Đọc trước**
 
-**Kiểm thử viết trước**
+- K3–K10, bảng route AD-01, Q4, Q5, Quy ước tệp cho Task 6–14 (cả trạng thái chung và helper), Điểm cần soát và lệnh B. Xem Task 5 về phiên, Task 6 về hai bảng, Task 7B về `useListTeams`.
+- `docs/dac-ta-he-thong-vpm.md` mục 3.1–3.3, 4.2 (D12 và các D trên), 5.1 (các FR trên, FR-M1-03, FR-M1-05, FR-M1-08), 6.2 (người, vai trò, trạm, nhóm, chi nhánh), 8 (AD-01, AUTH-02), 9.2 (Xác thực, Quản trị, nhật ký), 16.1 việc 35.
+- Đối chiếu tại `dbf0bbd`. Xem M1 dưới đây, `packages/shared/src/schemas/users.ts:27–128`, `packages/shared/src/schemas/roles.ts:4–37`, `packages/shared/src/permissions.ts:1–20`. Xem `client/endpoints/org.ts:11–13,26–45`, `client/endpoints/customers.ts:4–33`, `queries/org.ts:14–22,34–42`, `queries/customers.ts:9–46`, `queries/preferences.ts:53–56,211–227,278–339`, `session/SessionProvider.tsx:92–105,195–205,300–341,545–547` và `pages/AccountPage.tsx:70–82`.
 
-1. Tạo và sửa người có ADMIN, kể cả kiêm nhiệm. Chọn ADMIN tự bật và khóa “Tất cả trạm”. Kiểm body có `all_stations=true` dù ô bị khóa. Gọi thẳng cả POST và PUT với false và một `station_id` hợp lệ trong `station_ids` → **422 ADMIN_REQUIRES_ALL_STATIONS**. Kiểm bản dịch tại ô. Khóa hoặc bỏ ADMIN cuối → `LAST_ADMIN`.
-2. Tạo người dùng, đăng nhập bằng mật khẩu tạm và đổi trên AUTH-02. Cấp lại, xác nhận phiên trước nhận 401, lần sau buộc đổi. Khóa rồi mở khóa. Mật khẩu chỉ hiện trong kết quả thao tác, biến mất khi đóng và không trở lại khi Back.
-3. Gán hai vai trò, trạm cha, một nhóm. Đổi trạm khiến nhóm không hợp lệ → 422. Tài khoản ký thiếu khách hàng, kèm trạm, kèm vai trò khác hoặc chi nhánh sai khách hàng đều bị chặn. Đổi khách hàng không mang theo chi nhánh cũ.
-4. Tạo vai trò, sửa quyền, kiểm phiên người được gán sau đọc lại `/me`. Vai trò chỉ có một trong hai quyền quản lý thấy đúng một thẻ, không phát GET bị cấm. COORD gọi thẳng `/users`, `/roles` → 403. Người quản lý hẹp không cấp được quyền mình thiếu, không sửa được người ngoài phạm vi.
-5. Với `user.manage`, lần lượt thiếu `role.manage`, thiếu cả hai quyền đọc nhóm, thiếu `customer.view`. Kiểm Q4 trên vai trò, nhóm, khách hàng và chi nhánh. Sửa tên vẫn giữ các liên kết cũ. Theo Q5 chỉ lưu `locked` và `role` hợp lệ, không lưu `q` hay `station_id`.
+**Tệp được sửa** Bộ `users` theo quy ước, gồm cả hai thẻ. Tệp chung `client/index.ts` chỉ thêm export của bộ này. Dùng lại `useListUsers`, `useListStations`, `useListTeams` của 7B và `useListCustomers`, `useListBranches` của Task 2. Không chờ Task 10. Không sửa các hook nguồn, trang mẫu, AUTH-02, phiên, router, menu, tệp dịch chung, fixture chung, shared hay máy chủ.
 
-**Làm**
+**Tiền kiểm khả thi**
 
-- Thẻ `user.manage` dùng `GET /users` (`q,role,station_id,locked` và trang) → `Page<UserDto>`. Đọc `GET /users/:id` trước sửa. `POST /users` → `CreateUserResponse` gồm `user,temp_password`. `PUT /users/:id` → `UserDto`. `POST /users/:id/reset-password` gửi `{}` → `ResetPasswordResponse` có `temp_password`. Xác nhận trước khi cấp lại.
-- Dùng `CreateUserInput`, `UpdateUserInput`. Đọc `roles`, ghi `role_codes`. Tên đăng nhập chỉ tạo, `locked` chỉ sửa. Không gửi `branch_ids` cho người nội bộ, kể cả mảng rỗng. Với `CUSTOMER_SIGNER` dùng riêng vai trò này, bắt buộc `customer_id`, không gán trạm. Giải thích rõ không chọn chi nhánh nghĩa là toàn khách hàng.
-- Thẻ `role.manage` dùng `GET /roles` → `RoleDto[]`, `POST /roles`, `PUT /roles/:id`. Tên `name_vi,name_en`, bộ quyền từ `PERMISSIONS`. Mã không đổi. ADMIN chỉ đọc, CUSTOMER_SIGNER chỉ sửa tên với quyền rỗng. Xử lý `ROLE_PROTECTED`, `ROLE_NOT_FOUND`, 409 trùng tên đăng nhập và 429 chờ khóa. Kiểm nhật ký đổi quyền.
-- Sau ghi người dùng hoặc vai trò có thể ảnh hưởng phiên hiện tại, `await refreshSession()`. Làm mới `['org', 'listUsers']`, `['org', 'getUser']`, `['org', 'listCandidates']`, `teams`, `roles` và `audit`. Khi tự cấp lại mật khẩu giữ kết quả theo bẫy dưới đây. Dùng `['roles', 'listRoles', userId]` cho GET vai trò.
+- `M1/users.controller.ts:25–80`, `M1/roles.controller.ts:17–44`, `M1/core/web-session.guard.ts:15–29`. Mỗi quyền áp cho cả đọc và ghi của thẻ. Năm lệnh ghi cần WEB. `GET /users` trả `Page<UserDto>`. `GET /users/:id` và `PUT /users/:id` trả `UserDto`. `POST /users` trả `CreateUserResponse`. POST cấp lại (08-14) trả 200 `ResetPasswordResponse`. `GET /roles` trả `RoleDto[]`. `POST /roles` và `PUT /roles/:id` trả `RoleDto`.
+- `M1/users.service.ts:87–136,140–190,290–394,503–590,592–762,784–837,924,1021–1117,1206–1228,1232–1311` kiểm phạm vi, liên kết, ADMIN và thu hồi phiên. `M1/roles.service.ts:88–113,165–214,241–265` kiểm quyền được cấp và vai trò được bảo vệ. `M1/teams.service.ts:119–160`, `M1/stations.service.ts:60–98`, `apps/api/src/modules/m2-customers/customers.controller.ts:46–53,83–90` quy định nguồn chọn theo Q4.
+- Dùng `e2e/real/fixture.ts:50–58,564–605,777–890`. Dựng quản lý hẹp bằng `loginWithPermissions`. Tạo COORD thật bằng `POST /users` rồi đổi mật khẩu. Dùng `apiCall` cho lựa chọn bị khóa. Dùng Vitest cho lỗi khó dựng, cache và phản hồi muộn. Kiểm URL, query, body ở Vitest client.
 
-**Bẫy** D45 với mảng trạm rỗng có thể bị schema trả 400 trước khi tới kiểm 422. Không lấy quyền gán từ `ROLE_CODES` cố định. Không lưu bí mật trong mutation. Khi tự cấp lại mật khẩu, tránh để truy vấn nền 401 làm mất kết quả trước khi người dùng nhận.
+**Bảng tiêu chí đạt** Viết trước. Mỗi biến thể là một ca riêng. E2E dùng API thật. Kiểm bản dịch lỗi vi/en bằng Vitest trên màn.
 
-**Kiểm tra xong** Chạy riêng `pnpm --filter @vpm/web e2e:real users.spec.ts`, sau đó chạy B. **Ảnh** Hai thẻ, khóa tất cả trạm, chọn chi nhánh và xác nhận cấp lại trước khi gửi ở 1440×900 và 390×844.
+| ID | Ca bắt buộc | Khẳng định bắt buộc | Tầng kiểm/helper | Đối chứng phải đỏ |
+|---|---|---|---|---|
+| 08-1 | Chỉ từng quyền, cả hai, COORD | Menu và route nhận một trong hai quyền. Hiện đúng tập thẻ. Không GET nguồn của thẻ bị cấm. COORD không vào được, gọi thẳng GET hai danh sách đều 403 `FORBIDDEN`. | Vitest route, e2e đếm GET, `apiCall` [Hồi quy] | Đòi cả hai quyền hoặc tải trước thẻ bị cấm. |
+| 08-2 | [Hồi quy] APP đủ quyền, đã đổi mật khẩu | GET người, chi tiết và vai trò được 200. POST/PUT người, POST cấp lại cho người khác và POST/PUT vai trò đều 403 `WEB_SESSION_REQUIRED`. Đọc lại dữ liệu không đổi. | `apiCall`, `expectSafe` | Một lệnh ghi lọt hoặc GET bị chặn. |
+| 08-3 | Quản lý hẹp có cả hai quyền, hai trang trong trạm con, thêm người ngoài nhánh và người có quyền cao hơn | Màn và API đúng tập ID đã dựng trong phạm vi và `total`. Thử từng lọc `q,role,station_id,locked=false` từ trang 2, về trang 1 đúng kết quả. | E2E `collectAllApiPages`, `expectExactIdSet`, `expectUiIdsMatchApi` | Bỏ trang 2, bỏ `false` hoặc giữ trang cũ. |
+| 08-4 | [Hồi quy] Quản lý hẹp gọi theo id và cấp quyền thiếu | GET/PUT/cấp lại ngoài phạm vi trả 404 `NOT_FOUND`. Gán vai trò vượt quyền, tạo vai trò chứa quyền thiếu, thêm quyền thiếu vào vai trò khác hoặc sửa vai trò mình đang giữ đều 403 `FORBIDDEN`. ADMIN đọc lại không có thay đổi. | `apiCall` với đủ quyền quản lý, `expectSafe` | Trả sai mã hoặc thay đổi người, vai trò. |
+| 08-5 | Tạo rồi sửa người có ADMIN, kể cả kiêm nhiệm | Chọn ADMIN tự bật và khóa “Tất cả trạm”. POST và PUT đều có `all_stations: true`. Tải lại còn đủ vai trò và cờ. | Vitest body, e2e `expectExactIdSet`, `expectSafe` | Bỏ giá trị ô khóa hoặc chỉ xét vai trò đầu. |
+| 08-6 | ADMIN gửi POST/PUT có ADMIN, `false` và một id trạm hợp lệ | 422 `ADMIN_REQUIRES_ALL_STATIONS`. Không tạo hay đổi người. Lỗi dịch ngay ô tất cả trạm. | `apiCall` [Hồi quy], Vitest mô phỏng 422 | Chỉ hiện lỗi chung khi thiếu `details.field`. |
+| 08-7 | Khóa hoặc gỡ ADMIN đang hoạt động cuối cùng | Mỗi PUT trả 422 `LAST_ADMIN`. Vẫn đăng nhập được, còn ADMIN, chưa khóa. Màn báo đúng lỗi. | `apiCall` [Hồi quy], Vitest lỗi | Báo đã lưu khi gặp `LAST_ADMIN`. |
+| 08-8 | Tạo người nội bộ với hai vai trò, trạm cha và nhóm trạm con. Sửa tên | GET chi tiết trước sửa. PUT giữ liên hệ, locale, đúng hai mã, chỉ id cha và một `team_id`. Tải lại đúng tên và liên kết. | Vitest body, e2e `expectExactIdSet`, `expectSafe` | Gửi cả trạm kế thừa hoặc mất nhóm. |
+| 08-9 | Đổi trạm mất phạm vi nhóm đang tham gia. Với trưởng hai nhóm, bỏ vai trò hoặc mất trạm một nhóm | Giữ nhóm khi thử PUT. Lần lượt 422 `TEAM_MEMBER_OUT_OF_SCOPE`, `TEAM_LEAD_NOT_ELIGIBLE`, `TEAM_LEAD_OUT_OF_SCOPE`. Đọc lại không đổi. Không hiện id trong lỗi. | `apiCall` [Hồi quy], Vitest lỗi | Nhầm lỗi trưởng với thành viên hoặc in `details`. |
+| 08-10 | Tạo người ký cho khách hàng trang 2, chọn hai chi nhánh rồi đổi khách hàng | Đọc lại đúng hai id. Đổi khách hàng theo 08-S2. Lưu không chọn chi nhánh, thấy giải thích phạm vi toàn khách hàng và GET trả `branch_ids: []`. | E2E `expectExactIdSet`, Vitest `createDeferred` | Chỉ tra trang đầu hoặc gửi id chi nhánh cũ. |
+| 08-11 | Người ký thiếu khách hàng, có trạm, kiêm vai trò khác, chi nhánh sai khách hàng. Người nội bộ gửi `branch_ids: []` | Từng POST trả 422 tương ứng `SIGNER_CUSTOMER_REQUIRED`, `SIGNER_NO_STATIONS`, `SIGNER_ROLE_EXCLUSIVE`, `BRANCH_NOT_OF_CUSTOMER`, `CUSTOMER_ONLY_FOR_SIGNER`. Màn dịch đúng từng mã. | `apiCall` [Hồi quy], Vitest lỗi | Dùng cùng một thông báo cho cả năm mã. |
+| 08-12 | Có `user.manage`, lần lượt thiếu `role.manage`, cả hai quyền nhóm, `customer.view` | Đúng Q4 trên vai trò, nhóm, khách hàng và chi nhánh. Không GET kể cả tìm và tải trước. Ô khóa nêu đúng quyền vi/en. Sửa tên rồi GET còn nguyên liên kết đã dựng. | E2E đếm GET, `expectSafe`, `expectExactIdSet` | Gửi mảng rỗng hoặc `null` từ ô khóa. |
+| 08-13 | Lưu cột người dùng và lọc, sau đó lưu cột vai trò | PUT tùy chọn AD-01 giữ cột hai bảng. Chỉ giữ `locked: false` và `role` hợp lệ. Loại mã lạ, `q`, `station_id`. Tải lại đúng cột và lọc. | Vitest với nguồn vai trò, e2e `expectSafe` | Lưu thẻ vai trò làm mất lọc hoặc ghi cả query. |
+| 08-14 | Tạo người, đổi mật khẩu tạm trên AUTH-02. Hủy rồi xác nhận cấp lại cho người đó | Hủy gửi 0 POST. Xác nhận gửi đúng một POST `/users/:id/reset-password` với `{}`. Phiên cũ GET `/me` trả 401. Cả hai lần đăng nhập tạm đều buộc đổi, đổi xong cờ tắt. Nhật ký đúng người, có lần bật lại cờ. | E2E hai phiên, `fillSecret`, `apiCall`, `expectSafe` | Gửi trước xác nhận hoặc dùng sai id. |
+| 08-15 | Mở kết quả tạo và cấp lại, đóng rồi Back, đổi người hoặc đổi phạm vi | Chỉ hiện mật khẩu trong kết quả tương ứng. Không hiện lại, không có trong cache truy vấn hay mutation, URL, storage và nhật ký. | Vitest kiểm cache, e2e `expectSafe` | Trả nguyên phản hồi vào mutation hoặc giữ bí mật khi đóng. |
+| 08-16 | Tự cấp lại từ WEB | Không cho gửi từ màn. Gọi thẳng trả 403 `SELF_RESET_FORBIDDEN`. Phiên còn dùng được, cờ không đổi. Tự đổi qua AUTH-02. | Vitest thao tác, `apiCall` [Hồi quy] | Hiện thao tác cấp lại dùng được trên chính mình. |
+| 08-17 | Khóa rồi mở khóa người khác | PUT và GET lần lượt `locked: true`, `false`. Phiên cũ mất hiệu lực. Đăng nhập đúng mật khẩu khi khóa trả 401 `ACCOUNT_DISABLED`, sau mở khóa thành công. | E2E hai phiên, `expectSafe` | Bỏ `false` khi mở khóa. |
+| 08-18 | Tạo vai trò mới, gán rồi đổi bộ quyền | Giữ mã và hai tên vi/en. Sau tải lại, GET vai trò và `/me` của người chỉ có vai trò này đúng tập quyền mới. Nhật ký `role` đúng id, trường `permissions`, giá trị trước và sau. | Vitest body, e2e `expectExactIdSet`, `expectSafe` | Chỉ cho gán mã có sẵn hoặc chỉ thêm mà không bỏ quyền cũ. |
+| 08-19 | Sửa vai trò bảo vệ và gán mã không tồn tại | ADMIN chỉ đọc. CUSTOMER_SIGNER đổi tên được với `permissions: []`. Ép sửa ADMIN hoặc cấp quyền cho người ký trả 422 `ROLE_PROTECTED`. Gán mã lạ cho người trả 422 `ROLE_NOT_FOUND`. | E2E đọc lại, `apiCall` [Hồi quy], Vitest lỗi | Mở sửa quyền người ký hoặc nhầm lỗi mã lạ với 404. |
+| 08-20 | Trùng tên đăng nhập hoặc mã vai trò, hết thời gian chờ khóa | 409 `CONFLICT` tại `username` hoặc `code`. 429 theo 08-S3. Giữ bản nháp và mở lại nút. | E2E trùng, Vitest mô phỏng 429 | Gắn sai ô hoặc xóa bản nháp khi lỗi. |
+| 08-21 | Đọc, ghi theo 08-S1–08-S5. Rút quyền cùng id khi đang chờ | Mỗi thao tác ghi một lần. Chưa tải lại khi đang chờ phiên. Phiên mới không nhận dữ liệu, lỗi hay mật khẩu cũ. Cùng phạm vi thì kiểm đủ tiền tố khi quay lại. | Vitest `createDeferred` | Gửi từ callback cũ, bỏ chờ phiên hoặc chỉ làm mới khi còn mở. |
+| 08-22 | [Bố cục] Hai thẻ, hộp sửa người, vai trò và xác nhận cấp lại | Đủ bốn khổ theo quy ước. Thấy ô cuối và nút xác nhận. Đo cả thao tác bỏ chọn vai trò trên hai khổ điện thoại. | E2E helper bố cục chung | Nút bỏ chọn dưới 48×48px trên điện thoại. |
+
+**Bảng trạng thái bất đồng bộ** Áp dụng cả các dòng chung.
+
+| ID | Thao tác và điều kiện bắt đầu | Tình huống | Hành động bắt buộc |
+|---|---|---|---|
+| 08-S1 | Mở sửa người hoặc vai trò | Chuyển A → B khi GET A chưa về, nguồn B lỗi hoặc tải nền | Chỉ lưu từ chi tiết đúng người hoặc dòng đúng id trong danh sách vai trò. Thiếu dữ liệu gốc thì 0 PUT. Không lấy nhãn hay giá trị rỗng thay liên kết gốc. |
+| 08-S2 | Chọn khách hàng B khi đang tải chi nhánh A | GET A về sau B | Xóa ngay lựa chọn A và danh sách A. Chỉ cho chọn từ B. Bỏ cả lỗi và kết quả A. |
+| 08-S3 | Gửi tạo, sửa hoặc cấp lại | Bấm lặp, 429 `RATE_LIMITED` với `details.reason = LOCK_TIMEOUT`, hoặc đóng trước khi có kết quả | Một lệnh. Dịch lỗi chờ khóa nếu còn mở. Không mở lại hộp hoặc hiện mật khẩu trên bản ghi khác. Ghi thành công vẫn xử lý 08-S4. |
+| 08-S4 | Ghi thành công trong cùng phạm vi, kể cả khi rời màn | Sửa chính mình hoặc vai trò mình đang giữ | Chờ `refreshSession()` trước khi làm mới. Các ghi không ảnh hưởng phiên mình sang thẳng 08-S5. Nếu trả `null` hoặc đổi thế hệ thì dừng. Lỗi đọc phiên cùng phạm vi chỉ thử lại bước đọc phiên. |
+| 08-S5 | Ghi xong, phiên còn hợp lệ và cùng thế hệ | Có cache đang mở và đã đóng | Làm mới `['org', 'listUsers']`, `['org', 'getUser']`, `['org', 'listCandidates']`, `teams`, `roles` và `audit` theo K7. Lỗi đọc lại không cấp thêm mật khẩu. |
+
+**Hợp đồng và bẫy**
+
+- Cấm tự cấp lại cả trên WEB (việc 35). `temp_password` nằm cạnh `user` khi tạo, đứng riêng khi cấp lại. Giữ cục bộ theo K10. Xem `M1/users.service.ts:983,1241–1247,1277–1311`.
+- D45 phải qua schema và kiểm quyền trước. `false` với mảng trạm rỗng của người nội bộ trả 400 `VALIDATION_FAILED`. Lỗi D45 không có `details.field` (`M1/users.service.ts:87–95`).
+- Dùng `CreateUserInput`, `UpdateUserInput`. Đọc `roles`, ghi `role_codes` (tối đa 50). Mỗi mảng trạm, chi nhánh tối đa 500. `username` chỉ khi tạo, `locked` chỉ khi sửa. Bỏ hẳn `branch_ids` cho người nội bộ. Khi PUT, bỏ `team_id` là giữ, gửi `null` là gỡ. Bỏ `branch_ids` chỉ giữ chi nhánh người ký nếu cùng khách hàng (`M1/users.service.ts:1062–1077`).
+- Lấy vai trò từ `GET /roles`, khóa `['roles', 'listRoles', userId]`. Dùng `CreateRoleInput`, `UpdateRoleInput`, `name_vi,name_en` và `PERMISSIONS`. Chỉ POST gửi `code`. Không dùng `ROLE_CODES` làm danh sách gán. Phân biệt quyền đang có với quyền thêm mới (`M1/roles.service.ts:189–214`).
+- Theo Task 6, dùng `tableKey` là `users` và `roles`. Kiểm nguồn mã trước lưu tùy chọn. Lỗi chờ khóa theo `apps/api/src/db/pg-utils.ts:34–36` và `i18n/api-error.ts:108–116`.
+
+**Kiểm tra xong** Chạy riêng `pnpm --filter @vpm/web e2e:real users.spec.ts`, rồi B và `pnpm check:test-safety`. Ghi bằng chứng theo ID trong PR.
+
+**Ảnh** Hai thẻ, ADMIN khóa tất cả trạm, chọn chi nhánh và xác nhận cấp lại trước khi gửi. Chụp hai khổ, đủ vi/en theo quy ước chung. Không chụp mật khẩu tạm.
 
 ### Task 9 – AD-03 danh mục và AD-04 cấu hình hệ thống
 
-**Vừa.** FR-M1-06, 10, D46. Sau 6.
+**Vừa.** FR-M1-06, FR-M1-10, D46, Q5. Sau 6. Một PR trọn luồng `/danh-muc` với `catalog.manage` và `/cau-hinh` với `settings.manage`. Hai route kiểm quyền độc lập.
 
-**Tệp được sửa** Bộ `settings`. Dùng lại `listCatalog`.
+**Đọc trước**
 
-**Kiểm thử viết trước**
+- K3–K10, bảng route AD-03 và AD-04, ngoại lệ đọc danh mục ở Q4, Q5 và Task 6 về tùy chọn danh sách. Đọc Quy ước tệp cho Task 6–14 (cả trạng thái chung và helper), Điểm cần soát và lệnh B.
+- `docs/dac-ta-he-thong-vpm.md` mục 3.3, 4.2 (D14, D46), 5.1 (FR-M1-05–08, FR-M1-10), 7 (Dòng máy, Loại máy), 8 (AD-03, AD-04), 9.2 (Quản trị, nhật ký), 16.1 việc 35.
+- Đối chiếu tại `dbf0bbd`. Xem M1 dưới đây, `packages/shared/src/catalog.ts:1–18`, `packages/shared/src/schemas/catalog.ts:6–65`, `packages/shared/src/settings.ts:3–64`, `client/endpoints/org.ts:47–60`, `queries/org.ts:44–56`, `routes/management/audit.tsx:5–19`, `pages/audit/AuditLogPage.tsx:146–180,319–329`, `i18n/api-error.ts:108–162`.
 
-- Thêm mã model, gắn dòng, đổi nhãn vi/en và thứ tự, ngừng dùng rồi đọc lại cả mã ngừng. Gỡ dòng về null. Thêm vào nhóm đóng → `CATALOG_NOT_EXTENSIBLE`. Cha không hợp lệ → `CATALOG_PARENT_INVALID`. Không mất mã khác khi chỉ sửa một dòng.
-- Hiện đủ tám khóa cấu hình và mặc định. Đổi một ngưỡng, đọc lại và đối chiếu nhật ký. Gửi sai giới hạn hoặc timezone khác +07:00 → 400. Mô phỏng 429 giữ ô nhập. Thử hai quyền riêng và gọi trực tiếp khi thiếu quyền → 403 cho thao tác bị cấm.
+**Tệp được sửa** Bộ `settings` theo quy ước. Cả hai màn dùng chung endpoint, hook, tệp dịch và kiểm thử của bộ này. Xuất hai phần tử từ `routes/management/settings.tsx`. Trong `client/index.ts` chỉ thêm export của mình. Dùng lại `listCatalog` và `useListCatalog(group, query, enabled)`. Không sửa bộ `org`, bộ `equipment` của Task 12, router, menu, tệp dịch chung, fixture chung, shared hay máy chủ.
 
-**Làm**
+**Tiền kiểm khả thi**
 
-- `GET /catalog/:group?include_inactive=true` → `CatalogItemDto[]`. `PUT /catalog/:group` nhận `UpsertCatalogInput` với `items` tối đa 500, mỗi dòng có `code,parent_code,label_vi,label_en,sort,active`. Dựa vào `CATALOG_GROUPS` cho phép thêm. `EQUIPMENT_TYPE.parent_code` trỏ `EQUIPMENT_LINE`. Không xóa mã. Dùng `useListCatalog(group, query, enabled)` hiện có. Làm mới `['org', 'listCatalog']` cho mọi biến thể gồm cả mã ngừng và `['equipment']` cho nhãn, lọc và chi tiết thiết bị.
-- `GET /settings` và `PUT /settings` trả `SystemSettingsResponse` gồm `value,default` từng khóa. Gửi `SystemSettingsPatch` chỉ gồm khóa đổi, đúng đơn vị theo `SYSTEM_SETTINGS`. Múi giờ chỉ đọc. Hiện ngưỡng bấm dồn, trễ offline, lưu thư và bốn khóa xác thực. Không thêm khóa thông báo chưa có. Khóa `['settings', 'getSettings', userId]`, sau PUT làm mới `settings` và `audit`.
+- `M1/catalog.controller.ts:15–35`, `M1/core/catalog.service.ts:110–175,204–241,243–270,316–324`. Phiên đã đăng nhập và qua bước buộc đổi mật khẩu được GET. PUT cần `catalog.manage`, không có chặn APP. GET và PUT trả `CatalogItemDto[]` theo `sort` rồi `id`. PUT thêm hoặc sửa theo mã, trả cả nhóm gồm mã ngừng.
+- `M1/settings.controller.ts:15–35`, `M1/core/web-session.guard.ts:15–29`, `M1/settings-write.service.ts:17–24`, `M1/core/settings.service.ts:45–84,87–105,121–188`. GET và PUT cần `settings.manage`, riêng PUT cần WEB. Cả hai trả `SystemSettingsResponse`. Máy chủ ghi nhật ký theo khóa. Việc thu hồi phiên khi đổi hạn nhàn rỗi đã có kiểm thử tại `apps/api/test/m1/app-session-admin-boundary.e2e.test.ts:319–464`.
+- Dùng `loginWithPermissions` và `apiCall` trong `e2e/real/fixture.ts:50–55,564–605,797–890` để tách quyền và loại phiên. Gọi thẳng cho đầu vào màn chặn. Dùng Vitest client cho URL, query, body. Dùng Vitest trên màn cho bản dịch lỗi vi/en, 429 và thứ tự phản hồi.
 
-**Bẫy** Đọc danh mục được không đồng nghĩa được sửa. Giữ nguyên dấu chấm trong khóa `auth.*`. Không lồng JSON theo dấu chấm. Không mặc định ghi đè ngưỡng từ web.
+**Bảng tiêu chí đạt** Viết trước. E2E dùng API thật. Kiểm riêng từng nhóm, khóa hoặc biên nêu trong ca.
 
-**Kiểm tra xong** Chạy riêng `pnpm --filter @vpm/web e2e:real settings.spec.ts`, sau đó chạy B. **Ảnh** Chọn dòng máy, danh mục đã ngừng, cấu hình hiện tại và lỗi giới hạn ở 1440×900 và 390×844.
+| ID | Ca bắt buộc | Khẳng định bắt buộc | Tầng kiểm/helper | Đối chứng phải đỏ |
+|---|---|---|---|---|
+| 09-1 | Chỉ từng quyền, cả hai, thiếu cả hai | Đúng tập menu và route. Không tải trước cấu hình khi thiếu quyền. Thiếu `settings.manage` gọi GET/PUT cấu hình trả 403 `FORBIDDEN`. Thiếu `catalog.manage` vẫn GET danh mục được 200, PUT trả 403 `FORBIDDEN`. Đọc lại không đổi. | Vitest route, e2e đếm GET, `apiCall` [Hồi quy] | Ghép chung hai quyền hoặc mở AD-03 vì GET được 200. |
+| 09-2 | [Hồi quy] APP đủ hai quyền | GET hai nguồn được 200. PUT đổi nhãn danh mục được 200 và đọc lại đúng. PUT cấu hình trả 403 `WEB_SESSION_REQUIRED`, WEB đọc lại vẫn giá trị cũ. | `apiCall`, `expectSafe` | Chặn nhầm ghi danh mục hoặc cho APP đổi cấu hình. |
+| 09-3 | Thêm model có dòng đang dùng, sửa hai nhãn và thứ tự về 0 | PUT đúng nhóm, mã và `parent_code`. GET và màn sau tải lại đúng dòng, nhãn vi/en và thứ tự. Tập id bằng tập cũ cộng đúng id mới, theo `sort` rồi `id`. | Vitest body, e2e `expectExactIdSet` có thứ tự, `expectSafe` | Bỏ dòng máy, nhầm nhãn hoặc gửi lại thứ tự cũ. |
+| 09-4 | Gỡ dòng, ngừng dùng một model khi còn mã khác | PUT có `parent_code: null`, `active: false`. GET mặc định loại đúng id đó. GET gồm mã ngừng và màn sau tải lại đủ id, đúng trạng thái, các mã khác nguyên giá trị. | Vitest query và body, e2e `expectExactIdSet`, `expectSafe` | Bỏ `include_inactive=true` hoặc gửi lại dòng cũ. |
+| 09-5 | Nhóm đóng `GENDER` và nhóm mở `OS` | Chỉ nhóm mở cho thêm. Nhóm đóng vẫn sửa được nhãn mã sẵn có. Ép thêm mã mới trả 422 `CATALOG_NOT_EXTENSIBLE`, đọc lại không thêm. | E2E, `apiCall` [Hồi quy], Vitest lỗi | Khóa cả sửa ở nhóm đóng hoặc cho thêm ở mọi nhóm. |
+| 09-6 | Gán dòng không có hoặc đã ngừng | Không cho chọn dòng ngừng để gán mới. Mỗi PUT ép gán trả 422 `CATALOG_PARENT_INVALID`. Giữ cha cũ khi đọc lại, dịch lỗi ở `parent_code`. | `apiCall` [Hồi quy], Vitest ô chọn và lỗi | Dùng cả dòng ngừng làm lựa chọn mới hoặc gắn lỗi vào `code`. |
+| 09-7 | Mã khác hoa thường với mã đã có, hai mã trùng trong một lần gửi | Mỗi PUT trả 409 `CONFLICT`. Không ghi một phần. Màn báo lỗi mã, giữ bản nháp. | `apiCall` [Hồi quy], Vitest lỗi | Báo thành công hoặc xóa mã đang nhập. |
+| 09-8 | Biên `UpsertCatalogInput` | Client chuyển đủ 500 dòng hợp lệ. Gọi thẳng 501 dòng, mã dài 41, nhãn dài 201 hoặc `sort` âm trả 400 `VALIDATION_FAILED`. Không đổi tập mã. | Vitest client, `apiCall` [Hồi quy], `expectExactIdSet` | Cắt mất dòng 500 hoặc API nhận dòng 501. |
+| 09-9 | Lưu cột AD-03 rồi mở lại | Khôi phục đúng cột. Theo Task 6, `allowedFilters` là `{}`. PUT tùy chọn không lưu nhóm hay mã đang sửa. | E2E `expectSafe` | Ghi nhóm đang chọn vào `filters_json`. |
+| 09-10 | Mở AD-04 với giá trị khác mặc định | Đủ đúng tám khóa. So từng `value` với GET, `default` với `SYSTEM_SETTINGS` và đơn vị với tên khóa. Múi giờ chỉ đọc. Không PUT khi mở. | E2E `expectExactIdSet`, `expectSafe` | Dùng mặc định thay hiện tại hoặc thiếu một khóa xác thực. |
+| 09-11 | Đổi riêng ngưỡng bấm dồn, rồi riêng `auth.lockout_minutes` | Mỗi PUT đúng một khóa phẳng, đúng số. GET và màn sau tải lại đúng giá trị mới. Bảy khóa khác và mọi mặc định giữ nguyên. Nhật ký `system_setting` đúng khóa, trường `value` và giá trị mới. | Vitest body, e2e `apiCall`, `expectSafe` | Lồng `auth` hoặc gửi lại cả tám khóa. |
+| 09-12 | Bảy khóa số tại min, max, min − 1, max + 1 và min + 0,5 | Mỗi biên hợp lệ cho lưu đúng số. Mỗi giá trị sai chặn gửi và báo tại đúng ô. Ép PUT sai hoặc timezone khác `+07:00` trả 400 `VALIDATION_FAILED`, GET không đổi. | Vitest theo bảng biên, `apiCall` [Hồi quy] | Dùng một giới hạn chung, làm tròn số lẻ hoặc tách sai đường dẫn `auth.*`. |
+| 09-13 | Hai màn gặp 429 khi lưu | Hiện bản dịch lỗi chờ khóa, giữ ô nhập và mở lại nút. Không tự gửi lại. | Vitest mô phỏng `RATE_LIMITED` với `details.reason = LOCK_TIMEOUT` | Xóa bản nháp hoặc chỉ dịch lỗi giới hạn tần suất. |
+| 09-14 | Đổi nhóm, tải nền, ghi và rời màn theo 09-S1–09-S4. Rút quyền cùng id khi PUT đang chờ | Một PUT đúng đích. GET nền không đè bản nháp. Đổi phạm vi thì kết quả cũ không ghi cache hay báo lỗi. Cùng phạm vi thì kiểm đủ tiền tố khi quay lại. | Vitest `createDeferred` | Áp GET muộn hoặc chỉ làm mới danh mục đang mở. |
+| 09-15 | [Bố cục] Sửa model, cấu hình và lỗi tại ô cuối | Kiểm cả bốn khổ theo quy ước. Không che ô cuối, lỗi và nút lưu. Đo cả nút gỡ dòng trên hai khổ điện thoại. | E2E helper bố cục chung | Nút gỡ dòng dưới 48×48px trên điện thoại. |
+
+**Bảng trạng thái bất đồng bộ** Áp dụng cả các dòng chung.
+
+| ID | Thao tác và điều kiện bắt đầu | Tình huống | Hành động bắt buộc |
+|---|---|---|---|
+| 09-S1 | GET nhóm A hoặc danh sách dòng máy | Đổi sang B, A về sau B hoặc nguồn dòng máy lỗi | Chỉ hiện dữ liệu đúng nhóm. Không dùng dòng của lần chọn trước, không tự xóa cha đang có khi thiếu nguồn. |
+| 09-S2 | Sửa mã hoặc cấu hình từ GET đúng khóa | Chưa có dữ liệu gốc, tải nền khi đã sửa hoặc hai lần gọi lưu liên tiếp | Chưa có dòng hoặc giá trị gốc thì 0 PUT. Giữ bản nháp khi GET về. Chỉ gửi một PUT cho thao tác đang lưu. Giữ nhóm và mã lúc gửi. |
+| 09-S3 | PUT danh mục thành công, còn cùng phạm vi | Đã chuyển nhóm hoặc rời màn | Làm mới `['org', 'listCatalog']` cho mọi nhóm và cả hai biến thể mã ngừng, `equipment` và `audit` theo K7. Không lấy kết quả nhóm cũ điền sang nhóm mới. |
+| 09-S4 | PUT cấu hình thành công, còn cùng phạm vi | Rời màn hoặc GET sau ghi lỗi | Làm mới `settings` và `audit`. Nếu GET lỗi, báo đã lưu và cho đọc lại. Kiểm cả cache chưa mở lại. |
+
+**Hợp đồng và bẫy**
+
+- Phân biệt GET tham chiếu và quyền mở AD-03 theo Q4. Dùng `GET /catalog/:group?include_inactive=true` cho quản trị. Chỉ cho thêm theo `CATALOG_GROUPS[group].extensible`. Không xóa mã.
+- `PUT /catalog/:group` nhận `UpsertCatalogInput`. Mỗi dòng gửi `code,parent_code,label_vi,label_en,sort,active`. Trùng khớp mã cũ là sửa. Không gửi lại các dòng không sửa. Với `EQUIPMENT_TYPE`, chọn cha đang dùng của `EQUIPMENT_LINE` hoặc gỡ về `null` (D46). Máy chủ kiểm lại cha trên từng dòng gửi.
+- Khóa đọc `['settings', 'getSettings', userId]`. `PUT /settings` nhận `SystemSettingsPatch` chỉ gồm khóa đổi. Giữ nguyên dấu chấm của bốn khóa `auth.*`. Không gửi cặp `value,default` hay thêm khóa thông báo chưa có.
+- Lấy biên và mặc định từ `packages/shared/src/settings.ts:3–36` cho bấm dồn (giây), trễ offline (giờ), lưu thư (tháng) và bốn khóa xác thực. Khi ghi lần đầu, nhật ký có thể có giá trị cũ là `null` (`M1/core/settings.service.ts:128–150`).
+
+**Kiểm tra xong** Chạy riêng `pnpm --filter @vpm/web e2e:real settings.spec.ts` cho cả hai màn, rồi B và `pnpm check:test-safety`. Ghi bằng chứng theo ID trong PR.
+
+**Ảnh** Chọn dòng máy, mã đã ngừng, cấu hình hiện tại và lỗi giới hạn. Chụp hai khổ, đủ vi/en theo quy ước chung.
 
 ### Task 10 – CU-01 và CU-02 khách hàng, chi nhánh, liên hệ, cấu hình
 
