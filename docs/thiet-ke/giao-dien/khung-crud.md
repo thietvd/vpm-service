@@ -1,177 +1,232 @@
 # Khung màn quản trị dùng chung (khung CRUD) – `apps/web`
 
-Chủ dự án duyệt hướng ngày 20/12/2026. Áp dụng từ Task 7B của đợt 1.4, cho các màn danh sách và hộp sửa (AD-01, AD-06, CU-01, CU-02, SLA-01, SLA-02, EQ-01, EQ-02). Căn cứ: kế hoạch `docs/plans/gd1/1-4-giao-dien-quan-tri.md`, gồm K1–K10, quy ước tệp Task 6–14, bảng trạng thái chung và mẫu ghi bất đồng bộ.
+Chủ dự án duyệt hướng ngày 20/12/2026. Làm ở Task 7K của đợt 1.4, sau 7A và Task 9, trước 7B, 10, 11. Từ 7B, các màn danh sách và hộp sửa (AD-01, AD-06, CU-01, CU-02, SLA-01, SLA-02, EQ-01, EQ-02) dùng khung này. Căn cứ: kế hoạch `docs/plans/gd1/1-4-giao-dien-quan-tri.md`, gồm K1–K10, Q4, Q5, quy ước tệp Task 6–14, bảng trạng thái chung và mẫu ghi bất đồng bộ.
+
+Khung **chỉ gom phần kỹ thuật lặp lại**: phiên sẵn sàng, đọc và ghi có kiểm thế hệ phạm vi, thứ tự đọc lại phiên, hủy GET và làm mới K7. Mọi quy tắc nghiệp vụ của từng màn vẫn ở lớp nghiệp vụ của màn đó: id đã tạo, tập thành viên, lượt chọn, mốc tải lại cây, ánh xạ lỗi theo dòng, bí mật. Khung **không làm giảm** bảng tiêu chí đạt hay bảng trạng thái của bất kỳ task nào.
 
 ## 1. Vì sao cần khung
 
-Màn trạm (7A), danh mục và cấu hình (Task 9) đã cùng làm một việc theo ba cách hơi khác nhau. Mỗi lần làm lại, các lượt soát đều bắt cùng một loại lỗi.
+Màn trạm (7A), danh mục và cấu hình (Task 9) cùng làm một việc theo vài cách khác nhau. Các lượt soát nhiều lần bắt cùng một loại lỗi.
 
 | Phần lặp | Đang ở đâu (`apps/web/src`) | Khác nhau |
 |---|---|---|
-| Điều kiện phiên sẵn sàng (đã đăng nhập, đã đổi mật khẩu, không đang đăng xuất hay đọc lại phiên, đủ quyền) | `queries/stations.ts:123–129`, `queries/settings.ts:48–54,78–84,134–140`, `queries/preferences.ts:229–234,398–404`, `pages/stations/StationsPage.tsx:289–295` | Có chỗ kiểm quyền trong hook, có chỗ chỉ dựa vào route |
-| Ghi có kiểm thế hệ phạm vi: gửi, kiểm, hủy GET, kiểm, làm mới K7 | `queries/stations.ts:149–225`, `queries/settings.ts:77–113,133–169`, `queries/preferences.ts:278–351` | Chỉ trạm có `refreshSession` trước khi làm mới. Trạm khóa theo phạm vi ở mức module, danh mục khóa bằng `submittingRef` của component (mất khi rời màn) |
-| Kho khóa và người nghe ở mức module | `queries/stations.ts:58–89`, `queries/preferences.ts:58–87` | Gần như giống hệt |
-| Bản nháp từ dữ liệu đã tải | Trạm: hộp sửa dựng lại theo `key`, state khởi tạo một lần (`StationFormModal.tsx:91–106,416–427`). Danh mục, cấu hình: `initializedRef` + `useEffect` (`CatalogPage.tsx:262–271`, `SettingsPage.tsx:66–77`) | Hai cách, cách thứ hai dễ bị tải nền ghi đè |
-| Lỗi API về ô | Trạm dùng `extractFieldErrors` (`i18n/api-error.ts:136`). Danh mục tự ánh xạ theo mã (`CatalogPage.tsx:457–483`) | Hai đường |
-| Bảng trên máy tính, thẻ trên điện thoại | `CatalogPage.tsx:909–1194` (ô lặp khoảng 50 dòng) | Trạm dùng token `touch-target`, danh mục viết cứng `48px` |
-| Khung kiểm thử `makeMe`, `mockDesktop`, `hookWrapper` | Lặp ở 4 tệp kiểm thử | — |
-
-Khung gom các phần trên thành **một cách làm**, viết và soát một lần. Màn mới chỉ khai báo khóa, quyền, hàm gọi API và phần hiển thị riêng.
+| Điều kiện phiên sẵn sàng | `queries/stations.ts:123–129`, `queries/settings.ts:48–54,78–84,134–140`, `queries/preferences.ts:229–234,398–404`, `pages/stations/StationsPage.tsx:289–295` | Cùng 5 vế. Có chỗ thêm quyền, có chỗ không (`useListCatalog` dựa vào route và ngoại lệ API) |
+| Ghi có kiểm thế hệ: gửi, kiểm, hủy GET, kiểm, làm mới K7 | `queries/stations.ts:149–225`, `queries/settings.ts:77–113,133–169`, `queries/preferences.ts:278–351` | Chỉ trạm đọc lại phiên trước khi làm mới. Trạm khóa ở module theo thế hệ. Cấu hình, danh mục không khóa ở hook, trang chặn bấm lặp bằng `submittingRef`. Tùy chọn danh sách khóa theo `scopeSeq` và màn, ghi DTO vào cache trước khi làm mới |
+| Kho khóa và người nghe ở module | `queries/stations.ts:58–89`, `queries/preferences.ts:58–87` | Gần như giống hệt |
+| Bản nháp | Trạm: hộp sửa dựng lại theo `key`, state khởi tạo một lần (`pages/stations/StationFormModal.tsx:91–106,416–427`). Danh mục: `initializedSeqRef` theo lượt chọn nhóm (`pages/settings/CatalogPage.tsx:250–271`). Cấu hình: `initializedRef` sau mount (`pages/settings/SettingsPage.tsx:55–77`) | Cả ba đều chặn tải nền ghi đè, nhưng mỗi màn một cách |
+| Lỗi API về ô | Trạm: `extractFieldErrors` (`i18n/api-error.ts:136–162`) cộng nhánh `STATION_CYCLE` (`StationFormModal.tsx:134–142`). Danh mục: ánh xạ theo dòng (`CatalogPage.tsx:457–483`) | Hai đường |
+| Bảng trên máy tính, thẻ trên điện thoại | `CatalogPage.tsx:909–1194` (các ô lặp khoảng 50 dòng) | Trạm dùng token `touch-target`, danh mục viết cứng `48px` |
+| Trợ giúp kiểm thử | `makeMe` lặp ở bốn tệp kiểm thử trạm và cài đặt. `mockDesktop`, `hookWrapper` lặp ở hai tệp cài đặt | — |
 
 ## 2. Phạm vi
 
-- **Trong khung:** hook phiên sẵn sàng, đọc có phạm vi, lõi ghi có phạm vi (kể cả ghi nhiều bước và đọc lại phiên), đọc dữ liệu đã ổn định trước khi ghi, ánh xạ lỗi về ô, vài thành phần giao diện vỏ và bộ trợ giúp kiểm thử.
-- **Không trong khung:** máy chủ, `@vpm/shared`, `@vpm/api-client`, hệ route (Task 5), bộ cột và lọc (Task 6, `ListPreferences`, `useListPreferences` giữ nguyên), cây trạm. Không thêm thư viện (K1).
-- **Chuyển mã cũ:** chỉ chuyển **tầng hook** của `queries/settings.ts` (cả ba hook) và lõi ghi của `queries/stations.ts` sang khung. Hai bộ kiểm thử có sẵn làm lưới hồi quy. **Không sửa trang** `StationsPage`, `StationFormModal`, `CatalogPage`, `SettingsPage`. Phần giao diện của khung được dùng lần đầu ở 7B. Hook cũ **giữ nguyên kiểu trả về và tên xuất**: `useStationMutations` vẫn trả `StationMutationsState` với các phase `awaiting_tree_reload`… như hiện nay (lớp chuyển đổi nằm trong `queries/stations.ts`), `useUpdateSettings`, `useUpsertCatalog` vẫn trả `SettingsWriteResult`. `clearStationSyncState` còn xuất để không vỡ lời gọi cũ, thân gọi `clearScopedWriteState`.
+- **Trong khung:** mục 3.1–3.7.
+- **Không trong khung:** máy chủ, `@vpm/shared`, `@vpm/api-client`, hệ route và menu (Task 5), bộ cột và lọc (Task 6: `ListPreferences`, `useListPreferences`, Q5 giữ nguyên), cây trạm, các hook nguồn của Task 2 và 7A (`queries/org.ts`, `queries/customers.ts`). Không thêm thư viện (K1).
+- **Chuyển mã cũ (bắt buộc, không đổi hành vi):** ba hook ghi và đọc `useGetSettings`, `useUpdateSettings`, `useUpsertCatalog` trong `queries/settings.ts` (giữ nguyên `usePendingCatalogGroups`), và lõi ghi của `useStationMutations` trong `queries/stations.ts`. Mục 3.8 ghi hợp đồng tương thích.
+- **Không sửa:** trang `StationsPage`, `StationFormModal`, `CatalogPage`, `SettingsPage`, và **không sửa bất kỳ tệp kiểm thử cũ nào** trong 7K. Phần giao diện của khung (mục 3.6) dùng lần đầu ở 7B.
 
 ## 3. Các phần của khung
 
-Tên tệp tính từ `apps/web/src/`. Mọi thứ xuất theo tên (named export).
+Đường dẫn tính từ `apps/web/src/`. Mọi hàm, hook, thành phần và kiểu props xuất theo tên. `session/useSessionReady.ts` là ngoại lệ có chủ ý của K1 (hook đặt cạnh `session/useSession.ts` vì chỉ đọc phiên).
 
 ### 3.1 `session/useSessionReady.ts`
 
 ```ts
-useSessionReady(permission?: Permission | readonly Permission[]): {
-  ready: boolean; userId: number | null; scopeGen: number;
-}
+useSessionReady(opts?: {
+  permission?: Permission | readonly Permission[];   // mảng: có MỘT quyền là đạt
+  extra?: boolean;                                   // điều kiện riêng của màn, mặc định true
+}): { ready: boolean; userId: number | null }
 ```
 
-- `ready` đúng khi đủ cả: `status === 'authenticated'`, `me !== null`, `!me.must_change_password`, `!isLoggingOut`, `!isRevalidating`, và có quyền. Mảng quyền nghĩa là **một trong các quyền** (vd `['team.view', 'team.manage']` theo Q4).
-- Không truyền quyền nghĩa là chỉ cần phiên sẵn sàng, dùng cho các ngoại lệ API có sẵn (`GET /catalog/:group`, `GET /stations`).
-- `scopeGen` là `getScopeGeneration()` đọc lúc render, chỉ dùng để chụp lúc phát lệnh. Khi so thì gọi lại `getScopeGeneration()`.
+- `ready` đúng khi đủ cả: `status === 'authenticated'`, `me !== null`, `!me.must_change_password`, `!isLoggingOut`, `!isRevalidating`, quyền (nếu có) và `extra`.
+- Bỏ trống `permission` chỉ có nghĩa là "phiên sẵn sàng", **không** chứng minh người nội bộ hay phạm vi. Ngoại lệ API có điều kiện thêm (vd `GET /stations` cần người nội bộ trong phạm vi, `apps/api/src/modules/m1-platform/stations.service.ts:60–98`) thì màn truyền `extra`. Không suy điều kiện từ tên vai trò (K6).
+- Quyền đọc nhóm dạng "một trong hai" (`['team.view', 'team.manage']`) khác quyền cho route, ứng viên và ghi (`team.manage`). Màn truyền đúng quyền cho từng việc.
+- `isRevalidating` chỉ phản ánh lúc `clearScope` đang chạy, không phải mọi lần đọc `/me`. Khung không dựa vào nó để biết phiên đã đọc lại xong.
 
 ### 3.2 `queries/scoped-query.ts` – `useScopedQuery`
 
 ```ts
 useScopedQuery<T>(opts: {
-  queryKey: readonly unknown[];          // theo K7, phần tử thứ 3 là userId
-  permission?: Permission | readonly Permission[];
+  queryKey: readonly unknown[];      // theo K7; khóa do <nhóm>Keys của từng nhóm khai
+  ready: boolean;                    // từ useSessionReady của đúng quyền đọc
   queryFn: (signal: AbortSignal) => Promise<T>;
-  enabled?: boolean;                     // mặc định true
+  enabled?: boolean;                 // mặc định true
 }): UseQueryResult<T, Error>
 ```
 
-- `enabled` thực tế là `enabled && ready`. Thiếu quyền thì **không phát GET**, kể cả khi người gọi không truyền `enabled` (Q4).
-- Trước và sau khi gọi `queryFn`, nếu `signal.aborted` hoặc thế hệ đã đổi thì ném `AbortError`. Kết quả cũ không bao giờ vào cache của phạm vi mới. Đây là mẫu `useGetSettings` (`queries/settings.ts:56–69`) đưa lên khung.
-- Khóa vẫn do từng nhóm khai ở đối tượng `<nhóm>Keys` như hiện nay. Khung **không** dựng khóa thay, để giữ nguyên các nhánh K7 đã có.
+- `enabled` thực tế là `enabled && ready`. Thiếu quyền thì không phát GET kể cả khi người gọi không truyền `enabled` (Q4).
+- **Chặn ngay trước HTTP**, áp cả cho `refetch()`, `invalidateQueries`, tải trước: `queryFn` kiểm `ready` của lần render hiện hành và `getScopeGeneration()` so với thế hệ chụp lúc render. Sai một vế thì ném `AbortError`, **không gọi client**. Sau khi client trả về, kiểm `signal.aborted` và thế hệ lần nữa. Mọi đổi quyền hay trạm đều đổi thế hệ (`session/SessionProvider.tsx:195–206`), nên thế hệ chụp lúc render đủ chặn closure cũ.
+- Không dùng `useScopedQuery` cho dữ liệu bí mật (BIOS, mật khẩu). Xem mục 3.7.
 
 ### 3.3 `queries/scoped-write.ts` – lõi ghi
 
-Lõi là hàm thuần `runScopedWrite`, kiểm thử được mà không cần React. Hook `useScopedWrite` chỉ bọc lại nó cùng `useSession` và `useQueryClient`. Hook cũ đang dùng `useMutation` (`queries/settings.ts`) **giữ nguyên `useMutation` và `mutationKey`**, chỉ thay thân `mutationFn` bằng lời gọi `runScopedWrite`, vì `usePendingCatalogGroups` (`queries/settings.ts:120–125`) đọc lệnh đang chờ theo `mutationKey`. Kết quả `error` thì `mutationFn` ném lại nguyên lỗi, để giữ kiểu `SettingsWriteResult` hiện có.
-
 ```ts
+interface ScopedWriteDeps {
+  queryClient: QueryClient;
+  getScopeGeneration: () => number;           // getter sống của SessionProvider
+  refreshSession: () => Promise<MeDto | null>; // bọc refreshSession({ broadcast: true })
+}
+
+interface ScopedWriteOptions<T> {
+  ready: boolean;                    // phiên sẵn sàng + quyền GHI, tính lúc phát lệnh
+  userId: number | null;
+  expectedScope: number;             // thế hệ của lệnh (xem dưới)
+  lockId?: string;                   // có: khóa module + trạng thái đồng bộ; không: không khóa
+  request: (ctx: { assertScope(): void }) => Promise<T>;
+  refreshSession?: 'never' | 'always' | ((data: T) => boolean);  // mặc định 'never'
+  cancelKeys: readonly (readonly unknown[])[];
+  invalidateKeys: readonly (readonly unknown[])[];
+}
+
 type ScopedWriteResult<T> =
-  | { status: 'succeeded'; data: T }
+  | { status: 'succeeded'; data: T; writeCompletedAt: number }
   | { status: 'error'; error: unknown }
   | { status: 'session_refresh_failed'; data: T; error: unknown }
   | { status: 'stale' }
   | { status: 'busy' };
 
-interface ScopedWriteOptions<T> {
-  lockId?: string;                        // vd 'teams', 'users:reset-password'. Bỏ trống: không khóa
-  request: (ctx: { assertScope(): void }) => Promise<T>;
-  cancelKeys: readonly (readonly unknown[])[];
-  invalidateKeys: readonly (readonly unknown[])[];
-  refreshSession?: 'never' | 'always' | ((data: T) => boolean);   // mặc định 'never'
-}
+runScopedWrite<T>(deps: ScopedWriteDeps, opts: ScopedWriteOptions<T>): Promise<ScopedWriteResult<T>>
+useScopedWrite(): { deps: ScopedWriteDeps; scopeGenAtRender: number }
+retryScopedSessionRefresh(deps, lockId): Promise<'succeeded' | 'session_refresh_failed' | 'stale' | 'busy'>
+acknowledgeScopedReload(userId, expectedScope, lockId): void
+useScopedWriteState(userId, expectedScope, lockId): ScopedSyncState
+clearScopedWriteState(): void
 ```
 
-Thứ tự bắt buộc, giữ đúng như `queries/stations.ts:149–225` hiện nay:
+`runScopedWrite` không phụ thuộc React, kiểm thử được bằng hàm giả. **Nguồn `expectedScope`:** cấu hình và danh mục lấy từ `variables.expectedScope` như hiện nay (`queries/settings.ts:33–42`). Trạm lấy thế hệ chụp lúc render của callback (`queries/stations.ts:120`). Màn mới chụp `scopeGenAtRender` khi người dùng bấm, truyền vào lệnh. Không bao giờ thay bằng thế hệ của lần render mới nhất.
 
-1. Phiên chưa sẵn sàng, hoặc thế hệ lúc gọi khác thế hệ đã chụp → `stale`, **0 yêu cầu**.
-2. Có `lockId` thì lấy khóa `${userId}:${scopeGen}:${lockId}` trong kho module. Đã có người giữ → `busy`, 0 yêu cầu. Khóa luôn được trả trong `finally`. Màn mới **bắt buộc** có `lockId`. Hook danh mục, cấu hình khi chuyển thì **không** thêm khóa (để không đổi hành vi, trang đã chặn bấm lặp bằng `submittingRef`). Trạm giữ khóa như hiện nay.
-3. Gọi `request(ctx)`. Lỗi: thế hệ đã đổi thì `stale`, còn lại thì `error`. **Không tự gửi lại.**
-4. Ghi nhiều bước (vd 7B: `POST /teams` rồi `PUT /teams/:id`) viết trong cùng một `request`, gọi `ctx.assertScope()` sau mỗi `await`. `assertScope` ném lỗi riêng `StaleScopeError` khi thế hệ đổi, lõi đổi lỗi này thành `stale`, nên bước sau không được gửi. Bước trước đã thành công mà bước sau lỗi thì màn tự xử lý theo bảng trạng thái của task. Lõi trả `error` kèm nguyên lỗi, màn đọc phần đã tạo từ biến của chính nó.
-5. Thành công mà thế hệ đã đổi → `stale`, không làm mới, không cập nhật giao diện.
-6. Nếu cần đọc lại phiên (`'always'` hoặc hàm trả `true`): `await refreshSession({ broadcast: true })`. Ném lỗi trong cùng thế hệ → `session_refresh_failed` (kèm `data`), **chưa làm mới**. Trả `null`, buộc đổi mật khẩu hoặc thế hệ đổi → `stale`.
-7. `await cancelQueries` cho từng khóa trong `cancelKeys`, kiểm lại thế hệ.
-8. `invalidateQueries` cho từng khóa trong `invalidateKeys` (không chờ), trả `succeeded`.
+**Thứ tự bắt buộc** (giữ đúng `queries/stations.ts:149–225` và `queries/settings.ts:77–113,133–169`). "Kiểm thế hệ" nghĩa là `getScopeGeneration() === expectedScope`.
 
-Các phần đi kèm:
+1. `!ready` hoặc thế hệ lệch → `stale`, 0 yêu cầu.
+2. Có `lockId`: lấy khóa `${userId}:${expectedScope}:${lockId}`. Đang có người giữ → `busy`, 0 yêu cầu. Trả khóa trong `finally`. Đặt trạng thái `writing`.
+3. `await request(ctx)`. Ném lỗi: thế hệ lệch → `stale`, còn lại → `error` (nguyên lỗi), về `idle`, 0 đọc phiên, 0 hủy, 0 làm mới. Không tự gửi lại.
+4. Ghi xong: chụp `writeCompletedAt = Date.now()` **ngay**, rồi kiểm thế hệ, lệch → `stale`.
+5. Nếu cần đọc lại phiên: đặt `refreshing_session`, `await deps.refreshSession()`. Ném lỗi: thế hệ lệch → `stale`, cùng thế hệ → `session_refresh_failed` kèm `data`, đặt trạng thái `session_refresh_failed`, chưa làm mới. Trả `null`, buộc đổi mật khẩu hoặc thế hệ lệch → `stale`.
+6. Lần lượt `await cancelQueries` từng khóa trong `cancelKeys`, **kiểm thế hệ sau mỗi lần**. Lệch thì dừng, không hủy khóa kế tiếp (tránh hủy GET của phiên mới), trả `stale`.
+7. Có `lockId`: đặt `awaiting_reload` kèm `writeCompletedAt`. Gọi `invalidateQueries` từng khóa trong `invalidateKeys`, **không chờ**. Trả `succeeded`.
 
-- `retrySessionRefresh(lockId)`: chỉ chạy lại bước 6–8, dùng khóa riêng. Không gửi lại lệnh ghi (08-S4, mẫu `queries/stations.ts:237–303`).
-- Trạng thái đồng bộ theo khóa: `idle | writing | refreshing_session | session_refresh_failed | awaiting_reload`, đọc qua `useSyncExternalStore`. Màn dùng trạng thái này để khóa nút và hiện thông báo theo bảng trạng thái chung. Kiểu dữ liệu tổng quát theo `T`, như `StationSyncState`.
-- `clearScopedWriteState()` xóa toàn bộ khóa và trạng thái. `SessionProvider.clearScope` gọi hàm này **thay cho** `clearStationSyncState()` (`session/SessionProvider.tsx:202`).
-- Rời màn khi đang ghi thì lõi vẫn chạy hết bước 8, vì khóa nằm ở module, không ở component. Đây là dòng "Rời màn rồi ghi thành công" của bảng trạng thái chung.
+**Ghi nhiều bước** (vd 7B `POST /teams` rồi `PUT /teams/:id`) nằm trong một `request`. Sau mỗi `await` gọi `ctx.assertScope()`. Hàm này ném `StaleScopeError` khi thế hệ lệch, lõi đổi thành `stale` và bước sau không được gửi. **Khi bước trước đã ghi thành công mà bước sau lỗi trong cùng thế hệ, `request` không được ném**. Nó phải trả kết quả "thành công một phần" do lớp nghiệp vụ định nghĩa (vd `{ kind: 'created_without_members', team, error }`). Như vậy lõi vẫn đọc lại phiên, hủy và làm mới K7 đúng một lần, kể cả khi màn đã đóng. Màn chỉ báo "đã tạo nhưng chưa thêm được" khi còn đúng lượt mở, và lần lưu sau chỉ gửi PUT theo id đã tạo. Chỉ khi bước đầu tiên lỗi thì `request` mới ném.
+
+**Trạng thái đồng bộ** (chỉ khi có `lockId`): `idle | writing | refreshing_session | session_refresh_failed | awaiting_reload`. Kho module chỉ giữ **phase, `writeCompletedAt` và cấu hình thử lại (`cancelKeys`, `invalidateKeys`)**, không giữ `data`. Màn đọc qua `useScopedWriteState` (`useSyncExternalStore`). Thoát `awaiting_reload` chỉ bằng `acknowledgeScopedReload`, do lớp nghiệp vụ gọi khi đã thấy dữ liệu mới thật (vd trạm: GET thành công, không đang tải, chưa bị đánh dấu cũ, `dataUpdatedAt > writeCompletedAt`, `pages/stations/StationsPage.tsx:300–338`). Một lệnh ghi mới cùng khóa ghi đè trạng thái như hiện nay ở trạm.
+
+**Thử lại đọc phiên:** `retryScopedSessionRefresh` có khóa riêng (`retry:` + khóa ghi), chỉ chạy bước 5–7 với cấu hình đã lưu. **Không gửi lại lệnh ghi** (08-S4, mẫu `queries/stations.ts:237–303`). Lỗi GET dữ liệu sau khi đã làm mới thì màn chỉ thử lại GET đó.
+
+**Dọn khi đổi phạm vi:** `clearScopedWriteState()` xóa mọi khóa và trạng thái. `SessionProvider.clearScope` gọi hàm này tại chỗ đang gọi `clearStationSyncState()` (`session/SessionProvider.tsx:18,202`). Lệnh cũ hoàn tất muộn không được dựng lại trạng thái (bước 3–6 đã trả `stale`).
+
+**Rời màn khi đang ghi:** lõi là promise độc lập với component, vẫn chạy hết bước 7. Mọi hủy và làm mới nằm trong lõi, không nằm trong callback của component.
 
 ### 3.4 `queries/settled-query.ts` – `readSettledQuery`
 
-`readSettledQuery<T>(queryClient, queryKey): T | null` trả dữ liệu chỉ khi truy vấn ở `success`, `fetchStatus === 'idle'` và chưa bị đánh dấu cũ (`isInvalidated === false`). Ngược lại trả `null`. Màn gọi ngay trước khi ghi dựa trên dữ liệu đã tải. Nhận `null` thì không gửi gì (vd 7B: chưa có `members` đúng nhóm thì 0 PUT). Mẫu: kế hoạch 1.4, mục "Mẫu ghi bất đồng bộ".
+`readSettledQuery<T>(queryClient, queryKey): T | undefined` trả dữ liệu khi truy vấn có `status === 'success'`, `fetchStatus === 'idle'`, không `isInvalidated` và có `data !== undefined`. Các ca khác trả `undefined`.
+
+- Đây là **điều kiện tối thiểu** cho lệnh ghi thay cả tập (vd PUT thay toàn bộ thành viên). Nó không xác minh đúng bản ghi: lớp nghiệp vụ vẫn tìm đúng id trong dữ liệu, kiểm trường cần có (vd `members` có thật, phân biệt chưa tải với `[]` có chủ ý) và đối chiếu lượt chọn hiện hành.
+- Chặn bảo thủ: dữ liệu bị đánh dấu cũ thì khóa lưu và có đường tải lại đúng quyền để mở khóa.
+- **Không** dùng cho ô tham chiếu bị khóa vì thiếu quyền: theo Q4, lưu trường khác không cần GET nguồn đó.
+- Không áp ngược cho các chỗ đang có cách kiểm riêng: `queries/preferences.ts:292–300`, `CatalogPage.tsx:492–525`, `SettingsPage.tsx:110–115`.
 
 ### 3.5 `i18n/form-errors.ts` – `mapApiErrorToForm`
 
 ```ts
-mapApiErrorToForm(t, error, opts?: { codeToField?: Record<string, string> }):
-  { fieldErrors: Record<string, string>; general: string | null }
+mapApiErrorToForm(t, error, opts: {
+  fields: readonly string[];               // các ô màn đang hiển thị
+  codeToField?: Record<string, string>;    // mã không có details.field → ô cố định
+}): { fieldErrors: Record<string, string>; general: string | null }
 ```
 
-- Dựa trên `extractFieldErrors` (`details.field`, `details.issues[].path`). `codeToField` gắn mã không có `details.field` vào một ô cố định (vd `STATION_CYCLE` → `parent_id`, `ADMIN_REQUIRES_ALL_STATIONS` → `all_stations`).
-- Không có ô thì về `general`, dịch qua `translateApiError`. Mã lạ dùng `errors:UNKNOWN`. **Không in `details`, `message` hay id** (K10).
-- Lỗi kiểm ở giao diện (trước khi gửi) vẫn để ở tệp ngôn ngữ của từng màn, không gộp vào `errors:`.
+- Thứ tự: đường dẫn hợp lệ từ `details.field` hoặc `details.issues[].path` **có trong `fields`** → `codeToField` → `general`. Dựa trên `extractFieldErrors` và `translateApiError` (`i18n/api-error.ts:108–162`). 429 chờ khóa dùng đúng bản dịch hiện có (`i18n/api-error.ts:108–116`).
+- Mã lạ ra `errors:UNKNOWN`. **Không in `details`, `message` hay id** (K10). Lỗi chỉ có `details.user_id` (vd 409 đổi nhóm) về `general`.
+- Màn lưu **lỗi gốc** và gọi lại hàm khi đổi ngôn ngữ, không lưu chuỗi đã dịch.
+- Lỗi theo dòng (danh mục) và lỗi kiểm ở giao diện vẫn do từng màn xử lý.
 
 ### 3.6 Thành phần giao diện – `components/admin/`
 
-| Thành phần | Việc | Bắt buộc |
+Mỗi thành phần một tệp `PascalCase.tsx`, xuất cả kiểu props. Chữ hiển thị do màn truyền vào **đã dịch**, trừ các khóa chung đã có: `common:close`, `common:retry`, `common:clearFilters`. 7K không thêm khóa vào `i18n/*/common.json`.
+
+| Tệp | Việc | Bắt buộc |
 |---|---|---|
-| `AdminAlert` | Một khối thông báo theo token `alert-danger`, `alert-warning`, `alert-success`. Thay 5 bản chép tay hiện có ở màn mới | Không dùng `color="red"` |
-| `ListStates` | Chọn `LoadingState`, `ErrorState` (thử lại), `EmptyState` (xóa lọc nếu đang lọc) hoặc nội dung | Dùng 3 thành phần có sẵn, không viết lại |
-| `ResponsiveRecords` | Từ 48em trở lên là bảng có tiêu đề ghim. Dưới 48em là thẻ xếp dọc. Cột khai một lần `{ key, header, render, mobile: 'title' \| 'meta' \| 'hidden' }`, thao tác dòng khai một lần | Vùng bấm dùng token `touch-target`, cấm viết cứng `48px` |
-| `FormModalShell` | Hộp sửa: tiêu đề, `AdminAlert` lỗi chung, nút Lưu và Hủy ở chân hộp, khóa đóng khi đang lưu. Dưới 48em hiện toàn màn hình, nút lưu và ô cuối không bị che | Màn đặt `key` theo bản ghi, state khởi tạo một lần, **không** đồng bộ bản nháp từ truy vấn bằng `useEffect` |
+| `AdminAlert.tsx` | Khối thông báo theo token `alert-danger`, `alert-warning`, `alert-success` (`theme/tokens.gen.ts`) | Không dùng `color="red"` |
+| `ListStates.tsx` | Chọn `LoadingState`, `ErrorState` (thử lại), `EmptyState` (nút xóa lọc khi đang lọc) hoặc nội dung. Lỗi khi đang có dữ liệu cũ thì vẫn hiện dữ liệu kèm `AdminAlert` | Dùng ba thành phần có sẵn trong `components/` |
+| `ResponsiveRecords.tsx` | Từ 48em trở lên là bảng có tiêu đề ghim. Dưới 48em là thẻ xếp dọc. Cột khai một lần `{ key, header, render, mobile: 'title' \| 'meta' \| 'hidden' }`, thao tác dòng có nhãn trợ năng do màn truyền | Nhận danh sách cột **đang hiển thị** từ màn (đã qua `useListPreferences`). Không tự xử lý Q5. Vùng bấm dùng token `touch-target`, cấm viết cứng `48px` |
+| `FormModalShell.tsx` | Hộp sửa: tiêu đề, `AdminAlert` lỗi chung, chân hộp có nút lưu và hủy (nhãn do màn truyền), chặn đóng khi đang lưu ở mọi đường (nút X, Esc, bấm nền, nút hủy). Dưới 48em hiện toàn màn hình, nút lưu và ô cuối không bị che | Màn đặt `key` theo bản ghi và lượt mở, state khởi tạo một lần, **không** đồng bộ bản nháp từ truy vấn bằng `useEffect` |
 
-**Quy tắc bản nháp:** mở hộp sửa thì chụp dữ liệu gốc bằng `readSettledQuery`. Chưa có dữ liệu thì khóa nút sửa. Đổi bản ghi A → B thì `key` đổi, hộp dựng lại. Tải nền không ghi đè bản nháp. Mẫu: `StationFormModal.tsx:91–106,416–427`.
+**Quy tắc bản nháp:** cho phép mở hộp và chọn bản ghi để tải chi tiết. **Khóa nút lưu** đến khi dữ liệu gốc đúng khóa, đúng id và đọc được qua `readSettledQuery`. Giữ bản gốc và bản nháp riêng. Callback của bản ghi A bị từ chối khi đang mở B, kể cả khi cache A còn tốt (so id và lượt mở). Tải nền không ghi đè bản nháp. Mẫu: `StationFormModal.tsx:91–106,416–427`.
 
-### 3.7 Trợ giúp kiểm thử – `apps/web/test/helpers/`
+### 3.7 Ranh giới bí mật (K10)
 
-- `session.ts`: `makeMe(overrides)`, `renderWithSession(ui, { me, permissions, scopeGen })`, cùng cách đổi thế hệ trong kiểm thử để giả lập đổi phạm vi.
-- `media.ts`: `mockDesktop()`, `mockMobile()`.
-- `query.ts`: `createTestQueryClient()`, `hookWrapper(queryClient)`.
-- Giữ nguyên và dùng tiếp: `deferred.ts`, `safe-expect.ts`, `k7.ts`, `e2e/helpers-core.ts`, `e2e/helpers.ts`.
-- Tệp kiểm thử cũ không bắt buộc chuyển sang helper mới.
+Khung **không bao giờ chở bí mật**. Áp cho mật khẩu tạm (Task 8: tạo người, cấp lại mật khẩu) và BIOS (Task 13).
+
+- Kiểu `T` của `runScopedWrite` và dữ liệu của `useScopedQuery` **không được chứa bí mật**. Kho module của khung không giữ `data` (mục 3.3).
+- Đường có bí mật gọi client trực tiếp trong `request`, tách bí mật ra ngay, trả `T` đã loại bí mật. Bí mật chỉ được giao cho đúng lượt mở còn sống (so id bản ghi, lượt mở và thế hệ) qua biến cục bộ của thành phần đang mở. Không đưa vào khóa, biến hay kết quả của Query/Mutation, kho module, closure thử lại, URL, storage hay log. Xóa khi đóng, đổi bản ghi, rời màn hoặc kết thúc phiên.
+- Đọc BIOS là thao tác riêng theo quyền, không qua Query cache. Vẫn làm mới `equipment` và `audit` theo task.
+- Giữ nguyên các ca 08-15, 08-21 và ca BIOS của Task 13. Khung có ca KC-19 chứng minh lõi không giữ `data`.
+
+### 3.8 Hợp đồng tương thích khi chuyển mã cũ
+
+| Hook | Giữ nguyên | Cách chuyển |
+|---|---|---|
+| `useGetSettings` | Khóa `settingsKeys.getSettings`, tham số `enabled`, quyền `settings.manage`, truyền `signal` | Thân dùng `useScopedQuery` |
+| `useUpdateSettings`, `useUpsertCatalog` | `useMutation`, `mutationKey` `['org','upsertCatalog']` và hình `variables` (`group`, `input`, `expectedScope`) mà `usePendingCatalogGroups` đọc (`queries/settings.ts:118–125`). Kiểu `SettingsWriteResult` (`succeeded` + `data` hoặc `stale`). Không khóa module, không đọc lại phiên | `mutationFn` gọi `runScopedWrite` không `lockId`, `refreshSession: 'never'`. Cấu hình: hủy `['settings']`, làm mới `SETTINGS_INVALIDATION_KEYS`. Danh mục: hủy `['org','listCatalog']`, làm mới `CATALOG_INVALIDATION_KEYS`. Kết quả `error` thì ném lại nguyên lỗi |
+| `useStationMutations` | Mọi export của `queries/stations.ts:9–56,106–114`: `STATION_INVALIDATION_KEYS`, `invalidateAfterStationWrite`, `StationSyncState` (kể cả tên phase `awaiting_tree_reload` và trường `station`), `StationWriteResult`, `StationSessionRetryResult`, `StationMutationsState`, `clearStationSyncState`. Cờ `isSaving`, `isRetryingSession` riêng, snapshot ổn định. Retry thành công có trạm thì dùng mốc mới, không có trạm thì về `idle`. `acknowledgeTreeReloaded` chỉ xóa phase chờ | `create`, `update` gọi `runScopedWrite` với `lockId: 'stations'`, `refreshSession: 'always'`, hủy `listStationsPrefix()`, làm mới 8 tiền tố. Lớp chuyển đổi trong `queries/stations.ts` giữ `station` đã lưu trong kho riêng của trạm và ánh xạ phase. `clearStationSyncState` còn xuất, thân gọi `clearScopedWriteState` |
+
+Các tệp kiểm thử cũ còn gọi `clearStationSyncState` (`pages/stations/StationsPage.test.tsx`, `pages/stations/station-mutations.test.tsx`) nên tên này phải còn chạy đúng.
 
 ## 4. Cách một màn mới dùng khung
 
 Theo quy ước tệp Task 6–14. Ví dụ AD-06:
 
-1. `queries/teams.ts`: khai `teamsKeys` và `TEAM_INVALIDATION_KEYS` (danh sách tiền tố theo bảng trạng thái của task). Viết `useListTeams` bằng `useScopedQuery` với `permission: ['team.view', 'team.manage']`. Viết hook ghi bằng `useScopedWrite` với `lockId: 'teams'` và `refreshSession: (team) => <đổi nhóm của mình>`.
-2. `pages/teams/TeamsPage.tsx`: `ListStates` + `ResponsiveRecords`, cùng `ListPreferences` nếu task có bộ cột.
-3. `pages/teams/TeamFormModal.tsx`: `FormModalShell`. Lỗi đi qua `mapApiErrorToForm` với `codeToField` của task.
-4. Kiểm thử của màn chỉ kiểm phần riêng: body, nguồn chọn, mã lỗi riêng, bố cục. Các nhánh `stale`, `busy`, đọc lại phiên, rời màn đã do kiểm thử của khung bao. Màn chỉ cần **một ca nối** cho mỗi lệnh ghi, chứng minh màn dùng đúng `lockId`, `cancelKeys`, `invalidateKeys` và cách đọc lại phiên.
+1. `queries/teams.ts`: khai `teamsKeys` và các danh sách tiền tố làm mới theo bảng trạng thái của 7B. `useListTeams` dùng `useScopedQuery` với `ready` từ `useSessionReady({ permission: ['team.view', 'team.manage'] })`. Hook ghi dùng `runScopedWrite` với `lockId: 'teams'`, quyền ghi `team.manage`, `refreshSession: (result) => <tư cách của me.id trong nhóm đích thay đổi>`. Kết quả thành công một phần định nghĩa ở đây.
+2. `pages/teams/TeamsPage.tsx`: `useListPreferences` + `ListPreferences` (Task 6, bắt buộc cho mọi danh sách theo quy ước tệp). AD-06 có một bảng, bỏ `tableKey`, `allowedFilters: {}`, không lưu `station_id` vào `filters_json`. Cột tùy chọn chốt khi giao 7B. Sau đó `ListStates` + `ResponsiveRecords`.
+3. `pages/teams/TeamFormModal.tsx`: `FormModalShell`, lỗi qua `mapApiErrorToForm`.
+4. **Kiểm thử:** giữ **mọi** ca bắt buộc của bảng tiêu chí và bảng trạng thái của task. Ngoài ra, mỗi lệnh ghi có thêm một ca nối chứng minh màn truyền đúng `lockId`, quyền, `expectedScope`, `cancelKeys`, `invalidateKeys` và chính sách đọc lại phiên. Ca nối là phần bổ sung, không thay ca nào.
 
-## 5. Bảng tiêu chí đạt cho việc dựng khung
+## 5. Bảng tiêu chí đạt cho Task 7K
 
-Viết kiểm thử trước. Mỗi dòng có bằng chứng đỏ theo `AGENTS.md` mục 6.
+Viết kiểm thử trước. Với KC-1–KC-17 và KC-19: viết kiểm thử theo đúng giao diện gọi của mục 3, viết mã cho xanh, rồi bỏ riêng đúng điều kiện sản phẩm ghi ở cột cuối, chạy Vitest một tệp, dán dòng `FAIL` thật, khôi phục và chạy xanh. Lỗi import, thiếu module hay sửa kiểm thử không tính là bằng chứng đỏ. KC-18 là hồi quy, không đòi đỏ.
 
-| ID | Ca bắt buộc | Khẳng định bắt buộc | Tầng kiểm/helper | Đối chứng phải đỏ |
+Mốc chờ chung: dùng `createDeferred`. Chờ tín hiệu yêu cầu đã bắt đầu, rồi chờ chính promise của lệnh và các GET liên quan về `idle`. So `getQueryData` với dữ liệu phân biệt được trước/sau và đếm số lần gọi, không chỉ đọc cờ `isInvalidated`.
+
+| ID | Ca bắt buộc | Khẳng định bắt buộc | Tầng | Bỏ riêng điều kiện này thì phải đỏ |
 |---|---|---|---|---|
-| KC-1 | `useSessionReady` với từng điều kiện sai, quyền đơn và mảng quyền | Mỗi điều kiện sai làm `ready = false`. Mảng quyền đạt khi có một quyền | Vitest hook | Bỏ một điều kiện hoặc đòi đủ cả mảng quyền |
-| KC-2 | `useScopedQuery` thiếu quyền, không truyền `enabled` | 0 GET | Vitest, đếm gọi | Bỏ kiểm quyền khi `enabled` mặc định |
-| KC-3 | Đổi thế hệ khi GET đang chờ (`createDeferred`) | Kết quả cũ không vào cache. Khóa phạm vi mới không có dữ liệu cũ | Vitest, `getQueryData` | Bỏ kiểm thế hệ sau `await` |
-| KC-4 | `runScopedWrite`: phiên chưa sẵn sàng, thế hệ lệch lúc gọi | `stale`, 0 yêu cầu | Vitest | Bỏ kiểm trước khi gửi |
-| KC-5 | Gọi hai lần liền cùng `lockId`; khác `lockId` | Lần hai `busy`, đúng 1 yêu cầu. Khác `lockId` thì cả hai chạy | Vitest `createDeferred` | Bỏ khóa hoặc khóa theo component |
-| KC-6 | Lỗi cùng thế hệ, lỗi sau khi đổi thế hệ | `error` (nguyên lỗi) / `stale`. Khóa được trả trong cả hai ca | Vitest | Không trả khóa khi lỗi |
-| KC-7 | Thành công, `refreshSession: 'never'` | Hủy đủ `cancelKeys` **trước** khi làm mới. Làm mới đúng `invalidateKeys`, không đụng nhánh khác | Vitest `expectK7Invalidated`, `expectK7Untouched` | Làm mới trước khi hủy hoặc làm mới thừa nhánh |
-| KC-8 | `refreshSession: 'always'`, đọc phiên chờ (`createDeferred`) | Chưa làm mới khi phiên chưa về. Phiên về rồi mới hủy và làm mới | Vitest | Làm mới song song với đọc phiên |
-| KC-9 | Đọc phiên ném lỗi cùng thế hệ, rồi `retrySessionRefresh` | `session_refresh_failed` kèm `data`, chưa làm mới. Thử lại chỉ gọi `/me`, không gửi lại lệnh ghi, xong thì làm mới | Vitest đếm yêu cầu | Thử lại gửi lại lệnh ghi |
-| KC-10 | Đọc phiên trả `null` hoặc buộc đổi mật khẩu | `stale`, không làm mới | Vitest | Vẫn làm mới |
-| KC-11 | Ghi hai bước, đổi thế hệ giữa hai bước | Bước hai không được gửi, kết quả `stale` | Vitest `createDeferred` | Bỏ `assertScope` |
-| KC-12 | Rời màn (unmount) khi đang ghi, sau đó ghi thành công | Vẫn hủy và làm mới đủ khóa | Vitest | Làm mới trong callback của component |
-| KC-13 | `clearScope` khi đang giữ khóa | Khóa và trạng thái bị xóa. Phạm vi mới ghi được ngay | Vitest | Không gọi `clearScopedWriteState` |
-| KC-14 | `readSettledQuery` ở `pending`, đang tải nền, `error`, đã bị đánh dấu cũ, `success` | `null` ở bốn ca đầu, dữ liệu ở ca cuối | Vitest | Chỉ xét `status === 'success'` |
-| KC-15 | `mapApiErrorToForm` có `details.field`, có `issues[].path`, có `codeToField`, mã lạ, lỗi có `details.user_id` | Đúng ô. Mã lạ ra `errors:UNKNOWN`. Không chuỗi nào chứa id hay `message` | Vitest `expectSafe` | In `details` hoặc bỏ `codeToField` |
-| KC-16 | `FormModalShell`: bấm đóng, Esc và nút Hủy khi đang lưu | Không đóng. Hết lưu thì đóng được | Vitest | Cho đóng khi đang lưu |
-| KC-17 | `ResponsiveRecords` ở desktop và điện thoại | Bảng ≥48em, thẻ dưới 48em. Cột `hidden` không hiện trên thẻ. Thao tác dòng có nhãn trợ năng song ngữ | Vitest `mockDesktop`, `mockMobile` | Hiện bảng trên điện thoại |
-| KC-18 | `[Hồi quy]` Chuyển `queries/settings.ts` và lõi ghi `queries/stations.ts` | Mọi ca trong `station-mutations.test.tsx`, `StationsPage.test.tsx`, `CatalogPage.test.tsx`, `SettingsPage.test.tsx` xanh, **không sửa tệp kiểm thử nào**. `e2e:real` của trạm, danh mục, cấu hình xanh | Vitest, lệnh B | — |
+| KC-1 | `useSessionReady`: từ phiên đúng, lần lượt đổi từng vế; không truyền quyền; quyền đơn; mảng chỉ có quyền thứ hai; không có quyền nào; `extra=false` | Mỗi vế sai làm `ready=false`. Mảng đạt khi có một quyền | Vitest hook | Từng vế; đổi `some` thành `every` |
+| KC-2 | `useScopedQuery`: thiếu quyền với `enabled` mặc định và `false`; thiếu quyền rồi gọi `refetch()`; đối chứng đủ một quyền | Thiếu quyền: 0 lần gọi client ở cả ba đường. Đủ quyền: đúng 1 lần | Vitest đếm gọi | Chặn trong `enabled`; chặn trong `queryFn` trước HTTP |
+| KC-3 | Cùng khóa, cùng quyền, signal chưa hủy; đổi thế hệ (giữ quyền) sau khi GET bắt đầu, rồi thả kết quả. Tách thêm: GET lỗi muộn sau đổi thế hệ | Dữ liệu cũ không vào cache, lỗi cũ không hiện | Vitest `createDeferred`, `getQueryData` | So thế hệ sau `await` |
+| KC-4 | `runScopedWrite`: `ready=false` cùng thế hệ; `ready=true` nhưng thế hệ lệch | `stale`, 0 yêu cầu | Vitest | Từng vế của bước 1 |
+| KC-5 | Hai lần gọi cùng khóa từ **hai hook khác nhau** cùng client và phạm vi; khác `lockId`; thả rồi gọi lại | Lần hai `busy`, đúng 1 yêu cầu. Khác `lockId` cả hai chạy. Sau khi thả gọi lại được | Vitest `createDeferred` | Khóa module (đổi thành khóa theo hook) |
+| KC-6 | Lỗi cùng thế hệ; lỗi sau đổi thế hệ | Đúng đối tượng lỗi / `stale`. 0 đọc phiên, 0 hủy, 0 làm mới. Khóa cũ đã nhả | Vitest | `finally`; so thế hệ trong nhánh lỗi |
+| KC-7 | Thành công, `'never'`: giữ một GET cũ và promise hủy chưa xong | Chưa làm mới khi hủy chưa xong. Hủy đúng `cancelKeys`. Làm mới đúng `invalidateKeys`, nhánh khác nguyên. Thả GET cũ sau GET mới thì dữ liệu cuối là bản mới | Vitest `getQueryData`, `expectK7Invalidated`, `expectK7Untouched` | `await` của bước 6; thứ tự hủy/làm mới; một tiền tố |
+| KC-8 | `'always'` và hàm trả `true`/`false`; `/me` giữ chờ | Khi `/me` chờ: 0 hủy, 0 làm mới. Thả ra mới hủy rồi làm mới. Hàm trả `false` thì không gọi `/me` | Vitest `createDeferred` | `await` của bước 5; nhánh hàm |
+| KC-9 | `/me` ném lỗi cùng thế hệ, remount, rồi `retryScopedSessionRefresh` (gọi kép; lỗi rồi thành công) | `session_refresh_failed`, chưa làm mới. Thử lại chỉ gọi `/me`, 0 lần gửi lại lệnh ghi; gọi kép chỉ một `/me`; thành công thì làm mới đúng tiền tố | Vitest đếm yêu cầu | Khóa thử lại; cấu hình thử lại đã lưu |
+| KC-10 | `/me` trả `null`; buộc đổi mật khẩu; phiên hợp lệ nhưng thế hệ lệch; `/me` ném sau khi thế hệ lệch | `stale`, 0 hủy, 0 làm mới | Vitest | Từng điều kiện của bước 5 |
+| KC-11 | Ghi hai bước, `request` của kiểm thử gọi `ctx.assertScope()`, đổi thế hệ giữa hai bước | Bước hai 0 lần gửi, `stale` | Vitest đếm bước hai | Biến thân `assertScope` của **sản phẩm** thành không làm gì |
+| KC-12 | Bước hai lỗi cùng thế hệ, `request` trả kết quả một phần | Lõi vẫn đọc phiên (nếu có), hủy và làm mới đúng một lần | Vitest | Lõi bỏ làm mới khi kết quả là một phần |
+| KC-13 | Rời màn sau khi yêu cầu đã gửi, giữ provider và client, rồi ghi thành công | Vẫn hủy và làm mới đủ khóa. Quay lại thấy dữ liệu mới | Vitest | Đưa làm mới vào callback chỉ chạy khi còn mount |
+| KC-14 | `SessionProvider` thật, `clearScope` khi đang giữ khóa; dựng lại cùng id; lệnh cũ hoàn tất muộn | Khóa và trạng thái bị xóa **trước** khi thả yêu cầu cũ. Phạm vi mới ghi được ngay. Lệnh cũ không dựng lại trạng thái | Vitest, theo mẫu `StationsPage.test.tsx:937–999` | Lời gọi `clearScopedWriteState` trong provider |
+| KC-15 | `readSettledQuery`: success + idle + chưa đánh dấu; success + đang tải nền; success + đã đánh dấu; tạm dừng; lỗi còn dữ liệu; không có khóa | Dữ liệu ở ca đầu, `undefined` ở các ca còn lại | Vitest | Từng điều kiện riêng |
+| KC-16 | `mapApiErrorToForm`: `details.field` có trong `fields`; đường dẫn có chỉ số; đường dẫn không có trong `fields`; `codeToField`; mã lạ; 429 chờ khóa; 409 chỉ có `details.user_id`; đổi vi ↔ en | Đúng ô hoặc `general`. Không chuỗi nào chứa id hay `message` | Vitest `expectSafe` | Lọc theo `fields`; `codeToField`; gán mọi 409 vào một ô |
+| KC-17 | `FormModalShell` khi đang lưu: nút X, Esc, bấm nền, nút hủy; hết lưu thì thử lại. `ResponsiveRecords` với media query thật ngay dưới và đúng 48em; cột `hidden`; nhãn thao tác vi/en. `ListStates` lỗi khi còn dữ liệu, xóa lọc, thử lại | Đếm `onClose` từng đường. Bảng từ 48em, thẻ dưới 48em. Cột ẩn không có trên thẻ | Vitest | Chặn từng đường đóng; ngưỡng 48em |
+| KC-18 | `[Hồi quy]` Sau khi chuyển ba hook `settings.ts` và lõi trạm | Mọi ca của `station-mutations.test.tsx`, `StationsPage.test.tsx`, `CatalogPage.test.tsx`, `SettingsPage.test.tsx` xanh, **bốn tệp nguyên vẹn**. `e2e:real` trạm, danh mục, cấu hình xanh trong lệnh B. Diff cho thấy các hook đã gọi khung, không còn đường cũ song song | Vitest, lệnh B | — |
+| KC-19 | Lõi với `T` chứa dấu kiểm tự dựng: đang chờ, sau thành công, sau lỗi đọc phiên, sau `clearScopedWriteState` | Kho module và trạng thái đồng bộ không chứa dấu kiểm | Vitest `expectSafe` câu cố định, không đổ kho ra khi đỏ | Lưu `data` vào trạng thái |
 
-Đo bố cục bằng e2e (`expectNoOverflowInPageAndDialogs`, `expectAllTouchTargets`) chuyển sang 7B, vì đến 7B mới có trang dùng `ResponsiveRecords` và `FormModalShell`.
+Đo bố cục bằng e2e (`expectNoOverflowInPageAndDialogs`, `expectInViewport`, `expectAllTouchTargets`) làm ở 7B, vì đến đó mới có trang dùng `ResponsiveRecords` và `FormModalShell`.
 
-## 6. Bẫy đã biết (từ các lượt soát 7A, Task 9)
+**Vị trí kiểm thử:** ca có DOM hoặc React đặt trong `src/**/*.test.tsx` cạnh tệp được kiểm. `vitest.config.ts` không thu `test/helpers/*.test.tsx`. Trợ giúp mới đặt ở `apps/web/test/helpers/`:
 
-- Kiểm thử "chặn trước HTTP" không được rút luôn quyền, phải giữ quyền mà chỉ đổi thế hệ, để phép so thế hệ được thử riêng (#103, bài học Task 9).
-- Đợi `isMutating() === 0` và `fetchStatus === 'idle'` rồi mới kiểm cache. So bằng `getQueryData`, không chỉ so cờ `isInvalidated`.
-- Không đọc trạng thái từ lần render cũ trong callback, luôn đọc `getScopeGeneration()` và `readSettledQuery` lúc gọi.
-- Chuyển hook cũ sang khung không được đổi hành vi. Danh mục hiện **không** đọc lại phiên sau ghi, giữ `refreshSession: 'never'`. Trạm giữ `'always'`.
-- `clearScope` xóa cả mutation cache (có từ trước, #136): khung không đổi điều này. Nếu cần giữ dấu lệnh ghi đang chờ qua đổi phạm vi thì ghi vào PR, không tự sửa.
+- `session.ts`: `makeMe(overrides)`. Tách hai loại: wrapper giả điều khiển `getScopeGeneration` cho ca lõi, và provider thật dùng client chung (`session/SessionProvider.tsx:17,203–205`) cho KC-14. Khi kiểm `clearScope`, quan sát đúng client mà provider xóa.
+- `media.ts`: `mockMediaWidth(widthEm)` dựa trên media query thật, không trả cứng một giá trị.
+- `query.ts`: `createTestQueryClient()`, `hookWrapper(queryClient)`. Dùng `createElement` nếu cần dựng provider trong tệp `.ts`.
+- Khôi phục mock và gọi `clearScopedWriteState()` giữa các ca.
+- Tiếp tục dùng `deferred.ts`, `safe-expect.ts`, `k7.ts`, `e2e/helpers-core.ts`. Không sửa tệp kiểm thử cũ.
+
+## 6. Bẫy đã biết (từ các lượt soát 7A, Task 9 và lượt soát thiết kế này)
+
+- Ca "chặn trước HTTP" phải giữ quyền mà chỉ đổi thế hệ, để phép so thế hệ được thử riêng.
+- Không chỉ so cờ `isInvalidated`. So `getQueryData` và số lần gọi.
+- Không đọc trạng thái từ lần render cũ trong callback. Luôn đọc `getScopeGeneration()` lúc gọi và `readSettledQuery` ngay trước khi ghi.
+- Chuyển hook cũ không được đổi hành vi: danh mục, cấu hình không đọc lại phiên và không khóa ở hook. Trạm giữ khóa, đọc lại phiên và mốc `writeCompletedAt`.
+- Đổi trạm hoặc khách hàng trên form **không đổi thế hệ phiên**. Xóa lựa chọn, danh sách và lỗi cũ ngay khi đổi, đối chiếu id cha và lượt chọn trước khi áp kết quả là việc của màn (7B, 08-S2), khung không tự làm.
+- Chỉ đổi `team_id` của chính mình có thể không làm tăng thế hệ phiên. 7B phải tự so tư cách của `me.id` trước và sau với nhóm đích để quyết định đọc lại phiên.
+- `clearScope` xóa cả mutation cache (có từ trước, #136). Khung không đổi điều này.
 
 ## 7. Câu hỏi còn mở
 
-Không có. Chỗ nào worker thấy khung không khớp với màn có sẵn thì dừng và hỏi, không tự mở rộng khung.
+Không có quyết định nghiệp vụ mới. Chỗ nào worker thấy khung không khớp với màn có sẵn thì dừng và hỏi, không tự mở rộng khung hay sửa trang cũ.

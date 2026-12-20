@@ -412,15 +412,15 @@ type ListPreferenceState = {
 
 ### Task 7K – Khung màn quản trị dùng chung
 
-**Phức tạp.** Chủ dự án duyệt hướng 20/12/2026. Sau 7A và Task 9, trước 7B. Thiết kế, phạm vi, bảng tiêu chí đạt KC-1–KC-18 và bẫy: [`docs/thiet-ke/giao-dien/khung-crud.md`](../../thiet-ke/giao-dien/khung-crud.md). Một PR, worker `gemini-4-neon-high`, người soát Codex Astra high.
+**Phức tạp.** Chủ dự án duyệt hướng 20/12/2026. Sau 7A và Task 9, trước 7B. Thiết kế, phạm vi, bảng tiêu chí đạt KC-1–KC-18 và bẫy: [`docs/thiet-ke/giao-dien/khung-crud.md`](../../thiet-ke/giao-dien/khung-crud.md). Một PR, worker `gemini-4-neon-high`, người soát Astra + BM (đụng phiên ở `SessionProvider`). Chủ dự án gộp PR thiết kế và kế hoạch này. PR triển khai do trưởng nhóm gộp khi CI xanh và soát đạt, trừ khi diff đụng mã phân quyền.
 
-**Tệp được sửa** `session/useSessionReady.ts`, `queries/scoped-query.ts`, `queries/scoped-write.ts`, `queries/settled-query.ts`, `i18n/form-errors.ts`, `components/admin/*`, `test/helpers/{session,media,query}.ts` và tệp kiểm thử của chúng. Chuyển tầng hook `queries/settings.ts` và lõi ghi `queries/stations.ts`. Trong `session/SessionProvider.tsx` chỉ đổi lời gọi `clearStationSyncState()` thành `clearScopedWriteState()`. Không sửa trang cũ hay tệp kiểm thử cũ (KC-18).
+**Tệp được sửa** `session/useSessionReady.ts`, `queries/scoped-query.ts`, `queries/scoped-write.ts`, `queries/settled-query.ts`, `i18n/form-errors.ts`, `components/admin/*`, `test/helpers/{session,media,query}.ts` và tệp kiểm thử của chúng. Chuyển `useGetSettings`, `useUpdateSettings`, `useUpsertCatalog` trong `queries/settings.ts` và lõi ghi `queries/stations.ts` theo hợp đồng tương thích ở mục 3.8 của tài liệu thiết kế. Trong `session/SessionProvider.tsx` chỉ đổi import và lời gọi `clearStationSyncState()` thành `clearScopedWriteState()`. Không sửa trang cũ hay tệp kiểm thử cũ (KC-18).
 
-**Kiểm tra xong** Lệnh B, `pnpm check:test-safety`, bằng chứng đỏ theo ID KC. Từ 7B, mọi màn danh sách và hộp sửa của Task 8, 10–13 dùng khung này theo mục 4 của tài liệu thiết kế.
+**Kiểm tra xong** Lệnh B, `pnpm check:test-safety`, bằng chứng đỏ theo ID KC-1–KC-17 và KC-19 (KC-18 là hồi quy). Từ 7B, mọi màn danh sách và hộp sửa của Task 8, 10–13 dùng khung này theo mục 4 của tài liệu thiết kế.
 
 ### Task 7B – AD-06 nhóm KTV
 
-**Phức tạp.** FR-M1-11, D37, D38, Q4. Sau 7A. Một PR trọn luồng `/nhom-ktv`, quyền `team.manage`.
+**Phức tạp.** FR-M1-11, D37, D38, Q4. Sau 7A và 7K. Dùng khung theo [`khung-crud.md`](../../thiet-ke/giao-dien/khung-crud.md) mục 4. Một PR trọn luồng `/nhom-ktv`, quyền `team.manage`.
 
 **Tệp được sửa** Bộ `teams` theo quy ước tệp Task 6–14. Thêm `client/endpoints/teams.ts`, `queries/teams.ts`, `pages/teams/*.tsx` gồm cả `*.test.tsx`. Mở rộng các tệp chung ghi ở 7A và `client/index.ts`, giữ nguyên route và ca kiểm AD-02. Dùng lại `listStations`, `listCandidates` và hook trong `queries/org.ts`, không sửa tệp này.
 
@@ -587,7 +587,7 @@ type ListPreferenceState = {
 
 ### Task 10 – CU-01 và CU-02 khách hàng, chi nhánh, liên hệ, cấu hình
 
-**Phức tạp.** FR-M2-01–08, D9, D10, D25, D40, D54. Sau 6. Áp dụng Q3–Q5.
+**Phức tạp.** FR-M2-01–08, D9, D10, D25, D40, D54. Sau 6 và 7K. Áp dụng Q3–Q5.
 
 **Tệp được sửa** Bộ `customers`. Thêm `components/{CustomerPicker,CustomerPicker.test}.tsx` dùng chung cho tra khách hàng nhiều trang. Nếu làm song song Task 8 hoặc 11, hai task đó dùng hook Task 2, không phụ thuộc component mới.
 
@@ -619,7 +619,7 @@ type ListPreferenceState = {
 
 ### Task 11 – SLA-01 mức, cam kết, cấu hình và SLA-02 lịch, ngày lễ
 
-**Phức tạp.** FR-M4-01–05, D41, D48–D50. Sau 6. Áp dụng Q4.
+**Phức tạp.** FR-M4-01–05, D41, D48–D50. Sau 6 và 7K. Áp dụng Q4.
 
 **Tệp được sửa** Bộ `sla`. Dùng hook tra khách hàng, trạm hiện có.
 
@@ -773,7 +773,7 @@ Sau ghi làm mới `['sla']` và `['audit']`. Khi thay đổi mức, làm mới 
 
 Trưởng nhóm lập bảng **ĐẠT / CHƯA ĐẠT** cho từng dòng, kèm liên kết PR, lần chạy CI, ca kiểm và ảnh. Kết luận **ĐẠT** khi đủ mọi dòng. Còn thiếu bằng chứng hoặc quyết định chặn thì ghi **CHƯA ĐẠT**, nêu rõ task, lỗi và bước tiếp.
 
-- 16/16 task đã gộp vào `dev`, gồm một PR máy chủ (Task 1), hai PR riêng cho AD-02 (Task 7A), AD-06 (Task 7B) và hai PR riêng cho EQ-01 (Task 12), EQ-02 (Task 13). Không còn lỗi **Phải sửa**.
+- 17/17 task đã gộp vào `dev` (vẫn 15 màn), gồm một PR máy chủ (Task 1), một PR khung dùng chung (Task 7K), hai PR riêng cho AD-02 (Task 7A), AD-06 (Task 7B) và hai PR riêng cho EQ-01 (Task 12), EQ-02 (Task 13). Không còn lỗi **Phải sửa**.
 - Trên cùng commit `dev`, bốn job `check`, `web`, `api-postgres`, `quet-bao-mat` xanh. Dán kết quả lint, typecheck, build, test, 70/70 thư, design:lint, test:build, e2e demo và e2e thật. Ghi số qua/tổng từng bộ, giải thích ca chỉ chạy trên PostgreSQL. Không có lỗi chưa xử lý.
 - 15/15 màn chạy với API thật. Có bảng đối chiếu quyền, cả vi/en, ít nhất 30 ảnh cuối đợt ở hai khổ. Kiểm bốn chiều rộng theo quy ước. Kiểm Q3 cho COORD ở CU-01, CU-02, Q4 giữ tham chiếu khi thiếu quyền và Q5 chỉ lưu bộ lọc trong danh sách trắng. Luồng liên màn Task 15 và các ca từ chối đều qua.
 - Task 1 nâng cấp theo Q1 thu hồi phiên cũ một lần, giữ mốc đã thu hồi. Việc 35 qua hai chiều, nguồn ghi đúng, APP không lấy được giá và BIOS. #53 mục 6 kiểm riêng hai vế `username` dạng email, chỉ che khi thiếu `user.manage`. AD-05 đúng phạm vi việc 34. Không lộ dữ liệu khi đổi người hoặc đổi quyền. D38 và D45 qua cả UI lẫn API.
@@ -804,11 +804,12 @@ Giao agy qua Orca. Bảng ghi model đầy đủ của người làm. Người s
 | 5. AUTH và route | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Buộc đổi, nhiều tab, quyền động | 1–4 |
 | 6. AD-05, tùy chọn | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Che dữ liệu, phạm vi, bộ lọc từng người | 5 |
 | 7A. AD-02 | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Cây trạm, phạm vi và làm mới phiên | 6 |
-| 7B. AD-06 | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Quyền đổi trưởng, thay thành viên | 7A |
+| 7K. Khung CRUD | phức tạp | `gemini-4-neon-high` | Astra + BM | Lõi ghi có phạm vi, đọc lại phiên, chuyển hook cũ không đổi hành vi | 7A, 9 |
+| 7B. AD-06 | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Quyền đổi trưởng, thay thành viên | 7A, 7K |
 | 8. AD-01 | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Gán quyền, cấp lại mật khẩu, D45 | 7B |
 | 9. AD-03, AD-04 | vừa | `gemini-4-neon-medium` | Sol + Terra | Schema cố định, kiểm được từng giới hạn | 6 |
-| 10. CU | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Quyền đọc, ghi khác nhau và cấu hình nhạy cảm | 6 |
-| 11. SLA | phức tạp | `gemini-4-neon-high` | Astra + Terra | Phiên bản độc lập và thay lịch, lễ | 6 |
+| 10. CU | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Quyền đọc, ghi khác nhau và cấu hình nhạy cảm | 6, 7K |
+| 11. SLA | phức tạp | `gemini-4-neon-high` | Astra + Terra | Phiên bản độc lập và thay lịch, lễ | 6, 7K |
 | 12. EQ-01 | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Phạm vi, 13 bộ lọc, tra mã và dữ liệu theo quyền | 9–11 |
 | 13. EQ-02 | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Bảy khối, ghi thay thế, giá, BIOS và liên hệ | 12 |
 | 14. EQ-03, xuất | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Tệp, CSRF, quyền bổ sung và ghi theo nhóm máy | 13 |
@@ -816,7 +817,7 @@ Giao agy qua Orca. Bảng ghi model đầy đủ của người làm. Người s
 
 **Thứ tự và giải xung đột**
 
-- Khởi động 1–4 độc lập. 5 chờ đủ 1–4, tiếp đến 6. Sau 6, chạy 7A → 7B → 8 song song với 9, 10, 11. Khi 9–11 đã gộp, chạy 12 → 13 → 14. Task 15 chờ cả 8 và 14. Mỗi nhánh có worktree riêng. Tránh chạy nhiều bộ e2e trên máy thiếu RAM.
+- Khởi động 1–4 độc lập. 5 chờ đủ 1–4, tiếp đến 6. Sau 6, chạy 7A và 9. Khi cả hai đã gộp, chạy 7K. Sau 7K, chạy 7B → 8 song song với 10, 11. Khi 9–11 đã gộp, chạy 12 → 13 → 14. Task 15 chờ cả 8 và 14. Mỗi nhánh có worktree riêng. Tránh chạy nhiều bộ e2e trên máy thiếu RAM.
 - Giữa Task 2 và 3, PR gộp sau đồng bộ khóa `samples:customers.columns.level` và `samples:customers.levels.{VIP,MEDIUM,NORMAL}` vi/en và kiểm lại bản mẫu. Tệp chung của các task song song 7A, 7B và 8–14 là `packages/api-client/src/index.ts`. Chỉ thêm export của tệp mình. PR gộp sau hợp nhất `dev` mới nhất, giữ đủ export mỗi nhóm đúng một lần, chạy lại B. Không sửa chung router, menu, `nav.json`, `errors.json` hoặc fixture ngoài phân công. Nếu cần thay giao diện chung, trưởng nhóm xếp nối tiếp trước khi giao.
 - Chủ dự án gộp Task 1 (migration và kiểm quyền), 4 (CI), 5 (điều hướng theo quyền) và mọi PR đụng mã phân quyền, migration hay tệp cần duyệt theo `AGENTS.md` mục 6. Đối chiếu cả quyền trên web và logic che dữ liệu. PR còn lại trưởng nhóm gộp khi CI xanh và soát đạt. Worker không tự gộp.
 
