@@ -15,6 +15,7 @@ import { clearDemoActionOnSessionEnd } from '../demo-bridge';
 import i18n from '../i18n';
 import { invalidateSelfAccountQueries } from '../queries/auth';
 import { queryClient } from '../queries/query-client';
+import { clearScopedWriteState } from '../queries/scoped-write';
 import { clearStationSyncState } from '../queries/stations';
 import { tokens } from '../theme/tokens.gen';
 import { extractRoleCodes } from './landing';
@@ -41,6 +42,14 @@ export type PasswordChangeResult =
   | { status: 'refresh_failed'; error: unknown }
   | { status: 'stale' };
 
+export interface LiveSessionSnapshot {
+  connected: boolean;
+  status: SessionStatus;
+  me: MeDto | null;
+  isLoggingOut: boolean;
+  isRevalidating: boolean;
+}
+
 export interface SessionContextValue {
   me: MeDto | null;
   status: SessionStatus;
@@ -54,6 +63,7 @@ export interface SessionContextValue {
   signInSeq: number;
   clearLogoutError: () => void;
   getScopeGeneration: () => number;
+  getLiveSession: () => LiveSessionSnapshot;
   can: (p: Permission) => boolean;
   signIn: (input: LoginInput) => Promise<void>;
   signOut: () => Promise<void>;
@@ -200,6 +210,7 @@ function createSession(publish: (state: typeof initialState) => void) {
     http.setCsrfToken(next?.csrf_token ?? null);
     clearDemoActionOnSessionEnd();
     clearStationSyncState();
+    clearScopedWriteState();
     await queryClient.cancelQueries();
     if (!current(owner) || scope !== scopeGeneration) return false;
     queryClient.clear();
@@ -410,6 +421,7 @@ function createSession(publish: (state: typeof initialState) => void) {
     return () => {
       mounted = false;
       advanceEpoch();
+      clearScopedWriteState();
       off401();
       off403();
       document.removeEventListener('visibilitychange', onVisibility);
@@ -545,6 +557,13 @@ function createSession(publish: (state: typeof initialState) => void) {
     },
     actions: {
       getScopeGeneration: () => scopeGeneration,
+      getLiveSession: () => ({
+        connected: mounted,
+        status: state.status,
+        me: state.me,
+        isLoggingOut: state.isLoggingOut,
+        isRevalidating: state.isRevalidating,
+      }),
       clearLogoutError: () => patch({ logoutErrorCode: null }),
       refreshSession: (opts?: RefreshSessionOptions) => reconcile('refresh', opts?.broadcast),
       signIn,

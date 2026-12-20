@@ -1,10 +1,4 @@
-import {
-  useMutation,
-  useMutationState,
-  useQuery,
-  useQueryClient,
-  type UseQueryResult,
-} from '@tanstack/react-query';
+import { useMutation, useMutationState, type UseQueryResult } from '@tanstack/react-query';
 import { getSettings, updateSettings, upsertCatalog } from '@vpm/api-client';
 import type {
   CatalogGroup,
@@ -14,7 +8,9 @@ import type {
   UpsertCatalogInput,
 } from '@vpm/shared';
 import { http } from '../api/http';
-import { useSession } from '../session/useSession';
+import { useSessionReady } from '../session/useSessionReady';
+import { useScopedQuery } from './scoped-query';
+import { runScopedWrite, useScopedWrite, type ScopedWriteResult } from './scoped-write';
 
 export const settingsKeys = {
   getSettings: (userId: number | null) => ['settings', 'getSettings', userId] as const,
@@ -41,76 +37,52 @@ export interface UpsertCatalogVariables {
   expectedScope: number;
 }
 
-export function useGetSettings(enabled = true): UseQueryResult<SystemSettingsResponse, Error> {
-  const { me, status, isLoggingOut, isRevalidating, can, getScopeGeneration } = useSession();
-  const userId = me?.id ?? null;
-  const capturedScope = getScopeGeneration();
-  const sessionReady =
-    status === 'authenticated' &&
-    me !== null &&
-    !me.must_change_password &&
-    !isLoggingOut &&
-    !isRevalidating &&
-    can('settings.manage');
+function mapScopedResultToSettingsWriteResult<T>(
+  result: ScopedWriteResult<T>,
+): SettingsWriteResult<T> {
+  if (result.status === 'succeeded') {
+    return { status: 'succeeded', data: result.data };
+  }
+  if (result.status === 'stale') {
+    return { status: 'stale' };
+  }
+  if (result.status === 'error') {
+    throw result.error;
+  }
+  throw new Error('scoped-write: unexpected status');
+}
 
-  return useQuery<SystemSettingsResponse, Error>({
+export function useGetSettings(enabled = true): UseQueryResult<SystemSettingsResponse, Error> {
+  const { ready, userId, isReadyNow } = useSessionReady({ permission: 'settings.manage' });
+
+  return useScopedQuery<SystemSettingsResponse>({
     queryKey: settingsKeys.getSettings(userId),
-    queryFn: async ({ signal }) => {
-      if (signal.aborted || getScopeGeneration() !== capturedScope) {
-        throw new DOMException('Aborted', 'AbortError');
-      }
-      const result = await getSettings(http, signal);
-      if (signal.aborted || getScopeGeneration() !== capturedScope) {
-        throw new DOMException('Aborted', 'AbortError');
-      }
-      return result;
-    },
-    enabled: enabled && sessionReady,
+    ready,
+    isReadyNow,
+    queryFn: (signal) => getSettings(http, signal),
+    enabled,
   });
 }
 
 export function useUpdateSettings() {
-  const { me, status, isLoggingOut, isRevalidating, can, getScopeGeneration } = useSession();
-  const queryClient = useQueryClient();
+  const { userId, isReadyNow } = useSessionReady({ permission: 'settings.manage' });
+  const { deps } = useScopedWrite();
 
   return useMutation<SettingsWriteResult<SystemSettingsResponse>, Error, UpdateSettingsVariables>({
     mutationFn: async ({ patch, expectedScope }) => {
-      const sessionReady =
-        status === 'authenticated' &&
-        me !== null &&
-        !me.must_change_password &&
-        !isLoggingOut &&
-        !isRevalidating &&
-        can('settings.manage');
-
-      if (!sessionReady || getScopeGeneration() !== expectedScope) {
+      const result = await runScopedWrite(deps, {
+        ready: isReadyNow(),
+        userId,
+        expectedScope,
+        request: () => updateSettings(http, patch),
+        refreshSession: 'never',
+        cancelKeys: [['settings']],
+        invalidateKeys: SETTINGS_INVALIDATION_KEYS,
+      });
+      if (deps.getScopeGeneration() !== expectedScope || !deps.isSessionReady()) {
         return { status: 'stale' };
       }
-
-      let updated: SystemSettingsResponse;
-      try {
-        updated = await updateSettings(http, patch);
-      } catch (error) {
-        if (getScopeGeneration() !== expectedScope) {
-          return { status: 'stale' };
-        }
-        throw error;
-      }
-
-      if (getScopeGeneration() !== expectedScope) {
-        return { status: 'stale' };
-      }
-
-      await queryClient.cancelQueries({ queryKey: ['settings'] });
-      if (getScopeGeneration() !== expectedScope) {
-        return { status: 'stale' };
-      }
-
-      for (const queryKey of SETTINGS_INVALIDATION_KEYS) {
-        void queryClient.invalidateQueries({ queryKey });
-      }
-
-      return { status: 'succeeded', data: updated };
+      return mapScopedResultToSettingsWriteResult(result);
     },
   });
 }
@@ -125,48 +97,25 @@ export function usePendingCatalogGroups() {
 }
 
 export function useUpsertCatalog() {
-  const { me, status, isLoggingOut, isRevalidating, can, getScopeGeneration } = useSession();
-  const queryClient = useQueryClient();
+  const { userId, isReadyNow } = useSessionReady({ permission: 'catalog.manage' });
+  const { deps } = useScopedWrite();
 
   return useMutation<SettingsWriteResult<CatalogItemDto[]>, Error, UpsertCatalogVariables>({
     mutationKey: catalogWriteKey,
     mutationFn: async ({ group, input, expectedScope }) => {
-      const sessionReady =
-        status === 'authenticated' &&
-        me !== null &&
-        !me.must_change_password &&
-        !isLoggingOut &&
-        !isRevalidating &&
-        can('catalog.manage');
-
-      if (!sessionReady || getScopeGeneration() !== expectedScope) {
+      const result = await runScopedWrite(deps, {
+        ready: isReadyNow(),
+        userId,
+        expectedScope,
+        request: () => upsertCatalog(http, group, input),
+        refreshSession: 'never',
+        cancelKeys: [['org', 'listCatalog']],
+        invalidateKeys: CATALOG_INVALIDATION_KEYS,
+      });
+      if (deps.getScopeGeneration() !== expectedScope || !deps.isSessionReady()) {
         return { status: 'stale' };
       }
-
-      let updated: CatalogItemDto[];
-      try {
-        updated = await upsertCatalog(http, group, input);
-      } catch (error) {
-        if (getScopeGeneration() !== expectedScope) {
-          return { status: 'stale' };
-        }
-        throw error;
-      }
-
-      if (getScopeGeneration() !== expectedScope) {
-        return { status: 'stale' };
-      }
-
-      await queryClient.cancelQueries({ queryKey: ['org', 'listCatalog'] });
-      if (getScopeGeneration() !== expectedScope) {
-        return { status: 'stale' };
-      }
-
-      for (const queryKey of CATALOG_INVALIDATION_KEYS) {
-        void queryClient.invalidateQueries({ queryKey });
-      }
-
-      return { status: 'succeeded', data: updated };
+      return mapScopedResultToSettingsWriteResult(result);
     },
   });
 }
