@@ -49,6 +49,14 @@ export function SettingsPage() {
 
   const initializedRef = useRef(false);
   const submittingRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (
@@ -111,13 +119,19 @@ export function SettingsPage() {
     setSaveSucceeded(false);
 
     updateMutation.mutate(result.patch, {
-      onSuccess: (updated) => {
-        setLoaded(updated);
-        setDraft(createSettingsDraft(updated));
+      onSuccess: (writeResult) => {
+        if (!mountedRef.current || writeResult.status !== 'succeeded') {
+          return;
+        }
+        setLoaded(writeResult.data);
+        setDraft(createSettingsDraft(writeResult.data));
         setFieldErrors({});
         setSaveSucceeded(true);
       },
       onError: (error) => {
+        if (!mountedRef.current) {
+          return;
+        }
         setSaveError(error);
       },
       onSettled: () => {
@@ -208,6 +222,22 @@ export function SettingsPage() {
             icon={<IconCheck size={18} stroke={2} aria-hidden="true" />}
           >
             {t('settings:saved')}
+          </Alert>
+        )}
+
+        {saveSucceeded && settingsQuery.isError && (
+          <Alert role="alert" color="yellow" radius="md" data-testid="settings-reload-error">
+            <Group justify="space-between" align="center" wrap="wrap" gap="sm">
+              <Text size="sm">{t('settings:reloadFailed')}</Text>
+              <Button
+                type="button"
+                variant="default"
+                className="vpm-touch-control"
+                onClick={() => void settingsQuery.refetch()}
+              >
+                {t('common:retry')}
+              </Button>
+            </Group>
           </Alert>
         )}
 

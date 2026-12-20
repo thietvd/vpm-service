@@ -1,12 +1,33 @@
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
-import { getSettings, updateSettings } from '@vpm/api-client';
-import type { SystemSettingsPatch, SystemSettingsResponse } from '@vpm/shared';
+import { getSettings, updateSettings, upsertCatalog } from '@vpm/api-client';
+import type {
+  CatalogGroup,
+  CatalogItemDto,
+  SystemSettingsPatch,
+  SystemSettingsResponse,
+  UpsertCatalogInput,
+} from '@vpm/shared';
 import { http } from '../api/http';
 import { useSession } from '../session/useSession';
 
 export const settingsKeys = {
   getSettings: (userId: number | null) => ['settings', 'getSettings', userId] as const,
 };
+
+export const SETTINGS_INVALIDATION_KEYS = [['settings'], ['audit']] as const;
+
+export const CATALOG_INVALIDATION_KEYS = [
+  ['org', 'listCatalog'],
+  ['equipment'],
+  ['audit'],
+] as const;
+
+export type SettingsWriteResult<T> = { status: 'succeeded'; data: T } | { status: 'stale' };
+
+export interface UpsertCatalogVariables {
+  group: CatalogGroup;
+  input: UpsertCatalogInput;
+}
 
 export function useGetSettings(enabled = true): UseQueryResult<SystemSettingsResponse, Error> {
   const { me, status, isLoggingOut, isRevalidating, can, getScopeGeneration } = useSession();
@@ -34,13 +55,95 @@ export function useGetSettings(enabled = true): UseQueryResult<SystemSettingsRes
 }
 
 export function useUpdateSettings() {
+  const { me, status, isLoggingOut, isRevalidating, can, getScopeGeneration } = useSession();
   const queryClient = useQueryClient();
 
-  return useMutation<SystemSettingsResponse, Error, SystemSettingsPatch>({
-    mutationFn: (patch) => updateSettings(http, patch),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['settings'] });
-      void queryClient.invalidateQueries({ queryKey: ['audit'] });
+  return useMutation<SettingsWriteResult<SystemSettingsResponse>, Error, SystemSettingsPatch>({
+    mutationFn: async (patch) => {
+      const expectedScope = getScopeGeneration();
+      const sessionReady =
+        status === 'authenticated' &&
+        me !== null &&
+        !me.must_change_password &&
+        !isLoggingOut &&
+        !isRevalidating &&
+        can('settings.manage');
+
+      if (!sessionReady || getScopeGeneration() !== expectedScope) {
+        return { status: 'stale' };
+      }
+
+      let updated: SystemSettingsResponse;
+      try {
+        updated = await updateSettings(http, patch);
+      } catch (error) {
+        if (getScopeGeneration() !== expectedScope) {
+          return { status: 'stale' };
+        }
+        throw error;
+      }
+
+      if (getScopeGeneration() !== expectedScope) {
+        return { status: 'stale' };
+      }
+
+      await queryClient.cancelQueries({ queryKey: ['settings'] });
+      if (getScopeGeneration() !== expectedScope) {
+        return { status: 'stale' };
+      }
+
+      for (const queryKey of SETTINGS_INVALIDATION_KEYS) {
+        void queryClient.invalidateQueries({ queryKey });
+      }
+
+      return { status: 'succeeded', data: updated };
+    },
+  });
+}
+
+export function useUpsertCatalog() {
+  const { me, status, isLoggingOut, isRevalidating, can, getScopeGeneration } = useSession();
+  const queryClient = useQueryClient();
+
+  return useMutation<SettingsWriteResult<CatalogItemDto[]>, Error, UpsertCatalogVariables>({
+    mutationFn: async ({ group, input }) => {
+      const expectedScope = getScopeGeneration();
+      const sessionReady =
+        status === 'authenticated' &&
+        me !== null &&
+        !me.must_change_password &&
+        !isLoggingOut &&
+        !isRevalidating &&
+        can('catalog.manage');
+
+      if (!sessionReady || getScopeGeneration() !== expectedScope) {
+        return { status: 'stale' };
+      }
+
+      let updated: CatalogItemDto[];
+      try {
+        updated = await upsertCatalog(http, group, input);
+      } catch (error) {
+        if (getScopeGeneration() !== expectedScope) {
+          return { status: 'stale' };
+        }
+        throw error;
+      }
+
+      if (getScopeGeneration() !== expectedScope) {
+        return { status: 'stale' };
+      }
+
+      await queryClient.cancelQueries({ queryKey: ['org', 'listCatalog'] });
+      if (getScopeGeneration() !== expectedScope) {
+        return { status: 'stale' };
+      }
+
+      for (const queryKey of CATALOG_INVALIDATION_KEYS) {
+        void queryClient.invalidateQueries({ queryKey });
+      }
+
+      return { status: 'succeeded', data: updated };
     },
   });
 }

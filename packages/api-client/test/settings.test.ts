@@ -445,7 +445,10 @@ describe('catalog endpoints (@vpm/api-client — AD-03)', () => {
       }
     }
 
-    expectSafe(calls.length === 2, 'upsertCatalog must still send 501-item payload without pre-parse');
+    expectSafe(
+      calls.length === 2,
+      'upsertCatalog must still send 501-item payload without pre-parse',
+    );
     const body501 = JSON.parse(calls[1]!.init!.body as string) as { items: unknown[] };
     expectSafe(body501.items.length === 501, 'PUT /catalog must forward all 501 items verbatim');
     expectSafe(

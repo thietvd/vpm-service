@@ -8,16 +8,19 @@ import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterAll, afterEach, beforeAll, describe, it, vi } from 'vitest';
 import { expectExactIdSet, expectSafe } from '../../../e2e/helpers-core';
 import { createDeferred } from '../../../test/helpers/deferred';
+import { expectK7Invalidated, expectK7Untouched, seedK7Cache } from '../../../test/helpers/k7';
 import { http } from '../../api/http';
 import i18n from '../../i18n';
 import { server } from '../../mock/node';
+import { auditKeys } from '../../queries/audit';
 import { queryClient } from '../../queries/query-client';
-import { settingsKeys, useGetSettings } from '../../queries/settings';
+import { settingsKeys, useGetSettings, useUpdateSettings } from '../../queries/settings';
 import { buildAppRoutes } from '../../router';
-import { SessionProvider } from '../../session/SessionProvider';
+import { SessionProvider, type SessionContextValue } from '../../session/SessionProvider';
 import { useSession } from '../../session/useSession';
 import { vpmTheme } from '../../theme/theme';
 import type { NumericSettingKey } from './settings-form';
+import { SettingsPage } from './SettingsPage';
 
 const NUMERIC_KEYS = Object.keys(SYSTEM_SETTINGS).filter(
   (key): key is NumericSettingKey => key !== 'timezone',
@@ -720,6 +723,234 @@ describe('SettingsPage (AD-04)', () => {
     expectSafe(
       getSettingUnitText('bam_don_threshold_seconds') === 'seconds',
       'english unit beside input must render after language switch',
+    );
+  });
+
+  it('09-14 [09-S4]: PUT succeeds after leaving screen in same scope and invalidates settings and audit caches', async () => {
+    mockDesktop(true);
+    const putDeferred = createDeferred<Response>();
+
+    server.use(
+      mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
+      mswHttp.get('*/api/v1/settings', () => HttpResponse.json(LOADED_SETTINGS)),
+      mswHttp.put('*/api/v1/settings', () => putDeferred.promise),
+    );
+
+    const view = render(
+      <MantineProvider theme={vpmTheme}>
+        <QueryClientProvider client={queryClient}>
+          <SessionProvider>
+            <SettingsPage />
+          </SessionProvider>
+        </QueryClientProvider>
+      </MantineProvider>,
+    );
+
+    await waitFor(() => {
+      expectSafe(
+        document.querySelectorAll('[data-setting-key]').length === 8,
+        'settings form must load before editing',
+      );
+    });
+
+    const seededKeys = seedK7Cache(queryClient, 70);
+    const auditKey = auditKeys.listAudit(70, { page: 1, page_size: 50 });
+    const unrelatedKeys = seededKeys.filter((key) => key[0] !== 'audit');
+
+    fireEvent.change(getSettingInput('bam_don_threshold_seconds'), { target: { value: '120' } });
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('settings:save') }));
+
+    // Leave screen while PUT is still pending in the same session scope
+    view.rerender(
+      <MantineProvider theme={vpmTheme}>
+        <QueryClientProvider client={queryClient}>
+          <SessionProvider>
+            <div data-testid="other-screen" />
+          </SessionProvider>
+        </QueryClientProvider>
+      </MantineProvider>,
+    );
+
+    expectSafe(
+      document.querySelector('[data-testid="other-screen"]') !== null,
+      'must navigate away while PUT is pending',
+    );
+
+    await act(async () => {
+      putDeferred.resolve(
+        HttpResponse.json({
+          ...LOADED_SETTINGS,
+          bam_don_threshold_seconds: { value: 120, default: 60 },
+        }),
+      );
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expectK7Invalidated(
+        queryClient,
+        [settingsKeys.getSettings(70), auditKey],
+        'settings and audit caches must be invalidated after PUT succeeds off-screen',
+      );
+    });
+    expectK7Untouched(
+      queryClient,
+      unrelatedKeys,
+      'unrelated K7 caches must remain untouched after settings PUT',
+    );
+  });
+
+  it('09-14 [09-S4]: distinguishes saved status from reload failure after PUT and retries GET without repeating PUT', async () => {
+    mockDesktop(true);
+    let getCount = 0;
+    let putCount = 0;
+
+    server.use(
+      mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
+      mswHttp.get('*/api/v1/settings', () => {
+        getCount += 1;
+        if (getCount === 2) {
+          return HttpResponse.json(
+            { code: 'INTERNAL_ERROR', message: 'reload fail' },
+            { status: 500 },
+          );
+        }
+        return HttpResponse.json({
+          ...LOADED_SETTINGS,
+          bam_don_threshold_seconds: { value: getCount === 1 ? 90 : 120, default: 60 },
+        });
+      }),
+      mswHttp.put('*/api/v1/settings', () => {
+        putCount += 1;
+        return HttpResponse.json({
+          ...LOADED_SETTINGS,
+          bam_don_threshold_seconds: { value: 120, default: 60 },
+        });
+      }),
+    );
+
+    renderSettingsApp();
+
+    await waitFor(() => {
+      expectSafe(
+        document.querySelectorAll('[data-setting-key]').length === 8,
+        'settings form must load',
+      );
+    });
+
+    fireEvent.change(getSettingInput('bam_don_threshold_seconds'), { target: { value: '120' } });
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('settings:save') }));
+
+    await waitFor(() => {
+      expectSafe(
+        screen.queryByRole('status') !== null &&
+          document.querySelector('[data-testid="settings-reload-error"]') !== null,
+        'both saved status and reload error banner must appear when post-save GET fails',
+      );
+    });
+    expectSafe(putCount === 1, 'failed post-save GET must not repeat PUT');
+
+    const retryBtn = document.querySelector('[data-testid="settings-reload-error"] button');
+    expectSafe(
+      retryBtn instanceof HTMLButtonElement,
+      'reload error banner must include retry button',
+    );
+    fireEvent.click(retryBtn as HTMLButtonElement);
+
+    await waitFor(() => {
+      expectSafe(
+        getCount === 3 && document.querySelector('[data-testid="settings-reload-error"]') === null,
+        'retry must refetch GET /settings and clear reload error on success',
+      );
+    });
+    expectSafe(putCount === 1, 'retrying GET after save must never resend PUT');
+  });
+
+  it('09-14 [09-S4]: revoking settings.manage for same userId while PUT is pending discards stale result and error without touching new scope cache', async () => {
+    let allowSettings = true;
+    const putDeferred = createDeferred<Response>();
+
+    server.use(
+      mswHttp.get('*/api/v1/me', () =>
+        HttpResponse.json(
+          makeMe({
+            id: 70,
+            permissions: allowSettings ? ['settings.manage', 'audit.view'] : ['audit.view'],
+          }),
+        ),
+      ),
+      mswHttp.put('*/api/v1/settings', () => putDeferred.promise),
+    );
+
+    let capturedSession: SessionContextValue | null = null;
+    const { result } = renderHook(
+      () => {
+        const session = useSession();
+        capturedSession = session;
+        const mutation = useUpdateSettings();
+        return { session, mutation };
+      },
+      { wrapper: hookWrapper },
+    );
+
+    await waitFor(() => {
+      expectSafe(
+        result.current.session.status === 'authenticated' &&
+          result.current.session.can('settings.manage'),
+        'session must authenticate with settings.manage before PUT starts',
+      );
+    });
+
+    const scopeBefore = result.current.session.scopeSeq;
+    let mutationOutcome: unknown = null;
+    const putPromise = result.current.mutation
+      .mutateAsync({ bam_don_threshold_seconds: 120 })
+      .then((res) => {
+        mutationOutcome = res;
+      });
+
+    // Revoke settings.manage for the SAME userId while PUT is in flight
+    allowSettings = false;
+    await act(async () => {
+      await capturedSession!.refreshSession();
+    });
+
+    await waitFor(() => {
+      expectSafe(
+        result.current.session.scopeSeq > scopeBefore &&
+          !result.current.session.can('settings.manage'),
+        'revoking settings.manage for same userId must increment scopeSeq',
+      );
+    });
+
+    // Seed cache in the NEW scope
+    const newScopeAuditKey = auditKeys.listAudit(70, { page: 1, page_size: 50 });
+    const newScopeSettingsKey = settingsKeys.getSettings(70);
+    queryClient.setQueryData(newScopeAuditKey, { seeded: 'new-scope' });
+    queryClient.setQueryData(newScopeSettingsKey, LOADED_SETTINGS);
+
+    // Resolve stale PUT from old scope
+    await act(async () => {
+      putDeferred.resolve(
+        HttpResponse.json({
+          ...LOADED_SETTINGS,
+          bam_don_threshold_seconds: { value: 120, default: 60 },
+        }),
+      );
+      await putPromise;
+    });
+
+    expectSafe(
+      typeof mutationOutcome === 'object' &&
+        mutationOutcome !== null &&
+        'status' in mutationOutcome &&
+        (mutationOutcome as { status: string }).status === 'stale',
+      'stale PUT resolving after scope change must return stale status',
+    );
+    expectK7Untouched(
+      queryClient,
+      [newScopeAuditKey, newScopeSettingsKey],
+      'stale PUT from revoked scope must not invalidate new scope cache',
     );
   });
 });

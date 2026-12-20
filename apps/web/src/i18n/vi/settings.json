@@ -3,6 +3,7 @@
   "save": "Lưu thay đổi",
   "saving": "Đang lưu...",
   "saved": "Đã lưu cấu hình hệ thống.",
+  "reloadFailed": "Đã lưu thay đổi nhưng chưa tải lại được dữ liệu mới nhất.",
   "defaultValue": "Mặc định: {{value}} {{unit}}",
   "timezoneReadOnly": "Múi giờ cố định, chỉ đọc.",
   "groups": {
@@ -46,5 +47,63 @@
     "required": "Vui lòng nhập giá trị.",
     "integer": "Vui lòng nhập số nguyên không âm.",
     "range": "Giá trị phải nằm trong khoảng từ {{min}} đến {{max}}."
+  },
+  "catalog": {
+    "title": "Danh mục hệ thống",
+    "groupLabel": "Nhóm danh mục",
+    "extensibleBadge": "Cho phép thêm mã mới",
+    "fixedBadge": "Nhóm cố định (chỉ sửa mã sẵn có)",
+    "addRow": "Thêm mã",
+    "removeNewRow": "Xóa dòng mới",
+    "save": "Lưu thay đổi",
+    "saving": "Đang lưu...",
+    "saved": "Đã lưu thay đổi danh mục.",
+    "reloadFailed": "Đã lưu danh mục nhưng chưa tải lại được danh sách mới nhất.",
+    "empty": "Chưa có mã nào trong nhóm danh mục này.",
+    "parentLoadError": "Không thể tải danh sách dòng máy. Các dòng máy hiện có vẫn được giữ nguyên.",
+    "parentPlaceholder": "Chọn dòng máy",
+    "parentActiveOption": "{{label}} ({{code}})",
+    "parentInactiveOption": "{{label}} ({{code}}) — đã ngừng dùng",
+    "clearParent": "Gỡ dòng máy",
+    "activeLabel": "Đang dùng",
+    "inactiveLabel": "Ngừng dùng",
+    "notApplicable": "—",
+    "groups": {
+      "EQUIPMENT_STATUS": "Trạng thái thiết bị",
+      "SERVICE_STATUS": "Trạng thái dịch vụ",
+      "BRANCH_TYPE": "Loại chi nhánh",
+      "GENDER": "Giới tính",
+      "OS": "Hệ điều hành",
+      "EQUIPMENT_LINE": "Dòng máy",
+      "EQUIPMENT_TYPE": "Loại máy (Model)"
+    },
+    "columns": {
+      "code": "Mã",
+      "parent_code": "Dòng máy",
+      "label_vi": "Nhãn tiếng Việt",
+      "label_en": "Nhãn tiếng Anh",
+      "sort": "Thứ tự",
+      "active": "Trạng thái",
+      "actions": "Thao tác"
+    },
+    "placeholders": {
+      "code": "VD: MODEL_A1",
+      "label_vi": "Nhập nhãn tiếng Việt",
+      "label_en": "Nhập nhãn tiếng Anh",
+      "sort": "0"
+    },
+    "errors": {
+      "required": "Vui lòng nhập giá trị.",
+      "code_format": "Mã chỉ gồm chữ cái không dấu, số và các ký tự _ . - (tối đa 40 ký tự).",
+      "duplicate": "Mã danh mục bị trùng.",
+      "not_extensible": "Nhóm danh mục cố định không cho phép thêm mã mới.",
+      "too_long": "Nhãn không được vượt quá 200 ký tự.",
+      "sort_integer": "Thứ tự phải là số nguyên không âm.",
+      "sort_range": "Thứ tự vượt quá giới hạn số nguyên 32-bit.",
+      "parent_invalid": "Dòng máy đã chọn không tồn tại hoặc đã ngừng dùng. Hãy chọn dòng đang dùng hoặc gỡ dòng máy.",
+      "parent_not_loaded": "Chưa tải được danh sách dòng máy đang dùng. Vui lòng thử tải lại trước khi lưu.",
+      "stale_row": "Dòng dữ liệu này đã thay đổi trên máy chủ. Vui lòng tải lại danh mục trước khi lưu.",
+      "too_many": "Mỗi lần lưu chỉ gửi tối đa {{max}} dòng."
+    }
   }
 }
