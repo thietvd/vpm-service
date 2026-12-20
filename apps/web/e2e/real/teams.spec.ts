@@ -724,14 +724,72 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
           all_stations: false,
         })
       ).user;
+      const engBeta = (
+        await createUserViaApi(apiCall, adminSession, {
+          username: `engbeta.${suffix}`,
+          full_name: `KTV Beta ${suffix}`,
+          role_codes: ['ENG'],
+          station_ids: [tree.level3.id],
+          all_stations: false,
+        })
+      ).user;
 
-      // Second team at level3 led by lead2 (so lead2 already leads another team for 07B-2)
-      const teamBeta = await createTeamViaApi(apiCall, adminSession, {
+      // Seed extra candidates at level3 so mobile edit dialog body genuinely overflows and scrolls (B2).
+      await Promise.all(
+        Array.from({ length: 10 }, (_, idx) =>
+          createUserViaApi(apiCall, adminSession, {
+            username: `engx${idx + 1}.${suffix}`,
+            full_name: `KTV Mở Rộng ${idx + 1} ${suffix}`,
+            role_codes: ['ENG'],
+            station_ids: [tree.level3.id],
+            all_stations: false,
+          }),
+        ),
+      );
+
+      // Second team at level3 led by lead2 with engBeta (non-trivial member set for 07B-2 / A13)
+      const teamBetaCreated = await createTeamViaApi(apiCall, adminSession, {
         station_id: tree.level3.id,
         name: `Nhóm Beta ${suffix}`,
         lead_user_id: lead2.id,
         active: true,
       });
+      const teamBeta = await updateTeamViaApi(apiCall, adminSession, teamBetaCreated.id, {
+        name: teamBetaCreated.name,
+        lead_user_id: lead2.id,
+        active: true,
+        member_ids: [engBeta.id],
+      });
+
+      const expectMinInputFontSize = async (
+        locator: ReturnType<typeof coordPage.getByRole>,
+        minPx: number,
+        label: string,
+      ) => {
+        await expect(locator).toBeVisible();
+        const fontSize = await locator.evaluate((el) =>
+          Number.parseFloat(window.getComputedStyle(el).fontSize),
+        );
+        expectSafe(fontSize >= minPx, `${label} font-size must be >= ${minPx}px`);
+      };
+
+      const assertMobileDropdownTouchTargets = async (
+        trigger: ReturnType<typeof coordPage.getByRole>,
+        expectedOptionName: string,
+      ) => {
+        await trigger.scrollIntoViewIfNeeded();
+        await trigger.click();
+        const expectedOption = coordPage.getByRole('option', {
+          name: expectedOptionName,
+          exact: true,
+        });
+        await expect(expectedOption).toBeVisible();
+        const openListbox = coordPage.locator('[role="listbox"]:visible').first();
+        await expect(openListbox).toBeVisible();
+        await expectAllTouchTargets(openListbox, 48);
+        await coordPage.keyboard.press('Escape');
+        await expect(expectedOption).toBeHidden();
+      };
 
       const coordPage = await coordHandle.session.context.newPage();
       let usersEndpointCalls = 0;
@@ -800,9 +858,22 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
         { width: 360, height: 740, mobile: true },
       ]) {
         await setViewportAndWaitLayout(coordPage, vp.width, vp.height);
+        await coordPage.evaluate(() => window.scrollTo(0, 0));
         await expectNoOverflowInPageAndDialogs(coordPage);
+        await expectInViewport(
+          coordPage,
+          coordPage.getByRole('button', { name: 'Tạo nhóm', exact: true }),
+        );
+        const alphaRow = coordPage.getByTestId(`team-row-${teamAlpha!.id}`);
+        await alphaRow.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+        await expectInViewport(coordPage, alphaRow);
         if (vp.mobile) {
           await expectAllTouchTargets(coordPage.getByRole('main'), 48);
+          await expectMinInputFontSize(
+            coordPage.getByRole('combobox', { name: 'Lọc theo trạm' }),
+            16,
+            'Page station filter combobox',
+          );
           if (vp.width === 390) {
             await maybeCaptureScreenshot(coordPage, 'ad06-empty-team-vi-390x844.png');
           }
@@ -812,27 +883,38 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
           .getByRole('button', { name: `Sửa nhóm ${teamAlphaName}`, exact: true })
           .click();
         await waitModalReady(editDialog);
+        await expect(editDialog.getByLabel(eng1.full_name, { exact: true })).toBeVisible();
         await expectNoOverflowInPageAndDialogs(coordPage);
+        const emptyActiveCheckbox = editDialog.getByLabel('Đang hoạt động', { exact: true });
+        await emptyActiveCheckbox.scrollIntoViewIfNeeded();
+        await expectInViewport(coordPage, emptyActiveCheckbox);
         await expectInViewport(
           coordPage,
           editDialog.getByRole('button', { name: 'Lưu', exact: true }),
         );
-        const emptyActiveCheckbox = editDialog.getByLabel('Đang hoạt động', { exact: true });
-        await emptyActiveCheckbox.scrollIntoViewIfNeeded();
-        await expectInViewport(coordPage, emptyActiveCheckbox);
         if (vp.mobile) {
+          const modalScrollable = await editDialog
+            .locator('form > div')
+            .first()
+            .evaluate((el) => el.scrollHeight > el.clientHeight);
+          expectSafe(
+            modalScrollable,
+            'B2: mobile edit dialog body must genuinely scroll with long candidate list',
+          );
+          await expectAllTouchTargets(editDialog.getByTestId('team-members-list'), 48);
           await expectAllTouchTargets(editDialog, 48);
         }
         await editDialog.getByRole('button', { name: 'Đóng', exact: true }).click();
         await expect(editDialog).toBeHidden();
       }
 
-      // 07B-1: Edit Team Alpha -> add eng1 and eng2 -> verify after reload
+      // 07B-1: Edit Team Alpha -> add eng1 and eng2 -> verify ALL 5 fields after reload (A13)
       await setViewportAndWaitLayout(coordPage, 1440, 900);
       await coordPage
         .getByRole('button', { name: `Sửa nhóm ${teamAlphaName}`, exact: true })
         .click();
       await waitModalReady(editDialog);
+      await expect(editDialog.getByLabel(eng1.full_name, { exact: true })).toBeVisible();
       await editDialog.getByLabel(eng1.full_name, { exact: true }).check();
       await editDialog.getByLabel(eng2.full_name, { exact: true }).check();
       await editDialog.getByRole('button', { name: 'Lưu', exact: true }).click();
@@ -841,6 +923,14 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
       await withLiveServers(() => coordPage.reload());
       const teamsAfterAdd = await listTeamsViaApi(apiCall, coordHandle.session);
       const alphaWithMembers = teamsAfterAdd.find((t) => t.id === teamAlpha!.id);
+      expectSafe(
+        alphaWithMembers !== undefined &&
+          alphaWithMembers.station_id === tree.level3.id &&
+          alphaWithMembers.name === teamAlphaName &&
+          alphaWithMembers.lead_user_id === lead1.id &&
+          alphaWithMembers.active === true,
+        '07B-1 after adding members: station_id, name, lead_user_id, and active=true must match',
+      );
       expectExactIdSet(
         (alphaWithMembers?.members ?? []).map((m) => m.id),
         [eng1.id, eng2.id],
@@ -850,11 +940,13 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
         '2 thành viên',
       );
 
-      // 07B-2: COORD changes ONLY lead of Team Alpha from lead1 to lead2 (who already leads Team Beta)
+      // 07B-2 & B5: COORD changes ONLY lead of Team Alpha from lead1 to lead2 (who already leads Team Beta)
+      // Capture BOTH VI 1440x900 and VI 390x844 right after selecting lead2 and BEFORE clicking Save!
       await coordPage
         .getByRole('button', { name: `Sửa nhóm ${teamAlphaName}`, exact: true })
         .click();
       await waitModalReady(editDialog);
+      await expect(editDialog.getByLabel(eng1.full_name, { exact: true })).toBeVisible();
       await editDialog.getByRole('combobox', { name: /Trưởng nhóm/i }).click();
       await expect(
         coordPage.getByRole('option', { name: lead2.full_name, exact: true }),
@@ -864,6 +956,12 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
       ).toHaveCount(0);
       await coordPage.getByRole('option', { name: lead2.full_name, exact: true }).click();
       await maybeCaptureScreenshot(coordPage, 'ad06-coord-change-lead-vi-1440x900.png');
+
+      await setViewportAndWaitLayout(coordPage, 390, 844);
+      await expectNoOverflowInPageAndDialogs(coordPage);
+      await maybeCaptureScreenshot(coordPage, 'ad06-coord-change-lead-vi-390x844.png');
+
+      await setViewportAndWaitLayout(coordPage, 1440, 900);
       await editDialog.getByRole('button', { name: 'Lưu', exact: true }).click();
       await expect(editDialog).toBeHidden();
 
@@ -872,16 +970,32 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
       const alphaAfterLead = teamsAfterLeadSwitch.find((t) => t.id === teamAlpha!.id);
       const betaAfterLead = teamsAfterLeadSwitch.find((t) => t.id === teamBeta.id);
       expectSafe(
-        alphaAfterLead?.lead_user_id === lead2.id && betaAfterLead?.lead_user_id === lead2.id,
-        '07B-2 both teams have lead2 as lead_user_id after reload',
+        alphaAfterLead !== undefined &&
+          alphaAfterLead.station_id === tree.level3.id &&
+          alphaAfterLead.name === teamAlphaName &&
+          alphaAfterLead.active === true &&
+          alphaAfterLead.lead_user_id === lead2.id &&
+          betaAfterLead !== undefined &&
+          betaAfterLead.station_id === tree.level3.id &&
+          betaAfterLead.name === teamBeta.name &&
+          betaAfterLead.active === true &&
+          betaAfterLead.lead_user_id === lead2.id,
+        '07B-2 both teams retain metadata and have lead2 as lead_user_id after reload',
       );
       expectExactIdSet(
         (alphaAfterLead?.members ?? []).map((m) => m.id),
         [eng1.id, eng2.id],
         '07B-2 changing only lead preserves full member_ids without duplicates',
       );
+      expectExactIdSet(
+        (betaAfterLead?.members ?? []).map((m) => m.id),
+        [engBeta.id],
+        '07B-2 Team Beta preserves its full member set after Team Alpha lead switch',
+      );
 
-      // 07B-9 [Bố cục]: 4 viewports (1440x900, 1280x800, 390x844, 360x740) + mobile 48x48 touch targets in main and edit dialog
+      // 07B-9 [Bố cục] (B2, B3, B4): 4 viewports (1440x900, 1280x800, 390x844, 360x740),
+      // list viewport check, single-scroll last-field + Save check, candidate rows + clear button + dropdown listboxes >= 48px,
+      // and all 4 inputs >= 16px on mobile.
       for (const vp of [
         { width: 1440, height: 900, mobile: false },
         { width: 1280, height: 800, mobile: false },
@@ -889,82 +1003,96 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
         { width: 360, height: 740, mobile: true },
       ]) {
         await setViewportAndWaitLayout(coordPage, vp.width, vp.height);
+        await coordPage.evaluate(() => window.scrollTo(0, 0));
         await expectNoOverflowInPageAndDialogs(coordPage);
+        await expectInViewport(
+          coordPage,
+          coordPage.getByRole('button', { name: 'Tạo nhóm', exact: true }),
+        );
+        const alphaRow = coordPage.getByTestId(`team-row-${teamAlpha!.id}`);
+        await alphaRow.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+        await expectInViewport(coordPage, alphaRow);
         if (vp.mobile) {
           await expectAllTouchTargets(coordPage.getByRole('main'), 48);
+          const pageStationFilter = coordPage.getByRole('combobox', { name: 'Lọc theo trạm' });
+          await expectMinInputFontSize(pageStationFilter, 16, 'Page station filter');
+          await assertMobileDropdownTouchTargets(pageStationFilter, tree.level3.name);
         }
 
         await coordPage
           .getByRole('button', { name: `Sửa nhóm ${teamAlphaName}`, exact: true })
           .click();
         await waitModalReady(editDialog);
+        await expect(editDialog.getByLabel(eng1.full_name, { exact: true })).toBeVisible();
         await expect(
           editDialog.getByRole('button', { name: 'Xóa lựa chọn', exact: true }),
         ).toBeVisible();
         await expectNoOverflowInPageAndDialogs(coordPage);
+
+        const activeCheckbox = editDialog.getByLabel('Đang hoạt động', { exact: true });
+        await activeCheckbox.scrollIntoViewIfNeeded();
+        // B2: immediately after the SAME single scroll, BOTH last field and Save MUST be in viewport.
+        await expectInViewport(coordPage, activeCheckbox);
         await expectInViewport(
           coordPage,
           editDialog.getByRole('button', { name: 'Lưu', exact: true }),
         );
-        const activeCheckbox = editDialog.getByLabel('Đang hoạt động', { exact: true });
-        await activeCheckbox.scrollIntoViewIfNeeded();
-        await expectInViewport(coordPage, activeCheckbox);
 
         if (vp.mobile) {
+          const modalScrollable = await editDialog
+            .locator('form > div')
+            .first()
+            .evaluate((el) => el.scrollHeight > el.clientHeight);
+          expectSafe(
+            modalScrollable,
+            'B2: mobile edit dialog body must genuinely scroll with members list',
+          );
+          await expectAllTouchTargets(editDialog.getByTestId('team-members-list'), 48);
           await expectAllTouchTargets(editDialog, 48);
-          const nameFontSize = await editDialog
-            .getByRole('textbox', { name: /Tên nhóm/i })
-            .evaluate((el) => Number.parseFloat(window.getComputedStyle(el).fontSize));
-          expect(nameFontSize).toBeGreaterThanOrEqual(16);
-          if (vp.width === 390) {
-            await maybeCaptureScreenshot(coordPage, 'ad06-coord-change-lead-vi-390x844.png');
-          }
+
+          // B4: verify computed font-size >= 16px on all 3 modal inputs on BOTH 390x844 and 360x740
+          await expectMinInputFontSize(
+            editDialog.getByRole('combobox', { name: /Trạm dịch vụ/i }),
+            16,
+            'Modal station select',
+          );
+          await expectMinInputFontSize(
+            editDialog.getByRole('textbox', { name: /Tên nhóm/i }),
+            16,
+            'Modal team name input',
+          );
+          const modalLeadSelect = editDialog.getByRole('combobox', { name: /Trưởng nhóm/i });
+          await expectMinInputFontSize(modalLeadSelect, 16, 'Modal team lead select');
+
+          // B3: open Team lead dropdown listbox and measure option touch targets >= 48px
+          await assertMobileDropdownTouchTargets(modalLeadSelect, lead1.full_name);
         }
 
         await editDialog.getByRole('button', { name: 'Đóng', exact: true }).click();
         await expect(editDialog).toBeHidden();
       }
 
-      // 07B-1: Remove all members deliberately via Clear selection and set active=false
-      await setViewportAndWaitLayout(coordPage, 1440, 900);
-      await coordPage
-        .getByRole('button', { name: `Sửa nhóm ${teamAlphaName}`, exact: true })
-        .click();
-      await waitModalReady(editDialog);
-      await editDialog.getByRole('button', { name: 'Xóa lựa chọn', exact: true }).click();
-      await editDialog.getByLabel('Đang hoạt động', { exact: true }).uncheck();
-      await editDialog.getByRole('button', { name: 'Lưu', exact: true }).click();
-      await expect(editDialog).toBeHidden();
-
-      await withLiveServers(() => coordPage.reload());
-      const teamsAfterClear = await listTeamsViaApi(apiCall, coordHandle.session);
-      const alphaCleared = teamsAfterClear.find((t) => t.id === teamAlpha!.id);
-      expectSafe(
-        alphaCleared !== undefined &&
-          alphaCleared.members.length === 0 &&
-          alphaCleared.active === false,
-        '07B-1 clearing all members and active=false persists across reload',
-      );
-
       // 07B-3: E2E station switch on create form clears lead and candidates immediately
+      await setViewportAndWaitLayout(coordPage, 1440, 900);
       await coordPage.getByRole('button', { name: 'Tạo nhóm', exact: true }).click();
       await waitModalReady(createDialog);
       await createDialog.getByRole('combobox', { name: /Trạm dịch vụ/i }).click();
       await coordPage.getByRole('option', { name: tree.level3.name, exact: true }).click();
-      await expect(createDialog.getByLabel(eng1.full_name, { exact: true })).toBeVisible();
+      const eng1OnCreate = createDialog.getByLabel(new RegExp(`^${eng1.full_name}`));
+      await expect(eng1OnCreate).toBeVisible();
       await createDialog.getByRole('combobox', { name: /Trưởng nhóm/i }).click();
       await coordPage.getByRole('option', { name: lead1.full_name, exact: true }).click();
 
       // Switch to siblingStation -> lead1 & eng1 cleared, leadSibling shown
       await createDialog.getByRole('combobox', { name: /Trạm dịch vụ/i }).click();
       await coordPage.getByRole('option', { name: siblingStation.name, exact: true }).click();
-      await expect(createDialog.getByLabel(eng1.full_name, { exact: true })).toHaveCount(0);
+      await expect(eng1OnCreate).toHaveCount(0);
       await expect(createDialog.getByRole('combobox', { name: /Trưởng nhóm/i })).toHaveValue('');
       await expect(createDialog.getByLabel(leadSibling.full_name, { exact: true })).toBeVisible();
       await createDialog.getByRole('button', { name: 'Đóng', exact: true }).click();
       await expect(createDialog).toBeHidden();
 
-      // Switch COORD locale to EN and verify EN UI + screenshots
+      // Switch COORD locale to EN while Team Alpha STILL has 2 members -> capture EN change-lead screenshots BEFORE Save (B5)!
       const enRes = await apiCall(coordHandle.session, 'PUT', '/me', {
         data: {
           full_name: coordHandle.session.me.full_name,
@@ -977,31 +1105,95 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
 
       await withLiveServers(() => coordPage.reload());
       await expect(coordPage.getByRole('heading', { level: 1 })).toHaveText('Technician teams');
-      await expect(coordPage.getByTestId(`team-row-${teamAlpha!.id}`)).toContainText('0 members');
-      await expectNoOverflowInPageAndDialogs(coordPage);
-      await maybeCaptureScreenshot(coordPage, 'ad06-empty-team-en-1440x900.png');
+      await expect(coordPage.getByTestId(`team-row-${teamAlpha!.id}`)).toContainText('2 members');
+      await expect(coordPage.getByTestId(`team-row-${teamBeta.id}`)).toContainText('1 member');
 
+      // B5 EN: open edit on Team Alpha (2 members checked), select new lead (lead1) BEFORE clicking Save!
       await coordPage
         .getByRole('button', { name: `Edit team ${teamAlphaName}`, exact: true })
         .click();
       await waitModalReady(editDialog);
-      await expect(editDialog.getByRole('heading', { name: 'Edit technician team' })).toBeVisible();
+      await expect(editDialog.getByLabel(eng1.full_name, { exact: true })).toBeChecked();
+      await expect(editDialog.getByLabel(eng2.full_name, { exact: true })).toBeChecked();
+      await editDialog.getByRole('combobox', { name: /Team lead/i }).click();
+      await coordPage.getByRole('option', { name: lead1.full_name, exact: true }).click();
+      await expectNoOverflowInPageAndDialogs(coordPage);
       await maybeCaptureScreenshot(coordPage, 'ad06-coord-change-lead-en-1440x900.png');
+
+      await setViewportAndWaitLayout(coordPage, 390, 844);
+      await expectNoOverflowInPageAndDialogs(coordPage);
+      await expectAllTouchTargets(editDialog, 48);
+      await maybeCaptureScreenshot(coordPage, 'ad06-coord-change-lead-en-390x844.png');
+
       await editDialog.getByRole('button', { name: 'Close', exact: true }).click();
       await expect(editDialog).toBeHidden();
+
+      // 07B-1: Remove all members deliberately via Clear selection and set active=false -> verify ALL 5 fields after reload (A13)
+      await setViewportAndWaitLayout(coordPage, 1440, 900);
+      await coordPage
+        .getByRole('button', { name: `Edit team ${teamAlphaName}`, exact: true })
+        .click();
+      await waitModalReady(editDialog);
+      await expect(editDialog.getByLabel(eng1.full_name, { exact: true })).toBeVisible();
+      await editDialog.getByRole('button', { name: 'Clear selection', exact: true }).click();
+      await editDialog.getByLabel('Active', { exact: true }).uncheck();
+      await editDialog.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(editDialog).toBeHidden();
+
+      await withLiveServers(() => coordPage.reload());
+      const teamsAfterClear = await listTeamsViaApi(apiCall, coordHandle.session);
+      const alphaCleared = teamsAfterClear.find((t) => t.id === teamAlpha!.id);
+      expectSafe(
+        alphaCleared !== undefined &&
+          alphaCleared.station_id === tree.level3.id &&
+          alphaCleared.name === teamAlphaName &&
+          alphaCleared.lead_user_id === lead2.id &&
+          alphaCleared.members.length === 0 &&
+          alphaCleared.active === false,
+        '07B-1 clearing all members and active=false preserves station, name, lead and persists across reload',
+      );
+
+      // Capture EN empty-team screenshots (0 members)
+      await expect(coordPage.getByTestId(`team-row-${teamAlpha!.id}`)).toContainText('0 members');
+      await expectNoOverflowInPageAndDialogs(coordPage);
+      await maybeCaptureScreenshot(coordPage, 'ad06-empty-team-en-1440x900.png');
 
       await setViewportAndWaitLayout(coordPage, 390, 844);
       await expectNoOverflowInPageAndDialogs(coordPage);
       await expectAllTouchTargets(coordPage.getByRole('main'), 48);
       await maybeCaptureScreenshot(coordPage, 'ad06-empty-team-en-390x844.png');
 
+      // B1 E2E: rename Team Alpha to a 200-char unbroken name and verify notice banner wraps cleanly with 0 overflow on 390x844 and 360x740
+      const unbrokenLongName = 'T'.repeat(200);
       await coordPage
         .getByRole('button', { name: `Edit team ${teamAlphaName}`, exact: true })
         .click();
       await waitModalReady(editDialog);
-      await expectNoOverflowInPageAndDialogs(coordPage);
-      await expectAllTouchTargets(editDialog, 48);
-      await maybeCaptureScreenshot(coordPage, 'ad06-coord-change-lead-en-390x844.png');
+      await editDialog.getByRole('textbox', { name: /Team name/i }).fill(unbrokenLongName);
+      await editDialog.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(editDialog).toBeHidden();
+
+      for (const vp of [
+        { width: 390, height: 844 },
+        { width: 360, height: 740 },
+      ]) {
+        await setViewportAndWaitLayout(coordPage, vp.width, vp.height);
+        const statusBanner = coordPage.getByRole('status');
+        await expect(statusBanner).toBeVisible();
+        await expectNoOverflowInPageAndDialogs(coordPage);
+        const bannerMetrics = await statusBanner.evaluate((el) => ({
+          scrollWidth: el.scrollWidth,
+          clientWidth: el.clientWidth,
+          right: el.getBoundingClientRect().right,
+          text: el.textContent ?? '',
+        }));
+        expectSafe(
+          bannerMetrics.scrollWidth <= bannerMetrics.clientWidth &&
+            bannerMetrics.right <= vp.width + 1 &&
+            bannerMetrics.text.includes(unbrokenLongName),
+          'B1: 200-char unbroken team name in status notice must wrap cleanly without overflow or clipping',
+        );
+      }
 
       expectSafe(usersEndpointCalls === 0, 'COORD on AD-06 must never call /users');
     } finally {
@@ -1093,12 +1285,25 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
         })
       ).user;
 
-      // Team 1: led by teamLeadHandle; Team 2: led by leadOther with engExisting; Team Out: outside COORD scope
+      // Team 1: led by teamLeadHandle; Team Joined: led by leadOther where teamLeadHandle is ONLY a member;
+      // Team 2: unrelated team at level3 (led by leadOther with engExisting); Team Out: outside COORD scope
       const team1 = await createTeamViaApi(apiCall, adminSession, {
         station_id: tree.level3.id,
         name: `Nhóm Của Lead ${suffix}`,
         lead_user_id: teamLeadHandle.user.id,
         active: true,
+      });
+      const teamJoinedCreated = await createTeamViaApi(apiCall, adminSession, {
+        station_id: tree.level3.id,
+        name: `Nhóm Tham Gia ${suffix}`,
+        lead_user_id: leadOther.id,
+        active: true,
+      });
+      const teamJoined = await updateTeamViaApi(apiCall, adminSession, teamJoinedCreated.id, {
+        name: teamJoinedCreated.name,
+        lead_user_id: leadOther.id,
+        active: true,
+        member_ids: [teamLeadHandle.user.id],
       });
       const team2Created = await createTeamViaApi(apiCall, adminSession, {
         station_id: tree.level3.id,
@@ -1119,12 +1324,13 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
         active: true,
       });
 
-      // 07B-4: TEAM_LEAD (team.view only) sees ONLY own team via GET /teams, cannot open /nhom-ktv, 0 GET /teams/candidates
+      // 07B-4 & A13: TEAM_LEAD (team.view only) sees BOTH led team (team1) AND member-only team (teamJoined),
+      // excluding unrelated team2 and out-of-scope teamOut; cannot open /nhom-ktv, 0 GET /teams/candidates.
       const leadVisibleTeams = await listTeamsViaApi(apiCall, teamLeadHandle.session);
       expectExactIdSet(
         leadVisibleTeams.map((t) => t.id),
-        [team1.id],
-        '07B-4 team.view only sees teams led or joined',
+        [team1.id, teamJoined.id],
+        '07B-4 team.view sees exact teams led or joined (and excludes unrelated/out-of-scope teams)',
       );
 
       const leadPage = await teamLeadHandle.session.context.newPage();
@@ -1289,13 +1495,19 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
       await editDialog.getByRole('button', { name: 'Lưu', exact: true }).click();
       const conflictResp = await conflictRespPromise;
       expect(conflictResp.status()).toBe(409);
+      const conflictBody = (await conflictResp.json()) as { code?: string };
+      expectSafe(
+        conflictBody.code === 'CONFLICT',
+        '07B-7 real API 409 response must return code CONFLICT',
+      );
 
       const conflictAlert = editDialog.getByRole('alert');
-      await expect(conflictAlert).toHaveText('Thao tác không phù hợp với trạng thái hiện tại.');
-      const alertTextVi = (await conflictAlert.textContent()) ?? '';
+      await expect(conflictAlert).toBeVisible();
+      const alertTextVi = ((await conflictAlert.textContent()) ?? '').trim();
       expectSafe(
-        !alertTextVi.includes(String(engRace.id)),
-        '409 conflict UI must never display details.user_id',
+        alertTextVi === 'Thao tác không phù hợp với trạng thái hiện tại.' &&
+          !alertTextVi.includes(String(engRace.id)),
+        '07B-7 409 conflict VI alert must match fixed translation without leaking details.user_id',
       );
       await maybeCaptureScreenshot(coordPage, 'ad06-member-conflict-vi-1440x900.png');
 
@@ -1329,9 +1541,14 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
       await waitModalReady(editDialog);
       await editDialog.getByLabel(new RegExp(engRace.full_name)).check();
       await editDialog.getByRole('button', { name: 'Save', exact: true }).click();
-      await expect(
-        editDialog.getByText('This action conflicts with the current state.'),
-      ).toBeVisible();
+      const conflictAlertEn = editDialog.getByRole('alert');
+      await expect(conflictAlertEn).toBeVisible();
+      const alertTextEn = ((await conflictAlertEn.textContent()) ?? '').trim();
+      expectSafe(
+        alertTextEn === 'This action conflicts with the current state.' &&
+          !alertTextEn.includes(String(engRace.id)),
+        '07B-7 409 conflict EN alert must match fixed translation without leaking details.user_id',
+      );
       await maybeCaptureScreenshot(coordPage, 'ad06-member-conflict-en-1440x900.png');
 
       await setViewportAndWaitLayout(coordPage, 390, 844);
