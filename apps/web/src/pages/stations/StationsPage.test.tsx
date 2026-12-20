@@ -12,7 +12,7 @@ import i18n from '../../i18n';
 import { buildManagementNavItems } from '../../layout/nav-items';
 import { server } from '../../mock/node';
 import { queryClient } from '../../queries/query-client';
-import { clearStationSyncState } from '../../queries/stations';
+import { clearStationSyncState, useStationMutations } from '../../queries/stations';
 import teamsRoutes from '../../routes/management/teams';
 import { canEnter, isKnownRoute } from '../../routes/route-access';
 import { SessionProvider } from '../../session/SessionProvider';
@@ -806,6 +806,8 @@ describe(
       const putStarted = createDeferred<void>();
       const meRefresh2 = createDeferred<Response>();
       const meRefresh2Started = createDeferred<void>();
+      const getStations2 = createDeferred<Response>();
+      const getStations2Started = createDeferred<void>();
       let meCalls = 0;
       let getStationsCalls = 0;
       let putCalls = 0;
@@ -824,7 +826,14 @@ describe(
         }),
         mswHttp.get('*/api/v1/stations', () => {
           getStationsCalls += 1;
-          return HttpResponse.json([makeStation({ id: 1, parent_id: null, name: 'Trạm A' })]);
+          if (getStationsCalls === 1) {
+            return HttpResponse.json([makeStation({ id: 1, parent_id: null, name: 'Trạm A' })]);
+          }
+          if (getStationsCalls === 2) {
+            getStations2Started.resolve();
+            return getStations2.promise;
+          }
+          return HttpResponse.json([makeStation({ id: 1, parent_id: null, name: 'Trạm A (mới)' })]);
         }),
         mswHttp.put('*/api/v1/stations/1', () => {
           putCalls += 1;
@@ -847,12 +856,19 @@ describe(
 
       function MountableHarness() {
         const [mounted, setMounted] = useState(true);
+        const { syncState } = useStationMutations();
         return (
           <div>
             <button type="button" onClick={() => setMounted((v) => !v)}>
               toggle-stations-screen
             </button>
-            {mounted ? <StationsPage /> : <span data-testid="other-screen">other</span>}
+            {mounted ? (
+              <StationsPage />
+            ) : (
+              <span data-testid="other-screen" data-sync-phase={syncState.phase}>
+                other
+              </span>
+            )}
           </div>
         );
       }
@@ -903,8 +919,10 @@ describe(
       meRefresh2.resolve(
         HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'Me failed' }, { status: 500 }),
       );
-      await act(async () => {
-        await Promise.resolve();
+      await waitFor(() => {
+        expect(screen.getByTestId('other-screen').getAttribute('data-sync-phase')).toBe(
+          'session_refresh_failed',
+        );
       });
 
       fireEvent.click(screen.getByRole('button', { name: 'toggle-stations-screen' }));
@@ -914,8 +932,12 @@ describe(
 
       // Click Retry session refresh -> calls /me #3 once, NEVER re-sends PUT, invalidates all 8 K7 keys & reloads tree!
       fireEvent.click(within(retryAlert).getByRole('button', { name: 'Thử lại cập nhật phiên' }));
+      await getStations2Started.promise;
+      getStations2.resolve(
+        HttpResponse.json([makeStation({ id: 1, parent_id: null, name: 'Trạm A (mới)' })]),
+      );
       await waitFor(() => {
-        expect(screen.getByText('Trạm A')).toBeTruthy();
+        expect(screen.getByText('Trạm A (mới)')).toBeTruthy();
       });
       expect(putCalls).toBe(1);
       expect(meCalls).toBe(3);
