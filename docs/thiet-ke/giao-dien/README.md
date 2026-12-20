@@ -12,3 +12,4 @@ Chỉ thiết kế màn hình của giai đoạn sắp làm.
 |---|---|---|
 | [ung-dung-web.md](ung-dung-web.md) | Ứng dụng web `apps/web`: quy ước chung (công nghệ, nhận diện, `DESIGN.md`, giả lập API) và bản mẫu dữ liệu tự dựng cho ban giám đốc (đợt 1.3) | Chủ dự án duyệt hướng 14/12/2026 |
 | [DESIGN.md](DESIGN.md) | Hệ thống giao diện: màu (kể cả 11 trạng thái ticket, biểu đồ), chữ, khoảng cách, bo góc, thành phần; theme `apps/web` sinh từ khối YAML đầu tệp. Kiểm bằng `pnpm design:lint` | Đợt 1.3 Task 0, 14/12/2026 |
+| [khung-crud.md](khung-crud.md) | Khung màn quản trị dùng chung: phiên sẵn sàng, đọc và ghi có phạm vi (K7), ánh xạ lỗi về ô, thành phần vỏ danh sách và hộp sửa, trợ giúp kiểm thử. Áp dụng từ Task 7B đợt 1.4 | Chủ dự án duyệt hướng 20/12/2026 |

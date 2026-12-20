@@ -410,6 +410,14 @@ type ListPreferenceState = {
 
 **Kiểm tra xong** Chạy riêng `pnpm --filter @vpm/web e2e:real teams.spec.ts`, sau đó chạy B và `pnpm check:test-safety`. **Ảnh** Cây ba cấp và sửa trạm đầu phạm vi ở 1440×900 và 390×844, đủ vi/en theo quy ước chung.
 
+### Task 7K – Khung màn quản trị dùng chung
+
+**Phức tạp.** Chủ dự án duyệt hướng 20/12/2026. Sau 7A và Task 9, trước 7B. Thiết kế, phạm vi, bảng tiêu chí đạt KC-1–KC-18 và bẫy: [`docs/thiet-ke/giao-dien/khung-crud.md`](../../thiet-ke/giao-dien/khung-crud.md). Một PR, worker `gemini-4-neon-high`, người soát Codex Astra high.
+
+**Tệp được sửa** `session/useSessionReady.ts`, `queries/scoped-query.ts`, `queries/scoped-write.ts`, `queries/settled-query.ts`, `i18n/form-errors.ts`, `components/admin/*`, `test/helpers/{session,media,query}.ts` và tệp kiểm thử của chúng. Chuyển tầng hook `queries/settings.ts` và lõi ghi `queries/stations.ts`. Trong `session/SessionProvider.tsx` chỉ đổi lời gọi `clearStationSyncState()` thành `clearScopedWriteState()`. Không sửa trang cũ hay tệp kiểm thử cũ (KC-18).
+
+**Kiểm tra xong** Lệnh B, `pnpm check:test-safety`, bằng chứng đỏ theo ID KC. Từ 7B, mọi màn danh sách và hộp sửa của Task 8, 10–13 dùng khung này theo mục 4 của tài liệu thiết kế.
+
 ### Task 7B – AD-06 nhóm KTV
 
 **Phức tạp.** FR-M1-11, D37, D38, Q4. Sau 7A. Một PR trọn luồng `/nhom-ktv`, quyền `team.manage`.
