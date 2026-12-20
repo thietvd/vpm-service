@@ -1182,6 +1182,9 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
         const statusBanner = coordPage.getByRole('status');
         await expect(statusBanner).toBeVisible();
         await expectNoOverflowInPageAndDialogs(coordPage);
+        await statusBanner.scrollIntoViewIfNeeded();
+        await expectInViewport(coordPage, statusBanner);
+        await expectAllTouchTargets(coordPage.getByRole('main'));
         const bannerMetrics = await statusBanner.evaluate((el) => ({
           scrollWidth: el.scrollWidth,
           clientWidth: el.clientWidth,
@@ -1555,6 +1558,74 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
       await setViewportAndWaitLayout(coordPage, 390, 844);
       await expectNoOverflowInPageAndDialogs(coordPage);
       await maybeCaptureScreenshot(coordPage, 'ad06-member-conflict-en-390x844.png');
+
+      // B1: engRace already belongs to active team1. POST succeeds, then PUT conflicts.
+      await editDialog.getByRole('button', { name: 'Close', exact: true }).click();
+      await expect(editDialog).toBeHidden();
+      await coordPage.getByRole('button', { name: 'Create team', exact: true }).click();
+      const createDialog = coordPage.getByRole('dialog');
+      await waitModalReady(createDialog);
+      await createDialog.getByRole('combobox', { name: /Service station/i }).click();
+      await coordPage.getByRole('option', { name: tree.level3.name, exact: true }).click();
+      const longName = 'M'.repeat(200);
+      await createDialog.getByRole('textbox', { name: /Team name/i }).fill(longName);
+      const member = createDialog.getByLabel(new RegExp(engRace.full_name));
+      await member.check();
+      await createDialog.getByRole('combobox', { name: /Team lead/i }).click();
+      await coordPage.getByRole('option', { name: leadOther.full_name, exact: true }).click();
+      const save = createDialog.getByRole('button', { name: 'Save', exact: true });
+      await save.click();
+      const partial = createDialog
+        .getByRole('alert')
+        .filter({ hasText: 'members could not be added yet' });
+      await expect(partial).toBeVisible();
+      await expect(save).toBeEnabled();
+      const cancel = createDialog.getByRole('button', { name: 'Cancel', exact: true });
+      for (const vp of [
+        { width: 390, height: 844 },
+        { width: 360, height: 740 },
+      ]) {
+        await setViewportAndWaitLayout(coordPage, vp.width, vp.height);
+        await partial.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+        // The shared overflow helper flags the "Team name" input itself, whose 200-char value
+        // scrolls inside the input by design; measure the alert and the dialog directly instead.
+        expectSafe(
+          await partial.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+          'B1: the partial-create alert with a 200-char name must not overflow horizontally',
+        );
+        expectSafe(
+          await createDialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+          'B1: the create dialog must not overflow horizontally while the alert is shown',
+        );
+        expectSafe(
+          await coordPage.evaluate(
+            () => document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+          ),
+          'B1: the page must not scroll horizontally while the alert is shown',
+        );
+        await expectInViewport(coordPage, partial);
+        await expectAllTouchTargets(createDialog);
+        expectSafe(
+          await partial.evaluate((el, name) => {
+            const span = Array.from(el.querySelectorAll('span')).find((node) =>
+              node.textContent?.includes(name),
+            );
+            return (
+              !!span &&
+              getComputedStyle(span).overflowWrap === 'anywhere' &&
+              el.scrollWidth <= el.clientWidth
+            );
+          }, longName),
+          'B1: partial create warning must wrap the complete name inside the dialog',
+        );
+        for (const action of [cancel, save]) {
+          await expectInViewport(coordPage, action);
+          await action.click({ trial: true });
+        }
+      }
+      await member.uncheck();
+      await save.click();
+      await expect(createDialog).toBeHidden();
     } finally {
       await coordHandle.close();
       await teamLeadHandle.close();

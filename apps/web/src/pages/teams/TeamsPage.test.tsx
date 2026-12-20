@@ -2941,51 +2941,203 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       });
     });
 
-    it('B1: notice banners wrap 200-char unbroken team name with overflow-wrap anywhere', async () => {
+    describe.each([
+      [390, 844],
+      [360, 740],
+    ])('B1 mobile %ix%i', (width) => {
+      beforeEach(() => {
+        media?.restore();
+        media = mockMediaWidth(width / 16);
+      });
+
       const longName = 'A'.repeat(200);
-      const teamLong = makeTeam({ id: 506, name: longName, members: [] });
 
-      vi.spyOn(http, 'request').mockImplementation((method, reqPath) => {
-        if (method === 'GET' && reqPath === '/me/preferences') {
-          return Promise.resolve(DEFAULT_PREF);
-        }
-        if (method === 'GET' && reqPath === '/stations') {
-          return Promise.resolve([STATION_A]);
-        }
-        if (method === 'GET' && reqPath === '/teams') {
-          return Promise.resolve([teamLong]);
-        }
-        if (method === 'GET' && reqPath === '/teams/candidates') {
-          return Promise.resolve(CANDIDATES_A);
-        }
-        if (method === 'PUT' && reqPath === '/teams/506') {
-          return Promise.resolve(teamLong);
-        }
-        return Promise.reject(new Error(`Unexpected request: ${method} ${reqPath}`));
+      async function checkNotice(root: HTMLElement, message: string) {
+        await waitFor(() => {
+          const notice = Array.from(
+            root.querySelectorAll<HTMLSpanElement>('[role="alert"] span, [role="status"] span'),
+          ).find((span) => span.textContent?.includes(message));
+          expectSafe(
+            notice?.textContent?.includes(longName) === true,
+            'B1: the specific notice must contain the complete team name',
+          );
+          expectSafe(
+            notice?.style.overflowWrap === 'anywhere',
+            'B1: the span containing this notice must wrap anywhere',
+          );
+        });
+      }
+
+      async function createWithFailure(
+        failure: 'reload' | 'session' | 'members' | 'members-session',
+      ) {
+        const partial = failure === 'members' || failure === 'members-session';
+        const me = makeMe({ id: 3, permissions: ['team.view', 'team.manage'] });
+        const team = makeTeam({ name: longName, lead_user_id: me.id, members: [] });
+        const candidates: TeamCandidateDto[] = [
+          {
+            id: me.id,
+            username: 'me.lead',
+            full_name: 'Chính Tôi',
+            roles: ['TEAM_LEAD'],
+            team_id: null,
+          },
+          ...CANDIDATES_A,
+        ];
+        let created = false;
+        let puts = 0;
+        let refreshes = 0;
+        let reloads = 0;
+        const retryList = createDeferred<TeamDto[]>();
+        vi.spyOn(http, 'request').mockImplementation(async (method, path) => {
+          if (method === 'GET' && path === '/me/preferences') return DEFAULT_PREF;
+          if (method === 'GET' && path === '/stations') return [STATION_A];
+          if (method === 'GET' && path === '/teams/candidates') return candidates;
+          if (method === 'GET' && path === '/teams') {
+            if (!created) return [];
+            reloads += 1;
+            if (failure === 'reload') {
+              if (reloads === 1) throw new ApiRequestError(500, 'INTERNAL_ERROR', 'reload failed');
+              return retryList.promise;
+            }
+            return [team];
+          }
+          if (method === 'POST' && path === '/teams') {
+            created = true;
+            return team;
+          }
+          if (method === 'PUT' && path === '/teams/501') {
+            puts += 1;
+            if (puts === 1)
+              throw new ApiRequestError(409, 'CONFLICT', 'conflict', { user_id: 103 });
+            return team;
+          }
+          throw new Error('Unexpected B1 request');
+        });
+        const session = createFakeSession({
+          me,
+          refreshSession: () => {
+            refreshes += 1;
+            if (refreshes === 1 && (failure === 'session' || failure === 'members-session')) {
+              return Promise.reject(new ApiRequestError(503, 'NETWORK', 'offline'));
+            }
+            return Promise.resolve(me);
+          },
+        });
+        renderTeamsPage(session, createTestQueryClient());
+        const create = await screen.findByRole<HTMLButtonElement>('button', { name: 'Tạo nhóm' });
+        await waitFor(() => expectSafe(!create.disabled, 'B1: create must be enabled'));
+        fireEvent.click(create);
+        const dialog = await screen.findByRole('dialog');
+        const form = within(dialog);
+        selectMantineOption(form.getByRole('combobox', { name: /Trạm dịch vụ/ }), 'Trạm Con A');
+        fireEvent.change(form.getByRole('textbox', { name: /Tên nhóm/ }), {
+          target: { value: longName },
+        });
+        const member = await form.findByLabelText('KTV A1');
+        selectMantineOption(form.getByRole('combobox', { name: /Trưởng nhóm/ }), 'Chính Tôi');
+        if (partial) fireEvent.click(member);
+        fireEvent.click(form.getByRole('button', { name: 'Lưu' }));
+        return { dialog, team, retryList, counts: () => ({ puts, refreshes, reloads }) };
+      }
+
+      const sessionMessage = `Đã lưu nhóm "${longName}", nhưng chưa cập nhật được phiên làm việc.`;
+
+      it('B1: page wraps the saved team name after session failure', async () => {
+        const { counts } = await createWithFailure('session');
+        await checkNotice(document.body, sessionMessage);
+        fireEvent.click(screen.getByRole('button', { name: 'Thử lại cập nhật phiên' }));
+        await waitFor(() =>
+          expectSafe(counts().refreshes === 2, 'B1: retry must refresh the session'),
+        );
       });
 
-      const session = createFakeSession({
-        me: makeMe({ id: 3, permissions: ['team.view', 'team.manage'] }),
+      it('B1: page wraps the saved team name after reload failure', async () => {
+        const { counts, retryList, team } = await createWithFailure('reload');
+        await checkNotice(
+          document.body,
+          `Đã lưu nhóm "${longName}", nhưng chưa tải lại được danh sách nhóm.`,
+        );
+        fireEvent.click(screen.getByRole('button', { name: 'Tải lại' }));
+        await waitFor(() => expectSafe(counts().reloads === 2, 'B1: retry must reload the list'));
+        act(() => {
+          retryList.resolve([team]);
+        });
+        await screen.findByTestId('team-row-501');
       });
-      const qc = createTestQueryClient();
-      renderTeamsPage(session, qc);
 
-      await waitFor(() => {
-        expect(screen.getByTestId('team-row-506')).toBeTruthy();
+      it('B1: dialog wraps the created team name after member conflict', async () => {
+        const { dialog, counts } = await createWithFailure('members');
+        await checkNotice(dialog, `Đã tạo nhóm "${longName}", nhưng chưa thêm được thành viên.`);
+        const form = within(dialog);
+        const save = form.getByRole<HTMLButtonElement>('button', { name: 'Lưu' });
+        await waitFor(() => expectSafe(!save.disabled, 'B1: save must unlock after reload'));
+        fireEvent.click(form.getByLabelText('KTV A1'));
+        fireEvent.click(save);
+        await waitFor(() =>
+          expectSafe(counts().puts === 2, 'B1: save must retry the member update'),
+        );
       });
 
-      fireEvent.click(screen.getByRole('button', { name: `Sửa nhóm ${longName}` }));
-      const dialog = await screen.findByRole('dialog');
-      await waitFor(() => {
-        expect(
-          within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled,
-        ).toBe(false);
+      it('B1: dialog wraps the saved team name after session failure', async () => {
+        const { dialog, counts } = await createWithFailure('members-session');
+        await checkNotice(dialog, sessionMessage);
+        const form = within(dialog);
+        fireEvent.click(form.getByRole('button', { name: 'Thử lại cập nhật phiên' }));
+        await waitFor(() =>
+          expectSafe(
+            counts().refreshes === 2 &&
+              !form.getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled,
+            'B1: in-dialog session retry must unlock save',
+          ),
+        );
       });
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+      it('B1: notice banners wrap 200-char unbroken team name with overflow-wrap anywhere', async () => {
+        const teamLong = makeTeam({ id: 506, name: longName, members: [] });
 
-      const statusBanner = await screen.findByRole('status');
-      const noticeSpan = statusBanner.querySelector('span');
-      expect(noticeSpan?.style.overflowWrap).toBe('anywhere');
+        vi.spyOn(http, 'request').mockImplementation((method, reqPath) => {
+          if (method === 'GET' && reqPath === '/me/preferences') {
+            return Promise.resolve(DEFAULT_PREF);
+          }
+          if (method === 'GET' && reqPath === '/stations') {
+            return Promise.resolve([STATION_A]);
+          }
+          if (method === 'GET' && reqPath === '/teams') {
+            return Promise.resolve([teamLong]);
+          }
+          if (method === 'GET' && reqPath === '/teams/candidates') {
+            return Promise.resolve(CANDIDATES_A);
+          }
+          if (method === 'PUT' && reqPath === '/teams/506') {
+            return Promise.resolve(teamLong);
+          }
+          return Promise.reject(new Error(`Unexpected request: ${method} ${reqPath}`));
+        });
+
+        const session = createFakeSession({
+          me: makeMe({ id: 3, permissions: ['team.view', 'team.manage'] }),
+        });
+        const qc = createTestQueryClient();
+        renderTeamsPage(session, qc);
+
+        await waitFor(() => {
+          expect(screen.getByTestId('team-row-506')).toBeTruthy();
+        });
+
+        fireEvent.click(screen.getByRole('button', { name: `Sửa nhóm ${longName}` }));
+        const dialog = await screen.findByRole('dialog');
+        await waitFor(() => {
+          expect(
+            within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled,
+          ).toBe(false);
+        });
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+
+        const statusBanner = await screen.findByRole('status');
+        await checkNotice(document.body, `Đã lưu nhóm "${longName}".`);
+        const noticeSpan = statusBanner.querySelector('span');
+        expect(noticeSpan?.style.overflowWrap).toBe('anywhere');
+      });
     });
 
     it('B6: singular/plural i18n formatting for 0, 1, 2 in EN and VI', async () => {
