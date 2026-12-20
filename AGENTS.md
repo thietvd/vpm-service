@@ -24,6 +24,11 @@ Hệ thống quản lý dịch vụ bảo trì thiết bị ngân hàng (ATM/VTM
 - Giao diện: React, PWA "VPM Service" dùng chung cho mọi vai trò (sau này Capacitor).
 - Triển khai: Docker + Caddy; giám sát Uptime Kuma. Kiến trúc một khối (monolith) chia module.
 - Thêm thư viện mới: chỉ khi cần, ghi lý do trong PR; ưu tiên thư viện phổ biến, còn bảo trì, giấy phép MIT/Apache/BSD.
+- **Tra cái có sẵn trước khi viết mới.** Trước khi lập kế hoạch cho phần logic dùng chung hoặc bài toán phổ biến (đọc thư, tính giờ làm việc và ngày lễ, Excel, PDF, chữ ký, ngoại tuyến của PWA…), trưởng nhóm tra thư viện và mã nguồn mở đã làm việc đó: npm, GitHub, tài liệu qua Context7.
+  - Kết quả ghi vào kế hoạch: dùng gì và vì sao, hoặc vì sao tự viết.
+  - Ưu tiên cài gói thay vì chép mã. Gói phải phổ biến, còn bảo trì, không có lỗ hổng đã biết, giấy phép MIT/Apache/BSD. Nếu buộc phải chép một đoạn thì giữ thông báo giấy phép và ghi nguồn trong PR.
+  - Khi tra không gửi dữ liệu, tên hay mã nội bộ của dự án ra ngoài (mục 5).
+  - Worker không tự tra và không tự thêm thư viện ngoài kế hoạch. Thấy cần thì hỏi trong PR.
 
 ## 4. Quy ước code
 - Tên biến, hàm, bảng, cột: tiếng Anh, theo đúng tên trong đặc tả mục 6 (ví dụ `ticket_no`, `fault_start_time`).
