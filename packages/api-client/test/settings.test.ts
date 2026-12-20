@@ -1,6 +1,17 @@
-import type { SystemSettingsPatch, SystemSettingsResponse } from '@vpm/shared';
+import type {
+  CatalogItemDto,
+  SystemSettingsPatch,
+  SystemSettingsResponse,
+  UpsertCatalogInput,
+} from '@vpm/shared';
 import { describe, expect, it, vi } from 'vitest';
-import { createHttp, getSettings, updateSettings } from '../src/index.js';
+import {
+  createHttp,
+  getSettings,
+  listCatalog,
+  updateSettings,
+  upsertCatalog,
+} from '../src/index.js';
 
 function expectSafe(condition: boolean, fixedMessage: string): void {
   if (condition !== true) {
@@ -198,6 +209,248 @@ describe('settings endpoints (@vpm/api-client — AD-04)', () => {
     expectSafe(
       sentBody['bam_don_threshold_seconds'] === 120,
       'PUT /settings body must carry exact bam_don_threshold_seconds value',
+    );
+  });
+});
+
+const SAMPLE_CATALOG_ITEMS: CatalogItemDto[] = [
+  {
+    id: 11,
+    group: 'EQUIPMENT_TYPE',
+    code: 'T200',
+    parent_code: 'L1',
+    label_vi: 'Máy A',
+    label_en: 'Model A',
+    sort: 0,
+    active: true,
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:00:00.000Z',
+  },
+];
+
+function expectCatalogItemsEqual(
+  actual: readonly CatalogItemDto[],
+  expected: readonly CatalogItemDto[],
+  fixedMessage: string,
+): void {
+  expectSafe(actual.length === expected.length, fixedMessage);
+  for (let i = 0; i < expected.length; i += 1) {
+    const a = actual[i]!;
+    const e = expected[i]!;
+    expectSafe(
+      a.id === e.id &&
+        a.group === e.group &&
+        a.code === e.code &&
+        a.parent_code === e.parent_code &&
+        a.label_vi === e.label_vi &&
+        a.label_en === e.label_en &&
+        a.sort === e.sort &&
+        a.active === e.active,
+      fixedMessage,
+    );
+  }
+}
+
+describe('catalog endpoints (@vpm/api-client — AD-03)', () => {
+  it('09-3: upsertCatalog calls PUT /catalog/:group with exact 6-key items, CSRF header, credentials include and AbortSignal', async () => {
+    const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+    const fetchMock = vi.fn<typeof fetch>((input, init) => {
+      calls.push({ url: inputToUrl(input), init });
+      return Promise.resolve(jsonResponse(SAMPLE_CATALOG_ITEMS, 200));
+    });
+
+    const http = createHttp({ baseUrl: 'http://localhost/api/v1', fetchImpl: fetchMock });
+    const csrfValue = 'csrf-catalog-upsert';
+    http.setCsrfToken(csrfValue);
+    const controller = new AbortController();
+
+    const payload: UpsertCatalogInput = {
+      items: [
+        {
+          code: 'T200',
+          parent_code: 'L1',
+          label_vi: 'Máy A',
+          label_en: 'Model A',
+          sort: 0,
+          active: true,
+        },
+      ],
+    };
+
+    const result = await upsertCatalog(http, 'EQUIPMENT_TYPE', payload, controller.signal);
+
+    expectCatalogItemsEqual(
+      result,
+      SAMPLE_CATALOG_ITEMS,
+      'PUT /catalog/:group response must match fixture',
+    );
+    expectSafe(calls.length === 1, 'Expected exactly one PUT /catalog request');
+
+    const firstCall = calls[0]!;
+    const parsed = new URL(firstCall.url);
+    expect(parsed.pathname).toBe('/api/v1/catalog/EQUIPMENT_TYPE');
+    expect(firstCall.init?.method).toBe('PUT');
+    expect(firstCall.init?.credentials).toBe('include');
+    expect(firstCall.init?.signal).toBe(controller.signal);
+    expectSafe(
+      getHeader(firstCall.init?.headers, 'X-CSRF-Token') === csrfValue,
+      'PUT /catalog/:group must include the active X-CSRF-Token header',
+    );
+
+    const rawBody = firstCall.init?.body;
+    expectSafe(typeof rawBody === 'string', 'PUT /catalog body must be JSON string');
+    const sentBody = JSON.parse(rawBody as string) as {
+      items?: Array<Record<string, unknown>>;
+    };
+    expectExactKeys(Object.keys(sentBody), ['items'], 'PUT /catalog body must only contain items');
+    expectSafe(
+      Array.isArray(sentBody.items) && sentBody.items.length === 1,
+      'PUT /catalog items must contain exactly one entry',
+    );
+    const sentItem = sentBody.items![0]!;
+    expectExactKeys(
+      Object.keys(sentItem),
+      ['code', 'parent_code', 'label_vi', 'label_en', 'sort', 'active'],
+      'Catalog item payload must contain exact six keys',
+    );
+    expectSafe(
+      sentItem['code'] === 'T200' &&
+        sentItem['parent_code'] === 'L1' &&
+        sentItem['label_vi'] === 'Máy A' &&
+        sentItem['label_en'] === 'Model A' &&
+        sentItem['sort'] === 0 &&
+        sentItem['active'] === true,
+      'Catalog item payload fields must match submitted input',
+    );
+  });
+
+  it('09-4: listCatalog passes include_inactive=true and upsertCatalog preserves parent_code null and active false', async () => {
+    const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+    const fetchMock = vi.fn<typeof fetch>((input, init) => {
+      calls.push({ url: inputToUrl(input), init });
+      return Promise.resolve(jsonResponse(SAMPLE_CATALOG_ITEMS, 200));
+    });
+
+    const http = createHttp({ baseUrl: 'http://localhost/api/v1', fetchImpl: fetchMock });
+    http.setCsrfToken('csrf-catalog-deactivate');
+
+    await listCatalog(http, 'EQUIPMENT_TYPE', { include_inactive: true });
+    await listCatalog(http, 'EQUIPMENT_TYPE');
+    await upsertCatalog(http, 'EQUIPMENT_TYPE', {
+      items: [
+        {
+          code: 'T200',
+          parent_code: null,
+          label_vi: 'Máy A',
+          label_en: 'Model A',
+          sort: 5,
+          active: false,
+        },
+      ],
+    });
+
+    expectSafe(calls.length === 3, 'Expected two GET calls and one PUT call');
+    const getAdminUrl = new URL(calls[0]!.url);
+    expect(getAdminUrl.pathname).toBe('/api/v1/catalog/EQUIPMENT_TYPE');
+    expectSafe(
+      getAdminUrl.searchParams.get('include_inactive') === 'true',
+      'Admin GET /catalog must send include_inactive=true',
+    );
+    const getDefaultUrl = new URL(calls[1]!.url);
+    expectSafe(
+      !getDefaultUrl.searchParams.has('include_inactive'),
+      'Default GET /catalog must omit include_inactive',
+    );
+
+    const sentBody = JSON.parse(calls[2]!.init!.body as string) as {
+      items: Array<Record<string, unknown>>;
+    };
+    const item = sentBody.items[0]!;
+    expectSafe(
+      item['parent_code'] === null && item['active'] === false,
+      'PUT /catalog must preserve parent_code: null and active: false',
+    );
+  });
+
+  it('upsertCatalog URL-encodes the group path segment with encodeURIComponent', async () => {
+    const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+    const fetchMock = vi.fn<typeof fetch>((input, init) => {
+      calls.push({ url: inputToUrl(input), init });
+      return Promise.resolve(jsonResponse([], 200));
+    });
+
+    const http = createHttp({ baseUrl: 'http://localhost/api/v1', fetchImpl: fetchMock });
+    http.setCsrfToken('csrf-catalog-encode');
+
+    await upsertCatalog(http, 'GROUP/WITH SPACE', { items: [] });
+
+    expectSafe(calls.length === 1, 'Expected one PUT call for encoded group');
+    const parsed = new URL(calls[0]!.url);
+    expect(parsed.pathname).toBe('/api/v1/catalog/GROUP%2FWITH%20SPACE');
+  });
+
+  it('09-8: upsertCatalog forwards all 500 valid items intact and forwards invalid payloads verbatim without pre-parse', async () => {
+    const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+    const fetchMock = vi.fn<typeof fetch>((input, init) => {
+      calls.push({ url: inputToUrl(input), init });
+      if (calls.length === 1) {
+        return Promise.resolve(jsonResponse([], 200));
+      }
+      return Promise.resolve(jsonResponse({ code: 'VALIDATION_FAILED', message: 'invalid' }, 400));
+    });
+
+    const http = createHttp({ baseUrl: 'http://localhost/api/v1', fetchImpl: fetchMock });
+    http.setCsrfToken('csrf-catalog-500');
+
+    const fiveHundred: UpsertCatalogInput = {
+      items: Array.from({ length: 500 }, (_, i) => ({
+        code: `C_${i + 1}`,
+        parent_code: null,
+        label_vi: `Nhãn ${i + 1}`,
+        label_en: `Label ${i + 1}`,
+        sort: i,
+        active: true,
+      })),
+    };
+    await upsertCatalog(http, 'OS', fiveHundred);
+
+    const body500 = JSON.parse(calls[0]!.init!.body as string) as {
+      items: Array<{ code: string }>;
+    };
+    expectSafe(
+      body500.items.length === 500 &&
+        body500.items[0]?.code === 'C_1' &&
+        body500.items[499]?.code === 'C_500',
+      'PUT /catalog must forward all 500 items without truncation',
+    );
+
+    const invalid501: UpsertCatalogInput = {
+      items: Array.from({ length: 501 }, (_, i) => ({
+        code: `X_${i + 1}`,
+        parent_code: null,
+        label_vi: `N ${i + 1}`,
+        label_en: `L ${i + 1}`,
+        sort: i,
+        active: true,
+      })),
+    };
+    let caughtStatus: number | null = null;
+    let caughtCode: string | null = null;
+    try {
+      await upsertCatalog(http, 'OS', invalid501);
+    } catch (err) {
+      if (err && typeof err === 'object') {
+        caughtStatus = 'status' in err && typeof err.status === 'number' ? err.status : null;
+        caughtCode = 'code' in err && typeof err.code === 'string' ? err.code : null;
+      }
+    }
+
+    expectSafe(calls.length === 2, 'upsertCatalog must still send 501-item payload without pre-parse');
+    const body501 = JSON.parse(calls[1]!.init!.body as string) as { items: unknown[] };
+    expectSafe(body501.items.length === 501, 'PUT /catalog must forward all 501 items verbatim');
+    expectSafe(
+      caughtStatus === 400 && caughtCode === 'VALIDATION_FAILED',
+      'upsertCatalog must surface server 400 VALIDATION_FAILED',
     );
   });
 });
