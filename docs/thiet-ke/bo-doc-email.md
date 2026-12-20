@@ -205,8 +205,8 @@ Khóa JSON dùng cùng tên với cột của bảng `email_template` và bảng
 
 | Trường ticket | Lấy từ | Căn cứ |
 |---|---|---|
-| Khách hàng, chi nhánh, địa chỉ, trạm dịch vụ, loại máy, bảo hành | Thiết bị đã khớp — **trạm dịch vụ luôn lấy từ danh mục thiết bị, không suy từ nhãn trong `ATM NAME`** (ví dụ nhãn `NTG` — Nha Trang thuộc trạm Miền Trung/Đà Nẵng, không tương ứng 1-1 với tên trạm) | CC-04, CC-05, CC-17 |
-| SLA | Mức SLA (`sla_level_id`) **của thiết bị** | CC-05 |
+| Khách hàng, chi nhánh, địa chỉ, trạm dịch vụ, loại máy, bảo hành | Thiết bị đã khớp (chi nhánh còn trống thì điều phối viên bổ sung trên ticket theo đặc tả D56, không sửa danh mục máy) — **trạm dịch vụ luôn lấy từ danh mục thiết bị, không suy từ nhãn trong `ATM NAME`** (ví dụ nhãn `NTG` — Nha Trang thuộc trạm Miền Trung/Đà Nẵng, không tương ứng 1-1 với tên trạm) | CC-04, CC-05, CC-17 |
+| SLA | Mức SLA (`sla_level_id`) **của thiết bị**; thiết bị chưa có mức SLA thì vẫn tạo ticket, không tự tính hạn, báo điều phối viên (đặc tả D56) | CC-05 |
 | Giờ cam kết SLA | Theo mức SLA; **giờ xử lý và TAT đổi khi phải thay linh kiện** (ví dụ cùng một mức: 4/4/8 giờ nếu không thay, 4/14/18 giờ nếu thay) → bộ tính SLA phải biết ticket có dùng linh kiện; công thức ở mục 8.1; ánh xạ từng mức hợp đồng **[Cần xác nhận]** | CC-15 |
 | Người liên hệ, số điện thoại | **Liên hệ chính** (`contact_name`, `contact_phone`) lấy **dòng đầu tiên có số điện thoại** trong ô `Contact` của thư gốc (bỏ qua dòng `N/A`); toàn bộ danh sách 2–4 dòng lưu trong `email_message.parsed` và hiển thị trên ticket. Nếu ô `Contact` trống hoặc mọi dòng đều `N/A` → người liên hệ của **ticket gần nhất cùng thiết bị** → danh bạ gắn theo thiết bị; nếu vẫn không có → vẫn tạo ticket, để trống và gắn cờ cảnh báo thiếu liên hệ. **Với máy CRS:** do chưa có lịch sử ticket cũ làm nguồn dự phòng khi ô `Contact` ghi `N/A`, cần **nhập danh bạ liên hệ chi nhánh gắn theo máy CRS trước khi bật tự động** | CC-05 |
 | Chuẩn hóa chuỗi | Cắt khoảng trắng đầu/cuối, bỏ dấu `'` thừa đứng đầu tên | CC-13, CC-16 |
@@ -225,8 +225,8 @@ Hệ thống tự tính các chỉ tiêu SLA từ các mốc thời gian hiệu 
 | Xử lý | Giờ làm việc từ **giờ bắt đầu xử lý** đến **hoàn tất**; mặc định không trừ tạm dừng |
 | TAT | Phản hồi + xử lý |
 | Feedback | Giờ làm việc từ **giờ gọi vào** đến **giờ nhận ticket** |
-| Đạt | Đạt phản hồi **và** đạt Feedback (mặc định ≤ 30 phút) **và** đạt giải quyết (TAT) |
-| Thời gian còn lại | Giờ cam kết − thực tế (tính khi hiển thị trên danh sách) |
+| Đạt | Đạt phản hồi **và** đạt Feedback (mặc định ≤ 30 phút) **và** đạt giải quyết (TAT); `NULL` khi ticket chưa có mức SLA (đặc tả D56) |
+| Thời gian còn lại | Giờ cam kết − thực tế (tính khi hiển thị trên danh sách); ticket chưa có mức SLA hiện "Chưa có mức SLA" thay hạn và thời gian còn lại (đặc tả D56) |
 
 Các điểm thiết kế cần chú ý:
 - **Phản hồi tính từ giờ hẹn với ngân hàng (`slm_appointment_time`)**, không từ giờ gọi vào; giờ hẹn do kỹ thuật viên nhập (căn cứ: CC-15). Hệ thống phải **ghi nhật ký mọi lần đổi giờ hẹn** và phân quyền rõ ai được sửa.
@@ -364,7 +364,7 @@ Có công cụ **xử lý lại** theo khoảng thời gian (an toàn nhờ khó
 
 ## 15. Thư thông báo gửi ra
 
-Hệ thống VPM tự động gửi thư báo trạng thái cho ngân hàng ở **7 sự kiện vòng đời ticket** ngay từ **GĐ3** (quyết định **D9, D40**; đặc tả mục 5.7 và mục 16.1 dòng 10; căn cứ: CC-13): tạo mới, điều phối (kể cả gửi lại khi điều phối lại sang KTV khác), tạm dừng (chỉ khi bắt đầu, không gửi khi kết thúc tạm dừng), đến nơi, bắt đầu sửa, đã giải quyết và chờ duyệt (kể cả gửi duyệt lại sau `REJECTED`; nội dung thư chờ duyệt chia ba nhánh theo trạng thái ký: đã ký tại chỗ → chờ VPM duyệt, không yêu cầu ký; chưa ký và có chi nhánh → đề nghị ký sau trên app; thiếu chi nhánh → chưa đề nghị ký, theo đặc tả mục 5.7, D7, D56); bảng ánh xạ chi tiết xem mục 5.7 đặc tả. Tiêu đề thư gồm tiêu đề thư cảnh báo gốc kèm trạng thái và mã ticket. Danh sách người nhận cụ thể (`To`, `Cc`) và bật/tắt sự kiện được cấu hình trong `customer_config` theo từng khách hàng và còn chờ TPBank xác nhận; tên miền gửi thư cần được cấu hình đầy đủ SPF, DKIM và DMARC trước khi bật gửi ra ngoài. Để tránh vòng lặp:
+Hệ thống VPM tự động gửi thư báo trạng thái cho ngân hàng ở **7 sự kiện vòng đời ticket** ngay từ **GĐ3** (quyết định **D9, D40**; đặc tả mục 5.7 và mục 16.1 dòng 10; căn cứ: CC-13): tạo mới, điều phối (kể cả gửi lại khi điều phối lại sang KTV khác), tạm dừng (chỉ khi bắt đầu, không gửi khi kết thúc tạm dừng), đến nơi, bắt đầu sửa, đã giải quyết và chờ duyệt (kể cả gửi duyệt lại sau `REJECTED`; ticket chưa có mức SLA hiện "Chưa có mức SLA" thay hạn và thời gian còn lại (D56); nội dung thư chờ duyệt chia ba nhánh theo trạng thái ký: đã ký tại chỗ → chờ VPM duyệt, không yêu cầu ký; chưa ký và có chi nhánh → đề nghị ký sau trên app; thiếu chi nhánh → chưa đề nghị ký, theo đặc tả mục 5.7, D7, D56); bảng ánh xạ chi tiết xem mục 5.7 đặc tả. Tiêu đề thư gồm tiêu đề thư cảnh báo gốc kèm trạng thái và mã ticket. Danh sách người nhận cụ thể (`To`, `Cc`) và bật/tắt sự kiện được cấu hình trong `customer_config` theo từng khách hàng và còn chờ TPBank xác nhận; tên miền gửi thư cần được cấu hình đầy đủ SPF, DKIM và DMARC trước khi bật gửi ra ngoài. Để tránh vòng lặp:
 - Dùng địa chỉ gửi riêng.
 - Gắn header `Auto-Submitted: auto-generated`.
 - Bộ lọc nguồn của chính hệ thống luôn bỏ qua địa chỉ gửi này.
