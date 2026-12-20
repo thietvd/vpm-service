@@ -178,23 +178,40 @@ describe('Admin UI components (KC-17)', () => {
       };
     };
 
-    // Exactly at 48em -> desktop table with hidden column visible
+    // Exactly at 48em -> desktop table with hidden column visible, no data-record-key in DOM
     const media = mockMediaWidth(48);
     const view = renderWithMantine(<ResponsiveRecords {...makeProps('vi')} />);
     expect(document.querySelector('table')).not.toBeNull();
+    expect(document.querySelector('[data-record-key]')).toBeNull();
+    expect(document.querySelector('[data-testid]')).toBeNull();
     expect(screen.getByText('Ghi chú ẩn 1')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Sửa Nhóm miền Bắc' })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Sửa Nhóm miền Bắc' }));
     expect(onEdit).toHaveBeenCalledWith(records[0]);
 
-    // Just below 48em (47.99em) -> mobile cards, hidden column omitted
+    // Just below 48em (47.99em) -> mobile cards, hidden column omitted, no data-record-key in DOM
     act(() => media.setWidth(47.99));
     expect(document.querySelector('table')).toBeNull();
+    expect(document.querySelector('[data-record-key]')).toBeNull();
+    expect(document.querySelector('[data-testid]')).toBeNull();
     expect(screen.getByText('Nhóm miền Bắc')).toBeTruthy();
     expect(screen.getByText('Trạm Hà Nội')).toBeTruthy();
     expect(screen.queryByText('Ghi chú ẩn 1')).toBeNull();
     expect(screen.queryByText('Ghi chú ẩn 2')).toBeNull();
+
+    // Optional getTestId renders data-testid only when explicitly supplied (both mobile & desktop)
+    view.rerender(
+      <MantineProvider theme={vpmTheme}>
+        <ResponsiveRecords {...makeProps('vi')} getTestId={(r) => `row-card-${r.id}`} />
+      </MantineProvider>,
+    );
+    expect(screen.getByTestId('row-card-1')).toBeTruthy();
+    expect(screen.getByTestId('row-card-2')).toBeTruthy();
+    act(() => media.setWidth(48));
+    expect(screen.getByTestId('row-card-1')).toBeTruthy();
+    expect(screen.getByTestId('row-card-2')).toBeTruthy();
+    act(() => media.setWidth(47.99));
 
     // Switch labels to English -> action aria-label updates
     await i18n.changeLanguage('en');

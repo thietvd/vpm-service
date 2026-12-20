@@ -25,6 +25,7 @@ export interface ResponsiveRecordAction<T> {
 export interface ResponsiveRecordsProps<T> {
   records: readonly T[];
   getKey: (record: T) => string | number;
+  getTestId?: (record: T) => string;
   columns: readonly ResponsiveRecordColumn<T>[];
   actions?: readonly ResponsiveRecordAction<T>[];
   actionsHeader?: string;
@@ -34,6 +35,7 @@ export interface ResponsiveRecordsProps<T> {
 export function ResponsiveRecords<T>({
   records,
   getKey,
+  getTestId,
   columns,
   actions,
   actionsHeader,
@@ -101,7 +103,7 @@ export function ResponsiveRecords<T>({
               {records.map((record) => {
                 const rowKey = getKey(record);
                 return (
-                  <Table.Tr key={rowKey} data-record-key={String(rowKey)}>
+                  <Table.Tr key={rowKey} data-testid={getTestId ? getTestId(record) : undefined}>
                     {columns.map((col) => (
                       <Table.Td key={col.key} style={{ overflowWrap: 'anywhere' }}>
                         {col.render(record)}
@@ -149,7 +151,7 @@ export function ResponsiveRecords<T>({
         return (
           <Card
             key={rowKey}
-            data-record-key={String(rowKey)}
+            data-testid={getTestId ? getTestId(record) : undefined}
             style={{
               backgroundColor: tokens.colors.surface,
               borderColor: tokens.colors.border,

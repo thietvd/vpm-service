@@ -1331,7 +1331,7 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
 
     // Bump scope WITHOUT calling clearScopedWriteState()
     sessionA.bumpScopeGeneration();
-    const staleRetryRes = await retryScopedSessionRefresh(hookA.result.current.write.deps, {
+    const staleRetryPromise = retryScopedSessionRefresh(hookA.result.current.write.deps, {
       ready: true,
       userId: 20,
       expectedScope: 1,
@@ -1339,6 +1339,8 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
       cancelKeys: [['teams']],
       invalidateKeys: [['teams']],
     });
+    expect(meCallsA).toBe(1);
+    const staleRetryRes = await staleRetryPromise;
     expect(staleRetryRes).toEqual({ status: 'stale' });
     expect(meCallsA).toBe(1);
     expect(hookA.result.current.sync.phase).toBe('session_refresh_failed');
