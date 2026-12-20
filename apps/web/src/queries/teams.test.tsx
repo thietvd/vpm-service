@@ -2,7 +2,7 @@ import { ApiRequestError } from '@vpm/api-client';
 import type { MeDto, TeamDto } from '@vpm/shared';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { expectSafe } from '../../e2e/helpers-core';
+import { expectExactIdSet, expectSafe } from '../../e2e/helpers-core';
 import { createDeferred } from '../../test/helpers/deferred';
 import { expectK7Invalidated, expectK7Untouched, seedK7Cache } from '../../test/helpers/k7';
 import { createTestQueryClient } from '../../test/helpers/query';
@@ -14,15 +14,18 @@ import { orgKeys, useListCandidates } from './org';
 import * as scopedWrites from './scoped-write';
 import { clearScopedWriteState } from './scoped-write';
 import { slaKeys } from './sla';
-import {
-  hasOwnTeamRelationChanged,
-  TEAM_CANCEL_KEYS,
-  TEAM_INVALIDATION_KEYS,
-  TEAM_LOCK_ID,
-  teamsKeys,
-  useListTeams,
-  useTeamMutations,
-} from './teams';
+import { hasOwnTeamRelationChanged, teamsKeys, useListTeams, useTeamMutations } from './teams';
+
+// Independent contract expectations (must NOT import product key arrays).
+const EXPECTED_LOCK_ID = 'teams';
+const EXPECTED_CANCEL_PREFIXES = [['teams'], ['org', 'listCandidates']] as const;
+const EXPECTED_INVALIDATION_PREFIXES = [
+  ['teams'],
+  ['org', 'listCandidates'],
+  ['org', 'listUsers'],
+  ['org', 'getUser'],
+  ['audit'],
+] as const;
 
 function makeTeam(overrides: Partial<TeamDto> = {}): TeamDto {
   return {
@@ -41,6 +44,61 @@ function makeTeam(overrides: Partial<TeamDto> = {}): TeamDto {
   };
 }
 
+function sameTeamDto(a: TeamDto | undefined, b: TeamDto): boolean {
+  if (!a) {
+    return false;
+  }
+  return (
+    a.id === b.id &&
+    a.station_id === b.station_id &&
+    a.name === b.name &&
+    a.lead_user_id === b.lead_user_id &&
+    a.active === b.active &&
+    a.members.length === b.members.length &&
+    a.members.every((m, i) => m.id === b.members[i]?.id && m.full_name === b.members[i]?.full_name)
+  );
+}
+
+function expectKeyPrefixesMatch(
+  actual: readonly (readonly unknown[])[] | undefined,
+  expected: readonly (readonly unknown[])[],
+  label: string,
+): void {
+  expectSafe(
+    Array.isArray(actual) &&
+      actual.length === expected.length &&
+      actual.every(
+        (key, idx) =>
+          Array.isArray(key) &&
+          key.length === expected[idx]!.length &&
+          key.every((part, partIdx) => part === expected[idx]![partIdx]),
+      ),
+    label,
+  );
+}
+
+function expectExactInvalidationCounts(
+  invalidateSpy: { mock: { calls: Array<[{ queryKey?: readonly unknown[] }?]> } },
+  expectedPrefixes: readonly (readonly unknown[])[],
+  label: string,
+): void {
+  const actualKeys = invalidateSpy.mock.calls.map((c) => c[0]?.queryKey ?? []);
+  expectSafe(actualKeys.length === expectedPrefixes.length, `${label}: total invalidation count`);
+  for (const prefix of expectedPrefixes) {
+    const matches = actualKeys.filter(
+      (k) => k.length === prefix.length && k.every((p, i) => p === prefix[i]),
+    );
+    expectSafe(matches.length === 1, `${label}: prefix must be invalidated exactly once`);
+  }
+}
+
+function expectStaleOutcome(result: { status: string }, label: string): void {
+  expectSafe(
+    result.status === 'stale' && !('data' in result) && !('error' in result),
+    label,
+  );
+}
+
 describe('queries/teams (AD-06)', () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -48,7 +106,8 @@ describe('queries/teams (AD-06)', () => {
   });
 
   it('07B-4: useListTeams requires team.view or team.manage even when enabled is omitted and uses K7 key', async () => {
-    const requestSpy = vi.spyOn(http, 'request').mockResolvedValue([makeTeam()]);
+    const expectedTeam = makeTeam();
+    const requestSpy = vi.spyOn(http, 'request').mockResolvedValue([expectedTeam]);
 
     // Missing both team.view and team.manage -> 0 GET even with default enabled
     const noPermSession = createFakeSession({
@@ -75,9 +134,13 @@ describe('queries/teams (AD-06)', () => {
       expect(viewHook.result.current.isSuccess).toBe(true);
     });
     expect(requestSpy).toHaveBeenCalledTimes(1);
-    expect(viewOnlyQc.getQueryData(teamsKeys.listTeams(8, { station_id: 2 }))).toEqual([
-      makeTeam(),
-    ]);
+    const cachedView = viewOnlyQc.getQueryData<TeamDto[]>(teamsKeys.listTeams(8, { station_id: 2 }));
+    expectSafe(
+      Array.isArray(cachedView) &&
+        cachedView.length === 1 &&
+        sameTeamDto(cachedView[0], expectedTeam),
+      'team.view query must cache expected TeamDto under K7 key',
+    );
     viewHook.unmount();
 
     // Only team.manage -> allowed to GET /teams with null query slot when omitted
@@ -92,16 +155,22 @@ describe('queries/teams (AD-06)', () => {
       expect(manageHook.result.current.isSuccess).toBe(true);
     });
     expect(requestSpy).toHaveBeenCalledTimes(2);
-    expect(manageQc.getQueryData(teamsKeys.listTeams(9))).toEqual([makeTeam()]);
+    const cachedManage = manageQc.getQueryData<TeamDto[]>(teamsKeys.listTeams(9));
+    expectSafe(
+      Array.isArray(cachedManage) &&
+        cachedManage.length === 1 &&
+        sameTeamDto(cachedManage[0], expectedTeam),
+      'team.manage query must cache expected TeamDto under default null query slot',
+    );
     manageHook.unmount();
   });
 
-  it('07B-W1: wiring — create (empty team) passes exact lockId, permission, expectedScope, cancelKeys, invalidateKeys, refreshSession policy, and sends POST only', async () => {
+  it('07B-W1: wiring — create (empty team) passes exact lockId, permission, expectedScope, 2 cancel prefixes, 5 invalidate prefixes, refreshSession policy, and rejects scope drift with unchanged permissions', async () => {
     const coreSpy = vi.spyOn(scopedWrites, 'runScopedWrite');
     const created = makeTeam({ id: 42, lead_user_id: 50, members: [] });
     const requestSpy = vi.spyOn(http, 'request').mockResolvedValue(created);
 
-    // Without team.manage -> ready=false -> stale, 0 HTTP
+    // 1. Without team.manage -> ready=false -> stale, 0 HTTP
     const noPermSession = createFakeSession({
       me: makeMe({ id: 5, permissions: ['team.view'] }),
       scopeGeneration: 3,
@@ -109,20 +178,41 @@ describe('queries/teams (AD-06)', () => {
     const noPermHook = renderHook(() => useTeamMutations(), {
       wrapper: noPermSession.createWrapper(createTestQueryClient()),
     });
-    const staleRes = await noPermHook.result.current.create({
+    const noPermRes = await noPermHook.result.current.create({
       input: { station_id: 2, name: 'Nhóm Mới', lead_user_id: 50, active: true },
       expectedScope: noPermHook.result.current.scopeGenAtRender,
     });
-    expect(staleRes).toEqual({ status: 'stale' });
+    expectStaleOutcome(noPermRes, 'W1: create without team.manage must return stale');
     expect(requestSpy).toHaveBeenCalledTimes(0);
     expect(coreSpy).toHaveBeenCalledTimes(1);
     const noPermOpts = coreSpy.mock.calls[0]![1];
     expect(noPermOpts.ready).toBe(false);
-    expect(noPermOpts.lockId).toBe(TEAM_LOCK_ID);
+    expect(noPermOpts.lockId).toBe(EXPECTED_LOCK_ID);
     expect(noPermOpts.expectedScope).toBe(3);
     noPermHook.unmount();
 
-    // With team.manage -> ready=true, exact keys and refreshSession predicate
+    // 2. Scope changes BEFORE send while permissions stay unchanged -> passes original expectedScope (NOT live gen), stale, 0 HTTP
+    coreSpy.mockClear();
+    const driftSession = createFakeSession({
+      me: makeMe({ id: 5, permissions: ['team.manage'] }),
+      scopeGeneration: 7,
+    });
+    const driftHook = renderHook(() => useTeamMutations(), {
+      wrapper: driftSession.createWrapper(createTestQueryClient()),
+    });
+    const capturedScope = driftHook.result.current.scopeGenAtRender;
+    driftSession.bumpScopeGeneration();
+    const driftRes = await driftHook.result.current.create({
+      input: { station_id: 2, name: 'Nhóm Lệch Phạm Vi', lead_user_id: 50, active: true },
+      expectedScope: capturedScope,
+    });
+    expectStaleOutcome(driftRes, 'W1: create after scope bump with same permission must return stale');
+    expect(requestSpy).toHaveBeenCalledTimes(0);
+    expect(coreSpy).toHaveBeenCalledTimes(1);
+    expect(coreSpy.mock.calls[0]![1].expectedScope).toBe(7);
+    driftHook.unmount();
+
+    // 3. With team.manage -> ready=true, exact independent cancel/invalidate keys & refreshSession predicate
     coreSpy.mockClear();
     const manageSession = createFakeSession({
       me: makeMe({ id: 5, permissions: ['team.manage'] }),
@@ -145,9 +235,13 @@ describe('queries/teams (AD-06)', () => {
     expect(opts.ready).toBe(true);
     expect(opts.userId).toBe(5);
     expect(opts.expectedScope).toBe(7);
-    expect(opts.lockId).toBe('teams');
-    expect(opts.cancelKeys).toEqual(TEAM_CANCEL_KEYS);
-    expect(opts.invalidateKeys).toEqual(TEAM_INVALIDATION_KEYS);
+    expect(opts.lockId).toBe(EXPECTED_LOCK_ID);
+    expectKeyPrefixesMatch(opts.cancelKeys, EXPECTED_CANCEL_PREFIXES, 'W1 cancelKeys mismatch');
+    expectKeyPrefixesMatch(
+      opts.invalidateKeys,
+      EXPECTED_INVALIDATION_PREFIXES,
+      'W1 invalidateKeys mismatch',
+    );
     expect(typeof opts.refreshSession).toBe('function');
     const predicate = opts.refreshSession as (data: { kind: string; team: TeamDto }) => boolean;
     expect(predicate({ kind: 'created', team: makeTeam({ lead_user_id: 50, members: [] }) })).toBe(
@@ -165,7 +259,7 @@ describe('queries/teams (AD-06)', () => {
     manageHook.unmount();
   });
 
-  it('07B-W2: wiring — create with members runs POST then PUT in one scoped write with exact options', async () => {
+  it('07B-W2: wiring — create with members runs POST then PUT in one scoped write with exact independent options and refreshSession policy', async () => {
     const coreSpy = vi.spyOn(scopedWrites, 'runScopedWrite');
     const createdEmpty = makeTeam({ id: 77, lead_user_id: 50, active: false, members: [] });
     const updatedWithMembers = makeTeam({
@@ -196,33 +290,55 @@ describe('queries/teams (AD-06)', () => {
       expectedScope: hook.result.current.scopeGenAtRender,
     });
 
-    expect(res.status).toBe('succeeded');
-    if (res.status === 'succeeded') {
-      expect(res.data).toEqual({ kind: 'created', team: updatedWithMembers });
-    }
+    expectSafe(
+      res.status === 'succeeded' &&
+        res.data.kind === 'created' &&
+        sameTeamDto(res.data.team, updatedWithMembers),
+      'W2: create with members must return created TeamDto with deduplicated members',
+    );
     expect(coreSpy).toHaveBeenCalledTimes(1);
     const opts = coreSpy.mock.calls[0]![1];
-    expect(opts.lockId).toBe('teams');
+    expect(opts.lockId).toBe(EXPECTED_LOCK_ID);
     expect(opts.ready).toBe(true);
     expect(opts.expectedScope).toBe(11);
-    expect(opts.cancelKeys).toEqual(TEAM_CANCEL_KEYS);
-    expect(opts.invalidateKeys).toEqual(TEAM_INVALIDATION_KEYS);
+    expectKeyPrefixesMatch(opts.cancelKeys, EXPECTED_CANCEL_PREFIXES, 'W2 cancelKeys mismatch');
+    expectKeyPrefixesMatch(
+      opts.invalidateKeys,
+      EXPECTED_INVALIDATION_PREFIXES,
+      'W2 invalidateKeys mismatch',
+    );
+
+    // W2: verify BOTH branches of refreshSession predicate
+    const predicate = opts.refreshSession as (data: { kind: string; team: TeamDto }) => boolean;
+    expect(predicate({ kind: 'created', team: updatedWithMembers })).toBe(false);
+    expect(
+      predicate({
+        kind: 'created',
+        team: makeTeam({ id: 77, lead_user_id: 50, members: [{ id: 5, full_name: 'Me' }] }),
+      }),
+    ).toBe(true);
 
     expect(requestSpy).toHaveBeenCalledTimes(2);
     expect(requestSpy.mock.calls[0]?.[0]).toBe('POST');
     expect(requestSpy.mock.calls[0]?.[1]).toBe('/teams');
     expect(requestSpy.mock.calls[1]?.[0]).toBe('PUT');
     expect(requestSpy.mock.calls[1]?.[1]).toBe('/teams/77');
-    expect(requestSpy.mock.calls[1]?.[2]?.body).toEqual({
-      name: createdEmpty.name,
-      lead_user_id: 50,
-      active: false,
-      member_ids: [60, 61],
-    });
+    const putBody = requestSpy.mock.calls[1]?.[2]?.body as Record<string, unknown> | undefined;
+    expectSafe(
+      putBody?.['name'] === createdEmpty.name &&
+        putBody?.['lead_user_id'] === 50 &&
+        putBody?.['active'] === false,
+      'W2: PUT step must preserve created team metadata',
+    );
+    expectExactIdSet(
+      (putBody?.['member_ids'] as number[]) ?? [],
+      [60, 61],
+      'W2: PUT step must send deduplicated member_ids',
+    );
     hook.unmount();
   });
 
-  it('07B-W3: wiring — update passes exact lockId, permission, expectedScope, cancelKeys, invalidateKeys, and refreshSession policy', async () => {
+  it('07B-W3: wiring — update enforces team.manage permission, rejects scope drift with unchanged permission, and passes exact independent options', async () => {
     const coreSpy = vi.spyOn(scopedWrites, 'runScopedWrite');
     const beforeTeam = makeTeam({
       id: 10,
@@ -234,8 +350,54 @@ describe('queries/teams (AD-06)', () => {
       lead_user_id: 50,
       members: [],
     });
-    const requestSpy = vi.spyOn(http, 'request').mockResolvedValueOnce(afterTeam);
+    const requestSpy = vi.spyOn(http, 'request').mockResolvedValue(afterTeam);
 
+    // 1. Missing team.manage -> ready=false, stale, 0 HTTP
+    const noPermSession = createFakeSession({
+      me: makeMe({ id: 5, permissions: ['team.view'] }),
+      scopeGeneration: 4,
+    });
+    const noPermHook = renderHook(() => useTeamMutations(), {
+      wrapper: noPermSession.createWrapper(createTestQueryClient()),
+    });
+    const noPermRes = await noPermHook.result.current.update({
+      id: 10,
+      beforeTeam,
+      input: { name: afterTeam.name, lead_user_id: 50, active: true, member_ids: [] },
+      expectedScope: noPermHook.result.current.scopeGenAtRender,
+    });
+    expectStaleOutcome(noPermRes, 'W3: update without team.manage must return stale');
+    expect(requestSpy).toHaveBeenCalledTimes(0);
+    expect(coreSpy).toHaveBeenCalledTimes(1);
+    expect(coreSpy.mock.calls[0]![1].ready).toBe(false);
+    expect(coreSpy.mock.calls[0]![1].expectedScope).toBe(4);
+    noPermHook.unmount();
+
+    // 2. Scope bump before send with unchanged permissions -> passes old expectedScope, stale, 0 HTTP
+    coreSpy.mockClear();
+    const driftSession = createFakeSession({
+      me: makeMe({ id: 5, permissions: ['team.manage'] }),
+      scopeGeneration: 4,
+    });
+    const driftHook = renderHook(() => useTeamMutations(), {
+      wrapper: driftSession.createWrapper(createTestQueryClient()),
+    });
+    const capturedScope = driftHook.result.current.scopeGenAtRender;
+    driftSession.bumpScopeGeneration();
+    const driftRes = await driftHook.result.current.update({
+      id: 10,
+      beforeTeam,
+      input: { name: afterTeam.name, lead_user_id: 50, active: true, member_ids: [] },
+      expectedScope: capturedScope,
+    });
+    expectStaleOutcome(driftRes, 'W3: update after scope bump must return stale');
+    expect(requestSpy).toHaveBeenCalledTimes(0);
+    expect(coreSpy).toHaveBeenCalledTimes(1);
+    expect(coreSpy.mock.calls[0]![1].expectedScope).toBe(4);
+    driftHook.unmount();
+
+    // 3. With team.manage -> ready=true, exact keys & refreshSession policy
+    coreSpy.mockClear();
     const session = createFakeSession({
       me: makeMe({ id: 5, permissions: ['team.manage'] }),
       scopeGeneration: 4,
@@ -256,16 +418,17 @@ describe('queries/teams (AD-06)', () => {
     expect(coreSpy).toHaveBeenCalledTimes(1);
     const opts = coreSpy.mock.calls[0]![1];
     expect(opts.ready).toBe(true);
-    expect(opts.lockId).toBe('teams');
+    expect(opts.lockId).toBe(EXPECTED_LOCK_ID);
     expect(opts.expectedScope).toBe(4);
-    expect(opts.cancelKeys).toEqual(TEAM_CANCEL_KEYS);
-    expect(opts.invalidateKeys).toEqual(TEAM_INVALIDATION_KEYS);
+    expectKeyPrefixesMatch(opts.cancelKeys, EXPECTED_CANCEL_PREFIXES, 'W3 cancelKeys mismatch');
+    expectKeyPrefixesMatch(
+      opts.invalidateKeys,
+      EXPECTED_INVALIDATION_PREFIXES,
+      'W3 invalidateKeys mismatch',
+    );
     const predicate = opts.refreshSession as (data: TeamDto) => boolean;
-    // Member removed -> changed
     expect(predicate(afterTeam)).toBe(true);
-    // Unchanged relation -> false
     expect(predicate(beforeTeam)).toBe(false);
-    // Pure helper checks lead & member transitions
     expect(
       hasOwnTeamRelationChanged(
         5,
@@ -283,7 +446,7 @@ describe('queries/teams (AD-06)', () => {
     hook.unmount();
   });
 
-  it('07B-R3: create, update, and retrySessionRefresh return stale when scope changes post-core, but preserve results when only isSessionReady flips in same scope', async () => {
+  it('07B-R3: create, update, and retrySessionRefresh return stale when scope changes post-core or without permission, and preserve results when only isSessionReady flips in same scope', async () => {
     const origRun = scopedWrites.runScopedWrite;
     const origRetry = scopedWrites.retryScopedSessionRefresh;
     const coreSpy = vi.spyOn(scopedWrites, 'runScopedWrite');
@@ -335,12 +498,45 @@ describe('queries/teams (AD-06)', () => {
           coreStatus === (fail ? 'error' : 'succeeded'),
           'Core must have settled before post-core scope bump',
         );
-        expect(res).toEqual({ status: 'stale' });
+        expectStaleOutcome(res, 'R3: post-core scope bump must return stale without data/error');
         hook.unmount();
       }
     }
 
-    // 2. Scope changes right after retryScopedSessionRefresh settles -> stale
+    // 2. retrySessionRefresh: missing team.manage OR pre-send scope drift -> stale (0 /me)
+    {
+      clearScopedWriteState();
+      const refreshSpy = vi.fn(() => Promise.resolve(makeMe({ id: 5 })));
+      const noPermSession = createFakeSession({
+        me: makeMe({ id: 5, permissions: ['team.view'] }),
+        scopeGeneration: 2,
+        refreshSession: refreshSpy,
+      });
+      const noPermHook = renderHook(() => useTeamMutations(), {
+        wrapper: noPermSession.createWrapper(createTestQueryClient()),
+      });
+      const rNoPerm = await noPermHook.result.current.retrySessionRefresh(2);
+      expectStaleOutcome(rNoPerm, 'R3: retrySessionRefresh without team.manage must return stale');
+      expect(refreshSpy).toHaveBeenCalledTimes(0);
+      noPermHook.unmount();
+
+      clearScopedWriteState();
+      const driftSession = createFakeSession({
+        me: makeMe({ id: 5, permissions: ['team.manage'] }),
+        scopeGeneration: 2,
+        refreshSession: refreshSpy,
+      });
+      const driftHook = renderHook(() => useTeamMutations(), {
+        wrapper: driftSession.createWrapper(createTestQueryClient()),
+      });
+      driftSession.bumpScopeGeneration();
+      const rDrift = await driftHook.result.current.retrySessionRefresh(2);
+      expectStaleOutcome(rDrift, 'R3: retrySessionRefresh after scope drift must return stale');
+      expect(refreshSpy).toHaveBeenCalledTimes(0);
+      driftHook.unmount();
+    }
+
+    // 3. Scope changes right after retryScopedSessionRefresh settles -> stale
     {
       clearScopedWriteState();
       let meCalls = 0;
@@ -376,11 +572,11 @@ describe('queries/teams (AD-06)', () => {
       });
       const retried = await hook.result.current.retrySessionRefresh(2);
       expect(retryCoreStatus).toBe('succeeded');
-      expect(retried).toEqual({ status: 'stale' });
+      expectStaleOutcome(retried, 'R3: post-core scope bump on retry must return stale');
       hook.unmount();
     }
 
-    // 3. Per khung-crud §3.8: ONLY isSessionReady flipping false in the SAME scope MUST NOT discard partial success or error
+    // 4. Per khung-crud §3.8: ONLY isSessionReady flipping false in the SAME scope MUST NOT discard partial success or error
     {
       clearScopedWriteState();
       const session = createFakeSession({
@@ -407,19 +603,18 @@ describe('queries/teams (AD-06)', () => {
         memberIds: [60],
         expectedScope: 2,
       });
-      expect(res.status).toBe('succeeded');
-      if (res.status === 'succeeded') {
-        expect(res.data.kind).toBe('created_without_members');
-        if (res.data.kind === 'created_without_members') {
-          expect(res.data.team.id).toBe(88);
-          expect(res.data.error).toBe(putErr);
-        }
-      }
+      expectSafe(
+        res.status === 'succeeded' &&
+          res.data.kind === 'created_without_members' &&
+          res.data.team.id === 88 &&
+          res.data.error === putErr,
+        'R3: same-scope revalidation must preserve created_without_members team id and PUT error',
+      );
       hook.unmount();
     }
   });
 
-  it('07B-8 & 07B-S3 & KC-12: PUT failure after POST returns created_without_members, invalidates exact K7 prefixes once, and scope change between POST and PUT aborts PUT', async () => {
+  it('07B-8 & 07B-S3 & KC-12: PUT failure after POST returns created_without_members, invalidates exact 5 K7 prefixes once, refreshes active team cache, and scope change between POST and PUT aborts PUT', async () => {
     const queryClient = createTestQueryClient();
     const userId = 5;
     seedK7Cache(queryClient, userId);
@@ -440,18 +635,34 @@ describe('queries/teams (AD-06)', () => {
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
     const created = makeTeam({ id: 91, lead_user_id: 50, members: [] });
     const putErr = new ApiRequestError(409, 'CONFLICT', 'conflict', { user_id: 60 });
-    const requestSpy = vi
-      .spyOn(http, 'request')
-      .mockResolvedValueOnce(created)
-      .mockRejectedValueOnce(putErr);
+
+    const requestSpy = vi.spyOn(http, 'request').mockImplementation((method, path) => {
+      if (method === 'GET' && path === '/teams') {
+        return Promise.resolve([created]);
+      }
+      if (method === 'POST' && path === '/teams') {
+        return Promise.resolve(created);
+      }
+      if (method === 'PUT' && path === '/teams/91') {
+        return Promise.reject(putErr);
+      }
+      return Promise.reject(new Error(`Unexpected ${method} ${path}`));
+    });
 
     const session = createFakeSession({
       me: makeMe({ id: userId, permissions: ['team.manage'] }),
       scopeGeneration: 1,
     });
-    const hook = renderHook(() => useTeamMutations(), {
-      wrapper: session.createWrapper(queryClient),
+    const wrapper = session.createWrapper(queryClient);
+    // Mount an active list observer so invalidation actually triggers refetch and updates cache value.
+    const listHook = renderHook(() => useListTeams(), { wrapper });
+    await waitFor(() => {
+      expect(listHook.result.current.isSuccess).toBe(true);
     });
+    // Reset seeded initial value to observe fresh replacement on KC-12 invalidation
+    queryClient.setQueryData(teamsKeys.listTeams(userId), []);
+
+    const hook = renderHook(() => useTeamMutations(), { wrapper });
 
     const partialRes = await hook.result.current.create({
       input: { station_id: 2, name: 'Nhóm Lỗi Bước 2', lead_user_id: 50, active: true },
@@ -459,25 +670,43 @@ describe('queries/teams (AD-06)', () => {
       expectedScope: 1,
     });
 
-    expect(partialRes.status).toBe('succeeded');
-    if (partialRes.status === 'succeeded') {
-      expect(partialRes.data).toEqual({
-        kind: 'created_without_members',
-        team: created,
-        error: putErr,
-      });
-    }
-    expect(invalidateSpy).toHaveBeenCalledTimes(TEAM_INVALIDATION_KEYS.length);
+    // Check K7 invalidation count AND cache state independently of partialRes.status check (A10)
+    expectExactInvalidationCounts(
+      invalidateSpy,
+      EXPECTED_INVALIDATION_PREFIXES,
+      'KC-12 partial create',
+    );
     expectK7Invalidated(
       queryClient,
-      k7TeamKeys,
-      'KC-12: partial create must invalidate all 5 K7 prefixes exactly once',
+      k7TeamKeys.slice(1),
+      'KC-12: all 5 K7 prefixes must be invalidated after partial create',
     );
+    await waitFor(() => {
+      const updatedList = queryClient.getQueryData<TeamDto[]>(teamsKeys.listTeams(userId));
+      expectSafe(
+        Array.isArray(updatedList) &&
+          updatedList.length === 1 &&
+          sameTeamDto(updatedList[0], created),
+        'KC-12: active teams cache must refresh with newly created team',
+      );
+    });
     expectK7Untouched(
       queryClient,
       untouchedKeys,
       'KC-12: stations, equipment, and sla caches must remain untouched',
     );
+    expectSafe(
+      queryClient.getQueryData<{ seeded?: boolean }>(orgKeys.listStations(userId))?.seeded === true,
+      'KC-12: untouched stations cache data must remain intact',
+    );
+    expectSafe(
+      partialRes.status === 'succeeded' &&
+        partialRes.data.kind === 'created_without_members' &&
+        sameTeamDto(partialRes.data.team, created) &&
+        partialRes.data.error === putErr,
+      'KC-12: PUT failure after POST must return created_without_members with created team and PUT error',
+    );
+    listHook.unmount();
     hook.unmount();
 
     // Scope change between POST and PUT -> 0 PUT, 0 invalidation, stale
@@ -507,21 +736,27 @@ describe('queries/teams (AD-06)', () => {
     postDeferred.resolve(created);
 
     const staleRes = await pCreate;
-    expect(staleRes).toEqual({ status: 'stale' });
+    expectStaleOutcome(staleRes, 'KC-12: scope change between POST and PUT must return stale');
     expect(requestSpy).toHaveBeenCalledTimes(1);
     expect(inv2).not.toHaveBeenCalled();
     expectK7Untouched(qc2, k7TeamKeys, 'Scope change between POST and PUT must not invalidate');
     hook2.unmount();
   });
 
-  it('07B-8 & 07B-S4: leaving screen while write in flight still invalidates exact K7 prefixes (counted + cache refreshed) and refreshes session when own relation changes; duplicate create clicks send only 1 write', async () => {
+  it('07B-8 & 07B-S4: leaving screen while write in flight still invalidates exact 5 K7 prefixes (counted + cache refreshed) and refreshes session when own relation changes; duplicate create clicks send only 1 write', async () => {
     const queryClient = createTestQueryClient();
     const userId = 5;
     seedK7Cache(queryClient, userId);
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
 
     const writeDeferred = createDeferred<TeamDto>();
-    const requestSpy = vi.spyOn(http, 'request').mockImplementation(() => writeDeferred.promise);
+    const saved = makeTeam({ id: 55, lead_user_id: userId, members: [] });
+    const requestSpy = vi.spyOn(http, 'request').mockImplementation((method, path) => {
+      if (method === 'GET' && path === '/teams') {
+        return Promise.resolve([saved]);
+      }
+      return writeDeferred.promise;
+    });
     const refreshDeferred = createDeferred<MeDto | null>();
     let refreshCalls = 0;
 
@@ -533,9 +768,14 @@ describe('queries/teams (AD-06)', () => {
         return refreshDeferred.promise;
       },
     });
-    const hook = renderHook(() => useTeamMutations(), {
-      wrapper: session.createWrapper(queryClient),
+    const wrapper = session.createWrapper(queryClient);
+    const listHook = renderHook(() => useListTeams(), { wrapper });
+    await waitFor(() => {
+      expect(listHook.result.current.isSuccess).toBe(true);
     });
+    queryClient.setQueryData(teamsKeys.listTeams(userId), []);
+
+    const hook = renderHook(() => useTeamMutations(), { wrapper });
 
     // Trigger write that makes current user the team lead (own relation changes!)
     const p1 = hook.result.current.create({
@@ -548,13 +788,12 @@ describe('queries/teams (AD-06)', () => {
       input: { station_id: 2, name: 'Nhóm Của Mình', lead_user_id: userId, active: true },
       expectedScope: 0,
     });
-    expect(dup).toEqual({ status: 'busy' });
-    expect(requestSpy).toHaveBeenCalledTimes(1);
+    expectSafe(dup.status === 'busy', 'Duplicate create while in-flight must return busy');
+    expect(requestSpy.mock.calls.filter((c) => c[0] === 'POST').length).toBe(1);
 
-    // Leave screen (unmount hook) BEFORE write completes
+    // Leave screen (unmount mutation hook) BEFORE write completes
     hook.unmount();
 
-    const saved = makeTeam({ id: 55, lead_user_id: userId, members: [] });
     writeDeferred.resolve(saved);
 
     await waitFor(() => {
@@ -572,13 +811,14 @@ describe('queries/teams (AD-06)', () => {
     const r1 = await p1;
     expect(r1.status).toBe('succeeded');
 
-    expect(invalidateSpy).toHaveBeenCalledTimes(TEAM_INVALIDATION_KEYS.length);
-    const invalidatedPrefixes = invalidateSpy.mock.calls.map((c) => c[0]?.queryKey);
-    expect(invalidatedPrefixes).toEqual([...TEAM_INVALIDATION_KEYS]);
+    expectExactInvalidationCounts(
+      invalidateSpy,
+      EXPECTED_INVALIDATION_PREFIXES,
+      'Unmount in-flight write',
+    );
     expectK7Invalidated(
       queryClient,
       [
-        teamsKeys.listTeams(userId),
         orgKeys.listCandidates(userId, { station_id: 10 }),
         orgKeys.listUsers(userId, { page: 1, page_size: 50 }),
         ['org', 'getUser', userId, 7] as const,
@@ -586,6 +826,13 @@ describe('queries/teams (AD-06)', () => {
       ],
       'Must invalidate all 5 K7 prefixes even after unmount',
     );
+    await waitFor(() => {
+      const updated = queryClient.getQueryData<TeamDto[]>(teamsKeys.listTeams(userId));
+      expectSafe(
+        Array.isArray(updated) && updated.length === 1 && sameTeamDto(updated[0], saved),
+        'Active teams cache must refresh to saved team after unmount write',
+      );
+    });
     expectK7Untouched(
       queryClient,
       [
@@ -595,6 +842,7 @@ describe('queries/teams (AD-06)', () => {
       ],
       'Unrelated K7 prefixes must remain untouched after unmount',
     );
+    listHook.unmount();
   });
 
   it('07B-8 & 07B-S4: duplicate update clicks while PUT is pending return busy and send only 1 PUT; unrelated team write calls refreshSession 0 times', async () => {
@@ -640,18 +888,14 @@ describe('queries/teams (AD-06)', () => {
       input: { name: afterTeam.name, lead_user_id: 51, active: true, member_ids: [60] },
       expectedScope: 0,
     });
-    expect(dup).toEqual({ status: 'busy' });
+    expectSafe(dup.status === 'busy', 'Duplicate update while PUT pending must return busy');
     expect(requestSpy).toHaveBeenCalledTimes(1);
 
     putDeferred.resolve(afterTeam);
     const r1 = await p1;
     expect(r1.status).toBe('succeeded');
-    // Own team relation did NOT change (userId=5 is neither lead nor member before/after) -> 0 refreshSession calls
     expect(refreshSpy).toHaveBeenCalledTimes(0);
-    expect(invalidateSpy).toHaveBeenCalledTimes(TEAM_INVALIDATION_KEYS.length);
-    expect(invalidateSpy.mock.calls.map((c) => c[0]?.queryKey)).toEqual([
-      ...TEAM_INVALIDATION_KEYS,
-    ]);
+    expectExactInvalidationCounts(invalidateSpy, EXPECTED_INVALIDATION_PREFIXES, 'Update K7');
     hook.unmount();
   });
 
@@ -672,7 +916,7 @@ describe('queries/teams (AD-06)', () => {
     hook.unmount();
   });
 
-  it('07B-8 & 07B-S4: session_refresh_failed retry only calls refreshSession (0 write re-send), counts exact K7 invalidations, and acknowledgeReload returns to idle', async () => {
+  it('07B-8 & 07B-S4: session_refresh_failed retry only calls refreshSession (0 write re-send), counts exact 5 K7 invalidations, and acknowledgeReload returns to idle', async () => {
     const queryClient = createTestQueryClient();
     const userId = 5;
     seedK7Cache(queryClient, userId);
@@ -721,14 +965,15 @@ describe('queries/teams (AD-06)', () => {
       retryRes = await hook.result.current.retrySessionRefresh(0);
     });
 
-    expect(retryRes).toEqual({ status: 'succeeded' });
+    expectSafe(retryRes.status === 'succeeded', 'Session retry must succeed');
     expect(requestSpy).toHaveBeenCalledTimes(1);
     expect(meCalls).toBe(2);
     expect(hook.result.current.syncState.phase).toBe('awaiting_reload');
-    expect(invalidateSpy).toHaveBeenCalledTimes(TEAM_INVALIDATION_KEYS.length);
-    expect(invalidateSpy.mock.calls.map((c) => c[0]?.queryKey)).toEqual([
-      ...TEAM_INVALIDATION_KEYS,
-    ]);
+    expectExactInvalidationCounts(
+      invalidateSpy,
+      EXPECTED_INVALIDATION_PREFIXES,
+      'Retry session K7',
+    );
     expectK7Invalidated(
       queryClient,
       [

@@ -226,6 +226,25 @@ describe('stations endpoints (@vpm/api-client — AD-02)', () => {
   });
 });
 
+function teamDtoMatches(actual: TeamDto, expected: TeamDto): boolean {
+  return (
+    actual.id === expected.id &&
+    actual.station_id === expected.station_id &&
+    actual.name === expected.name &&
+    actual.lead_user_id === expected.lead_user_id &&
+    actual.active === expected.active &&
+    actual.created_at === expected.created_at &&
+    actual.updated_at === expected.updated_at &&
+    Array.isArray(actual.members) &&
+    actual.members.length === expected.members.length &&
+    actual.members.every(
+      (member, idx) =>
+        member.id === expected.members[idx]?.id &&
+        member.full_name === expected.members[idx]?.full_name,
+    )
+  );
+}
+
 describe('teams endpoints (@vpm/api-client — AD-06)', () => {
   it('07B-1: listTeams calls GET /teams with optional station_id query and signal', async () => {
     const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
@@ -256,8 +275,16 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
     const allResult = await listTeams(http, undefined, controller.signal);
     const filteredResult = await listTeams(http, { station_id: 22 }, controller.signal);
 
-    expect(allResult).toEqual(teams);
-    expect(filteredResult).toEqual(teams);
+    expectSafe(
+      allResult.length === teams.length &&
+        allResult.every((item, idx) => teamDtoMatches(item, teams[idx]!)),
+      'listTeams without filter must return expected TeamDto list',
+    );
+    expectSafe(
+      filteredResult.length === teams.length &&
+        filteredResult.every((item, idx) => teamDtoMatches(item, teams[idx]!)),
+      'listTeams with station_id must return expected TeamDto list',
+    );
     expectSafe(calls.length === 2, 'Expected two GET /teams calls');
 
     const urlAll = new URL(calls[0]!.url);
@@ -303,9 +330,12 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
       active: false,
     };
 
-    const result = await createTeam(http, input, controller.signal);
+    const createdResult = await createTeam(http, input, controller.signal);
 
-    expect(result).toEqual(created);
+    expectSafe(
+      teamDtoMatches(createdResult, created),
+      'createTeam must return expected TeamDto payload',
+    );
     expectSafe(calls.length === 1, 'Expected exactly one POST /teams request');
 
     const firstCall = calls[0];
@@ -375,7 +405,10 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
       member_ids: [31, 32],
     };
     const firstResult = await updateTeam(http, 201, firstInput, controller.signal);
-    expect(firstResult).toEqual(updatedWithMembers);
+    expectSafe(
+      teamDtoMatches(firstResult, updatedWithMembers),
+      'updateTeam with members must return expected TeamDto payload',
+    );
 
     const secondInput: UpdateTeamInput = {
       name: 'Nhóm Đã Đổi Trưởng',
@@ -384,7 +417,10 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
       member_ids: [],
     };
     const secondResult = await updateTeam(http, 201, secondInput, controller.signal);
-    expect(secondResult).toEqual(updatedEmpty);
+    expectSafe(
+      teamDtoMatches(secondResult, updatedEmpty),
+      'updateTeam with empty members must return expected TeamDto payload',
+    );
 
     expectSafe(calls.length === 2, 'Expected exactly two PUT /teams/:id requests');
 
@@ -438,35 +474,62 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
     const http = createHttp({ baseUrl: 'http://localhost/api/v1', fetchImpl: fetchMock });
     http.setCsrfToken('csrf-team-errors');
 
-    await expect(
-      createTeam(http, { station_id: 1, name: 'N1', lead_user_id: 2, active: true }),
-    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+    const expectApiError = async (
+      action: () => Promise<unknown>,
+      expectedStatus: number,
+      expectedCode: string,
+      label: string,
+    ): Promise<void> => {
+      let caught: unknown;
+      try {
+        await action();
+      } catch (err) {
+        caught = err;
+      }
+      expectSafe(
+        caught instanceof ApiRequestError &&
+          caught.status === expectedStatus &&
+          caught.code === expectedCode,
+        label,
+      );
+    };
 
-    await expect(
-      updateTeam(http, 999, { name: 'N1', lead_user_id: 2, active: true, member_ids: [] }),
-    ).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' });
-
-    await expect(
-      createTeam(http, { station_id: 1, name: 'N1', lead_user_id: 2, active: true }),
-    ).rejects.toMatchObject({ status: 422, code: 'TEAM_LEAD_NOT_ELIGIBLE' });
-
-    await expect(
-      createTeam(http, { station_id: 1, name: 'N1', lead_user_id: 3, active: true }),
-    ).rejects.toMatchObject({ status: 422, code: 'TEAM_LEAD_OUT_OF_SCOPE' });
-
-    await expect(
-      updateTeam(http, 5, { name: 'N1', lead_user_id: 2, active: true, member_ids: [99] }),
-    ).rejects.toMatchObject({ status: 422, code: 'TEAM_MEMBER_OUT_OF_SCOPE' });
-
-    let conflictErr: unknown;
-    try {
-      await updateTeam(http, 5, { name: 'N1', lead_user_id: 2, active: true, member_ids: [88] });
-    } catch (err) {
-      conflictErr = err;
-    }
-    expect(conflictErr).toBeInstanceOf(ApiRequestError);
-    expect((conflictErr as ApiRequestError).status).toBe(409);
-    expect((conflictErr as ApiRequestError).code).toBe('CONFLICT');
+    await expectApiError(
+      () => createTeam(http, { station_id: 1, name: 'N1', lead_user_id: 2, active: true }),
+      403,
+      'FORBIDDEN',
+      'createTeam must surface 403 FORBIDDEN',
+    );
+    await expectApiError(
+      () => updateTeam(http, 999, { name: 'N1', lead_user_id: 2, active: true, member_ids: [] }),
+      404,
+      'NOT_FOUND',
+      'updateTeam must surface 404 NOT_FOUND',
+    );
+    await expectApiError(
+      () => createTeam(http, { station_id: 1, name: 'N1', lead_user_id: 2, active: true }),
+      422,
+      'TEAM_LEAD_NOT_ELIGIBLE',
+      'createTeam must surface 422 TEAM_LEAD_NOT_ELIGIBLE',
+    );
+    await expectApiError(
+      () => createTeam(http, { station_id: 1, name: 'N1', lead_user_id: 3, active: true }),
+      422,
+      'TEAM_LEAD_OUT_OF_SCOPE',
+      'createTeam must surface 422 TEAM_LEAD_OUT_OF_SCOPE',
+    );
+    await expectApiError(
+      () => updateTeam(http, 5, { name: 'N1', lead_user_id: 2, active: true, member_ids: [99] }),
+      422,
+      'TEAM_MEMBER_OUT_OF_SCOPE',
+      'updateTeam must surface 422 TEAM_MEMBER_OUT_OF_SCOPE',
+    );
+    await expectApiError(
+      () => updateTeam(http, 5, { name: 'N1', lead_user_id: 2, active: true, member_ids: [88] }),
+      409,
+      'CONFLICT',
+      'updateTeam must surface 409 CONFLICT',
+    );
     expect(fetchMock).toHaveBeenCalledTimes(6);
   });
 });

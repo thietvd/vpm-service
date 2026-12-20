@@ -67,6 +67,14 @@ const STATION_B: StationDto = {
   updated_at: '2026-12-20T08:00:00+07:00',
 };
 
+const SHARED_CANDIDATE: TeamCandidateDto = {
+  id: 199,
+  username: 'eng.shared',
+  full_name: 'KTV Chung AB',
+  roles: ['ENG'],
+  team_id: null,
+};
+
 const CANDIDATES_A: TeamCandidateDto[] = [
   {
     id: 101,
@@ -96,6 +104,7 @@ const CANDIDATES_A: TeamCandidateDto[] = [
     roles: ['ENG'],
     team_id: null,
   },
+  SHARED_CANDIDATE,
 ];
 
 const CANDIDATES_B: TeamCandidateDto[] = [
@@ -113,6 +122,7 @@ const CANDIDATES_B: TeamCandidateDto[] = [
     roles: ['ENG'],
     team_id: null,
   },
+  SHARED_CANDIDATE,
 ];
 
 const DEFAULT_PREF: UserPreferenceDto = {
@@ -342,12 +352,13 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
     expect(putBodies[1]?.['member_ids']).toEqual([]);
   });
 
-  it('07B-3 & 07B-S1: switching station A -> B on create form clears A immediately before B returns; late GET A after B does not overwrite B', async () => {
+  it('07B-3 & 07B-S1 & A6/A11: switching A -> B clears both lead and shared member immediately; late GET A does not overwrite B; A -> B -> A does not restore old selections and rejects stale station A callback', async () => {
     const getA1 = createDeferred<TeamCandidateDto[]>();
-    const getA2 = createDeferred<TeamCandidateDto[]>();
+    const lateA = createDeferred<TeamCandidateDto[]>();
     const getB = createDeferred<TeamCandidateDto[]>();
     let aCalls = 0;
     const postBodies: Array<Record<string, unknown>> = [];
+    const putBodies: Array<Record<string, unknown>> = [];
 
     vi.spyOn(http, 'request').mockImplementation((method, reqPath, opts) => {
       if (method === 'GET' && reqPath === '/me/preferences') {
@@ -363,7 +374,13 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         const sid = opts?.query?.['station_id'];
         if (sid === STATION_A.id) {
           aCalls += 1;
-          return aCalls === 1 ? getA1.promise : getA2.promise;
+          if (aCalls === 1) {
+            return getA1.promise;
+          }
+          if (aCalls === 2) {
+            return lateA.promise;
+          }
+          return Promise.resolve(CANDIDATES_A);
         }
         if (sid === STATION_B.id) {
           return getB.promise;
@@ -381,6 +398,11 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
             members: [],
           }),
         );
+      }
+      if (method === 'PUT' && reqPath === '/teams/601') {
+        const body = opts?.body as Record<string, unknown>;
+        putBodies.push(body);
+        return Promise.resolve(makeTeam({ id: 601 }));
       }
       return Promise.reject(new Error(`Unexpected request: ${method} ${reqPath}`));
     });
@@ -400,7 +422,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Tạo nhóm' }));
     const dialog = await screen.findByRole('dialog');
 
-    // Fill name & select station A
+    // Fill name & select station A (stationSelectionSeq becomes 1)
     fireEvent.change(within(dialog).getByRole('textbox', { name: /Tên nhóm/ }), {
       target: { value: 'Nhóm Đổi Trạm' },
     });
@@ -415,15 +437,22 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
     });
     await waitFor(() => {
       expect(within(dialog).getByLabelText('KTV A1')).toBeTruthy();
+      expect(within(dialog).getByLabelText('KTV Chung AB')).toBeTruthy();
     });
 
-    // Pick lead A1 and member KTV A1
+    // Capture create callback & openSeq while on Station A (stationSelectionSeq = 1)
+    const capturedOnSubmitAtA = modalSpyState.latestProps!.onSubmit;
+    const openSeq = modalSpyState.latestProps!.target!.openSeq;
+
+    // Pick lead A1, KTV A1, AND shared member KTV Chung AB (present in BOTH Station A & B)
     selectMantineOption(
       within(dialog).getByRole('combobox', { name: /Trưởng nhóm/ }),
       'Trưởng Nhóm A1',
     );
     fireEvent.click(within(dialog).getByLabelText('KTV A1'));
+    fireEvent.click(within(dialog).getByLabelText('KTV Chung AB'));
     expect(within(dialog).getByLabelText<HTMLInputElement>('KTV A1').checked).toBe(true);
+    expect(within(dialog).getByLabelText<HTMLInputElement>('KTV Chung AB').checked).toBe(true);
 
     // Trigger a refetch of station A candidates so GET A#2 is in-flight
     void qc.invalidateQueries({
@@ -433,7 +462,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       expect(aCalls).toBe(2);
     });
 
-    // Switch station to B BEFORE GET A#2 and BEFORE GET B resolve
+    // Switch station to B BEFORE GET A#2 and BEFORE GET B resolve (stationSelectionSeq becomes 2)
     selectMantineOption(
       within(dialog).getByRole('combobox', { name: /Trạm dịch vụ/ }),
       'Trạm Con B',
@@ -441,6 +470,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
 
     // Immediately: A's candidates, lead, and members are cleared BEFORE B resolves!
     expect(within(dialog).queryByLabelText('KTV A1')).toBeNull();
+    expect(within(dialog).queryByLabelText('KTV Chung AB')).toBeNull();
     expect(
       within(dialog).getByRole<HTMLInputElement>('combobox', { name: /Trưởng nhóm/ }).value,
     ).toBe('');
@@ -455,16 +485,85 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
     });
     await waitFor(() => {
       expect(within(dialog).getByLabelText('KTV B1')).toBeTruthy();
+      expect(within(dialog).getByLabelText('KTV Chung AB')).toBeTruthy();
     });
 
-    // Now resolve late GET A#2 AFTER GET B -> must NOT leak A's candidates into B!
+    // Shared candidate KTV Chung AB MUST be unchecked (isolates memberIds clearing from lead clearing!)
+    expect(within(dialog).getByLabelText<HTMLInputElement>('KTV Chung AB').checked).toBe(false);
+
+    // Resolve late GET A#2 AFTER GET B and wait for query A to actually settle in cache!
+    const prevUpdatedAtA =
+      qc.getQueryState(orgKeys.listCandidates(3, { station_id: STATION_A.id }))?.dataUpdatedAt ?? 0;
     act(() => {
-      getA2.resolve(CANDIDATES_A);
+      lateA.resolve(CANDIDATES_A);
     });
+    await waitFor(() => {
+      const stateA = qc.getQueryState(orgKeys.listCandidates(3, { station_id: STATION_A.id }));
+      expect(stateA?.fetchStatus).toBe('idle');
+      expect((stateA?.dataUpdatedAt ?? 0) >= prevUpdatedAtA).toBe(true);
+    });
+
+    // Station B candidates & unchecked shared candidate must remain untouched
     expect(within(dialog).queryByLabelText('KTV A1')).toBeNull();
     expect(within(dialog).getByLabelText('KTV B1')).toBeTruthy();
+    expect(within(dialog).getByLabelText<HTMLInputElement>('KTV Chung AB').checked).toBe(false);
 
-    // Lead dropdown must only have B1, never A1
+    // Stale callback captured from Station A (stationSelectionSeq = 1) while on Station B MUST send 0 POST
+    await act(async () => {
+      await capturedOnSubmitAtA({
+        kind: 'create',
+        openSeq,
+        stationSelectionSeq: 1,
+        input: {
+          station_id: STATION_A.id,
+          name: 'Nhóm Cũ A',
+          lead_user_id: 101,
+          active: true,
+        },
+        memberIds: [103],
+      });
+    });
+    expect(postBodies.length).toBe(0);
+
+    // Switch back B -> A (stationSelectionSeq becomes 3): cached A MUST NOT restore old lead/members,
+    // and stale callback from visit #1 (stationSelectionSeq = 1) MUST STILL be rejected!
+    selectMantineOption(
+      within(dialog).getByRole('combobox', { name: /Trạm dịch vụ/ }),
+      'Trạm Con A',
+    );
+    await waitFor(() => {
+      expect(within(dialog).getByLabelText('KTV A1')).toBeTruthy();
+    });
+    expect(
+      within(dialog).getByRole<HTMLInputElement>('combobox', { name: /Trưởng nhóm/ }).value,
+    ).toBe('');
+    expect(within(dialog).getByLabelText<HTMLInputElement>('KTV A1').checked).toBe(false);
+    expect(within(dialog).getByLabelText<HTMLInputElement>('KTV Chung AB').checked).toBe(false);
+
+    await act(async () => {
+      await capturedOnSubmitAtA({
+        kind: 'create',
+        openSeq,
+        stationSelectionSeq: 1,
+        input: {
+          station_id: STATION_A.id,
+          name: 'Nhóm Cũ A',
+          lead_user_id: 101,
+          active: true,
+        },
+        memberIds: [103],
+      });
+    });
+    expect(postBodies.length).toBe(0);
+
+    // Switch back to B, select lead B1 only, submit -> POST station B with lead B1, 0 PUT for stale shared member
+    selectMantineOption(
+      within(dialog).getByRole('combobox', { name: /Trạm dịch vụ/ }),
+      'Trạm Con B',
+    );
+    await waitFor(() => {
+      expect(within(dialog).getByLabelText('KTV B1')).toBeTruthy();
+    });
     const leadBoxB = within(dialog).getByRole('combobox', { name: /Trưởng nhóm/ });
     fireEvent.click(leadBoxB);
     const leadListB = getComboboxListbox(leadBoxB);
@@ -473,7 +572,6 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
     expect(findOptionInListbox(leadListB, 'Trưởng Nhóm A1')).toBeUndefined();
     fireEvent.click(leadB1Opt!);
 
-    // Submit -> sends station B and lead B1, NEVER station A's lead (101)
     fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
     await waitFor(() => {
       expect(postBodies.length).toBe(1);
@@ -483,23 +581,27 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       station_id: STATION_B.id,
       lead_user_id: 201,
     });
+    expect(putBodies.length).toBe(0);
   });
 
-  it('07B-6 & 07B-7: translates 422 TEAM_LEAD_NOT_ELIGIBLE, TEAM_LEAD_OUT_OF_SCOPE, TEAM_MEMBER_OUT_OF_SCOPE, and 409 CONFLICT in vi/en without exposing details ids', async () => {
+  it('07B-6 & 07B-7 & A13: translates 422 TEAM_LEAD_NOT_ELIGIBLE, TEAM_LEAD_OUT_OF_SCOPE (lead field), TEAM_MEMBER_OUT_OF_SCOPE (members section), and 409 CONFLICT (general alert) in vi/en without exposing details ids', async () => {
     const errorCases: Array<{
       error: ApiRequestError;
+      placement: 'lead_field' | 'members_section' | 'general_alert';
       viText: string;
       enText: string;
       forbiddenLeak: string;
     }> = [
       {
         error: new ApiRequestError(422, 'TEAM_LEAD_NOT_ELIGIBLE', 'raw ineligible 9991'),
+        placement: 'lead_field',
         viText: 'Người được chọn không đủ điều kiện làm trưởng nhóm.',
         enText: 'The selected user is not eligible to be a team lead.',
         forbiddenLeak: '9991',
       },
       {
         error: new ApiRequestError(422, 'TEAM_LEAD_OUT_OF_SCOPE', 'raw lead scope 9992'),
+        placement: 'lead_field',
         viText: 'Trưởng nhóm được chọn nằm ngoài phạm vi trạm của nhóm.',
         enText: "The selected team lead is outside the team's station scope.",
         forbiddenLeak: '9992',
@@ -508,6 +610,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         error: new ApiRequestError(422, 'TEAM_MEMBER_OUT_OF_SCOPE', 'raw member scope', {
           user_ids: [8881, 8882],
         }),
+        placement: 'members_section',
         viText: 'Thành viên được chọn nằm ngoài phạm vi trạm của nhóm.',
         enText: "The selected member is outside the team's station scope.",
         forbiddenLeak: '8881',
@@ -516,6 +619,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         error: new ApiRequestError(409, 'CONFLICT', 'raw conflict', {
           user_id: 7771,
         }),
+        placement: 'general_alert',
         viText: 'Thao tác không phù hợp với trạng thái hiện tại.',
         enText: 'This action conflicts with the current state.',
         forbiddenLeak: '7771',
@@ -528,6 +632,57 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       }
       return Promise.resolve([]);
     });
+
+    const assertErrorPlacement = (
+      dialog: HTMLElement,
+      placement: 'lead_field' | 'members_section' | 'general_alert',
+      expectedText: string,
+      forbiddenLeak: string,
+    ) => {
+      const leadInput = within(dialog).getByRole('combobox', { name: /Trưởng nhóm|Team lead/ });
+      const leadWrapper = leadInput.closest('.mantine-InputWrapper-root');
+      const alerts = within(dialog).queryAllByRole('alert');
+      const formStack = dialog.querySelector('form > div');
+
+      if (placement === 'lead_field') {
+        expectSafe(
+          (leadWrapper?.textContent ?? '').includes(expectedText),
+          '422 lead error must be attached to the Team Lead field wrapper',
+        );
+        expectSafe(
+          !alerts.some((a) => (a.textContent ?? '').includes(expectedText)),
+          '422 lead error must NOT render inside a general alert banner',
+        );
+      } else if (placement === 'members_section') {
+        expectSafe(
+          !(leadWrapper?.textContent ?? '').includes(expectedText),
+          '422 member error must NOT be attached to the Team Lead field',
+        );
+        // Must NOT be the first child (top FormModalShell generalError alert)
+        const firstChild = formStack?.firstElementChild;
+        expectSafe(
+          !(firstChild?.textContent ?? '').includes(expectedText),
+          '422 member error must render inside members section, not top general alert',
+        );
+        expect(within(dialog).getByText(expectedText)).toBeTruthy();
+      } else {
+        // 409 CONFLICT -> top generalError alert inside FormModalShell, NOT on lead field
+        const firstChild = formStack?.firstElementChild;
+        expectSafe(
+          firstChild?.getAttribute('role') === 'alert' &&
+            (firstChild.textContent ?? '').includes(expectedText),
+          '409 CONFLICT must render in top general alert banner',
+        );
+        expectSafe(
+          !(leadWrapper?.textContent ?? '').includes(expectedText),
+          '409 CONFLICT must NOT be attached to the Team Lead field',
+        );
+      }
+      expectSafe(
+        !(dialog.textContent ?? '').includes(forbiddenLeak),
+        'Error display must never leak ids from details or raw message',
+      );
+    };
 
     for (const c of errorCases) {
       await i18n.changeLanguage('vi');
@@ -566,11 +721,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       );
 
       const dialog = await screen.findByRole('dialog');
-      expect(within(dialog).getByText(c.viText)).toBeTruthy();
-      expectSafe(
-        !(dialog.textContent ?? '').includes(c.forbiddenLeak),
-        'Error display must never leak ids from details or raw message',
-      );
+      assertErrorPlacement(dialog, c.placement, c.viText, c.forbiddenLeak);
 
       await act(async () => {
         await i18n.changeLanguage('en');
@@ -603,11 +754,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
           </MantineProvider>
         </I18nextProvider>,
       );
-      expect(within(dialog).getByText(c.enText)).toBeTruthy();
-      expectSafe(
-        !(dialog.textContent ?? '').includes(c.forbiddenLeak),
-        'English error display must never leak ids from details or raw message',
-      );
+      assertErrorPlacement(dialog, c.placement, c.enText, c.forbiddenLeak);
       unmount();
     }
   });
@@ -812,7 +959,6 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
     let postCalls = 0;
     let putCalls = 0;
     let teamsList: TeamDto[] = [];
-    const reloadAfterPartialStarted = createDeferred<void>();
     const reloadAfterPartialData = createDeferred<TeamDto[]>();
     let teamsGetCalls = 0;
 
@@ -826,7 +972,6 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       if (method === 'GET' && reqPath === '/teams') {
         teamsGetCalls += 1;
         if (teamsGetCalls === 2) {
-          reloadAfterPartialStarted.resolve();
           return reloadAfterPartialData.promise;
         }
         return Promise.resolve(teamsList);
@@ -856,6 +1001,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       me: makeMe({ id: 3, permissions: ['team.view', 'team.manage'] }),
     });
     const qc = createTestQueryClient();
+    const invalidateSpy = vi.spyOn(qc, 'invalidateQueries');
     renderTeamsPage(session, qc);
 
     await waitFor(() => {
@@ -887,20 +1033,24 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
 
-    // Wait for partial failure alert & K7 reload to begin
-    await reloadAfterPartialStarted.promise;
+    // A10: Wait ONLY for submission to finish (Lưu label returns) — never block on reload deferred!
     await waitFor(() => {
-      expect(
-        within(dialog).getByText(
-          'Đã tạo nhóm "Nhóm 2 Bước", nhưng chưa thêm được thành viên. Vui lòng kiểm tra lỗi và lưu lại để cập nhật thành viên.',
-        ),
-      ).toBeTruthy();
-      expect(
-        within(dialog).getByText('Thao tác không phù hợp với trạng thái hiện tại.'),
-      ).toBeTruthy();
+      expect(postCalls).toBe(1);
+      expect(putCalls).toBe(1);
+      expect(within(dialog).getByRole('button', { name: 'Lưu' })).toBeTruthy();
     });
-    expect(postCalls).toBe(1);
-    expect(putCalls).toBe(1);
+
+    // Assert partial-create notice, 409 error, AND K7 invalidation + GET reload immediately
+    expect(
+      within(dialog).queryByText(
+        'Đã tạo nhóm "Nhóm 2 Bước", nhưng chưa thêm được thành viên. Vui lòng kiểm tra lỗi và lưu lại để cập nhật thành viên.',
+      ),
+    ).not.toBeNull();
+    expect(
+      within(dialog).queryByText('Thao tác không phù hợp với trạng thái hiện tại.'),
+    ).not.toBeNull();
+    expect(invalidateSpy).toHaveBeenCalledTimes(5);
+    expect(teamsGetCalls).toBe(2);
 
     // Complete reload after partial create so awaiting_reload clears to idle
     act(() => {
@@ -1380,6 +1530,176 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
     expect(within(dialogB).getByRole<HTMLInputElement>('textbox', { name: /Tên nhóm/ }).value).toBe(
       'Nhóm B',
     );
+  });
+
+  it('07B-S2 & A11: direct submit callback rejects all 5 unsettled cache states (invalidated+idle, missing id, missing members, error, fetching) and rejects stale openSeq after closing and re-opening the SAME team id', async () => {
+    const teamA = makeTeam({
+      id: 501,
+      name: 'Nhóm S2 Độc Lập',
+      lead_user_id: 101,
+      members: [{ id: 103, full_name: 'KTV A1' }],
+    });
+    const teamB = makeTeam({
+      id: 502,
+      name: 'Nhóm Khác',
+      lead_user_id: 102,
+      members: [{ id: 104, full_name: 'KTV A2' }],
+    });
+    let putCalls = 0;
+    let teamsFetchMode: 'ok' | 'error' | 'deferred' = 'ok';
+    const fetchingDeferred = createDeferred<TeamDto[]>();
+
+    vi.spyOn(http, 'request').mockImplementation((method, reqPath) => {
+      if (method === 'GET' && reqPath === '/me/preferences') {
+        return Promise.resolve(DEFAULT_PREF);
+      }
+      if (method === 'GET' && reqPath === '/stations') {
+        return Promise.resolve([STATION_A]);
+      }
+      if (method === 'GET' && reqPath === '/teams') {
+        if (teamsFetchMode === 'error') {
+          return Promise.reject(new ApiRequestError(500, 'INTERNAL_ERROR', 'boom'));
+        }
+        if (teamsFetchMode === 'deferred') {
+          return fetchingDeferred.promise;
+        }
+        return Promise.resolve([teamA, teamB]);
+      }
+      if (method === 'GET' && reqPath === '/teams/candidates') {
+        return Promise.resolve(CANDIDATES_A);
+      }
+      if (method === 'PUT') {
+        putCalls += 1;
+        return Promise.resolve(teamA);
+      }
+      return Promise.reject(new Error(`Unexpected request: ${method} ${reqPath}`));
+    });
+
+    const session = createFakeSession({
+      me: makeMe({ id: 3, permissions: ['team.view', 'team.manage'] }),
+    });
+    const qc = createTestQueryClient();
+    renderTeamsPage(session, qc);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('team-row-501')).toBeTruthy();
+    });
+
+    // Open Edit for team A and capture a live submit callback + openSeq
+    fireEvent.click(screen.getByRole('button', { name: 'Sửa nhóm Nhóm S2 Độc Lập' }));
+    const dialog1 = await screen.findByRole('dialog');
+    await waitFor(() => {
+      expect(within(dialog1).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(
+        false,
+      );
+    });
+    const capturedSubmit = modalSpyState.latestProps!.onSubmit;
+    const openSeq1 = modalSpyState.latestProps!.target!.openSeq;
+    const teamsKey = teamsKeys.listTeams(3);
+
+    const makeEditPayload = (openSeq: number): TeamFormSubmitPayload => ({
+      kind: 'edit',
+      openSeq,
+      id: teamA.id,
+      stationId: teamA.station_id,
+      beforeTeam: teamA,
+      input: {
+        name: 'Nhóm S2 Độc Lập',
+        lead_user_id: teamA.lead_user_id,
+        active: true,
+        member_ids: [103],
+      },
+    });
+
+    // State 1: invalidated + idle (refetchType: 'none') -> 0 PUT + in-dialog Reload button visible
+    act(() => {
+      void qc.invalidateQueries({ queryKey: teamsKey, refetchType: 'none' });
+    });
+    const invState = qc.getQueryState(teamsKey);
+    expect(invState?.isInvalidated).toBe(true);
+    expect(invState?.fetchStatus).toBe('idle');
+    await act(async () => {
+      await capturedSubmit(makeEditPayload(openSeq1));
+    });
+    expect(putCalls).toBe(0);
+    expect(await within(dialog1).findByRole('button', { name: 'Tải lại' })).toBeTruthy();
+
+    // State 2: missing team id in cache -> 0 PUT
+    act(() => {
+      qc.setQueryData(teamsKey, [teamB]);
+    });
+    await act(async () => {
+      await capturedSubmit(makeEditPayload(openSeq1));
+    });
+    expect(putCalls).toBe(0);
+
+    // State 3: missing members array -> 0 PUT
+    act(() => {
+      qc.setQueryData(teamsKey, [
+        { ...teamA, members: undefined as unknown as TeamDto['members'] },
+        teamB,
+      ]);
+    });
+    await act(async () => {
+      await capturedSubmit(makeEditPayload(openSeq1));
+    });
+    expect(putCalls).toBe(0);
+
+    // State 4: error -> 0 PUT
+    teamsFetchMode = 'error';
+    act(() => {
+      void qc.invalidateQueries({ queryKey: teamsKey });
+    });
+    await waitFor(() => {
+      expect(qc.getQueryState(teamsKey)?.status).toBe('error');
+    });
+    await act(async () => {
+      await capturedSubmit(makeEditPayload(openSeq1));
+    });
+    expect(putCalls).toBe(0);
+
+    // State 5: fetching -> 0 PUT
+    teamsFetchMode = 'deferred';
+    fireEvent.click(within(dialog1).getByRole('button', { name: 'Tải lại' }));
+    await waitFor(() => {
+      expect(qc.getQueryState(teamsKey)?.fetchStatus).toBe('fetching');
+    });
+    await act(async () => {
+      await capturedSubmit(makeEditPayload(openSeq1));
+    });
+    expect(putCalls).toBe(0);
+
+    // Recover list to settled
+    teamsFetchMode = 'ok';
+    act(() => {
+      fetchingDeferred.resolve([teamA, teamB]);
+    });
+    await waitFor(() => {
+      expect(within(dialog1).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(
+        false,
+      );
+    });
+
+    // Close and re-open the SAME team id (501) -> openSeq changes (openSeq2 !== openSeq1), teamId is identical!
+    fireEvent.click(within(dialog1).getByRole('button', { name: 'Đóng' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Sửa nhóm Nhóm S2 Độc Lập' }));
+    const dialog2 = await screen.findByRole('dialog');
+    await waitFor(() => {
+      expect(within(dialog2).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(
+        false,
+      );
+    });
+    const openSeq2 = modalSpyState.latestProps!.target!.openSeq;
+    expect(openSeq2).not.toBe(openSeq1);
+
+    // Invoke OLD callback with openSeq1 while SAME team id (501) is open with openSeq2 -> MUST be rejected (0 PUT)
+    await act(async () => {
+      await capturedSubmit(makeEditPayload(openSeq1));
+    });
+    expect(putCalls).toBe(0);
   });
 
   describe('L1 review fixes (A1–A8, A15, B1, B6, B7)', () => {
