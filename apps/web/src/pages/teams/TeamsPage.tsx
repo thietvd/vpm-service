@@ -1,9 +1,17 @@
 import { ActionIcon, Badge, Button, Card, Group, Select, Stack, Text, Title } from '@mantine/core';
 import { IconPencil, IconPlus, IconX } from '@tabler/icons-react';
-import { useQueryClient } from '@tanstack/react-query';
+import { hashKey, useQueryClient } from '@tanstack/react-query';
 import { ApiRequestError } from '@vpm/api-client';
-import type { TeamCandidateDto, TeamDto } from '@vpm/shared';
-import { useEffect, useInsertionEffect, useMemo, useRef, useState } from 'react';
+import type { StationDto, TeamCandidateDto, TeamDto } from '@vpm/shared';
+import {
+  useCallback,
+  useEffect,
+  useInsertionEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { AdminAlert } from '../../components/admin/AdminAlert';
 import { ListStates } from '../../components/admin/ListStates';
@@ -15,6 +23,7 @@ import {
 import { ListPreferences } from '../../components/ListPreferences';
 import { orgKeys, useListStations } from '../../queries/org';
 import { useListPreferences } from '../../queries/preferences';
+import { readSettledQuery } from '../../queries/settled-query';
 import { teamsKeys, useListTeams, useTeamMutations } from '../../queries/teams';
 import { useSession } from '../../session/useSession';
 import { useSessionReady } from '../../session/useSessionReady';
@@ -22,6 +31,7 @@ import { tokens } from '../../theme/tokens.gen';
 import {
   ALL_STATIONS_FILTER_VALUE,
   formatTeamDateTime,
+  MAX_TEAM_MEMBERS,
   readSettledTeamForEdit,
   resolveTeamLeadDisplayName,
   TEAM_COLUMNS,
@@ -30,6 +40,13 @@ import {
 import { TeamFormModal, type TeamFormSubmitPayload, type TeamModalTarget } from './TeamFormModal';
 
 const ALLOWED_FILTERS = {} as const;
+
+const WRAPPABLE_NOTICE_STYLE = {
+  display: 'inline-block',
+  maxWidth: '100%',
+  overflowWrap: 'anywhere' as const,
+  wordBreak: 'break-word' as const,
+};
 
 export function TeamsPage() {
   const { t } = useTranslation(['teams', 'preferences', 'common', 'errors']);
@@ -60,14 +77,30 @@ export function TeamsPage() {
   const [savedTeamName, setSavedTeamName] = useState<string | null>(null);
   const [isSavingLocal, setIsSavingLocal] = useState(false);
   const [isRetryingSession, setIsRetryingSession] = useState(false);
+  const [deniedTeamsError, setDeniedTeamsError] = useState<{
+    keyHash: string;
+    error: ApiRequestError;
+  } | null>(null);
+  const [deniedCandidateStations, setDeniedCandidateStations] = useState<ReadonlySet<number>>(
+    () => new Set(),
+  );
+
+  // Clear denied candidate state when user scope changes.
+  useEffect(() => {
+    setDeniedCandidateStations(new Set());
+    setDeniedTeamsError(null);
+  }, [userId]);
 
   const openSeqRef = useRef(0);
   const activeModalRef = useRef<TeamModalTarget | null>(null);
   const partialCreatedTeamRef = useRef<TeamDto | null>(null);
-  useInsertionEffect(() => {
-    activeModalRef.current = modalTarget;
-    partialCreatedTeamRef.current = partialCreatedTeam;
-  }, [modalTarget, partialCreatedTeam]);
+  const selectedStationIdRef = useRef<number | null>(null);
+  const activeStationSelectionRef = useRef<{
+    openSeq: number;
+    stationId: number | null;
+    stationSelectionSeq: number;
+  }>({ openSeq: 0, stationId: null, stationSelectionSeq: 0 });
+  const deniedCandidateStationsRef = useRef<ReadonlySet<number>>(deniedCandidateStations);
 
   const prefs = useListPreferences({
     screenCode: 'AD-06',
@@ -85,22 +118,81 @@ export function TeamsPage() {
     () => teamsKeys.listTeams(userId, teamsFilterQuery),
     [userId, teamsFilterQuery],
   );
-  const teamsQuery = useListTeams(teamsFilterQuery, sessionReady && !blockingSessionSync);
+  const teamsQueryKeyHash = useMemo(() => JSON.stringify(teamsQueryKey), [teamsQueryKey]);
+  const isTeamsDenied = deniedTeamsError?.keyHash === teamsQueryKeyHash;
 
-  // Drop cached list immediately on 403/404 so stale rows can never resurface.
+  const teamsQuery = useListTeams(
+    teamsFilterQuery,
+    sessionReady && !blockingSessionSync && !isTeamsDenied,
+  );
+
+  const stations = useMemo<readonly StationDto[]>(
+    () => stationsQuery.data ?? [],
+    [stationsQuery.data],
+  );
+  const stationsRef = useRef<readonly StationDto[]>(stations);
+  const teamsQueryKeyRef = useRef<readonly unknown[]>(teamsQueryKey);
+
+  useInsertionEffect(() => {
+    activeModalRef.current = modalTarget;
+    partialCreatedTeamRef.current = partialCreatedTeam;
+    selectedStationIdRef.current = selectedStationId;
+    deniedCandidateStationsRef.current = deniedCandidateStations;
+    stationsRef.current = stations;
+    teamsQueryKeyRef.current = teamsQueryKey;
+  }, [
+    modalTarget,
+    partialCreatedTeam,
+    selectedStationId,
+    deniedCandidateStations,
+    stations,
+    teamsQueryKey,
+  ]);
+
+  // Drop cached list immediately on 403/404 and close any open edit modal so stale rows never resurface.
   useEffect(() => {
     if (
       teamsQuery.isError &&
       teamsQuery.error instanceof ApiRequestError &&
       (teamsQuery.error.status === 403 || teamsQuery.error.status === 404)
     ) {
+      const deniedErr = teamsQuery.error;
+      setDeniedTeamsError({ keyHash: teamsQueryKeyHash, error: deniedErr });
+      void queryClient.cancelQueries({ queryKey: teamsQueryKey, exact: true });
       queryClient.removeQueries({ queryKey: teamsQueryKey, exact: true });
+      if (activeModalRef.current?.kind === 'edit') {
+        openSeqRef.current += 1;
+        setModalTarget(null);
+        setPartialCreatedTeam(null);
+        setSubmitError(null);
+      }
     }
-  }, [teamsQuery.isError, teamsQuery.error, queryClient, teamsQueryKey]);
+  }, [teamsQuery.isError, teamsQuery.error, queryClient, teamsQueryKey, teamsQueryKeyHash]);
 
+  // Subscribe directly to QueryCache metadata for this key so invalidateQueries({ refetchType: 'none' })
+  // triggers immediate re-evaluation even when staleTime === 0.
+  const trackedTeamListKey =
+    modalTarget?.kind === 'edit' ? modalTarget.listQueryKey : teamsQueryKey;
+  const trackedTeamListHash = useMemo(() => hashKey(trackedTeamListKey), [trackedTeamListKey]);
+  const teamsCacheSnapshot = useSyncExternalStore(
+    (onStoreChange) =>
+      queryClient.getQueryCache().subscribe((event) => {
+        if (
+          event.query.queryHash === trackedTeamListHash &&
+          (event.type === 'updated' || event.type === 'removed')
+        ) {
+          onStoreChange();
+        }
+      }),
+    () => {
+      const st = queryClient.getQueryState(trackedTeamListKey);
+      return `${st?.status ?? ''}:${st?.fetchStatus ?? ''}:${String(st?.isInvalidated ?? false)}:${st?.dataUpdatedAt ?? 0}`;
+    },
+  );
   const teamsQueryState = userId !== null ? queryClient.getQueryState(teamsQueryKey) : undefined;
   const isListFreshAfterWrite =
     syncState.phase === 'awaiting_reload' &&
+    !isTeamsDenied &&
     teamsQuery.status === 'success' &&
     !teamsQuery.isFetching &&
     teamsQueryState?.isInvalidated === false &&
@@ -119,21 +211,28 @@ export function TeamsPage() {
     syncState.phase === 'writing' ||
     blockingSessionSync ||
     awaitingFreshList ||
+    isTeamsDenied ||
     teamsQuery.isPending ||
     teamsQuery.isError;
 
-  const stations = useMemo(() => stationsQuery.data ?? [], [stationsQuery.data]);
-  const teams = useMemo(() => teamsQuery.data ?? [], [teamsQuery.data]);
+  const teams = useMemo(
+    () => (isTeamsDenied ? [] : (teamsQuery.data ?? [])),
+    [isTeamsDenied, teamsQuery.data],
+  );
 
   const stationsById = useMemo(
     () => new Map(stations.map((station) => [station.id, station])),
     [stations],
   );
 
-  // Read ALREADY-LOADED candidates from cache when filtering by one station; never trigger an extra GET.
+  // Read ALREADY-LOADED settled candidates from cache when filtering by one station; never trigger an extra GET.
   const cachedFilterCandidates: readonly TeamCandidateDto[] | undefined =
-    selectedStationId !== null && canManageTeams && userId !== null
-      ? queryClient.getQueryData<TeamCandidateDto[]>(
+    selectedStationId !== null &&
+    canManageTeams &&
+    userId !== null &&
+    !deniedCandidateStations.has(selectedStationId)
+      ? readSettledQuery<TeamCandidateDto[]>(
+          queryClient,
           orgKeys.listCandidates(userId, { station_id: selectedStationId }),
         )
       : undefined;
@@ -206,7 +305,7 @@ export function TeamsPage() {
         header: t('teams:teams.columns.active'),
         mobile: 'meta',
         render: (team) => (
-          <Badge variant="light" color={team.active ? 'teal' : 'gray'}>
+          <Badge component="span" variant="light" color={team.active ? 'teal' : 'gray'}>
             {team.active ? t('teams:teams.status.active') : t('teams:teams.status.inactive')}
           </Badge>
         ),
@@ -227,12 +326,18 @@ export function TeamsPage() {
       return;
     }
     openSeqRef.current += 1;
+    const nextOpenSeq = openSeqRef.current;
+    activeStationSelectionRef.current = {
+      openSeq: nextOpenSeq,
+      stationId: selectedStationId,
+      stationSelectionSeq: 0,
+    };
     setSubmitError(null);
     setPartialCreatedTeam(null);
     setModalTarget({
       kind: 'create',
       initialStationId: selectedStationId,
-      openSeq: openSeqRef.current,
+      openSeq: nextOpenSeq,
     });
   };
 
@@ -245,7 +350,7 @@ export function TeamsPage() {
     setPartialCreatedTeam(null);
     setModalTarget({
       kind: 'edit',
-      team,
+      teamId: team.id,
       openSeq: openSeqRef.current,
       listQueryKey: teamsQueryKey,
     });
@@ -260,6 +365,48 @@ export function TeamsPage() {
     setPartialCreatedTeam(null);
     setSubmitError(null);
   };
+
+  const handleCandidatesDenied = useCallback((stationId: number) => {
+    setDeniedCandidateStations((prev) => {
+      if (prev.has(stationId)) {
+        return prev;
+      }
+      const next = new Set(prev);
+      next.add(stationId);
+      return next;
+    });
+  }, []);
+
+  const handleCandidatesRetry = useCallback((stationId: number) => {
+    setDeniedCandidateStations((prev) => {
+      if (!prev.has(stationId)) {
+        return prev;
+      }
+      const next = new Set(prev);
+      next.delete(stationId);
+      return next;
+    });
+  }, []);
+
+  const handleStationChanged = useCallback(
+    (nextStationId: number | null, stationSelectionSeq: number) => {
+      activeStationSelectionRef.current = {
+        openSeq: activeModalRef.current?.openSeq ?? 0,
+        stationId: nextStationId,
+        stationSelectionSeq,
+      };
+      setSubmitError(null);
+    },
+    [],
+  );
+
+  const handleRetryTeamsList = useCallback(() => {
+    if (deniedTeamsError?.keyHash === teamsQueryKeyHash) {
+      setDeniedTeamsError(null);
+      return;
+    }
+    void teamsQuery.refetch();
+  }, [deniedTeamsError, teamsQueryKeyHash, teamsQuery]);
 
   const rowActions = useMemo<ResponsiveRecordAction<TeamDto>[]>(() => {
     if (!canManageTeams) {
@@ -278,13 +425,31 @@ export function TeamsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canManageTeams, actionsLocked, t, teamsQueryKey]);
 
-  const editTeamSettled =
-    modalTarget?.kind !== 'edit'
-      ? true
-      : teamsQuery.status === 'success' &&
-        !teamsQuery.isFetching &&
-        readSettledTeamForEdit(queryClient, modalTarget.listQueryKey, modalTarget.team.id) !==
-          undefined;
+  // Compute settled team for edit or continue-members from live query cache (re-evaluates on invalidation too).
+  const settledTeam = useMemo<TeamDto | undefined>(() => {
+    void teamsCacheSnapshot;
+    if (isTeamsDenied || teamsQuery.status !== 'success' || teamsQuery.isFetching) {
+      return undefined;
+    }
+    if (partialCreatedTeam !== null) {
+      return readSettledTeamForEdit(queryClient, teamsQueryKey, partialCreatedTeam.id);
+    }
+    if (modalTarget?.kind === 'edit') {
+      return readSettledTeamForEdit(queryClient, modalTarget.listQueryKey, modalTarget.teamId);
+    }
+    return undefined;
+  }, [
+    teamsCacheSnapshot,
+    isTeamsDenied,
+    teamsQuery.status,
+    teamsQuery.isFetching,
+    teamsQuery.dataUpdatedAt,
+    teamsQuery.data,
+    partialCreatedTeam,
+    modalTarget,
+    queryClient,
+    teamsQueryKey,
+  ]);
 
   const handleModalSubmit = async (payload: TeamFormSubmitPayload) => {
     const capturedScope = scopeGenAtRender;
@@ -299,15 +464,30 @@ export function TeamsPage() {
     }
 
     if (payload.kind === 'edit') {
-      if (currentModal.kind !== 'edit' || currentModal.team.id !== payload.id) {
+      if (currentModal.kind !== 'edit' || currentModal.teamId !== payload.id) {
         return;
       }
-      const settledTeam = readSettledTeamForEdit(
+      if (payload.input.member_ids.length > MAX_TEAM_MEMBERS) {
+        return;
+      }
+      // Verify live settled team cache and settled in-scope candidates before writing.
+      const liveSettled = readSettledTeamForEdit(
         queryClient,
         currentModal.listQueryKey,
         payload.id,
       );
-      if (!settledTeam) {
+      if (!liveSettled) {
+        return;
+      }
+      const liveStationInScope = stationsRef.current.some((s) => s.id === payload.stationId);
+      const liveCandidatesSettled =
+        liveStationInScope &&
+        !deniedCandidateStationsRef.current.has(payload.stationId) &&
+        readSettledQuery<TeamCandidateDto[]>(
+          queryClient,
+          orgKeys.listCandidates(userId, { station_id: payload.stationId }),
+        ) !== undefined;
+      if (!liveCandidatesSettled) {
         return;
       }
 
@@ -317,7 +497,7 @@ export function TeamsPage() {
         const result = await mutations.update({
           id: payload.id,
           input: payload.input,
-          beforeTeam: settledTeam,
+          beforeTeam: payload.beforeTeam,
           expectedScope: capturedScope,
         });
         if (!mountedRef.current || activeModalRef.current?.openSeq !== payload.openSeq) {
@@ -340,16 +520,47 @@ export function TeamsPage() {
     }
 
     if (payload.kind === 'continue-members') {
-      if (partialCreatedTeamRef.current?.id !== payload.createdTeam.id) {
+      const activePartial = partialCreatedTeamRef.current;
+      if (
+        currentModal.kind !== 'create' ||
+        activePartial === null ||
+        activePartial.id !== payload.createdTeam.id
+      ) {
         return;
       }
+      if (payload.input.member_ids.length > MAX_TEAM_MEMBERS) {
+        return;
+      }
+      // Enforce the same settled-team and settled-candidates guards as edit before PUT.
+      const liveSettled = readSettledTeamForEdit(
+        queryClient,
+        teamsQueryKeyRef.current,
+        activePartial.id,
+      );
+      if (!liveSettled) {
+        return;
+      }
+      const liveStationInScope = stationsRef.current.some(
+        (s) => s.id === activePartial.station_id,
+      );
+      const liveCandidatesSettled =
+        liveStationInScope &&
+        !deniedCandidateStationsRef.current.has(activePartial.station_id) &&
+        readSettledQuery<TeamCandidateDto[]>(
+          queryClient,
+          orgKeys.listCandidates(userId, { station_id: activePartial.station_id }),
+        ) !== undefined;
+      if (!liveCandidatesSettled) {
+        return;
+      }
+
       setSubmitError(null);
       setIsSavingLocal(true);
       try {
         const result = await mutations.update({
-          id: payload.createdTeam.id,
+          id: activePartial.id,
           input: payload.input,
-          beforeTeam: payload.createdTeam,
+          beforeTeam: activePartial,
           expectedScope: capturedScope,
         });
         if (!mountedRef.current || activeModalRef.current?.openSeq !== payload.openSeq) {
@@ -371,6 +582,35 @@ export function TeamsPage() {
       return;
     }
 
+    // payload.kind === 'create'
+    if (currentModal.kind !== 'create' || partialCreatedTeamRef.current !== null) {
+      return;
+    }
+    if (payload.memberIds.length > MAX_TEAM_MEMBERS) {
+      return;
+    }
+    const activeSelection = activeStationSelectionRef.current;
+    if (
+      activeSelection.openSeq !== payload.openSeq ||
+      activeSelection.stationSelectionSeq !== payload.stationSelectionSeq ||
+      activeSelection.stationId !== payload.input.station_id
+    ) {
+      return;
+    }
+    const liveStationInScope = stationsRef.current.some(
+      (s) => s.id === payload.input.station_id,
+    );
+    const liveCandidatesSettled =
+      liveStationInScope &&
+      !deniedCandidateStationsRef.current.has(payload.input.station_id) &&
+      readSettledQuery<TeamCandidateDto[]>(
+        queryClient,
+        orgKeys.listCandidates(userId, { station_id: payload.input.station_id }),
+      ) !== undefined;
+    if (!liveCandidatesSettled) {
+      return;
+    }
+
     setSubmitError(null);
     setIsSavingLocal(true);
     try {
@@ -382,17 +622,18 @@ export function TeamsPage() {
       if (!mountedRef.current || activeModalRef.current?.openSeq !== payload.openSeq) {
         return;
       }
-      if (result.status === 'succeeded') {
+      if (result.status === 'succeeded' || result.status === 'session_refresh_failed') {
         if (result.data.kind === 'created_without_members') {
           setPartialCreatedTeam(result.data.team);
           setSubmitError(result.data.error);
+          if (
+            selectedStationIdRef.current !== null &&
+            selectedStationIdRef.current !== result.data.team.station_id
+          ) {
+            setSelectedStationId(null);
+          }
           return;
         }
-        setModalTarget(null);
-        setPartialCreatedTeam(null);
-        setSubmitError(null);
-        setSavedTeamName(result.data.team.name);
-      } else if (result.status === 'session_refresh_failed') {
         setModalTarget(null);
         setPartialCreatedTeam(null);
         setSubmitError(null);
@@ -421,11 +662,16 @@ export function TeamsPage() {
 
   const showSessionRefreshFailed = syncState.phase === 'session_refresh_failed';
   const showPostSaveReloadError =
-    !showSessionRefreshFailed && awaitingFreshList && teamsQuery.isError;
+    !showSessionRefreshFailed && awaitingFreshList && (isTeamsDenied || teamsQuery.isError);
   const hideListForSessionSync =
     syncState.phase === 'refreshing_session' ||
     syncState.phase === 'session_refresh_failed' ||
     (syncState.phase === 'writing' && modalTarget === null);
+  const listError = isTeamsDenied
+    ? deniedTeamsError.error
+    : teamsQuery.isError
+      ? teamsQuery.error
+      : null;
 
   return (
     <Stack gap="lg">
@@ -442,7 +688,7 @@ export function TeamsPage() {
             state={prefs}
             options={columnOptions}
             filters={ALLOWED_FILTERS}
-            onReset={() => {}}
+            onReset={() => setSelectedStationId(null)}
           />
           {canManageTeams ? (
             <Button
@@ -474,9 +720,11 @@ export function TeamsPage() {
             </Button>
           }
         >
-          {savedTeamName
-            ? t('teams:teams.notices.savedSessionFailed', { name: savedTeamName })
-            : t('teams:teams.notices.savedSessionFailedGeneric')}
+          <span style={WRAPPABLE_NOTICE_STYLE}>
+            {savedTeamName
+              ? t('teams:teams.notices.savedSessionFailed', { name: savedTeamName })
+              : t('teams:teams.notices.savedSessionFailedGeneric')}
+          </span>
         </AdminAlert>
       ) : showPostSaveReloadError ? (
         <AdminAlert
@@ -486,15 +734,17 @@ export function TeamsPage() {
               type="button"
               variant="default"
               className="vpm-touch-control"
-              onClick={() => void teamsQuery.refetch()}
+              onClick={handleRetryTeamsList}
             >
               {t('teams:teams.actions.retryReload')}
             </Button>
           }
         >
-          {savedTeamName
-            ? t('teams:teams.notices.savedReloadFailed', { name: savedTeamName })
-            : t('teams:teams.notices.savedReloadFailedGeneric')}
+          <span style={WRAPPABLE_NOTICE_STYLE}>
+            {savedTeamName
+              ? t('teams:teams.notices.savedReloadFailed', { name: savedTeamName })
+              : t('teams:teams.notices.savedReloadFailedGeneric')}
+          </span>
         </AdminAlert>
       ) : savedTeamName !== null && !hideListForSessionSync ? (
         <AdminAlert
@@ -506,7 +756,7 @@ export function TeamsPage() {
                   type="button"
                   variant="default"
                   className="vpm-touch-control"
-                  onClick={() => void teamsQuery.refetch()}
+                  onClick={handleRetryTeamsList}
                 >
                   {t('teams:teams.actions.retryReload')}
                 </Button>
@@ -525,7 +775,9 @@ export function TeamsPage() {
             )
           }
         >
-          {t('teams:teams.notices.saved', { name: savedTeamName })}
+          <span style={WRAPPABLE_NOTICE_STYLE}>
+            {t('teams:teams.notices.saved', { name: savedTeamName })}
+          </span>
         </AdminAlert>
       ) : null}
 
@@ -580,7 +832,7 @@ export function TeamsPage() {
             }}
           />
 
-          {teamsQuery.isSuccess && !hideListForSessionSync ? (
+          {!isTeamsDenied && teamsQuery.isSuccess && !hideListForSessionSync ? (
             <Text size="sm" c={tokens.colors.muted} data-testid="teams-total">
               {t('teams:teams.summaryCount', { count: teams.length })}
             </Text>
@@ -590,9 +842,9 @@ export function TeamsPage() {
 
       {showSessionRefreshFailed ? null : (
         <ListStates
-          isLoading={hideListForSessionSync || teamsQuery.isPending}
-          error={!hideListForSessionSync && teamsQuery.isError ? teamsQuery.error : null}
-          onRetry={() => void teamsQuery.refetch()}
+          isLoading={hideListForSessionSync || (!isTeamsDenied && teamsQuery.isPending)}
+          error={!hideListForSessionSync ? listError : null}
+          onRetry={handleRetryTeamsList}
           isEmpty={teams.length === 0}
           emptyMessage={
             selectedStationId !== null
@@ -623,12 +875,19 @@ export function TeamsPage() {
         sessionReady={sessionReady}
         userId={userId}
         isSubmitting={isSavingLocal}
+        isRetryingSession={isRetryingSession}
         syncPhase={syncState.phase}
         submitError={submitError}
         partialCreatedTeam={partialCreatedTeam}
-        editTeamSettled={editTeamSettled}
+        settledTeam={settledTeam}
+        isTeamsListFetching={teamsQuery.isFetching}
+        deniedCandidateStations={deniedCandidateStations}
         onClose={closeModal}
-        onStationChanged={() => setSubmitError(null)}
+        onStationChanged={handleStationChanged}
+        onCandidatesDenied={handleCandidatesDenied}
+        onCandidatesRetry={handleCandidatesRetry}
+        onRetryTeamsList={handleRetryTeamsList}
+        onRetrySessionRefresh={() => void handleRetrySessionRefresh()}
         onSubmit={handleModalSubmit}
       />
     </Stack>

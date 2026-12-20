@@ -65,9 +65,11 @@
   "teams": {
     "title": "Nhóm KTV",
     "subtitle": "Quản lý nhóm kỹ thuật viên theo trạm dịch vụ, trưởng nhóm và thành viên.",
-    "summaryCount": "Tổng {{count}} nhóm",
+    "summaryCount_one": "Tổng {{count}} nhóm",
+    "summaryCount_other": "Tổng {{count}} nhóm",
     "emptyValue": "—",
-    "memberCount": "{{count}} thành viên",
+    "memberCount_one": "{{count}} thành viên",
+    "memberCount_other": "{{count}} thành viên",
     "status": {
       "active": "Hoạt động",
       "inactive": "Ngừng"
@@ -134,6 +136,7 @@
       "membersLoadError": "Không tải được danh sách ứng viên của trạm đã chọn.",
       "membersEmpty": "Chưa có ứng viên nào trong phạm vi trạm này.",
       "membersNotReady": "Đang đồng bộ danh sách thành viên hiện tại của nhóm. Vui lòng đợi hoàn tất hoặc tải lại trước khi lưu.",
+      "membersMaxExceeded": "Một nhóm chỉ được chọn tối đa {{max}} thành viên.",
       "memberInAnotherTeam": "Đang thuộc nhóm khác",
       "active": "Đang hoạt động"
     }

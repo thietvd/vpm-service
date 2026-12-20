@@ -8,6 +8,8 @@ export type TeamColumn = (typeof TEAM_COLUMNS)[number];
 
 export const ALL_STATIONS_FILTER_VALUE = '__all__';
 
+export const MAX_TEAM_MEMBERS = 500;
+
 export const TEAM_FORM_FIELDS = ['name', 'lead_user_id', 'member_ids', 'active'] as const;
 
 export const TEAM_ERROR_CODE_TO_FIELD: Readonly<Record<string, string>> = {

@@ -65,9 +65,11 @@
   "teams": {
     "title": "Technician teams",
     "subtitle": "Manage technician teams by service station, team lead, and members.",
-    "summaryCount": "Total {{count}} teams",
+    "summaryCount_one": "Total {{count}} team",
+    "summaryCount_other": "Total {{count}} teams",
     "emptyValue": "—",
-    "memberCount": "{{count}} members",
+    "memberCount_one": "{{count}} member",
+    "memberCount_other": "{{count}} members",
     "status": {
       "active": "Active",
       "inactive": "Inactive"
@@ -134,6 +136,7 @@
       "membersLoadError": "Could not load candidates for the selected station.",
       "membersEmpty": "No candidates are available in this station scope.",
       "membersNotReady": "Synchronizing the team's current member list. Wait for completion or reload before saving.",
+      "membersMaxExceeded": "A team can have at most {{max}} members.",
       "memberInAnotherTeam": "In another team",
       "active": "Active"
     }
