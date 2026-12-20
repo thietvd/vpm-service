@@ -86,12 +86,12 @@ export function mockMediaWidth(widthEm: number): MockMediaController {
       },
       addEventListener(type: string, listener: EventListenerOrEventListenerObject | null) {
         if (type === 'change' && typeof listener === 'function') {
-          listeners.add(listener as (event: MediaQueryListEvent) => void);
+          listeners.add(listener);
         }
       },
       removeEventListener(type: string, listener: EventListenerOrEventListenerObject | null) {
         if (type === 'change' && typeof listener === 'function') {
-          listeners.delete(listener as (event: MediaQueryListEvent) => void);
+          listeners.delete(listener);
         }
       },
       dispatchEvent() {
