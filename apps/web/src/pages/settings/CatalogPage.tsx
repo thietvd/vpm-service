@@ -51,6 +51,9 @@ const EMPTY_FILTERS: Record<string, unknown> = {};
 const CATALOG_GROUP_LIST = Object.keys(CATALOG_GROUPS) as CatalogGroup[];
 const DEFAULT_GROUP: CatalogGroup = CATALOG_GROUP_LIST[0] ?? 'EQUIPMENT_STATUS';
 
+export const ALWAYS_VISIBLE_CATALOG_COLUMNS = ['code', 'label_vi', 'label_en'] as const;
+export const OPTIONAL_CATALOG_COLUMNS = ['parent_code', 'sort', 'active'] as const;
+
 export const CATALOG_COLUMNS = [
   'code',
   'parent_code',
@@ -62,10 +65,8 @@ export const CATALOG_COLUMNS = [
 
 export type CatalogColumn = (typeof CATALOG_COLUMNS)[number];
 
-const CATALOG_COLUMN_SET: ReadonlySet<string> = new Set(CATALOG_COLUMNS);
-
 type CatalogFieldName = keyof CatalogRowErrors;
-type ServerRowErrors = Record<string, Partial<Record<CatalogFieldName, string>>>;
+type ServerRowErrors = Record<string, Partial<Record<CatalogFieldName, unknown>>>;
 
 interface QueryBaseline {
   dataCount: number;
@@ -100,7 +101,7 @@ function catalogItemIdFromKey(key: string): string {
 export function CatalogPage() {
   const { t, i18n } = useTranslation(['settings', 'errors', 'common']);
   const queryClient = useQueryClient();
-  const { me } = useSession();
+  const { me, getScopeGeneration } = useSession();
   const userId = me?.id ?? null;
   const isDesktop = useMediaQuery('(min-width: 48em)', false, {
     getInitialValueInEffect: false,
@@ -124,8 +125,10 @@ export function CatalogPage() {
   const [formError, setFormError] = useState<'too_many' | null>(null);
   const [saveError, setSaveError] = useState<unknown>(null);
   const [saveSucceeded, setSaveSucceeded] = useState(false);
+  const [savingSelectionSeq, setSavingSelectionSeq] = useState<number | null>(null);
 
   const initializedSeqRef = useRef<number | null>(null);
+  const selectionSeqRef = useRef<number>(0);
   const activeGroupRef = useRef<CatalogGroup>(activeGroup);
   const submittingRef = useRef(false);
   const mountedRef = useRef(true);
@@ -151,21 +154,56 @@ export function CatalogPage() {
 
   const prefs = useListPreferences({
     screenCode: SCREEN_CODE,
-    allowedColumns: CATALOG_COLUMNS,
+    allowedColumns: OPTIONAL_CATALOG_COLUMNS,
     allowedFilters: EMPTY_ALLOWED_FILTERS,
   });
 
+  const hasNewRow = useMemo(() => Boolean(draft?.some((row) => row.isNew)), [draft]);
+
+  const hasFieldErrorInAnyRow = useMemo(() => {
+    const errored = new Set<CatalogFieldName>();
+    for (const errs of Object.values(rowErrors)) {
+      for (const field of Object.keys(errs) as CatalogFieldName[]) {
+        if (errs[field]) {
+          errored.add(field);
+        }
+      }
+    }
+    for (const errs of Object.values(serverRowErrors)) {
+      for (const field of Object.keys(errs) as CatalogFieldName[]) {
+        if (errs[field] !== undefined) {
+          errored.add(field);
+        }
+      }
+    }
+    return errored;
+  }, [rowErrors, serverRowErrors]);
+
   const visibleColumns = useMemo<CatalogColumn[]>(() => {
-    const filtered = prefs.columns.filter((col): col is CatalogColumn =>
-      CATALOG_COLUMN_SET.has(col),
-    );
-    const base = filtered.length > 0 ? filtered : [...CATALOG_COLUMNS];
-    return needsParents ? base : base.filter((col) => col !== 'parent_code');
-  }, [prefs.columns, needsParents]);
+    const preferred = new Set(prefs.columns);
+    const showParent =
+      needsParents &&
+      (preferred.has('parent_code') || hasNewRow || hasFieldErrorInAnyRow.has('parent_code'));
+    const showSort = preferred.has('sort') || hasNewRow || hasFieldErrorInAnyRow.has('sort');
+    const showActive = preferred.has('active') || hasNewRow;
+
+    const cols: CatalogColumn[] = ['code'];
+    if (showParent) {
+      cols.push('parent_code');
+    }
+    cols.push('label_vi', 'label_en');
+    if (showSort) {
+      cols.push('sort');
+    }
+    if (showActive) {
+      cols.push('active');
+    }
+    return cols;
+  }, [prefs.columns, needsParents, hasNewRow, hasFieldErrorInAnyRow]);
 
   const columnOptions = useMemo<readonly ListPreferenceOption[]>(
     () =>
-      CATALOG_COLUMNS.map((col) => ({
+      OPTIONAL_CATALOG_COLUMNS.map((col) => ({
         value: col,
         label: t(`settings:catalog.columns.${col}`),
       })),
@@ -180,6 +218,16 @@ export function CatalogPage() {
       })),
     [t],
   );
+
+  // Subscribe to update timestamps so TanStack Query re-renders even when fresh GET data
+  // is structurally identical to pre-existing cached data.
+  const groupUpdatedAt = catalogQuery.dataUpdatedAt;
+  const groupErrorUpdatedAt = catalogQuery.errorUpdatedAt;
+  const parentUpdatedAt = parentQuery.dataUpdatedAt;
+  const parentErrorUpdatedAt = parentQuery.errorUpdatedAt;
+  void groupErrorUpdatedAt;
+  void parentUpdatedAt;
+  void parentErrorUpdatedAt;
 
   const currentGroupCounts = readCatalogBaseline(queryClient, userId, activeGroup);
   const currentParentCounts = needsParents
@@ -203,7 +251,7 @@ export function CatalogPage() {
       setServerRowErrors({});
       setFormError(null);
     }
-  }, [selectionSeq, groupFreshSuccess, catalogQuery.data]);
+  }, [selectionSeq, groupFreshSuccess, catalogQuery.data, groupUpdatedAt]);
 
   const parentReady =
     needsParents &&
@@ -232,6 +280,7 @@ export function CatalogPage() {
   const isDirty =
     previewResult !== null && (!previewResult.ok || previewResult.input.items.length > 0);
   const isSaving = upsertMutation.isPending;
+  const isSavingCurrentSelection = isSaving && savingSelectionSeq === selectionSeq;
   const hasStaleRowError = useMemo(
     () => Object.values(rowErrors).some((err) => err.code === 'stale_row'),
     [rowErrors],
@@ -239,7 +288,10 @@ export function CatalogPage() {
 
   function resetDraftStateForGroup(nextGroup: CatalogGroup): void {
     initializedSeqRef.current = null;
-    setSelectionSeq((seq) => seq + 1);
+    const nextSeq = selectionSeqRef.current + 1;
+    selectionSeqRef.current = nextSeq;
+    activeGroupRef.current = nextGroup;
+    setSelectionSeq(nextSeq);
     setGroupBaseline(readCatalogBaseline(queryClient, userId, nextGroup));
     setParentBaseline(
       hasParentGroup(nextGroup)
@@ -290,7 +342,7 @@ export function CatalogPage() {
     });
     setServerRowErrors((prev) => {
       const current = prev[rowKey];
-      if (!current?.[field]) {
+      if (current?.[field] === undefined) {
         return prev;
       }
       const nextRow = { ...current };
@@ -346,7 +398,7 @@ export function CatalogPage() {
   }
 
   function handleRemoveNewRow(rowKey: string): void {
-    if (!draft || isSaving) {
+    if (!draft || isSavingCurrentSelection) {
       return;
     }
     setDraft(draft.filter((row) => row.key !== rowKey));
@@ -378,9 +430,9 @@ export function CatalogPage() {
   }
 
   function getFieldError(rowKey: string, field: CatalogFieldName): string | undefined {
-    const serverMsg = serverRowErrors[rowKey]?.[field];
-    if (serverMsg) {
-      return serverMsg;
+    const serverErr = serverRowErrors[rowKey]?.[field];
+    if (serverErr !== undefined) {
+      return translateApiError(t, serverErr);
     }
     return translateFieldError(rowErrors[rowKey]?.[field]);
   }
@@ -392,13 +444,12 @@ export function CatalogPage() {
     if (!(error instanceof ApiRequestError)) {
       return { mapped: {}, showTopBanner: true };
     }
-    const translated = translateApiError(t, error);
     if (error.status === 409 && error.code === 'CONFLICT') {
       const targetRows = submittedRows.filter((row) => row.isNew);
       const targets = targetRows.length > 0 ? targetRows : submittedRows;
       const mapped: ServerRowErrors = {};
       for (const row of targets) {
-        mapped[row.key] = { code: translated };
+        mapped[row.key] = { code: error };
       }
       return { mapped, showTopBanner: targets.length === 0 };
     }
@@ -407,7 +458,7 @@ export function CatalogPage() {
       const targets = targetRows.length > 0 ? targetRows : submittedRows;
       const mapped: ServerRowErrors = {};
       for (const row of targets) {
-        mapped[row.key] = { parent_code: translated };
+        mapped[row.key] = { parent_code: error };
       }
       return { mapped, showTopBanner: targets.length === 0 };
     }
@@ -416,29 +467,67 @@ export function CatalogPage() {
 
   function handleSubmit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
+    const expectedScope = getScopeGeneration();
     if (!loaded || !draft || submittingRef.current || upsertMutation.isPending) {
       return;
     }
 
-    const result = buildCatalogUpsert(activeGroup, loaded, draft, activeParents);
-    if (!result.ok) {
-      setRowErrors(result.rowErrors);
+    const liveGroupState = queryClient.getQueryState<CatalogItemDto[], Error>([
+      'org',
+      'listCatalog',
+      userId,
+      activeGroup,
+      ADMIN_CATALOG_QUERY,
+    ]);
+    if (
+      !liveGroupState ||
+      liveGroupState.status !== 'success' ||
+      liveGroupState.data === undefined ||
+      liveGroupState.dataUpdateCount <= groupBaseline.dataCount
+    ) {
+      return;
+    }
+
+    let liveActiveParents: CatalogItemDto[] | null = null;
+    if (needsParents) {
+      const liveParentState = queryClient.getQueryState<CatalogItemDto[], Error>([
+        'org',
+        'listCatalog',
+        userId,
+        'EQUIPMENT_LINE',
+        ADMIN_CATALOG_QUERY,
+      ]);
+      if (
+        liveParentState &&
+        liveParentState.status === 'success' &&
+        liveParentState.data !== undefined &&
+        liveParentState.dataUpdateCount > parentBaseline.dataCount
+      ) {
+        liveActiveParents = liveParentState.data.filter((line) => line.active);
+      }
+    }
+
+    const upsertResult = buildCatalogUpsert(activeGroup, loaded, draft, liveActiveParents);
+    if (!upsertResult.ok) {
+      setRowErrors(upsertResult.rowErrors);
       setServerRowErrors({});
-      setFormError(result.formError);
+      setFormError(upsertResult.formError);
       setSaveError(null);
       setSaveSucceeded(false);
       return;
     }
 
-    if (result.input.items.length === 0) {
+    if (upsertResult.input.items.length === 0) {
       return;
     }
 
     const submittedGroup = activeGroup;
-    const submittedCodeSet = new Set(result.input.items.map((item) => item.code));
+    const submittedSelectionSeq = selectionSeqRef.current;
+    const submittedCodeSet = new Set(upsertResult.input.items.map((item) => item.code));
     const submittedRows = draft.filter((row) => submittedCodeSet.has(row.code.trim()));
 
     submittingRef.current = true;
+    setSavingSelectionSeq(submittedSelectionSeq);
     setRowErrors({});
     setServerRowErrors({});
     setFormError(null);
@@ -446,13 +535,13 @@ export function CatalogPage() {
     setSaveSucceeded(false);
 
     upsertMutation.mutate(
-      { group: submittedGroup, input: result.input },
+      { group: submittedGroup, input: upsertResult.input, expectedScope },
       {
         onSuccess: (writeResult) => {
-          if (!mountedRef.current || writeResult.status !== 'succeeded') {
-            return;
-          }
-          if (activeGroupRef.current !== submittedGroup) {
+          const sameSelection =
+            selectionSeqRef.current === submittedSelectionSeq &&
+            activeGroupRef.current === submittedGroup;
+          if (!mountedRef.current || writeResult.status !== 'succeeded' || !sameSelection) {
             return;
           }
           setLoaded(writeResult.data);
@@ -464,7 +553,10 @@ export function CatalogPage() {
           setSaveSucceeded(true);
         },
         onError: (error) => {
-          if (!mountedRef.current || activeGroupRef.current !== submittedGroup) {
+          const sameSelection =
+            selectionSeqRef.current === submittedSelectionSeq &&
+            activeGroupRef.current === submittedGroup;
+          if (!mountedRef.current || !sameSelection) {
             return;
           }
           const { mapped, showTopBanner } = mapServerErrorToRows(error, submittedRows);
@@ -473,6 +565,9 @@ export function CatalogPage() {
         },
         onSettled: () => {
           submittingRef.current = false;
+          if (mountedRef.current) {
+            setSavingSelectionSeq(null);
+          }
         },
       },
     );
@@ -492,6 +587,13 @@ export function CatalogPage() {
         disabled: opt.disabled,
       };
     });
+    const inactiveCurrent = options.find((opt) => opt.inactive && opt.value === row.parent_code);
+    const inactiveNoticeText = inactiveCurrent
+      ? t('settings:catalog.parentInactiveNotice', {
+          label: useEn ? inactiveCurrent.label_en : inactiveCurrent.label_vi,
+          code: inactiveCurrent.value,
+        })
+      : null;
 
     return (
       <div data-catalog-field="parent_code" style={{ minWidth: 0 }}>
@@ -502,11 +604,11 @@ export function CatalogPage() {
             placeholder={t('settings:catalog.parentPlaceholder')}
             data={selectData}
             value={row.parent_code}
-            disabled={isSaving}
+            disabled={isSavingCurrentSelection}
             error={parentError}
             allowDeselect={false}
             classNames={{ input: 'vpm-touch-input' }}
-            style={{ flex: 1, minWidth: mobile ? 0 : 180 }}
+            style={{ flex: 1, minWidth: mobile ? 0 : 140 }}
             styles={{
               input: { fontSize: '16px', minHeight: '48px' },
             }}
@@ -519,9 +621,9 @@ export function CatalogPage() {
               type="button"
               variant="default"
               className="vpm-touch-control"
-              size={48}
-              mt={mobile ? 24 : 0}
-              disabled={isSaving}
+              size={mobile ? 48 : 40}
+              mt={mobile ? 24 : 4}
+              disabled={isSavingCurrentSelection}
               aria-label={t('settings:catalog.clearParent')}
               data-catalog-clear-parent={row.key}
               onClick={() => updateDraftRow(row.key, { parent_code: null }, 'parent_code')}
@@ -530,6 +632,18 @@ export function CatalogPage() {
             </ActionIcon>
           )}
         </Group>
+        {inactiveNoticeText && (
+          <Text
+            size="xs"
+            c="orange.8"
+            fw={500}
+            mt={4}
+            data-catalog-inactive-parent={row.key}
+            style={{ whiteSpace: 'normal', overflowWrap: 'anywhere', lineHeight: 1.4 }}
+          >
+            {inactiveNoticeText}
+          </Text>
+        )}
       </div>
     );
   }
@@ -544,7 +658,7 @@ export function CatalogPage() {
             aria-label={t('settings:catalog.columns.code')}
             placeholder={t('settings:catalog.placeholders.code')}
             value={row.code}
-            disabled={isSaving}
+            disabled={isSavingCurrentSelection}
             error={codeError}
             classNames={{ input: 'vpm-touch-input' }}
             styles={{
@@ -596,7 +710,7 @@ export function CatalogPage() {
             row.active ? t('settings:catalog.activeLabel') : t('settings:catalog.inactiveLabel')
           }
           checked={row.active}
-          disabled={isSaving}
+          disabled={isSavingCurrentSelection}
           onChange={(event) => updateDraftRow(row.key, { active: event.currentTarget.checked })}
           styles={{
             root: {
@@ -676,7 +790,6 @@ export function CatalogPage() {
               data={groupOptions}
               value={activeGroup}
               allowDeselect={false}
-              disabled={isSaving}
               data-testid="catalog-group-select"
               classNames={{ input: 'vpm-touch-input' }}
               style={{ flex: '1 1 260px', maxWidth: 420 }}
@@ -787,7 +900,7 @@ export function CatalogPage() {
             }}
           >
             <Table.ScrollContainer
-              minWidth={720}
+              minWidth={0}
               maxHeight={`calc(100dvh - ${tokens.components.header.height} - 16rem)`}
               type="native"
               data-testid="catalog-table-desktop"
@@ -796,7 +909,7 @@ export function CatalogPage() {
                 stickyHeader
                 stickyHeaderOffset={0}
                 verticalSpacing="xs"
-                horizontalSpacing="sm"
+                horizontalSpacing="xs"
               >
                 <Table.Thead
                   style={{
@@ -823,7 +936,7 @@ export function CatalogPage() {
                         style={{
                           color: tokens.components['table-header'].textColor,
                           backgroundColor: tokens.components['table-header'].backgroundColor,
-                          width: 56,
+                          width: 44,
                         }}
                       >
                         {t('settings:catalog.columns.actions')}
@@ -843,25 +956,25 @@ export function CatalogPage() {
                         switch (col) {
                           case 'code':
                             return (
-                              <Table.Td key={col} data-catalog-col={col} style={{ minWidth: 140 }}>
+                              <Table.Td key={col} data-catalog-col={col} style={{ minWidth: 108 }}>
                                 {renderCodeCell(row, false)}
                               </Table.Td>
                             );
                           case 'parent_code':
                             return (
-                              <Table.Td key={col} data-catalog-col={col} style={{ minWidth: 240 }}>
+                              <Table.Td key={col} data-catalog-col={col} style={{ minWidth: 205 }}>
                                 {renderParentCell(row, false)}
                               </Table.Td>
                             );
                           case 'label_vi':
                             return (
-                              <Table.Td key={col} data-catalog-col={col} style={{ minWidth: 170 }}>
+                              <Table.Td key={col} data-catalog-col={col} style={{ minWidth: 136 }}>
                                 <div data-catalog-field="label_vi">
                                   <TextInput
                                     aria-label={t('settings:catalog.columns.label_vi')}
                                     placeholder={t('settings:catalog.placeholders.label_vi')}
                                     value={row.label_vi}
-                                    disabled={isSaving}
+                                    disabled={isSavingCurrentSelection}
                                     error={getFieldError(row.key, 'label_vi')}
                                     styles={{ input: { fontSize: '16px', minHeight: '48px' } }}
                                     onChange={(event) =>
@@ -877,13 +990,13 @@ export function CatalogPage() {
                             );
                           case 'label_en':
                             return (
-                              <Table.Td key={col} data-catalog-col={col} style={{ minWidth: 170 }}>
+                              <Table.Td key={col} data-catalog-col={col} style={{ minWidth: 136 }}>
                                 <div data-catalog-field="label_en">
                                   <TextInput
                                     aria-label={t('settings:catalog.columns.label_en')}
                                     placeholder={t('settings:catalog.placeholders.label_en')}
                                     value={row.label_en}
-                                    disabled={isSaving}
+                                    disabled={isSavingCurrentSelection}
                                     error={getFieldError(row.key, 'label_en')}
                                     styles={{ input: { fontSize: '16px', minHeight: '48px' } }}
                                     onChange={(event) =>
@@ -899,14 +1012,14 @@ export function CatalogPage() {
                             );
                           case 'sort':
                             return (
-                              <Table.Td key={col} data-catalog-col={col} style={{ width: 110 }}>
+                              <Table.Td key={col} data-catalog-col={col} style={{ width: 76 }}>
                                 <div data-catalog-field="sort">
                                   <TextInput
                                     aria-label={t('settings:catalog.columns.sort')}
                                     placeholder={t('settings:catalog.placeholders.sort')}
                                     inputMode="numeric"
                                     value={row.sort}
-                                    disabled={isSaving}
+                                    disabled={isSavingCurrentSelection}
                                     error={getFieldError(row.key, 'sort')}
                                     styles={{ input: { fontSize: '16px', minHeight: '48px' } }}
                                     onChange={(event) =>
@@ -922,7 +1035,7 @@ export function CatalogPage() {
                             );
                           case 'active':
                             return (
-                              <Table.Td key={col} data-catalog-col={col} style={{ minWidth: 130 }}>
+                              <Table.Td key={col} data-catalog-col={col} style={{ minWidth: 112 }}>
                                 {renderActiveCell(row)}
                               </Table.Td>
                             );
@@ -936,8 +1049,8 @@ export function CatalogPage() {
                               variant="subtle"
                               color="red"
                               className="vpm-touch-control"
-                              size={48}
-                              disabled={isSaving}
+                              size={40}
+                              disabled={isSavingCurrentSelection}
                               aria-label={t('settings:catalog.removeNewRow')}
                               data-catalog-remove-row={row.key}
                               onClick={() => handleRemoveNewRow(row.key)}
@@ -985,7 +1098,7 @@ export function CatalogPage() {
                         label={t('settings:catalog.columns.label_vi')}
                         placeholder={t('settings:catalog.placeholders.label_vi')}
                         value={row.label_vi}
-                        disabled={isSaving}
+                        disabled={isSavingCurrentSelection}
                         error={getFieldError(row.key, 'label_vi')}
                         classNames={{ input: 'vpm-touch-input' }}
                         styles={{ input: { fontSize: '16px', minHeight: '48px' } }}
@@ -1006,7 +1119,7 @@ export function CatalogPage() {
                         label={t('settings:catalog.columns.label_en')}
                         placeholder={t('settings:catalog.placeholders.label_en')}
                         value={row.label_en}
-                        disabled={isSaving}
+                        disabled={isSavingCurrentSelection}
                         error={getFieldError(row.key, 'label_en')}
                         classNames={{ input: 'vpm-touch-input' }}
                         styles={{ input: { fontSize: '16px', minHeight: '48px' } }}
@@ -1028,7 +1141,7 @@ export function CatalogPage() {
                         placeholder={t('settings:catalog.placeholders.sort')}
                         inputMode="numeric"
                         value={row.sort}
-                        disabled={isSaving}
+                        disabled={isSavingCurrentSelection}
                         error={getFieldError(row.key, 'sort')}
                         classNames={{ input: 'vpm-touch-input' }}
                         styles={{ input: { fontSize: '16px', minHeight: '48px' } }}
@@ -1051,7 +1164,7 @@ export function CatalogPage() {
                       leftSection={<IconTrash size={16} aria-hidden="true" />}
                       className="vpm-touch-control"
                       data-catalog-remove-row={row.key}
-                      disabled={isSaving}
+                      disabled={isSavingCurrentSelection}
                       onClick={() => handleRemoveNewRow(row.key)}
                     >
                       {t('settings:catalog.removeNewRow')}

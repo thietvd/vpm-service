@@ -5,6 +5,7 @@
   "saved": "Đã lưu cấu hình hệ thống.",
   "reloadFailed": "Đã lưu thay đổi nhưng chưa tải lại được dữ liệu mới nhất.",
   "defaultValue": "Mặc định: {{value}} {{unit}}",
+  "timezoneDefault": "Mặc định: {{value}}",
   "timezoneReadOnly": "Múi giờ cố định, chỉ đọc.",
   "groups": {
     "system": "Hệ thống",
@@ -64,6 +65,7 @@
     "parentPlaceholder": "Chọn dòng máy",
     "parentActiveOption": "{{label}} ({{code}})",
     "parentInactiveOption": "{{label}} ({{code}}) — đã ngừng dùng",
+    "parentInactiveNotice": "{{label}} ({{code}}) — đã ngừng dùng",
     "clearParent": "Gỡ dòng máy",
     "activeLabel": "Đang dùng",
     "inactiveLabel": "Ngừng dùng",

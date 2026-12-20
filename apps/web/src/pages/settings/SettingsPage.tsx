@@ -10,13 +10,15 @@ import {
   Title,
 } from '@mantine/core';
 import { IconCheck } from '@tabler/icons-react';
+import { useQueryClient } from '@tanstack/react-query';
 import type { SystemSettingsResponse } from '@vpm/shared';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ErrorState } from '../../components/ErrorState';
 import { LoadingState } from '../../components/LoadingState';
 import { translateApiError } from '../../i18n/api-error';
-import { useGetSettings, useUpdateSettings } from '../../queries/settings';
+import { settingsKeys, useGetSettings, useUpdateSettings } from '../../queries/settings';
+import { useSession } from '../../session/useSession';
 import {
   buildSettingsPatch,
   createSettingsDraft,
@@ -38,6 +40,9 @@ const AUTH_NUMERIC_KEYS: readonly NumericSettingKey[] = SETTING_NUMERIC_KEYS.fil
 
 export function SettingsPage() {
   const { t } = useTranslation(['settings', 'errors', 'common']);
+  const queryClient = useQueryClient();
+  const { me, getScopeGeneration } = useSession();
+  const userId = me?.id ?? null;
   const settingsQuery = useGetSettings();
   const updateMutation = useUpdateSettings();
 
@@ -97,19 +102,27 @@ export function SettingsPage() {
 
   function handleSubmit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
+    const expectedScope = getScopeGeneration();
     if (!loaded || !draft || submittingRef.current || updateMutation.isPending) {
       return;
     }
 
-    const result = buildSettingsPatch(loaded, draft);
-    if (!result.ok) {
-      setFieldErrors(result.errors);
+    const liveState = queryClient.getQueryState<SystemSettingsResponse, Error>(
+      settingsKeys.getSettings(userId),
+    );
+    if (!liveState || liveState.status !== 'success' || liveState.data === undefined) {
+      return;
+    }
+
+    const patchResult = buildSettingsPatch(loaded, draft);
+    if (!patchResult.ok) {
+      setFieldErrors(patchResult.errors);
       setSaveSucceeded(false);
       setSaveError(null);
       return;
     }
 
-    if (Object.keys(result.patch).length === 0) {
+    if (Object.keys(patchResult.patch).length === 0) {
       return;
     }
 
@@ -118,26 +131,29 @@ export function SettingsPage() {
     setSaveError(null);
     setSaveSucceeded(false);
 
-    updateMutation.mutate(result.patch, {
-      onSuccess: (writeResult) => {
-        if (!mountedRef.current || writeResult.status !== 'succeeded') {
-          return;
-        }
-        setLoaded(writeResult.data);
-        setDraft(createSettingsDraft(writeResult.data));
-        setFieldErrors({});
-        setSaveSucceeded(true);
+    updateMutation.mutate(
+      { patch: patchResult.patch, expectedScope },
+      {
+        onSuccess: (writeResult) => {
+          if (!mountedRef.current || writeResult.status !== 'succeeded') {
+            return;
+          }
+          setLoaded(writeResult.data);
+          setDraft(createSettingsDraft(writeResult.data));
+          setFieldErrors({});
+          setSaveSucceeded(true);
+        },
+        onError: (error) => {
+          if (!mountedRef.current) {
+            return;
+          }
+          setSaveError(error);
+        },
+        onSettled: () => {
+          submittingRef.current = false;
+        },
       },
-      onError: (error) => {
-        if (!mountedRef.current) {
-          return;
-        }
-        setSaveError(error);
-      },
-      onSettled: () => {
-        submittingRef.current = false;
-      },
-    });
+    );
   }
 
   if (!loaded && settingsQuery.isError) {
@@ -201,7 +217,7 @@ export function SettingsPage() {
 
   return (
     <form onSubmit={handleSubmit} noValidate>
-      <Stack gap="md">
+      <Stack gap="md" pb="xl">
         <Group justify="space-between" align="center" wrap="wrap" gap="sm">
           <Title order={2}>{t('settings:title')}</Title>
           <Button
@@ -256,13 +272,16 @@ export function SettingsPage() {
               <div data-setting-key="timezone">
                 <TextInput
                   label={t('settings:fields.timezone.label')}
-                  description={t('settings:timezoneReadOnly')}
+                  description={t('settings:timezoneDefault', { value: loaded.timezone.default })}
                   value={loaded.timezone.value}
                   readOnly
                   styles={{
                     input: { fontSize: '16px', minHeight: '48px' },
                   }}
                 />
+                <Text size="xs" c="dimmed" mt={4} data-testid="timezone-readonly-note">
+                  {t('settings:timezoneReadOnly')}
+                </Text>
               </div>
               {SYSTEM_NUMERIC_KEYS.map(renderNumericField)}
             </SimpleGrid>

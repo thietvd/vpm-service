@@ -24,14 +24,21 @@ export const CATALOG_INVALIDATION_KEYS = [
 
 export type SettingsWriteResult<T> = { status: 'succeeded'; data: T } | { status: 'stale' };
 
+export interface UpdateSettingsVariables {
+  patch: SystemSettingsPatch;
+  expectedScope: number;
+}
+
 export interface UpsertCatalogVariables {
   group: CatalogGroup;
   input: UpsertCatalogInput;
+  expectedScope: number;
 }
 
 export function useGetSettings(enabled = true): UseQueryResult<SystemSettingsResponse, Error> {
   const { me, status, isLoggingOut, isRevalidating, can, getScopeGeneration } = useSession();
   const userId = me?.id ?? null;
+  const capturedScope = getScopeGeneration();
   const sessionReady =
     status === 'authenticated' &&
     me !== null &&
@@ -43,9 +50,11 @@ export function useGetSettings(enabled = true): UseQueryResult<SystemSettingsRes
   return useQuery<SystemSettingsResponse, Error>({
     queryKey: settingsKeys.getSettings(userId),
     queryFn: async ({ signal }) => {
-      const expectedScope = getScopeGeneration();
+      if (signal.aborted || getScopeGeneration() !== capturedScope) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
       const result = await getSettings(http, signal);
-      if (signal.aborted || getScopeGeneration() !== expectedScope) {
+      if (signal.aborted || getScopeGeneration() !== capturedScope) {
         throw new DOMException('Aborted', 'AbortError');
       }
       return result;
@@ -58,9 +67,8 @@ export function useUpdateSettings() {
   const { me, status, isLoggingOut, isRevalidating, can, getScopeGeneration } = useSession();
   const queryClient = useQueryClient();
 
-  return useMutation<SettingsWriteResult<SystemSettingsResponse>, Error, SystemSettingsPatch>({
-    mutationFn: async (patch) => {
-      const expectedScope = getScopeGeneration();
+  return useMutation<SettingsWriteResult<SystemSettingsResponse>, Error, UpdateSettingsVariables>({
+    mutationFn: async ({ patch, expectedScope }) => {
       const sessionReady =
         status === 'authenticated' &&
         me !== null &&
@@ -106,8 +114,7 @@ export function useUpsertCatalog() {
   const queryClient = useQueryClient();
 
   return useMutation<SettingsWriteResult<CatalogItemDto[]>, Error, UpsertCatalogVariables>({
-    mutationFn: async ({ group, input }) => {
-      const expectedScope = getScopeGeneration();
+    mutationFn: async ({ group, input, expectedScope }) => {
       const sessionReady =
         status === 'authenticated' &&
         me !== null &&

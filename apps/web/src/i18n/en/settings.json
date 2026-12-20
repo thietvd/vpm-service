@@ -5,6 +5,7 @@
   "saved": "System settings saved.",
   "reloadFailed": "Changes were saved, but the latest data could not be reloaded.",
   "defaultValue": "Default: {{value}} {{unit}}",
+  "timezoneDefault": "Default: {{value}}",
   "timezoneReadOnly": "Timezone is fixed and read-only.",
   "groups": {
     "system": "System",
@@ -64,6 +65,7 @@
     "parentPlaceholder": "Select equipment line",
     "parentActiveOption": "{{label}} ({{code}})",
     "parentInactiveOption": "{{label}} ({{code}}) — inactive",
+    "parentInactiveNotice": "{{label}} ({{code}}) — inactive",
     "clearParent": "Clear equipment line",
     "activeLabel": "Active",
     "inactiveLabel": "Inactive",
