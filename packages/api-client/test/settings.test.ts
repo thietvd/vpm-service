@@ -415,14 +415,30 @@ describe('catalog endpoints (@vpm/api-client — AD-03)', () => {
     await upsertCatalog(http, 'OS', fiveHundred);
 
     const body500 = JSON.parse(calls[0]!.init!.body as string) as {
-      items: Array<{ code: string }>;
+      items: Array<Record<string, unknown>>;
     };
     expectSafe(
-      body500.items.length === 500 &&
-        body500.items[0]?.code === 'C_1' &&
-        body500.items[499]?.code === 'C_500',
+      Array.isArray(body500.items) && body500.items.length === 500,
       'PUT /catalog must forward all 500 items without truncation',
     );
+    for (let i = 0; i < 500; i += 1) {
+      const actual = body500.items[i]!;
+      const expected = fiveHundred.items[i]!;
+      expectExactKeys(
+        Object.keys(actual),
+        ['code', 'parent_code', 'label_vi', 'label_en', 'sort', 'active'],
+        'Each of the 500 catalog items must carry exact six keys',
+      );
+      expectSafe(
+        actual['code'] === expected.code &&
+          actual['parent_code'] === expected.parent_code &&
+          actual['label_vi'] === expected.label_vi &&
+          actual['label_en'] === expected.label_en &&
+          actual['sort'] === expected.sort &&
+          actual['active'] === expected.active,
+        'Every item among all 500 catalog items must match input in exact order',
+      );
+    }
 
     const invalid501: UpsertCatalogInput = {
       items: Array.from({ length: 501 }, (_, i) => ({

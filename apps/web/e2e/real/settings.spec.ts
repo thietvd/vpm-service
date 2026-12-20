@@ -65,7 +65,7 @@ async function waitInputValueEquals(
     .toBe(true);
 }
 
-async function readDescriptionText(page: PwPage, key: NumericSettingKey): Promise<string | null> {
+async function readDescriptionText(page: PwPage, key: SettingKey): Promise<string | null> {
   return page.locator(`[data-setting-key="${key}"] input`).evaluate((el) => {
     const describedBy = el.getAttribute('aria-describedby');
     if (!describedBy) {
@@ -195,6 +195,12 @@ test.describe('Real API E2E — AD-04 System Settings', () => {
         loaded.timezone.default === SYSTEM_SETTINGS.timezone.default,
       'Timezone value and default must match SYSTEM_SETTINGS',
     );
+    const actualTzDesc = await readDescriptionText(page, 'timezone');
+    expectSafe(
+      actualTzDesc === `Mặc định: ${SYSTEM_SETTINGS.timezone.default}`,
+      'Timezone description must display default matching SYSTEM_SETTINGS.timezone.default',
+    );
+    await expect(page.getByTestId('timezone-readonly-note')).toBeVisible();
 
     expectSafe(putCountOnOpen === 0, 'Opening AD-04 must send zero PUT /settings requests');
     await page.close();
@@ -374,6 +380,58 @@ test.describe('Real API E2E — AD-04 System Settings', () => {
   });
 });
 
+function assertCatalogItemsEqual(
+  actual: readonly CatalogItemDto[],
+  expected: readonly CatalogItemDto[],
+  fixedMessage: string,
+): void {
+  expectExactIdSet(
+    actual.map((row) => row.id),
+    expected.map((row) => row.id),
+    fixedMessage,
+    { ordered: true },
+  );
+  for (let i = 0; i < expected.length; i += 1) {
+    const a = actual[i]!;
+    const e = expected[i]!;
+    expectSafe(
+      a.id === e.id &&
+        a.group === e.group &&
+        a.code === e.code &&
+        a.parent_code === e.parent_code &&
+        a.label_vi === e.label_vi &&
+        a.label_en === e.label_en &&
+        a.sort === e.sort &&
+        a.active === e.active,
+      fixedMessage,
+    );
+  }
+}
+
+async function expectAllInputsFontSizeAtLeast(page: PwPage, minPx: number): Promise<void> {
+  const smallest = await page.locator('main').evaluate((root) => {
+    let minSize = Number.POSITIVE_INFINITY;
+    let found = 0;
+    for (const el of root.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"])')) {
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) {
+        continue;
+      }
+      found += 1;
+      const fs = Number.parseFloat(window.getComputedStyle(el).fontSize);
+      if (fs < minSize) {
+        minSize = fs;
+      }
+    }
+    return { found, minSize };
+  });
+  expectSafe(smallest.found > 0, 'Must find visible text inputs on mobile viewport');
+  expectSafe(
+    smallest.minSize >= minPx,
+    'Every visible input on mobile must have computed font-size >= 16px',
+  );
+}
+
 async function selectMantineOption(
   page: PwPage,
   inputLocator: ReturnType<PwPage['locator']>,
@@ -507,31 +565,47 @@ test.describe('Real API E2E — AD-03 Catalogs & Shared Criteria (09-1..09-9, 09
     const afterDeniedOs = (await (
       await apiCall(adminSession, 'GET', '/catalog/OS?include_inactive=true')
     ).json()) as CatalogItemDto[];
-    expectExactIdSet(
-      afterDeniedOs.map((i) => i.id),
-      initialOs.map((i) => i.id),
-      'OS catalog IDs after forbidden PUT',
+    assertCatalogItemsEqual(
+      afterDeniedOs,
+      initialOs,
+      'OS catalog IDs and values must remain unchanged after forbidden PUT',
     );
 
-    // 3. Both permissions
+    // 3. Both permissions: verify BOTH /danh-muc and /cau-hinh open
     const bothSession = await loginWithPermissions({
       permissions: ['catalog.manage', 'settings.manage'],
     });
     const bothPage = await bothSession.context.newPage();
     await bothPage.setViewportSize({ width: 1440, height: 900 });
     await bothPage.goto('/danh-muc');
+    await expect(bothPage.getByRole('heading', { name: 'Danh mục hệ thống' })).toBeVisible();
     await expect(bothPage.locator('nav a[href="/danh-muc"]')).toBeVisible();
     await expect(bothPage.locator('nav a[href="/cau-hinh"]')).toBeVisible();
+    await bothPage.goto('/cau-hinh');
+    await expect(bothPage.getByRole('heading', { name: 'Cấu hình hệ thống' })).toBeVisible();
     await bothPage.close();
 
-    // 4. Neither permission
+    // 4. Neither permission: deny BOTH /danh-muc and /cau-hinh with 0 GET /settings
     const neitherSession = await loginWithPermissions({ permissions: ['audit.view'] });
     const neitherPage = await neitherSession.context.newPage();
+    let neitherSettingsGetCount = 0;
+    neitherPage.on('request', (req) => {
+      const url = new URL(req.url());
+      if (url.pathname.endsWith('/api/v1/settings') && req.method() === 'GET') {
+        neitherSettingsGetCount += 1;
+      }
+    });
     await neitherPage.setViewportSize({ width: 1440, height: 900 });
     await neitherPage.goto('/danh-muc');
     await expect(neitherPage.getByRole('heading', { name: 'Không có quyền' })).toBeVisible();
     await expect(neitherPage.locator('nav a[href="/danh-muc"]')).toHaveCount(0);
     await expect(neitherPage.locator('nav a[href="/cau-hinh"]')).toHaveCount(0);
+    await neitherPage.goto('/cau-hinh');
+    await expect(neitherPage.getByRole('heading', { name: 'Không có quyền' })).toBeVisible();
+    expectSafe(
+      neitherSettingsGetCount === 0,
+      'User lacking both permissions must send 0 GET /settings requests',
+    );
     await neitherPage.close();
   });
 
@@ -650,7 +724,7 @@ test.describe('Real API E2E — AD-03 Catalogs & Shared Criteria (09-1..09-9, 09
     await selectCatalogGroupE2E(page, 'Loại máy (Model)');
     await expect(page.locator('[data-catalog-code="E2E_KEEP_MODEL"]')).toBeVisible();
 
-    // 09-3: Add new model with active parent line, custom vi/en labels, sort = 0
+    // 09-3: Add new model with active parent line and non-zero sort=7, save, then edit vi/en labels and sort from 7 -> 0
     await page.getByTestId('catalog-add-row').click();
     const newRow = page.locator('[data-catalog-row="new:1"]');
     await expect(newRow).toBeVisible();
@@ -661,14 +735,22 @@ test.describe('Real API E2E — AD-03 Catalogs & Shared Criteria (09-1..09-9, 09
       newRow.locator('[data-catalog-field="parent_code"] input[role="combobox"]'),
       'Dòng E2E A (E2E_LINE_A)',
     );
-    await newRow.locator('[data-catalog-field="label_vi"] input').fill('Model Mới 0');
-    await newRow.locator('[data-catalog-field="label_en"] input').fill('New Model 0');
-    await newRow.locator('[data-catalog-field="sort"] input').fill('0');
+    await newRow.locator('[data-catalog-field="label_vi"] input').fill('Model Mới Nháp');
+    await newRow.locator('[data-catalog-field="label_en"] input').fill('Draft New Model');
+    await newRow.locator('[data-catalog-field="sort"] input').fill('7');
 
     await page.getByTestId('catalog-save-button').click();
     await expect(page.getByRole('status')).toBeVisible();
 
-    // Reload and verify 09-3 via GET + UI
+    const createdRow = page.locator('[data-catalog-code="E2E_NEW_M0"]');
+    await expect(createdRow).toBeVisible();
+    await createdRow.locator('[data-catalog-field="label_vi"] input').fill('Model Mới 0');
+    await createdRow.locator('[data-catalog-field="label_en"] input').fill('New Model 0');
+    await createdRow.locator('[data-catalog-field="sort"] input').fill('0');
+    await page.getByTestId('catalog-save-button').click();
+    await expect(page.getByRole('status')).toBeVisible();
+
+    // Reload and verify 09-3 via GET + UI (parent, both labels, sort 0, ordered IDs)
     await page.reload();
     await selectCatalogGroupE2E(page, 'Loại máy (Model)');
     await expect(page.locator('[data-catalog-code="E2E_NEW_M0"]')).toBeVisible();
@@ -703,6 +785,27 @@ test.describe('Real API E2E — AD-03 Catalogs & Shared Criteria (09-1..09-9, 09
     expectExactIdSet(uiIdsAfterAdd, expectedAfterAddOrder, 'Rendered UI IDs after reload', {
       ordered: true,
     });
+
+    const reloadedAddedRow = page.locator(`[data-catalog-row="id:${addedItem!.id}"]`);
+    const uiParentAfterAdd = await reloadedAddedRow
+      .locator('[data-catalog-field="parent_code"] input[role="combobox"]')
+      .inputValue();
+    const uiLabelViAfterAdd = await reloadedAddedRow
+      .locator('[data-catalog-field="label_vi"] input')
+      .inputValue();
+    const uiLabelEnAfterAdd = await reloadedAddedRow
+      .locator('[data-catalog-field="label_en"] input')
+      .inputValue();
+    const uiSortAfterAdd = await reloadedAddedRow
+      .locator('[data-catalog-field="sort"] input')
+      .inputValue();
+    expectSafe(
+      uiParentAfterAdd === 'Dòng E2E A (E2E_LINE_A)' &&
+        uiLabelViAfterAdd === 'Model Mới 0' &&
+        uiLabelEnAfterAdd === 'New Model 0' &&
+        uiSortAfterAdd === '0',
+      'Reloaded UI must display updated parent, vi/en labels, and sort 0',
+    );
 
     // 09-4: Clear parent to null and deactivate E2E_NEW_M0 while E2E_KEEP_MODEL stays active
     const targetRow = page.locator(`[data-catalog-row="id:${addedItem!.id}"]`);
@@ -753,10 +856,52 @@ test.describe('Real API E2E — AD-03 Catalogs & Shared Criteria (09-1..09-9, 09
     await selectCatalogGroupE2E(page, 'Loại máy (Model)');
     const reloadedRow = page.locator(`[data-catalog-row="id:${addedItem!.id}"]`);
     await expect(reloadedRow).toBeVisible();
+    const uiIdsAfterDeactivate = await page
+      .locator('[data-catalog-row]')
+      .evaluateAll((nodes) => nodes.map((el) => Number(el.getAttribute('data-catalog-id'))));
+    expectExactIdSet(
+      uiIdsAfterDeactivate,
+      expectedAfterAddOrder,
+      'Reloaded UI after deactivation must still display all model IDs in order',
+      { ordered: true },
+    );
+    const clearedParentUiVal = await reloadedRow
+      .locator('[data-catalog-field="parent_code"] input[role="combobox"]')
+      .inputValue();
+    expectSafe(clearedParentUiVal === '', 'Reloaded deactivated model must show cleared parent');
+    await expect(
+      reloadedRow.locator(`[data-catalog-clear-parent="id:${addedItem!.id}"]`),
+    ).toHaveCount(0);
     const checkedAfterReload = await reloadedRow
       .locator('[data-catalog-field="active"] input[type="checkbox"]')
       .isChecked();
     expectSafe(!checkedAfterReload, 'Deactivated model checkbox must stay unchecked after reload');
+
+    // Verify sibling row values on reloaded UI remain completely intact
+    const reloadedKeepRow = page.locator(`[data-catalog-row="id:${keepBefore.id}"]`);
+    const keepUiParent = await reloadedKeepRow
+      .locator('[data-catalog-field="parent_code"] input[role="combobox"]')
+      .inputValue();
+    const keepUiLabelVi = await reloadedKeepRow
+      .locator('[data-catalog-field="label_vi"] input')
+      .inputValue();
+    const keepUiLabelEn = await reloadedKeepRow
+      .locator('[data-catalog-field="label_en"] input')
+      .inputValue();
+    const keepUiSort = await reloadedKeepRow
+      .locator('[data-catalog-field="sort"] input')
+      .inputValue();
+    const keepUiActive = await reloadedKeepRow
+      .locator('[data-catalog-field="active"] input[type="checkbox"]')
+      .isChecked();
+    expectSafe(
+      keepUiParent === 'Dòng E2E A (E2E_LINE_A)' &&
+        keepUiLabelVi === keepBefore.label_vi &&
+        keepUiLabelEn === keepBefore.label_en &&
+        keepUiSort === String(keepBefore.sort) &&
+        keepUiActive === keepBefore.active,
+      'Reloaded sibling model UI fields must remain completely intact',
+    );
     await page.close();
   });
 
@@ -776,12 +921,32 @@ test.describe('Real API E2E — AD-03 Catalogs & Shared Criteria (09-1..09-9, 09
     await expect(page.locator(`[data-catalog-row="id:${beforeGender[0]!.id}"]`)).toBeVisible();
     await expect(page.getByTestId('catalog-add-row')).toHaveCount(0);
 
-    // Edit existing GENDER label and save
+    // Edit existing GENDER label and save -> verify persistence via GET and reload
     const firstGenderRow = page.locator(`[data-catalog-row="id:${beforeGender[0]!.id}"]`);
     const nextGenderLabel = `${beforeGender[0]!.label_vi} Sửa`;
     await firstGenderRow.locator('[data-catalog-field="label_vi"] input').fill(nextGenderLabel);
     await page.getByTestId('catalog-save-button').click();
     await expect(page.getByRole('status')).toBeVisible();
+
+    const afterEditGender = (await (
+      await apiCall(adminSession, 'GET', '/catalog/GENDER?include_inactive=true')
+    ).json()) as CatalogItemDto[];
+    const editedGenderRow = afterEditGender.find((row) => row.id === beforeGender[0]!.id);
+    expectSafe(
+      editedGenderRow !== undefined && editedGenderRow.label_vi === nextGenderLabel,
+      'Edited GENDER label must persist in GET /catalog/GENDER',
+    );
+    await page.reload();
+    await selectCatalogGroupE2E(page, 'Giới tính');
+    const reloadedGenderLabel = await page
+      .locator(
+        `[data-catalog-row="id:${beforeGender[0]!.id}"] [data-catalog-field="label_vi"] input`,
+      )
+      .inputValue();
+    expectSafe(
+      reloadedGenderLabel === nextGenderLabel,
+      'Edited GENDER label must persist on screen after reload',
+    );
 
     // Direct API attempt to add code in closed group GENDER -> 422 CATALOG_NOT_EXTENSIBLE [Hồi quy]
     const forceAddRes = await apiCall(adminSession, 'PUT', '/catalog/GENDER', {
@@ -960,6 +1125,14 @@ test.describe('Real API E2E — AD-03 Catalogs & Shared Criteria (09-1..09-9, 09
       ((await caseConflictRes.json()) as { code?: string }).code === 'CONFLICT',
       'Case-insensitive duplicate 409 must carry CONFLICT',
     );
+    const osAfterCaseConflict = (await (
+      await apiCall(adminSession, 'GET', '/catalog/OS?include_inactive=true')
+    ).json()) as CatalogItemDto[];
+    assertCatalogItemsEqual(
+      osAfterCaseConflict,
+      osBeforeConflict,
+      'OS IDs and values must remain unchanged immediately after case-variant 409 conflict',
+    );
 
     const batchDupRes = await apiCall(adminSession, 'PUT', '/catalog/OS', {
       data: {
@@ -992,10 +1165,10 @@ test.describe('Real API E2E — AD-03 Catalogs & Shared Criteria (09-1..09-9, 09
     const osAfterConflict = (await (
       await apiCall(adminSession, 'GET', '/catalog/OS?include_inactive=true')
     ).json()) as CatalogItemDto[];
-    expectExactIdSet(
-      osAfterConflict.map((i) => i.id),
-      osBeforeConflict.map((i) => i.id),
-      'OS IDs must remain unchanged after 409 conflicts',
+    assertCatalogItemsEqual(
+      osAfterConflict,
+      osBeforeConflict,
+      'OS IDs and values must remain unchanged immediately after in-batch 409 conflict',
     );
 
     // 09-8: 501 items, code length 41, label length 201, sort -1 -> 400 VALIDATION_FAILED, no writes
@@ -1055,19 +1228,18 @@ test.describe('Real API E2E — AD-03 Catalogs & Shared Criteria (09-1..09-9, 09
         ((await res.json()) as { code?: string }).code === 'VALIDATION_FAILED',
         'Boundary violation 400 must carry VALIDATION_FAILED',
       );
+      const osAfterEachBound = (await (
+        await apiCall(adminSession, 'GET', '/catalog/OS?include_inactive=true')
+      ).json()) as CatalogItemDto[];
+      assertCatalogItemsEqual(
+        osAfterEachBound,
+        osBeforeConflict,
+        'OS IDs and values must remain unchanged immediately after each 400 boundary rejection',
+      );
     }
-
-    const osAfterBounds = (await (
-      await apiCall(adminSession, 'GET', '/catalog/OS?include_inactive=true')
-    ).json()) as CatalogItemDto[];
-    expectExactIdSet(
-      osAfterBounds.map((i) => i.id),
-      osBeforeConflict.map((i) => i.id),
-      'OS IDs must remain unchanged after 400 boundary rejections',
-    );
   });
 
-  test('09-9: saving AD-03 columns persists across reload with empty filters_json', async ({
+  test('09-9 [Sol 8]: saving AD-03 columns on non-default group with draft edits keeps exact empty filters_json and restores column set across reload', async ({
     adminSession,
   }) => {
     const page = await adminSession.context.newPage();
@@ -1085,6 +1257,15 @@ test.describe('Real API E2E — AD-03 Catalogs & Shared Criteria (09-1..09-9, 09
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/danh-muc');
     await expect(page.locator('[data-catalog-row]').first()).toBeVisible();
+
+    // Switch to non-default group OS and edit an existing row draft before saving columns
+    await selectCatalogGroupE2E(page, 'Hệ điều hành');
+    await expect(page.locator('[data-catalog-row]').first()).toBeVisible();
+    await page
+      .locator('[data-catalog-row]')
+      .first()
+      .locator('[data-catalog-field="label_vi"] input')
+      .fill('OS Nháp Chưa Lưu');
     await expect(page.locator('th[data-catalog-col="sort"]')).toBeVisible();
 
     await page.getByRole('button', { name: 'Cột hiển thị' }).click();
@@ -1098,25 +1279,51 @@ test.describe('Real API E2E — AD-03 Catalogs & Shared Criteria (09-1..09-9, 09
       prefPutBodies.length === 1,
       'Saving AD-03 columns must send one PUT /me/preferences',
     );
+    const body = prefPutBodies[0]!;
     expectSafe(
-      prefPutBodies[0]!['screen_code'] === 'AD-03',
+      body['screen_code'] === 'AD-03',
       'AD-03 preference PUT must target screen_code AD-03',
     );
-    expectExactIdSet(
-      Object.keys((prefPutBodies[0]!['filters_json'] as Record<string, unknown>) ?? {}),
-      [],
-      'AD-03 preference PUT must keep filters_json empty without group or code',
+    const hasFiltersProp = Object.prototype.hasOwnProperty.call(body, 'filters_json');
+    const rawFilters = body['filters_json'];
+    expectSafe(
+      hasFiltersProp &&
+        typeof rawFilters === 'object' &&
+        rawFilters !== null &&
+        !Array.isArray(rawFilters) &&
+        Object.keys(rawFilters).length === 0,
+      'AD-03 preference PUT must explicitly carry empty plain object filters_json: {}',
     );
 
     await expect(page.locator('th[data-catalog-col="sort"]')).toHaveCount(0);
 
     await page.reload();
     await expect(page.locator('[data-catalog-row]').first()).toBeVisible();
-    await expect(page.locator('th[data-catalog-col="sort"]')).toHaveCount(0);
+    const restoredCols = await page
+      .locator('th[data-catalog-col]')
+      .evaluateAll((nodes) => nodes.map((el) => el.getAttribute('data-catalog-col') ?? ''));
+    expectExactIdSet(
+      restoredCols,
+      ['code', 'label_vi', 'label_en', 'active'],
+      'Reloaded AD-03 default group must restore exact saved column set without sort',
+      { ordered: true },
+    );
+
+    await selectCatalogGroupE2E(page, 'Loại máy (Model)');
+    await expect(page.locator('[data-catalog-row]').first()).toBeVisible();
+    const restoredModelCols = await page
+      .locator('th[data-catalog-col]')
+      .evaluateAll((nodes) => nodes.map((el) => el.getAttribute('data-catalog-col') ?? ''));
+    expectExactIdSet(
+      restoredModelCols,
+      ['code', 'parent_code', 'label_vi', 'label_en', 'active'],
+      'Reloaded AD-03 EQUIPMENT_TYPE must restore exact saved column set including parent_code without sort',
+      { ordered: true },
+    );
     await page.close();
   });
 
-  test('09-15 [Bố cục]: AD-03 model edit (with clear-parent button) and AD-04 last-field error pass overflow, viewport, and mobile touch targets across all 4 viewports', async ({
+  test('09-15 [Bố cục]: AD-03 model edit, open column dialog, untruncated inactive parent notice, and AD-04 last-field error pass all 4 viewports and mobile checks', async ({
     adminSession,
     apiCall,
   }) => {
@@ -1131,6 +1338,14 @@ test.describe('Real API E2E — AD-03 Catalogs & Shared Criteria (09-1..09-9, 09
                 label_vi: 'Dòng Bố Cục',
                 label_en: 'Layout Line',
                 sort: 1,
+                active: true,
+              },
+              {
+                code: 'E2E_LAY_OLD_LINE',
+                parent_code: null,
+                label_vi: 'Dòng Ngừng Bố Cục',
+                label_en: 'Inactive Layout Line',
+                sort: 2,
                 active: true,
               },
             ],
@@ -1152,6 +1367,33 @@ test.describe('Real API E2E — AD-03 Catalogs & Shared Criteria (09-1..09-9, 09
                 sort: 1,
                 active: true,
               },
+              {
+                code: 'E2E_LAY_OLD_MODEL',
+                parent_code: 'E2E_LAY_OLD_LINE',
+                label_vi: 'Model Dòng Ngừng',
+                label_en: 'Inactive Parent Model',
+                sort: 2,
+                active: false,
+              },
+            ],
+          },
+        })
+      ).status(),
+    ).toBe(200);
+
+    expect(
+      (
+        await apiCall(adminSession, 'PUT', '/catalog/EQUIPMENT_LINE', {
+          data: {
+            items: [
+              {
+                code: 'E2E_LAY_OLD_LINE',
+                parent_code: null,
+                label_vi: 'Dòng Ngừng Bố Cục',
+                label_en: 'Inactive Layout Line',
+                sort: 2,
+                active: false,
+              },
             ],
           },
         })
@@ -1170,11 +1412,67 @@ test.describe('Real API E2E — AD-03 Catalogs & Shared Criteria (09-1..09-9, 09
     for (const vp of viewports) {
       await page.setViewportSize({ width: vp.width, height: vp.height });
 
-      // AD-03: EQUIPMENT_TYPE editing model with clear-parent button and error on last row's sort input
+      // AD-03: EQUIPMENT_TYPE with active model, inactive-parent model, open Column Preferences dialog, and last-row error
       await page.goto('/danh-muc');
       await selectCatalogGroupE2E(page, 'Loại máy (Model)');
       const lastRow = page.locator('[data-catalog-row]').last();
       await expect(lastRow).toBeVisible();
+
+      // Terra 1: full untruncated inactive parent notice readable at every viewport
+      const inactiveNotice = page.locator(
+        '[data-catalog-code="E2E_LAY_OLD_MODEL"] [data-catalog-inactive-parent]',
+      );
+      await inactiveNotice.scrollIntoViewIfNeeded();
+      await expect(inactiveNotice).toBeVisible();
+      const noticeMetrics = await inactiveNotice.evaluate((el) => ({
+        text: (el.textContent ?? '').trim(),
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+      }));
+      expectSafe(
+        noticeMetrics.text === 'Dòng Ngừng Bố Cục (E2E_LAY_OLD_LINE) — đã ngừng dùng' &&
+          noticeMetrics.scrollWidth <= noticeMetrics.clientWidth + 1,
+        'Inactive parent notice must display full label, code, and inactive note without clipping',
+      );
+
+      // Terra 2 + Sol 9: open Column Preferences modal at EVERY viewport and check overflow, viewport, and mobile touch targets
+      await page.getByRole('button', { name: 'Cột hiển thị' }).scrollIntoViewIfNeeded();
+      await page.getByRole('button', { name: 'Cột hiển thị' }).click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog).toBeVisible();
+      await expect
+        .poll(async () =>
+          dialog.evaluate((el) =>
+            el.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+          ),
+        )
+        .toBe(true);
+      await expectNoOverflowInPageAndDialogs(page);
+      await expectInViewport(page, dialog.getByRole('button', { name: 'Lưu tùy chọn' }));
+      await expectInViewport(page, dialog.getByRole('button', { name: 'Đặt lại mặc định' }));
+      if (vp.mobile) {
+        await expectAllTouchTargets(dialog);
+      }
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+
+      // Desktop vs mobile layout checks (Sol 9)
+      if (!vp.mobile) {
+        const tableContainer = page.getByTestId('catalog-table-desktop');
+        await expect(tableContainer).toBeVisible();
+        const tableOverflow = await tableContainer.evaluate((el) => ({
+          scrollWidth: el.scrollWidth,
+          clientWidth: el.clientWidth,
+        }));
+        expectSafe(
+          tableOverflow.scrollWidth <= tableOverflow.clientWidth + 1,
+          'Desktop model table must fit without forced horizontal scroll or clipping',
+        );
+      } else {
+        await expect(page.getByTestId('catalog-cards-mobile')).toBeVisible();
+        await expect(page.getByTestId('catalog-table-desktop')).toHaveCount(0);
+        await expectAllInputsFontSizeAtLeast(page, 16);
+      }
 
       const clearParentBtn = page.locator('[data-catalog-clear-parent]').first();
       await expect(clearParentBtn).toBeVisible();
@@ -1221,6 +1519,7 @@ test.describe('Real API E2E — AD-03 Catalogs & Shared Criteria (09-1..09-9, 09
       await expectInViewport(page, page.locator('button[type="submit"]'));
 
       if (vp.mobile) {
+        await expectAllInputsFontSizeAtLeast(page, 16);
         await expectAllTouchTargets(page.locator('main'));
       }
     }

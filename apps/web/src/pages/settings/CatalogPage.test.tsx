@@ -168,7 +168,7 @@ const SAMPLE_TYPE_ITEMS: CatalogItemDto[] = [
     parent_code: 'ATM',
     label_vi: 'Model 100',
     label_en: 'Model 100',
-    sort: 1,
+    sort: 5,
     active: true,
   }),
   makeItem({
@@ -306,7 +306,7 @@ describe('AD-03 and AD-04 route & nav permission independence (09-1)', () => {
       }),
     );
 
-    renderCatalogApp('/danh-muc');
+    const view = renderCatalogApp('/danh-muc');
 
     await waitFor(() => {
       expectSafe(
@@ -326,6 +326,17 @@ describe('AD-03 and AD-04 route & nav permission independence (09-1)', () => {
       'menu must omit /cau-hinh when settings.manage is missing',
     );
     expectSafe(settingsGetCount === 0, 'opening /danh-muc must not prefetch /settings');
+    view.unmount();
+
+    // Opening /cau-hinh directly with only catalog.manage must show NoAccessPage with 0 GET /settings
+    renderCatalogApp('/cau-hinh');
+    await waitFor(() => {
+      expectSafe(
+        screen.queryByRole('heading', { name: i18n.t('common:noAccess.title') }) !== null,
+        'NoAccessPage must render on /cau-hinh with only catalog.manage',
+      );
+    });
+    expectSafe(settingsGetCount === 0, 'denied /cau-hinh must issue 0 GET /settings');
   });
 
   it('09-1: only settings.manage denies /danh-muc with NoAccessPage and 0 GET /catalog, while showing nav:settings only', async () => {
@@ -366,14 +377,24 @@ describe('AD-03 and AD-04 route & nav permission independence (09-1)', () => {
     expectSafe(catalogGetCount === 0, 'denied /danh-muc must send zero GET /catalog requests');
   });
 
-  it('09-1: both permissions show /danh-muc before /cau-hinh in menu; neither hides both', async () => {
+  it('09-1 [Sol 8]: both permissions open both /danh-muc and /cau-hinh in menu order; neither denies both routes with 0 GET /settings', async () => {
     mockDesktop(true);
+    const settingsPayload = {
+      timezone: { value: '+07:00', default: '+07:00' },
+      bam_don_threshold_seconds: { value: 90, default: 60 },
+      offline_max_delay_hours: { value: 12, default: 24 },
+      eml_retention_months: { value: 36, default: 24 },
+      'auth.max_failed_logins': { value: 7, default: 5 },
+      'auth.lockout_minutes': { value: 20, default: 15 },
+      'auth.session_idle_minutes': { value: 45, default: 30 },
+      'auth.session_absolute_hours': { value: 24, default: 12 },
+    };
     server.use(
       ...defaultHandlers({ me: makeMe({ permissions: ['catalog.manage', 'settings.manage'] }) }),
+      mswHttp.get('*/api/v1/settings', () => HttpResponse.json(settingsPayload)),
     );
 
-    const viewBoth = renderCatalogApp('/danh-muc');
-
+    const viewBothCatalog = renderCatalogApp('/danh-muc');
     await waitFor(() => {
       expectSafe(
         screen.queryByRole('heading', { name: i18n.t('settings:catalog.title') }) !== null,
@@ -389,18 +410,39 @@ describe('AD-03 and AD-04 route & nav permission independence (09-1)', () => {
       catalogIdx !== -1 && settingsIdx !== -1 && catalogIdx < settingsIdx,
       'menu must display /danh-muc (order 70) before /cau-hinh (order 80)',
     );
-    viewBoth.unmount();
+    viewBothCatalog.unmount();
 
+    const viewBothSettings = renderCatalogApp('/cau-hinh');
+    await waitFor(() => {
+      expectSafe(
+        screen.queryByRole('heading', { name: i18n.t('settings:title') }) !== null,
+        'settings page must also open when both permissions are granted',
+      );
+    });
+    viewBothSettings.unmount();
+
+    // Neither permission: deny BOTH /danh-muc and /cau-hinh with 0 GET /settings and 0 GET /catalog
     server.resetHandlers();
     queryClient.clear();
+    let settingsGetWhenNeither = 0;
+    let catalogGetWhenNeither = 0;
     server.use(
       mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe({ permissions: ['audit.view'] }))),
+      mswHttp.get('*/api/v1/settings', () => {
+        settingsGetWhenNeither += 1;
+        return HttpResponse.json(settingsPayload);
+      }),
+      mswHttp.get('*/api/v1/catalog/:group', () => {
+        catalogGetWhenNeither += 1;
+        return HttpResponse.json([]);
+      }),
     );
-    renderCatalogApp('/danh-muc');
+
+    const viewNeitherCatalog = renderCatalogApp('/danh-muc');
     await waitFor(() => {
       expectSafe(
         screen.queryByRole('heading', { name: i18n.t('common:noAccess.title') }) !== null,
-        'NoAccessPage must render when neither permission is granted',
+        'NoAccessPage must render on /danh-muc when neither permission is granted',
       );
     });
     const navNeither = Array.from(document.querySelectorAll('nav a')).map((a) =>
@@ -410,11 +452,24 @@ describe('AD-03 and AD-04 route & nav permission independence (09-1)', () => {
       !navNeither.includes('/danh-muc') && !navNeither.includes('/cau-hinh'),
       'menu must hide both /danh-muc and /cau-hinh when both permissions are absent',
     );
+    viewNeitherCatalog.unmount();
+
+    renderCatalogApp('/cau-hinh');
+    await waitFor(() => {
+      expectSafe(
+        screen.queryByRole('heading', { name: i18n.t('common:noAccess.title') }) !== null,
+        'NoAccessPage must render on /cau-hinh when neither permission is granted',
+      );
+    });
+    expectSafe(
+      settingsGetWhenNeither === 0 && catalogGetWhenNeither === 0,
+      'neither permission must send zero GET /settings and zero GET /catalog',
+    );
   });
 });
 
 describe('CatalogPage (AD-03)', () => {
-  it('09-3 & 09-4: adds new model with active parent, clears parent to null and deactivates existing model with include_inactive=true', async () => {
+  it('09-3 & 09-4 [Sol 8]: adds model with active parent, edits existing labels and non-zero sort to 0, clears parent to null and deactivates with include_inactive=true', async () => {
     mockDesktop(true);
     const seenGetUrls: string[] = [];
     const capturedPuts: Array<{ group: string; items: Array<Record<string, unknown>> }> = [];
@@ -431,6 +486,16 @@ describe('CatalogPage (AD-03)', () => {
         capturedPuts.push({ group: String(params['group']), items: body.items });
         return HttpResponse.json([
           makeItem({
+            id: 40,
+            group: 'EQUIPMENT_TYPE',
+            code: 'M100',
+            parent_code: null,
+            label_vi: 'Model 100 Sửa',
+            label_en: 'Model 100 Edited',
+            sort: 0,
+            active: false,
+          }),
+          makeItem({
             id: 42,
             group: 'EQUIPMENT_TYPE',
             code: 'M200',
@@ -439,16 +504,6 @@ describe('CatalogPage (AD-03)', () => {
             label_en: 'Model 200 EN',
             sort: 0,
             active: true,
-          }),
-          makeItem({
-            id: 40,
-            group: 'EQUIPMENT_TYPE',
-            code: 'M100',
-            parent_code: null,
-            label_vi: 'Model 100',
-            label_en: 'Model 100',
-            sort: 1,
-            active: false,
           }),
         ]);
       }),
@@ -472,7 +527,6 @@ describe('CatalogPage (AD-03)', () => {
       );
     });
 
-    // Verify admin GET requests include include_inactive=true for both EQUIPMENT_TYPE and EQUIPMENT_LINE
     expectSafe(
       seenGetUrls.some(
         (u) => u.includes('/catalog/EQUIPMENT_TYPE') && u.includes('include_inactive=true'),
@@ -503,12 +557,20 @@ describe('CatalogPage (AD-03)', () => {
     const crmOpt = await findComboboxOption(newParentInput, 'Máy CRM (CRM)');
     fireEvent.click(crmOpt);
 
-    // Clear parent and deactivate M100 (id:40)
+    // Edit existing id:40 (loaded sort=5 -> change labels + sort to 0 + clear parent + deactivate)
+    expectSafe(
+      getRowFieldInput('id:40', 'sort').value === '5',
+      'existing row id:40 must start with non-zero sort 5 before editing to 0',
+    );
+    fireEvent.change(getRowFieldInput('id:40', 'label_vi'), { target: { value: 'Model 100 Sửa' } });
+    fireEvent.change(getRowFieldInput('id:40', 'label_en'), {
+      target: { value: 'Model 100 Edited' },
+    });
+    fireEvent.change(getRowFieldInput('id:40', 'sort'), { target: { value: '0' } });
     const clearBtn = document.querySelector('[data-catalog-clear-parent="id:40"]');
     expectSafe(clearBtn instanceof HTMLButtonElement, 'clear parent button must exist on id:40');
     fireEvent.click(clearBtn as HTMLButtonElement);
-    const activeCheckbox = getRowFieldInput('id:40', 'active');
-    fireEvent.click(activeCheckbox);
+    fireEvent.click(getRowFieldInput('id:40', 'active'));
 
     fireEvent.click(screen.getByTestId('catalog-save-button'));
 
@@ -526,8 +588,13 @@ describe('CatalogPage (AD-03)', () => {
     const sentM100 = capturedPuts[0]!.items.find((i) => i['code'] === 'M100');
     const sentM200 = capturedPuts[0]!.items.find((i) => i['code'] === 'M200');
     expectSafe(
-      sentM100 !== undefined && sentM100['parent_code'] === null && sentM100['active'] === false,
-      'cleared/deactivated row must send parent_code: null and active: false',
+      sentM100 !== undefined &&
+        sentM100['parent_code'] === null &&
+        sentM100['label_vi'] === 'Model 100 Sửa' &&
+        sentM100['label_en'] === 'Model 100 Edited' &&
+        sentM100['sort'] === 0 &&
+        sentM100['active'] === false,
+      'edited existing row must send parent_code null, updated vi/en labels, sort 0, and active false',
     );
     expectSafe(
       sentM200 !== undefined &&
@@ -539,7 +606,7 @@ describe('CatalogPage (AD-03)', () => {
     );
   });
 
-  it('09-5: fixed group GENDER hides Add button while allowing edit; OS allows Add and surfaces 422 CATALOG_NOT_EXTENSIBLE', async () => {
+  it('09-5: fixed group GENDER hides Add button while saving edited label; OS allows Add and surfaces 422 CATALOG_NOT_EXTENSIBLE', async () => {
     mockDesktop(true);
     let genderPutCount = 0;
 
@@ -584,8 +651,15 @@ describe('CatalogPage (AD-03)', () => {
     fireEvent.change(getRowFieldInput('id:10', 'label_vi'), { target: { value: 'Nam giới' } });
     fireEvent.click(screen.getByTestId('catalog-save-button'));
     await waitFor(() => {
-      expectSafe(genderPutCount === 1, 'fixed group GENDER must still allow saving label edits');
+      expectSafe(
+        genderPutCount === 1 && screen.queryByRole('status') !== null,
+        'fixed group GENDER must still allow saving label edits',
+      );
     });
+    expectSafe(
+      getRowFieldInput('id:10', 'label_vi').value === 'Nam giới',
+      'saved GENDER label must display updated value on screen',
+    );
 
     await selectCatalogGroup(i18n.t('settings:catalog.groups.OS'));
     await waitFor(() => {
@@ -616,7 +690,7 @@ describe('CatalogPage (AD-03)', () => {
     );
   });
 
-  it('09-6: renders inactive parent option as disabled with inactive note, blocks saving edited row with inactive parent, and maps server 422 CATALOG_PARENT_INVALID to parent_code', async () => {
+  it('09-6 [Terra 1 & Sol 6]: displays full untruncated inactive parent notice, blocks invalid parent, maps server 422 CATALOG_PARENT_INVALID to parent_code and re-translates vi/en', async () => {
     mockDesktop(true);
     let putCount = 0;
 
@@ -648,12 +722,13 @@ describe('CatalogPage (AD-03)', () => {
       );
     });
 
-    // Wait for parent lines to load and verify inactive parent label includes "đã ngừng dùng"
+    // Terra 1: full untruncated inactive parent notice rendered outside single-line Select input
     const legacyParentInput = getRowFieldInput('id:41', 'parent_code');
     await waitFor(() => {
+      const notice = document.querySelector('[data-catalog-inactive-parent="id:41"]');
       expectSafe(
-        legacyParentInput.value === 'Dòng cũ (OLD_LINE) — đã ngừng dùng',
-        'row with inactive parent must display label, code, and inactive note',
+        notice !== null && notice.textContent === 'Dòng cũ (OLD_LINE) — đã ngừng dùng',
+        'inactive parent notice must render full label, code, and inactive note outside Select',
       );
     });
 
@@ -682,8 +757,13 @@ describe('CatalogPage (AD-03)', () => {
     });
     expectSafe(putCount === 0, 'invalid inactive parent must send zero PUT requests');
 
-    // Now clear id:41 parent so only id:40 (with active ATM) triggers server 422 CATALOG_PARENT_INVALID
+    // Clear id:41 parent -> notice disappears; save id:40 -> hits server 422 CATALOG_PARENT_INVALID
     fireEvent.click(document.querySelector('[data-catalog-clear-parent="id:41"]') as HTMLElement);
+    expectSafe(
+      document.querySelector('[data-catalog-inactive-parent="id:41"]') === null,
+      'clearing inactive parent must remove inactive parent notice',
+    );
+
     fireEvent.change(getRowFieldInput('id:40', 'label_vi'), { target: { value: 'Model 100 sửa' } });
     fireEvent.click(screen.getByTestId('catalog-save-button'));
 
@@ -699,9 +779,22 @@ describe('CatalogPage (AD-03)', () => {
       document.querySelector('[data-catalog-code-error="id:40"]') === null,
       'server 422 CATALOG_PARENT_INVALID must not attach error to code field',
     );
+
+    // Sol 6: switch vi -> en after 422 -> parent_code field error updates to English while draft stays intact
+    await act(async () => {
+      await i18n.changeLanguage('en');
+    });
+    expectSafe(
+      getLinkedErrorText(activeParentInput) === i18n.t('errors:CATALOG_PARENT_INVALID'),
+      '422 CATALOG_PARENT_INVALID field error must re-translate to english on language change',
+    );
+    expectSafe(
+      getRowFieldInput('id:40', 'label_vi').value === 'Model 100 sửa',
+      'draft must remain intact when re-translating 422 error',
+    );
   });
 
-  it('09-7 & 09-13: maps server 409 CONFLICT to code field keeping draft, and handles 429 LOCK_TIMEOUT without retry', async () => {
+  it('09-7 [Sol 6 & Sol 10]: maps server 409 CONFLICT to code field, keeps draft, re-enables save, and re-translates vi/en', async () => {
     mockDesktop(true);
     let putCount = 0;
 
@@ -709,15 +802,9 @@ describe('CatalogPage (AD-03)', () => {
       ...defaultHandlers(),
       mswHttp.put('*/api/v1/catalog/OS', () => {
         putCount += 1;
-        if (putCount === 1) {
-          return HttpResponse.json(
-            { code: 'CONFLICT', message: 'duplicate', details: { field: 'code' } },
-            { status: 409 },
-          );
-        }
         return HttpResponse.json(
-          { code: 'RATE_LIMITED', message: 'locked', details: { reason: 'LOCK_TIMEOUT' } },
-          { status: 429 },
+          { code: 'CONFLICT', message: 'duplicate', details: { field: 'code' } },
+          { status: 409 },
         );
       }),
     );
@@ -747,11 +834,55 @@ describe('CatalogPage (AD-03)', () => {
         '409 CONFLICT must attach translated error to code field',
       );
     });
+
+    await act(async () => {
+      await i18n.changeLanguage('en');
+    });
+    expectSafe(
+      getLinkedErrorText(codeInput) === i18n.t('errors:CONFLICT'),
+      '409 CONFLICT code field error must re-translate to english on language change',
+    );
     expectSafe(codeInput.value === 'WIN11', 'draft code must remain intact after 409');
     expectSafe(!saveBtn.disabled, 'save button must re-enable after 409');
+    expectSafe(putCount === 1, '409 CONFLICT must not auto-retry');
+  });
 
-    // Second click hits 429 LOCK_TIMEOUT
+  it('09-13 [Sol 6 & Sol 10]: handles 429 LOCK_TIMEOUT on catalog without retry, keeping all edited fields and re-translating vi/en', async () => {
+    mockDesktop(true);
+    let putCount = 0;
+
+    server.use(
+      ...defaultHandlers(),
+      mswHttp.put('*/api/v1/catalog/OS', () => {
+        putCount += 1;
+        return HttpResponse.json(
+          { code: 'RATE_LIMITED', message: 'locked', details: { reason: 'LOCK_TIMEOUT' } },
+          { status: 429 },
+        );
+      }),
+    );
+
+    renderCatalogApp('/danh-muc');
+    await waitFor(() => {
+      expectSafe(document.querySelector('[data-catalog-row="id:1"]') !== null, 'initial load');
+    });
+
+    await selectCatalogGroup(i18n.t('settings:catalog.groups.OS'));
+    await waitFor(() => {
+      expectSafe(document.querySelector('[data-catalog-row="id:20"]') !== null, 'OS loaded');
+    });
+
+    fireEvent.click(screen.getByTestId('catalog-add-row'));
+    const codeInput = getRowFieldInput('new:1', 'code');
+    const labelViInput = getRowFieldInput('new:1', 'label_vi');
+    const labelEnInput = getRowFieldInput('new:1', 'label_en');
+    fireEvent.change(codeInput, { target: { value: 'UBUNTU24' } });
+    fireEvent.change(labelViInput, { target: { value: 'Ubuntu 24' } });
+    fireEvent.change(labelEnInput, { target: { value: 'Ubuntu 24 EN' } });
+
+    const saveBtn = screen.getByTestId<HTMLButtonElement>('catalog-save-button');
     fireEvent.click(saveBtn);
+
     await waitFor(() => {
       const errBanner = screen.queryByTestId('catalog-save-error');
       expectSafe(
@@ -759,12 +890,27 @@ describe('CatalogPage (AD-03)', () => {
         '429 LOCK_TIMEOUT must show translated LOCK_TIMEOUT alert',
       );
     });
-    expectSafe(codeInput.value === 'WIN11', 'draft must remain intact after 429 LOCK_TIMEOUT');
+
+    await act(async () => {
+      await i18n.changeLanguage('en');
+    });
+    const errBannerEn = screen.queryByTestId('catalog-save-error');
+    expectSafe(
+      errBannerEn !== null &&
+        (errBannerEn.textContent ?? '').includes(i18n.t('errors:LOCK_TIMEOUT')),
+      '429 LOCK_TIMEOUT alert must switch to english on language change',
+    );
+    expectSafe(
+      codeInput.value === 'UBUNTU24' &&
+        labelViInput.value === 'Ubuntu 24' &&
+        labelEnInput.value === 'Ubuntu 24 EN',
+      'all edited catalog fields must remain intact after 429 LOCK_TIMEOUT',
+    );
     expectSafe(!saveBtn.disabled, 'save button must re-enable after 429 LOCK_TIMEOUT');
-    expectSafe(putCount === 2, '429 LOCK_TIMEOUT must not automatically retry PUT');
+    expectSafe(putCount === 1, '429 LOCK_TIMEOUT must not automatically retry PUT');
   });
 
-  it('09-9: column preferences save columns to AD-03 with empty filters_json without storing group or code', async () => {
+  it('09-9 [Sol 8]: column preferences save optional columns to AD-03 with exact empty filters_json object even on non-default group with draft edits', async () => {
     mockDesktop(true);
     const putPrefBodies: Array<Record<string, unknown>> = [];
 
@@ -777,7 +923,6 @@ describe('CatalogPage (AD-03)', () => {
           screen_code: 'AD-03',
           columns_json: body['columns_json'],
           filters_json: body['filters_json'],
-          updated_at: '2026-01-01T00:00:00.000Z',
         });
       }),
     );
@@ -787,7 +932,28 @@ describe('CatalogPage (AD-03)', () => {
       expectSafe(document.querySelector('[data-catalog-row="id:1"]') !== null, 'initial load');
     });
 
+    // Switch to non-default group OS and edit an existing draft row
+    await selectCatalogGroup(i18n.t('settings:catalog.groups.OS'));
+    await waitFor(() => {
+      expectSafe(document.querySelector('[data-catalog-row="id:20"]') !== null, 'OS loaded');
+    });
+    fireEvent.change(getRowFieldInput('id:20', 'label_vi'), { target: { value: 'Win 10 Nháp' } });
+
     fireEvent.click(screen.getByRole('button', { name: i18n.t('preferences:columns') }));
+    const dialog = await screen.findByRole('dialog');
+    const modalCheckboxes = Array.from(dialog.querySelectorAll('input[type="checkbox"]')).map(
+      (cb) => (cb as HTMLInputElement).labels?.[0]?.textContent?.trim() ?? '',
+    );
+    expectExactIdSet(
+      modalCheckboxes,
+      [
+        i18n.t('settings:catalog.columns.parent_code'),
+        i18n.t('settings:catalog.columns.sort'),
+        i18n.t('settings:catalog.columns.active'),
+      ],
+      'column picker must only offer optional columns (never hideable code/label_vi/label_en)',
+    );
+
     const sortCheckbox = await screen.findByRole('checkbox', {
       name: i18n.t('settings:catalog.columns.sort'),
     });
@@ -799,10 +965,15 @@ describe('CatalogPage (AD-03)', () => {
     });
     const sent = putPrefBodies[0]!;
     expectSafe(sent['screen_code'] === 'AD-03', 'preferences PUT must target screen_code AD-03');
-    expectExactIdSet(
-      Object.keys((sent['filters_json'] as Record<string, unknown>) ?? {}),
-      [],
-      'AD-03 preferences PUT must keep filters_json strictly empty',
+    const hasFiltersKey = Object.prototype.hasOwnProperty.call(sent, 'filters_json');
+    const rawFilters = sent['filters_json'];
+    expectSafe(
+      hasFiltersKey &&
+        typeof rawFilters === 'object' &&
+        rawFilters !== null &&
+        !Array.isArray(rawFilters) &&
+        Object.keys(rawFilters).length === 0,
+      'AD-03 preferences PUT must explicitly carry empty plain object filters_json: {}',
     );
     expectSafe(
       Array.isArray(sent['columns_json']) && !(sent['columns_json'] as string[]).includes('sort'),
@@ -810,8 +981,106 @@ describe('CatalogPage (AD-03)', () => {
     );
   });
 
-  it('D1 & 09-S1: ignores stale cache on remount, ignores late GET from previous group, and preserves parent_code when EQUIPMENT_LINE fails', async () => {
+  it('09-9 [Sol 5]: required columns stay visible and hidden optional columns auto-reveal for new rows or field errors on both desktop and mobile', async () => {
+    for (const desktop of [true, false]) {
+      server.resetHandlers();
+      queryClient.clear();
+      mockDesktop(desktop);
+
+      // Preference saves ONLY ['active'] -> parent_code and sort are hidden!
+      server.use(
+        ...defaultHandlers({
+          pref: { screen_code: 'AD-03', columns_json: ['active'], filters_json: {} },
+        }),
+        mswHttp.put('*/api/v1/catalog/EQUIPMENT_TYPE', () =>
+          HttpResponse.json(
+            {
+              code: 'CATALOG_PARENT_INVALID',
+              message: 'parent invalid',
+              details: { field: 'parent_code' },
+            },
+            { status: 422 },
+          ),
+        ),
+      );
+
+      const view = renderCatalogApp('/danh-muc');
+      await waitFor(() => {
+        expectSafe(document.querySelector('[data-catalog-row="id:1"]') !== null, 'initial load');
+      });
+
+      // Switch to closed group GENDER -> code, label_vi, label_en are ALWAYS visible even with only ['active'] saved
+      await selectCatalogGroup(i18n.t('settings:catalog.groups.GENDER'));
+      await waitFor(() => {
+        expectSafe(document.querySelector('[data-catalog-row="id:10"]') !== null, 'GENDER loaded');
+      });
+      expectSafe(
+        document.querySelector('[data-catalog-row="id:10"] [data-catalog-field="label_vi"]') !==
+          null &&
+          document.querySelector('[data-catalog-row="id:10"] [data-catalog-field="label_en"]') !==
+            null &&
+          document.querySelector('[data-catalog-row="id:10"] [data-catalog-field="sort"]') === null,
+        'required code/labels must remain visible while hidden optional sort stays hidden',
+      );
+
+      // Switch to EQUIPMENT_TYPE -> parent_code is initially hidden; clicking Add auto-reveals parent_code & sort
+      await selectCatalogGroup(i18n.t('settings:catalog.groups.EQUIPMENT_TYPE'));
+      await waitFor(() => {
+        expectSafe(
+          document.querySelector('[data-catalog-row="id:41"]') !== null,
+          'EQUIPMENT_TYPE loaded',
+        );
+      });
+      expectSafe(
+        document.querySelector('[data-catalog-row="id:41"] [data-catalog-field="parent_code"]') ===
+          null,
+        'parent_code starts hidden when omitted from saved preferences',
+      );
+
+      fireEvent.click(screen.getByTestId('catalog-add-row'));
+      await waitFor(() => {
+        expectSafe(
+          document.querySelector(
+            '[data-catalog-row="new:1"] [data-catalog-field="parent_code"]',
+          ) !== null &&
+            document.querySelector('[data-catalog-row="new:1"] [data-catalog-field="sort"]') !==
+              null,
+          'adding a new row must auto-reveal hidden parent_code and sort columns',
+        );
+      });
+
+      // Remove the new row -> parent_code hides again; editing id:41 (inactive parent) and submitting auto-reveals parent_code with error!
+      fireEvent.click(document.querySelector('[data-catalog-remove-row="new:1"]') as HTMLElement);
+      expectSafe(
+        document.querySelector('[data-catalog-row="id:41"] [data-catalog-field="parent_code"]') ===
+          null,
+        'removing new row restores hidden parent_code column',
+      );
+
+      fireEvent.change(getRowFieldInput('id:41', 'label_vi'), {
+        target: { value: 'Model cũ cần sửa cha' },
+      });
+      fireEvent.click(screen.getByTestId('catalog-save-button'));
+      await waitFor(() => {
+        const revealedParent = document.querySelector(
+          '[data-catalog-row="id:41"] [data-catalog-field="parent_code"] input',
+        );
+        expectSafe(
+          revealedParent instanceof HTMLInputElement &&
+            getLinkedErrorText(revealedParent) ===
+              i18n.t('settings:catalog.errors.parent_invalid') &&
+            document.querySelector('[data-catalog-clear-parent="id:41"]') !== null,
+          'parent_code error must auto-reveal hidden parent_code column and clear button',
+        );
+      });
+
+      view.unmount();
+    }
+  });
+
+  it('D1, 09-S1 & Sol 3: ignores stale cache on remount, ignores late GET from previous group, ignores stale EQUIPMENT_LINE cache on error, and checks live queryClient state before PUT', async () => {
     mockDesktop(true);
+    let putCount = 0;
     const staleKey = ['org', 'listCatalog', 71, 'EQUIPMENT_STATUS', { include_inactive: true }];
     queryClient.setQueryData(staleKey, [
       makeItem({
@@ -822,9 +1091,13 @@ describe('CatalogPage (AD-03)', () => {
         label_en: 'Old',
       }),
     ]);
+    // Sol 3: pre-seed stale EQUIPMENT_LINE cache from a previous selection to prove it is NOT used when fresh GET fails
+    const lineKey = ['org', 'listCatalog', 71, 'EQUIPMENT_LINE', { include_inactive: true }];
+    queryClient.setQueryData(lineKey, SAMPLE_LINE_ITEMS);
 
     const statusDeferred = createDeferred<Response>();
     const osDeferred = createDeferred<Response>();
+    let failParentLines = true;
 
     server.use(
       mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
@@ -832,9 +1105,16 @@ describe('CatalogPage (AD-03)', () => {
       mswHttp.get('*/api/v1/catalog/EQUIPMENT_STATUS', () => statusDeferred.promise),
       mswHttp.get('*/api/v1/catalog/OS', () => osDeferred.promise),
       mswHttp.get('*/api/v1/catalog/EQUIPMENT_TYPE', () => HttpResponse.json(SAMPLE_TYPE_ITEMS)),
-      mswHttp.get('*/api/v1/catalog/EQUIPMENT_LINE', () =>
-        HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'fail' }, { status: 500 }),
-      ),
+      mswHttp.get('*/api/v1/catalog/EQUIPMENT_LINE', () => {
+        if (failParentLines) {
+          return HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'fail' }, { status: 500 });
+        }
+        return HttpResponse.json(SAMPLE_LINE_ITEMS);
+      }),
+      mswHttp.put('*/api/v1/catalog/:group', () => {
+        putCount += 1;
+        return HttpResponse.json(SAMPLE_TYPE_ITEMS);
+      }),
     );
 
     renderCatalogApp('/danh-muc');
@@ -854,7 +1134,6 @@ describe('CatalogPage (AD-03)', () => {
     // 09-S1: switch from EQUIPMENT_STATUS to OS while EQUIPMENT_STATUS is still pending
     await selectCatalogGroup(i18n.t('settings:catalog.groups.OS'));
 
-    // Resolve OS first, then resolve stale EQUIPMENT_STATUS late
     await act(async () => {
       osDeferred.resolve(HttpResponse.json(SAMPLE_OS_ITEMS));
       await Promise.resolve();
@@ -876,7 +1155,7 @@ describe('CatalogPage (AD-03)', () => {
       'late GET from previous group must never overwrite current group rows',
     );
 
-    // 09-S1: switch to EQUIPMENT_TYPE when EQUIPMENT_LINE fails -> preserves existing parent_code, blocks save with parent_not_loaded
+    // 09-S1 & Sol 3: switch to EQUIPMENT_TYPE while fresh EQUIPMENT_LINE GET fails despite stale cache
     await selectCatalogGroup(i18n.t('settings:catalog.groups.EQUIPMENT_TYPE'));
     await waitFor(() => {
       expectSafe(
@@ -886,27 +1165,61 @@ describe('CatalogPage (AD-03)', () => {
       );
     });
 
-    // Existing parent_code ATM on id:40 must remain preserved (clear button still visible)
+    // Exact existing parent_code ATM on id:40 must remain preserved (not auto-cleared to null)
+    const id40ParentInput = getRowFieldInput('id:40', 'parent_code');
     expectSafe(
-      document.querySelector('[data-catalog-clear-parent="id:40"]') !== null,
-      'failed parent source must not auto-clear existing parent_code',
+      id40ParentInput.value.includes('ATM') &&
+        document.querySelector('[data-catalog-clear-parent="id:40"]') !== null,
+      'failed parent source must preserve exact existing parent_code ATM',
     );
+
     fireEvent.change(getRowFieldInput('id:40', 'label_vi'), { target: { value: 'Model 100 mới' } });
     fireEvent.click(screen.getByTestId('catalog-save-button'));
     await waitFor(() => {
       expectSafe(
-        getLinkedErrorText(getRowFieldInput('id:40', 'parent_code')) ===
-          i18n.t('settings:catalog.errors.parent_not_loaded'),
-        'saving row with non-null parent when parent source failed must show parent_not_loaded',
+        getLinkedErrorText(id40ParentInput) === i18n.t('settings:catalog.errors.parent_not_loaded'),
+        'stale EQUIPMENT_LINE cache must not bypass parent_not_loaded guard',
       );
     });
+    expectSafe(putCount === 0, 'failed parent source must send 0 PUT');
+
+    // Now allow EQUIPMENT_LINE retry to succeed, THEN mutate queryClient live state to missing before submit
+    failParentLines = false;
+    fireEvent.click(
+      document.querySelector('[data-testid="catalog-parent-error"] button') as HTMLButtonElement,
+    );
+    await waitFor(() => {
+      expectSafe(
+        document.querySelector('[data-testid="catalog-parent-error"]') === null &&
+          getRowFieldInput('id:40', 'parent_code').value === 'Máy ATM (ATM)',
+        'retrying EQUIPMENT_LINE must clear error and show active parent label',
+      );
+    });
+
+    // Remove EQUIPMENT_LINE from queryClient right before submit (simulating stale React render)
+    queryClient.removeQueries({ queryKey: lineKey });
+    const form = getRowFieldInput('id:40', 'label_vi').closest('form');
+    expectSafe(form instanceof HTMLFormElement, 'catalog form must exist');
+    fireEvent.submit(form as HTMLFormElement);
+
+    await waitFor(() => {
+      expectSafe(
+        getLinkedErrorText(getRowFieldInput('id:40', 'parent_code')) ===
+          i18n.t('settings:catalog.errors.parent_not_loaded'),
+        'live queryClient check before PUT must block with parent_not_loaded when parent cache disappears',
+      );
+    });
+    expectSafe(putCount === 0, 'live queryClient parent check must send 0 PUT');
   });
 
-  it('09-14 [09-S2 & 09-S3]: single-flight PUT, background GET preserves draft, and PUT completing after group switch invalidates K7 without overwriting new group', async () => {
+  it('09-14 [09-S2 & 09-S3 Sol 4]: allows switching groups A -> B (and A -> B -> A) while PUT(A) is pending, preserves B and seq-3 draft, and invalidates K7', async () => {
     mockDesktop(true);
     let osGetCount = 0;
     let putCount = 0;
-    const putDeferred = createDeferred<Response>();
+    const put1Arrived = createDeferred<void>();
+    const put1Deferred = createDeferred<Response>();
+    const put2Arrived = createDeferred<void>();
+    const put2Deferred = createDeferred<Response>();
     const bgGetDeferred = createDeferred<Response>();
 
     server.use(
@@ -915,12 +1228,20 @@ describe('CatalogPage (AD-03)', () => {
         if (osGetCount === 1) {
           return HttpResponse.json(SAMPLE_OS_ITEMS);
         }
-        return bgGetDeferred.promise;
+        if (osGetCount === 2) {
+          return bgGetDeferred.promise;
+        }
+        return HttpResponse.json(SAMPLE_OS_ITEMS);
       }),
       ...defaultHandlers(),
       mswHttp.put('*/api/v1/catalog/OS', () => {
         putCount += 1;
-        return putDeferred.promise;
+        if (putCount === 1) {
+          put1Arrived.resolve();
+          return put1Deferred.promise;
+        }
+        put2Arrived.resolve();
+        return put2Deferred.promise;
       }),
     );
 
@@ -934,20 +1255,20 @@ describe('CatalogPage (AD-03)', () => {
       expectSafe(document.querySelector('[data-catalog-row="id:20"]') !== null, 'OS loaded');
     });
 
-    // Seed K7 caches including both include_inactive variants, equipment, and audit
+    // Seed K7 caches including both include_inactive variants of an inactive group, equipment, and audit
     const seededK7 = seedK7Cache(queryClient, 71);
-    const catalogActiveKey = ['org', 'listCatalog', 71, 'GENDER', null] as const;
+    const catalogActiveKey = ['org', 'listCatalog', 71, 'BRANCH_TYPE', null] as const;
     const catalogInactiveKey = [
       'org',
       'listCatalog',
       71,
-      'GENDER',
+      'BRANCH_TYPE',
       { include_inactive: true },
     ] as const;
     queryClient.setQueryData(catalogActiveKey, SAMPLE_GENDER_ITEMS);
     queryClient.setQueryData(catalogInactiveKey, SAMPLE_GENDER_ITEMS);
 
-    // Trigger background GET on OS while user edits draft -> draft must not be overwritten
+    // 09-S2: Background GET settling with different value must not overwrite user draft
     const labelInput = getRowFieldInput('id:20', 'label_vi');
     const osKey = ['org', 'listCatalog', 71, 'OS', { include_inactive: true }] as const;
     const updatedAtBefore = queryClient.getQueryState(osKey)?.dataUpdatedAt ?? 0;
@@ -984,30 +1305,36 @@ describe('CatalogPage (AD-03)', () => {
       'background GET must not overwrite edited catalog draft',
     );
 
-    // Double submit form while PUT is pending -> strictly 1 PUT
+    // 09-S2: Double submit while PUT is pending -> strictly 1 PUT
     const form = labelInput.closest('form');
     expectSafe(form instanceof HTMLFormElement, 'catalog inputs must sit inside a form');
     fireEvent.submit(form as HTMLFormElement);
     fireEvent.submit(form as HTMLFormElement);
+    await put1Arrived.promise;
+    expectSafe(putCount === 1, 'repeated submit while pending must issue exactly one PUT');
+
+    // 09-S3 (Sol 4): Switch group from OS -> GENDER while PUT(OS) is STILL pending!
+    await selectCatalogGroup(i18n.t('settings:catalog.groups.GENDER'));
     await waitFor(() => {
-      expectSafe(putCount === 1, 'repeated submit while pending must issue exactly one PUT');
+      expectSafe(
+        document.querySelector('[data-catalog-row="id:10"]') !== null,
+        'GENDER must load while OS PUT is still pending',
+      );
     });
 
-    // Resolve OS PUT after switching away to GENDER (09-S3)
     const equipmentKey = equipmentKeys.listEquipment(71, { page: 1, page_size: 50 });
     const auditKey = auditKeys.listAudit(71, { page: 1, page_size: 50 });
     const unrelatedKeys = seededK7.filter((k) => k[0] !== 'equipment' && k[0] !== 'audit');
 
-    // While saving, group selector is disabled; test leaving screen via separate render below,
-    // and here test PUT resolution invalidating all 3 prefixes
+    // Resolve PUT(OS) while user is on GENDER -> GENDER stays intact and K7 prefixes invalidate
     await act(async () => {
-      putDeferred.resolve(
+      put1Deferred.resolve(
         HttpResponse.json([
           makeItem({
             id: 20,
             group: 'OS',
             code: 'WIN10',
-            label_vi: 'Win 10 Saved',
+            label_vi: 'OS Stale Payload',
             label_en: 'Windows 10',
             sort: 1,
           }),
@@ -1020,7 +1347,7 @@ describe('CatalogPage (AD-03)', () => {
       expectK7Invalidated(
         queryClient,
         [catalogActiveKey, catalogInactiveKey, equipmentKey, auditKey],
-        'catalog PUT must invalidate org.listCatalog (all variants), equipment, and audit',
+        'catalog PUT resolving after group switch must invalidate listCatalog, equipment, and audit',
       );
     });
     expectK7Untouched(
@@ -1028,14 +1355,75 @@ describe('CatalogPage (AD-03)', () => {
       unrelatedKeys,
       'catalog PUT must not invalidate unrelated K7 caches',
     );
-    expectSafe(putCount === 1, 'total PUT count must remain 1 after completion');
+    expectSafe(
+      document.querySelector('[data-catalog-row="id:10"]') !== null &&
+        document.querySelector('[data-catalog-row="id:20"]') === null,
+      'PUT(OS) resolving after switching to GENDER must never overwrite GENDER table',
+    );
+
+    // A -> B -> A selection generation guard while PUT #2 (OS) is pending
+    await selectCatalogGroup(i18n.t('settings:catalog.groups.OS'));
+    await waitFor(() => {
+      expectSafe(
+        document.querySelector('[data-catalog-row="id:20"]') !== null,
+        'OS must load again for A -> B -> A test',
+      );
+    });
+    fireEvent.change(getRowFieldInput('id:20', 'label_vi'), { target: { value: 'OS Round 2' } });
+    fireEvent.click(screen.getByTestId('catalog-save-button'));
+    await put2Arrived.promise;
+
+    await selectCatalogGroup(i18n.t('settings:catalog.groups.GENDER'));
+    await waitFor(() => {
+      expectSafe(document.querySelector('[data-catalog-row="id:10"]') !== null, 'switched to B');
+    });
+    await selectCatalogGroup(i18n.t('settings:catalog.groups.OS'));
+    await waitFor(() => {
+      expectSafe(document.querySelector('[data-catalog-row="id:20"]') !== null, 'returned to A');
+    });
+    fireEvent.change(getRowFieldInput('id:20', 'label_vi'), { target: { value: 'Fresh Seq 3' } });
+
+    await act(async () => {
+      put2Deferred.resolve(
+        HttpResponse.json([
+          makeItem({
+            id: 20,
+            group: 'OS',
+            code: 'WIN10',
+            label_vi: 'Old Seq 1 Response',
+            label_en: 'Windows 10',
+            sort: 1,
+          }),
+        ]),
+      );
+      await Promise.resolve();
+    });
+
+    expectSafe(
+      getRowFieldInput('id:20', 'label_vi').value === 'Fresh Seq 3',
+      'PUT from older selection generation (A -> B -> A) must not overwrite newer draft on A',
+    );
   });
 
-  it('09-14 [09-S3]: PUT completing after leaving screen in same scope still invalidates K7 caches', async () => {
+  it('09-14 [09-S3 Sol 4]: PUT completing after leaving screen in same scope invalidates K7 caches and re-entry triggers fresh GET', async () => {
     mockDesktop(true);
+    let statusGetCount = 0;
     const putDeferred = createDeferred<Response>();
 
     server.use(
+      mswHttp.get('*/api/v1/catalog/EQUIPMENT_STATUS', () => {
+        statusGetCount += 1;
+        return HttpResponse.json([
+          makeItem({
+            id: 1,
+            group: 'EQUIPMENT_STATUS',
+            code: 'IN_USE',
+            label_vi: statusGetCount === 1 ? 'Đang dùng' : 'Đang hoạt động mới',
+            label_en: 'In use',
+            sort: 1,
+          }),
+        ]);
+      }),
       ...defaultHandlers(),
       mswHttp.put('*/api/v1/catalog/EQUIPMENT_STATUS', () => putDeferred.promise),
     );
@@ -1085,7 +1473,7 @@ describe('CatalogPage (AD-03)', () => {
             id: 1,
             group: 'EQUIPMENT_STATUS',
             code: 'IN_USE',
-            label_vi: 'Đang hoạt động',
+            label_vi: 'Đang hoạt động mới',
             label_en: 'In use',
             sort: 1,
           }),
@@ -1101,10 +1489,174 @@ describe('CatalogPage (AD-03)', () => {
         'off-screen catalog PUT success must invalidate listCatalog, equipment, and audit',
       );
     });
+
+    // Re-enter CatalogPage in the same scope -> triggers fresh GET and renders updated server label
+    view.rerender(
+      <MantineProvider theme={vpmTheme}>
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <SessionProvider>
+              <CatalogPage />
+            </SessionProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </MantineProvider>,
+    );
+
+    await waitFor(() => {
+      expectSafe(
+        statusGetCount === 2 &&
+          document.querySelector('[data-catalog-row="id:1"]') !== null &&
+          getRowFieldInput('id:1', 'label_vi').value === 'Đang hoạt động mới',
+        're-entering CatalogPage after off-screen PUT must issue fresh GET and display updated label',
+      );
+    });
   });
 
-  it('09-14: revoking catalog.manage for same userId while PUT is pending discards stale result and error without touching new scope cache', async () => {
+  it('09-14 [09-S3 Sol 4]: distinguishes saved status from post-save GET reload failure on CatalogPage and retries GET without repeating PUT', async () => {
+    mockDesktop(true);
+    let getCount = 0;
+    let putCount = 0;
+
+    server.use(
+      mswHttp.get('*/api/v1/catalog/EQUIPMENT_STATUS', () => {
+        getCount += 1;
+        if (getCount === 2) {
+          return HttpResponse.json(
+            { code: 'INTERNAL_ERROR', message: 'reload fail' },
+            { status: 500 },
+          );
+        }
+        return HttpResponse.json([
+          makeItem({
+            id: 1,
+            group: 'EQUIPMENT_STATUS',
+            code: 'IN_USE',
+            label_vi: getCount === 1 ? 'Đang dùng' : 'Đang dùng mới',
+            label_en: 'In use',
+            sort: 1,
+          }),
+        ]);
+      }),
+      ...defaultHandlers(),
+      mswHttp.put('*/api/v1/catalog/EQUIPMENT_STATUS', () => {
+        putCount += 1;
+        return HttpResponse.json([
+          makeItem({
+            id: 1,
+            group: 'EQUIPMENT_STATUS',
+            code: 'IN_USE',
+            label_vi: 'Đang dùng mới',
+            label_en: 'In use',
+            sort: 1,
+          }),
+        ]);
+      }),
+    );
+
+    renderCatalogApp('/danh-muc');
+    await waitFor(() => {
+      expectSafe(document.querySelector('[data-catalog-row="id:1"]') !== null, 'initial load');
+    });
+
+    fireEvent.change(getRowFieldInput('id:1', 'label_vi'), { target: { value: 'Đang dùng mới' } });
+    fireEvent.click(screen.getByTestId('catalog-save-button'));
+
+    await waitFor(() => {
+      expectSafe(
+        screen.queryByRole('status') !== null &&
+          document.querySelector('[data-testid="catalog-reload-error"]') !== null,
+        'both saved banner and catalog reload error must appear when post-save GET fails',
+      );
+    });
+    expectSafe(putCount === 1, 'failed post-save catalog GET must not repeat PUT');
+
+    const retryBtn = document.querySelector('[data-testid="catalog-reload-error"] button');
+    expectSafe(retryBtn instanceof HTMLButtonElement, 'catalog reload error must offer retry');
+    fireEvent.click(retryBtn as HTMLButtonElement);
+
+    await waitFor(() => {
+      expectSafe(
+        getCount === 3 && document.querySelector('[data-testid="catalog-reload-error"]') === null,
+        'retry must refetch catalog GET and clear reload error on success',
+      );
+    });
+    expectSafe(putCount === 1, 'retrying catalog GET must never resend PUT');
+  });
+
+  it('09-14 [Sol 2 pre-HTTP]: queued upsertCatalog with old expectedScope sends 0 PUT after scope change for same userId', async () => {
     let allowCatalog = true;
+    let putCount = 0;
+
+    server.use(
+      mswHttp.get('*/api/v1/me', () =>
+        HttpResponse.json(
+          makeMe({
+            id: 71,
+            permissions: allowCatalog ? ['catalog.manage', 'audit.view'] : ['audit.view'],
+          }),
+        ),
+      ),
+      mswHttp.put('*/api/v1/catalog/OS', () => {
+        putCount += 1;
+        return HttpResponse.json(SAMPLE_OS_ITEMS);
+      }),
+    );
+
+    let capturedSession: SessionContextValue | null = null;
+    const { result } = renderHook(
+      () => {
+        const session = useSession();
+        capturedSession = session;
+        const mutation = useUpsertCatalog();
+        return { session, mutation };
+      },
+      { wrapper: hookWrapper },
+    );
+
+    await waitFor(() => {
+      expectSafe(
+        result.current.session.status === 'authenticated' &&
+          result.current.session.can('catalog.manage'),
+        'session must authenticate with catalog.manage before capturing scope',
+      );
+    });
+
+    const staleExpectedScope = result.current.session.getScopeGeneration();
+    const staleMutateAsync = result.current.mutation.mutateAsync;
+
+    allowCatalog = false;
+    await act(async () => {
+      await capturedSession!.refreshSession();
+    });
+
+    const outcome = await staleMutateAsync({
+      group: 'OS',
+      input: {
+        items: [
+          {
+            code: 'WIN11',
+            parent_code: null,
+            label_vi: 'Windows 11',
+            label_en: 'Windows 11',
+            sort: 2,
+            active: true,
+          },
+        ],
+      },
+      expectedScope: staleExpectedScope,
+    });
+
+    expectSafe(
+      outcome.status === 'stale',
+      'queued catalog mutation released after scope change must return stale',
+    );
+    expectSafe(putCount === 0, 'stale scope guard must block catalog PUT before HTTP is sent');
+  });
+
+  it('09-14 [Sol 2 late success]: revoking catalog.manage for same userId after PUT arrives discards 200 without touching new scope cache', async () => {
+    let allowCatalog = true;
+    const putArrived = createDeferred<void>();
     const putDeferred = createDeferred<Response>();
 
     server.use(
@@ -1116,7 +1668,10 @@ describe('CatalogPage (AD-03)', () => {
           }),
         ),
       ),
-      mswHttp.put('*/api/v1/catalog/OS', () => putDeferred.promise),
+      mswHttp.put('*/api/v1/catalog/OS', () => {
+        putArrived.resolve();
+        return putDeferred.promise;
+      }),
     );
 
     let capturedSession: SessionContextValue | null = null;
@@ -1139,6 +1694,7 @@ describe('CatalogPage (AD-03)', () => {
     });
 
     const scopeBefore = result.current.session.scopeSeq;
+    const expectedScope = result.current.session.getScopeGeneration();
     let outcome: unknown = null;
     const pendingPut = result.current.mutation
       .mutateAsync({
@@ -1155,12 +1711,14 @@ describe('CatalogPage (AD-03)', () => {
             },
           ],
         },
+        expectedScope,
       })
       .then((res) => {
         outcome = res;
       });
 
-    // Revoke catalog.manage for the SAME userId while PUT is pending
+    await putArrived.promise;
+
     allowCatalog = false;
     await act(async () => {
       await capturedSession!.refreshSession();
@@ -1174,7 +1732,6 @@ describe('CatalogPage (AD-03)', () => {
       );
     });
 
-    // Seed caches in the NEW scope
     const newCatalogKey = ['org', 'listCatalog', 71, 'OS', null] as const;
     const newEquipmentKey = equipmentKeys.listEquipment(71, { page: 1, page_size: 50 });
     const newAuditKey = auditKeys.listAudit(71, { page: 1, page_size: 50 });
@@ -1182,7 +1739,110 @@ describe('CatalogPage (AD-03)', () => {
     queryClient.setQueryData(newEquipmentKey, { seeded: true });
     queryClient.setQueryData(newAuditKey, { seeded: true });
 
-    // Resolve stale PUT with an error -> must NOT throw or touch new scope cache
+    await act(async () => {
+      putDeferred.resolve(HttpResponse.json(SAMPLE_OS_ITEMS));
+      await pendingPut;
+    });
+
+    expectSafe(
+      typeof outcome === 'object' &&
+        outcome !== null &&
+        'status' in outcome &&
+        (outcome as { status: string }).status === 'stale',
+      'stale catalog PUT resolving 200 after scope change must return stale',
+    );
+    expectK7Untouched(
+      queryClient,
+      [newCatalogKey, newEquipmentKey, newAuditKey],
+      'stale catalog PUT 200 from revoked scope must not touch new scope cache',
+    );
+  });
+
+  it('09-14 [Sol 2 late error]: revoking catalog.manage for same userId after PUT arrives discards 500 error without throwing or touching new scope cache', async () => {
+    let allowCatalog = true;
+    const putArrived = createDeferred<void>();
+    const putDeferred = createDeferred<Response>();
+
+    server.use(
+      mswHttp.get('*/api/v1/me', () =>
+        HttpResponse.json(
+          makeMe({
+            id: 71,
+            permissions: allowCatalog ? ['catalog.manage', 'audit.view'] : ['audit.view'],
+          }),
+        ),
+      ),
+      mswHttp.put('*/api/v1/catalog/OS', () => {
+        putArrived.resolve();
+        return putDeferred.promise;
+      }),
+    );
+
+    let capturedSession: SessionContextValue | null = null;
+    const { result } = renderHook(
+      () => {
+        const session = useSession();
+        capturedSession = session;
+        const mutation = useUpsertCatalog();
+        return { session, mutation };
+      },
+      { wrapper: hookWrapper },
+    );
+
+    await waitFor(() => {
+      expectSafe(
+        result.current.session.status === 'authenticated' &&
+          result.current.session.can('catalog.manage'),
+        'session must authenticate with catalog.manage before PUT starts',
+      );
+    });
+
+    const scopeBefore = result.current.session.scopeSeq;
+    const expectedScope = result.current.session.getScopeGeneration();
+    let outcome: unknown = null;
+    const pendingPut = result.current.mutation
+      .mutateAsync({
+        group: 'OS',
+        input: {
+          items: [
+            {
+              code: 'WIN11',
+              parent_code: null,
+              label_vi: 'Windows 11',
+              label_en: 'Windows 11',
+              sort: 2,
+              active: true,
+            },
+          ],
+        },
+        expectedScope,
+      })
+      .then((res) => {
+        outcome = res;
+      });
+
+    await putArrived.promise;
+
+    allowCatalog = false;
+    await act(async () => {
+      await capturedSession!.refreshSession();
+    });
+
+    await waitFor(() => {
+      expectSafe(
+        result.current.session.scopeSeq > scopeBefore &&
+          !result.current.session.can('catalog.manage'),
+        'revoking catalog.manage for same userId must increment scopeSeq',
+      );
+    });
+
+    const newCatalogKey = ['org', 'listCatalog', 71, 'OS', null] as const;
+    const newEquipmentKey = equipmentKeys.listEquipment(71, { page: 1, page_size: 50 });
+    const newAuditKey = auditKeys.listAudit(71, { page: 1, page_size: 50 });
+    queryClient.setQueryData(newCatalogKey, SAMPLE_OS_ITEMS);
+    queryClient.setQueryData(newEquipmentKey, { seeded: true });
+    queryClient.setQueryData(newAuditKey, { seeded: true });
+
     await act(async () => {
       putDeferred.resolve(
         HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'late fail' }, { status: 500 }),
@@ -1200,11 +1860,11 @@ describe('CatalogPage (AD-03)', () => {
     expectK7Untouched(
       queryClient,
       [newCatalogKey, newEquipmentKey, newAuditKey],
-      'stale catalog PUT from revoked scope must not touch new scope cache',
+      'stale catalog PUT 500 from revoked scope must not touch new scope cache',
     );
   });
 
-  it('switches catalog title, group labels, columns, and inactive parent note between vi and en', async () => {
+  it('switches catalog title, group labels, columns, and full inactive parent notice between vi and en', async () => {
     mockDesktop(true);
     server.use(...defaultHandlers());
 
@@ -1215,9 +1875,10 @@ describe('CatalogPage (AD-03)', () => {
 
     await selectCatalogGroup(i18n.t('settings:catalog.groups.EQUIPMENT_TYPE'));
     await waitFor(() => {
+      const notice = document.querySelector('[data-catalog-inactive-parent="id:41"]');
       expectSafe(
-        getRowFieldInput('id:41', 'parent_code').value === 'Dòng cũ (OLD_LINE) — đã ngừng dùng',
-        'vietnamese inactive parent label must render',
+        notice !== null && notice.textContent === 'Dòng cũ (OLD_LINE) — đã ngừng dùng',
+        'vietnamese inactive parent notice must render',
       );
     });
 
@@ -1229,9 +1890,10 @@ describe('CatalogPage (AD-03)', () => {
       screen.queryByRole('heading', { name: 'System catalogs' }) !== null,
       'english catalog heading must render after language switch',
     );
+    const noticeEn = document.querySelector('[data-catalog-inactive-parent="id:41"]');
     expectSafe(
-      getRowFieldInput('id:41', 'parent_code').value === 'Legacy Line (OLD_LINE) — inactive',
-      'english inactive parent label must render after language switch',
+      noticeEn !== null && noticeEn.textContent === 'Legacy Line (OLD_LINE) — inactive',
+      'english inactive parent notice must render after language switch',
     );
   });
 });
