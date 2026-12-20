@@ -15,6 +15,7 @@ import { queryClient } from '../../queries/query-client';
 import { settingsKeys, useGetSettings } from '../../queries/settings';
 import { buildAppRoutes } from '../../router';
 import { SessionProvider } from '../../session/SessionProvider';
+import { useSession } from '../../session/useSession';
 import { vpmTheme } from '../../theme/theme';
 import type { NumericSettingKey } from './settings-form';
 
@@ -157,12 +158,10 @@ function hookWrapper({ children }: { children: ReactNode }) {
 
 describe('useGetSettings (AD-04 — D5)', () => {
   it('09-10 [D5]: does not fetch GET /settings when session lacks settings.manage', async () => {
-    let meDone = false;
     let getCount = 0;
 
     server.use(
       mswHttp.get('*/api/v1/me', () => {
-        meDone = true;
         return HttpResponse.json(makeMe({ permissions: ['audit.view'] }));
       }),
       mswHttp.get('*/api/v1/settings', () => {
@@ -171,23 +170,37 @@ describe('useGetSettings (AD-04 — D5)', () => {
       }),
     );
 
-    const { result } = renderHook(() => useGetSettings(), { wrapper: hookWrapper });
+    const { result } = renderHook(
+      () => ({
+        session: useSession(),
+        query: useGetSettings(),
+      }),
+      { wrapper: hookWrapper },
+    );
 
     await waitFor(() => {
-      expectSafe(meDone, 'GET /me must settle before asserting hook behavior');
+      expectSafe(
+        result.current.session.status === 'authenticated' && result.current.session.me !== null,
+        'renderHook session must reach authenticated state before asserting hook behavior',
+      );
     });
 
-    expectSafe(result.current.fetchStatus === 'idle', 'hook must stay idle without permission');
+    expectSafe(
+      !result.current.session.can('settings.manage'),
+      'session must lack settings.manage permission',
+    );
+    expectSafe(
+      result.current.query.fetchStatus === 'idle',
+      'hook must stay idle without permission',
+    );
     expectSafe(getCount === 0, 'hook must not call GET /settings without settings.manage');
   });
 
   it('09-10 [D5]: does not fetch GET /settings when must_change_password is true', async () => {
-    let meDone = false;
     let getCount = 0;
 
     server.use(
       mswHttp.get('*/api/v1/me', () => {
-        meDone = true;
         return HttpResponse.json(makeMe({ must_change_password: true }));
       }),
       mswHttp.get('*/api/v1/settings', () => {
@@ -196,14 +209,24 @@ describe('useGetSettings (AD-04 — D5)', () => {
       }),
     );
 
-    const { result } = renderHook(() => useGetSettings(), { wrapper: hookWrapper });
+    const { result } = renderHook(
+      () => ({
+        session: useSession(),
+        query: useGetSettings(),
+      }),
+      { wrapper: hookWrapper },
+    );
 
     await waitFor(() => {
-      expectSafe(meDone, 'GET /me must settle before asserting hook behavior');
+      expectSafe(
+        result.current.session.status === 'authenticated' &&
+          result.current.session.me?.must_change_password === true,
+        'renderHook session must reach authenticated must_change_password state before asserting',
+      );
     });
 
     expectSafe(
-      result.current.fetchStatus === 'idle',
+      result.current.query.fetchStatus === 'idle',
       'hook must stay idle when must_change_password is true',
     );
     expectSafe(
@@ -289,14 +312,12 @@ describe('SettingsPage (AD-04)', () => {
     expectSafe(putCount === 0, 'opening screen must issue zero PUT /settings');
   });
 
-  it('09-10 [D5]: route denies access and does not fetch GET /settings after /me resolves without settings.manage', async () => {
+  it('09-10 [D5]: route denies access with NoAccessPage and does not fetch GET /settings without settings.manage', async () => {
     mockDesktop(true);
-    let meDone = false;
     let getCount = 0;
 
     server.use(
       mswHttp.get('*/api/v1/me', () => {
-        meDone = true;
         return HttpResponse.json(makeMe({ permissions: ['audit.view'] }));
       }),
       mswHttp.get('*/api/v1/settings', () => {
@@ -308,14 +329,19 @@ describe('SettingsPage (AD-04)', () => {
     renderSettingsApp();
 
     await waitFor(() => {
-      expectSafe(meDone, 'GET /me must complete before checking denied route');
-    });
-    await waitFor(() => {
       expectSafe(
-        screen.queryByRole('heading', { name: i18n.t('settings:title') }) === null,
-        'settings heading must not render without permission',
+        screen.queryByRole('heading', { name: i18n.t('common:noAccess.title') }) !== null,
+        'NoAccessPage heading must render when settings.manage is missing',
       );
     });
+    expectSafe(
+      screen.queryByText(i18n.t('common:noAccess.description')) !== null,
+      'NoAccessPage description must render when settings.manage is missing',
+    );
+    expectSafe(
+      screen.queryByRole('heading', { name: i18n.t('settings:title') }) === null,
+      'settings heading must not render without permission',
+    );
     expectSafe(getCount === 0, 'must not call GET /settings without settings.manage');
   });
 
@@ -633,21 +659,30 @@ describe('SettingsPage (AD-04)', () => {
     const maxFailedInput = getSettingInput('auth.max_failed_logins');
     const saveBtn = screen.getByRole('button', { name: i18n.t('settings:save') });
 
-    // One valid edit + one invalid out-of-range field
+    const maxFailedSchema = SYSTEM_SETTINGS['auth.max_failed_logins'].schema;
+    const min = maxFailedSchema.minValue;
+    const max = maxFailedSchema.maxValue;
+    expectSafe(min !== null && max !== null, 'schema must define numeric min/max bounds');
+
+    // One valid edit + one invalid out-of-range field derived from schema
     fireEvent.change(bamDonInput, { target: { value: '120' } });
-    fireEvent.change(maxFailedInput, { target: { value: '2' } });
+    fireEvent.change(maxFailedInput, { target: { value: String(min! - 1) } });
     fireEvent.click(saveBtn);
 
     await waitFor(() => {
       expectSafe(
         getLinkedErrorText(maxFailedInput) ===
-          i18n.t('settings:validation.range', { min: 3, max: 20 }),
-        'out-of-range max_failed_logins must show exact min/max range error',
+          i18n.t('settings:validation.range', { min: min!, max: max! }),
+        'out-of-range max_failed_logins must show exact schema min/max range error',
       );
     });
-    expectSafe(
-      getLinkedErrorText(bamDonInput) === null,
-      'valid field must not show an error message',
+    const erroredKeys = NUMERIC_KEYS.filter(
+      (key) => getLinkedErrorText(getSettingInput(key)) !== null,
+    );
+    expectExactIdSet(
+      erroredKeys,
+      ['auth.max_failed_logins'],
+      'error set must contain only the single invalid key',
     );
     expectSafe(putCount === 0, 'invalid draft mixed with valid edit must send zero PUT requests');
   });

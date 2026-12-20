@@ -250,8 +250,10 @@ test.describe('Real API E2E — AD-04 System Settings', () => {
       'First PUT must update only bam_don_threshold_seconds and keep other 7 keys and defaults intact',
     );
 
-    // Second save: dotted key auth.lockout_minutes (snapshot immediately before)
-    const beforeSecond = afterFirst;
+    // Second save: dotted key auth.lockout_minutes (dedicated GET /settings immediately before)
+    const beforeSecondRes = await apiCall(adminSession, 'GET', '/settings');
+    expect(beforeSecondRes.status(), 'Before second PUT GET /settings failed').toBe(200);
+    const beforeSecond = (await beforeSecondRes.json()) as SystemSettingsResponse;
     const nextLockout = beforeSecond['auth.lockout_minutes'].value === 25 ? 30 : 25;
     await page.locator('[data-setting-key="auth.lockout_minutes"] input').fill(String(nextLockout));
     await page.locator('button[type="submit"]').click();
