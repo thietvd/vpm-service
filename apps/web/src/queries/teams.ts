@@ -102,7 +102,11 @@ export function useTeamMutations(): TeamMutationsHandle {
   const syncState = useScopedWriteState(userId, scopeGenAtRender, TEAM_LOCK_ID);
 
   const create = useCallback(
-    async ({ input, memberIds, expectedScope }: CreateTeamMutationInput): Promise<TeamCreateResult> => {
+    async ({
+      input,
+      memberIds,
+      expectedScope,
+    }: CreateTeamMutationInput): Promise<TeamCreateResult> => {
       const result = await runScopedWrite<TeamCreateData>(deps, {
         ready: isReadyNow(),
         userId,
@@ -143,7 +147,12 @@ export function useTeamMutations(): TeamMutationsHandle {
   );
 
   const update = useCallback(
-    async ({ id, input, beforeTeam, expectedScope }: UpdateTeamMutationInput): Promise<TeamUpdateResult> => {
+    async ({
+      id,
+      input,
+      beforeTeam,
+      expectedScope,
+    }: UpdateTeamMutationInput): Promise<TeamUpdateResult> => {
       const result = await runScopedWrite<TeamDto>(deps, {
         ready: isReadyNow(),
         userId,

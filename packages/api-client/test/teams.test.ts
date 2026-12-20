@@ -420,7 +420,9 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(jsonResponse({ code: 'TEAM_LEAD_NOT_ELIGIBLE', message: 'lead' }, 422))
-      .mockResolvedValueOnce(jsonResponse({ code: 'TEAM_LEAD_OUT_OF_SCOPE', message: 'scope' }, 422))
+      .mockResolvedValueOnce(
+        jsonResponse({ code: 'TEAM_LEAD_OUT_OF_SCOPE', message: 'scope' }, 422),
+      )
       .mockResolvedValueOnce(
         jsonResponse(
           { code: 'TEAM_MEMBER_OUT_OF_SCOPE', message: 'members', details: { user_ids: [99] } },

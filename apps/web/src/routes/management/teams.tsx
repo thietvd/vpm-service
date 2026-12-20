@@ -1,5 +1,6 @@
-import { IconSitemap } from '@tabler/icons-react';
+import { IconSitemap, IconUsersGroup } from '@tabler/icons-react';
 import { StationsPage } from '../../pages/stations/StationsPage';
+import { TeamsPage } from '../../pages/teams/TeamsPage';
 import type { ManagementRoute } from '../management';
 
 const teamsRoutes: readonly ManagementRoute[] = [
@@ -14,7 +15,17 @@ const teamsRoutes: readonly ManagementRoute[] = [
       icon: IconSitemap,
     },
   },
-  // Task 7B (AD-06 /nhom-ktv) will be appended here.
+  {
+    path: '/nhom-ktv',
+    component: TeamsPage,
+    titleKey: 'nav:teams',
+    access: { permission: 'team.manage' },
+    nav: {
+      order: 55,
+      labelKey: 'nav:teams',
+      icon: IconUsersGroup,
+    },
+  },
 ];
 
 export default teamsRoutes;
