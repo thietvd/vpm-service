@@ -65,6 +65,7 @@ useScopedQuery<T>(opts: {
 interface ScopedWriteDeps {
   queryClient: QueryClient;
   getScopeGeneration: () => number;           // getter sống của SessionProvider
+  isSessionReady: () => boolean;               // phiên sống sẵn sàng (không đăng xuất, không xác thực lại)
   refreshSession: () => Promise<MeDto | null>; // bọc refreshSession({ broadcast: true })
 }
 
@@ -187,6 +188,11 @@ Khung **không bao giờ chở bí mật**. Áp cho mật khẩu tạm (Task 8: 
 | `useUpdateSettings` | `useMutation` **không** khai `mutationKey`. Biến `{ patch, expectedScope }`. Kiểu `SettingsWriteResult` (`succeeded` + `data` hoặc `stale`). Không khóa module, không đọc lại phiên | `mutationFn` gọi `runScopedWrite` không `lockId`, `refreshSession: 'never'`, hủy `['settings']`, làm mới `SETTINGS_INVALIDATION_KEYS`. Kết quả `error` thì ném lại nguyên lỗi |
 | `useUpsertCatalog` | `useMutation` với `mutationKey` `['org','upsertCatalog']` và biến `{ group, input, expectedScope }`, vì `usePendingCatalogGroups` đọc `variables.group` theo khóa này (`queries/settings.ts:118–125`). Kiểu `SettingsWriteResult`. Không khóa module, không đọc lại phiên | `mutationFn` gọi `runScopedWrite` không `lockId`, `refreshSession: 'never'`, hủy `['org','listCatalog']`, làm mới `CATALOG_INVALIDATION_KEYS`. Kết quả `error` thì ném lại nguyên lỗi |
 
+**Kiểm lại sau khi lõi trả kết quả (bổ sung 21/12/2026, theo mã đã gộp ở PR #140).** `useUpdateSettings` và `useUpsertCatalog` không chuyển thẳng kết quả của `runScopedWrite`. Sau `await runScopedWrite(...)`, **trước khi** đổi kết quả sang `SettingsWriteResult`, hai hook kiểm lại `deps.getScopeGeneration() !== expectedScope || !deps.isSessionReady()`. Lệch một trong hai thì trả `{ status: 'stale' }`, kể cả khi lõi trả `succeeded` hoặc `error`: không trả `data`, không ném lỗi (`queries/settings.ts:82–84`, `115–117`). Lý do: giữa lúc lõi kiểm lần cuối và lúc kết quả về tới hook, phạm vi có thể đã đổi hoặc phiên có thể đang đăng xuất hay xác thực lại. Khi đó màn của phiên cũ không được báo "đã lưu" hay lỗi. Ca kiểm: `queries/scoped-write.test.tsx` "R3: both adapters discard settled data and errors before mapping when scope or readiness changes".
+
+- Đây là phần của hai hook này, **không** thuộc lõi `runScopedWrite`. Không xóa khi sửa hai hook, không chuyển vào lõi.
+- **Hook ghi mới dùng khung (7B trở đi) chỉ kiểm lại thế hệ phạm vi**: sau `await runScopedWrite(...)` (hoặc `await retryScopedSessionRefresh(...)`), nếu `deps.getScopeGeneration() !== expectedScope` thì trả `{ status: 'stale' }`, bỏ `data` và `error`, không ném lỗi. **Không** kiểm `!deps.isSessionReady()` ở bước này. Lý do: hook có `lockId` có pha trong kho lõi (`awaiting_reload`, `session_refresh_failed`), mà kho không giữ `data` hay `error` (mục 3.3). Nếu trả `stale` khi phiên chỉ tạm `isLoggingOut`/`isRevalidating` trong **cùng** thế hệ, màn sẽ lệch pha với kho, nuốt kết quả "thành công một phần" (lần lưu sau gửi lại `POST` tạo trùng) và nuốt lỗi ghi cùng thế hệ (409/422/429). Chặn phiên chưa sẵn sàng trước HTTP và trước `/me` đã do lõi làm. Khi thế hệ đổi, `clearScopedWriteState()` đã dọn kho nên trả `stale` không lệch pha. Mỗi hook mới có một ca kiểm tương tự R3 cho nhánh đổi thế hệ, kèm bằng chứng đỏ khi bỏ bước kiểm. Hai hook settings giữ thêm vế `isSessionReady` vì không có `lockId`, không có pha.
+
 ## 4. Cách một màn mới dùng khung
 
 Theo quy ước tệp Task 6–14. Ví dụ AD-06:
@@ -194,7 +200,7 @@ Theo quy ước tệp Task 6–14. Ví dụ AD-06:
 1. `queries/teams.ts`: khai `teamsKeys` và các danh sách tiền tố làm mới theo bảng trạng thái của 7B. `useListTeams` dùng `useScopedQuery` với `ready` từ `useSessionReady({ permission: ['team.view', 'team.manage'] })`. Hook ghi dùng `runScopedWrite` với `lockId: 'teams'`, quyền ghi `team.manage`, `refreshSession: (result) => <tư cách của me.id trong nhóm đích thay đổi>`. Kết quả thành công một phần định nghĩa ở đây.
 2. `pages/teams/TeamsPage.tsx`: `useListPreferences` + `ListPreferences` (Task 6, bắt buộc cho mọi danh sách theo quy ước tệp). AD-06 có một bảng, bỏ `tableKey`, `allowedFilters: {}`, không lưu `station_id` vào `filters_json`. Cột tùy chọn chốt khi giao 7B. Sau đó `ListStates` + `ResponsiveRecords`.
 3. `pages/teams/TeamFormModal.tsx`: `FormModalShell`, lỗi qua `mapApiErrorToForm`.
-4. **Kiểm thử:** giữ **mọi** ca bắt buộc của bảng tiêu chí và bảng trạng thái của task. Ngoài ra, mỗi lệnh ghi có thêm một ca nối chứng minh màn truyền đúng `lockId`, quyền, `expectedScope`, `cancelKeys`, `invalidateKeys` và chính sách đọc lại phiên. Ca nối là phần bổ sung, không thay ca nào.
+4. **Kiểm thử:** giữ **mọi** ca bắt buộc của bảng tiêu chí và bảng trạng thái của task. Ngoài ra, mỗi lệnh ghi có thêm một ca nối chứng minh màn truyền đúng `lockId`, quyền, `expectedScope`, `cancelKeys`, `invalidateKeys` và chính sách đọc lại phiên. Ca nối là phần bổ sung, không thay ca nào. Hook ghi cũng phải kiểm lại thế hệ phạm vi sau `await` lõi, kèm ca kiểm như R3 (cuối mục 3.8).
 
 ## 5. Bảng tiêu chí đạt cho Task 7K
 
