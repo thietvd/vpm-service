@@ -2,11 +2,18 @@ import type { Page as PwPage } from '@playwright/test';
 import {
   SYSTEM_SETTINGS,
   type AuditLogDto,
+  type CatalogItemDto,
   type Page,
   type SettingKey,
   type SystemSettingsResponse,
 } from '@vpm/shared';
-import { expectExactIdSet, expectSafe } from '../helpers';
+import {
+  expectAllTouchTargets,
+  expectExactIdSet,
+  expectInViewport,
+  expectNoOverflowInPageAndDialogs,
+  expectSafe,
+} from '../helpers';
 import { expect, test } from './fixture';
 
 type NumericSettingKey = Exclude<SettingKey, 'timezone'>;
@@ -364,5 +371,860 @@ test.describe('Real API E2E — AD-04 System Settings', () => {
         'Settings must remain unchanged immediately after each rejected PUT call',
       );
     }
+  });
+});
+
+async function selectMantineOption(
+  page: PwPage,
+  inputLocator: ReturnType<PwPage['locator']>,
+  optionText: string,
+): Promise<void> {
+  await inputLocator.click();
+  const listboxId = await inputLocator.getAttribute('aria-controls');
+  const scope = listboxId ? page.locator(`#${listboxId}`) : page;
+  await scope.getByRole('option', { name: optionText, exact: true }).click();
+}
+
+async function selectCatalogGroupE2E(page: PwPage, groupLabel: string): Promise<void> {
+  await selectMantineOption(page, page.getByTestId('catalog-group-select'), groupLabel);
+}
+
+test.describe('Real API E2E — AD-03 Catalogs & Shared Criteria (09-1..09-9, 09-15)', () => {
+  test('09-1: independent permissions for /danh-muc and /cau-hinh, menu visibility, 0 prefetch GET /settings, and direct API RBAC [Hồi quy]', async ({
+    adminSession,
+    loginWithPermissions,
+    apiCall,
+  }) => {
+    const initialSettingsRes = await apiCall(adminSession, 'GET', '/settings');
+    expect(initialSettingsRes.status()).toBe(200);
+    const initialSettings = (await initialSettingsRes.json()) as SystemSettingsResponse;
+
+    const initialOsRes = await apiCall(adminSession, 'GET', '/catalog/OS?include_inactive=true');
+    expect(initialOsRes.status()).toBe(200);
+    const initialOs = (await initialOsRes.json()) as CatalogItemDto[];
+
+    // 1. Only catalog.manage
+    const catalogOnly = await loginWithPermissions({ permissions: ['catalog.manage'] });
+    const catalogOnlyPage = await catalogOnly.context.newPage();
+    let settingsGetCount = 0;
+    catalogOnlyPage.on('request', (req) => {
+      const url = new URL(req.url());
+      if (url.pathname.endsWith('/api/v1/settings') && req.method() === 'GET') {
+        settingsGetCount += 1;
+      }
+    });
+    await catalogOnlyPage.setViewportSize({ width: 1440, height: 900 });
+    await catalogOnlyPage.goto('/danh-muc');
+    await expect(catalogOnlyPage.getByRole('heading', { name: 'Danh mục hệ thống' })).toBeVisible();
+    await expect(catalogOnlyPage.locator('nav a[href="/danh-muc"]')).toBeVisible();
+    await expect(catalogOnlyPage.locator('nav a[href="/cau-hinh"]')).toHaveCount(0);
+
+    await catalogOnlyPage.goto('/cau-hinh');
+    await expect(catalogOnlyPage.getByRole('heading', { name: 'Không có quyền' })).toBeVisible();
+    expectSafe(
+      settingsGetCount === 0,
+      'User lacking settings.manage must issue zero GET /settings requests',
+    );
+    await catalogOnlyPage.close();
+
+    const getSettingsDenied = await apiCall(catalogOnly, 'GET', '/settings');
+    expectSafe(
+      getSettingsDenied.status() === 403,
+      'GET /settings without settings.manage must return 403',
+    );
+    const getSettingsDeniedBody = (await getSettingsDenied.json()) as { code?: string };
+    expectSafe(
+      getSettingsDeniedBody.code === 'FORBIDDEN',
+      'GET /settings 403 must carry FORBIDDEN',
+    );
+
+    const putSettingsDenied = await apiCall(catalogOnly, 'PUT', '/settings', {
+      data: { bam_don_threshold_seconds: 111 },
+    });
+    expectSafe(
+      putSettingsDenied.status() === 403,
+      'PUT /settings without settings.manage must return 403',
+    );
+    const putSettingsDeniedBody = (await putSettingsDenied.json()) as { code?: string };
+    expectSafe(
+      putSettingsDeniedBody.code === 'FORBIDDEN',
+      'PUT /settings 403 must carry FORBIDDEN',
+    );
+
+    const afterDeniedSettings = (await (
+      await apiCall(adminSession, 'GET', '/settings')
+    ).json()) as SystemSettingsResponse;
+    assertSettingsEqual(
+      afterDeniedSettings,
+      initialSettings,
+      'Settings must remain unchanged after forbidden PUT',
+    );
+
+    // 2. Only settings.manage
+    const settingsOnly = await loginWithPermissions({ permissions: ['settings.manage'] });
+    const settingsOnlyPage = await settingsOnly.context.newPage();
+    await settingsOnlyPage.setViewportSize({ width: 1440, height: 900 });
+    await settingsOnlyPage.goto('/cau-hinh');
+    await expect(
+      settingsOnlyPage.getByRole('heading', { name: 'Cấu hình hệ thống' }),
+    ).toBeVisible();
+    await expect(settingsOnlyPage.locator('nav a[href="/cau-hinh"]')).toBeVisible();
+    await expect(settingsOnlyPage.locator('nav a[href="/danh-muc"]')).toHaveCount(0);
+
+    await settingsOnlyPage.goto('/danh-muc');
+    await expect(settingsOnlyPage.getByRole('heading', { name: 'Không có quyền' })).toBeVisible();
+    await settingsOnlyPage.close();
+
+    // Q4 exception: authenticated user without catalog.manage can still GET /catalog/:group (200), but PUT is 403
+    const getCatalogAllowed = await apiCall(settingsOnly, 'GET', '/catalog/OS');
+    expectSafe(
+      getCatalogAllowed.status() === 200,
+      'GET /catalog/:group must remain 200 for authenticated users without catalog.manage',
+    );
+    const putCatalogDenied = await apiCall(settingsOnly, 'PUT', '/catalog/OS', {
+      data: {
+        items: [
+          {
+            code: 'DENIED_OS',
+            parent_code: null,
+            label_vi: 'Cấm',
+            label_en: 'Denied',
+            sort: 99,
+            active: true,
+          },
+        ],
+      },
+    });
+    expectSafe(
+      putCatalogDenied.status() === 403,
+      'PUT /catalog/:group without catalog.manage must return 403',
+    );
+    const putCatalogDeniedBody = (await putCatalogDenied.json()) as { code?: string };
+    expectSafe(
+      putCatalogDeniedBody.code === 'FORBIDDEN',
+      'PUT /catalog/:group 403 must carry FORBIDDEN',
+    );
+    const afterDeniedOs = (await (
+      await apiCall(adminSession, 'GET', '/catalog/OS?include_inactive=true')
+    ).json()) as CatalogItemDto[];
+    expectExactIdSet(
+      afterDeniedOs.map((i) => i.id),
+      initialOs.map((i) => i.id),
+      'OS catalog IDs after forbidden PUT',
+    );
+
+    // 3. Both permissions
+    const bothSession = await loginWithPermissions({
+      permissions: ['catalog.manage', 'settings.manage'],
+    });
+    const bothPage = await bothSession.context.newPage();
+    await bothPage.setViewportSize({ width: 1440, height: 900 });
+    await bothPage.goto('/danh-muc');
+    await expect(bothPage.locator('nav a[href="/danh-muc"]')).toBeVisible();
+    await expect(bothPage.locator('nav a[href="/cau-hinh"]')).toBeVisible();
+    await bothPage.close();
+
+    // 4. Neither permission
+    const neitherSession = await loginWithPermissions({ permissions: ['audit.view'] });
+    const neitherPage = await neitherSession.context.newPage();
+    await neitherPage.setViewportSize({ width: 1440, height: 900 });
+    await neitherPage.goto('/danh-muc');
+    await expect(neitherPage.getByRole('heading', { name: 'Không có quyền' })).toBeVisible();
+    await expect(neitherPage.locator('nav a[href="/danh-muc"]')).toHaveCount(0);
+    await expect(neitherPage.locator('nav a[href="/cau-hinh"]')).toHaveCount(0);
+    await neitherPage.close();
+  });
+
+  test('09-2 [Hồi quy]: APP session with both permissions reads both, updates catalog (200), and is blocked on PUT /settings (403 WEB_SESSION_REQUIRED)', async ({
+    adminSession,
+    loginWithPermissions,
+    apiCall,
+  }) => {
+    const appSession = await loginWithPermissions({
+      permissions: ['catalog.manage', 'settings.manage'],
+      clientType: 'APP',
+    });
+
+    const getCatalogRes = await apiCall(appSession, 'GET', '/catalog/OS?include_inactive=true');
+    expectSafe(getCatalogRes.status() === 200, 'APP GET /catalog/OS must return 200');
+    const osItems = (await getCatalogRes.json()) as CatalogItemDto[];
+    expectSafe(osItems.length > 0, 'Seeded OS catalog must have at least one item');
+
+    const getSettingsRes = await apiCall(appSession, 'GET', '/settings');
+    expectSafe(getSettingsRes.status() === 200, 'APP GET /settings must return 200');
+    const settingsBefore = (await getSettingsRes.json()) as SystemSettingsResponse;
+
+    const target = osItems[0]!;
+    const updatedLabelVi = `${target.label_vi} APP`;
+    const putCatalogRes = await apiCall(appSession, 'PUT', '/catalog/OS', {
+      data: {
+        items: [
+          {
+            code: target.code,
+            parent_code: null,
+            label_vi: updatedLabelVi,
+            label_en: target.label_en,
+            sort: target.sort,
+            active: target.active,
+          },
+        ],
+      },
+    });
+    expectSafe(putCatalogRes.status() === 200, 'APP PUT /catalog/OS must succeed with 200');
+    const osAfter = (await (
+      await apiCall(adminSession, 'GET', '/catalog/OS?include_inactive=true')
+    ).json()) as CatalogItemDto[];
+    const updatedRow = osAfter.find((row) => row.id === target.id);
+    expectSafe(
+      updatedRow !== undefined && updatedRow.label_vi === updatedLabelVi,
+      'APP catalog update must persist when read back',
+    );
+
+    const putSettingsRes = await apiCall(appSession, 'PUT', '/settings', {
+      data: { bam_don_threshold_seconds: 123 },
+    });
+    expectSafe(putSettingsRes.status() === 403, 'APP PUT /settings must be rejected with 403');
+    const putSettingsErr = (await putSettingsRes.json()) as { code?: string };
+    expectSafe(
+      putSettingsErr.code === 'WEB_SESSION_REQUIRED',
+      'APP PUT /settings 403 must carry WEB_SESSION_REQUIRED',
+    );
+
+    const settingsAfter = (await (
+      await apiCall(adminSession, 'GET', '/settings')
+    ).json()) as SystemSettingsResponse;
+    assertSettingsEqual(
+      settingsAfter,
+      settingsBefore,
+      'Settings must remain unchanged after APP PUT rejection',
+    );
+  });
+
+  test('09-3 & 09-4: add model with active line + sort 0, then clear line and deactivate model while keeping other codes intact', async ({
+    adminSession,
+    apiCall,
+  }) => {
+    // Seed a known active line and an existing model so test never depends on empty seed
+    const lineSeedRes = await apiCall(adminSession, 'PUT', '/catalog/EQUIPMENT_LINE', {
+      data: {
+        items: [
+          {
+            code: 'E2E_LINE_A',
+            parent_code: null,
+            label_vi: 'Dòng E2E A',
+            label_en: 'E2E Line A',
+            sort: 1,
+            active: true,
+          },
+        ],
+      },
+    });
+    expect(lineSeedRes.status(), 'Seed EQUIPMENT_LINE failed').toBe(200);
+
+    const keepSeedRes = await apiCall(adminSession, 'PUT', '/catalog/EQUIPMENT_TYPE', {
+      data: {
+        items: [
+          {
+            code: 'E2E_KEEP_MODEL',
+            parent_code: 'E2E_LINE_A',
+            label_vi: 'Model Giữ Nguyên',
+            label_en: 'Keep Model',
+            sort: 5,
+            active: true,
+          },
+        ],
+      },
+    });
+    expect(keepSeedRes.status(), 'Seed keep EQUIPMENT_TYPE failed').toBe(200);
+
+    const beforeTypes = (await (
+      await apiCall(adminSession, 'GET', '/catalog/EQUIPMENT_TYPE?include_inactive=true')
+    ).json()) as CatalogItemDto[];
+    const keepBefore = beforeTypes.find((row) => row.code === 'E2E_KEEP_MODEL')!;
+
+    const page = await adminSession.context.newPage();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/danh-muc');
+    await expect(page.getByTestId('catalog-group-select')).toBeVisible();
+
+    await selectCatalogGroupE2E(page, 'Loại máy (Model)');
+    await expect(page.locator('[data-catalog-code="E2E_KEEP_MODEL"]')).toBeVisible();
+
+    // 09-3: Add new model with active parent line, custom vi/en labels, sort = 0
+    await page.getByTestId('catalog-add-row').click();
+    const newRow = page.locator('[data-catalog-row="new:1"]');
+    await expect(newRow).toBeVisible();
+
+    await newRow.locator('[data-catalog-field="code"] input').fill('E2E_NEW_M0');
+    await selectMantineOption(
+      page,
+      newRow.locator('[data-catalog-field="parent_code"] input[role="combobox"]'),
+      'Dòng E2E A (E2E_LINE_A)',
+    );
+    await newRow.locator('[data-catalog-field="label_vi"] input').fill('Model Mới 0');
+    await newRow.locator('[data-catalog-field="label_en"] input').fill('New Model 0');
+    await newRow.locator('[data-catalog-field="sort"] input').fill('0');
+
+    await page.getByTestId('catalog-save-button').click();
+    await expect(page.getByRole('status')).toBeVisible();
+
+    // Reload and verify 09-3 via GET + UI
+    await page.reload();
+    await selectCatalogGroupE2E(page, 'Loại máy (Model)');
+    await expect(page.locator('[data-catalog-code="E2E_NEW_M0"]')).toBeVisible();
+
+    const afterAddTypes = (await (
+      await apiCall(adminSession, 'GET', '/catalog/EQUIPMENT_TYPE?include_inactive=true')
+    ).json()) as CatalogItemDto[];
+    const addedItem = afterAddTypes.find((row) => row.code === 'E2E_NEW_M0');
+    expectSafe(addedItem !== undefined, 'Added model must exist in GET /catalog/EQUIPMENT_TYPE');
+    expectSafe(
+      addedItem!.parent_code === 'E2E_LINE_A' &&
+        addedItem!.label_vi === 'Model Mới 0' &&
+        addedItem!.label_en === 'New Model 0' &&
+        addedItem!.sort === 0 &&
+        addedItem!.active === true,
+      'Added model fields must match saved parent, vi/en labels, sort 0, and active',
+    );
+
+    const expectedAfterAddOrder = [...beforeTypes, addedItem!]
+      .sort((a, b) => (a.sort !== b.sort ? a.sort - b.sort : a.id - b.id))
+      .map((row) => row.id);
+    expectExactIdSet(
+      afterAddTypes.map((row) => row.id),
+      expectedAfterAddOrder,
+      'EQUIPMENT_TYPE IDs after adding model with sort 0',
+      { ordered: true },
+    );
+
+    const uiIdsAfterAdd = await page
+      .locator('[data-catalog-row]')
+      .evaluateAll((nodes) => nodes.map((el) => Number(el.getAttribute('data-catalog-id'))));
+    expectExactIdSet(uiIdsAfterAdd, expectedAfterAddOrder, 'Rendered UI IDs after reload', {
+      ordered: true,
+    });
+
+    // 09-4: Clear parent to null and deactivate E2E_NEW_M0 while E2E_KEEP_MODEL stays active
+    const targetRow = page.locator(`[data-catalog-row="id:${addedItem!.id}"]`);
+    await targetRow.locator(`[data-catalog-clear-parent="id:${addedItem!.id}"]`).click();
+    await targetRow.locator('[data-catalog-field="active"] input[type="checkbox"]').uncheck();
+    await page.getByTestId('catalog-save-button').click();
+    await expect(page.getByRole('status')).toBeVisible();
+
+    // Default GET omits the deactivated ID
+    const defaultActiveTypes = (await (
+      await apiCall(adminSession, 'GET', '/catalog/EQUIPMENT_TYPE')
+    ).json()) as CatalogItemDto[];
+    const expectedActiveIds = afterAddTypes
+      .filter((row) => row.active && row.id !== addedItem!.id)
+      .map((row) => row.id);
+    expectExactIdSet(
+      defaultActiveTypes.map((row) => row.id),
+      expectedActiveIds,
+      'Default GET /catalog/EQUIPMENT_TYPE must omit deactivated model ID',
+    );
+
+    // Admin GET (include_inactive=true) and reloaded UI include all IDs with updated target and untouched siblings
+    const adminTypesAfterDeactivate = (await (
+      await apiCall(adminSession, 'GET', '/catalog/EQUIPMENT_TYPE?include_inactive=true')
+    ).json()) as CatalogItemDto[];
+    expectExactIdSet(
+      adminTypesAfterDeactivate.map((row) => row.id),
+      expectedAfterAddOrder,
+      'Admin GET with include_inactive=true must retain all model IDs',
+      { ordered: true },
+    );
+    const deactivatedRow = adminTypesAfterDeactivate.find((row) => row.id === addedItem!.id)!;
+    expectSafe(
+      deactivatedRow.parent_code === null && deactivatedRow.active === false,
+      'Deactivated model must persist parent_code: null and active: false',
+    );
+    const keepAfter = adminTypesAfterDeactivate.find((row) => row.id === keepBefore.id)!;
+    expectSafe(
+      keepAfter.parent_code === keepBefore.parent_code &&
+        keepAfter.label_vi === keepBefore.label_vi &&
+        keepAfter.label_en === keepBefore.label_en &&
+        keepAfter.sort === keepBefore.sort &&
+        keepAfter.active === keepBefore.active,
+      'Sibling model must remain completely unchanged after saving another row',
+    );
+
+    await page.reload();
+    await selectCatalogGroupE2E(page, 'Loại máy (Model)');
+    const reloadedRow = page.locator(`[data-catalog-row="id:${addedItem!.id}"]`);
+    await expect(reloadedRow).toBeVisible();
+    const checkedAfterReload = await reloadedRow
+      .locator('[data-catalog-field="active"] input[type="checkbox"]')
+      .isChecked();
+    expectSafe(!checkedAfterReload, 'Deactivated model checkbox must stay unchecked after reload');
+    await page.close();
+  });
+
+  test('09-5: closed group GENDER blocks adding new code while allowing edit; open group OS allows adding new code', async ({
+    adminSession,
+    apiCall,
+  }) => {
+    const beforeGender = (await (
+      await apiCall(adminSession, 'GET', '/catalog/GENDER?include_inactive=true')
+    ).json()) as CatalogItemDto[];
+    expectSafe(beforeGender.length > 0, 'GENDER catalog must be seeded');
+
+    const page = await adminSession.context.newPage();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/danh-muc');
+    await selectCatalogGroupE2E(page, 'Giới tính');
+    await expect(page.locator(`[data-catalog-row="id:${beforeGender[0]!.id}"]`)).toBeVisible();
+    await expect(page.getByTestId('catalog-add-row')).toHaveCount(0);
+
+    // Edit existing GENDER label and save
+    const firstGenderRow = page.locator(`[data-catalog-row="id:${beforeGender[0]!.id}"]`);
+    const nextGenderLabel = `${beforeGender[0]!.label_vi} Sửa`;
+    await firstGenderRow.locator('[data-catalog-field="label_vi"] input').fill(nextGenderLabel);
+    await page.getByTestId('catalog-save-button').click();
+    await expect(page.getByRole('status')).toBeVisible();
+
+    // Direct API attempt to add code in closed group GENDER -> 422 CATALOG_NOT_EXTENSIBLE [Hồi quy]
+    const forceAddRes = await apiCall(adminSession, 'PUT', '/catalog/GENDER', {
+      data: {
+        items: [
+          {
+            code: 'OTHER_NEW',
+            parent_code: null,
+            label_vi: 'Khác',
+            label_en: 'Other',
+            sort: 99,
+            active: true,
+          },
+        ],
+      },
+    });
+    expectSafe(forceAddRes.status() === 422, 'Adding code to closed group GENDER must return 422');
+    const forceAddErr = (await forceAddRes.json()) as { code?: string };
+    expectSafe(
+      forceAddErr.code === 'CATALOG_NOT_EXTENSIBLE',
+      'Adding code to closed group GENDER must return CATALOG_NOT_EXTENSIBLE',
+    );
+    const afterGender = (await (
+      await apiCall(adminSession, 'GET', '/catalog/GENDER?include_inactive=true')
+    ).json()) as CatalogItemDto[];
+    expectExactIdSet(
+      afterGender.map((row) => row.id),
+      beforeGender.map((row) => row.id),
+      'GENDER IDs must not change after rejected add',
+    );
+
+    // Open group OS allows Add
+    await selectCatalogGroupE2E(page, 'Hệ điều hành');
+    await expect(page.getByTestId('catalog-add-row')).toBeVisible();
+    await page.getByTestId('catalog-add-row').click();
+    const newOsRow = page.locator('[data-catalog-row="new:1"]');
+    await newOsRow.locator('[data-catalog-field="code"] input').fill('E2E_OS_OPEN');
+    await newOsRow.locator('[data-catalog-field="label_vi"] input').fill('OS Mở');
+    await newOsRow.locator('[data-catalog-field="label_en"] input').fill('Open OS');
+    await newOsRow.locator('[data-catalog-field="sort"] input').fill('10');
+    await page.getByTestId('catalog-save-button').click();
+    await expect(page.getByRole('status')).toBeVisible();
+
+    const afterOs = (await (
+      await apiCall(adminSession, 'GET', '/catalog/OS?include_inactive=true')
+    ).json()) as CatalogItemDto[];
+    expectSafe(
+      afterOs.some((row) => row.code === 'E2E_OS_OPEN'),
+      'Added code in open group OS must persist',
+    );
+    await page.close();
+  });
+
+  test('09-6, 09-7, 09-8 [Hồi quy]: direct API rejects invalid/inactive parent (422), duplicate codes (409), and boundary violations (400) without partial writes', async ({
+    adminSession,
+    apiCall,
+  }) => {
+    // Prepare active + inactive parent lines and a model pointing to active line
+    expect(
+      (
+        await apiCall(adminSession, 'PUT', '/catalog/EQUIPMENT_LINE', {
+          data: {
+            items: [
+              {
+                code: 'E2E_ACT_LINE',
+                parent_code: null,
+                label_vi: 'Dòng Hoạt Động',
+                label_en: 'Active Line',
+                sort: 1,
+                active: true,
+              },
+              {
+                code: 'E2E_OFF_LINE',
+                parent_code: null,
+                label_vi: 'Dòng Ngừng',
+                label_en: 'Inactive Line',
+                sort: 2,
+                active: false,
+              },
+            ],
+          },
+        })
+      ).status(),
+    ).toBe(200);
+
+    expect(
+      (
+        await apiCall(adminSession, 'PUT', '/catalog/EQUIPMENT_TYPE', {
+          data: {
+            items: [
+              {
+                code: 'E2E_BOUND_MODEL',
+                parent_code: 'E2E_ACT_LINE',
+                label_vi: 'Model Gốc',
+                label_en: 'Base Model',
+                sort: 1,
+                active: true,
+              },
+            ],
+          },
+        })
+      ).status(),
+    ).toBe(200);
+
+    // 09-6: missing parent and inactive parent -> 422 CATALOG_PARENT_INVALID, parent unchanged
+    for (const badParent of ['NO_SUCH_LINE', 'E2E_OFF_LINE']) {
+      const res = await apiCall(adminSession, 'PUT', '/catalog/EQUIPMENT_TYPE', {
+        data: {
+          items: [
+            {
+              code: 'E2E_BOUND_MODEL',
+              parent_code: badParent,
+              label_vi: 'Model Đổi',
+              label_en: 'Changed Model',
+              sort: 1,
+              active: true,
+            },
+          ],
+        },
+      });
+      expectSafe(res.status() === 422, 'Invalid or inactive parent must return 422');
+      const err = (await res.json()) as { code?: string };
+      expectSafe(
+        err.code === 'CATALOG_PARENT_INVALID',
+        'Invalid or inactive parent must return CATALOG_PARENT_INVALID',
+      );
+      const typesAfter = (await (
+        await apiCall(adminSession, 'GET', '/catalog/EQUIPMENT_TYPE?include_inactive=true')
+      ).json()) as CatalogItemDto[];
+      const row = typesAfter.find((i) => i.code === 'E2E_BOUND_MODEL')!;
+      expectSafe(
+        row.parent_code === 'E2E_ACT_LINE',
+        'Original parent_code must be preserved after 422 CATALOG_PARENT_INVALID',
+      );
+    }
+
+    // 09-7: case-variant of existing code & duplicate pair in one batch -> 409 CONFLICT, no partial write
+    expect(
+      (
+        await apiCall(adminSession, 'PUT', '/catalog/OS', {
+          data: {
+            items: [
+              {
+                code: 'E2E_OS_EXIST',
+                parent_code: null,
+                label_vi: 'OS Sẵn',
+                label_en: 'Existing OS',
+                sort: 1,
+                active: true,
+              },
+            ],
+          },
+        })
+      ).status(),
+    ).toBe(200);
+    const osBeforeConflict = (await (
+      await apiCall(adminSession, 'GET', '/catalog/OS?include_inactive=true')
+    ).json()) as CatalogItemDto[];
+
+    const caseConflictRes = await apiCall(adminSession, 'PUT', '/catalog/OS', {
+      data: {
+        items: [
+          {
+            code: 'e2e_os_exist',
+            parent_code: null,
+            label_vi: 'Trùng Hoa Thường',
+            label_en: 'Case Conflict',
+            sort: 2,
+            active: true,
+          },
+        ],
+      },
+    });
+    expectSafe(caseConflictRes.status() === 409, 'Case-insensitive duplicate must return 409');
+    expectSafe(
+      ((await caseConflictRes.json()) as { code?: string }).code === 'CONFLICT',
+      'Case-insensitive duplicate 409 must carry CONFLICT',
+    );
+
+    const batchDupRes = await apiCall(adminSession, 'PUT', '/catalog/OS', {
+      data: {
+        items: [
+          {
+            code: 'E2E_DUP_PAIR',
+            parent_code: null,
+            label_vi: 'A',
+            label_en: 'A',
+            sort: 1,
+            active: true,
+          },
+          {
+            code: 'e2e_dup_pair',
+            parent_code: null,
+            label_vi: 'B',
+            label_en: 'B',
+            sort: 2,
+            active: true,
+          },
+        ],
+      },
+    });
+    expectSafe(batchDupRes.status() === 409, 'In-batch duplicate codes must return 409');
+    expectSafe(
+      ((await batchDupRes.json()) as { code?: string }).code === 'CONFLICT',
+      'In-batch duplicate 409 must carry CONFLICT',
+    );
+
+    const osAfterConflict = (await (
+      await apiCall(adminSession, 'GET', '/catalog/OS?include_inactive=true')
+    ).json()) as CatalogItemDto[];
+    expectExactIdSet(
+      osAfterConflict.map((i) => i.id),
+      osBeforeConflict.map((i) => i.id),
+      'OS IDs must remain unchanged after 409 conflicts',
+    );
+
+    // 09-8: 501 items, code length 41, label length 201, sort -1 -> 400 VALIDATION_FAILED, no writes
+    const invalidPayloads = [
+      {
+        items: Array.from({ length: 501 }, (_, idx) => ({
+          code: `OVER_${idx + 1}`,
+          parent_code: null,
+          label_vi: `N${idx + 1}`,
+          label_en: `L${idx + 1}`,
+          sort: idx,
+          active: true,
+        })),
+      },
+      {
+        items: [
+          {
+            code: 'A'.repeat(41),
+            parent_code: null,
+            label_vi: 'A',
+            label_en: 'A',
+            sort: 0,
+            active: true,
+          },
+        ],
+      },
+      {
+        items: [
+          {
+            code: 'E2E_LEN201',
+            parent_code: null,
+            label_vi: 'X'.repeat(201),
+            label_en: 'A',
+            sort: 0,
+            active: true,
+          },
+        ],
+      },
+      {
+        items: [
+          {
+            code: 'E2E_NEGSORT',
+            parent_code: null,
+            label_vi: 'A',
+            label_en: 'A',
+            sort: -1,
+            active: true,
+          },
+        ],
+      },
+    ];
+
+    for (const payload of invalidPayloads) {
+      const res = await apiCall(adminSession, 'PUT', '/catalog/OS', { data: payload });
+      expectSafe(res.status() === 400, 'Boundary violation payload must return 400');
+      expectSafe(
+        ((await res.json()) as { code?: string }).code === 'VALIDATION_FAILED',
+        'Boundary violation 400 must carry VALIDATION_FAILED',
+      );
+    }
+
+    const osAfterBounds = (await (
+      await apiCall(adminSession, 'GET', '/catalog/OS?include_inactive=true')
+    ).json()) as CatalogItemDto[];
+    expectExactIdSet(
+      osAfterBounds.map((i) => i.id),
+      osBeforeConflict.map((i) => i.id),
+      'OS IDs must remain unchanged after 400 boundary rejections',
+    );
+  });
+
+  test('09-9: saving AD-03 columns persists across reload with empty filters_json', async ({
+    adminSession,
+  }) => {
+    const page = await adminSession.context.newPage();
+    const prefPutBodies: Array<Record<string, unknown>> = [];
+    page.on('request', (req) => {
+      const url = new URL(req.url());
+      if (url.pathname.endsWith('/api/v1/me/preferences') && req.method() === 'PUT') {
+        const raw = req.postData();
+        if (raw) {
+          prefPutBodies.push(JSON.parse(raw) as Record<string, unknown>);
+        }
+      }
+    });
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/danh-muc');
+    await expect(page.locator('[data-catalog-row]').first()).toBeVisible();
+    await expect(page.locator('th[data-catalog-col="sort"]')).toBeVisible();
+
+    await page.getByRole('button', { name: 'Cột hiển thị' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('checkbox', { name: 'Thứ tự' }).uncheck();
+    await dialog.getByRole('button', { name: 'Lưu tùy chọn' }).click();
+    await expect(dialog).toBeHidden();
+
+    expectSafe(
+      prefPutBodies.length === 1,
+      'Saving AD-03 columns must send one PUT /me/preferences',
+    );
+    expectSafe(
+      prefPutBodies[0]!['screen_code'] === 'AD-03',
+      'AD-03 preference PUT must target screen_code AD-03',
+    );
+    expectExactIdSet(
+      Object.keys((prefPutBodies[0]!['filters_json'] as Record<string, unknown>) ?? {}),
+      [],
+      'AD-03 preference PUT must keep filters_json empty without group or code',
+    );
+
+    await expect(page.locator('th[data-catalog-col="sort"]')).toHaveCount(0);
+
+    await page.reload();
+    await expect(page.locator('[data-catalog-row]').first()).toBeVisible();
+    await expect(page.locator('th[data-catalog-col="sort"]')).toHaveCount(0);
+    await page.close();
+  });
+
+  test('09-15 [Bố cục]: AD-03 model edit (with clear-parent button) and AD-04 last-field error pass overflow, viewport, and mobile touch targets across all 4 viewports', async ({
+    adminSession,
+    apiCall,
+  }) => {
+    expect(
+      (
+        await apiCall(adminSession, 'PUT', '/catalog/EQUIPMENT_LINE', {
+          data: {
+            items: [
+              {
+                code: 'E2E_LAY_LINE',
+                parent_code: null,
+                label_vi: 'Dòng Bố Cục',
+                label_en: 'Layout Line',
+                sort: 1,
+                active: true,
+              },
+            ],
+          },
+        })
+      ).status(),
+    ).toBe(200);
+
+    expect(
+      (
+        await apiCall(adminSession, 'PUT', '/catalog/EQUIPMENT_TYPE', {
+          data: {
+            items: [
+              {
+                code: 'E2E_LAY_MODEL',
+                parent_code: 'E2E_LAY_LINE',
+                label_vi: 'Model Bố Cục',
+                label_en: 'Layout Model',
+                sort: 1,
+                active: true,
+              },
+            ],
+          },
+        })
+      ).status(),
+    ).toBe(200);
+
+    const viewports = [
+      { width: 1440, height: 900, mobile: false },
+      { width: 1280, height: 800, mobile: false },
+      { width: 390, height: 844, mobile: true },
+      { width: 360, height: 740, mobile: true },
+    ] as const;
+
+    const page = await adminSession.context.newPage();
+
+    for (const vp of viewports) {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+
+      // AD-03: EQUIPMENT_TYPE editing model with clear-parent button and error on last row's sort input
+      await page.goto('/danh-muc');
+      await selectCatalogGroupE2E(page, 'Loại máy (Model)');
+      const lastRow = page.locator('[data-catalog-row]').last();
+      await expect(lastRow).toBeVisible();
+
+      const clearParentBtn = page.locator('[data-catalog-clear-parent]').first();
+      await expect(clearParentBtn).toBeVisible();
+
+      const lastSortInput = lastRow.locator('[data-catalog-field="sort"] input');
+      await lastSortInput.fill('-1');
+      await page.getByTestId('catalog-save-button').click();
+
+      const lastSortError = lastRow.locator('[data-catalog-field="sort"] [class*="error"]');
+      await expect(lastSortError).toBeVisible();
+
+      await expectNoOverflowInPageAndDialogs(page);
+      await lastSortInput.scrollIntoViewIfNeeded();
+      await expectInViewport(page, lastSortInput);
+      await lastSortError.scrollIntoViewIfNeeded();
+      await expectInViewport(page, lastSortError);
+      await page.getByTestId('catalog-save-button').scrollIntoViewIfNeeded();
+      await expectInViewport(page, page.getByTestId('catalog-save-button'));
+
+      if (vp.mobile) {
+        await expectAllTouchTargets(page.locator('main'));
+      }
+
+      // AD-04: trigger error on last field (auth.session_absolute_hours)
+      await page.goto('/cau-hinh');
+      const lastSettingInput = page.locator(
+        '[data-setting-key="auth.session_absolute_hours"] input',
+      );
+      await expect(lastSettingInput).toBeVisible();
+      await lastSettingInput.fill('0');
+      await page.locator('button[type="submit"]').click();
+
+      const lastSettingError = page.locator(
+        '[data-setting-key="auth.session_absolute_hours"] [class*="error"]',
+      );
+      await expect(lastSettingError).toBeVisible();
+
+      await expectNoOverflowInPageAndDialogs(page);
+      await lastSettingInput.scrollIntoViewIfNeeded();
+      await expectInViewport(page, lastSettingInput);
+      await lastSettingError.scrollIntoViewIfNeeded();
+      await expectInViewport(page, lastSettingError);
+      await page.locator('button[type="submit"]').scrollIntoViewIfNeeded();
+      await expectInViewport(page, page.locator('button[type="submit"]'));
+
+      if (vp.mobile) {
+        await expectAllTouchTargets(page.locator('main'));
+      }
+    }
+
+    await page.close();
   });
 });
