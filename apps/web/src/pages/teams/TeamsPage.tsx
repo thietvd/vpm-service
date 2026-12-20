@@ -51,9 +51,7 @@ export function TeamsPage() {
   const { syncState, acknowledgeReload, scopeGenAtRender } = mutations;
 
   const blockingSessionSync =
-    syncState.phase === 'writing' ||
-    syncState.phase === 'refreshing_session' ||
-    syncState.phase === 'session_refresh_failed';
+    syncState.phase === 'refreshing_session' || syncState.phase === 'session_refresh_failed';
 
   const [selectedStationId, setSelectedStationId] = useState<number | null>(null);
   const [modalTarget, setModalTarget] = useState<TeamModalTarget | null>(null);
@@ -118,6 +116,7 @@ export function TeamsPage() {
   const awaitingFreshList = syncState.phase === 'awaiting_reload' && !isListFreshAfterWrite;
   const actionsLocked =
     isSavingLocal ||
+    syncState.phase === 'writing' ||
     blockingSessionSync ||
     awaitingFreshList ||
     teamsQuery.isPending ||

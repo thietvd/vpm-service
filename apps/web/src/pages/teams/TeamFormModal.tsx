@@ -1,4 +1,5 @@
 import { Box, Button, Checkbox, Group, Select, Stack, Text, TextInput } from '@mantine/core';
+import { useMediaQuery } from '@mantine/hooks';
 import { useQueryClient } from '@tanstack/react-query';
 import type {
   CreateTeamInput,
@@ -109,6 +110,9 @@ function TeamFormBody({
 }: TeamFormBodyProps) {
   const { t } = useTranslation(['teams', 'common', 'errors']);
   const queryClient = useQueryClient();
+  const isDesktop = useMediaQuery('(min-width: 48em)', false, {
+    getInitialValueInEffect: false,
+  });
 
   const [stationId, setStationId] = useState<number | null>(() =>
     target.kind === 'edit' ? target.team.station_id : target.initialStationId,
@@ -557,6 +561,7 @@ function TeamFormBody({
               borderRadius: tokens.rounded.md,
               padding: tokens.spacing.xs,
               minWidth: 0,
+              ...(isDesktop ? { maxHeight: '14rem', overflowY: 'auto' as const } : {}),
             }}
           >
             <Stack gap={2} style={{ minWidth: 0 }}>

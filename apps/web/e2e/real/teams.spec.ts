@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import type { Page as PwPage } from '@playwright/test';
-import type { StationDto } from '@vpm/shared';
+import type { StationDto, TeamDto } from '@vpm/shared';
 import {
   expectAllTouchTargets,
   expectExactIdSet,
@@ -12,9 +12,14 @@ import {
 } from '../helpers';
 import { expect, test } from './fixture';
 import {
+  createAndLoginRoleUser,
   createFourLevelStationTree,
   createStationViaApi,
+  createTeamViaApi,
+  createUserViaApi,
   listStationsViaApi,
+  listTeamsViaApi,
+  updateTeamViaApi,
 } from './teams.fixture';
 
 async function readRenderedStationIds(page: PwPage): Promise<number[]> {
@@ -611,4 +616,699 @@ test.describe('Real API E2E — AD-02 Service Stations', () => {
   });
 });
 
-// Task 7B (AD-06 teams real E2E tests) will be appended below.
+function expectTeamsUnchanged(
+  before: readonly TeamDto[],
+  after: readonly TeamDto[],
+  label: string,
+): void {
+  expectExactIdSet(
+    after.map((t) => t.id),
+    before.map((t) => t.id),
+    `${label} — team ID set unchanged`,
+  );
+  const beforeById = new Map(before.map((t) => [t.id, t]));
+  const allMatch = after.every((cur) => {
+    const prev = beforeById.get(cur.id);
+    if (!prev) {
+      return false;
+    }
+    const prevMembers = prev.members
+      .map((m) => m.id)
+      .sort((a, b) => a - b)
+      .join(',');
+    const curMembers = cur.members
+      .map((m) => m.id)
+      .sort((a, b) => a - b)
+      .join(',');
+    return (
+      cur.station_id === prev.station_id &&
+      cur.name === prev.name &&
+      cur.lead_user_id === prev.lead_user_id &&
+      cur.active === prev.active &&
+      curMembers === prevMembers
+    );
+  });
+  expectSafe(allMatch, 'Every team field and member set must remain unchanged');
+}
+
+test.describe('Real API E2E — AD-06 Technician Teams', () => {
+  test('07B-1, 07B-2, 07B-3, 07B-9: COORD creates empty team, adds/removes all members, switches lead to another team lead without /users, switches station on create form, verifies 4-viewport layout and mobile 48x48 touch targets in vi/en', async ({
+    browser,
+    adminSession,
+    apiCall,
+    loginSession,
+    withLiveServers,
+  }) => {
+    const suffix = randomBytes(3).toString('hex');
+    const tree = await createFourLevelStationTree(apiCall, adminSession, suffix);
+    const siblingStation = await createStationViaApi(apiCall, adminSession, {
+      parent_id: tree.level2.id,
+      name: `Tầng 3 Nhánh Phụ ${suffix}`,
+      type: 'BRANCH',
+      province: 'Hà Nội',
+      city: 'Hai Bà Trưng',
+      active: true,
+    });
+
+    const coordHandle = await createAndLoginRoleUser(browser, apiCall, loginSession, adminSession, {
+      username: `coord.${suffix}`,
+      full_name: `Điều Phối ${suffix}`,
+      role_codes: ['COORD'],
+      station_ids: [tree.level2.id],
+      all_stations: false,
+    });
+
+    try {
+      const lead1 = (
+        await createUserViaApi(apiCall, adminSession, {
+          username: `lead1.${suffix}`,
+          full_name: `Trưởng Nhóm 1 ${suffix}`,
+          role_codes: ['TEAM_LEAD'],
+          station_ids: [tree.level3.id],
+          all_stations: false,
+        })
+      ).user;
+      const lead2 = (
+        await createUserViaApi(apiCall, adminSession, {
+          username: `lead2.${suffix}`,
+          full_name: `Trưởng Nhóm 2 ${suffix}`,
+          role_codes: ['TEAM_LEAD'],
+          station_ids: [tree.level3.id],
+          all_stations: false,
+        })
+      ).user;
+      const leadSibling = (
+        await createUserViaApi(apiCall, adminSession, {
+          username: `leadsib.${suffix}`,
+          full_name: `Trưởng Nhánh Phụ ${suffix}`,
+          role_codes: ['TEAM_LEAD'],
+          station_ids: [siblingStation.id],
+          all_stations: false,
+        })
+      ).user;
+      const eng1 = (
+        await createUserViaApi(apiCall, adminSession, {
+          username: `eng1.${suffix}`,
+          full_name: `KTV Một ${suffix}`,
+          role_codes: ['ENG'],
+          station_ids: [tree.level3.id],
+          all_stations: false,
+        })
+      ).user;
+      const eng2 = (
+        await createUserViaApi(apiCall, adminSession, {
+          username: `eng2.${suffix}`,
+          full_name: `KTV Hai ${suffix}`,
+          role_codes: ['ENG'],
+          station_ids: [tree.level3.id],
+          all_stations: false,
+        })
+      ).user;
+
+      // Second team at level3 led by lead2 (so lead2 already leads another team for 07B-2)
+      const teamBeta = await createTeamViaApi(apiCall, adminSession, {
+        station_id: tree.level3.id,
+        name: `Nhóm Beta ${suffix}`,
+        lead_user_id: lead2.id,
+        active: true,
+      });
+
+      const coordPage = await coordHandle.session.context.newPage();
+      let usersEndpointCalls = 0;
+      coordPage.on('request', (req) => {
+        const pathname = new URL(req.url()).pathname;
+        if (pathname === '/api/v1/users' || pathname.startsWith('/api/v1/users/')) {
+          usersEndpointCalls += 1;
+        }
+      });
+
+      await coordPage.setViewportSize({ width: 1440, height: 900 });
+      await withLiveServers(() => coordPage.goto('/nhom-ktv'));
+      await expect(coordPage.getByRole('heading', { level: 1 })).toHaveText('Nhóm KTV');
+      await expect(coordPage.getByTestId(`team-row-${teamBeta.id}`)).toBeVisible();
+
+      // 07B-1: COORD creates an EMPTY team at child station level3 (POST only, 0 PUT)
+      const teamAlphaName = `Nhóm Alpha ${suffix}`;
+      await coordPage.getByRole('button', { name: 'Tạo nhóm', exact: true }).click();
+      const createDialog = coordPage.getByRole('dialog');
+      await waitModalReady(createDialog);
+
+      await createDialog.getByRole('combobox', { name: /Trạm dịch vụ/i }).click();
+      await coordPage.getByRole('option', { name: tree.level3.name, exact: true }).click();
+      await createDialog.getByRole('textbox', { name: /Tên nhóm/i }).fill(teamAlphaName);
+
+      await expect(createDialog.getByLabel(eng1.full_name, { exact: true })).toBeVisible();
+      await createDialog.getByRole('combobox', { name: /Trưởng nhóm/i }).click();
+      await coordPage.getByRole('option', { name: lead1.full_name, exact: true }).click();
+
+      let putCallsDuringEmptyCreate = 0;
+      const trackEmptyCreatePut = (req: { method: () => string; url: () => string }) => {
+        if (req.method() === 'PUT' && new URL(req.url()).pathname.startsWith('/api/v1/teams/')) {
+          putCallsDuringEmptyCreate += 1;
+        }
+      };
+      coordPage.on('request', trackEmptyCreatePut);
+      await createDialog.getByRole('button', { name: 'Lưu', exact: true }).click();
+      await expect(createDialog).toBeHidden();
+      coordPage.off('request', trackEmptyCreatePut);
+      expectSafe(putCallsDuringEmptyCreate === 0, 'Creating empty team must not issue PUT');
+
+      await withLiveServers(() => coordPage.reload());
+      const teamsAfterCreate = await listTeamsViaApi(apiCall, coordHandle.session);
+      const teamAlpha = teamsAfterCreate.find((t) => t.name === teamAlphaName);
+      expectSafe(
+        teamAlpha !== undefined &&
+          teamAlpha.station_id === tree.level3.id &&
+          teamAlpha.lead_user_id === lead1.id &&
+          teamAlpha.active === true &&
+          teamAlpha.members.length === 0,
+        'Created empty team matches station, lead, active=true, and empty members after reload',
+      );
+
+      await expect(coordPage.getByTestId(`team-row-${teamAlpha!.id}`)).toBeVisible();
+      await expect(coordPage.getByTestId(`team-row-${teamAlpha!.id}`)).toContainText(
+        '0 thành viên',
+      );
+      await maybeCaptureScreenshot(coordPage, 'ad06-empty-team-vi-1440x900.png');
+
+      await setViewportAndWaitLayout(coordPage, 390, 844);
+      await expectNoOverflowInPageAndDialogs(coordPage);
+      await maybeCaptureScreenshot(coordPage, 'ad06-empty-team-vi-390x844.png');
+
+      // 07B-1: Edit Team Alpha -> add eng1 and eng2 -> verify after reload
+      await setViewportAndWaitLayout(coordPage, 1440, 900);
+      await coordPage
+        .getByRole('button', { name: `Sửa nhóm ${teamAlphaName}`, exact: true })
+        .click();
+      const editDialog = coordPage.getByRole('dialog');
+      await waitModalReady(editDialog);
+      await editDialog.getByLabel(eng1.full_name, { exact: true }).check();
+      await editDialog.getByLabel(eng2.full_name, { exact: true }).check();
+      await editDialog.getByRole('button', { name: 'Lưu', exact: true }).click();
+      await expect(editDialog).toBeHidden();
+
+      await withLiveServers(() => coordPage.reload());
+      const teamsAfterAdd = await listTeamsViaApi(apiCall, coordHandle.session);
+      const alphaWithMembers = teamsAfterAdd.find((t) => t.id === teamAlpha!.id);
+      expectExactIdSet(
+        (alphaWithMembers?.members ?? []).map((m) => m.id),
+        [eng1.id, eng2.id],
+        '07B-1 added members match after reload',
+      );
+      await expect(coordPage.getByTestId(`team-row-${teamAlpha!.id}`)).toContainText(
+        '2 thành viên',
+      );
+
+      // 07B-2: COORD changes ONLY lead of Team Alpha from lead1 to lead2 (who already leads Team Beta)
+      await coordPage
+        .getByRole('button', { name: `Sửa nhóm ${teamAlphaName}`, exact: true })
+        .click();
+      await waitModalReady(editDialog);
+      await editDialog.getByRole('combobox', { name: /Trưởng nhóm/i }).click();
+      await expect(
+        coordPage.getByRole('option', { name: lead2.full_name, exact: true }),
+      ).toBeVisible();
+      await expect(
+        coordPage.getByRole('option', { name: eng1.full_name, exact: true }),
+      ).toHaveCount(0);
+      await coordPage.getByRole('option', { name: lead2.full_name, exact: true }).click();
+      await maybeCaptureScreenshot(coordPage, 'ad06-coord-change-lead-vi-1440x900.png');
+      await editDialog.getByRole('button', { name: 'Lưu', exact: true }).click();
+      await expect(editDialog).toBeHidden();
+
+      await withLiveServers(() => coordPage.reload());
+      const teamsAfterLeadSwitch = await listTeamsViaApi(apiCall, coordHandle.session);
+      const alphaAfterLead = teamsAfterLeadSwitch.find((t) => t.id === teamAlpha!.id);
+      const betaAfterLead = teamsAfterLeadSwitch.find((t) => t.id === teamBeta.id);
+      expectSafe(
+        alphaAfterLead?.lead_user_id === lead2.id && betaAfterLead?.lead_user_id === lead2.id,
+        '07B-2 both teams have lead2 as lead_user_id after reload',
+      );
+      expectExactIdSet(
+        (alphaAfterLead?.members ?? []).map((m) => m.id),
+        [eng1.id, eng2.id],
+        '07B-2 changing only lead preserves full member_ids without duplicates',
+      );
+
+      // 07B-9 [Bố cục]: 4 viewports (1440x900, 1280x800, 390x844, 360x740) + mobile 48x48 touch targets in main and edit dialog
+      for (const vp of [
+        { width: 1440, height: 900, mobile: false },
+        { width: 1280, height: 800, mobile: false },
+        { width: 390, height: 844, mobile: true },
+        { width: 360, height: 740, mobile: true },
+      ]) {
+        await setViewportAndWaitLayout(coordPage, vp.width, vp.height);
+        await expectNoOverflowInPageAndDialogs(coordPage);
+        if (vp.mobile) {
+          await expectAllTouchTargets(coordPage.getByRole('main'), 48);
+        }
+
+        await coordPage
+          .getByRole('button', { name: `Sửa nhóm ${teamAlphaName}`, exact: true })
+          .click();
+        await waitModalReady(editDialog);
+        await expect(
+          editDialog.getByRole('button', { name: 'Xóa lựa chọn', exact: true }),
+        ).toBeVisible();
+        await expectNoOverflowInPageAndDialogs(coordPage);
+        await expectInViewport(
+          coordPage,
+          editDialog.getByRole('button', { name: 'Lưu', exact: true }),
+        );
+        const activeCheckbox = editDialog.getByLabel('Đang hoạt động', { exact: true });
+        await activeCheckbox.scrollIntoViewIfNeeded();
+        await expectInViewport(coordPage, activeCheckbox);
+
+        if (vp.mobile) {
+          await expectAllTouchTargets(editDialog, 48);
+          const nameFontSize = await editDialog
+            .getByRole('textbox', { name: /Tên nhóm/i })
+            .evaluate((el) => Number.parseFloat(window.getComputedStyle(el).fontSize));
+          expect(nameFontSize).toBeGreaterThanOrEqual(16);
+          if (vp.width === 390) {
+            await maybeCaptureScreenshot(coordPage, 'ad06-coord-change-lead-vi-390x844.png');
+          }
+        }
+
+        await editDialog.getByRole('button', { name: 'Đóng', exact: true }).click();
+        await expect(editDialog).toBeHidden();
+      }
+
+      // 07B-1: Remove all members deliberately via Clear selection and set active=false
+      await setViewportAndWaitLayout(coordPage, 1440, 900);
+      await coordPage
+        .getByRole('button', { name: `Sửa nhóm ${teamAlphaName}`, exact: true })
+        .click();
+      await waitModalReady(editDialog);
+      await editDialog.getByRole('button', { name: 'Xóa lựa chọn', exact: true }).click();
+      await editDialog.getByLabel('Đang hoạt động', { exact: true }).uncheck();
+      await editDialog.getByRole('button', { name: 'Lưu', exact: true }).click();
+      await expect(editDialog).toBeHidden();
+
+      await withLiveServers(() => coordPage.reload());
+      const teamsAfterClear = await listTeamsViaApi(apiCall, coordHandle.session);
+      const alphaCleared = teamsAfterClear.find((t) => t.id === teamAlpha!.id);
+      expectSafe(
+        alphaCleared !== undefined &&
+          alphaCleared.members.length === 0 &&
+          alphaCleared.active === false,
+        '07B-1 clearing all members and active=false persists across reload',
+      );
+
+      // 07B-3: E2E station switch on create form clears lead and candidates immediately
+      await coordPage.getByRole('button', { name: 'Tạo nhóm', exact: true }).click();
+      await waitModalReady(createDialog);
+      await createDialog.getByRole('combobox', { name: /Trạm dịch vụ/i }).click();
+      await coordPage.getByRole('option', { name: tree.level3.name, exact: true }).click();
+      await expect(createDialog.getByLabel(eng1.full_name, { exact: true })).toBeVisible();
+      await createDialog.getByRole('combobox', { name: /Trưởng nhóm/i }).click();
+      await coordPage.getByRole('option', { name: lead1.full_name, exact: true }).click();
+
+      // Switch to siblingStation -> lead1 & eng1 cleared, leadSibling shown
+      await createDialog.getByRole('combobox', { name: /Trạm dịch vụ/i }).click();
+      await coordPage.getByRole('option', { name: siblingStation.name, exact: true }).click();
+      await expect(createDialog.getByLabel(eng1.full_name, { exact: true })).toHaveCount(0);
+      await expect(createDialog.getByRole('combobox', { name: /Trưởng nhóm/i })).toHaveValue('');
+      await expect(createDialog.getByLabel(leadSibling.full_name, { exact: true })).toBeVisible();
+      await createDialog.getByRole('button', { name: 'Đóng', exact: true }).click();
+      await expect(createDialog).toBeHidden();
+
+      // Switch COORD locale to EN and verify EN UI + screenshots
+      const enRes = await apiCall(coordHandle.session, 'PUT', '/me', {
+        data: {
+          full_name: coordHandle.session.me.full_name,
+          email: coordHandle.session.me.email,
+          phone: coordHandle.session.me.phone,
+          locale: 'en',
+        },
+      });
+      expect(enRes.status()).toBe(200);
+
+      await withLiveServers(() => coordPage.reload());
+      await expect(coordPage.getByRole('heading', { level: 1 })).toHaveText('Technician teams');
+      await expect(coordPage.getByTestId(`team-row-${teamAlpha!.id}`)).toContainText('0 members');
+      await expectNoOverflowInPageAndDialogs(coordPage);
+      await maybeCaptureScreenshot(coordPage, 'ad06-empty-team-en-1440x900.png');
+
+      await coordPage
+        .getByRole('button', { name: `Edit team ${teamAlphaName}`, exact: true })
+        .click();
+      await waitModalReady(editDialog);
+      await expect(editDialog.getByRole('heading', { name: 'Edit technician team' })).toBeVisible();
+      await maybeCaptureScreenshot(coordPage, 'ad06-coord-change-lead-en-1440x900.png');
+      await editDialog.getByRole('button', { name: 'Close', exact: true }).click();
+      await expect(editDialog).toBeHidden();
+
+      await setViewportAndWaitLayout(coordPage, 390, 844);
+      await expectNoOverflowInPageAndDialogs(coordPage);
+      await expectAllTouchTargets(coordPage.getByRole('main'), 48);
+      await maybeCaptureScreenshot(coordPage, 'ad06-empty-team-en-390x844.png');
+
+      await coordPage
+        .getByRole('button', { name: `Edit team ${teamAlphaName}`, exact: true })
+        .click();
+      await waitModalReady(editDialog);
+      await expectNoOverflowInPageAndDialogs(coordPage);
+      await expectAllTouchTargets(editDialog, 48);
+      await maybeCaptureScreenshot(coordPage, 'ad06-coord-change-lead-en-390x844.png');
+
+      expectSafe(usersEndpointCalls === 0, 'COORD on AD-06 must never call /users');
+    } finally {
+      await coordHandle.close();
+    }
+  });
+
+  test('07B-4, 07B-5 [Hồi quy], 07B-6 [Hồi quy], 07B-7: team.view and no-perm access guards, direct API 403/404/422 regressions, and 2-session 409 CONFLICT without losing existing members', async ({
+    browser,
+    adminSession,
+    apiCall,
+    loginSession,
+    loginWithPermissions,
+    withLiveServers,
+  }) => {
+    const suffix = randomBytes(3).toString('hex');
+    const tree = await createFourLevelStationTree(apiCall, adminSession, suffix);
+
+    const coordHandle = await createAndLoginRoleUser(browser, apiCall, loginSession, adminSession, {
+      username: `coord2.${suffix}`,
+      full_name: `Điều Phối 2 ${suffix}`,
+      role_codes: ['COORD'],
+      station_ids: [tree.level2.id],
+      all_stations: false,
+    });
+    const teamLeadHandle = await createAndLoginRoleUser(
+      browser,
+      apiCall,
+      loginSession,
+      adminSession,
+      {
+        username: `tlview.${suffix}`,
+        full_name: `Trưởng Nhóm Xem ${suffix}`,
+        role_codes: ['TEAM_LEAD'],
+        station_ids: [tree.level3.id],
+        all_stations: false,
+      },
+    );
+
+    try {
+      const noPermSession = await loginWithPermissions({
+        permissions: ['audit.view'],
+        allStations: true,
+      });
+
+      const leadOther = (
+        await createUserViaApi(apiCall, adminSession, {
+          username: `leadother.${suffix}`,
+          full_name: `Trưởng Khác ${suffix}`,
+          role_codes: ['TEAM_LEAD'],
+          station_ids: [tree.level3.id],
+          all_stations: false,
+        })
+      ).user;
+      const engExisting = (
+        await createUserViaApi(apiCall, adminSession, {
+          username: `engkeep.${suffix}`,
+          full_name: `KTV Cũ ${suffix}`,
+          role_codes: ['ENG'],
+          station_ids: [tree.level3.id],
+          all_stations: false,
+        })
+      ).user;
+      const engRace = (
+        await createUserViaApi(apiCall, adminSession, {
+          username: `engrace.${suffix}`,
+          full_name: `KTV Tranh Chấp ${suffix}`,
+          role_codes: ['ENG'],
+          station_ids: [tree.level3.id],
+          all_stations: false,
+        })
+      ).user;
+      const leadOut = (
+        await createUserViaApi(apiCall, adminSession, {
+          username: `leadout.${suffix}`,
+          full_name: `Trưởng Ngoài Phạm Vi ${suffix}`,
+          role_codes: ['TEAM_LEAD'],
+          station_ids: [tree.otherRoot.id],
+          all_stations: false,
+        })
+      ).user;
+      const engOut = (
+        await createUserViaApi(apiCall, adminSession, {
+          username: `engout.${suffix}`,
+          full_name: `KTV Ngoài Phạm Vi ${suffix}`,
+          role_codes: ['ENG'],
+          station_ids: [tree.otherRoot.id],
+          all_stations: false,
+        })
+      ).user;
+
+      // Team 1: led by teamLeadHandle; Team 2: led by leadOther with engExisting; Team Out: outside COORD scope
+      const team1 = await createTeamViaApi(apiCall, adminSession, {
+        station_id: tree.level3.id,
+        name: `Nhóm Của Lead ${suffix}`,
+        lead_user_id: teamLeadHandle.user.id,
+        active: true,
+      });
+      const team2Created = await createTeamViaApi(apiCall, adminSession, {
+        station_id: tree.level3.id,
+        name: `Nhóm Đích ${suffix}`,
+        lead_user_id: leadOther.id,
+        active: true,
+      });
+      const team2 = await updateTeamViaApi(apiCall, adminSession, team2Created.id, {
+        name: team2Created.name,
+        lead_user_id: leadOther.id,
+        active: true,
+        member_ids: [engExisting.id],
+      });
+      const teamOut = await createTeamViaApi(apiCall, adminSession, {
+        station_id: tree.otherRoot.id,
+        name: `Nhóm Ngoài ${suffix}`,
+        lead_user_id: leadOut.id,
+        active: true,
+      });
+
+      // 07B-4: TEAM_LEAD (team.view only) sees ONLY own team via GET /teams, cannot open /nhom-ktv, 0 GET /teams/candidates
+      const leadVisibleTeams = await listTeamsViaApi(apiCall, teamLeadHandle.session);
+      expectExactIdSet(
+        leadVisibleTeams.map((t) => t.id),
+        [team1.id],
+        '07B-4 team.view only sees teams led or joined',
+      );
+
+      const leadPage = await teamLeadHandle.session.context.newPage();
+      let leadCandidateCalls = 0;
+      leadPage.on('request', (req) => {
+        if (new URL(req.url()).pathname === '/api/v1/teams/candidates') {
+          leadCandidateCalls += 1;
+        }
+      });
+      await leadPage.setViewportSize({ width: 1440, height: 900 });
+      await withLiveServers(() => leadPage.goto('/tai-khoan'));
+      await expect(leadPage.getByRole('link', { name: 'Nhóm KTV' })).toHaveCount(0);
+      await withLiveServers(() => leadPage.goto('/nhom-ktv'));
+      await expect(leadPage.getByRole('heading', { level: 1 })).toHaveText('Không có quyền');
+      await expect(leadPage.getByRole('button', { name: 'Tạo nhóm' })).toHaveCount(0);
+      expectSafe(leadCandidateCalls === 0, 'team.view user must never request /teams/candidates');
+
+      // 07B-4: User lacking both team.view and team.manage cannot enter /nhom-ktv and sends 0 GET /teams
+      const noPermPage = await noPermSession.context.newPage();
+      let noPermTeamCalls = 0;
+      noPermPage.on('request', (req) => {
+        const p = new URL(req.url()).pathname;
+        if (p === '/api/v1/teams' || p === '/api/v1/teams/candidates') {
+          noPermTeamCalls += 1;
+        }
+      });
+      await noPermPage.setViewportSize({ width: 1440, height: 900 });
+      await withLiveServers(() => noPermPage.goto('/nhom-ktv'));
+      await expect(noPermPage.getByRole('heading', { level: 1 })).toHaveText('Không có quyền');
+      expectSafe(noPermTeamCalls === 0, 'User without team permissions must send 0 GET /teams');
+
+      // 07B-5 [Hồi quy]: Direct API 403 for team.view writes/candidates and 404 for out-of-scope COORD
+      const snap1 = await listTeamsViaApi(apiCall, adminSession);
+      expect(
+        (
+          await apiCall(teamLeadHandle.session, 'POST', '/teams', {
+            data: {
+              station_id: tree.level3.id,
+              name: 'Forbidden Post',
+              lead_user_id: teamLeadHandle.user.id,
+              active: true,
+            },
+          })
+        ).status(),
+      ).toBe(403);
+      expect(
+        (
+          await apiCall(teamLeadHandle.session, 'PUT', `/teams/${team1.id}`, {
+            data: {
+              name: 'Forbidden Put',
+              lead_user_id: teamLeadHandle.user.id,
+              active: true,
+              member_ids: [],
+            },
+          })
+        ).status(),
+      ).toBe(403);
+      expect(
+        (
+          await apiCall(
+            teamLeadHandle.session,
+            'GET',
+            `/teams/candidates?station_id=${tree.level3.id}`,
+          )
+        ).status(),
+      ).toBe(403);
+      expectTeamsUnchanged(snap1, await listTeamsViaApi(apiCall, adminSession), 'After 07B-5 403');
+
+      expect(
+        (
+          await apiCall(coordHandle.session, 'PUT', `/teams/${teamOut.id}`, {
+            data: {
+              name: 'Out of scope put',
+              lead_user_id: leadOut.id,
+              active: true,
+              member_ids: [],
+            },
+          })
+        ).status(),
+      ).toBe(404);
+      expect(
+        (
+          await apiCall(
+            coordHandle.session,
+            'GET',
+            `/teams/candidates?station_id=${tree.otherRoot.id}`,
+          )
+        ).status(),
+      ).toBe(404);
+      expectTeamsUnchanged(snap1, await listTeamsViaApi(apiCall, adminSession), 'After 07B-5 404');
+
+      // 07B-6 [Hồi quy]: 422 TEAM_LEAD_NOT_ELIGIBLE, TEAM_LEAD_OUT_OF_SCOPE, TEAM_MEMBER_OUT_OF_SCOPE
+      const resNotEligible = await apiCall(coordHandle.session, 'POST', '/teams', {
+        data: {
+          station_id: tree.level3.id,
+          name: 'Invalid Lead Role',
+          lead_user_id: engExisting.id,
+          active: true,
+        },
+      });
+      expect(resNotEligible.status()).toBe(422);
+      expectSafe(
+        ((await resNotEligible.json()) as { code?: string }).code === 'TEAM_LEAD_NOT_ELIGIBLE',
+        'Non-TEAM_LEAD user must return TEAM_LEAD_NOT_ELIGIBLE',
+      );
+
+      const resLeadOut = await apiCall(coordHandle.session, 'POST', '/teams', {
+        data: {
+          station_id: tree.level3.id,
+          name: 'Lead Outside Station',
+          lead_user_id: leadOut.id,
+          active: true,
+        },
+      });
+      expect(resLeadOut.status()).toBe(422);
+      const leadOutBody = (await resLeadOut.json()) as { code?: string; details?: unknown };
+      expectSafe(
+        leadOutBody.code === 'TEAM_LEAD_OUT_OF_SCOPE' && leadOutBody.details === undefined,
+        'Out-of-scope lead must return TEAM_LEAD_OUT_OF_SCOPE without details',
+      );
+
+      const resMemberOut = await apiCall(coordHandle.session, 'PUT', `/teams/${team2.id}`, {
+        data: {
+          name: team2.name,
+          lead_user_id: leadOther.id,
+          active: true,
+          member_ids: [engExisting.id, engOut.id],
+        },
+      });
+      expect(resMemberOut.status()).toBe(422);
+      expectSafe(
+        ((await resMemberOut.json()) as { code?: string }).code === 'TEAM_MEMBER_OUT_OF_SCOPE',
+        'Out-of-scope member must return TEAM_MEMBER_OUT_OF_SCOPE',
+      );
+      expectTeamsUnchanged(snap1, await listTeamsViaApi(apiCall, adminSession), 'After 07B-6 422');
+
+      // 07B-7: Two-session 409 CONFLICT when another session assigns engRace to active team1 before Save
+      const coordPage = await coordHandle.session.context.newPage();
+      await coordPage.setViewportSize({ width: 1440, height: 900 });
+      await withLiveServers(() => coordPage.goto('/nhom-ktv'));
+      await expect(coordPage.getByTestId(`team-row-${team2.id}`)).toBeVisible();
+
+      await coordPage.getByRole('button', { name: `Sửa nhóm ${team2.name}`, exact: true }).click();
+      const editDialog = coordPage.getByRole('dialog');
+      await waitModalReady(editDialog);
+      await expect(editDialog.getByLabel(engRace.full_name, { exact: true })).toBeVisible();
+      await editDialog.getByLabel(engRace.full_name, { exact: true }).check();
+
+      // Independent session (ADMIN) assigns engRace to active team1 BEFORE COORD clicks Save!
+      await updateTeamViaApi(apiCall, adminSession, team1.id, {
+        name: team1.name,
+        lead_user_id: teamLeadHandle.user.id,
+        active: true,
+        member_ids: [engRace.id],
+      });
+
+      const conflictRespPromise = coordPage.waitForResponse(
+        (resp) =>
+          resp.request().method() === 'PUT' &&
+          new URL(resp.url()).pathname === `/api/v1/teams/${team2.id}`,
+      );
+      await editDialog.getByRole('button', { name: 'Lưu', exact: true }).click();
+      const conflictResp = await conflictRespPromise;
+      expect(conflictResp.status()).toBe(409);
+
+      const conflictAlert = editDialog.getByRole('alert');
+      await expect(conflictAlert).toHaveText('Thao tác không phù hợp với trạng thái hiện tại.');
+      const alertTextVi = (await conflictAlert.textContent()) ?? '';
+      expectSafe(
+        !alertTextVi.includes(String(engRace.id)),
+        '409 conflict UI must never display details.user_id',
+      );
+      await maybeCaptureScreenshot(coordPage, 'ad06-member-conflict-vi-1440x900.png');
+
+      await setViewportAndWaitLayout(coordPage, 390, 844);
+      await expectNoOverflowInPageAndDialogs(coordPage);
+      await maybeCaptureScreenshot(coordPage, 'ad06-member-conflict-vi-390x844.png');
+
+      // Verify Team 2 did NOT lose its original member engExisting on the server!
+      const teamsAfterConflict = await listTeamsViaApi(apiCall, adminSession);
+      const team2AfterConflict = teamsAfterConflict.find((t) => t.id === team2.id);
+      expectExactIdSet(
+        (team2AfterConflict?.members ?? []).map((m) => m.id),
+        [engExisting.id],
+        '07B-7 after 409 conflict team2 must retain original members',
+      );
+
+      // Capture EN member conflict screenshots as well
+      const enRes = await apiCall(coordHandle.session, 'PUT', '/me', {
+        data: {
+          full_name: coordHandle.session.me.full_name,
+          email: coordHandle.session.me.email,
+          phone: coordHandle.session.me.phone,
+          locale: 'en',
+        },
+      });
+      expect(enRes.status()).toBe(200);
+
+      await setViewportAndWaitLayout(coordPage, 1440, 900);
+      await withLiveServers(() => coordPage.reload());
+      await coordPage.getByRole('button', { name: `Edit team ${team2.name}`, exact: true }).click();
+      await waitModalReady(editDialog);
+      await editDialog.getByLabel(new RegExp(engRace.full_name)).check();
+      await editDialog.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(
+        editDialog.getByText('This action conflicts with the current state.'),
+      ).toBeVisible();
+      await maybeCaptureScreenshot(coordPage, 'ad06-member-conflict-en-1440x900.png');
+
+      await setViewportAndWaitLayout(coordPage, 390, 844);
+      await expectNoOverflowInPageAndDialogs(coordPage);
+      await maybeCaptureScreenshot(coordPage, 'ad06-member-conflict-en-390x844.png');
+    } finally {
+      await coordHandle.close();
+      await teamLeadHandle.close();
+    }
+  });
+});
