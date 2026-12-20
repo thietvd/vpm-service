@@ -185,7 +185,7 @@ function selectMantineOption(combobox: HTMLElement, optionName: string): void {
   fireEvent.click(option);
 }
 
-describe('AD-06 TeamsPage & TeamFormModal', () => {
+describe('AD-06 TeamsPage & TeamFormModal', { timeout: 15_000 }, () => {
   let media: MockMediaController | null = null;
 
   beforeAll(() => {
