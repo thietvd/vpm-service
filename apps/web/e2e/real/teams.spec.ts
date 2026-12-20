@@ -764,13 +764,13 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
       const expectMinInputFontSize = async (
         locator: ReturnType<typeof coordPage.getByRole>,
         minPx: number,
-        label: string,
+        fixedMessage: string,
       ) => {
         await expect(locator).toBeVisible();
         const fontSize = await locator.evaluate((el) =>
           Number.parseFloat(window.getComputedStyle(el).fontSize),
         );
-        expectSafe(fontSize >= minPx, `${label} font-size must be >= ${minPx}px`);
+        expectSafe(fontSize >= minPx, fixedMessage);
       };
 
       const assertMobileDropdownTouchTargets = async (

@@ -254,7 +254,6 @@ function TeamFormBody({
     candidatesQuery.isFetching,
     candidatesQuery.isError,
     candidatesQuery.data,
-    candidatesQuery.dataUpdatedAt,
     queryClient,
     userId,
   ]);
@@ -314,11 +313,7 @@ function TeamFormBody({
   );
 
   const currentTeamId =
-    partialCreatedTeam !== null
-      ? partialCreatedTeam.id
-      : baseTeam !== null
-        ? baseTeam.id
-        : null;
+    partialCreatedTeam !== null ? partialCreatedTeam.id : baseTeam !== null ? baseTeam.id : null;
 
   const requiresSettledTeam = target.kind === 'edit' || partialCreatedTeam !== null;
   const isBlockedByUnsettled = requiresSettledTeam && settledTeam === undefined;
@@ -813,8 +808,14 @@ interface EditTeamModalHostProps extends Omit<TeamFormModalProps, 'target'> {
  */
 function EditTeamModalHost(props: EditTeamModalHostProps) {
   const { t } = useTranslation(['teams', 'common']);
-  const { opened, target, settledTeam, isTeamsListFetching = false, onClose, onRetryTeamsList } =
-    props;
+  const {
+    opened,
+    target,
+    settledTeam,
+    isTeamsListFetching = false,
+    onClose,
+    onRetryTeamsList,
+  } = props;
 
   const matchingSettled =
     settledTeam !== undefined && settledTeam.id === target.teamId ? settledTeam : null;
@@ -883,5 +884,7 @@ export function TeamFormModal(props: TeamFormModalProps) {
       />
     );
   }
-  return <TeamFormBody key={`create:${target.openSeq}`} {...props} target={target} baseTeam={null} />;
+  return (
+    <TeamFormBody key={`create:${target.openSeq}`} {...props} target={target} baseTeam={null} />
+  );
 }

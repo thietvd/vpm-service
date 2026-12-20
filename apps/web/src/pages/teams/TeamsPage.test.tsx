@@ -1874,9 +1874,9 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         expect(teamsGetCalls).toBe(2);
       });
       await waitFor(() => {
-        expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(
-          false,
-        );
+        expect(
+          within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled,
+        ).toBe(false);
       });
 
       // Save -> PUT returns team without meId -> compared to opening snapshot (meId was member), refreshSession MUST be called once
@@ -2001,9 +2001,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         expect(
           within(dialog).getByText('Thao tác không phù hợp với trạng thái hiện tại.'),
         ).toBeTruthy();
-        expect(
-          within(dialog).getByRole('button', { name: 'Thử lại cập nhật phiên' }),
-        ).toBeTruthy();
+        expect(within(dialog).getByRole('button', { name: 'Thử lại cập nhật phiên' })).toBeTruthy();
       });
       expect(postCalls).toBe(1);
       expect(putCalls).toBe(1);
@@ -2013,9 +2011,9 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       fireEvent.click(within(dialog).getByRole('button', { name: 'Thử lại cập nhật phiên' }));
       await waitFor(() => {
         expect(meCalls).toBe(2);
-        expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(
-          false,
-        );
+        expect(
+          within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled,
+        ).toBe(false);
       });
       expect(postCalls).toBe(1);
       expect(putCalls).toBe(1);
@@ -2106,9 +2104,9 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         expect(modalSpyState.latestProps?.partialCreatedTeam?.id).toBe(779);
       });
       await waitFor(() => {
-        expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(
-          false,
-        );
+        expect(
+          within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled,
+        ).toBe(false);
       });
 
       const capturedOnSubmit = modalSpyState.latestProps!.onSubmit;
@@ -2158,9 +2156,9 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       const reloadBtn = await within(dialog).findByRole('button', { name: 'Tải lại' });
       fireEvent.click(reloadBtn);
       await waitFor(() => {
-        expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(
-          false,
-        );
+        expect(
+          within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled,
+        ).toBe(false);
       });
     });
 
@@ -2257,9 +2255,9 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       // Page filter MUST switch to all stations so createdAtA settles, unlocking Save
       await waitFor(() => {
         expect(pageFilter.value).toBe('Tất cả trạm trong phạm vi');
-        expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(
-          false,
-        );
+        expect(
+          within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled,
+        ).toBe(false);
       });
       expect(postCalls).toBe(1);
       expect(putCalls).toBe(1);
@@ -2592,11 +2590,13 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         'A8: GET /teams after reset must drop station_id',
       );
       const lastPrefPut = prefPutBodies[prefPutBodies.length - 1];
+      const filtersJson = lastPrefPut?.['filters_json'];
       expectSafe(
         lastPrefPut !== undefined &&
-          (lastPrefPut['filters_json'] === null ||
-            Object.keys((lastPrefPut['filters_json'] ?? {}) as Record<string, unknown>).length ===
-              0),
+          (filtersJson === null ||
+            (typeof filtersJson === 'object' &&
+              filtersJson !== undefined &&
+              Object.keys(filtersJson).length === 0)),
         'A8: PUT /me/preferences after reset must not contain station filter id',
       );
     });
@@ -2668,9 +2668,9 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         expect(
           within(dialog).queryByText('Một nhóm chỉ được chọn tối đa 500 thành viên.'),
         ).toBeNull();
-        expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(
-          false,
-        );
+        expect(
+          within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled,
+        ).toBe(false);
       });
       fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
       await waitFor(() => {
@@ -2714,9 +2714,9 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       fireEvent.click(screen.getByRole('button', { name: `Sửa nhóm ${longName}` }));
       const dialog = await screen.findByRole('dialog');
       await waitFor(() => {
-        expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(
-          false,
-        );
+        expect(
+          within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled,
+        ).toBe(false);
       });
       fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
 

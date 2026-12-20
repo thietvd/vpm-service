@@ -78,25 +78,24 @@ function expectKeyPrefixesMatch(
 }
 
 function expectExactInvalidationCounts(
-  invalidateSpy: { mock: { calls: Array<[{ queryKey?: readonly unknown[] }?]> } },
+  invalidateSpy: {
+    mock: { calls: ReadonlyArray<readonly [{ queryKey?: readonly unknown[] }?, ...unknown[]]> };
+  },
   expectedPrefixes: readonly (readonly unknown[])[],
-  label: string,
+  fixedMessage: string,
 ): void {
   const actualKeys = invalidateSpy.mock.calls.map((c) => c[0]?.queryKey ?? []);
-  expectSafe(actualKeys.length === expectedPrefixes.length, `${label}: total invalidation count`);
+  expectSafe(actualKeys.length === expectedPrefixes.length, fixedMessage);
   for (const prefix of expectedPrefixes) {
     const matches = actualKeys.filter(
       (k) => k.length === prefix.length && k.every((p, i) => p === prefix[i]),
     );
-    expectSafe(matches.length === 1, `${label}: prefix must be invalidated exactly once`);
+    expectSafe(matches.length === 1, fixedMessage);
   }
 }
 
 function expectStaleOutcome(result: { status: string }, label: string): void {
-  expectSafe(
-    result.status === 'stale' && !('data' in result) && !('error' in result),
-    label,
-  );
+  expectSafe(result.status === 'stale' && !('data' in result) && !('error' in result), label);
 }
 
 describe('queries/teams (AD-06)', () => {
@@ -134,7 +133,9 @@ describe('queries/teams (AD-06)', () => {
       expect(viewHook.result.current.isSuccess).toBe(true);
     });
     expect(requestSpy).toHaveBeenCalledTimes(1);
-    const cachedView = viewOnlyQc.getQueryData<TeamDto[]>(teamsKeys.listTeams(8, { station_id: 2 }));
+    const cachedView = viewOnlyQc.getQueryData<TeamDto[]>(
+      teamsKeys.listTeams(8, { station_id: 2 }),
+    );
     expectSafe(
       Array.isArray(cachedView) &&
         cachedView.length === 1 &&
@@ -206,7 +207,10 @@ describe('queries/teams (AD-06)', () => {
       input: { station_id: 2, name: 'Nhóm Lệch Phạm Vi', lead_user_id: 50, active: true },
       expectedScope: capturedScope,
     });
-    expectStaleOutcome(driftRes, 'W1: create after scope bump with same permission must return stale');
+    expectStaleOutcome(
+      driftRes,
+      'W1: create after scope bump with same permission must return stale',
+    );
     expect(requestSpy).toHaveBeenCalledTimes(0);
     expect(coreSpy).toHaveBeenCalledTimes(1);
     expect(coreSpy.mock.calls[0]![1].expectedScope).toBe(7);
