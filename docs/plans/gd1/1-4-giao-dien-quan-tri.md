@@ -414,7 +414,7 @@ type ListPreferenceState = {
 
 **Phức tạp.** Chủ dự án duyệt hướng 20/12/2026. Sau 7A và Task 9, trước 7B. Thiết kế, phạm vi, bảng tiêu chí đạt KC-1–KC-20 và bẫy: [`docs/thiet-ke/giao-dien/khung-crud.md`](../../thiet-ke/giao-dien/khung-crud.md). Một PR, worker `gemini-4-neon-high`, người soát Astra + BM (đụng phiên ở `SessionProvider`). Chủ dự án gộp PR thiết kế và kế hoạch này. PR triển khai do trưởng nhóm gộp khi CI xanh và soát đạt, trừ khi diff đụng mã phân quyền.
 
-**Tệp được sửa** `session/useSessionReady.ts`, `queries/scoped-query.ts`, `queries/scoped-write.ts`, `queries/settled-query.ts`, `i18n/form-errors.ts`, `components/admin/*`, `test/helpers/{session,media,query}.ts` và tệp kiểm thử của chúng. Chuyển `useGetSettings`, `useUpdateSettings`, `useUpsertCatalog` trong `queries/settings.ts` và lõi ghi `queries/stations.ts` theo hợp đồng tương thích ở mục 3.8 của tài liệu thiết kế. Trong `session/SessionProvider.tsx` chỉ đổi import và lời gọi `clearStationSyncState()` thành `clearScopedWriteState()`. Không sửa trang cũ hay tệp kiểm thử cũ (KC-18).
+**Tệp được sửa** `session/useSessionReady.ts`, `queries/scoped-query.ts`, `queries/scoped-write.ts`, `queries/settled-query.ts`, `i18n/form-errors.ts`, `components/admin/*`, `test/helpers/{session,media,query}.ts` và tệp kiểm thử của chúng. Chuyển `useGetSettings`, `useUpdateSettings`, `useUpsertCatalog` trong `queries/settings.ts` theo hợp đồng tương thích ở mục 3.8 của tài liệu thiết kế. Trong `session/SessionProvider.tsx` chỉ thêm import và lời gọi `clearScopedWriteState()` cạnh `clearStationSyncState()`, giữ nguyên lời gọi cũ. Không sửa `queries/stations.ts`, trang cũ hay tệp kiểm thử cũ (KC-18). Chuyển lõi trạm sang khung là Task 7K-2 (phụ lục A của tài liệu thiết kế), chủ dự án tách ngày 20/12/2026, không thuộc đợt 1.4.
 
 **Kiểm tra xong** Lệnh B, `pnpm check:test-safety`, bằng chứng đỏ theo ID KC-1–KC-17, KC-19, KC-20 (KC-18 là hồi quy). Từ 7B, mọi màn danh sách và hộp sửa của Task 8, 10–13 dùng khung này theo mục 4 của tài liệu thiết kế.
 
@@ -804,7 +804,7 @@ Giao agy qua Orca. Bảng ghi model đầy đủ của người làm. Người s
 | 5. AUTH và route | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Buộc đổi, nhiều tab, quyền động | 1–4 |
 | 6. AD-05, tùy chọn | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Che dữ liệu, phạm vi, bộ lọc từng người | 5 |
 | 7A. AD-02 | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Cây trạm, phạm vi và làm mới phiên | 6 |
-| 7K. Khung CRUD | phức tạp | `gemini-4-neon-high` | Astra + BM | Lõi ghi có phạm vi, đọc lại phiên, chuyển hook cũ không đổi hành vi | 7A, 9 |
+| 7K. Khung CRUD | phức tạp | `gemini-4-neon-high` | Astra + BM | Lõi ghi có phạm vi, đọc lại phiên, chuyển ba hook `settings.ts` không đổi hành vi | 7A, 9 |
 | 7B. AD-06 | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Quyền đổi trưởng, thay thành viên | 7A, 7K |
 | 8. AD-01 | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Gán quyền, cấp lại mật khẩu, D45 | 7B |
 | 9. AD-03, AD-04 | vừa | `gemini-4-neon-medium` | Sol + Terra | Schema cố định, kiểm được từng giới hạn | 6 |
