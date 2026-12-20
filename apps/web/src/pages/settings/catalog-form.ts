@@ -153,7 +153,11 @@ export function buildCatalogUpsert(
   const activeParentKeys =
     activeParents === null
       ? null
-      : new Set(activeParents.map((parent) => normalizeParentKey(parent.code)));
+      : new Set(
+          activeParents
+            .filter((parent) => parent.active)
+            .map((parent) => normalizeParentKey(parent.code)),
+        );
 
   const items: UpsertCatalogInput['items'] = [];
   const allRowErrors: Record<string, CatalogRowErrors> = {};
@@ -165,7 +169,11 @@ export function buildCatalogUpsert(
     const effectiveParent = hasParent ? row.parent_code : null;
     const loadedItem = row.isNew ? undefined : loadedByKey.get(row.key);
 
-    if (!row.isNew && loadedItem) {
+    if (!row.isNew) {
+      if (!loadedItem) {
+        allRowErrors[row.key] = { code: 'stale_row' };
+        continue;
+      }
       const labelChanged =
         labelVi !== loadedItem.label_vi.trim() || labelEn !== loadedItem.label_en.trim();
       const sortChanged = !sortResult.ok || sortResult.value !== loadedItem.sort;
@@ -196,7 +204,7 @@ export function buildCatalogUpsert(
         }
       }
     } else {
-      code = loadedItem ? loadedItem.code : row.code;
+      code = loadedItem!.code;
     }
 
     if (labelVi.length === 0) {
