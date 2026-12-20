@@ -178,11 +178,18 @@ describe('Admin UI components (KC-17)', () => {
       };
     };
 
-    // Exactly at 48em -> desktop table with hidden column visible, no data-record-key in DOM
+    // Exactly at 48em -> desktop table with hidden column visible, no internal key attribute in DOM
     const media = mockMediaWidth(48);
     const view = renderWithMantine(<ResponsiveRecords {...makeProps('vi')} />);
     expect(document.querySelector('table')).not.toBeNull();
-    expect(document.querySelector('[data-record-key]')).toBeNull();
+    const tableRows = Array.from(document.querySelectorAll('tbody tr'));
+    expect(tableRows).toHaveLength(2);
+    for (const row of tableRows) {
+      const keyLeakAttrs = Array.from(row.attributes).filter(
+        (attr) => attr.name.startsWith('data-') && (attr.value === '1' || attr.value === '2'),
+      );
+      expect(keyLeakAttrs).toEqual([]);
+    }
     expect(document.querySelector('[data-testid]')).toBeNull();
     expect(screen.getByText('Ghi chú ẩn 1')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Sửa Nhóm miền Bắc' })).toBeTruthy();
@@ -190,10 +197,17 @@ describe('Admin UI components (KC-17)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Sửa Nhóm miền Bắc' }));
     expect(onEdit).toHaveBeenCalledWith(records[0]);
 
-    // Just below 48em (47.99em) -> mobile cards, hidden column omitted, no data-record-key in DOM
+    // Just below 48em (47.99em) -> mobile cards, hidden column omitted, no internal key attribute in DOM
     act(() => media.setWidth(47.99));
     expect(document.querySelector('table')).toBeNull();
-    expect(document.querySelector('[data-record-key]')).toBeNull();
+    const mobileCards = Array.from(document.querySelectorAll('.mantine-Card-root'));
+    expect(mobileCards).toHaveLength(2);
+    for (const card of mobileCards) {
+      const keyLeakAttrs = Array.from(card.attributes).filter(
+        (attr) => attr.name.startsWith('data-') && (attr.value === '1' || attr.value === '2'),
+      );
+      expect(keyLeakAttrs).toEqual([]);
+    }
     expect(document.querySelector('[data-testid]')).toBeNull();
     expect(screen.getByText('Nhóm miền Bắc')).toBeTruthy();
     expect(screen.getByText('Trạm Hà Nội')).toBeTruthy();
