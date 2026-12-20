@@ -1,7 +1,19 @@
-import type { APIResponse } from '@playwright/test';
+import { randomBytes } from 'node:crypto';
+import type { APIResponse, Browser, BrowserContext } from '@playwright/test';
 import type { HttpMethod } from '@vpm/api-client';
-import type { CreateStationInput, StationDto } from '@vpm/shared';
-import { expect, type ApiCallOptions, type RealSession } from './fixture';
+import type {
+  CreateStationInput,
+  CreateTeamInput,
+  CreateUserInput,
+  CreateUserResponse,
+  LoginInput,
+  MeDto,
+  StationDto,
+  TeamDto,
+  UpdateTeamInput,
+  UserDto,
+} from '@vpm/shared';
+import { expect, WEB_ORIGIN, type ApiCallOptions, type RealSession } from './fixture';
 
 export type ApiCallFn = (
   session: RealSession,
@@ -95,4 +107,104 @@ export async function createFourLevelStationTree(
   return { level1, level2, level3, level4, otherRoot, otherChild };
 }
 
-// Task 7B (AD-06 teams fixture helpers) will be appended below.
+export type LoginSessionFn = (
+  context: BrowserContext,
+  input: LoginInput,
+  clientType?: 'WEB' | 'APP',
+) => Promise<RealSession>;
+
+export type CreateTestUserInput = Pick<
+  CreateUserInput,
+  'username' | 'full_name' | 'role_codes' | 'station_ids' | 'all_stations'
+> &
+  Partial<
+    Omit<CreateUserInput, 'username' | 'full_name' | 'role_codes' | 'station_ids' | 'all_stations'>
+  >;
+
+export async function createUserViaApi(
+  apiCall: ApiCallFn,
+  adminSession: RealSession,
+  input: CreateTestUserInput,
+): Promise<CreateUserResponse> {
+  const payload: CreateUserInput = {
+    email: null,
+    phone: null,
+    locale: 'vi',
+    customer_id: null,
+    ...input,
+  };
+  const res = await apiCall(adminSession, 'POST', '/users', { data: payload });
+  expect(res.status(), 'POST /users should return 201').toBe(201);
+  return (await res.json()) as CreateUserResponse;
+}
+
+export async function createAndLoginRoleUser(
+  browser: Browser,
+  apiCall: ApiCallFn,
+  loginSession: LoginSessionFn,
+  adminSession: RealSession,
+  input: CreateTestUserInput,
+): Promise<{ session: RealSession; user: UserDto; close: () => Promise<void> }> {
+  const created = await createUserViaApi(apiCall, adminSession, input);
+  const context = await browser.newContext({ baseURL: WEB_ORIGIN });
+  try {
+    const initial = await loginSession(context, {
+      username: created.user.username,
+      password: created.temp_password,
+    });
+    const nextPassword = `VpmUser!${randomBytes(10).toString('hex')}`;
+    const changeRes = await apiCall(initial, 'POST', '/auth/password', {
+      data: {
+        current_password: created.temp_password,
+        new_password: nextPassword,
+      },
+    });
+    expect(changeRes.status(), 'POST /auth/password should return 204').toBe(204);
+
+    const meRes = await apiCall(initial, 'GET', '/me');
+    expect(meRes.status(), 'GET /me should return 200 after password change').toBe(200);
+    const me = (await meRes.json()) as MeDto;
+    expect(me.must_change_password).toBe(false);
+
+    return {
+      session: { context, me },
+      user: created.user,
+      close: () => context.close(),
+    };
+  } catch (err) {
+    await context.close();
+    throw err;
+  }
+}
+
+export async function listTeamsViaApi(
+  apiCall: ApiCallFn,
+  session: RealSession,
+  stationId?: number,
+): Promise<TeamDto[]> {
+  const path = stationId !== undefined ? `/teams?station_id=${stationId}` : '/teams';
+  const res = await apiCall(session, 'GET', path);
+  expect(res.status(), 'GET /teams should return 200').toBe(200);
+  return (await res.json()) as TeamDto[];
+}
+
+export async function createTeamViaApi(
+  apiCall: ApiCallFn,
+  session: RealSession,
+  input: CreateTeamInput,
+): Promise<TeamDto> {
+  const res = await apiCall(session, 'POST', '/teams', { data: input });
+  expect(res.status(), 'POST /teams should return 201').toBe(201);
+  return (await res.json()) as TeamDto;
+}
+
+export async function updateTeamViaApi(
+  apiCall: ApiCallFn,
+  session: RealSession,
+  id: number,
+  input: UpdateTeamInput,
+): Promise<TeamDto> {
+  const res = await apiCall(session, 'PUT', `/teams/${id}`, { data: input });
+  expect(res.status(), 'PUT /teams/:id should return 200').toBe(200);
+  return (await res.json()) as TeamDto;
+}
