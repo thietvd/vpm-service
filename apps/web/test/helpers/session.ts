@@ -45,6 +45,7 @@ export interface FakeSessionController {
   getScopeGeneration: () => number;
   setScopeGeneration: (next: number) => void;
   bumpScopeGeneration: () => number;
+  setLiveState: (patch: Partial<Omit<FakeSessionOptions, 'scopeGeneration'>>) => void;
   update: (patch: Partial<Omit<FakeSessionOptions, 'scopeGeneration'>>) => void;
   getValue: () => SessionContextValue;
   createWrapper: (
@@ -77,6 +78,12 @@ export function createFakeSession(initial: FakeSessionOptions = {}): FakeSession
 
   const listeners = new Set<() => void>();
   const getScopeGeneration = () => scopeGeneration;
+  const getLiveSession = () => ({
+    status: state.status,
+    me: state.me,
+    isLoggingOut: state.isLoggingOut,
+    isRevalidating: state.isRevalidating,
+  });
 
   function buildValue(): SessionContextValue {
     const currentMe = state.me;
@@ -93,6 +100,7 @@ export function createFakeSession(initial: FakeSessionOptions = {}): FakeSession
       signInSeq: 0,
       clearLogoutError: () => {},
       getScopeGeneration,
+      getLiveSession,
       can: (permission: Permission) => currentMe?.permissions.includes(permission) ?? false,
       signIn: () => Promise.resolve(),
       signOut: () => Promise.resolve(),
@@ -127,6 +135,12 @@ export function createFakeSession(initial: FakeSessionOptions = {}): FakeSession
     bumpScopeGeneration() {
       scopeGeneration += 1;
       return scopeGeneration;
+    },
+    setLiveState(patch) {
+      state = {
+        ...state,
+        ...patch,
+      };
     },
     update(patch) {
       state = {

@@ -53,24 +53,25 @@ function mapScopedResultToSettingsWriteResult<T>(
 }
 
 export function useGetSettings(enabled = true): UseQueryResult<SystemSettingsResponse, Error> {
-  const { ready, userId } = useSessionReady({ permission: 'settings.manage' });
+  const { ready, userId, isReadyNow } = useSessionReady({ permission: 'settings.manage' });
 
   return useScopedQuery<SystemSettingsResponse>({
     queryKey: settingsKeys.getSettings(userId),
     ready,
+    isReadyNow,
     queryFn: (signal) => getSettings(http, signal),
     enabled,
   });
 }
 
 export function useUpdateSettings() {
-  const { ready, userId } = useSessionReady({ permission: 'settings.manage' });
+  const { userId, isReadyNow } = useSessionReady({ permission: 'settings.manage' });
   const { deps } = useScopedWrite();
 
   return useMutation<SettingsWriteResult<SystemSettingsResponse>, Error, UpdateSettingsVariables>({
     mutationFn: async ({ patch, expectedScope }) => {
       const result = await runScopedWrite(deps, {
-        ready,
+        ready: isReadyNow(),
         userId,
         expectedScope,
         request: () => updateSettings(http, patch),
@@ -93,14 +94,14 @@ export function usePendingCatalogGroups() {
 }
 
 export function useUpsertCatalog() {
-  const { ready, userId } = useSessionReady({ permission: 'catalog.manage' });
+  const { userId, isReadyNow } = useSessionReady({ permission: 'catalog.manage' });
   const { deps } = useScopedWrite();
 
   return useMutation<SettingsWriteResult<CatalogItemDto[]>, Error, UpsertCatalogVariables>({
     mutationKey: catalogWriteKey,
     mutationFn: async ({ group, input, expectedScope }) => {
       const result = await runScopedWrite(deps, {
-        ready,
+        ready: isReadyNow(),
         userId,
         expectedScope,
         request: () => upsertCatalog(http, group, input),

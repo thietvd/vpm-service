@@ -42,6 +42,13 @@ export type PasswordChangeResult =
   | { status: 'refresh_failed'; error: unknown }
   | { status: 'stale' };
 
+export interface LiveSessionSnapshot {
+  status: SessionStatus;
+  me: MeDto | null;
+  isLoggingOut: boolean;
+  isRevalidating: boolean;
+}
+
 export interface SessionContextValue {
   me: MeDto | null;
   status: SessionStatus;
@@ -55,6 +62,7 @@ export interface SessionContextValue {
   signInSeq: number;
   clearLogoutError: () => void;
   getScopeGeneration: () => number;
+  getLiveSession: () => LiveSessionSnapshot;
   can: (p: Permission) => boolean;
   signIn: (input: LoginInput) => Promise<void>;
   signOut: () => Promise<void>;
@@ -412,6 +420,7 @@ function createSession(publish: (state: typeof initialState) => void) {
     return () => {
       mounted = false;
       advanceEpoch();
+      clearScopedWriteState();
       off401();
       off403();
       document.removeEventListener('visibilitychange', onVisibility);
@@ -547,6 +556,12 @@ function createSession(publish: (state: typeof initialState) => void) {
     },
     actions: {
       getScopeGeneration: () => scopeGeneration,
+      getLiveSession: () => ({
+        status: state.status,
+        me: state.me,
+        isLoggingOut: state.isLoggingOut,
+        isRevalidating: state.isRevalidating,
+      }),
       clearLogoutError: () => patch({ logoutErrorCode: null }),
       refreshSession: (opts?: RefreshSessionOptions) => reconcile('refresh', opts?.broadcast),
       signIn,

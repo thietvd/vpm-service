@@ -1,10 +1,12 @@
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { ApiRequestError } from '@vpm/api-client';
+import { useLayoutEffect } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../e2e/helpers-core';
 import { createDeferred } from '../../test/helpers/deferred';
 import { createTestQueryClient } from '../../test/helpers/query';
 import { createFakeSession, makeMe } from '../../test/helpers/session';
+import { useSessionReady } from '../session/useSessionReady';
 import { useScopedQuery } from './scoped-query';
 
 afterEach(() => {
@@ -229,5 +231,79 @@ describe('useScopedQuery (KC-2, KC-3)', () => {
       queryClient.getQueryState(key)?.error !== staleError,
       'stale API error must not be stored in query state after scope change',
     );
+  });
+
+  it('S1(a): same hook blocks refetch and invalidateQueries when isLoggingOut, isRevalidating, or extra flips within same scope generation, then resumes when ready again', async () => {
+    const queryClient = createTestQueryClient();
+    const session = createFakeSession({
+      me: makeMe({ id: 15, permissions: ['team.view'] }),
+      scopeGeneration: 3,
+    });
+    let clientCalls = 0;
+    const key = ['teams', 'listTeams', 15] as const;
+
+    const { result, rerender } = renderHook(
+      ({ extra, triggerInLayout }: { extra: boolean; triggerInLayout: boolean }) => {
+        const { ready, isReadyNow } = useSessionReady({ permission: 'team.view', extra });
+        const query = useScopedQuery({
+          queryKey: key,
+          ready,
+          isReadyNow,
+          enabled: false,
+          queryFn: () => {
+            clientCalls += 1;
+            return Promise.resolve([{ id: clientCalls }]);
+          },
+        });
+        useLayoutEffect(() => {
+          if (triggerInLayout) {
+            void query.refetch();
+            void queryClient.invalidateQueries({ queryKey: key });
+          }
+        }, [triggerInLayout, query]);
+        return query;
+      },
+      {
+        wrapper: session.createWrapper(queryClient),
+        initialProps: { extra: true, triggerInLayout: false },
+      },
+    );
+
+    // Flip extra -> false and invoke refetch + invalidateQueries inside layout effect before useEffect syncs observer options
+    rerender({ extra: false, triggerInLayout: true });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(clientCalls).toBe(0);
+    expect(queryClient.getQueryData(key)).toBeUndefined();
+
+    // Restore extra -> true
+    rerender({ extra: true, triggerInLayout: false });
+
+    // Flip isLoggingOut live WITHOUT bumping scopeGeneration or forcing observer re-sync
+    session.setLiveState({ isLoggingOut: true });
+    await act(async () => {
+      await result.current.refetch();
+      await queryClient.invalidateQueries({ queryKey: key });
+    });
+    expect(clientCalls).toBe(0);
+    expect(queryClient.getQueryData(key)).toBeUndefined();
+
+    // Flip isRevalidating live WITHOUT bumping scopeGeneration
+    session.setLiveState({ isLoggingOut: false, isRevalidating: true });
+    await act(async () => {
+      await result.current.refetch();
+      await queryClient.invalidateQueries({ queryKey: key });
+    });
+    expect(clientCalls).toBe(0);
+    expect(queryClient.getQueryData(key)).toBeUndefined();
+
+    // Control: session becomes ready again -> GET runs
+    session.setLiveState({ isLoggingOut: false, isRevalidating: false });
+    await act(async () => {
+      await result.current.refetch();
+    });
+    expect(clientCalls).toBe(1);
+    expect(queryClient.getQueryData(key)).toEqual([{ id: 1 }]);
   });
 });

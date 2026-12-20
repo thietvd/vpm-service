@@ -1,5 +1,7 @@
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
+import { useRef } from 'react';
 import { useSession } from '../session/useSession';
+import { isLiveSessionReady } from '../session/useSessionReady';
 
 class StaleScopeAbortError extends DOMException {
   constructor() {
@@ -10,31 +12,44 @@ class StaleScopeAbortError extends DOMException {
 export interface UseScopedQueryOptions<T> {
   queryKey: readonly unknown[];
   ready: boolean;
+  isReadyNow?: () => boolean;
   queryFn: (signal: AbortSignal) => Promise<T>;
   enabled?: boolean;
 }
 
 export function useScopedQuery<T>(opts: UseScopedQueryOptions<T>): UseQueryResult<T, Error> {
-  const { getScopeGeneration } = useSession();
-  const { queryKey, ready, queryFn, enabled = true } = opts;
+  const { getScopeGeneration, getLiveSession } = useSession();
+  const { queryKey, ready, isReadyNow, queryFn, enabled = true } = opts;
   const capturedScope = getScopeGeneration();
+
+  const latestReadinessRef = useRef({ ready, isReadyNow });
+  // eslint-disable-next-line react-hooks/refs -- sync during render so layout effects/refetch read latest readiness
+  latestReadinessRef.current = { ready, isReadyNow };
+
+  const checkReadyNow = (): boolean => {
+    const { ready: currentReady, isReadyNow: currentIsReadyNow } = latestReadinessRef.current;
+    if (currentIsReadyNow !== undefined) {
+      return currentIsReadyNow();
+    }
+    return currentReady && isLiveSessionReady(getLiveSession());
+  };
 
   const query = useQuery<T, Error>({
     queryKey,
     queryFn: async ({ signal }) => {
-      if (!ready || signal.aborted || getScopeGeneration() !== capturedScope) {
+      if (!checkReadyNow() || signal.aborted || getScopeGeneration() !== capturedScope) {
         throw new StaleScopeAbortError();
       }
       let result: T;
       try {
         result = await queryFn(signal);
       } catch (error) {
-        if (signal.aborted || getScopeGeneration() !== capturedScope) {
+        if (signal.aborted || getScopeGeneration() !== capturedScope || !checkReadyNow()) {
           throw new StaleScopeAbortError();
         }
         throw error;
       }
-      if (signal.aborted || getScopeGeneration() !== capturedScope) {
+      if (signal.aborted || getScopeGeneration() !== capturedScope || !checkReadyNow()) {
         throw new StaleScopeAbortError();
       }
       return result;

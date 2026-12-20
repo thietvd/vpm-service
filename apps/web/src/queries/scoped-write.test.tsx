@@ -11,6 +11,7 @@ import { http } from '../api/http';
 import { server } from '../mock/node';
 import { useSession } from '../session/useSession';
 import { queryClient as sharedQueryClient } from './query-client';
+import { useUpdateSettings } from './settings';
 import {
   acknowledgeScopedReload,
   clearScopedWriteState,
@@ -41,6 +42,7 @@ afterAll(() => {
 
 function createDirectDeps(opts?: {
   scopeGen?: () => number;
+  isSessionReady?: () => boolean;
   refreshSession?: () => Promise<MeDto | null>;
 }) {
   const queryClient = createTestQueryClient();
@@ -48,6 +50,7 @@ function createDirectDeps(opts?: {
   const deps: ScopedWriteDeps = {
     queryClient,
     getScopeGeneration: opts?.scopeGen ?? (() => scope),
+    isSessionReady: opts?.isSessionReady ?? (() => true),
     refreshSession: opts?.refreshSession ?? (() => Promise.resolve(makeMe())),
   };
   return {
@@ -1257,5 +1260,262 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
     expect(meCallsD).toBe(0);
     expect(cancelSpyD).not.toHaveBeenCalled();
     expect(invalidateSpyD).not.toHaveBeenCalled();
+  });
+
+  it('S1(b): stale useUpdateSettings callback returns stale with 0 PUT when isLoggingOut=true in same scope generation', async () => {
+    const adminMe = makeMe({ id: 70, permissions: ['settings.manage'] });
+    const logoutDeferred = createDeferred<void>();
+    let putCalls = 0;
+
+    server.use(
+      mswHttp.get('*/api/v1/me', () => HttpResponse.json(adminMe)),
+      mswHttp.post('*/api/v1/auth/logout', async () => {
+        await logoutDeferred.promise;
+        return HttpResponse.json(
+          { code: 'INTERNAL_ERROR', message: 'logout failed' },
+          { status: 500 },
+        );
+      }),
+      mswHttp.put('*/api/v1/settings', () => {
+        putCalls += 1;
+        return HttpResponse.json({
+          items: [],
+          updated_at: '2026-01-01T00:00:00.000Z',
+        });
+      }),
+    );
+
+    const realWrapper = createRealSessionWrapper();
+    const { result } = renderHook(
+      () => ({
+        session: useSession(),
+        update: useUpdateSettings(),
+      }),
+      { wrapper: realWrapper },
+    );
+
+    await waitFor(() => {
+      expectSafe(
+        result.current.session.status === 'authenticated' && result.current.session.me?.id === 70,
+        'real SessionProvider must authenticate admin user 70',
+      );
+    });
+
+    const staleMutateAsync = result.current.update.mutateAsync;
+    const scopeGen = result.current.session.getScopeGeneration();
+
+    // Start logout (sets isLoggingOut=true synchronously without bumping scopeGeneration)
+    let signOutPromise!: Promise<void>;
+    act(() => {
+      signOutPromise = result.current.session.signOut();
+    });
+    expect(result.current.session.getScopeGeneration()).toBe(scopeGen);
+
+    const staleWriteRes = await staleMutateAsync({
+      patch: { bam_don_threshold_seconds: 90 },
+      expectedScope: scopeGen,
+    });
+    expect(staleWriteRes).toEqual({ status: 'stale' });
+    expect(putCalls).toBe(0);
+
+    // Control: logout fails -> session is ready again in same scope -> PUT runs
+    await act(async () => {
+      logoutDeferred.resolve();
+      await signOutPromise;
+    });
+    expect(result.current.session.isLoggingOut).toBe(false);
+    expect(result.current.session.getScopeGeneration()).toBe(scopeGen);
+
+    const okRes = await result.current.update.mutateAsync({
+      patch: { bam_don_threshold_seconds: 90 },
+      expectedScope: scopeGen,
+    });
+    expect(okRes.status).toBe('succeeded');
+    expect(putCalls).toBe(1);
+  });
+
+  it('S1b(c)-(d): blocks multi-step write step 2 and retry /me when isLoggingOut or isRevalidating flips true in same scope generation', async () => {
+    // S1b(c): two-step write -> isLoggingOut=true between steps, same scope -> step 2 runs 0 times, stale
+    const qc1 = createTestQueryClient();
+    const session1 = createFakeSession({
+      me: makeMe({ id: 71 }),
+      scopeGeneration: 2,
+    });
+    const hook1 = renderHook(() => useScopedWrite(), { wrapper: session1.createWrapper(qc1) });
+    const step1 = createDeferred<{ id: number }>();
+    let step2Calls = 0;
+    const cancelSpy1 = vi.spyOn(qc1, 'cancelQueries');
+    const invalidateSpy1 = vi.spyOn(qc1, 'invalidateQueries');
+
+    const writePromise = runScopedWrite(hook1.result.current.deps, {
+      ready: true,
+      userId: 71,
+      expectedScope: 2,
+      lockId: 'teams',
+      request: async (ctx) => {
+        const created = await step1.promise;
+        ctx.assertScope();
+        step2Calls += 1;
+        return created;
+      },
+      refreshSession: 'always',
+      cancelKeys: [['teams']],
+      invalidateKeys: [['teams']],
+    });
+
+    session1.setLiveState({ isLoggingOut: true });
+    step1.resolve({ id: 10 });
+    const resMulti = await writePromise;
+    expect(resMulti).toEqual({ status: 'stale' });
+    expect(step2Calls).toBe(0);
+    expect(cancelSpy1).not.toHaveBeenCalled();
+    expect(invalidateSpy1).not.toHaveBeenCalled();
+
+    clearScopedWriteState();
+
+    // S1b(d): retry /me when isRevalidating=true in same scope -> 0 /me calls, stale, phase unchanged
+    const qc2 = createTestQueryClient();
+    let meCalls = 0;
+    const session2 = createFakeSession({
+      me: makeMe({ id: 72 }),
+      scopeGeneration: 4,
+      refreshSession: () => {
+        meCalls += 1;
+        return Promise.reject(new Error('me-fail'));
+      },
+    });
+    const hook2 = renderHook(
+      () => ({
+        write: useScopedWrite(),
+        sync: useScopedWriteState(72, 4, 'teams'),
+      }),
+      { wrapper: session2.createWrapper(qc2) },
+    );
+
+    await act(async () => {
+      await runScopedWrite(hook2.result.current.write.deps, {
+        ready: true,
+        userId: 72,
+        expectedScope: 4,
+        lockId: 'teams',
+        request: () => Promise.resolve('saved'),
+        refreshSession: 'always',
+        cancelKeys: [['teams']],
+        invalidateKeys: [['teams']],
+      });
+    });
+    expect(hook2.result.current.sync.phase).toBe('session_refresh_failed');
+    expect(meCalls).toBe(1);
+
+    session2.setLiveState({ isRevalidating: true });
+    const retryRes = await retryScopedSessionRefresh(hook2.result.current.write.deps, {
+      ready: true,
+      userId: 72,
+      expectedScope: 4,
+      lockId: 'teams',
+      cancelKeys: [['teams']],
+      invalidateKeys: [['teams']],
+    });
+    expect(retryRes).toEqual({ status: 'stale' });
+    expect(meCalls).toBe(1);
+    expect(hook2.result.current.sync.phase).toBe('session_refresh_failed');
+  });
+
+  it('S2: unmounting real SessionProvider without replaceSession clears lock/phase and invalidates pending old write', async () => {
+    const userMe = makeMe({ id: 56 });
+    server.use(mswHttp.get('*/api/v1/me', () => HttpResponse.json(userMe)));
+
+    const realWrapper = createRealSessionWrapper();
+    const first = renderHook(
+      () => ({
+        session: useSession(),
+        write: useScopedWrite(),
+        sync: useScopedWriteState(56, 0, 'teams'),
+      }),
+      { wrapper: realWrapper },
+    );
+
+    await waitFor(() => {
+      expectSafe(
+        first.result.current.session.status === 'authenticated' &&
+          first.result.current.session.me?.id === 56,
+        'first real SessionProvider must authenticate user 56',
+      );
+    });
+
+    const oldWriteDeferred = createDeferred<string>();
+    const oldWritePromise = runScopedWrite(first.result.current.write.deps, {
+      ready: true,
+      userId: 56,
+      expectedScope: first.result.current.write.scopeGenAtRender,
+      lockId: 'teams',
+      request: () => oldWriteDeferred.promise,
+      cancelKeys: [['teams']],
+      invalidateKeys: [['teams']],
+    });
+
+    await waitFor(() => {
+      expect(first.result.current.sync.phase).toBe('writing');
+    });
+
+    // Unmount first provider WITHOUT calling replaceSession
+    first.unmount();
+
+    // Remount fresh SessionProvider with same userId=56 and same sharedQueryClient
+    const second = renderHook(
+      () => ({
+        session: useSession(),
+        write: useScopedWrite(),
+        sync: useScopedWriteState(56, 0, 'teams'),
+      }),
+      { wrapper: realWrapper },
+    );
+
+    await waitFor(() => {
+      expectSafe(
+        second.result.current.session.status === 'authenticated' &&
+          second.result.current.session.me?.id === 56,
+        'second real SessionProvider must authenticate user 56 at generation 0',
+      );
+    });
+
+    expect(second.result.current.sync.phase).toBe('idle');
+
+    const newWriteDeferred = createDeferred<string>();
+    let newWritePromise!: Promise<ScopedWriteResult<string>>;
+    act(() => {
+      newWritePromise = runScopedWrite(second.result.current.write.deps, {
+        ready: true,
+        userId: 56,
+        expectedScope: second.result.current.write.scopeGenAtRender,
+        lockId: 'teams',
+        request: () => newWriteDeferred.promise,
+        cancelKeys: [['teams']],
+        invalidateKeys: [['teams']],
+      });
+    });
+    expect(second.result.current.sync.phase).toBe('writing');
+
+    const cancelSpy = vi.spyOn(sharedQueryClient, 'cancelQueries');
+    const invalidateSpy = vi.spyOn(sharedQueryClient, 'invalidateQueries');
+
+    // Old write from unmounted provider settles late -> stale, 0 cache invalidation, does not touch new phase
+    let oldRes!: ScopedWriteResult<string>;
+    await act(async () => {
+      oldWriteDeferred.resolve('stale-from-unmounted-provider');
+      oldRes = await oldWritePromise;
+    });
+    expect(oldRes).toEqual({ status: 'stale' });
+    expect(cancelSpy).not.toHaveBeenCalled();
+    expect(invalidateSpy).not.toHaveBeenCalled();
+    expect(second.result.current.sync.phase).toBe('writing');
+
+    let newRes!: ScopedWriteResult<string>;
+    await act(async () => {
+      newWriteDeferred.resolve('fresh-from-second-provider');
+      newRes = await newWritePromise;
+    });
+    expect(newRes.status).toBe('succeeded');
+    expect(second.result.current.sync.phase).toBe('awaiting_reload');
   });
 });

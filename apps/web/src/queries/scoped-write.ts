@@ -2,6 +2,7 @@ import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import type { MeDto } from '@vpm/shared';
 import { useMemo, useSyncExternalStore } from 'react';
 import { useSession } from '../session/useSession';
+import { isLiveSessionReady } from '../session/useSessionReady';
 
 export type ScopedSyncPhase =
   'idle' | 'writing' | 'refreshing_session' | 'session_refresh_failed' | 'awaiting_reload';
@@ -16,6 +17,7 @@ export type ScopedSyncState =
 export interface ScopedWriteDeps {
   queryClient: QueryClient;
   getScopeGeneration: () => number;
+  isSessionReady: () => boolean;
   refreshSession: () => Promise<MeDto | null>;
 }
 
@@ -138,16 +140,17 @@ export function useScopedWriteState(
 
 export function useScopedWrite(): { deps: ScopedWriteDeps; scopeGenAtRender: number } {
   const queryClient = useQueryClient();
-  const { getScopeGeneration, refreshSession } = useSession();
+  const { getScopeGeneration, getLiveSession, refreshSession } = useSession();
   const scopeGenAtRender = getScopeGeneration();
 
   const deps = useMemo<ScopedWriteDeps>(
     () => ({
       queryClient,
       getScopeGeneration,
+      isSessionReady: () => isLiveSessionReady(getLiveSession()),
       refreshSession: () => refreshSession({ broadcast: true }),
     }),
-    [queryClient, getScopeGeneration, refreshSession],
+    [queryClient, getScopeGeneration, getLiveSession, refreshSession],
   );
 
   return { deps, scopeGenAtRender };
@@ -156,11 +159,12 @@ export function useScopedWrite(): { deps: ScopedWriteDeps; scopeGenAtRender: num
 async function cancelKeysSequentially(
   deps: ScopedWriteDeps,
   expectedScope: number,
+  expectedStoreEpoch: number,
   cancelKeys: readonly (readonly unknown[])[],
 ): Promise<boolean> {
   for (const queryKey of cancelKeys) {
     await deps.queryClient.cancelQueries({ queryKey });
-    if (deps.getScopeGeneration() !== expectedScope) {
+    if (deps.getScopeGeneration() !== expectedScope || expectedStoreEpoch !== storeEpoch) {
       return false;
     }
   }
@@ -169,6 +173,7 @@ async function cancelKeysSequentially(
 
 interface SessionRefreshTailOptions {
   expectedScope: number;
+  expectedStoreEpoch: number;
   cancelKeys: readonly (readonly unknown[])[];
   invalidateKeys: readonly (readonly unknown[])[];
   writeCompletedAt?: number;
@@ -184,8 +189,9 @@ async function runSessionRefreshTail(
   deps: ScopedWriteDeps,
   opts: SessionRefreshTailOptions,
 ): Promise<SessionRefreshTailResult> {
-  const { expectedScope, cancelKeys, invalidateKeys, onPhase } = opts;
-  const isScopeCurrent = () => deps.getScopeGeneration() === expectedScope;
+  const { expectedScope, expectedStoreEpoch, cancelKeys, invalidateKeys, onPhase } = opts;
+  const isScopeCurrent = () =>
+    deps.getScopeGeneration() === expectedScope && expectedStoreEpoch === storeEpoch;
 
   onPhase('refreshing_session');
 
@@ -206,7 +212,12 @@ async function runSessionRefreshTail(
     return { status: 'stale' };
   }
 
-  const cancelledOk = await cancelKeysSequentially(deps, expectedScope, cancelKeys);
+  const cancelledOk = await cancelKeysSequentially(
+    deps,
+    expectedScope,
+    expectedStoreEpoch,
+    cancelKeys,
+  );
   if (!cancelledOk) {
     onPhase('idle');
     return { status: 'stale' };
@@ -237,14 +248,15 @@ export async function runScopedWrite<T>(
     invalidateKeys,
   } = opts;
 
-  const isScopeCurrent = () => deps.getScopeGeneration() === expectedScope;
+  const capturedStoreEpoch = storeEpoch;
+  const isScopeCurrent = () =>
+    deps.getScopeGeneration() === expectedScope && capturedStoreEpoch === storeEpoch;
 
-  if (!ready || !isScopeCurrent()) {
+  if (!ready || !deps.isSessionReady() || !isScopeCurrent()) {
     return { status: 'stale' };
   }
 
   const lockKey = lockId !== undefined ? makeLockKey(userId, expectedScope, lockId) : null;
-  const capturedStoreEpoch = storeEpoch;
   let lockToken: symbol | null = null;
 
   const setStateIfOwned = (next: ScopedSyncState) => {
@@ -266,7 +278,7 @@ export async function runScopedWrite<T>(
   try {
     const ctx: ScopedWriteContext = {
       assertScope() {
-        if (!isScopeCurrent()) {
+        if (!isScopeCurrent() || !deps.isSessionReady()) {
           throw new StaleScopeError();
         }
       },
@@ -299,6 +311,7 @@ export async function runScopedWrite<T>(
     if (shouldRefresh) {
       const tail = await runSessionRefreshTail(deps, {
         expectedScope,
+        expectedStoreEpoch: capturedStoreEpoch,
         cancelKeys,
         invalidateKeys,
         writeCompletedAt,
@@ -327,7 +340,12 @@ export async function runScopedWrite<T>(
       return { status: 'succeeded', data, writeCompletedAt };
     }
 
-    const cancelledOk = await cancelKeysSequentially(deps, expectedScope, cancelKeys);
+    const cancelledOk = await cancelKeysSequentially(
+      deps,
+      expectedScope,
+      capturedStoreEpoch,
+      cancelKeys,
+    );
     if (!cancelledOk) {
       setStateIfOwned(IDLE_SYNC_STATE);
       return { status: 'stale' };
@@ -351,12 +369,15 @@ export async function retryScopedSessionRefresh(
 ): Promise<RetryScopedSessionRefreshResult> {
   const { ready, userId, expectedScope, lockId, cancelKeys, invalidateKeys } = opts;
 
-  if (!ready || deps.getScopeGeneration() !== expectedScope) {
+  const capturedStoreEpoch = storeEpoch;
+  const isScopeCurrent = () =>
+    deps.getScopeGeneration() === expectedScope && capturedStoreEpoch === storeEpoch;
+
+  if (!ready || !deps.isSessionReady() || !isScopeCurrent()) {
     return { status: 'stale' };
   }
 
   const lockKey = makeLockKey(userId, expectedScope, lockId);
-  const capturedStoreEpoch = storeEpoch;
   const currentPhase = getSyncState(lockKey).phase;
 
   if (currentPhase === 'idle') {
@@ -377,6 +398,7 @@ export async function retryScopedSessionRefresh(
 
   const tail = await runSessionRefreshTail(deps, {
     expectedScope,
+    expectedStoreEpoch: capturedStoreEpoch,
     cancelKeys,
     invalidateKeys,
     onPhase(phase, at) {
