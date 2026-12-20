@@ -791,16 +791,47 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
       );
       await maybeCaptureScreenshot(coordPage, 'ad06-empty-team-vi-1440x900.png');
 
-      await setViewportAndWaitLayout(coordPage, 390, 844);
-      await expectNoOverflowInPageAndDialogs(coordPage);
-      await maybeCaptureScreenshot(coordPage, 'ad06-empty-team-vi-390x844.png');
+      // 07B-9 [Bố cục] nhóm trống: 4 viewports (1440x900, 1280x800, 390x844, 360x740) on empty-team list and open empty-team edit dialog
+      const editDialog = coordPage.getByRole('dialog');
+      for (const vp of [
+        { width: 1440, height: 900, mobile: false },
+        { width: 1280, height: 800, mobile: false },
+        { width: 390, height: 844, mobile: true },
+        { width: 360, height: 740, mobile: true },
+      ]) {
+        await setViewportAndWaitLayout(coordPage, vp.width, vp.height);
+        await expectNoOverflowInPageAndDialogs(coordPage);
+        if (vp.mobile) {
+          await expectAllTouchTargets(coordPage.getByRole('main'), 48);
+          if (vp.width === 390) {
+            await maybeCaptureScreenshot(coordPage, 'ad06-empty-team-vi-390x844.png');
+          }
+        }
+
+        await coordPage
+          .getByRole('button', { name: `Sửa nhóm ${teamAlphaName}`, exact: true })
+          .click();
+        await waitModalReady(editDialog);
+        await expectNoOverflowInPageAndDialogs(coordPage);
+        await expectInViewport(
+          coordPage,
+          editDialog.getByRole('button', { name: 'Lưu', exact: true }),
+        );
+        const emptyActiveCheckbox = editDialog.getByLabel('Đang hoạt động', { exact: true });
+        await emptyActiveCheckbox.scrollIntoViewIfNeeded();
+        await expectInViewport(coordPage, emptyActiveCheckbox);
+        if (vp.mobile) {
+          await expectAllTouchTargets(editDialog, 48);
+        }
+        await editDialog.getByRole('button', { name: 'Đóng', exact: true }).click();
+        await expect(editDialog).toBeHidden();
+      }
 
       // 07B-1: Edit Team Alpha -> add eng1 and eng2 -> verify after reload
       await setViewportAndWaitLayout(coordPage, 1440, 900);
       await coordPage
         .getByRole('button', { name: `Sửa nhóm ${teamAlphaName}`, exact: true })
         .click();
-      const editDialog = coordPage.getByRole('dialog');
       await waitModalReady(editDialog);
       await editDialog.getByLabel(eng1.full_name, { exact: true }).check();
       await editDialog.getByLabel(eng2.full_name, { exact: true }).check();

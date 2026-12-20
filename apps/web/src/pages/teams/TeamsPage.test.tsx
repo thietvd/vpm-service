@@ -23,8 +23,25 @@ import { teamsKeys } from '../../queries/teams';
 import teamsRoutes from '../../routes/management/teams';
 import { canEnter, hasRouteAccess } from '../../routes/route-access';
 import { vpmTheme } from '../../theme/theme';
-import { TeamFormModal, type TeamFormSubmitPayload } from './TeamFormModal';
+import {
+  TeamFormModal,
+  type TeamFormModalProps,
+  type TeamFormSubmitPayload,
+} from './TeamFormModal';
 import { TeamsPage } from './TeamsPage';
+
+const modalSpyState: { latestProps: TeamFormModalProps | null } = { latestProps: null };
+
+vi.mock('./TeamFormModal', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./TeamFormModal')>();
+  return {
+    ...actual,
+    TeamFormModal: function WrappedTeamFormModal(props: TeamFormModalProps) {
+      modalSpyState.latestProps = props;
+      return <actual.TeamFormModal {...props} />;
+    },
+  };
+});
 
 const STATION_A: StationDto = {
   id: 10,
@@ -168,6 +185,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
   });
 
   beforeEach(async () => {
+    modalSpyState.latestProps = null;
     clearScopedWriteState();
     media = mockMediaWidth(80);
     await i18n.changeLanguage('vi');
@@ -455,11 +473,12 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
     expect(findOptionInListbox(leadListB, 'Trưởng Nhóm A1')).toBeUndefined();
     fireEvent.click(leadB1Opt!);
 
-    // Submit -> sends station B and lead B1, never lead A1
+    // Submit -> sends station B and lead B1, NEVER station A's lead (101)
     fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
     await waitFor(() => {
       expect(postBodies.length).toBe(1);
     });
+    expect(postBodies[0]?.['lead_user_id']).not.toBe(101);
     expect(postBodies[0]).toMatchObject({
       station_id: STATION_B.id,
       lead_user_id: 201,
@@ -1100,5 +1119,265 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       ).toBeTruthy();
     });
     expect(candidatesCalls).toBe(0);
+  });
+
+  it('07B-4 (UI): rendering TeamsPage and TeamFormModal with team.view-only user hides manage controls and sends 0 GET /teams/candidates', async () => {
+    let candidatesCalls = 0;
+    let teamsCalls = 0;
+    vi.spyOn(http, 'request').mockImplementation((method, reqPath) => {
+      if (method === 'GET' && reqPath === '/me/preferences') {
+        return Promise.resolve(DEFAULT_PREF);
+      }
+      if (method === 'GET' && reqPath === '/stations') {
+        return Promise.resolve([STATION_A]);
+      }
+      if (method === 'GET' && reqPath === '/teams') {
+        teamsCalls += 1;
+        return Promise.resolve([makeTeam()]);
+      }
+      if (method === 'GET' && reqPath === '/teams/candidates') {
+        candidatesCalls += 1;
+        return Promise.resolve(CANDIDATES_A);
+      }
+      return Promise.reject(new Error(`Unexpected request: ${method} ${reqPath}`));
+    });
+
+    const viewOnlySession = createFakeSession({
+      me: makeMe({ id: 12, roles: ['TEAM_LEAD'], permissions: ['team.view'] }),
+    });
+    const qc = createTestQueryClient();
+    const { unmount } = renderTeamsPage(viewOnlySession, qc);
+
+    // TeamsPage itself requires team.manage (sessionReady=false for team.view only): 0 manage buttons, 0 GET /teams/candidates
+    expect(screen.queryByRole('button', { name: 'Tạo nhóm' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Sửa nhóm/ })).toBeNull();
+    expect(candidatesCalls).toBe(0);
+    expect(teamsCalls).toBe(0);
+    unmount();
+
+    // Even if TeamFormModal is mounted with canManageTeams=false, it must fire 0 GET /teams/candidates and disable Save
+    const Wrapper = viewOnlySession.createWrapper(createTestQueryClient());
+    render(
+      <I18nextProvider i18n={i18n}>
+        <MantineProvider env="test" theme={vpmTheme}>
+          <Wrapper>
+            <TeamFormModal
+              opened
+              target={{
+                kind: 'edit',
+                team: makeTeam(),
+                openSeq: 1,
+                listQueryKey: teamsKeys.listTeams(12),
+              }}
+              stations={[STATION_A]}
+              canManageTeams={false}
+              sessionReady
+              userId={12}
+              isSubmitting={false}
+              syncPhase="idle"
+              submitError={null}
+              partialCreatedTeam={null}
+              editTeamSettled
+              onClose={() => {}}
+              onSubmit={() => {}}
+            />
+          </Wrapper>
+        </MantineProvider>
+      </I18nextProvider>,
+    );
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(
+      true,
+    );
+    expect(candidatesCalls).toBe(0);
+  });
+
+  it('07B-S2 (GET error): GET /teams error while edit modal is open locks Save (0 PUT), offers reload path, and unlocks after reload succeeds', async () => {
+    const teamA = makeTeam({
+      id: 501,
+      name: 'Nhóm Lỗi Tải Lại',
+      lead_user_id: 101,
+      members: [{ id: 103, full_name: 'KTV A1' }],
+    });
+    let teamsFetchCalls = 0;
+    let putCalls = 0;
+    const errorFetchDeferred = createDeferred<TeamDto[]>();
+    const recoveryFetchDeferred = createDeferred<TeamDto[]>();
+
+    vi.spyOn(http, 'request').mockImplementation((method, reqPath) => {
+      if (method === 'GET' && reqPath === '/me/preferences') {
+        return Promise.resolve(DEFAULT_PREF);
+      }
+      if (method === 'GET' && reqPath === '/stations') {
+        return Promise.resolve([STATION_A]);
+      }
+      if (method === 'GET' && reqPath === '/teams') {
+        teamsFetchCalls += 1;
+        if (teamsFetchCalls === 1) {
+          return Promise.resolve([teamA]);
+        }
+        if (teamsFetchCalls === 2) {
+          return errorFetchDeferred.promise;
+        }
+        return recoveryFetchDeferred.promise;
+      }
+      if (method === 'GET' && reqPath === '/teams/candidates') {
+        return Promise.resolve(CANDIDATES_A);
+      }
+      if (method === 'PUT' && reqPath === '/teams/501') {
+        putCalls += 1;
+        return Promise.resolve(teamA);
+      }
+      return Promise.reject(new Error(`Unexpected request: ${method} ${reqPath}`));
+    });
+
+    const session = createFakeSession({
+      me: makeMe({ id: 3, permissions: ['team.view', 'team.manage'] }),
+    });
+    const qc = createTestQueryClient();
+    renderTeamsPage(session, qc);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('team-row-501')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sửa nhóm Nhóm Lỗi Tải Lại' }));
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => {
+      expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(
+        false,
+      );
+    });
+
+    // Trigger GET /teams refetch that fails with 500
+    act(() => {
+      void qc.invalidateQueries({ queryKey: teamsKeys.listTeams(3) });
+    });
+    await waitFor(() => {
+      expect(teamsFetchCalls).toBe(2);
+    });
+    await act(async () => {
+      errorFetchDeferred.reject(new ApiRequestError(500, 'INTERNAL_ERROR', 'list error'));
+      try {
+        await errorFetchDeferred.promise;
+      } catch {
+        // expected
+      }
+    });
+
+    // Save button MUST remain locked, warning shown, and submitting emits 0 PUT
+    const saveBtn = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' });
+    await waitFor(() => {
+      expect(saveBtn.disabled).toBe(true);
+      expect(
+        within(dialog).getByText(
+          'Đang đồng bộ danh sách thành viên hiện tại của nhóm. Vui lòng đợi hoàn tất hoặc tải lại trước khi lưu.',
+        ),
+      ).toBeTruthy();
+    });
+    fireEvent.submit(dialog.querySelector('form')!);
+    expect(putCalls).toBe(0);
+
+    // Retry GET /teams via ErrorState retry button -> succeeds -> Save unlocks
+    const retryBtn = screen.getByRole('button', { name: 'Thử lại' });
+    fireEvent.click(retryBtn);
+    await waitFor(() => {
+      expect(teamsFetchCalls).toBe(3);
+    });
+    act(() => {
+      recoveryFetchDeferred.resolve([teamA]);
+    });
+    await waitFor(() => {
+      expect(saveBtn.disabled).toBe(false);
+    });
+  });
+
+  it('07B-S2 (stale callback A while B is open): captured submit callback of team A is rejected with 0 PUT when team B is open even though cache A is settled', async () => {
+    const teamA = makeTeam({
+      id: 501,
+      name: 'Nhóm A',
+      lead_user_id: 101,
+      members: [{ id: 103, full_name: 'KTV A1' }],
+    });
+    const teamB = makeTeam({
+      id: 502,
+      name: 'Nhóm B',
+      lead_user_id: 102,
+      members: [{ id: 104, full_name: 'KTV A2' }],
+    });
+    let putCalls = 0;
+
+    vi.spyOn(http, 'request').mockImplementation((method, reqPath) => {
+      if (method === 'GET' && reqPath === '/me/preferences') {
+        return Promise.resolve(DEFAULT_PREF);
+      }
+      if (method === 'GET' && reqPath === '/stations') {
+        return Promise.resolve([STATION_A]);
+      }
+      if (method === 'GET' && reqPath === '/teams') {
+        return Promise.resolve([teamA, teamB]);
+      }
+      if (method === 'GET' && reqPath === '/teams/candidates') {
+        return Promise.resolve(CANDIDATES_A);
+      }
+      if (method === 'PUT') {
+        putCalls += 1;
+        return Promise.resolve(teamA);
+      }
+      return Promise.reject(new Error(`Unexpected request: ${method} ${reqPath}`));
+    });
+
+    const session = createFakeSession({
+      me: makeMe({ id: 3, permissions: ['team.view', 'team.manage'] }),
+    });
+    const qc = createTestQueryClient();
+    renderTeamsPage(session, qc);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('team-row-501')).toBeTruthy();
+      expect(screen.getByTestId('team-row-502')).toBeTruthy();
+    });
+
+    // 1. Open Edit modal for Team A -> capture exact onSubmit callback & target openSeq of A
+    fireEvent.click(screen.getByRole('button', { name: 'Sửa nhóm Nhóm A' }));
+    const dialogA = await screen.findByRole('dialog');
+    await waitFor(() => {
+      expect(modalSpyState.latestProps?.target?.kind).toBe('edit');
+    });
+    const capturedOnSubmitA = modalSpyState.latestProps!.onSubmit;
+    const capturedTargetA = modalSpyState.latestProps!.target!;
+    expect(capturedTargetA.kind).toBe('edit');
+
+    // 2. Close Team A and open Team B (cache for Team A is STILL settled!)
+    fireEvent.click(within(dialogA).getByRole('button', { name: 'Đóng' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Sửa nhóm Nhóm B' }));
+    const dialogB = await screen.findByRole('dialog');
+    expect(within(dialogB).getByRole<HTMLInputElement>('textbox', { name: /Tên nhóm/ }).value).toBe(
+      'Nhóm B',
+    );
+
+    // 3. Invoke stale callback of Team A while Team B is open -> MUST be rejected (0 PUT, Team B untouched!)
+    await act(async () => {
+      await capturedOnSubmitA({
+        kind: 'edit',
+        openSeq: capturedTargetA.openSeq,
+        id: teamA.id,
+        stationId: teamA.station_id,
+        input: {
+          name: 'Nhóm A Cũ',
+          lead_user_id: teamA.lead_user_id,
+          active: true,
+          member_ids: [103],
+        },
+      });
+    });
+
+    expect(putCalls).toBe(0);
+    expect(within(dialogB).getByRole<HTMLInputElement>('textbox', { name: /Tên nhóm/ }).value).toBe(
+      'Nhóm B',
+    );
   });
 });

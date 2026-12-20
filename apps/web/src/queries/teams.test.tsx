@@ -10,7 +10,7 @@ import { createFakeSession, makeMe } from '../../test/helpers/session';
 import { http } from '../api/http';
 import { auditKeys } from './audit';
 import { equipmentKeys } from './equipment';
-import { orgKeys } from './org';
+import { orgKeys, useListCandidates } from './org';
 import * as scopedWrites from './scoped-write';
 import { clearScopedWriteState } from './scoped-write';
 import { slaKeys } from './sla';
@@ -514,10 +514,11 @@ describe('queries/teams (AD-06)', () => {
     hook2.unmount();
   });
 
-  it('07B-8 & 07B-S4: leaving screen while write in flight still invalidates K7 and refreshes session when own relation changes; duplicate clicks send only 1 write', async () => {
+  it('07B-8 & 07B-S4: leaving screen while write in flight still invalidates exact K7 prefixes (counted + cache refreshed) and refreshes session when own relation changes; duplicate create clicks send only 1 write', async () => {
     const queryClient = createTestQueryClient();
     const userId = 5;
     seedK7Cache(queryClient, userId);
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
 
     const writeDeferred = createDeferred<TeamDto>();
     const requestSpy = vi.spyOn(http, 'request').mockImplementation(() => writeDeferred.promise);
@@ -560,6 +561,7 @@ describe('queries/teams (AD-06)', () => {
       expect(refreshCalls).toBe(1);
     });
     // Still not invalidated while refreshSession is pending
+    expect(invalidateSpy).toHaveBeenCalledTimes(0);
     expectK7Untouched(
       queryClient,
       [teamsKeys.listTeams(userId)],
@@ -570,6 +572,9 @@ describe('queries/teams (AD-06)', () => {
     const r1 = await p1;
     expect(r1.status).toBe('succeeded');
 
+    expect(invalidateSpy).toHaveBeenCalledTimes(TEAM_INVALIDATION_KEYS.length);
+    const invalidatedPrefixes = invalidateSpy.mock.calls.map((c) => c[0]?.queryKey);
+    expect(invalidatedPrefixes).toEqual([...TEAM_INVALIDATION_KEYS]);
     expectK7Invalidated(
       queryClient,
       [
@@ -592,10 +597,86 @@ describe('queries/teams (AD-06)', () => {
     );
   });
 
-  it('07B-8 & 07B-S4: session_refresh_failed retry only calls refreshSession (0 write re-send) and acknowledgeReload returns to idle', async () => {
+  it('07B-8 & 07B-S4: duplicate update clicks while PUT is pending return busy and send only 1 PUT; unrelated team write calls refreshSession 0 times', async () => {
     const queryClient = createTestQueryClient();
     const userId = 5;
     seedK7Cache(queryClient, userId);
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    const putDeferred = createDeferred<TeamDto>();
+    const requestSpy = vi.spyOn(http, 'request').mockImplementation(() => putDeferred.promise);
+    const refreshSpy = vi.fn(() => Promise.resolve(makeMe({ id: userId })));
+
+    const session = createFakeSession({
+      me: makeMe({ id: userId, permissions: ['team.manage'] }),
+      scopeGeneration: 0,
+      refreshSession: refreshSpy,
+    });
+    const hook = renderHook(() => useTeamMutations(), {
+      wrapper: session.createWrapper(queryClient),
+    });
+
+    const beforeTeam = makeTeam({
+      id: 10,
+      lead_user_id: 50,
+      members: [{ id: 60, full_name: 'K1' }],
+    });
+    const afterTeam = makeTeam({
+      id: 10,
+      lead_user_id: 51,
+      members: [{ id: 60, full_name: 'K1' }],
+    });
+
+    const p1 = hook.result.current.update({
+      id: 10,
+      beforeTeam,
+      input: { name: afterTeam.name, lead_user_id: 51, active: true, member_ids: [60] },
+      expectedScope: 0,
+    });
+
+    // Second update while first PUT is in flight -> busy, 0 extra HTTP
+    const dup = await hook.result.current.update({
+      id: 10,
+      beforeTeam,
+      input: { name: afterTeam.name, lead_user_id: 51, active: true, member_ids: [60] },
+      expectedScope: 0,
+    });
+    expect(dup).toEqual({ status: 'busy' });
+    expect(requestSpy).toHaveBeenCalledTimes(1);
+
+    putDeferred.resolve(afterTeam);
+    const r1 = await p1;
+    expect(r1.status).toBe('succeeded');
+    // Own team relation did NOT change (userId=5 is neither lead nor member before/after) -> 0 refreshSession calls
+    expect(refreshSpy).toHaveBeenCalledTimes(0);
+    expect(invalidateSpy).toHaveBeenCalledTimes(TEAM_INVALIDATION_KEYS.length);
+    expect(invalidateSpy.mock.calls.map((c) => c[0]?.queryKey)).toEqual([
+      ...TEAM_INVALIDATION_KEYS,
+    ]);
+    hook.unmount();
+  });
+
+  it('07B-4 (hook): useListCandidates sends 0 GET when disabled for user lacking team.manage', () => {
+    const requestSpy = vi.spyOn(http, 'request').mockResolvedValue([]);
+    const viewOnlySession = createFakeSession({
+      me: makeMe({ id: 8, permissions: ['team.view'] }),
+    });
+    const qc = createTestQueryClient();
+    const canManage = viewOnlySession.getValue().can('team.manage');
+    const hook = renderHook(() => useListCandidates({ station_id: 10 }, canManage), {
+      wrapper: viewOnlySession.createWrapper(qc),
+    });
+    expect(canManage).toBe(false);
+    expect(hook.result.current.isEnabled).toBe(false);
+    expect(hook.result.current.fetchStatus).toBe('idle');
+    expect(requestSpy).toHaveBeenCalledTimes(0);
+    hook.unmount();
+  });
+
+  it('07B-8 & 07B-S4: session_refresh_failed retry only calls refreshSession (0 write re-send), counts exact K7 invalidations, and acknowledgeReload returns to idle', async () => {
+    const queryClient = createTestQueryClient();
+    const userId = 5;
+    seedK7Cache(queryClient, userId);
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
 
     const requestSpy = vi
       .spyOn(http, 'request')
@@ -628,6 +709,7 @@ describe('queries/teams (AD-06)', () => {
     expect(hook.result.current.syncState.phase).toBe('session_refresh_failed');
     expect(requestSpy).toHaveBeenCalledTimes(1);
     expect(meCalls).toBe(1);
+    expect(invalidateSpy).toHaveBeenCalledTimes(0);
     expectK7Untouched(
       queryClient,
       [teamsKeys.listTeams(userId)],
@@ -643,10 +725,29 @@ describe('queries/teams (AD-06)', () => {
     expect(requestSpy).toHaveBeenCalledTimes(1);
     expect(meCalls).toBe(2);
     expect(hook.result.current.syncState.phase).toBe('awaiting_reload');
+    expect(invalidateSpy).toHaveBeenCalledTimes(TEAM_INVALIDATION_KEYS.length);
+    expect(invalidateSpy.mock.calls.map((c) => c[0]?.queryKey)).toEqual([
+      ...TEAM_INVALIDATION_KEYS,
+    ]);
     expectK7Invalidated(
       queryClient,
-      [teamsKeys.listTeams(userId), auditKeys.listAudit(userId, { page: 1, page_size: 50 })],
-      'Successful session retry must invalidate K7 prefixes',
+      [
+        teamsKeys.listTeams(userId),
+        orgKeys.listCandidates(userId, { station_id: 10 }),
+        orgKeys.listUsers(userId, { page: 1, page_size: 50 }),
+        ['org', 'getUser', userId, 7] as const,
+        auditKeys.listAudit(userId, { page: 1, page_size: 50 }),
+      ],
+      'Successful session retry must invalidate all 5 K7 prefixes',
+    );
+    expectK7Untouched(
+      queryClient,
+      [
+        orgKeys.listStations(userId),
+        equipmentKeys.listEquipment(userId, { page: 1, page_size: 50 }),
+        slaKeys.listSlaLevels(userId),
+      ],
+      'Successful session retry must leave unrelated K7 prefixes untouched',
     );
 
     act(() => {

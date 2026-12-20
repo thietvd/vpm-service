@@ -419,6 +419,8 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
   it('07B-5 & 07B-6 & 07B-7: surfaces 403, 404, 422 team error codes and 409 CONFLICT without retrying', async () => {
     const fetchMock = vi
       .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ code: 'FORBIDDEN', message: 'forbidden' }, 403))
+      .mockResolvedValueOnce(jsonResponse({ code: 'NOT_FOUND', message: 'not found' }, 404))
       .mockResolvedValueOnce(jsonResponse({ code: 'TEAM_LEAD_NOT_ELIGIBLE', message: 'lead' }, 422))
       .mockResolvedValueOnce(
         jsonResponse({ code: 'TEAM_LEAD_OUT_OF_SCOPE', message: 'scope' }, 422),
@@ -435,6 +437,14 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
 
     const http = createHttp({ baseUrl: 'http://localhost/api/v1', fetchImpl: fetchMock });
     http.setCsrfToken('csrf-team-errors');
+
+    await expect(
+      createTeam(http, { station_id: 1, name: 'N1', lead_user_id: 2, active: true }),
+    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+
+    await expect(
+      updateTeam(http, 999, { name: 'N1', lead_user_id: 2, active: true, member_ids: [] }),
+    ).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' });
 
     await expect(
       createTeam(http, { station_id: 1, name: 'N1', lead_user_id: 2, active: true }),
@@ -457,6 +467,6 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
     expect(conflictErr).toBeInstanceOf(ApiRequestError);
     expect((conflictErr as ApiRequestError).status).toBe(409);
     expect((conflictErr as ApiRequestError).code).toBe('CONFLICT');
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(fetchMock).toHaveBeenCalledTimes(6);
   });
 });
