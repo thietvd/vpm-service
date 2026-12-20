@@ -1,4 +1,4 @@
-import { act, renderHook, waitFor } from '@testing-library/react';
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
 import type { MeDto } from '@vpm/shared';
 import { http as mswHttp, HttpResponse } from 'msw';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -11,6 +11,7 @@ import { http } from '../api/http';
 import { server } from '../mock/node';
 import { useSession } from '../session/useSession';
 import { queryClient as sharedQueryClient } from './query-client';
+import { useScopedQuery } from './scoped-query';
 import { useUpdateSettings } from './settings';
 import {
   acknowledgeScopedReload,
@@ -56,11 +57,85 @@ function createDirectDeps(opts?: {
   return {
     deps,
     queryClient,
+    setScope: (next: number) => {
+      scope = next;
+    },
     bumpScope: () => {
       scope += 1;
       return scope;
     },
   };
+}
+
+function containsMarkerDeep(
+  value: unknown,
+  markers: readonly string[],
+  seen = new WeakSet<object>(),
+): boolean {
+  if (typeof value === 'string') {
+    return markers.some((marker) => value.includes(marker));
+  }
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+  if (seen.has(value)) {
+    return false;
+  }
+  seen.add(value);
+
+  if (value instanceof Error) {
+    if (
+      containsMarkerDeep(value.name, markers, seen) ||
+      containsMarkerDeep(value.message, markers, seen) ||
+      containsMarkerDeep(value.stack, markers, seen) ||
+      containsMarkerDeep((value as { cause?: unknown }).cause, markers, seen)
+    ) {
+      return true;
+    }
+  }
+
+  if (value instanceof Map) {
+    for (const [k, v] of value.entries()) {
+      if (containsMarkerDeep(k, markers, seen) || containsMarkerDeep(v, markers, seen)) {
+        return true;
+      }
+    }
+  } else if (value instanceof Set) {
+    for (const item of value.values()) {
+      if (containsMarkerDeep(item, markers, seen)) {
+        return true;
+      }
+    }
+  }
+
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key === 'string' && markers.some((marker) => key.includes(marker))) {
+      return true;
+    }
+    const propVal = (value as Record<PropertyKey, unknown>)[key];
+    if (containsMarkerDeep(propVal, markers, seen)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function hasOnlyAllowedSyncKeys(sync: unknown): boolean {
+  if (sync === null || typeof sync !== 'object') {
+    return false;
+  }
+  const keys = Reflect.ownKeys(sync);
+  const phase = (sync as { phase?: unknown }).phase;
+  if (phase === 'awaiting_reload') {
+    return (
+      keys.length === 2 &&
+      keys.includes('phase') &&
+      keys.includes('writeCompletedAt') &&
+      typeof (sync as { writeCompletedAt?: unknown }).writeCompletedAt === 'number'
+    );
+  }
+  return keys.length === 1 && keys[0] === 'phase';
 }
 
 describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
@@ -224,8 +299,8 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
     expect(sameLockCalls).toBe(2);
   });
 
-  it('KC-6: handles error in same scope and error after scope change with 0 refresh/cancel/invalidate and releases lock', async () => {
-    const { deps, queryClient, bumpScope } = createDirectDeps();
+  it('KC-6: handles error in same scope and error after scope change with 0 refresh/cancel/invalidate and releases lock on both branches', async () => {
+    const { deps, queryClient, bumpScope, setScope } = createDirectDeps();
     let refreshCalls = 0;
     deps.refreshSession = () => {
       refreshCalls += 1;
@@ -252,7 +327,7 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
     expect(cancelSpy).not.toHaveBeenCalled();
     expect(invalidateSpy).not.toHaveBeenCalled();
 
-    // Verify lock was released by immediately starting another write on same lock
+    // Verify lock was released after same-scope error by immediately starting another write on same lock
     const deferred = createDeferred<string>();
     const pStaleErr = runScopedWrite(deps, {
       ready: true,
@@ -272,6 +347,20 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
     expect(refreshCalls).toBe(0);
     expect(cancelSpy).not.toHaveBeenCalled();
     expect(invalidateSpy).not.toHaveBeenCalled();
+
+    // Verify lock was ALSO released after stale-scope error by restoring old scope and reusing exact same lock
+    setScope(0);
+    const resAfterStaleErr = await runScopedWrite(deps, {
+      ready: true,
+      userId: 5,
+      expectedScope: 0,
+      lockId: 'teams',
+      request: () => Promise.resolve('lock-released-after-stale-error'),
+      refreshSession: 'never',
+      cancelKeys: [],
+      invalidateKeys: [],
+    });
+    expect(resAfterStaleErr.status).toBe('succeeded');
   });
 
   it('KC-7a: awaits cancelQueries before invalidating exact K7 prefixes and preserves fresh GET over late old GET', async () => {
@@ -395,18 +484,37 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
     expect(invalidateSpy).not.toHaveBeenCalled();
   });
 
-  it('KC-8: awaits refreshSession for always and predicate=true before cancel/invalidate, and skips /me when predicate=false', async () => {
-    // Part 1: refreshSession = 'always'
+  it('KC-8: awaits refreshSession for always and predicate=true before cancel completes and then invalidates, and skips /me when predicate=false', async () => {
+    // Part 1: refreshSession = 'always' with strict event ordering (/me -> cancelQueries awaited -> invalidateQueries)
     const meDeferred1 = createDeferred<MeDto | null>();
+    const holdCancel1 = createDeferred<void>();
+    const events: string[] = [];
     let meCalls = 0;
     const { deps, queryClient } = createDirectDeps({
-      refreshSession: () => {
+      refreshSession: async () => {
         meCalls += 1;
-        return meDeferred1.promise;
+        events.push('me:start');
+        const me = await meDeferred1.promise;
+        events.push('me:done');
+        return me;
       },
     });
-    const cancelSpy = vi.spyOn(queryClient, 'cancelQueries');
-    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    const realCancel = queryClient.cancelQueries.bind(queryClient);
+    const realInvalidate = queryClient.invalidateQueries.bind(queryClient);
+    const cancelSpy = vi.spyOn(queryClient, 'cancelQueries').mockImplementation(async (filters) => {
+      events.push(`cancel:start:${JSON.stringify(filters?.queryKey)}`);
+      if (events.filter((e) => e.startsWith('cancel:start')).length === 1) {
+        await holdCancel1.promise;
+      }
+      await realCancel(filters);
+      events.push(`cancel:done:${JSON.stringify(filters?.queryKey)}`);
+    });
+    const invalidateSpy = vi
+      .spyOn(queryClient, 'invalidateQueries')
+      .mockImplementation((filters, options) => {
+        events.push(`invalidate:${JSON.stringify(filters?.queryKey)}`);
+        return realInvalidate(filters, options);
+      });
 
     const pAlways = runScopedWrite(deps, {
       ready: true,
@@ -426,7 +534,21 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
     expect(invalidateSpy).toHaveBeenCalledTimes(0);
 
     meDeferred1.resolve(makeMe());
+    await waitFor(() => {
+      expect(cancelSpy).toHaveBeenCalledTimes(1);
+    });
+    // While cancelQueries is still pending after /me, 0 invalidateQueries calls may occur
+    expect(invalidateSpy).toHaveBeenCalledTimes(0);
+
+    holdCancel1.resolve();
     expect((await pAlways).status).toBe('succeeded');
+    expect(events).toEqual([
+      'me:start',
+      'me:done',
+      'cancel:start:["teams"]',
+      'cancel:done:["teams"]',
+      'invalidate:["teams"]',
+    ]);
     expect(cancelSpy).toHaveBeenCalledTimes(1);
     expect(invalidateSpy).toHaveBeenCalledTimes(1);
 
@@ -473,10 +595,12 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
     expect(invalidateSpy).toHaveBeenCalledTimes(3);
   });
 
-  it('KC-9: persists session_refresh_failed across remount, blocks duplicate retries with busy, retries only /me with caller keys', async () => {
+  it('KC-9: persists session_refresh_failed across remount, blocks duplicate retries with busy, retries only /me with exact caller keys and reloads cache data', async () => {
     const queryClient = createTestQueryClient();
     let meCalls = 0;
     let writeCalls = 0;
+    let teamsVersion = 1;
+    let rolesVersion = 1;
     let nextMeImpl: () => Promise<MeDto | null> = () => Promise.reject(new Error('me-fail-1'));
     const session = createFakeSession({
       me: makeMe({ id: 9 }),
@@ -491,9 +615,43 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
     const teamsKey = ['teams', 'listTeams', 9] as const;
     const customPrefixKey = ['roles', 'listRoles', 9] as const;
     const untouchedKey = ['customers', 'listCustomers', 9] as const;
-    queryClient.setQueryData(teamsKey, ['v1']);
-    queryClient.setQueryData(customPrefixKey, ['r1']);
     queryClient.setQueryData(untouchedKey, ['c1']);
+
+    // Mount active observers for teams and roles so real invalidation refetches distinct before/after data
+    const observers = renderHook(
+      () => ({
+        teams: useScopedQuery({
+          queryKey: teamsKey,
+          ready: true,
+          queryFn: () => Promise.resolve([`v${teamsVersion}`]),
+        }),
+        roles: useScopedQuery({
+          queryKey: customPrefixKey,
+          ready: true,
+          queryFn: () => Promise.resolve([`r${rolesVersion}`]),
+        }),
+      }),
+      { wrapper },
+    );
+    await waitFor(() => {
+      expect(observers.result.current.teams.status).toBe('success');
+      expect(observers.result.current.roles.status).toBe('success');
+    });
+    expect(queryClient.getQueryData(teamsKey)).toEqual(['v1']);
+    expect(queryClient.getQueryData(customPrefixKey)).toEqual(['r1']);
+
+    const cancelKeysCalled: unknown[] = [];
+    const invalidateKeysCalled: unknown[] = [];
+    const realCancel = queryClient.cancelQueries.bind(queryClient);
+    const realInvalidate = queryClient.invalidateQueries.bind(queryClient);
+    vi.spyOn(queryClient, 'cancelQueries').mockImplementation((filters) => {
+      cancelKeysCalled.push(filters?.queryKey);
+      return realCancel(filters);
+    });
+    vi.spyOn(queryClient, 'invalidateQueries').mockImplementation((filters, options) => {
+      invalidateKeysCalled.push(filters?.queryKey);
+      return realInvalidate(filters, options);
+    });
 
     const hook1 = renderHook(
       () => ({
@@ -519,6 +677,8 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
     expect(writeRes.status).toBe('session_refresh_failed');
     expect(writeCalls).toBe(1);
     expect(meCalls).toBe(1);
+    expect(cancelKeysCalled).toEqual([]);
+    expect(invalidateKeysCalled).toEqual([]);
     expectK7Untouched(
       queryClient,
       [teamsKey, customPrefixKey],
@@ -576,13 +736,17 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
     });
     expect(retry1Res).toEqual({ status: 'session_refresh_failed', error: retryErr });
     expect(hook2.result.current.sync.phase).toBe('session_refresh_failed');
+    expect(cancelKeysCalled).toEqual([]);
+    expect(invalidateKeysCalled).toEqual([]);
     expectK7Untouched(
       queryClient,
       [teamsKey, customPrefixKey],
       'failed retry must still not invalidate caches',
     );
 
-    // Second retry succeeds -> invalidates caller-supplied prefixes, 0 re-writes
+    // Second retry succeeds -> cancels & invalidates each caller-supplied prefix exactly once and refreshes cache data
+    teamsVersion = 2;
+    rolesVersion = 2;
     nextMeImpl = () => Promise.resolve(makeMe({ id: 9 }));
     let retry2Res!: Awaited<ReturnType<typeof retryScopedSessionRefresh>>;
     await act(async () => {
@@ -599,12 +763,17 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
     expect(writeCalls).toBe(1);
     expect(meCalls).toBe(3);
     expect(hook2.result.current.sync.phase).toBe('awaiting_reload');
-    expectK7Invalidated(
-      queryClient,
-      [teamsKey, customPrefixKey],
-      'successful retry must invalidate exact caller-supplied prefixes',
-    );
+    expect(cancelKeysCalled).toEqual([['teams']]);
+    expect(invalidateKeysCalled).toEqual([['teams'], ['roles']]);
+    await waitFor(() => {
+      expect(queryClient.getQueryState(teamsKey)?.fetchStatus).toBe('idle');
+      expect(queryClient.getQueryState(customPrefixKey)?.fetchStatus).toBe('idle');
+      expect(queryClient.getQueryData(teamsKey)).toEqual(['v2']);
+      expect(queryClient.getQueryData(customPrefixKey)).toEqual(['r2']);
+    });
+    expect(queryClient.getQueryData(untouchedKey)).toEqual(['c1']);
     expectK7Untouched(queryClient, [untouchedKey], 'unrelated prefix must remain untouched');
+    observers.unmount();
   });
 
   it('KC-10: returns stale with 0 cancel/invalidate when /me returns null, requires password change, scope changes during /me, or /me throws after scope change', async () => {
@@ -693,7 +862,7 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
     expect(invalidateSpy).not.toHaveBeenCalled();
   });
 
-  it('KC-12: returns partial-success data as succeeded and runs session refresh, cancel, and invalidate exactly once', async () => {
+  it('KC-12: returns partial-success data as succeeded and runs session refresh, cancel, and invalidate exactly once per prefix', async () => {
     let meCalls = 0;
     const { deps, queryClient } = createDirectDeps({
       refreshSession: () => {
@@ -701,8 +870,18 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
         return Promise.resolve(makeMe());
       },
     });
-    const cancelSpy = vi.spyOn(queryClient, 'cancelQueries');
-    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    const cancelledKeys: unknown[] = [];
+    const invalidatedKeys: unknown[] = [];
+    const realCancel = queryClient.cancelQueries.bind(queryClient);
+    const realInvalidate = queryClient.invalidateQueries.bind(queryClient);
+    vi.spyOn(queryClient, 'cancelQueries').mockImplementation((filters) => {
+      cancelledKeys.push(filters?.queryKey);
+      return realCancel(filters);
+    });
+    vi.spyOn(queryClient, 'invalidateQueries').mockImplementation((filters, options) => {
+      invalidatedKeys.push(filters?.queryKey);
+      return realInvalidate(filters, options);
+    });
     const step2Error = new Error('put-members-failed');
 
     const res = await runScopedWrite(deps, {
@@ -735,53 +914,116 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
       });
     }
     expect(meCalls).toBe(1);
-    expect(cancelSpy).toHaveBeenCalledTimes(1);
-    expect(invalidateSpy).toHaveBeenCalledTimes(2);
+    expect(cancelledKeys).toEqual([['teams']]);
+    expect(invalidatedKeys).toEqual([['teams'], ['audit']]);
   });
 
-  it('KC-13: completes cancel and K7 invalidation even after screen unmounts while write is pending', async () => {
+  it('KC-13: completes cancel and K7 invalidation after child screen unmounts under persistent provider, and remounting loads fresh data via real useScopedQuery', async () => {
     const queryClient = createTestQueryClient();
     const session = createFakeSession({ me: makeMe({ id: 12 }), scopeGeneration: 0 });
-    const wrapper = session.createWrapper(queryClient);
+    const Wrapper = session.createWrapper(queryClient);
 
     const teamsKey = ['teams', 'listTeams', 12] as const;
     const auditKey = ['audit', 'listAudit', 12] as const;
-    queryClient.setQueryData(teamsKey, [{ id: 1, name: 'Before' }]);
     queryClient.setQueryData(auditKey, { total: 1, items: [] });
 
-    const screenHook = renderHook(() => useScopedWrite(), { wrapper });
+    let getCount = 0;
+    const remountGetDeferred = createDeferred<{ id: number; name: string }[]>();
     const writeDeferred = createDeferred<{ id: number }>();
+    let pendingWrite: Promise<ScopedWriteResult<{ id: number }>> | null = null;
 
-    const writePromise = runScopedWrite(screenHook.result.current.deps, {
-      ready: true,
-      userId: 12,
-      expectedScope: screenHook.result.current.scopeGenAtRender,
-      lockId: 'teams',
-      request: () => writeDeferred.promise,
-      cancelKeys: [['teams']],
-      invalidateKeys: [['teams'], ['audit']],
+    function ChildTeamsScreen() {
+      const { deps, scopeGenAtRender } = useScopedWrite();
+      const query = useScopedQuery({
+        queryKey: teamsKey,
+        ready: true,
+        queryFn: () => {
+          getCount += 1;
+          if (getCount === 1) {
+            return Promise.resolve([{ id: 1, name: 'Before' }]);
+          }
+          return remountGetDeferred.promise;
+        },
+      });
+
+      return (
+        <div>
+          <span data-testid="team-label">{query.data?.[0]?.name ?? 'loading'}</span>
+          <button
+            type="button"
+            onClick={() => {
+              pendingWrite = runScopedWrite(deps, {
+                ready: true,
+                userId: 12,
+                expectedScope: scopeGenAtRender,
+                lockId: 'teams',
+                request: () => writeDeferred.promise,
+                cancelKeys: [['teams']],
+                invalidateKeys: [['teams'], ['audit']],
+              });
+            }}
+          >
+            save-team
+          </button>
+        </div>
+      );
+    }
+
+    function HostShell({ showScreen }: { showScreen: boolean }) {
+      return (
+        <Wrapper>{showScreen ? <ChildTeamsScreen /> : <div data-testid="other-page" />}</Wrapper>
+      );
+    }
+
+    const view = render(<HostShell showScreen />);
+    await waitFor(() => {
+      expect(screen.getByTestId('team-label').textContent).toBe('Before');
+    });
+    expect(queryClient.getQueryData(teamsKey)).toEqual([{ id: 1, name: 'Before' }]);
+
+    const cancelledKeys: unknown[] = [];
+    const invalidatedKeys: unknown[] = [];
+    const realCancel = queryClient.cancelQueries.bind(queryClient);
+    const realInvalidate = queryClient.invalidateQueries.bind(queryClient);
+    vi.spyOn(queryClient, 'cancelQueries').mockImplementation((filters) => {
+      cancelledKeys.push(filters?.queryKey);
+      return realCancel(filters);
+    });
+    vi.spyOn(queryClient, 'invalidateQueries').mockImplementation((filters, options) => {
+      invalidatedKeys.push(filters?.queryKey);
+      return realInvalidate(filters, options);
     });
 
-    // Unmount screen while write is in flight (provider and queryClient remain alive)
-    screenHook.unmount();
+    // Trigger write from mounted child screen
+    act(() => {
+      screen.getByRole('button', { name: 'save-team' }).click();
+    });
+    expect(pendingWrite).not.toBeNull();
+
+    // Unmount ONLY the child screen while parent keeps provider + QueryClient mounted
+    view.rerender(<HostShell showScreen={false} />);
+    expect(screen.getByTestId('other-page')).toBeTruthy();
 
     writeDeferred.resolve({ id: 2 });
-    const res = await writePromise;
+    const res = await pendingWrite!;
     expect(res.status).toBe('succeeded');
 
+    expect(cancelledKeys).toEqual([['teams']]);
+    expect(invalidatedKeys).toEqual([['teams'], ['audit']]);
     expectK7Invalidated(
       queryClient,
       [teamsKey, auditKey],
-      'write completing after unmount must still invalidate all K7 prefixes',
+      'write completing after child screen unmount must cancel and invalidate all K7 prefixes',
     );
 
-    // Re-entering screen fetches fresh data cleanly
-    const fresh = [{ id: 2, name: 'After' }];
-    await queryClient.fetchQuery({
-      queryKey: teamsKey,
-      queryFn: () => Promise.resolve(fresh),
+    // Remount child screen -> real useScopedQuery fetches fresh data cleanly
+    view.rerender(<HostShell showScreen />);
+    remountGetDeferred.resolve([{ id: 2, name: 'After' }]);
+    await waitFor(() => {
+      expect(screen.getByTestId('team-label').textContent).toBe('After');
     });
-    expect(queryClient.getQueryData(teamsKey)).toEqual(fresh);
+    expect(queryClient.getQueryData(teamsKey)).toEqual([{ id: 2, name: 'After' }]);
+    view.unmount();
   });
 
   it('KC-14: real SessionProvider clearScope clears locks before old request settles and allows fresh provider with same userId to write without resurrection', async () => {
@@ -904,19 +1146,89 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
     expect(second.result.current.sync.phase).toBe('awaiting_reload');
   });
 
-  it('KC-19: module store and sync state never retain write payload data or error markers', async () => {
+  it('KC-19: module store and sync state never retain write payload data or error markers on direct success or refresh-failure paths', async () => {
     const queryClient = createTestQueryClient();
+    const markerDirect = 'SYNTH-MARKER-DIRECT-4821';
     const markerA = 'SYNTH-MARKER-A-9042';
-    const markerB = 'SYNTH-MARKER-B-7315';
+    const markerErrMsg = 'SYNTH-ERR-MSG-7315';
+    const markerErrEnum = 'SYNTH-ERR-ENUM-6190';
+    const allMarkers = [markerDirect, markerA, markerErrMsg, markerErrEnum] as const;
 
-    const writeDeferred = createDeferred<{ label: string }>();
-    const meDeferred = createDeferred<MeDto | null>();
     const session = createFakeSession({
       me: makeMe({ id: 19 }),
       scopeGeneration: 0,
-      refreshSession: () => meDeferred.promise,
     });
     const wrapper = session.createWrapper(queryClient);
+
+    const assertSyncClean = (expectedPhase: string, sync: unknown) => {
+      expectSafe(
+        sync !== null &&
+          typeof sync === 'object' &&
+          (sync as { phase?: unknown }).phase === expectedPhase,
+        'sync state must reach expected phase before inspection',
+      );
+      expectSafe(
+        hasOnlyAllowedSyncKeys(sync),
+        'module sync state must only expose allowed keys (phase, writeCompletedAt)',
+      );
+      expectSafe(
+        !containsMarkerDeep(sync, allMarkers),
+        'module sync state must never retain payload or error markers',
+      );
+    };
+
+    // Path 1: direct runScopedWrite success (refreshSession: 'never') with lockId and marker in T
+    const directDeferred = createDeferred<{ secretLike: string }>();
+    const directHook = renderHook(
+      () => ({
+        write: useScopedWrite(),
+        sync: useScopedWriteState(19, 0, 'items-direct'),
+      }),
+      { wrapper },
+    );
+
+    let directPromise!: Promise<ScopedWriteResult<{ secretLike: string }>>;
+    act(() => {
+      directPromise = runScopedWrite(directHook.result.current.write.deps, {
+        ready: true,
+        userId: 19,
+        expectedScope: 0,
+        lockId: 'items-direct',
+        request: () => directDeferred.promise,
+        refreshSession: 'never',
+        cancelKeys: [['items']],
+        invalidateKeys: [['items']],
+      });
+    });
+
+    await waitFor(() => {
+      expectSafe(
+        directHook.result.current.sync.phase === 'writing',
+        'direct path must enter writing phase',
+      );
+    });
+    assertSyncClean('writing', directHook.result.current.sync);
+
+    await act(async () => {
+      directDeferred.resolve({ secretLike: markerDirect });
+      await directPromise;
+    });
+    await waitFor(() => {
+      expectSafe(
+        directHook.result.current.sync.phase === 'awaiting_reload',
+        'direct path must enter awaiting_reload phase',
+      );
+    });
+    assertSyncClean('awaiting_reload', directHook.result.current.sync);
+
+    act(() => clearScopedWriteState());
+    assertSyncClean('idle', directHook.result.current.sync);
+    directHook.unmount();
+
+    // Path 2: refreshSession: 'always' -> /me throws Error with non-enumerable message AND enumerable prop -> retry -> clear
+    const writeDeferred = createDeferred<{ label: string }>();
+    const meDeferred = createDeferred<MeDto | null>();
+    session.update({ refreshSession: () => meDeferred.promise });
 
     const { result } = renderHook(
       () => ({
@@ -926,54 +1238,57 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
       { wrapper },
     );
 
-    const assertNoMarker = (stage: string) => {
-      const serialized = JSON.stringify(result.current.sync);
-      const clean = !serialized.includes(markerA) && !serialized.includes(markerB);
-      expectSafe(clean, 'module sync state must never retain payload or error markers');
-      // Keep stage referenced without leaking markers
-      expectSafe(stage.length > 0, 'stage label must be non-empty');
-    };
-
-    const writePromise = runScopedWrite(result.current.write.deps, {
-      ready: true,
-      userId: 19,
-      expectedScope: 0,
-      lockId: 'items',
-      request: () => writeDeferred.promise,
-      refreshSession: 'always',
-      cancelKeys: [['items']],
-      invalidateKeys: [['items']],
+    let writePromise!: Promise<ScopedWriteResult<{ label: string }>>;
+    act(() => {
+      writePromise = runScopedWrite(result.current.write.deps, {
+        ready: true,
+        userId: 19,
+        expectedScope: 0,
+        lockId: 'items',
+        request: () => writeDeferred.promise,
+        refreshSession: 'always',
+        cancelKeys: [['items']],
+        invalidateKeys: [['items']],
+      });
     });
 
-    assertNoMarker('writing');
+    await waitFor(() => {
+      expectSafe(result.current.sync.phase === 'writing', 'refresh path must enter writing phase');
+    });
+    assertSyncClean('writing', result.current.sync);
 
     writeDeferred.resolve({ label: markerA });
     await waitFor(() => {
-      expect(result.current.sync.phase).toBe('refreshing_session');
+      expectSafe(
+        result.current.sync.phase === 'refreshing_session',
+        'refresh path must enter refreshing_session phase',
+      );
     });
-    assertNoMarker('refreshing_session');
+    assertSyncClean('refreshing_session', result.current.sync);
 
-    meDeferred.reject(new Error(markerB));
-    await writePromise;
-    expect(result.current.sync.phase).toBe('session_refresh_failed');
-    assertNoMarker('session_refresh_failed');
+    const errWithMarkers = Object.assign(new Error(markerErrMsg), { detail: markerErrEnum });
+    await act(async () => {
+      meDeferred.reject(errWithMarkers);
+      await writePromise;
+    });
+    assertSyncClean('session_refresh_failed', result.current.sync);
 
-    // Retry succeeds -> awaiting_reload still has no marker
+    // Retry succeeds -> awaiting_reload still has only allowed keys and no markers
     session.update({ refreshSession: () => Promise.resolve(makeMe({ id: 19 })) });
-    await retryScopedSessionRefresh(result.current.write.deps, {
-      ready: true,
-      userId: 19,
-      expectedScope: 0,
-      lockId: 'items',
-      cancelKeys: [['items']],
-      invalidateKeys: [['items']],
+    await act(async () => {
+      await retryScopedSessionRefresh(result.current.write.deps, {
+        ready: true,
+        userId: 19,
+        expectedScope: 0,
+        lockId: 'items',
+        cancelKeys: [['items']],
+        invalidateKeys: [['items']],
+      });
     });
-    expect(result.current.sync.phase).toBe('awaiting_reload');
-    assertNoMarker('awaiting_reload');
+    assertSyncClean('awaiting_reload', result.current.sync);
 
     act(() => clearScopedWriteState());
-    expect(result.current.sync.phase).toBe('idle');
-    assertNoMarker('cleared');
+    assertSyncClean('idle', result.current.sync);
   });
 
   it('KC-20: enforces state transition table for stale retry, write during retry, awaiting_reload ordering/dedup, and idle retry', async () => {
@@ -1110,13 +1425,16 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
 
     act(() => clearScopedWriteState());
 
-    // KC-20(c): awaiting_reload + new timestamp recorded BEFORE first invalidateQueries;
-    // second retry returns busy (0 /me, 0 cancel, 0 invalidate, phase & timestamp preserved);
-    // write B returns busy until acknowledgeScopedReload
+    // KC-20(c): awaiting_reload + new timestamp recorded BEFORE first real invalidateQueries;
+    // while active GET observer has fetchStatus='fetching', second retry and write B return busy;
+    // only after GET resolves to idle and cache updates do we call acknowledgeScopedReload
     const queryClientC = createTestQueryClient();
+    const teamsKeyC = ['teams', 'listTeams', 22] as const;
     let nowMs = 1_700_000_000_000;
     vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
     let meCallsC = 0;
+    let getCallsC = 0;
+    const reloadGetDeferred = createDeferred<string[]>();
     const sessionC = createFakeSession({
       me: makeMe({ id: 22 }),
       scopeGeneration: 0,
@@ -1133,9 +1451,26 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
       () => ({
         write: useScopedWrite(),
         sync: useScopedWriteState(22, 0, 'lockC'),
+        teams: useScopedQuery({
+          queryKey: teamsKeyC,
+          ready: true,
+          queryFn: () => {
+            getCallsC += 1;
+            if (getCallsC === 1) {
+              return Promise.resolve(['v1']);
+            }
+            return reloadGetDeferred.promise;
+          },
+        }),
       }),
       { wrapper: wrapperC },
     );
+
+    await waitFor(() => {
+      expect(hookC.result.current.teams.status).toBe('success');
+      expect(hookC.result.current.teams.fetchStatus).toBe('idle');
+    });
+    expect(queryClientC.getQueryData(teamsKeyC)).toEqual(['v1']);
 
     let writeARes!: ScopedWriteResult<string>;
     await act(async () => {
@@ -1159,17 +1494,22 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
     let observedPhaseAtFirstInvalidate: string | null = null;
     let observedAtAtFirstInvalidate: number | null = null;
     const cancelSpyC = vi.spyOn(queryClientC, 'cancelQueries');
-    const invalidateSpyC = vi.spyOn(queryClientC, 'invalidateQueries').mockImplementation(() => {
-      if (observedPhaseAtFirstInvalidate === null) {
-        const probe = renderHook(() => useScopedWriteState(22, 0, 'lockC'), { wrapper: wrapperC });
-        const currentSync = probe.result.current;
-        observedPhaseAtFirstInvalidate = currentSync.phase;
-        observedAtAtFirstInvalidate =
-          currentSync.phase === 'awaiting_reload' ? currentSync.writeCompletedAt : null;
-        probe.unmount();
-      }
-      return Promise.resolve();
-    });
+    const realInvalidateC = queryClientC.invalidateQueries.bind(queryClientC);
+    const invalidateSpyC = vi
+      .spyOn(queryClientC, 'invalidateQueries')
+      .mockImplementation((filters, options) => {
+        if (observedPhaseAtFirstInvalidate === null) {
+          const probe = renderHook(() => useScopedWriteState(22, 0, 'lockC'), {
+            wrapper: wrapperC,
+          });
+          const currentSync = probe.result.current;
+          observedPhaseAtFirstInvalidate = currentSync.phase;
+          observedAtAtFirstInvalidate =
+            currentSync.phase === 'awaiting_reload' ? currentSync.writeCompletedAt : null;
+          probe.unmount();
+        }
+        return realInvalidateC(filters, options);
+      });
 
     const retryCRes = await retryScopedSessionRefresh(hookC.result.current.write.deps, {
       ready: true,
@@ -1182,7 +1522,10 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
     expect(retryCRes).toEqual({ status: 'succeeded' });
     expect(observedPhaseAtFirstInvalidate).toBe('awaiting_reload');
     expect(observedAtAtFirstInvalidate).toBe(expectedRetryAt);
+
+    // Wait for real active observer refetch triggered by invalidateQueries to be actively fetching
     await waitFor(() => {
+      expect(queryClientC.getQueryState(teamsKeyC)?.fetchStatus).toBe('fetching');
       expect(hookC.result.current.sync).toEqual({
         phase: 'awaiting_reload',
         writeCompletedAt: expectedRetryAt,
@@ -1193,9 +1536,9 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
     const cancelBeforeDup = cancelSpyC.mock.calls.length;
     const invalidateBeforeDup = invalidateSpyC.mock.calls.length;
 
-    // Retry while awaiting_reload -> busy, 0 extra calls, phase & timestamp preserved
+    // While GET is actively fetching: retry -> busy, 0 extra calls, phase & timestamp preserved
     nowMs += 1_000;
-    const retryWhileAwaiting = await retryScopedSessionRefresh(hookC.result.current.write.deps, {
+    const retryWhileFetching = await retryScopedSessionRefresh(hookC.result.current.write.deps, {
       ready: true,
       userId: 22,
       expectedScope: 0,
@@ -1203,7 +1546,7 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
       cancelKeys: [['teams']],
       invalidateKeys: [['teams'], ['audit']],
     });
-    expect(retryWhileAwaiting).toEqual({ status: 'busy' });
+    expect(retryWhileFetching).toEqual({ status: 'busy' });
     expect(meCallsC).toBe(meBeforeDup);
     expect(cancelSpyC.mock.calls.length).toBe(cancelBeforeDup);
     expect(invalidateSpyC.mock.calls.length).toBe(invalidateBeforeDup);
@@ -1212,17 +1555,29 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
       writeCompletedAt: expectedRetryAt,
     });
 
-    // Write B while awaiting_reload -> busy until acknowledgeScopedReload
+    // While GET is actively fetching: write B -> busy, 0 requests
+    let writeBCalls = 0;
     const writeBBlocked = await runScopedWrite(hookC.result.current.write.deps, {
       ready: true,
       userId: 22,
       expectedScope: 0,
       lockId: 'lockC',
-      request: () => Promise.resolve('blockedB'),
+      request: () => {
+        writeBCalls += 1;
+        return Promise.resolve('blockedB');
+      },
       cancelKeys: [['teams']],
       invalidateKeys: [['teams']],
     });
     expect(writeBBlocked).toEqual({ status: 'busy' });
+    expect(writeBCalls).toBe(0);
+
+    // Release pending GET -> wait for idle & fresh cache before acknowledging reload
+    reloadGetDeferred.resolve(['v2']);
+    await waitFor(() => {
+      expect(queryClientC.getQueryState(teamsKeyC)?.fetchStatus).toBe('idle');
+      expect(queryClientC.getQueryData(teamsKeyC)).toEqual(['v2']);
+    });
 
     act(() => acknowledgeScopedReload(22, 0, 'lockC'));
     const writeBAllowed = await runScopedWrite(hookC.result.current.write.deps, {
@@ -1230,11 +1585,16 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
       userId: 22,
       expectedScope: 0,
       lockId: 'lockC',
-      request: () => Promise.resolve('okB'),
+      request: () => {
+        writeBCalls += 1;
+        return Promise.resolve('okB');
+      },
       cancelKeys: [['teams']],
       invalidateKeys: [['teams']],
     });
     expect(writeBAllowed.status).toBe('succeeded');
+    expect(writeBCalls).toBe(1);
+    hookC.unmount();
 
     clearScopedWriteState();
 

@@ -1,3 +1,4 @@
+import type { QueryClient } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { ApiRequestError } from '@vpm/api-client';
 import { useLayoutEffect } from 'react';
@@ -9,6 +10,16 @@ import { createFakeSession, makeMe } from '../../test/helpers/session';
 import { useSessionReady } from '../session/useSessionReady';
 import { useScopedQuery } from './scoped-query';
 
+function trackFetchStarts(queryClient: QueryClient): () => number {
+  let fetchStarts = 0;
+  queryClient.getQueryCache().subscribe((event) => {
+    if (event.type === 'updated' && event.action.type === 'fetch') {
+      fetchStarts += 1;
+    }
+  });
+  return () => fetchStarts;
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -16,10 +27,10 @@ afterEach(() => {
 describe('useScopedQuery (KC-2, KC-3)', () => {
   it('KC-2a: does not fetch when ready=false and enabled is omitted', () => {
     const queryClient = createTestQueryClient();
+    const getFetchStarts = trackFetchStarts(queryClient);
     const session = createFakeSession({
       me: makeMe({ id: 10, permissions: [] }),
     });
-    let queryFnCalls = 0;
     let clientCalls = 0;
 
     const { result } = renderHook(
@@ -28,7 +39,6 @@ describe('useScopedQuery (KC-2, KC-3)', () => {
           queryKey: ['teams', 'listTeams', 10],
           ready: false,
           queryFn: () => {
-            queryFnCalls += 1;
             clientCalls += 1;
             return Promise.resolve(['a']);
           },
@@ -38,16 +48,16 @@ describe('useScopedQuery (KC-2, KC-3)', () => {
 
     expect(result.current.isEnabled).toBe(false);
     expect(result.current.fetchStatus).toBe('idle');
-    expect(queryFnCalls).toBe(0);
+    expect(getFetchStarts()).toBe(0);
     expect(clientCalls).toBe(0);
   });
 
   it('KC-2b: does not fetch when ready=true and enabled=false', () => {
     const queryClient = createTestQueryClient();
+    const getFetchStarts = trackFetchStarts(queryClient);
     const session = createFakeSession({
       me: makeMe({ id: 10, permissions: ['team.view'] }),
     });
-    let queryFnCalls = 0;
     let clientCalls = 0;
 
     const { result } = renderHook(
@@ -57,7 +67,6 @@ describe('useScopedQuery (KC-2, KC-3)', () => {
           ready: true,
           enabled: false,
           queryFn: () => {
-            queryFnCalls += 1;
             clientCalls += 1;
             return Promise.resolve(['a']);
           },
@@ -67,13 +76,14 @@ describe('useScopedQuery (KC-2, KC-3)', () => {
 
     expect(result.current.isEnabled).toBe(false);
     expect(result.current.fetchStatus).toBe('idle');
-    expect(queryFnCalls).toBe(0);
+    expect(getFetchStarts()).toBe(0);
     expect(clientCalls).toBe(0);
   });
 
-  it('KC-2c: blocks client before HTTP on refetch() when ready=false or when scope generation changes while keeping permission', async () => {
-    // Sub-case 1: ready=false -> refetch() must not call client
+  it('KC-2c: enters fetch path on refetch() but blocks client before HTTP when ready=false or when scope generation changes while keeping permission', async () => {
+    // Sub-case 1: ready=false -> refetch() enters fetch path but must not call client
     const queryClient1 = createTestQueryClient();
+    const getFetchStarts1 = trackFetchStarts(queryClient1);
     const session1 = createFakeSession({
       me: makeMe({ id: 10, permissions: [] }),
     });
@@ -93,11 +103,13 @@ describe('useScopedQuery (KC-2, KC-3)', () => {
     );
 
     await hook1.result.current.refetch();
+    expect(getFetchStarts1()).toBe(1);
     expect(clientCalls1).toBe(0);
     expect(queryClient1.getQueryData(['teams', 'listTeams', 10])).toBeUndefined();
 
-    // Sub-case 2: ready=true (permission kept), scope generation changes before refetch() -> 0 client calls
+    // Sub-case 2: ready=true (permission kept), scope generation changes before refetch() -> enters fetch path, 0 client calls
     const queryClient2 = createTestQueryClient();
+    const getFetchStarts2 = trackFetchStarts(queryClient2);
     const session2 = createFakeSession({
       me: makeMe({ id: 10, permissions: ['team.view'] }),
       scopeGeneration: 5,
@@ -120,12 +132,14 @@ describe('useScopedQuery (KC-2, KC-3)', () => {
 
     session2.bumpScopeGeneration();
     await hook2.result.current.refetch();
+    expect(getFetchStarts2()).toBe(1);
     expect(clientCalls2).toBe(0);
     expect(queryClient2.getQueryData(['teams', 'listTeams', 10])).toBeUndefined();
   });
 
-  it('KC-2d: control case with ready=true fetches exactly once and caches data', async () => {
+  it('KC-2d: control case with ready=true starts exactly one fetch, calls client once, and caches data', async () => {
     const queryClient = createTestQueryClient();
+    const getFetchStarts = trackFetchStarts(queryClient);
     const session = createFakeSession({
       me: makeMe({ id: 10, permissions: ['team.view'] }),
     });
@@ -149,6 +163,7 @@ describe('useScopedQuery (KC-2, KC-3)', () => {
       expect(result.current.status).toBe('success');
     });
 
+    expect(getFetchStarts()).toBe(1);
     expect(clientCalls).toBe(1);
     expect(queryClient.getQueryData(['teams', 'listTeams', 10])).toEqual(expected);
   });
