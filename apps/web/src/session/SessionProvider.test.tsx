@@ -63,9 +63,16 @@ function renderWithRealRouter(
 }
 
 describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
-  beforeEach(async () => {
+  beforeAll(async () => {
+    // Load lazy demo route bundles once; under parallel suite load on Windows,
+    // cold dynamic imports can exceed Vitest's default 10s hookTimeout.
     vi.stubEnv('VITE_MOCK_API', '1');
     await ensureDemoRoutesLoaded();
+    vi.unstubAllEnvs();
+  }, 60_000);
+
+  beforeEach(() => {
+    vi.stubEnv('VITE_MOCK_API', '1');
   });
   it('navigates exactly once (single location key) under StrictMode on 401 and strips old CSRF token on subsequent writes', async () => {
     const loginRes = await fetch('http://localhost/api/v1/auth/login', {
