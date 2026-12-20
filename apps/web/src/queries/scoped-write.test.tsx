@@ -1666,11 +1666,8 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
     const staleMutateAsync = result.current.update.mutateAsync;
     const scopeGen = result.current.session.getScopeGeneration();
 
-    // Start logout (sets isLoggingOut=true synchronously without bumping scopeGeneration)
-    let signOutPromise!: Promise<void>;
-    act(() => {
-      signOutPromise = result.current.session.signOut();
-    });
+    // Start logout and immediately invoke stale mutateAsync BEFORE React commits the re-render/useEffect
+    const signOutPromise = result.current.session.signOut();
     expect(result.current.session.getScopeGeneration()).toBe(scopeGen);
 
     const staleWriteRes = await staleMutateAsync({
