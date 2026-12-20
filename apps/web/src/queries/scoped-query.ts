@@ -1,5 +1,10 @@
-import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
-import { useRef } from 'react';
+import {
+  environmentManager,
+  useQuery,
+  useQueryClient,
+  type UseQueryResult,
+} from '@tanstack/react-query';
+import { useInsertionEffect, useRef } from 'react';
 import { useSession } from '../session/useSession';
 import { isLiveSessionReady } from '../session/useSessionReady';
 
@@ -23,25 +28,33 @@ export function useScopedQuery<T>(opts: UseScopedQueryOptions<T>): UseQueryResul
   const { queryKey, ready, isReadyNow, queryFn, enabled = true } = opts;
   const capturedScope = getScopeGeneration();
 
-  const latestReadinessRef = useRef({ ready, isReadyNow });
-  // eslint-disable-next-line react-hooks/refs -- sync during render so layout effects/refetch read latest readiness
-  latestReadinessRef.current = { ready, isReadyNow };
+  const committedReadiness = useRef({ ready, isReadyNow });
+  useInsertionEffect(() => {
+    committedReadiness.current = { ready, isReadyNow };
+  }, [ready, isReadyNow]);
 
   const checkReadyNow = (): boolean => {
-    const { ready: currentReady, isReadyNow: currentIsReadyNow } = latestReadinessRef.current;
+    const { ready: currentReady, isReadyNow: currentIsReadyNow } = committedReadiness.current;
     if (currentIsReadyNow !== undefined) {
       return currentIsReadyNow();
     }
     return currentReady && isLiveSessionReady(getLiveSession());
   };
 
-  const defaultRetry = queryClient.getDefaultOptions().queries?.retry;
+  const defaultRetry = queryClient.defaultQueryOptions({ queryKey }).retry;
 
   return useQuery<T, Error>({
     queryKey,
     queryFn: async ({ signal }) => {
       const activeQuery = queryClient.getQueryCache().find({ queryKey, exact: true });
-      const abortStale = (): never => {
+      const assertCurrent = (): void => {
+        // The same Query may already own a replacement fetch after cancellation.
+        if (signal.aborted) {
+          throw new StaleScopeAbortError();
+        }
+        if (getScopeGeneration() === capturedScope && checkReadyNow()) {
+          return;
+        }
         if (
           activeQuery !== undefined &&
           queryClient.getQueryCache().find({ queryKey, exact: true }) === activeQuery
@@ -51,21 +64,15 @@ export function useScopedQuery<T>(opts: UseScopedQueryOptions<T>): UseQueryResul
         throw new StaleScopeAbortError();
       };
 
-      if (!checkReadyNow() || signal.aborted || getScopeGeneration() !== capturedScope) {
-        abortStale();
-      }
+      assertCurrent();
       let result: T;
       try {
         result = await queryFn(signal);
       } catch (error) {
-        if (signal.aborted || getScopeGeneration() !== capturedScope || !checkReadyNow()) {
-          abortStale();
-        }
+        assertCurrent();
         throw error;
       }
-      if (signal.aborted || getScopeGeneration() !== capturedScope || !checkReadyNow()) {
-        abortStale();
-      }
+      assertCurrent();
       return result;
     },
     retry: (failureCount, error) => {
@@ -73,7 +80,7 @@ export function useScopedQuery<T>(opts: UseScopedQueryOptions<T>): UseQueryResul
         return false;
       }
       if (defaultRetry === undefined) {
-        return failureCount < 3;
+        return failureCount < (environmentManager.isServer() ? 0 : 3);
       }
       if (typeof defaultRetry === 'boolean') {
         return defaultRetry;

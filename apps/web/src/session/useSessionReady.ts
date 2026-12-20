@@ -1,5 +1,5 @@
 import type { Permission } from '@vpm/shared';
-import { useCallback, useRef } from 'react';
+import { useCallback, useInsertionEffect, useRef } from 'react';
 import type { LiveSessionSnapshot } from './SessionProvider';
 import { useSession } from './useSession';
 
@@ -16,6 +16,7 @@ export interface SessionReadyResult {
 
 export function isLiveSessionReady(live: LiveSessionSnapshot): boolean {
   return (
+    live.connected &&
     live.status === 'authenticated' &&
     live.me !== null &&
     !live.me.must_change_password &&
@@ -51,13 +52,15 @@ export function useSessionReady(opts?: UseSessionReadyOptions): SessionReadyResu
 
   const extra = opts?.extra ?? true;
 
-  const latestOptsRef = useRef({ permission, extra });
-  // eslint-disable-next-line react-hooks/refs -- sync during render so layout effects/callbacks read latest permission & extra
-  latestOptsRef.current = { permission, extra };
+  const committedOptions = useRef({ permission, extra });
+  // Publish only committed requirements, before even a child's layout effects.
+  useInsertionEffect(() => {
+    committedOptions.current = { permission, extra };
+  }, [permission, extra]);
 
   const isReadyNow = useCallback(() => {
     const live = getLiveSession();
-    const { permission: currentPermission, extra: currentExtra } = latestOptsRef.current;
+    const { permission: currentPermission, extra: currentExtra } = committedOptions.current;
     return (
       isLiveSessionReady(live) &&
       live.me !== null &&

@@ -79,6 +79,7 @@ export function createFakeSession(initial: FakeSessionOptions = {}): FakeSession
   const listeners = new Set<() => void>();
   const getScopeGeneration = () => scopeGeneration;
   const getLiveSession = () => ({
+    connected: true,
     status: state.status,
     me: state.me,
     isLoggingOut: state.isLoggingOut,

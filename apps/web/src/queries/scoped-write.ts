@@ -198,6 +198,11 @@ async function runSessionRefreshTail(
 
   onPhase('refreshing_session');
 
+  if (!deps.isSessionReady() || !isScopeCurrent()) {
+    onPhase('idle');
+    return { status: 'stale' };
+  }
+
   let refreshedMe: MeDto | null;
   try {
     refreshedMe = await deps.refreshSession();

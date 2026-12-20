@@ -79,6 +79,9 @@ export function useUpdateSettings() {
         cancelKeys: [['settings']],
         invalidateKeys: SETTINGS_INVALIDATION_KEYS,
       });
+      if (deps.getScopeGeneration() !== expectedScope || !deps.isSessionReady()) {
+        return { status: 'stale' };
+      }
       return mapScopedResultToSettingsWriteResult(result);
     },
   });
@@ -109,6 +112,9 @@ export function useUpsertCatalog() {
         cancelKeys: [['org', 'listCatalog']],
         invalidateKeys: CATALOG_INVALIDATION_KEYS,
       });
+      if (deps.getScopeGeneration() !== expectedScope || !deps.isSessionReady()) {
+        return { status: 'stale' };
+      }
       return mapScopedResultToSettingsWriteResult(result);
     },
   });

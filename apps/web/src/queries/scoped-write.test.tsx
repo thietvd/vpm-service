@@ -12,7 +12,8 @@ import { server } from '../mock/node';
 import { useSession } from '../session/useSession';
 import { queryClient as sharedQueryClient } from './query-client';
 import { useScopedQuery } from './scoped-query';
-import { useUpdateSettings } from './settings';
+import { useUpdateSettings, useUpsertCatalog } from './settings';
+import * as scopedWrites from './scoped-write';
 import {
   acknowledgeScopedReload,
   clearScopedWriteState,
@@ -1622,6 +1623,390 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
     expect(meCallsD).toBe(0);
     expect(cancelSpyD).not.toHaveBeenCalled();
     expect(invalidateSpyD).not.toHaveBeenCalled();
+  });
+
+  it('R1: callbacks first invoked after provider replacement cannot write or retry against B', async () => {
+    const me = makeMe({ id: 56 });
+    server.use(mswHttp.get('*/api/v1/me', () => HttpResponse.json(me)));
+    const wrapper = createRealSessionWrapper();
+    function useScreen() {
+      const session = useSession();
+      const { deps, scopeGenAtRender } = useScopedWrite();
+      return {
+        deps,
+        scopeGenAtRender,
+        session,
+        update: useUpdateSettings().mutateAsync,
+        sync: useScopedWriteState(me.id, scopeGenAtRender, 'teams'),
+      };
+    }
+    const first = renderHook(useScreen, { wrapper, reactStrictMode: true });
+    await waitFor(() =>
+      expectSafe(
+        first.result.current.session.me?.id === me.id && first.result.current.deps.isSessionReady(),
+        'A must be ready after StrictMode reconnect',
+      ),
+    );
+    const a = first.result.current;
+    const options = {
+      ready: true,
+      userId: me.id,
+      expectedScope: a.scopeGenAtRender,
+      lockId: 'teams',
+      cancelKeys: [['teams']],
+      invalidateKeys: [['teams']],
+    };
+    const retry = () => retryScopedSessionRefresh(a.deps, options);
+    first.unmount();
+
+    const second = renderHook(useScreen, { wrapper, reactStrictMode: true });
+    await waitFor(() =>
+      expectSafe(
+        second.result.current.session.me?.id === me.id &&
+          second.result.current.deps.isSessionReady(),
+        'B must authenticate',
+      ),
+    );
+    const b = second.result.current;
+    expectSafe(
+      a.scopeGenAtRender === b.scopeGenAtRender && a.deps.queryClient === b.deps.queryClient,
+      'B must reuse generation and client',
+    );
+    await act(async () => {
+      await runScopedWrite(
+        { ...b.deps, refreshSession: () => Promise.reject(new Error('probe')) },
+        {
+          ...options,
+          request: () => Promise.resolve('saved'),
+          refreshSession: 'always',
+        },
+      );
+    });
+    const failed = second.result.current.sync;
+    expectSafe(failed.phase === 'session_refresh_failed', 'B must own a failed refresh');
+    const request = vi.spyOn(http, 'request').mockResolvedValue([]);
+    const refresh = vi.spyOn(a.deps, 'refreshSession').mockResolvedValue(me);
+    const cancel = vi.spyOn(sharedQueryClient, 'cancelQueries');
+    const invalidate = vi.spyOn(sharedQueryClient, 'invalidateQueries');
+    const writeResult = await a.update({
+      expectedScope: a.scopeGenAtRender,
+      patch: { bam_don_threshold_seconds: 90 },
+    });
+    const retryResult = await retry();
+    expectSafe(
+      writeResult.status === 'stale' && retryResult.status === 'stale',
+      'both A callbacks must return stale',
+    );
+    expectSafe(
+      request.mock.calls.length === 0 && refresh.mock.calls.length === 0,
+      'A must not PUT or request a session',
+    );
+    expectSafe(
+      cancel.mock.calls.length === 0 && invalidate.mock.calls.length === 0,
+      'A must not affect the cache',
+    );
+    const blocked = await runScopedWrite(b.deps, {
+      ...options,
+      request: () => Promise.resolve('blocked'),
+    });
+    expectSafe(
+      second.result.current.sync === failed && blocked.status === 'busy',
+      'B must retain its phase and lock',
+    );
+    second.unmount();
+  });
+
+  it('R2: automatic refresh checks live readiness and scope immediately before /me', async () => {
+    const me = makeMe();
+    for (const policy of ['always', () => true] as const) {
+      for (const change of [
+        { isLoggingOut: true },
+        { isRevalidating: true },
+        { me: makeMe({ must_change_password: true }) },
+        null,
+      ]) {
+        const client = createTestQueryClient();
+        const refresh = vi.fn(() => Promise.resolve(me));
+        const session = createFakeSession({ me, refreshSession: refresh });
+        const { result, unmount } = renderHook(() => useScopedWrite(), {
+          wrapper: session.createWrapper(client),
+        });
+        const cancel = vi.spyOn(client, 'cancelQueries');
+        const invalidate = vi.spyOn(client, 'invalidateQueries');
+        const response = createDeferred<string>();
+        const request = vi.fn(() => response.promise);
+        const pending = runScopedWrite(result.current.deps, {
+          ready: true,
+          userId: me.id,
+          expectedScope: 0,
+          lockId: 'automatic',
+          request,
+          refreshSession: policy,
+          cancelKeys: [['teams']],
+          invalidateKeys: [['teams']],
+        });
+        expectSafe(request.mock.calls.length === 1, 'write must start before the session changes');
+        if (change) session.setLiveState(change);
+        response.resolve('saved');
+        const outcome = await pending;
+        const expectedCalls = change ? 0 : 1;
+        const state = renderHook(() => useScopedWriteState(me.id, 0, 'automatic'));
+        expectSafe(
+          outcome.status === (change ? 'stale' : 'succeeded') && session.getScopeGeneration() === 0,
+          'result must reflect readiness alone',
+        );
+        expectSafe(
+          refresh.mock.calls.length === expectedCalls &&
+            cancel.mock.calls.length === expectedCalls &&
+            invalidate.mock.calls.length === expectedCalls,
+          'only a ready session may refresh and reload',
+        );
+        expectSafe(
+          state.result.current.phase === (change ? 'idle' : 'awaiting_reload'),
+          'automatic refresh must leave the correct phase',
+        );
+        state.unmount();
+        unmount();
+        clearScopedWriteState();
+      }
+    }
+    const refresh = vi.fn(() => Promise.resolve(me));
+    const { deps, bumpScope } = createDirectDeps({ refreshSession: refresh });
+    const outcome = await runScopedWrite(deps, {
+      ready: true,
+      userId: me.id,
+      expectedScope: 0,
+      request: () => Promise.resolve('saved'),
+      refreshSession: () => {
+        bumpScope();
+        return true;
+      },
+      cancelKeys: [],
+      invalidateKeys: [],
+    });
+    expectSafe(
+      outcome.status === 'stale' && refresh.mock.calls.length === 0,
+      'scope change inside predicate must block refresh',
+    );
+  });
+
+  it('R3: both adapters discard settled data and errors before mapping when scope or readiness changes', async () => {
+    const original = scopedWrites.runScopedWrite;
+    const core = vi.spyOn(scopedWrites, 'runScopedWrite');
+    const request = vi.spyOn(http, 'request');
+    for (const adapter of ['settings', 'catalog']) {
+      for (const failure of [false, true]) {
+        for (const change of ['scope', 'readiness']) {
+          const session = createFakeSession();
+          const { result, unmount } = renderHook(
+            () => ({
+              settings: useUpdateSettings(),
+              catalog: useUpsertCatalog(),
+            }),
+            { wrapper: session.createWrapper(createTestQueryClient()) },
+          );
+          if (failure) request.mockRejectedValueOnce(new Error('old write'));
+          else request.mockResolvedValueOnce([]);
+          let settled: string | undefined;
+          core.mockImplementationOnce((deps, options) => {
+            const pending = original(deps, options);
+            // Register first on the very same promise, before the adapter's await.
+            void pending.then((value) => {
+              settled = value.status;
+              if (change === 'scope') session.bumpScopeGeneration();
+              else session.setLiveState({ isLoggingOut: true });
+            });
+            return pending;
+          });
+          const pending =
+            adapter === 'settings'
+              ? result.current.settings.mutateAsync({
+                  expectedScope: 0,
+                  patch: { bam_don_threshold_seconds: 90 },
+                })
+              : result.current.catalog.mutateAsync({
+                  expectedScope: 0,
+                  group: 'OS',
+                  input: { items: [] },
+                });
+          const outcome = await pending.catch(() => null);
+          expectSafe(
+            settled === (failure ? 'error' : 'succeeded'),
+            'real core must have settled before the change',
+          );
+          expectSafe(
+            outcome?.status === 'stale' && !('data' in outcome) && !('error' in outcome),
+            'adapter must discard old data and errors',
+          );
+          unmount();
+        }
+      }
+    }
+  });
+
+  it('R6 S1(b): adapters check live permissions independently of the core session check', async () => {
+    const session = createFakeSession();
+    const { result } = renderHook(
+      () => ({
+        settings: useUpdateSettings(),
+        catalog: useUpsertCatalog(),
+        write: useScopedWrite(),
+      }),
+      { wrapper: session.createWrapper(createTestQueryClient()) },
+    );
+    const request = vi.spyOn(http, 'request').mockResolvedValue([]);
+    session.setLiveState({ me: makeMe({ permissions: [] }) });
+    expectSafe(
+      result.current.write.deps.isSessionReady(),
+      'session alone must still permit writes',
+    );
+    const settings = await result.current.settings.mutateAsync({
+      patch: { bam_don_threshold_seconds: 90 },
+      expectedScope: 0,
+    });
+    const catalog = await result.current.catalog.mutateAsync({
+      group: 'OS',
+      input: { items: [] },
+      expectedScope: 0,
+    });
+    expectSafe(
+      settings.status === 'stale' && catalog.status === 'stale' && request.mock.calls.length === 0,
+      'both adapters must reject missing live permissions before HTTP',
+    );
+  });
+
+  it('R6 S1b: core rejects a ready command when the live session alone is blocked', async () => {
+    const { deps } = createDirectDeps({ isSessionReady: () => false });
+    const request = vi.fn(() => Promise.resolve('unused'));
+    const outcome = await runScopedWrite(deps, {
+      ready: true,
+      userId: 1,
+      expectedScope: 0,
+      request,
+      cancelKeys: [],
+      invalidateKeys: [],
+    });
+    expectSafe(
+      outcome.status === 'stale' && request.mock.calls.length === 0,
+      'live check must block the request independently',
+    );
+  });
+
+  it('R7 F1: write and retry recheck scope after the tail settles success or failure', async () => {
+    for (const retry of [false, true]) {
+      for (const failure of [false, true]) {
+        const { deps, queryClient, bumpScope } = createDirectDeps();
+        const options = {
+          ready: true,
+          userId: 1,
+          expectedScope: 0,
+          lockId: 'tail',
+          cancelKeys: [['teams']],
+          invalidateKeys: [['teams'], ['audit']],
+        };
+        const write = () =>
+          runScopedWrite(deps, {
+            ...options,
+            request: () => Promise.resolve('saved'),
+            refreshSession: 'always',
+          });
+        if (retry) {
+          deps.refreshSession = () => Promise.reject(new Error('initial'));
+          expectSafe(
+            (await write()).status === 'session_refresh_failed',
+            'retry must start from failure',
+          );
+        }
+        const started = createDeferred<void>();
+        const response = createDeferred<MeDto>();
+        deps.refreshSession = () => {
+          started.resolve();
+          return response.promise;
+        };
+        let published: string | undefined;
+        const changeScope = () => {
+          const probe = renderHook(() => useScopedWriteState(1, 0, 'tail'));
+          published = probe.result.current.phase;
+          probe.unmount();
+          bumpScope();
+          clearScopedWriteState();
+        };
+        const invalidations: number[] = [];
+        const invalidate = queryClient.invalidateQueries.bind(queryClient);
+        vi.spyOn(queryClient, 'invalidateQueries').mockImplementation((filters, opts) => {
+          invalidations.push(deps.getScopeGeneration());
+          if (filters?.queryKey?.[0] === 'audit') queueMicrotask(changeScope);
+          return invalidate(filters, opts);
+        });
+        const pending = retry ? retryScopedSessionRefresh(deps, options) : write();
+        await started.promise;
+        if (failure) {
+          // Reject queues the tail's catch first. It publishes failure and settles
+          // the tail, queuing its caller behind this scope change.
+          response.reject(new Error('late'));
+          queueMicrotask(changeScope);
+        } else {
+          response.resolve(makeMe());
+        }
+        const outcome = await pending;
+        expectSafe(
+          published === (failure ? 'session_refresh_failed' : 'awaiting_reload'),
+          'tail must publish before scope changes',
+        );
+        expectSafe(
+          invalidations.length === (failure ? 0 : 2) && invalidations.every((scope) => scope === 0),
+          'only successful old-scope invalidations are allowed',
+        );
+        expectSafe(
+          outcome.status === 'stale' && !('data' in outcome) && !('error' in outcome),
+          'caller must suppress the settled tail result',
+        );
+        const cleared = renderHook(() => useScopedWriteState(1, 0, 'tail'));
+        expectSafe(
+          cleared.result.current.phase === 'idle',
+          'caller must not recreate cleared state',
+        );
+        cleared.unmount();
+      }
+    }
+  });
+
+  it('KC-10: old scope must be idle in the first continuation of a resolved or rejected /me', async () => {
+    for (const failure of [false, true]) {
+      const started = createDeferred<void>();
+      const response = createDeferred<MeDto>();
+      const { deps, bumpScope } = createDirectDeps({
+        refreshSession: () => {
+          started.resolve();
+          return response.promise;
+        },
+      });
+      const pending = runScopedWrite(deps, {
+        ready: true,
+        userId: 1,
+        expectedScope: 0,
+        lockId: 'early-stale',
+        request: () => Promise.resolve('saved'),
+        refreshSession: 'always',
+        cancelKeys: [['teams']],
+        invalidateKeys: [['teams']],
+      });
+      await started.promise;
+      bumpScope();
+      if (failure) response.reject(new Error('old session'));
+      else response.resolve(makeMe());
+      // Probe after the tail resumes but before it could resume from an extra
+      // await cancelKeysSequentially (whose entry guard also blocks the cancel).
+      await Promise.resolve();
+      const state = renderHook(() => useScopedWriteState(1, 0, 'early-stale'));
+      const phase = state.result.current.phase;
+      state.unmount();
+      const outcome = await pending;
+      expectSafe(
+        phase === 'idle' && outcome.status === 'stale',
+        'stale /me must reset the phase immediately',
+      );
+    }
   });
 
   it('S1(b): stale useUpdateSettings callback returns stale with 0 PUT when isLoggingOut=true in same scope generation', async () => {

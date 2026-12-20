@@ -43,6 +43,7 @@ export type PasswordChangeResult =
   | { status: 'stale' };
 
 export interface LiveSessionSnapshot {
+  connected: boolean;
   status: SessionStatus;
   me: MeDto | null;
   isLoggingOut: boolean;
@@ -557,6 +558,7 @@ function createSession(publish: (state: typeof initialState) => void) {
     actions: {
       getScopeGeneration: () => scopeGeneration,
       getLiveSession: () => ({
+        connected: mounted,
         status: state.status,
         me: state.me,
         isLoggingOut: state.isLoggingOut,
