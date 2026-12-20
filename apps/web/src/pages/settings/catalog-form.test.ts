@@ -643,6 +643,28 @@ describe('catalog-form (AD-03)', () => {
       );
     });
 
+    it('09-6 Q4 Nguồn cha có dòng L9 đã ngừng vẫn trả parent_invalid', () => {
+      const item = dto({ parent_code: 'L9' });
+      const draft = [existingRow(item, { label_vi: 'Máy B' })];
+      const parents = parentLines();
+      const before = structuredClone({ draft, parents });
+      expectErrors(buildCatalogUpsert('EQUIPMENT_TYPE', [item], draft, parents), {
+        'id:1': { parent_code: 'parent_invalid' },
+      });
+      expectSafeEqual({ draft, parents }, before, 'Kiểm cha không được sửa đầu vào');
+    });
+
+    it('09-7 Q4 Dòng đã có vắng bản tải trả stale_row và giữ nguyên draft', () => {
+      const draft = [
+        newRow({ key: 'id:99', isNew: false, code: 'G2', label_vi: 'Nữ', label_en: 'Female' }),
+      ];
+      const before = structuredClone(draft);
+      expectErrors(buildCatalogUpsert('GENDER', [], draft, null), {
+        'id:99': { code: 'stale_row' },
+      });
+      expectSafeEqual(draft, before, 'Dòng vắng bản tải phải giữ nguyên draft');
+    });
+
     it('09-6 Q4 Mã cha không tồn tại trả parent_invalid khi nguồn đã tải', () => {
       const parents = parentLines().filter((line) => line.active);
       expectErrors(

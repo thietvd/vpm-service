@@ -30,7 +30,8 @@ export type CatalogFieldError =
   | 'sort_integer'
   | 'sort_range'
   | 'parent_invalid'
-  | 'parent_not_loaded';
+  | 'parent_not_loaded'
+  | 'stale_row';
 
 export type CatalogRowErrors = Partial<
   Record<'code' | 'parent_code' | 'label_vi' | 'label_en' | 'sort', CatalogFieldError>
