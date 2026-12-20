@@ -220,7 +220,7 @@ Hệ thống tự tính các chỉ tiêu SLA từ các mốc thời gian hiệu 
 
 | Chỉ tiêu | Công thức |
 |---|---|
-| Lịch làm việc | Mặc định thứ 2–6 08:30–18:00; thứ 7 08:30–12:00; Chủ nhật nghỉ; múi giờ `+07:00`; ngày lễ cấu hình theo khách hàng **[Cần xác nhận]** |
+| Lịch làm việc | Mặc định thứ 2–6 08:30–18:00; thứ 7 08:30–12:00; Chủ nhật nghỉ; múi giờ `+07:00`; ngày lễ khai trên từng lịch và chỉ áp dụng cho lịch đó (đặc tả D55), danh sách ngày lễ theo hợp đồng **[Cần xác nhận]**; lịch được chọn theo thứ tự khách hàng + trạm → khách hàng → trạm → mặc định (D50) |
 | Phản hồi | Giờ làm việc từ **giờ hẹn SLM** đến **giờ đến nơi**; `0` nếu đến trước giờ hẹn |
 | Xử lý | Giờ làm việc từ **giờ bắt đầu xử lý** đến **hoàn tất**; mặc định không trừ tạm dừng |
 | TAT | Phản hồi + xử lý |
@@ -231,10 +231,10 @@ Hệ thống tự tính các chỉ tiêu SLA từ các mốc thời gian hiệu 
 Các điểm thiết kế cần chú ý:
 - **Phản hồi tính từ giờ hẹn với ngân hàng (`slm_appointment_time`)**, không từ giờ gọi vào; giờ hẹn do kỹ thuật viên nhập (căn cứ: CC-15). Hệ thống phải **ghi nhật ký mọi lần đổi giờ hẹn** và phân quyền rõ ai được sửa.
 - Giờ xử lý và TAT cam kết **lớn hơn khi ticket có thay linh kiện** (ví dụ `4/4/8` giờ không thay; `4/14/18` giờ có thay cho cùng một mức), nên bộ tính SLA phải đọc trạng thái dùng linh kiện của ticket.
-- Xây dựng bộ tính SLA thành **một hàm riêng có thể kiểm thử độc lập**, đọc cấu hình lịch làm việc và ngày lễ theo khách hàng, lưu cả kết quả lẫn phiên bản quy tắc để có thể tính lại hàng loạt.
+- Xây dựng bộ tính SLA thành **một hàm riêng có thể kiểm thử độc lập**, đọc lịch làm việc được chọn theo D50 cùng ngày lễ của chính lịch đó (đặc tả D55, không cộng ngày nghỉ của lịch khác), lưu cả kết quả lẫn phiên bản quy tắc để có thể tính lại hàng loạt.
 - **Feedback:** dùng ngưỡng mặc định **30 phút** làm tham số cấu hình và quy định rõ cách xử lý trường hợp ngoại lệ trên 30 phút **[Cần xác nhận]** (căn cứ: CC-15).
 - **Tạm dừng:** lưu tổng số phút tạm dừng theo lịch làm việc nhưng mặc định **không trừ** khỏi giờ xử lý; để cấu hình theo khách hàng (`subtract_pause`) khi hợp đồng cho phép trừ. Khi bật `subtract_pause = true`, **chỉ trừ phần thời gian tạm dừng giao nhau với khoảng `[start_time, completion_time]`** và chặn dưới kết quả tại **`0`**. Thời gian chờ trước khi KTV đến được xử lý bằng **giờ hẹn SLM** (đặc tả D22; căn cứ: CC-11, CC-15, CC-21).
-- Quy tắc làm tròn ở các trường hợp biên, ngoại lệ Feedback trên 30 phút và ngày lễ sẽ được đo đối chiếu trên ticket thật trong giai đoạn chạy thử để chốt phiên bản quy tắc (căn cứ: CC-15).
+- Quy tắc làm tròn ở các trường hợp biên, ngoại lệ Feedback trên 30 phút và ca rơi vào ngày lễ của lịch được chọn sẽ được đo đối chiếu trên ticket thật trong giai đoạn chạy thử để chốt phiên bản quy tắc; cách chọn lịch và dùng trọn lịch được chọn đã chốt ở D50, D55 (căn cứ: CC-15).
 - Công thức tổng hợp báo cáo Service Report gửi ngân hàng (SAR, Annual Call/ATM, CTR) từ các chỉ tiêu trên lấy theo mục 5.9 của [đặc tả hệ thống](../dac-ta-he-thong-vpm.md) (căn cứ: CC-15).
 
 ---
@@ -416,4 +416,4 @@ Các bước 0–5 ở bảng trên là bước triển khai riêng của bộ �
 2. **IT VPM cấu hình lại đầy đủ bản ghi SPF/DKIM/DMARC cho tên miền gửi thư riêng của VPM** để tránh thư VPM gửi đi và thư thông báo trạng thái gửi ngân hàng bị xếp vào Spam (không ảnh hưởng bộ đọc email; đặc tả mục 16.2 dòng 12; căn cứ: CC-13).
 3. **Danh sách hộp thư nhận cảnh báo của VPM** và **danh bạ liên hệ chi nhánh gắn theo máy CRS** (phục vụ bật tự động cho CRS; đặc tả mục 16.2 dòng 11; VPM hiện chưa có công cụ xử lý ticket CRS nên chạy thử CRS đối chiếu bằng kiểm tra tay của điều phối viên, đặc tả mục 16.2 dòng 1; căn cứ: CC-03, CC-05, CC-19).
 4. Ý nghĩa các mã phân loại cũ trong dữ liệu lịch sử nếu cần nhập dữ liệu cũ khi chuyển đổi (đặc tả mục 16.2 dòng 5; căn cứ: CC-16).
-5. Giờ cam kết SLA theo hợp đồng cho từng mức SLA (giờ phản hồi / xử lý / TAT, kể cả khi có thay linh kiện), quy tắc ngoại lệ của chỉ tiêu Feedback trên 30 phút và quy tắc ngày lễ cho lịch làm việc (mục 8.1; đặc tả mục 16.2 dòng 2–4; căn cứ: CC-15).
+5. Giờ cam kết SLA theo hợp đồng cho từng mức SLA (giờ phản hồi / xử lý / TAT, kể cả khi có thay linh kiện), quy tắc ngoại lệ của chỉ tiêu Feedback trên 30 phút và danh sách ngày lễ để khai trên từng lịch làm việc (cách áp dụng đã chốt ở D55) (mục 8.1; đặc tả mục 16.2 dòng 2–4; căn cứ: CC-15).
