@@ -35,6 +35,20 @@ describe('useSessionReady (KC-1)', () => {
     // No permission passed -> ready=true, userId=42
     expect(result.current).toEqual({ ready: true, userId: 42 });
 
+    // Flip me -> null while no permission is required (isolates me !== null clause)
+    act(() => session.update({ me: null }));
+    expect(result.current).toEqual({ ready: false, userId: null });
+    act(() =>
+      session.update({
+        me: makeMe({
+          id: 42,
+          permissions: ['team.view', 'team.manage'],
+          must_change_password: false,
+        }),
+      }),
+    );
+    expect(result.current).toEqual({ ready: true, userId: 42 });
+
     // Single permission present -> ready=true
     rerender({ permission: 'team.manage' });
     expect(result.current).toEqual({ ready: true, userId: 42 });
@@ -46,12 +60,6 @@ describe('useSessionReady (KC-1)', () => {
     expect(result.current.ready).toBe(false);
     act(() => session.update({ status: 'authenticated' }));
     expect(result.current.ready).toBe(true);
-
-    // Flip me -> null
-    act(() => session.update({ me: null }));
-    expect(result.current).toEqual({ ready: false, userId: null });
-    act(() => session.update({ me: makeMe({ id: 42, permissions: ['team.manage'] }) }));
-    expect(result.current).toEqual({ ready: true, userId: 42 });
 
     // Flip must_change_password -> true
     act(() =>

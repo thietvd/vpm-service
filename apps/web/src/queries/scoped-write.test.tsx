@@ -142,8 +142,6 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
       });
     });
 
-    expect(stateHook.result.current.phase).toBe('writing');
-
     // Second call from a DIFFERENT hook with same lockId -> busy, 0 requests
     const resBusyInFlight = await runScopedWrite(hookB.result.current.deps, {
       ready: true,
@@ -159,6 +157,7 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
     });
     expect(resBusyInFlight).toEqual({ status: 'busy' });
     expect(sameLockCalls).toBe(1);
+    expect(stateHook.result.current.phase).toBe('writing');
 
     // Different lockId runs concurrently
     const pOther = runScopedWrite(hookB.result.current.deps, {
