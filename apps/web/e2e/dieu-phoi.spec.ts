@@ -318,7 +318,11 @@ test.describe('Coordinator screens (HOME-01, EM-01, TK-01..04)', () => {
 
     // Empty filter state with "Xóa bộ lọc"
     await page.goto('/ticket?q=KHONG-TON-TAI-99999');
-    const clearBtn = page.getByRole('button', { name: 'Xóa bộ lọc' });
+    const emptyState = page
+      .locator('.mantine-Paper-root')
+      .filter({ hasText: 'Không tìm thấy ticket nào phù hợp với bộ lọc hiện tại.' });
+    await expect(emptyState).toBeVisible();
+    const clearBtn = emptyState.getByRole('button', { name: 'Xóa bộ lọc' });
     await expect(clearBtn).toBeVisible();
     await clearBtn.click();
     await expect(page).toHaveURL((url) => url.pathname === '/ticket' && !url.searchParams.has('q'));
