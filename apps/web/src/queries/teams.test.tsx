@@ -44,21 +44,6 @@ function makeTeam(overrides: Partial<TeamDto> = {}): TeamDto {
   };
 }
 
-function sameTeamDto(a: TeamDto | undefined, b: TeamDto): boolean {
-  if (!a) {
-    return false;
-  }
-  return (
-    a.id === b.id &&
-    a.station_id === b.station_id &&
-    a.name === b.name &&
-    a.lead_user_id === b.lead_user_id &&
-    a.active === b.active &&
-    a.members.length === b.members.length &&
-    a.members.every((m, i) => m.id === b.members[i]?.id && m.full_name === b.members[i]?.full_name)
-  );
-}
-
 function expectKeyPrefixesMatch(
   actual: readonly (readonly unknown[])[] | undefined,
   expected: readonly (readonly unknown[])[],
@@ -137,10 +122,30 @@ describe('queries/teams (AD-06)', () => {
       teamsKeys.listTeams(8, { station_id: 2 }),
     );
     expectSafe(
-      Array.isArray(cachedView) &&
-        cachedView.length === 1 &&
-        sameTeamDto(cachedView[0], expectedTeam),
+      Array.isArray(cachedView) && cachedView.length === 1,
       'team.view query must cache expected TeamDto under K7 key',
+    );
+    const cachedViewTeam = cachedView?.[0];
+    expectSafe(
+      cachedViewTeam?.id === expectedTeam.id &&
+        cachedViewTeam?.station_id === expectedTeam.station_id &&
+        cachedViewTeam?.name === expectedTeam.name &&
+        cachedViewTeam?.lead_user_id === expectedTeam.lead_user_id &&
+        cachedViewTeam?.active === expectedTeam.active,
+      'Team view cache metadata must match',
+    );
+    expectSafe(Array.isArray(cachedViewTeam?.members), 'Team view cache must include members');
+    expectExactIdSet(
+      (cachedViewTeam?.members ?? []).map((member) => member.id),
+      expectedTeam.members.map((member) => member.id),
+      'Team view cache member ids',
+      { ordered: true },
+    );
+    expectSafe(
+      cachedViewTeam?.members.every(
+        (member, index) => member.full_name === expectedTeam.members[index]?.full_name,
+      ) === true,
+      'Team view cache member names must match',
     );
     viewHook.unmount();
 
@@ -158,10 +163,30 @@ describe('queries/teams (AD-06)', () => {
     expect(requestSpy).toHaveBeenCalledTimes(2);
     const cachedManage = manageQc.getQueryData<TeamDto[]>(teamsKeys.listTeams(9));
     expectSafe(
-      Array.isArray(cachedManage) &&
-        cachedManage.length === 1 &&
-        sameTeamDto(cachedManage[0], expectedTeam),
+      Array.isArray(cachedManage) && cachedManage.length === 1,
       'team.manage query must cache expected TeamDto under default null query slot',
+    );
+    const cachedManageTeam = cachedManage?.[0];
+    expectSafe(
+      cachedManageTeam?.id === expectedTeam.id &&
+        cachedManageTeam?.station_id === expectedTeam.station_id &&
+        cachedManageTeam?.name === expectedTeam.name &&
+        cachedManageTeam?.lead_user_id === expectedTeam.lead_user_id &&
+        cachedManageTeam?.active === expectedTeam.active,
+      'Team manage cache metadata must match',
+    );
+    expectSafe(Array.isArray(cachedManageTeam?.members), 'Team manage cache must include members');
+    expectExactIdSet(
+      (cachedManageTeam?.members ?? []).map((member) => member.id),
+      expectedTeam.members.map((member) => member.id),
+      'Team manage cache member ids',
+      { ordered: true },
+    );
+    expectSafe(
+      cachedManageTeam?.members.every(
+        (member, index) => member.full_name === expectedTeam.members[index]?.full_name,
+      ) === true,
+      'Team manage cache member names must match',
     );
     manageHook.unmount();
   });
@@ -295,10 +320,31 @@ describe('queries/teams (AD-06)', () => {
     });
 
     expectSafe(
-      res.status === 'succeeded' &&
-        res.data.kind === 'created' &&
-        sameTeamDto(res.data.team, updatedWithMembers),
+      res.status === 'succeeded' && res.data.kind === 'created',
       'W2: create with members must return created TeamDto with deduplicated members',
+    );
+    const resTeam =
+      res.status === 'succeeded' && res.data.kind === 'created' ? res.data.team : undefined;
+    expectSafe(
+      resTeam?.id === updatedWithMembers.id &&
+        resTeam?.station_id === updatedWithMembers.station_id &&
+        resTeam?.name === updatedWithMembers.name &&
+        resTeam?.lead_user_id === updatedWithMembers.lead_user_id &&
+        resTeam?.active === updatedWithMembers.active,
+      'W2 returned team metadata must match',
+    );
+    expectSafe(Array.isArray(resTeam?.members), 'W2 returned team must include members');
+    expectExactIdSet(
+      (resTeam?.members ?? []).map((member) => member.id),
+      updatedWithMembers.members.map((member) => member.id),
+      'W2 returned team member ids',
+      { ordered: true },
+    );
+    expectSafe(
+      resTeam?.members.every(
+        (member, index) => member.full_name === updatedWithMembers.members[index]?.full_name,
+      ) === true,
+      'W2 returned team member names must match',
     );
     expect(coreSpy).toHaveBeenCalledTimes(1);
     const opts = coreSpy.mock.calls[0]![1];
@@ -340,6 +386,28 @@ describe('queries/teams (AD-06)', () => {
       'W2: PUT step must send deduplicated member_ids',
     );
     hook.unmount();
+  });
+
+  it('07B-W2: creating with members requires team.manage before POST and PUT', async () => {
+    const coreSpy = vi.spyOn(scopedWrites, 'runScopedWrite');
+    const requestSpy = vi.spyOn(http, 'request').mockResolvedValue(makeTeam());
+    const session = createFakeSession({
+      me: makeMe({ id: 5, permissions: ['team.view'] }),
+      scopeGeneration: 11,
+    });
+    const hook = renderHook(() => useTeamMutations(), {
+      wrapper: session.createWrapper(createTestQueryClient()),
+    });
+    const result = await hook.result.current.create({
+      input: { station_id: 2, name: 'Nhóm đủ thành viên', lead_user_id: 50, active: true },
+      memberIds: [60, 61],
+      expectedScope: 11,
+    });
+
+    expect(coreSpy).toHaveBeenCalledTimes(1);
+    expect(coreSpy.mock.calls[0]?.[1].ready).toBe(false);
+    expect(requestSpy).toHaveBeenCalledTimes(0);
+    expectStaleOutcome(result, 'W2: create with members without team.manage must return stale');
   });
 
   it('07B-W3: wiring — update enforces team.manage permission, rejects scope drift with unchanged permission, and passes exact independent options', async () => {
@@ -519,7 +587,10 @@ describe('queries/teams (AD-06)', () => {
       const noPermHook = renderHook(() => useTeamMutations(), {
         wrapper: noPermSession.createWrapper(createTestQueryClient()),
       });
+      retrySpy.mockClear();
       const rNoPerm = await noPermHook.result.current.retrySessionRefresh(2);
+      expect(retrySpy).toHaveBeenCalledTimes(1);
+      expect(retrySpy.mock.calls[0]?.[1].ready).toBe(false);
       expectStaleOutcome(rNoPerm, 'R3: retrySessionRefresh without team.manage must return stale');
       expect(refreshSpy).toHaveBeenCalledTimes(0);
       noPermHook.unmount();
@@ -688,10 +759,33 @@ describe('queries/teams (AD-06)', () => {
     await waitFor(() => {
       const updatedList = queryClient.getQueryData<TeamDto[]>(teamsKeys.listTeams(userId));
       expectSafe(
-        Array.isArray(updatedList) &&
-          updatedList.length === 1 &&
-          sameTeamDto(updatedList[0], created),
+        Array.isArray(updatedList) && updatedList.length === 1,
         'KC-12: active teams cache must refresh with newly created team',
+      );
+      const updatedListTeam = updatedList?.[0];
+      expectSafe(
+        updatedListTeam?.id === created.id &&
+          updatedListTeam?.station_id === created.station_id &&
+          updatedListTeam?.name === created.name &&
+          updatedListTeam?.lead_user_id === created.lead_user_id &&
+          updatedListTeam?.active === created.active,
+        'KC-12 refreshed cache metadata must match',
+      );
+      expectSafe(
+        Array.isArray(updatedListTeam?.members),
+        'KC-12 refreshed cache must include members',
+      );
+      expectExactIdSet(
+        (updatedListTeam?.members ?? []).map((member) => member.id),
+        created.members.map((member) => member.id),
+        'KC-12 refreshed cache member ids',
+        { ordered: true },
+      );
+      expectSafe(
+        updatedListTeam?.members.every(
+          (member, index) => member.full_name === created.members[index]?.full_name,
+        ) === true,
+        'KC-12 refreshed cache member names must match',
       );
     });
     expectK7Untouched(
@@ -706,9 +800,33 @@ describe('queries/teams (AD-06)', () => {
     expectSafe(
       partialRes.status === 'succeeded' &&
         partialRes.data.kind === 'created_without_members' &&
-        sameTeamDto(partialRes.data.team, created) &&
         partialRes.data.error === putErr,
       'KC-12: PUT failure after POST must return created_without_members with created team and PUT error',
+    );
+    const partialResTeam =
+      partialRes.status === 'succeeded' && partialRes.data.kind === 'created_without_members'
+        ? partialRes.data.team
+        : undefined;
+    expectSafe(
+      partialResTeam?.id === created.id &&
+        partialResTeam?.station_id === created.station_id &&
+        partialResTeam?.name === created.name &&
+        partialResTeam?.lead_user_id === created.lead_user_id &&
+        partialResTeam?.active === created.active,
+      'KC-12 partial team metadata must match',
+    );
+    expectSafe(Array.isArray(partialResTeam?.members), 'KC-12 partial team must include members');
+    expectExactIdSet(
+      (partialResTeam?.members ?? []).map((member) => member.id),
+      created.members.map((member) => member.id),
+      'KC-12 partial team member ids',
+      { ordered: true },
+    );
+    expectSafe(
+      partialResTeam?.members.every(
+        (member, index) => member.full_name === created.members[index]?.full_name,
+      ) === true,
+      'KC-12 partial team member names must match',
     );
     listHook.unmount();
     hook.unmount();
@@ -833,8 +951,33 @@ describe('queries/teams (AD-06)', () => {
     await waitFor(() => {
       const updated = queryClient.getQueryData<TeamDto[]>(teamsKeys.listTeams(userId));
       expectSafe(
-        Array.isArray(updated) && updated.length === 1 && sameTeamDto(updated[0], saved),
+        Array.isArray(updated) && updated.length === 1,
         'Active teams cache must refresh to saved team after unmount write',
+      );
+      const updatedTeam = updated?.[0];
+      expectSafe(
+        updatedTeam?.id === saved.id &&
+          updatedTeam?.station_id === saved.station_id &&
+          updatedTeam?.name === saved.name &&
+          updatedTeam?.lead_user_id === saved.lead_user_id &&
+          updatedTeam?.active === saved.active,
+        'Cache refreshed after unmount metadata must match',
+      );
+      expectSafe(
+        Array.isArray(updatedTeam?.members),
+        'Cache refreshed after unmount must include members',
+      );
+      expectExactIdSet(
+        (updatedTeam?.members ?? []).map((member) => member.id),
+        saved.members.map((member) => member.id),
+        'Cache refreshed after unmount member ids',
+        { ordered: true },
+      );
+      expectSafe(
+        updatedTeam?.members.every(
+          (member, index) => member.full_name === saved.members[index]?.full_name,
+        ) === true,
+        'Cache refreshed after unmount member names must match',
       );
     });
     expectK7Untouched(

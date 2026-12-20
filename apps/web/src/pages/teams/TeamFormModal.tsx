@@ -149,6 +149,7 @@ function TeamFormBody({
 
   const isStationCandidatesDenied =
     effectiveStationId !== null && (deniedCandidateStations?.has(effectiveStationId) ?? false);
+  const savedTeam = partialCreatedTeam ?? baseTeam;
 
   const candidatesEnabled =
     canManageTeams &&
@@ -163,29 +164,6 @@ function TeamFormBody({
     candidatesEnabled,
   );
 
-  // Evict denied candidate cache immediately on 403/404 so stale names never resurface.
-  useEffect(() => {
-    if (
-      effectiveStationId !== null &&
-      effectiveStationId > 0 &&
-      candidatesQuery.isError &&
-      candidatesQuery.error instanceof ApiRequestError &&
-      (candidatesQuery.error.status === 403 || candidatesQuery.error.status === 404)
-    ) {
-      const candidateKey = orgKeys.listCandidates(userId, { station_id: effectiveStationId });
-      onCandidatesDenied?.(effectiveStationId);
-      void queryClient.cancelQueries({ queryKey: candidateKey, exact: true });
-      queryClient.removeQueries({ queryKey: candidateKey, exact: true });
-    }
-  }, [
-    candidatesQuery.isError,
-    candidatesQuery.error,
-    effectiveStationId,
-    onCandidatesDenied,
-    queryClient,
-    userId,
-  ]);
-
   // Subscribe to cache state transitions for this station key (including invalidateQueries with refetchType: 'none').
   const candidateQueryKey = useMemo(
     () =>
@@ -198,6 +176,38 @@ function TeamFormBody({
     () => (candidateQueryKey ? hashKey(candidateQueryKey) : ''),
     [candidateQueryKey],
   );
+  const savedLeadId = savedTeam?.lead_user_id;
+  useEffect(() => {
+    if (candidateQueryKey === null || effectiveStationId === null) {
+      return;
+    }
+    return queryClient.getQueryCache().subscribe((event) => {
+      if (
+        event.type !== 'updated' ||
+        event.action.type !== 'error' ||
+        event.query.queryHash !== candidateQueryHash
+      ) {
+        return;
+      }
+      const error: unknown = event.action.error;
+      if (!(error instanceof ApiRequestError) || (error.status !== 403 && error.status !== 404)) {
+        return;
+      }
+      // Drop the Select value as well as its options. Mantine retains labels for selected values.
+      setLeadUserId((id) => (id === savedLeadId ? id : null));
+      onCandidatesDenied?.(effectiveStationId);
+      void queryClient.cancelQueries({ queryKey: candidateQueryKey, exact: true });
+      queryClient.removeQueries({ queryKey: candidateQueryKey, exact: true });
+    });
+  }, [
+    candidateQueryHash,
+    candidateQueryKey,
+    effectiveStationId,
+    onCandidatesDenied,
+    queryClient,
+    savedLeadId,
+  ]);
+
   const candidatesCacheSnapshot = useSyncExternalStore(
     (onStoreChange) =>
       queryClient.getQueryCache().subscribe((event) => {
@@ -286,12 +296,12 @@ function TeamFormBody({
 
     // In edit mode, preserve display of the existing lead if they are no longer in eligibleLeads.
     if (
-      baseTeam !== null &&
+      savedTeam !== null &&
       leadUserId !== null &&
-      leadUserId === baseTeam.lead_user_id &&
+      leadUserId === savedTeam.lead_user_id &&
       !opts.some((o) => o.value === String(leadUserId))
     ) {
-      const fromMembers = baseTeam.members.find((m) => m.id === leadUserId);
+      const fromMembers = savedTeam.members.find((m) => m.id === leadUserId);
       opts.unshift({
         value: String(leadUserId),
         label: fromMembers ? fromMembers.full_name : t('teams:teams.form.currentLeadFallback'),
@@ -299,7 +309,7 @@ function TeamFormBody({
     }
 
     return opts;
-  }, [eligibleLeads, baseTeam, leadUserId, t]);
+  }, [eligibleLeads, savedTeam, leadUserId, t]);
 
   const mappedErrors = useMemo(
     () =>
@@ -467,7 +477,7 @@ function TeamFormBody({
       ? t('teams:teams.form.leadSelectStationFirst')
       : candidatesQuery.isPending && candidatesEnabled
         ? t('teams:teams.form.leadLoading')
-        : leadOptions.length === 0
+        : candidatesReady && leadOptions.length === 0
           ? t('teams:teams.form.leadEmpty')
           : t('teams:teams.form.leadPlaceholder');
 
@@ -627,7 +637,7 @@ function TeamFormBody({
         }}
       />
 
-      <Stack gap="xs" style={{ minWidth: 0 }}>
+      <Stack data-testid="team-members-section" gap="xs" style={{ minWidth: 0 }}>
         <Group justify="space-between" align="center" wrap="wrap" gap="xs">
           <Text size="sm" fw={tokens.typography['label-md'].fontWeight}>
             {t('teams:teams.form.members')}
@@ -698,6 +708,23 @@ function TeamFormBody({
           <Text size="sm" c={tokens.colors.muted}>
             {t('teams:teams.form.membersLoading')}
           </Text>
+        ) : !candidatesReady ? (
+          <AdminAlert
+            variant="warning"
+            action={
+              <Button
+                type="button"
+                variant="default"
+                className="vpm-touch-control"
+                disabled={!candidatesEnabled || candidatesQuery.fetchStatus !== 'idle'}
+                onClick={() => void candidatesQuery.refetch()}
+              >
+                {t('teams:teams.actions.reloadCandidates')}
+              </Button>
+            }
+          >
+            {t('teams:teams.form.candidatesNotReady')}
+          </AdminAlert>
         ) : activeCandidates.length === 0 ? (
           <Text size="sm" c={tokens.colors.muted}>
             {t('teams:teams.form.membersEmpty')}

@@ -97,6 +97,7 @@
       "cancel": "Cancel",
       "retryReload": "Reload",
       "retrySession": "Retry session refresh",
+      "reloadCandidates": "Reload candidates",
       "clearMembers": "Clear selection"
     },
     "empty": {
@@ -135,6 +136,7 @@
       "membersLoading": "Loading candidates...",
       "membersLoadError": "Could not load candidates for the selected station.",
       "membersEmpty": "No candidates are available in this station scope.",
+      "candidatesNotReady": "Reload candidates before saving.",
       "membersNotReady": "Synchronizing the team's current member list. Wait for completion or reload before saving.",
       "membersMaxExceeded": "A team can have at most {{max}} members.",
       "memberInAnotherTeam": "In another team",

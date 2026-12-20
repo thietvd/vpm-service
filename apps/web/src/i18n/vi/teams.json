@@ -97,6 +97,7 @@
       "cancel": "Hủy",
       "retryReload": "Tải lại",
       "retrySession": "Thử lại cập nhật phiên",
+      "reloadCandidates": "Tải lại ứng viên",
       "clearMembers": "Xóa lựa chọn"
     },
     "empty": {
@@ -135,6 +136,7 @@
       "membersLoading": "Đang tải danh sách ứng viên...",
       "membersLoadError": "Không tải được danh sách ứng viên của trạm đã chọn.",
       "membersEmpty": "Chưa có ứng viên nào trong phạm vi trạm này.",
+      "candidatesNotReady": "Hãy tải lại danh sách ứng viên trước khi lưu.",
       "membersNotReady": "Đang đồng bộ danh sách thành viên hiện tại của nhóm. Vui lòng đợi hoàn tất hoặc tải lại trước khi lưu.",
       "membersMaxExceeded": "Một nhóm chỉ được chọn tối đa {{max}} thành viên.",
       "memberInAnotherTeam": "Đang thuộc nhóm khác",

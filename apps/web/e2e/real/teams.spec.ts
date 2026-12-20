@@ -1113,6 +1113,7 @@ test.describe('Real API E2E — AD-06 Technician Teams', () => {
         .getByRole('button', { name: `Edit team ${teamAlphaName}`, exact: true })
         .click();
       await waitModalReady(editDialog);
+      await expect(editDialog.getByRole('heading', { name: 'Edit technician team' })).toBeVisible();
       await expect(editDialog.getByLabel(eng1.full_name, { exact: true })).toBeChecked();
       await expect(editDialog.getByLabel(eng2.full_name, { exact: true })).toBeChecked();
       await editDialog.getByRole('combobox', { name: /Team lead/i }).click();

@@ -8,6 +8,10 @@ import type {
 } from '@vpm/shared';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  expectExactIdSet,
+  expectSafe as expectSafeTeam,
+} from '../../../apps/web/e2e/helpers-core.js';
+import {
   ApiRequestError,
   createHttp,
   createStation,
@@ -226,25 +230,6 @@ describe('stations endpoints (@vpm/api-client — AD-02)', () => {
   });
 });
 
-function teamDtoMatches(actual: TeamDto, expected: TeamDto): boolean {
-  return (
-    actual.id === expected.id &&
-    actual.station_id === expected.station_id &&
-    actual.name === expected.name &&
-    actual.lead_user_id === expected.lead_user_id &&
-    actual.active === expected.active &&
-    actual.created_at === expected.created_at &&
-    actual.updated_at === expected.updated_at &&
-    Array.isArray(actual.members) &&
-    actual.members.length === expected.members.length &&
-    actual.members.every(
-      (member, idx) =>
-        member.id === expected.members[idx]?.id &&
-        member.full_name === expected.members[idx]?.full_name,
-    )
-  );
-}
-
 describe('teams endpoints (@vpm/api-client — AD-06)', () => {
   it('07B-1: listTeams calls GET /teams with optional station_id query and signal', async () => {
     const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
@@ -275,17 +260,42 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
     const allResult = await listTeams(http, undefined, controller.signal);
     const filteredResult = await listTeams(http, { station_id: 22 }, controller.signal);
 
-    expectSafe(
-      allResult.length === teams.length &&
-        allResult.every((item, idx) => teamDtoMatches(item, teams[idx]!)),
-      'listTeams without filter must return expected TeamDto list',
-    );
-    expectSafe(
-      filteredResult.length === teams.length &&
-        filteredResult.every((item, idx) => teamDtoMatches(item, teams[idx]!)),
-      'listTeams with station_id must return expected TeamDto list',
-    );
-    expectSafe(calls.length === 2, 'Expected two GET /teams calls');
+    for (const result of [allResult, filteredResult]) {
+      expectExactIdSet(
+        result.map((team) => team.id),
+        [101],
+        'GET /teams response team ids',
+      );
+      const returnedTeam = result[0];
+      const expectedTeam = teams[0]!;
+      expectSafeTeam(
+        returnedTeam?.id === expectedTeam.id &&
+          returnedTeam?.station_id === expectedTeam.station_id &&
+          returnedTeam?.name === expectedTeam.name &&
+          returnedTeam?.lead_user_id === expectedTeam.lead_user_id &&
+          returnedTeam?.active === expectedTeam.active &&
+          returnedTeam?.created_at === expectedTeam.created_at &&
+          returnedTeam?.updated_at === expectedTeam.updated_at,
+        'GET /teams response metadata must match',
+      );
+      expectSafeTeam(
+        Array.isArray(returnedTeam?.members),
+        'GET /teams response must include members',
+      );
+      expectExactIdSet(
+        (returnedTeam?.members ?? []).map((member) => member.id),
+        expectedTeam.members.map((member) => member.id),
+        'GET /teams response member ids',
+        { ordered: true },
+      );
+      expectSafeTeam(
+        returnedTeam?.members.every(
+          (member, index) => member.full_name === expectedTeam.members[index]?.full_name,
+        ) === true,
+        'GET /teams response member names must match',
+      );
+    }
+    expectSafeTeam(calls.length === 2, 'Expected two GET /teams calls');
 
     const urlAll = new URL(calls[0]!.url);
     expect(urlAll.pathname).toBe('/api/v1/teams');
@@ -332,11 +342,33 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
 
     const createdResult = await createTeam(http, input, controller.signal);
 
-    expectSafe(
-      teamDtoMatches(createdResult, created),
-      'createTeam must return expected TeamDto payload',
+    expectSafeTeam(
+      createdResult?.id === created.id &&
+        createdResult?.station_id === created.station_id &&
+        createdResult?.name === created.name &&
+        createdResult?.lead_user_id === created.lead_user_id &&
+        createdResult?.active === created.active &&
+        createdResult?.created_at === created.created_at &&
+        createdResult?.updated_at === created.updated_at,
+      'POST /teams result metadata must match',
     );
-    expectSafe(calls.length === 1, 'Expected exactly one POST /teams request');
+    expectSafeTeam(
+      Array.isArray(createdResult?.members),
+      'POST /teams result must include members',
+    );
+    expectExactIdSet(
+      (createdResult?.members ?? []).map((member) => member.id),
+      created.members.map((member) => member.id),
+      'POST /teams result member ids',
+      { ordered: true },
+    );
+    expectSafeTeam(
+      createdResult?.members.every(
+        (member, index) => member.full_name === created.members[index]?.full_name,
+      ) === true,
+      'POST /teams result member names must match',
+    );
+    expectSafeTeam(calls.length === 1, 'Expected exactly one POST /teams request');
 
     const firstCall = calls[0];
     const parsed = new URL(firstCall!.url);
@@ -344,7 +376,7 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
     expect(firstCall?.init?.method).toBe('POST');
     expect(firstCall?.init?.credentials).toBe('include');
     expect(firstCall?.init?.signal).toBe(controller.signal);
-    expectSafe(
+    expectSafeTeam(
       getHeader(firstCall?.init?.headers, 'X-CSRF-Token') === csrfValue,
       'POST /teams must include the active X-CSRF-Token header',
     );
@@ -405,9 +437,31 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
       member_ids: [31, 32],
     };
     const firstResult = await updateTeam(http, 201, firstInput, controller.signal);
-    expectSafe(
-      teamDtoMatches(firstResult, updatedWithMembers),
-      'updateTeam with members must return expected TeamDto payload',
+    expectSafeTeam(
+      firstResult?.id === updatedWithMembers.id &&
+        firstResult?.station_id === updatedWithMembers.station_id &&
+        firstResult?.name === updatedWithMembers.name &&
+        firstResult?.lead_user_id === updatedWithMembers.lead_user_id &&
+        firstResult?.active === updatedWithMembers.active &&
+        firstResult?.created_at === updatedWithMembers.created_at &&
+        firstResult?.updated_at === updatedWithMembers.updated_at,
+      'PUT with selected members metadata must match',
+    );
+    expectSafeTeam(
+      Array.isArray(firstResult?.members),
+      'PUT with selected members must include members',
+    );
+    expectExactIdSet(
+      (firstResult?.members ?? []).map((member) => member.id),
+      updatedWithMembers.members.map((member) => member.id),
+      'PUT with selected members member ids',
+      { ordered: true },
+    );
+    expectSafeTeam(
+      firstResult?.members.every(
+        (member, index) => member.full_name === updatedWithMembers.members[index]?.full_name,
+      ) === true,
+      'PUT with selected members member names must match',
     );
 
     const secondInput: UpdateTeamInput = {
@@ -417,19 +471,41 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
       member_ids: [],
     };
     const secondResult = await updateTeam(http, 201, secondInput, controller.signal);
-    expectSafe(
-      teamDtoMatches(secondResult, updatedEmpty),
-      'updateTeam with empty members must return expected TeamDto payload',
+    expectSafeTeam(
+      secondResult?.id === updatedEmpty.id &&
+        secondResult?.station_id === updatedEmpty.station_id &&
+        secondResult?.name === updatedEmpty.name &&
+        secondResult?.lead_user_id === updatedEmpty.lead_user_id &&
+        secondResult?.active === updatedEmpty.active &&
+        secondResult?.created_at === updatedEmpty.created_at &&
+        secondResult?.updated_at === updatedEmpty.updated_at,
+      'PUT with empty membership metadata must match',
+    );
+    expectSafeTeam(
+      Array.isArray(secondResult?.members),
+      'PUT with empty membership must include members',
+    );
+    expectExactIdSet(
+      (secondResult?.members ?? []).map((member) => member.id),
+      updatedEmpty.members.map((member) => member.id),
+      'PUT with empty membership member ids',
+      { ordered: true },
+    );
+    expectSafeTeam(
+      secondResult?.members.every(
+        (member, index) => member.full_name === updatedEmpty.members[index]?.full_name,
+      ) === true,
+      'PUT with empty membership member names must match',
     );
 
-    expectSafe(calls.length === 2, 'Expected exactly two PUT /teams/:id requests');
+    expectSafeTeam(calls.length === 2, 'Expected exactly two PUT /teams/:id requests');
 
     const firstCall = calls[0]!;
     expect(new URL(firstCall.url).pathname).toBe('/api/v1/teams/201');
     expect(firstCall.init?.method).toBe('PUT');
     expect(firstCall.init?.credentials).toBe('include');
     expect(firstCall.init?.signal).toBe(controller.signal);
-    expectSafe(
+    expectSafeTeam(
       getHeader(firstCall.init?.headers, 'X-CSRF-Token') === csrfValue,
       'PUT /teams/:id must include the active X-CSRF-Token header',
     );
@@ -486,7 +562,7 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
       } catch (err) {
         caught = err;
       }
-      expectSafe(
+      expectSafeTeam(
         caught instanceof ApiRequestError &&
           caught.status === expectedStatus &&
           caught.code === expectedCode,
