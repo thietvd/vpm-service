@@ -67,8 +67,11 @@ describe('SessionProvider & real ProtectedShell (StrictMode)', () => {
     // Load lazy demo route bundles once; under parallel suite load on Windows,
     // cold dynamic imports can exceed Vitest's default 10s hookTimeout.
     vi.stubEnv('VITE_MOCK_API', '1');
-    await ensureDemoRoutesLoaded();
-    vi.unstubAllEnvs();
+    try {
+      await ensureDemoRoutesLoaded();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   }, 60_000);
 
   beforeEach(() => {

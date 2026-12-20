@@ -854,21 +854,23 @@ describe(
         ['audit', 'listAudit', 1, { page: 1, page_size: 50 }],
       ] as const;
 
+      function OtherScreen() {
+        const { syncState } = useStationMutations();
+        return (
+          <span data-testid="other-screen" data-sync-phase={syncState.phase}>
+            other
+          </span>
+        );
+      }
+
       function MountableHarness() {
         const [mounted, setMounted] = useState(true);
-        const { syncState } = useStationMutations();
         return (
           <div>
             <button type="button" onClick={() => setMounted((v) => !v)}>
               toggle-stations-screen
             </button>
-            {mounted ? (
-              <StationsPage />
-            ) : (
-              <span data-testid="other-screen" data-sync-phase={syncState.phase}>
-                other
-              </span>
-            )}
+            {mounted ? <StationsPage /> : <OtherScreen />}
           </div>
         );
       }
@@ -933,6 +935,20 @@ describe(
       // Click Retry session refresh -> calls /me #3 once, NEVER re-sends PUT, invalidates all 8 K7 keys & reloads tree!
       fireEvent.click(within(retryAlert).getByRole('button', { name: 'Thử lại cập nhật phiên' }));
       await getStations2Started.promise;
+      expectSafe(
+        queryClient.getQueryState(['org', 'listStations', 1])?.isInvalidated === true,
+        'Retry after station write must invalidate the stations list cache key',
+      );
+      expectSafe(
+        queryClient.getQueryState(['sla', 'listSlaLevels', 1])?.isInvalidated === true,
+        'Retry after station write must invalidate the SLA reader cache key',
+      );
+      for (const key of realCacheKeys) {
+        expectSafe(
+          queryClient.getQueryState(key)?.isInvalidated === true,
+          'Retry session refresh must invalidate all 8 K7 prefixes',
+        );
+      }
       getStations2.resolve(
         HttpResponse.json([makeStation({ id: 1, parent_id: null, name: 'Trạm A (mới)' })]),
       );
@@ -942,18 +958,6 @@ describe(
       expect(putCalls).toBe(1);
       expect(meCalls).toBe(3);
       expect(getStationsCalls).toBe(2);
-      expectSafe(
-        queryClient.getQueryState(['sla', 'listSlaLevels', 1])?.isInvalidated === true,
-        'Retry after station write must invalidate the SLA reader cache key',
-      );
-      for (const key of realCacheKeys) {
-        if (key[1] !== 'listStations') {
-          expectSafe(
-            queryClient.getQueryState(key)?.isInvalidated === true,
-            'Retry session refresh must invalidate all 8 K7 prefixes',
-          );
-        }
-      }
     });
 
     it('review 2 item 3a: clears the failed station sync when scope changes with the page unmounted', async () => {
