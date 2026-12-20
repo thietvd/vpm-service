@@ -15,6 +15,7 @@ import { clearDemoActionOnSessionEnd } from '../demo-bridge';
 import i18n from '../i18n';
 import { invalidateSelfAccountQueries } from '../queries/auth';
 import { queryClient } from '../queries/query-client';
+import { clearScopedWriteState } from '../queries/scoped-write';
 import { clearStationSyncState } from '../queries/stations';
 import { tokens } from '../theme/tokens.gen';
 import { extractRoleCodes } from './landing';
@@ -200,6 +201,7 @@ function createSession(publish: (state: typeof initialState) => void) {
     http.setCsrfToken(next?.csrf_token ?? null);
     clearDemoActionOnSessionEnd();
     clearStationSyncState();
+    clearScopedWriteState();
     await queryClient.cancelQueries();
     if (!current(owner) || scope !== scopeGeneration) return false;
     queryClient.clear();
