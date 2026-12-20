@@ -412,11 +412,11 @@ type ListPreferenceState = {
 
 ### Task 7K – Khung màn quản trị dùng chung
 
-**Phức tạp.** Chủ dự án duyệt hướng 20/12/2026. Sau 7A và Task 9, trước 7B. Thiết kế, phạm vi, bảng tiêu chí đạt KC-1–KC-18 và bẫy: [`docs/thiet-ke/giao-dien/khung-crud.md`](../../thiet-ke/giao-dien/khung-crud.md). Một PR, worker `gemini-4-neon-high`, người soát Astra + BM (đụng phiên ở `SessionProvider`). Chủ dự án gộp PR thiết kế và kế hoạch này. PR triển khai do trưởng nhóm gộp khi CI xanh và soát đạt, trừ khi diff đụng mã phân quyền.
+**Phức tạp.** Chủ dự án duyệt hướng 20/12/2026. Sau 7A và Task 9, trước 7B. Thiết kế, phạm vi, bảng tiêu chí đạt KC-1–KC-20 và bẫy: [`docs/thiet-ke/giao-dien/khung-crud.md`](../../thiet-ke/giao-dien/khung-crud.md). Một PR, worker `gemini-4-neon-high`, người soát Astra + BM (đụng phiên ở `SessionProvider`). Chủ dự án gộp PR thiết kế và kế hoạch này. PR triển khai do trưởng nhóm gộp khi CI xanh và soát đạt, trừ khi diff đụng mã phân quyền.
 
 **Tệp được sửa** `session/useSessionReady.ts`, `queries/scoped-query.ts`, `queries/scoped-write.ts`, `queries/settled-query.ts`, `i18n/form-errors.ts`, `components/admin/*`, `test/helpers/{session,media,query}.ts` và tệp kiểm thử của chúng. Chuyển `useGetSettings`, `useUpdateSettings`, `useUpsertCatalog` trong `queries/settings.ts` và lõi ghi `queries/stations.ts` theo hợp đồng tương thích ở mục 3.8 của tài liệu thiết kế. Trong `session/SessionProvider.tsx` chỉ đổi import và lời gọi `clearStationSyncState()` thành `clearScopedWriteState()`. Không sửa trang cũ hay tệp kiểm thử cũ (KC-18).
 
-**Kiểm tra xong** Lệnh B, `pnpm check:test-safety`, bằng chứng đỏ theo ID KC-1–KC-17 và KC-19 (KC-18 là hồi quy). Từ 7B, mọi màn danh sách và hộp sửa của Task 8, 10–13 dùng khung này theo mục 4 của tài liệu thiết kế.
+**Kiểm tra xong** Lệnh B, `pnpm check:test-safety`, bằng chứng đỏ theo ID KC-1–KC-17, KC-19, KC-20 (KC-18 là hồi quy). Từ 7B, mọi màn danh sách và hộp sửa của Task 8, 10–13 dùng khung này theo mục 4 của tài liệu thiết kế.
 
 ### Task 7B – AD-06 nhóm KTV
 
