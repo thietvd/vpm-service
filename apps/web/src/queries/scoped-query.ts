@@ -1,4 +1,4 @@
-import { useQuery, type UseQueryResult } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { useRef } from 'react';
 import { useSession } from '../session/useSession';
 import { isLiveSessionReady } from '../session/useSessionReady';
@@ -18,6 +18,7 @@ export interface UseScopedQueryOptions<T> {
 }
 
 export function useScopedQuery<T>(opts: UseScopedQueryOptions<T>): UseQueryResult<T, Error> {
+  const queryClient = useQueryClient();
   const { getScopeGeneration, getLiveSession } = useSession();
   const { queryKey, ready, isReadyNow, queryFn, enabled = true } = opts;
   const capturedScope = getScopeGeneration();
@@ -34,52 +35,54 @@ export function useScopedQuery<T>(opts: UseScopedQueryOptions<T>): UseQueryResul
     return currentReady && isLiveSessionReady(getLiveSession());
   };
 
-  const query = useQuery<T, Error>({
+  const defaultRetry = queryClient.getDefaultOptions().queries?.retry;
+
+  return useQuery<T, Error>({
     queryKey,
     queryFn: async ({ signal }) => {
-      if (!checkReadyNow() || signal.aborted || getScopeGeneration() !== capturedScope) {
+      const activeQuery = queryClient.getQueryCache().find({ queryKey, exact: true });
+      const abortStale = (): never => {
+        if (
+          activeQuery !== undefined &&
+          queryClient.getQueryCache().find({ queryKey, exact: true }) === activeQuery
+        ) {
+          void queryClient.cancelQueries({ queryKey, exact: true });
+        }
         throw new StaleScopeAbortError();
+      };
+
+      if (!checkReadyNow() || signal.aborted || getScopeGeneration() !== capturedScope) {
+        abortStale();
       }
       let result: T;
       try {
         result = await queryFn(signal);
       } catch (error) {
         if (signal.aborted || getScopeGeneration() !== capturedScope || !checkReadyNow()) {
-          throw new StaleScopeAbortError();
+          abortStale();
         }
         throw error;
       }
       if (signal.aborted || getScopeGeneration() !== capturedScope || !checkReadyNow()) {
-        throw new StaleScopeAbortError();
+        abortStale();
       }
       return result;
     },
+    retry: (failureCount, error) => {
+      if (error instanceof StaleScopeAbortError) {
+        return false;
+      }
+      if (defaultRetry === undefined) {
+        return failureCount < 3;
+      }
+      if (typeof defaultRetry === 'boolean') {
+        return defaultRetry;
+      }
+      if (typeof defaultRetry === 'number') {
+        return failureCount < defaultRetry;
+      }
+      return defaultRetry(failureCount, error);
+    },
     enabled: enabled && ready,
   });
-
-  if (query.error instanceof StaleScopeAbortError) {
-    const hasData = query.data !== undefined;
-    return new Proxy(query, {
-      get(target, prop, receiver) {
-        if (prop === 'error') {
-          return null;
-        }
-        if (prop === 'isError') {
-          return false;
-        }
-        if (prop === 'status') {
-          return hasData ? 'success' : 'pending';
-        }
-        if (prop === 'isPending') {
-          return !hasData;
-        }
-        if (prop === 'isSuccess') {
-          return hasData;
-        }
-        return Reflect.get(target, prop, receiver) as unknown;
-      },
-    });
-  }
-
-  return query;
 }

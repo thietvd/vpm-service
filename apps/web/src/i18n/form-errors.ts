@@ -31,6 +31,13 @@ export function mapApiErrorToForm(
     return { fieldErrors, general: null };
   }
 
+  if (error instanceof ApiRequestError && error.status === 409) {
+    return {
+      fieldErrors: {},
+      general: translateApiError(t, error),
+    };
+  }
+
   if (
     error instanceof ApiRequestError &&
     opts.codeToField &&

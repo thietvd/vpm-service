@@ -1518,4 +1518,194 @@ describe('scoped-write (KC-4 through KC-14, KC-19, KC-20)', () => {
     expect(newRes.status).toBe('succeeded');
     expect(second.result.current.sync.phase).toBe('awaiting_reload');
   });
+
+  it('F1: re-checks scope generation immediately after cancel helper and /me tail across never, always, retry, and empty cancelKeys', async () => {
+    // 1. refreshSession: 'never' — scope changes after cancelKeysSequentially's last check, before runScopedWrite resumes
+    {
+      clearScopedWriteState();
+      const { deps, queryClient, bumpScope } = createDirectDeps();
+      const holdCancel = createDeferred<void>();
+      const cancelEntered = createDeferred<void>();
+      const realCancel = queryClient.cancelQueries.bind(queryClient);
+      const cancelSpy = vi
+        .spyOn(queryClient, 'cancelQueries')
+        .mockImplementation(async (filters) => {
+          cancelEntered.resolve();
+          await holdCancel.promise;
+          await realCancel(filters);
+        });
+      const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+      const stateHook = renderHook(() => useScopedWriteState(1, 0, 'f1-never'));
+
+      const pWrite = runScopedWrite(deps, {
+        ready: true,
+        userId: 1,
+        expectedScope: 0,
+        lockId: 'f1-never',
+        request: () => Promise.resolve('ok'),
+        refreshSession: 'never',
+        cancelKeys: [['teams']],
+        invalidateKeys: [['teams'], ['audit']],
+      });
+
+      await cancelEntered.promise;
+      // Enqueue scope bump right after cancelQueries's await continuation inside cancelKeysSequentially
+      const cancelPromise = cancelSpy.mock.results[0]?.value as Promise<void>;
+      void cancelPromise.then(() => {
+        bumpScope();
+        clearScopedWriteState();
+      });
+      holdCancel.resolve();
+
+      const res = await pWrite;
+      expect(res).toEqual({ status: 'stale' });
+      expect(invalidateSpy).not.toHaveBeenCalled();
+      expect(stateHook.result.current.phase).toBe('idle');
+      stateHook.unmount();
+    }
+
+    // 2. refreshSession: 'always' — scope changes after cancelKeysSequentially's last check, before runSessionRefreshTail resumes
+    {
+      clearScopedWriteState();
+      const { deps, queryClient, bumpScope } = createDirectDeps();
+      const holdCancel = createDeferred<void>();
+      const cancelEntered = createDeferred<void>();
+      const realCancel = queryClient.cancelQueries.bind(queryClient);
+      const cancelSpy = vi
+        .spyOn(queryClient, 'cancelQueries')
+        .mockImplementation(async (filters) => {
+          cancelEntered.resolve();
+          await holdCancel.promise;
+          await realCancel(filters);
+        });
+      const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+      const stateHook = renderHook(() => useScopedWriteState(1, 0, 'f1-always'));
+
+      const pWrite = runScopedWrite(deps, {
+        ready: true,
+        userId: 1,
+        expectedScope: 0,
+        lockId: 'f1-always',
+        request: () => Promise.resolve('ok'),
+        refreshSession: 'always',
+        cancelKeys: [['teams']],
+        invalidateKeys: [['teams'], ['audit']],
+      });
+
+      await cancelEntered.promise;
+      const cancelPromise = cancelSpy.mock.results[0]?.value as Promise<void>;
+      void cancelPromise.then(() => {
+        bumpScope();
+        clearScopedWriteState();
+      });
+      holdCancel.resolve();
+
+      const res = await pWrite;
+      expect(res).toEqual({ status: 'stale' });
+      expect(invalidateSpy).not.toHaveBeenCalled();
+      expect(stateHook.result.current.phase).toBe('idle');
+      stateHook.unmount();
+    }
+
+    // 3. retryScopedSessionRefresh — scope changes after cancelKeysSequentially's last check, before runSessionRefreshTail resumes
+    {
+      clearScopedWriteState();
+      let meCalls = 0;
+      const { deps, queryClient, bumpScope } = createDirectDeps({
+        refreshSession: () => {
+          meCalls += 1;
+          if (meCalls === 1) {
+            return Promise.reject(new Error('initial-me-fail'));
+          }
+          return Promise.resolve(makeMe());
+        },
+      });
+      const stateHook = renderHook(() => useScopedWriteState(1, 0, 'f1-retry'));
+
+      const initialRes = await runScopedWrite(deps, {
+        ready: true,
+        userId: 1,
+        expectedScope: 0,
+        lockId: 'f1-retry',
+        request: () => Promise.resolve('ok'),
+        refreshSession: 'always',
+        cancelKeys: [['teams']],
+        invalidateKeys: [['teams'], ['audit']],
+      });
+      expect(initialRes.status).toBe('session_refresh_failed');
+
+      const holdCancel = createDeferred<void>();
+      const cancelEntered = createDeferred<void>();
+      const realCancel = queryClient.cancelQueries.bind(queryClient);
+      const cancelSpy = vi
+        .spyOn(queryClient, 'cancelQueries')
+        .mockImplementation(async (filters) => {
+          cancelEntered.resolve();
+          await holdCancel.promise;
+          await realCancel(filters);
+        });
+      const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+      const pRetry = retryScopedSessionRefresh(deps, {
+        ready: true,
+        userId: 1,
+        expectedScope: 0,
+        lockId: 'f1-retry',
+        cancelKeys: [['teams']],
+        invalidateKeys: [['teams'], ['audit']],
+      });
+
+      await cancelEntered.promise;
+      const cancelPromise = cancelSpy.mock.results[0]?.value as Promise<void>;
+      void cancelPromise.then(() => {
+        bumpScope();
+        clearScopedWriteState();
+      });
+      holdCancel.resolve();
+
+      const retryRes = await pRetry;
+      expect(retryRes).toEqual({ status: 'stale' });
+      expect(invalidateSpy).not.toHaveBeenCalled();
+      expect(stateHook.result.current.phase).toBe('idle');
+      stateHook.unmount();
+    }
+
+    // 4. cancelKeys: [] + scope mismatch right after /me (between helper return and caller continuation)
+    {
+      clearScopedWriteState();
+      const meDeferred = createDeferred<MeDto | null>();
+      const { deps, queryClient, bumpScope } = createDirectDeps({
+        refreshSession: () => meDeferred.promise,
+      });
+      const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+      const stateHook = renderHook(() => useScopedWriteState(1, 0, 'f1-empty-cancel'));
+
+      const pWrite = runScopedWrite(deps, {
+        ready: true,
+        userId: 1,
+        expectedScope: 0,
+        lockId: 'f1-empty-cancel',
+        request: () => Promise.resolve('ok'),
+        refreshSession: 'always',
+        cancelKeys: [],
+        invalidateKeys: [['teams'], ['audit']],
+      });
+
+      await waitFor(() => {
+        expect(stateHook.result.current.phase).toBe('refreshing_session');
+      });
+
+      void meDeferred.promise.then(() => {
+        bumpScope();
+        clearScopedWriteState();
+      });
+      meDeferred.resolve(makeMe());
+
+      const res = await pWrite;
+      expect(res).toEqual({ status: 'stale' });
+      expect(invalidateSpy).not.toHaveBeenCalled();
+      expect(stateHook.result.current.phase).toBe('idle');
+      stateHook.unmount();
+    }
+  });
 });

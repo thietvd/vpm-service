@@ -162,6 +162,9 @@ async function cancelKeysSequentially(
   expectedStoreEpoch: number,
   cancelKeys: readonly (readonly unknown[])[],
 ): Promise<boolean> {
+  if (deps.getScopeGeneration() !== expectedScope || expectedStoreEpoch !== storeEpoch) {
+    return false;
+  }
   for (const queryKey of cancelKeys) {
     await deps.queryClient.cancelQueries({ queryKey });
     if (deps.getScopeGeneration() !== expectedScope || expectedStoreEpoch !== storeEpoch) {
@@ -218,7 +221,7 @@ async function runSessionRefreshTail(
     expectedStoreEpoch,
     cancelKeys,
   );
-  if (!cancelledOk) {
+  if (!cancelledOk || !isScopeCurrent()) {
     onPhase('idle');
     return { status: 'stale' };
   }
@@ -331,7 +334,7 @@ export async function runScopedWrite<T>(
         },
       });
 
-      if (tail.status === 'stale') {
+      if (tail.status === 'stale' || !isScopeCurrent()) {
         return { status: 'stale' };
       }
       if (tail.status === 'session_refresh_failed') {
@@ -346,7 +349,7 @@ export async function runScopedWrite<T>(
       capturedStoreEpoch,
       cancelKeys,
     );
-    if (!cancelledOk) {
+    if (!cancelledOk || !isScopeCurrent()) {
       setStateIfOwned(IDLE_SYNC_STATE);
       return { status: 'stale' };
     }
@@ -418,7 +421,7 @@ export async function retryScopedSessionRefresh(
     },
   });
 
-  if (tail.status === 'stale') {
+  if (tail.status === 'stale' || !isScopeCurrent()) {
     return { status: 'stale' };
   }
   if (tail.status === 'session_refresh_failed') {
