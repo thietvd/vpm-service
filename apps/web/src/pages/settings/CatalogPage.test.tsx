@@ -1,7 +1,13 @@
 import { MantineProvider } from '@mantine/core';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
-import type { CatalogGroup, CatalogItemDto, MeDto, UserPreferenceDto } from '@vpm/shared';
+import type {
+  CatalogGroup,
+  CatalogItemDto,
+  MeDto,
+  UpsertCatalogInput,
+  UserPreferenceDto,
+} from '@vpm/shared';
 import { http as mswHttp, HttpResponse } from 'msw';
 import type { ReactNode } from 'react';
 import { createMemoryRouter, MemoryRouter, RouterProvider } from 'react-router';
@@ -266,6 +272,15 @@ async function selectCatalogGroup(groupLabel: string): Promise<void> {
   fireEvent.click(groupInput);
   const option = await findComboboxOption(groupInput, groupLabel);
   fireEvent.click(option);
+}
+
+function expectCatalogLoading(): void {
+  expectSafe(
+    document.querySelector('[data-testid="loading-skeleton-row"]') !== null &&
+      document.querySelector('[data-catalog-row]') === null &&
+      screen.getByTestId<HTMLButtonElement>('catalog-save-button').disabled,
+    'catalog must show loading with no draft and save disabled',
+  );
 }
 
 function getRowElement(rowKey: string): HTMLElement {
@@ -785,12 +800,16 @@ describe('CatalogPage (AD-03)', () => {
       await i18n.changeLanguage('en');
     });
     expectSafe(
-      getLinkedErrorText(activeParentInput) === i18n.t('errors:CATALOG_PARENT_INVALID'),
+      getLinkedErrorText(getRowFieldInput('id:40', 'parent_code')) ===
+        i18n.t('errors:CATALOG_PARENT_INVALID'),
       '422 CATALOG_PARENT_INVALID field error must re-translate to english on language change',
     );
     expectSafe(
-      getRowFieldInput('id:40', 'label_vi').value === 'Model 100 sửa',
-      'draft must remain intact when re-translating 422 error',
+      getRowFieldInput('id:40', 'label_vi').value === 'Model 100 sửa' &&
+        getRowFieldInput('id:41', 'label_vi').value === 'Model cũ sửa' &&
+        getRowFieldInput('id:41', 'parent_code').value === '' &&
+        document.querySelector('[data-catalog-clear-parent="id:41"]') === null,
+      'both labels and the cleared parent must survive re-translating the 422 error',
     );
   });
 
@@ -822,7 +841,9 @@ describe('CatalogPage (AD-03)', () => {
     fireEvent.click(screen.getByTestId('catalog-add-row'));
     const codeInput = getRowFieldInput('new:1', 'code');
     fireEvent.change(codeInput, { target: { value: 'WIN11' } });
-    fireEvent.change(getRowFieldInput('new:1', 'label_vi'), { target: { value: 'Windows 11' } });
+    fireEvent.change(getRowFieldInput('new:1', 'label_vi'), {
+      target: { value: 'Windows 11 Việt' },
+    });
     fireEvent.change(getRowFieldInput('new:1', 'label_en'), { target: { value: 'Windows 11' } });
 
     const saveBtn = screen.getByTestId<HTMLButtonElement>('catalog-save-button');
@@ -839,10 +860,15 @@ describe('CatalogPage (AD-03)', () => {
       await i18n.changeLanguage('en');
     });
     expectSafe(
-      getLinkedErrorText(codeInput) === i18n.t('errors:CONFLICT'),
+      getLinkedErrorText(getRowFieldInput('new:1', 'code')) === i18n.t('errors:CONFLICT'),
       '409 CONFLICT code field error must re-translate to english on language change',
     );
-    expectSafe(codeInput.value === 'WIN11', 'draft code must remain intact after 409');
+    expectSafe(
+      getRowFieldInput('new:1', 'code').value === 'WIN11' &&
+        getRowFieldInput('new:1', 'label_vi').value === 'Windows 11 Việt' &&
+        getRowFieldInput('new:1', 'label_en').value === 'Windows 11',
+      'draft code and both labels must remain intact after translating 409',
+    );
     expectSafe(!saveBtn.disabled, 'save button must re-enable after 409');
     expectSafe(putCount === 1, '409 CONFLICT must not auto-retry');
   });
@@ -981,27 +1007,27 @@ describe('CatalogPage (AD-03)', () => {
     );
   });
 
-  it('09-9 [Sol 5]: required columns stay visible and hidden optional columns auto-reveal for new rows or field errors on both desktop and mobile', async () => {
-    for (const desktop of [true, false]) {
-      server.resetHandlers();
-      queryClient.clear();
-      mockDesktop(desktop);
+  for (const layout of ['desktop', 'mobile']) {
+    it(`09-9 [Sol 5] ${layout}: required columns stay visible and hidden columns appear for new rows and server 422`, async () => {
+      mockDesktop(layout === 'desktop');
+      let putCount = 0;
 
       // Preference saves ONLY ['active'] -> parent_code and sort are hidden!
       server.use(
         ...defaultHandlers({
           pref: { screen_code: 'AD-03', columns_json: ['active'], filters_json: {} },
         }),
-        mswHttp.put('*/api/v1/catalog/EQUIPMENT_TYPE', () =>
-          HttpResponse.json(
+        mswHttp.put('*/api/v1/catalog/EQUIPMENT_TYPE', () => {
+          putCount += 1;
+          return HttpResponse.json(
             {
               code: 'CATALOG_PARENT_INVALID',
               message: 'parent invalid',
               details: { field: 'parent_code' },
             },
             { status: 422 },
-          ),
-        ),
+          );
+        }),
       );
 
       const view = renderCatalogApp('/danh-muc');
@@ -1015,8 +1041,9 @@ describe('CatalogPage (AD-03)', () => {
         expectSafe(document.querySelector('[data-catalog-row="id:10"]') !== null, 'GENDER loaded');
       });
       expectSafe(
-        document.querySelector('[data-catalog-row="id:10"] [data-catalog-field="label_vi"]') !==
-          null &&
+        getRowElement('id:10').querySelector('[data-catalog-field="code"]') !== null &&
+          document.querySelector('[data-catalog-row="id:10"] [data-catalog-field="label_vi"]') !==
+            null &&
           document.querySelector('[data-catalog-row="id:10"] [data-catalog-field="label_en"]') !==
             null &&
           document.querySelector('[data-catalog-row="id:10"] [data-catalog-field="sort"]') === null,
@@ -1049,34 +1076,40 @@ describe('CatalogPage (AD-03)', () => {
         );
       });
 
-      // Remove the new row -> parent_code hides again; editing id:41 (inactive parent) and submitting auto-reveals parent_code with error!
+      // Use a valid active parent so only the server can reject this edit.
+      await waitFor(() => {
+        expectSafe(
+          getRowFieldInput('id:40', 'parent_code').value === 'Máy ATM (ATM)',
+          'active parent must finish loading before the server validation case',
+        );
+      });
       fireEvent.click(document.querySelector('[data-catalog-remove-row="new:1"]') as HTMLElement);
       expectSafe(
-        document.querySelector('[data-catalog-row="id:41"] [data-catalog-field="parent_code"]') ===
+        document.querySelector('[data-catalog-row="id:40"] [data-catalog-field="parent_code"]') ===
           null,
         'removing new row restores hidden parent_code column',
       );
 
-      fireEvent.change(getRowFieldInput('id:41', 'label_vi'), {
-        target: { value: 'Model cũ cần sửa cha' },
+      fireEvent.change(getRowFieldInput('id:40', 'label_vi'), {
+        target: { value: 'Model 100 sửa' },
       });
       fireEvent.click(screen.getByTestId('catalog-save-button'));
       await waitFor(() => {
         const revealedParent = document.querySelector(
-          '[data-catalog-row="id:41"] [data-catalog-field="parent_code"] input',
+          '[data-catalog-row="id:40"] [data-catalog-field="parent_code"] input',
         );
         expectSafe(
-          revealedParent instanceof HTMLInputElement &&
-            getLinkedErrorText(revealedParent) ===
-              i18n.t('settings:catalog.errors.parent_invalid') &&
-            document.querySelector('[data-catalog-clear-parent="id:41"]') !== null,
-          'parent_code error must auto-reveal hidden parent_code column and clear button',
+          putCount === 1 &&
+            revealedParent instanceof HTMLInputElement &&
+            getLinkedErrorText(revealedParent) === i18n.t('errors:CATALOG_PARENT_INVALID') &&
+            document.querySelector('[data-catalog-clear-parent="id:40"]') !== null,
+          'one server 422 must auto-reveal hidden parent_code column and clear button',
         );
       });
 
       view.unmount();
-    }
-  });
+    });
+  }
 
   it('D1, 09-S1 & Sol 3: ignores stale cache on remount, ignores late GET from previous group, ignores stale EQUIPMENT_LINE cache on error, and checks live queryClient state before PUT', async () => {
     mockDesktop(true);
@@ -1119,17 +1152,14 @@ describe('CatalogPage (AD-03)', () => {
 
     renderCatalogApp('/danh-muc');
 
-    // D1: must show LoadingState instead of stale cached row id:99
     await waitFor(() => {
       expectSafe(
-        document.querySelector('[data-testid="loading-skeleton-row"]') !== null,
-        'remount with stale cache must show LoadingState',
+        queryClient.getQueryState(staleKey)?.fetchStatus === 'fetching',
+        'the initial catalog GET must be pending',
       );
+      expectCatalogLoading();
     });
-    expectSafe(
-      document.querySelector('[data-catalog-row="id:99"]') === null,
-      'stale cached catalog row must not render before post-mount GET',
-    );
+    expectSafe(putCount === 0, 'pending initial catalog GET must send zero PUTs');
 
     // 09-S1: switch from EQUIPMENT_STATUS to OS while EQUIPMENT_STATUS is still pending
     await selectCatalogGroup(i18n.t('settings:catalog.groups.OS'));
@@ -1212,7 +1242,43 @@ describe('CatalogPage (AD-03)', () => {
     expectSafe(putCount === 0, 'live queryClient parent check must send 0 PUT');
   });
 
-  it('09-14 [09-S2 & 09-S3 Sol 4]: allows switching groups A -> B (and A -> B -> A) while PUT(A) is pending, preserves B and seq-3 draft, and invalidates K7', async () => {
+  it('09-S2: missing K7 data for the selected group blocks save and keeps the edit', async () => {
+    mockDesktop();
+    let putCount = 0;
+    server.use(
+      ...defaultHandlers(),
+      mswHttp.put('*/api/v1/catalog/:group', () => {
+        putCount += 1;
+        return HttpResponse.json(SAMPLE_OS_ITEMS);
+      }),
+    );
+    renderCatalogApp();
+    await waitFor(() => getRowElement('id:1'));
+    await selectCatalogGroup(i18n.t('settings:catalog.groups.OS'));
+    await waitFor(() => getRowElement('id:20'));
+    fireEvent.change(getRowFieldInput('id:20', 'label_vi'), { target: { value: 'Nháp OS' } });
+    const save = screen.getByTestId<HTMLButtonElement>('catalog-save-button');
+    expectSafe(!save.disabled, 'valid OS draft must be savable before cache removal');
+    const requestSpy = vi.spyOn(http, 'request');
+    queryClient.removeQueries({
+      queryKey: ['org', 'listCatalog', 71, 'OS', { include_inactive: true }],
+      exact: true,
+    });
+    await act(async () => {
+      fireEvent.click(save);
+      await Promise.resolve();
+    });
+    expectSafe(
+      putCount === 0 && !requestSpy.mock.calls.some(([method]) => method === 'PUT'),
+      'missing current group source must prevent every PUT',
+    );
+    expectSafe(
+      getRowFieldInput('id:20', 'label_vi').value === 'Nháp OS',
+      'blocked save must keep the edited OS draft',
+    );
+  });
+
+  it('09-14 [09-S2 & 09-S3 Sol 4]: switching A -> B and A -> B -> A ignores old PUT callbacks and invalidates K7', async () => {
     mockDesktop(true);
     let osGetCount = 0;
     let putCount = 0;
@@ -1378,12 +1444,9 @@ describe('CatalogPage (AD-03)', () => {
       expectSafe(document.querySelector('[data-catalog-row="id:10"]') !== null, 'switched to B');
     });
     await selectCatalogGroup(i18n.t('settings:catalog.groups.OS'));
-    await waitFor(() => {
-      expectSafe(document.querySelector('[data-catalog-row="id:20"]') !== null, 'returned to A');
-    });
-    fireEvent.change(getRowFieldInput('id:20', 'label_vi'), { target: { value: 'Fresh Seq 3' } });
+    expectCatalogLoading();
 
-    await act(async () => {
+    act(() => {
       put2Deferred.resolve(
         HttpResponse.json([
           makeItem({
@@ -1396,14 +1459,148 @@ describe('CatalogPage (AD-03)', () => {
           }),
         ]),
       );
-      await Promise.resolve();
     });
-
+    await waitFor(() => {
+      expectSafe(
+        putCount === 2 &&
+          queryClient.isMutating() === 0 &&
+          queryClient.getQueryState(osKey)?.fetchStatus === 'idle' &&
+          document.querySelector('[data-catalog-row="id:20"]') !== null,
+        'second PUT and the new selection GET must finish before inspecting the draft',
+      );
+    });
+    expectSafe(
+      getRowFieldInput('id:20', 'label_vi').value === 'Windows 10' &&
+        screen.queryByText(i18n.t('settings:catalog.saved')) === null,
+      'old selection success must not populate the new OS draft or show a saved banner',
+    );
+    fireEvent.change(getRowFieldInput('id:20', 'label_vi'), { target: { value: 'Fresh Seq 3' } });
     expectSafe(
       getRowFieldInput('id:20', 'label_vi').value === 'Fresh Seq 3',
-      'PUT from older selection generation (A -> B -> A) must not overwrite newer draft on A',
+      'new selection must allow a fresh edit',
     );
   });
+
+  for (const firstStatus of [200, 500]) {
+    it(`09-S3: returning to OS waits for PUT ${firstStatus} and a fresh GET before editing again`, async () => {
+      mockDesktop();
+      const firstPut = createDeferred<void>();
+      const refresh = createDeferred<void>();
+      const backgroundStarted = createDeferred<void>();
+      const background = createDeferred<void>();
+      const bodies: UpsertCatalogInput[] = [];
+      let stored = SAMPLE_OS_ITEMS[0]!;
+      let settled = false;
+      let refreshStarted = false;
+      let lastRead: CatalogItemDto | undefined;
+      const osKey = ['org', 'listCatalog', 71, 'OS', { include_inactive: true }] as const;
+      const expectedVi = firstStatus === 200 ? 'Nhãn mới' : 'Nhãn từ máy chủ';
+
+      server.use(
+        mswHttp.get('*/api/v1/catalog/OS', async () => {
+          const snapshot = stored;
+          if (!settled && bodies.length === 1 && firstStatus === 500) {
+            backgroundStarted.resolve();
+            await background.promise;
+            return HttpResponse.json([snapshot]);
+          }
+          if (settled && bodies.length === 1) {
+            refreshStarted = true;
+            await refresh.promise;
+          }
+          lastRead = snapshot;
+          return HttpResponse.json([snapshot]);
+        }),
+        ...defaultHandlers(),
+        mswHttp.put('*/api/v1/catalog/OS', async ({ request }) => {
+          const body = (await request.json()) as UpsertCatalogInput;
+          bodies.push(body);
+          if (bodies.length === 1) {
+            await firstPut.promise;
+            settled = true;
+            if (firstStatus === 500) {
+              stored = { ...stored, label_vi: 'Nhãn từ máy chủ' };
+              return HttpResponse.json(
+                { code: 'INTERNAL_ERROR', message: 'fail' },
+                { status: 500 },
+              );
+            }
+          }
+          stored = { ...stored, ...body.items[0] };
+          return HttpResponse.json([stored]);
+        }),
+      );
+
+      renderCatalogApp();
+      await waitFor(() => getRowElement('id:1'));
+      await selectCatalogGroup(i18n.t('settings:catalog.groups.OS'));
+      await waitFor(() => getRowElement('id:20'));
+      fireEvent.change(getRowFieldInput('id:20', 'label_vi'), { target: { value: 'Nhãn mới' } });
+      fireEvent.click(screen.getByTestId('catalog-save-button'));
+      await waitFor(() => {
+        expectSafe(
+          bodies.length === 1 && bodies[0]?.items[0]?.label_vi === 'Nhãn mới',
+          'first OS PUT must submit the Vietnamese edit',
+        );
+      });
+      await selectCatalogGroup(i18n.t('settings:catalog.groups.GENDER'));
+      await waitFor(() => getRowElement('id:10'));
+      if (firstStatus === 500) {
+        // Another reader can still have the same K7 key in flight while OS is off screen.
+        void queryClient.refetchQueries({ queryKey: osKey, exact: true, type: 'all' });
+        await backgroundStarted.promise;
+      }
+      await selectCatalogGroup(i18n.t('settings:catalog.groups.OS'));
+      expectCatalogLoading();
+      expectSafe(
+        queryClient.getQueryState(osKey)?.fetchStatus === 'idle',
+        'OS must defer its GET while the previous PUT is pending',
+      );
+
+      background.resolve();
+      firstPut.resolve();
+      await waitFor(() => {
+        expectSafe(
+          refreshStarted && queryClient.isMutating() === 0,
+          'OS must start a fresh GET once its previous mutation settles',
+        );
+      });
+      expectCatalogLoading();
+      expectSafe(
+        document.querySelector('[data-testid="catalog-save-error"]') === null,
+        'the previous selection must not publish its error',
+      );
+      refresh.resolve();
+      await waitFor(() => {
+        expectSafe(
+          getRowFieldInput('id:20', 'label_vi').value === expectedVi,
+          'new OS draft must come from the post-mutation GET',
+        );
+      });
+      fireEvent.change(getRowFieldInput('id:20', 'label_en'), { target: { value: 'New English' } });
+      fireEvent.click(screen.getByTestId('catalog-save-button'));
+      await waitFor(() => {
+        const second = bodies[1]?.items;
+        expectSafe(
+          bodies.length === 2 &&
+            second?.length === 1 &&
+            second[0]?.code === 'WIN10' &&
+            second[0].label_vi === expectedVi &&
+            second[0].label_en === 'New English',
+          'second OS PUT must retain the refreshed Vietnamese label and the English edit',
+        );
+        const cached = queryClient.getQueryData<CatalogItemDto[]>(osKey)?.[0];
+        expectSafe(
+          queryClient.isMutating() === 0 &&
+            lastRead?.label_vi === expectedVi &&
+            lastRead.label_en === 'New English' &&
+            cached?.label_vi === expectedVi &&
+            cached.label_en === 'New English',
+          'final OS GET must persist both labels in the cache',
+        );
+      });
+    });
+  }
 
   it('09-14 [09-S3 Sol 4]: PUT completing after leaving screen in same scope invalidates K7 caches and re-entry triggers fresh GET', async () => {
     mockDesktop(true);
@@ -1585,7 +1782,7 @@ describe('CatalogPage (AD-03)', () => {
   });
 
   it('09-14 [Sol 2 pre-HTTP]: queued upsertCatalog with old expectedScope sends 0 PUT after scope change for same userId', async () => {
-    let allowCatalog = true;
+    let allowAudit = true;
     let putCount = 0;
 
     server.use(
@@ -1593,7 +1790,7 @@ describe('CatalogPage (AD-03)', () => {
         HttpResponse.json(
           makeMe({
             id: 71,
-            permissions: allowCatalog ? ['catalog.manage', 'audit.view'] : ['audit.view'],
+            permissions: allowAudit ? ['catalog.manage', 'audit.view'] : ['catalog.manage'],
           }),
         ),
       ),
@@ -1625,11 +1822,20 @@ describe('CatalogPage (AD-03)', () => {
     const staleExpectedScope = result.current.session.getScopeGeneration();
     const staleMutateAsync = result.current.mutation.mutateAsync;
 
-    allowCatalog = false;
+    allowAudit = false;
     await act(async () => {
       await capturedSession!.refreshSession();
     });
 
+    const { session } = result.current;
+    expectSafe(
+      session.me?.id === 71 &&
+        session.getScopeGeneration() > staleExpectedScope &&
+        session.can('catalog.manage') &&
+        !session.isRevalidating &&
+        !session.isLoggingOut,
+      'scope must advance while the same user remains authorized to write',
+    );
     const outcome = await staleMutateAsync({
       group: 'OS',
       input: {
@@ -1647,11 +1853,11 @@ describe('CatalogPage (AD-03)', () => {
       expectedScope: staleExpectedScope,
     });
 
+    expectSafe(putCount === 0, 'stale scope guard must block catalog PUT before HTTP is sent');
     expectSafe(
       outcome.status === 'stale',
       'queued catalog mutation released after scope change must return stale',
     );
-    expectSafe(putCount === 0, 'stale scope guard must block catalog PUT before HTTP is sent');
   });
 
   it('09-14 [Sol 2 late success]: revoking catalog.manage for same userId after PUT arrives discards 200 without touching new scope cache', async () => {
@@ -1733,11 +1939,17 @@ describe('CatalogPage (AD-03)', () => {
     });
 
     const newCatalogKey = ['org', 'listCatalog', 71, 'OS', null] as const;
+    const adminKey = ['org', 'listCatalog', 71, 'OS', { include_inactive: true }] as const;
     const newEquipmentKey = equipmentKeys.listEquipment(71, { page: 1, page_size: 50 });
     const newAuditKey = auditKeys.listAudit(71, { page: 1, page_size: 50 });
-    queryClient.setQueryData(newCatalogKey, SAMPLE_OS_ITEMS);
+    const freshItems = SAMPLE_OS_ITEMS.map((item) => ({ ...item, label_vi: 'Phiên mới' }));
+    queryClient.setQueryData(newCatalogKey, freshItems);
+    queryClient.setQueryData(adminKey, freshItems);
     queryClient.setQueryData(newEquipmentKey, { seeded: true });
     queryClient.setQueryData(newAuditKey, { seeded: true });
+    const freshEquipment = queryClient.getQueryData(newEquipmentKey);
+    const freshAudit = queryClient.getQueryData(newAuditKey);
+    const cancel = vi.spyOn(queryClient, 'cancelQueries');
 
     await act(async () => {
       putDeferred.resolve(HttpResponse.json(SAMPLE_OS_ITEMS));
@@ -1751,9 +1963,17 @@ describe('CatalogPage (AD-03)', () => {
         (outcome as { status: string }).status === 'stale',
       'stale catalog PUT resolving 200 after scope change must return stale',
     );
+    expectSafe(cancel.mock.calls.length === 0, 'late PUT must not cancel new scope reads');
+    expectSafe(
+      queryClient.getQueryData(adminKey) === freshItems &&
+        queryClient.getQueryData(newCatalogKey) === freshItems &&
+        queryClient.getQueryData(newEquipmentKey) === freshEquipment &&
+        queryClient.getQueryData(newAuditKey) === freshAudit,
+      'late catalog response must preserve new catalog, equipment and audit data',
+    );
     expectK7Untouched(
       queryClient,
-      [newCatalogKey, newEquipmentKey, newAuditKey],
+      [adminKey, newCatalogKey, newEquipmentKey, newAuditKey],
       'stale catalog PUT 200 from revoked scope must not touch new scope cache',
     );
   });
@@ -1837,11 +2057,16 @@ describe('CatalogPage (AD-03)', () => {
     });
 
     const newCatalogKey = ['org', 'listCatalog', 71, 'OS', null] as const;
+    const adminKey = ['org', 'listCatalog', 71, 'OS', { include_inactive: true }] as const;
     const newEquipmentKey = equipmentKeys.listEquipment(71, { page: 1, page_size: 50 });
     const newAuditKey = auditKeys.listAudit(71, { page: 1, page_size: 50 });
-    queryClient.setQueryData(newCatalogKey, SAMPLE_OS_ITEMS);
+    const freshItems = SAMPLE_OS_ITEMS.map((item) => ({ ...item, label_vi: 'Phiên mới' }));
+    queryClient.setQueryData(newCatalogKey, freshItems);
+    queryClient.setQueryData(adminKey, freshItems);
     queryClient.setQueryData(newEquipmentKey, { seeded: true });
     queryClient.setQueryData(newAuditKey, { seeded: true });
+    const freshEquipment = queryClient.getQueryData(newEquipmentKey);
+    const freshAudit = queryClient.getQueryData(newAuditKey);
 
     await act(async () => {
       putDeferred.resolve(
@@ -1857,9 +2082,16 @@ describe('CatalogPage (AD-03)', () => {
         (outcome as { status: string }).status === 'stale',
       'stale catalog PUT error after scope change must return stale without throwing',
     );
+    expectSafe(
+      queryClient.getQueryData(adminKey) === freshItems &&
+        queryClient.getQueryData(newCatalogKey) === freshItems &&
+        queryClient.getQueryData(newEquipmentKey) === freshEquipment &&
+        queryClient.getQueryData(newAuditKey) === freshAudit,
+      'late catalog response must preserve new catalog, equipment and audit data',
+    );
     expectK7Untouched(
       queryClient,
-      [newCatalogKey, newEquipmentKey, newAuditKey],
+      [adminKey, newCatalogKey, newEquipmentKey, newAuditKey],
       'stale catalog PUT 500 from revoked scope must not touch new scope cache',
     );
   });

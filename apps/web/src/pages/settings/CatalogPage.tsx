@@ -27,7 +27,7 @@ import { LoadingState } from '../../components/LoadingState';
 import { translateApiError } from '../../i18n/api-error';
 import { useListCatalog } from '../../queries/org';
 import { useListPreferences } from '../../queries/preferences';
-import { useUpsertCatalog } from '../../queries/settings';
+import { usePendingCatalogGroups, useUpsertCatalog } from '../../queries/settings';
 import { useSession } from '../../session/useSession';
 import { tokens } from '../../theme/tokens.gen';
 import {
@@ -148,9 +148,22 @@ export function CatalogPage() {
   const needsParents = hasParentGroup(activeGroup);
   const extensible = canAddCatalogCode(activeGroup);
 
-  const catalogQuery = useListCatalog(activeGroup, ADMIN_CATALOG_QUERY, true);
+  // A new selection must read after its previous PUT, including a failed PUT.
+  // Keep the original selection subscribed for the normal post-save refresh.
+  const pendingGroups = usePendingCatalogGroups();
+  const waitingForWrite = loaded === null && pendingGroups.includes(activeGroup);
+  const catalogQuery = useListCatalog(activeGroup, ADMIN_CATALOG_QUERY, !waitingForWrite);
   const parentQuery = useListCatalog('EQUIPMENT_LINE', ADMIN_CATALOG_QUERY, needsParents);
   const upsertMutation = useUpsertCatalog();
+
+  useEffect(() => {
+    if (!waitingForWrite) return;
+    // A shared read started before the PUT settled must not become the next draft.
+    void queryClient.cancelQueries({
+      queryKey: ['org', 'listCatalog', userId, activeGroup, ADMIN_CATALOG_QUERY],
+      exact: true,
+    });
+  }, [waitingForWrite, queryClient, userId, activeGroup]);
 
   const prefs = useListPreferences({
     screenCode: SCREEN_CODE,
@@ -235,12 +248,16 @@ export function CatalogPage() {
     : { dataCount: 0, errorCount: 0 };
 
   const groupFreshSuccess =
+    !waitingForWrite &&
+    !catalogQuery.isFetching &&
     catalogQuery.data !== undefined &&
     !catalogQuery.isError &&
     currentGroupCounts.dataCount > groupBaseline.dataCount;
 
   const groupFreshError =
-    catalogQuery.isError && currentGroupCounts.errorCount > groupBaseline.errorCount;
+    !waitingForWrite &&
+    catalogQuery.isError &&
+    currentGroupCounts.errorCount > groupBaseline.errorCount;
 
   useEffect(() => {
     if (initializedSeqRef.current !== selectionSeq && groupFreshSuccess && catalogQuery.data) {

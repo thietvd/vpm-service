@@ -714,7 +714,9 @@ test.describe('Real API E2E — AD-03 Catalogs & Shared Criteria (09-1..09-9, 09
     const beforeTypes = (await (
       await apiCall(adminSession, 'GET', '/catalog/EQUIPMENT_TYPE?include_inactive=true')
     ).json()) as CatalogItemDto[];
-    const keepBefore = beforeTypes.find((row) => row.code === 'E2E_KEEP_MODEL')!;
+    const lines = (await (
+      await apiCall(adminSession, 'GET', '/catalog/EQUIPMENT_LINE?include_inactive=true')
+    ).json()) as CatalogItemDto[];
 
     const page = await adminSession.context.newPage();
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -807,7 +809,78 @@ test.describe('Real API E2E — AD-03 Catalogs & Shared Criteria (09-1..09-9, 09
       'Reloaded UI must display updated parent, vi/en labels, and sort 0',
     );
 
-    // 09-4: Clear parent to null and deactivate E2E_NEW_M0 while E2E_KEEP_MODEL stays active
+    // 09-4: use the full admin GET immediately before deactivation as the baseline.
+    const siblings = afterAddTypes.filter((row) => row.id !== addedItem!.id);
+    const assertUnchangedModels = async () => {
+      const response = await apiCall(
+        adminSession,
+        'GET',
+        '/catalog/EQUIPMENT_TYPE?include_inactive=true',
+      );
+      expectSafe(response.status() === 200, 'admin catalog GET must succeed');
+      const actual = (await response.json()) as CatalogItemDto[];
+      assertCatalogItemsEqual(
+        actual,
+        afterAddTypes.map((row) =>
+          row.id === addedItem!.id ? { ...row, parent_code: null, active: false } : row,
+        ),
+        'admin GET must only clear the target parent and deactivate the target',
+      );
+      const others = actual.filter((row) => row.id !== addedItem!.id);
+      expectSafe(
+        others.every(
+          (row, index) =>
+            row.created_at === siblings[index]?.created_at &&
+            row.updated_at === siblings[index]?.updated_at,
+        ),
+        'saving one model must preserve sibling timestamps',
+      );
+
+      // The line options load independently from the models.
+      await expect
+        .poll(
+          async () => {
+            const fields = await page.locator('[data-catalog-row]').evaluateAll((nodes) =>
+              nodes.map((node) => {
+                const input = (name: string) =>
+                  node.querySelector<HTMLInputElement>(`[data-catalog-field="${name}"] input`);
+                return {
+                  id: Number(node.getAttribute('data-catalog-id')),
+                  code: node.querySelector('[data-catalog-field="code"]')?.textContent,
+                  parent: input('parent_code')?.value,
+                  vi: input('label_vi')?.value,
+                  en: input('label_en')?.value,
+                  sort: input('sort')?.value,
+                  active: input('active')?.checked,
+                };
+              }),
+            );
+            const otherFields = fields.filter((field) => field.id !== addedItem!.id);
+            return (
+              otherFields.length === siblings.length &&
+              siblings.every((row, index) => {
+                const field = otherFields[index];
+                const line = lines.find((item) => item.code === row.parent_code);
+                const parent =
+                  row.parent_code === null
+                    ? ''
+                    : `${line?.label_vi ?? row.parent_code} (${row.parent_code})${line?.active ? '' : ' — đã ngừng dùng'}`;
+                return (
+                  field?.id === row.id &&
+                  field.code === row.code &&
+                  field.parent === parent &&
+                  field.vi === row.label_vi &&
+                  field.en === row.label_en &&
+                  field.sort === String(row.sort) &&
+                  field.active === row.active
+                );
+              })
+            );
+          },
+          { message: 'all sibling model fields must match the pre-save GET on screen' },
+        )
+        .toBe(true);
+    };
     const targetRow = page.locator(`[data-catalog-row="id:${addedItem!.id}"]`);
     await targetRow.locator(`[data-catalog-clear-parent="id:${addedItem!.id}"]`).click();
     await targetRow.locator('[data-catalog-field="active"] input[type="checkbox"]').uncheck();
@@ -827,30 +900,7 @@ test.describe('Real API E2E — AD-03 Catalogs & Shared Criteria (09-1..09-9, 09
       'Default GET /catalog/EQUIPMENT_TYPE must omit deactivated model ID',
     );
 
-    // Admin GET (include_inactive=true) and reloaded UI include all IDs with updated target and untouched siblings
-    const adminTypesAfterDeactivate = (await (
-      await apiCall(adminSession, 'GET', '/catalog/EQUIPMENT_TYPE?include_inactive=true')
-    ).json()) as CatalogItemDto[];
-    expectExactIdSet(
-      adminTypesAfterDeactivate.map((row) => row.id),
-      expectedAfterAddOrder,
-      'Admin GET with include_inactive=true must retain all model IDs',
-      { ordered: true },
-    );
-    const deactivatedRow = adminTypesAfterDeactivate.find((row) => row.id === addedItem!.id)!;
-    expectSafe(
-      deactivatedRow.parent_code === null && deactivatedRow.active === false,
-      'Deactivated model must persist parent_code: null and active: false',
-    );
-    const keepAfter = adminTypesAfterDeactivate.find((row) => row.id === keepBefore.id)!;
-    expectSafe(
-      keepAfter.parent_code === keepBefore.parent_code &&
-        keepAfter.label_vi === keepBefore.label_vi &&
-        keepAfter.label_en === keepBefore.label_en &&
-        keepAfter.sort === keepBefore.sort &&
-        keepAfter.active === keepBefore.active,
-      'Sibling model must remain completely unchanged after saving another row',
-    );
+    await assertUnchangedModels();
 
     await page.reload();
     await selectCatalogGroupE2E(page, 'Loại máy (Model)');
@@ -877,31 +927,7 @@ test.describe('Real API E2E — AD-03 Catalogs & Shared Criteria (09-1..09-9, 09
       .isChecked();
     expectSafe(!checkedAfterReload, 'Deactivated model checkbox must stay unchecked after reload');
 
-    // Verify sibling row values on reloaded UI remain completely intact
-    const reloadedKeepRow = page.locator(`[data-catalog-row="id:${keepBefore.id}"]`);
-    const keepUiParent = await reloadedKeepRow
-      .locator('[data-catalog-field="parent_code"] input[role="combobox"]')
-      .inputValue();
-    const keepUiLabelVi = await reloadedKeepRow
-      .locator('[data-catalog-field="label_vi"] input')
-      .inputValue();
-    const keepUiLabelEn = await reloadedKeepRow
-      .locator('[data-catalog-field="label_en"] input')
-      .inputValue();
-    const keepUiSort = await reloadedKeepRow
-      .locator('[data-catalog-field="sort"] input')
-      .inputValue();
-    const keepUiActive = await reloadedKeepRow
-      .locator('[data-catalog-field="active"] input[type="checkbox"]')
-      .isChecked();
-    expectSafe(
-      keepUiParent === 'Dòng E2E A (E2E_LINE_A)' &&
-        keepUiLabelVi === keepBefore.label_vi &&
-        keepUiLabelEn === keepBefore.label_en &&
-        keepUiSort === String(keepBefore.sort) &&
-        keepUiActive === keepBefore.active,
-      'Reloaded sibling model UI fields must remain completely intact',
-    );
+    await assertUnchangedModels();
     await page.close();
   });
 

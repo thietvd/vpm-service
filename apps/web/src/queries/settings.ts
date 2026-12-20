@@ -1,4 +1,10 @@
-import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
+import {
+  useMutation,
+  useMutationState,
+  useQuery,
+  useQueryClient,
+  type UseQueryResult,
+} from '@tanstack/react-query';
 import { getSettings, updateSettings, upsertCatalog } from '@vpm/api-client';
 import type {
   CatalogGroup,
@@ -109,11 +115,21 @@ export function useUpdateSettings() {
   });
 }
 
+const catalogWriteKey = ['org', 'upsertCatalog'] as const;
+
+export function usePendingCatalogGroups() {
+  return useMutationState({
+    filters: { mutationKey: catalogWriteKey, status: 'pending' },
+    select: (mutation) => (mutation.state.variables as UpsertCatalogVariables).group,
+  });
+}
+
 export function useUpsertCatalog() {
   const { me, status, isLoggingOut, isRevalidating, can, getScopeGeneration } = useSession();
   const queryClient = useQueryClient();
 
   return useMutation<SettingsWriteResult<CatalogItemDto[]>, Error, UpsertCatalogVariables>({
+    mutationKey: catalogWriteKey,
     mutationFn: async ({ group, input, expectedScope }) => {
       const sessionReady =
         status === 'authenticated' &&

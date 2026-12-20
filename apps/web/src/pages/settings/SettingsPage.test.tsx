@@ -365,12 +365,22 @@ describe('SettingsPage (AD-04)', () => {
     queryClient.setQueryData(cacheKey, LOADED_SETTINGS);
     const freshGetDeferred = createDeferred<Response>();
 
+    let putCount = 0;
+    const getStarted = createDeferred<void>();
     server.use(
       mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
-      mswHttp.get('*/api/v1/settings', () => freshGetDeferred.promise),
+      mswHttp.get('*/api/v1/settings', () => {
+        getStarted.resolve();
+        return freshGetDeferred.promise;
+      }),
+      mswHttp.put('*/api/v1/settings', () => {
+        putCount += 1;
+        return HttpResponse.json(LOADED_SETTINGS);
+      }),
     );
 
     renderSettingsApp();
+    await getStarted.promise;
 
     await waitFor(() => {
       expectSafe(
@@ -379,8 +389,10 @@ describe('SettingsPage (AD-04)', () => {
       );
     });
     expectSafe(
-      document.querySelectorAll('[data-setting-key]').length === 0,
-      'stale cached inputs must not render before post-mount GET completes',
+      document.querySelector('form, [data-setting-key]') === null &&
+        screen.queryByRole('button', { name: i18n.t('settings:save') }) === null &&
+        putCount === 0,
+      'pending initial settings GET must expose no form or save button and send zero PUTs',
     );
 
     const freshSettings: SystemSettingsResponse = {
@@ -803,51 +815,72 @@ describe('SettingsPage (AD-04)', () => {
     expectSafe(putCount === 1, '429 LOCK_TIMEOUT must send exactly one PUT with zero auto-retries');
   });
 
-  it('09-14 [Sol 3]: blocks submit with 0 PUT when live K7 settings query state is missing or errored', async () => {
-    mockDesktop(true);
-    let putCount = 0;
+  for (const source of ['missing', 'errored']) {
+    it(`09-14 [Sol 3]: blocks submit with 0 PUT when live K7 settings query state is ${source}`, async () => {
+      mockDesktop(true);
+      let putCount = 0;
 
-    server.use(
-      mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
-      mswHttp.get('*/api/v1/settings', () => HttpResponse.json(LOADED_SETTINGS)),
-      mswHttp.put('*/api/v1/settings', () => {
-        putCount += 1;
-        return HttpResponse.json(LOADED_SETTINGS);
-      }),
-    );
+      server.use(
+        mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
+        mswHttp.get('*/api/v1/settings', () => HttpResponse.json(LOADED_SETTINGS)),
+        mswHttp.put('*/api/v1/settings', () => {
+          putCount += 1;
+          return HttpResponse.json(LOADED_SETTINGS);
+        }),
+      );
 
-    renderSettingsApp();
+      renderSettingsApp();
 
-    await waitFor(() => {
+      await waitFor(() => {
+        expectSafe(
+          document.querySelectorAll('[data-setting-key]').length === 8,
+          'settings form must load',
+        );
+      });
+
+      const bamDonInput = getSettingInput('bam_don_threshold_seconds');
+      fireEvent.change(bamDonInput, { target: { value: '120' } });
+
+      const requestSpy = vi.spyOn(http, 'request');
+
+      const key = settingsKeys.getSettings(70);
+      if (source === 'missing') {
+        queryClient.removeQueries({ queryKey: key, exact: true });
+      } else {
+        server.use(
+          mswHttp.get('*/api/v1/settings', () =>
+            HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'fail' }, { status: 500 }),
+          ),
+        );
+        await act(async () => {
+          await queryClient.refetchQueries({ queryKey: key, exact: true });
+        });
+        const state = queryClient.getQueryState(key);
+        expectSafe(
+          state?.status === 'error' && state.data !== undefined,
+          'failed settings refetch must retain the previously loaded data',
+        );
+      }
+      const form = bamDonInput.closest('form');
+      expectSafe(form instanceof HTMLFormElement, 'settings form must exist');
+      fireEvent.submit(form as HTMLFormElement);
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      const putSpyCalls = requestSpy.mock.calls.filter(
+        ([method, path]) => method === 'PUT' && path === '/settings',
+      );
       expectSafe(
-        document.querySelectorAll('[data-setting-key]').length === 8,
-        'settings form must load',
+        putCount === 0 && putSpyCalls.length === 0,
+        'submit without ready K7 settings query state must send 0 PUT',
+      );
+      expectSafe(
+        getSettingInput('bam_don_threshold_seconds').value === '120',
+        'draft must remain intact when submit is blocked',
       );
     });
-
-    const bamDonInput = getSettingInput('bam_don_threshold_seconds');
-    fireEvent.change(bamDonInput, { target: { value: '120' } });
-
-    const requestSpy = vi.spyOn(http, 'request');
-
-    // Clear K7 query state before React re-renders and submit directly
-    queryClient.removeQueries({ queryKey: settingsKeys.getSettings(70) });
-    const form = bamDonInput.closest('form');
-    expectSafe(form instanceof HTMLFormElement, 'settings form must exist');
-    fireEvent.submit(form as HTMLFormElement);
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    const putSpyCalls = requestSpy.mock.calls.filter(
-      ([method, path]) => method === 'PUT' && path === '/settings',
-    );
-    expectSafe(
-      putCount === 0 && putSpyCalls.length === 0,
-      'submit without ready K7 settings query state must send 0 PUT',
-    );
-    expectSafe(bamDonInput.value === '120', 'draft must remain intact when submit is blocked');
-  });
+  }
 
   it('09-14 [09-S4]: PUT succeeds after leaving screen in same scope, invalidates settings and audit caches, and re-entry triggers fresh GET', async () => {
     mockDesktop(true);
@@ -1017,7 +1050,7 @@ describe('SettingsPage (AD-04)', () => {
   });
 
   it('09-14 [Sol 2 pre-HTTP]: queued updateSettings with old expectedScope sends 0 PUT after scope change for same userId', async () => {
-    let allowSettings = true;
+    let allowAudit = true;
     let putCount = 0;
 
     server.use(
@@ -1025,7 +1058,7 @@ describe('SettingsPage (AD-04)', () => {
         HttpResponse.json(
           makeMe({
             id: 70,
-            permissions: allowSettings ? ['settings.manage', 'audit.view'] : ['audit.view'],
+            permissions: allowAudit ? ['settings.manage', 'audit.view'] : ['settings.manage'],
           }),
         ),
       ),
@@ -1057,22 +1090,30 @@ describe('SettingsPage (AD-04)', () => {
     const staleExpectedScope = result.current.session.getScopeGeneration();
     const staleMutateAsync = result.current.mutation.mutateAsync;
 
-    // Revoke permission for the SAME userId BEFORE releasing the queued mutation
-    allowSettings = false;
+    allowAudit = false;
     await act(async () => {
       await capturedSession!.refreshSession();
     });
 
+    const { session } = result.current;
+    expectSafe(
+      session.me?.id === 70 &&
+        session.getScopeGeneration() > staleExpectedScope &&
+        session.can('settings.manage') &&
+        !session.isRevalidating &&
+        !session.isLoggingOut,
+      'scope must advance while the same user remains authorized to write',
+    );
     const outcome = await staleMutateAsync({
       patch: { bam_don_threshold_seconds: 120 },
       expectedScope: staleExpectedScope,
     });
 
+    expectSafe(putCount === 0, 'stale scope guard must block PUT before HTTP is sent');
     expectSafe(
       outcome.status === 'stale',
       'queued mutation released after scope change must return stale',
     );
-    expectSafe(putCount === 0, 'stale scope guard must block PUT before HTTP is sent');
   });
 
   it('09-14 [09-S4 late success]: revoking settings.manage for same userId after PUT arrives discards 200 without touching new scope cache', async () => {
@@ -1142,7 +1183,13 @@ describe('SettingsPage (AD-04)', () => {
     const newScopeAuditKey = auditKeys.listAudit(70, { page: 1, page_size: 50 });
     const newScopeSettingsKey = settingsKeys.getSettings(70);
     queryClient.setQueryData(newScopeAuditKey, { seeded: 'new-scope' });
-    queryClient.setQueryData(newScopeSettingsKey, LOADED_SETTINGS);
+    const freshSettings = {
+      ...LOADED_SETTINGS,
+      bam_don_threshold_seconds: { value: 135, default: 60 },
+    };
+    queryClient.setQueryData(newScopeSettingsKey, freshSettings);
+    const freshAudit = queryClient.getQueryData(newScopeAuditKey);
+    const cancel = vi.spyOn(queryClient, 'cancelQueries');
 
     await act(async () => {
       putDeferred.resolve(
@@ -1160,6 +1207,12 @@ describe('SettingsPage (AD-04)', () => {
         'status' in mutationOutcome &&
         (mutationOutcome as { status: string }).status === 'stale',
       'stale PUT resolving 200 after scope change must return stale status',
+    );
+    expectSafe(cancel.mock.calls.length === 0, 'late PUT must not cancel new scope reads');
+    expectSafe(
+      queryClient.getQueryData(newScopeSettingsKey) === freshSettings &&
+        queryClient.getQueryData(newScopeAuditKey) === freshAudit,
+      'late settings response must preserve new settings and audit data',
     );
     expectK7Untouched(
       queryClient,
@@ -1215,7 +1268,6 @@ describe('SettingsPage (AD-04)', () => {
       .then((res) => {
         mutationOutcome = res;
       });
-
     await putArrived.promise;
 
     allowSettings = false;
@@ -1233,8 +1285,12 @@ describe('SettingsPage (AD-04)', () => {
     const newScopeAuditKey = auditKeys.listAudit(70, { page: 1, page_size: 50 });
     const newScopeSettingsKey = settingsKeys.getSettings(70);
     queryClient.setQueryData(newScopeAuditKey, { seeded: 'new-scope' });
-    queryClient.setQueryData(newScopeSettingsKey, LOADED_SETTINGS);
-
+    const freshSettings = {
+      ...LOADED_SETTINGS,
+      bam_don_threshold_seconds: { value: 135, default: 60 },
+    };
+    queryClient.setQueryData(newScopeSettingsKey, freshSettings);
+    const freshAudit = queryClient.getQueryData(newScopeAuditKey);
     await act(async () => {
       putDeferred.resolve(
         HttpResponse.json({ code: 'INTERNAL_ERROR', message: 'late fail' }, { status: 500 }),
@@ -1248,6 +1304,11 @@ describe('SettingsPage (AD-04)', () => {
         'status' in mutationOutcome &&
         (mutationOutcome as { status: string }).status === 'stale',
       'stale PUT rejecting after scope change must return stale without throwing',
+    );
+    expectSafe(
+      queryClient.getQueryData(newScopeSettingsKey) === freshSettings &&
+        queryClient.getQueryData(newScopeAuditKey) === freshAudit,
+      'late settings response must preserve new settings and audit data',
     );
     expectK7Untouched(
       queryClient,
