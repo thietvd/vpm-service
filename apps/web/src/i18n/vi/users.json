@@ -94,7 +94,9 @@
       "allStations": "Tất cả trạm trong phạm vi",
       "locked": "Lọc theo trạng thái",
       "lockedAll": "Tất cả trạng thái",
-      "sourceError": "Không tải được danh sách để lọc. Danh sách người dùng vẫn dùng được."
+      "sourceError": "Không tải được danh sách để lọc. Danh sách người dùng vẫn dùng được.",
+      "currentRole": "Vai trò đang lọc",
+      "currentStation": "Trạm đang lọc"
     },
     "actions": {
       "create": "Tạo người dùng",

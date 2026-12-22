@@ -95,6 +95,25 @@ interface TempSecret {
 
 type SavedNotice = { kind: 'saved' | 'passwordReset'; name: string };
 
+interface FilterOption {
+  value: string;
+  label: string;
+}
+
+/**
+ * Select của Mantine nhớ nhãn của giá trị đang chọn dù nguồn đã bị xóa. Giá trị không còn trong
+ * nguồn thì thêm lựa chọn có nhãn trung tính, để nhãn cũ không hiện lại.
+ */
+function withCurrentOption(
+  options: FilterOption[],
+  value: string,
+  fallbackLabel: string,
+): FilterOption[] {
+  return options.some((option) => option.value === value)
+    ? options
+    : [...options, { value, label: fallbackLabel }];
+}
+
 export function UsersTab() {
   const { t, i18n } = useTranslation(['users', 'preferences', 'common', 'errors']);
   const language = i18n.language;
@@ -575,6 +594,28 @@ export function UsersTab() {
     }
   };
 
+  const roleValue = filters.role ?? ALL;
+  const roleOptions = withCurrentOption(
+    [
+      { value: ALL, label: t('users:users.filters.allRoles') },
+      ...(roles ?? []).map((role) => ({
+        value: role.code,
+        label: roleDisplayName(role, language),
+      })),
+    ],
+    roleValue,
+    t('users:users.filters.currentRole'),
+  );
+  const stationValue = filters.stationId === null ? ALL : String(filters.stationId);
+  const stationOptions = withCurrentOption(
+    [
+      { value: ALL, label: t('users:users.filters.allStations') },
+      ...(stations ?? []).map((station) => ({ value: String(station.id), label: station.name })),
+    ],
+    stationValue,
+    t('users:users.filters.currentStation'),
+  );
+
   const hasFilters =
     filters.q !== '' ||
     filters.role !== null ||
@@ -726,14 +767,8 @@ export function UsersTab() {
                       ? t('users:users.form.sourceLoading')
                       : undefined
                 }
-                data={[
-                  { value: ALL, label: t('users:users.filters.allRoles') },
-                  ...(roles ?? []).map((role) => ({
-                    value: role.code,
-                    label: roleDisplayName(role, language),
-                  })),
-                ]}
-                value={filters.role ?? ALL}
+                data={roleOptions}
+                value={roleValue}
                 allowDeselect={false}
                 disabled={!canManageRoles || !rolesSource.isReady}
                 classNames={SELECT_CLASS_NAMES}
@@ -752,14 +787,8 @@ export function UsersTab() {
                 description={
                   stationsSource.isPending ? t('users:users.form.sourceLoading') : undefined
                 }
-                data={[
-                  { value: ALL, label: t('users:users.filters.allStations') },
-                  ...(stations ?? []).map((station) => ({
-                    value: String(station.id),
-                    label: station.name,
-                  })),
-                ]}
-                value={filters.stationId === null ? ALL : String(filters.stationId)}
+                data={stationOptions}
+                value={stationValue}
                 allowDeselect={false}
                 searchable={(stations?.length ?? 0) > 8}
                 disabled={!stationsSource.isReady}

@@ -94,7 +94,9 @@
       "allStations": "All stations in scope",
       "locked": "Filter by status",
       "lockedAll": "All statuses",
-      "sourceError": "This filter list could not be loaded. The user list still works."
+      "sourceError": "This filter list could not be loaded. The user list still works.",
+      "currentRole": "Selected role",
+      "currentStation": "Selected station"
     },
     "actions": {
       "create": "Create user",

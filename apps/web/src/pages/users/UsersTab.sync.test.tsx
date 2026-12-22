@@ -6,21 +6,23 @@ import { createDeferred } from '../../../test/helpers/deferred';
 import { createTestQueryClient } from '../../../test/helpers/query';
 import { waitForSafe } from '../../../test/helpers/safe-dom';
 import {
-  ME_ID,
+  choose,
   FIRST_PAGE,
-  makeUser,
-  ROLES,
-  STATION,
-  pageOf,
-  mockApi,
+  lastOf,
   makeSession,
-  renderTab,
-  phase,
-  writeSomething,
-  openEdit,
+  makeUser,
+  ME_ID,
+  mockApi,
   nameField,
   noDialog,
+  openEdit,
+  pageOf,
+  phase,
+  renderTab,
+  ROLES,
   setupUsersTab,
+  STATION,
+  writeSomething,
 } from '../../../test/helpers/users-tab';
 import i18n from '../../i18n';
 import { orgKeys } from '../../queries/org';
@@ -260,6 +262,61 @@ describe('AD-01 UsersTab: nguồn, từ chối và đồng bộ', () => {
       );
       expectSafe(queryClient.getQueryData([...key]) === undefined, 'Cache đúng khóa phải rỗng');
       screen.getByTestId(`filter-error-${source}`);
+    },
+  );
+
+  const FILTER_SOURCES = [
+    ['roles', ['roles', 'listRoles', ME_ID], 'Lọc theo vai trò', 'KTV mẫu', 'role', 'ENG'],
+    ['stations', ['org', 'listStations', ME_ID], 'Lọc theo trạm', 'Trạm Mẫu', 'station_id', 10],
+  ] as const;
+  it.each(FILTER_SOURCES.flatMap((row) => [[...row, 403] as const, [...row, 404] as const]))(
+    '08-S6.6: đang lọc theo %s mà nguồn bị từ chối thì ô lọc hết nhãn cũ, giữ giá trị lọc, thử lại hiện đúng nhãn',
+    async (source, key, filterLabel, label, param, value, status) => {
+      let denied = false;
+      const guard = <T,>(name: string, data: T): T => {
+        if (denied && name === source) {
+          throw new ApiRequestError(status, status === 403 ? 'FORBIDDEN' : 'NOT_FOUND', 'x');
+        }
+        return data;
+      };
+      const { listQueries } = mockApi({
+        roles: () => guard('roles', ROLES),
+        stations: () => guard('stations', [STATION]),
+      });
+      const queryClient = createTestQueryClient();
+      renderTab(makeSession(), queryClient);
+      await screen.findByTestId('user-row-101');
+      const select = () => screen.getByRole<HTMLInputElement>('combobox', { name: filterLabel });
+      const everywhere = () =>
+        [
+          document.body.textContent ?? '',
+          ...Array.from(document.querySelectorAll('input'), (input) => input.value),
+        ].join('|');
+      await waitForSafe(() => !select().disabled, 'Ô lọc phải dùng được');
+      choose(filterLabel, label);
+      expectSafe(select().value === label, 'Ô lọc phải hiện nhãn đã chọn');
+      await waitForSafe(() => lastOf(listQueries())?.[param] === value, 'Phải lọc theo giá trị');
+      await screen.findByTestId('user-row-101');
+      const queries = listQueries().length;
+
+      denied = true;
+      await act(() => queryClient.refetchQueries({ queryKey: [...key], exact: true }));
+      await waitForSafe(() => !everywhere().includes(label), 'Nhãn cũ phải mất cả trong ô lọc');
+      expectSafe(select().value !== '' && select().disabled, 'Ô lọc phải khóa, có nhãn trung tính');
+      expectSafe(queryClient.getQueryData([...key]) === undefined, 'Cache đúng khóa phải rỗng');
+      expectSafe(
+        listQueries().length === queries && lastOf(listQueries())?.[param] === value,
+        'Giá trị lọc và truy vấn phải giữ nguyên',
+      );
+
+      denied = false;
+      const error = screen.getByTestId(`filter-error-${source}`);
+      fireEvent.click(within(error).getByRole('button', { name: 'Thử lại' }));
+      await waitForSafe(
+        () => select().value === label && !select().disabled,
+        'Thử lại xong phải hiện đúng nhãn',
+      );
+      expectSafe(listQueries().length === queries, 'Thử lại nguồn không được đổi truy vấn');
     },
   );
 
