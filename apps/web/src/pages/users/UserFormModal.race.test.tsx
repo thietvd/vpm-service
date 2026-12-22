@@ -195,6 +195,32 @@ describe('AD-01 UserFormModal: thứ tự phản hồi', () => {
     await waitForSafe(() => !saveButton().disabled, 'Có mạng lại thì phải dựng được nháp');
   });
 
+  it('08-S1a.8: cache đúng người nhưng đã cũ, mở hộp khi ngoại tuyến thì không dựng nháp cũ, có mạng thì dựng bản mới', async () => {
+    mockApi([{ ...USER_A, full_name: 'Tên Mới' }]);
+    const queryClient = createTestQueryClient();
+    queryClient.setQueryData(DETAIL_A, makeUser({ full_name: 'Tên Cũ Trong Cache' }), {
+      updatedAt: 1,
+    });
+    renderTab(adminSession(), queryClient);
+    await screen.findByTestId('user-row-101');
+    try {
+      act(() => onlineManager.setOnline(false));
+      await openEdit({ ...USER_A, full_name: 'Tên Mới' });
+      expectSafe(
+        within(dialog()).queryByRole('textbox', { name: 'Họ và tên' }) === null &&
+          within(dialog()).queryByRole('button', { name: 'Tải lại' }) !== null &&
+          saveButton().disabled,
+        'Ngoại tuyến thì không được dựng nháp bằng bản cũ',
+      );
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+    await waitForSafe(
+      () => field('Họ và tên').value === 'Tên Mới' && !saveButton().disabled,
+      'Nháp đầu tiên phải dùng bản mới',
+    );
+  });
+
   const CONFLICTS: readonly [string, Partial<UserDto>][] = [
     ['họ tên', { full_name: 'Tên Nơi Khác' }],
     ['email', { email: 'khac@example.com' }],

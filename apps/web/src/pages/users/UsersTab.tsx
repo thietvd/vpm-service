@@ -239,9 +239,9 @@ export function UsersTab() {
   const detailDenied = useDeniedQuery(detailKey);
   const detailQuery = useGetUser(editId, sourcesEnabled && detailDenied.deniedError === null);
   const settledDetail = useSettledQuery<UserDto>(detailKey);
-  // Lần dựng đầu cache còn "xong" dù sắp tải lại, nên phải hỏi thêm isFetching.
+  // Lần dựng đầu cache còn "xong" dù sắp tải lại hoặc đang tạm dừng, nên phải hỏi thêm fetchStatus.
   const settledUser =
-    editId !== null && !detailQuery.isFetching && settledDetail?.id === editId
+    editId !== null && detailQuery.fetchStatus === 'idle' && settledDetail?.id === editId
       ? settledDetail
       : undefined;
   const isDetailLoading = !sourcesEnabled || detailQuery.isFetching;
