@@ -43,7 +43,7 @@ Giữ các đường dẫn đã có. Trang con dùng id nguyên dương 32-bit t
 |---|---|---|---|---|---|
 | AUTH-01 | `/dang-nhap` | Công khai | `nav:login` | – | 5 |
 | AUTH-02 | `/tai-khoan` | Đã đăng nhập. Khi buộc đổi mật khẩu chỉ mở phần đổi mật khẩu và đăng xuất | `nav:account` | 120 | 5 |
-| AD-01 | `/nguoi-dung` | `user.manage` hoặc `role.manage`, tách hai thẻ | `nav:users` | 40 | 8 |
+| AD-01 | `/nguoi-dung` | `user.manage` hoặc `role.manage`, tách hai thẻ | `nav:users` | 40 | 8A, 8B |
 | AD-02 | `/tram` | `station.manage` | `nav:stations` | 50 | 7A |
 | AD-03 | `/danh-muc` | `catalog.manage` | `nav:catalog` | 70 | 9 |
 | AD-04 | `/cau-hinh` | `settings.manage` | `nav:settings` | 80 | 9 |
@@ -65,7 +65,7 @@ Trưởng nhóm chép kết luận liên quan vào từng issue. Giữ số câu
 |---|---|---|
 | Q1 | **✔ Đã chốt 18/12/2026:** Migration 0013 thu hồi một lần mọi phiên cũ đang mở, gán `client_type = 'WEB'` cho mọi dòng cũ rồi áp `NOT NULL` và `CHECK`. Người dùng phải đăng nhập lại vì không thể nhận diện phiên APP cũ. | 1 |
 | Q3 | **✔ Đã chốt 18/12/2026:** Theo mục 8 tại `a8dc084`, COORD mở CU-01 chỉ xem bằng `customer.view`. Tại CU-02 chỉ được thêm, sửa liên hệ bằng `contact.manage`, không xem cấu hình khách hàng. | 5, 10, 15 |
-| Q4 | **✔ Đã chốt 18/12/2026:** Giữ quyền API, không thêm endpoint tra cứu. Chỉ tải tham chiếu khi đủ quyền theo `me.permissions`. Khi thiếu, khóa ô chọn, giữ giá trị hiện có và dùng tệp ngôn ngữ để nêu rõ quyền cần cấp thêm. | 7A, 7B, 8, 10–13, 15 |
+| Q4 | **✔ Đã chốt 18/12/2026:** Giữ quyền API, không thêm endpoint tra cứu. Chỉ tải tham chiếu khi đủ quyền theo `me.permissions`. Khi thiếu, khóa ô chọn, giữ giá trị hiện có và dùng tệp ngôn ngữ để nêu rõ quyền cần cấp thêm. | 7A, 7B, 8A, 8B, 10–13, 15 |
 | Q5 | **✔ Đã chốt 18/12/2026:** Giao diện chỉ lưu mã liệt kê và cờ boolean trong danh sách trắng của Task 6 vào `filters_json`. Loại tìm tự do, mọi ID và khoảng ngày. | 6–14 (các danh sách), 15 |
 | #53 mục 6 | **✔ Đã chốt 18/12/2026:** Trong `GET /audit`, chỉ che `username` dạng email khi thiếu `user.manage`, cùng điều kiện quyền như `email` và `phone`. Xét riêng từng giá trị cũ và mới. | 1, 6, 15 |
 
@@ -161,7 +161,7 @@ ALTER TABLE "user_session"
 | `listEquipment(http, query?: Partial<ListEquipmentQuery>, signal?)` | `useListEquipment(query?: Partial<ListEquipmentQuery>, enabled?)` | `Page<EquipmentListItemDto>`, đủ bộ lọc Task 12 |
 | `listSlaLevels(http, signal?)` | `useListSlaLevels(enabled?)` | `SlaLevelDto[]`, hai nhánh cam kết đều có thể null |
 
-Ở đây và các task sau, `http: Http`, `signal?: AbortSignal`, `enabled?: boolean` mặc định true. Hàm HTTP trả `Promise<T>`, hook đọc trả `UseQueryResult<T, Error>` của TanStack Query. Giữ named export và khóa K7 khi mở rộng tệp. Theo thứ tự bảng trên, giữ nguyên `['customers', 'listCustomers', userId, query ?? null]`, `['customers', 'listBranches', userId, customerId ?? null]`, `['equipment', 'listEquipment', userId, query ?? null]`, `['sla', 'listSlaLevels', userId]`. `useListBranches` chỉ chạy khi có id hợp lệ. Task 8, 11 gọi trực tiếp các hook này. Màn thật truyền `enabled` theo Q4, giữ hành vi bản mẫu.
+Ở đây và các task sau, `http: Http`, `signal?: AbortSignal`, `enabled?: boolean` mặc định true. Hàm HTTP trả `Promise<T>`, hook đọc trả `UseQueryResult<T, Error>` của TanStack Query. Giữ named export và khóa K7 khi mở rộng tệp. Theo thứ tự bảng trên, giữ nguyên `['customers', 'listCustomers', userId, query ?? null]`, `['customers', 'listBranches', userId, customerId ?? null]`, `['equipment', 'listEquipment', userId, query ?? null]`, `['sla', 'listSlaLevels', userId]`. `useListBranches` chỉ chạy khi có id hợp lệ. Task 8A, 11 gọi trực tiếp các hook này. Màn thật truyền `enabled` theo Q4, giữ hành vi bản mẫu.
 
 - Đổi cả query schema trong handler sang shared. Dựng đủ DTO và thời điểm từ `seeded_at`. Đổi nơi đọc tên phẳng sang `customer.name`, `station.name`, `branch?.name`, `branch?.address`. Khi tạo bản sao ticket mẫu, giữ tên trường của ticket và kiểm giá trị có thể null trước khi chuyển. Tăng `MOCK_DB_VERSION` khi đổi cấu trúc lưu.
 - Chỉ giữ `signature_stage` nội bộ trong `mock/db` cho luồng ticket mẫu M5. Handler khách hàng dựng đúng các trường DTO. Trong `pages/samples/CustomersPage.tsx` thay cột “Kiểu ký” bằng `level`, thay khóa `samples:customers.columns.signatureStage` bằng `samples:customers.columns.level` cho cả ADMIN lẫn COORD. Dùng `samples:customers.levels.VIP`, `samples:customers.levels.MEDIUM`, `samples:customers.levels.NORMAL` theo `CUSTOMER_LEVELS`, null dùng `ticket:emptyValue`. Kiểm đủ ba giá trị và null. PR gộp sau giữa Task 2 và 3 đồng bộ cả tiêu đề và ba nhãn vi/en.
@@ -187,7 +187,7 @@ ALTER TABLE "user_session"
 **Hợp đồng cho Task 5–14** Dùng named export. Trong `i18n/api-error.ts`, `t` có kiểu `TFunction` từ i18next. Dịch lại khi render, giữ mã và dữ kiện cần thiết thay vì lưu chuỗi đã dịch.
 
 - `translateApiError(t: TFunction, error: unknown): string` đọc `ApiRequestError`. Tạo `errors:<code>` cho các mảng mã ở trên, giữ khóa demo cũ. Với 429 `RATE_LIMITED`, dùng `errors:LOCK_TIMEOUT` khi `details.reason === 'LOCK_TIMEOUT'`, còn lại `errors:RATE_LIMITED`. Với `PASSWORD_POLICY` dùng `errors:passwordPolicy.<reason>` cho từng `PASSWORD_POLICY_REASONS`, còn lại `errors:PASSWORD_POLICY`. Lỗi mạng dùng `errors:NETWORK`, mã lạ dùng `errors:UNKNOWN`. Giữ `ErrorState({ error, onRetry }: ErrorStateProps)` dùng cùng hàm.
-- `extractFieldErrors(t: TFunction, error: unknown): Record<string, string>` lấy `details.field` dạng chuỗi và từng `details.issues[].path` dạng mảng tên trường hoặc chỉ số không âm, nối bằng dấu chấm. Bỏ đường dẫn rỗng, sai kiểu hoặc chứa `__proto__`, `prototype`, `constructor`. Mỗi đường dẫn lấy lỗi đầu tiên, dịch theo mã lỗi ngoài. Biểu mẫu chỉ gắn vào trường của chính nó, vẫn báo lỗi chung nếu không khớp. D45 không có `details.field`, Task 8 gắn `ADMIN_REQUIRES_ALL_STATIONS` vào `all_stations` theo mã.
+- `extractFieldErrors(t: TFunction, error: unknown): Record<string, string>` lấy `details.field` dạng chuỗi và từng `details.issues[].path` dạng mảng tên trường hoặc chỉ số không âm, nối bằng dấu chấm. Bỏ đường dẫn rỗng, sai kiểu hoặc chứa `__proto__`, `prototype`, `constructor`. Mỗi đường dẫn lấy lỗi đầu tiên, dịch theo mã lỗi ngoài. Biểu mẫu chỉ gắn vào trường của chính nó, vẫn báo lỗi chung nếu không khớp. D45 không có `details.field`, Task 8A gắn `ADMIN_REQUIRES_ALL_STATIONS` vào `all_stations` theo mã.
 - `translateImportIssue(t: TFunction, item: Pick<ImportErrorItem, 'row' | 'column' | 'code'>): string` nhận cả `ImportWarningItem`. Dịch mã đã biết như trên, dùng `errors:importCell` với `{{row}}, {{column}}, {{reason}}` hoặc `errors:importRow` chỉ có `{{row}}, {{reason}}` nếu `column === null`. Không dùng `message` hoặc nội suy dữ liệu ô.
 - `components/LanguagePicker.tsx` xuất `LanguagePicker` và `LanguagePickerProps` gồm `value?: UserLocale`, `onChange?: (locale: UserLocale) => void`. Có callback thì chuyển giá trị cho biểu mẫu, chỉ áp locale tài khoản sau khi lưu thành công. Khi dùng độc lập lấy ngôn ngữ từ i18next, đổi ngay và nhớ trong `sessionStorage` khóa `vpm.locale` (chỉ `USER_LOCALES`). Dùng `auth:language.label`, `auth:language.vi`, `auth:language.en` ở cả hai nơi.
 
@@ -416,7 +416,7 @@ type ListPreferenceState = {
 
 **Tệp được sửa** `session/useSessionReady.ts`, `queries/scoped-query.ts`, `queries/scoped-write.ts`, `queries/settled-query.ts`, `i18n/form-errors.ts`, `components/admin/*`, `test/helpers/{session,media,query}.ts` và tệp kiểm thử của chúng. Chuyển `useGetSettings`, `useUpdateSettings`, `useUpsertCatalog` trong `queries/settings.ts` theo hợp đồng tương thích ở mục 3.8 của tài liệu thiết kế. Trong `session/SessionProvider.tsx` chỉ thêm import và lời gọi `clearScopedWriteState()` cạnh `clearStationSyncState()`, giữ nguyên lời gọi cũ. Không sửa `queries/stations.ts`, trang cũ hay tệp kiểm thử cũ (KC-18). Chuyển lõi trạm sang khung là Task 7K-2 (phụ lục A của tài liệu thiết kế), chủ dự án tách ngày 20/12/2026, không thuộc đợt 1.4.
 
-**Kiểm tra xong** Lệnh B, `pnpm check:test-safety`, bằng chứng đỏ theo ID KC-1–KC-17, KC-19, KC-20 (KC-18 là hồi quy). Từ 7B, mọi màn danh sách và hộp sửa của Task 8, 10–13 dùng khung này theo mục 4 của tài liệu thiết kế.
+**Kiểm tra xong** Lệnh B, `pnpm check:test-safety`, bằng chứng đỏ theo ID KC-1–KC-17, KC-19, KC-20 (KC-18 là hồi quy). Từ 7B, mọi màn danh sách và hộp sửa của Task 8A, 8B, 10–13 dùng khung này theo mục 4 của tài liệu thiết kế.
 
 ### Task 7B – AD-06 nhóm KTV
 
@@ -442,7 +442,7 @@ type ListPreferenceState = {
 
 **Làm**
 
-- `GET /teams?station_id=…` → `TeamDto[]` kèm `members`. Cho Task 8, xuất `listTeams(http: Http, query?: Partial<ListTeamsQuery>, signal?: AbortSignal): Promise<TeamDto[]>` ở client và `useListTeams(query?: Partial<ListTeamsQuery>, enabled?: boolean): UseQueryResult<TeamDto[], Error>` ở `queries/teams.ts`. Khóa `['teams', 'listTeams', userId, query ?? null]`. Kiểm `team.view` hoặc `team.manage` theo Q4 kể cả khi `enabled` mặc định true.
+- `GET /teams?station_id=…` → `TeamDto[]` kèm `members`. Cho Task 8A, xuất `listTeams(http: Http, query?: Partial<ListTeamsQuery>, signal?: AbortSignal): Promise<TeamDto[]>` ở client và `useListTeams(query?: Partial<ListTeamsQuery>, enabled?: boolean): UseQueryResult<TeamDto[], Error>` ở `queries/teams.ts`. Khóa `['teams', 'listTeams', userId, query ?? null]`. Kiểm `team.view` hoặc `team.manage` theo Q4 kể cả khi `enabled` mặc định true.
 - `GET /teams/candidates?station_id=…` → `TeamCandidateDto[]`. Truyền `enabled` theo `team.manage` và phạm vi vào `useListCandidates`. Khóa ô chọn khi thiếu quyền hoặc ngoài phạm vi. Không dùng `/users` cho COORD.
 - Form tạo nhóm cho phép chọn sẵn thành viên. Không chọn thì chỉ gọi `POST /teams`. Có chọn thì sau khi `POST /teams` thành công, gọi tiếp `PUT /teams/:id` theo bảng trạng thái.
 - `POST /teams` gửi `station_id,name,lead_user_id,active`. `PUT /teams/:id` gửi `name,lead_user_id,active,member_ids` (thay toàn bộ, tối đa 500). `team_id` của thành viên khác `lead_user_id`. Không in id ngoài phạm vi từ `details`.
@@ -458,73 +458,362 @@ type ListPreferenceState = {
 
 **Kiểm tra xong** Chạy riêng `pnpm --filter @vpm/web e2e:real teams.spec.ts` cho cả hai màn, sau đó chạy B và `pnpm check:test-safety`. **Ảnh** Nhóm trống, COORD đổi trưởng nhóm và xung đột thành viên ở 1440×900 và 390×844, đủ vi/en theo quy ước chung.
 
-### Task 8 – AD-01 người dùng, vai trò và cấp lại mật khẩu
+### Task 8A – AD-01 thẻ Người dùng và cấp lại mật khẩu
 
-**Phức tạp.** FR-M1-02, FR-M1-12, FR-M1-13, D36–D38, D43, D45, Q4, Q5. Sau 7B. Một PR trọn luồng `/nguoi-dung`. Thẻ người dùng và cấp lại mật khẩu cần `user.manage`. Thẻ vai trò cần `role.manage`.
+**Phức tạp.** Issue #95. FR-M1-02, FR-M1-13, D12, D36–D38, D43, D45, Q4, Q5. Sau 7B. Một PR. Chủ dự án tách Task 8 ngày 20/12/2026: 8A làm route `/nguoi-dung`, trang hai thẻ, trọn thẻ Người dùng và thẻ Vai trò **chỉ đọc**. 8B làm phần ghi vai trò. Mã ca 08-x giữ nguyên từ bản trước khi tách, ca chia đôi có đuôi `a` (8A), `b` (8B).
 
 **Đọc trước**
 
-- K3–K10, bảng route AD-01, Q4, Q5, Quy ước tệp cho Task 6–14 (cả trạng thái chung và helper), Điểm cần soát và lệnh B. Xem Task 5 về phiên, Task 6 về hai bảng, Task 7B về `useListTeams`.
-- `docs/dac-ta-he-thong-vpm.md` mục 3.1–3.3, 4.2 (D12 và các D trên), 5.1 (các FR trên, FR-M1-03, FR-M1-05, FR-M1-08), 6.2 (người, vai trò, trạm, nhóm, chi nhánh), 8 (AD-01, AUTH-02), 9.2 (Xác thực, Quản trị, nhật ký), 16.1 việc 35.
-- Đối chiếu tại `dbf0bbd`. Xem M1 dưới đây, `packages/shared/src/schemas/users.ts:27–128`, `packages/shared/src/schemas/roles.ts:4–37`, `packages/shared/src/permissions.ts:1–20`. Xem `client/endpoints/org.ts:11–13,26–45`, `client/endpoints/customers.ts:4–33`, `queries/org.ts:14–22,34–42`, `queries/customers.ts:9–46`, `queries/preferences.ts:53–56,211–227,278–339`, `session/SessionProvider.tsx:92–105,195–205,300–341,545–547` và `pages/AccountPage.tsx:70–82`.
+- K3–K10, Q4, Q5, Quy ước tệp cho Task 6–14 (cả bảng trạng thái chung và helper), lệnh B.
+- [`khung-crud.md`](../../thiet-ke/giao-dien/khung-crud.md) mục 3.1–3.7, đoạn cuối 3.8, mục 4 và 6.
+- Đặc tả mục 3.1–3.3, D12 và các D trên, FR-M1-02, FR-M1-13, dòng AD-01 ở mục 8.
 
-**Tệp được sửa** Bộ `users` theo quy ước, gồm cả hai thẻ. Tệp chung `client/index.ts` chỉ thêm export của bộ này. Dùng lại `useListUsers`, `useListStations`, `useListTeams` của 7B và `useListCustomers`, `useListBranches` của Task 2. Không chờ Task 10. Không sửa các hook nguồn, trang mẫu, AUTH-02, phiên, router, menu, tệp dịch chung, fixture chung, shared hay máy chủ.
+**Hiện trạng đã kiểm tại `f4ed8a7`**
 
-**Tiền kiểm khả thi**
+| Đã có, dùng lại | Chỗ |
+|---|---|
+| `listUsers`, `useListUsers`, `useListStations`, `orgKeys` | `client/endpoints/org.ts:26`, `queries/org.ts:18,26,46` |
+| `useListTeams`, `teamsKeys` | `queries/teams.ts:32,82` |
+| `listCustomers`, `listBranches`, `useListCustomers`, `useListBranches` | `client/endpoints/customers.ts`, `queries/customers.ts` |
+| Mẫu hook ghi có `lockId`, thử lại phiên, xác nhận tải lại | `queries/teams.ts:99–208` |
+| Mẫu trang: `openSeq`, chờ tải lại, chặn callback cũ | `pages/teams/TeamsPage.tsx:94–215,332–375,468–530` |
+| Mẫu hộp sửa chờ bản gốc rồi mới dựng nháp | `pages/teams/TeamFormModal.tsx:836–917` |
+| Mẫu lọc, phân trang, áp bộ lọc đã lưu một lần | `pages/audit/AuditLogPage.tsx:155–222,252–292` |
+| `apiCall`, `loginWithPermissions`, `loginSession`, `fillSecret` | `e2e/real/fixture.ts:58,776–904` |
+| `createStationViaApi`, `createFourLevelStationTree`, `createUserViaApi`, `createAndLoginRoleUser`, `createTeamViaApi` | `e2e/real/teams.fixture.ts` (nhập lại, không sửa) |
+| `createCustomer` | `e2e/real/audit.fixture.ts:190` |
 
-- `M1/users.controller.ts:25–80`, `M1/roles.controller.ts:17–44`, `M1/core/web-session.guard.ts:15–29`. Mỗi quyền áp cho cả đọc và ghi của thẻ. Năm lệnh ghi cần WEB. `GET /users` trả `Page<UserDto>`. `GET /users/:id` và `PUT /users/:id` trả `UserDto`. `POST /users` trả `CreateUserResponse`. POST cấp lại (08-14) trả 200 `ResetPasswordResponse`. `GET /roles` trả `RoleDto[]`. `POST /roles` và `PUT /roles/:id` trả `RoleDto`.
-- `M1/users.service.ts:87–136,140–190,290–394,503–590,592–762,784–837,924,1021–1117,1206–1228,1232–1311` kiểm phạm vi, liên kết, ADMIN và thu hồi phiên. `M1/roles.service.ts:88–113,165–214,241–265` kiểm quyền được cấp và vai trò được bảo vệ. `M1/teams.service.ts:119–160`, `M1/stations.service.ts:60–98`, `apps/api/src/modules/m2-customers/customers.controller.ts:46–53,83–90` quy định nguồn chọn theo Q4.
-- Dùng `e2e/real/fixture.ts:50–58,564–605,777–890`. Dựng quản lý hẹp bằng `loginWithPermissions`. Tạo COORD thật bằng `POST /users` rồi đổi mật khẩu. Dùng `apiCall` cho lựa chọn bị khóa. Dùng Vitest cho lỗi khó dựng, cache và phản hồi muộn. Kiểm URL, query, body ở Vitest client. Người đích mà quản lý hẹp sửa trong 08-12 phải mang vai trò có tập quyền nằm trong tập quyền người gọi; người gọi sửa `CUSTOMER_SIGNER` cần `all_stations: true`, nếu không `GET/PUT /users/:id` trả 404 (`M1/users.service.ts:143–189,744–750`).
+Chưa có: route thật `/nguoi-dung`, `endpoints/users.ts`, `endpoints/roles.ts`, `queries/users.ts`, `queries/roles.ts`, `pages/users/`, `i18n/*/users.json`. `pages/samples/UsersPage.tsx` là trang bản mẫu, không đụng. Khóa `nav:users` đã có. Bản dịch mọi mã lỗi của task đã có trong `errors.json`, `common:missingPermission` nhận `{{permission}}`.
 
-**Bảng tiêu chí đạt** Viết trước. Mỗi biến thể là một ca riêng. E2E dùng API thật. Kiểm bản dịch lỗi vi/en bằng Vitest trên màn.
+**Tệp được sửa** Đủ và chỉ các tệp này.
 
-| ID | Ca bắt buộc | Khẳng định bắt buộc | Tầng kiểm/helper | Đối chứng phải đỏ |
-|---|---|---|---|---|
-| 08-1 | Chỉ từng quyền, cả hai, COORD | Menu và route nhận một trong hai quyền. Hiện đúng tập thẻ. Không GET nguồn của thẻ bị cấm. COORD không vào được, gọi thẳng GET hai danh sách đều 403 `FORBIDDEN`. | Vitest route, e2e đếm GET, `apiCall` [Hồi quy] | Đòi cả hai quyền hoặc tải trước thẻ bị cấm. |
-| 08-2 | [Hồi quy] APP đủ quyền, đã đổi mật khẩu | GET người, chi tiết và vai trò được 200. POST/PUT người, POST cấp lại cho người khác và POST/PUT vai trò đều 403 `WEB_SESSION_REQUIRED`. Đọc lại dữ liệu không đổi. | `apiCall`, `expectSafe` | Một lệnh ghi lọt hoặc GET bị chặn. |
-| 08-3 | Quản lý hẹp có cả hai quyền, hai trang trong trạm con, thêm người ngoài nhánh và người có quyền cao hơn | Màn và API đúng tập ID đã dựng trong phạm vi và `total`. Thử từng lọc `q,role,station_id,locked=false` từ trang 2, về trang 1 đúng kết quả. | E2E `collectAllApiPages`, `expectExactIdSet`, `expectUiIdsMatchApi` | Bỏ trang 2, bỏ `false` hoặc giữ trang cũ. |
-| 08-4 | [Hồi quy] Quản lý hẹp gọi theo id và cấp quyền thiếu | GET/PUT/cấp lại ngoài phạm vi trả 404 `NOT_FOUND`. Gán vai trò vượt quyền, tạo vai trò chứa quyền thiếu, thêm quyền thiếu vào vai trò khác hoặc sửa vai trò mình đang giữ đều 403 `FORBIDDEN`. ADMIN đọc lại không có thay đổi. | `apiCall` với đủ quyền quản lý, `expectSafe` | Trả sai mã hoặc thay đổi người, vai trò. |
-| 08-5 | Tạo rồi sửa người có ADMIN, kể cả kiêm nhiệm | Chọn ADMIN tự bật và khóa “Tất cả trạm”. POST và PUT đều có `all_stations: true`. Tải lại còn đủ vai trò và cờ. | Vitest body, e2e `expectExactIdSet`, `expectSafe` | Bỏ giá trị ô khóa hoặc chỉ xét vai trò đầu. |
-| 08-6 | ADMIN gửi POST/PUT có ADMIN, `false` và một id trạm hợp lệ | 422 `ADMIN_REQUIRES_ALL_STATIONS`. Không tạo hay đổi người. Lỗi dịch ngay ô tất cả trạm. | `apiCall` [Hồi quy], Vitest mô phỏng 422 | Chỉ hiện lỗi chung khi thiếu `details.field`. |
-| 08-7 | Khóa hoặc gỡ ADMIN đang hoạt động cuối cùng | Mỗi PUT trả 422 `LAST_ADMIN`. Vẫn đăng nhập được, còn ADMIN, chưa khóa. Màn báo đúng lỗi. | `apiCall` [Hồi quy], Vitest lỗi | Báo đã lưu khi gặp `LAST_ADMIN`. |
-| 08-8 | Tạo người nội bộ với hai vai trò, trạm cha và nhóm trạm con. Sửa tên | GET chi tiết trước sửa. PUT giữ liên hệ, locale, đúng hai mã, chỉ id cha và một `team_id`. Tải lại đúng tên và liên kết. | Vitest body, e2e `expectExactIdSet`, `expectSafe` | Gửi cả trạm kế thừa hoặc mất nhóm. |
-| 08-9 | Đổi trạm mất phạm vi nhóm đang tham gia. Với trưởng hai nhóm, bỏ vai trò hoặc mất trạm một nhóm | Giữ nhóm khi thử PUT. Lần lượt 422 `TEAM_MEMBER_OUT_OF_SCOPE`, `TEAM_LEAD_NOT_ELIGIBLE`, `TEAM_LEAD_OUT_OF_SCOPE`. Đọc lại không đổi. Không hiện id trong lỗi. | `apiCall` [Hồi quy], Vitest lỗi | Nhầm lỗi trưởng với thành viên hoặc in `details`. |
-| 08-10 | Tạo người ký cho khách hàng trang 2, chọn hai chi nhánh rồi đổi khách hàng | Đọc lại đúng hai id. Đổi khách hàng theo 08-S2. Lưu không chọn chi nhánh, thấy giải thích phạm vi toàn khách hàng và GET trả `branch_ids: []`. | E2E `expectExactIdSet`, Vitest `createDeferred` | Chỉ tra trang đầu hoặc gửi id chi nhánh cũ. |
-| 08-11 | Người ký thiếu khách hàng, có trạm, kiêm vai trò khác, chi nhánh sai khách hàng. Người nội bộ gửi `branch_ids: []` | Từng POST trả 422 tương ứng `SIGNER_CUSTOMER_REQUIRED`, `SIGNER_NO_STATIONS`, `SIGNER_ROLE_EXCLUSIVE`, `BRANCH_NOT_OF_CUSTOMER`, `CUSTOMER_ONLY_FOR_SIGNER`. Màn dịch đúng từng mã. | `apiCall` [Hồi quy], Vitest lỗi | Dùng cùng một thông báo cho cả năm mã. |
-| 08-12 | Có `user.manage`, lần lượt thiếu `role.manage`, cả hai quyền nhóm, `customer.view` | Đúng Q4 trên vai trò, nhóm, khách hàng và chi nhánh. Không GET kể cả tìm và tải trước. Ô khóa nêu đúng quyền vi/en. Thiếu `role.manage` thì không có nút Tạo người dùng. Sửa tên rồi GET còn nguyên liên kết đã dựng. | E2E đếm GET, `expectSafe`, `expectExactIdSet` | Gửi mảng rỗng hoặc `null` từ ô khóa. |
-| 08-13 | Lưu cột người dùng và lọc, sau đó lưu cột vai trò | PUT tùy chọn AD-01 giữ cột hai bảng. Chỉ giữ `locked: false` và `role` hợp lệ. Loại mã lạ, `q`, `station_id`. Tải lại đúng cột và lọc. | Vitest với nguồn vai trò, e2e `expectSafe` | Lưu thẻ vai trò làm mất lọc hoặc ghi cả query. |
-| 08-14 | Tạo người, đổi mật khẩu tạm trên AUTH-02. Hủy rồi xác nhận cấp lại cho người đó | Hủy gửi 0 POST. Xác nhận gửi đúng một POST `/users/:id/reset-password` với `{}`. Phiên cũ GET `/me` trả 401. Cả hai lần đăng nhập tạm đều buộc đổi, đổi xong cờ tắt. Nhật ký đúng người, có lần bật lại cờ. | E2E hai phiên, `fillSecret`, `apiCall`, `expectSafe` | Gửi trước xác nhận hoặc dùng sai id. |
-| 08-15 | Mở kết quả tạo và cấp lại, đóng rồi Back, đổi người hoặc đổi phạm vi | Chỉ hiện mật khẩu trong kết quả tương ứng. Không hiện lại, không có trong cache truy vấn hay mutation, URL, storage và nhật ký. | Vitest kiểm cache, e2e `expectSafe` | Trả nguyên phản hồi vào mutation hoặc giữ bí mật khi đóng. |
-| 08-16 | Tự cấp lại từ WEB | Không cho gửi từ màn. Gọi thẳng trả 403 `SELF_RESET_FORBIDDEN`. Phiên còn dùng được, cờ không đổi. Tự đổi qua AUTH-02. | Vitest thao tác, `apiCall` [Hồi quy] | Hiện thao tác cấp lại dùng được trên chính mình. |
-| 08-17 | Khóa rồi mở khóa người khác | PUT và GET lần lượt `locked: true`, `false`. Phiên cũ mất hiệu lực. Đăng nhập đúng mật khẩu khi khóa trả 401 `ACCOUNT_DISABLED`, sau mở khóa thành công. | E2E hai phiên, `expectSafe` | Bỏ `false` khi mở khóa. |
-| 08-18 | Tạo vai trò mới, gán rồi đổi bộ quyền | Giữ mã và hai tên vi/en. Sau tải lại, GET vai trò và `/me` của người chỉ có vai trò này đúng tập quyền mới. Nhật ký `role` đúng id, trường `permissions`, giá trị trước và sau. | Vitest body, e2e `expectExactIdSet`, `expectSafe` | Chỉ cho gán mã có sẵn hoặc chỉ thêm mà không bỏ quyền cũ. |
-| 08-19 | Sửa vai trò bảo vệ và gán mã không tồn tại | ADMIN chỉ đọc. CUSTOMER_SIGNER đổi tên được với `permissions: []`. Ép sửa ADMIN hoặc cấp quyền cho người ký trả 422 `ROLE_PROTECTED`. Gán mã lạ cho người trả 422 `ROLE_NOT_FOUND`. | E2E đọc lại, `apiCall` [Hồi quy], Vitest lỗi | Mở sửa quyền người ký hoặc nhầm lỗi mã lạ với 404. |
-| 08-20 | Trùng tên đăng nhập hoặc mã vai trò, hết thời gian chờ khóa | 409 `CONFLICT` tại `username` hoặc `code`. 429 theo 08-S3. Giữ bản nháp và mở lại nút. | E2E trùng, Vitest mô phỏng 429 | Gắn sai ô hoặc xóa bản nháp khi lỗi. |
-| 08-21 | Đọc, ghi theo 08-S1–08-S5. Rút quyền cùng id khi đang chờ | Mỗi thao tác ghi một lần. Chưa tải lại khi đang chờ phiên. Phiên mới không nhận dữ liệu, lỗi hay mật khẩu cũ. Cùng phạm vi thì kiểm đủ tiền tố khi quay lại. | Vitest `createDeferred` | Gửi từ callback cũ, bỏ chờ phiên hoặc chỉ làm mới khi còn mở. |
-| 08-22 | [Bố cục] Hai thẻ, hộp sửa người, vai trò và xác nhận cấp lại | Đủ bốn khổ theo quy ước. Thấy ô cuối và nút xác nhận. Đo cả thao tác bỏ chọn vai trò trên hai khổ điện thoại. | E2E helper bố cục chung | Nút bỏ chọn dưới 48×48px trên điện thoại. |
+| Tệp | Việc |
+|---|---|
+| `client/endpoints/users.ts`, `client/endpoints/roles.ts` | Mới. `roles.ts` của 8A chỉ có `listRoles` |
+| `client/endpoints/customers.ts`, `queries/customers.ts` | Chỉ thêm `getCustomer`, `useGetCustomer` |
+| `client/index.ts` | Chỉ thêm export |
+| `packages/api-client/test/users.test.ts` | Mới, gồm cả `listRoles`, `getCustomer` |
+| `queries/users.ts`, `queries/roles.ts`, `queries/users.test.tsx` | Mới |
+| `pages/users/{user-form,user-helpers}.ts`, `pages/users/user-form.test.ts` | Mới. Logic thuần, không React |
+| `pages/users/useDeniedQuery.ts` | Mới |
+| `pages/users/{UsersPage,UsersTab,RolesTab,UserFormModal,CustomerField,CheckboxPicker,ResetPasswordModal,TempPasswordDialog}.tsx` | Mới |
+| `pages/users/{UsersPage,UsersTab,UserFormModal,CheckboxPicker,temp-password}.test.tsx` | Mới, mỗi tệp dưới khoảng 700 dòng |
+| `routes/management/users.tsx`, `i18n/{vi,en}/users.json` | Mới |
+| `e2e/real/{users.spec,users.fixture}.ts` | Mới |
+| `test/helpers/k7.ts` | Chỉ thay `getUserKey` tạm ở dòng 9–10 bằng `usersKeys.getUser`. Không đổi danh sách khóa |
+
+Không sửa `queries/org.ts`, `queries/teams.ts`, `components/admin/*`, `SessionProvider`, AUTH-02, router, menu, `errors.json`, `common.json`, `nav.json`, fixture chung, shared, máy chủ.
+
+**Hợp đồng máy chủ dễ làm sai** Đã đối chiếu `packages/shared/src/schemas/users.ts`, `M1/users.service.ts`.
+
+- **PUT thay toàn bộ.** `updateUserSchema` bắt buộc `full_name, locale, role_codes, station_ids, all_stations, locked`. Thiếu một trường là 400. Bỏ `email`, `phone`, `customer_id` thì máy chủ hiểu là `null` và xóa giá trị cũ. Chỉ `team_id`, `branch_ids` được bỏ để giữ nguyên. Vì vậy trường bị khóa do thiếu quyền **vẫn phải gửi giá trị gốc** lấy từ GET chi tiết, trừ hai trường này. (Bản kế hoạch trước ghi "PUT không gửi `role_codes`" là sai, đã sửa.)
+- Gửi `team_id` cũ của nhóm ngoài phạm vi người gọi bị 404. Không đổi nhóm thì **bỏ hẳn khóa** `team_id`. Đổi thẳng từ nhóm đang hoạt động sang nhóm khác trả 409 `CONFLICT` không có `details.field`.
+- `branch_ids` của người nội bộ, kể cả `[]`, trả 422 `CUSTOMER_ONLY_FOR_SIGNER`.
+- 422 của ADMIN, người ký, nhóm và `LAST_ADMIN` đều không có `details.field`.
+- Tạo và cấp lại trả `temp_password`. Tự cấp lại trả 403 `SELF_RESET_FORBIDDEN` cả trên WEB. Mọi lệnh ghi cần phiên WEB.
+- Quản lý phạm vi hẹp không thấy người ký, người có "tất cả trạm" hay người có quyền cao hơn (404).
+
+**Giao diện mã đã chốt** Tên, tham số và kiểu trả về giữ đúng như dưới.
+
+```ts
+// client/endpoints/users.ts – mỗi hàm ghi parse bằng schema shared như endpoints/teams.ts
+getUser(http: Http, id: number, signal?: AbortSignal): Promise<UserDto>
+createUser(http: Http, input: CreateUserInput): Promise<CreateUserResponse>
+updateUser(http: Http, id: number, input: UpdateUserInput): Promise<UserDto>
+resetUserPassword(http: Http, id: number): Promise<ResetPasswordResponse>      // body {}
+// client/endpoints/roles.ts, customers.ts
+listRoles(http: Http, signal?: AbortSignal): Promise<RoleDto[]>
+getCustomer(http: Http, id: number, signal?: AbortSignal): Promise<CustomerDto>
+
+// queries/roles.ts, queries/customers.ts, queries/users.ts – hook đọc mới đều dùng useScopedQuery
+rolesKeys.listRoles(userId)      // ['roles', 'listRoles', userId]
+useListRoles(enabled?: boolean)  // quyền role.manage
+useGetCustomer(id: number | null, enabled?: boolean)  // customer.view, ['customers', 'getCustomer', userId, id]
+usersKeys.getUser(userId, id)    // ['org', 'getUser', userId, id]
+useGetUser(id: number | null, enabled?: boolean)      // user.manage
+
+USER_LOCK_ID = 'users'
+USER_CANCEL_KEYS = [['org','listUsers'], ['org','getUser'], ['org','listCandidates'], ['teams']]
+USER_INVALIDATION_KEYS = [['org','listUsers'], ['org','getUser'], ['org','listCandidates'], ['teams'], ['roles'], ['audit']]
+type OnTempPassword = (tempPassword: string) => void;
+useUserMutations(): {
+  deps; scopeGenAtRender; syncState; retrySessionRefresh; acknowledgeReload;   // như useTeamMutations
+  create(p: { input: CreateUserInput; expectedScope: number; onTempPassword: OnTempPassword }): Promise<ScopedWriteResult<{ user: UserDto }>>;
+  update(p: { id: number; input: UpdateUserInput; expectedScope: number }): Promise<ScopedWriteResult<UserDto>>;
+  resetPassword(p: { id: number; expectedScope: number; onTempPassword: OnTempPassword }): Promise<ScopedWriteResult<{ userId: number }>>;
+}
+
+// pages/users/user-form.ts – thuần, không i18n, không React
+interface UserDraft {
+  username: string; full_name: string; email: string; phone: string; locale: UserLocale;
+  roleCodes: string[]; allStations: boolean; stationIds: number[]; teamId: number | null;
+  customerId: number | null; branchIds: number[]; locked: boolean;
+}
+type UserFormField = 'username' | 'full_name' | 'email' | 'phone' | 'locale' | 'role_codes'
+  | 'all_stations' | 'station_ids' | 'team_id' | 'customer_id' | 'branch_ids' | 'locked';
+emptyUserDraft(): UserDraft
+draftFromUser(user: UserDto): UserDraft
+isSignerDraft(draft): boolean            // có CUSTOMER_SIGNER
+effectiveAllStations(draft): boolean     // người ký false; có ADMIN true; còn lại draft.allStations
+changeCustomer(draft, customerId: number | null): UserDraft   // đổi id và xóa branchIds trong cùng một lần đặt state
+buildCreateInput(draft): CreateUserInput
+buildUpdateInput(draft, base: UserDto): UpdateUserInput
+validateUserDraft(draft, opts: { mode: 'create' | 'edit'; canManageRoles: boolean; base?: UserDto }): Partial<Record<UserFormField, string>>  // giá trị là khóa i18n
+interface CallerAccess { roles: readonly string[]; permissions: readonly string[]; allStations: boolean }  // từ me
+type RoleLock = { kind: 'missing_permission'; permission: 'customer.view' | 'team.view' } | { kind: 'not_assignable' };
+roleLock(role: RoleDto, base: UserDto | null, caller: CallerAccess): RoleLock | null
+USER_ERROR_CODE_TO_FIELD: Record<string, UserFormField>
+
+// pages/users/CheckboxPicker.tsx – 8B dùng lại, không sửa
+interface CheckboxPickerOption<V extends string | number> { value: V; label: string; lockedReason?: string }  // có lockedReason thì khóa mục đó
+CheckboxPicker<V extends string | number>(props: {
+  label: string; description?: string; options: readonly CheckboxPickerOption<V>[]; value: readonly V[];
+  onChange: (next: V[]) => void; disabled?: boolean; error?: string | null; 'data-testid'?: string;
+})
+```
+
+**Bảng dữ liệu gửi** `buildCreateInput`, `buildUpdateInput` làm đúng bảng. "Bỏ" nghĩa là không có khóa trong đối tượng.
+
+| Trường | Nội bộ, không ADMIN | Nội bộ, có ADMIN | Có `CUSTOMER_SIGNER` |
+|---|---|---|---|
+| `role_codes` | `draft.roleCodes` | như trái | như trái |
+| `all_stations` | `draft.allStations` | `true` | `false` |
+| `station_ids` | `draft.stationIds`, kể cả khi bật tất cả trạm (không làm mất gán cũ) | như trái | `[]` |
+| `team_id` khi tạo | Bỏ nếu `null`, còn lại gửi id | như trái | Bỏ |
+| `team_id` khi sửa | Bỏ nếu bằng `base.team_id`, còn lại gửi id hoặc `null` | như trái | Bỏ nếu `base.team_id` là `null`, còn lại gửi `null` |
+| `customer_id` | `null` | `null` | `draft.customerId` |
+| `branch_ids` | Bỏ | Bỏ | Tạo: luôn gửi mảng. Sửa: bỏ nếu cùng khách hàng và cùng tập id với bản gốc, còn lại gửi mảng |
+| `email`, `phone` | Cắt khoảng trắng, rỗng thành `null` | như trái | như trái |
+
+`username` chỉ khi tạo, `locked` chỉ khi sửa. Bỏ chọn ADMIN thì ô "Tất cả trạm" trở về `draft.allStations`, không ghi đè nháp.
+
+**Khóa từng vai trò** `roleLock` xét theo thứ tự, gặp dòng đúng đầu tiên thì dừng. Mục bị khóa giữ nguyên trạng thái đang chọn hay không chọn. Nhờ đó không đổi được loại người dùng khi việc đổi sẽ xóa liên kết đang bị khóa theo Q4.
+
+| Thứ tự | Điều kiện | Kết quả |
+|---|---|---|
+| 1 | `CUSTOMER_SIGNER`, người gọi thiếu `customer.view` | Khóa cả hai chiều, nêu quyền `customer.view` |
+| 2 | `CUSTOMER_SIGNER`, bản gốc là người nội bộ có nhóm, người gọi thiếu cả `team.view` lẫn `team.manage` | Khóa, nêu quyền `team.view` |
+| 3 | Bản gốc đã có vai trò này, hoặc người gọi có `ADMIN` | Không khóa |
+| 4 | Vai trò `ADMIN` | `not_assignable` |
+| 5 | `CUSTOMER_SIGNER`, người gọi không có tất cả trạm | `not_assignable` |
+| 6 | Vai trò chứa quyền người gọi không có | `not_assignable` |
+| 7 | Còn lại | Không khóa |
+
+Máy chủ vẫn là nơi quyết định (`M1/users.service.ts:342–375,795–815,1030–1059`), giao diện chỉ khóa trước để người dùng không gặp 403.
+
+**Kiểm ở biểu mẫu** `validateUserDraft` kiểm ba điều sau bằng mã riêng, vì schema shared cho qua. Sau đó `safeParse` đầu ra của `buildCreateInput` hoặc `buildUpdateInput` bằng schema shared, lấy ô từ `issue.path[0]` của **mọi** lỗi. Schema đã bắt được người nội bộ thiếu trạm (`station_ids`), email sai, tên trống và quá dài.
+
+1. `role_codes` rỗng khi có `role.manage` → chặn cả lúc tạo và sửa (chủ dự án chốt 19/12/2026). Thiếu `role.manage` thì không kiểm, giữ vai trò gốc kể cả rỗng.
+2. Người ký kèm vai trò khác → lỗi ở `role_codes`, dùng `errors:SIGNER_ROLE_EXCLUSIVE`.
+3. Người ký chưa có khách hàng → lỗi ở `customer_id`, dùng `errors:SIGNER_CUSTOMER_REQUIRED`.
+
+`USER_ERROR_CODE_TO_FIELD`: `ADMIN_REQUIRES_ALL_STATIONS` → `all_stations`. `ROLE_NOT_FOUND`, `SIGNER_ROLE_EXCLUSIVE`, `TEAM_LEAD_NOT_ELIGIBLE` → `role_codes`. `SIGNER_CUSTOMER_REQUIRED`, `CUSTOMER_NOT_FOUND` → `customer_id`. `BRANCH_NOT_OF_CUSTOMER` → `branch_ids`. `SIGNER_NO_STATIONS`, `TEAM_LEAD_OUT_OF_SCOPE` → `station_ids`. `TEAM_MEMBER_OUT_OF_SCOPE` → `team_id`. Mã khác, gồm `LAST_ADMIN`, `CUSTOMER_ONLY_FOR_SIGNER`, 403, 404 và 409 không có `details.field`, hiện ở thông báo chung. Truyền vào `mapApiErrorToForm` đúng các ô **đang hiện**, để lỗi của ô bị ẩn tự về thông báo chung.
+
+**Giao diện đã chốt**
+
+- **Route** `access: { anyOfPermissions: ['user.manage', 'role.manage'] }`, `nav:users`, `order: 40`, `IconUsers`. `UsersPage` dùng `Tabs` với `keepMounted={false}`, thẻ được phép đầu tiên mở sẵn, thẻ không đủ quyền không dựng. Không ghi thẻ vào URL.
+- **Thẻ Vai trò của 8A** chỉ đọc: tên theo ngôn ngữ, mã, số quyền, giờ cập nhật. Không có nút ghi, chưa có tùy chọn cột.
+- **Cột** `user-helpers.ts` xuất `AD01_COLUMNS` gồm **cả hai bảng** ngay từ 8A: `users.username`, `users.roles`, `users.stations`, `users.team`, `users.locked`, `users.last_login_at`, `users.updated_at`, `roles.code`, `roles.permissions`, `roles.updated_at`. Họ tên và tên vai trò luôn hiện. Hai thẻ truyền cùng `AD01_COLUMNS` và cùng `buildAd01Filters(roles, canManageRoles)`. `GET /roles` lỗi thì `prefs.isPending` luôn đúng, nên khi đó khởi tạo bằng bộ lọc rỗng, không chờ `prefs.isPending` như mẫu AD-05. Khai thiếu bảng kia thì lần lưu sẽ xóa cột của bảng kia (`queries/preferences.ts:171–203,308–319`).
+- **Lọc** `q` áp khi bấm Tìm hoặc Enter. `role` khóa khi thiếu `role.manage`. `station_id`, `locked` (tất cả, đang khóa, đang hoạt động). Đổi lọc về trang 1. Trang vượt quá tổng thì lùi về trang cuối. `buildAd01Filters` trả `{ locked: 'boolean', role: <mã từ GET /roles> }`, thiếu `role.manage` thì chỉ `{ locked: 'boolean' }`. `sourcesReady` là `rolesQuery.isSuccess` khi có `role.manage`, còn lại `true`. `GET /roles` lỗi thì vẫn tải danh sách người, bỏ bộ lọc đã lưu.
+- **Chọn nhiều** (vai trò, trạm, chi nhánh, sau này là quyền ở 8B) dùng chung `CheckboxPicker`: danh sách ô chọn theo mẫu `TeamFormModal.tsx:732–790`, có ô lọc khi trên 10 mục, khóa được cả danh sách hoặc từng mục. Không dùng `MultiSelect` (nút xóa thẻ nhỏ hơn 48px). Bật, tắt một mục phải giữ nguyên mọi giá trị đã chọn mà danh sách đang không hiện.
+- **Trạm** chỉ gửi id người dùng tự chọn, không tự thêm trạm con. `me.stations.all === false` thì khóa ô "Tất cả trạm".
+- **Nhóm** là `Select` có mục "Không thuộc nhóm", nhãn gồm tên nhóm và trạm. Nhóm gốc không có trong danh sách thì hiện "Nhóm hiện tại (ngoài danh sách được xem)", không hiện id.
+- **Người ký** Có `CUSTOMER_SIGNER` thì ẩn trạm và nhóm, hiện khách hàng và chi nhánh kèm câu "Không chọn chi nhánh nghĩa là được ký cho toàn bộ chi nhánh của khách hàng".
+- **`CustomerField`** gồm ô tìm và nút Tìm (gửi `q`), `Select` các khách hàng của trang, `Pagination` khi trên 50. Khách hàng đang chọn không có trong trang thì lấy tên bằng `useGetCustomer`.
+- **Q4** Thiếu quyền thì không GET, khóa ô, hiện `common:missingPermission` với tên quyền: vai trò `role.manage`, nhóm `team.view`, khách hàng và chi nhánh `customer.view`. Thiếu `role.manage` thì không có nút Tạo người dùng. Nguồn chọn tải lỗi thì khóa ô đó, có nút Thử lại **trong hộp**, giữ giá trị nháp. Lưu không chờ nguồn chọn, chỉ chờ bản gốc của người đang sửa.
+- **Tên quyền** 16 nhãn vi/en đặt lồng hai cấp trong `users.json` (`permissions.user.manage`, `permissions.audit.view_auth`…), vì i18next tách khóa theo dấu chấm. 8B dùng lại.
+- **Mật khẩu tạm** hiện trong `TempPasswordDialog` với `data-testid="temp-password"`, cho bôi đen, không có nút chép. Không đóng bằng Esc hay bấm nền. Đóng là xóa khỏi state.
+- **Cấp lại** Khóa thao tác ở dòng của chính mình và chặn lại trong hàm xử lý. Người khác thì qua `ResetPasswordModal` xác nhận rồi mới gửi.
+
+**Ranh giới mật khẩu tạm** Làm đúng mẫu này. Mật khẩu chỉ đi qua một biến cục bộ, không vào kết quả hook.
+
+```ts
+// queries/users.ts, trong create()
+request: async (ctx) => {
+  const res = await createUser(http, input);
+  ctx.assertScope();
+  onTempPassword(res.temp_password);
+  return { user: res.user };          // T không chứa mật khẩu
+},
+// UsersTab.tsx, trong hàm gửi
+const box: { value: string | null } = { value: null };
+const result = await mutations.create({ input, expectedScope, onTempPassword: (v) => { box.value = v; } });
+if (!mountedRef.current || getScopeGeneration() !== expectedScope || openSeqRef.current !== seq) return;
+if (result.status === 'succeeded' && box.value !== null) { /* setSecret({ username, password: box.value, scope: expectedScope }) rồi mới đóng hộp cũ */ }
+```
+
+- Hộp tạo và hộp xác nhận cấp lại **giữ mở, khóa nút và không đóng được** trong lúc gửi. Đóng ngay khi bấm xác nhận sẽ tăng `openSeq` và làm mất mật khẩu dù máy chủ đã đổi.
+- Cấp lại so thêm id đích của hộp đang mở với id đã gửi. `username` lấy từ dòng đã chốt lúc mở.
+- Chỉ dựng `TempPasswordDialog` khi `secret.scope` bằng thế hệ hiện tại. Đổi thế hệ thì xóa `secret`.
+- GET sau ghi lỗi, kể cả 403 theo 08-S6, không đóng hộp kết quả.
 
 **Bảng trạng thái bất đồng bộ** Áp dụng cả các dòng chung.
 
-| ID | Thao tác và điều kiện bắt đầu | Tình huống | Hành động bắt buộc |
+| ID | Tình huống | Hành động bắt buộc |
+|---|---|---|
+| 08-S1a | Mở sửa A rồi B khi GET A chưa về. GET lỗi. Cache cũ đang tải lại lúc mở | Chỉ dựng nháp khi `query.isSuccess && !query.isFetching` **và** `readSettledQuery` có dữ liệu đúng id. Chỉ dùng `readSettledQuery` ở lần dựng đầu sẽ lấy nhầm cache cũ trước khi GET bắt đầu. Bản gốc chốt một lần, GET nền không ghi đè nháp. Ngay trước PUT kiểm lại thế hệ, `openSeq`, id và `readSettledQuery`. Thiếu thì 0 PUT và có nút Tải lại trong hộp |
+| 08-S2 | Đổi khách hàng A sang B, GET chi nhánh A về sau, thành công hoặc lỗi | `changeCustomer` xóa chi nhánh ngay. Chỉ hiện và chọn chi nhánh của B. Bỏ cả dữ liệu lẫn lỗi của A |
+| 08-S3a | Bấm lặp. 429 `RATE_LIMITED` với `details.reason = LOCK_TIMEOUT`. Rời màn hoặc đổi thẻ trước khi có kết quả | Một lệnh. Giữ nháp, mở lại nút, dịch đúng lỗi chờ khóa. Rời màn thì không hiện mật khẩu ở đâu nữa, ghi thành công vẫn làm mới đủ khóa |
+| 08-S4a | Sửa chính mình thành công. Rút quyền hoặc đổi trạm cùng user id khi lệnh đang chờ | `refreshSession: () => id === userId`. Tạo, cấp lại và sửa người khác dùng `'never'`. `/me` lỗi thì chỉ thử lại đọc phiên. Thế hệ đổi thì bỏ dữ liệu, lỗi và mật khẩu của lệnh cũ |
+| 08-S5a | Ghi xong, danh sách tải lại lỗi. Rời màn rồi quay lại | Giữ `awaiting_reload`, báo "đã lưu, chưa tải lại được", chỉ thử lại GET. Xác nhận khi GET của khóa đang xem đã xong và `dataUpdatedAt > writeCompletedAt`, kiểm cả lúc mount. Hộp mật khẩu tạm vẫn mở, không gửi lại lệnh ghi |
+| 08-S6 | GET danh sách hoặc chi tiết trả 403, 404 | `useDeniedQuery(queryKey)` trả `{ deniedError, retry }`: hủy và xóa đúng khóa, tắt truy vấn đến khi bấm thử lại, đóng hộp sửa. Mẫu `TeamsPage.tsx:81–85,122–130,155–181`. Dùng cho đúng hai nguồn này |
+
+**Bảng tiêu chí đạt** Viết trước. Tên ca là `<ID>: <mô tả>`. Một dòng có nhiều ca thì thêm số: `08-F2.1:`, `08-F2.2:`. Lọc bằng cả dấu hai chấm (`-t "08-1:"`), vì `-t "08-1"` khớp luôn 08-10 đến 08-17. Ca có `[Hồi quy]` không cần đỏ. Ca Vitest tạm bỏ **đúng một** điều kiện ở cột cuối, dán dòng `FAIL`, khôi phục rồi chạy xanh.
+
+| ID | Ca và khẳng định | Tệp | Bỏ điều kiện → khẳng định phải đỏ |
 |---|---|---|---|
-| 08-S1 | Mở sửa người hoặc vai trò | Chuyển A → B khi GET A chưa về, nguồn B lỗi hoặc tải nền | Chỉ lưu từ chi tiết đúng người hoặc dòng đúng id trong danh sách vai trò. Thiếu dữ liệu gốc thì 0 PUT. Không lấy nhãn hay giá trị rỗng thay liên kết gốc. |
-| 08-S2 | Chọn khách hàng B khi đang tải chi nhánh A | GET A về sau B | Xóa ngay lựa chọn A và danh sách A. Chỉ cho chọn từ B. Bỏ cả lỗi và kết quả A. |
-| 08-S3 | Gửi tạo, sửa hoặc cấp lại | Bấm lặp, 429 `RATE_LIMITED` với `details.reason = LOCK_TIMEOUT`, hoặc đóng trước khi có kết quả | Một lệnh. Dịch lỗi chờ khóa nếu còn mở. Không mở lại hộp hoặc hiện mật khẩu trên bản ghi khác. Ghi thành công vẫn xử lý 08-S4. |
-| 08-S4 | Ghi thành công trong cùng phạm vi, kể cả khi rời màn | Sửa chính mình hoặc vai trò mình đang giữ | Chờ `refreshSession()` trước khi làm mới. Các ghi không ảnh hưởng phiên mình sang thẳng 08-S5. Nếu trả `null` hoặc đổi thế hệ thì dừng. Lỗi đọc phiên cùng phạm vi chỉ thử lại bước đọc phiên. |
-| 08-S5 | Ghi xong, phiên còn hợp lệ và cùng thế hệ | Có cache đang mở và đã đóng | Làm mới `['org', 'listUsers']`, `['org', 'getUser']`, `['org', 'listCandidates']`, `teams`, `roles` và `audit` theo K7. Lỗi đọc lại không cấp thêm mật khẩu. |
+| 08-F1 | `buildCreateInput`, `buildUpdateInput` cho mọi ô của bảng dữ liệu gửi, kiểm cả việc **có hay không có khóa** (`Object.hasOwn`) | `user-form.test.ts` | Bỏ so `base.team_id` → ca không đổi nhóm có khóa `team_id`. Luôn gửi `branch_ids` → ca nội bộ có khóa |
+| 08-F2 | `validateUserDraft` cho ba luật, mỗi luật một ca chỉ sai luật đó. Ca thiếu trạm. Ca vừa sai email vừa thiếu trạm ra **cả hai** lỗi | `user-form.test.ts` | Bỏ từng luật → đúng ca đó đỏ. Chỉ lấy lỗi đầu của schema → ca hai lỗi đỏ |
+| 08-F3 | `CheckboxPicker` bật một mục khi có giá trị đã chọn không nằm trong danh sách hiện. Mục có `lockedReason` không bấm được, mục khác vẫn bấm được. Enter trong ô lọc không gửi biểu mẫu ngoài | `CheckboxPicker.test.tsx` | Lấy giá trị mới chỉ từ mục đang hiện → mất giá trị ẩn. Bỏ `disabled` theo mục → mục khóa bấm được |
+| 08-F5 | `roleLock` cho bảy dòng của bảng, mỗi dòng ít nhất một ca chỉ dòng đó quyết định. Dòng 1 kiểm cả người ký sang nội bộ và ngược lại | `user-form.test.ts` | Bỏ từng dòng 1, 2, 4, 5, 6 → đúng ca đó trả `null`. Bỏ dòng 3 → vai trò gốc bị khóa |
+| 08-C1 | URL, phương thức, body, CSRF, `signal` của sáu hàm. Cấp lại gửi `{}`. PUT giữ `false`, `[]` | `api-client/test/users.test.ts` | Bỏ `locked` khỏi body **sau** `parse` → body thiếu khóa |
+| 08-1 | Bốn vai: chỉ `user.manage`, chỉ `role.manage`, cả hai, không có. (1) Route và menu thật nhận một trong hai quyền. (2) Trang dựng đúng tập thẻ. (3) E2E: 0 GET nguồn của thẻ bị cấm. COORD không vào được, gọi thẳng hai danh sách đều 403 | `UsersPage.test.tsx` (ca 1 qua `managementRoutes`, ca 2 dựng trang), e2e đếm GET | Ca 1: đổi `anyOfPermissions` thành một quyền → vai chỉ `role.manage` bị chặn. Ca 2: bỏ lọc thẻ → hiện thẻ bị cấm |
+| 08-3 | Quản lý hẹp có 51 người trong phạm vi, thêm người ngoài nhánh và người quyền cao hơn. Màn và API đúng tập id và `total`. Từ trang 2 đổi từng lọc về trang 1, `locked=false` có trong URL | `UsersTab.test.tsx`, e2e `collectAllApiPages`, `expectUiIdsMatchApi` | Bỏ `setPage(1)` → truy vấn còn `page=2`. Dùng `if (locked)` → URL thiếu `locked=false` |
+| 08-5 | Chọn ADMIN cùng vai trò khác: ô "Tất cả trạm" bật và khóa, body POST **và** PUT đều `all_stations: true`. Bỏ ADMIN thì ô trở lại như trước. Tải lại còn đủ vai trò và cờ | `UserFormModal.test.tsx`, e2e | Dùng `draft.allStations` thay `effectiveAllStations` → body `false` |
+| 08-6, 08-9, 08-11 | API thật trả đúng mã, đọc lại không đổi. **08-6:** ADMIN gửi POST và PUT có vai trò ADMIN, `all_stations: false`, một trạm hợp lệ → `ADMIN_REQUIRES_ALL_STATIONS` (thiếu trạm sẽ ra 400 trước). **08-9:** đổi trạm mất phạm vi nhóm đang tham gia → `TEAM_MEMBER_OUT_OF_SCOPE`. Trưởng **hai** nhóm bỏ vai trò trưởng nhóm → `TEAM_LEAD_NOT_ELIGIBLE`, mất trạm của một nhóm → `TEAM_LEAD_OUT_OF_SCOPE`. **08-11:** `SIGNER_CUSTOMER_REQUIRED`, `SIGNER_NO_STATIONS`, `SIGNER_ROLE_EXCLUSIVE`, `BRANCH_NOT_OF_CUSTOMER`, `CUSTOMER_ONLY_FOR_SIGNER` | e2e `apiCall` `[Hồi quy]` | – |
+| 08-19a | Gán mã vai trò không tồn tại trả 422 `ROLE_NOT_FOUND` | e2e `apiCall` `[Hồi quy]` | – |
+| 08-20a | Tạo trùng `username` trên màn: 409 hiện tại ô, giữ nháp, sửa tên rồi lưu được | e2e | – |
+| 08-E1 | Mỗi mã một ca: các mã 422 ở 08-6, 08-9, 08-11, `LAST_ADMIN`, `ROLE_NOT_FOUND`, 409 đổi nhóm, 409 `details.field = username`, 429 `RATE_LIMITED` với `details.reason = LOCK_TIMEOUT`. Lỗi đúng ô hoặc thông báo chung, vi/en, giữ nháp, nút mở lại, không có `message` hay id từ `details` | `UserFormModal.test.tsx` | Xóa dòng `ROLE_NOT_FOUND` (ô đang hiện) trong `USER_ERROR_CODE_TO_FIELD` → lỗi rơi sang thông báo chung |
+| 08-7 | Khóa hoặc gỡ ADMIN cuối trả 422 `LAST_ADMIN`, vẫn đăng nhập lại được. Ca này tự đăng nhập bằng `adminCredentials` và tự đổi mật khẩu để giữ mật khẩu mới, vì `adminSession` không trả ra | e2e `apiCall` `[Hồi quy]` | – |
+| 08-8 | Tạo với hai vai trò, trạm cha, nhóm ở trạm con. Chỉ sửa tên: body HTTP còn email, điện thoại, ngôn ngữ, hai vai trò, đúng một id trạm cha, không có khóa `team_id`. Tải lại đúng liên kết | `UserFormModal.test.tsx`, e2e `expectExactIdSet` | Bỏ `email` trong `buildUpdateInput` → body HTTP có `email: null` (schema tự điền) |
+| 08-10 | Người ký của khách hàng ở trang 2, chọn hai chi nhánh, lưu, GET lại đúng **hai** id. Đổi khách hàng theo 08-S2. Lưu không chi nhánh, GET trả `branch_ids: []`. Mở sửa lại thấy tên khách hàng | `UserFormModal.test.tsx` `createDeferred`, e2e | Bỏ xóa `branchIds` trong `changeCustomer` → body còn id chi nhánh A |
+| 08-12 | Có `user.manage`, lần lượt thiếu `role.manage`, hai quyền nhóm, `customer.view`. 0 GET nguồn bị thiếu. Ô khóa nêu đúng quyền. Thiếu `role.manage` không có nút Tạo. Sửa tên rồi GET còn nguyên vai trò, nhóm, khách hàng, chi nhánh. Người được sửa chỉ giữ vai trò có quyền là tập con của người gọi, nếu không sẽ 404. Sửa người ký cần người gọi có tất cả trạm | `UserFormModal.test.tsx`, e2e đếm GET | Bỏ kiểm `customer.view` ở `enabled` của `useListCustomers` (hook này không tự kiểm quyền) → có GET. Gửi `role_codes: []` khi ô khóa → body sai |
+| 08-13a | Lưu cột người dùng và lọc khi cache đã có cột `roles.*`: PUT giữ `roles.*`, `filters_json` chỉ có `locked: false` và `role` hợp lệ, không có `q`, `station_id`, mã lạ. Đặt lại tùy chọn xóa cả bốn lọc | `UsersTab.test.tsx`, e2e tải lại | Chỉ khai cột `users.*` → mất `roles.*` |
+| 08-14 | Tạo, đăng nhập bằng mật khẩu tạm, bị buộc đổi, đổi ở AUTH-02 thì `must_change_password` tắt. Hủy cấp lại gửi 0 POST, xác nhận gửi đúng một POST `{}` tới đúng id. Phiên cũ GET `/me` trả 401. Đăng nhập lại buộc đổi, đổi xong cờ tắt. Nhật ký đúng người, có lần bật lại cờ | `temp-password.test.tsx`, e2e hai phiên, `fillSecret` | Gọi `resetPassword` khi mở hộp xác nhận → có POST trước xác nhận. Đóng hộp ngay khi bấm xác nhận → không hiện mật khẩu |
+| 08-15 | Sau tạo và cấp lại: mật khẩu chỉ có trong hộp kết quả. Quét toàn bộ query cache, mutation cache, `useScopedWriteState`, URL, storage đều không có. Đóng, Back, đổi người, đổi phạm vi thì không còn trong DOM. Nhật ký không có | `temp-password.test.tsx`, `queries/users.test.tsx`, e2e, đều dùng `expectSafe` | `create` trả nguyên `res` từ `request` → ca hook thấy mật khẩu trong `result.data`. Bỏ `setSecret(null)` khi đóng → còn trong DOM |
+| 08-16 | Dòng của mình: thao tác cấp lại bị khóa, gọi thẳng hàm xử lý gửi 0 POST. API trả 403 `SELF_RESET_FORBIDDEN`, phiên còn dùng được, `must_change_password` không đổi | `UsersTab.test.tsx`, e2e `apiCall` `[Hồi quy]` | Bỏ `disabled` của thao tác → nút bấm được |
+| 08-17 | Khóa rồi mở khóa: body và GET lần lượt `true`, `false`. Phiên cũ mất hiệu lực. Đăng nhập khi khóa trả 401 `ACCOUNT_DISABLED`, mở khóa thì vào được | `UserFormModal.test.tsx`, e2e hai phiên | Gửi `locked: true` cố định → body lần hai sai |
+| 08-2a, 08-4a | `[Hồi quy]` Phiên APP: GET danh sách, **chi tiết** người và vai trò 200, ba lệnh ghi người 403 `WEB_SESSION_REQUIRED`. Quản lý hẹp: GET, PUT, cấp lại ngoài phạm vi 404. Gán ADMIN, `CUSTOMER_SIGNER` hoặc vai trò vượt quyền 403. Dữ liệu không đổi | e2e `apiCall` | – |
+| 08-W1 | Hook ghi truyền đúng `lockId`, quyền, thế hệ, hai danh sách khóa (kỳ vọng **viết thẳng trong ca**, không nhập hằng sản phẩm) và chính sách đọc phiên của từng lệnh. Đổi thế hệ sau `await` lõi trả `stale` | `queries/users.test.tsx`, `expectK7Invalidated`, `expectK7Untouched` | Xóa một khóa làm mới → đỏ. Bỏ so thế hệ sau lõi → trả `succeeded` |
+| 08-21a | 08-S1a, S2, S3a, S4a, S5a, S6, mỗi dòng một ca trở lên, phản hồi điều khiển bằng `createDeferred`. S4a có ca rút quyền cùng user id khi lệnh tạo đang chờ: không mật khẩu, không lỗi cũ. Đối chứng xem bảng dưới | `UsersTab.test.tsx`, `UserFormModal.test.tsx` | Bảng dưới |
+| 08-22a | `[Bố cục]` Hai thẻ, hộp tạo nội bộ, hộp người ký, hộp **sửa**, xác nhận cấp lại. Bốn khổ: không tràn, thấy ô cuối và nút lưu **sau khi cuộn**. Hai khổ điện thoại: vùng bấm và cỡ chữ của mọi ô nhập, đo khi danh sách vai trò, trạm đã tải và khi hộp thả xuống đang mở. **Bỏ chọn** một vai trò trên điện thoại | e2e | – |
 
-**Hợp đồng và bẫy**
+**Dựng đối chứng cho 08-21a** Mỗi ca dựng dữ liệu sao cho chỉ điều kiện cần chứng minh chặn được.
 
-- Cấm tự cấp lại cả trên WEB (việc 35). `temp_password` nằm cạnh `user` khi tạo, đứng riêng khi cấp lại. Giữ cục bộ theo K10. Xem `M1/users.service.ts:983,1241–1247,1277–1311`.
-- D45 phải qua schema và kiểm quyền trước. `false` với mảng trạm rỗng của người nội bộ trả 400 `VALIDATION_FAILED`. Lỗi D45 không có `details.field` (`M1/users.service.ts:87–95`).
-- Dùng `CreateUserInput`, `UpdateUserInput`. Đọc `roles`, ghi `role_codes` (tối đa 50). Mỗi mảng trạm, chi nhánh tối đa 500. `username` chỉ khi tạo, `locked` chỉ khi sửa. Bỏ hẳn `branch_ids` cho người nội bộ. Khi PUT, bỏ `team_id` là giữ, gửi `null` là gỡ. Bỏ `branch_ids` chỉ giữ chi nhánh người ký nếu cùng khách hàng (`M1/users.service.ts:1062–1077`). Khóa chi tiết người dùng là `['org', 'getUser', userId, id]` (cùng tiền tố K7 đã làm mới ở 7A, 7B). Đổi thẳng `team_id` từ nhóm đang hoạt động sang nhóm khác trả 409 `CONFLICT` với `details: { user_id }`, không có `details.field` (`M1/users.service.ts:579–588`): chỉ gắn lỗi vào ô theo `details.field`, còn lại hiện thông báo chung, không in `details`.
-- **Vai trò khi tạo, sửa (chủ dự án chốt 19/12/2026):** tạo người dùng phải có ít nhất một vai trò. Thiếu `role.manage` thì không có nút Tạo người dùng, chỉ sửa người đã có, và PUT không gửi `role_codes` (giữ vai trò hiện có). Có `role.manage` thì ô vai trò không được để trống khi tạo hay khi sửa: chặn lưu ở giao diện, báo tại ô vi/en. API vẫn nhận mảng rỗng, nên kiểm ở Vitest biểu mẫu; e2e kiểm nút Tạo không có khi thiếu `role.manage`.
-- Lấy vai trò từ `GET /roles`, khóa `['roles', 'listRoles', userId]`. Dùng `CreateRoleInput`, `UpdateRoleInput`, `name_vi,name_en` và `PERMISSIONS`. Chỉ POST gửi `code`. Không dùng `ROLE_CODES` làm danh sách gán. Phân biệt quyền đang có với quyền thêm mới (`M1/roles.service.ts:189–214`).
-- Theo Task 6, dùng `tableKey` là `users` và `roles`. Kiểm nguồn mã trước lưu tùy chọn: chỉ chờ `GET /roles` cho `sourcesReady` khi có `role.manage`; thiếu `role.manage` thì `sourcesReady = true` và `allowedFilters` chỉ giữ `{ locked: 'boolean' }`, để thẻ Người dùng vẫn lưu, đặt lại được cột (`queries/preferences.ts:211–227,283–291`). Lỗi chờ khóa theo `apps/api/src/db/pg-utils.ts:34–36` và `i18n/api-error.ts:108–116`.
+| Ca | Dữ liệu dựng | Bỏ → đỏ |
+|---|---|---|
+| S1a, lấy cache cũ | Cache của A đã xong từ trước nhưng quá hạn. Mở A, giữ GET mới. Ở lần dựng đầu cache còn `idle` nên `readSettledQuery` vẫn trả dữ liệu cũ | Bỏ `!query.isFetching` → nháp có tên cũ |
+| S1a, callback lượt trước | Mở A, giữ callback gửi, đóng, mở lại **cùng A**, cache hợp lệ, rồi gọi callback cũ | Bỏ so `openSeq` → 1 PUT |
+| S2 | Chọn A, giữ GET chi nhánh A, chọn B. Hai ca: GET A trả dữ liệu, GET A trả lỗi, đều sau khi đã chọn B | Bỏ `customerId` khỏi khóa của `useListBranches` → chi nhánh hoặc lỗi của A hiện khi đang chọn B |
+| S3a | Giả lập `useUserMutations` có lệnh ghi chưa hoàn tất, gửi biểu mẫu hai lần liền. Đếm số lần gọi hook, không đếm POST vì lõi đã tự chặn bằng `busy` | Bỏ chặn gửi lặp ở giao diện → gọi hook 2 lần |
+| S4a | Sửa chính mình | Đổi thành `'never'` → 0 GET `/me` |
+| S5a | Cache thành công, `idle`, không bị đánh dấu cũ, nhưng `dataUpdatedAt <= writeCompletedAt` | Bỏ so mốc thời gian → pha chờ thoát sớm |
+| S6 | GET danh sách trả 403 sau khi đã có dữ liệu. Kiểm riêng `getQueryData` của đúng khóa và DOM | Bỏ xóa cache → `getQueryData` còn dữ liệu |
 
-**Kiểm tra xong** Chạy riêng `pnpm --filter @vpm/web e2e:real users.spec.ts`, rồi B và `pnpm check:test-safety`. Ghi bằng chứng theo ID trong PR.
+**Bẫy** Các lỗi bị trả lại nhiều lần ở 7A, 7B. Tự rà từng dòng trước khi mở PR.
 
-**Ảnh** Hai thẻ, ADMIN khóa tất cả trạm, chọn chi nhánh và xác nhận cấp lại trước khi gửi. Chụp hai khổ, đủ vi/en theo quy ước chung. Không chụp mật khẩu tạm.
+- Khẳng định có thể in dữ liệu: không dùng `toHaveText`, `toEqual`, `toHaveValue` cho thông báo lỗi, body, DTO, mật khẩu. So trong bộ nhớ rồi `expectSafe(boolean, 'câu cố định')`. Có cả ca Playwright.
+- Kỳ vọng lấy từ chính hằng của sản phẩm thì không bắt được lỗi. Viết thẳng giá trị.
+- Một ca đỏ mà hai điều kiện cùng che thì không chứng minh gì. Mỗi ca chỉ để một điều kiện chặn.
+- Nút thử lại đặt sau hộp thoại thì không bấm được. Mọi đường thử lại của hộp nằm trong hộp.
+- `FormModalShell` bọc `<form>`. Nút phụ bên trong cần `type="button"`, Enter trong ô tìm cần `preventDefault()`.
+- Tên dài 200 ký tự liền nhau: đặt `overflowWrap: 'anywhere'` ở mọi thông báo và ô có chèn tên. `expectNoOverflowInPageAndDialogs` coi ô nhập chứa chuỗi dài là tràn, nên ca tên dài đo trực tiếp phần tử.
+- `Badge` trong cột thẻ điện thoại dùng `component="span"`. Số đếm có khóa `_one`, `_other` ở cả hai ngôn ngữ.
+- Giới hạn đăng nhập đã tắt sẵn trong e2e thật, không cần đặt lại. Mỗi ca mặc định 60 giây. Ca 51 người đặt `test.setTimeout(180_000)`, tạo người qua API. Quản lý hẹp có thể thấy chính mình, tính cả người đó vào tập id và `total` mong đợi.
+- Tệp `*.test.ts` chạy không có DOM, `*.test.tsx` mới có.
+- Chụp ảnh khi hộp mật khẩu tạm đang mở là lộ bí mật.
+
+**Các bước** Làm theo thứ tự. Mỗi bước: viết ca, chạy đỏ, viết mã, chạy xanh, commit, push. Được chia nhỏ hơn, không dồn nhiều bước vào một commit.
+
+1. Client: ba tệp endpoint, export, `users.test.ts`. Ca 08-C1.
+2. `user-form.ts`, `CheckboxPicker.tsx`. Ca 08-F1–F3, F5.
+3. `queries/users.ts`, `queries/roles.ts`, `useGetCustomer`, đổi `k7.ts`. Ca 08-W1, phần hook của 08-15.
+4. Route, `UsersPage`, `UsersTab`, `RolesTab`, `useDeniedQuery`, `users.json`. Ca 08-1, 08-3, 08-13a, S5a, S6.
+5. `UserFormModal`, `CustomerField`. Ca 08-5, 08-8, 08-10, 08-12, 08-17, 08-E1, S1a–S4a.
+6. `ResetPasswordModal`, `TempPasswordDialog`. Ca 08-14–08-16.
+7. E2E, chia ca theo dữ liệu cần dựng: hành trình người nội bộ, người ký, mật khẩu tạm, phạm vi và quyền, hồi quy API, bố cục.
+8. Đối chứng đỏ còn thiếu, `pnpm check:test-safety`, lệnh B, ảnh, mở PR.
+
+**Kiểm tra xong** Trong lúc làm chỉ chạy tệp liên quan: `pnpm --filter @vpm/web exec vitest run <tệp> -t "<ID>:"`, ca client `pnpm --filter @vpm/api-client exec vitest run test/users.test.ts`, e2e `pnpm --filter @vpm/web e2e:real users.spec.ts`. Trước khi mở PR chạy B và `pnpm check:test-safety`. PR có bảng `ID | tệp:dòng ca | điều kiện đã bỏ (tệp:dòng) | dòng FAIL thật`.
+
+**Ảnh** Hai thẻ, ADMIN khóa tất cả trạm, chọn chi nhánh, xác nhận cấp lại trước khi gửi. Hai khổ 1440×900 và 390×844, đủ vi/en. Không chụp mật khẩu tạm.
+
+### Task 8B – AD-01 thẻ Vai trò
+
+**Phức tạp.** FR-M1-12, D36, D45, Q5. Sau 8A. Một PR. Thêm phần ghi và tùy chọn cột vào thẻ Vai trò đã có. Quyền `role.manage`.
+
+**Đọc trước** Mục "Giao diện mã", "Bẫy" và mã đã gộp của 8A, `khung-crud.md` mục 3 và 4, `packages/shared/src/schemas/roles.ts`, `packages/shared/src/permissions.ts`, `M1/roles.service.ts:85–265`. Trưởng nhóm cập nhật số dòng theo mã 8A trước khi giao.
+
+**Tệp được sửa**
+
+| Tệp | Việc |
+|---|---|
+| `client/endpoints/roles.ts`, `client/index.ts`, `packages/api-client/test/roles.test.ts` | Thêm `createRole`, `updateRole`. Tệp kiểm thử mới |
+| `queries/roles.ts`, `queries/roles.test.tsx` | Thêm hook ghi. Tệp kiểm thử mới |
+| `pages/users/RolesTab.tsx`, `pages/users/{RoleFormModal.tsx,role-form.ts}` | Sửa thẻ, thêm hộp sửa và logic thuần |
+| `pages/users/{RolesTab.test.tsx,RoleFormModal.test.tsx,role-form.test.ts}` | Mới |
+| `i18n/{vi,en}/users.json` | Chỉ thêm khóa trong `roles` |
+| `e2e/real/roles.spec.ts` | Mới. Dùng lại `users.fixture.ts` |
+
+Không sửa thẻ Người dùng và kiểm thử của 8A, trừ ca kiểm "thẻ Vai trò không có nút ghi" nếu có.
+
+**Hợp đồng máy chủ dễ làm sai**
+
+- `POST /roles` gửi `code,name_vi,name_en,permissions`. `PUT /roles/:id` không nhận `code`, thay toàn bộ `permissions`. Mã theo `ROLE_CODE_RE`, chỉ chữ hoa, số và gạch dưới.
+- `ADMIN` luôn trả 422 `ROLE_PROTECTED` khi sửa. `CUSTOMER_SIGNER` sửa được tên, `permissions` phải là `[]`.
+- Người gọi không phải ADMIN: thêm quyền mình thiếu hoặc sửa vai trò mình đang giữ trả 403 `FORBIDDEN`. Quyền vai trò **đã có** mà người gọi thiếu thì được giữ, nên PUT phải gửi lại quyền đó.
+- Trùng mã trả 409 `CONFLICT` với `details.field = 'code'`. Không có `GET /roles/:id`, bản gốc lấy từ dòng trong `GET /roles`.
+
+**Giao diện mã đã chốt**
+
+```ts
+createRole(http: Http, input: CreateRoleInput): Promise<RoleDto>
+updateRole(http: Http, id: number, input: UpdateRoleInput): Promise<RoleDto>
+
+ROLE_LOCK_ID = 'roles'
+ROLE_CANCEL_KEYS = [['roles']]
+ROLE_INVALIDATION_KEYS = [['roles'], ['org','listUsers'], ['org','getUser'], ['org','listCandidates'], ['teams'], ['audit']]
+useRoleMutations(): {
+  deps; scopeGenAtRender; syncState; retrySessionRefresh; acknowledgeReload;
+  create(p: { input: CreateRoleInput; expectedScope: number }): Promise<ScopedWriteResult<RoleDto>>;   // 'never'
+  update(p: { id: number; code: string; input: UpdateRoleInput; expectedScope: number }): Promise<ScopedWriteResult<RoleDto>>;  // đọc lại phiên khi me.roles có code
+}
+
+// role-form.ts
+interface RoleDraft { code: string; name_vi: string; name_en: string; permissions: Permission[] }
+isPermissionLocked(permission, base: RoleDto | null, callerPermissions: readonly string[]): boolean
+  // true khi người gọi thiếu quyền này VÀ bản gốc không có
+buildRoleCreateInput(draft): CreateRoleInput
+buildRoleUpdateInput(draft, base: RoleDto): UpdateRoleInput    // CUSTOMER_SIGNER luôn permissions []
+validateRoleDraft(draft, mode): Partial<Record<'code' | 'name_vi' | 'name_en', string>>
+```
+
+`permissions` gửi theo thứ tự của `PERMISSIONS`. `me.roles` đọc từ phiên sống lúc phát lệnh.
+
+**Giao diện đã chốt**
+
+- `RolesTab` thêm `useListPreferences({ screenCode: 'AD-01', tableKey: 'roles', allowedColumns: AD01_COLUMNS, allowedFilters: buildAd01Filters(roles, true), sourcesReady: rolesQuery.isSuccess })`. Truyền đủ `allowedFilters` như thẻ Người dùng, vì lưu từ thẻ này lọc lại `filters_json` đang có. Truyền `{}` là xóa bộ lọc của thẻ kia.
+- Quyền chọn bằng `CheckboxPicker` của 8A, nhãn `users:permissions.*`, xếp theo `PERMISSIONS`. Khóa mục bằng `lockedReason` theo `isPermissionLocked`. Vai trò không có quyền nào vẫn lưu được.
+- Dòng `ADMIN` khóa thao tác Sửa và có chú thích "Vai trò được bảo vệ". `CUSTOMER_SIGNER` mở hộp sửa, phần quyền khóa kèm chú thích. Mã chỉ nhập khi tạo, sai mẫu thì báo tại ô, không tự đổi sang chữ hoa. Chưa có API xóa vai trò nên không có nút xóa.
+- Người gọi sửa vai trò mình đang giữ mà không phải ADMIN: không đoán trước ở giao diện, hiện lỗi 403 ở thông báo chung.
+
+**Bảng trạng thái bất đồng bộ** Áp dụng các dòng chung và cách làm của 08-S1a, S3a, S5a.
+
+| ID | Tình huống | Hành động bắt buộc |
+|---|---|---|
+| 08-S1b | Mở sửa khi `GET /roles` đang tải, lỗi hoặc dòng đã mất | Chốt bản gốc từ đúng dòng khi truy vấn đã xong. Kiểm lại ngay trước PUT, thiếu thì 0 PUT, có nút Tải lại trong hộp |
+| 08-S4b | Sửa vai trò mình đang giữ | Chờ `refreshSession()` rồi mới làm mới. `/me` lỗi thì chỉ thử lại đọc phiên. Quyền đổi làm tăng thế hệ thì dừng, không báo "đã lưu" trên phiên mới |
+| 08-S5b | Ghi vai trò rồi chuyển sang thẻ Người dùng, quay lại | Khóa `roles` không chặn ghi ở thẻ Người dùng. Quay lại thì tải mới và thoát pha chờ |
+
+**Bảng tiêu chí đạt** Cách viết, đối chứng và bảng bằng chứng như 8A.
+
+| ID | Ca và khẳng định | Tệp | Bỏ điều kiện → khẳng định phải đỏ |
+|---|---|---|---|
+| 08-F4 | `role-form.ts`: quyền người gọi thiếu nhưng bản gốc có thì không khóa và vẫn được gửi. Quyền thiếu cả hai thì khóa. `CUSTOMER_SIGNER` gửi `[]`. Mã sai mẫu, tên trống báo đúng ô | `role-form.test.ts` | Bỏ vế bản gốc trong `isPermissionLocked` → quyền đang có bị khóa |
+| 08-C2 | URL, body, CSRF. PUT không có `code`, giữ `permissions: []` | `api-client/test/roles.test.ts` | Bỏ `permissions` khỏi body **sau** `parse` → body thiếu khóa |
+| 08-18 | Tạo vai trò ở màn, thấy ngay trong ô vai trò của thẻ Người dùng, gán cho một người. Sửa: thêm một quyền **và** bỏ một quyền. GET vai trò còn đúng mã và hai tên, GET vai trò và `/me` của người **chỉ có** vai trò đó đúng tập quyền mới. Nhật ký `role` đúng id, trường `permissions`, giá trị trước và sau | `RoleFormModal.test.tsx`, e2e `expectExactIdSet` | Gộp quyền cũ vào tập gửi → quyền đã bỏ vẫn còn trong body |
+| 08-19 | `ADMIN` khóa Sửa. `CUSTOMER_SIGNER` đổi tên được, body `permissions: []`. API: sửa `ADMIN` hoặc cấp quyền cho người ký trả 422 `ROLE_PROTECTED` | `RolesTab.test.tsx`, `RoleFormModal.test.tsx`, e2e `[Hồi quy]` cho API | Bỏ `disabled` theo mã → nút Sửa của `ADMIN` bấm được |
+| 08-20b | Tạo trùng mã trên màn: 409 hiện tại ô mã, giữ nháp, đổi mã rồi lưu được | e2e | – |
+| 08-E2 | 409 tại ô mã, 403, 422 `ROLE_PROTECTED`, 429 `RATE_LIMITED` với `details.reason = LOCK_TIMEOUT` ở thông báo chung. vi/en, giữ nháp, nút mở lại | `RoleFormModal.test.tsx` | Bỏ `code` khỏi `fields` → lỗi 409 rơi sang thông báo chung |
+| 08-13b | Cache có cột `users.*`, lọc `locked: false` và `role`. Lưu cột ở thẻ Vai trò: PUT còn nguyên cả ba | `RolesTab.test.tsx`, e2e tải lại | Truyền `allowedFilters: {}` → `filters_json` rỗng |
+| 08-W2 | Như 08-W1 cho hai lệnh. Vai trò mình giữ gọi `/me` đúng một lần, vai trò khác 0 lần | `queries/roles.test.tsx` | Đổi thành `'never'` → 0 lần |
+| 08-2b, 08-4b | `[Hồi quy]` Phiên APP: hai lệnh ghi vai trò 403 `WEB_SESSION_REQUIRED`. Người có `role.manage` không phải ADMIN: tạo hoặc thêm quyền mình thiếu, sửa vai trò mình giữ đều 403. ADMIN đọc lại không đổi | e2e `apiCall` | – |
+| 08-21b | 08-S1b, S4b, S5b, mỗi dòng một ca bằng `createDeferred` | `RolesTab.test.tsx`, `RoleFormModal.test.tsx` | S1b: giữ nguyên lượt mở và id, làm dòng đó mất khỏi cache ngay trước khi gọi callback, bỏ kiểm trước PUT → 1 PUT. S4b: giữ `/me` bằng `createDeferred`, kiểm chưa làm mới khóa nào, đổi chính sách thành `'never'` → làm mới chạy trước. S5b: dùng `lockId: 'users'` → thẻ Người dùng bị khóa |
+| 08-22b | `[Bố cục]` Thẻ Vai trò, hộp sửa có đủ 16 quyền. Bốn khổ và vùng bấm như 08-22a | e2e | – |
+
+**Các bước** (1) Client, `role-form.ts`: C2, F4. (2) Hook ghi: W2. (3) `RolesTab`: 08-13b, 08-19, S5b. (4) `RoleFormModal`: 08-18, E2, S1b, S4b. (5) E2E, chia ca theo dữ liệu cần dựng: hành trình vai trò, vai trò bảo vệ và hồi quy API, tùy chọn hai bảng, bố cục. (6) Đối chứng đỏ, `pnpm check:test-safety`, lệnh B, ảnh, PR.
+
+**Kiểm tra xong** Như 8A, thay bằng `roles.spec.ts`, `test/roles.test.ts`. Chạy lại cả `users.spec.ts`. **Ảnh** Danh sách vai trò, hộp tạo, hộp sửa `CUSTOMER_SIGNER` ở hai khổ, đủ vi/en.
 
 ### Task 9 – AD-03 danh mục và AD-04 cấu hình hệ thống
 
@@ -589,7 +878,7 @@ type ListPreferenceState = {
 
 **Phức tạp.** FR-M2-01–08, D9, D10, D25, D40, D54. Sau 6 và 7K. Áp dụng Q3–Q5.
 
-**Tệp được sửa** Bộ `customers`. Thêm `components/{CustomerPicker,CustomerPicker.test}.tsx` dùng chung cho tra khách hàng nhiều trang. Nếu làm song song Task 8 hoặc 11, hai task đó dùng hook Task 2, không phụ thuộc component mới.
+**Tệp được sửa** Bộ `customers`. Thêm `components/{CustomerPicker,CustomerPicker.test}.tsx` dùng chung cho tra khách hàng nhiều trang. Task 8A và 10 đều cần `getCustomer`, `useGetCustomer`: PR gộp trước thêm theo chữ ký ở Task 8A, PR gộp sau dùng lại và bỏ bản của mình. Nếu làm song song Task 8A hoặc 11, hai task đó dùng hook Task 2, không phụ thuộc component mới.
 
 **Kiểm thử viết trước**
 
@@ -740,7 +1029,7 @@ Sau ghi làm mới `['sla']` và `['audit']`. Khi thay đổi mức, làm mới 
 
 ### Task 15 – Kiểm thử liên màn và đối chiếu hai bản build
 
-**Vừa.** Sau 8 và 14. Không kiêm issue sửa lỗi ngoài phạm vi.
+**Vừa.** Sau 8B và 14. Không kiêm issue sửa lỗi ngoài phạm vi.
 
 **Tệp được sửa** `e2e/real/{quan-tri-gd1,phan-quyen-gd1}.spec.ts`, `test/build-no-mock.test.ts`, `routes/management.test.tsx`. Bằng chứng và báo cáo ở issue, PR.
 
@@ -773,7 +1062,7 @@ Sau ghi làm mới `['sla']` và `['audit']`. Khi thay đổi mức, làm mới 
 
 Trưởng nhóm lập bảng **ĐẠT / CHƯA ĐẠT** cho từng dòng, kèm liên kết PR, lần chạy CI, ca kiểm và ảnh. Kết luận **ĐẠT** khi đủ mọi dòng. Còn thiếu bằng chứng hoặc quyết định chặn thì ghi **CHƯA ĐẠT**, nêu rõ task, lỗi và bước tiếp.
 
-- 17/17 task đã gộp vào `dev` (vẫn 15 màn), gồm một PR máy chủ (Task 1), một PR khung dùng chung (Task 7K), hai PR riêng cho AD-02 (Task 7A), AD-06 (Task 7B) và hai PR riêng cho EQ-01 (Task 12), EQ-02 (Task 13). Không còn lỗi **Phải sửa**.
+- 18/18 task đã gộp vào `dev` (vẫn 15 màn), gồm một PR máy chủ (Task 1), một PR khung dùng chung (Task 7K), hai PR riêng cho AD-02 (Task 7A), AD-06 (Task 7B), hai PR cho AD-01 (Task 8A, 8B) và hai PR riêng cho EQ-01 (Task 12), EQ-02 (Task 13). Không còn lỗi **Phải sửa**.
 - Trên cùng commit `dev`, bốn job `check`, `web`, `api-postgres`, `quet-bao-mat` xanh. Dán kết quả lint, typecheck, build, test, 70/70 thư, design:lint, test:build, e2e demo và e2e thật. Ghi số qua/tổng từng bộ, giải thích ca chỉ chạy trên PostgreSQL. Không có lỗi chưa xử lý.
 - 15/15 màn chạy với API thật. Có bảng đối chiếu quyền, cả vi/en, ít nhất 30 ảnh cuối đợt ở hai khổ. Kiểm bốn chiều rộng theo quy ước. Kiểm Q3 cho COORD ở CU-01, CU-02, Q4 giữ tham chiếu khi thiếu quyền và Q5 chỉ lưu bộ lọc trong danh sách trắng. Luồng liên màn Task 15 và các ca từ chối đều qua.
 - Task 1 nâng cấp theo Q1 thu hồi phiên cũ một lần, giữ mốc đã thu hồi. Việc 35 qua hai chiều, nguồn ghi đúng, APP không lấy được giá và BIOS. #53 mục 6 kiểm riêng hai vế `username` dạng email, chỉ che khi thiếu `user.manage`. AD-05 đúng phạm vi việc 34. Không lộ dữ liệu khi đổi người hoặc đổi quyền. D38 và D45 qua cả UI lẫn API.
@@ -806,19 +1095,20 @@ Giao agy qua Orca. Bảng ghi model đầy đủ của người làm. Người s
 | 7A. AD-02 | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Cây trạm, phạm vi và làm mới phiên | 6 |
 | 7K. Khung CRUD | phức tạp | `gemini-4-neon-high` | Astra + BM | Lõi ghi có phạm vi, đọc lại phiên, chuyển ba hook `settings.ts` không đổi hành vi | 7A, 9 |
 | 7B. AD-06 | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Quyền đổi trưởng, thay thành viên | 7A, 7K |
-| 8. AD-01 | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Gán quyền, cấp lại mật khẩu, D45 | 7B |
+| 8A. AD-01 Người dùng | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Gán vai trò, trạm, D45, mật khẩu tạm | 7B |
+| 8B. AD-01 Vai trò | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Bộ quyền, vai trò được bảo vệ, đọc lại phiên | 8A |
 | 9. AD-03, AD-04 | vừa | `gemini-4-neon-medium` | Sol + Terra | Schema cố định, kiểm được từng giới hạn | 6 |
 | 10. CU | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Quyền đọc, ghi khác nhau và cấu hình nhạy cảm | 6, 7K |
 | 11. SLA | phức tạp | `gemini-4-neon-high` | Astra + Terra | Phiên bản độc lập và thay lịch, lễ | 6, 7K |
 | 12. EQ-01 | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Phạm vi, 13 bộ lọc, tra mã và dữ liệu theo quyền | 9–11 |
 | 13. EQ-02 | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Bảy khối, ghi thay thế, giá, BIOS và liên hệ | 12 |
 | 14. EQ-03, xuất | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Tệp, CSRF, quyền bổ sung và ghi theo nhóm máy | 13 |
-| 15. Kiểm liên màn | vừa | `gemini-4-neon-medium` | Sol + Terra + BM | Ma trận và kết quả đã nêu, chỉ thêm kiểm thử | 8, 14 |
+| 15. Kiểm liên màn | vừa | `gemini-4-neon-medium` | Sol + Terra + BM | Ma trận và kết quả đã nêu, chỉ thêm kiểm thử | 8B, 14 |
 
 **Thứ tự và giải xung đột**
 
-- Khởi động 1–4 độc lập. 5 chờ đủ 1–4, tiếp đến 6. Sau 6, chạy 7A và 9. Khi cả hai đã gộp, chạy 7K. Sau 7K, chạy 7B → 8 song song với 10, 11. Khi 9–11 đã gộp, chạy 12 → 13 → 14. Task 15 chờ cả 8 và 14. Mỗi nhánh có worktree riêng. Tránh chạy nhiều bộ e2e trên máy thiếu RAM.
-- Giữa Task 2 và 3, PR gộp sau đồng bộ khóa `samples:customers.columns.level` và `samples:customers.levels.{VIP,MEDIUM,NORMAL}` vi/en và kiểm lại bản mẫu. Tệp chung của các task song song 7A, 7B và 8–14 là `packages/api-client/src/index.ts`. Chỉ thêm export của tệp mình. PR gộp sau hợp nhất `dev` mới nhất, giữ đủ export mỗi nhóm đúng một lần, chạy lại B. Không sửa chung router, menu, `nav.json`, `errors.json` hoặc fixture ngoài phân công. Nếu cần thay giao diện chung, trưởng nhóm xếp nối tiếp trước khi giao.
+- Khởi động 1–4 độc lập. 5 chờ đủ 1–4, tiếp đến 6. Sau 6, chạy 7A và 9. Khi cả hai đã gộp, chạy 7K. Sau 7K, chạy 7B → 8A → 8B song song với 10, 11. Khi 9–11 đã gộp, chạy 12 → 13 → 14. Task 15 chờ cả 8B và 14. Mỗi nhánh có worktree riêng. Tránh chạy nhiều bộ e2e trên máy thiếu RAM.
+- Giữa Task 2 và 3, PR gộp sau đồng bộ khóa `samples:customers.columns.level` và `samples:customers.levels.{VIP,MEDIUM,NORMAL}` vi/en và kiểm lại bản mẫu. Tệp chung của các task song song 7A, 7B và 8A–14 là `packages/api-client/src/index.ts`. Task 8A và 10 còn chung `endpoints/customers.ts`, `queries/customers.ts`. Chỉ thêm export của tệp mình. PR gộp sau hợp nhất `dev` mới nhất, giữ đủ export mỗi nhóm đúng một lần, chạy lại B. Không sửa chung router, menu, `nav.json`, `errors.json` hoặc fixture ngoài phân công. Nếu cần thay giao diện chung, trưởng nhóm xếp nối tiếp trước khi giao.
 - Chủ dự án gộp Task 1 (migration và kiểm quyền), 4 (CI), 5 (điều hướng theo quyền) và mọi PR đụng mã phân quyền, migration hay tệp cần duyệt theo `AGENTS.md` mục 6. Đối chiếu cả quyền trên web và logic che dữ liệu. PR còn lại trưởng nhóm gộp khi CI xanh và soát đạt. Worker không tự gộp.
 
 **Vòng soát**
