@@ -4,11 +4,13 @@ import { ApiRequestError, type RequestOptions } from '@vpm/api-client';
 import type { RoleDto, StationDto, UserDto } from '@vpm/shared';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
+import { MemoryRouter } from 'react-router';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../../e2e/helpers-core';
 import { createDeferred } from '../../../test/helpers/deferred';
 import { mockMediaWidth, type MockMediaController } from '../../../test/helpers/media';
 import { createTestQueryClient } from '../../../test/helpers/query';
+import { waitForSafe } from '../../../test/helpers/safe-dom';
 import {
   createFakeSession,
   makeMe,
@@ -109,13 +111,15 @@ function renderTab(queryClient: QueryClient = createTestQueryClient()) {
   });
   const Wrapper = session.createWrapper(queryClient);
   const view = render(
-    <I18nextProvider i18n={i18n}>
-      <MantineProvider env="test" theme={vpmTheme}>
-        <Wrapper>
-          <UsersTab />
-        </Wrapper>
-      </MantineProvider>
-    </I18nextProvider>,
+    <MemoryRouter initialEntries={['/nguoi-dung']}>
+      <I18nextProvider i18n={i18n}>
+        <MantineProvider env="test" theme={vpmTheme}>
+          <Wrapper>
+            <UsersTab />
+          </Wrapper>
+        </MantineProvider>
+      </I18nextProvider>
+    </MemoryRouter>,
   );
   return { ...view, session, queryClient };
 }
@@ -148,19 +152,20 @@ function storesHaveSecret(queryClient: QueryClient): boolean {
   ].some((text) => text.includes(TEMP_VALUE));
 }
 
+const noDialog = () => screen.queryByRole('dialog') === null;
 const button = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name });
 
 async function openReset(): Promise<void> {
   const name = 'Cấp lại mật khẩu cho Người Mẫu A';
   await screen.findByTestId('user-row-101', {}, { timeout: 4000 });
-  await waitFor(() => expect(button(name).disabled).toBe(false));
+  await waitForSafe(() => !button(name).disabled, 'Nút phải bấm được');
   fireEvent.click(button(name));
   await screen.findByRole('dialog');
 }
 
 async function submitCreate(): Promise<void> {
   await screen.findByTestId('user-row-101');
-  await waitFor(() => expect(button('Tạo người dùng').disabled).toBe(false));
+  await waitForSafe(() => !button('Tạo người dùng').disabled, 'Nút phải bấm được');
   fireEvent.click(button('Tạo người dùng'));
   const dialog = await screen.findByRole('dialog');
   fireEvent.change(within(dialog).getByRole('textbox', { name: 'Tên đăng nhập' }), {
@@ -207,12 +212,12 @@ describe('AD-01 mật khẩu tạm', () => {
     await act(async () => Promise.resolve());
     expect(posts().length).toBe(0);
     fireEvent.click(button('Hủy'));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitForSafe(noDialog, 'Hộp phải đóng');
     expect(posts().length).toBe(0);
 
     await openReset();
     fireEvent.click(button('Xác nhận cấp lại'));
-    await waitFor(() => expectSafe(secretShown(), 'Hộp kết quả phải hiện mật khẩu tạm'));
+    await waitForSafe(() => secretShown(), 'Hộp kết quả phải hiện mật khẩu tạm');
     expect(posts().length).toBe(1);
     expect(posts()[0]?.path).toBe('/users/101/reset-password');
     expectSafe(JSON.stringify(posts()[0]?.body) === '{}', 'Thân cấp lại phải rỗng');
@@ -231,7 +236,7 @@ describe('AD-01 mật khẩu tạm', () => {
     await waitFor(() => expect(posts().length).toBe(1));
     expect(button('Hủy').disabled).toBe(true);
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
-    expect(screen.queryByRole('dialog')).not.toBeNull();
+    expectSafe(!noDialog(), 'Hộp phải còn mở');
     await act(async () => {
       pending.reject(
         new ApiRequestError(429, 'RATE_LIMITED', RAW_CANARY, { reason: 'LOCK_TIMEOUT' }),
@@ -243,7 +248,7 @@ describe('AD-01 mật khẩu tạm', () => {
     pending = createDeferred<unknown>();
     fireEvent.click(button('Xác nhận cấp lại'));
     pending.resolve({ temp_password: TEMP_VALUE });
-    await waitFor(() => expectSafe(secretShown(), 'Gửi lại thành công phải hiện mật khẩu tạm'));
+    await waitForSafe(() => secretShown(), 'Gửi lại thành công phải hiện mật khẩu tạm');
     expect(posts().length).toBe(2);
   });
 
@@ -251,7 +256,7 @@ describe('AD-01 mật khẩu tạm', () => {
     mockApi();
     const { queryClient } = renderTab();
     await submitCreate();
-    await waitFor(() => expectSafe(secretShown(), 'Hộp kết quả phải hiện mật khẩu tạm'));
+    await waitForSafe(() => secretShown(), 'Hộp kết quả phải hiện mật khẩu tạm');
     expect(screen.getAllByRole('dialog').length).toBe(1);
     expectSafe(!storesHaveSecret(queryClient), 'Cache, URL, storage không được có mật khẩu tạm');
     expect(within(screen.getByRole('dialog')).getAllByRole('button').length).toBe(1);
@@ -268,7 +273,7 @@ describe('AD-01 mật khẩu tạm', () => {
     const { session } = renderTab();
     await openReset();
     fireEvent.click(button('Xác nhận cấp lại'));
-    await waitFor(() => expectSafe(secretShown(), 'Hộp kết quả phải hiện mật khẩu tạm'));
+    await waitForSafe(() => secretShown(), 'Hộp kết quả phải hiện mật khẩu tạm');
     act(() => {
       session.bumpScopeGeneration();
       session.update({});
@@ -291,7 +296,7 @@ describe('AD-01 mật khẩu tạm', () => {
     renderTab();
     await openReset();
     fireEvent.click(button('Xác nhận cấp lại'));
-    await waitFor(() => expect(screen.queryByTestId('user-row-101')).toBeNull());
+    await waitForSafe(() => screen.queryByTestId('user-row-101') === null, 'Dòng cũ phải biến mất');
     expectSafe(secretShown(), 'Hộp kết quả phải còn mở');
     expect(posts().length).toBe(1);
   });
@@ -323,7 +328,7 @@ describe('AD-01 mật khẩu tạm', () => {
         }
         await Promise.resolve();
       });
-      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      await waitForSafe(noDialog, 'Hộp phải đóng');
       expectSafe(!pageHasSecret(), 'Không được hiện mật khẩu của phạm vi cũ');
       expectSafe(
         !document.body.textContent?.includes(i18n.t('errors:LAST_ADMIN')),
@@ -357,11 +362,9 @@ describe('AD-01 mật khẩu tạm', () => {
         pending.resolve({ user: USER, temp_password: TEMP_VALUE });
         await Promise.resolve();
       });
-      await waitFor(() =>
-        expectSafe(
-          keys.every((key) => queryClient.getQueryState(key)?.isInvalidated === true),
-          'Rời màn vẫn phải làm mới đủ khóa',
-        ),
+      await waitForSafe(
+        () => keys.every((key) => queryClient.getQueryState(key)?.isInvalidated === true),
+        'Rời màn vẫn phải làm mới đủ khóa',
       );
       expectSafe(!pageHasSecret(), 'Rời màn thì không được hiện mật khẩu tạm');
       expectSafe(!storesHaveSecret(queryClient), 'Rời màn thì không được lưu mật khẩu tạm');

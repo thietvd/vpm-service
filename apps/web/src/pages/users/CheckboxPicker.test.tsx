@@ -5,6 +5,7 @@ import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectExactIdSet, expectSafe } from '../../../e2e/helpers-core';
 import { mockMediaWidth, type MockMediaController } from '../../../test/helpers/media';
+import '../../../test/helpers/safe-dom';
 import i18n from '../../i18n';
 import { vpmTheme } from '../../theme/theme';
 import { CheckboxPicker, type CheckboxPickerOption } from './CheckboxPicker';
@@ -75,7 +76,10 @@ describe('CheckboxPicker', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Lọc danh sách Danh sách thử' }), {
       target: { value: 'số 11' },
     });
-    expect(screen.queryByRole('checkbox', { name: 'Mục số 2' })).toBeNull();
+    expectSafe(
+      screen.queryByRole('checkbox', { name: 'Mục số 2' }) === null,
+      'Mục không khớp phải ẩn',
+    );
 
     fireEvent.click(box('Mục số 11'));
     expectExactIdSet(onSelection.mock.calls[0]?.[0] ?? [], [2, 99, 11], 'Bật mục giữ giá trị ẩn');
@@ -95,10 +99,10 @@ describe('CheckboxPicker', () => {
     });
     expect(box('Mục khóa').disabled).toBe(true);
     expect(box('Mục khóa').checked).toBe(true);
-    expect(screen.getByText('Lý do khóa')).toBeTruthy();
+    expectSafe(screen.queryByText('Lý do khóa') !== null, 'Phải nêu lý do khóa');
     fireEvent.click(box('Mục mở'));
     expectExactIdSet(onSelection.mock.calls[0]?.[0] ?? [], [1, 2], 'Mục mở vẫn chọn được');
-    expect(screen.queryByRole('textbox')).toBeNull();
+    expectSafe(screen.queryByRole('textbox') === null, 'Ít mục thì không có ô lọc');
   });
 
   it('08-F3.3: Enter trong ô lọc không gửi biểu mẫu ngoài', () => {

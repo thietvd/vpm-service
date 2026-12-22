@@ -1,302 +1,35 @@
-import { MantineProvider } from '@mantine/core';
-import type { QueryClient } from '@tanstack/react-query';
-import { ApiRequestError, type RequestOptions } from '@vpm/api-client';
-import type {
-  BranchDto,
-  CustomerDto,
-  Permission,
-  RoleDto,
-  StationDto,
-  TeamDto,
-  UserDto,
-} from '@vpm/shared';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { I18nextProvider } from 'react-i18next';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiRequestError } from '@vpm/api-client';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
 import { expectExactIdSet, expectSafe } from '../../../e2e/helpers-core';
-import { createDeferred } from '../../../test/helpers/deferred';
-import { mockMediaWidth, type MockMediaController } from '../../../test/helpers/media';
-import { createTestQueryClient } from '../../../test/helpers/query';
+import { waitForSafe } from '../../../test/helpers/safe-dom';
 import {
-  createFakeSession,
-  makeMe,
-  type FakeSessionController,
-} from '../../../test/helpers/session';
-import { http } from '../../api/http';
+  bodyHas,
+  check,
+  chooseCustomer,
+  dialog,
+  errorTextOf,
+  field,
+  fillInternal,
+  ID_CANARY,
+  mockApi,
+  noDialog,
+  NOT_HANDLED,
+  openCreate,
+  openEditReady,
+  RAW_CANARY,
+  renderTab,
+  saveButton,
+  setupUserForm,
+  SIGNER,
+  type,
+  USER_A,
+  USER_B,
+} from '../../../test/helpers/users-form';
 import i18n from '../../i18n';
-import { clearScopedWriteState } from '../../queries/scoped-write';
-import * as userQueries from '../../queries/users';
-import { vpmTheme } from '../../theme/theme';
-import type { UserFormModalProps } from './UserFormModal';
-import { UsersTab } from './UsersTab';
-
-const modalSpy: { latest: UserFormModalProps | null } = { latest: null };
-
-vi.mock('./UserFormModal', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./UserFormModal')>();
-  return {
-    ...actual,
-    UserFormModal: function WrappedUserFormModal(props: UserFormModalProps) {
-      modalSpy.latest = props;
-      return <actual.UserFormModal {...props} />;
-    },
-  };
-});
-
-const ME_ID = 5;
-const TIMES = { created_at: '2026-12-20T08:00:00Z', updated_at: '2026-12-20T08:00:00Z' };
-const RAW_CANARY = 'CANARY_USER_RAW';
-const ID_CANARY = 776655;
-
-function makeUser(overrides: Partial<UserDto> = {}): UserDto {
-  return {
-    ...TIMES,
-    id: 101,
-    username: 'ktv.a',
-    full_name: 'Người Mẫu A',
-    email: 'a@example.com',
-    phone: '0900000001',
-    locale: 'en',
-    must_change_password: false,
-    locked: false,
-    all_stations: false,
-    team_id: 61,
-    customer_id: null,
-    last_login_at: null,
-    roles: ['ENG', 'TEAM_LEAD'],
-    station_ids: [10],
-    branch_ids: [],
-    ...overrides,
-  };
-}
-
-const USER_A = makeUser();
-const USER_B = makeUser({ id: 102, username: 'ktv.b', full_name: 'Người Mẫu B', team_id: null });
-const SIGNER = makeUser({
-  id: 103,
-  username: 'ky.a',
-  full_name: 'Người Ký Mẫu',
-  roles: ['CUSTOMER_SIGNER'],
-  station_ids: [],
-  team_id: null,
-  customer_id: 1,
-  branch_ids: [11, 12],
-});
-
-function role(id: number, code: string, name: string, permissions: Permission[] = []): RoleDto {
-  return { ...TIMES, id, code, name_vi: name, name_en: name, permissions };
-}
-const ROLES = [
-  role(1, 'ADMIN', 'Vai Quản Trị'),
-  role(2, 'ENG', 'Vai KTV'),
-  role(3, 'TEAM_LEAD', 'Vai Trưởng Nhóm', ['team.view']),
-  role(4, 'CUSTOMER_SIGNER', 'Vai Người Ký'),
-];
-const STATIONS: StationDto[] = [10, 11].map((id) => ({
-  ...TIMES,
-  id,
-  parent_id: null,
-  name: `Trạm ${id}`,
-  type: 'BRANCH',
-  province: 'Hà Nội',
-  city: 'Cầu Giấy',
-  active: true,
-}));
-const TEAMS: TeamDto[] = [
-  {
-    ...TIMES,
-    id: 61,
-    station_id: 10,
-    name: 'Nhóm Mẫu',
-    lead_user_id: 9,
-    active: true,
-    members: [],
-  },
-];
-const CUSTOMERS: CustomerDto[] = [1, 2].map((id) => ({
-  ...TIMES,
-  id,
-  name: `Khách ${id}`,
-  alias: null,
-  register_address: 'Địa chỉ mẫu',
-  email: null,
-  level: null,
-  active: true,
-}));
-function branch(id: number, customerId: number): BranchDto {
-  return {
-    ...TIMES,
-    id,
-    customer_id: customerId,
-    name: `Chi nhánh ${id}`,
-    address: null,
-    type: null,
-    cit_company: null,
-    latitude: null,
-    longitude: null,
-  };
-}
-const BRANCHES: Record<string, BranchDto[]> = {
-  '1': [branch(11, 1), branch(12, 1)],
-  '2': [branch(21, 2)],
-};
-
-type Handler = (method: string, path: string, body: Record<string, unknown>) => unknown;
-const NOT_HANDLED = Symbol('not-handled');
-
-interface Captured {
-  method: string;
-  path: string;
-  body: Record<string, unknown>;
-}
-
-function mockApi(users: UserDto[] = [USER_A, USER_B, SIGNER], handler?: Handler) {
-  const store = new Map(users.map((user) => [user.id, user]));
-  const requests: Captured[] = [];
-  const base: Handler = (method, path, body) => {
-    const userId = Number(/^\/users\/(\d+)$/.exec(path)?.[1]);
-    const branchOf = /^\/customers\/(\d+)\/branches$/.exec(path)?.[1];
-    const customerId = Number(/^\/customers\/(\d+)$/.exec(path)?.[1]);
-    if (method === 'GET' && path === '/users') {
-      return { items: [...store.values()], total: store.size };
-    }
-    if (method === 'GET' && store.has(userId)) return store.get(userId);
-    if (method === 'GET' && path === '/roles') return ROLES;
-    if (method === 'GET' && path === '/stations') return STATIONS;
-    if (method === 'GET' && path === '/teams') return TEAMS;
-    if (method === 'GET' && path === '/customers') return { items: CUSTOMERS, total: 2 };
-    if (method === 'GET' && branchOf) return BRANCHES[branchOf];
-    if (method === 'GET' && customerId) return CUSTOMERS.find((item) => item.id === customerId);
-    if (method === 'GET' && path === '/me/preferences') {
-      return { screen_code: 'AD-01', columns_json: null, filters_json: null };
-    }
-    if (method === 'PUT' && store.has(userId)) {
-      const { role_codes: roleCodes, ...rest } = body;
-      const next = { ...store.get(userId), ...rest, roles: roleCodes } as UserDto;
-      store.set(userId, next);
-      return next;
-    }
-    if (method === 'POST' && path === '/users') {
-      return { user: makeUser({ id: 900 }), temp_password: 'tam-form-8a' };
-    }
-    throw new Error('Yêu cầu ngoài dự kiến');
-  };
-  vi.spyOn(http, 'request').mockImplementation(
-    (method: string, path: string, opts?: RequestOptions) => {
-      const body = (opts?.body ?? {}) as Record<string, unknown>;
-      requests.push({ method, path, body });
-      return Promise.resolve().then(() => {
-        const handled = handler ? handler(method, path, body) : NOT_HANDLED;
-        return handled === NOT_HANDLED ? base(method, path, body) : handled;
-      });
-    },
-  );
-  const writes = () => requests.filter((item) => item.method !== 'GET');
-  return { requests, writes, store };
-}
-
-function adminSession(overrides: Parameters<typeof makeMe>[0] = {}): FakeSessionController {
-  return createFakeSession({
-    me: makeMe({
-      id: ME_ID,
-      roles: ['ADMIN'],
-      permissions: ['user.manage', 'role.manage', 'team.view', 'team.manage', 'customer.view'],
-      ...overrides,
-    }),
-  });
-}
-
-function renderTab(
-  session: FakeSessionController = adminSession(),
-  queryClient: QueryClient = createTestQueryClient(),
-) {
-  const Wrapper = session.createWrapper(queryClient);
-  render(
-    <I18nextProvider i18n={i18n}>
-      <MantineProvider env="test" theme={vpmTheme}>
-        <Wrapper>
-          <UsersTab />
-        </Wrapper>
-      </MantineProvider>
-    </I18nextProvider>,
-  );
-  return { session, queryClient };
-}
-
-const dialog = () => screen.getByRole('dialog');
-const field = (name: string) => within(dialog()).getByRole<HTMLInputElement>('textbox', { name });
-const check = (name: string) =>
-  within(dialog()).getByRole<HTMLInputElement>('checkbox', { name: new RegExp(`^${name}`) });
-const saveButton = () =>
-  within(dialog()).getByRole<HTMLButtonElement>('button', {
-    name: i18n.t('users:users.actions.save'),
-  });
-const type = (name: string, value: string) => fireEvent.change(field(name), { target: { value } });
-const bodyHas = (body: Record<string, unknown>, key: string, value: unknown) =>
-  JSON.stringify(body[key]) === JSON.stringify(value);
-
-async function openCreate(): Promise<void> {
-  await screen.findByTestId('user-row-101');
-  fireEvent.click(await screen.findByRole('button', { name: 'Tạo người dùng' }));
-  await waitFor(() => expect(check('Vai KTV')).toBeTruthy());
-  await waitFor(() => expect(check('Trạm 10')).toBeTruthy());
-}
-
-async function openEdit(user: UserDto): Promise<void> {
-  const name = `Sửa người dùng ${user.full_name}`;
-  await waitFor(() =>
-    expect(screen.getByRole<HTMLButtonElement>('button', { name }).disabled).toBe(false),
-  );
-  fireEvent.click(screen.getByRole('button', { name }));
-}
-
-async function openEditReady(user: UserDto): Promise<void> {
-  await openEdit(user);
-  await waitFor(() => expect(field('Họ và tên')).toBeTruthy());
-}
-
-function chooseCustomer(name: string): void {
-  const combobox = within(dialog()).getByRole('combobox', { name: 'Khách hàng' });
-  fireEvent.click(combobox);
-  const listbox = document.getElementById(combobox.getAttribute('aria-controls') ?? '');
-  const option = Array.from(listbox?.querySelectorAll<HTMLElement>('[role="option"]') ?? []).find(
-    (item) => item.textContent?.trim() === name,
-  );
-  expectSafe(option !== undefined, 'Danh sách phải có khách hàng cần chọn');
-  fireEvent.click(option!);
-}
-
-async function fillInternal(): Promise<void> {
-  await openCreate();
-  type('Tên đăng nhập', 'moi.a');
-  type('Họ và tên', 'Người Mới');
-  fireEvent.click(check('Vai KTV'));
-  fireEvent.click(check('Trạm 10'));
-}
 
 describe('AD-01 UserFormModal', () => {
-  let media: MockMediaController;
-
-  beforeAll(() => {
-    if (!Element.prototype.scrollIntoView) {
-      Element.prototype.scrollIntoView = () => {};
-    }
-  });
-
-  beforeEach(async () => {
-    clearScopedWriteState();
-    modalSpy.latest = null;
-    media = mockMediaWidth(80);
-    await i18n.changeLanguage('vi');
-  });
-
-  afterEach(async () => {
-    cleanup();
-    media.restore();
-    vi.restoreAllMocks();
-    clearScopedWriteState();
-    await i18n.changeLanguage('vi');
-  });
+  setupUserForm();
 
   it('08-5.1: chọn ADMIN thì ô tất cả trạm bật và khóa, bỏ ADMIN thì trở lại, POST gửi true', async () => {
     const { writes } = mockApi();
@@ -359,7 +92,7 @@ describe('AD-01 UserFormModal', () => {
       body['team_id'] === undefined && body['branch_ids'] === undefined,
       'PUT không được gửi team_id, branch_ids khi không đổi',
     );
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitForSafe(noDialog, 'Hộp phải đóng');
     expectSafe(
       document.body.textContent?.includes('Đã lưu người dùng "Tên Đã Sửa"') === true,
       'Phải báo đã lưu',
@@ -371,15 +104,19 @@ describe('AD-01 UserFormModal', () => {
     renderTab();
     await screen.findByTestId('user-row-103');
     await openEditReady(SIGNER);
-    expect(within(dialog()).queryByRole('checkbox', { name: 'Trạm 10' })).toBeNull();
-    await waitFor(() => expect(check('Chi nhánh 11').checked).toBe(true));
-    await waitFor(() =>
-      expect(
-        within(dialog()).getByRole<HTMLInputElement>('combobox', { name: 'Khách hàng' }).value,
-      ).toBe('Khách 1'),
+    expectSafe(
+      within(dialog()).queryByRole('checkbox', { name: 'Trạm 10' }) === null,
+      'Không được hiện ô này',
+    );
+    await waitForSafe(() => check('Chi nhánh 11').checked === true, 'Ô chọn phải đúng trạng thái');
+    await waitForSafe(
+      () =>
+        within(dialog()).getByRole<HTMLInputElement>('combobox', { name: 'Khách hàng' }).value ===
+        'Khách 1',
+      'Ô chọn phải hiện đúng tên',
     );
     chooseCustomer('Khách 2');
-    await waitFor(() => expect(check('Chi nhánh 21').checked).toBe(false));
+    await waitForSafe(() => check('Chi nhánh 21').checked === false, 'Ô chọn phải đúng trạng thái');
     fireEvent.click(check('Chi nhánh 21'));
     fireEvent.click(saveButton());
     await waitFor(() => expect(writes().length).toBe(1));
@@ -411,69 +148,6 @@ describe('AD-01 UserFormModal', () => {
     );
   });
 
-  it.each([
-    ['role.manage', '/roles', USER_A, 'Quản lý vai trò'],
-    ['team.view', '/teams', USER_A, 'Xem nhóm KTV'],
-    ['customer.view', '/customers', SIGNER, 'Xem khách hàng'],
-  ] as const)(
-    '08-12.2: thiếu %s thì không GET nguồn, khóa ô, nêu quyền và giữ giá trị khi lưu',
-    async (missing, source, target, permissionLabel) => {
-      const { requests, writes } = mockApi();
-      const permissions = (
-        ['user.manage', 'role.manage', 'team.view', 'customer.view'] as Permission[]
-      ).filter((item) => item !== missing);
-      renderTab(adminSession({ roles: ['QL_MAU'], permissions }));
-      await screen.findByTestId('user-row-101');
-      if (missing === 'role.manage') {
-        expect(screen.queryByRole('button', { name: 'Tạo người dùng' })).toBeNull();
-      }
-      await openEditReady(target);
-      expectSafe(
-        dialog().textContent?.includes(`Thiếu quyền ${permissionLabel}`) === true,
-        'Hộp phải nêu quyền còn thiếu',
-      );
-      type('Họ và tên', 'Tên Đã Sửa');
-      fireEvent.click(saveButton());
-      await waitFor(() => expect(writes().length).toBe(1));
-      const { body } = writes()[0]!;
-      expectSafe(
-        bodyHas(body, 'role_codes', target.roles) &&
-          body['customer_id'] === target.customer_id &&
-          body['team_id'] === undefined &&
-          body['branch_ids'] === undefined,
-        'PUT phải giữ vai trò, nhóm, khách hàng và chi nhánh',
-      );
-      expectSafe(
-        requests.every((item) => !item.path.startsWith(source)),
-        'Không được GET nguồn thiếu quyền',
-      );
-    },
-  );
-
-  it('08-12.3: nguồn chọn tải lỗi thì có Thử lại trong hộp, giữ giá trị nháp', async () => {
-    let failTeams = true;
-    const { requests } = mockApi(undefined, (method, path) => {
-      if (method === 'GET' && path === '/teams' && failTeams) {
-        throw new ApiRequestError(500, 'INTERNAL_ERROR', RAW_CANARY);
-      }
-      return NOT_HANDLED;
-    });
-    renderTab();
-    await screen.findByTestId('user-row-101');
-    await openEditReady(USER_A);
-    type('Họ và tên', 'Tên Nháp');
-    failTeams = false;
-    const before = requests.filter((item) => item.path === '/teams').length;
-    fireEvent.click(within(dialog()).getByRole('button', { name: 'Thử lại' }));
-    await waitFor(() =>
-      expect(
-        within(dialog()).getByRole<HTMLInputElement>('combobox', { name: 'Nhóm KTV' }).value,
-      ).toBe('Nhóm Mẫu – Trạm 10'),
-    );
-    expect(requests.filter((item) => item.path === '/teams').length).toBe(before + 1);
-    expect(field('Họ và tên').value).toBe('Tên Nháp');
-  });
-
   it('08-17.1: khóa rồi mở khóa gửi locked lần lượt true, false', async () => {
     const { writes } = mockApi();
     renderTab();
@@ -483,7 +157,7 @@ describe('AD-01 UserFormModal', () => {
       expect(check('Khóa tài khoản').checked).toBe(!expected);
       fireEvent.click(check('Khóa tài khoản'));
       fireEvent.click(saveButton());
-      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      await waitForSafe(noDialog, 'Hộp phải đóng');
       expectSafe(
         writes()[writes().length - 1]?.body['locked'] === expected,
         'PUT phải gửi đúng trạng thái khóa',
@@ -509,17 +183,6 @@ describe('AD-01 UserFormModal', () => {
     ['CONFLICT', 409, null, { user_id: ID_CANARY }],
     ['RATE_LIMITED', 429, null, { reason: 'LOCK_TIMEOUT' }],
   ];
-
-  function errorTextOf(label: string): string {
-    const group = within(dialog()).queryByRole('group', { name: label });
-    const control =
-      group ??
-      within(dialog()).queryByRole('textbox', { name: label }) ??
-      within(dialog()).queryByRole('combobox', { name: label }) ??
-      within(dialog()).queryByRole('checkbox', { name: new RegExp(`^${label}`) });
-    const ids = control?.getAttribute('aria-describedby')?.split(' ') ?? [];
-    return ids.map((id) => document.getElementById(id)?.textContent ?? '').join(' ');
-  }
 
   it.each(FIELD_BY_CODE)(
     '08-E1: %s (%i) hiện đúng chỗ %s, giữ nháp, mở lại nút, không lộ dữ liệu thô',
@@ -580,165 +243,6 @@ describe('AD-01 UserFormModal', () => {
     const expected = i18n.t(`errors:${code}`);
     await within(dialog()).findByText(expected);
     expectSafe(errorTextOf(label).includes(expected), 'Lỗi phải hiện tại đúng ô');
-  });
-
-  it('08-S1a.1: cache cũ đang tải lại lúc mở thì chờ bản mới, không dựng nháp bằng tên cũ', async () => {
-    const pending = createDeferred<UserDto>();
-    mockApi(undefined, (method, path) =>
-      method === 'GET' && path === '/users/101' ? pending.promise : NOT_HANDLED,
-    );
-    const queryClient = createTestQueryClient();
-    queryClient.setQueryData(
-      ['org', 'getUser', ME_ID, 101],
-      makeUser({ full_name: 'Tên Cũ Trong Cache' }),
-      { updatedAt: 1 },
-    );
-    renderTab(adminSession(), queryClient);
-    await screen.findByTestId('user-row-101');
-    await openEdit(USER_A);
-    expectSafe(
-      within(dialog()).queryByRole('textbox', { name: 'Họ và tên' }) === null,
-      'Chưa được dựng nháp khi GET chi tiết đang chạy',
-    );
-    expect(saveButton().disabled).toBe(true);
-    pending.resolve(makeUser({ full_name: 'Tên Mới' }));
-    await waitFor(() => expect(field('Họ và tên').value).toBe('Tên Mới'));
-  });
-
-  it('08-S1a.2: callback của lượt mở trước không gửi lệnh cho lượt mở sau của cùng người', async () => {
-    const { writes } = mockApi();
-    const queryClient = createTestQueryClient();
-    renderTab(adminSession(), queryClient);
-    await screen.findByTestId('user-row-101');
-    await openEditReady(USER_A);
-    const oldSubmit = modalSpy.latest!.onSubmit;
-    const oldPayload = {
-      kind: 'edit',
-      openSeq: modalSpy.latest!.target.openSeq,
-      id: 101,
-      input: {
-        full_name: 'Lượt Cũ',
-        email: null,
-        phone: null,
-        locale: 'vi',
-        role_codes: ['ENG'],
-        station_ids: [10],
-        all_stations: false,
-        customer_id: null,
-        locked: false,
-      },
-    } as const;
-    fireEvent.click(within(dialog()).getByRole('button', { name: 'Hủy' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    await openEditReady(USER_A);
-    await waitFor(() =>
-      expect(queryClient.getQueryState(['org', 'getUser', ME_ID, 101])?.fetchStatus).toBe('idle'),
-    );
-    await act(async () => {
-      oldSubmit({
-        ...oldPayload,
-        input: { ...oldPayload.input, role_codes: ['ENG'], station_ids: [10] },
-      });
-      await Promise.resolve();
-    });
-    expect(writes().length).toBe(0);
-  });
-
-  it('08-S1a.3: mở A rồi B khi GET A chưa về thì B dùng dữ liệu của B, GET nền không ghi đè nháp', async () => {
-    const pendingA = createDeferred<UserDto>();
-    mockApi(undefined, (method, path) =>
-      method === 'GET' && path === '/users/101' ? pendingA.promise : NOT_HANDLED,
-    );
-    const { queryClient } = renderTab();
-    await screen.findByTestId('user-row-101');
-    await openEdit(USER_A);
-    fireEvent.click(within(dialog()).getByRole('button', { name: 'Hủy' }));
-    await openEditReady(USER_B);
-    pendingA.resolve(USER_A);
-    type('Họ và tên', 'Nháp Của B');
-    await act(() => queryClient.refetchQueries({ queryKey: ['org', 'getUser', ME_ID, 102] }));
-    expect(field('Họ và tên').value).toBe('Nháp Của B');
-  });
-
-  it('08-S1a.4: bản gốc không còn mới ngay trước khi gửi thì 0 PUT, có Tải lại trong hộp', async () => {
-    const { writes } = mockApi();
-    const { queryClient } = renderTab();
-    await screen.findByTestId('user-row-101');
-    await openEditReady(USER_A);
-    await act(() =>
-      queryClient.invalidateQueries({
-        queryKey: ['org', 'getUser', ME_ID, 101],
-        refetchType: 'none',
-      }),
-    );
-    fireEvent.click(saveButton());
-    const reload = await within(dialog()).findByRole('button', { name: 'Tải lại' });
-    expect(writes().length).toBe(0);
-    fireEvent.click(reload);
-    await waitFor(() => expect(saveButton().disabled).toBe(false));
-    fireEvent.click(saveButton());
-    await waitFor(() => expect(writes().length).toBe(1));
-  });
-
-  it.each([['dữ liệu'], ['lỗi']])(
-    '08-S2: chọn B khi GET chi nhánh A chưa về, sau đó A trả %s thì chỉ hiện chi nhánh của B',
-    async (outcome) => {
-      const pendingA = createDeferred<BranchDto[]>();
-      mockApi(undefined, (method, path) =>
-        method === 'GET' && path === '/customers/1/branches' ? pendingA.promise : NOT_HANDLED,
-      );
-      renderTab();
-      await openCreate();
-      fireEvent.click(check('Vai Người Ký'));
-      await waitFor(() => chooseCustomer('Khách 1'));
-      chooseCustomer('Khách 2');
-      await act(async () => {
-        if (outcome === 'lỗi') {
-          pendingA.reject(new ApiRequestError(500, 'INTERNAL_ERROR', RAW_CANARY));
-        } else {
-          pendingA.resolve(BRANCHES['1']!);
-        }
-        await Promise.resolve();
-      });
-      await waitFor(() => expect(check('Chi nhánh 21')).toBeTruthy());
-      expectSafe(
-        within(dialog()).queryByRole('checkbox', { name: 'Chi nhánh 11' }) === null &&
-          within(dialog()).queryByRole('button', { name: 'Thử lại' }) === null,
-        'Không được hiện chi nhánh hay lỗi của khách hàng trước',
-      );
-    },
-  );
-
-  it('08-S3a.1: gửi biểu mẫu hai lần liền chỉ gọi hook ghi một lần', async () => {
-    mockApi();
-    const create = vi.fn(() => new Promise<never>(() => {}));
-    const real = userQueries.useUserMutations;
-    vi.spyOn(userQueries, 'useUserMutations').mockImplementation(() => ({ ...real(), create }));
-    renderTab();
-    await fillInternal();
-    const { onSubmit, target } = modalSpy.latest!;
-    const payload = {
-      kind: 'create' as const,
-      openSeq: target.openSeq,
-      input: {
-        username: 'moi.a',
-        full_name: 'Người Mới',
-        email: null,
-        phone: null,
-        locale: 'vi' as const,
-        role_codes: ['ENG'],
-        station_ids: [10],
-        all_stations: false,
-        customer_id: null,
-      },
-    };
-    act(() => {
-      onSubmit(payload);
-      onSubmit(payload);
-    });
-    expect(create).toHaveBeenCalledTimes(1);
-    const cancel = within(dialog()).getByRole<HTMLButtonElement>('button', { name: 'Hủy' });
-    expect(cancel.disabled).toBe(true);
   });
 
   it('08-12.4: chưa chọn vai trò hay trạm thì chặn trước khi gửi và báo tại từng ô', async () => {

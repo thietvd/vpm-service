@@ -2,9 +2,11 @@ import { MantineProvider } from '@mantine/core';
 import type { Permission, RoleDto } from '@vpm/shared';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
+import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectExactIdSet, expectSafe } from '../../../e2e/helpers-core';
 import { mockMediaWidth, type MockMediaController } from '../../../test/helpers/media';
+import { waitForSafe } from '../../../test/helpers/safe-dom';
 import { createTestQueryClient } from '../../../test/helpers/query';
 import { createFakeSession, makeMe } from '../../../test/helpers/session';
 import { http } from '../../api/http';
@@ -63,13 +65,15 @@ function renderPage(permissions: Permission[]) {
   const session = createFakeSession({ me: makeMe({ roles: ['QL_MAU'], permissions }) });
   const Wrapper = session.createWrapper(createTestQueryClient());
   return render(
-    <I18nextProvider i18n={i18n}>
-      <MantineProvider env="test" theme={vpmTheme}>
-        <Wrapper>
-          <UsersPage />
-        </Wrapper>
-      </MantineProvider>
-    </I18nextProvider>,
+    <MemoryRouter initialEntries={['/nguoi-dung']}>
+      <I18nextProvider i18n={i18n}>
+        <MantineProvider env="test" theme={vpmTheme}>
+          <Wrapper>
+            <UsersPage />
+          </Wrapper>
+        </MantineProvider>
+      </I18nextProvider>
+    </MemoryRouter>,
   );
 }
 
@@ -140,11 +144,9 @@ describe('AD-01 UsersPage', () => {
     }
     expect(row.querySelectorAll('button').length).toBe(0);
     await i18n.changeLanguage('en');
-    await waitFor(() =>
-      expectSafe(
-        screen.getByTestId('role-row-1').textContent?.includes('Sample coordinator') === true,
-        'Tên vai trò phải theo ngôn ngữ',
-      ),
+    await waitForSafe(
+      () => screen.getByTestId('role-row-1').textContent?.includes('Sample coordinator') === true,
+      'Tên vai trò phải theo ngôn ngữ',
     );
   });
 });

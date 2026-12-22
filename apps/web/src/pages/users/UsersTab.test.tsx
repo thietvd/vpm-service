@@ -13,11 +13,13 @@ import type {
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
 import { I18nextProvider } from 'react-i18next';
+import { MemoryRouter } from 'react-router';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectExactIdSet, expectSafe } from '../../../e2e/helpers-core';
 import { createDeferred } from '../../../test/helpers/deferred';
 import { mockMediaWidth, type MockMediaController } from '../../../test/helpers/media';
 import { createTestQueryClient } from '../../../test/helpers/query';
+import { waitForSafe } from '../../../test/helpers/safe-dom';
 import {
   createFakeSession,
   makeMe,
@@ -164,14 +166,16 @@ function MutationProbe() {
 function renderTab(session: FakeSessionController, queryClient: QueryClient) {
   const Wrapper = session.createWrapper(queryClient);
   const tree = (showTab: boolean) => (
-    <I18nextProvider i18n={i18n}>
-      <MantineProvider env="test" theme={vpmTheme}>
-        <Wrapper>
-          <MutationProbe />
-          {showTab ? <UsersTab /> : null}
-        </Wrapper>
-      </MantineProvider>
-    </I18nextProvider>
+    <MemoryRouter initialEntries={['/nguoi-dung']}>
+      <I18nextProvider i18n={i18n}>
+        <MantineProvider env="test" theme={vpmTheme}>
+          <Wrapper>
+            <MutationProbe />
+            {showTab ? <UsersTab /> : null}
+          </Wrapper>
+        </MantineProvider>
+      </I18nextProvider>
+    </MemoryRouter>
   );
   const view = render(tree(true));
   return { ...view, setTabVisible: (visible: boolean) => view.rerender(tree(visible)) };
@@ -228,12 +232,14 @@ function submitSearch(value: string): void {
 async function openEdit(name: string): Promise<void> {
   const button = () =>
     screen.getByRole<HTMLButtonElement>('button', { name: `Sửa người dùng ${name}` });
-  await waitFor(() => expect(button().disabled).toBe(false));
+  await waitForSafe(() => !button().disabled, 'Nút phải bấm được');
   fireEvent.click(button());
 }
 
 const nameField = () =>
   within(screen.getByRole('dialog')).getByRole<HTMLInputElement>('textbox', { name: 'Họ và tên' });
+
+const noDialog = () => screen.queryByRole('dialog') === null;
 
 function lastOf<T>(items: readonly T[]): T | undefined {
   return items[items.length - 1];
@@ -305,13 +311,12 @@ describe('AD-01 UsersTab', () => {
     });
     renderTab(makeSession(), createTestQueryClient());
     const row = await screen.findByTestId('user-row-101');
-    await waitFor(() =>
-      expectSafe(
+    await waitForSafe(
+      () =>
         ['Người Mẫu A', 'ktv.a', 'KTV mẫu', 'Trạm Mẫu', 'Đang khóa'].every((text) =>
           row.textContent?.includes(text),
         ),
-        'Dòng phải đủ thông tin',
-      ),
+      'Dòng phải đủ thông tin',
     );
     expectSafe(!row.textContent?.includes('998877'), 'Không hiện id trạm ngoài phạm vi');
   });
@@ -354,18 +359,13 @@ describe('AD-01 UsersTab', () => {
     const input = screen.getByRole('textbox', { name: 'Tìm người dùng' });
     fireEvent.change(input, { target: { value: 'abc' } });
     fireEvent.submit(input);
-    await waitFor(() => expect(lastOf(listQueries())?.['q']).toBe('abc'));
+    await waitForSafe(() => lastOf(listQueries())?.['q'] === 'abc', 'Phải tìm theo từ khóa');
 
     fireEvent.click(screen.getByRole('button', { name: 'Cột hiển thị' }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Tên đăng nhập' }));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu tùy chọn' }));
-    await waitFor(() =>
-      expectSafe(
-        requests.some((r) => r.method === 'PUT'),
-        'Phải gửi PUT tùy chọn',
-      ),
-    );
+    await waitForSafe(() => requests.some((r) => r.method === 'PUT'), 'Phải gửi PUT tùy chọn');
     const body = requests.find((r) => r.method === 'PUT')?.body as {
       columns_json: string[];
       filters_json: Record<string, unknown>;
@@ -396,26 +396,24 @@ describe('AD-01 UsersTab', () => {
     const input = screen.getByRole<HTMLInputElement>('textbox', { name: 'Tìm người dùng' });
     fireEvent.change(input, { target: { value: 'abc' } });
     fireEvent.submit(input);
-    await waitFor(() =>
-      expectSafe(
+    await waitForSafe(
+      () =>
         ['q', 'role', 'station_id', 'locked'].every(
           (key) => lastOf(listQueries())?.[key] !== undefined,
         ),
-        'Cảnh dựng phải có đủ bốn bộ lọc',
-      ),
+      'Cảnh dựng phải có đủ bốn bộ lọc',
     );
     fireEvent.click(screen.getByRole('button', { name: 'Cột hiển thị' }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Đặt lại mặc định' }));
-    await waitFor(() =>
-      expectSafe(
+    await waitForSafe(
+      () =>
         ['q', 'role', 'station_id', 'locked'].every(
           (key) => lastOf(listQueries())?.[key] === undefined,
         ),
-        'Đặt lại phải xóa cả bốn bộ lọc',
-      ),
+      'Đặt lại phải xóa cả bốn bộ lọc',
     );
-    expect(input.value).toBe('');
+    expectSafe(input.value === '', 'Giá trị ô phải đúng');
   });
 
   it('08-13a.3: GET vai trò lỗi thì vẫn tải danh sách người, bỏ bộ lọc đã lưu', async () => {
@@ -444,13 +442,13 @@ describe('AD-01 UsersTab', () => {
     const other = screen.getByTestId('user-row-101');
     const resetOf = (row: HTMLElement) =>
       within(row).getByRole<HTMLButtonElement>('button', { name: /cấp lại mật khẩu/i });
-    await waitFor(() => expect(resetOf(other).disabled).toBe(false));
+    await waitForSafe(() => !resetOf(other).disabled, 'Nút phải bấm được');
     expect(resetOf(own).disabled).toBe(true);
 
     const action = recordsSpy.actions.find((item) => item.key === 'reset');
     expectSafe(action !== undefined, 'Phải có thao tác cấp lại');
     act(() => action?.onClick(makeUser({ id: ME_ID })));
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expectSafe(noDialog(), 'Không được còn hộp nào mở');
     expect(requests.filter((item) => item.method === 'POST').length).toBe(0);
   });
 
@@ -521,7 +519,7 @@ describe('AD-01 UsersTab', () => {
     next = 'denied';
     act(() => void queryClient.invalidateQueries({ queryKey: key }));
     pending.resolve();
-    await waitFor(() => expect(screen.queryByTestId('user-row-101')).toBeNull());
+    await waitForSafe(() => screen.queryByTestId('user-row-101') === null, 'Dòng cũ phải biến mất');
     expectSafe(queryClient.getQueryData(key) === undefined, 'Cache bị từ chối phải được xóa');
     const count = listQueries().length;
     await act(async () => Promise.resolve());
@@ -551,7 +549,7 @@ describe('AD-01 UsersTab', () => {
     );
     fail = false;
     fireEvent.click(reload);
-    await waitFor(() => expect(nameField().value).toBe('Người Mẫu A'));
+    await waitForSafe(() => nameField().value === 'Người Mẫu A', 'Ô họ tên phải đúng dữ liệu mới');
   });
 
   it('08-S6.2: GET chi tiết trả 404 thì đóng hộp sửa, xóa đúng cache, báo lỗi và mở lại được', async () => {
@@ -567,18 +565,21 @@ describe('AD-01 UsersTab', () => {
     renderTab(makeSession(), queryClient);
     await screen.findByTestId('user-row-101');
     await openEdit('Người Mẫu A');
-    await waitFor(() => expect(nameField()).toBeTruthy());
+    await waitForSafe(() => nameField() !== null, 'Ô trong hộp phải hiện');
     denied = true;
     await act(() => queryClient.refetchQueries({ queryKey: key }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitForSafe(noDialog, 'Hộp phải đóng');
     expectSafe(
       queryClient.getQueryData(key) === undefined,
       'Cache chi tiết bị từ chối phải được xóa',
     );
-    expect(screen.getByText(i18n.t('errors:NOT_FOUND'))).toBeTruthy();
+    expectSafe(
+      document.body.textContent?.includes(i18n.t('errors:NOT_FOUND')) === true,
+      'Phải báo lỗi không tìm thấy',
+    );
     denied = false;
     await openEdit('Người Mẫu A');
-    await waitFor(() => expect(nameField()).toBeTruthy());
+    await waitForSafe(() => nameField() !== null, 'Ô trong hộp phải hiện');
   });
 
   it('08-S4a.2: sửa chính mình đọc lại phiên đúng một lần, lỗi thì chỉ thử lại phiên', async () => {
@@ -590,11 +591,11 @@ describe('AD-01 UsersTab', () => {
     renderTab(session, createTestQueryClient());
     await screen.findByTestId(`user-row-${ME_ID}`);
     await openEdit('Chính Tôi');
-    await waitFor(() => expect(nameField()).toBeTruthy());
+    await waitForSafe(() => nameField() !== null, 'Ô trong hộp phải hiện');
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
     const retry = await screen.findByRole('button', { name: 'Thử lại cập nhật phiên' });
     expect(refreshSession).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expectSafe(noDialog(), 'Không được còn hộp nào mở');
     fireEvent.click(retry);
     await screen.findByTestId(`user-row-${ME_ID}`);
     expect(refreshSession).toHaveBeenCalledTimes(2);
