@@ -366,7 +366,7 @@ type ListPreferenceState = {
 ```
 
 - Màn một bảng bỏ `tableKey`, dùng tên cột trần. Với nhiều bảng, `allowedColumns` là danh sách **toàn màn** sau kiểm quyền, có tiền tố `<tableKey>.<col>` như `users.username`. `columns_json` lưu đúng dạng này. Hook trả `columns` và nhận `save` bằng tên trần của bảng đang thao tác.
-- Dùng `users`, `roles` cho AD-01, `branches`, `contacts` cho CU-02, `calendars`, `holidays` cho SLA-02, `contacts`, `modules`, `tickets`, `log` cho các bảng tương ứng ở EQ-02. Không ghép hậu tố vào `screen_code` vì `SCREEN_CODE_RE` chỉ nhận `^[A-Z]+-\d{2}$`. Bảng chưa lưu hoặc hết cột hợp lệ hiện tất cả cột được phép. Đặt lại trả về các cột được phép và lọc mặc định rỗng của bảng đó.
+- Dùng `users`, `roles` cho AD-01, `branches`, `contacts` cho CU-02, `calendars` cho SLA-02 (ngày lễ sửa trong hộp, không có tùy chọn cột, xem Task 11), `contacts`, `modules`, `tickets`, `log` cho các bảng tương ứng ở EQ-02. Không ghép hậu tố vào `screen_code` vì `SCREEN_CODE_RE` chỉ nhận `^[A-Z]+-\d{2}$`. Bảng chưa lưu hoặc hết cột hợp lệ hiện tất cả cột được phép. Đặt lại trả về các cột được phép và lọc mặc định rỗng của bảng đó.
 - `allowedFilters` liệt kê quy tắc **toàn màn** theo Q5. Chỉ AD-01 bảng `users` sở hữu `locked,role`, bảng `roles` không thay hai khóa này. CU-01 có `active`, AD-05 có `entity`, EQ-01 có sáu khóa Task 12. Ví dụ CU-01 truyền `{ active: 'boolean' }`. Màn không có bộ lọc thuộc Q5 truyền `{}`. Không thêm tiền tố vào `filters_json`. `filters` là mặc định đã lọc, chỉ dùng khởi tạo nếu chưa có thao tác hoặc trạng thái Back.
 - `components/ListPreferences.tsx` xuất `ListPreferences` với `ListPreferencesProps` gồm `state: ListPreferenceState`, `options: readonly { value: string; label: string }[]` (tên cột trần, nhãn đã dịch), `filters: Record<string, unknown>` đang áp dụng, `onReset: () => void` để màn xóa lọc và về trang 1 sau reset thành công. Chọn cột trong bản nháp, lưu qua `state.save`, đặt lại qua `state.reset`. Task 6 tạo `preferences:columns`, `preferences:save`, `preferences:reset`.
 - `components/AuditTable.tsx` xuất `AuditTable` với `AuditTableProps` gồm `data: Page<AuditLogDto>`, `page: number`, `pageSize: number`, `onPageChange: (page: number) => void`, `columns: readonly string[]`. Xuất `AUDIT_COLUMNS` theo thứ tự `at,user_id,source,entity,entity_id,field,old_value,new_value`. Nhãn `audit:columns.<tên cột>`, `audit:empty` và `ticket:emptyValue` cho null. Component chỉ hiển thị dữ liệu, tổng và phân trang. Màn cha quản lý tải, lỗi, bộ lọc và quyền. EQ-02 truyền trang từ `/equipment/:id/log`, không cần `audit.view`.
@@ -956,7 +956,8 @@ Không sửa `queries/{org,customers,teams}.ts`, `components/admin/*`, `SessionP
 - **`id` và `base_version` phải lấy từ cùng một DTO.** `PUT /sla/holidays` chép giờ làm từ lịch có `calendar_id` gửi lên, không phải từ bản mới nhất (`M4/calendars.service.ts:638–660`). Ghép `id` cũ với `base_version` mới thì máy chủ nhận, và giờ làm bị đưa về bản cũ. `PUT /sla/calendars/:id` bỏ `holidays` cũng chép ngày lễ theo cách đó (`:489–501`).
 - **`GET /sla/calendars` chỉ trả bản có `version` lớn nhất** của từng phạm vi. Bản này có thể chưa hiệu lực. API không cho biết bản đang áp dụng.
 - **Máy chủ chọn bản theo `effective_from` giảm dần rồi mới tới `version`** (`M4/calendars.service.ts:733–746`, ca `apps/api/test/m4/calendar-resolve.test.ts:198–235`). Bản mới có `effective_from` sớm hơn bản trước sẽ bị bản trước đè lên từ ngày bản trước hiệu lực. Bỏ `effective_from` thì máy chủ lấy giờ hiện tại. Hệ quả: sửa một lịch đang hẹn áp dụng tháng sau mà không gửi `effective_from` thì bản sửa có hiệu lực ngay, rồi tới tháng sau mất tác dụng.
-- `effective_from` bị cắt về giây. Gửi đúng chuỗi của DTO thì không tạo bản mới.
+- **Giới hạn phải biết:** giao diện chỉ so được với bản GET trả về. Nếu lịch sử có bản cũ hơn nhưng hẹn muộn hơn (v1 01/01, v2 01/03, v3 01/02), bản sửa trên v3 vẫn bị v2 đè từ 01/03. Quy tắc "không sớm hơn bản gốc" dưới đây giữ cho lịch sử tạo từ màn này luôn tăng dần, nên chỉ dữ liệu ghi thẳng qua API mới rơi vào ca đó. Không hứa trên màn rằng bản sửa chắc chắn được áp dụng.
+- `effective_from` bị cắt về giây. Máy chủ không tạo bản mới chỉ khi giờ làm, ngày lễ **và** thời điểm đều không đổi. Bỏ `effective_from` được tính là không đổi thời điểm.
 - `PUT /sla/calendars/:id` đổi phạm vi trả 400 `VALIDATION_FAILED`. Không gửi `customer_id`, `station_id` khi sửa. Tạo trùng phạm vi trả 409 `CONFLICT`, `details.field = scope`. Tên mức trùng, không phân biệt hoa thường, trả 409 `CONFLICT`, `details.field = name`.
 - 409 `STALE_VERSION` có thể không kèm `details.current_version`. Không hiện số này, không dùng làm `base_version`.
 - Schema là `strictObject`. Ngày lễ gửi `{ date, name }`, gửi nguyên `HolidayDto` là 400.
@@ -972,8 +973,10 @@ updateSlaLevel(http: Http, id: number, input: UpdateSlaLevelInput): Promise<SlaL
 getSlaConfig(http: Http, customerId: number, signal?: AbortSignal): Promise<SlaConfigDto>
 updateSlaConfig(http: Http, customerId: number, input: UpdateSlaConfigInput): Promise<SlaConfigDto>
 listCalendars(http: Http, signal?: AbortSignal): Promise<WorkCalendarDto[]>
-createCalendar(http: Http, input: CreateCalendarInput): Promise<WorkCalendarDto>
-updateCalendar(http: Http, id: number, input: UpdateCalendarInput): Promise<WorkCalendarDto>
+type CreateCalendarBody = Omit<CreateCalendarInput, 'timezone' | 'holidays'>   // xuất từ client, không sửa shared
+type UpdateCalendarBody = Omit<UpdateCalendarInput, 'timezone' | 'holidays' | 'customer_id' | 'station_id'>
+createCalendar(http: Http, input: CreateCalendarBody): Promise<WorkCalendarDto>
+updateCalendar(http: Http, id: number, input: UpdateCalendarBody): Promise<WorkCalendarDto>
 updateHolidays(http: Http, input: UpdateHolidaysInput): Promise<WorkCalendarDto>
 
 // queries/sla.ts – hook đọc dùng useScopedQuery, quyền sla.manage
@@ -1001,7 +1004,10 @@ draftFromLevel(level: SlaLevelDto): LevelDraft
 buildLevelUpdate(draft: LevelDraft, base: SlaLevelDto): { ok: true; input: UpdateSlaLevelInput; changed: boolean } | { ok: false; errors: Record<string, string> }
 draftFromConfig(config: SlaConfigDto): ConfigDraft
 buildConfigUpdate(draft: ConfigDraft, base: SlaConfigDto): { ok: true; input: UpdateSlaConfigInput; changed: boolean } | { ok: false; errors: Record<string, string> }
-rebaseFields<T extends Record<string, unknown>>(draft: T, oldBase: T, newBase: T): T   // trường người dùng chưa đổi thì lấy newBase
+interface MergeConflict { path: string; mine: string | null; theirs: string | null }   // null: ngày lễ đã bị xóa
+interface MergeResult<D> { merged: D; conflicts: MergeConflict[] }   // ô xung đột trong merged tạm giữ giá trị của bản mới
+mergeLevelDraft(mine: LevelDraft, oldBase: LevelDraft, newBase: LevelDraft): MergeResult<LevelDraft>   // path: 'name', 'active', 'without_part.tat_hours'…
+mergeConfigDraft(mine: ConfigDraft, oldBase: ConfigDraft, newBase: ConfigDraft): MergeResult<ConfigDraft>
 
 // pages/sla/calendar-form.ts – thuần
 type EffectiveChoice = { mode: 'now' } | { mode: 'keep' } | { mode: 'at'; local: string }   // local: YYYY-MM-DDTHH:mm theo +07:00
@@ -1011,11 +1017,21 @@ calendarScope(c: Pick<WorkCalendarDto, 'customer_id' | 'station_id'>): CalendarS
 scopeKey(c: Pick<WorkCalendarDto, 'customer_id' | 'station_id'>): string    // `${customer_id ?? '-'}:${station_id ?? '-'}`
 defaultEffectiveChoice(base: WorkCalendarDto | null, now: Date): EffectiveChoice
 resolveEffectiveFrom(choice: EffectiveChoice, base: WorkCalendarDto | null, now: Date): { ok: true; value: string | undefined } | { ok: false; error: string }
-buildCalendarCreate(...), buildCalendarUpdate(...), buildHolidaysUpdate(...)   // cùng dạng ok/changed như trên
-rebaseHolidays(rows: readonly HolidayRow[], oldBase: readonly HolidayInput[], newBase: readonly HolidayInput[]): HolidayRow[]
+interface CreateScope { scope: Exclude<CalendarScope, 'DEFAULT'>; customer_id: number | null; station_id: number | null }
+type BuildResult<I> = { ok: true; input: I; changed: boolean } | { ok: false; errors: Record<string, string> }
+buildCalendarCreate(scope: CreateScope, hours: HoursDraft, choice: EffectiveChoice, now: Date): BuildResult<CreateCalendarBody>
+buildCalendarUpdate(hours: HoursDraft, base: WorkCalendarDto, choice: EffectiveChoice, now: Date): BuildResult<UpdateCalendarBody>
+buildHolidaysUpdate(rows: readonly HolidayRow[], base: WorkCalendarDto, choice: EffectiveChoice, now: Date): BuildResult<UpdateHolidaysInput>
+draftFromHours(base: WorkCalendarDto): HoursDraft
+mergeHoursDraft(mine: HoursDraft, oldBase: HoursDraft, newBase: HoursDraft): MergeResult<HoursDraft>   // ba đơn vị: 'weekday', 'saturday', 'sunday'
+mergeHolidays(mine: readonly HolidayRow[], oldBase: readonly HolidayInput[], newBase: readonly HolidayInput[]): MergeResult<HolidayRow[]>   // path là ngày YYYY-MM-DD
 ```
 
-**Bảng dữ liệu gửi** "Bỏ" nghĩa là không có khóa trong đối tượng.
+**So sánh giá trị** `changed`, có sửa chưa lưu và ghép xung đột dùng chung một phép so **sau khi chuẩn hóa**: số theo giá trị (`1,50` bằng `1.5`), tên theo `normalizeText` của shared, ngưỡng trống bằng `null`, giờ của ngày nghỉ bỏ qua chữ còn trong ô.
+
+**`changed`** Tạo mới luôn `true`. Cấu hình `is_default` luôn `true`. Sửa giờ hoặc ngày lễ: `true` khi nội dung đổi, hoặc `choice` là `at` với thời điểm khác `base.effective_from`. `now` và `keep` tự chúng không tính là đổi.
+
+**Bảng dữ liệu gửi** Mô tả đối tượng do hàm dựng trả về. "Bỏ" nghĩa là không có khóa trong đối tượng. Client `parse` bằng schema shared rồi gửi kết quả, nên JSON thật có thêm `timezone: '+07:00'` ở tạo và sửa lịch, và `holidays: []` ở tạo lịch. JSON sửa lịch **không** có `holidays`.
 
 | Lệnh | Quy tắc |
 |---|---|
@@ -1059,16 +1075,28 @@ rebaseHolidays(rows: readonly HolidayRow[], oldBase: readonly HolidayInput[], ne
 
 1. Gặp 409 `STALE_VERSION`: giữ nguyên bản đang nhập, khóa nút lưu, hiện nút "Tải bản mới" trong hộp.
 2. Bấm nút: đọc lại đúng nguồn (`listSlaLevels`, `getSlaConfig`, `listCalendars`). Lỗi thì cho thử lại GET. Tìm bản mới theo id mức, id khách hàng hoặc `scopeKey` của lịch.
-3. Có bản mới: hiện các trường khác nhau giữa bản mới và bản đang nhập, cùng hai nút. "Giữ phần tôi đã sửa" gọi `rebaseFields` hoặc `rebaseHolidays` rồi thay bản gốc. "Dùng bản mới" thay cả bản gốc lẫn bản đang nhập. Cả hai **không gửi lệnh ghi**, người dùng phải bấm Lưu lần nữa.
-4. Sau khi thay bản gốc, `id`, `base_version` và `effective_from` tối thiểu đều lấy theo bản mới. Nếu lựa chọn thời điểm không còn hợp lệ thì đưa về `defaultEffectiveChoice`.
+3. Từ lúc gặp 409 đến khi chọn xong, các ô nhập chỉ đọc. Có bản mới thì hiện hai nút. "Ghép với bản mới" chạy hàm ghép bên dưới. "Bỏ phần tôi sửa, dùng bản mới" thay cả bản gốc lẫn bản đang nhập. Cả hai **không gửi lệnh ghi**, người dùng phải bấm Lưu lần nữa.
+4. Sau khi thay bản gốc, `id`, `base_version` và thời điểm sớm nhất được chọn đều lấy theo bản mới. Lựa chọn thời điểm không còn hợp lệ thì đưa về `defaultEffectiveChoice` và báo cho người dùng.
 
-`rebaseFields` so từng trường: người dùng đã đổi thì giữ, chưa đổi thì lấy bản mới. Không làm bước này thì tên mức do người khác vừa đổi sẽ bị đổi ngược. `rebaseHolidays` so theo ngày: áp các dòng người dùng đã thêm, sửa, xóa lên danh sách mới, nên ngày lễ người khác vừa thêm không bị mất.
+**Quy tắc ghép** Xét từng đơn vị: mỗi ô của mức, của **từng nhánh cam kết** và của cấu hình, mỗi loại ngày trong lịch, mỗi ngày trong danh sách lễ (giá trị là tên hoặc "không có"). Đổi ngày X thành Y tính là xóa X và thêm Y.
+
+| Của tôi so với bản gốc cũ | Bản mới so với bản gốc cũ | Kết quả |
+|---|---|---|
+| Không đổi | Bất kỳ | Lấy bản mới |
+| Đổi | Không đổi, hoặc đổi giống tôi | Giữ của tôi |
+| Đổi | Đổi khác tôi | **Xung đột**: hiện cả hai giá trị, người dùng chọn từng mục "Giữ của tôi" hoặc "Lấy bản mới". Chưa chọn hết thì khóa nút Lưu |
+
+- Ngày lễ xung đột luôn hiện, kể cả khi đang lọc năm khác và kể cả dòng một bên đã xóa.
+- Ghép cả đối tượng nhánh một lần là sai: người A sửa phản hồi, người B sửa TAT cùng nhánh thì TAT của B sẽ mất.
+- `name`, `active` không có phiên bản ở máy chủ. Hai người cùng đổi tên mà không ai đụng giờ cam kết thì không có 409, người ghi sau thắng.
+
+**Kiểm ngay trước khi ghi** Hàm gửi của mọi hộp và của khối cấu hình kiểm đủ bốn điều, thiếu một thì 0 lệnh ghi: thế hệ phạm vi đúng, `openSeq` đúng, đúng bản ghi đang mở (id mức, id khách hàng hoặc `scopeKey`), `readSettledQuery` của đúng khóa có dữ liệu. Sau đó vẫn gửi `base_version` đã chốt lúc mở (11-S2).
 
 **Bảng trạng thái bất đồng bộ** Áp dụng cả các dòng chung.
 
 | ID | Tình huống | Hành động bắt buộc |
 |---|---|---|
-| 11-S1 | Mở hộp sửa khi danh sách đang tải lại hoặc lỗi | Chỉ dựng nháp khi `query.isSuccess && !query.isFetching` và `readSettledQuery` có đúng bản. Chốt bản gốc một lần |
+| 11-S1 | Mở hộp sửa khi danh sách đang tải lại hoặc lỗi. Gọi lại callback của lượt mở trước. Nguồn chuyển sang đang tải, bị đánh dấu cũ hoặc lỗi ngay trước khi gửi | Chỉ dựng nháp khi `query.isSuccess && !query.isFetching` và `readSettledQuery` có đúng bản. Chốt bản gốc một lần. Trước khi gửi kiểm đủ bốn điều ở trên. Bị chặn thì có nút Tải lại trong hộp |
 | 11-S2 | Tải nền mang về phiên bản mới khi đang sửa | Không đổi bản nháp, không đổi bản gốc. `base_version` gửi đi vẫn là của lúc mở hộp, để máy chủ trả 409. Lấy phiên bản từ cache lúc bấm lưu là ghi đè thầm lặng |
 | 11-S3 | Đổi khách hàng A sang B, GET cấu hình A về sau, thành công hoặc lỗi | Chỉ hiện cấu hình của B. Dựng lại biểu mẫu theo khách hàng. Có thay đổi chưa lưu thì hỏi trước khi đổi |
 | 11-S4 | Bấm lặp. 429 chờ khóa. Rời màn khi đang ghi | Một lệnh. Giữ nháp, mở lại nút. Rời màn thì vẫn làm mới đủ khóa |
@@ -1082,33 +1110,34 @@ rebaseHolidays(rows: readonly HolidayRow[], oldBase: readonly HolidayInput[], ne
 | ID | Ca và khẳng định | Tệp | Bỏ điều kiện → khẳng định phải đỏ |
 |---|---|---|---|
 | 11-F1 | `parseDecimal`: `"1.5"`, `"1,5"`, `"1000"`, `" 2 "` ra số. `""`, `"1.555"`, `"1e3"`, `"-1"`, `"1,5,0"` ra `null` | `sla-form.test.ts` | Dùng `Number()` trực tiếp → `"1e3"` ra số |
-| 11-F2 | `buildLevelUpdate`: mỗi ca chỉ đổi một thứ (tên, trạng thái, nhánh không linh kiện, nhánh có linh kiện, chỉ ngưỡng về trống). Kiểm bằng `Object.hasOwn` rằng phần không đổi không có khóa | `sla-form.test.ts` | Luôn gửi `name` → ca đổi nhánh có khóa `name`. Luôn gửi hai nhánh → độ dài `commitments` là 2 |
+| 11-F2 | `buildLevelUpdate`: mỗi ca chỉ đổi một thứ (tên, trạng thái, nhánh không linh kiện, nhánh có linh kiện, chỉ ngưỡng về trống). Kiểm bằng `Object.hasOwn` rằng phần không đổi không có khóa. Ca chỉ đổi cách viết (`1,50`, tên thừa khoảng trắng) ra `changed: false` | `sla-form.test.ts` | Luôn gửi `name` → ca đổi nhánh có khóa `name`. Luôn gửi hai nhánh → độ dài `commitments` là 2. So chuỗi thô → ca cách viết ra `changed: true` |
 | 11-F3 | Hai nhánh ở phiên bản khác nhau (3 và 7) và một nhánh chưa khai: `base_version` đúng nhánh, `null` khi chưa khai | `sla-form.test.ts` | Lấy `without_part.version` cho cả hai → nhánh kia sai |
 | 11-F4 | Bốn dòng của quy tắc "Nhánh cam kết". Biên giờ 0, 0.01, 1000, 1000.01. Biên phút 0, 1, 60000, 60001 và số lẻ | `sla-form.test.ts` | Bỏ nhánh "bốn ô trống" → báo lỗi ở mức chưa khai |
 | 11-F5 | `buildConfigUpdate`: mặc định chưa lưu gửi `base_version: null` và `changed: true` dù không đổi ô. Đã lưu, không đổi thì `changed: false`. Biên giờ chạy máy 24 và 24.01 | `sla-form.test.ts` | Bỏ xét `is_default` → `changed` sai |
-| 11-F6 | `rebaseFields`: người dùng đổi giờ, người khác đổi tên → kết quả có giờ của người dùng và tên mới | `sla-form.test.ts` | Trả nguyên `draft` → còn tên cũ |
-| 11-F7 | `resolveEffectiveFrom` cho mọi ô của bảng thời điểm, `now` truyền vào cố định. Bản gốc có giây lẻ (`…T08:00:30+07:00`): `keep` ra đúng chuỗi. `at` cùng phút đó bị chặn, phút kế tiếp được. `at` đúng bằng bản gốc không có giây lẻ được nhận | `calendar-form.test.ts` | Bỏ so với `base.effective_from` → `at` sớm hơn được nhận. `now` không xét bản chưa hiệu lực → ra `undefined` |
-| 11-F8 | `buildCalendarUpdate`: không có khóa `holidays`, `customer_id`, `station_id`, `timezone`. Ngày nghỉ gửi cả cặp `null` dù ô giờ còn chữ. Giờ kết thúc bằng hoặc sớm hơn giờ bắt đầu, thiếu một nửa cặp: lỗi đúng ô | `calendar-form.test.ts` | Gửi `holidays: []` → có khóa. Bỏ xét `saturdayOff` → còn giờ |
-| 11-F9 | `buildHolidaysUpdate`: `calendar_id` và `base_version` từ cùng bản gốc, dòng chỉ có `date`, `name`. Trùng ngày báo ở **dòng sau**. Ngày 31/02 bị chặn. 500 dòng được, 501 dòng bị chặn | `calendar-form.test.ts` | Gửi nguyên `HolidayDto` → `safeParse` hỏng. Chỉ lấy lỗi đầu → ca hai dòng sai thiếu một lỗi |
-| 11-F10 | `rebaseHolidays`: người dùng thêm X, đổi tên Y, xóa Z. Người khác thêm W. Kết quả có X, Y tên mới, W, không có Z | `calendar-form.test.ts` | Trả nguyên danh sách người dùng → mất W |
-| 11-C1 | URL, phương thức, body, CSRF, `signal` của tám hàm mới. `PUT` giữ `false`, `null` | `api-client/test/sla.test.ts` | Bỏ `base_version: null` khỏi body sau `parse` → thiếu khóa |
+| 11-F6 | `mergeLevelDraft`, mỗi ca một tình huống. (1) Tôi đổi phản hồi, người khác đổi TAT **cùng nhánh** → có cả hai, 0 xung đột. (2) Tôi đổi giờ, người khác đổi tên → có cả hai. (3) Cùng đổi một ô khác nhau → 1 xung đột đúng `path`, `mine`, `theirs`. (4) Cùng đổi giống nhau → 0 xung đột. (5) Nhánh gốc chưa khai, cả hai cùng khai khác nhau. `mergeConfigDraft` có ca (1) và (3) | `sla-form.test.ts` | Ghép cả nhánh một lần → ca 1 mất TAT. Trả nguyên bản của tôi → ca 2 còn tên cũ. Bỏ xét bản mới có đổi → ca 3 ra 0 xung đột |
+| 11-F7 | `resolveEffectiveFrom` cho mọi ô của bảng thời điểm, `now` truyền vào cố định. Bản gốc có giây lẻ (`…T08:00:30+07:00`): `keep` ra đúng chuỗi, `at` cùng phút đó bị chặn, phút kế tiếp được. `at` đúng bằng bản gốc không có giây lẻ được nhận. `defaultEffectiveChoice` ra `now` khi đang hiệu lực, `keep` khi chưa | `calendar-form.test.ts` | Bỏ so với `base.effective_from` → `at` sớm hơn được nhận. `now` không xét bản chưa hiệu lực → ra `ok: true`. Luôn trả `now` → ca mặc định của bản chưa hiệu lực đỏ |
+| 11-F8 | `buildCalendarUpdate`: đối tượng không có khóa `holidays`, `customer_id`, `station_id`, `timezone`. Chọn `keep` rồi đổi giờ: có `effective_from` đúng chuỗi cũ. Ngày nghỉ gửi cả cặp `null` dù ô giờ còn chữ. Giờ kết thúc bằng hoặc sớm hơn giờ bắt đầu, thiếu một nửa cặp: lỗi đúng ô. `changed` cho ba ca: chỉ đổi thời điểm (`true`), giữ mốc và đổi giờ (`true`), không đổi gì (`false`). `mergeHoursDraft`: tôi đổi thứ Bảy, người khác đổi ngày thường → có cả hai | `calendar-form.test.ts` | Gửi `holidays: []` → có khóa. Bỏ xét `saturdayOff` → còn giờ. Bỏ `effective_from` ở `keep` → thiếu khóa. Chỉ so giờ khi tính `changed` → ca chỉ đổi thời điểm ra `false` |
+| 11-F9 | `buildHolidaysUpdate`: `calendar_id` và `base_version` từ cùng bản gốc, dòng chỉ có `date`, `name`. Xóa hết dòng gửi `holidays: []`. Trùng ngày báo ở **dòng sau**. Ngày 31/02 bị chặn. Dòng 1 sai ngày và dòng 3 trống tên cùng lúc: đủ **cả hai** lỗi. 500 dòng được, 501 dòng bị chặn | `calendar-form.test.ts` | Gửi nguyên `HolidayDto` → `safeParse` hỏng. Chỉ lấy lỗi đầu → thiếu lỗi dòng 3. Bỏ khóa khi mảng rỗng → ca xóa hết đỏ |
+| 11-F10 | `mergeHolidays`. (1) Tôi thêm X, đổi tên Y, xóa Z, người khác thêm W → có X, Y tên mới, W, không có Z, 0 xung đột. (2) Tôi xóa X, người khác đổi tên X. (3) Cùng thêm X khác tên. (4) Tôi chuyển X sang Y, người khác vừa thêm Y khác tên. Ca 2–4 mỗi ca đúng 1 xung đột đúng ngày, không có ngày trùng | `calendar-form.test.ts` | Trả nguyên danh sách của tôi → ca 1 mất W. Bỏ xét bản mới có đổi → ca 2–4 ra 0 xung đột |
+| 11-C1 | URL, phương thức, CSRF, `signal` của tám hàm mới và **JSON thật gửi đi**: tạo lịch có `timezone`, `holidays: []`, sửa lịch có `timezone`, không có `holidays`. `PUT` giữ `false`, `null`. Hai phần tử cùng `with_part` bị `parse` chặn, 0 yêu cầu | `api-client/test/sla.test.ts` | Bỏ `base_version: null` khỏi body sau `parse` → thiếu khóa. Bỏ `parse` ở `updateSlaLevel` → ca trùng `with_part` gửi đi |
 | 11-W1 | Mỗi lệnh ghi truyền đúng `lockId`, quyền, thế hệ, khóa hủy, khóa làm mới (kỳ vọng viết thẳng trong ca) và không đọc lại phiên. Chỉ lệnh ghi mức làm mới `equipment`. Đổi thế hệ sau `await` lõi trả `stale` | `queries/sla.test.tsx` | Bỏ `['equipment']` ở mức → đỏ. Bỏ so thế hệ sau lõi → trả `succeeded` |
-| 11-1 | Có `sla.manage` mở được hai màn và hai mục menu. Thiếu quyền: không có menu, không mở được route, 0 GET `/sla/*`. COORD gọi thẳng `GET` và `PUT` của mức, cấu hình, lịch, ngày lễ đều 403, dữ liệu không đổi `[Hồi quy]` | Vitest qua `managementRoutes`, e2e đếm GET, `apiCall` | Bỏ `access` của một route → vai thiếu quyền mở được |
+| 11-1 | Có `sla.manage` mở được hai màn và hai mục menu. Thiếu quyền: không có menu, không mở được route, 0 GET `/sla/*`. COORD gọi thẳng `GET` và `PUT` của mức, cấu hình, lịch, ngày lễ đều 403, dữ liệu không đổi `[Hồi quy]` | Vitest qua `managementRoutes`, e2e đếm GET, `apiCall` | Đổi `access` của một route thành `{ anyAuthenticated: true }` → vai thiếu quyền thấy menu và mở được |
 | 11-2 | Bốn mức khởi tạo hiện "Chưa khai" ở cả hai nhánh. Tạo mức, mở lại khai hai nhánh giờ khác nhau, tải lại đúng. Sửa một nhánh thì nhánh kia giữ nguyên cả `version`. Ngừng dùng rồi dùng lại | `LevelFormModal.test.tsx`, e2e | Đảo `with_part` khi dựng nháp → hai nhánh đổi chỗ |
-| 11-3 | Lưu khi không đổi gì: nút khóa, 0 PUT. Gọi thẳng PUT cùng giá trị: `version` không tăng `[Hồi quy]` | `LevelFormModal.test.tsx`, `apiCall` | Bỏ xét `changed` → nút bấm được |
+| 11-3 | Lưu khi không đổi gì: nút khóa, 0 PUT. `[Hồi quy]` Gọi thẳng PUT cùng giá trị: `version` không tăng. Gọi thẳng PUT hai phần tử cùng `with_part`, giờ 0, 1000.01, ba số lẻ: 400, dữ liệu không đổi | `LevelFormModal.test.tsx`, `apiCall` | Bỏ xét `changed` → nút bấm được |
 | 11-4 | Tên trùng khác hoa thường: câu riêng tại ô tên, giữ nháp, sửa rồi lưu được | `LevelFormModal.test.tsx` vi/en, e2e | Dùng câu chung của `CONFLICT` → sai câu |
 | 11-5 | Khách hàng chưa lưu cấu hình hiện 30 phút, 180 phút, không trừ tạm dừng, 13 giờ. Lưu ngay được, `rule_version` thành 1, nhãn mặc định mất. Sửa lần nữa thành 2 | `CustomerConfigPanel.test.tsx`, e2e | Khóa lưu khi `!dirty` mà không xét `is_default` → không lưu được |
-| 11-6 | Ba phạm vi tạo mới gửi đúng cặp id, phạm vi không dùng là `null`. Tạo trùng: câu riêng tại phạm vi. Lịch mặc định không có trong lựa chọn tạo | `CalendarFormModal.test.tsx`, e2e | Đổi phạm vi từ "khách hàng tại trạm" sang "trạm" mà giữ `customer_id` → body còn id |
-| 11-7 | Lịch có hai ngày lễ: sửa giờ, tải lại còn đủ hai ngày lễ. Sau đó sửa ngày lễ, giờ mới vẫn giữ. `PUT` thứ hai dùng `id` và `version` mới | e2e `expectExactIdSet` theo ngày, `CalendarsPage.test.tsx` | Giữ `id` của lần mở trước → `calendar_id` cũ trong body |
-| 11-8 | Lịch hẹn áp dụng sau một tháng: mặc định "Giữ thời điểm đã hẹn", sửa giờ gửi đúng chuỗi cũ, GET lại `effective_from` không đổi, `version` tăng 1. Có nhãn "Chưa áp dụng" | `CalendarFormModal.test.tsx` giờ giả, e2e | Mặc định `now` → body thiếu `effective_from` |
+| 11-6 | `[Hồi quy]` Lịch mặc định trên màn: ngày thường 08:30–18:00, thứ Bảy 08:30–12:00, Chủ nhật nghỉ. Ba phạm vi tạo mới gửi đúng cặp id, phạm vi không dùng là `null`. Tạo trùng: câu riêng tại phạm vi. Lịch mặc định không có trong lựa chọn tạo | `CalendarFormModal.test.tsx`, e2e | Đổi phạm vi từ "khách hàng tại trạm" sang "trạm" mà giữ `customer_id` → body còn id |
+| 11-7 | Trên màn: thêm hai ngày lễ, đổi tên một, xóa một, xóa nốt dòng cuối, mỗi bước tải lại đúng tập ngày và tên. Lịch có hai ngày lễ: sửa giờ, tải lại còn đủ hai ngày. Sau đó sửa ngày lễ, giờ mới vẫn giữ. Lần ghi sau dùng `id` và `version` mới | e2e `expectExactIdSet` theo ngày, `CalendarsPage.test.tsx` | Giữ `id` của lần mở trước → `calendar_id` cũ trong body |
+| 11-8 | Lịch hẹn áp dụng sau một tháng: mở hộp thấy sẵn "Giữ thời điểm đã hẹn", không có "Áp dụng ngay", nhãn "Chưa áp dụng" hiện. Chỉ đổi giờ thì nút Lưu mở, body đúng chuỗi cũ. GET lại `effective_from` không đổi, `version` tăng 1 | `CalendarFormModal.test.tsx` giờ giả, e2e | Khởi tạo lựa chọn bằng `{ mode: 'now' }` → không thấy "Giữ thời điểm đã hẹn" được chọn |
 | 11-9 | Chạy trình duyệt ở múi giờ `America/New_York`: thời điểm hiện và gửi đều theo +07:00, ngày lễ 01/01 không lệch ngày | e2e `timezoneId` | Dựng bằng `new Date(local)` → lệch giờ |
 | 11-10 | Ô lọc năm đang chọn 2027, sửa một dòng rồi lưu: body vẫn có ngày lễ 2026 | `HolidaysModal.test.tsx` | Gửi các dòng đang hiện → mất 2026 |
-| 11-11 | Hai phiên cùng mở, phiên sau nhận 409 ở cả bốn nguồn: cam kết, cấu hình, giờ làm, ngày lễ. Giữ nháp, 0 PUT tự gửi lại. Tải bản mới, giữ phần đã sửa, bấm Lưu thì ghi đúng cả thay đổi của hai người | Vitest từng hộp, e2e hai phiên cho cam kết và ngày lễ | Tự lưu sau khi tải bản mới → có PUT thứ hai. Không thay `id` lịch theo bản mới → body còn `id` cũ |
-| 11-12 | Có `sla.manage`, thiếu `customer.view`: 0 GET `/customers` và `/customers/:id`. Khóa đúng chỗ, nêu đúng quyền. Sửa giờ một lịch của khách hàng rồi GET lại còn nguyên phạm vi. Tạo được lịch theo trạm | `CalendarsPage.test.tsx`, e2e đếm GET | Bỏ `enabled` theo quyền ở ô chọn khách hàng → có GET |
-| 11-13 | 429 chờ khóa, 404, 400 có `details.issues` ở `commitments.1.tat_hours` và `holidays.3.date`: đúng ô hoặc thông báo chung, vi/en, giữ nháp, không có `message` hay số phiên bản | Vitest từng hộp | Bỏ ánh xạ đường dẫn mảng về nhánh → rơi sang thông báo chung |
-| 11-14 | Lưu cột của hai màn rồi tải lại. `filters_json` rỗng. PUT SLA-02 dùng tên có tiền tố `calendars.` | Vitest, e2e | Bỏ `tableKey` → tên cột trần |
+| 11-11 | Hai phiên cùng mở, phiên sau nhận 409 ở cả bốn nguồn: cam kết, cấu hình, giờ làm, ngày lễ. Mỗi mục dưới đây là một ca. (1) Giữ nháp, khóa Lưu, 0 PUT tự gửi. (2) "Ghép với bản mới", bấm Lưu: body có cả thay đổi không giao nhau của hai người, `id` và `base_version` của bản mới. (3) Có xung đột: khóa Lưu đến khi chọn hết, chọn "Giữ của tôi" và "Lấy bản mới" đều ra đúng body. (4) "Bỏ phần tôi sửa": ô nhập theo bản mới, 0 PUT. (5) GET sau 409 lỗi: còn nháp, Lưu vẫn khóa, thử lại GET được. (6) Bản mới hẹn muộn hơn thời điểm đang chọn: về mặc định và có báo | Vitest từng hộp cho ca 1–5, hộp giờ làm và ngày lễ cho ca 6, e2e hai phiên cho cam kết và ngày lễ | Ca 1: tự lưu sau khi tải bản mới → có PUT thứ hai. Ca 2: không thay `id` lịch → body còn `id` cũ. Ca 3: bỏ khóa Lưu khi còn xung đột → có PUT. Ca 4: chỉ thay bản gốc → ô còn giá trị cũ. Ca 5: mở Lưu khi GET lỗi → có PUT. Ca 6: giữ lựa chọn cũ → thời điểm sớm hơn vẫn được chọn |
+| 11-12 | Có `sla.manage`, thiếu `customer.view`. (1) SLA-01: khối cấu hình khóa, nêu đúng quyền, **không dựng** `CustomerField`, bảng mức vẫn sửa được. (2) SLA-02: hai phạm vi có khách hàng bị khóa, `useGetCustomer` được gọi với `enabled = false`, tạo được lịch theo trạm. (3) Sửa giờ và ngày lễ một lịch của khách hàng rồi GET lại còn nguyên phạm vi. (4) E2E hai màn: 0 GET `/customers` và `/customers/:id` | `CustomerConfigPanel.test.tsx` và `CalendarsPage.test.tsx` giả lập `CustomerField`, `useGetCustomer`, e2e đếm GET | Ca 1: bỏ điều kiện quyền quanh `CustomerField` → có lần dựng. Ca 2: truyền `enabled = true` → sai tham số |
+| 11-19 | Nguồn tham chiếu. (1) Một tên khách hàng trả lỗi: chỉ ô đó hiện "Chưa tải được tên", các dòng khác và nút sửa vẫn dùng được. (2) Trạm ngoài danh sách được xem hiện câu riêng, không hiện id. (3) Enter trong ô tìm của `CustomerField`: 0 PUT cấu hình. (4) Lỗi tải trạm: khóa ô trạm, có nút thử lại trong hộp | `CalendarsPage.test.tsx`, `CustomerConfigPanel.test.tsx` | Ca 1: gộp lỗi tên vào lỗi bảng → mất bảng. Ca 2: hiện id khi không tìm thấy → thấy id. Ca 3: bọc `CustomerField` trong `<form>` của cấu hình → có PUT |
+| 11-13 | Lỗi máy chủ, vi/en, giữ nháp, không có `message` hay số phiên bản. (1) Chỉ gửi nhánh **có** linh kiện, 400 với `details.issues` ở `commitments.0.tat_hours` → lỗi **đúng ô** TAT của nhánh có linh kiện. (2) Đang lọc năm 2027, 400 ở hai chỉ số thuộc hai năm → đủ hai lỗi đúng dòng, bộ lọc chuyển để thấy dòng lỗi. (3) Đường dẫn lạ, 404, 429 chờ khóa → thông báo chung | Vitest từng hộp | Ca 1: ánh xạ chỉ số 0 cố định vào nhánh không linh kiện → sai ô. Ca 2: ánh xạ theo dòng đang hiện → sai dòng |
+| 11-14 | Lưu cột của hai màn rồi tải lại. `filters_json` rỗng. `columns_json` của SLA-02 bằng đúng tập khác rỗng đã chọn, mọi tên có tiền tố `calendars.`, tải lại màn hiện đúng các cột đó | Vitest, e2e | Bỏ `tableKey` → `columns_json` không còn bằng tập đã chọn |
 | 11-15 | Nhật ký có đúng thực thể `sla_level`, `sla_commitment`, `sla_config`, `work_calendar` sau mỗi loại ghi `[Hồi quy]` | `apiCall` | – |
-| 11-16 | 11-S1 đến 11-S8, mỗi dòng ít nhất một ca, phản hồi điều khiển bằng `createDeferred`. Đối chứng ở bảng dưới | Vitest từng màn | Bảng dưới |
+| 11-16 | 11-S1 đến 11-S8, mỗi hành vi một ca (`11-16.1:`…), phản hồi điều khiển bằng `createDeferred`. Đối chứng ở bảng dưới | Vitest từng màn | Bảng dưới |
 | 11-17 | `[Hồi quy]` Màn mẫu `/sla` của bản mẫu còn chạy sau khi đổi `useListSlaLevels` | `e2e/trang-mau.spec.ts` | – |
 | 11-18 | `[Bố cục]` Hai màn, hộp sửa mức, cấu hình, hộp giờ làm, hộp ngày lễ 30 dòng, khối xung đột. Bốn khổ không tràn, thấy ô cuối và nút lưu sau khi cuộn. Hai khổ điện thoại đo vùng bấm và cỡ chữ mọi ô nhập, gồm nút xóa dòng | e2e | – |
 
@@ -1116,20 +1145,29 @@ rebaseHolidays(rows: readonly HolidayRow[], oldBase: readonly HolidayInput[], ne
 
 | Ca | Dữ liệu dựng | Bỏ → đỏ |
 |---|---|---|
-| S1 | Cache cũ đã xong nhưng quá hạn, mở hộp, giữ GET mới | Bỏ `!query.isFetching` → nháp có tên cũ |
+| S1, lấy cache cũ | Cache đã xong từ trước nhưng quá hạn. Mở hộp, giữ GET mới. Ở lần dựng đầu cache còn `idle` nên `readSettledQuery` vẫn trả dữ liệu cũ (như 08-S1a) | Bỏ `!query.isFetching` → nháp có tên cũ |
+| S1, callback lượt trước | Mở A, giữ callback gửi, đóng, mở lại **cùng A**, cache hợp lệ, gọi callback cũ. Làm cho hộp mức và hộp giờ làm | Bỏ so `openSeq` → 1 lần gọi hook ghi |
+| S1, nguồn đổi trước khi gửi | Hộp đang mở, đánh dấu cũ đúng khóa bằng `invalidateQueries({ refetchType: 'none' })`, gọi callback gửi hiện hành | Bỏ `readSettledQuery` ở hàm gửi → 1 lần gọi hook ghi |
 | S2 | Mở hộp ở phiên bản 3, `setQueryData` phiên bản 4, bấm lưu | Lấy `base_version` từ cache → body là 4 |
-| S3 | Chọn A, giữ GET A, chọn B, trả B rồi trả A. Thêm ca A trả lỗi | Bỏ id khách hàng khỏi khóa truy vấn → hiện cấu hình của A |
-| S4 | Giả lập hook có lệnh chưa xong, gửi biểu mẫu hai lần, đếm số lần gọi hook | Bỏ chặn gửi lặp ở giao diện → 2 lần |
-| S5 | Cache thành công, `idle`, không bị đánh dấu cũ, `dataUpdatedAt <= writeCompletedAt` | Bỏ so mốc → thoát pha chờ sớm |
+| S3, khóa truy vấn | Chọn A, trả A, chọn B. Đếm đúng một GET của B, biểu mẫu theo B | Bỏ id khách hàng khỏi khóa → 0 GET của B |
+| S3, A về muộn `[Hồi quy]` | Chọn A, giữ GET A, chọn B, trả B, rồi trả A bằng dữ liệu và bằng lỗi. Màn vẫn là B | – |
+| S3, chưa lưu | Sửa cấu hình A rồi chọn B: có hỏi. Chọn ở lại thì còn nháp A | Bỏ bước hỏi → nháp mất ngay |
+| S4, gửi lặp | Giả lập hook có lệnh chưa xong, gửi biểu mẫu hai lần, đếm số lần gọi hook | Bỏ chặn gửi lặp ở giao diện → 2 lần |
+| S4, rời màn | Giữ PUT, gỡ màn, trả PUT thành công. Khóa mức, lịch, nhật ký bị đánh dấu cũ | Chuyển làm mới sang callback của màn → khóa không bị đánh dấu |
+| S5, mốc thời gian | Cache thành công, `idle`, không bị đánh dấu cũ, `dataUpdatedAt <= writeCompletedAt` | Bỏ so mốc → thoát pha chờ sớm |
+| S5, GET sau ghi lỗi | PUT xong, GET trả lỗi, bấm thử lại: GET tăng 1, PUT vẫn 1, có câu "đã lưu, chưa tải lại được" | Nối nút thử lại vào hàm lưu → PUT là 2 |
+| S5, quay lại màn | Đang `awaiting_reload`, gỡ màn, dựng lại, GET mới xong → thao tác mở lại | Chỉ xác nhận trong hàm lưu → vẫn khóa |
 | S6 | Ghi A, giữ GET sau ghi của A, chọn B, bấm lưu B | Dùng một `lockId` chung → B trả `busy`, 0 PUT |
-| S7 | Đổi thế hệ khi PUT đang chờ, sau đó PUT trả lỗi | Bỏ so thế hệ ở màn → hiện lỗi cũ |
-| S8 | GET lịch trả 403 sau khi đã có dữ liệu, hộp đang mở | Bỏ xóa cache → `getQueryData` còn dữ liệu |
+| S7, màn | Giả lập hook ghi trả `{ status: 'error' }` **sau khi** đổi thế hệ. Màn không báo lỗi, hộp đã đóng | Bỏ so thế hệ ở màn → hiện lỗi cũ |
+| S7, hook | Do 11-W1 kiểm | – |
+| S8 | Ba ca riêng: mức trả 403, lịch trả 403, cấu hình trả 404, đều sau khi đã có dữ liệu và hộp đang mở. Kiểm riêng `getQueryData` và DOM | Bỏ xóa cache ở từng nguồn → `getQueryData` còn dữ liệu |
 
 **Bẫy**
 
 - Các bẫy chung ở Task 8A cũng áp dụng: `expectSafe`, kỳ vọng viết thẳng, mỗi ca một điều kiện chặn, nút thử lại nằm trong hộp, `type="button"`, `Badge` dùng `component="span"`, khóa đếm `_one`, `_other`.
 - `CustomerField` nằm trong biểu mẫu: Enter ở ô tìm không được gửi biểu mẫu cấu hình.
 - Đường dẫn lỗi của máy chủ là `commitments.<chỉ số trong mảng đã gửi>`. Khi chỉ gửi một nhánh, chỉ số 0 có thể là nhánh có thay linh kiện. Ánh xạ theo mảng đã gửi, không theo vị trí trên màn. Ngày lễ cũng vậy.
+- Ghép xung đột trên chữ đang nhập thì `1,5` và `1.5` thành hai giá trị khác nhau. Dùng phép so sau chuẩn hóa.
 - Trạng thái "Chưa áp dụng" tính lại mỗi lần dựng màn, không lưu trong state.
 - Không tự gán mức A–D theo ví dụ hợp đồng, không tự thêm ngày lễ quốc gia (mục 16.2 còn mở). Không thêm luật "phản hồi ≤ xử lý ≤ TAT", vì đặc tả không có.
 - Không viết lại bộ chọn lịch ở web, không tính trước lịch nào áp cho máy nào.
@@ -1142,12 +1180,19 @@ rebaseHolidays(rows: readonly HolidayRow[], oldBase: readonly HolidayInput[], ne
 2. `sla-form.ts`, `calendar-form.ts`. Ca 11-F1 đến 11-F10.
 3. `queries/sla.ts`: đổi `useListSlaLevels` sang `useScopedQuery`, giữ chữ ký, thêm hook. Ca 11-W1, 11-17.
 4. SLA-01: route, trang, hộp mức, khối cấu hình, `StaleVersionPanel`. Ca 11-1 đến 11-5, phần cam kết và cấu hình của 11-11, 11-13, 11-14, 11-16.
-5. SLA-02: trang lịch, hộp giờ làm, `EffectiveFromField`. Ca 11-6 đến 11-9, 11-12.
+5. SLA-02: trang lịch, hộp giờ làm, `EffectiveFromField`. Ca 11-6 đến 11-9, 11-12, 11-19.
 6. Hộp ngày lễ. Ca 11-10, phần lịch và ngày lễ của 11-11, 11-13, 11-16.
 7. E2E, chia ca theo dữ liệu cần dựng: mức và cam kết, cấu hình khách hàng, lịch và ngày lễ, hai phiên, quyền, bố cục.
 8. Đối chứng đỏ còn thiếu, `pnpm check:test-safety`, lệnh B, ảnh, mở PR.
 
 **Kiểm tra xong** Trong lúc làm chỉ chạy tệp liên quan: `pnpm --filter @vpm/web exec vitest run <tệp> -t "<ID>:"`, `pnpm --filter @vpm/api-client exec vitest run test/sla.test.ts`, `pnpm --filter @vpm/web e2e:real sla.spec.ts`. Trước khi mở PR chạy B và `pnpm check:test-safety`. PR có bảng `ID | tệp:dòng ca | điều kiện đã bỏ (tệp:dòng) | dòng FAIL thật`.
+
+**Chủ dự án duyệt cùng kế hoạch** Đặc tả chưa nói, kế hoạch chọn mặc định an toàn. Đổi ý thì sửa trước khi giao.
+
+1. Không cho áp dụng sớm hơn mốc của bản đang có, vì bản đó sẽ đè lại bản sửa.
+2. Chấp nhận giới hạn khi lịch sử không tăng dần theo thời điểm, không bổ sung API ở task này.
+3. Hai người sửa cùng một ô hoặc cùng một ngày lễ: người lưu sau phải chọn từng mục.
+4. Tên và trạng thái mức SLA: người ghi sau thắng, theo API hiện có.
 
 **Ảnh** Bảng mức và hai nhánh cam kết, cấu hình mặc định chưa lưu, bảng lịch có một lịch chưa áp dụng, hộp ngày lễ, khối xung đột phiên bản. Hai khổ 1440×900 và 390×844, đủ vi/en.
 
