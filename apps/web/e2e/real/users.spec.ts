@@ -1,0 +1,1021 @@
+import type { Page, RoleDto, UserDto, UserPreferenceDto } from '@vpm/shared';
+import {
+  expectAllTouchTargets,
+  expectExactIdSet,
+  expectInViewport,
+  expectNoOverflowInPageAndDialogs,
+  expectSafe,
+  expectUiIdsMatchApi,
+} from '../helpers';
+import { createCustomer } from './audit.fixture';
+import { expect, test, WEB_ORIGIN } from './fixture';
+import {
+  createAndLoginRoleUser,
+  createFourLevelStationTree,
+  createTeamViaApi,
+  createUserViaApi,
+} from './teams.fixture';
+import {
+  createBranchViaApi,
+  expectMobileInputFont,
+  expectRejectedUnchanged,
+  findUserViaApi,
+  getUserViaApi,
+  listCustomersPage,
+  listUserAudit,
+  loginAndChangeOnScreen,
+  maybeCaptureScreenshot,
+  newPassword,
+  openEditDialog,
+  openUsersPage,
+  pageKeepsText,
+  pickOption,
+  putBodyOf,
+  readErrorCode,
+  readRowIds,
+  roleNameOf,
+  sameUserExcept,
+  searchUser,
+  setViewportAndWaitLayout,
+  takeTempPassword,
+  trackGets,
+  uniqueSuffix,
+  VIEWPORTS,
+  waitModalReady,
+} from './users.fixture';
+
+test.describe('Real API E2E — AD-01 Người dùng', () => {
+  test('08-8, 08-20a, 08-5: tạo người nội bộ trên màn, trùng tên giữ nháp, chỉ sửa tên giữ mọi liên kết, ADMIN luôn tất cả trạm', async ({
+    adminSession,
+    apiCall,
+    withLiveServers,
+  }) => {
+    test.setTimeout(120_000);
+    const suffix = uniqueSuffix();
+    const tree = await createFourLevelStationTree(apiCall, adminSession, suffix);
+    const roleName = await roleNameOf(apiCall, adminSession);
+    const lead = await createUserViaApi(apiCall, adminSession, {
+      username: `lead.${suffix}`,
+      full_name: `Trưởng Nhóm ${suffix}`,
+      role_codes: ['TEAM_LEAD'],
+      station_ids: [tree.level2.id],
+      all_stations: false,
+    });
+    const team = await createTeamViaApi(apiCall, adminSession, {
+      station_id: tree.level4.id,
+      name: `Nhóm Tầng 4 ${suffix}`,
+      lead_user_id: lead.user.id,
+      active: true,
+    });
+
+    const page = await adminSession.context.newPage();
+    await withLiveServers(() => openUsersPage(page));
+    await page.getByRole('button', { name: 'Tạo người dùng', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await waitModalReady(dialog);
+    const username = dialog.getByRole('textbox', { name: 'Tên đăng nhập', exact: true });
+    await username.fill(lead.user.username);
+    await dialog.getByRole('textbox', { name: 'Họ và tên', exact: true }).fill(`KTV ${suffix}`);
+    await dialog.getByRole('textbox', { name: 'Email', exact: true }).fill('ktv.moi@example.com');
+    await dialog.getByRole('textbox', { name: 'Số điện thoại', exact: true }).fill('0900000003');
+    for (const code of ['ENG', 'TEAM_LEAD']) {
+      await dialog.getByRole('checkbox', { name: roleName(code) }).check();
+    }
+    await dialog.getByRole('checkbox', { name: tree.level2.name, exact: true }).check();
+    await pickOption(page, dialog, 'Nhóm KTV', `${team.name} – ${tree.level4.name}`);
+    const save = dialog.getByRole('button', { name: 'Lưu', exact: true });
+    await save.click();
+    await expect(username).toHaveAttribute('aria-invalid', 'true');
+    await expect(save).toBeEnabled();
+    await username.fill(`ktv.${suffix}`);
+    await save.click();
+    await takeTempPassword(page);
+
+    const created = await findUserViaApi(apiCall, adminSession, `ktv.${suffix}`);
+    const before = await getUserViaApi(apiCall, adminSession, created.id);
+    expectExactIdSet(before.roles, ['ENG', 'TEAM_LEAD'], 'Vai trò sau tạo');
+    expectExactIdSet(before.station_ids, [tree.level2.id], 'Chỉ đúng một trạm cha');
+    expectSafe(
+      before.team_id === team.id &&
+        before.email === 'ktv.moi@example.com' &&
+        before.phone === '0900000003',
+      'Nhóm, email, điện thoại sau tạo phải đúng',
+    );
+
+    await withLiveServers(() => page.reload());
+    await searchUser(page, `ktv.${suffix}`);
+    const edit = await openEditDialog(page, `KTV ${suffix}`);
+    await edit.getByRole('textbox', { name: 'Họ và tên', exact: true }).fill(`KTV Sửa ${suffix}`);
+    const putPromise = page.waitForRequest((req) => req.method() === 'PUT');
+    await edit.getByRole('button', { name: 'Lưu', exact: true }).click();
+    const body = (await putPromise).postDataJSON() as Record<string, unknown>;
+    expectSafe(
+      !Object.hasOwn(body, 'team_id') && !Object.hasOwn(body, 'branch_ids'),
+      'PUT không được có khóa team_id, branch_ids',
+    );
+    expectExactIdSet(body['station_ids'] as number[], [tree.level2.id], 'Trạm trong thân PUT');
+    await expect(edit).toBeHidden();
+    const after = await getUserViaApi(apiCall, adminSession, created.id);
+    expectSafe(
+      sameUserExcept(before, after, `KTV Sửa ${suffix}`),
+      'Chỉ được đổi tên, mọi liên kết giữ nguyên',
+    );
+
+    // 08-5: thêm ADMIN thì ô tất cả trạm bật và khóa, lưu rồi tải lại còn đủ.
+    await expect(page.getByTestId(`user-row-${created.id}`)).toBeVisible();
+    const adminEdit = await openEditDialog(page, `KTV Sửa ${suffix}`);
+    await adminEdit.getByRole('checkbox', { name: roleName('ADMIN') }).check();
+    const all = adminEdit.getByRole('checkbox', { name: 'Tất cả trạm' });
+    await expect(all).toBeChecked();
+    await expect(all).toBeDisabled();
+    await adminEdit.getByRole('button', { name: 'Lưu', exact: true }).click();
+    await expect(adminEdit).toBeHidden();
+    const promoted = await getUserViaApi(apiCall, adminSession, created.id);
+    expectExactIdSet(promoted.roles, ['ADMIN', 'ENG', 'TEAM_LEAD'], 'Vai trò sau khi thêm ADMIN');
+    expectSafe(promoted.all_stations, 'ADMIN phải có tất cả trạm');
+    await page.close();
+  });
+
+  test('08-10: người ký của khách hàng ở trang 2 lưu đúng hai chi nhánh, mở lại thấy tên, bỏ hết chi nhánh', async ({
+    adminSession,
+    apiCall,
+    withLiveServers,
+  }) => {
+    test.setTimeout(180_000);
+    const suffix = uniqueSuffix();
+    const roleName = await roleNameOf(apiCall, adminSession);
+    for (let index = 0; index < 51; index += 1) {
+      await createCustomer(apiCall, adminSession, `Khách ${suffix} ${index}`);
+    }
+    const second = await listCustomersPage(apiCall, adminSession, 2);
+    const customer = second.items[second.items.length - 1]!;
+    const branches = [];
+    for (const index of [1, 2, 3]) {
+      branches.push(
+        await createBranchViaApi(apiCall, adminSession, customer.id, `CN ${suffix} ${index}`),
+      );
+    }
+
+    const page = await adminSession.context.newPage();
+    await withLiveServers(() => openUsersPage(page));
+    await page.getByRole('button', { name: 'Tạo người dùng', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await waitModalReady(dialog);
+    await dialog.getByRole('textbox', { name: 'Tên đăng nhập', exact: true }).fill(`ky.${suffix}`);
+    await dialog.getByRole('textbox', { name: 'Họ và tên', exact: true }).fill(`Ký ${suffix}`);
+    await dialog.getByRole('checkbox', { name: roleName('CUSTOMER_SIGNER') }).check();
+    await expect(dialog.getByTestId('user-stations')).toHaveCount(0);
+    await dialog.getByRole('button', { name: 'Trang 2', exact: true }).click();
+    await expect(dialog.getByRole('combobox', { name: 'Khách hàng', exact: true })).toBeEnabled();
+    await pickOption(page, dialog, 'Khách hàng', customer.name);
+    for (const branch of branches.slice(0, 2)) {
+      await dialog.getByRole('checkbox', { name: branch.name, exact: true }).check();
+    }
+    await dialog.getByRole('button', { name: 'Lưu', exact: true }).click();
+    await takeTempPassword(page);
+    const signer = await findUserViaApi(apiCall, adminSession, `ky.${suffix}`);
+    const saved = await getUserViaApi(apiCall, adminSession, signer.id);
+    expect(saved.customer_id).toBe(customer.id);
+    expectExactIdSet(
+      saved.branch_ids ?? [],
+      branches.slice(0, 2).map((branch) => branch.id),
+      'Chi nhánh sau tạo',
+    );
+
+    await withLiveServers(() => page.reload());
+    await searchUser(page, `ky.${suffix}`);
+    const edit = await openEditDialog(page, `Ký ${suffix}`);
+    await expect(edit.getByRole('combobox', { name: 'Khách hàng', exact: true })).toHaveValue(
+      customer.name,
+    );
+    for (const branch of branches.slice(0, 2)) {
+      await edit.getByRole('checkbox', { name: branch.name, exact: true }).uncheck();
+    }
+    await edit.getByRole('button', { name: 'Lưu', exact: true }).click();
+    await expect(edit).toBeHidden();
+    const cleared = await getUserViaApi(apiCall, adminSession, signer.id);
+    expectSafe(
+      cleared.branch_ids?.length === 0 && cleared.customer_id === customer.id,
+      'Bỏ hết chi nhánh phải trả mảng rỗng, giữ khách hàng',
+    );
+    await page.close();
+  });
+
+  test('08-14, 08-15: mật khẩu tạm một lần, buộc đổi, cấp lại đăng xuất phiên cũ, nhật ký không có mật khẩu', async ({
+    adminSession,
+    apiCall,
+    browser,
+    withLiveServers,
+  }) => {
+    test.setTimeout(150_000);
+    const suffix = uniqueSuffix();
+    const name = `KTV Mật Khẩu ${suffix}`;
+    const tree = await createFourLevelStationTree(apiCall, adminSession, suffix);
+    const roleName = await roleNameOf(apiCall, adminSession);
+    const page = await adminSession.context.newPage();
+    await withLiveServers(() => openUsersPage(page));
+    await page.getByRole('button', { name: 'Tạo người dùng', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await waitModalReady(dialog);
+    await dialog.getByRole('textbox', { name: 'Tên đăng nhập', exact: true }).fill(`mk.${suffix}`);
+    await dialog.getByRole('textbox', { name: 'Họ và tên', exact: true }).fill(name);
+    await dialog.getByRole('checkbox', { name: roleName('ENG') }).check();
+    await dialog.getByRole('checkbox', { name: tree.level3.name, exact: true }).check();
+    await dialog.getByRole('button', { name: 'Lưu', exact: true }).click();
+    const firstTemp = await takeTempPassword(page);
+    expectSafe(!(await pageKeepsText(page, firstTemp)), 'Đóng hộp thì trang không còn mật khẩu');
+    const user = await findUserViaApi(apiCall, adminSession, `mk.${suffix}`);
+
+    const contexts = [
+      await browser.newContext({ baseURL: WEB_ORIGIN }),
+      await browser.newContext({ baseURL: WEB_ORIGIN }),
+    ] as const;
+    try {
+      const userPage = await contexts[0].newPage();
+      await withLiveServers(() =>
+        loginAndChangeOnScreen(userPage, `mk.${suffix}`, firstTemp, newPassword()),
+      );
+
+      const posts: { path: string; body: string | null }[] = [];
+      page.on('request', (req) => {
+        if (req.method() === 'POST') {
+          posts.push({ path: new URL(req.url()).pathname, body: req.postData() });
+        }
+      });
+      await searchUser(page, `mk.${suffix}`);
+      const reset = page.getByRole('button', {
+        name: `Cấp lại mật khẩu cho ${name}`,
+        exact: true,
+      });
+      await reset.click();
+      await waitModalReady(page.getByRole('dialog'));
+      await page.getByRole('button', { name: 'Hủy', exact: true }).click();
+      await expect(page.getByRole('dialog')).toBeHidden();
+      expect(posts.length).toBe(0);
+      await reset.click();
+      await page.getByRole('button', { name: 'Xác nhận cấp lại', exact: true }).click();
+      const secondTemp = await takeTempPassword(page);
+      expectSafe(
+        posts.length === 1 &&
+          posts[0]?.path === `/api/v1/users/${user.id}/reset-password` &&
+          posts[0].body === '{}',
+        'Xác nhận gửi đúng một POST {} tới đúng người',
+      );
+      expectSafe(secondTemp !== firstTemp, 'Cấp lại phải ra mật khẩu mới');
+      expectSafe(
+        !(await pageKeepsText(page, secondTemp)),
+        'Đóng hộp thì trang không còn mật khẩu mới',
+      );
+
+      const oldMe = await contexts[0].request.get('/api/v1/me');
+      expect(oldMe.status()).toBe(401);
+      const secondPage = await contexts[1].newPage();
+      await withLiveServers(() =>
+        loginAndChangeOnScreen(secondPage, `mk.${suffix}`, secondTemp, newPassword()),
+      );
+
+      const audit = await listUserAudit(apiCall, adminSession, user.id);
+      const flagOn = audit.filter(
+        (row) =>
+          row.field === 'must_change_password' &&
+          row.old_value === 'false' &&
+          row.new_value === 'true',
+      );
+      expectSafe(
+        flagOn.length === 1 && flagOn[0]?.user_id === adminSession.me.id,
+        'Nhật ký phải có đúng một lần bật lại cờ do ADMIN',
+      );
+      const auditText = JSON.stringify(audit);
+      expectSafe(
+        !auditText.includes(firstTemp) && !auditText.includes(secondTemp),
+        'Nhật ký không được có mật khẩu tạm',
+      );
+    } finally {
+      await Promise.all(contexts.map((context) => context.close()));
+      await page.close();
+    }
+  });
+
+  test('08-17: khóa đăng xuất phiên cũ và chặn đăng nhập, mở khóa thì vào lại được', async ({
+    adminSession,
+    apiCall,
+    browser,
+    sessionFetch,
+    withLiveServers,
+  }) => {
+    const suffix = uniqueSuffix();
+    const name = `KTV Khóa ${suffix}`;
+    const tree = await createFourLevelStationTree(apiCall, adminSession, suffix);
+    const created = await createUserViaApi(apiCall, adminSession, {
+      username: `khoa.${suffix}`,
+      full_name: name,
+      role_codes: ['ENG'],
+      station_ids: [tree.level3.id],
+      all_stations: false,
+    });
+    const context = await browser.newContext({ baseURL: WEB_ORIGIN });
+    const login = () =>
+      sessionFetch(context.request, 'POST', '/auth/login', {
+        headers: { Origin: WEB_ORIGIN },
+        data: { username: created.user.username, password: created.temp_password },
+      });
+    try {
+      expect((await login()).status()).toBe(200);
+      const page = await adminSession.context.newPage();
+      await withLiveServers(() => openUsersPage(page));
+      await searchUser(page, created.user.username);
+      for (const locked of [true, false]) {
+        const dialog = await openEditDialog(page, name);
+        await dialog.getByRole('checkbox', { name: 'Khóa tài khoản' }).setChecked(locked);
+        await dialog.getByRole('button', { name: 'Lưu', exact: true }).click();
+        await expect(dialog).toBeHidden();
+        const stored = await getUserViaApi(apiCall, adminSession, created.user.id);
+        expect(stored.locked).toBe(locked);
+        if (locked) {
+          expect((await context.request.get('/api/v1/me')).status()).toBe(401);
+        }
+        const attempt = await login();
+        expect(attempt.status()).toBe(locked ? 401 : 200);
+        if (locked) {
+          expect(await readErrorCode(attempt)).toBe('ACCOUNT_DISABLED');
+        }
+        await expect(
+          page.getByRole('button', { name: `Sửa người dùng ${name}`, exact: true }),
+        ).toBeEnabled();
+      }
+      await page.close();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('08-3, 08-13a: quản lý hẹp có 51 người thấy đúng tập trong phạm vi, lọc về trang 1, tùy chọn còn sau tải lại', async ({
+    adminSession,
+    apiCall,
+    loginWithPermissions,
+    withLiveServers,
+  }) => {
+    test.setTimeout(180_000);
+    const suffix = uniqueSuffix();
+    const tree = await createFourLevelStationTree(apiCall, adminSession, suffix);
+    const manager = await loginWithPermissions({
+      permissions: ['user.manage', 'role.manage'],
+      stationIds: [tree.level2.id],
+    });
+    const inside: number[] = [];
+    for (let index = 0; index < 50; index += 1) {
+      const { user } = await createUserViaApi(apiCall, adminSession, {
+        username: `pv.${suffix}.${index}`,
+        full_name: `Người Phạm Vi ${index}`,
+        role_codes: ['ENG'],
+        station_ids: [index % 2 === 0 ? tree.level3.id : tree.level4.id],
+        all_stations: false,
+      });
+      inside.push(user.id);
+    }
+    await createUserViaApi(apiCall, adminSession, {
+      username: `ngoai.${suffix}`,
+      full_name: 'Người Ngoài Nhánh',
+      role_codes: ['ENG'],
+      station_ids: [tree.otherChild.id],
+      all_stations: false,
+    });
+    await createUserViaApi(apiCall, adminSession, {
+      username: `cao.${suffix}`,
+      full_name: 'Người Quyền Cao',
+      role_codes: ['COORD'],
+      station_ids: [tree.level3.id],
+      all_stations: false,
+    });
+    // Quản lý thấy cả chính mình.
+    const expected = [manager.me.id, ...inside];
+
+    const fetchPage = async (pageNumber: number) => {
+      const res = await apiCall(manager, 'GET', `/users?page=${pageNumber}&page_size=50`);
+      expect(res.status()).toBe(200);
+      return (await res.json()) as Page<UserDto>;
+    };
+    const first = await fetchPage(1);
+    const second = await fetchPage(2);
+    expect(first.total).toBe(51);
+    expectExactIdSet(
+      [...first.items, ...second.items].map((user) => user.id),
+      expected,
+      'Tập người API trong phạm vi',
+    );
+
+    const page = await manager.context.newPage();
+    await withLiveServers(() => openUsersPage(page));
+    await expect(page.getByTestId('users-total')).toHaveText('Tổng 51 người dùng');
+    await expectUiIdsMatchApi(
+      fetchPage,
+      async (pageNumber) => {
+        await page.getByRole('button', { name: `Trang ${pageNumber}`, exact: true }).click();
+        const items = pageNumber === 1 ? 50 : 1;
+        await expect(page.locator('[data-testid^="user-row-"]')).toHaveCount(items);
+        return { total: 51, items: await readRowIds(page) };
+      },
+      'Danh sách người dùng trong phạm vi',
+      { pageSize: 50, uiPageSize: 50 },
+    );
+
+    const listRequest = page.waitForRequest((req) => {
+      const url = new URL(req.url());
+      return url.pathname === '/api/v1/users' && url.searchParams.has('locked');
+    });
+    await pickOption(page, page, 'Lọc theo trạng thái', 'Đang hoạt động');
+    const params = new URL((await listRequest).url()).searchParams;
+    expect(params.get('locked')).toBe('false');
+    expect(params.get('page')).toBe('1');
+
+    // 08-13a: lưu cột và bộ lọc, tải lại vẫn còn.
+    await page.getByRole('button', { name: 'Cột hiển thị', exact: true }).click();
+    const prefs = page.getByRole('dialog');
+    await waitModalReady(prefs);
+    await prefs.getByRole('checkbox', { name: 'Nhóm KTV', exact: true }).uncheck();
+    await prefs.getByRole('button', { name: 'Lưu tùy chọn', exact: true }).click();
+    await expect(prefs).toBeHidden();
+    const prefRes = await apiCall(manager, 'GET', '/me/preferences?screen_code=AD-01');
+    expect(prefRes.status()).toBe(200);
+    const stored = (await prefRes.json()) as UserPreferenceDto;
+    expectSafe(JSON.stringify(stored.filters_json) === '{"locked":false}', 'Chỉ lưu bộ lọc hợp lệ');
+    const reloaded = page.waitForRequest((req) => new URL(req.url()).pathname === '/api/v1/users');
+    await withLiveServers(() => page.reload());
+    expect(new URL((await reloaded).url()).searchParams.get('locked')).toBe('false');
+    await expect(page.getByTestId('users-total')).toBeVisible();
+    await expect(page.getByRole('columnheader', { name: 'Nhóm KTV', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('columnheader', { name: 'Trạm', exact: true })).toHaveCount(1);
+    await page.close();
+  });
+
+  test('08-1: bốn vai chỉ dựng thẻ được phép và không GET nguồn của thẻ bị cấm', async ({
+    adminSession,
+    apiCall,
+    browser,
+    loginSession,
+    loginWithPermissions,
+    withLiveServers,
+  }) => {
+    test.setTimeout(120_000);
+    const variants = [
+      { permissions: ['user.manage'], tabs: ['Người dùng'], forbidden: '/roles' },
+      { permissions: ['role.manage'], tabs: ['Vai trò'], forbidden: '/users' },
+      { permissions: ['user.manage', 'role.manage'], tabs: ['Người dùng', 'Vai trò'] },
+    ] as const;
+    for (const variant of variants) {
+      const session = await loginWithPermissions({ permissions: variant.permissions });
+      const page = await session.context.newPage();
+      const countGets = trackGets(page);
+      await withLiveServers(() => page.goto('/nguoi-dung'));
+      await expect(page.getByRole('tab')).toHaveCount(variant.tabs.length);
+      expectExactIdSet(
+        await page.getByRole('tab').allTextContents(),
+        variant.tabs,
+        'Tập thẻ đang hiện',
+      );
+      await expect(page.locator('[data-testid$="-total"]')).toBeVisible();
+      if ('forbidden' in variant) {
+        expect(countGets(variant.forbidden)).toBe(0);
+      }
+      await expect(page.getByRole('link', { name: 'Người dùng', exact: true })).toHaveCount(1);
+      await page.close();
+    }
+
+    const suffix = uniqueSuffix();
+    const coord = await createAndLoginRoleUser(browser, apiCall, loginSession, adminSession, {
+      username: `coord.${suffix}`,
+      full_name: `Điều Phối ${suffix}`,
+      role_codes: ['COORD'],
+      station_ids: [],
+      all_stations: true,
+    });
+    try {
+      const page = await coord.session.context.newPage();
+      await withLiveServers(() => page.goto('/nguoi-dung'));
+      await expect(page.getByRole('heading', { level: 1 })).toHaveText('Không có quyền');
+      for (const path of ['/users', '/roles']) {
+        expect((await apiCall(coord.session, 'GET', path)).status()).toBe(403);
+      }
+    } finally {
+      await coord.close();
+    }
+  });
+
+  test('08-12: thiếu từng quyền nguồn thì không GET nguồn đó, sửa tên vẫn giữ nguyên liên kết', async ({
+    adminSession,
+    apiCall,
+    loginWithPermissions,
+    withLiveServers,
+  }) => {
+    test.setTimeout(150_000);
+    const suffix = uniqueSuffix();
+    const tree = await createFourLevelStationTree(apiCall, adminSession, suffix);
+    const lead = await createUserViaApi(apiCall, adminSession, {
+      username: `lead.${suffix}`,
+      full_name: `Trưởng Nhóm ${suffix}`,
+      role_codes: ['TEAM_LEAD'],
+      station_ids: [tree.level2.id],
+      all_stations: false,
+    });
+    const team = await createTeamViaApi(apiCall, adminSession, {
+      station_id: tree.level3.id,
+      name: `Nhóm ${suffix}`,
+      lead_user_id: lead.user.id,
+      active: true,
+    });
+    const customer = await createCustomer(apiCall, adminSession, `Khách ${suffix}`);
+    const branch = await createBranchViaApi(apiCall, adminSession, customer.id, `CN ${suffix}`);
+    const internal = await createUserViaApi(apiCall, adminSession, {
+      username: `noibo.${suffix}`,
+      full_name: `Nội Bộ ${suffix}`,
+      role_codes: ['ENG'],
+      station_ids: [tree.level3.id],
+      all_stations: false,
+      team_id: team.id,
+    });
+    const signer = await createUserViaApi(apiCall, adminSession, {
+      username: `ky.${suffix}`,
+      full_name: `Người Ký ${suffix}`,
+      role_codes: ['CUSTOMER_SIGNER'],
+      station_ids: [],
+      all_stations: false,
+      customer_id: customer.id,
+      branch_ids: [branch.id],
+    });
+
+    const variants = [
+      {
+        permissions: ['user.manage', 'team.view', 'customer.view'],
+        target: internal.user,
+        source: '/roles',
+        label: 'Quản lý vai trò',
+      },
+      {
+        permissions: ['user.manage', 'role.manage', 'customer.view'],
+        target: internal.user,
+        source: '/teams',
+        label: 'Xem nhóm KTV',
+      },
+      {
+        permissions: ['user.manage', 'role.manage', 'team.view'],
+        target: signer.user,
+        source: '/customers',
+        label: 'Xem khách hàng',
+      },
+    ] as const;
+    for (const [index, variant] of variants.entries()) {
+      const before = await getUserViaApi(apiCall, adminSession, variant.target.id);
+      const session = await loginWithPermissions({ permissions: variant.permissions });
+      const page = await session.context.newPage();
+      const countGets = trackGets(page);
+      await withLiveServers(() => openUsersPage(page));
+      await expect(page.getByRole('button', { name: 'Tạo người dùng', exact: true })).toHaveCount(
+        variant.source === '/roles' ? 0 : 1,
+      );
+      await searchUser(page, before.username);
+      const dialog = await openEditDialog(page, before.full_name);
+      await expect(dialog.getByText(`Thiếu quyền ${variant.label}`).first()).toBeVisible();
+      const nextName = `Đã Sửa ${index} ${suffix}`;
+      await dialog.getByRole('textbox', { name: 'Họ và tên', exact: true }).fill(nextName);
+      await dialog.getByRole('button', { name: 'Lưu', exact: true }).click();
+      await expect(dialog).toBeHidden();
+      const after = await getUserViaApi(apiCall, adminSession, variant.target.id);
+      expectSafe(
+        sameUserExcept(before, after, nextName),
+        'Sửa tên phải giữ vai trò, nhóm, khách hàng và chi nhánh',
+      );
+      expect(countGets(variant.source)).toBe(0);
+      await page.close();
+    }
+  });
+
+  test('08-6, 08-9, 08-11, 08-19a [Hồi quy]: API từ chối đúng mã, dữ liệu không đổi', async ({
+    adminSession,
+    apiCall,
+  }) => {
+    test.setTimeout(120_000);
+    const suffix = uniqueSuffix();
+    const tree = await createFourLevelStationTree(apiCall, adminSession, suffix);
+    const make = async (
+      key: string,
+      extra: Partial<Parameters<typeof createUserViaApi>[2]>,
+    ): Promise<UserDto> => {
+      const { user } = await createUserViaApi(apiCall, adminSession, {
+        username: `${key}.${suffix}`,
+        full_name: `Mẫu ${key} ${suffix}`,
+        role_codes: ['ENG'],
+        station_ids: [tree.level3.id],
+        all_stations: false,
+        ...extra,
+      });
+      return user;
+    };
+    const put = (user: UserDto, patch: Parameters<typeof putBodyOf>[1]) => () =>
+      apiCall(adminSession, 'PUT', `/users/${user.id}`, { data: putBodyOf(user, patch) });
+    const rejected = (user: UserDto, patch: Parameters<typeof putBodyOf>[1], code: string) =>
+      expectRejectedUnchanged(
+        apiCall,
+        adminSession,
+        user,
+        put(user, patch),
+        { status: 422, code },
+        `PUT phải bị từ chối với ${code}`,
+      );
+
+    const plain = await make('thuong', {});
+    await rejected(
+      plain,
+      { role_codes: ['ADMIN'], all_stations: false },
+      'ADMIN_REQUIRES_ALL_STATIONS',
+    );
+    await rejected(plain, { role_codes: ['KHONG_CO'] }, 'ROLE_NOT_FOUND');
+
+    const lead = await make('truong', {
+      role_codes: ['TEAM_LEAD'],
+      station_ids: [tree.level3.id, tree.otherChild.id],
+    });
+    const teamA = await createTeamViaApi(apiCall, adminSession, {
+      station_id: tree.level3.id,
+      name: `Nhóm A ${suffix}`,
+      lead_user_id: lead.id,
+      active: true,
+    });
+    await createTeamViaApi(apiCall, adminSession, {
+      station_id: tree.otherChild.id,
+      name: `Nhóm B ${suffix}`,
+      lead_user_id: lead.id,
+      active: true,
+    });
+    await rejected(lead, { role_codes: ['ENG'] }, 'TEAM_LEAD_NOT_ELIGIBLE');
+    await rejected(lead, { station_ids: [tree.level3.id] }, 'TEAM_LEAD_OUT_OF_SCOPE');
+
+    const member = await make('thanhvien', { team_id: teamA.id });
+    await rejected(member, { station_ids: [tree.otherChild.id] }, 'TEAM_MEMBER_OUT_OF_SCOPE');
+
+    const customerA = await createCustomer(apiCall, adminSession, `Khách A ${suffix}`);
+    const customerB = await createCustomer(apiCall, adminSession, `Khách B ${suffix}`);
+    const branchB = await createBranchViaApi(apiCall, adminSession, customerB.id, `CN B ${suffix}`);
+    const signer = await make('nguoiky', {
+      role_codes: ['CUSTOMER_SIGNER'],
+      station_ids: [],
+      customer_id: customerA.id,
+    });
+    await rejected(signer, { customer_id: null }, 'SIGNER_CUSTOMER_REQUIRED');
+    await rejected(signer, { station_ids: [tree.level3.id] }, 'SIGNER_NO_STATIONS');
+    await rejected(signer, { role_codes: ['CUSTOMER_SIGNER', 'ENG'] }, 'SIGNER_ROLE_EXCLUSIVE');
+    await rejected(signer, { branch_ids: [branchB.id] }, 'BRANCH_NOT_OF_CUSTOMER');
+    await rejected(plain, { customer_id: customerA.id }, 'CUSTOMER_ONLY_FOR_SIGNER');
+
+    const totalOf = async () => {
+      const res = await apiCall(adminSession, 'GET', '/users?page=1&page_size=1');
+      return ((await res.json()) as Page<UserDto>).total;
+    };
+    const totalBefore = await totalOf();
+    const post = await apiCall(adminSession, 'POST', '/users', {
+      data: {
+        username: `admin2.${suffix}`,
+        full_name: 'Quản Trị Mẫu',
+        email: null,
+        phone: null,
+        locale: 'vi',
+        role_codes: ['ADMIN'],
+        station_ids: [tree.level3.id],
+        all_stations: false,
+        customer_id: null,
+      },
+    });
+    expect(post.status()).toBe(422);
+    expect(await readErrorCode(post)).toBe('ADMIN_REQUIRES_ALL_STATIONS');
+    expect(await totalOf()).toBe(totalBefore);
+  });
+
+  test('08-7 [Hồi quy]: không khóa hay gỡ được ADMIN cuối, vẫn đăng nhập lại được', async ({
+    adminCredentials,
+    apiCall,
+    browser,
+    loginSession,
+  }) => {
+    const context = await browser.newContext({ baseURL: WEB_ORIGIN });
+    try {
+      const session = await loginSession(context, adminCredentials);
+      const next = newPassword();
+      const changed = await apiCall(session, 'POST', '/auth/password', {
+        data: { current_password: adminCredentials.password, new_password: next },
+      });
+      expect(changed.status()).toBe(204);
+      const admin = await getUserViaApi(apiCall, session, session.me.id);
+      for (const patch of [{ locked: true }, { role_codes: ['COORD'] }]) {
+        await expectRejectedUnchanged(
+          apiCall,
+          session,
+          admin,
+          () => apiCall(session, 'PUT', `/users/${admin.id}`, { data: putBodyOf(admin, patch) }),
+          { status: 422, code: 'LAST_ADMIN' },
+          'Phải chặn bỏ ADMIN cuối',
+        );
+      }
+      const again = await loginSession(context, { username: admin.username, password: next });
+      expect(again.me.id).toBe(admin.id);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('08-2a, 08-4a, 08-16 [Hồi quy]: phiên APP chỉ đọc, ngoài phạm vi 404, vượt quyền 403, tự cấp lại 403', async ({
+    adminSession,
+    apiCall,
+    loginWithPermissions,
+  }) => {
+    test.setTimeout(120_000);
+    const suffix = uniqueSuffix();
+    const tree = await createFourLevelStationTree(apiCall, adminSession, suffix);
+    const make = async (key: string, stationId: number): Promise<UserDto> => {
+      const { user } = await createUserViaApi(apiCall, adminSession, {
+        username: `${key}.${suffix}`,
+        full_name: `Mẫu ${key} ${suffix}`,
+        role_codes: ['ENG'],
+        station_ids: [stationId],
+        all_stations: false,
+      });
+      return user;
+    };
+    const inside = await make('trong', tree.level3.id);
+    const outside = await make('ngoai', tree.otherChild.id);
+
+    const app = await loginWithPermissions({
+      permissions: ['user.manage', 'role.manage'],
+      clientType: 'APP',
+    });
+    for (const path of ['/users', `/users/${inside.id}`, '/roles']) {
+      expect((await apiCall(app, 'GET', path)).status()).toBe(200);
+    }
+    const webOnly = { status: 403, code: 'WEB_SESSION_REQUIRED' };
+    const appWrites = [
+      () =>
+        apiCall(app, 'POST', '/users', {
+          data: { username: `app.${suffix}`, ...putBodyWithoutLock(inside) },
+        }),
+      () => apiCall(app, 'PUT', `/users/${inside.id}`, { data: putBodyOf(inside) }),
+      () => apiCall(app, 'POST', `/users/${inside.id}/reset-password`, { data: {} }),
+    ];
+    for (const call of appWrites) {
+      await expectRejectedUnchanged(
+        apiCall,
+        adminSession,
+        inside,
+        call,
+        webOnly,
+        'Phiên APP không được ghi',
+      );
+    }
+
+    const manager = await loginWithPermissions({
+      permissions: ['user.manage', 'role.manage'],
+      stationIds: [tree.level2.id],
+    });
+    const notFound = { status: 404, code: 'NOT_FOUND' };
+    const outsideCalls = [
+      () => apiCall(manager, 'GET', `/users/${outside.id}`),
+      () => apiCall(manager, 'PUT', `/users/${outside.id}`, { data: putBodyOf(outside) }),
+      () => apiCall(manager, 'POST', `/users/${outside.id}/reset-password`, { data: {} }),
+    ];
+    for (const call of outsideCalls) {
+      await expectRejectedUnchanged(
+        apiCall,
+        adminSession,
+        outside,
+        call,
+        notFound,
+        'Ngoài phạm vi phải trả 404',
+      );
+    }
+    const customer = await createCustomer(apiCall, adminSession, `Khách ${suffix}`);
+    const escalations = [
+      { role_codes: ['ADMIN'], all_stations: true },
+      { role_codes: ['CUSTOMER_SIGNER'], station_ids: [], customer_id: customer.id },
+      { role_codes: ['COORD'] },
+    ];
+    for (const patch of escalations) {
+      await expectRejectedUnchanged(
+        apiCall,
+        adminSession,
+        inside,
+        () => apiCall(manager, 'PUT', `/users/${inside.id}`, { data: putBodyOf(inside, patch) }),
+        { status: 403, code: 'FORBIDDEN' },
+        'Gán vai trò vượt quyền phải trả 403',
+      );
+    }
+
+    const self = await getUserViaApi(apiCall, adminSession, manager.me.id);
+    await expectRejectedUnchanged(
+      apiCall,
+      adminSession,
+      self,
+      () => apiCall(manager, 'POST', `/users/${self.id}/reset-password`, { data: {} }),
+      { status: 403, code: 'SELF_RESET_FORBIDDEN' },
+      'Tự cấp lại phải trả 403',
+    );
+    expect((await apiCall(manager, 'GET', '/me')).status()).toBe(200);
+  });
+
+  test('08-22a [Bố cục]: hai thẻ, hộp nội bộ, người ký, sửa và xác nhận cấp lại ở bốn khổ', async ({
+    adminSession,
+    apiCall,
+    withLiveServers,
+  }) => {
+    test.setTimeout(240_000);
+    const suffix = uniqueSuffix();
+    const tree = await createFourLevelStationTree(apiCall, adminSession, suffix);
+    const roleName = await roleNameOf(apiCall, adminSession);
+    const customer = await createCustomer(apiCall, adminSession, `Khách ${suffix}`);
+    const branch = await createBranchViaApi(apiCall, adminSession, customer.id, `CN ${suffix}`);
+    const { user } = await createUserViaApi(apiCall, adminSession, {
+      username: `bocuc.${suffix}`,
+      full_name: `KTV Bố Cục ${suffix}`,
+      role_codes: ['ENG', 'TEAM_LEAD'],
+      station_ids: [tree.level3.id],
+      all_stations: false,
+    });
+    const page = await adminSession.context.newPage();
+    await withLiveServers(() => openUsersPage(page));
+    const dialog = page.getByRole('dialog');
+
+    const checkDialog = async (mobile: boolean, last: ReturnType<typeof dialog.getByRole>) => {
+      await expectNoOverflowInPageAndDialogs(page);
+      await last.scrollIntoViewIfNeeded();
+      await expectInViewport(page, last);
+      const submit = dialog.locator('button[type="submit"]');
+      await submit.scrollIntoViewIfNeeded();
+      await expectInViewport(page, submit);
+      if (mobile) {
+        await expectAllTouchTargets(dialog);
+        await expectMobileInputFont(dialog);
+      }
+    };
+    const checkListbox = async (label: string) => {
+      const combobox = dialog.getByRole('combobox', { name: label, exact: true });
+      await combobox.scrollIntoViewIfNeeded();
+      await combobox.click();
+      const listbox = page.locator('[role="listbox"]:visible').first();
+      await expect(listbox).toBeVisible();
+      await expectAllTouchTargets(listbox);
+      await expectNoOverflowInPageAndDialogs(page);
+      await combobox.press('Escape');
+      await expect(listbox).toBeHidden();
+    };
+    const cancel = async () => {
+      await dialog.getByRole('button', { name: 'Hủy', exact: true }).click();
+      await expect(dialog).toBeHidden();
+    };
+
+    for (const { width, height, mobile } of VIEWPORTS) {
+      await setViewportAndWaitLayout(page, width, height);
+      const main = page.getByRole('main');
+      const capture = (name: string) =>
+        width === 1440 || width === 390
+          ? maybeCaptureScreenshot(page, `ad01-${name}-vi-${width}x${height}.png`)
+          : Promise.resolve();
+      await expectNoOverflowInPageAndDialogs(page);
+      if (mobile) {
+        await expectAllTouchTargets(main);
+        await expectMobileInputFont(main);
+      }
+      await capture('nguoi-dung');
+
+      await page.getByRole('tab', { name: 'Vai trò', exact: true }).click();
+      await expect(page.getByTestId('roles-total')).toBeVisible();
+      await expectNoOverflowInPageAndDialogs(page);
+      await capture('vai-tro');
+      await page.getByRole('tab', { name: 'Người dùng', exact: true }).click();
+      await expect(page.getByTestId(`user-row-${user.id}`)).toBeVisible();
+
+      // Hộp tạo nội bộ, chọn ADMIN thì khóa ô tất cả trạm.
+      await page.getByRole('button', { name: 'Tạo người dùng', exact: true }).click();
+      await waitModalReady(dialog);
+      const admin = dialog.getByRole('checkbox', { name: roleName('ADMIN') });
+      await admin.check();
+      const all = dialog.getByRole('checkbox', { name: 'Tất cả trạm' });
+      await expect(all).toBeDisabled();
+      await all.scrollIntoViewIfNeeded();
+      await capture('admin-tat-ca-tram');
+      await admin.uncheck();
+      await expect(
+        dialog.getByRole('checkbox', { name: tree.level4.name, exact: true }),
+      ).toBeVisible();
+      await checkDialog(mobile, dialog.getByRole('combobox', { name: 'Nhóm KTV', exact: true }));
+      if (mobile) {
+        await checkListbox('Nhóm KTV');
+      }
+
+      // Người ký.
+      await dialog.getByRole('checkbox', { name: roleName('CUSTOMER_SIGNER') }).check();
+      await pickOption(page, dialog, 'Khách hàng', customer.name);
+      const branchBox = dialog.getByRole('checkbox', { name: branch.name, exact: true });
+      await branchBox.check();
+      await checkDialog(mobile, branchBox);
+      if (mobile) {
+        await checkListbox('Khách hàng');
+      }
+      await branchBox.scrollIntoViewIfNeeded();
+      await capture('chon-chi-nhanh');
+      await cancel();
+
+      // Hộp sửa, bỏ chọn một vai trò.
+      const edit = await openEditDialog(page, user.full_name);
+      const leadBox = edit.getByRole('checkbox', { name: roleName('TEAM_LEAD') });
+      await expect(leadBox).toBeChecked();
+      await leadBox.uncheck();
+      await expect(leadBox).not.toBeChecked();
+      await checkDialog(mobile, edit.getByRole('checkbox', { name: 'Khóa tài khoản' }));
+      await cancel();
+
+      await page
+        .getByRole('button', { name: `Cấp lại mật khẩu cho ${user.full_name}`, exact: true })
+        .click();
+      await waitModalReady(dialog);
+      await expectNoOverflowInPageAndDialogs(page);
+      if (mobile) {
+        await expectAllTouchTargets(dialog);
+      }
+      await expectInViewport(
+        page,
+        dialog.getByRole('button', { name: 'Xác nhận cấp lại', exact: true }),
+      );
+      await capture('xac-nhan-cap-lai');
+      await cancel();
+    }
+
+    // Tên dài 200 ký tự liền nhau: đo trực tiếp phần tử trên điện thoại.
+    const longName = 'N'.repeat(200);
+    const renamed = await apiCall(adminSession, 'PUT', `/users/${user.id}`, {
+      data: putBodyOf(await getUserViaApi(apiCall, adminSession, user.id), { full_name: longName }),
+    });
+    expect(renamed.status()).toBe(200);
+    await withLiveServers(() => page.reload());
+    const row = page.getByTestId(`user-row-${user.id}`);
+    await expect(row).toBeVisible();
+    const fits = await row.evaluate((el) => el.scrollWidth <= el.clientWidth);
+    expectSafe(fits, 'Tên dài phải xuống dòng trong thẻ');
+
+    // Bản tiếng Anh.
+    const roles = (await (await apiCall(adminSession, 'GET', '/roles')).json()) as RoleDto[];
+    const englishName = (code: string) => roles.find((role) => role.code === code)!.name_en;
+    await apiCall(adminSession, 'PUT', `/users/${user.id}`, {
+      data: putBodyOf(await getUserViaApi(apiCall, adminSession, user.id), {
+        full_name: user.full_name,
+      }),
+    });
+    const { me } = adminSession;
+    const english = await apiCall(adminSession, 'PUT', '/me', {
+      data: { full_name: me.full_name, email: me.email, phone: me.phone, locale: 'en' },
+    });
+    expect(english.status()).toBe(200);
+    await withLiveServers(() => page.reload());
+    for (const { width, height } of [VIEWPORTS[0], VIEWPORTS[2]]) {
+      await setViewportAndWaitLayout(page, width, height);
+      const capture = (name: string) =>
+        maybeCaptureScreenshot(page, `ad01-${name}-en-${width}x${height}.png`);
+      await expect(page.getByRole('heading', { level: 1 })).toHaveText('Users and roles');
+      await expect(page.getByTestId(`user-row-${user.id}`)).toBeVisible();
+      await expectNoOverflowInPageAndDialogs(page);
+      await capture('nguoi-dung');
+      await page.getByRole('tab', { name: 'Roles', exact: true }).click();
+      await expect(page.getByTestId('roles-total')).toBeVisible();
+      await expectNoOverflowInPageAndDialogs(page);
+      await capture('vai-tro');
+      await page.getByRole('tab', { name: 'Users', exact: true }).click();
+      await page.getByRole('button', { name: 'Create user', exact: true }).click();
+      await waitModalReady(dialog);
+      const admin = dialog.getByRole('checkbox', { name: englishName('ADMIN') });
+      await admin.check();
+      await dialog.getByRole('checkbox', { name: 'All stations' }).scrollIntoViewIfNeeded();
+      await expectNoOverflowInPageAndDialogs(page);
+      await capture('admin-tat-ca-tram');
+      await admin.uncheck();
+      await dialog.getByRole('checkbox', { name: englishName('CUSTOMER_SIGNER') }).check();
+      await pickOption(page, dialog, 'Customer', customer.name);
+      const branchBox = dialog.getByRole('checkbox', { name: branch.name, exact: true });
+      await branchBox.check();
+      await branchBox.scrollIntoViewIfNeeded();
+      await expectNoOverflowInPageAndDialogs(page);
+      await capture('chon-chi-nhanh');
+      await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(dialog).toBeHidden();
+      await page
+        .getByRole('button', { name: `Reset password for ${user.full_name}`, exact: true })
+        .click();
+      await waitModalReady(dialog);
+      await expectNoOverflowInPageAndDialogs(page);
+      await capture('xac-nhan-cap-lai');
+      await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(dialog).toBeHidden();
+    }
+    await page.close();
+  });
+});
+
+function putBodyWithoutLock(user: UserDto) {
+  const body: Partial<ReturnType<typeof putBodyOf>> = putBodyOf(user);
+  delete body.locked;
+  return body;
+}
