@@ -223,28 +223,69 @@ export async function waitModalReady(dialog: Locator): Promise<void> {
     .toBe(1);
 }
 
+/** Điền ô nhập. Khi hỏng chỉ báo nhãn ô, không in giá trị. */
+export async function fillField(
+  scope: Locator | PwPage,
+  label: string,
+  value: string,
+): Promise<void> {
+  await fillSecret(scope.getByRole('textbox', { name: label, exact: true }), value, label);
+}
+
+/** Chờ điều kiện bằng giá trị đúng/sai, để báo cáo không in nội dung phần tử. */
+export async function expectEventually(
+  check: () => Promise<boolean>,
+  fixedMessage: string,
+): Promise<void> {
+  await expect.poll(check, { message: fixedMessage }).toBe(true);
+}
+
+/** Nút trên dòng của một người, tìm theo id để lỗi không in tên người. */
+export function rowButton(page: PwPage, userId: number, action: RegExp): Locator {
+  return page.getByTestId(`user-row-${userId}`).getByRole('button', { name: action });
+}
+
 export async function searchUser(page: PwPage, username: string): Promise<void> {
-  await page.getByRole('textbox', { name: 'Tìm người dùng', exact: true }).fill(username);
+  await fillField(page, 'Tìm người dùng', username);
   await page.getByRole('button', { name: 'Tìm', exact: true }).click();
   await expect(page.getByTestId('users-total')).toHaveText('Tổng 1 người dùng');
 }
 
-export async function openEditDialog(page: PwPage, fullName: string): Promise<Locator> {
-  await page.getByRole('button', { name: `Sửa người dùng ${fullName}`, exact: true }).click();
+export async function openEditDialog(page: PwPage, userId: number): Promise<Locator> {
+  await rowButton(page, userId, /^Sửa người dùng /).click();
   const dialog = page.getByRole('dialog');
   await waitModalReady(dialog);
   await expect(dialog.getByRole('textbox', { name: 'Họ và tên', exact: true })).toBeVisible();
   return dialog;
 }
 
-/** Đọc mật khẩu tạm vào bộ nhớ rồi đóng hộp. Không bao giờ chụp hay in. */
-export async function takeTempPassword(page: PwPage): Promise<string> {
-  const holder = page.getByTestId('temp-password');
-  await expect(holder).toBeVisible();
-  const value = (await holder.textContent()) ?? '';
+async function tempPasswordCount(page: PwPage): Promise<number> {
+  return page.getByTestId('temp-password').count();
+}
+
+/** Đọc mật khẩu tạm vào bộ nhớ, để hộp còn mở. Không bao giờ chụp hay in. */
+export async function readTempPassword(page: PwPage): Promise<string> {
+  await expectEventually(
+    async () => (await tempPasswordCount(page)) === 1,
+    'Hộp kết quả phải hiện mật khẩu tạm',
+  );
+  const value = (await page.getByTestId('temp-password').textContent()) ?? '';
   expectSafe(value.length >= 8, 'Hộp kết quả phải có mật khẩu tạm');
+  return value;
+}
+
+export async function expectTempPasswordGone(page: PwPage, value: string): Promise<void> {
+  await expectEventually(
+    async () => (await tempPasswordCount(page)) === 0 && !(await pageKeepsText(page, value)),
+    'Mật khẩu tạm phải biến khỏi trang',
+  );
+}
+
+/** Đọc mật khẩu tạm rồi đóng hộp. */
+export async function takeTempPassword(page: PwPage): Promise<string> {
+  const value = await readTempPassword(page);
   await page.getByRole('button', { name: 'Đã ghi lại, đóng', exact: true }).click();
-  await expect(holder).toHaveCount(0);
+  await expectTempPasswordGone(page, value);
   return value;
 }
 
@@ -256,7 +297,7 @@ export async function loginAndChangeOnScreen(
   next: string,
 ): Promise<MeDto> {
   await page.goto('/dang-nhap');
-  await page.getByLabel('Tên đăng nhập', { exact: true }).fill(username);
+  await fillSecret(page.getByLabel('Tên đăng nhập', { exact: true }), username, 'Tên đăng nhập');
   await fillSecret(page.getByLabel('Mật khẩu', { exact: true }), temporary, 'Mật khẩu');
   await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click();
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Đổi mật khẩu bắt buộc');
@@ -326,7 +367,7 @@ export async function maybeCaptureScreenshot(page: PwPage, filename: string): Pr
     return;
   }
   // Không bao giờ chụp khi hộp mật khẩu tạm đang mở.
-  await expect(page.getByTestId('temp-password')).toHaveCount(0);
+  expectSafe((await tempPasswordCount(page)) === 0, 'Không được chụp khi đang hiện mật khẩu tạm');
   mkdirSync(dir, { recursive: true });
   await page.screenshot({ path: path.join(dir, filename), fullPage: false });
 }
