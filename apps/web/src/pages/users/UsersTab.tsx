@@ -12,27 +12,31 @@ import {
   TextInput,
 } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { IconSearch, IconX } from '@tabler/icons-react';
+import { IconPencil, IconPlus, IconSearch, IconX } from '@tabler/icons-react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { ListUsersQuery, UserDto } from '@vpm/shared';
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useInsertionEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AdminAlert } from '../../components/admin/AdminAlert';
 import { ListStates } from '../../components/admin/ListStates';
 import {
   ResponsiveRecords,
+  type ResponsiveRecordAction,
   type ResponsiveRecordColumn,
 } from '../../components/admin/ResponsiveRecords';
 import { ListPreferences } from '../../components/ListPreferences';
+import { translateApiError } from '../../i18n/api-error';
 import { orgKeys, useListStations, useListUsers } from '../../queries/org';
 import { useListPreferences } from '../../queries/preferences';
 import { useListRoles } from '../../queries/roles';
+import { readSettledQuery } from '../../queries/settled-query';
 import { useListTeams } from '../../queries/teams';
-import { useUserMutations } from '../../queries/users';
+import { useGetUser, usersKeys, useUserMutations } from '../../queries/users';
 import { useSession } from '../../session/useSession';
 import { useSessionReady } from '../../session/useSessionReady';
 import { tokens } from '../../theme/tokens.gen';
 import { useDeniedQuery } from './useDeniedQuery';
+import { UserFormModal, type UserFormSubmitPayload, type UserModalTarget } from './UserFormModal';
 import {
   AD01_COLUMNS,
   buildAd01Filters,
@@ -98,6 +102,18 @@ export function UsersTab() {
   const [filtersInitialized, setFiltersInitialized] = useState(false);
   const [savedNotice, setSavedNotice] = useState<SavedNotice | null>(null);
   const [isRetryingSession, setIsRetryingSession] = useState(false);
+  const [modal, setModal] = useState<UserModalTarget | null>(null);
+  const [submitError, setSubmitError] = useState<unknown>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [staleBaseSeq, setStaleBaseSeq] = useState<number | null>(null);
+  const [detailError, setDetailError] = useState<unknown>(null);
+
+  const openSeqRef = useRef(0);
+  const submittingRef = useRef(false);
+  const activeModalRef = useRef<UserModalTarget | null>(null);
+  useInsertionEffect(() => {
+    activeModalRef.current = modal;
+  }, [modal]);
 
   const rolesQuery = useListRoles(sourcesEnabled);
   const stationsQuery = useListStations(sourcesEnabled);
@@ -157,6 +173,24 @@ export function UsersTab() {
     setPage(totalPages);
   }
 
+  const editId = modal?.kind === 'edit' ? modal.userId : null;
+  const detailKey = usersKeys.getUser(userId, editId);
+  const detailDenied = useDeniedQuery(detailKey);
+  const detailQuery = useGetUser(editId, sourcesEnabled && detailDenied.deniedError === null);
+  const detailReady = detailQuery.isSuccess && !detailQuery.isFetching;
+  const settledUser =
+    detailReady && editId !== null ? readSettledQuery<UserDto>(queryClient, detailKey) : undefined;
+
+  // Đổi phạm vi, hoặc nguồn của hộp sửa bị từ chối, thì bỏ hộp cùng nháp và lỗi của nó.
+  if (modal !== null && modal.scope !== scopeGenAtRender) {
+    setModal(null);
+    setSubmitError(null);
+  } else if (editId !== null && (detailDenied.deniedError !== null || isListDenied)) {
+    setModal(null);
+    setSubmitError(null);
+    setDetailError(detailDenied.deniedError);
+  }
+
   const isListFreshAfterWrite =
     syncState.phase === 'awaiting_reload' &&
     !isListDenied &&
@@ -173,6 +207,13 @@ export function UsersTab() {
   }, [isListFreshAfterWrite, acknowledgeReload, scopeGenAtRender]);
 
   const awaitingFreshList = syncState.phase === 'awaiting_reload' && !isListFreshAfterWrite;
+  const actionsLocked =
+    !sourcesEnabled ||
+    isSaving ||
+    syncState.phase === 'writing' ||
+    awaitingFreshList ||
+    isListDenied ||
+    !usersQuery.isSuccess;
 
   const stations = stationsQuery.data;
   const stationsById = useMemo(
@@ -277,6 +318,92 @@ export function UsersTab() {
     }
     void usersQuery.refetch();
   };
+
+  const openModal = (next: { kind: 'create' } | { kind: 'edit'; userId: number }) => {
+    if (actionsLocked) {
+      return;
+    }
+    openSeqRef.current += 1;
+    setSubmitError(null);
+    setDetailError(null);
+    setStaleBaseSeq(null);
+    detailDenied.retry();
+    setModal({ ...next, openSeq: openSeqRef.current, scope: scopeGenAtRender });
+  };
+
+  const closeModal = () => {
+    if (submittingRef.current) {
+      return;
+    }
+    setModal(null);
+    setSubmitError(null);
+  };
+
+  const retryDetail = () => {
+    setStaleBaseSeq(null);
+    void detailQuery.refetch();
+  };
+
+  const handleSubmit = async (payload: UserFormSubmitPayload) => {
+    const expectedScope = scopeGenAtRender;
+    const { getScopeGeneration } = mutations.deps;
+    const isCurrent = () =>
+      getScopeGeneration() === expectedScope && activeModalRef.current?.openSeq === payload.openSeq;
+    if (submittingRef.current || !isCurrent()) {
+      return;
+    }
+    if (payload.kind === 'edit') {
+      const active = activeModalRef.current;
+      if (active?.kind !== 'edit' || active.userId !== payload.id) {
+        return;
+      }
+      const live = readSettledQuery<UserDto>(queryClient, usersKeys.getUser(userId, payload.id));
+      if (live?.id !== payload.id) {
+        setStaleBaseSeq(payload.openSeq);
+        return;
+      }
+    }
+
+    submittingRef.current = true;
+    setIsSaving(true);
+    setSubmitError(null);
+    try {
+      const result =
+        payload.kind === 'create'
+          ? await mutations.create({
+              input: payload.input,
+              expectedScope,
+              onTempPassword: () => {},
+            })
+          : await mutations.update({ id: payload.id, input: payload.input, expectedScope });
+      if (!mountedRef.current || !isCurrent()) {
+        return;
+      }
+      if (result.status === 'succeeded' || result.status === 'session_refresh_failed') {
+        const saved = 'user' in result.data ? result.data.user : result.data;
+        setSavedNotice({ kind: 'saved', name: saved.full_name });
+        setModal(null);
+      } else if (result.status === 'error') {
+        setSubmitError(result.error);
+      }
+    } finally {
+      submittingRef.current = false;
+      if (mountedRef.current) {
+        setIsSaving(false);
+      }
+    }
+  };
+
+  const rowActions: ResponsiveRecordAction<UserDto>[] = [
+    {
+      key: 'edit',
+      label: t('users:users.actions.edit'),
+      ariaLabel: (user) => t('users:users.actions.editUser', { name: user.full_name }),
+      icon: <IconPencil size={14} aria-hidden="true" />,
+      disabled: () => actionsLocked,
+      onClick: (user) => openModal({ kind: 'edit', userId: user.id }),
+    },
+  ];
 
   const handleRetrySession = async () => {
     setIsRetryingSession(true);
@@ -384,9 +511,23 @@ export function UsersTab() {
           }}
           onReset={clearFilters}
         />
+        {canManageRoles ? (
+          <Button
+            type="button"
+            className="vpm-touch-control"
+            disabled={actionsLocked}
+            leftSection={<IconPlus size={16} aria-hidden="true" />}
+            onClick={() => openModal({ kind: 'create' })}
+          >
+            {t('users:users.actions.create')}
+          </Button>
+        ) : null}
       </Group>
 
       {renderNotice()}
+      {detailError !== null ? (
+        <AdminAlert variant="danger">{translateApiError(t, detailError)}</AdminAlert>
+      ) : null}
 
       <Card style={{ backgroundColor: tokens.colors.surface, borderColor: tokens.colors.border }}>
         <Stack gap="md">
@@ -491,6 +632,7 @@ export function UsersTab() {
               getKey={(user) => user.id}
               getTestId={(user) => `user-row-${user.id}`}
               columns={columns}
+              actions={rowActions}
               actionsHeader={t('users:users.columns.actions')}
               minTableWidth={960}
             />
@@ -514,6 +656,27 @@ export function UsersTab() {
           </Stack>
         </ListStates>
       )}
+
+      {modal !== null ? (
+        <UserFormModal
+          key={modal.openSeq}
+          target={modal}
+          settledUser={settledUser}
+          baseStatus={
+            detailQuery.isError || staleBaseSeq === modal.openSeq
+              ? 'unavailable'
+              : detailReady
+                ? 'ready'
+                : 'loading'
+          }
+          sourcesEnabled={sourcesEnabled}
+          isSubmitting={isSaving}
+          submitError={submitError}
+          onRetryBase={retryDetail}
+          onClose={closeModal}
+          onSubmit={(payload) => void handleSubmit(payload)}
+        />
+      ) : null}
     </Stack>
   );
 }

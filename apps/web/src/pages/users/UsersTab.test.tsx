@@ -2,7 +2,6 @@ import { MantineProvider } from '@mantine/core';
 import type { QueryClient } from '@tanstack/react-query';
 import { ApiRequestError, type RequestOptions } from '@vpm/api-client';
 import type {
-  ListUsersQuery,
   Page,
   Permission,
   RoleDto,
@@ -199,6 +198,12 @@ function choose(label: string, option: string): void {
   fireEvent.click(target!);
 }
 
+function submitSearch(value: string): void {
+  const input = screen.getByRole('textbox', { name: 'Tìm người dùng' });
+  fireEvent.change(input, { target: { value } });
+  fireEvent.submit(input);
+}
+
 function lastOf<T>(items: readonly T[]): T | undefined {
   return items[items.length - 1];
 }
@@ -225,23 +230,16 @@ describe('AD-01 UsersTab', () => {
     clearScopedWriteState();
   });
 
-  it('08-3.1: từ trang 2 đổi từng bộ lọc đều về trang 1, locked=false có trong truy vấn', async () => {
-    const changes: readonly [() => void, Partial<Record<keyof ListUsersQuery, unknown>>][] = [
-      [() => choose('Lọc theo vai trò', 'ĐP mẫu'), { role: 'COORD' }],
-      [() => choose('Lọc theo trạm', 'Trạm Mẫu'), { station_id: 10 }],
-      [() => choose('Lọc theo trạng thái', 'Đang hoạt động'), { locked: false }],
-      [
-        () => {
-          const input = screen.getByRole('textbox', { name: 'Tìm người dùng' });
-          fireEvent.change(input, { target: { value: '  mẫu  ' } });
-          fireEvent.submit(input);
-        },
-        { q: 'mẫu' },
-      ],
-    ];
-    for (const [change, expected] of changes) {
+  it.each([
+    ['vai trò', () => choose('Lọc theo vai trò', 'ĐP mẫu'), 'role', 'COORD'],
+    ['trạm', () => choose('Lọc theo trạm', 'Trạm Mẫu'), 'station_id', 10],
+    ['trạng thái', () => choose('Lọc theo trạng thái', 'Đang hoạt động'), 'locked', false],
+    ['từ khóa', () => submitSearch('  mẫu  '), 'q', 'mẫu'],
+  ] as const)(
+    '08-3.1: từ trang 2 đổi bộ lọc %s về trang 1, giá trị (kể cả false) có trong truy vấn',
+    async (_label, change, key, value) => {
       const { listQueries } = mockApi({ users: () => pageOf([makeUser()], 120) });
-      const view = renderTab(makeSession(), createTestQueryClient());
+      renderTab(makeSession(), createTestQueryClient());
       await screen.findByTestId('user-row-101');
       fireEvent.click(screen.getByRole('button', { name: 'Trang 2' }));
       await waitFor(() => expect(lastOf(listQueries())?.['page']).toBe(2));
@@ -251,14 +249,9 @@ describe('AD-01 UsersTab', () => {
       await waitFor(() => expect(listQueries().length).toBe(before + 1));
       const query = lastOf(listQueries()) ?? {};
       expect(query['page']).toBe(1);
-      expectSafe(
-        Object.entries(expected).every(([key, value]) => query[key] === value),
-        'Bộ lọc vừa đổi phải có trong truy vấn',
-      );
-      view.unmount();
-      vi.restoreAllMocks();
-    }
-  });
+      expectSafe(query[key] === value, 'Bộ lọc vừa đổi phải có trong truy vấn');
+    },
+  );
 
   it('08-3.2: gõ ô tìm chưa gửi truy vấn, trang vượt tổng thì lùi về trang cuối', async () => {
     let total = 120;
