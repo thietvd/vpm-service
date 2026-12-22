@@ -411,7 +411,7 @@ async function tempPasswordCount(page: PwPage): Promise<number> {
 /** Đọc mật khẩu tạm vào bộ nhớ, để hộp còn mở. Không bao giờ chụp hay in. */
 export async function readTempPassword(page: PwPage): Promise<string> {
   await expectEventually(
-    async () => (await tempPasswordCount(page)) === 1,
+    () => isShown(page.getByTestId('temp-password')),
     'Hộp kết quả phải hiện mật khẩu tạm',
   );
   const value = await safely(
