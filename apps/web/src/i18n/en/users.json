@@ -93,7 +93,8 @@
       "station": "Filter by station",
       "allStations": "All stations in scope",
       "locked": "Filter by status",
-      "lockedAll": "All statuses"
+      "lockedAll": "All statuses",
+      "sourceError": "This filter list could not be loaded. The user list still works."
     },
     "actions": {
       "create": "Create user",
@@ -106,7 +107,8 @@
       "saving": "Saving...",
       "cancel": "Cancel",
       "retryReload": "Reload",
-      "retrySession": "Retry session refresh"
+      "retrySession": "Retry session refresh",
+      "loadLatest": "Load latest version"
     },
     "empty": {
       "none": "There are no users in your scope yet.",
@@ -156,6 +158,8 @@
       "lockedHint": "Locking an account signs the user out of every session.",
       "sourceLoading": "Loading list...",
       "sourceLoadError": "The list could not be loaded. The current value is kept.",
+      "customerLoadError": "The assigned customer could not be loaded. The current customer and branches are kept.",
+      "conflict": "This user was just changed elsewhere, so nothing was saved. Loading the latest version discards your edits.",
       "errors": {
         "required": "Please fill in this field.",
         "tooLong": "The value is longer than allowed.",

@@ -275,6 +275,12 @@ export async function fillInternal(): Promise<void> {
   fireEvent.click(check('Trạm 10'));
 }
 
+/** Trang có đang hiện chuỗi này không, tính cả giá trị trong ô nhập. */
+export function pageShows(text: string): boolean {
+  const values = Array.from(document.querySelectorAll('input'), (input) => input.value);
+  return [document.body.textContent ?? '', ...values].some((item) => item.includes(text));
+}
+
 /** Chữ lỗi gắn với đúng ô qua aria-describedby. */
 export function errorTextOf(label: string): string {
   const group = within(dialog()).queryByRole('group', { name: label });

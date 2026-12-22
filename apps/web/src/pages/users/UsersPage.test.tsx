@@ -1,6 +1,7 @@
 import { MantineProvider } from '@mantine/core';
+import { ApiRequestError } from '@vpm/api-client';
 import type { Permission, RoleDto } from '@vpm/shared';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -63,8 +64,9 @@ function mockApi() {
 
 function renderPage(permissions: Permission[]) {
   const session = createFakeSession({ me: makeMe({ roles: ['QL_MAU'], permissions }) });
-  const Wrapper = session.createWrapper(createTestQueryClient());
-  return render(
+  const queryClient = createTestQueryClient();
+  const Wrapper = session.createWrapper(queryClient);
+  const view = render(
     <MemoryRouter initialEntries={['/nguoi-dung']}>
       <I18nextProvider i18n={i18n}>
         <MantineProvider env="test" theme={vpmTheme}>
@@ -75,6 +77,7 @@ function renderPage(permissions: Permission[]) {
       </I18nextProvider>
     </MemoryRouter>,
   );
+  return { ...view, queryClient };
 }
 
 describe('AD-01 UsersPage', () => {
@@ -148,5 +151,29 @@ describe('AD-01 UsersPage', () => {
       () => screen.getByTestId('role-row-1').textContent?.includes('Sample coordinator') === true,
       'Tên vai trò phải theo ngôn ngữ',
     );
+  });
+
+  it('08-S6.4: thẻ Vai trò bị từ chối sau khi có dữ liệu thì xóa cache và bảng, thử lại được', async () => {
+    let denied = false;
+    vi.spyOn(http, 'request').mockImplementation((_method, path) =>
+      path === '/roles' && denied
+        ? Promise.reject(new ApiRequestError(403, 'FORBIDDEN', 'x'))
+        : Promise.resolve(path === '/roles' ? ROLES : []),
+    );
+    const { queryClient } = renderPage(['role.manage']);
+    await screen.findByTestId('role-row-1');
+    denied = true;
+    await act(() => queryClient.refetchQueries({ queryKey: ['roles'] }));
+    await waitForSafe(
+      () => screen.queryByTestId('role-row-1') === null,
+      'Bảng vai trò phải biến mất',
+    );
+    expectSafe(
+      queryClient.getQueryCache().findAll({ queryKey: ['roles'] })[0]?.state.data === undefined,
+      'Cache vai trò phải rỗng',
+    );
+    denied = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+    await screen.findByTestId('role-row-1');
   });
 });

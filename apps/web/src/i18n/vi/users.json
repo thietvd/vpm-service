@@ -93,7 +93,8 @@
       "station": "Lọc theo trạm",
       "allStations": "Tất cả trạm trong phạm vi",
       "locked": "Lọc theo trạng thái",
-      "lockedAll": "Tất cả trạng thái"
+      "lockedAll": "Tất cả trạng thái",
+      "sourceError": "Không tải được danh sách để lọc. Danh sách người dùng vẫn dùng được."
     },
     "actions": {
       "create": "Tạo người dùng",
@@ -106,7 +107,8 @@
       "saving": "Đang lưu...",
       "cancel": "Hủy",
       "retryReload": "Tải lại",
-      "retrySession": "Thử lại cập nhật phiên"
+      "retrySession": "Thử lại cập nhật phiên",
+      "loadLatest": "Tải bản mới"
     },
     "empty": {
       "none": "Chưa có người dùng nào trong phạm vi của bạn.",
@@ -156,6 +158,8 @@
       "lockedHint": "Khóa tài khoản sẽ đăng xuất người dùng khỏi mọi phiên.",
       "sourceLoading": "Đang tải danh sách...",
       "sourceLoadError": "Không tải được danh sách. Giá trị hiện tại vẫn được giữ.",
+      "customerLoadError": "Không tải được khách hàng đang gán. Khách hàng và chi nhánh hiện tại vẫn được giữ.",
+      "conflict": "Người dùng này vừa được thay đổi ở nơi khác, nên chưa lưu. Tải bản mới sẽ bỏ phần bạn đang sửa.",
       "errors": {
         "required": "Vui lòng nhập trường này.",
         "tooLong": "Nội dung vượt quá độ dài cho phép.",

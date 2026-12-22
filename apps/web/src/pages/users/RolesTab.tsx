@@ -7,15 +7,20 @@ import {
   ResponsiveRecords,
   type ResponsiveRecordColumn,
 } from '../../components/admin/ResponsiveRecords';
-import { useListRoles } from '../../queries/roles';
+import { rolesKeys, useListRoles } from '../../queries/roles';
+import { useSession } from '../../session/useSession';
 import { tokens } from '../../theme/tokens.gen';
+import { toSourceState, useDeniedQuery } from './useDeniedQuery';
 import { formatUserDateTime, roleDisplayName } from './user-helpers';
 
 export function RolesTab() {
   const { t, i18n } = useTranslation(['users', 'common', 'errors']);
   const language = i18n.language;
-  const rolesQuery = useListRoles();
-  const roles = rolesQuery.data ?? [];
+  const { me } = useSession();
+  const denied = useDeniedQuery(rolesKeys.listRoles(me?.id ?? null));
+  const rolesQuery = useListRoles(denied.deniedError === null);
+  const source = toSourceState(rolesQuery, denied);
+  const roles = source.data ?? [];
 
   const columns = useMemo<ResponsiveRecordColumn<RoleDto>[]>(
     () => [
@@ -49,15 +54,15 @@ export function RolesTab() {
 
   return (
     <Stack gap="md">
-      {rolesQuery.isSuccess ? (
+      {source.isReady ? (
         <Text size="sm" c={tokens.colors.muted} data-testid="roles-total">
           {t('users:roles.summaryCount', { count: roles.length })}
         </Text>
       ) : null}
       <ListStates
-        isLoading={rolesQuery.isPending}
-        error={rolesQuery.error}
-        onRetry={() => void rolesQuery.refetch()}
+        isLoading={source.isPending}
+        error={denied.deniedError ?? rolesQuery.error}
+        onRetry={source.retry}
         isEmpty={roles.length === 0}
         emptyMessage={t('users:roles.empty')}
       >

@@ -1,4 +1,4 @@
-import { hashKey, useQueryClient, type QueryKey } from '@tanstack/react-query';
+import { hashKey, useQueryClient, type QueryKey, type UseQueryResult } from '@tanstack/react-query';
 import { ApiRequestError } from '@vpm/api-client';
 import { useCallback, useEffect, useState } from 'react';
 
@@ -38,4 +38,27 @@ export function useDeniedQuery(queryKey: QueryKey): DeniedQueryHandle {
   const retry = useCallback(() => setDenied(null), []);
 
   return { deniedError: denied?.keyHash === keyHash ? denied.error : null, retry };
+}
+
+/** Một nguồn chọn của màn. Bị từ chối thì không còn dữ liệu, dù truy vấn vẫn giữ bản cũ. */
+export interface SourceState<T> {
+  data: T | undefined;
+  isPending: boolean;
+  isReady: boolean;
+  isFailed: boolean;
+  retry: () => void;
+}
+
+export function toSourceState<T>(
+  query: UseQueryResult<T, Error>,
+  denied: DeniedQueryHandle,
+): SourceState<T> {
+  const isDenied = denied.deniedError !== null;
+  return {
+    data: isDenied ? undefined : query.data,
+    isPending: !isDenied && query.isPending,
+    isReady: !isDenied && query.isSuccess,
+    isFailed: isDenied || query.isError,
+    retry: isDenied ? denied.retry : () => void query.refetch(),
+  };
 }

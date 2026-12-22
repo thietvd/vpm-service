@@ -3,8 +3,9 @@ import type { QueryClient } from '@tanstack/react-query';
 import { ApiRequestError, type RequestOptions } from '@vpm/api-client';
 import type { RoleDto, StationDto, UserDto } from '@vpm/shared';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useLayoutEffect } from 'react';
 import { I18nextProvider } from 'react-i18next';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, useNavigate, type NavigateFunction } from 'react-router';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../../e2e/helpers-core';
 import { createDeferred } from '../../../test/helpers/deferred';
@@ -19,7 +20,9 @@ import {
 import { http } from '../../api/http';
 import i18n from '../../i18n';
 import { clearScopedWriteState } from '../../queries/scoped-write';
+import * as userQueries from '../../queries/users';
 import { vpmTheme } from '../../theme/theme';
+import type { ResetPasswordModalProps } from './ResetPasswordModal';
 import { UsersTab } from './UsersTab';
 
 const ME_ID = 5;
@@ -101,6 +104,36 @@ function mockApi(opts: { onPost?: (path: string) => unknown; onList?: () => unkn
   return { posts: () => requests.filter((item) => item.method === 'POST'), requests };
 }
 
+const probe: { navigate: NavigateFunction | null; onConfirm: (() => void) | null } = {
+  navigate: null,
+  onConfirm: null,
+};
+
+vi.mock('./ResetPasswordModal', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./ResetPasswordModal')>();
+  return {
+    ...actual,
+    ResetPasswordModal: function Wrapped(props: ResetPasswordModalProps) {
+      probe.onConfirm = props.onConfirm;
+      return <actual.ResetPasswordModal {...props} />;
+    },
+  };
+});
+
+function NavigateProbe() {
+  const navigate = useNavigate();
+  useLayoutEffect(() => {
+    probe.navigate = navigate;
+  });
+  return null;
+}
+
+async function go(delta: number): Promise<void> {
+  await act(async () => {
+    await probe.navigate?.(delta);
+  });
+}
+
 function renderTab(queryClient: QueryClient = createTestQueryClient()) {
   const session: FakeSessionController = createFakeSession({
     me: makeMe({
@@ -110,18 +143,20 @@ function renderTab(queryClient: QueryClient = createTestQueryClient()) {
     }),
   });
   const Wrapper = session.createWrapper(queryClient);
-  const view = render(
-    <MemoryRouter initialEntries={['/nguoi-dung']}>
+  // Hai mục lịch sử cùng route, khác phần tìm kiếm.
+  const tree = (showTab: boolean) => (
+    <MemoryRouter initialEntries={['/nguoi-dung?tu=1', '/nguoi-dung']} initialIndex={1}>
+      <NavigateProbe />
       <I18nextProvider i18n={i18n}>
         <MantineProvider env="test" theme={vpmTheme}>
-          <Wrapper>
-            <UsersTab />
-          </Wrapper>
+          <Wrapper>{showTab ? <UsersTab /> : null}</Wrapper>
         </MantineProvider>
       </I18nextProvider>
-    </MemoryRouter>,
+    </MemoryRouter>
   );
-  return { ...view, session, queryClient };
+  const view = render(tree(true));
+  const setTabVisible = (visible: boolean) => view.rerender(tree(visible));
+  return { ...view, session, queryClient, setTabVisible };
 }
 
 function secretShown(): boolean {
@@ -141,7 +176,7 @@ function storesHaveSecret(queryClient: QueryClient): boolean {
     ...queryClient
       .getMutationCache()
       .getAll()
-      .map((mutation) => mutation.state),
+      .map((mutation) => [mutation.options.mutationKey, mutation.state]),
   ];
   return [
     JSON.stringify(cached),
@@ -268,17 +303,84 @@ describe('AD-01 mật khẩu tạm', () => {
     expectSafe(!storesHaveSecret(queryClient), 'Đóng hộp xong vẫn không được có ở nơi lưu nào');
   });
 
-  it('08-15.4: đổi phạm vi khi hộp kết quả đang mở thì mật khẩu biến mất và không hiện lại', async () => {
+  it.each([
+    ['cùng người', ME_ID],
+    ['người khác', ME_ID + 1],
+  ])(
+    '08-15.4: đổi phạm vi (%s) khi hộp kết quả đang mở thì mật khẩu biến mất, không hiện lại',
+    async (_label, nextId) => {
+      mockApi();
+      const { session, queryClient } = renderTab();
+      await openReset();
+      fireEvent.click(button('Xác nhận cấp lại'));
+      await waitForSafe(secretShown, 'Hộp kết quả phải hiện mật khẩu tạm');
+      const me = session.getValue().me!;
+      act(() => {
+        session.bumpScopeGeneration();
+        session.update({ me: { ...me, id: nextId } });
+      });
+      expectSafe(!pageHasSecret(), 'Đổi phạm vi phải bỏ mật khẩu tạm');
+      act(() => {
+        session.setScopeGeneration(0);
+        session.update({ me });
+      });
+      expectSafe(!pageHasSecret(), 'Quay về phạm vi cũ cũng không được hiện lại');
+      expectSafe(!storesHaveSecret(queryClient), 'Không nơi lưu nào được có mật khẩu tạm');
+    },
+  );
+
+  it.each(['create', 'reset'] as const)(
+    '08-15.6: Back về mục lịch sử cùng route khi hộp kết quả của %s đang mở thì mất mật khẩu',
+    async (kind) => {
+      mockApi();
+      const { queryClient } = renderTab();
+      if (kind === 'create') {
+        await submitCreate();
+      } else {
+        await openReset();
+        fireEvent.click(button('Xác nhận cấp lại'));
+      }
+      await waitForSafe(secretShown, 'Hộp kết quả phải hiện mật khẩu tạm');
+      await go(-1);
+      expectSafe(!pageHasSecret(), 'Back phải bỏ mật khẩu tạm');
+      await go(1);
+      expectSafe(!pageHasSecret(), 'Tiến lại cũng không được hiện lại');
+      expectSafe(!storesHaveSecret(queryClient), 'Không nơi lưu nào được có mật khẩu tạm');
+    },
+  );
+
+  it('08-15.7: rời màn khi hộp kết quả đang mở rồi quay lại thì không còn mật khẩu', async () => {
     mockApi();
-    const { session } = renderTab();
+    const { queryClient, setTabVisible } = renderTab();
     await openReset();
     fireEvent.click(button('Xác nhận cấp lại'));
-    await waitForSafe(() => secretShown(), 'Hộp kết quả phải hiện mật khẩu tạm');
-    act(() => {
-      session.bumpScopeGeneration();
-      session.update({});
-    });
-    expectSafe(!pageHasSecret(), 'Đổi phạm vi phải bỏ mật khẩu tạm');
+    await waitForSafe(secretShown, 'Hộp kết quả phải hiện mật khẩu tạm');
+    setTabVisible(false);
+    expectSafe(!pageHasSecret(), 'Rời màn phải bỏ mật khẩu tạm');
+    setTabVisible(true);
+    await screen.findByTestId('user-row-101');
+    expectSafe(
+      !pageHasSecret() && !storesHaveSecret(queryClient),
+      'Quay lại không được hiện mật khẩu tạm',
+    );
+  });
+
+  it('08-S3a.4: giữ callback xác nhận cấp lại, gỡ thẻ rồi gọi thì hook ghi không được gọi', async () => {
+    const { posts } = mockApi();
+    const resetPassword = vi.fn(() => new Promise<never>(() => {}));
+    const real = userQueries.useUserMutations;
+    vi.spyOn(userQueries, 'useUserMutations').mockImplementation(() => ({
+      ...real(),
+      resetPassword,
+    }));
+    const { setTabVisible } = renderTab();
+    await openReset();
+    const onConfirm = probe.onConfirm!;
+    setTabVisible(false);
+    onConfirm();
+    await act(async () => Promise.resolve());
+    expect(resetPassword).toHaveBeenCalledTimes(0);
+    expect(posts().length).toBe(0);
   });
 
   it('08-15.5: danh sách sau ghi trả 403 không đóng hộp kết quả và không gửi lại lệnh ghi', async () => {
@@ -353,6 +455,8 @@ describe('AD-01 mật khẩu tạm', () => {
       unmount();
       const keys = [
         ['org', 'listUsers', 'x'],
+        ['org', 'getUser', 'x'],
+        ['org', 'listCandidates', 'x'],
         ['teams', 'x'],
         ['roles', 'x'],
         ['audit', 'x'],

@@ -1,5 +1,13 @@
 import { Button, Checkbox, Select, Stack, Text, TextInput } from '@mantine/core';
-import type { CreateUserInput, UpdateUserInput, UserDto } from '@vpm/shared';
+import { ApiRequestError } from '@vpm/api-client';
+import type {
+  CreateUserInput,
+  RoleDto,
+  StationDto,
+  TeamDto,
+  UpdateUserInput,
+  UserDto,
+} from '@vpm/shared';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AdminAlert } from '../../components/admin/AdminAlert';
@@ -7,14 +15,13 @@ import { FormModalShell } from '../../components/admin/FormModalShell';
 import { LanguagePicker } from '../../components/LanguagePicker';
 import { LoadingState } from '../../components/LoadingState';
 import { mapApiErrorToForm } from '../../i18n/form-errors';
-import { useListBranches } from '../../queries/customers';
-import { useListStations } from '../../queries/org';
-import { useListRoles } from '../../queries/roles';
-import { useListTeams } from '../../queries/teams';
+import { customersKeys, useListBranches } from '../../queries/customers';
 import { useSession } from '../../session/useSession';
 import { tokens } from '../../theme/tokens.gen';
 import { CheckboxPicker, type CheckboxPickerOption } from './CheckboxPicker';
 import { CustomerField } from './CustomerField';
+import { SourceError } from './SourceError';
+import { toSourceState, useDeniedQuery, type SourceState } from './useDeniedQuery';
 import {
   buildCreateInput,
   buildUpdateInput,
@@ -53,20 +60,40 @@ export type UserModalTarget =
 
 export type UserFormSubmitPayload =
   | { kind: 'create'; openSeq: number; input: CreateUserInput }
-  | { kind: 'edit'; openSeq: number; id: number; input: UpdateUserInput };
+  | { kind: 'edit'; openSeq: number; id: number; base: UserDto; input: UpdateUserInput };
+
+/** Nguồn chọn dùng chung với màn danh sách, để chỉ một nơi quyết định khi bị từ chối. */
+export interface UserSources {
+  roles: SourceState<RoleDto[]>;
+  stations: SourceState<StationDto[]>;
+  teams: SourceState<TeamDto[]>;
+}
 
 export interface UserFormModalProps {
   target: UserModalTarget;
   /** Bản gốc đã tải xong của đúng người đang sửa. Hộp chỉ lấy một lần để dựng nháp. */
   settledUser: UserDto | undefined;
   baseStatus: 'ready' | 'loading' | 'unavailable';
+  /** Bản gốc của nháp đã khác bản mới nhất. Không tự ghép, chờ người dùng tải bản mới. */
+  hasConflict: boolean;
+  sources: UserSources;
   sourcesEnabled: boolean;
   isSubmitting: boolean;
   submitError: unknown;
   onRetryBase: () => void;
+  onLatestLoaded: () => void;
   onClose: () => void;
   onSubmit: (payload: UserFormSubmitPayload) => void;
 }
+
+/** Đổi giữa người ký và người nội bộ thì lỗi của các ô liên kết cũ không còn đúng. */
+const LINK_FIELDS: readonly UserFormField[] = [
+  'customer_id',
+  'branch_ids',
+  'all_stations',
+  'station_ids',
+  'team_id',
+];
 
 interface FormState {
   draft: UserDraft;
@@ -77,10 +104,13 @@ export function UserFormModal({
   target,
   settledUser,
   baseStatus,
+  hasConflict,
+  sources,
   sourcesEnabled,
   isSubmitting,
   submitError,
   onRetryBase,
+  onLatestLoaded,
   onClose,
   onSubmit,
 }: UserFormModalProps) {
@@ -93,6 +123,10 @@ export function UserFormModal({
     isEdit ? null : { draft: emptyUserDraft(), base: null },
   );
   const [clientErrors, setClientErrors] = useState<Partial<Record<UserFormField, string>>>({});
+  const [dismissed, setDismissed] = useState<{ error: unknown; fields: readonly UserFormField[] }>({
+    error: null,
+    fields: [],
+  });
   if (form === null && baseStatus === 'ready' && settledUser !== undefined) {
     setForm({ draft: draftFromUser(settledUser), base: settledUser });
   }
@@ -106,12 +140,17 @@ export function UserFormModal({
   const base = form?.base ?? null;
   const signer = draft !== null && isSignerDraft(draft);
 
-  const rolesQuery = useListRoles(sourcesEnabled);
-  const stationsQuery = useListStations(sourcesEnabled);
-  const teamsQuery = useListTeams(undefined, sourcesEnabled);
-  const branchesQuery = useListBranches(
-    signer ? draft.customerId : null,
-    sourcesEnabled && canViewCustomers,
+  const { roles, stations, teams } = sources;
+  const branchCustomerId = signer ? draft.customerId : null;
+  const branchesDenied = useDeniedQuery(
+    customersKeys.listBranches(me?.id ?? null, branchCustomerId),
+  );
+  const branches = toSourceState(
+    useListBranches(
+      branchCustomerId,
+      sourcesEnabled && canViewCustomers && branchesDenied.deniedError === null,
+    ),
+    branchesDenied,
   );
 
   const caller = useMemo<CallerAccess>(
@@ -123,9 +162,35 @@ export function UserFormModal({
     [me, hasAllStations],
   );
 
-  const update = (patch: Partial<UserDraft>, field: UserFormField) => {
+  // Lỗi máy chủ của ô nào thì mất khi sửa ô đó. Lần gửi sau có đối tượng lỗi mới.
+  const dismissedFields = dismissed.error === submitError ? dismissed.fields : [];
+  const clearErrors = (fields: readonly UserFormField[]) => {
+    setClientErrors((prev) => ({
+      ...prev,
+      ...Object.fromEntries(fields.map((field) => [field, undefined])),
+    }));
+    if (submitError !== null) {
+      setDismissed({ error: submitError, fields: [...dismissedFields, ...fields] });
+    }
+  };
+
+  const update = (patch: Partial<UserDraft>, ...fields: UserFormField[]) => {
     setForm((prev) => (prev ? { ...prev, draft: { ...prev.draft, ...patch } } : prev));
-    setClientErrors((prev) => ({ ...prev, [field]: undefined }));
+    clearErrors(fields);
+  };
+
+  const changeRoles = (value: UserDraft, roleCodes: string[]) => {
+    const flips = isSignerDraft({ ...value, roleCodes }) !== isSignerDraft(value);
+    update({ roleCodes }, 'role_codes', ...(flips ? LINK_FIELDS : []));
+  };
+
+  const loadLatest = () => {
+    if (settledUser === undefined) {
+      return;
+    }
+    setForm({ draft: draftFromUser(settledUser), base: settledUser });
+    setClientErrors({});
+    onLatestLoaded();
   };
 
   const visibleFields: UserFormField[] = [
@@ -147,9 +212,16 @@ export function UserFormModal({
           codeToField: USER_ERROR_CODE_TO_FIELD,
         })
       : { fieldErrors: {} as Record<string, string>, general: null };
+  const codeField =
+    submitError instanceof ApiRequestError ? USER_ERROR_CODE_TO_FIELD[submitError.code] : undefined;
+  const generalError =
+    codeField !== undefined && dismissedFields.includes(codeField) ? null : serverErrors.general;
   const errorOf = (field: UserFormField): string | null => {
     const key = clientErrors[field];
-    return key ? t(key) : (serverErrors.fieldErrors[field] ?? null);
+    if (key) {
+      return t(key);
+    }
+    return dismissedFields.includes(field) ? null : (serverErrors.fieldErrors[field] ?? null);
   };
 
   const handleSubmit = () => {
@@ -172,28 +244,22 @@ export function UserFormModal({
         kind: 'edit',
         openSeq: target.openSeq,
         id: target.userId,
+        base,
         input: buildUpdateInput(draft, base),
       });
     }
   };
 
-  const renderRetry = (onRetry: () => void) => (
-    <AdminAlert
-      variant="danger"
-      action={
-        <Button type="button" variant="default" className="vpm-touch-control" onClick={onRetry}>
-          {t('common:retry')}
-        </Button>
-      }
-    >
+  const renderRetry = (source: string, onRetry: () => void) => (
+    <SourceError testId={`source-error-${source}`} onRetry={onRetry}>
       {t('users:users.form.sourceLoadError')}
-    </AdminAlert>
+    </SourceError>
   );
 
   const renderRoles = (value: UserDraft) => {
     // Không có danh sách thì hiện đúng các vai trò đang giữ và khóa cả ô.
-    const options: CheckboxPickerOption<string>[] = rolesQuery.isSuccess
-      ? rolesQuery.data.map((role) => {
+    const options: CheckboxPickerOption<string>[] = roles.data
+      ? roles.data.map((role) => {
           const lock = roleLock(role, base, caller);
           return {
             value: role.code,
@@ -219,18 +285,18 @@ export function UserFormModal({
           description={
             !canManageRoles
               ? missingPermissionText(t, 'role.manage')
-              : rolesQuery.isPending
+              : roles.isPending
                 ? t('users:users.form.sourceLoading')
                 : t('users:users.form.rolesHint')
           }
           options={options}
           value={value.roleCodes}
-          disabled={isSubmitting || !canManageRoles || !rolesQuery.isSuccess}
+          disabled={isSubmitting || !canManageRoles || !roles.isReady}
           error={errorOf('role_codes')}
           data-testid="user-roles"
-          onChange={(roleCodes) => update({ roleCodes }, 'role_codes')}
+          onChange={(roleCodes) => changeRoles(value, roleCodes)}
         />
-        {rolesQuery.isError ? renderRetry(() => void rolesQuery.refetch()) : null}
+        {roles.isFailed ? renderRetry('roles', roles.retry) : null}
       </>
     );
   };
@@ -238,12 +304,12 @@ export function UserFormModal({
   const renderInternal = (value: UserDraft) => {
     const isAdmin = value.roleCodes.includes('ADMIN');
     const allStations = effectiveAllStations(value);
-    const stations = stationsQuery.data ?? [];
-    const stationName = new Map(stations.map((station) => [station.id, station.name]));
-    const teams = teamsQuery.data ?? [];
+    const stationItems = stations.data ?? [];
+    const stationName = new Map(stationItems.map((station) => [station.id, station.name]));
+    const teamItems = teams.data ?? [];
     const teamOptions = [
       { value: NO_TEAM, label: t('users:users.form.teamNone') },
-      ...teams.map((team) => ({
+      ...teamItems.map((team) => ({
         value: String(team.id),
         label: t('users:users.form.teamOption', {
           name: team.name,
@@ -251,7 +317,7 @@ export function UserFormModal({
         }),
       })),
     ];
-    if (value.teamId !== null && !teams.some((team) => team.id === value.teamId)) {
+    if (value.teamId !== null && !teamItems.some((team) => team.id === value.teamId)) {
       teamOptions.push({
         value: String(value.teamId),
         label: t('users:users.form.teamOutside'),
@@ -272,29 +338,31 @@ export function UserFormModal({
           disabled={isSubmitting || isAdmin || !hasAllStations}
           error={errorOf('all_stations')}
           styles={CHECKBOX_STYLES}
-          onChange={(event) => update({ allStations: event.currentTarget.checked }, 'station_ids')}
+          onChange={(event) =>
+            update({ allStations: event.currentTarget.checked }, 'all_stations', 'station_ids')
+          }
         />
         <CheckboxPicker
           label={t('users:users.form.stations')}
           description={
-            stationsQuery.isPending
+            stations.isPending
               ? t('users:users.form.sourceLoading')
               : t('users:users.form.stationsHint')
           }
-          options={stations.map((station) => ({ value: station.id, label: station.name }))}
+          options={stationItems.map((station) => ({ value: station.id, label: station.name }))}
           value={value.stationIds}
-          disabled={isSubmitting || allStations || !stationsQuery.isSuccess}
+          disabled={isSubmitting || allStations || !stations.isReady}
           error={errorOf('station_ids')}
           data-testid="user-stations"
           onChange={(stationIds) => update({ stationIds }, 'station_ids')}
         />
-        {stationsQuery.isError ? renderRetry(() => void stationsQuery.refetch()) : null}
+        {stations.isFailed ? renderRetry('stations', stations.retry) : null}
         <Select
           label={t('users:users.form.team')}
           description={
             !canViewTeams
               ? missingPermissionText(t, 'team.view')
-              : teamsQuery.isPending
+              : teams.isPending
                 ? t('users:users.form.sourceLoading')
                 : undefined
           }
@@ -302,7 +370,7 @@ export function UserFormModal({
           value={value.teamId === null ? NO_TEAM : String(value.teamId)}
           allowDeselect={false}
           searchable={teamOptions.length > 8}
-          disabled={isSubmitting || !canViewTeams || !teamsQuery.isSuccess}
+          disabled={isSubmitting || !canViewTeams || !teams.isReady}
           error={errorOf('team_id')}
           classNames={{ input: 'vpm-touch-input', option: 'vpm-touch-control' }}
           styles={INPUT_STYLES}
@@ -310,7 +378,7 @@ export function UserFormModal({
             update({ teamId: next === null || next === NO_TEAM ? null : Number(next) }, 'team_id')
           }
         />
-        {teamsQuery.isError ? renderRetry(() => void teamsQuery.refetch()) : null}
+        {teams.isFailed ? renderRetry('teams', teams.retry) : null}
       </>
     );
   };
@@ -327,7 +395,7 @@ export function UserFormModal({
           setForm((prev) =>
             prev ? { ...prev, draft: changeCustomer(prev.draft, customerId) } : prev,
           );
-          setClientErrors((prev) => ({ ...prev, customer_id: undefined, branch_ids: undefined }));
+          clearErrors(['customer_id', 'branch_ids']);
         }}
       />
       <CheckboxPicker
@@ -337,21 +405,21 @@ export function UserFormModal({
             ? missingPermissionText(t, 'customer.view')
             : value.customerId === null
               ? t('users:users.form.branchesSelectCustomerFirst')
-              : branchesQuery.isPending
+              : branches.isPending
                 ? t('users:users.form.sourceLoading')
                 : t('users:users.form.branchesHint')
         }
-        options={(branchesQuery.data ?? []).map((branch) => ({
+        options={(branches.data ?? []).map((branch) => ({
           value: branch.id,
           label: branch.name,
         }))}
         value={value.branchIds}
-        disabled={isSubmitting || !canViewCustomers || !branchesQuery.isSuccess}
+        disabled={isSubmitting || !canViewCustomers || !branches.isReady}
         error={errorOf('branch_ids')}
         data-testid="user-branches"
         onChange={(branchIds) => update({ branchIds }, 'branch_ids')}
       />
-      {branchesQuery.isError ? renderRetry(() => void branchesQuery.refetch()) : null}
+      {branches.isFailed ? renderRetry('branches', branches.retry) : null}
     </>
   );
 
@@ -380,8 +448,8 @@ export function UserFormModal({
       isSubmitting={isSubmitting}
       submitLabel={isSubmitting ? t('users:users.actions.saving') : t('users:users.actions.save')}
       cancelLabel={t('users:users.actions.cancel')}
-      submitDisabled={draft === null || (isEdit && baseStatus !== 'ready')}
-      generalError={serverErrors.general}
+      submitDisabled={draft === null || (isEdit && (baseStatus !== 'ready' || hasConflict))}
+      generalError={generalError}
       size="lg"
       onClose={onClose}
       onSubmit={handleSubmit}
@@ -401,6 +469,25 @@ export function UserFormModal({
           }
         >
           {t('users:users.form.baseNotReady')}
+        </AdminAlert>
+      ) : null}
+
+      {hasConflict ? (
+        <AdminAlert
+          variant="warning"
+          action={
+            <Button
+              type="button"
+              variant="default"
+              className="vpm-touch-control"
+              disabled={settledUser === undefined}
+              onClick={loadLatest}
+            >
+              {t('users:users.actions.loadLatest')}
+            </Button>
+          }
+        >
+          {t('users:users.form.conflict')}
         </AdminAlert>
       ) : null}
 

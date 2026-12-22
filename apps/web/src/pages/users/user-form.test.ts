@@ -159,6 +159,10 @@ describe('user-form: bảng dữ liệu gửi', () => {
       'Người ký gửi đúng khách hàng, chi nhánh rỗng và không có trạm',
     );
     expectSafe(!hasKey(input, 'team_id'), 'Tạo người ký không có khóa team_id');
+    expectSafe(
+      sameList(buildCreateInput({ ...value, branchIds: [31, 32] }).branch_ids, [31, 32]),
+      'Tạo người ký có chọn chi nhánh thì gửi đúng các id đó',
+    );
   });
 
   it('08-F1.5: sửa nội bộ không đổi nhóm thì không có khóa team_id, đổi nhóm thì gửi id hoặc null', () => {
@@ -227,6 +231,15 @@ describe('user-form: bảng dữ liệu gửi', () => {
     expectSafe(
       switched.customer_id === 4 && sameList(switched.branch_ids, []),
       'Đổi khách hàng thì gửi khách hàng mới và chi nhánh rỗng',
+    );
+  });
+
+  it('08-F1.10: người ký chưa có chi nhánh, đổi khách hàng mà không chọn chi nhánh vẫn gửi mảng rỗng', () => {
+    const base = { ...SIGNER, branch_ids: [] };
+    const input = buildUpdateInput(changeCustomer(draftFromUser(base), 4), base);
+    expectSafe(
+      input.customer_id === 4 && hasKey(input, 'branch_ids') && sameList(input.branch_ids, []),
+      'Đổi khách hàng thì luôn phải có khóa branch_ids',
     );
   });
 

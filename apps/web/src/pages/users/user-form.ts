@@ -125,7 +125,7 @@ function textOrNull(value: string): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-function sameIdSet(a: readonly number[], b: readonly number[]): boolean {
+function sameIdSet<T extends string | number>(a: readonly T[], b: readonly T[]): boolean {
   const left = new Set(a);
   const right = new Set(b);
   return left.size === right.size && [...left].every((id) => right.has(id));
@@ -170,6 +170,27 @@ export function buildUpdateInput(draft: UserDraft, base: UserDto): UpdateUserInp
     input.branch_ids = [...draft.branchIds];
   }
   return input;
+}
+
+/**
+ * Hai bản của cùng một người có giống nhau ở mọi trường mà PUT ghi đè không.
+ * Lần đăng nhập và giờ cập nhật không tính, vì đăng nhập không phải là xung đột.
+ */
+export function sameEditableUser(a: UserDto, b: UserDto): boolean {
+  return (
+    a.id === b.id &&
+    a.full_name === b.full_name &&
+    a.email === b.email &&
+    a.phone === b.phone &&
+    a.locale === b.locale &&
+    a.locked === b.locked &&
+    a.all_stations === b.all_stations &&
+    a.team_id === b.team_id &&
+    a.customer_id === b.customer_id &&
+    sameIdSet(a.roles, b.roles) &&
+    sameIdSet(a.station_ids, b.station_ids) &&
+    sameIdSet(a.branch_ids ?? [], b.branch_ids ?? [])
+  );
 }
 
 function schemaErrorKey(field: UserFormField, code: string): string {

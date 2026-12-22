@@ -6,6 +6,7 @@ import { expectSafe } from '../../e2e/helpers-core';
 import { createDeferred } from '../../test/helpers/deferred';
 import { expectK7Invalidated, expectK7Untouched, seedK7Cache } from '../../test/helpers/k7';
 import { createTestQueryClient } from '../../test/helpers/query';
+import '../../test/helpers/safe-dom';
 import { createFakeSession, makeMe } from '../../test/helpers/session';
 import { http } from '../api/http';
 import { useGetCustomer } from './customers';
@@ -110,7 +111,7 @@ function cacheContains(queryClient: QueryClient, value: string): boolean {
   const mutations = queryClient
     .getMutationCache()
     .getAll()
-    .map((mutation) => mutation.state);
+    .map((mutation) => [mutation.options.mutationKey, mutation.state]);
   return JSON.stringify([queries, mutations]).includes(value);
 }
 
@@ -365,20 +366,58 @@ describe('queries/users, queries/roles, useGetCustomer (AD-01)', () => {
     }
   });
 
-  it('08-15.2: đổi thế hệ khi phản hồi đang chờ thì không giao mật khẩu tạm', async () => {
-    const pending = createDeferred<unknown>();
-    vi.spyOn(http, 'request').mockImplementation(() => pending.promise);
+  it.each(['create', 'reset'] as const)(
+    '08-15.2: đổi thế hệ khi phản hồi %s đang chờ thì không giao mật khẩu tạm',
+    async (kind) => {
+      const pending = createDeferred<unknown>();
+      vi.spyOn(http, 'request').mockImplementation(() => pending.promise);
+      const { hook, session } = setup();
+      const onTempPassword = vi.fn();
+      const run =
+        kind === 'create'
+          ? hook.result.current.create({ input: CREATE_INPUT, expectedScope: 4, onTempPassword })
+          : hook.result.current.resetPassword({ id: 7, expectedScope: 4, onTempPassword });
+      session.bumpScopeGeneration();
+      pending.resolve({ user: makeUser(), temp_password: TEMP_VALUE });
+      const result = await act(async () => run);
+      expect(result.status).toBe('stale');
+      expectSafe(onTempPassword.mock.calls.length === 0, 'Không được giao mật khẩu của phạm vi cũ');
+    },
+  );
+
+  it.each(['create', 'update', 'reset'] as const)(
+    '08-W1.6: %s truyền đúng thế hệ nhận vào, không lấy thế hệ lúc dựng, thế hệ cũ thì 0 HTTP',
+    async (kind) => {
+      const coreSpy = vi.spyOn(scopedWrites, 'runScopedWrite');
+      const requestSpy = vi.spyOn(http, 'request').mockResolvedValue(makeUser());
+      const { hook } = setup();
+      const handle = hook.result.current;
+      const result = await act(async () => {
+        if (kind === 'create') {
+          return handle.create({ input: CREATE_INPUT, expectedScope: 3, onTempPassword: () => {} });
+        }
+        if (kind === 'update') {
+          return handle.update({ id: 7, input: UPDATE_INPUT, expectedScope: 3 });
+        }
+        return handle.resetPassword({ id: 7, expectedScope: 3, onTempPassword: () => {} });
+      });
+      expect(coreSpy.mock.calls[0]?.[1].expectedScope).toBe(3);
+      expect(result.status).toBe('stale');
+      expect(requestSpy).toHaveBeenCalledTimes(0);
+    },
+  );
+
+  it('08-W1.7: thử lại phiên truyền đúng thế hệ, đổi thế hệ sau khi lõi xong thì trả stale', async () => {
     const { hook, session } = setup();
-    const onTempPassword = vi.fn();
-    const run = hook.result.current.create({
-      input: CREATE_INPUT,
-      expectedScope: 4,
-      onTempPassword,
+    const coreSpy = vi.spyOn(scopedWrites, 'retryScopedSessionRefresh');
+    coreSpy.mockImplementationOnce(() => {
+      session.setScopeGeneration(5);
+      return Promise.resolve({ status: 'succeeded' });
     });
-    session.bumpScopeGeneration();
-    pending.resolve({ user: makeUser(), temp_password: TEMP_VALUE });
-    const result = await act(async () => run);
+    const result = await hook.result.current.retrySessionRefresh(4);
+    expect(coreSpy.mock.calls[0]?.[1].expectedScope).toBe(4);
     expect(result.status).toBe('stale');
-    expectSafe(onTempPassword.mock.calls.length === 0, 'Không được giao mật khẩu của phạm vi cũ');
+    await hook.result.current.retrySessionRefresh(3);
+    expect(coreSpy.mock.calls[1]?.[1].expectedScope).toBe(3);
   });
 });

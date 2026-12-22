@@ -8,6 +8,15 @@ import { useScopedQuery } from './scoped-query';
 
 const PG_INT_MAX = 2_147_483_647;
 
+export const customersKeys = {
+  listCustomers: (userId: number | null, query?: Partial<ListCustomersQuery>) =>
+    ['customers', 'listCustomers', userId, query ?? null] as const,
+  getCustomer: (userId: number | null, id: number | null) =>
+    ['customers', 'getCustomer', userId, id] as const,
+  listBranches: (userId: number | null, customerId: number | null) =>
+    ['customers', 'listBranches', userId, customerId] as const,
+};
+
 export function useListCustomers(
   query?: Partial<ListCustomersQuery>,
   enabled = true,
@@ -15,7 +24,7 @@ export function useListCustomers(
   const { me } = useSession();
   const userId = me?.id ?? null;
   return useQuery<Page<CustomerDto>, Error>({
-    queryKey: ['customers', 'listCustomers', userId, query ?? null],
+    queryKey: customersKeys.listCustomers(userId, query),
     queryFn: ({ signal }) => listCustomers(http, query, signal),
     enabled: enabled && userId !== null,
   });
@@ -27,7 +36,7 @@ export function useGetCustomer(
 ): UseQueryResult<CustomerDto, Error> {
   const { ready, userId, isReadyNow } = useSessionReady({ permission: 'customer.view' });
   return useScopedQuery<CustomerDto>({
-    queryKey: ['customers', 'getCustomer', userId, id],
+    queryKey: customersKeys.getCustomer(userId, id),
     ready,
     isReadyNow,
     queryFn: (signal) => {
@@ -55,7 +64,7 @@ export function useListBranches(
       : null;
 
   return useQuery<BranchDto[], Error>({
-    queryKey: ['customers', 'listBranches', userId, customerId ?? null],
+    queryKey: customersKeys.listBranches(userId, customerId ?? null),
     queryFn: ({ signal }) => {
       if (validCustomerId === null) {
         throw new Error('Invalid customerId');

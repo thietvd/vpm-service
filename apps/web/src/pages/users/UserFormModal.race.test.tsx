@@ -1,3 +1,4 @@
+import { onlineManager } from '@tanstack/react-query';
 import { ApiRequestError } from '@vpm/api-client';
 import type { BranchDto, UserDto } from '@vpm/shared';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
@@ -12,6 +13,7 @@ import {
   check,
   chooseCustomer,
   dialog,
+  errorTextOf,
   field,
   fillInternal,
   ME_ID,
@@ -22,16 +24,19 @@ import {
   openCreate,
   openEdit,
   openEditReady,
+  pageShows,
   RAW_CANARY,
   renderTab,
   saveButton,
   setupUserForm,
+  SIGNER,
   type,
   USER_A,
   USER_B,
 } from '../../../test/helpers/users-form';
+import i18n from '../../i18n';
 import * as userQueries from '../../queries/users';
-import type { UserFormModalProps } from './UserFormModal';
+import type { UserFormModalProps, UserFormSubmitPayload } from './UserFormModal';
 
 const modalSpy: { latest: UserFormModalProps | null } = { latest: null };
 
@@ -45,6 +50,29 @@ vi.mock('./UserFormModal', async (importOriginal) => {
     },
   };
 });
+
+const DETAIL_A = ['org', 'getUser', ME_ID, 101];
+
+const INPUT = {
+  full_name: 'Lượt Cũ',
+  email: null,
+  phone: null,
+  locale: 'vi' as const,
+  role_codes: ['ENG'],
+  station_ids: [10],
+  all_stations: false,
+  customer_id: null,
+};
+
+function editPayload(base: UserDto): UserFormSubmitPayload {
+  const { openSeq } = modalSpy.latest!.target;
+  return { kind: 'edit', openSeq, id: base.id, base, input: { ...INPUT, locked: false } };
+}
+
+function createPayload(): UserFormSubmitPayload {
+  const { openSeq } = modalSpy.latest!.target;
+  return { kind: 'create', openSeq, input: { ...INPUT, username: 'moi.a' } };
+}
 
 describe('AD-01 UserFormModal: thứ tự phản hồi', () => {
   setupUserForm();
@@ -82,22 +110,7 @@ describe('AD-01 UserFormModal: thứ tự phản hồi', () => {
     await screen.findByTestId('user-row-101');
     await openEditReady(USER_A);
     const oldSubmit = modalSpy.latest!.onSubmit;
-    const oldPayload = {
-      kind: 'edit',
-      openSeq: modalSpy.latest!.target.openSeq,
-      id: 101,
-      input: {
-        full_name: 'Lượt Cũ',
-        email: null,
-        phone: null,
-        locale: 'vi',
-        role_codes: ['ENG'],
-        station_ids: [10],
-        all_stations: false,
-        customer_id: null,
-        locked: false,
-      },
-    } as const;
+    const oldPayload = editPayload(USER_A);
     fireEvent.click(within(dialog()).getByRole('button', { name: 'Hủy' }));
     await waitForSafe(noDialog, 'Hộp phải đóng');
     await openEditReady(USER_A);
@@ -105,10 +118,7 @@ describe('AD-01 UserFormModal: thứ tự phản hồi', () => {
       expect(queryClient.getQueryState(['org', 'getUser', ME_ID, 101])?.fetchStatus).toBe('idle'),
     );
     await act(async () => {
-      oldSubmit({
-        ...oldPayload,
-        input: { ...oldPayload.input, role_codes: ['ENG'], station_ids: [10] },
-      });
+      oldSubmit(oldPayload);
       await Promise.resolve();
     });
     expect(writes().length).toBe(0);
@@ -130,24 +140,175 @@ describe('AD-01 UserFormModal: thứ tự phản hồi', () => {
     expectSafe(field('Họ và tên').value === 'Nháp Của B', 'Giá trị ô phải đúng');
   });
 
-  it('08-S1a.4: bản gốc không còn mới ngay trước khi gửi thì 0 PUT, có Tải lại trong hộp', async () => {
+  it('08-S1a.4: bản gốc bị đánh dấu cũ mà không tải lại thì khóa Lưu, có Tải lại, gọi thẳng cũng 0 PUT', async () => {
     const { writes } = mockApi();
     const { queryClient } = renderTab();
     await screen.findByTestId('user-row-101');
     await openEditReady(USER_A);
-    await act(() =>
-      queryClient.invalidateQueries({
-        queryKey: ['org', 'getUser', ME_ID, 101],
-        refetchType: 'none',
-      }),
-    );
-    fireEvent.click(saveButton());
-    const reload = await within(dialog()).findByRole('button', { name: 'Tải lại' });
+    const { onSubmit } = modalSpy.latest!;
+    const payload = editPayload(USER_A);
+    await act(() => queryClient.invalidateQueries({ queryKey: DETAIL_A, refetchType: 'none' }));
+    await waitForSafe(() => saveButton().disabled, 'Bản gốc cũ thì phải khóa Lưu');
+    act(() => onSubmit(payload));
     expect(writes().length).toBe(0);
-    fireEvent.click(reload);
-    await waitForSafe(() => !saveButton().disabled, 'Nút phải bấm được');
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Tải lại' }));
+    await waitForSafe(() => !saveButton().disabled, 'Tải lại xong phải lưu được');
     fireEvent.click(saveButton());
     await waitFor(() => expect(writes().length).toBe(1));
+  });
+
+  it('08-S1a.6: cache của A chứa người khác thì không dựng nháp, GET đúng A về thì dựng A', async () => {
+    mockApi();
+    const queryClient = createTestQueryClient();
+    queryClient.setQueryDefaults(['org', 'getUser'], { staleTime: Infinity });
+    queryClient.setQueryData(DETAIL_A, USER_B);
+    renderTab(adminSession(), queryClient);
+    await screen.findByTestId('user-row-101');
+    await openEdit(USER_A);
+    expectSafe(
+      within(dialog()).queryByRole('textbox', { name: 'Họ và tên' }) === null &&
+        saveButton().disabled,
+      'Không được dựng nháp bằng dữ liệu của người khác',
+    );
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Tải lại' }));
+    await waitForSafe(
+      () => field('Họ và tên').value === USER_A.full_name && !saveButton().disabled,
+      'GET đúng người về thì phải dựng nháp của người đó',
+    );
+  });
+
+  it('08-S1a.7: GET chi tiết bị tạm dừng thì khóa Lưu, có Tải lại, không quay vô hạn', async () => {
+    mockApi();
+    renderTab();
+    await screen.findByTestId('user-row-101');
+    try {
+      act(() => onlineManager.setOnline(false));
+      await openEdit(USER_A);
+      expectSafe(
+        within(dialog()).queryByRole('button', { name: 'Tải lại' }) !== null &&
+          saveButton().disabled,
+        'Truy vấn tạm dừng phải có đường tải lại',
+      );
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+    await waitForSafe(() => !saveButton().disabled, 'Có mạng lại thì phải dựng được nháp');
+  });
+
+  const CONFLICTS: readonly [string, Partial<UserDto>][] = [
+    ['họ tên', { full_name: 'Tên Nơi Khác' }],
+    ['email', { email: 'khac@example.com' }],
+    ['điện thoại', { phone: '0900000009' }],
+    ['ngôn ngữ', { locale: 'vi' }],
+    ['khóa', { locked: true }],
+    ['vai trò', { roles: ['ENG'] }],
+    ['trạm', { station_ids: [11] }],
+    ['tất cả trạm', { all_stations: true }],
+    ['nhóm', { team_id: null }],
+    ['khách hàng', { customer_id: 2 }],
+    ['chi nhánh', { branch_ids: [21] }],
+  ];
+  it.each(CONFLICTS)(
+    '08-BM01.1: nơi khác vừa đổi %s thì 0 PUT, giữ nháp, Tải bản mới dựng lại nháp',
+    async (_label, patch) => {
+      const { writes, store } = mockApi();
+      const { queryClient } = renderTab();
+      await screen.findByTestId('user-row-101');
+      await openEditReady(USER_A);
+      type('Họ và tên', 'Nháp Của Tôi');
+      store.set(101, { ...USER_A, ...patch });
+      await act(() => queryClient.refetchQueries({ queryKey: DETAIL_A }));
+      fireEvent.click(saveButton());
+      const load = await within(dialog()).findByRole('button', { name: 'Tải bản mới' });
+      expect(writes().length).toBe(0);
+      expectSafe(field('Họ và tên').value === 'Nháp Của Tôi', 'Phải giữ nguyên nháp đang hiện');
+      expectSafe(saveButton().disabled, 'Còn xung đột thì phải khóa Lưu');
+      fireEvent.click(load);
+      expectSafe(
+        field('Họ và tên').value === (patch.full_name ?? USER_A.full_name) &&
+          !saveButton().disabled,
+        'Phải dựng lại nháp từ bản mới',
+      );
+      expect(writes().length).toBe(0);
+      fireEvent.click(saveButton());
+      await waitFor(() => expect(writes().length).toBe(1));
+    },
+  );
+
+  it('08-BM01.2: chỉ khác lần đăng nhập, giờ cập nhật hay thứ tự danh sách thì vẫn lưu được', async () => {
+    const { writes, store } = mockApi();
+    const { queryClient } = renderTab();
+    await screen.findByTestId('user-row-101');
+    await openEditReady(USER_A);
+    store.set(101, {
+      ...USER_A,
+      last_login_at: '2026-12-21T08:00:00Z',
+      updated_at: '2026-12-21T08:00:00Z',
+      roles: [...USER_A.roles].reverse(),
+    });
+    await act(() => queryClient.refetchQueries({ queryKey: DETAIL_A }));
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(writes().length).toBe(1));
+  });
+
+  it.each(['create', 'edit'] as const)(
+    '08-S3a.3: giữ callback %s, gỡ thẻ rồi gọi thì hook ghi không được gọi',
+    async (kind) => {
+      mockApi();
+      const calls = vi.fn(() => new Promise<never>(() => {}));
+      const real = userQueries.useUserMutations;
+      vi.spyOn(userQueries, 'useUserMutations').mockImplementation(() => ({
+        ...real(),
+        create: calls,
+        update: calls,
+      }));
+      const { setTabVisible } = renderTab();
+      await screen.findByTestId('user-row-101');
+      if (kind === 'create') {
+        await openCreate();
+      } else {
+        await openEditReady(USER_A);
+      }
+      const { onSubmit } = modalSpy.latest!;
+      const payload = kind === 'create' ? createPayload() : editPayload(USER_A);
+      setTabVisible(false);
+      onSubmit(payload);
+      expect(calls).toHaveBeenCalledTimes(0);
+    },
+  );
+
+  it('08-S2.3: lỗi máy chủ của khách hàng A mất ngay khi đổi sang B, lỗi ô khác còn', async () => {
+    let code = 'BRANCH_NOT_OF_CUSTOMER';
+    mockApi(undefined, (method) => {
+      if (method === 'PUT') throw new ApiRequestError(422, code, RAW_CANARY);
+      return NOT_HANDLED;
+    });
+    renderTab();
+    await screen.findByTestId('user-row-103');
+    await openEditReady(SIGNER);
+    await waitForSafe(() => check('Chi nhánh 11').checked, 'Chi nhánh của A phải hiện');
+    for (const [next, label, target] of [
+      ['BRANCH_NOT_OF_CUSTOMER', 'Chi nhánh', 'Khách 2'],
+      ['SIGNER_CUSTOMER_REQUIRED', 'Khách hàng', 'Khách 1'],
+    ] as const) {
+      code = next;
+      const message = i18n.t(`errors:${next}`);
+      fireEvent.click(saveButton());
+      await waitForSafe(() => errorTextOf(label).includes(message), 'Lỗi phải hiện tại ô');
+      type('Họ và tên', `Nháp ${label}`);
+      expectSafe(errorTextOf(label).includes(message), 'Sửa ô khác không được bỏ lỗi này');
+      chooseCustomer(target);
+      expectSafe(!pageShows(message), 'Đổi khách hàng phải bỏ lỗi của khách hàng cũ');
+    }
+
+    code = 'ROLE_NOT_FOUND';
+    const roleError = i18n.t('errors:ROLE_NOT_FOUND');
+    fireEvent.click(saveButton());
+    await waitForSafe(() => errorTextOf('Vai trò').includes(roleError), 'Lỗi phải hiện tại ô');
+    chooseCustomer('Khách 2');
+    expectSafe(errorTextOf('Vai trò').includes(roleError), 'Lỗi ô khác phải còn');
+    fireEvent.click(check('Vai KTV'));
+    expectSafe(!pageShows(roleError), 'Sửa đúng ô thì bỏ lỗi của ô đó');
   });
 
   it.each([['dữ liệu'], ['lỗi']])(
@@ -186,22 +347,8 @@ describe('AD-01 UserFormModal: thứ tự phản hồi', () => {
     vi.spyOn(userQueries, 'useUserMutations').mockImplementation(() => ({ ...real(), create }));
     renderTab();
     await fillInternal();
-    const { onSubmit, target } = modalSpy.latest!;
-    const payload = {
-      kind: 'create' as const,
-      openSeq: target.openSeq,
-      input: {
-        username: 'moi.a',
-        full_name: 'Người Mới',
-        email: null,
-        phone: null,
-        locale: 'vi' as const,
-        role_codes: ['ENG'],
-        station_ids: [10],
-        all_stations: false,
-        customer_id: null,
-      },
-    };
+    const { onSubmit } = modalSpy.latest!;
+    const payload = createPayload();
     act(() => {
       onSubmit(payload);
       onSubmit(payload);

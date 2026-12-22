@@ -3,9 +3,11 @@ import { IconSearch } from '@tabler/icons-react';
 import type { ListCustomersQuery } from '@vpm/shared';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AdminAlert } from '../../components/admin/AdminAlert';
-import { useGetCustomer, useListCustomers } from '../../queries/customers';
+import { customersKeys, useGetCustomer, useListCustomers } from '../../queries/customers';
+import { useSession } from '../../session/useSession';
 import { tokens } from '../../theme/tokens.gen';
+import { SourceError } from './SourceError';
+import { toSourceState, useDeniedQuery } from './useDeniedQuery';
 import { missingPermissionText } from './user-helpers';
 
 const CUSTOMER_PAGE_SIZE = 50;
@@ -30,6 +32,8 @@ export function CustomerField({
   error = null,
 }: CustomerFieldProps) {
   const { t } = useTranslation(['users', 'common']);
+  const { me } = useSession();
+  const userId = me?.id ?? null;
   const [searchDraft, setSearchDraft] = useState('');
   const [query, setQuery] = useState<Partial<ListCustomersQuery>>({
     page: 1,
@@ -37,23 +41,30 @@ export function CustomerField({
   });
 
   // useListCustomers không tự kiểm quyền.
-  const listQuery = useListCustomers(query, sourcesEnabled && canView);
-  const items = listQuery.data?.items ?? [];
+  const listDenied = useDeniedQuery(customersKeys.listCustomers(userId, query));
+  const list = toSourceState(
+    useListCustomers(query, sourcesEnabled && canView && listDenied.deniedError === null),
+    listDenied,
+  );
+  const items = list.data?.items ?? [];
   const inPage = items.some((item) => item.id === value);
-  const selectedQuery = useGetCustomer(
-    value,
-    sourcesEnabled && canView && listQuery.isSuccess && !inPage,
+  const needsSelected = canView && list.isReady && value !== null && !inPage;
+  const selectedDenied = useDeniedQuery(customersKeys.getCustomer(userId, value));
+  const selected = toSourceState(
+    useGetCustomer(value, sourcesEnabled && needsSelected && selectedDenied.deniedError === null),
+    selectedDenied,
   );
 
   const options = items.map((item) => ({ value: String(item.id), label: item.name }));
   if (value !== null && !inPage) {
     options.unshift({
       value: String(value),
-      label: selectedQuery.data?.name ?? t('users:users.form.customerCurrent'),
+      label:
+        (needsSelected ? selected.data?.name : undefined) ?? t('users:users.form.customerCurrent'),
     });
   }
 
-  const totalPages = Math.ceil((listQuery.data?.total ?? 0) / CUSTOMER_PAGE_SIZE);
+  const totalPages = Math.ceil((list.data?.total ?? 0) / CUSTOMER_PAGE_SIZE);
   const search = () => {
     const q = searchDraft.trim();
     setQuery({ page: 1, page_size: CUSTOMER_PAGE_SIZE, ...(q !== '' ? { q } : {}) });
@@ -97,7 +108,7 @@ export function CustomerField({
         label={t('users:users.form.customer')}
         description={
           canView
-            ? listQuery.isPending
+            ? list.isPending
               ? t('users:users.form.sourceLoading')
               : undefined
             : missingPermissionText(t, 'customer.view')
@@ -107,7 +118,7 @@ export function CustomerField({
         data={options}
         value={value === null ? null : String(value)}
         allowDeselect={false}
-        disabled={disabled || !canView || !listQuery.isSuccess}
+        disabled={disabled || !canView || !list.isReady}
         error={error}
         classNames={{ input: 'vpm-touch-input', option: 'vpm-touch-control' }}
         styles={INPUT_STYLES}
@@ -118,24 +129,17 @@ export function CustomerField({
         }}
       />
 
-      {canView && listQuery.isError ? (
-        <AdminAlert
-          variant="danger"
-          action={
-            <Button
-              type="button"
-              variant="default"
-              className="vpm-touch-control"
-              onClick={() => void listQuery.refetch()}
-            >
-              {t('common:retry')}
-            </Button>
-          }
-        >
+      {canView && list.isFailed ? (
+        <SourceError testId="source-error-customers" onRetry={list.retry}>
           {t('users:users.form.sourceLoadError')}
-        </AdminAlert>
+        </SourceError>
       ) : null}
-      {listQuery.isSuccess && items.length === 0 ? (
+      {needsSelected && selected.isFailed ? (
+        <SourceError testId="source-error-customer" onRetry={selected.retry}>
+          {t('users:users.form.customerLoadError')}
+        </SourceError>
+      ) : null}
+      {list.isReady && items.length === 0 ? (
         <Text size="sm" c={tokens.colors.muted}>
           {t('users:users.form.customerEmpty')}
         </Text>

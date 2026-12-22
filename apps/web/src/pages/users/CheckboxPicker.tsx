@@ -65,6 +65,7 @@ export function CheckboxPicker<V extends string | number>({
       role="group"
       aria-labelledby={labelId}
       aria-describedby={error ? errorId : undefined}
+      aria-disabled={disabled}
       data-testid={testId}
       gap="xs"
       style={{ minWidth: 0 }}

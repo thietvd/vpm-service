@@ -15,8 +15,17 @@ import { useMediaQuery } from '@mantine/hooks';
 import { IconKey, IconPencil, IconPlus, IconSearch, IconX } from '@tabler/icons-react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { ListUsersQuery, UserDto } from '@vpm/shared';
-import { useEffect, useInsertionEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  useEffect,
+  useInsertionEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react';
 import { useTranslation } from 'react-i18next';
+import { useLocation } from 'react-router';
 import { AdminAlert } from '../../components/admin/AdminAlert';
 import { ListStates } from '../../components/admin/ListStates';
 import {
@@ -28,17 +37,20 @@ import { ListPreferences } from '../../components/ListPreferences';
 import { translateApiError } from '../../i18n/api-error';
 import { orgKeys, useListStations, useListUsers } from '../../queries/org';
 import { useListPreferences } from '../../queries/preferences';
-import { useListRoles } from '../../queries/roles';
+import { rolesKeys, useListRoles } from '../../queries/roles';
 import { readSettledQuery } from '../../queries/settled-query';
-import { useListTeams } from '../../queries/teams';
+import { teamsKeys, useListTeams } from '../../queries/teams';
 import { useGetUser, usersKeys, useUserMutations } from '../../queries/users';
 import { useSession } from '../../session/useSession';
 import { useSessionReady } from '../../session/useSessionReady';
 import { tokens } from '../../theme/tokens.gen';
 import { ResetPasswordModal, type ResetPasswordTarget } from './ResetPasswordModal';
 import { TempPasswordDialog } from './TempPasswordDialog';
-import { useDeniedQuery } from './useDeniedQuery';
+import { SourceError } from './SourceError';
+import { toSourceState, useDeniedQuery } from './useDeniedQuery';
+import { useSettledQuery } from './useSettledQuery';
 import { UserFormModal, type UserFormSubmitPayload, type UserModalTarget } from './UserFormModal';
+import { sameEditableUser } from './user-form';
 import {
   AD01_COLUMNS,
   buildAd01Filters,
@@ -51,7 +63,8 @@ import {
   type UserColumn,
 } from './user-helpers';
 
-const ALL = 'ALL';
+/** Nằm ngoài miền mã vai trò, vì vai trò được phép có mã "ALL". */
+const ALL = '__all__';
 
 const WRAPPABLE_NOTICE_STYLE = {
   display: 'inline-block',
@@ -72,11 +85,12 @@ interface UserFilters {
 
 const EMPTY_FILTERS: UserFilters = { q: '', role: null, stationId: null, locked: null };
 
-/** Chỉ sống trong state của thẻ này, đến khi đóng hộp hoặc đổi phạm vi. */
+/** Chỉ sống trong state của thẻ này, đến khi đóng hộp, đổi phạm vi hoặc chuyển mục lịch sử. */
 interface TempSecret {
   username: string;
   password: string;
   scope: number;
+  locationKey: string;
 }
 
 type SavedNotice = { kind: 'saved' | 'passwordReset'; name: string };
@@ -88,9 +102,10 @@ export function UsersTab() {
   const queryClient = useQueryClient();
   const isDesktop = useMediaQuery('(min-width: 48em)', false, { getInitialValueInEffect: false });
   const { ready: sessionReady, userId } = useSessionReady({ permission: 'user.manage' });
+  const { key: locationKey } = useLocation();
   const mountedRef = useRef(true);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
@@ -116,22 +131,36 @@ export function UsersTab() {
   const [secret, setSecret] = useState<TempSecret | null>(null);
   const [submitError, setSubmitError] = useState<unknown>(null);
   const [isSaving, setIsSaving] = useState(false);
-  const [staleBaseSeq, setStaleBaseSeq] = useState<number | null>(null);
+  const [conflictSeq, setConflictSeq] = useState<number | null>(null);
   const [detailError, setDetailError] = useState<unknown>(null);
 
   const openSeqRef = useRef(0);
   const submittingRef = useRef(false);
   const activeModalRef = useRef<UserModalTarget | null>(null);
   const activeResetRef = useRef<ResetPasswordTarget | null>(null);
+  const locationKeyRef = useRef(locationKey);
   useInsertionEffect(() => {
     activeModalRef.current = modal;
     activeResetRef.current = resetTarget;
-  }, [modal, resetTarget]);
+    locationKeyRef.current = locationKey;
+  }, [modal, resetTarget, locationKey]);
 
-  const rolesQuery = useListRoles(sourcesEnabled);
-  const stationsQuery = useListStations(sourcesEnabled);
-  const teamsQuery = useListTeams(undefined, sourcesEnabled);
-  const roles = rolesQuery.data;
+  const rolesDenied = useDeniedQuery(rolesKeys.listRoles(userId));
+  const rolesSource = toSourceState(
+    useListRoles(sourcesEnabled && rolesDenied.deniedError === null),
+    rolesDenied,
+  );
+  const stationsDenied = useDeniedQuery(orgKeys.listStations(userId));
+  const stationsSource = toSourceState(
+    useListStations(sourcesEnabled && stationsDenied.deniedError === null),
+    stationsDenied,
+  );
+  const teamsDenied = useDeniedQuery(teamsKeys.listTeams(userId));
+  const teamsSource = toSourceState(
+    useListTeams(undefined, sourcesEnabled && teamsDenied.deniedError === null),
+    teamsDenied,
+  );
+  const roles = rolesSource.data;
 
   const allowedFilters = useMemo(
     () => buildAd01Filters(roles, canManageRoles),
@@ -142,12 +171,12 @@ export function UsersTab() {
     tableKey: 'users',
     allowedColumns: AD01_COLUMNS,
     allowedFilters,
-    sourcesReady: canManageRoles ? rolesQuery.isSuccess : true,
+    sourcesReady: canManageRoles ? rolesSource.isReady : true,
   });
 
   // Áp bộ lọc đã lưu đúng một lần. GET vai trò lỗi thì prefs.isPending không bao giờ tắt,
   // nên bắt đầu bằng bộ lọc rỗng thay vì chờ.
-  const rolesFailed = canManageRoles && rolesQuery.isError;
+  const rolesFailed = canManageRoles && rolesSource.isFailed;
   if (!filtersInitialized && (rolesFailed || !prefs.isPending)) {
     setFiltersInitialized(true);
     if (!rolesFailed) {
@@ -190,9 +219,15 @@ export function UsersTab() {
   const detailKey = usersKeys.getUser(userId, editId);
   const detailDenied = useDeniedQuery(detailKey);
   const detailQuery = useGetUser(editId, sourcesEnabled && detailDenied.deniedError === null);
-  const detailReady = detailQuery.isSuccess && !detailQuery.isFetching;
+  const settledDetail = useSettledQuery<UserDto>(detailKey);
+  // Lần dựng đầu cache còn "xong" dù sắp tải lại, nên phải hỏi thêm isFetching.
   const settledUser =
-    detailReady && editId !== null ? readSettledQuery<UserDto>(queryClient, detailKey) : undefined;
+    editId !== null && !detailQuery.isFetching && settledDetail?.id === editId
+      ? settledDetail
+      : undefined;
+  const isDetailLoading = !sourcesEnabled || detailQuery.isFetching;
+  const baseStatus =
+    settledUser !== undefined ? 'ready' : isDetailLoading ? 'loading' : 'unavailable';
 
   // Đổi phạm vi, hoặc nguồn của hộp sửa bị từ chối, thì bỏ hộp cùng nháp và lỗi của nó.
   if (modal !== null && modal.scope !== scopeGenAtRender) {
@@ -208,7 +243,9 @@ export function UsersTab() {
     setResetTarget(null);
     setSubmitError(null);
   }
-  if (secret !== null && secret.scope !== scopeGenAtRender) {
+  const secretIsCurrent =
+    secret !== null && secret.scope === scopeGenAtRender && secret.locationKey === locationKey;
+  if (secret !== null && !secretIsCurrent) {
     setSecret(null);
   }
 
@@ -236,12 +273,12 @@ export function UsersTab() {
     isListDenied ||
     !usersQuery.isSuccess;
 
-  const stations = stationsQuery.data;
+  const stations = stationsSource.data;
   const stationsById = useMemo(
     () => new Map((stations ?? []).map((station) => [station.id, station.name])),
     [stations],
   );
-  const teams = teamsQuery.data;
+  const teams = teamsSource.data;
   const teamsById = useMemo(
     () => new Map((teams ?? []).map((team) => [team.id, team.name])),
     [teams],
@@ -352,7 +389,7 @@ export function UsersTab() {
     openSeqRef.current += 1;
     setSubmitError(null);
     setDetailError(null);
-    setStaleBaseSeq(null);
+    setConflictSeq(null);
     detailDenied.retry();
     setModal({ ...next, openSeq: openSeqRef.current, scope: scopeGenAtRender });
   };
@@ -389,9 +426,9 @@ export function UsersTab() {
     setSubmitError(null);
   };
 
-  const retryDetail = () => {
-    setStaleBaseSeq(null);
-    void detailQuery.refetch();
+  const handleLatestLoaded = () => {
+    setConflictSeq(null);
+    setSubmitError(null);
   };
 
   const handleSubmit = async (payload: UserFormSubmitPayload) => {
@@ -399,7 +436,7 @@ export function UsersTab() {
     const { getScopeGeneration } = mutations.deps;
     const isCurrent = () =>
       getScopeGeneration() === expectedScope && activeModalRef.current?.openSeq === payload.openSeq;
-    if (submittingRef.current || !isCurrent()) {
+    if (!mountedRef.current || submittingRef.current || !isCurrent()) {
       return;
     }
     if (payload.kind === 'edit') {
@@ -409,7 +446,11 @@ export function UsersTab() {
       }
       const live = readSettledQuery<UserDto>(queryClient, usersKeys.getUser(userId, payload.id));
       if (live?.id !== payload.id) {
-        setStaleBaseSeq(payload.openSeq);
+        // useSettledQuery đã chuyển hộp sang "chưa có bản mới nhất".
+        return;
+      }
+      if (!sameEditableUser(live, payload.base)) {
+        setConflictSeq(payload.openSeq);
         return;
       }
     }
@@ -435,7 +476,12 @@ export function UsersTab() {
       if (result.status === 'succeeded' || result.status === 'session_refresh_failed') {
         const saved = 'user' in result.data ? result.data.user : result.data;
         if (box.value !== null) {
-          setSecret({ username: saved.username, password: box.value, scope: expectedScope });
+          setSecret({
+            username: saved.username,
+            password: box.value,
+            scope: expectedScope,
+            locationKey: locationKeyRef.current,
+          });
         }
         setSavedNotice({ kind: 'saved', name: saved.full_name });
         setModal(null);
@@ -457,7 +503,7 @@ export function UsersTab() {
       getScopeGeneration() === expectedScope &&
       activeResetRef.current?.openSeq === target.openSeq &&
       activeResetRef.current.id === target.id;
-    if (submittingRef.current || target.id === userId || !isCurrent()) {
+    if (!mountedRef.current || submittingRef.current || target.id === userId || !isCurrent()) {
       return;
     }
 
@@ -477,7 +523,12 @@ export function UsersTab() {
         return;
       }
       if (result.status === 'succeeded' && box.value !== null) {
-        setSecret({ username: target.username, password: box.value, scope: expectedScope });
+        setSecret({
+          username: target.username,
+          password: box.value,
+          scope: expectedScope,
+          locationKey: locationKeyRef.current,
+        });
         setSavedNotice({ kind: 'passwordReset', name: target.full_name });
         setResetTarget(null);
       } else if (result.status === 'error') {
@@ -531,6 +582,8 @@ export function UsersTab() {
     filters.locked !== null;
   const users = isListDenied ? [] : (usersQuery.data?.items ?? []);
   const listError = listDenied.deniedError ?? usersQuery.error;
+  // GET đã xong nhưng chưa mới hơn mốc ghi: không tự thoát được, phải cho tải lại.
+  const isListIdle = usersQuery.isSuccess && !usersQuery.isFetching;
   const savedName = savedNotice?.kind === 'saved' ? savedNotice.name : null;
 
   const renderNotice = () => {
@@ -558,7 +611,7 @@ export function UsersTab() {
         </AdminAlert>
       );
     }
-    if (awaitingFreshList && listError !== null) {
+    if (awaitingFreshList && (listError !== null || isListIdle)) {
       return (
         <AdminAlert
           variant="warning"
@@ -663,42 +716,67 @@ export function UsersTab() {
           </form>
 
           <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="md">
-            <Select
-              label={t('users:users.filters.role')}
-              description={canManageRoles ? undefined : missingPermissionText(t, 'role.manage')}
-              data={[
-                { value: ALL, label: t('users:users.filters.allRoles') },
-                ...(roles ?? []).map((role) => ({
-                  value: role.code,
-                  label: roleDisplayName(role, language),
-                })),
-              ]}
-              value={filters.role ?? ALL}
-              allowDeselect={false}
-              disabled={!canManageRoles || !rolesQuery.isSuccess}
-              classNames={SELECT_CLASS_NAMES}
-              styles={INPUT_STYLES}
-              onChange={(value) => changeFilters({ role: value === ALL ? null : value })}
-            />
-            <Select
-              label={t('users:users.filters.station')}
-              data={[
-                { value: ALL, label: t('users:users.filters.allStations') },
-                ...(stations ?? []).map((station) => ({
-                  value: String(station.id),
-                  label: station.name,
-                })),
-              ]}
-              value={filters.stationId === null ? ALL : String(filters.stationId)}
-              allowDeselect={false}
-              searchable={(stations?.length ?? 0) > 8}
-              disabled={!stationsQuery.isSuccess}
-              classNames={SELECT_CLASS_NAMES}
-              styles={INPUT_STYLES}
-              onChange={(value) =>
-                changeFilters({ stationId: value === null || value === ALL ? null : Number(value) })
-              }
-            />
+            <Stack gap="xs">
+              <Select
+                label={t('users:users.filters.role')}
+                description={
+                  !canManageRoles
+                    ? missingPermissionText(t, 'role.manage')
+                    : rolesSource.isPending
+                      ? t('users:users.form.sourceLoading')
+                      : undefined
+                }
+                data={[
+                  { value: ALL, label: t('users:users.filters.allRoles') },
+                  ...(roles ?? []).map((role) => ({
+                    value: role.code,
+                    label: roleDisplayName(role, language),
+                  })),
+                ]}
+                value={filters.role ?? ALL}
+                allowDeselect={false}
+                disabled={!canManageRoles || !rolesSource.isReady}
+                classNames={SELECT_CLASS_NAMES}
+                styles={INPUT_STYLES}
+                onChange={(value) => changeFilters({ role: value === ALL ? null : value })}
+              />
+              {rolesSource.isFailed ? (
+                <SourceError testId="filter-error-roles" onRetry={rolesSource.retry}>
+                  {t('users:users.filters.sourceError')}
+                </SourceError>
+              ) : null}
+            </Stack>
+            <Stack gap="xs">
+              <Select
+                label={t('users:users.filters.station')}
+                description={
+                  stationsSource.isPending ? t('users:users.form.sourceLoading') : undefined
+                }
+                data={[
+                  { value: ALL, label: t('users:users.filters.allStations') },
+                  ...(stations ?? []).map((station) => ({
+                    value: String(station.id),
+                    label: station.name,
+                  })),
+                ]}
+                value={filters.stationId === null ? ALL : String(filters.stationId)}
+                allowDeselect={false}
+                searchable={(stations?.length ?? 0) > 8}
+                disabled={!stationsSource.isReady}
+                classNames={SELECT_CLASS_NAMES}
+                styles={INPUT_STYLES}
+                onChange={(value) =>
+                  changeFilters({
+                    stationId: value === null || value === ALL ? null : Number(value),
+                  })
+                }
+              />
+              {stationsSource.isFailed ? (
+                <SourceError testId="filter-error-stations" onRetry={stationsSource.retry}>
+                  {t('users:users.filters.sourceError')}
+                </SourceError>
+              ) : null}
+            </Stack>
             <Select
               label={t('users:users.filters.locked')}
               data={[
@@ -770,17 +848,14 @@ export function UsersTab() {
           key={modal.openSeq}
           target={modal}
           settledUser={settledUser}
-          baseStatus={
-            detailQuery.isError || staleBaseSeq === modal.openSeq
-              ? 'unavailable'
-              : detailReady
-                ? 'ready'
-                : 'loading'
-          }
+          hasConflict={conflictSeq === modal.openSeq}
+          sources={{ roles: rolesSource, stations: stationsSource, teams: teamsSource }}
+          baseStatus={baseStatus}
           sourcesEnabled={sourcesEnabled}
           isSubmitting={isSaving}
           submitError={submitError}
-          onRetryBase={retryDetail}
+          onRetryBase={() => void detailQuery.refetch()}
+          onLatestLoaded={handleLatestLoaded}
           onClose={closeModal}
           onSubmit={(payload) => void handleSubmit(payload)}
         />
@@ -797,7 +872,7 @@ export function UsersTab() {
         />
       ) : null}
 
-      {secret !== null && secret.scope === scopeGenAtRender ? (
+      {secret !== null && secretIsCurrent ? (
         <TempPasswordDialog
           username={secret.username}
           password={secret.password}

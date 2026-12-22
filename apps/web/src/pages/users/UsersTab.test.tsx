@@ -95,6 +95,7 @@ const STATION: StationDto = {
 interface ApiState {
   users: (query: Record<string, unknown>) => Page<UserDto> | Promise<Page<UserDto>>;
   roles: () => RoleDto[] | Promise<RoleDto[]>;
+  stations: () => StationDto[] | Promise<StationDto[]>;
   detail: (id: number) => UserDto;
   preference: UserPreferenceDto;
 }
@@ -114,6 +115,7 @@ function mockApi(overrides: Partial<ApiState> = {}) {
   const state: ApiState = {
     users: () => pageOf([makeUser(), makeUser({ id: ME_ID, full_name: 'Chính Tôi' })]),
     roles: () => ROLES,
+    stations: () => [STATION],
     detail: (id) => makeUser({ id }),
     preference: { screen_code: 'AD-01', columns_json: null, filters_json: null },
     ...overrides,
@@ -127,7 +129,7 @@ function mockApi(overrides: Partial<ApiState> = {}) {
         const detailId = /^\/users\/(\d+)$/.exec(path)?.[1];
         if (method === 'GET' && detailId) return state.detail(Number(detailId));
         if (method === 'GET' && path === '/roles') return state.roles();
-        if (method === 'GET' && path === '/stations') return [STATION];
+        if (method === 'GET' && path === '/stations') return state.stations();
         if (method === 'GET' && path === '/teams') return [];
         if (method === 'GET' && path === '/me/preferences') return state.preference;
         if (method === 'PUT' && path.startsWith('/me/preferences')) {
@@ -600,5 +602,159 @@ describe('AD-01 UsersTab', () => {
     await screen.findByTestId(`user-row-${ME_ID}`);
     expect(refreshSession).toHaveBeenCalledTimes(2);
     expect(requests.filter((item) => item.method === 'PUT').length).toBe(1);
+  });
+
+  it('08-3.4: vai trò có mã ALL lọc được như vai trò khác, chọn Tất cả thì bỏ tham số', async () => {
+    const { listQueries } = mockApi({
+      roles: () => [...ROLES, { ...ROLES[0]!, id: 3, code: 'ALL', name_vi: 'Vai mã ALL' }],
+    });
+    renderTab(makeSession(), createTestQueryClient());
+    await screen.findByTestId('user-row-101');
+    choose('Lọc theo vai trò', 'Vai mã ALL');
+    await waitForSafe(() => lastOf(listQueries())?.['role'] === 'ALL', 'Phải lọc theo mã ALL');
+    await screen.findByTestId('user-row-101');
+    choose('Lọc theo vai trò', 'Tất cả vai trò');
+    expectSafe(
+      screen.getByRole<HTMLInputElement>('combobox', { name: 'Lọc theo vai trò' }).value ===
+        'Tất cả vai trò',
+      'Ô lọc phải về Tất cả',
+    );
+    await screen.findByTestId('user-row-101');
+    submitSearch('mẫu');
+    await waitForSafe(() => lastOf(listQueries())?.['q'] === 'mẫu', 'Phải tìm theo từ khóa');
+    expectSafe(lastOf(listQueries())?.['role'] === undefined, 'Tất cả thì bỏ tham số vai trò');
+  });
+
+  it('08-13a.4: vai trò đã lưu không còn tồn tại thì bỏ khỏi truy vấn và khỏi lần lưu sau', async () => {
+    const { requests, listQueries } = mockApi({
+      preference: {
+        screen_code: 'AD-01',
+        columns_json: ['users.username', 'users.roles', 'roles.code'],
+        filters_json: { locked: false, role: 'DA_XOA' },
+      },
+    });
+    renderTab(makeSession(), createTestQueryClient());
+    await screen.findByTestId('user-row-101');
+    expectSafe(
+      listQueries().every((query) => query['role'] === undefined && query['locked'] === false),
+      'Không được gửi mã vai trò lạ',
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Cột hiển thị' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu tùy chọn' }));
+    await waitForSafe(() => requests.some((r) => r.method === 'PUT'), 'Phải gửi PUT tùy chọn');
+    const body = requests.find((r) => r.method === 'PUT')?.body as {
+      columns_json: string[];
+      filters_json: Record<string, unknown>;
+    };
+    expectSafe(
+      JSON.stringify(body.filters_json) === '{"locked":false}' &&
+        body.columns_json.includes('roles.code'),
+      'Chỉ lưu bộ lọc còn hợp lệ, giữ cột của thẻ Vai trò',
+    );
+  });
+
+  it.each([
+    ['roles', '/roles', 'Lọc theo vai trò'],
+    ['stations', '/stations', 'Lọc theo trạm'],
+  ] as const)(
+    '08-3.5: nguồn lọc %s đang tải, lỗi rồi thử lại được, danh sách người vẫn dùng được',
+    async (source, path, label) => {
+      let pending = createDeferred<void>();
+      let fail = true;
+      const reply = async <T,>(value: T): Promise<T> => {
+        await pending.promise;
+        if (fail) throw new ApiRequestError(500, 'INTERNAL_ERROR', 'x');
+        return value;
+      };
+      const { requests } = mockApi(
+        source === 'roles' ? { roles: () => reply(ROLES) } : { stations: () => reply([STATION]) },
+      );
+      renderTab(makeSession(), createTestQueryClient());
+      const select = () => screen.getByRole<HTMLInputElement>('combobox', { name: label });
+      expectSafe(
+        select().disabled && document.body.textContent?.includes('Đang tải danh sách...') === true,
+        'Đang tải thì khóa ô lọc và nêu lý do',
+      );
+      await act(async () => {
+        pending.resolve();
+        await Promise.resolve();
+      });
+      const error = await screen.findByTestId(`filter-error-${source}`);
+      const row = await screen.findByTestId('user-row-101');
+      expectSafe(select().disabled, 'Nguồn lỗi thì ô lọc phải khóa');
+      await waitForSafe(
+        () => !within(row).getByRole<HTMLButtonElement>('button', { name: /^Sửa/ }).disabled,
+        'Danh sách người vẫn phải dùng được',
+      );
+      pending = createDeferred<void>();
+      pending.resolve();
+      fail = false;
+      const count = requests.filter((r) => r.path === path).length;
+      fireEvent.click(within(error).getByRole('button', { name: 'Thử lại' }));
+      await waitForSafe(() => !select().disabled, 'Thử lại xong ô lọc phải dùng được');
+      expect(requests.filter((r) => r.path === path).length).toBe(count + 1);
+      expectSafe(
+        screen.queryByTestId(`filter-error-${source}`) === null,
+        'Thử lại xong phải hết báo lỗi',
+      );
+    },
+  );
+
+  it.each([
+    ['roles', ['roles', 'listRoles', ME_ID], 'KTV mẫu'],
+    ['stations', ['org', 'listStations', ME_ID], 'Trạm Mẫu'],
+  ] as const)(
+    '08-S6.5: nguồn %s bị từ chối thì bảng và bộ lọc hết nhãn cũ, cache rỗng',
+    async (source, key, label) => {
+      let denied = false;
+      const deny = () => {
+        if (denied) throw new ApiRequestError(403, 'FORBIDDEN', 'x');
+      };
+      mockApi({
+        roles: () => {
+          if (source === 'roles') deny();
+          return ROLES;
+        },
+        stations: () => {
+          if (source === 'stations') deny();
+          return [STATION];
+        },
+      });
+      const queryClient = createTestQueryClient();
+      renderTab(makeSession(), queryClient);
+      const row = await screen.findByTestId('user-row-101');
+      await waitForSafe(
+        () => row.textContent?.includes(label) === true,
+        'Cảnh dựng phải hiện nhãn của nguồn',
+      );
+      denied = true;
+      await act(() => queryClient.refetchQueries({ queryKey: [...key], exact: true }));
+      await waitForSafe(
+        () => document.body.textContent?.includes(label) === false,
+        'Nhãn của nguồn bị từ chối phải biến mất',
+      );
+      expectSafe(queryClient.getQueryData([...key]) === undefined, 'Cache đúng khóa phải rỗng');
+      screen.getByTestId(`filter-error-${source}`);
+    },
+  );
+
+  it('08-S5a.3: GET xong nhưng trùng mốc ghi thì có Tải lại, tải xong mới xác nhận', async () => {
+    const { requests } = mockApi();
+    const queryClient = createTestQueryClient();
+    queryClient.setQueryDefaults(['org', 'listUsers'], { staleTime: Infinity });
+    const view = renderTab(makeSession(), queryClient);
+    await screen.findByTestId('user-row-101');
+    view.setTabVisible(false);
+    const completedAt = await writeSomething();
+    const key = orgKeys.listUsers(ME_ID, FIRST_PAGE);
+    queryClient.setQueryData(key, pageOf([makeUser()]), { updatedAt: completedAt });
+    view.setTabVisible(true);
+    const reload = await screen.findByRole('button', { name: 'Tải lại' });
+    expect(phase()).toBe('awaiting_reload');
+    vi.spyOn(Date, 'now').mockReturnValue(completedAt + 1);
+    fireEvent.click(reload);
+    await waitFor(() => expect(phase()).toBe('idle'));
+    expect(requests.filter((r) => r.method === 'PUT').length).toBe(1);
   });
 });
