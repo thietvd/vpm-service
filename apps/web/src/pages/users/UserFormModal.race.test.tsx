@@ -9,6 +9,7 @@ import { waitForSafe } from '../../../test/helpers/safe-dom';
 import { createTestQueryClient } from '../../../test/helpers/query';
 import {
   adminSession,
+  bodyHas,
   BRANCHES,
   check,
   chooseCustomer,
@@ -276,6 +277,60 @@ describe('AD-01 UserFormModal: thứ tự phản hồi', () => {
     fireEvent.click(saveButton());
     await waitFor(() => expect(writes().length).toBe(1));
   });
+
+  it.each([
+    ['nội bộ', USER_A, { locked: true, roles: ['ENG'], phone: '0900000009', station_ids: [11] }],
+    ['người ký', SIGNER, { customer_id: 2, branch_ids: [21], email: 'khac@example.com' }],
+  ] as const)(
+    '08-BM01.3: %s bị 422 rồi nơi khác đổi, Tải bản mới bỏ lỗi cũ, lần lưu sau gửi giá trị mới của máy chủ',
+    async (_label, target, patch) => {
+      let reject = true;
+      const { writes, store } = mockApi(undefined, (method) => {
+        if (method === 'PUT' && reject)
+          throw new ApiRequestError(422, 'ROLE_NOT_FOUND', RAW_CANARY);
+        return NOT_HANDLED;
+      });
+      const { queryClient } = renderTab();
+      await screen.findByTestId('user-row-101');
+      await openEditReady(target);
+      const oldError = i18n.t('errors:ROLE_NOT_FOUND');
+      fireEvent.click(saveButton());
+      await waitForSafe(() => pageShows(oldError), 'Lỗi 422 phải hiện');
+      expect(writes().length).toBe(1);
+
+      const latest = { ...target, ...patch } as unknown as UserDto;
+      store.set(target.id, latest);
+      await act(() =>
+        queryClient.refetchQueries({ queryKey: ['org', 'getUser', ME_ID, target.id] }),
+      );
+      fireEvent.click(saveButton());
+      fireEvent.click(await within(dialog()).findByRole('button', { name: 'Tải bản mới' }));
+      expectSafe(!pageShows(oldError), 'Tải bản mới phải bỏ lỗi của lần lưu trước');
+      expect(writes().length).toBe(1);
+
+      reject = false;
+      type('Họ và tên', 'Tên Sau Khi Tải');
+      fireEvent.click(saveButton());
+      await waitForSafe(() => writes().length === 2, 'Phải lưu được sau khi tải bản mới');
+      const { body } = writes()[1]!;
+      expectSafe(
+        body['full_name'] === 'Tên Sau Khi Tải' &&
+          body['email'] === latest.email &&
+          body['phone'] === latest.phone &&
+          body['locale'] === latest.locale &&
+          body['locked'] === latest.locked &&
+          body['all_stations'] === latest.all_stations &&
+          body['customer_id'] === latest.customer_id &&
+          bodyHas(body, 'role_codes', latest.roles) &&
+          bodyHas(body, 'station_ids', latest.station_ids),
+        'PUT phải mang giá trị mới của máy chủ ở mọi trường không sửa',
+      );
+      expectSafe(
+        body['team_id'] === undefined && body['branch_ids'] === undefined,
+        'Nhóm và chi nhánh không đổi so với bản mới thì không gửi',
+      );
+    },
+  );
 
   it.each(['create', 'edit'] as const)(
     '08-S3a.3: giữ callback %s, gỡ thẻ rồi gọi thì hook ghi không được gọi',
