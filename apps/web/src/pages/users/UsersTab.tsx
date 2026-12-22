@@ -286,7 +286,12 @@ export function UsersTab() {
       locked: {
         mobile: 'meta',
         render: (user) => (
-          <Badge component="span" variant="light" color={user.locked ? 'red' : 'teal'}>
+          <Badge
+            component="span"
+            variant="light"
+            color={user.locked ? 'red' : 'teal'}
+            style={{ minWidth: 'max-content' }}
+          >
             {user.locked ? t('users:users.status.locked') : t('users:users.status.active')}
           </Badge>
         ),

@@ -880,6 +880,11 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
         await expectAllTouchTargets(main);
         await expectMobileInputFont(main);
       }
+      const badgeFits = await page
+        .getByTestId(`user-row-${user.id}`)
+        .getByText('Đang hoạt động', { exact: true })
+        .evaluate((el) => el.scrollWidth <= el.clientWidth);
+      expectSafe(badgeFits, 'Nhãn trạng thái không được bị cắt');
       await capture('nguoi-dung');
 
       await page.getByRole('tab', { name: 'Vai trò', exact: true }).click();
