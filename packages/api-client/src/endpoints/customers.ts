@@ -20,6 +20,14 @@ export function listCustomers(
   });
 }
 
+export function getCustomer(http: Http, id: number, signal?: AbortSignal): Promise<CustomerDto> {
+  return http.request<CustomerDto>(
+    'GET',
+    `/customers/${encodeURIComponent(String(id))}`,
+    signal ? { signal } : undefined,
+  );
+}
+
 export function listBranches(
   http: Http,
   customerId: number,
