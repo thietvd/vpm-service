@@ -361,6 +361,19 @@ export async function expectMobileInputFont(container: Locator): Promise<void> {
   expectSafe(smallest >= 16, 'Cỡ chữ ô nhập trên điện thoại phải từ 16px');
 }
 
+/** Cuộn mọi khung trong hộp tới cuối, để ảnh có trọn nút và phần đệm. */
+export async function scrollDialogToEnd(dialog: Locator): Promise<void> {
+  await dialog.locator('button[type="submit"]').evaluate((el) => {
+    const root = el.closest('[role="dialog"]');
+    for (let item = el.parentElement; item; item = item.parentElement) {
+      item.scrollTop = item.scrollHeight;
+      if (item === root) {
+        break;
+      }
+    }
+  });
+}
+
 export async function maybeCaptureScreenshot(page: PwPage, filename: string): Promise<void> {
   const dir = process.env['VPM_SCREENSHOT_DIR'];
   if (!dir) {

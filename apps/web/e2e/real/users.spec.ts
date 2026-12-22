@@ -40,6 +40,7 @@ import {
   roleNameOf,
   rowButton,
   sameUserExcept,
+  scrollDialogToEnd,
   searchUser,
   setViewportAndWaitLayout,
   takeTempPassword,
@@ -1010,7 +1011,7 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
       if (mobile) {
         await checkListbox('Khách hàng');
       }
-      await dialog.locator('button[type="submit"]').scrollIntoViewIfNeeded();
+      await scrollDialogToEnd(dialog);
       await capture('chon-chi-nhanh');
       await cancel();
 
@@ -1088,7 +1089,7 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
       await pickOption(page, dialog, 'Customer', customer.name);
       const branchBox = dialog.getByRole('checkbox', { name: branch.name, exact: true });
       await branchBox.check();
-      await dialog.locator('button[type="submit"]').scrollIntoViewIfNeeded();
+      await scrollDialogToEnd(dialog);
       await expectNoOverflowInPageAndDialogs(page);
       await capture('chon-chi-nhanh');
       await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();

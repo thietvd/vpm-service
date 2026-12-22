@@ -273,7 +273,7 @@ describe('AD-01 UserFormModal: thứ tự phản hồi', () => {
       const payload = kind === 'create' ? createPayload() : editPayload(USER_A);
       setTabVisible(false);
       onSubmit(payload);
-      expect(calls).toHaveBeenCalledTimes(0);
+      expectSafe(calls.mock.calls.length === 0, 'Đã gỡ thẻ thì không được gọi hook ghi');
     },
   );
 
