@@ -273,9 +273,7 @@ describe('queries/users, queries/roles, useGetCustomer (AD-01)', () => {
   });
 
   it('08-W1.4: sửa chính mình đọc lại phiên đúng một lần, lỗi /me thì chỉ thử lại phiên', async () => {
-    const requestSpy = vi
-      .spyOn(http, 'request')
-      .mockResolvedValue(makeUser({ id: ME_ID }));
+    const requestSpy = vi.spyOn(http, 'request').mockResolvedValue(makeUser({ id: ME_ID }));
     const { hook, refreshSession } = setup();
     refreshSession.mockRejectedValueOnce(new Error('me'));
     await act(async () => {

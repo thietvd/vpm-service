@@ -1,0 +1,519 @@
+import {
+  ActionIcon,
+  Badge,
+  Button,
+  Card,
+  Group,
+  Pagination,
+  Select,
+  SimpleGrid,
+  Stack,
+  Text,
+  TextInput,
+} from '@mantine/core';
+import { useMediaQuery } from '@mantine/hooks';
+import { IconSearch, IconX } from '@tabler/icons-react';
+import { useQueryClient } from '@tanstack/react-query';
+import type { ListUsersQuery, UserDto } from '@vpm/shared';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useTranslation } from 'react-i18next';
+import { AdminAlert } from '../../components/admin/AdminAlert';
+import { ListStates } from '../../components/admin/ListStates';
+import {
+  ResponsiveRecords,
+  type ResponsiveRecordColumn,
+} from '../../components/admin/ResponsiveRecords';
+import { ListPreferences } from '../../components/ListPreferences';
+import { orgKeys, useListStations, useListUsers } from '../../queries/org';
+import { useListPreferences } from '../../queries/preferences';
+import { useListRoles } from '../../queries/roles';
+import { useListTeams } from '../../queries/teams';
+import { useUserMutations } from '../../queries/users';
+import { useSession } from '../../session/useSession';
+import { useSessionReady } from '../../session/useSessionReady';
+import { tokens } from '../../theme/tokens.gen';
+import { useDeniedQuery } from './useDeniedQuery';
+import {
+  AD01_COLUMNS,
+  buildAd01Filters,
+  formatUserDateTime,
+  missingPermissionText,
+  roleCodeLabel,
+  roleDisplayName,
+  USER_COLUMNS,
+  USERS_PAGE_SIZE,
+  type UserColumn,
+} from './user-helpers';
+
+const ALL = 'ALL';
+
+const WRAPPABLE_NOTICE_STYLE = {
+  display: 'inline-block',
+  maxWidth: '100%',
+  overflowWrap: 'anywhere' as const,
+  wordBreak: 'break-word' as const,
+};
+
+const SELECT_CLASS_NAMES = { input: 'vpm-touch-input', option: 'vpm-touch-control' };
+const INPUT_STYLES = { input: { fontSize: tokens.typography['body-lg'].fontSize } };
+
+interface UserFilters {
+  q: string;
+  role: string | null;
+  stationId: number | null;
+  locked: boolean | null;
+}
+
+const EMPTY_FILTERS: UserFilters = { q: '', role: null, stationId: null, locked: null };
+
+type SavedNotice = { kind: 'saved' | 'passwordReset'; name: string };
+
+export function UsersTab() {
+  const { t, i18n } = useTranslation(['users', 'preferences', 'common', 'errors']);
+  const language = i18n.language;
+  const { can } = useSession();
+  const queryClient = useQueryClient();
+  const isDesktop = useMediaQuery('(min-width: 48em)', false, { getInitialValueInEffect: false });
+  const { ready: sessionReady, userId } = useSessionReady({ permission: 'user.manage' });
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const canManageRoles = can('role.manage');
+
+  const mutations = useUserMutations();
+  const { syncState, acknowledgeReload, scopeGenAtRender } = mutations;
+  const blockingSessionSync =
+    syncState.phase === 'refreshing_session' || syncState.phase === 'session_refresh_failed';
+  const sourcesEnabled = sessionReady && !blockingSessionSync;
+
+  const [filters, setFilters] = useState<UserFilters>(EMPTY_FILTERS);
+  const [searchDraft, setSearchDraft] = useState('');
+  const [page, setPage] = useState(1);
+  const [filtersInitialized, setFiltersInitialized] = useState(false);
+  const [savedNotice, setSavedNotice] = useState<SavedNotice | null>(null);
+  const [isRetryingSession, setIsRetryingSession] = useState(false);
+
+  const rolesQuery = useListRoles(sourcesEnabled);
+  const stationsQuery = useListStations(sourcesEnabled);
+  const teamsQuery = useListTeams(undefined, sourcesEnabled);
+  const roles = rolesQuery.data;
+
+  const allowedFilters = useMemo(
+    () => buildAd01Filters(roles, canManageRoles),
+    [roles, canManageRoles],
+  );
+  const prefs = useListPreferences({
+    screenCode: 'AD-01',
+    tableKey: 'users',
+    allowedColumns: AD01_COLUMNS,
+    allowedFilters,
+    sourcesReady: canManageRoles ? rolesQuery.isSuccess : true,
+  });
+
+  // Áp bộ lọc đã lưu đúng một lần. GET vai trò lỗi thì prefs.isPending không bao giờ tắt,
+  // nên bắt đầu bằng bộ lọc rỗng thay vì chờ.
+  const rolesFailed = canManageRoles && rolesQuery.isError;
+  if (!filtersInitialized && (rolesFailed || !prefs.isPending)) {
+    setFiltersInitialized(true);
+    if (!rolesFailed) {
+      const { locked, role } = prefs.filters;
+      setFilters((prev) => ({
+        ...prev,
+        locked: typeof locked === 'boolean' ? locked : null,
+        role: typeof role === 'string' ? role : null,
+      }));
+    }
+  }
+
+  const listQuery = useMemo<Partial<ListUsersQuery>>(() => {
+    const next: Partial<ListUsersQuery> = { page, page_size: USERS_PAGE_SIZE };
+    if (filters.q !== '') {
+      next.q = filters.q;
+    }
+    if (filters.role !== null) {
+      next.role = filters.role;
+    }
+    if (filters.stationId !== null) {
+      next.station_id = filters.stationId;
+    }
+    if (filters.locked !== null) {
+      next.locked = filters.locked;
+    }
+    return next;
+  }, [page, filters]);
+  const listKey = orgKeys.listUsers(userId, listQuery);
+  const listDenied = useDeniedQuery(listKey);
+  const isListDenied = listDenied.deniedError !== null;
+  const usersQuery = useListUsers(listQuery, sourcesEnabled && filtersInitialized && !isListDenied);
+
+  const totalPages = Math.max(1, Math.ceil((usersQuery.data?.total ?? 0) / USERS_PAGE_SIZE));
+  if (usersQuery.isSuccess && !usersQuery.isFetching && page > totalPages) {
+    setPage(totalPages);
+  }
+
+  const isListFreshAfterWrite =
+    syncState.phase === 'awaiting_reload' &&
+    !isListDenied &&
+    usersQuery.status === 'success' &&
+    !usersQuery.isFetching &&
+    queryClient.getQueryState(listKey)?.isInvalidated === false &&
+    usersQuery.dataUpdatedAt > syncState.writeCompletedAt;
+
+  // Chạy cả khi quay lại màn và khi GET sau ghi vừa xong.
+  useEffect(() => {
+    if (isListFreshAfterWrite) {
+      acknowledgeReload(scopeGenAtRender);
+    }
+  }, [isListFreshAfterWrite, acknowledgeReload, scopeGenAtRender]);
+
+  const awaitingFreshList = syncState.phase === 'awaiting_reload' && !isListFreshAfterWrite;
+
+  const stations = stationsQuery.data;
+  const stationsById = useMemo(
+    () => new Map((stations ?? []).map((station) => [station.id, station.name])),
+    [stations],
+  );
+  const teams = teamsQuery.data;
+  const teamsById = useMemo(
+    () => new Map((teams ?? []).map((team) => [team.id, team.name])),
+    [teams],
+  );
+  const stationsLoaded = stations !== undefined;
+  const teamsLoaded = teams !== undefined;
+
+  const columnOptions = useMemo(
+    () => USER_COLUMNS.map((col) => ({ value: col, label: t(`users:users.columns.${col}`) })),
+    [t],
+  );
+
+  const columns = useMemo<ResponsiveRecordColumn<UserDto>[]>(() => {
+    const dash = t('users:emptyValue');
+    const stationsText = (user: UserDto): string => {
+      if (user.all_stations) {
+        return t('users:users.allStations');
+      }
+      if (user.station_ids.length === 0 || !stationsLoaded) {
+        return dash;
+      }
+      const names = user.station_ids.map(
+        (id) => stationsById.get(id) ?? t('users:users.unknownStation'),
+      );
+      return [...new Set(names)].join(', ');
+    };
+    const teamText = (user: UserDto): string => {
+      if (user.team_id === null || !teamsLoaded) {
+        return dash;
+      }
+      return teamsById.get(user.team_id) ?? t('users:users.unknownTeam');
+    };
+    const renderers: Record<UserColumn, Omit<ResponsiveRecordColumn<UserDto>, 'key' | 'header'>> = {
+      username: { mobile: 'meta', render: (user) => user.username },
+      roles: {
+        mobile: 'meta',
+        render: (user) =>
+          user.roles.map((code) => roleCodeLabel(t, code, roles, language)).join(', ') || dash,
+      },
+      stations: { mobile: 'meta', render: stationsText },
+      team: { mobile: 'meta', render: teamText },
+      locked: {
+        mobile: 'meta',
+        render: (user) => (
+          <Badge component="span" variant="light" color={user.locked ? 'red' : 'teal'}>
+            {user.locked ? t('users:users.status.locked') : t('users:users.status.active')}
+          </Badge>
+        ),
+      },
+      last_login_at: {
+        mobile: 'hidden',
+        render: (user) => formatUserDateTime(user.last_login_at, dash),
+      },
+      updated_at: {
+        mobile: 'hidden',
+        render: (user) => formatUserDateTime(user.updated_at, dash),
+      },
+    };
+    const visible = USER_COLUMNS.filter((col) => prefs.columns.includes(col));
+    return [
+      {
+        key: 'full_name',
+        header: t('users:users.columns.full_name'),
+        mobile: 'title',
+        render: (user) => user.full_name,
+      },
+      ...visible.map((col) => ({
+        key: col,
+        header: t(`users:users.columns.${col}`),
+        ...renderers[col],
+      })),
+    ];
+  }, [t, language, roles, stationsById, stationsLoaded, teamsById, teamsLoaded, prefs.columns]);
+
+  const changeFilters = (patch: Partial<UserFilters>) => {
+    setFiltersInitialized(true);
+    setFilters((prev) => ({ ...prev, ...patch }));
+    setPage(1);
+  };
+
+  const clearFilters = () => {
+    setSearchDraft('');
+    changeFilters(EMPTY_FILTERS);
+  };
+
+  const handleSearch = (event: FormEvent) => {
+    event.preventDefault();
+    changeFilters({ q: searchDraft.trim() });
+  };
+
+  const handleRetryList = () => {
+    if (isListDenied) {
+      listDenied.retry();
+      return;
+    }
+    void usersQuery.refetch();
+  };
+
+  const handleRetrySession = async () => {
+    setIsRetryingSession(true);
+    try {
+      await mutations.retrySessionRefresh(scopeGenAtRender);
+    } finally {
+      if (mountedRef.current) {
+        setIsRetryingSession(false);
+      }
+    }
+  };
+
+  const hasFilters =
+    filters.q !== '' ||
+    filters.role !== null ||
+    filters.stationId !== null ||
+    filters.locked !== null;
+  const users = isListDenied ? [] : (usersQuery.data?.items ?? []);
+  const listError = listDenied.deniedError ?? usersQuery.error;
+  const savedName = savedNotice?.kind === 'saved' ? savedNotice.name : null;
+
+  const renderNotice = () => {
+    if (syncState.phase === 'session_refresh_failed') {
+      return (
+        <AdminAlert
+          variant="warning"
+          action={
+            <Button
+              type="button"
+              variant="default"
+              className="vpm-touch-control"
+              loading={isRetryingSession}
+              onClick={() => void handleRetrySession()}
+            >
+              {t('users:users.actions.retrySession')}
+            </Button>
+          }
+        >
+          <span style={WRAPPABLE_NOTICE_STYLE}>
+            {savedName !== null
+              ? t('users:users.notices.savedSessionFailed', { name: savedName })
+              : t('users:users.notices.savedSessionFailedGeneric')}
+          </span>
+        </AdminAlert>
+      );
+    }
+    if (awaitingFreshList && listError !== null) {
+      return (
+        <AdminAlert
+          variant="warning"
+          action={
+            <Button
+              type="button"
+              variant="default"
+              className="vpm-touch-control"
+              onClick={handleRetryList}
+            >
+              {t('users:users.actions.retryReload')}
+            </Button>
+          }
+        >
+          <span style={WRAPPABLE_NOTICE_STYLE}>
+            {savedName !== null
+              ? t('users:users.notices.savedReloadFailed', { name: savedName })
+              : t('users:users.notices.savedReloadFailedGeneric')}
+          </span>
+        </AdminAlert>
+      );
+    }
+    if (savedNotice !== null && !blockingSessionSync) {
+      return (
+        <AdminAlert
+          variant="success"
+          action={
+            <ActionIcon
+              type="button"
+              variant="subtle"
+              color="gray"
+              className="vpm-touch-control"
+              aria-label={t('common:close')}
+              onClick={() => setSavedNotice(null)}
+            >
+              <IconX size={16} aria-hidden="true" />
+            </ActionIcon>
+          }
+        >
+          <span style={WRAPPABLE_NOTICE_STYLE}>
+            {t(`users:users.notices.${savedNotice.kind}`, { name: savedNotice.name })}
+          </span>
+        </AdminAlert>
+      );
+    }
+    return null;
+  };
+
+  return (
+    <Stack gap="lg">
+      <Group justify="flex-end" wrap="wrap" gap="xs">
+        <ListPreferences
+          state={prefs}
+          options={columnOptions}
+          filters={{
+            ...(filters.locked !== null ? { locked: filters.locked } : {}),
+            ...(filters.role !== null ? { role: filters.role } : {}),
+          }}
+          onReset={clearFilters}
+        />
+      </Group>
+
+      {renderNotice()}
+
+      <Card style={{ backgroundColor: tokens.colors.surface, borderColor: tokens.colors.border }}>
+        <Stack gap="md">
+          <form onSubmit={handleSearch}>
+            <Group align="flex-end" wrap="wrap" gap="sm">
+              <TextInput
+                label={t('users:users.filters.search')}
+                placeholder={t('users:users.filters.searchPlaceholder')}
+                value={searchDraft}
+                maxLength={200}
+                style={{ flex: '1 1 260px', minWidth: 0 }}
+                classNames={{ input: 'vpm-touch-input' }}
+                styles={INPUT_STYLES}
+                onChange={(event) => setSearchDraft(event.currentTarget.value)}
+              />
+              <Button
+                type="submit"
+                variant="default"
+                className="vpm-touch-control"
+                leftSection={<IconSearch size={16} aria-hidden="true" />}
+              >
+                {t('users:users.filters.apply')}
+              </Button>
+            </Group>
+          </form>
+
+          <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="md">
+            <Select
+              label={t('users:users.filters.role')}
+              description={canManageRoles ? undefined : missingPermissionText(t, 'role.manage')}
+              data={[
+                { value: ALL, label: t('users:users.filters.allRoles') },
+                ...(roles ?? []).map((role) => ({
+                  value: role.code,
+                  label: roleDisplayName(role, language),
+                })),
+              ]}
+              value={filters.role ?? ALL}
+              allowDeselect={false}
+              disabled={!canManageRoles || !rolesQuery.isSuccess}
+              classNames={SELECT_CLASS_NAMES}
+              styles={INPUT_STYLES}
+              onChange={(value) => changeFilters({ role: value === ALL ? null : value })}
+            />
+            <Select
+              label={t('users:users.filters.station')}
+              data={[
+                { value: ALL, label: t('users:users.filters.allStations') },
+                ...(stations ?? []).map((station) => ({
+                  value: String(station.id),
+                  label: station.name,
+                })),
+              ]}
+              value={filters.stationId === null ? ALL : String(filters.stationId)}
+              allowDeselect={false}
+              searchable={(stations?.length ?? 0) > 8}
+              disabled={!stationsQuery.isSuccess}
+              classNames={SELECT_CLASS_NAMES}
+              styles={INPUT_STYLES}
+              onChange={(value) =>
+                changeFilters({ stationId: value === null || value === ALL ? null : Number(value) })
+              }
+            />
+            <Select
+              label={t('users:users.filters.locked')}
+              data={[
+                { value: ALL, label: t('users:users.filters.lockedAll') },
+                { value: 'true', label: t('users:users.status.locked') },
+                { value: 'false', label: t('users:users.status.active') },
+              ]}
+              value={filters.locked === null ? ALL : String(filters.locked)}
+              allowDeselect={false}
+              classNames={SELECT_CLASS_NAMES}
+              styles={INPUT_STYLES}
+              onChange={(value) =>
+                changeFilters({ locked: value === null || value === ALL ? null : value === 'true' })
+              }
+            />
+          </SimpleGrid>
+
+          {!isListDenied && usersQuery.isSuccess && !blockingSessionSync ? (
+            <Text size="sm" c={tokens.colors.muted} data-testid="users-total">
+              {t('users:users.summaryCount', { count: usersQuery.data.total })}
+            </Text>
+          ) : null}
+        </Stack>
+      </Card>
+
+      {syncState.phase === 'session_refresh_failed' ? null : (
+        <ListStates
+          isLoading={blockingSessionSync || (!isListDenied && usersQuery.isPending)}
+          error={blockingSessionSync ? null : listError}
+          onRetry={handleRetryList}
+          isEmpty={users.length === 0}
+          emptyMessage={hasFilters ? t('users:users.empty.noMatches') : t('users:users.empty.none')}
+          hasFilters={hasFilters}
+          onClearFilters={clearFilters}
+        >
+          <Stack gap="md">
+            <ResponsiveRecords
+              records={users}
+              getKey={(user) => user.id}
+              getTestId={(user) => `user-row-${user.id}`}
+              columns={columns}
+              actionsHeader={t('users:users.columns.actions')}
+              minTableWidth={960}
+            />
+            {totalPages > 1 ? (
+              <Group justify={isDesktop ? 'flex-end' : 'center'}>
+                <Pagination
+                  total={totalPages}
+                  value={page}
+                  siblings={isDesktop ? 1 : 0}
+                  classNames={{ control: 'vpm-touch-control' }}
+                  getControlProps={(control) => ({
+                    'aria-label': t(`users:pagination.${control}`),
+                  })}
+                  getItemProps={(item) => ({
+                    'aria-label': t('users:pagination.page', { page: item }),
+                  })}
+                  onChange={setPage}
+                />
+              </Group>
+            ) : null}
+          </Stack>
+        </ListStates>
+      )}
+    </Stack>
+  );
+}

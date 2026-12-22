@@ -109,7 +109,7 @@
       "retrySession": "Retry session refresh"
     },
     "empty": {
-      "none": "There are no users in your scope yet. Choose Create user to add an account.",
+      "none": "There are no users in your scope yet.",
       "noMatches": "No users match the filters."
     },
     "notices": {

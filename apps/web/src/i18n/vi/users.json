@@ -109,7 +109,7 @@
       "retrySession": "Thử lại cập nhật phiên"
     },
     "empty": {
-      "none": "Chưa có người dùng nào trong phạm vi của bạn. Chọn Tạo người dùng để thêm tài khoản.",
+      "none": "Chưa có người dùng nào trong phạm vi của bạn.",
       "noMatches": "Không có người dùng nào khớp với bộ lọc."
     },
     "notices": {
@@ -134,7 +134,7 @@
       "rolesHint": "Có thể chọn nhiều vai trò. Vai trò người ký ngân hàng không dùng chung với vai trò khác.",
       "roleNotAssignable": "Bạn không đủ quyền để gán vai trò này.",
       "allStations": "Tất cả trạm",
-      "allStationsAdmin": "Vai trò Quản trị hệ thống luôn có tất cả trạm.",
+      "allStationsAdmin": "Vai trò Quản trị viên luôn có tất cả trạm.",
       "allStationsLocked": "Chỉ người có phạm vi tất cả trạm mới đổi được ô này.",
       "stations": "Trạm dịch vụ",
       "stationsHint": "Chọn trạm cha thì có quyền ở cả các trạm con.",
