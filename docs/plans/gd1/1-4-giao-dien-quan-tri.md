@@ -694,6 +694,8 @@ if (result.status === 'succeeded' && box.value !== null) { /* setSecret({ userna
 |---|---|---|
 | S1a, lấy cache cũ | Cache của A đã xong từ trước nhưng quá hạn. Mở A, giữ GET mới. Ở lần dựng đầu cache còn `idle` nên `readSettledQuery` vẫn trả dữ liệu cũ | Bỏ `!query.isFetching` → nháp có tên cũ |
 | S1a, callback lượt trước | Mở A, giữ callback gửi, đóng, mở lại **cùng A**, cache hợp lệ, rồi gọi callback cũ | Bỏ so `openSeq` → 1 PUT |
+| S2 | Chọn A, giữ GET chi nhánh A, chọn B. Hai ca: GET A trả dữ liệu, GET A trả lỗi, đều sau khi đã chọn B | Bỏ `customerId` khỏi khóa của `useListBranches` → chi nhánh hoặc lỗi của A hiện khi đang chọn B |
+| S3a | Giả lập `useUserMutations` có lệnh ghi chưa hoàn tất, gửi biểu mẫu hai lần liền. Đếm số lần gọi hook, không đếm POST vì lõi đã tự chặn bằng `busy` | Bỏ chặn gửi lặp ở giao diện → gọi hook 2 lần |
 | S4a | Sửa chính mình | Đổi thành `'never'` → 0 GET `/me` |
 | S5a | Cache thành công, `idle`, không bị đánh dấu cũ, nhưng `dataUpdatedAt <= writeCompletedAt` | Bỏ so mốc thời gian → pha chờ thoát sớm |
 | S6 | GET danh sách trả 403 sau khi đã có dữ liệu. Kiểm riêng `getQueryData` của đúng khóa và DOM | Bỏ xóa cache → `getQueryData` còn dữ liệu |
