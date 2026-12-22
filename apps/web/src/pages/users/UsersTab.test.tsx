@@ -24,12 +24,29 @@ import {
   type FakeSessionController,
 } from '../../../test/helpers/session';
 import { http } from '../../api/http';
+import type {
+  ResponsiveRecordAction,
+  ResponsiveRecordsProps,
+} from '../../components/admin/ResponsiveRecords';
 import i18n from '../../i18n';
 import { orgKeys } from '../../queries/org';
 import { clearScopedWriteState } from '../../queries/scoped-write';
 import { useUserMutations, type UserMutationsHandle } from '../../queries/users';
 import { vpmTheme } from '../../theme/theme';
 import { UsersTab } from './UsersTab';
+
+const recordsSpy: { actions: readonly ResponsiveRecordAction<UserDto>[] } = { actions: [] };
+
+vi.mock('../../components/admin/ResponsiveRecords', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../components/admin/ResponsiveRecords')>();
+  return {
+    ...actual,
+    ResponsiveRecords: function Wrapped(props: ResponsiveRecordsProps<UserDto>) {
+      recordsSpy.actions = props.actions ?? [];
+      return <actual.ResponsiveRecords {...props} />;
+    },
+  };
+});
 
 const ME_ID = 5;
 const FIRST_PAGE = { page: 1, page_size: 50 };
@@ -76,6 +93,7 @@ const STATION: StationDto = {
 interface ApiState {
   users: (query: Record<string, unknown>) => Page<UserDto> | Promise<Page<UserDto>>;
   roles: () => RoleDto[] | Promise<RoleDto[]>;
+  detail: (id: number) => UserDto;
   preference: UserPreferenceDto;
 }
 
@@ -94,6 +112,7 @@ function mockApi(overrides: Partial<ApiState> = {}) {
   const state: ApiState = {
     users: () => pageOf([makeUser(), makeUser({ id: ME_ID, full_name: 'Chính Tôi' })]),
     roles: () => ROLES,
+    detail: (id) => makeUser({ id }),
     preference: { screen_code: 'AD-01', columns_json: null, filters_json: null },
     ...overrides,
   };
@@ -103,6 +122,8 @@ function mockApi(overrides: Partial<ApiState> = {}) {
       requests.push({ method, path, query: { ...opts?.query }, body: opts?.body });
       const run = (): unknown => {
         if (method === 'GET' && path === '/users') return state.users({ ...opts?.query });
+        const detailId = /^\/users\/(\d+)$/.exec(path)?.[1];
+        if (method === 'GET' && detailId) return state.detail(Number(detailId));
         if (method === 'GET' && path === '/roles') return state.roles();
         if (method === 'GET' && path === '/stations') return [STATION];
         if (method === 'GET' && path === '/teams') return [];
@@ -203,6 +224,16 @@ function submitSearch(value: string): void {
   fireEvent.change(input, { target: { value } });
   fireEvent.submit(input);
 }
+
+async function openEdit(name: string): Promise<void> {
+  const button = () =>
+    screen.getByRole<HTMLButtonElement>('button', { name: `Sửa người dùng ${name}` });
+  await waitFor(() => expect(button().disabled).toBe(false));
+  fireEvent.click(button());
+}
+
+const nameField = () =>
+  within(screen.getByRole('dialog')).getByRole<HTMLInputElement>('textbox', { name: 'Họ và tên' });
 
 function lastOf<T>(items: readonly T[]): T | undefined {
   return items[items.length - 1];
@@ -406,6 +437,23 @@ describe('AD-01 UsersTab', () => {
     );
   });
 
+  it('08-16.1: dòng của chính mình khóa cấp lại, gọi thẳng hàm xử lý cũng gửi 0 POST', async () => {
+    const { requests } = mockApi();
+    renderTab(makeSession(), createTestQueryClient());
+    const own = await screen.findByTestId(`user-row-${ME_ID}`);
+    const other = screen.getByTestId('user-row-101');
+    const resetOf = (row: HTMLElement) =>
+      within(row).getByRole<HTMLButtonElement>('button', { name: /cấp lại mật khẩu/i });
+    await waitFor(() => expect(resetOf(other).disabled).toBe(false));
+    expect(resetOf(own).disabled).toBe(true);
+
+    const action = recordsSpy.actions.find((item) => item.key === 'reset');
+    expectSafe(action !== undefined, 'Phải có thao tác cấp lại');
+    act(() => action?.onClick(makeUser({ id: ME_ID })));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(requests.filter((item) => item.method === 'POST').length).toBe(0);
+  });
+
   it('08-S5a.1: cache cũ hơn mốc ghi xong thì chưa xác nhận, mới hơn thì xác nhận, kể cả lúc mở lại', async () => {
     mockApi();
     const queryClient = createTestQueryClient();
@@ -483,5 +531,73 @@ describe('AD-01 UsersTab', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
     await screen.findByTestId('user-row-101');
     expect(listQueries().length).toBe(count + 1);
+  });
+
+  it('08-S1a.5: GET chi tiết lỗi thì có Tải lại trong hộp và không cho lưu', async () => {
+    let fail = true;
+    mockApi({
+      detail: () => {
+        if (fail) throw new ApiRequestError(500, 'INTERNAL_ERROR', 'x');
+        return makeUser();
+      },
+    });
+    renderTab(makeSession(), createTestQueryClient());
+    await screen.findByTestId('user-row-101');
+    await openEdit('Người Mẫu A');
+    const dialog = screen.getByRole('dialog');
+    const reload = await within(dialog).findByRole('button', { name: 'Tải lại' });
+    expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(
+      true,
+    );
+    fail = false;
+    fireEvent.click(reload);
+    await waitFor(() => expect(nameField().value).toBe('Người Mẫu A'));
+  });
+
+  it('08-S6.2: GET chi tiết trả 404 thì đóng hộp sửa, xóa đúng cache, báo lỗi và mở lại được', async () => {
+    let denied = false;
+    mockApi({
+      detail: () => {
+        if (denied) throw new ApiRequestError(404, 'NOT_FOUND', 'x');
+        return makeUser();
+      },
+    });
+    const queryClient = createTestQueryClient();
+    const key = ['org', 'getUser', ME_ID, 101];
+    renderTab(makeSession(), queryClient);
+    await screen.findByTestId('user-row-101');
+    await openEdit('Người Mẫu A');
+    await waitFor(() => expect(nameField()).toBeTruthy());
+    denied = true;
+    await act(() => queryClient.refetchQueries({ queryKey: key }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expectSafe(
+      queryClient.getQueryData(key) === undefined,
+      'Cache chi tiết bị từ chối phải được xóa',
+    );
+    expect(screen.getByText(i18n.t('errors:NOT_FOUND'))).toBeTruthy();
+    denied = false;
+    await openEdit('Người Mẫu A');
+    await waitFor(() => expect(nameField()).toBeTruthy());
+  });
+
+  it('08-S4a.2: sửa chính mình đọc lại phiên đúng một lần, lỗi thì chỉ thử lại phiên', async () => {
+    const { requests } = mockApi();
+    const session = makeSession();
+    const refreshSession = vi.fn(() => Promise.resolve(session.getValue().me));
+    refreshSession.mockRejectedValueOnce(new ApiRequestError(500, 'INTERNAL_ERROR', 'x'));
+    session.setLiveState({ refreshSession });
+    renderTab(session, createTestQueryClient());
+    await screen.findByTestId(`user-row-${ME_ID}`);
+    await openEdit('Chính Tôi');
+    await waitFor(() => expect(nameField()).toBeTruthy());
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lưu' }));
+    const retry = await screen.findByRole('button', { name: 'Thử lại cập nhật phiên' });
+    expect(refreshSession).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(retry);
+    await screen.findByTestId(`user-row-${ME_ID}`);
+    expect(refreshSession).toHaveBeenCalledTimes(2);
+    expect(requests.filter((item) => item.method === 'PUT').length).toBe(1);
   });
 });

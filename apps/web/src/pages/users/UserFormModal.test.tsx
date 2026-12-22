@@ -678,47 +678,6 @@ describe('AD-01 UserFormModal', () => {
     await waitFor(() => expect(writes().length).toBe(1));
   });
 
-  it('08-S1a.5: GET chi tiết lỗi thì có Tải lại trong hộp và không cho lưu', async () => {
-    let fail = true;
-    mockApi(undefined, (method, path) => {
-      if (method === 'GET' && path === '/users/101' && fail) {
-        throw new ApiRequestError(500, 'INTERNAL_ERROR', RAW_CANARY);
-      }
-      return NOT_HANDLED;
-    });
-    renderTab();
-    await screen.findByTestId('user-row-101');
-    await openEdit(USER_A);
-    const reload = await within(dialog()).findByRole('button', { name: 'Tải lại' });
-    expect(saveButton().disabled).toBe(true);
-    fail = false;
-    fireEvent.click(reload);
-    await waitFor(() => expect(field('Họ và tên').value).toBe('Người Mẫu A'));
-  });
-
-  it('08-S6.2: GET chi tiết trả 404 thì đóng hộp sửa, xóa đúng cache và báo lỗi', async () => {
-    let denied = false;
-    mockApi(undefined, (method, path) => {
-      if (method === 'GET' && path === '/users/101' && denied) {
-        throw new ApiRequestError(404, 'NOT_FOUND', RAW_CANARY);
-      }
-      return NOT_HANDLED;
-    });
-    const { queryClient } = renderTab();
-    await screen.findByTestId('user-row-101');
-    await openEditReady(USER_A);
-    denied = true;
-    await act(() => queryClient.refetchQueries({ queryKey: ['org', 'getUser', ME_ID, 101] }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expectSafe(
-      queryClient.getQueryData(['org', 'getUser', ME_ID, 101]) === undefined,
-      'Cache chi tiết bị từ chối phải được xóa',
-    );
-    expect(screen.getByText(i18n.t('errors:NOT_FOUND'))).toBeTruthy();
-    denied = false;
-    await openEditReady(USER_A);
-  });
-
   it.each([['dữ liệu'], ['lỗi']])(
     '08-S2: chọn B khi GET chi nhánh A chưa về, sau đó A trả %s thì chỉ hiện chi nhánh của B',
     async (outcome) => {
@@ -778,67 +737,6 @@ describe('AD-01 UserFormModal', () => {
     expect(create).toHaveBeenCalledTimes(1);
     const cancel = within(dialog()).getByRole<HTMLButtonElement>('button', { name: 'Hủy' });
     expect(cancel.disabled).toBe(true);
-  });
-
-  it('08-S4a.1: đổi phạm vi cùng người khi lệnh tạo đang chờ thì bỏ hộp, lỗi và mật khẩu của lệnh cũ', async () => {
-    for (const outcome of ['ok', 'error'] as const) {
-      const pending = createDeferred<unknown>();
-      const { writes } = mockApi(undefined, (method) =>
-        method === 'POST' ? pending.promise : NOT_HANDLED,
-      );
-      const { session } = renderTab();
-      await fillInternal();
-      fireEvent.click(saveButton());
-      await waitFor(() => expect(writes().length).toBe(1));
-      act(() => {
-        session.bumpScopeGeneration();
-        session.update({
-          me: makeMe({
-            id: ME_ID,
-            roles: ['QL_MAU'],
-            permissions: ['user.manage', 'role.manage'],
-            stations: { all: false, ids: [10] },
-          }),
-        });
-      });
-      await act(async () => {
-        if (outcome === 'ok') {
-          pending.resolve({ user: makeUser({ id: 900 }), temp_password: 'tam-pham-vi-cu' });
-        } else {
-          pending.reject(new ApiRequestError(422, 'LAST_ADMIN', RAW_CANARY));
-        }
-        await Promise.resolve();
-      });
-      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-      const text = document.body.textContent ?? '';
-      expectSafe(!text.includes('tam-pham-vi-cu'), 'Không được hiện mật khẩu của phạm vi cũ');
-      expectSafe(!text.includes(i18n.t('errors:LAST_ADMIN')), 'Không được hiện lỗi của phạm vi cũ');
-      cleanup();
-      clearScopedWriteState();
-      vi.restoreAllMocks();
-    }
-  });
-
-  it('08-S4a.2: sửa chính mình đọc lại phiên đúng một lần, lỗi thì chỉ thử lại phiên', async () => {
-    const me = makeUser({ id: ME_ID, full_name: 'Chính Tôi' });
-    const { writes } = mockApi([USER_A, me]);
-    const refreshSession = vi
-      .fn<() => Promise<ReturnType<typeof makeMe>>>()
-      .mockRejectedValueOnce(new ApiRequestError(500, 'INTERNAL_ERROR', RAW_CANARY));
-    const session = adminSession();
-    refreshSession.mockImplementation(() => Promise.resolve(session.getValue().me!));
-    session.setLiveState({ refreshSession });
-    renderTab(session);
-    await screen.findByTestId(`user-row-${ME_ID}`);
-    await openEditReady(me);
-    fireEvent.click(saveButton());
-    const retry = await screen.findByRole('button', { name: 'Thử lại cập nhật phiên' });
-    expect(refreshSession).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole('dialog')).toBeNull();
-    fireEvent.click(retry);
-    await screen.findByTestId(`user-row-${ME_ID}`);
-    expect(refreshSession).toHaveBeenCalledTimes(2);
-    expect(writes().length).toBe(1);
   });
 
   it('08-12.4: chưa chọn vai trò hay trạm thì chặn trước khi gửi và báo tại từng ô', async () => {

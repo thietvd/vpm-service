@@ -12,7 +12,7 @@ import {
   TextInput,
 } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { IconPencil, IconPlus, IconSearch, IconX } from '@tabler/icons-react';
+import { IconKey, IconPencil, IconPlus, IconSearch, IconX } from '@tabler/icons-react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { ListUsersQuery, UserDto } from '@vpm/shared';
 import { useEffect, useInsertionEffect, useMemo, useRef, useState, type FormEvent } from 'react';
@@ -35,6 +35,8 @@ import { useGetUser, usersKeys, useUserMutations } from '../../queries/users';
 import { useSession } from '../../session/useSession';
 import { useSessionReady } from '../../session/useSessionReady';
 import { tokens } from '../../theme/tokens.gen';
+import { ResetPasswordModal, type ResetPasswordTarget } from './ResetPasswordModal';
+import { TempPasswordDialog } from './TempPasswordDialog';
 import { useDeniedQuery } from './useDeniedQuery';
 import { UserFormModal, type UserFormSubmitPayload, type UserModalTarget } from './UserFormModal';
 import {
@@ -70,6 +72,13 @@ interface UserFilters {
 
 const EMPTY_FILTERS: UserFilters = { q: '', role: null, stationId: null, locked: null };
 
+/** Chỉ sống trong state của thẻ này, đến khi đóng hộp hoặc đổi phạm vi. */
+interface TempSecret {
+  username: string;
+  password: string;
+  scope: number;
+}
+
 type SavedNotice = { kind: 'saved' | 'passwordReset'; name: string };
 
 export function UsersTab() {
@@ -103,6 +112,8 @@ export function UsersTab() {
   const [savedNotice, setSavedNotice] = useState<SavedNotice | null>(null);
   const [isRetryingSession, setIsRetryingSession] = useState(false);
   const [modal, setModal] = useState<UserModalTarget | null>(null);
+  const [resetTarget, setResetTarget] = useState<ResetPasswordTarget | null>(null);
+  const [secret, setSecret] = useState<TempSecret | null>(null);
   const [submitError, setSubmitError] = useState<unknown>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [staleBaseSeq, setStaleBaseSeq] = useState<number | null>(null);
@@ -111,9 +122,11 @@ export function UsersTab() {
   const openSeqRef = useRef(0);
   const submittingRef = useRef(false);
   const activeModalRef = useRef<UserModalTarget | null>(null);
+  const activeResetRef = useRef<ResetPasswordTarget | null>(null);
   useInsertionEffect(() => {
     activeModalRef.current = modal;
-  }, [modal]);
+    activeResetRef.current = resetTarget;
+  }, [modal, resetTarget]);
 
   const rolesQuery = useListRoles(sourcesEnabled);
   const stationsQuery = useListStations(sourcesEnabled);
@@ -189,6 +202,14 @@ export function UsersTab() {
     setModal(null);
     setSubmitError(null);
     setDetailError(detailDenied.deniedError);
+  }
+
+  if (resetTarget !== null && resetTarget.scope !== scopeGenAtRender) {
+    setResetTarget(null);
+    setSubmitError(null);
+  }
+  if (secret !== null && secret.scope !== scopeGenAtRender) {
+    setSecret(null);
   }
 
   const isListFreshAfterWrite =
@@ -339,6 +360,30 @@ export function UsersTab() {
     setSubmitError(null);
   };
 
+  const openReset = (user: UserDto) => {
+    if (actionsLocked || user.id === userId) {
+      return;
+    }
+    openSeqRef.current += 1;
+    setSubmitError(null);
+    setDetailError(null);
+    setResetTarget({
+      id: user.id,
+      username: user.username,
+      full_name: user.full_name,
+      openSeq: openSeqRef.current,
+      scope: scopeGenAtRender,
+    });
+  };
+
+  const closeReset = () => {
+    if (submittingRef.current) {
+      return;
+    }
+    setResetTarget(null);
+    setSubmitError(null);
+  };
+
   const retryDetail = () => {
     setStaleBaseSeq(null);
     void detailQuery.refetch();
@@ -367,13 +412,16 @@ export function UsersTab() {
     submittingRef.current = true;
     setIsSaving(true);
     setSubmitError(null);
+    const box: { value: string | null } = { value: null };
     try {
       const result =
         payload.kind === 'create'
           ? await mutations.create({
               input: payload.input,
               expectedScope,
-              onTempPassword: () => {},
+              onTempPassword: (value) => {
+                box.value = value;
+              },
             })
           : await mutations.update({ id: payload.id, input: payload.input, expectedScope });
       if (!mountedRef.current || !isCurrent()) {
@@ -381,8 +429,52 @@ export function UsersTab() {
       }
       if (result.status === 'succeeded' || result.status === 'session_refresh_failed') {
         const saved = 'user' in result.data ? result.data.user : result.data;
+        if (box.value !== null) {
+          setSecret({ username: saved.username, password: box.value, scope: expectedScope });
+        }
         setSavedNotice({ kind: 'saved', name: saved.full_name });
         setModal(null);
+      } else if (result.status === 'error') {
+        setSubmitError(result.error);
+      }
+    } finally {
+      submittingRef.current = false;
+      if (mountedRef.current) {
+        setIsSaving(false);
+      }
+    }
+  };
+
+  const handleReset = async (target: ResetPasswordTarget) => {
+    const expectedScope = scopeGenAtRender;
+    const { getScopeGeneration } = mutations.deps;
+    const isCurrent = () =>
+      getScopeGeneration() === expectedScope &&
+      activeResetRef.current?.openSeq === target.openSeq &&
+      activeResetRef.current.id === target.id;
+    if (submittingRef.current || target.id === userId || !isCurrent()) {
+      return;
+    }
+
+    submittingRef.current = true;
+    setIsSaving(true);
+    setSubmitError(null);
+    const box: { value: string | null } = { value: null };
+    try {
+      const result = await mutations.resetPassword({
+        id: target.id,
+        expectedScope,
+        onTempPassword: (value) => {
+          box.value = value;
+        },
+      });
+      if (!mountedRef.current || !isCurrent()) {
+        return;
+      }
+      if (result.status === 'succeeded' && box.value !== null) {
+        setSecret({ username: target.username, password: box.value, scope: expectedScope });
+        setSavedNotice({ kind: 'passwordReset', name: target.full_name });
+        setResetTarget(null);
       } else if (result.status === 'error') {
         setSubmitError(result.error);
       }
@@ -402,6 +494,17 @@ export function UsersTab() {
       icon: <IconPencil size={14} aria-hidden="true" />,
       disabled: () => actionsLocked,
       onClick: (user) => openModal({ kind: 'edit', userId: user.id }),
+    },
+    {
+      key: 'reset',
+      label: t('users:users.actions.reset'),
+      ariaLabel: (user) =>
+        user.id === userId
+          ? t('users:users.actions.resetSelf')
+          : t('users:users.actions.resetUser', { name: user.full_name }),
+      icon: <IconKey size={14} aria-hidden="true" />,
+      disabled: (user) => actionsLocked || user.id === userId,
+      onClick: openReset,
     },
   ];
 
@@ -675,6 +778,25 @@ export function UsersTab() {
           onRetryBase={retryDetail}
           onClose={closeModal}
           onSubmit={(payload) => void handleSubmit(payload)}
+        />
+      ) : null}
+
+      {resetTarget !== null ? (
+        <ResetPasswordModal
+          key={resetTarget.openSeq}
+          target={resetTarget}
+          isSubmitting={isSaving}
+          submitError={submitError}
+          onClose={closeReset}
+          onConfirm={() => void handleReset(resetTarget)}
+        />
+      ) : null}
+
+      {secret !== null && secret.scope === scopeGenAtRender ? (
+        <TempPasswordDialog
+          username={secret.username}
+          password={secret.password}
+          onClose={() => setSecret(null)}
         />
       ) : null}
     </Stack>
