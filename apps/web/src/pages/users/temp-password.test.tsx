@@ -152,6 +152,7 @@ const button = (name: string) => screen.getByRole<HTMLButtonElement>('button', {
 
 async function openReset(): Promise<void> {
   const name = 'Cấp lại mật khẩu cho Người Mẫu A';
+  await screen.findByTestId('user-row-101', {}, { timeout: 4000 });
   await waitFor(() => expect(button(name).disabled).toBe(false));
   fireEvent.click(button(name));
   await screen.findByRole('dialog');

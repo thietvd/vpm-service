@@ -185,9 +185,14 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
     await withLiveServers(() => page.reload());
     await searchUser(page, `ky.${suffix}`);
     const edit = await openEditDialog(page, `Ký ${suffix}`);
-    await expect(edit.getByRole('combobox', { name: 'Khách hàng', exact: true })).toHaveValue(
-      customer.name,
-    );
+    await expect
+      .poll(
+        async () =>
+          (await edit.getByRole('combobox', { name: 'Khách hàng', exact: true }).inputValue()) ===
+          customer.name,
+        { message: 'Mở sửa lại phải thấy tên khách hàng đã lưu' },
+      )
+      .toBe(true);
     for (const branch of branches.slice(0, 2)) {
       await edit.getByRole('checkbox', { name: branch.name, exact: true }).uncheck();
     }

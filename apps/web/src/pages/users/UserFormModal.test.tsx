@@ -298,7 +298,7 @@ describe('AD-01 UserFormModal', () => {
     await i18n.changeLanguage('vi');
   });
 
-  it('08-5.1: chọn ADMIN thì ô tất cả trạm bật và khóa, bỏ ADMIN thì trở lại, POST và PUT đều gửi true', async () => {
+  it('08-5.1: chọn ADMIN thì ô tất cả trạm bật và khóa, bỏ ADMIN thì trở lại, POST gửi true', async () => {
     const { writes } = mockApi();
     renderTab();
     await fillInternal();
@@ -317,16 +317,18 @@ describe('AD-01 UserFormModal', () => {
         bodyHas(writes()[0]!.body, 'role_codes', ['ENG', 'ADMIN']),
       'POST có ADMIN phải gửi all_stations true',
     );
-    cleanup();
-    clearScopedWriteState();
+  });
+
+  it('08-5.2: sửa người thường thành ADMIN thì PUT gửi true', async () => {
+    const { writes } = mockApi();
     renderTab();
     await screen.findByTestId('user-row-102');
     await openEditReady(USER_B);
     fireEvent.click(check('Vai Quản Trị'));
     fireEvent.click(saveButton());
-    await waitFor(() => expect(writes().length).toBe(2));
+    await waitFor(() => expect(writes().length).toBe(1));
     expectSafe(
-      writes()[1]!.method === 'PUT' && writes()[1]!.body['all_stations'] === true,
+      writes()[0]!.method === 'PUT' && writes()[0]!.body['all_stations'] === true,
       'PUT có ADMIN phải gửi all_stations true',
     );
   });
