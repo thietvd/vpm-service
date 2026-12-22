@@ -1,0 +1,196 @@
+{
+  "title": "Users and roles",
+  "subtitle": "Manage accounts, roles, station scope and password resets.",
+  "emptyValue": "—",
+  "tabs": {
+    "label": "Users and roles",
+    "users": "Users",
+    "roles": "Roles"
+  },
+  "permissions": {
+    "user": {
+      "manage": "Manage users"
+    },
+    "role": {
+      "manage": "Manage roles"
+    },
+    "station": {
+      "manage": "Manage service stations"
+    },
+    "team": {
+      "view": "View engineer teams",
+      "manage": "Manage engineer teams"
+    },
+    "catalog": {
+      "manage": "Manage catalogs"
+    },
+    "settings": {
+      "manage": "Manage system settings"
+    },
+    "audit": {
+      "view": "View activity log",
+      "view_auth": "View authentication log"
+    },
+    "customer": {
+      "view": "View customers",
+      "manage": "Manage customers"
+    },
+    "contact": {
+      "manage": "Manage customer contacts"
+    },
+    "equipment": {
+      "view": "View equipment",
+      "manage": "Manage equipment",
+      "view_sensitive": "View sensitive equipment details"
+    },
+    "sla": {
+      "manage": "Manage SLA and working calendars"
+    }
+  },
+  "picker": {
+    "filterLabel": "Filter {{label}}",
+    "filterPlaceholder": "Type to filter",
+    "empty": "There is nothing to select yet.",
+    "noMatches": "No items match your keyword.",
+    "selectedCount_one": "{{count}} item selected",
+    "selectedCount_other": "{{count}} items selected"
+  },
+  "pagination": {
+    "next": "Next page",
+    "previous": "Previous page",
+    "first": "First page",
+    "last": "Last page",
+    "dots": "More pages",
+    "page": "Page {{page}}"
+  },
+  "users": {
+    "summaryCount_one": "{{count}} user in total",
+    "summaryCount_other": "{{count}} users in total",
+    "allStations": "All stations",
+    "unknownStation": "Station outside your visible list",
+    "unknownTeam": "Team outside your visible list",
+    "columns": {
+      "full_name": "Full name",
+      "username": "Username",
+      "roles": "Roles",
+      "stations": "Stations",
+      "team": "Engineer team",
+      "locked": "Status",
+      "last_login_at": "Last sign-in",
+      "updated_at": "Updated at",
+      "actions": "Actions"
+    },
+    "status": {
+      "locked": "Locked",
+      "active": "Active"
+    },
+    "filters": {
+      "search": "Search users",
+      "searchPlaceholder": "Username or full name",
+      "apply": "Search",
+      "role": "Filter by role",
+      "allRoles": "All roles",
+      "station": "Filter by station",
+      "allStations": "All stations in scope",
+      "locked": "Filter by status",
+      "lockedAll": "All statuses"
+    },
+    "actions": {
+      "create": "Create user",
+      "edit": "Edit",
+      "editUser": "Edit user {{name}}",
+      "reset": "Reset password",
+      "resetUser": "Reset password for {{name}}",
+      "resetSelf": "You cannot reset your own password. Change it on the Account page.",
+      "save": "Save",
+      "saving": "Saving...",
+      "cancel": "Cancel",
+      "retryReload": "Reload",
+      "retrySession": "Retry session refresh"
+    },
+    "empty": {
+      "none": "There are no users in your scope yet. Choose Create user to add an account.",
+      "noMatches": "No users match the filters."
+    },
+    "notices": {
+      "saved": "User \"{{name}}\" was saved.",
+      "savedReloadFailed": "User \"{{name}}\" was saved, but the list could not be reloaded.",
+      "savedReloadFailedGeneric": "Saved, but the user list could not be reloaded.",
+      "savedSessionFailed": "User \"{{name}}\" was saved, but your session could not be refreshed.",
+      "savedSessionFailedGeneric": "Saved, but your session could not be refreshed.",
+      "passwordReset": "The password for \"{{name}}\" was reset."
+    },
+    "form": {
+      "createTitle": "Create user",
+      "editTitle": "Edit user",
+      "loadingBase": "Loading user details...",
+      "baseNotReady": "The latest details of this user are not available. Reload them before saving.",
+      "username": "Username",
+      "full_name": "Full name",
+      "email": "Email",
+      "phone": "Phone number",
+      "locale": "Language",
+      "roles": "Roles",
+      "rolesHint": "You can select several roles. The bank signer role cannot be combined with other roles.",
+      "roleNotAssignable": "You do not have enough permissions to assign this role.",
+      "allStations": "All stations",
+      "allStationsAdmin": "The Administrator role always covers all stations.",
+      "allStationsLocked": "Only someone with all-station scope can change this.",
+      "stations": "Service stations",
+      "stationsHint": "Selecting a parent station also grants access to its child stations.",
+      "team": "Engineer team",
+      "teamNone": "No team",
+      "teamOutside": "Current team (outside your visible list)",
+      "teamOption": "{{name}} – {{station}}",
+      "customer": "Customer",
+      "customerPlaceholder": "Select a customer",
+      "customerCurrent": "Current customer",
+      "customerSearch": "Find a customer",
+      "customerSearchPlaceholder": "Customer name",
+      "customerSearchApply": "Find customer",
+      "customerEmpty": "No matching customers found.",
+      "branches": "Branches",
+      "branchesHint": "Selecting no branch means the user can sign for every branch of the customer.",
+      "branchesSelectCustomerFirst": "Select a customer first to load its branches.",
+      "locked": "Lock account",
+      "lockedHint": "Locking an account signs the user out of every session.",
+      "sourceLoading": "Loading list...",
+      "sourceLoadError": "The list could not be loaded. The current value is kept.",
+      "errors": {
+        "required": "Please fill in this field.",
+        "tooLong": "The value is longer than allowed.",
+        "emailInvalid": "The email format is not valid.",
+        "rolesRequired": "Please select at least one role.",
+        "stationsRequired": "Please select at least one station or turn on All stations.",
+        "invalid": "The value is not valid."
+      }
+    },
+    "reset": {
+      "title": "Reset password",
+      "body": "Issue a new temporary password for \"{{name}}\" ({{username}})?",
+      "consequence": "The current password stops working and every open session is signed out. The user must change the password at the next sign-in.",
+      "confirm": "Confirm reset",
+      "sending": "Resetting..."
+    },
+    "secret": {
+      "title": "Temporary password",
+      "body": "Give this temporary password to the user. It is shown once and cannot be viewed again after closing.",
+      "account": "Username",
+      "value": "Temporary password",
+      "close": "Noted, close"
+    }
+  },
+  "roles": {
+    "summaryCount_one": "{{count}} role in total",
+    "summaryCount_other": "{{count}} roles in total",
+    "permissionCount_one": "{{count}} permission",
+    "permissionCount_other": "{{count}} permissions",
+    "empty": "There are no roles yet.",
+    "columns": {
+      "name": "Role name",
+      "code": "Code",
+      "permissions": "Permissions",
+      "updated_at": "Updated at"
+    }
+  }
+}
