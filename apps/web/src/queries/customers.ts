@@ -1,8 +1,10 @@
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
-import { listBranches, listCustomers } from '@vpm/api-client';
+import { getCustomer, listBranches, listCustomers } from '@vpm/api-client';
 import type { BranchDto, CustomerDto, ListCustomersQuery, Page } from '@vpm/shared';
 import { http } from '../api/http';
 import { useSession } from '../session/useSession';
+import { useSessionReady } from '../session/useSessionReady';
+import { useScopedQuery } from './scoped-query';
 
 const PG_INT_MAX = 2_147_483_647;
 
@@ -16,6 +18,25 @@ export function useListCustomers(
     queryKey: ['customers', 'listCustomers', userId, query ?? null],
     queryFn: ({ signal }) => listCustomers(http, query, signal),
     enabled: enabled && userId !== null,
+  });
+}
+
+export function useGetCustomer(
+  id: number | null,
+  enabled = true,
+): UseQueryResult<CustomerDto, Error> {
+  const { ready, userId, isReadyNow } = useSessionReady({ permission: 'customer.view' });
+  return useScopedQuery<CustomerDto>({
+    queryKey: ['customers', 'getCustomer', userId, id],
+    ready,
+    isReadyNow,
+    queryFn: (signal) => {
+      if (id === null) {
+        throw new Error('Invalid customer id');
+      }
+      return getCustomer(http, id, signal);
+    },
+    enabled: enabled && id !== null,
   });
 }
 

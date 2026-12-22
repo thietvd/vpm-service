@@ -5,9 +5,7 @@ import { equipmentKeys } from '../../src/queries/equipment';
 import { orgKeys } from '../../src/queries/org';
 import { slaKeys } from '../../src/queries/sla';
 import { teamsKeys } from '../../src/queries/teams';
-
-// getUser chưa có hook đọc. Chuyển builder về queries/ khi có hook.
-const getUserKey = (userId: number, id: number) => ['org', 'getUser', userId, id] as const;
+import { usersKeys } from '../../src/queries/users';
 
 export function seedK7Cache(queryClient: QueryClient, userId: number): readonly QueryKey[] {
   const page = { page: 1, page_size: 50 };
@@ -15,7 +13,7 @@ export function seedK7Cache(queryClient: QueryClient, userId: number): readonly 
     orgKeys.listStations(userId),
     orgKeys.listCandidates(userId, { station_id: 10 }),
     orgKeys.listUsers(userId, page),
-    getUserKey(userId, 7),
+    usersKeys.getUser(userId, 7),
     teamsKeys.listTeams(userId),
     equipmentKeys.listEquipment(userId, page),
     slaKeys.listSlaLevels(userId),
