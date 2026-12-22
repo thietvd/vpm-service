@@ -1,8 +1,6 @@
 import type { Page, RoleDto, UserDto, UserPreferenceDto } from '@vpm/shared';
 import {
-  expectAllTouchTargets,
   expectExactIdSet,
-  expectInViewport,
   expectNoOverflowInPageAndDialogs,
   expectSafe,
   expectUiIdsMatchApi,
@@ -16,14 +14,23 @@ import {
   createUserViaApi,
 } from './teams.fixture';
 import {
+  blankPages,
+  clickSafely,
+  closeSafely,
   createBranchViaApi,
+  expectCount,
   expectEventually,
   expectMobileInputFont,
+  expectPath,
   expectRejectedUnchanged,
+  expectState,
   expectTempPasswordGone,
+  expectText,
   fillField,
   findUserViaApi,
+  fitsWidth,
   getUserViaApi,
+  inViewportSafely,
   listCustomersPage,
   listUserAudit,
   loginAndChangeOnScreen,
@@ -35,15 +42,20 @@ import {
   pickOption,
   putBodyOf,
   readErrorCode,
+  readInputValue,
   readRowIds,
   readTempPassword,
   roleNameOf,
   rowButton,
+  safely,
   sameUserExcept,
   scrollDialogToEnd,
+  scrollSafely,
   searchUser,
+  setCheckedSafely,
   setViewportAndWaitLayout,
   takeTempPassword,
+  touchTargetsSafely,
   trackGets,
   uniqueSuffix,
   VIEWPORTS,
@@ -51,6 +63,11 @@ import {
 } from './users.fixture';
 
 test.describe('Real API E2E — AD-01 Người dùng', () => {
+  // Ca hỏng thì Playwright chụp cây ARIA của trang còn mở vào error-context.md.
+  test.afterEach(async ({ browser }) => {
+    await Promise.all(browser.contexts().map(blankPages));
+  });
+
   test('08-8, 08-20a, 08-5: tạo người nội bộ trên màn, trùng tên giữ nháp, chỉ sửa tên giữ mọi liên kết, ADMIN luôn tất cả trạm', async ({
     adminSession,
     apiCall,
@@ -76,24 +93,36 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
 
     const page = await adminSession.context.newPage();
     await withLiveServers(() => openUsersPage(page));
-    await page.getByRole('button', { name: 'Tạo người dùng', exact: true }).click();
+    await clickSafely(
+      page.getByRole('button', { name: 'Tạo người dùng', exact: true }),
+      'Tạo người dùng',
+    );
     const dialog = page.getByRole('dialog');
     await waitModalReady(dialog);
+    const email = `ktv.${suffix}@example.com`;
     const username = dialog.getByRole('textbox', { name: 'Tên đăng nhập', exact: true });
     const duplicate = page.waitForResponse(
       (res) => res.request().method() === 'POST' && new URL(res.url()).pathname === '/api/v1/users',
     );
     await fillField(dialog, 'Tên đăng nhập', lead.user.username);
     await fillField(dialog, 'Họ và tên', `KTV ${suffix}`);
-    await fillField(dialog, 'Email', 'ktv.moi@example.com');
+    await fillField(dialog, 'Email', email);
     await fillField(dialog, 'Số điện thoại', '0900000003');
     for (const code of ['ENG', 'TEAM_LEAD']) {
-      await dialog.getByRole('checkbox', { name: roleName(code) }).check();
+      await setCheckedSafely(
+        dialog.getByRole('checkbox', { name: roleName(code) }),
+        true,
+        'Vai trò',
+      );
     }
-    await dialog.getByRole('checkbox', { name: tree.level2.name, exact: true }).check();
+    await setCheckedSafely(
+      dialog.getByRole('checkbox', { name: tree.level2.name, exact: true }),
+      true,
+      'Trạm',
+    );
     await pickOption(page, dialog, 'Nhóm KTV', `${team.name} – ${tree.level4.name}`);
     const save = dialog.getByRole('button', { name: 'Lưu', exact: true });
-    await save.click();
+    await clickSafely(save, 'Lưu');
     expect((await duplicate).status(), 'Trùng tên đăng nhập phải trả 409').toBe(409);
     await expectEventually(
       async () => (await username.getAttribute('aria-invalid')) === 'true',
@@ -102,27 +131,32 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
     const kept: readonly [string, string][] = [
       ['Tên đăng nhập', lead.user.username],
       ['Họ và tên', `KTV ${suffix}`],
-      ['Email', 'ktv.moi@example.com'],
+      ['Email', email],
       ['Số điện thoại', '0900000003'],
     ];
     for (const [label, value] of kept) {
       const input = dialog.getByRole('textbox', { name: label, exact: true });
-      expectSafe((await input.inputValue()) === value, 'Ô đã nhập phải còn nguyên sau lỗi 409');
+      expectSafe(
+        (await readInputValue(input, label)) === value,
+        'Ô đã nhập phải còn nguyên sau lỗi 409',
+      );
     }
     for (const label of [roleName('ENG'), roleName('TEAM_LEAD'), tree.level2.name]) {
-      expectSafe(
-        await dialog.getByRole('checkbox', { name: label }).isChecked(),
+      await expectEventually(
+        () => dialog.getByRole('checkbox', { name: label }).isChecked(),
         'Vai trò và trạm đã chọn phải còn sau lỗi 409',
       );
     }
     expectSafe(
-      (await dialog.getByRole('combobox', { name: 'Nhóm KTV', exact: true }).inputValue()) ===
-        `${team.name} – ${tree.level4.name}`,
+      (await readInputValue(
+        dialog.getByRole('combobox', { name: 'Nhóm KTV', exact: true }),
+        'Nhóm KTV',
+      )) === `${team.name} – ${tree.level4.name}`,
       'Nhóm đã chọn phải còn sau lỗi 409',
     );
-    await expect(save).toBeEnabled();
+    await expectState(save, 'enabled', 'Lưu');
     await fillField(dialog, 'Tên đăng nhập', `ktv.${suffix}`);
-    await save.click();
+    await clickSafely(save, 'Lưu');
     await takeTempPassword(page);
 
     const created = await findUserViaApi(apiCall, adminSession, `ktv.${suffix}`);
@@ -130,9 +164,7 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
     expectExactIdSet(before.roles, ['ENG', 'TEAM_LEAD'], 'Vai trò sau tạo');
     expectExactIdSet(before.station_ids, [tree.level2.id], 'Chỉ đúng một trạm cha');
     expectSafe(
-      before.team_id === team.id &&
-        before.email === 'ktv.moi@example.com' &&
-        before.phone === '0900000003',
+      before.team_id === team.id && before.email === email && before.phone === '0900000003',
       'Nhóm, email, điện thoại sau tạo phải đúng',
     );
 
@@ -141,14 +173,14 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
     const edit = await openEditDialog(page, created.id);
     await fillField(edit, 'Họ và tên', `KTV Sửa ${suffix}`);
     const putPromise = page.waitForRequest((req) => req.method() === 'PUT');
-    await edit.getByRole('button', { name: 'Lưu', exact: true }).click();
+    await clickSafely(edit.getByRole('button', { name: 'Lưu', exact: true }), 'Lưu');
     const body = (await putPromise).postDataJSON() as Record<string, unknown>;
     expectSafe(
       !Object.hasOwn(body, 'team_id') && !Object.hasOwn(body, 'branch_ids'),
       'PUT không được có khóa team_id, branch_ids',
     );
     expectExactIdSet(body['station_ids'] as number[], [tree.level2.id], 'Trạm trong thân PUT');
-    await expect(edit).toBeHidden();
+    await expectState(edit, 'hidden', 'Hộp sửa');
     const after = await getUserViaApi(apiCall, adminSession, created.id);
     expectSafe(
       sameUserExcept(before, after, `KTV Sửa ${suffix}`),
@@ -156,14 +188,18 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
     );
 
     // 08-5: thêm ADMIN thì ô tất cả trạm bật và khóa, lưu rồi tải lại còn đủ.
-    await expect(page.getByTestId(`user-row-${created.id}`)).toBeVisible();
+    await expectState(page.getByTestId(`user-row-${created.id}`), 'visible', 'Dòng người dùng');
     const adminEdit = await openEditDialog(page, created.id);
-    await adminEdit.getByRole('checkbox', { name: roleName('ADMIN') }).check();
+    await setCheckedSafely(
+      adminEdit.getByRole('checkbox', { name: roleName('ADMIN') }),
+      true,
+      'Vai trò',
+    );
     const all = adminEdit.getByRole('checkbox', { name: 'Tất cả trạm' });
-    await expect(all).toBeChecked();
-    await expect(all).toBeDisabled();
-    await adminEdit.getByRole('button', { name: 'Lưu', exact: true }).click();
-    await expect(adminEdit).toBeHidden();
+    await expectState(all, 'checked', 'Tất cả trạm');
+    await expectState(all, 'disabled', 'Tất cả trạm');
+    await clickSafely(adminEdit.getByRole('button', { name: 'Lưu', exact: true }), 'Lưu');
+    await expectState(adminEdit, 'hidden', 'Hộp sửa');
     const promoted = await getUserViaApi(apiCall, adminSession, created.id);
     expectExactIdSet(promoted.roles, ['ADMIN', 'ENG', 'TEAM_LEAD'], 'Vai trò sau khi thêm ADMIN');
     expectSafe(promoted.all_stations, 'ADMIN phải có tất cả trạm');
@@ -192,20 +228,35 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
 
     const page = await adminSession.context.newPage();
     await withLiveServers(() => openUsersPage(page));
-    await page.getByRole('button', { name: 'Tạo người dùng', exact: true }).click();
+    await clickSafely(
+      page.getByRole('button', { name: 'Tạo người dùng', exact: true }),
+      'Tạo người dùng',
+    );
     const dialog = page.getByRole('dialog');
     await waitModalReady(dialog);
     await fillField(dialog, 'Tên đăng nhập', `ky.${suffix}`);
     await fillField(dialog, 'Họ và tên', `Ký ${suffix}`);
-    await dialog.getByRole('checkbox', { name: roleName('CUSTOMER_SIGNER') }).check();
-    await expect(dialog.getByTestId('user-stations')).toHaveCount(0);
-    await dialog.getByRole('button', { name: 'Trang 2', exact: true }).click();
-    await expect(dialog.getByRole('combobox', { name: 'Khách hàng', exact: true })).toBeEnabled();
+    await setCheckedSafely(
+      dialog.getByRole('checkbox', { name: roleName('CUSTOMER_SIGNER') }),
+      true,
+      'Vai trò',
+    );
+    await expectCount(dialog.getByTestId('user-stations'), 0, 'Ô chọn trạm');
+    await clickSafely(dialog.getByRole('button', { name: 'Trang 2', exact: true }), 'Trang 2');
+    await expectState(
+      dialog.getByRole('combobox', { name: 'Khách hàng', exact: true }),
+      'enabled',
+      'Khách hàng',
+    );
     await pickOption(page, dialog, 'Khách hàng', customer.name);
     for (const branch of branches.slice(0, 2)) {
-      await dialog.getByRole('checkbox', { name: branch.name, exact: true }).check();
+      await setCheckedSafely(
+        dialog.getByRole('checkbox', { name: branch.name, exact: true }),
+        true,
+        'Chi nhánh',
+      );
     }
-    await dialog.getByRole('button', { name: 'Lưu', exact: true }).click();
+    await clickSafely(dialog.getByRole('button', { name: 'Lưu', exact: true }), 'Lưu');
     await takeTempPassword(page);
     const signer = await findUserViaApi(apiCall, adminSession, `ky.${suffix}`);
     const saved = await getUserViaApi(apiCall, adminSession, signer.id);
@@ -219,19 +270,21 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
     await withLiveServers(() => page.reload());
     await searchUser(page, `ky.${suffix}`);
     const edit = await openEditDialog(page, signer.id);
-    await expect
-      .poll(
-        async () =>
-          (await edit.getByRole('combobox', { name: 'Khách hàng', exact: true }).inputValue()) ===
-          customer.name,
-        { message: 'Mở sửa lại phải thấy tên khách hàng đã lưu' },
-      )
-      .toBe(true);
+    await expectEventually(
+      async () =>
+        (await edit.getByRole('combobox', { name: 'Khách hàng', exact: true }).inputValue()) ===
+        customer.name,
+      'Mở sửa lại phải thấy tên khách hàng đã lưu',
+    );
     for (const branch of branches.slice(0, 2)) {
-      await edit.getByRole('checkbox', { name: branch.name, exact: true }).uncheck();
+      await setCheckedSafely(
+        edit.getByRole('checkbox', { name: branch.name, exact: true }),
+        false,
+        'Chi nhánh',
+      );
     }
-    await edit.getByRole('button', { name: 'Lưu', exact: true }).click();
-    await expect(edit).toBeHidden();
+    await clickSafely(edit.getByRole('button', { name: 'Lưu', exact: true }), 'Lưu');
+    await expectState(edit, 'hidden', 'Hộp sửa');
     const cleared = await getUserViaApi(apiCall, adminSession, signer.id);
     expectSafe(
       cleared.branch_ids?.length === 0 && cleared.customer_id === customer.id,
@@ -253,14 +306,25 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
     const roleName = await roleNameOf(apiCall, adminSession);
     const page = await adminSession.context.newPage();
     await withLiveServers(() => openUsersPage(page));
-    await page.getByRole('button', { name: 'Tạo người dùng', exact: true }).click();
+    await clickSafely(
+      page.getByRole('button', { name: 'Tạo người dùng', exact: true }),
+      'Tạo người dùng',
+    );
     const dialog = page.getByRole('dialog');
     await waitModalReady(dialog);
     await fillField(dialog, 'Tên đăng nhập', `mk.${suffix}`);
     await fillField(dialog, 'Họ và tên', name);
-    await dialog.getByRole('checkbox', { name: roleName('ENG') }).check();
-    await dialog.getByRole('checkbox', { name: tree.level3.name, exact: true }).check();
-    await dialog.getByRole('button', { name: 'Lưu', exact: true }).click();
+    await setCheckedSafely(
+      dialog.getByRole('checkbox', { name: roleName('ENG') }),
+      true,
+      'Vai trò',
+    );
+    await setCheckedSafely(
+      dialog.getByRole('checkbox', { name: tree.level3.name, exact: true }),
+      true,
+      'Trạm',
+    );
+    await clickSafely(dialog.getByRole('button', { name: 'Lưu', exact: true }), 'Lưu');
     const firstTemp = await takeTempPassword(page);
     expectSafe(!(await pageKeepsText(page, firstTemp)), 'Đóng hộp thì trang không còn mật khẩu');
     const user = await findUserViaApi(apiCall, adminSession, `mk.${suffix}`);
@@ -283,13 +347,16 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
       });
       await searchUser(page, `mk.${suffix}`);
       const reset = rowButton(page, user.id, /^Cấp lại mật khẩu cho /);
-      await reset.click();
+      await clickSafely(reset, 'Cấp lại mật khẩu');
       await waitModalReady(page.getByRole('dialog'));
-      await page.getByRole('button', { name: 'Hủy', exact: true }).click();
-      await expect(page.getByRole('dialog')).toBeHidden();
+      await clickSafely(page.getByRole('button', { name: 'Hủy', exact: true }), 'Hủy');
+      await expectState(page.getByRole('dialog'), 'hidden', 'Hộp');
       expect(posts.length).toBe(0);
-      await reset.click();
-      await page.getByRole('button', { name: 'Xác nhận cấp lại', exact: true }).click();
+      await clickSafely(reset, 'Cấp lại mật khẩu');
+      await clickSafely(
+        page.getByRole('button', { name: 'Xác nhận cấp lại', exact: true }),
+        'Xác nhận cấp lại',
+      );
       const secondTemp = await takeTempPassword(page);
       expectSafe(
         posts.length === 1 &&
@@ -327,7 +394,7 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
         'Nhật ký không được có mật khẩu tạm',
       );
     } finally {
-      await Promise.all(contexts.map((context) => context.close()));
+      await Promise.all(contexts.map(closeSafely));
       await page.close();
     }
   });
@@ -349,29 +416,35 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
     const page = await adminSession.context.newPage();
     const usersLink = page.getByRole('link', { name: 'Người dùng', exact: true });
     const resetThenGoBack = async (backPath: string) => {
-      await expect(page).toHaveURL(`${WEB_ORIGIN}/nguoi-dung`);
-      await rowButton(page, user.id, /^Cấp lại mật khẩu cho /).click();
-      await page.getByRole('button', { name: 'Xác nhận cấp lại', exact: true }).click();
+      await expectPath(page, '/nguoi-dung');
+      await clickSafely(
+        rowButton(page, user.id, /^Cấp lại mật khẩu cho /),
+        'Nút trên dòng người dùng',
+      );
+      await clickSafely(
+        page.getByRole('button', { name: 'Xác nhận cấp lại', exact: true }),
+        'Xác nhận cấp lại',
+      );
       const secret = await readTempPassword(page);
       await page.goBack();
-      await expect(page).toHaveURL(`${WEB_ORIGIN}${backPath}`);
+      await expectPath(page, backPath);
       await expectTempPasswordGone(page, secret);
       await page.goForward();
-      await expect(page).toHaveURL(`${WEB_ORIGIN}/nguoi-dung`);
-      await expect(page.getByTestId(`user-row-${user.id}`)).toBeVisible();
+      await expectPath(page, '/nguoi-dung');
+      await expectState(page.getByTestId(`user-row-${user.id}`), 'visible', 'Dòng người dùng');
       await expectTempPasswordGone(page, secret);
     };
 
     // Mục trước cùng route, chỉ khác phần tìm kiếm.
     await withLiveServers(() => page.goto('/nguoi-dung?tu=1'));
-    await expect(page.getByTestId('users-total')).toBeVisible();
-    await usersLink.click();
+    await expectState(page.getByTestId('users-total'), 'visible', 'Tổng số người dùng');
+    await clickSafely(usersLink, 'Người dùng');
     await resetThenGoBack('/nguoi-dung?tu=1');
 
     // Mục trước là màn khác.
-    await page.getByRole('link', { name: 'Nhóm KTV', exact: true }).click();
-    await expect(page).toHaveURL(`${WEB_ORIGIN}/nhom-ktv`);
-    await usersLink.click();
+    await clickSafely(page.getByRole('link', { name: 'Nhóm KTV', exact: true }), 'Nhóm KTV');
+    await expectPath(page, '/nhom-ktv');
+    await clickSafely(usersLink, 'Người dùng');
     await resetThenGoBack('/nhom-ktv');
     await page.close();
   });
@@ -406,9 +479,13 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
       await searchUser(page, created.user.username);
       for (const locked of [true, false]) {
         const dialog = await openEditDialog(page, created.user.id);
-        await dialog.getByRole('checkbox', { name: 'Khóa tài khoản' }).setChecked(locked);
-        await dialog.getByRole('button', { name: 'Lưu', exact: true }).click();
-        await expect(dialog).toBeHidden();
+        await setCheckedSafely(
+          dialog.getByRole('checkbox', { name: 'Khóa tài khoản' }),
+          locked,
+          'Khóa tài khoản',
+        );
+        await clickSafely(dialog.getByRole('button', { name: 'Lưu', exact: true }), 'Lưu');
+        await expectState(dialog, 'hidden', 'Hộp');
         const stored = await getUserViaApi(apiCall, adminSession, created.user.id);
         expect(stored.locked).toBe(locked);
         if (locked) {
@@ -419,11 +496,15 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
         if (locked) {
           expect(await readErrorCode(attempt)).toBe('ACCOUNT_DISABLED');
         }
-        await expect(rowButton(page, created.user.id, /^Sửa người dùng /)).toBeEnabled();
+        await expectState(
+          rowButton(page, created.user.id, /^Sửa người dùng /),
+          'enabled',
+          'Nút trên dòng người dùng',
+        );
       }
       await page.close();
     } finally {
-      await context.close();
+      await closeSafely(context);
     }
   });
 
@@ -484,13 +565,16 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
 
     const page = await manager.context.newPage();
     await withLiveServers(() => openUsersPage(page));
-    await expect(page.getByTestId('users-total')).toHaveText('Tổng 51 người dùng');
+    await expectText(page.getByTestId('users-total'), 'Tổng 51 người dùng', 'Tổng số người dùng');
     await expectUiIdsMatchApi(
       fetchPage,
       async (pageNumber) => {
-        await page.getByRole('button', { name: `Trang ${pageNumber}`, exact: true }).click();
+        await clickSafely(
+          page.getByRole('button', { name: `Trang ${pageNumber}`, exact: true }),
+          'Nút chuyển trang',
+        );
         const items = pageNumber === 1 ? 50 : 1;
-        await expect(page.locator('[data-testid^="user-row-"]')).toHaveCount(items);
+        await expectCount(page.locator('[data-testid^="user-row-"]'), items, 'Dòng người dùng');
         return { total: 51, items: await readRowIds(page) };
       },
       'Danh sách người dùng trong phạm vi',
@@ -507,12 +591,22 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
     expect(params.get('page')).toBe('1');
 
     // 08-13a: lưu cột và bộ lọc, tải lại vẫn còn.
-    await page.getByRole('button', { name: 'Cột hiển thị', exact: true }).click();
+    await clickSafely(
+      page.getByRole('button', { name: 'Cột hiển thị', exact: true }),
+      'Cột hiển thị',
+    );
     const prefs = page.getByRole('dialog');
     await waitModalReady(prefs);
-    await prefs.getByRole('checkbox', { name: 'Nhóm KTV', exact: true }).uncheck();
-    await prefs.getByRole('button', { name: 'Lưu tùy chọn', exact: true }).click();
-    await expect(prefs).toBeHidden();
+    await setCheckedSafely(
+      prefs.getByRole('checkbox', { name: 'Nhóm KTV', exact: true }),
+      false,
+      'Nhóm KTV',
+    );
+    await clickSafely(
+      prefs.getByRole('button', { name: 'Lưu tùy chọn', exact: true }),
+      'Lưu tùy chọn',
+    );
+    await expectState(prefs, 'hidden', 'Hộp tùy chọn cột');
     const prefRes = await apiCall(manager, 'GET', '/me/preferences?screen_code=AD-01');
     expect(prefRes.status()).toBe(200);
     const stored = (await prefRes.json()) as UserPreferenceDto;
@@ -520,9 +614,13 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
     const reloaded = page.waitForRequest((req) => new URL(req.url()).pathname === '/api/v1/users');
     await withLiveServers(() => page.reload());
     expect(new URL((await reloaded).url()).searchParams.get('locked')).toBe('false');
-    await expect(page.getByTestId('users-total')).toBeVisible();
-    await expect(page.getByRole('columnheader', { name: 'Nhóm KTV', exact: true })).toHaveCount(0);
-    await expect(page.getByRole('columnheader', { name: 'Trạm', exact: true })).toHaveCount(1);
+    await expectState(page.getByTestId('users-total'), 'visible', 'Tổng số người dùng');
+    await expectCount(
+      page.getByRole('columnheader', { name: 'Nhóm KTV', exact: true }),
+      0,
+      'Nhóm KTV',
+    );
+    await expectCount(page.getByRole('columnheader', { name: 'Trạm', exact: true }), 1, 'Trạm');
     await page.close();
   });
 
@@ -545,17 +643,21 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
       const page = await session.context.newPage();
       const countGets = trackGets(page);
       await withLiveServers(() => page.goto('/nguoi-dung'));
-      await expect(page.getByRole('tab')).toHaveCount(variant.tabs.length);
+      await expectCount(page.getByRole('tab'), variant.tabs.length, 'Thẻ');
       expectExactIdSet(
         await page.getByRole('tab').allTextContents(),
         variant.tabs,
         'Tập thẻ đang hiện',
       );
-      await expect(page.locator('[data-testid$="-total"]')).toBeVisible();
+      await expectState(page.locator('[data-testid$="-total"]'), 'visible', 'Tổng số');
       if ('forbidden' in variant) {
         expect(countGets(variant.forbidden)).toBe(0);
       }
-      await expect(page.getByRole('link', { name: 'Người dùng', exact: true })).toHaveCount(1);
+      await expectCount(
+        page.getByRole('link', { name: 'Người dùng', exact: true }),
+        1,
+        'Người dùng',
+      );
       await page.close();
     }
 
@@ -570,11 +672,12 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
     try {
       const page = await coord.session.context.newPage();
       await withLiveServers(() => page.goto('/nguoi-dung'));
-      await expect(page.getByRole('heading', { level: 1 })).toHaveText('Không có quyền');
+      await expectText(page.getByRole('heading', { level: 1 }), 'Không có quyền', 'Tiêu đề trang');
       for (const path of ['/users', '/roles']) {
         expect((await apiCall(coord.session, 'GET', path)).status()).toBe(403);
       }
     } finally {
+      await blankPages(coord.session.context);
       await coord.close();
     }
   });
@@ -647,16 +750,22 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
       const page = await session.context.newPage();
       const countGets = trackGets(page);
       await withLiveServers(() => openUsersPage(page));
-      await expect(page.getByRole('button', { name: 'Tạo người dùng', exact: true })).toHaveCount(
+      await expectCount(
+        page.getByRole('button', { name: 'Tạo người dùng', exact: true }),
         variant.source === '/roles' ? 0 : 1,
+        'Tạo người dùng',
       );
       await searchUser(page, before.username);
       const dialog = await openEditDialog(page, before.id);
-      await expect(dialog.getByText(`Thiếu quyền ${variant.label}`).first()).toBeVisible();
+      await expectState(
+        dialog.getByText(`Thiếu quyền ${variant.label}`).first(),
+        'visible',
+        'Lý do thiếu quyền',
+      );
       const nextName = `Đã Sửa ${index} ${suffix}`;
       await fillField(dialog, 'Họ và tên', nextName);
-      await dialog.getByRole('button', { name: 'Lưu', exact: true }).click();
-      await expect(dialog).toBeHidden();
+      await clickSafely(dialog.getByRole('button', { name: 'Lưu', exact: true }), 'Lưu');
+      await expectState(dialog, 'hidden', 'Hộp');
       const after = await getUserViaApi(apiCall, adminSession, variant.target.id);
       expectSafe(
         sameUserExcept(before, after, nextName),
@@ -920,25 +1029,25 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
 
     const checkDialog = async (mobile: boolean, last: ReturnType<typeof dialog.getByRole>) => {
       await expectNoOverflowInPageAndDialogs(page);
-      await last.scrollIntoViewIfNeeded();
-      await expectInViewport(page, last);
+      await scrollSafely(last, 'Ô cuối của hộp');
+      await inViewportSafely(page, last, 'Ô cuối của hộp');
       const submit = dialog.locator('button[type="submit"]');
-      await submit.scrollIntoViewIfNeeded();
-      await expectInViewport(page, submit);
+      await scrollSafely(submit, 'Nút gửi');
+      await inViewportSafely(page, submit, 'Nút gửi');
       if (mobile) {
-        await expectAllTouchTargets(dialog);
+        await touchTargetsSafely(dialog, 'Hộp');
         await expectMobileInputFont(dialog);
       }
     };
     const checkListbox = async (label: string) => {
       const combobox = dialog.getByRole('combobox', { name: label, exact: true });
-      await combobox.scrollIntoViewIfNeeded();
-      await combobox.click();
+      await scrollSafely(combobox, 'Ô chọn');
+      await clickSafely(combobox, 'Ô chọn');
       const listbox = page.locator('[role="listbox"]:visible').first();
-      await expect(listbox).toBeVisible();
-      await expectAllTouchTargets(listbox);
+      await expectState(listbox, 'visible', 'Danh sách chọn');
+      await touchTargetsSafely(listbox, 'Danh sách chọn');
       await expectMobileInputFont(dialog);
-      const box = await listbox.boundingBox();
+      const box = await safely(() => listbox.boundingBox(), 'Không đo được danh sách chọn');
       const size = page.viewportSize();
       expectSafe(
         box !== null &&
@@ -950,12 +1059,12 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
         'Danh sách chọn đang mở phải nằm trọn trong màn hình',
       );
       await expectNoOverflowInPageAndDialogs(page);
-      await combobox.press('Escape');
-      await expect(listbox).toBeHidden();
+      await safely(() => combobox.press('Escape'), 'Không đóng được danh sách chọn');
+      await expectState(listbox, 'hidden', 'Danh sách chọn');
     };
     const cancel = async () => {
-      await dialog.getByRole('button', { name: 'Hủy', exact: true }).click();
-      await expect(dialog).toBeHidden();
+      await clickSafely(dialog.getByRole('button', { name: 'Hủy', exact: true }), 'Hủy');
+      await expectState(dialog, 'hidden', 'Hộp');
     };
 
     for (const { width, height, mobile } of VIEWPORTS) {
@@ -967,46 +1076,55 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
           : Promise.resolve();
       await expectNoOverflowInPageAndDialogs(page);
       if (mobile) {
-        await expectAllTouchTargets(main);
+        await touchTargetsSafely(main, 'Màn người dùng');
         await expectMobileInputFont(main);
       }
-      const badgeFits = await page
+      const badge = page
         .getByTestId(`user-row-${user.id}`)
-        .getByText('Đang hoạt động', { exact: true })
-        .evaluate((el) => el.scrollWidth <= el.clientWidth);
+        .getByText('Đang hoạt động', { exact: true });
+      const badgeFits = await fitsWidth(badge, 'Nhãn trạng thái');
       expectSafe(badgeFits, 'Nhãn trạng thái không được bị cắt');
       await capture('nguoi-dung');
 
-      await page.getByRole('tab', { name: 'Vai trò', exact: true }).click();
-      await expect(page.getByTestId('roles-total')).toBeVisible();
+      await clickSafely(page.getByRole('tab', { name: 'Vai trò', exact: true }), 'Vai trò');
+      await expectState(page.getByTestId('roles-total'), 'visible', 'Tổng số vai trò');
       await expectNoOverflowInPageAndDialogs(page);
       await capture('vai-tro');
-      await page.getByRole('tab', { name: 'Người dùng', exact: true }).click();
-      await expect(page.getByTestId(`user-row-${user.id}`)).toBeVisible();
+      await clickSafely(page.getByRole('tab', { name: 'Người dùng', exact: true }), 'Người dùng');
+      await expectState(page.getByTestId(`user-row-${user.id}`), 'visible', 'Dòng người dùng');
 
       // Hộp tạo nội bộ, chọn ADMIN thì khóa ô tất cả trạm.
-      await page.getByRole('button', { name: 'Tạo người dùng', exact: true }).click();
+      await clickSafely(
+        page.getByRole('button', { name: 'Tạo người dùng', exact: true }),
+        'Tạo người dùng',
+      );
       await waitModalReady(dialog);
       const admin = dialog.getByRole('checkbox', { name: roleName('ADMIN') });
-      await admin.check();
+      await setCheckedSafely(admin, true, 'Vai trò quản trị');
       const all = dialog.getByRole('checkbox', { name: 'Tất cả trạm' });
-      await expect(all).toBeDisabled();
-      await all.scrollIntoViewIfNeeded();
+      await expectState(all, 'disabled', 'Tất cả trạm');
+      await scrollSafely(all, 'Tất cả trạm');
       await capture('admin-tat-ca-tram');
-      await admin.uncheck();
-      await expect(
+      await setCheckedSafely(admin, false, 'Vai trò quản trị');
+      await expectState(
         dialog.getByRole('checkbox', { name: tree.level4.name, exact: true }),
-      ).toBeVisible();
+        'visible',
+        'Trạm',
+      );
       await checkDialog(mobile, dialog.getByRole('combobox', { name: 'Nhóm KTV', exact: true }));
       if (mobile) {
         await checkListbox('Nhóm KTV');
       }
 
       // Người ký.
-      await dialog.getByRole('checkbox', { name: roleName('CUSTOMER_SIGNER') }).check();
+      await setCheckedSafely(
+        dialog.getByRole('checkbox', { name: roleName('CUSTOMER_SIGNER') }),
+        true,
+        'Vai trò',
+      );
       await pickOption(page, dialog, 'Khách hàng', customer.name);
       const branchBox = dialog.getByRole('checkbox', { name: branch.name, exact: true });
-      await branchBox.check();
+      await setCheckedSafely(branchBox, true, 'Chi nhánh');
       await checkDialog(mobile, branchBox);
       if (mobile) {
         await checkListbox('Khách hàng');
@@ -1018,21 +1136,25 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
       // Hộp sửa, bỏ chọn một vai trò.
       const edit = await openEditDialog(page, user.id);
       const leadBox = edit.getByRole('checkbox', { name: roleName('TEAM_LEAD') });
-      await expect(leadBox).toBeChecked();
-      await leadBox.uncheck();
-      await expect(leadBox).not.toBeChecked();
+      await expectState(leadBox, 'checked', 'Vai trò trưởng nhóm');
+      await setCheckedSafely(leadBox, false, 'Vai trò trưởng nhóm');
+      await expectState(leadBox, 'unchecked', 'Vai trò trưởng nhóm');
       await checkDialog(mobile, edit.getByRole('checkbox', { name: 'Khóa tài khoản' }));
       await cancel();
 
-      await rowButton(page, user.id, /^Cấp lại mật khẩu cho /).click();
+      await clickSafely(
+        rowButton(page, user.id, /^Cấp lại mật khẩu cho /),
+        'Nút trên dòng người dùng',
+      );
       await waitModalReady(dialog);
       await expectNoOverflowInPageAndDialogs(page);
       if (mobile) {
-        await expectAllTouchTargets(dialog);
+        await touchTargetsSafely(dialog, 'Hộp');
       }
-      await expectInViewport(
+      await inViewportSafely(
         page,
         dialog.getByRole('button', { name: 'Xác nhận cấp lại', exact: true }),
+        'Xác nhận cấp lại',
       );
       await capture('xac-nhan-cap-lai');
       await cancel();
@@ -1046,8 +1168,8 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
     expect(renamed.status()).toBe(200);
     await withLiveServers(() => page.reload());
     const row = page.getByTestId(`user-row-${user.id}`);
-    await expect(row).toBeVisible();
-    const fits = await row.evaluate((el) => el.scrollWidth <= el.clientWidth);
+    await expectState(row, 'visible', 'Dòng người dùng');
+    const fits = await fitsWidth(row, 'Dòng người dùng');
     expectSafe(fits, 'Tên dài phải xuống dòng trong thẻ');
 
     // Bản tiếng Anh.
@@ -1068,38 +1190,48 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
       await setViewportAndWaitLayout(page, width, height);
       const capture = (name: string) =>
         maybeCaptureScreenshot(page, `ad01-${name}-en-${width}x${height}.png`);
-      await expect(page.getByRole('heading', { level: 1 })).toHaveText('Users and roles');
-      await expect(page.getByTestId(`user-row-${user.id}`)).toBeVisible();
+      await expectText(page.getByRole('heading', { level: 1 }), 'Users and roles', 'Tiêu đề trang');
+      await expectState(page.getByTestId(`user-row-${user.id}`), 'visible', 'Dòng người dùng');
       await expectNoOverflowInPageAndDialogs(page);
       await capture('nguoi-dung');
-      await page.getByRole('tab', { name: 'Roles', exact: true }).click();
-      await expect(page.getByTestId('roles-total')).toBeVisible();
+      await clickSafely(page.getByRole('tab', { name: 'Roles', exact: true }), 'Roles');
+      await expectState(page.getByTestId('roles-total'), 'visible', 'Tổng số vai trò');
       await expectNoOverflowInPageAndDialogs(page);
       await capture('vai-tro');
-      await page.getByRole('tab', { name: 'Users', exact: true }).click();
-      await page.getByRole('button', { name: 'Create user', exact: true }).click();
+      await clickSafely(page.getByRole('tab', { name: 'Users', exact: true }), 'Users');
+      await clickSafely(
+        page.getByRole('button', { name: 'Create user', exact: true }),
+        'Create user',
+      );
       await waitModalReady(dialog);
       const admin = dialog.getByRole('checkbox', { name: englishName('ADMIN') });
-      await admin.check();
-      await dialog.getByRole('checkbox', { name: 'All stations' }).scrollIntoViewIfNeeded();
+      await setCheckedSafely(admin, true, 'Vai trò quản trị');
+      await scrollSafely(dialog.getByRole('checkbox', { name: 'All stations' }), 'All stations');
       await expectNoOverflowInPageAndDialogs(page);
       await capture('admin-tat-ca-tram');
-      await admin.uncheck();
-      await dialog.getByRole('checkbox', { name: englishName('CUSTOMER_SIGNER') }).check();
+      await setCheckedSafely(admin, false, 'Vai trò quản trị');
+      await setCheckedSafely(
+        dialog.getByRole('checkbox', { name: englishName('CUSTOMER_SIGNER') }),
+        true,
+        'Vai trò',
+      );
       await pickOption(page, dialog, 'Customer', customer.name);
       const branchBox = dialog.getByRole('checkbox', { name: branch.name, exact: true });
-      await branchBox.check();
+      await setCheckedSafely(branchBox, true, 'Chi nhánh');
       await scrollDialogToEnd(dialog);
       await expectNoOverflowInPageAndDialogs(page);
       await capture('chon-chi-nhanh');
-      await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
-      await expect(dialog).toBeHidden();
-      await rowButton(page, user.id, /^Reset password for /).click();
+      await clickSafely(dialog.getByRole('button', { name: 'Cancel', exact: true }), 'Cancel');
+      await expectState(dialog, 'hidden', 'Hộp');
+      await clickSafely(
+        rowButton(page, user.id, /^Reset password for /),
+        'Nút trên dòng người dùng',
+      );
       await waitModalReady(dialog);
       await expectNoOverflowInPageAndDialogs(page);
       await capture('xac-nhan-cap-lai');
-      await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
-      await expect(dialog).toBeHidden();
+      await clickSafely(dialog.getByRole('button', { name: 'Cancel', exact: true }), 'Cancel');
+      await expectState(dialog, 'hidden', 'Hộp');
     }
     await page.close();
   });

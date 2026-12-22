@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
-import type { APIResponse, Locator, Page as PwPage } from '@playwright/test';
+import type { APIResponse, BrowserContext, Locator, Page as PwPage } from '@playwright/test';
 import type {
   AuditLogDto,
   BranchDto,
@@ -12,7 +12,7 @@ import type {
   UpdateUserInput,
   UserDto,
 } from '@vpm/shared';
-import { expectSafe } from '../helpers';
+import { expectAllTouchTargets, expectInViewport, expectSafe } from '../helpers';
 import { expect, fillSecret, type RealSession } from './fixture';
 import type { ApiCallFn } from './teams.fixture';
 
@@ -174,10 +174,160 @@ export function sameUserExcept(before: UserDto, after: UserDto, fullName: string
   return comparable({ ...before, full_name: fullName }) === comparable(after);
 }
 
+/** Chờ lâu hơn mức này là hỏng; không chờ tới hết giờ của ca, vì lúc đó lỗi gốc tự in ra. */
+const ACTION_TIMEOUT = 15_000;
+
+/**
+ * Lỗi của Playwright kèm bản xem trước phần tử, gồm tên trong aria-label, giá trị ô và chữ con.
+ * Thay hẳn bằng câu cố định, không giữ lỗi gốc trong `cause`.
+ */
+export async function safely<T>(action: () => Promise<T>, fixedMessage: string): Promise<T> {
+  try {
+    return await action();
+  } catch {
+    throw new Error(fixedMessage);
+  }
+}
+
+/** Chờ điều kiện bằng giá trị đúng/sai, để báo cáo không in nội dung phần tử. */
+export async function expectEventually(
+  check: () => Promise<boolean>,
+  fixedMessage: string,
+): Promise<void> {
+  await expect.poll(() => check().catch(() => false), { message: fixedMessage }).toBe(true);
+}
+
+export async function clickSafely(locator: Locator, label: string): Promise<void> {
+  await safely(() => locator.click({ timeout: ACTION_TIMEOUT }), `Không bấm được: ${label}`);
+}
+
+export async function setCheckedSafely(
+  locator: Locator,
+  checked: boolean,
+  label: string,
+): Promise<void> {
+  await safely(
+    () => locator.setChecked(checked, { timeout: ACTION_TIMEOUT }),
+    `Không đổi được ô chọn: ${label}`,
+  );
+}
+
+export async function scrollSafely(locator: Locator, label: string): Promise<void> {
+  await safely(
+    () => locator.scrollIntoViewIfNeeded({ timeout: ACTION_TIMEOUT }),
+    `Không cuộn tới được: ${label}`,
+  );
+}
+
+export async function readInputValue(locator: Locator, label: string): Promise<string> {
+  return safely(
+    () => locator.inputValue({ timeout: ACTION_TIMEOUT }),
+    `Không đọc được ô: ${label}`,
+  );
+}
+
+export async function fitsWidth(locator: Locator, label: string): Promise<boolean> {
+  return safely(
+    () =>
+      locator.evaluate((el) => el.scrollWidth <= el.clientWidth, undefined, {
+        timeout: ACTION_TIMEOUT,
+      }),
+    `Không đo được: ${label}`,
+  );
+}
+
+export async function inViewportSafely(
+  page: PwPage,
+  locator: Locator,
+  label: string,
+): Promise<void> {
+  await safely(() => expectInViewport(page, locator), `Phải nằm trọn trong màn hình: ${label}`);
+}
+
+export async function touchTargetsSafely(container: Locator, label: string): Promise<void> {
+  await safely(() => expectAllTouchTargets(container), `Vùng bấm phải đủ 48px: ${label}`);
+}
+
+/** Đúng một phần tử và đang nhìn thấy. */
+async function isShown(locator: Locator): Promise<boolean> {
+  return (await locator.count()) === 1 && (await locator.isVisible());
+}
+
+const STATE_CHECKS = {
+  visible: { check: isShown, text: 'phải hiện' },
+  hidden: {
+    check: async (locator: Locator) =>
+      (await locator.count()) === 0 || !(await locator.isVisible()),
+    text: 'phải ẩn',
+  },
+  enabled: { check: (locator: Locator) => locator.isEnabled(), text: 'phải dùng được' },
+  disabled: { check: (locator: Locator) => locator.isDisabled(), text: 'phải bị khóa' },
+  checked: { check: (locator: Locator) => locator.isChecked(), text: 'phải được chọn' },
+  unchecked: {
+    check: async (locator: Locator) => !(await locator.isChecked()),
+    text: 'phải bỏ chọn',
+  },
+} as const;
+
+/** Thay matcher của Playwright: matcher hỏng thì in phần tử và gắn cây ARIA của trang vào lỗi. */
+export async function expectState(
+  locator: Locator,
+  state: keyof typeof STATE_CHECKS,
+  label: string,
+): Promise<void> {
+  const { check, text } = STATE_CHECKS[state];
+  await expectEventually(() => check(locator), `${label} ${text}`);
+}
+
+export async function expectCount(locator: Locator, count: number, label: string): Promise<void> {
+  await expectEventually(
+    async () => (await locator.count()) === count,
+    `${label}: sai số lượng phần tử`,
+  );
+}
+
+async function hasText(locator: Locator, text: string): Promise<boolean> {
+  const actual = (await locator.textContent({ timeout: ACTION_TIMEOUT })) ?? '';
+  return actual.replace(/\s+/g, ' ').trim() === text;
+}
+
+export async function expectText(locator: Locator, text: string, label: string): Promise<void> {
+  await expectEventually(() => hasText(locator, text), `${label}: sai nội dung`);
+}
+
+export async function expectPath(page: PwPage, expected: string): Promise<void> {
+  await expectEventually(() => {
+    const { pathname, search } = new URL(page.url());
+    return Promise.resolve(`${pathname}${search}` === expected);
+  }, 'Sai đường dẫn trang');
+}
+
+/** Đưa mọi trang về trống, để ảnh chụp cây ARIA lúc ca hỏng không có dữ liệu. */
+export async function blankPages(context: BrowserContext): Promise<void> {
+  await Promise.all(
+    context.pages().map(async (page) => {
+      try {
+        await page.goto('about:blank', { timeout: 5_000 });
+      } catch {
+        await page.close().catch(() => {});
+      }
+    }),
+  );
+}
+
+export async function closeSafely(context: BrowserContext): Promise<void> {
+  await blankPages(context);
+  await context.close();
+}
+
 export async function openUsersPage(page: PwPage): Promise<void> {
   await page.goto('/nguoi-dung');
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Người dùng và vai trò');
-  await expect(page.getByTestId('users-total')).toBeVisible();
+  await expectText(
+    page.getByRole('heading', { level: 1 }),
+    'Người dùng và vai trò',
+    'Tiêu đề trang',
+  );
+  await expectState(page.getByTestId('users-total'), 'visible', 'Tổng số người dùng');
 }
 
 /** Ghi đường dẫn các GET của trang, chỉ để đếm. */
@@ -207,20 +357,19 @@ export async function pickOption(
   label: string,
   option: string,
 ): Promise<void> {
-  await scope.getByRole('combobox', { name: label, exact: true }).click();
-  await page
-    .locator('[role="listbox"]:visible')
-    .getByRole('option', { name: option, exact: true })
-    .click();
+  await clickSafely(scope.getByRole('combobox', { name: label, exact: true }), label);
+  await clickSafely(
+    page.locator('[role="listbox"]:visible').getByRole('option', { name: option, exact: true }),
+    `lựa chọn của ${label}`,
+  );
 }
 
 export async function waitModalReady(dialog: Locator): Promise<void> {
-  await expect(dialog).toBeVisible();
-  await expect
-    .poll(async () =>
-      dialog.evaluate((el) => Number.parseFloat(window.getComputedStyle(el).opacity)),
-    )
-    .toBe(1);
+  await expectState(dialog, 'visible', 'Hộp');
+  await expectEventually(
+    () => dialog.evaluate((el) => window.getComputedStyle(el).opacity === '1'),
+    'Hộp phải mở xong',
+  );
 }
 
 /** Điền ô nhập. Khi hỏng chỉ báo nhãn ô, không in giá trị. */
@@ -232,14 +381,6 @@ export async function fillField(
   await fillSecret(scope.getByRole('textbox', { name: label, exact: true }), value, label);
 }
 
-/** Chờ điều kiện bằng giá trị đúng/sai, để báo cáo không in nội dung phần tử. */
-export async function expectEventually(
-  check: () => Promise<boolean>,
-  fixedMessage: string,
-): Promise<void> {
-  await expect.poll(check, { message: fixedMessage }).toBe(true);
-}
-
 /** Nút trên dòng của một người, tìm theo id để lỗi không in tên người. */
 export function rowButton(page: PwPage, userId: number, action: RegExp): Locator {
   return page.getByTestId(`user-row-${userId}`).getByRole('button', { name: action });
@@ -247,15 +388,19 @@ export function rowButton(page: PwPage, userId: number, action: RegExp): Locator
 
 export async function searchUser(page: PwPage, username: string): Promise<void> {
   await fillField(page, 'Tìm người dùng', username);
-  await page.getByRole('button', { name: 'Tìm', exact: true }).click();
-  await expect(page.getByTestId('users-total')).toHaveText('Tổng 1 người dùng');
+  await clickSafely(page.getByRole('button', { name: 'Tìm', exact: true }), 'Tìm');
+  await expectText(page.getByTestId('users-total'), 'Tổng 1 người dùng', 'Tổng số người dùng');
 }
 
 export async function openEditDialog(page: PwPage, userId: number): Promise<Locator> {
-  await rowButton(page, userId, /^Sửa người dùng /).click();
+  await clickSafely(rowButton(page, userId, /^Sửa người dùng /), 'Nút trên dòng người dùng');
   const dialog = page.getByRole('dialog');
   await waitModalReady(dialog);
-  await expect(dialog.getByRole('textbox', { name: 'Họ và tên', exact: true })).toBeVisible();
+  await expectState(
+    dialog.getByRole('textbox', { name: 'Họ và tên', exact: true }),
+    'visible',
+    'Họ và tên',
+  );
   return dialog;
 }
 
@@ -269,7 +414,11 @@ export async function readTempPassword(page: PwPage): Promise<string> {
     async () => (await tempPasswordCount(page)) === 1,
     'Hộp kết quả phải hiện mật khẩu tạm',
   );
-  const value = (await page.getByTestId('temp-password').textContent()) ?? '';
+  const value = await safely(
+    async () =>
+      (await page.getByTestId('temp-password').textContent({ timeout: ACTION_TIMEOUT })) ?? '',
+    'Không đọc được mật khẩu tạm',
+  );
   expectSafe(value.length >= 8, 'Hộp kết quả phải có mật khẩu tạm');
   return value;
 }
@@ -284,7 +433,10 @@ export async function expectTempPasswordGone(page: PwPage, value: string): Promi
 /** Đọc mật khẩu tạm rồi đóng hộp. */
 export async function takeTempPassword(page: PwPage): Promise<string> {
   const value = await readTempPassword(page);
-  await page.getByRole('button', { name: 'Đã ghi lại, đóng', exact: true }).click();
+  await clickSafely(
+    page.getByRole('button', { name: 'Đã ghi lại, đóng', exact: true }),
+    'Đã ghi lại, đóng',
+  );
   await expectTempPasswordGone(page, value);
   return value;
 }
@@ -299,8 +451,12 @@ export async function loginAndChangeOnScreen(
   await page.goto('/dang-nhap');
   await fillSecret(page.getByLabel('Tên đăng nhập', { exact: true }), username, 'Tên đăng nhập');
   await fillSecret(page.getByLabel('Mật khẩu', { exact: true }), temporary, 'Mật khẩu');
-  await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click();
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Đổi mật khẩu bắt buộc');
+  await clickSafely(page.getByRole('button', { name: 'Đăng nhập', exact: true }), 'Đăng nhập');
+  await expectText(
+    page.getByRole('heading', { level: 1 }),
+    'Đổi mật khẩu bắt buộc',
+    'Tiêu đề trang',
+  );
   await fillSecret(
     page.getByLabel('Mật khẩu hiện tại', { exact: true }),
     temporary,
@@ -312,8 +468,14 @@ export async function loginAndChangeOnScreen(
     next,
     'Xác nhận mật khẩu mới',
   );
-  await page.getByRole('button', { name: 'Cập nhật mật khẩu', exact: true }).click();
-  await expect(page.getByRole('heading', { level: 1 })).not.toHaveText('Đổi mật khẩu bắt buộc');
+  await clickSafely(
+    page.getByRole('button', { name: 'Cập nhật mật khẩu', exact: true }),
+    'Cập nhật mật khẩu',
+  );
+  await expectEventually(
+    async () => !(await hasText(page.getByRole('heading', { level: 1 }), 'Đổi mật khẩu bắt buộc')),
+    'Đổi mật khẩu xong phải rời màn đổi bắt buộc',
+  );
   const res = await page.request.get('/api/v1/me');
   expect(res.status(), 'GET /me phải trả 200 sau khi đổi mật khẩu').toBe(200);
   const me = (await res.json()) as MeDto;
@@ -341,15 +503,13 @@ export async function setViewportAndWaitLayout(
   height: number,
 ): Promise<void> {
   await page.setViewportSize({ width, height });
-  const padding = () =>
-    page
+  const isMobile = width < 768;
+  await expectEventually(async () => {
+    const padding = await page
       .getByRole('main')
       .evaluate((el) => Number.parseFloat(window.getComputedStyle(el).paddingLeft));
-  if (width < 768) {
-    await expect.poll(padding).toBeLessThan(40);
-  } else {
-    await expect.poll(padding).toBeGreaterThanOrEqual(240);
-  }
+    return isMobile ? padding < 40 : padding >= 240;
+  }, 'Bố cục phải theo khổ màn hình');
 }
 
 export async function expectMobileInputFont(container: Locator): Promise<void> {
@@ -363,15 +523,18 @@ export async function expectMobileInputFont(container: Locator): Promise<void> {
 
 /** Cuộn mọi khung trong hộp tới cuối, để ảnh có trọn nút và phần đệm. */
 export async function scrollDialogToEnd(dialog: Locator): Promise<void> {
-  await dialog.locator('button[type="submit"]').evaluate((el) => {
-    const root = el.closest('[role="dialog"]');
-    for (let item = el.parentElement; item; item = item.parentElement) {
-      item.scrollTop = item.scrollHeight;
-      if (item === root) {
-        break;
+  const submit = dialog.locator('button[type="submit"]');
+  const scroll = () =>
+    submit.evaluate((el) => {
+      const root = el.closest('[role="dialog"]');
+      for (let item = el.parentElement; item; item = item.parentElement) {
+        item.scrollTop = item.scrollHeight;
+        if (item === root) {
+          break;
+        }
       }
-    }
-  });
+    });
+  await safely(scroll, 'Không cuộn được hộp tới cuối');
 }
 
 export async function maybeCaptureScreenshot(page: PwPage, filename: string): Promise<void> {
