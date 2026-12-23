@@ -11,10 +11,12 @@ export { changePassword, login, logout } from './endpoints/auth.js';
 export { getMe, getPreference, updateMe, upsertPreference } from './endpoints/me.js';
 export { listAudit } from './endpoints/audit.js';
 export { listStations, listCandidates, listUsers, listCatalog } from './endpoints/org.js';
+export { getUser, createUser, updateUser, resetUserPassword } from './endpoints/users.js';
+export { listRoles } from './endpoints/roles.js';
 export { createStation, updateStation } from './endpoints/stations.js';
 export { listTeams, createTeam, updateTeam } from './endpoints/teams.js';
 export { getSettings, updateSettings, upsertCatalog } from './endpoints/settings.js';
-export { listCustomers, listBranches } from './endpoints/customers.js';
+export { listCustomers, getCustomer, listBranches } from './endpoints/customers.js';
 export { listEquipment } from './endpoints/equipment.js';
 export { listSlaLevels } from './endpoints/sla.js';
 export {

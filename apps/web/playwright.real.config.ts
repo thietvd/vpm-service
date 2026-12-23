@@ -28,6 +28,11 @@ export function assertSafeReporters(
   }
 }
 
+// BM-03: không cho Playwright chụp cây ARIA của trang vào error-context.md khi ca hỏng.
+// Lúc đóng context, bước chụp có thể chạy trước khi trang kịp về about:blank,
+// nên hộp mật khẩu tạm còn mở sẽ bị ghi lại. Tiến trình worker cũng nhận biến này.
+process.env.PLAYWRIGHT_NO_COPY_PROMPT = '1';
+
 const config = defineConfig({
   testDir: './e2e/real',
   testMatch: /\/e2e\/real\/[^/]+\.spec\.ts$/,
