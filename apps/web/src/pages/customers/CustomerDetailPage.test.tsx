@@ -120,7 +120,10 @@ describe('CU-02 CustomerDetailPage', () => {
     });
     renderCustomers('/khach-hang/20');
     const retry = await screen.findByRole('button', { name: 'Thử lại' });
-    expect(screen.queryByTestId('customer-branches')).toBeNull();
+    expectSafe(
+      screen.queryByTestId('customer-branches') === null,
+      'Chưa có khách hàng thì chưa dựng khối chi nhánh',
+    );
     fail = false;
     fireEvent.click(retry);
     await screen.findByTestId('customer-info');
@@ -232,18 +235,21 @@ describe('CU-02 CustomerDetailPage', () => {
     },
   );
 
-  it('10-13.3: chi nhánh của A chưa tải lại được, sang B vẫn sửa được chi nhánh của B', async () => {
+  it('10-13.3: chi nhánh của A chưa tải lại được, sang B vẫn sửa được chi nhánh của B khi GET của B còn chờ', async () => {
+    const branchesB = createDeferred<void>();
     let written = false;
     const { writes } = mockCustomerApi({
-      handler: ({ method, path }) => {
+      handler: ({ method, path }, serve) => {
         if (method === 'PUT') written = true;
-        if (method === 'GET' && path === '/customers/20/branches' && written) {
-          throw apiError(500, 'INTERNAL_ERROR');
-        }
-        return NOT_HANDLED;
+        if (method !== 'GET' || !written) return NOT_HANDLED;
+        if (path === '/customers/20/branches') throw apiError(500, 'INTERNAL_ERROR');
+        // Giữ GET của B, để nó không xác nhận hộ khi hai khách hàng dùng nhầm chung một khóa.
+        return path === '/customers/21/branches' ? branchesB.promise.then(serve) : NOT_HANDLED;
       },
     });
-    const { router } = renderCustomers('/khach-hang/20');
+    const { router } = renderCustomers('/khach-hang/21');
+    await row(41);
+    act(() => router().navigate('/khach-hang/20'));
     await row(31);
     await editOther(BRANCH, 'Số 99 Đường Mẫu');
     await waitForSafe(() => pageShows(RELOAD_FAILED), 'Chi nhánh của A phải đang chờ');
@@ -253,10 +259,12 @@ describe('CU-02 CustomerDetailPage', () => {
     type('Địa chỉ', 'Số 41 Đường Mẫu');
     fireEvent.click(saveButton());
     await waitForSafe(noDialog, 'Lưu xong phải đóng hộp');
-    expect(writes().map((item) => item.path)).toEqual([
-      '/customers/20/branches/31',
-      '/customers/21/branches/41',
-    ]);
+    expectSafe(
+      writes()
+        .map((item) => item.path)
+        .join() === '/customers/20/branches/31,/customers/21/branches/41',
+      'Mỗi khách hàng đúng một PUT chi nhánh',
+    );
   });
 
   it('10-13.4: thông tin của A đang chờ, nút Sửa của B khóa đến khi GET của B về', async () => {
@@ -290,6 +298,57 @@ describe('CU-02 CustomerDetailPage', () => {
     await waitForSafe(() => !pageButton('Sửa thông tin').disabled, 'GET của B về thì phải mở nút');
   });
 
+  /** Cache của B thiếu đúng một điều kiện xác nhận tải lại, các điều kiện khác đều đủ. */
+  it.each([
+    ['13.4a', 'mới hơn lần ghi nhưng đang tải lại', 'fetching'],
+    ['13.4b', 'mới hơn lần ghi nhưng đã bị đánh dấu cũ', 'invalidated'],
+    ['13.4c', 'vừa tải xong nhưng cùng mốc với lần ghi', 'sameTime'],
+  ] as const)(
+    '10-%s: thông tin của A đang chờ, bản của B %s thì nút Sửa của B vẫn khóa',
+    async (_id, _label, missing) => {
+      const detailB = createDeferred<void>();
+      let written = false;
+      const { customers } = mockCustomerApi({
+        handler: ({ method, path }, serve) => {
+          if (method === 'PUT') written = true;
+          if (method !== 'GET' || !written) return NOT_HANDLED;
+          if (path === '/customers/20') throw apiError(500, 'INTERNAL_ERROR');
+          if (path === '/customers/21' && missing !== 'sameTime')
+            return detailB.promise.then(serve);
+          // Mọi GET khác giữ nguyên giờ, để mốc của B đúng bằng mốc ghi.
+          return serve();
+        },
+      });
+      const { router, queryClient } = renderCustomers('/khach-hang/20');
+      await row(31);
+      await editOther(INFO, 'Số 99 Đường Mẫu');
+      await waitForSafe(() => pageShows(RELOAD_FAILED), 'Thông tin của A phải đang chờ');
+
+      const keyB = ['customers', 'getCustomer', 5, 21];
+      if (missing !== 'sameTime') {
+        advanceClock();
+        queryClient.setQueryData(keyB, customers.get(21));
+      }
+      if (missing === 'invalidated') {
+        await act(() => queryClient.invalidateQueries({ queryKey: keyB }));
+      }
+      act(() => router().navigate('/khach-hang/21'));
+      await row(41);
+      if (missing === 'invalidated') {
+        // Hủy GET thì bản cũ quay về, vẫn mang dấu cũ.
+        await act(() => queryClient.cancelQueries({ queryKey: keyB }));
+      }
+      await settle();
+      const state = queryClient.getQueryState(keyB)!;
+      expect([state.status, state.fetchStatus, state.isInvalidated]).toEqual([
+        'success',
+        missing === 'fetching' ? 'fetching' : 'idle',
+        missing === 'invalidated',
+      ]);
+      expect(pageButton('Sửa thông tin').disabled).toBe(true);
+    },
+  );
+
   it('10-15.1: lưu cột chi nhánh giữ nguyên cột liên hệ đã lưu, bộ lọc rỗng', async () => {
     const { preferenceWrites } = mockCustomerApi({
       preference: {
@@ -312,7 +371,10 @@ describe('CU-02 CustomerDetailPage', () => {
       columns_json: string[];
       filters_json: Record<string, unknown>;
     };
-    expect([code, filters]).toEqual(['CU-02', {}]);
+    expectSafe(
+      code === 'CU-02' && Object.keys(filters).length === 0,
+      'Phải lưu đúng mã màn, bộ lọc rỗng',
+    );
     expectExactIdSet(
       columns,
       ['contacts.title', 'contacts.email', 'branches.address'],
@@ -334,7 +396,11 @@ describe('CU-02 CustomerDetailPage', () => {
     const box = await screen.findByRole('dialog');
     fireEvent.click(await within(box).findByRole('button', { name: 'Đặt lại mặc định' }));
     await waitForSafe(() => preferenceWrites().length === 1, 'Phải gửi PUT tùy chọn');
-    expect(preferenceWrites()[0]!.body['columns_json']).toEqual(['contacts.title']);
+    expectExactIdSet(
+      preferenceWrites()[0]!.body['columns_json'] as string[],
+      ['contacts.title'],
+      'Cột đã lưu',
+    );
   });
 
   it.each(EDIT_KINDS)(

@@ -359,6 +359,26 @@ export const bodyIs = (body: Record<string, unknown>, expected: Record<string, u
   Object.keys(body).length === Object.keys(expected).length &&
   Object.entries(expected).every(([key, value]) => Object.hasOwn(body, key) && body[key] === value);
 
+/** Ô có đúng câu lỗi này, gắn qua aria-describedby. */
+export function hasFieldError(label: string, text: string): boolean {
+  const control = Array.from(dialog().querySelectorAll('input')).find(
+    (input) => input.labels?.[0]?.textContent?.replace(/\s*\*$/, '') === label,
+  );
+  const ids = control?.getAttribute('aria-describedby')?.split(' ') ?? [];
+  return ids.some((id) => document.getElementById(id)?.textContent === text);
+}
+
+/** So tham số GET trong bộ nhớ, bỏ qua khóa `undefined`. Đưa vào expectSafe để không in từ khóa. */
+export const queryIs = (
+  query: Record<string, unknown> | undefined,
+  expected: Record<string, unknown>,
+) =>
+  query !== undefined &&
+  bodyIs(
+    Object.fromEntries(Object.entries(query).filter(([, value]) => value !== undefined)),
+    expected,
+  );
+
 /** Dựng và dọn chung cho các tệp kiểm CU-01, CU-02. Chỉ giả `Date`, không giả bộ hẹn giờ. */
 export function setupCustomerTests(): void {
   let media: MockMediaController;

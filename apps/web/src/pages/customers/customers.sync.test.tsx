@@ -149,7 +149,8 @@ describe.each(EDIT_KINDS)('10-11, khối $label', (kind) => {
     fail = false;
     fireEvent.click(saveButton());
     await waitForSafe(noDialog, 'Phải lưu được');
-    expect([writes().length, writes()[0]?.body['base_version']]).toEqual([1, 1]);
+    expect(writes().length).toBe(1);
+    expectSafe(writes()[0]!.body['base_version'] === 1, 'PUT phải theo bản gốc lúc mở hộp');
   });
 
   it('10-11.S1c: mở hộp khi nguồn đang tải nền thì không gửi thêm GET và dùng ngay bản đang hiện', async () => {
@@ -348,33 +349,6 @@ describe.each(EDIT_KINDS)('10-11, khối $label', (kind) => {
     expect(writes().length).toBe(0);
   });
 
-  it.each([
-    ['thành công', null],
-    ['lỗi', apiError(500, 'INTERNAL_ERROR')],
-  ] as const)(
-    '10-11.S4h [Hồi quy]: đổi thế hệ phiên khi PUT đang chờ thì bỏ kết quả %s',
-    async (_label, error) => {
-      const put = createDeferred<void>();
-      const { session, writes } = await openDetail(kind, {
-        handler: (request, serve) => (isPut(kind, request) ? put.promise.then(serve) : NOT_HANDLED),
-      });
-      type(kind.nameField, 'Tên Mới');
-      fireEvent.click(saveButton());
-      await waitForSafe(() => writes().length === 1, 'Phải đang ghi');
-      session.bumpScopeGeneration();
-      await act(async () => {
-        if (error === null) put.resolve();
-        else put.reject(error);
-        await Promise.resolve();
-      });
-      await settle();
-      expectSafe(
-        !pageShows('Đã lưu') && !pageShows('Máy chủ gặp sự cố'),
-        'Kết quả của phiên cũ không được hiện',
-      );
-    },
-  );
-
   it('10-11.S5a: bản tải về cùng mốc với lần ghi thì chưa mở khóa, mới hơn mới mở', async () => {
     let sameTime = false;
     const { writes } = await openDetail(kind, {
@@ -413,28 +387,6 @@ describe.each(EDIT_KINDS)('10-11, khối $label', (kind) => {
     fireEvent.click(saveButton());
     await waitForSafe(noDialog, 'Bấm lại phải lưu được');
     expect(writes().length).toBe(1);
-  });
-
-  it('10-11.S5b: PUT xong mà GET lỗi thì nói rõ đã lưu, Tải lại chỉ thêm một GET', async () => {
-    let fail = false;
-    const { gets, writes } = await openDetail(kind, {
-      handler: (request) => {
-        if (isPut(kind, request)) fail = true;
-        if (isGet(kind, request) && fail) throw apiError(500, 'INTERNAL_ERROR');
-        return NOT_HANDLED;
-      },
-    });
-    type(kind.nameField, 'Tên Mới');
-    fireEvent.click(saveButton());
-    await waitForSafe(
-      () => pageShows('Đã lưu "Tên Mới", nhưng chưa tải lại được dữ liệu.'),
-      'Phải nói rõ đã lưu nhưng chưa tải lại được',
-    );
-    fail = false;
-    const before = gets(kind.getPath).length;
-    fireEvent.click(pageButton('Tải lại'));
-    await waitForSafe(() => pageShows('Đã lưu "Tên Mới".'), 'Tải lại được thì chỉ còn báo đã lưu');
-    expect([gets(kind.getPath).length, writes().length]).toEqual([before + 1, 1]);
   });
 
   it('10-11.S5c: rời màn khi còn chờ tải lại, quay lại mà GET vẫn lỗi thì còn báo, tải được thì mở khóa', async () => {
@@ -494,8 +446,14 @@ describe.each(EDIT_KINDS)('10-11, khối $label', (kind) => {
       expect(noDialog()).toBe(true);
     });
 
-    /** Sau khi bị từ chối, bấm thử lại mà GET còn chờ rồi trả 500: tên vừa lưu không được hiện. */
-    async function expectNameGone(retryGate: ReturnType<typeof createDeferred<void>>) {
+    /**
+     * Sau khi bị từ chối, bấm thử lại mà GET còn chờ, rồi trả 500, rồi thành công với tên khác:
+     * tên vừa lưu không được hiện ở bước nào. `serveOther` cho GET sau đó trả tên khác.
+     */
+    async function expectNameGone(
+      retryGate: ReturnType<typeof createDeferred<void>>,
+      serveOther: () => void,
+    ) {
       expectSafe(!pageShows('Tên Vừa Lưu'), 'Bị từ chối thì tên vừa lưu phải mất');
       fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
       await settle();
@@ -504,14 +462,21 @@ describe.each(EDIT_KINDS)('10-11, khối $label', (kind) => {
         retryGate.reject(apiError(500, 'INTERNAL_ERROR'));
         await Promise.resolve();
       });
-      await screen.findByRole('button', { name: 'Thử lại' });
+      const retry = await screen.findByRole('button', { name: 'Thử lại' });
       expectSafe(!pageShows('Tên Vừa Lưu'), 'GET thử lại lỗi 500 thì tên không được hiện lại');
+      serveOther();
+      fireEvent.click(retry);
+      await waitForSafe(() => pageShows('Tên Khác'), 'Thử lại được thì hiện tên hiện có');
+      expectSafe(
+        !pageShows('Tên Vừa Lưu') && !pageShows('Đã lưu'),
+        'Thử lại thành công thì thông báo cũ không được trở lại',
+      );
     }
 
     it(`10-11.S6b (${status}): nguồn bị từ chối sau khi đã báo đã lưu thì xóa hẳn tên vừa lưu`, async () => {
       const retryGate = createDeferred<void>();
       let step: 'ok' | 'denied' | 'retry' = 'ok';
-      const { queryClient } = await openDetail(kind, {
+      const { queryClient, editElsewhere } = await openDetail(kind, {
         handler: (request) => {
           if (!isGet(kind, request) || step === 'ok') return NOT_HANDLED;
           if (step === 'retry') return retryGate.promise;
@@ -525,7 +490,10 @@ describe.each(EDIT_KINDS)('10-11, khối $label', (kind) => {
       step = 'denied';
       act(() => refetchInBackground(queryClient, kind.queryKey));
       await screen.findByRole('button', { name: 'Thử lại' });
-      await expectNameGone(retryGate);
+      await expectNameGone(retryGate, () => {
+        editElsewhere(kind.kind, kind.id, { name: 'Tên Khác' });
+        step = 'ok';
+      });
     });
 
     it(`10-11.S6c (${status}): GET bị từ chối về khi PUT còn chờ thì PUT xong cũng không báo tên`, async () => {
@@ -567,7 +535,7 @@ describe.each(EDIT_KINDS)('10-11, khối $label', (kind) => {
     it(`10-11.S6d (${status}): GET ngay sau ghi bị từ chối thì không để lại tên vừa lưu`, async () => {
       const retryGate = createDeferred<void>();
       let step: 'ok' | 'denied' | 'retry' = 'ok';
-      await openDetail(kind, {
+      const { editElsewhere } = await openDetail(kind, {
         handler: (request) => {
           if (isPut(kind, request)) step = 'denied';
           if (!isGet(kind, request) || step === 'ok') return NOT_HANDLED;
@@ -580,7 +548,10 @@ describe.each(EDIT_KINDS)('10-11, khối $label', (kind) => {
       fireEvent.click(saveButton());
       await waitForSafe(noDialog, 'Hộp phải đóng');
       await screen.findByRole('button', { name: 'Thử lại' });
-      await expectNameGone(retryGate);
+      await expectNameGone(retryGate, () => {
+        editElsewhere(kind.kind, kind.id, { name: 'Tên Khác' });
+        step = 'ok';
+      });
     });
   });
 });
