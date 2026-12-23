@@ -384,7 +384,7 @@ describe('SLA-01 CustomerConfigPanel async sync (S1–S8 and denied cleanup)', (
   );
 
   it.each([403, 404] as const)(
-    '11-16.8b: config saved notice disappears on %i and stays hidden on Retry while pending or 500',
+    '11-16.8b: config saved notice disappears on %i and stays hidden on Retry (pending, 500, or later 200)',
     async (status) => {
       let gets = 0;
       const retryPending = createDeferred<SlaConfigDto>();
@@ -404,7 +404,10 @@ describe('SLA-01 CustomerConfigPanel async sync (S1–S8 and denied cleanup)', (
               new ApiRequestError(status, status === 403 ? 'FORBIDDEN' : 'NOT_FOUND', 'denied'),
             );
           }
-          return retryPending.promise;
+          if (gets === 4) {
+            return retryPending.promise;
+          }
+          return Promise.resolve(makeConfig(101, { is_default: false, rule_version: 1 }));
         }
         if (path === '/customers/101/sla-config' && method === 'PUT') {
           return Promise.resolve(makeConfig(101, { is_default: false, rule_version: 1 }));
@@ -438,6 +441,11 @@ describe('SLA-01 CustomerConfigPanel async sync (S1–S8 and denied cleanup)', (
         () => document.body.textContent?.includes('Máy chủ gặp sự cố') === true,
         'GET thử lại trả 500 phải hiện lỗi chung',
       );
+      expect(screen.queryByTestId('sla-config-saved-notice')).toBeNull();
+
+      // Even after a subsequent Retry succeeds (200), stale pre-403 saved notice must NOT reappear
+      fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+      await screen.findByTestId('sla-config-running-hours');
       expect(screen.queryByTestId('sla-config-saved-notice')).toBeNull();
     },
   );
@@ -478,10 +486,14 @@ describe('SLA-01 CustomerConfigPanel async sync (S1–S8 and denied cleanup)', (
       await screen.findByTestId('sla-config-running-hours');
       fireEvent.click(screen.getByRole('button', { name: 'Lưu cấu hình' }));
 
+      // 403/404 arrives BEFORE pendingUpdate resolves, then user clicks Retry (GET #3 pending)
       await act(async () => {
         await queryClient.refetchQueries({ queryKey: slaKeys.getSlaConfig(ME_ID, 101) });
       });
+      fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+      await waitFor(() => expect(gets).toBe(3));
 
+      // Now update resolves succeeded while Retry GET #3 is pending
       await act(async () => {
         pendingUpdate.resolve({
           status: 'succeeded',
@@ -492,10 +504,7 @@ describe('SLA-01 CustomerConfigPanel async sync (S1–S8 and denied cleanup)', (
       });
 
       expect(screen.queryByTestId('sla-config-saved-notice')).toBeNull();
-
-      fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
-      await waitFor(() => expect(gets).toBe(3));
-      expect(screen.queryByTestId('sla-config-saved-notice')).toBeNull();
+      expect(screen.queryByTestId('sla-config-running-hours')).toBeNull();
     },
   );
 });

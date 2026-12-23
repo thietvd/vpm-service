@@ -264,6 +264,14 @@ describe('SLA-01 SlaLevelsPage async sync, S4–S8, and denied cleanup', () => {
     await waitFor(() =>
       expect(screen.getByTestId<HTMLButtonElement>('sla-level-create-btn').disabled).toBe(false),
     );
+    // Verify acknowledgeReload truly returned syncState to idle (not staying in awaiting_reload)
+    await act(async () => {
+      await qc.invalidateQueries({
+        queryKey: slaKeys.listSlaLevels(ME_ID),
+        refetchType: 'none',
+      });
+    });
+    expect(screen.getByTestId<HTMLButtonElement>('sla-level-create-btn').disabled).toBe(false);
   });
 
   it('11-16.7: S7 write resolving error after scope change closes modal and shows no error', async () => {
@@ -486,12 +494,14 @@ describe('SLA-01 SlaLevelsPage async sync, S4–S8, and denied cleanup', () => {
       });
       fireEvent.click(screen.getByRole('button', { name: 'Lưu' }));
 
-      // 403/404 arrives BEFORE pendingUpdate resolves!
+      // 403/404 arrives BEFORE pendingUpdate resolves, then user clicks Retry (GET #3 pending)
       await act(async () => {
         await queryClient.refetchQueries({ queryKey: slaKeys.listSlaLevels(ME_ID) });
       });
+      fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+      await waitFor(() => expect(gets).toBe(3));
 
-      // Now update resolves succeeded
+      // Now update resolves succeeded while Retry GET #3 is pending
       await act(async () => {
         pendingUpdate.resolve({
           status: 'succeeded',
@@ -504,16 +514,7 @@ describe('SLA-01 SlaLevelsPage async sync, S4–S8, and denied cleanup', () => {
       expectSafe(
         screen.queryByTestId('sla-levels-saved-notice') === null &&
           !document.body.textContent?.includes(secretLevelName),
-        'Không được đặt thông báo đã lưu khi GET đã trả 403/404 trước đó',
-      );
-
-      // Click Retry -> pending -> still no saved notice
-      fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
-      await waitFor(() => expect(gets).toBe(3));
-      expectSafe(
-        screen.queryByTestId('sla-levels-saved-notice') === null &&
-          !document.body.textContent?.includes(secretLevelName),
-        'Sau Thử lại không được hiện thông báo đã lưu từ lượt đã bị từ chối',
+        'Không được đặt thông báo đã lưu khi GET đã trả 403/404 trước đó (kể cả sau Thử lại)',
       );
     },
   );
