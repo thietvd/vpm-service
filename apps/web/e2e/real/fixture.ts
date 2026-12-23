@@ -88,7 +88,7 @@ interface RealApiController {
   onUnexpectedExit(cb: () => void): void;
 }
 
-type SessionFetch = (
+export type SessionFetch = (
   request: Pick<APIRequestContext, 'fetch'>,
   method: HttpMethod,
   apiPath: string,
@@ -605,6 +605,23 @@ async function performApiCall(
   return safeSessionFetch(session.context.request, method, url, fetchOpts, assertAlive);
 }
 
+/**
+ * Đưa mọi trang về trống rồi mới đóng context, để cây ARIA Playwright chụp lúc đóng
+ * (vào error-context.md) không còn dữ liệu của trang, kể cả hộp mật khẩu tạm.
+ */
+async function blankThenClose(context: BrowserContext, reason: string): Promise<void> {
+  await Promise.all(
+    context.pages().map(async (page) => {
+      try {
+        await page.goto('about:blank', { timeout: 5_000 });
+      } catch {
+        await page.close().catch(() => {});
+      }
+    }),
+  );
+  await context.close({ reason });
+}
+
 export function createServerGuard(
   api: Pick<RealApiController, 'isExited' | 'onUnexpectedExit'>,
   preview: Pick<ChildProcess, 'exitCode' | 'signalCode'> & {
@@ -619,7 +636,7 @@ export function createServerGuard(
   const closeIfFailed = (context: BrowserContext): void => {
     if (failure) {
       // Context có thể đang được Playwright đóng khi ca kết thúc.
-      closing.push(context.close({ reason: failure.message }).catch(() => {}));
+      closing.push(blankThenClose(context, failure.message).catch(() => {}));
     }
   };
   const fail = (message: string): void => {

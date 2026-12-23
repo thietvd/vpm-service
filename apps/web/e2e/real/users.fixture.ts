@@ -13,7 +13,7 @@ import type {
   UserDto,
 } from '@vpm/shared';
 import { expectAllTouchTargets, expectInViewport, expectSafe } from '../helpers';
-import { expect, fillSecret, type RealSession, WEB_ORIGIN } from './fixture';
+import { expect, fillSecret, type RealSession, type SessionFetch, WEB_ORIGIN } from './fixture';
 import type { ApiCallFn } from './teams.fixture';
 
 export const uniqueSuffix = () => randomBytes(3).toString('hex');
@@ -450,6 +450,7 @@ export async function takeTempPassword(page: PwPage): Promise<string> {
 
 /** Đăng nhập bằng mật khẩu tạm trên màn, bị buộc đổi, đổi xong thì cờ tắt. */
 export async function loginAndChangeOnScreen(
+  sessionFetch: SessionFetch,
   page: PwPage,
   username: string,
   temporary: string,
@@ -483,7 +484,7 @@ export async function loginAndChangeOnScreen(
     async () => !(await hasText(page.getByRole('heading', { level: 1 }), 'Đổi mật khẩu bắt buộc')),
     'Đổi mật khẩu xong phải rời màn đổi bắt buộc',
   );
-  const res = await page.request.get('/api/v1/me');
+  const res = await sessionFetch(page.request, 'GET', '/me');
   expect(res.status(), 'GET /me phải trả 200 sau khi đổi mật khẩu').toBe(200);
   const me = (await res.json()) as MeDto;
   expect(me.must_change_password).toBe(false);

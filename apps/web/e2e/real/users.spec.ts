@@ -298,6 +298,7 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
     adminSession,
     apiCall,
     browser,
+    sessionFetch,
     withLiveServers,
   }) => {
     test.setTimeout(150_000);
@@ -337,7 +338,7 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
     try {
       const userPage = await contexts[0].newPage();
       await withLiveServers(() =>
-        loginAndChangeOnScreen(userPage, `mk.${suffix}`, firstTemp, newPassword()),
+        loginAndChangeOnScreen(sessionFetch, userPage, `mk.${suffix}`, firstTemp, newPassword()),
       );
 
       const posts: { path: string; body: string | null }[] = [];
@@ -371,11 +372,11 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
         'Đóng hộp thì trang không còn mật khẩu mới',
       );
 
-      const oldMe = await contexts[0].request.get('/api/v1/me');
+      const oldMe = await sessionFetch(contexts[0].request, 'GET', '/me');
       expect(oldMe.status()).toBe(401);
       const secondPage = await contexts[1].newPage();
       await withLiveServers(() =>
-        loginAndChangeOnScreen(secondPage, `mk.${suffix}`, secondTemp, newPassword()),
+        loginAndChangeOnScreen(sessionFetch, secondPage, `mk.${suffix}`, secondTemp, newPassword()),
       );
 
       const audit = await listUserAudit(apiCall, adminSession, user.id);
@@ -490,7 +491,7 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
         const stored = await getUserViaApi(apiCall, adminSession, created.user.id);
         expect(stored.locked).toBe(locked);
         if (locked) {
-          expect((await context.request.get('/api/v1/me')).status()).toBe(401);
+          expect((await sessionFetch(context.request, 'GET', '/me')).status()).toBe(401);
         }
         const attempt = await login();
         expect(attempt.status()).toBe(locked ? 401 : 200);
