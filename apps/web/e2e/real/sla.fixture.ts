@@ -24,13 +24,26 @@ export async function blankPages(context: BrowserContext): Promise<void> {
   }
 }
 
+/** Thay lỗi gốc bằng thông điệp cố định, không giữ cause để tránh in dữ liệu thô. */
+export async function safely<T>(action: () => Promise<T>, fixedMessage: string): Promise<T> {
+  try {
+    return await action();
+  } catch {
+    throw new Error(fixedMessage);
+  }
+}
+
+export async function readJsonSafely<T>(res: APIResponse, label: string): Promise<T> {
+  return safely(() => res.json() as Promise<T>, `Không đọc được JSON phản hồi: ${label}`);
+}
+
 export async function listSlaLevelsViaApi(
   apiCall: ApiCallFn,
   session: RealSession,
 ): Promise<SlaLevelDto[]> {
   const res = await apiCall(session, 'GET', '/sla/levels');
-  expect(res.status(), 'GET /sla/levels phải trả 200').toBe(200);
-  return (await res.json()) as SlaLevelDto[];
+  expectSafe(res.status() === 200, 'GET /sla/levels phải trả 200');
+  return readJsonSafely<SlaLevelDto[]>(res, 'GET /sla/levels');
 }
 
 export async function getSlaConfigViaApi(
@@ -39,8 +52,8 @@ export async function getSlaConfigViaApi(
   customerId: number,
 ): Promise<SlaConfigDto> {
   const res = await apiCall(session, 'GET', `/customers/${customerId}/sla-config`);
-  expect(res.status(), 'GET /customers/:id/sla-config phải trả 200').toBe(200);
-  return (await res.json()) as SlaConfigDto;
+  expectSafe(res.status() === 200, 'GET /customers/:id/sla-config phải trả 200');
+  return readJsonSafely<SlaConfigDto>(res, 'GET /customers/:id/sla-config');
 }
 
 export async function getPreferenceViaApi(
@@ -49,8 +62,8 @@ export async function getPreferenceViaApi(
   screenCode: string,
 ): Promise<UserPreferenceDto> {
   const res = await apiCall(session, 'GET', `/me/preferences?screen_code=${screenCode}`);
-  expect(res.status(), 'GET /me/preferences phải trả 200').toBe(200);
-  return (await res.json()) as UserPreferenceDto;
+  expectSafe(res.status() === 200, 'GET /me/preferences phải trả 200');
+  return readJsonSafely<UserPreferenceDto>(res, 'GET /me/preferences');
 }
 
 export async function listAuditByEntity(
@@ -59,8 +72,8 @@ export async function listAuditByEntity(
   entity: string,
 ): Promise<AuditLogDto[]> {
   const res = await apiCall(session, 'GET', `/audit?entity=${entity}&page=1&page_size=200`);
-  expect(res.status(), 'GET /audit phải trả 200').toBe(200);
-  const page = (await res.json()) as Page<AuditLogDto>;
+  expectSafe(res.status() === 200, 'GET /audit phải trả 200');
+  const page = await readJsonSafely<Page<AuditLogDto>>(res, 'GET /audit');
   return page.items;
 }
 
@@ -82,19 +95,23 @@ export async function setLocaleViaApi(
       locale,
     },
   });
-  expect(res.status(), 'PUT /me đổi ngôn ngữ phải trả 200').toBe(200);
+  expectSafe(res.status() === 200, 'PUT /me đổi ngôn ngữ phải trả 200');
 }
 
 export async function expectMobileInputFont(container: Locator): Promise<void> {
-  const sizes = await container.evaluate((el) => {
-    const inputs = Array.from(el.querySelectorAll<HTMLElement>('input:not([type="checkbox"])'));
-    return inputs
-      .filter((node) => {
-        const rect = node.getBoundingClientRect();
-        return rect.width > 0 && rect.height > 0;
-      })
-      .map((node) => parseFloat(getComputedStyle(node).fontSize || '0'));
-  });
+  const sizes = await safely(
+    () =>
+      container.evaluate((el) => {
+        const inputs = Array.from(el.querySelectorAll<HTMLElement>('input:not([type="checkbox"])'));
+        return inputs
+          .filter((node) => {
+            const rect = node.getBoundingClientRect();
+            return rect.width > 0 && rect.height > 0;
+          })
+          .map((node) => parseFloat(getComputedStyle(node).fontSize || '0'));
+      }),
+    'Không đo được cỡ chữ ô nhập trên điện thoại',
+  );
   expectSafe(
     sizes.every((sz) => sz >= 16),
     'Mọi ô nhập trên điện thoại phải có cỡ chữ từ 16px trở lên',
@@ -105,14 +122,22 @@ export async function touchTargetsSafely(container: Locator): Promise<void> {
   await expectAllTouchTargets(container);
 }
 
-export async function inViewportSafely(page: PwPage, locator: Locator): Promise<void> {
-  await locator.scrollIntoViewIfNeeded();
-  await expectInViewport(page, locator);
+export async function inViewportSafely(
+  page: PwPage,
+  locator: Locator,
+  label: string,
+): Promise<void> {
+  await safely(async () => {
+    await locator.evaluate((el) => el.scrollIntoView({ block: 'center', inline: 'nearest' }));
+    await expectInViewport(page, locator);
+  }, `Phải nằm trọn trong màn hình: ${label}`);
 }
 
 export async function readErrorCode(res: APIResponse): Promise<string | undefined> {
-  const body = (await res.json().catch(() => ({}))) as { code?: unknown };
-  return typeof body.code === 'string' ? body.code : undefined;
+  const body = await readJsonSafely<{ code?: unknown }>(res, 'lỗi API').catch(() => ({}));
+  return typeof (body as { code?: unknown }).code === 'string'
+    ? (body as { code: string }).code
+    : undefined;
 }
 
 export async function setViewportAndWaitLayout(

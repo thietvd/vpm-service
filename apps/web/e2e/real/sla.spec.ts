@@ -12,6 +12,8 @@ import {
   listSlaLevelsViaApi,
   maybeCaptureSlaScreenshot,
   openSlaPage,
+  readJsonSafely,
+  safely,
   setLocaleViaApi,
   setViewportAndWaitLayout,
   SLA_VIEWPORTS,
@@ -152,14 +154,34 @@ test.describe('Real API E2E — SLA-01 Mức SLA và cấu hình khách hàng', 
     await expect(createDialog).toBeHidden();
     await expect(page.getByText('Đã tạo. Mở mức này để khai giờ cam kết.')).toBeVisible();
 
-    // Duplicate name (case-insensitive) -> specific error, keeps draft, rename & save
+    // Duplicate name (case-insensitive) -> specific error attached to Name input, keeps draft, rename & save
     await page.getByTestId('sla-level-create-btn').click();
     const dupDialog = page.getByRole('dialog');
-    await dupDialog.getByTestId('sla-level-name').fill(newName.toUpperCase());
+    const dupNameInput = dupDialog.getByTestId('sla-level-name');
+    await dupNameInput.fill(newName.toUpperCase());
     await dupDialog.getByRole('button', { name: 'Lưu', exact: true }).click();
     await expect(dupDialog.getByText('Tên mức đã có.')).toBeVisible();
-    await expect(dupDialog.getByTestId('sla-level-name')).toHaveValue(newName.toUpperCase());
-    await dupDialog.getByTestId('sla-level-name').fill(`${newName} 2`);
+    await expect(dupNameInput).toHaveAttribute('aria-invalid', 'true');
+    const attachedErrorMatches = await safely(
+      () =>
+        dupNameInput.evaluate((input) => {
+          const ids = [
+            input.getAttribute('aria-errormessage') ?? '',
+            input.getAttribute('aria-describedby') ?? '',
+          ]
+            .join(' ')
+            .trim()
+            .split(/\s+/)
+            .filter(Boolean);
+          return ids.some((id) =>
+            document.getElementById(id)?.textContent?.includes('Tên mức đã có.'),
+          );
+        }),
+      'Không đọc được lỗi gắn trên ô tên mức SLA',
+    );
+    expectSafe(attachedErrorMatches, 'Thông báo trùng tên phải gắn đúng vào ô tên mức SLA');
+    await expect(dupNameInput).toHaveValue(newName.toUpperCase());
+    await dupNameInput.fill(`${newName} 2`);
     await dupDialog.getByRole('button', { name: 'Lưu', exact: true }).click();
     await expect(dupDialog).toBeHidden();
 
@@ -247,7 +269,7 @@ test.describe('Real API E2E — SLA-01 Mức SLA và cấu hình khách hàng', 
       },
     });
     expectSafe(samePut.status() === 200, 'PUT cùng giá trị phải trả 200');
-    const sameDto = (await samePut.json()) as SlaLevelDto;
+    const sameDto = await readJsonSafely<SlaLevelDto>(samePut, 'PUT /sla/levels/:id cùng giá trị');
     expectSafe(
       sameDto.commitments.without_part?.version === 2,
       'PUT cùng giá trị không tăng version',
@@ -381,8 +403,9 @@ test.describe('Real API E2E — SLA-01 Mức SLA và cấu hình khách hàng', 
 
     // 11-19 ca 3: edit running_hours_per_day (Save enabled), press Enter in CustomerField search -> 0 PUT
     let configPuts = 0;
+    const expectedConfigPath = `/api/v1/customers/${customer.id}/sla-config`;
     page.on('request', (req) => {
-      if (req.method() === 'PUT' && req.url().includes('/sla-config')) {
+      if (req.method() === 'PUT' && new URL(req.url()).pathname === expectedConfigPath) {
         configPuts += 1;
       }
     });
@@ -418,8 +441,8 @@ test.describe('Real API E2E — SLA-01 Mức SLA và cấu hình khách hàng', 
     const createRes = await apiCall(adminSession, 'POST', '/sla/levels', {
       data: { name: `Mức Xung Đột ${suffix}`, active: true },
     });
-    expect(createRes.status()).toBe(201);
-    const level = (await createRes.json()) as SlaLevelDto;
+    expectSafe(createRes.status() === 201, 'POST /sla/levels phải trả 201');
+    const level = await readJsonSafely<SlaLevelDto>(createRes, 'POST /sla/levels');
 
     // Seed v1 commitment
     const initRes = await apiCall(adminSession, 'PUT', `/sla/levels/${level.id}`, {
@@ -436,7 +459,7 @@ test.describe('Real API E2E — SLA-01 Mức SLA và cấu hình khách hàng', 
         ],
       },
     });
-    expect(initRes.status()).toBe(200);
+    expectSafe(initRes.status() === 200, 'PUT khởi tạo cam kết v1 phải trả 200');
 
     // Session A opens edit modal (freezes base_version = 1)
     const pageA = await adminSession.context.newPage();
@@ -462,12 +485,18 @@ test.describe('Real API E2E — SLA-01 Mức SLA và cấu hình khách hàng', 
         ],
       },
     });
-    expect(updateB.status()).toBe(200);
+    expectSafe(updateB.status() === 200, 'Phiên B cập nhật lên v2 phải trả 200');
 
     // Session A changes response_hours -> 1.5 and saves -> 409 STALE_VERSION
     await dialogA.getByTestId('sla-without_part-response_hours').fill('1.5');
     await dialogA.getByRole('button', { name: 'Lưu', exact: true }).click();
 
+    await expect(dialogA.getByText('Dữ liệu đã được cập nhật ở nơi khác')).toBeVisible();
+    await expect(
+      dialogA.getByText(
+        'Bản ghi này đã thay đổi trước khi bạn lưu. Hãy tải bản mới nhất để ghép hoặc thay thế bản đang nhập.',
+      ),
+    ).toBeVisible();
     await expect(dialogA.getByTestId('stale-load-latest')).toBeVisible();
     await expect(dialogA.getByTestId('sla-without_part-response_hours')).toHaveValue('1.5');
     await expect(dialogA.getByRole('button', { name: 'Lưu', exact: true })).toBeDisabled();
@@ -505,8 +534,8 @@ test.describe('Real API E2E — SLA-01 Mức SLA và cấu hình khách hàng', 
     const levelRes = await apiCall(adminSession, 'POST', '/sla/levels', {
       data: { name: `Mức Layout ${suffix}`, active: true },
     });
-    expect(levelRes.status()).toBe(201);
-    const level = (await levelRes.json()) as SlaLevelDto;
+    expectSafe(levelRes.status() === 201, 'POST /sla/levels bố cục phải trả 201');
+    const level = await readJsonSafely<SlaLevelDto>(levelRes, 'POST /sla/levels bố cục');
     await apiCall(adminSession, 'PUT', `/sla/levels/${level.id}`, {
       data: {
         commitments: [
@@ -542,7 +571,10 @@ test.describe('Real API E2E — SLA-01 Mức SLA và cấu hình khách hàng', 
     for (const vp of SLA_VIEWPORTS) {
       await setViewportAndWaitLayout(page, vp.width, vp.height);
       await expectNoOverflowInPageAndDialogs(page);
-      await inViewportSafely(page, panel.getByTestId('sla-config-save'));
+      const editBtn = page.getByRole('button', { name: `Sửa mức SLA ${level.name}`, exact: true });
+      await inViewportSafely(page, page.getByTestId('sla-level-create-btn'), 'Thêm mức SLA');
+      await inViewportSafely(page, editBtn, 'Sửa mức SLA');
+      await inViewportSafely(page, panel.getByTestId('sla-config-save'), 'Lưu cấu hình');
       if (vp.mobile) {
         await touchTargetsSafely(page.locator('main'));
         await expectMobileInputFont(page.locator('main'));
@@ -555,12 +587,20 @@ test.describe('Real API E2E — SLA-01 Mức SLA và cấu hình khách hàng', 
       }
 
       // Open edit modal & check layout + conflict panel
-      await page.getByRole('button', { name: `Sửa mức SLA ${level.name}`, exact: true }).click();
+      await editBtn.click();
       const dialog = page.getByRole('dialog');
       await expect(dialog.getByTestId('sla-with_part-early_arrival_warn_minutes')).toBeVisible();
       await expectNoOverflowInPageAndDialogs(page);
-      await inViewportSafely(page, dialog.getByTestId('sla-with_part-early_arrival_warn_minutes'));
-      await inViewportSafely(page, dialog.getByRole('button', { name: 'Lưu', exact: true }));
+      await inViewportSafely(
+        page,
+        dialog.getByTestId('sla-with_part-early_arrival_warn_minutes'),
+        'Cảnh báo đến sớm (có linh kiện)',
+      );
+      await inViewportSafely(
+        page,
+        dialog.getByRole('button', { name: 'Lưu', exact: true }),
+        'Lưu mức SLA',
+      );
       if (vp.mobile) {
         await touchTargetsSafely(dialog);
         await expectMobileInputFont(dialog);
