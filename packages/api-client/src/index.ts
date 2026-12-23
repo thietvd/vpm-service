@@ -18,7 +18,19 @@ export { listTeams, createTeam, updateTeam } from './endpoints/teams.js';
 export { getSettings, updateSettings, upsertCatalog } from './endpoints/settings.js';
 export { listCustomers, getCustomer, listBranches } from './endpoints/customers.js';
 export { listEquipment } from './endpoints/equipment.js';
-export { listSlaLevels } from './endpoints/sla.js';
+export {
+  listSlaLevels,
+  createSlaLevel,
+  updateSlaLevel,
+  getSlaConfig,
+  updateSlaConfig,
+  listCalendars,
+  createCalendar,
+  updateCalendar,
+  updateHolidays,
+  type CreateCalendarBody,
+  type UpdateCalendarBody,
+} from './endpoints/sla.js';
 export {
   listTickets,
   listBankTickets,
