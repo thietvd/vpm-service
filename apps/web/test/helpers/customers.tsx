@@ -385,3 +385,46 @@ export function setupCustomerTests(): void {
     await i18n.changeLanguage('vi');
   });
 }
+
+/** Hai loại bản ghi sửa được ở CU-02, để một ca chạy cho cả hai. */
+export const EDIT_KINDS = [
+  {
+    kind: 'customer',
+    label: 'thông tin',
+    id: 20,
+    openButton: 'Sửa thông tin',
+    nameField: 'Tên khách hàng',
+    otherField: 'Địa chỉ đăng ký',
+    nameKey: 'name',
+    otherKey: 'register_address',
+    oldName: 'Khách Hai Mươi',
+    oldOther: 'Số 20 Đường Mẫu',
+    getPath: '/customers/20',
+    putPath: '/customers/20',
+    queryKey: ['customers', 'getCustomer', 5, 20],
+  },
+  {
+    kind: 'branch',
+    label: 'chi nhánh',
+    id: 31,
+    openButton: 'Sửa chi nhánh Nhánh Một',
+    nameField: 'Tên chi nhánh',
+    otherField: 'Địa chỉ',
+    nameKey: 'name',
+    otherKey: 'address',
+    oldName: 'Nhánh Một',
+    oldOther: 'Số 31 Đường Mẫu',
+    getPath: '/customers/20/branches',
+    putPath: '/customers/20/branches/31',
+    queryKey: ['customers', 'listBranches', 5, 20],
+  },
+] as const;
+
+export type EditKind = (typeof EDIT_KINDS)[number];
+
+/** Tải lại đúng một nguồn như lần tải nền, không chờ kết quả. */
+export const refetchInBackground = (queryClient: QueryClient, queryKey: readonly unknown[]) =>
+  void queryClient.refetchQueries({ queryKey, exact: true });
+
+export const apiError = (status: number, code: string, details?: Record<string, unknown>) =>
+  new ApiRequestError(status, code, `${RAW_CANARY} ${ID_CANARY}`, details);

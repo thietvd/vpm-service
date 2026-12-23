@@ -1,0 +1,374 @@
+import type { Permission } from '@vpm/shared';
+import { act, fireEvent, screen, within } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
+import { expectExactIdSet, expectSafe } from '../../../e2e/helpers-core';
+import {
+  ADMIN_PERMISSIONS,
+  advanceClock,
+  apiError,
+  clickReady,
+  COORD_PERMISSIONS,
+  customerSession,
+  EDIT_KINDS,
+  field,
+  hasButton,
+  makeBranch,
+  mockCustomerApi,
+  noDialog,
+  NOT_HANDLED,
+  pageButton,
+  pageShows,
+  refetchInBackground,
+  renderCustomers,
+  saveButton,
+  setupCustomerTests,
+  type,
+} from '../../../test/helpers/customers';
+import { createDeferred } from '../../../test/helpers/deferred';
+import { waitForSafe } from '../../../test/helpers/safe-dom';
+import { makeMe } from '../../../test/helpers/session';
+import { managementRoutes } from '../../routes/management';
+import { canEnter } from '../../routes/route-access';
+
+const [INFO, BRANCH] = EDIT_KINDS;
+const RELOAD_FAILED = 'nhưng chưa tải lại được dữ liệu.';
+const row = (id: number) => screen.findByTestId(`branch-row-${id}`);
+const settle = () => act(async () => Promise.resolve());
+
+async function editOther(kind: (typeof EDIT_KINDS)[number], value: string): Promise<void> {
+  await clickReady(kind.openButton);
+  type(kind.otherField, value);
+  fireEvent.click(saveButton());
+  await waitForSafe(noDialog, 'Lưu xong phải đóng hộp');
+}
+
+describe('CU-02 CustomerDetailPage', () => {
+  setupCustomerTests();
+
+  it.each([
+    ['ADMIN', ADMIN_PERMISSIONS, true],
+    ['COORD', COORD_PERMISSIONS, true],
+    ['không có customer.view', ['equipment.view'] as Permission[], false],
+  ] as const)('10-1.3: vai %s vào CU-02 đúng quyền', (_role, permissions, allowed) => {
+    const me = makeMe({ roles: ['QL_MAU'], permissions: [...permissions] });
+    expect(canEnter('/khach-hang/20', me, managementRoutes)).toBe(allowed);
+  });
+
+  it.each([
+    ['ADMIN', ADMIN_PERMISSIONS, true],
+    ['COORD', COORD_PERMISSIONS, false],
+  ] as const)(
+    '10-1.4: vai %s xem đủ hai khối, nút ghi theo customer.manage',
+    async (_role, permissions, canWrite) => {
+      mockCustomerApi();
+      renderCustomers('/khach-hang/20', { session: customerSession([...permissions]) });
+      await row(31);
+      await screen.findByTestId('customer-info');
+      expect(
+        ['Sửa thông tin', 'Thêm chi nhánh', 'Sửa chi nhánh Nhánh Một'].map((name) =>
+          hasButton(name),
+        ),
+      ).toEqual([canWrite, canWrite, canWrite]);
+    },
+  );
+
+  it('10-1.5: CU-02 của 10A không gọi cấu hình hay liên hệ', async () => {
+    const { requests } = mockCustomerApi();
+    renderCustomers('/khach-hang/20');
+    await row(31);
+    expectExactIdSet(
+      [...new Set(requests.map((item) => item.path))],
+      ['/customers/20', '/customers/20/branches', '/catalog/BRANCH_TYPE', '/me/preferences'],
+      'Các đường dẫn đã gọi',
+    );
+  });
+
+  it('10-11.S0: GET chi tiết lỗi khi chưa có dữ liệu thì thay cả trang, thử lại được', async () => {
+    let fail = true;
+    const { gets } = mockCustomerApi({
+      handler: ({ path }) => {
+        if (path === '/customers/20' && fail) throw apiError(500, 'INTERNAL_ERROR');
+        return NOT_HANDLED;
+      },
+    });
+    renderCustomers('/khach-hang/20');
+    const retry = await screen.findByRole('button', { name: 'Thử lại' });
+    expect(screen.queryByTestId('customer-branches')).toBeNull();
+    fail = false;
+    fireEvent.click(retry);
+    await screen.findByTestId('customer-info');
+    expect(gets('/customers/20').length).toBe(2);
+  });
+
+  it('10-11.S8: ghi chi nhánh xong, GET chi tiết trả 500 thì hộp sửa thông tin và nháp còn nguyên', async () => {
+    const detail = createDeferred<void>();
+    let hold = false;
+    let fail = false;
+    const { gets } = mockCustomerApi({
+      handler: ({ method, path }) => {
+        if (method !== 'GET' || path !== '/customers/20') return NOT_HANDLED;
+        if (fail) throw apiError(500, 'INTERNAL_ERROR');
+        return hold ? detail.promise : NOT_HANDLED;
+      },
+    });
+    renderCustomers('/khach-hang/20');
+    await row(31);
+    hold = true;
+    await editOther(BRANCH, 'Số 99 Đường Mẫu');
+    await clickReady(INFO.openButton);
+    type(INFO.nameField, 'Tên Nháp');
+
+    await act(async () => {
+      detail.reject(apiError(500, 'INTERNAL_ERROR'));
+      await Promise.resolve();
+    });
+    const retry = await screen.findByRole('button', { name: 'Thử lại', hidden: true });
+    expectSafe(field(INFO.nameField).value === 'Tên Nháp', 'Hộp và nháp phải còn nguyên');
+    expectSafe(
+      screen.queryByTestId('customer-info') !== null &&
+        screen.queryByTestId('branch-row-31') !== null,
+      'Cây CU-02 phải còn nguyên',
+    );
+    hold = false;
+    fail = false;
+    const before = gets('/customers/20').length;
+    fireEvent.click(retry);
+    await waitForSafe(
+      () => screen.queryByRole('button', { name: 'Thử lại', hidden: true }) === null,
+      'Thử lại được thì hết dải lỗi',
+    );
+    expect(gets('/customers/20').length).toBe(before + 1);
+    expectSafe(field(INFO.nameField).value === 'Tên Nháp', 'Thử lại xong nháp vẫn còn');
+  });
+
+  it.each([
+    { p: BRANCH, q: INFO },
+    { p: INFO, q: BRANCH },
+  ])(
+    '10-13.1: khối $p.label lưu xong mà GET lỗi thì chỉ khối đó khóa, khối $q.label vẫn lưu được',
+    async ({ p, q }) => {
+      const heldQ = createDeferred<void>();
+      let writtenP = false;
+      let failP = true;
+      const { gets, writes } = mockCustomerApi({
+        handler: ({ method, path }, serve) => {
+          if (method === 'PUT' && path === p.putPath) writtenP = true;
+          if (method !== 'GET' || !writtenP) return NOT_HANDLED;
+          if (path === p.getPath && failP) throw apiError(500, 'INTERNAL_ERROR');
+          // Giữ GET của khối kia, để nó không kịp xác nhận hộ khóa của khối vừa ghi.
+          return path === q.getPath ? heldQ.promise.then(serve) : NOT_HANDLED;
+        },
+      });
+      renderCustomers('/khach-hang/20');
+      await row(31);
+      await editOther(p, 'Giá trị mới P');
+      await waitForSafe(() => pageShows(RELOAD_FAILED), 'Khối vừa ghi phải báo chưa tải lại được');
+
+      await editOther(q, 'Giá trị mới Q');
+      const putsOf = (path: string) => writes().filter((item) => item.path === path).length;
+      expect([putsOf(p.putPath), putsOf(q.putPath)]).toEqual([1, 1]);
+
+      const before = gets(p.getPath).length;
+      failP = false;
+      heldQ.resolve();
+      const reloads = screen.getAllByRole('button', { name: 'Tải lại' });
+      expect(reloads.length).toBe(1);
+      fireEvent.click(reloads[0]!);
+      await waitForSafe(() => !pageShows(RELOAD_FAILED), 'Tải lại được thì hết cảnh báo');
+      expect(gets(p.getPath).length).toBe(before + 1);
+      expect(writes().length).toBe(2);
+      await waitForSafe(() => !pageButton(p.openButton).disabled, 'Khối vừa tải lại phải mở khóa');
+    },
+  );
+
+  it.each([
+    { p: BRANCH, buttons: ['Thêm chi nhánh', 'Sửa chi nhánh Nhánh Một'] },
+    { p: INFO, buttons: ['Sửa thông tin'] },
+  ])(
+    '10-13.2: khối $p.label chưa tải lại được thì mọi nút ghi của nó khóa',
+    async ({ p, buttons }) => {
+      let written = false;
+      const { writes } = mockCustomerApi({
+        // Khối chi nhánh lỗi thì bảng nhường chỗ cho báo lỗi, nên cho mọi GET trả về cùng mốc với lần ghi.
+        handler: ({ method }, serve) => {
+          if (method === 'PUT') written = true;
+          return method === 'GET' && written ? serve() : NOT_HANDLED;
+        },
+      });
+      renderCustomers('/khach-hang/20');
+      await row(31);
+      await editOther(p, 'Giá trị mới');
+      await waitForSafe(() => pageShows(RELOAD_FAILED), 'Phải báo chưa tải lại được');
+      expect(buttons.map((name) => pageButton(name).disabled)).toEqual(buttons.map(() => true));
+      fireEvent.click(pageButton(buttons[0]!));
+      expect([noDialog(), writes().length]).toEqual([true, 1]);
+    },
+  );
+
+  it('10-13.3: chi nhánh của A chưa tải lại được, sang B vẫn sửa được chi nhánh của B', async () => {
+    let written = false;
+    const { writes } = mockCustomerApi({
+      handler: ({ method, path }) => {
+        if (method === 'PUT') written = true;
+        if (method === 'GET' && path === '/customers/20/branches' && written) {
+          throw apiError(500, 'INTERNAL_ERROR');
+        }
+        return NOT_HANDLED;
+      },
+    });
+    const { router } = renderCustomers('/khach-hang/20');
+    await row(31);
+    await editOther(BRANCH, 'Số 99 Đường Mẫu');
+    await waitForSafe(() => pageShows(RELOAD_FAILED), 'Chi nhánh của A phải đang chờ');
+
+    act(() => router().navigate('/khach-hang/21'));
+    await clickReady('Sửa chi nhánh Nhánh B');
+    type('Địa chỉ', 'Số 41 Đường Mẫu');
+    fireEvent.click(saveButton());
+    await waitForSafe(noDialog, 'Lưu xong phải đóng hộp');
+    expect(writes().map((item) => item.path)).toEqual([
+      '/customers/20/branches/31',
+      '/customers/21/branches/41',
+    ]);
+  });
+
+  it('10-13.4: thông tin của A đang chờ, nút Sửa của B khóa đến khi GET của B về', async () => {
+    const detailB = createDeferred<void>();
+    let written = false;
+    mockCustomerApi({
+      handler: ({ method, path }, serve) => {
+        if (method === 'PUT') written = true;
+        if (method !== 'GET' || !written) return NOT_HANDLED;
+        if (path === '/customers/20') throw apiError(500, 'INTERNAL_ERROR');
+        return path === '/customers/21' ? detailB.promise.then(serve) : NOT_HANDLED;
+      },
+    });
+    const { router } = renderCustomers('/khach-hang/21');
+    await row(41);
+    act(() => router().navigate('/khach-hang/20'));
+    await row(31);
+    await editOther(INFO, 'Số 99 Đường Mẫu');
+    await waitForSafe(() => pageShows(RELOAD_FAILED), 'Thông tin của A phải đang chờ');
+
+    act(() => router().navigate('/khach-hang/21'));
+    await row(41);
+    await settle();
+    expect(pageButton('Sửa thông tin').disabled).toBe(true);
+    await act(async () => {
+      // Bản tải về sau lần ghi.
+      advanceClock();
+      detailB.resolve();
+      await Promise.resolve();
+    });
+    await waitForSafe(() => !pageButton('Sửa thông tin').disabled, 'GET của B về thì phải mở nút');
+  });
+
+  it('10-15.1: lưu cột chi nhánh giữ nguyên cột liên hệ đã lưu, bộ lọc rỗng', async () => {
+    const { preferenceWrites } = mockCustomerApi({
+      preference: {
+        columns_json: ['branches.address', 'branches.type', 'contacts.title', 'contacts.email'],
+      },
+    });
+    renderCustomers('/khach-hang/20');
+    await row(31);
+    fireEvent.click(screen.getByRole('button', { name: 'Cột hiển thị' }));
+    const box = await screen.findByRole('dialog');
+    fireEvent.click(await within(box).findByRole('checkbox', { name: 'Loại chi nhánh' }));
+    fireEvent.click(within(box).getByRole('button', { name: 'Lưu tùy chọn' }));
+    await waitForSafe(() => preferenceWrites().length === 1, 'Phải gửi PUT tùy chọn');
+    const {
+      screen_code: code,
+      columns_json: columns,
+      filters_json: filters,
+    } = preferenceWrites()[0]!.body as {
+      screen_code: string;
+      columns_json: string[];
+      filters_json: Record<string, unknown>;
+    };
+    expect([code, filters]).toEqual(['CU-02', {}]);
+    expectExactIdSet(
+      columns,
+      ['contacts.title', 'contacts.email', 'branches.address'],
+      'Cột đã lưu',
+    );
+    await waitForSafe(
+      () => screen.getByTestId('branch-row-31').textContent?.includes('Tại chỗ') === false,
+      'Cột loại phải ẩn',
+    );
+  });
+
+  it('10-15.2: đặt lại bảng chi nhánh không đổi cột liên hệ', async () => {
+    const { preferenceWrites } = mockCustomerApi({
+      preference: { columns_json: ['branches.address', 'contacts.title'] },
+    });
+    renderCustomers('/khach-hang/20');
+    await row(31);
+    fireEvent.click(screen.getByRole('button', { name: 'Cột hiển thị' }));
+    const box = await screen.findByRole('dialog');
+    fireEvent.click(await within(box).findByRole('button', { name: 'Đặt lại mặc định' }));
+    await waitForSafe(() => preferenceWrites().length === 1, 'Phải gửi PUT tùy chọn');
+    expect(preferenceWrites()[0]!.body['columns_json']).toEqual(['contacts.title']);
+  });
+
+  it('10-11.S2a: đang mở hộp của A mà sang B thì đóng hộp, không còn nháp', async () => {
+    mockCustomerApi();
+    const { router } = renderCustomers('/khach-hang/20');
+    await row(31);
+    await clickReady(BRANCH.openButton);
+    type(BRANCH.nameField, 'Tên Nháp');
+    act(() => router().navigate('/khach-hang/21'));
+    await row(41);
+    expectSafe(noDialog() && !pageShows('Tên Nháp'), 'Sang B thì hộp và nháp của A phải mất');
+  });
+
+  it.each([
+    ['dữ liệu', null],
+    ['lỗi', apiError(500, 'INTERNAL_ERROR')],
+  ] as const)(
+    '10-11.S2b: GET chi nhánh của A về muộn (%s) thì màn B chỉ hiện chi nhánh của B',
+    async (_label, error) => {
+      const branchesA = createDeferred<void>();
+      mockCustomerApi({
+        branches: [makeBranch(), makeBranch({ id: 41, customer_id: 21, name: 'Nhánh B' })],
+        handler: ({ method, path }, serve) =>
+          method === 'GET' && path === '/customers/20/branches'
+            ? branchesA.promise.then(serve)
+            : NOT_HANDLED,
+      });
+      const { router } = renderCustomers('/khach-hang/20');
+      await screen.findByTestId('customer-info');
+      act(() => router().navigate('/khach-hang/21'));
+      await row(41);
+      await act(async () => {
+        if (error === null) branchesA.resolve();
+        else branchesA.reject(error);
+        await Promise.resolve();
+      });
+      expectSafe(
+        screen.queryByTestId('branch-row-31') === null &&
+          screen.queryByRole('button', { name: 'Thử lại' }) === null &&
+          screen.queryByTestId('branch-row-41') !== null,
+        'Kết quả của A không được hiện ở B',
+      );
+    },
+  );
+
+  it('10-11.S8b: GET chi tiết lỗi nền thì chỉ thêm dải lỗi, không có câu "đã lưu"', async () => {
+    let fail = false;
+    mockCustomerApi({
+      handler: ({ path }) => {
+        if (path === '/customers/20' && fail) throw apiError(500, 'INTERNAL_ERROR');
+        return NOT_HANDLED;
+      },
+    });
+    const { queryClient } = renderCustomers('/khach-hang/20');
+    await row(31);
+    fail = true;
+    act(() => refetchInBackground(queryClient, INFO.queryKey));
+    await screen.findByRole('button', { name: 'Thử lại' });
+    expectSafe(
+      screen.queryByTestId('customer-info') !== null && !pageShows('Đã lưu'),
+      'Phải giữ dữ liệu và chỉ báo lỗi tải',
+    );
+  });
+});
