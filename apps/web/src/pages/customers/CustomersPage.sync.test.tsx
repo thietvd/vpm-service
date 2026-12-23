@@ -20,6 +20,7 @@ import {
   saveButton,
   setupCustomerTests,
   type,
+  settle,
 } from '../../../test/helpers/customers';
 import { createDeferred } from '../../../test/helpers/deferred';
 import { waitForSafe } from '../../../test/helpers/safe-dom';
@@ -42,7 +43,6 @@ vi.mock('./CustomerFormModal', async (importOriginal) => {
 const LIST_KEY = ['customers', 'listCustomers', 5, { page: 1, page_size: 50 }] as const;
 const RELOAD_FAILED = 'nhưng chưa tải lại được dữ liệu.';
 
-const settle = () => act(async () => Promise.resolve());
 const cancelButton = () => within(dialog()).getByRole<HTMLButtonElement>('button', { name: 'Hủy' });
 
 describe('10-11, CU-01', () => {

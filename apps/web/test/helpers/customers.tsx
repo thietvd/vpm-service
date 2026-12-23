@@ -9,7 +9,7 @@ import type {
   Permission,
   UserPreferenceDto,
 } from '@vpm/shared';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { useSyncExternalStore, type ComponentType } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router';
@@ -378,6 +378,13 @@ export const queryIs = (
     Object.fromEntries(Object.entries(query).filter(([, value]) => value !== undefined)),
     expected,
   );
+
+/** Chờ hết việc đang xếp hàng. TanStack Query báo kết quả qua setTimeout(0), nên chờ vi tác vụ là chưa đủ. */
+export async function settle(): Promise<void> {
+  for (let round = 0; round < 3; round += 1) {
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+  }
+}
 
 /** Dựng và dọn chung cho các tệp kiểm CU-01, CU-02. Chỉ giả `Date`, không giả bộ hẹn giờ. */
 export function setupCustomerTests(): void {

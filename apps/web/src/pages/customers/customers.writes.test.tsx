@@ -18,6 +18,7 @@ import {
   setupCustomerTests,
   type,
   type EditKind,
+  settle,
 } from '../../../test/helpers/customers';
 import { createDeferred } from '../../../test/helpers/deferred';
 import { waitForSafe } from '../../../test/helpers/safe-dom';
@@ -53,7 +54,6 @@ vi.mock('../../queries/customers', async (importOriginal) => {
 });
 
 const CONFLICT = 'Dữ liệu này vừa được thay đổi ở nơi khác, nên chưa lưu.';
-const settle = () => act(async () => Promise.resolve());
 const loadLatestButton = () =>
   within(dialog()).getByRole<HTMLButtonElement>('button', { name: 'Tải bản mới' });
 const updateCalls = (kind: EditKind) =>

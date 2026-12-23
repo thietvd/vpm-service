@@ -24,6 +24,7 @@ import {
   saveButton,
   setupCustomerTests,
   type,
+  settle,
 } from '../../../test/helpers/customers';
 import { createDeferred } from '../../../test/helpers/deferred';
 import { waitForSafe } from '../../../test/helpers/safe-dom';
@@ -35,7 +36,6 @@ import { canEnter } from '../../routes/route-access';
 const [INFO, BRANCH] = EDIT_KINDS;
 const RELOAD_FAILED = 'nhưng chưa tải lại được dữ liệu.';
 const row = (id: number) => screen.findByTestId(`branch-row-${id}`);
-const settle = () => act(async () => Promise.resolve());
 
 async function editOther(kind: (typeof EDIT_KINDS)[number], value: string): Promise<void> {
   await clickReady(kind.openButton);
@@ -444,6 +444,7 @@ describe('CU-02 CustomerDetailPage', () => {
         else branchesA.reject(error);
         await Promise.resolve();
       });
+      await settle();
       expectSafe(
         screen.queryByTestId('branch-row-31') === null &&
           screen.queryByRole('button', { name: 'Thử lại' }) === null &&

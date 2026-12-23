@@ -7,7 +7,7 @@ import { useState } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../e2e/helpers-core';
-import { queryIs } from '../../test/helpers/customers';
+import { queryIs, settle } from '../../test/helpers/customers';
 import { createDeferred } from '../../test/helpers/deferred';
 import { createTestQueryClient } from '../../test/helpers/query';
 import { waitForSafe } from '../../test/helpers/safe-dom';
@@ -125,7 +125,6 @@ const select = () => screen.getByRole<HTMLInputElement>('combobox', { name: 'Kh�
 const searchInput = () => screen.getByRole<HTMLInputElement>('textbox', { name: 'Tìm khách hàng' });
 const shows = (text: string) =>
   select().value.includes(text) || (document.body.textContent ?? '').includes(text);
-const settle = () => act(async () => Promise.resolve());
 
 function choose(option: string): void {
   fireEvent.click(select());
