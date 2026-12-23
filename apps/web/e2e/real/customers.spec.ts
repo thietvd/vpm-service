@@ -484,7 +484,13 @@ test.describe('Real API E2E — CU-01, CU-02 Khách hàng và chi nhánh', () =>
     const header = (name: string) => page.getByRole('columnheader', { name, exact: true });
     await expectCount(header('Loại chi nhánh'), 1, 'Cột loại');
     await expectCount(header('Công ty CIT'), 0, 'Cột CIT');
-    const prefs = await openDialogBy(page, button(page, 'Cột hiển thị'), 'Cột hiển thị');
+    const prefs = await openDialogBy(
+      page,
+      page
+        .getByTestId('customer-branches')
+        .getByRole('button', { name: 'Cột hiển thị', exact: true }),
+      'Cột hiển thị',
+    );
     await setCheckedSafely(
       prefs.getByRole('checkbox', { name: 'Loại chi nhánh', exact: true }),
       false,
@@ -769,10 +775,7 @@ test.describe('Real API E2E — CU-01, CU-02 Khách hàng và chi nhánh', () =>
           await expectState(shots.getByTestId('customer-branches'), 'visible', 'Khối chi nhánh');
           const branchRow = shots.locator('[data-testid^="branch-row-"]').first();
           await expectState(branchRow, 'visible', 'Dòng chi nhánh');
-          await safely(
-            () => shots.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight)),
-            'Không cuộn được trang',
-          );
+          await scrollSafely(branchRow.getByRole('button'), 'Nút Sửa chi nhánh');
           await inViewportSafely(shots, branchRow.getByRole('button'), 'Nút Sửa chi nhánh');
           await expectNoOverflowInPageAndDialogs(shots);
           await capture('cu02-chi-nhanh-trong-loai');

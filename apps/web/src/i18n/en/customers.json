@@ -96,6 +96,92 @@
     "typeLoading": "Loading branch types...",
     "typeLoadError": "The branch types could not be loaded. The current value is kept."
   },
+  "contact": {
+    "title": "Contacts",
+    "summaryCount_one": "{{count}} contact in total",
+    "summaryCount_other": "{{count}} contacts in total",
+    "actions": {
+      "create": "Add contact",
+      "edit": "Edit",
+      "editContact": "Edit contact {{name}}"
+    },
+    "actionsHeader": "Actions",
+    "filters": {
+      "search": "Find a contact",
+      "searchPlaceholder": "Name or phone number",
+      "apply": "Search",
+      "searchHint": "To search by phone number, enter at least 3 consecutive digits."
+    },
+    "empty": {
+      "none": "This customer has no contacts yet. Select \"Add contact\" to add the first one.",
+      "noneViewOnly": "This customer has no contacts yet. Contact someone with the Manage customer contacts permission to add one.",
+      "noMatches": "No contacts match the keyword."
+    },
+    "createTitle": "Add contact",
+    "editTitle": "Edit contact",
+    "fields": {
+      "name": "Contact name",
+      "gender": "Gender",
+      "title": "Job title",
+      "duty": "Responsibilities",
+      "mobile_phone": "Mobile",
+      "office_phone": "Office phone",
+      "home_phone": "Home phone",
+      "email": "Email",
+      "updated_at": "Updated at"
+    },
+    "genderPlaceholder": "Select a gender",
+    "genderInactive": "{{label}} (no longer used)",
+    "genderLoading": "Loading genders...",
+    "genderLoadError": "The genders could not be loaded. The current value is kept."
+  },
+  "config": {
+    "title": "Notification emails and faults that need approval",
+    "savedName": "Customer settings",
+    "saveOnly": "This section only saves the settings. It does not send any email.",
+    "defaultBadge": "Using defaults, not saved yet",
+    "loadFailed": "The settings could not be loaded.",
+    "save": "Save settings",
+    "saving": "Saving...",
+    "discard": "Discard changes",
+    "to": {
+      "title": "Recipients (To)",
+      "row": "Recipient address {{index}}",
+      "add": "Add recipient address",
+      "remove": "Remove recipient address {{index}}",
+      "empty": "No recipient addresses yet."
+    },
+    "cc": {
+      "title": "Copies (Cc)",
+      "row": "Copy address {{index}}",
+      "add": "Add copy address",
+      "remove": "Remove copy address {{index}}",
+      "empty": "No copy addresses yet."
+    },
+    "events": {
+      "title": "Events that send an email",
+      "NEW": "Created",
+      "ASSIGN": "Assigned",
+      "PAUSE": "Paused",
+      "ARRIVED": "Arrived",
+      "SOLVING": "Repair started",
+      "SOLVED": "Solved",
+      "APPROVAL": "Waiting for approval"
+    },
+    "rules": {
+      "title": "Faults that need dispatcher approval",
+      "hint": "A dispatch email whose first Problem line matches a rule waits for dispatcher approval. Letter case is ignored.",
+      "match": "Match type of rule {{index}}",
+      "pattern": "Pattern of rule {{index}}",
+      "matches": {
+        "prefix": "Starts with",
+        "contains": "Contains"
+      },
+      "add": "Add rule",
+      "remove": "Remove rule {{index}}",
+      "empty": "No rules yet."
+    }
+  },
   "picker": {
     "label": "Customer",
     "search": "Find a customer",
@@ -116,7 +202,9 @@
     "invalid": "The value is not valid.",
     "coordinateInvalid": "Coordinates must be numbers, with a dot for decimals.",
     "latitudeRange": "Latitude must be between -90 and 90.",
-    "longitudeRange": "Longitude must be between -180 and 180."
+    "longitudeRange": "Longitude must be between -180 and 180.",
+    "tooManyEmails": "Each list can have at most 20 addresses.",
+    "tooManyRules": "There can be at most 50 rules."
   },
   "sync": {
     "save": "Save",

@@ -7,6 +7,7 @@ import {
   dialog,
   EDIT_KINDS,
   field,
+  makeConfig,
   mockCustomerApi,
   noDialog,
   NOT_HANDLED,
@@ -30,7 +31,7 @@ interface ModalProps {
   onSubmit: (payload: never) => void;
 }
 
-/** Mọi props từng truyền cho hai hộp, để gọi lại callback của lần mở trước. */
+/** Mọi props từng truyền cho ba hộp, để gọi lại callback của lần mở trước. */
 const modalProps: ModalProps[] = [];
 const lastModal = () => modalProps.at(-1)!;
 
@@ -52,6 +53,17 @@ vi.mock('./BranchFormModal', async (importOriginal) => {
     BranchFormModal: function Wrapped(props: Parameters<typeof actual.BranchFormModal>[0]) {
       modalProps.push(props);
       return <actual.BranchFormModal {...props} />;
+    },
+  };
+});
+
+vi.mock('./ContactFormModal', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./ContactFormModal')>();
+  return {
+    ...actual,
+    ContactFormModal: function Wrapped(props: Parameters<typeof actual.ContactFormModal>[0]) {
+      modalProps.push(props);
+      return <actual.ContactFormModal {...props} />;
     },
   };
 });
@@ -89,17 +101,26 @@ const isPut = (kind: EditKind, { method, path }: { method: string; path: string 
   method === 'PUT' && path === kind.putPath;
 
 /** Payload đúng schema của lần mở có `openSeq`, để chỉ còn điều kiện của màn chặn được nó. */
-const payloadOf = (kind: EditKind, openSeq: number) => {
-  const input =
-    kind.kind === 'customer'
-      ? { alias: null, register_address: 'Số 9', email: null, level: null, active: true }
-      : { address: null, type: null, cit_company: null, latitude: null, longitude: null };
-  return {
-    kind: 'edit',
-    openSeq,
-    id: kind.id,
-    input: { ...input, name: 'Tên Gửi Muộn', base_version: 1 },
-  } as never;
+const payloadOf = (kind: EditKind, openSeq: number, mode: 'create' | 'edit' = 'edit') => {
+  const input = {
+    customer: { alias: null, register_address: 'Số 9', email: null, level: null, active: true },
+    branch: { address: null, type: null, cit_company: null, latitude: null, longitude: null },
+    contact: {
+      gender: 'MALE',
+      title: null,
+      duty: null,
+      office_phone: null,
+      mobile_phone: '0900000599',
+      home_phone: null,
+      email: null,
+    },
+  }[kind.kind];
+  const named = { ...input, name: 'Tên Gửi Muộn' };
+  return (
+    mode === 'create'
+      ? { kind: 'create', openSeq, input: named }
+      : { kind: 'edit', openSeq, id: kind.id, input: { ...named, base_version: 1 } }
+  ) as never;
 };
 
 describe.each(EDIT_KINDS)('10-11, khối $label', (kind) => {
@@ -145,6 +166,7 @@ describe.each(EDIT_KINDS)('10-11, khối $label', (kind) => {
     fail = true;
     act(() => refetchInBackground(queryClient, kind.queryKey));
     await screen.findByRole('button', { name: 'Thử lại', hidden: true });
+    expect(noDialog()).toBe(false);
     expectSafe(field(kind.nameField).value === 'Tên Nháp', 'Hộp và nháp phải còn');
     fail = false;
     fireEvent.click(saveButton());
@@ -268,6 +290,7 @@ describe.each(EDIT_KINDS)('10-11, khối $label', (kind) => {
     fireEvent.click(saveButton());
     await waitForSafe(() => writes().length === 1, 'Phải đang ghi');
     act(() => lastModal().onClose());
+    expect(noDialog()).toBe(false);
     fireEvent.keyDown(dialog(), { key: 'Escape' });
     expect(within(dialog()).getByRole<HTMLButtonElement>('button', { name: 'Hủy' }).disabled).toBe(
       true,
@@ -362,7 +385,7 @@ describe.each(EDIT_KINDS)('10-11, khối $label', (kind) => {
     fireEvent.click(saveButton());
     await waitForSafe(() => pageShows(RELOAD_FAILED), 'Cùng mốc thì phải báo chưa tải lại được');
     expect(pageButton('Tải lại').disabled).toBe(false);
-    const button = kind.kind === 'customer' ? kind.openButton : 'Thêm chi nhánh';
+    const button = kind.blockButton;
     expect(pageButton(button).disabled).toBe(true);
     sameTime = false;
     fireEvent.click(pageButton('Tải lại'));
@@ -410,7 +433,7 @@ describe.each(EDIT_KINDS)('10-11, khối $label', (kind) => {
     );
     fail = false;
     fireEvent.click(pageButton('Tải lại'));
-    const button = kind.kind === 'customer' ? kind.openButton : 'Thêm chi nhánh';
+    const button = kind.blockButton;
     await waitForSafe(() => !pageButton(button).disabled, 'Tải lại được thì phải mở khóa');
     expect(writes().length).toBe(1);
   });
@@ -556,58 +579,138 @@ describe.each(EDIT_KINDS)('10-11, khối $label', (kind) => {
   });
 });
 
+/** Dựng CU-02 với nguồn của một khối trả lỗi từ chối khi `isDenied` đúng. */
+function mockApiAndRender(kind: EditKind, isDenied: () => boolean, status: 403 | 404) {
+  const api = mockCustomerApi({
+    handler: (request) => {
+      if (isGet(kind, request) && isDenied()) {
+        throw apiError(status, status === 403 ? 'FORBIDDEN' : 'NOT_FOUND');
+      }
+      return NOT_HANDLED;
+    },
+  });
+  return { ...api, ...renderCustomers('/khach-hang/20') };
+}
+
 describe('10-11, riêng từng nguồn', () => {
   setupCustomerTests();
   beforeEach(() => {
     modalProps.length = 0;
   });
 
-  it('10-11.S3d: chi nhánh không còn trong danh sách sau 409 thì báo không còn, chỉ có Đóng', async () => {
-    const [, BRANCH] = EDIT_KINDS;
-    const { branches, writes } = await openDetail(BRANCH, {
-      handler: (request) => {
-        if (request.method === 'PUT') {
-          branches.delete(31);
-          throw apiError(409, 'STALE_VERSION', { current_version: 2 });
-        }
-        return NOT_HANDLED;
-      },
-    });
-    type(BRANCH.nameField, 'Tên Nháp');
-    fireEvent.click(saveButton());
-    await waitForSafe(
-      () => pageShows('Bản ghi này không còn trong danh sách đang xem.'),
-      'Phải báo bản ghi không còn',
-    );
-    expect(saveButton().disabled).toBe(true);
-    expectSafe(
-      within(dialog()).queryByRole('button', { name: 'Tải bản mới' }) === null &&
-        within(dialog()).queryByRole('button', { name: 'Hủy' }) === null,
-      'Chỉ được còn nút Đóng',
-    );
-    expect(writes().length).toBe(1);
-  });
-
-  describe.each([403, 404] as const)('getCustomer trả %i', (status) => {
-    it(`10-11.S6e (${status}): ẩn mọi khối và đóng cả hộp chi nhánh đang mở`, async () => {
-      const [INFO, BRANCH] = EDIT_KINDS;
-      let denied = false;
-      const { queryClient } = await openDetail(BRANCH, {
+  it.each(EDIT_KINDS.filter((kind) => kind.kind !== 'customer'))(
+    '10-11.S3d: $label không còn trong danh sách sau 409 thì báo không còn, chỉ có Đóng',
+    async (kind) => {
+      const { branches, contacts, writes } = await openDetail(kind, {
         handler: (request) => {
-          if (isGet(INFO, request) && denied) {
-            throw apiError(status, status === 403 ? 'FORBIDDEN' : 'NOT_FOUND');
+          if (request.method === 'PUT') {
+            (kind.kind === 'branch' ? branches : contacts).delete(kind.id);
+            throw apiError(409, 'STALE_VERSION', { current_version: 2 });
           }
           return NOT_HANDLED;
         },
       });
-      denied = true;
-      act(() => refetchInBackground(queryClient, INFO.queryKey));
-      await waitForSafe(noDialog, 'Hộp chi nhánh phải đóng');
-      expectSafe(
-        screen.queryByTestId('customer-branches') === null &&
-          screen.queryByTestId('customer-info') === null,
-        'Phải ẩn mọi khối',
+      type(kind.nameField, 'Tên Nháp');
+      fireEvent.click(saveButton());
+      await waitForSafe(
+        () => pageShows('Bản ghi này không còn trong danh sách đang xem.'),
+        'Phải báo bản ghi không còn',
       );
-    });
+      expect(saveButton().disabled).toBe(true);
+      expectSafe(
+        within(dialog()).queryByRole('button', { name: 'Tải bản mới' }) === null &&
+          within(dialog()).queryByRole('button', { name: 'Hủy' }) === null,
+        'Chỉ được còn nút Đóng',
+      );
+      expect(writes().length).toBe(1);
+    },
+  );
+
+  it.each(EDIT_KINDS)(
+    '10-11.S3g: máy chủ giả chỉ tăng phiên bản của $label khi giá trị đổi thật',
+    (kind) => {
+      const api = mockCustomerApi();
+      const store = { customer: api.customers, branch: api.branches, contact: api.contacts };
+      const version = () => store[kind.kind].get(kind.id)?.version;
+      api.editElsewhere(kind.kind, kind.id, { [kind.otherKey]: kind.oldOther });
+      expect(version()).toBe(1);
+      api.editElsewhere(kind.kind, kind.id, { [kind.otherKey]: 'Giá trị khác' });
+      expect(version()).toBe(2);
+    },
+  );
+
+  it('10-11.S3g: máy chủ giả chỉ tăng phiên bản của cấu hình khi giá trị đổi thật, trừ lần lưu đầu', () => {
+    const { configs, editConfigElsewhere } = mockCustomerApi({ configs: { 20: makeConfig() } });
+    editConfigElsewhere(20, { d10_review_rules: makeConfig().d10_review_rules });
+    expect(configs.get(20)?.version).toBe(1);
+    editConfigElsewhere(20, { d10_review_rules: [{ match: 'prefix', pattern: 'D' }] });
+    expect(configs.get(20)?.version).toBe(2);
+    editConfigElsewhere(20, { d10_review_rules: [{ pattern: 'D', match: 'prefix' }] });
+    expect(configs.get(20)?.version).toBe(2);
+    editConfigElsewhere(20, { d10_review_rules: [] });
+    expect(configs.get(20)?.version).toBe(3);
+    editConfigElsewhere(21, {});
+    expect([configs.get(21)?.version, configs.get(21)?.is_default]).toEqual([1, false]);
+  });
+
+  describe.each([403, 404] as const)('nguồn trả %i khi đang tạo', (status) => {
+    it.each(EDIT_KINDS.filter((kind) => kind.kind !== 'customer'))(
+      `10-11.S6i (${status}): hộp thêm $label đóng, nháp và cache mất, callback cũ không gửi, thử lại không phục hồi nháp`,
+      async (kind) => {
+        let denied = false;
+        const { queryClient, gets, writes } = mockApiAndRender(kind, () => denied, status);
+        await clickReady(kind.blockButton);
+        type(kind.nameField, 'Tên Nháp');
+        const { onSubmit, target } = lastModal();
+        const submitStale = async () => {
+          act(() => onSubmit(payloadOf(kind, target.openSeq, 'create')));
+          await settle();
+        };
+        denied = true;
+        act(() => refetchInBackground(queryClient, kind.queryKey));
+        await waitForSafe(noDialog, 'Hộp phải đóng');
+        expectSafe(
+          queryClient.getQueryData(kind.queryKey) === undefined && !pageShows('Tên Nháp'),
+          'Cache và nháp phải mất',
+        );
+        const before = gets(kind.getPath).length;
+        await submitStale();
+        expect([gets(kind.getPath).length, writes().length]).toEqual([before, 0]);
+
+        denied = false;
+        fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+        await waitForSafe(() => pageShows(kind.oldName), 'Thử lại được thì hiện lại danh sách');
+        await submitStale();
+        expect([noDialog(), writes().length]).toEqual([true, 0]);
+        await clickReady(kind.blockButton);
+        expectSafe(field(kind.nameField).value === '', 'Mở lại phải là hộp trống');
+      },
+    );
+  });
+
+  describe.each([403, 404] as const)('getCustomer trả %i', (status) => {
+    it.each(EDIT_KINDS.filter((kind) => kind.kind !== 'customer'))(
+      `10-11.S6e (${status}): ẩn cả bốn khối và đóng cả hộp $label đang mở`,
+      async (kind) => {
+        const [INFO] = EDIT_KINDS;
+        let denied = false;
+        const { queryClient } = await openDetail(kind, {
+          handler: (request) => {
+            if (isGet(INFO, request) && denied) {
+              throw apiError(status, status === 403 ? 'FORBIDDEN' : 'NOT_FOUND');
+            }
+            return NOT_HANDLED;
+          },
+        });
+        denied = true;
+        act(() => refetchInBackground(queryClient, INFO.queryKey));
+        await waitForSafe(noDialog, 'Hộp phải đóng');
+        expect(
+          ['customer-info', 'customer-branches', 'customer-contacts', 'customer-config'].filter(
+            (id) => screen.queryByTestId(id) !== null,
+          ),
+        ).toEqual([]);
+      },
+    );
   });
 });

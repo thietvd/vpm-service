@@ -27,10 +27,17 @@ export function useFieldErrors<F extends string>(fields: readonly F[], submitErr
       }
       return dismissedFields.includes(field) ? null : (server.fieldErrors[field] ?? null);
     },
-    clear: (field: F) => {
-      setClientErrors((prev) => ({ ...prev, [field]: undefined }));
+    /** Bỏ lỗi của mọi ô được nêu trong một lần gọi. */
+    clear: (...cleared: F[]) => {
+      setClientErrors((prev) => {
+        const next = { ...prev };
+        for (const field of cleared) {
+          delete next[field];
+        }
+        return next;
+      });
       if (submitError !== null) {
-        setDismissed({ error: submitError, fields: [...dismissedFields, field] });
+        setDismissed({ error: submitError, fields: [...dismissedFields, ...cleared] });
       }
     },
     setClientErrors,

@@ -24,6 +24,11 @@ export {
   listBranches,
   createBranch,
   updateBranch,
+  listContacts,
+  createContact,
+  updateContact,
+  getCustomerConfig,
+  updateCustomerConfig,
 } from './endpoints/customers.js';
 export { listEquipment } from './endpoints/equipment.js';
 export { listSlaLevels } from './endpoints/sla.js';

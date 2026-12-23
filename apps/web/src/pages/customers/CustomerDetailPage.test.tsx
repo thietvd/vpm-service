@@ -1,7 +1,7 @@
 import type { Permission } from '@vpm/shared';
 import { onlineManager } from '@tanstack/react-query';
 import { act, fireEvent, screen, within } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectExactIdSet, expectSafe } from '../../../e2e/helpers-core';
 import {
   ADMIN_PERMISSIONS,
@@ -26,6 +26,13 @@ import {
   type,
   settle,
 } from '../../../test/helpers/customers';
+import {
+  CONFIG_PATH,
+  configButton,
+  press,
+  SAVE,
+  typeIn,
+} from '../../../test/helpers/customer-config';
 import { createDeferred } from '../../../test/helpers/deferred';
 import { waitForSafe } from '../../../test/helpers/safe-dom';
 import { makeMe } from '../../../test/helpers/session';
@@ -33,9 +40,47 @@ import i18n from '../../i18n';
 import { managementRoutes } from '../../routes/management';
 import { canEnter } from '../../routes/route-access';
 
-const [INFO, BRANCH] = EDIT_KINDS;
+const configPanel = vi.hoisted(() => ({ renders: 0 }));
+
+vi.mock('./ConfigPanel', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./ConfigPanel')>();
+  return {
+    ...actual,
+    ConfigPanel: function Counted(props: Parameters<typeof actual.ConfigPanel>[0]) {
+      configPanel.renders += 1;
+      return <actual.ConfigPanel {...props} />;
+    },
+  };
+});
+
+const [INFO, BRANCH, CONTACT] = EDIT_KINDS;
 const RELOAD_FAILED = 'nhưng chưa tải lại được dữ liệu.';
 const row = (id: number) => screen.findByTestId(`branch-row-${id}`);
+
+/** Khối cấu hình không có hộp, nên khác ba khối kia ở cách sửa và cách khóa. */
+const CONFIG = { label: 'cấu hình', getPath: CONFIG_PATH, putPath: CONFIG_PATH } as const;
+type Block = (typeof EDIT_KINDS)[number] | typeof CONFIG;
+const BLOCKS: readonly Block[] = [...EDIT_KINDS, CONFIG];
+
+const isLocked = (block: Block) =>
+  'blockButton' in block
+    ? pageButton(block.blockButton).disabled
+    : configButton('Thêm địa chỉ nhận').disabled;
+
+/** Sửa và bấm Lưu như người dùng. Khối đang khóa thì các bước này không có tác dụng. */
+async function saveBlock(block: Block, value: string): Promise<void> {
+  if ('openButton' in block) {
+    fireEvent.click(pageButton(block.openButton));
+    if (!noDialog()) {
+      type(block.otherField, value);
+      fireEvent.click(saveButton());
+    }
+  } else {
+    typeIn('Địa chỉ nhận 1', value);
+    press(SAVE);
+  }
+  await settle();
+}
 
 async function editOther(kind: (typeof EDIT_KINDS)[number], value: string): Promise<void> {
   await clickReady(kind.openButton);
@@ -46,6 +91,9 @@ async function editOther(kind: (typeof EDIT_KINDS)[number], value: string): Prom
 
 describe('CU-02 CustomerDetailPage', () => {
   setupCustomerTests();
+  beforeEach(() => {
+    configPanel.renders = 0;
+  });
   afterEach(() => onlineManager.setOnline(true));
 
   it.each([
@@ -61,7 +109,7 @@ describe('CU-02 CustomerDetailPage', () => {
     ['ADMIN', ADMIN_PERMISSIONS, true],
     ['COORD', COORD_PERMISSIONS, false],
   ] as const)(
-    '10-1.4: vai %s xem đủ hai khối, nút ghi theo customer.manage',
+    '10-1.4: vai %s xem đủ khối thông tin và chi nhánh, nút ghi theo customer.manage',
     async (_role, permissions, canWrite) => {
       mockCustomerApi();
       renderCustomers('/khach-hang/20', { session: customerSession([...permissions]) });
@@ -75,16 +123,24 @@ describe('CU-02 CustomerDetailPage', () => {
     },
   );
 
-  it('10-1.5 [Hồi quy]: CU-02 của 10A không gọi cấu hình hay liên hệ', async () => {
-    const { requests } = mockCustomerApi();
-    renderCustomers('/khach-hang/20');
-    await row(31);
-    expectExactIdSet(
-      [...new Set(requests.map((item) => item.path))],
-      ['/customers/20', '/customers/20/branches', '/catalog/BRANCH_TYPE', '/me/preferences'],
-      'Các đường dẫn đã gọi',
-    );
-  });
+  it.each([
+    ['ADMIN', ADMIN_PERMISSIONS, true],
+    ['COORD', COORD_PERMISSIONS, false],
+  ] as const)(
+    '10-1.5: vai %s, khối cấu hình chỉ dựng khi có customer.manage, thiếu thì 0 lần dựng và 0 GET',
+    async (_role, permissions, canManage) => {
+      const { gets } = mockCustomerApi();
+      renderCustomers('/khach-hang/20', { session: customerSession([...permissions]) });
+      await screen.findByTestId('contact-row-51');
+      await settle();
+      expect([
+        configPanel.renders > 0,
+        screen.queryByTestId('customer-config') !== null,
+        gets(CONFIG_PATH).length,
+      ]).toEqual([canManage, canManage, canManage ? 1 : 0]);
+      expect(pageShows('Cấu hình')).toBe(canManage);
+    },
+  );
 
   it.each([
     [
@@ -174,10 +230,16 @@ describe('CU-02 CustomerDetailPage', () => {
   it.each([
     { p: BRANCH, q: INFO },
     { p: INFO, q: BRANCH },
+    { p: CONTACT, q: CONFIG },
+    { p: CONFIG, q: CONTACT },
   ])(
-    '10-13.1: khối $p.label lưu xong mà GET lỗi thì chỉ khối đó khóa, khối $q.label vẫn lưu được',
+    '10-13.1: khối $p.label lưu xong mà GET lỗi thì chỉ khối đó khóa, khối $q.label vẫn lưu được khi GET của mọi khối khác còn chờ',
     async ({ p, q }) => {
-      const heldQ = createDeferred<void>();
+      const others = BLOCKS.filter((block) => block !== p);
+      const gates = new Map<string, ReturnType<typeof createDeferred<void>>>(
+        others.map(({ getPath }) => [getPath, createDeferred<void>()]),
+      );
+      const held = new Set<string>();
       let writtenP = false;
       let failP = true;
       const { gets, writes } = mockCustomerApi({
@@ -185,29 +247,52 @@ describe('CU-02 CustomerDetailPage', () => {
           if (method === 'PUT' && path === p.putPath) writtenP = true;
           if (method !== 'GET' || !writtenP) return NOT_HANDLED;
           if (path === p.getPath && failP) throw apiError(500, 'INTERNAL_ERROR');
-          // Giữ GET của khối kia, để nó không kịp xác nhận hộ khóa của khối vừa ghi.
-          return path === q.getPath ? heldQ.promise.then(serve) : NOT_HANDLED;
+          // Khối nào tải lại xong cũng xác nhận hộ được khóa, nếu các khối dùng nhầm chung một khóa.
+          const gate = gates.get(path);
+          if (gate === undefined) return NOT_HANDLED;
+          held.add(path);
+          return gate.promise.then(serve);
         },
       });
       renderCustomers('/khach-hang/20');
       await row(31);
-      await editOther(p, 'Giá trị mới P');
-      await waitForSafe(() => pageShows(RELOAD_FAILED), 'Khối vừa ghi phải báo chưa tải lại được');
+      await waitForSafe(() => !pageButton('Thêm liên hệ').disabled, 'Khối liên hệ phải tải xong');
+      await waitForSafe(
+        () => !configButton('Thêm địa chỉ nhận').disabled,
+        'Cấu hình phải tải xong',
+      );
+      const putsOf = ({ putPath }: Block) => writes().filter(({ path }) => path === putPath).length;
 
-      await editOther(q, 'Giá trị mới Q');
-      const putsOf = (path: string) => writes().filter((item) => item.path === path).length;
-      expect([putsOf(p.putPath), putsOf(q.putPath)]).toEqual([1, 1]);
+      await saveBlock(p, 'p@example.com');
+      await waitForSafe(() => pageShows(RELOAD_FAILED), 'Khối vừa ghi phải báo chưa tải lại được');
+      expectSafe(
+        held.size === others.length && [...gates.keys()].every((path) => held.has(path)),
+        'GET của mọi khối khác phải đang bị giữ',
+      );
+      expect([isLocked(p), putsOf(p)]).toEqual([true, 1]);
+
+      await saveBlock(q, 'q@example.com');
+      expectSafe(
+        putsOf(q) === 1 && writes().length === 2,
+        'Khối kia phải gửi đúng một PUT khi chưa GET nào được trả',
+      );
+      expect(isLocked(p)).toBe(true);
 
       const before = gets(p.getPath).length;
       failP = false;
-      heldQ.resolve();
       const reloads = screen.getAllByRole('button', { name: 'Tải lại' });
       expect(reloads.length).toBe(1);
       fireEvent.click(reloads[0]!);
-      await waitForSafe(() => !pageShows(RELOAD_FAILED), 'Tải lại được thì hết cảnh báo');
-      expect(gets(p.getPath).length).toBe(before + 1);
-      expect(writes().length).toBe(2);
-      await waitForSafe(() => !pageButton(p.openButton).disabled, 'Khối vừa tải lại phải mở khóa');
+      await waitForSafe(() => !isLocked(p), 'Khối vừa tải lại phải mở khóa');
+      expectSafe(!pageShows(RELOAD_FAILED), 'Tải lại được thì hết cảnh báo');
+      expect([gets(p.getPath).length, writes().length]).toEqual([before + 1, 2]);
+
+      await act(async () => {
+        advanceClock();
+        for (const gate of gates.values()) gate.resolve();
+        await Promise.resolve();
+      });
+      await waitForSafe(() => !isLocked(q), 'GET của khối kia về thì khối đó cũng mở khóa');
     },
   );
 
@@ -264,6 +349,68 @@ describe('CU-02 CustomerDetailPage', () => {
         .map((item) => item.path)
         .join() === '/customers/20/branches/31,/customers/21/branches/41',
       'Mỗi khách hàng đúng một PUT chi nhánh',
+    );
+  });
+
+  it('10-13.7: liên hệ của A chưa tải lại được, sang B vẫn sửa được liên hệ của B khi GET của B còn chờ', async () => {
+    const contactsB = createDeferred<void>();
+    let written = false;
+    const { writes } = mockCustomerApi({
+      handler: ({ method, path }, serve) => {
+        if (method === 'PUT') written = true;
+        if (method !== 'GET' || !written) return NOT_HANDLED;
+        if (path === CONTACT.getPath) throw apiError(500, 'INTERNAL_ERROR');
+        return path === '/customers/21/contacts' ? contactsB.promise.then(serve) : NOT_HANDLED;
+      },
+    });
+    const { router } = renderCustomers('/khach-hang/21');
+    await screen.findByTestId('contact-row-61');
+    act(() => router().navigate('/khach-hang/20'));
+    await editOther(CONTACT, 'Giá trị mới');
+    await waitForSafe(() => pageShows(RELOAD_FAILED), 'Liên hệ của A phải đang chờ');
+
+    act(() => router().navigate('/khach-hang/21'));
+    await clickReady('Sửa liên hệ Liên Hệ B');
+    type('Chức danh', 'Giá trị của B');
+    fireEvent.click(saveButton());
+    await waitForSafe(noDialog, 'Lưu xong phải đóng hộp');
+    expectSafe(
+      writes()
+        .map((item) => item.path)
+        .join() === '/customers/20/contacts/51,/customers/21/contacts/61',
+      'Mỗi khách hàng đúng một PUT liên hệ',
+    );
+  });
+
+  it('10-13.8: cấu hình của A chưa tải lại được, sang B vẫn lưu được cấu hình của B khi GET của B còn chờ', async () => {
+    const configB = createDeferred<void>();
+    let written = false;
+    const { writes } = mockCustomerApi({
+      handler: ({ method, path }, serve) => {
+        if (method === 'PUT') written = true;
+        if (method !== 'GET' || !written) return NOT_HANDLED;
+        if (path === CONFIG_PATH) throw apiError(500, 'INTERNAL_ERROR');
+        return path === '/customers/21/config' ? configB.promise.then(serve) : NOT_HANDLED;
+      },
+    });
+    const { router } = renderCustomers('/khach-hang/21');
+    await clickReady('Thêm địa chỉ nhận');
+    act(() => router().navigate('/khach-hang/20'));
+    await clickReady('Thêm địa chỉ nhận');
+    typeIn('Địa chỉ nhận 4', 'nhap@example.com');
+    press(SAVE);
+    await waitForSafe(() => pageShows(RELOAD_FAILED), 'Cấu hình của A phải đang chờ');
+
+    act(() => router().navigate('/khach-hang/21'));
+    await clickReady('Thêm địa chỉ nhận');
+    typeIn('Địa chỉ nhận 4', 'nhap.b@example.com');
+    press(SAVE);
+    await waitForSafe(() => writes().length === 2, 'Phải gửi PUT của B');
+    expectSafe(
+      writes()
+        .map((item) => item.path)
+        .join() === '/customers/20/config,/customers/21/config',
+      'Mỗi khách hàng đúng một PUT cấu hình',
     );
   });
 
@@ -357,7 +504,9 @@ describe('CU-02 CustomerDetailPage', () => {
     });
     renderCustomers('/khach-hang/20');
     await row(31);
-    fireEvent.click(screen.getByRole('button', { name: 'Cột hiển thị' }));
+    fireEvent.click(
+      within(screen.getByTestId('customer-branches')).getByRole('button', { name: 'Cột hiển thị' }),
+    );
     const box = await screen.findByRole('dialog');
     fireEvent.click(await within(box).findByRole('checkbox', { name: 'Loại chi nhánh' }));
     fireEvent.click(within(box).getByRole('button', { name: 'Lưu tùy chọn' }));
@@ -392,7 +541,9 @@ describe('CU-02 CustomerDetailPage', () => {
     });
     renderCustomers('/khach-hang/20');
     await row(31);
-    fireEvent.click(screen.getByRole('button', { name: 'Cột hiển thị' }));
+    fireEvent.click(
+      within(screen.getByTestId('customer-branches')).getByRole('button', { name: 'Cột hiển thị' }),
+    );
     const box = await screen.findByRole('dialog');
     fireEvent.click(await within(box).findByRole('button', { name: 'Đặt lại mặc định' }));
     await waitForSafe(() => preferenceWrites().length === 1, 'Phải gửi PUT tùy chọn');
