@@ -1,7 +1,10 @@
+import { isDeepStrictEqual } from 'node:util';
+import type { CustomerConfigDto } from '@vpm/shared';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
-import { configVersionOf } from '../helpers/record-version.js';
+import { configVersionOf, errorOf, staleVersion } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
 describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
@@ -171,17 +174,24 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
         base_version: await configVersionOf(testApp.db, customerId),
       });
     expect(normalizedSaveRes.status).toBe(200);
-    expect(normalizedSaveRes.body).not.toHaveProperty('signature_stage');
-    expect(normalizedSaveRes.body).toEqual({
-      bank_notify_config: {
-        to: ['ops@example.com'],
-        cc: ['mgr@example.com'],
-        events: validPayload.bank_notify_config.events,
-      },
-      d10_review_rules: [{ match: 'prefix', pattern: 'Laser Printer' }],
-      is_default: false,
-      version: 1,
-    });
+    expectSafe(
+      !Object.hasOwn(normalizedSaveRes.body as object, 'signature_stage'),
+      'PUT config must not return signature_stage',
+    );
+    expect((normalizedSaveRes.body as CustomerConfigDto).version).toBe(1);
+    expectSafe(
+      isDeepStrictEqual(normalizedSaveRes.body, {
+        bank_notify_config: {
+          to: ['ops@example.com'],
+          cc: ['mgr@example.com'],
+          events: validPayload.bank_notify_config.events,
+        },
+        d10_review_rules: [{ match: 'prefix', pattern: 'Laser Printer' }],
+        is_default: false,
+        version: 1,
+      }),
+      'PUT config must return exactly the normalized config',
+    );
 
     // Repeated PUT with identical structure (different key order) -> no new audit rows
     const auditBeforeRepeat = await request(server)
@@ -245,11 +255,11 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
       .get(`/api/v1/customers/${customerId}/config`)
       .set('Cookie', adminUser.cookie);
     expect(afterGet.status).toBe(200);
-    expect(afterGet.body).toEqual({
-      ...secondPayload,
-      is_default: false,
-      version: 2,
-    });
+    expect((afterGet.body as CustomerConfigDto).version).toBe(2);
+    expectSafe(
+      isDeepStrictEqual(afterGet.body, { ...secondPayload, is_default: false, version: 2 }),
+      'GET config must return exactly the second saved config',
+    );
 
     // Audit masking: COORD sees '***' on BOTH old_value and new_value; ADMIN sees real values
     const coordAudit = await request(server)
@@ -361,10 +371,7 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
     // Approved behaviour change (#153): the second first save is stale instead of overwriting.
     expect([resA.status, resB.status].sort()).toEqual([200, 409]);
     const [winner, loser] = resA.status === 200 ? [payloadA, resB] : [payloadB, resA];
-    expect(loser.body).toMatchObject({
-      code: 'STALE_VERSION',
-      details: { current_version: 1 },
-    });
+    expect(errorOf({ status: loser.status, body: loser.body as unknown })).toEqual(staleVersion(1));
 
     const finalGet = await request(server)
       .get(`/api/v1/customers/${freshId}/config`)
@@ -372,6 +379,9 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
     expect(finalGet.status).toBe(200);
     const finalTo = (finalGet.body as { bank_notify_config: { to: string[] } }).bank_notify_config
       .to;
-    expect(finalTo).toEqual(winner.bank_notify_config.to);
+    expectSafe(
+      isDeepStrictEqual(finalTo, winner.bank_notify_config.to),
+      'The stored recipients must be the ones sent by the winner',
+    );
   });
 });

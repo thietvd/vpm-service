@@ -1,5 +1,5 @@
 import { rm } from 'node:fs/promises';
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { afterEach, describe, expect, it } from 'vitest';
 import { resolveMigrationsDir } from '../../src/config/env.js';
 import type { Db } from '../../src/db/client.js';
@@ -24,32 +24,67 @@ type VersionedTableName = (typeof VERSIONED_TABLES)[number];
 /** Inserts exactly one self-made row per versioned table with raw SQL (no Drizzle schema). */
 async function insertOneRowPerTable(db: Db): Promise<void> {
   const at = new Date('2026-12-01T03:00:00.000Z');
-  // Keep the seeded roles out of the way: this test needs a single known row.
-  await db.execute(sql`DELETE FROM "role"`);
-  await db.execute(sql`
-    INSERT INTO "customer" ("name", "alias", "register_address", "email", "level", "active", "created_at", "updated_at")
-    VALUES ('Migration Bank', 'MB', '1 Test Street', 'bank@example.com', 'VIP', false, ${at}, ${at})
-  `);
-  await db.execute(sql`
-    INSERT INTO "branch" ("customer_id", "name", "type", "latitude", "created_at", "updated_at")
-    SELECT id, 'Migration Branch', 'ONSITE', 10.5, ${at}, ${at} FROM "customer"
-  `);
-  await db.execute(sql`
-    INSERT INTO "contact" ("customer_id", "name", "gender", "mobile_phone", "created_at", "updated_at")
-    SELECT id, 'Migration Contact', 'MALE', '0900000001', ${at}, ${at} FROM "customer"
-  `);
-  await db.execute(sql`
-    INSERT INTO "customer_config" ("customer_id", "bank_notify_config", "d10_review_rules", "created_at", "updated_at")
-    SELECT id, '{"to":[],"cc":[],"events":{}}'::jsonb, '[]'::jsonb, ${at}, ${at} FROM "customer"
-  `);
-  await db.execute(sql`
-    INSERT INTO "role" ("code", "name_vi", "name_en", "created_at", "updated_at")
-    VALUES ('MIG_ROLE', 'Vai tro thu', 'Test role', ${at}, ${at})
-  `);
-  await db.execute(sql`
-    INSERT INTO "user" ("username", "full_name", "email", "phone", "password_hash", "created_at", "updated_at")
-    VALUES ('mig.version.user', 'Migration User', 'user@example.com', '0900000002', 'not-a-real-hash', ${at}, ${at})
-  `);
+  const steps: { table: VersionedTableName; step: string; query: SQL }[] = [
+    // Keep the seeded roles out of the way: this test needs a single known row.
+    { table: 'role', step: 'delete', query: sql`DELETE FROM "role"` },
+    {
+      table: 'customer',
+      step: 'insert',
+      query: sql`
+        INSERT INTO "customer" ("name", "alias", "register_address", "email", "level", "active", "created_at", "updated_at")
+        VALUES ('Migration Bank', 'MB', '1 Test Street', 'bank@example.com', 'VIP', false, ${at}, ${at})
+      `,
+    },
+    {
+      table: 'branch',
+      step: 'insert',
+      query: sql`
+        INSERT INTO "branch" ("customer_id", "name", "type", "latitude", "created_at", "updated_at")
+        SELECT id, 'Migration Branch', 'ONSITE', 10.5, ${at}, ${at} FROM "customer"
+      `,
+    },
+    {
+      table: 'contact',
+      step: 'insert',
+      query: sql`
+        INSERT INTO "contact" ("customer_id", "name", "gender", "mobile_phone", "created_at", "updated_at")
+        SELECT id, 'Migration Contact', 'MALE', '0900000001', ${at}, ${at} FROM "customer"
+      `,
+    },
+    {
+      table: 'customer_config',
+      step: 'insert',
+      query: sql`
+        INSERT INTO "customer_config" ("customer_id", "bank_notify_config", "d10_review_rules", "created_at", "updated_at")
+        SELECT id, '{"to":[],"cc":[],"events":{}}'::jsonb, '[]'::jsonb, ${at}, ${at} FROM "customer"
+      `,
+    },
+    {
+      table: 'role',
+      step: 'insert',
+      query: sql`
+        INSERT INTO "role" ("code", "name_vi", "name_en", "created_at", "updated_at")
+        VALUES ('MIG_ROLE', 'Vai tro thu', 'Test role', ${at}, ${at})
+      `,
+    },
+    {
+      table: 'user',
+      step: 'insert',
+      query: sql`
+        INSERT INTO "user" ("username", "full_name", "email", "phone", "password_hash", "created_at", "updated_at")
+        VALUES ('mig.version.user', 'Migration User', 'user@example.com', '0900000002', 'not-a-real-hash', ${at}, ${at})
+      `,
+    },
+  ];
+  for (const { table, step, query } of steps) {
+    try {
+      await db.execute(query);
+    } catch (err) {
+      const code = getPgError(err)?.code ?? 'unknown';
+      // eslint-disable-next-line preserve-caught-error -- omit cause so the SQL with email and phone is never printed
+      throw new Error(`insertOneRowPerTable: ${step} "${table}" failed (code=${code})`);
+    }
+  }
 }
 
 /** Every column except `version`, serialized by PostgreSQL. Compare only as booleans. */
