@@ -1,6 +1,6 @@
 # ĐẶC TẢ HỆ THỐNG QUẢN LÝ DỊCH VỤ BẢO TRÌ THIẾT BỊ (VPM)
 
-Phiên bản: 0.1 (bản nháp để VPM duyệt) · Cập nhật: 22/12/2026
+Phiên bản: 0.1 (bản nháp để VPM duyệt) · Cập nhật: 23/12/2026
 Mục đích: là tài liệu yêu cầu và đặc tả chi tiết để thiết kế, xây dựng và nghiệm thu hệ thống quản lý dịch vụ bảo trì thiết bị của công ty VPM.
 
 **Lịch sử sửa đổi**
@@ -17,6 +17,7 @@ Mục đích: là tài liệu yêu cầu và đặc tả chi tiết để thiế
 | 0.1       | 20/12/2026 | Chốt T1–T4 (#138), thêm D55–D57 và chốt lại D7: dùng trọn lịch được chọn theo D50 (giờ làm và ngày lễ); luôn tạo ticket khi thiếu mức SLA hoặc chi nhánh, bổ sung chi nhánh trước khi cán bộ ký; nhắc một lần khi ghép thư muộn; bỏ ba kiểu ký và `signature_stage`, đã ký tại chỗ thì điều phối viên duyệt, chưa ký thì cán bộ ký sau trên app. Bổ sung sau soát: chữ ký gắn phiên bản nội dung đã ký (`report_version`) và tài khoản ký, sửa nội dung đã ký (kể cả sửa giờ, `COORD` sửa, TMS cập nhật mô tả, đổi KTV) thì tạo bản mới và ký lại, chọn kênh ký theo chữ ký tại chỗ còn hiệu lực (D7), bổ sung hoặc sửa chi nhánh trên ticket không vô hiệu chữ ký KTV (D7, D56; sửa chi nhánh đã có thì chỉ chữ ký ngân hàng còn hiệu lực mất hiệu lực, ở `APPROVAL` chuyển sang nhánh ký sau trên app), thư TMS đổi trường đã ký do `COORD`/`ADMIN` quyết áp dụng hoặc giữ (D8; thư chờ mới nhất thay thư chờ trước, còn thư chờ thì chặn gửi duyệt), Close bị thay bởi thư giao gửi lại thì không phát thêm nhắc (D8), hậu kiểm sau `SUCCESS` là bản điều chỉnh không ký lại (D7), nhắc một lần mỗi ticket mỗi lần gom (D57), thiếu mức SLA vẫn lưu và cộng thời gian thực tế (D56), ký lô kiểm từng ticket và ticket hợp lệ vẫn hoàn tất (đề xuất chờ TPBank) |
 | 0.1       | 22/12/2026 | Hoàn thiện quy tắc thư TMS chờ quyết (#138, D7, D8): thư mới nhất quay về đúng nội dung hiện hành thì tự đóng "không đổi", vẫn lưu thư; định nghĩa mốc đã áp dụng gồm cả lần tự cập nhật khi chưa ký; thống nhất người quyết là `COORD` và `ADMIN`; điều kiện gửi duyệt gồm không còn thư chờ; thêm ca CK-02 (h), (i), (j) |
 | 0.1       | 23/12/2026 | Chủ dự án chốt hai câu hỏi của #138 (D8): `Tower` hiện trên báo cáo đã ký; ticket còn thư chờ mà đã mất hết chữ ký (vd sau `REJECTED → ASSIGN`) thì thư gửi lại mới tự cập nhật ticket và thư chờ cũ tự đóng vì đã bị thay; thêm ca CK-02 (k) |
+| 0.1       | 23/12/2026 | Thêm cột `version` cho người dùng, vai trò, khách hàng, chi nhánh, liên hệ và cấu hình khách hàng (mục 6.2, 6.4); API sửa kiểm `base_version`, lệch thì trả `409 STALE_VERSION` (mục 9.1) (#153) |
 
 
 > **Cách đọc tài liệu**
@@ -1007,6 +1008,12 @@ Tên bảng và cột dùng tiếng Anh viết thường có gạch dưới. Ki�
 | `branch`       | `id`, `customer_id`, `name`\*, `address`, `type` (không bắt buộc, `ONSITE`, `OFFSITE`, `TEST` hoặc `NULL`, D54), `cit_company`, `latitude`, `longitude` |
 | `audit_log`    | `id`, `entity`, `entity_id`, `field`, `old_value`, `new_value`, `user_id`, `at`, `source` (WEB, APP, SYSTEM, EMAIL)                                                        |
 
+**Phiên bản bản ghi (#153):** `user`, `role`, `customer`, `branch`, `contact` và `customer_config` có thêm cột `version` (int, bắt buộc, mặc định 1), dùng để chặn hai người cùng sửa ghi đè nhau.
+
+- API đọc sáu loại này trả `version`. API sửa (`PUT`) phải gửi `base_version` là phiên bản đang sửa; lệch với bản hiện tại thì trả `409 STALE_VERSION` và không ghi gì. Cấu hình khách hàng chưa lưu lần nào thì `version` và `base_version` là `null`.
+- Mỗi lần sửa làm đổi dữ liệu thì `version` tăng 1. Với `user`, tính cả đổi vai trò, trạm, chi nhánh, nhóm và tự sửa hồ sơ; với `role`, tính cả đổi quyền. Đăng nhập, khóa tạm do đăng nhập sai, đổi và cấp lại mật khẩu không tăng.
+- Tự sửa hồ sơ (`PUT /me`) không phải gửi `base_version`. Nhật ký thao tác không ghi thay đổi của cột `version` này.
+
 
 ### 6.3 Thiết bị
 
@@ -1052,7 +1059,7 @@ Khi chuyển dữ liệu lịch sử, chỉ nhập các trường nghiệp vụ 
 | `work_calendar`   | `id`, `customer_id` (nullable), `station_id` (nullable; chọn lịch theo FR-M4-03, xét từ trạm của máy lên gốc ở cả hai lượt có trạm, D50), `weekday_start`, `weekday_end`, `saturday_start`, `saturday_end`, `sunday_start`, `sunday_end`, `timezone`, `version`, `effective_from` |
 | `holiday`         | `calendar_id`, `date`, `name` (ngày lễ chỉ áp dụng cho đúng lịch `calendar_id`, không kế thừa từ lịch khác; D55)                                                                                                                                                                                                       |
 | `sla_config`      | `customer_id`, `feedback_threshold_minutes` (30), `early_arrival_warn_minutes` (180 — 3 giờ làm việc tính từ `call_in_time`, quyết định D17, D41), `subtract_pause` (false), `running_hours_per_day` (13), `rule_version` *(ngưỡng cờ `BAM_DON` lưu duy nhất ở cấu hình hệ thống FR-M1-10, không đặt tại `sla_config`)* |
-| `customer_config` | `customer_id`, `bank_notify_config` (json: danh sách `To`/`Cc` và bật/tắt 7 sự kiện thư báo trạng thái cho ngân hàng theo D9, D40), `d10_review_rules` (json: **nơi lưu duy nhất** danh sách lọc lỗi D10 dạng mảng `{ "match": "prefix" \| "contains", "pattern": "..." }` không phân biệt hoa thường; khởi tạo `prefix` `"Laser Printer"` và `contains` `"Open slow transaction"`) |
+| `customer_config` | `customer_id`, `bank_notify_config` (json: danh sách `To`/`Cc` và bật/tắt 7 sự kiện thư báo trạng thái cho ngân hàng theo D9, D40), `d10_review_rules` (json: **nơi lưu duy nhất** danh sách lọc lỗi D10 dạng mảng `{ "match": "prefix" \| "contains", "pattern": "..." }` không phân biệt hoa thường; khởi tạo `prefix` `"Laser Printer"` và `contains` `"Open slow transaction"`), `version` (mục 6.2) |
 
 
 ### 6.5 Ticket
@@ -1246,7 +1253,7 @@ Dấu **GĐ** là giai đoạn. Các màn hình di động (App VPM Service) n�
 
 - REST, JSON UTF-8, tiền tố `/api/v1`. Thời gian theo ISO 8601 kèm `+07:00`. Header `Content-Type: application/json` đúng chuẩn (căn cứ: CC-18).
 - Phân trang: `page`, `page_size` (tối đa 200); trả `{ "total": n, "items": [...] }`.
-- Lỗi: `{ "code": "...", "message": "...", "details": {...} }` với mã HTTP đúng nghĩa (400 dữ liệu sai, 401 chưa đăng nhập, 403 không quyền, 404, 409 xung đột như trùng mã sự cố, 422 vi phạm quy tắc nghiệp vụ).
+- Lỗi: `{ "code": "...", "message": "...", "details": {...} }` với mã HTTP đúng nghĩa (400 dữ liệu sai, 401 chưa đăng nhập, 403 không quyền, 404, 409 xung đột như trùng mã sự cố hoặc lệch phiên bản khi sửa (`STALE_VERSION`, mục 6.2), 422 vi phạm quy tắc nghiệp vụ).
 - Quyền được kiểm tra **ở máy chủ**, gồm cả lọc theo trạm cho danh sách và chi tiết.
 - Tạo mới có `Idempotency-Key` để tránh tạo trùng khi thử lại (app VPM Service dùng mạng yếu).
 - Mọi ghi đều sinh bản ghi `audit_log`.
