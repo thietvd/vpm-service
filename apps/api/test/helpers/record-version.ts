@@ -1,3 +1,4 @@
+import { API_ERROR_CODES, M1_ROLE_ERROR_CODES, M1_USER_ERROR_CODES } from '@vpm/shared';
 import type { Server } from 'node:http';
 import { eq } from 'drizzle-orm';
 import request from 'supertest';
@@ -78,6 +79,12 @@ export async function sendJson(
   return { status: res.status, body: res.body as unknown };
 }
 
+const PRINTABLE_CODES: readonly string[] = [
+  ...API_ERROR_CODES,
+  ...M1_ROLE_ERROR_CODES,
+  ...M1_USER_ERROR_CODES,
+];
+
 /** What a test may print about an error response: never text that the server did not fix. */
 export interface SafeError {
   status: number;
@@ -91,18 +98,20 @@ export function errorOf(res: ApiResult): SafeError {
   const body = (res.body ?? {}) as { code?: unknown; details?: Record<string, unknown> | null };
   const keys = Object.keys(body.details ?? {});
   const current = body.details?.['current_version'];
-  const isErrorCode = typeof body.code === 'string' && /^[A-Z][A-Z_]*$/.test(body.code);
+  // Printed values come from fixed lists or are small counters, never free text of the response.
+  const knownCode = PRINTABLE_CODES.find((known) => known === body.code);
+  const isSmallVersion =
+    Number.isInteger(current) && (current as number) >= 1 && (current as number) < 1000;
   return {
     status: res.status,
-    code:
-      res.status >= 400 ? (isErrorCode ? (body.code as string) : '(not an error code)') : undefined,
+    code: res.status >= 400 ? (knownCode ?? '(unknown code)') : undefined,
     details:
       body.details === undefined
         ? 'none'
         : keys.length === 1 && keys[0] === 'current_version'
           ? 'current_version'
           : 'other',
-    currentVersion: typeof current === 'number' || current === null ? current : undefined,
+    currentVersion: current === null || isSmallVersion ? (current as number | null) : undefined,
   };
 }
 
