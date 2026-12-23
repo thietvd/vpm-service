@@ -18,6 +18,7 @@ Mục đích: là tài liệu yêu cầu và đặc tả chi tiết để thiế
 | 0.1       | 22/12/2026 | Hoàn thiện quy tắc thư TMS chờ quyết (#138, D7, D8): thư mới nhất quay về đúng nội dung hiện hành thì tự đóng "không đổi", vẫn lưu thư; định nghĩa mốc đã áp dụng gồm cả lần tự cập nhật khi chưa ký; thống nhất người quyết là `COORD` và `ADMIN`; điều kiện gửi duyệt gồm không còn thư chờ; thêm ca CK-02 (h), (i), (j) |
 | 0.1       | 23/12/2026 | Chủ dự án chốt hai câu hỏi của #138 (D8): `Tower` hiện trên báo cáo đã ký; ticket còn thư chờ mà đã mất hết chữ ký (vd sau `REJECTED → ASSIGN`) thì thư gửi lại mới tự cập nhật ticket và thư chờ cũ tự đóng vì đã bị thay; thêm ca CK-02 (k) |
 | 0.1       | 23/12/2026 | Thêm cột `version` cho người dùng, vai trò, khách hàng, chi nhánh, liên hệ và cấu hình khách hàng (mục 6.2, 6.4); API sửa kiểm `base_version`, lệch thì trả `409 STALE_VERSION` (mục 9.1) (#153) |
+| 0.1       | 23/12/2026 | Thêm cột `version` cho thiết bị và khóa `base_contact_ids` cho danh sách liên hệ của máy; `PUT` không gửi giá thì giữ nguyên; máy đang gắn mức SLA đã ngừng vẫn sửa được các ô khác (mục 6.2, 6.3, 9.1) (#166) |
 
 
 > **Cách đọc tài liệu**
