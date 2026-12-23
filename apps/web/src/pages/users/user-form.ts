@@ -155,9 +155,16 @@ export function buildCreateInput(draft: UserDraft): CreateUserInput {
   return input;
 }
 
-/** PUT thay toàn bộ. Chỉ `team_id` và `branch_ids` được bỏ khóa để máy chủ giữ nguyên. */
+/**
+ * PUT thay toàn bộ. Chỉ `team_id` và `branch_ids` được bỏ khóa để máy chủ giữ nguyên.
+ * `base` là bản gốc của nháp: lấy phiên bản từ cache sẽ ghi đè lần sửa của người khác.
+ */
 export function buildUpdateInput(draft: UserDraft, base: UserDto): UpdateUserInput {
-  const input: UpdateUserInput = { ...commonInput(draft), locked: draft.locked };
+  const input: UpdateUserInput = {
+    ...commonInput(draft),
+    locked: draft.locked,
+    base_version: base.version,
+  };
   const signer = isSignerDraft(draft);
   const teamId = signer ? null : draft.teamId;
   if (teamId !== base.team_id) {
@@ -170,27 +177,6 @@ export function buildUpdateInput(draft: UserDraft, base: UserDto): UpdateUserInp
     input.branch_ids = [...draft.branchIds];
   }
   return input;
-}
-
-/**
- * Hai bản của cùng một người có giống nhau ở mọi trường mà PUT ghi đè không.
- * Lần đăng nhập và giờ cập nhật không tính, vì đăng nhập không phải là xung đột.
- */
-export function sameEditableUser(a: UserDto, b: UserDto): boolean {
-  return (
-    a.id === b.id &&
-    a.full_name === b.full_name &&
-    a.email === b.email &&
-    a.phone === b.phone &&
-    a.locale === b.locale &&
-    a.locked === b.locked &&
-    a.all_stations === b.all_stations &&
-    a.team_id === b.team_id &&
-    a.customer_id === b.customer_id &&
-    sameIdSet(a.roles, b.roles) &&
-    sameIdSet(a.station_ids, b.station_ids) &&
-    sameIdSet(a.branch_ids ?? [], b.branch_ids ?? [])
-  );
 }
 
 function schemaErrorKey(field: UserFormField, code: string): string {

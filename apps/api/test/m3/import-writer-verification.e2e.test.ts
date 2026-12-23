@@ -19,6 +19,7 @@ import {
   insertTestStation,
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
+import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { insertTestUser } from '../helpers/test-user.js';
 import {
@@ -474,6 +475,7 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
         [[textCell('SN-IMP-WV-HN'), textCell('WF-PART-1')]],
       );
 
+      const roleVersion = await versionOf(testApp.db, 'role', role.id);
       const { writeRes, revokeRes } = await runWriterFirstRace({
         db: testApp.db,
         holdBusinessLock: async (tx) => {
@@ -496,6 +498,7 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
               name_vi: 'Vai trò nhập module',
               name_en: 'Import Module Role',
               permissions: ['equipment.view'],
+              base_version: roleVersion,
             }),
       });
 

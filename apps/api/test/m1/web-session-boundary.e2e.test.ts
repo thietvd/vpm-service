@@ -15,6 +15,7 @@ import {
   insertTestStation,
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
+import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { extractSessionCookie, insertTestUser } from '../helpers/test-user.js';
 import {
@@ -201,6 +202,7 @@ describe('M1 Web Session Boundary & Self-Reset Guard (#109)', { timeout: 20_000 
     const server = testApp.app.getHttpServer();
     const maxAuditBefore = await getMaxAuditId(testApp.db);
 
+    const targetUserVersion = await versionOf(testApp.db, 'user', targetUser.id);
     const updateUserRes = await awaitSensitiveRequest(
       'APP PUT /users/:id',
       request(server)
@@ -217,6 +219,7 @@ describe('M1 Web Session Boundary & Self-Reset Guard (#109)', { timeout: 20_000 
           station_ids: [],
           all_stations: true,
           locked: true,
+          base_version: targetUserVersion,
         }),
     );
     expect(updateUserRes.status).toBe(403);
@@ -340,6 +343,7 @@ describe('M1 Web Session Boundary & Self-Reset Guard (#109)', { timeout: 20_000 
     const server = testApp.app.getHttpServer();
     const maxAuditBefore = await getMaxAuditId(testApp.db);
 
+    const editableRoleVersion = await versionOf(testApp.db, 'role', editableRole.id);
     const updateRoleRes = await awaitSensitiveRequest(
       'APP PUT /roles/:id',
       request(server)
@@ -351,6 +355,7 @@ describe('M1 Web Session Boundary & Self-Reset Guard (#109)', { timeout: 20_000 
           name_vi: 'Đã bị sửa từ app',
           name_en: 'Tampered From App',
           permissions: ['user.manage'],
+          base_version: editableRoleVersion,
         }),
     );
     expect(updateRoleRes.status).toBe(403);
@@ -439,6 +444,7 @@ describe('M1 Web Session Boundary & Self-Reset Guard (#109)', { timeout: 20_000 
         station_ids: [stationId],
         all_stations: false,
         locked: false,
+        base_version: await versionOf(testApp.db, 'user', createdUserId),
       });
     expect(updateUserRes.status).toBe(200);
     expect(updateUserRes.body).toMatchObject({ full_name: 'Web Updated User', locale: 'en' });
@@ -491,6 +497,7 @@ describe('M1 Web Session Boundary & Self-Reset Guard (#109)', { timeout: 20_000 
         name_vi: 'Vai trò web cập nhật',
         name_en: 'Web Role Updated',
         permissions: ['equipment.view', 'customer.view'],
+        base_version: await versionOf(testApp.db, 'role', createdRoleId),
       });
     expect(updateRoleRes.status).toBe(200);
     expect(updateRoleRes.body).toMatchObject({
@@ -649,6 +656,8 @@ describe('M1 Web Session Boundary & Self-Reset Guard (#109)', { timeout: 20_000 
   it('returns 403 FORBIDDEN (not WEB_SESSION_REQUIRED or SELF_RESET_FORBIDDEN) when an unauthorized user calls write endpoints from an APP session', async () => {
     const server = testApp.app.getHttpServer();
 
+    const editableRoleVersion = await versionOf(testApp.db, 'role', editableRole.id);
+    const targetUserVersion = await versionOf(testApp.db, 'user', targetUser.id);
     const calls: Array<[string, PromiseLike<request.Response>]> = [
       [
         'Unauth APP POST /users',
@@ -682,6 +691,7 @@ describe('M1 Web Session Boundary & Self-Reset Guard (#109)', { timeout: 20_000 
             station_ids: [stationId],
             all_stations: false,
             locked: false,
+            base_version: targetUserVersion,
           }),
       ],
       [
@@ -723,6 +733,7 @@ describe('M1 Web Session Boundary & Self-Reset Guard (#109)', { timeout: 20_000 
             name_vi: 'Không quyền',
             name_en: 'No Perm',
             permissions: [],
+            base_version: editableRoleVersion,
           }),
       ],
     ];

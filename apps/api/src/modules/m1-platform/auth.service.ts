@@ -487,6 +487,7 @@ export class AuthService implements OnModuleInit {
           email,
           phone,
           locale: input.locale,
+          version: before.version + 1,
           updated_at: now,
           updated_by: userId,
         })

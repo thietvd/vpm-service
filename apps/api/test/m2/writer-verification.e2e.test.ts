@@ -12,6 +12,7 @@ import {
   insertTestStation,
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
+import { configVersionOf, versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { insertTestUser } from '../helpers/test-user.js';
 import {
@@ -105,7 +106,12 @@ describe('M2 Writer Caller Verification (e2e)', { timeout: 25_000 }, () => {
         .put(`/api/v1/customers/${createdCustId}`)
         .set('Cookie', m2Writer.cookie)
         .set('X-CSRF-Token', m2Writer.csrfToken)
-        .send({ name: 'WV Updated Bank', register_address: '11 Test Ave', active: true });
+        .send({
+          name: 'WV Updated Bank',
+          register_address: '11 Test Ave',
+          active: true,
+          base_version: await versionOf(testApp.db, 'customer', createdCustId),
+        });
       expect(res.status).toBe(200);
     });
     expectWriterVerificationSql(putCustSql, {
@@ -131,7 +137,12 @@ describe('M2 Writer Caller Verification (e2e)', { timeout: 25_000 }, () => {
         .put(`/api/v1/customers/${createdCustId}/branches/${createdBranchId}`)
         .set('Cookie', m2Writer.cookie)
         .set('X-CSRF-Token', m2Writer.csrfToken)
-        .send({ name: 'CN WV Updated', address: '3 WV St', type: 'ONSITE' });
+        .send({
+          name: 'CN WV Updated',
+          address: '3 WV St',
+          type: 'ONSITE',
+          base_version: await versionOf(testApp.db, 'branch', createdBranchId),
+        });
       expect(res.status).toBe(200);
     });
     expectWriterVerificationSql(putBrSql, {
@@ -157,7 +168,12 @@ describe('M2 Writer Caller Verification (e2e)', { timeout: 25_000 }, () => {
         .put(`/api/v1/customers/${createdCustId}/contacts/${createdContactId}`)
         .set('Cookie', m2Writer.cookie)
         .set('X-CSRF-Token', m2Writer.csrfToken)
-        .send({ name: 'Contact WV Updated', gender: 'FEMALE', mobile_phone: '0901000003' });
+        .send({
+          name: 'Contact WV Updated',
+          gender: 'FEMALE',
+          mobile_phone: '0901000003',
+          base_version: await versionOf(testApp.db, 'contact', createdContactId),
+        });
       expect(res.status).toBe(200);
     });
     expectWriterVerificationSql(putCtSql, {
@@ -170,7 +186,10 @@ describe('M2 Writer Caller Verification (e2e)', { timeout: 25_000 }, () => {
         .put(`/api/v1/customers/${createdCustId}/config`)
         .set('Cookie', m2Writer.cookie)
         .set('X-CSRF-Token', m2Writer.csrfToken)
-        .send(VALID_CONFIG_PAYLOAD);
+        .send({
+          ...VALID_CONFIG_PAYLOAD,
+          base_version: await configVersionOf(testApp.db, createdCustId),
+        });
       expect(res.status).toBe(200);
     });
     expectWriterVerificationSql(putCfgSql, {
@@ -191,7 +210,12 @@ describe('M2 Writer Caller Verification (e2e)', { timeout: 25_000 }, () => {
         .put(`/api/v1/customers/${customerId}`)
         .set('Cookie', m2Writer.cookie)
         .set('X-CSRF-Token', m2Writer.csrfToken)
-        .send({ name: 'Should Rollback Bank', register_address: '99 Rollback St', active: true });
+        .send({
+          name: 'Should Rollback Bank',
+          register_address: '99 Rollback St',
+          active: true,
+          base_version: await versionOf(testApp.db, 'customer', customerId),
+        });
 
       expect(res.status).toBe(500);
     } finally {
@@ -217,6 +241,7 @@ describe('M2 Writer Caller Verification (e2e)', { timeout: 25_000 }, () => {
 
       const auditBefore = await getMaxAuditId(testApp.db);
 
+      const customerVersion = await versionOf(testApp.db, 'customer', customerId);
       const { res } = await runRevokeFirstRace({
         db: testApp.db,
         holdAndMutate: async (tx) => {
@@ -228,7 +253,12 @@ describe('M2 Writer Caller Verification (e2e)', { timeout: 25_000 }, () => {
             .put(`/api/v1/customers/${customerId}`)
             .set('Cookie', fresh.cookie)
             .set('X-CSRF-Token', fresh.csrfToken)
-            .send({ name: 'Must Not Persist', register_address: '99 Blocked St', active: true }),
+            .send({
+              name: 'Must Not Persist',
+              register_address: '99 Blocked St',
+              active: true,
+              base_version: customerVersion,
+            }),
       });
 
       expect(res.status).toBe(401);
@@ -312,6 +342,8 @@ describe('M2 Writer Caller Verification (e2e)', { timeout: 25_000 }, () => {
         adminUser.password,
       );
 
+      const actorVersion = await versionOf(testApp.db, 'user', actor.id);
+      const targetCustVersion = await versionOf(testApp.db, 'customer', targetCust.id);
       const { writeRes, revokeRes } = await runWriterFirstRace({
         db: testApp.db,
         holdBusinessLock: async (tx) => {
@@ -322,7 +354,12 @@ describe('M2 Writer Caller Verification (e2e)', { timeout: 25_000 }, () => {
             .put(`/api/v1/customers/${targetCust.id}`)
             .set('Cookie', actorFresh.cookie)
             .set('X-CSRF-Token', actorFresh.csrfToken)
-            .send({ name: 'WriterFirst M2 Updated', register_address: '1 St', active: true }),
+            .send({
+              name: 'WriterFirst M2 Updated',
+              register_address: '1 St',
+              active: true,
+              base_version: targetCustVersion,
+            }),
         sendRevoke: () =>
           request(server)
             .put(`/api/v1/users/${actor.id}`)
@@ -337,6 +374,7 @@ describe('M2 Writer Caller Verification (e2e)', { timeout: 25_000 }, () => {
               station_ids: [hnStationId],
               all_stations: false,
               locked: true,
+              base_version: actorVersion,
             }),
       });
 
@@ -347,7 +385,12 @@ describe('M2 Writer Caller Verification (e2e)', { timeout: 25_000 }, () => {
         .put(`/api/v1/customers/${targetCust.id}`)
         .set('Cookie', actorFresh.cookie)
         .set('X-CSRF-Token', actorFresh.csrfToken)
-        .send({ name: 'Should Fail After Lock', register_address: '2 St', active: true });
+        .send({
+          name: 'Should Fail After Lock',
+          register_address: '2 St',
+          active: true,
+          base_version: await versionOf(testApp.db, 'customer', targetCust.id),
+        });
       expect(followUp.status).toBe(401);
     });
 
@@ -370,6 +413,8 @@ describe('M2 Writer Caller Verification (e2e)', { timeout: 25_000 }, () => {
         adminUser.password,
       );
 
+      const roleVersion = await versionOf(testApp.db, 'role', role.id);
+      const targetCustConfigVersion = await configVersionOf(testApp.db, targetCust.id);
       const { writeRes, revokeRes } = await runWriterFirstRace({
         db: testApp.db,
         holdBusinessLock: async (tx) => {
@@ -380,7 +425,7 @@ describe('M2 Writer Caller Verification (e2e)', { timeout: 25_000 }, () => {
             .put(`/api/v1/customers/${targetCust.id}/config`)
             .set('Cookie', actorFresh.cookie)
             .set('X-CSRF-Token', actorFresh.csrfToken)
-            .send(VALID_CONFIG_PAYLOAD),
+            .send({ ...VALID_CONFIG_PAYLOAD, base_version: targetCustConfigVersion }),
         sendRevoke: () =>
           request(server)
             .put(`/api/v1/roles/${role.id}`)
@@ -390,6 +435,7 @@ describe('M2 Writer Caller Verification (e2e)', { timeout: 25_000 }, () => {
               name_vi: 'Vai trò cấu hình M2',
               name_en: 'M2 Config Role',
               permissions: ['customer.view'],
+              base_version: roleVersion,
             }),
       });
 
@@ -406,7 +452,10 @@ describe('M2 Writer Caller Verification (e2e)', { timeout: 25_000 }, () => {
         .put(`/api/v1/customers/${targetCust.id}/config`)
         .set('Cookie', actorFresh.cookie)
         .set('X-CSRF-Token', actorFresh.csrfToken)
-        .send(VALID_CONFIG_PAYLOAD);
+        .send({
+          ...VALID_CONFIG_PAYLOAD,
+          base_version: await configVersionOf(testApp.db, targetCust.id),
+        });
       expect(followUp.status).toBe(403);
     });
   });

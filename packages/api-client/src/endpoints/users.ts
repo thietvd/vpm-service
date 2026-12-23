@@ -51,6 +51,7 @@ export function updateUser(http: Http, id: number, input: UpdateUserInput): Prom
       customer_id: parsed.customer_id,
       branch_ids: parsed.branch_ids,
       locked: parsed.locked,
+      base_version: parsed.base_version,
     },
   });
 }

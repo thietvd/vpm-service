@@ -605,6 +605,7 @@ export class TeamsService {
           .update(users)
           .set({
             team_id: null,
+            version: sql`${users.version} + 1`,
             updated_at: now,
             updated_by: caller.userId,
           })
@@ -620,6 +621,7 @@ export class TeamsService {
           .update(users)
           .set({
             team_id: id,
+            version: sql`${users.version} + 1`,
             updated_at: now,
             updated_by: caller.userId,
           })

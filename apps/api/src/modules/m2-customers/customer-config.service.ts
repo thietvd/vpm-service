@@ -8,6 +8,7 @@ import type {
 } from '@vpm/shared';
 import { eq } from 'drizzle-orm';
 import { ApiError } from '../../common/errors.js';
+import { assertBaseVersion } from '../../common/record-version.js';
 import type { WriteCaller } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
@@ -90,6 +91,7 @@ export class CustomerConfigService {
             bank_notify_config: defaultBankNotifyConfig(),
             d10_review_rules: defaultReviewRules(),
             is_default: true,
+            version: null,
           };
         }
 
@@ -97,6 +99,7 @@ export class CustomerConfigService {
           bank_notify_config: row.bank_notify_config,
           d10_review_rules: row.d10_review_rules,
           is_default: false,
+          version: row.version,
         };
       },
       { isolationLevel: 'repeatable read', accessMode: 'read only' },
@@ -129,6 +132,7 @@ export class CustomerConfigService {
         .where(eq(customerConfigs.customer_id, customerId))
         .limit(1)
         .for('update');
+      assertBaseVersion('Customer config', input.base_version, existing?.version ?? null);
 
       const nextNotify = canonicalBankNotifyConfig(input.bank_notify_config);
       const nextRules = canonicalReviewRules(input.d10_review_rules);
@@ -162,6 +166,7 @@ export class CustomerConfigService {
           bank_notify_config: created.bank_notify_config,
           d10_review_rules: created.d10_review_rules,
           is_default: false,
+          version: created.version,
         };
       }
 
@@ -180,6 +185,7 @@ export class CustomerConfigService {
           bank_notify_config: existing.bank_notify_config,
           d10_review_rules: existing.d10_review_rules,
           is_default: false,
+          version: existing.version,
         };
       }
 
@@ -188,6 +194,7 @@ export class CustomerConfigService {
         .set({
           bank_notify_config: nextNotify,
           d10_review_rules: nextRules,
+          version: existing.version + 1,
           updated_at: now,
           updated_by: caller.userId,
         })
@@ -204,6 +211,7 @@ export class CustomerConfigService {
         bank_notify_config: updated.bank_notify_config,
         d10_review_rules: updated.d10_review_rules,
         is_default: false,
+        version: updated.version,
       };
     });
   }

@@ -33,6 +33,7 @@ function makeUser(overrides: Partial<UserDto> = {}): UserDto {
     roles: ['ENG', 'TEAM_LEAD'],
     station_ids: [10, 11],
     branch_ids: [],
+    version: 1,
     created_at: '2026-12-20T08:00:00Z',
     updated_at: '2026-12-20T08:00:00Z',
     ...overrides,
@@ -189,6 +190,14 @@ describe('user-form: bảng dữ liệu gửi', () => {
     expectSafe(
       hasKey(removed, 'team_id') && removed.team_id === null,
       'Gỡ khỏi nhóm thì gửi null rõ ràng',
+    );
+  });
+
+  it('V-W1: base_version lấy từ bản gốc của nháp', () => {
+    const base = makeUser({ version: 7 });
+    expectSafe(
+      buildUpdateInput(draftFromUser(base), base).base_version === 7,
+      'base_version phải là phiên bản của bản gốc',
     );
   });
 
@@ -392,6 +401,7 @@ describe('user-form: khóa từng vai trò', () => {
       name_vi: code,
       name_en: code,
       permissions,
+      version: 1,
       created_at: '2026-12-20T08:00:00Z',
       updated_at: '2026-12-20T08:00:00Z',
     };

@@ -1,124 +1,24 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { rm } from 'node:fs/promises';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { sql } from 'drizzle-orm';
-import pg from 'pg';
 import request from 'supertest';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AppModule, configureApp } from '../../src/app.module.js';
 import { ENV, loadEnv, resolveMigrationsDir } from '../../src/config/env.js';
-import { createDb, type DbHandle } from '../../src/db/client.js';
+import type { Db, DbHandle } from '../../src/db/client.js';
 import { DB_HANDLE } from '../../src/db/db.module.js';
 import { extractRows, getPgError } from '../../src/db/pg-utils.js';
+import { hashPassword } from '../../src/modules/m1-platform/core/password.js';
 import { hashSessionToken } from '../../src/modules/m1-platform/core/session.service.js';
+import {
+  buildMigrationsDirThrough,
+  createIsolatedDb,
+  type RawTestDb,
+} from '../helpers/migration-db.js';
 import { extractSessionCookie, insertTestUser } from '../helpers/test-user.js';
 import { awaitSensitiveRequest } from '../helpers/writer-verification.js';
-
-interface DrizzleJournal {
-  version: string;
-  dialect: string;
-  entries: Array<{
-    idx: number;
-    version: string;
-    when: number;
-    tag: string;
-    breakpoints: boolean;
-  }>;
-}
-
-interface RawTestDb {
-  handle: DbHandle;
-  reopenWithMigrations(migrationsDir: string): Promise<DbHandle>;
-  cleanup(): Promise<void>;
-}
-
-async function withAdminClient<T>(
-  adminUrl: string,
-  fn: (client: pg.Client) => Promise<T>,
-): Promise<T> {
-  const client = new pg.Client({ connectionString: adminUrl });
-  await client.connect();
-  try {
-    return await fn(client);
-  } finally {
-    await client.end();
-  }
-}
-
-async function createIsolatedDb(migrationsDir: string): Promise<RawTestDb> {
-  const testDbUrl = process.env['TEST_DATABASE_URL'];
-  if (!testDbUrl) {
-    const dataDir = await mkdtemp(join(tmpdir(), 'vpm-pglite-mig-'));
-    let activeHandle = await createDb({ kind: 'pglite', dataDir }, { migrationsDir });
-    return {
-      handle: activeHandle,
-      reopenWithMigrations: async (nextMigrationsDir: string) => {
-        await activeHandle.close();
-        activeHandle = await createDb(
-          { kind: 'pglite', dataDir },
-          { migrationsDir: nextMigrationsDir },
-        );
-        return activeHandle;
-      },
-      cleanup: async () => {
-        await activeHandle.close();
-        await rm(dataDir, { recursive: true, force: true });
-      },
-    };
-  }
-
-  const dbName = `vpm_mig_${randomUUID().replace(/-/g, '')}`;
-  await withAdminClient(testDbUrl, async (client) => {
-    await client.query(`CREATE DATABASE "${dbName}"`);
-  });
-
-  const targetUrl = new URL(testDbUrl);
-  targetUrl.pathname = `/${dbName}`;
-  let activeHandle = await createDb(
-    { kind: 'pg', url: targetUrl.toString(), connectionTimeoutMillis: 3000 },
-    { migrationsDir },
-  );
-
-  return {
-    handle: activeHandle,
-    reopenWithMigrations: async (nextMigrationsDir: string) => {
-      await activeHandle.close();
-      activeHandle = await createDb(
-        { kind: 'pg', url: targetUrl.toString(), connectionTimeoutMillis: 3000 },
-        { migrationsDir: nextMigrationsDir },
-      );
-      return activeHandle;
-    },
-    cleanup: async () => {
-      await activeHandle.close();
-      await withAdminClient(testDbUrl, async (client) => {
-        await client.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
-      });
-    },
-  };
-}
-
-async function buildPre0013MigrationsDir(): Promise<string> {
-  const realDir = resolveMigrationsDir();
-  const journalRaw = await readFile(join(realDir, 'meta', '_journal.json'), 'utf8');
-  const journal = JSON.parse(journalRaw) as DrizzleJournal;
-  const preEntries = journal.entries.filter((entry) => entry.idx <= 12);
-
-  const dir = await mkdtemp(join(tmpdir(), 'vpm-pre0013-mig-'));
-  await mkdir(join(dir, 'meta'), { recursive: true });
-  await writeFile(
-    join(dir, 'meta', '_journal.json'),
-    JSON.stringify({ ...journal, entries: preEntries }, null, 2),
-    'utf8',
-  );
-  for (const entry of preEntries) {
-    await cp(join(realDir, `${entry.tag}.sql`), join(dir, `${entry.tag}.sql`));
-  }
-  return dir;
-}
 
 async function startNestOnHandle(handle: DbHandle): Promise<{
   app: NestExpressApplication;
@@ -168,6 +68,35 @@ async function startNestOnHandle(handle: DbHandle): Promise<{
   };
 }
 
+/**
+ * Raw SQL on purpose: Drizzle always inserts every schema column, including columns added by
+ * migrations later than the one this database stops at.
+ */
+async function insertLegacyUser(
+  db: Db,
+  opts: { username: string; password: string },
+): Promise<{ id: number; username: string; password: string }> {
+  const passwordHash = await hashPassword(opts.password);
+  const now = new Date();
+  let id: number | undefined;
+  try {
+    const inserted = await db.execute(sql`
+      INSERT INTO "user" ("username", "full_name", "password_hash", "created_at", "updated_at")
+      VALUES (${opts.username}, 'Legacy User', ${passwordHash}, ${now}, ${now})
+      RETURNING id
+    `);
+    id = extractRows<{ id: number }>(inserted)[0]?.id;
+  } catch (err) {
+    const code = getPgError(err)?.code ?? 'unknown';
+    // eslint-disable-next-line preserve-caught-error -- omit cause so bind values (password_hash) are never printed
+    throw new Error(`insertLegacyUser: insert failed (code=${code})`);
+  }
+  if (id === undefined) {
+    throw new Error('insertLegacyUser: no row returned');
+  }
+  return { id, ...opts };
+}
+
 describe('Migration 0013: user_session.client_type (Q1)', { timeout: 30_000 }, () => {
   const tempDirs: string[] = [];
   const dbs: RawTestDb[] = [];
@@ -186,7 +115,7 @@ describe('Migration 0013: user_session.client_type (Q1)', { timeout: 30_000 }, (
   });
 
   it('migrates a pre-0013 database with active and already-revoked sessions per Q1, invalidates old cookies, and supports WEB/APP re-login', async () => {
-    const preDir = await buildPre0013MigrationsDir();
+    const preDir = await buildMigrationsDirThrough(12);
     tempDirs.push(preDir);
 
     const isolated = await createIsolatedDb(preDir);
@@ -195,7 +124,7 @@ describe('Migration 0013: user_session.client_type (Q1)', { timeout: 30_000 }, (
     // 1. Run migrations 0000..0012
     await isolated.handle.migrate();
 
-    const user = await insertTestUser(isolated.handle.db, {
+    const user = await insertLegacyUser(isolated.handle.db, {
       username: 'mig.legacy.user',
       password: 'MigrationUserPass#1',
     });

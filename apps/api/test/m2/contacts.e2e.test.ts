@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
 import { ContactsService } from '../../src/modules/m2-customers/contacts.service.js';
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
+import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
 describe('M2 Customer Contacts (e2e)', { timeout: 15_000 }, () => {
@@ -144,6 +145,7 @@ describe('M2 Customer Contacts (e2e)', { timeout: 15_000 }, () => {
         name: 'Tran Thi B',
         gender: 'FEMALE',
         mobile_phone: '0900 000 123',
+        base_version: await versionOf(testApp.db, 'contact', contact.id),
       });
     expect(crossCustomerRes.status).toBe(404);
 
@@ -179,6 +181,7 @@ describe('M2 Customer Contacts (e2e)', { timeout: 15_000 }, () => {
         office_phone: '024-3900-9999',
         home_phone: '024-3800-9999',
         email: 'tranthib.updated@example.com',
+        base_version: await versionOf(testApp.db, 'contact', contact.id),
       });
     expect(updateRes.status).toBe(200);
 

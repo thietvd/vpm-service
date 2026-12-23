@@ -6,6 +6,7 @@ import { BranchesService } from '../../src/modules/m2-customers/branches.service
 import { CustomersService } from '../../src/modules/m2-customers/customers.service.js';
 import { branches } from '../../src/modules/m2-customers/schema.js';
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
+import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
 describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
@@ -196,7 +197,12 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
       .put(`/api/v1/customers/${customerId}`)
       .set('Cookie', coordUser.cookie)
       .set('X-CSRF-Token', coordUser.csrfToken)
-      .send({ name: 'Blocked Edit', register_address: '123 Street', active: true });
+      .send({
+        name: 'Blocked Edit',
+        register_address: '123 Street',
+        active: true,
+        base_version: await versionOf(testApp.db, 'customer', customerId),
+      });
     expect(coordUpdate.status).toBe(403);
 
     const engList = await request(server).get('/api/v1/customers').set('Cookie', engUser.cookie);
@@ -249,6 +255,7 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
         email: 'contact@example.com',
         level: 'MEDIUM',
         active: true,
+        base_version: await versionOf(testApp.db, 'customer', customerId),
       });
     expect(updateRes.status).toBe(200);
     expect((updateRes.body as { level: string; alias: string }).level).toBe('MEDIUM');
@@ -350,6 +357,7 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
         cit_company: 'CIT Corp',
         latitude: 21.028511,
         longitude: 105.804817,
+        base_version: await versionOf(testApp.db, 'branch', branch.id),
       });
     expect(updateBranchRes.status).toBe(200);
     expect((updateBranchRes.body as { type: string }).type).toBe('OFFSITE');
@@ -460,7 +468,11 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
       .put(`/api/v1/customers/${d54CustomerId}/branches/${branchA.id}`)
       .set('Cookie', adminUser.cookie)
       .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({ name: 'CN A', type: 'ONSITE' });
+      .send({
+        name: 'CN A',
+        type: 'ONSITE',
+        base_version: await versionOf(testApp.db, 'branch', branchA.id),
+      });
     expect(upA1.status).toBe(200);
     expect((upA1.body as { type: string | null }).type).toBe('ONSITE');
 
@@ -468,7 +480,11 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
       .put(`/api/v1/customers/${d54CustomerId}/branches/${branchB.id}`)
       .set('Cookie', adminUser.cookie)
       .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({ name: 'CN B', type: 'ONSITE' });
+      .send({
+        name: 'CN B',
+        type: 'ONSITE',
+        base_version: await versionOf(testApp.db, 'branch', branchB.id),
+      });
     expect(upB1.status).toBe(200);
     expect((upB1.body as { type: string | null }).type).toBe('ONSITE');
 
@@ -478,7 +494,11 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
       .put(`/api/v1/customers/${d54CustomerId}/branches/${branchA.id}`)
       .set('Cookie', adminUser.cookie)
       .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({ name: 'CN A', type: null });
+      .send({
+        name: 'CN A',
+        type: null,
+        base_version: await versionOf(testApp.db, 'branch', branchA.id),
+      });
     expect(upA2.status).toBe(200);
     expect((upA2.body as { type: string | null }).type).toBeNull();
     expect(await getAuditAfter(auditBeforeClearA)).toEqual([
@@ -495,7 +515,7 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
       .put(`/api/v1/customers/${d54CustomerId}/branches/${branchB.id}`)
       .set('Cookie', adminUser.cookie)
       .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({ name: 'CN B' });
+      .send({ name: 'CN B', base_version: await versionOf(testApp.db, 'branch', branchB.id) });
     expect(upB2.status).toBe(200);
     expect((upB2.body as { type: string | null }).type).toBeNull();
 
@@ -539,7 +559,11 @@ describe('M2 Customers and Branches (e2e)', { timeout: 15_000 }, () => {
       .put(`/api/v1/customers/${d54CustomerId}/branches/${branchC.id}`)
       .set('Cookie', adminUser.cookie)
       .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({ name: 'CN C', type: 'XYZ' });
+      .send({
+        name: 'CN C',
+        type: 'XYZ',
+        base_version: await versionOf(testApp.db, 'branch', branchC.id),
+      });
     expect(badUpC.status).toBe(400);
     expect((badUpC.body as { code: string }).code).toBe('VALIDATION_FAILED');
 

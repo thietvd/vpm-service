@@ -109,6 +109,7 @@ function buildCustomers(seededAt: string): StoredCustomer[] {
       email: meta?.email ?? null,
       level: meta?.level ?? null,
       active: true,
+      version: 1,
       created_at: seededAt,
       updated_at: seededAt,
       signature_stage: c.signature_stage,
@@ -134,6 +135,7 @@ function buildBranches(seededAt: string): BranchDto[] {
         cit_company: null,
         latitude: null,
         longitude: null,
+        version: 1,
         created_at: seededAt,
         updated_at: seededAt,
       });
@@ -357,6 +359,7 @@ function buildUsers(seededAt: string): UserDto[] {
       last_login_at: null,
       roles: ['ENG'],
       station_ids: [eng.station_id],
+      version: 1,
       created_at: seededAt,
       updated_at: seededAt,
     });

@@ -12,6 +12,7 @@ import {
   insertTestStation,
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
+import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { awaitSensitiveRequest, createCustomRole } from '../helpers/writer-verification.js';
 
@@ -243,6 +244,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
         station_ids: [hnStationId],
         all_stations: false,
         locked: false,
+        base_version: await versionOf(testApp.db, 'user', targetId),
       });
     expect(updatedUserRes.status).toBe(200);
 

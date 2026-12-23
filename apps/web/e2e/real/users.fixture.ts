@@ -135,6 +135,7 @@ export function putBodyOf(user: UserDto, patch: Partial<UpdateUserInput> = {}): 
     all_stations: user.all_stations,
     customer_id: user.customer_id,
     locked: user.locked,
+    base_version: user.version,
     ...patch,
   };
 }
@@ -170,8 +171,12 @@ export async function expectRejectedUnchanged(
   );
 }
 
+/** Sau đúng một lần lưu: chỉ tên đổi và phiên bản tăng một. */
 export function sameUserExcept(before: UserDto, after: UserDto, fullName: string): boolean {
-  return comparable({ ...before, full_name: fullName }) === comparable(after);
+  return (
+    comparable({ ...before, full_name: fullName, version: before.version + 1 }) ===
+    comparable(after)
+  );
 }
 
 /** Chờ lâu hơn mức này là hỏng; không chờ tới hết giờ của ca, vì lúc đó lỗi gốc tự in ra. */

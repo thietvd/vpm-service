@@ -28,6 +28,7 @@ import {
   insertTestStation,
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
+import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { extractSessionCookie } from '../helpers/test-user.js';
 
@@ -246,6 +247,7 @@ describe(
           station_ids: [],
           all_stations: false,
           locked: false,
+          base_version: await versionOf(testApp.db, 'user', body.user.id),
         });
       expect(putNoStations.status).toBe(400);
       expect(putNoStations.body).toMatchObject({ code: 'VALIDATION_FAILED' });
@@ -304,6 +306,7 @@ describe(
           station_ids: [hnId],
           all_stations: false,
           locked: false,
+          base_version: await versionOf(testApp.db, 'user', adminId),
         });
       expect(dropAll.status).toBe(422);
       expect(dropAll.body).toMatchObject({ code: 'ADMIN_REQUIRES_ALL_STATIONS' });
@@ -339,6 +342,7 @@ describe(
           station_ids: [hnId],
           all_stations: false,
           locked: false,
+          base_version: await versionOf(testApp.db, 'user', engId),
         });
       expect(promote.status).toBe(422);
       expect(promote.body).toMatchObject({ code: 'ADMIN_REQUIRES_ALL_STATIONS' });
@@ -354,6 +358,7 @@ describe(
           station_ids: [],
           all_stations: true,
           locked: false,
+          base_version: await versionOf(testApp.db, 'user', engId),
         });
       expect(promoteOk.status).toBe(200);
 
@@ -370,6 +375,7 @@ describe(
             station_ids: [hnId],
             all_stations: false,
             locked: true,
+            base_version: await versionOf(testApp.db, 'user', id),
           })
           .expect(200);
       }
@@ -566,6 +572,7 @@ describe(
           station_ids: [hnId],
           all_stations: false,
           locked: true,
+          base_version: await versionOf(testApp.db, 'user', target.id),
         });
       expect(lockRes.status).toBe(200);
       expect(hasNoPasswordHash(lockRes.body)).toBe(true);
@@ -596,6 +603,7 @@ describe(
           station_ids: [],
           all_stations: true,
           locked: false,
+          base_version: await versionOf(testApp.db, 'user', adminUser.id),
         });
       expect(removeRoleRes.status).toBe(422);
       expect(removeRoleRes.body).toMatchObject({ code: 'LAST_ADMIN' });
@@ -611,6 +619,7 @@ describe(
           station_ids: [],
           all_stations: true,
           locked: true,
+          base_version: await versionOf(testApp.db, 'user', adminUser.id),
         });
       expect(lockLastRes.status).toBe(422);
       expect(lockLastRes.body).toMatchObject({ code: 'LAST_ADMIN' });
@@ -626,6 +635,8 @@ describe(
 
       let survivingAdmin: LoggedInTestUser = adminUser;
       try {
+        const adminUserVersion = await versionOf(testApp.db, 'user', adminUser.id);
+        const secondAdminVersion = await versionOf(testApp.db, 'user', secondAdmin.id);
         const [res1, res2] = await raceWithAdvisoryLockBarrier(
           {
             db: testApp.db,
@@ -644,6 +655,7 @@ describe(
                 station_ids: [],
                 all_stations: true,
                 locked: false,
+                base_version: adminUserVersion,
               }),
           () =>
             request(server)
@@ -657,6 +669,7 @@ describe(
                 station_ids: [],
                 all_stations: true,
                 locked: false,
+                base_version: secondAdminVersion,
               }),
         );
 
@@ -700,6 +713,7 @@ describe(
               station_ids: [],
               all_stations: true,
               locked: false,
+              base_version: await versionOf(testApp.db, 'user', adminUser.id),
             });
         }
         await request(server)
@@ -713,6 +727,7 @@ describe(
             station_ids: [hnId],
             all_stations: false,
             locked: false,
+            base_version: await versionOf(testApp.db, 'user', secondAdmin.id),
           });
       }
     });
@@ -833,6 +848,14 @@ describe(
       }
 
       // A1 + A5: Narrow-scope manager resetting/reading/editing ADMIN in scope -> 404 without calling hashPassword
+      // Read before counting queries: the counts below must only cover the requests.
+      const scopedAdminVersion = await versionOf(testApp.db, 'user', scopedAdmin.id);
+      const sameStationHigherPermVersion = await versionOf(
+        testApp.db,
+        'user',
+        sameStationHigherPerm.id,
+      );
+      const outScopeEngVersion = await versionOf(testApp.db, 'user', outScopeEng.id);
       const hashSpy = vi.spyOn(passwordModule, 'hashPassword');
       const queries = vi.spyOn(PgDialect.prototype, 'sqlToQuery');
       const queryCount = () => {
@@ -861,6 +884,7 @@ describe(
               station_ids: [hn1aId],
               all_stations: false,
               locked: false,
+              base_version: scopedAdminVersion,
             })
         ).status,
       ).toBe(404);
@@ -899,6 +923,7 @@ describe(
               station_ids: [hn1aId],
               all_stations: false,
               locked: false,
+              base_version: sameStationHigherPermVersion,
             })
         ).status,
       ).toBe(404);
@@ -936,6 +961,7 @@ describe(
               station_ids: [hn1aId],
               all_stations: false,
               locked: false,
+              base_version: outScopeEngVersion,
             })
         ).status,
       ).toBe(404);
@@ -964,6 +990,7 @@ describe(
           station_ids: [hn1aId],
           all_stations: false,
           locked: false,
+          base_version: await versionOf(testApp.db, 'user', inScopeEng.id),
         });
       expect(validInScopePut.status).toBe(200);
       expect((validInScopePut.body as { full_name: string }).full_name).toBe(
@@ -1040,6 +1067,7 @@ describe(
           station_ids: [],
           all_stations: true,
           locked: false,
+          base_version: await versionOf(testApp.db, 'user', globalNonAdminMgr.id),
         });
       expect(selfAddAdmin.status).toBe(403);
       expect(selfAddAdmin.body).toMatchObject({ code: 'FORBIDDEN' });
@@ -1072,6 +1100,7 @@ describe(
           station_ids: [hn1aId],
           all_stations: false,
           locked: false,
+          base_version: await versionOf(testApp.db, 'user', inScopeEng.id),
         });
       expect(putEscalateRole.status).toBe(403);
       expect(putEscalateRole.body).toMatchObject({ code: 'FORBIDDEN' });
@@ -1148,6 +1177,7 @@ describe(
           station_ids: [hn1aId],
           all_stations: false,
           locked: false,
+          base_version: await versionOf(testApp.db, 'user', scopedAdmin.id),
         });
     });
 
@@ -1181,6 +1211,7 @@ describe(
           .where(eq(users.id, target.id));
         return row!.hash;
       };
+      const targetVersion = await versionOf(testApp.db, 'user', target.id);
       const before = await readPassword();
       // Only the role set changes. TEAM_LEAD adds team.view, absent from C3_LOCAL_MANAGER.
       const promote = () =>
@@ -1195,6 +1226,7 @@ describe(
             station_ids: [hn1Id],
             all_stations: false,
             locked: false,
+            base_version: targetVersion,
           })
           .expect(200);
       const reset = () =>
@@ -1245,6 +1277,7 @@ describe(
           .select({ expires: userSessions.expires_at })
           .from(userSessions)
           .where(eq(userSessions.user_id, adminUser.id));
+        const targetVersion = await versionOf(testApp.db, 'user', target.id);
         const url = `/api/v1/users/${target.id}`;
         const write =
           action === 'reset'
@@ -1258,6 +1291,7 @@ describe(
                   station_ids: [hn1Id],
                   all_stations: false,
                   locked: true,
+                  base_version: targetVersion,
                 });
         write.set('Cookie', adminUser.cookie).set('X-CSRF-Token', adminUser.csrfToken);
         const pending = await testApp.db.transaction(async (tx) => {
@@ -1356,6 +1390,7 @@ describe(
 
       // C1: PUT /roles adds settings.manage to C1_ESCALATING_ROLE while mgrC1's POST /users assigning
       //     that role waits on RBAC_ADMIN -> waiter sees updated permissions and is rejected 403 (A2)
+      const c1RoleVersion = await versionOf(testApp.db, 'role', c1RoleId);
       const c1Race = await raceBlockerThenWaiterOnAdvisoryLock(
         { db: testApp.db, lockKey: [1001, 0] },
         () =>
@@ -1367,6 +1402,7 @@ describe(
               name_vi: 'Vai trò C1',
               name_en: 'C1 Escalating Role',
               permissions: ['settings.manage'],
+              base_version: c1RoleVersion,
             }),
         () =>
           request(server)
@@ -1393,6 +1429,7 @@ describe(
       expect(shouldNotExist).toBeUndefined();
 
       // C2 (i): ADMIN locks mgr1 while mgr1's PUT /users/{self} waits on RBAC_ADMIN -> 401, stays locked
+      const mgr1Version = await versionOf(testApp.db, 'user', mgr1.id);
       const lockRace = await raceBlockerThenWaiterOnAdvisoryLock(
         { db: testApp.db, lockKey: [1001, 0] },
         () =>
@@ -1407,6 +1444,7 @@ describe(
               station_ids: [hn1Id],
               all_stations: false,
               locked: true,
+              base_version: mgr1Version,
             }),
         () =>
           request(server)
@@ -1420,6 +1458,7 @@ describe(
               station_ids: [hn1Id],
               all_stations: false,
               locked: false,
+              base_version: mgr1Version,
             }),
       );
       expect(lockRace.blockerResult.status).toBe(200);
@@ -1433,6 +1472,8 @@ describe(
       expect(dbMgr1).toEqual({ locked: true, full_name: 'C2 Manager Lock' });
 
       // C2 (ii): ADMIN removes user.manage from C2_BARRIER_MGR while mgr2's PUT /users/{victim} waits on RBAC_ADMIN -> 403
+      const barrierRoleVersion = await versionOf(testApp.db, 'role', barrierRoleId);
+      const victimVersion = await versionOf(testApp.db, 'user', victim.id);
       const permRace = await raceBlockerThenWaiterOnAdvisoryLock(
         { db: testApp.db, lockKey: [1001, 0] },
         () =>
@@ -1444,6 +1485,7 @@ describe(
               name_vi: 'Quản lý C2',
               name_en: 'C2 Barrier Manager',
               permissions: [],
+              base_version: barrierRoleVersion,
             }),
         () =>
           request(server)
@@ -1457,6 +1499,7 @@ describe(
               station_ids: [hn1aId],
               all_stations: false,
               locked: false,
+              base_version: victimVersion,
             }),
       );
       expect(permRace.blockerResult.status).toBe(200);
@@ -1556,6 +1599,7 @@ describe(
 
       // 1. PUT /users assigning subjectUser (who leads ledTeamId > targetTeamId) to targetTeamId:
       //    must issue ONE SELECT ... FROM "team" ... ORDER BY "team"."id" ASC FOR SHARE.
+      const assignVersion = await versionOf(testApp.db, 'user', subjectUser.id);
       const assignCapture = await captureTeamQueries(() =>
         request(server)
           .put(`/api/v1/users/${subjectUser.id}`)
@@ -1569,6 +1613,7 @@ describe(
             all_stations: false,
             team_id: targetTeamId,
             locked: false,
+            base_version: assignVersion,
           }),
       );
       expect(assignCapture.result.status).toBe(200);
@@ -1598,6 +1643,7 @@ describe(
           all_stations: false,
           team_id: 999_999,
           locked: false,
+          base_version: await versionOf(testApp.db, 'user', subjectUser.id),
         });
       expect(leadRuleFirst.status).toBe(422);
       expect(leadRuleFirst.body).toMatchObject({
@@ -1618,10 +1664,12 @@ describe(
           station_ids: [hnId],
           all_stations: false,
           locked: false,
+          base_version: await versionOf(testApp.db, 'user', subjectUser.id),
         });
       expect(omitTeamRes.status).toBe(200);
       expect((omitTeamRes.body as { team_id: number | null }).team_id).toBe(targetTeamId);
 
+      const detachVersion = await versionOf(testApp.db, 'user', subjectUser.id);
       const detachCapture = await captureTeamQueries(() =>
         request(server)
           .put(`/api/v1/users/${subjectUser.id}`)
@@ -1635,6 +1683,7 @@ describe(
             all_stations: false,
             team_id: null,
             locked: false,
+            base_version: detachVersion,
           }),
       );
       expect(detachCapture.result.status).toBe(200);
@@ -1689,6 +1738,7 @@ describe(
         roleCodes: ['ENG'],
         stationIds: [hnId],
       });
+      const attachedEngVersion = await versionOf(testApp.db, 'user', attachedEng.id);
       await testApp.db
         .update(users)
         .set({ team_id: hcmInactiveTeamId })
@@ -1707,6 +1757,7 @@ describe(
             all_stations: false,
             team_id: null,
             locked: false,
+            base_version: attachedEngVersion,
           }),
       );
       expect(outScopeDetach.result.status).toBe(422);

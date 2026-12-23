@@ -26,6 +26,7 @@ import {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation } from 'react-router';
+import { isStaleVersionError } from '../../api/stale-version';
 import { AdminAlert } from '../../components/admin/AdminAlert';
 import { ListStates } from '../../components/admin/ListStates';
 import {
@@ -50,7 +51,6 @@ import { SourceError } from './SourceError';
 import { toSourceState, useDeniedQuery } from './useDeniedQuery';
 import { useSettledQuery } from './useSettledQuery';
 import { UserFormModal, type UserFormSubmitPayload, type UserModalTarget } from './UserFormModal';
-import { sameEditableUser } from './user-form';
 import {
   AD01_COLUMNS,
   buildAd01Filters,
@@ -468,7 +468,7 @@ export function UsersTab() {
         // useSettledQuery đã chuyển hộp sang "chưa có bản mới nhất".
         return;
       }
-      if (!sameEditableUser(live, payload.base)) {
+      if (live.version !== payload.base.version) {
         setConflictSeq(payload.openSeq);
         return;
       }
@@ -505,7 +505,15 @@ export function UsersTab() {
         setSavedNotice({ kind: 'saved', name: saved.full_name });
         setModal(null);
       } else if (result.status === 'error') {
-        setSubmitError(result.error);
+        if (payload.kind === 'edit' && isStaleVersionError(result.error)) {
+          void queryClient.invalidateQueries({
+            queryKey: usersKeys.getUser(userId, payload.id),
+            exact: true,
+          });
+          setConflictSeq(payload.openSeq);
+        } else {
+          setSubmitError(result.error);
+        }
       }
     } finally {
       submittingRef.current = false;

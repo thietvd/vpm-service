@@ -1,7 +1,7 @@
 import { randomBytes, randomInt } from 'node:crypto';
 import type { APIResponse, Page as PwPage } from '@playwright/test';
 import type { HttpMethod } from '@vpm/api-client';
-import type { AuditLogDto, CreateUserResponse, Page } from '@vpm/shared';
+import type { AuditLogDto, CreateUserResponse, CustomerDto, Page } from '@vpm/shared';
 import { expectInViewport, expectNoOverflowInPageAndDialogs, expectTouchTarget } from '../helpers';
 import {
   buildMinimalTextXlsx,
@@ -236,6 +236,7 @@ test.describe('Real API E2E — AD-05 Audit Log & List Preferences', () => {
     expect(importModRes.status()).toBe(200);
 
     // Generate enough customer audit rows to span at least 2 pages (page_size=50)
+    let customerVersion = customer.version;
     for (let i = 1; i <= 12; i += 1) {
       const updRes = await apiCall(adminSession, 'PUT', `/customers/${customer.id}`, {
         data: {
@@ -245,9 +246,11 @@ test.describe('Real API E2E — AD-05 Audit Log & List Preferences', () => {
           email: `bank.audit.${i}@example.com`,
           level: i % 2 === 0 ? 'VIP' : 'MEDIUM',
           active: true,
+          base_version: customerVersion,
         },
       });
       expect(updRes.status()).toBe(200);
+      customerVersion = ((await updRes.json()) as CustomerDto).version;
     }
 
     // Snapshot COMPLETE pre-move equipment history IDs across ALL 3 entities (all pages) via ADMIN
@@ -608,6 +611,7 @@ test.describe('Real API E2E — AD-05 Audit Log & List Preferences', () => {
         station_ids: [station.id],
         all_stations: false,
         locked: false,
+        base_version: emailUser.user.version,
       },
     });
     expect(emailUpdateRes.status()).toBe(200);

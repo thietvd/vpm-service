@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { PERMISSIONS, type Permission } from '../permissions.js';
+import { baseVersionSchema } from './base-version.js';
 
 export const ROLE_CODE_RE = /^[A-Z][A-Z0-9_]{1,31}$/;
 
@@ -22,6 +23,7 @@ export const updateRoleSchema = z.strictObject({
   name_vi: z.string().trim().min(1).max(200),
   name_en: z.string().trim().min(1).max(200),
   permissions: z.array(permissionSchema).max(PERMISSIONS.length),
+  base_version: baseVersionSchema,
 });
 
 export type UpdateRoleInput = z.infer<typeof updateRoleSchema>;
@@ -32,6 +34,7 @@ export interface RoleDto {
   name_vi: string;
   name_en: string;
   permissions: Permission[];
+  version: number;
   created_at: string;
   updated_at: string;
 }

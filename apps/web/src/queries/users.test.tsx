@@ -52,6 +52,7 @@ function makeUser(overrides: Partial<UserDto> = {}): UserDto {
     roles: ['ENG'],
     station_ids: [10],
     branch_ids: [],
+    version: 1,
     created_at: '2026-12-20T08:00:00Z',
     updated_at: '2026-12-20T08:00:00Z',
     ...overrides,
@@ -80,6 +81,7 @@ const UPDATE_INPUT: UpdateUserInput = {
   station_ids: [10],
   all_stations: false,
   locked: false,
+  base_version: 1,
 };
 
 function sameKeys(
@@ -132,6 +134,7 @@ describe('queries/users, queries/roles, useGetCustomer (AD-01)', () => {
       name_vi: 'KTV',
       name_en: 'Engineer',
       permissions: [],
+      version: 1,
       created_at: '2026-12-20T08:00:00Z',
       updated_at: '2026-12-20T08:00:00Z',
     };

@@ -95,6 +95,7 @@ describe('RBAC permissions and schemas', () => {
         name_vi: 'A',
         name_en: 'A',
         permissions: [],
+        base_version: 1,
       }),
     ).toThrow();
 
@@ -103,6 +104,7 @@ describe('RBAC permissions and schemas', () => {
         name_vi: 'A',
         name_en: 'A',
         permissions: ['x.y'],
+        base_version: 1,
       }),
     ).toThrow();
   });
@@ -193,6 +195,7 @@ describe('RBAC permissions and schemas', () => {
         station_ids: [],
         all_stations: false,
         locked: false,
+        base_version: 1,
       }),
     ).toThrow();
 
@@ -217,6 +220,7 @@ describe('RBAC permissions and schemas', () => {
         station_ids: [1],
         all_stations: false,
         locked: false,
+        base_version: 1,
       }),
     ).toThrow();
 

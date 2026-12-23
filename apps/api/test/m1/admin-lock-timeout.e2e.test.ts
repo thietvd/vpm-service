@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ADVISORY_LOCKS, extractRows } from '../../src/db/pg-utils.js';
 import { auditLog, teams, users } from '../../src/modules/m1-platform/schema.js';
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
+import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
 const HAS_POSTGRES = Boolean(process.env['TEST_DATABASE_URL']);
@@ -133,6 +134,7 @@ describe.skipIf(!HAS_POSTGRES)('M1 Admin Lock Timeout (Postgres e2e)', { timeout
   it('returns 429 RATE_LIMITED (LOCK_TIMEOUT) on PUT /users/{id} before blocker releases (3000ms hold, 200ms timeout) and leaves users/audit_log unchanged', async () => {
     const server = testApp.app.getHttpServer();
 
+    const targetEngVersion = await versionOf(testApp.db, 'user', targetEng.id);
     const usersBefore = await testApp.db.select().from(users).orderBy(asc(users.id));
     const auditsBefore = await testApp.db.select().from(auditLog).orderBy(asc(auditLog.id));
 
@@ -172,6 +174,7 @@ describe.skipIf(!HAS_POSTGRES)('M1 Admin Lock Timeout (Postgres e2e)', { timeout
         station_ids: [hnStationId],
         all_stations: false,
         locked: false,
+        base_version: targetEngVersion,
       })
       .then((r) => {
         reqDone = true;
@@ -202,6 +205,7 @@ describe.skipIf(!HAS_POSTGRES)('M1 Admin Lock Timeout (Postgres e2e)', { timeout
   it('returns 429 RATE_LIMITED (LOCK_TIMEOUT) when FOR UPDATE on target user times out after RBAC_ADMIN is acquired', async () => {
     const server = testApp.app.getHttpServer();
 
+    const targetEngVersion = await versionOf(testApp.db, 'user', targetEng.id);
     const usersBefore = await testApp.db.select().from(users).orderBy(asc(users.id));
     const auditsBefore = await testApp.db.select().from(auditLog).orderBy(asc(auditLog.id));
 
@@ -240,6 +244,7 @@ describe.skipIf(!HAS_POSTGRES)('M1 Admin Lock Timeout (Postgres e2e)', { timeout
         station_ids: [hnStationId],
         all_stations: false,
         locked: false,
+        base_version: targetEngVersion,
       })
       .then((r) => {
         reqDone = true;

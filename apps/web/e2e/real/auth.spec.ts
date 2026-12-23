@@ -70,6 +70,7 @@ test.describe('Real API E2E — AUTH-01 & AUTH-02', () => {
         station_ids: [],
         all_stations: true,
         locked: true,
+        base_version: disabledUser.user.version,
       },
     });
     expect(disablePutRes.status()).toBe(200);

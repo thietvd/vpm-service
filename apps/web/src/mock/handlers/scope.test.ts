@@ -206,6 +206,7 @@ describe('MSW scope enforcement and BankTicketView allowlist', () => {
       last_login_at: null,
       roles: ['CUSTOMER_SIGNER'],
       station_ids: [],
+      version: 1,
       created_at: a1.call_in_time,
       updated_at: a1.call_in_time,
     });
