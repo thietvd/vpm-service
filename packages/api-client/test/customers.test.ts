@@ -4,7 +4,7 @@ import type {
   UpdateBranchInput,
   UpdateCustomerInput,
 } from '@vpm/shared';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, it, vi } from 'vitest';
 import { expectExactIdSet, expectSafe } from '../../../apps/web/e2e/helpers-core.js';
 import {
   createBranch,
@@ -45,7 +45,19 @@ function onlyCall(captured: readonly CapturedCall[]): CapturedCall {
 
 function readBody(call: CapturedCall): Record<string, unknown> {
   expectSafe(typeof call.init?.body === 'string', 'Thân yêu cầu phải là chuỗi JSON');
-  return JSON.parse(call.init?.body as string) as Record<string, unknown>;
+  try {
+    return JSON.parse(call.init?.body as string) as Record<string, unknown>;
+  } catch {
+    // Lỗi gốc trích một đoạn thân yêu cầu.
+    throw new Error('Thân yêu cầu phải là JSON hợp lệ');
+  }
+}
+
+function expectTarget(call: CapturedCall, method: string, pathname: string): void {
+  expectSafe(
+    call.init?.method === method && call.url.pathname === pathname,
+    'Phải gửi đúng phương thức và địa chỉ',
+  );
 }
 
 function hasCsrf(call: CapturedCall): boolean {
@@ -85,8 +97,7 @@ describe('customer and branch write endpoints (@vpm/api-client — CU-01, CU-02)
     const { http, captured } = setup({ id: 7 }, 201);
     const result = await createCustomer(http, CUSTOMER_INPUT);
     const call = onlyCall(captured);
-    expect(call.url.pathname).toBe('/api/v1/customers');
-    expect(call.init?.method).toBe('POST');
+    expectTarget(call, 'POST', '/api/v1/customers');
     expectSafe(hasCsrf(call), 'POST /customers phải có CSRF');
     expectBody(
       call,
@@ -108,8 +119,7 @@ describe('customer and branch write endpoints (@vpm/api-client — CU-01, CU-02)
     const input: UpdateCustomerInput = { ...CUSTOMER_INPUT, level: null, base_version: 7 };
     const result = await updateCustomer(http, 9, input);
     const call = onlyCall(captured);
-    expect(call.url.pathname).toBe('/api/v1/customers/9');
-    expect(call.init?.method).toBe('PUT');
+    expectTarget(call, 'PUT', '/api/v1/customers/9');
     expectSafe(hasCsrf(call), 'PUT /customers/:id phải có CSRF');
     expectBody(
       call,
@@ -131,8 +141,7 @@ describe('customer and branch write endpoints (@vpm/api-client — CU-01, CU-02)
     const { http, captured } = setup({ id: 11 }, 201);
     const result = await createBranch(http, 9, BRANCH_INPUT);
     const call = onlyCall(captured);
-    expect(call.url.pathname).toBe('/api/v1/customers/9/branches');
-    expect(call.init?.method).toBe('POST');
+    expectTarget(call, 'POST', '/api/v1/customers/9/branches');
     expectSafe(hasCsrf(call), 'POST chi nhánh phải có CSRF');
     expectBody(
       call,
@@ -154,8 +163,7 @@ describe('customer and branch write endpoints (@vpm/api-client — CU-01, CU-02)
     const input: UpdateBranchInput = { ...BRANCH_INPUT, type: 'OFFSITE', base_version: 3 };
     const result = await updateBranch(http, 9, 12, input);
     const call = onlyCall(captured);
-    expect(call.url.pathname).toBe('/api/v1/customers/9/branches/12');
-    expect(call.init?.method).toBe('PUT');
+    expectTarget(call, 'PUT', '/api/v1/customers/9/branches/12');
     expectSafe(hasCsrf(call), 'PUT chi nhánh phải có CSRF');
     expectBody(
       call,

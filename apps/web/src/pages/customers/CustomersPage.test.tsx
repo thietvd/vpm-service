@@ -16,6 +16,7 @@ import {
   NOT_HANDLED,
   pageButton,
   pageShows,
+  queryIs,
   renderCustomers,
   saveButton,
   setupCustomerTests,
@@ -98,14 +99,15 @@ describe('CU-01 CustomersPage', () => {
     await row(151);
     setActive('Ngừng hoạt động');
     await row(250);
-    expect(gets('/customers').at(-1)?.query).toEqual({
-      q: undefined,
-      active: false,
-      page: 1,
-      page_size: 50,
-    });
+    expectSafe(
+      queryIs(gets('/customers').at(-1)?.query, { active: false, page: 1, page_size: 50 }),
+      'Đổi lọc phải đọc trang 1 với lọc mới',
+    );
     expectExactIdSet(rowIds(), range(201, 250), 'Khách hàng đã ngừng, trang 1');
-    expect(screen.getByTestId('customers-total').textContent).toBe('Tổng 51 khách hàng');
+    expectSafe(
+      screen.getByTestId('customers-total').textContent === 'Tổng 51 khách hàng',
+      'Tổng số phải theo lọc mới',
+    );
   });
 
   it('10-3.2: từ trang 2 bấm Tìm thì về trang 1, q đã cắt khoảng trắng', async () => {
@@ -115,12 +117,10 @@ describe('CU-01 CustomersPage', () => {
     await row(151);
     search('  Mẫu 1  ');
     await row(101);
-    expect(gets('/customers').at(-1)?.query).toEqual({
-      q: 'Mẫu 1',
-      active: undefined,
-      page: 1,
-      page_size: 50,
-    });
+    expectSafe(
+      queryIs(gets('/customers').at(-1)?.query, { q: 'Mẫu 1', page: 1, page_size: 50 }),
+      'Bấm Tìm phải đọc trang 1 với từ khóa đã cắt khoảng trắng',
+    );
   });
 
   it('10-3.3: đứng ở trang 2 có lọc, mở chi tiết rồi quay lại thì còn nguyên trang và lọc', async () => {
@@ -137,7 +137,7 @@ describe('CU-01 CustomersPage', () => {
     act(() => router().navigate(-1));
     await row(251);
     expectExactIdSet(rowIds(), [251], 'Khách hàng ở trang đang xem');
-    expect(pageShown()).toBe('2');
+    expectSafe(pageShown() === '2', 'Phải về đúng trang 2');
     expectSafe(
       gets('/customers')
         .slice(before)
@@ -146,8 +146,9 @@ describe('CU-01 CustomersPage', () => {
         ),
       'Quay lại thì không được đọc trang hay lọc khác',
     );
-    expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Tìm khách hàng' }).value).toBe(
-      'Mẫu',
+    expectSafe(
+      screen.getByRole<HTMLInputElement>('textbox', { name: 'Tìm khách hàng' }).value === 'Mẫu',
+      'Ô tìm phải còn từ khóa',
     );
   });
 
@@ -160,7 +161,10 @@ describe('CU-01 CustomersPage', () => {
     await openPageTwo();
     await row(251);
     const { pathname, search: query, hash, state } = router();
-    expect([pathname, query, hash, state]).toEqual(['/khach-hang', '', '', null]);
+    expectSafe(
+      pathname === '/khach-hang' && query === '' && hash === '' && state === null,
+      'URL và lịch sử chỉ được có đường dẫn của màn',
+    );
   });
 
   it('10-3.5: đổi phiên thì không khôi phục trang và lọc của phiên trước', async () => {
@@ -177,7 +181,7 @@ describe('CU-01 CustomersPage', () => {
       'Phiên mới phải đọc từ trang 1',
     );
     await row(101);
-    expect(pageShown()).toBe('1');
+    expectSafe(pageShown() === '1', 'Phiên mới phải ở trang 1');
   });
 
   it('10-3.6: mở mới thì áp lọc đã lưu ngay từ GET đầu tiên', async () => {

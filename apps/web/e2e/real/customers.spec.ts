@@ -65,10 +65,10 @@ const rowOpenButton = (page: PwPage, id: number) =>
 const branchEditButton = (page: PwPage, id: number) =>
   page.getByTestId(`branch-row-${id}`).getByRole('button');
 
-/** Chờ GET danh sách của đúng trang và lọc trả về, rồi chờ bảng dựng xong. */
+/** Chờ GET danh sách của đúng trang, lọc và từ khóa trả về, rồi chờ bảng dựng xong. */
 async function afterList(
   page: PwPage,
-  expected: { page: number; active: string | null },
+  expected: { page: number; active: string | null; q: string },
   action: () => Promise<void>,
 ): Promise<void> {
   const loaded = page.waitForResponse((res) => {
@@ -77,7 +77,8 @@ async function afterList(
       res.request().method() === 'GET' &&
       url.pathname === '/api/v1/customers' &&
       url.searchParams.get('page') === String(expected.page) &&
-      url.searchParams.get('active') === expected.active
+      url.searchParams.get('active') === expected.active &&
+      url.searchParams.get('q') === expected.q
     );
   });
   await action();
@@ -111,16 +112,16 @@ test.describe('Real API E2E — CU-01, CU-02 Khách hàng và chi nhánh', () =>
 
     const page = await adminSession.context.newPage();
     await withLiveServers(() => openCustomersPage(page));
-    await afterList(page, { page: 1, active: null }, async () => {
+    await afterList(page, { page: 1, active: null, q: prefix }, async () => {
       await fillField(page, 'Tìm khách hàng', `  ${prefix}  `);
       await clickSafely(button(page, 'Tìm'), 'Tìm');
     });
     await expectText(page.getByTestId('customers-total'), 'Tổng 102 khách hàng', 'Tổng số');
-    await afterList(page, { page: 2, active: null }, () =>
+    await afterList(page, { page: 2, active: null, q: prefix }, () =>
       clickSafely(button(page, 'Trang 2'), 'Trang 2'),
     );
     // Đổi lọc từ trang 2 thì phải về trang 1.
-    await afterList(page, { page: 1, active: 'false' }, () =>
+    await afterList(page, { page: 1, active: 'false', q: prefix }, () =>
       pickOption(page, page, 'Lọc theo trạng thái', 'Ngừng hoạt động'),
     );
     await expectText(page.getByTestId('customers-total'), 'Tổng 51 khách hàng', 'Tổng số');
@@ -138,7 +139,7 @@ test.describe('Real API E2E — CU-01, CU-02 Khách hàng và chi nhánh', () =>
         listFilteredCustomers(apiCall, adminSession, { q: prefix, active: false }, number),
       async (number) => {
         if (number !== shown) {
-          await afterList(page, { page: number, active: 'false' }, () =>
+          await afterList(page, { page: number, active: 'false', q: prefix }, () =>
             clickSafely(button(page, `Trang ${number}`), `Trang ${number}`),
           );
           shown = number;
@@ -310,13 +311,17 @@ test.describe('Real API E2E — CU-01, CU-02 Khách hàng và chi nhánh', () =>
     const suffix = uniqueSuffix();
     const customer = await createCustomer(apiCall, adminSession, `Khách ${suffix}`);
     const branch = await createBranch(apiCall, adminSession, customer.id, `Nhánh ${suffix}`);
-    const coord = await createAndLoginRoleUser(browser, apiCall, loginSession, adminSession, {
-      username: `dieuphoi.${suffix}`,
-      full_name: `Điều Phối ${suffix}`,
-      role_codes: ['COORD'],
-      station_ids: [],
-      all_stations: true,
-    });
+    const coord = await safely(
+      () =>
+        createAndLoginRoleUser(browser, apiCall, loginSession, adminSession, {
+          username: `dieuphoi.${suffix}`,
+          full_name: `Điều Phối ${suffix}`,
+          role_codes: ['COORD'],
+          station_ids: [],
+          all_stations: true,
+        }),
+      'Không dựng được tài khoản và phiên riêng',
+    );
     try {
       const page = await coord.session.context.newPage();
       const countGets = trackGets(page);
@@ -388,7 +393,10 @@ test.describe('Real API E2E — CU-01, CU-02 Khách hàng và chi nhánh', () =>
       await coord.close();
     }
 
-    const outsider = await loginWithPermissions({ permissions: ['equipment.view'] });
+    const outsider = await safely(
+      () => loginWithPermissions({ permissions: ['equipment.view'] }),
+      'Không dựng được phiên thiếu customer.view',
+    );
     const page = await outsider.context.newPage();
     const countGets = trackGets(page);
     await withLiveServers(async () => {
@@ -433,7 +441,7 @@ test.describe('Real API E2E — CU-01, CU-02 Khách hàng và chi nhánh', () =>
     await fillField(dialog, 'Tìm khách hàng', customer.name);
     const listed = page.waitForResponse((res) => {
       const url = new URL(res.url());
-      return url.pathname === '/api/v1/customers' && url.searchParams.has('q');
+      return url.pathname === '/api/v1/customers' && url.searchParams.get('q') === customer.name;
     });
     await safely(
       () => dialog.getByRole('textbox', { name: 'Tìm khách hàng', exact: true }).press('Enter'),
@@ -513,13 +521,17 @@ test.describe('Real API E2E — CU-01, CU-02 Khách hàng và chi nhánh', () =>
     const customer = await createCustomer(apiCall, adminSession, `Khách ${suffix}`);
     const path = `/customers/${customer.id}`;
     // Người B: tài khoản và phiên đăng nhập riêng, không dùng chung với trang của A.
-    const other = await createAndLoginRoleUser(browser, apiCall, loginSession, adminSession, {
-      username: `quantri.b.${suffix}`,
-      full_name: `Quản Trị B ${suffix}`,
-      role_codes: ['ADMIN'],
-      station_ids: [],
-      all_stations: true,
-    });
+    const other = await safely(
+      () =>
+        createAndLoginRoleUser(browser, apiCall, loginSession, adminSession, {
+          username: `quantri.b.${suffix}`,
+          full_name: `Quản Trị B ${suffix}`,
+          role_codes: ['ADMIN'],
+          station_ids: [],
+          all_stations: true,
+        }),
+      'Không dựng được tài khoản và phiên riêng',
+    );
     try {
       const page = await adminSession.context.newPage();
       await withLiveServers(() => openCustomerDetail(page, customer.id));
@@ -663,7 +675,7 @@ test.describe('Real API E2E — CU-01, CU-02 Khách hàng và chi nhánh', () =>
     await expectNoOverflowInPageAndDialogs(page);
     await page.close();
 
-    // Ảnh: danh sách có lọc, chi nhánh trống loại, xung đột. Người khác sửa bằng phiên riêng.
+    // Ảnh: danh sách có lọc, chưa có chi nhánh, chi nhánh trống loại, xung đột. Người khác sửa bằng phiên riêng.
     const samples = [];
     for (const [index, name] of ['Ngân hàng Mẫu A', 'Ngân hàng Mẫu B'].entries()) {
       const sample = await createCustomer(apiCall, adminSession, `${name} ${suffix}`);
@@ -671,13 +683,18 @@ test.describe('Real API E2E — CU-01, CU-02 Khách hàng và chi nhánh', () =>
       samples.push(sample);
     }
     const sample = samples[0]!;
-    const other = await createAndLoginRoleUser(browser, apiCall, loginSession, adminSession, {
-      username: `quantri.c.${suffix}`,
-      full_name: `Quản Trị C ${suffix}`,
-      role_codes: ['ADMIN'],
-      station_ids: [],
-      all_stations: true,
-    });
+    const noBranch = await createCustomer(apiCall, adminSession, `Ngân hàng Mẫu C ${suffix}`);
+    const other = await safely(
+      () =>
+        createAndLoginRoleUser(browser, apiCall, loginSession, adminSession, {
+          username: `quantri.c.${suffix}`,
+          full_name: `Quản Trị C ${suffix}`,
+          role_codes: ['ADMIN'],
+          station_ids: [],
+          all_stations: true,
+        }),
+      'Không dựng được tài khoản và phiên riêng',
+    );
     const texts = {
       vi: {
         search: 'Tìm khách hàng',
@@ -689,6 +706,8 @@ test.describe('Real API E2E — CU-01, CU-02 Khách hàng và chi nhánh', () =>
         save: 'Lưu',
         cancel: 'Hủy',
         latest: 'Tải bản mới',
+        noBranch:
+          'Khách hàng này chưa có chi nhánh nào. Bấm "Thêm chi nhánh" để thêm chi nhánh đầu tiên.',
       },
       en: {
         search: 'Find a customer',
@@ -700,6 +719,7 @@ test.describe('Real API E2E — CU-01, CU-02 Khách hàng và chi nhánh', () =>
         save: 'Save',
         cancel: 'Cancel',
         latest: 'Load latest version',
+        noBranch: 'This customer has no branches yet. Select "Add branch" to add the first one.',
       },
     } as const;
     const { me } = adminSession;
@@ -735,6 +755,15 @@ test.describe('Real API E2E — CU-01, CU-02 Khách hàng và chi nhánh', () =>
           await safely(() => shots.evaluate(() => window.scrollTo(0, 0)), 'Không cuộn được trang');
           await expectNoOverflowInPageAndDialogs(shots);
           await capture('cu01-danh-sach-co-loc');
+
+          await withLiveServers(() =>
+            shots.goto(`/khach-hang/${noBranch.id}`).then(() => undefined),
+          );
+          const empty = shots.getByText(text.noBranch, { exact: true });
+          await scrollSafely(empty, 'Câu chưa có chi nhánh');
+          await inViewportSafely(shots, empty, 'Câu chưa có chi nhánh');
+          await expectNoOverflowInPageAndDialogs(shots);
+          await capture('cu02-chua-co-chi-nhanh');
 
           await withLiveServers(() => shots.goto(`/khach-hang/${sample.id}`).then(() => undefined));
           await expectState(shots.getByTestId('customer-branches'), 'visible', 'Khối chi nhánh');

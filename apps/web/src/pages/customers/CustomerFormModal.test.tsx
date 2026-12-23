@@ -9,6 +9,7 @@ import {
   dialog,
   errorTextOf,
   field,
+  hasFieldError,
   ID_CANARY,
   mockCustomerApi,
   noDialog,
@@ -30,6 +31,9 @@ async function openEdit(): Promise<void> {
   await screen.findByTestId('customer-info');
   await clickReady('Sửa thông tin');
 }
+
+const INVALID_VI = 'Dữ liệu nhập chưa hợp lệ. Vui lòng kiểm tra lại.';
+const INVALID_EN = 'The submitted data is invalid. Please review and try again.';
 
 const MODES = [
   { mode: 'tạo', path: '/khach-hang', openButton: 'Tạo khách hàng', method: 'POST' },
@@ -69,7 +73,7 @@ describe('CustomerFormModal', () => {
     choose(dialog(), 'Mức khách hàng', 'Chưa xếp mức');
     fireEvent.click(saveButton());
     await waitForSafe(noDialog, 'Lưu xong phải đóng hộp');
-    expect(writes()[0]?.body['level']).toBeNull();
+    expectSafe(writes()[0]?.body['level'] === null, 'Mức phải được gửi là null');
   });
 
   it('10-4.5: ngừng dùng thì gửi active = false và màn hiện trạng thái mới', async () => {
@@ -79,7 +83,7 @@ describe('CustomerFormModal', () => {
     fireEvent.click(activeBox());
     fireEvent.click(saveButton());
     await waitForSafe(() => pageShows('Ngừng hoạt động'), 'Trạng thái mới phải hiện');
-    expect(writes()[0]?.body['active']).toBe(false);
+    expectSafe(writes()[0]?.body['active'] === false, 'Phải gửi active = false');
   });
 
   it('10-F4.7: thiếu cả tên và địa chỉ thì báo ở cả hai ô, 0 lệnh ghi', async () => {
@@ -140,12 +144,14 @@ describe('CustomerFormModal', () => {
         apiError(400, 'VALIDATION_FAILED', { issues: [{ path: ['email'], message: RAW_CANARY }] }),
       );
       expectSafe(
-        errorTextOf('Email').includes('Dữ liệu nhập chưa hợp lệ.') && alertText() === '',
+        hasFieldError('Email', INVALID_VI) && alertText() === '',
         'Lỗi phải ở ô Email, không ở thông báo chung',
       );
       await act(() => i18n.changeLanguage('en'));
-      expectSafe(errorTextOf('Email') !== '', 'Tiếng Anh cũng phải có lỗi ở ô Email');
-      expectSafe(!errorTextOf('Email').includes('chưa hợp lệ'), 'Lỗi phải theo ngôn ngữ');
+      expectSafe(
+        hasFieldError('Email', INVALID_EN) && alertText() === '',
+        'Tiếng Anh cũng phải đúng câu ở ô Email',
+      );
     });
 
     it(`10-E1.2 (${mode}): 400 nhiều ô thì mỗi ô một lỗi`, async () => {
@@ -158,12 +164,14 @@ describe('CustomerFormModal', () => {
         }),
       );
       for (const label of ['Tên khách hàng', 'Địa chỉ đăng ký']) {
-        expectSafe(
-          errorTextOf(label).includes('Dữ liệu nhập chưa hợp lệ.'),
-          'Mỗi ô sai phải có lỗi',
-        );
+        expectSafe(hasFieldError(label, INVALID_VI), 'Mỗi ô sai phải có lỗi');
       }
       expectSafe(errorTextOf('Email') === '', 'Ô đúng không được có lỗi');
+      await act(() => i18n.changeLanguage('en'));
+      for (const label of ['Customer name', 'Registered address']) {
+        expectSafe(hasFieldError(label, INVALID_EN), 'Mỗi ô sai phải có câu tiếng Anh');
+      }
+      expectSafe(errorTextOf('Email') === '', 'Ô đúng không được có lỗi ở tiếng Anh');
     });
 
     it.each([

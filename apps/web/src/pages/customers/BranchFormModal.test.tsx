@@ -9,6 +9,7 @@ import {
   dialog,
   errorTextOf,
   field,
+  hasFieldError,
   ID_CANARY,
   makeBranch,
   mockCustomerApi,
@@ -28,6 +29,8 @@ import i18n from '../../i18n';
 const EDIT = 'Sửa chi nhánh Nhánh Một';
 const TYPE = 'Loại chi nhánh';
 const CATALOG_PATH = '/catalog/BRANCH_TYPE';
+const INVALID_VI = 'Dữ liệu nhập chưa hợp lệ. Vui lòng kiểm tra lại.';
+const INVALID_EN = 'The submitted data is invalid. Please review and try again.';
 
 const typeBox = () => within(dialog()).getByRole<HTMLInputElement>('combobox', { name: TYPE });
 
@@ -103,7 +106,10 @@ describe('BranchFormModal', () => {
     type('Vĩ độ', '0');
     type('Kinh độ', '0');
     await save();
-    expect([writes()[0]?.body['latitude'], writes()[0]?.body['longitude']]).toEqual([0, 0]);
+    expectSafe(
+      writes()[0]?.body['latitude'] === 0 && writes()[0]?.body['longitude'] === 0,
+      'Phải gửi đúng số 0',
+    );
     await waitForSafe(
       () => screen.getByTestId('branch-row-31').textContent?.includes('0, 0') === true,
       'Bảng phải hiện tọa độ 0, 0',
@@ -112,7 +118,10 @@ describe('BranchFormModal', () => {
 
   it('10-5.4: mở sửa chi nhánh có tọa độ 0 thì ô hiện 0, không trống', async () => {
     await openModal(EDIT, { branches: [makeBranch({ latitude: 0, longitude: 0 })] });
-    expect([field('Vĩ độ').value, field('Kinh độ').value]).toEqual(['0', '0']);
+    expectSafe(
+      field('Vĩ độ').value === '0' && field('Kinh độ').value === '0',
+      'Ô tọa độ phải hiện 0',
+    );
   });
 
   it('10-5.5: tọa độ sai biên và thiếu tên thì báo đủ ba ô, 0 lệnh ghi', async () => {
@@ -138,12 +147,12 @@ describe('BranchFormModal', () => {
   it('10-5.7: bản ghi đang dùng loại đã ngừng thì vẫn hiện, có ghi chú, chọn lại được', async () => {
     const { writes } = await openModal(EDIT, { branches: [makeBranch({ type: 'TEST' })] });
     await waitForSafe(() => !typeBox().disabled, 'Danh mục loại phải tải xong');
-    expect(typeBox().value).toBe('Chạy thử (đã ngừng dùng)');
+    expectSafe(typeBox().value === 'Chạy thử (đã ngừng dùng)', 'Loại đã ngừng phải có ghi chú');
     choose(dialog(), TYPE, 'Tại chỗ');
     choose(dialog(), TYPE, 'Chạy thử (đã ngừng dùng)');
     type('Địa chỉ', 'Số 99 Đường Mẫu');
     await save();
-    expect(writes()[0]?.body['type']).toBe('TEST');
+    expectSafe(writes()[0]?.body['type'] === 'TEST', 'Phải gửi lại loại đang dùng');
   });
 
   it.each([
@@ -160,7 +169,10 @@ describe('BranchFormModal', () => {
         },
       });
       const notice = await within(dialog()).findByTestId('source-error-branch-types');
-      expect([typeBox().disabled, typeBox().value]).toEqual([true, 'ONSITE']);
+      expectSafe(
+        typeBox().disabled && typeBox().value === 'ONSITE',
+        'Ô loại phải khóa và giữ giá trị',
+      );
       expect(field('Địa chỉ').disabled).toBe(false);
 
       fail = false;
@@ -168,7 +180,7 @@ describe('BranchFormModal', () => {
       fireEvent.click(within(notice).getByRole('button', { name: 'Thử lại' }));
       await waitForSafe(() => !typeBox().disabled, 'Thử lại được thì mở ô loại');
       expect(gets(CATALOG_PATH).length).toBe(before + 1);
-      expect(typeBox().value).toBe('Tại chỗ');
+      expectSafe(typeBox().value === 'Tại chỗ', 'Phải hiện nhãn của giá trị cũ');
       expect(writes().length).toBe(0);
     },
   );
@@ -183,10 +195,10 @@ describe('BranchFormModal', () => {
     await within(dialog()).findByTestId('source-error-branch-types');
     type('Địa chỉ', 'Số 99 Đường Mẫu');
     await save();
-    expect([writes()[0]?.body['address'], writes()[0]?.body['type']]).toEqual([
-      'Số 99 Đường Mẫu',
-      'ONSITE',
-    ]);
+    expectSafe(
+      writes()[0]?.body['address'] === 'Số 99 Đường Mẫu' && writes()[0]?.body['type'] === 'ONSITE',
+      'Chỉ địa chỉ được đổi',
+    );
   });
 
   describe.each([
@@ -224,24 +236,31 @@ describe('BranchFormModal', () => {
         '400 một ô',
         apiError(400, 'VALIDATION_FAILED', { issues: [{ path: ['latitude'] }] }),
         'Vĩ độ',
-        'Dữ liệu nhập chưa hợp lệ.',
+        INVALID_VI,
+        'Latitude',
+        INVALID_EN,
       ],
       [
         '422 CATALOG_CODE_INACTIVE',
         apiError(422, 'CATALOG_CODE_INACTIVE', { field: 'type', code: ID_CANARY }),
         TYPE,
         'Mã danh mục đang ngừng sử dụng.',
+        'Branch type',
+        'The catalog code is inactive.',
       ],
     ] as const)(
       `10-E1.4 (${mode}): %s thì lỗi ở đúng ô, theo vi và en`,
-      async (_label, error, label, text) => {
+      async (_label, error, label, text, labelEn, textEn) => {
         await submitWith(error);
         expectSafe(
-          errorTextOf(label).includes(text) && alertText() === '',
+          hasFieldError(label, text) && alertText() === '',
           'Lỗi phải ở đúng ô, không ở thông báo chung',
         );
         await act(() => i18n.changeLanguage('en'));
-        expectSafe(!pageShows(text), 'Lỗi phải theo ngôn ngữ');
+        expectSafe(
+          hasFieldError(labelEn, textEn) && alertText() === '',
+          'Tiếng Anh cũng phải đúng câu ở đúng ô',
+        );
       },
     );
 
@@ -252,10 +271,11 @@ describe('BranchFormModal', () => {
         }),
       );
       for (const label of ['Tên chi nhánh', 'Công ty CIT']) {
-        expectSafe(
-          errorTextOf(label).includes('Dữ liệu nhập chưa hợp lệ.'),
-          'Mỗi ô sai phải có lỗi',
-        );
+        expectSafe(hasFieldError(label, INVALID_VI), 'Mỗi ô sai phải có lỗi');
+      }
+      await act(() => i18n.changeLanguage('en'));
+      for (const label of ['Branch name', 'CIT company']) {
+        expectSafe(hasFieldError(label, INVALID_EN), 'Mỗi ô sai phải có câu tiếng Anh');
       }
     });
 

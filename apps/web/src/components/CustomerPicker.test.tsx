@@ -7,6 +7,7 @@ import { useState } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../e2e/helpers-core';
+import { queryIs } from '../../test/helpers/customers';
 import { createDeferred } from '../../test/helpers/deferred';
 import { createTestQueryClient } from '../../test/helpers/query';
 import { waitForSafe } from '../../test/helpers/safe-dom';
@@ -159,7 +160,10 @@ describe('CustomerPicker', () => {
     const { changes } = setup();
     fireEvent.click(await screen.findByRole('button', { name: 'Trang 2' }));
     await waitForSafe(() => !select().disabled, 'Trang 2 phải tải xong');
-    expect(gets.at(-1)).toEqual({ path: '/customers', query: { page: 2, page_size: 50 } });
+    expectSafe(
+      gets.at(-1)?.path === '/customers' && queryIs(gets.at(-1)?.query, { page: 2, page_size: 50 }),
+      'Phải đọc đúng trang 2',
+    );
     choose('Khách 51');
     expect(changes).toEqual([51]);
     fireEvent.click(screen.getByRole('button', { name: 'Trang 1' }));
@@ -176,10 +180,11 @@ describe('CustomerPicker', () => {
     fireEvent.change(searchInput(), { target: { value: '  mẫu  ' } });
     fireEvent.click(screen.getByRole('button', { name: 'Tìm' }));
     await waitForSafe(() => gets.length === 3, 'Bấm Tìm phải gửi một GET');
-    expect(gets.at(-1)).toEqual({
-      path: '/customers',
-      query: { page: 1, page_size: 50, q: 'mẫu' },
-    });
+    expectSafe(
+      gets.at(-1)?.path === '/customers' &&
+        queryIs(gets.at(-1)?.query, { page: 1, page_size: 50, q: 'mẫu' }),
+      'Phải đọc trang 1 với từ khóa đã cắt khoảng trắng',
+    );
   });
 
   it('10-9.3: tên lấy từ dòng trong trang trước, dù có fallbackLabel', async () => {

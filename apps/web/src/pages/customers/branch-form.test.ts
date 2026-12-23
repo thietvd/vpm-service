@@ -1,5 +1,5 @@
 import type { BranchDto } from '@vpm/shared';
-import { describe, expect, it } from 'vitest';
+import { describe, it } from 'vitest';
 import { expectExactIdSet, expectSafe } from '../../../e2e/helpers-core';
 import {
   buildBranchInput,
@@ -89,7 +89,7 @@ describe('branch-form (CU-02)', () => {
     ['dạng mũ', '1e1', { ok: false }],
     ['dấu phẩy', '21,5', { ok: false }],
   ])('10-F2.1: parseCoordinate đọc %s', (_label, text, expected) => {
-    expect(parseCoordinate(text)).toEqual(expected);
+    expectSafe(same(parseCoordinate(text), expected), 'Tọa độ phải đọc đúng');
   });
 
   it.each([
