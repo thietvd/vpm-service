@@ -7,7 +7,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../../e2e/helpers-core';
 import { createDeferred } from '../../../test/helpers/deferred';
-import { expectK7Invalidated, seedK7Cache } from '../../../test/helpers/k7';
+import { seedK7Cache } from '../../../test/helpers/k7';
 import { mockMediaWidth, type MockMediaController } from '../../../test/helpers/media';
 import { createTestQueryClient } from '../../../test/helpers/query';
 import { waitForSafe } from '../../../test/helpers/safe-dom';
@@ -71,12 +71,24 @@ function renderPage(
   return { ...view, session, queryClient };
 }
 
+/**
+ * Đồng hồ của ca: mỗi lần đọc tăng `step` ms, nên GET xong sau lần ghi luôn mới hơn mốc ghi.
+ * Đặt `step = 0` rồi gán `now` để dựng mốc bằng hoặc nhỏ hơn.
+ */
+function installClock() {
+  const clock = { now: Date.parse('2026-12-23T08:00:00+07:00'), step: 1 };
+  vi.spyOn(Date, 'now').mockImplementation(() => (clock.now += clock.step));
+  return clock;
+}
+
 describe('SLA-01 SlaLevelsPage async sync, S4–S8, and denied cleanup', () => {
   let media: MockMediaController;
+  let clock: ReturnType<typeof installClock>;
 
   beforeEach(async () => {
     modalSpy.props = null;
     clearScopedWriteState();
+    clock = installClock();
     media = mockMediaWidth(80);
     await i18n.changeLanguage('vi');
   });
@@ -144,67 +156,78 @@ describe('SLA-01 SlaLevelsPage async sync, S4–S8, and denied cleanup', () => {
     act(() => {
       putDeferred.resolve(makeLevel(10, { name: 'Mức Sau Ghi' }));
     });
-    await waitFor(() => {
-      expectK7Invalidated(
-        qc,
-        [slaKey!, eqKey!, auditKey!],
-        'Rời màn khi PUT đang chờ vẫn phải làm mới sla, equipment, audit',
-      );
-    });
-  });
-
-  it('11-16.5a: S5 & R-15 settled cache with dataUpdatedAt <= writeCompletedAt stays locked, shows Reload, and retry ONLY calls GET', async () => {
-    let gets = 0;
-    let puts = 0;
-    const secondGet = createDeferred<SlaLevelDto[]>();
-    vi.spyOn(http, 'request').mockImplementation((method, path) => {
-      if (path === '/sla/levels' && method === 'GET') {
-        gets += 1;
-        if (gets === 1) {
-          return Promise.resolve([makeLevel(10, { name: 'Mức TS' })]);
-        }
-        if (gets === 2) {
-          return secondGet.promise;
-        }
-        return Promise.resolve([makeLevel(10, { name: 'Mức TS 2' })]);
-      }
-      if (path === '/sla/levels/10' && method === 'PUT') {
-        puts += 1;
-        return Promise.resolve(makeLevel(10, { name: 'Mức TS 2' }));
-      }
-      return Promise.resolve({ screen_code: 'SLA-01', columns_json: null, filters_json: null });
-    });
-
-    const qc = createTestQueryClient();
-    renderPage(['sla.manage'], qc);
-    await screen.findByTestId('sla-level-row-10');
-    fireEvent.click(screen.getByRole('button', { name: 'Sửa mức SLA Mức TS' }));
-    fireEvent.change(await screen.findByTestId('sla-level-name'), {
-      target: { value: 'Mức TS 2' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Lưu' }));
-    await waitFor(() => expect(screen.queryByTestId('sla-level-name')).toBeNull());
-
-    act(() => {
-      const q = qc.getQueryCache().find({ queryKey: slaKeys.listSlaLevels(ME_ID), exact: true });
-      q?.setState({
-        status: 'success',
-        fetchStatus: 'idle',
-        isInvalidated: false,
-        data: [makeLevel(10, { name: 'Mức TS' })],
-        dataUpdatedAt: 1,
-      });
-    });
-    expect(screen.getByTestId<HTMLButtonElement>('sla-level-create-btn').disabled).toBe(true);
-    const retryBtn = await screen.findByTestId('sla-levels-retry-reload');
-    const getsBeforeRetry = gets;
-    fireEvent.click(retryBtn);
-    await waitFor(() =>
-      expect(screen.getByTestId<HTMLButtonElement>('sla-level-create-btn').disabled).toBe(false),
+    await waitForSafe(
+      () => [slaKey!, eqKey!, auditKey!].every((key) => qc.getQueryState(key)?.isInvalidated),
+      'Rời màn khi PUT đang chờ vẫn phải làm mới sla, equipment, audit',
     );
-    expect(gets).toBe(getsBeforeRetry + 1);
-    expect(puts).toBe(1);
   });
+
+  it.each([
+    ['bằng', 0],
+    ['nhỏ hơn', -1],
+  ] as const)(
+    '11-16.5a: S5 & R-15 GET sau ghi xong với mốc %s mốc ghi thì vẫn khóa, có nút Tải lại, bấm chỉ gọi GET',
+    async (_label, delta) => {
+      let gets = 0;
+      let puts = 0;
+      const secondGet = createDeferred<SlaLevelDto[]>();
+      vi.spyOn(http, 'request').mockImplementation((method, path) => {
+        if (path === '/sla/levels' && method === 'GET') {
+          gets += 1;
+          return gets === 2
+            ? secondGet.promise
+            : Promise.resolve([makeLevel(10, { name: gets === 1 ? 'Mức TS' : 'Mức TS 2' })]);
+        }
+        if (path === '/sla/levels/10' && method === 'PUT') {
+          puts += 1;
+          return Promise.resolve(makeLevel(10, { name: 'Mức TS 2' }));
+        }
+        return Promise.resolve({ screen_code: 'SLA-01', columns_json: null, filters_json: null });
+      });
+
+      const qc = createTestQueryClient();
+      renderPage(['sla.manage'], qc);
+      await screen.findByTestId('sla-level-row-10');
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa mức SLA Mức TS' }));
+      fireEvent.change(await screen.findByTestId('sla-level-name'), {
+        target: { value: 'Mức TS 2' },
+      });
+
+      // Đứng đồng hồ: mốc ghi đúng bằng writeAt.
+      const writeAt = clock.now + 1000;
+      clock.step = 0;
+      clock.now = writeAt;
+      fireEvent.click(screen.getByRole('button', { name: 'Lưu' }));
+      await waitFor(() => expect(gets).toBe(2));
+
+      clock.now = writeAt + delta;
+      await act(async () => {
+        secondGet.resolve([makeLevel(10, { name: 'Mức TS' })]);
+        await secondGet.promise;
+      });
+      const state = qc.getQueryState(slaKeys.listSlaLevels(ME_ID));
+      expectSafe(
+        state?.fetchStatus === 'idle' &&
+          !state.isInvalidated &&
+          state.dataUpdatedAt === writeAt + delta,
+        'GET sau ghi phải xong với đúng mốc đã đặt',
+      );
+      expect(screen.getByTestId<HTMLButtonElement>('sla-level-create-btn').disabled).toBe(true);
+      expectSafe(
+        screen.queryByTestId('sla-levels-retry-reload') !== null,
+        'Mốc chưa vượt mốc ghi phải có nút Tải lại',
+      );
+
+      clock.now = writeAt + 1;
+      fireEvent.click(screen.getByTestId('sla-levels-retry-reload'));
+      await waitForSafe(
+        () => !screen.getByTestId<HTMLButtonElement>('sla-level-create-btn').disabled,
+        'GET mới hơn mốc ghi thì mở khóa',
+      );
+      expect(gets).toBe(3);
+      expect(puts).toBe(1);
+    },
+  );
 
   it('11-16.5b: S5 post-write GET failure shows saved-but-reload-failed alert and retry ONLY calls GET', async () => {
     let levelGets = 0;
@@ -237,7 +260,7 @@ describe('SLA-01 SlaLevelsPage async sync, S4–S8, and denied cleanup', () => {
     const getsBeforeRetry = levelGets;
 
     fireEvent.click(screen.getByTestId('sla-levels-retry-reload'));
-    await waitFor(() => expect(levelGets).toBe(getsBeforeRetry + 1));
+    await waitForSafe(() => levelGets === getsBeforeRetry + 1, 'Nút Tải lại phải gọi thêm một GET');
     expect(levelPuts).toBe(1);
     await waitFor(() => expect(screen.queryByTestId('sla-levels-awaiting-reload')).toBeNull());
     expect(screen.getByTestId<HTMLButtonElement>('sla-level-create-btn').disabled).toBe(false);
@@ -475,9 +498,14 @@ describe('SLA-01 SlaLevelsPage async sync, S4–S8, and denied cleanup', () => {
     },
   );
 
-  it.each([403, 404] as const)(
-    '11-16.8d: %i arriving before submit handler sets saved notice prevents saved notice from ever appearing',
-    async (status) => {
+  it.each([
+    [403, 'pending'],
+    [404, 'pending'],
+    [403, '200'],
+    [404, '200'],
+  ] as const)(
+    '11-16.8d: %i arriving before submit handler sets saved notice prevents saved notice from ever appearing (Retry GET: %s)',
+    async (status, retry) => {
       const pendingUpdate = createDeferred<ScopedWriteResult<SlaLevelDto>>();
       const retryPending = createDeferred<SlaLevelDto[]>();
       const secretLevelName = 'Mức Đua 403';
@@ -499,7 +527,9 @@ describe('SLA-01 SlaLevelsPage async sync, S4–S8, and denied cleanup', () => {
               new ApiRequestError(status, status === 403 ? 'FORBIDDEN' : 'NOT_FOUND', 'denied'),
             );
           }
-          return retryPending.promise;
+          return retry === 'pending'
+            ? retryPending.promise
+            : Promise.resolve([makeLevel(10, { name: 'Mức Gốc' })]);
         }
         return Promise.resolve({ screen_code: 'SLA-01', columns_json: null, filters_json: null });
       });
@@ -519,7 +549,12 @@ describe('SLA-01 SlaLevelsPage async sync, S4–S8, and denied cleanup', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
       await waitFor(() => expect(gets).toBe(3));
 
-      // Now update resolves succeeded while Retry GET #3 is pending
+      if (retry === '200') {
+        // Cache lại có dữ liệu: chỉ còn mã lượt mở hộp chặn kết quả của PUT cũ.
+        await screen.findByTestId('sla-level-row-10');
+      }
+
+      // Now update resolves succeeded while Retry GET #3 is pending or already done
       await act(async () => {
         pendingUpdate.resolve({
           status: 'succeeded',

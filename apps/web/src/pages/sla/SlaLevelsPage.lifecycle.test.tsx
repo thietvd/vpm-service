@@ -225,8 +225,16 @@ describe('SLA-01 SlaLevelsPage lifecycle hardening (08-S6b.4, R-02, R-03, R-08)'
     });
 
     // Must fall into load_error (NOT loaded with reverted v3!), keep draft, lock Save, show Retry
-    await screen.findByTestId('stale-retry-load');
-    expect(screen.queryByTestId('stale-merge')).toBeNull();
+    await waitForSafe(
+      () =>
+        screen.queryByTestId('stale-merge') !== null ||
+        screen.queryByTestId('stale-retry-load') !== null,
+      'Lần tải bản mới phải kết thúc',
+    );
+    expectSafe(
+      screen.queryByTestId('stale-merge') === null,
+      'GET bị hủy thì không được nhận bản khôi phục từ cache làm bản mới',
+    );
     expect(respInput.value).toBe('1.5');
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(true);
 
@@ -306,6 +314,7 @@ describe('SLA-01 SlaLevelsPage lifecycle hardening (08-S6b.4, R-02, R-03, R-08)'
 
   it('R-08a: isolated post-await scope guard suppresses error when render scope has not updated yet', async () => {
     const pendingUpdate = createDeferred<ScopedWriteResult<SlaLevelDto>>();
+    const updateMock = vi.fn(() => pendingUpdate.promise);
     let liveScope = 1;
     const origUseMutations = slaQueries.useSlaLevelMutations;
     vi.spyOn(slaQueries, 'useSlaLevelMutations').mockImplementation(() => {
@@ -314,7 +323,7 @@ describe('SLA-01 SlaLevelsPage lifecycle hardening (08-S6b.4, R-02, R-03, R-08)'
         ...real,
         scopeGenAtRender: 1,
         deps: { ...real.deps, getScopeGeneration: () => liveScope },
-        update: vi.fn(() => pendingUpdate.promise),
+        update: updateMock,
       };
     });
     vi.spyOn(http, 'request').mockImplementation((_m, path) =>
@@ -328,6 +337,9 @@ describe('SLA-01 SlaLevelsPage lifecycle hardening (08-S6b.4, R-02, R-03, R-08)'
     fireEvent.click(screen.getByRole('button', { name: 'Sửa mức SLA Mức R8A' }));
     fireEvent.change(await screen.findByTestId('sla-level-name'), { target: { value: 'Đổi R8A' } });
     fireEvent.click(screen.getByRole('button', { name: 'Lưu' }));
+    expect(updateMock).toHaveBeenCalledTimes(1);
+    const createButton = screen.getByTestId<HTMLButtonElement>('sla-level-create-btn');
+    expect(createButton.disabled).toBe(true);
 
     liveScope = 2;
     await act(async () => {
@@ -338,11 +350,13 @@ describe('SLA-01 SlaLevelsPage lifecycle hardening (08-S6b.4, R-02, R-03, R-08)'
       await pendingUpdate.promise;
     });
 
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    // Nút tạo mở lại khi màn đã xử lý xong kết quả PUT, dù chốt thế hệ có chặn hay không.
+    await waitForSafe(() => !createButton.disabled, 'Màn phải xử lý xong kết quả PUT');
     expectSafe(
       !document.body.textContent?.includes('Máy chủ gặp sự cố'),
       'Chốt thế hệ sau await phải chặn hiển thị lỗi khi scopeGenAtRender chưa kịp đổi',
     );
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('R-08b: isolated post-await scope guard suppresses saved notice when write succeeds after scope bump', async () => {
@@ -407,6 +421,9 @@ describe('SLA-01 SlaLevelsPage lifecycle hardening (08-S6b.4, R-02, R-03, R-08)'
       session.bumpScopeGeneration();
       session.update({ scopeSeq: 1 });
     });
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitForSafe(
+      () => screen.queryByRole('dialog') === null,
+      'Đổi thế hệ phiên phải đóng hộp sửa dù PUT còn chờ',
+    );
   });
 });

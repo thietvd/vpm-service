@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../../e2e/helpers-core';
 import { mockMediaWidth, type MockMediaController } from '../../../test/helpers/media';
 import { createTestQueryClient } from '../../../test/helpers/query';
-import { waitForSafe } from '../../../test/helpers/safe-dom';
+import '../../../test/helpers/safe-dom';
 import { createFakeSession, makeMe } from '../../../test/helpers/session';
 import i18n from '../../i18n';
 import { vpmTheme } from '../../theme/theme';
@@ -106,6 +106,16 @@ function renderModal(overrides: Partial<LevelFormModalProps> = {}) {
   return { ...view, onSubmit, onClose, onRetryBase, onLoadLatest, rerenderProps };
 }
 
+type EditPayload = Extract<LevelFormSubmitPayload, { kind: 'edit' }>;
+
+/** Khẳng định loại lệnh trước, để gửi nhầm loại thì ca đỏ thay vì bỏ qua phần kiểm body. */
+function expectEditPayload(payload: LevelFormSubmitPayload | undefined): EditPayload {
+  expect(payload?.kind).toBe('edit');
+  return payload as EditPayload;
+}
+
+const pageShows = (text: string) => document.body.textContent?.includes(text) === true;
+
 describe('SLA-01 LevelFormModal', () => {
   let media: MockMediaController;
 
@@ -134,14 +144,11 @@ describe('SLA-01 LevelFormModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Lưu' }));
 
     expect(onSubmit).toHaveBeenCalledTimes(1);
-    const payload = onSubmit.mock.calls[0]![0];
-    expect(payload.kind).toBe('edit');
-    if (payload.kind === 'edit') {
-      expect(payload.input.commitments).toHaveLength(1);
-      expect(payload.input.commitments?.[0]?.with_part).toBe(false);
-      expect(payload.input.commitments?.[0]?.tat_hours).toBe(6);
-      expect(payload.input.commitments?.[0]?.base_version).toBe(3);
-    }
+    const { input } = expectEditPayload(onSubmit.mock.calls[0]?.[0]);
+    expect(input.commitments).toHaveLength(1);
+    expect(input.commitments?.[0]?.with_part).toBe(false);
+    expect(input.commitments?.[0]?.tat_hours).toBe(6);
+    expect(input.commitments?.[0]?.base_version).toBe(3);
 
     cleanup();
     renderModal({ target: { kind: 'create', openSeq: 2, scope: 1 }, settledLevel: undefined });
@@ -161,6 +168,7 @@ describe('SLA-01 LevelFormModal', () => {
     const dupErr = new ApiRequestError(409, 'CONFLICT', 'Raw backend duplicate text', {
       field: 'name',
     });
+    const forbidden = ['Raw backend duplicate text', 'CONFLICT'];
     const { rerenderProps } = renderModal();
     const nameInput = screen.getByTestId<HTMLInputElement>('sla-level-name');
     fireEvent.change(nameInput, { target: { value: 'Mức Trùng' } });
@@ -171,9 +179,8 @@ describe('SLA-01 LevelFormModal', () => {
       'Phải hiện câu trùng tên riêng tiếng Việt',
     );
     expectSafe(
-      !document.body.textContent?.includes('Thao tác không phù hợp với trạng thái hiện tại.') &&
-        !document.body.textContent?.includes('Raw backend duplicate text'),
-      'Không dùng câu chung của CONFLICT hay message thô',
+      !['Thao tác không phù hợp với trạng thái hiện tại.', ...forbidden].some(pageShows),
+      'Không dùng câu chung của CONFLICT, message thô hay mã lỗi',
     );
     expect(nameInput.value).toBe('Mức Trùng');
 
@@ -184,6 +191,7 @@ describe('SLA-01 LevelFormModal', () => {
       document.body.textContent?.includes('This SLA level name already exists.') === true,
       'Phải hiện câu trùng tên riêng tiếng Anh',
     );
+    expectSafe(!forbidden.some(pageShows), 'Tiếng Anh không được lộ message thô hay mã lỗi');
   });
 
   it('11-11.1: commitment 409 STALE_VERSION keeps draft, locks Save, and fires 0 auto PUT even after loading latest', async () => {
@@ -255,13 +263,10 @@ describe('SLA-01 LevelFormModal', () => {
     expect(saveBtn.disabled).toBe(false);
     fireEvent.click(saveBtn);
     expect(onSubmit).toHaveBeenCalledTimes(1);
-    const mergedPayload = onSubmit.mock.calls[0]![0];
-    expect(mergedPayload.kind).toBe('edit');
-    if (mergedPayload.kind === 'edit') {
-      expect(mergedPayload.input.commitments?.[0]?.response_hours).toBe(1.5);
-      expect(mergedPayload.input.commitments?.[0]?.tat_hours).toBe(9);
-      expect(mergedPayload.input.commitments?.[0]?.base_version).toBe(4);
-    }
+    const merged = expectEditPayload(onSubmit.mock.calls[0]?.[0]);
+    expect(merged.input.commitments?.[0]?.response_hours).toBe(1.5);
+    expect(merged.input.commitments?.[0]?.tat_hours).toBe(9);
+    expect(merged.input.commitments?.[0]?.base_version).toBe(4);
   });
 
   it('11-11.3: commitment overlapping conflicts lock Save until ALL resolved; mine vs theirs yields exact body', async () => {
@@ -311,24 +316,20 @@ describe('SLA-01 LevelFormModal', () => {
     expect(saveBtn.disabled).toBe(false);
     fireEvent.click(saveBtn);
     expect(onSubmit).toHaveBeenCalledTimes(1);
-    const pMine = onSubmit.mock.calls[0]![0];
-    if (pMine.kind === 'edit') {
-      expect(pMine.input.commitments?.[0]?.handling_hours).toBe(3.5);
-      expect(pMine.input.commitments?.[0]?.tat_hours).toBe(7);
-      expect(pMine.input.commitments?.[0]?.base_version).toBe(5);
-    }
+    const mine = expectEditPayload(onSubmit.mock.calls[0]?.[0]);
+    expect(mine.input.commitments?.[0]?.handling_hours).toBe(3.5);
+    expect(mine.input.commitments?.[0]?.tat_hours).toBe(7);
+    expect(mine.input.commitments?.[0]?.base_version).toBe(5);
 
     fireEvent.click(screen.getByTestId('stale-choose-theirs-without_part.handling_hours'));
     fireEvent.click(screen.getByTestId('stale-choose-theirs-without_part.tat_hours'));
     fireEvent.click(screen.getByRole('button', { name: 'Lưu' }));
     expect(onSubmit).toHaveBeenCalledTimes(2);
-    const pTheirs = onSubmit.mock.calls[1]![0];
-    if (pTheirs.kind === 'edit') {
-      expect(pTheirs.input.commitments?.[0]?.handling_hours).toBe(5);
-      expect(pTheirs.input.commitments?.[0]?.tat_hours).toBe(10);
-      expect(pTheirs.input.commitments?.[0]?.response_hours).toBe(1.5);
-      expect(pTheirs.input.commitments?.[0]?.base_version).toBe(5);
-    }
+    const theirs = expectEditPayload(onSubmit.mock.calls[1]?.[0]);
+    expect(theirs.input.commitments?.[0]?.handling_hours).toBe(5);
+    expect(theirs.input.commitments?.[0]?.tat_hours).toBe(10);
+    expect(theirs.input.commitments?.[0]?.response_hours).toBe(1.5);
+    expect(theirs.input.commitments?.[0]?.base_version).toBe(5);
   });
 
   it('11-11.4: commitment discard replaces inputs with latest and fires 0 PUT', async () => {
@@ -392,6 +393,7 @@ describe('SLA-01 LevelFormModal', () => {
     const err400 = new ApiRequestError(400, 'VALIDATION_FAILED', 'Secret backend message 999', {
       issues: [{ path: ['commitments', 0, 'tat_hours'], message: 'raw issue' }],
     });
+    const forbidden = ['Secret backend message 999', 'raw issue', 'VALIDATION_FAILED'];
     rerenderProps({ submitError: err400 });
 
     const withTatInput = screen.getByTestId<HTMLInputElement>('sla-with_part-tat_hours');
@@ -405,8 +407,7 @@ describe('SLA-01 LevelFormModal', () => {
       .map((id) => document.getElementById(id)?.textContent ?? '')
       .join(' ');
     expectSafe(
-      errTextVi.includes('Dữ liệu nhập chưa hợp lệ') &&
-        !document.body.textContent?.includes('Secret backend message 999'),
+      errTextVi.includes('Dữ liệu nhập chưa hợp lệ') && !forbidden.some(pageShows),
       'Lỗi gắn đúng ô with_part.tat_hours tiếng Việt và không lộ message thô',
     );
 
@@ -418,85 +419,66 @@ describe('SLA-01 LevelFormModal', () => {
       .map((id) => document.getElementById(id)?.textContent ?? '')
       .join(' ');
     expectSafe(
-      errTextEn.includes('invalid') &&
-        withTatInput.value === '9' &&
-        !document.body.textContent?.includes('Secret backend message 999'),
-      'Đổi ngôn ngữ sang en phải cập nhật lỗi đúng ô và giữ nháp',
+      errTextEn.includes('invalid') && withTatInput.value === '9' && !forbidden.some(pageShows),
+      'Đổi ngôn ngữ sang en phải cập nhật lỗi đúng ô, giữ nháp và không lộ message thô',
     );
   });
 
-  it('11-13.3: unknown path, 404, and 429 LOCK_TIMEOUT show general translated error in vi/en, keep draft, and keep Save enabled', async () => {
-    const { rerenderProps } = renderModal();
-    const nameInput = screen.getByTestId<HTMLInputElement>('sla-level-name');
-    fireEvent.change(nameInput, { target: { value: 'Mức Giữ Nháp' } });
+  it.each([
+    {
+      name: 'đường dẫn lạ 400',
+      error: new ApiRequestError(400, 'VALIDATION_FAILED', 'raw unknown 555', {
+        issues: [{ path: ['unknown_field'], message: 'raw issue 556' }],
+      }),
+      vi: 'Dữ liệu nhập chưa hợp lệ',
+      en: 'invalid',
+      forbidden: ['raw unknown 555', 'raw issue 556', 'unknown_field', 'VALIDATION_FAILED'],
+    },
+    {
+      name: '404',
+      error: new ApiRequestError(404, 'NOT_FOUND', 'raw 404 msg'),
+      vi: 'Không tìm thấy dữ liệu yêu cầu',
+      en: 'not found',
+      forbidden: ['raw 404 msg', 'NOT_FOUND'],
+    },
+    {
+      name: '429 LOCK_TIMEOUT',
+      error: new ApiRequestError(429, 'RATE_LIMITED', 'lock msg 777', {
+        reason: 'LOCK_TIMEOUT',
+        current_version: 7654321,
+      }),
+      vi: 'Hệ thống đang bận xử lý dữ liệu liên quan',
+      en: 'related data',
+      forbidden: ['lock msg 777', '7654321', 'RATE_LIMITED', 'LOCK_TIMEOUT'],
+    },
+  ])(
+    '11-13.3: lỗi $name hiện câu dịch chung vi/en, không lộ dữ liệu thô, giữ nháp và Lưu vẫn mở',
+    async ({ error, vi: viText, en: enText, forbidden }) => {
+      const { rerenderProps } = renderModal();
+      const nameInput = screen.getByTestId<HTMLInputElement>('sla-level-name');
+      fireEvent.change(nameInput, { target: { value: 'Mức Giữ Nháp' } });
 
-    const unknownPathErr = new ApiRequestError(400, 'VALIDATION_FAILED', 'raw unknown 555', {
-      issues: [{ path: ['unknown_field'], message: 'bad' }],
-    });
-    rerenderProps({ submitError: unknownPathErr });
-    await waitForSafe(
-      () =>
-        document.body.textContent?.includes('Dữ liệu nhập chưa hợp lệ') === true &&
-        !document.body.textContent?.includes('raw unknown 555'),
-      'Đường dẫn lạ phải hiện thông báo chung tiếng Việt',
-    );
-    expect(nameInput.value).toBe('Mức Giữ Nháp');
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(false);
-    await act(async () => {
-      await i18n.changeLanguage('en');
-    });
-    expectSafe(
-      document.body.textContent?.includes('invalid') === true,
-      'Đường dẫn lạ phải dịch sang tiếng Anh',
-    );
+      rerenderProps({ submitError: error });
+      expectSafe(pageShows(viText), 'Phải hiện câu dịch chung tiếng Việt');
+      expectSafe(
+        !forbidden.some(pageShows),
+        'Tiếng Việt không được lộ message, mã lỗi hay phiên bản',
+      );
+      expect(nameInput.value).toBe('Mức Giữ Nháp');
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(false);
 
-    await act(async () => {
-      await i18n.changeLanguage('vi');
-    });
-    const notFoundErr = new ApiRequestError(404, 'NOT_FOUND', 'raw 404 msg');
-    rerenderProps({ submitError: notFoundErr });
-    await waitForSafe(
-      () =>
-        document.body.textContent?.includes('Không tìm thấy dữ liệu yêu cầu') === true &&
-        !document.body.textContent?.includes('raw 404 msg'),
-      '404 phải hiện thông báo chung tiếng Việt',
-    );
-    expect(nameInput.value).toBe('Mức Giữ Nháp');
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(false);
-    await act(async () => {
-      await i18n.changeLanguage('en');
-    });
-    expectSafe(
-      document.body.textContent?.includes('not found') === true,
-      '404 phải dịch sang tiếng Anh',
-    );
-
-    await act(async () => {
-      await i18n.changeLanguage('vi');
-    });
-    const lockErr = new ApiRequestError(429, 'RATE_LIMITED', 'lock msg 777', {
-      reason: 'LOCK_TIMEOUT',
-      current_version: 7654321,
-    });
-    rerenderProps({ submitError: lockErr });
-    await waitForSafe(
-      () =>
-        document.body.textContent?.includes('Hệ thống đang bận xử lý dữ liệu liên quan') === true &&
-        !document.body.textContent?.includes('lock msg 777') &&
-        !document.body.textContent?.includes('7654321'),
-      '429 LOCK_TIMEOUT phải hiện bản dịch chung và không lộ message hay current_version',
-    );
-    expect(nameInput.value).toBe('Mức Giữ Nháp');
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(false);
-
-    await act(async () => {
-      await i18n.changeLanguage('en');
-    });
-    expectSafe(
-      document.body.textContent?.includes('related data') === true,
-      '429 LOCK_TIMEOUT phải dịch sang tiếng Anh',
-    );
-  });
+      await act(async () => {
+        await i18n.changeLanguage('en');
+      });
+      expectSafe(pageShows(enText), 'Phải đổi câu dịch chung sang tiếng Anh');
+      expectSafe(
+        !forbidden.some(pageShows),
+        'Tiếng Anh không được lộ message, mã lỗi hay phiên bản',
+      );
+      expect(nameInput.value).toBe('Mức Giữ Nháp');
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(false);
+    },
+  );
 
   it('R-01: early warning label and blank-uses-customer-threshold hint in vi/en while empty submits null', async () => {
     const { onSubmit } = renderModal();
@@ -512,10 +494,8 @@ describe('SLA-01 LevelFormModal', () => {
     fireEvent.change(warnInput, { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: 'Lưu' }));
     expect(onSubmit).toHaveBeenCalledTimes(1);
-    const payload = onSubmit.mock.calls[0]![0];
-    if (payload.kind === 'edit') {
-      expect(payload.input.commitments?.[0]?.early_arrival_warn_minutes).toBeNull();
-    }
+    const payload = expectEditPayload(onSubmit.mock.calls[0]?.[0]);
+    expect(payload.input.commitments?.[0]?.early_arrival_warn_minutes).toBeNull();
 
     await act(async () => {
       await i18n.changeLanguage('en');

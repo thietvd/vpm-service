@@ -8,6 +8,7 @@ import { expectSafe } from '../../../e2e/helpers-core';
 import { createDeferred } from '../../../test/helpers/deferred';
 import { mockMediaWidth, type MockMediaController } from '../../../test/helpers/media';
 import { createTestQueryClient } from '../../../test/helpers/query';
+import { waitForSafe } from '../../../test/helpers/safe-dom';
 import { createFakeSession, makeMe } from '../../../test/helpers/session';
 import { http } from '../../api/http';
 import i18n from '../../i18n';
@@ -86,6 +87,16 @@ function renderPanel(
   return { ...view, session, queryClient };
 }
 
+/**
+ * Đồng hồ của ca: mỗi lần đọc tăng `step` ms, nên GET xong sau lần ghi luôn mới hơn mốc ghi.
+ * Đặt `step = 0` rồi gán `now` để dựng mốc bằng hoặc nhỏ hơn.
+ */
+function installClock() {
+  const clock = { now: Date.parse('2026-12-23T08:00:00+07:00'), step: 1 };
+  vi.spyOn(Date, 'now').mockImplementation(() => (clock.now += clock.step));
+  return clock;
+}
+
 async function selectCustomer(name: string) {
   const input = await screen.findByRole<HTMLInputElement>('combobox', { name: 'Khách hàng' });
   await waitFor(() => expect(input.disabled).toBe(false));
@@ -96,9 +107,11 @@ async function selectCustomer(name: string) {
 
 describe('SLA-01 CustomerConfigPanel draftSeq lifecycle (B-01, B-05, R-02..R-06, R-15)', () => {
   let media: MockMediaController;
+  let clock: ReturnType<typeof installClock>;
 
   beforeEach(async () => {
     clearScopedWriteState();
+    clock = installClock();
     media = mockMediaWidth(80);
     Element.prototype.scrollIntoView = vi.fn();
     await i18n.changeLanguage('vi');
@@ -275,7 +288,10 @@ describe('SLA-01 CustomerConfigPanel draftSeq lifecycle (B-01, B-05, R-02..R-06,
 
     // Attempt switching to B -> MUST prompt even though draft === base
     await selectCustomer('Ngân hàng B');
-    await screen.findByTestId('sla-config-unsaved-stay');
+    await waitForSafe(
+      () => screen.queryByTestId('sla-config-unsaved-stay') !== null,
+      'Còn ô xung đột chưa chọn thì phải hỏi trước khi đổi khách hàng',
+    );
     fireEvent.click(screen.getByTestId('sla-config-unsaved-stay'));
     await waitFor(() => expect(screen.queryByTestId('sla-config-unsaved-stay')).toBeNull());
 
@@ -317,7 +333,10 @@ describe('SLA-01 CustomerConfigPanel draftSeq lifecycle (B-01, B-05, R-02..R-06,
         await queryClient.refetchQueries({ queryKey: slaKeys.getSlaConfig(ME_ID, 101) });
       });
 
-      await waitFor(() => expect(screen.queryByTestId('sla-config-unsaved-stay')).toBeNull());
+      await waitForSafe(
+        () => screen.queryByTestId('sla-config-unsaved-stay') === null,
+        '403/404 phải đóng hộp hỏi bỏ nháp',
+      );
       expect(screen.queryByTestId('sla-config-running-hours')).toBeNull();
     },
   );
@@ -452,7 +471,10 @@ describe('SLA-01 CustomerConfigPanel draftSeq lifecycle (B-01, B-05, R-02..R-06,
     });
 
     // Form must sync to v1Dto: default badge gone, version 1 shown, next save sends base_version: 1
-    await waitFor(() => expect(screen.queryByTestId('sla-config-default-badge')).toBeNull());
+    await waitForSafe(
+      () => screen.queryByTestId('sla-config-default-badge') === null,
+      'GET mới sau ghi phải đồng bộ biểu mẫu sang v1',
+    );
     await screen.findByTestId('sla-config-version');
 
     fireEvent.change(screen.getByTestId('sla-config-running-hours'), { target: { value: '16' } });
@@ -500,8 +522,16 @@ describe('SLA-01 CustomerConfigPanel draftSeq lifecycle (B-01, B-05, R-02..R-06,
       await queryClient.cancelQueries({ queryKey: ['sla'] });
     });
 
-    await screen.findByTestId('stale-retry-load');
-    expect(screen.queryByTestId('stale-merge')).toBeNull();
+    await waitForSafe(
+      () =>
+        screen.queryByTestId('stale-merge') !== null ||
+        screen.queryByTestId('stale-retry-load') !== null,
+      'Lần tải bản mới phải kết thúc',
+    );
+    expectSafe(
+      screen.queryByTestId('stale-merge') === null,
+      'GET bị hủy thì không được nhận bản khôi phục từ cache làm bản mới',
+    );
     expect(fbInput.value).toBe('45');
     expect(screen.getByTestId<HTMLButtonElement>('sla-config-save').disabled).toBe(true);
 
@@ -576,49 +606,63 @@ describe('SLA-01 CustomerConfigPanel draftSeq lifecycle (B-01, B-05, R-02..R-06,
     ).toBe(true);
   });
 
-  it('R-15: config GET idle with dataUpdatedAt <= writeCompletedAt stays locked and offers Reload button without extra PUT', async () => {
-    let gets = 0;
-    let puts = 0;
-    const secondGet = createDeferred<SlaConfigDto>();
-    vi.spyOn(http, 'request').mockImplementation((method, path) => {
-      if (path === '/customers') return Promise.resolve(CUSTOMERS_PAGE);
-      if (path === '/customers/101/sla-config' && method === 'GET') {
+  it.each([
+    ['bằng', 0],
+    ['nhỏ hơn', -1],
+  ] as const)(
+    'R-15: GET cấu hình sau ghi xong với mốc %s mốc ghi thì vẫn khóa, có nút Tải lại và 0 PUT thêm',
+    async (_label, delta) => {
+      let gets = 0;
+      let puts = 0;
+      const secondGet = createDeferred<SlaConfigDto>();
+      const savedV1 = makeConfig(101, { is_default: false, rule_version: 1 });
+      vi.spyOn(http, 'request').mockImplementation((method, path) => {
+        if (path === '/customers') return Promise.resolve(CUSTOMERS_PAGE);
+        if (method === 'PUT') {
+          puts += 1;
+          return Promise.resolve(savedV1);
+        }
         gets += 1;
         if (gets === 1) return Promise.resolve(makeConfig(101));
-        if (gets === 2) return secondGet.promise;
-        return Promise.resolve(makeConfig(101, { is_default: false, rule_version: 1 }));
-      }
-      if (method === 'PUT') {
-        puts += 1;
-        return Promise.resolve(makeConfig(101, { is_default: false, rule_version: 1 }));
-      }
-      return Promise.resolve([]);
-    });
-
-    const qc = createTestQueryClient();
-    renderPanel(['sla.manage', 'customer.view'], qc);
-    await selectCustomer('Ngân hàng A');
-    await screen.findByTestId('sla-config-running-hours');
-    fireEvent.click(screen.getByTestId('sla-config-save'));
-    await waitFor(() => expect(gets).toBe(2));
-
-    act(() => {
-      const q = qc
-        .getQueryCache()
-        .find({ queryKey: slaKeys.getSlaConfig(ME_ID, 101), exact: true });
-      q?.setState({
-        status: 'success',
-        fetchStatus: 'idle',
-        isInvalidated: false,
-        data: makeConfig(101),
-        dataUpdatedAt: 1,
+        return gets === 2 ? secondGet.promise : Promise.resolve(savedV1);
       });
-    });
 
-    const retryBtn = await screen.findByTestId('sla-config-retry-reload');
-    fireEvent.click(retryBtn);
-    await waitFor(() => expect(screen.queryByTestId('sla-config-retry-reload')).toBeNull());
-    expect(gets).toBe(3);
-    expect(puts).toBe(1);
-  });
+      const { queryClient } = renderPanel();
+      await selectCustomer('Ngân hàng A');
+      await screen.findByTestId('sla-config-running-hours');
+
+      // Đứng đồng hồ: mốc ghi đúng bằng writeAt.
+      const writeAt = clock.now + 1000;
+      clock.step = 0;
+      clock.now = writeAt;
+      fireEvent.click(screen.getByTestId('sla-config-save'));
+      await waitFor(() => expect(gets).toBe(2));
+
+      clock.now = writeAt + delta;
+      await act(async () => {
+        secondGet.resolve(makeConfig(101));
+        await secondGet.promise;
+      });
+      const state = queryClient.getQueryState(slaKeys.getSlaConfig(ME_ID, 101));
+      expectSafe(
+        state?.fetchStatus === 'idle' &&
+          !state.isInvalidated &&
+          state.dataUpdatedAt === writeAt + delta,
+        'GET sau ghi phải xong với đúng mốc đã đặt',
+      );
+      expectSafe(
+        screen.queryByTestId('sla-config-retry-reload') !== null,
+        'Mốc chưa vượt mốc ghi phải có nút Tải lại',
+      );
+
+      clock.now = writeAt + 1;
+      fireEvent.click(screen.getByTestId('sla-config-retry-reload'));
+      await waitForSafe(
+        () => screen.queryByTestId('sla-config-version') !== null,
+        'GET mới hơn mốc ghi thì hiện lại biểu mẫu theo bản đã lưu',
+      );
+      expect(gets).toBe(3);
+      expect(puts).toBe(1);
+    },
+  );
 });

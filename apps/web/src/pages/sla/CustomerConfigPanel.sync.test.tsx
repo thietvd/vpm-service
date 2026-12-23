@@ -58,6 +58,13 @@ function makeConfig(customerId: number, overrides: Partial<SlaConfigDto> = {}): 
   };
 }
 
+async function waitForRunningHours(value: string) {
+  await waitForSafe(
+    () => screen.queryByTestId<HTMLInputElement>('sla-config-running-hours')?.value === value,
+    'Biểu mẫu phải hiện đúng cấu hình của khách hàng đang chọn',
+  );
+}
+
 function getReactOnSubmit(form: HTMLFormElement): (e: { preventDefault: () => void }) => void {
   const propKey = Object.keys(form).find((k) => k.startsWith('__reactProps$'));
   const props = propKey
@@ -66,12 +73,14 @@ function getReactOnSubmit(form: HTMLFormElement): (e: { preventDefault: () => vo
   return props?.['onSubmit'] as (e: { preventDefault: () => void }) => void;
 }
 
-function renderPanel(permissions: Permission[] = ['sla.manage', 'customer.view']) {
+function renderPanel(
+  permissions: Permission[] = ['sla.manage', 'customer.view'],
+  queryClient = createTestQueryClient(),
+) {
   const session = createFakeSession({
     me: makeMe({ id: ME_ID, permissions }),
     scopeGeneration: 1,
   });
-  const queryClient = createTestQueryClient();
   const Wrapper = session.createWrapper(queryClient);
   const view = render(
     <I18nextProvider i18n={i18n}>
@@ -83,6 +92,16 @@ function renderPanel(permissions: Permission[] = ['sla.manage', 'customer.view']
     </I18nextProvider>,
   );
   return { ...view, session, queryClient };
+}
+
+/**
+ * Đồng hồ của ca: mỗi lần đọc tăng `step` ms, nên GET xong sau lần ghi luôn mới hơn mốc ghi.
+ * Đặt `step = 0` rồi gán `now` để dựng mốc bằng hoặc nhỏ hơn.
+ */
+function installClock() {
+  const clock = { now: Date.parse('2026-12-23T08:00:00+07:00'), step: 1 };
+  vi.spyOn(Date, 'now').mockImplementation(() => (clock.now += clock.step));
+  return clock;
 }
 
 async function selectCustomer(name: string) {
@@ -98,6 +117,7 @@ describe('SLA-01 CustomerConfigPanel async sync (S1–S8 and denied cleanup)', (
 
   beforeEach(async () => {
     clearScopedWriteState();
+    installClock();
     media = mockMediaWidth(80);
     Element.prototype.scrollIntoView = vi.fn();
     await i18n.changeLanguage('vi');
@@ -136,9 +156,7 @@ describe('SLA-01 CustomerConfigPanel async sync (S1–S8 and denied cleanup)', (
     const staleSubmitA = getReactOnSubmit(form);
 
     await selectCustomer('Ngân hàng B');
-    await waitFor(() =>
-      expect(screen.getByTestId<HTMLInputElement>('sla-config-running-hours').value).toBe('16'),
-    );
+    await waitForRunningHours('16');
 
     act(() => {
       staleSubmitA({ preventDefault: () => {} });
@@ -200,17 +218,13 @@ describe('SLA-01 CustomerConfigPanel async sync (S1–S8 and denied cleanup)', (
 
     renderPanel();
     await selectCustomer('Ngân hàng A');
-    await waitFor(() =>
-      expect(screen.getByTestId<HTMLInputElement>('sla-config-running-hours').value).toBe('13'),
-    );
+    await waitForRunningHours('13');
     expect(aCalls).toBe(1);
     expect(bCalls).toBe(0);
 
     await selectCustomer('Ngân hàng B');
-    await waitFor(() =>
-      expect(screen.getByTestId<HTMLInputElement>('sla-config-running-hours').value).toBe('18'),
-    );
-    expect(bCalls).toBe(1);
+    await waitForSafe(() => bCalls === 1, 'Đổi sang B phải gửi đúng một GET của B');
+    await waitForRunningHours('18');
     expect(aCalls).toBe(1);
   });
 
@@ -232,9 +246,7 @@ describe('SLA-01 CustomerConfigPanel async sync (S1–S8 and denied cleanup)', (
     renderPanel();
     await selectCustomer('Ngân hàng A');
     await selectCustomer('Ngân hàng B');
-    await waitFor(() =>
-      expect(screen.getByTestId<HTMLInputElement>('sla-config-running-hours').value).toBe('18'),
-    );
+    await waitForRunningHours('18');
 
     await act(async () => {
       getA.resolve(makeConfig(101, { running_hours_per_day: 11 }));
@@ -261,9 +273,7 @@ describe('SLA-01 CustomerConfigPanel async sync (S1–S8 and denied cleanup)', (
     renderPanel();
     await selectCustomer('Ngân hàng A');
     await selectCustomer('Ngân hàng B');
-    await waitFor(() =>
-      expect(screen.getByTestId<HTMLInputElement>('sla-config-running-hours').value).toBe('18'),
-    );
+    await waitForRunningHours('18');
 
     await act(async () => {
       getA.reject(new ApiRequestError(500, 'INTERNAL_ERROR', 'late error A'));
@@ -296,56 +306,80 @@ describe('SLA-01 CustomerConfigPanel async sync (S1–S8 and denied cleanup)', (
     fireEvent.change(screen.getByTestId('sla-config-running-hours'), { target: { value: '20' } });
 
     await selectCustomer('Ngân hàng B');
-    await screen.findByTestId('sla-config-unsaved-stay');
+    await waitForSafe(
+      () => screen.queryByTestId('sla-config-unsaved-stay') !== null,
+      'Còn nháp thì phải hỏi trước khi đổi khách hàng',
+    );
     fireEvent.click(screen.getByTestId('sla-config-unsaved-stay'));
     await waitFor(() => expect(screen.queryByTestId('sla-config-unsaved-stay')).toBeNull());
     expect(screen.getByTestId<HTMLInputElement>('sla-config-running-hours').value).toBe('20');
   });
 
-  it('11-16.6: S6 per-customer lock holds A post-write GET pending while B saves freely, then fresh GET unlocks A for v2', async () => {
+  it('11-16.6a: S6 PUT A đang giữ khóa ghi thì vẫn gửi được PUT B', async () => {
+    const putA = createDeferred<SlaConfigDto>();
+    const puts = { a: 0, b: 0 };
+    vi.spyOn(http, 'request').mockImplementation((method, path) => {
+      if (path === '/customers') {
+        return Promise.resolve(CUSTOMERS_PAGE);
+      }
+      const isA = path === '/customers/101/sla-config';
+      if (method === 'PUT') {
+        puts[isA ? 'a' : 'b'] += 1;
+        return isA
+          ? putA.promise
+          : Promise.resolve(makeConfig(102, { is_default: false, rule_version: 1 }));
+      }
+      return Promise.resolve(makeConfig(isA ? 101 : 102));
+    });
+
+    // Rời màn khi PUT A còn chờ: khóa ghi của A nằm ngoài màn nên vẫn được giữ.
+    const first = renderPanel();
+    await selectCustomer('Ngân hàng A');
+    await screen.findByTestId('sla-config-running-hours');
+    fireEvent.click(screen.getByTestId('sla-config-save'));
+    expect(puts.a).toBe(1);
+    first.unmount();
+
+    renderPanel(undefined, first.queryClient);
+    await selectCustomer('Ngân hàng B');
+    await screen.findByTestId('sla-config-running-hours');
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('sla-config-save'));
+      await Promise.resolve();
+    });
+    expect(puts.b).toBe(1);
+    expect(puts.a).toBe(1);
+  });
+
+  it('11-16.6b: S6 sang B rồi quay lại A thì A vẫn chờ tải lại, GET mới mở khóa và lưu tiếp v2', async () => {
     let aGets = 0;
     const postWriteGetA = createDeferred<SlaConfigDto>();
     const returnGetA = createDeferred<SlaConfigDto>();
-    const putCalls: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const putBodiesA: Array<Record<string, unknown>> = [];
     let aServer = makeConfig(101);
-    let bServer = makeConfig(102);
 
     vi.spyOn(http, 'request').mockImplementation((method, path, opts) => {
       if (path === '/customers') {
         return Promise.resolve(CUSTOMERS_PAGE);
       }
-      if (path === '/customers/101/sla-config' && method === 'GET') {
-        aGets += 1;
-        if (aGets === 2) {
-          return postWriteGetA.promise;
-        }
-        if (aGets === 3) {
-          return returnGetA.promise;
-        }
-        return Promise.resolve(aServer);
-      }
-      if (path === '/customers/102/sla-config' && method === 'GET') {
-        return Promise.resolve(bServer);
+      if (path === '/customers/102/sla-config') {
+        return Promise.resolve(makeConfig(102, { running_hours_per_day: 18 }));
       }
       if (method === 'PUT') {
         const body = opts?.body as Record<string, unknown>;
-        putCalls.push({ path, body });
-        if (path === '/customers/101/sla-config') {
-          aServer = makeConfig(101, {
-            rule_version: (aServer.rule_version ?? 0) + 1,
-            is_default: false,
-            running_hours_per_day: body['running_hours_per_day'] as number,
-          });
-          return Promise.resolve(aServer);
-        }
-        bServer = makeConfig(102, {
-          rule_version: (bServer.rule_version ?? 0) + 1,
+        putBodiesA.push(body);
+        aServer = makeConfig(101, {
+          rule_version: (aServer.rule_version ?? 0) + 1,
           is_default: false,
           running_hours_per_day: body['running_hours_per_day'] as number,
         });
-        return Promise.resolve(bServer);
+        return Promise.resolve(aServer);
       }
-      return Promise.resolve([]);
+      aGets += 1;
+      if (aGets === 2) {
+        return postWriteGetA.promise;
+      }
+      return aGets === 3 ? returnGetA.promise : Promise.resolve(aServer);
     });
 
     renderPanel();
@@ -353,41 +387,37 @@ describe('SLA-01 CustomerConfigPanel async sync (S1–S8 and denied cleanup)', (
     await screen.findByTestId('sla-config-running-hours');
     fireEvent.click(screen.getByTestId('sla-config-save'));
     await waitFor(() => expect(aGets).toBe(2));
-    expect(screen.getByTestId<HTMLButtonElement>('sla-config-save').disabled).toBe(true);
 
-    // Switch to B while A's post-write GET is still pending -> B saves cleanly
     await selectCustomer('Ngân hàng B');
-    await screen.findByTestId('sla-config-running-hours');
-    expect(screen.getByTestId<HTMLButtonElement>('sla-config-save').disabled).toBe(false);
-    fireEvent.click(screen.getByTestId('sla-config-save'));
-    await waitFor(() =>
-      expect(putCalls.some((c) => c.path === '/customers/102/sla-config')).toBe(true),
+    await waitForSafe(
+      () =>
+        screen.queryByTestId<HTMLInputElement>('sla-config-running-hours')?.value === '18' &&
+        !screen.getByTestId<HTMLButtonElement>('sla-config-save').disabled,
+      'B phải sửa và lưu được khi A còn chờ tải lại',
     );
-    await waitFor(() => expect(screen.queryByTestId('sla-config-default-badge')).toBeNull());
 
-    // Return to A -> GET #3 fails -> A is STILL in its own awaiting_reload phase (shows retry-reload)
+    // Quay lại A, GET #3 lỗi: A vẫn ở pha chờ tải lại của riêng nó.
     await selectCustomer('Ngân hàng A');
     await waitFor(() => expect(aGets).toBe(3));
     await act(async () => {
       returnGetA.reject(new ApiRequestError(500, 'INTERNAL_ERROR', 'reload A err'));
       await returnGetA.promise.catch(() => {});
     });
-    const retryA = await screen.findByTestId('sla-config-retry-reload');
+    await waitForSafe(
+      () => screen.queryByTestId('sla-config-retry-reload') !== null,
+      'A phải vẫn chờ tải lại sau khi xem B',
+    );
 
-    // Retry GET #4 for A returns fresh v1 -> A unlocks and saves v2 with base_version: 1
-    fireEvent.click(retryA);
-    await waitFor(() => expect(screen.queryByTestId('sla-config-retry-reload')).toBeNull());
-    await waitFor(() =>
-      expect(screen.getByTestId<HTMLInputElement>('sla-config-running-hours').readOnly).toBe(false),
+    // GET #4 trả v1 mới: A mở khóa và lưu v2 với base_version 1.
+    fireEvent.click(screen.getByTestId('sla-config-retry-reload'));
+    await waitForSafe(
+      () => screen.queryByTestId<HTMLInputElement>('sla-config-running-hours')?.readOnly === false,
+      'GET mới của A phải mở khóa biểu mẫu',
     );
     fireEvent.change(screen.getByTestId('sla-config-running-hours'), { target: { value: '17' } });
     fireEvent.click(screen.getByTestId('sla-config-save'));
-    await waitFor(() =>
-      expect(putCalls.filter((c) => c.path === '/customers/101/sla-config')).toHaveLength(2),
-    );
-    expect(
-      putCalls.filter((c) => c.path === '/customers/101/sla-config')[1]?.body['base_version'],
-    ).toBe(1);
+    await waitFor(() => expect(putBodiesA).toHaveLength(2));
+    expect(putBodiesA[1]!['base_version']).toBe(1);
   });
 
   it('11-16.7: S7 config write resolving error after scope change displays no error', async () => {
@@ -425,6 +455,62 @@ describe('SLA-01 CustomerConfigPanel async sync (S1–S8 and denied cleanup)', (
       'Lỗi cấu hình trả về sau đổi thế hệ không được hiển thị',
     );
   });
+
+  it.each(['lỗi', 'thành công'] as const)(
+    '11-16.7b: S7 kết quả %s về sau khi đổi thế hệ mà màn chưa dựng lại thì bị bỏ',
+    async (outcome) => {
+      const pendingUpdate = createDeferred<ScopedWriteResult<SlaConfigDto>>();
+      const updateMock = vi.fn(() => pendingUpdate.promise);
+      let liveScope = 1;
+      const origUseConfigMutation = slaQueries.useSlaConfigMutation;
+      vi.spyOn(slaQueries, 'useSlaConfigMutation').mockImplementation((customerId) => {
+        const real = origUseConfigMutation(customerId);
+        return {
+          ...real,
+          // Thế hệ lúc dựng giữ nguyên, chỉ getter trực tiếp đổi: cô lập chốt sau await.
+          scopeGenAtRender: 1,
+          deps: { ...real.deps, getScopeGeneration: () => liveScope },
+          update: updateMock,
+        };
+      });
+      vi.spyOn(http, 'request').mockImplementation((_m, path) =>
+        path === '/customers' ? Promise.resolve(CUSTOMERS_PAGE) : Promise.resolve(makeConfig(101)),
+      );
+
+      renderPanel();
+      await selectCustomer('Ngân hàng A');
+      await screen.findByTestId('sla-config-running-hours');
+      fireEvent.click(screen.getByTestId('sla-config-save'));
+      expect(updateMock).toHaveBeenCalledTimes(1);
+      const customerInput = screen.getByRole<HTMLInputElement>('combobox', { name: 'Khách hàng' });
+      expect(customerInput.disabled).toBe(true);
+
+      liveScope = 2;
+      await act(async () => {
+        pendingUpdate.resolve(
+          outcome === 'lỗi'
+            ? { status: 'error', error: new ApiRequestError(500, 'INTERNAL_ERROR', 'boom') }
+            : {
+                status: 'succeeded',
+                data: makeConfig(101, { is_default: false, rule_version: 1 }),
+                writeCompletedAt: 2000,
+              },
+        );
+        await pendingUpdate.promise;
+      });
+
+      // Ô khách hàng mở lại khi màn đã xử lý xong kết quả PUT, dù chốt có chặn hay không.
+      await waitForSafe(() => !customerInput.disabled, 'Màn phải xử lý xong kết quả PUT');
+      expectSafe(
+        !document.body.textContent?.includes('Máy chủ gặp sự cố'),
+        'Lỗi của thế hệ cũ không được hiển thị',
+      );
+      expectSafe(
+        screen.queryByTestId('sla-config-saved-notice') === null,
+        'Thông báo đã lưu của thế hệ cũ không được hiển thị',
+      );
+    },
+  );
 
   it.each([403, 404] as const)(
     '11-16.8a: S8 config GET returning %i evicts config cache and hides form',

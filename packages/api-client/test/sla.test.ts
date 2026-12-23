@@ -93,7 +93,9 @@ describe('SLA endpoints (@vpm/api-client — Task 11)', () => {
       .mockImplementationOnce((input, init) => {
         calls.push({ url: inputToUrl(input), init });
         return Promise.resolve(jsonResponse(SAMPLE_LEVEL, 200));
-      });
+      })
+      // Lệnh thừa vẫn nhận phản hồi hợp lệ, để ca đỏ ở số lần HTTP chứ không ở lỗi của mock.
+      .mockImplementation(() => Promise.resolve(jsonResponse(SAMPLE_LEVEL, 200)));
 
     const http = createHttp({ baseUrl: 'http://localhost/api/v1', fetchImpl: fetchMock });
     const csrfValue = 'csrf-sla-levels';
@@ -185,9 +187,14 @@ describe('SLA endpoints (@vpm/api-client — Task 11)', () => {
         },
       ],
     };
-    expect(() => updateSlaLevel(http, 10, duplicateInput)).toThrow();
+    let rejected = false;
+    try {
+      await updateSlaLevel(http, 10, duplicateInput);
+    } catch {
+      rejected = true;
+    }
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expectSafe(calls.length === 2, 'Validation failure must invoke 0 extra fetch calls');
+    expectSafe(rejected, 'Duplicate with_part must be rejected');
   });
 
   it('11-C1: getSlaConfig and updateSlaConfig send exact URL, method, CSRF, signal, and keep false and null base_version', async () => {

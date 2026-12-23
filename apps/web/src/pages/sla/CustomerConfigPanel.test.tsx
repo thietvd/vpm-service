@@ -7,10 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../../e2e/helpers-core';
 import { mockMediaWidth, type MockMediaController } from '../../../test/helpers/media';
 import { createTestQueryClient } from '../../../test/helpers/query';
+import { waitForSafe } from '../../../test/helpers/safe-dom';
 import { createFakeSession, makeMe } from '../../../test/helpers/session';
 import { http } from '../../api/http';
 import i18n from '../../i18n';
 import { clearScopedWriteState } from '../../queries/scoped-write';
+import { slaKeys } from '../../queries/sla';
 import { vpmTheme } from '../../theme/theme';
 import type { CustomerFieldProps } from '../users/CustomerField';
 import { CustomerConfigPanel } from './CustomerConfigPanel';
@@ -87,6 +89,16 @@ function renderPanel(permissions: Permission[] = ['sla.manage', 'customer.view']
   return { ...view, session, queryClient };
 }
 
+/**
+ * Đồng hồ của ca: mỗi lần đọc tăng `step` ms, nên GET xong sau lần ghi luôn mới hơn mốc ghi.
+ * Đặt `step = 0` rồi gán `now` để dựng mốc bằng hoặc nhỏ hơn.
+ */
+function installClock() {
+  const clock = { now: Date.parse('2026-12-23T08:00:00+07:00'), step: 1 };
+  vi.spyOn(Date, 'now').mockImplementation(() => (clock.now += clock.step));
+  return clock;
+}
+
 async function selectCustomer(name: string) {
   const input = await screen.findByRole<HTMLInputElement>('combobox', { name: 'Khách hàng' });
   await waitFor(() => expect(input.disabled).toBe(false));
@@ -101,6 +113,7 @@ describe('SLA-01 CustomerConfigPanel (11-5, 11-12, 11-19, 11-11)', () => {
   beforeEach(async () => {
     customerFieldSpy.mounts = 0;
     clearScopedWriteState();
+    installClock();
     media = mockMediaWidth(80);
     Element.prototype.scrollIntoView = vi.fn();
     await i18n.changeLanguage('vi');
@@ -154,7 +167,7 @@ describe('SLA-01 CustomerConfigPanel (11-5, 11-12, 11-19, 11-11)', () => {
     expect(saveBtn.disabled).toBe(false);
 
     fireEvent.click(saveBtn);
-    await waitFor(() => expect(putBodies).toHaveLength(1));
+    await waitForSafe(() => putBodies.length === 1, 'Bấm Lưu phải gửi đúng số PUT mong đợi');
     expect(putBodies[0]).toStrictEqual({
       feedback_threshold_minutes: 30,
       early_arrival_warn_minutes: 180,
@@ -170,7 +183,7 @@ describe('SLA-01 CustomerConfigPanel (11-5, 11-12, 11-19, 11-11)', () => {
 
     fireEvent.change(screen.getByTestId('sla-config-running-hours'), { target: { value: '16' } });
     fireEvent.click(screen.getByRole('button', { name: 'Lưu cấu hình' }));
-    await waitFor(() => expect(putBodies).toHaveLength(2));
+    await waitForSafe(() => putBodies.length === 2, 'Bấm Lưu phải gửi đúng số PUT mong đợi');
     expect(putBodies[1]?.['base_version']).toBe(1);
     expect(putBodies[1]?.['running_hours_per_day']).toBe(16);
   });
@@ -320,7 +333,7 @@ describe('SLA-01 CustomerConfigPanel (11-5, 11-12, 11-19, 11-11)', () => {
     await waitFor(() => expect(screen.queryByTestId('stale-merge')).toBeNull());
     expect(putBodies).toHaveLength(0);
     fireEvent.click(screen.getByRole('button', { name: 'Lưu cấu hình' }));
-    await waitFor(() => expect(putBodies).toHaveLength(1));
+    await waitForSafe(() => putBodies.length === 1, 'Bấm Lưu phải gửi đúng số PUT mong đợi');
     expect(putBodies[0]).toStrictEqual({
       feedback_threshold_minutes: 45,
       early_arrival_warn_minutes: 180,
@@ -401,7 +414,7 @@ describe('SLA-01 CustomerConfigPanel (11-5, 11-12, 11-19, 11-11)', () => {
       false,
     );
     fireEvent.click(screen.getByRole('button', { name: 'Lưu cấu hình' }));
-    await waitFor(() => expect(putBodies).toHaveLength(1));
+    await waitForSafe(() => putBodies.length === 1, 'Bấm Lưu phải gửi đúng số PUT mong đợi');
     expect(putBodies[0]).toStrictEqual({
       feedback_threshold_minutes: 60,
       early_arrival_warn_minutes: 240,
@@ -429,7 +442,7 @@ describe('SLA-01 CustomerConfigPanel (11-5, 11-12, 11-19, 11-11)', () => {
     fireEvent.click(await screen.findByTestId('stale-choose-theirs-feedback_threshold_minutes'));
     fireEvent.click(screen.getByTestId('stale-choose-theirs-running_hours_per_day'));
     fireEvent.click(screen.getByRole('button', { name: 'Lưu cấu hình' }));
-    await waitFor(() => expect(putBodies).toHaveLength(2));
+    await waitForSafe(() => putBodies.length === 2, 'Bấm Lưu phải gửi đúng số PUT mong đợi');
     expect(putBodies[1]).toStrictEqual({
       feedback_threshold_minutes: 90,
       early_arrival_warn_minutes: 240,
@@ -497,7 +510,7 @@ describe('SLA-01 CustomerConfigPanel (11-5, 11-12, 11-19, 11-11)', () => {
       return Promise.resolve([]);
     });
 
-    renderPanel();
+    const { queryClient } = renderPanel();
     await selectCustomer('Ngân hàng A');
     const fbInput = await screen.findByTestId<HTMLInputElement>('sla-config-feedback');
     fireEvent.change(fbInput, { target: { value: '45' } });
@@ -511,75 +524,99 @@ describe('SLA-01 CustomerConfigPanel (11-5, 11-12, 11-19, 11-11)', () => {
       true,
     );
 
+    // Nguồn ổn định trở lại nhờ GET nền, nhưng người dùng chưa tải bản mới: vẫn khóa Lưu.
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: slaKeys.getSlaConfig(ME_ID, 101) });
+    });
+    const state = queryClient.getQueryState(slaKeys.getSlaConfig(ME_ID, 101));
+    expectSafe(
+      state?.status === 'success' && state.fetchStatus === 'idle' && !state.isInvalidated,
+      'Nguồn phải ổn định trở lại',
+    );
+    expectSafe(
+      screen.queryByTestId('stale-retry-load') !== null,
+      'Khối xung đột phải còn ở pha tải lỗi',
+    );
+    expect(screen.getByTestId<HTMLButtonElement>('sla-config-save').disabled).toBe(true);
+    expect(fbInput.value).toBe('45');
+
     fireEvent.click(screen.getByTestId('stale-retry-load'));
     await screen.findByTestId('stale-merge');
-    expect(gets).toBe(3);
+    expect(gets).toBe(4);
   });
 
-  it('11-13.3: config PUT errors (unknown path 400, 404, 429 LOCK_TIMEOUT) show safe general error in vi/en, keep draft, and re-enable Save', async () => {
-    const errors = [
-      new ApiRequestError(400, 'VALIDATION_FAILED', 'raw cfg 400', {
-        issues: [{ path: ['unknown_cfg_field'], message: 'raw' }],
+  it.each([
+    {
+      name: 'đường dẫn lạ 400',
+      error: new ApiRequestError(400, 'VALIDATION_FAILED', 'raw cfg 400', {
+        issues: [{ path: ['unknown_cfg_field'], message: 'raw cfg issue' }],
       }),
-      new ApiRequestError(404, 'NOT_FOUND', 'raw cfg 404'),
-      new ApiRequestError(429, 'RATE_LIMITED', 'raw cfg 429', {
+      vi: 'Dữ liệu nhập chưa hợp lệ',
+      en: 'invalid',
+      forbidden: ['raw cfg 400', 'raw cfg issue', 'unknown_cfg_field', 'VALIDATION_FAILED'],
+    },
+    {
+      name: '404',
+      error: new ApiRequestError(404, 'NOT_FOUND', 'raw cfg 404'),
+      vi: 'Không tìm thấy dữ liệu yêu cầu',
+      en: 'not found',
+      forbidden: ['raw cfg 404', 'NOT_FOUND'],
+    },
+    {
+      name: '429 LOCK_TIMEOUT',
+      error: new ApiRequestError(429, 'RATE_LIMITED', 'raw cfg 429', {
         reason: 'LOCK_TIMEOUT',
         current_version: 88888,
       }),
-    ];
-    let putIdx = 0;
-    vi.spyOn(http, 'request').mockImplementation((method, path) => {
-      if (path === '/customers') {
-        return Promise.resolve(CUSTOMERS_PAGE);
-      }
-      if (path === '/customers/101/sla-config' && method === 'GET') {
+      vi: 'Hệ thống đang bận xử lý dữ liệu liên quan',
+      en: 'related data',
+      forbidden: ['raw cfg 429', '88888', 'RATE_LIMITED', 'LOCK_TIMEOUT'],
+    },
+  ])(
+    '11-13.3: PUT cấu hình lỗi $name hiện câu dịch chung vi/en, không lộ dữ liệu thô, giữ nháp và lưu lại được',
+    async ({ error, vi: viText, en: enText, forbidden }) => {
+      let puts = 0;
+      vi.spyOn(http, 'request').mockImplementation((method, path) => {
+        if (path === '/customers') {
+          return Promise.resolve(CUSTOMERS_PAGE);
+        }
+        if (method === 'PUT') {
+          puts += 1;
+          return Promise.reject(error);
+        }
         return Promise.resolve(makeConfig(101, { is_default: false, rule_version: 2 }));
-      }
-      if (method === 'PUT') {
-        const err = errors[putIdx]!;
-        putIdx += 1;
-        return Promise.reject(err);
-      }
-      return Promise.resolve([]);
-    });
-
-    renderPanel();
-    await selectCustomer('Ngân hàng A');
-    const fbInput = await screen.findByTestId<HTMLInputElement>('sla-config-feedback');
-    fireEvent.change(fbInput, { target: { value: '55' } });
-
-    const expectations: Array<{ vi: string; en: string; forbidden: string[] }> = [
-      { vi: 'Dữ liệu nhập chưa hợp lệ', en: 'invalid', forbidden: ['raw cfg 400'] },
-      { vi: 'Không tìm thấy dữ liệu yêu cầu', en: 'not found', forbidden: ['raw cfg 404'] },
-      {
-        vi: 'Hệ thống đang bận xử lý dữ liệu liên quan',
-        en: 'related data',
-        forbidden: ['raw cfg 429', '88888'],
-      },
-    ];
-
-    for (const exp of expectations) {
-      await act(async () => {
-        await i18n.changeLanguage('vi');
       });
-      fireEvent.click(screen.getByTestId('sla-config-save'));
-      await waitFor(() =>
-        expectSafe(
-          document.body.textContent?.includes(exp.vi) === true &&
-            exp.forbidden.every((f) => !document.body.textContent?.includes(f)),
-          'Lỗi PUT cấu hình phải hiện bản dịch chung tiếng Việt và không lộ dữ liệu thô',
-        ),
+      const pageShows = (text: string) => document.body.textContent?.includes(text) === true;
+      const saveButton = () => screen.getByTestId<HTMLButtonElement>('sla-config-save');
+
+      renderPanel();
+      await selectCustomer('Ngân hàng A');
+      const fbInput = await screen.findByTestId<HTMLInputElement>('sla-config-feedback');
+      fireEvent.change(fbInput, { target: { value: '55' } });
+      fireEvent.click(saveButton());
+
+      await waitForSafe(
+        () => pageShows(viText),
+        'Lỗi PUT cấu hình phải hiện câu dịch chung tiếng Việt',
+      );
+      expectSafe(
+        !forbidden.some(pageShows),
+        'Tiếng Việt không được lộ message, mã lỗi hay phiên bản',
       );
       expect(fbInput.value).toBe('55');
-      expect(screen.getByTestId<HTMLButtonElement>('sla-config-save').disabled).toBe(false);
+      expect(saveButton().disabled).toBe(false);
 
       await act(async () => {
         await i18n.changeLanguage('en');
       });
+      expectSafe(pageShows(enText), 'Lỗi PUT cấu hình phải đổi sang tiếng Anh');
       expectSafe(
-        document.body.textContent?.includes(exp.en) === true,
-        'Lỗi PUT cấu hình phải dịch sang tiếng Anh',
+        !forbidden.some(pageShows),
+        'Tiếng Anh không được lộ message, mã lỗi hay phiên bản',
       );
-    }
-  });
+
+      fireEvent.click(saveButton());
+      await waitForSafe(() => puts === 2, 'Bấm Lưu lại phải gửi thêm một PUT');
+    },
+  );
 });
