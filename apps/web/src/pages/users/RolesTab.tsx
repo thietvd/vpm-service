@@ -213,6 +213,10 @@ export function RolesTab() {
     if (!mountedRef.current || submittingRef.current || !isCurrent()) {
       return;
     }
+    // Bị từ chối thì cache mất ngay, còn hộp chỉ đóng ở lần dựng sau.
+    if (queryClient.getQueryData(listKey) === undefined) {
+      return;
+    }
 
     submittingRef.current = true;
     setIsSaving(true);

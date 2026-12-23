@@ -1,5 +1,5 @@
 import { MantineProvider } from '@mantine/core';
-import type { QueryClient } from '@tanstack/react-query';
+import { hashKey, type QueryClient } from '@tanstack/react-query';
 import { ApiRequestError } from '@vpm/api-client';
 import type { RoleDto } from '@vpm/shared';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
@@ -741,4 +741,44 @@ describe('AD-01 RolesTab', () => {
     await waitForSafe(noDialog, 'Đổi phạm vi thì phải bỏ hộp cũ');
     expectSafe(!pageShows('Đã lưu'), 'Không được báo đã lưu trên phiên mới');
   });
+
+  it.each([
+    [403, 'tạo'],
+    [404, 'tạo'],
+    [403, 'sửa'],
+    [404, 'sửa'],
+  ] as const)(
+    '08-S6b.4: GET trả %i, callback gửi của hộp %s chạy trước khi màn dựng lại thì hook ghi không được gọi',
+    async (status, kind) => {
+      const calls = spyWrites();
+      let gets = 0;
+      mockRoles((method, path) => {
+        if (method !== 'GET' || path !== '/roles') return NOT_HANDLED;
+        gets += 1;
+        if (gets === 2) throw deniedError(status);
+        return NOT_HANDLED;
+      });
+      const { queryClient } = renderIn(<RolesTab />);
+      await screen.findByTestId('role-row-20');
+      if (kind === 'tạo') {
+        await openCreate();
+      } else {
+        await openEdit('Vai Kho');
+      }
+      const { onSubmit } = modalSpy.latest!;
+      const payload = kind === 'tạo' ? createPayload() : editPayload();
+      let wasDialogOpen = false;
+      const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+        if (event.type === 'removed' && event.query.queryHash === hashKey(ROLES_KEY)) {
+          wasDialogOpen = !noDialog();
+          onSubmit(payload);
+        }
+      });
+      await act(() => queryClient.refetchQueries({ queryKey: ROLES_KEY }));
+      unsubscribe();
+      expectSafe(wasDialogOpen, 'Callback phải chạy lúc hộp chưa kịp đóng');
+      expectSafe(calls.mock.calls.length === 0, 'Callback cũ không được gọi hook ghi');
+      await waitForSafe(noDialog, 'Nguồn bị từ chối thì phải đóng hộp');
+    },
+  );
 });
