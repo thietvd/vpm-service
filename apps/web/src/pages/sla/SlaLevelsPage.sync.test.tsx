@@ -153,17 +153,23 @@ describe('SLA-01 SlaLevelsPage async sync, S4–S8, and denied cleanup', () => {
     });
   });
 
-  it('11-16.5a: S5 settled cache with dataUpdatedAt <= writeCompletedAt stays in awaiting_reload', async () => {
+  it('11-16.5a: S5 & R-15 settled cache with dataUpdatedAt <= writeCompletedAt stays locked, shows Reload, and retry ONLY calls GET', async () => {
     let gets = 0;
+    let puts = 0;
     const secondGet = createDeferred<SlaLevelDto[]>();
     vi.spyOn(http, 'request').mockImplementation((method, path) => {
       if (path === '/sla/levels' && method === 'GET') {
         gets += 1;
-        return gets === 1
-          ? Promise.resolve([makeLevel(10, { name: 'Mức TS' })])
-          : secondGet.promise;
+        if (gets === 1) {
+          return Promise.resolve([makeLevel(10, { name: 'Mức TS' })]);
+        }
+        if (gets === 2) {
+          return secondGet.promise;
+        }
+        return Promise.resolve([makeLevel(10, { name: 'Mức TS 2' })]);
       }
       if (path === '/sla/levels/10' && method === 'PUT') {
+        puts += 1;
         return Promise.resolve(makeLevel(10, { name: 'Mức TS 2' }));
       }
       return Promise.resolve({ screen_code: 'SLA-01', columns_json: null, filters_json: null });
@@ -190,6 +196,14 @@ describe('SLA-01 SlaLevelsPage async sync, S4–S8, and denied cleanup', () => {
       });
     });
     expect(screen.getByTestId<HTMLButtonElement>('sla-level-create-btn').disabled).toBe(true);
+    const retryBtn = await screen.findByTestId('sla-levels-retry-reload');
+    const getsBeforeRetry = gets;
+    fireEvent.click(retryBtn);
+    await waitFor(() =>
+      expect(screen.getByTestId<HTMLButtonElement>('sla-level-create-btn').disabled).toBe(false),
+    );
+    expect(gets).toBe(getsBeforeRetry + 1);
+    expect(puts).toBe(1);
   });
 
   it('11-16.5b: S5 post-write GET failure shows saved-but-reload-failed alert and retry ONLY calls GET', async () => {
@@ -229,16 +243,19 @@ describe('SLA-01 SlaLevelsPage async sync, S4–S8, and denied cleanup', () => {
     expect(screen.getByTestId<HTMLButtonElement>('sla-level-create-btn').disabled).toBe(false);
   });
 
-  it('11-16.5c: S5 remounting while awaiting_reload unlocks once fresh GET succeeds', async () => {
-    const putDeferred = createDeferred<SlaLevelDto>();
+  it('11-16.5c: S5 unmount AFTER entering awaiting_reload, remount, and receive fresh GET unlocks and returns to idle', async () => {
+    const postWriteGet = createDeferred<SlaLevelDto[]>();
     let gets = 0;
     vi.spyOn(http, 'request').mockImplementation((method, path) => {
       if (path === '/sla/levels' && method === 'GET') {
         gets += 1;
-        return Promise.resolve([makeLevel(10, { name: gets >= 2 ? 'Mức Mới' : 'Mức 10' })]);
+        if (gets === 1) {
+          return Promise.resolve([makeLevel(10, { name: 'Mức 10' })]);
+        }
+        return postWriteGet.promise;
       }
       if (path === '/sla/levels/10' && method === 'PUT') {
-        return putDeferred.promise;
+        return Promise.resolve(makeLevel(10, { name: 'Mức Mới' }));
       }
       return Promise.resolve({ screen_code: 'SLA-01', columns_json: null, filters_json: null });
     });
@@ -251,20 +268,21 @@ describe('SLA-01 SlaLevelsPage async sync, S4–S8, and denied cleanup', () => {
       target: { value: 'Mức Mới' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Lưu' }));
+
+    await waitFor(() => expect(screen.queryByTestId('sla-level-name')).toBeNull());
+    expect(screen.getByTestId<HTMLButtonElement>('sla-level-create-btn').disabled).toBe(true);
+
     first.unmount();
-
-    act(() => {
-      putDeferred.resolve(makeLevel(10, { name: 'Mức Mới' }));
-    });
-    await waitFor(() =>
-      expect(qc.getQueryState(slaKeys.listSlaLevels(ME_ID))?.isInvalidated).toBe(true),
-    );
-
     renderPage(['sla.manage'], qc);
+    expect(screen.getByTestId<HTMLButtonElement>('sla-level-create-btn').disabled).toBe(true);
+
+    await act(async () => {
+      postWriteGet.resolve([makeLevel(10, { name: 'Mức Mới' })]);
+      await postWriteGet.promise;
+    });
     await waitFor(() =>
       expect(screen.getByTestId<HTMLButtonElement>('sla-level-create-btn').disabled).toBe(false),
     );
-    // Verify acknowledgeReload truly returned syncState to idle (not staying in awaiting_reload)
     await act(async () => {
       await qc.invalidateQueries({
         queryKey: slaKeys.listSlaLevels(ME_ID),

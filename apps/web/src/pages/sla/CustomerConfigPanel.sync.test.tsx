@@ -180,15 +180,16 @@ describe('SLA-01 CustomerConfigPanel async sync (S1–S8 and denied cleanup)', (
     expect(putBodies[0]?.['base_version']).toBe(3);
   });
 
-  it('11-16.3a: S3 switching A to B sends 1 GET for B and late A data does not overwrite B', async () => {
-    const getA = createDeferred<SlaConfigDto>();
+  it('11-16.3a: S3 after A finishes loading, switching to B sends exactly 1 GET for B and renders B', async () => {
+    let aCalls = 0;
     let bCalls = 0;
     vi.spyOn(http, 'request').mockImplementation((_method, path) => {
       if (path === '/customers') {
         return Promise.resolve(CUSTOMERS_PAGE);
       }
       if (path === '/customers/101/sla-config') {
-        return getA.promise;
+        aCalls += 1;
+        return Promise.resolve(makeConfig(101, { running_hours_per_day: 13 }));
       }
       if (path === '/customers/102/sla-config') {
         bCalls += 1;
@@ -199,19 +200,50 @@ describe('SLA-01 CustomerConfigPanel async sync (S1–S8 and denied cleanup)', (
 
     renderPanel();
     await selectCustomer('Ngân hàng A');
+    await waitFor(() =>
+      expect(screen.getByTestId<HTMLInputElement>('sla-config-running-hours').value).toBe('13'),
+    );
+    expect(aCalls).toBe(1);
+    expect(bCalls).toBe(0);
+
     await selectCustomer('Ngân hàng B');
-    await waitFor(() => expect(bCalls).toBe(1));
+    await waitFor(() =>
+      expect(screen.getByTestId<HTMLInputElement>('sla-config-running-hours').value).toBe('18'),
+    );
+    expect(bCalls).toBe(1);
+    expect(aCalls).toBe(1);
+  });
+
+  it('11-16.3b: S3 late A data resolving after switching to B does not overwrite B', async () => {
+    const getA = createDeferred<SlaConfigDto>();
+    vi.spyOn(http, 'request').mockImplementation((_method, path) => {
+      if (path === '/customers') {
+        return Promise.resolve(CUSTOMERS_PAGE);
+      }
+      if (path === '/customers/101/sla-config') {
+        return getA.promise;
+      }
+      if (path === '/customers/102/sla-config') {
+        return Promise.resolve(makeConfig(102, { running_hours_per_day: 18 }));
+      }
+      return Promise.resolve([]);
+    });
+
+    renderPanel();
+    await selectCustomer('Ngân hàng A');
+    await selectCustomer('Ngân hàng B');
     await waitFor(() =>
       expect(screen.getByTestId<HTMLInputElement>('sla-config-running-hours').value).toBe('18'),
     );
 
-    act(() => {
+    await act(async () => {
       getA.resolve(makeConfig(101, { running_hours_per_day: 11 }));
+      await getA.promise;
     });
     expect(screen.getByTestId<HTMLInputElement>('sla-config-running-hours').value).toBe('18');
   });
 
-  it('11-16.3b: S3 late A error after switching to B does not show error or overwrite B', async () => {
+  it('11-16.3c: S3 late A error after switching to B does not show error or overwrite B', async () => {
     const getA = createDeferred<SlaConfigDto>();
     vi.spyOn(http, 'request').mockImplementation((_method, path) => {
       if (path === '/customers') {
@@ -244,7 +276,7 @@ describe('SLA-01 CustomerConfigPanel async sync (S1–S8 and denied cleanup)', (
     );
   });
 
-  it('11-16.3c: S3 unsaved switch prompt keeps draft when choosing Stay', async () => {
+  it('11-16.3d: S3 unsaved switch prompt keeps draft when choosing Stay', async () => {
     vi.spyOn(http, 'request').mockImplementation((_method, path) => {
       if (path === '/customers') {
         return Promise.resolve(CUSTOMERS_PAGE);
@@ -270,28 +302,44 @@ describe('SLA-01 CustomerConfigPanel async sync (S1–S8 and denied cleanup)', (
     expect(screen.getByTestId<HTMLInputElement>('sla-config-running-hours').value).toBe('20');
   });
 
-  it('11-16.6: S6 per-customer lock allows saving B while A is awaiting_reload and keeps A locked on return', async () => {
+  it('11-16.6: S6 per-customer lock holds A post-write GET pending while B saves freely, then fresh GET unlocks A for v2', async () => {
     let aGets = 0;
-    const putPaths: string[] = [];
+    const postWriteGetA = createDeferred<SlaConfigDto>();
+    const putCalls: Array<{ path: string; body: Record<string, unknown> }> = [];
+    let aServer = makeConfig(101);
+    let bServer = makeConfig(102);
 
-    vi.spyOn(http, 'request').mockImplementation((method, path) => {
+    vi.spyOn(http, 'request').mockImplementation((method, path, opts) => {
       if (path === '/customers') {
         return Promise.resolve(CUSTOMERS_PAGE);
       }
       if (path === '/customers/101/sla-config' && method === 'GET') {
         aGets += 1;
-        return aGets === 1
-          ? Promise.resolve(makeConfig(101))
-          : Promise.reject(new Error('reload A fail'));
+        if (aGets === 2) {
+          return postWriteGetA.promise;
+        }
+        return Promise.resolve(aServer);
       }
       if (path === '/customers/102/sla-config' && method === 'GET') {
-        return Promise.resolve(makeConfig(102));
+        return Promise.resolve(bServer);
       }
       if (method === 'PUT') {
-        putPaths.push(path);
-        return Promise.resolve(
-          makeConfig(path.includes('101') ? 101 : 102, { rule_version: 1, is_default: false }),
-        );
+        const body = opts?.body as Record<string, unknown>;
+        putCalls.push({ path, body });
+        if (path === '/customers/101/sla-config') {
+          aServer = makeConfig(101, {
+            rule_version: (aServer.rule_version ?? 0) + 1,
+            is_default: false,
+            running_hours_per_day: body['running_hours_per_day'] as number,
+          });
+          return Promise.resolve(aServer);
+        }
+        bServer = makeConfig(102, {
+          rule_version: (bServer.rule_version ?? 0) + 1,
+          is_default: false,
+          running_hours_per_day: body['running_hours_per_day'] as number,
+        });
+        return Promise.resolve(bServer);
       }
       return Promise.resolve([]);
     });
@@ -299,17 +347,40 @@ describe('SLA-01 CustomerConfigPanel async sync (S1–S8 and denied cleanup)', (
     renderPanel();
     await selectCustomer('Ngân hàng A');
     await screen.findByTestId('sla-config-running-hours');
-    fireEvent.click(screen.getByRole('button', { name: 'Lưu cấu hình' }));
-    await screen.findByTestId('sla-config-retry-reload');
-    expect(putPaths).toContain('/customers/101/sla-config');
+    fireEvent.click(screen.getByTestId('sla-config-save'));
+    await waitFor(() => expect(aGets).toBe(2));
+    expect(screen.getByTestId<HTMLButtonElement>('sla-config-save').disabled).toBe(true);
 
+    // Switch to B while A's post-write GET is still pending -> B saves cleanly
     await selectCustomer('Ngân hàng B');
     await screen.findByTestId('sla-config-running-hours');
-    fireEvent.click(screen.getByRole('button', { name: 'Lưu cấu hình' }));
-    await waitFor(() => expect(putPaths).toContain('/customers/102/sla-config'));
+    expect(screen.getByTestId<HTMLButtonElement>('sla-config-save').disabled).toBe(false);
+    fireEvent.click(screen.getByTestId('sla-config-save'));
+    await waitFor(() =>
+      expect(putCalls.some((c) => c.path === '/customers/102/sla-config')).toBe(true),
+    );
 
+    // Return to A -> still locked while postWriteGetA is pending
     await selectCustomer('Ngân hàng A');
-    await screen.findByTestId('sla-config-retry-reload');
+    await screen.findByTestId('sla-config-running-hours');
+    expect(screen.getByTestId<HTMLButtonElement>('sla-config-save').disabled).toBe(true);
+
+    // Resolve A's post-write GET -> A unlocks and can save v2 with base_version: 1
+    await act(async () => {
+      postWriteGetA.resolve(aServer);
+      await postWriteGetA.promise;
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId<HTMLInputElement>('sla-config-running-hours').readOnly).toBe(false),
+    );
+    fireEvent.change(screen.getByTestId('sla-config-running-hours'), { target: { value: '17' } });
+    fireEvent.click(screen.getByTestId('sla-config-save'));
+    await waitFor(() =>
+      expect(putCalls.filter((c) => c.path === '/customers/101/sla-config')).toHaveLength(2),
+    );
+    expect(
+      putCalls.filter((c) => c.path === '/customers/101/sla-config')[1]?.body['base_version'],
+    ).toBe(1);
   });
 
   it('11-16.7: S7 config write resolving error after scope change displays no error', async () => {

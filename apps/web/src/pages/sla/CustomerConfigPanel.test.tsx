@@ -1,7 +1,7 @@
 import { MantineProvider } from '@mantine/core';
 import { ApiRequestError } from '@vpm/api-client';
 import type { CustomerDto, Page, Permission, SlaConfigDto } from '@vpm/shared';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../../e2e/helpers-core';
@@ -175,16 +175,24 @@ describe('SLA-01 CustomerConfigPanel (11-5, 11-12, 11-19, 11-11)', () => {
     expect(putBodies[1]?.['running_hours_per_day']).toBe(16);
   });
 
-  it('11-12: missing customer.view locks panel with permission message and never mounts CustomerField or fetches customers', () => {
+  it('11-12: missing customer.view locks panel with permission message in vi/en and never mounts CustomerField or fetches customers', async () => {
     const requestSpy = vi.spyOn(http, 'request').mockResolvedValue([]);
     renderPanel(['sla.manage']);
 
     expectSafe(
       document.body.textContent?.includes('Thiếu quyền Xem khách hàng') === true,
-      'Thiếu customer.view phải nêu rõ quyền cần cấp',
+      'Thiếu customer.view phải nêu rõ quyền cần cấp tiếng Việt',
     );
     expect(customerFieldSpy.mounts).toBe(0);
     expect(requestSpy).toHaveBeenCalledTimes(0);
+
+    await act(async () => {
+      await i18n.changeLanguage('en');
+    });
+    expectSafe(
+      document.body.textContent?.includes('Missing permission View customers') === true,
+      'Thiếu customer.view phải nêu rõ quyền cần cấp tiếng Anh',
+    );
   });
 
   it('11-19: pressing Enter in CustomerField search input prevents default and triggers 0 PUT', async () => {
@@ -322,7 +330,7 @@ describe('SLA-01 CustomerConfigPanel (11-5, 11-12, 11-19, 11-11)', () => {
     });
   });
 
-  it('11-11.3: config overlapping conflict locks Save until resolved; mine vs theirs yields exact body', async () => {
+  it('11-11.3: config overlapping conflicts lock Save until ALL resolved; mine vs theirs yields exact bodies', async () => {
     let serverConfig = makeConfig(101, { is_default: false, rule_version: 2 });
     let failFirstPut = true;
     const putBodies: Array<Record<string, unknown>> = [];
@@ -341,18 +349,33 @@ describe('SLA-01 CustomerConfigPanel (11-5, 11-12, 11-19, 11-11)', () => {
             is_default: false,
             rule_version: 5,
             feedback_threshold_minutes: 90,
+            running_hours_per_day: 18,
           });
           return Promise.reject(new ApiRequestError(409, 'STALE_VERSION', 'stale'));
         }
         putBodies.push(opts?.body as Record<string, unknown>);
-        return Promise.resolve(makeConfig(101, { is_default: false, rule_version: 6 }));
+        serverConfig = makeConfig(101, {
+          is_default: false,
+          rule_version: 6,
+          feedback_threshold_minutes: (opts?.body as Record<string, unknown>)[
+            'feedback_threshold_minutes'
+          ] as number,
+          early_arrival_warn_minutes: (opts?.body as Record<string, unknown>)[
+            'early_arrival_warn_minutes'
+          ] as number,
+          running_hours_per_day: (opts?.body as Record<string, unknown>)[
+            'running_hours_per_day'
+          ] as number,
+        });
+        return Promise.resolve(serverConfig);
       }
       return Promise.resolve([]);
     });
 
-    renderPanel();
+    const first = renderPanel();
     await selectCustomer('Ngân hàng A');
     fireEvent.change(await screen.findByTestId('sla-config-feedback'), { target: { value: '60' } });
+    fireEvent.change(screen.getByTestId('sla-config-running-hours'), { target: { value: '15' } });
     fireEvent.change(screen.getByTestId('sla-config-warn'), { target: { value: '240' } });
     fireEvent.click(screen.getByRole('button', { name: 'Lưu cấu hình' }));
     await screen.findByTestId('stale-load-latest');
@@ -361,19 +384,59 @@ describe('SLA-01 CustomerConfigPanel (11-5, 11-12, 11-19, 11-11)', () => {
     fireEvent.click(screen.getByTestId('stale-merge'));
 
     await screen.findByTestId('stale-choose-mine-feedback_threshold_minutes');
+    await screen.findByTestId('stale-choose-mine-running_hours_per_day');
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Lưu cấu hình' }).disabled).toBe(
       true,
     );
 
+    // Selecting 1 of 2 keeps Save disabled
     fireEvent.click(screen.getByTestId('stale-choose-mine-feedback_threshold_minutes'));
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Lưu cấu hình' }).disabled).toBe(
+      true,
+    );
+
+    // Selecting 2nd unlocks Save -> submit mine
+    fireEvent.click(screen.getByTestId('stale-choose-mine-running_hours_per_day'));
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Lưu cấu hình' }).disabled).toBe(
       false,
     );
     fireEvent.click(screen.getByRole('button', { name: 'Lưu cấu hình' }));
     await waitFor(() => expect(putBodies).toHaveLength(1));
-    expect(putBodies[0]?.['feedback_threshold_minutes']).toBe(60);
-    expect(putBodies[0]?.['early_arrival_warn_minutes']).toBe(240);
-    expect(putBodies[0]?.['base_version']).toBe(5);
+    expect(putBodies[0]).toStrictEqual({
+      feedback_threshold_minutes: 60,
+      early_arrival_warn_minutes: 240,
+      subtract_pause: false,
+      running_hours_per_day: 15,
+      base_version: 5,
+    });
+    first.unmount();
+
+    // Second pass: choose theirs for both conflicts while keeping non-conflicting warn=240
+    serverConfig = makeConfig(101, { is_default: false, rule_version: 2 });
+    failFirstPut = true;
+    clearScopedWriteState();
+    renderPanel();
+    await selectCustomer('Ngân hàng A');
+    fireEvent.change(await screen.findByTestId('sla-config-feedback'), { target: { value: '60' } });
+    fireEvent.change(screen.getByTestId('sla-config-running-hours'), { target: { value: '15' } });
+    fireEvent.change(screen.getByTestId('sla-config-warn'), { target: { value: '240' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu cấu hình' }));
+    await screen.findByTestId('stale-load-latest');
+    fireEvent.click(screen.getByTestId('stale-load-latest'));
+    await screen.findByTestId('stale-merge');
+    fireEvent.click(screen.getByTestId('stale-merge'));
+
+    fireEvent.click(await screen.findByTestId('stale-choose-theirs-feedback_threshold_minutes'));
+    fireEvent.click(screen.getByTestId('stale-choose-theirs-running_hours_per_day'));
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu cấu hình' }));
+    await waitFor(() => expect(putBodies).toHaveLength(2));
+    expect(putBodies[1]).toStrictEqual({
+      feedback_threshold_minutes: 90,
+      early_arrival_warn_minutes: 240,
+      subtract_pause: false,
+      running_hours_per_day: 18,
+      base_version: 5,
+    });
   });
 
   it('11-11.4: config discard replaces inputs with latest and fires 0 PUT', async () => {
@@ -451,5 +514,72 @@ describe('SLA-01 CustomerConfigPanel (11-5, 11-12, 11-19, 11-11)', () => {
     fireEvent.click(screen.getByTestId('stale-retry-load'));
     await screen.findByTestId('stale-merge');
     expect(gets).toBe(3);
+  });
+
+  it('11-13.3: config PUT errors (unknown path 400, 404, 429 LOCK_TIMEOUT) show safe general error in vi/en, keep draft, and re-enable Save', async () => {
+    const errors = [
+      new ApiRequestError(400, 'VALIDATION_FAILED', 'raw cfg 400', {
+        issues: [{ path: ['unknown_cfg_field'], message: 'raw' }],
+      }),
+      new ApiRequestError(404, 'NOT_FOUND', 'raw cfg 404'),
+      new ApiRequestError(429, 'RATE_LIMITED', 'raw cfg 429', {
+        reason: 'LOCK_TIMEOUT',
+        current_version: 88888,
+      }),
+    ];
+    let putIdx = 0;
+    vi.spyOn(http, 'request').mockImplementation((method, path) => {
+      if (path === '/customers') {
+        return Promise.resolve(CUSTOMERS_PAGE);
+      }
+      if (path === '/customers/101/sla-config' && method === 'GET') {
+        return Promise.resolve(makeConfig(101, { is_default: false, rule_version: 2 }));
+      }
+      if (method === 'PUT') {
+        const err = errors[putIdx]!;
+        putIdx += 1;
+        return Promise.reject(err);
+      }
+      return Promise.resolve([]);
+    });
+
+    renderPanel();
+    await selectCustomer('Ngân hàng A');
+    const fbInput = await screen.findByTestId<HTMLInputElement>('sla-config-feedback');
+    fireEvent.change(fbInput, { target: { value: '55' } });
+
+    const expectations: Array<{ vi: string; en: string; forbidden: string[] }> = [
+      { vi: 'Dữ liệu nhập chưa hợp lệ', en: 'invalid', forbidden: ['raw cfg 400'] },
+      { vi: 'Không tìm thấy dữ liệu yêu cầu', en: 'not found', forbidden: ['raw cfg 404'] },
+      {
+        vi: 'Hệ thống đang bận xử lý dữ liệu liên quan',
+        en: 'related data',
+        forbidden: ['raw cfg 429', '88888'],
+      },
+    ];
+
+    for (const exp of expectations) {
+      await act(async () => {
+        await i18n.changeLanguage('vi');
+      });
+      fireEvent.click(screen.getByTestId('sla-config-save'));
+      await waitFor(() =>
+        expectSafe(
+          document.body.textContent?.includes(exp.vi) === true &&
+            exp.forbidden.every((f) => !document.body.textContent?.includes(f)),
+          'Lỗi PUT cấu hình phải hiện bản dịch chung tiếng Việt và không lộ dữ liệu thô',
+        ),
+      );
+      expect(fbInput.value).toBe('55');
+      expect(screen.getByTestId<HTMLButtonElement>('sla-config-save').disabled).toBe(false);
+
+      await act(async () => {
+        await i18n.changeLanguage('en');
+      });
+      expectSafe(
+        document.body.textContent?.includes(exp.en) === true,
+        'Lỗi PUT cấu hình phải dịch sang tiếng Anh',
+      );
+    }
   });
 });

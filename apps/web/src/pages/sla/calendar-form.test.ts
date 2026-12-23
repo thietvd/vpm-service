@@ -368,5 +368,23 @@ describe('pages/sla/calendar-form (11-F7 to 11-F10)', () => {
     ]);
     expect(r4.merged.some((r) => r.date === '2027-05-01')).toBe(false);
     expect(new Set(r4.merged.map((r) => r.date)).size).toBe(r4.merged.length);
+
+    // (5) R-14: I moved 2027-01-01 (with key h-2027-01-01) to 2027-01-02 while other renamed 2027-01-01 -> unique row keys
+    const mine5: HolidayRow[] = [
+      { key: 'h-2027-01-01', date: '2027-01-02', name: 'Tết' },
+      { key: 'h-2027-04-30', date: '2027-04-30', name: 'Lễ Y cũ' },
+      { key: 'h-2027-05-01', date: '2027-05-01', name: 'Lễ Z' },
+    ];
+    const new5: HolidayInput[] = [
+      { date: '2027-01-01', name: 'Tết Dương lịch mới' },
+      { date: '2027-04-30', name: 'Lễ Y cũ' },
+      { date: '2027-05-01', name: 'Lễ Z' },
+    ];
+    const r5 = mergeHolidays(mine5, oldBase, new5);
+    expect(r5.conflicts).toStrictEqual([
+      { path: '2027-01-01', mine: null, theirs: 'Tết Dương lịch mới' },
+    ]);
+    expect(new Set(r5.merged.map((r) => r.date)).size).toBe(r5.merged.length);
+    expect(new Set(r5.merged.map((r) => r.key)).size).toBe(r5.merged.length);
   });
 });

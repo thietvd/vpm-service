@@ -264,7 +264,7 @@ describe('SLA-01 LevelFormModal', () => {
     }
   });
 
-  it('11-11.3: commitment overlapping conflict locks Save until resolved; choosing mine vs theirs yields exact body', async () => {
+  it('11-11.3: commitment overlapping conflicts lock Save until ALL resolved; mine vs theirs yields exact body', async () => {
     const base = makeLevel();
     const latest = makeLevel({
       commitments: {
@@ -272,7 +272,7 @@ describe('SLA-01 LevelFormModal', () => {
           id: 1,
           with_part: false,
           response_hours: 1,
-          handling_hours: 2,
+          handling_hours: 5,
           tat_hours: 10,
           early_arrival_warn_minutes: 30,
           version: 5,
@@ -288,15 +288,24 @@ describe('SLA-01 LevelFormModal', () => {
     fireEvent.change(screen.getByTestId('sla-without_part-response_hours'), {
       target: { value: '1.5' },
     });
+    fireEvent.change(screen.getByTestId('sla-without_part-handling_hours'), {
+      target: { value: '3.5' },
+    });
     fireEvent.change(screen.getByTestId('sla-without_part-tat_hours'), { target: { value: '7' } });
     rerenderProps({ staleDetectedSeq: 1 });
     fireEvent.click(screen.getByTestId('stale-load-latest'));
     await screen.findByTestId('stale-merge');
     fireEvent.click(screen.getByTestId('stale-merge'));
 
+    await screen.findByTestId('stale-choose-mine-without_part.handling_hours');
     await screen.findByTestId('stale-choose-mine-without_part.tat_hours');
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(true);
 
+    // Selecting only 1 of 2 conflicts keeps Save locked
+    fireEvent.click(screen.getByTestId('stale-choose-mine-without_part.handling_hours'));
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(true);
+
+    // Selecting the 2nd unlocks Save
     fireEvent.click(screen.getByTestId('stale-choose-mine-without_part.tat_hours'));
     const saveBtn = screen.getByRole<HTMLButtonElement>('button', { name: 'Lưu' });
     expect(saveBtn.disabled).toBe(false);
@@ -304,15 +313,18 @@ describe('SLA-01 LevelFormModal', () => {
     expect(onSubmit).toHaveBeenCalledTimes(1);
     const pMine = onSubmit.mock.calls[0]![0];
     if (pMine.kind === 'edit') {
+      expect(pMine.input.commitments?.[0]?.handling_hours).toBe(3.5);
       expect(pMine.input.commitments?.[0]?.tat_hours).toBe(7);
       expect(pMine.input.commitments?.[0]?.base_version).toBe(5);
     }
 
+    fireEvent.click(screen.getByTestId('stale-choose-theirs-without_part.handling_hours'));
     fireEvent.click(screen.getByTestId('stale-choose-theirs-without_part.tat_hours'));
     fireEvent.click(screen.getByRole('button', { name: 'Lưu' }));
     expect(onSubmit).toHaveBeenCalledTimes(2);
     const pTheirs = onSubmit.mock.calls[1]![0];
     if (pTheirs.kind === 'edit') {
+      expect(pTheirs.input.commitments?.[0]?.handling_hours).toBe(5);
       expect(pTheirs.input.commitments?.[0]?.tat_hours).toBe(10);
       expect(pTheirs.input.commitments?.[0]?.response_hours).toBe(1.5);
       expect(pTheirs.input.commitments?.[0]?.base_version).toBe(5);
@@ -369,7 +381,7 @@ describe('SLA-01 LevelFormModal', () => {
     expect(loadLatest).toHaveBeenCalledTimes(2);
   });
 
-  it('11-13.1: maps commitments.0.tat_hours to sent with_part branch and hides raw backend message', () => {
+  it('11-13.1: maps commitments.0.tat_hours to sent with_part branch in vi/en, keeps draft, and hides raw backend message', async () => {
     const base = makeLevel();
     const { onSubmit, rerenderProps } = renderModal({ settledLevel: base });
 
@@ -382,18 +394,41 @@ describe('SLA-01 LevelFormModal', () => {
     });
     rerenderProps({ submitError: err400 });
 
-    const withTatInput = screen.getByTestId('sla-with_part-tat_hours');
-    const withoutTatInput = screen.getByTestId('sla-without_part-tat_hours');
+    const withTatInput = screen.getByTestId<HTMLInputElement>('sla-with_part-tat_hours');
+    const withoutTatInput = screen.getByTestId<HTMLInputElement>('sla-without_part-tat_hours');
+    expect(withTatInput.value).toBe('9');
     expect(withTatInput.getAttribute('aria-invalid')).toBe('true');
     expect(withoutTatInput.getAttribute('aria-invalid')).not.toBe('true');
+    const describedId = withTatInput.getAttribute('aria-describedby') ?? '';
+    const errTextVi = describedId
+      .split(/\s+/)
+      .map((id) => document.getElementById(id)?.textContent ?? '')
+      .join(' ');
     expectSafe(
-      !document.body.textContent?.includes('Secret backend message 999'),
-      'Không được hiện message thô của máy chủ',
+      errTextVi.includes('Dữ liệu nhập chưa hợp lệ') &&
+        !document.body.textContent?.includes('Secret backend message 999'),
+      'Lỗi gắn đúng ô with_part.tat_hours tiếng Việt và không lộ message thô',
+    );
+
+    await act(async () => {
+      await i18n.changeLanguage('en');
+    });
+    const errTextEn = describedId
+      .split(/\s+/)
+      .map((id) => document.getElementById(id)?.textContent ?? '')
+      .join(' ');
+    expectSafe(
+      errTextEn.includes('invalid') &&
+        withTatInput.value === '9' &&
+        !document.body.textContent?.includes('Secret backend message 999'),
+      'Đổi ngôn ngữ sang en phải cập nhật lỗi đúng ô và giữ nháp',
     );
   });
 
-  it('11-13.3: unknown path, 404, and 429 LOCK_TIMEOUT show general translated error in vi and en without raw message or version', async () => {
+  it('11-13.3: unknown path, 404, and 429 LOCK_TIMEOUT show general translated error in vi/en, keep draft, and keep Save enabled', async () => {
     const { rerenderProps } = renderModal();
+    const nameInput = screen.getByTestId<HTMLInputElement>('sla-level-name');
+    fireEvent.change(nameInput, { target: { value: 'Mức Giữ Nháp' } });
 
     const unknownPathErr = new ApiRequestError(400, 'VALIDATION_FAILED', 'raw unknown 555', {
       issues: [{ path: ['unknown_field'], message: 'bad' }],
@@ -405,7 +440,19 @@ describe('SLA-01 LevelFormModal', () => {
         !document.body.textContent?.includes('raw unknown 555'),
       'Đường dẫn lạ phải hiện thông báo chung tiếng Việt',
     );
+    expect(nameInput.value).toBe('Mức Giữ Nháp');
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(false);
+    await act(async () => {
+      await i18n.changeLanguage('en');
+    });
+    expectSafe(
+      document.body.textContent?.includes('invalid') === true,
+      'Đường dẫn lạ phải dịch sang tiếng Anh',
+    );
 
+    await act(async () => {
+      await i18n.changeLanguage('vi');
+    });
     const notFoundErr = new ApiRequestError(404, 'NOT_FOUND', 'raw 404 msg');
     rerenderProps({ submitError: notFoundErr });
     await waitForSafe(
@@ -414,7 +461,19 @@ describe('SLA-01 LevelFormModal', () => {
         !document.body.textContent?.includes('raw 404 msg'),
       '404 phải hiện thông báo chung tiếng Việt',
     );
+    expect(nameInput.value).toBe('Mức Giữ Nháp');
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(false);
+    await act(async () => {
+      await i18n.changeLanguage('en');
+    });
+    expectSafe(
+      document.body.textContent?.includes('not found') === true,
+      '404 phải dịch sang tiếng Anh',
+    );
 
+    await act(async () => {
+      await i18n.changeLanguage('vi');
+    });
     const lockErr = new ApiRequestError(429, 'RATE_LIMITED', 'lock msg 777', {
       reason: 'LOCK_TIMEOUT',
       current_version: 7654321,
@@ -427,13 +486,122 @@ describe('SLA-01 LevelFormModal', () => {
         !document.body.textContent?.includes('7654321'),
       '429 LOCK_TIMEOUT phải hiện bản dịch chung và không lộ message hay current_version',
     );
+    expect(nameInput.value).toBe('Mức Giữ Nháp');
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(false);
 
     await act(async () => {
       await i18n.changeLanguage('en');
     });
     expectSafe(
       document.body.textContent?.includes('related data') === true,
-      'Đổi ngôn ngữ sang en phải cập nhật lỗi chung ngay',
+      '429 LOCK_TIMEOUT phải dịch sang tiếng Anh',
+    );
+  });
+
+  it('R-01: early warning label and blank-uses-customer-threshold hint in vi/en while empty submits null', async () => {
+    const { onSubmit } = renderModal();
+    const warnInput = screen.getByTestId<HTMLInputElement>(
+      'sla-without_part-early_arrival_warn_minutes',
+    );
+    expectSafe(
+      document.body.textContent?.includes('Cảnh báo sớm KTV chưa đến (phút)') === true &&
+        warnInput.placeholder === 'Để trống để dùng ngưỡng của khách hàng',
+      'Nhãn và gợi ý tiếng Việt phải nêu rõ để trống là dùng ngưỡng khách hàng',
+    );
+
+    fireEvent.change(warnInput, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu' }));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    const payload = onSubmit.mock.calls[0]![0];
+    if (payload.kind === 'edit') {
+      expect(payload.input.commitments?.[0]?.early_arrival_warn_minutes).toBeNull();
+    }
+
+    await act(async () => {
+      await i18n.changeLanguage('en');
+    });
+    expectSafe(
+      document.body.textContent?.includes('Early warning: engineer not arrived (min)') === true &&
+        warnInput.placeholder === "Leave blank to use the customer's threshold",
+      'Nhãn và gợi ý tiếng Anh phải nêu rõ để trống là dùng ngưỡng khách hàng',
+    );
+  });
+
+  it('R-03: after resolving conflicts, unavailable source locks Save and shows Reload; choice buttons disabled while submitting', async () => {
+    const base = makeLevel();
+    const latest = makeLevel({
+      commitments: {
+        without_part: makeCommitment({ id: 1, with_part: false, tat_hours: 10, version: 5 }),
+        with_part: base.commitments.with_part,
+      },
+    });
+    const { onRetryBase, rerenderProps } = renderModal({
+      settledLevel: base,
+      baseStatus: 'ready',
+      onLoadLatest: vi.fn(() => Promise.resolve(latest)),
+    });
+
+    fireEvent.change(screen.getByTestId('sla-without_part-tat_hours'), { target: { value: '7' } });
+    rerenderProps({ staleDetectedSeq: 1 });
+    fireEvent.click(screen.getByTestId('stale-load-latest'));
+    await screen.findByTestId('stale-merge');
+    fireEvent.click(screen.getByTestId('stale-merge'));
+
+    const mineBtn = await screen.findByTestId<HTMLButtonElement>(
+      'stale-choose-mine-without_part.tat_hours',
+    );
+    fireEvent.click(mineBtn);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(false);
+
+    // Source becomes unavailable -> Save locks and Retry button appears inside modal
+    rerenderProps({ staleDetectedSeq: 1, baseStatus: 'unavailable' });
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(true);
+    const retryBtn = screen.getByTestId('sla-level-retry-base');
+    fireEvent.click(retryBtn);
+    expect(onRetryBase).toHaveBeenCalledTimes(1);
+
+    // Source ready again & submitting -> choice buttons disabled
+    rerenderProps({ staleDetectedSeq: 1, baseStatus: 'ready', isSubmitting: true });
+    expect(
+      screen.getByTestId<HTMLButtonElement>('stale-choose-mine-without_part.tat_hours').disabled,
+    ).toBe(true);
+    expect(
+      screen.getByTestId<HTMLButtonElement>('stale-choose-theirs-without_part.tat_hours').disabled,
+    ).toBe(true);
+    fireEvent.click(screen.getByTestId('stale-choose-theirs-without_part.tat_hours'));
+    expect(screen.getByTestId<HTMLInputElement>('sla-without_part-tat_hours').value).toBe('7');
+  });
+
+  it('R-07: conflict panel keeps literal "true"/"false" for level name and translates only boolean fields in vi/en', async () => {
+    const base = makeLevel({ name: 'Mức Gốc', active: true });
+    const latest = makeLevel({ name: 'false', active: false });
+    const { rerenderProps } = renderModal({
+      settledLevel: base,
+      onLoadLatest: vi.fn(() => Promise.resolve(latest)),
+    });
+
+    fireEvent.change(screen.getByTestId('sla-level-name'), { target: { value: 'true' } });
+    rerenderProps({ staleDetectedSeq: 1 });
+    fireEvent.click(screen.getByTestId('stale-load-latest'));
+    await screen.findByTestId('stale-merge');
+    fireEvent.click(screen.getByTestId('stale-merge'));
+
+    const panel = await screen.findByTestId('stale-version-panel');
+    expectSafe(
+      panel.textContent?.includes('Của tôi: true') === true &&
+        panel.textContent?.includes('Bản mới: false') === true &&
+        panel.textContent?.includes('Bật') === false &&
+        panel.textContent?.includes('Tắt') === false,
+      'Tên mức là "true"/"false" phải hiện nguyên chữ tiếng Việt',
+    );
+
+    await act(async () => {
+      await i18n.changeLanguage('en');
+    });
+    expectSafe(
+      panel.textContent?.includes('Mine: true') === true &&
+        panel.textContent?.includes('Latest: false') === true,
+      'Tên mức là "true"/"false" phải hiện nguyên chữ tiếng Anh',
     );
   });
 });

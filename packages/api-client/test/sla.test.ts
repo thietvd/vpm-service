@@ -186,7 +186,8 @@ describe('SLA endpoints (@vpm/api-client — Task 11)', () => {
       ],
     };
     expect(() => updateSlaLevel(http, 10, duplicateInput)).toThrow();
-    expectSafe(calls.length === 2, 'Duplicate with_part must trigger 0 HTTP requests');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expectSafe(calls.length === 2, 'Validation failure must invoke 0 extra fetch calls');
   });
 
   it('11-C1: getSlaConfig and updateSlaConfig send exact URL, method, CSRF, signal, and keep false and null base_version', async () => {
