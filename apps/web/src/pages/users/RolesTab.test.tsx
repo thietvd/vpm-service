@@ -536,7 +536,7 @@ describe('AD-01 RolesTab', () => {
         if (order === 'trước') await saveGate.promise;
         await Promise.resolve();
       });
-      await waitForSafe(() => pageShows(SAVED_GENERIC), 'Nguồn phải bị từ chối');
+      await waitForSafe(() => pageShows(SAVED_GENERIC), 'Bị từ chối thì chỉ báo đã lưu, không kèm tên');
       await act(async () => {
         saveGate.resolve();
         await Promise.resolve();
