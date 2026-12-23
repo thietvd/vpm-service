@@ -305,6 +305,7 @@ describe('SLA-01 CustomerConfigPanel async sync (S1–S8 and denied cleanup)', (
   it('11-16.6: S6 per-customer lock holds A post-write GET pending while B saves freely, then fresh GET unlocks A for v2', async () => {
     let aGets = 0;
     const postWriteGetA = createDeferred<SlaConfigDto>();
+    const returnGetA = createDeferred<SlaConfigDto>();
     const putCalls: Array<{ path: string; body: Record<string, unknown> }> = [];
     let aServer = makeConfig(101);
     let bServer = makeConfig(102);
@@ -317,6 +318,9 @@ describe('SLA-01 CustomerConfigPanel async sync (S1–S8 and denied cleanup)', (
         aGets += 1;
         if (aGets === 2) {
           return postWriteGetA.promise;
+        }
+        if (aGets === 3) {
+          return returnGetA.promise;
         }
         return Promise.resolve(aServer);
       }
@@ -359,17 +363,20 @@ describe('SLA-01 CustomerConfigPanel async sync (S1–S8 and denied cleanup)', (
     await waitFor(() =>
       expect(putCalls.some((c) => c.path === '/customers/102/sla-config')).toBe(true),
     );
+    await waitFor(() => expect(screen.queryByTestId('sla-config-default-badge')).toBeNull());
 
-    // Return to A -> still locked while postWriteGetA is pending
+    // Return to A -> GET #3 fails -> A is STILL in its own awaiting_reload phase (shows retry-reload)
     await selectCustomer('Ngân hàng A');
-    await screen.findByTestId('sla-config-running-hours');
-    expect(screen.getByTestId<HTMLButtonElement>('sla-config-save').disabled).toBe(true);
-
-    // Resolve A's post-write GET -> A unlocks and can save v2 with base_version: 1
+    await waitFor(() => expect(aGets).toBe(3));
     await act(async () => {
-      postWriteGetA.resolve(aServer);
-      await postWriteGetA.promise;
+      returnGetA.reject(new ApiRequestError(500, 'INTERNAL_ERROR', 'reload A err'));
+      await returnGetA.promise.catch(() => {});
     });
+    const retryA = await screen.findByTestId('sla-config-retry-reload');
+
+    // Retry GET #4 for A returns fresh v1 -> A unlocks and saves v2 with base_version: 1
+    fireEvent.click(retryA);
+    await waitFor(() => expect(screen.queryByTestId('sla-config-retry-reload')).toBeNull());
     await waitFor(() =>
       expect(screen.getByTestId<HTMLInputElement>('sla-config-running-hours').readOnly).toBe(false),
     );
