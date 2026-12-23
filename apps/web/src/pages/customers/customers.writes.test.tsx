@@ -50,6 +50,10 @@ vi.mock('../../queries/customers', async (importOriginal) => {
       const handle = actual.useBranchMutations(customerId);
       return { ...handle, update: wrap('branch', handle.update) };
     },
+    useContactMutations: (customerId: number) => {
+      const handle = actual.useContactMutations(customerId);
+      return { ...handle, update: wrap('contact', handle.update) };
+    },
   };
 });
 
@@ -59,7 +63,7 @@ const loadLatestButton = () =>
 const updateCalls = (kind: EditKind) =>
   hook.update.mock.calls.filter(([called]) => called === kind.kind).length;
 
-const [INFO, BRANCH] = EDIT_KINDS;
+const [INFO, BRANCH, CONTACT] = EDIT_KINDS;
 
 describe('10-11, tầng màn với hook ghi', () => {
   setupCustomerTests();
@@ -167,7 +171,11 @@ describe('10-11, tầng màn với hook ghi', () => {
       },
     });
     const read = () =>
-      kind.kind === 'customer' ? view.customers.get(20) : [view.branches.get(31)];
+      ({
+        customer: () => view.customers.get(20),
+        branch: () => [view.branches.get(31)],
+        contact: () => ({ items: [view.contacts.get(51)], total: 1 }),
+      })[kind.kind]();
     const oldData = read();
     type(other.otherField, 'Giá trị khối kia');
     fireEvent.click(saveButton());
@@ -225,7 +233,7 @@ describe('10-11, tầng màn với hook ghi', () => {
         putsOf() === 2 && last['base_version'] === 2 && last['name'] === 'Tên Sửa Lại',
         'PUT thứ hai phải theo bản mới',
       );
-      const button = kind.kind === 'customer' ? kind.openButton : 'Thêm chi nhánh';
+      const button = kind.blockButton;
       await waitForSafe(() => !pageButton(button).disabled, 'Khóa của khối phải mở lại');
     };
     return { ...view, gates, serveNew, loadAndSave, putsOf };
@@ -234,6 +242,7 @@ describe('10-11, tầng màn với hook ghi', () => {
   describe.each([
     { kind: INFO, other: BRANCH },
     { kind: BRANCH, other: INFO },
+    { kind: CONTACT, other: BRANCH },
   ])('khối $kind.label nhận 409 khi khối $other.label đang ghi', ({ kind, other }) => {
     it('10-11.S3e: GET sau 409 bị hủy, GET thay thế về thì mới tải được bản mới và lưu lại', async () => {
       const { gates, serveNew, loadAndSave } = await conflictDuringOtherWrite(kind, other);

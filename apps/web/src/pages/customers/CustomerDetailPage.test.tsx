@@ -75,17 +75,6 @@ describe('CU-02 CustomerDetailPage', () => {
     },
   );
 
-  it('10-1.5 [Hồi quy]: CU-02 của 10A không gọi cấu hình hay liên hệ', async () => {
-    const { requests } = mockCustomerApi();
-    renderCustomers('/khach-hang/20');
-    await row(31);
-    expectExactIdSet(
-      [...new Set(requests.map((item) => item.path))],
-      ['/customers/20', '/customers/20/branches', '/catalog/BRANCH_TYPE', '/me/preferences'],
-      'Các đường dẫn đã gọi',
-    );
-  });
-
   it.each([
     [
       'ADMIN',
@@ -357,7 +346,9 @@ describe('CU-02 CustomerDetailPage', () => {
     });
     renderCustomers('/khach-hang/20');
     await row(31);
-    fireEvent.click(screen.getByRole('button', { name: 'Cột hiển thị' }));
+    fireEvent.click(
+      within(screen.getByTestId('customer-branches')).getByRole('button', { name: 'Cột hiển thị' }),
+    );
     const box = await screen.findByRole('dialog');
     fireEvent.click(await within(box).findByRole('checkbox', { name: 'Loại chi nhánh' }));
     fireEvent.click(within(box).getByRole('button', { name: 'Lưu tùy chọn' }));
@@ -392,7 +383,9 @@ describe('CU-02 CustomerDetailPage', () => {
     });
     renderCustomers('/khach-hang/20');
     await row(31);
-    fireEvent.click(screen.getByRole('button', { name: 'Cột hiển thị' }));
+    fireEvent.click(
+      within(screen.getByTestId('customer-branches')).getByRole('button', { name: 'Cột hiển thị' }),
+    );
     const box = await screen.findByRole('dialog');
     fireEvent.click(await within(box).findByRole('button', { name: 'Đặt lại mặc định' }));
     await waitForSafe(() => preferenceWrites().length === 1, 'Phải gửi PUT tùy chọn');

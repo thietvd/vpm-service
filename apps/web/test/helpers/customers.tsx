@@ -5,6 +5,9 @@ import type {
   BranchDto,
   BranchType,
   CatalogItemDto,
+  ContactDto,
+  ContactGender,
+  CustomerConfigDto,
   CustomerDto,
   Permission,
   UserPreferenceDto,
@@ -63,11 +66,75 @@ export function makeBranch(overrides: Partial<BranchDto> = {}): BranchDto {
   };
 }
 
-function branchType(code: BranchType, label: string, active: boolean): CatalogItemDto {
+export function makeContact(overrides: Partial<ContactDto> = {}): ContactDto {
+  return {
+    ...TIMES,
+    id: 51,
+    customer_id: 20,
+    name: 'Liên Hệ Một',
+    gender: 'MALE',
+    title: 'Chức danh mẫu',
+    duty: 'Việc mẫu',
+    office_phone: '0900000512',
+    mobile_phone: '0900000511',
+    home_phone: null,
+    email: 'lien.he.51@example.com',
+    version: 1,
+    ...overrides,
+  };
+}
+
+/** Cấu hình chưa lưu lần nào, như máy chủ trả. */
+export const DEFAULT_CONFIG: CustomerConfigDto = {
+  bank_notify_config: {
+    to: [],
+    cc: [],
+    events: {
+      NEW: false,
+      ASSIGN: false,
+      PAUSE: false,
+      ARRIVED: false,
+      SOLVING: false,
+      SOLVED: false,
+      APPROVAL: false,
+    },
+  },
+  d10_review_rules: [
+    { match: 'prefix', pattern: 'Mẫu Đầu' },
+    { match: 'contains', pattern: 'Mẫu Chứa' },
+  ],
+  is_default: true,
+  version: null,
+};
+
+export function makeConfig(overrides: Partial<CustomerConfigDto> = {}): CustomerConfigDto {
+  return {
+    bank_notify_config: {
+      to: ['nhan.1@example.com', 'nhan.2@example.com', 'nhan.3@example.com'],
+      cc: ['gui.1@example.com'],
+      events: { ...DEFAULT_CONFIG.bank_notify_config.events, NEW: true, SOLVED: true },
+    },
+    d10_review_rules: [
+      { match: 'prefix', pattern: 'Quy tắc A' },
+      { match: 'contains', pattern: 'Quy tắc B' },
+      { match: 'prefix', pattern: 'Quy tắc C' },
+    ],
+    is_default: false,
+    version: 1,
+    ...overrides,
+  };
+}
+
+function catalogItem(
+  group: 'BRANCH_TYPE' | 'GENDER',
+  code: BranchType | ContactGender,
+  label: string,
+  active: boolean,
+): CatalogItemDto {
   return {
     ...TIMES,
     id: code.length,
-    group: 'BRANCH_TYPE',
+    group,
     code,
     parent_code: null,
     label_vi: label,
@@ -79,9 +146,14 @@ function branchType(code: BranchType, label: string, active: boolean): CatalogIt
 
 /** Loại TEST đã ngừng dùng. */
 export const BRANCH_TYPE_ITEMS: CatalogItemDto[] = [
-  branchType('ONSITE', 'Tại chỗ', true),
-  branchType('OFFSITE', 'Ngoài chỗ', true),
-  branchType('TEST', 'Chạy thử', false),
+  catalogItem('BRANCH_TYPE', 'ONSITE', 'Tại chỗ', true),
+  catalogItem('BRANCH_TYPE', 'OFFSITE', 'Ngoài chỗ', true),
+  catalogItem('BRANCH_TYPE', 'TEST', 'Chạy thử', false),
+];
+
+export const genderItems = (femaleActive = true): CatalogItemDto[] => [
+  catalogItem('GENDER', 'MALE', 'Nam', true),
+  catalogItem('GENDER', 'FEMALE', 'Nữ', femaleActive),
 ];
 
 export interface Captured {
@@ -111,9 +183,30 @@ function applyPut<T extends { version: number }>(current: T, body: Record<string
     : { ...next, version: current.version + 1 };
 }
 
+/** Như trên, nhưng lần lưu đầu luôn tạo dòng mới dù giá trị trùng mặc định. */
+function applyConfigPut(
+  current: CustomerConfigDto,
+  body: Record<string, unknown>,
+): CustomerConfigDto {
+  if (current.version !== null) {
+    return applyPut({ ...current, version: current.version }, body);
+  }
+  if (body['base_version'] !== null) {
+    throw new ApiRequestError(409, 'STALE_VERSION', RAW_CANARY, { current_version: null });
+  }
+  const { bank_notify_config: notify, d10_review_rules: rules } = body as Pick<
+    CustomerConfigDto,
+    'bank_notify_config' | 'd10_review_rules'
+  >;
+  return { bank_notify_config: notify, d10_review_rules: rules, is_default: false, version: 1 };
+}
+
 export interface MockOptions {
   customers?: CustomerDto[];
   branches?: BranchDto[];
+  contacts?: ContactDto[];
+  /** Cấu hình theo khách hàng. Khách hàng không khai thì là bộ mặc định chưa lưu. */
+  configs?: Record<number, CustomerConfigDto>;
   handler?: CustomerHandler;
   preference?: Partial<UserPreferenceDto>;
 }
@@ -124,11 +217,20 @@ export function mockCustomerApi({
     makeBranch(),
     makeBranch({ id: 41, customer_id: 21, name: 'Nhánh B' }),
   ],
+  contacts: initialContacts = [
+    makeContact(),
+    makeContact({ id: 61, customer_id: 21, name: 'Liên Hệ B' }),
+  ],
+  configs: initialConfigs = { 20: makeConfig(), 21: makeConfig() },
   handler,
   preference = {},
 }: MockOptions = {}) {
   const customers = new Map(initialCustomers.map((item) => [item.id, item]));
   const branches = new Map(initialBranches.map((item) => [item.id, item]));
+  const contacts = new Map(initialContacts.map((item) => [item.id, item]));
+  const configs = new Map(
+    Object.entries(initialConfigs).map(([id, config]) => [Number(id), config] as const),
+  );
   let savedPreference: Partial<UserPreferenceDto> = preference;
   const requests: Captured[] = [];
 
@@ -141,6 +243,37 @@ export function mockCustomerApi({
       return { screen_code: 'CU-01', columns_json: null, filters_json: null, ...savedPreference };
     }
     if (method === 'GET' && path === '/catalog/BRANCH_TYPE') return BRANCH_TYPE_ITEMS;
+    if (method === 'GET' && path === '/catalog/GENDER') return genderItems();
+    const contactOwner = Number(/^\/customers\/(\d+)\/contacts$/.exec(path)?.[1]);
+    const contactId = Number(/^\/customers\/\d+\/contacts\/(\d+)$/.exec(path)?.[1]);
+    const configOwner = Number(/^\/customers\/(\d+)\/config$/.exec(path)?.[1]);
+    if (method === 'GET' && contactOwner) {
+      const q = query['q'];
+      const found = [...contacts.values()].filter(
+        (item) =>
+          item.customer_id === contactOwner &&
+          (typeof q !== 'string' || item.name.includes(q) || item.mobile_phone.includes(q)),
+      );
+      const page = Number(query['page'] ?? 1);
+      return { items: found.slice((page - 1) * 50, page * 50), total: found.length };
+    }
+    if (method === 'POST' && contactOwner) {
+      const created = makeContact({ id: 902, customer_id: contactOwner, ...body });
+      contacts.set(created.id, created);
+      return created;
+    }
+    if (method === 'PUT' && contacts.has(contactId)) {
+      const next = applyPut(contacts.get(contactId)!, body);
+      contacts.set(contactId, next);
+      return next;
+    }
+    if (configOwner) {
+      const current = configs.get(configOwner) ?? DEFAULT_CONFIG;
+      if (method === 'GET') return current;
+      const next = applyConfigPut(current, body);
+      configs.set(configOwner, next);
+      return next;
+    }
     if (method === 'GET' && path === '/customers') {
       const found = [...customers.values()].filter(
         (item) =>
@@ -199,20 +332,32 @@ export function mockCustomerApi({
     requests,
     customers,
     branches,
-    /** Lệnh ghi của khách hàng, chi nhánh. Không tính lưu tùy chọn cột. */
+    contacts,
+    configs,
+    /** Lệnh ghi của khách hàng, chi nhánh, liên hệ, cấu hình. Không tính lưu tùy chọn cột. */
     writes: () =>
       requests.filter((item) => item.method !== 'GET' && item.path !== '/me/preferences'),
     gets: (path: string) => requests.filter((item) => item.method === 'GET' && item.path === path),
     preferenceWrites: () =>
       requests.filter((item) => item.method === 'PUT' && item.path === '/me/preferences'),
     /** Người khác vừa lưu ở nơi khác. Không đụng cache của màn. */
-    editElsewhere: (kind: 'customer' | 'branch', id: number, patch: Record<string, unknown>) => {
-      const store = (kind === 'customer' ? customers : branches) as Map<
+    editElsewhere: (kind: EditKind['kind'], id: number, patch: Record<string, unknown>) => {
+      const store = { customer: customers, branch: branches, contact: contacts }[kind] as Map<
         number,
         { version: number }
       >;
       const current = store.get(id)!;
       store.set(id, { ...current, ...patch, version: current.version + 1 });
+    },
+    /** Người khác vừa lưu cấu hình, kể cả lần lưu đầu. Không đụng cache của màn. */
+    editConfigElsewhere: (customerId: number, patch: Partial<CustomerConfigDto>) => {
+      const current = configs.get(customerId) ?? DEFAULT_CONFIG;
+      configs.set(customerId, {
+        ...current,
+        is_default: false,
+        ...patch,
+        version: (current.version ?? 0) + 1,
+      });
     },
   };
 }
@@ -413,13 +558,15 @@ export function setupCustomerTests(): void {
   });
 }
 
-/** Hai loại bản ghi sửa được ở CU-02, để một ca chạy cho cả hai. */
+/** Ba loại bản ghi sửa bằng hộp ở CU-02, để một ca chạy cho cả ba. */
 export const EDIT_KINDS = [
   {
     kind: 'customer',
     label: 'thông tin',
     id: 20,
     openButton: 'Sửa thông tin',
+    /** Nút của khối còn hiện cả khi danh sách lỗi. */
+    blockButton: 'Sửa thông tin',
     nameField: 'Tên khách hàng',
     otherField: 'Địa chỉ đăng ký',
     nameKey: 'name',
@@ -435,6 +582,7 @@ export const EDIT_KINDS = [
     label: 'chi nhánh',
     id: 31,
     openButton: 'Sửa chi nhánh Nhánh Một',
+    blockButton: 'Thêm chi nhánh',
     nameField: 'Tên chi nhánh',
     otherField: 'Địa chỉ',
     nameKey: 'name',
@@ -444,6 +592,22 @@ export const EDIT_KINDS = [
     getPath: '/customers/20/branches',
     putPath: '/customers/20/branches/31',
     queryKey: ['customers', 'listBranches', 5, 20],
+  },
+  {
+    kind: 'contact',
+    label: 'liên hệ',
+    id: 51,
+    openButton: 'Sửa liên hệ Liên Hệ Một',
+    blockButton: 'Thêm liên hệ',
+    nameField: 'Tên liên hệ',
+    otherField: 'Chức danh',
+    nameKey: 'name',
+    otherKey: 'title',
+    oldName: 'Liên Hệ Một',
+    oldOther: 'Chức danh mẫu',
+    getPath: '/customers/20/contacts',
+    putPath: '/customers/20/contacts/51',
+    queryKey: ['customers', 'listContacts', 5, 20, { page: 1, page_size: 50 }],
   },
 ] as const;
 

@@ -14,6 +14,7 @@ import { toSourceState, useDeniedQuery } from '../users/useDeniedQuery';
 import { useLatestRecord } from '../users/useLatestRecord';
 import { formatUserDateTime } from '../users/user-helpers';
 import { BranchesPanel } from './BranchesPanel';
+import { ContactsPanel } from './ContactsPanel';
 import { CustomerFormModal, type CustomerFormSubmitPayload } from './CustomerFormModal';
 import { useRecordModal } from './useRecordModal';
 import { SavedNotice } from './WriteFeedback';
@@ -169,7 +170,8 @@ function CustomerDetail({ customerId }: { customerId: number }) {
         </Stack>
       </Card>
 
-      <BranchesPanel key={customerId} customerId={customerId} />
+      <BranchesPanel key={`branches-${customerId}`} customerId={customerId} />
+      <ContactsPanel key={`contacts-${customerId}`} customerId={customerId} />
 
       {modal !== null ? (
         <CustomerFormModal
