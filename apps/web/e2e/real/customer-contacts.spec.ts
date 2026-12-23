@@ -1,13 +1,12 @@
 import type { Locator, Page as PwPage } from '@playwright/test';
-import {
-  BANK_NOTIFY_EVENTS,
-  type AuditLogDto,
-  type ContactDto,
-  type CreateContactInput,
-  type CustomerConfigDto,
-  type Page,
-  type UpdateCustomerConfigInput,
-  type UserPreferenceDto,
+import type {
+  AuditLogDto,
+  ContactDto,
+  CreateContactInput,
+  CustomerConfigDto,
+  Page,
+  UpdateCustomerConfigInput,
+  UserPreferenceDto,
 } from '@vpm/shared';
 import { expectExactIdSet, expectNoOverflowInPageAndDialogs, expectSafe } from '../helpers';
 import {
@@ -53,6 +52,21 @@ import {
 const CONFLICT_TEXT =
   'Dữ liệu này vừa được thay đổi ở nơi khác, nên chưa lưu. Tải bản mới sẽ bỏ phần bạn đang sửa.';
 const SAVE_CONFIG = 'Lưu cấu hình';
+/** Bảy sự kiện theo đặc tả, viết thẳng để không phụ thuộc hằng số của sản phẩm. */
+const ALL_EVENTS_OFF: CustomerConfigDto['bank_notify_config']['events'] = {
+  NEW: false,
+  ASSIGN: false,
+  PAUSE: false,
+  ARRIVED: false,
+  SOLVING: false,
+  SOLVED: false,
+  APPROVAL: false,
+};
+/** Từ khóa tìm theo số điện thoại. */
+const PHONE_DIGITS = '987';
+/** Máy chủ tìm số trong cả tên, nên tên dựng cho ca tìm kiếm không được có chữ số ngẫu nhiên. */
+const letterSuffix = () =>
+  uniqueSuffix().replace(/\d/g, (digit) => 'ghijklmnop'.charAt(Number(digit)));
 
 const contactsBlock = (page: PwPage) => page.getByTestId('customer-contacts');
 const configBlock = (page: PwPage) => page.getByTestId('customer-config');
@@ -111,16 +125,18 @@ async function getConfig(
   return readJson<CustomerConfigDto>(res, 'GET cấu hình');
 }
 
-/** Cùng giá trị và thứ tự dòng. CSDL trả khóa theo thứ tự khác lúc gửi nên không so thẳng chuỗi. */
+/** Đúng bảy khóa và đúng giá trị. CSDL trả khóa theo thứ tự khác lúc gửi nên không so thẳng chuỗi. */
+const sameEvents = (actual: Record<string, boolean>, expected: Record<string, boolean>): boolean =>
+  Object.keys(actual).length === Object.keys(ALL_EVENTS_OFF).length &&
+  Object.keys(ALL_EVENTS_OFF).every((code) => actual[code] === expected[code]);
+
+/** Cùng giá trị và thứ tự dòng. */
 const sameConfigValues = (a: CustomerConfigDto, b: CustomerConfigDto): boolean => {
-  const list = ({ bank_notify_config: { to, cc, events }, d10_review_rules }: CustomerConfigDto) =>
-    JSON.stringify([
-      to,
-      cc,
-      BANK_NOTIFY_EVENTS.map((code) => events[code]),
-      d10_review_rules.map(({ match, pattern }) => [match, pattern]),
-    ]);
-  return list(a) === list(b);
+  const list = ({ bank_notify_config: { to, cc }, d10_review_rules }: CustomerConfigDto) =>
+    JSON.stringify([to, cc, d10_review_rules.map(({ match, pattern }) => [match, pattern])]);
+  return (
+    list(a) === list(b) && sameEvents(a.bank_notify_config.events, b.bank_notify_config.events)
+  );
 };
 
 const configBody = (
@@ -206,6 +222,23 @@ const searchContacts = async (page: PwPage, text: string) => {
   await clickSafely(buttonIn(contactsBlock(page), 'Tìm'), 'Tìm');
 };
 
+/** Cuộn tới đầu khối thì tiêu đề và câu dưới tiêu đề phải nằm trọn dưới thanh đầu trang cố định. */
+async function expectClearOfHeader(block: Locator): Promise<void> {
+  const isClear = await safely(
+    () =>
+      block.evaluate((element) => {
+        element.scrollIntoView({ block: 'start' });
+        const header = document.querySelector('header')?.getBoundingClientRect().bottom ?? 0;
+        const title = element.querySelector('h2');
+        const top = title?.getBoundingClientRect().top ?? -1;
+        const bottom = title?.nextElementSibling?.getBoundingClientRect().bottom ?? Infinity;
+        return header > 0 && top >= header && bottom <= window.innerHeight;
+      }),
+    'Không cuộn được tới đầu khối',
+  );
+  expectSafe(isClear, 'Thanh đầu trang không được che tiêu đề khối');
+}
+
 /** Đổi khổ của trang chưa mở màn nào, nên chưa có khung để chờ. */
 const safeViewport = (page: PwPage, width: number, height: number) =>
   safely(() => page.setViewportSize({ width, height }), 'Không đổi được khổ màn hình');
@@ -224,7 +257,7 @@ test.describe('Real API E2E — CU-02 Liên hệ và cấu hình', () => {
     withLiveServers,
   }) => {
     test.setTimeout(150_000);
-    const suffix = uniqueSuffix();
+    const suffix = letterSuffix();
     const customer = await createCustomer(apiCall, adminSession, `Khách ${suffix}`);
     for (let index = 0; index < 51; index += 1) {
       await createContact(
@@ -238,7 +271,13 @@ test.describe('Real API E2E — CU-02 Liên hệ và cấu hình', () => {
       apiCall,
       adminSession,
       customer.id,
-      contactInput(`Cần Tìm ${suffix}`, '0900000987', { duty: 'Trực mẫu' }),
+      contactInput(`Cần Tìm ${suffix}`, `0900000${PHONE_DIGITS}`, { duty: 'Trực mẫu' }),
+    );
+    const byName = await createContact(
+      apiCall,
+      adminSession,
+      customer.id,
+      contactInput(`Tìm Theo Tên ${suffix}`, '0900000210'),
     );
     const config = await getConfig(apiCall, adminSession, customer.id);
     const coord = await safely(
@@ -258,31 +297,31 @@ test.describe('Real API E2E — CU-02 Liên hệ và cấu hình', () => {
       const idsOf = async (pageNo: number) =>
         (await listContacts(apiCall, adminSession, customer.id, pageNo)).items.map(({ id }) => id);
       await withLiveServers(() => openCustomerDetail(page, customer.id));
-      await expectText(page.getByTestId('contacts-total'), 'Tổng 52 liên hệ', 'Tổng liên hệ');
+      await expectText(page.getByTestId('contacts-total'), 'Tổng 53 liên hệ', 'Tổng liên hệ');
       await afterContacts(page, customer.id, { page: 2, q: null, ids: await idsOf(2) }, () =>
         clickSafely(buttonIn(contactsBlock(page), 'Trang 2'), 'Trang 2'),
       );
       await afterContacts(
         page,
         customer.id,
-        { page: 1, q: `Cần Tìm ${suffix}`, ids: [target.id] },
-        () => searchContacts(page, `  Cần Tìm ${suffix} `),
+        { page: 1, q: `Tìm Theo Tên ${suffix}`, ids: [byName.id] },
+        () => searchContacts(page, `  Tìm Theo Tên ${suffix} `),
       );
-      await afterContacts(page, customer.id, { page: 1, q: '987', ids: [target.id] }, () =>
-        searchContacts(page, '987'),
+      await afterContacts(page, customer.id, { page: 1, q: PHONE_DIGITS, ids: [target.id] }, () =>
+        searchContacts(page, PHONE_DIGITS),
       );
       const clean = await safely(
         () =>
           page.evaluate(
-            (id) =>
+            ({ id, digits }) =>
               window.location.pathname === `/khach-hang/${id}` &&
               window.location.search === '' &&
               window.location.hash === '' &&
               ![JSON.stringify({ ...localStorage }), JSON.stringify({ ...sessionStorage })].some(
-                (item) => item.includes('987') || item.includes('Cần Tìm'),
+                (item) => item.includes(digits) || item.includes('Tìm Theo Tên'),
               ) &&
-              !JSON.stringify(window.history.state ?? null).includes('987'),
-            customer.id,
+              !JSON.stringify(window.history.state ?? null).includes(digits),
+            { id: customer.id, digits: PHONE_DIGITS },
           ),
         'Không đọc được trạng thái trang',
       );
@@ -312,7 +351,7 @@ test.describe('Real API E2E — CU-02 Liên hệ và cấu hình', () => {
       const edited = all.find(({ id }) => id === target.id);
       const created = all.find(({ name }) => name === `Liên Hệ Mới ${suffix}`);
       expectSafe(
-        all.length === 53 &&
+        all.length === 54 &&
           edited?.mobile_phone === '0900000986' &&
           edited.name === target.name &&
           edited.duty === 'Trực mẫu' &&
@@ -365,6 +404,10 @@ test.describe('Real API E2E — CU-02 Liên hệ và cấu hình', () => {
     );
     const initial = await getConfig(apiCall, adminSession, customer.id);
     expect([initial.is_default, initial.version]).toEqual([true, null]);
+    expectSafe(
+      sameEvents(initial.bank_notify_config.events, ALL_EVENTS_OFF),
+      'Bộ mặc định phải có đủ bảy sự kiện, đều tắt',
+    );
 
     const page = await adminSession.context.newPage();
     await withLiveServers(() => openCustomerDetail(page, customer.id));
@@ -385,7 +428,17 @@ test.describe('Real API E2E — CU-02 Liên hệ và cấu hình', () => {
       await clickSafely(buttonIn(block, 'Thêm địa chỉ nhận'), 'Thêm địa chỉ nhận');
       await fillField(block, `Địa chỉ nhận ${index + 1}`, value);
     }
+    await clickSafely(
+      block.getByRole('textbox', { name: 'Địa chỉ nhận 3', exact: true }),
+      'Địa chỉ nhận 3',
+    );
     await clickSafely(buttonIn(block, 'Xóa địa chỉ nhận 2'), 'Xóa địa chỉ nhận 2');
+    // Dòng ba vừa thành dòng hai, con trỏ phải còn ở đó sau khi bấm chuột vào nút của dòng khác.
+    const moved = block.getByRole('textbox', { name: 'Địa chỉ nhận 2', exact: true });
+    await expectEventually(
+      () => moved.evaluate((input) => input === document.activeElement),
+      'Xóa dòng khác thì con trỏ phải ở lại ô đang nhập',
+    );
     await clickSafely(buttonIn(block, 'Thêm địa chỉ đồng gửi'), 'Thêm địa chỉ đồng gửi');
     await fillField(block, 'Địa chỉ đồng gửi 1', `cc.${suffix}@example.com`);
     await setCheckedSafely(
@@ -410,10 +463,7 @@ test.describe('Real API E2E — CU-02 Liên hệ và cấu hình', () => {
       second.version === 2 &&
         JSON.stringify(to) === JSON.stringify([emails[0], emails[2]]) &&
         JSON.stringify(cc) === JSON.stringify([`cc.${suffix}@example.com`]) &&
-        BANK_NOTIFY_EVENTS.every(
-          (code) =>
-            events[code] === (code === 'SOLVING' ? true : initial.bank_notify_config.events[code]),
-        ) &&
+        sameEvents(events, { ...ALL_EVENTS_OFF, SOLVING: true }) &&
         JSON.stringify(second.d10_review_rules.map(({ match, pattern }) => [match, pattern])) ===
           JSON.stringify([
             ...initial.d10_review_rules.map(({ match, pattern }) => [match, pattern]),
@@ -677,6 +727,8 @@ test.describe('Real API E2E — CU-02 Liên hệ và cấu hình', () => {
       const last = block.getByRole('textbox', { name: 'Địa chỉ nhận 20', exact: true });
       await expectState(last, 'visible', 'Địa chỉ nhận 20');
       await expectNoOverflowInPageAndDialogs(page);
+      await expectClearOfHeader(contactsBlock(page));
+      await expectClearOfHeader(block);
       await scrollInto(buttonIn(contactsBlock(page), 'Tìm'), 'Nút Tìm');
       await scrollInto(buttonIn(contactsBlock(page), 'Thêm liên hệ'), 'Nút Thêm liên hệ');
       await scrollInto(contactRow(page, long.id).getByRole('button'), 'Nút Sửa của dòng tên dài');
@@ -785,10 +837,7 @@ test.describe('Real API E2E — CU-02 Liên hệ và cấu hình', () => {
           await withLiveServers(() => openCustomerDetail(shots, sample.id));
           const save = buttonIn(configBlock(shots), text.save);
           await expectState(save, 'enabled', 'Nút Lưu cấu hình');
-          await safely(
-            () => configBlock(shots).evaluate((el) => el.scrollIntoView({ block: 'start' })),
-            'Không cuộn được tới khối cấu hình',
-          );
+          await expectClearOfHeader(configBlock(shots));
           await expectNoOverflowInPageAndDialogs(shots);
           await maybeCaptureScreenshot(shots, name('cu02-admin-cau-hinh'));
           await safely(
