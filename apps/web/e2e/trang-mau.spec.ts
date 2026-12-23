@@ -129,6 +129,7 @@ test.describe('Sample pages (CU-01, EQ-01, RP-01, AD-01, SLA-01)', () => {
         email: null,
         level: null,
         active: true,
+        version: 1,
         created_at: ts,
         updated_at: ts,
         signature_stage: 'BEFORE_SUBMIT',

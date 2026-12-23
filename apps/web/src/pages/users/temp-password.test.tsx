@@ -48,6 +48,7 @@ const USER: UserDto = {
   roles: ['ENG'],
   station_ids: [10],
   branch_ids: [],
+  version: 1,
 };
 const ROLE: RoleDto = {
   ...TIMES,
@@ -56,6 +57,7 @@ const ROLE: RoleDto = {
   name_vi: 'Vai KTV',
   name_en: 'Engineer role',
   permissions: [],
+  version: 1,
 };
 const STATION: StationDto = {
   ...TIMES,

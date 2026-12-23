@@ -28,6 +28,7 @@ const CUSTOMER_DTO_KEYS = [
   'email',
   'level',
   'active',
+  'version',
   'created_at',
   'updated_at',
 ].sort();
@@ -142,6 +143,7 @@ describe('MSW org, customers, equipment, SLA, catalog handlers', () => {
       email: null,
       level: null,
       active: false,
+      version: 1,
       created_at: seededAt,
       updated_at: seededAt,
       signature_stage: 'BEFORE_SUBMIT',

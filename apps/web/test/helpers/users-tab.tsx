@@ -46,6 +46,7 @@ export function makeUser(overrides: Partial<UserDto> = {}): UserDto {
     roles: ['ENG'],
     station_ids: [10],
     branch_ids: [],
+    version: 1,
     created_at: '2026-12-20T08:00:00Z',
     updated_at: '2026-12-20T08:00:00Z',
     ...overrides,
@@ -54,8 +55,24 @@ export function makeUser(overrides: Partial<UserDto> = {}): UserDto {
 
 export const ROLE_BASE = { created_at: '2026-12-20T08:00:00Z', updated_at: '2026-12-20T08:00:00Z' };
 export const ROLES: RoleDto[] = [
-  { ...ROLE_BASE, id: 1, code: 'ENG', name_vi: 'KTV mẫu', name_en: 'Engineer', permissions: [] },
-  { ...ROLE_BASE, id: 2, code: 'COORD', name_vi: 'ĐP mẫu', name_en: 'Coord', permissions: [] },
+  {
+    ...ROLE_BASE,
+    id: 1,
+    code: 'ENG',
+    name_vi: 'KTV mẫu',
+    name_en: 'Engineer',
+    permissions: [],
+    version: 1,
+  },
+  {
+    ...ROLE_BASE,
+    id: 2,
+    code: 'COORD',
+    name_vi: 'ĐP mẫu',
+    name_en: 'Coord',
+    permissions: [],
+    version: 1,
+  },
 ];
 export const STATION: StationDto = {
   ...ROLE_BASE,
@@ -174,6 +191,7 @@ export async function writeSomething(): Promise<number> {
     all_stations: false,
     customer_id: null,
     locked: false,
+    base_version: 1,
   };
   let completedAt = 0;
   await act(async () => {

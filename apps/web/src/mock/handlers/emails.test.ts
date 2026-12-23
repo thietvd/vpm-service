@@ -98,6 +98,7 @@ describe('MSW email handlers and simulateEmail / reset', () => {
       last_login_at: null,
       roles: ['COORD'],
       station_ids: [3],
+      version: 1,
       created_at: db.users[0]!.created_at,
       updated_at: db.users[0]!.updated_at,
     });

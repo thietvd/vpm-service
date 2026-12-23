@@ -1,6 +1,6 @@
 import { MantineProvider } from '@mantine/core';
 import type { QueryClient } from '@tanstack/react-query';
-import type { RequestOptions } from '@vpm/api-client';
+import { ApiRequestError, type RequestOptions } from '@vpm/api-client';
 import type {
   BranchDto,
   CustomerDto,
@@ -48,6 +48,7 @@ export function makeUser(overrides: Partial<UserDto> = {}): UserDto {
     roles: ['ENG', 'TEAM_LEAD'],
     station_ids: [10],
     branch_ids: [],
+    version: 1,
     ...overrides,
   };
 }
@@ -76,7 +77,7 @@ export function role(
   name: string,
   permissions: Permission[] = [],
 ): RoleDto {
-  return { ...TIMES, id, code, name_vi: name, name_en: name, permissions };
+  return { ...TIMES, id, code, name_vi: name, name_en: name, permissions, version: 1 };
 }
 export const ROLES = [
   role(1, 'ADMIN', 'Vai Quản Trị'),
@@ -114,6 +115,7 @@ export const CUSTOMERS: CustomerDto[] = [1, 2].map((id) => ({
   email: null,
   level: null,
   active: true,
+  version: 1,
 }));
 export function branch(id: number, customerId: number): BranchDto {
   return {
@@ -126,6 +128,7 @@ export function branch(id: number, customerId: number): BranchDto {
     cit_company: null,
     latitude: null,
     longitude: null,
+    version: 1,
   };
 }
 export const BRANCHES: Record<string, BranchDto[]> = {
@@ -140,6 +143,26 @@ export interface Captured {
   method: string;
   path: string;
   body: Record<string, unknown>;
+}
+
+/** So theo tập: máy chủ sắp lại danh sách trước khi so, nên thứ tự không phải là thay đổi. */
+function sameValue(a: unknown, b: unknown): boolean {
+  const canonical = (value: unknown) =>
+    JSON.stringify(Array.isArray(value) ? [...(value as unknown[])].sort() : (value ?? null));
+  return canonical(a) === canonical(b);
+}
+
+/** Làm như máy chủ: lệch phiên bản thì 409, đúng thì lưu và chỉ tăng khi có trường đổi thật. */
+function applyPut(current: UserDto, body: Record<string, unknown>): UserDto {
+  const { role_codes: roles, base_version: baseVersion, ...rest } = body;
+  if (baseVersion !== current.version) {
+    throw new ApiRequestError(409, 'STALE_VERSION', RAW_CANARY);
+  }
+  const patch: Record<string, unknown> = { ...rest, roles };
+  const changed = Object.entries(patch).some(
+    ([key, value]) => value !== undefined && !sameValue(value, current[key as keyof UserDto]),
+  );
+  return { ...current, ...patch, version: current.version + (changed ? 1 : 0) };
 }
 
 export function mockApi(users: UserDto[] = [USER_A, USER_B, SIGNER], handler?: Handler) {
@@ -163,8 +186,7 @@ export function mockApi(users: UserDto[] = [USER_A, USER_B, SIGNER], handler?: H
       return { screen_code: 'AD-01', columns_json: null, filters_json: null };
     }
     if (method === 'PUT' && store.has(userId)) {
-      const { role_codes: roleCodes, ...rest } = body;
-      const next = { ...store.get(userId), ...rest, roles: roleCodes } as UserDto;
+      const next = applyPut(store.get(userId)!, body);
       store.set(userId, next);
       return next;
     }

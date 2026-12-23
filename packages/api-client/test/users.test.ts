@@ -145,7 +145,7 @@ describe('users, roles, customer endpoints (@vpm/api-client — AD-01)', () => {
     );
   });
 
-  it('08-C1.3: updateUser gửi PUT /users/:id có CSRF, đủ khóa bắt buộc, giữ false và mảng rỗng', async () => {
+  it('08-C1.3, V-W1: updateUser gửi PUT /users/:id có CSRF, đủ khóa bắt buộc, giữ false và mảng rỗng', async () => {
     const { http, captured } = setup({ id: 9 });
     const input: UpdateUserInput = {
       full_name: 'Tên Sửa',
@@ -157,6 +157,7 @@ describe('users, roles, customer endpoints (@vpm/api-client — AD-01)', () => {
       all_stations: true,
       customer_id: null,
       locked: false,
+      base_version: 7,
     };
     const result = await updateUser(http, 9, input);
     const call = onlyCall(captured);
@@ -176,6 +177,7 @@ describe('users, roles, customer endpoints (@vpm/api-client — AD-01)', () => {
         'all_stations',
         'customer_id',
         'locked',
+        'base_version',
       ],
       'Khóa thân PUT /users/:id',
     );
@@ -188,6 +190,7 @@ describe('users, roles, customer endpoints (@vpm/api-client — AD-01)', () => {
         JSON.stringify(body['station_ids']) === '[]',
       'PUT phải giữ false, null và mảng rỗng',
     );
+    expectSafe(body['base_version'] === 7, 'V-W1: PUT phải gửi đúng base_version đã nhận');
     expectSafe(result.id === 9, 'updateUser phải trả UserDto');
   });
 
@@ -218,6 +221,7 @@ describe('users, roles, customer endpoints (@vpm/api-client — AD-01)', () => {
       all_stations: false,
       customer_id: null,
       locked: false,
+      base_version: 7,
     } satisfies UpdateUserInput;
     let rejected = false;
     try {

@@ -67,7 +67,13 @@ const INPUT = {
 
 function editPayload(base: UserDto): UserFormSubmitPayload {
   const { openSeq } = modalSpy.latest!.target;
-  return { kind: 'edit', openSeq, id: base.id, base, input: { ...INPUT, locked: false } };
+  return {
+    kind: 'edit',
+    openSeq,
+    id: base.id,
+    base,
+    input: { ...INPUT, locked: false, base_version: base.version },
+  };
 }
 
 function createPayload(): UserFormSubmitPayload {
@@ -243,7 +249,7 @@ describe('AD-01 UserFormModal: thứ tự phản hồi', () => {
       await screen.findByTestId('user-row-101');
       await openEditReady(USER_A);
       type('Họ và tên', 'Nháp Của Tôi');
-      store.set(101, { ...USER_A, ...patch });
+      store.set(101, { ...USER_A, ...patch, version: 2 });
       await act(() => queryClient.refetchQueries({ queryKey: DETAIL_A }));
       fireEvent.click(saveButton());
       const load = await within(dialog()).findByRole('button', { name: 'Tải bản mới' });
@@ -298,7 +304,7 @@ describe('AD-01 UserFormModal: thứ tự phản hồi', () => {
       await waitForSafe(() => pageShows(oldError), 'Lỗi 422 phải hiện');
       expect(writes().length).toBe(1);
 
-      const latest = { ...target, ...patch } as unknown as UserDto;
+      const latest = { ...target, ...patch, version: 2 } as unknown as UserDto;
       store.set(target.id, latest);
       await act(() =>
         queryClient.refetchQueries({ queryKey: ['org', 'getUser', ME_ID, target.id] }),

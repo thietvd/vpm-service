@@ -155,9 +155,16 @@ export function buildCreateInput(draft: UserDraft): CreateUserInput {
   return input;
 }
 
-/** PUT thay toàn bộ. Chỉ `team_id` và `branch_ids` được bỏ khóa để máy chủ giữ nguyên. */
+/**
+ * PUT thay toàn bộ. Chỉ `team_id` và `branch_ids` được bỏ khóa để máy chủ giữ nguyên.
+ * `base` là bản gốc của nháp: lấy phiên bản từ cache sẽ ghi đè lần sửa của người khác.
+ */
 export function buildUpdateInput(draft: UserDraft, base: UserDto): UpdateUserInput {
-  const input: UpdateUserInput = { ...commonInput(draft), locked: draft.locked };
+  const input: UpdateUserInput = {
+    ...commonInput(draft),
+    locked: draft.locked,
+    base_version: base.version,
+  };
   const signer = isSignerDraft(draft);
   const teamId = signer ? null : draft.teamId;
   if (teamId !== base.team_id) {
