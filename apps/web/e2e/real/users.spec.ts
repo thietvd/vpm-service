@@ -881,6 +881,8 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
   test('V-E1: nơi khác lưu trong lúc hộp đang mở thì cảnh báo, tải bản mới rồi lưu giữ cả hai thay đổi', async ({
     adminSession,
     apiCall,
+    browser,
+    loginSession,
     withLiveServers,
   }) => {
     test.setTimeout(120_000);
@@ -892,69 +894,81 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
       station_ids: [],
       all_stations: true,
     });
-    const otherPhone = '0900000077';
-    const page = await adminSession.context.newPage();
-    await withLiveServers(() => openUsersPage(page));
-    await searchUser(page, user.username);
-    const dialog = await openEditDialog(page, user.id);
-    const save = dialog.getByRole('button', { name: 'Lưu', exact: true });
-    const loadLatest = dialog.getByRole('button', { name: 'Tải bản mới', exact: true });
-
-    const changed = await apiCall(adminSession, 'PUT', `/users/${user.id}`, {
-      data: putBodyOf(user, { phone: otherPhone }),
+    // Người B ở nơi khác: tài khoản và phiên đăng nhập riêng, không dùng chung với trang của A.
+    const other = await createAndLoginRoleUser(browser, apiCall, loginSession, adminSession, {
+      username: `quantri.b.${suffix}`,
+      full_name: `Quản Trị B ${suffix}`,
+      role_codes: ['ADMIN'],
+      station_ids: [],
+      all_stations: true,
     });
-    expect(changed.status()).toBe(200);
-    const saved = await getUserViaApi(apiCall, adminSession, user.id);
-    expect(saved.version).toBe(user.version + 1);
+    try {
+      const otherPhone = '0900000077';
+      const page = await adminSession.context.newPage();
+      await withLiveServers(() => openUsersPage(page));
+      await searchUser(page, user.username);
+      const dialog = await openEditDialog(page, user.id);
+      const save = dialog.getByRole('button', { name: 'Lưu', exact: true });
+      const loadLatest = dialog.getByRole('button', { name: 'Tải bản mới', exact: true });
 
-    await fillField(dialog, 'Họ và tên', `Nháp Cũ ${suffix}`);
-    const stale = page.waitForResponse((res) => res.request().method() === 'PUT');
-    await clickSafely(save, 'Lưu');
-    expect((await stale).status(), 'Lưu trên bản cũ phải trả 409').toBe(409);
-    await expectState(loadLatest, 'enabled', 'Tải bản mới');
-    await expectState(save, 'disabled', 'Lưu');
-    expectSafe(
-      (await readInputValue(
-        dialog.getByRole('textbox', { name: 'Họ và tên', exact: true }),
-        'Họ và tên',
-      )) === `Nháp Cũ ${suffix}`,
-      'Phải giữ nguyên nháp khi có xung đột',
-    );
-    const untouched = await getUserViaApi(apiCall, adminSession, user.id);
-    expectSafe(
-      untouched.version === saved.version &&
-        untouched.phone === otherPhone &&
-        untouched.full_name === user.full_name,
-      'Lần lưu bị từ chối không được ghi đè thay đổi của nơi khác',
-    );
+      const changed = await apiCall(other.session, 'PUT', `/users/${user.id}`, {
+        data: putBodyOf(user, { phone: otherPhone }),
+      });
+      expect(changed.status()).toBe(200);
+      const saved = await getUserViaApi(apiCall, adminSession, user.id);
+      expect(saved.version).toBe(user.version + 1);
 
-    await clickSafely(loadLatest, 'Tải bản mới');
-    await expectState(loadLatest, 'hidden', 'Tải bản mới');
-    await fillField(dialog, 'Họ và tên', `Tên Mới ${suffix}`);
-    await clickSafely(save, 'Lưu');
-    await expectState(dialog, 'hidden', 'Hộp sửa');
-    const both = await getUserViaApi(apiCall, adminSession, user.id);
-    expectSafe(
-      sameUserExcept(saved, both, `Tên Mới ${suffix}`),
-      'Phải có cả hai thay đổi và phiên bản tăng một',
-    );
+      await fillField(dialog, 'Họ và tên', `Nháp Cũ ${suffix}`);
+      const stale = page.waitForResponse((res) => res.request().method() === 'PUT');
+      await clickSafely(save, 'Lưu');
+      expect((await stale).status(), 'Lưu trên bản cũ phải trả 409').toBe(409);
+      await expectState(loadLatest, 'enabled', 'Tải bản mới');
+      await expectState(save, 'disabled', 'Lưu');
+      expectSafe(
+        (await readInputValue(
+          dialog.getByRole('textbox', { name: 'Họ và tên', exact: true }),
+          'Họ và tên',
+        )) === `Nháp Cũ ${suffix}`,
+        'Phải giữ nguyên nháp khi có xung đột',
+      );
+      const untouched = await getUserViaApi(apiCall, adminSession, user.id);
+      expectSafe(
+        untouched.version === saved.version &&
+          untouched.phone === otherPhone &&
+          untouched.full_name === user.full_name,
+        'Lần lưu bị từ chối không được ghi đè thay đổi của nơi khác',
+      );
 
-    // Cấp lại mật khẩu không phải là sửa hồ sơ, nên không gây xung đột cho hộp đang mở.
-    await expectState(page.getByTestId(`user-row-${user.id}`), 'visible', 'Dòng người dùng');
-    const again = await openEditDialog(page, user.id);
-    const reset = await apiCall(adminSession, 'POST', `/users/${user.id}/reset-password`, {
-      data: {},
-    });
-    expect(reset.status()).toBe(200);
-    await fillField(again, 'Họ và tên', `Tên Cuối ${suffix}`);
-    await clickSafely(again.getByRole('button', { name: 'Lưu', exact: true }), 'Lưu');
-    await expectState(again, 'hidden', 'Hộp sửa');
-    const last = await getUserViaApi(apiCall, adminSession, user.id);
-    expectSafe(
-      last.full_name === `Tên Cuối ${suffix}` && last.version === both.version + 1,
-      'Lưu sau khi cấp lại mật khẩu phải thành công',
-    );
-    await page.close();
+      await clickSafely(loadLatest, 'Tải bản mới');
+      await expectState(loadLatest, 'hidden', 'Tải bản mới');
+      await fillField(dialog, 'Họ và tên', `Tên Mới ${suffix}`);
+      await clickSafely(save, 'Lưu');
+      await expectState(dialog, 'hidden', 'Hộp sửa');
+      const both = await getUserViaApi(apiCall, adminSession, user.id);
+      expectSafe(
+        sameUserExcept(saved, both, `Tên Mới ${suffix}`),
+        'Phải có cả hai thay đổi và phiên bản tăng một',
+      );
+
+      // Cấp lại mật khẩu không phải là sửa hồ sơ, nên không gây xung đột cho hộp đang mở.
+      await expectState(page.getByTestId(`user-row-${user.id}`), 'visible', 'Dòng người dùng');
+      const again = await openEditDialog(page, user.id);
+      const reset = await apiCall(other.session, 'POST', `/users/${user.id}/reset-password`, {
+        data: {},
+      });
+      expect(reset.status()).toBe(200);
+      await fillField(again, 'Họ và tên', `Tên Cuối ${suffix}`);
+      await clickSafely(again.getByRole('button', { name: 'Lưu', exact: true }), 'Lưu');
+      await expectState(again, 'hidden', 'Hộp sửa');
+      const last = await getUserViaApi(apiCall, adminSession, user.id);
+      expectSafe(
+        last.full_name === `Tên Cuối ${suffix}` && last.version === both.version + 1,
+        'Lưu sau khi cấp lại mật khẩu phải thành công',
+      );
+      await page.close();
+    } finally {
+      await other.close();
+    }
   });
 
   test('08-7 [Hồi quy]: không khóa hay gỡ được ADMIN cuối, vẫn đăng nhập lại được', async ({
