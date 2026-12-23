@@ -147,7 +147,7 @@ describe('AD-01 UsersPage', () => {
     for (const text of ['Điều phối mẫu', 'COORD', '2 quyền', '20/12/2026 10:05']) {
       expectSafe(row.textContent?.includes(text) === true, 'Dòng vai trò phải đủ thông tin');
     }
-    expect(row.querySelectorAll('button').length).toBe(0);
+    expectSafe(row.querySelector('button')?.textContent === 'Sửa', 'Dòng vai trò phải có nút Sửa');
     await i18n.changeLanguage('en');
     await waitForSafe(
       () => screen.getByTestId('role-row-1').textContent?.includes('Sample coordinator') === true,
