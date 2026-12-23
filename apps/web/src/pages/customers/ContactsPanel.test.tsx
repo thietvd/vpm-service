@@ -169,7 +169,7 @@ describe('ContactsPanel', () => {
     },
   );
 
-  it('10-6.15: COORD thêm rồi sửa được liên hệ', async () => {
+  it('10-6.15: COORD sửa được liên hệ', async () => {
     const { writes } = await renderPanel({}, customerSession(COORD_PERMISSIONS));
     await clickReady('Sửa liên hệ Liên Hệ Một');
     type('Di động', '0900000519');
@@ -284,6 +284,56 @@ describe('ContactsPanel', () => {
       'Kết quả của từ khóa cũ không được hiện',
     );
   });
+
+  it.each([
+    ['dữ liệu', null],
+    ['lỗi', apiError(500, 'INTERNAL_ERROR')],
+  ] as const)(
+    '10-11.S2g: sang trang 2 khi GET nền của trang 1 chưa về, phản hồi cũ (%s) không đổi trang 2',
+    async (_label, error) => {
+      const pageOne = createDeferred<void>();
+      let hold = false;
+      const { queryClient, gets } = await renderPanel({
+        contacts: MANY,
+        handler: ({ path, query }, serve) =>
+          hold && path === PATH && query['page'] === 1 ? pageOne.promise.then(serve) : NOT_HANDLED,
+      });
+      const shownIds = () =>
+        screen
+          .queryAllByTestId(/^contact-row-/)
+          .map((item) => Number(item.dataset['testid']?.replace('contact-row-', '')));
+      await contactRow(501);
+      hold = true;
+      const before = gets(PATH).length;
+      act(() =>
+        refetchInBackground(queryClient, [
+          'customers',
+          'listContacts',
+          5,
+          20,
+          { page: 1, page_size: 50 },
+        ]),
+      );
+      await waitForSafe(
+        () => gets(PATH).length === before + 1,
+        'GET nền của trang 1 phải đang chờ',
+      );
+      fireEvent.click(pageButton('Trang 2'));
+      await settle();
+      expectExactIdSet(shownIds(), [551], 'Trang 2 khi GET cũ còn chờ');
+      await act(async () => {
+        if (error === null) pageOne.resolve();
+        else pageOne.reject(error);
+        await Promise.resolve();
+      });
+      await settle();
+      expectExactIdSet(shownIds(), [551], 'Trang 2 sau khi GET cũ về');
+      expectSafe(
+        !hasButton('Thử lại') && !pageShows('Máy chủ gặp sự cố'),
+        'Lỗi của trang 1 không được hiện ở trang 2',
+      );
+    },
+  );
 
   it('10-11.S2e: đang mở hộp thì tìm và đổi trang không có tác dụng', async () => {
     const { gets } = await renderPanel({ contacts: MANY });

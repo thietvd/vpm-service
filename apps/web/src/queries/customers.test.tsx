@@ -300,16 +300,21 @@ describe('queries/customers: hook ghi (CU-01, CU-02)', () => {
     },
   );
 
-  it.each(COMMANDS.filter((command) => command.permission === 'contact.manage'))(
-    '10-W1.7: người chỉ có customer.view và contact.manage thì lệnh $name ghi được',
-    async ({ run }) => {
-      const requestSpy = mockHttp();
-      const { hook } = setup(['customer.view', 'contact.manage']);
-      const result = await act(() => run(hook.result.current, 4));
-      expect(result.status).toBe('succeeded');
-      expectSafe(requestSpy.mock.calls.length === 1, 'Phải gửi đúng một lệnh');
-    },
-  );
+  describe.each([
+    ['chỉ có contact.manage', ['contact.manage'] as Permission[]],
+    ['là COORD', ['customer.view', 'contact.manage'] as Permission[]],
+  ] as const)('người %s', (_label, permissions) => {
+    it.each(COMMANDS.filter((command) => command.permission === 'contact.manage'))(
+      '10-W1.7: lệnh $name ghi được',
+      async ({ run }) => {
+        const requestSpy = mockHttp();
+        const { hook } = setup(permissions);
+        const result = await act(() => run(hook.result.current, 4));
+        expect(result.status).toBe('succeeded');
+        expectSafe(requestSpy.mock.calls.length === 1, 'Phải gửi đúng một lệnh');
+      },
+    );
+  });
 
   it.each(COMMANDS)(
     '10-W1.3: $name xong thì làm mới khách hàng, thiết bị, nhật ký và không đụng khóa khác',

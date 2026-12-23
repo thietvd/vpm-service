@@ -27,7 +27,6 @@ import {
   settle,
 } from '../../../test/helpers/customers';
 import {
-  box,
   CONFIG_PATH,
   configButton,
   press,
@@ -57,6 +56,31 @@ vi.mock('./ConfigPanel', async (importOriginal) => {
 const [INFO, BRANCH, CONTACT] = EDIT_KINDS;
 const RELOAD_FAILED = 'nhưng chưa tải lại được dữ liệu.';
 const row = (id: number) => screen.findByTestId(`branch-row-${id}`);
+
+/** Khối cấu hình không có hộp, nên khác ba khối kia ở cách sửa và cách khóa. */
+const CONFIG = { label: 'cấu hình', getPath: CONFIG_PATH, putPath: CONFIG_PATH } as const;
+type Block = (typeof EDIT_KINDS)[number] | typeof CONFIG;
+const BLOCKS: readonly Block[] = [...EDIT_KINDS, CONFIG];
+
+const isLocked = (block: Block) =>
+  'blockButton' in block
+    ? pageButton(block.blockButton).disabled
+    : configButton('Thêm địa chỉ nhận').disabled;
+
+/** Sửa và bấm Lưu như người dùng. Khối đang khóa thì các bước này không có tác dụng. */
+async function saveBlock(block: Block, value: string): Promise<void> {
+  if ('openButton' in block) {
+    fireEvent.click(pageButton(block.openButton));
+    if (!noDialog()) {
+      type(block.otherField, value);
+      fireEvent.click(saveButton());
+    }
+  } else {
+    typeIn('Địa chỉ nhận 1', value);
+    press(SAVE);
+  }
+  await settle();
+}
 
 async function editOther(kind: (typeof EDIT_KINDS)[number], value: string): Promise<void> {
   await clickReady(kind.openButton);
@@ -206,10 +230,16 @@ describe('CU-02 CustomerDetailPage', () => {
   it.each([
     { p: BRANCH, q: INFO },
     { p: INFO, q: BRANCH },
+    { p: CONTACT, q: CONFIG },
+    { p: CONFIG, q: CONTACT },
   ])(
-    '10-13.1: khối $p.label lưu xong mà GET lỗi thì chỉ khối đó khóa, khối $q.label vẫn lưu được',
+    '10-13.1: khối $p.label lưu xong mà GET lỗi thì chỉ khối đó khóa, khối $q.label vẫn lưu được khi GET của mọi khối khác còn chờ',
     async ({ p, q }) => {
-      const heldQ = createDeferred<void>();
+      const others = BLOCKS.filter((block) => block !== p);
+      const gates = new Map<string, ReturnType<typeof createDeferred<void>>>(
+        others.map(({ getPath }) => [getPath, createDeferred<void>()]),
+      );
+      const held = new Set<string>();
       let writtenP = false;
       let failP = true;
       const { gets, writes } = mockCustomerApi({
@@ -217,29 +247,52 @@ describe('CU-02 CustomerDetailPage', () => {
           if (method === 'PUT' && path === p.putPath) writtenP = true;
           if (method !== 'GET' || !writtenP) return NOT_HANDLED;
           if (path === p.getPath && failP) throw apiError(500, 'INTERNAL_ERROR');
-          // Giữ GET của khối kia, để nó không kịp xác nhận hộ khóa của khối vừa ghi.
-          return path === q.getPath ? heldQ.promise.then(serve) : NOT_HANDLED;
+          // Khối nào tải lại xong cũng xác nhận hộ được khóa, nếu các khối dùng nhầm chung một khóa.
+          const gate = gates.get(path);
+          if (gate === undefined) return NOT_HANDLED;
+          held.add(path);
+          return gate.promise.then(serve);
         },
       });
       renderCustomers('/khach-hang/20');
       await row(31);
-      await editOther(p, 'Giá trị mới P');
-      await waitForSafe(() => pageShows(RELOAD_FAILED), 'Khối vừa ghi phải báo chưa tải lại được');
+      await waitForSafe(() => !pageButton('Thêm liên hệ').disabled, 'Khối liên hệ phải tải xong');
+      await waitForSafe(
+        () => !configButton('Thêm địa chỉ nhận').disabled,
+        'Cấu hình phải tải xong',
+      );
+      const putsOf = ({ putPath }: Block) => writes().filter(({ path }) => path === putPath).length;
 
-      await editOther(q, 'Giá trị mới Q');
-      const putsOf = (path: string) => writes().filter((item) => item.path === path).length;
-      expect([putsOf(p.putPath), putsOf(q.putPath)]).toEqual([1, 1]);
+      await saveBlock(p, 'p@example.com');
+      await waitForSafe(() => pageShows(RELOAD_FAILED), 'Khối vừa ghi phải báo chưa tải lại được');
+      expectSafe(
+        held.size === others.length && [...gates.keys()].every((path) => held.has(path)),
+        'GET của mọi khối khác phải đang bị giữ',
+      );
+      expect([isLocked(p), putsOf(p)]).toEqual([true, 1]);
+
+      await saveBlock(q, 'q@example.com');
+      expectSafe(
+        putsOf(q) === 1 && writes().length === 2,
+        'Khối kia phải gửi đúng một PUT khi chưa GET nào được trả',
+      );
+      expect(isLocked(p)).toBe(true);
 
       const before = gets(p.getPath).length;
       failP = false;
-      heldQ.resolve();
       const reloads = screen.getAllByRole('button', { name: 'Tải lại' });
       expect(reloads.length).toBe(1);
       fireEvent.click(reloads[0]!);
-      await waitForSafe(() => !pageShows(RELOAD_FAILED), 'Tải lại được thì hết cảnh báo');
-      expect(gets(p.getPath).length).toBe(before + 1);
-      expect(writes().length).toBe(2);
-      await waitForSafe(() => !pageButton(p.openButton).disabled, 'Khối vừa tải lại phải mở khóa');
+      await waitForSafe(() => !isLocked(p), 'Khối vừa tải lại phải mở khóa');
+      expectSafe(!pageShows(RELOAD_FAILED), 'Tải lại được thì hết cảnh báo');
+      expect([gets(p.getPath).length, writes().length]).toEqual([before + 1, 2]);
+
+      await act(async () => {
+        advanceClock();
+        for (const gate of gates.values()) gate.resolve();
+        await Promise.resolve();
+      });
+      await waitForSafe(() => !isLocked(q), 'GET của khối kia về thì khối đó cũng mở khóa');
     },
   );
 
@@ -297,75 +350,6 @@ describe('CU-02 CustomerDetailPage', () => {
         .join() === '/customers/20/branches/31,/customers/21/branches/41',
       'Mỗi khách hàng đúng một PUT chi nhánh',
     );
-  });
-
-  it('10-13.5: khối liên hệ lưu xong mà GET lỗi thì chỉ khối đó khóa, khối cấu hình vẫn lưu được', async () => {
-    const heldConfig = createDeferred<void>();
-    let written = false;
-    let fail = true;
-    const { gets, writes } = mockCustomerApi({
-      handler: ({ method, path }, serve) => {
-        if (method === 'PUT' && path === CONTACT.putPath) written = true;
-        if (method !== 'GET' || !written) return NOT_HANDLED;
-        if (path === CONTACT.getPath && fail) throw apiError(500, 'INTERNAL_ERROR');
-        return path === CONFIG_PATH ? heldConfig.promise.then(serve) : NOT_HANDLED;
-      },
-    });
-    renderCustomers('/khach-hang/20');
-    await editOther(CONTACT, 'Giá trị mới P');
-    await waitForSafe(() => pageShows(RELOAD_FAILED), 'Khối liên hệ phải báo chưa tải lại được');
-    expect(pageButton('Thêm liên hệ').disabled).toBe(true);
-
-    typeIn('Địa chỉ nhận 1', 'nhap@example.com');
-    press(SAVE);
-    const putsOf = (path: string) => writes().filter((item) => item.path === path).length;
-    await waitForSafe(
-      () => pageShows('Đã lưu "Cấu hình khách hàng"'),
-      'Khối cấu hình phải lưu được',
-    );
-    expect([putsOf(CONTACT.putPath), putsOf(CONFIG_PATH)]).toEqual([1, 1]);
-
-    heldConfig.resolve();
-    await waitForSafe(() => !box('Địa chỉ nhận 1').disabled, 'Khối cấu hình phải mở khóa');
-    const before = gets(CONTACT.getPath).length;
-    fail = false;
-    fireEvent.click(screen.getByRole('button', { name: 'Tải lại' }));
-    await waitForSafe(() => !pageButton('Thêm liên hệ').disabled, 'Tải lại được thì phải mở khóa');
-    expect([gets(CONTACT.getPath).length, writes().length]).toEqual([before + 1, 2]);
-  });
-
-  it('10-13.6: khối cấu hình lưu xong mà GET lỗi thì chỉ khối đó khóa, khối liên hệ vẫn lưu được', async () => {
-    const heldContacts = createDeferred<void>();
-    let written = false;
-    let fail = true;
-    const { gets, writes } = mockCustomerApi({
-      handler: ({ method, path }, serve) => {
-        if (method === 'PUT' && path === CONFIG_PATH) written = true;
-        if (method !== 'GET' || !written) return NOT_HANDLED;
-        if (path === CONFIG_PATH && fail) throw apiError(500, 'INTERNAL_ERROR');
-        return path === CONTACT.getPath ? heldContacts.promise.then(serve) : NOT_HANDLED;
-      },
-    });
-    renderCustomers('/khach-hang/20');
-    await clickReady('Thêm địa chỉ nhận');
-    typeIn('Địa chỉ nhận 4', 'nhap@example.com');
-    press(SAVE);
-    await waitForSafe(() => pageShows(RELOAD_FAILED), 'Khối cấu hình phải báo chưa tải lại được');
-    expect(configButton(SAVE).disabled && box('Địa chỉ nhận 1').disabled).toBe(true);
-
-    await editOther(CONTACT, 'Giá trị mới Q');
-    expectSafe(
-      writes()
-        .map((item) => item.path)
-        .join() === `${CONFIG_PATH},${CONTACT.putPath}`,
-      'Mỗi khối đúng một PUT',
-    );
-    heldContacts.resolve();
-    fail = false;
-    const before = gets(CONFIG_PATH).length;
-    press('Tải lại');
-    await waitForSafe(() => !box('Địa chỉ nhận 1').disabled, 'Tải lại được thì phải mở khóa');
-    expect([gets(CONFIG_PATH).length, writes().length]).toEqual([before + 1, 2]);
   });
 
   it('10-13.7: liên hệ của A chưa tải lại được, sang B vẫn sửa được liên hệ của B khi GET của B còn chờ', async () => {
