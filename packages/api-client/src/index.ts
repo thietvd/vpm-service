@@ -12,7 +12,7 @@ export { getMe, getPreference, updateMe, upsertPreference } from './endpoints/me
 export { listAudit } from './endpoints/audit.js';
 export { listStations, listCandidates, listUsers, listCatalog } from './endpoints/org.js';
 export { getUser, createUser, updateUser, resetUserPassword } from './endpoints/users.js';
-export { listRoles } from './endpoints/roles.js';
+export { listRoles, createRole, updateRole } from './endpoints/roles.js';
 export { createStation, updateStation } from './endpoints/stations.js';
 export { listTeams, createTeam, updateTeam } from './endpoints/teams.js';
 export { getSettings, updateSettings, upsertCatalog } from './endpoints/settings.js';
