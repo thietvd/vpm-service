@@ -83,9 +83,11 @@ describe('ContactsPanel', () => {
     );
     search('  Mẫu 501  ');
     await contactRow(501);
+    const searches = gets(PATH).filter(({ query }) => query['q'] !== undefined);
     expectSafe(
-      queryIs(gets(PATH).at(-1)?.query, { page: 1, page_size: 50, q: 'Mẫu 501' }),
-      'Phải tìm từ trang 1 với từ khóa đã cắt khoảng trắng',
+      searches.length === 1 &&
+        queryIs(searches[0]!.query, { page: 1, page_size: 50, q: 'Mẫu 501' }),
+      'Phải tìm đúng một lần, từ trang 1, với từ khóa đã cắt khoảng trắng',
     );
     expectSafe(pageShows('Tổng 1 liên hệ'), 'Tổng phải theo từ khóa');
   });

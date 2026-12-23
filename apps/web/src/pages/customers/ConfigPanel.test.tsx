@@ -30,6 +30,7 @@ import {
   NOT_HANDLED,
   pageShows,
   RAW_CANARY,
+  settle,
   setupCustomerTests,
 } from '../../../test/helpers/customers';
 import { waitForSafe } from '../../../test/helpers/safe-dom';
@@ -236,7 +237,9 @@ describe('ConfigPanel', () => {
     expect(configErrorOf(box('Địa chỉ đồng gửi 1'))).toBe('Email không đúng định dạng.');
     expect(configErrorOf(box('Mẫu của quy tắc 2'))).toBe('Vui lòng nhập trường này.');
     expect(configErrorOf(box('Địa chỉ nhận 1'))).toBe('');
-    expect(writes().length).toBe(0);
+    // Client cũng chặn thân sai schema, nên phải thấy khối không hề thử gửi.
+    await settle();
+    expect([writes().length, inBlock().queryAllByRole('alert').length]).toEqual([0, 0]);
   });
 
   it('10-7.9: 21 địa chỉ thì báo dưới danh sách, 0 lệnh ghi, xóa một dòng thì lưu được', async () => {

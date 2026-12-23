@@ -532,22 +532,21 @@ describe('10-14, vòng đời nháp cấu hình', () => {
   });
 
   it('10-11.S4c: rời màn khi đang ghi thì vẫn làm mới, quay lại thấy bản mới và không có thông báo', async () => {
-    const { state, release, makeDirty, router, gets } = await setupConfig();
+    const { state, release, makeDirty, router, queryClient } = await setupConfig();
     state.put = 'hold';
     makeDirty();
     press(SAVE);
     await settle();
     act(() => router().navigate('/no-access'));
     await waitForSafe(() => screen.queryByTestId('customer-config') === null, 'Phải rời màn');
-    const before = gets(CONFIG_PATH).length;
     await release('heldPut');
+    expect(queryClient.getQueryState(CONFIG_KEY)?.isInvalidated).toBe(true);
     act(() => router().navigate('/khach-hang/20'));
     await waitForSafe(
       () => screen.queryByTestId('customer-config') !== null && isFormShown() && firstIs(DRAFT),
       'Quay lại phải thấy bản mới',
     );
     expectSafe(!blockShows('Đã lưu'), 'Màn mới không được báo của lượt trước');
-    expect(gets(CONFIG_PATH).length > before).toBe(true);
   });
 
   it('10-11.S2f: đổi khách hàng khi đang sửa thì bỏ nháp, quay lại thấy bản gốc', async () => {
