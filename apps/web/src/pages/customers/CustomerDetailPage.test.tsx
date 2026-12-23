@@ -310,22 +310,29 @@ describe('CU-02 CustomerDetailPage', () => {
     expect(preferenceWrites()[0]!.body['columns_json']).toEqual(['contacts.title']);
   });
 
-  it('10-11.S2a: đang mở hộp của A mà sang B thì đóng hộp, không còn nháp', async () => {
-    mockCustomerApi();
-    const { router } = renderCustomers('/khach-hang/20');
-    await row(31);
-    await clickReady(BRANCH.openButton);
-    type(BRANCH.nameField, 'Tên Nháp');
-    act(() => router().navigate('/khach-hang/21'));
-    await row(41);
-    expectSafe(noDialog() && !pageShows('Tên Nháp'), 'Sang B thì hộp và nháp của A phải mất');
-  });
+  it.each(EDIT_KINDS)(
+    '10-11.S2a: đang mở hộp $label của A mà sang B thì đóng hộp, không còn nháp',
+    async (kind) => {
+      mockCustomerApi();
+      // Xem B trước, để lúc quay lại B có dữ liệu ngay và không phải qua màn đang tải.
+      const { router } = renderCustomers('/khach-hang/21');
+      await row(41);
+      act(() => router().navigate('/khach-hang/20'));
+      await row(31);
+      await clickReady(kind.openButton);
+      type(kind.nameField, 'Tên Nháp');
+      act(() => router().navigate('/khach-hang/21'));
+      await row(41);
+      await settle();
+      expectSafe(noDialog() && !pageShows('Tên Nháp'), 'Sang B thì hộp và nháp của A phải mất');
+    },
+  );
 
   it.each([
     ['dữ liệu', null],
     ['lỗi', apiError(500, 'INTERNAL_ERROR')],
   ] as const)(
-    '10-11.S2b: GET chi nhánh của A về muộn (%s) thì màn B chỉ hiện chi nhánh của B',
+    '10-11.S2b [Hồi quy]: GET chi nhánh của A về muộn (%s) thì màn B chỉ hiện chi nhánh của B',
     async (_label, error) => {
       const branchesA = createDeferred<void>();
       mockCustomerApi({

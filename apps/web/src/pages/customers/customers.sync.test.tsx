@@ -354,7 +354,7 @@ describe.each(EDIT_KINDS)('10-11, khối $label', (kind) => {
     ['thành công', null],
     ['lỗi', apiError(500, 'INTERNAL_ERROR')],
   ] as const)(
-    '10-11.S4h: đổi thế hệ phiên khi PUT đang chờ thì bỏ kết quả %s',
+    '10-11.S4h [Hồi quy]: đổi thế hệ phiên khi PUT đang chờ thì bỏ kết quả %s',
     async (_label, error) => {
       const put = createDeferred<void>();
       const { session, writes } = await openDetail(kind, {
@@ -549,12 +549,20 @@ describe.each(EDIT_KINDS)('10-11, khối $label', (kind) => {
       step = 'denied';
       act(() => refetchInBackground(queryClient, kind.queryKey));
       await waitForSafe(noDialog, 'Không chờ PUT, hộp phải đóng ngay');
+      // Bấm thử lại trước khi PUT xong: lúc đó nguồn không còn ở trạng thái bị từ chối.
+      fireEvent.click(await screen.findByRole('button', { name: 'Thử lại' }));
       await act(async () => {
         put.resolve();
         await Promise.resolve();
       });
       await settle();
-      await expectNameGone(retryGate);
+      expectSafe(!pageShows('Tên Vừa Lưu'), 'PUT xong muộn thì tên không được hiện');
+      await act(async () => {
+        retryGate.reject(apiError(500, 'INTERNAL_ERROR'));
+        await Promise.resolve();
+      });
+      await screen.findByRole('button', { name: 'Thử lại' });
+      expectSafe(!pageShows('Tên Vừa Lưu'), 'GET thử lại lỗi 500 thì tên không được hiện');
       expect(writes().length).toBe(1);
     });
 
