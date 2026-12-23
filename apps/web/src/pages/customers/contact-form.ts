@@ -64,7 +64,7 @@ function textOrNull(value: string): string | null {
 function buildFields<G extends ContactGender | null>(draft: ContactDraft & { gender: G }) {
   return {
     name: draft.name.trim(),
-    gender: draft.gender as G,
+    gender: draft.gender,
     title: textOrNull(draft.title),
     duty: textOrNull(draft.duty),
     office_phone: textOrNull(draft.office_phone),

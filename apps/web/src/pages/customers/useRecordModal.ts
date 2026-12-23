@@ -20,7 +20,7 @@ export interface RecordSubmitOrigin {
   targetId: number | null;
 }
 
-export interface UseRecordModalOptions {
+export interface UseReloadAckOptions {
   /** Đúng khóa của nguồn đang hiện. */
   queryKey: QueryKey;
   /** Chính hook đọc đang dựng. */
@@ -34,6 +34,36 @@ export interface UseRecordModalOptions {
 }
 
 /**
+ * Sau khi ghi, khóa của khối chỉ mở khi nguồn đang hiện đã tải lại xong và mới hơn lần ghi. Chạy cả
+ * khi quay lại màn.
+ */
+export function useReloadAck({ queryKey, query, isDenied, write }: UseReloadAckOptions) {
+  const queryClient = useQueryClient();
+  const { syncState, acknowledgeReload, scopeGenAtRender } = write;
+  const { status, fetchStatus, dataUpdatedAt } = query;
+  const isFreshAfterWrite =
+    syncState.phase === 'awaiting_reload' &&
+    !isDenied &&
+    status === 'success' &&
+    fetchStatus !== 'fetching' &&
+    queryClient.getQueryState(queryKey)?.isInvalidated === false &&
+    dataUpdatedAt > syncState.writeCompletedAt;
+
+  useEffect(() => {
+    if (isFreshAfterWrite) {
+      acknowledgeReload(scopeGenAtRender);
+    }
+  }, [isFreshAfterWrite, acknowledgeReload, scopeGenAtRender]);
+
+  return {
+    isFreshAfterWrite,
+    /** Đã ghi nhưng nguồn không tự tải lại được nữa: phải cho người dùng tải lại bằng tay. */
+    needsReload:
+      syncState.phase === 'awaiting_reload' && !isFreshAfterWrite && fetchStatus !== 'fetching',
+  };
+}
+
+/**
  * Hộp tạo, sửa của một khối, khóa ghi và thông báo sau ghi. Mỗi khối có nguồn đọc và khóa ghi
  * riêng, nên khối này chờ tải lại không ảnh hưởng khối khác.
  */
@@ -42,10 +72,10 @@ export function useRecordModal<T extends NamedRecord>({
   query,
   isDenied,
   write,
-}: UseRecordModalOptions) {
+}: UseReloadAckOptions) {
   const queryClient = useQueryClient();
-  const { syncState, acknowledgeReload, scopeGenAtRender, deps } = write;
-  const { status, fetchStatus, dataUpdatedAt, isSuccess } = query;
+  const { syncState, scopeGenAtRender, deps } = write;
+  const { needsReload } = useReloadAck({ queryKey, query, isDenied, write });
 
   const [modal, setModal] = useState<RecordModalTarget<T> | null>(null);
   const [saved, setSaved] = useState<{ record: T; scope: number } | null>(null);
@@ -77,23 +107,7 @@ export function useRecordModal<T extends NamedRecord>({
     setSaved(null);
   }
 
-  const isAwaitingReload = syncState.phase === 'awaiting_reload';
-  const isFreshAfterWrite =
-    syncState.phase === 'awaiting_reload' &&
-    !isDenied &&
-    status === 'success' &&
-    fetchStatus !== 'fetching' &&
-    queryClient.getQueryState(queryKey)?.isInvalidated === false &&
-    dataUpdatedAt > syncState.writeCompletedAt;
-
-  // Chạy cả khi quay lại màn và khi GET sau ghi vừa xong.
-  useEffect(() => {
-    if (isFreshAfterWrite) {
-      acknowledgeReload(scopeGenAtRender);
-    }
-  }, [isFreshAfterWrite, acknowledgeReload, scopeGenAtRender]);
-
-  const isLocked = syncState.phase !== 'idle' || isSaving || isDenied || !isSuccess;
+  const isLocked = syncState.phase !== 'idle' || isSaving || isDenied || !query.isSuccess;
 
   const open = (next: { kind: 'create' } | { kind: 'edit'; base: T }) => {
     if (isLocked) {
@@ -184,8 +198,7 @@ export function useRecordModal<T extends NamedRecord>({
     hasConflict: modal !== null && conflictSeq === modal.openSeq,
     isSaving,
     isLocked,
-    /** Đã ghi nhưng nguồn không tự tải lại được nữa: phải cho người dùng tải lại bằng tay. */
-    needsReload: isAwaitingReload && !isFreshAfterWrite && fetchStatus !== 'fetching',
+    needsReload,
     open,
     close,
     latestLoaded,
