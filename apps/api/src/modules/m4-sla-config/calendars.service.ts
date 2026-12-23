@@ -183,6 +183,22 @@ function toCalendarAuditSnapshot(
   };
 }
 
+/** Bản gốc phải là phiên bản mới nhất: `base_version` mới kèm `id` cũ cũng là bản cũ (#154). */
+function assertBaseIsLatest(
+  baseId: number,
+  baseVersion: number | null,
+  latest: WorkCalendarRow,
+): void {
+  if (baseId !== latest.id || baseVersion !== latest.version) {
+    throw new ApiError(
+      409,
+      'STALE_VERSION',
+      'Work calendar version does not match latest version',
+      { current_version: latest.version },
+    );
+  }
+}
+
 function isCalendarScopeConflict(err: unknown): boolean {
   const pgErr = getPgError(err);
   return pgErr?.code === '23505' && pgErr.constraint === 'work_calendar_scope_version_unique';
@@ -602,14 +618,7 @@ export class CalendarsService {
         throw new ApiError(404, 'NOT_FOUND', 'Work calendar not found');
       }
 
-      if (input.base_version !== latest.version) {
-        throw new ApiError(
-          409,
-          'STALE_VERSION',
-          'Work calendar version does not match latest version',
-          { current_version: latest.version },
-        );
-      }
+      assertBaseIsLatest(baseRow.id, input.base_version, latest);
 
       const latestHolidays = await tx
         .select()

@@ -1201,4 +1201,109 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
       .where(eq(workCalendars.customer_id, custRace.id));
     expect(rowsAfterPut.map((r) => r.version).sort((a, b) => a - b)).toEqual([1, 2]);
   });
+
+  const baseHours = {
+    weekday_start: '08:00',
+    weekday_end: '17:00',
+    saturday_start: null,
+    saturday_end: null,
+    sunday_start: null,
+    sunday_end: null,
+  };
+  const newHours = { ...baseHours, weekday_start: '09:00', weekday_end: '18:00' };
+
+  function send(method: 'post' | 'put', path: string, body: object) {
+    const agent = request(testApp.app.getHttpServer());
+    return (method === 'post' ? agent.post(path) : agent.put(path))
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send(body);
+  }
+
+  async function createTwoVersions(customerName: string, v2Hours: typeof baseHours) {
+    const customer = await insertTestCustomer(testApp.db, { name: customerName });
+    const v1Res = await send('post', '/api/v1/sla/calendars', {
+      customer_id: customer.id,
+      station_id: null,
+      ...baseHours,
+      holidays: [],
+    });
+    expect(v1Res.status).toBe(201);
+    const v1 = v1Res.body as WorkCalendarResponse;
+    const v2Res = await send('put', `/api/v1/sla/calendars/${v1.id}`, {
+      ...v2Hours,
+      base_version: 1,
+      holidays: [{ date: '2027-01-01', name: 'Tết Dương lịch' }],
+    });
+    expect(v2Res.status).toBe(200);
+    return { customerId: customer.id, v1, v2: v2Res.body as WorkCalendarResponse };
+  }
+
+  async function calendarState(customerId: number) {
+    const versions = await testApp.db
+      .select()
+      .from(workCalendars)
+      .where(eq(workCalendars.customer_id, customerId))
+      .orderBy(asc(workCalendars.version));
+    const latest = versions.at(-1);
+    const latestHolidays = await testApp.db
+      .select()
+      .from(holidays)
+      .where(eq(holidays.calendar_id, latest?.id ?? 0))
+      .orderBy(asc(holidays.date));
+    return { versions, latestHolidays, auditId: await maxAuditId() };
+  }
+
+  it('PUT /sla/holidays: id bản cũ kèm base_version mới nhất -> 409 STALE_VERSION, không ghi gì (#154)', async () => {
+    const { customerId, v1 } = await createTwoVersions('Old Id Holidays Bank', newHours);
+    const before = await calendarState(customerId);
+
+    const res = await send('put', '/api/v1/sla/holidays', {
+      calendar_id: v1.id,
+      base_version: 2,
+      holidays: [{ date: '2027-04-30', name: 'Giải phóng miền Nam' }],
+    });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ code: 'STALE_VERSION', details: { current_version: 2 } });
+    expect(await calendarState(customerId)).toEqual(before);
+  });
+
+  it('PUT /sla/holidays: id bản cũ vẫn 409 khi nội dung trùng bản mới nhất (#154)', async () => {
+    const { customerId, v1 } = await createTwoVersions('Old Id Same Content Bank', baseHours);
+    const before = await calendarState(customerId);
+
+    const res = await send('put', '/api/v1/sla/holidays', {
+      calendar_id: v1.id,
+      base_version: 2,
+      holidays: [{ date: '2027-01-01', name: 'Tết Dương lịch' }],
+    });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ code: 'STALE_VERSION', details: { current_version: 2 } });
+    expect(await calendarState(customerId)).toEqual(before);
+  });
+
+  it('[Hồi quy] id và base_version mới nhất vẫn ghi được: sửa lịch giữ ngày lễ, sửa ngày lễ giữ giờ (#154)', async () => {
+    const { v2 } = await createTwoVersions('Latest Id Bank', baseHours);
+
+    const calRes = await send('put', `/api/v1/sla/calendars/${v2.id}`, {
+      ...newHours,
+      base_version: 2,
+    });
+    expect(calRes.status).toBe(200);
+    const v3 = calRes.body as WorkCalendarResponse;
+    expect(v3).toMatchObject({ ...newHours, version: 3 });
+    expect(v3.holidays.map((h) => h.date)).toEqual(['2027-01-01']);
+
+    const holRes = await send('put', '/api/v1/sla/holidays', {
+      calendar_id: v3.id,
+      base_version: 3,
+      holidays: [{ date: '2027-04-30', name: 'Giải phóng miền Nam' }],
+    });
+    expect(holRes.status).toBe(200);
+    const v4 = holRes.body as WorkCalendarResponse;
+    expect(v4).toMatchObject({ ...newHours, version: 4 });
+    expect(v4.holidays.map((h) => h.date)).toEqual(['2027-04-30']);
+  });
 });
