@@ -1,0 +1,779 @@
+import {
+  Badge,
+  Button,
+  Card,
+  Checkbox,
+  Group,
+  Modal,
+  SimpleGrid,
+  Stack,
+  Text,
+  TextInput,
+  Title,
+} from '@mantine/core';
+import { useQueryClient } from '@tanstack/react-query';
+import type { SlaConfigDto } from '@vpm/shared';
+import {
+  useEffect,
+  useInsertionEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react';
+import { useTranslation } from 'react-i18next';
+import { isStaleVersionError } from '../../api/stale-version';
+import { AdminAlert } from '../../components/admin/AdminAlert';
+import { ErrorState } from '../../components/ErrorState';
+import { LoadingState } from '../../components/LoadingState';
+import { mapApiErrorToForm } from '../../i18n/form-errors';
+import { readSettledQuery } from '../../queries/settled-query';
+import { slaKeys, useGetSlaConfig, useSlaConfigMutation } from '../../queries/sla';
+import { useSession } from '../../session/useSession';
+import { useSessionReady } from '../../session/useSessionReady';
+import { tokens } from '../../theme/tokens.gen';
+import { CustomerField } from '../users/CustomerField';
+import { useDeniedQuery } from '../users/useDeniedQuery';
+import { useSettledQuery } from '../users/useSettledQuery';
+import {
+  buildConfigUpdate,
+  draftFromConfig,
+  isConfigDraftDirty,
+  mergeConfigDraft,
+  type ConfigDraft,
+} from './sla-form';
+import { formatMinutesAsHours, missingPermissionText } from './sla-helpers';
+import {
+  isStalePhaseBlockingSave,
+  isStalePhaseReadOnly,
+  StaleVersionPanel,
+  type StalePhase,
+  type StaleResolutionChoice,
+} from './StaleVersionPanel';
+
+const INPUT_STYLES = { input: { fontSize: tokens.typography['body-lg'].fontSize } };
+const CHECKBOX_STYLES = {
+  root: { minHeight: tokens.spacing['touch-target'], display: 'flex', alignItems: 'center' },
+  body: { width: '100%', alignItems: 'center' },
+  labelWrapper: { flex: 1, minWidth: 0 },
+  label: {
+    display: 'flex',
+    alignItems: 'center',
+    minHeight: tokens.spacing['touch-target'],
+    minWidth: tokens.spacing['touch-target'],
+    width: '100%',
+  },
+} as const;
+
+const CONFIG_FIELDS = [
+  'feedback_threshold_minutes',
+  'early_arrival_warn_minutes',
+  'subtract_pause',
+  'running_hours_per_day',
+] as const;
+
+interface ConfigFormState {
+  customerId: number;
+  draft: ConfigDraft;
+  base: SlaConfigDto;
+}
+
+interface StaleConfigState {
+  phase: StalePhase;
+  latest: SlaConfigDto | null;
+  oldBaseDraft: ConfigDraft | null;
+  mineDraft: ConfigDraft | null;
+}
+
+function applyConfigFieldFromSource(
+  draft: ConfigDraft,
+  source: ConfigDraft,
+  path: string,
+): ConfigDraft {
+  if (path === 'feedback_threshold_minutes') {
+    return { ...draft, feedback_threshold_minutes: source.feedback_threshold_minutes };
+  }
+  if (path === 'early_arrival_warn_minutes') {
+    return { ...draft, early_arrival_warn_minutes: source.early_arrival_warn_minutes };
+  }
+  if (path === 'subtract_pause') {
+    return { ...draft, subtract_pause: source.subtract_pause };
+  }
+  if (path === 'running_hours_per_day') {
+    return { ...draft, running_hours_per_day: source.running_hours_per_day };
+  }
+  return draft;
+}
+
+export function CustomerConfigPanel() {
+  const { t } = useTranslation(['sla', 'common', 'errors']);
+  const { can } = useSession();
+  const queryClient = useQueryClient();
+  const { ready: sessionReady, userId } = useSessionReady({ permission: 'sla.manage' });
+
+  const canViewCustomers = can('customer.view');
+  const [selectedCustomerId, setSelectedCustomerId] = useState<number | null>(null);
+  const [pendingCustomerId, setPendingCustomerId] = useState<number | null>(null);
+  const [form, setForm] = useState<ConfigFormState | null>(null);
+  const [clientErrors, setClientErrors] = useState<Record<string, string>>({});
+  const [submitError, setSubmitError] = useState<unknown>(null);
+  const [savedNoticeCustomerId, setSavedNoticeCustomerId] = useState<number | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [staleState, setStaleState] = useState<StaleConfigState | null>(null);
+
+  const mountedRef = useRef(true);
+  const submittingRef = useRef(false);
+  const activeCustomerIdRef = useRef<number | null>(null);
+  const loadSeqRef = useRef(0);
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useInsertionEffect(() => {
+    activeCustomerIdRef.current = selectedCustomerId;
+  }, [selectedCustomerId]);
+
+  const mutation = useSlaConfigMutation(selectedCustomerId);
+  const { syncState, acknowledgeReload, scopeGenAtRender } = mutation;
+  const sourcesEnabled = sessionReady && canViewCustomers;
+
+  const configKey = slaKeys.getSlaConfig(userId, selectedCustomerId);
+  const configDenied = useDeniedQuery(configKey);
+  const isConfigDenied = configDenied.deniedError !== null;
+  const configQuery = useGetSlaConfig(
+    selectedCustomerId,
+    sourcesEnabled && selectedCustomerId !== null && !isConfigDenied,
+  );
+  const settledConfig = useSettledQuery<SlaConfigDto>(configKey);
+  const activeSettled =
+    selectedCustomerId !== null &&
+    configQuery.status === 'success' &&
+    !configQuery.isFetching &&
+    settledConfig?.customer_id === selectedCustomerId
+      ? settledConfig
+      : undefined;
+
+  // Chốt nháp cho khách hàng vừa chọn một lần; tải nền không ghi đè.
+  if (
+    selectedCustomerId !== null &&
+    !isConfigDenied &&
+    activeSettled !== undefined &&
+    (form === null || form.customerId !== selectedCustomerId)
+  ) {
+    setForm({
+      customerId: selectedCustomerId,
+      draft: draftFromConfig(activeSettled),
+      base: activeSettled,
+    });
+    setClientErrors({});
+    setSubmitError(null);
+    setStaleState(null);
+  }
+
+  // Nguồn bị 403/404 thì xóa bản nháp đang hiển thị.
+  if (isConfigDenied && form !== null) {
+    setForm(null);
+    setStaleState(null);
+    setSubmitError(null);
+  }
+
+  // Khi vừa lưu xong và GET mới về với dataUpdatedAt > writeCompletedAt thì mở khóa và đồng bộ bản mới.
+  const isConfigFreshAfterWrite =
+    syncState.phase === 'awaiting_reload' &&
+    selectedCustomerId !== null &&
+    !isConfigDenied &&
+    configQuery.status === 'success' &&
+    !configQuery.isFetching &&
+    queryClient.getQueryState(configKey)?.isInvalidated === false &&
+    configQuery.dataUpdatedAt > syncState.writeCompletedAt;
+
+  useEffect(() => {
+    if (isConfigFreshAfterWrite) {
+      acknowledgeReload(scopeGenAtRender);
+    }
+  }, [isConfigFreshAfterWrite, acknowledgeReload, scopeGenAtRender]);
+
+  const awaitingFreshConfig = syncState.phase === 'awaiting_reload' && !isConfigFreshAfterWrite;
+
+  const activeForm =
+    form !== null && selectedCustomerId !== null && form.customerId === selectedCustomerId
+      ? form
+      : null;
+
+  const isDirty = activeForm !== null && isConfigDraftDirty(activeForm.draft, activeForm.base);
+
+  const stalePhase = staleState?.phase ?? null;
+  const inputsReadOnly =
+    isSaving ||
+    awaitingFreshConfig ||
+    syncState.phase === 'writing' ||
+    isStalePhaseReadOnly(stalePhase);
+  const staleBlocksSave = isStalePhaseBlockingSave(stalePhase);
+
+  const liveBuild = useMemo(() => {
+    if (activeForm === null) {
+      return null;
+    }
+    return buildConfigUpdate(activeForm.draft, activeForm.base);
+  }, [activeForm]);
+
+  const unchanged = liveBuild !== null && liveBuild.ok && !liveBuild.changed;
+
+  const serverMapped = useMemo<{
+    fieldErrors: Record<string, string>;
+    general: string | null;
+  }>(() => {
+    if (submitError === null || submitError === undefined) {
+      return { fieldErrors: {}, general: null };
+    }
+    return mapApiErrorToForm(t, submitError, { fields: CONFIG_FIELDS });
+  }, [t, submitError]);
+
+  const fieldError = (key: string): string | undefined => {
+    const clientKey = clientErrors[key];
+    if (clientKey !== undefined) {
+      return t(`sla:${clientKey}`);
+    }
+    return serverMapped.fieldErrors[key];
+  };
+
+  const clearFieldError = (key: string) => {
+    if (Object.hasOwn(clientErrors, key)) {
+      setClientErrors((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    }
+    if (submitError !== null) {
+      setSubmitError(null);
+    }
+  };
+
+  const switchCustomerNow = (nextId: number) => {
+    loadSeqRef.current += 1;
+    setSelectedCustomerId(nextId);
+    setPendingCustomerId(null);
+    setForm(null);
+    setClientErrors({});
+    setSubmitError(null);
+    setStaleState(null);
+    setSavedNoticeCustomerId(null);
+  };
+
+  const handleSelectCustomer = (nextId: number) => {
+    if (nextId === selectedCustomerId) {
+      return;
+    }
+    if (isDirty) {
+      setPendingCustomerId(nextId);
+      return;
+    }
+    switchCustomerNow(nextId);
+  };
+
+  const handleLoadLatest = async () => {
+    if (activeForm === null) {
+      return;
+    }
+    loadSeqRef.current += 1;
+    const seq = loadSeqRef.current;
+    const targetId = activeForm.customerId;
+    setStaleState((prev) => ({
+      phase: { kind: 'loading' },
+      latest: prev?.latest ?? null,
+      oldBaseDraft: prev?.oldBaseDraft ?? null,
+      mineDraft: prev?.mineDraft ?? null,
+    }));
+    try {
+      const refetched = await configQuery.refetch();
+      if (
+        !mountedRef.current ||
+        loadSeqRef.current !== seq ||
+        activeCustomerIdRef.current !== targetId
+      ) {
+        return;
+      }
+      if (refetched.isError || !refetched.data) {
+        setStaleState({
+          phase: { kind: 'load_error' },
+          latest: null,
+          oldBaseDraft: null,
+          mineDraft: null,
+        });
+        return;
+      }
+      setStaleState({
+        phase: { kind: 'loaded' },
+        latest: refetched.data,
+        oldBaseDraft: draftFromConfig(activeForm.base),
+        mineDraft: activeForm.draft,
+      });
+    } catch {
+      if (!mountedRef.current || loadSeqRef.current !== seq) {
+        return;
+      }
+      setStaleState({
+        phase: { kind: 'load_error' },
+        latest: null,
+        oldBaseDraft: null,
+        mineDraft: null,
+      });
+    }
+  };
+
+  const handleMergeLatest = () => {
+    if (
+      activeForm === null ||
+      !staleState ||
+      staleState.latest === null ||
+      staleState.oldBaseDraft === null ||
+      staleState.mineDraft === null
+    ) {
+      return;
+    }
+    const newBaseDraft = draftFromConfig(staleState.latest);
+    const merged = mergeConfigDraft(staleState.mineDraft, staleState.oldBaseDraft, newBaseDraft);
+    setForm({ customerId: activeForm.customerId, draft: merged.merged, base: staleState.latest });
+    setClientErrors({});
+    setSubmitError(null);
+    if (merged.conflicts.length === 0) {
+      setStaleState(null);
+    } else {
+      setStaleState({
+        ...staleState,
+        phase: { kind: 'resolving', conflicts: merged.conflicts, choices: {} },
+      });
+    }
+  };
+
+  const handleDiscardChanges = () => {
+    if (activeForm === null || !staleState || staleState.latest === null) {
+      return;
+    }
+    setForm({
+      customerId: activeForm.customerId,
+      draft: draftFromConfig(staleState.latest),
+      base: staleState.latest,
+    });
+    setClientErrors({});
+    setSubmitError(null);
+    setStaleState(null);
+  };
+
+  const handleResolveConflict = (path: string, choice: StaleResolutionChoice) => {
+    if (
+      activeForm === null ||
+      !staleState ||
+      staleState.phase.kind !== 'resolving' ||
+      staleState.latest === null ||
+      staleState.mineDraft === null
+    ) {
+      return;
+    }
+    const source = choice === 'mine' ? staleState.mineDraft : draftFromConfig(staleState.latest);
+    setForm((prev) =>
+      prev ? { ...prev, draft: applyConfigFieldFromSource(prev.draft, source, path) } : prev,
+    );
+    setStaleState((prev) => {
+      if (!prev || prev.phase.kind !== 'resolving') {
+        return prev;
+      }
+      return {
+        ...prev,
+        phase: {
+          ...prev.phase,
+          choices: { ...prev.phase.choices, [path]: choice },
+        },
+      };
+    });
+  };
+
+  const capturedCustomerId = activeForm?.customerId ?? null;
+  const capturedBase = activeForm?.base ?? null;
+  const capturedDraft = activeForm?.draft ?? null;
+
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (capturedCustomerId === null || capturedBase === null || capturedDraft === null) {
+      return;
+    }
+    const expectedScope = scopeGenAtRender;
+    const { getScopeGeneration } = mutation.deps;
+    if (
+      !mountedRef.current ||
+      submittingRef.current ||
+      staleBlocksSave ||
+      awaitingFreshConfig ||
+      getScopeGeneration() !== expectedScope ||
+      activeCustomerIdRef.current !== capturedCustomerId
+    ) {
+      return;
+    }
+
+    const liveSettled = readSettledQuery<SlaConfigDto>(
+      queryClient,
+      slaKeys.getSlaConfig(userId, capturedCustomerId),
+    );
+    if (liveSettled?.customer_id !== capturedCustomerId) {
+      return;
+    }
+
+    const built = buildConfigUpdate(capturedDraft, capturedBase);
+    if (!built.ok) {
+      setClientErrors(built.errors);
+      return;
+    }
+    if (!built.changed) {
+      return;
+    }
+
+    submittingRef.current = true;
+    setIsSaving(true);
+    setClientErrors({});
+    setSubmitError(null);
+    setSavedNoticeCustomerId(null);
+
+    try {
+      const result = await mutation.update({
+        customerId: capturedCustomerId,
+        input: built.input,
+        expectedScope,
+      });
+      if (
+        !mountedRef.current ||
+        getScopeGeneration() !== expectedScope ||
+        activeCustomerIdRef.current !== capturedCustomerId
+      ) {
+        return;
+      }
+      if (result.status === 'succeeded') {
+        setForm({
+          customerId: capturedCustomerId,
+          draft: draftFromConfig(result.data),
+          base: result.data,
+        });
+        setStaleState(null);
+        setSavedNoticeCustomerId(capturedCustomerId);
+      } else if (result.status === 'error') {
+        if (isStaleVersionError(result.error)) {
+          setStaleState({
+            phase: { kind: 'detected' },
+            latest: null,
+            oldBaseDraft: null,
+            mineDraft: null,
+          });
+        } else {
+          setSubmitError(result.error);
+        }
+      }
+    } finally {
+      submittingRef.current = false;
+      if (mountedRef.current) {
+        setIsSaving(false);
+      }
+    }
+  };
+
+  if (!canViewCustomers) {
+    return (
+      <Card
+        data-testid="sla-config-panel"
+        style={{
+          backgroundColor: tokens.colors.surface,
+          borderColor: tokens.colors.border,
+        }}
+      >
+        <Stack gap="sm">
+          <Title order={2}>{t('sla:config.sectionTitle')}</Title>
+          <AdminAlert variant="warning">{missingPermissionText(t, 'customer.view')}</AdminAlert>
+        </Stack>
+      </Card>
+    );
+  }
+
+  const feedbackHours = activeForm
+    ? formatMinutesAsHours(activeForm.draft.feedback_threshold_minutes)
+    : null;
+  const warnHours = activeForm
+    ? formatMinutesAsHours(activeForm.draft.early_arrival_warn_minutes)
+    : null;
+
+  const isConfigSettled = activeSettled !== undefined;
+  const saveDisabled =
+    activeForm === null ||
+    isSaving ||
+    awaitingFreshConfig ||
+    syncState.phase === 'writing' ||
+    (!isConfigSettled && staleState === null) ||
+    staleBlocksSave ||
+    unchanged;
+
+  return (
+    <Card
+      data-testid="sla-config-panel"
+      style={{
+        backgroundColor: tokens.colors.surface,
+        borderColor: tokens.colors.border,
+      }}
+    >
+      <Stack gap="md">
+        <Stack gap={4}>
+          <Title order={2}>{t('sla:config.sectionTitle')}</Title>
+          <Text size="sm" c={tokens.colors.muted}>
+            {t('sla:config.subtitle')}
+          </Text>
+        </Stack>
+
+        <form onSubmit={(e) => void handleSubmit(e)} noValidate data-testid="sla-config-form">
+          <Stack gap="md">
+            <CustomerField
+              value={selectedCustomerId}
+              onChange={handleSelectCustomer}
+              canView={canViewCustomers}
+              sourcesEnabled={sourcesEnabled}
+              disabled={isSaving}
+            />
+
+            {selectedCustomerId === null ? (
+              <Text size="sm" c={tokens.colors.muted}>
+                {t('sla:config.selectPrompt')}
+              </Text>
+            ) : isConfigDenied ? (
+              <ErrorState error={configDenied.deniedError} onRetry={configDenied.retry} />
+            ) : awaitingFreshConfig && configQuery.isError ? (
+              <AdminAlert
+                variant="warning"
+                action={
+                  <Button
+                    type="button"
+                    variant="default"
+                    className="vpm-touch-control"
+                    data-testid="sla-config-retry-reload"
+                    onClick={() => void configQuery.refetch()}
+                  >
+                    {t('sla:config.actions.reload')}
+                  </Button>
+                }
+              >
+                {t('sla:config.awaitingReload')}
+              </AdminAlert>
+            ) : activeForm === null ? (
+              configQuery.isError ? (
+                <ErrorState error={configQuery.error} onRetry={() => void configQuery.refetch()} />
+              ) : (
+                <LoadingState rows={3} />
+              )
+            ) : (
+              <Stack gap="md">
+                <Group gap="sm" wrap="wrap" align="center">
+                  {activeForm.base.is_default ? (
+                    <Badge
+                      component="span"
+                      variant="light"
+                      radius="xl"
+                      data-testid="sla-config-default-badge"
+                      styles={{
+                        root: {
+                          backgroundColor: tokens.colors['warning-soft'],
+                          color: tokens.colors.warning,
+                          textTransform: 'none',
+                        },
+                      }}
+                    >
+                      {t('sla:config.defaultBadge')}
+                    </Badge>
+                  ) : (
+                    <Text size="sm" c={tokens.colors.muted} data-testid="sla-config-version">
+                      {t('sla:config.savedVersion', { version: activeForm.base.rule_version })}
+                    </Text>
+                  )}
+                </Group>
+
+                {savedNoticeCustomerId === selectedCustomerId ? (
+                  <AdminAlert variant="success">{t('sla:config.savedNotice')}</AdminAlert>
+                ) : null}
+
+                {serverMapped.general ? (
+                  <AdminAlert variant="danger">{serverMapped.general}</AdminAlert>
+                ) : null}
+
+                {stalePhase !== null ? (
+                  <StaleVersionPanel
+                    phase={stalePhase}
+                    onLoadLatest={() => void handleLoadLatest()}
+                    onMerge={handleMergeLatest}
+                    onDiscard={handleDiscardChanges}
+                    onResolveConflict={handleResolveConflict}
+                  />
+                ) : !isConfigSettled && !awaitingFreshConfig ? (
+                  <AdminAlert
+                    variant="warning"
+                    action={
+                      <Button
+                        type="button"
+                        variant="default"
+                        className="vpm-touch-control"
+                        onClick={() => void configQuery.refetch()}
+                      >
+                        {t('common:retry')}
+                      </Button>
+                    }
+                  >
+                    {t('sla:config.baseUnavailable')}
+                  </AdminAlert>
+                ) : null}
+
+                <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
+                  <TextInput
+                    label={t('sla:config.fields.feedbackThresholdMinutes')}
+                    description={
+                      feedbackHours !== null
+                        ? t('sla:config.hoursEquivalent', { hours: feedbackHours })
+                        : undefined
+                    }
+                    inputMode="numeric"
+                    value={activeForm.draft.feedback_threshold_minutes}
+                    readOnly={inputsReadOnly}
+                    error={fieldError('feedback_threshold_minutes')}
+                    classNames={{ input: 'vpm-touch-input' }}
+                    styles={INPUT_STYLES}
+                    data-testid="sla-config-feedback"
+                    onChange={(e) => {
+                      clearFieldError('feedback_threshold_minutes');
+                      const val = e.currentTarget.value;
+                      setForm((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              draft: { ...prev.draft, feedback_threshold_minutes: val },
+                            }
+                          : prev,
+                      );
+                    }}
+                  />
+
+                  <TextInput
+                    label={t('sla:config.fields.earlyArrivalWarnMinutes')}
+                    description={
+                      warnHours !== null
+                        ? t('sla:config.hoursEquivalent', { hours: warnHours })
+                        : undefined
+                    }
+                    inputMode="numeric"
+                    value={activeForm.draft.early_arrival_warn_minutes}
+                    readOnly={inputsReadOnly}
+                    error={fieldError('early_arrival_warn_minutes')}
+                    classNames={{ input: 'vpm-touch-input' }}
+                    styles={INPUT_STYLES}
+                    data-testid="sla-config-warn"
+                    onChange={(e) => {
+                      clearFieldError('early_arrival_warn_minutes');
+                      const val = e.currentTarget.value;
+                      setForm((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              draft: { ...prev.draft, early_arrival_warn_minutes: val },
+                            }
+                          : prev,
+                      );
+                    }}
+                  />
+
+                  <TextInput
+                    label={t('sla:config.fields.runningHoursPerDay')}
+                    inputMode="decimal"
+                    value={activeForm.draft.running_hours_per_day}
+                    readOnly={inputsReadOnly}
+                    error={fieldError('running_hours_per_day')}
+                    classNames={{ input: 'vpm-touch-input' }}
+                    styles={INPUT_STYLES}
+                    data-testid="sla-config-running-hours"
+                    onChange={(e) => {
+                      clearFieldError('running_hours_per_day');
+                      const val = e.currentTarget.value;
+                      setForm((prev) =>
+                        prev
+                          ? { ...prev, draft: { ...prev.draft, running_hours_per_day: val } }
+                          : prev,
+                      );
+                    }}
+                  />
+                </SimpleGrid>
+
+                <Checkbox
+                  label={t('sla:config.fields.subtractPause')}
+                  checked={activeForm.draft.subtract_pause}
+                  disabled={inputsReadOnly}
+                  styles={CHECKBOX_STYLES}
+                  data-testid="sla-config-subtract-pause"
+                  onChange={(e) => {
+                    clearFieldError('subtract_pause');
+                    const checked = e.currentTarget.checked;
+                    setForm((prev) =>
+                      prev ? { ...prev, draft: { ...prev.draft, subtract_pause: checked } } : prev,
+                    );
+                  }}
+                />
+
+                <Group justify="flex-end" wrap="wrap">
+                  <Button
+                    type="submit"
+                    className="vpm-touch-control"
+                    loading={isSaving}
+                    disabled={saveDisabled}
+                    data-testid="sla-config-save"
+                  >
+                    {t('sla:config.actions.save')}
+                  </Button>
+                </Group>
+              </Stack>
+            )}
+          </Stack>
+        </form>
+      </Stack>
+
+      <Modal
+        opened={pendingCustomerId !== null}
+        onClose={() => setPendingCustomerId(null)}
+        title={t('sla:config.unsaved.title')}
+        centered
+        closeButtonProps={{ 'aria-label': t('common:close'), className: 'vpm-touch-control' }}
+      >
+        <Stack gap="md">
+          <Text size="sm">{t('sla:config.unsaved.message')}</Text>
+          <Group justify="flex-end" wrap="wrap" gap="sm">
+            <Button
+              type="button"
+              variant="default"
+              className="vpm-touch-control"
+              data-testid="sla-config-unsaved-stay"
+              onClick={() => setPendingCustomerId(null)}
+            >
+              {t('sla:config.unsaved.stay')}
+            </Button>
+            <Button
+              type="button"
+              variant="filled"
+              className="vpm-touch-control"
+              data-testid="sla-config-unsaved-confirm"
+              onClick={() => {
+                if (pendingCustomerId !== null) {
+                  switchCustomerNow(pendingCustomerId);
+                }
+              }}
+            >
+              {t('sla:config.unsaved.discardAndSwitch')}
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
+    </Card>
+  );
+}

@@ -1,0 +1,379 @@
+import { MantineProvider } from '@mantine/core';
+import { ApiRequestError } from '@vpm/api-client';
+import type { SlaCommitmentDto, SlaLevelDto } from '@vpm/shared';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { I18nextProvider } from 'react-i18next';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { expectSafe } from '../../../e2e/helpers-core';
+import { mockMediaWidth, type MockMediaController } from '../../../test/helpers/media';
+import { createTestQueryClient } from '../../../test/helpers/query';
+import { waitForSafe } from '../../../test/helpers/safe-dom';
+import { createFakeSession, makeMe } from '../../../test/helpers/session';
+import i18n from '../../i18n';
+import { vpmTheme } from '../../theme/theme';
+import {
+  LevelFormModal,
+  type LevelFormModalProps,
+  type LevelFormSubmitPayload,
+} from './LevelFormModal';
+
+function makeCommitment(overrides: Partial<SlaCommitmentDto> = {}): SlaCommitmentDto {
+  return {
+    id: 1,
+    sla_level_id: 10,
+    with_part: false,
+    response_hours: 1,
+    handling_hours: 2,
+    tat_hours: 4,
+    early_arrival_warn_minutes: 30,
+    version: 3,
+    created_at: '2026-12-20T08:00:00+07:00',
+    updated_at: '2026-12-20T08:00:00+07:00',
+    ...overrides,
+  };
+}
+
+function makeLevel(overrides: Partial<SlaLevelDto> = {}): SlaLevelDto {
+  return {
+    id: 10,
+    name: 'Mức A',
+    active: true,
+    commitments: {
+      without_part: makeCommitment({ id: 1, with_part: false, version: 3 }),
+      with_part: makeCommitment({
+        id: 2,
+        with_part: true,
+        response_hours: 2,
+        handling_hours: 5,
+        tat_hours: 8,
+        early_arrival_warn_minutes: 60,
+        version: 7,
+      }),
+    },
+    created_at: '2026-12-20T08:00:00+07:00',
+    updated_at: '2026-12-20T08:00:00+07:00',
+    ...overrides,
+  };
+}
+
+function renderModal(overrides: Partial<LevelFormModalProps> = {}) {
+  const session = createFakeSession({ me: makeMe({ permissions: ['sla.manage'] }) });
+  const queryClient = createTestQueryClient();
+  const Wrapper = session.createWrapper(queryClient);
+  const onSubmit = vi.fn<(payload: LevelFormSubmitPayload) => void>();
+  const onClose = vi.fn();
+  const onRetryBase = vi.fn();
+  const onLoadLatest = vi.fn<() => Promise<SlaLevelDto | null>>(() =>
+    Promise.resolve(overrides.settledLevel ?? makeLevel()),
+  );
+
+  const props: LevelFormModalProps = {
+    target: { kind: 'edit', levelId: 10, openSeq: 1, scope: 1 },
+    settledLevel: makeLevel(),
+    baseStatus: 'ready',
+    isSubmitting: false,
+    submitError: null,
+    staleDetectedSeq: 0,
+    onLoadLatest,
+    onRetryBase,
+    onClose,
+    onSubmit,
+    ...overrides,
+  };
+
+  const view = render(
+    <I18nextProvider i18n={i18n}>
+      <MantineProvider env="test" theme={vpmTheme}>
+        <Wrapper>
+          <LevelFormModal {...props} />
+        </Wrapper>
+      </MantineProvider>
+    </I18nextProvider>,
+  );
+
+  const rerenderProps = (next: Partial<LevelFormModalProps>) => {
+    view.rerender(
+      <I18nextProvider i18n={i18n}>
+        <MantineProvider env="test" theme={vpmTheme}>
+          <Wrapper>
+            <LevelFormModal {...props} {...next} />
+          </Wrapper>
+        </MantineProvider>
+      </I18nextProvider>,
+    );
+  };
+
+  return { ...view, onSubmit, onClose, onRetryBase, onLoadLatest, rerenderProps };
+}
+
+describe('SLA-01 LevelFormModal', () => {
+  let media: MockMediaController;
+
+  beforeEach(async () => {
+    media = mockMediaWidth(80);
+    await i18n.changeLanguage('vi');
+  });
+
+  afterEach(async () => {
+    cleanup();
+    media.restore();
+    vi.restoreAllMocks();
+    await i18n.changeLanguage('vi');
+  });
+
+  it('11-2: edit modal maps without_part and with_part to their own branches and preserves unchanged branch', () => {
+    const level = makeLevel();
+    const { onSubmit } = renderModal({ settledLevel: level });
+
+    const withoutResp = screen.getByTestId<HTMLInputElement>('sla-without_part-response_hours');
+    const withResp = screen.getByTestId<HTMLInputElement>('sla-with_part-response_hours');
+    expect(withoutResp.value).toBe('1');
+    expect(withResp.value).toBe('2');
+
+    // Change only without_part TAT
+    fireEvent.change(screen.getByTestId('sla-without_part-tat_hours'), { target: { value: '6' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu' }));
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    const payload = onSubmit.mock.calls[0]![0];
+    expect(payload.kind).toBe('edit');
+    if (payload.kind === 'edit') {
+      expect(payload.input.commitments).toHaveLength(1);
+      expect(payload.input.commitments?.[0]?.with_part).toBe(false);
+      expect(payload.input.commitments?.[0]?.tat_hours).toBe(6);
+      expect(payload.input.commitments?.[0]?.base_version).toBe(3);
+    }
+
+    // Create modal shows only name and active (no commitment fields)
+    cleanup();
+    renderModal({ target: { kind: 'create', openSeq: 2, scope: 1 }, settledLevel: undefined });
+    expect(screen.queryByTestId('sla-without_part-response_hours')).toBeNull();
+    expect(screen.queryByTestId('sla-with_part-response_hours')).toBeNull();
+  });
+
+  it('11-3: save button is disabled when nothing changed and fires 0 submits', () => {
+    const { onSubmit } = renderModal();
+    const saveBtn = screen.getByRole<HTMLButtonElement>('button', { name: 'Lưu' });
+    expect(saveBtn.disabled).toBe(true);
+    fireEvent.click(saveBtn);
+    expect(onSubmit).toHaveBeenCalledTimes(0);
+  });
+
+  it('11-4: 409 CONFLICT on name shows specific duplicate-name message in vi and en while preserving draft', async () => {
+    const dupErr = new ApiRequestError(409, 'CONFLICT', 'Raw backend duplicate text', {
+      field: 'name',
+    });
+    const { rerenderProps } = renderModal();
+    const nameInput = screen.getByTestId<HTMLInputElement>('sla-level-name');
+    fireEvent.change(nameInput, { target: { value: 'Mức Trùng' } });
+    rerenderProps({ submitError: dupErr });
+
+    expectSafe(
+      document.body.textContent?.includes('Tên mức đã có.') === true,
+      'Phải hiện câu trùng tên riêng tiếng Việt',
+    );
+    expectSafe(
+      !document.body.textContent?.includes('Thao tác không phù hợp với trạng thái hiện tại.') &&
+        !document.body.textContent?.includes('Raw backend duplicate text'),
+      'Không dùng câu chung của CONFLICT hay message thô',
+    );
+    expect(nameInput.value).toBe('Mức Trùng');
+
+    await act(async () => {
+      await i18n.changeLanguage('en');
+    });
+    expectSafe(
+      document.body.textContent?.includes('This SLA level name already exists.') === true,
+      'Phải hiện câu trùng tên riêng tiếng Anh',
+    );
+  });
+
+  it('11-11: commitment 409 STALE_VERSION covers lock, merge without conflict, conflict choice, discard, and reload error', async () => {
+    const base = makeLevel();
+    const updatedOtherNonOverlap = makeLevel({
+      commitments: {
+        without_part: makeCommitment({
+          id: 1,
+          with_part: false,
+          response_hours: 1,
+          handling_hours: 2,
+          tat_hours: 9,
+          early_arrival_warn_minutes: 30,
+          version: 4,
+        }),
+        with_part: base.commitments.with_part,
+      },
+    });
+
+    // Ca 1 & Ca 2: keep draft, lock Save, 0 auto PUT; merge non-overlapping sends both changes with new base_version 4
+    const loadLatest = vi.fn<() => Promise<SlaLevelDto | null>>(() =>
+      Promise.resolve(updatedOtherNonOverlap),
+    );
+    const { onSubmit, rerenderProps } = renderModal({
+      settledLevel: base,
+      onLoadLatest: loadLatest,
+    });
+
+    const respInput = screen.getByTestId<HTMLInputElement>('sla-without_part-response_hours');
+    fireEvent.change(respInput, { target: { value: '1.5' } });
+    rerenderProps({ staleDetectedSeq: 1 });
+
+    expect(respInput.value).toBe('1.5');
+    expect(respInput.readOnly).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(true);
+    expect(onSubmit).toHaveBeenCalledTimes(0);
+
+    fireEvent.click(screen.getByTestId('stale-load-latest'));
+    await screen.findByTestId('stale-merge');
+    expect(onSubmit).toHaveBeenCalledTimes(0);
+
+    fireEvent.click(screen.getByTestId('stale-merge'));
+    await waitFor(() => expect(screen.queryByTestId('stale-merge')).toBeNull());
+    expect(onSubmit).toHaveBeenCalledTimes(0);
+
+    const saveBtn = screen.getByRole<HTMLButtonElement>('button', { name: 'Lưu' });
+    expect(saveBtn.disabled).toBe(false);
+    fireEvent.click(saveBtn);
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    const mergedPayload = onSubmit.mock.calls[0]![0];
+    expect(mergedPayload.kind).toBe('edit');
+    if (mergedPayload.kind === 'edit') {
+      expect(mergedPayload.input.commitments?.[0]?.response_hours).toBe(1.5);
+      expect(mergedPayload.input.commitments?.[0]?.tat_hours).toBe(9);
+      expect(mergedPayload.input.commitments?.[0]?.base_version).toBe(4);
+    }
+
+    // Ca 3: overlapping conflict locks Save until resolved; choosing mine vs theirs yields exact body
+    cleanup();
+    const updatedConflict = makeLevel({
+      commitments: {
+        without_part: makeCommitment({
+          id: 1,
+          with_part: false,
+          response_hours: 1,
+          handling_hours: 2,
+          tat_hours: 10,
+          early_arrival_warn_minutes: 30,
+          version: 5,
+        }),
+        with_part: base.commitments.with_part,
+      },
+    });
+    const ctx3 = renderModal({
+      settledLevel: base,
+      onLoadLatest: vi.fn(() => Promise.resolve(updatedConflict)),
+    });
+    fireEvent.change(screen.getByTestId('sla-without_part-response_hours'), {
+      target: { value: '1.5' },
+    });
+    fireEvent.change(screen.getByTestId('sla-without_part-tat_hours'), { target: { value: '7' } });
+    ctx3.rerenderProps({ staleDetectedSeq: 1 });
+    fireEvent.click(screen.getByTestId('stale-load-latest'));
+    await screen.findByTestId('stale-merge');
+    fireEvent.click(screen.getByTestId('stale-merge'));
+
+    // Conflict unresolved -> Save MUST stay disabled
+    await screen.findByTestId('stale-choose-mine-without_part.tat_hours');
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(true);
+
+    // Choose mine -> Save unlocks and sends 7 with base_version 5
+    fireEvent.click(screen.getByTestId('stale-choose-mine-without_part.tat_hours'));
+    const save3 = screen.getByRole<HTMLButtonElement>('button', { name: 'Lưu' });
+    expect(save3.disabled).toBe(false);
+    fireEvent.click(save3);
+    expect(ctx3.onSubmit).toHaveBeenCalledTimes(1);
+    const pMine = ctx3.onSubmit.mock.calls[0]![0];
+    if (pMine.kind === 'edit') {
+      expect(pMine.input.commitments?.[0]?.tat_hours).toBe(7);
+      expect(pMine.input.commitments?.[0]?.base_version).toBe(5);
+    }
+
+    // Switch choice to theirs -> sends 10 (with non-conflicting response_hours 1.5 still kept)
+    fireEvent.click(screen.getByTestId('stale-choose-theirs-without_part.tat_hours'));
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu' }));
+    expect(ctx3.onSubmit).toHaveBeenCalledTimes(2);
+    const pTheirs = ctx3.onSubmit.mock.calls[1]![0];
+    if (pTheirs.kind === 'edit') {
+      expect(pTheirs.input.commitments?.[0]?.tat_hours).toBe(10);
+      expect(pTheirs.input.commitments?.[0]?.response_hours).toBe(1.5);
+      expect(pTheirs.input.commitments?.[0]?.base_version).toBe(5);
+    }
+
+    // Ca 4: discard replaces inputs with latest and fires 0 PUT
+    cleanup();
+    const ctx4 = renderModal({
+      settledLevel: base,
+      onLoadLatest: vi.fn(() => Promise.resolve(updatedConflict)),
+    });
+    fireEvent.change(screen.getByTestId('sla-without_part-tat_hours'), { target: { value: '7' } });
+    ctx4.rerenderProps({ staleDetectedSeq: 1 });
+    fireEvent.click(screen.getByTestId('stale-load-latest'));
+    await screen.findByTestId('stale-discard');
+    fireEvent.click(screen.getByTestId('stale-discard'));
+    expect(screen.getByTestId<HTMLInputElement>('sla-without_part-tat_hours').value).toBe('10');
+    expect(ctx4.onSubmit).toHaveBeenCalledTimes(0);
+
+    // Ca 5: GET after 409 fails -> keeps draft, Save stays disabled, retry GET succeeds
+    cleanup();
+    const loadLatest5 = vi
+      .fn<() => Promise<SlaLevelDto | null>>()
+      .mockRejectedValueOnce(new Error('network'))
+      .mockResolvedValueOnce(updatedConflict);
+    const ctx5 = renderModal({ settledLevel: base, onLoadLatest: loadLatest5 });
+    fireEvent.change(screen.getByTestId('sla-without_part-tat_hours'), { target: { value: '7' } });
+    ctx5.rerenderProps({ staleDetectedSeq: 1 });
+    fireEvent.click(screen.getByTestId('stale-load-latest'));
+    await screen.findByTestId('stale-retry-load');
+    expect(screen.getByTestId<HTMLInputElement>('sla-without_part-tat_hours').value).toBe('7');
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(true);
+    fireEvent.click(screen.getByTestId('stale-retry-load'));
+    await screen.findByTestId('stale-merge');
+    expect(loadLatest5).toHaveBeenCalledTimes(2);
+  });
+
+  it('11-13: maps commitments.0.tat_hours to sent with_part branch and shows safe general errors in vi/en', async () => {
+    const base = makeLevel();
+    const { onSubmit, rerenderProps } = renderModal({ settledLevel: base });
+
+    // Edit ONLY with_part so sent commitments[0] is with_part
+    fireEvent.change(screen.getByTestId('sla-with_part-tat_hours'), { target: { value: '9' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu' }));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+
+    const err400 = new ApiRequestError(400, 'VALIDATION_FAILED', 'Secret backend message 999', {
+      issues: [{ path: ['commitments', 0, 'tat_hours'], message: 'raw issue' }],
+    });
+    rerenderProps({ submitError: err400 });
+
+    const withTatInput = screen.getByTestId('sla-with_part-tat_hours');
+    const withoutTatInput = screen.getByTestId('sla-without_part-tat_hours');
+    expect(withTatInput.getAttribute('aria-invalid')).toBe('true');
+    expect(withoutTatInput.getAttribute('aria-invalid')).not.toBe('true');
+    expectSafe(
+      !document.body.textContent?.includes('Secret backend message 999'),
+      'Không được hiện message thô của máy chủ',
+    );
+
+    // Unknown path / 404 / 429 LOCK_TIMEOUT -> general error, no raw message or version
+    const lockErr = new ApiRequestError(429, 'RATE_LIMITED', 'lock msg 777', {
+      reason: 'LOCK_TIMEOUT',
+      current_version: 7654321,
+    });
+    rerenderProps({ submitError: lockErr });
+    await waitForSafe(
+      () =>
+        document.body.textContent?.includes('Hệ thống đang bận xử lý dữ liệu liên quan') === true &&
+        !document.body.textContent?.includes('lock msg 777') &&
+        !document.body.textContent?.includes('7654321'),
+      '429 LOCK_TIMEOUT phải hiện bản dịch chung và không lộ message hay current_version',
+    );
+
+    await act(async () => {
+      await i18n.changeLanguage('en');
+    });
+    expectSafe(
+      document.body.textContent?.includes('related data') === true,
+      'Đổi ngôn ngữ sang en phải cập nhật lỗi chung ngay',
+    );
+  });
+});
