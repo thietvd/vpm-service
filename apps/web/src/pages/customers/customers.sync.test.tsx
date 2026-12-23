@@ -101,7 +101,7 @@ const isPut = (kind: EditKind, { method, path }: { method: string; path: string 
   method === 'PUT' && path === kind.putPath;
 
 /** Payload đúng schema của lần mở có `openSeq`, để chỉ còn điều kiện của màn chặn được nó. */
-const payloadOf = (kind: EditKind, openSeq: number) => {
+const payloadOf = (kind: EditKind, openSeq: number, mode: 'create' | 'edit' = 'edit') => {
   const input = {
     customer: { alias: null, register_address: 'Số 9', email: null, level: null, active: true },
     branch: { address: null, type: null, cit_company: null, latitude: null, longitude: null },
@@ -115,12 +115,12 @@ const payloadOf = (kind: EditKind, openSeq: number) => {
       email: null,
     },
   }[kind.kind];
-  return {
-    kind: 'edit',
-    openSeq,
-    id: kind.id,
-    input: { ...input, name: 'Tên Gửi Muộn', base_version: 1 },
-  } as never;
+  const named = { ...input, name: 'Tên Gửi Muộn' };
+  return (
+    mode === 'create'
+      ? { kind: 'create', openSeq, input: named }
+      : { kind: 'edit', openSeq, id: kind.id, input: { ...named, base_version: 1 } }
+  ) as never;
 };
 
 describe.each(EDIT_KINDS)('10-11, khối $label', (kind) => {
@@ -643,8 +643,12 @@ describe('10-11, riêng từng nguồn', () => {
     const { configs, editConfigElsewhere } = mockCustomerApi({ configs: { 20: makeConfig() } });
     editConfigElsewhere(20, { d10_review_rules: makeConfig().d10_review_rules });
     expect(configs.get(20)?.version).toBe(1);
-    editConfigElsewhere(20, { d10_review_rules: [] });
+    editConfigElsewhere(20, { d10_review_rules: [{ match: 'prefix', pattern: 'D' }] });
     expect(configs.get(20)?.version).toBe(2);
+    editConfigElsewhere(20, { d10_review_rules: [{ pattern: 'D', match: 'prefix' }] });
+    expect(configs.get(20)?.version).toBe(2);
+    editConfigElsewhere(20, { d10_review_rules: [] });
+    expect(configs.get(20)?.version).toBe(3);
     editConfigElsewhere(21, {});
     expect([configs.get(21)?.version, configs.get(21)?.is_default]).toEqual([1, false]);
   });
@@ -659,8 +663,7 @@ describe('10-11, riêng từng nguồn', () => {
         type(kind.nameField, 'Tên Nháp');
         const { onSubmit, target } = lastModal();
         const submitStale = async () => {
-          const payload = { ...(payloadOf(kind, target.openSeq) as object), kind: 'create' };
-          act(() => onSubmit(payload as never));
+          act(() => onSubmit(payloadOf(kind, target.openSeq, 'create')));
           await settle();
         };
         denied = true;

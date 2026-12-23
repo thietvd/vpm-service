@@ -3,6 +3,7 @@ import type { CustomerConfigDto, UpdateCustomerConfigInput } from '@vpm/shared';
 import { expectSafe } from '../../e2e/helpers-core';
 import {
   advanceClock,
+  canonicalJson,
   customerSession,
   makeConfig,
   mockCustomerApi,
@@ -67,17 +68,7 @@ export function expectConfigBody(
   expected: UpdateCustomerConfigInput,
   message: string,
 ): void {
-  const canonical = (value: unknown): unknown =>
-    value !== null && typeof value === 'object' && !Array.isArray(value)
-      ? Object.fromEntries(
-          Object.entries(value)
-            .sort(([a], [b]) => (a < b ? -1 : 1))
-            .map(([key, item]) => [key, canonical(item)]),
-        )
-      : Array.isArray(value)
-        ? value.map(canonical)
-        : value;
-  expectSafe(JSON.stringify(canonical(body)) === JSON.stringify(canonical(expected)), message);
+  expectSafe(canonicalJson(body) === canonicalJson(expected), message);
 }
 
 export const inputOf = (

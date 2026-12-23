@@ -169,10 +169,19 @@ export type CustomerHandler = (request: Captured, serve: () => unknown) => unkno
 /** Giờ giả đứng yên, chỉ tăng khi GET trả về, để bản tải sau ghi luôn mới hơn mốc ghi. */
 export const advanceClock = () => vi.setSystemTime(Date.now() + 1);
 
+/** Dạng chuỗi không phụ thuộc thứ tự khóa của đối tượng, nhưng giữ thứ tự phần tử mảng. */
+export function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key, item: unknown) =>
+    item !== null && typeof item === 'object' && !Array.isArray(item)
+      ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : item,
+  );
+}
+
 /** Như máy chủ: chỉ tăng phiên bản khi có trường đổi thật. */
 function applyChange<T extends { version: number }>(current: T, patch: object): T {
   const next = { ...current, ...patch };
-  return JSON.stringify(next) === JSON.stringify(current)
+  return canonicalJson(next) === canonicalJson(current)
     ? current
     : { ...next, version: current.version + 1 };
 }
