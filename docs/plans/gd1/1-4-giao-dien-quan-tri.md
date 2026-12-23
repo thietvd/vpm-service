@@ -6,7 +6,7 @@
 
 Người quản trị đăng nhập, cấp tài khoản, lập cây trạm và nhóm KTV, khai báo khách hàng, lịch, SLA, nhập máy và kiểm tra nhật ký ngay trên web. Điều phối viên quản lý nhóm trong phạm vi trạm, sửa liên hệ, tra máy và xem nhật ký theo quyền. Nghiệm thu **15 màn hình** bằng trình duyệt gọi NestJS thật, cả tiếng Việt và tiếng Anh.
 
-Dùng lại khung [đợt 1.3](1-3-khung-web-ban-mau.md) và API [đợt 1.2](1-2-nen-tang-api.md). Bản mẫu vẫn đi trọn luồng ticket bằng MSW. Hai thay đổi máy chủ của đợt này là gắn loại client vào phiên (việc 35) và che tên đăng nhập dạng email trên nhật ký (#53 mục 6).
+Dùng lại khung [đợt 1.3](1-3-khung-web-ban-mau.md) và API [đợt 1.2](1-2-nen-tang-api.md). Bản mẫu vẫn đi trọn luồng ticket bằng MSW. Ba thay đổi máy chủ của đợt này là gắn loại client vào phiên (việc 35), che tên đăng nhập dạng email trên nhật ký (#53 mục 6) và kiểm phiên bản khi sửa sáu loại bản ghi (#153).
 
 **Căn cứ**
 
@@ -68,6 +68,7 @@ Trưởng nhóm chép kết luận liên quan vào từng issue. Giữ số câu
 | Q4 | **✔ Đã chốt 18/12/2026:** Giữ quyền API, không thêm endpoint tra cứu. Chỉ tải tham chiếu khi đủ quyền theo `me.permissions`. Khi thiếu, khóa ô chọn, giữ giá trị hiện có và dùng tệp ngôn ngữ để nêu rõ quyền cần cấp thêm. | 7A, 7B, 8A, 8B, 10–13, 15 |
 | Q5 | **✔ Đã chốt 18/12/2026:** Giao diện chỉ lưu mã liệt kê và cờ boolean trong danh sách trắng của Task 6 vào `filters_json`. Loại tìm tự do, mọi ID và khoảng ngày. | 6–14 (các danh sách), 15 |
 | #53 mục 6 | **✔ Đã chốt 18/12/2026:** Trong `GET /audit`, chỉ che `username` dạng email khi thiếu `user.manage`, cùng điều kiện quyền như `email` và `phone`. Xét riêng từng giá trị cũ và mới. | 1, 6, 15 |
+| #153 | **✔ Đã chốt 23/12/2026:** Kiểm phiên bản ở máy chủ bằng cột `version` và `base_version`, làm trước 8B và 10. Đổi vai trò, trạm của người dùng và đổi quyền của vai trò cũng tăng phiên bản, đăng nhập thì không. | 8V, 8B, 10 |
 
 Đợt 1.2 đã bỏ phân biệt kiểu ký A/B/C trong cấu hình khách hàng (15/12/2026). D38, D45 và cách xác định loại client sau đăng nhập đã chốt. Việc 34 đã có ở `equipment-audit-scope.service.ts` qua #83. Không giao lại việc 34 hay phần đã gộp của #81.
 
@@ -313,6 +314,35 @@ Giữ các hàm list sẵn có. Với `customers`, `sla`, `equipment` thì mở 
 - Chụp `scopeSeq` và thế hệ lúc phát lệnh. So thế hệ của callback với `getScopeGeneration()` trước khi gửi và sau mỗi lần chờ. Đọc `queryClient.getQueryState` theo đúng khóa ngay trước khi ghi dựa trên dữ liệu đã tải. Không dựa vào trạng thái lần render cũ. Task 6 dùng `sourcesReady` và `PreferencesNotReadyError` để chặn khi nguồn chưa sẵn sàng (`queries/preferences.ts:218–227,278–304`).
 - Nếu cập nhật cache bằng DTO, `await queryClient.cancelQueries` cho GET cạnh tranh, kiểm lại thế hệ rồi mới `setQueryData` (`queries/preferences.ts:326–339`). Giữ bản nháp từ thao tác đầu tiên như `pages/audit/AuditLogPage.tsx:163–180,319–329`.
 - Đặt `invalidateQueries` theo K7 và `refreshSession` khi task yêu cầu ở tầng hàm gọi hoặc provider, độc lập với việc màn còn mở. Xem `session/SessionProvider.tsx:194–205,275–288,482–488,545–547` về đổi thế hệ, gộp yêu cầu và xử lý sau ghi. Thứ tự làm mới theo từng task.
+
+**Giao thức mở sửa và lưu có `base_version`** Bắt buộc cho 8B, 10A, 10B, sau khi Task 8V gộp. Máy chủ là nơi duy nhất quyết định xung đột. Màn **không** đọc lại trước khi lưu và **không** tự so với cache. Ở ba task này, giao thức thay câu "Đọc `queryClient.getQueryState` theo đúng khóa ngay trước khi ghi" của Mẫu ghi bất đồng bộ và 08-S1a: không gọi `readSettledQuery` trước PUT.
+
+| Bước | Quy định |
+|---|---|
+| Mở được hộp khi | Nguồn của khối `isSuccess`, không bị từ chối, khóa ghi của khối ở `idle`, không có lệnh đang gửi. Đang tải nền vẫn mở được |
+| Mở | Tăng `openSeq`. Chốt bản gốc và nháp **một lần, ngay lúc mở**, từ bản ghi đang hiện. Không GET thêm. Bản đang hiện đã cũ thì máy chủ trả 409 lúc lưu |
+| Đang sửa | GET nền thành công hay lỗi 5xx đều không đụng bản gốc, nháp, hộp, và không khóa Lưu. Hộp dựng **ngoài** `ListStates` để danh sách lỗi không gỡ hộp |
+| Bấm Lưu | Kiểm biểu mẫu, `mountedRef`, `submittingRef`, thế hệ, `openSeq`, id. Gửi PUT với `base_version` của **bản gốc**, không lấy từ cache |
+| 409 `STALE_VERSION` (`isStaleVersionError`) | Giữ nháp, khóa Lưu, hiện câu xung đột. Gọi `void queryClient.invalidateQueries({ queryKey, exact: true })` của nguồn **trước**, rồi đặt trạng thái xung đột ngay, không chờ GET. Không tự gửi lại, không hiện `current_version` |
+| Trong lúc xung đột | Theo `useLatestRecord` dưới đây. `ready`: nút "Tải bản mới" mở. `loading`: nút khóa. `failed`: có nút Tải lại, chỉ gọi GET. `missing`: báo bản ghi không còn trong danh sách đang xem, chỉ có Đóng |
+| "Tải bản mới" | Thay cả bản gốc lẫn nháp bằng `record`, bỏ câu xung đột, mở Lưu. Riêng khối cấu hình về `clean`, nút Lưu theo bảng vòng đời, tức phải sửa một ô mới lưu được. Không tự ghép, không tự gửi |
+| Lỗi PUT khác, kể cả 404 và 409 `CONFLICT` | Giữ nháp, mở lại Lưu, hiện lỗi tại ô hoặc thông báo chung |
+| Nguồn trả 403, 404 | `useDeniedQuery` đóng hộp, xóa nháp. Ưu tiên hơn mọi dòng trên |
+
+8B tạo `pages/users/useLatestRecord.ts` cạnh `useSettledQuery.ts`, 10A và 10B dùng lại, không viết bản khác.
+
+```ts
+type LatestRecord<T> = { status: 'ready'; record: T } | { status: 'missing' } | { status: 'loading' } | { status: 'failed' };
+useLatestRecord<S, T>(p: {
+  queryKey: QueryKey;                                                  // đúng khóa của nguồn đang hiện
+  query: Pick<UseQueryResult<S, Error>, 'fetchStatus' | 'refetch' | 'isEnabled'>;    // chính hook đọc đang dựng
+  pick: (data: S) => T | undefined;                                    // tìm đúng id, hoặc trả thẳng chi tiết
+}): LatestRecord<T> & { reload: () => void }
+```
+
+Thứ tự xét: (1) `!isEnabled` → `failed`. (2) `fetchStatus === 'fetching'` → `loading`. (3) `fetchStatus === 'paused'` (mất mạng) → `failed`. (4) `useSettledQuery(queryKey)` có dữ liệu → `ready` hoặc `missing` theo `pick`. (5) Còn lại → `failed`, gồm GET lỗi và GET bị hủy (bản quay về vẫn mang dấu cũ). Có mạng lại thì truy vấn tự chạy tiếp, trạng thái tự đổi. `reload` gọi `query.refetch()`, không làm gì khi `!isEnabled`, vì `refetch` vẫn chạy cả khi truy vấn bị tắt. Nguồn bị từ chối chỉ mở lại bằng `denied.retry()`.
+
+Tạo mới không gửi `base_version`. Kiểm thử hai phiên: A mở hộp, B lưu, A bấm Lưu. **Không** làm mới hay sửa cache của A bằng tay. Máy chủ giả trong Vitest phải làm như thật: PUT lệch thì ném `ApiRequestError(409, 'STALE_VERSION', …)`, đúng thì lưu, chỉ tăng `version` khi có trường đổi thật.
 
 **Helper bắt buộc từ #121 việc 2**
 
@@ -728,11 +758,195 @@ if (result.status === 'succeeded' && box.value !== null) { /* setSecret({ userna
 
 **Ảnh** Hai thẻ, ADMIN khóa tất cả trạm, chọn chi nhánh, xác nhận cấp lại trước khi gửi. Hai khổ 1440×900 và 390×844, đủ vi/en. Không chụp mật khẩu tạm.
 
+### Task 8V – Kiểm phiên bản khi sửa sáu loại bản ghi
+
+**Phức tạp.** Issue #153. FR-M1-02, FR-M1-12, FR-M2-01–08, đặc tả mục 6.2 ("Phiên bản bản ghi") và 9.1. Sau 8A, **trước 8B và 10**. Một PR, gồm máy chủ và phần sửa hộp Người dùng của 8A. **Chủ dự án gộp** vì có migration và sửa `users.service.ts`, `roles.service.ts`.
+
+**Mục tiêu** Hai người cùng sửa một bản ghi thì người lưu sau nhận 409 `STALE_VERSION`, không ghi đè người trước. Áp dụng cho người dùng, vai trò, khách hàng, chi nhánh, liên hệ và cấu hình khách hàng, theo mẫu M4 (`M4/sla-config.service.ts:105–113`).
+
+Đã đối chiếu mã tại `0fa22d1`. `M2/` là `apps/api/src/modules/m2-customers/`, `api-test/` là `apps/api/test/`.
+
+**Quyết định đã chốt**
+
+| # | Quyết định |
+|---|---|
+| V1 | Thêm cột `version`, không dùng `updated_at`, vì đăng nhập cũng đổi `updated_at` (`M1/auth.service.ts:204–214`). |
+| V2 | DTO đọc có `version: number`. Riêng `CustomerConfigDto.version` là `number \| null`, `null` khi chưa có dòng lưu (`is_default: true`). |
+| V3 | PUT **bắt buộc** gửi `base_version`. Thiếu hoặc sai kiểu trả 400 `VALIDATION_FAILED`. Chỉ cấu hình khách hàng nhận `null`, nghĩa là "tôi thấy bản mặc định chưa lưu". POST không nhận khóa này. |
+| V4 | Lệch thì 409 `STALE_VERSION`, `details: { current_version }`, 0 dòng ghi, 0 dòng nhật ký. |
+| V5 | **Thứ tự kiểm:** 401, 403 thiếu quyền gọi API → 400, 422 chỉ dựa vào dữ liệu gửi lên (schema và `validateUserRules`, giữ nguyên chỗ) → 404 không có hoặc ngoài phạm vi → **409 lệch phiên bản** → mọi kiểm cần đọc CSDL còn lại (403 gán vượt quyền, 400 mã danh mục, 422, 409 `CONFLICT`) → không đổi gì thì trả bản hiện tại. Lệch phiên bản mà nội dung trùng vẫn là 409, như M4. `assertAdminHasAllStations` (`M1/users.service.ts:1049`) **giữ nguyên chỗ**, tức sau 409: chủ dự án chốt 14/12/2026 nó phải đứng sau kiểm quyền gán, để người không đủ quyền nhận 403 chứ không phải 422 (chú thích ở `:85–86`). |
+| V6 | Mỗi lần ghi thật tăng đúng 1, kể cả khi chỉ đổi bảng nối (vai trò, trạm, chi nhánh của người dùng, quyền của vai trò). Không đổi gì thì không tăng. |
+| V7 | `version` của sáu loại này **không ghi vào nhật ký**. Nhật ký phiên bản của M4 giữ nguyên. |
+
+**Đường ghi nào tăng phiên bản** Quy tắc: tăng khi đổi trường mà PUT của bản ghi đó ghi đè.
+
+| Đường ghi | Chỗ | Tăng |
+|---|---|---|
+| `PUT /users/:id` | `M1/users.service.ts:1137–1152` | Có |
+| `PUT /me` (tên, email, điện thoại, ngôn ngữ) | `M1/auth.service.ts:483–495` | Có. Không đòi `base_version` |
+| `PUT /teams/:id` gỡ hoặc thêm thành viên (đổi `team_id`) | `M1/teams.service.ts:604–611`, `619–626` | Có, chỉ người bị gỡ hoặc được thêm |
+| Đăng nhập đúng hoặc sai, khóa tạm, đổi mật khẩu | `M1/auth.service.ts:139,161,206,343,367,401` | Không |
+| `POST /users/:id/reset-password` | `M1/users.service.ts:1288–1299` | Không. PUT không ghi đè mật khẩu |
+| `PUT /roles/:id` | `M1/roles.service.ts:226–235` | Có |
+| PUT khách hàng, chi nhánh, liên hệ, cấu hình | `M2/customers.service.ts:193`, `branches.service.ts:272`, `contacts.service.ts:261`, `customer-config.service.ts:186` | Có, chỉ đúng bản ghi đó. Sửa chi nhánh, liên hệ, cấu hình không tăng của khách hàng |
+| POST, nhập Excel M3, `create-admin` | Chỉ thêm dòng mới | Bắt đầu từ 1 nhờ mặc định của cột, không sửa mã |
+
+**Tệp được sửa**
+
+| Tệp | Việc |
+|---|---|
+| `M1/schema.ts`, `M2/schema.ts` | Thêm cột và CHECK |
+| `apps/api/src/migrations/0014_record_versions.sql`, `meta/` | Sinh bằng Drizzle |
+| `apps/api/src/common/record-version.ts` | Mới. `assertBaseVersion` |
+| `M1/core/audit-diff.ts` | V7 |
+| `M1/{users,roles,auth,teams}.service.ts`, `M2/{customers,branches,contacts,customer-config}.service.ts` | Theo hai bảng trên |
+| `packages/shared/src/schemas/{base-version.ts,users.ts,roles.ts,customers.ts}` | Tệp đầu mới, không thêm vào `index.ts` |
+| `client/endpoints/users.ts` | Thêm `base_version` vào body của `updateUser`. Làm cùng bước 3 với schema |
+| `pages/users/{UsersTab.tsx,user-form.ts}`, `api/stale-version.ts` | Phần web bên dưới. Tệp cuối mới |
+| `mock/db/{accounts,seed,selectors,store}.ts` | `version: 1` cho người dùng, khách hàng, chi nhánh mẫu |
+| Kiểm thử | Mới: `api-test/helpers/{record-version,migration-db}.ts`, `api-test/m1/{record-version.e2e,record-version-migration}.test.ts`, `api-test/m2/record-version.e2e.test.ts`, `packages/shared/test/record-version.test.ts`. Sửa: các tệp ở mục "Kiểm thử cũ phải sửa" |
+
+Không sửa controller, `CallerVerificationService`, M3, M4, `schemas/sla.ts`, `UserFormModal.tsx`, tệp ngôn ngữ, đặc tả. Không thêm thư viện: đây là một phép so số nguyên, M4 đã có mẫu.
+
+**Giao diện mã**
+
+```ts
+// packages/shared/src/schemas/base-version.ts
+export const baseVersionSchema: z.ZodNumber;      // z.number().int().min(1).max(2_147_483_647)
+
+// apps/api/src/common/record-version.ts
+export function assertBaseVersion(label: string, baseVersion: number | null, currentVersion: number | null): void;
+// khác nhau: throw new ApiError(409, 'STALE_VERSION', `${label} version does not match latest version`, { current_version: currentVersion })
+
+// apps/web/src/api/stale-version.ts – 8B, 10 và 11 dùng lại
+export function isStaleVersionError(error: unknown): boolean;   // ApiRequestError và code === 'STALE_VERSION'
+
+// apps/api/test/helpers/record-version.ts
+export type VersionedTable = 'user' | 'role' | 'customer' | 'branch' | 'contact';
+export async function versionOf(db: Db, table: VersionedTable, id: number): Promise<number>;           // không thấy dòng thì ném lỗi
+export async function configVersionOf(db: Db, customerId: number): Promise<number | null>;            // không có dòng thì null
+
+// apps/api/test/helpers/migration-db.ts – chuyển từ m1/session-migration.test.ts, không đổi hành vi
+export interface RawTestDb;                                                                            // dòng 32–36
+export async function createIsolatedDb(migrationsDir: string): Promise<RawTestDb>;
+export async function buildMigrationsDirThrough(lastIdx: number): Promise<string>;                     // thay buildPre0013MigrationsDir, 0013 gọi với 12
+```
+
+**Làm: máy chủ**
+
+1. **Cột** Cả sáu bảng: `version: integer('version').notNull().default(1)` và `check('<bảng>_version_check', sql\`${table.version} >= 1\`)`, `<bảng>` là `user`, `role`, `customer`, `branch`, `contact`, `customer_config`. `customerConfigs` chưa có tham số thứ ba của `pgTable`, thêm vào. Chạy `pnpm --filter @vpm/api db:generate --name record_versions`. SQL sinh ra phải chỉ có 6 `ADD COLUMN "version" integer DEFAULT 1 NOT NULL` và 6 `ADD CONSTRAINT`. Có lệnh khác thì dừng và hỏi. Không sửa tay SQL.
+2. **Schema** Thêm `base_version: baseVersionSchema` vào `updateUserSchema` (trong `strictObject`, trước `superRefine`), `updateRoleSchema`, `updateCustomerSchema`. `updateBranchSchema` và `updateContactSchema` đang **là chính** schema tạo (`customers.ts:123,165`): đổi thành `create….extend({ base_version: baseVersionSchema })`. Zod giữ chế độ chặt khi `extend`. `updateCustomerConfigSchema` dùng `baseVersionSchema.nullable()`, không `optional`. Thêm `version` vào sáu DTO.
+3. **DTO** Điền `version` ở `toUserDto`, `toRoleDto`, `toCustomerDto`, `toBranchDto`, `toContactDto` và bốn chỗ trả `CustomerConfigDto`. Thêm `version` vào `RoleRow` (`roles.service.ts:22–29`). `UsersService.list` và `getById` liệt kê từng cột (`users.service.ts:672–688`, `725–740`), nên thêm cả ở hai câu này và ở `PublicUserRow`. `RolesService.list` (`roles.service.ts:63–85`) đang đọc vai trò và quyền bằng hai truy vấn rời: bọc trong một giao dịch `repeatable read`, `read only` như `users.service.ts:712`, để không trả phiên bản cũ kèm quyền mới.
+4. **Chỗ gọi `assertBaseVersion`**
+
+| Service | Đặt ngay sau | Bản hiện tại lấy từ |
+|---|---|---|
+| `UsersService.update` | `assertVisibleTarget` (dòng 1021) | `existing` trong `lockedUsers`, đã `FOR UPDATE` |
+| `RolesService.update` | Kiểm 404 (dòng 177), trước `ROLE_PROTECTED` | `existing`, đã tuần tự nhờ khóa `RBAC_ADMIN` |
+| `CustomersService.update`, `BranchesService.update`, `ContactsService.update` | Kiểm 404. Khách hàng: trước `nextActive` (dòng 179). Hai loại kia: trước `assertCode` | `existing`, đã `FOR UPDATE` |
+| `CustomerConfigService.upsert` | Đọc `existing` (dòng 131) | `existing?.version ?? null`. Dòng khách hàng đã khóa nên hai lần lưu đầu chạy lần lượt |
+
+5. **Tăng** Trong `.set()` của lệnh ghi thật: `version: existing.version + 1` (`before.version + 1` ở `updateMe`). Hai lệnh nhiều dòng của `TeamsService` dùng `version: sql\`${users.version} + 1\``. Không tăng ở lệnh `insert`.
+6. **Nhật ký** Trong `audit-diff.ts`, bỏ qua khóa `version` khi `entity` thuộc `user`, `role`, `customer`, `branch`, `contact`, `customer_config`, ở **cả ba nhánh** tạo, xóa, sửa. **Không** thêm `version` vào `IGNORED_FIELDS`, vì M4 cần ghi.
+
+**Làm: hộp Người dùng (8A)**
+
+- `buildUpdateInput` thêm `base_version: base.version`. `base` là bản gốc của nháp, **không** lấy từ cache lúc bấm Lưu.
+- `UsersTab.handleSubmit`: đổi `!sameEditableUser(live, payload.base)` (dòng 471) thành `live.version !== payload.base.version`. Xóa `sameEditableUser`. `sameIdSet` còn dùng ở `buildUpdateInput`, giữ lại.
+- Nhánh `result.status === 'error'` (dòng 507):
+
+```ts
+if (payload.kind === 'edit' && isStaleVersionError(result.error)) {
+  void queryClient.invalidateQueries({ queryKey: usersKeys.getUser(userId, payload.id), exact: true });
+  setConflictSeq(payload.openSeq);
+} else {
+  setSubmitError(result.error);
+}
+```
+
+Gọi `invalidateQueries` trước để cache hết "xong" ngay. Nút "Tải bản mới" vì thế khóa tới khi GET mới về, không nạp nhầm bản cũ. Không cần pha hay thông báo mới, phần còn lại dùng máy trạng thái có sẵn:
+
+| Sau 409 `STALE_VERSION` | Hộp |
+|---|---|
+| Đang GET lại | Giữ nháp, hiện `users.form.conflict`, khóa Lưu, khóa "Tải bản mới" |
+| GET xong | "Tải bản mới" bấm được. Bấm thì thay cả bản gốc lẫn nháp, bỏ cảnh báo, mở Lưu |
+| GET lỗi 5xx, mất mạng | Giữ nháp, khóa Lưu, hiện thêm "Tải lại". Tải lại xong thì như dòng trên |
+| GET 403, 404 | `useDeniedQuery` đóng hộp và xóa nháp, như 8A |
+| Bản mới lại bị người khác sửa | PUT kế tiếp nhận 409, lặp lại từ dòng đầu. Không tự gửi lại |
+
+Các 409 khác giữ đúng cách hiện của 8A: trùng tên đăng nhập khi tạo ở ô tên đăng nhập (`UserFormModal.test.tsx:177–202`), còn lại ở thông báo chung. Không hiện `current_version`.
+
+**Kiểm thử cũ phải sửa**
+
+- **API: 105 lệnh PUT ở 16 tệp** gửi thiếu `base_version`. Liệt kê bằng `rg -n "\.put\((.)/api/v1/(users|roles|customers)" apps/api/test | rg -v sla-config`, ra 104 dòng, cộng `.put(url)` ở `m1/users.e2e.test.ts:1253`. Các đường `/customers/…/{branches,contacts,config}` nằm trong số này. Ghi số trước và sau vào PR.
+  - Thêm cho **mọi** lệnh, kể cả ca mong 400, 401, 403, 404. Nếu thiếu, ca mong 400 vẫn xanh nhưng vì sai lý do (ví dụ `m2/customer-config.e2e.test.ts:104–146`, `m1/roles.e2e.test.ts:338`, `m1/users.e2e.test.ts:239`).
+  - Lấy bằng `versionOf` hoặc `configVersionOf`, không viết số cứng, trừ id không tồn tại thì dùng 1.
+  - Đọc phiên bản **trước** khi mở giao dịch chặn hoặc gọi `raceBlockerThenWaiter…`, `runWriterFirstRace`, `runRevokeFirstRace`. PGlite chỉ có một kết nối, đọc bên trong sẽ treo.
+- `m2/customer-config.e2e.test.ts:292–353` đang mong cả hai lần lưu đầu đồng thời đều 200. Đổi thành đúng một 200, một 409, đây là thay đổi hành vi đã duyệt. Ba `toEqual` ở dòng 51, 168 và 239 thêm `version` (dòng 239 là 2). Tách `base_version` khỏi `secondPayload`, vì biến này còn dùng để so phản hồi.
+- `m1/session-migration.test.ts:198` dựng người dùng bằng `insertTestUser` trên CSDL trước 0013. Drizzle luôn chèn đủ mọi cột trong schema, nên lệnh này sẽ lỗi vì chưa có cột `version`. Thay riêng chỗ này bằng SQL thô với `await hashPassword(...)`, bọc lỗi để không in giá trị băm. Không sửa `insertTestUser`.
+- `packages/shared/test/rbac-schemas.test.ts:93,102,189,212` là ca mong ném lỗi: thêm `base_version: 1` để vẫn ném đúng lý do cũ.
+- `packages/api-client/test/users.test.ts:113–221`: thêm `base_version` vào body mong đợi và **mọi** đầu vào PUT, kể cả đầu vào cố ý thiếu trạm, POST thì không. Đầu vào PUT ở `queries/users.test.tsx:73–83` và `apps/web/test/helpers/users-tab.tsx:167–177` cũng vậy. `packages/api-client/test/lists.test.ts:38–63,99–112`: thêm `version` cho hai khách hàng, một chi nhánh.
+- Web Vitest: mọi `UserDto`, `RoleDto`, `CustomerDto`, `BranchDto` dựng tay thêm `version: 1` (`pnpm typecheck` chỉ ra đủ chỗ). `mockApi` trong `test/helpers/users-form.tsx` phải làm như máy chủ: PUT lệch `base_version` thì ném `ApiRequestError(409, 'STALE_VERSION', RAW_CANARY)`, đúng thì lưu và không lưu khóa `base_version`, chỉ tăng `version` khi có trường đổi thật. `INPUT` của `UserFormModal.race.test.tsx:57–71` thêm `base_version: base.version` cho nhánh sửa.
+- `08-BM01.1`, `08-BM01.3`: bản "nơi khác đổi" thêm `version: 2`. `08-BM01.2` giữ nguyên phiên bản và vẫn phải lưu được.
+- `mock/db/store.ts:14` tăng `MOCK_DB_VERSION` lên 5 vì dạng dữ liệu lưu đã đổi, sửa hai khẳng định `toBe(4)` ở `store.test.ts:34,64`. `selectors.ts:113` (`toCustomerDto`) thêm `version`. `mock/handlers/org.test.ts:23–33`: thêm `version` vào `CUSTOMER_DTO_KEYS`. `e2e/trang-mau.spec.ts:124–135` chèn khách hàng bằng `Record` nên `typecheck` không báo, phải tự thêm `version: 1`.
+- Playwright: `users.fixture.ts` `putBodyOf` thêm `base_version: user.version`, còn `putBodyWithoutLock` (`users.spec.ts:1242`, dùng cho POST) phải **bỏ** khóa này. `audit.spec.ts:240` lặp 12 lần PUT, lấy phiên bản mới từ phản hồi trước. `sameUserExcept` (`users.fixture.ts:173`) so cả `version`: bản mong đợi mang `before.version + 1`. `expectRejectedUnchanged` giữ nguyên, phiên bản phải không đổi. `audit.spec.ts:601`, `auth.spec.ts:63` lấy từ DTO vừa tạo.
+
+**Bảng tiêu chí đạt** Chạy từng ca đỏ theo `AGENTS.md` mục 6.
+
+| Ca | Khẳng định bắt buộc | Tệp | Đối chứng phải đỏ |
+|---|---|---|---|
+| V-M1 | CSDL dừng ở 0013 có sẵn một dòng ở cả sáu bảng, chèn bằng SQL thô. Nâng cấp xong, cả sáu dòng có `version = 1`, các cột khác không đổi | `record-version-migration.test.ts` | Bỏ `DEFAULT 1` khỏi SQL → nâng cấp lỗi 23502 |
+| V-M2 | Trên CSDL mới, cả sáu cột `NOT NULL`, mặc định 1. Ghi 0 bị 23514, `NULL` bị 23502 | như trên | Bỏ một `ADD CONSTRAINT` |
+| V-S1 | Sáu schema sửa: thiếu khóa, `0`, `-1`, `1.5`, `'1'`, `2147483648` đều bị từ chối. `null` chỉ cấu hình nhận. Năm schema tạo từ chối `base_version`. Schema sửa chi nhánh, liên hệ vẫn từ chối khóa lạ | `packages/shared/test/record-version.test.ts` | Thêm `.optional()` → ca thiếu khóa đỏ |
+| V-A1 | Mỗi loại: tạo → GET danh sách, chi tiết (nếu có) trả 1. PUT với 1 → 200, trả 2, GET trả 2. PUT khác với 1 → 409, `details.current_version` là 2, dữ liệu và số dòng nhật ký không đổi | `m1/`, `m2/record-version.e2e.test.ts` | Bỏ `assertBaseVersion` của đúng service → 200 |
+| V-A2 | PUT không đổi gì: đúng phiên bản → 200, không tăng, 0 nhật ký. Lệch phiên bản → 409 | hai tệp trên | Đưa phép kiểm xuống sau nhánh không đổi → vế hai 200 |
+| V-A3 | Chỉ đổi vai trò, chỉ đổi trạm, chỉ đổi chi nhánh của người ký, chỉ đổi quyền của vai trò: mỗi ca tăng đúng 1 | `m1/` | Bỏ `version` khỏi `.set()` |
+| V-A4 | Quản trị viên giữ phiên bản cũ. Sau đó người kia `PUT /me` đổi điện thoại, hoặc `PUT /teams` thêm, hoặc gỡ người kia: PUT của quản trị viên nhận 409. Thành viên không bị thêm, gỡ thì giữ nguyên phiên bản. Chỉ đổi trưởng nhóm giữa hai người đang trong nhóm thì không ai tăng. `PUT /me` không đổi gì thì không tăng | `m1/` | Lần lượt bỏ phần tăng ở `updateMe`, lệnh gỡ, lệnh thêm → đúng ca đó đỏ |
+| V-A5 | Đăng nhập đúng, đăng nhập sai, bị khóa tạm, tự đổi mật khẩu, được cấp lại mật khẩu: phiên bản không đổi, PUT với phiên bản cũ vẫn 200 | `m1/` | Tạm thêm phần tăng vào lệnh ghi của đăng nhập và của cấp lại |
+| V-A6 | Gửi phiên bản lệch: thiếu quyền → 403. Id không có, người dùng ngoài phạm vi trạm, chi nhánh và liên hệ của khách hàng khác → 404, không lộ `current_version`. Vai trò `ADMIN` → 409, phiên bản đúng → 422 `ROLE_PROTECTED`. Người dùng kèm mã vai trò không có → 409. `ADMIN` với `all_stations: false`: lệch phiên bản → 409, đúng phiên bản → 422 `ADMIN_REQUIRES_ALL_STATIONS`. Người quản lý theo trạm gán `ADMIN`, đúng phiên bản → vẫn 403 | hai tệp trên | Đưa phép kiểm của người dùng lên trước `assertVisibleTarget` → ca ngoài phạm vi trả 409 |
+| V-A7 | Hai PUT đồng thời cùng phiên bản, khác nội dung, cho cả sáu loại: đúng một 200, một 409, phiên bản cuối là 2, `details.current_version` là 2, dữ liệu là của người thắng. Mỗi PUT dùng **một phiên đăng nhập riêng**, vì chung phiên thì khóa dòng phiên (`M1/core/session.service.ts:154–173`) đã xếp hàng thay. Ca riêng cho lần lưu cấu hình đầu (`null`, `null`): một 200, một 409, phiên bản cuối là **1**, `current_version` là 1 | hai tệp trên, chạy ở cả PGlite và job `api-postgres` | Bỏ `assertBaseVersion` → hai 200 |
+| V-A8 | Cấu hình: GET mặc định trả `version: null`. Gửi 1 khi chưa có dòng → 409, `current_version: null`. Gửi `null` → 200, trả 1. Gửi `null` lần nữa → 409, `current_version: 1` | `m2/` | Đổi `?? null` thành `?? 1` |
+| V-A9 | Tạo rồi sửa cả sáu loại: 0 dòng nhật ký có `field = 'version'`. Gọi thẳng `auditDiff` với cả sáu `entity`, dữ liệu có `version`, ở ba nhánh tạo, sửa, xóa: 0 dòng `version`, các trường khác vẫn ra. `auditDiff('sla_commitment', …)` vẫn ra dòng `version` | hai tệp trên, `api-test/audit.test.ts` | Bỏ phần V7 ở **từng nhánh** → đúng ca nhánh đó đỏ. Thêm `version` vào `IGNORED_FIELDS` → vế hai đỏ |
+| V-W1 | `buildUpdateInput` lấy `base_version` từ bản gốc. `updateUser` gửi khóa này trong JSON thật. Bản gốc trong ca có `version: 7`, kiểm đúng giá trị 7 ở cả hai tệp | `user-form.test.ts`, `api-client/test/users.test.ts` | Hai đối chứng riêng: thay `base.version` bằng 1 trong `buildUpdateInput` → ca biểu mẫu đỏ. Bỏ khóa khỏi body liệt kê ở `endpoints/users.ts:41–55` → ca client đỏ |
+| V-W2 | Mở hộp, máy chủ giả đổi bản ghi, **không đụng cache**, bấm Lưu: đúng 1 PUT, hiện cảnh báo xung đột, giữ nháp, khóa Lưu, không hiện chuỗi lỗi gốc. Giữ GET mới bằng `createDeferred`: "Tải bản mới" còn khóa. GET về, bấm: nháp là bản mới, đổi một trường, Lưu gửi `base_version: 2` và thành công | `UserFormModal.race.test.tsx` | Bỏ nhánh `isStaleVersionError`. Riêng: bỏ `invalidateQueries` → nút mở sớm với bản cũ |
+| V-W3 | Như V-W2 nhưng GET sau 409 lỗi 500: giữ nháp, có "Tải lại", bấm thì về luồng thường. GET trả 404: hộp đóng | như trên | Bỏ `invalidateQueries` |
+| V-W4 | Tải nền mang về bản có phiên bản mới nhưng nội dung giống hệt (đổi rồi đổi lại): bấm Lưu → 0 PUT, cảnh báo xung đột | như trên | So lại theo nội dung như cũ → 1 PUT |
+| V-W5 | PUT trả 409 `CONFLICT` không kèm `details.field`: hiện lỗi chung, không hiện cảnh báo xung đột | như trên | Bắt theo `status === 409` thay vì theo mã |
+| V-E1 | API thật: A mở hộp sửa, B đổi điện thoại qua `apiCall`, A đổi tên và Lưu → cảnh báo, API vẫn giữ dữ liệu của B. A tải bản mới, đổi tên, Lưu → có cả hai thay đổi. Cấp lại mật khẩu giữa lúc A đang mở hộp không gây xung đột | `e2e/real/users.spec.ts` | Không cần, đã có ở V-W2 |
+
+**Thứ tự làm và commit**
+
+1. Tách `migration-db.ts`, sửa chỗ dựng người dùng ở `session-migration.test.ts`. Kiểm thử cũ vẫn xanh.
+2. Cột, migration, V-M1, V-M2.
+3. Schema, DTO, dữ liệu mẫu, `updateUser`, `buildUpdateInput`, V-S1, V-W1. Sau bước này nhiều kiểm thử API sẽ đỏ vì thiếu `base_version`.
+4. `versionOf`, sửa kiểm thử cũ, service, V7, V-A1–V-A9.
+5. Hộp Người dùng, V-W2–V-W5.
+6. Playwright, V-E1.
+
+**Bẫy**
+
+- Bỏ sót body liệt kê ở `endpoints/users.ts` thì `typecheck` vẫn xanh nhưng mọi lần lưu người dùng đều 400.
+- Lấy `base_version` từ cache lúc bấm Lưu làm mất tác dụng kiểm phiên bản.
+- Trả 409 trước 404 thì người ngoài phạm vi biết bản ghi có tồn tại.
+- Đặt phần tăng vào lệnh đăng nhập thì người đang được sửa chỉ cần đăng nhập là quản trị viên mất công nhập.
+- Kiểm thử không in thân PUT, email, điện thoại, giá trị băm. Dùng `expectSafe`, `apiCall`, `safely`, `expectEventually` có sẵn.
+
+**Kiểm tra xong** Chạy riêng từng tệp mới, rồi lệnh B và `pnpm check:test-safety`. Máy Windows có thể quá giờ với e2e của API, khi đó lấy kết quả CI. Job `api-postgres` phải xanh. Không cần ảnh vì không đổi bố cục.
+
+**Rủi ro và hoàn tác, ghi vào PR**
+
+- Tab web mở từ trước khi nâng cấp sẽ nhận 400 khi lưu người dùng, tải lại trang là hết.
+- `PUT /me` không kiểm phiên bản: người dùng tự sửa hồ sơ vẫn ghi đè được phần quản trị viên vừa sửa.
+- `PUT /stations`, `PUT /teams` chưa kiểm phiên bản, trạm theo dõi ở #134.
+- Hoàn tác bằng cách quay lại mã cũ, giữ nguyên cột. Mã cũ chạy được vì cột có mặc định. Trong lúc chạy mã cũ, phiên bản không tăng.
+
 ### Task 8B – AD-01 thẻ Vai trò
 
-**Phức tạp.** FR-M1-12, D36, D45, Q5. Sau 8A. Một PR. Thêm phần ghi và tùy chọn cột vào thẻ Vai trò đã có. Quyền `role.manage`.
+**Phức tạp.** FR-M1-12, D36, D45, Q5. Issue #146. Sau 8V. Một PR. Thêm phần ghi và tùy chọn cột vào thẻ Vai trò đã có. Quyền `role.manage`.
 
-**Đọc trước** Mục "Giao diện mã", "Bẫy" và mã đã gộp của 8A, `khung-crud.md` mục 3 và 4, `packages/shared/src/schemas/roles.ts`, `packages/shared/src/permissions.ts`, `M1/roles.service.ts:85–265`. Trưởng nhóm cập nhật số dòng theo mã 8A trước khi giao.
+**Đọc trước** Mục "Giao diện mã", "Bẫy" và mã đã gộp của 8A, `khung-crud.md` mục 3 và 4, `packages/shared/src/schemas/roles.ts`, `packages/shared/src/permissions.ts`, `M1/roles.service.ts:88–265`. Đã đối chiếu tại `0fa22d1`.
+
+**Mẫu của 8A phải làm theo** `RolesTab.tsx:16–23` đã có `useDeniedQuery` và `toSourceState`, giữ nguyên. `openSeq`, chặn callback cũ, chờ tải lại, nhánh `isStaleVersionError`: `UsersTab.tsx:271–293,453–516,626–675` (số dòng trước 8V). **Không** chép đoạn so với cache trước khi gửi (`UsersTab.tsx:466–474`), dùng giao thức chung. `hasConflict`, "Tải bản mới": `UserFormModal.tsx:72–132,187–194`. Hook ghi: `queries/users.ts:77–198`. `AD01_COLUMNS`, `buildAd01Filters`, `missingPermissionText`: `user-helpers.ts`.
 
 **Tệp được sửa**
 
@@ -740,19 +954,21 @@ if (result.status === 'succeeded' && box.value !== null) { /* setSecret({ userna
 |---|---|
 | `client/endpoints/roles.ts`, `client/index.ts`, `packages/api-client/test/roles.test.ts` | Thêm `createRole`, `updateRole`. Tệp kiểm thử mới |
 | `queries/roles.ts`, `queries/roles.test.tsx` | Thêm hook ghi. Tệp kiểm thử mới |
+| `pages/users/useLatestRecord.ts`, `pages/users/useLatestRecord.test.tsx` | Mới, theo giao thức mở sửa và lưu ở Quy ước chung |
 | `pages/users/RolesTab.tsx`, `pages/users/{RoleFormModal.tsx,role-form.ts}` | Sửa thẻ, thêm hộp sửa và logic thuần |
 | `pages/users/{RolesTab.test.tsx,RoleFormModal.test.tsx,role-form.test.ts}` | Mới |
 | `i18n/{vi,en}/users.json` | Chỉ thêm khóa trong `roles` |
 | `e2e/real/roles.spec.ts` | Mới. Dùng lại `users.fixture.ts` |
 
-Không sửa thẻ Người dùng và kiểm thử của 8A, trừ ca kiểm "thẻ Vai trò không có nút ghi" nếu có.
+Không sửa thẻ Người dùng và kiểm thử của 8A, trừ đúng một khẳng định số nút bằng 0 ở `08-1.3` (`UsersPage.test.tsx:140–153`): đổi thành có nút Sửa. Giữ nguyên phần kiểm nội dung và ngôn ngữ.
 
 **Hợp đồng máy chủ dễ làm sai**
 
 - `POST /roles` gửi `code,name_vi,name_en,permissions`. `PUT /roles/:id` không nhận `code`, thay toàn bộ `permissions`. Mã theo `ROLE_CODE_RE`, chỉ chữ hoa, số và gạch dưới.
-- `ADMIN` luôn trả 422 `ROLE_PROTECTED` khi sửa. `CUSTOMER_SIGNER` sửa được tên, `permissions` phải là `[]`.
+- Sửa `ADMIN` với đúng phiên bản luôn trả 422 `ROLE_PROTECTED`. `CUSTOMER_SIGNER` sửa được tên, `permissions` phải là `[]`.
 - Người gọi không phải ADMIN: thêm quyền mình thiếu hoặc sửa vai trò mình đang giữ trả 403 `FORBIDDEN`. Quyền vai trò **đã có** mà người gọi thiếu thì được giữ, nên PUT phải gửi lại quyền đó.
 - Trùng mã trả 409 `CONFLICT` với `details.field = 'code'`. Không có `GET /roles/:id`, bản gốc lấy từ dòng trong `GET /roles`.
+- PUT bắt buộc có `base_version`, lệch trả 409 `STALE_VERSION` (Task 8V). Vai trò `ADMIN` gửi lệch phiên bản nhận 409 trước 422.
 
 **Giao diện mã đã chốt**
 
@@ -774,7 +990,7 @@ interface RoleDraft { code: string; name_vi: string; name_en: string; permission
 isPermissionLocked(permission, base: RoleDto | null, callerPermissions: readonly string[]): boolean
   // true khi người gọi thiếu quyền này VÀ bản gốc không có
 buildRoleCreateInput(draft): CreateRoleInput
-buildRoleUpdateInput(draft, base: RoleDto): UpdateRoleInput    // CUSTOMER_SIGNER luôn permissions []
+buildRoleUpdateInput(draft, base: RoleDto): UpdateRoleInput    // CUSTOMER_SIGNER luôn permissions []; base_version = base.version
 validateRoleDraft(draft, mode): Partial<Record<'code' | 'name_vi' | 'name_en', string>>
 ```
 
@@ -787,31 +1003,38 @@ validateRoleDraft(draft, mode): Partial<Record<'code' | 'name_vi' | 'name_en', s
 - Dòng `ADMIN` khóa thao tác Sửa và có chú thích "Vai trò được bảo vệ". `CUSTOMER_SIGNER` mở hộp sửa, phần quyền khóa kèm chú thích. Mã chỉ nhập khi tạo, sai mẫu thì báo tại ô, không tự đổi sang chữ hoa. Chưa có API xóa vai trò nên không có nút xóa.
 - Người gọi sửa vai trò mình đang giữ mà không phải ADMIN: không đoán trước ở giao diện, hiện lỗi 403 ở thông báo chung.
 
-**Bảng trạng thái bất đồng bộ** Áp dụng các dòng chung và cách làm của 08-S1a, S3a, S5a.
+**Bảng trạng thái bất đồng bộ** Áp dụng các dòng chung và cách làm của 08-S3a, S5a. **Không** áp dụng 08-S1a: mở hộp và kiểm trước khi gửi theo giao thức có `base_version`.
 
 | ID | Tình huống | Hành động bắt buộc |
 |---|---|---|
-| 08-S1b | Mở sửa khi `GET /roles` đang tải, lỗi hoặc dòng đã mất | Chốt bản gốc từ đúng dòng khi truy vấn đã xong. Kiểm lại ngay trước PUT, thiếu thì 0 PUT, có nút Tải lại trong hộp |
+| 08-S1b | Mở sửa khi danh sách đang tải nền. GET nền về, hoặc lỗi 5xx, khi hộp đang mở | Bước Mở và Đang sửa của giao thức. Hộp và nháp giữ nguyên |
 | 08-S4b | Sửa vai trò mình đang giữ | Chờ `refreshSession()` rồi mới làm mới. `/me` lỗi thì chỉ thử lại đọc phiên. Quyền đổi làm tăng thế hệ thì dừng, không báo "đã lưu" trên phiên mới |
 | 08-S5b | Ghi vai trò rồi chuyển sang thẻ Người dùng, quay lại | Khóa `roles` không chặn ghi ở thẻ Người dùng. Quay lại thì tải mới và thoát pha chờ |
+| 08-BM1b | Người khác đã sửa cùng vai trò | Các dòng 409, "Trong lúc xung đột", "Tải bản mới" của giao thức. Nguồn là `useListRoles`, `pick` theo id. Không tự ghép bộ quyền |
+| 08-S3b | Bấm lặp, rời thẻ khi đang ghi, callback của lần mở trước | Một lệnh. Hộp không đóng được khi đang ghi. Rời thẻ vẫn làm mới đủ khóa. So `mountedRef`, thế hệ, `openSeq`, id trước khi gửi và sau mỗi lần chờ |
+| 08-S6b | `GET /roles` trả 403 hoặc 404 sau khi đã có dữ liệu | Xóa đúng khóa, đóng hộp sửa, hết bảng và nhãn cũ, có Thử lại. Khóa nút Tạo đến khi đọc lại được |
 
 **Bảng tiêu chí đạt** Cách viết, đối chứng và bảng bằng chứng như 8A.
 
 | ID | Ca và khẳng định | Tệp | Bỏ điều kiện → khẳng định phải đỏ |
 |---|---|---|---|
-| 08-F4 | `role-form.ts`: quyền người gọi thiếu nhưng bản gốc có thì không khóa và vẫn được gửi. Quyền thiếu cả hai thì khóa. `CUSTOMER_SIGNER` gửi `[]`. Mã sai mẫu, tên trống báo đúng ô | `role-form.test.ts` | Bỏ vế bản gốc trong `isPermissionLocked` → quyền đang có bị khóa |
-| 08-C2 | URL, body, CSRF. PUT không có `code`, giữ `permissions: []` | `api-client/test/roles.test.ts` | Bỏ `permissions` khỏi body **sau** `parse` → body thiếu khóa |
+| 08-F4 | `role-form.ts`: quyền người gọi thiếu nhưng bản gốc có thì không khóa và vẫn được gửi. Quyền thiếu cả hai thì khóa. `CUSTOMER_SIGNER` gửi `[]`. Mã sai mẫu, tên trống báo đúng ô. Đầu vào sửa có `base_version` của bản gốc, đầu vào tạo không có khóa này | `role-form.test.ts` | Bỏ vế bản gốc trong `isPermissionLocked` → quyền đang có bị khóa |
+| 08-C2 | URL, body, CSRF. PUT không có `code`, giữ `permissions: []`, có `base_version`. POST không có `base_version` | `api-client/test/roles.test.ts` | Bỏ `permissions` khỏi body **sau** `parse` → body thiếu khóa |
 | 08-18 | Tạo vai trò ở màn, thấy ngay trong ô vai trò của thẻ Người dùng, gán cho một người. Sửa: thêm một quyền **và** bỏ một quyền. GET vai trò còn đúng mã và hai tên, GET vai trò và `/me` của người **chỉ có** vai trò đó đúng tập quyền mới. Nhật ký `role` đúng id, trường `permissions`, giá trị trước và sau | `RoleFormModal.test.tsx`, e2e `expectExactIdSet` | Gộp quyền cũ vào tập gửi → quyền đã bỏ vẫn còn trong body |
 | 08-19 | `ADMIN` khóa Sửa. `CUSTOMER_SIGNER` đổi tên được, body `permissions: []`. API: sửa `ADMIN` hoặc cấp quyền cho người ký trả 422 `ROLE_PROTECTED` | `RolesTab.test.tsx`, `RoleFormModal.test.tsx`, e2e `[Hồi quy]` cho API | Bỏ `disabled` theo mã → nút Sửa của `ADMIN` bấm được |
 | 08-20b | Tạo trùng mã trên màn: 409 hiện tại ô mã, giữ nháp, đổi mã rồi lưu được | e2e | – |
-| 08-E2 | 409 tại ô mã, 403, 422 `ROLE_PROTECTED`, 429 `RATE_LIMITED` với `details.reason = LOCK_TIMEOUT` ở thông báo chung. vi/en, giữ nháp, nút mở lại | `RoleFormModal.test.tsx` | Bỏ `code` khỏi `fields` → lỗi 409 rơi sang thông báo chung |
+| 08-E2 | 409 `CONFLICT` tại ô mã, 403, 404 (vai trò không còn lúc bấm Lưu), 422 `ROLE_PROTECTED`, 429 `RATE_LIMITED` với `details.reason = LOCK_TIMEOUT` ở thông báo chung. vi/en, giữ nháp, nút mở lại | `RoleFormModal.test.tsx` | Bỏ `code` khỏi `fields` → lỗi 409 rơi sang thông báo chung |
 | 08-13b | Cache có cột `users.*`, lọc `locked: false` và `role`. Lưu cột ở thẻ Vai trò: PUT còn nguyên cả ba | `RolesTab.test.tsx`, e2e tải lại | Truyền `allowedFilters: {}` → `filters_json` rỗng |
-| 08-W2 | Như 08-W1 cho hai lệnh. Vai trò mình giữ gọi `/me` đúng một lần, vai trò khác 0 lần | `queries/roles.test.tsx` | Đổi thành `'never'` → 0 lần |
+| 08-W2 | Như 08-W1 cho hai lệnh. Vai trò mình giữ gọi `/me` đúng một lần, vai trò khác 0 lần. Tự gieo khóa `['roles','listRoles',userId]` trong ca, vì `seedK7Cache` chưa có. Lõi giả đổi thế hệ trước khi trả kết quả → `stale` | `queries/roles.test.tsx` | Đổi thành `'never'` → 0 lần. Bỏ so thế hệ sau lõi → trả `succeeded` |
 | 08-2b, 08-4b | `[Hồi quy]` Phiên APP: hai lệnh ghi vai trò 403 `WEB_SESSION_REQUIRED`. Người có `role.manage` không phải ADMIN: tạo hoặc thêm quyền mình thiếu, sửa vai trò mình giữ đều 403. ADMIN đọc lại không đổi | e2e `apiCall` | – |
-| 08-21b | 08-S1b, S4b, S5b, mỗi dòng một ca bằng `createDeferred` | `RolesTab.test.tsx`, `RoleFormModal.test.tsx` | S1b: giữ nguyên lượt mở và id, làm dòng đó mất khỏi cache ngay trước khi gọi callback, bỏ kiểm trước PUT → 1 PUT. S4b: giữ `/me` bằng `createDeferred`, kiểm chưa làm mới khóa nào, đổi chính sách thành `'never'` → làm mới chạy trước. S5b: dùng `lockId: 'users'` → thẻ Người dùng bị khóa |
+| 08-21b | 08-S1b, S4b, S5b, mỗi dòng một ca bằng `createDeferred`. S1b gồm hai ca: mở hộp ở phiên bản 1, sửa nháp, GET nền mang về phiên bản 2 thì nháp giữ nguyên và PUT gửi `base_version: 1`; GET nền lỗi 500 thì hộp, nháp còn nguyên và lưu được. S4b dựng bằng phiên giả `createFakeSession` có `ADMIN` và một vai trò phụ, sửa vai trò phụ (người thường bị 403, sửa `ADMIN` bị 422) | `RolesTab.test.tsx`, `RoleFormModal.test.tsx` | S1b: lấy `base_version` từ cache lúc Lưu → body là 2; đặt hộp trong `ListStates` → hộp mất khi GET lỗi. S4b: giữ `/me`, kiểm chưa làm mới khóa nào, đổi chính sách thành `'never'` → làm mới chạy trước. S5b: dùng `lockId: 'users'` → thẻ Người dùng bị khóa |
+| 08-R1 | `useLatestRecord`, dùng `QueryClient` thật, gieo cache có sẵn bản ghi rồi mới giữ GET, mỗi ca một trạng thái: `ready`, `missing`, đang GET → `loading`, GET lỗi → `failed`, mất mạng → `failed` rồi có mạng thì `ready`, GET bị hủy sau khi đã đánh dấu cũ → `failed`, truy vấn bị tắt → `failed` và `reload` 0 GET. `reload` gọi GET đúng một lần | `useLatestRecord.test.tsx` | Bỏ riêng nhánh `fetching` → ca đang GET ra `failed`. Thay riêng `useSettledQuery` bằng `getQueryData` → ca bị hủy ra `ready`. Bỏ riêng chặn `isEnabled` trong `reload` → 1 GET |
+| 08-23b | 08-BM1b, S3b, S6b, mỗi hành vi một ca. BM1b: máy chủ giả đổi dữ liệu sau khi mở, cache không bị đụng, chạy cho đổi tên **và** đổi quyền: đúng 1 PUT, có câu xung đột, giữ nháp, khóa Lưu; giữ GET mới thì "Tải bản mới" còn khóa; GET về, tải bản mới, sửa một ô rồi lưu được với phiên bản mới. Thêm ca GET sau 409 lỗi 500 rồi Tải lại, và ca vai trò không còn trong danh sách. S3b: giữ callback gửi, đóng, mở lại **cùng vai trò**, rồi gọi callback cũ. S6b chạy cho 403 và 404, kiểm riêng cache đã xóa, hộp đã đóng, thử lại được | `RolesTab.test.tsx`, `RoleFormModal.test.tsx`, e2e hai phiên cho BM1b | BM1b: bỏ nhánh `isStaleVersionError` → không có câu xung đột. Bỏ `invalidateQueries` → "Tải bản mới" mở ngay với bản cũ. S3b: bỏ so `openSeq` → 1 PUT. S6b: bỏ đóng hộp khi bị từ chối → hộp còn mở |
 | 08-22b | `[Bố cục]` Thẻ Vai trò, hộp sửa có đủ 16 quyền. Bốn khổ và vùng bấm như 08-22a | e2e | – |
 
-**Các bước** (1) Client, `role-form.ts`: C2, F4. (2) Hook ghi: W2. (3) `RolesTab`: 08-13b, 08-19, S5b. (4) `RoleFormModal`: 08-18, E2, S1b, S4b. (5) E2E, chia ca theo dữ liệu cần dựng: hành trình vai trò, vai trò bảo vệ và hồi quy API, tùy chọn hai bảng, bố cục. (6) Đối chứng đỏ, `pnpm check:test-safety`, lệnh B, ảnh, PR.
+**Các bước** (1) Client, `role-form.ts`: C2, F4. (2) `useLatestRecord.ts` và hook ghi: R1, W2. (3) `RolesTab`: 08-13b, 08-19, S5b, S6b. (4) `RoleFormModal`: 08-18, E2, S1b, S3b, S4b, BM1b. (5) E2E, chia ca theo dữ liệu cần dựng: hành trình vai trò, vai trò bảo vệ và hồi quy API, tùy chọn hai bảng, bố cục. (6) Đối chứng đỏ, `pnpm check:test-safety`, lệnh B, ảnh, PR.
+
+**Bẫy e2e** Dùng cơ chế chống lộ dữ liệu có sẵn, không viết lại: `PLAYWRIGHT_NO_COPY_PROMPT` trong `playwright.real.config.ts`, `sessionFetch`, `apiCall` của `fixture.ts`, `safely`, `expectEventually`, `readChecked`, `blankPages`, `closeSafely` của `users.fixture.ts`.
 
 **Kiểm tra xong** Như 8A, thay bằng `roles.spec.ts`, `test/roles.test.ts`. Chạy lại cả `users.spec.ts`. **Ảnh** Danh sách vai trò, hộp tạo, hộp sửa `CUSTOMER_SIGNER` ở hai khổ, đủ vi/en.
 
@@ -876,39 +1099,322 @@ validateRoleDraft(draft, mode): Partial<Record<'code' | 'name_vi' | 'name_en', s
 
 ### Task 10 – CU-01 và CU-02 khách hàng, chi nhánh, liên hệ, cấu hình
 
-**Phức tạp.** FR-M2-01–08, D9, D10, D25, D40, D54. Sau 6 và 7K. Áp dụng Q3–Q5.
+**Phức tạp.** Issue #97. FR-M2-01–08, D9, D10, D25, D40, D54, Q3–Q5. Sau 6, 7K, 8A, 8V và 8B (dùng `useLatestRecord`). Viết lại 23/12/2026 theo mã thật. Hai PR nối tiếp. **10A**: CU-01, thông tin khách hàng, chi nhánh, `CustomerPicker`. **10B**, sau khi 10A gộp: liên hệ và cấu hình. Mỗi PR chỉ viết phần của mình, kể cả ở client, hook, logic thuần và tệp dịch.
 
-**Tệp được sửa** Bộ `customers`. Thêm `components/{CustomerPicker,CustomerPicker.test}.tsx` dùng chung cho tra khách hàng nhiều trang. Task 8A và 10 đều cần `getCustomer`, `useGetCustomer`: PR gộp trước thêm theo chữ ký ở Task 8A, PR gộp sau dùng lại và bỏ bản của mình. Nếu làm song song Task 8A hoặc 11, hai task đó dùng hook Task 2, không phụ thuộc component mới.
+**Đọc trước**
 
-**Kiểm thử viết trước**
+- K3–K10, bảng route CU-01 và CU-02, Q3–Q5, Quy ước tệp cho Task 6–14 (cả bảng trạng thái chung và helper), hợp đồng `useListView`, `useListPreferences` ở Task 6, lệnh B.
+- [`khung-crud.md`](../../thiet-ke/giao-dien/khung-crud.md) mục 3.1–3.7, đoạn cuối 3.8, mục 4 và 6.
+- Đặc tả các FR và D trên, dòng CU-01, CU-02 ở mục 8.
 
-1. Tạo pháp nhân có tên với khoảng trắng và nháy đơn thừa. Tải lại thấy tên đã chuẩn hóa. Tìm, lọc hoạt động, phân trang, mở theo id rồi Back giữ cả trang và lọc. Kiểm URL sạch và đổi phiên không khôi phục lượt tìm cũ. Đổi tên, địa chỉ, email, mức và trạng thái. Thiếu tên hoặc địa chỉ → lỗi tại ô. Q5 chỉ lưu `active`, bỏ `q` của khách hàng và liên hệ.
-2. Tạo chi nhánh không loại, chọn loại rồi xóa về null. Kiểm biên tọa độ, kể cả 0. Tìm liên hệ theo tên và số, thêm, sửa, chuyển trang. Không dùng liên hệ khác khách hàng. COORD mở CU-01 chỉ xem, vào CU-02 thêm và sửa liên hệ, không có nút ghi khách hàng hoặc chi nhánh, không thấy hay tải cấu hình. Gọi thẳng GET và PUT cấu hình với phiên và CSRF hợp lệ → 403. Kiểm cả vai trò thiếu `customer.view` không tải danh sách tham chiếu theo Q4.
-3. ADMIN đọc cấu hình mặc định, sửa To/Cc, bật tắt từng sự kiện, thêm hai kiểu quy tắc D10 rồi tải lại. Kiểm email sai, sự kiện lạ, pattern trống, trường ngoài schema. COORD xem nhật ký cấu hình chỉ thấy `***`. Chuyển người hoặc chuyển id trong lúc đang tải không lộ cấu hình trước.
-4. Kiểm riêng `CustomerPicker` với khách hàng ở trang 2, nhãn dự phòng khi đổi trang và khi thiếu quyền, đổi id, xóa lọc, ô bắt buộc và không gọi GET khi bị khóa.
+**Hiện trạng đã kiểm tại `0fa22d1`** `M2/` là `apps/api/src/modules/m2-customers/`.
 
-**Làm**
-
-| Route | Hợp đồng và quyền |
+| Đã có, dùng lại | Chỗ |
 |---|---|
-| `GET /customers?q=&active=`, `GET /customers/:id` | `customer.view`, trang và `CustomerDto` |
-| `POST /customers`, `PUT /customers/:id` | `customer.manage`, `name,alias,register_address,email,level,active`. Mức theo `CUSTOMER_LEVELS` hoặc null |
-| `GET/POST /customers/:id/branches`, `PUT /customers/:id/branches/:branchId` | Đọc `BranchDto[]` theo `customer.view`, ghi theo `customer.manage`. Tên, địa chỉ, loại, công ty CIT, vĩ độ, kinh độ |
-| `GET/POST /customers/:id/contacts`, `PUT /customers/:id/contacts/:contactId` | Đọc `Page<ContactDto>` theo `customer.view`, tìm bằng `q`. Ghi theo `contact.manage`. Tên, giới tính và di động bắt buộc. Có chức danh, công việc, số văn phòng, số nhà, email |
-| `GET/PUT /customers/:id/config` | Cả hai cần `customer.manage`. Đọc `CustomerConfigDto`, gửi `UpdateCustomerConfigInput`. Thiếu quyền thì không dựng thẻ cấu hình hoặc phát yêu cầu |
+| `listCustomers`, `getCustomer`, `listBranches` | `client/endpoints/customers.ts` |
+| `customersKeys`, `useListCustomers`, `useGetCustomer`, `useListBranches` | `queries/customers.ts:11–76`. `useListCustomers` và `useListBranches` **không tự kiểm quyền**, nơi gọi phải truyền `enabled` theo `customer.view` |
+| Schema, DTO, `CUSTOMER_LEVELS`, `BRANCH_TYPES`, `CONTACT_GENDERS`, `BANK_NOTIFY_EVENTS` | `packages/shared/src/schemas/customers.ts` |
+| Mẫu hook ghi có `lockId`, thử lại phiên, xác nhận tải lại | `queries/users.ts:77–198` |
+| Mở sửa, bấm Lưu, "Tải bản mới" | Giao thức ở Quy ước chung và `RolesTab`, `RoleFormModal`, `useLatestRecord.ts` đã gộp của 8B, `isStaleVersionError` của 8V. Không chép cách so với cache của 8A |
+| Mẫu `openSeq`, chặn callback cũ, chờ tải lại, nút thử lại GET | `pages/users/UsersTab.tsx:271–293,453–516,626–675` |
+| `useListCatalog(group, query, enabled)` | `queries/org.ts:56`. Nhãn `BRANCH_TYPE`, `GENDER` |
+| `useDeniedQuery`, `toSourceState`, `useSettledQuery`, `SourceError`, `CustomerField` | `pages/users/` |
+| Kiểm thử máy chủ cho quyền cấu hình | `apps/api/test/m2/customer-config.e2e.test.ts:72–100` |
+| `createCustomer`, `createContact`, `createBranchViaApi`, `listCustomersPage` | `e2e/real/audit.fixture.ts:190,209`, `e2e/real/users.fixture.ts:82,102` (nhập lại, không sửa) |
 
-- Cấu hình hiện tại có `is_default` chỉ đọc. Ghi đủ `bank_notify_config` gồm `to,cc` tối đa 20 địa chỉ mỗi danh sách, `events` đủ bảy cờ theo `BANK_NOTIFY_EVENTS`, và `d10_review_rules` tối đa 50 dòng `{ match, pattern }` với `prefix` hoặc `contains`. Không tự đặt mặc định, không gửi thư.
-- CU-01 dùng `useListView<Partial<ListCustomersQuery>>('CU-01')` theo Task 6. Mở chi tiết bằng cách thêm mục lịch sử mới. Sau ghi khách hàng, chi nhánh hoặc liên hệ làm mới `customers`, `equipment` và `audit` để cả chi tiết và liên hệ máy ở Task 13 đọc lại.
-- `client/endpoints/customers.ts` xuất `listContacts(http: Http, customerId: number, query?: Partial<ListContactsQuery>, signal?: AbortSignal): Promise<Page<ContactDto>>`. `queries/customers.ts` xuất `useListContacts(customerId: number | null, query?: Partial<ListContactsQuery>, enabled?: boolean): UseQueryResult<Page<ContactDto>, Error>`. Khóa `['customers', 'listContacts', userId, customerId, query ?? null]`. Chỉ bật khi có id hợp lệ và `customer.view`. Task 13 dùng để tìm liên hệ theo khách hàng, tách khỏi GET liên hệ đã gắn vào máy.
-- `components/CustomerPicker.tsx` xuất `CustomerPicker` và `CustomerPickerProps` gồm `value: number | null`, `onChange: (value: number | null) => void`, `fallbackLabel?: string | null`, `clearable?: boolean`, `required?: boolean`, `disabled?: boolean`, `error?: string`, `label?: string`. Các cờ mặc định false. Dùng `customers:picker.label`, `customers:picker.search`, `common:missingPermission`. Tự kiểm `customer.view` theo Q4. Thiếu quyền hoặc `disabled` thì khóa, không tải hay phát `onChange`. Tìm và phân trang bằng `useListCustomers`, giữ nhãn đã chọn theo id hoặc `fallbackLabel` khi ngoài trang. Xóa trả null nếu `clearable` và không bắt buộc. Task 12 cho xóa, Task 13 bắt buộc và truyền `equipment.customer.name` cho id hiện tại.
+**Tệp được sửa**
 
-**Bẫy** Giao diện ẩn nhưng máy chủ vẫn phải chặn. `customers.controller.ts` dòng 146–155 đã yêu cầu `customer.manage` cho cả GET và PUT, `apps/api/test/m2/customer-config.e2e.test.ts` dòng 72–100 kiểm COORD nhận 403. Giữ kiểm hồi quy, không đổi API. Không dùng DTO danh sách làm cấu hình. Dùng `active` để ngừng khách hàng. Không gọi DELETE khi API chưa có. Không thêm tài khoản ngân hàng. Không chuyển bộ kiểm SĐT của demo sang màn thật. Không ghi dữ liệu tìm liên hệ vào URL trang hay mặc định.
+| Tệp | 10A | 10B |
+|---|---|---|
+| `client/endpoints/customers.ts`, `client/index.ts`, `packages/api-client/test/customers.test.ts` | Bốn hàm khách hàng, chi nhánh | Năm hàm liên hệ, cấu hình |
+| `queries/customers.ts`, `queries/customers.test.tsx` | `useCustomerMutations`, `useBranchMutations` | Khóa đọc, hook đọc, `useContactMutations`, `useCustomerConfigMutation` |
+| `pages/customers/{CustomersPage,CustomerDetailPage,CustomerFormModal,BranchesPanel,BranchFormModal}.tsx`, `pages/customers/{customer-form,branch-form}.ts` | Mới | `CustomerDetailPage.tsx`: chỉ gắn hai khối mới |
+| `pages/customers/customer-columns.ts` | Mới: `CU01_COLUMNS` và `CU02_COLUMNS` đủ cả hai bảng | Không đổi |
+| `pages/customers/{ContactsPanel,ContactFormModal,ConfigPanel}.tsx`, `pages/customers/{contact-form,customer-config-form}.ts` | – | Mới |
+| Kiểm thử cạnh từng tệp trên, mỗi tệp dưới khoảng 700 dòng | Mới | Mới |
+| `components/CustomerPicker.tsx`, `components/CustomerPicker.test.tsx` | Mới | – |
+| `pages/users/CustomerField.tsx` | Chỉ đổi phần ruột sang gọi `CustomerPicker`. Giữ nguyên `CustomerFieldProps`, nhãn, `data-testid`. Kiểm thử của 8A không sửa và phải xanh | – |
+| `routes/management/customers.tsx` | Mới, cả hai route | – |
+| `i18n/{vi,en}/customers.json` | Nhóm `list`, `detail`, `customer`, `branch`, `picker`, `errors`, `sync` (gồm câu xung đột, "Tải bản mới") | Thêm nhóm `contact`, `config` |
+| `e2e/real/{customers.spec,customers.fixture}.ts` | Mới | Tệp ca riêng `customer-contacts.spec.ts`, dùng lại fixture |
 
-**Kiểm tra xong** Chạy riêng `pnpm --filter @vpm/web e2e:real customers.spec.ts`, sau đó chạy B. **Ảnh** Danh sách có lọc, chi nhánh trống loại, COORD sửa liên hệ và cấu hình của ADMIN ở 1440×900 và 390×844. Dùng danh sách người nhận trống khi chụp.
+Không sửa `components/admin/*`, `SessionProvider`, `queries/users.ts`, tệp khác của 8A, trang mẫu, router, menu, `errors.json`, `common.json`, `nav.json` (đã có `nav:customers`, `nav:customerDetail`), fixture chung, shared, máy chủ.
+
+**Hợp đồng máy chủ dễ làm sai**
+
+| API | Quyền | Ghi chú |
+|---|---|---|
+| `GET /customers`, `GET /customers/:id` | `customer.view` | `q` tìm trong tên và tên khác. Xếp theo id. Phân trang |
+| `POST /customers`, `PUT /customers/:id` | `customer.manage` | `name, alias, register_address, email, level, active` |
+| `GET /customers/:id/branches` | `customer.view` | Trả **mảng**, không phân trang, không tìm |
+| `POST …/branches`, `PUT …/branches/:branchId` | `customer.manage` | `name, address, type, cit_company, latitude, longitude` |
+| `GET /customers/:id/contacts` | `customer.view` | Phân trang. `q` tìm tên, từ ba chữ số trở lên tìm thêm ba số điện thoại |
+| `POST …/contacts`, `PUT …/contacts/:contactId` | `contact.manage` | Bắt buộc tên, giới tính, di động |
+| `GET /customers/:id/config`, `PUT /customers/:id/config` | **Cả hai** `customer.manage` | Thiếu quyền trả 403 |
+
+- **Mọi PUT bắt buộc có `base_version`** (Task 8V), lệch trả 409 `STALE_VERSION`. Cấu hình chưa lưu có `version: null` và gửi `base_version: null`. POST không nhận khóa này. Sửa chi nhánh, liên hệ, cấu hình không tăng phiên bản của khách hàng.
+- **PUT thay toàn bộ.** Bỏ `alias`, `email`, `level`, `address`, `type`, `cit_company`, tọa độ hoặc các ô tùy chọn của liên hệ thì schema điền `null` và **xóa giá trị cũ**. Luôn gửi đủ khóa. Riêng `active` của khách hàng bỏ thì giữ nguyên, nhưng vẫn gửi.
+- Không có GET từng chi nhánh hay từng liên hệ. Bản gốc lấy từ dòng trong danh sách.
+- Trùng tên khách hàng, chi nhánh, liên hệ **không** bị chặn. Không tự thêm luật trùng.
+- `PUT …/config` thay cả `bank_notify_config` lẫn `d10_review_rules`. Chưa lưu thì `is_default: true`, danh sách nhận trống, bảy sự kiện tắt, quy tắc mặc định lấy từ máy chủ. Lưu lần đầu thì `is_default: false`, kể cả khi giá trị trùng mặc định. Tối đa 20 địa chỉ mỗi danh sách, 50 quy tắc.
+- `type` của chi nhánh và `gender` của liên hệ còn được kiểm theo danh mục: 422 `CATALOG_CODE_UNKNOWN` hoặc `CATALOG_CODE_INACTIVE` với `details.field` là `type`, `gender`. Mã đã ngừng nhưng đang dùng được giữ (`M1/core/catalog.service.ts:76–107`).
+- 429 chờ khóa là `RATE_LIMITED` với `details.reason = LOCK_TIMEOUT`.
+- Không có API xóa. Ngừng khách hàng bằng `active: false`.
+
+**Giao diện mã đã chốt**
+
+```ts
+// client/endpoints/customers.ts – mỗi hàm ghi parse bằng schema shared như endpoints/users.ts
+createCustomer(http: Http, input: CreateCustomerInput): Promise<CustomerDto>
+updateCustomer(http: Http, id: number, input: UpdateCustomerInput): Promise<CustomerDto>
+createBranch(http: Http, customerId: number, input: CreateBranchInput): Promise<BranchDto>
+updateBranch(http: Http, customerId: number, branchId: number, input: UpdateBranchInput): Promise<BranchDto>
+listContacts(http: Http, customerId: number, query?: Partial<ListContactsQuery>, signal?: AbortSignal): Promise<Page<ContactDto>>
+createContact(http: Http, customerId: number, input: CreateContactInput): Promise<ContactDto>
+updateContact(http: Http, customerId: number, contactId: number, input: UpdateContactInput): Promise<ContactDto>
+getCustomerConfig(http: Http, customerId: number, signal?: AbortSignal): Promise<CustomerConfigDto>
+updateCustomerConfig(http: Http, customerId: number, input: UpdateCustomerConfigInput): Promise<CustomerConfigDto>
+
+// queries/customers.ts – hook đọc mới dùng useScopedQuery
+customersKeys.listContacts(userId, customerId, query)   // ['customers', 'listContacts', userId, customerId, query ?? null]
+customersKeys.getConfig(userId, customerId)             // ['customers', 'getConfig', userId, customerId]
+useListContacts(customerId: number | null, query?: Partial<ListContactsQuery>, enabled?: boolean): UseQueryResult<Page<ContactDto>, Error>  // customer.view
+useGetCustomerConfig(customerId: number | null, enabled?: boolean): UseQueryResult<CustomerConfigDto, Error>  // customer.manage
+
+// Khóa ghi. runScopedWrite trả 'busy' cho MỌI lệnh cùng lockId khi pha chưa về 'idle', kể cả lúc 'awaiting_reload'
+// (queries/scoped-write.ts:277–280). Vì vậy mỗi nguồn đọc có khóa riêng.
+CUSTOMER_LOCK_ID = 'customers'
+branchesLockId(customerId: number): string        // `customer-branches:${customerId}`
+contactsLockId(customerId: number): string        // `customer-contacts:${customerId}`
+customerConfigLockId(customerId: number): string  // `customer-config:${customerId}`
+CUSTOMER_CANCEL_KEYS = [['customers']]            // cả bốn hook
+CUSTOMER_INVALIDATION_KEYS = [['customers'], ['equipment'], ['audit']]   // cả bốn hook
+
+interface CustomerWriteBase {                     // như UserMutationsHandle
+  deps: ScopedWriteDeps; scopeGenAtRender: number; syncState: ScopedSyncState;
+  acknowledgeReload(expectedScope: number): void;
+}   // Không có retrySessionRefresh: mọi lệnh refreshSession: 'never' nên không vào pha session_refresh_failed.
+useCustomerMutations(): CustomerWriteBase & {     // customer.manage
+  create(p: { input: CreateCustomerInput; expectedScope: number }): Promise<ScopedWriteResult<CustomerDto>>;
+  update(p: { id: number; input: UpdateCustomerInput; expectedScope: number }): Promise<ScopedWriteResult<CustomerDto>>;
+}
+useBranchMutations(customerId: number): CustomerWriteBase & {      // customer.manage
+  create(p: { input: CreateBranchInput; expectedScope: number }): Promise<ScopedWriteResult<BranchDto>>;
+  update(p: { branchId: number; input: UpdateBranchInput; expectedScope: number }): Promise<ScopedWriteResult<BranchDto>>;
+}
+useContactMutations(customerId: number): CustomerWriteBase & {     // contact.manage
+  create(p: { input: CreateContactInput; expectedScope: number }): Promise<ScopedWriteResult<ContactDto>>;
+  update(p: { contactId: number; input: UpdateContactInput; expectedScope: number }): Promise<ScopedWriteResult<ContactDto>>;
+}
+useCustomerConfigMutation(customerId: number): CustomerWriteBase & {   // customer.manage
+  update(p: { input: UpdateCustomerConfigInput; expectedScope: number }): Promise<ScopedWriteResult<CustomerConfigDto>>;
+}
+
+// Bốn tệp logic thuần: không React, không i18n. validate… trả khóa i18n, ô của MỌI lỗi schema.
+// customer-form.ts
+interface CustomerDraft { name: string; alias: string; register_address: string; email: string; level: CustomerLevel | null; active: boolean }
+type CustomerFormField = keyof CustomerDraft;
+emptyCustomerDraft(): CustomerDraft               // level null, active true
+draftFromCustomer(c: CustomerDto): CustomerDraft
+buildCustomerInput(d: CustomerDraft): CreateCustomerInput      // tạo, đủ sáu khóa
+buildCustomerUpdate(d: CustomerDraft, base: CustomerDto): UpdateCustomerInput    // buildCustomerInput(d) thêm base_version: base.version
+validateCustomerDraft(d: CustomerDraft): Partial<Record<CustomerFormField, string>>
+// branch-form.ts – tọa độ giữ dạng chữ trong nháp
+interface BranchDraft { name: string; address: string; type: BranchType | null; cit_company: string; latitude: string; longitude: string }
+type BranchFormField = keyof BranchDraft;
+parseCoordinate(text: string): { ok: true; value: number | null } | { ok: false }   // chỉ đổi chữ sang số: trống → null, '0' → 0. Biên kiểm ở validateBranchDraft
+emptyBranchDraft(): BranchDraft; draftFromBranch(b: BranchDto): BranchDraft
+buildBranchInput(d: BranchDraft): CreateBranchInput            // chỉ gọi khi validateBranchDraft rỗng
+buildBranchUpdate(d: BranchDraft, base: BranchDto): UpdateBranchInput    // thêm base_version
+validateBranchDraft(d: BranchDraft): Partial<Record<BranchFormField, string>>
+// contact-form.ts
+interface ContactDraft { name: string; gender: ContactGender | null; title: string; duty: string; office_phone: string; mobile_phone: string; home_phone: string; email: string }
+type ContactFormField = keyof ContactDraft;
+emptyContactDraft(): ContactDraft; draftFromContact(c: ContactDto): ContactDraft
+buildContactInput(d: ContactDraft & { gender: ContactGender }): CreateContactInput
+buildContactUpdate(d: ContactDraft & { gender: ContactGender }, base: ContactDto): UpdateContactInput    // thêm base_version
+validateContactDraft(d: ContactDraft): Partial<Record<ContactFormField, string>>    // gender null → lỗi bắt buộc
+// customer-config-form.ts – mỗi dòng có rowId cục bộ làm key React, không gửi đi
+interface EmailRow { rowId: string; value: string }
+interface RuleRow { rowId: string; match: 'prefix' | 'contains'; pattern: string }
+interface ConfigDraft { to: EmailRow[]; cc: EmailRow[]; events: BankNotifyEvents; rules: RuleRow[] }
+draftFromConfig(c: CustomerConfigDto): ConfigDraft
+buildConfigInput(d: ConfigDraft, base: CustomerConfigDto): UpdateCustomerConfigInput    // base_version: base.version, kể cả null. Giữ nguyên thứ tự và số dòng, không tự bỏ dòng trống
+isConfigDirty(d: ConfigDraft, base: CustomerConfigDto): boolean
+validateConfigDraft(d: ConfigDraft): Record<string, string>   // khóa là đường dẫn ô ở bảng ánh xạ lỗi
+
+// components/CustomerPicker.tsx
+interface CustomerPickerProps {
+  value: number | null; onChange: (value: number | null) => void; fallbackLabel?: string | null;
+  clearable?: boolean; required?: boolean; disabled?: boolean;   // mặc định false
+  sourcesEnabled?: boolean;                                      // mặc định true
+  error?: string | null; label?: string;                         // label mặc định customers:picker.label
+  labels?: Partial<CustomerPickerLabels>;                        // CustomerField truyền nhãn users:* cũ để kiểm thử 8A không đổi
+}
+interface CustomerPickerLabels {
+  search: string; searchPlaceholder: string; searchApply: string; placeholder: string; current: string;
+  loading: string; loadError: string; selectedLoadError: string; empty: string;
+}
+// pages/customers/customer-columns.ts – cột tên của cả ba bảng luôn hiện, không khai ở đây
+CU01_COLUMNS = ['alias', 'register_address', 'email', 'level', 'active', 'updated_at']
+CU02_COLUMNS = ['branches.address', 'branches.type', 'branches.cit_company', 'branches.coordinates', 'branches.updated_at',
+  'contacts.gender', 'contacts.title', 'contacts.duty', 'contacts.mobile_phone', 'contacts.office_phone',
+  'contacts.home_phone', 'contacts.email', 'contacts.updated_at']
+```
+
+**Giao diện đã chốt**
+
+- **CU-01** Cột tên luôn hiện. `useListPreferences({ screenCode: 'CU-01', allowedColumns: CU01_COLUMNS, allowedFilters: { active: 'boolean' } })`. Lọc `active` ba trạng thái. `q` áp khi bấm Tìm hoặc Enter. Đổi lọc về trang 1. Trang vượt tổng thì lùi về trang cuối.
+- **Quay lại** `useListView<Partial<ListCustomersQuery>>('CU-01')` giữ trang và lọc khi mở chi tiết rồi bấm Back. Có `restored` thì dùng nó, không thì dùng bộ lọc đã lưu, áp đúng một lần. URL trang không chứa `q`, trang hay lọc.
+- **Tùy chọn cột CU-02** Hai bảng cùng `screenCode: 'CU-02'`, cùng `allowedColumns: CU02_COLUMNS`, `allowedFilters: {}`, `tableKey` là `'branches'` hoặc `'contacts'`. 10A khai đủ cột của cả hai bảng, vì lần lưu bỏ mọi cột không khai (`queries/preferences.ts:171–203`).
+- **CU-02** `/khach-hang/:id`, id nguyên dương 32-bit. Id sai mẫu đã bị `isValidRouteId` chặn ở router, 0 GET. Các khối con có `key` là id khách hàng. Các khối: thông tin, chi nhánh, liên hệ, cấu hình. **GET chi tiết lỗi 5xx khi đã có dữ liệu** thì giữ nguyên cây, khối con và nháp, chỉ hiện dải lỗi có Thử lại. Chỉ thay cả trang bằng `ErrorState` khi chưa có dữ liệu lần nào. `ConfigPanel` **chỉ dựng** khi có `customer.manage`, thiếu quyền thì không có thẻ, không có câu báo và 0 GET.
+- **Quyền nút** Thêm, sửa khách hàng và chi nhánh cần `customer.manage`. Thêm, sửa liên hệ cần `contact.manage`. Hai quyền xét độc lập. Thiếu thì không dựng nút.
+- **Ô nhập** Mức là `Select` có "Chưa xếp mức". Loại chi nhánh có "Không chọn", gửi `null`. Lựa chọn loại và giới tính lấy từ `useListCatalog` có `include_inactive: true`, chỉ nhận mã thuộc `BRANCH_TYPES`, `CONTACT_GENDERS`, bỏ mã đã ngừng trừ mã đang dùng (kèm ghi chú "đã ngừng dùng"). Danh mục lỗi thì khóa đúng ô đó, giữ giá trị, có Thử lại, vẫn lưu được ô khác. Tọa độ là ô chữ, chấp nhận 0 và số âm, sai biên báo tại ô. Không tự kiểm định dạng số điện thoại ngoài schema.
+- **Cấu hình** Hai danh sách địa chỉ thêm, xóa từng dòng. Bảy sự kiện là bảy ô bật tắt theo thứ tự `BANK_NOTIFY_EVENTS`. Quy tắc gồm kiểu và mẫu, thêm, xóa từng dòng, giữ thứ tự. `is_default` hiện nhãn "Đang dùng mặc định, chưa lưu" và **cho lưu** dù chưa đổi ô nào. Có câu "Màn này chỉ lưu cấu hình, không gửi thư".
+- **`CustomerPicker`** Chuyển nguyên logic tìm, phân trang, giữ khách hàng ngoài trang của `CustomerField.tsx:29–167` sang.
+  - **Bật** `active = can('customer.view') && sourcesEnabled && !disabled`. Không `active` thì 0 GET và **mọi** đường đều chặn trong hàm xử lý: tìm, phân trang, chọn, xóa, thử lại.
+  - **Nhãn của giá trị đang chọn**, lấy cái đầu tiên có: dòng trong trang, `fallbackLabel`, `useGetCustomer`, `labels.current`. Thiếu quyền hoặc nguồn bị từ chối thì bỏ qua hai nguồn từ cache, chỉ dùng `fallbackLabel` rồi `labels.current`. Không hiện id. Có `fallbackLabel` thì không gọi `useGetCustomer`.
+  - **Xóa** trả `null` khi `clearable && !required`. Enter trong ô tìm gọi `preventDefault()`.
+  - Thiếu quyền hiện `common:missingPermission`. Giữ hai `data-testid` `source-error-customers`, `source-error-customer`.
+  - `CustomerField` là lớp bọc: `disabled = disabled || !canView`, `required`, `clearable = false`, truyền `sourcesEnabled`, `labels` cũ, chỉ chuyển tiếp `onChange` khi id khác `null`. Không truyền `fallbackLabel`. Thiếu `canView` thì không dựng ô tìm, như hiện nay.
+- **Dữ liệu cá nhân** Tên, số điện thoại, email liên hệ không vào URL **trang**, lịch sử, `next`, `filters_json`, storage, log hay câu lỗi. URL của lệnh GET API vẫn có `q` theo hợp đồng. Câu lỗi không hiện `message` hay id từ `details`.
+- **Nơi sửa khách hàng** CU-01 chỉ có Tạo và mở chi tiết. Sửa thông tin và ngừng dùng làm ở CU-02. Tạo xong ở lại CU-01, thông báo đã lưu có nút mở khách hàng vừa tạo.
+- **Khối cấu hình không phải hộp thoại**, ô nhập nằm thẳng trong trang. Rời trang khi đang sửa dở thì bỏ nháp, không hỏi lại, giống AD-04. Có nút "Bỏ thay đổi" đưa nháp về bản gốc.
+
+**Khóa ghi và mở khóa theo từng khối** Khối này chờ tải lại không được khóa khối khác.
+
+| Khối | `lockId` | Nguồn để gọi `acknowledgeReload` | Khóa nút của khối khi |
+|---|---|---|---|
+| CU-01, nút Tạo | `CUSTOMER_LOCK_ID` | `listCustomers` của trang, lọc đang xem | Pha khác `idle`, hoặc danh sách chưa tải xong hay bị từ chối |
+| CU-02, thông tin | `CUSTOMER_LOCK_ID` | `getCustomer` của `:id` đang xem | Pha khác `idle`, hoặc chi tiết chưa tải xong |
+| Chi nhánh | `branchesLockId(id)` | `listBranches` của `:id` | Pha khác `idle`, hoặc danh sách chưa tải xong hay bị từ chối |
+| Liên hệ | `contactsLockId(id)` | `listContacts` của `:id`, đúng trang và `q` đang xem | như trên |
+| Cấu hình | `customerConfigLockId(id)` | `getConfig` của `:id` | như trên |
+
+Điều kiện xác nhận giống `UsersTab.tsx:271–284`: `status === 'success'`, không đang tải, `isInvalidated === false`, `dataUpdatedAt > writeCompletedAt`. Kiểm cả lúc mount.
+
+- **Thử lại** Khi còn `awaiting_reload` mà nguồn không đang tải (lỗi, tạm dừng, bị đánh dấu cũ, hoặc xong nhưng `dataUpdatedAt <= writeCompletedAt`) thì luôn hiện "đã lưu, chưa tải lại được" với nút Tải lại chỉ gọi GET. Nút này không theo khóa của nút ghi. Mẫu `UsersTab.tsx:626–675`.
+- **`busy`** Bỏ cờ gửi cục bộ, giữ nháp, không báo đã lưu. Nút vẫn theo pha thật, không tự mở.
+- **Đổi màn** CU-01 sang CU-02 (hoặc sang khách hàng khác) khi `CUSTOMER_LOCK_ID` đang chờ: màn mới xác nhận bằng nguồn của chính nó, vì mọi khóa `customers` đã bị đánh dấu cũ và được tải lại lúc dựng. Quay về A khi khối của A còn chờ thì xác nhận theo GET mới của A.
+
+**Vòng đời nháp cấu hình** Thay cho `openSeq`, khối giữ `draftSeq`. Tăng khi dựng nháp mới, bỏ thay đổi, đổi `:id`, đổi thế hệ hoặc gỡ khối. Callback mang `draftSeq` lúc bấm Lưu và bị bỏ nếu khác. `CustomerConfigDto` không có id, nên xác nhận đúng khách hàng bằng khóa truy vấn và id đã chụp. "Sửa" gồm ô nhập, công tắc, thêm và xóa dòng.
+
+| Trạng thái | Sửa | Lưu | Bỏ thay đổi | GET thành công | GET lỗi, trừ 403 và 404 |
+|---|---|---|---|---|---|
+| `loading` | – | – | – | Dựng nháp, chốt bản gốc → `clean` | → `load_failed` |
+| `load_failed` | – | – | – | Dựng nháp, chốt bản gốc → `clean` | Giữ nguyên |
+| `clean` | Có → `dirty` | Chỉ khi `is_default` → `writing` | Khóa | Dựng lại nháp và bản gốc | Giữ nháp, dải lỗi có Tải lại |
+| `dirty` | Có, về như cũ → `clean` | Có → `writing` | Có → `clean` | Giữ nháp và bản gốc | Giữ nháp, dải lỗi có Tải lại |
+| `writing` | Khóa | Khóa | Khóa | Không áp | Không áp |
+| `conflict` | Khóa | Khóa | Khóa | Không áp vào nháp, mở nút "Tải bản mới" | Giữ nháp, có Tải lại |
+| `awaiting_reload` | Khóa, hiện nháp vừa lưu | Khóa | Khóa | Đủ điều kiện xác nhận thì dựng lại từ GET → `clean` | Giữ nguyên, Tải lại chỉ gọi GET |
+
+- `load_failed` có nút Tải lại, bấm thì về `loading`. GET đầu bị tạm dừng vì mất mạng (`fetchStatus === 'paused'`) cũng là `load_failed`, không hiện như đang tải.
+- **PUT 409 `STALE_VERSION`** → `conflict`, theo giao thức chung với `useLatestRecord`, `pick` trả thẳng dữ liệu. "Tải bản mới" → `clean`, nên phải sửa một ô mới lưu được (bản mới đã có `is_default: false`).
+- **PUT lỗi khác**, kể cả 403, 404, 429: báo lỗi, **giữ nháp**, về `dirty`, hoặc về `clean` khi nháp không khác bản gốc (lưu bộ mặc định). Nếu 403 làm đổi thế hệ phiên thì theo 10-S7.
+- **GET 403, 404** ở **mọi** trạng thái, kể cả `writing`: ẩn nội dung ngay, xóa nháp, tăng `draftSeq`, có Thử lại → `loading`. Không chờ PUT. Lệnh đã gửi vẫn để lõi làm mới khóa. Kết quả PUT về muộn không dựng lại nháp, không hiện thông báo.
+- Nút Lưu còn khóa theo pha của `customerConfigLockId`. Thử lại xong mà PUT cũ chưa về thì vẫn thấy dữ liệu nhưng chưa lưu được.
+
+**Lỗi máy chủ về ô** `mapApiErrorToForm` so **đúng nguyên** đường dẫn với `fields`, mảng ghép bằng dấu chấm. Vì vậy truyền đủ đường dẫn của các dòng **đang có**.
+
+| Biểu mẫu | `fields` | Còn lại |
+|---|---|---|
+| Khách hàng, chi nhánh, liên hệ | Mọi khóa của kiểu nháp tương ứng | Thông báo chung |
+| Địa chỉ nhận thư | `bank_notify_config.to`, `bank_notify_config.cc` (quá 20, hiện dưới danh sách) và `bank_notify_config.to.<n>`, `bank_notify_config.cc.<n>` (hiện tại dòng `n`) | như trên |
+| Quy tắc | `d10_review_rules` (quá 50) và `d10_review_rules.<n>.pattern`, `d10_review_rules.<n>.match` | như trên |
+
+`validateConfigDraft` trả cùng dạng khóa. Dòng trống là lỗi tại dòng đó, không âm thầm bỏ, nhờ vậy chỉ số gửi luôn trùng chỉ số hiện. Xóa hoặc thêm dòng thì xóa mọi lỗi của danh sách đó. Không cần `codeToField`: 422 danh mục có `details.field` nên tự về ô `type`, `gender`. 403, 404 và 429 về thông báo chung.
+
+**Bảng trạng thái bất đồng bộ** Áp dụng cả các dòng chung. Đây là nhóm lỗi làm 8A phải sửa nhiều vòng, làm đủ ngay lượt đầu.
+
+| ID | Tình huống | Hành động bắt buộc |
+|---|---|---|
+| 10-S1 | Mở sửa khi nguồn đang tải nền. GET nền về, hoặc lỗi 5xx, khi hộp đang mở | Bước Mở và Đang sửa của giao thức. Nguồn: khách hàng dùng `useGetCustomer`, chi nhánh tìm id trong `useListBranches`, liên hệ tìm id trong `useListContacts` **đúng trang và `q`** đang xem. Đang mở hộp thì trang và `q` không đổi được. Cấu hình theo bảng vòng đời |
+| 10-S2 | Đổi khách hàng A sang B, hoặc đổi `q`, trang liên hệ khi GET cũ chưa về | Chỉ hiện dữ liệu đúng khóa đang xem, bỏ cả lỗi của A. Đổi `:id` thì đóng mọi hộp, bỏ nháp, kể cả nháp cấu hình |
+| 10-S3 | Người khác đã sửa cùng bản ghi sau khi mở hộp | Các dòng 409, "Trong lúc xung đột", "Tải bản mới" của giao thức. Liên hệ không còn trong trang hoặc `q` đang xem thì là `missing` |
+| 10-S4 | Bấm lặp. 429 `LOCK_TIMEOUT`. Rời màn khi đang ghi. Callback của lần mở trước | Một lệnh. Giữ nháp, mở lại nút. Hộp không đóng được khi đang ghi. Rời màn vẫn làm mới đủ khóa. So `mountedRef`, thế hệ, `openSeq` (cấu hình dùng `draftSeq`), id đích trước khi gửi và sau mỗi lần chờ |
+| 10-S5 | Ghi xong, GET sau ghi lỗi. Rời màn rồi quay lại | Theo bảng khóa ghi và mục Thử lại. Khối khác vẫn ghi được trong lúc chờ |
+| 10-S8 | Đang sửa cấu hình, ghi chi nhánh xong, GET nền của chi tiết hoặc cấu hình lỗi 500 | Giữ cây CU-02 và nháp cấu hình. Dải lỗi ở nguồn bị lỗi, thử lại được |
+| 10-S6 | **Nguồn bị từ chối** sau khi đã có dữ liệu: `getCustomer`, `listCustomers`, `listBranches`, `listContacts`, `getConfig` trả 403 hoặc 404 | `useDeniedQuery` cho **từng** nguồn: xóa đúng khóa, hết nhãn và dữ liệu cũ, đóng hộp sửa của nguồn đó, có Thử lại. `getCustomer` bị từ chối thì ẩn cả bốn khối. `getConfig` 403 thì xóa cả nháp cấu hình ngay, kể cả khi PUT cấu hình đang chờ, các khối khác vẫn dùng được |
+| 10-S7 | Đổi người, đổi phạm vi hoặc rút `customer.manage` cùng user id khi GET hoặc PUT cấu hình đang chờ | Bỏ kết quả, lỗi và nháp cũ. Người mới không thấy địa chỉ nhận thư của lần trước, kể cả một khung hình |
+
+**Bảng tiêu chí đạt** Cách đặt tên ca, đối chứng và bằng chứng như 8A. Cột cuối là điều kiện duy nhất tạm bỏ để ca đỏ.
+
+| ID | Ca và khẳng định | Tệp | Bỏ điều kiện → khẳng định phải đỏ |
+|---|---|---|---|
+| 10-F1 | Ba hàm dựng khách hàng, chi nhánh, liên hệ luôn có **đủ khóa** (`Object.hasOwn`), ô tùy chọn trống thành `null`, sửa một ô giữ nguyên các ô khác. `buildConfigInput` giữ thứ tự, đủ bảy cờ, không có `rowId` | `{customer,branch,contact,customer-config}-form.test.ts` | Bỏ `alias` khỏi hàm dựng → thiếu khóa. Gửi thẳng dòng nháp → có `rowId` |
+| 10-F2 | `parseCoordinate`: trống, `0`, `-90`, chữ. `validateBranchDraft`: vĩ độ `90` đạt, `90.0001` lỗi, kinh độ `180` đạt, `180.0001` lỗi | `branch-form.test.ts` | Dùng `if (!value)` → `0` thành `null`. Dùng chung biên 180 → vĩ độ `90.0001` lọt |
+| 10-F3 | Bốn đầu vào sửa có `base_version` đúng của bản gốc, cấu hình chưa lưu là `null` (có khóa, kiểm `Object.hasOwn`). Ba đầu vào tạo không có khóa này | như 10-F1 | Bỏ `base_version` khỏi từng hàm → đúng ca đó đỏ |
+| 10-F5 | `validateConfigDraft`: hai dòng sai ở `to.1` và `cc.0`, dòng trống ở giữa ra lỗi đúng dòng. `isConfigDirty`: sửa rồi sửa lại như cũ là chưa đổi. Đổi từng cờ, từng địa chỉ, thứ tự quy tắc là đã đổi | `customer-config-form.test.ts` | Lọc bỏ dòng trống trước khi kiểm → lỗi sai dòng |
+| 10-F4 | Kiểm biểu mẫu: thiếu tên, địa chỉ, giới tính, di động, email sai, mẫu quy tắc trống, địa chỉ thứ 21, quy tắc thứ 51. Hai lỗi cùng lúc hiện đủ hai, đúng ô, đúng dòng | bốn tệp như 10-F1 | Chỉ lấy lỗi đầu của schema → ca hai lỗi đỏ |
+| 10-C1 | Chín hàm: URL, phương thức, body (PUT giữ `base_version`, kể cả `null`), CSRF của lệnh ghi. `signal` của hai hàm đọc mới. `q`, `page` của `listContacts` | `api-client/test/customers.test.ts` | Bỏ `active` khỏi body **sau** `parse` → thiếu khóa |
+| 10-1 | Ba vai: ADMIN, COORD, không có `customer.view`. COORD thấy menu, 0 nút ghi khách hàng và chi nhánh, có nút ghi liên hệ, `ConfigPanel` (giả lập) **0 lần dựng**. Vai thứ ba không vào được | `CustomersPage.test.tsx`, `CustomerDetailPage.test.tsx` | Dựng `ConfigPanel` không xét quyền → 1 lần dựng |
+| 10-1b | `[Hồi quy]` COORD mở CU-02: 0 GET cấu hình. Vai thiếu `customer.view`: 0 GET `/customers` | e2e đếm GET | – |
+| 10-2 | `[Hồi quy]` COORD gọi thẳng GET và PUT cấu hình, POST và PUT khách hàng, chi nhánh với phiên và CSRF hợp lệ đều 403. ADMIN đọc lại không đổi | e2e `apiCall` | – |
+| 10-3 | Dựng 51 khách hàng `active=true` và 51 `active=false` cùng tiền tố, để đổi lọc xong vẫn còn trang 2. (1) Từ trang 2 đổi lọc về trang 1, đúng tập id và `total`. (2) Đứng ở trang 2 có lọc, mở chi tiết, Back về đúng trang 2 và lọc. (3) URL trang sạch, đổi phiên không khôi phục. Hàm đọc trang có lọc viết trong `customers.fixture.ts` | `CustomersPage.test.tsx`, e2e `collectAllApiPages`, `expectUiIdsMatchApi` | (1) Bỏ `setPage(1)` → còn `page=2`. (2) Bỏ `remember` → Back về trang 1 |
+| 10-4 | Tạo khách hàng tên có khoảng trắng thừa và dấu nháy đơn đầu, tải lại thấy tên đã chuẩn hóa. Khách hàng có email khác `null`: sửa riêng mức rồi GET lại còn nguyên tên khác, địa chỉ, email. Ngừng dùng rồi lọc thấy | `CustomerFormModal.test.tsx`, e2e | Bỏ `email` trong `buildCustomerInput` → body `email: null` |
+| 10-5 | Chi nhánh: tạo không loại, chọn loại, xóa về `null`. Tọa độ `0, 0` lưu và đọc lại đúng `0` | `BranchFormModal.test.tsx`, e2e | Dùng `value \|\| null` → `0` thành `null` |
+| 10-6 | Liên hệ: tìm theo tên, theo ba chữ số cuối, sang trang 2, thêm, sửa. COORD làm được trọn luồng. `q` không có trong URL trang, `filters_json`, storage. Hai khách hàng cùng trang và `q` ra hai khóa cache khác nhau, mỗi khóa một GET đúng URL | `ContactsPanel.test.tsx`, `queries/customers.test.tsx`, e2e `expectExactIdSet`, `expectSafe` | Bỏ `customerId` khỏi `customersKeys.listContacts` → hai khóa trùng nhau |
+| 10-7 | Cấu hình: chưa lưu hiện nhãn mặc định và lưu ngay được. Sửa To, Cc, từng sự kiện, thêm hai kiểu quy tắc, xóa một dòng giữa, tải lại đúng giá trị và thứ tự. Trường khác giữ nguyên | `ConfigPanel.test.tsx`, e2e | Khóa lưu khi chưa đổi mà không xét `is_default` → không lưu được |
+| 10-8 | `[Hồi quy]` Nhật ký `customer_config` sau một lần tạo và một lần sửa. Người có `audit.view` nhưng thiếu `customer.manage`: vế khác `null` là `***`, vế `null` của lần tạo giữ `null`. ADMIN thấy đúng hai trường. Nhật ký `customer`, `branch`, `contact` đúng id | e2e `apiCall` | – |
+| 10-9 | `CustomerPicker`: khách hàng ở trang 2; thứ tự bốn nguồn nhãn; thiếu quyền chỉ hiện `fallbackLabel` dù cache có tên; xóa về `null`; `required` không xóa được; không `active` thì 0 GET cả khi bấm thử lại. Phím Enter ở ô tìm: tạo sự kiện `keydown` có `cancelable: true`, kiểm `defaultPrevented` là `true` (jsdom không tự gửi form). e2e `[Hồi quy]`: Enter trong ô tìm khách hàng của hộp Người dùng, 0 lệnh ghi, hộp còn mở | `CustomerPicker.test.tsx`, `customers.spec.ts` | Bỏ kiểm quyền ở `active` → có GET. Bỏ `preventDefault()` → `defaultPrevented` là `false` |
+| 10-10 | `[Hồi quy]` Toàn bộ kiểm thử của 8A xanh, không sửa tệp kiểm thử nào | `pages/users/*.test.tsx` | – |
+| 10-E1 | Mỗi lỗi một ca: 400 `details.issues` một ô, 400 nhiều ô, 422 `CATALOG_CODE_INACTIVE` về `type` và `gender`, 403, 404, 429 `RATE_LIMITED` với `details.reason = LOCK_TIMEOUT`. vi/en, giữ nháp, nút mở lại, không có `message` hay id | Vitest từng hộp | Ca **một ô**: bỏ ô đó khỏi `fields` → lỗi rơi sang thông báo chung |
+| 10-W1 | Bảy lệnh truyền đúng `lockId` (theo id khách hàng), quyền, thế hệ nhận vào, hai danh sách khóa (kỳ vọng **viết thẳng trong ca**). Người chỉ có `contact.manage` ghi được liên hệ. Lõi giả đổi thế hệ trước khi trả kết quả → `stale`. Tự gieo các khóa `customers` trong ca, vì `seedK7Cache` chưa có | `queries/customers.test.tsx`, `expectK7Invalidated`, `expectK7Untouched` | Xóa `['equipment']` → đỏ. Dùng quyền `customer.manage` cho liên hệ → COORD không ghi được. Bỏ so thế hệ sau lõi → `succeeded` |
+| 10-13 | Hai khối P và Q: lưu P xong, GET của P lỗi. P khóa, báo chưa tải lại được, thử lại chỉ thêm GET, 0 PUT. Q **vẫn lưu được**: Q đã có dữ liệu hợp lệ, sau PUT của P thì giữ GET tải lại của các khối khác bằng `createDeferred`, cho GET P lỗi, bấm Lưu Q **trước khi** trả các GET đang giữ → đúng 1 PUT của Q. Trả GET sớm thì nó xác nhận luôn khóa chung và ca xanh giả. 10A: P là chi nhánh, Q là thông tin và ngược lại. 10B thêm: P là liên hệ, Q là cấu hình. Chi nhánh, liên hệ, cấu hình của A đang chờ, sang B vẫn ghi được cùng loại khối của B. Riêng thông tin dùng chung khóa: giữ GET của B thì nút Sửa của B còn khóa, GET của B về thì mở | `CustomerDetailPage.test.tsx` | Dùng `CUSTOMER_LOCK_ID` cho mọi khối → nút của Q bị khóa, 0 PUT của Q |
+| 10-15 | Lưu cột bảng chi nhánh khi cache có cột `contacts.*`: PUT còn nguyên `contacts.*`. Đặt lại một bảng không đổi bảng kia. `filters_json` rỗng. 10B lặp lại theo chiều ngược | `CustomerDetailPage.test.tsx`, e2e tải lại | Chỉ khai cột `branches.*` → mất `contacts.*` |
+| 10-14 | Cấu hình đi hết bảng vòng đời, **mỗi ô có hành động** một ca. Xóa dòng đầu khi con trỏ đang ở dòng hai: tiêu điểm và phần tử DOM của dòng hai giữ nguyên, lỗi cũ của danh sách mất | `ConfigPanel.test.tsx` | Dựng lại nháp khi GET nền về lúc `dirty` → mất nháp. Dùng chỉ số làm `key` → tiêu điểm mất |
+| 10-11 | 10-S1 đến 10-S8, mỗi hành vi một ca (`10-11.1:`…), phản hồi điều khiển bằng `createDeferred`. S1, S3 chạy cho **cả bốn** loại bản ghi, S6 cho **cả năm** nguồn. Đối chứng ở bảng dưới | Vitest từng màn, e2e hai phiên cho S3 của khách hàng và cấu hình | Bảng dưới |
+| 10-12 | `[Bố cục]` 10A: CU-01, hộp tạo và sửa khách hàng, hộp chi nhánh, CU-02 hai khối. 10B: CU-02 đủ bốn khối, hộp liên hệ, khối cấu hình có 20 địa chỉ và lỗi ở dòng cuối. Bốn khổ và vùng bấm như 08-22a | e2e | – |
+
+**Dựng đối chứng cho 10-11**
+
+| Ca | Dữ liệu dựng | Bỏ → đỏ |
+|---|---|---|
+| S1, GET nền | Mở hộp ở phiên bản 1, sửa nháp, GET nền mang về phiên bản 2, bấm Lưu. Thêm ca GET nền lỗi 500 rồi vẫn lưu được | Lấy `base_version` từ cache lúc Lưu → body là 2. Đặt hộp trong `ListStates` → hộp mất |
+| S3, dòng đã mất | Liên hệ: PUT 409, GET sau đó không còn dòng ấy trong trang. Báo không còn, chỉ có Đóng | Coi `missing` như `loading` → không có câu báo |
+| S2 | `[Hồi quy]` Xem A, giữ GET liên hệ của A, sang B, trả GET A (một ca dữ liệu, một ca lỗi). Phần khóa cache đã có đối chứng ở 10-6 | – |
+| S3 | Mở hộp, máy chủ giả đổi một trường và tăng phiên bản, **không đụng cache**, bấm Lưu: đúng 1 PUT, câu xung đột, giữ nháp. Giữ GET mới thì "Tải bản mới" khóa. GET về, tải bản mới, **sửa một ô**, lưu được với `base_version` của bản mới. Thêm ca GET sau 409 lỗi. Cấu hình chạy cả khi hai người cùng lưu lần đầu (`null`) | Bỏ nhánh `isStaleVersionError` → không có câu xung đột. Bỏ `invalidateQueries` → nút mở ngay với bản cũ |
+| S4 | Giữ callback, đóng, mở lại **cùng bản ghi**, chờ tải xong, gọi callback cũ. Cấu hình: giữ callback, bấm "Bỏ thay đổi", sửa lại, gọi callback cũ | Bỏ so `openSeq`, `draftSeq` → 1 PUT |
+| S5, mốc thời gian | Cache `success`, `idle`, không bị đánh dấu cũ, `dataUpdatedAt` **bằng** `writeCompletedAt`, theo `UsersTab.sync.test.tsx:33–77` | Đổi `>` thành `>=` → mở khóa sớm |
+| S5, GET lỗi | PUT 200, GET sau ghi 500, bấm Tải lại một lần: số GET tăng đúng 1, số lần gọi hook ghi vẫn 1 | Nối Tải lại vào hàm gửi → số GET không tăng, vì lõi trả `busy` |
+| S6 | Nguồn đã có dữ liệu, tải lại trả 403, lặp với 404. Kiểm riêng: cache đã xóa, hộp đã đóng, 0 GET tự phát, thử lại được. Theo `UsersTab.sync.test.tsx:79–110` | Bỏ `useDeniedQuery` của nguồn đó → cache còn dữ liệu |
+| S7, hook | Giữ nguyên quyền và `signal`, chỉ tăng thế hệ khi GET đang chờ, theo `scoped-query.test.tsx:172–205` | `[Hồi quy]` vì `useScopedQuery` đã chặn |
+| S6, đang ghi cấu hình | Giữ PUT cấu hình bằng `createDeferred`, cho GET nền trả 403, lặp với 404. Kiểm nội dung đã mất **trước khi** trả PUT. Trả PUT thành công, rồi ca khác trả lỗi: không có nháp, không có thông báo | Chỉ xử lý từ chối khi không `writing` → địa chỉ còn trên DOM |
+| S7, màn | Giả lập hook ghi trả `succeeded` và `error` muộn. Đổi thế hệ bằng `bumpScopeGeneration()` của `createFakeSession`, không dựng lại màn, để `draftSeq`, id và `mountedRef` giữ nguyên. Dùng `expectSafe`, không in địa chỉ | Bỏ so thế hệ sau `await` ở `ConfigPanel` → hiện thông báo của lượt cũ |
+| S8 | Cấu hình đang `dirty`, ghi chi nhánh, GET chi tiết 500, rồi thử lại | Thay cây bằng `ErrorState` khi có lỗi nền → mất nháp |
+
+**Bẫy**
+
+- **e2e không làm lộ dữ liệu.** Dùng đúng cơ chế đã có: `PLAYWRIGHT_NO_COPY_PROMPT` trong `playwright.real.config.ts`, `sessionFetch`, `apiCall` của `fixture.ts`, `safely` (bọc cả `createCustomer`, `createContact` nhập lại, vì hai hàm này đưa tên vào câu lỗi), `expectEventually`, `readChecked`, `readInputValue`, `expectText`, `blankPages`, `closeSafely` của `users.fixture.ts`. Không viết lại, không dùng `toHaveText`, `toHaveValue` với tên, số điện thoại, email.
+- Dữ liệu dựng chỉ dùng tên bịa, `example.com` và số `0900000xxx`. Hook `pre-commit` chặn email và số lạ.
+- Không dùng dòng của danh sách khách hàng làm cấu hình. Không tự đặt mặc định cấu hình ở web.
+- Không chuyển bộ kiểm số điện thoại của bản mẫu sang màn thật. Không thêm tài khoản ngân hàng.
+
+**Các bước** Mỗi bước viết ca, chạy đỏ, viết mã, chạy xanh, commit, push.
+
+**10A**, nhánh `gd1/97-khach-hang`:
+
+1. Client và logic thuần của khách hàng, chi nhánh. Phần tương ứng của 10-C1, F1, F3, F4 và F2. Khai `customer-columns.ts` đủ cả hai bảng.
+2. `useCustomerMutations`, `useBranchMutations`. Phần tương ứng của 10-W1.
+3. `CustomerPicker`, đổi ruột `CustomerField`. Ca 10-9, 10-10.
+4. CU-01. Ca 10-3, phần CU-01 của 10-1, 10-1b, 10-4, 10-E1, 10-11.
+5. CU-02 với hai khối thông tin và chi nhánh. Ca 10-4, 10-5, 10-15, phần tương ứng của 10-1, 10-2 (khách hàng, chi nhánh), E1, 10-11, 10-12, 10-13. Trong 10A, S8 dựng như sau: lưu chi nhánh thành công, hộp chi nhánh đóng, giữ GET chi tiết đang tải lại bằng `createDeferred`. Mở hộp sửa thông tin, nhập nháp, rồi cho GET chi tiết trả 500: hộp và nháp còn nguyên.
+
+**10B**, nhánh `gd1/97-lien-he-cau-hinh` từ `dev` sau khi 10A gộp:
+
+6. Client, logic thuần, hook của liên hệ và cấu hình. Phần còn lại của 10-C1, F1, F3, F4, W1 và F5.
+7. Khối liên hệ. Ca 10-6, 10-15 chiều ngược, phần tương ứng của 10-1, E1, 10-11.
+8. Khối cấu hình. Ca 10-1b, 10-2 (cấu hình), 10-7, 10-8, 10-14, 10-S7, 10-S8, phần tương ứng của E1, 10-11.
+9. Phần 10B của 10-13, 10-12.
+
+**Mỗi PR** đều có e2e của phần mình, kết thúc bằng đối chứng đỏ, `pnpm check:test-safety`, lệnh B, ảnh. PR 10A ghi `Refs #97` (ngoại lệ của prompt mẫu), PR 10B ghi `Closes #97`.
+
+**Kiểm tra xong** 10A chạy riêng `customers.spec.ts` và `users.spec.ts` (vì đổi ruột `CustomerField`). 10B chạy riêng `customers.spec.ts` và `customer-contacts.spec.ts`. Lệnh `pnpm --filter @vpm/web e2e:real <tệp>`, sau đó chạy B. **Ảnh** 10A: danh sách có lọc, chi nhánh trống loại, xung đột 10-S3. 10B: COORD sửa liên hệ, cấu hình của ADMIN. Ở 1440×900 và 390×844, đủ vi/en. Dùng danh sách người nhận trống khi chụp.
 
 ### Task 11 – SLA-01 mức, cam kết, cấu hình và SLA-02 lịch, ngày lễ
 
-**Phức tạp.** Issue #98. FR-M4-01–05, D17, D22, D41, D48–D50, Q4, Q5. Sau 6, 7K và 8A (dùng lại `CustomerField`, `useGetCustomer`). Hai route kiểm cùng quyền `sla.manage`. Viết lại 22/12/2026 theo mã thật. Bước 1–4 làm SLA-01, bước 5–6 làm SLA-02, tách được thành hai PR nếu chủ dự án chọn.
+**Phức tạp.** Issue #98. FR-M4-01–05, D17, D22, D41, D48–D50, Q4, Q5. Sau 6, 7K, 8A (dùng lại `CustomerField`, `useGetCustomer`) và 8V (dùng lại `isStaleVersionError`). Hai route kiểm cùng quyền `sla.manage`. Viết lại 22/12/2026 theo mã thật. Bước 1–4 làm SLA-01, bước 5–6 làm SLA-02, làm thành hai PR, SLA-01 rồi SLA-02. Lỗi có từ trước của API lịch theo dõi ở #154, không sửa trong task này.
 
 **Đọc trước**
 
@@ -916,7 +1422,7 @@ validateRoleDraft(draft, mode): Partial<Record<'code' | 'name_vi' | 'name_en', s
 - [`khung-crud.md`](../../thiet-ke/giao-dien/khung-crud.md) mục 3.1–3.6, đoạn cuối 3.8, mục 4 và 6.
 - Đặc tả mục 4.2 (các D trên), 5.4, 6.4 (`work_calendar`, `holiday`, `sla_config`), dòng SLA-01, SLA-02 ở mục 8, 16.2 dòng 2–4.
 
-**Hiện trạng đã kiểm tại `73ec0a6`** `M4/` là `apps/api/src/modules/m4-sla-config/`.
+**Hiện trạng đã kiểm tại `73ec0a6`**, các tệp dẫn số dòng dưới đây không đổi đến `0fa22d1`. `M4/` là `apps/api/src/modules/m4-sla-config/`.
 
 | Đã có, dùng lại | Chỗ |
 |---|---|
@@ -926,7 +1432,7 @@ validateRoleDraft(draft, mode): Partial<Record<'code' | 'name_vi' | 'name_en', s
 | Mẫu trang: `openSeq`, chờ tải lại, 403/404, chặn callback cũ | `pages/teams/TeamsPage.tsx:90–215,332–375` |
 | Mẫu ô số dạng chữ, kiểm bằng schema shared | `pages/settings/settings-form.ts:36–75` |
 | `useListStations` | `queries/org.ts` |
-| `CustomerField`, `CheckboxPicker`, `useGetCustomer`, `useDeniedQuery` | Do 8A tạo (`pages/users/`, `queries/customers.ts`). Chưa có trên `dev`. Trưởng nhóm đối chiếu chữ ký thật trước khi giao |
+| `CustomerField`, `CheckboxPicker`, `useGetCustomer`, `useDeniedQuery` | `pages/users/`, `queries/customers.ts`. Đã đối chiếu tại `0fa22d1`. `CustomerField` nhận `value, onChange(id: number), canView, sourcesEnabled, disabled?, error?`, không xóa về `null`, đã chặn Enter ở ô tìm. Task 10A có thể đổi phần ruột nhưng giữ nguyên chữ ký |
 | Bản dịch `STALE_VERSION`, `CONFLICT`, `NOT_FOUND`, chờ khóa | `i18n/{vi,en}/errors.json`, `i18n/api-error.ts:108–116` |
 | `apiCall`, `loginWithPermissions`, `loginSession`, `adminSession` | `e2e/real/fixture.ts` |
 | `createStationViaApi`, `createFourLevelStationTree`, `createCustomer` | `e2e/real/teams.fixture.ts`, `e2e/real/audit.fixture.ts:190` (nhập lại, không sửa) |
@@ -1073,7 +1579,7 @@ mergeHolidays(mine: readonly HolidayRow[], oldBase: readonly HolidayInput[], new
 
 **Xung đột phiên bản** Dùng chung `StaleVersionPanel` cho cam kết, cấu hình, giờ làm và ngày lễ.
 
-1. Gặp 409 `STALE_VERSION`: giữ nguyên bản đang nhập, khóa nút lưu, hiện nút "Tải bản mới" trong hộp.
+1. Gặp 409 `STALE_VERSION` (`isStaleVersionError` của `api/stale-version.ts`): giữ nguyên bản đang nhập, khóa nút lưu, hiện nút "Tải bản mới" trong hộp.
 2. Bấm nút: đọc lại đúng nguồn (`listSlaLevels`, `getSlaConfig`, `listCalendars`). Lỗi thì cho thử lại GET. Tìm bản mới theo id mức, id khách hàng hoặc `scopeKey` của lịch.
 3. Từ lúc gặp 409 đến khi chọn xong, các ô nhập chỉ đọc. Có bản mới thì hiện hai nút. "Ghép với bản mới" chạy hàm ghép bên dưới. "Bỏ phần tôi sửa, dùng bản mới" thay cả bản gốc lẫn bản đang nhập. Cả hai **không gửi lệnh ghi**, người dùng phải bấm Lưu lần nữa.
 4. Sau khi thay bản gốc, `id`, `base_version` và thời điểm sớm nhất được chọn đều lấy theo bản mới. Lựa chọn thời điểm không còn hợp lệ thì đưa về `defaultEffectiveChoice` và báo cho người dùng.
@@ -1133,7 +1639,7 @@ mergeHolidays(mine: readonly HolidayRow[], oldBase: readonly HolidayInput[], new
 | 11-10 | Ô lọc năm đang chọn 2027, sửa một dòng rồi lưu: body vẫn có ngày lễ 2026 | `HolidaysModal.test.tsx` | Gửi các dòng đang hiện → mất 2026 |
 | 11-11 | Hai phiên cùng mở, phiên sau nhận 409 ở cả bốn nguồn: cam kết, cấu hình, giờ làm, ngày lễ. Mỗi mục dưới đây là một ca. (1) Giữ nháp, khóa Lưu, 0 PUT tự gửi. (2) "Ghép với bản mới", bấm Lưu: body có cả thay đổi không giao nhau của hai người, `id` và `base_version` của bản mới. (3) Có xung đột: khóa Lưu đến khi chọn hết, chọn "Giữ của tôi" và "Lấy bản mới" đều ra đúng body. (4) "Bỏ phần tôi sửa": ô nhập theo bản mới, 0 PUT. (5) GET sau 409 lỗi: còn nháp, Lưu vẫn khóa, thử lại GET được. (6) Bản mới hẹn muộn hơn thời điểm đang chọn: về mặc định và có báo | Vitest từng hộp cho ca 1–5, hộp giờ làm và ngày lễ cho ca 6, e2e hai phiên cho cam kết và ngày lễ | Ca 1: tự lưu sau khi tải bản mới → có PUT thứ hai. Ca 2: không thay `id` lịch → body còn `id` cũ. Ca 3: bỏ khóa Lưu khi còn xung đột → nút Lưu bấm được. Ca 4: chỉ thay bản gốc → ô còn giá trị cũ. Ca 5: bỏ khóa Lưu khi chưa có bản mới → nút Lưu bấm được (kiểm trạng thái nút, không đếm PUT vì `readSettledQuery` cũng chặn). Ca 6: giữ lựa chọn cũ → thời điểm sớm hơn vẫn được chọn |
 | 11-12 | Có `sla.manage`, thiếu `customer.view`. (1) SLA-01: khối cấu hình khóa, nêu đúng quyền, **không dựng** `CustomerField`, bảng mức vẫn sửa được. (2) SLA-02: hai phạm vi có khách hàng bị khóa, `useGetCustomer` được gọi với `enabled = false`, tạo được lịch theo trạm. (3) Sửa giờ và ngày lễ một lịch của khách hàng rồi GET lại còn nguyên phạm vi. (4) E2E hai màn: 0 GET `/customers` và `/customers/:id` | `CustomerConfigPanel.test.tsx` và `CalendarsPage.test.tsx` giả lập `CustomerField`, `useGetCustomer`, e2e đếm GET | Ca 1: bỏ điều kiện quyền quanh `CustomerField` → có lần dựng. Ca 2: truyền `enabled = true` → sai tham số |
-| 11-19 | Nguồn tham chiếu, câu thông báo của ca 1, 2, 4 kiểm cả vi và en. (1) Một tên khách hàng trả lỗi: chỉ ô đó hiện "Chưa tải được tên", các dòng khác và nút sửa vẫn dùng được. (2) Trạm ngoài danh sách được xem hiện câu riêng, không hiện id. (3) Cấu hình đang có sửa hợp lệ và nút Lưu mở được, nhấn Enter trong ô tìm của `CustomerField`: 0 lần gọi hook ghi. (4) Lỗi tải trạm: khóa ô trạm, có nút thử lại trong hộp | `CalendarsPage.test.tsx`, `CustomerConfigPanel.test.tsx` | Ca 1: gộp lỗi tên vào lỗi bảng → mất bảng. Ca 2: hiện id khi không tìm thấy → thấy id. Ca 3: bỏ `preventDefault()` khi Enter và đặt ô tìm trong `<form>` của cấu hình → 1 lần gọi hook ghi. Ca 4: để ô trạm mở khi GET lỗi → ô bấm được |
+| 11-19 | Nguồn tham chiếu, câu thông báo của ca 1, 2, 4 kiểm cả vi và en. (1) Một tên khách hàng trả lỗi: chỉ ô đó hiện "Chưa tải được tên", các dòng khác và nút sửa vẫn dùng được. (2) Trạm ngoài danh sách được xem hiện câu riêng, không hiện id. (3) Cấu hình đang có sửa hợp lệ và nút Lưu mở được, phím Enter trong ô tìm của `CustomerField` có `defaultPrevented` là `true`, e2e bấm Enter thật: 0 PUT. (4) Lỗi tải trạm: khóa ô trạm, có nút thử lại trong hộp | `CalendarsPage.test.tsx`, `CustomerConfigPanel.test.tsx` | Ca 1: gộp lỗi tên vào lỗi bảng → mất bảng. Ca 2: hiện id khi không tìm thấy → thấy id. Ca 3 là `[Hồi quy]`, dùng `CustomerField` thật (đối chứng nằm ở 10-9). Ca 4: để ô trạm mở khi GET lỗi → ô bấm được |
 | 11-13 | Lỗi máy chủ, vi/en, giữ nháp, không có `message` hay số phiên bản. (1) Chỉ gửi nhánh **có** linh kiện, 400 với `details.issues` ở `commitments.0.tat_hours` → lỗi **đúng ô** TAT của nhánh có linh kiện. (2) Đang lọc năm 2027, 400 ở hai chỉ số thuộc hai năm → đủ hai lỗi đúng dòng, bộ lọc chuyển để thấy dòng lỗi. (3) Đường dẫn lạ, 404, 429 chờ khóa → thông báo chung | Vitest từng hộp | Ca 1: ánh xạ chỉ số 0 cố định vào nhánh không linh kiện → sai ô. Ca 2: ánh xạ theo dòng đang hiện → sai dòng |
 | 11-14 | Lưu cột của hai màn rồi tải lại. `filters_json` rỗng. `columns_json` của SLA-02 bằng đúng tập khác rỗng đã chọn, mọi tên có tiền tố `calendars.`, tải lại màn hiện đúng các cột đó | Vitest, e2e | Bỏ `tableKey` → `columns_json` không còn bằng tập đã chọn |
 | 11-15 | Nhật ký có đúng thực thể `sla_level`, `sla_commitment`, `sla_config`, `work_calendar` sau mỗi loại ghi `[Hồi quy]` | `apiCall` | – |
@@ -1181,11 +1687,10 @@ mergeHolidays(mine: readonly HolidayRow[], oldBase: readonly HolidayInput[], new
 1. Client: tám hàm, export, `sla.test.ts`. Ca 11-C1.
 2. `sla-form.ts`, `calendar-form.ts`. Ca 11-F1 đến 11-F10.
 3. `queries/sla.ts`: đổi `useListSlaLevels` sang `useScopedQuery`, giữ chữ ký, thêm hook. Ca 11-W1, 11-17.
-4. SLA-01: route, trang, hộp mức, khối cấu hình, `StaleVersionPanel`. Ca 11-1 đến 11-5, phần cam kết và cấu hình của 11-11, 11-13, 11-14, 11-16.
-5. SLA-02: trang lịch, hộp giờ làm, `EffectiveFromField`. Ca 11-6 đến 11-9, 11-12, 11-19.
-6. Hộp ngày lễ. Ca 11-10, phần lịch và ngày lễ của 11-11, 11-13, 11-16.
-7. E2E, chia ca theo dữ liệu cần dựng: mức và cam kết, cấu hình khách hàng, lịch và ngày lễ, hai phiên, quyền, bố cục.
-8. Đối chứng đỏ còn thiếu, `pnpm check:test-safety`, lệnh B, ảnh, mở PR.
+4. SLA-01: trang, hộp mức, khối cấu hình, `StaleVersionPanel`. `routes/management/sla.tsx` **chỉ đăng ký `/sla`**. Phần SLA-01 của 11-1, ca 11-2 đến 11-5, phần cam kết và cấu hình của 11-11 đến 11-16, 11-18, ca 3 của 11-19. E2E của SLA-01: mức và cam kết, cấu hình khách hàng, hai phiên cho cam kết, quyền, bố cục. Đối chứng đỏ, `pnpm check:test-safety`, lệnh B, ảnh SLA-01, mở **PR SLA-01** ghi `Refs #98`.
+5. Sau khi PR SLA-01 gộp, tạo nhánh mới từ `dev`. SLA-02: thêm route `/lich-lam-viec`, trang lịch, hộp giờ làm, `EffectiveFromField`. Phần SLA-02 của 11-1, 11-14, phần giờ làm của 11-9, 11-12, ca 1, 2, 4 của 11-19, ca 11-6, 11-8.
+6. Hộp ngày lễ. Ca 11-7, 11-10, phần ngày lễ của 11-9, 11-12, phần lịch và ngày lễ của 11-11, 11-13, 11-15, 11-16.
+7. E2E của SLA-02: lịch và ngày lễ, hai phiên cho ngày lễ, quyền, phần SLA-02 của 11-18. Đối chứng đỏ, `pnpm check:test-safety`, lệnh B, ảnh SLA-02, mở **PR SLA-02** ghi `Closes #98`.
 
 **Kiểm tra xong** Trong lúc làm chỉ chạy tệp liên quan: `pnpm --filter @vpm/web exec vitest run <tệp> -t "<ID>:"`, `pnpm --filter @vpm/api-client exec vitest run test/sla.test.ts`, `pnpm --filter @vpm/web e2e:real sla.spec.ts`. Trước khi mở PR chạy B và `pnpm check:test-safety`. PR có bảng `ID | tệp:dòng ca | điều kiện đã bỏ (tệp:dòng) | dòng FAIL thật`.
 
@@ -1325,7 +1830,7 @@ mergeHolidays(mine: readonly HolidayRow[], oldBase: readonly HolidayInput[], new
 
 Trưởng nhóm lập bảng **ĐẠT / CHƯA ĐẠT** cho từng dòng, kèm liên kết PR, lần chạy CI, ca kiểm và ảnh. Kết luận **ĐẠT** khi đủ mọi dòng. Còn thiếu bằng chứng hoặc quyết định chặn thì ghi **CHƯA ĐẠT**, nêu rõ task, lỗi và bước tiếp.
 
-- 18/18 task đã gộp vào `dev` (vẫn 15 màn), gồm một PR máy chủ (Task 1), một PR khung dùng chung (Task 7K), hai PR riêng cho AD-02 (Task 7A), AD-06 (Task 7B), hai PR cho AD-01 (Task 8A, 8B) và hai PR riêng cho EQ-01 (Task 12), EQ-02 (Task 13). Không còn lỗi **Phải sửa**.
+- 19/19 task đã gộp vào `dev` (vẫn 15 màn), gồm hai PR máy chủ (Task 1, 8V), một PR khung dùng chung (Task 7K), hai PR riêng cho AD-02 (Task 7A), AD-06 (Task 7B), hai PR cho AD-01 (Task 8A, 8B) và hai PR riêng cho EQ-01 (Task 12), EQ-02 (Task 13). Không còn lỗi **Phải sửa**.
 - Trên cùng commit `dev`, bốn job `check`, `web`, `api-postgres`, `quet-bao-mat` xanh. Dán kết quả lint, typecheck, build, test, 70/70 thư, design:lint, test:build, e2e demo và e2e thật. Ghi số qua/tổng từng bộ, giải thích ca chỉ chạy trên PostgreSQL. Không có lỗi chưa xử lý.
 - 15/15 màn chạy với API thật. Có bảng đối chiếu quyền, cả vi/en, ít nhất 30 ảnh cuối đợt ở hai khổ. Kiểm bốn chiều rộng theo quy ước. Kiểm Q3 cho COORD ở CU-01, CU-02, Q4 giữ tham chiếu khi thiếu quyền và Q5 chỉ lưu bộ lọc trong danh sách trắng. Luồng liên màn Task 15 và các ca từ chối đều qua.
 - Task 1 nâng cấp theo Q1 thu hồi phiên cũ một lần, giữ mốc đã thu hồi. Việc 35 qua hai chiều, nguồn ghi đúng, APP không lấy được giá và BIOS. #53 mục 6 kiểm riêng hai vế `username` dạng email, chỉ che khi thiếu `user.manage`. AD-05 đúng phạm vi việc 34. Không lộ dữ liệu khi đổi người hoặc đổi quyền. D38 và D45 qua cả UI lẫn API.
@@ -1359,10 +1864,11 @@ Giao agy qua Orca. Bảng ghi model đầy đủ của người làm. Người s
 | 7K. Khung CRUD | phức tạp | `gemini-4-neon-high` | Astra + BM | Lõi ghi có phạm vi, đọc lại phiên, chuyển ba hook `settings.ts` không đổi hành vi | 7A, 9 |
 | 7B. AD-06 | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Quyền đổi trưởng, thay thành viên | 7A, 7K |
 | 8A. AD-01 Người dùng | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Gán vai trò, trạm, D45, mật khẩu tạm | 7B |
-| 8B. AD-01 Vai trò | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Bộ quyền, vai trò được bảo vệ, đọc lại phiên | 8A |
+| 8V. Kiểm phiên bản | phức tạp | `implementer` Opus high | Astra + BM | Migration, thứ tự 404 và 409, ghi đồng thời, 105 lệnh PUT trong kiểm thử | 8A |
+| 8B. AD-01 Vai trò | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Bộ quyền, vai trò được bảo vệ, đọc lại phiên | 8V |
 | 9. AD-03, AD-04 | vừa | `gemini-4-neon-medium` | Sol + Terra | Schema cố định, kiểm được từng giới hạn | 6 |
-| 10. CU | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Quyền đọc, ghi khác nhau và cấu hình nhạy cảm | 6, 7K |
-| 11. SLA | phức tạp | `gemini-4-neon-high` | Astra + Terra | Phiên bản độc lập, thay lịch, lễ và thời điểm áp dụng | 6, 7K, 8A |
+| 10. CU | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Quyền đọc, ghi khác nhau và cấu hình nhạy cảm | 6, 7K, 8A, 8V, 8B |
+| 11. SLA | phức tạp | `gemini-4-neon-high` | Astra + Terra | Phiên bản độc lập, thay lịch, lễ và thời điểm áp dụng | 6, 7K, 8A, 8V |
 | 12. EQ-01 | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Phạm vi, 13 bộ lọc, tra mã và dữ liệu theo quyền | 9–11 |
 | 13. EQ-02 | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Bảy khối, ghi thay thế, giá, BIOS và liên hệ | 12 |
 | 14. EQ-03, xuất | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Tệp, CSRF, quyền bổ sung và ghi theo nhóm máy | 13 |
@@ -1370,9 +1876,9 @@ Giao agy qua Orca. Bảng ghi model đầy đủ của người làm. Người s
 
 **Thứ tự và giải xung đột**
 
-- Khởi động 1–4 độc lập. 5 chờ đủ 1–4, tiếp đến 6. Sau 6, chạy 7A và 9. Khi cả hai đã gộp, chạy 7K. Sau 7K, chạy 7B → 8A → 8B song song với 10. Sau 8A, chạy 11 song song với 8B và 10. Khi 9–11 đã gộp, chạy 12 → 13 → 14. Task 15 chờ cả 8B và 14. Mỗi nhánh có worktree riêng. Tránh chạy nhiều bộ e2e trên máy thiếu RAM.
-- Giữa Task 2 và 3, PR gộp sau đồng bộ khóa `samples:customers.columns.level` và `samples:customers.levels.{VIP,MEDIUM,NORMAL}` vi/en và kiểm lại bản mẫu. Tệp chung của các task song song 7A, 7B và 8A–14 là `packages/api-client/src/index.ts`. Task 8A và 10 còn chung `endpoints/customers.ts`, `queries/customers.ts`. Chỉ thêm export của tệp mình. PR gộp sau hợp nhất `dev` mới nhất, giữ đủ export mỗi nhóm đúng một lần, chạy lại B. Không sửa chung router, menu, `nav.json`, `errors.json` hoặc fixture ngoài phân công. Nếu cần thay giao diện chung, trưởng nhóm xếp nối tiếp trước khi giao.
-- Chủ dự án gộp Task 1 (migration và kiểm quyền), 4 (CI), 5 (điều hướng theo quyền) và mọi PR đụng mã phân quyền, migration hay tệp cần duyệt theo `AGENTS.md` mục 6. Đối chiếu cả quyền trên web và logic che dữ liệu. PR còn lại trưởng nhóm gộp khi CI xanh và soát đạt. Worker không tự gộp.
+- Khởi động 1–4 độc lập. 5 chờ đủ 1–4, tiếp đến 6. Sau 6, chạy 7A và 9. Khi cả hai đã gộp, chạy 7K. Sau 7K, chạy 7B → 8A → 8V → 8B. Sau 8B, chạy 10A rồi 10B. Sau 8V, chạy 11 song song với 8B và 10. Khi 9–11 đã gộp, chạy 12 → 13 → 14. Task 15 chờ cả 8B và 14. Mỗi nhánh có worktree riêng. Tránh chạy nhiều bộ e2e trên máy thiếu RAM.
+- Giữa Task 2 và 3, PR gộp sau đồng bộ khóa `samples:customers.columns.level` và `samples:customers.levels.{VIP,MEDIUM,NORMAL}` vi/en và kiểm lại bản mẫu. Tệp chung của các task song song 7A, 7B và 8A–14 là `packages/api-client/src/index.ts`. Task 10 đổi ruột `pages/users/CustomerField.tsx`, giữ chữ ký cho Task 11. Chỉ thêm export của tệp mình. PR gộp sau hợp nhất `dev` mới nhất, giữ đủ export mỗi nhóm đúng một lần, chạy lại B. Không sửa chung router, menu, `nav.json`, `errors.json` hoặc fixture ngoài phân công. Nếu cần thay giao diện chung, trưởng nhóm xếp nối tiếp trước khi giao.
+- Chủ dự án gộp Task 1 và 8V (migration, mã phân quyền), 4 (CI), 5 (điều hướng theo quyền) và mọi PR đụng mã phân quyền, migration hay tệp cần duyệt theo `AGENTS.md` mục 6. Đối chiếu cả quyền trên web và logic che dữ liệu. PR còn lại trưởng nhóm gộp khi CI xanh và soát đạt. Worker không tự gộp.
 
 **Vòng soát**
 
