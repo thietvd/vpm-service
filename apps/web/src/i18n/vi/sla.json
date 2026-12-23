@@ -55,9 +55,9 @@
       "responseHours": "Giờ phản hồi (giờ)",
       "handlingHours": "Giờ xử lý (giờ)",
       "tatHours": "Giờ hoàn thành TAT (giờ)",
-      "earlyArrivalWarnMinutes": "Cảnh báo đến sớm (phút)",
+      "earlyArrivalWarnMinutes": "Cảnh báo sớm KTV chưa đến (phút)",
       "hoursPlaceholder": "Ví dụ: 1.5",
-      "minutesPlaceholder": "Để trống nếu không cảnh báo"
+      "minutesPlaceholder": "Để trống để dùng ngưỡng của khách hàng"
     },
     "errors": {
       "duplicateName": "Tên mức đã có."
@@ -65,7 +65,7 @@
   },
   "config": {
     "sectionTitle": "Cấu hình theo khách hàng",
-    "subtitle": "Thiết lập ngưỡng phản hồi, cảnh báo đến sớm, trừ tạm dừng và số giờ máy hoạt động mỗi ngày.",
+    "subtitle": "Thiết lập ngưỡng phản hồi, cảnh báo sớm KTV chưa đến, trừ tạm dừng và số giờ máy hoạt động mỗi ngày.",
     "selectPrompt": "Chọn một khách hàng để xem và chỉnh sửa cấu hình SLA.",
     "defaultBadge": "Đang dùng mặc định, chưa lưu",
     "savedVersion": "Phiên bản quy tắc: {{version}}",
@@ -75,7 +75,7 @@
     "hoursEquivalent": "≈ {{hours}} giờ",
     "fields": {
       "feedbackThresholdMinutes": "Ngưỡng thời gian phản hồi (phút)",
-      "earlyArrivalWarnMinutes": "Ngưỡng cảnh báo đến sớm (phút)",
+      "earlyArrivalWarnMinutes": "Ngưỡng cảnh báo sớm KTV chưa đến (phút)",
       "subtractPause": "Trừ thời gian tạm dừng khi tính SLA",
       "runningHoursPerDay": "Số giờ máy hoạt động mỗi ngày (giờ)"
     },
@@ -120,13 +120,13 @@
       "without_part.response_hours": "Không thay linh kiện – Giờ phản hồi",
       "without_part.handling_hours": "Không thay linh kiện – Giờ xử lý",
       "without_part.tat_hours": "Không thay linh kiện – Giờ hoàn thành TAT",
-      "without_part.early_arrival_warn_minutes": "Không thay linh kiện – Cảnh báo đến sớm (phút)",
+      "without_part.early_arrival_warn_minutes": "Không thay linh kiện – Cảnh báo sớm KTV chưa đến (phút)",
       "with_part.response_hours": "Có thay linh kiện – Giờ phản hồi",
       "with_part.handling_hours": "Có thay linh kiện – Giờ xử lý",
       "with_part.tat_hours": "Có thay linh kiện – Giờ hoàn thành TAT",
-      "with_part.early_arrival_warn_minutes": "Có thay linh kiện – Cảnh báo đến sớm (phút)",
+      "with_part.early_arrival_warn_minutes": "Có thay linh kiện – Cảnh báo sớm KTV chưa đến (phút)",
       "feedback_threshold_minutes": "Ngưỡng thời gian phản hồi (phút)",
-      "early_arrival_warn_minutes": "Ngưỡng cảnh báo đến sớm (phút)",
+      "early_arrival_warn_minutes": "Ngưỡng cảnh báo sớm KTV chưa đến (phút)",
       "subtract_pause": "Trừ thời gian tạm dừng",
       "running_hours_per_day": "Số giờ máy hoạt động mỗi ngày"
     }

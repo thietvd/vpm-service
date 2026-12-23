@@ -1,7 +1,6 @@
 import { Badge, Button, Group, Stack, Text, Title } from '@mantine/core';
 import { IconPencil, IconPlus } from '@tabler/icons-react';
-import { hashKey, useQueryClient } from '@tanstack/react-query';
-import { ApiRequestError } from '@vpm/api-client';
+import { useQueryClient } from '@tanstack/react-query';
 import type { SlaCommitmentDto, SlaLevelDto } from '@vpm/shared';
 import { useEffect, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -54,8 +53,6 @@ export function SlaLevelsPage() {
   const submittingRef = useRef(false);
   const openSeqRef = useRef(0);
   const activeModalRef = useRef<LevelModalTarget | null>(null);
-  const deniedEpochRef = useRef(0);
-  const isListDeniedRef = useRef(false);
 
   useLayoutEffect(() => {
     mountedRef.current = true;
@@ -72,7 +69,6 @@ export function SlaLevelsPage() {
   });
 
   const listKey = slaKeys.listSlaLevels(userId);
-  const listKeyHash = useMemo(() => hashKey(listKey), [listKey]);
   const listDenied = useDeniedQuery(listKey);
   const isListDenied = listDenied.deniedError !== null;
   const levelsQuery = useListSlaLevels(sessionReady && !isListDenied);
@@ -80,24 +76,7 @@ export function SlaLevelsPage() {
 
   useInsertionEffect(() => {
     activeModalRef.current = modal;
-    isListDeniedRef.current = isListDenied;
-  }, [modal, isListDenied]);
-
-  useEffect(() => {
-    return queryClient.getQueryCache().subscribe((event) => {
-      if (
-        event.type !== 'updated' ||
-        event.action.type !== 'error' ||
-        event.query.queryHash !== listKeyHash
-      ) {
-        return;
-      }
-      const err: unknown = event.action.error;
-      if (err instanceof ApiRequestError && (err.status === 403 || err.status === 404)) {
-        deniedEpochRef.current += 1;
-      }
-    });
-  }, [queryClient, listKeyHash]);
+  }, [modal]);
 
   // Đổi phạm vi hoặc nguồn danh sách bị từ chối thì đóng hộp và xóa thông báo đã lưu ngay.
   if (modal !== null && modal.scope !== scopeGenAtRender) {
@@ -300,11 +279,17 @@ export function SlaLevelsPage() {
   };
 
   const handleLoadLatestLevel = async (levelId: number): Promise<SlaLevelDto | null> => {
-    const res = await levelsQuery.refetch();
-    if (res.isError || !res.data) {
-      throw res.error ?? new Error('Reload failed');
+    const expectedScope = scopeGenAtRender;
+    await queryClient.invalidateQueries({ queryKey: listKey, exact: true, refetchType: 'none' });
+    await levelsQuery.refetch();
+    if (mutations.deps.getScopeGeneration() !== expectedScope) {
+      throw new Error('Scope changed');
     }
-    return res.data.find((item) => item.id === levelId) ?? null;
+    const settled = readSettledQuery<SlaLevelDto[]>(queryClient, listKey);
+    if (settled === undefined) {
+      throw new Error('Reload failed');
+    }
+    return settled.find((item) => item.id === levelId) ?? null;
   };
 
   const handleModalSubmit = async (payload: LevelFormSubmitPayload) => {
@@ -314,6 +299,11 @@ export function SlaLevelsPage() {
       getScopeGeneration() === expectedScope && activeModalRef.current?.openSeq === payload.openSeq;
 
     if (!mountedRef.current || submittingRef.current || !isCurrent()) {
+      return;
+    }
+
+    // Bị từ chối thì cache mất ngay, còn hộp chỉ đóng ở lần dựng sau.
+    if (queryClient.getQueryData(listKey) === undefined) {
       return;
     }
 
@@ -331,7 +321,6 @@ export function SlaLevelsPage() {
     submittingRef.current = true;
     setIsSaving(true);
     setSubmitError(null);
-    const startDeniedEpoch = deniedEpochRef.current;
 
     try {
       const result =
@@ -354,7 +343,7 @@ export function SlaLevelsPage() {
       if (result.status === 'succeeded') {
         setModal(null);
         setSubmitError(null);
-        if (!isListDeniedRef.current && deniedEpochRef.current === startDeniedEpoch) {
+        if (queryClient.getQueryData(listKey) !== undefined) {
           setSavedNotice(
             payload.kind === 'create'
               ? { kind: 'created' }
@@ -363,6 +352,11 @@ export function SlaLevelsPage() {
         }
       } else if (result.status === 'error') {
         if (payload.kind === 'edit' && isStaleVersionError(result.error)) {
+          void queryClient.invalidateQueries({
+            queryKey: listKey,
+            exact: true,
+            refetchType: 'none',
+          });
           setStaleDetectedSeq((prev) => prev + 1);
         } else {
           setSubmitError(result.error);
@@ -394,6 +388,9 @@ export function SlaLevelsPage() {
       : levelsQuery.isError
         ? levelsQuery.error
         : null;
+  // GET đã xong nhưng chưa mới hơn mốc ghi: không tự thoát được, phải cho tải lại.
+  const isListIdle = levelsQuery.isSuccess && !isListDenied && !levelsQuery.isFetching;
+  const showAwaitingReloadAlert = awaitingFreshList && (levelsQuery.isError || isListIdle);
 
   return (
     <Stack gap="xl">
@@ -445,7 +442,7 @@ export function SlaLevelsPage() {
           </div>
         ) : null}
 
-        {awaitingFreshList && levelsQuery.isError ? (
+        {showAwaitingReloadAlert ? (
           <div data-testid="sla-levels-awaiting-reload">
             <AdminAlert
               variant="warning"

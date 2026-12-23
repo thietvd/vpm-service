@@ -274,10 +274,7 @@ export function LevelFormModal({
   const editUnchanged = liveEditBuild !== null && liveEditBuild.ok && !liveEditBuild.changed;
 
   const submitDisabled = isEdit
-    ? editForm === null ||
-      (baseStatus !== 'ready' && staleState === null) ||
-      staleBlocksSave ||
-      editUnchanged
+    ? editForm === null || baseStatus !== 'ready' || staleBlocksSave || editUnchanged
     : false;
 
   const handleLoadLatest = async () => {
@@ -361,6 +358,7 @@ export function LevelFormModal({
 
   const handleResolveConflict = (path: string, choice: StaleResolutionChoice) => {
     if (
+      isSubmitting ||
       !staleState ||
       staleState.phase.kind !== 'resolving' ||
       staleState.latest === null ||
@@ -580,12 +578,15 @@ export function LevelFormModal({
           {stalePhase !== null ? (
             <StaleVersionPanel
               phase={stalePhase}
+              disabled={isSubmitting}
               onLoadLatest={() => void handleLoadLatest()}
               onMerge={handleMergeLatest}
               onDiscard={handleDiscardChanges}
               onResolveConflict={handleResolveConflict}
             />
-          ) : baseStatus === 'unavailable' ? (
+          ) : null}
+          {baseStatus === 'unavailable' &&
+          (stalePhase === null || stalePhase.kind === 'resolving') ? (
             <AdminAlert
               variant="warning"
               action={

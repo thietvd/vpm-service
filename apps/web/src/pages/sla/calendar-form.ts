@@ -544,6 +544,22 @@ export function mergeHolidays(
 
   const merged: HolidayRow[] = [];
   const conflicts: MergeConflict[] = [];
+  const usedKeys = new Set<string>();
+  const allocateKey = (preferred: string | undefined, date: string): string => {
+    const base = preferred !== undefined && preferred !== '' ? preferred : `h-${date}`;
+    if (!usedKeys.has(base)) {
+      usedKeys.add(base);
+      return base;
+    }
+    let suffix = 1;
+    let candidate = `h-${date}-${suffix}`;
+    while (usedKeys.has(candidate)) {
+      suffix += 1;
+      candidate = `h-${date}-${suffix}`;
+    }
+    usedKeys.add(candidate);
+    return candidate;
+  };
 
   for (const date of allDates) {
     const oldEntry = oldMap.get(date) ?? null;
@@ -560,7 +576,7 @@ export function mergeHolidays(
     if (!mineChanged) {
       if (newEntry !== null) {
         merged.push({
-          key: mineEntry?.key ?? `h-${date}`,
+          key: allocateKey(mineEntry?.key, date),
           date,
           name: newEntry.raw,
         });
@@ -571,7 +587,7 @@ export function mergeHolidays(
     if (!newChanged || mineNorm === newNorm) {
       if (mineEntry !== null) {
         merged.push({
-          key: mineEntry.key,
+          key: allocateKey(mineEntry.key, date),
           date,
           name: mineEntry.raw,
         });
@@ -587,7 +603,7 @@ export function mergeHolidays(
 
     if (newEntry !== null) {
       merged.push({
-        key: mineEntry?.key ?? `h-${date}`,
+        key: allocateKey(mineEntry?.key, date),
         date,
         name: newEntry.raw,
       });

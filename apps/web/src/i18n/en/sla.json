@@ -55,9 +55,9 @@
       "responseHours": "Response hours (h)",
       "handlingHours": "Handling hours (h)",
       "tatHours": "TAT hours (h)",
-      "earlyArrivalWarnMinutes": "Early arrival warning (min)",
+      "earlyArrivalWarnMinutes": "Early warning: engineer not arrived (min)",
       "hoursPlaceholder": "Example: 1.5",
-      "minutesPlaceholder": "Leave blank to disable warning"
+      "minutesPlaceholder": "Leave blank to use the customer's threshold"
     },
     "errors": {
       "duplicateName": "This SLA level name already exists."
@@ -65,7 +65,7 @@
   },
   "config": {
     "sectionTitle": "Customer SLA configuration",
-    "subtitle": "Configure feedback threshold, early arrival warning, pause subtraction, and daily operating hours.",
+    "subtitle": "Configure feedback threshold, early warning when engineer has not arrived, pause subtraction, and daily operating hours.",
     "selectPrompt": "Select a customer to view and edit SLA configuration.",
     "defaultBadge": "Using defaults, not saved yet",
     "savedVersion": "Rule version: {{version}}",
@@ -75,7 +75,7 @@
     "hoursEquivalent": "≈ {{hours}} h",
     "fields": {
       "feedbackThresholdMinutes": "Feedback threshold (min)",
-      "earlyArrivalWarnMinutes": "Early arrival warning threshold (min)",
+      "earlyArrivalWarnMinutes": "Early warning: engineer not arrived (min)",
       "subtractPause": "Subtract pause duration from SLA",
       "runningHoursPerDay": "Daily machine operating hours (h)"
     },
@@ -120,13 +120,13 @@
       "without_part.response_hours": "Without spare part – Response hours",
       "without_part.handling_hours": "Without spare part – Handling hours",
       "without_part.tat_hours": "Without spare part – TAT hours",
-      "without_part.early_arrival_warn_minutes": "Without spare part – Early arrival warning (min)",
+      "without_part.early_arrival_warn_minutes": "Without spare part – Early warning: engineer not arrived (min)",
       "with_part.response_hours": "With spare part – Response hours",
       "with_part.handling_hours": "With spare part – Handling hours",
       "with_part.tat_hours": "With spare part – TAT hours",
-      "with_part.early_arrival_warn_minutes": "With spare part – Early arrival warning (min)",
+      "with_part.early_arrival_warn_minutes": "With spare part – Early warning: engineer not arrived (min)",
       "feedback_threshold_minutes": "Feedback threshold (min)",
-      "early_arrival_warn_minutes": "Early arrival warning threshold (min)",
+      "early_arrival_warn_minutes": "Early warning: engineer not arrived (min)",
       "subtract_pause": "Subtract pause duration",
       "running_hours_per_day": "Daily machine operating hours"
     }

@@ -20,6 +20,7 @@ export type StalePhase =
 
 export interface StaleVersionPanelProps {
   phase: StalePhase;
+  disabled?: boolean;
   onLoadLatest: () => void;
   onMerge: () => void;
   onDiscard: () => void;
@@ -27,6 +28,8 @@ export interface StaleVersionPanelProps {
   formatPath?: (path: string) => string;
   formatValue?: (path: string, value: string | null) => string;
 }
+
+const BOOLEAN_CONFLICT_PATHS = new Set<string>(['active', 'subtract_pause']);
 
 export function isStalePhaseBlockingSave(phase: StalePhase | null): boolean {
   if (phase === null) {
@@ -44,6 +47,7 @@ export function isStalePhaseReadOnly(phase: StalePhase | null): boolean {
 
 export function StaleVersionPanel({
   phase,
+  disabled = false,
   onLoadLatest,
   onMerge,
   onDiscard,
@@ -70,13 +74,22 @@ export function StaleVersionPanel({
     if (value === '') {
       return t('sla:stale.labels.emptyValue');
     }
-    if (value === 'true') {
-      return t('sla:stale.labels.boolTrue');
-    }
-    if (value === 'false') {
-      return t('sla:stale.labels.boolFalse');
+    if (BOOLEAN_CONFLICT_PATHS.has(path)) {
+      if (value === String(true)) {
+        return t('sla:stale.labels.boolTrue');
+      }
+      if (value === String(false)) {
+        return t('sla:stale.labels.boolFalse');
+      }
     }
     return value;
+  };
+
+  const handleChoiceSelect = (path: string, choice: StaleResolutionChoice) => {
+    if (disabled) {
+      return;
+    }
+    onResolveConflict(path, choice);
   };
 
   if (phase.kind === 'detected') {
@@ -223,9 +236,10 @@ export function StaleVersionPanel({
                     size="xs"
                     variant={chosen === 'mine' ? 'filled' : 'default'}
                     aria-pressed={chosen === 'mine'}
+                    disabled={disabled}
                     className="vpm-touch-control"
                     data-testid={`stale-choose-mine-${conflict.path}`}
-                    onClick={() => onResolveConflict(conflict.path, 'mine')}
+                    onClick={() => handleChoiceSelect(conflict.path, 'mine')}
                   >
                     {t('sla:stale.actions.keepMine')}
                   </Button>
@@ -234,9 +248,10 @@ export function StaleVersionPanel({
                     size="xs"
                     variant={chosen === 'theirs' ? 'filled' : 'default'}
                     aria-pressed={chosen === 'theirs'}
+                    disabled={disabled}
                     className="vpm-touch-control"
                     data-testid={`stale-choose-theirs-${conflict.path}`}
-                    onClick={() => onResolveConflict(conflict.path, 'theirs')}
+                    onClick={() => handleChoiceSelect(conflict.path, 'theirs')}
                   >
                     {t('sla:stale.actions.useTheirs')}
                   </Button>

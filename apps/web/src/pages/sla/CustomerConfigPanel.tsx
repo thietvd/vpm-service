@@ -11,8 +11,7 @@ import {
   TextInput,
   Title,
 } from '@mantine/core';
-import { hashKey, useQueryClient } from '@tanstack/react-query';
-import { ApiRequestError } from '@vpm/api-client';
+import { useQueryClient } from '@tanstack/react-query';
 import type { SlaConfigDto } from '@vpm/shared';
 import {
   useEffect,
@@ -75,6 +74,7 @@ const CONFIG_FIELDS = [
 ] as const;
 
 interface ConfigFormState {
+  draftSeq: number;
   customerId: number;
   draft: ConfigDraft;
   base: SlaConfigDto;
@@ -122,13 +122,20 @@ export function CustomerConfigPanel() {
   const [savedNoticeCustomerId, setSavedNoticeCustomerId] = useState<number | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [staleState, setStaleState] = useState<StaleConfigState | null>(null);
+  const [lastDeniedError, setLastDeniedError] = useState<unknown>(null);
 
   const mountedRef = useRef(true);
   const submittingRef = useRef(false);
   const activeCustomerIdRef = useRef<number | null>(null);
+  const draftSeqRef = useRef(0);
+  const activeDraftSeqRef = useRef(0);
   const loadSeqRef = useRef(0);
-  const deniedEpochRef = useRef(0);
-  const isConfigDeniedRef = useRef(false);
+
+  const bumpDraftSeq = (): number => {
+    draftSeqRef.current += 1;
+    activeDraftSeqRef.current = draftSeqRef.current;
+    return draftSeqRef.current;
+  };
 
   useLayoutEffect(() => {
     mountedRef.current = true;
@@ -140,9 +147,9 @@ export function CustomerConfigPanel() {
   const mutation = useSlaConfigMutation(selectedCustomerId);
   const { syncState, acknowledgeReload, scopeGenAtRender } = mutation;
   const sourcesEnabled = sessionReady && canViewCustomers;
+  const [lastScopeGen, setLastScopeGen] = useState(scopeGenAtRender);
 
   const configKey = slaKeys.getSlaConfig(userId, selectedCustomerId);
-  const configKeyHash = useMemo(() => hashKey(configKey), [configKey]);
   const configDenied = useDeniedQuery(configKey);
   const isConfigDenied = configDenied.deniedError !== null;
   const configQuery = useGetSlaConfig(
@@ -160,24 +167,38 @@ export function CustomerConfigPanel() {
 
   useInsertionEffect(() => {
     activeCustomerIdRef.current = selectedCustomerId;
-    isConfigDeniedRef.current = isConfigDenied;
-  }, [selectedCustomerId, isConfigDenied]);
+    if (form !== null && form.customerId === selectedCustomerId) {
+      activeDraftSeqRef.current = form.draftSeq;
+    }
+  }, [selectedCustomerId, form]);
 
-  useEffect(() => {
-    return queryClient.getQueryCache().subscribe((event) => {
-      if (
-        event.type !== 'updated' ||
-        event.action.type !== 'error' ||
-        event.query.queryHash !== configKeyHash
-      ) {
-        return;
-      }
-      const err: unknown = event.action.error;
-      if (err instanceof ApiRequestError && (err.status === 403 || err.status === 404)) {
-        deniedEpochRef.current += 1;
-      }
-    });
-  }, [queryClient, configKeyHash]);
+  // Đổi thế hệ phiên: tăng mã lượt nháp và xóa toàn bộ trạng thái lượt cũ.
+  if (scopeGenAtRender !== lastScopeGen) {
+    setLastScopeGen(scopeGenAtRender);
+    bumpDraftSeq();
+    setForm(null);
+    setPendingCustomerId(null);
+    setClientErrors({});
+    setSubmitError(null);
+    setStaleState(null);
+    setSavedNoticeCustomerId(null);
+  }
+
+  // Nguồn bị 403/404: đóng hộp hỏi bỏ nháp, xóa nháp/lỗi/xung đột/thông báo và tăng mã lượt nháp.
+  if (isConfigDenied) {
+    if (configDenied.deniedError !== lastDeniedError) {
+      setLastDeniedError(configDenied.deniedError);
+      bumpDraftSeq();
+      setForm(null);
+      setPendingCustomerId(null);
+      setClientErrors({});
+      setSubmitError(null);
+      setStaleState(null);
+      setSavedNoticeCustomerId(null);
+    }
+  } else if (lastDeniedError !== null) {
+    setLastDeniedError(null);
+  }
 
   // Chốt nháp cho khách hàng vừa chọn một lần; tải nền không ghi đè.
   if (
@@ -186,7 +207,9 @@ export function CustomerConfigPanel() {
     activeSettled !== undefined &&
     (form === null || form.customerId !== selectedCustomerId)
   ) {
+    const nextSeq = bumpDraftSeq();
     setForm({
+      draftSeq: nextSeq,
       customerId: selectedCustomerId,
       draft: draftFromConfig(activeSettled),
       base: activeSettled,
@@ -196,19 +219,7 @@ export function CustomerConfigPanel() {
     setStaleState(null);
   }
 
-  // Nguồn bị 403/404 thì xóa bản nháp và thông báo đã lưu đang hiển thị.
-  if (isConfigDenied) {
-    if (form !== null) {
-      setForm(null);
-      setStaleState(null);
-      setSubmitError(null);
-    }
-    if (savedNoticeCustomerId !== null) {
-      setSavedNoticeCustomerId(null);
-    }
-  }
-
-  // Khi vừa lưu xong và GET mới về với dataUpdatedAt > writeCompletedAt thì mở khóa và đồng bộ bản mới.
+  // Khi vừa lưu xong và GET mới về với dataUpdatedAt > writeCompletedAt thì đồng bộ biểu mẫu và mở khóa.
   const isConfigFreshAfterWrite =
     syncState.phase === 'awaiting_reload' &&
     selectedCustomerId !== null &&
@@ -219,10 +230,35 @@ export function CustomerConfigPanel() {
     configQuery.dataUpdatedAt > syncState.writeCompletedAt;
 
   useEffect(() => {
-    if (isConfigFreshAfterWrite) {
+    if (isConfigFreshAfterWrite && activeSettled !== undefined && selectedCustomerId !== null) {
+      setForm((prev) => {
+        if (
+          prev !== null &&
+          prev.customerId === selectedCustomerId &&
+          prev.base === activeSettled
+        ) {
+          return prev;
+        }
+        const nextSeq = bumpDraftSeq();
+        return {
+          draftSeq: nextSeq,
+          customerId: selectedCustomerId,
+          draft: draftFromConfig(activeSettled),
+          base: activeSettled,
+        };
+      });
+      setClientErrors({});
+      setSubmitError(null);
+      setStaleState(null);
       acknowledgeReload(scopeGenAtRender);
     }
-  }, [isConfigFreshAfterWrite, acknowledgeReload, scopeGenAtRender]);
+  }, [
+    isConfigFreshAfterWrite,
+    activeSettled,
+    selectedCustomerId,
+    acknowledgeReload,
+    scopeGenAtRender,
+  ]);
 
   const awaitingFreshConfig = syncState.phase === 'awaiting_reload' && !isConfigFreshAfterWrite;
 
@@ -232,6 +268,7 @@ export function CustomerConfigPanel() {
       : null;
 
   const isDirty = activeForm !== null && isConfigDraftDirty(activeForm.draft, activeForm.base);
+  const hasUnsavedWork = isDirty || staleState !== null;
 
   const stalePhase = staleState?.phase ?? null;
   const inputsReadOnly =
@@ -283,6 +320,7 @@ export function CustomerConfigPanel() {
 
   const switchCustomerNow = (nextId: number) => {
     loadSeqRef.current += 1;
+    bumpDraftSeq();
     setSelectedCustomerId(nextId);
     setPendingCustomerId(null);
     setForm(null);
@@ -296,20 +334,38 @@ export function CustomerConfigPanel() {
     if (nextId === selectedCustomerId) {
       return;
     }
-    if (isDirty) {
+    if (hasUnsavedWork) {
       setPendingCustomerId(nextId);
       return;
     }
     switchCustomerNow(nextId);
   };
 
+  const capturedDraftSeq = activeForm?.draftSeq ?? null;
+  const capturedCustomerId = activeForm?.customerId ?? null;
+  const capturedBase = activeForm?.base ?? null;
+  const capturedDraft = activeForm?.draft ?? null;
+
+  const isCapturedDraftCurrent = () =>
+    capturedDraftSeq !== null &&
+    capturedCustomerId !== null &&
+    mutation.deps.getScopeGeneration() === scopeGenAtRender &&
+    activeCustomerIdRef.current === capturedCustomerId &&
+    activeDraftSeqRef.current === capturedDraftSeq;
+
   const handleLoadLatest = async () => {
-    if (activeForm === null) {
+    if (
+      activeForm === null ||
+      capturedBase === null ||
+      capturedDraft === null ||
+      capturedCustomerId === null ||
+      !isCapturedDraftCurrent()
+    ) {
       return;
     }
     loadSeqRef.current += 1;
     const seq = loadSeqRef.current;
-    const targetId = activeForm.customerId;
+    const targetKey = slaKeys.getSlaConfig(userId, capturedCustomerId);
     setStaleState((prev) => ({
       phase: { kind: 'loading' },
       latest: prev?.latest ?? null,
@@ -317,15 +373,17 @@ export function CustomerConfigPanel() {
       mineDraft: prev?.mineDraft ?? null,
     }));
     try {
-      const refetched = await configQuery.refetch();
-      if (
-        !mountedRef.current ||
-        loadSeqRef.current !== seq ||
-        activeCustomerIdRef.current !== targetId
-      ) {
+      await queryClient.invalidateQueries({
+        queryKey: targetKey,
+        exact: true,
+        refetchType: 'none',
+      });
+      await configQuery.refetch();
+      if (!mountedRef.current || loadSeqRef.current !== seq || !isCapturedDraftCurrent()) {
         return;
       }
-      if (refetched.isError || !refetched.data) {
+      const settled = readSettledQuery<SlaConfigDto>(queryClient, targetKey);
+      if (settled === undefined || settled.customer_id !== capturedCustomerId) {
         setStaleState({
           phase: { kind: 'load_error' },
           latest: null,
@@ -336,12 +394,12 @@ export function CustomerConfigPanel() {
       }
       setStaleState({
         phase: { kind: 'loaded' },
-        latest: refetched.data,
-        oldBaseDraft: draftFromConfig(activeForm.base),
-        mineDraft: activeForm.draft,
+        latest: settled,
+        oldBaseDraft: draftFromConfig(capturedBase),
+        mineDraft: capturedDraft,
       });
     } catch {
-      if (!mountedRef.current || loadSeqRef.current !== seq) {
+      if (!mountedRef.current || loadSeqRef.current !== seq || !isCapturedDraftCurrent()) {
         return;
       }
       setStaleState({
@@ -356,6 +414,7 @@ export function CustomerConfigPanel() {
   const handleMergeLatest = () => {
     if (
       activeForm === null ||
+      !isCapturedDraftCurrent() ||
       !staleState ||
       staleState.latest === null ||
       staleState.oldBaseDraft === null ||
@@ -365,7 +424,12 @@ export function CustomerConfigPanel() {
     }
     const newBaseDraft = draftFromConfig(staleState.latest);
     const merged = mergeConfigDraft(staleState.mineDraft, staleState.oldBaseDraft, newBaseDraft);
-    setForm({ customerId: activeForm.customerId, draft: merged.merged, base: staleState.latest });
+    setForm({
+      draftSeq: activeForm.draftSeq,
+      customerId: activeForm.customerId,
+      draft: merged.merged,
+      base: staleState.latest,
+    });
     setClientErrors({});
     setSubmitError(null);
     if (merged.conflicts.length === 0) {
@@ -379,10 +443,17 @@ export function CustomerConfigPanel() {
   };
 
   const handleDiscardChanges = () => {
-    if (activeForm === null || !staleState || staleState.latest === null) {
+    if (
+      activeForm === null ||
+      !isCapturedDraftCurrent() ||
+      !staleState ||
+      staleState.latest === null
+    ) {
       return;
     }
+    const nextSeq = bumpDraftSeq();
     setForm({
+      draftSeq: nextSeq,
       customerId: activeForm.customerId,
       draft: draftFromConfig(staleState.latest),
       base: staleState.latest,
@@ -394,7 +465,11 @@ export function CustomerConfigPanel() {
 
   const handleResolveConflict = (path: string, choice: StaleResolutionChoice) => {
     if (
+      isSaving ||
+      awaitingFreshConfig ||
+      syncState.phase === 'writing' ||
       activeForm === null ||
+      !isCapturedDraftCurrent() ||
       !staleState ||
       staleState.phase.kind !== 'resolving' ||
       staleState.latest === null ||
@@ -404,7 +479,9 @@ export function CustomerConfigPanel() {
     }
     const source = choice === 'mine' ? staleState.mineDraft : draftFromConfig(staleState.latest);
     setForm((prev) =>
-      prev ? { ...prev, draft: applyConfigFieldFromSource(prev.draft, source, path) } : prev,
+      prev && prev.draftSeq === activeForm.draftSeq
+        ? { ...prev, draft: applyConfigFieldFromSource(prev.draft, source, path) }
+        : prev,
     );
     setStaleState((prev) => {
       if (!prev || prev.phase.kind !== 'resolving') {
@@ -420,32 +497,35 @@ export function CustomerConfigPanel() {
     });
   };
 
-  const capturedCustomerId = activeForm?.customerId ?? null;
-  const capturedBase = activeForm?.base ?? null;
-  const capturedDraft = activeForm?.draft ?? null;
-
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (capturedCustomerId === null || capturedBase === null || capturedDraft === null) {
+    if (
+      capturedCustomerId === null ||
+      capturedBase === null ||
+      capturedDraft === null ||
+      capturedDraftSeq === null
+    ) {
       return;
     }
     const expectedScope = scopeGenAtRender;
     const { getScopeGeneration } = mutation.deps;
+    const isStillCurrent = () =>
+      getScopeGeneration() === expectedScope &&
+      activeCustomerIdRef.current === capturedCustomerId &&
+      activeDraftSeqRef.current === capturedDraftSeq;
+
     if (
       !mountedRef.current ||
       submittingRef.current ||
       staleBlocksSave ||
       awaitingFreshConfig ||
-      getScopeGeneration() !== expectedScope ||
-      activeCustomerIdRef.current !== capturedCustomerId
+      !isStillCurrent()
     ) {
       return;
     }
 
-    const liveSettled = readSettledQuery<SlaConfigDto>(
-      queryClient,
-      slaKeys.getSlaConfig(userId, capturedCustomerId),
-    );
+    const targetKey = slaKeys.getSlaConfig(userId, capturedCustomerId);
+    const liveSettled = readSettledQuery<SlaConfigDto>(queryClient, targetKey);
     if (liveSettled?.customer_id !== capturedCustomerId) {
       return;
     }
@@ -464,7 +544,6 @@ export function CustomerConfigPanel() {
     setClientErrors({});
     setSubmitError(null);
     setSavedNoticeCustomerId(null);
-    const startDeniedEpoch = deniedEpochRef.current;
 
     try {
       const result = await mutation.update({
@@ -474,23 +553,27 @@ export function CustomerConfigPanel() {
       });
       if (
         !mountedRef.current ||
-        getScopeGeneration() !== expectedScope ||
-        activeCustomerIdRef.current !== capturedCustomerId
+        !isStillCurrent() ||
+        queryClient.getQueryData(targetKey) === undefined
       ) {
         return;
       }
       if (result.status === 'succeeded') {
-        if (!isConfigDeniedRef.current && deniedEpochRef.current === startDeniedEpoch) {
-          setForm({
-            customerId: capturedCustomerId,
-            draft: draftFromConfig(result.data),
-            base: result.data,
-          });
-          setStaleState(null);
-          setSavedNoticeCustomerId(capturedCustomerId);
-        }
+        setForm({
+          draftSeq: capturedDraftSeq,
+          customerId: capturedCustomerId,
+          draft: draftFromConfig(result.data),
+          base: result.data,
+        });
+        setStaleState(null);
+        setSavedNoticeCustomerId(capturedCustomerId);
       } else if (result.status === 'error') {
         if (isStaleVersionError(result.error)) {
+          void queryClient.invalidateQueries({
+            queryKey: targetKey,
+            exact: true,
+            refetchType: 'none',
+          });
           setStaleState({
             phase: { kind: 'detected' },
             latest: null,
@@ -534,12 +617,14 @@ export function CustomerConfigPanel() {
     : null;
 
   const isConfigSettled = activeSettled !== undefined;
+  const isConfigIdle = configQuery.isSuccess && !isConfigDenied && !configQuery.isFetching;
+  const showAwaitingReloadAlert = awaitingFreshConfig && (configQuery.isError || isConfigIdle);
   const saveDisabled =
     activeForm === null ||
     isSaving ||
     awaitingFreshConfig ||
     syncState.phase === 'writing' ||
-    (!isConfigSettled && staleState === null) ||
+    !isConfigSettled ||
     staleBlocksSave ||
     unchanged;
 
@@ -575,7 +660,7 @@ export function CustomerConfigPanel() {
               </Text>
             ) : isConfigDenied ? (
               <ErrorState error={configDenied.deniedError} onRetry={configDenied.retry} />
-            ) : awaitingFreshConfig && configQuery.isError ? (
+            ) : showAwaitingReloadAlert ? (
               <AdminAlert
                 variant="warning"
                 action={
@@ -637,12 +722,16 @@ export function CustomerConfigPanel() {
                 {stalePhase !== null ? (
                   <StaleVersionPanel
                     phase={stalePhase}
+                    disabled={isSaving || awaitingFreshConfig || syncState.phase === 'writing'}
                     onLoadLatest={() => void handleLoadLatest()}
                     onMerge={handleMergeLatest}
                     onDiscard={handleDiscardChanges}
                     onResolveConflict={handleResolveConflict}
                   />
-                ) : !isConfigSettled && !awaitingFreshConfig ? (
+                ) : null}
+                {!isConfigSettled &&
+                !awaitingFreshConfig &&
+                (stalePhase === null || stalePhase.kind === 'resolving') ? (
                   <AdminAlert
                     variant="warning"
                     action={
@@ -650,6 +739,7 @@ export function CustomerConfigPanel() {
                         type="button"
                         variant="default"
                         className="vpm-touch-control"
+                        data-testid="sla-config-retry-base"
                         onClick={() => void configQuery.refetch()}
                       >
                         {t('common:retry')}
