@@ -72,7 +72,7 @@ describe('CU-02 CustomerDetailPage', () => {
     },
   );
 
-  it('10-1.5: CU-02 của 10A không gọi cấu hình hay liên hệ', async () => {
+  it('10-1.5 [Hồi quy]: CU-02 của 10A không gọi cấu hình hay liên hệ', async () => {
     const { requests } = mockCustomerApi();
     renderCustomers('/khach-hang/20');
     await row(31);
