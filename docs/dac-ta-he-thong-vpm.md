@@ -1,6 +1,6 @@
 # ĐẶC TẢ HỆ THỐNG QUẢN LÝ DỊCH VỤ BẢO TRÌ THIẾT BỊ (VPM)
 
-Phiên bản: 0.1 (bản nháp để VPM duyệt) · Cập nhật: 22/12/2026
+Phiên bản: 0.1 (bản nháp để VPM duyệt) · Cập nhật: 23/12/2026
 Mục đích: là tài liệu yêu cầu và đặc tả chi tiết để thiết kế, xây dựng và nghiệm thu hệ thống quản lý dịch vụ bảo trì thiết bị của công ty VPM.
 
 **Lịch sử sửa đổi**
@@ -17,6 +17,7 @@ Mục đích: là tài liệu yêu cầu và đặc tả chi tiết để thiế
 | 0.1       | 20/12/2026 | Chốt T1–T4 (#138), thêm D55–D57 và chốt lại D7: dùng trọn lịch được chọn theo D50 (giờ làm và ngày lễ); luôn tạo ticket khi thiếu mức SLA hoặc chi nhánh, bổ sung chi nhánh trước khi cán bộ ký; nhắc một lần khi ghép thư muộn; bỏ ba kiểu ký và `signature_stage`, đã ký tại chỗ thì điều phối viên duyệt, chưa ký thì cán bộ ký sau trên app. Bổ sung sau soát: chữ ký gắn phiên bản nội dung đã ký (`report_version`) và tài khoản ký, sửa nội dung đã ký (kể cả sửa giờ, `COORD` sửa, TMS cập nhật mô tả, đổi KTV) thì tạo bản mới và ký lại, chọn kênh ký theo chữ ký tại chỗ còn hiệu lực (D7), bổ sung hoặc sửa chi nhánh trên ticket không vô hiệu chữ ký KTV (D7, D56; sửa chi nhánh đã có thì chỉ chữ ký ngân hàng còn hiệu lực mất hiệu lực, ở `APPROVAL` chuyển sang nhánh ký sau trên app), thư TMS đổi trường đã ký do `COORD`/`ADMIN` quyết áp dụng hoặc giữ (D8; thư chờ mới nhất thay thư chờ trước, còn thư chờ thì chặn gửi duyệt), Close bị thay bởi thư giao gửi lại thì không phát thêm nhắc (D8), hậu kiểm sau `SUCCESS` là bản điều chỉnh không ký lại (D7), nhắc một lần mỗi ticket mỗi lần gom (D57), thiếu mức SLA vẫn lưu và cộng thời gian thực tế (D56), ký lô kiểm từng ticket và ticket hợp lệ vẫn hoàn tất (đề xuất chờ TPBank) |
 | 0.1       | 22/12/2026 | Hoàn thiện quy tắc thư TMS chờ quyết (#138, D7, D8): thư mới nhất quay về đúng nội dung hiện hành thì tự đóng "không đổi", vẫn lưu thư; định nghĩa mốc đã áp dụng gồm cả lần tự cập nhật khi chưa ký; thống nhất người quyết là `COORD` và `ADMIN`; điều kiện gửi duyệt gồm không còn thư chờ; thêm ca CK-02 (h), (i), (j) |
 | 0.1       | 23/12/2026 | Chủ dự án chốt hai câu hỏi của #138 (D8): `Tower` hiện trên báo cáo đã ký; ticket còn thư chờ mà đã mất hết chữ ký (vd sau `REJECTED → ASSIGN`) thì thư gửi lại mới tự cập nhật ticket và thư chờ cũ tự đóng vì đã bị thay; thêm ca CK-02 (k) |
+| 0.1       | 23/12/2026 | Thêm cột `version` cho người dùng, vai trò, khách hàng, chi nhánh, liên hệ và cấu hình khách hàng (mục 6.2, 6.4); API sửa kiểm `base_version`, lệch thì trả `409 STALE_VERSION` (mục 9.1) (#153) |
 
 
 > **Cách đọc tài liệu**
@@ -985,7 +986,7 @@ Tên bảng và cột dùng tiếng Anh viết thường có gạch dưới. Ki�
 - `equipment` 1—n `equipment_module` (cây qua `parent_id`); `equipment` n—n `contact` (qua `equipment_contact`).
 - `ticket` n—1 `equipment`; n—1 `engineer` (người dùng); 1—n `ticket_step`, `ticket_pause`, `ticket_appointment_log`, `ticket_part`, `ticket_file`, `ticket_sign`, `ticket_log`; 1—1 `ticket_sla_result`; n—n `ticket` qua `related_ticket_id` (cờ nghi trùng).
 - `ticket` 1—n `email_message` (qua `email_message.ticket_id`: thư đã tạo ticket và các thư trùng mã sự cố gắn vào sau); `ticket.email_message_id` trỏ tới thư đã tạo ticket.
-- `customer` 1—1 `sla_config`, 1—1 `customer_config`.
+- `customer` 1—1 `sla_config`, 1—0..1 `customer_config`.
 - `user` n—n `role`; `user` n—n `station` (gán trạm cha kế thừa đệ quy trạm con theo D37); `station` 1—n `team` (trưởng nhóm `lead_user_id` — nguồn sự thật, một `TEAM_LEAD` có thể phụ trách nhiều nhóm theo D38), `team` 1—n `user` (thành viên qua `user.team_id` nullable; quyết định D12, D38); riêng `CUSTOMER_SIGNER`: `user` n—1 `customer` và n—n `branch` (qua `user_branch`).
 - Kho (GĐ6): `sparepart` 1—n `stock_balance`; `stock_order` 1—n `stock_order_line`; `stock_order` 1—n `stock_order_log`.
 
@@ -1006,6 +1007,17 @@ Tên bảng và cột dùng tiếng Anh viết thường có gạch dưới. Ki�
 | `contact`      | `id`, `customer_id`, `name`\*, `gender`\*, `title`, `duty`, `office_phone`, `mobile_phone`\*, `home_phone`, `email`                                                        |
 | `branch`       | `id`, `customer_id`, `name`\*, `address`, `type` (không bắt buộc, `ONSITE`, `OFFSITE`, `TEST` hoặc `NULL`, D54), `cit_company`, `latitude`, `longitude` |
 | `audit_log`    | `id`, `entity`, `entity_id`, `field`, `old_value`, `new_value`, `user_id`, `at`, `source` (WEB, APP, SYSTEM, EMAIL)                                                        |
+
+**Phiên bản bản ghi (#153):** `user`, `role`, `customer`, `branch`, `contact` và `customer_config` có thêm cột `version` (int, bắt buộc, mặc định 1, luôn ≥ 1), dùng để chặn hai người cùng sửa ghi đè nhau.
+
+- **Hợp đồng API:** phản hồi đọc và ghi của sáu loại này đều trả `version`. `PUT` bắt buộc gửi `base_version` (số nguyên ≥ 1) là phiên bản đang sửa, thiếu hoặc sai kiểu thì trả `400`. `POST` không nhận khóa này.
+- **Cấu hình khách hàng chưa lưu lần nào** thì chưa có dòng trong CSDL: `GET` trả cấu hình mặc định với `is_default: true`, `version: null`. `PUT` đầu tiên gửi `base_version: null` và lưu thành phiên bản 1. Năm loại còn lại không nhận `null`.
+- **Khi lệch phiên bản:** trả `409 STALE_VERSION` kèm `details.current_version`, không ghi dữ liệu hay nhật ký, kể cả khi nội dung gửi lên trùng bản hiện tại. Hai lần sửa đồng thời từ cùng một phiên bản thì chỉ một lần thành công.
+- **Thứ tự kiểm:** đăng nhập, quyền gọi API và dữ liệu gửi lên → bản ghi không có hoặc ngoài phạm vi trả `404` (không lộ là bản ghi có tồn tại) → phiên bản → các quy tắc nghiệp vụ cần đọc CSDL → không có gì thay đổi thì trả bản hiện tại.
+- **Khi nào tăng:** mỗi lần sửa làm đổi dữ liệu thì tăng đúng 1, chỉ ở bản ghi bị đổi. Với `user`, tính cả đổi vai trò, trạm, chi nhánh, tự sửa hồ sơ, và được thêm hoặc gỡ khỏi nhóm ở `PUT /teams/{id}`. Với `role`, tính cả đổi quyền.
+- **Không tăng:** đăng nhập, nhập sai mật khẩu, khóa tạm, đổi và cấp lại mật khẩu, đổi trưởng nhóm (với `user`). Sửa chi nhánh, liên hệ, cấu hình không tăng của khách hàng. Sửa quyền của vai trò không tăng của người giữ vai trò.
+- `PUT /me` và `PUT /teams/{id}` không nhận `base_version`.
+- **Nhật ký:** không ghi trường `version` của sáu loại này khi tạo, sửa hay xóa; các trường khác vẫn ghi theo FR-M1-05. Nhật ký phiên bản của cấu hình SLA và lịch (FR-M4-04) giữ nguyên.
 
 
 ### 6.3 Thiết bị
@@ -1052,7 +1064,7 @@ Khi chuyển dữ liệu lịch sử, chỉ nhập các trường nghiệp vụ 
 | `work_calendar`   | `id`, `customer_id` (nullable), `station_id` (nullable; chọn lịch theo FR-M4-03, xét từ trạm của máy lên gốc ở cả hai lượt có trạm, D50), `weekday_start`, `weekday_end`, `saturday_start`, `saturday_end`, `sunday_start`, `sunday_end`, `timezone`, `version`, `effective_from` |
 | `holiday`         | `calendar_id`, `date`, `name` (ngày lễ chỉ áp dụng cho đúng lịch `calendar_id`, không kế thừa từ lịch khác; D55)                                                                                                                                                                                                       |
 | `sla_config`      | `customer_id`, `feedback_threshold_minutes` (30), `early_arrival_warn_minutes` (180 — 3 giờ làm việc tính từ `call_in_time`, quyết định D17, D41), `subtract_pause` (false), `running_hours_per_day` (13), `rule_version` *(ngưỡng cờ `BAM_DON` lưu duy nhất ở cấu hình hệ thống FR-M1-10, không đặt tại `sla_config`)* |
-| `customer_config` | `customer_id`, `bank_notify_config` (json: danh sách `To`/`Cc` và bật/tắt 7 sự kiện thư báo trạng thái cho ngân hàng theo D9, D40), `d10_review_rules` (json: **nơi lưu duy nhất** danh sách lọc lỗi D10 dạng mảng `{ "match": "prefix" \| "contains", "pattern": "..." }` không phân biệt hoa thường; khởi tạo `prefix` `"Laser Printer"` và `contains` `"Open slow transaction"`) |
+| `customer_config` | `customer_id`, `bank_notify_config` (json: danh sách `To`/`Cc` và bật/tắt 7 sự kiện thư báo trạng thái cho ngân hàng theo D9, D40), `d10_review_rules` (json: **nơi lưu duy nhất** danh sách lọc lỗi D10 dạng mảng `{ "match": "prefix" \| "contains", "pattern": "..." }` không phân biệt hoa thường; khởi tạo `prefix` `"Laser Printer"` và `contains` `"Open slow transaction"`), `version` (mục 6.2) |
 
 
 ### 6.5 Ticket
@@ -1246,7 +1258,7 @@ Dấu **GĐ** là giai đoạn. Các màn hình di động (App VPM Service) n�
 
 - REST, JSON UTF-8, tiền tố `/api/v1`. Thời gian theo ISO 8601 kèm `+07:00`. Header `Content-Type: application/json` đúng chuẩn (căn cứ: CC-18).
 - Phân trang: `page`, `page_size` (tối đa 200); trả `{ "total": n, "items": [...] }`.
-- Lỗi: `{ "code": "...", "message": "...", "details": {...} }` với mã HTTP đúng nghĩa (400 dữ liệu sai, 401 chưa đăng nhập, 403 không quyền, 404, 409 xung đột như trùng mã sự cố, 422 vi phạm quy tắc nghiệp vụ).
+- Lỗi: `{ "code": "...", "message": "...", "details": {...} }` với mã HTTP đúng nghĩa (400 dữ liệu sai, 401 chưa đăng nhập, 403 không quyền, 404, 409 xung đột như trùng mã sự cố hoặc lệch phiên bản khi sửa (`STALE_VERSION`, mục 6.2), 422 vi phạm quy tắc nghiệp vụ).
 - Quyền được kiểm tra **ở máy chủ**, gồm cả lọc theo trạm cho danh sách và chi tiết.
 - Tạo mới có `Idempotency-Key` để tránh tạo trùng khi thử lại (app VPM Service dùng mạng yếu).
 - Mọi ghi đều sinh bản ghi `audit_log`.
