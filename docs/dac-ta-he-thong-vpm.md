@@ -1008,16 +1008,17 @@ Tên bảng và cột dùng tiếng Anh viết thường có gạch dưới. Ki�
 | `branch`       | `id`, `customer_id`, `name`\*, `address`, `type` (không bắt buộc, `ONSITE`, `OFFSITE`, `TEST` hoặc `NULL`, D54), `cit_company`, `latitude`, `longitude` |
 | `audit_log`    | `id`, `entity`, `entity_id`, `field`, `old_value`, `new_value`, `user_id`, `at`, `source` (WEB, APP, SYSTEM, EMAIL)                                                        |
 
-**Phiên bản bản ghi (#153):** `user`, `role`, `customer`, `branch`, `contact` và `customer_config` có thêm cột `version` (int, bắt buộc, mặc định 1, luôn ≥ 1), dùng để chặn hai người cùng sửa ghi đè nhau.
+**Phiên bản bản ghi (#153, #166):** `user`, `role`, `customer`, `branch`, `contact`, `customer_config` và `equipment` (mục 6.3) có thêm cột `version` (int, bắt buộc, mặc định 1, luôn ≥ 1), dùng để chặn hai người cùng sửa ghi đè nhau.
 
-- **Hợp đồng API:** phản hồi đọc và ghi của sáu loại này đều trả `version`. `PUT` bắt buộc gửi `base_version` (số nguyên ≥ 1) là phiên bản đang sửa, thiếu hoặc sai kiểu thì trả `400`. `POST` không nhận khóa này.
-- **Cấu hình khách hàng chưa lưu lần nào** thì chưa có dòng trong CSDL: `GET` trả cấu hình mặc định với `is_default: true`, `version: null`. `PUT` đầu tiên gửi `base_version: null` và lưu thành phiên bản 1. Năm loại còn lại không nhận `null`.
+- **Hợp đồng API:** phản hồi đọc và ghi của bảy loại này đều trả `version`. `PUT` bắt buộc gửi `base_version` (số nguyên ≥ 1) là phiên bản đang sửa, thiếu hoặc sai kiểu thì trả `400`. `POST` không nhận khóa này.
+- **Cấu hình khách hàng chưa lưu lần nào** thì chưa có dòng trong CSDL: `GET` trả cấu hình mặc định với `is_default: true`, `version: null`. `PUT` đầu tiên gửi `base_version: null` và lưu thành phiên bản 1. Sáu loại còn lại không nhận `null`.
 - **Khi lệch phiên bản:** trả `409 STALE_VERSION` kèm `details.current_version`, không ghi dữ liệu hay nhật ký, kể cả khi nội dung gửi lên trùng bản hiện tại. Hai lần sửa đồng thời từ cùng một phiên bản thì chỉ một lần thành công.
-- **Thứ tự kiểm:** đăng nhập, quyền gọi API và dữ liệu gửi lên → bản ghi không có hoặc ngoài phạm vi trả `404` (không lộ là bản ghi có tồn tại) → phiên bản → các quy tắc nghiệp vụ cần đọc CSDL → không có gì thay đổi thì trả bản hiện tại.
-- **Khi nào tăng:** mỗi lần sửa làm đổi dữ liệu thì tăng đúng 1, chỉ ở bản ghi bị đổi. Với `user`, tính cả đổi vai trò, trạm, chi nhánh, tự sửa hồ sơ, và được thêm hoặc gỡ khỏi nhóm ở `PUT /teams/{id}`. Với `role`, tính cả đổi quyền.
-- **Không tăng:** đăng nhập, nhập sai mật khẩu, khóa tạm, đổi và cấp lại mật khẩu, đổi trưởng nhóm (với `user`). Sửa chi nhánh, liên hệ, cấu hình không tăng của khách hàng. Sửa quyền của vai trò không tăng của người giữ vai trò.
+- **Thứ tự kiểm:** đăng nhập, quyền gọi API và dữ liệu gửi lên → bản ghi không có hoặc ngoài phạm vi trả `404` (không lộ là bản ghi có tồn tại) → phiên bản → các quy tắc nghiệp vụ cần đọc CSDL (với `equipment`, gồm cả trạm mới không có hoặc ngoài phạm vi trả `404`) → không có gì thay đổi thì trả bản hiện tại.
+- **Khi nào tăng:** mỗi lần sửa làm đổi dữ liệu thì tăng đúng 1, chỉ ở bản ghi bị đổi. Với `user`, tính cả đổi vai trò, trạm, chi nhánh, tự sửa hồ sơ, và được thêm hoặc gỡ khỏi nhóm ở `PUT /teams/{id}`. Với `role`, tính cả đổi quyền. Với `equipment`, tính cả khi chỉ đổi giá hoặc mật khẩu BIOS, và khi nhập thiết bị từ Excel làm đổi máy (tệp nhập không cần `base_version`).
+- **Không tăng:** đăng nhập, nhập sai mật khẩu, khóa tạm, đổi và cấp lại mật khẩu, đổi trưởng nhóm (với `user`). Sửa chi nhánh, liên hệ, cấu hình không tăng của khách hàng. Sửa quyền của vai trò không tăng của người giữ vai trò. Đổi liên hệ của máy, nhập module, nhập liên hệ và xem mật khẩu BIOS không tăng của `equipment`.
+- **Danh sách liên hệ của máy** không có phiên bản riêng. `PUT /equipment/{id}/contacts` bắt buộc gửi `base_contact_ids` là các liên hệ đang gắn lúc mở danh sách, thiếu hoặc sai kiểu thì trả `400`. Khác tập đang lưu (không xét thứ tự) thì trả `409 STALE_VERSION`, không kèm `details`, không ghi dữ liệu hay nhật ký.
 - `PUT /me` và `PUT /teams/{id}` không nhận `base_version`.
-- **Nhật ký:** không ghi trường `version` của sáu loại này khi tạo, sửa hay xóa; các trường khác vẫn ghi theo FR-M1-05. Nhật ký phiên bản của cấu hình SLA và lịch (FR-M4-04) giữ nguyên.
+- **Nhật ký:** không ghi trường `version` của bảy loại này khi tạo, sửa hay xóa; các trường khác vẫn ghi theo FR-M1-05. Nhật ký phiên bản của cấu hình SLA và lịch (FR-M4-04) giữ nguyên.
 
 
 ### 6.3 Thiết bị
@@ -1038,14 +1039,15 @@ Tên bảng và cột dùng tiếng Anh viết thường có gạch dưới. Ki�
 | `station_id`                                                                       | int     | có       | Nguồn của trạm trên ticket                                                                                                                |
 | `equipment_status`                                                                 | text    | không    | 8 giá trị (mục 7). Dữ liệu cũ trên iService có máy trống trạng thái (D47)                                                                 |
 | `service_status`                                                                   | text    | không    | IN\_SERVICE, OUT\_OF\_SERVICE                                                                                                             |
-| `sla_level_id`                                                                     | int     | không    | Mức SLA theo từng máy. Dữ liệu cũ có thể thiếu mức SLA, khi đó không tự tính được hạn SLA trên ticket (D48, D49, D56)                          |
+| `sla_level_id`                                                                     | int     | không    | Mức SLA theo từng máy. Dữ liệu cũ có thể thiếu mức SLA, khi đó không tự tính được hạn SLA trên ticket (D48, D49, D56). Mức đã ngừng dùng thì không gán mới được (`422 SLA_LEVEL_INVALID`); `PUT` trên máy đang gắn mức đó vẫn sửa được các ô khác khi giữ nguyên mức (#166) |
 | `contract_no`                                                                      | text    | không    | Số hợp đồng dịch vụ                                                                                                                       |
 | `install_date`, `service_date`, `relocation_date`, `manufacture_date`, `ship_date` | date    | không    | —                                                                                                                                         |
 | `warranty_start`, `warranty_end`                                                   | date    | không    | —                                                                                                                                         |
 | `software_version`, `firmware_version`, `os`, `os_version`                         | text    | không    | —                                                                                                                                         |
 | `note`                                                                             | text    | không    | —                                                                                                                                         |
 | `bios_password_enc`                                                                | bytes   | không    | **Mã hóa**, chỉ `ADMIN`, `TECH_DOC` xem (D3)                                                                                              |
-| `list_price`, `sales_price`, `settlement_price`, `cost_price`                      | decimal | không    | **Nhạy cảm**, chỉ `ADMIN`, `TECH_DOC` xem; không trả cho form ticket và app                                                               |
+| `list_price`, `sales_price`, `settlement_price`, `cost_price`                      | decimal | không    | **Nhạy cảm**, chỉ `ADMIN`, `TECH_DOC` xem; không trả cho form ticket và app. `PUT` không gửi ô giá nào thì giữ nguyên giá đó, gửi `null` mới xóa; người không có quyền xem giá mà gửi ô giá thì trả `403` (#166) |
+| `version`                                                                          | int     | có       | Mặc định 1, luôn ≥ 1; chặn hai người cùng sửa một máy ghi đè nhau (mục 6.2, #166) |
 
 
 Khi chuyển dữ liệu lịch sử, chỉ nhập các trường nghiệp vụ được khai báo ở bảng trên. Bảng ánh xạ trường từ dữ liệu cũ do VPM cung cấp khi triển khai chuyển dữ liệu (tài liệu nội bộ; căn cứ: CC-16).
@@ -1258,7 +1260,7 @@ Dấu **GĐ** là giai đoạn. Các màn hình di động (App VPM Service) n�
 
 - REST, JSON UTF-8, tiền tố `/api/v1`. Thời gian theo ISO 8601 kèm `+07:00`. Header `Content-Type: application/json` đúng chuẩn (căn cứ: CC-18).
 - Phân trang: `page`, `page_size` (tối đa 200); trả `{ "total": n, "items": [...] }`.
-- Lỗi: `{ "code": "...", "message": "...", "details": {...} }` với mã HTTP đúng nghĩa (400 dữ liệu sai, 401 chưa đăng nhập, 403 không quyền, 404, 409 xung đột như trùng mã sự cố hoặc lệch phiên bản khi sửa (`STALE_VERSION`, mục 6.2), 422 vi phạm quy tắc nghiệp vụ).
+- Lỗi: `{ "code": "...", "message": "...", "details": {...} }` với mã HTTP đúng nghĩa (400 dữ liệu sai, 401 chưa đăng nhập, 403 không quyền, 404, 409 xung đột như trùng mã sự cố hoặc lệch phiên bản, lệch danh sách liên hệ của máy khi sửa (`STALE_VERSION`, mục 6.2), 422 vi phạm quy tắc nghiệp vụ).
 - Quyền được kiểm tra **ở máy chủ**, gồm cả lọc theo trạm cho danh sách và chi tiết.
 - Tạo mới có `Idempotency-Key` để tránh tạo trùng khi thử lại (app VPM Service dùng mạng yếu).
 - Mọi ghi đều sinh bản ghi `audit_log`.
