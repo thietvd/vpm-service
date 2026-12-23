@@ -1,10 +1,11 @@
 import type { Server } from 'node:http';
 import type { RoleDto, TeamDto, UserDto } from '@vpm/shared';
-import { eq } from 'drizzle-orm';
+import { asc, eq, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import type { Db } from '../../src/db/client.js';
-import { roles, users } from '../../src/modules/m1-platform/schema.js';
+import { roles, userRoles, users } from '../../src/modules/m1-platform/schema.js';
 import {
   createAndLoginUser,
   insertTestCustomer,
@@ -17,6 +18,8 @@ import {
   checkVersionLifecycle,
   checkVersionNotAudited,
   errorOf,
+  errorWithoutDetails,
+  expectCreatedAtVersionOne,
   sendJson,
   staleVersion,
   versionOf,
@@ -74,7 +77,9 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
       username: uniqueName('ver.user.'),
     });
     expect(res.status).toBe(201);
-    return (res.body as { user: UserDto }).user;
+    const { user } = res.body as { user: UserDto };
+    expectCreatedAtVersionOne(user);
+    return user;
   }
 
   /** Inserts a user that can log in with a known password. */
@@ -131,7 +136,8 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
           permissions: ['team.view'],
         });
         expect(res.status).toBe(201);
-        const { id } = res.body as RoleDto;
+        const { id, version } = res.body as RoleDto;
+        expectCreatedAtVersionOne({ version });
         return {
           entityId: id,
           path: `/roles/${id}`,
@@ -172,6 +178,46 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
   it.each(CASES)('V-A2: unchanged PUT of $name keeps the version, a stale one is 409', (c) =>
     checkUnchangedPut(context(), c),
   );
+
+  it('V-A2: role codes that PostgreSQL sorts differently from JavaScript are still unchanged', async () => {
+    const collate = (collation: 'und-x-icu' | 'default') =>
+      db.execute(
+        sql`ALTER TABLE "role" ALTER COLUMN "code" TYPE text COLLATE ${sql.identifier(collation)}`,
+      );
+    await createCustomRole(db, { code: 'AX', permissions: [] });
+    await createCustomRole(db, { code: 'A_B', permissions: [] });
+    const user = await createUser({ role_codes: ['AX', 'A_B'] });
+    const roleLinks = async () =>
+      JSON.stringify(
+        await db
+          .select()
+          .from(userRoles)
+          .where(eq(userRoles.user_id, user.id))
+          .orderBy(asc(userRoles.role_id)),
+      );
+
+    // PGlite sorts by byte, like JavaScript. A language collation puts "_" before letters.
+    await collate('und-x-icu');
+    try {
+      const { body } = await sendJson(server, admin, 'get', `/users/${user.id}`);
+      expect((body as UserDto).roles).toEqual(['A_B', 'AX']);
+
+      const linksBefore = await roleLinks();
+      const auditBefore = await getMaxAuditId(db);
+      const res = await put(`/users/${user.id}`, {
+        ...userBody({ role_codes: ['A_B', 'AX'] }),
+        base_version: 1,
+      });
+      expect(res.status).toBe(200);
+      expect((res.body as UserDto).version).toBe(1);
+      expect((res.body as UserDto).roles).toEqual(['A_B', 'AX']);
+      expect(await versionOf(db, 'user', user.id)).toBe(1);
+      expect(await getMaxAuditId(db)).toBe(auditBefore);
+      expectSafe((await roleLinks()) === linksBefore, 'The role links must not be rewritten');
+    } finally {
+      await collate('default');
+    }
+  });
 
   it.each(CASES)(
     'V-A7: concurrent PUTs of $name from one version give one 200, one 409',
@@ -403,7 +449,7 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
 
   describe('V-A6: order of checks with a stale version', () => {
     const STALE = 99;
-    const NOT_FOUND = { status: 404, code: 'NOT_FOUND', details: undefined };
+    const NOT_FOUND = errorWithoutDetails(404, 'NOT_FOUND');
     const roleBody = { name_vi: 'Vai tro', name_en: 'Role', permissions: [] };
     let scopedManager: LoggedInTestUser;
 
@@ -420,7 +466,7 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
         await put(`/users/${target.id}`, { ...userBody(), base_version: STALE }, eng),
         await put(`/roles/${roleId}`, { ...roleBody, base_version: STALE }, eng),
       ]) {
-        expect(errorOf(res)).toEqual({ status: 403, code: 'FORBIDDEN', details: undefined });
+        expect(errorOf(res)).toEqual(errorWithoutDetails(403, 'FORBIDDEN'));
       }
     });
 
@@ -466,7 +512,7 @@ describe('Record versions of users and roles (#153, e2e)', { timeout: 30_000 }, 
         { ...userBody({ role_codes: ['ADMIN'] }), base_version: 1 },
         scopedManager,
       );
-      expect(errorOf(res)).toEqual({ status: 403, code: 'FORBIDDEN', details: undefined });
+      expect(errorOf(res)).toEqual(errorWithoutDetails(403, 'FORBIDDEN'));
       expect(await versionOf(db, 'user', target.id)).toBe(1);
       expect(await getMaxAuditId(db)).toBe(auditBefore);
     });

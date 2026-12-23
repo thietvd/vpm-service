@@ -1029,7 +1029,9 @@ export class UsersService {
         [id],
         tx,
       );
-      const beforeRoles = rolesByUser.get(id) ?? [];
+      const existingRoles = rolesByUser.get(id) ?? [];
+      // PostgreSQL may sort codes by a language collation: compare in the order of `roleCodes`.
+      const beforeRoles = [...existingRoles].sort();
       const beforeStationIds = stationsByUser.get(id) ?? [];
       const beforeBranchIds = branchesByUser.get(id) ?? [];
 
@@ -1136,7 +1138,7 @@ export class UsersService {
         arraysEqual(beforeBranchIds, targetBranchIds);
 
       if (unchanged) {
-        return toUserDto(existing, beforeRoles, beforeStationIds, beforeBranchIds);
+        return toUserDto(existing, existingRoles, beforeStationIds, beforeBranchIds);
       }
 
       const now = new Date();

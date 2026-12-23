@@ -1,6 +1,8 @@
 import type { Server } from 'node:http';
+import { isDeepStrictEqual } from 'node:util';
 import type { BranchDto, ContactDto, CustomerConfigDto, CustomerDto, Page } from '@vpm/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import type { Db } from '../../src/db/client.js';
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
 import {
@@ -10,6 +12,8 @@ import {
   checkVersionNotAudited,
   configVersionOf,
   errorOf,
+  errorWithoutDetails,
+  expectCreatedAtVersionOne,
   sendJson,
   staleVersion,
   versionOf,
@@ -60,10 +64,15 @@ describe('Record versions of customers and their data (#153, e2e)', { timeout: 3
     session: ApiSession = admin,
   ): Promise<ApiResult> => sendJson(server, session, 'put', path, body);
 
-  async function createdBody<T>(path: string, body: Record<string, unknown>): Promise<T> {
+  async function createdBody<T extends { version: number }>(
+    path: string,
+    body: Record<string, unknown>,
+  ): Promise<T> {
     const res = await sendJson(server, admin, 'post', path, body);
     expect(res.status).toBe(201);
-    return res.body as T;
+    const created = res.body as T;
+    expectCreatedAtVersionOne(created);
+    return created;
   }
   const createCustomer = () => createdBody<CustomerDto>('/customers', customerBody(0));
 
@@ -197,6 +206,50 @@ describe('Record versions of customers and their data (#153, e2e)', { timeout: 3
     checkUnchangedPut(context(), c),
   );
 
+  it('V-A2: coordinates that round to the stored value leave the branch unchanged', async () => {
+    const customer = await createCustomer();
+    const listPath = `/customers/${customer.id}/branches`;
+    const at = (latitude: number | null, longitude: number | null) => ({
+      ...branchBody(0),
+      latitude,
+      longitude,
+    });
+    const isAt = (dto: BranchDto, latitude: number | null, longitude: number | null) =>
+      dto.latitude === latitude && dto.longitude === longitude;
+
+    const branch = await createdBody<BranchDto>(listPath, at(10.123456, 106.654321));
+    const path = `${listPath}/${branch.id}`;
+    const auditBefore = await getMaxAuditId(db);
+    const same = await put(path, { ...at(10.1234561, 106.6543214), base_version: 1 });
+    expect(same.status).toBe(200);
+    expect((same.body as BranchDto).version).toBe(1);
+    expect(await getMaxAuditId(db)).toBe(auditBefore);
+
+    // Halfway between two stored values: whichever side it rounds to, sending it again is a no-op.
+    const half = at(10.1234565, -106.6543215);
+    const first = await put(path, { ...half, base_version: 1 });
+    expect(first.status).toBe(200);
+    const { version } = first.body as BranchDto;
+    const auditAfterFirst = await getMaxAuditId(db);
+    const second = await put(path, { ...half, base_version: version });
+    expect(second.status).toBe(200);
+    expect((second.body as BranchDto).version).toBe(version);
+    expect(await getMaxAuditId(db)).toBe(auditAfterFirst);
+
+    const rounded = await createdBody<BranchDto>(listPath, at(10.12345678, 106.65432149));
+    expectSafe(isAt(rounded, 10.123457, 106.654321), 'POST must store six decimals');
+
+    const zero = await createdBody<BranchDto>(listPath, at(0, null));
+    const zeroSame = await put(`${listPath}/${zero.id}`, { ...at(0, null), base_version: 1 });
+    expect(zeroSame.status).toBe(200);
+    expect((zeroSame.body as BranchDto).version).toBe(1);
+    expectSafe(isAt(zeroSame.body as BranchDto, 0, null), 'Zero and null must be kept');
+    const toNull = await put(`${listPath}/${zero.id}`, { ...at(null, 0), base_version: 1 });
+    expect(toNull.status).toBe(200);
+    expect((toNull.body as BranchDto).version).toBe(2);
+    expectSafe(isAt(toNull.body as BranchDto, null, 0), 'Zero and null must stay different');
+  });
+
   it.each(CASES)(
     'V-A7: concurrent PUTs of $name from one version give one 200, one 409',
     async (c) => checkConcurrentPuts(context(), c, await twoSessions()),
@@ -216,7 +269,10 @@ describe('Record versions of customers and their data (#153, e2e)', { timeout: 3
 
     const stored = (await sendJson(server, admin, 'get', path)).body as CustomerConfigDto;
     expect(stored.version).toBe(1);
-    expect(stored.d10_review_rules).toEqual(bodies[winner]!.d10_review_rules);
+    expectSafe(
+      isDeepStrictEqual(stored.d10_review_rules, bodies[winner]!.d10_review_rules),
+      'The stored config must be the one sent by the winner',
+    );
   });
 
   it.each(CASES)('V-A9: creating and editing $name never audits version', (c) =>
@@ -286,13 +342,13 @@ describe('Record versions of customers and their data (#153, e2e)', { timeout: 3
         stationIds: [station.id],
       });
       for (const res of await putAll(customer.id, branch.id, contact.id, eng)) {
-        expect(errorOf(res)).toEqual({ status: 403, code: 'FORBIDDEN', details: undefined });
+        expect(errorOf(res)).toEqual(errorWithoutDetails(403, 'FORBIDDEN'));
       }
     });
 
     it('V-A6: unknown ids are 404 without current_version', async () => {
       for (const res of await putAll(999999, 999999, 999999)) {
-        expect(errorOf(res)).toEqual({ status: 404, code: 'NOT_FOUND', details: undefined });
+        expect(errorOf(res)).toEqual(errorWithoutDetails(404, 'NOT_FOUND'));
       }
     });
 
@@ -302,7 +358,7 @@ describe('Record versions of customers and their data (#153, e2e)', { timeout: 3
         await put(`${base}/branches/${branch.id}`, { ...branchBody(1), base_version: STALE }),
         await put(`${base}/contacts/${contact.id}`, { ...contactBody(1), base_version: STALE }),
       ]) {
-        expect(errorOf(res)).toEqual({ status: 404, code: 'NOT_FOUND', details: undefined });
+        expect(errorOf(res)).toEqual(errorWithoutDetails(404, 'NOT_FOUND'));
       }
     });
   });

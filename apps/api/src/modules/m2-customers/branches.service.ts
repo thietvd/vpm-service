@@ -38,6 +38,11 @@ function toBranchDto(row: BranchRow): BranchDto {
   };
 }
 
+/** Rounds to the six decimals of `numeric(9,6)`, so that comparing and storing see one value. */
+function toStoredCoordinate(value: number | null): number | null {
+  return value === null ? null : Number(value.toFixed(6));
+}
+
 @Injectable()
 export class BranchesService {
   constructor(
@@ -199,8 +204,8 @@ export class BranchesService {
         address: input.address,
         type: canonicalType,
         cit_company: input.cit_company,
-        latitude: input.latitude,
-        longitude: input.longitude,
+        latitude: toStoredCoordinate(input.latitude),
+        longitude: toStoredCoordinate(input.longitude),
         created_at: now,
         created_by: caller.userId,
         updated_at: now,
@@ -259,13 +264,15 @@ export class BranchesService {
             })
           : null;
 
+      const latitude = toStoredCoordinate(input.latitude);
+      const longitude = toStoredCoordinate(input.longitude);
       const unchanged =
         existing.name === input.name &&
         existing.address === input.address &&
         existing.type === canonicalType &&
         existing.cit_company === input.cit_company &&
-        existing.latitude === input.latitude &&
-        existing.longitude === input.longitude;
+        existing.latitude === latitude &&
+        existing.longitude === longitude;
 
       if (unchanged) {
         return toBranchDto(existing);
@@ -279,8 +286,8 @@ export class BranchesService {
           address: input.address,
           type: canonicalType,
           cit_company: input.cit_company,
-          latitude: input.latitude,
-          longitude: input.longitude,
+          latitude,
+          longitude,
           version: existing.version + 1,
           updated_at: now,
           updated_by: caller.userId,

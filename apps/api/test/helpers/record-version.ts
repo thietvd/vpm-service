@@ -78,14 +78,37 @@ export async function sendJson(
   return { status: res.status, body: res.body as unknown };
 }
 
-/** Only `code` and `details`: safe to print, unlike the full body of a user or contact. */
-export function errorOf(res: ApiResult): { status: number; code: unknown; details: unknown } {
-  const body = (res.body ?? {}) as { code?: unknown; details?: unknown };
-  return { status: res.status, code: body.code, details: body.details };
+/** What a test may print about an error response: never the body or the values in `details`. */
+export interface SafeError {
+  status: number;
+  code: string | undefined;
+  detailKeys: string[];
+  currentVersion: number | null | undefined;
 }
 
-export function staleVersion(currentVersion: number | null) {
-  return { status: 409, code: 'STALE_VERSION', details: { current_version: currentVersion } };
+export function errorOf(res: ApiResult): SafeError {
+  const body = (res.body ?? {}) as { code?: unknown; details?: Record<string, unknown> };
+  const current = body.details?.['current_version'];
+  return {
+    status: res.status,
+    code: res.status >= 400 && typeof body.code === 'string' ? body.code : undefined,
+    detailKeys: Object.keys(body.details ?? {}),
+    currentVersion: typeof current === 'number' || current === null ? current : undefined,
+  };
+}
+
+export function staleVersion(currentVersion: number | null): SafeError {
+  return { status: 409, code: 'STALE_VERSION', detailKeys: ['current_version'], currentVersion };
+}
+
+/** An error without `details`, so nothing (such as `current_version`) leaks. */
+export function errorWithoutDetails(status: number, code: string): SafeError {
+  return { status, code, detailKeys: [], currentVersion: undefined };
+}
+
+/** V-A1: the response of the POST itself already carries version 1. */
+export function expectCreatedAtVersionOne(created: { version: number }): void {
+  expect(created.version, 'version in the POST response').toBe(1);
 }
 
 type VersionedDto = Record<string, unknown> & { version: number };
