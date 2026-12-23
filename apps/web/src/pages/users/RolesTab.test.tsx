@@ -6,7 +6,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter } from 'react-router';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectExactIdSet, expectSafe } from '../../../e2e/helpers-core';
 import { createDeferred } from '../../../test/helpers/deferred';
 import { expectK7Invalidated, expectK7Untouched, seedK7Cache } from '../../../test/helpers/k7';
@@ -27,7 +27,6 @@ import {
   setupUserForm,
   type,
   USER_A,
-  type Handler,
 } from '../../../test/helpers/users-form';
 import type {
   ResponsiveRecordAction,
@@ -71,36 +70,50 @@ const ADMIN = role(1, 'ADMIN', 'Vai Quản Trị', ['role.manage']);
 const KHO = role(20, 'QL_KHO', 'Vai Kho', ['customer.view']);
 const PHU = role(21, 'QL_PHU', 'Vai Phụ', ['team.view']);
 
-/** Chờ sang mili giây kế, để bản tải sau ghi luôn mới hơn mốc ghi. */
-async function nextTick(): Promise<void> {
-  const at = Date.now();
-  while (Date.now() === at) await Promise.resolve();
+/** Giờ giả đứng yên, chỉ tăng khi GET trả về, để bản tải sau ghi luôn mới hơn mốc ghi. */
+const advanceClock = () => vi.setSystemTime(Date.now() + 1);
+
+/** Làm như máy chủ: lệch phiên bản thì 409, đúng thì lưu và chỉ tăng khi có trường đổi thật. */
+function applyPut(current: RoleDto, body: Record<string, unknown>): RoleDto {
+  const { base_version: baseVersion, ...rest } = body;
+  if (baseVersion !== current.version) {
+    throw new ApiRequestError(409, 'STALE_VERSION', RAW_CANARY);
+  }
+  const next = { ...current, ...rest };
+  return JSON.stringify(next) === JSON.stringify(current)
+    ? current
+    : { ...next, version: current.version + 1 };
 }
 
-function mockRoles(handler?: Handler, preference: Record<string, unknown> = {}) {
-  let roles = [ADMIN, KHO, PHU];
+/** `serve` trả lời như máy chủ, để ca giữ phản hồi lại rồi mới cho chạy. Không tự tăng giờ. */
+type RolesHandler = (method: string, path: string, serve: () => unknown) => unknown;
+
+function mockRoles(handler?: RolesHandler, preference: Record<string, unknown> = {}) {
+  const roles = new Map([ADMIN, KHO, PHU].map((item) => [item.id, item]));
   const api = mockApi([USER_A], (method, path, body) => {
-    const handled = handler ? handler(method, path, body) : NOT_HANDLED;
-    if (handled !== NOT_HANDLED) return handled;
-    if (method === 'GET' && path === '/roles') return nextTick().then(() => roles);
-    if (method === 'GET' && path === '/me/preferences') {
-      return { screen_code: 'AD-01', columns_json: null, filters_json: null, ...preference };
-    }
-    if (method === 'PUT' && path === '/me/preferences') {
-      return body;
-    }
-    const id = Number(/^\/roles\/(\d+)$/.exec(path)?.[1]);
-    const current = roles.find((item) => item.id === id);
-    if (method === 'PUT' && current) {
-      const { base_version: baseVersion, ...rest } = body;
-      if (baseVersion !== current.version) {
-        throw new ApiRequestError(409, 'STALE_VERSION', RAW_CANARY);
+    const serve = () => {
+      if (method === 'GET' && path === '/roles') return [...roles.values()];
+      if (method === 'GET' && path === '/me/preferences') {
+        return { screen_code: 'AD-01', columns_json: null, filters_json: null, ...preference };
       }
-      const next = { ...current, ...rest, version: current.version + 1 };
-      roles = roles.map((item) => (item.id === id ? next : item));
-      return next;
-    }
-    return NOT_HANDLED;
+      if (method === 'PUT' && path === '/me/preferences') return body;
+      if (method === 'POST' && path === '/roles') {
+        const created = { ...role(30, '', ''), ...body };
+        roles.set(30, created);
+        return created;
+      }
+      const id = Number(/^\/roles\/(\d+)$/.exec(path)?.[1]);
+      if (method === 'PUT' && roles.has(id)) {
+        const next = applyPut(roles.get(id)!, body);
+        roles.set(id, next);
+        return next;
+      }
+      return NOT_HANDLED;
+    };
+    const handled = handler ? handler(method, path, serve) : NOT_HANDLED;
+    if (handled !== NOT_HANDLED) return handled;
+    if (method === 'GET' && path === '/roles') advanceClock();
+    return serve();
   });
   const roleGets = () =>
     api.requests.filter((item) => item.method === 'GET' && item.path === '/roles').length;
@@ -131,6 +144,15 @@ const createButton = () =>
 const editButton = (name: string) =>
   screen.getByRole<HTMLButtonElement>('button', { name: `Sửa vai trò ${name}` });
 
+const deniedError = (status: 403 | 404) =>
+  new ApiRequestError(status, status === 403 ? 'FORBIDDEN' : 'NOT_FOUND', RAW_CANARY);
+
+async function openCreate(): Promise<void> {
+  await waitForSafe(() => !createButton().disabled, 'Nút Tạo phải bấm được');
+  fireEvent.click(createButton());
+  expectSafe(!noDialog(), 'Hộp tạo phải mở');
+}
+
 async function openEdit(name: string): Promise<void> {
   await waitForSafe(() => !editButton(name).disabled, 'Nút Sửa phải bấm được');
   fireEvent.click(editButton(name));
@@ -153,6 +175,15 @@ function editPayload(): RoleFormSubmitPayload {
   };
 }
 
+function createPayload(): RoleFormSubmitPayload {
+  const { target } = modalSpy.latest!;
+  return {
+    kind: 'create',
+    openSeq: target.openSeq,
+    input: { code: 'QL_CU', name_vi: 'Lượt Cũ', name_en: 'Old Round', permissions: [] },
+  };
+}
+
 /** Thay hai lệnh ghi bằng hàm không bao giờ xong, để đếm số lần màn gọi hook. */
 function spyWrites() {
   const calls = vi.fn(() => new Promise<never>(() => {}));
@@ -167,6 +198,14 @@ function spyWrites() {
 
 describe('AD-01 RolesTab', () => {
   setupUserForm();
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-20T08:00:00Z') });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
   it('08-19.1: dòng ADMIN khóa Sửa, có chú thích, gọi thẳng hàm xử lý cũng không mở hộp', async () => {
     mockRoles();
@@ -223,24 +262,23 @@ describe('AD-01 RolesTab', () => {
 
   it('08-S5b.1: lệnh ghi vai trò đang chờ không khóa thẻ Người dùng, quay lại thì tải mới và thoát pha chờ', async () => {
     const pending = createDeferred<void>();
-    const { writes } = mockRoles((method, path) => {
-      if (method === 'PUT' && path === '/roles/20') {
-        return pending.promise.then(() => ({ ...KHO, name_vi: 'Vai Kho Mới', version: 2 }));
-      }
-      if (method === 'GET' && path === '/roles' && released) {
-        return nextTick().then(() => [ADMIN, { ...KHO, name_vi: 'Vai Kho Mới', version: 2 }, PHU]);
-      }
-      return NOT_HANDLED;
-    });
-    let released = false;
+    const { writes } = mockRoles((method, path, serve) =>
+      method === 'PUT' && path === '/roles/20' ? pending.promise.then(serve) : NOT_HANDLED,
+    );
     renderIn(<UsersPage />);
     const openTab = (name: string) =>
       fireEvent.click(screen.getByRole('tab', { name, hidden: true }));
     openTab('Vai trò');
     await screen.findByTestId('role-row-20');
     await openEdit('Vai Kho');
+    type('Tên tiếng Việt', 'Vai Kho Mới');
     fireEvent.click(saveButton());
     await waitForSafe(() => writes().length === 1, 'Phải gửi PUT vai trò');
+    const { body } = writes()[0]!;
+    expectSafe(
+      body['name_vi'] === 'Vai Kho Mới' && body['base_version'] === 1,
+      'PUT phải mang tên vừa sửa và phiên bản lúc mở',
+    );
 
     openTab('Người dùng');
     await screen.findByTestId('user-row-101');
@@ -255,7 +293,6 @@ describe('AD-01 RolesTab', () => {
     fireEvent.click(saveButton());
     await waitForSafe(() => writes().length === 2 && noDialog(), 'Phải lưu được người dùng');
 
-    released = true;
     await act(async () => {
       pending.resolve();
       await Promise.resolve();
@@ -294,59 +331,219 @@ describe('AD-01 RolesTab', () => {
     expect(writes().length).toBe(1);
   });
 
-  it.each([403, 404] as const)(
-    '08-S6b.1: GET /roles trả %i khi hộp sửa đang mở thì đóng hộp, xóa cache và bảng, khóa Tạo, thử lại được',
-    async (status) => {
-      let denied = false;
-      const { roleGets } = mockRoles((method, path) => {
-        if (method === 'GET' && path === '/roles' && denied) {
-          throw new ApiRequestError(status, status === 403 ? 'FORBIDDEN' : 'NOT_FOUND', RAW_CANARY);
-        }
-        return NOT_HANDLED;
+  it('08-S5b.3: danh sách tải về đúng bằng mốc ghi thì còn chờ và cho tải lại, mới hơn thì mở khóa', async () => {
+    let sameMoment = false;
+    const { writes, roleGets } = mockRoles((method, path, serve) =>
+      method === 'GET' && path === '/roles' && sameMoment ? serve() : NOT_HANDLED,
+    );
+    const { queryClient } = renderIn(<RolesTab />);
+    await screen.findByTestId('role-row-20');
+    await openEdit('Vai Kho');
+    type('Tên tiếng Việt', 'Vai Kho Mới');
+    sameMoment = true;
+    const writtenAt = Date.now();
+    fireEvent.click(saveButton());
+    await waitForSafe(
+      () => screen.queryByTestId('role-row-20')?.textContent?.includes('Vai Kho Mới') === true,
+      'GET sau ghi phải về',
+    );
+    expect(queryClient.getQueryState(ROLES_KEY)?.dataUpdatedAt).toBe(writtenAt);
+    expectSafe(
+      createButton().disabled && pageShows('nhưng chưa tải lại được danh sách.'),
+      'Bằng mốc ghi thì chưa được mở khóa, phải cho tải lại',
+    );
+    sameMoment = false;
+    const before = roleGets();
+    fireEvent.click(screen.getByRole('button', { name: 'Tải lại' }));
+    await waitForSafe(() => !createButton().disabled, 'Mới hơn mốc ghi thì phải mở khóa');
+    expect(roleGets()).toBe(before + 1);
+    expect(writes().length).toBe(1);
+  });
+
+  it.each([
+    [403, 'tạo'],
+    [404, 'tạo'],
+    [403, 'sửa'],
+    [404, 'sửa'],
+  ] as const)(
+    '08-S6b.1: GET /roles trả %i khi hộp %s đang mở thì đóng hộp, xóa cache và bảng, callback cũ không ghi, khóa Tạo đến khi đọc lại được',
+    async (status, kind) => {
+      let gets = 0;
+      const pending = createDeferred<void>();
+      const { writes } = mockRoles((method, path, serve) => {
+        if (method !== 'GET' || path !== '/roles') return NOT_HANDLED;
+        gets += 1;
+        if (gets === 2) throw deniedError(status);
+        return gets === 3 ? pending.promise.then(serve) : NOT_HANDLED;
       });
       const { queryClient } = renderIn(<RolesTab />);
       await screen.findByTestId('role-row-20');
-      await openEdit('Vai Kho');
+      if (kind === 'tạo') {
+        await openCreate();
+      } else {
+        await openEdit('Vai Kho');
+      }
       type('Tên tiếng Việt', 'Nháp Bí Mật');
-      denied = true;
+      const { onSubmit } = modalSpy.latest!;
+      const payload = kind === 'tạo' ? createPayload() : editPayload();
       await act(() => queryClient.refetchQueries({ queryKey: ROLES_KEY }));
-      await waitForSafe(noDialog, 'Nguồn bị từ chối thì phải đóng hộp sửa');
+      await waitForSafe(noDialog, 'Nguồn bị từ chối thì phải đóng hộp');
       expectSafe(queryClient.getQueryData(ROLES_KEY) === undefined, 'Cache vai trò phải được xóa');
       expectSafe(
         !pageShows('Vai Kho') && !pageShows('Nháp Bí Mật') && !pageShows(RAW_CANARY),
         'Không được còn bảng, nhãn cũ hay nháp',
       );
-      expectSafe(createButton().disabled, 'Chưa đọc lại được thì khóa nút Tạo');
-      const count = roleGets();
-      denied = false;
+      const submitOld = () =>
+        act(async () => {
+          onSubmit(payload);
+          await Promise.resolve();
+        });
+      await submitOld();
+      expectSafe(writes().length === 0, 'Callback cũ không được gửi lệnh ghi');
+      expectSafe(createButton().disabled, 'Bị từ chối thì khóa nút Tạo');
+
       fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+      await waitForSafe(() => gets === 3, 'Thử lại phải gọi GET đúng một lần');
+      await submitOld();
+      expectSafe(
+        writes().length === 0 && createButton().disabled && noDialog(),
+        'Đang đọc lại thì vẫn khóa, callback cũ không được ghi',
+      );
+      await act(async () => {
+        pending.resolve();
+        await Promise.resolve();
+      });
       await screen.findByTestId('role-row-20');
-      expect(roleGets()).toBe(count + 1);
       await waitForSafe(() => !createButton().disabled, 'Đọc lại được thì mở nút Tạo');
-      expectSafe(noDialog(), 'Hộp cũ không được tự mở lại');
+      expect(gets).toBe(3);
+      expectSafe(
+        noDialog() && !pageShows('Nháp Bí Mật') && writes().length === 0,
+        'Hộp và nháp cũ không được tự mở lại',
+      );
     },
   );
 
-  it('08-S6b.2: ghi xong mà GET trả 403 thì vẫn báo đã lưu nhưng không còn tên vai trò', async () => {
-    let denied = false;
-    const { writes } = mockRoles((method, path) => {
-      if (method === 'GET' && path === '/roles' && denied) {
-        throw new ApiRequestError(403, 'FORBIDDEN', RAW_CANARY);
-      }
-      return NOT_HANDLED;
-    });
-    renderIn(<RolesTab />);
-    await screen.findByTestId('role-row-20');
-    await openEdit('Vai Kho');
-    denied = true;
-    fireEvent.click(saveButton());
+  const SAVED_GENERIC = 'Đã lưu, nhưng chưa tải lại được danh sách vai trò.';
+
+  /** Nguồn đã bị từ chối sau ghi. Bấm thử lại, giữ GET rồi cho lỗi 500, rồi đọc lại được. */
+  async function expectNameStaysHidden(
+    retryGate: PromiseWithResolvers<void>,
+    writes: () => readonly unknown[],
+  ): Promise<void> {
+    const hidden = () => !pageShows('Vai Kho') && !pageShows('Vai Mới') && !pageShows(RAW_CANARY);
     await waitForSafe(
-      () => noDialog() && pageShows('Đã lưu, nhưng chưa tải lại được danh sách vai trò.'),
+      () => noDialog() && pageShows(SAVED_GENERIC),
       'Phải phân biệt đã lưu với chưa tải lại được',
     );
-    expectSafe(!pageShows('Vai Kho'), 'Không được còn nhãn của nguồn bị từ chối');
-    expect(writes().length).toBe(1);
-  });
+    expectSafe(hidden(), 'Bị từ chối thì không được còn tên vai trò');
+    fireEvent.click(screen.getByRole('button', { name: 'Tải lại' }));
+    await waitForSafe(
+      () => screen.queryByRole('button', { name: 'Thử lại' }) === null,
+      'GET thử lại phải đang chờ',
+    );
+    expectSafe(hidden(), 'Đang thử lại thì tên vai trò không được hiện lại');
+    await act(async () => {
+      retryGate.reject(new ApiRequestError(500, 'INTERNAL_ERROR', RAW_CANARY));
+      await Promise.resolve();
+    });
+    await waitForSafe(() => pageShows(SAVED_GENERIC), 'Thử lại lỗi thì vẫn báo đã lưu');
+    expectSafe(
+      hidden() && createButton().disabled,
+      'Thử lại lỗi thì tên vai trò không được hiện lại',
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Tải lại' }));
+    await screen.findByTestId('role-row-20');
+    await waitForSafe(() => !createButton().disabled, 'Đọc lại được thì mở nút Tạo');
+    expectSafe(writes().length === 1, 'Thử lại không được gửi lại lệnh ghi');
+  }
+
+  /** Ghi xong thì GET bị từ chối, GET thử lại bị giữ, các GET sau đọc được. */
+  function mockDeniedAfterWrite(denyGate: Promise<void>) {
+    const retryGate = createDeferred<void>();
+    let gets = 0;
+    const api = mockRoles((method, path, serve) => {
+      if (method !== 'GET' || path !== '/roles') return NOT_HANDLED;
+      gets += 1;
+      if (gets === 2) return denyGate.then(serve);
+      return gets === 3 ? retryGate.promise.then(serve) : NOT_HANDLED;
+    });
+    return { ...api, retryGate };
+  }
+
+  it.each([403, 404] as const)(
+    '08-S6b.2: ghi xong mà GET trả %i thì báo đã lưu không kèm tên, thử lại đang chờ hay lỗi 500 cũng không hiện lại tên',
+    async (status) => {
+      const denyGate = createDeferred<void>();
+      const { writes, retryGate } = mockDeniedAfterWrite(denyGate.promise);
+      renderIn(<RolesTab />);
+      await screen.findByTestId('role-row-20');
+      await openEdit('Vai Kho');
+      type('Tên tiếng Việt', 'Vai Kho Mới');
+      fireEvent.click(saveButton());
+      await waitForSafe(noDialog, 'Lưu xong phải đóng hộp');
+      await act(async () => {
+        denyGate.reject(deniedError(status));
+        await Promise.resolve();
+      });
+      await expectNameStaysHidden(retryGate, writes);
+    },
+  );
+
+  it.each([
+    [403, 'sửa', 'trước'],
+    [404, 'sửa', 'trước'],
+    [403, 'tạo', 'sau'],
+    [404, 'tạo', 'sau'],
+  ] as const)(
+    '08-S6b.3: GET trả %i về trước, hàm lưu của hộp %s nhận kết quả %s khi màn dựng lại thì tên cũng không hiện lại',
+    async (status, kind, order) => {
+      const denyGate = createDeferred<void>();
+      const saveGate = createDeferred<void>();
+      const { writes, retryGate } = mockDeniedAfterWrite(denyGate.promise);
+      const real = roleQueries.useRoleMutations;
+      vi.spyOn(roleQueries, 'useRoleMutations').mockImplementation(() => {
+        const handle = real();
+        return {
+          ...handle,
+          create: (params) => handle.create(params).finally(() => saveGate.promise),
+          update: (params) => handle.update(params).finally(() => saveGate.promise),
+        };
+      });
+      const { queryClient } = renderIn(<RolesTab />);
+      await screen.findByTestId('role-row-20');
+      if (kind === 'tạo') {
+        await openCreate();
+        type('Mã', 'QL_MOI');
+        type('Tên tiếng Việt', 'Vai Mới');
+        type('Tên tiếng Anh', 'Vai Mới');
+      } else {
+        await openEdit('Vai Kho');
+        type('Tên tiếng Việt', 'Vai Kho Mới');
+      }
+      fireEvent.click(saveButton());
+      await waitForSafe(
+        () => queryClient.getQueryState(ROLES_KEY)?.fetchStatus === 'fetching',
+        'Ghi xong phải GET lại',
+      );
+      if (order === 'trước') {
+        // Nhả kết quả ghi ngay lúc nguồn bị xóa, khi React chưa kịp dựng lại màn.
+        queryClient.getQueryCache().subscribe((event) => {
+          if (event.type === 'removed') saveGate.resolve();
+        });
+      }
+      await act(async () => {
+        denyGate.reject(deniedError(status));
+        if (order === 'trước') await saveGate.promise;
+        await Promise.resolve();
+      });
+      await waitForSafe(() => pageShows(SAVED_GENERIC), 'Nguồn phải bị từ chối');
+      await act(async () => {
+        saveGate.resolve();
+        await Promise.resolve();
+      });
+      await expectNameStaysHidden(retryGate, writes);
+    },
+  );
 
   it('08-S3b.1: callback của lượt mở trước không gửi lệnh cho lượt mở sau của cùng vai trò', async () => {
     const { writes } = mockRoles();
@@ -400,22 +597,24 @@ describe('AD-01 RolesTab', () => {
   });
 
   it('08-S3b.4: rời thẻ khi đang ghi thì ghi xong vẫn làm mới đủ khóa', async () => {
-    const pending = createDeferred<RoleDto>();
-    const { writes } = mockRoles((method, path) =>
-      method === 'PUT' && path === '/roles/20' ? pending.promise : NOT_HANDLED,
+    const pending = createDeferred<void>();
+    const { writes } = mockRoles((method, path, serve) =>
+      method === 'PUT' && path === '/roles/20' ? pending.promise.then(serve) : NOT_HANDLED,
     );
     const { queryClient, setShown } = renderIn(<RolesTab />);
     await screen.findByTestId('role-row-20');
     await openEdit('Vai Kho');
+    type('Tên tiếng Việt', 'Vai Kho Mới');
     fireEvent.click(saveButton());
     await waitForSafe(() => writes().length === 1, 'Phải gửi PUT');
+    expectSafe(writes()[0]!.body['name_vi'] === 'Vai Kho Mới', 'PUT phải mang tên vừa sửa');
     setShown(false);
     const [stations, candidates, users, user, teams, equipment, sla, audit] = seedK7Cache(
       queryClient,
       ME_ID,
     );
     await act(async () => {
-      pending.resolve({ ...KHO, version: 2 });
+      pending.resolve();
       await Promise.resolve();
     });
     await waitForSafe(
@@ -431,6 +630,34 @@ describe('AD-01 RolesTab', () => {
       queryClient,
       [stations!, equipment!, sla!],
       'Khóa không liên quan phải giữ nguyên',
+    );
+  });
+
+  it('08-S3b.5: callback đóng và tải bản mới của lượt trước không đụng hộp và xung đột của lượt sau', async () => {
+    mockRoles((method) => {
+      if (method === 'PUT') throw new ApiRequestError(409, 'STALE_VERSION', RAW_CANARY);
+      return NOT_HANDLED;
+    });
+    renderIn(<RolesTab />);
+    await screen.findByTestId('role-row-20');
+    await openEdit('Vai Kho');
+    const { onClose, onLatestLoaded } = modalSpy.latest!;
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Hủy' }));
+    await waitForSafe(noDialog, 'Hộp phải đóng');
+    await openEdit('Vai Kho');
+    type('Tên tiếng Việt', 'Vai Kho Mới');
+    fireEvent.click(saveButton());
+    const hasConflict = () => pageShows(i18n.t('users:roles.form.conflict'));
+    await waitForSafe(hasConflict, 'Cảnh dựng: lượt sau phải có xung đột');
+    act(() => onLatestLoaded());
+    expectSafe(
+      hasConflict() && saveButton().disabled,
+      'Callback cũ không được xóa xung đột của lượt sau',
+    );
+    act(() => onClose());
+    expectSafe(
+      !noDialog() && field('Tên tiếng Việt').value === 'Vai Kho Mới',
+      'Callback cũ không được đóng hộp của lượt sau',
     );
   });
 

@@ -4,7 +4,7 @@ import type { Permission, RoleDto } from '@vpm/shared';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter } from 'react-router';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectExactIdSet, expectSafe } from '../../../e2e/helpers-core';
 import { createDeferred } from '../../../test/helpers/deferred';
 import { createTestQueryClient } from '../../../test/helpers/query';
@@ -45,11 +45,8 @@ const VIEW_CUSTOMER = 'Xem khách hàng';
 const MANAGE_SLA = 'Quản lý SLA và lịch làm việc';
 const MANAGE_USER = 'Quản lý người dùng';
 
-/** Chờ sang mili giây kế, để bản tải sau ghi luôn mới hơn mốc ghi. */
-async function nextTick(): Promise<void> {
-  const at = Date.now();
-  while (Date.now() === at) await Promise.resolve();
-}
+/** Giờ giả đứng yên, chỉ tăng khi GET trả về, để bản tải sau ghi luôn mới hơn mốc ghi. */
+const advanceClock = () => vi.setSystemTime(Date.now() + 1);
 
 /** Làm như máy chủ: lệch phiên bản thì 409, đúng thì lưu và chỉ tăng khi có trường đổi thật. */
 function applyPut(current: RoleDto, body: Record<string, unknown>): RoleDto {
@@ -70,7 +67,10 @@ function mockRoles(handler?: Handler) {
   const api = mockApi([], (method, path, body) => {
     const handled = handler ? handler(method, path, body) : NOT_HANDLED;
     if (handled !== NOT_HANDLED) return handled;
-    if (method === 'GET' && path === '/roles') return nextTick().then(() => [...store.values()]);
+    if (method === 'GET' && path === '/roles') {
+      advanceClock();
+      return [...store.values()];
+    }
     const id = Number(/^\/roles\/(\d+)$/.exec(path)?.[1]);
     if (method === 'PUT' && store.has(id)) {
       const next = applyPut(store.get(id)!, body);
@@ -133,6 +133,14 @@ const alertText = () =>
 
 describe('AD-01 RoleFormModal', () => {
   setupUserForm();
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-20T08:00:00Z') });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
   it('08-18.1: tạo vai trò gửi đúng bốn trường, đóng hộp, báo đã lưu và thấy dòng mới', async () => {
     const { writes } = mockRoles();

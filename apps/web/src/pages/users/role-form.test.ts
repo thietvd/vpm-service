@@ -1,4 +1,4 @@
-import { PERMISSIONS, type Permission, type RoleDto } from '@vpm/shared';
+import type { Permission, RoleDto } from '@vpm/shared';
 import { describe, it } from 'vitest';
 import { expectExactIdSet, expectSafe } from '../../../e2e/helpers-core';
 import {
@@ -8,6 +8,26 @@ import {
   validateRoleDraft,
   type RoleDraft,
 } from './role-form';
+
+/** Viết thẳng, không lấy từ mã sản phẩm, để danh mục đổi thì ca phải đỏ. */
+const ALL_PERMISSIONS: Permission[] = [
+  'user.manage',
+  'role.manage',
+  'station.manage',
+  'team.view',
+  'team.manage',
+  'catalog.manage',
+  'settings.manage',
+  'audit.view',
+  'audit.view_auth',
+  'customer.view',
+  'customer.manage',
+  'contact.manage',
+  'equipment.view',
+  'equipment.manage',
+  'equipment.view_sensitive',
+  'sla.manage',
+];
 
 function makeRole(overrides: Partial<RoleDto> = {}): RoleDto {
   return {
@@ -97,8 +117,8 @@ describe('role-form (AD-01)', () => {
     expectSafe(
       same(buildRoleCreateInput(draft({ permissions: [] })).permissions, []) &&
         same(
-          buildRoleCreateInput(draft({ permissions: [...PERMISSIONS].reverse() })).permissions,
-          PERMISSIONS,
+          buildRoleCreateInput(draft({ permissions: [...ALL_PERMISSIONS].reverse() })).permissions,
+          ALL_PERMISSIONS,
         ),
       'Không quyền hoặc đủ quyền đều gửi đúng tập',
     );

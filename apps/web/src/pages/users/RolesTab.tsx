@@ -97,13 +97,15 @@ export function RolesTab() {
     sourcesReady: source.isReady,
   });
 
-  // Đổi phạm vi, hoặc danh sách bị từ chối khi đang sửa, thì bỏ hộp cùng nháp và lỗi của nó.
-  if (
-    modal !== null &&
-    (modal.scope !== scopeGenAtRender || (editId !== null && denied.deniedError !== null))
-  ) {
+  // Đổi phạm vi, hoặc danh sách bị từ chối, thì bỏ hộp cùng nháp và lỗi của nó.
+  const isDenied = denied.deniedError !== null;
+  if (modal !== null && (modal.scope !== scopeGenAtRender || isDenied)) {
     setModal(null);
     setSubmitError(null);
+  }
+  // Xóa hẳn chứ không chỉ ẩn, vì bấm thử lại là hết trạng thái bị từ chối dù chưa đọc lại được.
+  if (savedRole !== null && isDenied) {
+    setSavedRole(null);
   }
 
   const isListFreshAfterWrite =
@@ -176,15 +178,21 @@ export function RolesTab() {
     setModal({ ...next, openSeq: openSeqRef.current, scope: scopeGenAtRender });
   };
 
-  const closeModal = () => {
-    if (submittingRef.current) {
+  // Hộp của lượt trước có thể còn giữ callback, nên chỉ nhận lời gọi của lượt đang mở.
+  const isActiveOpen = (openSeq: number) => activeModalRef.current?.openSeq === openSeq;
+
+  const closeModal = (openSeq: number) => {
+    if (submittingRef.current || !isActiveOpen(openSeq)) {
       return;
     }
     setModal(null);
     setSubmitError(null);
   };
 
-  const handleLatestLoaded = () => {
+  const handleLatestLoaded = (openSeq: number) => {
+    if (!isActiveOpen(openSeq)) {
+      return;
+    }
     setConflictSeq(null);
     setSubmitError(null);
   };
@@ -273,9 +281,7 @@ export function RolesTab() {
   const listError = denied.deniedError ?? rolesQuery.error;
   // GET đã xong nhưng chưa mới hơn mốc ghi: không tự thoát được, phải cho tải lại.
   const isListIdle = source.isReady && !rolesQuery.isFetching;
-  // Danh sách bị từ chối thì không hiện tên vai trò nào nữa, kể cả vai trò vừa lưu.
-  const savedName =
-    savedRole !== null && denied.deniedError === null ? roleDisplayName(savedRole, language) : null;
+  const savedName = savedRole !== null ? roleDisplayName(savedRole, language) : null;
 
   const renderNotice = () => {
     if (syncState.phase === 'session_refresh_failed') {
@@ -407,8 +413,8 @@ export function RolesTab() {
           latest={latest}
           isSubmitting={isSaving}
           submitError={submitError}
-          onLatestLoaded={handleLatestLoaded}
-          onClose={closeModal}
+          onLatestLoaded={() => handleLatestLoaded(modal.openSeq)}
+          onClose={() => closeModal(modal.openSeq)}
           onSubmit={(payload) => void handleSubmit(payload)}
         />
       ) : null}
