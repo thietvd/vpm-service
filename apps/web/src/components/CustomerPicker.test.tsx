@@ -117,6 +117,7 @@ function setup(
   return {
     changes,
     queryClient,
+    session,
     setProps: (next: HarnessProps) => view.rerender(tree(next)),
   };
 }
@@ -459,5 +460,25 @@ describe('CustomerPicker', () => {
       select().value === 'Tên Dự Phòng' && !shows('Khách 7'),
       'Bị từ chối thì fallbackLabel phải thay tên trong trang',
     );
+  });
+
+  it('10-9.17: khách hàng bị từ chối với người trước, đổi người thì tên lấy ngay từ trang của người mới', async () => {
+    const { countOf } = mockCustomers((path) => {
+      if (path === '/customers/60') throw new ApiRequestError(403, 'FORBIDDEN', RAW_CANARY);
+      return undefined;
+    });
+    const queryClient = createTestQueryClient();
+    const otherKey = ['customers', 'listCustomers', 6, { page: 1, page_size: 50 }];
+    queryClient.setQueryData(otherKey, { items: [customer(60, 'Khách Của B')], total: 1 });
+    const { session } = setup({ value: 60 }, { queryClient });
+    await screen.findByTestId('source-error-customer');
+    const before = countOf('/customers/60');
+    act(() =>
+      session.update({
+        me: makeMe({ id: 6, roles: ['QL_MAU'], permissions: ['customer.view'] }),
+      }),
+    );
+    expectSafe(shows('Khách Của B'), 'Người mới phải thấy tên trong trang của mình');
+    expect(countOf('/customers/60')).toBe(before);
   });
 });

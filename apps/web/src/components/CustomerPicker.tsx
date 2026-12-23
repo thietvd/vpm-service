@@ -77,14 +77,14 @@ export function CustomerPicker({
   const items = isListReady ? (list.data?.items ?? []) : [];
 
   // Chi tiết của giá trị đang chọn bị từ chối thì dòng trong trang có thể là bản cũ của cache, nên
-  // không được cấp lại tên cho đến khi GET thử lại thành công.
+  // không được cấp lại tên cho đến khi GET thử lại thành công. Dấu này là của riêng người đang đăng nhập.
   const selectedDenied = useDeniedQuery(customersKeys.getCustomer(userId, value));
   const isSelectedDenied = selectedDenied.deniedError !== null;
-  const [untrustedId, setUntrustedId] = useState<number | null>(null);
-  if (isSelectedDenied && untrustedId !== value) {
-    setUntrustedId(value);
+  const [untrusted, setUntrusted] = useState<{ userId: number | null; id: number } | null>(null);
+  const isUntrusted = value !== null && untrusted?.id === value && untrusted.userId === userId;
+  if (isSelectedDenied && value !== null && !isUntrusted) {
+    setUntrusted({ userId, id: value });
   }
-  const isUntrusted = value !== null && untrustedId === value;
   const trustedItems = isUntrusted ? items.filter((item) => item.id !== value) : items;
   const isInPage = trustedItems.some((item) => item.id === value);
   const needsSelected = isListReady && value !== null && !isInPage && fallbackLabel === null;
@@ -93,7 +93,7 @@ export function CustomerPicker({
     selectedDenied,
   );
   if (isUntrusted && selected.isReady) {
-    setUntrustedId(null);
+    setUntrusted(null);
   }
 
   const options = trustedItems.map((item) => ({ value: String(item.id), label: item.name }));

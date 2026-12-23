@@ -30,6 +30,7 @@ import { useSession } from '../../session/useSession';
 import { useSessionReady } from '../../session/useSessionReady';
 import { tokens } from '../../theme/tokens.gen';
 import { toSourceState, useDeniedQuery, type SourceState } from '../users/useDeniedQuery';
+import { useSettledQuery } from '../users/useSettledQuery';
 import { formatUserDateTime } from '../users/user-helpers';
 import { CU01_COLUMNS } from './customer-columns';
 import { CustomerFormModal, type CustomerFormSubmitPayload } from './CustomerFormModal';
@@ -129,6 +130,7 @@ export function CustomersPage() {
       }
     : FILTERS_PENDING;
   const { source } = list;
+  const settledList = useSettledQuery<Page<CustomerDto>>(listKey);
   const customers = source.data?.items ?? [];
 
   const total = source.data?.total ?? 0;
@@ -143,8 +145,9 @@ export function CustomersPage() {
   });
   const { modal, saved } = record;
 
-  // Đang mở hộp mà đổi trang thì nguồn của hộp đổi theo, nên chờ đóng hộp rồi mới lùi.
-  if (isPastLastPage && !customersQuery.isFetching && modal === null) {
+  // Đang mở hộp mà đổi trang thì nguồn của hộp đổi theo, nên chờ đóng hộp rồi mới lùi. GET sau ghi
+  // bị tạm dừng hay bị hủy thì tổng đang có là tổng cũ, chưa được lùi theo nó.
+  if (isPastLastPage && settledList !== undefined && modal === null) {
     setPage(totalPages);
   }
 

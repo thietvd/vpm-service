@@ -1,5 +1,6 @@
+import { onlineManager } from '@tanstack/react-query';
 import { act, fireEvent, screen, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../../e2e/helpers-core';
 import {
   advanceClock,
@@ -50,6 +51,7 @@ describe('10-11, CU-01', () => {
   beforeEach(() => {
     modalProps.length = 0;
   });
+  afterEach(() => onlineManager.setOnline(true));
 
   async function openCreate(handler?: Parameters<typeof mockCustomerApi>[0]) {
     const api = mockCustomerApi(handler);
@@ -168,12 +170,17 @@ describe('10-11, CU-01', () => {
   async function createWhileShrinking() {
     const pageOne = createDeferred<void>();
     let hold = false;
+    let pageTwo: Promise<void> | null = null;
     const api = mockCustomerApi({
       customers: PAGE_TWO,
-      handler: (request, serve) =>
-        isList(request) && request.query['page'] === 1 && hold
-          ? pageOne.promise.then(serve)
-          : NOT_HANDLED,
+      handler: (request, serve) => {
+        if (isList(request) && request.query['page'] === 1 && hold) {
+          return pageOne.promise.then(serve);
+        }
+        return isList(request) && request.query['page'] === 2 && pageTwo !== null
+          ? pageTwo.then(serve)
+          : NOT_HANDLED;
+      },
     });
     const view = renderCustomers();
     fireEvent.click(await screen.findByRole('button', { name: 'Trang 2' }));
@@ -198,7 +205,10 @@ describe('10-11, CU-01', () => {
     );
     const pageOneGets = () =>
       api.gets('/customers').filter(({ query }) => query['page'] === 1).length;
-    return { ...api, ...view, pageOne, pageOneGets };
+    const holdPageTwo = (gate: Promise<void> | null) => {
+      pageTwo = gate;
+    };
+    return { ...api, ...view, pageOne, pageOneGets, holdPageTwo };
   }
 
   it('10-11.S1e: tổng số trang giảm khi đang tạo thì chưa lùi trang, bấm Lưu vẫn gửi đúng một POST', async () => {
@@ -220,6 +230,36 @@ describe('10-11, CU-01', () => {
     pageOne.resolve();
     await screen.findByTestId('customer-row-101');
     expect([noDialog(), writes().length]).toEqual([true, 0]);
+  });
+
+  /** Tạo ở trang vượt cuối mà GET sau ghi chưa có kết quả: tổng đang có là tổng cũ. */
+  it('10-11.S1g: GET sau ghi bị tạm dừng vì mất mạng thì chưa lùi trang, có mạng lại thì theo tổng mới', async () => {
+    const { pageOneGets } = await createWhileShrinking();
+    onlineManager.setOnline(false);
+    fireEvent.click(saveButton());
+    await waitForSafe(noDialog, 'Phải lưu được');
+    await settle();
+    expect(pageOneGets()).toBe(1);
+    expectSafe(hasButton('Tải lại'), 'Phải báo đã lưu mà chưa tải lại được');
+    act(() => onlineManager.setOnline(true));
+    await screen.findByTestId('customer-row-900');
+    expect(pageOneGets()).toBe(1);
+    expect(pageButton('Trang 2').getAttribute('aria-current')).toBe('page');
+  });
+
+  it('10-11.S1h: GET sau ghi bị hủy, dữ liệu còn bị đánh dấu cũ thì chưa lùi trang, tải lại thì theo tổng mới', async () => {
+    const pageTwo = createDeferred<void>();
+    const { pageOneGets, queryClient, holdPageTwo } = await createWhileShrinking();
+    holdPageTwo(pageTwo.promise);
+    fireEvent.click(saveButton());
+    await waitForSafe(noDialog, 'Phải lưu được');
+    await act(() => queryClient.cancelQueries({ queryKey: ['customers'] }));
+    await settle();
+    expect(pageOneGets()).toBe(1);
+    holdPageTwo(null);
+    fireEvent.click(pageButton('Tải lại'));
+    await screen.findByTestId('customer-row-900');
+    expect(pageOneGets()).toBe(1);
   });
 
   it('10-3.12: chờ lọc đã lưu thì không xác nhận tải lại bằng danh sách chưa lọc', async () => {
