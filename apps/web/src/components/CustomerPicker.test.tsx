@@ -7,6 +7,7 @@ import { useState } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../e2e/helpers-core';
+import { createDeferred } from '../../test/helpers/deferred';
 import { createTestQueryClient } from '../../test/helpers/query';
 import { waitForSafe } from '../../test/helpers/safe-dom';
 import { createFakeSession, makeMe } from '../../test/helpers/session';
@@ -400,4 +401,59 @@ describe('CustomerPicker', () => {
       expect(countOf('/customers')).toBe(count + 1);
     },
   );
+
+  it.each([403, 404] as const)(
+    '10-9.15: GET chi tiết của khách hàng đang chọn trả %i thì bỏ cả tên trong trang lấy từ cache, thử lại xong mới hiện',
+    async (status) => {
+      const retried = createDeferred<void>();
+      let step: 'denied' | 'retry' = 'denied';
+      const { countOf } = mockCustomers((path) => {
+        if (path !== '/customers/7') return undefined;
+        if (step === 'retry') return retried.promise.then(() => customer(7));
+        throw new ApiRequestError(status, 'FORBIDDEN', RAW_CANARY);
+      });
+      setup({ value: 7 });
+      await waitForSafe(() => select().value === 'Khách 7', 'Trang 1 phải vào cache');
+      fireEvent.click(screen.getByRole('button', { name: 'Trang 2' }));
+      await screen.findByTestId('source-error-customer');
+      fireEvent.click(screen.getByRole('button', { name: 'Trang 1' }));
+      await waitForSafe(() => !select().disabled, 'Trang 1 phải hiện lại');
+      const isNeutral = () => select().value === 'Khách hàng hiện tại' && !shows('Khách 7');
+      expectSafe(isNeutral(), 'Trang trong cache không được trả lại tên');
+      const error = screen.queryByTestId('source-error-customer');
+      expectSafe(error !== null, 'Trang có dòng đó thì vẫn phải còn đường thử lại');
+
+      step = 'retry';
+      fireEvent.click(within(error!).getByRole('button', { name: 'Thử lại' }));
+      await waitForSafe(() => countOf('/customers/7') === 2, 'Thử lại phải gửi một GET chi tiết');
+      expectSafe(isNeutral(), 'GET thử lại còn chờ thì chưa được hiện tên');
+      await act(async () => {
+        retried.resolve();
+        await Promise.resolve();
+      });
+      await waitForSafe(() => select().value === 'Khách 7', 'Thử lại được thì hiện lại tên');
+      expectSafe(
+        screen.queryByTestId('source-error-customer') === null && countOf('/customers/7') === 2,
+        'Thử lại xong phải hết báo lỗi và không gửi thêm GET',
+      );
+    },
+  );
+
+  it('10-9.16: chi tiết bị từ chối mà có fallbackLabel thì dùng nó, không dùng tên trong trang', async () => {
+    mockCustomers((path) => {
+      if (path === '/customers/7') throw new ApiRequestError(403, 'FORBIDDEN', RAW_CANARY);
+      return undefined;
+    });
+    const { setProps } = setup({ value: 7 });
+    await waitForSafe(() => select().value === 'Khách 7', 'Trang 1 phải vào cache');
+    fireEvent.click(screen.getByRole('button', { name: 'Trang 2' }));
+    await screen.findByTestId('source-error-customer');
+    fireEvent.click(screen.getByRole('button', { name: 'Trang 1' }));
+    setProps({ value: 7, fallbackLabel: 'Tên Dự Phòng' });
+    await waitForSafe(() => !select().disabled, 'Trang 1 phải hiện lại');
+    expectSafe(
+      select().value === 'Tên Dự Phòng' && !shows('Khách 7'),
+      'Bị từ chối thì fallbackLabel phải thay tên trong trang',
+    );
+  });
 });

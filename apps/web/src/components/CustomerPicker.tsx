@@ -75,17 +75,29 @@ export function CustomerPicker({
   );
   const isListReady = canView && list.isReady;
   const items = isListReady ? (list.data?.items ?? []) : [];
-  const inPage = items.find((item) => item.id === value);
-  const needsSelected =
-    isListReady && value !== null && inPage === undefined && fallbackLabel === null;
+
+  // Chi tiết của giá trị đang chọn bị từ chối thì dòng trong trang có thể là bản cũ của cache, nên
+  // không được cấp lại tên cho đến khi GET thử lại thành công.
   const selectedDenied = useDeniedQuery(customersKeys.getCustomer(userId, value));
+  const isSelectedDenied = selectedDenied.deniedError !== null;
+  const [untrustedId, setUntrustedId] = useState<number | null>(null);
+  if (isSelectedDenied && untrustedId !== value) {
+    setUntrustedId(value);
+  }
+  const isUntrusted = value !== null && untrustedId === value;
+  const trustedItems = isUntrusted ? items.filter((item) => item.id !== value) : items;
+  const isInPage = trustedItems.some((item) => item.id === value);
+  const needsSelected = isListReady && value !== null && !isInPage && fallbackLabel === null;
   const selected = toSourceState(
-    useGetCustomer(value, active && needsSelected && selectedDenied.deniedError === null),
+    useGetCustomer(value, active && needsSelected && !isSelectedDenied),
     selectedDenied,
   );
+  if (isUntrusted && selected.isReady) {
+    setUntrustedId(null);
+  }
 
-  const options = items.map((item) => ({ value: String(item.id), label: item.name }));
-  if (value !== null && inPage === undefined) {
+  const options = trustedItems.map((item) => ({ value: String(item.id), label: item.name }));
+  if (value !== null && !isInPage) {
     options.unshift({
       value: String(value),
       label:
