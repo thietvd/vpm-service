@@ -242,7 +242,10 @@ describe('10-11, CU-01', () => {
     expect(pageOneGets()).toBe(1);
     expectSafe(hasButton('Tải lại'), 'Phải báo đã lưu mà chưa tải lại được');
     act(() => onlineManager.setOnline(true));
-    await screen.findByTestId('customer-row-900');
+    await waitForSafe(
+      () => screen.queryByTestId('customer-row-900') !== null,
+      'Có mạng lại thì phải còn ở trang 2 và hiện khách hàng vừa thêm',
+    );
     expect(pageOneGets()).toBe(1);
     expect(pageButton('Trang 2').getAttribute('aria-current')).toBe('page');
   });

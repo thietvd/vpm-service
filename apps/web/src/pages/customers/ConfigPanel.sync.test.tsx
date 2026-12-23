@@ -677,7 +677,7 @@ describe('10-14, vòng đời nháp cấu hình', () => {
     fireEvent.click(saveButton());
     await waitForSafe(noDialog, 'Chi nhánh phải lưu được');
     await waitForSafe(() => pageShows('Máy chủ gặp sự cố'), 'Phải có dải lỗi của chi tiết');
-    expect(box(FIRST) === input).toBe(true);
+    expect(input.isConnected).toBe(true);
     expectSafe(firstIs(DRAFT), 'Nháp cấu hình phải còn');
     failDetail = false;
     fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
@@ -701,7 +701,7 @@ describe('10-14, vòng đời nháp cấu hình', () => {
     type('Địa chỉ', 'Số 99 Đường Mẫu');
     fireEvent.click(saveButton());
     await waitForSafe(() => blockShows('Máy chủ gặp sự cố'), 'Khối cấu hình phải có dải lỗi');
-    expectSafe(firstIs(DRAFT), 'Nháp phải còn');
+    expectSafe(isFormShown() && firstIs(DRAFT), 'Biểu mẫu và nháp phải còn');
     expect(screen.getAllByRole('button', { name: 'Tải lại' }).length).toBe(1);
     state.get = 'serve';
     press('Tải lại');

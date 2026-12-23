@@ -272,7 +272,10 @@ describe('ContactsPanel', () => {
       'Đang chờ thì không giữ dòng của lần tìm trước',
     );
     search('Mẫu 502');
-    await contactRow(502);
+    await waitForSafe(
+      () => screen.queryByTestId('contact-row-502') !== null,
+      'Phải hiện kết quả của từ khóa mới',
+    );
     await act(async () => {
       slow.resolve();
       await Promise.resolve();
@@ -344,6 +347,8 @@ describe('ContactsPanel', () => {
       target: { value: 'Mẫu 502' },
     });
     fireEvent.click(panel().getByRole('button', { name: 'Tìm', hidden: true }));
+    await settle();
+    expect([gets(PATH).length, noDialog()]).toEqual([before, false]);
     fireEvent.click(pageButton('Trang 2'));
     await settle();
     expect([gets(PATH).length, noDialog()]).toEqual([before, false]);
@@ -402,7 +407,10 @@ describe('ContactsPanel', () => {
     await settle();
     expect(pageOneGets()).toBe(1);
     act(() => onlineManager.setOnline(true));
-    await contactRow(902);
+    await waitForSafe(
+      () => screen.queryByTestId('contact-row-902') !== null,
+      'Có mạng lại thì phải còn ở trang 2 và hiện liên hệ vừa thêm',
+    );
     expect(pageOneGets()).toBe(1);
   });
 });

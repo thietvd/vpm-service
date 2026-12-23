@@ -166,6 +166,7 @@ describe.each(EDIT_KINDS)('10-11, khối $label', (kind) => {
     fail = true;
     act(() => refetchInBackground(queryClient, kind.queryKey));
     await screen.findByRole('button', { name: 'Thử lại', hidden: true });
+    expect(noDialog()).toBe(false);
     expectSafe(field(kind.nameField).value === 'Tên Nháp', 'Hộp và nháp phải còn');
     fail = false;
     fireEvent.click(saveButton());
@@ -289,6 +290,7 @@ describe.each(EDIT_KINDS)('10-11, khối $label', (kind) => {
     fireEvent.click(saveButton());
     await waitForSafe(() => writes().length === 1, 'Phải đang ghi');
     act(() => lastModal().onClose());
+    expect(noDialog()).toBe(false);
     fireEvent.keyDown(dialog(), { key: 'Escape' });
     expect(within(dialog()).getByRole<HTMLButtonElement>('button', { name: 'Hủy' }).disabled).toBe(
       true,
