@@ -123,18 +123,19 @@ export function CustomerConfigPanel() {
   const [isSaving, setIsSaving] = useState(false);
   const [staleState, setStaleState] = useState<StaleConfigState | null>(null);
   const [lastDeniedError, setLastDeniedError] = useState<unknown>(null);
+  const [draftSeq, setDraftSeq] = useState(0);
 
   const mountedRef = useRef(true);
   const submittingRef = useRef(false);
   const activeCustomerIdRef = useRef<number | null>(null);
-  const draftSeqRef = useRef(0);
   const activeDraftSeqRef = useRef(0);
   const loadSeqRef = useRef(0);
 
-  const bumpDraftSeq = (): number => {
-    draftSeqRef.current += 1;
-    activeDraftSeqRef.current = draftSeqRef.current;
-    return draftSeqRef.current;
+  const bumpDraftSeqInHandler = (): number => {
+    const nextSeq = activeDraftSeqRef.current + 1;
+    activeDraftSeqRef.current = nextSeq;
+    setDraftSeq(nextSeq);
+    return nextSeq;
   };
 
   useLayoutEffect(() => {
@@ -167,57 +168,8 @@ export function CustomerConfigPanel() {
 
   useInsertionEffect(() => {
     activeCustomerIdRef.current = selectedCustomerId;
-    if (form !== null && form.customerId === selectedCustomerId) {
-      activeDraftSeqRef.current = form.draftSeq;
-    }
-  }, [selectedCustomerId, form]);
-
-  // Đổi thế hệ phiên: tăng mã lượt nháp và xóa toàn bộ trạng thái lượt cũ.
-  if (scopeGenAtRender !== lastScopeGen) {
-    setLastScopeGen(scopeGenAtRender);
-    bumpDraftSeq();
-    setForm(null);
-    setPendingCustomerId(null);
-    setClientErrors({});
-    setSubmitError(null);
-    setStaleState(null);
-    setSavedNoticeCustomerId(null);
-  }
-
-  // Nguồn bị 403/404: đóng hộp hỏi bỏ nháp, xóa nháp/lỗi/xung đột/thông báo và tăng mã lượt nháp.
-  if (isConfigDenied) {
-    if (configDenied.deniedError !== lastDeniedError) {
-      setLastDeniedError(configDenied.deniedError);
-      bumpDraftSeq();
-      setForm(null);
-      setPendingCustomerId(null);
-      setClientErrors({});
-      setSubmitError(null);
-      setStaleState(null);
-      setSavedNoticeCustomerId(null);
-    }
-  } else if (lastDeniedError !== null) {
-    setLastDeniedError(null);
-  }
-
-  // Chốt nháp cho khách hàng vừa chọn một lần; tải nền không ghi đè.
-  if (
-    selectedCustomerId !== null &&
-    !isConfigDenied &&
-    activeSettled !== undefined &&
-    (form === null || form.customerId !== selectedCustomerId)
-  ) {
-    const nextSeq = bumpDraftSeq();
-    setForm({
-      draftSeq: nextSeq,
-      customerId: selectedCustomerId,
-      draft: draftFromConfig(activeSettled),
-      base: activeSettled,
-    });
-    setClientErrors({});
-    setSubmitError(null);
-    setStaleState(null);
-  }
+    activeDraftSeqRef.current = draftSeq;
+  }, [selectedCustomerId, draftSeq]);
 
   // Khi vừa lưu xong và GET mới về với dataUpdatedAt > writeCompletedAt thì đồng bộ biểu mẫu và mở khóa.
   const isConfigFreshAfterWrite =
@@ -229,36 +181,67 @@ export function CustomerConfigPanel() {
     queryClient.getQueryState(configKey)?.isInvalidated === false &&
     configQuery.dataUpdatedAt > syncState.writeCompletedAt;
 
-  useEffect(() => {
-    if (isConfigFreshAfterWrite && activeSettled !== undefined && selectedCustomerId !== null) {
-      setForm((prev) => {
-        if (
-          prev !== null &&
-          prev.customerId === selectedCustomerId &&
-          prev.base === activeSettled
-        ) {
-          return prev;
-        }
-        const nextSeq = bumpDraftSeq();
-        return {
-          draftSeq: nextSeq,
-          customerId: selectedCustomerId,
-          draft: draftFromConfig(activeSettled),
-          base: activeSettled,
-        };
+  // Đổi thế hệ phiên: tăng mã lượt nháp và xóa toàn bộ trạng thái lượt cũ.
+  if (scopeGenAtRender !== lastScopeGen) {
+    setLastScopeGen(scopeGenAtRender);
+    setDraftSeq((prev) => prev + 1);
+    setForm(null);
+    setPendingCustomerId(null);
+    setClientErrors({});
+    setSubmitError(null);
+    setStaleState(null);
+    setSavedNoticeCustomerId(null);
+  } else if (isConfigDenied) {
+    // Nguồn bị 403/404: đóng hộp hỏi bỏ nháp, xóa nháp/lỗi/xung đột/thông báo và tăng mã lượt nháp.
+    if (configDenied.deniedError !== lastDeniedError) {
+      setLastDeniedError(configDenied.deniedError);
+      setDraftSeq((prev) => prev + 1);
+      setForm(null);
+      setPendingCustomerId(null);
+      setClientErrors({});
+      setSubmitError(null);
+      setStaleState(null);
+      setSavedNoticeCustomerId(null);
+    }
+  } else {
+    if (lastDeniedError !== null) {
+      setLastDeniedError(null);
+    }
+    const needsPostWriteSync =
+      isConfigFreshAfterWrite &&
+      activeSettled !== undefined &&
+      selectedCustomerId !== null &&
+      (form === null || form.customerId !== selectedCustomerId || form.base !== activeSettled);
+    const needsInitialDraft =
+      selectedCustomerId !== null &&
+      activeSettled !== undefined &&
+      (form === null || form.customerId !== selectedCustomerId);
+
+    // Chốt nháp cho khách hàng vừa chọn một lần (S2) hoặc đồng bộ bản mới sau ghi (R-06).
+    if (
+      selectedCustomerId !== null &&
+      activeSettled !== undefined &&
+      (needsPostWriteSync || needsInitialDraft)
+    ) {
+      const nextSeq = draftSeq + 1;
+      setDraftSeq(nextSeq);
+      setForm({
+        draftSeq: nextSeq,
+        customerId: selectedCustomerId,
+        draft: draftFromConfig(activeSettled),
+        base: activeSettled,
       });
       setClientErrors({});
       setSubmitError(null);
       setStaleState(null);
+    }
+  }
+
+  useEffect(() => {
+    if (isConfigFreshAfterWrite) {
       acknowledgeReload(scopeGenAtRender);
     }
-  }, [
-    isConfigFreshAfterWrite,
-    activeSettled,
-    selectedCustomerId,
-    acknowledgeReload,
-    scopeGenAtRender,
-  ]);
+  }, [isConfigFreshAfterWrite, acknowledgeReload, scopeGenAtRender]);
 
   const awaitingFreshConfig = syncState.phase === 'awaiting_reload' && !isConfigFreshAfterWrite;
 
@@ -320,7 +303,7 @@ export function CustomerConfigPanel() {
 
   const switchCustomerNow = (nextId: number) => {
     loadSeqRef.current += 1;
-    bumpDraftSeq();
+    bumpDraftSeqInHandler();
     setSelectedCustomerId(nextId);
     setPendingCustomerId(null);
     setForm(null);
@@ -451,7 +434,7 @@ export function CustomerConfigPanel() {
     ) {
       return;
     }
-    const nextSeq = bumpDraftSeq();
+    const nextSeq = bumpDraftSeqInHandler();
     setForm({
       draftSeq: nextSeq,
       customerId: activeForm.customerId,
