@@ -29,6 +29,7 @@ Chốt ngưỡng từ lượt 1. Xét những gì PR gây ra hoặc làm nặng 
 | **Có từ trước** | Lỗi có sẵn trên `dev` mà PR không làm nặng thêm. Trưởng nhóm ghi issue riêng. | Không |
 
 - **Assertion hoặc log có thể in bí mật hoặc dữ liệu cá nhân khi kiểm thử đỏ luôn là Phải sửa ở mọi lượt** (mục 2.3–2.4). Không chép dữ liệu đó vào báo cáo.
+- Nếu PR đã dùng cơ chế chung chống lộ dữ liệu trong kiểm thử (`PLAYWRIGHT_NO_COPY_PROMPT` trong `playwright.real.config.ts`, `sessionFetch`/`apiCall`, `safely`, `expectEventually` trong `apps/web/e2e/real/`), người soát chỉ chặn đường lộ cụ thể còn sót, kèm cách tái hiện. Không yêu cầu chứng minh từng điểm gọi.
 - Mỗi lỗi ghi nhãn, `tệp:dòng`, căn cứ (mục đặc tả, quyết định D, task, dòng tiêu chí), đầu vào → kết quả sai, đề xuất sửa và điều kiện đóng.
 - Báo một lần cho cả loại. Ngay lượt 1 liệt kê **mọi vị trí** cùng loại trong các tệp của PR. Với mỗi loại có mẫu cú pháp, kèm một lệnh `rg` kiểm chứng, tìm được lỗi trước khi sửa và ra 0 dòng khi sửa hết.
 - Không chắc thì ghi thành **câu hỏi**. Không báo lỗi định dạng (Prettier, ESLint đã lo) hay sở thích cá nhân.
