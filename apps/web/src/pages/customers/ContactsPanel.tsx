@@ -195,7 +195,11 @@ export function ContactsPanel({ customerId }: { customerId: number }) {
       component="section"
       aria-labelledby="customer-contacts-title"
       data-testid="customer-contacts"
-      style={{ backgroundColor: tokens.colors.surface, borderColor: tokens.colors.border }}
+      style={{
+        backgroundColor: tokens.colors.surface,
+        borderColor: tokens.colors.border,
+        scrollMarginTop: `calc(${tokens.components.header.height} + ${tokens.spacing.md})`,
+      }}
     >
       <Stack gap="md">
         <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm">

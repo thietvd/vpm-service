@@ -169,7 +169,15 @@ export type CustomerHandler = (request: Captured, serve: () => unknown) => unkno
 /** Giờ giả đứng yên, chỉ tăng khi GET trả về, để bản tải sau ghi luôn mới hơn mốc ghi. */
 export const advanceClock = () => vi.setSystemTime(Date.now() + 1);
 
-/** Làm như máy chủ: lệch phiên bản thì 409, đúng thì lưu và chỉ tăng khi có trường đổi thật. */
+/** Như máy chủ: chỉ tăng phiên bản khi có trường đổi thật. */
+function applyChange<T extends { version: number }>(current: T, patch: object): T {
+  const next = { ...current, ...patch };
+  return JSON.stringify(next) === JSON.stringify(current)
+    ? current
+    : { ...next, version: current.version + 1 };
+}
+
+/** Làm như máy chủ: lệch phiên bản thì 409, đúng thì lưu. */
 function applyPut<T extends { version: number }>(current: T, body: Record<string, unknown>): T {
   const { base_version: baseVersion, ...rest } = body;
   if (baseVersion !== current.version) {
@@ -177,10 +185,7 @@ function applyPut<T extends { version: number }>(current: T, body: Record<string
       current_version: current.version,
     });
   }
-  const next = { ...current, ...rest };
-  return JSON.stringify(next) === JSON.stringify(current)
-    ? current
-    : { ...next, version: current.version + 1 };
+  return applyChange(current, rest);
 }
 
 /** Như trên, nhưng lần lưu đầu luôn tạo dòng mới dù giá trị trùng mặc định. */
@@ -346,18 +351,17 @@ export function mockCustomerApi({
         number,
         { version: number }
       >;
-      const current = store.get(id)!;
-      store.set(id, { ...current, ...patch, version: current.version + 1 });
+      store.set(id, applyChange(store.get(id)!, patch));
     },
     /** Người khác vừa lưu cấu hình, kể cả lần lưu đầu. Không đụng cache của màn. */
     editConfigElsewhere: (customerId: number, patch: Partial<CustomerConfigDto>) => {
       const current = configs.get(customerId) ?? DEFAULT_CONFIG;
-      configs.set(customerId, {
-        ...current,
-        is_default: false,
-        ...patch,
-        version: (current.version ?? 0) + 1,
-      });
+      configs.set(
+        customerId,
+        current.version === null
+          ? { ...current, ...patch, is_default: false, version: 1 }
+          : applyChange({ ...current, version: current.version }, patch),
+      );
     },
   };
 }

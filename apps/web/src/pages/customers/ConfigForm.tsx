@@ -44,6 +44,13 @@ const CHECKBOX_STYLES = {
     width: '100%',
   },
 } as const;
+const REMOVE_VARS = () => ({
+  root: {
+    '--ai-color': tokens.components['button-danger'].textColor,
+    '--ai-hover': tokens.components['button-danger-hover'].backgroundColor,
+    '--ai-hover-color': tokens.components['button-danger-hover'].textColor,
+  },
+});
 const RULE_MATCHES: readonly D10ReviewRule['match'][] = ['prefix', 'contains'];
 
 /** Lỗi của lần gửi gần nhất, kèm các ô có lúc gửi để nối đúng đường dẫn máy chủ trả về. */
@@ -143,11 +150,13 @@ export function ConfigForm({
     <ActionIcon
       type="button"
       variant="subtle"
-      color="red"
-      size="lg"
+      vars={REMOVE_VARS}
+      size={tokens.components.input.height}
       className="vpm-touch-control"
       disabled={isLocked}
       aria-label={t(`config.${list}.remove`, { index: index + 1 })}
+      // Nhấn chuột không được lấy tiêu điểm của ô đang nhập, vì nút sẽ mất cùng dòng bị xóa.
+      onMouseDown={(event) => event.preventDefault()}
       onClick={() => removeRow(list, rowId)}
     >
       <IconTrash size={18} aria-hidden="true" />
@@ -171,7 +180,8 @@ export function ConfigForm({
             {t(`config.${list}.empty`)}
           </Text>
         ) : (
-          rows
+          // Quy tắc xuống hai hàng ở điện thoại, nên các dòng phải cách xa hơn hai ô trong một dòng.
+          <Stack gap={list === 'rules' ? 'lg' : 'xs'}>{rows}</Stack>
         )}
         {listError !== null ? <Input.Error role="alert">{listError}</Input.Error> : null}
         <Group>
@@ -304,6 +314,7 @@ export function ConfigForm({
           type="button"
           className="vpm-touch-control"
           disabled={!canSave}
+          loading={isSaving}
           onClick={handleSave}
         >
           {t(`config.${isSaving ? 'saving' : 'save'}`)}

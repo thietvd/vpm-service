@@ -30,6 +30,15 @@ export const event = (name: string) => inBlock().getByRole<HTMLInputElement>('ch
 export const configButton = (name: string) =>
   inBlock().getByRole<HTMLButtonElement>('button', { name });
 export const press = (name: string) => fireEvent.click(configButton(name));
+/** Bấm bằng chuột như trình duyệt: nhấn xuống là nút lấy tiêu điểm, trừ khi sự kiện bị chặn. */
+export function mousePress(name: string): void {
+  const button = configButton(name);
+  fireEvent.pointerDown(button);
+  if (fireEvent.mouseDown(button)) button.focus();
+  fireEvent.pointerUp(button);
+  fireEvent.mouseUp(button);
+  fireEvent.click(button);
+}
 export const typeIn = (name: string, value: string) =>
   fireEvent.change(box(name), { target: { value } });
 export const isFormShown = () =>
@@ -95,7 +104,7 @@ export async function renderConfig(options?: MockOptions, session = customerSess
 export async function renderLoadedConfig(options?: MockOptions, session = customerSession()) {
   const view = await renderConfig(options, session);
   await waitForSafe(
-    () => inBlock().queryAllByRole('checkbox').length === 7,
+    () => inBlock().queryAllByRole('checkbox').length > 0,
     'Cấu hình phải tải xong',
   );
   return view;

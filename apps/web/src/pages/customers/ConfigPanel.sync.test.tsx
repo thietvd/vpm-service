@@ -110,11 +110,20 @@ describe('10-14, vòng đời nháp cấu hình', () => {
     press('Thử lại');
     await settle();
     expect(gets(CONFIG_PATH).length).toBe(before + 1);
-    expect(isFormShown()).toBe(false);
+    const isLoading = () => inBlock().queryAllByTestId('loading-skeleton-row').length > 0;
+    expect([isLoading(), inBlock().queryByRole('alert') === null, isFormShown()]).toEqual([
+      true,
+      true,
+      false,
+    ]);
     await act(async () => {
-      state.heldGet.resolve();
+      state.heldGet.reject(apiError(500, 'INTERNAL_ERROR'));
       await Promise.resolve();
     });
+    await waitForSafe(() => inBlock().queryByRole('alert') !== null, 'Lỗi tiếp thì phải báo lại');
+    expect(isLoading()).toBe(false);
+    state.get = 'serve';
+    press('Thử lại');
     await waitForSafe(isFormShown, 'Tải được thì phải dựng nháp');
     expect(enabled()).toEqual(CLEAN);
   });
@@ -202,8 +211,56 @@ describe('10-14, vòng đời nháp cấu hình', () => {
       'Nháp phải giữ nguyên',
     );
     press(SAVE);
-    await waitForSafe(() => writes().length === 1, 'Phải gửi một PUT');
-    expect(writes()[0]!.body['base_version']).toBe(1);
+    await waitForSafe(() => blockShows(CONFLICT_TEXT), 'Máy chủ phải báo lệch phiên bản');
+    expect(writes().map(({ body }) => body['base_version'])).toEqual([1]);
+    expectSafe(firstIs(DRAFT), 'Phải giữ nháp');
+  });
+
+  it.each([
+    ['Bỏ thay đổi', () => press(DISCARD)],
+    ['sửa về như cũ', () => typeIn(FIRST, OLD)],
+  ] as const)(
+    '10-14.22 (dirty → clean bằng %s): bản mới về lúc đang sửa chưa áp, GET kế tiếp trả đúng bản đó thì dựng lại',
+    async (_label, backToClean) => {
+      const { editConfigElsewhere, refetch, makeDirty, writes } = await setupConfig();
+      makeDirty();
+      editConfigElsewhere(20, withFirst(OTHER));
+      await refetch();
+      backToClean();
+      await settle();
+      expectSafe(firstIs(OLD), 'Hết sửa thì vẫn hiện bản gốc của nháp');
+      expect(enabled()).toEqual(CLEAN);
+      await refetch();
+      expectSafe(firstIs(OTHER), 'GET kế tiếp phải dựng lại nháp từ bản mới');
+      expect(enabled()).toEqual(CLEAN);
+      typeIn(FIRST, DRAFT);
+      press(SAVE);
+      await waitForSafe(() => blockShows(SAVED_TEXT), 'Phải lưu được theo bản mới');
+      expect(writes().map(({ body }) => body['base_version'])).toEqual([2]);
+    },
+  );
+
+  it('10-14.23 (clean): GET nền trả đúng nội dung cũ thì không dựng lại biểu mẫu, con trỏ ở nguyên', async () => {
+    const { refetch, gets } = await setupConfig();
+    const input = box(FIRST);
+    input.focus();
+    const before = gets(CONFIG_PATH).length;
+    await refetch();
+    expect(gets(CONFIG_PATH).length).toBe(before + 1);
+    expect([box(FIRST) === input, document.activeElement === input]).toEqual([true, true]);
+    expectSafe(firstIs(OLD), 'Giá trị phải giữ nguyên');
+    expect(enabled()).toEqual(CLEAN);
+  });
+
+  it('10-14.24 (clean): cache bị xóa rồi tải lại thì lần GET đầu của cache mới vẫn được áp', async () => {
+    const { editConfigElsewhere, queryClient, gets } = await setupConfig();
+    const before = gets(CONFIG_PATH).length;
+    editConfigElsewhere(20, withFirst(OTHER));
+    act(() => queryClient.removeQueries({ queryKey: CONFIG_KEY, exact: true }));
+    await waitForSafe(() => gets(CONFIG_PATH).length === before + 1, 'Phải tải lại');
+    await settle();
+    expectSafe(firstIs(OTHER), 'Nháp phải theo bản vừa tải');
+    expect(enabled()).toEqual(CLEAN);
   });
 
   it('10-11.S1d: GET nền lỗi 500 khi đang sửa thì vẫn lưu được', async () => {
@@ -253,6 +310,7 @@ describe('10-14, vòng đời nháp cấu hình', () => {
     press(SAVE);
     await settle();
     expect(enabled()).toEqual(LOCKED);
+    expect(configButton('Đang lưu...').hasAttribute('data-loading')).toBe(true);
     act(() => {
       const { draftSeq, onSave, onDiscard, onChange } = lastForm();
       onSave(draftSeq);
@@ -308,6 +366,32 @@ describe('10-14, vòng đời nháp cấu hình', () => {
     expect(writes().length).toBe(2);
   });
 
+  it('10-14.25 (writing → clean): bản mới về khi đang lưu bộ mặc định, PUT lỗi thì còn câu lỗi và bản gốc cũ, GET sau đó mới dựng lại', async () => {
+    const { state, editConfigElsewhere, refetch } = await setupConfig({ configs: {} });
+    state.put = 'hold';
+    press(SAVE);
+    await settle();
+    editConfigElsewhere(20, withFirst(OTHER));
+    await refetch();
+    await act(async () => {
+      state.heldPut.reject(apiError(429, 'RATE_LIMITED', { reason: 'LOCK_TIMEOUT' }));
+      await Promise.resolve();
+    });
+    await settle();
+    expectSafe(blockShows('Hệ thống đang bận'), 'Câu lỗi của PUT phải còn');
+    expectSafe(
+      blockShows('Đang dùng mặc định, chưa lưu') && !blockShows(OTHER),
+      'Nháp và bản gốc cũ phải còn',
+    );
+    expect([configButton(SAVE).disabled, configButton(DISCARD).disabled]).toEqual([false, true]);
+    await refetch();
+    expectSafe(
+      isFormShown() && firstIs(OTHER) && !blockShows('Đang dùng mặc định'),
+      'GET sau đó phải dựng lại nháp từ bản mới',
+    );
+    expect(enabled()).toEqual(CLEAN);
+  });
+
   it('10-14.16 (awaiting_reload): chưa tải lại xong thì khóa và hiện nháp vừa lưu, tải xong thì dựng lại từ GET', async () => {
     const { state, editConfigElsewhere, release, makeDirty, writes } = await setupConfig();
     state.getAfterPut = 'hold';
@@ -342,21 +426,26 @@ describe('10-14, vòng đời nháp cấu hình', () => {
     state.get = 'serve';
     const before = gets(CONFIG_PATH).length;
     press('Tải lại');
+    await settle();
+    expect([hook.calls, gets(CONFIG_PATH).length, writes().length]).toEqual([1, before + 1, 1]);
     await waitForSafe(() => blockShows(SAVED_TEXT), 'Tải được thì chỉ còn báo đã lưu');
     await waitForSafe(() => !box(FIRST).disabled, 'Tải được thì phải mở khóa');
-    expect([hook.calls, gets(CONFIG_PATH).length, writes().length]).toEqual([1, before + 1, 1]);
   });
 
   it('10-11.S5a: bản tải về cùng mốc với lần ghi thì chưa mở khóa, mới hơn mới mở', async () => {
-    const { state, makeDirty, writes } = await setupConfig();
+    const { state, editConfigElsewhere, refetch, makeDirty, writes } = await setupConfig();
     state.getAfterPut = 'same-time';
     makeDirty();
     press(SAVE);
     await waitForSafe(() => blockShows(RELOAD_FAILED), 'Cùng mốc thì phải báo chưa tải lại được');
+    editConfigElsewhere(20, withFirst(OTHER));
+    await refetch();
     expect(enabled()).toEqual(LOCKED);
+    expectSafe(firstIs(DRAFT), 'Bản cùng mốc không được dựng thành nháp');
     state.get = 'serve';
     press('Tải lại');
     await waitForSafe(() => !box(FIRST).disabled, 'Bản mới hơn mốc ghi thì phải mở khóa');
+    expectSafe(firstIs(OTHER), 'Bản mới hơn mốc ghi thì phải dựng lại nháp');
     expect(writes().length).toBe(1);
   });
 
@@ -488,10 +577,10 @@ describe('10-14, vòng đời nháp cấu hình', () => {
   );
 
   it('10-11.S4f: "Tải bản mới" của nháp trước không gỡ xung đột của nháp này', async () => {
-    const { editConfigElsewhere, makeDirty } = await setupConfig();
-    const conflictOnce = async () => {
+    const { editConfigElsewhere, makeDirty, configs, writes } = await setupConfig();
+    const conflictOnce = async (pattern: string) => {
       makeDirty();
-      editConfigElsewhere(20, { d10_review_rules: [] });
+      editConfigElsewhere(20, { d10_review_rules: [{ match: 'prefix', pattern }] });
       press(SAVE);
       await waitForSafe(
         () =>
@@ -501,10 +590,12 @@ describe('10-14, vòng đời nháp cấu hình', () => {
         'Phải đang có xung đột và bản mới',
       );
     };
-    await conflictOnce();
+    await conflictOnce('Quy tắc D');
     const stale = lastForm();
     press('Tải bản mới');
-    await conflictOnce();
+    await conflictOnce('Quy tắc E');
+    expect(configs.get(20)?.version).toBe(3);
+    expect(writes().map(({ body }) => body['base_version'])).toEqual([1, 2]);
     act(() => stale.onLoadLatest(stale.draftSeq, makeConfig()));
     expectSafe(blockShows(CONFLICT_TEXT) && firstIs(DRAFT), 'Xung đột và nháp phải còn');
   });

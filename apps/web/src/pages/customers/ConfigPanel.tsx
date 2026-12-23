@@ -1,5 +1,5 @@
 import { Button, Card, Stack, Text, Title } from '@mantine/core';
-import { hashKey, useQueryClient } from '@tanstack/react-query';
+import { hashKey, useQueryClient, type Query, type QueryClient } from '@tanstack/react-query';
 import type { CustomerConfigDto } from '@vpm/shared';
 import { useInsertionEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -28,12 +28,21 @@ import {
 import { useReloadAck } from './useRecordModal';
 import { SavedNotice } from './WriteFeedback';
 
+/**
+ * Một lần GET thành công. TanStack Query giữ nguyên tham chiếu khi nội dung không đổi, nên phải nhận
+ * theo số lần cập nhật. Kèm chính truy vấn, vì cache bị xóa thì số này đếm lại từ 0.
+ */
+interface ConfigLoad {
+  query: Query;
+  count: number;
+}
+
 interface LoadedForm {
   draft: ConfigDraft;
   /** Bản gốc của nháp, nơi lấy `base_version`. */
   base: CustomerConfigDto;
-  /** Kết quả GET đã xét. `null` sau khi lưu, để GET kế tiếp luôn dựng lại nháp. */
-  seen: CustomerConfigDto | null;
+  /** Lần GET gần nhất đã xét. `null` sau khi lưu, để GET kế tiếp luôn dựng lại nháp. */
+  seen: ConfigLoad | null;
 }
 
 interface PanelState {
@@ -54,10 +63,25 @@ function withForm(state: PanelState, form: LoadedForm | null): PanelState {
   return { ...state, draftSeq: state.draftSeq + 1, form, hasConflict: false, failure: null };
 }
 
-const loadedForm = (
-  config: CustomerConfigDto,
-  seen: CustomerConfigDto | null = config,
-): LoadedForm => ({ draft: draftFromConfig(config), base: config, seen });
+const loadedForm = (config: CustomerConfigDto, seen: ConfigLoad | null): LoadedForm => ({
+  draft: draftFromConfig(config),
+  base: config,
+  seen,
+});
+
+const markSeen = (state: PanelState, seen: ConfigLoad | null): PanelState =>
+  state.form === null ? state : { ...state, form: { ...state.form, seen } };
+
+function readLoad(
+  queryClient: QueryClient,
+  queryKey: ReturnType<typeof customersKeys.getConfig>,
+): ConfigLoad | null {
+  const query = queryClient.getQueryCache().find({ queryKey, exact: true });
+  return query === undefined ? null : { query, count: query.state.dataUpdateCount };
+}
+
+const isSameLoad = (a: ConfigLoad | null, b: ConfigLoad | null): boolean =>
+  a?.query === b?.query && a?.count === b?.count;
 
 /**
  * Khối cấu hình thư báo và loại lỗi cần duyệt. Màn cha chỉ dựng khi có `customer.manage`, và đặt
@@ -124,18 +148,19 @@ export function ConfigPanel({ customerId }: { customerId: number }) {
     state = { ...withForm(state, null), owner, isSaved: false };
   }
   const { data } = source;
-  if (data !== undefined && data !== state.form?.seen) {
+  const load = readLoad(queryClient, configKey);
+  if (data !== undefined && !isSameLoad(state.form?.seen ?? null, load)) {
     if (state.form === null) {
       // Đã ghi mà chưa tải lại được thì bản trong cache là bản cũ, chưa được dựng thành nháp.
       if (!isAwaitingReload || isFreshAfterWrite) {
-        state = withForm(state, loadedForm(data));
+        state = withForm(state, loadedForm(data, load));
       }
     } else {
       const current = statusOf(state);
-      if (current === 'clean') {
-        state = withForm(state, loadedForm(data));
-      } else if (current === 'dirty') {
-        state = { ...state, form: { ...state.form, seen: data } };
+      if (current === 'clean' && data !== state.form.base) {
+        state = withForm(state, loadedForm(data, load));
+      } else if (current === 'clean' || current === 'dirty') {
+        state = markSeen(state, load);
       }
     }
   }
@@ -189,7 +214,9 @@ export function ConfigPanel({ customerId }: { customerId: number }) {
 
   const handleLoadLatest = (draftSeq: number, config: CustomerConfigDto) => {
     setState((prev) =>
-      prev.draftSeq === draftSeq && prev.hasConflict ? withForm(prev, loadedForm(config)) : prev,
+      prev.draftSeq === draftSeq && prev.hasConflict
+        ? withForm(prev, loadedForm(config, prev.form?.seen ?? null))
+        : prev,
     );
   };
 
@@ -225,7 +252,12 @@ export function ConfigPanel({ customerId }: { customerId: number }) {
           ...withForm(prev, loadedForm(result.data, null)),
           isSaved: true,
         }));
-      } else if (result.status === 'error') {
+        return;
+      }
+      // Bản về trong lúc ghi không được áp vào nháp đang giữ lại, chỉ GET sau đó mới được.
+      const skipped = readLoad(queryClient, configKey);
+      setState((prev) => markSeen(prev, skipped));
+      if (result.status === 'error') {
         const { error } = result;
         if (isStaleVersionError(error)) {
           // Đánh dấu cũ trước, để "Tải bản mới" không lấy nhầm bản đang có trong cache.
@@ -299,7 +331,11 @@ export function ConfigPanel({ customerId }: { customerId: number }) {
       component="section"
       aria-labelledby="customer-config-title"
       data-testid="customer-config"
-      style={{ backgroundColor: tokens.colors.surface, borderColor: tokens.colors.border }}
+      style={{
+        backgroundColor: tokens.colors.surface,
+        borderColor: tokens.colors.border,
+        scrollMarginTop: `calc(${tokens.components.header.height} + ${tokens.spacing.md})`,
+      }}
     >
       <Stack gap="md">
         <Stack gap={4}>

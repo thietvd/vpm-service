@@ -14,6 +14,7 @@ import {
   hasBox,
   inBlock,
   inputOf,
+  mousePress,
   press,
   renderLoadedConfig,
   SAVE,
@@ -291,37 +292,81 @@ describe('ConfigPanel', () => {
     expectSafe(box('Recipient address 1').value === 'nhap@example.com', 'Nháp phải giữ nguyên');
   });
 
-  it('10-14.1: xóa dòng đầu khi con trỏ ở dòng hai thì giữ tiêu điểm và phần tử của dòng hai', async () => {
-    await renderLoadedConfig();
-    const second = box('Địa chỉ nhận 2');
-    second.focus();
-    press('Xóa địa chỉ nhận 1');
-    expect(document.activeElement === second).toBe(true);
-    expect(box('Địa chỉ nhận 1') === second).toBe(true);
-    expectSafe(second.value === 'nhan.2@example.com', 'Dòng hai phải giữ giá trị');
-  });
+  /** Mỗi danh sách đủ ba dòng. */
+  const threeRows = () => {
+    const base = makeConfig();
+    const cc = ['gui.1@example.com', 'gui.2@example.com', 'gui.3@example.com'];
+    return { ...base, bank_notify_config: { ...base.bank_notify_config, cc } };
+  };
 
   it.each([
-    ['xóa', 'Xóa địa chỉ nhận 1'],
-    ['thêm', 'Thêm địa chỉ nhận'],
+    ['địa chỉ nhận', 'Địa chỉ nhận', 'Xóa địa chỉ nhận 1', 'nhan.2@example.com'],
+    ['địa chỉ đồng gửi', 'Địa chỉ đồng gửi', 'Xóa địa chỉ đồng gửi 1', 'gui.2@example.com'],
+    ['quy tắc', 'Mẫu của quy tắc', 'Xóa quy tắc 1', 'Quy tắc B'],
   ] as const)(
-    '10-14.2: %s một dòng thì mọi lỗi của danh sách đó mất, lỗi danh sách khác còn',
-    async (_label, button) => {
-      await renderLoadedConfig();
-      typeIn('Địa chỉ nhận 3', 'sai-dinh-dang');
-      typeIn('Địa chỉ đồng gửi 1', 'sai-dinh-dang');
-      press(SAVE);
-      expect(configErrorOf(box('Địa chỉ nhận 3'))).toBe('Email không đúng định dạng.');
-      press(button);
-      expect(
-        Array.from({ length: 5 }, (_, index) => `Địa chỉ nhận ${index + 1}`)
-          .filter(hasBox)
-          .map((name) => configErrorOf(box(name)))
-          .join(''),
-      ).toBe('');
-      expect(configErrorOf(box('Địa chỉ đồng gửi 1'))).toBe('Email không đúng định dạng.');
+    '10-14.1: bấm chuột xóa %s dòng đầu khi con trỏ ở dòng hai thì giữ tiêu điểm và phần tử của dòng hai',
+    async (_label, row, remove, value) => {
+      await renderLoadedConfig({ configs: { 20: threeRows() } });
+      const second = box(`${row} 2`);
+      second.focus();
+      mousePress(remove);
+      expect(document.activeElement === second).toBe(true);
+      expect([box(`${row} 1`) === second, hasBox(`${row} 3`)]).toEqual([true, false]);
+      expectSafe(second.value === value, 'Dòng hai phải giữ giá trị');
     },
   );
+
+  it('10-14.26: nút xóa dòng vẫn nhận tiêu điểm và xóa được bằng bàn phím', async () => {
+    await renderLoadedConfig();
+    const remove = configButton('Xóa địa chỉ nhận 1');
+    remove.focus();
+    expect(document.activeElement === remove).toBe(true);
+    // Trình duyệt đổi phím Enter hay phím cách thành click khi nút đang có tiêu điểm.
+    expect(fireEvent.keyDown(remove, { key: 'Enter' })).toBe(true);
+    fireEvent.click(remove);
+    expect(hasBox('Địa chỉ nhận 3')).toBe(false);
+    expectSafe(box('Địa chỉ nhận 1').value === 'nhan.2@example.com', 'Phải xóa đúng dòng đầu');
+  });
+
+  /** Lỗi ở dòng hai nên sau khi xóa dòng một, chỉ số của lỗi vẫn còn ô. */
+  describe.each([
+    ['biểu mẫu', 'Email không đúng định dạng.'],
+    ['máy chủ', INVALID_VI],
+  ] as const)('lỗi do %s báo', (source, text) => {
+    it.each([
+      ['xóa', 'Xóa địa chỉ nhận 1', 2],
+      ['thêm', 'Thêm địa chỉ nhận', 4],
+    ] as const)(
+      '10-14.2: %s một dòng thì lỗi của mọi dòng trong danh sách đó mất, lỗi danh sách khác còn',
+      async (_label, button, rowCount) => {
+        const issues = [
+          { path: ['bank_notify_config', 'to', 1] },
+          { path: ['bank_notify_config', 'cc', 0] },
+        ];
+        await renderLoadedConfig({
+          handler: ({ method, path }) => {
+            if (method === 'PUT' && path === CONFIG_PATH) {
+              throw apiError(400, 'VALIDATION_FAILED', { issues });
+            }
+            return NOT_HANDLED;
+          },
+        });
+        const value = source === 'biểu mẫu' ? 'sai-dinh-dang' : 'moi@example.com';
+        typeIn('Địa chỉ nhận 2', value);
+        typeIn('Địa chỉ đồng gửi 1', value);
+        press(SAVE);
+        const errorsOf = (label: RegExp) =>
+          inBlock().getAllByRole('textbox', { name: label }).map(configErrorOf);
+        await waitForSafe(
+          () => errorsOf(/^Địa chỉ nhận/)[1] === text && !configButton(SAVE).disabled,
+          'Dòng hai phải có lỗi',
+        );
+        press(button);
+        expect(errorsOf(/^Địa chỉ nhận/)).toEqual(Array.from({ length: rowCount }, () => ''));
+        expect(errorsOf(/^Địa chỉ đồng gửi/)).toEqual([text]);
+      },
+    );
+  });
 
   it('10-14.3: sửa một dòng đang lỗi thì chỉ lỗi dòng đó mất', async () => {
     await renderLoadedConfig();
@@ -374,10 +419,12 @@ describe('ConfigPanel', () => {
       },
     );
 
-    it('10-E1.11: 400 ở kiểu so khớp thì lỗi ở đúng ô chọn của quy tắc', async () => {
+    it('10-E1.11: 400 ở kiểu so khớp thì lỗi ở đúng ô chọn của quy tắc, theo vi và en', async () => {
       await submitWith(issues(['d10_review_rules', 1, 'match']));
-      const matches = inBlock().getAllByRole('combobox');
-      expect(matches.map(configErrorOf)).toEqual(['', INVALID_VI, '']);
+      const errorsOf = () => inBlock().getAllByRole('combobox').map(configErrorOf);
+      expect(errorsOf()).toEqual(['', INVALID_VI, '']);
+      await act(() => i18n.changeLanguage('en'));
+      expect(errorsOf()).toEqual(['', INVALID_EN, '']);
     });
 
     it.each([
@@ -385,18 +432,24 @@ describe('ConfigPanel', () => {
       ['cc', ['bank_notify_config', 'cc'], 'config-list-cc'],
       ['quy tắc', ['d10_review_rules'], 'config-list-rules'],
     ] as const)(
-      '10-E1.12: 400 cả danh sách %s thì lỗi nằm dưới danh sách đó',
+      '10-E1.12: 400 cả danh sách %s thì lỗi nằm dưới danh sách đó, theo vi và en',
       async (_label, path, testId) => {
         await submitWith(issues([...path]));
-        const shown = ['config-list-to', 'config-list-cc', 'config-list-rules'].filter((id) =>
-          inBlock().getByTestId(id).textContent?.includes(INVALID_VI),
-        );
-        expectExactIdSet(shown, [testId], 'Danh sách có lỗi');
+        const listsWith = (text: string) =>
+          ['config-list-to', 'config-list-cc', 'config-list-rules'].filter((id) =>
+            inBlock().getByTestId(id).textContent?.includes(text),
+          );
+        expectExactIdSet(listsWith(INVALID_VI), [testId], 'Danh sách có lỗi');
         expect(inBlock().getAllByRole('alert').length).toBe(1);
+        await act(() => i18n.changeLanguage('en'));
+        expectExactIdSet(listsWith(INVALID_EN), [testId], 'Danh sách có lỗi, tiếng Anh');
+        expect([listsWith(INVALID_VI).length, inBlock().getAllByRole('alert').length]).toEqual([
+          0, 1,
+        ]);
       },
     );
 
-    it('10-E1.13: 400 nhiều ô thì mỗi dòng một lỗi, dòng khác không có', async () => {
+    it('10-E1.13: 400 nhiều ô thì mỗi dòng một lỗi, dòng khác không có, theo vi và en', async () => {
       await submitWith(
         issues(
           ['bank_notify_config', 'to', 0],
@@ -404,15 +457,26 @@ describe('ConfigPanel', () => {
           ['d10_review_rules', 0, 'pattern'],
         ),
       );
+      const errorsOf = (...names: string[]) => names.map((name) => configErrorOf(box(name)));
       expect(
-        [
+        errorsOf(
           'Địa chỉ nhận 1',
           'Địa chỉ nhận 2',
           'Địa chỉ đồng gửi 1',
           'Mẫu của quy tắc 1',
           'Mẫu của quy tắc 2',
-        ].map((name) => configErrorOf(box(name))),
+        ),
       ).toEqual([INVALID_VI, '', INVALID_VI, INVALID_VI, '']);
+      await act(() => i18n.changeLanguage('en'));
+      expect(
+        errorsOf(
+          'Recipient address 1',
+          'Recipient address 2',
+          'Copy address 1',
+          'Pattern of rule 1',
+          'Pattern of rule 2',
+        ),
+      ).toEqual([INVALID_EN, '', INVALID_EN, INVALID_EN, '']);
     });
 
     it.each([
