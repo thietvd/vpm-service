@@ -273,7 +273,7 @@ describe('ConfigPanel', () => {
       .getAllByRole<HTMLButtonElement>('button')
       .map((item) => item.type);
     expect([...new Set(types)]).toEqual(['button']);
-    expect(block().querySelector('form')).toBe(null);
+    expect(block().querySelector('form') === null).toBe(true);
   });
 
   it('10-7.11: khối hiện đủ chữ tiếng Anh khi đổi ngôn ngữ, nháp giữ nguyên', async () => {

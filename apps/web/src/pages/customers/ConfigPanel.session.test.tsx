@@ -269,7 +269,7 @@ describe('10-11, cấu hình bị từ chối hoặc đổi phiên', () => {
           me: makeMe({ id: 5, roles: ['QL_MAU'], permissions: ['customer.view'] }),
         }),
       );
-      expect(screen.queryByTestId('customer-config')).toBe(null);
+      expect(screen.queryByTestId('customer-config') === null).toBe(true);
       expectSafe(nothingLeft(), 'Không được còn địa chỉ');
       await release(held);
       await settle();
