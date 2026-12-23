@@ -1,12 +1,54 @@
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
-import { getCustomer, listBranches, listCustomers } from '@vpm/api-client';
-import type { BranchDto, CustomerDto, ListCustomersQuery, Page } from '@vpm/shared';
+import {
+  createBranch,
+  createCustomer,
+  getCustomer,
+  listBranches,
+  listCustomers,
+  updateBranch,
+  updateCustomer,
+} from '@vpm/api-client';
+import type {
+  BranchDto,
+  CreateBranchInput,
+  CreateCustomerInput,
+  CustomerDto,
+  ListCustomersQuery,
+  Page,
+  Permission,
+  UpdateBranchInput,
+  UpdateCustomerInput,
+} from '@vpm/shared';
+import { useCallback } from 'react';
 import { http } from '../api/http';
 import { useSession } from '../session/useSession';
 import { useSessionReady } from '../session/useSessionReady';
 import { useScopedQuery } from './scoped-query';
+import {
+  acknowledgeScopedReload,
+  runScopedWrite,
+  useScopedWrite,
+  useScopedWriteState,
+  type ScopedSyncState,
+  type ScopedWriteDeps,
+  type ScopedWriteResult,
+} from './scoped-write';
 
 const PG_INT_MAX = 2_147_483_647;
+
+/**
+ * Lõi ghi trả `busy` cho mọi lệnh cùng khóa đến khi nguồn được xác nhận tải lại. Mỗi nguồn đọc
+ * có khóa riêng, để khối này chờ tải lại không chặn khối khác.
+ */
+export const CUSTOMER_LOCK_ID = 'customers' as const;
+
+export function branchesLockId(customerId: number): string {
+  return `customer-branches:${customerId}`;
+}
+
+export const CUSTOMER_CANCEL_KEYS = [['customers']] as const;
+
+export const CUSTOMER_INVALIDATION_KEYS = [['customers'], ['equipment'], ['audit']] as const;
 
 export const customersKeys = {
   listCustomers: (userId: number | null, query?: Partial<ListCustomersQuery>) =>
@@ -73,4 +115,107 @@ export function useListBranches(
     },
     enabled: enabled && userId !== null && validCustomerId !== null,
   });
+}
+
+export interface CustomerWriteBase {
+  deps: ScopedWriteDeps;
+  scopeGenAtRender: number;
+  syncState: ScopedSyncState;
+  acknowledgeReload: (expectedScope: number) => void;
+}
+
+export interface CustomerMutationsHandle extends CustomerWriteBase {
+  create: (params: {
+    input: CreateCustomerInput;
+    expectedScope: number;
+  }) => Promise<ScopedWriteResult<CustomerDto>>;
+  update: (params: {
+    id: number;
+    input: UpdateCustomerInput;
+    expectedScope: number;
+  }) => Promise<ScopedWriteResult<CustomerDto>>;
+}
+
+export interface BranchMutationsHandle extends CustomerWriteBase {
+  create: (params: {
+    input: CreateBranchInput;
+    expectedScope: number;
+  }) => Promise<ScopedWriteResult<BranchDto>>;
+  update: (params: {
+    branchId: number;
+    input: UpdateBranchInput;
+    expectedScope: number;
+  }) => Promise<ScopedWriteResult<BranchDto>>;
+}
+
+/** Phần chung của mọi hook ghi trong nhóm khách hàng: chỉ khác khóa ghi và quyền. */
+function useCustomerWrite(
+  lockId: string,
+  permission: Permission,
+): CustomerWriteBase & {
+  write: <T>(expectedScope: number, request: () => Promise<T>) => Promise<ScopedWriteResult<T>>;
+} {
+  const { userId, isReadyNow } = useSessionReady({ permission });
+  const { deps, scopeGenAtRender } = useScopedWrite();
+  const syncState = useScopedWriteState(userId, scopeGenAtRender, lockId);
+
+  const write = useCallback(
+    async <T>(expectedScope: number, request: () => Promise<T>): Promise<ScopedWriteResult<T>> => {
+      const result = await runScopedWrite<T>(deps, {
+        ready: isReadyNow(),
+        userId,
+        expectedScope,
+        lockId,
+        cancelKeys: CUSTOMER_CANCEL_KEYS,
+        invalidateKeys: CUSTOMER_INVALIDATION_KEYS,
+        refreshSession: 'never',
+        request,
+      });
+      if (deps.getScopeGeneration() !== expectedScope) {
+        return { status: 'stale' };
+      }
+      return result;
+    },
+    [deps, isReadyNow, userId, lockId],
+  );
+
+  const acknowledgeReload = useCallback(
+    (expectedScope: number) => {
+      acknowledgeScopedReload(userId, expectedScope, lockId);
+    },
+    [userId, lockId],
+  );
+
+  return { deps, scopeGenAtRender, syncState, acknowledgeReload, write };
+}
+
+export function useCustomerMutations(): CustomerMutationsHandle {
+  const { write, ...base } = useCustomerWrite(CUSTOMER_LOCK_ID, 'customer.manage');
+
+  const create = useCallback<CustomerMutationsHandle['create']>(
+    ({ input, expectedScope }) => write(expectedScope, () => createCustomer(http, input)),
+    [write],
+  );
+  const update = useCallback<CustomerMutationsHandle['update']>(
+    ({ id, input, expectedScope }) => write(expectedScope, () => updateCustomer(http, id, input)),
+    [write],
+  );
+
+  return { ...base, create, update };
+}
+
+export function useBranchMutations(customerId: number): BranchMutationsHandle {
+  const { write, ...base } = useCustomerWrite(branchesLockId(customerId), 'customer.manage');
+
+  const create = useCallback<BranchMutationsHandle['create']>(
+    ({ input, expectedScope }) => write(expectedScope, () => createBranch(http, customerId, input)),
+    [write, customerId],
+  );
+  const update = useCallback<BranchMutationsHandle['update']>(
+    ({ branchId, input, expectedScope }) =>
+      write(expectedScope, () => updateBranch(http, customerId, branchId, input)),
+    [write, customerId],
+  );
+
+  return { ...base, create, update };
 }
