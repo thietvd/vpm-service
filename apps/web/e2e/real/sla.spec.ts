@@ -5,6 +5,7 @@ import { test } from './fixture';
 import {
   blankPages,
   expectAttr,
+  expectCellText,
   expectContainsText,
   expectCount,
   expectInputValue,
@@ -20,6 +21,7 @@ import {
   openSlaPage,
   readJsonSafely,
   safely,
+  SEED_LEVEL_NAMES,
   setLocaleViaApi,
   setViewportAndWaitLayout,
   SLA_VIEWPORTS,
@@ -193,22 +195,29 @@ test.describe('Real API E2E — SLA-01 Mức SLA và cấu hình khách hàng', 
 
     await withLiveServers(() => openSlaPage(page));
 
-    // U-03: Four seed levels each show "Chưa khai" in BOTH without_part and with_part cells (8 cells total)
-    const seedLevels = (await listSlaLevelsViaApi(apiCall, adminSession)).filter(
-      (l) => l.commitments.without_part === null && l.commitments.with_part === null,
+    // U-03: đúng bốn mức khởi tạo A–D, mỗi ô cam kết của từng mức hiện "Chưa khai"
+    const allLevels = await listSlaLevelsViaApi(apiCall, adminSession);
+    const commitmentHeaders = ['Không thay linh kiện', 'Có thay linh kiện'];
+    const headerIndexes = await safely(async () => {
+      const headers = (await page.locator('thead th').allInnerTexts()).map((text) => text.trim());
+      return commitmentHeaders.map((name) => headers.indexOf(name));
+    }, 'Không đọc được tiêu đề bảng mức SLA');
+    expectSafe(
+      headerIndexes.every((index) => index > 0),
+      'Bảng mức SLA phải có hai cột cam kết',
     );
-    expectSafe(seedLevels.length >= 4, 'Phải có ít nhất 4 mức SLA khởi tạo chưa khai cam kết');
-    for (const seed of seedLevels.slice(0, 4)) {
-      const seedRow = page.getByTestId(`sla-level-row-${seed.id}`);
-      await expectState(seedRow, 'visible', `Dòng mức khởi tạo ${seed.id}`);
-      const notConfiguredCount = await safely(
-        () => seedRow.getByText('Chưa khai', { exact: true }).count(),
-        'Không đếm được ô Chưa khai của mức khởi tạo',
-      );
-      expectSafe(
-        notConfiguredCount === 2,
-        'Mỗi mức khởi tạo phải hiện đủ 2 ô Chưa khai cho hai nhánh cam kết',
-      );
+    for (const seedName of SEED_LEVEL_NAMES) {
+      const seeds = allLevels.filter((level) => level.name === seedName);
+      expectSafe(seeds.length === 1, 'Mỗi tên mức khởi tạo A–D phải có đúng một mức');
+      const cells = page.getByTestId(`sla-level-row-${seeds[0]!.id}`).locator('td');
+      await expectCellText(cells.nth(0), seedName, `Tên mức khởi tạo ${seedName}`);
+      for (const [i, columnIndex] of headerIndexes.entries()) {
+        await expectCellText(
+          cells.nth(columnIndex),
+          'Chưa khai',
+          `Ô "${commitmentHeaders[i]}" của ${seedName}`,
+        );
+      }
     }
 
     // Create new level -> created notice -> no auto PUT

@@ -18,6 +18,14 @@ export const SLA_VIEWPORTS = [
   { width: 360, height: 740, mobile: true },
 ] as const;
 
+/** Bốn mức do migration 0009 tạo sẵn. */
+export const SEED_LEVEL_NAMES = [
+  'Service Level A',
+  'Service Level B',
+  'Service Level C',
+  'Service Level D',
+] as const;
+
 export async function blankPages(context: BrowserContext): Promise<void> {
   for (const page of context.pages()) {
     if (!page.isClosed()) {
@@ -102,6 +110,17 @@ export async function expectContainsText(
     const txt = (await locator.textContent({ timeout: ACTION_TIMEOUT })) ?? '';
     return txt.includes(expected);
   }, `${label}: thiếu nội dung mong đợi`);
+}
+
+export async function expectCellText(
+  cell: Locator,
+  expected: string,
+  label: string,
+): Promise<void> {
+  await expectEventually(async () => {
+    const txt = (await cell.textContent({ timeout: ACTION_TIMEOUT })) ?? '';
+    return txt.trim() === expected;
+  }, `${label}: sai nội dung ô`);
 }
 
 export async function expectAttr(
