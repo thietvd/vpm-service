@@ -52,27 +52,31 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
       .set('Cookie', adminUser.cookie);
     expect(defaultRes.status).toBe(200);
     expect(defaultRes.body).not.toHaveProperty('signature_stage');
-    expect(defaultRes.body).toEqual({
-      bank_notify_config: {
-        to: [],
-        cc: [],
-        events: {
-          NEW: false,
-          ASSIGN: false,
-          PAUSE: false,
-          ARRIVED: false,
-          SOLVING: false,
-          SOLVED: false,
-          APPROVAL: false,
+    expect((defaultRes.body as CustomerConfigDto).version).toBeNull();
+    expectSafe(
+      isDeepStrictEqual(defaultRes.body, {
+        bank_notify_config: {
+          to: [],
+          cc: [],
+          events: {
+            NEW: false,
+            ASSIGN: false,
+            PAUSE: false,
+            ARRIVED: false,
+            SOLVING: false,
+            SOLVED: false,
+            APPROVAL: false,
+          },
         },
-      },
-      d10_review_rules: [
-        { match: 'prefix', pattern: 'Laser Printer' },
-        { match: 'contains', pattern: 'Open slow transaction' },
-      ],
-      is_default: true,
-      version: null,
-    });
+        d10_review_rules: [
+          { match: 'prefix', pattern: 'Laser Printer' },
+          { match: 'contains', pattern: 'Open slow transaction' },
+        ],
+        is_default: true,
+        version: null,
+      }),
+      'GET config must return exactly the default config',
+    );
 
     // COORD GET -> 403, COORD PUT with valid CSRF -> 403
     const coordGet = await request(server)
