@@ -1,22 +1,33 @@
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import {
   createBranch,
+  createContact,
   createCustomer,
   getCustomer,
+  getCustomerConfig,
   listBranches,
+  listContacts,
   listCustomers,
   updateBranch,
+  updateContact,
   updateCustomer,
+  updateCustomerConfig,
 } from '@vpm/api-client';
 import type {
   BranchDto,
+  ContactDto,
   CreateBranchInput,
+  CreateContactInput,
   CreateCustomerInput,
+  CustomerConfigDto,
   CustomerDto,
+  ListContactsQuery,
   ListCustomersQuery,
   Page,
   Permission,
   UpdateBranchInput,
+  UpdateContactInput,
+  UpdateCustomerConfigInput,
   UpdateCustomerInput,
 } from '@vpm/shared';
 import { useCallback } from 'react';
@@ -46,6 +57,14 @@ export function branchesLockId(customerId: number): string {
   return `customer-branches:${customerId}`;
 }
 
+export function contactsLockId(customerId: number): string {
+  return `customer-contacts:${customerId}`;
+}
+
+export function customerConfigLockId(customerId: number): string {
+  return `customer-config:${customerId}`;
+}
+
 export const CUSTOMER_CANCEL_KEYS = [['customers']] as const;
 
 export const CUSTOMER_INVALIDATION_KEYS = [['customers'], ['equipment'], ['audit']] as const;
@@ -57,6 +76,13 @@ export const customersKeys = {
     ['customers', 'getCustomer', userId, id] as const,
   listBranches: (userId: number | null, customerId: number | null) =>
     ['customers', 'listBranches', userId, customerId] as const,
+  listContacts: (
+    userId: number | null,
+    customerId: number | null,
+    query?: Partial<ListContactsQuery>,
+  ) => ['customers', 'listContacts', userId, customerId, query ?? null] as const,
+  getConfig: (userId: number | null, customerId: number | null) =>
+    ['customers', 'getConfig', userId, customerId] as const,
 };
 
 export function useListCustomers(
@@ -117,6 +143,46 @@ export function useListBranches(
   });
 }
 
+export function useListContacts(
+  customerId: number | null,
+  query?: Partial<ListContactsQuery>,
+  enabled = true,
+): UseQueryResult<Page<ContactDto>, Error> {
+  const { ready, userId, isReadyNow } = useSessionReady({ permission: 'customer.view' });
+  return useScopedQuery<Page<ContactDto>>({
+    queryKey: customersKeys.listContacts(userId, customerId, query),
+    ready,
+    isReadyNow,
+    queryFn: (signal) => {
+      if (customerId === null) {
+        throw new Error('Invalid customer id');
+      }
+      return listContacts(http, customerId, query, signal);
+    },
+    enabled: enabled && customerId !== null,
+  });
+}
+
+/** Máy chủ đòi `customer.manage` cho cả đọc lẫn ghi cấu hình. */
+export function useGetCustomerConfig(
+  customerId: number | null,
+  enabled = true,
+): UseQueryResult<CustomerConfigDto, Error> {
+  const { ready, userId, isReadyNow } = useSessionReady({ permission: 'customer.manage' });
+  return useScopedQuery<CustomerConfigDto>({
+    queryKey: customersKeys.getConfig(userId, customerId),
+    ready,
+    isReadyNow,
+    queryFn: (signal) => {
+      if (customerId === null) {
+        throw new Error('Invalid customer id');
+      }
+      return getCustomerConfig(http, customerId, signal);
+    },
+    enabled: enabled && customerId !== null,
+  });
+}
+
 export interface CustomerWriteBase {
   deps: ScopedWriteDeps;
   scopeGenAtRender: number;
@@ -146,6 +212,25 @@ export interface BranchMutationsHandle extends CustomerWriteBase {
     input: UpdateBranchInput;
     expectedScope: number;
   }) => Promise<ScopedWriteResult<BranchDto>>;
+}
+
+export interface ContactMutationsHandle extends CustomerWriteBase {
+  create: (params: {
+    input: CreateContactInput;
+    expectedScope: number;
+  }) => Promise<ScopedWriteResult<ContactDto>>;
+  update: (params: {
+    contactId: number;
+    input: UpdateContactInput;
+    expectedScope: number;
+  }) => Promise<ScopedWriteResult<ContactDto>>;
+}
+
+export interface CustomerConfigMutationHandle extends CustomerWriteBase {
+  update: (params: {
+    input: UpdateCustomerConfigInput;
+    expectedScope: number;
+  }) => Promise<ScopedWriteResult<CustomerConfigDto>>;
 }
 
 /** Phần chung của mọi hook ghi trong nhóm khách hàng: chỉ khác khóa ghi và quyền. */
@@ -218,4 +303,33 @@ export function useBranchMutations(customerId: number): BranchMutationsHandle {
   );
 
   return { ...base, create, update };
+}
+
+export function useContactMutations(customerId: number): ContactMutationsHandle {
+  const { write, ...base } = useCustomerWrite(contactsLockId(customerId), 'contact.manage');
+
+  const create = useCallback<ContactMutationsHandle['create']>(
+    ({ input, expectedScope }) =>
+      write(expectedScope, () => createContact(http, customerId, input)),
+    [write, customerId],
+  );
+  const update = useCallback<ContactMutationsHandle['update']>(
+    ({ contactId, input, expectedScope }) =>
+      write(expectedScope, () => updateContact(http, customerId, contactId, input)),
+    [write, customerId],
+  );
+
+  return { ...base, create, update };
+}
+
+export function useCustomerConfigMutation(customerId: number): CustomerConfigMutationHandle {
+  const { write, ...base } = useCustomerWrite(customerConfigLockId(customerId), 'customer.manage');
+
+  const update = useCallback<CustomerConfigMutationHandle['update']>(
+    ({ input, expectedScope }) =>
+      write(expectedScope, () => updateCustomerConfig(http, customerId, input)),
+    [write, customerId],
+  );
+
+  return { ...base, update };
 }
