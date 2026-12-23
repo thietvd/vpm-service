@@ -202,10 +202,18 @@ export class EquipmentService {
     return { row, callerScope };
   }
 
+  /** Station filter expanded to its whole subtree; null = no filter, [] = station does not exist. */
+  private async expandStationFilter(query: EquipmentFilterQuery, tx: Db): Promise<number[] | null> {
+    return query.station_id === undefined
+      ? null
+      : this.scopeService.expandStations([query.station_id], tx);
+  }
+
   private buildListConditions(
     query: EquipmentFilterQuery,
     callerScope: UserScope,
     lineMatchingTypes: string[] | null,
+    filterStationIds: number[] | null,
   ): SQL[] {
     const conditions: SQL[] = [];
     if (!callerScope.allStations) {
@@ -231,8 +239,9 @@ export class EquipmentService {
       conditions.push(inArray(equipment.equipment_type, lineMatchingTypes));
     }
 
-    if (query.station_id !== undefined) {
-      conditions.push(eq(equipment.station_id, query.station_id));
+    // An empty list must still be pushed: inArray(col, []) compiles to `false` (0 rows).
+    if (filterStationIds !== null) {
+      conditions.push(inArray(equipment.station_id, filterStationIds));
     }
 
     if (query.customer_id !== undefined) {
@@ -320,7 +329,13 @@ export class EquipmentService {
           return { rows: [], refs: emptyRefs, canViewSensitive };
         }
 
-        const conditions = this.buildListConditions(query, callerScope, lineMatchingTypes);
+        const filterStationIds = await this.expandStationFilter(query, tx);
+        const conditions = this.buildListConditions(
+          query,
+          callerScope,
+          lineMatchingTypes,
+          filterStationIds,
+        );
         const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
         const [countRow] = await tx
@@ -401,7 +416,13 @@ export class EquipmentService {
           return { total: 0, items: [] };
         }
 
-        const conditions = this.buildListConditions(query, callerScope, lineMatchingTypes);
+        const filterStationIds = await this.expandStationFilter(query, tx);
+        const conditions = this.buildListConditions(
+          query,
+          callerScope,
+          lineMatchingTypes,
+          filterStationIds,
+        );
         const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
         const [countRow] = await tx

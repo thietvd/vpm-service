@@ -1,0 +1,134 @@
+{
+  "list": {
+    "title": "Khách hàng",
+    "subtitle": "Danh sách ngân hàng, đơn vị đang dùng dịch vụ. Mở từng khách hàng để xem và sửa chi tiết.",
+    "summaryCount_one": "Tổng {{count}} khách hàng",
+    "summaryCount_other": "Tổng {{count}} khách hàng",
+    "actions": {
+      "create": "Tạo khách hàng",
+      "open": "Chi tiết",
+      "openCustomer": "Xem chi tiết khách hàng {{name}}",
+      "openSaved": "Mở khách hàng"
+    },
+    "filters": {
+      "search": "Tìm khách hàng",
+      "searchPlaceholder": "Tên hoặc tên khác",
+      "apply": "Tìm",
+      "active": "Lọc theo trạng thái",
+      "activeAll": "Tất cả trạng thái"
+    },
+    "empty": {
+      "none": "Chưa có khách hàng nào. Bấm \"Tạo khách hàng\" để thêm khách hàng đầu tiên.",
+      "noneViewOnly": "Chưa có khách hàng nào. Liên hệ người có quyền Quản lý khách hàng nếu cần thêm.",
+      "noMatches": "Không có khách hàng nào khớp với bộ lọc."
+    },
+    "actionsHeader": "Thao tác",
+    "pagination": {
+      "next": "Trang sau",
+      "previous": "Trang trước",
+      "first": "Trang đầu",
+      "last": "Trang cuối",
+      "dots": "Thêm trang",
+      "page": "Trang {{page}}"
+    }
+  },
+  "detail": {
+    "info": "Thông tin khách hàng",
+    "edit": "Sửa thông tin"
+  },
+  "customer": {
+    "emptyValue": "—",
+    "createTitle": "Tạo khách hàng",
+    "editTitle": "Sửa thông tin khách hàng",
+    "levelNone": "Chưa xếp mức",
+    "levels": {
+      "VIP": "VIP",
+      "MEDIUM": "Trung bình",
+      "NORMAL": "Thông thường"
+    },
+    "status": {
+      "active": "Đang hoạt động",
+      "inactive": "Ngừng hoạt động"
+    },
+    "fields": {
+      "name": "Tên khách hàng",
+      "alias": "Tên khác",
+      "register_address": "Địa chỉ đăng ký",
+      "email": "Email",
+      "level": "Mức khách hàng",
+      "active": "Trạng thái",
+      "updated_at": "Cập nhật lúc"
+    },
+    "activeLabel": "Đang hoạt động",
+    "activeHint": "Tắt để ngừng dùng khách hàng này. Dữ liệu cũ vẫn được giữ."
+  },
+  "branch": {
+    "title": "Chi nhánh",
+    "summaryCount_one": "Tổng {{count}} chi nhánh",
+    "summaryCount_other": "Tổng {{count}} chi nhánh",
+    "actions": {
+      "create": "Thêm chi nhánh",
+      "edit": "Sửa",
+      "editBranch": "Sửa chi nhánh {{name}}"
+    },
+    "actionsHeader": "Thao tác",
+    "empty": {
+      "none": "Khách hàng này chưa có chi nhánh nào. Bấm \"Thêm chi nhánh\" để thêm chi nhánh đầu tiên.",
+      "noneViewOnly": "Khách hàng này chưa có chi nhánh nào. Liên hệ người có quyền Quản lý khách hàng nếu cần thêm."
+    },
+    "createTitle": "Thêm chi nhánh",
+    "editTitle": "Sửa chi nhánh",
+    "fields": {
+      "name": "Tên chi nhánh",
+      "address": "Địa chỉ",
+      "type": "Loại chi nhánh",
+      "cit_company": "Công ty CIT",
+      "latitude": "Vĩ độ",
+      "longitude": "Kinh độ",
+      "coordinates": "Tọa độ",
+      "updated_at": "Cập nhật lúc"
+    },
+    "coordinatesValue": "{{latitude}}, {{longitude}}",
+    "latitudeHint": "Từ -90 đến 90, dùng dấu chấm cho phần lẻ.",
+    "longitudeHint": "Từ -180 đến 180, dùng dấu chấm cho phần lẻ.",
+    "typeNone": "Không chọn",
+    "typeInactive": "{{label}} (đã ngừng dùng)",
+    "typeLoading": "Đang tải danh sách loại chi nhánh...",
+    "typeLoadError": "Không tải được danh sách loại chi nhánh. Giá trị hiện tại vẫn được giữ."
+  },
+  "picker": {
+    "label": "Khách hàng",
+    "search": "Tìm khách hàng",
+    "searchPlaceholder": "Tên khách hàng",
+    "searchApply": "Tìm",
+    "placeholder": "Chọn khách hàng",
+    "current": "Khách hàng hiện tại",
+    "loading": "Đang tải danh sách...",
+    "loadError": "Không tải được danh sách khách hàng. Giá trị hiện tại vẫn được giữ.",
+    "selectedLoadError": "Không tải được khách hàng đang chọn. Giá trị hiện tại vẫn được giữ.",
+    "empty": "Không tìm thấy khách hàng phù hợp.",
+    "clear": "Bỏ chọn khách hàng"
+  },
+  "errors": {
+    "required": "Vui lòng nhập trường này.",
+    "tooLong": "Nội dung vượt quá độ dài cho phép.",
+    "emailInvalid": "Email không đúng định dạng.",
+    "invalid": "Giá trị chưa hợp lệ.",
+    "coordinateInvalid": "Tọa độ phải là số, dùng dấu chấm cho phần lẻ.",
+    "latitudeRange": "Vĩ độ phải từ -90 đến 90.",
+    "longitudeRange": "Kinh độ phải từ -180 đến 180."
+  },
+  "sync": {
+    "save": "Lưu",
+    "saving": "Đang lưu...",
+    "cancel": "Hủy",
+    "saved": "Đã lưu \"{{name}}\".",
+    "savedReloadFailed": "Đã lưu \"{{name}}\", nhưng chưa tải lại được dữ liệu.",
+    "savedReloadFailedGeneric": "Đã lưu, nhưng chưa tải lại được dữ liệu.",
+    "reload": "Tải lại",
+    "loadLatest": "Tải bản mới",
+    "conflict": "Dữ liệu này vừa được thay đổi ở nơi khác, nên chưa lưu. Tải bản mới sẽ bỏ phần bạn đang sửa.",
+    "latestFailed": "Chưa tải được bản mới.",
+    "missing": "Bản ghi này không còn trong danh sách đang xem."
+  }
+}

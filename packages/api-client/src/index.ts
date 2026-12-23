@@ -16,7 +16,15 @@ export { listRoles, createRole, updateRole } from './endpoints/roles.js';
 export { createStation, updateStation } from './endpoints/stations.js';
 export { listTeams, createTeam, updateTeam } from './endpoints/teams.js';
 export { getSettings, updateSettings, upsertCatalog } from './endpoints/settings.js';
-export { listCustomers, getCustomer, listBranches } from './endpoints/customers.js';
+export {
+  listCustomers,
+  getCustomer,
+  createCustomer,
+  updateCustomer,
+  listBranches,
+  createBranch,
+  updateBranch,
+} from './endpoints/customers.js';
 export { listEquipment } from './endpoints/equipment.js';
 export {
   listSlaLevels,
