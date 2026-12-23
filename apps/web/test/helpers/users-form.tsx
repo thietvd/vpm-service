@@ -145,24 +145,35 @@ export interface Captured {
   body: Record<string, unknown>;
 }
 
-/** So theo tập: máy chủ sắp lại danh sách trước khi so, nên thứ tự không phải là thay đổi. */
+/** Như máy chủ: tập id, mã vai trò được bỏ trùng rồi sắp xếp trước khi so và lưu. */
+function canonical(value: unknown): unknown {
+  if (!Array.isArray(value)) return value;
+  return [...new Set(value as (number | string)[])].sort((a, b) =>
+    typeof a === 'number' && typeof b === 'number' ? a - b : String(a) < String(b) ? -1 : 1,
+  );
+}
+
 function sameValue(a: unknown, b: unknown): boolean {
-  const canonical = (value: unknown) =>
-    JSON.stringify(Array.isArray(value) ? [...(value as unknown[])].sort() : (value ?? null));
-  return canonical(a) === canonical(b);
+  return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+}
+
+/** Như JSON thật: khóa có giá trị `undefined` không tới máy chủ. */
+function withoutUndefined(body: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(body).filter(([, value]) => value !== undefined));
 }
 
 /** Làm như máy chủ: lệch phiên bản thì 409, đúng thì lưu và chỉ tăng khi có trường đổi thật. */
 function applyPut(current: UserDto, body: Record<string, unknown>): UserDto {
-  const { role_codes: roles, base_version: baseVersion, ...rest } = body;
+  const { base_version: baseVersion, ...rest } = withoutUndefined(body);
   if (baseVersion !== current.version) {
     throw new ApiRequestError(409, 'STALE_VERSION', RAW_CANARY);
   }
-  const patch: Record<string, unknown> = { ...rest, roles };
-  const changed = Object.entries(patch).some(
-    ([key, value]) => value !== undefined && !sameValue(value, current[key as keyof UserDto]),
-  );
-  return { ...current, ...patch, version: current.version + (changed ? 1 : 0) };
+  const changes = Object.entries(rest)
+    .map(([key, value]) => [key === 'role_codes' ? 'roles' : key, value] as const)
+    .filter(([key, value]) => !sameValue(value, current[key as keyof UserDto]));
+  if (changes.length === 0) return current;
+  const patch = Object.fromEntries(changes.map(([key, value]) => [key, canonical(value)]));
+  return { ...current, ...patch, version: current.version + 1 };
 }
 
 export function mockApi(users: UserDto[] = [USER_A, USER_B, SIGNER], handler?: Handler) {
