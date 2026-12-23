@@ -105,7 +105,7 @@ describe('Record version of equipment and its contacts (#166, e2e)', { timeout: 
     const detail = await sendJson(server, session, 'get', path);
     const list = await sendJson(server, session, 'get', '/equipment?page_size=200');
     const listed = (list.body as Page<EquipmentListItemDto>).items.filter((i) => i.id === id);
-    expect(listed).toHaveLength(1);
+    expect(listed.length).toBe(1);
     return [(detail.body as EquipmentDetailDto).version, listed[0]!.version];
   }
 
@@ -154,7 +154,7 @@ describe('Record version of equipment and its contacts (#166, e2e)', { timeout: 
             const listed = (list.body as Page<EquipmentListItemDto>).items.filter(
               (item) => item.id === id,
             );
-            expect(listed).toHaveLength(1);
+            expect(listed.length).toBe(1);
             return [...listed, detail.body as EquipmentDetailDto].map((dto) => ({ ...dto }));
           },
         };

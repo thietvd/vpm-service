@@ -351,6 +351,7 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
         lockAcquired = resolve;
       });
 
+      const eqHcmVersion = await versionOf(testApp.db, 'equipment', eqHcmId);
       const holderPromise = testApp.db.transaction(async (tx) => {
         await tx
           .select({ id: equipment.id })
@@ -377,7 +378,7 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
             customer_id: customerId,
             station_id: stationHnId,
             equipment_status: 'IN_USE',
-            base_version: await versionOf(testApp.db, 'equipment', eqHcmId),
+            base_version: eqHcmVersion,
           });
         const res = await putPromise;
         expect(res.status).toBe(404);
