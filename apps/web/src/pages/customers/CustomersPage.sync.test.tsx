@@ -2,11 +2,14 @@ import { act, fireEvent, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../../e2e/helpers-core';
 import {
+  advanceClock,
   apiError,
   clickReady,
   dialog,
   field,
+  choose,
   hasButton,
+  makeCustomer,
   mockCustomerApi,
   noDialog,
   NOT_HANDLED,
@@ -136,7 +139,7 @@ describe('10-11, CU-01', () => {
     expect([gets('/customers').length, writes().length]).toEqual([before + 1, 1]);
   });
 
-  it('10-11.S5e: tạo xong mở ngay CU-02 khi danh sách chưa tải lại được thì chi tiết tự mở khóa', async () => {
+  it('10-11.S5e: tạo xong mà danh sách trả 500 thì vẫn còn nút Mở khách hàng, mở ra thì chi tiết tự mở khóa', async () => {
     let fail = false;
     const { router } = await openCreate({
       handler: (request) => {
@@ -147,12 +150,151 @@ describe('10-11, CU-01', () => {
     });
     fireEvent.click(saveButton());
     await waitForSafe(() => pageShows(RELOAD_FAILED), 'Danh sách phải đang chờ');
-    act(() => router().navigate('/khach-hang/900'));
+    fireEvent.click(pageButton('Mở khách hàng'));
+    await waitForSafe(() => router().pathname === '/khach-hang/900', 'Phải mở khách hàng vừa tạo');
     await screen.findByTestId('customer-info');
     await waitForSafe(
       () => !pageButton('Sửa thông tin').disabled,
       'GET chi tiết mới hơn mốc ghi thì phải mở khóa',
     );
+  });
+
+  /** 51 khách hàng: trang 2 có đúng một dòng. */
+  const PAGE_TWO = Array.from({ length: 51 }, (_, index) =>
+    makeCustomer({ id: 101 + index, name: `Mẫu ${101 + index}` }),
+  );
+
+  /** Đang tạo ở trang 2 thì người khác làm danh sách còn một trang. Trang 1 không có trong cache. */
+  async function createWhileShrinking() {
+    const pageOne = createDeferred<void>();
+    let hold = false;
+    const api = mockCustomerApi({
+      customers: PAGE_TWO,
+      handler: (request, serve) =>
+        isList(request) && request.query['page'] === 1 && hold
+          ? pageOne.promise.then(serve)
+          : NOT_HANDLED,
+    });
+    const view = renderCustomers();
+    fireEvent.click(await screen.findByRole('button', { name: 'Trang 2' }));
+    await screen.findByTestId('customer-row-151');
+    await clickReady('Tạo khách hàng');
+    type('Tên khách hàng', 'Tên Vừa Lưu');
+    type('Địa chỉ đăng ký', 'Số 9 Đường Mẫu');
+    api.customers.delete(151);
+    hold = true;
+    view.queryClient.removeQueries({ queryKey: LIST_KEY, exact: true });
+    act(() =>
+      refetchInBackground(view.queryClient, [
+        'customers',
+        'listCustomers',
+        5,
+        { page: 2, page_size: 50 },
+      ]),
+    );
+    await waitForSafe(
+      () => screen.queryByTestId('customer-row-151') === null,
+      'Trang 2 phải hết dòng',
+    );
+    const pageOneGets = () =>
+      api.gets('/customers').filter(({ query }) => query['page'] === 1).length;
+    return { ...api, ...view, pageOne, pageOneGets };
+  }
+
+  it('10-11.S1e: tổng số trang giảm khi đang tạo thì chưa lùi trang, bấm Lưu vẫn gửi đúng một POST', async () => {
+    const { writes, pageOneGets } = await createWhileShrinking();
+    await settle();
+    expectSafe(
+      !pageShows('Chưa có khách hàng nào'),
+      'Còn khách hàng thì không được báo là chưa có',
+    );
+    fireEvent.click(saveButton());
+    await waitForSafe(noDialog, 'Phải lưu được');
+    expect([writes().length, pageOneGets()]).toEqual([1, 1]);
+  });
+
+  it('10-11.S1f: đóng hộp rồi thì lùi về trang cuối', async () => {
+    const { writes, pageOne, pageOneGets } = await createWhileShrinking();
+    fireEvent.click(cancelButton());
+    await waitForSafe(() => pageOneGets() === 2, 'Đóng hộp thì phải đọc trang cuối');
+    pageOne.resolve();
+    await screen.findByTestId('customer-row-101');
+    expect([noDialog(), writes().length]).toEqual([true, 0]);
+  });
+
+  it('10-3.12: chờ lọc đã lưu thì không xác nhận tải lại bằng danh sách chưa lọc', async () => {
+    const preference = createDeferred<void>();
+    let hold = false;
+    let written = false;
+    mockCustomerApi({
+      customers: [makeCustomer(), makeCustomer({ id: 21, active: false })],
+      preference: { filters_json: { active: false } },
+      handler: (request, serve) => {
+        if (request.method === 'POST') written = true;
+        if (isList(request) && written) throw apiError(500, 'INTERNAL_ERROR');
+        return request.path === '/me/preferences' && hold
+          ? preference.promise.then(serve)
+          : NOT_HANDLED;
+      },
+    });
+    const { router, queryClient } = renderCustomers();
+    await screen.findByTestId('customer-row-21');
+    await clickReady('Tạo khách hàng');
+    type('Tên khách hàng', 'Tên Vừa Lưu');
+    type('Địa chỉ đăng ký', 'Số 9 Đường Mẫu');
+    fireEvent.click(saveButton());
+    await waitForSafe(() => pageShows(RELOAD_FAILED), 'Phải đang chờ tải lại');
+    act(() => router().navigate('/no-access'));
+    await waitForSafe(() => !hasButton('Tạo khách hàng'), 'Phải rời màn');
+
+    // Bản chưa lọc mới hơn mốc ghi: đủ mọi điều kiện xác nhận, chỉ sai khóa.
+    advanceClock();
+    queryClient.setQueryData(LIST_KEY, { items: [makeCustomer()], total: 1 });
+    hold = true;
+    act(() => router().navigate('/khach-hang'));
+    await waitForSafe(() => hasButton('Tạo khách hàng'), 'Phải về danh sách');
+    await settle();
+    expectSafe(!hasButton('Tải lại'), 'Chưa biết lọc thì chưa được có đường tải lại');
+    preference.resolve();
+    await waitForSafe(
+      () => pageShows('Đã lưu, nhưng chưa tải lại được dữ liệu.'),
+      'Danh sách đúng lọc chưa tải lại được thì khóa phải còn',
+    );
+    expect(pageButton('Tạo khách hàng').disabled).toBe(true);
+  });
+
+  it('10-3.13: chờ lọc đã lưu thì lỗi của danh sách chưa lọc không hiện, 0 GET chưa lọc', async () => {
+    const preference = createDeferred<void>();
+    let hold = false;
+    const { gets } = mockCustomerApi({
+      customers: [makeCustomer(), makeCustomer({ id: 21, active: false })],
+      preference: { filters_json: { active: false } },
+      handler: (request, serve) => {
+        if (isList(request) && request.query['active'] === undefined) {
+          throw apiError(500, 'INTERNAL_ERROR');
+        }
+        return request.path === '/me/preferences' && hold
+          ? preference.promise.then(serve)
+          : NOT_HANDLED;
+      },
+    });
+    const { router } = renderCustomers();
+    await screen.findByTestId('customer-row-21');
+    choose(document.body, 'Lọc theo trạng thái', 'Tất cả trạng thái');
+    await screen.findByRole('button', { name: 'Thử lại' });
+    act(() => router().navigate('/no-access'));
+    await waitForSafe(() => !hasButton('Tạo khách hàng'), 'Phải rời màn');
+
+    hold = true;
+    const before = gets('/customers').length;
+    act(() => router().navigate('/khach-hang'));
+    await waitForSafe(() => hasButton('Tạo khách hàng'), 'Phải về danh sách');
+    await settle();
+    expectSafe(!hasButton('Thử lại'), 'Chưa biết lọc thì chưa được có đường thử lại');
+    expect(gets('/customers').length).toBe(before);
+    preference.resolve();
+    await screen.findByTestId('customer-row-21');
+    expect(gets('/customers').length).toBe(before + 1);
   });
 
   it('10-11.S5f: danh sách chưa tải xong thì nút Tạo khóa', async () => {

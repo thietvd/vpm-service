@@ -18,6 +18,7 @@ export interface SavedNoticeProps {
   needsReload: boolean;
   onReload: () => void;
   onDismiss: () => void;
+  /** Thao tác với bản ghi vừa lưu, có cả khi chưa tải lại được. */
   action?: ReactNode;
 }
 
@@ -30,9 +31,17 @@ export function SavedNotice({ name, needsReload, onReload, onDismiss, action }: 
       <AdminAlert
         variant="warning"
         action={
-          <Button type="button" variant="default" className="vpm-touch-control" onClick={onReload}>
-            {t('customers:sync.reload')}
-          </Button>
+          <Group gap="xs" wrap="wrap">
+            <Button
+              type="button"
+              variant="default"
+              className="vpm-touch-control"
+              onClick={onReload}
+            >
+              {t('customers:sync.reload')}
+            </Button>
+            {action}
+          </Group>
         }
       >
         <span style={WRAPPABLE_STYLE}>

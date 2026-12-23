@@ -190,7 +190,7 @@ export function BranchesPanel({ customerId }: { customerId: number }) {
           error={denied.deniedError ?? branchesQuery.error}
           onRetry={source.retry}
           isEmpty={branches.length === 0}
-          emptyMessage={t('customers:branch.empty')}
+          emptyMessage={t(`customers:branch.empty.${canManage ? 'none' : 'noneViewOnly'}`)}
         >
           <ResponsiveRecords
             records={branches}

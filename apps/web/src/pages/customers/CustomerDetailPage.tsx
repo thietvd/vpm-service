@@ -60,12 +60,27 @@ function CustomerDetail({ customerId }: { customerId: number }) {
     );
   };
 
+  // Khóa ghi có thể đang chờ từ lần lưu ở màn khác, nên chưa có dữ liệu cũng phải báo.
+  const notice = (
+    <SavedNotice
+      name={record.saved?.name ?? null}
+      needsReload={record.needsReload}
+      onReload={source.retry}
+      onDismiss={record.dismissSaved}
+    />
+  );
+
   // Chỉ thay cả trang khi chưa có dữ liệu lần nào. Có rồi thì lỗi nền chỉ thêm dải báo.
   if (customer === undefined) {
-    return source.isFailed ? (
-      <ErrorState error={denied.deniedError ?? customerQuery.error} onRetry={source.retry} />
-    ) : (
-      <LoadingState rows={6} />
+    return (
+      <Stack gap="lg">
+        {notice}
+        {source.isFailed ? (
+          <ErrorState error={denied.deniedError ?? customerQuery.error} onRetry={source.retry} />
+        ) : (
+          <LoadingState rows={6} />
+        )}
+      </Stack>
     );
   }
 
@@ -98,12 +113,7 @@ function CustomerDetail({ customerId }: { customerId: number }) {
         </Badge>
       </Group>
 
-      <SavedNotice
-        name={record.saved?.name ?? null}
-        needsReload={record.needsReload}
-        onReload={source.retry}
-        onDismiss={record.dismissSaved}
-      />
+      {notice}
       {source.isFailed && !record.needsReload ? (
         <AdminAlert
           variant="danger"

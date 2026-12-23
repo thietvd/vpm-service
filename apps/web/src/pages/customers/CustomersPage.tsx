@@ -13,7 +13,7 @@ import {
 } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { IconListDetails, IconPlus, IconSearch } from '@tabler/icons-react';
-import type { CustomerDto, ListCustomersQuery } from '@vpm/shared';
+import type { CustomerDto, ListCustomersQuery, Page } from '@vpm/shared';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router';
@@ -29,7 +29,7 @@ import { useListPreferences, useListView } from '../../queries/preferences';
 import { useSession } from '../../session/useSession';
 import { useSessionReady } from '../../session/useSessionReady';
 import { tokens } from '../../theme/tokens.gen';
-import { toSourceState, useDeniedQuery } from '../users/useDeniedQuery';
+import { toSourceState, useDeniedQuery, type SourceState } from '../users/useDeniedQuery';
 import { formatUserDateTime } from '../users/user-helpers';
 import { CU01_COLUMNS } from './customer-columns';
 import { CustomerFormModal, type CustomerFormSubmitPayload } from './CustomerFormModal';
@@ -49,6 +49,19 @@ interface CustomerFilters {
 }
 
 const EMPTY_FILTERS: CustomerFilters = { q: '', active: null };
+
+/** Danh sách khi chưa biết phải lọc gì: như đang tải, không có đường nào gọi GET. */
+const FILTERS_PENDING = {
+  query: { status: 'pending', fetchStatus: 'fetching', dataUpdatedAt: 0, isSuccess: false },
+  source: {
+    data: undefined,
+    isPending: true,
+    isReady: false,
+    isFailed: false,
+    retry: () => undefined,
+  } satisfies SourceState<Page<CustomerDto>>,
+  error: null,
+} as const;
 
 export function CustomersPage() {
   const { t } = useTranslation(['customers', 'common']);
@@ -106,26 +119,34 @@ export function CustomersPage() {
     listQuery,
     sessionReady && filtersInitialized && !isDenied,
   );
-  const loaded = toSourceState(customersQuery, denied);
-  // Truy vấn chưa bật vẫn trả bản trong cache, nên chưa áp lọc đã lưu thì coi như đang tải.
-  const source = filtersInitialized
-    ? loaded
-    : { ...loaded, data: undefined, isPending: true, isReady: false };
+  // Chưa áp lọc đã lưu thì khóa đang có không phải của màn, mà truy vấn chưa bật vẫn trả bản hay lỗi
+  // trong cache. Hiển thị, mở hộp, xác nhận tải lại và thử lại đều lấy từ đây.
+  const list = filtersInitialized
+    ? {
+        query: customersQuery,
+        source: toSourceState(customersQuery, denied),
+        error: denied.deniedError ?? customersQuery.error,
+      }
+    : FILTERS_PENDING;
+  const { source } = list;
   const customers = source.data?.items ?? [];
 
   const total = source.data?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  if (source.isReady && !customersQuery.isFetching && page > totalPages) {
-    setPage(totalPages);
-  }
+  const isPastLastPage = source.isReady && page > totalPages;
 
   const record = useRecordModal<CustomerDto>({
     queryKey: listKey,
-    query: customersQuery,
+    query: list.query,
     isDenied,
     write: mutations,
   });
   const { modal, saved } = record;
+
+  // Đang mở hộp mà đổi trang thì nguồn của hộp đổi theo, nên chờ đóng hộp rồi mới lùi.
+  if (isPastLastPage && !customersQuery.isFetching && modal === null) {
+    setPage(totalPages);
+  }
 
   const changeFilters = (patch: Partial<CustomerFilters>) => {
     setFiltersInitialized(true);
@@ -311,12 +332,14 @@ export function CustomersPage() {
       </Card>
 
       <ListStates
-        isLoading={source.isPending}
-        error={denied.deniedError ?? customersQuery.error}
+        isLoading={source.isPending || isPastLastPage}
+        error={list.error}
         onRetry={source.retry}
         isEmpty={customers.length === 0}
         emptyMessage={
-          hasFilters ? t('customers:list.empty.noMatches') : t('customers:list.empty.none')
+          hasFilters
+            ? t('customers:list.empty.noMatches')
+            : t(`customers:list.empty.${canManage ? 'none' : 'noneViewOnly'}`)
         }
         hasFilters={hasFilters}
         onClearFilters={clearFilters}

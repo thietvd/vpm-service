@@ -14,6 +14,7 @@ import {
   mockCustomerApi,
   noDialog,
   NOT_HANDLED,
+  pageButton,
   pageShows,
   renderCustomers,
   saveButton,
@@ -23,6 +24,7 @@ import {
 import { createDeferred } from '../../../test/helpers/deferred';
 import { waitForSafe } from '../../../test/helpers/safe-dom';
 import { makeMe } from '../../../test/helpers/session';
+import i18n from '../../i18n';
 import { buildManagementNavItems } from '../../layout/nav-items';
 import { managementRoutes } from '../../routes/management';
 import { canEnter, hasRouteAccess } from '../../routes/route-access';
@@ -204,10 +206,10 @@ describe('CU-01 CustomersPage', () => {
     expectExactIdSet(rowIds(), range(101, 150), 'Khách hàng khi bỏ lọc');
   });
 
-  it('10-3.11: cache còn danh sách không lọc thì không hiện nó trong lúc chờ lọc đã lưu', async () => {
+  it('10-3.11: cache còn danh sách không lọc thì không hiện nó, khóa nút Tạo, 0 GET trong lúc chờ lọc đã lưu', async () => {
     const preference = createDeferred<void>();
     let hold = false;
-    mockCustomerApi({
+    const { gets } = mockCustomerApi({
       customers: MANY,
       preference: { filters_json: { active: false } },
       handler: ({ path }, serve) =>
@@ -220,11 +222,16 @@ describe('CU-01 CustomersPage', () => {
     act(() => router().navigate('/khach-hang/101'));
     await waitForSafe(() => rowIds().length === 0, 'Phải rời danh sách');
     hold = true;
+    const before = gets('/customers').length;
     act(() => router().navigate('/khach-hang'));
     await waitForSafe(() => hasButton('Tạo khách hàng'), 'Phải về danh sách');
     expect(rowIds().length).toBe(0);
+    expect(pageButton('Tạo khách hàng').disabled).toBe(true);
+    fireEvent.click(pageButton('Tạo khách hàng'));
+    expect([noDialog(), gets('/customers').length]).toEqual([true, before]);
     preference.resolve();
     await row(250);
+    expect(pageButton('Tạo khách hàng').disabled).toBe(false);
     expectExactIdSet(rowIds(), range(201, 250), 'Khách hàng theo lọc đã lưu');
   });
 
@@ -273,7 +280,6 @@ describe('CU-01 CustomersPage', () => {
     for (const text of ['Khách Hai Mươi', 'Chưa xếp mức', 'Ngừng hoạt động', '20/12/2026 15:00']) {
       expectSafe(shown.textContent?.includes(text) === true, 'Dòng phải đủ thông tin');
     }
-    const { default: i18n } = await import('../../i18n');
     await act(() => i18n.changeLanguage('en'));
     for (const text of ['Not ranked', 'Inactive']) {
       expectSafe(
@@ -282,6 +288,30 @@ describe('CU-01 CustomersPage', () => {
       );
     }
   });
+
+  it.each([
+    [
+      'ADMIN',
+      ADMIN_PERMISSIONS,
+      'Chưa có khách hàng nào. Bấm "Tạo khách hàng" để thêm khách hàng đầu tiên.',
+      'No customers yet. Select "Create customer" to add the first one.',
+    ],
+    [
+      'COORD',
+      COORD_PERMISSIONS,
+      'Chưa có khách hàng nào. Liên hệ người có quyền Quản lý khách hàng nếu cần thêm.',
+      'No customers yet. Contact someone with the Manage customers permission to add one.',
+    ],
+  ] as const)(
+    '10-3.14: chưa có khách hàng nào, vai %s thấy bước tiếp theo đúng quyền, theo vi và en',
+    async (_role, permissions, vi, en) => {
+      mockCustomerApi({ customers: [] });
+      renderCustomers('/khach-hang', { session: customerSession([...permissions]) });
+      await waitForSafe(() => pageShows(vi), 'Câu tiếng Việt phải nêu đúng bước tiếp theo');
+      await act(() => i18n.changeLanguage('en'));
+      expectSafe(pageShows(en), 'Câu tiếng Anh phải nêu đúng bước tiếp theo');
+    },
+  );
 
   it('10-4.1: tạo xong ở lại CU-01, báo đã lưu và mở được khách hàng vừa tạo', async () => {
     const { writes } = mockCustomerApi();

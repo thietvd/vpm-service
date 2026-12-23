@@ -18,7 +18,8 @@
       "activeAll": "Tất cả trạng thái"
     },
     "empty": {
-      "none": "Chưa có khách hàng nào.",
+      "none": "Chưa có khách hàng nào. Bấm \"Tạo khách hàng\" để thêm khách hàng đầu tiên.",
+      "noneViewOnly": "Chưa có khách hàng nào. Liên hệ người có quyền Quản lý khách hàng nếu cần thêm.",
       "noMatches": "Không có khách hàng nào khớp với bộ lọc."
     },
     "actionsHeader": "Thao tác",
@@ -71,7 +72,10 @@
       "editBranch": "Sửa chi nhánh {{name}}"
     },
     "actionsHeader": "Thao tác",
-    "empty": "Khách hàng này chưa có chi nhánh nào.",
+    "empty": {
+      "none": "Khách hàng này chưa có chi nhánh nào. Bấm \"Thêm chi nhánh\" để thêm chi nhánh đầu tiên.",
+      "noneViewOnly": "Khách hàng này chưa có chi nhánh nào. Liên hệ người có quyền Quản lý khách hàng nếu cần thêm."
+    },
     "createTitle": "Thêm chi nhánh",
     "editTitle": "Sửa chi nhánh",
     "fields": {

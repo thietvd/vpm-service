@@ -1,6 +1,7 @@
 import type { Permission } from '@vpm/shared';
+import { onlineManager } from '@tanstack/react-query';
 import { act, fireEvent, screen, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { expectExactIdSet, expectSafe } from '../../../e2e/helpers-core';
 import {
   ADMIN_PERMISSIONS,
@@ -27,6 +28,7 @@ import {
 import { createDeferred } from '../../../test/helpers/deferred';
 import { waitForSafe } from '../../../test/helpers/safe-dom';
 import { makeMe } from '../../../test/helpers/session';
+import i18n from '../../i18n';
 import { managementRoutes } from '../../routes/management';
 import { canEnter } from '../../routes/route-access';
 
@@ -44,6 +46,7 @@ async function editOther(kind: (typeof EDIT_KINDS)[number], value: string): Prom
 
 describe('CU-02 CustomerDetailPage', () => {
   setupCustomerTests();
+  afterEach(() => onlineManager.setOnline(true));
 
   it.each([
     ['ADMIN', ADMIN_PERMISSIONS, true],
@@ -82,6 +85,30 @@ describe('CU-02 CustomerDetailPage', () => {
       'Các đường dẫn đã gọi',
     );
   });
+
+  it.each([
+    [
+      'ADMIN',
+      ADMIN_PERMISSIONS,
+      'Khách hàng này chưa có chi nhánh nào. Bấm "Thêm chi nhánh" để thêm chi nhánh đầu tiên.',
+      'This customer has no branches yet. Select "Add branch" to add the first one.',
+    ],
+    [
+      'COORD',
+      COORD_PERMISSIONS,
+      'Khách hàng này chưa có chi nhánh nào. Liên hệ người có quyền Quản lý khách hàng nếu cần thêm.',
+      'This customer has no branches yet. Contact someone with the Manage customers permission to add one.',
+    ],
+  ] as const)(
+    '10-5.10: chưa có chi nhánh nào, vai %s thấy bước tiếp theo đúng quyền, theo vi và en',
+    async (_role, permissions, vi, en) => {
+      mockCustomerApi({ branches: [] });
+      renderCustomers('/khach-hang/20', { session: customerSession([...permissions]) });
+      await waitForSafe(() => pageShows(vi), 'Câu tiếng Việt phải nêu đúng bước tiếp theo');
+      await act(() => i18n.changeLanguage('en'));
+      expectSafe(pageShows(en), 'Câu tiếng Anh phải nêu đúng bước tiếp theo');
+    },
+  );
 
   it('10-11.S0: GET chi tiết lỗi khi chưa có dữ liệu thì thay cả trang, thử lại được', async () => {
     let fail = true;
@@ -357,6 +384,48 @@ describe('CU-02 CustomerDetailPage', () => {
           screen.queryByTestId('branch-row-41') !== null,
         'Kết quả của A không được hiện ở B',
       );
+    },
+  );
+
+  it.each([
+    ['trả 500', 'failed'],
+    ['bị tạm dừng vì mất mạng', 'paused'],
+  ] as const)(
+    '10-11.S5g: thông tin của A chưa tải lại được, sang B chưa có cache mà GET đầu %s thì vẫn báo đã lưu, Tải lại chỉ gọi GET',
+    async (_label, mode) => {
+      let written = false;
+      const { gets, writes } = mockCustomerApi({
+        handler: ({ method, path }) => {
+          if (method === 'PUT') written = true;
+          if (method === 'GET' && written && /^\/customers\/\d+$/.test(path)) {
+            throw apiError(500, 'INTERNAL_ERROR');
+          }
+          return NOT_HANDLED;
+        },
+      });
+      const { router } = renderCustomers('/khach-hang/20');
+      await row(31);
+      await clickReady(INFO.openButton);
+      type(INFO.nameField, 'Tên Vừa Lưu');
+      fireEvent.click(saveButton());
+      await waitForSafe(() => pageShows(RELOAD_FAILED), 'Thông tin của A phải đang chờ');
+
+      onlineManager.setOnline(mode === 'failed');
+      act(() => router().navigate('/khach-hang/21'));
+      await waitForSafe(
+        () => pageShows('Đã lưu, nhưng chưa tải lại được dữ liệu.') && hasButton('Tải lại'),
+        'Chưa có dữ liệu của B vẫn phải báo đã lưu mà chưa tải lại được',
+      );
+      expectSafe(!pageShows('Tên Vừa Lưu'), 'Sang B thì không được nêu tên của A');
+
+      written = false;
+      const before = gets('/customers/21').length;
+      fireEvent.click(pageButton('Tải lại'));
+      await settle();
+      act(() => onlineManager.setOnline(true));
+      await screen.findByTestId('customer-info');
+      await waitForSafe(() => !pageButton(INFO.openButton).disabled, 'GET của B về thì mở khóa');
+      expect([gets('/customers/21').length, writes().length]).toEqual([before + 1, 1]);
     },
   );
 

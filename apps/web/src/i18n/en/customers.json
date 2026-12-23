@@ -18,7 +18,8 @@
       "activeAll": "All statuses"
     },
     "empty": {
-      "none": "No customers yet.",
+      "none": "No customers yet. Select \"Create customer\" to add the first one.",
+      "noneViewOnly": "No customers yet. Contact someone with the Manage customers permission to add one.",
       "noMatches": "No customers match the filters."
     },
     "actionsHeader": "Actions",
@@ -71,7 +72,10 @@
       "editBranch": "Edit branch {{name}}"
     },
     "actionsHeader": "Actions",
-    "empty": "This customer has no branches yet.",
+    "empty": {
+      "none": "This customer has no branches yet. Select \"Add branch\" to add the first one.",
+      "noneViewOnly": "This customer has no branches yet. Contact someone with the Manage customers permission to add one."
+    },
     "createTitle": "Add branch",
     "editTitle": "Edit branch",
     "fields": {
