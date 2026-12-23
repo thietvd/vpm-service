@@ -1,17 +1,25 @@
 import type {
   CreateBranchInput,
+  CreateContactInput,
   CreateCustomerInput,
   UpdateBranchInput,
+  UpdateContactInput,
+  UpdateCustomerConfigInput,
   UpdateCustomerInput,
 } from '@vpm/shared';
 import { describe, it, vi } from 'vitest';
 import { expectExactIdSet, expectSafe } from '../../../apps/web/e2e/helpers-core.js';
 import {
   createBranch,
+  createContact,
   createCustomer,
   createHttp,
+  getCustomerConfig,
+  listContacts,
   updateBranch,
+  updateContact,
   updateCustomer,
+  updateCustomerConfig,
 } from '../src/index.js';
 
 const CSRF_VALUE = 'csrf-customers-test';
@@ -92,7 +100,39 @@ const BRANCH_INPUT: CreateBranchInput = {
   longitude: -0.5,
 };
 
-describe('customer and branch write endpoints (@vpm/api-client — CU-01, CU-02)', () => {
+const CONTACT_INPUT: CreateContactInput = {
+  name: '  Liên Hệ Mẫu  ',
+  gender: 'FEMALE',
+  title: null,
+  duty: 'Việc mẫu',
+  office_phone: null,
+  mobile_phone: '0900000301',
+  home_phone: null,
+  email: 'lien.he@example.com',
+};
+
+const CONFIG_INPUT: UpdateCustomerConfigInput = {
+  bank_notify_config: {
+    to: ['nhan.2@example.com', 'nhan.1@example.com'],
+    cc: [],
+    events: {
+      NEW: true,
+      ASSIGN: false,
+      PAUSE: false,
+      ARRIVED: false,
+      SOLVING: false,
+      SOLVED: false,
+      APPROVAL: true,
+    },
+  },
+  d10_review_rules: [
+    { match: 'contains', pattern: ' Mẫu ' },
+    { match: 'prefix', pattern: 'Đầu' },
+  ],
+  base_version: 5,
+};
+
+describe('customer, branch, contact and config endpoints (@vpm/api-client — CU-01, CU-02)', () => {
   it('10-C1.1: createCustomer gửi POST /customers có CSRF, đủ sáu khóa, giữ active=false, không có base_version', async () => {
     const { http, captured } = setup({ id: 7 }, 201);
     const result = await createCustomer(http, CUSTOMER_INPUT);
@@ -181,6 +221,121 @@ describe('customer and branch write endpoints (@vpm/api-client — CU-01, CU-02)
     expectSafe(result.id === 12, 'updateBranch phải trả BranchDto');
   });
 
+  it('10-C1.6: createContact gửi POST đúng khách hàng có CSRF, đủ tám khóa, không có base_version', async () => {
+    const { http, captured } = setup({ id: 13 }, 201);
+    const result = await createContact(http, 9, CONTACT_INPUT);
+    const call = onlyCall(captured);
+    expectTarget(call, 'POST', '/api/v1/customers/9/contacts');
+    expectSafe(hasCsrf(call), 'POST liên hệ phải có CSRF');
+    expectBody(
+      call,
+      {
+        name: 'Liên Hệ Mẫu',
+        gender: 'FEMALE',
+        title: null,
+        duty: 'Việc mẫu',
+        office_phone: null,
+        mobile_phone: '0900000301',
+        home_phone: null,
+        email: 'lien.he@example.com',
+      },
+      'Khóa thân POST liên hệ',
+    );
+    expectSafe(result.id === 13, 'createContact phải trả ContactDto');
+  });
+
+  it('10-C1.7: updateContact gửi PUT đúng khách hàng, đúng liên hệ, có base_version', async () => {
+    const { http, captured } = setup({ id: 14 });
+    const input: UpdateContactInput = { ...CONTACT_INPUT, email: null, base_version: 3 };
+    const result = await updateContact(http, 9, 14, input);
+    const call = onlyCall(captured);
+    expectTarget(call, 'PUT', '/api/v1/customers/9/contacts/14');
+    expectSafe(hasCsrf(call), 'PUT liên hệ phải có CSRF');
+    expectBody(
+      call,
+      {
+        name: 'Liên Hệ Mẫu',
+        gender: 'FEMALE',
+        title: null,
+        duty: 'Việc mẫu',
+        office_phone: null,
+        mobile_phone: '0900000301',
+        home_phone: null,
+        email: null,
+        base_version: 3,
+      },
+      'Khóa thân PUT liên hệ',
+    );
+    expectSafe(result.id === 14, 'updateContact phải trả ContactDto');
+  });
+
+  it('10-C1.8: listContacts gửi GET đúng khách hàng, có q, page, page_size và signal', async () => {
+    const { http, captured } = setup({ items: [], total: 0 });
+    const { signal } = new AbortController();
+    await listContacts(http, 9, { q: 'Mẫu', page: 2, page_size: 50 }, signal);
+    const call = onlyCall(captured);
+    expectTarget(call, 'GET', '/api/v1/customers/9/contacts');
+    const params = call.url.searchParams;
+    expectExactIdSet([...params.keys()], ['q', 'page', 'page_size'], 'Tham số GET liên hệ');
+    expectSafe(
+      params.get('q') === 'Mẫu' && params.get('page') === '2' && params.get('page_size') === '50',
+      'Tham số GET liên hệ phải đúng',
+    );
+    expectSafe(call.init?.signal === signal, 'GET liên hệ phải nhận signal');
+  });
+
+  it('10-C1.9: getCustomerConfig gửi GET đúng khách hàng và signal', async () => {
+    const { http, captured } = setup({ is_default: true, version: null });
+    const { signal } = new AbortController();
+    const result = await getCustomerConfig(http, 9, signal);
+    const call = onlyCall(captured);
+    expectTarget(call, 'GET', '/api/v1/customers/9/config');
+    expectSafe(call.init?.signal === signal, 'GET cấu hình phải nhận signal');
+    expectSafe(result.is_default, 'getCustomerConfig phải trả CustomerConfigDto');
+  });
+
+  it.each([
+    ['số', 5],
+    ['null của lần lưu đầu', null],
+  ] as const)(
+    '10-C1.10: updateCustomerConfig gửi PUT có CSRF, giữ thứ tự, base_version là %s',
+    async (_label, version) => {
+      const { http, captured } = setup({ is_default: false, version: 6 });
+      const result = await updateCustomerConfig(http, 9, {
+        ...CONFIG_INPUT,
+        base_version: version,
+      });
+      const call = onlyCall(captured);
+      expectTarget(call, 'PUT', '/api/v1/customers/9/config');
+      expectSafe(hasCsrf(call), 'PUT cấu hình phải có CSRF');
+      expectSafe(
+        JSON.stringify(readBody(call)) ===
+          JSON.stringify({
+            bank_notify_config: {
+              to: ['nhan.2@example.com', 'nhan.1@example.com'],
+              cc: [],
+              events: {
+                NEW: true,
+                ASSIGN: false,
+                PAUSE: false,
+                ARRIVED: false,
+                SOLVING: false,
+                SOLVED: false,
+                APPROVAL: true,
+              },
+            },
+            d10_review_rules: [
+              { match: 'contains', pattern: 'Mẫu' },
+              { match: 'prefix', pattern: 'Đầu' },
+            ],
+            base_version: version,
+          }),
+        'Thân PUT cấu hình phải đúng giá trị và thứ tự',
+      );
+      expectSafe(result.version === 6, 'updateCustomerConfig phải trả CustomerConfigDto');
+    },
+  );
+
   it.each([
     [
       'createCustomer',
@@ -201,6 +356,24 @@ describe('customer and branch write endpoints (@vpm/api-client — CU-01, CU-02)
       'updateBranch',
       (http: ReturnType<typeof createHttp>) =>
         updateBranch(http, 9, 12, { ...BRANCH_INPUT, base_version: 0 }),
+    ],
+    [
+      'createContact',
+      (http: ReturnType<typeof createHttp>) =>
+        createContact(http, 9, { ...CONTACT_INPUT, mobile_phone: ' ' }),
+    ],
+    [
+      'updateContact',
+      (http: ReturnType<typeof createHttp>) =>
+        updateContact(http, 9, 14, { ...CONTACT_INPUT, base_version: 0 }),
+    ],
+    [
+      'updateCustomerConfig',
+      (http: ReturnType<typeof createHttp>) =>
+        updateCustomerConfig(http, 9, {
+          ...CONFIG_INPUT,
+          bank_notify_config: { ...CONFIG_INPUT.bank_notify_config, cc: ['sai'] },
+        }),
     ],
   ])('10-C1.5: %s sai schema thì bị chặn trước HTTP', async (_name, run) => {
     const { http, captured } = setup({});
