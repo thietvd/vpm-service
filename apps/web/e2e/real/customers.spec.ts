@@ -393,9 +393,9 @@ test.describe('Real API E2E — CU-01, CU-02 Khách hàng và chi nhánh', () =>
     const countGets = trackGets(page);
     await withLiveServers(async () => {
       await page.goto('/khach-hang');
-      await expectPath(page, '/no-access');
+      await expectText(page.getByRole('heading', { level: 1 }), 'Không có quyền', 'Tiêu đề trang');
       await page.goto(`/khach-hang/${customer.id}`);
-      await expectPath(page, '/no-access');
+      await expectText(page.getByRole('heading', { level: 1 }), 'Không có quyền', 'Tiêu đề trang');
     });
     await expectCount(
       page.getByRole('link', { name: 'Khách hàng', exact: true }),
@@ -587,6 +587,9 @@ test.describe('Real API E2E — CU-01, CU-02 Khách hàng và chi nhánh', () =>
     // Tên dài liền nhau, để đo dòng và tiêu đề trên điện thoại.
     const long = await createCustomer(apiCall, adminSession, `Dai${suffix}${'N'.repeat(150)}`);
     const longBranch = await createBranch(apiCall, adminSession, long.id, 'M'.repeat(150));
+    // Hộp sửa dùng bản ghi tên ngắn: ô nhập một dòng luôn cuộn ngang khi giá trị dài.
+    const regular = await createCustomer(apiCall, adminSession, `Khách ${suffix}`);
+    const regularBranch = await createBranch(apiCall, adminSession, regular.id, `Nhánh ${suffix}`);
     const page = await adminSession.context.newPage();
     await withLiveServers(() => openCustomersPage(page));
     const dialog = page.getByRole('dialog');
@@ -639,13 +642,15 @@ test.describe('Real API E2E — CU-01, CU-02 Khách hàng và chi nhánh', () =>
       if (mobile) {
         await touchTargetsSafely(page.getByRole('main'), 'CU-02');
       }
+      await openCustomerDetail(page, regular.id);
       await clickSafely(button(page, 'Sửa thông tin'), 'Sửa thông tin');
       await checkDialog(mobile, activeBox);
-      await clickSafely(branchEditButton(page, longBranch.id), 'Sửa chi nhánh');
+      await clickSafely(branchEditButton(page, regularBranch.id), 'Sửa chi nhánh');
       await checkDialog(mobile, longitude);
     }
 
     // Báo đã lưu với tên dài không được tràn trang ở khổ nhỏ nhất.
+    await openCustomerDetail(page, long.id);
     const notice = await openDialogBy(page, button(page, 'Sửa thông tin'), 'Sửa thông tin');
     await pickOption(page, notice, 'Mức khách hàng', 'Trung bình');
     await saveAndClose(notice);
@@ -735,8 +740,11 @@ test.describe('Real API E2E — CU-01, CU-02 Khách hàng và chi nhánh', () =>
           await expectState(shots.getByTestId('customer-branches'), 'visible', 'Khối chi nhánh');
           const branchRow = shots.locator('[data-testid^="branch-row-"]').first();
           await expectState(branchRow, 'visible', 'Dòng chi nhánh');
-          await scrollSafely(branchRow, 'Dòng chi nhánh');
-          await inViewportSafely(shots, branchRow, 'Dòng chi nhánh');
+          await safely(
+            () => shots.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight)),
+            'Không cuộn được trang',
+          );
+          await inViewportSafely(shots, branchRow.getByRole('button'), 'Nút Sửa chi nhánh');
           await expectNoOverflowInPageAndDialogs(shots);
           await capture('cu02-chi-nhanh-trong-loai');
 
