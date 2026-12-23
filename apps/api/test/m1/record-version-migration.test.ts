@@ -127,7 +127,7 @@ describe('Migration 0014: record versions (#153)', { timeout: 60_000 }, () => {
     tempDirs.push(preDir);
     const isolated = await createIsolatedDb(preDir);
     dbs.push(isolated);
-    await isolated.handle.migrate();
+    expect(await pgErrorCodeOf(() => isolated.handle.migrate())).toBe('no error');
     await insertOneRowPerTable(isolated.handle.db);
 
     const before = new Map<VersionedTableName, string>();
@@ -154,7 +154,7 @@ describe('Migration 0014: record versions (#153)', { timeout: 60_000 }, () => {
   it('V-M2: a fresh database has NOT NULL DEFAULT 1 and CHECK >= 1 on all six tables', async () => {
     const isolated = await createIsolatedDb(resolveMigrationsDir());
     dbs.push(isolated);
-    await isolated.handle.migrate();
+    expect(await pgErrorCodeOf(() => isolated.handle.migrate())).toBe('no error');
     const db = isolated.handle.db;
 
     const columns = extractRows<{

@@ -7,12 +7,13 @@ import {
   type CreateBranchInput,
   type UpdateBranchInput,
 } from '@vpm/shared';
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { ApiError } from '../../common/errors.js';
 import { assertBaseVersion } from '../../common/record-version.js';
 import type { WriteCaller } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
+import { extractRows } from '../../db/pg-utils.js';
 import { auditDiff } from '../m1-platform/core/audit-diff.js';
 import { AuditService } from '../m1-platform/core/audit.service.js';
 import { CallerVerificationService } from '../m1-platform/core/caller-verification.service.js';
@@ -38,9 +39,29 @@ function toBranchDto(row: BranchRow): BranchDto {
   };
 }
 
-/** Rounds to the six decimals of `numeric(9,6)`, so that comparing and storing see one value. */
-function toStoredCoordinate(value: number | null): number | null {
-  return value === null ? null : Number(value.toFixed(6));
+type Coordinates = Pick<BranchRow, 'latitude' | 'longitude'>;
+
+/**
+ * The coordinates as `numeric(9,6)` stores them. PostgreSQL does the rounding, because it rounds
+ * halves away from zero on the decimal value while JavaScript rounds the binary one.
+ */
+async function toStoredCoordinates(
+  tx: Pick<Db, 'execute'>,
+  { latitude, longitude }: Coordinates,
+): Promise<Coordinates> {
+  const [row] = extractRows<{ latitude: string | null; longitude: string | null }>(
+    await tx.execute(sql`
+      SELECT ${latitude === null ? null : String(latitude)}::numeric(9,6) AS latitude,
+             ${longitude === null ? null : String(longitude)}::numeric(9,6) AS longitude
+    `),
+  );
+  if (!row) {
+    throw new Error('Failed to round coordinates');
+  }
+  return {
+    latitude: row.latitude === null ? null : Number(row.latitude),
+    longitude: row.longitude === null ? null : Number(row.longitude),
+  };
 }
 
 @Injectable()
@@ -204,8 +225,8 @@ export class BranchesService {
         address: input.address,
         type: canonicalType,
         cit_company: input.cit_company,
-        latitude: toStoredCoordinate(input.latitude),
-        longitude: toStoredCoordinate(input.longitude),
+        latitude: input.latitude,
+        longitude: input.longitude,
         created_at: now,
         created_by: caller.userId,
         updated_at: now,
@@ -264,8 +285,7 @@ export class BranchesService {
             })
           : null;
 
-      const latitude = toStoredCoordinate(input.latitude);
-      const longitude = toStoredCoordinate(input.longitude);
+      const { latitude, longitude } = await toStoredCoordinates(tx, input);
       const unchanged =
         existing.name === input.name &&
         existing.address === input.address &&

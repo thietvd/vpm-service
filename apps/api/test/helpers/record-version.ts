@@ -78,32 +78,41 @@ export async function sendJson(
   return { status: res.status, body: res.body as unknown };
 }
 
-/** What a test may print about an error response: never the body or the values in `details`. */
+/** What a test may print about an error response: never text that the server did not fix. */
 export interface SafeError {
   status: number;
   code: string | undefined;
-  detailKeys: string[];
+  /** `other` also covers empty or null `details`. */
+  details: 'none' | 'current_version' | 'other';
   currentVersion: number | null | undefined;
 }
 
 export function errorOf(res: ApiResult): SafeError {
-  const body = (res.body ?? {}) as { code?: unknown; details?: Record<string, unknown> };
+  const body = (res.body ?? {}) as { code?: unknown; details?: Record<string, unknown> | null };
+  const keys = Object.keys(body.details ?? {});
   const current = body.details?.['current_version'];
+  const isErrorCode = typeof body.code === 'string' && /^[A-Z][A-Z_]*$/.test(body.code);
   return {
     status: res.status,
-    code: res.status >= 400 && typeof body.code === 'string' ? body.code : undefined,
-    detailKeys: Object.keys(body.details ?? {}),
+    code:
+      res.status >= 400 ? (isErrorCode ? (body.code as string) : '(not an error code)') : undefined,
+    details:
+      body.details === undefined
+        ? 'none'
+        : keys.length === 1 && keys[0] === 'current_version'
+          ? 'current_version'
+          : 'other',
     currentVersion: typeof current === 'number' || current === null ? current : undefined,
   };
 }
 
 export function staleVersion(currentVersion: number | null): SafeError {
-  return { status: 409, code: 'STALE_VERSION', detailKeys: ['current_version'], currentVersion };
+  return { status: 409, code: 'STALE_VERSION', details: 'current_version', currentVersion };
 }
 
 /** An error without `details`, so nothing (such as `current_version`) leaks. */
 export function errorWithoutDetails(status: number, code: string): SafeError {
-  return { status, code, detailKeys: [], currentVersion: undefined };
+  return { status, code, details: 'none', currentVersion: undefined };
 }
 
 /** V-A1: the response of the POST itself already carries version 1. */

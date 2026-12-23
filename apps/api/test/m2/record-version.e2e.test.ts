@@ -225,16 +225,27 @@ describe('Record versions of customers and their data (#153, e2e)', { timeout: 3
     expect((same.body as BranchDto).version).toBe(1);
     expect(await getMaxAuditId(db)).toBe(auditBefore);
 
-    // Halfway between two stored values: whichever side it rounds to, sending it again is a no-op.
-    const half = at(10.1234565, -106.6543215);
-    const first = await put(path, { ...half, base_version: 1 });
-    expect(first.status).toBe(200);
-    const { version } = first.body as BranchDto;
-    const auditAfterFirst = await getMaxAuditId(db);
-    const second = await put(path, { ...half, base_version: version });
-    expect(second.status).toBe(200);
-    expect((second.body as BranchDto).version).toBe(version);
-    expect(await getMaxAuditId(db)).toBe(auditAfterFirst);
+    // Halfway between two stored values: PostgreSQL rounds away from zero, on POST and on PUT.
+    for (const [sent, stored] of [
+      [at(10.1234565, -106.6543215), [10.123457, -106.654322]],
+      [at(-10.1234565, 106.6543215), [-10.123457, 106.654322]],
+      [at(0.0000005, -0.0000005), [0.000001, -0.000001]],
+    ] as const) {
+      const half = await createdBody<BranchDto>(listPath, sent);
+      expectSafe(isAt(half, stored[0], stored[1]), 'POST must round halves like PostgreSQL');
+      const halfAudit = await getMaxAuditId(db);
+      const again = await put(`${listPath}/${half.id}`, { ...sent, base_version: 1 });
+      expect(again.status).toBe(200);
+      expect((again.body as BranchDto).version).toBe(1);
+      expect(await getMaxAuditId(db)).toBe(halfAudit);
+    }
+    const moved = await put(path, { ...at(10.1234565, -106.6543215), base_version: 1 });
+    expect(moved.status).toBe(200);
+    expect((moved.body as BranchDto).version).toBe(2);
+    expectSafe(
+      isAt(moved.body as BranchDto, 10.123457, -106.654322),
+      'PUT must round halves like PostgreSQL',
+    );
 
     const rounded = await createdBody<BranchDto>(listPath, at(10.12345678, 106.65432149));
     expectSafe(isAt(rounded, 10.123457, 106.654321), 'POST must store six decimals');
