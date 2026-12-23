@@ -13,12 +13,14 @@ import {
   makeCustomer,
   mockCustomerApi,
   noDialog,
+  NOT_HANDLED,
   pageShows,
   renderCustomers,
   saveButton,
   setupCustomerTests,
   type,
 } from '../../../test/helpers/customers';
+import { createDeferred } from '../../../test/helpers/deferred';
 import { waitForSafe } from '../../../test/helpers/safe-dom';
 import { makeMe } from '../../../test/helpers/session';
 import { buildManagementNavItems } from '../../layout/nav-items';
@@ -200,6 +202,30 @@ describe('CU-01 CustomersPage', () => {
     act(() => router().navigate(-1));
     await row(101);
     expectExactIdSet(rowIds(), range(101, 150), 'Khách hàng khi bỏ lọc');
+  });
+
+  it('10-3.11: cache còn danh sách không lọc thì không hiện nó trong lúc chờ lọc đã lưu', async () => {
+    const preference = createDeferred<void>();
+    let hold = false;
+    mockCustomerApi({
+      customers: MANY,
+      preference: { filters_json: { active: false } },
+      handler: ({ path }, serve) =>
+        path === '/me/preferences' && hold ? preference.promise.then(serve) : NOT_HANDLED,
+    });
+    const { router } = renderCustomers();
+    await row(201);
+    setActive('Tất cả trạng thái');
+    await row(101);
+    act(() => router().navigate('/khach-hang/101'));
+    await waitForSafe(() => rowIds().length === 0, 'Phải rời danh sách');
+    hold = true;
+    act(() => router().navigate('/khach-hang'));
+    await waitForSafe(() => hasButton('Tạo khách hàng'), 'Phải về danh sách');
+    expect(rowIds().length).toBe(0);
+    preference.resolve();
+    await row(250);
+    expectExactIdSet(rowIds(), range(201, 250), 'Khách hàng theo lọc đã lưu');
   });
 
   it('10-3.8: trang đang xem vượt tổng số thì lùi về trang cuối', async () => {

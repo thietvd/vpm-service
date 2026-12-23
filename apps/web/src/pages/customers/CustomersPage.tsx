@@ -106,7 +106,11 @@ export function CustomersPage() {
     listQuery,
     sessionReady && filtersInitialized && !isDenied,
   );
-  const source = toSourceState(customersQuery, denied);
+  const loaded = toSourceState(customersQuery, denied);
+  // Truy vấn chưa bật vẫn trả bản trong cache, nên chưa áp lọc đã lưu thì coi như đang tải.
+  const source = filtersInitialized
+    ? loaded
+    : { ...loaded, data: undefined, isPending: true, isReady: false };
   const customers = source.data?.items ?? [];
 
   const total = source.data?.total ?? 0;

@@ -72,6 +72,7 @@ const CONFLICT = 'Dữ liệu này vừa được thay đổi ở nơi khác, n�
 const RELOAD_FAILED = 'nhưng chưa tải lại được dữ liệu.';
 
 const settle = () => act(async () => Promise.resolve());
+const cancelButton = () => within(dialog()).getByRole<HTMLButtonElement>('button', { name: 'Hủy' });
 const loadLatestButton = () =>
   within(dialog()).getByRole<HTMLButtonElement>('button', { name: 'Tải bản mới' });
 
@@ -243,7 +244,7 @@ describe.each(EDIT_KINDS)('10-11, khối $label', (kind) => {
     expect([gets(kind.getPath).length, writes().length]).toEqual([before + 1, 1]);
   });
 
-  it('10-11.S4a: gọi Lưu hai lần liền thì chỉ một lệnh ghi', async () => {
+  it('10-11.S4a: gửi hai lần liền thì chỉ một lệnh ghi, hộp vẫn khóa đến khi ghi xong', async () => {
     const put = createDeferred<void>();
     const { writes } = await openDetail(kind, {
       handler: (request, serve) => (isPut(kind, request) ? put.promise.then(serve) : NOT_HANDLED),
@@ -256,6 +257,7 @@ describe.each(EDIT_KINDS)('10-11, khối $label', (kind) => {
     });
     await settle();
     expect(writes().length).toBe(1);
+    expect(cancelButton().disabled).toBe(true);
   });
 
   it('10-11.S4b: đang ghi thì không đóng được hộp', async () => {
@@ -663,7 +665,7 @@ describe('10-11, riêng từng nguồn', () => {
       expect(writes().length).toBe(1);
     });
 
-    it('10-11.S4i: gọi Lưu hai lần liền thì chỉ một lệnh tạo', async () => {
+    it('10-11.S4i: gửi hai lần liền thì chỉ một lệnh tạo, hộp vẫn khóa đến khi ghi xong', async () => {
       const post = createDeferred<void>();
       const { writes } = await openCreate({
         handler: ({ method }, serve) =>
@@ -676,6 +678,7 @@ describe('10-11, riêng từng nguồn', () => {
       });
       await settle();
       expect(writes().length).toBe(1);
+      expect(cancelButton().disabled).toBe(true);
     });
 
     it('10-11.S4j: onSubmit và onClose của lần mở trước không có tác dụng', async () => {
