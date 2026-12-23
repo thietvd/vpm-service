@@ -74,7 +74,7 @@ describe('auditDiff', () => {
     ]);
   });
 
-  it.each(['user', 'role', 'customer', 'branch', 'contact', 'customer_config'])(
+  it.each(['user', 'role', 'customer', 'branch', 'contact', 'customer_config', 'equipment'])(
     'V-A9: never emits a version row for %s on create, update or delete',
     (entity) => {
       const v1 = { name: 'A', version: 1 };

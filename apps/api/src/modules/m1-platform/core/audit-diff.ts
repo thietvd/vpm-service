@@ -13,7 +13,7 @@ export const DEFAULT_AUDIT_SECRET_FIELDS = ['password_hash', 'bios_password_enc'
 const IGNORED_FIELDS = new Set(['id', 'created_at', 'created_by', 'updated_at', 'updated_by']);
 
 /**
- * Entities whose `version` only guards concurrent edits (#153) and is not audited. M4 entities
+ * Entities whose `version` only guards concurrent edits (#153, #166) and is not audited. M4 entities
  * keep theirs in the audit log (FR-M4-04), so `version` must not go into `IGNORED_FIELDS`.
  */
 const ENTITIES_WITHOUT_VERSION_AUDIT = new Set([
@@ -23,6 +23,7 @@ const ENTITIES_WITHOUT_VERSION_AUDIT = new Set([
   'branch',
   'contact',
   'customer_config',
+  'equipment',
 ]);
 
 function isIgnored(entity: string, field: string): boolean {
