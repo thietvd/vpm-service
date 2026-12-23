@@ -32,6 +32,18 @@ import { useFieldErrors } from './useFieldErrors';
 import { ConflictAlert } from './WriteFeedback';
 
 const INPUT_STYLES = { input: { fontSize: tokens.typography['body-lg'].fontSize } };
+const CHECKBOX_STYLES = {
+  root: { minHeight: tokens.spacing['touch-target'], display: 'flex', alignItems: 'center' },
+  body: { width: '100%', alignItems: 'center' },
+  labelWrapper: { flex: 1, minWidth: 0 },
+  label: {
+    display: 'flex',
+    alignItems: 'center',
+    minHeight: tokens.spacing['touch-target'],
+    minWidth: tokens.spacing['touch-target'],
+    width: '100%',
+  },
+} as const;
 const RULE_MATCHES: readonly D10ReviewRule['match'][] = ['prefix', 'contains'];
 
 /** Lỗi của lần gửi gần nhất, kèm các ô có lúc gửi để nối đúng đường dẫn máy chủ trả về. */
@@ -146,7 +158,7 @@ export function ConfigForm({
     const listError = errors.errorOf(CONFIG_LIST_PATHS[list]);
     return (
       <Stack gap="xs" data-testid={`config-list-${list}`} style={{ minWidth: 0 }}>
-        <Title order={3} size="h4">
+        <Title order={3} size="sm">
           {t(`config.${list}.title`)}
         </Title>
         {hint !== undefined ? (
@@ -218,7 +230,7 @@ export function ConfigForm({
       </SimpleGrid>
 
       <Stack gap="xs">
-        <Title order={3} size="h4">
+        <Title order={3} size="sm">
           {t('config.events.title')}
         </Title>
         <SimpleGrid cols={{ base: 1, xs: 2, md: 4 }} spacing="xs">
@@ -228,6 +240,7 @@ export function ConfigForm({
               label={t(`config.events.${code}`)}
               checked={draft.events[code]}
               disabled={isLocked}
+              styles={CHECKBOX_STYLES}
               onChange={(event) => {
                 const { checked } = event.currentTarget;
                 onChange(draftSeq, (prev) => ({
