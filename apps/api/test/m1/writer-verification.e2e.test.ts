@@ -579,7 +579,7 @@ describe(
 
           // Part A: PUT /customers/:id blocked on customer row lock (uses ADMIN_LOCK_TIMEOUT_MS=200ms)
           const custAuditBefore = await getMaxAuditId(timeoutApp.db);
-          const timeoutCustVersion = await versionOf(testApp.db, 'customer', timeoutCustId);
+          const timeoutCustVersion = await versionOf(timeoutApp.db, 'customer', timeoutCustId);
           const custOutcome = await runLockTimeoutRace({
             db: timeoutApp.db,
             holdAfterWaiterMs: BLOCKER_HOLD_AFTER_WAITER_MS,
