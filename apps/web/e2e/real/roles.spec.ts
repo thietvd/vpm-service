@@ -1,4 +1,4 @@
-import type { Page as PwPage, Locator } from '@playwright/test';
+import type { APIResponse, Locator, Page as PwPage, Request } from '@playwright/test';
 import {
   PERMISSIONS,
   type AuditLogDto,
@@ -32,7 +32,6 @@ import {
   readErrorCode,
   readInputValue,
   safely,
-  scrollDialogToEnd,
   scrollSafely,
   searchUser,
   setCheckedSafely,
@@ -46,6 +45,28 @@ import {
 const VIEW_CUSTOMER = 'Xem khách hàng';
 const VIEW_EQUIPMENT = 'Xem thiết bị';
 const MANAGE_SLA = 'Quản lý SLA và lịch làm việc';
+/** Viết thẳng, không lấy từ PERMISSIONS, để danh mục thiếu quyền thì ca phải đỏ. */
+const PERMISSION_COUNT = 16;
+const CONFLICT_TEXT =
+  'Vai trò này vừa được thay đổi ở nơi khác, nên chưa lưu. Tải bản mới sẽ bỏ phần bạn đang sửa.';
+
+/** Đọc thân phản hồi. Lỗi giải mã của Playwright kèm nội dung thô, nên thay bằng câu cố định. */
+function readJson<T>(res: APIResponse, label: string): Promise<T> {
+  return safely(async () => (await res.json()) as T, `Không đọc được phản hồi: ${label}`);
+}
+
+const listRoles = (apiCall: ApiCallFn, session: RealSession): Promise<RoleDto[]> =>
+  safely(() => listRolesViaApi(apiCall, session), 'Không đọc được danh sách vai trò');
+
+async function expectErrorCode(res: APIResponse, code: string): Promise<void> {
+  const actual = await safely(() => readErrorCode(res), 'Không đọc được mã lỗi');
+  expectSafe(actual === code, 'Phải trả đúng mã lỗi');
+}
+
+/** Đúng một endpoint của vai trò, không chỉ theo phương thức. */
+const isRoleWrite = (req: Request, method: 'POST' | 'PUT', id?: number): boolean =>
+  req.method() === method &&
+  new URL(req.url()).pathname === `/api/v1/roles${id === undefined ? '' : `/${id}`}`;
 
 async function createRoleViaApi(
   apiCall: ApiCallFn,
@@ -54,7 +75,7 @@ async function createRoleViaApi(
 ): Promise<RoleDto> {
   const res = await apiCall(session, 'POST', '/roles', { data: input });
   expect(res.status(), 'POST /roles phải trả 201').toBe(201);
-  return (await res.json()) as RoleDto;
+  return readJson<RoleDto>(res, 'POST /roles');
 }
 
 /** Không có GET /roles/:id, nên đọc một vai trò từ danh sách. */
@@ -63,7 +84,7 @@ async function getRoleViaApi(
   session: RealSession,
   match: (role: RoleDto) => boolean,
 ): Promise<RoleDto> {
-  const role = (await listRolesViaApi(apiCall, session)).find(match);
+  const role = (await listRoles(apiCall, session)).find(match);
   if (!role) {
     throw new Error('Không tìm thấy vai trò cần đọc');
   }
@@ -87,7 +108,8 @@ async function expectMePermissions(
 ): Promise<void> {
   const res = await apiCall(session, 'GET', '/me');
   expect(res.status(), 'GET /me phải trả 200').toBe(200);
-  expectExactIdSet(((await res.json()) as MeDto).permissions, expected, 'Quyền trong /me');
+  const { permissions } = await readJson<MeDto>(res, 'GET /me');
+  expectExactIdSet(permissions, expected, 'Quyền trong /me');
 }
 
 async function openRolesTab(page: PwPage): Promise<void> {
@@ -149,7 +171,7 @@ test.describe('Real API E2E — AD-01 Vai trò', () => {
       await fillField(dialog, 'Tên tiếng Anh', `New Role ${suffix}`);
       await setCheckedSafely(permissionBox(dialog, VIEW_CUSTOMER), true, VIEW_CUSTOMER);
       await setCheckedSafely(permissionBox(dialog, VIEW_EQUIPMENT), true, VIEW_EQUIPMENT);
-      const duplicate = page.waitForResponse((res) => res.request().method() === 'POST');
+      const duplicate = page.waitForResponse((res) => isRoleWrite(res.request(), 'POST'));
       await clickSafely(saveIn(dialog), 'Lưu');
       expect((await duplicate).status(), 'Trùng mã phải trả 409').toBe(409);
       const codeInput = dialog.getByRole('textbox', { name: 'Mã', exact: true });
@@ -157,6 +179,16 @@ test.describe('Real API E2E — AD-01 Vai trò', () => {
         async () => (await codeInput.getAttribute('aria-invalid')) === 'true',
         'Lỗi trùng mã phải gắn vào ô mã',
       );
+      const codeError = dialog.getByText('Thao tác không phù hợp với trạng thái hiện tại.', {
+        exact: true,
+      });
+      await expectState(codeError, 'visible', 'Chữ báo trùng mã');
+      const isLinked = await safely(async () => {
+        const id = await codeError.getAttribute('id', { timeout: 5_000 });
+        const described = await codeInput.getAttribute('aria-describedby', { timeout: 5_000 });
+        return id !== null && (described ?? '').split(' ').includes(id);
+      }, 'Không đọc được liên kết lỗi của ô mã');
+      expectSafe(isLinked, 'Chữ báo trùng mã phải gắn với ô mã');
       const nameInput = dialog.getByRole('textbox', { name: 'Tên tiếng Việt', exact: true });
       expectSafe(
         (await readInputValue(nameInput, 'Tên tiếng Việt')) === `Vai Mới ${suffix}` &&
@@ -186,7 +218,10 @@ test.describe('Real API E2E — AD-01 Vai trò', () => {
       await setCheckedSafely(roleBox(engineer.name_vi), false, 'Vai trò kỹ thuật');
       await clickSafely(saveIn(userDialog), 'Lưu');
       await expectState(userDialog, 'hidden', 'Hộp sửa người dùng');
-      const assigned = await getUserViaApi(apiCall, adminSession, holder.user.id);
+      const assigned = await safely(
+        () => getUserViaApi(apiCall, adminSession, holder.user.id),
+        'Không đọc được người vừa gán',
+      );
       expectExactIdSet(assigned.roles, [code], 'Vai trò của người vừa gán');
       await expectMePermissions(apiCall, holder.session, ['customer.view', 'equipment.view']);
 
@@ -214,7 +249,8 @@ test.describe('Real API E2E — AD-01 Vai trò', () => {
         `/audit?entity=role&entity_id=${created.id}&page=1&page_size=200`,
       );
       expect(auditRes.status(), 'GET /audit phải trả 200').toBe(200);
-      const changes = ((await auditRes.json()) as Page<AuditLogDto>).items.filter(
+      const audit = await readJson<Page<AuditLogDto>>(auditRes, 'GET /audit');
+      const changes = audit.items.filter(
         (row) => row.field === 'permissions' && row.old_value !== null,
       );
       expect(changes.length, 'Phải có đúng một dòng nhật ký đổi quyền').toBe(1);
@@ -271,9 +307,13 @@ test.describe('Real API E2E — AD-01 Vai trò', () => {
     const dialog = await openRoleDialog(page, signer.id);
     await expectState(permissionBox(dialog, VIEW_CUSTOMER), 'disabled', VIEW_CUSTOMER);
     await fillField(dialog, 'Tên tiếng Việt', `Người Ký ${suffix}`);
-    const put = page.waitForRequest((req) => req.method() === 'PUT');
+    const put = page.waitForRequest((req) => isRoleWrite(req, 'PUT', signer.id));
     await clickSafely(saveIn(dialog), 'Lưu');
-    const body = (await put).postDataJSON() as UpdateRoleInput;
+    const request = await put;
+    const body = await safely(
+      () => Promise.resolve().then(() => request.postDataJSON() as UpdateRoleInput),
+      'Không đọc được thân PUT vai trò',
+    );
     expectSafe(
       Array.isArray(body.permissions) && body.permissions.length === 0,
       'PUT người ký phải gửi quyền rỗng',
@@ -287,7 +327,7 @@ test.describe('Real API E2E — AD-01 Vai trò', () => {
     await page.close();
 
     // [Hồi quy] API chặn vai trò được bảo vệ, dữ liệu không đổi.
-    const before = JSON.stringify(await listRolesViaApi(apiCall, adminSession));
+    const before = JSON.stringify(await listRoles(apiCall, adminSession));
     const attempts = [
       { id: admin.id, data: rolePutBody(admin, { name_vi: `Quản Trị ${suffix}` }) },
       { id: signer.id, data: rolePutBody(renamed, { permissions: ['customer.view'] }) },
@@ -295,10 +335,10 @@ test.describe('Real API E2E — AD-01 Vai trò', () => {
     for (const { id, data } of attempts) {
       const res = await apiCall(adminSession, 'PUT', `/roles/${id}`, { data });
       expect(res.status(), 'Vai trò được bảo vệ phải trả 422').toBe(422);
-      expect(await readErrorCode(res)).toBe('ROLE_PROTECTED');
+      await expectErrorCode(res, 'ROLE_PROTECTED');
     }
     expectSafe(
-      JSON.stringify(await listRolesViaApi(apiCall, adminSession)) === before,
+      JSON.stringify(await listRoles(apiCall, adminSession)) === before,
       'Bị từ chối thì dữ liệu vai trò phải giữ nguyên',
     );
   });
@@ -333,7 +373,7 @@ test.describe('Real API E2E — AD-01 Vai trò', () => {
       (role) => role.code === manager.me.roles[0],
     );
 
-    const before = JSON.stringify(await listRolesViaApi(apiCall, adminSession));
+    const before = JSON.stringify(await listRoles(apiCall, adminSession));
     const rejected = [
       {
         code: 'WEB_SESSION_REQUIRED',
@@ -365,10 +405,10 @@ test.describe('Real API E2E — AD-01 Vai trò', () => {
     for (const { code, call } of rejected) {
       const res = await call();
       expect(res.status(), 'Lệnh ghi vượt quyền phải trả 403').toBe(403);
-      expect(await readErrorCode(res)).toBe(code);
+      await expectErrorCode(res, code);
     }
     expectSafe(
-      JSON.stringify(await listRolesViaApi(apiCall, adminSession)) === before,
+      JSON.stringify(await listRoles(apiCall, adminSession)) === before,
       'Bị từ chối thì dữ liệu vai trò phải giữ nguyên',
     );
 
@@ -378,7 +418,7 @@ test.describe('Real API E2E — AD-01 Vai trò', () => {
     });
     expect(kept.status(), 'Giữ quyền đang có phải lưu được').toBe(200);
     expectExactIdSet(
-      ((await kept.json()) as RoleDto).permissions,
+      (await readJson<RoleDto>(kept, 'PUT /roles/:id')).permissions,
       ['customer.view', 'sla.manage'],
       'Quyền được giữ lại',
     );
@@ -425,7 +465,7 @@ test.describe('Real API E2E — AD-01 Vai trò', () => {
 
     const res = await apiCall(session, 'GET', '/me/preferences?screen_code=AD-01');
     expect(res.status()).toBe(200);
-    const stored = (await res.json()) as UserPreferenceDto;
+    const stored = await readJson<UserPreferenceDto>(res, 'GET /me/preferences');
     expectExactIdSet(
       stored.columns_json ?? [],
       ['users.username', 'users.roles', 'roles.updated_at'],
@@ -438,11 +478,15 @@ test.describe('Real API E2E — AD-01 Vai trò', () => {
       'Bộ lọc của thẻ Người dùng phải còn nguyên',
     );
 
-    const listed = page.waitForRequest((req) => new URL(req.url()).pathname === '/api/v1/users');
+    const listed = page.waitForRequest(
+      (req) => req.method() === 'GET' && new URL(req.url()).pathname === '/api/v1/users',
+    );
     await withLiveServers(() => page.reload());
     const params = new URL((await listed).url()).searchParams;
-    expect(params.get('locked')).toBe('false');
-    expectSafe(params.get('role') === ownRole, 'Bộ lọc vai trò phải còn sau tải lại');
+    expectSafe(
+      params.get('locked') === 'false' && params.get('role') === ownRole,
+      'Bộ lọc trạng thái và vai trò phải còn sau tải lại',
+    );
     await expectState(page.getByTestId('users-total'), 'visible', 'Tổng số người dùng');
     await expectCount(header('Tên đăng nhập'), 1, 'Cột tên đăng nhập');
     await expectCount(header('Trạm'), 0, 'Cột trạm');
@@ -490,12 +534,14 @@ test.describe('Real API E2E — AD-01 Vai trò', () => {
       });
       expect(changed.status()).toBe(200);
       const saved = await getRoleViaApi(apiCall, adminSession, (item) => item.id === role.id);
-      expect(saved.version).toBe(role.version + 1);
+      expectSafe(saved.version === role.version + 1, 'Nơi khác lưu xong thì phiên bản tăng một');
 
       await fillField(dialog, 'Tên tiếng Anh', `Old Draft ${suffix}`);
-      const stale = page.waitForResponse((res) => res.request().method() === 'PUT');
+      const stale = page.waitForResponse((res) => isRoleWrite(res.request(), 'PUT', role.id));
       await clickSafely(saveIn(dialog), 'Lưu');
       expect((await stale).status(), 'Lưu trên bản cũ phải trả 409').toBe(409);
+      const conflict = dialog.getByRole('alert').getByText(CONFLICT_TEXT, { exact: true });
+      await expectState(conflict, 'visible', 'Câu báo xung đột');
       await expectState(loadLatest, 'enabled', 'Tải bản mới');
       await expectState(saveIn(dialog), 'disabled', 'Lưu');
       expectSafe(
@@ -514,6 +560,7 @@ test.describe('Real API E2E — AD-01 Vai trò', () => {
 
       await clickSafely(loadLatest, 'Tải bản mới');
       await expectState(loadLatest, 'hidden', 'Tải bản mới');
+      await expectState(conflict, 'hidden', 'Câu báo xung đột');
       await expectState(permissionBox(dialog, VIEW_EQUIPMENT), 'checked', VIEW_EQUIPMENT);
       await expectState(permissionBox(dialog, VIEW_CUSTOMER), 'unchecked', VIEW_CUSTOMER);
       await fillField(dialog, 'Tên tiếng Anh', `Latest ${suffix}`);
@@ -564,14 +611,17 @@ test.describe('Real API E2E — AD-01 Vai trò', () => {
     const dialog = page.getByRole('dialog');
     const boxes = dialog.getByTestId('role-permissions').getByRole('checkbox');
 
+    const submit = dialog.locator('button[type="submit"]');
+    const scrollInto = async (locator: Locator, label: string) => {
+      await scrollSafely(locator, label);
+      await inViewportSafely(page, locator, label);
+    };
+
     const checkDialog = async (mobile: boolean) => {
-      await expectCount(boxes, PERMISSIONS.length, 'Danh sách quyền');
+      await expectCount(boxes, PERMISSION_COUNT, 'Danh sách quyền');
       await expectNoOverflowInPageAndDialogs(page);
-      await scrollSafely(boxes.last(), 'Quyền cuối');
-      await inViewportSafely(page, boxes.last(), 'Quyền cuối');
-      const submit = dialog.locator('button[type="submit"]');
-      await scrollSafely(submit, 'Nút Lưu');
-      await inViewportSafely(page, submit, 'Nút Lưu');
+      await scrollInto(boxes.last(), 'Quyền cuối');
+      await scrollInto(submit, 'Nút Lưu');
       if (mobile) {
         await touchTargetsSafely(dialog, 'Hộp vai trò');
         await expectMobileInputFont(dialog);
@@ -590,17 +640,16 @@ test.describe('Real API E2E — AD-01 Vai trò', () => {
       await setViewportAndWaitLayout(page, width, height);
       await expectNoOverflowInPageAndDialogs(page);
       const row = page.getByTestId(`role-row-${long.id}`);
-      await scrollSafely(row, 'Dòng tên dài');
+      const create = page.getByRole('button', { name: 'Tạo vai trò', exact: true });
+      await scrollInto(roleEditButton(page, long.id), 'Nút Sửa của dòng tên dài');
+      await scrollInto(create, 'Nút Tạo vai trò');
       if (mobile) {
         await touchTargetsSafely(page.getByRole('main'), 'Thẻ Vai trò');
         const fits = await fitsWidth(row, 'Dòng tên dài');
         expectSafe(fits, 'Tên dài phải xuống dòng trong thẻ');
       }
 
-      await clickSafely(
-        page.getByRole('button', { name: 'Tạo vai trò', exact: true }),
-        'Tạo vai trò',
-      );
+      await clickSafely(create, 'Tạo vai trò');
       await waitModalReady(dialog);
       await checkDialog(mobile);
       await cancel('Hủy');
@@ -611,7 +660,7 @@ test.describe('Real API E2E — AD-01 Vai trò', () => {
           (await dialog
             .getByTestId('role-permissions')
             .getByRole('checkbox', { checked: true })
-            .count()) === PERMISSIONS.length,
+            .count()) === PERMISSION_COUNT,
         'Hộp sửa phải chọn sẵn đủ 16 quyền',
       );
       await checkDialog(mobile);
@@ -673,7 +722,8 @@ test.describe('Real API E2E — AD-01 Vai trò', () => {
         await openRoleDialog(page, signer.id);
         await expectNoOverflowInPageAndDialogs(page);
         await capture('vai-tro-nguoi-ky');
-        await scrollDialogToEnd(dialog);
+        await scrollInto(boxes.last(), 'Quyền cuối');
+        await inViewportSafely(page, submit, 'Nút Lưu');
         await capture('vai-tro-nguoi-ky-cuoi');
         await cancel(text.cancel);
       }
