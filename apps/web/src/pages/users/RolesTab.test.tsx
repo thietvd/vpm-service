@@ -714,8 +714,9 @@ describe('AD-01 RolesTab', () => {
     refreshSession.mockRejectedValueOnce(new ApiRequestError(500, 'INTERNAL_ERROR', RAW_CANARY));
     const { session, writes } = await saveOwnRole(refreshSession);
     const retry = await screen.findByRole('button', { name: 'Thử lại cập nhật phiên' });
-    expectSafe(
-      noDialog() &&
+    await waitForSafe(
+      () =>
+        noDialog() &&
         pageShows('Đã lưu vai trò "Vai Phụ Mới", nhưng chưa cập nhật được phiên làm việc.') &&
         createButton().disabled,
       'Phải nêu đã lưu và khóa thao tác ghi',
