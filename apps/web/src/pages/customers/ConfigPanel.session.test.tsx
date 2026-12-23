@@ -288,7 +288,16 @@ describe('10-11, cấu hình bị từ chối hoặc đổi phiên', () => {
       state.get = 'hold';
       session.bumpScopeGeneration();
       act(() => session.update({ me: next, scopeSeq: 1 }));
-      expectSafe(nothingLeft(), 'Người mới không được thấy địa chỉ của lần trước');
+      // Khối của người mới đã dựng, còn GET của họ vẫn bị giữ: chưa được có địa chỉ nào.
+      await waitForSafe(
+        () => screen.queryByTestId('customer-config') !== null,
+        'Khối cấu hình của người mới phải dựng',
+      );
+      await settle();
+      expectSafe(
+        nothingLeft() && formProps.length === 0,
+        'Người mới không được thấy địa chỉ của lần trước',
+      );
       await release(held);
       await settle();
       expectSafe(
