@@ -986,7 +986,7 @@ Tên bảng và cột dùng tiếng Anh viết thường có gạch dưới. Ki�
 - `equipment` 1—n `equipment_module` (cây qua `parent_id`); `equipment` n—n `contact` (qua `equipment_contact`).
 - `ticket` n—1 `equipment`; n—1 `engineer` (người dùng); 1—n `ticket_step`, `ticket_pause`, `ticket_appointment_log`, `ticket_part`, `ticket_file`, `ticket_sign`, `ticket_log`; 1—1 `ticket_sla_result`; n—n `ticket` qua `related_ticket_id` (cờ nghi trùng).
 - `ticket` 1—n `email_message` (qua `email_message.ticket_id`: thư đã tạo ticket và các thư trùng mã sự cố gắn vào sau); `ticket.email_message_id` trỏ tới thư đã tạo ticket.
-- `customer` 1—1 `sla_config`, 1—1 `customer_config`.
+- `customer` 1—1 `sla_config`, 1—0..1 `customer_config`.
 - `user` n—n `role`; `user` n—n `station` (gán trạm cha kế thừa đệ quy trạm con theo D37); `station` 1—n `team` (trưởng nhóm `lead_user_id` — nguồn sự thật, một `TEAM_LEAD` có thể phụ trách nhiều nhóm theo D38), `team` 1—n `user` (thành viên qua `user.team_id` nullable; quyết định D12, D38); riêng `CUSTOMER_SIGNER`: `user` n—1 `customer` và n—n `branch` (qua `user_branch`).
 - Kho (GĐ6): `sparepart` 1—n `stock_balance`; `stock_order` 1—n `stock_order_line`; `stock_order` 1—n `stock_order_log`.
 
@@ -1008,11 +1008,16 @@ Tên bảng và cột dùng tiếng Anh viết thường có gạch dưới. Ki�
 | `branch`       | `id`, `customer_id`, `name`\*, `address`, `type` (không bắt buộc, `ONSITE`, `OFFSITE`, `TEST` hoặc `NULL`, D54), `cit_company`, `latitude`, `longitude` |
 | `audit_log`    | `id`, `entity`, `entity_id`, `field`, `old_value`, `new_value`, `user_id`, `at`, `source` (WEB, APP, SYSTEM, EMAIL)                                                        |
 
-**Phiên bản bản ghi (#153):** `user`, `role`, `customer`, `branch`, `contact` và `customer_config` có thêm cột `version` (int, bắt buộc, mặc định 1), dùng để chặn hai người cùng sửa ghi đè nhau.
+**Phiên bản bản ghi (#153):** `user`, `role`, `customer`, `branch`, `contact` và `customer_config` có thêm cột `version` (int, bắt buộc, mặc định 1, luôn ≥ 1), dùng để chặn hai người cùng sửa ghi đè nhau.
 
-- API đọc sáu loại này trả `version`. API sửa (`PUT`) phải gửi `base_version` là phiên bản đang sửa; lệch với bản hiện tại thì trả `409 STALE_VERSION` và không ghi gì. Cấu hình khách hàng chưa lưu lần nào thì `version` và `base_version` là `null`.
-- Mỗi lần sửa làm đổi dữ liệu thì `version` tăng 1. Với `user`, tính cả đổi vai trò, trạm, chi nhánh, nhóm và tự sửa hồ sơ; với `role`, tính cả đổi quyền. Đăng nhập, khóa tạm do đăng nhập sai, đổi và cấp lại mật khẩu không tăng.
-- Tự sửa hồ sơ (`PUT /me`) không phải gửi `base_version`. Nhật ký thao tác không ghi thay đổi của cột `version` này.
+- **Hợp đồng API:** phản hồi đọc và ghi của sáu loại này đều trả `version`. `PUT` bắt buộc gửi `base_version` (số nguyên ≥ 1) là phiên bản đang sửa, thiếu hoặc sai kiểu thì trả `400`. `POST` không nhận khóa này.
+- **Cấu hình khách hàng chưa lưu lần nào** thì chưa có dòng trong CSDL: `GET` trả cấu hình mặc định với `is_default: true`, `version: null`. `PUT` đầu tiên gửi `base_version: null` và lưu thành phiên bản 1. Năm loại còn lại không nhận `null`.
+- **Khi lệch phiên bản:** trả `409 STALE_VERSION` kèm `details.current_version`, không ghi dữ liệu hay nhật ký, kể cả khi nội dung gửi lên trùng bản hiện tại. Hai lần sửa đồng thời từ cùng một phiên bản thì chỉ một lần thành công.
+- **Thứ tự kiểm:** đăng nhập, quyền gọi API và dữ liệu gửi lên → bản ghi không có hoặc ngoài phạm vi trả `404` (không lộ là bản ghi có tồn tại) → phiên bản → các quy tắc nghiệp vụ cần đọc CSDL → không có gì thay đổi thì trả bản hiện tại.
+- **Khi nào tăng:** mỗi lần sửa làm đổi dữ liệu thì tăng đúng 1, chỉ ở bản ghi bị đổi. Với `user`, tính cả đổi vai trò, trạm, chi nhánh, tự sửa hồ sơ, và được thêm hoặc gỡ khỏi nhóm ở `PUT /teams/{id}`. Với `role`, tính cả đổi quyền.
+- **Không tăng:** đăng nhập, nhập sai mật khẩu, khóa tạm, đổi và cấp lại mật khẩu, đổi trưởng nhóm (với `user`). Sửa chi nhánh, liên hệ, cấu hình không tăng của khách hàng. Sửa quyền của vai trò không tăng của người giữ vai trò.
+- `PUT /me` và `PUT /teams/{id}` không nhận `base_version`.
+- **Nhật ký:** không ghi trường `version` của sáu loại này khi tạo, sửa hay xóa; các trường khác vẫn ghi theo FR-M1-05. Nhật ký phiên bản của cấu hình SLA và lịch (FR-M4-04) giữ nguyên.
 
 
 ### 6.3 Thiết bị
