@@ -192,11 +192,43 @@
     "permissionCount_one": "{{count}} permission",
     "permissionCount_other": "{{count}} permissions",
     "empty": "There are no roles yet.",
+    "protected": "Protected role",
     "columns": {
       "name": "Role name",
       "code": "Code",
       "permissions": "Permissions",
-      "updated_at": "Updated at"
+      "updated_at": "Updated at",
+      "actions": "Actions"
+    },
+    "actions": {
+      "create": "Create role",
+      "edit": "Edit",
+      "editRole": "Edit role {{name}}",
+      "editProtected": "Role {{name}} cannot be edited because it is protected"
+    },
+    "notices": {
+      "saved": "Role \"{{name}}\" was saved.",
+      "savedReloadFailed": "Role \"{{name}}\" was saved, but the list could not be reloaded.",
+      "savedReloadFailedGeneric": "Saved, but the role list could not be reloaded.",
+      "savedSessionFailed": "Role \"{{name}}\" was saved, but your session could not be refreshed."
+    },
+    "form": {
+      "createTitle": "Create role",
+      "editTitle": "Edit role",
+      "code": "Code",
+      "codeHint": "Uppercase letters, digits and underscores, starting with a letter, 2–32 characters. It cannot be changed later.",
+      "name_vi": "Vietnamese name",
+      "name_en": "English name",
+      "permissions": "Permissions",
+      "permissionsHint": "The role can only do what is selected here.",
+      "permissionLocked": "You do not have this permission, so you cannot grant it to the role.",
+      "signerPermissions": "The Customer Signer role cannot be granted permissions.",
+      "conflict": "This role was just changed elsewhere, so nothing was saved. Loading the latest version discards your edits.",
+      "latestFailed": "The latest version could not be loaded.",
+      "missing": "This role is no longer in the list you are viewing.",
+      "errors": {
+        "code": "Use only uppercase letters, digits and underscores, starting with a letter, 2–32 characters."
+      }
     }
   }
 }

@@ -192,11 +192,43 @@
     "permissionCount_one": "{{count}} quyền",
     "permissionCount_other": "{{count}} quyền",
     "empty": "Chưa có vai trò nào.",
+    "protected": "Vai trò được bảo vệ",
     "columns": {
       "name": "Tên vai trò",
       "code": "Mã",
       "permissions": "Số quyền",
-      "updated_at": "Cập nhật lúc"
+      "updated_at": "Cập nhật lúc",
+      "actions": "Thao tác"
+    },
+    "actions": {
+      "create": "Tạo vai trò",
+      "edit": "Sửa",
+      "editRole": "Sửa vai trò {{name}}",
+      "editProtected": "Không thể sửa vai trò {{name}} vì đây là vai trò được bảo vệ"
+    },
+    "notices": {
+      "saved": "Đã lưu vai trò \"{{name}}\".",
+      "savedReloadFailed": "Đã lưu vai trò \"{{name}}\", nhưng chưa tải lại được danh sách.",
+      "savedReloadFailedGeneric": "Đã lưu, nhưng chưa tải lại được danh sách vai trò.",
+      "savedSessionFailed": "Đã lưu vai trò \"{{name}}\", nhưng chưa cập nhật được phiên làm việc."
+    },
+    "form": {
+      "createTitle": "Tạo vai trò",
+      "editTitle": "Sửa vai trò",
+      "code": "Mã",
+      "codeHint": "Chữ hoa, số và gạch dưới, bắt đầu bằng chữ, 2–32 ký tự. Không đổi được sau khi tạo.",
+      "name_vi": "Tên tiếng Việt",
+      "name_en": "Tên tiếng Anh",
+      "permissions": "Quyền",
+      "permissionsHint": "Vai trò chỉ làm được những việc được chọn ở đây.",
+      "permissionLocked": "Bạn không có quyền này nên không cấp được cho vai trò.",
+      "signerPermissions": "Vai trò Khách hàng ký xác nhận không được cấp quyền.",
+      "conflict": "Vai trò này vừa được thay đổi ở nơi khác, nên chưa lưu. Tải bản mới sẽ bỏ phần bạn đang sửa.",
+      "latestFailed": "Chưa tải được bản mới.",
+      "missing": "Vai trò này không còn trong danh sách đang xem.",
+      "errors": {
+        "code": "Mã chỉ gồm chữ hoa, số và gạch dưới, bắt đầu bằng chữ, dài 2–32 ký tự."
+      }
     }
   }
 }
