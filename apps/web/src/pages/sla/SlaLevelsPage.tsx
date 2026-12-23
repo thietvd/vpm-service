@@ -121,17 +121,16 @@ export function SlaLevelsPage() {
   );
 
   const editId = modal?.kind === 'edit' ? modal.levelId : null;
-  const settledLevel =
-    editId !== null && levelsQuery.isSuccess && !levelsQuery.isFetching && settledList !== undefined
-      ? settledList.find((item) => item.id === editId)
-      : undefined;
+  const readyList = levelsQuery.isSuccess && !levelsQuery.isFetching ? settledList : undefined;
+  const settledLevel = editId !== null ? readyList?.find((item) => item.id === editId) : undefined;
 
-  const baseStatus: 'ready' | 'loading' | 'unavailable' =
-    settledLevel !== undefined
-      ? 'ready'
-      : !sessionReady || levelsQuery.isFetching
-        ? 'loading'
-        : 'unavailable';
+  // Tạo mức cũng cần danh sách đã tải xong và còn mới, chỉ khác là không cần tìm theo id.
+  const isBaseReady = editId !== null ? settledLevel !== undefined : readyList !== undefined;
+  const baseStatus: 'ready' | 'loading' | 'unavailable' = isBaseReady
+    ? 'ready'
+    : !sessionReady || levelsQuery.isFetching
+      ? 'loading'
+      : 'unavailable';
 
   const columnOptions = useMemo(
     () =>
@@ -280,7 +279,9 @@ export function SlaLevelsPage() {
 
   const handleLoadLatestLevel = async (levelId: number): Promise<SlaLevelDto | null> => {
     const expectedScope = scopeGenAtRender;
-    await queryClient.invalidateQueries({ queryKey: listKey, exact: true, refetchType: 'none' });
+    // Không chờ giữa hai lệnh: GET mới phải chụp trạng thái đã đánh dấu cũ để khi bị hủy
+    // thì cache trở về trạng thái đó, không về bản trước 409.
+    void queryClient.invalidateQueries({ queryKey: listKey, exact: true, refetchType: 'none' });
     await levelsQuery.refetch();
     if (mutations.deps.getScopeGeneration() !== expectedScope) {
       throw new Error('Scope changed');
@@ -302,8 +303,10 @@ export function SlaLevelsPage() {
       return;
     }
 
-    // Bị từ chối thì cache mất ngay, còn hộp chỉ đóng ở lần dựng sau.
-    if (queryClient.getQueryData(listKey) === undefined) {
+    // Đọc thẳng cache vì hộp chỉ khóa hoặc đóng ở lần dựng sau. Danh sách bị từ chối,
+    // bị đánh dấu cũ, đang tải hay vừa lỗi thì không ghi, cả tạo lẫn sửa.
+    const liveList = readSettledQuery<SlaLevelDto[]>(queryClient, listKey);
+    if (liveList === undefined) {
       return;
     }
 
@@ -312,8 +315,7 @@ export function SlaLevelsPage() {
       if (active?.kind !== 'edit' || active.levelId !== payload.id) {
         return;
       }
-      const liveList = readSettledQuery<SlaLevelDto[]>(queryClient, listKey);
-      if (!liveList || !liveList.some((item) => item.id === payload.id)) {
+      if (!liveList.some((item) => item.id === payload.id)) {
         return;
       }
     }

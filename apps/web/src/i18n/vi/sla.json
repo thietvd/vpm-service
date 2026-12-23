@@ -47,6 +47,7 @@
       "createTitle": "Thêm mức SLA",
       "editTitle": "Sửa mức SLA",
       "baseUnavailable": "Chưa có bản mới nhất của mức SLA này. Hãy tải lại trước khi lưu.",
+      "listUnavailable": "Chưa có danh sách mức SLA mới nhất. Hãy tải lại trước khi lưu.",
       "name": "Tên mức SLA",
       "namePlaceholder": "Ví dụ: Mức A",
       "active": "Đang sử dụng",

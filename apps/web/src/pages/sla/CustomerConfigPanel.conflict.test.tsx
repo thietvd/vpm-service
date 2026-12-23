@@ -1,0 +1,290 @@
+import { MantineProvider } from '@mantine/core';
+import { ApiRequestError } from '@vpm/api-client';
+import type { CustomerDto, SlaConfigDto } from '@vpm/shared';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { I18nextProvider } from 'react-i18next';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { expectSafe } from '../../../e2e/helpers-core';
+import { createDeferred } from '../../../test/helpers/deferred';
+import { mockMediaWidth, type MockMediaController } from '../../../test/helpers/media';
+import { createTestQueryClient } from '../../../test/helpers/query';
+import { waitForSafe } from '../../../test/helpers/safe-dom';
+import { createFakeSession, makeMe } from '../../../test/helpers/session';
+import { http } from '../../api/http';
+import i18n from '../../i18n';
+import { clearScopedWriteState } from '../../queries/scoped-write';
+import { slaKeys } from '../../queries/sla';
+import { vpmTheme } from '../../theme/theme';
+import { CustomerConfigPanel } from './CustomerConfigPanel';
+
+const ME_ID = 5;
+const CONFIG_KEY = slaKeys.getSlaConfig(ME_ID, 101);
+
+const CUSTOMER_A: CustomerDto = {
+  id: 101,
+  name: 'Ngân hàng A',
+  alias: 'NHA',
+  level: 'VIP',
+  email: 'a@example.com',
+  register_address: 'Số 1 Đường Mẫu, Hà Nội',
+  active: true,
+  version: 1,
+  created_at: '2026-12-20T08:00:00+07:00',
+  updated_at: '2026-12-20T08:00:00+07:00',
+};
+
+function makeConfig(version: number, overrides: Partial<SlaConfigDto> = {}): SlaConfigDto {
+  return {
+    customer_id: 101,
+    feedback_threshold_minutes: 30,
+    early_arrival_warn_minutes: 180,
+    subtract_pause: false,
+    running_hours_per_day: 13,
+    rule_version: version,
+    is_default: false,
+    ...overrides,
+  };
+}
+
+/** `onGet` và `onPut` nhận số thứ tự lệnh gọi, tính từ 1. */
+function mockConfigApi(
+  onGet: (index: number) => Promise<SlaConfigDto>,
+  onPut: (index: number) => Promise<SlaConfigDto>,
+) {
+  const api = { gets: 0, putBodies: [] as Array<Record<string, unknown>> };
+  vi.spyOn(http, 'request').mockImplementation((method, path, opts) => {
+    if (path === '/customers/101/sla-config' && method === 'GET') {
+      api.gets += 1;
+      return onGet(api.gets);
+    }
+    if (path === '/customers/101/sla-config' && method === 'PUT') {
+      api.putBodies.push(opts?.body as Record<string, unknown>);
+      return onPut(api.putBodies.length);
+    }
+    return Promise.resolve({ items: [CUSTOMER_A], total: 1 });
+  });
+  return api;
+}
+
+async function renderPanelWithCustomer() {
+  const session = createFakeSession({
+    me: makeMe({ id: ME_ID, permissions: ['sla.manage', 'customer.view'] }),
+    scopeGeneration: 1,
+  });
+  const queryClient = createTestQueryClient();
+  const Wrapper = session.createWrapper(queryClient);
+  render(
+    <I18nextProvider i18n={i18n}>
+      <MantineProvider env="test" theme={vpmTheme}>
+        <Wrapper>
+          <CustomerConfigPanel />
+        </Wrapper>
+      </MantineProvider>
+    </I18nextProvider>,
+  );
+  const input = await screen.findByRole<HTMLInputElement>('combobox', { name: 'Khách hàng' });
+  await waitForSafe(() => !input.disabled, 'Ô chọn khách hàng phải dùng được');
+  fireEvent.click(input);
+  fireEvent.click(await screen.findByRole('option', { name: 'Ngân hàng A' }));
+  await screen.findByTestId('sla-config-feedback');
+  return queryClient;
+}
+
+const staleError = () => new ApiRequestError(409, 'STALE_VERSION', 'stale');
+const saveButton = () => screen.getByTestId<HTMLButtonElement>('sla-config-save');
+const inputValue = (testId: string) => screen.getByTestId<HTMLInputElement>(testId).value;
+const isPressed = (testId: string) =>
+  screen.getByTestId(testId).getAttribute('aria-pressed') === 'true';
+
+function changeInput(testId: string, value: string) {
+  fireEvent.change(screen.getByTestId(testId), { target: { value } });
+}
+
+describe('SLA-01 CustomerConfigPanel: hủy chồng và nguồn đổi khi đang chọn xung đột', () => {
+  let media: MockMediaController;
+
+  beforeEach(async () => {
+    clearScopedWriteState();
+    media = mockMediaWidth(80);
+    Element.prototype.scrollIntoView = vi.fn();
+    await i18n.changeLanguage('vi');
+  });
+
+  afterEach(async () => {
+    cleanup();
+    media.restore();
+    vi.restoreAllMocks();
+    clearScopedWriteState();
+    await i18n.changeLanguage('vi');
+  });
+
+  it.each([
+    { id: 'R-02b', order: 'hủy GET nền có revert ngay sau khi bấm Tải bản mới' },
+    { id: 'R-02c', order: 'GET nền xong với v3 trước khi bấm Tải bản mới' },
+  ])('$id: $order rồi hủy GET tải mới thì không nhận v3', async ({ id }) => {
+    const put = createDeferred<SlaConfigDto>();
+    const backgroundGet = createDeferred<SlaConfigDto>();
+    const loadGet = createDeferred<SlaConfigDto>();
+    const api = mockConfigApi(
+      (index) =>
+        [
+          Promise.resolve(makeConfig(3)),
+          backgroundGet.promise,
+          loadGet.promise,
+          Promise.resolve(makeConfig(4, { running_hours_per_day: 17 })),
+        ][index - 1]!,
+      () => put.promise,
+    );
+    const queryClient = await renderPanelWithCustomer();
+    changeInput('sla-config-feedback', '45');
+    fireEvent.click(saveButton());
+
+    // GET nền bắt đầu khi v3 còn hợp lệ nên trạng thái khôi phục của nó là v3 hợp lệ.
+    expect(queryClient.getQueryState(CONFIG_KEY)?.isInvalidated).toBe(false);
+    act(() => {
+      void queryClient.refetchQueries({ queryKey: CONFIG_KEY });
+    });
+    expect(api.gets).toBe(2);
+    await act(async () => {
+      put.reject(staleError());
+      await put.promise.catch(() => {});
+    });
+
+    const loadButton = await screen.findByTestId('stale-load-latest');
+    if (id === 'R-02c') {
+      // GET nền gỡ dấu cũ mà 409 đã đặt, nên lúc bấm phải đánh dấu lại.
+      await act(async () => {
+        backgroundGet.resolve(makeConfig(3));
+        await backgroundGet.promise;
+      });
+      expect(queryClient.getQueryState(CONFIG_KEY)?.isInvalidated).toBe(false);
+    }
+    await act(async () => {
+      fireEvent.click(loadButton);
+      if (id === 'R-02b') {
+        await queryClient.cancelQueries({ queryKey: ['sla'] }, { revert: true });
+      }
+    });
+    await waitFor(() => expect(api.gets).toBe(3));
+    await act(async () => {
+      await queryClient.cancelQueries({ queryKey: ['sla'] }, { revert: true });
+    });
+    await waitForSafe(
+      () =>
+        screen.queryByTestId('stale-merge') !== null ||
+        screen.queryByTestId('stale-retry-load') !== null,
+      'Lần tải bản mới phải kết thúc',
+    );
+
+    expectSafe(
+      screen.queryByTestId('stale-merge') === null,
+      'Không được nhận v3 khôi phục từ cache làm bản mới',
+    );
+    expect(inputValue('sla-config-feedback')).toBe('45');
+    expect(saveButton().disabled).toBe(true);
+
+    fireEvent.click(screen.getByTestId('stale-retry-load'));
+    await waitForSafe(
+      () => screen.queryByTestId('stale-merge') !== null,
+      'Thử lại thành công thì được chọn Ghép',
+    );
+    expect(api.putBodies).toHaveLength(1);
+  });
+
+  describe('R-03: nguồn đổi khi mới chọn một trong hai ô xung đột', () => {
+    const FEEDBACK = 'feedback_threshold_minutes';
+    const RUNNING = 'running_hours_per_day';
+
+    /** GET 1 là v3, GET 2 là v4 (bản mới được chốt), từ GET 3 là v5. */
+    async function openPartlyResolved() {
+      const versions = [
+        makeConfig(3),
+        makeConfig(4, { [FEEDBACK]: 90, [RUNNING]: 18 }),
+        makeConfig(5, { [FEEDBACK]: 120, [RUNNING]: 20 }),
+      ];
+      const api = mockConfigApi(
+        (index) => Promise.resolve(versions[Math.min(index, 3) - 1]!),
+        (index) => (index === 1 ? Promise.reject(staleError()) : Promise.resolve(makeConfig(6))),
+      );
+      const queryClient = await renderPanelWithCustomer();
+      changeInput('sla-config-feedback', '60');
+      changeInput('sla-config-running-hours', '15');
+      fireEvent.click(saveButton());
+      fireEvent.click(await screen.findByTestId('stale-load-latest'));
+      fireEvent.click(await screen.findByTestId('stale-merge'));
+      fireEvent.click(await screen.findByTestId(`stale-choose-mine-${FEEDBACK}`));
+      return { api, queryClient };
+    }
+
+    function expectChoiceKeptAndLocked() {
+      expectSafe(
+        screen.queryByTestId('stale-version-panel') !== null &&
+          isPressed(`stale-choose-mine-${FEEDBACK}`),
+        'Phải giữ lựa chọn đã làm',
+      );
+      expectSafe(
+        !isPressed(`stale-choose-mine-${RUNNING}`) && !isPressed(`stale-choose-theirs-${RUNNING}`),
+        'Ô chưa chọn vẫn phải chờ chọn',
+      );
+      expect(inputValue('sla-config-feedback')).toBe('60');
+      expect(saveButton().disabled).toBe(true);
+    }
+
+    async function saveAndExpectFrozenBase(api: { putBodies: Array<Record<string, unknown>> }) {
+      fireEvent.click(saveButton());
+      await waitFor(() => expect(api.putBodies).toHaveLength(2));
+      expect(api.putBodies[1]).toStrictEqual({
+        feedback_threshold_minutes: 60,
+        early_arrival_warn_minutes: 180,
+        subtract_pause: false,
+        running_hours_per_day: 18,
+        base_version: 4,
+      });
+    }
+
+    it('(a) bị đánh dấu cũ bằng refetchType none: khóa Lưu, có nút Tải lại, giữ lựa chọn và bản gốc v4', async () => {
+      const { api, queryClient } = await openPartlyResolved();
+      const markStale = () =>
+        act(async () => {
+          await queryClient.invalidateQueries({ queryKey: CONFIG_KEY, refetchType: 'none' });
+        });
+
+      await markStale();
+      expectChoiceKeptAndLocked();
+      expectSafe(
+        screen.queryByTestId('sla-config-retry-base') !== null,
+        'Nguồn bị đánh dấu cũ phải có nút Tải lại',
+      );
+      fireEvent.click(screen.getByTestId('sla-config-retry-base'));
+      await waitForSafe(
+        () => screen.queryByTestId('sla-config-retry-base') === null && api.gets === 3,
+        'Tải lại xong thì hết nhắc tải lại',
+      );
+      expectChoiceKeptAndLocked();
+
+      // Chọn hết trong lúc nguồn lại cũ: chỉ còn chốt nguồn giữ nút Lưu.
+      await markStale();
+      fireEvent.click(screen.getByTestId(`stale-choose-theirs-${RUNNING}`));
+      expect(inputValue('sla-config-running-hours')).toBe('18');
+      expect(saveButton().disabled).toBe(true);
+      fireEvent.click(screen.getByTestId('sla-config-retry-base'));
+      await waitForSafe(() => !saveButton().disabled, 'Chọn hết và nguồn sẵn sàng thì Lưu mở');
+      await saveAndExpectFrozenBase(api);
+    });
+
+    it('(b) GET nền thành công: giữ lựa chọn và bản gốc v4, Lưu khóa đến khi chọn hết', async () => {
+      const { api, queryClient } = await openPartlyResolved();
+      await act(async () => {
+        await queryClient.refetchQueries({ queryKey: CONFIG_KEY });
+      });
+      expect(api.gets).toBe(3);
+      expect(queryClient.getQueryState(CONFIG_KEY)?.isInvalidated).toBe(false);
+      expectChoiceKeptAndLocked();
+
+      fireEvent.click(screen.getByTestId(`stale-choose-theirs-${RUNNING}`));
+      expect(inputValue('sla-config-running-hours')).toBe('18');
+      expect(saveButton().disabled).toBe(false);
+      await saveAndExpectFrozenBase(api);
+    });
+  });
+});

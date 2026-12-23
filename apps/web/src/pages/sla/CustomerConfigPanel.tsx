@@ -127,7 +127,6 @@ export function CustomerConfigPanel() {
 
   const mountedRef = useRef(true);
   const submittingRef = useRef(false);
-  const activeCustomerIdRef = useRef<number | null>(null);
   const activeDraftSeqRef = useRef(0);
   const loadSeqRef = useRef(0);
 
@@ -167,9 +166,8 @@ export function CustomerConfigPanel() {
       : undefined;
 
   useInsertionEffect(() => {
-    activeCustomerIdRef.current = selectedCustomerId;
     activeDraftSeqRef.current = draftSeq;
-  }, [selectedCustomerId, draftSeq]);
+  }, [draftSeq]);
 
   // Khi vừa lưu xong và GET mới về với dataUpdatedAt > writeCompletedAt thì đồng bộ biểu mẫu và mở khóa.
   const isConfigFreshAfterWrite =
@@ -329,11 +327,11 @@ export function CustomerConfigPanel() {
   const capturedBase = activeForm?.base ?? null;
   const capturedDraft = activeForm?.draft ?? null;
 
+  // Mã lượt nháp đã bao gồm khách hàng: đổi khách hàng luôn tăng mã ngay (switchCustomerNow).
   const isCapturedDraftCurrent = () =>
     capturedDraftSeq !== null &&
     capturedCustomerId !== null &&
     mutation.deps.getScopeGeneration() === scopeGenAtRender &&
-    activeCustomerIdRef.current === capturedCustomerId &&
     activeDraftSeqRef.current === capturedDraftSeq;
 
   const handleLoadLatest = async () => {
@@ -356,7 +354,9 @@ export function CustomerConfigPanel() {
       mineDraft: prev?.mineDraft ?? null,
     }));
     try {
-      await queryClient.invalidateQueries({
+      // Không chờ giữa hai lệnh: GET mới phải chụp trạng thái đã đánh dấu cũ để khi bị hủy
+      // thì cache trở về trạng thái đó, không về bản trước 409.
+      void queryClient.invalidateQueries({
         queryKey: targetKey,
         exact: true,
         refetchType: 'none',
@@ -492,10 +492,9 @@ export function CustomerConfigPanel() {
     }
     const expectedScope = scopeGenAtRender;
     const { getScopeGeneration } = mutation.deps;
+    // Không so id: mã lượt nháp đã bao gồm khách hàng.
     const isStillCurrent = () =>
-      getScopeGeneration() === expectedScope &&
-      activeCustomerIdRef.current === capturedCustomerId &&
-      activeDraftSeqRef.current === capturedDraftSeq;
+      getScopeGeneration() === expectedScope && activeDraftSeqRef.current === capturedDraftSeq;
 
     if (
       !mountedRef.current ||

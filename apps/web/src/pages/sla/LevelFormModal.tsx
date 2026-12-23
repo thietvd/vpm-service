@@ -273,9 +273,8 @@ export function LevelFormModal({
 
   const editUnchanged = liveEditBuild !== null && liveEditBuild.ok && !liveEditBuild.changed;
 
-  const submitDisabled = isEdit
-    ? editForm === null || baseStatus !== 'ready' || staleBlocksSave || editUnchanged
-    : false;
+  const submitDisabled =
+    baseStatus !== 'ready' || (isEdit && (editForm === null || staleBlocksSave || editUnchanged));
 
   const handleLoadLatest = async () => {
     if (!isEdit || editForm === null) {
@@ -512,6 +511,25 @@ export function LevelFormModal({
     );
   };
 
+  const renderReloadAlert = (message: string) => (
+    <AdminAlert
+      variant="warning"
+      action={
+        <Button
+          type="button"
+          variant="default"
+          className="vpm-touch-control"
+          data-testid="sla-level-retry-base"
+          onClick={onRetryBase}
+        >
+          {t('common:retry')}
+        </Button>
+      }
+    >
+      {message}
+    </AdminAlert>
+  );
+
   return (
     <FormModalShell
       opened
@@ -527,6 +545,9 @@ export function LevelFormModal({
     >
       {!isEdit ? (
         <Stack gap="md">
+          {baseStatus === 'unavailable'
+            ? renderReloadAlert(t('sla:levels.modal.listUnavailable'))
+            : null}
           <TextInput
             label={t('sla:levels.modal.name')}
             placeholder={t('sla:levels.modal.namePlaceholder')}
@@ -585,25 +606,9 @@ export function LevelFormModal({
               onResolveConflict={handleResolveConflict}
             />
           ) : null}
-          {baseStatus === 'unavailable' &&
-          (stalePhase === null || stalePhase.kind === 'resolving') ? (
-            <AdminAlert
-              variant="warning"
-              action={
-                <Button
-                  type="button"
-                  variant="default"
-                  className="vpm-touch-control"
-                  data-testid="sla-level-retry-base"
-                  onClick={onRetryBase}
-                >
-                  {t('common:retry')}
-                </Button>
-              }
-            >
-              {t('sla:levels.modal.baseUnavailable')}
-            </AdminAlert>
-          ) : null}
+          {baseStatus === 'unavailable' && (stalePhase === null || stalePhase.kind === 'resolving')
+            ? renderReloadAlert(t('sla:levels.modal.baseUnavailable'))
+            : null}
 
           <Text size="sm" c={tokens.colors.muted}>
             {t('sla:levels.ticketUnaffectedNote')}

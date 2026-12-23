@@ -47,6 +47,7 @@
       "createTitle": "Add SLA level",
       "editTitle": "Edit SLA level",
       "baseUnavailable": "The latest SLA level data is not available. Reload before saving.",
+      "listUnavailable": "The latest SLA level list is not available. Reload before saving.",
       "name": "SLA level name",
       "namePlaceholder": "Example: Level A",
       "active": "Active",
