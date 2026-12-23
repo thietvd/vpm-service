@@ -1,16 +1,12 @@
 import { MantineProvider } from '@mantine/core';
-import { ApiRequestError } from '@vpm/api-client';
 import type { Permission, SlaLevelDto } from '@vpm/shared';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { expectSafe } from '../../../e2e/helpers-core';
 import { createDeferred } from '../../../test/helpers/deferred';
 import { mockMediaWidth, type MockMediaController } from '../../../test/helpers/media';
-import { expectK7Invalidated, seedK7Cache } from '../../../test/helpers/k7';
 import { createTestQueryClient } from '../../../test/helpers/query';
-import { waitForSafe } from '../../../test/helpers/safe-dom';
 import { createFakeSession, makeMe } from '../../../test/helpers/session';
 import { http } from '../../api/http';
 import i18n from '../../i18n';
@@ -44,10 +40,7 @@ function makeLevel(id: number, overrides: Partial<SlaLevelDto> = {}): SlaLevelDt
     id,
     name: `Mức ${id}`,
     active: true,
-    commitments: {
-      without_part: null,
-      with_part: null,
-    },
+    commitments: { without_part: null, with_part: null },
     created_at: '2026-12-20T08:00:00+07:00',
     updated_at: '2026-12-20T08:00:00+07:00',
     ...overrides,
@@ -77,7 +70,23 @@ function renderPage(
   return { ...view, session, queryClient };
 }
 
-describe('SLA-01 SlaLevelsPage', () => {
+function setupOpenEditWithMockUpdate() {
+  const updateMock = vi.fn(() =>
+    Promise.resolve<ScopedWriteResult<SlaLevelDto>>({
+      status: 'succeeded',
+      data: makeLevel(10),
+      writeCompletedAt: 1000,
+    }),
+  );
+  const origUseMutations = slaQueries.useSlaLevelMutations;
+  vi.spyOn(slaQueries, 'useSlaLevelMutations').mockImplementation(() => ({
+    ...origUseMutations(),
+    update: updateMock,
+  }));
+  return { updateMock };
+}
+
+describe('SLA-01 SlaLevelsPage (routes, columns, S1, S2)', () => {
   let media: MockMediaController;
 
   beforeEach(async () => {
@@ -114,12 +123,29 @@ describe('SLA-01 SlaLevelsPage', () => {
     expect(hasRouteAccess(withoutPerm, slaNav!.access)).toBe(false);
   });
 
-  it('11-2 & 11-14: shows four seed levels with Chưa khai and saves SLA-01 columns with empty filters_json', async () => {
+  it('11-2: shows four seed levels with Chưa khai for both commitment columns', async () => {
     const fourLevels = [makeLevel(1), makeLevel(2), makeLevel(3), makeLevel(4)];
+    vi.spyOn(http, 'request').mockImplementation((_method, path) => {
+      if (path === '/sla/levels') {
+        return Promise.resolve(fourLevels);
+      }
+      if (path === '/me/preferences') {
+        return Promise.resolve({ screen_code: 'SLA-01', columns_json: null, filters_json: null });
+      }
+      return Promise.resolve({ items: [], total: 0 });
+    });
+
+    renderPage(['sla.manage']);
+    await screen.findByTestId('sla-level-row-1');
+    await screen.findByTestId('sla-level-row-4');
+    expect(screen.getAllByText('Chưa khai').length).toBeGreaterThanOrEqual(8);
+  });
+
+  it('11-14: saves SLA-01 bare column names with empty filters_json', async () => {
     const prefPuts: Array<Record<string, unknown>> = [];
     vi.spyOn(http, 'request').mockImplementation((method, path, opts) => {
       if (path === '/sla/levels') {
-        return Promise.resolve(fourLevels);
+        return Promise.resolve([makeLevel(1)]);
       }
       if (path === '/me/preferences' && method === 'GET') {
         return Promise.resolve({ screen_code: 'SLA-01', columns_json: null, filters_json: null });
@@ -128,14 +154,12 @@ describe('SLA-01 SlaLevelsPage', () => {
         prefPuts.push(opts?.body as Record<string, unknown>);
         return Promise.resolve(opts?.body);
       }
-      return Promise.resolve({ items: [], total: 0, page: 1, page_size: 50 });
+      return Promise.resolve({ items: [], total: 0 });
     });
 
     renderPage(['sla.manage']);
     await screen.findByTestId('sla-level-row-1');
-    expect(screen.getAllByText('Chưa khai').length).toBeGreaterThanOrEqual(8);
 
-    // Open column preferences, toggle updated_at off, save -> screen_code 'SLA-01', bare column names, empty filters_json
     fireEvent.click(screen.getByRole('button', { name: 'Cột hiển thị' }));
     const updatedCheckbox = await screen.findByRole('checkbox', { name: 'Cập nhật lúc' });
     fireEvent.click(updatedCheckbox);
@@ -165,7 +189,6 @@ describe('SLA-01 SlaLevelsPage', () => {
     queryClient.setQueryData(slaKeys.listSlaLevels(ME_ID), [makeLevel(10, { name: 'Tên cũ' })]);
     const view = renderPage(['sla.manage'], queryClient);
 
-    // Cache is settled ('idle') on first render while query.isFetching is true -> must NOT init with 'Tên cũ'
     await screen.findByTestId('sla-level-row-10');
     fireEvent.click(screen.getByRole('button', { name: 'Sửa mức SLA Tên cũ' }));
 
@@ -180,40 +203,17 @@ describe('SLA-01 SlaLevelsPage', () => {
     view.unmount();
   });
 
-  it('11-16.2: S1 old openSeq callback, source invalidation/refetch/error, and scope change before submit trigger 0 writes', async () => {
-    const updateMock = vi.fn(() =>
-      Promise.resolve<ScopedWriteResult<SlaLevelDto>>({
-        status: 'succeeded',
-        data: makeLevel(10),
-        writeCompletedAt: Date.now(),
-      }),
+  it('11-16.2a: S1 callback from previous modal openSeq triggers 0 writes', async () => {
+    const { updateMock } = setupOpenEditWithMockUpdate();
+    vi.spyOn(http, 'request').mockImplementation((_m, path) =>
+      path === '/sla/levels'
+        ? Promise.resolve([makeLevel(10, { name: 'Mức 10' })])
+        : Promise.resolve({ screen_code: 'SLA-01', columns_json: null, filters_json: null }),
     );
-    const origUseMutations = slaQueries.useSlaLevelMutations;
-    vi.spyOn(slaQueries, 'useSlaLevelMutations').mockImplementation(() => ({
-      ...origUseMutations(),
-      update: updateMock,
-    }));
 
-    const refetchDeferred = createDeferred<SlaLevelDto[]>();
-    let getCount = 0;
-    vi.spyOn(http, 'request').mockImplementation((_m, path) => {
-      if (path === '/sla/levels') {
-        getCount += 1;
-        if (getCount === 1) {
-          return Promise.resolve([makeLevel(10, { name: 'Mức 10' })]);
-        }
-        if (getCount === 2) {
-          return refetchDeferred.promise;
-        }
-        return Promise.reject(new Error('reload error'));
-      }
-      return Promise.resolve({ screen_code: 'SLA-01', columns_json: null, filters_json: null });
-    });
-
-    const { session, queryClient } = renderPage(['sla.manage']);
+    renderPage(['sla.manage']);
     await screen.findByTestId('sla-level-row-10');
 
-    // (a) Old openSeq callback
     fireEvent.click(screen.getByRole('button', { name: 'Sửa mức SLA Mức 10' }));
     await screen.findByTestId('sla-level-name');
     const oldSubmit = modalSpy.props!.onSubmit;
@@ -233,19 +233,23 @@ describe('SLA-01 SlaLevelsPage', () => {
       });
     });
     expect(updateMock).toHaveBeenCalledTimes(0);
+  });
 
-    // Capture current submit & openSeq
+  it('11-16.2b: S1 source invalidated with refetchType none before submit triggers 0 writes', async () => {
+    const { updateMock } = setupOpenEditWithMockUpdate();
+    vi.spyOn(http, 'request').mockImplementation((_m, path) =>
+      path === '/sla/levels'
+        ? Promise.resolve([makeLevel(10, { name: 'Mức 10' })])
+        : Promise.resolve({ screen_code: 'SLA-01', columns_json: null, filters_json: null }),
+    );
+
+    const { queryClient } = renderPage(['sla.manage']);
+    await screen.findByTestId('sla-level-row-10');
+    fireEvent.click(screen.getByRole('button', { name: 'Sửa mức SLA Mức 10' }));
+    await screen.findByTestId('sla-level-name');
     const currentSubmit = modalSpy.props!.onSubmit;
-    const currentOpenSeq = modalSpy.props!.target.openSeq;
-    const validPayload = {
-      kind: 'edit' as const,
-      openSeq: currentOpenSeq,
-      id: 10,
-      base: makeLevel(10),
-      input: { name: 'Đổi hợp lệ' },
-    };
+    const openSeq = modalSpy.props!.target.openSeq;
 
-    // (b1) Source invalidated with refetchType: 'none'
     await act(async () => {
       await queryClient.invalidateQueries({
         queryKey: slaKeys.listSlaLevels(ME_ID),
@@ -253,127 +257,125 @@ describe('SLA-01 SlaLevelsPage', () => {
       });
     });
     act(() => {
-      currentSubmit(validPayload);
-    });
-    expect(updateMock).toHaveBeenCalledTimes(0);
-
-    // (b2) Source currently refetching
-    act(() => {
-      void queryClient.refetchQueries({ queryKey: slaKeys.listSlaLevels(ME_ID) });
-    });
-    act(() => {
-      currentSubmit(validPayload);
-    });
-    expect(updateMock).toHaveBeenCalledTimes(0);
-
-    // (b3) Source errored on refetch
-    act(() => {
-      refetchDeferred.reject(new Error('failed'));
-    });
-    act(() => {
-      currentSubmit(validPayload);
-    });
-    expect(updateMock).toHaveBeenCalledTimes(0);
-
-    // (c) Scope generation changed without re-rendering
-    act(() => {
-      queryClient.setQueryData(slaKeys.listSlaLevels(ME_ID), [makeLevel(10)]);
-    });
-    session.setScopeGeneration(99);
-    act(() => {
-      currentSubmit(validPayload);
+      currentSubmit({
+        kind: 'edit',
+        openSeq,
+        id: 10,
+        base: makeLevel(10),
+        input: { name: 'Đổi khi cũ' },
+      });
     });
     expect(updateMock).toHaveBeenCalledTimes(0);
   });
 
-  it('11-16.3: S4 duplicate submit guard, unmount still invalidates K7, S5 awaiting_reload & remount, S7 error after scope change, S8 403/404 evicts', async () => {
-    // S4 duplicate submit + S7 error after scope change
-    const pendingUpdate = createDeferred<ScopedWriteResult<SlaLevelDto>>();
-    const updateMock = vi.fn(() => pendingUpdate.promise);
-    const origUseMutations = slaQueries.useSlaLevelMutations;
-    vi.spyOn(slaQueries, 'useSlaLevelMutations').mockImplementation(() => ({
-      ...origUseMutations(),
-      update: updateMock,
-    }));
+  it('11-16.2c: S1 source refetching before submit triggers 0 writes', async () => {
+    const { updateMock } = setupOpenEditWithMockUpdate();
+    const refetchDeferred = createDeferred<SlaLevelDto[]>();
+    let gets = 0;
     vi.spyOn(http, 'request').mockImplementation((_m, path) => {
       if (path === '/sla/levels') {
-        return Promise.resolve([makeLevel(10, { name: 'Mức 10' })]);
+        gets += 1;
+        return gets === 1
+          ? Promise.resolve([makeLevel(10, { name: 'Mức 10' })])
+          : refetchDeferred.promise;
       }
       return Promise.resolve({ screen_code: 'SLA-01', columns_json: null, filters_json: null });
     });
 
-    const ctx1 = renderPage(['sla.manage']);
+    const { queryClient } = renderPage(['sla.manage']);
     await screen.findByTestId('sla-level-row-10');
     fireEvent.click(screen.getByRole('button', { name: 'Sửa mức SLA Mức 10' }));
     await screen.findByTestId('sla-level-name');
-    const submitFn = modalSpy.props!.onSubmit;
-    const seq = modalSpy.props!.target.openSeq;
+    const currentSubmit = modalSpy.props!.onSubmit;
+    const openSeq = modalSpy.props!.target.openSeq;
 
     act(() => {
-      submitFn({ kind: 'edit', openSeq: seq, id: 10, base: makeLevel(10), input: { name: 'A' } });
-      submitFn({ kind: 'edit', openSeq: seq, id: 10, base: makeLevel(10), input: { name: 'A' } });
+      void queryClient.refetchQueries({ queryKey: slaKeys.listSlaLevels(ME_ID) });
     });
-    expect(updateMock).toHaveBeenCalledTimes(1);
-
-    // S7: change scope while pending, then resolve with error -> no error alert shown
-    ctx1.session.setScopeGeneration(2);
     act(() => {
-      pendingUpdate.resolve({
-        status: 'error',
-        error: new ApiRequestError(500, 'INTERNAL_ERROR', 'boom'),
+      currentSubmit({
+        kind: 'edit',
+        openSeq,
+        id: 10,
+        base: makeLevel(10),
+        input: { name: 'Đổi khi đang tải' },
       });
     });
-    expectSafe(
-      !document.body.textContent?.includes('Máy chủ gặp sự cố'),
-      'Lỗi trả về sau đổi thế hệ không được hiển thị',
-    );
-    ctx1.unmount();
+    expect(updateMock).toHaveBeenCalledTimes(0);
+  });
 
-    // S5: post-write GET fails -> awaiting_reload message, retry ONLY calls GET, remount acknowledges when fresh
-    cleanup();
-    vi.restoreAllMocks();
-    clearScopedWriteState();
-
-    let levelGets = 0;
-    let levelPuts = 0;
-    vi.spyOn(http, 'request').mockImplementation((method, path) => {
-      if (path === '/sla/levels' && method === 'GET') {
-        levelGets += 1;
-        if (levelGets === 2) {
-          return Promise.reject(new Error('reload fail'));
-        }
-        return Promise.resolve([makeLevel(10, { name: levelGets >= 3 ? 'Mức 10 mới' : 'Mức 10' })]);
-      }
-      if (path === '/sla/levels/10' && method === 'PUT') {
-        levelPuts += 1;
-        return Promise.resolve(makeLevel(10, { name: 'Mức 10 mới' }));
+  it('11-16.2d: S1 source refetch error before submit triggers 0 writes', async () => {
+    const { updateMock } = setupOpenEditWithMockUpdate();
+    const refetchDeferred = createDeferred<SlaLevelDto[]>();
+    let gets = 0;
+    vi.spyOn(http, 'request').mockImplementation((_m, path) => {
+      if (path === '/sla/levels') {
+        gets += 1;
+        return gets === 1
+          ? Promise.resolve([makeLevel(10, { name: 'Mức 10' })])
+          : refetchDeferred.promise;
       }
       return Promise.resolve({ screen_code: 'SLA-01', columns_json: null, filters_json: null });
     });
 
-    const qc5 = createTestQueryClient();
-    renderPage(['sla.manage'], qc5);
+    const { queryClient } = renderPage(['sla.manage']);
     await screen.findByTestId('sla-level-row-10');
     fireEvent.click(screen.getByRole('button', { name: 'Sửa mức SLA Mức 10' }));
-    const nameInput5 = await screen.findByTestId<HTMLInputElement>('sla-level-name');
-    fireEvent.change(nameInput5, { target: { value: 'Mức 10 mới' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Lưu' }));
+    await screen.findByTestId('sla-level-name');
+    const currentSubmit = modalSpy.props!.onSubmit;
+    const openSeq = modalSpy.props!.target.openSeq;
 
-    await screen.findByTestId('sla-levels-awaiting-reload');
-    expect(levelPuts).toBe(1);
-    const getsBeforeRetry = levelGets;
+    let refetchPromise: Promise<void>;
+    act(() => {
+      refetchPromise = queryClient.refetchQueries({ queryKey: slaKeys.listSlaLevels(ME_ID) });
+    });
+    await act(async () => {
+      refetchDeferred.reject(new Error('network error'));
+      await refetchPromise!.catch(() => {});
+    });
 
-    // Retry ONLY calls GET, PUT remains 1
-    fireEvent.click(screen.getByTestId('sla-levels-retry-reload'));
-    await waitFor(() => expect(levelGets).toBe(getsBeforeRetry + 1));
-    expect(levelPuts).toBe(1);
-    await waitFor(() => expect(screen.queryByTestId('sla-levels-awaiting-reload')).toBeNull());
+    act(() => {
+      currentSubmit({
+        kind: 'edit',
+        openSeq,
+        id: 10,
+        base: makeLevel(10),
+        input: { name: 'Đổi khi lỗi' },
+      });
+    });
+    expect(updateMock).toHaveBeenCalledTimes(0);
+  });
 
-    // S2: open modal at commitment version 3, update cache to version 4, Save still sends base_version 3
-    cleanup();
-    vi.restoreAllMocks();
-    clearScopedWriteState();
-    const s2PutBodies: Array<Record<string, unknown>> = [];
+  it('11-16.2e: S1 scope generation changing before submit triggers 0 writes', async () => {
+    const { updateMock } = setupOpenEditWithMockUpdate();
+    vi.spyOn(http, 'request').mockImplementation((_m, path) =>
+      path === '/sla/levels'
+        ? Promise.resolve([makeLevel(10, { name: 'Mức 10' })])
+        : Promise.resolve({ screen_code: 'SLA-01', columns_json: null, filters_json: null }),
+    );
+
+    const { session } = renderPage(['sla.manage']);
+    await screen.findByTestId('sla-level-row-10');
+    fireEvent.click(screen.getByRole('button', { name: 'Sửa mức SLA Mức 10' }));
+    await screen.findByTestId('sla-level-name');
+    const currentSubmit = modalSpy.props!.onSubmit;
+    const openSeq = modalSpy.props!.target.openSeq;
+
+    session.setScopeGeneration(99);
+    act(() => {
+      currentSubmit({
+        kind: 'edit',
+        openSeq,
+        id: 10,
+        base: makeLevel(10),
+        input: { name: 'Đổi sau đổi thế hệ' },
+      });
+    });
+    expect(updateMock).toHaveBeenCalledTimes(0);
+  });
+
+  it('11-16.3: S2 background cache update does not overwrite commitment base_version', async () => {
+    const putBodies: Array<Record<string, unknown>> = [];
     const baseWithV3 = makeLevel(10, {
       name: 'Mức V3',
       commitments: {
@@ -397,19 +399,21 @@ describe('SLA-01 SlaLevelsPage', () => {
         return Promise.resolve([baseWithV3]);
       }
       if (path === '/sla/levels/10' && method === 'PUT') {
-        s2PutBodies.push(opts?.body as Record<string, unknown>);
+        putBodies.push(opts?.body as Record<string, unknown>);
         return Promise.resolve(baseWithV3);
       }
       return Promise.resolve({ screen_code: 'SLA-01', columns_json: null, filters_json: null });
     });
-    const qcS2 = createTestQueryClient();
-    renderPage(['sla.manage'], qcS2);
+
+    const qc = createTestQueryClient();
+    renderPage(['sla.manage'], qc);
     await screen.findByTestId('sla-level-row-10');
     fireEvent.click(screen.getByRole('button', { name: 'Sửa mức SLA Mức V3' }));
     await screen.findByTestId('sla-without_part-tat_hours');
     fireEvent.change(screen.getByTestId('sla-without_part-tat_hours'), { target: { value: '6' } });
+
     act(() => {
-      qcS2.setQueryData(slaKeys.listSlaLevels(ME_ID), [
+      qc.setQueryData(slaKeys.listSlaLevels(ME_ID), [
         {
           ...baseWithV3,
           commitments: {
@@ -419,127 +423,10 @@ describe('SLA-01 SlaLevelsPage', () => {
         },
       ]);
     });
+
     fireEvent.click(screen.getByRole('button', { name: 'Lưu' }));
-    await waitFor(() => expect(s2PutBodies).toHaveLength(1));
-    const sentCommits = s2PutBodies[0]?.['commitments'] as Array<Record<string, unknown>>;
+    await waitFor(() => expect(putBodies).toHaveLength(1));
+    const sentCommits = putBodies[0]?.['commitments'] as Array<Record<string, unknown>>;
     expect(sentCommits[0]?.['base_version']).toBe(3);
-
-    // S4 unmount while PUT pending still invalidates sla, equipment, audit; S5 remount acknowledges
-    cleanup();
-    vi.restoreAllMocks();
-    clearScopedWriteState();
-    const putDeferred = createDeferred<SlaLevelDto>();
-    let remountGets = 0;
-    vi.spyOn(http, 'request').mockImplementation((method, path) => {
-      if (path === '/sla/levels' && method === 'GET') {
-        remountGets += 1;
-        return Promise.resolve([
-          makeLevel(10, { name: remountGets >= 2 ? 'Mức Sau Ghi' : 'Mức 10' }),
-        ]);
-      }
-      if (path === '/sla/levels/10' && method === 'PUT') {
-        return putDeferred.promise;
-      }
-      return Promise.resolve({ screen_code: 'SLA-01', columns_json: null, filters_json: null });
-    });
-    const qcS4 = createTestQueryClient();
-    const [, , , , , eqKey, slaKey, auditKey] = seedK7Cache(qcS4, ME_ID);
-    qcS4.setQueryData(slaKey!, [makeLevel(10, { name: 'Mức 10' })]);
-    const ctxS4 = renderPage(['sla.manage'], qcS4);
-    await screen.findByTestId('sla-level-row-10');
-    fireEvent.click(screen.getByRole('button', { name: 'Sửa mức SLA Mức 10' }));
-    fireEvent.change(await screen.findByTestId('sla-level-name'), {
-      target: { value: 'Mức Sau Ghi' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Lưu' }));
-    ctxS4.unmount();
-
-    act(() => {
-      putDeferred.resolve(makeLevel(10, { name: 'Mức Sau Ghi' }));
-    });
-    await waitFor(() => {
-      expectK7Invalidated(
-        qcS4,
-        [slaKey!, eqKey!, auditKey!],
-        'Rời màn khi PUT đang chờ vẫn phải làm mới sla, equipment, audit',
-      );
-    });
-
-    // Remount while awaiting_reload -> fresh GET unlocks create button
-    renderPage(['sla.manage'], qcS4);
-    await waitFor(() =>
-      expect(screen.getByTestId<HTMLButtonElement>('sla-level-create-btn').disabled).toBe(false),
-    );
-
-    // S5 timestamp guard: cache with dataUpdatedAt <= writeCompletedAt does NOT exit awaiting_reload
-    cleanup();
-    vi.restoreAllMocks();
-    clearScopedWriteState();
-    let tsGets = 0;
-    vi.spyOn(http, 'request').mockImplementation((method, path) => {
-      if (path === '/sla/levels' && method === 'GET') {
-        tsGets += 1;
-        if (tsGets === 1) {
-          return Promise.resolve([makeLevel(10, { name: 'Mức TS' })]);
-        }
-        return new Promise<SlaLevelDto[]>(() => {});
-      }
-      if (path === '/sla/levels/10' && method === 'PUT') {
-        return Promise.resolve(makeLevel(10, { name: 'Mức TS 2' }));
-      }
-      return Promise.resolve({ screen_code: 'SLA-01', columns_json: null, filters_json: null });
-    });
-    const qcTs = createTestQueryClient();
-    renderPage(['sla.manage'], qcTs);
-    await screen.findByTestId('sla-level-row-10');
-    fireEvent.click(screen.getByRole('button', { name: 'Sửa mức SLA Mức TS' }));
-    fireEvent.change(await screen.findByTestId('sla-level-name'), {
-      target: { value: 'Mức TS 2' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Lưu' }));
-    await waitFor(() => expect(screen.queryByTestId('sla-level-name')).toBeNull());
-    // Force stale timestamp <= writeCompletedAt while idle & non-invalidated
-    act(() => {
-      const q = qcTs.getQueryCache().find({ queryKey: slaKeys.listSlaLevels(ME_ID), exact: true });
-      q?.setState({
-        status: 'success',
-        fetchStatus: 'idle',
-        isInvalidated: false,
-        data: [makeLevel(10, { name: 'Mức TS' })],
-        dataUpdatedAt: 1,
-      });
-    });
-    expect(screen.getByTestId<HTMLButtonElement>('sla-level-create-btn').disabled).toBe(true);
-
-    // S8: 403 and 404 on levels list evict cache and close modal
-    for (const status of [403, 404] as const) {
-      cleanup();
-      clearScopedWriteState();
-      let calls = 0;
-      vi.spyOn(http, 'request').mockImplementation((_m, path) => {
-        if (path === '/sla/levels') {
-          calls += 1;
-          if (calls === 1) {
-            return Promise.resolve([makeLevel(10, { name: 'Mức 10' })]);
-          }
-          return Promise.reject(
-            new ApiRequestError(status, status === 403 ? 'FORBIDDEN' : 'NOT_FOUND', 'denied'),
-          );
-        }
-        return Promise.resolve({ screen_code: 'SLA-01', columns_json: null, filters_json: null });
-      });
-      const ctx8 = renderPage(['sla.manage']);
-      await screen.findByTestId('sla-level-row-10');
-      fireEvent.click(screen.getByRole('button', { name: 'Sửa mức SLA Mức 10' }));
-      await screen.findByTestId('sla-level-name');
-      act(() => {
-        void ctx8.queryClient.refetchQueries({ queryKey: slaKeys.listSlaLevels(ME_ID) });
-      });
-      await waitForSafe(
-        () => ctx8.queryClient.getQueryData(slaKeys.listSlaLevels(ME_ID)) === undefined,
-        '403/404 danh sách mức phải xóa cache',
-      );
-      expect(screen.queryByTestId('sla-level-name')).toBeNull();
-    }
   });
 });

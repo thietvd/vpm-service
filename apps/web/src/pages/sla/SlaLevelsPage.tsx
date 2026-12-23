@@ -1,6 +1,7 @@
 import { Badge, Button, Group, Stack, Text, Title } from '@mantine/core';
 import { IconPencil, IconPlus } from '@tabler/icons-react';
-import { useQueryClient } from '@tanstack/react-query';
+import { hashKey, useQueryClient } from '@tanstack/react-query';
+import { ApiRequestError } from '@vpm/api-client';
 import type { SlaCommitmentDto, SlaLevelDto } from '@vpm/shared';
 import { useEffect, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -53,6 +54,8 @@ export function SlaLevelsPage() {
   const submittingRef = useRef(false);
   const openSeqRef = useRef(0);
   const activeModalRef = useRef<LevelModalTarget | null>(null);
+  const deniedEpochRef = useRef(0);
+  const isListDeniedRef = useRef(false);
 
   useLayoutEffect(() => {
     mountedRef.current = true;
@@ -60,10 +63,6 @@ export function SlaLevelsPage() {
       mountedRef.current = false;
     };
   }, []);
-
-  useInsertionEffect(() => {
-    activeModalRef.current = modal;
-  }, [modal]);
 
   const prefs = useListPreferences({
     screenCode: 'SLA-01',
@@ -73,18 +72,43 @@ export function SlaLevelsPage() {
   });
 
   const listKey = slaKeys.listSlaLevels(userId);
+  const listKeyHash = useMemo(() => hashKey(listKey), [listKey]);
   const listDenied = useDeniedQuery(listKey);
   const isListDenied = listDenied.deniedError !== null;
   const levelsQuery = useListSlaLevels(sessionReady && !isListDenied);
   const settledList = useSettledQuery<SlaLevelDto[]>(listKey);
 
-  // Đổi phạm vi hoặc nguồn danh sách bị từ chối thì đóng hộp sửa ngay.
+  useInsertionEffect(() => {
+    activeModalRef.current = modal;
+    isListDeniedRef.current = isListDenied;
+  }, [modal, isListDenied]);
+
+  useEffect(() => {
+    return queryClient.getQueryCache().subscribe((event) => {
+      if (
+        event.type !== 'updated' ||
+        event.action.type !== 'error' ||
+        event.query.queryHash !== listKeyHash
+      ) {
+        return;
+      }
+      const err: unknown = event.action.error;
+      if (err instanceof ApiRequestError && (err.status === 403 || err.status === 404)) {
+        deniedEpochRef.current += 1;
+      }
+    });
+  }, [queryClient, listKeyHash]);
+
+  // Đổi phạm vi hoặc nguồn danh sách bị từ chối thì đóng hộp và xóa thông báo đã lưu ngay.
   if (modal !== null && modal.scope !== scopeGenAtRender) {
     setModal(null);
     setSubmitError(null);
   } else if (modal !== null && isListDenied) {
     setModal(null);
     setSubmitError(null);
+  }
+  if (isListDenied && savedNotice !== null) {
+    setSavedNotice(null);
   }
 
   const isListFreshAfterWrite =
@@ -307,6 +331,7 @@ export function SlaLevelsPage() {
     submittingRef.current = true;
     setIsSaving(true);
     setSubmitError(null);
+    const startDeniedEpoch = deniedEpochRef.current;
 
     try {
       const result =
@@ -314,18 +339,28 @@ export function SlaLevelsPage() {
           ? await mutations.create({ input: payload.input, expectedScope })
           : await mutations.update({ id: payload.id, input: payload.input, expectedScope });
 
-      if (!mountedRef.current || !isCurrent()) {
+      if (!mountedRef.current) {
+        return;
+      }
+      if (getScopeGeneration() !== expectedScope) {
+        setModal(null);
+        setSubmitError(null);
+        return;
+      }
+      if (activeModalRef.current?.openSeq !== payload.openSeq) {
         return;
       }
 
       if (result.status === 'succeeded') {
         setModal(null);
         setSubmitError(null);
-        setSavedNotice(
-          payload.kind === 'create'
-            ? { kind: 'created' }
-            : { kind: 'updated', name: result.data.name },
-        );
+        if (!isListDeniedRef.current && deniedEpochRef.current === startDeniedEpoch) {
+          setSavedNotice(
+            payload.kind === 'create'
+              ? { kind: 'created' }
+              : { kind: 'updated', name: result.data.name },
+          );
+        }
       } else if (result.status === 'error') {
         if (payload.kind === 'edit' && isStaleVersionError(result.error)) {
           setStaleDetectedSeq((prev) => prev + 1);
@@ -400,12 +435,14 @@ export function SlaLevelsPage() {
           </Group>
         </Group>
 
-        {savedNotice !== null ? (
-          <AdminAlert variant="success">
-            {savedNotice.kind === 'created'
-              ? t('sla:levels.createdNotice')
-              : t('sla:levels.savedNotice', { name: savedNotice.name })}
-          </AdminAlert>
+        {savedNotice !== null && !isListDenied ? (
+          <div data-testid="sla-levels-saved-notice">
+            <AdminAlert variant="success">
+              {savedNotice.kind === 'created'
+                ? t('sla:levels.createdNotice')
+                : t('sla:levels.savedNotice', { name: savedNotice.name })}
+            </AdminAlert>
+          </div>
         ) : null}
 
         {awaitingFreshList && levelsQuery.isError ? (

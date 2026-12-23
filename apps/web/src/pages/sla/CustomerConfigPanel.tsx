@@ -11,7 +11,8 @@ import {
   TextInput,
   Title,
 } from '@mantine/core';
-import { useQueryClient } from '@tanstack/react-query';
+import { hashKey, useQueryClient } from '@tanstack/react-query';
+import { ApiRequestError } from '@vpm/api-client';
 import type { SlaConfigDto } from '@vpm/shared';
 import {
   useEffect,
@@ -126,6 +127,8 @@ export function CustomerConfigPanel() {
   const submittingRef = useRef(false);
   const activeCustomerIdRef = useRef<number | null>(null);
   const loadSeqRef = useRef(0);
+  const deniedEpochRef = useRef(0);
+  const isConfigDeniedRef = useRef(false);
 
   useLayoutEffect(() => {
     mountedRef.current = true;
@@ -134,15 +137,12 @@ export function CustomerConfigPanel() {
     };
   }, []);
 
-  useInsertionEffect(() => {
-    activeCustomerIdRef.current = selectedCustomerId;
-  }, [selectedCustomerId]);
-
   const mutation = useSlaConfigMutation(selectedCustomerId);
   const { syncState, acknowledgeReload, scopeGenAtRender } = mutation;
   const sourcesEnabled = sessionReady && canViewCustomers;
 
   const configKey = slaKeys.getSlaConfig(userId, selectedCustomerId);
+  const configKeyHash = useMemo(() => hashKey(configKey), [configKey]);
   const configDenied = useDeniedQuery(configKey);
   const isConfigDenied = configDenied.deniedError !== null;
   const configQuery = useGetSlaConfig(
@@ -157,6 +157,27 @@ export function CustomerConfigPanel() {
     settledConfig?.customer_id === selectedCustomerId
       ? settledConfig
       : undefined;
+
+  useInsertionEffect(() => {
+    activeCustomerIdRef.current = selectedCustomerId;
+    isConfigDeniedRef.current = isConfigDenied;
+  }, [selectedCustomerId, isConfigDenied]);
+
+  useEffect(() => {
+    return queryClient.getQueryCache().subscribe((event) => {
+      if (
+        event.type !== 'updated' ||
+        event.action.type !== 'error' ||
+        event.query.queryHash !== configKeyHash
+      ) {
+        return;
+      }
+      const err: unknown = event.action.error;
+      if (err instanceof ApiRequestError && (err.status === 403 || err.status === 404)) {
+        deniedEpochRef.current += 1;
+      }
+    });
+  }, [queryClient, configKeyHash]);
 
   // Chốt nháp cho khách hàng vừa chọn một lần; tải nền không ghi đè.
   if (
@@ -175,11 +196,16 @@ export function CustomerConfigPanel() {
     setStaleState(null);
   }
 
-  // Nguồn bị 403/404 thì xóa bản nháp đang hiển thị.
-  if (isConfigDenied && form !== null) {
-    setForm(null);
-    setStaleState(null);
-    setSubmitError(null);
+  // Nguồn bị 403/404 thì xóa bản nháp và thông báo đã lưu đang hiển thị.
+  if (isConfigDenied) {
+    if (form !== null) {
+      setForm(null);
+      setStaleState(null);
+      setSubmitError(null);
+    }
+    if (savedNoticeCustomerId !== null) {
+      setSavedNoticeCustomerId(null);
+    }
   }
 
   // Khi vừa lưu xong và GET mới về với dataUpdatedAt > writeCompletedAt thì mở khóa và đồng bộ bản mới.
@@ -438,6 +464,7 @@ export function CustomerConfigPanel() {
     setClientErrors({});
     setSubmitError(null);
     setSavedNoticeCustomerId(null);
+    const startDeniedEpoch = deniedEpochRef.current;
 
     try {
       const result = await mutation.update({
@@ -453,13 +480,15 @@ export function CustomerConfigPanel() {
         return;
       }
       if (result.status === 'succeeded') {
-        setForm({
-          customerId: capturedCustomerId,
-          draft: draftFromConfig(result.data),
-          base: result.data,
-        });
-        setStaleState(null);
-        setSavedNoticeCustomerId(capturedCustomerId);
+        if (!isConfigDeniedRef.current && deniedEpochRef.current === startDeniedEpoch) {
+          setForm({
+            customerId: capturedCustomerId,
+            draft: draftFromConfig(result.data),
+            base: result.data,
+          });
+          setStaleState(null);
+          setSavedNoticeCustomerId(capturedCustomerId);
+        }
       } else if (result.status === 'error') {
         if (isStaleVersionError(result.error)) {
           setStaleState({
@@ -595,8 +624,10 @@ export function CustomerConfigPanel() {
                   )}
                 </Group>
 
-                {savedNoticeCustomerId === selectedCustomerId ? (
-                  <AdminAlert variant="success">{t('sla:config.savedNotice')}</AdminAlert>
+                {savedNoticeCustomerId === selectedCustomerId && !isConfigDenied ? (
+                  <div data-testid="sla-config-saved-notice">
+                    <AdminAlert variant="success">{t('sla:config.savedNotice')}</AdminAlert>
+                  </div>
                 ) : null}
 
                 {serverMapped.general ? (
