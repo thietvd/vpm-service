@@ -17,3 +17,19 @@ export function assertBaseVersion(
     });
   }
 }
+
+/**
+ * Same guard for a list that is replaced as a whole and has no version of its own (#166):
+ * the caller sends the ids it loaded. Compared as sets, so order and duplicates do not matter.
+ */
+export function assertBaseIdSet(
+  label: string,
+  baseIds: readonly number[],
+  currentIds: readonly number[],
+): void {
+  const base = new Set(baseIds);
+  const current = new Set(currentIds);
+  if (base.size !== current.size || [...current].some((id) => !base.has(id))) {
+    throw new ApiError(409, 'STALE_VERSION', `${label} does not match latest set`);
+  }
+}

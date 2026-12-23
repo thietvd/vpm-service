@@ -4,12 +4,15 @@ import {
   createBranchSchema,
   createContactSchema,
   createCustomerSchema,
+  createEquipmentSchema,
   createRoleSchema,
   createUserSchema,
   updateBranchSchema,
   updateContactSchema,
   updateCustomerConfigSchema,
   updateCustomerSchema,
+  updateEquipmentContactsSchema,
+  updateEquipmentSchema,
   updateRoleSchema,
   updateUserSchema,
 } from '../src/index.js';
@@ -24,6 +27,12 @@ interface SchemaCase {
 const branchBody = { name: 'Chi nhánh thử' };
 const contactBody = { name: 'Liên hệ thử', gender: 'MALE', mobile_phone: '0900000101' };
 const customerBody = { name: 'Ngân hàng thử', register_address: 'Số 1 Đường Mẫu' };
+const equipmentBody = {
+  serial_no: 'SN-THU-001',
+  equipment_type: 'I60XL',
+  customer_id: 1,
+  station_id: 1,
+};
 
 const UPDATE_CASES: SchemaCase[] = [
   {
@@ -46,6 +55,7 @@ const UPDATE_CASES: SchemaCase[] = [
   { name: 'customer', schema: updateCustomerSchema, body: customerBody },
   { name: 'branch', schema: updateBranchSchema, body: branchBody },
   { name: 'contact', schema: updateContactSchema, body: contactBody },
+  { name: 'equipment', schema: updateEquipmentSchema, body: equipmentBody },
   {
     name: 'customer_config',
     schema: updateCustomerConfigSchema,
@@ -87,6 +97,7 @@ const CREATE_CASES: SchemaCase[] = [
   { name: 'customer', schema: createCustomerSchema, body: customerBody },
   { name: 'branch', schema: createBranchSchema, body: branchBody },
   { name: 'contact', schema: createContactSchema, body: contactBody },
+  { name: 'equipment', schema: createEquipmentSchema, body: equipmentBody },
 ];
 
 /** Reports only issue codes and paths, never the submitted values. */
@@ -121,7 +132,7 @@ describe('base_version in update schemas (#153)', () => {
     expect(issuesOf(schema, { ...body, base_version: 1 })).toEqual([':unrecognized_keys']);
   });
 
-  it.each(UPDATE_CASES.filter((c) => c.name === 'branch' || c.name === 'contact'))(
+  it.each(UPDATE_CASES.filter((c) => ['branch', 'contact', 'equipment'].includes(c.name)))(
     'V-S1: update schema of $name still rejects unknown keys',
     ({ schema, body }) => {
       expect(issuesOf(schema, { ...body, base_version: 1, extra: 'x' })).toEqual([
@@ -129,4 +140,32 @@ describe('base_version in update schemas (#153)', () => {
       ]);
     },
   );
+
+  it('13V-9: update schema of equipment contacts requires base_contact_ids', () => {
+    const schema = updateEquipmentContactsSchema;
+    const ids = (count: number) => Array.from({ length: count }, (_, i) => i + 1);
+    expect(issuesOf(schema, { contact_ids: [], base_contact_ids: ids(1000) })).toEqual([]);
+    expect(issuesOf(schema, { contact_ids: [] })).toEqual(['base_contact_ids:invalid_type']);
+    expect(issuesOf(schema, { contact_ids: [], base_contact_ids: null })).toEqual([
+      'base_contact_ids:invalid_type',
+    ]);
+    expect(issuesOf(schema, { contact_ids: [], base_contact_ids: ids(1001) })).toEqual([
+      'base_contact_ids:too_big',
+    ]);
+    expect(issuesOf(schema, { contact_ids: [], base_contact_ids: [0] })).toEqual([
+      'base_contact_ids.0:too_small',
+    ]);
+  });
+
+  it('13V-10: an omitted price or BIOS password stays distinct from null', () => {
+    const base = { ...equipmentBody, base_version: 1 };
+    const keys = ['bios_password', 'list_price', 'sales_price', 'settlement_price', 'cost_price'];
+    const omitted = updateEquipmentSchema.parse(base) as Record<string, unknown>;
+    const cleared = updateEquipmentSchema.parse({
+      ...base,
+      ...Object.fromEntries(keys.map((key) => [key, null])),
+    }) as Record<string, unknown>;
+    expect(keys.filter((key) => omitted[key] !== undefined)).toEqual([]);
+    expect(keys.filter((key) => cleared[key] !== null)).toEqual([]);
+  });
 });

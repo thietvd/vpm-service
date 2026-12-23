@@ -1026,6 +1026,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
         equipment_type: 'I60XL',
         customer_id: customerId,
         station_id: hcm.id,
+        base_version: await versionOf(testApp.db, 'equipment', eqMoved!.id),
       });
     expect(transferRes.status).toBe(200);
 

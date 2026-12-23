@@ -12,6 +12,7 @@ import {
   insertTestStation,
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
+import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
 describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
@@ -191,7 +192,7 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
       .put(`/api/v1/equipment/${eqHn1Id}/contacts`)
       .set('Cookie', coordHn.cookie)
       .set('X-CSRF-Token', coordHn.csrfToken)
-      .send({ contact_ids: [contactId] });
+      .send({ contact_ids: [contactId], base_contact_ids: [] });
     expect(coordContactsHn.status).toBe(200);
     expect((coordContactsHn.body as ContactDto[]).map((c) => c.id)).toEqual([contactId]);
 
@@ -216,7 +217,7 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
       .put(`/api/v1/equipment/${eqHcmId}/contacts`)
       .set('Cookie', coordHn.cookie)
       .set('X-CSRF-Token', coordHn.csrfToken)
-      .send({ contact_ids: [contactId] });
+      .send({ contact_ids: [contactId], base_contact_ids: [] });
     expect(coordContactsHcm.status).toBe(404);
   });
 
@@ -249,6 +250,7 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
         customer_id: customerId,
         station_id: stationHcmId,
         equipment_status: 'IN_USE',
+        base_version: await versionOf(testApp.db, 'equipment', eqHn1Id),
       });
     expect(moveToHcm.status).toBe(404);
     expect(moveToHcm.body).toMatchObject({ code: 'NOT_FOUND' });
@@ -265,6 +267,7 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
         customer_id: customerId,
         station_id: stationHnId,
         equipment_status: 'IN_USE',
+        base_version: await versionOf(testApp.db, 'equipment', eqHcmId),
       });
     expect(updateHcm.status).toBe(404);
 
@@ -311,6 +314,7 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
           customer_id: customerId,
           station_id: stationHnId,
           equipment_status: 'IN_USE',
+          base_version: await versionOf(testApp.db, 'equipment', eqHcmId),
         });
       expect(putRes.status).toBe(404);
 
@@ -318,7 +322,7 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
         .put(`/api/v1/equipment/${eqHcmId}/contacts`)
         .set('Cookie', coordHn.cookie)
         .set('X-CSRF-Token', coordHn.csrfToken)
-        .send({ contact_ids: [contactId] });
+        .send({ contact_ids: [contactId], base_contact_ids: [] });
       expect(contactsRes.status).toBe(404);
     } finally {
       testApp.db.transaction = origTransaction;
@@ -373,6 +377,7 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
             customer_id: customerId,
             station_id: stationHnId,
             equipment_status: 'IN_USE',
+            base_version: await versionOf(testApp.db, 'equipment', eqHcmId),
           });
         const res = await putPromise;
         expect(res.status).toBe(404);
@@ -384,7 +389,7 @@ describe('M3 Equipment Scope & RBAC (e2e)', { timeout: 20_000 }, () => {
           .timeout(3000)
           .set('Cookie', coordHn.cookie)
           .set('X-CSRF-Token', coordHn.csrfToken)
-          .send({ contact_ids: [contactId] });
+          .send({ contact_ids: [contactId], base_contact_ids: [] });
         const resContacts = await contactsPromise;
         expect(resContacts.status).toBe(404);
         expect(Date.now() - startContacts).toBeLessThan(2000);
@@ -420,6 +425,7 @@ describe(
     let testApp: TestApp;
     let admin: LoggedInTestUser;
     let coordChild: LoggedInTestUser;
+    let coordNoStation: LoggedInTestUser;
     let parentId: number;
     let childId: number;
     let grandchildId: number;
@@ -451,6 +457,11 @@ describe(
         username: 'm3.tree.coord',
         roleCodes: ['COORD'],
         stationIds: [childId],
+      });
+      coordNoStation = await createAndLoginUser(testApp.db, server, {
+        username: 'm3.tree.nostation',
+        roleCodes: ['COORD'],
+        stationIds: [],
       });
 
       const customer = await insertTestCustomer(testApp.db, { name: 'Tree Bank Test' });
@@ -579,6 +590,40 @@ describe(
     it('export: out-of-scope or non-existent station returns 0 rows', async () => {
       expect(await exportSerials(coordChild, `station_id=${outsideId}`)).toEqual([]);
       expect(await exportSerials(admin, `station_id=${MISSING_STATION_ID}`)).toEqual([]);
+    });
+
+    it('[Hồi quy] list and export: caller without any station gets 0 rows when filtering by the parent', async () => {
+      expect(await listSerials(coordNoStation, `station_id=${parentId}`)).toEqual({
+        total: 0,
+        serials: [],
+      });
+      expect(await exportSerials(coordNoStation, `station_id=${parentId}`)).toEqual([]);
+    });
+
+    it('[Hồi quy] list and export: an empty station_id keeps the caller scope unchanged', async () => {
+      const all = [
+        'TREE-1-PARENT',
+        'TREE-2-CHILD',
+        'TREE-3-GRANDCHILD',
+        'TREE-4-SIBLING',
+        'TREE-5-OUTSIDE',
+      ];
+      const own = ['TREE-2-CHILD', 'TREE-3-GRANDCHILD'];
+      for (const [user, serials] of [
+        [admin, all],
+        [coordChild, own],
+        [coordNoStation, []],
+      ] as const) {
+        expect(await listSerials(user, 'station_id=')).toEqual({ total: serials.length, serials });
+        expect(await exportSerials(user, 'station_id=')).toEqual(serials);
+      }
+    });
+
+    it('[Hồi quy] export: parent station combines with equipment_type', async () => {
+      expect(await exportSerials(admin, `station_id=${parentId}&equipment_type=H68VL`)).toEqual([
+        'TREE-3-GRANDCHILD',
+        'TREE-4-SIBLING',
+      ]);
     });
   },
 );

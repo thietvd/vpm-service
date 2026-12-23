@@ -1,4 +1,9 @@
-import { API_ERROR_CODES, M1_ROLE_ERROR_CODES, M1_USER_ERROR_CODES } from '@vpm/shared';
+import {
+  API_ERROR_CODES,
+  M1_ROLE_ERROR_CODES,
+  M1_USER_ERROR_CODES,
+  M3_EQUIPMENT_ERROR_CODES,
+} from '@vpm/shared';
 import type { Server } from 'node:http';
 import { eq } from 'drizzle-orm';
 import request from 'supertest';
@@ -12,9 +17,10 @@ import {
   customerConfigs,
   customers,
 } from '../../src/modules/m2-customers/schema.js';
+import { equipment } from '../../src/modules/m3-equipment/schema.js';
 import { awaitSensitiveRequest, getAuditRowsAfter, getMaxAuditId } from './writer-verification.js';
 
-export type VersionedTable = 'user' | 'role' | 'customer' | 'branch' | 'contact';
+export type VersionedTable = 'user' | 'role' | 'customer' | 'branch' | 'contact' | 'equipment';
 
 const TABLES = {
   user: users,
@@ -22,6 +28,7 @@ const TABLES = {
   customer: customers,
   branch: branches,
   contact: contacts,
+  equipment,
 };
 
 /**
@@ -83,6 +90,7 @@ const PRINTABLE_CODES: readonly string[] = [
   ...API_ERROR_CODES,
   ...M1_ROLE_ERROR_CODES,
   ...M1_USER_ERROR_CODES,
+  ...M3_EQUIPMENT_ERROR_CODES,
 ];
 
 /** What a test may print about an error response: never text that the server did not fix. */

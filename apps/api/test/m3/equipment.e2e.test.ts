@@ -6,7 +6,7 @@ import type {
   EquipmentModuleNodeDto,
   Page,
 } from '@vpm/shared';
-import { asc, eq, gt, sql } from 'drizzle-orm';
+import { asc, eq, gt, inArray, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
@@ -20,6 +20,7 @@ import {
   insertTestStation,
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
+import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
 interface SimpleAuditRow {
@@ -436,6 +437,7 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
         equipment_type: 'CDMP5500',
         customer_id: customerAId,
         station_id: stationHnId,
+        base_version: await versionOf(testApp.db, 'equipment', id),
       });
     expect(badPut.status).toBe(400);
 
@@ -450,6 +452,7 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
         customer_id: customerAId,
         station_id: stationHnId,
         unknown_field: 'nope',
+        base_version: await versionOf(testApp.db, 'equipment', id),
       });
     expect(extraPut.status).toBe(400);
     expect(extraPut.body).toMatchObject({ code: 'VALIDATION_FAILED' });
@@ -470,6 +473,7 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
         station_id: stationHnId,
         sla_level_id: slaActiveId,
         equipment_status: 'IN_USE',
+        base_version: await versionOf(testApp.db, 'equipment', id),
       });
     expect(putRes.status).toBe(200);
     expect(putRes.body).toMatchObject({
@@ -524,6 +528,7 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
         station_id: stationHnId,
         sla_level_id: slaActiveId,
         equipment_status: 'IN_USE',
+        base_version: await versionOf(testApp.db, 'equipment', id),
       });
     expect(noopPut.status).toBe(200);
     expect(await getAuditRowsAfter(testApp.db, maxBeforeNoop)).toEqual([]);
@@ -736,7 +741,7 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       .put(`/api/v1/equipment/${eqVtm1.id}/contacts`)
       .set('Cookie', adminUser.cookie)
       .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({ contact_ids: [contactA1Id, contactB1Id] });
+      .send({ contact_ids: [contactA1Id, contactB1Id], base_contact_ids: [] });
     expect(badContactRes.status).toBe(422);
     expect(badContactRes.body).toMatchObject({ code: 'CONTACT_NOT_OF_CUSTOMER' });
     expect(await getAuditRowsAfter(testApp.db, maxBeforeBadContact)).toEqual([]);
@@ -747,7 +752,7 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       .put(`/api/v1/equipment/${eqVtm1.id}/contacts`)
       .set('Cookie', adminUser.cookie)
       .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({ contact_ids: [contactA1Id, contactA2Id] });
+      .send({ contact_ids: [contactA1Id, contactA2Id], base_contact_ids: [] });
     expect(setContacts1.status).toBe(200);
     expect((setContacts1.body as ContactDto[]).map((c) => c.id)).toEqual([
       contactA1Id,
@@ -779,7 +784,7 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       .put(`/api/v1/equipment/${eqVtm1.id}/contacts`)
       .set('Cookie', adminUser.cookie)
       .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({ contact_ids: [contactA2Id] });
+      .send({ contact_ids: [contactA2Id], base_contact_ids: [contactA1Id, contactA2Id] });
     expect(setContacts2.status).toBe(200);
     expect((setContacts2.body as ContactDto[]).map((c) => c.id)).toEqual([contactA2Id]);
     const detachAuditRows = await getAuditRowsAfter(testApp.db, maxBeforeDetach);
@@ -857,7 +862,7 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       .put(`/api/v1/equipment/${id}/contacts`)
       .set('Cookie', adminUser.cookie)
       .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({ contact_ids: [contactA1Id] });
+      .send({ contact_ids: [contactA1Id], base_contact_ids: [] });
     expect(linkRes.status).toBe(200);
     expect(normalizeAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeLink))).toEqual([
       {
@@ -882,6 +887,7 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
         customer_id: customerAId,
         station_id: stationHnId,
         equipment_status: 'IN_USE',
+        base_version: await versionOf(testApp.db, 'equipment', id),
       });
     expect(sameCustPut.status).toBe(200);
     expect(sameCustPut.body).toMatchObject({
@@ -916,6 +922,7 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
         customer_id: customerBId,
         station_id: stationHnId,
         equipment_status: 'IN_USE',
+        base_version: await versionOf(testApp.db, 'equipment', id),
       });
     expect(blockedChange.status).toBe(422);
     expect(blockedChange.body).toMatchObject({
@@ -944,7 +951,7 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
       .put(`/api/v1/equipment/${id}/contacts`)
       .set('Cookie', adminUser.cookie)
       .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({ contact_ids: [] });
+      .send({ contact_ids: [], base_contact_ids: [contactA1Id] });
     expect(unlinkRes.status).toBe(200);
     expect(normalizeAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeUnlink))).toEqual([
       {
@@ -968,6 +975,7 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
         customer_id: customerBId,
         station_id: stationHnId,
         equipment_status: 'IN_USE',
+        base_version: await versionOf(testApp.db, 'equipment', id),
       });
     expect(allowedChange.status).toBe(200);
     expect((allowedChange.body as EquipmentDetailDto).customer_id).toBe(customerBId);
@@ -982,58 +990,74 @@ describe('M3 Equipment CRUD, Filters, Modules & Contacts (e2e)', { timeout: 20_0
     ]);
   });
 
-  it('rejects PUT keeping an inactive sla_level_id with 422 SLA_LEVEL_INVALID (Fix 2)', async () => {
+  it('13V-11: a PUT may keep an inactive sla_level_id but never newly assign one (#166)', async () => {
     const server = testApp.app.getHttpServer();
-
     const now = new Date();
-    const [tempSla] = await testApp.db
+    const [currentSla, otherSla] = await testApp.db
       .insert(slaLevels)
-      .values({
-        name: 'Temp SLA To Deactivate',
-        active: true,
-        created_at: now,
-        updated_at: now,
-      })
+      .values(
+        ['SLA To Deactivate 1', 'SLA To Deactivate 2'].map((name) => ({
+          name,
+          active: true,
+          created_at: now,
+          updated_at: now,
+        })),
+      )
       .returning({ id: slaLevels.id });
-    const tempSlaId = tempSla!.id;
+    const currentSlaId = currentSla!.id;
+    const otherSlaId = otherSla!.id;
 
+    const body = (model: string, slaLevelId: number | null) => ({
+      serial_no: 'SN-SLA-DEACT-001',
+      equipment_type: 'I60XL',
+      model,
+      customer_id: customerAId,
+      station_id: stationHnId,
+      sla_level_id: slaLevelId,
+      equipment_status: 'IN_USE',
+    });
     const createRes = await request(server)
       .post('/api/v1/equipment')
       .set('Cookie', adminUser.cookie)
       .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({
-        serial_no: 'SN-SLA-DEACT-001',
-        equipment_type: 'I60XL',
-        model: 'Old Model',
-        customer_id: customerAId,
-        station_id: stationHnId,
-        sla_level_id: tempSlaId,
-        equipment_status: 'IN_USE',
-      });
+      .send(body('Old Model', currentSlaId));
     expect(createRes.status).toBe(201);
     const id = (createRes.body as EquipmentDetailDto).id;
+    const putWithSla = async (model: string, slaLevelId: number | null) =>
+      request(server)
+        .put(`/api/v1/equipment/${id}`)
+        .set('Cookie', adminUser.cookie)
+        .set('X-CSRF-Token', adminUser.csrfToken)
+        .send({
+          ...body(model, slaLevelId),
+          base_version: await versionOf(testApp.db, 'equipment', id),
+        });
 
-    // Deactivate tempSla
     await testApp.db
       .update(slaLevels)
       .set({ active: false, updated_at: new Date() })
-      .where(eq(slaLevels.id, tempSlaId));
+      .where(inArray(slaLevels.id, [currentSlaId, otherSlaId]));
 
-    // PUT keeping tempSlaId while changing model -> 422 SLA_LEVEL_INVALID (no keep-existing exception)
-    const putRes = await request(server)
-      .put(`/api/v1/equipment/${id}`)
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({
-        serial_no: 'SN-SLA-DEACT-001',
-        equipment_type: 'I60XL',
-        model: 'New Model',
-        customer_id: customerAId,
-        station_id: stationHnId,
-        sla_level_id: tempSlaId,
-        equipment_status: 'IN_USE',
-      });
-    expect(putRes.status).toBe(422);
-    expect(putRes.body).toMatchObject({ code: 'SLA_LEVEL_INVALID' });
+    // Keeping the assigned level while editing another field -> 200
+    const kept = await putWithSla('New Model', currentSlaId);
+    expect(kept.status).toBe(200);
+    expect(kept.body).toMatchObject({
+      model: 'New Model',
+      sla_level_id: currentSlaId,
+      sla_level: { id: currentSlaId, name: 'SLA To Deactivate 1' },
+    });
+
+    // Switching to another inactive or unknown level -> 422
+    for (const invalidId of [otherSlaId, 999_999]) {
+      const rejected = await putWithSla('Newer Model', invalidId);
+      expect(rejected.status).toBe(422);
+      expect(rejected.body).toMatchObject({ code: 'SLA_LEVEL_INVALID' });
+    }
+
+    // Once removed, the inactive level cannot be assigned again -> 422
+    expect((await putWithSla('New Model', null)).status).toBe(200);
+    const reassigned = await putWithSla('New Model', currentSlaId);
+    expect(reassigned.status).toBe(422);
+    expect(reassigned.body).toMatchObject({ code: 'SLA_LEVEL_INVALID' });
   });
 });
