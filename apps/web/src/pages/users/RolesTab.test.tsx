@@ -377,7 +377,7 @@ describe('AD-01 RolesTab', () => {
       onSubmit(payload);
       onSubmit(payload);
     });
-    expect(calls).toHaveBeenCalledTimes(1);
+    expectSafe(calls.mock.calls.length === 1, 'Gửi hai lần liền chỉ được gọi hook ghi một lần');
     expect(within(dialog()).getByRole<HTMLButtonElement>('button', { name: 'Hủy' }).disabled).toBe(
       true,
     );
@@ -396,7 +396,7 @@ describe('AD-01 RolesTab', () => {
     const payload = editPayload();
     setShown(false);
     onSubmit(payload);
-    expect(calls).toHaveBeenCalledTimes(0);
+    expectSafe(calls.mock.calls.length === 0, 'Đã gỡ thẻ thì không được gọi hook ghi');
   });
 
   it('08-S3b.4: rời thẻ khi đang ghi thì ghi xong vẫn làm mới đủ khóa', async () => {
