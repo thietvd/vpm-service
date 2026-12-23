@@ -284,6 +284,133 @@ describe('AD-01 UserFormModal: thứ tự phản hồi', () => {
     await waitFor(() => expect(writes().length).toBe(1));
   });
 
+  /** Bản mà nơi khác vừa lưu. Cache của hộp vẫn giữ bản cũ. */
+  const SAVED_ELSEWHERE = makeUser({ phone: '0900000009', version: 2 });
+  const loadLatestButton = () =>
+    within(dialog()).queryByRole<HTMLButtonElement>('button', { name: 'Tải bản mới' });
+
+  /** Mở A, nơi khác lưu, rồi bấm Lưu. GET chi tiết sau lần đầu đi qua `nextDetail`. */
+  async function submitStaleEdit(nextDetail: (call: number) => unknown) {
+    let detailCalls = 0;
+    const api = mockApi(undefined, (method, path) => {
+      if (method !== 'GET' || path !== '/users/101') return NOT_HANDLED;
+      detailCalls += 1;
+      return detailCalls === 1 ? NOT_HANDLED : nextDetail(detailCalls - 1);
+    });
+    renderTab();
+    await screen.findByTestId('user-row-101');
+    await openEditReady(USER_A);
+    type('Họ và tên', 'Nháp Của Tôi');
+    api.store.set(101, SAVED_ELSEWHERE);
+    fireEvent.click(saveButton());
+    return api;
+  }
+
+  it('V-W2: máy chủ báo lệch phiên bản thì cảnh báo xung đột, giữ nháp, chờ bản mới rồi lưu được', async () => {
+    const pending = createDeferred<UserDto>();
+    const { writes } = await submitStaleEdit(() => pending.promise);
+    await waitForSafe(
+      () => pageShows(i18n.t('users:users.form.conflict')),
+      'Phải hiện cảnh báo xung đột',
+    );
+    expect(writes().length).toBe(1);
+    expectSafe(field('Họ và tên').value === 'Nháp Của Tôi', 'Phải giữ nguyên nháp đang hiện');
+    expectSafe(saveButton().disabled, 'Còn xung đột thì phải khóa Lưu');
+    expectSafe(!pageShows(RAW_CANARY), 'Không được hiện chuỗi lỗi gốc');
+    expectSafe(loadLatestButton()?.disabled === true, 'Bản mới chưa về thì phải khóa Tải bản mới');
+
+    await act(async () => {
+      pending.resolve(SAVED_ELSEWHERE);
+      await Promise.resolve();
+    });
+    await waitForSafe(
+      () => loadLatestButton()?.disabled === false,
+      'Bản mới về thì phải mở Tải bản mới',
+    );
+    fireEvent.click(loadLatestButton()!);
+    expectSafe(
+      field('Họ và tên').value === USER_A.full_name &&
+        field('Số điện thoại').value === SAVED_ELSEWHERE.phone,
+      'Nháp phải là bản mới',
+    );
+    type('Họ và tên', 'Tên Sau Khi Tải');
+    fireEvent.click(saveButton());
+    await waitForSafe(noDialog, 'Lưu lại trên bản mới phải thành công');
+    expect(writes().length).toBe(2);
+    const { body } = writes()[1]!;
+    expect(body['base_version']).toBe(2);
+    expectSafe(
+      body['full_name'] === 'Tên Sau Khi Tải' && body['phone'] === SAVED_ELSEWHERE.phone,
+      'PUT phải mang cả hai thay đổi',
+    );
+  });
+
+  it('V-W3: tải bản mới sau khi lệch phiên bản bị lỗi 500 thì giữ nháp, Tải lại đưa về luồng thường', async () => {
+    const { writes } = await submitStaleEdit((call) => {
+      if (call === 1) throw new ApiRequestError(500, 'INTERNAL_ERROR', RAW_CANARY);
+      return NOT_HANDLED;
+    });
+    const reload = () =>
+      within(dialog()).queryByRole<HTMLButtonElement>('button', { name: 'Tải lại' });
+    await waitForSafe(() => reload() !== null, 'Tải bản mới lỗi thì phải có Tải lại');
+    expectSafe(field('Họ và tên').value === 'Nháp Của Tôi', 'Phải giữ nguyên nháp đang hiện');
+    expectSafe(saveButton().disabled, 'Chưa có bản mới thì phải khóa Lưu');
+    expectSafe(!pageShows(RAW_CANARY), 'Không được hiện chuỗi lỗi gốc');
+    fireEvent.click(reload()!);
+    await waitForSafe(
+      () => loadLatestButton()?.disabled === false,
+      'Tải lại xong phải mở Tải bản mới',
+    );
+    fireEvent.click(loadLatestButton()!);
+    expectSafe(
+      field('Số điện thoại').value === SAVED_ELSEWHERE.phone && !saveButton().disabled,
+      'Phải dựng lại nháp từ bản mới',
+    );
+    expect(writes().length).toBe(1);
+  });
+
+  it('V-W3: tải bản mới sau khi lệch phiên bản trả 404 thì đóng hộp', async () => {
+    const { writes } = await submitStaleEdit(() => {
+      throw new ApiRequestError(404, 'NOT_FOUND', RAW_CANARY);
+    });
+    await waitForSafe(noDialog, 'Người dùng không còn thì phải đóng hộp');
+    expect(writes().length).toBe(1);
+    expectSafe(!pageShows(RAW_CANARY), 'Không được hiện chuỗi lỗi gốc');
+  });
+
+  it('V-W4: tải nền mang về phiên bản mới có nội dung giống hệt thì vẫn là xung đột, 0 PUT', async () => {
+    const { writes, store } = mockApi();
+    const { queryClient } = renderTab();
+    await screen.findByTestId('user-row-101');
+    await openEditReady(USER_A);
+    store.set(101, { ...USER_A, version: 3 });
+    await act(() => queryClient.refetchQueries({ queryKey: DETAIL_A }));
+    fireEvent.click(saveButton());
+    await waitForSafe(
+      () => pageShows(i18n.t('users:users.form.conflict')),
+      'Phải hiện cảnh báo xung đột',
+    );
+    expect(writes().length).toBe(0);
+  });
+
+  it('V-W5: 409 khác lệch phiên bản thì hiện lỗi chung, không hiện cảnh báo xung đột', async () => {
+    const { writes } = mockApi(undefined, (method) => {
+      if (method === 'PUT') throw new ApiRequestError(409, 'CONFLICT', RAW_CANARY);
+      return NOT_HANDLED;
+    });
+    renderTab();
+    await screen.findByTestId('user-row-101');
+    await openEditReady(USER_A);
+    fireEvent.click(saveButton());
+    await waitForSafe(() => pageShows(i18n.t('errors:CONFLICT')), 'Phải hiện lỗi chung');
+    expect(writes().length).toBe(1);
+    expectSafe(
+      !pageShows(i18n.t('users:users.form.conflict')) && !saveButton().disabled,
+      'Lỗi khác không được thành xung đột phiên bản',
+    );
+    expectSafe(!pageShows(RAW_CANARY), 'Không được hiện chuỗi lỗi gốc');
+  });
+
   it.each([
     ['nội bộ', USER_A, { locked: true, roles: ['ENG'], phone: '0900000009', station_ids: [11] }],
     ['người ký', SIGNER, { customer_id: 2, branch_ids: [21], email: 'khac@example.com' }],
