@@ -13,7 +13,7 @@ import type {
   UserDto,
 } from '@vpm/shared';
 import { expectAllTouchTargets, expectInViewport, expectSafe } from '../helpers';
-import { expect, fillSecret, type RealSession } from './fixture';
+import { expect, fillSecret, type RealSession, WEB_ORIGIN } from './fixture';
 import type { ApiCallFn } from './teams.fixture';
 
 export const uniqueSuffix = () => randomBytes(3).toString('hex');
@@ -219,6 +219,14 @@ export async function scrollSafely(locator: Locator, label: string): Promise<voi
   );
 }
 
+/** Đọc trạng thái chọn đúng một lần, không thử lại. */
+export async function readChecked(locator: Locator, label: string): Promise<boolean> {
+  return safely(
+    () => locator.isChecked({ timeout: ACTION_TIMEOUT }),
+    `Không đọc được ô chọn: ${label}`,
+  );
+}
+
 export async function readInputValue(locator: Locator, label: string): Promise<string> {
   return safely(
     () => locator.inputValue({ timeout: ACTION_TIMEOUT }),
@@ -295,11 +303,10 @@ export async function expectText(locator: Locator, text: string, label: string):
   await expectEventually(() => hasText(locator, text), `${label}: sai nội dung`);
 }
 
+/** So toàn bộ URL (origin, đường dẫn, query, fragment) như `toHaveURL`, chỉ báo câu cố định. */
 export async function expectPath(page: PwPage, expected: string): Promise<void> {
-  await expectEventually(() => {
-    const { pathname, search } = new URL(page.url());
-    return Promise.resolve(`${pathname}${search}` === expected);
-  }, 'Sai đường dẫn trang');
+  const url = `${WEB_ORIGIN}${expected}`;
+  await expectEventually(() => Promise.resolve(page.url() === url), 'Sai đường dẫn trang');
 }
 
 /** Đưa mọi trang về trống, để ảnh chụp cây ARIA lúc ca hỏng không có dữ liệu. */

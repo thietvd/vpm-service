@@ -42,6 +42,7 @@ import {
   pickOption,
   putBodyOf,
   readErrorCode,
+  readChecked,
   readInputValue,
   readRowIds,
   readTempPassword,
@@ -142,8 +143,8 @@ test.describe('Real API E2E — AD-01 Người dùng', () => {
       );
     }
     for (const label of [roleName('ENG'), roleName('TEAM_LEAD'), tree.level2.name]) {
-      await expectEventually(
-        () => dialog.getByRole('checkbox', { name: label }).isChecked(),
+      expectSafe(
+        await readChecked(dialog.getByRole('checkbox', { name: label }), 'Vai trò hoặc trạm'),
         'Vai trò và trạm đã chọn phải còn sau lỗi 409',
       );
     }
