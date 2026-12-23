@@ -56,6 +56,17 @@ vi.mock('./BranchFormModal', async (importOriginal) => {
   };
 });
 
+const writeCore = { busy: false };
+
+vi.mock('../../queries/scoped-write', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../queries/scoped-write')>();
+  return {
+    ...actual,
+    runScopedWrite: (...args: Parameters<typeof actual.runScopedWrite>) =>
+      writeCore.busy ? Promise.resolve({ status: 'busy' }) : actual.runScopedWrite(...args),
+  };
+});
+
 const LIST_KEY = ['customers', 'listCustomers', 5, { page: 1, page_size: 50 }] as const;
 const CONFLICT = 'Dữ liệu này vừa được thay đổi ở nơi khác, nên chưa lưu.';
 const RELOAD_FAILED = 'nhưng chưa tải lại được dữ liệu.';
@@ -388,6 +399,22 @@ describe.each(EDIT_KINDS)('10-11, khối $label', (kind) => {
     expect(writes().length).toBe(1);
   });
 
+  it('10-11.S4k: lõi ghi trả busy thì giữ hộp và nháp, không báo đã lưu, bấm lại được', async () => {
+    const { writes } = await openDetail(kind);
+    type(kind.nameField, 'Tên Nháp');
+    writeCore.busy = true;
+    fireEvent.click(saveButton());
+    await settle();
+    writeCore.busy = false;
+    expectSafe(
+      field(kind.nameField).value === 'Tên Nháp' && !pageShows('Đã lưu'),
+      'Phải giữ nháp và không báo đã lưu',
+    );
+    fireEvent.click(saveButton());
+    await waitForSafe(noDialog, 'Bấm lại phải lưu được');
+    expect(writes().length).toBe(1);
+  });
+
   it('10-11.S5b: PUT xong mà GET lỗi thì nói rõ đã lưu, Tải lại chỉ thêm một GET', async () => {
     let fail = false;
     const { gets, writes } = await openDetail(kind, {
@@ -711,6 +738,18 @@ describe('10-11, riêng từng nguồn', () => {
         () => !pageButton('Sửa thông tin').disabled,
         'GET chi tiết mới hơn mốc ghi thì phải mở khóa',
       );
+    });
+
+    it('10-11.S5f: danh sách chưa tải xong thì nút Tạo khóa', async () => {
+      const list = createDeferred<void>();
+      mockCustomerApi({
+        handler: (request, serve) => (isList(request) ? list.promise.then(serve) : NOT_HANDLED),
+      });
+      renderCustomers();
+      await waitForSafe(() => hasButton('Tạo khách hàng'), 'Trang phải dựng xong');
+      expect(pageButton('Tạo khách hàng').disabled).toBe(true);
+      list.resolve();
+      await waitForSafe(() => !pageButton('Tạo khách hàng').disabled, 'Tải xong thì phải mở');
     });
 
     describe.each([403, 404] as const)('listCustomers trả %i', (status) => {
