@@ -9,6 +9,7 @@ import {
   createIsolatedDb,
   type RawTestDb,
 } from '../helpers/migration-db.js';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
 
 const VERSIONED_TABLES = [
   'branch',
@@ -97,7 +98,7 @@ describe('Migration 0014: record versions (#153)', { timeout: 60_000 }, () => {
     const before = new Map<VersionedTableName, string>();
     for (const table of VERSIONED_TABLES) {
       const snapshot = await snapshotWithoutVersion(isolated.handle.db, table);
-      expect(snapshot.rowCount, `${table} row count before`).toBe(1);
+      expectSafe(snapshot.rowCount === 1, 'Each versioned table must have exactly one row before');
       before.set(table, snapshot.text);
     }
 
