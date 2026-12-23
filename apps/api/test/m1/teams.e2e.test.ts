@@ -15,6 +15,7 @@ import {
   insertTestStation,
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
+import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
 // Every 422 TEAM_MEMBER_OUT_OF_SCOPE branch (teams and users) must use this exact message.
@@ -690,6 +691,7 @@ describe(
           all_stations: false,
           team_id: hnTeam.id,
           locked: false,
+          base_version: await versionOf(testApp.db, 'user', engHn2.id),
         });
       expect(assignViaUserPut.status).toBe(200);
       expect((assignViaUserPut.body as { team_id: number | null }).team_id).toBe(hnTeam.id);
@@ -709,6 +711,7 @@ describe(
           all_stations: false,
           team_id: hcmTeam.id,
           locked: false,
+          base_version: await versionOf(testApp.db, 'user', engHn2.id),
         });
       expect(assignOutsideScope.status).toBe(422);
       // Same message as every other out-of-scope member branch (no scope/team probing via message).
@@ -732,6 +735,7 @@ describe(
           station_ids: [hcmId],
           all_stations: false,
           locked: false,
+          base_version: await versionOf(testApp.db, 'user', engHn2.id),
         });
       expect(shrinkMemberStation.status).toBe(422);
       expect(shrinkMemberStation.body).toEqual({
@@ -754,6 +758,7 @@ describe(
           station_ids: [hnId],
           all_stations: false,
           locked: false,
+          base_version: await versionOf(testApp.db, 'user', leadHn1.id),
         });
       expect(removeLeadRole.status).toBe(422);
       expect(removeLeadRole.body).toMatchObject({ code: 'TEAM_LEAD_NOT_ELIGIBLE' });
@@ -786,6 +791,7 @@ describe(
           all_stations: false,
           team_id: hnTeam2.id,
           locked: false,
+          base_version: await versionOf(testApp.db, 'user', engHn2.id),
         });
       expect(assignConflictUserPut.status).toBe(409);
       expect(assignConflictUserPut.body).toMatchObject({
@@ -807,6 +813,7 @@ describe(
           station_ids: [hcmId],
           all_stations: false,
           locked: false,
+          base_version: await versionOf(testApp.db, 'user', leadHn1.id),
         });
       expect(removeLeadStation.status).toBe(422);
       expect(removeLeadStation.body).toMatchObject({
@@ -830,6 +837,7 @@ describe(
           all_stations: false,
           team_id: null,
           locked: false,
+          base_version: await versionOf(testApp.db, 'user', engHn2.id),
         });
       expect(clearTeamViaUserPut.status).toBe(200);
       expect((clearTeamViaUserPut.body as { team_id: number | null }).team_id).toBeNull();
@@ -932,6 +940,7 @@ describe(
       const teamsBefore = await testApp.db.select().from(teams).orderBy(asc(teams.id));
 
       // Blocker removes TEAM_LEAD role from tempLead while COORD's POST /teams waits on RBAC_ADMIN -> 422 TEAM_LEAD_NOT_ELIGIBLE
+      const tempLeadVersion = await versionOf(testApp.db, 'user', tempLead.id);
       const { blockerResult, waiterResult } = await raceBlockerThenWaiterOnAdvisoryLock(
         {
           db: testApp.db,
@@ -951,6 +960,7 @@ describe(
               station_ids: [hnId],
               all_stations: false,
               locked: false,
+              base_version: tempLeadVersion,
             }),
         () =>
           request(server)
@@ -992,6 +1002,7 @@ describe(
       expect(reverifyTeamRes.status).toBe(201);
       const reverifyTeam = reverifyTeamRes.body as TeamDto;
 
+      const tempCoordVersion = await versionOf(testApp.db, 'user', tempCoord.id);
       const scopeRace = await raceBlockerThenWaiterOnAdvisoryLock(
         {
           db: testApp.db,
@@ -1011,6 +1022,7 @@ describe(
               station_ids: [hcmId],
               all_stations: false,
               locked: false,
+              base_version: tempCoordVersion,
             }),
         () =>
           request(server)
@@ -1399,6 +1411,7 @@ describe(
           all_stations: false,
           team_id: hcmTeam.id,
           locked: false,
+          base_version: await versionOf(testApp.db, 'user', hnOnlyEng.id),
         });
       expect(putOutScopeTeam.status).toBe(404);
       expect(putOutScopeTeam.body).toMatchObject({ code: 'NOT_FOUND' });
@@ -1423,6 +1436,7 @@ describe(
           all_stations: false,
           team_id: null,
           locked: false,
+          base_version: await versionOf(testApp.db, 'user', hnOnlyEng.id),
         });
       expect(detachOutScope.status).toBe(422);
       expect(detachOutScope.body).toEqual({
@@ -1446,6 +1460,7 @@ describe(
           all_stations: false,
           team_id: hnTeam.id,
           locked: false,
+          base_version: await versionOf(testApp.db, 'user', hnOnlyEng.id),
         });
       expect(stealViaUserPut.status).toBe(422);
       expect(stealViaUserPut.body).toEqual({

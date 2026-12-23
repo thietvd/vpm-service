@@ -9,6 +9,7 @@ import {
 } from '@vpm/shared';
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import { ApiError } from '../../common/errors.js';
+import { assertBaseVersion } from '../../common/record-version.js';
 import type { WriteCaller } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
@@ -31,6 +32,7 @@ function toBranchDto(row: BranchRow): BranchDto {
     cit_company: row.cit_company,
     latitude: row.latitude,
     longitude: row.longitude,
+    version: row.version,
     created_at: toVnIso(row.created_at),
     updated_at: toVnIso(row.updated_at),
   };
@@ -246,6 +248,7 @@ export class BranchesService {
       if (!existing) {
         throw new ApiError(404, 'NOT_FOUND', 'Branch not found');
       }
+      assertBaseVersion('Branch', input.base_version, existing.version);
 
       const canonicalType =
         input.type !== null
@@ -278,6 +281,7 @@ export class BranchesService {
           cit_company: input.cit_company,
           latitude: input.latitude,
           longitude: input.longitude,
+          version: existing.version + 1,
           updated_at: now,
           updated_by: caller.userId,
         })

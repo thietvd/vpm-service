@@ -12,6 +12,7 @@ import {
 } from '@vpm/shared';
 import { and, asc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { ApiError } from '../../common/errors.js';
+import { assertBaseVersion } from '../../common/record-version.js';
 import type { WriteCaller } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
@@ -37,6 +38,7 @@ function toContactDto(row: ContactRow): ContactDto {
     mobile_phone: row.mobile_phone,
     home_phone: row.home_phone,
     email: row.email,
+    version: row.version,
     created_at: toVnIso(row.created_at),
     updated_at: toVnIso(row.updated_at),
   };
@@ -236,6 +238,7 @@ export class ContactsService {
       if (!existing) {
         throw new ApiError(404, 'NOT_FOUND', 'Contact not found');
       }
+      assertBaseVersion('Contact', input.base_version, existing.version);
 
       const canonicalGender = await this.catalogService.assertCode('GENDER', input.gender, {
         current: existing.gender,
@@ -269,6 +272,7 @@ export class ContactsService {
           mobile_phone: input.mobile_phone,
           home_phone: input.home_phone,
           email: input.email,
+          version: existing.version + 1,
           updated_at: now,
           updated_by: caller.userId,
         })

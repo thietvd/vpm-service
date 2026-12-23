@@ -18,6 +18,7 @@ import {
 } from '../../src/modules/m3-equipment/schema.js';
 import { slaLevels } from '../../src/modules/m4-sla-config/schema.js';
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
+import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { awaitSensitiveRequest } from '../helpers/writer-verification.js';
 
@@ -617,6 +618,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
         name_vi: 'Nhập thiết bị',
         name_en: 'Equipment Importer',
         permissions: ['equipment.manage', 'customer.manage'],
+        base_version: await versionOf(f.testApp.db, 'role', customRoleId),
       });
     expect(updateRoleRes.status).toBe(200);
 

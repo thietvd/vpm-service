@@ -13,6 +13,7 @@ import {
 } from '@vpm/shared';
 import { and, asc, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { ApiError } from '../../common/errors.js';
+import { assertBaseVersion } from '../../common/record-version.js';
 import type { WriteCaller } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
@@ -50,6 +51,7 @@ interface PublicUserRow {
   team_id: number | null;
   customer_id: number | null;
   last_login_at: Date | null;
+  version: number;
   created_at: Date;
   updated_at: Date;
 }
@@ -77,6 +79,7 @@ function toUserDto(
     roles: roleCodes,
     station_ids: stationIds,
     branch_ids: branchIds,
+    version: row.version,
     created_at: toVnIso(row.created_at),
     updated_at: toVnIso(row.updated_at),
   };
@@ -683,6 +686,7 @@ export class UsersService {
             team_id: users.team_id,
             customer_id: users.customer_id,
             last_login_at: users.last_login_at,
+            version: users.version,
             created_at: users.created_at,
             updated_at: users.updated_at,
           })
@@ -735,6 +739,7 @@ export class UsersService {
             team_id: users.team_id,
             customer_id: users.customer_id,
             last_login_at: users.last_login_at,
+            version: users.version,
             created_at: users.created_at,
             updated_at: users.updated_at,
           })
@@ -1019,6 +1024,7 @@ export class UsersService {
       }
 
       await this.assertVisibleTarget(id, caller.userId, callerIsAdmin, callerScope, tx);
+      assertBaseVersion('User', input.base_version, existing.version);
       const { rolesByUser, stationsByUser, branchesByUser } = await this.loadRelationsForUsers(
         [id],
         tx,
@@ -1145,6 +1151,7 @@ export class UsersService {
           team_id: targetTeamId,
           customer_id: input.customer_id,
           locked: input.locked,
+          version: existing.version + 1,
           updated_at: now,
           updated_by: caller.userId,
         })

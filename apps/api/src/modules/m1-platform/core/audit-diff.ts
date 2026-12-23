@@ -12,6 +12,25 @@ export const DEFAULT_AUDIT_SECRET_FIELDS = ['password_hash', 'bios_password_enc'
 
 const IGNORED_FIELDS = new Set(['id', 'created_at', 'created_by', 'updated_at', 'updated_by']);
 
+/**
+ * Entities whose `version` only guards concurrent edits (#153) and is not audited. M4 entities
+ * keep theirs in the audit log (FR-M4-04), so `version` must not go into `IGNORED_FIELDS`.
+ */
+const ENTITIES_WITHOUT_VERSION_AUDIT = new Set([
+  'user',
+  'role',
+  'customer',
+  'branch',
+  'contact',
+  'customer_config',
+]);
+
+function isIgnored(entity: string, field: string): boolean {
+  return (
+    IGNORED_FIELDS.has(field) || (field === 'version' && ENTITIES_WITHOUT_VERSION_AUDIT.has(entity))
+  );
+}
+
 function serializeRaw(value: unknown): string | null {
   if (value === null || value === undefined) {
     return null;
@@ -66,7 +85,7 @@ export function auditDiff(
 
   if (before === null && after !== null) {
     for (const [key, val] of Object.entries(after)) {
-      if (IGNORED_FIELDS.has(key)) {
+      if (isIgnored(entity, key)) {
         continue;
       }
       const raw = serializeRaw(val);
@@ -86,7 +105,7 @@ export function auditDiff(
 
   if (before !== null && after === null) {
     for (const [key, val] of Object.entries(before)) {
-      if (IGNORED_FIELDS.has(key)) {
+      if (isIgnored(entity, key)) {
         continue;
       }
       const raw = serializeRaw(val);
@@ -108,7 +127,7 @@ export function auditDiff(
   const afterObj = after as Record<string, unknown>;
   const keys = new Set([...Object.keys(beforeObj), ...Object.keys(afterObj)]);
   for (const key of keys) {
-    if (IGNORED_FIELDS.has(key)) {
+    if (isIgnored(entity, key)) {
       continue;
     }
     const rawOld = serializeRaw(beforeObj[key]);

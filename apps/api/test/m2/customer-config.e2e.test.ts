@@ -1,6 +1,7 @@
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
+import { configVersionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
 describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
@@ -67,6 +68,7 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
         { match: 'contains', pattern: 'Open slow transaction' },
       ],
       is_default: true,
+      version: null,
     });
 
     // COORD GET -> 403, COORD PUT with valid CSRF -> 403
@@ -96,7 +98,7 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
       .put(`/api/v1/customers/${customerId}/config`)
       .set('Cookie', coordUser.cookie)
       .set('X-CSRF-Token', coordUser.csrfToken)
-      .send(validPayload);
+      .send({ ...validPayload, base_version: await configVersionOf(testApp.db, customerId) });
     expect(coordPut.status).toBe(403);
 
     // PUT sending signature_stage -> 400 (Chủ dự án chốt 15/12/2026)
@@ -107,6 +109,7 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
       .send({
         ...validPayload,
         signature_stage: 'BOTH',
+        base_version: await configVersionOf(testApp.db, customerId),
       });
     expect(sigStageRes.status).toBe(400);
     expect((sigStageRes.body as { code: string }).code).toBe('VALIDATION_FAILED');
@@ -125,6 +128,7 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
             CLOSE: true,
           },
         },
+        base_version: await configVersionOf(testApp.db, customerId),
       });
     expect(badEventRes.status).toBe(400);
 
@@ -136,6 +140,7 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
       .send({
         ...validPayload,
         d10_review_rules: [{ match: 'regex', pattern: 'foo.*' }],
+        base_version: await configVersionOf(testApp.db, customerId),
       });
     expect(badMatchRes.status).toBe(400);
 
@@ -147,6 +152,7 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
       .send({
         ...validPayload,
         d10_review_rules: [{ match: 'prefix', pattern: '   ' }],
+        base_version: await configVersionOf(testApp.db, customerId),
       });
     expect(blankPatternRes.status).toBe(400);
 
@@ -162,6 +168,7 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
           events: validPayload.bank_notify_config.events,
         },
         d10_review_rules: [{ match: 'prefix', pattern: " 'Laser Printer " }],
+        base_version: await configVersionOf(testApp.db, customerId),
       });
     expect(normalizedSaveRes.status).toBe(200);
     expect(normalizedSaveRes.body).not.toHaveProperty('signature_stage');
@@ -173,6 +180,7 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
       },
       d10_review_rules: [{ match: 'prefix', pattern: 'Laser Printer' }],
       is_default: false,
+      version: 1,
     });
 
     // Repeated PUT with identical structure (different key order) -> no new audit rows
@@ -200,6 +208,7 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
           cc: ['mgr@example.com'],
           to: ['ops@example.com'],
         },
+        base_version: await configVersionOf(testApp.db, customerId),
       });
     expect(repeatRes.status).toBe(200);
 
@@ -229,7 +238,7 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
       .put(`/api/v1/customers/${customerId}/config`)
       .set('Cookie', adminUser.cookie)
       .set('X-CSRF-Token', adminUser.csrfToken)
-      .send(secondPayload);
+      .send({ ...secondPayload, base_version: await configVersionOf(testApp.db, customerId) });
     expect(secondSaveRes.status).toBe(200);
 
     const afterGet = await request(server)
@@ -239,6 +248,7 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
     expect(afterGet.body).toEqual({
       ...secondPayload,
       is_default: false,
+      version: 2,
     });
 
     // Audit masking: COORD sees '***' on BOTH old_value and new_value; ADMIN sees real values
@@ -289,7 +299,7 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
     expect(adminUpdateRow?.new_value).toContain('ops2@example.com');
   });
 
-  it('handles two concurrent first-time PUT /config requests without 500', async () => {
+  it('accepts exactly one of two concurrent first-time PUT /config requests and returns 409 for the other', async () => {
     const server = testApp.app.getHttpServer();
 
     const freshCust = await request(server)
@@ -334,21 +344,27 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
       d10_review_rules: [{ match: 'contains', pattern: 'Rule B' }],
     };
 
+    const freshConfigVersion = await configVersionOf(testApp.db, freshId);
     const [resA, resB] = await Promise.all([
       request(server)
         .put(`/api/v1/customers/${freshId}/config`)
         .set('Cookie', adminUser.cookie)
         .set('X-CSRF-Token', adminUser.csrfToken)
-        .send(payloadA),
+        .send({ ...payloadA, base_version: freshConfigVersion }),
       request(server)
         .put(`/api/v1/customers/${freshId}/config`)
         .set('Cookie', adminUser.cookie)
         .set('X-CSRF-Token', adminUser.csrfToken)
-        .send(payloadB),
+        .send({ ...payloadB, base_version: freshConfigVersion }),
     ]);
 
-    expect(resA.status).toBe(200);
-    expect(resB.status).toBe(200);
+    // Approved behaviour change (#153): the second first save is stale instead of overwriting.
+    expect([resA.status, resB.status].sort()).toEqual([200, 409]);
+    const [winner, loser] = resA.status === 200 ? [payloadA, resB] : [payloadB, resA];
+    expect(loser.body).toMatchObject({
+      code: 'STALE_VERSION',
+      details: { current_version: 1 },
+    });
 
     const finalGet = await request(server)
       .get(`/api/v1/customers/${freshId}/config`)
@@ -356,6 +372,6 @@ describe('M2 Customer Config (e2e)', { timeout: 15_000 }, () => {
     expect(finalGet.status).toBe(200);
     const finalTo = (finalGet.body as { bank_notify_config: { to: string[] } }).bank_notify_config
       .to;
-    expect([['a@example.com'], ['b@example.com']]).toContainEqual(finalTo);
+    expect(finalTo).toEqual(winner.bank_notify_config.to);
   });
 });

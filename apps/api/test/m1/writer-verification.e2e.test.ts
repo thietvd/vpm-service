@@ -18,6 +18,7 @@ import {
   insertTestStation,
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
+import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { insertTestUser } from '../helpers/test-user.js';
 import {
@@ -256,6 +257,7 @@ describe(
           adminUser.password,
         );
 
+        const roleVersion = await versionOf(testApp.db, 'role', role.id);
         const { writeRes, revokeRes } = await runWriterFirstRace({
           db: testApp.db,
           holdBusinessLock: async (tx) => {
@@ -287,6 +289,7 @@ describe(
                 name_vi: 'Vai trò danh mục',
                 name_en: 'Catalog Role',
                 permissions: ['customer.view'],
+                base_version: roleVersion,
               }),
         });
 
@@ -423,6 +426,7 @@ describe(
           .send({ 'auth.max_failed_logins': 5 });
         expect(seedRes.status).toBe(200);
 
+        const roleVersion = await versionOf(testApp.db, 'role', role.id);
         const { writeRes, revokeRes } = await runWriterFirstRace({
           db: testApp.db,
           holdBusinessLock: async (tx) => {
@@ -447,6 +451,7 @@ describe(
                 name_vi: 'Vai trò cấu hình hệ thống',
                 name_en: 'System Settings Role',
                 permissions: ['customer.view'],
+                base_version: roleVersion,
               }),
         });
 
@@ -574,6 +579,7 @@ describe(
 
           // Part A: PUT /customers/:id blocked on customer row lock (uses ADMIN_LOCK_TIMEOUT_MS=200ms)
           const custAuditBefore = await getMaxAuditId(timeoutApp.db);
+          const timeoutCustVersion = await versionOf(testApp.db, 'customer', timeoutCustId);
           const custOutcome = await runLockTimeoutRace({
             db: timeoutApp.db,
             holdAfterWaiterMs: BLOCKER_HOLD_AFTER_WAITER_MS,
@@ -589,7 +595,12 @@ describe(
                 .put(`/api/v1/customers/${timeoutCustId}`)
                 .set('Cookie', fresh.cookie)
                 .set('X-CSRF-Token', fresh.csrfToken)
-                .send({ name: 'Should Timeout', register_address: '1 St', active: true }),
+                .send({
+                  name: 'Should Timeout',
+                  register_address: '1 St',
+                  active: true,
+                  base_version: timeoutCustVersion,
+                }),
           });
 
           expect(custOutcome.waiter).not.toBeNull();

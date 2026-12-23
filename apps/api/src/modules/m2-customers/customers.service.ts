@@ -10,6 +10,7 @@ import {
 } from '@vpm/shared';
 import { and, asc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { ApiError } from '../../common/errors.js';
+import { assertBaseVersion } from '../../common/record-version.js';
 import type { WriteCaller } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
@@ -30,6 +31,7 @@ function toCustomerDto(row: CustomerRow): CustomerDto {
     email: row.email,
     level: row.level as CustomerLevel | null,
     active: row.active,
+    version: row.version,
     created_at: toVnIso(row.created_at),
     updated_at: toVnIso(row.updated_at),
   };
@@ -175,6 +177,7 @@ export class CustomersService {
       if (!existing) {
         throw new ApiError(404, 'NOT_FOUND', 'Customer not found');
       }
+      assertBaseVersion('Customer', input.base_version, existing.version);
 
       const nextActive = input.active ?? existing.active;
       const unchanged =
@@ -199,6 +202,7 @@ export class CustomersService {
           email: input.email,
           level: input.level,
           active: nextActive,
+          version: existing.version + 1,
           updated_at: now,
           updated_by: caller.userId,
         })

@@ -12,6 +12,7 @@ import {
   insertTestStation,
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
+import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { insertTestUser } from '../helpers/test-user.js';
 import {
@@ -463,6 +464,7 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
         adminUser.password,
       );
 
+      const actorVersion = await versionOf(testApp.db, 'user', actor.id);
       const { writeRes, revokeRes } = await runWriterFirstRace({
         db: testApp.db,
         holdBusinessLock: async (tx) => {
@@ -488,6 +490,7 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
               station_ids: [hnStationId],
               all_stations: false,
               locked: true,
+              base_version: actorVersion,
             }),
       });
 
@@ -521,6 +524,7 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
         adminUser.password,
       );
 
+      const roleVersion = await versionOf(testApp.db, 'role', role.id);
       const { writeRes, revokeRes } = await runWriterFirstRace({
         db: testApp.db,
         holdBusinessLock: async (tx) => {
@@ -547,6 +551,7 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
               name_vi: 'Vai trò SLA advisory',
               name_en: 'SLA Advisory Role',
               permissions: ['customer.view'],
+              base_version: roleVersion,
             }),
       });
 

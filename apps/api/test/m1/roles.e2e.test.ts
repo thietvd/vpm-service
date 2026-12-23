@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { RequirePermission } from '../../src/modules/m1-platform/core/require-permission.js';
 import { auditLog, rolePermissions, roles } from '../../src/modules/m1-platform/schema.js';
 import { createAndLoginUser, insertTestCustomer, type LoggedInTestUser } from '../helpers/rbac.js';
+import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
 @Controller('test-rbac-probe')
@@ -179,6 +180,7 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
           'audit.view',
           'sla.manage',
         ],
+        base_version: await versionOf(testApp.db, 'role', coordRole!.id),
       });
     expect(addRes.status).toBe(200);
     expect((addRes.body as { permissions: string[] }).permissions).toContain('sla.manage');
@@ -232,6 +234,7 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
           'team.manage',
           'audit.view',
         ],
+        base_version: await versionOf(testApp.db, 'role', coordRole!.id),
       });
     expect(removeRes.status).toBe(200);
 
@@ -289,6 +292,7 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
         name_vi: 'Admin mới',
         name_en: 'New Admin',
         permissions: ['user.manage'],
+        base_version: await versionOf(testApp.db, 'role', adminRole!.id),
       });
     expect(editAdmin.status).toBe(422);
     expect(editAdmin.body).toMatchObject({ code: 'ROLE_PROTECTED' });
@@ -343,6 +347,7 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
         name_vi: 'Xem báo cáo 2',
         name_en: 'Report Viewer 2',
         permissions: [],
+        base_version: await versionOf(testApp.db, 'role', createdId),
       });
     expect(putCodeRes.status).toBe(400);
     expect(putCodeRes.body).toMatchObject({ code: 'VALIDATION_FAILED' });
@@ -356,6 +361,7 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
         name_vi: 'A',
         name_en: 'A',
         permissions: [],
+        base_version: 1,
       });
     expect(notFoundRes.status).toBe(404);
     expect(notFoundRes.body).toMatchObject({ code: 'NOT_FOUND' });
@@ -436,6 +442,7 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
         name_vi: 'Xem nhật ký',
         name_en: 'Subset Auditor',
         permissions: ['audit.view', 'sla.manage'],
+        base_version: await versionOf(testApp.db, 'role', subsetRoleId),
       });
     expect(putEscalate.status).toBe(403);
     expect(putEscalate.body).toMatchObject({ code: 'FORBIDDEN' });
@@ -449,6 +456,7 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
         name_vi: 'Đổi tên chính mình',
         name_en: 'Rename Own Role',
         permissions: ['role.manage', 'audit.view'],
+        base_version: await versionOf(testApp.db, 'role', delegatedRoleId),
       });
     expect(editOwnRole.status).toBe(403);
     expect(editOwnRole.body).toMatchObject({ code: 'FORBIDDEN' });
@@ -478,6 +486,7 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
         name_vi: signerRole!.name_vi,
         name_en: signerRole!.name_en,
         permissions: ['customer.view'],
+        base_version: await versionOf(testApp.db, 'role', signerRole!.id),
       });
     expect(addPermRes.status).toBe(422);
     expect(addPermRes.body).toMatchObject({ code: 'ROLE_PROTECTED' });
@@ -521,6 +530,7 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
         name_vi: signerRole!.name_vi,
         name_en: signerRole!.name_en,
         permissions: ['customer.view'],
+        base_version: await versionOf(testApp.db, 'role', signerRole!.id),
       });
     expect(forbiddenFirst.status).toBe(403);
     expect(forbiddenFirst.body).toMatchObject({ code: 'FORBIDDEN' });
@@ -534,6 +544,7 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
         name_vi: 'Đại diện khách hàng ký',
         name_en: 'Customer Signer Updated',
         permissions: [],
+        base_version: await versionOf(testApp.db, 'role', signerRole!.id),
       });
     expect(renameRes.status).toBe(200);
     expect(renameRes.body).toMatchObject({

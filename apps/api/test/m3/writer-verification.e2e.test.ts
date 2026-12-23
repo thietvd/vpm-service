@@ -18,6 +18,7 @@ import {
   insertTestStation,
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
+import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { insertTestUser } from '../helpers/test-user.js';
 import {
@@ -389,6 +390,7 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
         adminUser.password,
       );
 
+      const actorVersion = await versionOf(testApp.db, 'user', actor.id);
       const { writeRes, revokeRes } = await runWriterFirstRace({
         db: testApp.db,
         holdBusinessLock: async (tx) => {
@@ -421,6 +423,7 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
               station_ids: [hcmStationId],
               all_stations: false,
               locked: false,
+              base_version: actorVersion,
             }),
       });
 
@@ -547,6 +550,7 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
         throw new Error('Simulated post-insert rollback failure');
       });
 
+      const actorVersion = await versionOf(testApp.db, 'user', actor.id);
       let revokeDone = false;
       let writePromise: Promise<request.Response> | null = null;
       let revokePromise: Promise<request.Response> | null = null;
@@ -594,6 +598,7 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
                 station_ids: [hnStationId],
                 all_stations: false,
                 locked: true,
+                base_version: actorVersion,
               }),
           )
           .finally(() => {
