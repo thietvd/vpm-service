@@ -113,10 +113,13 @@ export function CustomerPicker({
       return;
     }
     const q = searchDraft.trim();
+    // Người dùng chủ động tìm lại thì hỏi lại máy chủ, không giữ lỗi từ chối của lần trước.
+    listDenied.retry();
     setQuery({ page: 1, page_size: CUSTOMER_PAGE_SIZE, ...(q !== '' ? { q } : {}) });
   };
   const changePage = (page: number) => {
     if (active) {
+      listDenied.retry();
       setQuery((prev) => ({ ...prev, page }));
     }
   };

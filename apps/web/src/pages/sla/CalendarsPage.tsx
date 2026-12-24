@@ -38,6 +38,7 @@ import {
   SLA_02_ALLOWED_FILTERS,
   type CalendarColumn,
 } from './sla-helpers';
+import { useReturnFocus } from './useReturnFocus';
 
 type ModalKind = 'create' | 'hours' | 'holidays';
 
@@ -116,6 +117,9 @@ export function CalendarsPage() {
       activeModalRef.current = null;
     };
   }, [modal]);
+
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  useReturnFocus(modal?.openSeq ?? null, headingRef);
 
   const prefs = useListPreferences({
     screenCode: 'SLA-02',
@@ -302,9 +306,6 @@ export function CalendarsPage() {
     }
   };
 
-  const markListStale = () =>
-    void queryClient.invalidateQueries({ queryKey: listKey, exact: true, refetchType: 'none' });
-
   /** Lượt mở còn hiệu lực. Phạm vi đổi mà màn chưa dựng lại thì đóng hộp ngay, như hàm gửi. */
   const checkLiveModal = (openSeq: number): boolean => {
     if (!isActiveModal(openSeq)) {
@@ -327,7 +328,7 @@ export function CalendarsPage() {
     }
     // Không chờ giữa hai lệnh: GET mới phải chụp trạng thái đã đánh dấu cũ để khi bị hủy
     // thì cache trở về trạng thái đó, không về bản trước 409.
-    markListStale();
+    void queryClient.invalidateQueries({ queryKey: listKey, exact: true, refetchType: 'none' });
     await calendarsQuery.refetch();
     // Trong lúc chờ, hộp có thể đã đóng, mở lượt khác hay đổi phạm vi.
     if (!checkLiveModal(openSeq)) {
@@ -377,12 +378,25 @@ export function CalendarsPage() {
     patchModal(openSeq, () => ({ submitError: null }));
     try {
       const result = await runWrite(payload);
-      if (!isActiveModal(openSeq)) {
-        return;
+      const isStale =
+        payload.kind !== 'create' && result.status === 'error' && isStaleVersionError(result.error);
+      // Thế hệ đã đổi thì khóa này có thể đã dựng lại cho phạm vi mới: không đụng vào cache.
+      // Chỉ màn hay lượt đổi thì vẫn đánh dấu, vì bản trên máy chủ đã đổi thật.
+      if (isStale && isScopeCurrent()) {
+        // GET nền phát trước 409 về sau sẽ xóa dấu cũ. Hủy nó trước, vì hủy đưa cache về trạng
+        // thái lúc GET bắt đầu, rồi mới đánh dấu cũ. Vẫn giữ khóa gửi trong lúc chờ.
+        await queryClient.cancelQueries({ queryKey: listKey, exact: true });
+        if (isScopeCurrent()) {
+          // Chưa có dữ liệu thì GET vừa bị hủy phải được phát lại, không thì màn kẹt ở đang tải.
+          void queryClient.invalidateQueries({
+            queryKey: listKey,
+            exact: true,
+            refetchType: queryClient.getQueryData(listKey) === undefined ? 'active' : 'none',
+          });
+        }
       }
       // Phạm vi đã đổi nhưng màn chưa kịp dựng lại: đóng hộp, không báo kết quả của phạm vi cũ.
-      if (mutations.deps.getScopeGeneration() !== scopeGenAtRender) {
-        setModal(null);
+      if (!checkLiveModal(openSeq)) {
         return;
       }
       if (result.status === 'succeeded') {
@@ -390,22 +404,9 @@ export function CalendarsPage() {
         setSavedNotice({ kind: payload.kind, scope: scopeGenAtRender });
       } else if (result.status === 'error') {
         const { error } = result;
-        if (payload.kind !== 'create' && isStaleVersionError(error)) {
-          // GET nền phát trước 409 về sau sẽ xóa dấu cũ. Hủy nó trước, vì hủy đưa cache về trạng
-          // thái lúc GET bắt đầu, rồi mới đánh dấu cũ. Vẫn giữ khóa gửi trong lúc chờ.
-          await queryClient.cancelQueries({ queryKey: listKey, exact: true });
-          markListStale();
-          if (!isActiveModal(openSeq)) {
-            return;
-          }
-          if (!isScopeCurrent()) {
-            setModal(null);
-            return;
-          }
-          patchModal(openSeq, (prev) => ({ staleSeq: prev.staleSeq + 1 }));
-        } else {
-          patchModal(openSeq, () => ({ submitError: error }));
-        }
+        patchModal(openSeq, (prev) =>
+          isStale ? { staleSeq: prev.staleSeq + 1 } : { submitError: error },
+        );
       }
     } finally {
       submittingRef.current = false;
@@ -454,7 +455,9 @@ export function CalendarsPage() {
     <Stack gap="md">
       <Group justify="space-between" align="center" wrap="wrap" gap="sm">
         <Stack gap={4}>
-          <Title order={1}>{t('sla:calendars.title')}</Title>
+          <Title order={1} ref={headingRef} tabIndex={-1}>
+            {t('sla:calendars.title')}
+          </Title>
           <Text size="sm" c={tokens.colors.muted}>
             {t('sla:calendars.subtitle')}
           </Text>
