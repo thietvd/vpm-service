@@ -1,4 +1,5 @@
 import { MantineProvider } from '@mantine/core';
+import type { QueryClient } from '@tanstack/react-query';
 import type { ContactDto, EquipmentDetailDto, Page, Permission } from '@vpm/shared';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
@@ -29,6 +30,7 @@ import { cacheHolds, makeEquipmentDetail } from '../../../test/helpers/equipment
 import { createTestQueryClient } from '../../../test/helpers/query';
 import { waitForSafe } from '../../../test/helpers/safe-dom';
 import i18n from '../../i18n';
+import { customersKeys } from '../../queries/customers';
 import { vpmTheme } from '../../theme/theme';
 import {
   EquipmentContactsModal,
@@ -67,6 +69,7 @@ interface ModalOptions {
   directory?: () => ContactDto[];
   /** Chạy trước khi trả danh sách, để ca ném lỗi hay giữ phản hồi. */
   intercept?: (request: Captured, serve: () => Page<ContactDto>) => unknown;
+  queryClient?: QueryClient;
   props?: Partial<EquipmentContactsModalProps>;
 }
 
@@ -76,6 +79,7 @@ function renderModal(
     permissions = PERMISSIONS,
     directory = () => DIRECTORY,
     intercept,
+    queryClient = createTestQueryClient(),
     props: initial = {},
   }: ModalOptions = {},
 ) {
@@ -96,7 +100,6 @@ function renderModal(
     },
   });
   const submits: EquipmentContactsSubmitPayload[] = [];
-  const queryClient = createTestQueryClient();
   const Wrapper = equipmentSession(permissions).createWrapper(queryClient);
   let props: EquipmentContactsModalProps = {
     target: targetOf(base),
@@ -212,9 +215,23 @@ describe('EquipmentContactsModal', () => {
       add(101);
       expect(selectedIds().length).toBe(200);
       expectSafe(optionButton(102).disabled, 'Đủ giới hạn thì nút thêm phải khóa');
-      expectSafe(pageShows(LIMIT_TEXT), 'Đủ giới hạn thì phải có câu báo');
+      expectSafe(alertText().includes(LIMIT_TEXT), 'Đủ giới hạn thì phải có thông báo');
       remove(1001);
       expectSafe(!optionButton(102).disabled, 'Gỡ bớt thì thêm lại được');
+    });
+
+    it('còn một chỗ mà thêm hai người trong cùng một lượt dựng thì chỉ nhận một', async () => {
+      renderModal(machine(people(1001, 1199)));
+      await waitForOption(101);
+      act(() => {
+        add(101);
+        add(102);
+      });
+      expect(selectedIds().length).toBe(200);
+      expectSafe(
+        selectedIds().includes(101) && !selectedIds().includes(102),
+        'Chỉ người bấm trước được thêm',
+      );
     });
 
     it('liên hệ đã chọn thì dòng của nó khóa nút và ghi "Đã chọn"', async () => {
@@ -230,10 +247,21 @@ describe('EquipmentContactsModal', () => {
 
   describe('tìm liên hệ', () => {
     it('13-K3: thiếu customer.view thì ẩn phần tìm, nêu quyền thiếu, vẫn gỡ được', async () => {
+      const cached = person(901);
+      const queryClient = createTestQueryClient();
+      queryClient.setQueryData<Page<ContactDto>>(
+        customersKeys.listContacts(ME_ID, 20, FIRST_PAGE),
+        { items: [cached], total: 1 },
+      );
       const { submits, gets } = renderModal(machine([person(51), person(52)]), {
         permissions: ['equipment.view', 'contact.manage'],
+        queryClient,
       });
       await settle();
+      expectSafe(
+        !pageShows(cached.name) && !pageShows(cached.mobile_phone),
+        'Không được hiện liên hệ chỉ có trong cache',
+      );
       expectSafe(!pageShows('Tìm liên hệ'), 'Không được có phần tìm');
       expectSafe(pageShows('Thiếu quyền Xem khách hàng.'), 'Phải nêu quyền đang thiếu');
       // [Hồi quy] useListContacts tự kiểm quyền.
@@ -285,6 +313,39 @@ describe('EquipmentContactsModal', () => {
         () => pageShows('Không có liên hệ nào khớp với từ khóa.'),
         'Phải báo không khớp từ khóa',
       );
+    });
+
+    it('đang gửi thì Thử lại của danh sách không đọc lại, gửi xong thì đọc được', async () => {
+      let fail = true;
+      const { gets, update } = renderModal(machine([]), {
+        intercept: (_request, serve) => {
+          if (fail) throw apiError(500, 'INTERNAL_ERROR');
+          return serve();
+        },
+      });
+      await waitForSafe(() => hasButton('Thử lại'), 'Phải báo lỗi có nút thử lại');
+      fail = false;
+      update({ isSubmitting: true });
+      click('Thử lại');
+      await settle();
+      expect(gets(20).length).toBe(1);
+      update({ isSubmitting: false });
+      click('Thử lại');
+      await waitForOption(101);
+    });
+
+    it('đang gửi thì Xóa bộ lọc không làm gì, gửi xong thì xóa được', async () => {
+      const { update } = renderModal(machine([]));
+      await waitForOption(101);
+      search('Không có');
+      await waitForSafe(() => hasButton('Xóa bộ lọc'), 'Phải có nút xóa bộ lọc');
+      update({ isSubmitting: true });
+      click('Xóa bộ lọc');
+      expectSafe(searchBox().value === 'Không có', 'Từ khóa phải còn nguyên');
+      update({ isSubmitting: false });
+      click('Xóa bộ lọc');
+      expectSafe(searchBox().value === '', 'Từ khóa phải được xóa');
+      await waitForOption(101);
     });
 
     describe('danh sách bị từ chối', () => {

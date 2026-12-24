@@ -24,6 +24,7 @@ import { customersKeys, useListBranches } from '../../queries/customers';
 import { orgKeys, useListStations } from '../../queries/org';
 import { slaKeys, useListSlaLevels } from '../../queries/sla';
 import { useSession } from '../../session/useSession';
+import { useSessionReady } from '../../session/useSessionReady';
 import { tokens } from '../../theme/tokens.gen';
 import { useFieldErrors } from '../customers/useFieldErrors';
 import type { RecordModalTarget } from '../customers/useRecordModal';
@@ -131,6 +132,8 @@ interface SourceSelectProps {
   lockedReason?: string | undefined;
   searchable?: boolean;
   disabled: boolean;
+  /** Nút thử lại không bị khóa theo ô, nên phải tự chặn. */
+  canRetry: boolean;
   error: string | null;
   errorTestId: string;
   onChange: (value: string | null) => void;
@@ -147,6 +150,7 @@ function SourceSelect({
   lockedReason,
   searchable = false,
   disabled,
+  canRetry,
   error,
   errorTestId,
   onChange,
@@ -180,7 +184,14 @@ function SourceSelect({
         onChange={(next) => onChange(next === NONE ? null : next)}
       />
       {lockedReason === undefined && source.isFailed ? (
-        <SourceError testId={errorTestId} onRetry={source.retry}>
+        <SourceError
+          testId={errorTestId}
+          onRetry={() => {
+            if (canRetry) {
+              source.retry();
+            }
+          }}
+        >
           {t('equipment-form:sourceError')}
         </SourceError>
       ) : null}
@@ -221,8 +232,8 @@ export function EquipmentFormModal({
     'users',
     'auth',
   ]);
-  const { me, can } = useSession();
-  const userId = me?.id ?? null;
+  const { can } = useSession();
+  const { ready, userId } = useSessionReady();
   const canViewCustomers = can('customer.view');
   const canManageSla = can('sla.manage');
   const canViewSensitive = can('equipment.view_sensitive');
@@ -244,17 +255,19 @@ export function EquipmentFormModal({
     textByCode: TEXT_BY_CODE,
   });
 
+  const canRetry = ready && !isSubmitting;
   const customerId = draft.refs.customer_id;
+  // Hook trạm, chi nhánh và danh sách khách không tự kiểm phiên, nên phải truyền `ready` vào.
   const stationsDenied = useDeniedQuery(orgKeys.listStations(userId));
   const stations = toSourceState(
-    useListStations(stationsDenied.deniedError === null),
+    useListStations(ready && stationsDenied.deniedError === null),
     stationsDenied,
   );
   const branchesDenied = useDeniedQuery(customersKeys.listBranches(userId, customerId));
   const branches = toSourceState(
     useListBranches(
       customerId,
-      canViewCustomers && customerId !== null && branchesDenied.deniedError === null,
+      ready && canViewCustomers && customerId !== null && branchesDenied.deniedError === null,
     ),
     branchesDenied,
   );
@@ -394,6 +407,7 @@ export function EquipmentFormModal({
       disabled={isSubmitting}
       error={errors.errorOf(field)}
       errorTestId={`source-error-${field}`}
+      canRetry={canRetry}
       onChange={(value) => changeCode(field, value)}
     />
   );
@@ -439,6 +453,7 @@ export function EquipmentFormModal({
             fallbackLabel={baseName('customer_id', 'customer')}
             required
             disabled={isSubmitting}
+            sourcesEnabled={ready}
             error={errors.errorOf('customer_id')}
             onChange={handleCustomerChange}
           />
@@ -460,6 +475,7 @@ export function EquipmentFormModal({
           disabled={isSubmitting}
           error={errors.errorOf('branch_id')}
           errorTestId="source-error-branch_id"
+          canRetry={canRetry}
           onChange={(value) => changeRef('branch_id', idOf(value))}
         />
         <SourceSelect
@@ -472,6 +488,7 @@ export function EquipmentFormModal({
           disabled={isSubmitting}
           error={errors.errorOf('station_id')}
           errorTestId="source-error-station_id"
+          canRetry={canRetry}
           onChange={(value) => changeRef('station_id', idOf(value))}
         />
       </FieldGroup>
@@ -490,6 +507,7 @@ export function EquipmentFormModal({
           disabled={isSubmitting}
           error={errors.errorOf('sla_level_id')}
           errorTestId="source-error-sla_level_id"
+          canRetry={canRetry}
           onChange={(value) => changeRef('sla_level_id', idOf(value))}
         />
         {renderText('contract_no')}

@@ -1,4 +1,5 @@
 import { MantineProvider } from '@mantine/core';
+import type { QueryClient } from '@tanstack/react-query';
 import type { EquipmentDetailDto, Permission, SlaLevelDto, StationDto } from '@vpm/shared';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
@@ -9,6 +10,7 @@ import {
   bodyIs,
   dialog,
   hasFieldError,
+  makeBranch,
   makeContact,
   makeCustomer,
   saveButton,
@@ -17,6 +19,7 @@ import {
   apiError,
   choose,
   equipmentSession,
+  ME_ID,
   mockEquipmentApi,
   NOT_HANDLED,
   pageShows,
@@ -34,6 +37,8 @@ import {
 import { createTestQueryClient } from '../../../test/helpers/query';
 import { waitForSafe } from '../../../test/helpers/safe-dom';
 import i18n from '../../i18n';
+import { customersKeys } from '../../queries/customers';
+import { slaKeys } from '../../queries/sla';
 import { vpmTheme } from '../../theme/theme';
 import {
   EquipmentFormModal,
@@ -154,12 +159,22 @@ const CREATE_TARGET: EquipmentFormModalProps['target'] = { kind: 'create', openS
 interface FormOptions {
   permissions?: Permission[];
   handler?: CustomerHandler;
+  /** Trạng thái phiên ngay khi hộp mở. */
+  sessionState?: SessionPatch;
+  queryClient?: QueryClient;
   props?: Partial<EquipmentFormModalProps>;
 }
+type SessionPatch = Parameters<ReturnType<typeof equipmentSession>['update']>[0];
 
 function renderForm(
   target: EquipmentFormModalProps['target'],
-  { permissions = BASIC, handler, props: initial = {} }: FormOptions = {},
+  {
+    permissions = BASIC,
+    handler,
+    sessionState = {},
+    queryClient = createTestQueryClient(),
+    props: initial = {},
+  }: FormOptions = {},
 ) {
   const { requests } = mockEquipmentApi({
     handler: (request, serve) => {
@@ -168,7 +183,9 @@ function renderForm(
     },
   });
   const submits: EquipmentFormSubmitPayload[] = [];
-  const Wrapper = equipmentSession(permissions).createWrapper(createTestQueryClient());
+  const session = equipmentSession(permissions);
+  session.update(sessionState);
+  const Wrapper = session.createWrapper(queryClient);
   let props: EquipmentFormModalProps = {
     target,
     ...readyCatalogs(),
@@ -192,6 +209,7 @@ function renderForm(
   const view = render(ui());
   return {
     submits,
+    setSession: (patch: SessionPatch) => act(() => session.update(patch)),
     gets: (prefix: string) => requests.filter(({ path }) => path.startsWith(prefix)),
     /** Trang dựng lại hộp với prop mới, trong cùng một lượt mở. */
     update: (next: Partial<EquipmentFormModalProps>) => {
@@ -247,6 +265,8 @@ const checkedBios = () =>
     .join();
 
 const save = () => fireEvent.click(saveButton());
+const clickRetry = (testId: string) =>
+  fireEvent.click(within(screen.getByTestId(testId)).getByRole('button', { name: 'Thử lại' }));
 const alertText = () => within(dialog()).queryByRole('alert')?.textContent ?? '';
 const bodyOf = (submits: readonly EquipmentFormSubmitPayload[]) =>
   (submits.at(-1)?.input ?? {}) as Record<string, unknown>;
@@ -322,12 +342,34 @@ describe('EquipmentFormModal', () => {
     });
 
     it('13-M3: thiếu customer.view thì khóa ô khách, chi nhánh, 0 GET, vẫn gửi id cũ', async () => {
+      // Cache còn dữ liệu của lúc có quyền, trong đó có cả khách và chi nhánh của máy.
+      const queryClient = createTestQueryClient();
+      const customers = [
+        makeCustomer({ name: 'Khách Trong Cache' }),
+        makeCustomer({ id: 28, name: 'Khách Cache Khác' }),
+      ];
+      queryClient.setQueryData(customersKeys.listCustomers(ME_ID, { page: 1, page_size: 50 }), {
+        items: customers,
+        total: 2,
+      });
+      queryClient.setQueryData(customersKeys.getCustomer(ME_ID, 20), customers[0]);
+      queryClient.setQueryData(customersKeys.listBranches(ME_ID, 20), [
+        makeBranch({ name: 'Nhánh Trong Cache' }),
+        makeBranch({ id: 38, name: 'Nhánh Cache Khác' }),
+      ]);
       const { submits, gets } = renderForm(editTarget(FULL), {
         permissions: ['equipment.view', 'equipment.manage', 'sla.manage'],
+        queryClient,
       });
       await isOpen('Trạm');
       await settle();
       expect(gets('/customers').length).toBe(0);
+      fireEvent.click(box('Khách hàng'));
+      fireEvent.click(box('Chi nhánh'));
+      expectSafe(
+        !pageShows('Trong Cache') && !pageShows('Cache Khác'),
+        'Không được hiện khách hay chi nhánh chỉ có trong cache',
+      );
       expectSafe(
         box('Khách hàng').disabled && box('Khách hàng').value === 'Khách Hai Mươi',
         'Ô khách phải khóa và hiện tên có sẵn',
@@ -344,6 +386,32 @@ describe('EquipmentFormModal', () => {
       }
       save();
       expectSafe(bodyIs(bodyOf(submits), FULL_BODY), 'Vẫn phải gửi lại khách và chi nhánh đang có');
+    });
+
+    it('13-M4: thiếu sla.manage thì không hiện mức SLA còn trong cache, 0 GET', async () => {
+      const queryClient = createTestQueryClient();
+      const level = {
+        active: true,
+        commitments: { without_part: null, with_part: null },
+        created_at: '2026-12-20T08:00:00Z',
+        updated_at: '2026-12-20T08:00:00Z',
+      };
+      queryClient.setQueryData<SlaLevelDto[]>(slaKeys.listSlaLevels(ME_ID), [
+        { ...level, id: 4, name: 'Mức Trong Cache' },
+        { ...level, id: 8, name: 'Mức Cache Khác' },
+      ]);
+      const { gets } = renderForm(editTarget(FULL), {
+        permissions: ['equipment.view', 'equipment.manage', 'customer.view'],
+        queryClient,
+      });
+      await isOpen('Trạm');
+      await settle();
+      expect(gets('/sla').length).toBe(0);
+      fireEvent.click(box('Mức SLA'));
+      expectSafe(
+        !pageShows('Trong Cache') && !pageShows('Cache Khác'),
+        'Không được hiện mức SLA chỉ có trong cache',
+      );
     });
 
     it('13-M4: thiếu sla.manage thì nêu quyền thiếu, không báo đang tải, vẫn gửi mức cũ', async () => {
@@ -431,6 +499,113 @@ describe('EquipmentFormModal', () => {
         expectSafe(box('Trạm').value === 'Trạm Cha', 'Thử lại xong phải còn trạm của máy');
       },
     );
+
+    it('đang gửi thì Thử lại của ô chọn không làm gì, gửi xong thì bấm được', () => {
+      const ready = readyCatalogs();
+      const retry = vi.fn();
+      const failed = { data: undefined, isPending: false, isReady: false, isFailed: true, retry };
+      const { update } = renderForm(editTarget(FULL), {
+        props: { catalogs: { ...ready.catalogs, SERVICE_STATUS: failed }, isSubmitting: true },
+      });
+      clickRetry('source-error-service_status');
+      expect(retry).toHaveBeenCalledTimes(0);
+      update({ isSubmitting: false });
+      clickRetry('source-error-service_status');
+      expect(retry).toHaveBeenCalledTimes(1);
+    });
+
+    describe('phiên chưa sẵn sàng', () => {
+      const SOURCES = ['Khách hàng', 'Chi nhánh', 'Trạm', 'Mức SLA'];
+      const hasDraft = () => box('Model').value === 'Model Nháp';
+
+      it.each([
+        ['đang đọc lại phiên', { isRevalidating: true }, { isRevalidating: false }],
+        ['đang đăng xuất', { isLoggingOut: true }, { isLoggingOut: false }],
+      ] as const)(
+        'mở hộp lúc %s thì 0 GET, sẵn sàng lại thì đọc đủ nguồn',
+        async (_label, off, on) => {
+          const { gets, setSession } = renderForm(editTarget(FULL), { sessionState: off });
+          typeIn('Model', 'Model Nháp');
+          await settle();
+          expect(gets('/').length).toBe(0);
+          setSession(on);
+          for (const label of SOURCES) {
+            await isOpen(label);
+          }
+          expectSafe(hasDraft(), 'Nháp phải còn nguyên');
+        },
+      );
+
+      it('chọn hay tìm khách thì 0 GET mới, sẵn sàng lại thì đổi được', async () => {
+        const { gets, setSession } = renderForm(editTarget(FULL));
+        for (const label of SOURCES) {
+          await isOpen(label);
+        }
+        typeIn('Model', 'Model Nháp');
+        const before = gets('/').length;
+        setSession({ isRevalidating: true });
+        await pick('Khách hàng', 'Khách Hai Mốt');
+        typeIn('Tìm khách hàng', 'Mốt');
+        fireEvent.click(within(dialog()).getByRole('button', { name: 'Tìm' }));
+        await settle();
+        expect(gets('/').length).toBe(before);
+        setSession({ isRevalidating: false });
+        await pick('Khách hàng', 'Khách Hai Mốt');
+        await pick('Chi nhánh', 'Nhánh B');
+        expectSafe(hasDraft(), 'Nháp phải còn nguyên');
+      });
+
+      it('tải bản mới đã sang khách khác thì chưa đọc chi nhánh, sẵn sàng lại mới đọc', async () => {
+        const record = {
+          ...FULL,
+          version: 8,
+          customer_id: 21,
+          customer: { id: 21, name: 'Khách Hai Mốt' },
+          branch_id: null,
+          branch: null,
+        };
+        const { gets, setSession, update } = renderForm(editTarget(FULL));
+        await isOpen('Chi nhánh');
+        setSession({ isRevalidating: true });
+        update({ conflict: { status: 'ready', record, reload: () => {} } });
+        fireEvent.click(within(dialog()).getByRole('button', { name: 'Tải bản mới' }));
+        update({ conflict: null });
+        await settle();
+        expect(gets('/customers/21').length).toBe(0);
+        setSession({ isRevalidating: false });
+        await pick('Chi nhánh', 'Nhánh B');
+      });
+
+      it('bấm Thử lại của ba nguồn thì 0 GET mới, sẵn sàng lại thì nguồn chạy tiếp', async () => {
+        let fail = true;
+        const { gets, setSession } = renderForm(editTarget(FULL), {
+          handler: ({ path }) => {
+            if (fail && path !== '/sla/levels') throw apiError(500, 'INTERNAL_ERROR');
+            return NOT_HANDLED;
+          },
+        });
+        const notices = [
+          'source-error-customers',
+          'source-error-branch_id',
+          'source-error-station_id',
+        ];
+        for (const notice of notices) {
+          await screen.findByTestId(notice);
+        }
+        typeIn('Model', 'Model Nháp');
+        fail = false;
+        const before = gets('/').length;
+        setSession({ isRevalidating: true });
+        notices.forEach(clickRetry);
+        await settle();
+        expect(gets('/').length).toBe(before);
+        setSession({ isRevalidating: false });
+        for (const label of SOURCES) {
+          await isOpen(label);
+        }
+        expectSafe(hasDraft(), 'Nháp phải còn nguyên');
+      });
+    });
 
     const INACTIVE = [
       [

@@ -9,6 +9,7 @@ import type {
 } from '@vpm/shared';
 import { useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { AdminAlert } from '../../components/admin/AdminAlert';
 import { FormModalShell } from '../../components/admin/FormModalShell';
 import { ListStates } from '../../components/admin/ListStates';
 import { translateApiError } from '../../i18n/api-error';
@@ -140,12 +141,24 @@ export function EquipmentContactsModal({
 
   const applySearch = () => setSearch((prev) => ({ ...prev, q: prev.draft.trim(), page: 1 }));
   const addContact = (contact: ContactDto) =>
-    setForm((prev) => ({ ...prev, selected: new Map(prev.selected).set(contact.id, contact) }));
+    // Hai lần bấm có thể tới trước khi nút kịp khóa, nên kiểm lại trên bản mới nhất.
+    setForm((prev) =>
+      prev.selected.has(contact.id) || prev.selected.size >= MAX_CONTACTS
+        ? prev
+        : { ...prev, selected: new Map(prev.selected).set(contact.id, contact) },
+    );
   const removeContact = (id: number) =>
     setForm((prev) => ({
       ...prev,
       selected: new Map([...prev.selected].filter(([key]) => key !== id)),
     }));
+
+  /** Các nút của `ListStates` không khóa được khi đang gửi, nên chặn ở việc chúng gọi. */
+  const unlessSubmitting = (action: () => void) => () => {
+    if (!isSubmitting) {
+      action();
+    }
+  };
 
   const loadLatest = (record: EquipmentDetailDto) => {
     setForm(formOf(record));
@@ -202,7 +215,11 @@ export function EquipmentContactsModal({
             }
           />
         ))}
-        {isFull ? <Text>{t('equipment-form:contacts.limit', { max: MAX_CONTACTS })}</Text> : null}
+        {isFull ? (
+          <AdminAlert variant="warning">
+            {t('equipment-form:contacts.limit', { max: MAX_CONTACTS })}
+          </AdminAlert>
+        ) : null}
       </Stack>
 
       {canViewCustomers ? (
@@ -246,7 +263,7 @@ export function EquipmentContactsModal({
           <ListStates
             isLoading={source.isPending || isPastLastPage}
             error={denied.deniedError ?? contactsQuery.error}
-            onRetry={source.retry}
+            onRetry={unlessSubmitting(source.retry)}
             isEmpty={contacts.length === 0}
             emptyMessage={
               q !== ''
@@ -254,7 +271,7 @@ export function EquipmentContactsModal({
                 : t('equipment-form:contacts.customerEmpty')
             }
             hasFilters={q !== ''}
-            onClearFilters={() => setSearch(EMPTY_SEARCH)}
+            onClearFilters={unlessSubmitting(() => setSearch(EMPTY_SEARCH))}
           >
             <Stack gap="md">
               <Stack gap="xs">
