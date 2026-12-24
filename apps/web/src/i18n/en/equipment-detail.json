@@ -1,0 +1,55 @@
+{
+  "edit": "Edit machine",
+  "create": "Create machine",
+  "noStatus": "Status not set",
+  "basic": {
+    "title": "Basic information"
+  },
+  "install": {
+    "title": "Installation and warranty"
+  },
+  "contacts": {
+    "title": "Contacts",
+    "manage": "Manage contacts",
+    "empty": "This machine has no contacts."
+  },
+  "modules": {
+    "title": "Module tree",
+    "empty": "This machine has no module data.",
+    "fields": {
+      "sparepart_code": "Part code",
+      "description": "Description",
+      "brand": "Brand",
+      "model_type": "Type",
+      "serial_no": "S/N",
+      "factory_serial_no": "Factory S/N",
+      "hardware_version": "Hardware version",
+      "software_version": "Software version",
+      "made_date": "Made date",
+      "warranty": "Warranty"
+    }
+  },
+  "parts": {
+    "title": "Part replacements",
+    "empty": "No data yet. Available from phase 3."
+  },
+  "tickets": {
+    "title": "Ticket history",
+    "empty": "No tickets yet."
+  },
+  "log": {
+    "title": "Change log",
+    "empty": "No changes yet."
+  },
+  "bios": {
+    "state": {
+      "set": "Set",
+      "unset": "Not set"
+    },
+    "view": "View BIOS password",
+    "title": "BIOS password",
+    "reveal": "Reveal password",
+    "logged": "Every view is recorded in the log.",
+    "none": "No BIOS password is set."
+  }
+}

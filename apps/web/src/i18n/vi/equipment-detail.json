@@ -1,0 +1,55 @@
+{
+  "edit": "Sửa thiết bị",
+  "create": "Tạo thiết bị",
+  "noStatus": "Chưa khai trạng thái",
+  "basic": {
+    "title": "Thông tin cơ bản"
+  },
+  "install": {
+    "title": "Lắp đặt và bảo hành"
+  },
+  "contacts": {
+    "title": "Liên hệ",
+    "manage": "Gắn liên hệ",
+    "empty": "Máy chưa có liên hệ nào."
+  },
+  "modules": {
+    "title": "Cây module",
+    "empty": "Máy chưa có dữ liệu module.",
+    "fields": {
+      "sparepart_code": "Mã linh kiện",
+      "description": "Mô tả",
+      "brand": "Hãng",
+      "model_type": "Kiểu",
+      "serial_no": "Số S/N",
+      "factory_serial_no": "S/N nhà máy",
+      "hardware_version": "Phiên bản phần cứng",
+      "software_version": "Phiên bản phần mềm",
+      "made_date": "Ngày sản xuất",
+      "warranty": "Bảo hành"
+    }
+  },
+  "parts": {
+    "title": "Thay linh kiện",
+    "empty": "Chưa có dữ liệu. Phần này có từ giai đoạn 3."
+  },
+  "tickets": {
+    "title": "Lịch sử ticket",
+    "empty": "Chưa có ticket nào."
+  },
+  "log": {
+    "title": "Nhật ký thay đổi",
+    "empty": "Chưa có thay đổi nào."
+  },
+  "bios": {
+    "state": {
+      "set": "Đã đặt",
+      "unset": "Chưa đặt"
+    },
+    "view": "Xem mật khẩu BIOS",
+    "title": "Mật khẩu BIOS",
+    "reveal": "Hiện mật khẩu",
+    "logged": "Mỗi lần xem đều được ghi vào nhật ký.",
+    "none": "Máy chưa đặt mật khẩu BIOS."
+  }
+}
