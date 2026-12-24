@@ -33,6 +33,7 @@ import {
   type EquipmentTextDraft,
 } from './equipment-filters';
 import { EquipmentFilters } from './EquipmentFilters';
+import { EquipmentLookup } from './EquipmentLookup';
 import { useEquipmentCatalogs } from './useEquipmentCatalogs';
 
 /** Danh sách khi chưa biết phải lọc gì: như đang tải, không hiện bản hay lỗi có sẵn trong cache. */
@@ -210,6 +211,8 @@ export function EquipmentListPage() {
           />
         </Group>
       </Group>
+
+      <EquipmentLookup catalogs={catalogs} />
 
       <Card style={{ backgroundColor: tokens.colors.surface, borderColor: tokens.colors.border }}>
         <Stack gap="md">

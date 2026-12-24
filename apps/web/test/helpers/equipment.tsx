@@ -5,6 +5,7 @@ import type {
   CatalogItemDto,
   EquipmentListItemDto,
   EquipmentLookupResponse,
+  EquipmentLookupResult,
   LookupItem,
   Permission,
   SlaLevelDto,
@@ -385,14 +386,18 @@ export const rowIds = () =>
 export const waitForRows = (ids: number[]) =>
   waitForSafe(() => rowIds().join() === ids.join(), 'Danh sách phải hiện đúng máy');
 
-/** Ô nhập theo nhãn. Tìm thẳng qua nhãn vì bảng 50 dòng làm getByRole rất chậm. */
-export function control(label: string): HTMLInputElement {
-  const found = Array.from(document.querySelectorAll('input')).find(
+function inputByLabel(selector: string, label: string): HTMLInputElement {
+  const found = Array.from(document.querySelectorAll<HTMLInputElement>(selector)).find(
     (input) => input.labels?.[0]?.textContent === label,
   );
   if (found === undefined) throw new Error('Không tìm thấy ô nhập cần kiểm');
   return found;
 }
+/**
+ * Ô nhập theo nhãn. Tìm thẳng qua nhãn vì bảng 50 dòng làm getByRole rất chậm. Bỏ nút chọn loại mã
+ * của khối tra nhanh, vì nút đó cũng có nhãn "Terminal No.".
+ */
+export const control = (label: string) => inputByLabel('input:not([type="radio"])', label);
 export const describedBy = (label: string) =>
   (control(label).getAttribute('aria-describedby') ?? '')
     .split(' ')
@@ -427,8 +432,37 @@ export const optionLabels = (label: string) =>
     (option) => option.textContent ?? '',
   );
 
-/** Chữ ở đúng cột của một dòng. */
-export function cell(id: number, header: string): string | null | undefined {
-  const headers = Array.from(document.querySelectorAll('th'), (item) => item.textContent);
-  return screen.getByTestId(`equipment-row-${id}`).children[headers.indexOf(header)]?.textContent;
+/** Chữ ở đúng cột của một dòng, trong bảng danh sách hoặc bảng kết quả tra. */
+export function cell(
+  id: number,
+  header: string,
+  prefix: 'equipment-row' | 'lookup-item' = 'equipment-row',
+): string | null | undefined {
+  const row = screen.getByTestId(`${prefix}-${id}`);
+  const headers = Array.from(
+    row.closest('table')!.querySelectorAll('th'),
+    (item) => item.textContent,
+  );
+  return row.children[headers.indexOf(header)]?.textContent;
 }
+
+// --- Khối tra nhanh ---
+
+export const LOOKUP_KEY = ['equipment', 'lookupEquipment', ME_ID];
+export const chooseNoType = (label: string) =>
+  fireEvent.click(inputByLabel('input[type="radio"]', label));
+/** Gửi biểu mẫu tra mã, như Enter ở ô mã. */
+export const submitLookup = () => fireEvent.submit(control('Mã thiết bị').form!);
+export function lookUp(code: string): void {
+  typeText('Mã thiết bị', code);
+  submitLookup();
+}
+/** Mã kết quả đang hiện, `null` là không có kết quả. */
+export const lookupResult = () =>
+  screen.queryByTestId('lookup-result')?.getAttribute('data-result') ?? null;
+export const waitForLookup = (result: EquipmentLookupResult) =>
+  waitForSafe(() => lookupResult() === result, 'Phải hiện đúng kết quả tra');
+export const lookupIds = () =>
+  screen
+    .queryAllByTestId(/^lookup-item-/)
+    .map((row) => Number(row.getAttribute('data-testid')!.replace('lookup-item-', '')));
