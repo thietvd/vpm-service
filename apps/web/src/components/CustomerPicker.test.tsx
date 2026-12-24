@@ -444,6 +444,114 @@ describe('CustomerPicker', () => {
     },
   );
 
+  describe('#179-3: chủ động đổi từ khóa hoặc trang thì bỏ dấu từ chối của danh sách', () => {
+    /** Danh sách bị từ chối theo `isDenied`, đọc truy vấn của lệnh GET vừa gửi. */
+    function setupDenied(
+      status: 403 | 404,
+      isDenied: (query: Record<string, unknown>) => boolean,
+      props: HarnessProps = {},
+    ) {
+      let allowed = false;
+      const api: ReturnType<typeof mockCustomers> = mockCustomers((path) => {
+        if (path === '/customers' && !allowed && isDenied(api.gets.at(-1)!.query)) {
+          throw new ApiRequestError(status, status === 403 ? 'FORBIDDEN' : 'NOT_FOUND', RAW_CANARY);
+        }
+        if (path === '/customers/77') {
+          throw new ApiRequestError(status, 'FORBIDDEN', RAW_CANARY);
+        }
+        return undefined;
+      });
+      return {
+        ...api,
+        ...setup(props),
+        allow: () => {
+          allowed = true;
+        },
+        countWhere: (key: string, value: unknown) =>
+          api.gets.filter((item) => item.query[key] === value).length,
+      };
+    }
+    const find = (q: string) => {
+      fireEvent.change(searchInput(), { target: { value: q } });
+      fireEvent.keyDown(searchInput(), { key: 'Enter' });
+    };
+    const isListFailed = () => screen.queryByTestId('source-error-customers') !== null;
+    const waitForList = () =>
+      waitForSafe(() => !select().disabled && !isListFailed(), 'Danh sách phải tải xong');
+    const waitForDenied = () => waitForSafe(isListFailed, 'Bị từ chối thì phải báo lỗi');
+
+    it.each([403, 404] as const)(
+      'tìm A bị %i, tìm B được, tìm lại A khi đã có quyền: đúng một GET mới, hết báo lỗi',
+      async (status) => {
+        const { allow, countWhere } = setupDenied(status, (query) => query['q'] === 'A');
+        await waitForList();
+        find('A');
+        await waitForDenied();
+        await settle();
+        expect(countWhere('q', 'A')).toBe(1);
+        find('B');
+        await waitForList();
+        allow();
+        find('A');
+        await waitForSafe(() => countWhere('q', 'A') === 2, 'Tìm lại A phải gửi GET mới');
+        await waitForList();
+        await settle();
+        expect(countWhere('q', 'A')).toBe(2);
+      },
+    );
+
+    it.each([403, 404] as const)(
+      'trang 2 bị %i, về trang 1 rồi sang lại trang 2 khi đã có quyền: đúng một GET mới, hết báo lỗi',
+      async (status) => {
+        const { allow, countWhere } = setupDenied(status, (query) => query['page'] === 2);
+        await waitForList();
+        const changePage = mantineSpy.pagination!.onChange!;
+        act(() => changePage(2));
+        await waitForDenied();
+        expect(countWhere('page', 2)).toBe(1);
+        act(() => changePage(1));
+        await waitForList();
+        allow();
+        act(() => changePage(2));
+        await waitForSafe(() => countWhere('page', 2) === 2, 'Sang lại trang 2 phải gửi GET mới');
+        await waitForList();
+        await settle();
+        expect(countWhere('page', 2)).toBe(2);
+      },
+    );
+
+    it('[Hồi quy] đang tắt thì tìm và đổi trang không bỏ dấu: bật lại vẫn báo lỗi, 0 GET', async () => {
+      const { gets, allow, setProps } = setupDenied(403, (query) => query['page'] === 2);
+      await waitForList();
+      const changePage = mantineSpy.pagination!.onChange!;
+      act(() => changePage(2));
+      await waitForDenied();
+      allow();
+      const before = gets.length;
+      setProps({ disabled: true });
+      find('');
+      act(() => changePage(1));
+      setProps({});
+      await settle();
+      expect(gets.length).toBe(before);
+      expectSafe(isListFailed(), 'Đang tắt thì dấu từ chối phải còn');
+    });
+
+    it('[Hồi quy] khách hàng đang chọn bị từ chối: tìm từ khóa khác không bỏ dấu đó, 0 GET chi tiết mới', async () => {
+      const { countOf } = setupDenied(403, () => false, { value: 77 });
+      await screen.findByTestId('source-error-customer');
+      expect(countOf('/customers/77')).toBe(1);
+      find('B');
+      await waitForList();
+      await settle();
+      expect(countOf('/customers/77')).toBe(1);
+      expectSafe(
+        screen.queryByTestId('source-error-customer') !== null,
+        'Dấu của khách hàng đang chọn phải còn',
+      );
+    });
+  });
+
   it('10-9.16: chi tiết bị từ chối mà có fallbackLabel thì dùng nó, không dùng tên trong trang', async () => {
     mockCustomers((path) => {
       if (path === '/customers/7') throw new ApiRequestError(403, 'FORBIDDEN', RAW_CANARY);
