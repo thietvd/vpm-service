@@ -1,4 +1,6 @@
-import type { Page as PwPage } from '@playwright/test';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import type { BrowserContext, Page as PwPage } from '@playwright/test';
 import type { EquipmentDetailDto, EquipmentLookupResult, UserPreferenceDto } from '@vpm/shared';
 import {
   expectExactIdSet,
@@ -33,6 +35,7 @@ import {
   createAndLoginRoleUser,
   createFourLevelStationTree,
   createStationViaApi,
+  createUserViaApi,
   type FourLevelStationTree,
 } from './teams.fixture';
 import {
@@ -1387,5 +1390,66 @@ test.describe('Real API E2E — EQ-01 Danh sách, bộ lọc, tra nhanh thiết 
     }
     await page.close();
     await limitedPage.close();
+  });
+
+  test('B-01: thân JSON hỏng thì lỗi của trợ giúp chỉ có câu cố định, không lộ nội dung', async ({
+    adminSession,
+    loginSession,
+    request,
+  }) => {
+    const canary = 'BIMATGIA';
+    const server = createServer((req, res) => {
+      res.writeHead(Number(req.url?.slice(1)), { 'Content-Type': 'application/json' });
+      res.end(`${canary}{"temp_password":"${canary}"`);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    const broken = (status: number) => request.get(`http://127.0.0.1:${port}/${status}`);
+    /** Mọi thứ báo cáo có thể in ra từ lỗi. */
+    const errorOf = async (action: () => Promise<unknown>) => {
+      try {
+        await action();
+      } catch (err) {
+        return err as Error;
+      }
+      throw new Error('Thân JSON hỏng thì phải báo lỗi');
+    };
+    try {
+      const raw = await errorOf(async () => (await broken(200)).json());
+      expectSafe(
+        raw.message.includes(canary),
+        'Lỗi gốc phải kèm nội dung thô, nếu không ca vô nghĩa',
+      );
+
+      const user = {
+        username: 'b01',
+        full_name: 'B-01',
+        role_codes: [],
+        station_ids: [],
+        all_stations: true,
+      };
+      // Đứng thay cho context, để phản hồi hỏng đi đúng qua fixture đăng nhập thật.
+      const context = { request: { fetch: () => broken(200) } } as unknown as BrowserContext;
+      for (const [action, label] of [
+        [async () => readJson(await broken(200), 'GET /me'), 'GET /me'],
+        [() => createUserViaApi(() => broken(201), adminSession, user), 'POST /users'],
+        [
+          () => loginSession(context, { username: 'b01', password: 'khong-dung' }),
+          'POST /auth/login',
+        ],
+      ] as const) {
+        const error = await errorOf(action);
+        expectSafe(
+          error.message === `Không đọc được phản hồi: ${label}`,
+          `${label}: thông báo phải là câu cố định`,
+        );
+        expectSafe(
+          error.cause === undefined && !(error.stack ?? '').includes(canary),
+          `${label}: lỗi không được giữ lỗi gốc hay nội dung thô`,
+        );
+      }
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 });
