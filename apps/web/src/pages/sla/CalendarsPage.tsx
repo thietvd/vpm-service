@@ -38,6 +38,7 @@ import {
   SLA_02_ALLOWED_FILTERS,
   type CalendarColumn,
 } from './sla-helpers';
+import { useReturnFocus } from './useReturnFocus';
 
 type ModalKind = 'create' | 'hours' | 'holidays';
 
@@ -116,6 +117,9 @@ export function CalendarsPage() {
       activeModalRef.current = null;
     };
   }, [modal]);
+
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  useReturnFocus(modal?.openSeq ?? null, headingRef);
 
   const prefs = useListPreferences({
     screenCode: 'SLA-02',
@@ -454,7 +458,9 @@ export function CalendarsPage() {
     <Stack gap="md">
       <Group justify="space-between" align="center" wrap="wrap" gap="sm">
         <Stack gap={4}>
-          <Title order={1}>{t('sla:calendars.title')}</Title>
+          <Title order={1} ref={headingRef} tabIndex={-1}>
+            {t('sla:calendars.title')}
+          </Title>
           <Text size="sm" c={tokens.colors.muted}>
             {t('sla:calendars.subtitle')}
           </Text>

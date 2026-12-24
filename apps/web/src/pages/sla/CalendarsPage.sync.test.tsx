@@ -144,6 +144,7 @@ function startServer(initial: WorkCalendarDto[]) {
 function renderPage(
   permissions: Permission[] = ['sla.manage', 'customer.view'],
   queryClient = createTestQueryClient(),
+  reactStrictMode = false,
 ) {
   const session = createFakeSession({ me: makeMe({ id: ME_ID, permissions }), scopeGeneration: 1 });
   const Wrapper = session.createWrapper(queryClient);
@@ -157,6 +158,7 @@ function renderPage(
         </MantineProvider>
       </I18nextProvider>
     </MemoryRouter>,
+    { reactStrictMode },
   );
   return { ...view, session, queryClient };
 }
@@ -933,6 +935,134 @@ describe('SLA-02 CalendarsPage: kiểm ngay trước khi ghi và vòng đời h�
       expectSafe(document.activeElement === target, 'Tiêu điểm phải ở chỗ người dùng đã chọn');
     },
   );
+
+  describe('#179-6: đóng hộp thì trả tiêu điểm', () => {
+    const heading = () => screen.getByRole('heading', { level: 1 });
+    const isFocused = (element: Element) => document.activeElement === element;
+
+    /** Mở hộp từ đúng nút đang giữ tiêu điểm, chờ Mantine đưa tiêu điểm vào hộp. Trả nút đó. */
+    async function openFromButton(kind: Kind): Promise<HTMLButtonElement> {
+      let opener: HTMLButtonElement;
+      if (kind === 'create') {
+        await waitForSafe(() => !createButton().disabled, 'Nút tạo phải mở khóa');
+        opener = createButton();
+      } else {
+        const row = await screen.findByTestId(`sla-calendar-row-${C}`);
+        const name = kind === 'hours' ? /Sửa giờ làm/ : /Sửa ngày lễ/;
+        opener = within(row).getByRole<HTMLButtonElement>('button', { name });
+        await waitForSafe(() => !opener.disabled, 'Thao tác trên dòng phải mở khóa');
+      }
+      act(() => opener.focus());
+      fireEvent.click(opener);
+      await waitForSafe(
+        () => screen.queryByRole('dialog')?.contains(document.activeElement) === true,
+        'Mở hộp thì tiêu điểm phải vào hộp',
+      );
+      return opener;
+    }
+
+    const CLOSERS = {
+      Escape: () => fireEvent.keyDown(document.activeElement!, { key: 'Escape' }),
+      'nút X': () => fireEvent.click(button('Đóng')),
+      Hủy: () => fireEvent.click(button('Hủy')),
+    };
+
+    it.each(
+      KINDS.flatMap((kind) =>
+        (['Escape', 'nút X', 'Hủy'] as const).flatMap((how) =>
+          [false, true].map((strict) => ({ kind, how, strict })),
+        ),
+      ),
+    )(
+      '$kind: đóng bằng $how thì về nút đã mở hộp, StrictMode: $strict',
+      async ({ kind, how, strict }) => {
+        startServer([makeCalendar()]);
+        renderPage(undefined, undefined, strict);
+        await screen.findByTestId(`sla-calendar-row-${C}`);
+        expectSafe(isFocused(document.body), 'Vào màn thì không được tự lấy tiêu điểm');
+        const opener = await openFromButton(kind);
+        CLOSERS[how]();
+        await waitForSafe(() => screen.queryByRole('dialog') === null, 'Hộp phải đóng');
+        expectSafe(isFocused(opener), 'Tiêu điểm phải về nút đã mở hộp');
+      },
+    );
+
+    it.each(['hours', 'holidays'] as const)(
+      '%s: lưu xong mà nút đã mở hộp còn khóa chờ tải lại thì về tiêu đề màn, tải xong vẫn ở đó',
+      async (kind) => {
+        const server = startServer([makeCalendar()]);
+        renderPage();
+        const opener = await openFromButton(kind);
+        makeDirty(kind);
+        const reload = createDeferred<WorkCalendarDto[]>();
+        server.nextGets.push(() => reload.promise);
+        fireEvent.click(button('Lưu'));
+        await waitForSafe(() => screen.queryByRole('dialog') === null, 'Lưu xong hộp phải đóng');
+        expect(opener.disabled).toBe(true);
+        expectSafe(isFocused(heading()), 'Tiêu điểm phải về tiêu đề màn');
+        await act(async () => {
+          reload.resolve(server.calendars);
+          await reload.promise;
+        });
+        await waitForSafe(() => !createButton().disabled, 'Tải xong thì màn phải mở khóa');
+        expectSafe(isFocused(heading()), 'Tải xong không được dời tiêu điểm');
+      },
+    );
+
+    it.each(['hours', 'holidays'] as const)(
+      '%s: dòng của nút đã mở hộp không còn thì về tiêu đề màn',
+      async (kind) => {
+        startServer([makeCalendar()]);
+        const { queryClient } = renderPage();
+        const opener = await openFromButton(kind);
+        act(() => {
+          queryClient.setQueryData(LIST_KEY, [makeCalendar({ customer_id: 23 })]);
+        });
+        await waitForSafe(() => !opener.isConnected, 'Dòng cũ phải bị gỡ');
+        CLOSERS['Hủy']();
+        await waitForSafe(() => screen.queryByRole('dialog') === null, 'Hộp phải đóng');
+        expectSafe(isFocused(heading()), 'Tiêu điểm phải về tiêu đề màn');
+      },
+    );
+
+    it('người dùng đã sang chỗ khác lúc hộp đóng thì giữ nguyên chỗ đó', async () => {
+      startServer([makeCalendar()]);
+      renderPage();
+      await openFromButton('hours');
+      const elsewhere = createButton();
+      act(() => elsewhere.focus());
+      act(() => modalSpy.props!.onClose());
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expectSafe(isFocused(elsewhere), 'Không được giành tiêu điểm của người dùng');
+    });
+
+    it('hộp khác đang mở thì không đưa tiêu điểm ra ngoài hộp đó', async () => {
+      startServer([makeCalendar()]);
+      renderPage();
+      await openFromButton('hours');
+      const { props } = modalSpy;
+      fireEvent.click(screen.getByRole('button', { name: 'Cột hiển thị', hidden: true }));
+      const other = () => screen.queryByRole('dialog', { name: 'Cột hiển thị' });
+      await waitForSafe(
+        () => other()?.contains(document.activeElement) === true,
+        'Phải mở hộp cột',
+      );
+      act(() => (document.activeElement as HTMLElement).blur());
+      act(() => props!.onClose());
+      expect(screen.queryAllByRole('dialog')).toHaveLength(1);
+      expectSafe(isFocused(document.body), 'Không được đưa tiêu điểm ra sau hộp đang mở');
+    });
+
+    it('rời hẳn màn khi hộp đang mở thì không đặt tiêu điểm', async () => {
+      startServer([makeCalendar()]);
+      const { unmount } = renderPage();
+      await openFromButton('hours');
+      const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+      unmount();
+      await act(() => Promise.resolve());
+      expect(focus.mock.calls.length).toBe(0);
+    });
+  });
 
   it.each(['hours', 'holidays'] as const)(
     '11-16.1d: %s: lịch không còn trong danh sách ngay trước khi gửi thì 0 lệnh ghi',
