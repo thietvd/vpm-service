@@ -86,7 +86,8 @@ export function EquipmentListPage() {
   });
 
   // Áp đúng một lần. Quay lại màn thì lấy trang và lọc vừa xem, không chờ gì thêm. Một nhóm danh mục
-  // lỗi thì prefs.isPending không bao giờ tắt, nên bắt đầu bằng lọc rỗng.
+  // lỗi thì prefs.isPending không bao giờ tắt, nên bắt đầu bằng lọc rỗng. Tùy chọn lỗi cũng bắt đầu
+  // bằng lọc rỗng, vì prefs.filters khi đó có thể là bản cũ còn trong cache.
   const isCatalogFailed = EQUIPMENT_CATALOG_GROUPS.some((group) => catalogs[group].isFailed);
   if (!filtersInitialized) {
     if (restored !== undefined) {
@@ -97,7 +98,7 @@ export function EquipmentListPage() {
       setFiltersInitialized(true);
     } else if (!prefs.isPending) {
       setFiltersInitialized(true);
-      setAppliedQuery(initialEquipmentQuery(prefs.filters));
+      setAppliedQuery(initialEquipmentQuery(prefs.error === null ? prefs.filters : {}));
     }
   }
 

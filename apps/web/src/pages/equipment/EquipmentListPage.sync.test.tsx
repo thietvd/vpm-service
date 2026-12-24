@@ -35,6 +35,7 @@ import {
   waitForRows,
   type Captured,
 } from '../../../test/helpers/equipment';
+import { createTestQueryClient } from '../../../test/helpers/query';
 import { waitForSafe } from '../../../test/helpers/safe-dom';
 import { http } from '../../api/http';
 import i18n from '../../i18n';
@@ -130,6 +131,71 @@ describe('EQ-01 EquipmentListPage, bất đồng bộ', () => {
         'Mọi GET phải không có lọc',
       );
       expectSafe(control('Số S/N').value === '', 'Ô S/N phải trống');
+    });
+  });
+
+  describe('cache còn tùy chọn cũ có lọc, GET tùy chọn lỗi 500', () => {
+    const SAVED = {
+      screen_code: 'EQ-01',
+      columns_json: null,
+      filters_json: { equipment_status: 'IN_USE', has_sla: false },
+    };
+
+    /** GET tùy chọn đầu tiên bị giữ rồi trả 500, các GET sau trả đúng bản đã lưu. */
+    async function renderStalePreferences() {
+      const held = createDeferred<void>();
+      let isFirst = true;
+      const api = mockEquipmentApi({
+        equipment: [VTM, CDM],
+        preference: SAVED,
+        handler: ({ path }) => {
+          if (path !== '/me/preferences' || !isFirst) return NOT_HANDLED;
+          isFirst = false;
+          return held.promise;
+        },
+      });
+      const queryClient = createTestQueryClient();
+      queryClient.setQueryData(['preferences', 'getPreference', ME_ID, 'EQ-01'], SAVED);
+      renderEquipment({ queryClient });
+      await waitForSafe(() => !control('Loại máy').disabled, 'Danh mục phải tải xong');
+      await settle();
+      expectSafe(api.gets('/equipment').length === 0, 'Tùy chọn chưa về thì chưa đọc danh sách');
+      held.reject(apiError(500, 'INTERNAL_ERROR'));
+      await waitForSafe(() => api.gets('/equipment').length > 0, 'Phải đọc danh sách');
+      return api;
+    }
+
+    it('12-10: danh sách mở với lọc rỗng, không áp lọc cũ trong cache', async () => {
+      const { gets } = await renderStalePreferences();
+      expectSafe(
+        queryIs(gets('/equipment')[0]?.query, FIRST_PAGE),
+        'GET đầu tiên không được có lọc nào',
+      );
+      await waitForRows([101, 102]);
+    });
+
+    it('12-10: thử lại tùy chọn thành công thì không ghi đè lọc người dùng đã áp', async () => {
+      const { gets } = await renderStalePreferences();
+      await waitForRows([101, 102]);
+      await pick('Dòng máy', 'Dòng VTM');
+      await waitForRows([101]);
+      fireEvent.click(buttons('Cột hiển thị')[0]!);
+      await waitForSafe(() => buttons('Thử lại').length === 1, 'Hộp cột phải báo lỗi tùy chọn');
+      fireEvent.click(buttons('Thử lại')[0]!);
+      await waitForSafe(
+        () => buttons('Lưu tùy chọn')[0]?.disabled === false,
+        'Tùy chọn phải tải lại được',
+      );
+      await settle();
+      expectSafe(gets('/me/preferences').length === 2, 'Thử lại phải gửi đúng một GET tùy chọn');
+      expectSafe(
+        queryIs(gets('/equipment').at(-1)?.query, VTM_PAGE),
+        'Lọc của người dùng phải giữ nguyên',
+      );
+      // Hộp cột cũng có ô tích nhãn "Dòng máy", nên đóng hộp rồi mới đọc ô lọc.
+      fireEvent.click(buttons('Đóng')[0]!);
+      await waitForSafe(() => screen.queryByRole('dialog') === null, 'Hộp cột phải đóng');
+      expectSafe(control('Dòng máy').value === 'Dòng VTM', 'Ô lọc phải giữ nguyên');
     });
   });
 
