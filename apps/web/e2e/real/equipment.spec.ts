@@ -1497,11 +1497,11 @@ test.describe('Real API E2E — EQ-01 Danh sách, bộ lọc, tra nhanh thiết 
         const error = await errorOf(action);
         expectSafe(
           error.message === `Không đọc được phản hồi: ${label}`,
-          `${label}: thông báo phải là câu cố định`,
+          'Thông báo của trợ giúp phải là câu cố định',
         );
         expectSafe(
           error.cause === undefined && !(error.stack ?? '').includes(canary),
-          `${label}: lỗi không được giữ lỗi gốc hay nội dung thô`,
+          'Lỗi của trợ giúp không được giữ lỗi gốc hay nội dung thô',
         );
       }
     } finally {
