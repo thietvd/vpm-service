@@ -59,8 +59,6 @@ const FORBIDDEN_STRINGS = [
   '/bao-cao',
   '/dashboard/widget',
   '/reports/tickets',
-  '/tickets',
-  '/me/tickets',
   '/emails',
   'ktv-bottom-nav',
   'mantine-BarChart',
@@ -88,7 +86,55 @@ function findForbiddenByteMatches(dir: string): Array<{ file: string; token: str
   return hits;
 }
 
+/** Chỉ cho đường lịch sử ticket của một máy, viết liền trong một template literal. */
+const ALLOWED_TICKET_BEFORE = /`\/equipment\/\$\{[^{}`]{1,80}\}$/;
+const ALLOWED_TICKET_AFTER = /^`/;
+
+function findTicketApiMatches(dir: string): Array<{ file: string; token: string }> {
+  const token = '/tickets';
+  const hits: Array<{ file: string; token: string }> = [];
+  for (const file of collectFiles(dir)) {
+    const text = readFileSync(file).toString('latin1');
+    for (let at = text.indexOf(token); at !== -1; at = text.indexOf(token, at + token.length)) {
+      const before = text.slice(Math.max(0, at - 120), at);
+      const after = text.slice(at + token.length, at + token.length + 1);
+      if (!ALLOWED_TICKET_BEFORE.test(before) || !ALLOWED_TICKET_AFTER.test(after)) {
+        hits.push({ file: path.relative(dir, file), token });
+      }
+    }
+  }
+  return hits;
+}
+
 describe('Production build vs Demo build isolation (Điểm cần soát 1 & W4)', () => {
+  const scanTicketApi = (source: string) => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'vpm-ticket-scan-'));
+    try {
+      writeFileSync(path.join(tmpDir, 'bundle.js'), `const a=(e)=>http.get(${source});`, 'utf8');
+      return findTicketApiMatches(tmpDir);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  };
+
+  it('13-N1: cho qua đúng đường lịch sử ticket của một máy', () => {
+    expect(scanTicketApi('`/equipment/${e}/tickets`')).toEqual([]);
+    expect(scanTicketApi('`/equipment/${encodeURIComponent(String(e))}/tickets`')).toEqual([]);
+  });
+
+  it.each([
+    '`/tickets`',
+    '`/tickets/${e}`',
+    '`/me/tickets`',
+    '`/customers/${e}/tickets`',
+    '`/equipment/${e}/tickets/export`',
+    '`/equipment/${e}/tickets?x=1`',
+    '`${p(e)}/tickets`',
+    '"/equipment/"+e+"/tickets"',
+  ])('13-N1: bắt đường ticket khác: %s', (source) => {
+    expect(scanTicketApi(source)).toEqual([{ file: 'bundle.js', token: '/tickets' }]);
+  });
+
   it('byte scanner catches forbidden tokens in .map, .svg, and extensionless files', () => {
     const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'vpm-scan-check-'));
     try {
@@ -220,6 +266,7 @@ describe('Production build vs Demo build isolation (Điểm cần soát 1 & W4)'
       const files = collectFiles(prodOutDir);
       expect(files.length).toBeGreaterThan(0);
       expect(findForbiddenByteMatches(prodOutDir)).toEqual([]);
+      expect(findTicketApiMatches(prodOutDir)).toEqual([]);
     } finally {
       rmSync(prodOutDir, { recursive: true, force: true });
     }
