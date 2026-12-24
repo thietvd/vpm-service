@@ -251,8 +251,8 @@ describe('SLA-01 CustomerConfigPanel: hủy chồng và nguồn đổi khi đang
 
       await markStale();
       expectChoiceKeptAndLocked();
-      expectSafe(
-        screen.queryByTestId('sla-config-retry-base') !== null,
+      await waitForSafe(
+        () => screen.queryByTestId('sla-config-retry-base') !== null,
         'Nguồn bị đánh dấu cũ phải có nút Tải lại',
       );
       fireEvent.click(screen.getByTestId('sla-config-retry-base'));
