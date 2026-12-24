@@ -51,6 +51,40 @@ describe('useSettledQuery (R-08)', () => {
     expect(count.renders).toBe(2);
   });
 
+  it('khóa của chính thành phần bị xóa rồi được useQuery tạo lại lúc dựng: không cảnh báo', () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const queryClient = createTestQueryClient();
+    queryClient.setQueryData(KEY, 'cũ');
+    const { result } = renderHook(
+      () => {
+        useQuery({ queryKey: KEY, queryFn: () => 'mới', enabled: false });
+        return useSettledQuery<string>(KEY);
+      },
+      { wrapper: hookWrapper(queryClient) },
+    );
+    expect(result.current).toBe('cũ');
+    act(() => queryClient.removeQueries({ queryKey: KEY }));
+    expectSafe(
+      queryClient.getQueryCache().find({ queryKey: KEY }) !== undefined,
+      'useQuery phải tạo lại truy vấn cùng khóa',
+    );
+    expectSafe(consoleError.mock.calls.length === 0, 'React không được cảnh báo khi dựng');
+    expect(result.current).toBeUndefined();
+    act(() => {
+      queryClient.setQueryData(KEY, 'mới');
+    });
+    expect(result.current).toBe('mới');
+  });
+
+  it('truy vấn được tạo sẵn dữ liệu (chỉ có sự kiện tạo) thì hook có bản đó', () => {
+    const { result, queryClient } = renderSettled();
+    act(() => queryClient.removeQueries({ queryKey: KEY }));
+    act(() => {
+      queryClient.getQueryCache().build(queryClient, { queryKey: KEY, initialData: 'mới' });
+    });
+    expect(result.current).toBe('mới');
+  });
+
   it('đánh dấu cũ thì hết bản dùng được, tải lại xong thì có bản mới', async () => {
     const { result, queryClient } = renderSettled();
     await act(() => queryClient.invalidateQueries({ queryKey: KEY, refetchType: 'none' }));

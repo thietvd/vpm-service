@@ -14,9 +14,15 @@ export function useSettledQuery<T>(queryKey: QueryKey): T | undefined {
   const subscribe = useCallback(
     (listener: () => void) =>
       queryClient.getQueryCache().subscribe((event) => {
-        if (event.query.queryHash === queryHash) {
-          listener();
+        if (event.query.queryHash !== queryHash) {
+          return;
         }
+        // useQuery có thể tạo lại đúng khóa này ngay trong lúc dựng, sau khi khóa bị xóa. Truy vấn
+        // mới chưa có dữ liệu thì kết quả vẫn là undefined như lúc chưa có, nên không cần báo.
+        if (event.type === 'added' && event.query.state.data === undefined) {
+          return;
+        }
+        listener();
       }),
     [queryClient, queryHash],
   );
