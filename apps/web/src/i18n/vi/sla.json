@@ -91,6 +91,105 @@
       "discardAndSwitch": "Bỏ thay đổi và chuyển"
     }
   },
+  "calendars": {
+    "title": "Lịch làm việc và ngày lễ",
+    "subtitle": "Quản lý giờ làm việc và ngày lễ dùng để tính SLA.",
+    "priorityNote": "Thứ tự ưu tiên: khách hàng tại trạm → khách hàng → trạm → mặc định. Hai lượt có trạm xét từ trạm của máy lên trạm gốc.",
+    "ownHolidaysNote": "Lịch này không lấy thêm ngày lễ của lịch khác.",
+    "summaryCount_one": "Tổng {{count}} lịch",
+    "summaryCount_other": "Tổng {{count}} lịch",
+    "empty": "Chưa có lịch làm việc nào. Bấm Thêm lịch để tạo mới.",
+    "dayOff": "Nghỉ",
+    "hoursRange": "{{start}}–{{end}}",
+    "effectiveSince": "Áp dụng từ {{time}}",
+    "pendingBadge": "Chưa áp dụng",
+    "pendingNote": "Trước thời điểm này hệ thống dùng bản cũ hơn hoặc lịch của phạm vi ưu tiên thấp hơn.",
+    "nameLoading": "Đang tải tên…",
+    "nameLoadError": "Chưa tải được tên",
+    "customerNameNeedsPermission": "Cần quyền customer.view để xem tên",
+    "stationOutOfScope": "Trạm ngoài phạm vi được xem",
+    "awaitingReload": "Đã lưu, chưa tải lại được danh sách lịch làm việc. Vui lòng thử tải lại.",
+    "reloadList": "Tải lại",
+    "scopes": {
+      "CUSTOMER_STATION": "Khách hàng tại trạm",
+      "CUSTOMER": "Khách hàng",
+      "STATION": "Trạm",
+      "DEFAULT": "Mặc định"
+    },
+    "days": {
+      "weekday": "Ngày thường (thứ Hai đến thứ Sáu)",
+      "saturday": "Thứ Bảy",
+      "sunday": "Chủ nhật"
+    },
+    "columns": {
+      "scope": "Phạm vi",
+      "customer": "Khách hàng",
+      "station": "Trạm",
+      "weekday": "Ngày thường",
+      "saturday": "Thứ Bảy",
+      "sunday": "Chủ nhật",
+      "holidays": "Số ngày lễ",
+      "effective_from": "Thời điểm áp dụng",
+      "version": "Phiên bản",
+      "actions": "Thao tác"
+    },
+    "actions": {
+      "create": "Thêm lịch",
+      "editHours": "Sửa giờ làm",
+      "editHoursOf": "Sửa giờ làm, lịch số {{index}} ({{scope}})",
+      "editHolidays": "Ngày lễ",
+      "editHolidaysOf": "Sửa ngày lễ, lịch số {{index}} ({{scope}})",
+      "save": "Lưu",
+      "cancel": "Hủy"
+    },
+    "notices": {
+      "create": "Đã tạo lịch làm việc.",
+      "hours": "Đã lưu giờ làm việc.",
+      "holidays": "Đã lưu ngày lễ."
+    },
+    "form": {
+      "createTitle": "Thêm lịch làm việc",
+      "editTitle": "Sửa giờ làm việc",
+      "baseUnavailable": "Chưa có bản mới nhất của lịch này. Hãy tải lại trước khi lưu.",
+      "listUnavailable": "Chưa có danh sách lịch mới nhất. Hãy tải lại trước khi lưu.",
+      "editingScope": "Đang sửa lịch:",
+      "scope": "Phạm vi áp dụng",
+      "duplicateScope": "Phạm vi này đã có lịch.",
+      "station": "Trạm",
+      "stationPlaceholder": "Chọn trạm",
+      "stationLoading": "Đang tải danh sách trạm…",
+      "stationLoadError": "Chưa tải được danh sách trạm.",
+      "start": "Giờ bắt đầu",
+      "end": "Giờ kết thúc",
+      "startOf": "{{day}} – giờ bắt đầu",
+      "endOf": "{{day}} – giờ kết thúc",
+      "dayOffOf": "{{day}} nghỉ cả ngày"
+    },
+    "effective": {
+      "label": "Thời điểm áp dụng",
+      "now": "Áp dụng ngay khi lưu",
+      "keep": "Giữ thời điểm đã hẹn ({{time}})",
+      "at": "Chọn thời điểm",
+      "local": "Ngày giờ áp dụng (giờ Việt Nam)",
+      "earliest": "Không sớm hơn {{time}}, là thời điểm của bản hiện có.",
+      "resetNotice": "Thời điểm bạn chọn không dùng được với bản mới nên đã đưa về mặc định. Hãy kiểm tra lại trước khi lưu."
+    },
+    "holidays": {
+      "title": "Ngày lễ của lịch",
+      "count": "{{total}}/{{max}} ngày lễ",
+      "empty": "Chưa có ngày lễ. Bấm Thêm ngày lễ để khai.",
+      "emptyYear": "Năm này chưa có ngày lễ.",
+      "year": "Lọc theo năm",
+      "allYears": "Tất cả các năm",
+      "add": "Thêm ngày lễ",
+      "date": "Ngày",
+      "name": "Tên ngày lễ",
+      "dateOf": "Ngày, dòng {{index}}",
+      "nameOf": "Tên ngày lễ, dòng {{index}}",
+      "remove": "Xóa",
+      "removeOf": "Xóa ngày lễ, dòng {{index}}"
+    }
+  },
   "stale": {
     "title": "Dữ liệu đã được cập nhật ở nơi khác",
     "detectedMessage": "Bản ghi này đã thay đổi trước khi bạn lưu. Hãy tải bản mới nhất để ghép hoặc thay thế bản đang nhập.",

@@ -9,6 +9,26 @@ export type SlaLevelColumn = (typeof SLA_LEVEL_COLUMNS)[number];
 
 export const SLA_01_ALLOWED_FILTERS: Readonly<Record<string, 'boolean' | readonly string[]>> = {};
 
+export const CALENDAR_COLUMNS = [
+  'customer',
+  'station',
+  'weekday',
+  'saturday',
+  'sunday',
+  'holidays',
+  'effective_from',
+  'version',
+] as const;
+
+export type CalendarColumn = (typeof CALENDAR_COLUMNS)[number];
+
+/** Màn SLA-02 dùng `tableKey: 'calendars'` nên tên cột lưu có tiền tố. */
+export const SLA_02_ALLOWED_COLUMNS: readonly string[] = CALENDAR_COLUMNS.map(
+  (column) => `calendars.${column}`,
+);
+
+export const SLA_02_ALLOWED_FILTERS: Readonly<Record<string, 'boolean' | readonly string[]>> = {};
+
 export function formatMinutesAsHours(raw: string): string | null {
   const trimmed = raw.trim();
   if (!/^\d+$/.test(trimmed)) {

@@ -5,8 +5,11 @@ import {
   buildCalendarUpdate,
   buildHolidaysUpdate,
   calendarScope,
+  carryEffectiveChoice,
   defaultEffectiveChoice,
   draftFromHours,
+  earliestEffectiveLocal,
+  formatYmd,
   mergeHolidays,
   mergeHoursDraft,
   resolveEffectiveFrom,
@@ -386,5 +389,49 @@ describe('pages/sla/calendar-form (11-F7 to 11-F10)', () => {
     ]);
     expect(new Set(r5.merged.map((r) => r.date)).size).toBe(r5.merged.length);
     expect(new Set(r5.merged.map((r) => r.key)).size).toBe(r5.merged.length);
+  });
+
+  it('11-11.6: carryEffectiveChoice giữ lựa chọn còn dùng được, đưa lựa chọn hỏng về mặc định của bản mới', () => {
+    const active = makeCalendar({ effective_from: '2026-12-10T08:00:00+07:00' });
+    const pending = makeCalendar({ effective_from: '2027-02-01T08:00:00+07:00' });
+    const atEarlier = { mode: 'at', local: '2027-01-15T08:00' } as const;
+    const atLater = { mode: 'at', local: '2027-03-01T08:00' } as const;
+
+    expect(carryEffectiveChoice({ mode: 'now' }, active, FIXED_NOW)).toStrictEqual({
+      choice: { mode: 'now' },
+      reset: false,
+    });
+    expect(carryEffectiveChoice({ mode: 'now' }, pending, FIXED_NOW)).toStrictEqual({
+      choice: { mode: 'keep' },
+      reset: true,
+    });
+    expect(carryEffectiveChoice({ mode: 'keep' }, pending, FIXED_NOW)).toStrictEqual({
+      choice: { mode: 'keep' },
+      reset: false,
+    });
+    expect(carryEffectiveChoice({ mode: 'keep' }, active, FIXED_NOW)).toStrictEqual({
+      choice: { mode: 'now' },
+      reset: true,
+    });
+    expect(carryEffectiveChoice(atEarlier, active, FIXED_NOW)).toStrictEqual({
+      choice: atEarlier,
+      reset: false,
+    });
+    expect(carryEffectiveChoice(atEarlier, pending, FIXED_NOW)).toStrictEqual({
+      choice: { mode: 'keep' },
+      reset: true,
+    });
+    expect(carryEffectiveChoice(atLater, pending, FIXED_NOW)).toStrictEqual({
+      choice: atLater,
+      reset: false,
+    });
+  });
+
+  it('11-9: phút sớm nhất theo +07:00, làm tròn lên khi có giây lẻ; ngày thuần không qua múi giờ', () => {
+    const at = (effective_from: string) => earliestEffectiveLocal(makeCalendar({ effective_from }));
+    expect(at('2027-01-10T08:00:00+07:00')).toBe('2027-01-10T08:00');
+    expect(at('2027-01-10T08:00:30+07:00')).toBe('2027-01-10T08:01');
+    expect(at('2026-12-31T17:30:00Z')).toBe('2027-01-01T00:30');
+    expect(formatYmd('2027-01-01')).toBe('01/01/2027');
   });
 });
