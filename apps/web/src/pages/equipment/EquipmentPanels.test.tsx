@@ -1,19 +1,38 @@
 import { MantineProvider } from '@mantine/core';
 import type { QueryClient } from '@tanstack/react-query';
-import type { EquipmentDetailDto } from '@vpm/shared';
+import type { AuditLogDto, EquipmentDetailDto, EquipmentModuleNodeDto } from '@vpm/shared';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import { describe, it, vi } from 'vitest';
-import { expectSafe } from '../../../e2e/helpers-core';
-import { equipmentSession, setupEquipmentTests } from '../../../test/helpers/equipment';
-import { factOf } from '../../../test/helpers/equipment-detail';
-import { makeEquipmentDetail, readyCatalogs } from '../../../test/helpers/equipment-form';
+import { expectExactIdSet, expectSafe } from '../../../e2e/helpers-core';
+import {
+  apiError,
+  equipmentSession,
+  NOT_HANDLED,
+  openPage,
+  pageShows,
+  queryIs,
+  refetchInBackground,
+  settle,
+  setupEquipmentTests,
+} from '../../../test/helpers/equipment';
+import {
+  factOf,
+  mockEquipmentDetailApi,
+  type DetailMockOptions,
+} from '../../../test/helpers/equipment-detail';
+import { makeEquipmentDetail, PRICES, readyCatalogs } from '../../../test/helpers/equipment-form';
 import { createTestQueryClient } from '../../../test/helpers/query';
+import { waitForSafe } from '../../../test/helpers/safe-dom';
 import type { FakeSessionController } from '../../../test/helpers/session';
 import i18n from '../../i18n';
+import { useGetEquipment } from '../../queries/equipment-detail';
 import { vpmTheme } from '../../theme/theme';
+import { EquipmentPartsPanel, EquipmentTicketsPanel } from './EquipmentHistoryPanels';
 import { EquipmentBasicPanel, EquipmentInstallPanel } from './EquipmentInfoPanels';
+import { EquipmentLogPanel } from './EquipmentLogPanel';
+import { EquipmentModulesPanel } from './EquipmentModulesPanel';
 
 interface PanelContext {
   session?: FakeSessionController;
@@ -221,4 +240,447 @@ describe('Khối cơ bản và lắp đặt', () => {
       'Khối cơ bản không được có nút',
     );
   });
+});
+
+const DETAIL_PATH = '/equipment/101';
+const DETAIL_KEY = ['equipment', 'getEquipment', 5, 101];
+const SERVER_ERROR = 'Máy chủ gặp sự cố. Vui lòng thử lại sau.';
+
+function makeModule(overrides: Partial<EquipmentModuleNodeDto> = {}): EquipmentModuleNodeDto {
+  return {
+    id: 1,
+    equipment_id: 101,
+    parent_id: null,
+    sparepart_code: 'LK-1',
+    description: null,
+    brand: null,
+    model_type: null,
+    serial_no: null,
+    factory_serial_no: null,
+    hardware_version: null,
+    software_version: null,
+    made_date: null,
+    warranty_start: null,
+    warranty_end: null,
+    ticket_id: null,
+    created_at: '2026-12-20T08:00:00Z',
+    updated_at: '2026-12-20T08:00:00Z',
+    children: [],
+    ...overrides,
+  };
+}
+
+function makeLog(overrides: Partial<AuditLogDto> = {}): AuditLogDto {
+  return {
+    id: 1,
+    entity: 'equipment',
+    entity_id: '101',
+    field: 'note',
+    old_value: null,
+    new_value: 'Ghi chú mới',
+    user_id: 7,
+    at: '2026-12-20T08:00:00Z',
+    source: 'WEB',
+    ...overrides,
+  };
+}
+const manyLogs = (count: number) =>
+  Array.from({ length: count }, (_, index) => makeLog({ id: index + 1 }));
+
+/** Như trang: có chi tiết rồi mới dựng các khối, và chi tiết vẫn đang được theo dõi. */
+function DetailSource({ children }: { children: ReactNode }) {
+  const { data } = useGetEquipment(101);
+  return data === undefined ? null : children;
+}
+
+/** Dựng cả ba khối tự đọc và chờ mọi khối hiện xong. */
+async function renderReading(options: DetailMockOptions = {}, context: PanelContext = {}) {
+  const api = mockEquipmentDetailApi(options);
+  const view = renderPanels(
+    <DetailSource>
+      <EquipmentModulesPanel equipmentId={101} />
+      <EquipmentTicketsPanel equipmentId={101} />
+      <EquipmentLogPanel equipmentId={101} />
+    </DetailSource>,
+    context,
+  );
+  await waitForSafe(
+    () => screen.queryByTestId('equipment-log') !== null,
+    'Có chi tiết thì phải dựng các khối',
+  );
+  await settle();
+  return { ...api, ...view };
+}
+
+const panelText = (testId: string) => screen.getByTestId(testId).textContent ?? '';
+const retryIn = (testId: string) =>
+  within(screen.getByTestId(testId)).queryByRole('button', { name: 'Thử lại' });
+
+const MODULE_CANARY = 'LK-CANARY-1';
+const LOG_CANARY = 'GIA-TRI-CANARY-1';
+/** Ba khối tự đọc. `shown` là chữ hiện khi khối đọc xong. */
+const READING_PANELS = [
+  {
+    name: 'module',
+    testId: 'equipment-modules',
+    path: '/equipment/101/modules',
+    key: ['equipment', 'getEquipmentModules', 5, 101],
+    shown: MODULE_CANARY,
+  },
+  {
+    name: 'ticket',
+    testId: 'equipment-tickets',
+    path: '/equipment/101/tickets',
+    key: ['equipment', 'getEquipmentTickets', 5, 101, { page: 1, page_size: 20 }],
+    shown: 'Chưa có ticket nào.',
+  },
+  {
+    name: 'nhật ký',
+    testId: 'equipment-log',
+    path: '/equipment/101/log',
+    key: ['equipment', 'getEquipmentLog', 5, 101, { page: 1, page_size: 20 }],
+    shown: LOG_CANARY,
+  },
+];
+const READING_DATA: DetailMockOptions = {
+  modules: [makeModule({ sparepart_code: MODULE_CANARY })],
+  log: [makeLog({ new_value: LOG_CANARY })],
+};
+
+describe('Khối module, ticket, linh kiện', () => {
+  setupEquipmentTests();
+
+  it('13-5: cây module ba tầng đúng cha con', async () => {
+    await renderReading({
+      modules: [
+        makeModule({
+          id: 1,
+          children: [
+            makeModule({
+              id: 2,
+              parent_id: 1,
+              children: [makeModule({ id: 3, parent_id: 2 })],
+            }),
+            makeModule({ id: 4, parent_id: 1 }),
+          ],
+        }),
+        makeModule({ id: 5 }),
+      ],
+    });
+
+    const items = Array.from(document.querySelectorAll('li[data-module-id]'));
+    const parentOf = (item: Element) =>
+      item.parentElement?.closest('li')?.getAttribute('data-module-id') ?? 'gốc';
+    expectSafe(
+      items.map((item) => `${item.getAttribute('data-module-id')}<${parentOf(item)}`).join() ===
+        '1<gốc,2<1,3<2,4<1,5<gốc',
+      'Mỗi module phải nằm đúng dưới module cha',
+    );
+  });
+
+  it('13-5: module hiện đủ trường, trừ mã ticket', async () => {
+    await renderReading({
+      modules: [
+        makeModule({
+          description: 'Mô tả mẫu',
+          brand: 'Hãng LK',
+          model_type: 'Kiểu LK',
+          serial_no: 'MS-1',
+          factory_serial_no: 'MF-1',
+          hardware_version: 'HW-1',
+          software_version: 'SW-9',
+          made_date: '2024-02-03',
+          warranty_start: '2025-01-02',
+          warranty_end: '2027-01-02',
+          ticket_id: 776655,
+        }),
+      ],
+    });
+
+    expectFacts('equipment-modules', [
+      ['Mã linh kiện', 'LK-1'],
+      ['Mô tả', 'Mô tả mẫu'],
+      ['Hãng', 'Hãng LK'],
+      ['Kiểu', 'Kiểu LK'],
+      ['Số S/N', 'MS-1'],
+      ['S/N nhà máy', 'MF-1'],
+      ['Phiên bản phần cứng', 'HW-1'],
+      ['Phiên bản phần mềm', 'SW-9'],
+      ['Ngày sản xuất', '03/02/2024'],
+      ['Bảo hành', '02/01/2025 – 02/01/2027'],
+    ]);
+    expectSafe(!pageShows('776655'), 'Không hiện mã ticket của module');
+  });
+
+  it('13-5: trường trống của module ra dấu gạch', async () => {
+    await renderReading({ modules: [makeModule()] });
+    expectFacts('equipment-modules', [
+      ['Mô tả', '—'],
+      ['Hãng', '—'],
+      ['Kiểu', '—'],
+      ['Số S/N', '—'],
+      ['S/N nhà máy', '—'],
+      ['Phiên bản phần cứng', '—'],
+      ['Phiên bản phần mềm', '—'],
+      ['Ngày sản xuất', '—'],
+      ['Bảo hành', '—'],
+    ]);
+  });
+
+  it('13-1: khối trống có câu riêng, có bản tiếng Anh', async () => {
+    await renderReading();
+    const emptyTexts = () =>
+      ['equipment-modules', 'equipment-tickets', 'equipment-log'].map(panelText).join('|');
+
+    expectSafe(
+      emptyTexts() ===
+        [
+          'Cây moduleMáy chưa có dữ liệu module.',
+          'Lịch sử ticketChưa có ticket nào.',
+          'Nhật ký thay đổiCột hiển thịChưa có thay đổi nào.',
+        ].join('|'),
+      'Khối trống phải có câu riêng',
+    );
+    await act(() => i18n.changeLanguage('en'));
+    expectSafe(
+      emptyTexts() ===
+        [
+          'Module treeThis machine has no module data.',
+          'Ticket historyNo tickets yet.',
+          'Change logVisible columnsNo changes yet.',
+        ].join('|'),
+      'Câu của khối trống phải có bản tiếng Anh',
+    );
+  });
+
+  it('13-3: khối linh kiện có câu báo và không gọi API nào', async () => {
+    const { requests } = mockEquipmentDetailApi();
+    renderPanels(<EquipmentPartsPanel />);
+    await settle();
+
+    expectSafe(
+      panelText('equipment-parts').includes('Chưa có dữ liệu. Phần này có từ giai đoạn 3.'),
+      'Khối linh kiện phải báo chưa có dữ liệu',
+    );
+    expectSafe(requests.length === 0, 'Khối linh kiện không được gọi API');
+  });
+});
+
+describe('Khối nhật ký', () => {
+  setupEquipmentTests();
+
+  const LOG_PATH = '/equipment/101/log';
+  const logHeaders = () =>
+    Array.from(
+      screen.getByTestId('equipment-log').querySelectorAll('th'),
+      (item) => item.textContent,
+    ).join('|');
+  const logIds = () =>
+    screen.queryAllByTestId('audit-log-row').map((row) => Number(row.dataset['auditId']));
+  const logCell = (id: number, column: string) =>
+    document.querySelector(`[data-audit-id="${id}"] [data-audit-col="${column}"]`)?.textContent;
+
+  it('13-6: không có cột mã đối tượng', async () => {
+    await renderReading({ log: [makeLog({ entity_id: 'MA-DOI-TUONG-1' })] });
+    expectSafe(
+      logHeaders() === 'Thời điểm|Người thực hiện|Nguồn|Thực thể|Trường|Giá trị cũ|Giá trị mới',
+      'Nhật ký phải có đúng bảy cột',
+    );
+    expectSafe(!pageShows('MA-DOI-TUONG-1'), 'Không hiện mã đối tượng');
+  });
+
+  it('13-6: mỗi trang 20 dòng, chỉ gửi trang và cỡ trang', async () => {
+    const { gets } = await renderReading({ log: manyLogs(21) });
+    expectExactIdSet(
+      logIds(),
+      Array.from({ length: 20 }, (_, index) => index + 1),
+      'Trang đầu của nhật ký',
+      { ordered: true },
+    );
+
+    await openPage(2);
+    await waitForSafe(() => logIds().join() === '21', 'Trang 2 phải còn một dòng');
+    expectSafe(gets(LOG_PATH).length === 2, 'Mỗi trang đọc đúng một lần');
+    expectSafe(
+      queryIs(gets(LOG_PATH)[0]?.query, { page: 1, page_size: 20 }) &&
+        queryIs(gets(LOG_PATH)[1]?.query, { page: 2, page_size: 20 }),
+      'Nhật ký chỉ được gửi trang và cỡ trang',
+    );
+  });
+
+  it('13-6: cột hiện theo tùy chọn đã lưu của bảng nhật ký', async () => {
+    await renderReading({
+      log: [makeLog()],
+      handler: ({ method, path }) =>
+        method === 'GET' && path === '/me/preferences'
+          ? {
+              screen_code: 'EQ-02',
+              columns_json: ['contacts.title', 'log.at', 'log.field'],
+              filters_json: null,
+            }
+          : NOT_HANDLED,
+    });
+    expectSafe(logHeaders() === 'Thời điểm|Trường', 'Nhật ký phải theo cột đã lưu của nó');
+  });
+
+  it('13-6: trang vượt trang cuối thì về trang cuối', async () => {
+    const log = manyLogs(41);
+    const { queryClient } = await renderReading({ log });
+    await openPage(3);
+    await waitForSafe(() => logIds().join() === '41', 'Phải tới được trang 3');
+
+    log.splice(25);
+    act(() =>
+      refetchInBackground(queryClient, [
+        'equipment',
+        'getEquipmentLog',
+        5,
+        101,
+        { page: 3, page_size: 20 },
+      ]),
+    );
+    await waitForSafe(() => logIds().join() === '21,22,23,24,25', 'Phải về trang cuối còn lại');
+  });
+
+  it('13-6b: [Hồi quy] dòng đổi giá hiện đúng dữ liệu máy chủ trả, không lọc dòng nào', async () => {
+    await renderReading({
+      log: [
+        makeLog({
+          id: 11,
+          field: 'list_price',
+          old_value: String(PRICES.settlement_price),
+          new_value: String(PRICES.cost_price),
+        }),
+        makeLog({ id: 12, field: 'cost_price', old_value: '***', new_value: '***' }),
+        makeLog({ id: 13 }),
+      ],
+    });
+
+    expectExactIdSet(logIds(), [11, 12, 13], 'Dòng nhật ký', { ordered: true });
+    expectSafe(
+      logCell(11, 'old_value') === '99.5' && logCell(11, 'new_value') === '12.25',
+      'Dòng đổi giá phải hiện cả giá trị cũ và mới',
+    );
+    expectSafe(
+      logCell(12, 'old_value') === '***' && logCell(12, 'new_value') === '***',
+      'Dòng máy chủ đã che phải hiện dấu che',
+    );
+    expectSafe(
+      screen.getByTestId('audit-table-total').textContent === 'Tổng 3 bản ghi',
+      'Tổng số phải đúng như máy chủ trả',
+    );
+  });
+});
+
+describe('Ba khối tự đọc nguồn', () => {
+  setupEquipmentTests();
+
+  it.each(READING_PANELS)(
+    '13-7: khối $name lỗi 500 thì chỉ khối đó báo lỗi, thử lại chỉ gọi khối đó',
+    async ({ testId, path, shown }) => {
+      let isFailing = true;
+      const { requests } = await renderReading({
+        ...READING_DATA,
+        handler: (request) => {
+          if (request.path === path && isFailing) throw apiError(500, 'INTERNAL_ERROR');
+          return NOT_HANDLED;
+        },
+      });
+
+      expectSafe(panelText(testId).includes(SERVER_ERROR), 'Khối lỗi phải hiện câu lỗi');
+      for (const other of READING_PANELS.filter((item) => item.testId !== testId)) {
+        expectSafe(panelText(other.testId).includes(other.shown), 'Khối khác phải còn nguyên');
+      }
+
+      isFailing = false;
+      const before = requests.length;
+      fireEvent.click(retryIn(testId)!);
+      await waitForSafe(() => panelText(testId).includes(shown), 'Thử lại phải hiện dữ liệu');
+      await settle();
+      expectSafe(
+        requests
+          .slice(before)
+          .map((item) => `${item.method} ${item.path}`)
+          .join() === `GET ${path}`,
+        'Thử lại chỉ được gọi đúng nguồn của khối',
+      );
+    },
+  );
+
+  it.each(READING_PANELS)(
+    '13-7: khối $name lỗi, phiên chưa sẵn sàng thì thử lại không gửi GET',
+    async ({ testId, path }) => {
+      const { requests, session } = await renderReading({
+        ...READING_DATA,
+        handler: (request) => {
+          if (request.path === path) throw apiError(500, 'INTERNAL_ERROR');
+          return NOT_HANDLED;
+        },
+      });
+      expectSafe(retryIn(testId) !== null, 'Khối lỗi phải có nút thử lại');
+
+      act(() => session.update({ isRevalidating: true }));
+      const before = requests.length;
+      fireEvent.click(retryIn(testId)!);
+      await settle();
+      expectSafe(requests.length === before, 'Phiên chưa sẵn sàng không được gửi GET');
+    },
+  );
+
+  const FORBIDDEN = 'Bạn không có quyền thực hiện thao tác này.';
+
+  it.each(READING_PANELS)(
+    '13-8: khối $name nhận 403 sau khi đã hiện thì xóa dữ liệu và đọc lại chi tiết đúng một lần',
+    async ({ testId, path, key, shown }) => {
+      let isDenied = false;
+      const { gets, queryClient } = await renderReading({
+        ...READING_DATA,
+        handler: (request) => {
+          if (request.path === path && isDenied) throw apiError(403, 'FORBIDDEN');
+          return NOT_HANDLED;
+        },
+      });
+      expectSafe(panelText(testId).includes(shown), 'Khối phải hiện dữ liệu trước đã');
+      expectSafe(queryClient.getQueryData(key) !== undefined, 'Khối phải đọc đúng khóa');
+      const before = gets(DETAIL_PATH).length;
+
+      isDenied = true;
+      act(() => refetchInBackground(queryClient, key));
+      await waitForSafe(() => panelText(testId).includes(FORBIDDEN), 'Khối phải báo bị từ chối');
+      await settle();
+
+      expectSafe(!pageShows(shown), 'Dữ liệu cũ không được còn trên màn');
+      expectSafe(queryClient.getQueryData(key) === undefined, 'Cache không được giữ dữ liệu cũ');
+      expectSafe(gets(DETAIL_PATH).length === before + 1, 'Phải đọc lại chi tiết đúng một lần');
+      expectSafe(
+        queryClient.getQueryState(DETAIL_KEY)?.status === 'success',
+        'Chi tiết phải còn nguyên khi chỉ khối bị từ chối',
+      );
+    },
+  );
+
+  it.each(READING_PANELS)(
+    '13-8: khối $name bị từ chối rồi thử lại gặp lỗi 500 thì dữ liệu cũ không hiện lại',
+    async ({ testId, path, key, shown }) => {
+      let failure: [number, string] | null = null;
+      const { queryClient } = await renderReading({
+        ...READING_DATA,
+        handler: (request) => {
+          if (request.path === path && failure !== null) throw apiError(...failure);
+          return NOT_HANDLED;
+        },
+      });
+      expectSafe(panelText(testId).includes(shown), 'Khối phải hiện dữ liệu trước đã');
+
+      failure = [403, 'FORBIDDEN'];
+      act(() => refetchInBackground(queryClient, key));
+      await waitForSafe(() => panelText(testId).includes(FORBIDDEN), 'Khối phải báo bị từ chối');
+
+      failure = [500, 'INTERNAL_ERROR'];
+      fireEvent.click(retryIn(testId)!);
+      expectSafe(!pageShows(shown), 'Đang đọc lại không được hiện dữ liệu cũ');
+      await waitForSafe(() => panelText(testId).includes(SERVER_ERROR), 'Khối phải báo lỗi mới');
+      expectSafe(!pageShows(shown), 'Đọc lại lỗi không được hiện dữ liệu cũ');
+    },
+  );
 });
