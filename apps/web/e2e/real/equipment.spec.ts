@@ -1142,9 +1142,22 @@ test.describe('Real API E2E — EQ-01 Danh sách, bộ lọc, tra nhanh thiết 
       await scrollSafely(locator, label);
       await inViewportSafely(page, locator, label);
     };
-    /** Ô cuối: ô bảng cuối trên máy tính, giá trị của mục cuối trong thẻ trên điện thoại. */
-    const lastCell = (record: PwLocator, mobile: boolean, lastField: string) =>
-      mobile ? record.getByText(lastField, { exact: true }) : record.locator('td').last();
+    /** Ô bảng cuối trên máy tính; trên điện thoại là giá trị dưới nhãn của trường cuối trong thẻ. */
+    const scrollToLastValue = async (
+      record: PwLocator,
+      lastOnMobile: { field: string; value: string } | null,
+      label: string,
+    ) => {
+      if (lastOnMobile === null) {
+        await scrollInto(record.locator('td').last(), label);
+        return;
+      }
+      const value = record
+        .getByText(lastOnMobile.field, { exact: true })
+        .locator('xpath=following-sibling::*[1]');
+      await expectText(value, lastOnMobile.value, label);
+      await scrollInto(value, label);
+    };
 
     for (const { width, height, mobile } of VIEWPORTS) {
       const size = `${width}x${height}`;
@@ -1152,8 +1165,9 @@ test.describe('Real API E2E — EQ-01 Danh sách, bộ lọc, tra nhanh thiết 
       await openEquipmentPage(page);
       await expectState(row(page, inUse.id), 'visible', `Dòng tên dài ${size}`);
       await expectNoOverflowInPageAndDialogs(page);
-      await scrollInto(
-        lastCell(rows(page).last(), mobile, 'Hết bảo hành'),
+      await scrollToLastValue(
+        rows(page).last(),
+        mobile ? { field: 'Hết bảo hành', value: '—' } : null,
         `Ô cuối của danh sách ${size}`,
       );
       await scrollInto(button(page, 'Trang 2'), `Nút Trang 2 ${size}`);
@@ -1215,12 +1229,18 @@ test.describe('Real API E2E — EQ-01 Danh sách, bộ lọc, tra nhanh thiết 
         await expectLookup(page, result, sentence, ids, label);
         await expectNoOverflowInPageAndDialogs(page);
         const items = page.locator('[data-testid^="lookup-item-"]');
-        await scrollInto(
-          ids.length === 0
-            ? page.getByTestId('lookup-result').getByText(sentence, { exact: true })
-            : lastCell(items.last(), mobile, 'Mức SLA'),
-          `Ô cuối của ${label}`,
-        );
+        if (ids.length === 0) {
+          await scrollInto(
+            page.getByTestId('lookup-result').getByText(sentence, { exact: true }),
+            `Câu báo của ${label}`,
+          );
+        } else {
+          await scrollToLastValue(
+            items.last(),
+            mobile ? { field: 'Mức SLA', value: 'Chưa có mức SLA' } : null,
+            `Ô cuối của ${label}`,
+          );
+        }
         if (mobile) {
           for (const id of ids) {
             expectSafe(
