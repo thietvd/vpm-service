@@ -1,6 +1,8 @@
 import type { QueryClient } from '@tanstack/react-query';
 import type { CatalogItemDto, EquipmentDetailDto, EquipmentSensitiveField } from '@vpm/shared';
-import { makeEquipment } from './equipment';
+import type { EquipmentCatalogs } from '../../src/pages/equipment/useEquipmentCatalogs';
+import type { SourceState } from '../../src/pages/users/useDeniedQuery';
+import { CATALOG_ITEMS, makeEquipment } from './equipment';
 
 /** Số tự dựng, có số 0 và số lẻ. Chỉ so qua `expectSafe`, không in ra. */
 export const PRICES: Readonly<Record<EquipmentSensitiveField, number>> = {
@@ -49,6 +51,30 @@ export const OS_ITEMS: CatalogItemDto[] = [
   osItem(2, 'WIN7', 'Hệ Bảy', 'System Seven', true),
   osItem(3, 'WINXP', 'Hệ cũ', 'Old system', false),
 ];
+
+const readySource = (data: CatalogItemDto[]): SourceState<CatalogItemDto[]> => ({
+  data,
+  isPending: false,
+  isReady: true,
+  isFailed: false,
+  retry: () => {},
+});
+
+/** Danh mục như trang truyền xuống hộp khi mọi nguồn đã tải xong. */
+export function readyCatalogs(): {
+  catalogs: EquipmentCatalogs;
+  os: SourceState<CatalogItemDto[]>;
+} {
+  return {
+    catalogs: {
+      EQUIPMENT_STATUS: readySource(CATALOG_ITEMS.EQUIPMENT_STATUS),
+      SERVICE_STATUS: readySource(CATALOG_ITEMS.SERVICE_STATUS),
+      EQUIPMENT_TYPE: readySource(CATALOG_ITEMS.EQUIPMENT_TYPE),
+      EQUIPMENT_LINE: readySource(CATALOG_ITEMS.EQUIPMENT_LINE),
+    },
+    os: readySource(OS_ITEMS),
+  };
+}
 
 /** Mật khẩu giả, khác nhau mỗi lần gọi, có khoảng trắng hai đầu. */
 export function biosCanary(): string {
