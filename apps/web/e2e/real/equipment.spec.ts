@@ -196,6 +196,26 @@ async function expectLookup(
   await expectState(block.getByText(sentence, { exact: true }), 'visible', `${label}, câu báo`);
 }
 
+/** Nền của nút loại mã trượt 200 ms sau khi bấm: chờ nền phủ đúng nhãn đang chọn rồi mới chụp. */
+async function expectCodeTypeSettled(page: PwPage, type: string): Promise<void> {
+  await expectEventually(
+    () =>
+      page.getByRole('radiogroup').evaluate((root) => {
+        const label = root.querySelector('label[data-active]')?.getBoundingClientRect();
+        const indicator = root
+          .querySelector('.mantine-SegmentedControl-indicator')
+          ?.getBoundingClientRect();
+        return (
+          label !== undefined &&
+          indicator !== undefined &&
+          Math.abs(indicator.left - label.left) <= 1 &&
+          Math.abs(indicator.right - label.right) <= 1
+        );
+      }),
+    `Nền của nút đang chọn phải phủ đúng nhãn: ${type}`,
+  );
+}
+
 const FOUND = 'Đã tìm thấy máy đang sử dụng.';
 const NOT_FOUND = 'Không tìm thấy máy có mã này trong phạm vi trạm của bạn.';
 const MANY_FOUND = 'Có nhiều máy cùng mã này.';
@@ -1349,6 +1369,7 @@ test.describe('Real API E2E — EQ-01 Danh sách, bộ lọc, tra nhanh thiết 
           await clickSafely(button(page, text.submit), 'Tra mã');
           await expectLookup(page, result, sentence, ids, `${result} (${language})`);
           await scrollSafely(page.getByTestId('lookup-result'), 'Kết quả tra');
+          await expectCodeTypeSettled(page, type);
           await shoot(page, `eq01-tra-${name}`);
         }
 
