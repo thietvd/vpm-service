@@ -460,6 +460,203 @@ describe('SLA-01 SlaLevelsPage lifecycle hardening (08-S6b.4, R-02, R-03, R-08)'
     },
   );
 
+  describe('#179-5: 409 về khi màn đã gỡ, đã sang lượt khác hoặc đã đổi thế hệ', () => {
+    const LIST_KEY = slaKeys.listSlaLevels(ME_ID);
+    const createButton = () => screen.getByTestId<HTMLButtonElement>('sla-level-create-btn');
+
+    /** Mở hộp sửa, gửi PUT và giữ phản hồi. `reject409` trả 409 cho PUT đó. */
+    async function submitAndHold() {
+      const pending = createDeferred<ScopedWriteResult<SlaLevelDto>>();
+      const scope = { live: 1 };
+      const origUseMutations = slaQueries.useSlaLevelMutations;
+      vi.spyOn(slaQueries, 'useSlaLevelMutations').mockImplementation(() => {
+        const real = origUseMutations();
+        return {
+          ...real,
+          scopeGenAtRender: 1,
+          deps: { ...real.deps, getScopeGeneration: () => scope.live },
+          update: () => pending.promise,
+        };
+      });
+      const server = { gets: 0, nextGets: [] as Array<() => Promise<SlaLevelDto[]>> };
+      vi.spyOn(http, 'request').mockImplementation((_m, path) => {
+        if (path !== '/sla/levels') {
+          return Promise.resolve({ screen_code: 'SLA-01', columns_json: null, filters_json: null });
+        }
+        server.gets += 1;
+        return server.nextGets.shift()?.() ?? Promise.resolve([makeLevel(10)]);
+      });
+      const view = renderPage();
+      await screen.findByTestId('sla-level-row-10');
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa mức SLA Mức 10' }));
+      fireEvent.change(await screen.findByTestId('sla-level-name'), { target: { value: 'Đổi' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Lưu' }));
+      const { queryClient } = view;
+      return {
+        ...view,
+        server,
+        scope,
+        state: () => queryClient.getQueryState<SlaLevelDto[]>(LIST_KEY),
+        /** GET nền của khóa này, còn chờ đến khi ca cho về. */
+        startGet: () => {
+          const get = createDeferred<SlaLevelDto[]>();
+          void queryClient
+            .fetchQuery({ queryKey: LIST_KEY, queryFn: () => get.promise })
+            .catch(() => undefined);
+          return get;
+        },
+        /** Danh sách bị 403 nên cache bị xóa và hộp đóng. */
+        denyList: async () => {
+          server.nextGets.push(() =>
+            Promise.reject(new ApiRequestError(403, 'FORBIDDEN', 'denied')),
+          );
+          await act(() => queryClient.refetchQueries({ queryKey: LIST_KEY }));
+          return screen.findByRole('button', { name: 'Thử lại' });
+        },
+        reject409: () =>
+          act(async () => {
+            pending.resolve({
+              status: 'error',
+              error: new ApiRequestError(409, 'STALE_VERSION', 'stale'),
+            });
+            await pending.promise;
+          }),
+      };
+    }
+
+    it('màn đã gỡ: hủy GET còn chờ và đánh dấu cũ, GET đó về muộn không gỡ dấu', async () => {
+      const { unmount, startGet, reject409, state } = await submitAndHold();
+      unmount();
+      const get = startGet();
+      expect(state()?.fetchStatus).toBe('fetching');
+      await reject409();
+      await waitForSafe(() => state()?.isInvalidated === true, 'Phải đánh dấu cache cũ');
+      expect(state()?.fetchStatus).toBe('idle');
+      await act(async () => {
+        get.resolve([makeLevel(10)]);
+        await get.promise;
+      });
+      expect(state()?.isInvalidated).toBe(true);
+    });
+
+    it('nguồn bị từ chối rồi tải lại nên hộp đã đóng: đánh dấu cũ, không đụng giao diện', async () => {
+      const { denyList, reject409, state } = await submitAndHold();
+      fireEvent.click(await denyList());
+      await screen.findByTestId('sla-level-row-10');
+      expect(state()?.isInvalidated).toBe(false);
+      await reject409();
+      await waitForSafe(() => !createButton().disabled, 'Màn phải xử lý xong kết quả PUT');
+      expect(state()?.isInvalidated).toBe(true);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(screen.queryByTestId('stale-load-latest')).toBeNull();
+    });
+
+    it('đã đổi thế hệ: không hủy GET và không đánh dấu cache của thế hệ mới', async () => {
+      const { queryClient, scope, server, reject409, state } = await submitAndHold();
+      // Khóa dựng lại thì màn tự phát GET mới, còn chờ khi 409 của thế hệ cũ về.
+      const get = createDeferred<SlaLevelDto[]>();
+      server.nextGets.push(() => get.promise);
+      scope.live = 2;
+      act(() => {
+        queryClient.removeQueries({ queryKey: LIST_KEY, exact: true });
+        queryClient.setQueryData(LIST_KEY, [makeLevel(10)]);
+      });
+      await waitForSafe(() => state()?.fetchStatus === 'fetching', 'Thế hệ mới phải tải lại');
+      await reject409();
+      await waitForSafe(() => !createButton().disabled, 'Màn phải xử lý xong kết quả PUT');
+      expect(state()?.fetchStatus).toBe('fetching');
+      expect(state()?.isInvalidated).toBe(false);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      await act(async () => {
+        get.resolve([makeLevel(10)]);
+        await get.promise;
+      });
+    });
+
+    it('cache đã bị xóa vì mất quyền: không dựng lại, 0 GET', async () => {
+      const { denyList, reject409, server, state } = await submitAndHold();
+      const retry = await denyList();
+      const before = server.gets;
+      await reject409();
+      expectSafe(state()?.data === undefined, 'Cache đã xóa thì không được có lại dữ liệu');
+      expect(server.gets).toBe(before);
+      fireEvent.click(retry);
+      await waitForSafe(() => !createButton().disabled, 'Thử lại được thì màn phải mở khóa');
+    });
+
+    it('mất quyền rồi đang thử lại, chưa có dữ liệu: thay GET còn chờ bằng GET mới, không kẹt đang tải', async () => {
+      const { denyList, reject409, server } = await submitAndHold();
+      const retry = await denyList();
+      const held = createDeferred<SlaLevelDto[]>();
+      server.nextGets.push(() => held.promise);
+      const before = server.gets;
+      fireEvent.click(retry);
+      await waitForSafe(() => server.gets === before + 1, 'Thử lại phải phát GET');
+      await reject409();
+      await waitForSafe(() => server.gets === before + 2, 'GET phát trước 409 phải được thay');
+      await waitForSafe(() => !createButton().disabled, 'GET mới về thì màn phải mở khóa');
+    });
+  });
+
+  it.each([
+    { change: 'thế hệ đã đổi', live: 2, newGets: 0 },
+    { change: 'thế hệ như cũ', live: 1, newGets: 1 },
+  ])(
+    '#179-4: bấm Tải bản mới khi $change: $newGets GET và $newGets lần đánh dấu cache cũ',
+    async ({ live, newGets }) => {
+      const LIST_KEY = slaKeys.listSlaLevels(ME_ID);
+      let liveScope = 1;
+      const origUseMutations = slaQueries.useSlaLevelMutations;
+      vi.spyOn(slaQueries, 'useSlaLevelMutations').mockImplementation(() => {
+        const real = origUseMutations();
+        return {
+          ...real,
+          scopeGenAtRender: 1,
+          deps: { ...real.deps, getScopeGeneration: () => liveScope },
+          update: () =>
+            Promise.resolve({
+              status: 'error',
+              error: new ApiRequestError(409, 'STALE_VERSION', 'stale'),
+            }),
+        };
+      });
+      let gets = 0;
+      vi.spyOn(http, 'request').mockImplementation((_m, path) => {
+        if (path !== '/sla/levels') {
+          return Promise.resolve({ screen_code: 'SLA-01', columns_json: null, filters_json: null });
+        }
+        gets += 1;
+        return Promise.resolve([makeLevel(10)]);
+      });
+      const { queryClient } = renderPage();
+      await screen.findByTestId('sla-level-row-10');
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa mức SLA Mức 10' }));
+      fireEvent.change(await screen.findByTestId('sla-level-name'), { target: { value: 'Đổi' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Lưu' }));
+      const loadButton = await screen.findByTestId('stale-load-latest');
+      // Danh sách đã tải lại nên cache không còn dấu cũ của 409.
+      await act(() => queryClient.refetchQueries({ queryKey: LIST_KEY }));
+      const isInvalidated = () => queryClient.getQueryState(LIST_KEY)?.isInvalidated;
+      expect(isInvalidated()).toBe(false);
+
+      liveScope = live;
+      const before = gets;
+      let marks = 0;
+      const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+        if (event.type === 'updated' && event.action.type === 'invalidate') {
+          marks += 1;
+        }
+      });
+      fireEvent.click(loadButton);
+      const next = newGets === 0 ? 'stale-retry-load' : 'stale-merge';
+      await waitForSafe(() => screen.queryByTestId(next) !== null, 'Lần tải phải kết thúc');
+      unsubscribe();
+      expect(gets - before).toBe(newGets);
+      expect(marks).toBe(newGets);
+      expect(isInvalidated()).toBe(false);
+    },
+  );
+
   it('R-08b: isolated post-await scope guard suppresses saved notice when write succeeds after scope bump', async () => {
     const pendingUpdate = createDeferred<ScopedWriteResult<SlaLevelDto>>();
     const origUseMutations = slaQueries.useSlaLevelMutations;

@@ -617,6 +617,145 @@ describe('SLA-01 CustomerConfigPanel async sync (S1–S8 and denied cleanup)', (
     },
   );
 
+  describe('#179-5: 409 về khi khối đã gỡ, đã sang lượt nháp khác hoặc đã đổi thế hệ', () => {
+    const CONFIG_KEY = slaKeys.getSlaConfig(ME_ID, 101);
+    const isPanelUnlocked = () =>
+      !screen.getByRole<HTMLInputElement>('combobox', { name: 'Khách hàng' }).disabled;
+
+    /** Chọn khách hàng, gửi PUT và giữ phản hồi. `reject409` trả 409 cho PUT đó. */
+    async function submitAndHold() {
+      const pending = createDeferred<ScopedWriteResult<SlaConfigDto>>();
+      const scope = { live: 1 };
+      const origUseConfigMutation = slaQueries.useSlaConfigMutation;
+      vi.spyOn(slaQueries, 'useSlaConfigMutation').mockImplementation((customerId) => {
+        const real = origUseConfigMutation(customerId);
+        return {
+          ...real,
+          scopeGenAtRender: 1,
+          deps: { ...real.deps, getScopeGeneration: () => scope.live },
+          update: () => pending.promise,
+        };
+      });
+      const server = { gets: 0, nextGets: [] as Array<() => Promise<SlaConfigDto>> };
+      vi.spyOn(http, 'request').mockImplementation((_m, path) => {
+        if (path === '/customers') {
+          return Promise.resolve(CUSTOMERS_PAGE);
+        }
+        server.gets += 1;
+        return server.nextGets.shift()?.() ?? Promise.resolve(makeConfig(101));
+      });
+      const view = renderPanel();
+      await selectCustomer('Ngân hàng A');
+      await screen.findByTestId('sla-config-running-hours');
+      fireEvent.click(screen.getByTestId('sla-config-save'));
+      const { queryClient } = view;
+      return {
+        ...view,
+        server,
+        scope,
+        state: () => queryClient.getQueryState<SlaConfigDto>(CONFIG_KEY),
+        /** GET nền của khóa này, còn chờ đến khi ca cho về. */
+        startGet: () => {
+          const get = createDeferred<SlaConfigDto>();
+          void queryClient
+            .fetchQuery({ queryKey: CONFIG_KEY, queryFn: () => get.promise })
+            .catch(() => undefined);
+          return get;
+        },
+        /** Cấu hình bị 403 nên cache bị xóa và nháp bị bỏ. */
+        denyConfig: async () => {
+          server.nextGets.push(() =>
+            Promise.reject(new ApiRequestError(403, 'FORBIDDEN', 'denied')),
+          );
+          await act(() => queryClient.refetchQueries({ queryKey: CONFIG_KEY }));
+          return screen.findByRole('button', { name: 'Thử lại' });
+        },
+        reject409: () =>
+          act(async () => {
+            pending.resolve({
+              status: 'error',
+              error: new ApiRequestError(409, 'STALE_VERSION', 'stale'),
+            });
+            await pending.promise;
+          }),
+      };
+    }
+
+    it('khối đã gỡ: hủy GET còn chờ và đánh dấu cũ, GET đó về muộn không gỡ dấu', async () => {
+      const { unmount, startGet, reject409, state } = await submitAndHold();
+      unmount();
+      const get = startGet();
+      expect(state()?.fetchStatus).toBe('fetching');
+      await reject409();
+      await waitForSafe(() => state()?.isInvalidated === true, 'Phải đánh dấu cache cũ');
+      expect(state()?.fetchStatus).toBe('idle');
+      await act(async () => {
+        get.resolve(makeConfig(101));
+        await get.promise;
+      });
+      expect(state()?.isInvalidated).toBe(true);
+    });
+
+    it('nguồn bị từ chối rồi tải lại nên đã sang lượt nháp khác: đánh dấu cũ, không báo xung đột', async () => {
+      const { denyConfig, reject409, state } = await submitAndHold();
+      fireEvent.click(await denyConfig());
+      await screen.findByTestId('sla-config-running-hours');
+      expect(state()?.isInvalidated).toBe(false);
+      await reject409();
+      await waitForSafe(isPanelUnlocked, 'Khối phải xử lý xong kết quả PUT');
+      expect(state()?.isInvalidated).toBe(true);
+      expect(screen.queryByTestId('stale-load-latest')).toBeNull();
+      expect(screen.queryByTestId('sla-config-running-hours')).not.toBeNull();
+    });
+
+    it('đã đổi thế hệ: không hủy GET và không đánh dấu cache của thế hệ mới', async () => {
+      const { queryClient, scope, server, reject409, state } = await submitAndHold();
+      // Khóa dựng lại thì màn tự phát GET mới, còn chờ khi 409 của thế hệ cũ về.
+      const get = createDeferred<SlaConfigDto>();
+      server.nextGets.push(() => get.promise);
+      scope.live = 2;
+      act(() => {
+        queryClient.removeQueries({ queryKey: CONFIG_KEY, exact: true });
+        queryClient.setQueryData(CONFIG_KEY, makeConfig(101));
+      });
+      await waitForSafe(() => state()?.fetchStatus === 'fetching', 'Thế hệ mới phải tải lại');
+      await reject409();
+      await waitForSafe(isPanelUnlocked, 'Khối phải xử lý xong kết quả PUT');
+      expect(state()?.fetchStatus).toBe('fetching');
+      expect(state()?.isInvalidated).toBe(false);
+      expect(screen.queryByTestId('stale-load-latest')).toBeNull();
+      await act(async () => {
+        get.resolve(makeConfig(101));
+        await get.promise;
+      });
+    });
+
+    it('cache đã bị xóa vì mất quyền: không dựng lại, 0 GET', async () => {
+      const { denyConfig, reject409, server, state } = await submitAndHold();
+      const retry = await denyConfig();
+      const before = server.gets;
+      await reject409();
+      await waitForSafe(isPanelUnlocked, 'Khối phải xử lý xong kết quả PUT');
+      expectSafe(state()?.data === undefined, 'Cache đã xóa thì không được có lại dữ liệu');
+      expect(server.gets).toBe(before);
+      fireEvent.click(retry);
+      await screen.findByTestId('sla-config-running-hours');
+    });
+
+    it('mất quyền rồi đang thử lại, chưa có dữ liệu: thay GET còn chờ bằng GET mới, tự tải xong', async () => {
+      const { denyConfig, reject409, server } = await submitAndHold();
+      const retry = await denyConfig();
+      const held = createDeferred<SlaConfigDto>();
+      server.nextGets.push(() => held.promise);
+      const before = server.gets;
+      fireEvent.click(retry);
+      await waitForSafe(() => server.gets === before + 1, 'Thử lại phải phát GET');
+      await reject409();
+      await waitForSafe(() => server.gets === before + 2, 'GET phát trước 409 phải được thay');
+      await screen.findByTestId('sla-config-running-hours');
+    });
+  });
+
   it.each([403, 404] as const)(
     '11-16.8a: S8 config GET returning %i evicts config cache and hides form',
     async (status) => {
