@@ -128,7 +128,10 @@ describe('BiosPasswordDialog', () => {
     const canary = biosCanary();
     renderDialog({ bios: canary });
     expectSafe(hasButton('Đóng'), 'Hộp chỉ được có một nút tên "Đóng"');
+    // Mở hộp thì Mantine đặt tiêu điểm trễ một nhịp, chờ xong mới dời sang nút hiện.
+    await waitForSafe(() => document.activeElement === button('Đóng'), 'Hộp phải nhận tiêu điểm');
     button('Hiện mật khẩu').focus();
+    expectSafe(document.activeElement === button('Hiện mật khẩu'), 'Tiêu điểm phải ở nút hiện');
     fireEvent.click(button('Hiện mật khẩu'));
 
     await waitForSafe(() => shownPassword() === canary, 'Mật khẩu phải hiện nguyên văn');
