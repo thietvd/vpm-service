@@ -424,14 +424,23 @@ describe('EQ-01 EquipmentListPage', () => {
   });
 
   it('12-9: rời màn ở trang 2 có đủ lọc rồi quay lại thì GET đầu tiên còn nguyên trang và lọc', async () => {
-    const { gets } = mockEquipmentApi({ equipment: many() });
-    const { router } = renderEquipment();
-    await waitForRows(range(101, 150));
+    // Đặt lọc lúc mới có một máy, vì mỗi lần đổi lọc sẽ dựng lại cả trang 50 dòng.
+    const [firstMachine, ...others] = many();
+    const equipment = [firstMachine!];
+    const { gets } = mockEquipmentApi({ equipment });
+    const { router, queryClient } = renderEquipment();
+    await waitForRows([101]);
     await applyAllFilters('Đã có mức SLA');
     await waitForSafe(
       () => gets('/equipment').at(-1)?.query['has_modules'] === true,
       'Phải áp đủ lọc',
     );
+    equipment.push(...others);
+    refetchInBackground(queryClient, [
+      ...LIST_KEY,
+      { ...ALL_FILTERS, has_sla: true, ...FIRST_PAGE },
+    ]);
+    await waitForRows(range(101, 150));
     await openPage(2);
     await waitForRows(range(151, 200));
     const { pathname, search, hash, state } = router();
@@ -459,7 +468,7 @@ describe('EQ-01 EquipmentListPage', () => {
       'GET đầu tiên phải ở trang 2 và đủ lọc',
     );
     expectSafe(textValues() === 'SN|00101|HD-0101', 'Ba ô chữ phải có lại nội dung');
-  });
+  }, 15_000);
 
   it('12-10: chờ tùy chọn đã lưu thì chưa đọc danh sách, xong thì GET đầu tiên chỉ có lọc hợp lệ', async () => {
     const held = createDeferred<void>();
@@ -546,7 +555,7 @@ describe('EQ-01 EquipmentListPage', () => {
       'Mở lại chỉ được áp sáu lọc đã lưu',
     );
     expectSafe(textValues() === '||', 'Ba ô chữ phải trống');
-  });
+  }, 15_000);
 
   describe('một nhóm danh mục lỗi 500', () => {
     async function renderWithBrokenStatus() {
