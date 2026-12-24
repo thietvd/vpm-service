@@ -30,7 +30,12 @@ export {
   getCustomerConfig,
   updateCustomerConfig,
 } from './endpoints/customers.js';
-export { listEquipment } from './endpoints/equipment.js';
+export {
+  listEquipment,
+  lookupEquipment,
+  toEquipmentExportQuery,
+  type EquipmentExportQuery,
+} from './endpoints/equipment.js';
 export {
   listSlaLevels,
   createSlaLevel,
