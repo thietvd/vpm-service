@@ -28,6 +28,7 @@ import {
   useStaleFlow,
   type StaleResolutionChoice,
 } from './StaleVersionPanel';
+import { useReloadFocus } from './useReloadFocus';
 
 const INPUT_STYLES = { input: { fontSize: tokens.typography['body-lg'].fontSize } };
 const ALL_YEARS = 'ALL';
@@ -433,11 +434,13 @@ export function HolidaysModal({
     clientError(`${row.key}.${field}`) ?? serverErrors.rows[`${row.key}.${field}`];
 
   const isReloading = baseStatus === 'loading';
+  const retryButtonRef = useReloadFocus(isReloading);
   const renderReload = () => (
     <AdminAlert
       variant="warning"
       action={
         <Button
+          ref={retryButtonRef}
           type="button"
           variant="default"
           className="vpm-touch-control"
