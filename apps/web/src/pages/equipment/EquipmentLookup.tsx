@@ -109,7 +109,7 @@ function LookupResult({ response: { result, items }, catalogs, onOpen }: LookupR
           getKey={(item) => item.equipment_id}
           getTestId={(item) => `lookup-item-${item.equipment_id}`}
           columns={columns}
-          minTableWidth={1480}
+          minTableWidth={1620}
           {...(onOpen
             ? {
                 actionsHeader: t('equipment:lookup.actionsHeader'),
