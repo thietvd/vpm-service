@@ -247,6 +247,95 @@ describe('SLA-01 SlaLevelsPage: nguồn chưa sẵn sàng, xung đột và lỗi
     expect(api.writes).toHaveLength(1);
   });
 
+  it.each(['tạo', 'sửa, đã có nháp', 'sửa, chưa dựng nháp'] as const)(
+    '#179-2: hộp %s: đang tải thì báo và khóa nút Thử lại, tải lỗi thì trả tiêu điểm, không giành của người dùng',
+    async (kind) => {
+      const nextGets: Array<() => Promise<SlaLevelDto[]>> = [];
+      const api = mockLevelsApi(() => nextGets.shift()?.() ?? Promise.resolve([makeLevel()]));
+      const queryClient = renderPage();
+      await screen.findByTestId('sla-level-row-10');
+      const markStale = () =>
+        act(() => queryClient.invalidateQueries({ queryKey: LIST_KEY, refetchType: 'none' }));
+      if (kind === 'tạo') {
+        fireEvent.click(screen.getByTestId('sla-level-create-btn'));
+        await screen.findByTestId('sla-level-name');
+        await markStale();
+      } else if (kind === 'sửa, đã có nháp') {
+        await openEdit();
+        await markStale();
+      } else {
+        await markStale();
+        fireEvent.click(screen.getByRole('button', { name: 'Sửa mức SLA Mức Vàng' }));
+        await screen.findByRole('dialog');
+      }
+
+      const retry = () => screen.queryByTestId<HTMLButtonElement>('sla-level-retry-base');
+      const canRetry = () => retry()?.disabled === false;
+      const says = (text: string) =>
+        retry()?.closest('[role="alert"]')?.textContent?.includes(text) === true;
+      const unavailable =
+        kind === 'tạo' ? 'Chưa có danh sách mức SLA mới nhất' : 'Chưa có bản mới nhất của mức SLA';
+      const inDialog = () => screen.getByRole('dialog').contains(document.activeElement);
+      /** Bấm nút đang giữ tiêu điểm, trả hàm kết thúc lần tải. */
+      const pressRetry = async () => {
+        const get = createDeferred<SlaLevelDto[]>();
+        nextGets.push(() => get.promise);
+        const before = api.gets;
+        fireEvent.click(document.activeElement!);
+        await waitForSafe(() => api.gets === before + 1 && !canRetry(), 'Phải tải và khóa nút');
+        // Trình duyệt thật bỏ tiêu điểm khỏi phần tử bị khóa, jsdom thì không: phải ở chỗ dùng được.
+        expectSafe(
+          inDialog() && !document.activeElement!.matches(':disabled'),
+          'Đang tải thì tiêu điểm phải ở phần tử còn dùng được trong hộp',
+        );
+        if (kind === 'sửa, chưa dựng nháp') {
+          expectSafe(retry() === null, 'Chưa có nháp thì đang tải chỉ hiện khung chờ');
+        } else {
+          expectSafe(
+            says('Đang tải...') && !says(unavailable) && retry()!.disabled,
+            'Đang tải thì phải báo đang tải và khóa nút',
+          );
+          fireEvent.click(retry()!);
+          expect(api.gets).toBe(before + 1);
+        }
+        return (outcome: 'lỗi' | 'xong') =>
+          act(async () => {
+            if (outcome === 'lỗi') {
+              get.reject(new ApiRequestError(500, 'INTERNAL_ERROR', 'raw 500'));
+            } else {
+              get.resolve([makeLevel()]);
+            }
+            await get.promise.catch(() => undefined);
+          });
+      };
+
+      await waitForSafe(canRetry, 'Phải hiện nút Thử lại');
+      expectSafe(says(unavailable) && !says('Đang tải...'), 'Chưa tải thì phải yêu cầu tải lại');
+      act(() => retry()!.focus());
+      let finish = await pressRetry();
+      await finish('lỗi');
+      await waitForSafe(canRetry, 'Tải lỗi thì nút phải mở lại');
+      expectSafe(document.activeElement === retry(), 'Tải lỗi thì tiêu điểm phải ở nút Thử lại');
+
+      finish = await pressRetry();
+      const elsewhere = screen.getByRole('button', { name: 'Hủy' });
+      act(() => elsewhere.focus());
+      await finish('lỗi');
+      await waitForSafe(canRetry, 'Tải lỗi lần hai thì nút phải mở lại');
+      expectSafe(
+        document.activeElement === elsewhere,
+        'Người dùng đã sang chỗ khác thì không được giành lại tiêu điểm',
+      );
+
+      act(() => retry()!.focus());
+      finish = await pressRetry();
+      await finish('xong');
+      await screen.findByTestId('sla-level-name');
+      await waitForSafe(() => retry() === null, 'Tải xong thì khối Thử lại phải biến mất');
+      expectSafe(inDialog(), 'Tải xong thì tiêu điểm phải vẫn trong hộp');
+    },
+  );
+
   describe('N-01: hộp tạo khi danh sách chưa sẵn sàng', () => {
     const postCount = (api: { writes: Write[] }) =>
       api.writes.filter((write) => write.method === 'POST').length;

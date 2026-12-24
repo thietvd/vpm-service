@@ -285,6 +285,99 @@ describe('SLA-01 CustomerConfigPanel: hủy chồng và nguồn đổi khi đang
     },
   );
 
+  it.each(['đã có nháp', 'chưa có nháp'] as const)(
+    '#179-2: %s: đang tải thì báo và khóa nút Thử lại, tải lỗi thì trả tiêu điểm, không giành của người dùng',
+    async (draft) => {
+      const nextGets: Array<() => Promise<SlaConfigDto>> = [];
+      const api = mockConfigApi(
+        () => nextGets.shift()?.() ?? Promise.resolve(makeConfig(3)),
+        () => Promise.resolve(makeConfig(4)),
+      );
+      const { queryClient } = renderPanel();
+      if (draft === 'đã có nháp') {
+        await selectCustomer('Ngân hàng A');
+        await screen.findByTestId('sla-config-feedback');
+        await act(() =>
+          queryClient.invalidateQueries({ queryKey: CONFIG_KEY, refetchType: 'none' }),
+        );
+      } else {
+        nextGets.push(() => createDeferred<SlaConfigDto>().promise);
+        await selectCustomer('Ngân hàng A');
+        await waitForSafe(() => api.gets === 1, 'Chọn khách hàng phải phát GET');
+        await act(() => queryClient.cancelQueries({ queryKey: CONFIG_KEY }));
+      }
+
+      const retry = () => screen.queryByTestId<HTMLButtonElement>('sla-config-retry-base');
+      const canRetry = () => retry()?.disabled === false;
+      const says = (text: string) =>
+        retry()?.closest('[role="alert"]')?.textContent?.includes(text) === true;
+      const inPanel = () => screen.getByTestId('sla-config-panel').contains(document.activeElement);
+      /** Bấm nút đang giữ tiêu điểm, trả hàm kết thúc lần tải. */
+      const pressRetry = async () => {
+        const get = createDeferred<SlaConfigDto>();
+        nextGets.push(() => get.promise);
+        const before = api.gets;
+        fireEvent.click(document.activeElement!);
+        await waitForSafe(() => api.gets === before + 1 && !canRetry(), 'Phải tải và khóa nút');
+        // Trình duyệt thật bỏ tiêu điểm khỏi phần tử bị khóa, jsdom thì không: phải ở chỗ dùng được.
+        expectSafe(
+          inPanel() && !document.activeElement!.matches(':disabled'),
+          'Đang tải thì tiêu điểm phải ở phần tử còn dùng được trong khối',
+        );
+        if (draft === 'chưa có nháp') {
+          expectSafe(retry() === null, 'Chưa có nháp thì đang tải chỉ hiện khung chờ');
+        } else {
+          expectSafe(
+            says('Đang tải...') && !says('Chưa có bản mới nhất') && retry()!.disabled,
+            'Đang tải thì phải báo đang tải và khóa nút',
+          );
+          fireEvent.click(retry()!);
+          expect(api.gets).toBe(before + 1);
+        }
+        return (outcome: 'lỗi' | 'xong') =>
+          act(async () => {
+            if (outcome === 'lỗi') {
+              get.reject(new ApiRequestError(500, 'INTERNAL_ERROR', 'raw 500'));
+            } else {
+              get.resolve(makeConfig(3));
+            }
+            await get.promise.catch(() => undefined);
+          });
+      };
+
+      await waitForSafe(canRetry, 'Phải hiện nút Thử lại');
+      expectSafe(
+        says('Chưa có bản mới nhất') && !says('Đang tải...'),
+        'Chưa tải thì phải yêu cầu tải lại',
+      );
+      act(() => retry()!.focus());
+      let finish = await pressRetry();
+      await finish('lỗi');
+      await waitForSafe(canRetry, 'Tải lỗi thì nút phải mở lại');
+      expectSafe(document.activeElement === retry(), 'Tải lỗi thì tiêu điểm phải ở nút Thử lại');
+      if (draft === 'chưa có nháp') {
+        expectSafe(says('Máy chủ gặp sự cố'), 'Chưa có nháp mà tải lỗi thì phải nêu lỗi');
+      }
+
+      finish = await pressRetry();
+      const elsewhere = screen.getByRole('textbox', { name: 'Tìm khách hàng' });
+      act(() => elsewhere.focus());
+      await finish('lỗi');
+      await waitForSafe(canRetry, 'Tải lỗi lần hai thì nút phải mở lại');
+      expectSafe(
+        document.activeElement === elsewhere,
+        'Người dùng đã sang chỗ khác thì không được giành lại tiêu điểm',
+      );
+
+      act(() => retry()!.focus());
+      finish = await pressRetry();
+      await finish('xong');
+      await screen.findByTestId('sla-config-feedback');
+      await waitForSafe(() => retry() === null, 'Tải xong thì khối Thử lại phải biến mất');
+      expectSafe(inPanel(), 'Tải xong thì tiêu điểm phải vẫn trong khối');
+    },
+  );
+
   describe('#177: chưa có nháp thì chỉ báo chưa tải được khi truy vấn đã dừng', () => {
     /** Ghi lại mọi lần nút Thử lại được đưa vào trang, kể cả khi bị gỡ ngay sau đó. */
     function watchRetry() {
