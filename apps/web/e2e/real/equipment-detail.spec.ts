@@ -131,7 +131,7 @@ async function expectRejected(
 ): Promise<void> {
   expect(res.status(), label).toBe(status);
   const actual = await safely(() => readErrorCode(res), 'Không đọc được mã lỗi');
-  expectSafe(actual === code, `${label}: sai mã lỗi`);
+  expectSafe(actual === code, 'Sai mã lỗi khi bị từ chối');
 }
 
 /** Đủ bảy khối, đúng thứ tự. */
@@ -393,7 +393,7 @@ async function expectSegmentsFit(group: PwLocator, label: string): Promise<void>
       }),
     `Không đo được: ${label}`,
   );
-  expectSafe(fits, `${label}: nhãn bị cắt hoặc tràn`);
+  expectSafe(fits, 'Nhãn của nút chọn bị cắt hoặc tràn');
 }
 
 /** Đủ dài như số S/N thật và có dấu nối, là chỗ trình duyệt được phép bẻ dòng. */
@@ -413,7 +413,7 @@ async function expectSerialOnOneLine(record: PwLocator, label: string): Promise<
         }),
     `Không đo được: ${label}`,
   );
-  expectSafe(lines === 1, `${label}: số S/N không được bẻ dòng`);
+  expectSafe(lines === 1, 'Số S/N trong bảng không được bẻ dòng');
 }
 
 const LAYOUT_TEXTS = {
@@ -508,7 +508,7 @@ test.describe('Real API E2E — EQ-02 Chi tiết, tạo, sửa thiết bị', ()
       );
       expectSafe(
         sameParams(sent[before], listParams(filter, 2)),
-        `${label}: GET đầu tiên sau Back phải ở trang 2 và đủ lọc`,
+        'GET đầu tiên sau Back phải ở trang 2 và đủ lọc',
       );
       await expectCount(row(page, last), 1, `${label}: dòng của trang 2 sau Back`);
       expectExactIdSet(await readEquipmentRowIds(page), [last], `${label}: Back về đúng trang 2`);
@@ -517,7 +517,7 @@ test.describe('Real API E2E — EQ-02 Chi tiết, tạo, sửa thiết bị', ()
           page.getByRole('combobox', { name: 'Có mức SLA', exact: true }),
           'Ô Có mức SLA',
         )) === 'Chưa có mức SLA',
-        `${label}: ô lọc phải còn giá trị`,
+        'Back về thì ô lọc phải còn giá trị',
       );
     };
 
@@ -525,7 +525,7 @@ test.describe('Real API E2E — EQ-02 Chi tiết, tạo, sửa thiết bị', ()
     await expectPath(page, `/thiet-bi/${last}`);
     await expectText(heading(page), bySerial.get(last) ?? '', 'Tiêu đề màn chi tiết');
     await expectSevenPanels(page);
-    await expectBack('Từ danh sách');
+    await test.step('Back từ danh sách', () => expectBack('Từ danh sách'));
 
     await fillField(page, 'Mã thiết bị', looked.serial_no);
     await clickSafely(button(page, 'Tra mã'), 'Tra mã');
@@ -535,7 +535,7 @@ test.describe('Real API E2E — EQ-02 Chi tiết, tạo, sửa thiết bị', ()
     await expectPath(page, `/thiet-bi/${looked.id}`);
     await expectText(heading(page), looked.serial_no, 'Tiêu đề màn chi tiết từ tra nhanh');
     await expectSevenPanels(page);
-    await expectBack('Từ tra nhanh');
+    await test.step('Back từ tra nhanh', () => expectBack('Từ tra nhanh'));
     await page.close();
   });
 
@@ -864,11 +864,13 @@ test.describe('Real API E2E — EQ-02 Chi tiết, tạo, sửa thiết bị', ()
     const page = await adminSession.context.newPage();
     await withLiveServers(() => openEquipmentDetail(page, id));
     const expectNoPrice = async (scope: PwLocator, label: string) =>
-      expectSafe(!mentionsPrice(await readAllText(scope, label)), `${label} không được có giá`);
-    await expectNoPrice(page.getByTestId('equipment-basic'), 'Khối cơ bản');
-    await expectNoPrice(page.getByTestId('equipment-install'), 'Khối lắp đặt');
+      expectSafe(!mentionsPrice(await readAllText(scope, label)), 'Vùng này không được có giá');
+    await test.step('Khối cơ bản', () =>
+      expectNoPrice(page.getByTestId('equipment-basic'), 'Khối cơ bản'));
+    await test.step('Khối lắp đặt', () =>
+      expectNoPrice(page.getByTestId('equipment-install'), 'Khối lắp đặt'));
     const dialog = await openEdit(page);
-    await expectNoPrice(dialog, 'Hộp sửa');
+    await test.step('Hộp sửa', () => expectNoPrice(dialog, 'Hộp sửa'));
     const note = `Ghi chú ${suffix}`;
     await fillField(dialog, 'Ghi chú', note);
     await saveAndClose(dialog);
@@ -902,7 +904,8 @@ test.describe('Real API E2E — EQ-02 Chi tiết, tạo, sửa thiết bị', ()
       mentionsPrice(await readAllText(page.getByTestId('equipment-log'), 'Khối nhật ký')),
       'Phép tìm giá phải nhận ra giá ở khối nhật ký',
     );
-    await expectNoPrice(page.getByTestId('equipment-basic'), 'Khối cơ bản sau khi đổi giá');
+    await test.step('Khối cơ bản sau khi đổi giá', () =>
+      expectNoPrice(page.getByTestId('equipment-basic'), 'Khối cơ bản sau khi đổi giá'));
     await page.close();
 
     const coord = await createAndLoginRoleUser(browser, apiCall, loginSession, adminSession, {
@@ -1150,64 +1153,66 @@ test.describe('Real API E2E — EQ-02 Chi tiết, tạo, sửa thiết bị', ()
         },
       ];
       for (const { label, session, canWrite } of sessions) {
-        const machine = await getEquipmentViaApi(apiCall, session, id);
-        expectSafe(
-          EQUIPMENT_SENSITIVE_FIELDS.every((field) => !Object.hasOwn(machine, field)) &&
-            !Object.hasOwn(machine, 'bios_password'),
-          `${label}: chi tiết máy không được có khóa giá hay BIOS`,
-        );
-        const log = await readLogViaApi(apiCall, session, id);
-        const priceRows = log.filter(({ field }) =>
-          EQUIPMENT_SENSITIVE_FIELDS.some((item) => item === field),
-        );
-        expectSafe(
-          EQUIPMENT_SENSITIVE_FIELDS.every((field) =>
-            priceRows.some(
-              (item) =>
-                item.field === field && item.old_value === '***' && item.new_value === '***',
-            ),
-          ) &&
-            priceRows.every(
-              ({ old_value, new_value }) =>
-                (old_value === null || old_value === '***') && new_value === '***',
-            ),
-          `${label}: nhật ký phải che cả giá cũ và giá mới`,
-        );
-        await expectForbidden(
-          await apiCall(session, 'GET', `/equipment/${id}/bios-password`),
-          `${label}: đọc BIOS phải trả 403`,
-        );
-        if (!canWrite) {
-          continue;
-        }
-        for (const [name, patch] of [
-          ['một giá null', { list_price: null }],
-          ['BIOS mới', { bios_password: newBios() }],
-          ['BIOS null', { bios_password: null }],
-        ] as const) {
-          await expectForbidden(
-            await apiCall(session, 'PUT', `/equipment/${id}`, {
-              data: putBodyOfEquipment(machine, patch),
-            }),
-            `${label}: gửi ${name} phải trả 403`,
+        await test.step(label, async () => {
+          const machine = await getEquipmentViaApi(apiCall, session, id);
+          expectSafe(
+            EQUIPMENT_SENSITIVE_FIELDS.every((field) => !Object.hasOwn(machine, field)) &&
+              !Object.hasOwn(machine, 'bios_password'),
+            'Chi tiết máy không được có khóa giá hay BIOS',
           );
-        }
-        const note = `Ghi chú của ${label}`;
-        const saved = await putEquipmentViaApi(
-          apiCall,
-          session,
-          id,
-          putBodyOfEquipment(machine, { note }),
-        );
-        expectSafe(
-          saved.note === note &&
-            EQUIPMENT_SENSITIVE_FIELDS.every((field) => !Object.hasOwn(saved, field)),
-          `${label}: ghi thường phải được, phản hồi không có khóa giá`,
-        );
-        expectSafe(
-          hasPrices(await getEquipmentViaApi(apiCall, adminSession, id), PRICES_AFTER),
-          `${label}: ghi thường không được đổi giá gốc`,
-        );
+          const log = await readLogViaApi(apiCall, session, id);
+          const priceRows = log.filter(({ field }) =>
+            EQUIPMENT_SENSITIVE_FIELDS.some((item) => item === field),
+          );
+          expectSafe(
+            EQUIPMENT_SENSITIVE_FIELDS.every((field) =>
+              priceRows.some(
+                (item) =>
+                  item.field === field && item.old_value === '***' && item.new_value === '***',
+              ),
+            ) &&
+              priceRows.every(
+                ({ old_value, new_value }) =>
+                  (old_value === null || old_value === '***') && new_value === '***',
+              ),
+            'Nhật ký phải che cả giá cũ và giá mới',
+          );
+          await expectForbidden(
+            await apiCall(session, 'GET', `/equipment/${id}/bios-password`),
+            `${label}: đọc BIOS phải trả 403`,
+          );
+          if (!canWrite) {
+            return;
+          }
+          for (const [name, patch] of [
+            ['một giá null', { list_price: null }],
+            ['BIOS mới', { bios_password: newBios() }],
+            ['BIOS null', { bios_password: null }],
+          ] as const) {
+            await expectForbidden(
+              await apiCall(session, 'PUT', `/equipment/${id}`, {
+                data: putBodyOfEquipment(machine, patch),
+              }),
+              `${label}: gửi ${name} phải trả 403`,
+            );
+          }
+          const note = `Ghi chú của ${label}`;
+          const saved = await putEquipmentViaApi(
+            apiCall,
+            session,
+            id,
+            putBodyOfEquipment(machine, { note }),
+          );
+          expectSafe(
+            saved.note === note &&
+              EQUIPMENT_SENSITIVE_FIELDS.every((field) => !Object.hasOwn(saved, field)),
+            'Ghi thường phải được, phản hồi không có khóa giá',
+          );
+          expectSafe(
+            hasPrices(await getEquipmentViaApi(apiCall, adminSession, id), PRICES_AFTER),
+            'Ghi thường không được đổi giá gốc',
+          );
+        });
       }
       expectSafe(
         (await readBiosViaApi(apiCall, adminSession, id)) === bios,
@@ -1269,16 +1274,16 @@ test.describe('Real API E2E — EQ-02 Chi tiết, tạo, sửa thiết bị', ()
         'visible',
         `${label}: ghi chú mới`,
       );
-      expectSafe(gets(deniedSource) === 0, `${label}: không được gọi nguồn bị cấm`);
-      expectSafe(gets('/equipment') > 0, `${label}: phép đếm GET phải hoạt động`);
+      expectSafe(gets(deniedSource) === 0, 'Không được gọi nguồn bị cấm');
+      expectSafe(gets('/equipment') > 0, 'Phép đếm GET phải hoạt động');
       const after = await getEquipmentViaApi(apiCall, adminSession, id);
       expectSafe(
         after.note === note && after.version === before.version + 1,
-        `${label}: ghi chú phải được lưu đúng một lần`,
+        'Ghi chú phải được lưu đúng một lần',
       );
       expectSafe(
         withoutNote(after) === withoutNote(before),
-        `${label}: khách, chi nhánh, liên hệ, mức SLA và các ô khác phải giữ nguyên`,
+        'Khách, chi nhánh, liên hệ, mức SLA và các ô khác phải giữ nguyên',
       );
       await page.close();
     };
@@ -1286,13 +1291,16 @@ test.describe('Real API E2E — EQ-02 Chi tiết, tạo, sửa thiết bị', ()
     const noCustomer = await loginWithPermissions({
       permissions: ['equipment.view', 'equipment.manage', 'sla.manage'],
     });
-    await editAs(noCustomer, ['Khách hàng', 'Chi nhánh'], '/customers', 'Thiếu customer.view');
+    await test.step('Thiếu customer.view', () =>
+      editAs(noCustomer, ['Khách hàng', 'Chi nhánh'], '/customers', 'Thiếu customer.view'));
     const noSla = await loginWithPermissions({
       permissions: ['equipment.view', 'equipment.manage', 'customer.view'],
     });
-    await editAs(noSla, ['Mức SLA'], '/sla', 'Thiếu sla.manage');
+    await test.step('Thiếu sla.manage', () =>
+      editAs(noSla, ['Mức SLA'], '/sla', 'Thiếu sla.manage'));
     await setSlaLevelActive(apiCall, adminSession, level, false);
-    await editAs(noSla, ['Mức SLA'], '/sla', 'Thiếu sla.manage, mức đã ngừng');
+    await test.step('Thiếu sla.manage, mức đã ngừng', () =>
+      editAs(noSla, ['Mức SLA'], '/sla', 'Thiếu sla.manage, mức đã ngừng'));
     const final = await getEquipmentViaApi(apiCall, adminSession, id);
     expectSafe(
       final.customer_id === customer.id &&
@@ -1551,7 +1559,7 @@ test.describe('Real API E2E — EQ-02 Chi tiết, tạo, sửa thiết bị', ()
           await scrollSafely(page.getByTestId(panel), `Khối ${panel} ${size}`);
           expectSafe(
             await fitsWidth(page.getByTestId(panel), `Khối ${panel}`),
-            `Khối ${panel} không được tràn ngang`,
+            'Khối không được tràn ngang',
           );
         }
         await scrollInto(
