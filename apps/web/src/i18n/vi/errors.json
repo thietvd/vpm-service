@@ -43,6 +43,7 @@
   "SLA_LEVEL_INVALID": "Mức SLA được chọn không tồn tại hoặc không hợp lệ.",
   "CONTACT_NOT_OF_CUSTOMER": "Liên hệ được chọn không thuộc khách hàng của thiết bị.",
   "EQUIPMENT_HAS_CONTACTS": "Hãy gỡ các liên hệ của máy trước khi đổi khách hàng.",
+  "EXPORT_SCOPE_CHANGED": "Phạm vi trạm của bạn vừa thay đổi. Vui lòng xuất lại.",
   "MISSING_COLUMN": "Tệp thiếu cột bắt buộc.",
   "DUPLICATE_COLUMN": "Tệp có nhiều cột bị trùng tiêu đề.",
   "CELL_MUST_BE_TEXT": "Ô dữ liệu phải ở định dạng văn bản (Text).",

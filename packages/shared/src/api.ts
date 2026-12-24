@@ -70,6 +70,7 @@ export const M3_EQUIPMENT_ERROR_CODES = [
   'SLA_LEVEL_INVALID',
   'CONTACT_NOT_OF_CUSTOMER',
   'EQUIPMENT_HAS_CONTACTS',
+  'EXPORT_SCOPE_CHANGED',
 ] as const;
 export type M3EquipmentErrorCode = (typeof M3_EQUIPMENT_ERROR_CODES)[number];
 
