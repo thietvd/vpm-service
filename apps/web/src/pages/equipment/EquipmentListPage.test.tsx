@@ -700,6 +700,7 @@ describe('EQ-01 EquipmentListPage', () => {
         'Modules',
         'Warranty end',
         'Updated at',
+        'Actions',
       ],
       'Tiêu đề cột tiếng Anh',
       { ordered: true },
