@@ -224,6 +224,7 @@ describe('EQ-01: tạo thiết bị', () => {
   it('13-10: tạo xong rồi Back thì danh sách đọc lại, có máy mới, nút tạo mở', async () => {
     const { router } = openList();
     await createMachine();
+    expectSafe(router().pathname === '/thiet-bi/900', 'Phải rời danh sách rồi mới Back');
     act(() => router().navigate(-1));
     await settle();
     expectSafe(rowIds().join() === '101,900', 'Danh sách phải có máy vừa tạo');
@@ -241,6 +242,7 @@ describe('EQ-01: tạo thiết bị', () => {
       },
     });
     await createMachine();
+    expectSafe(router().pathname === '/thiet-bi/900', 'Tạo xong phải rời danh sách');
     act(() => router().navigate(-1));
     await settle();
     expectSafe(pageShows(RELOAD_FAILED), 'Phải báo đã lưu nhưng chưa tải lại được');
