@@ -407,8 +407,10 @@ export function CustomerConfigPanel() {
     }
     const newBaseDraft = draftFromConfig(staleState.latest);
     const merged = mergeConfigDraft(staleState.mineDraft, staleState.oldBaseDraft, newBaseDraft);
+    // Ghép là một lượt nháp mới: callback giữ từ trước khi ghép không còn tác dụng.
+    const nextSeq = bumpDraftSeqInHandler();
     setForm({
-      draftSeq: activeForm.draftSeq,
+      draftSeq: nextSeq,
       customerId: activeForm.customerId,
       draft: merged.merged,
       base: staleState.latest,
