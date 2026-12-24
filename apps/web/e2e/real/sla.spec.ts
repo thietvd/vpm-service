@@ -1729,13 +1729,13 @@ test.describe('Real API E2E — SLA-02 Lịch làm việc và ngày lễ', () =>
       await openByKeyboard();
       await page.keyboard.press('Escape');
       await expectState(dialog, 'hidden', `Hộp ${action} sau khi bấm Escape`);
-      expectSafe(await isFocused(opener), `${action}: Escape xong tiêu điểm phải về nút đã mở hộp`);
+      expectSafe(await isFocused(opener), 'Escape xong tiêu điểm phải về nút đã mở hộp');
 
       await openByKeyboard();
       await cancel.focus();
       await page.keyboard.press('Enter');
       await expectState(dialog, 'hidden', `Hộp ${action} sau khi bấm Hủy`);
-      expectSafe(await isFocused(opener), `${action}: Hủy xong tiêu điểm phải về nút đã mở hộp`);
+      expectSafe(await isFocused(opener), 'Hủy xong tiêu điểm phải về nút đã mở hộp');
 
       await openByKeyboard();
       if (action === 'Sửa giờ làm') {
@@ -1756,11 +1756,11 @@ test.describe('Real API E2E — SLA-02 Lịch làm việc và ngày lễ', () =>
         return route.fallback();
       });
       await saveDialog(dialog, `Hộp ${action} sau khi lưu`);
-      expectSafe(await opener.isDisabled(), `${action}: chờ tải lại thì nút phải còn khóa`);
-      expectSafe(await isFocused(heading), `${action}: lưu xong tiêu điểm phải về tiêu đề màn`);
+      expectSafe(await opener.isDisabled(), 'Chờ tải lại thì nút phải còn khóa');
+      expectSafe(await isFocused(heading), 'Lưu xong tiêu điểm phải về tiêu đề màn');
       release();
       await expectState(opener, 'enabled', `Nút ${action} sau khi tải lại`);
-      expectSafe(await isFocused(heading), `${action}: tải lại xong không được dời tiêu điểm`);
+      expectSafe(await isFocused(heading), 'Tải lại xong không được dời tiêu điểm');
       await page.unroute('**/api/v1/sla/calendars');
     }
   });
