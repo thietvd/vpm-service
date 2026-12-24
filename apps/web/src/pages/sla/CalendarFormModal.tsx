@@ -27,6 +27,7 @@ import {
   carryEffectiveChoice,
   defaultEffectiveChoice,
   draftFromHours,
+  expireKeep,
   isKeepExpired,
   mergeHoursDraft,
   type CreateScope,
@@ -175,13 +176,17 @@ export function CalendarFormModal({
   const [dismissedError, setDismissedError] = useState<unknown>(null);
   const flow = useStaleFlow<WorkCalendarDto>(staleDetectedSeq, onLoadLatest);
 
+  /** Theo nháp hiện hành, vì hàm gửi giữ từ trước có thể mang nháp cũ. */
+  const expireKeepChoice = (now: Date) =>
+    setForm((prev) => (prev === null ? prev : expireKeep(prev, now)));
+
   // Chốt bản gốc đúng một lần khi bản đã ổn định, tải nền về sau không đè nháp.
   if (form === null && baseStatus === 'ready' && settledCalendar !== undefined) {
     setForm(initialForm(settledCalendar, canViewCustomers, new Date()));
   }
   // Mốc hẹn tới trong lúc hộp đang mở thì "giữ" không còn nghĩa: về mặc định và báo.
   if (form !== null && isKeepExpired(form.choice, form.base, new Date())) {
-    setForm({ ...form, choice: defaultEffectiveChoice(form.base, new Date()), choiceReset: true });
+    expireKeepChoice(new Date());
   }
 
   const staleBlocksSave = isStalePhaseBlockingSave(flow.phase);
@@ -287,7 +292,7 @@ export function CalendarFormModal({
     const now = new Date();
     // Mốc hẹn vừa tới mà hộp chưa dựng lại: không gửi thời điểm đã qua, về mặc định và báo.
     if (isKeepExpired(form.choice, form.base, now)) {
-      setForm({ ...form, choice: defaultEffectiveChoice(form.base, now), choiceReset: true });
+      expireKeepChoice(now);
       return;
     }
     if (form.base === null) {

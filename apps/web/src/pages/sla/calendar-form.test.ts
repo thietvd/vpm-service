@@ -1,5 +1,5 @@
 import { updateHolidaysSchema, type HolidayInput, type WorkCalendarDto } from '@vpm/shared';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildCalendarCreate,
   buildCalendarUpdate,
@@ -9,6 +9,7 @@ import {
   defaultEffectiveChoice,
   draftFromHours,
   earliestEffectiveLocal,
+  expireKeep,
   formatYmd,
   isKeepExpired,
   mergeHolidays,
@@ -426,6 +427,29 @@ describe('pages/sla/calendar-form (11-F7 to 11-F10)', () => {
     });
   });
 
+  it('R-02: "giữ" mà mốc chung của hai bản đã qua thì về áp dụng ngay và báo', () => {
+    const base = makeCalendar({ effective_from: '2026-12-20T08:00:30+07:00' });
+    const latest = makeCalendar({ effective_from: '2026-12-20T01:00:30.000Z', version: 4 });
+    expect(carryEffectiveChoice({ mode: 'keep' }, base, latest, FIXED_NOW)).toStrictEqual({
+      choice: { mode: 'now' },
+      reset: true,
+    });
+  });
+
+  it('R-12: expireKeep chỉ đổi lựa chọn thời điểm đã hết hạn, giữ phần nháp khác', () => {
+    const base = makeCalendar({ effective_from: '2026-12-20T08:00:30+07:00' });
+    const draft = { base, choice: { mode: 'keep' }, choiceReset: false, note: 'sửa thêm' } as const;
+    expect(expireKeep(draft, FIXED_NOW)).toStrictEqual({
+      base,
+      choice: { mode: 'now' },
+      choiceReset: true,
+      note: 'sửa thêm',
+    });
+    const chosen = { ...draft, choice: { mode: 'at', local: '2027-01-15T08:00' } } as const;
+    expect(expireKeep(chosen, FIXED_NOW)).toBe(chosen);
+    expect(expireKeep(draft, new Date('2026-12-20T08:00:29+07:00'))).toBe(draft);
+  });
+
   it('R-02: isKeepExpired chỉ đúng khi đang giữ mà bản gốc đã tới mốc', () => {
     const base = makeCalendar({ effective_from: '2027-02-01T08:00:30+07:00' });
     const at = (iso: string) => new Date(iso);
@@ -441,5 +465,24 @@ describe('pages/sla/calendar-form (11-F7 to 11-F10)', () => {
     expect(at('2027-01-10T08:00:30+07:00')).toBe('2027-01-10T08:01');
     expect(at('2026-12-31T17:30:00Z')).toBe('2027-01-01T00:30');
     expect(formatYmd('2027-01-01')).toBe('01/01/2027');
+  });
+});
+
+describe('pages/sla/calendar-form trên máy ở múi giờ New York', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('11-9: thời điểm nhập là giờ +07:00, gửi đúng chuỗi +07:00, không theo múi giờ của máy', () => {
+    vi.stubEnv('TZ', 'America/New_York');
+    expect(new Date('2027-01-15T08:00').toISOString()).toBe('2027-01-15T13:00:00.000Z');
+    const base = makeCalendar();
+    const built = buildCalendarUpdate(
+      draftFromHours(base),
+      base,
+      { mode: 'at', local: '2027-01-15T08:00' },
+      FIXED_NOW,
+    );
+    expect(built.ok && built.input.effective_from).toBe('2027-01-15T08:00:00+07:00');
   });
 });

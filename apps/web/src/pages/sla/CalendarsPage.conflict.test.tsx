@@ -222,6 +222,9 @@ const HOURS = {
   label: { vi: 'Ngày thường (thứ Hai đến thứ Sáu)', en: 'Weekdays (Monday to Friday)' },
   extra: 'sla-calendar-saturday_end',
   extraValue: '11:00',
+  addMore: () => change('sla-calendar-saturday_end', '11:00'),
+  hasMore: () => input('sla-calendar-saturday_end').value === '11:00',
+  sentMore: (body: Body) => body['saturday_end'] === '11:00',
   patch: (value: string): Partial<WorkCalendarDto> => ({ weekday_end: value }),
 } as const;
 const HOLIDAYS = {
@@ -235,6 +238,19 @@ const HOLIDAYS = {
   label: { vi: '01/01/2027', en: '01/01/2027' },
   extra: 'sla-holiday-name-2',
   extraValue: 'Tên sửa thêm',
+  addMore: () => {
+    fireEvent.click(screen.getByTestId('sla-holiday-add'));
+    change('sla-holiday-date-3', '2027-05-01');
+    change('sla-holiday-name-3', 'Lao động');
+  },
+  hasMore: () =>
+    screen.queryByTestId('sla-holiday-name-3') !== null &&
+    input('sla-holiday-date-3').value === '2027-05-01' &&
+    input('sla-holiday-name-3').value === 'Lao động',
+  sentMore: (body: Body) =>
+    (body['holidays'] as HolidayInput[]).some(
+      (item) => item.date === '2027-05-01' && item.name === 'Lao động',
+    ),
   patch: (value: string): Partial<WorkCalendarDto> => ({
     holidays: [holiday(TET, value), holiday('2027-04-30', 'Ngày Thống nhất')],
   }),
@@ -620,6 +636,38 @@ describe.each([HOURS, HOLIDAYS])('SLA-02 vòng đời xung đột của hộp $n
       await dialogClosed();
       expect(server.writes).toHaveLength(1);
       expectSafe(!('effective_from' in server.writes[0]!.body), 'Không gửi mốc đã qua');
+    });
+
+    it('R-12: callback Lưu giữ từ trước, gọi sau khi sửa thêm và qua mốc hẹn: 0 PUT, không mất phần sửa thêm', async () => {
+      const server = startServer([
+        makeCalendar({
+          effective_from: '2026-12-24T10:05:30+07:00',
+          holidays: box.patch('Tết Dương lịch').holidays ?? [],
+        }),
+      ]);
+      renderPage();
+      await openRow(C, box.action);
+      await screen.findByTestId(box.field);
+      change(box.field, box.mine);
+      const oldSave = holdFormSubmit();
+      box.addMore();
+      expect(input('sla-effective-keep').checked).toBe(true);
+      vi.setSystemTime(Date.parse('2026-12-24T10:05:30+07:00'));
+      act(() => oldSave());
+      expectSafe(box.hasMore(), 'Phần sửa thêm sau khi giữ callback phải còn nguyên');
+      expect(input(box.field).value).toBe(box.mine);
+      expectSafe(
+        input('sla-effective-now').checked && resetShown(),
+        'Phải về "Áp dụng ngay" và báo',
+      );
+      expect(server.writes).toHaveLength(0);
+      fireEvent.click(button('Lưu'));
+      await dialogClosed();
+      expect(server.writes).toHaveLength(1);
+      expectSafe(
+        box.sentMore(server.writes[0]!.body) && !('effective_from' in server.writes[0]!.body),
+        'Lưu hiện hành phải gửi cả phần sửa thêm, không gửi mốc đã qua',
+      );
     });
   });
 });

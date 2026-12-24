@@ -12,6 +12,7 @@ import {
   buildHolidaysUpdate,
   carryEffectiveChoice,
   defaultEffectiveChoice,
+  expireKeep,
   formatYmd,
   isKeepExpired,
   MAX_HOLIDAYS,
@@ -209,13 +210,17 @@ export function HolidaysModal({
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const flow = useStaleFlow<WorkCalendarDto>(staleDetectedSeq, onLoadLatest);
 
+  /** Theo nháp hiện hành, vì hàm gửi giữ từ trước có thể mang nháp cũ. */
+  const expireKeepChoice = (now: Date) =>
+    setForm((prev) => (prev === null ? prev : expireKeep(prev, now)));
+
   // Chốt bản gốc đúng một lần khi bản đã ổn định, tải nền về sau không đè nháp.
   if (form === null && baseStatus === 'ready' && settledCalendar !== undefined) {
     setForm(initialForm(settledCalendar));
   }
   // Mốc hẹn tới trong lúc hộp đang mở thì "giữ" không còn nghĩa: về mặc định và báo.
   if (form !== null && isKeepExpired(form.choice, form.base, new Date())) {
-    setForm({ ...form, choice: defaultEffectiveChoice(form.base, new Date()), choiceReset: true });
+    expireKeepChoice(new Date());
   }
   // Đổi ngày hoặc xóa dòng: lỗi trùng ngày là đúng các dòng đang trùng, lỗi khác giữ nguyên.
   if (form !== null && form.rows !== checkedRows) {
@@ -400,7 +405,7 @@ export function HolidaysModal({
     const now = new Date();
     // Mốc hẹn vừa tới mà hộp chưa dựng lại: không gửi thời điểm đã qua, về mặc định và báo.
     if (isKeepExpired(form.choice, form.base, now)) {
-      setForm({ ...form, choice: defaultEffectiveChoice(form.base, now), choiceReset: true });
+      expireKeepChoice(now);
       return;
     }
     const rowKeys = form.rows.map((row) => row.key);

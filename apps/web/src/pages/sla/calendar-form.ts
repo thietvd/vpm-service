@@ -147,6 +147,15 @@ export function isKeepExpired(
   return choice.mode === 'keep' && !isPendingEffective(base, now);
 }
 
+/** Đưa lựa chọn "giữ" đã hết hạn của nháp về mặc định và báo. Mọi phần khác của nháp giữ nguyên. */
+export function expireKeep<
+  S extends { choice: EffectiveChoice; choiceReset: boolean; base: WorkCalendarDto | null },
+>(draft: S, now: Date): S {
+  return isKeepExpired(draft.choice, draft.base, now)
+    ? { ...draft, choice: defaultEffectiveChoice(draft.base, now), choiceReset: true }
+    : draft;
+}
+
 /**
  * Chuyển lựa chọn thời điểm sang bản mới khi ghép hoặc bỏ. "Giữ" chỉ còn giữ khi bản mới vẫn hẹn
  * đúng mốc của bản gốc cũ, so bằng timestamp; mốc khác hoặc đã hiệu lực thì về mặc định và báo.
