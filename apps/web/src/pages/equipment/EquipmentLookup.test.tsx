@@ -518,7 +518,7 @@ describe('EQ-01 EquipmentLookup', () => {
         expectExactIdSet(lookupIds(), [202], 'Máy của lần đọc mới');
       });
 
-      it('12-S8: [Hồi quy] thử lại đang chờ rồi lỗi 500 thì kết quả cũ không hiện lại', async () => {
+      it('12-S8: [Ca thêm] thử lại đang chờ rồi lỗi 500 thì kết quả cũ không hiện lại', async () => {
         const held = createDeferred<EquipmentLookupResponse>();
         const { count } = await renderDenied(() => held.promise);
         fireEvent.click(buttons('Thử lại')[0]!);

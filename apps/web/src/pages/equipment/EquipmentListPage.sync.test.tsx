@@ -175,7 +175,7 @@ describe('EQ-01 EquipmentListPage, bất đồng bộ', () => {
       await waitForRows([101, 102]);
     });
 
-    it('12-10: thử lại tùy chọn thành công thì không ghi đè lọc người dùng đã áp', async () => {
+    it('12-10: [Ca thêm] thử lại tùy chọn thành công thì không ghi đè lọc người dùng đã áp', async () => {
       const { gets } = await renderStalePreferences();
       await waitForRows([101, 102]);
       await pick('Dòng máy', 'Dòng VTM');
@@ -272,7 +272,7 @@ describe('EQ-01 EquipmentListPage, bất đồng bộ', () => {
       );
     });
 
-    it('12-S3: [Hồi quy] thử lại đang chờ rồi lỗi 500 thì dòng cũ không hiện lại', async () => {
+    it('12-S3: [Ca thêm] thử lại đang chờ rồi lỗi 500 thì dòng cũ không hiện lại', async () => {
       const held = createDeferred<void>();
       const { gets, openUp } = await renderDenied(() => held.promise);
       openUp();
@@ -334,12 +334,15 @@ describe('EQ-01 EquipmentListPage, bất đồng bộ', () => {
   });
 
   it('12-S3c: chi nhánh của khách A bị từ chối, sang B rồi quay lại A thì đọc lại đúng một lần', async () => {
-    let blocked = true;
+    // Bị từ chối một lần, GET tự phát sau đó (nếu có) đứng chờ để đếm được.
+    let phase: 'denied' | 'waiting' | 'open' = 'denied';
     const branchesOf20 = '/customers/20/branches';
     const { gets } = mockEquipmentApi({
       handler: ({ path }) => {
-        if (path === branchesOf20 && blocked) throw denied(403);
-        return NOT_HANDLED;
+        if (path !== branchesOf20 || phase === 'open') return NOT_HANDLED;
+        if (phase === 'waiting') return createDeferred<void>().promise;
+        phase = 'waiting';
+        throw denied(403);
       },
     });
     renderEquipment();
@@ -353,7 +356,7 @@ describe('EQ-01 EquipmentListPage, bất đồng bộ', () => {
     expectSafe(gets(branchesOf20).length === 1, 'Bị từ chối thì không được tự đọc lại');
     await pick('Khách hàng', 'Khách Hai Mốt');
     await waitForSafe(() => !control('Chi nhánh').disabled, 'Chi nhánh của khách B phải tải xong');
-    blocked = false;
+    phase = 'open';
     const before = gets(branchesOf20).length;
     await pick('Khách hàng', 'Khách Hai Mươi');
     await settle();
@@ -519,20 +522,23 @@ describe('EQ-01 EquipmentListPage, bất đồng bộ', () => {
       },
     } as const;
 
-    /** Đang lọc theo ô đó thì nguồn của ô lỗi ở lần tải nền. */
+    /**
+     * Đang lọc theo ô đó thì nguồn của ô lỗi đúng một lần ở lần tải nền. GET tự phát sau đó (nếu có)
+     * đứng chờ để đếm được, cho tới khi gọi `repair()`.
+     */
     async function renderBrokenSource(
       name: keyof typeof SOURCES,
       status: number,
       queryClient = createTestQueryClient(),
     ) {
       const source = SOURCES[name];
-      let broken = false;
+      let phase: 'ok' | 'broken' | 'waiting' = 'ok';
       const api = mockEquipmentApi({
         handler: ({ path }) => {
-          if (broken && path === source.path) {
-            throw status === 500 ? apiError(500, 'INTERNAL_ERROR') : denied(status);
-          }
-          return NOT_HANDLED;
+          if (path !== source.path || phase === 'ok') return NOT_HANDLED;
+          if (phase === 'waiting') return createDeferred<void>().promise;
+          phase = 'waiting';
+          throw status === 500 ? apiError(500, 'INTERNAL_ERROR') : denied(status);
         },
       });
       const view = renderEquipment({ queryClient });
@@ -543,13 +549,13 @@ describe('EQ-01 EquipmentListPage, bất đồng bộ', () => {
         'Phải lọc theo ô đang kiểm',
       );
       await waitForRows([101]);
-      broken = true;
+      phase = 'broken';
       refetchInBackground(view.queryClient, source.key);
       await waitForSafe(
         () => screen.queryByTestId(source.testId) !== null,
         'Phải báo lỗi ở đúng ô',
       );
-      return { ...api, ...view, source, repair: () => (broken = false) };
+      return { ...api, ...view, source, repair: () => (phase = 'ok') };
     }
 
     it.each([
@@ -634,7 +640,7 @@ describe('EQ-01 EquipmentListPage, bất đồng bộ', () => {
       [403, 'I60XL'],
       [404, 'I60XL'],
     ] as const)(
-      '12-12: [Hồi quy] danh mục đã tải được, tải nền lỗi %i thì cột trong bảng hiện "%s"',
+      '12-12: danh mục đã tải được, tải nền lỗi %i thì cột trong bảng hiện "%s"',
       async (status, shown) => {
         await renderBrokenSource('catalog', status);
         await settle();
