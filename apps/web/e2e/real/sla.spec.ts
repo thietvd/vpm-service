@@ -1,4 +1,4 @@
-import type { SlaLevelDto, WorkCalendarDto } from '@vpm/shared';
+import type { AuditLogDto, SlaLevelDto, WorkCalendarDto } from '@vpm/shared';
 import { expectExactIdSet, expectNoOverflowInPageAndDialogs, expectSafe } from '../helpers';
 import { createCustomer } from './audit.fixture';
 import { test, WEB_ORIGIN } from './fixture';
@@ -1307,7 +1307,7 @@ test.describe('Real API E2E — SLA-02 Lịch làm việc và ngày lễ', () =>
 
     // 11-15 [Hồi quy]: mỗi loại ghi có nhật ký riêng theo đúng `id` mới mà lệnh ghi tạo ra.
     const has = (
-      entries: Array<{ field: string; old_value: string | null; new_value: string | null }>,
+      entries: readonly AuditLogDto[],
       field: string,
       oldValue: string | null,
       newValue: string | null,
