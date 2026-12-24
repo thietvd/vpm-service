@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { asc, eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -6,6 +7,7 @@ import { auditLog } from '../../src/modules/m1-platform/schema.js';
 import { customers } from '../../src/modules/m2-customers/schema.js';
 import { EquipmentService } from '../../src/modules/m3-equipment/equipment.service.js';
 import { equipment } from '../../src/modules/m3-equipment/schema.js';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { createAndLoginUser, insertTestStation } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
@@ -90,11 +92,14 @@ describe('Nhật ký khi xuất tệp thiết bị có giá (#171)', { timeout: 
     expect(row.source).toBe('WEB');
     expect(row.field).toBe('PRICE_EXPORTED');
     expect(row.old_value).toBeNull();
-    expect(JSON.parse(row.new_value ?? 'null')).toEqual({
+    const newValue = row.new_value ?? 'null';
+    const matches = isDeepStrictEqual(JSON.parse(newValue), {
       rows: 1,
       filters: { customer_id: customerId, contract_no: 'HD-A' },
     });
-    expect(PRICES.some((price) => (row.new_value ?? '').includes(String(price)))).toBe(false);
+    expectSafe(matches, 'nhật ký phải có đúng số dòng và bộ lọc');
+    const leaksPrice = PRICES.some((price) => newValue.includes(String(price)));
+    expectSafe(!leaksPrice, 'nhật ký có chứa giá');
   });
 
   it('171-2: tệp có cột giá mà 0 dòng vẫn ghi, không lọc thì filters rỗng', async () => {
@@ -174,8 +179,12 @@ describe('Nhật ký khi xuất tệp thiết bị có giá (#171)', { timeout: 
       return item.new_value;
     };
 
-    expect(await read(coord)).toBe('***');
-    expect(await read(appAdmin)).toBe('***');
-    expect(JSON.parse(await read(admin))).toEqual({ rows: 1, filters: { contract_no: 'HD-A' } });
+    expectSafe((await read(coord)) === '***', 'COORD phải thấy giá trị đã che');
+    expectSafe((await read(appAdmin)) === '***', 'phiên APP phải thấy giá trị đã che');
+    const adminSees = isDeepStrictEqual(JSON.parse(await read(admin)), {
+      rows: 1,
+      filters: { contract_no: 'HD-A' },
+    });
+    expectSafe(adminSees, 'ADMIN phiên WEB phải thấy đủ số dòng và bộ lọc');
   });
 });
