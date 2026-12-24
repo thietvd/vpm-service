@@ -92,6 +92,8 @@ export interface CalendarFormModalProps {
   isSubmitting: boolean;
   submitError: unknown;
   staleDetectedSeq: number;
+  /** Lượt mở còn hiệu lực. Phạm vi đã đổi thì màn đóng hộp ngay trong lần gọi này. */
+  onCheckLive: () => boolean;
   onLoadLatest: () => Promise<WorkCalendarDto | null | undefined>;
   onRetryBase: () => void;
   onClose: () => void;
@@ -161,6 +163,7 @@ export function CalendarFormModal({
   isSubmitting,
   submitError,
   staleDetectedSeq,
+  onCheckLive,
   onLoadLatest,
   onRetryBase,
   onClose,
@@ -174,7 +177,7 @@ export function CalendarFormModal({
   );
   const [clientErrors, setClientErrors] = useState<Record<string, string>>({});
   const [dismissedError, setDismissedError] = useState<unknown>(null);
-  const flow = useStaleFlow<WorkCalendarDto>(staleDetectedSeq, onLoadLatest);
+  const flow = useStaleFlow<WorkCalendarDto>(staleDetectedSeq, onLoadLatest, onCheckLive);
 
   /** Theo nháp hiện hành, vì hàm gửi giữ từ trước có thể mang nháp cũ. */
   const expireKeepChoice = (now: Date) =>

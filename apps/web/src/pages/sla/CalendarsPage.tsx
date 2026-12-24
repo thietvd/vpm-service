@@ -540,6 +540,7 @@ export function CalendarsPage() {
           isSubmitting={isSaving}
           submitError={modal.submitError}
           staleDetectedSeq={modal.staleSeq}
+          onCheckLive={() => checkLiveModal(modal.openSeq)}
           onLoadLatest={() => loadLatest(modal)}
           onRetryBase={() => retryBase(modal.openSeq)}
           onClose={() => closeModal(modal.openSeq)}
@@ -560,6 +561,7 @@ export function CalendarsPage() {
           isSubmitting={isSaving}
           submitError={modal.submitError}
           staleDetectedSeq={modal.staleSeq}
+          onCheckLive={() => checkLiveModal(modal.openSeq)}
           onLoadLatest={() => loadLatest(modal)}
           onRetryBase={() => retryBase(modal.openSeq)}
           onClose={() => closeModal(modal.openSeq)}
