@@ -120,10 +120,16 @@ export class EquipmentExportService {
       });
 
       const file = await writeSheet(columns, exportRows);
-      if (canViewSensitive) {
-        // Ghi sau khi dựng xong tệp, trước khi trả về: không ghi được thì không trả tệp có giá.
-        await this.equipmentService.recordPriceExport(query, rows.length, caller);
-      }
+      // Sau khi dựng xong tệp, trước khi trả về: kiểm lại không đạt hoặc không ghi được nhật ký thì không trả tệp.
+      await this.equipmentService.confirmExport(
+        {
+          query,
+          stationIds: rows.map((row) => row.station_id),
+          rowCount: rows.length,
+          hasPrices: canViewSensitive,
+        },
+        caller,
+      );
       return file;
     } finally {
       this.activeExports -= 1;

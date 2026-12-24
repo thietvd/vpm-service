@@ -9,7 +9,7 @@ import type {
 import type { TFunction } from 'i18next';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AdminAlert } from '../../components/admin/AdminAlert';
+import { AdminAlert, type AdminAlertVariant } from '../../components/admin/AdminAlert';
 import { FormModalShell } from '../../components/admin/FormModalShell';
 import { LoadingState } from '../../components/LoadingState';
 import { translateApiError } from '../../i18n/api-error';
@@ -29,6 +29,7 @@ import {
   type StalePhase,
   type StaleResolutionChoice,
 } from './StaleVersionPanel';
+import { useReloadFocus } from './useReloadFocus';
 
 const INPUT_STYLES = { input: { fontSize: tokens.typography['body-lg'].fontSize } };
 const CHECKBOX_STYLES = {
@@ -511,22 +512,27 @@ export function LevelFormModal({
     );
   };
 
-  const renderReloadAlert = (message: string) => (
+  const isReloading = baseStatus === 'loading';
+  const retryButtonRef = useReloadFocus(isReloading);
+  const renderReloadAlert = (message: string, variant: AdminAlertVariant = 'warning') => (
     <AdminAlert
-      variant="warning"
+      variant={variant}
       action={
         <Button
+          ref={retryButtonRef}
           type="button"
           variant="default"
           className="vpm-touch-control"
           data-testid="sla-level-retry-base"
+          loading={isReloading}
+          disabled={isReloading}
           onClick={onRetryBase}
         >
           {t('common:retry')}
         </Button>
       }
     >
-      {message}
+      {isReloading ? t('common:loading') : message}
     </AdminAlert>
   );
 
@@ -545,9 +551,7 @@ export function LevelFormModal({
     >
       {!isEdit ? (
         <Stack gap="md">
-          {baseStatus === 'unavailable'
-            ? renderReloadAlert(t('sla:levels.modal.listUnavailable'))
-            : null}
+          {baseStatus !== 'ready' ? renderReloadAlert(t('sla:levels.modal.listUnavailable')) : null}
           <TextInput
             label={t('sla:levels.modal.name')}
             placeholder={t('sla:levels.modal.namePlaceholder')}
@@ -577,22 +581,7 @@ export function LevelFormModal({
         baseStatus === 'loading' ? (
           <LoadingState rows={4} />
         ) : (
-          <AdminAlert
-            variant="danger"
-            action={
-              <Button
-                type="button"
-                variant="default"
-                className="vpm-touch-control"
-                data-testid="sla-level-retry-base"
-                onClick={onRetryBase}
-              >
-                {t('common:retry')}
-              </Button>
-            }
-          >
-            {t('sla:levels.modal.baseUnavailable')}
-          </AdminAlert>
+          renderReloadAlert(t('sla:levels.modal.baseUnavailable'), 'danger')
         )
       ) : (
         <Stack gap="md">
@@ -606,7 +595,7 @@ export function LevelFormModal({
               onResolveConflict={handleResolveConflict}
             />
           ) : null}
-          {baseStatus === 'unavailable' && (stalePhase === null || stalePhase.kind === 'resolving')
+          {baseStatus !== 'ready' && (stalePhase === null || stalePhase.kind === 'resolving')
             ? renderReloadAlert(t('sla:levels.modal.baseUnavailable'))
             : null}
 

@@ -144,6 +144,7 @@ function startServer(initial: WorkCalendarDto[]) {
 function renderPage(
   permissions: Permission[] = ['sla.manage', 'customer.view'],
   queryClient = createTestQueryClient(),
+  reactStrictMode = false,
 ) {
   const session = createFakeSession({ me: makeMe({ id: ME_ID, permissions }), scopeGeneration: 1 });
   const Wrapper = session.createWrapper(queryClient);
@@ -157,6 +158,7 @@ function renderPage(
         </MantineProvider>
       </I18nextProvider>
     </MemoryRouter>,
+    { reactStrictMode },
   );
   return { ...view, session, queryClient };
 }
@@ -433,6 +435,186 @@ describe('SLA-02 CalendarsPage: kiểm ngay trước khi ghi và vòng đời h�
     });
     await waitForSafe(() => screen.queryByRole('dialog') === null, 'Đổi thế hệ phải đóng hộp');
     expectSafe(screen.queryByTestId('stale-load-latest') === null, 'Không được báo xung đột');
+  });
+
+  it.each([
+    { change: 'đổi thế hệ, khóa dựng lại với dữ liệu mới', marked: false, conflict: false },
+    { change: 'màn đã gỡ', marked: true, conflict: false },
+    { change: 'nguồn bị từ chối rồi tải lại nên hộp đã đóng', marked: true, conflict: false },
+    { change: 'không có gì đổi', marked: true, conflict: true },
+  ])(
+    '#179-1: trong lúc hủy GET sau 409 mà $change: vẫn khóa gửi, đánh dấu cũ: $marked, báo xung đột: $conflict',
+    async ({ change, marked, conflict }) => {
+      const server = startServer([makeCalendar()]);
+      let liveScope = 1;
+      const { write, pending } = mockWrites({ getScopeGeneration: () => liveScope });
+      const { queryClient, unmount } = renderPage();
+      await openKind('hours');
+      makeDirty('hours');
+      const cancel = createDeferred<void>();
+      const original = queryClient.cancelQueries.bind(queryClient);
+      vi.spyOn(queryClient, 'cancelQueries').mockImplementation((filters, options) =>
+        filters?.exact === true
+          ? cancel.promise.then(() => original(filters, options))
+          : original(filters, options),
+      );
+      const { submit, props } = modalSpy;
+      act(() => submit!(payloadFor('hours', props!.openSeq)));
+      await act(async () => {
+        pending.resolve({ status: 'error', error: staleError() });
+        await pending.promise;
+      });
+      act(() => submit!(payloadFor('hours', props!.openSeq)));
+      expectSafe(write.mock.calls.length === 1, 'Đang hủy GET thì vẫn phải khóa gửi');
+
+      const state = () => queryClient.getQueryState(LIST_KEY);
+      if (change.startsWith('đổi thế hệ')) {
+        liveScope = 2;
+        act(() => {
+          queryClient.removeQueries({ queryKey: LIST_KEY, exact: true });
+          queryClient.setQueryData(LIST_KEY, [makeCalendar({ weekday_end: '20:00' })]);
+        });
+      } else if (change === 'màn đã gỡ') {
+        unmount();
+      } else if (change.startsWith('nguồn bị từ chối')) {
+        server.nextGets.push(() =>
+          Promise.reject(new ApiRequestError(403, 'FORBIDDEN', 'raw denied')),
+        );
+        await act(() => queryClient.refetchQueries({ queryKey: LIST_KEY }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Thử lại' }));
+        await screen.findByTestId(`sla-calendar-row-${C}`);
+      }
+      await waitForSafe(
+        () => state()?.status === 'success' && state()?.fetchStatus === 'idle',
+        'Nguồn phải ổn định trước khi hủy xong',
+      );
+      expect(state()?.isInvalidated).toBe(false);
+
+      await act(async () => {
+        cancel.resolve();
+        await cancel.promise;
+      });
+      if (change !== 'màn đã gỡ') {
+        await waitForSafe(() => !createButton().disabled, 'Màn phải xử lý xong kết quả PUT');
+      }
+      expect(state()?.isInvalidated).toBe(marked);
+      expect(screen.queryByTestId('stale-load-latest') !== null).toBe(conflict);
+      expect(screen.queryByRole('dialog') !== null).toBe(conflict);
+    },
+  );
+
+  describe('#179-5: 409 về khi màn đã gỡ, đã sang lượt khác hoặc đã đổi thế hệ', () => {
+    /** Mở hộp giờ, gửi PUT và giữ phản hồi. `reject409` trả 409 cho PUT đó. */
+    async function submitAndHold() {
+      const server = startServer([makeCalendar()]);
+      const scope = { live: 1 };
+      const { pending } = mockWrites({ getScopeGeneration: () => scope.live });
+      const view = renderPage();
+      await openKind('hours');
+      makeDirty('hours');
+      fireEvent.click(button('Lưu'));
+      const { queryClient } = view;
+      return {
+        ...view,
+        server,
+        scope,
+        state: () => queryClient.getQueryState<WorkCalendarDto[]>(LIST_KEY),
+        /** GET nền của khóa này, còn chờ đến khi ca cho về. */
+        startGet: () => {
+          const get = createDeferred<WorkCalendarDto[]>();
+          void queryClient
+            .fetchQuery({ queryKey: LIST_KEY, queryFn: () => get.promise })
+            .catch(() => undefined);
+          return get;
+        },
+        /** Danh sách bị 403 nên cache bị xóa và hộp đóng. */
+        denyList: async () => {
+          server.nextGets.push(() =>
+            Promise.reject(new ApiRequestError(403, 'FORBIDDEN', 'raw denied')),
+          );
+          await act(() => queryClient.refetchQueries({ queryKey: LIST_KEY }));
+          return screen.findByRole('button', { name: 'Thử lại' });
+        },
+        reject409: () =>
+          act(async () => {
+            pending.resolve({ status: 'error', error: staleError() });
+            await pending.promise;
+          }),
+      };
+    }
+
+    it('màn đã gỡ: hủy GET còn chờ và đánh dấu cũ, GET đó về muộn không gỡ dấu', async () => {
+      const { unmount, startGet, reject409, state } = await submitAndHold();
+      unmount();
+      const get = startGet();
+      expect(state()?.fetchStatus).toBe('fetching');
+      await reject409();
+      await waitForSafe(() => state()?.isInvalidated === true, 'Phải đánh dấu cache cũ');
+      expect(state()?.fetchStatus).toBe('idle');
+      await act(async () => {
+        get.resolve([makeCalendar()]);
+        await get.promise;
+      });
+      expect(state()?.isInvalidated).toBe(true);
+    });
+
+    it('nguồn bị từ chối rồi tải lại nên hộp đã đóng: đánh dấu cũ, không đụng giao diện', async () => {
+      const { denyList, reject409, state } = await submitAndHold();
+      fireEvent.click(await denyList());
+      await screen.findByTestId(`sla-calendar-row-${C}`);
+      expect(state()?.isInvalidated).toBe(false);
+      await reject409();
+      await waitForSafe(() => !createButton().disabled, 'Màn phải xử lý xong kết quả PUT');
+      expect(state()?.isInvalidated).toBe(true);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(screen.queryByTestId('stale-load-latest')).toBeNull();
+    });
+
+    it('đã đổi thế hệ: không hủy GET và không đánh dấu cache của thế hệ mới', async () => {
+      const { queryClient, scope, server, reject409, state } = await submitAndHold();
+      // Khóa dựng lại thì màn tự phát GET mới, còn chờ khi 409 của thế hệ cũ về.
+      const get = createDeferred<WorkCalendarDto[]>();
+      server.nextGets.push(() => get.promise);
+      scope.live = 2;
+      act(() => {
+        queryClient.removeQueries({ queryKey: LIST_KEY, exact: true });
+        queryClient.setQueryData(LIST_KEY, [makeCalendar()]);
+      });
+      await waitForSafe(() => state()?.fetchStatus === 'fetching', 'Thế hệ mới phải tải lại');
+      await reject409();
+      await waitForSafe(() => !createButton().disabled, 'Màn phải xử lý xong kết quả PUT');
+      expect(state()?.fetchStatus).toBe('fetching');
+      expect(state()?.isInvalidated).toBe(false);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      await act(async () => {
+        get.resolve([makeCalendar()]);
+        await get.promise;
+      });
+    });
+
+    it('cache đã bị xóa vì mất quyền: không dựng lại, 0 GET', async () => {
+      const { denyList, reject409, server, state } = await submitAndHold();
+      const retry = await denyList();
+      const before = server.gets;
+      await reject409();
+      expectSafe(state()?.data === undefined, 'Cache đã xóa thì không được có lại dữ liệu');
+      expect(server.gets).toBe(before);
+      fireEvent.click(retry);
+      await waitForSafe(() => !createButton().disabled, 'Thử lại được thì màn phải mở khóa');
+    });
+
+    it('mất quyền rồi đang thử lại, chưa có dữ liệu: thay GET còn chờ bằng GET mới, không kẹt đang tải', async () => {
+      const { denyList, reject409, server } = await submitAndHold();
+      const retry = await denyList();
+      const held = createDeferred<WorkCalendarDto[]>();
+      server.nextGets.push(() => held.promise);
+      const before = server.gets;
+      fireEvent.click(retry);
+      await waitForSafe(() => server.gets === before + 1, 'Thử lại phải phát GET');
+      await reject409();
+      await waitForSafe(() => server.gets === before + 2, 'GET phát trước 409 phải được thay');
+      await waitForSafe(() => !createButton().disabled, 'GET mới về thì màn phải mở khóa');
+    });
   });
 
   it('11-16.1b: hàm tải bản mới của lượt mở trước không phát GET ở lượt mới', async () => {
@@ -753,6 +935,134 @@ describe('SLA-02 CalendarsPage: kiểm ngay trước khi ghi và vòng đời h�
       expectSafe(document.activeElement === target, 'Tiêu điểm phải ở chỗ người dùng đã chọn');
     },
   );
+
+  describe('#179-6: đóng hộp thì trả tiêu điểm', () => {
+    const heading = () => screen.getByRole('heading', { level: 1 });
+    const isFocused = (element: Element) => document.activeElement === element;
+
+    /** Mở hộp từ đúng nút đang giữ tiêu điểm, chờ Mantine đưa tiêu điểm vào hộp. Trả nút đó. */
+    async function openFromButton(kind: Kind): Promise<HTMLButtonElement> {
+      let opener: HTMLButtonElement;
+      if (kind === 'create') {
+        await waitForSafe(() => !createButton().disabled, 'Nút tạo phải mở khóa');
+        opener = createButton();
+      } else {
+        const row = await screen.findByTestId(`sla-calendar-row-${C}`);
+        const name = kind === 'hours' ? /Sửa giờ làm/ : /Sửa ngày lễ/;
+        opener = within(row).getByRole<HTMLButtonElement>('button', { name });
+        await waitForSafe(() => !opener.disabled, 'Thao tác trên dòng phải mở khóa');
+      }
+      act(() => opener.focus());
+      fireEvent.click(opener);
+      await waitForSafe(
+        () => screen.queryByRole('dialog')?.contains(document.activeElement) === true,
+        'Mở hộp thì tiêu điểm phải vào hộp',
+      );
+      return opener;
+    }
+
+    const CLOSERS = {
+      Escape: () => fireEvent.keyDown(document.activeElement!, { key: 'Escape' }),
+      'nút X': () => fireEvent.click(button('Đóng')),
+      Hủy: () => fireEvent.click(button('Hủy')),
+    };
+
+    it.each(
+      KINDS.flatMap((kind) =>
+        (['Escape', 'nút X', 'Hủy'] as const).flatMap((how) =>
+          [false, true].map((strict) => ({ kind, how, strict })),
+        ),
+      ),
+    )(
+      '$kind: đóng bằng $how thì về nút đã mở hộp, StrictMode: $strict',
+      async ({ kind, how, strict }) => {
+        startServer([makeCalendar()]);
+        renderPage(undefined, undefined, strict);
+        await screen.findByTestId(`sla-calendar-row-${C}`);
+        expectSafe(isFocused(document.body), 'Vào màn thì không được tự lấy tiêu điểm');
+        const opener = await openFromButton(kind);
+        CLOSERS[how]();
+        await waitForSafe(() => screen.queryByRole('dialog') === null, 'Hộp phải đóng');
+        expectSafe(isFocused(opener), 'Tiêu điểm phải về nút đã mở hộp');
+      },
+    );
+
+    it.each(['hours', 'holidays'] as const)(
+      '%s: lưu xong mà nút đã mở hộp còn khóa chờ tải lại thì về tiêu đề màn, tải xong vẫn ở đó',
+      async (kind) => {
+        const server = startServer([makeCalendar()]);
+        renderPage();
+        const opener = await openFromButton(kind);
+        makeDirty(kind);
+        const reload = createDeferred<WorkCalendarDto[]>();
+        server.nextGets.push(() => reload.promise);
+        fireEvent.click(button('Lưu'));
+        await waitForSafe(() => screen.queryByRole('dialog') === null, 'Lưu xong hộp phải đóng');
+        expect(opener.disabled).toBe(true);
+        expectSafe(isFocused(heading()), 'Tiêu điểm phải về tiêu đề màn');
+        await act(async () => {
+          reload.resolve(server.calendars);
+          await reload.promise;
+        });
+        await waitForSafe(() => !createButton().disabled, 'Tải xong thì màn phải mở khóa');
+        expectSafe(isFocused(heading()), 'Tải xong không được dời tiêu điểm');
+      },
+    );
+
+    it.each(['hours', 'holidays'] as const)(
+      '%s: dòng của nút đã mở hộp không còn thì về tiêu đề màn',
+      async (kind) => {
+        startServer([makeCalendar()]);
+        const { queryClient } = renderPage();
+        const opener = await openFromButton(kind);
+        act(() => {
+          queryClient.setQueryData(LIST_KEY, [makeCalendar({ customer_id: 23 })]);
+        });
+        await waitForSafe(() => !opener.isConnected, 'Dòng cũ phải bị gỡ');
+        CLOSERS['Hủy']();
+        await waitForSafe(() => screen.queryByRole('dialog') === null, 'Hộp phải đóng');
+        expectSafe(isFocused(heading()), 'Tiêu điểm phải về tiêu đề màn');
+      },
+    );
+
+    it('người dùng đã sang chỗ khác lúc hộp đóng thì giữ nguyên chỗ đó', async () => {
+      startServer([makeCalendar()]);
+      renderPage();
+      await openFromButton('hours');
+      const elsewhere = createButton();
+      act(() => elsewhere.focus());
+      act(() => modalSpy.props!.onClose());
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expectSafe(isFocused(elsewhere), 'Không được giành tiêu điểm của người dùng');
+    });
+
+    it('hộp khác đang mở thì không đưa tiêu điểm ra ngoài hộp đó', async () => {
+      startServer([makeCalendar()]);
+      renderPage();
+      await openFromButton('hours');
+      const { props } = modalSpy;
+      fireEvent.click(screen.getByRole('button', { name: 'Cột hiển thị', hidden: true }));
+      const other = () => screen.queryByRole('dialog', { name: 'Cột hiển thị' });
+      await waitForSafe(
+        () => other()?.contains(document.activeElement) === true,
+        'Phải mở hộp cột',
+      );
+      act(() => (document.activeElement as HTMLElement).blur());
+      act(() => props!.onClose());
+      expect(screen.queryAllByRole('dialog')).toHaveLength(1);
+      expectSafe(isFocused(document.body), 'Không được đưa tiêu điểm ra sau hộp đang mở');
+    });
+
+    it('rời hẳn màn khi hộp đang mở thì không đặt tiêu điểm', async () => {
+      startServer([makeCalendar()]);
+      const { unmount } = renderPage();
+      await openFromButton('hours');
+      const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+      unmount();
+      await act(() => Promise.resolve());
+      expect(focus.mock.calls.length).toBe(0);
+    });
+  });
 
   it.each(['hours', 'holidays'] as const)(
     '11-16.1d: %s: lịch không còn trong danh sách ngay trước khi gửi thì 0 lệnh ghi',

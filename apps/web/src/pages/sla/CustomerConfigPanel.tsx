@@ -15,6 +15,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import type { SlaConfigDto } from '@vpm/shared';
 import {
   useEffect,
+  useId,
   useInsertionEffect,
   useLayoutEffect,
   useMemo,
@@ -24,9 +25,9 @@ import {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isStaleVersionError } from '../../api/stale-version';
-import { AdminAlert } from '../../components/admin/AdminAlert';
-import { ErrorState } from '../../components/ErrorState';
+import { AdminAlert, type AdminAlertVariant } from '../../components/admin/AdminAlert';
 import { LoadingState } from '../../components/LoadingState';
+import { translateApiError } from '../../i18n/api-error';
 import { mapApiErrorToForm } from '../../i18n/form-errors';
 import { readSettledQuery } from '../../queries/settled-query';
 import { slaKeys, useGetSlaConfig, useSlaConfigMutation } from '../../queries/sla';
@@ -51,6 +52,7 @@ import {
   type StalePhase,
   type StaleResolutionChoice,
 } from './StaleVersionPanel';
+import { useReloadFocus } from './useReloadFocus';
 
 const INPUT_STYLES = { input: { fontSize: tokens.typography['body-lg'].fontSize } };
 const CHECKBOX_STYLES = {
@@ -72,6 +74,10 @@ const CONFIG_FIELDS = [
   'subtract_pause',
   'running_hours_per_day',
 ] as const;
+
+/** Khối này không nằm trong hộp, nên lúc nút Thử lại bị khóa thì cả khối giữ tiêu điểm. */
+const findPanel = (button: HTMLButtonElement) =>
+  button.closest<HTMLElement>('[data-reload-focus-holder]');
 
 interface ConfigFormState {
   draftSeq: number;
@@ -113,6 +119,7 @@ export function CustomerConfigPanel() {
   const queryClient = useQueryClient();
   const { ready: sessionReady, userId } = useSessionReady({ permission: 'sla.manage' });
 
+  const headingId = useId();
   const canViewCustomers = can('customer.view');
   const [selectedCustomerId, setSelectedCustomerId] = useState<number | null>(null);
   const [pendingCustomerId, setPendingCustomerId] = useState<number | null>(null);
@@ -539,6 +546,22 @@ export function CustomerConfigPanel() {
         input: built.input,
         expectedScope,
       });
+      const isStale = result.status === 'error' && isStaleVersionError(result.error);
+      // Thế hệ đã đổi thì khóa này có thể đã dựng lại cho phạm vi mới: không đụng vào cache.
+      // Chỉ màn hay lượt đổi thì vẫn đánh dấu, vì bản trên máy chủ đã đổi thật.
+      if (isStale && getScopeGeneration() === expectedScope) {
+        // GET nền phát trước 409 về sau sẽ xóa dấu cũ. Hủy nó trước, vì hủy đưa cache về trạng
+        // thái lúc GET bắt đầu, rồi mới đánh dấu cũ. Vẫn giữ khóa gửi trong lúc chờ.
+        await queryClient.cancelQueries({ queryKey: targetKey, exact: true });
+        if (getScopeGeneration() === expectedScope) {
+          // Chưa có dữ liệu thì GET vừa bị hủy phải được phát lại, không thì màn kẹt ở đang tải.
+          void queryClient.invalidateQueries({
+            queryKey: targetKey,
+            exact: true,
+            refetchType: queryClient.getQueryData(targetKey) === undefined ? 'active' : 'none',
+          });
+        }
+      }
       if (!canApplyResult()) {
         return;
       }
@@ -552,22 +575,7 @@ export function CustomerConfigPanel() {
         setStaleState(null);
         setSavedNoticeCustomerId(capturedCustomerId);
       } else if (result.status === 'error') {
-        if (isStaleVersionError(result.error)) {
-          // GET nền phát trước 409 về sau sẽ xóa dấu cũ. Hủy nó trước, vì hủy đưa cache về trạng
-          // thái lúc GET bắt đầu, rồi mới đánh dấu cũ. Vẫn giữ khóa gửi trong lúc chờ.
-          await queryClient.cancelQueries({ queryKey: targetKey, exact: true });
-          // Thế hệ đã đổi thì khóa này có thể đã dựng lại cho phạm vi mới: không đụng vào cache.
-          // Chỉ màn hay lượt đổi thì vẫn đánh dấu, vì bản trên máy chủ đã đổi thật.
-          if (getScopeGeneration() === expectedScope) {
-            void queryClient.invalidateQueries({
-              queryKey: targetKey,
-              exact: true,
-              refetchType: 'none',
-            });
-          }
-          if (!canApplyResult()) {
-            return;
-          }
+        if (isStale) {
           setStaleState({
             phase: { kind: 'detected' },
             latest: null,
@@ -585,6 +593,15 @@ export function CustomerConfigPanel() {
       }
     }
   };
+
+  const isConfigSettled = activeSettled !== undefined;
+  // GET bị hủy đưa truy vấn về trạng thái dừng mà không có lỗi và không tự tải lại. Truy vấn đang bị
+  // tắt (phiên chưa sẵn sàng) hoặc tạm dừng (mất mạng) thì sẽ tự tải nên vẫn là đang tải.
+  const isConfigStopped = configQuery.isEnabled && configQuery.fetchStatus === 'idle';
+  // Bị từ chối thì truy vấn cũng bị tắt, nhưng đã có kết quả chứ không phải đang tải.
+  const isReloading =
+    selectedCustomerId !== null && !isConfigDenied && !isConfigSettled && !isConfigStopped;
+  const retryButtonRef = useReloadFocus(isReloading, findPanel);
 
   if (!canViewCustomers) {
     return (
@@ -610,28 +627,31 @@ export function CustomerConfigPanel() {
     ? formatMinutesAsHours(activeForm.draft.early_arrival_warn_minutes)
     : null;
 
-  const isConfigSettled = activeSettled !== undefined;
   const isConfigIdle = configQuery.isSuccess && !isConfigDenied && !configQuery.isFetching;
   const showAwaitingReloadAlert = awaitingFreshConfig && (configQuery.isError || isConfigIdle);
-  // GET bị hủy đưa truy vấn về trạng thái dừng mà không có lỗi và không tự tải lại. Truy vấn đang bị
-  // tắt (phiên chưa sẵn sàng) hoặc tạm dừng (mất mạng) thì sẽ tự tải nên vẫn là đang tải.
-  const isConfigStopped = configQuery.isEnabled && configQuery.fetchStatus === 'idle';
-  const baseUnavailableAlert = (
+  const renderReload = (
+    message: string,
+    variant: AdminAlertVariant = 'warning',
+    onRetry: () => void = () => void configQuery.refetch(),
+  ) => (
     <AdminAlert
-      variant="warning"
+      variant={variant}
       action={
         <Button
+          ref={retryButtonRef}
           type="button"
           variant="default"
           className="vpm-touch-control"
           data-testid="sla-config-retry-base"
-          onClick={() => void configQuery.refetch()}
+          loading={isReloading}
+          disabled={isReloading}
+          onClick={onRetry}
         >
           {t('common:retry')}
         </Button>
       }
     >
-      {t('sla:config.baseUnavailable')}
+      {isReloading ? t('common:loading') : message}
     </AdminAlert>
   );
   const saveDisabled =
@@ -645,7 +665,11 @@ export function CustomerConfigPanel() {
 
   return (
     <Card
+      component="section"
+      aria-labelledby={headingId}
       data-testid="sla-config-panel"
+      data-reload-focus-holder
+      tabIndex={-1}
       style={{
         backgroundColor: tokens.colors.surface,
         borderColor: tokens.colors.border,
@@ -653,7 +677,9 @@ export function CustomerConfigPanel() {
     >
       <Stack gap="md">
         <Stack gap={4}>
-          <Title order={2}>{t('sla:config.sectionTitle')}</Title>
+          <Title order={2} id={headingId}>
+            {t('sla:config.sectionTitle')}
+          </Title>
           <Text size="sm" c={tokens.colors.muted}>
             {t('sla:config.subtitle')}
           </Text>
@@ -674,7 +700,11 @@ export function CustomerConfigPanel() {
                 {t('sla:config.selectPrompt')}
               </Text>
             ) : isConfigDenied ? (
-              <ErrorState error={configDenied.deniedError} onRetry={configDenied.retry} />
+              renderReload(
+                translateApiError(t, configDenied.deniedError),
+                'danger',
+                configDenied.retry,
+              )
             ) : showAwaitingReloadAlert ? (
               <AdminAlert
                 variant="warning"
@@ -694,9 +724,9 @@ export function CustomerConfigPanel() {
               </AdminAlert>
             ) : activeForm === null ? (
               configQuery.isError ? (
-                <ErrorState error={configQuery.error} onRetry={() => void configQuery.refetch()} />
+                renderReload(translateApiError(t, configQuery.error), 'danger')
               ) : isConfigStopped ? (
-                baseUnavailableAlert
+                renderReload(t('sla:config.baseUnavailable'))
               ) : (
                 <LoadingState rows={3} />
               )
@@ -749,7 +779,7 @@ export function CustomerConfigPanel() {
                 {!isConfigSettled &&
                 !awaitingFreshConfig &&
                 (stalePhase === null || stalePhase.kind === 'resolving')
-                  ? baseUnavailableAlert
+                  ? renderReload(t('sla:config.baseUnavailable'))
                   : null}
 
                 <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
