@@ -1307,12 +1307,12 @@ test.describe('Real API E2E — SLA-02 Lịch làm việc và ngày lễ', () =>
 
     // 11-15 [Hồi quy]: mỗi loại ghi có nhật ký riêng theo đúng `id` mới mà lệnh ghi tạo ra.
     const has = (
-      logs: Array<{ field: string; old_value: string | null; new_value: string | null }>,
+      entries: Array<{ field: string; old_value: string | null; new_value: string | null }>,
       field: string,
       oldValue: string | null,
       newValue: string | null,
     ) =>
-      logs.some(
+      entries.some(
         (item) =>
           item.field === field && item.old_value === oldValue && item.new_value === newValue,
       );
@@ -1708,7 +1708,9 @@ test.describe('Real API E2E — SLA-02 Lịch làm việc và ngày lễ', () =>
         await inViewportSafely(page, year, 'Bộ lọc năm');
         if (vp.mobile) {
           // Ô lọc năm cùng nhãn của nó: vùng bấm và cỡ chữ.
-          const yearField = list.locator('.mantine-Select-root').filter({ has: year });
+          // Ô nhập nằm trong khung ô, khung ô nằm trong khối có nhãn "Lọc theo năm".
+          const yearField = year.locator('xpath=../..');
+          await expectCount(yearField.getByRole('combobox'), 1, 'Khối bộ lọc năm');
           await touchTargetsSafely(yearField);
           await expectMobileInputFont(yearField);
         }

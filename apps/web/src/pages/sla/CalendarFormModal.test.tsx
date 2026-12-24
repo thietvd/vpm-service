@@ -662,8 +662,10 @@ describe('SLA-02 CalendarFormModal: tạo lịch và sửa giờ làm', () => {
       await act(async () => {
         await i18n.changeLanguage('en');
       });
-      expectSafe(alertHas(en), 'Câu dịch chung en phải ở vùng lỗi');
-      expectSafe(!pageHas(text) && !leaks(), 'Tiếng Anh không lộ dữ liệu thô');
+      expectSafe(
+        alertHas(en) && !pageHas(text) && !leaks(),
+        'Câu dịch chung en phải ở vùng lỗi, không lộ dữ liệu thô',
+      );
       fireEvent.click(button('Save'));
       await dialogClosed();
       expect(server.writes).toHaveLength(2);
