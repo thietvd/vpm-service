@@ -1737,14 +1737,8 @@ test.describe('Real API E2E — EQ-02 Chi tiết, tạo, sửa thiết bị', ()
         await clickSafely(button(edit, text.save), text.save);
         const alert = edit.getByText(text.conflict, { exact: true });
         await expectState(alert, 'visible', `Câu báo xung đột ${size}`);
-        // Chưa kiểm ở điện thoại: `FormModalShell` ép khối cảnh báo còn một dòng, che mất nút tải bản
-        // mới. Tệp đó dùng chung, ngoài phạm vi của màn này. Sửa xong thì bỏ điều kiện `!mobile`.
-        if (!mobile) {
-          await scrollInto(page, alert, `Câu báo xung đột ${size}`);
-          await inViewportSafely(page, button(edit, text.loadLatest), `Nút tải bản mới ${size}`);
-        } else {
-          await scrollSafely(alert, `Câu báo xung đột ${size}`);
-        }
+        await scrollInto(page, alert, `Câu báo xung đột ${size}`);
+        await inViewportSafely(page, button(edit, text.loadLatest), `Nút tải bản mới ${size}`);
         await shoot('hop-xung-dot');
         await clickSafely(button(edit, text.cancel), text.cancel);
         await expectState(edit, 'hidden', 'Hộp sửa');
