@@ -20,6 +20,7 @@ Mục đích: là tài liệu yêu cầu và đặc tả chi tiết để thiế
 | 0.1       | 23/12/2026 | Thêm cột `version` cho người dùng, vai trò, khách hàng, chi nhánh, liên hệ và cấu hình khách hàng (mục 6.2, 6.4); API sửa kiểm `base_version`, lệch thì trả `409 STALE_VERSION` (mục 9.1) (#153) |
 | 0.1       | 23/12/2026 | Thêm cột `version` cho thiết bị và khóa `base_contact_ids` cho danh sách liên hệ của máy; `PUT` không gửi giá thì giữ nguyên; máy đang gắn mức SLA đã ngừng vẫn sửa được các ô khác (mục 6.2, 6.3, 9.1) (#166) |
 | 0.1       | 24/12/2026 | Chủ dự án chốt: ở GĐ1 `TEAM_LEAD` và `ENG` chưa được xem nhật ký thao tác, `TEAM_LEAD` chưa được xuất dữ liệu; sửa mục 3.3 và 9.2 cho khớp AD-05 (#103) |
+| 0.1       | 24/12/2026 | Nhập Excel giữ được mức SLA đã ngừng mà máy đang gắn, khi ô mức SLA để trống hoặc ghi đúng tên mức đó; gán mới vẫn bị từ chối (mục 6.3) (#100) |
 
 
 > **Cách đọc tài liệu**
@@ -1041,7 +1042,7 @@ Tên bảng và cột dùng tiếng Anh viết thường có gạch dưới. Ki�
 | `station_id`                                                                       | int     | có       | Nguồn của trạm trên ticket                                                                                                                |
 | `equipment_status`                                                                 | text    | không    | 8 giá trị (mục 7). Dữ liệu cũ trên iService có máy trống trạng thái (D47)                                                                 |
 | `service_status`                                                                   | text    | không    | IN\_SERVICE, OUT\_OF\_SERVICE                                                                                                             |
-| `sla_level_id`                                                                     | int     | không    | Mức SLA theo từng máy. Dữ liệu cũ có thể thiếu mức SLA, khi đó không tự tính được hạn SLA trên ticket (D48, D49, D56). Mức đã ngừng dùng thì không gán mới được (`422 SLA_LEVEL_INVALID`); `PUT` trên máy đang gắn mức đó vẫn sửa được các ô khác khi giữ nguyên mức (#166) |
+| `sla_level_id`                                                                     | int     | không    | Mức SLA theo từng máy. Dữ liệu cũ có thể thiếu mức SLA, khi đó không tự tính được hạn SLA trên ticket (D48, D49, D56). Mức đã ngừng dùng thì không gán mới được (`422 SLA_LEVEL_INVALID`); `PUT` trên máy đang gắn mức đó vẫn sửa được các ô khác khi giữ nguyên mức (#166). Nhập Excel cũng vậy: ô mức SLA để trống hoặc ghi đúng tên mức đang gắn thì giữ mức đó (#100) |
 | `contract_no`                                                                      | text    | không    | Số hợp đồng dịch vụ                                                                                                                       |
 | `install_date`, `service_date`, `relocation_date`, `manufacture_date`, `ship_date` | date    | không    | —                                                                                                                                         |
 | `warranty_start`, `warranty_end`                                                   | date    | không    | —                                                                                                                                         |

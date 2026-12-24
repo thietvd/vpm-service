@@ -1185,7 +1185,7 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
     ]);
     expectSameSnapshot('Trùng số sê-ri', await countRows(f.testApp), before1);
 
-    // 3. Scope (HN manager importing HCM machine / moving HN machine to HCM) + inactive SLA S1 + existing inactive SLA + EQUIPMENT_HAS_CONTACTS + BRANCH_NOT_OF_CUSTOMER
+    // 3. Scope (HN manager importing HCM machine / moving HN machine to HCM) + inactive SLA S1 + EQUIPMENT_HAS_CONTACTS + BRANCH_NOT_OF_CUSTOMER
     const [inactiveSla] = await f.testApp.db
       .insert(slaLevels)
       .values({ name: 'S1', active: false })
@@ -1215,16 +1215,6 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
         customer_id: f.custAId,
         station_id: f.hnId,
         branch_id: brA!.id,
-        sla_level_id: inactiveSla!.id,
-      })
-      .returning();
-    const [eqWithInactiveSla] = await f.testApp.db
-      .insert(equipment)
-      .values({
-        serial_no: 'EQ-OLD-SLA',
-        equipment_type: 'I60XL',
-        customer_id: f.custAId,
-        station_id: f.hnId,
         sla_level_id: inactiveSla!.id,
       })
       .returning();
@@ -1291,7 +1281,6 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
         // Item 2: moving HN machine (with contact, branch, inactive SLA) to out-of-scope HCM + changing customer -> ONLY OUT_OF_SCOPE at station_name!
         [textCell(eqHn!.serial_no), strCell('KH B'), strCell('HCM'), strCell('I60XL'), null],
         [textCell('EQ-NEW-S1'), strCell('KH A'), strCell('HN'), strCell('I60XL'), strCell('S1')],
-        [textCell(eqWithInactiveSla!.serial_no), strCell('KH A'), strCell('HN'), null, null],
         [textCell(eqWithContact!.serial_no), strCell('KH B'), strCell('HN'), null, null],
         [textCell(eqWithBrA!.serial_no), strCell('KH B'), strCell('HN'), null, null],
       ],
@@ -1309,16 +1298,140 @@ describe('M3 Equipment Import (e2e)', { timeout: 30_000 }, () => {
         expect.objectContaining({ row: 2, column: 'serial_no', code: 'OUT_OF_SCOPE' }),
         expect.objectContaining({ row: 3, column: 'station_name', code: 'OUT_OF_SCOPE' }),
         expect.objectContaining({ row: 4, column: 'sla_level_name', code: 'SLA_LEVEL_INVALID' }),
-        expect.objectContaining({ row: 5, column: 'sla_level_name', code: 'SLA_LEVEL_INVALID' }),
         expect.objectContaining({
-          row: 6,
+          row: 5,
           column: 'customer_name',
           code: 'EQUIPMENT_HAS_CONTACTS',
         }),
-        expect.objectContaining({ row: 7, column: 'branch_name', code: 'BRANCH_NOT_OF_CUSTOMER' }),
+        expect.objectContaining({ row: 6, column: 'branch_name', code: 'BRANCH_NOT_OF_CUSTOMER' }),
       ]);
     }
     expectSameSnapshot('Lỗi phạm vi và liên kết', await countRows(f.testApp), beforeScope);
+  });
+
+  async function setupInactiveSla() {
+    const f = await setupBase();
+    activeApp = f.testApp;
+    const [current] = await f.testApp.db
+      .insert(slaLevels)
+      .values({ name: 'Mức cũ', active: false })
+      .returning();
+    const [other] = await f.testApp.db
+      .insert(slaLevels)
+      .values({ name: 'Mức khác', active: false })
+      .returning();
+    const [eqRow] = await f.testApp.db
+      .insert(equipment)
+      .values({
+        serial_no: 'EQ-OLD-SLA',
+        equipment_type: 'I60XL',
+        model: 'Model cũ',
+        customer_id: f.custAId,
+        station_id: f.hnId,
+        sla_level_id: current!.id,
+      })
+      .returning();
+    return { ...f, current: current!, other: other!, eqRow: eqRow! };
+  }
+
+  const SLA_HEADERS = [
+    'serial_no',
+    'customer_name',
+    'station_name',
+    'equipment_type',
+    'model',
+    'sla_level_name',
+  ];
+
+  it.each([
+    { id: '13N-1', label: 'ô mức SLA để trống', slaCell: null },
+    { id: '13N-3', label: 'ô ghi đúng tên mức đang gắn', slaCell: ' mức CŨ ' },
+  ])(
+    '$id: máy đang gắn mức SLA đã ngừng, $label thì nhập được và giữ nguyên mức',
+    async ({ slaCell }) => {
+      const f = await setupInactiveSla();
+      const buf = await buildXlsx(SLA_HEADERS, [
+        [
+          textCell('EQ-OLD-SLA'),
+          strCell('KH A'),
+          strCell('HN'),
+          null,
+          strCell('Model mới'),
+          strCell(slaCell),
+        ],
+      ]);
+      const before = await countRows(f.testApp);
+      const maxAudit = await getMaxAuditId(f.testApp);
+      const versionBefore = await versionOf(f.testApp.db, 'equipment', f.eqRow.id);
+
+      const dry = await postEquipmentImport(f.testApp, f.admin, buf, {
+        mode: 'ALL_OR_NOTHING',
+        dry_run: 'true',
+      });
+      expect(dry.status).toBe(200);
+      expect((dry.body as ImportResult).errors).toEqual([]);
+      expectSameSnapshot('Chạy thử không được ghi', await countRows(f.testApp), before);
+
+      const real = await postEquipmentImport(f.testApp, f.admin, buf, {
+        mode: 'ALL_OR_NOTHING',
+        dry_run: 'false',
+      });
+      expect(real.status).toBe(200);
+      expect(real.body).toMatchObject({ errors: [], imported_rows: 1, created: 0, updated: 1 });
+
+      const [after] = await f.testApp.db
+        .select()
+        .from(equipment)
+        .where(eq(equipment.id, f.eqRow.id));
+      expect({ model: after?.model, sla: after?.sla_level_id }).toEqual({
+        model: 'Model mới',
+        sla: f.current.id,
+      });
+      expect(await versionOf(f.testApp.db, 'equipment', f.eqRow.id)).toBe(versionBefore + 1);
+      const onlyModelLogged = isDeepStrictEqual(await getAuditAfter(f.testApp, maxAudit), [
+        {
+          entity: 'equipment',
+          entity_id: String(f.eqRow.id),
+          field: 'model',
+          old_value: 'Model cũ',
+          new_value: 'Model mới',
+        },
+      ]);
+      expect(onlyModelLogged, 'Nhật ký chỉ được có dòng đổi model').toBe(true);
+    },
+  );
+
+  it('13N-2: [Hồi quy] ghi tên mức SLA đã ngừng cho máy mới hoặc máy đang gắn mức khác thì từ chối', async () => {
+    const f = await setupInactiveSla();
+    const buf = await buildXlsx(SLA_HEADERS, [
+      [
+        textCell('EQ-NEW'),
+        strCell('KH A'),
+        strCell('HN'),
+        strCell('I60XL'),
+        null,
+        strCell('Mức cũ'),
+      ],
+      [
+        textCell('EQ-OLD-SLA'),
+        strCell('KH A'),
+        strCell('HN'),
+        null,
+        strCell('Model mới'),
+        strCell('Mức khác'),
+      ],
+    ]);
+    const before = await countRows(f.testApp);
+    const res = await postEquipmentImport(f.testApp, f.admin, buf, {
+      mode: 'VALID_ONLY',
+      dry_run: 'false',
+    });
+    expect(res.status).toBe(200);
+    expect((res.body as ImportResult).errors).toEqual([
+      expect.objectContaining({ row: 2, column: 'sla_level_name', code: 'SLA_LEVEL_INVALID' }),
+      expect.objectContaining({ row: 3, column: 'sla_level_name', code: 'SLA_LEVEL_INVALID' }),
+    ]);
+    expectSameSnapshot('Gán mức SLA đã ngừng', await countRows(f.testApp), before);
   });
 
   it('D52: matches existing customer-scoped branch without warning, detects REF_AMBIGUOUS, creates missing branches per (customer, name), and validates branch_type catalog codes', async () => {
