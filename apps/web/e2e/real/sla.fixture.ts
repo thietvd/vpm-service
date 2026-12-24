@@ -2,7 +2,14 @@ import { randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import type { APIResponse, BrowserContext, Locator, Page as PwPage } from '@playwright/test';
-import type { AuditLogDto, Page, SlaConfigDto, SlaLevelDto, UserPreferenceDto } from '@vpm/shared';
+import type {
+  AuditLogDto,
+  Page,
+  SlaConfigDto,
+  SlaLevelDto,
+  UserPreferenceDto,
+  WorkCalendarDto,
+} from '@vpm/shared';
 import { expectAllTouchTargets, expectInViewport, expectSafe } from '../helpers';
 import { expect, type RealSession } from './fixture';
 import type { ApiCallFn } from './teams.fixture';
@@ -197,6 +204,127 @@ export function levelSnapshotComparable(level: SlaLevelDto | undefined): string 
   });
 }
 
+export async function listCalendarsViaApi(
+  apiCall: ApiCallFn,
+  session: RealSession,
+): Promise<WorkCalendarDto[]> {
+  const res = await apiCall(session, 'GET', '/sla/calendars');
+  expectSafe(res.status() === 200, 'GET /sla/calendars phải trả 200');
+  return readJsonSafely<WorkCalendarDto[]>(res, 'GET /sla/calendars');
+}
+
+export interface CalendarScopeIds {
+  customer_id: number | null;
+  station_id: number | null;
+}
+
+/** Bản mới nhất của đúng phạm vi. */
+export async function getCalendarViaApi(
+  apiCall: ApiCallFn,
+  session: RealSession,
+  scope: CalendarScopeIds,
+): Promise<WorkCalendarDto> {
+  const matches = (await listCalendarsViaApi(apiCall, session)).filter(
+    (item) => item.customer_id === scope.customer_id && item.station_id === scope.station_id,
+  );
+  expectSafe(matches.length === 1, 'Mỗi phạm vi phải có đúng một lịch trong danh sách');
+  return matches[0]!;
+}
+
+/** Lịch 08:00–17:00, thứ Bảy 08:00–12:00, Chủ nhật nghỉ, kèm danh sách ngày lễ. */
+export async function createCalendarViaApi(
+  apiCall: ApiCallFn,
+  session: RealSession,
+  scope: CalendarScopeIds,
+  holidays: ReadonlyArray<{ date: string; name: string }> = [],
+): Promise<WorkCalendarDto> {
+  const res = await apiCall(session, 'POST', '/sla/calendars', {
+    data: {
+      ...scope,
+      weekday_start: '08:00',
+      weekday_end: '17:00',
+      saturday_start: '08:00',
+      saturday_end: '12:00',
+      sunday_start: null,
+      sunday_end: null,
+      timezone: '+07:00',
+      holidays,
+    },
+  });
+  expectSafe(res.status() === 201, 'POST /sla/calendars phải trả 201');
+  return readJsonSafely<WorkCalendarDto>(res, 'POST /sla/calendars');
+}
+
+/** Phần dữ liệu nghiệp vụ của lịch, so bằng một câu cố định. */
+export function calendarComparable(calendar: WorkCalendarDto): string {
+  return JSON.stringify({
+    id: calendar.id,
+    customer_id: calendar.customer_id,
+    station_id: calendar.station_id,
+    weekday: [calendar.weekday_start, calendar.weekday_end],
+    saturday: [calendar.saturday_start, calendar.saturday_end],
+    sunday: [calendar.sunday_start, calendar.sunday_end],
+    version: calendar.version,
+    effective_from: calendar.effective_from,
+    holidays: calendar.holidays.map(({ date, name }) => [date, name]),
+  });
+}
+
+export function calendarRow(page: PwPage, scope: CalendarScopeIds): Locator {
+  return page.getByTestId(
+    `sla-calendar-row-${scope.customer_id ?? '-'}:${scope.station_id ?? '-'}`,
+  );
+}
+
+export async function openCalendarsPage(page: PwPage): Promise<void> {
+  await page.goto('/lich-lam-viec');
+  await calendarRow(page, { customer_id: null, station_id: null }).waitFor({
+    state: 'visible',
+    timeout: 20_000,
+  });
+}
+
+/** Mở hộp sửa giờ hoặc ngày lễ từ đúng dòng của phạm vi. */
+export async function openCalendarDialog(
+  page: PwPage,
+  scope: CalendarScopeIds,
+  action: 'Sửa giờ làm' | 'Sửa ngày lễ' | 'Edit hours' | 'Edit holidays',
+): Promise<Locator> {
+  await calendarRow(page, scope)
+    .getByRole('button', { name: new RegExp(action) })
+    .click();
+  const dialog = page.getByRole('dialog');
+  await expectState(dialog.getByTestId('sla-calendar-editing'), 'visible', 'Hộp sửa lịch');
+  return dialog;
+}
+
+export async function saveDialog(dialog: Locator, label: string, button = 'Lưu'): Promise<void> {
+  await dialog.getByRole('button', { name: button, exact: true }).click();
+  await expectState(dialog, 'hidden', label);
+}
+
+export async function fillHoliday(
+  dialog: Locator,
+  index: number,
+  date: string,
+  name: string,
+): Promise<void> {
+  await dialog.getByTestId(`sla-holiday-date-${index}`).fill(date);
+  await dialog.getByTestId(`sla-holiday-name-${index}`).fill(name);
+}
+
+/** Hai phần của một mốc thời gian theo giờ +07:00: giá trị ô nhập và chữ hiển thị. */
+export function vnMinuteAfterDays(days: number): { local: string; iso: string; shown: string } {
+  const vn = new Date(Date.now() + days * 86_400_000 + 7 * 3_600_000).toISOString();
+  const [date = '', time = ''] = vn.slice(0, 16).split('T');
+  const [year, month, day] = date.split('-');
+  return {
+    local: `${date}T${time}`,
+    iso: `${date}T${time}:00+07:00`,
+    shown: `${day}/${month}/${year} ${time}`,
+  };
+}
+
 export async function openSlaPage(page: PwPage): Promise<void> {
   await page.goto('/sla');
   await page.getByTestId('sla-level-create-btn').waitFor({ state: 'visible', timeout: 20_000 });
@@ -222,7 +350,9 @@ export async function expectMobileInputFont(container: Locator): Promise<void> {
   const sizes = await safely(
     () =>
       container.evaluate((el) => {
-        const inputs = Array.from(el.querySelectorAll<HTMLElement>('input:not([type="checkbox"])'));
+        const inputs = Array.from(
+          el.querySelectorAll<HTMLElement>('input:not([type="checkbox"]):not([type="radio"])'),
+        );
         return inputs
           .filter((node) => {
             const rect = node.getBoundingClientRect();

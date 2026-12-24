@@ -136,7 +136,7 @@
     "actions": {
       "create": "Add calendar",
       "editHours": "Edit hours",
-      "editHoursOf": "Edit working hours, calendar {{index}} ({{scope}})",
+      "editHoursOf": "Edit hours, calendar {{index}} ({{scope}})",
       "editHolidays": "Holidays",
       "editHolidaysOf": "Edit holidays, calendar {{index}} ({{scope}})",
       "save": "Save",
