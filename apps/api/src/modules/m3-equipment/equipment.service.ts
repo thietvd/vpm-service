@@ -48,6 +48,8 @@ import {
 } from './equipment-dto.js';
 import { equipment, equipmentContacts, equipmentModules } from './schema.js';
 
+const EQUIPMENT_EXPORT_AUDIT_ENTITY = 'equipment_export';
+
 const EQUIPMENT_LOG_ENTITIES = ['equipment', 'equipment_module', 'equipment_contact'] as const;
 
 export type EquipmentFilterQuery = Omit<ListEquipmentQuery, 'page' | 'page_size'>;
@@ -1137,6 +1139,30 @@ export class EquipmentService {
         'equipment.manage',
       );
       return this.updateInTx(tx, id, input, caller, { equipmentLinesByTypeLower, verified });
+    });
+  }
+
+  /**
+   * Ghi một dòng nhật ký cho một lần xuất tệp có cột giá (#171). Chỉ ghi số dòng và bộ lọc, không ghi giá.
+   * `entity` riêng vì một lần xuất gồm nhiều máy, không lọc được theo trạm của từng máy.
+   * Kiểm lại phiên và quyền ngay lúc ghi, như khi xem mật khẩu BIOS: vừa bị thu quyền thì không trả tệp.
+   */
+  async recordPriceExport(
+    query: EquipmentFilterQuery,
+    rowCount: number,
+    caller: WriteCaller,
+  ): Promise<void> {
+    await this.callerVerification.runAdminTx(this.db, async (tx) => {
+      await this.callerVerification.verifyWriterInTx(tx, caller, 'equipment.view_sensitive');
+      await this.auditService.write(tx, caller.actor, [
+        {
+          entity: EQUIPMENT_EXPORT_AUDIT_ENTITY,
+          entity_id: String(caller.userId),
+          field: 'PRICE_EXPORTED',
+          old_value: null,
+          new_value: JSON.stringify({ rows: rowCount, filters: query }),
+        },
+      ]);
     });
   }
 

@@ -146,6 +146,10 @@ export class AuditController {
             sql`(${auditLog.entity} = 'equipment' AND ${auditLog.field} IN (${sensitiveFieldsSql}))`,
           );
         }
+        // Một lần xuất gồm máy của nhiều trạm, bộ lọc có thể chứa S/N, số hợp đồng ngoài phạm vi người xem.
+        if (!canViewEquipmentSensitive || !callerScope.allStations) {
+          maskClauses.push(sql`(${auditLog.entity} = 'equipment_export')`);
+        }
         if (!canManageCustomer) {
           maskClauses.push(sql`(${auditLog.entity} = 'customer_config')`);
         }

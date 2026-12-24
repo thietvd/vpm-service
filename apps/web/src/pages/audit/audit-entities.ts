@@ -7,6 +7,7 @@ export const AUDIT_ENTITY_OPTIONS = [
   'customer_config',
   'equipment',
   'equipment_contact',
+  'equipment_export',
   'equipment_module',
   'role',
   'sla_commitment',

@@ -1,0 +1,261 @@
+import { isDeepStrictEqual } from 'node:util';
+import { and, asc, eq } from 'drizzle-orm';
+import request from 'supertest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as excelExport from '../../src/common/excel/excel-export.js';
+import { AuditService } from '../../src/modules/m1-platform/core/audit.service.js';
+import { auditLog, rolePermissions, roles } from '../../src/modules/m1-platform/schema.js';
+import { customers } from '../../src/modules/m2-customers/schema.js';
+import { equipment } from '../../src/modules/m3-equipment/schema.js';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
+import { createAndLoginUser, insertTestStation } from '../helpers/rbac.js';
+import { createTestApp, type TestApp } from '../helpers/test-app.js';
+import { awaitSensitiveRequest } from '../helpers/writer-verification.js';
+
+vi.mock('../../src/common/excel/excel-export.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof excelExport>();
+  return { ...actual, writeSheet: vi.fn(actual.writeSheet) };
+});
+
+const EXPORT_URL = '/api/v1/equipment/export';
+const PRICES = [511111, 522222, 533333, 544444] as const;
+
+/** So trong bộ nhớ, không để JSON.parse hay Vitest in nội dung nhật ký. */
+function sameJson(value: string | null, expected: unknown): boolean {
+  try {
+    return isDeepStrictEqual(JSON.parse(value ?? 'null'), expected);
+  } catch {
+    return false;
+  }
+}
+
+describe('Nhật ký khi xuất tệp thiết bị có giá (#171)', { timeout: 30_000 }, () => {
+  let activeApp: TestApp | null = null;
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    if (activeApp) {
+      await activeApp.close();
+      activeApp = null;
+    }
+  });
+
+  async function setup() {
+    const testApp = await createTestApp();
+    activeApp = testApp;
+    const server = testApp.app.getHttpServer();
+    const hn = await insertTestStation(testApp.db, { name: 'HN', type: 'OPT' });
+    const [cust] = await testApp.db
+      .insert(customers)
+      .values({ name: 'KH Xuat', register_address: '1 Duong X' })
+      .returning();
+    const base = { equipment_type: 'I60XL', customer_id: cust!.id, station_id: hn.id };
+    const [list_price, sales_price, settlement_price, cost_price] = PRICES;
+    await testApp.db.insert(equipment).values([
+      {
+        ...base,
+        serial_no: 'X-001',
+        contract_no: 'HD-A',
+        list_price,
+        sales_price,
+        settlement_price,
+        cost_price,
+      },
+      { ...base, serial_no: 'X-002', contract_no: 'HD-B' },
+    ]);
+    const admin = await createAndLoginUser(testApp.db, server, {
+      username: 'xuat.admin',
+      full_name: 'Admin Xuat',
+      all_stations: true,
+      roleCodes: ['ADMIN'],
+    });
+    const coord = await createAndLoginUser(testApp.db, server, {
+      username: 'xuat.coord',
+      full_name: 'Coord Xuat',
+      roleCodes: ['COORD'],
+      stationIds: [hn.id],
+    });
+    const appAdmin = await createAndLoginUser(testApp.db, server, {
+      username: 'xuat.app',
+      full_name: 'Admin App Xuat',
+      all_stations: true,
+      roleCodes: ['ADMIN'],
+      clientType: 'APP',
+    });
+    const get = (url: string, user: { cookie: string }) =>
+      awaitSensitiveRequest('GET', request(server).get(url).set('Cookie', user.cookie));
+    const exportRows = () =>
+      testApp.db
+        .select()
+        .from(auditLog)
+        .where(eq(auditLog.entity, 'equipment_export'))
+        .orderBy(asc(auditLog.id));
+    const scopedPriceViewer = async () => {
+      const role = await testApp.db
+        .insert(roles)
+        .values({ code: 'XUAT_GIA', name_vi: 'Xem giá theo trạm', name_en: 'Scoped price viewer' })
+        .returning();
+      await testApp.db.insert(rolePermissions).values(
+        ['audit.view', 'equipment.view', 'equipment.view_sensitive'].map((permission) => ({
+          role_id: role[0]!.id,
+          permission,
+        })),
+      );
+      const user = await createAndLoginUser(testApp.db, server, {
+        username: 'xuat.gia',
+        full_name: 'Xem Gia Mot Tram',
+        roleCodes: ['XUAT_GIA'],
+        stationIds: [hn.id],
+      });
+      return { ...user, roleId: role[0]!.id };
+    };
+    return {
+      testApp,
+      scopedPriceViewer,
+      customerId: cust!.id,
+      admin,
+      coord,
+      appAdmin,
+      get,
+      exportRows,
+    };
+  }
+
+  it('171-1: ghi đúng một dòng mỗi lần xuất, gồm người, nguồn, số dòng và bộ lọc, không có giá', async () => {
+    const { customerId, admin, get, exportRows } = await setup();
+
+    const res = await get(`${EXPORT_URL}?customer_id=${customerId}&contract_no=HD-A`, admin);
+    expect(res.status).toBe(200);
+
+    const rows = await exportRows();
+    expect(rows.length).toBe(1);
+    const row = rows[0]!;
+    expect(row.entity_id).toBe(String(admin.id));
+    expect(row.user_id).toBe(admin.id);
+    expect(row.source).toBe('WEB');
+    expect(row.field).toBe('PRICE_EXPORTED');
+    expectSafe(row.old_value === null, 'giá trị cũ phải trống');
+    const newValue = row.new_value ?? '';
+    const matches = sameJson(row.new_value, {
+      rows: 1,
+      filters: { customer_id: customerId, contract_no: 'HD-A' },
+    });
+    expectSafe(matches, 'nhật ký phải có đúng số dòng và bộ lọc');
+    const leaksPrice = PRICES.some((price) => newValue.includes(String(price)));
+    expectSafe(!leaksPrice, 'nhật ký có chứa giá');
+  });
+
+  it('171-2: tệp có cột giá mà 0 dòng vẫn ghi, không lọc thì filters rỗng', async () => {
+    const { admin, get, exportRows } = await setup();
+
+    expect((await get(`${EXPORT_URL}?serial_no=KHONG-CO`, admin)).status).toBe(200);
+    expect((await get(EXPORT_URL, admin)).status).toBe(200);
+
+    const rows = await exportRows();
+    expect(rows.length).toBe(2);
+    expectSafe(
+      sameJson(rows[0]!.new_value, { rows: 0, filters: { serial_no: 'KHONG-CO' } }),
+      'lần xuất 0 dòng phải ghi rows = 0',
+    );
+    expectSafe(
+      sameJson(rows[1]!.new_value, { rows: 2, filters: {} }),
+      'không lọc thì filters phải rỗng',
+    );
+  });
+
+  it('171-3: tệp không có cột giá thì không ghi (COORD, ADMIN phiên APP, tải mẫu)', async () => {
+    const { admin, coord, appAdmin, get, exportRows } = await setup();
+
+    expect((await get(EXPORT_URL, coord)).status).toBe(200);
+    expect((await get(EXPORT_URL, appAdmin)).status).toBe(200);
+    expect((await get('/api/v1/equipment/import/template?kind=equipment', admin)).status).toBe(200);
+
+    expect((await exportRows()).length).toBe(0);
+  });
+
+  it('171-4: tệp dựng lỗi ở bước cuối thì không ghi nhật ký', async () => {
+    const { admin, get, exportRows } = await setup();
+    vi.mocked(excelExport.writeSheet).mockRejectedValueOnce(new Error('loi dung tep'));
+
+    expect((await get(EXPORT_URL, admin)).status).toBe(500);
+    expect((await exportRows()).length).toBe(0);
+  });
+
+  it('171-5: ghi nhật ký lỗi trước khi commit thì hoàn tác và không trả tệp, lần sau vẫn xuất được', async () => {
+    const { testApp, admin, get, exportRows } = await setup();
+    const audit = testApp.app.get(AuditService);
+    const write = audit.write.bind(audit);
+    const spy = vi.spyOn(audit, 'write').mockImplementationOnce(async (...args) => {
+      await write(...args);
+      throw new Error('loi ghi nhat ky');
+    });
+
+    const failed = await get(EXPORT_URL, admin);
+    expect(spy.mock.calls.length).toBe(1);
+    expect(failed.status).toBe(500);
+    expect(failed.headers['content-type']).toContain('application/json');
+    expect((await exportRows()).length).toBe(0);
+
+    expect((await get(EXPORT_URL, admin)).status).toBe(200);
+    expect((await exportRows()).length).toBe(1);
+  });
+
+  it('171-7: bị thu quyền xem giá trong lúc dựng tệp thì không trả tệp, không ghi', async () => {
+    const { testApp, scopedPriceViewer, get, exportRows } = await setup();
+    const viewer = await scopedPriceViewer();
+    const { writeSheet } = await vi.importActual<typeof excelExport>(
+      '../../src/common/excel/excel-export.js',
+    );
+    vi.mocked(excelExport.writeSheet).mockImplementationOnce(async (columns, rows) => {
+      await testApp.db
+        .delete(rolePermissions)
+        .where(
+          and(
+            eq(rolePermissions.role_id, viewer.roleId),
+            eq(rolePermissions.permission, 'equipment.view_sensitive'),
+          ),
+        );
+      return writeSheet(columns, rows);
+    });
+
+    expect((await get(EXPORT_URL, viewer)).status).toBe(403);
+    expect((await exportRows()).length).toBe(0);
+  });
+
+  it('171-6: GET /audit che số dòng và bộ lọc với người không được xem giá hoặc chỉ phụ trách một trạm, vẫn thấy có lần xuất', async () => {
+    const { admin, coord, appAdmin, scopedPriceViewer, get } = await setup();
+    const viewer = await scopedPriceViewer();
+    expect((await get(`${EXPORT_URL}?contract_no=HD-A`, admin)).status).toBe(200);
+
+    const read = async (user: { cookie: string }, query = 'entity=equipment_export') => {
+      const res = await get(`/api/v1/audit?${query}`, user);
+      expect(res.status).toBe(200);
+      const body = res.body as {
+        total: number;
+        items: {
+          entity: string;
+          user_id: number;
+          field: string;
+          old_value: null;
+          new_value: string;
+        }[];
+      };
+      const exported = body.items.filter((row) => row.entity === 'equipment_export');
+      expect(exported.length).toBe(1);
+      const item = exported[0]!;
+      expect(item.user_id).toBe(admin.id);
+      expect(item.field).toBe('PRICE_EXPORTED');
+      expectSafe(item.old_value === null, 'giá trị cũ phải trống');
+      return item.new_value;
+    };
+
+    expectSafe((await read(coord)) === '***', 'COORD phải thấy giá trị đã che');
+    expectSafe((await read(appAdmin)) === '***', 'phiên APP phải thấy giá trị đã che');
+    for (const query of ['entity=equipment_export', 'page=1&page_size=200']) {
+      const seen = await read(viewer, query);
+      expectSafe(seen === '***', 'người xem giá của một trạm phải thấy giá trị đã che');
+    }
+    const adminSees = sameJson(await read(admin), { rows: 1, filters: { contract_no: 'HD-A' } });
+    expectSafe(adminSees, 'ADMIN phiên WEB phải thấy đủ số dòng và bộ lọc');
+  });
+});

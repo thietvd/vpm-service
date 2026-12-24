@@ -28,6 +28,7 @@
     "customer_config": "Customer config",
     "equipment": "Equipment",
     "equipment_contact": "Equipment contact",
+    "equipment_export": "Equipment export",
     "equipment_module": "Equipment module",
     "role": "Role",
     "sla_commitment": "SLA commitment",

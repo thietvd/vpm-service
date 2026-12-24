@@ -11,6 +11,8 @@ import { server } from '../../mock/node';
 import { queryClient } from '../../queries/query-client';
 import { buildAppRoutes } from '../../router';
 import { vpmTheme } from '../../theme/theme';
+import auditEn from '../../i18n/en/audit.json';
+import auditVi from '../../i18n/vi/audit.json';
 import { AUDIT_ENTITY_OPTIONS, getAllowedAuditEntities } from './audit-entities';
 import { getDefaultAuditDateInputs } from './AuditLogPage';
 
@@ -87,7 +89,7 @@ function getLinkedErrorText(input: HTMLElement): string | null {
 }
 
 describe('AD-05 helpers', () => {
-  it('defines all 19 audit entities in exact order and filters auth by audit.view_auth', () => {
+  it('defines all 20 audit entities in exact order and filters auth by audit.view_auth', () => {
     expect(AUDIT_ENTITY_OPTIONS).toEqual([
       'auth',
       'branch',
@@ -97,6 +99,7 @@ describe('AD-05 helpers', () => {
       'customer_config',
       'equipment',
       'equipment_contact',
+      'equipment_export',
       'equipment_module',
       'role',
       'sla_commitment',
@@ -111,7 +114,15 @@ describe('AD-05 helpers', () => {
     ]);
     expect(getAllowedAuditEntities(true)).toContain('auth');
     expect(getAllowedAuditEntities(false)).not.toContain('auth');
-    expect(getAllowedAuditEntities(false)).toHaveLength(18);
+    expect(getAllowedAuditEntities(false)).toHaveLength(19);
+  });
+
+  it('có bản dịch vi, en cho mọi thực thể', () => {
+    for (const entities of [auditVi.entities, auditEn.entities]) {
+      expect(Object.keys(entities).sort()).toEqual([...AUDIT_ENTITY_OPTIONS].sort());
+    }
+    expect(auditVi.entities.equipment_export).toBe('Xuất thiết bị');
+    expect(auditEn.entities.equipment_export).toBe('Equipment export');
   });
 
   it('computes 30-day inclusive default range in +07:00 across UTC midnight', () => {

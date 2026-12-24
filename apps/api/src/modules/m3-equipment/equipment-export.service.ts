@@ -119,7 +119,12 @@ export class EquipmentExportService {
         return record;
       });
 
-      return await writeSheet(columns, exportRows);
+      const file = await writeSheet(columns, exportRows);
+      if (canViewSensitive) {
+        // Ghi sau khi dựng xong tệp, trước khi trả về: không ghi được thì không trả tệp có giá.
+        await this.equipmentService.recordPriceExport(query, rows.length, caller);
+      }
+      return file;
     } finally {
       this.activeExports -= 1;
     }
