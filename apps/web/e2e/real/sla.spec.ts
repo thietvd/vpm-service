@@ -1652,6 +1652,43 @@ test.describe('Real API E2E — SLA-02 Lịch làm việc và ngày lễ', () =>
       '18:00',
       'Nháp sau khi tải lại',
     );
+
+    // [Hồi quy] Đóng hộp bằng Escape lúc đang thử lại: GET về sau không lấy tiêu điểm của người dùng.
+    const reconnect = async (expectedGets: number) => {
+      await page.context().setOffline(true);
+      await page.context().setOffline(false);
+      await expectEventually(
+        () => Promise.resolve(gets === expectedGets),
+        'Có mạng lại phải phát GET',
+      );
+    };
+    const row = calendarRow(page, scope);
+    await reconnect(5);
+    settle('error');
+    await expectState(retry, 'enabled', 'Nút Thử lại trước khi đóng hộp');
+    await retry.focus();
+    await pressRetry(6);
+    await page.keyboard.press('Escape');
+    await expectState(dialog, 'hidden', 'Hộp sau khi bấm Escape');
+    const columns = page.getByRole('button', { name: 'Cột hiển thị' });
+    await columns.focus();
+    settle('ok');
+    await expectState(row, 'visible', 'Bảng sau khi GET về');
+    expectSafe(await isFocused(columns), 'GET về sau khi đóng hộp không được lấy tiêu điểm');
+
+    // Danh sách đang lỗi thì màn khóa nút mở hộp, nên hộp khác chỉ mở được khi GET là lần tải nền.
+    await openCalendarDialog(page, scope, 'Sửa giờ làm');
+    await reconnect(7);
+    await page.keyboard.press('Escape');
+    await expectState(dialog, 'hidden', 'Hộp sau khi bấm Escape lần hai');
+    await page.getByTestId('sla-calendar-create-btn').click();
+    const cancel = dialog.getByRole('button', { name: 'Hủy' });
+    await cancel.focus();
+    const loaded = page.waitForResponse('**/api/v1/sla/calendars');
+    settle('ok');
+    await loaded;
+    expectSafe(await focusStaysInDialog(), 'Hộp khác đang mở thì tiêu điểm phải vẫn trong hộp');
+    expectSafe(await isFocused(cancel), 'GET về khi hộp khác đang mở không được lấy tiêu điểm');
   });
 
   test('11-18: [Bố cục] bảng lịch, hộp tạo, hộp giờ làm, hộp ngày lễ 30 dòng và khối xung đột ở bốn khổ, ảnh vi/en', async ({

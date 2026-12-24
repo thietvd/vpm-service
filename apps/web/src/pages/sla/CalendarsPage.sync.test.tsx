@@ -699,6 +699,61 @@ describe('SLA-02 CalendarsPage: kiểm ngay trước khi ghi và vòng đời h�
     },
   );
 
+  it.each(
+    (['hours', 'holidays'] as const).flatMap((kind) =>
+      (['nút Thử lại', 'khung hộp'] as const).flatMap((holder) =>
+        (['sau khi đóng', 'sau khi mở hộp khác'] as const).map((when) => ({ kind, holder, when })),
+      ),
+    ),
+  )(
+    'U-03: [Hồi quy] $kind: Escape khi $holder giữ tiêu điểm, GET về $when thì không lấy tiêu điểm của người dùng',
+    async ({ kind, holder, when }) => {
+      const server = startServer([makeCalendar()]);
+      const { queryClient } = renderPage();
+      await openKind(kind);
+      await screen.findByTestId(kind === 'hours' ? 'sla-calendar-weekday_end' : 'sla-holiday-add');
+      await act(() => queryClient.invalidateQueries({ queryKey: LIST_KEY, refetchType: 'none' }));
+      const retry = await screen.findByTestId<HTMLButtonElement>('sla-calendar-retry-base');
+      act(() => retry.focus());
+
+      const get = createDeferred<WorkCalendarDto[]>();
+      server.nextGets.push(() => get.promise);
+      const before = server.gets;
+      const dialog = screen.getByRole('dialog');
+      if (holder === 'khung hộp') {
+        fireEvent.click(retry);
+        await waitForSafe(() => server.gets === before + 1, 'Bấm Thử lại phải phát GET');
+        expectSafe(document.activeElement === dialog, 'Đang tải thì khung hộp phải giữ tiêu điểm');
+      } else {
+        expectSafe(document.activeElement === retry, 'Nút Thử lại phải đang giữ tiêu điểm');
+      }
+      fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+      await waitForSafe(() => screen.queryByRole('dialog') === null, 'Escape phải đóng hộp');
+      if (holder === 'nút Thử lại') {
+        act(() => {
+          void queryClient.refetchQueries({ queryKey: LIST_KEY });
+        });
+        await waitForSafe(() => server.gets === before + 1, 'Danh sách phải tự tải lại');
+      }
+
+      let target: HTMLElement = button('Cột hiển thị');
+      if (when === 'sau khi mở hộp khác') {
+        await openKind('create');
+        target = button('Hủy');
+      }
+      act(() => target.focus());
+      await act(async () => {
+        get.resolve(server.calendars);
+        await get.promise;
+      });
+      await waitForSafe(
+        () => queryClient.getQueryState(LIST_KEY)?.fetchStatus === 'idle',
+        'GET phải xong',
+      );
+      expectSafe(document.activeElement === target, 'Tiêu điểm phải ở chỗ người dùng đã chọn');
+    },
+  );
+
   it.each(['hours', 'holidays'] as const)(
     '11-16.1d: %s: lịch không còn trong danh sách ngay trước khi gửi thì 0 lệnh ghi',
     async (kind) => {
