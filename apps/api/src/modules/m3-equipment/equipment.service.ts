@@ -1169,7 +1169,7 @@ export class EquipmentService {
         caller,
         'equipment.view',
       );
-      if (hasPrices && !callerPermissions.includes('equipment.view_sensitive')) {
+      if (hasPrices && !this.canViewSensitive(caller, callerPermissions)) {
         throw new ApiError(403, 'FORBIDDEN', 'Insufficient permissions');
       }
       if ([...new Set(stationIds)].some((stationId) => !inScope(callerScope, stationId))) {

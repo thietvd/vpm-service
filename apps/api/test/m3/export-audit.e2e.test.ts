@@ -14,11 +14,16 @@ import {
   userStations,
 } from '../../src/modules/m1-platform/schema.js';
 import { customers } from '../../src/modules/m2-customers/schema.js';
+import { EXCEL_EXPORT_MAX_CONCURRENT } from '../../src/modules/m3-equipment/equipment-export.service.js';
 import { equipment } from '../../src/modules/m3-equipment/schema.js';
 import { expectExactIdSet, expectSafe } from '../../../web/e2e/helpers-core.js';
 import { assignStationsToUser, createAndLoginUser, insertTestStation } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
-import { awaitSensitiveRequest } from '../helpers/writer-verification.js';
+import {
+  awaitSensitiveRequest,
+  capturePerTxSql,
+  expectWriterVerificationSql,
+} from '../helpers/writer-verification.js';
 
 vi.mock('../../src/common/excel/excel-export.js', async (importOriginal) => {
   const actual = await importOriginal<typeof excelExport>();
@@ -384,6 +389,10 @@ describe('Nhật ký khi xuất tệp thiết bị có giá (#171)', { timeout: 
         const res = await get(`${EXPORT_URL}${queryString}`, coord);
         expect(res.status).toBe(401);
         expect(res.headers['content-type']).toContain('application/json');
+        expectSafe(
+          (res.body as { code?: unknown }).code === 'UNAUTHENTICATED',
+          'mã lỗi phải là UNAUTHENTICATED',
+        );
       },
     );
 
@@ -409,6 +418,10 @@ describe('Nhật ký khi xuất tệp thiết bị có giá (#171)', { timeout: 
         const res = await get(`${EXPORT_URL}${queryString}`, coord);
         expect(res.status).toBe(403);
         expect(res.headers['content-type']).toContain('application/json');
+        expectSafe(
+          (res.body as { code?: unknown }).code === 'FORBIDDEN',
+          'mã lỗi phải là FORBIDDEN',
+        );
       },
     );
 
@@ -441,6 +454,78 @@ describe('Nhật ký khi xuất tệp thiết bị có giá (#171)', { timeout: 
       );
 
       expectScopeChanged(await get(EXPORT_URL, coord));
+    });
+
+    it('183-8: mất cả quyền xem giá lẫn trạm trong lúc dựng tệp thì 403, không ghi nhật ký', async () => {
+      const { testApp, scopedPriceViewer, get, exportRows, hnId, removeStation } = await setup();
+      const viewer = await scopedPriceViewer();
+      await changeDuringBuild(async () => {
+        await removeStation(viewer.id, hnId);
+        await testApp.db
+          .delete(rolePermissions)
+          .where(
+            and(
+              eq(rolePermissions.role_id, viewer.roleId),
+              eq(rolePermissions.permission, 'equipment.view_sensitive'),
+            ),
+          );
+      });
+
+      const res = await get(EXPORT_URL, viewer);
+      expect(res.status).toBe(403);
+      expectSafe((res.body as { code?: unknown }).code === 'FORBIDDEN', 'mã lỗi phải là FORBIDDEN');
+      expect((await exportRows()).length).toBe(0);
+    });
+
+    it('183-9: phiên APP bị gỡ trạm trong lúc dựng tệp thì 409, không ghi nhật ký', async () => {
+      const { testApp, server, get, exportRows, hnId, removeStation } = await setup();
+      const user = await createAndLoginUser(testApp.db, server, {
+        username: 'xuat.app.tram',
+        full_name: 'Coord App Mot Tram',
+        roleCodes: ['COORD'],
+        stationIds: [hnId],
+        clientType: 'APP',
+      });
+      await changeDuringBuild(() => removeStation(user.id, hnId));
+
+      expectScopeChanged(await get(EXPORT_URL, user));
+      expect((await exportRows()).length).toBe(0);
+    });
+
+    it('183-10: kiểm lại và ghi nhật ký nằm trong cùng một giao dịch, khóa đúng thứ tự', async () => {
+      const { testApp, admin, coord, get } = await setup();
+      const isAudit = (sql: string) => /insert\s+into\s+"audit_log"/i.test(sql);
+      const verifying = async (user: { cookie: string }) => {
+        const traces = await capturePerTxSql(testApp.db, async () => {
+          expect((await get(EXPORT_URL, user)).status).toBe(200);
+        });
+        const audits = traces.flatMap(({ queries }) => queries.filter(isAudit)).length;
+        const verified = traces.filter(({ queries }) =>
+          queries.some((sql) => /from\s+"user_session"[\s\S]*for\s+update/i.test(sql)),
+        );
+        expect(verified.length).toBe(1);
+        return { trace: verified[0]!, audits };
+      };
+
+      const priced = await verifying(admin);
+      expect(priced.audits).toBe(1);
+      expectWriterVerificationSql(priced.trace, { beforeSql: /insert\s+into\s+"audit_log"/i });
+
+      const unpriced = await verifying(coord);
+      expect(unpriced.audits).toBe(0);
+      expectWriterVerificationSql(unpriced.trace);
+    });
+
+    it('183-11: bị 409 nhiều lần bằng số lượt xuất đồng thời thì lần sau vẫn xuất được', async () => {
+      const { testApp, coord, get, addStation, removeStation } = await setup();
+      const hcmId = await addStation();
+      for (let attempt = 0; attempt < EXCEL_EXPORT_MAX_CONCURRENT; attempt += 1) {
+        await assignStationsToUser(testApp.db, coord.id, [hcmId]);
+        await changeDuringBuild(() => removeStation(coord.id, hcmId));
+        expectScopeChanged(await get(EXPORT_URL, coord));
+      }
+
+      expect((await get(EXPORT_URL, coord)).status).toBe(200);
     });
   });
 });
