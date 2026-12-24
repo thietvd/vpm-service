@@ -1,6 +1,6 @@
 import { MantineProvider } from '@mantine/core';
 import type { QueryClient } from '@tanstack/react-query';
-import type { AuditLogDto, EquipmentDetailDto, EquipmentModuleNodeDto } from '@vpm/shared';
+import type { EquipmentDetailDto } from '@vpm/shared';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
@@ -19,6 +19,9 @@ import {
 } from '../../../test/helpers/equipment';
 import {
   factOf,
+  makeLog,
+  makeModule,
+  manyLogs,
   mockEquipmentDetailApi,
   type DetailMockOptions,
 } from '../../../test/helpers/equipment-detail';
@@ -245,47 +248,6 @@ describe('Khối cơ bản và lắp đặt', () => {
 const DETAIL_PATH = '/equipment/101';
 const DETAIL_KEY = ['equipment', 'getEquipment', 5, 101];
 const SERVER_ERROR = 'Máy chủ gặp sự cố. Vui lòng thử lại sau.';
-
-function makeModule(overrides: Partial<EquipmentModuleNodeDto> = {}): EquipmentModuleNodeDto {
-  return {
-    id: 1,
-    equipment_id: 101,
-    parent_id: null,
-    sparepart_code: 'LK-1',
-    description: null,
-    brand: null,
-    model_type: null,
-    serial_no: null,
-    factory_serial_no: null,
-    hardware_version: null,
-    software_version: null,
-    made_date: null,
-    warranty_start: null,
-    warranty_end: null,
-    ticket_id: null,
-    created_at: '2026-12-20T08:00:00Z',
-    updated_at: '2026-12-20T08:00:00Z',
-    children: [],
-    ...overrides,
-  };
-}
-
-function makeLog(overrides: Partial<AuditLogDto> = {}): AuditLogDto {
-  return {
-    id: 1,
-    entity: 'equipment',
-    entity_id: '101',
-    field: 'note',
-    old_value: null,
-    new_value: 'Ghi chú mới',
-    user_id: 7,
-    at: '2026-12-20T08:00:00Z',
-    source: 'WEB',
-    ...overrides,
-  };
-}
-const manyLogs = (count: number) =>
-  Array.from({ length: count }, (_, index) => makeLog({ id: index + 1 }));
 
 /** Như trang: có chi tiết rồi mới dựng các khối, và chi tiết vẫn đang được theo dõi. */
 function DetailSource({ children }: { children: ReactNode }) {

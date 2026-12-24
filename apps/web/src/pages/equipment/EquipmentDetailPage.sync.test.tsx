@@ -8,6 +8,7 @@ import {
   clickReady,
   dialog,
   field,
+  hasFieldError,
   makeContact,
   noDialog,
   pageButton,
@@ -16,6 +17,7 @@ import {
 } from '../../../test/helpers/customers';
 import { createDeferred } from '../../../test/helpers/deferred';
 import {
+  apiError,
   choose,
   equipmentSession,
   NOT_HANDLED,
@@ -31,10 +33,13 @@ import {
   DETAIL_PATH,
   DETAIL_PERMISSIONS,
   factOf,
+  makeLog,
+  makeModule,
   mockEquipmentDetailApi,
   openDetailPage,
   renderEquipmentDetail,
   shownPanels,
+  trafficOf,
 } from '../../../test/helpers/equipment-detail';
 import {
   cacheHolds,
@@ -179,6 +184,185 @@ describe('EQ-02, bất đồng bộ: hai người cùng sửa máy', () => {
     await settle();
     expectSafe(field(NOTE).value === 'Nháp lượt mới', 'Nháp của hộp mới phải còn nguyên');
     expectSafe(!pageShows(CONFLICT) && !saveButton().disabled, 'Hộp mới phải lưu được');
+  });
+});
+
+describe('EQ-02, bất đồng bộ: máy ra ngoài phạm vi', () => {
+  setupEquipmentTests();
+
+  const NOT_FOUND = 'Không tìm thấy dữ liệu yêu cầu.';
+  const SERVER_ERROR = 'Máy chủ gặp sự cố. Vui lòng thử lại sau.';
+  const MODULE_CANARY = 'LK-CANARY-1';
+  const PRICE_CANARY = '918273645';
+  const MODULE_KEY = ['equipment', 'getEquipmentModules', 5, 101];
+  const LOG_KEY = ['equipment', 'getEquipmentLog', 5, 101, { page: 1, page_size: 20 }];
+  const machine = makeSensitiveDetail({ has_bios_password: true, list_price: 918273645 });
+
+  /** Mở máy có đủ module và nhật ký. `failure` đặt lỗi cho mọi GET chi tiết kế tiếp. */
+  async function openMachine() {
+    const server = {
+      failure: null as [number, string] | null,
+      gate: null as Promise<void> | null,
+      isPutMissing: false,
+    };
+    const api = await openDetailPage({
+      details: [machine],
+      modules: [makeModule({ sparepart_code: MODULE_CANARY })],
+      log: [makeLog({ field: 'list_price', old_value: '100', new_value: PRICE_CANARY })],
+      handler: (request, serve) => {
+        if (request.method === 'PUT' && server.isPutMissing) throw apiError(404, 'NOT_FOUND');
+        if (!isDetailGet(request)) return NOT_HANDLED;
+        const answer = () => {
+          if (server.failure !== null) throw apiError(...server.failure);
+          advanceClock();
+          return serve();
+        };
+        return server.gate === null ? answer() : server.gate.then(answer);
+      },
+    });
+    return { ...api, server };
+  }
+
+  it.each([
+    ['sửa máy', EDIT],
+    ['gắn liên hệ', 'Gắn liên hệ'],
+    ['xem BIOS', 'Xem mật khẩu BIOS'],
+  ])(
+    '13-S9: chi tiết 404 khi hộp %s đang mở thì hộp mất, cache sạch, đọc lại được cũng không tự mở',
+    async (_name, button) => {
+      const { server, requests, gets, queryClient } = await openMachine();
+      expectSafe(
+        [DETAIL_KEY, MODULE_KEY, LOG_KEY].every(
+          (key) => queryClient.getQueryData(key) !== undefined,
+        ),
+        'Cache phải đang có chi tiết, module và nhật ký',
+      );
+      await clickReady(button);
+      expectSafe(!noDialog(), 'Hộp phải đang mở');
+
+      server.failure = [404, 'NOT_FOUND'];
+      const before = requests.length;
+      act(() => refetchInBackground(queryClient, DETAIL_KEY));
+      await waitForSafe(() => pageShows(NOT_FOUND), 'Trang phải báo không tìm thấy');
+      expectSafe(noDialog(), 'Hộp phải mất cùng dữ liệu');
+      expectSafe(
+        [DETAIL_KEY, MODULE_KEY, LOG_KEY].every(
+          (key) => queryClient.getQueryData(key) === undefined,
+        ),
+        'Cache không được còn chi tiết, module, nhật ký',
+      );
+      expectSafe(
+        ![MODULE_CANARY, PRICE_CANARY].some((text) => cacheHolds(queryClient, text)),
+        'Không khóa nào trong cache được giữ dữ liệu của máy đã mất',
+      );
+      await settle();
+      expectSafe(
+        trafficOf(requests.slice(before)) === `GET ${DETAIL_PATH}`,
+        'Ngoài GET vừa bị từ chối, không được có GET nào',
+      );
+
+      server.failure = null;
+      const beforeRetry = gets(DETAIL_PATH).length;
+      fireEvent.click(pageButton('Thử lại'));
+      await waitForSafe(() => shownPanels().length === 7, 'Thử lại được thì phải hiện máy');
+      await settle();
+      expectSafe(
+        gets(DETAIL_PATH).length === beforeRetry + 1,
+        'Thử lại phải đọc chi tiết đúng một lần',
+      );
+      expectSafe(noDialog(), 'Không hộp nào được tự mở lại');
+    },
+  );
+
+  it('13-S9: [Ca thêm] chi tiết bị từ chối, thử lại đang chờ rồi lỗi 500 thì dữ liệu cũ không hiện lại', async () => {
+    const { server, queryClient } = await openMachine();
+    server.failure = [403, 'FORBIDDEN'];
+    act(() => refetchInBackground(queryClient, DETAIL_KEY));
+    await waitForSafe(() => shownPanels().length === 0, 'Bị từ chối thì các khối phải mất');
+
+    const held = createDeferred<void>();
+    server.gate = held.promise;
+    server.failure = [500, 'INTERNAL_ERROR'];
+    fireEvent.click(pageButton('Thử lại'));
+    await settle();
+    expectSafe(
+      shownPanels().length === 0 && !pageShows('SN-0101'),
+      'Đang đọc lại không được hiện dữ liệu cũ',
+    );
+    held.resolve();
+    await waitForSafe(() => pageShows(SERVER_ERROR), 'Phải báo lỗi của lần thử lại');
+    expectSafe(
+      shownPanels().length === 0 && !pageShows('SN-0101'),
+      'Đọc lại lỗi không được hiện dữ liệu cũ',
+    );
+  });
+
+  it('13-7: [Ca thêm] trang lỗi, phiên chưa sẵn sàng thì thử lại không gửi GET', async () => {
+    const { requests } = mockEquipmentDetailApi({
+      handler: (request) => {
+        if (isDetailGet(request)) throw apiError(500, 'INTERNAL_ERROR');
+        return NOT_HANDLED;
+      },
+    });
+    const { session } = renderEquipmentDetail({ session: equipmentSession(DETAIL_PERMISSIONS) });
+    await waitForSafe(() => pageShows(SERVER_ERROR), 'Trang phải báo lỗi');
+    await settle();
+
+    act(() => session.update({ isRevalidating: true }));
+    await settle();
+    const before = requests.length;
+    fireEvent.click(pageButton('Thử lại'));
+    await settle();
+    expectSafe(requests.length === before, 'Phiên chưa sẵn sàng không được gửi GET');
+  });
+
+  describe('13-S10: lệnh sửa máy trả 404', () => {
+    /** Lưu một lần và nhận 404. `isGone` là máy cũng không đọc lại được nữa. */
+    async function saveAndGet404(isGone: boolean, edit: () => void | Promise<void>) {
+      const { server, writes, gets } = await openMachine();
+      server.isPutMissing = true;
+      await clickReady(EDIT);
+      await edit();
+      type(NOTE, 'Của A');
+      if (isGone) server.failure = [404, 'NOT_FOUND'];
+      const before = gets(DETAIL_PATH).length;
+      fireEvent.click(saveButton());
+      await settle();
+      expectSafe(writes().length === 1, 'Phải gửi đúng một lệnh ghi');
+      expectSafe(gets(DETAIL_PATH).length === before + 1, 'Phải đọc lại chi tiết đúng một lần');
+    }
+
+    it('13-S10: chi tiết cũng 404 thì đóng hộp, trang báo không tìm thấy', async () => {
+      await saveAndGet404(true, () => undefined);
+      await waitForSafe(() => shownPanels().length === 0, 'Các khối phải mất');
+      expectSafe(noDialog(), 'Hộp phải đóng');
+      expectSafe(pageShows(NOT_FOUND), 'Trang phải báo không tìm thấy');
+    });
+
+    it('13-S10: máy còn, lần gửi có đổi trạm thì lỗi ở ô trạm', async () => {
+      await saveAndGet404(false, async () => {
+        await waitForSafe(
+          () =>
+            !within(dialog()).getByRole<HTMLInputElement>('combobox', { name: 'Trạm' }).disabled,
+          'Ô trạm phải mở',
+        );
+        choose(dialog(), 'Trạm', 'Trạm Con');
+      });
+      expectSafe(hasFieldError('Trạm', NOT_FOUND), 'Lỗi phải nằm ở ô trạm');
+      expectSafe(field(NOTE).value === 'Của A', 'Nháp phải còn nguyên');
+    });
+
+    it('13-S10: máy còn, lần gửi không đổi trạm thì là lỗi chung', async () => {
+      await saveAndGet404(false, () => undefined);
+      expectSafe(
+        within(dialog())
+          .queryAllByRole('alert')
+          .some((item) => item.textContent?.includes(NOT_FOUND)),
+        'Hộp phải hiện lỗi chung',
+      );
+      expectSafe(!hasFieldError('Trạm', NOT_FOUND), 'Không đổi trạm thì ô trạm không được báo lỗi');
+      expectSafe(field(NOTE).value === 'Của A', 'Nháp phải còn nguyên');
+    });
   });
 });
 

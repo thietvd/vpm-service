@@ -57,6 +57,49 @@ export interface DetailMockOptions {
   handler?: CustomerHandler;
 }
 
+export function makeModule(
+  overrides: Partial<EquipmentModuleNodeDto> = {},
+): EquipmentModuleNodeDto {
+  return {
+    id: 1,
+    equipment_id: 101,
+    parent_id: null,
+    sparepart_code: 'LK-1',
+    description: null,
+    brand: null,
+    model_type: null,
+    serial_no: null,
+    factory_serial_no: null,
+    hardware_version: null,
+    software_version: null,
+    made_date: null,
+    warranty_start: null,
+    warranty_end: null,
+    ticket_id: null,
+    created_at: '2026-12-20T08:00:00Z',
+    updated_at: '2026-12-20T08:00:00Z',
+    children: [],
+    ...overrides,
+  };
+}
+
+export function makeLog(overrides: Partial<AuditLogDto> = {}): AuditLogDto {
+  return {
+    id: 1,
+    entity: 'equipment',
+    entity_id: '101',
+    field: 'note',
+    old_value: null,
+    new_value: 'Ghi chú mới',
+    user_id: 7,
+    at: '2026-12-20T08:00:00Z',
+    source: 'WEB',
+    ...overrides,
+  };
+}
+export const manyLogs = (count: number) =>
+  Array.from({ length: count }, (_, index) => makeLog({ id: index + 1 }));
+
 /** Tên như `mockEquipmentApi` trả ở các danh sách chọn. */
 const CUSTOMERS = [makeCustomer(), makeCustomer({ id: 21, name: 'Khách Hai Mốt' })];
 const BRANCHES = [makeBranch(), makeBranch({ id: 41, customer_id: 21, name: 'Nhánh B' })];
