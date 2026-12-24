@@ -446,9 +446,14 @@ describe('EQ-01 EquipmentLookup', () => {
     });
 
     describe.each([403, 404])('tra lại bị từ chối %i', (status) => {
-      /** Đã có kết quả của mã A, tra lại thì bị từ chối. */
-      async function renderDenied(...next: (() => unknown)[]) {
-        const api = mockAnswers(() => found(MACHINE_A), fail(status), ...next);
+      /**
+       * Đã có kết quả của mã A, tra lại thì bị từ chối. Mặc định GET thứ ba đứng chờ mãi, để GET tự
+       * phát (nếu có) đếm được.
+       */
+      async function renderDenied(
+        next: () => unknown = () => createDeferred<EquipmentLookupResponse>().promise,
+      ) {
+        const api = mockAnswers(() => found(MACHINE_A), fail(status), next);
         const view = renderLookup();
         lookUp('00101');
         await waitForLookup('TIM_THAY');
@@ -484,7 +489,7 @@ describe('EQ-01 EquipmentLookup', () => {
         expectExactIdSet(lookupIds(), [202], 'Máy của lần đọc mới');
       });
 
-      it('12-S8: thử lại đang chờ rồi lỗi 500 thì kết quả cũ không hiện lại', async () => {
+      it('12-S8: [Hồi quy] thử lại đang chờ rồi lỗi 500 thì kết quả cũ không hiện lại', async () => {
         const held = createDeferred<EquipmentLookupResponse>();
         const { count } = await renderDenied(() => held.promise);
         fireEvent.click(buttons('Thử lại')[0]!);
