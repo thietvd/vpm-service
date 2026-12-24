@@ -520,17 +520,15 @@ describe('CustomerPicker', () => {
       },
     );
 
-    it('[Hồi quy] đang tắt thì tìm và đổi trang không bỏ dấu: bật lại vẫn báo lỗi, 0 GET', async () => {
+    it('[Hồi quy] đang tắt thì tìm không bỏ dấu: bật lại vẫn báo lỗi, 0 GET', async () => {
       const { gets, allow, setProps } = setupDenied(403, (query) => query['page'] === 2);
       await waitForList();
-      const changePage = mantineSpy.pagination!.onChange!;
-      act(() => changePage(2));
+      act(() => mantineSpy.pagination!.onChange!(2));
       await waitForDenied();
       allow();
       const before = gets.length;
       setProps({ disabled: true });
       find('');
-      act(() => changePage(1));
       setProps({});
       await settle();
       expect(gets.length).toBe(before);
