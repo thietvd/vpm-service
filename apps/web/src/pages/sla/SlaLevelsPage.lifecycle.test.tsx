@@ -598,6 +598,65 @@ describe('SLA-01 SlaLevelsPage lifecycle hardening (08-S6b.4, R-02, R-03, R-08)'
     });
   });
 
+  it.each([
+    { change: 'thế hệ đã đổi', live: 2, newGets: 0 },
+    { change: 'thế hệ như cũ', live: 1, newGets: 1 },
+  ])(
+    '#179-4: bấm Tải bản mới khi $change: $newGets GET và $newGets lần đánh dấu cache cũ',
+    async ({ live, newGets }) => {
+      const LIST_KEY = slaKeys.listSlaLevels(ME_ID);
+      let liveScope = 1;
+      const origUseMutations = slaQueries.useSlaLevelMutations;
+      vi.spyOn(slaQueries, 'useSlaLevelMutations').mockImplementation(() => {
+        const real = origUseMutations();
+        return {
+          ...real,
+          scopeGenAtRender: 1,
+          deps: { ...real.deps, getScopeGeneration: () => liveScope },
+          update: () =>
+            Promise.resolve({
+              status: 'error',
+              error: new ApiRequestError(409, 'STALE_VERSION', 'stale'),
+            }),
+        };
+      });
+      let gets = 0;
+      vi.spyOn(http, 'request').mockImplementation((_m, path) => {
+        if (path !== '/sla/levels') {
+          return Promise.resolve({ screen_code: 'SLA-01', columns_json: null, filters_json: null });
+        }
+        gets += 1;
+        return Promise.resolve([makeLevel(10)]);
+      });
+      const { queryClient } = renderPage();
+      await screen.findByTestId('sla-level-row-10');
+      fireEvent.click(screen.getByRole('button', { name: 'Sửa mức SLA Mức 10' }));
+      fireEvent.change(await screen.findByTestId('sla-level-name'), { target: { value: 'Đổi' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Lưu' }));
+      const loadButton = await screen.findByTestId('stale-load-latest');
+      // Danh sách đã tải lại nên cache không còn dấu cũ của 409.
+      await act(() => queryClient.refetchQueries({ queryKey: LIST_KEY }));
+      const isInvalidated = () => queryClient.getQueryState(LIST_KEY)?.isInvalidated;
+      expect(isInvalidated()).toBe(false);
+
+      liveScope = live;
+      const before = gets;
+      let marks = 0;
+      const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+        if (event.type === 'updated' && event.action.type === 'invalidate') {
+          marks += 1;
+        }
+      });
+      fireEvent.click(loadButton);
+      const next = newGets === 0 ? 'stale-retry-load' : 'stale-merge';
+      await waitForSafe(() => screen.queryByTestId(next) !== null, 'Lần tải phải kết thúc');
+      unsubscribe();
+      expect(gets - before).toBe(newGets);
+      expect(marks).toBe(newGets);
+      expect(isInvalidated()).toBe(false);
+    },
+  );
+
   it('R-08b: isolated post-await scope guard suppresses saved notice when write succeeds after scope bump', async () => {
     const pendingUpdate = createDeferred<ScopedWriteResult<SlaLevelDto>>();
     const origUseMutations = slaQueries.useSlaLevelMutations;

@@ -279,6 +279,10 @@ export function SlaLevelsPage() {
 
   const handleLoadLatestLevel = async (levelId: number): Promise<SlaLevelDto | null> => {
     const expectedScope = scopeGenAtRender;
+    // Màn chưa dựng lại theo phạm vi mới: không đánh dấu cache và không phát GET.
+    if (mutations.deps.getScopeGeneration() !== expectedScope) {
+      throw new Error('Scope changed');
+    }
     // Không chờ giữa hai lệnh: GET mới phải chụp trạng thái đã đánh dấu cũ để khi bị hủy
     // thì cache trở về trạng thái đó, không về bản trước 409.
     void queryClient.invalidateQueries({ queryKey: listKey, exact: true, refetchType: 'none' });
