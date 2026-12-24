@@ -2862,6 +2862,8 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       );
     });
 
+    // Riêng việc dựng 501 ô chọn đã chiếm gần nửa thời gian ca. Trên CI ca này mất 4 đến 5,2 giây,
+    // sát hạn mặc định 5 giây, nên có hạn riêng. Không giảm số thành viên: 501 là ngưỡng cần kiểm.
     it('A15: existing team with 501 members must reduce its selection before PUT', async () => {
       const manyCandidates: TeamCandidateDto[] = Array.from({ length: 501 }, (_, idx) => ({
         id: 1000 + idx,
@@ -2918,9 +2920,9 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
           'Existing team must display the 501-member limit error',
         );
       });
-      expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(
-        true,
-      );
+      // Tìm theo vai trò phải duyệt cả 501 dòng, nên chỉ tìm nút Lưu một lần, ngoài vòng chờ.
+      const save = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' });
+      expect(save.disabled).toBe(true);
       fireEvent.submit(dialog.querySelector('form')!);
       expect(putCalls).toBe(0);
 
@@ -2931,15 +2933,13 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
           !dialog.textContent?.includes('Một nhóm chỉ được chọn tối đa 500 thành viên.'),
           'Reducing existing team membership to 500 must remove the limit error',
         );
-        expect(
-          within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled,
-        ).toBe(false);
+        expect(save.disabled).toBe(false);
       });
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+      fireEvent.click(save);
       await waitFor(() => {
         expect(putCalls).toBe(1);
       });
-    });
+    }, 15_000);
 
     describe.each([
       [390, 844],

@@ -609,6 +609,151 @@ describe('SLA-02 CalendarsPage: kiểm ngay trước khi ghi và vòng đời h�
     },
   );
 
+  it.each(
+    (['hours', 'holidays'] as const).flatMap((kind) =>
+      ['đã có nháp', 'chưa dựng nháp'].map((draft) => ({ kind, draft })),
+    ),
+  )(
+    'U-03: $kind, $draft: tiêu điểm khi bấm Thử lại, lúc tải, lúc tải lỗi và lúc tải xong',
+    async ({ kind, draft }) => {
+      const server = startServer([makeCalendar()]);
+      const { queryClient } = renderPage();
+      const field = kind === 'hours' ? 'sla-calendar-weekday_end' : 'sla-holiday-add';
+      const markStale = () =>
+        act(() => queryClient.invalidateQueries({ queryKey: LIST_KEY, refetchType: 'none' }));
+      if (draft === 'đã có nháp') {
+        await openKind(kind);
+        await screen.findByTestId(field);
+        await markStale();
+      } else {
+        await screen.findByTestId(`sla-calendar-row-${C}`);
+        await markStale();
+        await openKind(kind);
+      }
+
+      const retry = () => screen.queryByTestId<HTMLButtonElement>('sla-calendar-retry-base');
+      const canRetry = () => retry()?.disabled === false;
+      const inDialog = () => screen.getByRole('dialog').contains(document.activeElement);
+      /** Bấm nút đang giữ tiêu điểm, trả hàm kết thúc lần tải. */
+      const pressRetry = async () => {
+        const get = createDeferred<WorkCalendarDto[]>();
+        server.nextGets.push(() => get.promise);
+        const before = server.gets;
+        fireEvent.click(document.activeElement!);
+        await waitForSafe(() => server.gets === before + 1 && !canRetry(), 'Phải tải và khóa nút');
+        // Trình duyệt thật bỏ tiêu điểm khỏi phần tử bị khóa, jsdom thì không: phải ở chỗ dùng được.
+        expectSafe(
+          inDialog() && !document.activeElement!.matches(':disabled'),
+          'Đang tải thì tiêu điểm phải ở phần tử còn dùng được trong hộp',
+        );
+        return (outcome: 'lỗi' | 'xong') =>
+          act(async () => {
+            if (outcome === 'lỗi') {
+              get.reject(new ApiRequestError(500, 'INTERNAL_ERROR', 'raw 500'));
+            } else {
+              get.resolve(server.calendars);
+            }
+            await get.promise.catch(() => undefined);
+          });
+      };
+
+      await waitForSafe(canRetry, 'Phải hiện nút Thử lại');
+      act(() => retry()!.focus());
+      let finish = await pressRetry();
+      await finish('lỗi');
+      await waitForSafe(canRetry, 'Tải lỗi thì nút phải mở lại');
+      expectSafe(document.activeElement === retry(), 'Tải lỗi thì tiêu điểm phải ở nút Thử lại');
+
+      finish = await pressRetry();
+      const elsewhere = button('Hủy');
+      act(() => elsewhere.focus());
+      await finish('lỗi');
+      await waitForSafe(canRetry, 'Tải lỗi lần hai thì nút phải mở lại');
+      expectSafe(
+        document.activeElement === elsewhere,
+        'Người dùng đã sang chỗ khác thì không được giành lại tiêu điểm',
+      );
+      // Danh sách tự tải lại khi tiêu điểm không ở nút.
+      const background = createDeferred<WorkCalendarDto[]>();
+      server.nextGets.push(() => background.promise);
+      act(() => {
+        void queryClient.refetchQueries({ queryKey: LIST_KEY });
+      });
+      await waitForSafe(() => !canRetry(), 'Tự tải lại thì nút phải khóa');
+      await act(async () => {
+        background.reject(new ApiRequestError(500, 'INTERNAL_ERROR', 'raw 500'));
+        await background.promise.catch(() => undefined);
+      });
+      await waitForSafe(canRetry, 'Tự tải lại lỗi thì nút phải mở lại');
+      expectSafe(
+        document.activeElement === elsewhere,
+        'Danh sách tự tải lại thì không được lấy tiêu điểm của người dùng',
+      );
+
+      act(() => retry()!.focus());
+      finish = await pressRetry();
+      await finish('xong');
+      await screen.findByTestId(field);
+      await waitForSafe(() => retry() === null, 'Tải xong thì khối Thử lại phải biến mất');
+      expectSafe(inDialog(), 'Tải xong thì tiêu điểm phải vẫn trong hộp');
+    },
+  );
+
+  it.each(
+    (['hours', 'holidays'] as const).flatMap((kind) =>
+      (['nút Thử lại', 'khung hộp'] as const).flatMap((holder) =>
+        (['sau khi đóng', 'sau khi mở hộp khác'] as const).map((when) => ({ kind, holder, when })),
+      ),
+    ),
+  )(
+    'U-03: [Hồi quy] $kind: Escape khi $holder giữ tiêu điểm, GET về $when thì không lấy tiêu điểm của người dùng',
+    async ({ kind, holder, when }) => {
+      const server = startServer([makeCalendar()]);
+      const { queryClient } = renderPage();
+      await openKind(kind);
+      await screen.findByTestId(kind === 'hours' ? 'sla-calendar-weekday_end' : 'sla-holiday-add');
+      await act(() => queryClient.invalidateQueries({ queryKey: LIST_KEY, refetchType: 'none' }));
+      const retry = await screen.findByTestId<HTMLButtonElement>('sla-calendar-retry-base');
+      act(() => retry.focus());
+
+      const get = createDeferred<WorkCalendarDto[]>();
+      server.nextGets.push(() => get.promise);
+      const before = server.gets;
+      const dialog = screen.getByRole('dialog');
+      if (holder === 'khung hộp') {
+        fireEvent.click(retry);
+        await waitForSafe(() => server.gets === before + 1, 'Bấm Thử lại phải phát GET');
+        expectSafe(document.activeElement === dialog, 'Đang tải thì khung hộp phải giữ tiêu điểm');
+      } else {
+        expectSafe(document.activeElement === retry, 'Nút Thử lại phải đang giữ tiêu điểm');
+      }
+      fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+      await waitForSafe(() => screen.queryByRole('dialog') === null, 'Escape phải đóng hộp');
+      if (holder === 'nút Thử lại') {
+        act(() => {
+          void queryClient.refetchQueries({ queryKey: LIST_KEY });
+        });
+        await waitForSafe(() => server.gets === before + 1, 'Danh sách phải tự tải lại');
+      }
+
+      let target: HTMLElement = button('Cột hiển thị');
+      if (when === 'sau khi mở hộp khác') {
+        await openKind('create');
+        target = button('Hủy');
+      }
+      act(() => target.focus());
+      await act(async () => {
+        get.resolve(server.calendars);
+        await get.promise;
+      });
+      await waitForSafe(
+        () => queryClient.getQueryState(LIST_KEY)?.fetchStatus === 'idle',
+        'GET phải xong',
+      );
+      expectSafe(document.activeElement === target, 'Tiêu điểm phải ở chỗ người dùng đã chọn');
+    },
+  );
+
   it.each(['hours', 'holidays'] as const)(
     '11-16.1d: %s: lịch không còn trong danh sách ngay trước khi gửi thì 0 lệnh ghi',
     async (kind) => {
