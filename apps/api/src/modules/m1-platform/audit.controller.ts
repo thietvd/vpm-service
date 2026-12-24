@@ -145,7 +145,9 @@ export class AuditController {
           maskClauses.push(
             sql`(${auditLog.entity} = 'equipment' AND ${auditLog.field} IN (${sensitiveFieldsSql}))`,
           );
-          // Bộ lọc của lần xuất có thể chứa S/N, số hợp đồng của máy ngoài phạm vi trạm người xem.
+        }
+        // Một lần xuất gồm máy của nhiều trạm, bộ lọc có thể chứa S/N, số hợp đồng ngoài phạm vi người xem.
+        if (!canViewEquipmentSensitive || !callerScope.allStations) {
           maskClauses.push(sql`(${auditLog.entity} = 'equipment_export')`);
         }
         if (!canManageCustomer) {

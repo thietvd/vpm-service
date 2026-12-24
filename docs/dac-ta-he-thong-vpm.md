@@ -21,7 +21,7 @@ Mục đích: là tài liệu yêu cầu và đặc tả chi tiết để thiế
 | 0.1       | 23/12/2026 | Thêm cột `version` cho thiết bị và khóa `base_contact_ids` cho danh sách liên hệ của máy; `PUT` không gửi giá thì giữ nguyên; máy đang gắn mức SLA đã ngừng vẫn sửa được các ô khác (mục 6.2, 6.3, 9.1) (#166) |
 | 0.1       | 24/12/2026 | Chủ dự án chốt: ở GĐ1 `TEAM_LEAD` và `ENG` chưa được xem nhật ký thao tác, `TEAM_LEAD` chưa được xuất dữ liệu; sửa mục 3.3 và 9.2 cho khớp AD-05 (#103) |
 | 0.1       | 24/12/2026 | Nhập Excel giữ được mức SLA đã ngừng mà máy đang gắn, khi ô mức SLA để trống hoặc ghi đúng tên mức đó; gán mới vẫn bị từ chối (mục 6.3) (#100) |
-| 0.1       | 24/12/2026 | Ghi nhật ký mỗi lần xuất tệp thiết bị có cột giá, che số dòng và bộ lọc với người không được xem giá (mục 3.3) (#171) |
+| 0.1       | 24/12/2026 | Ghi nhật ký mỗi lần xuất tệp thiết bị có cột giá, che số dòng và bộ lọc với người không được xem giá hoặc không phụ trách toàn bộ trạm (mục 3.3) (#171) |
 
 
 > **Cách đọc tài liệu**
@@ -256,7 +256,7 @@ Bảng trên gồm 4 vai trò nội bộ (D36; quyết định D12 bổ sung `TE
 
 **Trường nhạy cảm của thiết bị** (giá bán, giá thanh toán, giá vốn, mật khẩu BIOS): chỉ `ADMIN` và `TECH_DOC` xem; **không trả về** cho giao diện tạo ticket hay app VPM Service.
 
-**Nhật ký xuất tệp có giá:** mỗi lần xuất tệp thiết bị có cột giá (`GET /equipment/export`), máy chủ ghi một dòng nhật ký `entity = 'equipment_export'`, `field = 'PRICE_EXPORTED'`, `entity_id` là ID người xuất, `new_value` gồm số dòng và bộ lọc đã dùng, không ghi giá. Tệp có cột giá mà không có dòng nào vẫn ghi; tệp không có cột giá thì không ghi. Không ghi được nhật ký thì không trả tệp. Người có `audit.view` nhưng không được xem giá vẫn thấy có lần xuất, `new_value` hiện `***` (#171, 24/12/2026).
+**Nhật ký xuất tệp có giá:** mỗi lần xuất tệp thiết bị có cột giá (`GET /equipment/export`), máy chủ ghi một dòng nhật ký `entity = 'equipment_export'`, `field = 'PRICE_EXPORTED'`, `entity_id` là ID người xuất, `new_value` gồm số dòng và bộ lọc đã dùng, không ghi giá. Tệp có cột giá mà không có dòng nào vẫn ghi; tệp không có cột giá thì không ghi. Không ghi được nhật ký thì không trả tệp. Mọi người có `audit.view` đều thấy có lần xuất, nhưng chỉ người được xem giá **và** có phạm vi toàn bộ trạm mới thấy `new_value`, còn lại hiện `***`, vì bộ lọc có thể chứa mã máy của trạm khác (#171, 24/12/2026).
 
 **Nhật ký xác thực (`audit.view_auth`):** dòng nhật ký có `entity = 'auth'` (đăng nhập sai, khóa tài khoản và các sự kiện xác thực) và các dòng `entity = 'user'` của ba trường `failed_login_count`, `locked_until`, `locked` chỉ hiển thị cho người có quyền `audit.view_auth` (mặc định chỉ `ADMIN` có, gán được cho vai trò khác; vẫn cần đồng thời quyền `audit.view`). Người có `audit.view` nhưng không có `audit.view_auth` bị máy chủ loại các dòng này trong điều kiện `WHERE` dùng chung cho cả truy vấn đếm (`COUNT`) và truy vấn lấy trang trước `LIMIT`/`OFFSET`; lọc `?entity=auth` trả trang rỗng `{ total: 0, items: [] }`, không trả `403` (#116, 19/12/2026).
 

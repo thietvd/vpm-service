@@ -1145,14 +1145,16 @@ export class EquipmentService {
   /**
    * Ghi một dòng nhật ký cho một lần xuất tệp có cột giá (#171). Chỉ ghi số dòng và bộ lọc, không ghi giá.
    * `entity` riêng vì một lần xuất gồm nhiều máy, không lọc được theo trạm của từng máy.
+   * Kiểm lại phiên và quyền ngay lúc ghi, như khi xem mật khẩu BIOS: vừa bị thu quyền thì không trả tệp.
    */
   async recordPriceExport(
     query: EquipmentFilterQuery,
     rowCount: number,
     caller: WriteCaller,
   ): Promise<void> {
-    await this.db.transaction((tx) =>
-      this.auditService.write(tx, caller.actor, [
+    await this.callerVerification.runAdminTx(this.db, async (tx) => {
+      await this.callerVerification.verifyWriterInTx(tx, caller, 'equipment.view_sensitive');
+      await this.auditService.write(tx, caller.actor, [
         {
           entity: EQUIPMENT_EXPORT_AUDIT_ENTITY,
           entity_id: String(caller.userId),
@@ -1160,8 +1162,8 @@ export class EquipmentService {
           old_value: null,
           new_value: JSON.stringify({ rows: rowCount, filters: query }),
         },
-      ]),
-    );
+      ]);
+    });
   }
 
   async getBiosPassword(id: number, caller: WriteCaller): Promise<EquipmentBiosPasswordDto> {
