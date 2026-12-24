@@ -268,13 +268,19 @@ describe('SLA-01 CustomerConfigPanel: hủy chồng và nguồn đổi khi đang
       // Hủy đưa cache về trạng thái lúc GET này bắt đầu: phải là v3 đã đánh dấu cũ.
       await act(() => queryClient.cancelQueries({ queryKey: CONFIG_KEY }));
       expect(queryClient.getQueryState(CONFIG_KEY)?.fetchStatus).toBe('idle');
-      expect(screen.queryByTestId('sla-config-feedback')).toBeNull();
+      expectSafe(
+        screen.queryByTestId('sla-config-feedback') === null,
+        'Chưa có bản mới thì không được dựng biểu mẫu',
+      );
 
       fireEvent.click(await screen.findByTestId('sla-config-retry-base'));
       await screen.findByTestId('sla-config-feedback');
       expect(api.gets).toBe(4);
       expect(inputValue('sla-config-running-hours')).toBe('17');
-      expect(screen.queryByTestId('sla-config-retry-base')).toBeNull();
+      expectSafe(
+        screen.queryByTestId('sla-config-retry-base') === null,
+        'Không được hiện nút Thử lại',
+      );
       expect(api.putBodies).toHaveLength(1);
     },
   );
@@ -311,7 +317,10 @@ describe('SLA-01 CustomerConfigPanel: hủy chồng và nguồn đổi khi đang
       const seen = watchRetry();
       renderPanel();
       await selectCustomer('Ngân hàng A');
-      expect(screen.queryByTestId('sla-config-retry-base')).toBeNull();
+      expectSafe(
+        screen.queryByTestId('sla-config-retry-base') === null,
+        'Không được hiện nút Thử lại',
+      );
       await act(async () => {
         get.resolve(makeConfig(3));
         await get.promise;
@@ -366,7 +375,10 @@ describe('SLA-01 CustomerConfigPanel: hủy chồng và nguồn đổi khi đang
         () => queryClient.getQueryState(CONFIG_KEY)?.fetchStatus === 'idle',
         'GET của phiên chưa sẵn sàng phải bị bỏ',
       );
-      expect(screen.queryByTestId('sla-config-feedback')).toBeNull();
+      expectSafe(
+        screen.queryByTestId('sla-config-feedback') === null,
+        'Chưa có bản mới thì không được dựng biểu mẫu',
+      );
       act(() => session.update({ isRevalidating: false }));
       await screen.findByTestId('sla-config-feedback');
       expect(seen.count).toBe(0);

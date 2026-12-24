@@ -615,8 +615,7 @@ export function CustomerConfigPanel() {
   const showAwaitingReloadAlert = awaitingFreshConfig && (configQuery.isError || isConfigIdle);
   // GET bị hủy đưa truy vấn về trạng thái dừng mà không có lỗi và không tự tải lại. Truy vấn đang bị
   // tắt (phiên chưa sẵn sàng) hoặc tạm dừng (mất mạng) thì sẽ tự tải nên vẫn là đang tải.
-  const isConfigStopped =
-    configQuery.isEnabled && configQuery.fetchStatus === 'idle' && !isConfigSettled;
+  const isConfigStopped = configQuery.isEnabled && configQuery.fetchStatus === 'idle';
   const baseUnavailableAlert = (
     <AdminAlert
       variant="warning"
