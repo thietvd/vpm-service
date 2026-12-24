@@ -219,6 +219,20 @@ async function expectCodeTypeSettled(page: PwPage, type: string): Promise<void> 
   );
 }
 
+/** Đưa phần tử lên ngay dưới thanh đầu trang, để ảnh thấy cả nó lẫn phần theo sau. */
+async function frameFrom(page: PwPage, locator: PwLocator, label: string): Promise<void> {
+  await safely(
+    () =>
+      locator.evaluate((el) => {
+        const header = document.querySelector('[data-testid="app-header"]');
+        const top = (header?.getBoundingClientRect().bottom ?? 0) + 48;
+        window.scrollBy({ top: el.getBoundingClientRect().top - top, behavior: 'instant' });
+      }),
+    `Không cuộn tới được: ${label}`,
+  );
+  await inViewportSafely(page, locator, label);
+}
+
 const FOUND = 'Đã tìm thấy máy đang sử dụng.';
 const NOT_FOUND = 'Không tìm thấy máy có mã này trong phạm vi trạm của bạn.';
 const MANY_FOUND = 'Có nhiều máy cùng mã này.';
@@ -1347,7 +1361,20 @@ test.describe('Real API E2E — EQ-01 Danh sách, bộ lọc, tra nhanh thiết 
         await pickOption(page, page, text.line, 'VTM');
         await pickOption(page, page, text.hasSla[0], text.hasSla[1]);
         await expectList(page, [withoutSla.id], 'Danh sách có lọc');
-        await scrollSafely(combobox(page, text.line), 'Ô Dòng máy');
+        // Điện thoại xếp ô lọc một cột, nên bắt đầu từ ô "Có mức SLA" mới thấy cả lọc lẫn kết quả.
+        const slaFilter = combobox(page, text.hasSla[0]);
+        await frameFrom(page, mobile ? slaFilter : combobox(page, text.line), 'Bộ lọc');
+        expectSafe(
+          (await readInputValue(slaFilter, 'Ô Có mức SLA')) === text.hasSla[1],
+          'Ô Có mức SLA phải hiện giá trị đang lọc',
+        );
+        await inViewportSafely(page, slaFilter, 'Ô Có mức SLA đang lọc');
+        await inViewportSafely(page, page.getByTestId('equipment-total'), 'Tổng sau khi lọc');
+        await inViewportSafely(
+          page,
+          row(page, withoutSla.id).getByText(withoutSla.serial_no, { exact: true }),
+          'Máy khớp bộ lọc',
+        );
         await shoot(page, 'eq01-bo-loc');
 
         for (const { name, code, type, result, sentence, ids } of [
@@ -1391,7 +1418,12 @@ test.describe('Real API E2E — EQ-01 Danh sách, bộ lọc, tra nhanh thiết 
           await fillField(page, text.code, code);
           await clickSafely(button(page, text.submit), 'Tra mã');
           await expectLookup(page, result, sentence, ids, `${result} (${language})`);
-          await scrollSafely(page.getByTestId('lookup-result'), 'Kết quả tra');
+          await frameFrom(page, page.getByRole('radiogroup'), 'Khối tra nhanh');
+          await inViewportSafely(
+            page,
+            page.getByTestId('lookup-result').getByText(sentence, { exact: true }),
+            'Câu báo kết quả tra',
+          );
           await expectCodeTypeSettled(page, type);
           await shoot(page, `eq01-tra-${name}`);
         }
