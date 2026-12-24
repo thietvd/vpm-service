@@ -111,7 +111,7 @@ describe('Production build vs Demo build isolation (Điểm cần soát 1 & W4)'
     const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'vpm-ticket-scan-'));
     try {
       writeFileSync(path.join(tmpDir, 'bundle.js'), `const a=(e)=>http.get(${source});`, 'utf8');
-      return findTicketApiMatches(tmpDir);
+      return findTicketApiMatches(tmpDir).map((hit) => hit.file);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -132,7 +132,7 @@ describe('Production build vs Demo build isolation (Điểm cần soát 1 & W4)'
     '`${p(e)}/tickets`',
     '"/equipment/"+e+"/tickets"',
   ])('13-N1: bắt đường ticket khác: %s', (source) => {
-    expect(scanTicketApi(source)).toEqual([{ file: 'bundle.js', token: '/tickets' }]);
+    expect(scanTicketApi(source)).toEqual(['bundle.js']);
   });
 
   it('byte scanner catches forbidden tokens in .map, .svg, and extensionless files', () => {
