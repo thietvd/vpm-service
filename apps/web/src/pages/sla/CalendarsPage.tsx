@@ -33,6 +33,7 @@ import { HolidaysModal, type HolidaysSubmitPayload } from './HolidaysModal';
 import {
   CALENDAR_COLUMNS,
   formatSlaDateTime,
+  readyData,
   SLA_02_ALLOWED_COLUMNS,
   SLA_02_ALLOWED_FILTERS,
   type CalendarColumn,
@@ -170,8 +171,8 @@ export function CalendarsPage() {
     [isListDenied, calendarsQuery.data],
   );
 
-  // Chỉ bản đã tải xong, không đang tải lại và chưa bị đánh dấu cũ (readSettledQuery).
-  const readyList = settledList;
+  // Chỉ bản đã tải xong, không đang tải lại và chưa bị đánh dấu cũ.
+  const readyList = readyData(calendarsQuery, settledList);
   const settledCalendar = readyList?.find((item) => scopeKey(item) === modal?.calendarKey);
   // Tạo lịch cũng cần danh sách đã tải xong và còn mới, chỉ khác là không tìm theo phạm vi.
   const isBaseReady =
@@ -304,24 +305,33 @@ export function CalendarsPage() {
   const markListStale = () =>
     void queryClient.invalidateQueries({ queryKey: listKey, exact: true, refetchType: 'none' });
 
+  /** Lượt mở còn hiệu lực. Phạm vi đổi mà màn chưa dựng lại thì đóng hộp ngay, như hàm gửi. */
+  const checkLiveModal = (openSeq: number): boolean => {
+    if (!isActiveModal(openSeq)) {
+      return false;
+    }
+    if (!isScopeCurrent()) {
+      setModal(null);
+      return false;
+    }
+    return true;
+  };
+
+  /** null khi lịch không còn, undefined khi lượt mở đã hết hiệu lực, ném lỗi khi GET lỗi. */
   const loadLatest = async ({
     openSeq,
     calendarKey,
-  }: CalendarModal): Promise<WorkCalendarDto | null> => {
-    if (!isActiveModal(openSeq)) {
-      return null;
+  }: CalendarModal): Promise<WorkCalendarDto | null | undefined> => {
+    if (!checkLiveModal(openSeq)) {
+      return undefined;
     }
     // Không chờ giữa hai lệnh: GET mới phải chụp trạng thái đã đánh dấu cũ để khi bị hủy
     // thì cache trở về trạng thái đó, không về bản trước 409.
     markListStale();
     await calendarsQuery.refetch();
-    // Trong lúc chờ, hộp có thể đã đóng, mở lượt khác hay đổi phạm vi: không chuyển pha hộp.
-    // Phạm vi đổi mà màn chưa dựng lại thì đóng hộp ngay, như hàm gửi.
-    if (isActiveModal(openSeq) && !isScopeCurrent()) {
-      setModal(null);
-    }
-    if (!isActiveModal(openSeq) || !isScopeCurrent()) {
-      throw new Error('Reload no longer current');
+    // Trong lúc chờ, hộp có thể đã đóng, mở lượt khác hay đổi phạm vi.
+    if (!checkLiveModal(openSeq)) {
+      return undefined;
     }
     const latestList = readSettledQuery<WorkCalendarDto[]>(queryClient, listKey);
     if (latestList === undefined) {

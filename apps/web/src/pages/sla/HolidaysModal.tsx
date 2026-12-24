@@ -49,7 +49,7 @@ export interface HolidaysModalProps {
   isSubmitting: boolean;
   submitError: unknown;
   staleDetectedSeq: number;
-  onLoadLatest: () => Promise<WorkCalendarDto | null>;
+  onLoadLatest: () => Promise<WorkCalendarDto | null | undefined>;
   onRetryBase: () => void;
   onClose: () => void;
   onSubmit: (payload: HolidaysSubmitPayload) => void;

@@ -1,3 +1,4 @@
+import type { UseQueryResult } from '@tanstack/react-query';
 import type { TFunction } from 'i18next';
 import { formatTeamDateTime } from '../teams/team-helpers';
 
@@ -28,6 +29,17 @@ export const SLA_02_ALLOWED_COLUMNS: readonly string[] = CALENDAR_COLUMNS.map(
 );
 
 export const SLA_02_ALLOWED_FILTERS: Readonly<Record<string, 'boolean' | readonly string[]>> = {};
+
+/**
+ * Bản đủ điều kiện dựng nháp (11-S1). Cần cả hai lớp: ở lần dựng đầu cache còn `idle` nên `settled`
+ * vẫn là bản cũ, chỉ kết quả của useQuery biết sắp tải lại; còn useQuery không biết bản bị đánh dấu cũ.
+ */
+export function readyData<T>(
+  query: Pick<UseQueryResult<T>, 'isSuccess' | 'isFetching'>,
+  settled: T | undefined,
+): T | undefined {
+  return query.isSuccess && !query.isFetching ? settled : undefined;
+}
 
 export function formatMinutesAsHours(raw: string): string | null {
   const trimmed = raw.trim();

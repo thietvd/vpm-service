@@ -48,6 +48,9 @@ export function isStalePhaseReadOnly(phase: StalePhase | null): boolean {
   return isStalePhaseBlockingSave(phase);
 }
 
+/** `seq` bắt đầu từ 0 và chỉ tăng, nên giá trị này không trùng lượt nào. */
+const UNMOUNTED_SEQ = -1;
+
 interface StaleFlowState<T> {
   seq: number;
   phase: StalePhase | null;
@@ -72,9 +75,13 @@ export interface StaleFlow<T> {
 
 /**
  * Vòng đời xung đột của một hộp sửa. Mỗi lần chuyển pha tăng `seq`, nên mọi callback giữ từ
- * lượt trước đều hết tác dụng. `load` ném lỗi khi chưa có bản mới, trả null khi bản ghi không còn.
+ * lượt trước đều hết tác dụng. `load` ném lỗi khi chưa có bản mới, trả null khi bản ghi không còn,
+ * trả undefined khi lượt mở đã hết hiệu lực (hộp đóng, đổi phạm vi): khi đó không chuyển pha.
  */
-export function useStaleFlow<T>(detectedSeq: number, load: () => Promise<T | null>): StaleFlow<T> {
+export function useStaleFlow<T>(
+  detectedSeq: number,
+  load: () => Promise<T | null | undefined>,
+): StaleFlow<T> {
   const [state, setState] = useState<StaleFlowState<T>>({ seq: 0, phase: null, latest: null });
   const [handledSeq, setHandledSeq] = useState(detectedSeq);
   const liveSeqRef = useRef(0);
@@ -86,6 +93,10 @@ export function useStaleFlow<T>(detectedSeq: number, load: () => Promise<T | nul
 
   useInsertionEffect(() => {
     liveSeqRef.current = state.seq;
+    // Gỡ hook thì mọi lượt hết hiệu lực, kể cả lượt đang tải. Gắn lại thì dòng trên đặt lại.
+    return () => {
+      liveSeqRef.current = UNMOUNTED_SEQ;
+    };
   }, [state.seq]);
 
   const isCurrent = () => liveSeqRef.current === state.seq;
@@ -105,7 +116,7 @@ export function useStaleFlow<T>(detectedSeq: number, load: () => Promise<T | nul
     const stillLoading = () => liveSeqRef.current === loadingSeq;
     try {
       const latest = await load();
-      if (stillLoading()) {
+      if (latest !== undefined && stillLoading()) {
         moveTo({ kind: latest === null ? 'missing' : 'loaded' }, latest);
       }
     } catch {

@@ -449,6 +449,64 @@ describe('SLA-02 CalendarsPage: kiểm ngay trước khi ghi và vòng đời h�
     expect(server.gets).toBe(before);
   });
 
+  it('11-16.1e: đổi thế hệ mà màn chưa dựng lại thì Tải bản mới không phát GET, đóng hộp', async () => {
+    const server = startServer([makeCalendar()]);
+    let liveScope = 1;
+    const { pending } = mockWrites({ getScopeGeneration: () => liveScope });
+    renderPage();
+    await openKind('hours');
+    makeDirty('hours');
+    fireEvent.click(button('Lưu'));
+    await act(async () => {
+      pending.resolve({ status: 'error', error: staleError() });
+      await pending.promise;
+    });
+    const loadButton = await screen.findByTestId('stale-load-latest');
+    liveScope = 2;
+    const before = server.gets;
+    fireEvent.click(loadButton);
+    expect(server.gets).toBe(before);
+    await waitForSafe(() => screen.queryByRole('dialog') === null, 'Đổi thế hệ phải đóng hộp');
+  });
+
+  it.each([
+    {
+      name: 'thành công',
+      settle: (get: PromiseWithResolvers<WorkCalendarDto[]>) => get.resolve([]),
+    },
+    {
+      name: 'lỗi',
+      settle: (get: PromiseWithResolvers<WorkCalendarDto[]>) => get.reject(new Error('GET lỗi')),
+    },
+  ])(
+    '11-16.1b: đóng hộp khi đang tải bản mới, GET về $name thì báo hết hiệu lực, không phải lỗi hay không còn',
+    async ({ settle }) => {
+      const server = startServer([makeCalendar()]);
+      renderPage();
+      await openKind('hours');
+      const get = createDeferred<WorkCalendarDto[]>();
+      server.nextGets.push(() => get.promise);
+      const before = server.gets;
+      let outcome = 'đang chờ';
+      const load = modalSpy.props!.onLoadLatest;
+      act(() => {
+        void load().then(
+          (latest) => {
+            outcome = latest === undefined ? 'hết hiệu lực' : 'có kết quả';
+          },
+          () => {
+            outcome = 'lỗi';
+          },
+        );
+      });
+      await waitForSafe(() => server.gets === before + 1, 'Phải phát GET');
+      fireEvent.click(button('Hủy'));
+      settle(get);
+      await waitForSafe(() => outcome !== 'đang chờ', 'Lần tải phải kết thúc');
+      expect(outcome).toBe('hết hiệu lực');
+    },
+  );
+
   it.each(
     KINDS.flatMap((kind) =>
       ['đánh dấu cũ', 'đang tải lại', 'vừa lỗi'].map((source) => ({ kind, source })),

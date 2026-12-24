@@ -625,6 +625,89 @@ describe.each([HOURS, HOLIDAYS])('SLA-02 vòng đời xung đột của hộp $n
 });
 
 describe('SLA-02 useStaleFlow', () => {
+  type Load = () => Promise<WorkCalendarDto | null | undefined>;
+
+  /** Dựng hook, đếm số lần dựng, và bấm tải một lần với GET do ca điều khiển. */
+  function startLoading(options: { reactStrictMode?: boolean } = {}) {
+    const get = createDeferred<WorkCalendarDto | null | undefined>();
+    const load = vi.fn<Load>().mockReturnValueOnce(get.promise);
+    const count = { renders: 0 };
+    const view = renderHook(() => {
+      count.renders += 1;
+      return useStaleFlow<WorkCalendarDto>(1, load);
+    }, options);
+    act(() => {
+      void view.result.current.loadLatest();
+    });
+    expectSafe(
+      load.mock.calls.length === 1 && view.result.current.phase?.kind === 'loading',
+      'Phải phát tải và sang pha đang tải',
+    );
+    const settle = (outcome: WorkCalendarDto | null | undefined | Error) =>
+      act(async () => {
+        if (outcome instanceof Error) {
+          get.reject(outcome);
+        } else {
+          get.resolve(outcome);
+        }
+        await get.promise.catch(() => undefined);
+      });
+    return { ...view, load, count, settle };
+  }
+
+  it.each([
+    { name: 'thành công', outcome: makeCalendar({ version: 4 }) },
+    { name: 'lỗi', outcome: new Error('GET lỗi') },
+  ])(
+    'R-04: gỡ hook khi đang tải, GET về $name: lượt tải hết hiệu lực ngay lúc gỡ, callback cũ không phát tải',
+    async ({ outcome }) => {
+      const { result, unmount, load, count, settle } = startLoading();
+      const { renders } = count;
+      expect(result.current.isCurrent()).toBe(true);
+      unmount();
+      expect(result.current.isCurrent()).toBe(false);
+      await settle(outcome);
+      expect([result.current.isCurrent(), count.renders]).toStrictEqual([false, renders]);
+      expect(result.current.phase).toStrictEqual({ kind: 'loading' });
+      await act(() => result.current.loadLatest());
+      expectSafe(load.mock.calls.length === 1, 'Hook đã gỡ thì callback cũ không được phát tải');
+    },
+  );
+
+  it('R-04: lượt tải không còn hiệu lực (undefined) thì không sang pha đã tải, không còn hay lỗi', async () => {
+    const { result, count, settle } = startLoading();
+    const { renders } = count;
+    await settle(undefined);
+    expect(result.current.phase).toStrictEqual({ kind: 'loading' });
+    expect(count.renders).toBe(renders);
+    expect(result.current.isCurrent()).toBe(true);
+  });
+
+  it('R-04: GET của lượt hiện hành lỗi thì sang load_error, thử lại được và vào pha đã tải', async () => {
+    const { result, load, settle } = startLoading();
+    await settle(new Error('GET lỗi'));
+    expect(result.current.phase).toStrictEqual({ kind: 'load_error' });
+    load.mockResolvedValueOnce(makeCalendar({ version: 5 }));
+    await act(() => result.current.loadLatest());
+    expect(result.current.phase).toStrictEqual({ kind: 'loaded' });
+    expect(result.current.latest?.version).toBe(5);
+  });
+
+  it('R-04: bản ghi của lượt hiện hành không còn (null) thì sang missing', async () => {
+    const { result, settle } = startLoading();
+    await settle(null);
+    expect(result.current.phase).toStrictEqual({ kind: 'missing' });
+  });
+
+  it('R-04: dưới StrictMode hook vẫn tải được, gỡ rồi thì hết hiệu lực', async () => {
+    const { result, unmount, settle } = startLoading({ reactStrictMode: true });
+    await settle(makeCalendar({ version: 4 }));
+    expect(result.current.phase).toStrictEqual({ kind: 'loaded' });
+    expect(result.current.isCurrent()).toBe(true);
+    unmount();
+    expect(result.current.isCurrent()).toBe(false);
+  });
+
   it('R-04: useStaleFlow tải bản mới lần nữa khi lần trước chưa về thì kết quả lần trước không đổi pha', async () => {
     const first = createDeferred<WorkCalendarDto | null>();
     const second = createDeferred<WorkCalendarDto | null>();
