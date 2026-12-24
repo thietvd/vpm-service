@@ -1,5 +1,8 @@
 import { useLayoutEffect, useRef, type RefObject } from 'react';
 
+const isFocusLost = () =>
+  document.activeElement === null || document.activeElement === document.body;
+
 /**
  * Trả tiêu điểm khi đóng hộp, cho màn chỉ dựng hộp lúc đang mở. Mantine chỉ tự trả khi `opened` đổi từ
  * true sang false, còn ở đây hộp luôn có `opened` và bị gỡ khỏi cây.
@@ -18,14 +21,16 @@ export function useReturnFocus(
   // thì hộp vừa bị gỡ và nút đã có trạng thái khóa mới.
   useLayoutEffect(() => {
     if (openSeq !== null) {
-      openerRef.current = document.activeElement;
+      // Hộp này đóng và hộp khác mở trong cùng một lượt thì tiêu điểm đang ở body: giữ nút ban đầu.
+      if (openerRef.current === null || !isFocusLost()) {
+        openerRef.current = document.activeElement;
+      }
       return;
     }
     const opener = openerRef.current;
     openerRef.current = null;
     // Tiêu điểm nằm trong hộp thì về body khi hộp bị gỡ. Ở chỗ khác là do người dùng chọn.
-    const isLost = document.activeElement === null || document.activeElement === document.body;
-    if (opener === null || !isLost || document.querySelector('[role="dialog"]') !== null) {
+    if (opener === null || !isFocusLost() || document.querySelector('[role="dialog"]') !== null) {
       return;
     }
     const canReturn =

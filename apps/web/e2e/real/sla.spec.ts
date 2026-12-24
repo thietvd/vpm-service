@@ -1755,13 +1755,17 @@ test.describe('Real API E2E — SLA-02 Lịch làm việc và ngày lễ', () =>
         }
         return route.fallback();
       });
-      await saveDialog(dialog, `Hộp ${action} sau khi lưu`);
-      expectSafe(await opener.isDisabled(), 'Chờ tải lại thì nút phải còn khóa');
-      expectSafe(await isFocused(heading), 'Lưu xong tiêu điểm phải về tiêu đề màn');
-      release();
-      await expectState(opener, 'enabled', `Nút ${action} sau khi tải lại`);
-      expectSafe(await isFocused(heading), 'Tải lại xong không được dời tiêu điểm');
-      await page.unroute('**/api/v1/sla/calendars');
+      try {
+        await saveDialog(dialog, `Hộp ${action} sau khi lưu`);
+        expectSafe(await opener.isDisabled(), 'Chờ tải lại thì nút phải còn khóa');
+        expectSafe(await isFocused(heading), 'Lưu xong tiêu điểm phải về tiêu đề màn');
+        release();
+        await expectState(opener, 'enabled', `Nút ${action} sau khi tải lại`);
+        expectSafe(await isFocused(heading), 'Tải lại xong không được dời tiêu điểm');
+      } finally {
+        release();
+        await page.unroute('**/api/v1/sla/calendars');
+      }
     }
   });
 

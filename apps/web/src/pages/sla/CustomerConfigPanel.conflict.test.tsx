@@ -378,6 +378,77 @@ describe('SLA-01 CustomerConfigPanel: hủy chồng và nguồn đổi khi đang
     },
   );
 
+  describe('#179-2: bị từ chối hoặc đổi khách hàng lúc đang tải lại', () => {
+    const retry = () => screen.queryByTestId<HTMLButtonElement>('sla-config-retry-base');
+    const isRetryFocused = () => retry() !== null && document.activeElement === retry();
+
+    it.each([403, 404] as const)(
+      'bấm Thử lại mà bị %i thì tiêu điểm về nút Thử lại mới, thử tiếp được',
+      async (status) => {
+        const gets = [createDeferred<SlaConfigDto>(), createDeferred<SlaConfigDto>()];
+        const failWith = (index: number, code: number) =>
+          act(async () => {
+            gets[index]!.reject(new ApiRequestError(code, 'FORBIDDEN', 'raw denied'));
+            await gets[index]!.promise.catch(() => undefined);
+          });
+        const api = mockConfigApi(
+          (index) =>
+            index === 1
+              ? Promise.reject(new ApiRequestError(500, 'INTERNAL_ERROR', 'raw 500'))
+              : (gets[index - 2]?.promise ?? Promise.resolve(makeConfig(3))),
+          () => Promise.resolve(makeConfig(4)),
+        );
+        renderPanel();
+        await selectCustomer('Ngân hàng A');
+        await waitForSafe(() => retry()?.disabled === false, 'Tải lỗi thì phải có nút Thử lại');
+        // Lượt đầu bị từ chối từ lỗi 500, lượt sau bị từ chối khi đang ở màn từ chối.
+        for (const index of [0, 1]) {
+          act(() => retry()!.focus());
+          fireEvent.click(retry()!);
+          await waitForSafe(() => api.gets === index + 2, 'Thử lại phải phát GET');
+          expectSafe(
+            document.activeElement ===
+              screen.getByRole('region', { name: 'Cấu hình theo khách hàng' }),
+            'Đang tải thì khối phải giữ tiêu điểm',
+          );
+          await failWith(index, status);
+          await waitForSafe(isRetryFocused, 'Bị từ chối thì tiêu điểm phải về nút Thử lại');
+          expectSafe(!retry()!.disabled, 'Bị từ chối thì nút phải bấm được');
+        }
+        fireEvent.click(retry()!);
+        await screen.findByTestId('sla-config-feedback');
+        expect(api.gets).toBe(4);
+      },
+    );
+
+    it('[Hồi quy] đổi khách hàng lúc đang tải lại: GET của khách cũ và mới về không giành tiêu điểm', async () => {
+      const oldGet = createDeferred<SlaConfigDto>();
+      const api = mockConfigApi(
+        (index) =>
+          index === 1
+            ? Promise.reject(new ApiRequestError(500, 'INTERNAL_ERROR', 'raw 500'))
+            : oldGet.promise,
+        () => Promise.resolve(makeConfig(4)),
+      );
+      renderPanel();
+      await selectCustomer('Ngân hàng A');
+      await waitForSafe(() => retry()?.disabled === false, 'Tải lỗi thì phải có nút Thử lại');
+      act(() => retry()!.focus());
+      fireEvent.click(retry()!);
+      await waitForSafe(() => api.gets === 2, 'Thử lại phải phát GET');
+      const picker = screen.getByRole('combobox', { name: 'Khách hàng' });
+      act(() => picker.focus());
+      await selectCustomer('Ngân hàng B');
+      await screen.findByTestId('sla-config-feedback');
+      expectSafe(document.activeElement === picker, 'Khách mới tải xong không được dời tiêu điểm');
+      await act(async () => {
+        oldGet.reject(new ApiRequestError(500, 'INTERNAL_ERROR', 'raw 500'));
+        await oldGet.promise.catch(() => undefined);
+      });
+      expectSafe(document.activeElement === picker, 'GET của khách cũ về không được dời tiêu điểm');
+    });
+  });
+
   describe('#177: chưa có nháp thì chỉ báo chưa tải được khi truy vấn đã dừng', () => {
     let observer: MutationObserver | null = null;
 

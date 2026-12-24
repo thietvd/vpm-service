@@ -15,6 +15,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import type { SlaConfigDto } from '@vpm/shared';
 import {
   useEffect,
+  useId,
   useInsertionEffect,
   useLayoutEffect,
   useMemo,
@@ -25,7 +26,6 @@ import {
 import { useTranslation } from 'react-i18next';
 import { isStaleVersionError } from '../../api/stale-version';
 import { AdminAlert, type AdminAlertVariant } from '../../components/admin/AdminAlert';
-import { ErrorState } from '../../components/ErrorState';
 import { LoadingState } from '../../components/LoadingState';
 import { translateApiError } from '../../i18n/api-error';
 import { mapApiErrorToForm } from '../../i18n/form-errors';
@@ -119,6 +119,7 @@ export function CustomerConfigPanel() {
   const queryClient = useQueryClient();
   const { ready: sessionReady, userId } = useSessionReady({ permission: 'sla.manage' });
 
+  const headingId = useId();
   const canViewCustomers = can('customer.view');
   const [selectedCustomerId, setSelectedCustomerId] = useState<number | null>(null);
   const [pendingCustomerId, setPendingCustomerId] = useState<number | null>(null);
@@ -597,7 +598,9 @@ export function CustomerConfigPanel() {
   // GET bị hủy đưa truy vấn về trạng thái dừng mà không có lỗi và không tự tải lại. Truy vấn đang bị
   // tắt (phiên chưa sẵn sàng) hoặc tạm dừng (mất mạng) thì sẽ tự tải nên vẫn là đang tải.
   const isConfigStopped = configQuery.isEnabled && configQuery.fetchStatus === 'idle';
-  const isReloading = !isConfigSettled && !isConfigStopped;
+  // Bị từ chối thì truy vấn cũng bị tắt, nhưng đã có kết quả chứ không phải đang tải.
+  const isReloading =
+    selectedCustomerId !== null && !isConfigDenied && !isConfigSettled && !isConfigStopped;
   const retryButtonRef = useReloadFocus(isReloading, findPanel);
 
   if (!canViewCustomers) {
@@ -626,7 +629,11 @@ export function CustomerConfigPanel() {
 
   const isConfigIdle = configQuery.isSuccess && !isConfigDenied && !configQuery.isFetching;
   const showAwaitingReloadAlert = awaitingFreshConfig && (configQuery.isError || isConfigIdle);
-  const renderReload = (message: string, variant: AdminAlertVariant = 'warning') => (
+  const renderReload = (
+    message: string,
+    variant: AdminAlertVariant = 'warning',
+    onRetry: () => void = () => void configQuery.refetch(),
+  ) => (
     <AdminAlert
       variant={variant}
       action={
@@ -638,7 +645,7 @@ export function CustomerConfigPanel() {
           data-testid="sla-config-retry-base"
           loading={isReloading}
           disabled={isReloading}
-          onClick={() => void configQuery.refetch()}
+          onClick={onRetry}
         >
           {t('common:retry')}
         </Button>
@@ -658,6 +665,8 @@ export function CustomerConfigPanel() {
 
   return (
     <Card
+      component="section"
+      aria-labelledby={headingId}
       data-testid="sla-config-panel"
       data-reload-focus-holder
       tabIndex={-1}
@@ -668,7 +677,9 @@ export function CustomerConfigPanel() {
     >
       <Stack gap="md">
         <Stack gap={4}>
-          <Title order={2}>{t('sla:config.sectionTitle')}</Title>
+          <Title order={2} id={headingId}>
+            {t('sla:config.sectionTitle')}
+          </Title>
           <Text size="sm" c={tokens.colors.muted}>
             {t('sla:config.subtitle')}
           </Text>
@@ -689,7 +700,11 @@ export function CustomerConfigPanel() {
                 {t('sla:config.selectPrompt')}
               </Text>
             ) : isConfigDenied ? (
-              <ErrorState error={configDenied.deniedError} onRetry={configDenied.retry} />
+              renderReload(
+                translateApiError(t, configDenied.deniedError),
+                'danger',
+                configDenied.retry,
+              )
             ) : showAwaitingReloadAlert ? (
               <AdminAlert
                 variant="warning"

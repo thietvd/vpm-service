@@ -306,14 +306,6 @@ export function CalendarsPage() {
     }
   };
 
-  /** Chưa có dữ liệu thì GET vừa bị hủy phải được phát lại, không thì màn kẹt ở đang tải. */
-  const markListStale = () =>
-    void queryClient.invalidateQueries({
-      queryKey: listKey,
-      exact: true,
-      refetchType: queryClient.getQueryData(listKey) === undefined ? 'active' : 'none',
-    });
-
   /** Lượt mở còn hiệu lực. Phạm vi đổi mà màn chưa dựng lại thì đóng hộp ngay, như hàm gửi. */
   const checkLiveModal = (openSeq: number): boolean => {
     if (!isActiveModal(openSeq)) {
@@ -336,7 +328,7 @@ export function CalendarsPage() {
     }
     // Không chờ giữa hai lệnh: GET mới phải chụp trạng thái đã đánh dấu cũ để khi bị hủy
     // thì cache trở về trạng thái đó, không về bản trước 409.
-    markListStale();
+    void queryClient.invalidateQueries({ queryKey: listKey, exact: true, refetchType: 'none' });
     await calendarsQuery.refetch();
     // Trong lúc chờ, hộp có thể đã đóng, mở lượt khác hay đổi phạm vi.
     if (!checkLiveModal(openSeq)) {
@@ -395,7 +387,12 @@ export function CalendarsPage() {
         // thái lúc GET bắt đầu, rồi mới đánh dấu cũ. Vẫn giữ khóa gửi trong lúc chờ.
         await queryClient.cancelQueries({ queryKey: listKey, exact: true });
         if (isScopeCurrent()) {
-          markListStale();
+          // Chưa có dữ liệu thì GET vừa bị hủy phải được phát lại, không thì màn kẹt ở đang tải.
+          void queryClient.invalidateQueries({
+            queryKey: listKey,
+            exact: true,
+            refetchType: queryClient.getQueryData(listKey) === undefined ? 'active' : 'none',
+          });
         }
       }
       // Phạm vi đã đổi nhưng màn chưa kịp dựng lại: đóng hộp, không báo kết quả của phạm vi cũ.
