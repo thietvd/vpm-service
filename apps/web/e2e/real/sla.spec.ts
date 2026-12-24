@@ -1684,10 +1684,10 @@ test.describe('Real API E2E — SLA-02 Lịch làm việc và ngày lễ', () =>
     await page.getByTestId('sla-calendar-create-btn').click();
     const cancel = dialog.getByRole('button', { name: 'Hủy' });
     await cancel.focus();
-    const loaded = page.waitForResponse('**/api/v1/sla/calendars');
+    // Khối này chỉ hiện khi danh sách đang tải, nên khối biến mất là màn đã dựng lại xong với GET vừa về.
+    await expectState(retry, 'disabled', 'Nút Thử lại của hộp khác khi đang tải');
     settle('ok');
-    await loaded;
-    expectSafe(await focusStaysInDialog(), 'Hộp khác đang mở thì tiêu điểm phải vẫn trong hộp');
+    await expectState(retry, 'hidden', 'Khối Thử lại của hộp khác sau khi GET về');
     expectSafe(await isFocused(cancel), 'GET về khi hộp khác đang mở không được lấy tiêu điểm');
   });
 
