@@ -650,8 +650,8 @@ describe('SLA-01 CustomerConfigPanel draftSeq lifecycle (B-01, B-05, R-02..R-06,
           state.dataUpdatedAt === writeAt + delta,
         'GET sau ghi phải xong với đúng mốc đã đặt',
       );
-      expectSafe(
-        screen.queryByTestId('sla-config-retry-reload') !== null,
+      await waitForSafe(
+        () => screen.queryByTestId('sla-config-retry-reload') !== null,
         'Mốc chưa vượt mốc ghi phải có nút Tải lại',
       );
 

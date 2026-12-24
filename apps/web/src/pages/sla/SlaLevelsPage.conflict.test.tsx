@@ -261,8 +261,8 @@ describe('SLA-01 SlaLevelsPage: nguồn chưa sẵn sàng, xung đột và lỗi
       expect(inputValue('sla-level-name')).toBe('Mức Nháp');
       expect(api.gets).toBe(1);
 
-      expectSafe(
-        screen.queryByTestId('sla-level-retry-base') !== null,
+      await waitForSafe(
+        () => screen.queryByTestId('sla-level-retry-base') !== null,
         'Hộp tạo bị chặn phải có nút Tải lại',
       );
       fireEvent.click(screen.getByTestId('sla-level-retry-base'));
@@ -313,8 +313,8 @@ describe('SLA-01 SlaLevelsPage: nguồn chưa sẵn sàng, xung đột và lỗi
       expect(saveButton().disabled).toBe(true);
       expect(inputValue('sla-level-name')).toBe('Mức Nháp');
 
-      expectSafe(
-        screen.queryByTestId('sla-level-retry-base') !== null,
+      await waitForSafe(
+        () => screen.queryByTestId('sla-level-retry-base') !== null,
         'Hộp tạo bị chặn phải có nút Tải lại',
       );
       fireEvent.click(screen.getByTestId('sla-level-retry-base'));
@@ -376,8 +376,8 @@ describe('SLA-01 SlaLevelsPage: nguồn chưa sẵn sàng, xung đột và lỗi
 
       await markStale();
       expectChoiceKeptAndLocked();
-      expectSafe(
-        screen.queryByTestId('sla-level-retry-base') !== null,
+      await waitForSafe(
+        () => screen.queryByTestId('sla-level-retry-base') !== null,
         'Nguồn bị đánh dấu cũ phải có nút Tải lại trong hộp',
       );
       fireEvent.click(screen.getByTestId('sla-level-retry-base'));
