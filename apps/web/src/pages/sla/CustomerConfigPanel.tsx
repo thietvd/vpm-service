@@ -613,6 +613,28 @@ export function CustomerConfigPanel() {
   const isConfigSettled = activeSettled !== undefined;
   const isConfigIdle = configQuery.isSuccess && !isConfigDenied && !configQuery.isFetching;
   const showAwaitingReloadAlert = awaitingFreshConfig && (configQuery.isError || isConfigIdle);
+  // GET bị hủy đưa truy vấn về trạng thái dừng mà không có lỗi và không tự tải lại. Truy vấn đang bị
+  // tắt (phiên chưa sẵn sàng) hoặc tạm dừng (mất mạng) thì sẽ tự tải nên vẫn là đang tải.
+  const isConfigStopped =
+    configQuery.isEnabled && configQuery.fetchStatus === 'idle' && !isConfigSettled;
+  const baseUnavailableAlert = (
+    <AdminAlert
+      variant="warning"
+      action={
+        <Button
+          type="button"
+          variant="default"
+          className="vpm-touch-control"
+          data-testid="sla-config-retry-base"
+          onClick={() => void configQuery.refetch()}
+        >
+          {t('common:retry')}
+        </Button>
+      }
+    >
+      {t('sla:config.baseUnavailable')}
+    </AdminAlert>
+  );
   const saveDisabled =
     activeForm === null ||
     isSaving ||
@@ -674,6 +696,8 @@ export function CustomerConfigPanel() {
             ) : activeForm === null ? (
               configQuery.isError ? (
                 <ErrorState error={configQuery.error} onRetry={() => void configQuery.refetch()} />
+              ) : isConfigStopped ? (
+                baseUnavailableAlert
               ) : (
                 <LoadingState rows={3} />
               )
@@ -725,24 +749,9 @@ export function CustomerConfigPanel() {
                 ) : null}
                 {!isConfigSettled &&
                 !awaitingFreshConfig &&
-                (stalePhase === null || stalePhase.kind === 'resolving') ? (
-                  <AdminAlert
-                    variant="warning"
-                    action={
-                      <Button
-                        type="button"
-                        variant="default"
-                        className="vpm-touch-control"
-                        data-testid="sla-config-retry-base"
-                        onClick={() => void configQuery.refetch()}
-                      >
-                        {t('common:retry')}
-                      </Button>
-                    }
-                  >
-                    {t('sla:config.baseUnavailable')}
-                  </AdminAlert>
-                ) : null}
+                (stalePhase === null || stalePhase.kind === 'resolving')
+                  ? baseUnavailableAlert
+                  : null}
 
                 <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
                   <TextInput

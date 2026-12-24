@@ -1,4 +1,5 @@
 import { MantineProvider } from '@mantine/core';
+import { onlineManager } from '@tanstack/react-query';
 import { ApiRequestError } from '@vpm/api-client';
 import type { CustomerDto, SlaConfigDto } from '@vpm/shared';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -92,7 +93,7 @@ async function selectCustomer(name: string) {
   fireEvent.click(await screen.findByRole('option', { name }));
 }
 
-async function renderPanelWithCustomer() {
+function renderPanel() {
   const session = createFakeSession({
     me: makeMe({ id: ME_ID, permissions: ['sla.manage', 'customer.view'] }),
     scopeGeneration: 1,
@@ -108,6 +109,11 @@ async function renderPanelWithCustomer() {
       </MantineProvider>
     </I18nextProvider>,
   );
+  return { queryClient, session };
+}
+
+async function renderPanelWithCustomer() {
+  const { queryClient } = renderPanel();
   await selectCustomer('Ngân hàng A');
   await screen.findByTestId('sla-config-feedback');
   return queryClient;
@@ -264,12 +270,108 @@ describe('SLA-01 CustomerConfigPanel: hủy chồng và nguồn đổi khi đang
       expect(queryClient.getQueryState(CONFIG_KEY)?.fetchStatus).toBe('idle');
       expect(screen.queryByTestId('sla-config-feedback')).toBeNull();
 
-      await act(() => queryClient.refetchQueries({ queryKey: CONFIG_KEY }));
+      fireEvent.click(await screen.findByTestId('sla-config-retry-base'));
       await screen.findByTestId('sla-config-feedback');
+      expect(api.gets).toBe(4);
       expect(inputValue('sla-config-running-hours')).toBe('17');
+      expect(screen.queryByTestId('sla-config-retry-base')).toBeNull();
       expect(api.putBodies).toHaveLength(1);
     },
   );
+
+  describe('#177: chưa có nháp thì chỉ báo chưa tải được khi truy vấn đã dừng', () => {
+    /** Ghi lại mọi lần nút Thử lại được đưa vào trang, kể cả khi bị gỡ ngay sau đó. */
+    function watchRetry() {
+      const seen = { count: 0 };
+      const observer = new MutationObserver((records) => {
+        for (const node of records.flatMap((record) => [...record.addedNodes])) {
+          if (
+            node instanceof Element &&
+            (node.matches('[data-testid="sla-config-retry-base"]') ||
+              node.querySelector('[data-testid="sla-config-retry-base"]') !== null)
+          ) {
+            seen.count += 1;
+          }
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      return seen;
+    }
+
+    afterEach(() => {
+      onlineManager.setOnline(true);
+    });
+
+    it('tải bình thường, đổi khách hàng và chọn lại: không nháy nút Thử lại', async () => {
+      const get = createDeferred<SlaConfigDto>();
+      mockConfigApi(
+        (index) => (index === 1 ? get.promise : Promise.resolve(makeConfig(4))),
+        () => Promise.resolve(makeConfig(4)),
+      );
+      const seen = watchRetry();
+      renderPanel();
+      await selectCustomer('Ngân hàng A');
+      expect(screen.queryByTestId('sla-config-retry-base')).toBeNull();
+      await act(async () => {
+        get.resolve(makeConfig(3));
+        await get.promise;
+      });
+      await screen.findByTestId('sla-config-feedback');
+      await selectCustomer('Ngân hàng B');
+      await screen.findByTestId('sla-config-feedback');
+      await selectCustomer('Ngân hàng A');
+      await screen.findByTestId('sla-config-feedback');
+      expect(seen.count).toBe(0);
+    });
+
+    it('mất mạng: truy vấn tạm dừng thì vẫn là đang tải, có mạng lại thì tự tải xong', async () => {
+      const api = mockConfigApi(
+        () => Promise.resolve(makeConfig(3)),
+        () => Promise.resolve(makeConfig(4)),
+      );
+      const { queryClient } = renderPanel();
+      const input = await screen.findByRole<HTMLInputElement>('combobox', { name: 'Khách hàng' });
+      await waitForSafe(() => !input.disabled, 'Ô chọn khách hàng phải dùng được');
+      fireEvent.click(input);
+      const option = await screen.findByRole('option', { name: 'Ngân hàng A' });
+      act(() => onlineManager.setOnline(false));
+      const seen = watchRetry();
+      fireEvent.click(option);
+      await waitForSafe(
+        () => queryClient.getQueryState(CONFIG_KEY)?.fetchStatus === 'paused',
+        'Mất mạng thì truy vấn phải tạm dừng',
+      );
+      expect(api.gets).toBe(0);
+      act(() => onlineManager.setOnline(true));
+      await screen.findByTestId('sla-config-feedback');
+      expect(seen.count).toBe(0);
+    });
+
+    it('phiên đang kiểm lại nên truy vấn bị tắt: vẫn là đang tải, phiên sẵn sàng thì tự tải xong', async () => {
+      const first = createDeferred<SlaConfigDto>();
+      const api = mockConfigApi(
+        (index) => (index === 1 ? first.promise : Promise.resolve(makeConfig(3))),
+        () => Promise.resolve(makeConfig(4)),
+      );
+      const { queryClient, session } = renderPanel();
+      const seen = watchRetry();
+      await selectCustomer('Ngân hàng A');
+      await waitForSafe(() => api.gets === 1, 'Chọn khách hàng phải phát GET');
+      act(() => session.update({ isRevalidating: true }));
+      await act(async () => {
+        first.resolve(makeConfig(3));
+        await first.promise;
+      });
+      await waitForSafe(
+        () => queryClient.getQueryState(CONFIG_KEY)?.fetchStatus === 'idle',
+        'GET của phiên chưa sẵn sàng phải bị bỏ',
+      );
+      expect(screen.queryByTestId('sla-config-feedback')).toBeNull();
+      act(() => session.update({ isRevalidating: false }));
+      await screen.findByTestId('sla-config-feedback');
+      expect(seen.count).toBe(0);
+    });
+  });
 
   describe('R-03: nguồn đổi khi mới chọn một trong hai ô xung đột', () => {
     const FEEDBACK = 'feedback_threshold_minutes';
