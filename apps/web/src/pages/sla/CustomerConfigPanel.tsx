@@ -539,6 +539,22 @@ export function CustomerConfigPanel() {
         input: built.input,
         expectedScope,
       });
+      const isStale = result.status === 'error' && isStaleVersionError(result.error);
+      // Thế hệ đã đổi thì khóa này có thể đã dựng lại cho phạm vi mới: không đụng vào cache.
+      // Chỉ màn hay lượt đổi thì vẫn đánh dấu, vì bản trên máy chủ đã đổi thật.
+      if (isStale && getScopeGeneration() === expectedScope) {
+        // GET nền phát trước 409 về sau sẽ xóa dấu cũ. Hủy nó trước, vì hủy đưa cache về trạng
+        // thái lúc GET bắt đầu, rồi mới đánh dấu cũ. Vẫn giữ khóa gửi trong lúc chờ.
+        await queryClient.cancelQueries({ queryKey: targetKey, exact: true });
+        if (getScopeGeneration() === expectedScope) {
+          // Chưa có dữ liệu thì GET vừa bị hủy phải được phát lại, không thì màn kẹt ở đang tải.
+          void queryClient.invalidateQueries({
+            queryKey: targetKey,
+            exact: true,
+            refetchType: queryClient.getQueryData(targetKey) === undefined ? 'active' : 'none',
+          });
+        }
+      }
       if (!canApplyResult()) {
         return;
       }
@@ -552,22 +568,7 @@ export function CustomerConfigPanel() {
         setStaleState(null);
         setSavedNoticeCustomerId(capturedCustomerId);
       } else if (result.status === 'error') {
-        if (isStaleVersionError(result.error)) {
-          // GET nền phát trước 409 về sau sẽ xóa dấu cũ. Hủy nó trước, vì hủy đưa cache về trạng
-          // thái lúc GET bắt đầu, rồi mới đánh dấu cũ. Vẫn giữ khóa gửi trong lúc chờ.
-          await queryClient.cancelQueries({ queryKey: targetKey, exact: true });
-          // Thế hệ đã đổi thì khóa này có thể đã dựng lại cho phạm vi mới: không đụng vào cache.
-          // Chỉ màn hay lượt đổi thì vẫn đánh dấu, vì bản trên máy chủ đã đổi thật.
-          if (getScopeGeneration() === expectedScope) {
-            void queryClient.invalidateQueries({
-              queryKey: targetKey,
-              exact: true,
-              refetchType: 'none',
-            });
-          }
-          if (!canApplyResult()) {
-            return;
-          }
+        if (isStale) {
           setStaleState({
             phase: { kind: 'detected' },
             latest: null,

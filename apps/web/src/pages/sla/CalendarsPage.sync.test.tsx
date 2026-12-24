@@ -501,6 +501,120 @@ describe('SLA-02 CalendarsPage: kiểm ngay trước khi ghi và vòng đời h�
     },
   );
 
+  describe('#179-5: 409 về khi màn đã gỡ, đã sang lượt khác hoặc đã đổi thế hệ', () => {
+    /** Mở hộp giờ, gửi PUT và giữ phản hồi. `reject409` trả 409 cho PUT đó. */
+    async function submitAndHold() {
+      const server = startServer([makeCalendar()]);
+      const scope = { live: 1 };
+      const { pending } = mockWrites({ getScopeGeneration: () => scope.live });
+      const view = renderPage();
+      await openKind('hours');
+      makeDirty('hours');
+      fireEvent.click(button('Lưu'));
+      const { queryClient } = view;
+      return {
+        ...view,
+        server,
+        scope,
+        state: () => queryClient.getQueryState<WorkCalendarDto[]>(LIST_KEY),
+        /** GET nền của khóa này, còn chờ đến khi ca cho về. */
+        startGet: () => {
+          const get = createDeferred<WorkCalendarDto[]>();
+          void queryClient
+            .fetchQuery({ queryKey: LIST_KEY, queryFn: () => get.promise })
+            .catch(() => undefined);
+          return get;
+        },
+        /** Danh sách bị 403 nên cache bị xóa và hộp đóng. */
+        denyList: async () => {
+          server.nextGets.push(() =>
+            Promise.reject(new ApiRequestError(403, 'FORBIDDEN', 'raw denied')),
+          );
+          await act(() => queryClient.refetchQueries({ queryKey: LIST_KEY }));
+          return screen.findByRole('button', { name: 'Thử lại' });
+        },
+        reject409: () =>
+          act(async () => {
+            pending.resolve({ status: 'error', error: staleError() });
+            await pending.promise;
+          }),
+      };
+    }
+
+    it('màn đã gỡ: hủy GET còn chờ và đánh dấu cũ, GET đó về muộn không gỡ dấu', async () => {
+      const { unmount, startGet, reject409, state } = await submitAndHold();
+      unmount();
+      const get = startGet();
+      expect(state()?.fetchStatus).toBe('fetching');
+      await reject409();
+      await waitForSafe(() => state()?.isInvalidated === true, 'Phải đánh dấu cache cũ');
+      expect(state()?.fetchStatus).toBe('idle');
+      await act(async () => {
+        get.resolve([makeCalendar()]);
+        await get.promise;
+      });
+      expect(state()?.isInvalidated).toBe(true);
+    });
+
+    it('nguồn bị từ chối rồi tải lại nên hộp đã đóng: đánh dấu cũ, không đụng giao diện', async () => {
+      const { denyList, reject409, state } = await submitAndHold();
+      fireEvent.click(await denyList());
+      await screen.findByTestId(`sla-calendar-row-${C}`);
+      expect(state()?.isInvalidated).toBe(false);
+      await reject409();
+      await waitForSafe(() => !createButton().disabled, 'Màn phải xử lý xong kết quả PUT');
+      expect(state()?.isInvalidated).toBe(true);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(screen.queryByTestId('stale-load-latest')).toBeNull();
+    });
+
+    it('đã đổi thế hệ: không hủy GET và không đánh dấu cache của thế hệ mới', async () => {
+      const { queryClient, scope, server, reject409, state } = await submitAndHold();
+      // Khóa dựng lại thì màn tự phát GET mới, còn chờ khi 409 của thế hệ cũ về.
+      const get = createDeferred<WorkCalendarDto[]>();
+      server.nextGets.push(() => get.promise);
+      scope.live = 2;
+      act(() => {
+        queryClient.removeQueries({ queryKey: LIST_KEY, exact: true });
+        queryClient.setQueryData(LIST_KEY, [makeCalendar()]);
+      });
+      await waitForSafe(() => state()?.fetchStatus === 'fetching', 'Thế hệ mới phải tải lại');
+      await reject409();
+      await waitForSafe(() => !createButton().disabled, 'Màn phải xử lý xong kết quả PUT');
+      expect(state()?.fetchStatus).toBe('fetching');
+      expect(state()?.isInvalidated).toBe(false);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      await act(async () => {
+        get.resolve([makeCalendar()]);
+        await get.promise;
+      });
+    });
+
+    it('cache đã bị xóa vì mất quyền: không dựng lại, 0 GET', async () => {
+      const { denyList, reject409, server, state } = await submitAndHold();
+      const retry = await denyList();
+      const before = server.gets;
+      await reject409();
+      expectSafe(state()?.data === undefined, 'Cache đã xóa thì không được có lại dữ liệu');
+      expect(server.gets).toBe(before);
+      fireEvent.click(retry);
+      await waitForSafe(() => !createButton().disabled, 'Thử lại được thì màn phải mở khóa');
+    });
+
+    it('mất quyền rồi đang thử lại, chưa có dữ liệu: thay GET còn chờ bằng GET mới, không kẹt đang tải', async () => {
+      const { denyList, reject409, server } = await submitAndHold();
+      const retry = await denyList();
+      const held = createDeferred<WorkCalendarDto[]>();
+      server.nextGets.push(() => held.promise);
+      const before = server.gets;
+      fireEvent.click(retry);
+      await waitForSafe(() => server.gets === before + 1, 'Thử lại phải phát GET');
+      await reject409();
+      await waitForSafe(() => server.gets === before + 2, 'GET phát trước 409 phải được thay');
+      await waitForSafe(() => !createButton().disabled, 'GET mới về thì màn phải mở khóa');
+    });
+  });
+
   it('11-16.1b: hàm tải bản mới của lượt mở trước không phát GET ở lượt mới', async () => {
     const server = startServer([makeCalendar()]);
     renderPage();

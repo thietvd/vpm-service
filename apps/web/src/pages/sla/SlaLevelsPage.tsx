@@ -343,6 +343,23 @@ export function SlaLevelsPage() {
           ? await mutations.create({ input: payload.input, expectedScope })
           : await mutations.update({ id: payload.id, input: payload.input, expectedScope });
 
+      const isStale =
+        payload.kind === 'edit' && result.status === 'error' && isStaleVersionError(result.error);
+      // Thế hệ đã đổi thì khóa này có thể đã dựng lại cho phạm vi mới: không đụng vào cache.
+      // Chỉ màn hay lượt đổi thì vẫn đánh dấu, vì bản trên máy chủ đã đổi thật.
+      if (isStale && getScopeGeneration() === expectedScope) {
+        // GET nền phát trước 409 về sau sẽ xóa dấu cũ. Hủy nó trước, vì hủy đưa cache về trạng
+        // thái lúc GET bắt đầu, rồi mới đánh dấu cũ. Vẫn giữ khóa gửi trong lúc chờ.
+        await queryClient.cancelQueries({ queryKey: listKey, exact: true });
+        if (getScopeGeneration() === expectedScope) {
+          // Chưa có dữ liệu thì GET vừa bị hủy phải được phát lại, không thì màn kẹt ở đang tải.
+          void queryClient.invalidateQueries({
+            queryKey: listKey,
+            exact: true,
+            refetchType: queryClient.getQueryData(listKey) === undefined ? 'active' : 'none',
+          });
+        }
+      }
       if (!checkStillOpen()) {
         return;
       }
@@ -358,22 +375,8 @@ export function SlaLevelsPage() {
           );
         }
       } else if (result.status === 'error') {
-        if (payload.kind === 'edit' && isStaleVersionError(result.error)) {
-          // GET nền phát trước 409 về sau sẽ xóa dấu cũ. Hủy nó trước, vì hủy đưa cache về trạng
-          // thái lúc GET bắt đầu, rồi mới đánh dấu cũ. Vẫn giữ khóa gửi trong lúc chờ.
-          await queryClient.cancelQueries({ queryKey: listKey, exact: true });
-          // Thế hệ đã đổi thì khóa này có thể đã dựng lại cho phạm vi mới: không đụng vào cache.
-          // Chỉ màn hay lượt đổi thì vẫn đánh dấu, vì bản trên máy chủ đã đổi thật.
-          if (getScopeGeneration() === expectedScope) {
-            void queryClient.invalidateQueries({
-              queryKey: listKey,
-              exact: true,
-              refetchType: 'none',
-            });
-          }
-          if (checkStillOpen()) {
-            setStaleDetectedSeq((prev) => prev + 1);
-          }
+        if (isStale) {
+          setStaleDetectedSeq((prev) => prev + 1);
         } else {
           setSubmitError(result.error);
         }

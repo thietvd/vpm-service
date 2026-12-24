@@ -302,8 +302,13 @@ export function CalendarsPage() {
     }
   };
 
+  /** Chưa có dữ liệu thì GET vừa bị hủy phải được phát lại, không thì màn kẹt ở đang tải. */
   const markListStale = () =>
-    void queryClient.invalidateQueries({ queryKey: listKey, exact: true, refetchType: 'none' });
+    void queryClient.invalidateQueries({
+      queryKey: listKey,
+      exact: true,
+      refetchType: queryClient.getQueryData(listKey) === undefined ? 'active' : 'none',
+    });
 
   /** Lượt mở còn hiệu lực. Phạm vi đổi mà màn chưa dựng lại thì đóng hộp ngay, như hàm gửi. */
   const checkLiveModal = (openSeq: number): boolean => {
@@ -377,12 +382,20 @@ export function CalendarsPage() {
     patchModal(openSeq, () => ({ submitError: null }));
     try {
       const result = await runWrite(payload);
-      if (!isActiveModal(openSeq)) {
-        return;
+      const isStale =
+        payload.kind !== 'create' && result.status === 'error' && isStaleVersionError(result.error);
+      // Thế hệ đã đổi thì khóa này có thể đã dựng lại cho phạm vi mới: không đụng vào cache.
+      // Chỉ màn hay lượt đổi thì vẫn đánh dấu, vì bản trên máy chủ đã đổi thật.
+      if (isStale && isScopeCurrent()) {
+        // GET nền phát trước 409 về sau sẽ xóa dấu cũ. Hủy nó trước, vì hủy đưa cache về trạng
+        // thái lúc GET bắt đầu, rồi mới đánh dấu cũ. Vẫn giữ khóa gửi trong lúc chờ.
+        await queryClient.cancelQueries({ queryKey: listKey, exact: true });
+        if (isScopeCurrent()) {
+          markListStale();
+        }
       }
       // Phạm vi đã đổi nhưng màn chưa kịp dựng lại: đóng hộp, không báo kết quả của phạm vi cũ.
-      if (mutations.deps.getScopeGeneration() !== scopeGenAtRender) {
-        setModal(null);
+      if (!checkLiveModal(openSeq)) {
         return;
       }
       if (result.status === 'succeeded') {
@@ -390,26 +403,9 @@ export function CalendarsPage() {
         setSavedNotice({ kind: payload.kind, scope: scopeGenAtRender });
       } else if (result.status === 'error') {
         const { error } = result;
-        if (payload.kind !== 'create' && isStaleVersionError(error)) {
-          // GET nền phát trước 409 về sau sẽ xóa dấu cũ. Hủy nó trước, vì hủy đưa cache về trạng
-          // thái lúc GET bắt đầu, rồi mới đánh dấu cũ. Vẫn giữ khóa gửi trong lúc chờ.
-          await queryClient.cancelQueries({ queryKey: listKey, exact: true });
-          // Thế hệ đã đổi thì khóa này có thể đã dựng lại cho phạm vi mới: không đụng vào cache.
-          // Chỉ màn hay lượt đổi thì vẫn đánh dấu, vì bản trên máy chủ đã đổi thật.
-          if (isScopeCurrent()) {
-            markListStale();
-          }
-          if (!isActiveModal(openSeq)) {
-            return;
-          }
-          if (!isScopeCurrent()) {
-            setModal(null);
-            return;
-          }
-          patchModal(openSeq, (prev) => ({ staleSeq: prev.staleSeq + 1 }));
-        } else {
-          patchModal(openSeq, () => ({ submitError: error }));
-        }
+        patchModal(openSeq, (prev) =>
+          isStale ? { staleSeq: prev.staleSeq + 1 } : { submitError: error },
+        );
       }
     } finally {
       submittingRef.current = false;
