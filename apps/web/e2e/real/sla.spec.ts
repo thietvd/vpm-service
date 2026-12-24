@@ -1691,6 +1691,80 @@ test.describe('Real API E2E — SLA-02 Lịch làm việc và ngày lễ', () =>
     expectSafe(await isFocused(cancel), 'GET về khi hộp khác đang mở không được lấy tiêu điểm');
   });
 
+  test('#179-6: đóng hộp giờ làm và hộp ngày lễ bằng Escape, Hủy thì tiêu điểm về nút đã mở, lưu xong thì về tiêu đề vì nút còn khóa', async ({
+    adminSession,
+    apiCall,
+    withLiveServers,
+  }) => {
+    test.setTimeout(90_000);
+    const station = await safely(
+      () => createStationViaApi(apiCall, adminSession, stationInput(`Tram TT ${uniqueSuffix()}`)),
+      'Không tạo được trạm mẫu',
+    );
+    const scope = { customer_id: null, station_id: station.id };
+    await createCalendarViaApi(apiCall, adminSession, scope);
+    const page = await adminSession.context.newPage();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await withLiveServers(() => openCalendarsPage(page));
+
+    const isFocused = (locator: Locator) =>
+      locator.evaluate((node) => node === document.activeElement, undefined, { timeout: 5_000 });
+    const heading = page.getByRole('heading', { level: 1 });
+    const dialog = page.getByRole('dialog');
+    const cancel = dialog.getByRole('button', { name: 'Hủy' });
+
+    for (const action of ['Sửa giờ làm', 'Sửa ngày lễ'] as const) {
+      const opener = calendarRow(page, scope).getByRole('button', { name: new RegExp(action) });
+      const openByKeyboard = async () => {
+        await expectState(opener, 'enabled', `Nút ${action}`);
+        await opener.focus();
+        await page.keyboard.press('Enter');
+        await expectState(dialog.getByTestId('sla-calendar-editing'), 'visible', `Hộp ${action}`);
+        await expectEventually(
+          () => dialog.evaluate((node) => node.contains(document.activeElement)),
+          'Mở hộp thì tiêu điểm phải vào hộp',
+        );
+      };
+
+      await openByKeyboard();
+      await page.keyboard.press('Escape');
+      await expectState(dialog, 'hidden', `Hộp ${action} sau khi bấm Escape`);
+      expectSafe(await isFocused(opener), `${action}: Escape xong tiêu điểm phải về nút đã mở hộp`);
+
+      await openByKeyboard();
+      await cancel.focus();
+      await page.keyboard.press('Enter');
+      await expectState(dialog, 'hidden', `Hộp ${action} sau khi bấm Hủy`);
+      expectSafe(await isFocused(opener), `${action}: Hủy xong tiêu điểm phải về nút đã mở hộp`);
+
+      await openByKeyboard();
+      if (action === 'Sửa giờ làm') {
+        await dialog.getByTestId('sla-calendar-weekday_end').fill('18:00');
+      } else {
+        await dialog.getByTestId('sla-holiday-add').click();
+        await fillHoliday(dialog, 1, '2027-01-01', 'Tết Dương lịch');
+      }
+      // Giữ GET sau ghi để nút đã mở hộp chắc chắn còn khóa lúc hộp đóng.
+      let release: () => void = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await page.route('**/api/v1/sla/calendars', async (route) => {
+        if (route.request().method() === 'GET') {
+          await held;
+        }
+        return route.fallback();
+      });
+      await saveDialog(dialog, `Hộp ${action} sau khi lưu`);
+      expectSafe(await opener.isDisabled(), `${action}: chờ tải lại thì nút phải còn khóa`);
+      expectSafe(await isFocused(heading), `${action}: lưu xong tiêu điểm phải về tiêu đề màn`);
+      release();
+      await expectState(opener, 'enabled', `Nút ${action} sau khi tải lại`);
+      expectSafe(await isFocused(heading), `${action}: tải lại xong không được dời tiêu điểm`);
+      await page.unroute('**/api/v1/sla/calendars');
+    }
+  });
+
   test('11-18: [Bố cục] bảng lịch, hộp tạo, hộp giờ làm, hộp ngày lễ 30 dòng và khối xung đột ở bốn khổ, ảnh vi/en', async ({
     adminSession,
     apiCall,
