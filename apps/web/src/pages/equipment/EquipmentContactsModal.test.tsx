@@ -271,7 +271,7 @@ describe('EquipmentContactsModal', () => {
         20,
         { page: 2, page_size: 50 },
       ]);
-      await waitForSafe(() => optionIds().length === 10, 'Phải về trang cuối còn dữ liệu');
+      await waitForSafe(() => optionIds()[0] === 101, 'Phải về trang cuối còn dữ liệu');
     });
 
     it('khách chưa có liên hệ và tìm không thấy có câu riêng', async () => {
