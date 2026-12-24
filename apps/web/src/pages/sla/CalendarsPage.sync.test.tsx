@@ -435,6 +435,72 @@ describe('SLA-02 CalendarsPage: kiểm ngay trước khi ghi và vòng đời h�
     expectSafe(screen.queryByTestId('stale-load-latest') === null, 'Không được báo xung đột');
   });
 
+  it.each([
+    { change: 'đổi thế hệ, khóa dựng lại với dữ liệu mới', marked: false, conflict: false },
+    { change: 'màn đã gỡ', marked: true, conflict: false },
+    { change: 'nguồn bị từ chối rồi tải lại nên hộp đã đóng', marked: true, conflict: false },
+    { change: 'không có gì đổi', marked: true, conflict: true },
+  ])(
+    '#179-1: trong lúc hủy GET sau 409 mà $change: vẫn khóa gửi, đánh dấu cũ: $marked, báo xung đột: $conflict',
+    async ({ change, marked, conflict }) => {
+      const server = startServer([makeCalendar()]);
+      let liveScope = 1;
+      const { write, pending } = mockWrites({ getScopeGeneration: () => liveScope });
+      const { queryClient, unmount } = renderPage();
+      await openKind('hours');
+      makeDirty('hours');
+      const cancel = createDeferred<void>();
+      const original = queryClient.cancelQueries.bind(queryClient);
+      vi.spyOn(queryClient, 'cancelQueries').mockImplementation((filters, options) =>
+        filters?.exact === true
+          ? cancel.promise.then(() => original(filters, options))
+          : original(filters, options),
+      );
+      const { submit, props } = modalSpy;
+      act(() => submit!(payloadFor('hours', props!.openSeq)));
+      await act(async () => {
+        pending.resolve({ status: 'error', error: staleError() });
+        await pending.promise;
+      });
+      act(() => submit!(payloadFor('hours', props!.openSeq)));
+      expectSafe(write.mock.calls.length === 1, 'Đang hủy GET thì vẫn phải khóa gửi');
+
+      const state = () => queryClient.getQueryState(LIST_KEY);
+      if (change.startsWith('đổi thế hệ')) {
+        liveScope = 2;
+        act(() => {
+          queryClient.removeQueries({ queryKey: LIST_KEY, exact: true });
+          queryClient.setQueryData(LIST_KEY, [makeCalendar({ weekday_end: '20:00' })]);
+        });
+      } else if (change === 'màn đã gỡ') {
+        unmount();
+      } else if (change.startsWith('nguồn bị từ chối')) {
+        server.nextGets.push(() =>
+          Promise.reject(new ApiRequestError(403, 'FORBIDDEN', 'raw denied')),
+        );
+        await act(() => queryClient.refetchQueries({ queryKey: LIST_KEY }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Thử lại' }));
+        await screen.findByTestId(`sla-calendar-row-${C}`);
+      }
+      await waitForSafe(
+        () => state()?.status === 'success' && state()?.fetchStatus === 'idle',
+        'Nguồn phải ổn định trước khi hủy xong',
+      );
+      expect(state()?.isInvalidated).toBe(false);
+
+      await act(async () => {
+        cancel.resolve();
+        await cancel.promise;
+      });
+      if (change !== 'màn đã gỡ') {
+        await waitForSafe(() => !createButton().disabled, 'Màn phải xử lý xong kết quả PUT');
+      }
+      expect(state()?.isInvalidated).toBe(marked);
+      expect(screen.queryByTestId('stale-load-latest') !== null).toBe(conflict);
+      expect(screen.queryByRole('dialog') !== null).toBe(conflict);
+    },
+  );
+
   it('11-16.1b: hàm tải bản mới của lượt mở trước không phát GET ở lượt mới', async () => {
     const server = startServer([makeCalendar()]);
     renderPage();
