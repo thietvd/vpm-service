@@ -8,7 +8,7 @@ import type {
 } from '@vpm/shared';
 import { expectSafe } from '../helpers';
 import { createCustomer as createCustomerRaw } from './audit.fixture';
-import { expect, type RealSession } from './fixture';
+import { expect, readJson, type RealSession } from './fixture';
 import type { ApiCallFn } from './teams.fixture';
 import {
   clickSafely,
@@ -23,10 +23,8 @@ import {
 
 export const CUSTOMER_PAGE_SIZE = 50;
 
-/** Đọc thân phản hồi. Lỗi giải mã của Playwright kèm nội dung thô, nên thay bằng câu cố định. */
-export function readJson<T>(res: APIResponse, label: string): Promise<T> {
-  return safely(async () => (await res.json()) as T, `Không đọc được phản hồi: ${label}`);
-}
+/** Xuất lại cho các spec đang nhập từ đây. Hàm nằm ở `fixture.ts` để trợ giúp gốc cũng dùng được. */
+export { readJson };
 
 export async function expectForbidden(res: APIResponse, label: string): Promise<void> {
   expect(res.status(), label).toBe(403);

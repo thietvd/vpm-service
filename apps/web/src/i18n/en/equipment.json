@@ -1,0 +1,81 @@
+{
+  "emptyValue": "—",
+  "list": {
+    "title": "Equipment",
+    "subtitle": "Find machines by code, location, status and SLA level.",
+    "summaryCount_one": "{{count}} machine in total",
+    "summaryCount_other": "{{count}} machines in total",
+    "noSla": "No SLA level",
+    "empty": {
+      "none": "No equipment yet.",
+      "noMatches": "No equipment matches the filters."
+    },
+    "pagination": {
+      "first": "First page",
+      "previous": "Previous page",
+      "next": "Next page",
+      "last": "Last page",
+      "dots": "More pages",
+      "page": "Page {{page}}"
+    }
+  },
+  "fields": {
+    "serial_no": "Serial No.",
+    "terminal_no": "Terminal No.",
+    "equipment_type": "Machine type",
+    "equipment_line": "Machine line",
+    "model": "Model",
+    "customer": "Customer",
+    "branch": "Branch",
+    "branch_address": "Branch address",
+    "station": "Station",
+    "equipment_status": "Equipment status",
+    "service_status": "Service status",
+    "sla_level": "SLA level",
+    "contract_no": "Contract No.",
+    "module_count": "Modules",
+    "warranty": "Warranty",
+    "warranty_end": "Warranty end",
+    "updated_at": "Updated at"
+  },
+  "filters": {
+    "title": "Filters",
+    "apply": "Search",
+    "all": "All",
+    "inactive": "{{label}} (inactive)",
+    "current": "Current filter value",
+    "loading": "Loading options...",
+    "sourceError": "Could not load the options. The current filter value is kept.",
+    "stationHint": "Includes machines at all stations under the selected one.",
+    "branchNeedsCustomer": "Select a customer first.",
+    "has_sla": "SLA assigned",
+    "has_sla_true": "Has an SLA level",
+    "has_sla_false": "No SLA level",
+    "has_modules": "Module configuration",
+    "has_modules_true": "Has modules",
+    "has_modules_false": "No modules"
+  },
+  "lookup": {
+    "title": "Quick lookup",
+    "noType": "Code type",
+    "serial": "S/N",
+    "terminal": "Terminal No.",
+    "code": "Equipment code",
+    "hint": "Enter the full code, including leading zeros.",
+    "submit": "Look up",
+    "loading": "Looking up...",
+    "codeInvalid": "The code is invalid or too long.",
+    "noStatus": "no status set",
+    "open": "Open details",
+    "openItem": "Open details of machine {{serial}}",
+    "warrantyRange": "{{start}} – {{end}}",
+    "limit": "Showing at most {{max}} machines.",
+    "actionsHeader": "Actions",
+    "result": {
+      "TIM_THAY": "Found a machine in use.",
+      "KHONG_CON_SU_DUNG": "This machine is not in use: {{status}}.",
+      "NHIEU_KET_QUA": "Several machines share this code.",
+      "KHONG_TIM_THAY": "No machine with this code was found within your stations."
+    }
+  }
+}

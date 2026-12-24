@@ -1,0 +1,81 @@
+{
+  "emptyValue": "—",
+  "list": {
+    "title": "Thiết bị",
+    "subtitle": "Tìm máy theo mã, vị trí, trạng thái và mức SLA.",
+    "summaryCount_one": "Tổng {{count}} thiết bị",
+    "summaryCount_other": "Tổng {{count}} thiết bị",
+    "noSla": "Chưa có mức SLA",
+    "empty": {
+      "none": "Chưa có thiết bị nào.",
+      "noMatches": "Không có thiết bị nào khớp với bộ lọc."
+    },
+    "pagination": {
+      "first": "Trang đầu",
+      "previous": "Trang trước",
+      "next": "Trang sau",
+      "last": "Trang cuối",
+      "dots": "Thêm trang",
+      "page": "Trang {{page}}"
+    }
+  },
+  "fields": {
+    "serial_no": "Số S/N",
+    "terminal_no": "Terminal No.",
+    "equipment_type": "Loại máy",
+    "equipment_line": "Dòng máy",
+    "model": "Model",
+    "customer": "Khách hàng",
+    "branch": "Chi nhánh",
+    "branch_address": "Địa chỉ chi nhánh",
+    "station": "Trạm",
+    "equipment_status": "Trạng thái thiết bị",
+    "service_status": "Trạng thái dịch vụ",
+    "sla_level": "Mức SLA",
+    "contract_no": "Số hợp đồng",
+    "module_count": "Số module",
+    "warranty": "Bảo hành",
+    "warranty_end": "Hết bảo hành",
+    "updated_at": "Cập nhật lúc"
+  },
+  "filters": {
+    "title": "Bộ lọc",
+    "apply": "Tìm",
+    "all": "Tất cả",
+    "inactive": "{{label}} (đã ngừng dùng)",
+    "current": "Giá trị đang lọc",
+    "loading": "Đang tải danh sách...",
+    "sourceError": "Không tải được danh sách chọn. Giá trị đang lọc vẫn được giữ.",
+    "stationHint": "Gồm cả máy ở các trạm con, cháu của trạm đã chọn.",
+    "branchNeedsCustomer": "Chọn khách hàng trước.",
+    "has_sla": "Có mức SLA",
+    "has_sla_true": "Đã có mức SLA",
+    "has_sla_false": "Chưa có mức SLA",
+    "has_modules": "Cấu hình module",
+    "has_modules_true": "Đã có cấu hình module",
+    "has_modules_false": "Chưa có cấu hình module"
+  },
+  "lookup": {
+    "title": "Tra nhanh theo mã",
+    "noType": "Loại mã",
+    "serial": "S/N",
+    "terminal": "Terminal No.",
+    "code": "Mã thiết bị",
+    "hint": "Nhập đủ mã, gồm cả số 0 ở đầu.",
+    "submit": "Tra mã",
+    "loading": "Đang tra...",
+    "codeInvalid": "Mã không hợp lệ hoặc quá dài.",
+    "noStatus": "chưa khai trạng thái",
+    "open": "Mở chi tiết",
+    "openItem": "Mở chi tiết máy {{serial}}",
+    "warrantyRange": "{{start}} – {{end}}",
+    "limit": "Chỉ hiện tối đa {{max}} máy.",
+    "actionsHeader": "Thao tác",
+    "result": {
+      "TIM_THAY": "Đã tìm thấy máy đang sử dụng.",
+      "KHONG_CON_SU_DUNG": "Máy này không ở trạng thái đang sử dụng: {{status}}.",
+      "NHIEU_KET_QUA": "Có nhiều máy cùng mã này.",
+      "KHONG_TIM_THAY": "Không tìm thấy máy có mã này trong phạm vi trạm của bạn."
+    }
+  }
+}

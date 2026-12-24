@@ -13,7 +13,7 @@ import type {
   UpdateTeamInput,
   UserDto,
 } from '@vpm/shared';
-import { expect, WEB_ORIGIN, type ApiCallOptions, type RealSession } from './fixture';
+import { expect, readJson, WEB_ORIGIN, type ApiCallOptions, type RealSession } from './fixture';
 
 export type ApiCallFn = (
   session: RealSession,
@@ -29,7 +29,7 @@ export async function createStationViaApi(
 ): Promise<StationDto> {
   const res = await apiCall(session, 'POST', '/stations', { data: input });
   expect(res.status(), 'POST /stations should return 201').toBe(201);
-  return (await res.json()) as StationDto;
+  return readJson<StationDto>(res, 'POST /stations');
 }
 
 export async function listStationsViaApi(
@@ -38,7 +38,7 @@ export async function listStationsViaApi(
 ): Promise<StationDto[]> {
   const res = await apiCall(session, 'GET', '/stations');
   expect(res.status(), 'GET /stations should return 200').toBe(200);
-  return (await res.json()) as StationDto[];
+  return readJson<StationDto[]>(res, 'GET /stations');
 }
 
 export interface FourLevelStationTree {
@@ -135,7 +135,7 @@ export async function createUserViaApi(
   };
   const res = await apiCall(adminSession, 'POST', '/users', { data: payload });
   expect(res.status(), 'POST /users should return 201').toBe(201);
-  return (await res.json()) as CreateUserResponse;
+  return readJson<CreateUserResponse>(res, 'POST /users');
 }
 
 export async function createAndLoginRoleUser(
@@ -163,7 +163,7 @@ export async function createAndLoginRoleUser(
 
     const meRes = await apiCall(initial, 'GET', '/me');
     expect(meRes.status(), 'GET /me should return 200 after password change').toBe(200);
-    const me = (await meRes.json()) as MeDto;
+    const me = await readJson<MeDto>(meRes, 'GET /me');
     expect(me.must_change_password).toBe(false);
 
     return {
@@ -185,7 +185,7 @@ export async function listTeamsViaApi(
   const path = stationId !== undefined ? `/teams?station_id=${stationId}` : '/teams';
   const res = await apiCall(session, 'GET', path);
   expect(res.status(), 'GET /teams should return 200').toBe(200);
-  return (await res.json()) as TeamDto[];
+  return readJson<TeamDto[]>(res, 'GET /teams');
 }
 
 export async function createTeamViaApi(
@@ -195,7 +195,7 @@ export async function createTeamViaApi(
 ): Promise<TeamDto> {
   const res = await apiCall(session, 'POST', '/teams', { data: input });
   expect(res.status(), 'POST /teams should return 201').toBe(201);
-  return (await res.json()) as TeamDto;
+  return readJson<TeamDto>(res, 'POST /teams');
 }
 
 export async function updateTeamViaApi(
@@ -206,5 +206,5 @@ export async function updateTeamViaApi(
 ): Promise<TeamDto> {
   const res = await apiCall(session, 'PUT', `/teams/${id}`, { data: input });
   expect(res.status(), 'PUT /teams/:id should return 200').toBe(200);
-  return (await res.json()) as TeamDto;
+  return readJson<TeamDto>(res, 'PUT /teams/:id');
 }

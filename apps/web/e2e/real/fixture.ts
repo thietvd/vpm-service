@@ -67,6 +67,18 @@ export async function fillSecret(
   }
 }
 
+/**
+ * Đọc thân phản hồi. Lỗi giải mã kèm một đoạn nội dung thô (có thể là mật khẩu tạm, mã CSRF), nên
+ * thay bằng câu cố định, không giữ lỗi gốc trong `cause`. Chỉ truyền câu cố định vào `label`.
+ */
+export async function readJson<T>(res: Pick<APIResponse, 'json'>, label: string): Promise<T> {
+  try {
+    return (await res.json()) as T;
+  } catch {
+    throw new Error(`Không đọc được phản hồi: ${label}`);
+  }
+}
+
 type ServerIpcMessage =
   | { type: 'booted' }
   | { type: 'boot_error'; message: string }
@@ -769,7 +781,7 @@ export const test = base.extend<RealTestFixtures, RealWorkerFixtures>({
       data: adminCredentials,
     });
     expect(loginRes.status(), 'ADMIN login failed in adminSession fixture').toBe(200);
-    const loginBody = (await loginRes.json()) as { user: MeDto };
+    const loginBody = await readJson<{ user: MeDto }>(loginRes, 'POST /auth/login');
 
     const newPassword = `VpmAdmin!${randomBytes(12).toString('hex')}`;
     const changeRes = await sessionFetch(context.request, 'POST', '/auth/password', {
@@ -783,7 +795,7 @@ export const test = base.extend<RealTestFixtures, RealWorkerFixtures>({
 
     const meRes = await sessionFetch(context.request, 'GET', '/me');
     expect(meRes.status(), 'GET /me failed after ADMIN password change').toBe(200);
-    const me = (await meRes.json()) as MeDto;
+    const me = await readJson<MeDto>(meRes, 'GET /me');
     expect(me.must_change_password).toBe(false);
     expect(me.csrf_token.length).toBeGreaterThan(0);
 
@@ -804,7 +816,7 @@ export const test = base.extend<RealTestFixtures, RealWorkerFixtures>({
         data: input,
       });
       expect(loginRes.status(), 'loginSession POST /auth/login failed').toBe(200);
-      const loginBody = (await loginRes.json()) as { user: MeDto };
+      const loginBody = await readJson<{ user: MeDto }>(loginRes, 'POST /auth/login');
       expect(loginBody.user.csrf_token.length).toBeGreaterThan(0);
 
       return { context: targetContext, me: loginBody.user };
@@ -847,7 +859,7 @@ export const test = base.extend<RealTestFixtures, RealWorkerFixtures>({
           },
         });
         expect(roleRes.status(), 'loginWithPermissions POST /roles failed').toBe(201);
-        const createdRole = (await roleRes.json()) as RoleDto;
+        const createdRole = await readJson<RoleDto>(roleRes, 'POST /roles');
         expect(createdRole.code).toBe(roleCode);
 
         const userRes = await apiCall(adminSession, 'POST', '/users', {
@@ -863,7 +875,7 @@ export const test = base.extend<RealTestFixtures, RealWorkerFixtures>({
           },
         });
         expect(userRes.status(), 'loginWithPermissions POST /users failed').toBe(201);
-        const createdUser = (await userRes.json()) as CreateUserResponse;
+        const createdUser = await readJson<CreateUserResponse>(userRes, 'POST /users');
 
         let targetContext = options.context;
         if (!targetContext) {
@@ -903,7 +915,7 @@ export const test = base.extend<RealTestFixtures, RealWorkerFixtures>({
 
         const meRes = await sessionFetch(targetContext.request, 'GET', '/me');
         expect(meRes.status(), 'loginWithPermissions GET /me failed').toBe(200);
-        const me = (await meRes.json()) as MeDto;
+        const me = await readJson<MeDto>(meRes, 'GET /me');
         expect(me.must_change_password).toBe(false);
         expect(me.csrf_token.length).toBeGreaterThan(0);
 
