@@ -1,7 +1,15 @@
 import { MantineProvider } from '@mantine/core';
 import { ApiRequestError } from '@vpm/api-client';
 import type { HolidayDto, HolidayInput, Permission, WorkCalendarDto } from '@vpm/shared';
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  within,
+} from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -17,7 +25,7 @@ import { vpmTheme } from '../../theme/theme';
 import { scopeKey } from './calendar-form';
 import { CalendarsPage } from './CalendarsPage';
 import { createDeferred } from '../../../test/helpers/deferred';
-import type { StaleVersionPanelProps } from './StaleVersionPanel';
+import { useStaleFlow, type StaleVersionPanelProps } from './StaleVersionPanel';
 
 const ME_ID = 5;
 const NOW = '2026-12-24T10:00:00+07:00';
@@ -443,40 +451,6 @@ describe.each([HOURS, HOLIDAYS])('SLA-02 vòng đời xung đột của hộp $n
     expectSafe(named('en', 'Keep mine', 'Use latest'), 'Nút chọn phải nêu mục en');
   });
 
-  it('R-04: tải bản mới lần nữa khi lần trước chưa về thì kết quả lần trước không đổi pha', async () => {
-    const { server } = await conflict();
-    const first = createDeferred<WorkCalendarDto[]>();
-    const second = createDeferred<WorkCalendarDto[]>();
-    server.nextGets.push(
-      () => first.promise,
-      () => second.promise,
-    );
-    const gets = server.gets;
-    fireEvent.click(screen.getByTestId('stale-load-latest'));
-    await waitForSafe(() => server.gets === gets + 1, 'Phải phát GET tải bản mới');
-    const reloadWhileLoading = panelSpy.props!.onLoadLatest;
-    await act(async () => {
-      reloadWhileLoading();
-      await Promise.resolve();
-    });
-    await waitForSafe(() => server.gets === gets + 2, 'Phải phát GET lần hai');
-    await act(async () => {
-      first.resolve(server.calendars);
-      await first.promise;
-    });
-    expectSafe(
-      screen.queryByTestId('stale-retry-load') === null &&
-        screen.queryByTestId('stale-merge') === null &&
-        pageHas('Đang tải bản mới nhất'),
-      'Kết quả của lần tải trước không được đổi pha',
-    );
-    await act(async () => {
-      second.resolve(server.calendars);
-      await second.promise;
-    });
-    await screen.findByTestId('stale-merge');
-  });
-
   it('R-03: GET nền phát trước 409 về muộn với bản cũ thì đóng, mở lại vẫn không dựng nháp từ bản cũ', async () => {
     const server = startServer([
       makeCalendar({ holidays: box.patch('Tết Dương lịch').holidays ?? [] }),
@@ -647,5 +621,40 @@ describe.each([HOURS, HOLIDAYS])('SLA-02 vòng đời xung đột của hộp $n
       expect(server.writes).toHaveLength(1);
       expectSafe(!('effective_from' in server.writes[0]!.body), 'Không gửi mốc đã qua');
     });
+  });
+});
+
+describe('SLA-02 useStaleFlow', () => {
+  it('R-04: useStaleFlow tải bản mới lần nữa khi lần trước chưa về thì kết quả lần trước không đổi pha', async () => {
+    const first = createDeferred<WorkCalendarDto | null>();
+    const second = createDeferred<WorkCalendarDto | null>();
+    const load = vi
+      .fn<() => Promise<WorkCalendarDto | null>>()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const { result } = renderHook(() => useStaleFlow<WorkCalendarDto>(1, load));
+    act(() => {
+      void result.current.loadLatest();
+    });
+    act(() => {
+      void result.current.loadLatest();
+    });
+    expectSafe(load.mock.calls.length === 2, 'Phải gọi tải hai lần');
+    await act(async () => {
+      first.resolve(makeCalendar({ version: 4 }));
+      await first.promise;
+    });
+    expectSafe(
+      result.current.phase?.kind === 'loading' && result.current.latest === null,
+      'Kết quả của lần tải trước không được đổi pha',
+    );
+    await act(async () => {
+      second.resolve(makeCalendar({ version: 5 }));
+      await second.promise;
+    });
+    expectSafe(
+      result.current.phase?.kind === 'loaded' && result.current.latest?.version === 5,
+      'Lần tải sau phải đưa hộp sang pha đã tải',
+    );
   });
 });
