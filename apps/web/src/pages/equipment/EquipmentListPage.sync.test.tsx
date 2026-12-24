@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import { describe, it, vi } from 'vitest';
 import { expectExactIdSet, expectSafe } from '../../../e2e/helpers-core';
+import { makeBranch } from '../../../test/helpers/customers';
 import { createDeferred } from '../../../test/helpers/deferred';
 import {
   apiError,
@@ -220,11 +221,15 @@ describe('EQ-01 EquipmentListPage, bất đồng bộ', () => {
       await waitForRows([101, 102]);
       await pick('Dòng máy', 'Dòng VTM');
       await waitForRows([101]);
+      view.queryClient.setQueryData(NARROWER_KEY, NARROWER_PAGE);
       phase = 'denied';
       refetchInBackground(view.queryClient, VTM_KEY);
       await waitForSafe(() => listRetry().length === 1, 'Phải báo bị từ chối');
       return { ...api, ...view, openUp: () => (phase = 'open') };
     }
+    /** Khóa có đủ lọc bị từ chối và thêm một lọc: so khóa kiểu "khớp một phần" sẽ xóa nhầm. */
+    const NARROWER_KEY = [...LIST_KEY, { ...VTM_PAGE, equipment_status: 'IN_USE' }];
+    const NARROWER_PAGE = { items: [VTM], total: 1 };
 
     it('12-S3: mất dòng và tổng, cache của đúng khóa bị xóa, lọc giữ nguyên', async () => {
       const { queryClient } = await renderDenied();
@@ -236,6 +241,19 @@ describe('EQ-01 EquipmentListPage, bất đồng bộ', () => {
         'Cache của khóa bị từ chối phải bị xóa',
       );
       expectSafe(control('Dòng máy').value === 'Dòng VTM', 'Lọc phải giữ nguyên');
+    });
+
+    it('12-S3: cache của lọc khác còn nguyên', async () => {
+      const { queryClient } = await renderDenied();
+      await settle();
+      expectSafe(
+        queryClient.getQueryData(NARROWER_KEY) === NARROWER_PAGE,
+        'Cache của lọc hẹp hơn không được bị xóa theo',
+      );
+      expectSafe(
+        queryClient.getQueryData([...LIST_KEY, FIRST_PAGE]) !== undefined,
+        'Cache của danh sách không lọc không được bị xóa theo',
+      );
     });
 
     it('12-S3: không tự gửi lại, bấm Thử lại thì thêm đúng một GET', async () => {
@@ -331,6 +349,8 @@ describe('EQ-01 EquipmentListPage, bất đồng bộ', () => {
       () => screen.queryByTestId('filter-error-branches') !== null,
       'Chi nhánh phải bị từ chối',
     );
+    await settle();
+    expectSafe(gets(branchesOf20).length === 1, 'Bị từ chối thì không được tự đọc lại');
     await pick('Khách hàng', 'Khách Hai Mốt');
     await waitForSafe(() => !control('Chi nhánh').disabled, 'Chi nhánh của khách B phải tải xong');
     blocked = false;
@@ -500,7 +520,11 @@ describe('EQ-01 EquipmentListPage, bất đồng bộ', () => {
     } as const;
 
     /** Đang lọc theo ô đó thì nguồn của ô lỗi ở lần tải nền. */
-    async function renderBrokenSource(name: keyof typeof SOURCES, status: number) {
+    async function renderBrokenSource(
+      name: keyof typeof SOURCES,
+      status: number,
+      queryClient = createTestQueryClient(),
+    ) {
       const source = SOURCES[name];
       let broken = false;
       const api = mockEquipmentApi({
@@ -511,7 +535,7 @@ describe('EQ-01 EquipmentListPage, bất đồng bộ', () => {
           return NOT_HANDLED;
         },
       });
-      const view = renderEquipment();
+      const view = renderEquipment({ queryClient });
       await waitForRows([101]);
       await source.apply();
       await waitForSafe(
@@ -534,6 +558,7 @@ describe('EQ-01 EquipmentListPage, bất đồng bộ', () => {
       ['sla', 403],
       ['catalog', 403],
       ['station', 404],
+      ['branch', 404],
       ['station', 500],
     ] as const)(
       '12-S11: nguồn %s lỗi %i thì khóa riêng ô đó, giá trị đang lọc có nhãn trung tính',
@@ -555,17 +580,40 @@ describe('EQ-01 EquipmentListPage, bất đồng bộ', () => {
       },
     );
 
+    it.each([403, 404])(
+      '12-S11: chi nhánh đã có dữ liệu rồi lỗi %i thì chỉ cache chi nhánh của khách đó bị xóa',
+      async (status) => {
+        const branchesOf21 = ['customers', 'listBranches', ME_ID, 21];
+        const others = [makeBranch({ id: 41, customer_id: 21, name: 'Nhánh B' })];
+        const queryClient = createTestQueryClient();
+        queryClient.setQueryData(branchesOf21, others);
+        const { source } = await renderBrokenSource('branch', status, queryClient);
+        await settle();
+        expectSafe(
+          queryClient.getQueryData(source.key) === undefined,
+          'Cache chi nhánh của khách bị từ chối phải bị xóa',
+        );
+        expectSafe(
+          queryClient.getQueryData(branchesOf21) === others,
+          'Cache chi nhánh của khách khác không được bị xóa theo',
+        );
+      },
+    );
+
     it.each([
       ['station', 403],
       ['branch', 403],
       ['sla', 403],
       ['catalog', 403],
+      ['branch', 404],
       ['station', 500],
     ] as const)(
       '12-S11: nguồn %s lỗi %i, Thử lại gửi đúng một GET của nguồn đó và mở lại ô',
       async (name, status) => {
-        const { source, requests, repair } = await renderBrokenSource(name, status);
+        const { source, requests, gets, repair } = await renderBrokenSource(name, status);
         await settle();
+        // Một GET lúc mở, một GET tải nền bị lỗi.
+        expectSafe(gets(source.path).length === 2, 'Chưa bấm Thử lại thì không được tự đọc lại');
         repair();
         const before = requests.length;
         fireEvent.click(

@@ -474,10 +474,13 @@ describe('EQ-01 EquipmentLookup', () => {
         const view = renderLookup();
         lookUp('00101');
         await waitForLookup('TIM_THAY');
+        view.queryClient.setQueryData(keyOf('00202'), OTHER_ANSWER);
         submitLookup();
         await waitForSafe(hasErrorState, 'Phải báo bị từ chối');
         return { ...api, ...view };
       }
+      /** Kết quả của mã khác còn trong cache, phải còn nguyên khi mã đang tra bị từ chối. */
+      const OTHER_ANSWER = found(MACHINE_B);
 
       it('12-S8: kết quả mất và cache của đúng mã đó bị xóa', async () => {
         const { queryClient } = await renderDenied();
@@ -486,6 +489,15 @@ describe('EQ-01 EquipmentLookup', () => {
         expectSafe(
           queryClient.getQueryData(keyOf('00101')) === undefined,
           'Cache của mã bị từ chối phải bị xóa',
+        );
+      });
+
+      it('12-S8: cache của mã khác còn nguyên', async () => {
+        const { queryClient } = await renderDenied();
+        await settle();
+        expectSafe(
+          queryClient.getQueryData(keyOf('00202')) === OTHER_ANSWER,
+          'Cache của mã khác không được bị xóa theo',
         );
       });
 
