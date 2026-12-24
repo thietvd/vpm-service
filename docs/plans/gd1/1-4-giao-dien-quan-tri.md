@@ -3357,7 +3357,7 @@ Không còn câu nào. Câu về ô ghi tên mức đã ngừng đã chốt 24/1
 - **QĐ-e.** Xuất tệp có giá thì ghi nhật ký. Máy chủ đã làm (#171, PR #182). Task 14 không ghi gì thêm.
 - **QĐ-f.** KTV và trưởng nhóm KTV: giai đoạn 1 chưa được xem nhật ký và xuất dữ liệu. Quyền mặc định trên `dev` đã đúng. Đặc tả 3.3 đã ghi (#172).
 
-**Đã đối chiếu** `dev` tại `d89e8b5` (24/12/2026), gồm Task 12 (#180), 13A (#184), 13V (#167), 13N (#173), #171, #183. 13B đọc ở nhánh `gd1/100b-eq-02-man-chi-tiet`: `EquipmentListPage.tsx` tại `49de150`, trợ giúp e2e theo mục 10 của Task 13. Tên còn phải so lại sau khi 13B gộp ghi **(13B)**. `M3/` là `apps/api/src/modules/m3-equipment/`, `X/` là `apps/api/src/common/excel/`. Đường dẫn khác theo Ràng buộc chung.
+**Đã đối chiếu** `dev` tại `d89e8b5` (24/12/2026), gồm Task 12 (#180), 13A (#184), 13V (#167), 13N (#173), #171, #183. Phần của 13B (PR #188) đã so lại tên và chữ ký tại `fe7e8fe` (25/12/2026), khớp hết. **(13B)** là đánh dấu thứ lấy từ PR đó. `M3/` là `apps/api/src/modules/m3-equipment/`, `X/` là `apps/api/src/common/excel/`. Đường dẫn khác theo Ràng buộc chung.
 
 #### 1. Đọc trước
 
@@ -3384,7 +3384,7 @@ Không còn câu nào. Câu về ô ghi tên mức đã ngừng đã chốt 24/1
 
 Trong web chưa có chỗ nào dùng `FileInput`, `URL.createObjectURL`, `beforeunload`. Mantine 9.9.1 có sẵn `FileInput`.
 
-**Lấy từ Task 12, 13.** Trước khi viết mã, mở lại phần (13B) trên `dev` và so chữ ký. Khác thì dừng, hỏi trưởng nhóm.
+**Lấy từ Task 12, 13.** Đều đã có trên `dev`. Thấy khác bảng này thì dừng, hỏi trưởng nhóm.
 
 | Task | Thứ | Dùng để |
 |---|---|---|
@@ -3829,7 +3829,7 @@ export function ImportResultPanel(props: ImportResultPanelProps): ReactElement;
 | `total_rows`, `valid_rows` | Luôn hiện |
 | `imported_rows`, `created`, `updated` | Lấy **nguyên** số của API. Chạy thử thì cả ba là 0 và khối có câu "Chưa ghi gì vào hệ thống". Nhãn `created` đổi theo loại. `updated` chỉ hiện với thiết bị, vì hai loại kia luôn là 0 |
 | `branches_created` | Danh sách khách hàng, chi nhánh. Tiêu đề là "sẽ tạo" ở chạy thử, "đã tạo" ở nhập thật. Rỗng thì không hiện khối |
-| `errors`, `warnings` | Hai khối riêng, có số lượng. Mỗi mục một dòng `translateImportIssue(t, { ...item, column: nhãn })`. Phân trang phía web 50 mục một trang, mỗi khối một trang riêng. `<Pagination>` theo mẫu `EquipmentListPage.tsx:259–271`: `classNames={{ control: 'vpm-touch-control' }}`, `getControlProps`, `getItemProps` dùng khóa `equipment:list.pagination.*`, `aria-label` của khối là `excel:result.errorsPages` hoặc `warningsPages` |
+| `errors`, `warnings` | Hai khối riêng, có số lượng. Mỗi mục một dòng `translateImportIssue(t, { ...item, column: nhãn })`. Phân trang phía web 50 mục một trang, mỗi khối một trang riêng. `<Pagination>` theo mẫu `EquipmentListPage.tsx:354–366`: `classNames={{ control: 'vpm-touch-control' }}`, `getControlProps`, `getItemProps` dùng khóa `equipment:list.pagination.*`, `aria-label` của khối là `excel:result.errorsPages` hoặc `warningsPages` |
 
 - Tiêu đề kết quả nhập thật theo `outcomeOf`: `complete` xanh, `partial` vàng, `nothing` vàng. Không bao giờ hiện xanh khi `imported_rows` là 0.
 - Khối lỗi nằm **ngoài** `AdminAlert`. Không hiện `message` của máy chủ.
@@ -4370,7 +4370,6 @@ Không còn câu hỏi nghiệp vụ.
 **Chưa kiểm được**
 
 - Chưa chạy kiểm thử, biên dịch hay e2e nào khi viết kế hoạch. Đối chứng suy từ mã.
-- Trợ giúp e2e của 13B **(13B)** chưa có mã lúc viết. So lại tên trước khi giao.
 - `response.body()` của phản hồi được đọc thành Blob, và sự kiện `download` của object URL, chưa thử trên Playwright của kho. Mặc định Playwright vẫn ghi tệp tạm rồi `download.delete()` mới xóa. Nếu coi vậy là "ra đĩa" thì phải tạo context với `acceptDownloads: false` và thử lại sự kiện.
 - Tệp 11 MB đi qua proxy của `vite preview` có thể bị ngắt trước khi nhận 413. Khi đó ca 14-E2 gọi thẳng cổng API.
 - Chưa đo thời gian dựng tệp 20.001 dòng qua IPC (giới hạn 30 giây).
