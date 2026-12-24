@@ -31,6 +31,7 @@ import { tokens } from '../../theme/tokens.gen';
 import { toSourceState, useDeniedQuery } from '../users/useDeniedQuery';
 import { catalogLabel, formatDateOnly } from './equipment-filters';
 import type { EquipmentCatalogs } from './useEquipmentCatalogs';
+import { SerialText } from './SerialText';
 
 const INPUT_STYLES = { input: { fontSize: tokens.typography['body-lg'].fontSize } };
 const SEGMENT_STYLES = {
@@ -81,7 +82,7 @@ function LookupResult({ response: { result, items }, catalogs, onOpen }: LookupR
     render,
   });
   const columns = [
-    column('serial_no', (item) => item.serial_no, 'title'),
+    column('serial_no', (item) => <SerialText value={item.serial_no} />, 'title'),
     column('terminal_no', (item) => item.terminal_no ?? dash),
     column('customer', (item) => item.customer.name),
     column('branch', (item) => item.branch?.name ?? dash),

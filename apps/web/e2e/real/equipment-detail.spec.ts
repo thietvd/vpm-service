@@ -257,10 +257,6 @@ const viewedCount = (log: readonly AuditLogDto[]) =>
 const openBios = (page: PwPage) =>
   openDialogBy(page, button(page, 'Xem mật khẩu BIOS'), 'Xem mật khẩu BIOS');
 
-/** Hộp BIOS có hai nút tên "Đóng": nút X ở đầu hộp và nút ở cuối. */
-const biosFooterClose = (dialog: PwLocator, name = 'Đóng') =>
-  button(dialog.locator('.mantine-Modal-body'), name);
-
 async function revealBios(dialog: PwLocator): Promise<string> {
   await clickSafely(button(dialog, 'Hiện mật khẩu'), 'Hiện mật khẩu');
   const value = dialog.getByTestId('bios-password');
@@ -408,7 +404,10 @@ async function expectSerialOnOneLine(record: PwLocator, label: string): Promise<
         .first()
         .evaluate((el) => {
           const range = document.createRange();
-          range.selectNodeContents(el);
+          // Chỉ đo chữ: khung của thẻ bọc có mép trên khác chữ.
+          let text: Node = el;
+          while (text.firstChild !== null) text = text.firstChild;
+          range.selectNodeContents(text);
           return new Set(Array.from(range.getClientRects(), ({ top }) => Math.round(top))).size;
         }),
     `Không đo được: ${label}`,
@@ -985,7 +984,7 @@ test.describe('Real API E2E — EQ-02 Chi tiết, tạo, sửa thiết bị', ()
     const log = await readLogViaApi(apiCall, adminSession, id);
     expectSafe(viewedCount(log) === 1, 'Một lần xem phải ghi đúng một dòng nhật ký');
     expectSafe(!JSON.stringify(log).includes(bios.trim()), 'Nhật ký không được chứa mật khẩu BIOS');
-    await clickSafely(biosFooterClose(dialog), 'Đóng hộp BIOS');
+    await clickSafely(button(dialog, 'Đóng'), 'Đóng hộp BIOS');
     await expectState(dialog, 'hidden', 'Hộp BIOS');
 
     await expectState(button(page, 'Sửa thiết bị'), 'enabled', 'Nút Sửa thiết bị');
@@ -1066,7 +1065,7 @@ test.describe('Real API E2E — EQ-02 Chi tiết, tạo, sửa thiết bị', ()
     const dialog = await openBios(page);
     expectSafe((await revealBios(dialog)) === bios, 'Mật khẩu BIOS phải đúng nguyên văn');
     expectSafe(await keepsBios(), 'Phép tìm phải thấy mật khẩu khi hộp còn mở');
-    await clickSafely(biosFooterClose(dialog), 'Đóng hộp BIOS');
+    await clickSafely(button(dialog, 'Đóng'), 'Đóng hộp BIOS');
     await expectState(dialog, 'hidden', 'Hộp BIOS');
     expectSafe(!(await keepsBios()), 'Đóng hộp thì trang không được còn mật khẩu');
 
@@ -1597,8 +1596,8 @@ test.describe('Real API E2E — EQ-02 Chi tiết, tạo, sửa thiết bị', ()
           `Hộp BIOS của máy chưa đặt ${size}`,
         );
         await checkDialog(bios, 'Hộp BIOS chưa đặt');
-        await scrollInto(page, biosFooterClose(bios, text.close), `Nút Đóng ${size}`);
-        await clickSafely(biosFooterClose(bios, text.close), text.close);
+        await scrollInto(page, button(bios, text.close), `Nút Đóng ${size}`);
+        await clickSafely(button(bios, text.close), text.close);
         await expectState(bios, 'hidden', 'Hộp BIOS');
 
         await withLiveServers(() => openEquipmentDetail(page, withBios.id));

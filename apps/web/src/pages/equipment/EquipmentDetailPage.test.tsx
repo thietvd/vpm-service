@@ -162,6 +162,16 @@ describe('EquipmentDetailPage: hiển thị', () => {
     );
   });
 
+  it('13-4: thiếu equipment.view thì không đọc danh mục nào', async () => {
+    const { requests } = mockEquipmentDetailApi();
+    renderEquipmentDetail({ session: equipmentSession(['equipment.manage']) });
+    await settle();
+    expectSafe(
+      requests.every(({ path }) => !path.startsWith('/catalog')),
+      'Thiếu quyền xem thiết bị thì không được đọc danh mục',
+    );
+  });
+
   it.each([
     [true, true],
     [true, false],
@@ -460,44 +470,51 @@ describe('EquipmentDetailPage: hộp và thông báo', () => {
     expectSafe(noticesAre(), 'Mở hộp kia thì thông báo cũ phải mất');
   });
 
-  it.each([
-    ['nút X', 0],
-    ['nút ở chân hộp', 1],
-  ])('13-B3: đóng hộp đang hiện mật khẩu bằng %s thì mật khẩu mất', async (_name, index) => {
-    const canary = biosCanary();
-    const { queryClient, router } = await openPage({
-      details: [makeSensitiveDetail({ has_bios_password: true })],
-      bios: canary,
-    });
-    fireEvent.click(pageButton(VIEW_BIOS));
-    fireEvent.click(within(dialog()).getByRole('button', { name: 'Hiện mật khẩu' }));
-    await waitForSafe(
-      () => screen.queryByTestId('bios-password')?.textContent === canary,
-      'Hộp phải hiện mật khẩu',
-    );
+  it.each(['nút Đóng', 'phím Escape'])(
+    '13-B3: đóng hộp đang hiện mật khẩu bằng %s thì mật khẩu mất, tiêu điểm về nút mở',
+    async (way) => {
+      const canary = biosCanary();
+      const { queryClient, router } = await openPage({
+        details: [makeSensitiveDetail({ has_bios_password: true })],
+        bios: canary,
+      });
+      pageButton(VIEW_BIOS).focus();
+      fireEvent.click(pageButton(VIEW_BIOS));
+      fireEvent.click(within(dialog()).getByRole('button', { name: 'Hiện mật khẩu' }));
+      await waitForSafe(
+        () => screen.queryByTestId('bios-password')?.textContent === canary,
+        'Hộp phải hiện mật khẩu',
+      );
 
-    const closeButtons = within(dialog()).getAllByRole('button', { name: 'Đóng' });
-    expectSafe(closeButtons.length === 2, 'Hộp phải có nút X và nút đóng ở chân');
-    fireEvent.click(closeButtons[index]!);
-    await settle();
+      if (way === 'nút Đóng') {
+        fireEvent.click(within(dialog()).getAllByRole('button', { name: 'Đóng' }).at(-1)!);
+      } else {
+        fireEvent.keyDown(dialog(), { key: 'Escape' });
+      }
+      await settle();
 
-    expectSafe(
-      !document.documentElement.innerHTML.includes(canary.trim()),
-      'DOM không được còn mật khẩu',
-    );
-    expectSafe(noDialog(), 'Hộp phải đóng');
-    expectSafe(!cacheHolds(queryClient, canary.trim()), 'Cache không được giữ mật khẩu');
-    const { pathname, search, hash, state } = router();
-    expectSafe(
-      !JSON.stringify([
-        pathname,
-        search,
-        hash,
-        state,
-        window.history.state,
-        window.location.href,
-      ]).includes(canary.trim()),
-      'Địa chỉ và lịch sử không được giữ mật khẩu',
-    );
-  });
+      expectSafe(
+        !document.documentElement.innerHTML.includes(canary.trim()),
+        'DOM không được còn mật khẩu',
+      );
+      expectSafe(noDialog(), 'Hộp phải đóng');
+      expectSafe(
+        document.activeElement === pageButton(VIEW_BIOS),
+        'Đóng hộp thì tiêu điểm phải về nút mở',
+      );
+      expectSafe(!cacheHolds(queryClient, canary.trim()), 'Cache không được giữ mật khẩu');
+      const { pathname, search, hash, state } = router();
+      expectSafe(
+        !JSON.stringify([
+          pathname,
+          search,
+          hash,
+          state,
+          window.history.state,
+          window.location.href,
+        ]).includes(canary.trim()),
+        'Địa chỉ và lịch sử không được giữ mật khẩu',
+      );
+    },
+  );
 });

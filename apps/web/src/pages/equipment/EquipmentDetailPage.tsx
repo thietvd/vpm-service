@@ -2,7 +2,7 @@ import { Badge, Button, Group, Stack, Title } from '@mantine/core';
 import { IconEdit } from '@tabler/icons-react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { EquipmentDetailDto } from '@vpm/shared';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
 import { AdminAlert } from '../../components/admin/AdminAlert';
@@ -65,7 +65,7 @@ function EquipmentDetail({ equipmentId }: { equipmentId: number }) {
   const { t, i18n } = useTranslation(['equipment-detail', 'common', 'errors']);
   const queryClient = useQueryClient();
   const { can } = useSession();
-  const { ready, userId } = useSessionReady();
+  const { ready, userId } = useSessionReady({ permission: 'equipment.view' });
   const catalogs = useEquipmentCatalogs(ready);
   const os = useOsCatalog(ready);
 
@@ -113,6 +113,25 @@ function EquipmentDetail({ equipmentId }: { equipmentId: number }) {
   if (biosOpen && !showBios) {
     setBiosOpen(false);
   }
+
+  // Mất quyền xem giá mà trang vẫn mở: nhật ký đang hiện và các bản đang nằm trong cache còn giá
+  // đọc từ lúc có quyền. Xóa hết, riêng nhật ký thì đọc lại để lấy bản máy chủ đã che.
+  const hadSensitiveRef = useRef(false);
+  const hasDetail = equipment !== undefined;
+  useEffect(() => {
+    if (showBios) {
+      hadSensitiveRef.current = true;
+    } else if (isDenied) {
+      // Đã xóa cả nhóm ở trên.
+      hadSensitiveRef.current = false;
+    } else if (hasDetail && hadSensitiveRef.current) {
+      hadSensitiveRef.current = false;
+      queryClient.removeQueries({ queryKey: ['equipment'], type: 'inactive' });
+      void queryClient.resetQueries({
+        queryKey: ['equipment', 'getEquipmentLog', userId, equipmentId],
+      });
+    }
+  }, [showBios, isDenied, hasDetail, queryClient, userId, equipmentId]);
 
   const submitEquipment = (payload: EquipmentFormSubmitPayload) => {
     if (payload.kind !== 'edit') {
@@ -172,7 +191,7 @@ function EquipmentDetail({ equipmentId }: { equipmentId: number }) {
             color="gray"
             tt="none"
             data-testid="equipment-status"
-            style={{ minWidth: 'max-content' }}
+            style={{ maxWidth: '100%', flexShrink: 0 }}
           >
             {status === null
               ? t('equipment-detail:noStatus')

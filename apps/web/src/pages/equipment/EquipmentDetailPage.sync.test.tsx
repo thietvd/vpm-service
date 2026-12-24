@@ -203,6 +203,7 @@ describe('EQ-02, bất đồng bộ: máy ra ngoài phạm vi', () => {
   const SERVER_ERROR = 'Máy chủ gặp sự cố. Vui lòng thử lại sau.';
   const MODULE_CANARY = 'LK-CANARY-1';
   const PRICE_CANARY = '918273645';
+  const LOG_PATH = `${DETAIL_PATH}/log`;
   const MODULE_KEY = ['equipment', 'getEquipmentModules', 5, 101];
   const LOG_KEY = ['equipment', 'getEquipmentLog', 5, 101, { page: 1, page_size: 20 }];
   const machine = makeSensitiveDetail({ has_bios_password: true, list_price: 918273645 });
@@ -214,6 +215,8 @@ describe('EQ-02, bất đồng bộ: máy ra ngoài phạm vi', () => {
       gate: null as Promise<void> | null,
       isPutMissing: false,
       isBiosDenied: false,
+      /** Có giá trị thì nhật ký chờ rồi trả bản đã che giá. */
+      maskedLog: null as Promise<void> | null,
     };
     const api = await openDetailPage({
       details: [machine],
@@ -222,6 +225,10 @@ describe('EQ-02, bất đồng bộ: máy ra ngoài phạm vi', () => {
       handler: (request, serve) => {
         if (request.method === 'PUT' && server.isPutMissing) throw apiError(404, 'NOT_FOUND');
         if (request.path === BIOS_PATH && server.isBiosDenied) throw apiError(403, 'FORBIDDEN');
+        if (request.path === LOG_PATH && server.maskedLog !== null) {
+          const items = [makeLog({ field: 'list_price', old_value: '***', new_value: '***' })];
+          return server.maskedLog.then(() => ({ items, total: 1, page: 1, page_size: 20 }));
+        }
         if (!isDetailGet(request)) return NOT_HANDLED;
         const answer = () => {
           if (server.failure !== null) throw apiError(...server.failure);
@@ -353,6 +360,34 @@ describe('EQ-02, bất đồng bộ: máy ra ngoài phạm vi', () => {
     await waitForSafe(() => buttons(VIEW_BIOS).length === 1, 'Có quyền lại thì phần BIOS hiện lại');
     await settle();
     expectSafe(noDialog(), 'Có quyền lại thì hộp không được tự mở');
+  });
+
+  it('13-S14: mất quyền xem giá thì giá trong nhật ký và cache mất ngay, nhật ký đọc lại bản đã che', async () => {
+    const { server, setDetail, gets, queryClient } = await openMachine();
+    await waitForSafe(() => pageShows(PRICE_CANARY), 'Còn quyền thì nhật ký phải hiện giá');
+    // Danh sách và máy khác từng mở cũng giữ khóa giá.
+    const otherKey = ['equipment', 'getEquipment', 5, 102];
+    queryClient.setQueryData(otherKey, makeSensitiveDetail({ id: 102, list_price: 918273645 }));
+    const held = createDeferred<void>();
+    server.maskedLog = held.promise;
+    setDetail(makeEquipmentDetail());
+    const before = gets(LOG_PATH).length;
+
+    act(() => refetchInBackground(queryClient, DETAIL_KEY));
+    await waitForSafe(() => buttons(VIEW_BIOS).length === 0, 'Hết quyền thì phần BIOS phải mất');
+    await settle();
+    expectSafe(!pageShows(PRICE_CANARY), 'Đang đọc lại nhật ký thì giá cũ không được còn trên màn');
+    expectSafe(
+      queryClient.getQueryData(otherKey) === undefined,
+      'Bản của máy khác trong cache phải bị xóa',
+    );
+    expectSafe(!cacheHolds(queryClient, PRICE_CANARY), 'Cache không được còn giá');
+    expectSafe(shownPanels().length === 7, 'Trang vẫn đủ bảy khối');
+
+    held.resolve();
+    await waitForSafe(() => pageShows('***'), 'Nhật ký phải hiện bản đã che');
+    await settle();
+    expectSafe(gets(LOG_PATH).length === before + 1, 'Nhật ký chỉ đọc lại đúng một lần');
   });
 
   it('13-S16: chi tiết 404 rồi Back thì trong lúc đọc lại, danh sách và cache không còn máy đã mất', async () => {

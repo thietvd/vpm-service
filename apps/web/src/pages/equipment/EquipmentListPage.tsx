@@ -48,6 +48,7 @@ import {
 import { EquipmentFilters } from './EquipmentFilters';
 import { EquipmentFormModal, type EquipmentFormSubmitPayload } from './EquipmentFormModal';
 import { EquipmentLookup } from './EquipmentLookup';
+import { SerialText } from './SerialText';
 import { useEquipmentCatalogs } from './useEquipmentCatalogs';
 import { useOsCatalog } from './useOsCatalog';
 
@@ -242,7 +243,7 @@ export function EquipmentListPage() {
         key: 'serial_no',
         header: t('equipment:fields.serial_no'),
         mobile: 'title',
-        render: (item) => item.serial_no,
+        render: (item) => <SerialText value={item.serial_no} />,
       },
       ...EQ01_COLUMNS.filter((col) => prefs.columns.includes(col)).map(
         (col): ResponsiveRecordColumn<EquipmentListItemDto> => ({

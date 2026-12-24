@@ -4,6 +4,7 @@ import { I18nextProvider } from 'react-i18next';
 import { describe, it } from 'vitest';
 import { expectSafe } from '../../../e2e/helpers-core';
 import { dialog, RAW_CANARY } from '../../../test/helpers/customers';
+import { createDeferred } from '../../../test/helpers/deferred';
 import {
   apiError,
   equipmentSession,
@@ -31,16 +32,21 @@ function renderDialog(options: DetailMockOptions = {}) {
   const { gets } = mockEquipmentDetailApi(options);
   const session = equipmentSession(['equipment.view', 'equipment.view_sensitive']);
   const Wrapper = session.createWrapper(createTestQueryClient());
-  render(
+  const node = (equipmentId: number) => (
     <I18nextProvider i18n={i18n}>
       <MantineProvider env="test" theme={vpmTheme}>
         <Wrapper>
-          <BiosPasswordDialog equipmentId={101} onClose={() => {}} />
+          <BiosPasswordDialog equipmentId={equipmentId} onClose={() => {}} />
         </Wrapper>
       </MantineProvider>
-    </I18nextProvider>,
+    </I18nextProvider>
   );
-  return { session, reads: () => gets(BIOS_PATH).length };
+  const view = render(node(101));
+  return {
+    session,
+    reads: () => gets(BIOS_PATH).length,
+    showMachine: (id: number) => view.rerender(node(id)),
+  };
 }
 
 const button = (name: string) => within(dialog()).getByRole<HTMLButtonElement>('button', { name });
@@ -116,6 +122,44 @@ describe('BiosPasswordDialog', () => {
     );
     expectSafe(!pageShows(NONE), 'Đã có mật khẩu thì không báo chưa đặt');
     expectSafe(!hasButton('Hiện mật khẩu'), 'Đã hiện thì không còn nút hiện');
+  });
+
+  it('13-B2: hộp chỉ có một nút tên "Đóng", đọc xong thì tiêu điểm về nút đó', async () => {
+    const canary = biosCanary();
+    renderDialog({ bios: canary });
+    expectSafe(hasButton('Đóng'), 'Hộp chỉ được có một nút tên "Đóng"');
+    button('Hiện mật khẩu').focus();
+    fireEvent.click(button('Hiện mật khẩu'));
+
+    await waitForSafe(() => shownPassword() === canary, 'Mật khẩu phải hiện nguyên văn');
+    expectSafe(document.activeElement === button('Đóng'), 'Tiêu điểm phải ở lại trong hộp');
+  });
+
+  it('13-B2: đổi sang máy khác thì mật khẩu đang hiện mất, bản về muộn cũng không hiện', async () => {
+    const canary = biosCanary();
+    const held = createDeferred<void>();
+    let isHolding = false;
+    const { reads, showMachine } = renderDialog({
+      handler: ({ path }) => {
+        if (path !== BIOS_PATH) return NOT_HANDLED;
+        const answer = { bios_password: canary };
+        return isHolding ? held.promise.then(() => answer) : answer;
+      },
+    });
+    fireEvent.click(button('Hiện mật khẩu'));
+    await waitForSafe(() => shownPassword() === canary, 'Mật khẩu phải hiện nguyên văn');
+    showMachine(102);
+    expectSafe(shownPassword() === null, 'Đổi máy thì mật khẩu đang hiện phải mất');
+
+    showMachine(101);
+    isHolding = true;
+    fireEvent.click(button('Hiện mật khẩu'));
+    await waitForSafe(() => reads() === 2, 'Phải đang đọc mật khẩu');
+    showMachine(102);
+    held.resolve();
+    await settle();
+    expectSafe(shownPassword() === null, 'Bản về muộn không được hiện ở máy khác');
+    expectSafe(hasButton('Hiện mật khẩu'), 'Máy mới phải ở trạng thái chưa đọc');
   });
 
   it.each([
