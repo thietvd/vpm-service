@@ -18,11 +18,16 @@ import {
 import { createDeferred } from '../../../test/helpers/deferred';
 import {
   apiError,
+  buttons,
   choose,
+  currentPage,
   equipmentSession,
+  makeEquipment,
   NOT_HANDLED,
+  openPage,
   pageShows,
   refetchInBackground,
+  rowIds,
   settle,
   setupEquipmentTests,
   waitForRows,
@@ -35,6 +40,7 @@ import {
   factOf,
   makeLog,
   makeModule,
+  manyLogs,
   mockEquipmentDetailApi,
   openDetailPage,
   renderEquipmentDetail,
@@ -51,7 +57,10 @@ import { makeMe, type FakeSessionController } from '../../../test/helpers/sessio
 
 const EDIT = 'Sửa thiết bị';
 const NOTE = 'Ghi chú';
+const VIEW_BIOS = 'Xem mật khẩu BIOS';
+const REVEAL = 'Hiện mật khẩu';
 const CONFLICT = 'Dữ liệu này vừa được thay đổi ở nơi khác';
+const BIOS_PATH = `${DETAIL_PATH}/bios-password`;
 
 const isDetailGet = ({ method, path }: Captured) => method === 'GET' && path === DETAIL_PATH;
 const pageNote = () => factOf('equipment-basic', NOTE);
@@ -204,6 +213,7 @@ describe('EQ-02, bất đồng bộ: máy ra ngoài phạm vi', () => {
       failure: null as [number, string] | null,
       gate: null as Promise<void> | null,
       isPutMissing: false,
+      isBiosDenied: false,
     };
     const api = await openDetailPage({
       details: [machine],
@@ -211,6 +221,7 @@ describe('EQ-02, bất đồng bộ: máy ra ngoài phạm vi', () => {
       log: [makeLog({ field: 'list_price', old_value: '100', new_value: PRICE_CANARY })],
       handler: (request, serve) => {
         if (request.method === 'PUT' && server.isPutMissing) throw apiError(404, 'NOT_FOUND');
+        if (request.path === BIOS_PATH && server.isBiosDenied) throw apiError(403, 'FORBIDDEN');
         if (!isDetailGet(request)) return NOT_HANDLED;
         const answer = () => {
           if (server.failure !== null) throw apiError(...server.failure);
@@ -226,7 +237,7 @@ describe('EQ-02, bất đồng bộ: máy ra ngoài phạm vi', () => {
   it.each([
     ['sửa máy', EDIT],
     ['gắn liên hệ', 'Gắn liên hệ'],
-    ['xem BIOS', 'Xem mật khẩu BIOS'],
+    ['xem BIOS', VIEW_BIOS],
   ])(
     '13-S9: chi tiết 404 khi hộp %s đang mở thì hộp mất, cache sạch, đọc lại được cũng không tự mở',
     async (_name, button) => {
@@ -316,6 +327,75 @@ describe('EQ-02, bất đồng bộ: máy ra ngoài phạm vi', () => {
     expectSafe(requests.length === before, 'Phiên chưa sẵn sàng không được gửi GET');
   });
 
+  it('13-S14: đọc BIOS bị 403 thì báo trong hộp, hết quyền thì hộp đóng, có quyền lại cũng không tự mở', async () => {
+    const { server, setDetail, gets, queryClient } = await openMachine();
+    const held = createDeferred<void>();
+    await clickReady(VIEW_BIOS);
+    server.isBiosDenied = true;
+    server.gate = held.promise;
+    setDetail(makeEquipmentDetail());
+    const before = gets(DETAIL_PATH).length;
+    fireEvent.click(within(dialog()).getByRole('button', { name: REVEAL }));
+    await waitForSafe(
+      () => dialog().textContent?.includes('Bạn không có quyền thực hiện thao tác này.') === true,
+      'Hộp phải báo không có quyền',
+    );
+    await settle();
+    expectSafe(gets(DETAIL_PATH).length === before + 1, 'Phải đọc lại chi tiết đúng một lần');
+
+    held.resolve();
+    await waitForSafe(() => buttons(VIEW_BIOS).length === 0, 'Hết quyền thì phần BIOS phải mất');
+    expectSafe(noDialog(), 'Hết quyền thì hộp phải đóng');
+
+    server.gate = null;
+    setDetail(machine);
+    act(() => refetchInBackground(queryClient, DETAIL_KEY));
+    await waitForSafe(() => buttons(VIEW_BIOS).length === 1, 'Có quyền lại thì phần BIOS hiện lại');
+    await settle();
+    expectSafe(noDialog(), 'Có quyền lại thì hộp không được tự mở');
+  });
+
+  it('13-S16: chi tiết 404 rồi Back thì trong lúc đọc lại, danh sách và cache không còn máy đã mất', async () => {
+    const equipment = [makeEquipment()];
+    const held = createDeferred<void>();
+    let isGone = false;
+    mockEquipmentDetailApi({
+      equipment,
+      handler: (request, serve) => {
+        if (!isGone || request.method !== 'GET') return NOT_HANDLED;
+        if (isDetailGet(request)) throw apiError(404, 'NOT_FOUND');
+        if (request.path !== '/equipment') return NOT_HANDLED;
+        return held.promise.then(() => {
+          advanceClock();
+          return serve();
+        });
+      },
+    });
+    const { queryClient, router } = renderEquipmentDetail({
+      path: '/thiet-bi',
+      session: equipmentSession(DETAIL_PERMISSIONS),
+    });
+    await waitForRows([101]);
+    fireEvent.click(buttons('Mở chi tiết máy SN-0101')[0]!);
+    await waitForSafe(() => shownPanels().length === 7, 'Phải mở được máy');
+    await settle();
+
+    isGone = true;
+    equipment.pop();
+    act(() => refetchInBackground(queryClient, DETAIL_KEY));
+    await waitForSafe(() => pageShows(NOT_FOUND), 'Trang phải báo không tìm thấy');
+    act(() => router().navigate(-1));
+    await settle();
+    expectSafe(router().pathname === '/thiet-bi', 'Phải về danh sách');
+    expectSafe(!pageShows('SN-0101'), 'Đang đọc lại thì danh sách không được hiện máy đã mất');
+    expectSafe(!cacheHolds(queryClient, 'SN-0101'), 'Cache không được còn máy đã mất');
+    held.resolve();
+    await waitForSafe(
+      () => queryClient.isFetching() === 0 && rowIds().length === 0,
+      'Đọc xong thì danh sách phải trống',
+    );
+  });
+
   describe('13-S10: lệnh sửa máy trả 404', () => {
     /** Lưu một lần và nhận 404. `isGone` là máy cũng không đọc lại được nữa. */
     async function saveAndGet404(isGone: boolean, edit: () => void | Promise<void>) {
@@ -363,6 +443,65 @@ describe('EQ-02, bất đồng bộ: máy ra ngoài phạm vi', () => {
       expectSafe(!hasFieldError('Trạm', NOT_FOUND), 'Không đổi trạm thì ô trạm không được báo lỗi');
       expectSafe(field(NOTE).value === 'Của A', 'Nháp phải còn nguyên');
     });
+  });
+});
+
+describe('EQ-02, bất đồng bộ: chuyển sang máy khác', () => {
+  setupEquipmentTests();
+
+  const MACHINES = [makeEquipmentDetail(), makeEquipmentDetail({ id: 102, serial_no: 'SN-0102' })];
+  const heading = () => document.querySelector('h1')?.textContent ?? null;
+
+  it('13-S15: đang mở hộp sửa máy 101 mà sang máy 102 thì không còn hộp', async () => {
+    const { router } = await openDetailPage({ details: MACHINES });
+    await clickReady(EDIT);
+    type(NOTE, 'Nháp của máy 101');
+    act(() => router().navigate('/thiet-bi/102'));
+    await waitForSafe(() => heading() === 'SN-0102', 'Phải hiện máy 102');
+    await settle();
+    expectSafe(noDialog(), 'Hộp của máy 101 phải mất');
+  });
+
+  it('13-S15: đang ở trang 2 nhật ký máy 101 mà sang máy 102 đã có trong cache thì về trang 1', async () => {
+    const { router, gets } = await openDetailPage({ details: MACHINES, log: manyLogs(21) });
+    // Máy 102 có sẵn trong cache thì các khối không bị gỡ lúc chờ, nên trang cũ mới có thể còn lại.
+    act(() => router().navigate('/thiet-bi/102'));
+    await waitForSafe(() => heading() === 'SN-0102', 'Phải hiện máy 102');
+    await settle();
+    act(() => router().navigate('/thiet-bi/101'));
+    await waitForSafe(() => heading() === 'SN-0101', 'Phải về máy 101');
+    await openPage(2);
+    await waitForSafe(() => currentPage() === '2', 'Nhật ký máy 101 phải ở trang 2');
+
+    act(() => router().navigate('/thiet-bi/102'));
+    await waitForSafe(() => heading() === 'SN-0102', 'Phải hiện lại máy 102');
+    await settle();
+    expectSafe(currentPage() === '1', 'Nhật ký máy 102 phải ở trang 1');
+    expectSafe(
+      gets('/equipment/102/log').every(({ query }) => query['page'] === 1),
+      'Không được đọc trang 2 của máy 102',
+    );
+  });
+
+  it('13-S15: [Hồi quy] chi tiết máy 101 về sau khi đã sang máy 102 thì chỉ hiện máy 102', async () => {
+    const held = createDeferred<void>();
+    const { gets } = mockEquipmentDetailApi({
+      details: MACHINES,
+      handler: (request, serve) =>
+        isDetailGet(request)
+          ? held.promise.then(() => {
+              advanceClock();
+              return serve();
+            })
+          : NOT_HANDLED,
+    });
+    const { router } = renderEquipmentDetail({ session: equipmentSession(DETAIL_PERMISSIONS) });
+    await waitForSafe(() => gets(DETAIL_PATH).length === 1, 'Chi tiết máy 101 phải đang chờ');
+    act(() => router().navigate('/thiet-bi/102'));
+    await waitForSafe(() => heading() === 'SN-0102', 'Phải hiện máy 102');
+    held.resolve();
+    await settle();
+    expectSafe(heading() === 'SN-0102' && !pageShows('SN-0101'), 'Chỉ được hiện máy 102');
   });
 });
 
@@ -443,6 +582,48 @@ describe('EQ-02, bất đồng bộ: lệnh ghi về muộn', () => {
     expectSafe(!cacheHolds(queryClient, CANARY), 'Phản hồi cũ không được vào cache');
     expectSafe(requests.length === before, 'Phản hồi cũ không được làm màn đọc lại');
     expectSafe(router().pathname === '/thiet-bi/101', 'Phải ở lại màn đang xem');
+  });
+
+  /** Mở hộp BIOS và bấm xem, phản hồi còn bị giữ. */
+  async function readBiosHeld() {
+    const held = createDeferred<unknown>();
+    const view = await openDetailPage({
+      details: [makeSensitiveDetail({ has_bios_password: true })],
+      handler: ({ path }) => (path === BIOS_PATH ? held.promise : NOT_HANDLED),
+    });
+    await clickReady(VIEW_BIOS);
+    fireEvent.click(within(dialog()).getByRole('button', { name: REVEAL }));
+    await waitForSafe(() => view.gets(BIOS_PATH).length === 1, 'Lệnh đọc BIOS phải đang chờ');
+    return { ...view, answer: () => held.resolve({ bios_password: CANARY }) };
+  }
+  const domHasCanary = () => document.documentElement.innerHTML.includes(CANARY);
+
+  it('13-S12: [Hồi quy] mật khẩu BIOS về sau khi đóng rồi mở lại hộp thì hộp mới vẫn chưa hiện gì', async () => {
+    const { answer, gets, queryClient } = await readBiosHeld();
+    fireEvent.click(within(dialog()).getAllByRole('button', { name: 'Đóng' })[0]!);
+    await waitForSafe(noDialog, 'Đang chờ vẫn phải đóng được hộp');
+    await clickReady(VIEW_BIOS);
+    answer();
+    await settle();
+
+    expectSafe(!domHasCanary(), 'Hộp mới không được hiện mật khẩu của lượt trước');
+    expectSafe(
+      !within(dialog()).getByRole<HTMLButtonElement>('button', { name: REVEAL }).disabled,
+      'Hộp mới phải chờ người dùng bấm xem',
+    );
+    expectSafe(gets(BIOS_PATH).length === 1, 'Mở lại hộp không được tự đọc mật khẩu');
+    expectSafe(!cacheHolds(queryClient, CANARY), 'Cache không được giữ mật khẩu');
+  });
+
+  it('13-S13: [Hồi quy] mật khẩu BIOS về sau khi đổi người thì không hiện, không vào cache', async () => {
+    const { answer, session, queryClient } = await readBiosHeld();
+    await switchUser(session, queryClient);
+    await waitForSafe(() => shownPanels().length === 7, 'Người mới phải thấy màn dựng lại');
+    answer();
+    await settle();
+    expectSafe(noDialog(), 'Hộp của người trước phải mất');
+    expectSafe(!domHasCanary(), 'DOM không được có mật khẩu');
+    expectSafe(!cacheHolds(queryClient, CANARY), 'Cache không được giữ mật khẩu');
   });
 
   it('13-S8: [Hồi quy] lệnh tạo về sau khi đổi người thì không sang chi tiết máy vừa tạo', async () => {
