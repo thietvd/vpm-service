@@ -42,6 +42,7 @@ import {
   useStaleFlow,
   type StaleResolutionChoice,
 } from './StaleVersionPanel';
+import { useReloadFocus } from './useReloadFocus';
 
 const INPUT_STYLES = { input: { fontSize: tokens.typography['body-lg'].fontSize } };
 
@@ -92,6 +93,8 @@ export interface CalendarFormModalProps {
   isSubmitting: boolean;
   submitError: unknown;
   staleDetectedSeq: number;
+  /** Lượt mở còn hiệu lực. Phạm vi đã đổi thì màn đóng hộp ngay trong lần gọi này. */
+  onCheckLive: () => boolean;
   onLoadLatest: () => Promise<WorkCalendarDto | null | undefined>;
   onRetryBase: () => void;
   onClose: () => void;
@@ -161,6 +164,7 @@ export function CalendarFormModal({
   isSubmitting,
   submitError,
   staleDetectedSeq,
+  onCheckLive,
   onLoadLatest,
   onRetryBase,
   onClose,
@@ -174,7 +178,7 @@ export function CalendarFormModal({
   );
   const [clientErrors, setClientErrors] = useState<Record<string, string>>({});
   const [dismissedError, setDismissedError] = useState<unknown>(null);
-  const flow = useStaleFlow<WorkCalendarDto>(staleDetectedSeq, onLoadLatest);
+  const flow = useStaleFlow<WorkCalendarDto>(staleDetectedSeq, onLoadLatest, onCheckLive);
 
   /** Theo nháp hiện hành, vì hàm gửi giữ từ trước có thể mang nháp cũ. */
   const expireKeepChoice = (now: Date) =>
@@ -311,11 +315,13 @@ export function CalendarFormModal({
   };
 
   const isReloading = baseStatus === 'loading';
+  const retryButtonRef = useReloadFocus(isReloading);
   const renderReload = (message: string) => (
     <AdminAlert
       variant="warning"
       action={
         <Button
+          ref={retryButtonRef}
           type="button"
           variant="default"
           className="vpm-touch-control"

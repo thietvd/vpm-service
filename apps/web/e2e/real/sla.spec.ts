@@ -1,3 +1,4 @@
+import type { Locator } from '@playwright/test';
 import type { AuditLogDto, SlaLevelDto, WorkCalendarDto } from '@vpm/shared';
 import { expectExactIdSet, expectNoOverflowInPageAndDialogs, expectSafe } from '../helpers';
 import { createCustomer } from './audit.fixture';
@@ -11,6 +12,7 @@ import {
   expectCellText,
   expectContainsText,
   expectCount,
+  expectEventually,
   expectInputValue,
   expectMobileChoiceFont,
   expectMobileInputFont,
@@ -1556,6 +1558,137 @@ test.describe('Real API E2E — SLA-02 Lịch làm việc và ngày lễ', () =>
       'Ngày lễ sau khi ghép hai phiên',
     );
     expectSafe(merged.version === 3, 'Ghép và lưu lại phải ra phiên bản 3');
+  });
+
+  test('U-03: bấm "Thử lại" bằng bàn phím: đang tải thì tiêu điểm vẫn trong hộp, tải lỗi thì về nút, không giành lại khi người dùng đã sang ô khác', async ({
+    adminSession,
+    apiCall,
+    withLiveServers,
+  }) => {
+    test.setTimeout(90_000);
+    const station = await safely(
+      () => createStationViaApi(apiCall, adminSession, stationInput(`Tram TD ${uniqueSuffix()}`)),
+      'Không tạo được trạm mẫu',
+    );
+    const scope = { customer_id: null, station_id: station.id };
+    await createCalendarViaApi(apiCall, adminSession, scope);
+    const page = await adminSession.context.newPage();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await withLiveServers(() => openCalendarsPage(page));
+
+    // Từ đây mỗi GET danh sách lịch chờ ca cho phép trả lỗi hoặc trả dữ liệu thật.
+    let gets = 0;
+    let settle: (outcome: 'error' | 'ok') => void = () => {};
+    await page.route('**/api/v1/sla/calendars', async (route) => {
+      if (route.request().method() !== 'GET') {
+        return route.fallback();
+      }
+      gets += 1;
+      const outcome = await new Promise<'error' | 'ok'>((resolve) => {
+        settle = resolve;
+      });
+      return outcome === 'ok'
+        ? route.fallback()
+        : route.fulfill({ status: 500, json: { code: 'INTERNAL_ERROR', message: 'e2e' } });
+    });
+
+    const dialog = await openCalendarDialog(page, scope, 'Sửa giờ làm');
+    await dialog.getByTestId('sla-calendar-weekday_end').fill('18:00');
+    // Có mạng lại thì danh sách tự tải lại. GET lỗi nên hộp hiện khối "Thử lại", nháp còn nguyên.
+    await page.context().setOffline(true);
+    await page.context().setOffline(false);
+    await expectEventually(() => Promise.resolve(gets === 1), 'Có mạng lại phải phát GET');
+    settle('error');
+    const retry = dialog.getByTestId('sla-calendar-retry-base');
+    await expectState(retry, 'enabled', 'Nút Thử lại sau khi GET lỗi');
+
+    const isFocused = (locator: Locator) =>
+      locator.evaluate((node) => node === document.activeElement, undefined, { timeout: 5_000 });
+    /** Chờ hai khung hình để trình duyệt xử lý xong việc bỏ tiêu điểm khỏi nút vừa bị khóa. */
+    const focusStaysInDialog = () =>
+      dialog.evaluate(async (node) => {
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return node.contains(document.activeElement);
+      });
+    const pressRetry = async (expectedGets: number) => {
+      await page.keyboard.press('Enter');
+      await expectEventually(
+        () => Promise.resolve(gets === expectedGets),
+        'Bấm Thử lại bằng bàn phím phải phát đúng một GET',
+      );
+      await expectState(retry, 'disabled', 'Nút Thử lại khi đang tải');
+    };
+
+    // Đang tải: tiêu điểm trong hộp, bấm thêm không phát GET.
+    await retry.focus();
+    await pressRetry(2);
+    expectSafe(await focusStaysInDialog(), 'Đang tải thì tiêu điểm phải vẫn trong hộp');
+    await page.keyboard.press('Enter');
+    await retry.dispatchEvent('click');
+    expectSafe(gets === 2, 'Đang tải thì bấm thêm không được phát GET');
+
+    // Tải lỗi: tiêu điểm ở nút, bấm được ngay bằng bàn phím.
+    settle('error');
+    await expectState(retry, 'enabled', 'Nút Thử lại sau lần tải lỗi thứ hai');
+    await expectEventually(() => isFocused(retry), 'Tải lỗi thì tiêu điểm phải ở nút Thử lại');
+    await pressRetry(3);
+
+    // Người dùng đã sang ô khác trong lúc tải thì không bị giành lại.
+    const start = dialog.getByTestId('sla-calendar-weekday_start');
+    await start.focus();
+    settle('error');
+    await expectState(retry, 'enabled', 'Nút Thử lại sau lần tải lỗi thứ ba');
+    await focusStaysInDialog();
+    expectSafe(await isFocused(start), 'Tiêu điểm phải ở lại ô người dùng đã chọn');
+
+    // Tải xong: khối biến mất, tiêu điểm vẫn trong hộp, nháp còn nguyên.
+    await retry.focus();
+    await pressRetry(4);
+    settle('ok');
+    await expectState(retry, 'hidden', 'Khối Thử lại sau khi tải xong');
+    expectSafe(await focusStaysInDialog(), 'Tải xong thì tiêu điểm phải vẫn trong hộp');
+    await expectInputValue(
+      dialog.getByTestId('sla-calendar-weekday_end'),
+      '18:00',
+      'Nháp sau khi tải lại',
+    );
+
+    // [Hồi quy] Đóng hộp bằng Escape lúc đang thử lại: GET về sau không lấy tiêu điểm của người dùng.
+    const reconnect = async (expectedGets: number) => {
+      await page.context().setOffline(true);
+      await page.context().setOffline(false);
+      await expectEventually(
+        () => Promise.resolve(gets === expectedGets),
+        'Có mạng lại phải phát GET',
+      );
+    };
+    const row = calendarRow(page, scope);
+    await reconnect(5);
+    settle('error');
+    await expectState(retry, 'enabled', 'Nút Thử lại trước khi đóng hộp');
+    await retry.focus();
+    await pressRetry(6);
+    await page.keyboard.press('Escape');
+    await expectState(dialog, 'hidden', 'Hộp sau khi bấm Escape');
+    const columns = page.getByRole('button', { name: 'Cột hiển thị' });
+    await columns.focus();
+    settle('ok');
+    await expectState(row, 'visible', 'Bảng sau khi GET về');
+    expectSafe(await isFocused(columns), 'GET về sau khi đóng hộp không được lấy tiêu điểm');
+
+    // Danh sách đang lỗi thì màn khóa nút mở hộp, nên hộp khác chỉ mở được khi GET là lần tải nền.
+    await openCalendarDialog(page, scope, 'Sửa giờ làm');
+    await reconnect(7);
+    await page.keyboard.press('Escape');
+    await expectState(dialog, 'hidden', 'Hộp sau khi bấm Escape lần hai');
+    await page.getByTestId('sla-calendar-create-btn').click();
+    const cancel = dialog.getByRole('button', { name: 'Hủy' });
+    await cancel.focus();
+    const loaded = page.waitForResponse('**/api/v1/sla/calendars');
+    settle('ok');
+    await loaded;
+    expectSafe(await focusStaysInDialog(), 'Hộp khác đang mở thì tiêu điểm phải vẫn trong hộp');
+    expectSafe(await isFocused(cancel), 'GET về khi hộp khác đang mở không được lấy tiêu điểm');
   });
 
   test('11-18: [Bố cục] bảng lịch, hộp tạo, hộp giờ làm, hộp ngày lễ 30 dòng và khối xung đột ở bốn khổ, ảnh vi/en', async ({

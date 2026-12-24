@@ -299,6 +299,19 @@ export function SlaLevelsPage() {
     const isCurrent = () =>
       getScopeGeneration() === expectedScope && activeModalRef.current?.openSeq === payload.openSeq;
 
+    /** Sau mỗi lần chờ: màn còn và vẫn lượt mở này. Phạm vi đã đổi thì đóng hộp ngay. */
+    const checkStillOpen = () => {
+      if (!mountedRef.current) {
+        return false;
+      }
+      if (getScopeGeneration() !== expectedScope) {
+        setModal(null);
+        setSubmitError(null);
+        return false;
+      }
+      return activeModalRef.current?.openSeq === payload.openSeq;
+    };
+
     if (!mountedRef.current || submittingRef.current || !isCurrent()) {
       return;
     }
@@ -330,15 +343,7 @@ export function SlaLevelsPage() {
           ? await mutations.create({ input: payload.input, expectedScope })
           : await mutations.update({ id: payload.id, input: payload.input, expectedScope });
 
-      if (!mountedRef.current) {
-        return;
-      }
-      if (getScopeGeneration() !== expectedScope) {
-        setModal(null);
-        setSubmitError(null);
-        return;
-      }
-      if (activeModalRef.current?.openSeq !== payload.openSeq) {
+      if (!checkStillOpen()) {
         return;
       }
 
@@ -354,12 +359,21 @@ export function SlaLevelsPage() {
         }
       } else if (result.status === 'error') {
         if (payload.kind === 'edit' && isStaleVersionError(result.error)) {
-          void queryClient.invalidateQueries({
-            queryKey: listKey,
-            exact: true,
-            refetchType: 'none',
-          });
-          setStaleDetectedSeq((prev) => prev + 1);
+          // GET nền phát trước 409 về sau sẽ xóa dấu cũ. Hủy nó trước, vì hủy đưa cache về trạng
+          // thái lúc GET bắt đầu, rồi mới đánh dấu cũ. Vẫn giữ khóa gửi trong lúc chờ.
+          await queryClient.cancelQueries({ queryKey: listKey, exact: true });
+          // Thế hệ đã đổi thì khóa này có thể đã dựng lại cho phạm vi mới: không đụng vào cache.
+          // Chỉ màn hay lượt đổi thì vẫn đánh dấu, vì bản trên máy chủ đã đổi thật.
+          if (getScopeGeneration() === expectedScope) {
+            void queryClient.invalidateQueries({
+              queryKey: listKey,
+              exact: true,
+              refetchType: 'none',
+            });
+          }
+          if (checkStillOpen()) {
+            setStaleDetectedSeq((prev) => prev + 1);
+          }
         } else {
           setSubmitError(result.error);
         }

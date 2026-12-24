@@ -77,10 +77,12 @@ export interface StaleFlow<T> {
  * Vòng đời xung đột của một hộp sửa. Mỗi lần chuyển pha tăng `seq`, nên mọi callback giữ từ
  * lượt trước đều hết tác dụng. `load` ném lỗi khi chưa có bản mới, trả null khi bản ghi không còn,
  * trả undefined khi lượt mở đã hết hiệu lực (hộp đóng, đổi phạm vi): khi đó không chuyển pha.
+ * `checkLive` trả lời trước khi tải: lượt mở không còn hiệu lực thì giữ nguyên pha và lượt, không gọi `load`.
  */
 export function useStaleFlow<T>(
   detectedSeq: number,
   load: () => Promise<T | null | undefined>,
+  checkLive: () => boolean,
 ): StaleFlow<T> {
   const [state, setState] = useState<StaleFlowState<T>>({ seq: 0, phase: null, latest: null });
   const [handledSeq, setHandledSeq] = useState(detectedSeq);
@@ -107,7 +109,7 @@ export function useStaleFlow<T>(
   };
 
   const loadLatest = async () => {
-    if (!isCurrent()) {
+    if (!isCurrent() || !checkLive()) {
       return;
     }
     moveTo({ kind: 'loading' }, null);

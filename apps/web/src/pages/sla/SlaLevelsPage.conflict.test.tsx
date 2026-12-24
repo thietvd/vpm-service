@@ -139,20 +139,20 @@ describe('SLA-01 SlaLevelsPage: nguồn chưa sẵn sàng, xung đột và lỗi
   });
 
   it.each([
-    { id: 'R-02b', order: 'hủy GET nền có revert ngay sau khi bấm Tải bản mới' },
-    { id: 'R-02c', order: 'GET nền xong với v3 trước khi bấm Tải bản mới' },
+    { id: 'R-02b', order: 'GET nền phát sau 409 bị hủy có revert ngay sau khi bấm Tải bản mới' },
+    { id: 'R-02c', order: 'GET nền phát sau 409 xong với v3 trước khi bấm Tải bản mới' },
   ])('$id: $order rồi hủy GET tải mới thì không nhận v3', async ({ id }) => {
     const put = createDeferred<SlaLevelDto>();
-    const backgroundGet = createDeferred<SlaLevelDto[]>();
     const loadGet = createDeferred<SlaLevelDto[]>();
+    const loadIndex = id === 'R-02b' ? 4 : 3;
     const api = mockLevelsApi(
       (index) =>
-        [
-          Promise.resolve([makeLevel()]),
-          backgroundGet.promise,
-          loadGet.promise,
-          Promise.resolve([makeLevel({ version: 4, tat_hours: 9 })]),
-        ][index - 1]!,
+        // R-02b có thêm một GET nền đang chờ (GET 3) trước GET tải bản mới.
+        index <= 2
+          ? Promise.resolve([makeLevel()])
+          : index <= loadIndex
+            ? loadGet.promise
+            : Promise.resolve([makeLevel({ version: 4, tat_hours: 9 })]),
       () => put.promise,
     );
     const queryClient = renderPage();
@@ -160,25 +160,22 @@ describe('SLA-01 SlaLevelsPage: nguồn chưa sẵn sàng, xung đột và lỗi
     changeInput('sla-without_part-response_hours', '1.5');
     fireEvent.click(saveButton());
 
-    // GET nền bắt đầu khi v3 còn hợp lệ nên trạng thái khôi phục của nó là v3 hợp lệ.
-    expect(queryClient.getQueryState(LIST_KEY)?.isInvalidated).toBe(false);
-    act(() => {
-      void queryClient.refetchQueries({ queryKey: LIST_KEY });
-    });
-    expect(api.gets).toBe(2);
     await act(async () => {
       put.reject(staleError());
       await put.promise.catch(() => {});
     });
 
     const loadButton = await screen.findByTestId('stale-load-latest');
-    if (id === 'R-02c') {
-      // GET nền gỡ dấu cũ mà 409 đã đặt, nên lúc bấm phải đánh dấu lại.
-      await act(async () => {
-        backgroundGet.resolve([makeLevel()]);
-        await backgroundGet.promise;
+    // GET nền phát sau 409 gỡ dấu cũ mà 409 đã đặt, nên lúc bấm phải đánh dấu lại.
+    await act(() => queryClient.refetchQueries({ queryKey: LIST_KEY }));
+    expect(api.gets).toBe(2);
+    expect(queryClient.getQueryState(LIST_KEY)?.isInvalidated).toBe(false);
+    if (id === 'R-02b') {
+      // GET này bắt đầu khi v3 lại hợp lệ nên trạng thái khôi phục của nó là v3 hợp lệ.
+      act(() => {
+        void queryClient.refetchQueries({ queryKey: LIST_KEY });
       });
-      expect(queryClient.getQueryState(LIST_KEY)?.isInvalidated).toBe(false);
+      expect(api.gets).toBe(3);
     }
     await act(async () => {
       fireEvent.click(loadButton);
@@ -186,7 +183,7 @@ describe('SLA-01 SlaLevelsPage: nguồn chưa sẵn sàng, xung đột và lỗi
         await queryClient.cancelQueries({ queryKey: ['sla'] }, { revert: true });
       }
     });
-    await waitFor(() => expect(api.gets).toBe(3));
+    await waitFor(() => expect(api.gets).toBe(loadIndex));
     await act(async () => {
       await queryClient.cancelQueries({ queryKey: ['sla'] }, { revert: true });
     });
@@ -209,6 +206,44 @@ describe('SLA-01 SlaLevelsPage: nguồn chưa sẵn sàng, xung đột và lỗi
       () => screen.queryByTestId('stale-merge') !== null,
       'Thử lại thành công thì được chọn Ghép',
     );
+    expect(api.writes).toHaveLength(1);
+  });
+
+  it('#177: GET nền phát trước 409 về muộn với v3 thì đóng, mở lại vẫn không dựng nháp từ v3', async () => {
+    const put = createDeferred<SlaLevelDto>();
+    const late = createDeferred<SlaLevelDto[]>();
+    const latest = makeLevel({ version: 4, tat_hours: 9 });
+    const api = mockLevelsApi(
+      (index) =>
+        [Promise.resolve([makeLevel()]), late.promise][index - 1] ?? Promise.resolve([latest]),
+      () => put.promise,
+    );
+    const queryClient = renderPage();
+    await openEdit();
+    changeInput('sla-without_part-response_hours', '1.5');
+    fireEvent.click(saveButton());
+    await waitForSafe(() => api.writes.length === 1, 'Phải gửi PUT');
+    act(() => {
+      void queryClient.refetchQueries({ queryKey: LIST_KEY });
+    });
+    expect(api.gets).toBe(2);
+    await act(async () => {
+      put.reject(staleError());
+      await put.promise.catch(() => {});
+    });
+    await screen.findByTestId('stale-load-latest');
+    await act(async () => {
+      late.resolve([makeLevel()]);
+      await late.promise;
+    });
+    fireEvent.click(saveButton('Hủy'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Sửa mức SLA Mức Vàng' }));
+    await screen.findByRole('dialog');
+    expect(screen.queryByTestId('sla-level-name')).toBeNull();
+    expect(saveButton().disabled).toBe(true);
+    fireEvent.click(screen.getByTestId('sla-level-retry-base'));
+    await screen.findByTestId('sla-level-name');
+    expect(inputValue('sla-without_part-tat_hours')).toBe('9');
     expect(api.writes).toHaveLength(1);
   });
 

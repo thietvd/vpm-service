@@ -682,7 +682,7 @@ describe('SLA-02 useStaleFlow', () => {
     const count = { renders: 0 };
     const view = renderHook(() => {
       count.renders += 1;
-      return useStaleFlow<WorkCalendarDto>(1, load);
+      return useStaleFlow<WorkCalendarDto>(1, load, () => true);
     }, options);
     act(() => {
       void view.result.current.loadLatest();
@@ -747,6 +747,44 @@ describe('SLA-02 useStaleFlow', () => {
     expect(result.current.phase).toStrictEqual({ kind: 'missing' });
   });
 
+  it.each([
+    { from: 'detected', settleFirst: false },
+    { from: 'load_error', settleFirst: true },
+  ])(
+    'R-04: lượt mở hết hiệu lực trước lúc tải ở pha $from: không phát tải, không đổi pha, không tăng lượt',
+    async ({ from, settleFirst }) => {
+      let live = true;
+      const load = vi.fn<Load>();
+      const count = { renders: 0 };
+      const { result, rerender } = renderHook(
+        ({ detectedSeq }) => {
+          count.renders += 1;
+          return useStaleFlow<WorkCalendarDto>(detectedSeq, load, () => live);
+        },
+        { initialProps: { detectedSeq: 0 } },
+      );
+      rerender({ detectedSeq: 1 });
+      if (settleFirst) {
+        load.mockRejectedValueOnce(new Error('GET lỗi'));
+        await act(() => result.current.loadLatest());
+      }
+      const held = result.current;
+      const calls = load.mock.calls.length;
+      const { renders } = count;
+      live = false;
+      await act(() => held.loadLatest());
+      expectSafe(load.mock.calls.length === calls, 'Lượt mở hết hiệu lực thì không được phát tải');
+      expect(result.current.phase).toStrictEqual({ kind: from });
+      expect(held.isCurrent()).toBe(true);
+      expect(count.renders).toBe(renders);
+      // Lượt không bị tăng nên chính callback đó vẫn tải được khi lượt mở còn hiệu lực.
+      live = true;
+      load.mockResolvedValueOnce(makeCalendar({ version: 6 }));
+      await act(() => held.loadLatest());
+      expect(result.current.phase).toStrictEqual({ kind: 'loaded' });
+    },
+  );
+
   it('R-04: dưới StrictMode hook vẫn tải được, gỡ rồi thì hết hiệu lực', async () => {
     const { result, unmount, settle } = startLoading({ reactStrictMode: true });
     await settle(makeCalendar({ version: 4 }));
@@ -763,7 +801,7 @@ describe('SLA-02 useStaleFlow', () => {
       .fn<() => Promise<WorkCalendarDto | null>>()
       .mockReturnValueOnce(first.promise)
       .mockReturnValueOnce(second.promise);
-    const { result } = renderHook(() => useStaleFlow<WorkCalendarDto>(1, load));
+    const { result } = renderHook(() => useStaleFlow<WorkCalendarDto>(1, load, () => true));
     act(() => {
       void result.current.loadLatest();
     });
