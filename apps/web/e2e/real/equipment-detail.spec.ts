@@ -1,5 +1,14 @@
 import type { APIResponse, Page as PwPage } from '@playwright/test';
-import type { ContactDto, EquipmentDetailDto, SlaLevelDto } from '@vpm/shared';
+import {
+  type AuditLogDto,
+  type ContactDto,
+  EQUIPMENT_SENSITIVE_FIELDS,
+  type EquipmentBiosPasswordDto,
+  type EquipmentDetailDto,
+  type EquipmentSensitiveField,
+  type Page,
+  type SlaLevelDto,
+} from '@vpm/shared';
 import { expectExactIdSet, expectSafe } from '../helpers';
 import { createContact as createContactRaw } from './audit.fixture';
 import {
@@ -13,21 +22,25 @@ import {
 } from './customers.fixture';
 import {
   getEquipmentViaApi,
+  importPricesViaExcel,
   openEquipmentDetail,
   putBodyOfEquipment,
   putContactsViaApi,
+  putEquipmentViaApi,
 } from './equipment-detail.fixture';
 import {
   afterEquipmentList,
   createEquipmentViaApi,
+  createReadyUser,
   listParams,
   openEquipmentPage,
   readEquipmentRowIds,
   readSlaLevels,
   sameParams,
+  signInOnOpenPage,
   trackParams,
 } from './equipment.fixture';
-import { expect, type RealSession, test } from './fixture';
+import { expect, fillSecret, type RealSession, test } from './fixture';
 import {
   type ApiCallFn,
   createAndLoginRoleUser,
@@ -42,10 +55,13 @@ import {
   expectState,
   expectText,
   fillField,
+  pageKeepsText,
   pickOption,
   readErrorCode,
   readInputValue,
   safely,
+  setCheckedSafely,
+  trackGets,
   uniqueSuffix,
 } from './users.fixture';
 
@@ -127,6 +143,139 @@ async function expectSevenPanels(page: PwPage): Promise<void> {
 const openEdit = (page: PwPage) => openDialogBy(page, button(page, 'Sửa thiết bị'), 'Sửa thiết bị');
 const openContacts = (page: PwPage) =>
   openDialogBy(page, button(page, 'Gắn liên hệ'), 'Gắn liên hệ');
+
+type Prices = Readonly<Record<EquipmentSensitiveField, string>>;
+const PRICES_BEFORE: Prices = {
+  list_price: '71234567.25',
+  sales_price: '62345678.5',
+  settlement_price: '53456789.75',
+  cost_price: '44567890',
+};
+const PRICES_AFTER: Prices = {
+  list_price: '81234567.25',
+  sales_price: '72345678.5',
+  settlement_price: '63456789.75',
+  cost_price: '54567890',
+};
+
+const hasPrices = (dto: EquipmentDetailDto, prices: Prices): boolean =>
+  EQUIPMENT_SENSITIVE_FIELDS.every((field) => dto[field] === Number(prices[field]));
+
+/** Chữ của một vùng, gồm cả giá trị đang nằm trong ô nhập. */
+async function readAllText(scope: PwLocator, label: string): Promise<string> {
+  return safely(
+    () =>
+      scope.evaluate((el) =>
+        [
+          el.textContent ?? '',
+          ...Array.from(el.querySelectorAll('input, textarea'), (item) =>
+            item instanceof HTMLInputElement || item instanceof HTMLTextAreaElement
+              ? item.value
+              : '',
+          ),
+        ].join(' | '),
+      ),
+    `Không đọc được chữ: ${label}`,
+  );
+}
+
+/** Không có chữ "giá" (trừ "giá trị"), tên trường giá hay con số nào của hai bộ giá. */
+function mentionsPrice(text: string): boolean {
+  const digits = text.replace(/[.,\s]/g, '');
+  return (
+    /(?<!\p{L})giá(?!\p{L}| trị)/iu.test(text) ||
+    EQUIPMENT_SENSITIVE_FIELDS.some((field) => text.includes(field)) ||
+    [PRICES_BEFORE, PRICES_AFTER].some((prices) =>
+      Object.values(prices).some((price) => digits.includes(price.split('.')[0] ?? price)),
+    )
+  );
+}
+
+interface LogCells {
+  field: string;
+  before: string;
+  after: string;
+}
+
+/** Các dòng giá trong khối nhật ký ở khổ máy tính. Chỉ so trong `expectSafe`. */
+async function readPriceLog(page: PwPage): Promise<LogCells[]> {
+  const cells = await safely(
+    () =>
+      page
+        .getByTestId('equipment-log')
+        .getByTestId('audit-log-row')
+        .evaluateAll((items) =>
+          items.map((item) => {
+            const read = (col: string) =>
+              item.querySelector(`[data-audit-col="${col}"]`)?.textContent ?? '';
+            return { field: read('field'), before: read('old_value'), after: read('new_value') };
+          }),
+        ),
+    'Không đọc được khối nhật ký',
+  );
+  return cells.filter(({ field }) => EQUIPMENT_SENSITIVE_FIELDS.some((item) => item === field));
+}
+
+async function readLogViaApi(
+  apiCall: ApiCallFn,
+  session: RealSession,
+  id: number,
+): Promise<AuditLogDto[]> {
+  const res = await apiCall(session, 'GET', `/equipment/${id}/log?page=1&page_size=200`);
+  expect(res.status(), 'GET /equipment/:id/log phải trả 200').toBe(200);
+  return (await readJson<Page<AuditLogDto>>(res, 'GET /equipment/:id/log')).items;
+}
+
+/** Mỗi lần gọi máy chủ ghi thêm một dòng "đã xem". */
+async function readBiosViaApi(
+  apiCall: ApiCallFn,
+  session: RealSession,
+  id: number,
+): Promise<string | null> {
+  const res = await apiCall(session, 'GET', `/equipment/${id}/bios-password`);
+  expect(res.status(), 'GET /equipment/:id/bios-password phải trả 200').toBe(200);
+  return (await readJson<EquipmentBiosPasswordDto>(res, 'GET /equipment/:id/bios-password'))
+    .bios_password;
+}
+
+/** Tự dựng, có khoảng trắng hai đầu và giữa. */
+const newBios = () => `  ${uniqueSuffix()} ${uniqueSuffix()}  `;
+
+const viewedCount = (log: readonly AuditLogDto[]) =>
+  log.filter(({ field }) => field === 'BIOS_PASSWORD_VIEWED').length;
+
+const openBios = (page: PwPage) =>
+  openDialogBy(page, button(page, 'Xem mật khẩu BIOS'), 'Xem mật khẩu BIOS');
+
+/** Hộp BIOS có hai nút tên "Đóng": nút X ở đầu hộp và nút ở cuối. */
+const biosFooterClose = (dialog: PwLocator, name = 'Đóng') =>
+  button(dialog.locator('.mantine-Modal-body'), name);
+
+async function revealBios(dialog: PwLocator): Promise<string> {
+  await clickSafely(button(dialog, 'Hiện mật khẩu'), 'Hiện mật khẩu');
+  const value = dialog.getByTestId('bios-password');
+  await expectState(value, 'visible', 'Mật khẩu BIOS');
+  return safely(
+    async () => (await value.textContent({ timeout: 5_000 })) ?? '',
+    'Không đọc được mật khẩu BIOS',
+  );
+}
+
+/** Mọi thứ của máy, trừ ghi chú và những gì tự đổi theo mỗi lần lưu. */
+const withoutNote = (dto: EquipmentDetailDto): string =>
+  JSON.stringify({ ...dto, note: null, version: 0, updated_at: null });
+
+/** Sửa riêng ghi chú trên màn rồi lưu. */
+async function saveNote(page: PwPage, note: string): Promise<void> {
+  const dialog = await openEdit(page);
+  await fillField(dialog, 'Ghi chú', note);
+  await saveAndClose(dialog);
+  await expectState(
+    page.getByTestId('equipment-basic').getByText(note, { exact: true }),
+    'visible',
+    'Ghi chú mới ở khối cơ bản',
+  );
+}
 
 test.describe('Real API E2E — EQ-02 Chi tiết, tạo, sửa thiết bị', () => {
   // Ca hỏng thì Playwright chụp cây ARIA của trang còn mở vào error-context.md.
@@ -498,5 +647,485 @@ test.describe('Real API E2E — EQ-02 Chi tiết, tạo, sửa thiết bị', ()
     } finally {
       await coord.close();
     }
+  });
+
+  test('13-E6: sửa máy trên màn giữ nguyên giá và BIOS, màn không hiện giá, chỉ nhật ký có giá theo quyền', async ({
+    adminSession,
+    apiCall,
+    browser,
+    loginSession,
+    withLiveServers,
+  }) => {
+    test.setTimeout(120_000);
+    const suffix = uniqueSuffix();
+    const tree = await createFourLevelStationTree(apiCall, adminSession, suffix);
+    const customer = await createCustomer(apiCall, adminSession, `Khách ${suffix}`);
+    const { id, serial_no } = await createEquipmentViaApi(apiCall, adminSession, {
+      serial_no: `SN-${suffix}`,
+      customer_id: customer.id,
+      station_id: tree.level1.id,
+    });
+    const bios = newBios();
+    await putEquipmentViaApi(
+      apiCall,
+      adminSession,
+      id,
+      putBodyOfEquipment(await getEquipmentViaApi(apiCall, adminSession, id), {
+        bios_password: bios,
+      }),
+    );
+    const importPrices = (prices: Prices) =>
+      importPricesViaExcel(apiCall, adminSession, {
+        serial_no,
+        customer_name: customer.name,
+        station_name: tree.level1.name,
+        prices,
+      });
+    await importPrices(PRICES_BEFORE);
+    expectSafe(
+      hasPrices(await getEquipmentViaApi(apiCall, adminSession, id), PRICES_BEFORE),
+      'Nhập Excel xong phải có đủ bốn giá',
+    );
+
+    const page = await adminSession.context.newPage();
+    await withLiveServers(() => openEquipmentDetail(page, id));
+    const expectNoPrice = async (scope: PwLocator, label: string) =>
+      expectSafe(!mentionsPrice(await readAllText(scope, label)), `${label} không được có giá`);
+    await expectNoPrice(page.getByTestId('equipment-basic'), 'Khối cơ bản');
+    await expectNoPrice(page.getByTestId('equipment-install'), 'Khối lắp đặt');
+    const dialog = await openEdit(page);
+    await expectNoPrice(dialog, 'Hộp sửa');
+    const note = `Ghi chú ${suffix}`;
+    await fillField(dialog, 'Ghi chú', note);
+    await saveAndClose(dialog);
+    await expectState(
+      page.getByTestId('equipment-basic').getByText(note, { exact: true }),
+      'visible',
+      'Ghi chú mới ở khối cơ bản',
+    );
+    const edited = await getEquipmentViaApi(apiCall, adminSession, id);
+    expectSafe(edited.note === note, 'Ghi chú mới phải được lưu');
+    expectSafe(hasPrices(edited, PRICES_BEFORE), 'Sửa trên màn không được đổi giá');
+    expectSafe(
+      (await readBiosViaApi(apiCall, adminSession, id)) === bios,
+      'Sửa trên màn không được đổi mật khẩu BIOS',
+    );
+
+    await importPrices(PRICES_AFTER);
+    await withLiveServers(() => openEquipmentDetail(page, id));
+    await expectEventually(async () => {
+      const log = await readPriceLog(page);
+      return EQUIPMENT_SENSITIVE_FIELDS.every((field) =>
+        log.some(
+          (item) =>
+            item.field === field &&
+            item.before === PRICES_BEFORE[field] &&
+            item.after === PRICES_AFTER[field],
+        ),
+      );
+    }, 'Nhật ký của người xem được giá phải có đủ giá cũ và giá mới');
+    expectSafe(
+      mentionsPrice(await readAllText(page.getByTestId('equipment-log'), 'Khối nhật ký')),
+      'Phép tìm giá phải nhận ra giá ở khối nhật ký',
+    );
+    await expectNoPrice(page.getByTestId('equipment-basic'), 'Khối cơ bản sau khi đổi giá');
+    await page.close();
+
+    const coord = await createAndLoginRoleUser(browser, apiCall, loginSession, adminSession, {
+      username: `coord.${suffix}`,
+      full_name: `Điều Phối ${suffix}`,
+      role_codes: ['COORD'],
+      station_ids: [tree.level1.id],
+      all_stations: false,
+    });
+    try {
+      const coordPage = await coord.session.context.newPage();
+      await withLiveServers(() => openEquipmentDetail(coordPage, id));
+      await expectEventually(async () => {
+        const log = await readPriceLog(coordPage);
+        return EQUIPMENT_SENSITIVE_FIELDS.every((field) =>
+          log.some((item) => item.field === field && item.before === '***' && item.after === '***'),
+        );
+      }, 'Nhật ký của COORD phải che cả giá cũ và giá mới');
+      const digits = (await readAllText(coordPage.getByRole('main'), 'Màn của COORD')).replace(
+        /[.,\s]/g,
+        '',
+      );
+      expectSafe(
+        [PRICES_BEFORE, PRICES_AFTER].every((prices) =>
+          Object.values(prices).every((price) => !digits.includes(price.split('.')[0] ?? price)),
+        ),
+        'Màn của COORD không được có con số nào của giá',
+      );
+      await coordPage.close();
+    } finally {
+      await coord.close();
+    }
+  });
+
+  test('13-E7: BIOS đặt có khoảng trắng thì xem đúng nguyên văn và ghi một dòng, sửa ô khác vẫn giữ, xóa có xác nhận', async ({
+    adminSession,
+    apiCall,
+    withLiveServers,
+  }) => {
+    test.setTimeout(120_000);
+    const suffix = uniqueSuffix();
+    const tree = await createFourLevelStationTree(apiCall, adminSession, suffix);
+    const customer = await createCustomer(apiCall, adminSession, `Khách ${suffix}`);
+    const { id } = await createEquipmentViaApi(apiCall, adminSession, {
+      serial_no: `SN-${suffix}`,
+      customer_id: customer.id,
+      station_id: tree.level1.id,
+    });
+    const bios = newBios();
+    const page = await adminSession.context.newPage();
+    await withLiveServers(() => openEquipmentDetail(page, id));
+    const biosState = (text: string) =>
+      page.getByTestId('equipment-basic').getByText(text, { exact: true });
+    const pickMode = (dialog: PwLocator, mode: string) =>
+      clickSafely(
+        dialog.getByRole('radiogroup').getByText(mode, { exact: true }),
+        `Mật khẩu BIOS: ${mode}`,
+      );
+    await expectState(biosState('Chưa đặt'), 'visible', 'Máy chưa đặt BIOS');
+
+    let dialog = await openEdit(page);
+    await pickMode(dialog, 'Đặt mới');
+    await fillSecret(
+      dialog.getByLabel('Mật khẩu BIOS mới', { exact: true }),
+      bios,
+      'Mật khẩu BIOS mới',
+    );
+    await saveAndClose(dialog);
+    await expectState(biosState('Đã đặt'), 'visible', 'Máy đã đặt BIOS');
+    expectSafe(
+      viewedCount(await readLogViaApi(apiCall, adminSession, id)) === 0,
+      'Đặt mật khẩu chưa phải là xem',
+    );
+
+    dialog = await openBios(page);
+    expectSafe((await revealBios(dialog)) === bios, 'Mật khẩu BIOS phải đúng nguyên văn');
+    const log = await readLogViaApi(apiCall, adminSession, id);
+    expectSafe(viewedCount(log) === 1, 'Một lần xem phải ghi đúng một dòng nhật ký');
+    expectSafe(!JSON.stringify(log).includes(bios.trim()), 'Nhật ký không được chứa mật khẩu BIOS');
+    await clickSafely(biosFooterClose(dialog), 'Đóng hộp BIOS');
+    await expectState(dialog, 'hidden', 'Hộp BIOS');
+
+    await expectState(button(page, 'Sửa thiết bị'), 'enabled', 'Nút Sửa thiết bị');
+    await saveNote(page, `Ghi chú ${suffix}`);
+    expectSafe(
+      (await readBiosViaApi(apiCall, adminSession, id)) === bios,
+      'Sửa ô khác thì mật khẩu BIOS phải giữ nguyên',
+    );
+
+    await expectState(button(page, 'Sửa thiết bị'), 'enabled', 'Nút Sửa thiết bị');
+    dialog = await openEdit(page);
+    await pickMode(dialog, 'Xóa');
+    await clickSafely(button(dialog, 'Lưu'), 'Lưu khi chưa xác nhận xóa');
+    await expectState(
+      dialog.getByText('Đánh dấu xác nhận trước khi xóa.', { exact: true }),
+      'visible',
+      'Câu nhắc xác nhận',
+    );
+    const kept = await getEquipmentViaApi(apiCall, adminSession, id);
+    expectSafe(kept.has_bios_password, 'Chưa xác nhận thì chưa được xóa');
+    await setCheckedSafely(
+      dialog.getByRole('checkbox', {
+        name: 'Tôi muốn xóa mật khẩu BIOS của máy này',
+        exact: true,
+      }),
+      true,
+      'Xác nhận xóa',
+    );
+    await saveAndClose(dialog);
+    await expectState(biosState('Chưa đặt'), 'visible', 'Máy đã xóa BIOS');
+    expectSafe(
+      (await readBiosViaApi(apiCall, adminSession, id)) === null,
+      'Xóa có xác nhận thì máy không còn mật khẩu BIOS',
+    );
+    await page.close();
+  });
+
+  test('13-E8: đóng hộp BIOS rồi người khác đăng nhập trên cùng tab thì trang không còn mật khẩu', async ({
+    adminSession,
+    apiCall,
+    browser,
+    loginSession,
+    loginWithPermissions,
+    withLiveServers,
+  }) => {
+    test.setTimeout(120_000);
+    const suffix = uniqueSuffix();
+    const tree = await createFourLevelStationTree(apiCall, adminSession, suffix);
+    const customer = await createCustomer(apiCall, adminSession, `Khách ${suffix}`);
+    const { id } = await createEquipmentViaApi(apiCall, adminSession, {
+      serial_no: `SN-${suffix}`,
+      customer_id: customer.id,
+      station_id: tree.level1.id,
+    });
+    const bios = newBios();
+    await putEquipmentViaApi(
+      apiCall,
+      adminSession,
+      id,
+      putBodyOfEquipment(await getEquipmentViaApi(apiCall, adminSession, id), {
+        bios_password: bios,
+      }),
+    );
+    const second = await createReadyUser(browser, apiCall, loginSession, adminSession, {
+      username: `dieuphoi.b.${suffix}`,
+      full_name: `Điều Phối B ${suffix}`,
+      role_codes: ['COORD'],
+      station_ids: [tree.level1.id],
+      all_stations: false,
+    });
+    const first = await loginWithPermissions({
+      permissions: ['equipment.view', 'equipment.view_sensitive'],
+    });
+    const page = await first.context.newPage();
+    await withLiveServers(() => openEquipmentDetail(page, id));
+    // Phần không có khoảng trắng hai đầu, để bắt cả bản đã bị cắt.
+    const keepsBios = () => pageKeepsText(page, bios.trim());
+    const dialog = await openBios(page);
+    expectSafe((await revealBios(dialog)) === bios, 'Mật khẩu BIOS phải đúng nguyên văn');
+    expectSafe(await keepsBios(), 'Phép tìm phải thấy mật khẩu khi hộp còn mở');
+    await clickSafely(biosFooterClose(dialog), 'Đóng hộp BIOS');
+    await expectState(dialog, 'hidden', 'Hộp BIOS');
+    expectSafe(!(await keepsBios()), 'Đóng hộp thì trang không được còn mật khẩu');
+
+    await clickSafely(
+      page.locator('nav').getByRole('link', { name: 'Tài khoản', exact: true }),
+      'Tài khoản',
+    );
+    await expectPath(page, '/tai-khoan');
+    await clickSafely(
+      page.getByRole('main').getByRole('button', { name: 'Đăng xuất', exact: true }),
+      'Đăng xuất',
+    );
+    await expectPath(page, '/dang-nhap');
+    expectSafe(!(await keepsBios()), 'Đăng xuất rồi thì trang không được còn mật khẩu');
+    await signInOnOpenPage(page, second);
+    await page.goBack();
+    await expectPath(page, `/thiet-bi/${id}`);
+    await expectState(page.getByTestId('equipment-basic'), 'visible', 'Khối cơ bản của người mới');
+    await expectCount(button(page, 'Xem mật khẩu BIOS'), 0, 'Nút xem BIOS của người mới');
+    await expectCount(page.getByRole('dialog'), 0, 'Hộp còn mở');
+    expectSafe(!(await keepsBios()), 'Người mới không được thấy mật khẩu của người trước');
+    await page.close();
+  });
+
+  test('13-E9 [Hồi quy]: COORD, WEB thiếu quyền nhạy cảm và APP không nhận giá, không đọc hay ghi được trường nhạy cảm', async ({
+    adminSession,
+    apiCall,
+    browser,
+    loginSession,
+    loginWithPermissions,
+  }) => {
+    test.setTimeout(120_000);
+    const suffix = uniqueSuffix();
+    const tree = await createFourLevelStationTree(apiCall, adminSession, suffix);
+    const customer = await createCustomer(apiCall, adminSession, `Khách ${suffix}`);
+    const { id, serial_no } = await createEquipmentViaApi(apiCall, adminSession, {
+      serial_no: `SN-${suffix}`,
+      customer_id: customer.id,
+      station_id: tree.level1.id,
+    });
+    const bios = newBios();
+    await putEquipmentViaApi(
+      apiCall,
+      adminSession,
+      id,
+      putBodyOfEquipment(await getEquipmentViaApi(apiCall, adminSession, id), {
+        bios_password: bios,
+      }),
+    );
+    for (const prices of [PRICES_BEFORE, PRICES_AFTER]) {
+      await importPricesViaExcel(apiCall, adminSession, {
+        serial_no,
+        customer_name: customer.name,
+        station_name: tree.level1.name,
+        prices,
+      });
+    }
+
+    const coord = await createAndLoginRoleUser(browser, apiCall, loginSession, adminSession, {
+      username: `coord.${suffix}`,
+      full_name: `Điều Phối ${suffix}`,
+      role_codes: ['COORD'],
+      station_ids: [tree.level1.id],
+      all_stations: false,
+    });
+    try {
+      const sessions = [
+        { label: 'COORD', session: coord.session, canWrite: false },
+        {
+          label: 'WEB thiếu quyền nhạy cảm',
+          session: await loginWithPermissions({
+            permissions: ['equipment.view', 'equipment.manage'],
+            clientType: 'WEB',
+          }),
+          canWrite: true,
+        },
+        {
+          label: 'APP có đủ quyền',
+          session: await loginWithPermissions({
+            permissions: ['equipment.view', 'equipment.manage', 'equipment.view_sensitive'],
+            clientType: 'APP',
+          }),
+          canWrite: true,
+        },
+      ];
+      for (const { label, session, canWrite } of sessions) {
+        const machine = await getEquipmentViaApi(apiCall, session, id);
+        expectSafe(
+          EQUIPMENT_SENSITIVE_FIELDS.every((field) => !Object.hasOwn(machine, field)) &&
+            !Object.hasOwn(machine, 'bios_password'),
+          `${label}: chi tiết máy không được có khóa giá hay BIOS`,
+        );
+        const log = await readLogViaApi(apiCall, session, id);
+        const priceRows = log.filter(({ field }) =>
+          EQUIPMENT_SENSITIVE_FIELDS.some((item) => item === field),
+        );
+        expectSafe(
+          EQUIPMENT_SENSITIVE_FIELDS.every((field) =>
+            priceRows.some(
+              (item) =>
+                item.field === field && item.old_value === '***' && item.new_value === '***',
+            ),
+          ) &&
+            priceRows.every(
+              ({ old_value, new_value }) =>
+                (old_value === null || old_value === '***') && new_value === '***',
+            ),
+          `${label}: nhật ký phải che cả giá cũ và giá mới`,
+        );
+        await expectForbidden(
+          await apiCall(session, 'GET', `/equipment/${id}/bios-password`),
+          `${label}: đọc BIOS phải trả 403`,
+        );
+        if (!canWrite) {
+          continue;
+        }
+        for (const [name, patch] of [
+          ['một giá null', { list_price: null }],
+          ['BIOS mới', { bios_password: newBios() }],
+          ['BIOS null', { bios_password: null }],
+        ] as const) {
+          await expectForbidden(
+            await apiCall(session, 'PUT', `/equipment/${id}`, {
+              data: putBodyOfEquipment(machine, patch),
+            }),
+            `${label}: gửi ${name} phải trả 403`,
+          );
+        }
+        const note = `Ghi chú của ${label}`;
+        const saved = await putEquipmentViaApi(
+          apiCall,
+          session,
+          id,
+          putBodyOfEquipment(machine, { note }),
+        );
+        expectSafe(
+          saved.note === note &&
+            EQUIPMENT_SENSITIVE_FIELDS.every((field) => !Object.hasOwn(saved, field)),
+          `${label}: ghi thường phải được, phản hồi không có khóa giá`,
+        );
+        expectSafe(
+          hasPrices(await getEquipmentViaApi(apiCall, adminSession, id), PRICES_AFTER),
+          `${label}: ghi thường không được đổi giá gốc`,
+        );
+      }
+      expectSafe(
+        (await readBiosViaApi(apiCall, adminSession, id)) === bios,
+        'Mật khẩu BIOS gốc phải còn nguyên',
+      );
+    } finally {
+      await coord.close();
+    }
+  });
+
+  test('13-E10: thiếu customer.view hoặc sla.manage vẫn sửa được ghi chú, không đổi ô bị khóa, không gọi nguồn bị cấm', async ({
+    adminSession,
+    apiCall,
+    loginWithPermissions,
+    withLiveServers,
+  }) => {
+    test.setTimeout(120_000);
+    const suffix = uniqueSuffix();
+    const tree = await createFourLevelStationTree(apiCall, adminSession, suffix);
+    const customer = await createCustomer(apiCall, adminSession, `Khách ${suffix}`);
+    const branch = await createBranch(apiCall, adminSession, customer.id, `Nhánh ${suffix}`);
+    const contact = await createContact(apiCall, adminSession, customer.id, `Liên hệ ${suffix}`);
+    const level = await createSlaLevel(apiCall, adminSession, `Mức ${suffix}`);
+    const { id } = await createEquipmentViaApi(apiCall, adminSession, {
+      serial_no: `SN-${suffix}`,
+      customer_id: customer.id,
+      branch_id: branch.id,
+      station_id: tree.level1.id,
+      sla_level_id: level,
+    });
+    await putContactsViaApi(apiCall, adminSession, id, {
+      contact_ids: [contact.id],
+      base_contact_ids: [],
+    });
+
+    const editAs = async (
+      session: RealSession,
+      lockedFields: readonly string[],
+      deniedSource: '/customers' | '/sla',
+      label: string,
+    ) => {
+      const before = await getEquipmentViaApi(apiCall, adminSession, id);
+      const page = await session.context.newPage();
+      const gets = trackGets(page);
+      await withLiveServers(() => openEquipmentDetail(page, id));
+      const dialog = await openEdit(page);
+      for (const name of lockedFields) {
+        await expectState(
+          dialog.getByRole('combobox', { name, exact: true }),
+          'disabled',
+          `${label}: ô ${name}`,
+        );
+      }
+      const note = `${label} ${suffix}`;
+      await fillField(dialog, 'Ghi chú', note);
+      await saveAndClose(dialog);
+      await expectState(
+        page.getByTestId('equipment-basic').getByText(note, { exact: true }),
+        'visible',
+        `${label}: ghi chú mới`,
+      );
+      expectSafe(gets(deniedSource) === 0, `${label}: không được gọi nguồn bị cấm`);
+      expectSafe(gets('/equipment') > 0, `${label}: phép đếm GET phải hoạt động`);
+      const after = await getEquipmentViaApi(apiCall, adminSession, id);
+      expectSafe(
+        after.note === note && after.version === before.version + 1,
+        `${label}: ghi chú phải được lưu đúng một lần`,
+      );
+      expectSafe(
+        withoutNote(after) === withoutNote(before),
+        `${label}: khách, chi nhánh, liên hệ, mức SLA và các ô khác phải giữ nguyên`,
+      );
+      await page.close();
+    };
+
+    const noCustomer = await loginWithPermissions({
+      permissions: ['equipment.view', 'equipment.manage', 'sla.manage'],
+    });
+    await editAs(noCustomer, ['Khách hàng', 'Chi nhánh'], '/customers', 'Thiếu customer.view');
+    const noSla = await loginWithPermissions({
+      permissions: ['equipment.view', 'equipment.manage', 'customer.view'],
+    });
+    await editAs(noSla, ['Mức SLA'], '/sla', 'Thiếu sla.manage');
+    await setSlaLevelActive(apiCall, adminSession, level, false);
+    await editAs(noSla, ['Mức SLA'], '/sla', 'Thiếu sla.manage, mức đã ngừng');
+    const final = await getEquipmentViaApi(apiCall, adminSession, id);
+    expectSafe(
+      final.customer_id === customer.id &&
+        final.branch_id === branch.id &&
+        final.sla_level_id === level,
+      'Khách, chi nhánh và mức SLA phải là giá trị dựng ban đầu',
+    );
+    expectExactIdSet(idsOf(final.contacts), [contact.id], 'Liên hệ của máy');
   });
 });
