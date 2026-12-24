@@ -4,11 +4,6 @@ import { isStaleVersionError } from '../../api/stale-version';
 import type { CustomerWriteBase } from '../../queries/customers';
 import type { ScopedWriteResult } from '../../queries/scoped-write';
 
-interface NamedRecord {
-  id: number;
-  name: string;
-}
-
 /** `base` là bản đang hiện lúc bấm Sửa. Hộp chốt một lần, GET nền không thay. */
 export type RecordModalTarget<T> =
   | { kind: 'create'; openSeq: number; scope: number }
@@ -63,16 +58,22 @@ export function useReloadAck({ queryKey, query, isDenied, write }: UseReloadAckO
   };
 }
 
+export interface UseRecordModalOptions extends UseReloadAckOptions {
+  /** Lỗi nào nghĩa là bản gốc của hộp đã cũ. Mặc định chỉ có `STALE_VERSION`. */
+  isConflict?: (error: unknown) => boolean;
+}
+
 /**
  * Hộp tạo, sửa của một khối, khóa ghi và thông báo sau ghi. Mỗi khối có nguồn đọc và khóa ghi
  * riêng, nên khối này chờ tải lại không ảnh hưởng khối khác.
  */
-export function useRecordModal<T extends NamedRecord>({
+export function useRecordModal<T extends { id: number }>({
   queryKey,
   query,
   isDenied,
   write,
-}: UseReloadAckOptions) {
+  isConflict = isStaleVersionError,
+}: UseRecordModalOptions) {
   const queryClient = useQueryClient();
   const { syncState, scopeGenAtRender, deps } = write;
   const { needsReload } = useReloadAck({ queryKey, query, isDenied, write });
@@ -173,7 +174,7 @@ export function useRecordModal<T extends NamedRecord>({
         setSaved({ record: result.data, scope: expectedScope });
         setModal(null);
       } else if (result.status === 'error') {
-        if (targetId !== null && isStaleVersionError(result.error)) {
+        if (targetId !== null && isConflict(result.error)) {
           // Đánh dấu cũ trước, để hộp không lấy nhầm bản đang có trong cache.
           void queryClient.invalidateQueries({ queryKey, exact: true });
           setConflictSeq(openSeq);

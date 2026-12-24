@@ -37,6 +37,16 @@ export {
   type EquipmentExportQuery,
 } from './endpoints/equipment.js';
 export {
+  getEquipment,
+  getEquipmentModules,
+  getEquipmentTickets,
+  getEquipmentLog,
+  getEquipmentBiosPassword,
+  createEquipment,
+  updateEquipment,
+  updateEquipmentContacts,
+} from './endpoints/equipment-detail.js';
+export {
   listSlaLevels,
   createSlaLevel,
   updateSlaLevel,
