@@ -502,10 +502,8 @@ export class EquipmentImportService {
         }
 
         const slaByLower = new Map<string, Array<{ id: number; name: string; active: boolean }>>();
-        const slaById = new Map<number, { id: number; name: string; active: boolean }>();
         for (const l of allSlaLevels) {
           pushToMapArray(slaByLower, normalizeLookupKey(l.name), l);
-          slaById.set(l.id, l);
         }
 
         // Load which existing equipment have linked contacts (for EQUIPMENT_HAS_CONTACTS check).
@@ -699,7 +697,7 @@ export class EquipmentImportService {
             }
           }
 
-          // Resolve SLA level (and check existing equipment's SLA level if preserved)
+          // Resolve SLA level
           const slaNameCell = cells['sla_level_name'] ?? null;
           let slaLevelId: number | null = null;
           if (slaNameCell !== null) {
@@ -718,7 +716,8 @@ export class EquipmentImportService {
                 code: 'REF_AMBIGUOUS',
                 message: 'Multiple SLA levels match the given name',
               });
-            } else if (!matches[0]!.active) {
+            } else if (!matches[0]!.active && matches[0]!.id !== existingEq?.sla_level_id) {
+              // Chỉ cấm gán mới mức đã ngừng; tệp xuất ghi sẵn tên mức máy đang gắn.
               rowErrors.push({
                 row: excelRow,
                 column: 'sla_level_name',
@@ -728,18 +727,9 @@ export class EquipmentImportService {
             } else {
               slaLevelId = matches[0]!.id;
             }
-          } else if (existingEq !== null && existingEq.sla_level_id !== null) {
-            const currentSla = slaById.get(existingEq.sla_level_id);
-            if (!currentSla || !currentSla.active) {
-              rowErrors.push({
-                row: excelRow,
-                column: 'sla_level_name',
-                code: 'SLA_LEVEL_INVALID',
-                message: 'Current equipment SLA level is inactive',
-              });
-            } else {
-              slaLevelId = existingEq.sla_level_id;
-            }
+          } else if (existingEq !== null) {
+            // Ô trống giữ mức đang gắn, kể cả đã ngừng (#166).
+            slaLevelId = existingEq.sla_level_id;
           }
 
           // Resolve Branch (D52, D54)
