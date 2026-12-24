@@ -1051,15 +1051,19 @@ test.describe('Real API E2E — EQ-01 Danh sách, bộ lọc, tra nhanh thiết 
     try {
       const page = await coord.session.context.newPage();
       const lookups = trackParams(page, '/equipment/lookup');
+      const lists = trackParams(page, '/equipment');
       await withLiveServers(() => openEquipmentPage(page));
 
       await lookUp(page, padded.serial_no);
       await expectLookup(page, 'TIM_THAY', FOUND, [padded.id], 'Mã có số 0 đầu');
       expectSafe(lookups.length === 1, 'Bấm nút một lần chỉ được gửi một GET');
 
+      const listsBefore = lists.length;
+      expectSafe(listsBefore > 0, 'Màn phải đã đọc danh sách trước khi bấm Enter');
       await lookUp(page, plain.serial_no, { submit: 'enter' });
       await expectLookup(page, 'TIM_THAY', FOUND, [plain.id], 'Mã không có số 0 đầu, phím Enter');
       expectSafe(lookups.length === 2, 'Bấm Enter một lần chỉ được gửi một GET');
+      expectSafe(lists.length === listsBefore, 'Bấm Enter ở ô mã không được đọc lại danh sách');
       expectSafe(
         lookups[0]?.['code'] === padded.serial_no && lookups[1]?.['code'] === plain.serial_no,
         'Mã phải được gửi nguyên văn',
