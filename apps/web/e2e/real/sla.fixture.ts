@@ -182,6 +182,28 @@ export async function listAuditByEntity(
   return page.items;
 }
 
+/** Nhật ký của đúng một bản ghi (`entity`, `entity_id`), kiểm đã lấy đủ, không sót trang. */
+export async function listAuditForRecord(
+  apiCall: ApiCallFn,
+  session: RealSession,
+  entity: string,
+  entityId: number,
+): Promise<AuditLogDto[]> {
+  const res = await apiCall(
+    session,
+    'GET',
+    `/audit?entity=${entity}&entity_id=${entityId}&page=1&page_size=200`,
+  );
+  expectSafe(res.status() === 200, 'GET /audit theo bản ghi phải trả 200');
+  const page = await readJsonSafely<Page<AuditLogDto>>(res, 'GET /audit theo bản ghi');
+  expectSafe(
+    page.total === page.items.length &&
+      page.items.every((item) => item.entity === entity && item.entity_id === String(entityId)),
+    'Nhật ký phải đủ một trang và đúng bản ghi',
+  );
+  return page.items;
+}
+
 export function levelSnapshotComparable(level: SlaLevelDto | undefined): string {
   if (!level) return 'missing';
   const pickCommit = (c: SlaLevelDto['commitments']['without_part']) =>
@@ -365,6 +387,28 @@ export async function expectMobileInputFont(container: Locator): Promise<void> {
   expectSafe(
     sizes.every((sz) => sz >= 16),
     'Mọi ô nhập trên điện thoại phải có cỡ chữ từ 16px trở lên',
+  );
+}
+
+/** Cỡ chữ nhãn của ô chọn (radio, checkbox) trên điện thoại, từ 16px trở lên. */
+export async function expectMobileChoiceFont(container: Locator): Promise<void> {
+  const sizes = await safely(
+    () =>
+      container.evaluate((el) =>
+        Array.from(
+          el.querySelectorAll<HTMLElement>('.mantine-Radio-label, .mantine-Checkbox-label'),
+        )
+          .filter((node) => {
+            const rect = node.getBoundingClientRect();
+            return rect.width > 0 && rect.height > 0;
+          })
+          .map((node) => parseFloat(getComputedStyle(node).fontSize || '0')),
+      ),
+    'Không đo được cỡ chữ nhãn ô chọn trên điện thoại',
+  );
+  expectSafe(
+    sizes.length > 0 && sizes.every((sz) => sz >= 16),
+    'Nhãn ô chọn trên điện thoại phải có cỡ chữ từ 16px trở lên',
   );
 }
 

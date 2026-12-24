@@ -404,7 +404,10 @@ describe.each([HOURS, HOLIDAYS])('SLA-02 vòng đời xung đột của hộp $n
     const oldChoose = panelSpy.props!.onResolveConflict;
     change(box.extra, box.extraValue);
     expect(choiceButtons()).toStrictEqual([true, true]);
-    expectSafe(screen.queryByTestId('stale-version-panel') !== null, 'Khối xung đột còn để đối chiếu');
+    expectSafe(
+      screen.queryByTestId('stale-version-panel') !== null,
+      'Khối xung đột còn để đối chiếu',
+    );
     act(() => oldChoose(box.path, 'theirs'));
     expect(input(box.field).value).toBe(box.mine);
     expect(input(box.extra).value).toBe(box.extraValue);
@@ -541,10 +544,34 @@ describe.each([HOURS, HOLIDAYS])('SLA-02 vòng đời xung đột của hộp $n
 
     it.each(
       (['ghép', 'bỏ'] as const).flatMap((action) => [
-        { action, name: 'cùng mốc, khác cách viết', theirs: '2027-01-24T01:00:30.000Z', keep: true, notice: false },
-        { action, name: 'mốc muộn hơn', theirs: '2027-03-01T08:00:30+07:00', keep: true, notice: true },
-        { action, name: 'mốc sớm hơn', theirs: '2027-01-10T08:00:30+07:00', keep: true, notice: true },
-        { action, name: 'bản mới đã hiệu lực', theirs: '2026-12-20T08:00:00+07:00', keep: false, notice: true },
+        {
+          action,
+          name: 'cùng mốc, khác cách viết',
+          theirs: '2027-01-24T01:00:30.000Z',
+          keep: true,
+          notice: false,
+        },
+        {
+          action,
+          name: 'mốc muộn hơn',
+          theirs: '2027-03-01T08:00:30+07:00',
+          keep: true,
+          notice: true,
+        },
+        {
+          action,
+          name: 'mốc sớm hơn',
+          theirs: '2027-01-10T08:00:30+07:00',
+          keep: true,
+          notice: true,
+        },
+        {
+          action,
+          name: 'bản mới đã hiệu lực',
+          theirs: '2026-12-20T08:00:00+07:00',
+          keep: false,
+          notice: true,
+        },
       ]),
     )('$action khi giữ và bản mới $name', async ({ action, theirs, keep, notice }) => {
       const server = await keepConflict(theirs);

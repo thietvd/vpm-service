@@ -612,7 +612,10 @@ describe('SLA-02 CalendarFormModal: tạo lịch và sửa giờ làm', () => {
       await i18n.changeLanguage('en');
     });
     expectSafe(fieldErrorHas('The submitted data is invalid'), 'Câu lỗi en phải ở ô giờ kết thúc');
-    expectSafe(!pageHas('Dữ liệu nhập chưa hợp lệ') && !pageHas('raw'), 'Tiếng Anh không lộ dữ liệu thô');
+    expectSafe(
+      !pageHas('Dữ liệu nhập chưa hợp lệ') && !pageHas('raw'),
+      'Tiếng Anh không lộ dữ liệu thô',
+    );
     expect(input('sla-calendar-weekday_end').value).toBe('18:00');
     expect(button('Save').disabled).toBe(false);
   });

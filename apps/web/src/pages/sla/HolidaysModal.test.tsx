@@ -478,7 +478,10 @@ describe('SLA-02 HolidaysModal: sửa danh sách ngày lễ', () => {
         expect(nameOf(tet).value).toBe('Tên của tôi');
         expect(nameOf(other).value).toBe(holidays[other - 1]!.name);
         expect([isInvalid(date(1)), isInvalid(date(2))]).toStrictEqual([false, true]);
-        expectSafe(pageHas('Ngày lễ bị trùng với dòng phía trên'), 'Trùng ngày phải báo ở dòng sau');
+        expectSafe(
+          pageHas('Ngày lễ bị trùng với dòng phía trên'),
+          'Trùng ngày phải báo ở dòng sau',
+        );
         expect(server.writes).toHaveLength(1);
       },
     );
@@ -577,7 +580,10 @@ describe('SLA-02 HolidaysModal: sửa danh sách ngày lễ', () => {
       'Câu lỗi en phải nằm ở hai dòng lỗi',
     );
     expect(invalid()).toStrictEqual(['name-1', 'date-3']);
-    expectSafe(!pageHas('Dữ liệu nhập chưa hợp lệ') && !pageHas('raw'), 'Tiếng Anh không lộ dữ liệu thô');
+    expectSafe(
+      !pageHas('Dữ liệu nhập chưa hợp lệ') && !pageHas('raw'),
+      'Tiếng Anh không lộ dữ liệu thô',
+    );
     // Sửa bất kỳ ô nào thì lỗi của lần gửi cũ hết hiệu lực.
     change('sla-holiday-name-1', 'Quốc khánh 2/9');
     expect(invalid()).toStrictEqual([]);

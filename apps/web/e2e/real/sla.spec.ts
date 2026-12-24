@@ -12,6 +12,7 @@ import {
   expectContainsText,
   expectCount,
   expectInputValue,
+  expectMobileChoiceFont,
   expectMobileInputFont,
   expectState,
   fillHoliday,
@@ -21,6 +22,7 @@ import {
   inViewportSafely,
   levelSnapshotComparable,
   listAuditByEntity,
+  listAuditForRecord,
   listCalendarsViaApi,
   listSlaLevelsViaApi,
   maybeCaptureSlaScreenshot,
@@ -1203,6 +1205,7 @@ test.describe('Real API E2E — SLA-02 Lịch làm việc và ngày lễ', () =>
       CUSTOMER: { customer_id: customer.id, station_id: null },
       STATION: { customer_id: null, station_id: station.id },
     } as const;
+    let createdCustomer: WorkCalendarDto | undefined;
     for (const scope of ['CUSTOMER_STATION', 'CUSTOMER'] as const) {
       await saveDialog(await startCreate(scope), 'Hộp tạo lịch');
       const created = await getCalendarViaApi(apiCall, adminSession, scopes[scope]);
@@ -1210,6 +1213,7 @@ test.describe('Real API E2E — SLA-02 Lịch làm việc và ngày lễ', () =>
         created.version === 1 && created.holidays.length === 0 && created.sunday_start === null,
         'Lịch mới phải là phiên bản 1, không có ngày lễ, Chủ nhật nghỉ',
       );
+      createdCustomer = created;
     }
 
     // Trùng phạm vi khách hàng: câu riêng ở ô phạm vi, giữ nháp, đổi sang trạm rồi lưu được.
@@ -1267,6 +1271,7 @@ test.describe('Real API E2E — SLA-02 Lịch làm việc và ngày lễ', () =>
     await dialog.getByTestId('sla-holiday-add').click();
     await fillHoliday(dialog, 2, '2027-01-01', 'Tết');
     await saveDialog(dialog, 'Hộp ngày lễ sau khi thêm hai');
+    const afterHolidays = await getCalendarViaApi(apiCall, adminSession, scope);
     dialog = await expectHolidays(['2027-01-01|Tết', '2027-04-30|Ngày Thống nhất'], 'Sau thêm hai');
 
     await dialog.getByTestId('sla-holiday-name-1').fill('Tết Dương lịch');
@@ -1282,6 +1287,7 @@ test.describe('Real API E2E — SLA-02 Lịch làm việc và ngày lễ', () =>
     dialog = await openCalendarDialog(page, scope, 'Sửa giờ làm');
     await dialog.getByTestId('sla-calendar-weekday_end').fill('18:30');
     await saveDialog(dialog, 'Hộp giờ làm của lịch có ngày lễ');
+    const afterHours = await getCalendarViaApi(apiCall, adminSession, scope);
     dialog = await expectHolidays(
       ['2027-01-01|Tết Dương lịch', '2027-04-30|Ngày Thống nhất'],
       'Sau sửa giờ',
@@ -1299,23 +1305,76 @@ test.describe('Real API E2E — SLA-02 Lịch làm việc và ngày lễ', () =>
       'Năm lần ghi phải tăng đúng năm phiên bản và giữ giờ mới',
     );
 
-    // 11-15 [Hồi quy]: nhật ký của đúng các bản lịch vừa ghi.
-    const logs = await listAuditByEntity(apiCall, adminSession, 'work_calendar');
-    const finalLogs = logs.filter((item) => item.entity_id === String(finalCalendar.id));
-    expectSafe(
-      finalLogs.some((item) => item.field === 'version' && item.new_value === '6') &&
-        finalLogs.some(
-          (item) =>
-            item.field === 'holidays' && item.old_value?.includes('Tết Dương lịch') === true,
-        ),
-      'Nhật ký work_calendar phải ghi phiên bản và ngày lễ vừa xóa',
-    );
-    expectSafe(
+    // 11-15 [Hồi quy]: mỗi loại ghi có nhật ký riêng theo đúng `id` mới mà lệnh ghi tạo ra.
+    const has = (
+      logs: Array<{ field: string; old_value: string | null; new_value: string | null }>,
+      field: string,
+      oldValue: string | null,
+      newValue: string | null,
+    ) =>
       logs.some(
         (item) =>
-          item.field === 'weekday_end' && item.old_value === '17:00' && item.new_value === '18:30',
-      ),
-      'Nhật ký work_calendar phải ghi thay đổi giờ kết thúc',
+          item.field === field && item.old_value === oldValue && item.new_value === newValue,
+      );
+    const createLogs = await listAuditForRecord(
+      apiCall,
+      adminSession,
+      'work_calendar',
+      createdCustomer!.id,
+    );
+    expectSafe(
+      has(createLogs, 'version', null, '1') &&
+        has(createLogs, 'customer_id', null, String(customer.id)) &&
+        has(createLogs, 'weekday_end', null, '17:00'),
+      'Nhật ký POST lịch phải ghi bản 1 của đúng lịch vừa tạo',
+    );
+    const holidayLogs = await listAuditForRecord(
+      apiCall,
+      adminSession,
+      'work_calendar',
+      afterHolidays.id,
+    );
+    expectSafe(
+      afterHolidays.id !== createdCustomer!.id &&
+        has(holidayLogs, 'version', '1', '2') &&
+        has(
+          holidayLogs,
+          'holidays',
+          '[]',
+          JSON.stringify([
+            { date: '2027-01-01', name: 'Tết' },
+            { date: '2027-04-30', name: 'Ngày Thống nhất' },
+          ]),
+        ),
+      'Nhật ký PUT ngày lễ phải ghi danh sách mới của đúng bản lịch đó',
+    );
+    const hoursLogs = await listAuditForRecord(
+      apiCall,
+      adminSession,
+      'work_calendar',
+      afterHours.id,
+    );
+    expectSafe(
+      has(hoursLogs, 'version', '3', '4') &&
+        has(hoursLogs, 'weekday_end', '17:00', '18:30') &&
+        !hoursLogs.some((item) => item.field === 'holidays'),
+      'Nhật ký PUT giờ phải ghi giờ kết thúc của đúng bản lịch đó, không đụng ngày lễ',
+    );
+    const finalLogs = await listAuditForRecord(
+      apiCall,
+      adminSession,
+      'work_calendar',
+      finalCalendar.id,
+    );
+    expectSafe(
+      has(finalLogs, 'version', '5', '6') &&
+        has(
+          finalLogs,
+          'holidays',
+          JSON.stringify([{ date: '2027-01-01', name: 'Tết Dương lịch' }]),
+          '[]',
+        ),
+      'Nhật ký PUT ngày lễ cuối phải ghi ngày lễ vừa xóa của đúng bản lịch đó',
     );
 
     // 11-14: tùy chọn cột lưu ở máy chủ và còn sau khi tải lại.
@@ -1516,8 +1575,9 @@ test.describe('Real API E2E — SLA-02 Lịch làm việc và ngày lễ', () =>
       'Không tạo được trạm bố cục',
     );
     const scope = { customer_id: customer.id, station_id: station.id };
+    // 30 ngày thuộc hai năm để bộ lọc năm hiện ra.
     const holidays = Array.from({ length: 30 }, (_, index) => ({
-      date: `2027-${index < 15 ? '03' : '08'}-${String((index % 15) + 1).padStart(2, '0')}`,
+      date: `${2027 + Math.floor(index / 15)}-03-${String((index % 15) + 1).padStart(2, '0')}`,
       name: `Ngày nghỉ mẫu số ${index + 1}`,
     }));
     let latest = await createCalendarViaApi(apiCall, adminSession, scope, holidays);
@@ -1581,6 +1641,7 @@ test.describe('Real API E2E — SLA-02 Lịch làm việc và ngày lễ', () =>
       if (vp.mobile) {
         await touchTargetsSafely(dialog);
         await expectMobileInputFont(dialog);
+        await expectMobileChoiceFont(dialog);
       }
       return dialog;
     };
@@ -1641,7 +1702,18 @@ test.describe('Real API E2E — SLA-02 Lịch làm việc và ngày lễ', () =>
 
         const list = await openCalendarDialog(page, scope, actions.holidays);
         await expectCount(list.getByTestId(/^sla-holiday-row-/), 30, 'Ba mươi dòng ngày lễ');
+        const year = list.getByTestId('sla-holiday-year');
+        await expectState(year, 'visible', 'Bộ lọc năm khi có hai năm');
         await checkDialog(vp, text.save);
+        await inViewportSafely(page, year, 'Bộ lọc năm');
+        if (vp.mobile) {
+          // Ô lọc năm cùng nhãn của nó: vùng bấm và cỡ chữ.
+          const yearField = list.locator('.mantine-Select-root').filter({ has: year });
+          await touchTargetsSafely(yearField);
+          await expectMobileInputFont(yearField);
+        }
+        await inViewportSafely(page, list.getByTestId('sla-holiday-date-30'), 'Ô ngày dòng cuối');
+        await inViewportSafely(page, list.getByTestId('sla-holiday-name-30'), 'Ô tên dòng cuối');
         await inViewportSafely(page, list.getByTestId('sla-holiday-remove-30'), 'Xóa dòng cuối');
         await inViewportSafely(page, list.getByTestId('sla-holiday-add'), 'Thêm ngày lễ');
         await shot(vp, 'holidays', locale, list.getByTestId('sla-holiday-count'));

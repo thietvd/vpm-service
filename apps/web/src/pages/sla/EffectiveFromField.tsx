@@ -13,7 +13,9 @@ export const CHOICE_STYLES = {
   root: { minHeight: tokens.spacing['touch-target'], display: 'flex', alignItems: 'center' },
   body: { width: '100%', alignItems: 'center' },
   labelWrapper: { flex: 1, minWidth: 0 },
+  // Nhãn đọc được trên điện thoại, cùng cỡ chữ ô nhập.
   label: {
+    fontSize: tokens.typography['body-lg'].fontSize,
     display: 'flex',
     alignItems: 'center',
     minHeight: tokens.spacing['touch-target'],

@@ -401,7 +401,10 @@ describe('pages/sla/calendar-form (11-F7 to 11-F10)', () => {
       carryEffectiveChoice(choice, active, latest, FIXED_NOW);
 
     expect(carry({ mode: 'now' }, active)).toStrictEqual({ choice: { mode: 'now' }, reset: false });
-    expect(carry({ mode: 'now' }, pending)).toStrictEqual({ choice: { mode: 'keep' }, reset: true });
+    expect(carry({ mode: 'now' }, pending)).toStrictEqual({
+      choice: { mode: 'keep' },
+      reset: true,
+    });
     expect(carry(atEarlier, active)).toStrictEqual({ choice: atEarlier, reset: false });
     expect(carry(atEarlier, pending)).toStrictEqual({ choice: { mode: 'keep' }, reset: true });
     expect(carry(atLater, pending)).toStrictEqual({ choice: atLater, reset: false });

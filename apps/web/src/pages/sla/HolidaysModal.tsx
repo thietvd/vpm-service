@@ -354,7 +354,10 @@ export function HolidaysModal({
       ? mergeHolidays(form.rows, form.base.holidays, latest.holidays)
       : { merged: rowsFromBase(latest.holidays), conflicts: [] };
     const conflictKeys = Object.fromEntries(
-      conflicts.map(({ path }) => [path, merged.find((row) => row.date === path)?.key ?? nextRowKey()]),
+      conflicts.map(({ path }) => [
+        path,
+        merged.find((row) => row.date === path)?.key ?? nextRowKey(),
+      ]),
     );
     setForm({
       rows: merged,
