@@ -39,7 +39,8 @@ export type BuildResult<I> =
 const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const YMD_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const LOCAL_DT_RE = /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):([0-5]\d)$/;
-const MAX_HOLIDAYS = 500;
+const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
+export const MAX_HOLIDAYS = 500;
 const MAX_HOLIDAY_NAME_LEN = 200;
 
 function isValidYmd(ymd: string): boolean {
@@ -135,6 +136,56 @@ export function resolveEffectiveFrom(
   }
 
   return { ok: true, value: iso };
+}
+
+/** "Giữ thời điểm đã hẹn" hết nghĩa khi bản gốc đã tới mốc hẹn. */
+export function isKeepExpired(
+  choice: EffectiveChoice,
+  base: WorkCalendarDto | null,
+  now: Date,
+): boolean {
+  return choice.mode === 'keep' && !isPendingEffective(base, now);
+}
+
+/** Đưa lựa chọn "giữ" đã hết hạn của nháp về mặc định và báo. Mọi phần khác của nháp giữ nguyên. */
+export function expireKeep<
+  S extends { choice: EffectiveChoice; choiceReset: boolean; base: WorkCalendarDto | null },
+>(draft: S, now: Date): S {
+  return isKeepExpired(draft.choice, draft.base, now)
+    ? { ...draft, choice: defaultEffectiveChoice(draft.base, now), choiceReset: true }
+    : draft;
+}
+
+/**
+ * Chuyển lựa chọn thời điểm sang bản mới khi ghép hoặc bỏ. "Giữ" chỉ còn giữ khi bản mới vẫn hẹn
+ * đúng mốc của bản gốc cũ, so bằng timestamp; mốc khác hoặc đã hiệu lực thì về mặc định và báo.
+ */
+export function carryEffectiveChoice(
+  choice: EffectiveChoice,
+  oldBase: WorkCalendarDto,
+  latest: WorkCalendarDto,
+  now: Date,
+): { choice: EffectiveChoice; reset: boolean } {
+  const usable =
+    choice.mode === 'keep'
+      ? isPendingEffective(latest, now) &&
+        Date.parse(latest.effective_from) === Date.parse(oldBase.effective_from)
+      : resolveEffectiveFrom(choice, latest, now).ok;
+  return usable
+    ? { choice, reset: false }
+    : { choice: defaultEffectiveChoice(latest, now), reset: true };
+}
+
+/** Phút sớm nhất được chọn theo giờ +07:00, làm tròn lên khi bản gốc có giây lẻ. */
+export function earliestEffectiveLocal(base: WorkCalendarDto): string {
+  const minutes = Math.ceil(Date.parse(base.effective_from) / 60_000);
+  return new Date(minutes * 60_000 + VN_OFFSET_MS).toISOString().slice(0, 16);
+}
+
+/** Ngày thuần, đổi chỗ chữ chứ không qua `Date` để không lệch múi giờ. */
+export function formatYmd(ymd: string): string {
+  const match = YMD_RE.exec(ymd);
+  return match ? `${match[3]}/${match[2]}/${match[1]}` : ymd;
 }
 
 interface ParsedHours {

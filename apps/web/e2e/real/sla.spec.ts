@@ -1,32 +1,44 @@
-import type { SlaLevelDto } from '@vpm/shared';
-import { expectNoOverflowInPageAndDialogs, expectSafe } from '../helpers';
+import type { AuditLogDto, SlaLevelDto, WorkCalendarDto } from '@vpm/shared';
+import { expectExactIdSet, expectNoOverflowInPageAndDialogs, expectSafe } from '../helpers';
 import { createCustomer } from './audit.fixture';
-import { test } from './fixture';
+import { test, WEB_ORIGIN } from './fixture';
 import {
   blankPages,
+  calendarComparable,
+  calendarRow,
+  createCalendarViaApi,
   expectAttr,
   expectCellText,
   expectContainsText,
   expectCount,
   expectInputValue,
+  expectMobileChoiceFont,
   expectMobileInputFont,
   expectState,
+  fillHoliday,
+  getCalendarViaApi,
   getPreferenceViaApi,
   getSlaConfigViaApi,
   inViewportSafely,
   levelSnapshotComparable,
   listAuditByEntity,
+  listAuditForRecord,
+  listCalendarsViaApi,
   listSlaLevelsViaApi,
   maybeCaptureSlaScreenshot,
+  openCalendarDialog,
+  openCalendarsPage,
   openSlaPage,
   readJsonSafely,
   safely,
+  saveDialog,
   SEED_LEVEL_NAMES,
   setLocaleViaApi,
   setViewportAndWaitLayout,
   SLA_VIEWPORTS,
   touchTargetsSafely,
   uniqueSuffix,
+  vnMinuteAfterDays,
 } from './sla.fixture';
 import { createAndLoginRoleUser, createStationViaApi } from './teams.fixture';
 
@@ -969,6 +981,766 @@ test.describe('Real API E2E — SLA-01 Mức SLA và cấu hình khách hàng', 
     await conflictEn.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expectState(conflictEn, 'hidden', 'Hộp xung đột en');
 
+    await setLocaleViaApi(apiCall, adminSession, 'vi');
+  });
+});
+
+test.describe('Real API E2E — SLA-02 Lịch làm việc và ngày lễ', () => {
+  test.afterEach(async ({ browser }) => {
+    await Promise.all(browser.contexts().map(blankPages));
+  });
+
+  const DEFAULT_SCOPE = { customer_id: null, station_id: null };
+  const holidaySet = (calendar: WorkCalendarDto) =>
+    calendar.holidays.map(({ date, name }) => `${date}|${name}`);
+
+  const stationInput = (name: string) => ({
+    parent_id: null,
+    name,
+    type: 'OPT' as const,
+    province: 'Hà Nội',
+    city: 'Hà Nội',
+    active: true,
+  });
+
+  test('11-1 & 11-12: chỉ có sla.manage vẫn sửa được lịch của khách hàng với 0 GET /customers, thiếu sla.manage 0 GET /sla, COORD bị 403', async ({
+    adminSession,
+    apiCall,
+    loginWithPermissions,
+    loginSession,
+    browser,
+    withLiveServers,
+  }) => {
+    test.setTimeout(90_000);
+    const suffix = uniqueSuffix();
+    const customer = await safely(
+      () => createCustomer(apiCall, adminSession, `NH Lich Quyen ${suffix}`),
+      'Không tạo được khách hàng mẫu',
+    );
+    const station = await safely(
+      () => createStationViaApi(apiCall, adminSession, stationInput(`Tram Lich Quyen ${suffix}`)),
+      'Không tạo được trạm mẫu',
+    );
+    const scope = { customer_id: customer.id, station_id: null };
+    await createCalendarViaApi(apiCall, adminSession, scope);
+
+    // Chỉ có sla.manage: đọc, sửa giờ, sửa ngày lễ, tạo lịch theo trạm mà không đọc khách hàng.
+    const slaOnly = await loginWithPermissions({ permissions: ['sla.manage'] });
+    const page = await slaOnly.context.newPage();
+    const customerGets: string[] = [];
+    page.on('request', (req) => {
+      const { pathname } = new URL(req.url());
+      if (req.method() === 'GET' && /^\/api\/v1\/customers(\/\d+)?$/.test(pathname)) {
+        customerGets.push(pathname);
+      }
+    });
+    await withLiveServers(() => openCalendarsPage(page));
+    const row = calendarRow(page, scope);
+    await expectContainsText(row, 'Cần quyền customer.view để xem tên', 'Ô khách hàng thiếu quyền');
+
+    const hours = await openCalendarDialog(page, scope, 'Sửa giờ làm');
+    await hours.getByTestId('sla-calendar-weekday_end').fill('18:00');
+    await saveDialog(hours, 'Hộp giờ làm khi thiếu customer.view');
+    const holidays = await openCalendarDialog(page, scope, 'Sửa ngày lễ');
+    await holidays.getByTestId('sla-holiday-add').click();
+    await fillHoliday(holidays, 1, '2027-01-01', 'Tết Dương lịch');
+    await saveDialog(holidays, 'Hộp ngày lễ khi thiếu customer.view');
+    const edited = await getCalendarViaApi(apiCall, adminSession, scope);
+    expectSafe(
+      edited.version === 3 && edited.weekday_end === '18:00' && edited.holidays.length === 1,
+      'Sửa giờ và ngày lễ khi thiếu customer.view phải giữ đúng phạm vi khách hàng',
+    );
+
+    await page.getByTestId('sla-calendar-create-btn').click();
+    const create = page.getByRole('dialog');
+    await expectState(
+      create.getByTestId('sla-calendar-scope-CUSTOMER_STATION'),
+      'disabled',
+      'Phạm vi khách hàng tại trạm',
+    );
+    await expectState(
+      create.getByTestId('sla-calendar-scope-CUSTOMER'),
+      'disabled',
+      'Phạm vi khách hàng',
+    );
+    await create.getByRole('combobox', { name: 'Trạm' }).click();
+    await page.getByRole('option', { name: station.name }).click();
+    await create.getByTestId('sla-calendar-weekday_start').fill('07:30');
+    await create.getByTestId('sla-calendar-weekday_end').fill('16:30');
+    await create.getByTestId('sla-calendar-saturday-off').check();
+    await create.getByTestId('sla-calendar-sunday-off').check();
+    await saveDialog(create, 'Hộp tạo lịch theo trạm');
+    await getCalendarViaApi(apiCall, adminSession, { customer_id: null, station_id: station.id });
+    expectSafe(customerGets.length === 0, 'Thiếu customer.view phải là 0 GET /customers');
+
+    // Thiếu sla.manage: không có menu, không mở được màn, không phát GET.
+    const noSla = await loginWithPermissions({ permissions: ['customer.view'] });
+    const noSlaPage = await noSla.context.newPage();
+    const slaGets: string[] = [];
+    noSlaPage.on('request', (req) => {
+      if (req.method() === 'GET' && new URL(req.url()).pathname.startsWith('/api/v1/sla')) {
+        slaGets.push('sla');
+      }
+    });
+    await withLiveServers(async () => {
+      await noSlaPage.goto('/tai-khoan');
+      await expectCount(
+        noSlaPage.locator('nav').getByRole('link', { name: 'Lịch làm việc' }),
+        0,
+        'Mục điều hướng Lịch làm việc',
+      );
+      await noSlaPage.goto('/lich-lam-viec');
+      await expectState(
+        noSlaPage.getByRole('heading', { name: 'Không có quyền' }),
+        'visible',
+        'Trang Không có quyền',
+      );
+    });
+    expectSafe(slaGets.length === 0, 'Thiếu sla.manage không được phát GET /sla/*');
+
+    // [Hồi quy] COORD gọi thẳng API lịch và ngày lễ.
+    const coord = await safely(
+      () =>
+        createAndLoginRoleUser(browser, apiCall, loginSession, adminSession, {
+          username: `coord.lich.${suffix}`,
+          full_name: `Điều phối ${suffix}`,
+          role_codes: ['COORD'],
+          station_ids: [station.id],
+          all_stations: false,
+        }),
+      'Không tạo được tài khoản COORD',
+    );
+    try {
+      const before = await listCalendarsViaApi(apiCall, adminSession);
+      const hoursData = {
+        weekday_start: '01:00',
+        weekday_end: '02:00',
+        saturday_start: null,
+        saturday_end: null,
+        sunday_start: null,
+        sunday_end: null,
+        timezone: '+07:00',
+      };
+      const denied = [
+        await apiCall(coord.session, 'GET', '/sla/calendars'),
+        await apiCall(coord.session, 'GET', `/sla/calendars/${edited.id}`),
+        await apiCall(coord.session, 'GET', `/sla/holidays?calendar_id=${edited.id}`),
+        await apiCall(coord.session, 'POST', '/sla/calendars', {
+          data: { ...hoursData, customer_id: customer.id, station_id: station.id, holidays: [] },
+        }),
+        await apiCall(coord.session, 'PUT', `/sla/calendars/${edited.id}`, {
+          data: { ...hoursData, base_version: 3 },
+        }),
+        await apiCall(coord.session, 'PUT', '/sla/holidays', {
+          data: { calendar_id: edited.id, base_version: 3, holidays: [] },
+        }),
+      ];
+      for (const res of denied) {
+        expectSafe(res.status() === 403, 'COORD gọi thẳng API lịch phải trả 403');
+      }
+      const after = await listCalendarsViaApi(apiCall, adminSession);
+      expectSafe(
+        JSON.stringify(after.map(calendarComparable)) ===
+          JSON.stringify(before.map(calendarComparable)),
+        'Lịch và ngày lễ không đổi sau các lệnh bị 403',
+      );
+    } finally {
+      await coord.close();
+    }
+  });
+
+  test('11-6, 11-7, 11-14, 11-15: lịch mặc định, tạo ba phạm vi, trùng phạm vi, chuỗi sửa ngày lễ và giờ, cột, nhật ký', async ({
+    adminSession,
+    apiCall,
+    withLiveServers,
+  }) => {
+    test.setTimeout(120_000);
+    const suffix = uniqueSuffix();
+    const customer = await safely(
+      () => createCustomer(apiCall, adminSession, `NH Lich ${suffix}`),
+      'Không tạo được khách hàng mẫu',
+    );
+    const station = await safely(
+      () => createStationViaApi(apiCall, adminSession, stationInput(`Tram Lich ${suffix}`)),
+      'Không tạo được trạm mẫu',
+    );
+    const page = await adminSession.context.newPage();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await withLiveServers(() => openCalendarsPage(page));
+
+    // [Hồi quy] 11-6: lịch mặc định do migration tạo.
+    const defaultRow = calendarRow(page, DEFAULT_SCOPE);
+    for (const text of ['Mặc định', '08:30–18:00', '08:30–12:00', 'Nghỉ']) {
+      await expectContainsText(defaultRow, text, 'Dòng lịch mặc định');
+    }
+
+    const pick = async (label: string, option: string) => {
+      await page.getByRole('dialog').getByRole('combobox', { name: label }).click();
+      await page.getByRole('option', { name: option }).click();
+    };
+    const startCreate = async (scope: 'CUSTOMER_STATION' | 'CUSTOMER' | 'STATION') => {
+      await page.getByTestId('sla-calendar-create-btn').click();
+      const dialog = page.getByRole('dialog');
+      await expectCount(
+        dialog.getByTestId('sla-calendar-scope').getByRole('radio'),
+        3,
+        'Ba phạm vi tạo lịch, không có lịch mặc định',
+      );
+      await dialog.getByTestId(`sla-calendar-scope-${scope}`).check();
+      if (scope !== 'STATION') {
+        await pick('Khách hàng', customer.name);
+      }
+      if (scope !== 'CUSTOMER') {
+        await pick('Trạm', station.name);
+      }
+      await dialog.getByTestId('sla-calendar-weekday_start').fill('08:00');
+      await dialog.getByTestId('sla-calendar-weekday_end').fill('17:00');
+      await dialog.getByTestId('sla-calendar-saturday_start').fill('08:00');
+      await dialog.getByTestId('sla-calendar-saturday_end').fill('12:00');
+      await dialog.getByTestId('sla-calendar-sunday-off').check();
+      return dialog;
+    };
+    const scopes = {
+      CUSTOMER_STATION: { customer_id: customer.id, station_id: station.id },
+      CUSTOMER: { customer_id: customer.id, station_id: null },
+      STATION: { customer_id: null, station_id: station.id },
+    } as const;
+    let createdCustomer: WorkCalendarDto | undefined;
+    for (const scope of ['CUSTOMER_STATION', 'CUSTOMER'] as const) {
+      await saveDialog(await startCreate(scope), 'Hộp tạo lịch');
+      const created = await getCalendarViaApi(apiCall, adminSession, scopes[scope]);
+      expectSafe(
+        created.version === 1 && created.holidays.length === 0 && created.sunday_start === null,
+        'Lịch mới phải là phiên bản 1, không có ngày lễ, Chủ nhật nghỉ',
+      );
+      createdCustomer = created;
+    }
+
+    // Trùng phạm vi khách hàng: câu riêng ở ô phạm vi, giữ nháp, đổi sang trạm rồi lưu được.
+    const duplicate = await startCreate('CUSTOMER');
+    const conflictResponse = page.waitForResponse(
+      (res) =>
+        res.request().method() === 'POST' &&
+        new URL(res.url()).pathname === '/api/v1/sla/calendars',
+    );
+    await duplicate.getByRole('button', { name: 'Lưu', exact: true }).click();
+    expectSafe((await conflictResponse).status() === 409, 'Tạo trùng phạm vi phải trả 409');
+    await expectContainsText(
+      duplicate.getByTestId('sla-calendar-scope'),
+      'Phạm vi này đã có lịch.',
+      'Ô phạm vi khi tạo trùng',
+    );
+    await expectInputValue(
+      duplicate.getByTestId('sla-calendar-weekday_end'),
+      '17:00',
+      'Giờ kết thúc giữ nháp khi trùng',
+    );
+    await duplicate.getByTestId('sla-calendar-scope-STATION').check();
+    await pick('Trạm', station.name);
+    await saveDialog(duplicate, 'Hộp tạo sau khi đổi phạm vi');
+    await getCalendarViaApi(apiCall, adminSession, scopes.STATION);
+
+    // 11-7: thêm hai, đổi tên một, xóa một, xóa nốt; mỗi bước tải lại trang và đối chiếu.
+    const scope = scopes.CUSTOMER;
+    const expectHolidays = async (expected: string[], label: string) => {
+      const saved = await getCalendarViaApi(apiCall, adminSession, scope);
+      expectExactIdSet(holidaySet(saved), expected, label);
+      await page.reload();
+      const dialog = await openCalendarDialog(page, scope, 'Sửa ngày lễ');
+      await expectContainsText(
+        dialog.getByTestId('sla-holiday-count'),
+        `${expected.length}/500 ngày lễ`,
+        label,
+      );
+      const shown = await safely(async () => {
+        const values: string[] = [];
+        for (let index = 1; index <= expected.length; index += 1) {
+          const date = await dialog.getByTestId(`sla-holiday-date-${index}`).inputValue();
+          const name = await dialog.getByTestId(`sla-holiday-name-${index}`).inputValue();
+          values.push(`${date}|${name}`);
+        }
+        return values;
+      }, 'Không đọc được các dòng ngày lễ trên màn');
+      expectExactIdSet(shown, expected, label);
+      return dialog;
+    };
+
+    let dialog = await openCalendarDialog(page, scope, 'Sửa ngày lễ');
+    await dialog.getByTestId('sla-holiday-add').click();
+    await fillHoliday(dialog, 1, '2027-04-30', 'Ngày Thống nhất');
+    await dialog.getByTestId('sla-holiday-add').click();
+    await fillHoliday(dialog, 2, '2027-01-01', 'Tết');
+    await saveDialog(dialog, 'Hộp ngày lễ sau khi thêm hai');
+    const afterHolidays = await getCalendarViaApi(apiCall, adminSession, scope);
+    dialog = await expectHolidays(['2027-01-01|Tết', '2027-04-30|Ngày Thống nhất'], 'Sau thêm hai');
+
+    await dialog.getByTestId('sla-holiday-name-1').fill('Tết Dương lịch');
+    await saveDialog(dialog, 'Hộp ngày lễ sau khi đổi tên');
+    dialog = await expectHolidays(
+      ['2027-01-01|Tết Dương lịch', '2027-04-30|Ngày Thống nhất'],
+      'Sau đổi tên',
+    );
+    await dialog.getByRole('button', { name: 'Hủy', exact: true }).click();
+    await expectState(dialog, 'hidden', 'Hộp ngày lễ sau hủy');
+
+    // Sửa giờ không làm mất ngày lễ, sửa ngày lễ sau đó không làm mất giờ mới.
+    dialog = await openCalendarDialog(page, scope, 'Sửa giờ làm');
+    await dialog.getByTestId('sla-calendar-weekday_end').fill('18:30');
+    await saveDialog(dialog, 'Hộp giờ làm của lịch có ngày lễ');
+    const afterHours = await getCalendarViaApi(apiCall, adminSession, scope);
+    dialog = await expectHolidays(
+      ['2027-01-01|Tết Dương lịch', '2027-04-30|Ngày Thống nhất'],
+      'Sau sửa giờ',
+    );
+    await dialog.getByTestId('sla-holiday-remove-2').click();
+    await saveDialog(dialog, 'Hộp ngày lễ sau khi xóa một');
+    dialog = await expectHolidays(['2027-01-01|Tết Dương lịch'], 'Sau xóa một');
+    await dialog.getByTestId('sla-holiday-remove-1').click();
+    await saveDialog(dialog, 'Hộp ngày lễ sau khi xóa hết');
+    dialog = await expectHolidays([], 'Sau xóa hết');
+    await dialog.getByRole('button', { name: 'Hủy', exact: true }).click();
+    const finalCalendar = await getCalendarViaApi(apiCall, adminSession, scope);
+    expectSafe(
+      finalCalendar.weekday_end === '18:30' && finalCalendar.version === 6,
+      'Năm lần ghi phải tăng đúng năm phiên bản và giữ giờ mới',
+    );
+
+    // 11-15 [Hồi quy]: mỗi loại ghi có nhật ký riêng theo đúng `id` mới mà lệnh ghi tạo ra.
+    const has = (
+      entries: readonly AuditLogDto[],
+      field: string,
+      oldValue: string | null,
+      newValue: string | null,
+    ) =>
+      entries.some(
+        (item) =>
+          item.field === field && item.old_value === oldValue && item.new_value === newValue,
+      );
+    const createLogs = await listAuditForRecord(
+      apiCall,
+      adminSession,
+      'work_calendar',
+      createdCustomer!.id,
+    );
+    expectSafe(
+      has(createLogs, 'version', null, '1') &&
+        has(createLogs, 'customer_id', null, String(customer.id)) &&
+        has(createLogs, 'weekday_end', null, '17:00'),
+      'Nhật ký POST lịch phải ghi bản 1 của đúng lịch vừa tạo',
+    );
+    const holidayLogs = await listAuditForRecord(
+      apiCall,
+      adminSession,
+      'work_calendar',
+      afterHolidays.id,
+    );
+    expectSafe(
+      afterHolidays.id !== createdCustomer!.id &&
+        has(holidayLogs, 'version', '1', '2') &&
+        has(
+          holidayLogs,
+          'holidays',
+          '[]',
+          JSON.stringify([
+            { date: '2027-01-01', name: 'Tết' },
+            { date: '2027-04-30', name: 'Ngày Thống nhất' },
+          ]),
+        ),
+      'Nhật ký PUT ngày lễ phải ghi danh sách mới của đúng bản lịch đó',
+    );
+    const hoursLogs = await listAuditForRecord(
+      apiCall,
+      adminSession,
+      'work_calendar',
+      afterHours.id,
+    );
+    expectSafe(
+      has(hoursLogs, 'version', '3', '4') &&
+        has(hoursLogs, 'weekday_end', '17:00', '18:30') &&
+        !hoursLogs.some((item) => item.field === 'holidays'),
+      'Nhật ký PUT giờ phải ghi giờ kết thúc của đúng bản lịch đó, không đụng ngày lễ',
+    );
+    const finalLogs = await listAuditForRecord(
+      apiCall,
+      adminSession,
+      'work_calendar',
+      finalCalendar.id,
+    );
+    expectSafe(
+      has(finalLogs, 'version', '5', '6') &&
+        has(
+          finalLogs,
+          'holidays',
+          JSON.stringify([{ date: '2027-01-01', name: 'Tết Dương lịch' }]),
+          '[]',
+        ),
+      'Nhật ký PUT ngày lễ cuối phải ghi ngày lễ vừa xóa của đúng bản lịch đó',
+    );
+
+    // 11-14: tùy chọn cột lưu ở máy chủ và còn sau khi tải lại.
+    await page.getByRole('button', { name: 'Cột hiển thị' }).click();
+    const prefs = page.getByRole('dialog');
+    for (const name of ['Trạm', 'Thứ Bảy', 'Chủ nhật', 'Phiên bản']) {
+      await prefs.getByRole('checkbox', { name, exact: true }).uncheck();
+    }
+    await prefs.getByRole('button', { name: 'Lưu tùy chọn' }).click();
+    await expectState(prefs, 'hidden', 'Hộp tùy chọn cột');
+    const saved = await getPreferenceViaApi(apiCall, adminSession, 'SLA-02');
+    expectSafe(
+      JSON.stringify(saved.filters_json) === '{}' &&
+        JSON.stringify(saved.columns_json) ===
+          JSON.stringify([
+            'calendars.customer',
+            'calendars.weekday',
+            'calendars.holidays',
+            'calendars.effective_from',
+          ]),
+      'Tùy chọn SLA-02 phải lưu đúng tập cột có tiền tố và filters_json rỗng',
+    );
+    await page.reload();
+    await expectState(calendarRow(page, DEFAULT_SCOPE), 'visible', 'Bảng lịch sau tải lại');
+    await expectCount(page.getByRole('columnheader'), 6, 'Bảng lịch sau khi ẩn bốn cột');
+    await expectCount(
+      page.getByRole('columnheader', { name: 'Phiên bản' }),
+      0,
+      'Cột Phiên bản sau khi ẩn',
+    );
+  });
+
+  test('11-8 & 11-9: trình duyệt ở New York vẫn hiện và gửi theo +07:00, giữ đúng thời điểm đã hẹn, ngày lễ không lệch ngày', async ({
+    adminSession,
+    apiCall,
+    browser,
+    loginWithPermissions,
+    withLiveServers,
+  }) => {
+    test.setTimeout(90_000);
+    const station = await safely(
+      () => createStationViaApi(apiCall, adminSession, stationInput(`Tram NY ${uniqueSuffix()}`)),
+      'Không tạo được trạm mẫu',
+    );
+    const scope = { customer_id: null, station_id: station.id };
+    await createCalendarViaApi(apiCall, adminSession, scope, [
+      { date: '2027-01-01', name: 'Tết Dương lịch' },
+    ]);
+    const context = await browser.newContext({
+      baseURL: WEB_ORIGIN,
+      timezoneId: 'America/New_York',
+    });
+    try {
+      await loginWithPermissions({ permissions: ['sla.manage'], context });
+      const page = await context.newPage();
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await withLiveServers(() => openCalendarsPage(page));
+
+      // Hẹn áp dụng sau 30 ngày, gửi đúng chuỗi +07:00.
+      const at = vnMinuteAfterDays(30);
+      let dialog = await openCalendarDialog(page, scope, 'Sửa giờ làm');
+      await dialog.getByTestId('sla-effective-at').check();
+      await dialog.getByTestId('sla-effective-local').fill(at.local);
+      await saveDialog(dialog, 'Hộp giờ làm khi hẹn thời điểm');
+      const scheduled = await getCalendarViaApi(apiCall, adminSession, scope);
+      expectSafe(
+        scheduled.effective_from === at.iso && scheduled.version === 2,
+        'Thời điểm hẹn phải lưu đúng theo +07:00',
+      );
+      const row = calendarRow(page, scope);
+      await expectContainsText(row, `Áp dụng từ ${at.shown}`, 'Thời điểm trên bảng');
+      await expectContainsText(row, 'Chưa áp dụng', 'Nhãn chưa áp dụng');
+
+      // 11-8: chỉ đổi giờ, thời điểm đã hẹn giữ nguyên.
+      dialog = await openCalendarDialog(page, scope, 'Sửa giờ làm');
+      await expectState(dialog.getByTestId('sla-effective-keep'), 'checked', 'Giữ thời điểm');
+      await expectCount(dialog.getByTestId('sla-effective-now'), 0, 'Áp dụng ngay khi lưu');
+      await expectContainsText(dialog, at.shown, 'Lựa chọn giữ thời điểm');
+      await dialog.getByTestId('sla-calendar-weekday_end').fill('18:00');
+      await saveDialog(dialog, 'Hộp giờ làm khi giữ thời điểm');
+      const kept = await getCalendarViaApi(apiCall, adminSession, scope);
+      expectSafe(
+        kept.effective_from === scheduled.effective_from &&
+          kept.version === 3 &&
+          kept.weekday_end === '18:00',
+        'Chỉ đổi giờ thì effective_from không đổi, phiên bản tăng 1',
+      );
+
+      // 11-9: ngày lễ 01/01 hiện đúng ngày và lưu lại không lệch.
+      dialog = await openCalendarDialog(page, scope, 'Sửa ngày lễ');
+      await expectInputValue(
+        dialog.getByTestId('sla-holiday-date-1'),
+        '2027-01-01',
+        'Ngày lễ trong ô nhập',
+      );
+      await expectContainsText(
+        dialog.getByTestId('sla-holiday-row-1'),
+        '01/01/2027',
+        'Ngày lễ dạng dd/MM/yyyy',
+      );
+      await dialog.getByTestId('sla-holiday-name-1').fill('Năm mới');
+      await saveDialog(dialog, 'Hộp ngày lễ ở New York');
+      expectExactIdSet(
+        holidaySet(await getCalendarViaApi(apiCall, adminSession, scope)),
+        ['2027-01-01|Năm mới'],
+        'Ngày lễ lưu từ trình duyệt ở New York',
+      );
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('11-11: hai phiên cùng sửa ngày lễ, phiên sau thấy cảnh báo, chọn xung đột rồi lưu đủ thay đổi hai bên', async ({
+    adminSession,
+    apiCall,
+    loginWithPermissions,
+    withLiveServers,
+  }) => {
+    test.setTimeout(90_000);
+    const station = await safely(
+      () => createStationViaApi(apiCall, adminSession, stationInput(`Tram XD ${uniqueSuffix()}`)),
+      'Không tạo được trạm mẫu',
+    );
+    const scope = { customer_id: null, station_id: station.id };
+    const base = await createCalendarViaApi(apiCall, adminSession, scope, [
+      { date: '2027-01-01', name: 'Tết' },
+    ]);
+    const page = await adminSession.context.newPage();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await withLiveServers(() => openCalendarsPage(page));
+    const dialog = await openCalendarDialog(page, scope, 'Sửa ngày lễ');
+
+    const other = await loginWithPermissions({ permissions: ['sla.manage'] });
+    const theirs = await apiCall(other, 'PUT', '/sla/holidays', {
+      data: {
+        calendar_id: base.id,
+        base_version: 1,
+        holidays: [
+          { date: '2027-01-01', name: 'Tết của phiên kia' },
+          { date: '2027-09-02', name: 'Quốc khánh' },
+        ],
+      },
+    });
+    expectSafe(theirs.status() === 200, 'Phiên kia lưu ngày lễ phải trả 200');
+
+    await dialog.getByTestId('sla-holiday-name-1').fill('Tết của tôi');
+    await dialog.getByTestId('sla-holiday-add').click();
+    await fillHoliday(dialog, 2, '2027-05-01', 'Quốc tế Lao động');
+    const save = dialog.getByRole('button', { name: 'Lưu', exact: true });
+    const staleResponse = page.waitForResponse(
+      (res) =>
+        res.request().method() === 'PUT' && new URL(res.url()).pathname === '/api/v1/sla/holidays',
+    );
+    await save.click();
+    expectSafe((await staleResponse).status() === 409, 'Phiên sau lưu phải nhận 409');
+    const panel = dialog.getByTestId('stale-version-panel');
+    await expectContainsText(panel, 'Dữ liệu đã được cập nhật ở nơi khác', 'Tiêu đề xung đột');
+    await expectContainsText(
+      panel,
+      'Bản ghi này đã thay đổi trước khi bạn lưu.',
+      'Câu cảnh báo xung đột',
+    );
+    await expectInputValue(dialog.getByTestId('sla-holiday-name-1'), 'Tết của tôi', 'Nháp sau 409');
+    await expectState(save, 'disabled', 'Nút Lưu sau 409');
+
+    await dialog.getByTestId('stale-load-latest').click();
+    await dialog.getByTestId('stale-merge').click();
+    await expectContainsText(panel, '01/01/2027', 'Ngày xung đột');
+    await expectContainsText(panel, 'Tết của tôi', 'Tên của tôi');
+    await expectContainsText(panel, 'Tết của phiên kia', 'Tên của phiên kia');
+    await expectState(save, 'disabled', 'Nút Lưu khi chưa chọn hết');
+    await dialog.getByTestId('stale-choose-mine-2027-01-01').click();
+    await saveDialog(dialog, 'Hộp ngày lễ sau khi ghép');
+
+    const merged = await getCalendarViaApi(apiCall, adminSession, scope);
+    expectExactIdSet(
+      holidaySet(merged),
+      ['2027-01-01|Tết của tôi', '2027-05-01|Quốc tế Lao động', '2027-09-02|Quốc khánh'],
+      'Ngày lễ sau khi ghép hai phiên',
+    );
+    expectSafe(merged.version === 3, 'Ghép và lưu lại phải ra phiên bản 3');
+  });
+
+  test('11-18: [Bố cục] bảng lịch, hộp tạo, hộp giờ làm, hộp ngày lễ 30 dòng và khối xung đột ở bốn khổ, ảnh vi/en', async ({
+    adminSession,
+    apiCall,
+    loginWithPermissions,
+    withLiveServers,
+  }) => {
+    test.setTimeout(240_000);
+    const suffix = uniqueSuffix();
+    const customer = await safely(
+      () => createCustomer(apiCall, adminSession, `NH Bo Cuc Lich ${suffix}`),
+      'Không tạo được khách hàng bố cục',
+    );
+    const station = await safely(
+      () => createStationViaApi(apiCall, adminSession, stationInput(`Tram Bo Cuc ${suffix}`)),
+      'Không tạo được trạm bố cục',
+    );
+    const scope = { customer_id: customer.id, station_id: station.id };
+    // 30 ngày thuộc hai năm để bộ lọc năm hiện ra.
+    const holidays = Array.from({ length: 30 }, (_, index) => ({
+      date: `${2027 + Math.floor(index / 15)}-03-${String((index % 15) + 1).padStart(2, '0')}`,
+      name: `Ngày nghỉ mẫu số ${index + 1}`,
+    }));
+    let latest = await createCalendarViaApi(apiCall, adminSession, scope, holidays);
+    // Một lịch hẹn áp dụng để bảng có nhãn "Chưa áp dụng".
+    const pendingScope = { customer_id: customer.id, station_id: null };
+    const pending = await createCalendarViaApi(apiCall, adminSession, pendingScope);
+    const scheduled = await apiCall(adminSession, 'PUT', `/sla/calendars/${pending.id}`, {
+      data: {
+        weekday_start: '08:00',
+        weekday_end: '17:30',
+        saturday_start: null,
+        saturday_end: null,
+        sunday_start: null,
+        sunday_end: null,
+        timezone: '+07:00',
+        effective_from: vnMinuteAfterDays(30).iso,
+        base_version: 1,
+      },
+    });
+    expectSafe(scheduled.status() === 200, 'Hẹn áp dụng lịch bố cục phải trả 200');
+    const other = await loginWithPermissions({ permissions: ['sla.manage'] });
+    /** Phiên khác đổi tên ngày lễ đầu tiên, để hộp đang mở gặp xung đột. */
+    const renameByOther = async (name: string) => {
+      const res = await apiCall(other, 'PUT', '/sla/holidays', {
+        data: {
+          calendar_id: latest.id,
+          base_version: latest.version,
+          holidays: [{ ...holidays[0]!, name }, ...holidays.slice(1)],
+        },
+      });
+      expectSafe(res.status() === 200, 'Phiên khác đổi tên ngày lễ phải trả 200');
+      latest = await readJsonSafely<WorkCalendarDto>(res, 'PUT /sla/holidays bố cục');
+    };
+
+    const page = await adminSession.context.newPage();
+    const shot = async (
+      vp: (typeof SLA_VIEWPORTS)[number],
+      name: string,
+      locale: string,
+      target?: ReturnType<typeof page.getByTestId>,
+    ) => {
+      if (vp.width !== 1440 && vp.width !== 390) {
+        return;
+      }
+      if (target === undefined) {
+        await page.evaluate(() => window.scrollTo(0, 0));
+      } else {
+        await target.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+      }
+      await maybeCaptureSlaScreenshot(page, `sla02-${name}-${locale}-${vp.width}x${vp.height}.png`);
+    };
+    const checkDialog = async (vp: (typeof SLA_VIEWPORTS)[number], saveName: string) => {
+      const dialog = page.getByRole('dialog');
+      await expectNoOverflowInPageAndDialogs(page);
+      await inViewportSafely(page, dialog.getByTestId('sla-effective-at'), 'Ô cuối của hộp');
+      await inViewportSafely(
+        page,
+        dialog.getByRole('button', { name: saveName, exact: true }),
+        'Nút Lưu của hộp',
+      );
+      if (vp.mobile) {
+        await touchTargetsSafely(dialog);
+        await expectMobileInputFont(dialog);
+        await expectMobileChoiceFont(dialog);
+      }
+      return dialog;
+    };
+    const closeDialog = async (cancelName: string) => {
+      const dialog = page.getByRole('dialog');
+      await dialog.getByRole('button', { name: cancelName, exact: true }).click();
+      await expectState(dialog, 'hidden', 'Hộp sau khi hủy');
+    };
+
+    for (const locale of ['vi', 'en'] as const) {
+      const text =
+        locale === 'vi'
+          ? { save: 'Lưu', cancel: 'Hủy', hours: 'Sửa giờ làm', holidays: 'Sửa ngày lễ' }
+          : { save: 'Save', cancel: 'Cancel', hours: 'Edit hours', holidays: 'Edit holidays' };
+      const actions = {
+        hours: text.hours as 'Sửa giờ làm' | 'Edit hours',
+        holidays: text.holidays as 'Sửa ngày lễ' | 'Edit holidays',
+      };
+      await setLocaleViaApi(apiCall, adminSession, locale);
+      await withLiveServers(() => openCalendarsPage(page));
+      const row = calendarRow(page, scope);
+      await expectContainsText(row, customer.name, 'Tên khách hàng trên bảng');
+      await expectContainsText(
+        calendarRow(page, pendingScope),
+        locale === 'vi' ? 'Chưa áp dụng' : 'Not effective yet',
+        'Nhãn chưa áp dụng',
+      );
+
+      for (const vp of SLA_VIEWPORTS) {
+        await setViewportAndWaitLayout(page, vp.width, vp.height);
+        await expectNoOverflowInPageAndDialogs(page);
+        await inViewportSafely(page, page.getByTestId('sla-calendar-create-btn'), 'Thêm lịch');
+        for (const action of [text.hours, text.holidays]) {
+          await inViewportSafely(
+            page,
+            row.getByRole('button', { name: new RegExp(action) }),
+            'Thao tác trên dòng lịch',
+          );
+        }
+        if (vp.mobile) {
+          await touchTargetsSafely(page.locator('main'));
+        }
+        await shot(vp, 'main', locale);
+        await shot(vp, 'pending', locale, calendarRow(page, pendingScope));
+
+        await page.getByTestId('sla-calendar-create-btn').click();
+        await checkDialog(vp, text.save);
+        await shot(vp, 'create', locale, page.getByTestId('sla-calendar-scope'));
+        await closeDialog(text.cancel);
+
+        await openCalendarDialog(page, scope, actions.hours);
+        await page.getByTestId('sla-effective-at').check();
+        const hours = await checkDialog(vp, text.save);
+        await inViewportSafely(page, hours.getByTestId('sla-effective-local'), 'Ô thời điểm');
+        await shot(vp, 'hours', locale, hours.getByTestId('sla-calendar-weekday_start'));
+        await shot(vp, 'hours-end', locale, hours.getByTestId('sla-effective-local'));
+        await closeDialog(text.cancel);
+
+        const list = await openCalendarDialog(page, scope, actions.holidays);
+        await expectCount(list.getByTestId(/^sla-holiday-row-/), 30, 'Ba mươi dòng ngày lễ');
+        const year = list.getByTestId('sla-holiday-year');
+        await expectState(year, 'visible', 'Bộ lọc năm khi có hai năm');
+        await checkDialog(vp, text.save);
+        await inViewportSafely(page, year, 'Bộ lọc năm');
+        if (vp.mobile) {
+          // Ô lọc năm cùng nhãn của nó: vùng bấm và cỡ chữ.
+          // Ô nhập nằm trong khung ô, khung ô nằm trong khối có nhãn "Lọc theo năm".
+          const yearField = year.locator('xpath=../..');
+          await expectCount(yearField.getByRole('combobox'), 1, 'Khối bộ lọc năm');
+          await touchTargetsSafely(yearField);
+          await expectMobileInputFont(yearField);
+        }
+        await inViewportSafely(page, list.getByTestId('sla-holiday-date-30'), 'Ô ngày dòng cuối');
+        await inViewportSafely(page, list.getByTestId('sla-holiday-name-30'), 'Ô tên dòng cuối');
+        await inViewportSafely(page, list.getByTestId('sla-holiday-remove-30'), 'Xóa dòng cuối');
+        await inViewportSafely(page, list.getByTestId('sla-holiday-add'), 'Thêm ngày lễ');
+        await shot(vp, 'holidays', locale, list.getByTestId('sla-holiday-count'));
+        await shot(vp, 'holidays-end', locale, list.getByTestId('sla-holiday-add'));
+        await closeDialog(text.cancel);
+      }
+
+      // Khối xung đột của hộp ngày lễ, dựng một lần rồi đo ở cả bốn khổ.
+      await setViewportAndWaitLayout(page, 1440, 900);
+      const conflict = await openCalendarDialog(page, scope, actions.holidays);
+      await renameByOther(`Tên phiên khác ${locale}`);
+      await conflict.getByTestId('sla-holiday-name-1').fill('Tên phiên này');
+      await conflict.getByRole('button', { name: text.save, exact: true }).click();
+      await conflict.getByTestId('stale-load-latest').click();
+      await conflict.getByTestId('stale-merge').click();
+      const choice = conflict.getByTestId(`stale-choose-mine-${holidays[0]!.date}`);
+      await expectState(choice, 'visible', 'Nút chọn xung đột');
+      for (const vp of SLA_VIEWPORTS) {
+        await setViewportAndWaitLayout(page, vp.width, vp.height);
+        await inViewportSafely(page, choice, 'Lựa chọn xung đột');
+        await checkDialog(vp, text.save);
+        await shot(vp, 'conflict', locale, choice);
+      }
+      await closeDialog(text.cancel);
+    }
     await setLocaleViaApi(apiCall, adminSession, 'vi');
   });
 });

@@ -16,6 +16,20 @@ import { clearScopedWriteState } from '../../queries/scoped-write';
 import { slaKeys } from '../../queries/sla';
 import { vpmTheme } from '../../theme/theme';
 import { CustomerConfigPanel } from './CustomerConfigPanel';
+import type { StaleVersionPanelProps } from './StaleVersionPanel';
+
+const stalePanelSpy: { props: StaleVersionPanelProps | null } = { props: null };
+
+vi.mock('./StaleVersionPanel', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./StaleVersionPanel')>();
+  return {
+    ...actual,
+    StaleVersionPanel: function WrappedStaleVersionPanel(props: StaleVersionPanelProps) {
+      stalePanelSpy.props = props;
+      return <actual.StaleVersionPanel {...props} />;
+    },
+  };
+});
 
 const ME_ID = 5;
 const CONFIG_KEY = slaKeys.getSlaConfig(ME_ID, 101);
@@ -100,10 +114,21 @@ function changeInput(testId: string, value: string) {
   fireEvent.change(screen.getByTestId(testId), { target: { value } });
 }
 
+/** Hàm gửi mà React đang gắn vào biểu mẫu, để gọi lại sau khi màn đã sang lượt nháp khác. */
+function holdFormSubmit(): () => void {
+  const form = screen.getByTestId('sla-config-form');
+  const propsKey = Object.keys(form).find((key) => key.startsWith('__reactProps$'));
+  const props = (form as unknown as Record<string, unknown>)[propsKey!] as {
+    onSubmit: (event: { preventDefault: () => void }) => void;
+  };
+  return () => props.onSubmit({ preventDefault: () => {} });
+}
+
 describe('SLA-01 CustomerConfigPanel: hủy chồng và nguồn đổi khi đang chọn xung đột', () => {
   let media: MockMediaController;
 
   beforeEach(async () => {
+    stalePanelSpy.props = null;
     clearScopedWriteState();
     media = mockMediaWidth(80);
     Element.prototype.scrollIntoView = vi.fn();
@@ -285,6 +310,77 @@ describe('SLA-01 CustomerConfigPanel: hủy chồng và nguồn đổi khi đang
       expect(inputValue('sla-config-running-hours')).toBe('18');
       expect(saveButton().disabled).toBe(false);
       await saveAndExpectFrozenBase(api);
+    });
+  });
+
+  describe('N-03: callback giữ từ trước khi ghép không còn tác dụng sau khi ghép', () => {
+    const FEEDBACK = 'feedback_threshold_minutes';
+
+    const loadLatest = async () => {
+      fireEvent.click(await screen.findByTestId('stale-load-latest'));
+      await screen.findByTestId('stale-merge');
+    };
+
+    it.each(['Bỏ', 'Ghép', 'Lưu'] as const)(
+      'gọi lại %s cũ sau khi đã ghép, chọn xong và sửa thêm: nháp không đổi, 0 PUT',
+      async (held) => {
+        const api = mockConfigApi(
+          (index) =>
+            Promise.resolve(
+              index === 1
+                ? makeConfig(3)
+                : makeConfig(4, { [FEEDBACK]: 90, early_arrival_warn_minutes: 240 }),
+            ),
+          () => Promise.reject(staleError()),
+        );
+        await renderPanelWithCustomer();
+        changeInput('sla-config-feedback', '60');
+        const oldSave = holdFormSubmit();
+        fireEvent.click(saveButton());
+        await loadLatest();
+        const { onDiscard, onMerge } = stalePanelSpy.props!;
+        const callOld = { Bỏ: onDiscard, Ghép: onMerge, Lưu: oldSave }[held];
+
+        fireEvent.click(screen.getByTestId('stale-merge'));
+        fireEvent.click(await screen.findByTestId(`stale-choose-mine-${FEEDBACK}`));
+        changeInput('sla-config-running-hours', '16');
+        await act(async () => {
+          callOld();
+          await Promise.resolve();
+        });
+
+        expect(inputValue('sla-config-feedback')).toBe('60');
+        expect(inputValue('sla-config-warn')).toBe('240');
+        expect(inputValue('sla-config-running-hours')).toBe('16');
+        expect(api.putBodies).toHaveLength(1);
+      },
+    );
+
+    it('gọi lại Chọn của lần ghép trước sau lần ghép thứ hai: nháp và lựa chọn không đổi, 0 PUT', async () => {
+      const api = mockConfigApi(
+        (index) => Promise.resolve(makeConfig(index + 2, { [FEEDBACK]: 30 * index })),
+        () => Promise.reject(staleError()),
+      );
+      await renderPanelWithCustomer();
+      changeInput('sla-config-feedback', '45');
+      fireEvent.click(saveButton());
+      await loadLatest();
+      fireEvent.click(screen.getByTestId('stale-merge'));
+      const chooseMine = await screen.findByTestId(`stale-choose-mine-${FEEDBACK}`);
+      const oldChoose = stalePanelSpy.props!.onResolveConflict;
+      fireEvent.click(chooseMine);
+      fireEvent.click(saveButton());
+      await loadLatest();
+      fireEvent.click(screen.getByTestId('stale-merge'));
+      await screen.findByTestId(`stale-choose-mine-${FEEDBACK}`);
+      expect(inputValue('sla-config-feedback')).toBe('90');
+
+      act(() => oldChoose(FEEDBACK, 'theirs'));
+
+      expect(inputValue('sla-config-feedback')).toBe('90');
+      expectSafe(!isPressed(`stale-choose-theirs-${FEEDBACK}`), 'Lựa chọn cũ không được ghi nhận');
+      expect(saveButton().disabled).toBe(true);
+      expect(api.putBodies).toHaveLength(2);
     });
   });
 });

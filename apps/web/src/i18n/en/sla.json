@@ -91,6 +91,105 @@
       "discardAndSwitch": "Discard and switch"
     }
   },
+  "calendars": {
+    "title": "Work calendars and holidays",
+    "subtitle": "Manage the working hours and holidays used to calculate SLA.",
+    "priorityNote": "Priority order: customer at station → customer → station → default. The two station levels are checked from the equipment's station up to the root station.",
+    "ownHolidaysNote": "This calendar does not take holidays from any other calendar.",
+    "summaryCount_one": "{{count}} calendar total",
+    "summaryCount_other": "{{count}} calendars total",
+    "empty": "No work calendars yet. Click Add calendar to create one.",
+    "dayOff": "Day off",
+    "hoursRange": "{{start}}–{{end}}",
+    "effectiveSince": "Effective from {{time}}",
+    "pendingBadge": "Not effective yet",
+    "pendingNote": "Before this time the system uses an older version or a calendar of a lower-priority scope.",
+    "nameLoading": "Loading name…",
+    "nameLoadError": "Could not load the name",
+    "customerNameNeedsPermission": "The customer.view permission is required to see the name",
+    "stationOutOfScope": "Station outside your viewing scope",
+    "awaitingReload": "Saved, but failed to reload the work calendars. Please retry.",
+    "reloadList": "Reload",
+    "scopes": {
+      "CUSTOMER_STATION": "Customer at station",
+      "CUSTOMER": "Customer",
+      "STATION": "Station",
+      "DEFAULT": "Default"
+    },
+    "days": {
+      "weekday": "Weekdays (Monday to Friday)",
+      "saturday": "Saturday",
+      "sunday": "Sunday"
+    },
+    "columns": {
+      "scope": "Scope",
+      "customer": "Customer",
+      "station": "Station",
+      "weekday": "Weekdays",
+      "saturday": "Saturday",
+      "sunday": "Sunday",
+      "holidays": "Holidays",
+      "effective_from": "Effective from",
+      "version": "Version",
+      "actions": "Actions"
+    },
+    "actions": {
+      "create": "Add calendar",
+      "editHours": "Edit hours",
+      "editHoursOf": "Edit hours, calendar {{index}} ({{scope}})",
+      "editHolidays": "Holidays",
+      "editHolidaysOf": "Edit holidays, calendar {{index}} ({{scope}})",
+      "save": "Save",
+      "cancel": "Cancel"
+    },
+    "notices": {
+      "create": "Work calendar created.",
+      "hours": "Working hours saved.",
+      "holidays": "Holidays saved."
+    },
+    "form": {
+      "createTitle": "Add work calendar",
+      "editTitle": "Edit working hours",
+      "baseUnavailable": "The latest version of this calendar is not available. Reload before saving.",
+      "listUnavailable": "The latest calendar list is not available. Reload before saving.",
+      "editingScope": "Editing calendar:",
+      "scope": "Applies to",
+      "duplicateScope": "This scope already has a calendar.",
+      "station": "Station",
+      "stationPlaceholder": "Select a station",
+      "stationLoading": "Loading stations…",
+      "stationLoadError": "Could not load the station list.",
+      "start": "Start time",
+      "end": "End time",
+      "startOf": "{{day}} – start time",
+      "endOf": "{{day}} – end time",
+      "dayOffOf": "{{day}}: day off"
+    },
+    "effective": {
+      "label": "Effective time",
+      "now": "Apply immediately on save",
+      "keep": "Keep the scheduled time ({{time}})",
+      "at": "Choose a time",
+      "local": "Effective date and time (Vietnam time)",
+      "earliest": "Not earlier than {{time}}, the time of the current version.",
+      "resetNotice": "The time you chose cannot be used with the new version, so it was reset to the default. Please check it before saving."
+    },
+    "holidays": {
+      "title": "Calendar holidays",
+      "count": "{{total}}/{{max}} holidays",
+      "empty": "No holidays yet. Click Add holiday to add one.",
+      "emptyYear": "No holidays in this year.",
+      "year": "Filter by year",
+      "allYears": "All years",
+      "add": "Add holiday",
+      "date": "Date",
+      "name": "Holiday name",
+      "dateOf": "Date, row {{index}}",
+      "nameOf": "Holiday name, row {{index}}",
+      "remove": "Remove",
+      "removeOf": "Remove holiday, row {{index}}"
+    }
+  },
   "stale": {
     "title": "Updated elsewhere",
     "detectedMessage": "This record was modified before you saved. Load the latest version to merge or replace your draft.",
@@ -105,7 +204,9 @@
       "merge": "Merge with latest",
       "discard": "Discard my changes, use latest",
       "keepMine": "Keep mine",
-      "useTheirs": "Use latest"
+      "useTheirs": "Use latest",
+      "keepMineOf": "Keep mine: {{item}}",
+      "useTheirsOf": "Use latest: {{item}}"
     },
     "labels": {
       "mine": "Mine",
