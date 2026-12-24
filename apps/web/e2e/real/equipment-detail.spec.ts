@@ -277,6 +277,22 @@ async function saveNote(page: PwPage, note: string): Promise<void> {
   );
 }
 
+const CONFLICT_TEXT =
+  'Dữ liệu này vừa được thay đổi ở nơi khác, nên chưa lưu. Tải bản mới sẽ bỏ phần bạn đang sửa.';
+
+/** Lưu thì gặp xung đột, chưa ghi gì. Tải bản mới xong mới sửa tiếp được. */
+async function saveIntoConflict(dialog: PwLocator, label: string): Promise<void> {
+  await clickSafely(button(dialog, 'Lưu'), `${label}: Lưu`);
+  const alert = dialog.getByText(CONFLICT_TEXT, { exact: true });
+  await expectState(alert, 'visible', `${label}: câu báo xung đột`);
+  await expectState(button(dialog, 'Lưu'), 'disabled', `${label}: nút Lưu khi xung đột`);
+  await clickSafely(button(dialog, 'Tải bản mới'), `${label}: Tải bản mới`);
+  await expectCount(alert, 0, `${label}: câu báo sau khi tải bản mới`);
+}
+
+const addContact = (dialog: PwLocator, id: number) =>
+  clickSafely(dialog.getByTestId(`contact-option-${id}`).getByRole('button'), 'Thêm liên hệ');
+
 test.describe('Real API E2E — EQ-02 Chi tiết, tạo, sửa thiết bị', () => {
   // Ca hỏng thì Playwright chụp cây ARIA của trang còn mở vào error-context.md.
   test.afterEach(async ({ browser }) => {
@@ -607,10 +623,7 @@ test.describe('Real API E2E — EQ-02 Chi tiết, tạo, sửa thiết bị', ()
 
       let dialog = await openContacts(page);
       for (const contact of [first, second]) {
-        await clickSafely(
-          dialog.getByTestId(`contact-option-${contact.id}`).getByRole('button'),
-          'Thêm liên hệ',
-        );
+        await addContact(dialog, contact.id);
       }
       await saveAndClose(dialog);
       for (const contact of [first, second]) {
@@ -1127,5 +1140,163 @@ test.describe('Real API E2E — EQ-02 Chi tiết, tạo, sửa thiết bị', ()
       'Khách, chi nhánh và mức SLA phải là giá trị dựng ban đầu',
     );
     expectExactIdSet(idsOf(final.contacts), [contact.id], 'Liên hệ của máy');
+  });
+
+  test('13-E11: hai người cùng sửa máy, cùng sửa liên hệ, sửa hai nơi khác nhau, đổi khách khi hộp liên hệ đang mở', async ({
+    adminSession,
+    apiCall,
+    loginWithPermissions,
+    withLiveServers,
+  }) => {
+    test.setTimeout(180_000);
+    const suffix = uniqueSuffix();
+    const tree = await createFourLevelStationTree(apiCall, adminSession, suffix);
+    const customer = await createCustomer(apiCall, adminSession, `Khách A ${suffix}`);
+    const otherCustomer = await createCustomer(apiCall, adminSession, `Khách B ${suffix}`);
+    const contacts: ContactDto[] = [];
+    for (const name of ['X', 'Y', 'Z']) {
+      contacts.push(
+        await createContact(apiCall, adminSession, customer.id, `Liên hệ ${name} ${suffix}`),
+      );
+    }
+    const [x, y, z] = idsOf(contacts) as [number, number, number];
+    const ofOther = await createContact(
+      apiCall,
+      adminSession,
+      otherCustomer.id,
+      `Liên hệ B ${suffix}`,
+    );
+    const seed = { customer_id: customer.id, station_id: tree.level1.id };
+    const { id } = await createEquipmentViaApi(apiCall, adminSession, {
+      ...seed,
+      serial_no: `SN1-${suffix}`,
+    });
+    const moved = await createEquipmentViaApi(apiCall, adminSession, {
+      ...seed,
+      serial_no: `SN2-${suffix}`,
+    });
+    const second = await loginWithPermissions({
+      permissions: [
+        'equipment.view',
+        'equipment.manage',
+        'contact.manage',
+        'customer.view',
+        'sla.manage',
+      ],
+    });
+    const pageA = await adminSession.context.newPage();
+    const pageB = await second.context.newPage();
+    const openBoth = (equipmentId: number) =>
+      withLiveServers(async () => {
+        await openEquipmentDetail(pageA, equipmentId);
+        await openEquipmentDetail(pageB, equipmentId);
+      });
+    const read = () => getEquipmentViaApi(apiCall, adminSession, id);
+
+    await test.step('cùng sửa một máy', async () => {
+      await openBoth(id);
+      const { version } = await read();
+      const dialogA = await openEdit(pageA);
+      const dialogB = await openEdit(pageB);
+      await fillField(dialogA, 'Ghi chú', `A sửa ${suffix}`);
+      await fillField(dialogA, 'Model', `Model của A ${suffix}`);
+      await fillField(dialogB, 'Ghi chú', `B sửa ${suffix}`);
+      await saveAndClose(dialogA);
+      await saveIntoConflict(dialogB, 'Sửa máy');
+      const afterConflict = await read();
+      expectSafe(
+        afterConflict.version === version + 1 && afterConflict.note === `A sửa ${suffix}`,
+        'Xung đột thì phần của người trước phải còn nguyên',
+      );
+      expectSafe(
+        (await readInputValue(
+          dialogB.getByRole('textbox', { name: 'Ghi chú', exact: true }),
+          'Ghi chú',
+        )) === `A sửa ${suffix}`,
+        'Tải bản mới thì ô nhập phải theo bản mới',
+      );
+      await fillField(dialogB, 'Ghi chú', `B sửa lại ${suffix}`);
+      await saveAndClose(dialogB);
+      const saved = await read();
+      expectSafe(
+        saved.version === version + 2 &&
+          saved.note === `B sửa lại ${suffix}` &&
+          saved.model === `Model của A ${suffix}`,
+        'Tải bản mới rồi thì lưu được và giữ phần của người trước',
+      );
+    });
+
+    await test.step('cùng sửa liên hệ', async () => {
+      await openBoth(id);
+      const dialogA = await openContacts(pageA);
+      const dialogB = await openContacts(pageB);
+      await addContact(dialogA, x);
+      await addContact(dialogB, y);
+      await saveAndClose(dialogA);
+      await saveIntoConflict(dialogB, 'Gắn liên hệ');
+      expectExactIdSet(idsOf((await read()).contacts), [x], 'Liên hệ khi người sau bị xung đột');
+      await expectState(
+        dialogB.getByTestId(`contact-selected-${x}`),
+        'visible',
+        'Liên hệ của người trước trong hộp',
+      );
+      await expectCount(
+        dialogB.getByTestId(`contact-selected-${y}`),
+        0,
+        'Nháp cũ sau khi tải bản mới',
+      );
+      await addContact(dialogB, y);
+      await saveAndClose(dialogB);
+      expectExactIdSet(idsOf((await read()).contacts), [x, y], 'Liên hệ sau khi người sau lưu lại');
+    });
+
+    await test.step('một người sửa ghi chú, một người gắn liên hệ', async () => {
+      await openBoth(id);
+      const { version } = await read();
+      const dialogA = await openEdit(pageA);
+      const dialogB = await openContacts(pageB);
+      await fillField(dialogA, 'Ghi chú', `Ghi chú chung ${suffix}`);
+      await addContact(dialogB, z);
+      await saveAndClose(dialogB);
+      await saveAndClose(dialogA);
+      const saved = await read();
+      expectSafe(
+        saved.note === `Ghi chú chung ${suffix}` && saved.version === version + 1,
+        'Người sửa ghi chú phải lưu được, không bị xung đột',
+      );
+      expectExactIdSet(idsOf(saved.contacts), [x, y, z], 'Liên hệ sau khi hai người cùng lưu');
+    });
+
+    await test.step('đổi khách khi hộp liên hệ đang mở', async () => {
+      await openBoth(moved.id);
+      const dialogA = await openEdit(pageA);
+      const dialogB = await openContacts(pageB);
+      await addContact(dialogB, x);
+      await pickOption(pageA, dialogA, 'Khách hàng', otherCustomer.name);
+      await saveAndClose(dialogA);
+      await saveIntoConflict(dialogB, 'Gắn liên hệ của khách cũ');
+      await expectState(
+        dialogB.getByTestId(`contact-option-${ofOther.id}`),
+        'visible',
+        'Liên hệ của khách mới',
+      );
+      await expectCount(
+        dialogB.locator('[data-testid^="contact-option-"]'),
+        1,
+        'Hộp chỉ còn liên hệ của khách mới',
+      );
+      await expectCount(
+        dialogB.locator('[data-testid^="contact-selected-"]'),
+        0,
+        'Liên hệ của khách cũ trong nháp',
+      );
+      await addContact(dialogB, ofOther.id);
+      await saveAndClose(dialogB);
+      const saved = await getEquipmentViaApi(apiCall, adminSession, moved.id);
+      expectSafe(saved.customer_id === otherCustomer.id, 'Máy phải thuộc khách mới');
+      expectExactIdSet(idsOf(saved.contacts), [ofOther.id], 'Liên hệ sau khi đổi khách');
+    });
+    await pageA.close();
+    await pageB.close();
   });
 });
