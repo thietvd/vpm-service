@@ -379,10 +379,12 @@ describe('SLA-01 CustomerConfigPanel: hủy chồng và nguồn đổi khi đang
   );
 
   describe('#177: chưa có nháp thì chỉ báo chưa tải được khi truy vấn đã dừng', () => {
+    let observer: MutationObserver | null = null;
+
     /** Ghi lại mọi lần nút Thử lại được đưa vào trang, kể cả khi bị gỡ ngay sau đó. */
     function watchRetry() {
       const seen = { count: 0 };
-      const observer = new MutationObserver((records) => {
+      observer = new MutationObserver((records) => {
         for (const node of records.flatMap((record) => [...record.addedNodes])) {
           if (
             node instanceof Element &&
@@ -397,7 +399,10 @@ describe('SLA-01 CustomerConfigPanel: hủy chồng và nguồn đổi khi đang
       return seen;
     }
 
+    // Chạy cả khi ca đỏ, nên ca sau không còn bộ theo dõi của ca trước.
     afterEach(() => {
+      observer?.disconnect();
+      observer = null;
       onlineManager.setOnline(true);
     });
 
