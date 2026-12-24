@@ -523,6 +523,55 @@ describe('SLA-01 CustomerConfigPanel async sync (S1–S8 and denied cleanup)', (
     },
   );
 
+  it('#177: đổi thế hệ trong lúc hủy GET sau 409: vẫn khóa gửi, không báo xung đột', async () => {
+    const pendingUpdate = createDeferred<ScopedWriteResult<SlaConfigDto>>();
+    const updateMock = vi.fn(() => pendingUpdate.promise);
+    let liveScope = 1;
+    const origUseConfigMutation = slaQueries.useSlaConfigMutation;
+    vi.spyOn(slaQueries, 'useSlaConfigMutation').mockImplementation((customerId) => {
+      const real = origUseConfigMutation(customerId);
+      return {
+        ...real,
+        scopeGenAtRender: 1,
+        deps: { ...real.deps, getScopeGeneration: () => liveScope },
+        update: updateMock,
+      };
+    });
+    vi.spyOn(http, 'request').mockImplementation((_m, path) =>
+      path === '/customers' ? Promise.resolve(CUSTOMERS_PAGE) : Promise.resolve(makeConfig(101)),
+    );
+    const { queryClient } = renderPanel();
+    await selectCustomer('Ngân hàng A');
+    await screen.findByTestId('sla-config-running-hours');
+    const cancel = createDeferred<void>();
+    const original = queryClient.cancelQueries.bind(queryClient);
+    vi.spyOn(queryClient, 'cancelQueries').mockImplementation((filters, options) =>
+      filters?.exact === true
+        ? cancel.promise.then(() => original(filters, options))
+        : original(filters, options),
+    );
+    const form = screen.getByTestId('sla-config-form');
+    fireEvent.submit(form);
+    await act(async () => {
+      pendingUpdate.resolve({
+        status: 'error',
+        error: new ApiRequestError(409, 'STALE_VERSION', 'stale'),
+      });
+      await pendingUpdate.promise;
+    });
+    fireEvent.submit(form);
+    expectSafe(updateMock.mock.calls.length === 1, 'Đang hủy GET thì vẫn phải khóa gửi');
+
+    liveScope = 2;
+    await act(async () => {
+      cancel.resolve();
+      await cancel.promise;
+    });
+    const customerInput = screen.getByRole<HTMLInputElement>('combobox', { name: 'Khách hàng' });
+    await waitForSafe(() => !customerInput.disabled, 'Màn phải xử lý xong kết quả PUT');
+    expectSafe(screen.queryByTestId('stale-load-latest') === null, 'Không được báo xung đột');
+  });
+
   it.each([403, 404] as const)(
     '11-16.8a: S8 config GET returning %i evicts config cache and hides form',
     async (status) => {

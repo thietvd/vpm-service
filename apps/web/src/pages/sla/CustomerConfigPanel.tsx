@@ -514,6 +514,10 @@ export function CustomerConfigPanel() {
       return;
     }
 
+    /** Sau mỗi lần chờ: màn còn, vẫn lượt nháp và thế hệ này, nguồn chưa bị xóa vì mất quyền. */
+    const canApplyResult = () =>
+      mountedRef.current && isStillCurrent() && queryClient.getQueryData(targetKey) !== undefined;
+
     const built = buildConfigUpdate(capturedDraft, capturedBase);
     if (!built.ok) {
       setClientErrors(built.errors);
@@ -535,11 +539,7 @@ export function CustomerConfigPanel() {
         input: built.input,
         expectedScope,
       });
-      if (
-        !mountedRef.current ||
-        !isStillCurrent() ||
-        queryClient.getQueryData(targetKey) === undefined
-      ) {
+      if (!canApplyResult()) {
         return;
       }
       if (result.status === 'succeeded') {
@@ -553,11 +553,17 @@ export function CustomerConfigPanel() {
         setSavedNoticeCustomerId(capturedCustomerId);
       } else if (result.status === 'error') {
         if (isStaleVersionError(result.error)) {
+          // GET nền phát trước 409 về sau sẽ xóa dấu cũ. Hủy nó trước, vì hủy đưa cache về trạng
+          // thái lúc GET bắt đầu, rồi mới đánh dấu cũ. Vẫn giữ khóa gửi trong lúc chờ.
+          await queryClient.cancelQueries({ queryKey: targetKey, exact: true });
           void queryClient.invalidateQueries({
             queryKey: targetKey,
             exact: true,
             refetchType: 'none',
           });
+          if (!canApplyResult()) {
+            return;
+          }
           setStaleState({
             phase: { kind: 'detected' },
             latest: null,

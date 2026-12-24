@@ -359,6 +359,68 @@ describe('SLA-01 SlaLevelsPage lifecycle hardening (08-S6b.4, R-02, R-03, R-08)'
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('#177: đổi thế hệ trong lúc hủy GET sau 409: vẫn khóa gửi, rồi đóng hộp, không báo xung đột', async () => {
+    const level = makeLevel(10, { name: 'Mức 177' });
+    const pendingUpdate = createDeferred<ScopedWriteResult<SlaLevelDto>>();
+    const updateMock = vi.fn(() => pendingUpdate.promise);
+    let liveScope = 1;
+    const origUseMutations = slaQueries.useSlaLevelMutations;
+    vi.spyOn(slaQueries, 'useSlaLevelMutations').mockImplementation(() => {
+      const real = origUseMutations();
+      return {
+        ...real,
+        scopeGenAtRender: 1,
+        deps: { ...real.deps, getScopeGeneration: () => liveScope },
+        update: updateMock,
+      };
+    });
+    vi.spyOn(http, 'request').mockImplementation((_m, path) =>
+      path === '/sla/levels'
+        ? Promise.resolve([level])
+        : Promise.resolve({ screen_code: 'SLA-01', columns_json: null, filters_json: null }),
+    );
+    const { queryClient } = renderPage();
+    await screen.findByTestId('sla-level-row-10');
+    fireEvent.click(screen.getByRole('button', { name: 'Sửa mức SLA Mức 177' }));
+    fireEvent.change(await screen.findByTestId('sla-level-name'), { target: { value: 'Đổi 177' } });
+    const cancel = createDeferred<void>();
+    const original = queryClient.cancelQueries.bind(queryClient);
+    vi.spyOn(queryClient, 'cancelQueries').mockImplementation((filters, options) =>
+      filters?.exact === true
+        ? cancel.promise.then(() => original(filters, options))
+        : original(filters, options),
+    );
+    const { onSubmit, target } = modalSpy.props!;
+    const submit = () =>
+      onSubmit({
+        kind: 'edit',
+        openSeq: target.openSeq,
+        id: 10,
+        base: level,
+        input: { name: 'Đổi 177' },
+      });
+    act(submit);
+    await act(async () => {
+      pendingUpdate.resolve({
+        status: 'error',
+        error: new ApiRequestError(409, 'STALE_VERSION', 'stale'),
+      });
+      await pendingUpdate.promise;
+    });
+    act(submit);
+    expectSafe(updateMock.mock.calls.length === 1, 'Đang hủy GET thì vẫn phải khóa gửi');
+
+    liveScope = 2;
+    await act(async () => {
+      cancel.resolve();
+      await cancel.promise;
+    });
+    const createButton = screen.getByTestId<HTMLButtonElement>('sla-level-create-btn');
+    await waitForSafe(() => !createButton.disabled, 'Màn phải xử lý xong kết quả PUT');
+    expectSafe(screen.queryByTestId('stale-load-latest') === null, 'Không được báo xung đột');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('R-08b: isolated post-await scope guard suppresses saved notice when write succeeds after scope bump', async () => {
     const pendingUpdate = createDeferred<ScopedWriteResult<SlaLevelDto>>();
     const origUseMutations = slaQueries.useSlaLevelMutations;
