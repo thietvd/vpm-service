@@ -8,6 +8,8 @@ import { describe, it, vi } from 'vitest';
 import { expectExactIdSet, expectSafe } from '../../../e2e/helpers-core';
 import {
   apiError,
+  buttons,
+  currentPage,
   equipmentSession,
   NOT_HANDLED,
   openPage,
@@ -485,23 +487,52 @@ describe('Khối nhật ký', () => {
     expectSafe(logHeaders() === 'Thời điểm|Trường', 'Nhật ký phải theo cột đã lưu của nó');
   });
 
-  it('13-6: trang vượt trang cuối thì về trang cuối', async () => {
+  const logKey = (page: number) => [
+    'equipment',
+    'getEquipmentLog',
+    5,
+    101,
+    { page, page_size: 20 },
+  ];
+  const PAGE_TWO = Array.from({ length: 20 }, (_, index) => index + 21).join();
+  /** Đứng ở trang 3 thì dòng cuối mất, đọc lại xong khối phải lùi về trang 2. */
+  async function shrinkFromPageThree() {
     const log = manyLogs(41);
-    const { queryClient } = await renderReading({ log });
+    const { queryClient, session } = await renderReading({ log });
     await openPage(3);
     await waitForSafe(() => logIds().join() === '41', 'Phải tới được trang 3');
+    log.pop();
+    act(() => refetchInBackground(queryClient, logKey(3)));
+    await waitForSafe(() => logIds().join() === PAGE_TWO, 'Phải về trang cuối còn lại');
+    return { log, queryClient, session };
+  }
 
-    log.splice(25);
-    act(() =>
-      refetchInBackground(queryClient, [
-        'equipment',
-        'getEquipmentLog',
-        5,
-        101,
-        { page: 3, page_size: 20 },
-      ]),
-    );
-    await waitForSafe(() => logIds().join() === '21,22,23,24,25', 'Phải về trang cuối còn lại');
+  it('13-6: trang vượt trang cuối thì về trang cuối', async () => {
+    await shrinkFromPageThree();
+    expectSafe(currentPage() === '2', 'Phải ở trang 2');
+  });
+
+  it('13-6: nhật ký dài lại thì mở được trang 3, không bị tổng cũ trong cache đẩy về trang 2', async () => {
+    const { log, queryClient } = await shrinkFromPageThree();
+    log.push(makeLog({ id: 41 }));
+    act(() => refetchInBackground(queryClient, logKey(2)));
+    await openPage(3);
+    await settle();
+    expectSafe(logIds().join() === '41' && currentPage() === '3', 'Phải ở lại trang 3');
+  });
+
+  it('13-6: tổng trong cache đã bị đánh dấu cũ, phiên chưa sẵn sàng để đọc lại thì chưa lùi trang', async () => {
+    const { log, queryClient, session } = await shrinkFromPageThree();
+    log.push(makeLog({ id: 41 }));
+    act(() => refetchInBackground(queryClient, logKey(2)));
+    await waitForSafe(() => buttons('Trang 3').length === 1, 'Trang 2 phải biết có trang 3');
+    await act(() => queryClient.invalidateQueries({ queryKey: logKey(3), exact: true }));
+    act(() => session.update({ isRevalidating: true }));
+    await openPage(3);
+    await settle();
+    act(() => session.update({ isRevalidating: false }));
+    await settle();
+    expectSafe(logIds().join() === '41' && currentPage() === '3', 'Phải ở lại trang 3');
   });
 
   it('13-6b: [Hồi quy] dòng đổi giá hiện đúng dữ liệu máy chủ trả, không lọc dòng nào', async () => {
@@ -622,7 +653,7 @@ describe('Ba khối tự đọc nguồn', () => {
   );
 
   it.each(READING_PANELS)(
-    '13-8: khối $name bị từ chối rồi thử lại gặp lỗi 500 thì dữ liệu cũ không hiện lại',
+    '13-8: [Hồi quy] khối $name bị từ chối rồi thử lại gặp lỗi 500 thì dữ liệu cũ không hiện lại',
     async ({ testId, path, key, shown }) => {
       let failure: [number, string] | null = null;
       const { queryClient } = await renderReading({

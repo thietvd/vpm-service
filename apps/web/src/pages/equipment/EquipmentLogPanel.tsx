@@ -38,8 +38,9 @@ export function EquipmentLogPanel({ equipmentId }: { equipmentId: number }) {
   const data = source.data ?? { items: [], total: 0 };
   const totalPages = Math.max(1, Math.ceil(data.total / EQ02_LOG_PAGE_SIZE));
   const isPastLastPage = source.isReady && page > totalPages;
-  // Đang đọc lại thì tổng đang có có thể là tổng cũ, chưa được lùi theo nó.
-  if (isPastLastPage && settledLog !== undefined) {
+  // Tổng cũ thì chưa được lùi theo: `settledLog` loại bản đã bị đánh dấu cũ. Lần dựng đầu của một
+  // trang còn trong cache thì GET chưa bắt đầu, chỉ `fetchStatus` của hook biết là sắp tải.
+  if (isPastLastPage && query.fetchStatus === 'idle' && settledLog !== undefined) {
     setPage(totalPages);
   }
 

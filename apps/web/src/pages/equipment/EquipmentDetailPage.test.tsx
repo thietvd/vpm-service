@@ -40,7 +40,10 @@ import {
 } from '../../../test/helpers/equipment-form';
 import { createTestQueryClient } from '../../../test/helpers/query';
 import { waitForSafe } from '../../../test/helpers/safe-dom';
+import { makeMe } from '../../../test/helpers/session';
 import i18n from '../../i18n';
+import { managementRoutes } from '../../routes/management';
+import { canEnter } from '../../routes/route-access';
 import { parseEquipmentId } from './EquipmentDetailPage';
 
 const CHILD_PATHS = ['/equipment/101/modules', '/equipment/101/tickets', '/equipment/101/log'];
@@ -308,6 +311,17 @@ describe('EquipmentDetailPage: liên hệ và quyền', () => {
     expectSafe(
       JSON.stringify(saved?.body['columns_json']) === '["contacts.duty","log.at"]',
       'Lưu cột của nhật ký phải giữ nguyên cột của liên hệ',
+    );
+  });
+
+  it.each([
+    ['có equipment.view', ['equipment.view'] as const, true],
+    ['thiếu equipment.view', ['equipment.manage', 'customer.view'] as const, false],
+  ] as const)('13-4: người %s vào /thiet-bi/101 đúng quyền', (_label, permissions, ok) => {
+    const me = makeMe({ roles: ['QL_MAU'], permissions: [...permissions] });
+    expectSafe(
+      canEnter('/thiet-bi/101', me, managementRoutes) === ok,
+      'Màn chi tiết phải theo quyền xem thiết bị',
     );
   });
 
