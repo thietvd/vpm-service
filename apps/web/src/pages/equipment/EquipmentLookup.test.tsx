@@ -91,33 +91,46 @@ describe('EQ-01 EquipmentLookup', () => {
   afterEach(() => onlineManager.setOnline(true));
 
   const twoMachines = [MACHINE_A, MACHINE_B];
+  /** S/N là duy nhất, nên máy chủ chỉ trả nhiều máy khi tra theo Terminal No. */
+  function lookUpTerminal(code: string): void {
+    chooseNoType('Terminal No.');
+    lookUp(code);
+  }
+
   it.each([
-    ['TIM_THAY', [MACHINE_A], 'Đã tìm thấy máy đang sử dụng.', 'Found a machine in use.'],
+    ['TIM_THAY', 1, [MACHINE_A], 'Đã tìm thấy máy đang sử dụng.', 'Found a machine in use.'],
     [
       'KHONG_CON_SU_DUNG',
+      1,
       [makeLookupItem({ equipment_status: 'IN_STOCK' })],
       'Máy này không ở trạng thái đang sử dụng: Trong kho.',
       'This machine is not in use: In stock.',
     ],
     [
       'NHIEU_KET_QUA',
+      2,
       twoMachines,
       'Có nhiều máy cùng mã này.',
       'Several machines share this code.',
     ],
     [
       'KHONG_TIM_THAY',
+      1,
       [],
       'Không tìm thấy máy có mã này trong phạm vi trạm của bạn.',
       'No machine with this code was found within your stations.',
     ],
-  ] satisfies [EquipmentLookupResult, LookupItem[], string, string][])(
-    '12-L1: kết quả %s hiện đúng câu và đúng số máy, theo vi và en',
-    async (result, items, vietnamese, english) => {
-      mockEquipmentApi({ lookup: { result, items } });
+  ] satisfies [EquipmentLookupResult, 1 | 2, LookupItem[], string, string][])(
+    '12-L1: kết quả %s (loại mã %i) hiện đúng câu và đúng số máy, theo vi và en',
+    async (result, noType, items, vietnamese, english) => {
+      const { gets } = mockEquipmentApi({ lookup: { result, items } });
       renderLookup();
-      lookUp('00101');
+      (noType === 2 ? lookUpTerminal : lookUp)('00101');
       await waitForLookup(result);
+      expectSafe(
+        queryIs(gets(PATH)[0]?.query, { no_type: noType, code: '00101' }),
+        'Phải tra đúng loại mã',
+      );
       await waitForSafe(() => pageShows(vietnamese), 'Phải hiện đúng câu tiếng Việt');
       expectExactIdSet(
         lookupIds(),
@@ -259,11 +272,12 @@ describe('EQ-01 EquipmentLookup', () => {
   });
 
   it('12-L3: có onOpen thì nút mở gọi đúng máy, nhãn theo vi và en', async () => {
-    mockEquipmentApi({ lookup: { result: 'NHIEU_KET_QUA', items: twoMachines } });
+    const { gets } = mockEquipmentApi({ lookup: { result: 'NHIEU_KET_QUA', items: twoMachines } });
     const onOpen = vi.fn<(equipmentId: number) => void>();
     renderLookup(onOpen);
-    lookUp('00101');
+    lookUpTerminal('00101');
     await waitForLookup('NHIEU_KET_QUA');
+    expectSafe(gets(PATH)[0]?.query['no_type'] === 2, 'Phải tra theo Terminal No.');
     expectSafe(buttons('Mở chi tiết máy SN-0202').length === 1, 'Phải có nút mở từng máy');
     fireEvent.click(buttons('Mở chi tiết máy SN-0202')[0]!);
     expectSafe(
@@ -281,15 +295,18 @@ describe('EQ-01 EquipmentLookup', () => {
     [50, true],
     [49, false],
   ] as const)('12-L4: %i máy cùng mã thì câu giới hạn hiện: %s', async (count, isShown) => {
-    mockEquipmentApi({
+    const { gets } = mockEquipmentApi({
       lookup: {
         result: 'NHIEU_KET_QUA',
-        items: range(1, count).map((id) => makeLookupItem({ equipment_id: id })),
+        items: range(1, count).map((id) =>
+          makeLookupItem({ equipment_id: id, serial_no: `SN-${id}` }),
+        ),
       },
     });
     renderLookup();
-    lookUp('00101');
+    lookUpTerminal('00101');
     await waitForLookup('NHIEU_KET_QUA');
+    expectSafe(gets(PATH)[0]?.query['no_type'] === 2, 'Phải tra theo Terminal No.');
     expectSafe(lookupIds().length === count, 'Phải hiện đủ máy máy chủ trả');
     expectSafe(
       pageShows('Chỉ hiện tối đa 50 máy.') === isShown,
