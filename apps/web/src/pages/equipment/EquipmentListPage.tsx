@@ -251,7 +251,7 @@ export function EquipmentListPage() {
             getKey={(item) => item.id}
             getTestId={(item) => `equipment-row-${item.id}`}
             columns={columns}
-            minTableWidth={1280}
+            minTableWidth={1680}
           />
           {totalPages > 1 ? (
             <Group justify={isDesktop ? 'flex-end' : 'center'}>
