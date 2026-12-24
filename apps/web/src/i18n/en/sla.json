@@ -1,0 +1,161 @@
+{
+  "title": "SLA levels and customer config",
+  "subtitle": "Manage SLA commitment levels and per-customer calculation rules.",
+  "emptyValue": "—",
+  "permissions": {
+    "customer": {
+      "view": "View customers"
+    },
+    "sla": {
+      "manage": "Manage SLA and work calendars"
+    }
+  },
+  "levels": {
+    "sectionTitle": "SLA levels",
+    "summaryCount_one": "{{count}} SLA level total",
+    "summaryCount_other": "{{count}} SLA levels total",
+    "empty": "No SLA levels yet. Click Add SLA level to create one.",
+    "notConfigured": "Not configured",
+    "ticketUnaffectedNote": "Updating an SLA level does not affect already created tickets.",
+    "inactiveAssignNote": "Inactive SLA levels stay linked to existing equipment but cannot be newly assigned.",
+    "createdNotice": "Created. Open this level to configure commitment hours.",
+    "savedNotice": "Saved changes to SLA level \"{{name}}\".",
+    "awaitingReload": "Saved, but failed to reload the SLA levels list. Please retry.",
+    "reloadList": "Reload",
+    "columns": {
+      "name": "Level name",
+      "without_part": "Without spare part",
+      "with_part": "With spare part",
+      "active": "Status",
+      "updated_at": "Updated at",
+      "actions": "Actions"
+    },
+    "status": {
+      "active": "Active",
+      "inactive": "Inactive"
+    },
+    "commitmentSummary": "Resp {{response}}h · Hand {{handling}}h · TAT {{tat}}h",
+    "commitmentWarnSuffix": " · Warn {{minutes}}m",
+    "actions": {
+      "create": "Add SLA level",
+      "edit": "Edit",
+      "editLevel": "Edit SLA level {{name}}",
+      "save": "Save",
+      "cancel": "Cancel"
+    },
+    "modal": {
+      "createTitle": "Add SLA level",
+      "editTitle": "Edit SLA level",
+      "baseUnavailable": "The latest SLA level data is not available. Reload before saving.",
+      "listUnavailable": "The latest SLA level list is not available. Reload before saving.",
+      "name": "SLA level name",
+      "namePlaceholder": "Example: Level A",
+      "active": "Active",
+      "withoutPartTitle": "Without spare part",
+      "withPartTitle": "With spare part",
+      "responseHours": "Response hours (h)",
+      "handlingHours": "Handling hours (h)",
+      "tatHours": "TAT hours (h)",
+      "earlyArrivalWarnMinutes": "Early warning: engineer not arrived (min)",
+      "hoursPlaceholder": "Example: 1.5",
+      "minutesPlaceholder": "Leave blank to use the customer's threshold"
+    },
+    "errors": {
+      "duplicateName": "This SLA level name already exists."
+    }
+  },
+  "config": {
+    "sectionTitle": "Customer SLA configuration",
+    "subtitle": "Configure feedback threshold, early warning when engineer has not arrived, pause subtraction, and daily operating hours.",
+    "selectPrompt": "Select a customer to view and edit SLA configuration.",
+    "defaultBadge": "Using defaults, not saved yet",
+    "savedVersion": "Rule version: {{version}}",
+    "savedNotice": "Saved SLA configuration for customer.",
+    "awaitingReload": "Saved, but failed to reload SLA configuration. Please retry.",
+    "baseUnavailable": "The latest SLA configuration is not available. Reload before saving.",
+    "hoursEquivalent": "≈ {{hours}} h",
+    "fields": {
+      "feedbackThresholdMinutes": "Feedback threshold (min)",
+      "earlyArrivalWarnMinutes": "Early warning: engineer not arrived (min)",
+      "subtractPause": "Subtract pause duration from SLA",
+      "runningHoursPerDay": "Daily machine operating hours (h)"
+    },
+    "actions": {
+      "save": "Save configuration",
+      "reload": "Reload"
+    },
+    "unsaved": {
+      "title": "Unsaved changes",
+      "message": "The current customer configuration has unsaved changes. Switching customers will discard them.",
+      "stay": "Stay",
+      "discardAndSwitch": "Discard and switch"
+    }
+  },
+  "stale": {
+    "title": "Updated elsewhere",
+    "detectedMessage": "This record was modified before you saved. Load the latest version to merge or replace your draft.",
+    "loadingMessage": "Loading latest version...",
+    "loadErrorMessage": "Could not load the latest version. Your draft is still preserved.",
+    "missingMessage": "This record could not be found in the latest data.",
+    "loadedMessage": "Latest version loaded. Choose how to proceed before clicking Save again.",
+    "resolvingMessage": "Some fields were changed in both places. Choose Keep mine or Use latest for each item before saving.",
+    "actions": {
+      "loadLatest": "Load latest",
+      "retryLoad": "Retry load",
+      "merge": "Merge with latest",
+      "discard": "Discard my changes, use latest",
+      "keepMine": "Keep mine",
+      "useTheirs": "Use latest"
+    },
+    "labels": {
+      "mine": "Mine",
+      "theirs": "Latest",
+      "emptyValue": "(Empty)",
+      "removedValue": "(Removed)",
+      "boolTrue": "On",
+      "boolFalse": "Off"
+    },
+    "paths": {
+      "name": "SLA level name",
+      "active": "Active status",
+      "without_part.response_hours": "Without spare part – Response hours",
+      "without_part.handling_hours": "Without spare part – Handling hours",
+      "without_part.tat_hours": "Without spare part – TAT hours",
+      "without_part.early_arrival_warn_minutes": "Without spare part – Early warning: engineer not arrived (min)",
+      "with_part.response_hours": "With spare part – Response hours",
+      "with_part.handling_hours": "With spare part – Handling hours",
+      "with_part.tat_hours": "With spare part – TAT hours",
+      "with_part.early_arrival_warn_minutes": "With spare part – Early warning: engineer not arrived (min)",
+      "feedback_threshold_minutes": "Feedback threshold (min)",
+      "early_arrival_warn_minutes": "Early warning: engineer not arrived (min)",
+      "subtract_pause": "Subtract pause duration",
+      "running_hours_per_day": "Daily machine operating hours"
+    }
+  },
+  "validation": {
+    "nameRequired": "Please enter an SLA level name.",
+    "nameTooLong": "SLA level name must be at most 200 characters.",
+    "hoursRequired": "Please enter hours.",
+    "hoursInvalid": "Enter a positive number with up to 2 decimal places.",
+    "hoursRange": "Hours must be greater than 0 and at most 1000.",
+    "runningHoursRange": "Daily operating hours must be greater than 0 and at most 24.",
+    "minutesRequired": "Please enter minutes.",
+    "minutesInvalid": "Enter a positive whole number.",
+    "minutesRange": "Minutes must be between 1 and 60000.",
+    "customerRequired": "Please select a customer.",
+    "stationRequired": "Please select a station.",
+    "timeRequired": "Please enter a time.",
+    "timeInvalid": "Time must be in HH:MM format.",
+    "endAfterStart": "End time must be after start time.",
+    "effectiveRequired": "Please choose an effective time.",
+    "effectiveInvalid": "Effective time is invalid.",
+    "effectiveNowNotAllowed": "The base record takes effect in the future, so it cannot take effect immediately.",
+    "effectiveEarlierThanBase": "Cannot be earlier than the current record's effective time because the current record would override it from that time.",
+    "holidaysMax": "At most 500 holiday rows are allowed.",
+    "holidayDateRequired": "Please enter a date.",
+    "holidayDateInvalid": "Invalid date.",
+    "holidayDateDuplicate": "Duplicate holiday date from an earlier row.",
+    "holidayNameRequired": "Please enter a holiday name.",
+    "holidayNameTooLong": "Holiday name must be at most 200 characters."
+  }
+}

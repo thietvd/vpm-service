@@ -1,0 +1,429 @@
+import { MantineProvider } from '@mantine/core';
+import { hashKey } from '@tanstack/react-query';
+import { ApiRequestError } from '@vpm/api-client';
+import type { Permission, SlaCommitmentDto, SlaLevelDto } from '@vpm/shared';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { I18nextProvider } from 'react-i18next';
+import { MemoryRouter } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { expectSafe } from '../../../e2e/helpers-core';
+import { createDeferred } from '../../../test/helpers/deferred';
+import { mockMediaWidth, type MockMediaController } from '../../../test/helpers/media';
+import { createTestQueryClient } from '../../../test/helpers/query';
+import { waitForSafe } from '../../../test/helpers/safe-dom';
+import { createFakeSession, makeMe } from '../../../test/helpers/session';
+import { http } from '../../api/http';
+import i18n from '../../i18n';
+import { clearScopedWriteState, type ScopedWriteResult } from '../../queries/scoped-write';
+import * as slaQueries from '../../queries/sla';
+import { slaKeys } from '../../queries/sla';
+import { vpmTheme } from '../../theme/theme';
+import type { LevelFormModalProps } from './LevelFormModal';
+import { SlaLevelsPage } from './SlaLevelsPage';
+
+const ME_ID = 5;
+
+const modalSpy: { props: LevelFormModalProps | null } = { props: null };
+
+vi.mock('./LevelFormModal', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./LevelFormModal')>();
+  return {
+    ...actual,
+    LevelFormModal: function WrappedLevelFormModal(props: LevelFormModalProps) {
+      modalSpy.props = props;
+      return <actual.LevelFormModal {...props} />;
+    },
+  };
+});
+
+function makeCommitment(overrides: Partial<SlaCommitmentDto> = {}): SlaCommitmentDto {
+  return {
+    id: 1,
+    sla_level_id: 10,
+    with_part: false,
+    response_hours: 1,
+    handling_hours: 2,
+    tat_hours: 4,
+    early_arrival_warn_minutes: 30,
+    version: 3,
+    created_at: '2026-12-20T08:00:00+07:00',
+    updated_at: '2026-12-20T08:00:00+07:00',
+    ...overrides,
+  };
+}
+
+function makeLevel(id: number, overrides: Partial<SlaLevelDto> = {}): SlaLevelDto {
+  return {
+    id,
+    name: `Mức ${id}`,
+    active: true,
+    commitments: { without_part: makeCommitment({ sla_level_id: id }), with_part: null },
+    created_at: '2026-12-20T08:00:00+07:00',
+    updated_at: '2026-12-20T08:00:00+07:00',
+    ...overrides,
+  };
+}
+
+function renderPage(
+  permissions: Permission[] = ['sla.manage'],
+  queryClient = createTestQueryClient(),
+) {
+  const session = createFakeSession({
+    me: makeMe({ id: ME_ID, permissions }),
+    scopeGeneration: 1,
+  });
+  const Wrapper = session.createWrapper(queryClient);
+  const view = render(
+    <MemoryRouter initialEntries={['/sla']}>
+      <I18nextProvider i18n={i18n}>
+        <MantineProvider env="test" theme={vpmTheme}>
+          <Wrapper>
+            <SlaLevelsPage />
+          </Wrapper>
+        </MantineProvider>
+      </I18nextProvider>
+    </MemoryRouter>,
+  );
+  return { ...view, session, queryClient };
+}
+
+describe('SLA-01 SlaLevelsPage lifecycle hardening (08-S6b.4, R-02, R-03, R-08)', () => {
+  let media: MockMediaController;
+
+  beforeEach(async () => {
+    modalSpy.props = null;
+    clearScopedWriteState();
+    media = mockMediaWidth(80);
+    await i18n.changeLanguage('vi');
+  });
+
+  afterEach(async () => {
+    cleanup();
+    media.restore();
+    vi.restoreAllMocks();
+    clearScopedWriteState();
+    await i18n.changeLanguage('vi');
+  });
+
+  it.each([
+    [403, 'create'],
+    [404, 'create'],
+    [403, 'edit'],
+    [404, 'edit'],
+  ] as const)(
+    '08-S6b.4: GET /sla/levels returning %i while %s modal callback fires before re-render triggers 0 writes',
+    async (status, kind) => {
+      const writeSpy = vi.fn(() => new Promise<never>(() => {}));
+      const origUseMutations = slaQueries.useSlaLevelMutations;
+      vi.spyOn(slaQueries, 'useSlaLevelMutations').mockImplementation(() => ({
+        ...origUseMutations(),
+        create: writeSpy,
+        update: writeSpy,
+      }));
+      let gets = 0;
+      vi.spyOn(http, 'request').mockImplementation((_m, path) => {
+        if (path === '/sla/levels') {
+          gets += 1;
+          if (gets === 1) {
+            return Promise.resolve([makeLevel(10, { name: 'Mức 10' })]);
+          }
+          return Promise.reject(
+            new ApiRequestError(status, status === 403 ? 'FORBIDDEN' : 'NOT_FOUND', 'denied'),
+          );
+        }
+        return Promise.resolve({ screen_code: 'SLA-01', columns_json: null, filters_json: null });
+      });
+
+      const { queryClient } = renderPage();
+      await screen.findByTestId('sla-level-row-10');
+      if (kind === 'create') {
+        fireEvent.click(screen.getByTestId('sla-level-create-btn'));
+      } else {
+        fireEvent.click(screen.getByRole('button', { name: 'Sửa mức SLA Mức 10' }));
+      }
+      await screen.findByTestId('sla-level-name');
+
+      const submitFn = modalSpy.props!.onSubmit;
+      const openSeq = modalSpy.props!.target.openSeq;
+      const listKeyHash = hashKey(slaKeys.listSlaLevels(ME_ID));
+      let dialogStillOpen = false;
+
+      const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+        if (event.type === 'removed' && event.query.queryHash === listKeyHash) {
+          dialogStillOpen = screen.queryByRole('dialog') !== null;
+          if (kind === 'create') {
+            submitFn({ kind: 'create', openSeq, input: { name: 'Tạo Sau 403', active: true } });
+          } else {
+            submitFn({
+              kind: 'edit',
+              openSeq,
+              id: 10,
+              base: makeLevel(10),
+              input: { name: 'Sửa Sau 403' },
+            });
+          }
+        }
+      });
+
+      await act(async () => {
+        await queryClient.refetchQueries({ queryKey: slaKeys.listSlaLevels(ME_ID) });
+      });
+      unsubscribe();
+
+      expectSafe(dialogStillOpen, 'Callback phải chạy trước khi màn kịp đóng hộp');
+      expect(writeSpy).toHaveBeenCalledTimes(0);
+      await waitForSafe(() => screen.queryByRole('dialog') === null, 'Sau 403/404 hộp phải đóng');
+    },
+  );
+
+  it('R-02: cancelled load-latest GET after 409 does not accept reverted v3 cache; keeps draft, locks Save, and offers retry', async () => {
+    const cancelledGet = createDeferred<SlaLevelDto[]>();
+    let gets = 0;
+    const baseV3 = makeLevel(10, {
+      name: 'Mức V3',
+      commitments: { without_part: makeCommitment({ tat_hours: 4, version: 3 }), with_part: null },
+    });
+    const freshV4 = makeLevel(10, {
+      name: 'Mức V3',
+      commitments: { without_part: makeCommitment({ tat_hours: 9, version: 4 }), with_part: null },
+    });
+
+    vi.spyOn(http, 'request').mockImplementation((method, path) => {
+      if (path === '/sla/levels' && method === 'GET') {
+        gets += 1;
+        if (gets === 1) {
+          return Promise.resolve([baseV3]);
+        }
+        if (gets === 2) {
+          return cancelledGet.promise;
+        }
+        return Promise.resolve([freshV4]);
+      }
+      if (path === '/sla/levels/10' && method === 'PUT') {
+        return Promise.reject(new ApiRequestError(409, 'STALE_VERSION', 'stale'));
+      }
+      return Promise.resolve({ screen_code: 'SLA-01', columns_json: null, filters_json: null });
+    });
+
+    const { queryClient } = renderPage();
+    await screen.findByTestId('sla-level-row-10');
+    fireEvent.click(screen.getByRole('button', { name: 'Sửa mức SLA Mức V3' }));
+    const respInput = await screen.findByTestId<HTMLInputElement>(
+      'sla-without_part-response_hours',
+    );
+    fireEvent.change(respInput, { target: { value: '1.5' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu' }));
+
+    await screen.findByTestId('stale-load-latest');
+    expect(queryClient.getQueryState(slaKeys.listSlaLevels(ME_ID))?.isInvalidated).toBe(true);
+
+    // Start Load Latest GET #2, then cancel ['sla'] (simulating concurrent config write!)
+    fireEvent.click(screen.getByTestId('stale-load-latest'));
+    await waitFor(() => expect(gets).toBe(2));
+    await act(async () => {
+      await queryClient.cancelQueries({ queryKey: ['sla'] });
+    });
+
+    // Must fall into load_error (NOT loaded with reverted v3!), keep draft, lock Save, show Retry
+    await waitForSafe(
+      () =>
+        screen.queryByTestId('stale-merge') !== null ||
+        screen.queryByTestId('stale-retry-load') !== null,
+      'Lần tải bản mới phải kết thúc',
+    );
+    expectSafe(
+      screen.queryByTestId('stale-merge') === null,
+      'GET bị hủy thì không được nhận bản khôi phục từ cache làm bản mới',
+    );
+    expect(respInput.value).toBe('1.5');
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(true);
+
+    // Retry GET #3 succeeds with v4 -> loads latest cleanly
+    fireEvent.click(screen.getByTestId('stale-retry-load'));
+    await screen.findByTestId('stale-merge');
+  });
+
+  it('R-03: during conflict resolution, background GET error locks Save and shows Reload; retry keeps frozen base (S2)', async () => {
+    let gets = 0;
+    let putCount = 0;
+    const baseV3 = makeLevel(10, {
+      name: 'Mức R3',
+      commitments: { without_part: makeCommitment({ tat_hours: 4, version: 3 }), with_part: null },
+    });
+    const latestV4 = makeLevel(10, {
+      name: 'Mức R3',
+      commitments: { without_part: makeCommitment({ tat_hours: 10, version: 4 }), with_part: null },
+    });
+    const bgV5 = makeLevel(10, {
+      name: 'Mức R3',
+      commitments: { without_part: makeCommitment({ tat_hours: 12, version: 5 }), with_part: null },
+    });
+    const putBodies: Array<Record<string, unknown>> = [];
+
+    vi.spyOn(http, 'request').mockImplementation((method, path, opts) => {
+      if (path === '/sla/levels' && method === 'GET') {
+        gets += 1;
+        if (gets === 1) return Promise.resolve([baseV3]);
+        if (gets === 2) return Promise.resolve([latestV4]);
+        if (gets === 3) return Promise.reject(new ApiRequestError(500, 'INTERNAL_ERROR', 'bg err'));
+        return Promise.resolve([bgV5]);
+      }
+      if (path === '/sla/levels/10' && method === 'PUT') {
+        putCount += 1;
+        if (putCount === 1) {
+          return Promise.reject(new ApiRequestError(409, 'STALE_VERSION', 'stale'));
+        }
+        putBodies.push(opts?.body as Record<string, unknown>);
+        return Promise.resolve(latestV4);
+      }
+      return Promise.resolve({ screen_code: 'SLA-01', columns_json: null, filters_json: null });
+    });
+
+    const { queryClient } = renderPage();
+    await screen.findByTestId('sla-level-row-10');
+    fireEvent.click(screen.getByRole('button', { name: 'Sửa mức SLA Mức R3' }));
+    fireEvent.change(await screen.findByTestId('sla-without_part-tat_hours'), {
+      target: { value: '7' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu' }));
+    await screen.findByTestId('stale-load-latest');
+    fireEvent.click(screen.getByTestId('stale-load-latest'));
+    await screen.findByTestId('stale-merge');
+    fireEvent.click(screen.getByTestId('stale-merge'));
+
+    fireEvent.click(await screen.findByTestId('stale-choose-mine-without_part.tat_hours'));
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(false);
+
+    // Background GET #3 fails 500 -> Save locks and Reload button appears in modal
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: slaKeys.listSlaLevels(ME_ID) });
+    });
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(true);
+    const retryBtn = await screen.findByTestId('sla-level-retry-base');
+
+    // Click Retry -> GET #4 returns v5, Save unlocks, frozen base stays v4 (S2!)
+    fireEvent.click(retryBtn);
+    await waitFor(() =>
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Lưu' }).disabled).toBe(false),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu' }));
+    await waitFor(() => expect(putBodies).toHaveLength(1));
+    const sent = putBodies[0]?.['commitments'] as Array<Record<string, unknown>>;
+    expect(sent[0]?.['base_version']).toBe(4);
+  });
+
+  it('R-08a: isolated post-await scope guard suppresses error when render scope has not updated yet', async () => {
+    const pendingUpdate = createDeferred<ScopedWriteResult<SlaLevelDto>>();
+    const updateMock = vi.fn(() => pendingUpdate.promise);
+    let liveScope = 1;
+    const origUseMutations = slaQueries.useSlaLevelMutations;
+    vi.spyOn(slaQueries, 'useSlaLevelMutations').mockImplementation(() => {
+      const real = origUseMutations();
+      return {
+        ...real,
+        scopeGenAtRender: 1,
+        deps: { ...real.deps, getScopeGeneration: () => liveScope },
+        update: updateMock,
+      };
+    });
+    vi.spyOn(http, 'request').mockImplementation((_m, path) =>
+      path === '/sla/levels'
+        ? Promise.resolve([makeLevel(10, { name: 'Mức R8A' })])
+        : Promise.resolve({ screen_code: 'SLA-01', columns_json: null, filters_json: null }),
+    );
+
+    renderPage();
+    await screen.findByTestId('sla-level-row-10');
+    fireEvent.click(screen.getByRole('button', { name: 'Sửa mức SLA Mức R8A' }));
+    fireEvent.change(await screen.findByTestId('sla-level-name'), { target: { value: 'Đổi R8A' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu' }));
+    expect(updateMock).toHaveBeenCalledTimes(1);
+    const createButton = screen.getByTestId<HTMLButtonElement>('sla-level-create-btn');
+    expect(createButton.disabled).toBe(true);
+
+    liveScope = 2;
+    await act(async () => {
+      pendingUpdate.resolve({
+        status: 'error',
+        error: new ApiRequestError(500, 'INTERNAL_ERROR', 'late err'),
+      });
+      await pendingUpdate.promise;
+    });
+
+    // Nút tạo mở lại khi màn đã xử lý xong kết quả PUT, dù chốt thế hệ có chặn hay không.
+    await waitForSafe(() => !createButton.disabled, 'Màn phải xử lý xong kết quả PUT');
+    expectSafe(
+      !document.body.textContent?.includes('Máy chủ gặp sự cố'),
+      'Chốt thế hệ sau await phải chặn hiển thị lỗi khi scopeGenAtRender chưa kịp đổi',
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('R-08b: isolated post-await scope guard suppresses saved notice when write succeeds after scope bump', async () => {
+    const pendingUpdate = createDeferred<ScopedWriteResult<SlaLevelDto>>();
+    const origUseMutations = slaQueries.useSlaLevelMutations;
+    vi.spyOn(slaQueries, 'useSlaLevelMutations').mockImplementation(() => ({
+      ...origUseMutations(),
+      update: vi.fn(() => pendingUpdate.promise),
+    }));
+    vi.spyOn(http, 'request').mockImplementation((_m, path) =>
+      path === '/sla/levels'
+        ? Promise.resolve([makeLevel(10, { name: 'Mức R8B' })])
+        : Promise.resolve({ screen_code: 'SLA-01', columns_json: null, filters_json: null }),
+    );
+
+    const { session } = renderPage();
+    await screen.findByTestId('sla-level-row-10');
+    fireEvent.click(screen.getByRole('button', { name: 'Sửa mức SLA Mức R8B' }));
+    fireEvent.change(await screen.findByTestId('sla-level-name'), {
+      target: { value: 'Mức Lộ Phạm Vi' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu' }));
+
+    session.bumpScopeGeneration();
+    await act(async () => {
+      pendingUpdate.resolve({
+        status: 'succeeded',
+        data: makeLevel(10, { name: 'Mức Lộ Phạm Vi' }),
+        writeCompletedAt: 2000,
+      });
+      await pendingUpdate.promise;
+    });
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expectSafe(
+      screen.queryByTestId('sla-levels-saved-notice') === null &&
+        !document.body.textContent?.includes('Mức Lộ Phạm Vi'),
+      'Chốt thế hệ sau await phải chặn hiện thông báo đã lưu chứa tên mức ở phạm vi mới',
+    );
+  });
+
+  it('R-08c: render-time scope change closes edit modal immediately while write is still pending', async () => {
+    const pendingUpdate = createDeferred<ScopedWriteResult<SlaLevelDto>>();
+    const origUseMutations = slaQueries.useSlaLevelMutations;
+    vi.spyOn(slaQueries, 'useSlaLevelMutations').mockImplementation(() => ({
+      ...origUseMutations(),
+      update: vi.fn(() => pendingUpdate.promise),
+    }));
+    vi.spyOn(http, 'request').mockImplementation((_m, path) =>
+      path === '/sla/levels'
+        ? Promise.resolve([makeLevel(10, { name: 'Mức R8C' })])
+        : Promise.resolve({ screen_code: 'SLA-01', columns_json: null, filters_json: null }),
+    );
+
+    const { session } = renderPage();
+    await screen.findByTestId('sla-level-row-10');
+    fireEvent.click(screen.getByRole('button', { name: 'Sửa mức SLA Mức R8C' }));
+    fireEvent.change(await screen.findByTestId('sla-level-name'), { target: { value: 'Đổi R8C' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu' }));
+
+    act(() => {
+      session.bumpScopeGeneration();
+      session.update({ scopeSeq: 1 });
+    });
+    await waitForSafe(
+      () => screen.queryByRole('dialog') === null,
+      'Đổi thế hệ phiên phải đóng hộp sửa dù PUT còn chờ',
+    );
+  });
+});

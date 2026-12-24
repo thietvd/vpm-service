@@ -31,7 +31,19 @@ export {
   updateCustomerConfig,
 } from './endpoints/customers.js';
 export { listEquipment } from './endpoints/equipment.js';
-export { listSlaLevels } from './endpoints/sla.js';
+export {
+  listSlaLevels,
+  createSlaLevel,
+  updateSlaLevel,
+  getSlaConfig,
+  updateSlaConfig,
+  listCalendars,
+  createCalendar,
+  updateCalendar,
+  updateHolidays,
+  type CreateCalendarBody,
+  type UpdateCalendarBody,
+} from './endpoints/sla.js';
 export {
   listTickets,
   listBankTickets,

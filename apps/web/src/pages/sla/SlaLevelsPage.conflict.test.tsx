@@ -1,0 +1,463 @@
+import { MantineProvider } from '@mantine/core';
+import { ApiRequestError } from '@vpm/api-client';
+import type { SlaCommitmentDto, SlaLevelDto } from '@vpm/shared';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { I18nextProvider } from 'react-i18next';
+import { MemoryRouter } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { expectSafe } from '../../../e2e/helpers-core';
+import { createDeferred } from '../../../test/helpers/deferred';
+import { mockMediaWidth, type MockMediaController } from '../../../test/helpers/media';
+import { createTestQueryClient } from '../../../test/helpers/query';
+import { waitForSafe } from '../../../test/helpers/safe-dom';
+import { createFakeSession, makeMe } from '../../../test/helpers/session';
+import { http } from '../../api/http';
+import i18n from '../../i18n';
+import { clearScopedWriteState } from '../../queries/scoped-write';
+import { slaKeys } from '../../queries/sla';
+import { vpmTheme } from '../../theme/theme';
+import type { LevelFormModalProps } from './LevelFormModal';
+import { SlaLevelsPage } from './SlaLevelsPage';
+
+const ME_ID = 5;
+const LIST_KEY = slaKeys.listSlaLevels(ME_ID);
+
+const modalSpy: { props: LevelFormModalProps | null } = { props: null };
+
+vi.mock('./LevelFormModal', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./LevelFormModal')>();
+  return {
+    ...actual,
+    LevelFormModal: function WrappedLevelFormModal(props: LevelFormModalProps) {
+      modalSpy.props = props;
+      return <actual.LevelFormModal {...props} />;
+    },
+  };
+});
+
+function makeLevel(commitment: Partial<SlaCommitmentDto> = {}): SlaLevelDto {
+  return {
+    id: 10,
+    name: 'Mức Vàng',
+    active: true,
+    commitments: {
+      without_part: {
+        id: 1,
+        sla_level_id: 10,
+        with_part: false,
+        response_hours: 1,
+        handling_hours: 2,
+        tat_hours: 4,
+        early_arrival_warn_minutes: 30,
+        version: 3,
+        created_at: '2026-12-20T08:00:00+07:00',
+        updated_at: '2026-12-20T08:00:00+07:00',
+        ...commitment,
+      },
+      with_part: null,
+    },
+    created_at: '2026-12-20T08:00:00+07:00',
+    updated_at: '2026-12-20T08:00:00+07:00',
+  };
+}
+
+type Write = { method: string; body: Record<string, unknown> };
+
+/** `onGet` nhận số thứ tự GET danh sách (từ 1), `onWrite` nhận số thứ tự lệnh ghi (từ 1). */
+function mockLevelsApi(
+  onGet: (index: number) => Promise<SlaLevelDto[]>,
+  onWrite: (index: number) => Promise<SlaLevelDto> = () => Promise.resolve(makeLevel()),
+) {
+  const api = { gets: 0, writes: [] as Write[] };
+  vi.spyOn(http, 'request').mockImplementation((method, path, opts) => {
+    if (path === '/sla/levels' && method === 'GET') {
+      api.gets += 1;
+      return onGet(api.gets);
+    }
+    if (path.startsWith('/sla/levels')) {
+      api.writes.push({ method, body: opts?.body as Record<string, unknown> });
+      return onWrite(api.writes.length);
+    }
+    return Promise.resolve({ screen_code: 'SLA-01', columns_json: null, filters_json: null });
+  });
+  return api;
+}
+
+function renderPage() {
+  const session = createFakeSession({
+    me: makeMe({ id: ME_ID, permissions: ['sla.manage'] }),
+    scopeGeneration: 1,
+  });
+  const queryClient = createTestQueryClient();
+  const Wrapper = session.createWrapper(queryClient);
+  render(
+    <MemoryRouter initialEntries={['/sla']}>
+      <I18nextProvider i18n={i18n}>
+        <MantineProvider env="test" theme={vpmTheme}>
+          <Wrapper>
+            <SlaLevelsPage />
+          </Wrapper>
+        </MantineProvider>
+      </I18nextProvider>
+    </MemoryRouter>,
+  );
+  return queryClient;
+}
+
+const staleError = () => new ApiRequestError(409, 'STALE_VERSION', 'stale');
+const saveButton = (name = 'Lưu') => screen.getByRole<HTMLButtonElement>('button', { name });
+const inputValue = (testId: string) => screen.getByTestId<HTMLInputElement>(testId).value;
+const isPressed = (testId: string) =>
+  screen.getByTestId(testId).getAttribute('aria-pressed') === 'true';
+
+async function openEdit() {
+  await screen.findByTestId('sla-level-row-10');
+  fireEvent.click(screen.getByRole('button', { name: 'Sửa mức SLA Mức Vàng' }));
+  await screen.findByTestId('sla-level-name');
+}
+
+function changeInput(testId: string, value: string) {
+  fireEvent.change(screen.getByTestId(testId), { target: { value } });
+}
+
+describe('SLA-01 SlaLevelsPage: nguồn chưa sẵn sàng, xung đột và lỗi khi ghi', () => {
+  let media: MockMediaController;
+
+  beforeEach(async () => {
+    modalSpy.props = null;
+    clearScopedWriteState();
+    media = mockMediaWidth(80);
+    await i18n.changeLanguage('vi');
+  });
+
+  afterEach(async () => {
+    cleanup();
+    media.restore();
+    vi.restoreAllMocks();
+    clearScopedWriteState();
+    await i18n.changeLanguage('vi');
+  });
+
+  it.each([
+    { id: 'R-02b', order: 'hủy GET nền có revert ngay sau khi bấm Tải bản mới' },
+    { id: 'R-02c', order: 'GET nền xong với v3 trước khi bấm Tải bản mới' },
+  ])('$id: $order rồi hủy GET tải mới thì không nhận v3', async ({ id }) => {
+    const put = createDeferred<SlaLevelDto>();
+    const backgroundGet = createDeferred<SlaLevelDto[]>();
+    const loadGet = createDeferred<SlaLevelDto[]>();
+    const api = mockLevelsApi(
+      (index) =>
+        [
+          Promise.resolve([makeLevel()]),
+          backgroundGet.promise,
+          loadGet.promise,
+          Promise.resolve([makeLevel({ version: 4, tat_hours: 9 })]),
+        ][index - 1]!,
+      () => put.promise,
+    );
+    const queryClient = renderPage();
+    await openEdit();
+    changeInput('sla-without_part-response_hours', '1.5');
+    fireEvent.click(saveButton());
+
+    // GET nền bắt đầu khi v3 còn hợp lệ nên trạng thái khôi phục của nó là v3 hợp lệ.
+    expect(queryClient.getQueryState(LIST_KEY)?.isInvalidated).toBe(false);
+    act(() => {
+      void queryClient.refetchQueries({ queryKey: LIST_KEY });
+    });
+    expect(api.gets).toBe(2);
+    await act(async () => {
+      put.reject(staleError());
+      await put.promise.catch(() => {});
+    });
+
+    const loadButton = await screen.findByTestId('stale-load-latest');
+    if (id === 'R-02c') {
+      // GET nền gỡ dấu cũ mà 409 đã đặt, nên lúc bấm phải đánh dấu lại.
+      await act(async () => {
+        backgroundGet.resolve([makeLevel()]);
+        await backgroundGet.promise;
+      });
+      expect(queryClient.getQueryState(LIST_KEY)?.isInvalidated).toBe(false);
+    }
+    await act(async () => {
+      fireEvent.click(loadButton);
+      if (id === 'R-02b') {
+        await queryClient.cancelQueries({ queryKey: ['sla'] }, { revert: true });
+      }
+    });
+    await waitFor(() => expect(api.gets).toBe(3));
+    await act(async () => {
+      await queryClient.cancelQueries({ queryKey: ['sla'] }, { revert: true });
+    });
+    await waitForSafe(
+      () =>
+        screen.queryByTestId('stale-merge') !== null ||
+        screen.queryByTestId('stale-retry-load') !== null,
+      'Lần tải bản mới phải kết thúc',
+    );
+
+    expectSafe(
+      screen.queryByTestId('stale-merge') === null,
+      'Không được nhận v3 khôi phục từ cache làm bản mới',
+    );
+    expect(inputValue('sla-without_part-response_hours')).toBe('1.5');
+    expect(saveButton().disabled).toBe(true);
+
+    fireEvent.click(screen.getByTestId('stale-retry-load'));
+    await waitForSafe(
+      () => screen.queryByTestId('stale-merge') !== null,
+      'Thử lại thành công thì được chọn Ghép',
+    );
+    expect(api.writes).toHaveLength(1);
+  });
+
+  describe('N-01: hộp tạo khi danh sách chưa sẵn sàng', () => {
+    const postCount = (api: { writes: Write[] }) =>
+      api.writes.filter((write) => write.method === 'POST').length;
+
+    async function openCreateWithDraft() {
+      fireEvent.click(screen.getByTestId('sla-level-create-btn'));
+      await screen.findByTestId('sla-level-name');
+      changeInput('sla-level-name', 'Mức Nháp');
+    }
+
+    /** Gọi thẳng hàm gửi, không qua nút Lưu đang khóa. */
+    async function callSubmit() {
+      const { onSubmit, target } = modalSpy.props!;
+      await act(async () => {
+        onSubmit({
+          kind: 'create',
+          openSeq: target.openSeq,
+          input: { name: 'Mức Nháp', active: true },
+        });
+        await Promise.resolve();
+      });
+    }
+
+    async function expectSavesOnceAfterReady(api: { writes: Write[] }) {
+      await waitForSafe(() => !saveButton().disabled, 'Danh sách sẵn sàng thì Lưu mở lại');
+      expect(inputValue('sla-level-name')).toBe('Mức Nháp');
+      fireEvent.click(saveButton());
+      await waitForSafe(() => postCount(api) === 1, 'Lưu lại phải gửi đúng một POST');
+    }
+
+    it('bị đánh dấu cũ sau 409: 0 POST, khóa Lưu, giữ nháp, tải lại trong hộp thì lưu được', async () => {
+      const api = mockLevelsApi(
+        () => Promise.resolve([makeLevel()]),
+        (index) => (index === 1 ? Promise.reject(staleError()) : Promise.resolve(makeLevel())),
+      );
+      renderPage();
+      await openEdit();
+      changeInput('sla-without_part-tat_hours', '7');
+      fireEvent.click(saveButton());
+      await screen.findByTestId('stale-load-latest');
+      fireEvent.click(saveButton('Hủy'));
+
+      await openCreateWithDraft();
+      await callSubmit();
+      expect(postCount(api)).toBe(0);
+      expect(saveButton().disabled).toBe(true);
+      expect(inputValue('sla-level-name')).toBe('Mức Nháp');
+      expect(api.gets).toBe(1);
+
+      expectSafe(
+        screen.queryByTestId('sla-level-retry-base') !== null,
+        'Hộp tạo bị chặn phải có nút Tải lại',
+      );
+      fireEvent.click(screen.getByTestId('sla-level-retry-base'));
+      await expectSavesOnceAfterReady(api);
+    });
+
+    it('đang tải: 0 POST, khóa Lưu, giữ nháp, tải xong thì lưu được', async () => {
+      const pendingGet = createDeferred<SlaLevelDto[]>();
+      const api = mockLevelsApi((index) =>
+        index === 2 ? pendingGet.promise : Promise.resolve([makeLevel()]),
+      );
+      const queryClient = renderPage();
+      await screen.findByTestId('sla-level-row-10');
+      await openCreateWithDraft();
+      act(() => {
+        void queryClient.refetchQueries({ queryKey: LIST_KEY });
+      });
+      expect(queryClient.getQueryState(LIST_KEY)?.fetchStatus).toBe('fetching');
+
+      await callSubmit();
+      expect(postCount(api)).toBe(0);
+      expect(saveButton().disabled).toBe(true);
+      expect(inputValue('sla-level-name')).toBe('Mức Nháp');
+
+      await act(async () => {
+        pendingGet.resolve([makeLevel()]);
+        await pendingGet.promise;
+      });
+      await expectSavesOnceAfterReady(api);
+    });
+
+    it('vừa lỗi: 0 POST, khóa Lưu, giữ nháp, tải lại trong hộp thì lưu được', async () => {
+      const api = mockLevelsApi((index) =>
+        index === 2
+          ? Promise.reject(new ApiRequestError(500, 'INTERNAL_ERROR', 'boom'))
+          : Promise.resolve([makeLevel()]),
+      );
+      const queryClient = renderPage();
+      await screen.findByTestId('sla-level-row-10');
+      await openCreateWithDraft();
+      await act(async () => {
+        await queryClient.refetchQueries({ queryKey: LIST_KEY });
+      });
+      expect(queryClient.getQueryState(LIST_KEY)?.status).toBe('error');
+
+      await callSubmit();
+      expect(postCount(api)).toBe(0);
+      expect(saveButton().disabled).toBe(true);
+      expect(inputValue('sla-level-name')).toBe('Mức Nháp');
+
+      expectSafe(
+        screen.queryByTestId('sla-level-retry-base') !== null,
+        'Hộp tạo bị chặn phải có nút Tải lại',
+      );
+      fireEvent.click(screen.getByTestId('sla-level-retry-base'));
+      await expectSavesOnceAfterReady(api);
+    });
+  });
+
+  describe('R-03: nguồn đổi khi mới chọn một trong hai ô xung đột', () => {
+    const HANDLING = 'without_part.handling_hours';
+    const TAT = 'without_part.tat_hours';
+
+    /** GET 1 là v3, GET 2 là v4 (bản mới được chốt), từ GET 3 là v5. */
+    async function openPartlyResolved() {
+      const versions = [
+        makeLevel(),
+        makeLevel({ version: 4, handling_hours: 5, tat_hours: 10 }),
+        makeLevel({ version: 5, handling_hours: 6, tat_hours: 12 }),
+      ];
+      const api = mockLevelsApi(
+        (index) => Promise.resolve([versions[Math.min(index, 3) - 1]!]),
+        (index) => (index === 1 ? Promise.reject(staleError()) : Promise.resolve(makeLevel())),
+      );
+      const queryClient = renderPage();
+      await openEdit();
+      changeInput('sla-without_part-handling_hours', '3.5');
+      changeInput('sla-without_part-tat_hours', '7');
+      fireEvent.click(saveButton());
+      fireEvent.click(await screen.findByTestId('stale-load-latest'));
+      fireEvent.click(await screen.findByTestId('stale-merge'));
+      fireEvent.click(await screen.findByTestId(`stale-choose-mine-${HANDLING}`));
+      return { api, queryClient };
+    }
+
+    function expectChoiceKeptAndLocked() {
+      expectSafe(isPressed(`stale-choose-mine-${HANDLING}`), 'Phải giữ lựa chọn đã làm');
+      expectSafe(
+        !isPressed(`stale-choose-mine-${TAT}`) && !isPressed(`stale-choose-theirs-${TAT}`),
+        'Ô chưa chọn vẫn phải chờ chọn',
+      );
+      expect(inputValue('sla-without_part-handling_hours')).toBe('3.5');
+      expect(saveButton().disabled).toBe(true);
+    }
+
+    async function saveAndExpectFrozenBase(api: { writes: Write[] }) {
+      fireEvent.click(saveButton());
+      await waitForSafe(() => api.writes.length === 2, 'Bấm Lưu lại phải gửi thêm một PUT');
+      const [sent] = api.writes[1]!.body['commitments'] as Array<Record<string, unknown>>;
+      expect(sent!['base_version']).toBe(4);
+      expect(sent!['handling_hours']).toBe(3.5);
+      expect(sent!['tat_hours']).toBe(10);
+    }
+
+    it('(a) bị đánh dấu cũ bằng refetchType none: khóa Lưu, có nút Tải lại, giữ lựa chọn và bản gốc v4', async () => {
+      const { api, queryClient } = await openPartlyResolved();
+      const markStale = () =>
+        act(async () => {
+          await queryClient.invalidateQueries({ queryKey: LIST_KEY, refetchType: 'none' });
+        });
+
+      await markStale();
+      expectChoiceKeptAndLocked();
+      expectSafe(
+        screen.queryByTestId('sla-level-retry-base') !== null,
+        'Nguồn bị đánh dấu cũ phải có nút Tải lại trong hộp',
+      );
+      fireEvent.click(screen.getByTestId('sla-level-retry-base'));
+      await waitForSafe(
+        () => screen.queryByTestId('sla-level-retry-base') === null && api.gets === 3,
+        'Tải lại xong thì hết nhắc tải lại',
+      );
+      expectChoiceKeptAndLocked();
+
+      // Chọn hết trong lúc nguồn lại cũ: chỉ còn chốt nguồn giữ nút Lưu.
+      await markStale();
+      fireEvent.click(screen.getByTestId(`stale-choose-theirs-${TAT}`));
+      expect(inputValue('sla-without_part-tat_hours')).toBe('10');
+      expect(saveButton().disabled).toBe(true);
+      fireEvent.click(screen.getByTestId('sla-level-retry-base'));
+      await waitForSafe(() => !saveButton().disabled, 'Chọn hết và nguồn sẵn sàng thì Lưu mở');
+      await saveAndExpectFrozenBase(api);
+    });
+
+    it('(b) GET nền thành công: giữ lựa chọn và bản gốc v4, Lưu khóa đến khi chọn hết', async () => {
+      const { api, queryClient } = await openPartlyResolved();
+      await act(async () => {
+        await queryClient.refetchQueries({ queryKey: LIST_KEY });
+      });
+      expect(api.gets).toBe(3);
+      expect(queryClient.getQueryState(LIST_KEY)?.isInvalidated).toBe(false);
+      expectChoiceKeptAndLocked();
+
+      fireEvent.click(screen.getByTestId(`stale-choose-theirs-${TAT}`));
+      expect(inputValue('sla-without_part-tat_hours')).toBe('10');
+      expect(saveButton().disabled).toBe(false);
+      await saveAndExpectFrozenBase(api);
+    });
+  });
+
+  it.each([
+    {
+      status: 404,
+      error: new ApiRequestError(404, 'NOT_FOUND', 'raw level 404'),
+      vi: 'Không tìm thấy dữ liệu yêu cầu',
+      en: 'not found',
+      forbidden: ['raw level 404', 'NOT_FOUND'],
+    },
+    {
+      status: 429,
+      error: new ApiRequestError(429, 'RATE_LIMITED', 'raw level 429', {
+        reason: 'LOCK_TIMEOUT',
+        current_version: 7654321,
+      }),
+      vi: 'Hệ thống đang bận xử lý dữ liệu liên quan',
+      en: 'related data',
+      forbidden: ['raw level 429', 'RATE_LIMITED', 'LOCK_TIMEOUT', '7654321'],
+    },
+  ])(
+    'R-09: PUT mức trả $status thì hiện câu dịch vi/en, không lộ dữ liệu thô, giữ nháp và lưu lại được',
+    async ({ error, vi: viText, en: enText, forbidden }) => {
+      const api = mockLevelsApi(
+        () => Promise.resolve([makeLevel()]),
+        () => Promise.reject(error),
+      );
+      renderPage();
+      await openEdit();
+      changeInput('sla-level-name', 'Mức Giữ Nháp');
+      fireEvent.click(saveButton());
+
+      const shows = (text: string) => document.body.textContent?.includes(text) === true;
+      await waitForSafe(() => shows(viText), 'Lỗi PUT mức phải hiện câu dịch tiếng Việt');
+      expectSafe(!forbidden.some(shows), 'Tiếng Việt không được lộ message, mã lỗi hay phiên bản');
+      expect(inputValue('sla-level-name')).toBe('Mức Giữ Nháp');
+      expect(saveButton().disabled).toBe(false);
+
+      await act(async () => {
+        await i18n.changeLanguage('en');
+      });
+      expectSafe(shows(enText), 'Lỗi PUT mức phải đổi sang tiếng Anh');
+      expectSafe(!forbidden.some(shows), 'Tiếng Anh không được lộ message, mã lỗi hay phiên bản');
+
+      fireEvent.click(saveButton('Save'));
+      await waitForSafe(() => api.writes.length === 2, 'Bấm Lưu lại phải gửi thêm một PUT');
+      expect(api.writes[1]!.body['name']).toBe('Mức Giữ Nháp');
+    },
+  );
+});
