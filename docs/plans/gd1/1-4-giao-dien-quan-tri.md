@@ -3653,7 +3653,7 @@ export function useEquipmentImport(): EquipmentImportHandle;      // quyền equ
 | `dryRun` | Gọi thẳng hàm client với `dryRun: true` và `signal`. **Không** qua `runScopedWrite`, không hủy hay làm mới khóa nào, vì không ghi. Trước khi gửi và sau khi nhận (cả lỗi) đều kiểm `!signal.aborted && isReadyNow() && getScopeGeneration() === expectedScope`, sai thì `stale` |
 | `commit` | `runScopedWrite` với `lockId: IMPORT_LOCK_ID`, `ready: isReadyNow()`, `refreshSession: 'never'`, hai danh sách khóa trên, `dryRun: false`. **Không** truyền `signal`: hủy ở trình duyệt không làm máy chủ dừng ghi |
 | `commit` khi không rõ kết quả | Lõi đưa khóa về `idle` với **mọi** lỗi do `request` ném ra (`scoped-write.ts`, `catch` của `runScopedWrite`), nên ném thẳng thì người đã rời màn mất cảnh báo. Vì vậy **trong** `request` truyền cho lõi: bắt lỗi, `isUnknownImportOutcome(error)` thì **trả** `{ ok: false as const, error }`, lỗi khác thì ném lại. Thành công trả `{ ok: true as const, data }`. Nhờ đó lõi tự hủy, chuyển khóa sang `awaiting_reload` và làm mới ba nhóm khóa đúng một lần, kể cả khi màn đã gỡ |
-| `commit` trả kết quả | Lõi trả `succeeded` với `ok: false`: hook trả `{ status: 'error', error }`. Với `ok: true`: trả `succeeded` kèm `data` và `writeCompletedAt`. Các trạng thái khác giữ nguyên. Hook không tự làm mới khóa, không tự so thế hệ: lõi đã làm cả hai |
+| `commit` trả kết quả | Ngay sau `await runScopedWrite(...)`, **trước khi** đổi kết quả: `deps.getScopeGeneration() !== expectedScope` thì trả `{ status: 'stale' }`, bỏ cả `data` lẫn `error` (`khung-crud.md` mục 3.8, mẫu `queries/equipment-detail.ts:164`). Chỉ so thế hệ, không kiểm `isSessionReady()` ở bước này. Cùng thế hệ thì: lõi trả `succeeded` với `ok: false`: hook trả `{ status: 'error', error }`. Với `ok: true`: trả `succeeded` kèm `data` và `writeCompletedAt`. Các trạng thái khác giữ nguyên. Hook không tự làm mới khóa: lõi đã làm |
 | `acknowledge` | `acknowledgeScopedReload(userId, expectedScope, IMPORT_LOCK_ID)` |
 
 `syncState` đọc bằng `useScopedWriteState(userId, scopeGenAtRender, IMPORT_LOCK_ID)`.
@@ -4194,7 +4194,7 @@ Viết trước. Tên ca là `<ID>: <mô tả>`. Ca `[Hồi quy]`, `[Bố cục]
 | 14-W3 | `commit` lỗi 500, mất mạng: trả `error` kèm lỗi gốc, ba nhóm khóa bị đánh dấu cũ, `syncState` là `awaiting_reload`. Lỗi 403, 429: khóa không bị đánh dấu, `syncState` về `idle` | cùng tệp | Trong `request`, ném lại mọi lỗi thay vì trả `ok: false` |
 | 14-W4 | `commit` hai lần liền: lần hai `busy`, 1 POST. Trước `acknowledge` cũng `busy`, sau thì gửi được | cùng tệp | Bỏ `lockId` |
 | 14-W5 | `commit` gửi cùng `kind`, `mode`, tệp, `createMissingBranches` như `dryRun`, chỉ khác `dryRun` | cùng tệp | Đặt cứng `createMissingBranches: false` ở `commit` |
-| 14-W6 | `[Hồi quy]` Đổi thế hệ khi `commit` đang chờ, rồi trả lỗi 500: `stale`, 0 lần làm mới khóa. Lõi giữ ca này | cùng tệp, `createDeferred` | – |
+| 14-W6 | Đổi thế hệ ở bước cuối của lõi (sau lần lõi tự kiểm), hai nhánh: máy chủ trả 200 và trả 500. Cả hai: lõi có chạy tới bước làm mới, `commit` trả `stale`, không kèm `data` hay `error`. Thêm ca `[Hồi quy]`: đổi thế hệ khi `commit` đang chờ rồi trả 500 → `stale`, 0 lần làm mới khóa (lõi giữ, không cần đối chứng) | cùng tệp. Hai nhánh đầu theo mẫu 13-W8 (`queries/equipment-detail.test.tsx:480–505`): thay `queryClient.invalidateQueries` bằng hàm tăng thế hệ. Ca hồi quy dùng `createDeferred` | Bỏ phép so thế hệ sau `await runScopedWrite` ở `commit` → cả hai nhánh đỏ |
 
 **14B – màn hình**
 
