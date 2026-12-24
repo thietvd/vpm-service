@@ -673,6 +673,22 @@ describe('SLA-02 CalendarsPage: kiểm ngay trước khi ghi và vòng đời h�
         document.activeElement === elsewhere,
         'Người dùng đã sang chỗ khác thì không được giành lại tiêu điểm',
       );
+      // Danh sách tự tải lại khi tiêu điểm không ở nút.
+      const background = createDeferred<WorkCalendarDto[]>();
+      server.nextGets.push(() => background.promise);
+      act(() => {
+        void queryClient.refetchQueries({ queryKey: LIST_KEY });
+      });
+      await waitForSafe(() => !canRetry(), 'Tự tải lại thì nút phải khóa');
+      await act(async () => {
+        background.reject(new ApiRequestError(500, 'INTERNAL_ERROR', 'raw 500'));
+        await background.promise.catch(() => undefined);
+      });
+      await waitForSafe(canRetry, 'Tự tải lại lỗi thì nút phải mở lại');
+      expectSafe(
+        document.activeElement === elsewhere,
+        'Danh sách tự tải lại thì không được lấy tiêu điểm của người dùng',
+      );
 
       act(() => retry()!.focus());
       finish = await pressRetry();
