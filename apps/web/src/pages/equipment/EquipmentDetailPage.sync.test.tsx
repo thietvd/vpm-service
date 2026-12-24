@@ -1,29 +1,54 @@
+import type { QueryClient } from '@tanstack/react-query';
+import type { Permission } from '@vpm/shared';
 import { act, fireEvent, within } from '@testing-library/react';
 import { describe, it } from 'vitest';
 import { expectSafe } from '../../../e2e/helpers-core';
 import {
+  advanceClock,
   clickReady,
   dialog,
   field,
   makeContact,
   noDialog,
+  pageButton,
   saveButton,
   type,
 } from '../../../test/helpers/customers';
+import { createDeferred } from '../../../test/helpers/deferred';
 import {
+  choose,
+  equipmentSession,
+  NOT_HANDLED,
   pageShows,
   refetchInBackground,
   settle,
   setupEquipmentTests,
+  waitForRows,
+  type Captured,
 } from '../../../test/helpers/equipment';
-import { DETAIL_KEY, factOf, openDetailPage } from '../../../test/helpers/equipment-detail';
-import { makeEquipmentDetail, makeSensitiveDetail } from '../../../test/helpers/equipment-form';
+import {
+  DETAIL_KEY,
+  DETAIL_PATH,
+  DETAIL_PERMISSIONS,
+  factOf,
+  mockEquipmentDetailApi,
+  openDetailPage,
+  renderEquipmentDetail,
+  shownPanels,
+} from '../../../test/helpers/equipment-detail';
+import {
+  cacheHolds,
+  makeEquipmentDetail,
+  makeSensitiveDetail,
+} from '../../../test/helpers/equipment-form';
 import { waitForSafe } from '../../../test/helpers/safe-dom';
+import { makeMe, type FakeSessionController } from '../../../test/helpers/session';
 
 const EDIT = 'Sửa thiết bị';
 const NOTE = 'Ghi chú';
 const CONFLICT = 'Dữ liệu này vừa được thay đổi ở nơi khác';
 
+const isDetailGet = ({ method, path }: Captured) => method === 'GET' && path === DETAIL_PATH;
 const pageNote = () => factOf('equipment-basic', NOTE);
 const loadLatest = () =>
   within(dialog()).queryByRole<HTMLButtonElement>('button', { name: 'Tải bản mới' });
@@ -121,5 +146,158 @@ describe('EQ-02, bất đồng bộ: hai người cùng sửa máy', () => {
       writes()[0]?.body['base_version'] === 1,
       'Hộp phải gửi phiên bản lúc mở, không phải bản GET nền',
     );
+  });
+
+  it('13-S6: [Hồi quy] đóng hộp khi đang chờ bản mới rồi mở lại thì lượt cũ không tác động hộp mới', async () => {
+    const held = createDeferred<void>();
+    let isHolding = false;
+    const { gets, setDetail } = await openDetailPage({
+      handler: (request, serve) =>
+        isHolding && isDetailGet(request)
+          ? held.promise.then(() => {
+              advanceClock();
+              return serve();
+            })
+          : NOT_HANDLED,
+    });
+    await clickReady(EDIT);
+    type(NOTE, 'Của A');
+    setDetail(makeEquipmentDetail({ note: 'Của B', version: 2 }));
+    isHolding = true;
+    const before = gets(DETAIL_PATH).length;
+    fireEvent.click(saveButton());
+    await waitForSafe(() => pageShows(CONFLICT), 'Lệch phiên bản phải báo xung đột');
+    await waitForSafe(() => gets(DETAIL_PATH).length === before + 1, 'Phải đang tải bản mới');
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Hủy' }));
+    await waitForSafe(noDialog, 'Đang chờ bản mới vẫn phải đóng được hộp');
+
+    await clickReady(EDIT);
+    expectSafe(!pageShows(CONFLICT), 'Hộp mới không được mang xung đột của lượt trước');
+    type(NOTE, 'Nháp lượt mới');
+    held.resolve();
+    await waitForSafe(() => pageNote() === 'Của B', 'Bản mới phải về tới trang');
+    await settle();
+    expectSafe(field(NOTE).value === 'Nháp lượt mới', 'Nháp của hộp mới phải còn nguyên');
+    expectSafe(!pageShows(CONFLICT) && !saveButton().disabled, 'Hộp mới phải lưu được');
+  });
+});
+
+describe('EQ-02, bất đồng bộ: lệnh ghi về muộn', () => {
+  setupEquipmentTests();
+
+  it('13-S7: [Hồi quy] rời màn khi đang lưu, quay lại thì đọc bản mới xong mới mở khóa', async () => {
+    const heldPut = createDeferred<void>();
+    const heldGet = createDeferred<void>();
+    let isHolding = false;
+    const { router, writes, gets } = await openDetailPage({
+      handler: (request, serve) => {
+        if (request.method === 'PUT') return heldPut.promise.then(serve);
+        if (!isHolding || !isDetailGet(request)) return NOT_HANDLED;
+        return heldGet.promise.then(() => {
+          advanceClock();
+          return serve();
+        });
+      },
+    });
+    await clickReady(EDIT);
+    type(NOTE, 'Của A');
+    fireEvent.click(saveButton());
+    await waitForSafe(() => writes().length === 1, 'Lệnh ghi phải đang chờ');
+    act(() => router().navigate('/tai-khoan'));
+    await settle();
+    heldPut.resolve();
+    await settle();
+    expectSafe(router().pathname === '/tai-khoan', 'Ghi xong không được kéo người dùng về màn cũ');
+    expectSafe(!pageShows('Đã lưu'), 'Màn khác không được hiện thông báo của màn cũ');
+
+    isHolding = true;
+    const before = gets(DETAIL_PATH).length;
+    act(() => router().navigate(-1));
+    await waitForSafe(() => shownPanels().length === 7, 'Quay lại phải hiện máy');
+    await settle();
+    expectSafe(gets(DETAIL_PATH).length === before + 1, 'Quay lại phải đọc bản mới đúng một lần');
+    expectSafe(pageButton(EDIT).disabled, 'Bản mới chưa về thì nút sửa phải khóa');
+    heldGet.resolve();
+    await waitForSafe(() => !pageButton(EDIT).disabled, 'Bản mới về thì nút sửa phải mở');
+    expectSafe(pageNote() === 'Của A', 'Trang phải hiện bản vừa lưu');
+    expectSafe(writes().length === 1, 'Không được ghi lại');
+  });
+
+  const CANARY = 'SN-CANARY-CU';
+  /** Như clearScope của SessionProvider: tăng thế hệ, hủy, xóa cache rồi dựng lại cây màn. */
+  async function switchUser(
+    session: FakeSessionController,
+    queryClient: QueryClient,
+    permissions: Permission[] = DETAIL_PERMISSIONS,
+  ): Promise<void> {
+    session.bumpScopeGeneration();
+    await act(async () => {
+      await queryClient.cancelQueries();
+      queryClient.clear();
+      session.update({ scopeSeq: 1, me: makeMe({ id: 6, roles: ['QL_MAU'], permissions }) });
+    });
+    await settle();
+  }
+
+  it('13-S8: [Hồi quy] lệnh sửa về sau khi đổi người thì không báo, không ghi cache', async () => {
+    const held = createDeferred<unknown>();
+    const { requests, writes, session, queryClient, router } = await openDetailPage({
+      handler: ({ method }) => (method === 'PUT' ? held.promise : NOT_HANDLED),
+    });
+    await clickReady(EDIT);
+    type(NOTE, 'Của A');
+    fireEvent.click(saveButton());
+    await waitForSafe(() => writes().length === 1, 'Lệnh ghi phải đang chờ');
+
+    await switchUser(session, queryClient);
+    await waitForSafe(() => shownPanels().length === 7, 'Người mới phải thấy màn dựng lại');
+    expectSafe(noDialog(), 'Hộp của người trước phải mất');
+    const before = requests.length;
+    held.resolve(makeEquipmentDetail({ serial_no: CANARY, version: 2 }));
+    await settle();
+    expectSafe(!pageShows('Đã lưu') && !pageShows(CANARY), 'Không được báo việc của người trước');
+    expectSafe(!cacheHolds(queryClient, CANARY), 'Phản hồi cũ không được vào cache');
+    expectSafe(requests.length === before, 'Phản hồi cũ không được làm màn đọc lại');
+    expectSafe(router().pathname === '/thiet-bi/101', 'Phải ở lại màn đang xem');
+  });
+
+  it('13-S8: [Hồi quy] lệnh tạo về sau khi đổi người thì không sang chi tiết máy vừa tạo', async () => {
+    const held = createDeferred<unknown>();
+    const { requests, writes } = mockEquipmentDetailApi({
+      handler: ({ method }) => (method === 'POST' ? held.promise : NOT_HANDLED),
+    });
+    const { session, queryClient, router } = renderEquipmentDetail({
+      path: '/thiet-bi',
+      session: equipmentSession(DETAIL_PERMISSIONS),
+    });
+    await waitForRows([101]);
+    await clickReady('Tạo thiết bị');
+    type('Số S/N', CANARY);
+    for (const [label, option] of [
+      ['Loại máy', 'Máy I60XL'],
+      ['Khách hàng', 'Khách Hai Mươi'],
+      ['Trạm', 'Trạm Cha'],
+    ] as const) {
+      await waitForSafe(
+        () => !within(dialog()).getByRole<HTMLInputElement>('combobox', { name: label }).disabled,
+        'Ô chọn trong hộp phải mở',
+      );
+      choose(dialog(), label, option);
+    }
+    fireEvent.click(saveButton());
+    await waitForSafe(() => writes().length === 1, 'Lệnh tạo phải đang chờ');
+
+    await switchUser(session, queryClient);
+    await waitForRows([101]);
+    const before = requests.length;
+    held.resolve(makeEquipmentDetail({ id: 900, serial_no: CANARY }));
+    await settle();
+    expectSafe(
+      router().pathname === '/thiet-bi',
+      'Không được điều hướng theo việc của người trước',
+    );
+    expectSafe(!pageShows('Đã lưu') && !pageShows(CANARY), 'Không được báo việc của người trước');
+    expectSafe(!cacheHolds(queryClient, CANARY), 'Phản hồi cũ không được vào cache');
+    expectSafe(requests.length === before, 'Phản hồi cũ không được làm màn đọc lại');
   });
 });
