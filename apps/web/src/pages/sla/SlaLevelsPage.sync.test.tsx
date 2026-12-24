@@ -213,8 +213,8 @@ describe('SLA-01 SlaLevelsPage async sync, S4–S8, and denied cleanup', () => {
         'GET sau ghi phải xong với đúng mốc đã đặt',
       );
       expect(screen.getByTestId<HTMLButtonElement>('sla-level-create-btn').disabled).toBe(true);
-      expectSafe(
-        screen.queryByTestId('sla-levels-retry-reload') !== null,
+      await waitForSafe(
+        () => screen.queryByTestId('sla-levels-retry-reload') !== null,
         'Mốc chưa vượt mốc ghi phải có nút Tải lại',
       );
 
