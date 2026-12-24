@@ -986,6 +986,7 @@ describe('MSW tickets handlers and business rules', () => {
       note: null,
       has_bios_password: false,
       module_count: 0,
+      version: 1,
       created_at: seededAt,
       updated_at: seededAt,
     });

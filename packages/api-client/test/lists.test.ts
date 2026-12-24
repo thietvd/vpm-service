@@ -170,6 +170,7 @@ describe('M2, M3, M4 list endpoints (@vpm/api-client)', () => {
           note: null,
           has_bios_password: false,
           module_count: 0,
+          version: 1,
           created_at: FIXED_ISO,
           updated_at: FIXED_ISO,
         },

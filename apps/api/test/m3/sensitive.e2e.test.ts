@@ -4,6 +4,7 @@ import { EQUIPMENT_SENSITIVE_FIELDS } from '@vpm/shared';
 import { asc, eq, gt, inArray, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
 import { equipment } from '../../src/modules/m3-equipment/schema.js';
 import {
@@ -12,6 +13,7 @@ import {
   insertTestStation,
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
+import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { extractSessionCookie } from '../helpers/test-user.js';
 import { awaitSensitiveRequest } from '../helpers/writer-verification.js';
@@ -79,6 +81,14 @@ function hasExactPrices(
     rec['cost_price'] === expected.cost_price
   );
 }
+
+/** Prices written by `createFreshSensitiveEq`. */
+const INITIAL_PRICES = {
+  list_price: 100000.5,
+  sales_price: 90000.25,
+  settlement_price: 85000,
+  cost_price: 70000,
+};
 
 function sameDbValue(a: unknown, b: unknown): boolean {
   if (a === b) {
@@ -163,10 +173,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
           customer_id: customerId,
           station_id: stationHnId,
           equipment_status: 'IN_USE',
-          list_price: 100000.5,
-          sales_price: 90000.25,
-          settlement_price: 85000,
-          cost_price: 70000,
+          ...INITIAL_PRICES,
           bios_password: biosPassword,
         }),
     );
@@ -469,6 +476,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
           sales_price: 95000,
           settlement_price: 88000,
           cost_price: 72000,
+          base_version: await versionOf(testApp.db, 'equipment', eqId),
         }),
     );
     expect(upd.status).toBe(200);
@@ -722,6 +730,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
           station_id: stationHnId,
           equipment_status: 'IN_USE',
           ...updatedPrices,
+          base_version: await versionOf(testApp.db, 'equipment', eqId),
         }),
     );
     expect(upd.status).toBe(200);
@@ -894,6 +903,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
           station_id: stationHnId,
           equipment_status: 'IN_USE',
           ...updatedPrices,
+          base_version: await versionOf(testApp.db, 'equipment', eqId),
         }),
     );
     expect(webUpd.status).toBe(200);
@@ -1106,6 +1116,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
           station_id: stationHnId,
           equipment_status: 'IN_USE',
           ...patch,
+          base_version: await versionOf(testApp.db, 'equipment', eqId),
         }),
       );
       expect(res.status).toBe(403);
@@ -1135,6 +1146,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
         customer_id: customerId,
         station_id: stationHnId,
         equipment_status: 'IN_USE',
+        base_version: await versionOf(testApp.db, 'equipment', eqId),
       }),
     );
     expect(appPutSafe.status).toBe(200);
@@ -1191,6 +1203,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
         customer_id: customerId,
         station_id: stationHnId,
         equipment_status: 'IN_USE',
+        base_version: await versionOf(testApp.db, 'equipment', eqId),
       }),
     );
     expect(appPutNoop.status).toBe(200);
@@ -1240,6 +1253,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
           sales_price: 98000,
           settlement_price: 90000,
           cost_price: 75000,
+          base_version: await versionOf(testApp.db, 'equipment', eqId),
         }),
     );
     expect(webUpd.status).toBe(200);
@@ -1341,6 +1355,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
           customer_id: customerId,
           station_id: stationHnId,
           equipment_status: 'IN_USE',
+          base_version: await versionOf(testApp.db, 'equipment', eqId),
         }),
     );
     expect(safePut.status).toBe(200);
@@ -1393,6 +1408,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
             customer_id: customerId,
             station_id: stationHnId,
             ...extra,
+            base_version: await versionOf(testApp.db, 'equipment', eqId),
           }),
       );
       expect(res.status).toBe(403);
@@ -1457,6 +1473,74 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
     ).toBe(true);
   });
 
+  it('13V-10: ADMIN omitting prices keeps them, null clears only the price that was sent', async () => {
+    const server = testApp.app.getHttpServer();
+    const { id: eqId, serialNo } = await createFreshSensitiveEq('SN-SENS-PRICE-OMIT-001');
+
+    const putPrices = async (label: string, prices: Record<string, unknown>) => {
+      const baseVersion = await versionOf(testApp.db, 'equipment', eqId);
+      const maxBefore = await getMaxAuditId(testApp.db);
+      const res = await awaitSensitiveRequest(
+        label,
+        request(server)
+          .put(`/api/v1/equipment/${eqId}`)
+          .set('Cookie', adminUser.cookie)
+          .set('X-CSRF-Token', adminUser.csrfToken)
+          .send({
+            serial_no: serialNo,
+            equipment_type: 'I60XL',
+            customer_id: customerId,
+            station_id: stationHnId,
+            equipment_status: 'IN_USE',
+            base_version: baseVersion,
+            ...prices,
+          }),
+      );
+      expect(res.status).toBe(200);
+      const [row] = await testApp.db.select().from(equipment).where(eq(equipment.id, eqId));
+      return {
+        body: res.body as unknown,
+        row,
+        audits: await getAuditRowsAfter(testApp.db, maxBefore),
+      };
+    };
+
+    const omitted = await putPrices('ADMIN PUT without prices', {});
+    expectSafe(
+      hasExactPrices(omitted.body, INITIAL_PRICES) && hasExactPrices(omitted.row, INITIAL_PRICES),
+      'Omitted prices must be kept',
+    );
+    expect(omitted.audits.length).toBe(0);
+
+    // One price at a time: each key must be handled on its own, the others stay.
+    const expected: Record<string, number | null> = { ...INITIAL_PRICES };
+    for (const field of EQUIPMENT_SENSITIVE_FIELDS) {
+      const oldValue = String(expected[field]);
+      const cleared = await putPrices('ADMIN PUT clearing one price', { [field]: null });
+      expected[field] = null;
+      expectSafe(
+        [cleared.body, cleared.row].every((record) =>
+          EQUIPMENT_SENSITIVE_FIELDS.every(
+            (key) => (record as Record<string, unknown>)[key] === expected[key],
+          ),
+        ),
+        'null must clear only the price that was sent',
+      );
+      expectSafe(
+        sameAuditRows(cleared.audits, [
+          {
+            entity: 'equipment',
+            entity_id: String(eqId),
+            field,
+            old_value: oldValue,
+            new_value: null,
+          },
+        ]),
+        'Clearing one price must write exactly one audit row',
+      );
+    }
+  });
+
   it('handles bios_password omit, change, clear by null and empty string with exact audit_log and zero plaintext/ciphertext leakage (Fix 5 & Fix 9)', async () => {
     const server = testApp.app.getHttpServer();
     const {
@@ -1465,7 +1549,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
       initialBiosCipherHex,
     } = await createFreshSensitiveEq('SN-SENS-BIOS-LIFECYCLE-001');
 
-    // Omitting bios_password keeps "'abc " intact; omitting prices by ADMIN clears them (Điểm 3)
+    // Omitting bios_password keeps "'abc " intact; omitting prices by ADMIN keeps them too (#166)
     const maxBeforeOmit = await getMaxAuditId(testApp.db);
     const omitRes = await awaitSensitiveRequest(
       'ADMIN PUT equipment omit bios',
@@ -1480,17 +1564,15 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
           customer_id: customerId,
           station_id: stationHnId,
           equipment_status: 'IN_USE',
+          base_version: await versionOf(testApp.db, 'equipment', eqId),
         }),
     );
     expect(omitRes.status).toBe(200);
     const omitBody = omitRes.body as EquipmentDetailDto;
-    expect(
-      omitBody.has_bios_password === true &&
-        omitBody.list_price === null &&
-        omitBody.sales_price === null &&
-        omitBody.settlement_price === null &&
-        omitBody.cost_price === null,
-    ).toBe(true);
+    expectSafe(
+      omitBody.has_bios_password === true && hasExactPrices(omitBody, INITIAL_PRICES),
+      'Omitted prices and BIOS password must be kept',
+    );
 
     expect(
       sameAuditRows(await getAuditRowsAfter(testApp.db, maxBeforeOmit), [
@@ -1500,34 +1582,6 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
           field: 'model',
           old_value: null,
           new_value: 'Keep BIOS',
-        },
-        {
-          entity: 'equipment',
-          entity_id: String(eqId),
-          field: 'list_price',
-          old_value: '100000.5',
-          new_value: null,
-        },
-        {
-          entity: 'equipment',
-          entity_id: String(eqId),
-          field: 'sales_price',
-          old_value: '90000.25',
-          new_value: null,
-        },
-        {
-          entity: 'equipment',
-          entity_id: String(eqId),
-          field: 'settlement_price',
-          old_value: '85000',
-          new_value: null,
-        },
-        {
-          entity: 'equipment',
-          entity_id: String(eqId),
-          field: 'cost_price',
-          old_value: '70000',
-          new_value: null,
         },
       ]),
     ).toBe(true);
@@ -1573,6 +1627,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
           station_id: stationHnId,
           equipment_status: 'IN_USE',
           bios_password: 'new-secret-999',
+          base_version: await versionOf(testApp.db, 'equipment', eqId),
         }),
     );
     expect(changeBios.status).toBe(200);
@@ -1612,6 +1667,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
           station_id: stationHnId,
           equipment_status: 'IN_USE',
           bios_password: 'new-secret-999',
+          base_version: await versionOf(testApp.db, 'equipment', eqId),
         }),
     );
     expect(sameBios.status).toBe(200);
@@ -1633,6 +1689,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
           station_id: stationHnId,
           equipment_status: 'IN_USE',
           bios_password: null,
+          base_version: await versionOf(testApp.db, 'equipment', eqId),
         }),
     );
     expect(clearNull.status).toBe(200);
@@ -1668,6 +1725,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
           station_id: stationHnId,
           equipment_status: 'IN_USE',
           bios_password: 'temp-bios-clear-empty',
+          base_version: await versionOf(testApp.db, 'equipment', eqId),
         }),
     );
     expect(setAgain.status).toBe(200);
@@ -1709,6 +1767,7 @@ describe('M3 Sensitive Fields, BIOS Password & Masking (e2e)', { timeout: 20_000
           station_id: stationHnId,
           equipment_status: 'IN_USE',
           bios_password: '',
+          base_version: await versionOf(testApp.db, 'equipment', eqId),
         }),
     );
     expect(clearEmpty.status).toBe(200);

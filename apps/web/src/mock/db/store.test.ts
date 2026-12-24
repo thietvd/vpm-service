@@ -31,7 +31,7 @@ describe('mockDb store', () => {
   });
 
   it('recreates v4 seeded data when stored version is legacy v3 with unflagged manual contact', () => {
-    expect(MOCK_DB_VERSION).toBe(5);
+    expect(MOCK_DB_VERSION).toBe(6);
 
     const legacyV3Data = seedData(FIXED_ISO);
     legacyV3Data.session = { user_id: 2, csrf_token: 'old-v3-csrf' };
@@ -61,7 +61,7 @@ describe('mockDb store', () => {
       'Persisted v4 data must not contain legacy v3 contact phone',
     );
     const persisted = JSON.parse(persistedRaw) as { version?: number };
-    expect(persisted.version).toBe(5);
+    expect(persisted.version).toBe(6);
   });
 
   it('recreates v4 seeded data when stored version is legacy v2 (flat equipment/customer/sla shape) or JSON is corrupt', () => {

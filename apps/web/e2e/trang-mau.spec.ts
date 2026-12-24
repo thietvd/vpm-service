@@ -168,6 +168,7 @@ test.describe('Sample pages (CU-01, EQ-01, RP-01, AD-01, SLA-01)', () => {
         note: null,
         has_bios_password: false,
         module_count: 0,
+        version: 1,
         created_at: ts,
         updated_at: ts,
       });

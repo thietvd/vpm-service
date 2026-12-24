@@ -1,7 +1,13 @@
 import { randomBytes, randomInt } from 'node:crypto';
 import type { APIResponse, Page as PwPage } from '@playwright/test';
 import type { HttpMethod } from '@vpm/api-client';
-import type { AuditLogDto, CreateUserResponse, CustomerDto, Page } from '@vpm/shared';
+import type {
+  AuditLogDto,
+  CreateUserResponse,
+  CustomerDto,
+  EquipmentDetailDto,
+  Page,
+} from '@vpm/shared';
 import { expectInViewport, expectNoOverflowInPageAndDialogs, expectTouchTarget } from '../helpers';
 import {
   buildMinimalTextXlsx,
@@ -207,13 +213,15 @@ test.describe('Real API E2E — AD-05 Audit Log & List Preferences', () => {
         sales_price: priceUpdated + 1000,
         settlement_price: priceUpdated - 500,
         cost_price: priceUpdated - 1000,
+        base_version: eqIn.version,
       },
     });
     expect(priceUpdateRes.status()).toBe(200);
+    const eqInVersion = ((await priceUpdateRes.json()) as EquipmentDetailDto).version;
 
     // Link contact -> equipment_contact audit row
     const linkRes = await apiCall(adminSession, 'PUT', `/equipment/${eqIn.id}/contacts`, {
-      data: { contact_ids: [contact.id] },
+      data: { contact_ids: [contact.id], base_contact_ids: [] },
     });
     expect(linkRes.status()).toBe(200);
 
@@ -439,6 +447,7 @@ test.describe('Real API E2E — AD-05 Audit Log & List Preferences', () => {
           sla_level_id: null,
           contract_no: null,
           note: 'Relocated to OtherB',
+          base_version: eqInVersion,
         },
       });
       expect(moveRes.status()).toBe(200);

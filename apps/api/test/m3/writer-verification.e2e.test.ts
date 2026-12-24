@@ -149,6 +149,7 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
           customer_id: customerId,
           station_id: hnStationId,
           equipment_status: 'IN_USE',
+          base_version: await versionOf(testApp.db, 'equipment', createdId),
         });
       expect(res.status).toBe(200);
     });
@@ -177,7 +178,7 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
         .put(`/api/v1/equipment/${createdId}/contacts`)
         .set('Cookie', m3Writer.cookie)
         .set('X-CSRF-Token', m3Writer.csrfToken)
-        .send({ contact_ids: [contactId] });
+        .send({ contact_ids: [contactId], base_contact_ids: [] });
       expect(res.status).toBe(200);
     });
     expectWriterVerificationSql(contactsSql, {
@@ -198,7 +199,7 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
         .put(`/api/v1/equipment/${baseEqId}/contacts`)
         .set('Cookie', m3Writer.cookie)
         .set('X-CSRF-Token', m3Writer.csrfToken)
-        .send({ contact_ids: [contactId] });
+        .send({ contact_ids: [contactId], base_contact_ids: [] });
       expect(res.status).toBe(500);
     } finally {
       spy.mockRestore();
@@ -227,6 +228,7 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
       const fresh = await loginFresh(testApp.db, server, actor.username, actor.password);
 
       const auditBefore = await getMaxAuditId(testApp.db);
+      const equipmentVersion = await versionOf(testApp.db, 'equipment', baseEqId);
 
       const { res } = await runRevokeFirstRace({
         db: testApp.db,
@@ -252,6 +254,7 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
               customer_id: customerId,
               station_id: hnStationId,
               equipment_status: 'IN_USE',
+              base_version: equipmentVersion,
             }),
       });
 
@@ -391,6 +394,7 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
       );
 
       const actorVersion = await versionOf(testApp.db, 'user', actor.id);
+      const equipmentVersion = await versionOf(testApp.db, 'equipment', eqId);
       const { writeRes, revokeRes } = await runWriterFirstRace({
         db: testApp.db,
         holdBusinessLock: async (tx) => {
@@ -408,6 +412,7 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
               customer_id: customerId,
               station_id: hnStationId,
               equipment_status: 'IN_USE',
+              base_version: equipmentVersion,
             }),
         sendRevoke: () =>
           request(server)
@@ -441,6 +446,7 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
           customer_id: customerId,
           station_id: hnStationId,
           equipment_status: 'IN_USE',
+          base_version: await versionOf(testApp.db, 'equipment', eqId),
         });
       expect(followUp.status).toBe(404);
     });
@@ -476,7 +482,7 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
             .put(`/api/v1/equipment/${eqId}/contacts`)
             .set('Cookie', actorFresh.cookie)
             .set('X-CSRF-Token', actorFresh.csrfToken)
-            .send({ contact_ids: [contactId] }),
+            .send({ contact_ids: [contactId], base_contact_ids: [] }),
         sendRevoke: () =>
           request(server)
             .post('/api/v1/auth/logout')
@@ -492,7 +498,7 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
         .put(`/api/v1/equipment/${eqId}/contacts`)
         .set('Cookie', actorFresh.cookie)
         .set('X-CSRF-Token', actorFresh.csrfToken)
-        .send({ contact_ids: [] });
+        .send({ contact_ids: [], base_contact_ids: [contactId] });
       expect(followUp.status).toBe(401);
     });
 
@@ -563,7 +569,7 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
               .put(`/api/v1/equipment/${eqId}/contacts`)
               .set('Cookie', actorFresh.cookie)
               .set('X-CSRF-Token', actorFresh.csrfToken)
-              .send({ contact_ids: [contactId] }),
+              .send({ contact_ids: [contactId], base_contact_ids: [] }),
           )
           .then((res) => {
             afterInsertPid.reject(
@@ -645,7 +651,7 @@ describe('M3 Equipment Writer Caller Verification (e2e)', { timeout: 25_000 }, (
         .put(`/api/v1/equipment/${eqId}/contacts`)
         .set('Cookie', actorFresh.cookie)
         .set('X-CSRF-Token', actorFresh.csrfToken)
-        .send({ contact_ids: [contactId] });
+        .send({ contact_ids: [contactId], base_contact_ids: [] });
       expect(followUp.status).toBe(401);
     });
   });

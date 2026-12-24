@@ -18,6 +18,7 @@ import {
 import { and, asc, eq, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 import { decryptSecret, encryptSecret, type DataKeyRing } from '../../common/crypto.js';
 import { ApiError } from '../../common/errors.js';
+import { assertBaseIdSet, assertBaseVersion } from '../../common/record-version.js';
 import type { WriteCaller } from '../../common/request-context.js';
 import { ENV, type Env } from '../../config/env.js';
 import type { Db } from '../../db/client.js';
@@ -567,11 +568,12 @@ export class EquipmentService {
   /**
    * Low-level pre-validated update for bulk import inside an already-locked transaction.
    * Caller must hold `FOR UPDATE` on `existing` and have validated scope, refs, and catalog codes.
+   * A file has no `base_version` to check, but a real change still bumps `version`.
    */
   async updateRowInTx(
     tx: Db,
     existing: EquipmentRow,
-    input: UpdateEquipmentInput,
+    input: CreateEquipmentInput,
     caller: WriteCaller,
     opts: { canViewSensitive: boolean },
   ): Promise<{ row: EquipmentRow; auditRows: AuditRow[] }> {
@@ -684,6 +686,7 @@ export class EquipmentService {
           sales_price: nextSalesPrice,
           settlement_price: nextSettlementPrice,
           cost_price: nextCostPrice,
+          version: existing.version + 1,
           updated_at: now,
           updated_by: caller.userId,
         })
@@ -913,6 +916,7 @@ export class EquipmentService {
       true,
       opts?.verified?.callerScope,
     );
+    assertBaseVersion('Equipment', input.base_version, existing.version);
 
     // Check new station_id existence + scope BEFORE other business rules (Task 7).
     if (input.station_id !== existing.station_id) {
@@ -948,7 +952,8 @@ export class EquipmentService {
       throw new ApiError(422, 'BRANCH_NOT_OF_CUSTOMER', 'Branch does not belong to customer');
     }
 
-    if (input.sla_level_id !== null) {
+    // An inactive level may stay on the machine; it only cannot be newly assigned (#166).
+    if (input.sla_level_id !== null && input.sla_level_id !== existing.sla_level_id) {
       const slaLevel = await this.slaLevelsService.findById(input.sla_level_id, tx);
       if (!slaLevel || !slaLevel.active) {
         throw new ApiError(422, 'SLA_LEVEL_INVALID', 'SLA level does not exist or is inactive');
@@ -985,13 +990,16 @@ export class EquipmentService {
           })
         : null;
 
-    // Sensitive fields: Điểm 2 (preserve when caller lacks view_sensitive) & Điểm 3 (full replacement for view_sensitive, except bios_password omitted = preserve).
-    const nextListPrice = canViewSensitive ? (input.list_price ?? null) : existing.list_price;
-    const nextSalesPrice = canViewSensitive ? (input.sales_price ?? null) : existing.sales_price;
-    const nextSettlementPrice = canViewSensitive
-      ? (input.settlement_price ?? null)
-      : existing.settlement_price;
-    const nextCostPrice = canViewSensitive ? (input.cost_price ?? null) : existing.cost_price;
+    // Unlike the other optional fields, an omitted price or BIOS password keeps the stored value;
+    // only an explicit null clears it (#166).
+    const nextPrice = (field: (typeof EQUIPMENT_SENSITIVE_FIELDS)[number]): number | null => {
+      const sent = input[field];
+      return canViewSensitive && sent !== undefined ? sent : existing[field];
+    };
+    const nextListPrice = nextPrice('list_price');
+    const nextSalesPrice = nextPrice('sales_price');
+    const nextSettlementPrice = nextPrice('settlement_price');
+    const nextCostPrice = nextPrice('cost_price');
 
     let nextBiosPasswordEnc = existing.bios_password_enc;
     let biosChanged = false;
@@ -1088,6 +1096,7 @@ export class EquipmentService {
           sales_price: nextSalesPrice,
           settlement_price: nextSettlementPrice,
           cost_price: nextCostPrice,
+          version: existing.version + 1,
           updated_at: now,
           updated_by: caller.userId,
         })
@@ -1211,6 +1220,15 @@ export class EquipmentService {
         verified.callerScope,
       );
 
+      const currentRows = await tx
+        .select({ contact_id: equipmentContacts.contact_id })
+        .from(equipmentContacts)
+        .where(eq(equipmentContacts.equipment_id, id))
+        .orderBy(asc(equipmentContacts.contact_id));
+
+      const currentIds = currentRows.map((r) => r.contact_id);
+      assertBaseIdSet('Equipment contacts', input.base_contact_ids, currentIds);
+
       if (
         nextIds.length > 0 &&
         !(await this.contactsService.belongTo(nextIds, existing.customer_id, tx))
@@ -1222,13 +1240,6 @@ export class EquipmentService {
         );
       }
 
-      const currentRows = await tx
-        .select({ contact_id: equipmentContacts.contact_id })
-        .from(equipmentContacts)
-        .where(eq(equipmentContacts.equipment_id, id))
-        .orderBy(asc(equipmentContacts.contact_id));
-
-      const currentIds = currentRows.map((r) => r.contact_id);
       const currentSet = new Set(currentIds);
       const nextSet = new Set(nextIds);
 
