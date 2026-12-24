@@ -487,14 +487,7 @@ export class CalendarsService {
         throw new ApiError(404, 'NOT_FOUND', 'Work calendar not found');
       }
 
-      if (input.base_version !== latest.version) {
-        throw new ApiError(
-          409,
-          'STALE_VERSION',
-          'Work calendar version does not match latest version',
-          { current_version: latest.version },
-        );
-      }
+      assertBaseIsLatest(baseRow.id, input.base_version, latest);
 
       const latestHolidays = await tx
         .select()
@@ -502,19 +495,10 @@ export class CalendarsService {
         .where(eq(holidays.calendar_id, latest.id))
         .orderBy(asc(holidays.date));
 
-      let targetHolidays: HolidayInput[];
-      if (input.holidays !== undefined) {
-        targetHolidays = sortHolidays(input.holidays);
-      } else if (baseRow.id === latest.id) {
-        targetHolidays = latestHolidays.map((h) => ({ date: h.date, name: h.name }));
-      } else {
-        const baseHolidays = await tx
-          .select({ date: holidays.date, name: holidays.name })
-          .from(holidays)
-          .where(eq(holidays.calendar_id, baseRow.id))
-          .orderBy(asc(holidays.date));
-        targetHolidays = baseHolidays;
-      }
+      const targetHolidays =
+        input.holidays !== undefined
+          ? sortHolidays(input.holidays)
+          : latestHolidays.map((h) => ({ date: h.date, name: h.name }));
 
       const inputEffectiveFrom =
         input.effective_from !== undefined

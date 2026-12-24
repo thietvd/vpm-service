@@ -415,7 +415,7 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
       .where(eq(auditLog.entity, 'work_calendar'));
     expect(auditAfterNoop.length).toBe(auditBeforeNoop.length);
 
-    // 7. Create v3 with effective_from next year, then PUT from v2 (base_version: 3, effective_from today) -> v4
+    // 7. Create v3 with effective_from next year, then PUT from v3 (base_version: 3, effective_from today) -> v4
     const nextYear = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
     const v3Res = await request(server)
       .put(`/api/v1/sla/calendars/${v2.id}`)
@@ -437,10 +437,21 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     const v3 = v3Res.body as WorkCalendarResponse;
     expect(v3.version).toBe(3);
 
-    // PUT from v2 (omitting holidays copies v2's holidays: 2027-01-01!) with base_version: 3 and effective_from today
+    // v2 is still in effect but no longer the latest: PUT from v2 -> 409 (#154); edit from v3 instead
     const todayIso = new Date(Date.now() - 60_000).toISOString();
+    const fromV2Res = await send('put', `/api/v1/sla/calendars/${v2.id}`, {
+      ...newHours,
+      effective_from: todayIso,
+      base_version: 3,
+    });
+    expect(fromV2Res.status).toBe(409);
+    expect(fromV2Res.body).toMatchObject({
+      code: 'STALE_VERSION',
+      details: { current_version: 3 },
+    });
+
     const v4Res = await request(server)
-      .put(`/api/v1/sla/calendars/${v2.id}`)
+      .put(`/api/v1/sla/calendars/${v3.id}`)
       .set('Cookie', adminUser.cookie)
       .set('X-CSRF-Token', adminUser.csrfToken)
       .send({
@@ -453,6 +464,7 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
         timezone: '+07:00',
         effective_from: todayIso,
         base_version: 3,
+        holidays: [{ date: '2027-01-01', name: 'Tết Dương lịch' }],
       });
     expect(v4Res.status).toBe(200);
     const v4 = v4Res.body as WorkCalendarResponse;
@@ -1277,6 +1289,22 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
       calendar_id: v1.id,
       base_version: 2,
       holidays: [{ date: '2027-01-01', name: 'Tết Dương lịch' }],
+    });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ code: 'STALE_VERSION', details: { current_version: 2 } });
+    expect(await calendarState(customerId)).toEqual(before);
+  });
+
+  it('PUT /sla/calendars/:id: id bản cũ kèm base_version mới nhất -> 409, ngày lễ bản mới nhất còn nguyên (#154)', async () => {
+    const { customerId, v1 } = await createTwoVersions('Old Id Calendar Bank', baseHours);
+    const before = await calendarState(customerId);
+    expect(before.latestHolidays.map((h) => h.date)).toEqual(['2027-01-01']);
+
+    // Không gửi holidays: mã cũ sao danh sách rỗng của v1, làm mất ngày lễ của v2.
+    const res = await send('put', `/api/v1/sla/calendars/${v1.id}`, {
+      ...newHours,
+      base_version: 2,
     });
 
     expect(res.status).toBe(409);
