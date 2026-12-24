@@ -1,4 +1,5 @@
 import { act, fireEvent, screen, within } from '@testing-library/react';
+import type { EquipmentListItemDto, Page } from '@vpm/shared';
 import { describe, it, vi } from 'vitest';
 import { expectExactIdSet, expectSafe } from '../../../e2e/helpers-core';
 import { makeBranch } from '../../../test/helpers/customers';
@@ -24,7 +25,6 @@ import {
   pageShows,
   pick,
   queryIs,
-  range,
   refetchInBackground,
   renderEquipment,
   rowIds,
@@ -397,18 +397,24 @@ describe('EQ-01 EquipmentListPage, bất đồng bộ', () => {
       equipment: many(),
       lookup: { result: 'TIM_THAY', items: [makeLookupItem()] },
       handler: ({ path, query }, serve) => {
-        if (!holding) return NOT_HANDLED;
-        if (path === '/equipment' && query['page'] === 2) return heldList.promise.then(serve);
-        if (path === '/equipment/lookup') return heldLookup.promise.then(serve);
+        if (path === '/equipment') {
+          // Đủ tổng để có trang 2, nhưng mỗi trang chỉ hai dòng: ca vẽ lại bảng nhiều lần.
+          const servePage = () => {
+            const full = serve() as Page<EquipmentListItemDto>;
+            return { ...full, items: full.items.slice(0, 2) };
+          };
+          return holding && query['page'] === 2 ? heldList.promise.then(servePage) : servePage();
+        }
+        if (holding && path === '/equipment/lookup') return heldLookup.promise.then(serve);
         return NOT_HANDLED;
       },
     });
     const { queryClient, session } = renderEquipment();
-    await waitForRows(range(101, 150));
+    await waitForRows([101, 102]);
     await pick('Dòng máy', 'Dòng VTM');
     await waitForSafe(() => control('Dòng máy').value === 'Dòng VTM', 'Phải lọc theo dòng máy');
     await openPage(2);
-    await waitForRows(range(151, 200));
+    await waitForRows([151, 152]);
     typeText('Số S/N', '00099');
     lookUp('00101');
     await waitForLookup('TIM_THAY');
@@ -432,7 +438,7 @@ describe('EQ-01 EquipmentListPage, bất đồng bộ', () => {
     });
     heldList.resolve();
     heldLookup.resolve();
-    await waitForRows(range(101, 150));
+    await waitForRows([101, 102]);
     await settle();
 
     expectSafe(
