@@ -1,4 +1,5 @@
 import { Button, Card, Group, Stack, Text } from '@mantine/core';
+import { useInsertionEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AdminAlert } from '../../components/admin/AdminAlert';
 import { tokens } from '../../theme/tokens.gen';
@@ -43,6 +44,83 @@ export function isStalePhaseBlockingSave(phase: StalePhase | null): boolean {
 
 export function isStalePhaseReadOnly(phase: StalePhase | null): boolean {
   return isStalePhaseBlockingSave(phase);
+}
+
+interface StaleFlowState<T> {
+  seq: number;
+  phase: StalePhase | null;
+  latest: T | null;
+}
+
+export interface StaleFlow<T> {
+  phase: StalePhase | null;
+  latest: T | null;
+  /** Sai khi callback thuộc lượt nháp trước: trước 409, trước khi ghép hoặc bỏ phần sửa. */
+  isCurrent: () => boolean;
+  loadLatest: () => Promise<void>;
+  /** Gọi sau khi đã thay bản gốc và nháp. Không còn xung đột thì hết trạng thái chặn. */
+  finishReplace: (conflicts: readonly MergeConflict[]) => void;
+  choose: (path: string, choice: StaleResolutionChoice) => void;
+}
+
+/**
+ * Vòng đời xung đột của một hộp sửa. Mỗi lần chuyển pha tăng `seq`, nên mọi callback giữ từ
+ * lượt trước đều hết tác dụng. `load` ném lỗi khi chưa có bản mới, trả null khi bản ghi không còn.
+ */
+export function useStaleFlow<T>(detectedSeq: number, load: () => Promise<T | null>): StaleFlow<T> {
+  const [state, setState] = useState<StaleFlowState<T>>({ seq: 0, phase: null, latest: null });
+  const [handledSeq, setHandledSeq] = useState(detectedSeq);
+  const liveSeqRef = useRef(0);
+
+  if (detectedSeq !== handledSeq) {
+    setHandledSeq(detectedSeq);
+    setState((prev) => ({ seq: prev.seq + 1, phase: { kind: 'detected' }, latest: null }));
+  }
+
+  useInsertionEffect(() => {
+    liveSeqRef.current = state.seq;
+  }, [state.seq]);
+
+  const isCurrent = () => liveSeqRef.current === state.seq;
+
+  const moveTo = (phase: StalePhase | null, latest: T | null) => {
+    liveSeqRef.current += 1;
+    setState({ seq: liveSeqRef.current, phase, latest });
+  };
+
+  const loadLatest = async () => {
+    if (!isCurrent()) {
+      return;
+    }
+    moveTo({ kind: 'loading' }, null);
+    try {
+      const latest = await load();
+      moveTo({ kind: latest === null ? 'missing' : 'loaded' }, latest);
+    } catch {
+      moveTo({ kind: 'load_error' }, null);
+    }
+  };
+
+  const finishReplace = (conflicts: readonly MergeConflict[]) => {
+    if (conflicts.length === 0) {
+      moveTo(null, null);
+    } else {
+      moveTo({ kind: 'resolving', conflicts, choices: {} }, state.latest);
+    }
+  };
+
+  const choose = (path: string, choice: StaleResolutionChoice) => {
+    setState((prev) =>
+      prev.phase?.kind === 'resolving'
+        ? {
+            ...prev,
+            phase: { ...prev.phase, choices: { ...prev.phase.choices, [path]: choice } },
+          }
+        : prev,
+    );
+  };
+
+  return { phase: state.phase, latest: state.latest, isCurrent, loadLatest, finishReplace, choose };
 }
 
 export function StaleVersionPanel({
