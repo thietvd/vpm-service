@@ -262,7 +262,7 @@ describe('EquipmentFormModal', () => {
       }
       expect(FULL_SHOWN.length).toBe(25);
       for (const [label, value] of FULL_SHOWN) {
-        expectSafe(box(label).value === value, `Ô ${label} phải hiện đúng giá trị của máy`);
+        expectSafe(box(label).value === value, 'Mỗi ô phải hiện đúng giá trị của máy');
       }
     });
 
@@ -339,7 +339,7 @@ describe('EquipmentFormModal', () => {
       for (const label of ['Khách hàng', 'Chi nhánh']) {
         expectSafe(
           describedBy(label).includes('Thiếu quyền Xem khách hàng.'),
-          `Ô ${label} phải nêu quyền đang thiếu`,
+          'Ô bị khóa phải nêu quyền đang thiếu',
         );
       }
       save();
@@ -489,7 +489,7 @@ describe('EquipmentFormModal', () => {
       async (label, base, inactive, active) => {
         renderForm(editTarget({ ...FULL, ...base }));
         await isOpen(label);
-        expectSafe(box(label).value === inactive, `Ô ${label} phải hiện mục đã ngừng kèm ghi chú`);
+        expectSafe(box(label).value === inactive, 'Ô phải hiện mục đã ngừng kèm ghi chú');
         expectExactIdSet(
           await optionsOf(label),
           [...active, inactive],
@@ -741,10 +741,7 @@ describe('EquipmentFormModal', () => {
       await isOpen('Trạm');
       save();
       for (const label of ['Số S/N', 'Loại máy', 'Khách hàng', 'Trạm']) {
-        expectSafe(
-          hasFieldError(label, 'Vui lòng nhập trường này.'),
-          `Ô ${label} bắt buộc phải có lỗi`,
-        );
+        expectSafe(hasFieldError(label, 'Vui lòng nhập trường này.'), 'Mỗi ô bắt buộc phải có lỗi');
       }
       expect(submits.length).toBe(0);
     });
