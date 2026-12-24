@@ -2852,7 +2852,7 @@ const os = useOsCatalog(sessionReady && record.modal !== null);   // chỉ tải
 ```
 
    `EquipmentFormModal` dựng ngoài `ListStates`, khi `record.modal !== null`, `key={modal.openSeq}`, `conflict={null}`, `catalogs` và `os` của trang.
-3. Lùi trang: thay `equipmentQuery.fetchStatus === 'idle'` bằng `settledList !== undefined && record.modal === null`, với `settledList = useSettledQuery(equipmentKeys.listEquipment(userId, appliedQuery))`. Ca 12-8, 12-8b phải còn xanh.
+3. Lùi trang: giữ `equipmentQuery.fetchStatus === 'idle'` và thêm `settledList !== undefined && record.modal === null` (đủ cả ba, bỏ `fetchStatus` thì ca 12-8b đỏ), với `settledList = useSettledQuery(equipmentKeys.listEquipment(userId, appliedQuery))`. Ca 12-8, 12-8b phải còn xanh.
 4. `actions` của danh sách: nút `equipment:lookup.open`, nhãn trợ năng `equipment:lookup.openItem`, `actionsHeader` là `equipment:lookup.actionsHeader`. Bấm thì `navigate('/thiet-bi/<id>')`, thêm mục lịch sử nên Back về đúng trang và lọc (`useListView('EQ-01')`).
 5. `EquipmentLookup` thêm `onOpen` dùng cùng hàm.
 6. Nút "Tạo thiết bị" trong `Group` ở tiêu đề, khi `can('equipment.manage') && can('customer.view')`, khóa khi `record.isLocked`.
@@ -3340,34 +3340,1032 @@ Không còn câu nào. Câu về ô ghi tên mức đã ngừng đã chốt 24/1
 
 ### Task 14 – EQ-03 nhập ba loại tệp và xuất từ EQ-01
 
-**Phức tạp.** FR-M1-09, FR-M3-03, 07, D3, D52–D54. Sau 13.
+**Phức tạp.** FR-M1-09, FR-M3-03, FR-M3-07, D3, D52–D54, Q4. Hai PR nối tiếp: **14A** (lớp HTTP, hàm client, tải tệp, nút xuất ở EQ-01, fixture Excel), **14B** (màn EQ-03). Làm sau khi 13B gộp vào `dev`. Người viết `gemini-4-neon-high` hoặc Opus 5.6 high, trưởng nhóm chọn khi giao. Người soát khác họ model với người viết, gồm phần mã, giao diện và bảo mật.
 
-**Tệp được sửa** Bộ `excel`, `client/http.ts`, `packages/api-client/test/http.test.ts`, `pages/equipment/*.tsx` (gắn nút xuất ở `EquipmentListPage.tsx` và kiểm thử), `apps/api/test/helpers/{web-server,web-excel}.ts`, `e2e/real/fixture.ts`. Dùng thư viện Excel đã có ở gói API để dựng và đọc tệp kiểm thử qua fixture. Không thêm thư viện Excel vào web.
+**Quyết định của chủ dự án 23/12/2026** ảnh hưởng tới task này:
 
-**Kiểm thử viết trước**
+- **QĐ1.** Không có ô giá trên màn EQ-01, EQ-02. Bốn giá vẫn ở CSDL, tệp Excel nhập và xuất, quyền xem như cũ. EQ-01 không thêm chữ nào về giá ở nút xuất. Excel là **đường duy nhất** để người dùng nhập giá, và là chỗ xem giá ngoài nhật ký thay đổi.
+- **QĐ2.** Sửa máy và liên hệ của máy có chặn ghi đè (409 `STALE_VERSION`). Nhập Excel không cần phiên bản gốc.
+- **QĐ3.** PUT không gửi giá thì giữ nguyên. Nhờ vậy giá đã nhập từ Excel không mất khi sửa máy trên màn. Ca 14-E9.
+- **QĐ4.** Máy đang gắn mức SLA đã ngừng vẫn sửa được ô khác trên màn. Phần nhập Excel theo QĐ-a.
 
-| Ca | Kết quả cần kiểm |
+**Quyết định của chủ dự án 24/12/2026:**
+
+- **QĐ-a.** Nhập Excel: máy đang gắn mức SLA đã ngừng mà ô mức SLA để trống thì cho qua, giữ nguyên mức; ô ghi đúng tên mức đã ngừng mà máy **đang gắn** cũng cho qua (chốt thêm 24/12/2026). Gán mới mức đã ngừng vẫn `SLA_LEVEL_INVALID`. Máy chủ đã làm ở 13N (#173).
+- **QĐ-c.** Nhập Excel được ghi đè phần người khác vừa sửa, hộp xác nhận nói rõ. Ô trống không ghi đè. Máy chủ đã đúng với nhập thiết bị. Nhập module: không áp, giữ theo FR-M3-03, D53 (thay toàn bộ cấu hình), hộp xác nhận nói rõ (chốt 24/12/2026).
+- **QĐ-d.** Tệp có dòng lỗi thì mặc định dừng, không nhập dòng nào. Người dùng đổi được. Máy chủ không có mặc định (thiếu `mode` là 400), nên mặc định đặt ở màn, 14B.
+- **QĐ-e.** Xuất tệp có giá thì ghi nhật ký. Máy chủ đã làm (#171, PR #182). Task 14 không ghi gì thêm.
+- **QĐ-f.** KTV và trưởng nhóm KTV: giai đoạn 1 chưa được xem nhật ký và xuất dữ liệu. Quyền mặc định trên `dev` đã đúng. Đặc tả 3.3 đã ghi (#172).
+
+**Đã đối chiếu** `dev` tại `d89e8b5` (24/12/2026), gồm Task 12 (#180), 13A (#184), 13V (#167), 13N (#173), #171, #183. 13B đọc ở nhánh `gd1/100b-eq-02-man-chi-tiet`: `EquipmentListPage.tsx` tại `49de150`, trợ giúp e2e theo mục 10 của Task 13. Tên còn phải so lại sau khi 13B gộp ghi **(13B)**. `M3/` là `apps/api/src/modules/m3-equipment/`, `X/` là `apps/api/src/common/excel/`. Đường dẫn khác theo Ràng buộc chung.
+
+#### 1. Đọc trước
+
+- K1–K10, dòng EQ-03 của bảng route, Q4, Quy ước tệp cho Task 6–14 và bảng trạng thái chung.
+- `docs/thiet-ke/giao-dien/khung-crud.md` mục 3.2, 3.6, 3.7.
+- Đặc tả FR-M1-09, FR-M3-03, FR-M3-07, D3, D52–D54, mục 3.3 (quyền xuất dữ liệu, trường nhạy cảm), mục 11.7 (tiêu đề tiếng Việt).
+- Mã mẫu: `queries/roles.ts` (hook ghi), `pages/customers/` của 10A (khối báo sau ghi), `apps/api/test/excel/excel-import.test.ts` (dựng ô).
+
+#### 2. Hiện trạng, dùng lại
+
+| Thứ | Chỗ | Ghi chú |
+|---|---|---|
+| `createHttp`, `RequestOptions` | `packages/api-client/src/http.ts:8–14,95–170` | Luôn `JSON.stringify` thân và gán `Content-Type: application/json`. Nhánh thành công chỉ đọc JSON |
+| Lỗi không phải JSON | cùng tệp, nhánh `!response.ok` | Thành `ApiRequestError(status, 'INTERNAL_ERROR')`, giữ `status` |
+| `runScopedWrite`, `useScopedWrite`, `useScopedWriteState`, `acknowledgeScopedReload` | `queries/scoped-write.ts:117–156,244` | Lỗi thì **không** làm mới khóa nào. Thành công thì khóa ở `awaiting_reload` tới khi gọi `acknowledgeScopedReload` |
+| `useSessionReady({ permission })` | `session/useSessionReady.ts:41` | `isReadyNow()` đọc phiên sống |
+| 403 `FORBIDDEN` | `session/SessionProvider.tsx:402–411` | Đọc lại `/me` ở nền, màn giữ nguyên. Quyền đổi thì dựng lại cả cây, tệp và kết quả mất |
+| `AdminAlert`, `FormModalShell`, `ResponsiveRecords` | `components/admin/` | `AdminAlert` bọc nội dung trong thẻ `p`: **không** đặt danh sách hay bảng bên trong |
+| `translateApiError`, `translateImportIssue` | `i18n/api-error.ts:114–139,165–174` | Hàm sau chèn nguyên `column` vào câu |
+| `missingPermissionText(t, permission)` | `pages/users/user-helpers.ts:62` | |
+| `ImportResult`, `ImportErrorItem`, `ImportWarningItem`, `EXCEL_IMPORT_MODES` | `packages/shared/src/api.ts:79–123` | |
+| `nav:equipmentImport` | `i18n/{vi,en}/nav.json` | Không sửa `nav.json` |
+| `write-excel-file` 4.1.17, `read-excel-file` 9.3.29 | `apps/api/package.json` | Chỉ ở gói API. **Không thêm thư viện nào** |
+
+Trong web chưa có chỗ nào dùng `FileInput`, `URL.createObjectURL`, `beforeunload`. Mantine 9.9.1 có sẵn `FileInput`.
+
+**Lấy từ Task 12, 13.** Trước khi viết mã, mở lại phần (13B) trên `dev` và so chữ ký. Khác thì dừng, hỏi trưởng nhóm.
+
+| Task | Thứ | Dùng để |
+|---|---|---|
+| 12 | `EquipmentExportQuery`, `toEquipmentExportQuery` ở `client/endpoints/equipment.ts` | Tham số xuất |
+| 12 | `EquipmentListPage.tsx`: state `appliedQuery`, `filtersInitialized`; hàm `applyFilters`, `clearFilters` | Gắn nút xuất, xóa lỗi xuất |
+| 12 | `test/helpers/equipment.tsx`: `mockEquipmentApi`, `equipmentSession`, `renderEquipment`, `setupEquipmentTests`, `makeEquipment` | Vitest của 14A |
+| 12 | `e2e/real/equipment.fixture.ts`: `createEquipmentViaApi`, `openEquipmentPage`, `readEquipmentTotal` | E2e |
+| 13B | `EquipmentListPage.tsx` có nút chi tiết, nút tạo máy, `onOpen`. Vùng nút ở tiêu đề là `<Group wrap="wrap" gap="xs">` gồm `ListPreferences` rồi nút tạo máy | Đặt nút xuất vào giữa hai thứ đó, không đổi phần khác |
+| 13B **(13B)** | `e2e/real/equipment-detail.fixture.ts`: `openEquipmentDetail`, `getEquipmentViaApi`, `putEquipmentViaApi`, `putBodyOfEquipment` | Ca 14-E9, E14, E15 |
+| #179 | `useReturnFocus(openSeq, fallbackRef)` ở `pages/sla/useReturnFocus.ts` | Trả tiêu điểm khi đóng hộp xác nhận (mục 6) |
+
+**Đã có trên `dev`, dùng được ngay**
+
+- Lọc trạm gồm trạm con, cháu ở cả danh sách và tệp xuất (#164).
+- 13V (#167): `PUT /equipment/:id` bắt buộc `base_version` (`M3/equipment.service.ts:921`), không gửi giá thì giữ. `PUT /equipment/:id/contacts` gửi `{ contact_ids, base_contact_ids }`, so **tập id** hiện tại (`:1230`), lệch thì 409 `STALE_VERSION`, không dùng `version` của máy. Nhập thiết bị tăng `version` khi máy đổi thật (`:689`), nhập module và liên hệ thì không. Dùng cho tình huống 14-S11, ca 14-E9.
+
+#### 3. Hợp đồng máy chủ đã kiểm
+
+| Hợp đồng | Chỗ |
 |---|---|
-| Tải mẫu ba loại, tệp sai định dạng, quá 10 MB, quá 20.000 dòng | Đúng tệp xlsx và tiêu đề tiếng Việt. Báo lỗi dịch được, gồm 413 hoặc 400 theo API. Không ghi |
-| Nhập thử rồi đổi tệp, loại, chế độ hoặc tùy chọn chi nhánh | Xóa kết quả cũ, yêu cầu chạy thử lại. Không cho gửi hai lần khi đang chạy |
-| Mã chuỗi có số 0 đầu và ô số, một dòng lỗi | Giữ mã chuỗi. Dịch `CELL_MUST_BE_TEXT` đúng dòng, cột. `VALID_ONLY` chỉ nhập phần hợp lệ, `ALL_OR_NOTHING` không ghi khi còn lỗi |
-| Hai dòng cùng chi nhánh mới, khác giá trị địa chỉ | Bật tạo với đủ hai quyền. Chạy thử liệt kê một chi nhánh và cảnh báo `BRANCH_VALUE_MISMATCH`, bộ đếm ghi bằng 0. Nhập thật cùng tùy chọn tạo đúng một. Tắt tạo → `REF_NOT_FOUND` |
-| Một máy có một dòng module sai, máy khác hợp lệ | `VALID_ONLY` bỏ cả máy lỗi, hiện cả `EQUIPMENT_HAS_ERRORS` với cột null. Máy hợp lệ thay toàn bộ module một cấp. Không mất module máy lỗi |
-| Nhập liên hệ đã có và liên hệ mới | Giữ liên kết cũ, không nhân đôi liên hệ đã khớp, thêm đúng liên kết mới. Máy ngoài trạm và máy không có cho cùng `REF_NOT_FOUND` khi nhập module, liên hệ |
-| COORD xuất theo bộ lọc trang 2, không có quyền nhập | Xuất toàn bộ tập lọc trong trạm, không giới hạn theo trang. Không có bốn cột giá và BIOS. Tải mẫu và nhập trực tiếp → 403 |
-| Thiếu `customer.manage` bật tạo chi nhánh, thiếu `equipment.view_sensitive` gửi cột giá hoặc BIOS | Cả chạy thử và nhập thật bị chặn 403. So cả mẫu theo quyền. Với ADMIN WEB tệp xuất có giá, luôn bỏ BIOS |
+| `GET /equipment/import/template?kind=`, ba lệnh nhập cần `equipment.manage`. `GET /equipment/export` cần `equipment.view`. Tuyến tĩnh khai trước `:id`. Ba POST trả **200** | `M3/equipment.controller.ts:85–145` |
+| Tên tệp: `vpm-<kind>-template.xlsx`, `vpm-equipment-export.xlsx` | `M3/equipment.controller.ts:94,107` |
+| Biểu mẫu là `strictObject`. Module, liên hệ chỉ nhận `mode`, `dry_run`. **Gửi thêm `create_missing_branches` là 400** | `X/upload.ts:50–72` |
+| Tệp tối đa 10 MB, 1 tệp, 5 trường. Quá cỡ: 413 `PAYLOAD_TOO_LARGE` | `X/upload.ts:7,30–38`, `apps/api/src/common/error.filter.ts` |
+| Kiểm đuôi `.xlsx`, byte đầu tệp, giới hạn giải nén | `X/upload.ts:319–345` |
+| Tối đa 20.000 dòng dữ liệu | `X/excel-import.ts:5` |
+| Không đọc được, sai định dạng, quá số dòng: đều 400 `VALIDATION_FAILED`, **không** có gì để phân biệt | `X/excel-import.ts:135–139,192–198` |
+| 400 `DUPLICATE_COLUMN` có `details.column`, `MISSING_COLUMN` có `details.columns[]`. Giá trị là **key tiếng Anh**, không phải tiêu đề | `X/excel-import.ts:160–181` |
+| Ô số ở cột mã: lỗi dòng `CELL_MUST_BE_TEXT`, HTTP vẫn 200 | `X/excel-import.ts:217–226` |
+| Tối đa 2 lượt nhập cùng lúc, **tính cả chạy thử**: 429 `RATE_LIMITED` | `M3/equipment-import.service.ts:51,275–285` |
+| Chạy thử trong giao dịch chỉ đọc. Nhập thật một giao dịch, chờ khóa 5 giây (429 `RATE_LIMITED`, `details.reason = 'LOCK_TIMEOUT'`), tối đa 120 giây | `M3/equipment-import.service.ts:309–336`, `apps/api/src/db/pg-utils.ts:33–37` |
+| Bật tạo chi nhánh mà thiếu `customer.manage`, hoặc tệp có **tiêu đề** cột giá, BIOS mà thiếu `equipment.view_sensitive`: 403 `FORBIDDEN`, không có `details`, kể cả khi mọi ô của cột trống | `M3/equipment-import.service.ts:398–428` |
+| **Đúng QĐ-c.** Nhập thiết bị: ô trống giữ giá trị cũ, cả giá và BIOS. Ô có giá trị ghi đè. Không kiểm phiên bản. Giá trị cũ lấy từ dòng máy đã khóa `FOR UPDATE` trong lượt nhập thật, nên phần người khác vừa sửa ở ô trống không mất | `M3/equipment-import.service.ts:467–471,1166–1212` |
+| `updated` đếm cả máy có trong tệp mà không đổi gì. Máy đó không tăng `version`, không có nhật ký | `M3/equipment-import.service.ts:1203–1212`, `M3/equipment.service.ts:651–653` |
+| Địa chỉ, loại chi nhánh trong tệp chỉ dùng khi **tạo** chi nhánh. Chi nhánh đã có thì hai ô này bị bỏ qua, không ghi đè | `M3/equipment-import.service.ts:742–803` |
+| Nhập module xóa hết module cũ của máy rồi thêm theo tệp. Ô trống trong tệp thành trống (FR-M3-03, D53). Chủ dự án giữ quy tắc này | `M3/equipment-import.service.ts:1457–1493` |
+| **Đúng QĐ-d ở phần máy chủ.** `mode` bắt buộc, thiếu là 400. `ALL_OR_NOTHING` có một lỗi thì không ghi dòng nào, ở cả ba loại | `X/upload.ts:50–64`, `M3/equipment-import.service.ts:1020–1021,1440–1442,1786–1787` |
+| **Đúng QĐ-a.** Ô mức SLA trống: giữ mức đang gắn, kể cả đã ngừng. Ô ghi tên mức đã ngừng: cho qua khi trùng mức đang gắn, khác thì `SLA_LEVEL_INVALID` | `M3/equipment-import.service.ts:700–733`, ca 13N-1 đến 13N-3 (`apps/api/test/m3/import-equipment.e2e.test.ts:1346–1404`) |
+| Dựng xong tệp xuất, máy chủ kiểm lại phiên, quyền, phạm vi trạm **trước khi trả tệp**, có giá hay không. Mất quyền: 403 `FORBIDDEN`. Có máy trong tệp ra ngoài phạm vi: 409 `EXPORT_SCOPE_CHANGED`, không có `details`. Chờ khóa quá lâu: 429 `LOCK_TIMEOUT`. Phạm vi đổi mà mọi máy vẫn thuộc phạm vi thì vẫn trả tệp | `M3/equipment-export.service.ts:123–132`, `M3/equipment.service.ts:1146–1200` |
+| Tệp có giá: ghi một dòng nhật ký `PRICE_EXPORTED` trong cùng giao dịch đó, chỉ có số dòng và bộ lọc | như trên |
+| `BRANCH_VALUE_MISMATCH` so với giá trị đầu tiên **trong tệp**, không so với bản ghi đã có | `M3/equipment-import.service.ts:1020–1083`, D52 |
+| Máy ngoài phạm vi: `OUT_OF_SCOPE` khi nhập máy, `REF_NOT_FOUND` khi nhập module, liên hệ | `M3/equipment-import.service.ts:597–607` |
+| `EQUIPMENT_HAS_ERRORS` chỉ có ở `VALID_ONLY`, `column` là `null`, gắn vào các dòng **không lỗi** của máy có dòng lỗi | `M3/equipment-import.service.ts:1407–1427` |
+| Module, liên hệ luôn trả `updated: 0`, `branches_created: []`, `warnings: []` | `M3/equipment-import.service.ts` |
+| Liên hệ khớp theo tên và SĐT, khớp nhiều người: `REF_AMBIGUOUS`. Tối đa 200 liên hệ một máy | cùng tệp |
+| Xuất tối đa 50.000 dòng, quá: 400 `VALIDATION_FAILED`. Tối đa 2 lượt cùng lúc: 429 | `M3/equipment-export.service.ts:16–33,61–64` |
+| Cột giá trong tệp xuất chỉ có khi phiên không phải `APP` và có `equipment.view_sensitive`. BIOS không bao giờ có trong tệp xuất. Tệp **mẫu** có cả giá và BIOS khi đủ quyền | `M3/equipment-export.service.ts:55–58,73,111–117` |
+| COORD mặc định có `equipment.view`, không có `equipment.manage`. TEAM_LEAD chỉ có `team.view`, ENG không có quyền nào, nên cả hai không vào được EQ-01 và gọi thẳng lệnh xuất là 403 (đúng QĐ-f) | `apps/api/src/migrations/0004_seed_initial_roles.sql:10–24` |
 
-**Làm**
+Máy chủ đã có kiểm thử cho 413, 429, quá 20.000 dòng và giới hạn xuất: `apps/api/test/m3/{import-equipment,import-modules,import-contacts,export}.e2e.test.ts`. Task 14 không sửa máy chủ.
 
-- Mở rộng `createHttp` hỗ trợ FormData và trả Blob khi thành công, giữ xử lý JSON lỗi cả khi tải tệp, 401 theo thế hệ phiên, hủy yêu cầu và CSRF. Không gán Content-Type cho FormData để trình duyệt đặt boundary. Thu hồi object URL sau tải. Bổ sung `RequestOptions.responseType?: 'json' | 'blob'`, mặc định JSON. Giữ `Http.onForbidden` Task 5. `client/endpoints/excel.ts` xuất `exportEquipment(http: Http, query: EquipmentExportQuery, signal?: AbortSignal): Promise<Blob>`.
-- `GET /equipment/import/template?kind=…` với `equipment`, `modules` hoặc `contacts` và các lệnh nhập cần `equipment.manage`. Gửi `file,mode,dry_run` vào `POST /equipment/import`, `/equipment/import-modules`, `/equipment/import-contacts`. Boolean dạng chuỗi `true` hoặc `false`. Riêng thiết bị có `create_missing_branches`, mặc định tắt, cần thêm `customer.manage` để bật.
-- Hiện rõ cảnh báo thay toàn bộ cấu hình từng máy trước khi nhập module. Yêu cầu gom đủ dòng cùng máy. Chạy thử trước, xác nhận nhập thật cùng tệp và tham số, chỉ đổi `dry_run`. Hiện `ImportResult` gồm `total_rows,valid_rows,imported_rows,created,updated,branches_created,errors,warnings`. Phân biệt dự kiến và đã tạo. Dùng `translateImportIssue(t, item)` Task 3 cho cả `errors` và `warnings`. Sau nhập thật, kể cả ghi một phần, làm mới `['equipment']`, `['customers']` và `['audit']` theo K7, gồm cả chi tiết máy, module, chi nhánh và liên hệ.
-- `GET /equipment/export` cần `equipment.view`, gọi `exportEquipment(http, toEquipmentExportQuery(appliedQuery), signal)` ngay tại EQ-01. Không lấy từ `filters_json` hay gửi `page,page_size`. Vượt 50.000 dòng → 400 `VALIDATION_FAILED`, hướng dẫn lọc hẹp hơn. Giữ ca kiểm giới hạn trong API, dùng tệp nhỏ ở trình duyệt.
-- Cho Task 15, bổ sung vào `e2e/real/fixture.ts` hai fixture `makeWorkbook(rows: ExcelCell[][]): Promise<Buffer>` (dòng đầu là tiêu đề) và `readWorkbook(file: Buffer): Promise<ExcelCell[][]>` (trang tính đầu, gồm tiêu đề). Xuất `type ExcelCell = string | number | boolean | Date | null`. Qua IPC dùng `serialization: 'advanced'` để giữ Buffer và Date; đầu nhận nhận về `Uint8Array` thuần nên phải bọc `Buffer.from(...)` trước khi `makeWorkbook` trả kết quả và trước khi `readWorkbook` xử lý. `web-excel.ts` dùng `writeXlsxFile` và `readSheet` như kiểm thử M3, giữ kiểu ô. Không đưa dữ liệu tệp ra đĩa hay log.
+**Chỗ lệch giữa yêu cầu cũ của Task 14 và mã**
 
-**Bẫy** HTTP 200 vẫn có thể chứa lỗi dòng. Không tự gộp chi nhánh, đếm số ghi từ `valid_rows` hay bỏ tùy chọn ở lượt nhập thật. Không lưu tệp hoặc nội dung ô trong cache bền, log, ảnh hay kho.
+| Yêu cầu hoặc giả định cũ | Mã thật | Xử lý trong bản này |
+|---|---|---|
+| `translateImportIssue(t, item)` là đủ để báo lỗi dòng | `column` là key tiếng Anh, người dùng thấy "cột serial_no" | Vẫn dùng hàm đó, truyền `{ ...item, column: nhãn cột }`. Nhãn đúng bằng tiêu đề tiếng Việt trong tệp, **ở cả hai ngôn ngữ** |
+| Câu `BRANCH_VALUE_MISMATCH` đã có | Vi và en đang ghi "khác với dữ liệu hiện có", **sai nghĩa** so với D52 | 14B sửa đúng câu này ở `errors.json`. Tệp nằm ngoài danh sách cũ của task, trưởng nhóm đã đồng ý |
+| Lệnh xuất chỉ lỗi trước khi dựng tệp | Từ #183 còn lỗi 403, 409, 429 **sau khi** dựng xong (người dùng đã chờ lâu) | Cùng một chỗ hiện lỗi, câu ở mục 8. Không tự gửi lại |
+| Vượt 50.000 dòng thì hướng dẫn lọc hẹp | Câu chung của `VALIDATION_FAILED` không nói điều đó | Câu riêng ở EQ-01 |
+| 429 | Câu chung là "Bạn thao tác quá nhanh", sai nghĩa khi hệ thống đang bận nhập, xuất | Câu riêng, trừ `LOCK_TIMEOUT` dùng `translateApiError` |
+| "Xác nhận nhập thật cùng tệp" | Người dùng hay sửa tệp trong Excel giữa hai lượt. Trình duyệt khi đó báo lỗi đọc, hoặc gửi nội dung khác bản đã thử | Chép nội dung tệp vào bộ nhớ lúc bấm Chạy thử, nhập thật gửi đúng bản chép đó |
+| Ô trống giữ giá trị cũ | Đúng, kể cả ô mức SLA (13N) | Không cần mã riêng |
+| Khóa của `PUT /equipment/:id/contacts` | **Đã chốt `base_contact_ids`**, có trên `dev` từ #167 (`packages/shared/src/schemas/equipment.ts`, `updateEquipmentContactsSchema`) | Không ảnh hưởng mã Task 14 |
+| Một PR | Khoảng 30 tệp, gồm lớp HTTP dùng chung và màn mới | Hai PR, mục 4 |
+| Tên tệp e2e `excel.spec.ts` cho mọi ca | Mỗi tệp chỉ thuộc một PR | Ca xuất ở `excel-export.spec.ts` (14A), ca nhập ở `excel.spec.ts` (14B) |
 
-**Kiểm tra xong** Chạy riêng `pnpm --filter @vpm/web e2e:real excel.spec.ts`, sau đó chạy B. **Ảnh** Chọn ba loại nhập, chạy thử có lỗi và cảnh báo, xác nhận thay module, kết quả và nút xuất theo quyền ở 1440×900 và 390×844.
+#### 4. Tách PR và tệp
+
+Mỗi tệp thuộc đúng một PR.
+
+**PR 14A – tải tệp và xuất từ EQ-01**
+
+| Tệp | Việc |
+|---|---|
+| `client/http.ts`, `packages/api-client/test/http.test.ts` | Thêm FormData, Blob. Chỉ thêm ca, không sửa ca cũ |
+| `client/endpoints/excel.ts` (mới), `client/index.ts`, `packages/api-client/test/excel.test.ts` (mới) | Năm hàm ở mục 5.2, gồm cả ba hàm nhập cho 14B |
+| `apps/web/src/api/save-blob.ts`, `save-blob.test.ts` | Mới |
+| `queries/blob-download.ts`, `queries/blob-download.test.tsx` | Mới |
+| `pages/equipment/EquipmentListPage.tsx` | Nút xuất và chỗ hiện lỗi |
+| `pages/equipment/EquipmentListPage.export.test.tsx` | Mới. Không sửa tệp kiểm thử của Task 12, 13 |
+| `i18n/{vi,en}/equipment.json` | Thêm nhóm `export` |
+| `apps/api/test/helpers/web-excel.ts` (mới), `apps/api/test/helpers/web-server.ts` | Dựng, đọc sổ Excel qua IPC |
+| `e2e/real/fixture.ts` | `serialization`, hai fixture, kiểu `ExcelCell` |
+| `e2e/real/{excel-export.spec,download.fixture}.ts` | Mới. `download.fixture.ts` để 14B và Task 15 dùng lại |
+
+**PR 14B – màn EQ-03**
+
+| Tệp | Việc |
+|---|---|
+| `queries/excel.ts`, `queries/excel.test.tsx` | Mới |
+| `pages/excel/{import-state,import-errors,import-file}.ts` và ba tệp `.test.ts` cùng tên | Mới, logic thuần |
+| `pages/excel/{ExcelImportPage,ImportOptionsForm,ImportConfirmModal,ImportResultPanel}.tsx` | Mới |
+| `pages/excel/{ExcelImportPage,ExcelImportPage.sync,ImportResultPanel}.test.tsx` | Mới, mỗi tệp dưới khoảng 700 dòng |
+| `routes/management/excel.tsx` | Mới, mảng một phần tử |
+| `i18n/{vi,en}/excel.json` | Mới, mục 9 |
+| `i18n/{vi,en}/errors.json` | **Chỉ** sửa câu `BRANCH_VALUE_MISMATCH` |
+| `apps/web/test/helpers/excel.tsx` | Mới, trợ giúp Vitest |
+| `e2e/real/{excel.spec,excel.fixture}.ts` | Mới |
+
+Không sửa ở cả hai PR: máy chủ (trừ trợ giúp kiểm thử ở bảng 14A), shared, `queries/{equipment,customers,scoped-write,scoped-query}.ts`, `components/**`, `SessionProvider`, router, menu, `nav.json`, `common.json`, `routes/management/equipment*.tsx`, trợ giúp kiểm thử của task khác, `playwright` và `vitest` config, `package.json`. Buộc phải sửa thì dừng và hỏi.
+
+#### 5. Giao diện mã đã chốt
+
+Tên, tham số và kiểu trả về giữ đúng như dưới.
+
+**5.1 Lớp HTTP (14A)**
+
+```ts
+// client/http.ts. Chỉ thêm một trường, các trường khác không đổi
+export interface RequestOptions {
+  query?: Record<string, QueryValue>;
+  body?: unknown;                        // FormData thì gửi nguyên, còn lại JSON như cũ
+  signal?: AbortSignal;
+  idempotencyKey?: string;
+  authProbe?: boolean;
+  responseType?: 'json' | 'blob';        // mặc định 'json'
+}
+```
+
+| Điểm | Quy tắc |
+|---|---|
+| Thân | `body instanceof FormData`: `init.body = body`, **không** đặt `Content-Type`. Còn lại giữ nguyên hai dòng cũ |
+| Thành công | Thứ tự xét: 204 trả `undefined` như cũ, rồi `responseType === 'blob'` trả `await response.blob()`, còn lại `await response.json()` |
+| Lỗi | Không đổi. Khối `!response.ok` đứng trước, nên lỗi khi tải tệp vẫn đọc JSON và ra `ApiRequestError`, kể cả khi `responseType` là `'blob'` |
+| 401, 403, CSRF, hủy, thế hệ | Không đổi một dòng nào |
+
+**5.2 Hàm client (14A)**
+
+```ts
+// client/endpoints/excel.ts. Xuất tất cả qua client/index.ts
+export const XLSX_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+export const IMPORT_KINDS = ['equipment', 'modules', 'contacts'] as const;
+export type ImportKind = (typeof IMPORT_KINDS)[number];
+
+export interface ImportFileInput {
+  file: Blob;
+  fileName: string;                      // tên thật, máy chủ kiểm đuôi .xlsx
+  mode: ExcelImportMode;
+  dryRun: boolean;
+}
+export interface ImportEquipmentInput extends ImportFileInput {
+  createMissingBranches: boolean;
+}
+
+export function exportEquipment(http: Http, query: EquipmentExportQuery, signal?: AbortSignal): Promise<Blob>;
+export function downloadImportTemplate(http: Http, kind: ImportKind, signal?: AbortSignal): Promise<Blob>;
+export function importEquipment(http: Http, input: ImportEquipmentInput, signal?: AbortSignal): Promise<ImportResult>;
+export function importModules(http: Http, input: ImportFileInput, signal?: AbortSignal): Promise<ImportResult>;
+export function importContacts(http: Http, input: ImportFileInput, signal?: AbortSignal): Promise<ImportResult>;
+```
+
+| Hàm | Quy tắc |
+|---|---|
+| `exportEquipment` | `GET /equipment/export`, `query: { ...query }`, `responseType: 'blob'`. Không tự thêm hay bỏ khóa: người gọi đưa kết quả của `toEquipmentExportQuery` |
+| `downloadImportTemplate` | `GET /equipment/import/template`, `query: { kind }`, `responseType: 'blob'` |
+| Ba hàm nhập | `POST` tới `/equipment/import`, `/equipment/import-modules`, `/equipment/import-contacts`. Form có `mode`, `dry_run` (`'true'` hoặc `'false'`), rồi `file` gắn bằng `form.append('file', input.file, input.fileName)` |
+| `importEquipment` | **Luôn** gửi `create_missing_branches` là `'true'` hoặc `'false'` |
+| `importModules`, `importContacts` | **Không bao giờ** gửi khóa `create_missing_branches`, kể cả khi đối tượng truyền vào thừa khóa đó |
+
+**5.3 Tải tệp về máy (14A)**
+
+```ts
+// apps/web/src/api/save-blob.ts
+export const OBJECT_URL_TTL_MS = 1_000;
+export function saveBlob(blob: Blob, fileName: string): void;
+
+// apps/web/src/queries/blob-download.ts
+export type BlobDownloadResult =
+  | { status: 'saved' }
+  | { status: 'error'; error: unknown }
+  | { status: 'stale' }
+  | { status: 'busy' };
+export interface BlobDownloadParams {
+  request: (signal: AbortSignal) => Promise<Blob>;
+  fileName: string;
+}
+export interface BlobDownloadHandle {
+  isDownloading: boolean;
+  download: (params: BlobDownloadParams) => Promise<BlobDownloadResult>;
+}
+export function useBlobDownload(permission: Permission): BlobDownloadHandle;
+```
+
+| Hàm | Quy tắc |
+|---|---|
+| `saveBlob` | Tạo object URL, tạo thẻ `a` có `href`, `download`, gắn vào `document.body`, `click()`, gỡ thẻ. Hẹn `URL.revokeObjectURL` sau `OBJECT_URL_TTL_MS`. Thu hồi trong `finally`, nên `click()` ném lỗi vẫn thu hồi |
+| `useBlobDownload` | Dùng `useSessionReady({ permission })` và `getScopeGeneration` của `useSession`. Không đi qua TanStack Query, không để Blob trong cache hay state |
+
+Trình tự của `download`, đúng thứ tự này:
+
+1. `controllerRef.current !== null` thì trả `busy`. `!isReadyNow()` thì trả `stale`. Cả hai không gửi yêu cầu.
+2. Tạo `AbortController`, ghi vào `controllerRef`, chụp `scope = getScopeGeneration()`, đặt `isDownloading = true`.
+3. `blob = await request(controller.signal)`.
+4. Nếu `controller.signal.aborted`, `getScopeGeneration() !== scope` hoặc `!isReadyNow()`: trả `stale`, **không** lưu tệp. Áp cho cả nhánh thành công lẫn nhánh lỗi.
+5. `saveBlob(blob, fileName)`, trả `saved`. Lỗi thì trả `error`.
+6. `finally`: chỉ xóa `controllerRef` và đặt `isDownloading = false` khi `controllerRef.current === controller`.
+
+Khi gỡ màn: `useEffect(() => () => { controllerRef.current?.abort(); controllerRef.current = null; }, [])`.
+
+**5.4 Fixture Excel (14A)**
+
+```ts
+// apps/api/test/helpers/web-excel.ts
+export type ExcelCell = string | number | boolean | Date | null;
+export function makeWorkbookBuffer(rows: readonly (readonly ExcelCell[])[]): Promise<Buffer>;
+export function readWorkbookRows(file: Uint8Array): Promise<ExcelCell[][]>;
+
+// apps/api/test/helpers/web-server.ts, thêm vào IpcRequest và IpcResponse
+type IpcExcelRequest =
+  | { id: number; type: 'makeWorkbook'; rows: ExcelCell[][] }
+  | { id: number; type: 'readWorkbook'; file: Uint8Array };
+type IpcExcelResponse =
+  | { id: number; type: 'workbook'; file: Uint8Array }
+  | { id: number; type: 'rows'; rows: ExcelCell[][] };
+
+// e2e/real/fixture.ts
+export type ExcelCell = string | number | boolean | Date | null;
+// thêm vào RealTestFixtures
+makeWorkbook: (rows: ExcelCell[][]) => Promise<Buffer>;
+readWorkbook: (file: Buffer) => Promise<ExcelCell[][]>;
+// thêm vào RealApiController cùng chữ ký
+```
+
+| Điểm | Quy tắc |
+|---|---|
+| Kiểu ô khi ghi | Chuỗi `{ value, type: String, format: '@' }`, số `{ value, type: Number }`, boolean `{ value, type: Boolean }`, ngày `{ value, type: Date, format: 'yyyy-mm-dd' }`, `null` là `null` |
+| Ghi, đọc | `writeXlsxFile(rows).toBuffer()`, `readSheet(Buffer.from(file), { trim: false })`, nhập từ `write-excel-file/node`, `read-excel-file/node` |
+| IPC | `spawn(..., { serialization: 'advanced', ... })`. Đầu nhận bọc `Buffer.from(...)` ở **cả hai** chiều |
+| Lỗi | Hai nhánh mới tự bắt lỗi và trả câu cố định `'makeWorkbook failed'`, `'readWorkbook failed'`. Không để `safeErrorMessage` đưa `message` của thư viện ra ngoài, vì có thể kèm nội dung ô |
+| Hàng đợi | Dùng hàng đợi tuần tự sẵn có. Không cần `currentApp`, nên chạy được cả trước `reset` |
+| Kiểu `ExcelCell` | Khai ở cả hai nơi. Web e2e không nhập mã từ `apps/api` |
+
+**5.5 Hook nhập (14B)**
+
+```ts
+// queries/excel.ts
+export const IMPORT_LOCK_ID = 'equipment-import' as const;
+export const IMPORT_CANCEL_KEYS = [['equipment'], ['customers'], ['audit']] as const;
+export const IMPORT_INVALIDATION_KEYS = [['equipment'], ['customers'], ['audit']] as const;
+
+export interface ImportRequest {
+  kind: ImportKind;
+  file: Blob;                            // bản chép trong bộ nhớ, không phải File gốc trên đĩa
+  fileName: string;
+  mode: ExcelImportMode;
+  createMissingBranches: boolean;        // chỉ có nghĩa khi kind là 'equipment'
+}
+export type DryRunResult =
+  | { status: 'succeeded'; data: ImportResult }
+  | { status: 'error'; error: unknown }
+  | { status: 'stale' };
+export interface EquipmentImportHandle {
+  scopeGenAtRender: number;
+  syncState: ScopedSyncState;
+  dryRun: (params: { request: ImportRequest; expectedScope: number; signal: AbortSignal }) => Promise<DryRunResult>;
+  commit: (params: { request: ImportRequest; expectedScope: number }) => Promise<ScopedWriteResult<ImportResult>>;
+  acknowledge: (expectedScope: number) => void;
+}
+export function isUnknownImportOutcome(error: unknown): boolean;
+export function useEquipmentImport(): EquipmentImportHandle;      // quyền equipment.manage
+```
+
+| Hàm | Quy tắc |
+|---|---|
+| `isUnknownImportOutcome` | `false` khi là `ApiRequestError` có `status` từ 400 tới 499. Mọi thứ khác là `true`: mất mạng, 5xx, thân 200 đọc không được |
+| `dryRun` | Gọi thẳng hàm client với `dryRun: true` và `signal`. **Không** qua `runScopedWrite`, không hủy hay làm mới khóa nào, vì không ghi. Trước khi gửi và sau khi nhận (cả lỗi) đều kiểm `!signal.aborted && isReadyNow() && getScopeGeneration() === expectedScope`, sai thì `stale` |
+| `commit` | `runScopedWrite` với `lockId: IMPORT_LOCK_ID`, `ready: isReadyNow()`, `refreshSession: 'never'`, hai danh sách khóa trên, `dryRun: false`. **Không** truyền `signal`: hủy ở trình duyệt không làm máy chủ dừng ghi |
+| `commit` khi lỗi | `result.status === 'error'` và `isUnknownImportOutcome(result.error)`: gọi `invalidateQueries` cho cả ba khóa trong hook rồi mới trả kết quả. Làm trong hook để vẫn chạy khi màn đã gỡ |
+| `commit` sau `await` | `getScopeGeneration() !== expectedScope` thì trả `stale`, trước bước làm mới ở dòng trên |
+| `acknowledge` | `acknowledgeScopedReload(userId, expectedScope, IMPORT_LOCK_ID)` |
+
+`syncState` đọc bằng `useScopedWriteState(userId, scopeGenAtRender, IMPORT_LOCK_ID)`.
+
+**5.6 Logic thuần của màn (14B)** Không React.
+
+```ts
+// pages/excel/import-file.ts
+export const IMPORT_MAX_FILE_BYTES = 10 * 1024 * 1024;
+export type ImportFileProblem = 'extension' | 'size' | 'empty';
+export function checkImportFile(file: File): ImportFileProblem | null;
+export function snapshotImportFile(file: File): Promise<File>;
+
+// pages/excel/import-state.ts
+export type ImportPhase = 'idle' | 'checking' | 'checked' | 'importing' | 'imported';
+export type ImportFailure =
+  | { step: 'read' }
+  | { step: 'busy' }
+  | { step: 'check'; error: unknown }
+  | { step: 'commit'; error: unknown; unknownOutcome: boolean };
+export interface ImportState {
+  kind: ImportKind;
+  mode: ExcelImportMode;
+  createMissingBranches: boolean;
+  file: File | null;
+  fileProblem: ImportFileProblem | null;
+  phase: ImportPhase;
+  request: ImportRequest | null;         // chỉ khác null ở 'checked' và 'importing'
+  result: ImportResult | null;           // chỉ khác null ở 'checked', 'importing', 'imported'
+  failure: ImportFailure | null;
+}
+export type ImportAction =
+  | { type: 'kindChanged'; kind: ImportKind }
+  | { type: 'modeChanged'; mode: ExcelImportMode }
+  | { type: 'createBranchesChanged'; value: boolean }
+  | { type: 'fileChanged'; file: File | null }
+  | { type: 'checkStarted' }
+  | { type: 'checkSucceeded'; request: ImportRequest; result: ImportResult }
+  | { type: 'checkFailed'; failure: Extract<ImportFailure, { step: 'read' | 'check' }> }
+  | { type: 'checkDropped' }
+  | { type: 'importStarted' }
+  | { type: 'importSucceeded'; result: ImportResult }
+  | { type: 'importFailed'; error: unknown; unknownOutcome: boolean }
+  | { type: 'importDropped'; busy: boolean };
+export const INITIAL_IMPORT_STATE: ImportState;   // equipment, ALL_OR_NOTHING, false, null, null, idle, null, null, null
+export function importReducer(state: ImportState, action: ImportAction): ImportState;
+
+export type CommitBlock = 'noRows' | 'noValidRows' | 'hasErrors';
+export function commitBlockOf(state: ImportState): CommitBlock | null;
+export function canCheck(state: ImportState): boolean;
+export type ImportOutcome = 'nothing' | 'partial' | 'complete';
+export function outcomeOf(result: ImportResult): ImportOutcome;
+
+// pages/excel/import-errors.ts
+export function importColumnLabel(t: TFunction, kind: ImportKind, column: string): string;
+export function describeImportError(t: TFunction, error: unknown, context: { kind: ImportKind; step: 'check' | 'commit' }): string;
+export function describeTemplateError(t: TFunction, error: unknown): string;
+```
+
+| Hàm | Quy tắc |
+|---|---|
+| `checkImportFile` | Tên không kết thúc bằng `.xlsx` (không phân biệt hoa thường): `extension`. `size === 0`: `empty`. `size > IMPORT_MAX_FILE_BYTES`: `size`. Đúng 10 MB thì cho qua. Đây chỉ là báo sớm, máy chủ mới quyết định |
+| `snapshotImportFile` | `new File([await file.arrayBuffer()], file.name, { type: XLSX_MIME_TYPE })`. Lỗi đọc thì để ném ra |
+| `importReducer`, bốn lệnh `…Changed` | Ở `checking`, `importing`: trả nguyên `state`. Còn lại: đổi trường, về `idle`, `request`, `result`, `failure` thành `null`. `kindChanged` còn bỏ `file`, `fileProblem` và tắt `createMissingBranches`. Chọn lại đúng loại đang chọn thì không đổi gì |
+| `fileChanged` | Tính `fileProblem` bằng `checkImportFile`. Chọn lại **cùng tên tệp** vẫn là tệp mới, vẫn về `idle` |
+| `checkStarted` | Chỉ khi `canCheck`. Xóa `request`, `result`, `failure` |
+| `checkFailed`, `checkDropped` | Về `idle`. `checkDropped` không có thông báo |
+| `importStarted` | Chỉ khi `phase === 'checked'` và `commitBlockOf` là `null` |
+| `importSucceeded` | `imported`, thay `result`, `request` thành `null` |
+| `importFailed` | `ApiRequestError` 429: về `checked`, **giữ** `request` và `result` để bấm lại. Còn lại: về `idle`, xóa cả hai. Luôn đặt `failure` |
+| `importDropped` | Chưa gửi được gì: về `checked`, giữ nguyên. `busy` thì `failure = { step: 'busy' }` |
+| `canCheck` | Có `file`, `fileProblem` là `null`, `phase` không phải `checking`, `importing` |
+| `commitBlockOf` | Không ở `checked` thì trả `null` (nút không hiện). `total_rows === 0`: `noRows`. `mode` là `ALL_OR_NOTHING` và `errors.length > 0`: `hasErrors`. `valid_rows === 0`: `noValidRows`. Còn lại `null` |
+| `outcomeOf` | `imported_rows === 0`: `nothing`. `errors.length > 0`: `partial`. Còn lại `complete`. **Không** dùng `valid_rows` |
+| `importColumnLabel` | `t('excel:columns.<kind>.<column>', { defaultValue: column })`. Key lạ giữ nguyên |
+| `describeImportError` | Theo bảng ở mục 8, xét từ trên xuống |
+
+**5.7 Component (14B)**
+
+```ts
+export function ExcelImportPage(): ReactElement;
+
+export interface ImportOptionsFormProps {
+  state: ImportState;
+  locked: boolean;                                    // đang chạy, hoặc lượt trước còn chạy
+  canCreateBranches: boolean;                         // can('customer.manage')
+  canViewSensitive: boolean;                          // can('equipment.view_sensitive')
+  isDownloadingTemplate: boolean;
+  templateError: string | null;
+  onKindChange: (kind: ImportKind) => void;
+  onModeChange: (mode: ExcelImportMode) => void;
+  onCreateBranchesChange: (value: boolean) => void;
+  onFileChange: (file: File | null) => void;
+  onDownloadTemplate: () => void;
+  onCheck: () => void;
+}
+export function ImportOptionsForm(props: ImportOptionsFormProps): ReactElement;
+
+export interface ImportConfirmModalProps {
+  opened: boolean;
+  request: ImportRequest;
+  result: ImportResult;                               // kết quả chạy thử
+  isSubmitting: boolean;
+  onClose: () => void;
+  onConfirm: () => void;
+}
+export function ImportConfirmModal(props: ImportConfirmModalProps): ReactElement;
+
+export const ISSUES_PAGE_SIZE = 50;
+export interface ImportResultPanelProps {
+  kind: ImportKind;
+  result: ImportResult;
+  stage: 'check' | 'commit';
+}
+export function ImportResultPanel(props: ImportResultPanelProps): ReactElement;
+```
+
+**Trình tự của `ExcelImportPage`**
+
+- `runningRef` khóa cả hai lệnh ngay trong lượt bấm, vì `phase` chỉ đổi ở lần dựng sau. `mountedRef` đặt `true` **trong** `useEffect` và `false` khi gỡ, để đúng cả với StrictMode.
+- `handleCheck`: kiểm `runningRef`, `canCheck` → `checkStarted` → `snapshotImportFile` (lỗi thì `checkFailed` với `{ step: 'read' }`) → dựng `ImportRequest` từ state lúc bấm → `dryRun` với `AbortController` của lượt → `checkSucceeded`, `checkFailed` hoặc `checkDropped`. Rời màn thì `abort()`.
+- `handleConfirm`: kiểm `runningRef` → `importStarted` → `commit({ request: state.request, expectedScope })`. Dùng **nguyên** `state.request`, không dựng lại từ các ô.
+- `commit` xong mà `mountedRef` còn `true`: gọi `acknowledge(expectedScope)` rồi mới `importSucceeded`. Đã gỡ màn thì **không** gọi `acknowledge`, để lần mở sau còn báo.
+- `stale` thì `importDropped({ busy: false })`, `busy` thì `importDropped({ busy: true })`. `session_refresh_failed` không thể xảy ra vì `refreshSession` là `'never'`, gộp vào `stale`.
+- `expectedScope` là `scopeGenAtRender` chụp lúc bấm.
+- Khi `phase === 'importing'`: gắn `beforeunload` có `preventDefault()`, gỡ khi xong.
+
+#### 6. Giao diện đã chốt
+
+**Route (14B)** Một phần tử: `path: '/thiet-bi/nhap'`, `component: ExcelImportPage`, `titleKey: 'nav:equipmentImport'`, `access: { permission: 'equipment.manage' }`, `nav: { order: 30, labelKey: 'nav:equipmentImport', icon: IconFileSpreadsheet }`. Đứng cạnh `/thiet-bi/:id` của Task 13 được, vì route tĩnh xét trước (`routes/route-access.ts:112–129`).
+
+**Nút xuất ở EQ-01 (14A)** Đặt trong `Group` nút cạnh tiêu đề, giữa `ListPreferences` và nút tạo máy, `className="vpm-touch-control"`. Nhãn "Xuất Excel", đang tải thì `loading`. Bấm gọi `download({ request: (signal) => exportEquipment(http, toEquipmentExportQuery(appliedQuery), signal), fileName: 'vpm-equipment-export.xlsx' })`.
+
+- Khóa khi `!filtersInitialized` hoặc đang tải. **Không** khóa khi danh sách rỗng, đang tải lại hay đang lỗi: xuất là yêu cầu riêng.
+- Chữ gõ dở ở ba ô mã không được đưa vào tệp, vì chưa nằm trong `appliedQuery`.
+- Lỗi hiện bằng `AdminAlert` ngay dưới tiêu đề, `data-testid="equipment-export-error"`. Mất khi xuất lại hoặc khi đổi lọc (xóa trong `applyFilters`, `clearFilters`). Đổi trang thì giữ, vì tệp không theo trang.
+- Đổi lọc trong lúc đang tải thì tệp vẫn theo lọc **lúc bấm**, không hủy.
+- Lỗi 409 `EXPORT_SCOPE_CHANGED`, 403 không tự tải lại danh sách, không tự xuất lại. 403 thì phiên đọc lại `/me` như mục 2.
+- Xuất xong không làm mới khóa nào, kể cả tệp có giá: màn nhật ký tự đọc lại khi mở vì `staleTime` là 0.
+- Không có chữ nào về giá ở EQ-01, với mọi quyền (QĐ1). Tệp có cột giá hay không do máy chủ quyết định theo quyền.
+
+**Màn EQ-03, từ trên xuống**
+
+| Khối | Nội dung |
+|---|---|
+| Tiêu đề | "Nhập thiết bị" (trùng `nav:equipmentImport`) và một câu mô tả |
+| Báo lượt trước | Chỉ hiện khi có, mục 7 |
+| Bước 1 | `SegmentedControl` ba loại. Danh sách gợi ý theo loại. Nút "Tải tệp mẫu", lỗi ngay dưới nút |
+| Bước 2 | `FileInput` nhận `.xlsx`. `Radio.Group` chế độ. Riêng loại thiết bị có `Checkbox` tạo chi nhánh. Nút "Chạy thử" |
+| Lỗi của lượt chạy | `AdminAlert`, `data-testid="import-failure"` |
+| Kết quả | `ImportResultPanel`, `data-testid="import-result"`, thuộc tính `data-stage` là `check` hoặc `commit` |
+| Nút nhập thật | Chỉ hiện ở `checked`. Bị khóa thì có câu lý do theo `commitBlockOf` |
+| Sau khi nhập | Nút "Xem danh sách thiết bị" khi `can('equipment.view')`, câu nhắc muốn nhập tiếp thì chạy thử lại |
+
+Ở khổ dưới 48em, `SegmentedControl` xếp dọc.
+
+| Ô | Hiện và quy tắc |
+|---|---|
+| Loại tệp | Mặc định thiết bị |
+| Tệp | `clearable`. Lỗi `fileProblem` hiện tại ô. Sau mỗi lần chọn gọi `resetRef.current?.()`, để chọn lại đúng tên tệp đó vẫn phát sự kiện |
+| Chế độ | Mặc định `ALL_OR_NOTHING` (QĐ-d), người dùng đổi được. Mỗi lần mở màn lại về mặc định, không lưu lựa chọn cũ. Đổi loại tệp thì giữ chế độ đang chọn. Mỗi lựa chọn có một câu giải thích |
+| Tạo chi nhánh | Chỉ có ở loại thiết bị, mặc định tắt. Thiếu `customer.manage`: khóa, mô tả `missingPermissionText(t, 'customer.manage')` |
+| Chú thích cột nhạy cảm | Loại thiết bị và thiếu `equipment.view_sensitive`: câu `sensitiveHint`, nói rõ có **tiêu đề** cột là bị từ chối, kể cả khi cột trống |
+
+**Kết quả** Tám trường của `ImportResult` đều có chỗ:
+
+| Trường | Hiện |
+|---|---|
+| `total_rows`, `valid_rows` | Luôn hiện |
+| `imported_rows`, `created`, `updated` | Lấy **nguyên** số của API. Chạy thử thì cả ba là 0 và khối có câu "Chưa ghi gì vào hệ thống". Nhãn `created` đổi theo loại. `updated` chỉ hiện với thiết bị, vì hai loại kia luôn là 0 |
+| `branches_created` | Danh sách khách hàng, chi nhánh. Tiêu đề là "sẽ tạo" ở chạy thử, "đã tạo" ở nhập thật. Rỗng thì không hiện khối |
+| `errors`, `warnings` | Hai khối riêng, có số lượng. Mỗi mục một dòng `translateImportIssue(t, { ...item, column: nhãn })`. Phân trang phía web 50 mục một trang, mỗi khối một trang riêng |
+
+- Tiêu đề kết quả nhập thật theo `outcomeOf`: `complete` xanh, `partial` vàng, `nothing` vàng. Không bao giờ hiện xanh khi `imported_rows` là 0.
+- Khối lỗi nằm **ngoài** `AdminAlert`. Không hiện `message` của máy chủ.
+- `result` đổi thì hai số trang về 1: đặt `key` theo lượt chạy.
+
+**Hộp xác nhận** `FormModalShell`, mở suốt lúc ghi, `isSubmitting` khóa nút đóng. Nội dung: tên tệp, loại, chế độ, tùy chọn chi nhánh, số dòng sẽ nhập (`valid_rows`), số dòng bị bỏ qua (`total_rows - valid_rows`), số chi nhánh sẽ tạo.
+
+| Loại | Phần riêng |
+|---|---|
+| Thiết bị | Cảnh báo (QĐ-c): ô có giá trị sẽ ghi đè thông tin hiện có, kể cả phần người khác vừa sửa. Ô trống không ghi đè |
+| Module | Cảnh báo thay **toàn bộ** cấu hình module của từng máy có trong tệp, kể cả phần người khác vừa nhập (QĐ-c), ô trống trong tệp sẽ thành trống, và `Checkbox` bắt buộc "Tôi đã gom đủ mọi module của từng máy". Chưa tích thì khóa nút gửi. Mở lại hộp thì bỏ tích |
+| Liên hệ | Câu: liên hệ đang gắn với máy được giữ, chỉ thêm liên kết mới |
+
+Cảnh báo module cũng hiện ở bước 1 ngay khi chọn loại module, trước khi chọn tệp.
+
+Lượt nhập thật kết thúc bằng bất kỳ cách nào thì hộp đóng, kết quả hoặc lỗi hiện trên trang. Hộp là state riêng của trang, không nằm trong `ImportState`: `const [confirmSeq, setConfirmSeq] = useState<number | null>(null)`, mỗi lần mở là một số mới lấy từ `useRef` tăng dần. Chỉ dựng `ImportConfirmModal` khi `confirmSeq !== null && state.request !== null && state.result !== null`, `key={confirmSeq}`, `opened`. Đóng hộp thì tiêu điểm về nút "Nhập thật", nút không còn hoặc đang khóa thì về tiêu đề màn: `useReturnFocus(confirmSeq, headingRef)`, tiêu đề có `tabIndex={-1}`.
+
+#### 7. Pha và thao tác
+
+**Tải tệp** (nút xuất ở EQ-01 và nút tải mẫu ở EQ-03 dùng chung hook)
+
+| Pha | Bấm tải | Đổi lọc hoặc đổi loại | Rời màn |
+|---|---|---|---|
+| Chưa khởi tạo lọc (chỉ EQ-01) | Khóa | Cho phép | – |
+| Rảnh | 1 GET | Cho phép | – |
+| Đang tải | Khóa. Bấm bằng mã cũng 0 GET thêm (`busy`) | Cho phép. Tệp vẫn theo lọc, loại lúc bấm | GET bị hủy, không lưu tệp, không báo lỗi |
+| Lỗi | 1 GET mới, lỗi cũ mất | Lỗi cũ mất | – |
+| Phiên đang xác thực lại | 0 GET (`stale`) | – | Cây màn bị gỡ |
+
+**Màn EQ-03**
+
+| Pha | Đổi loại, tệp, chế độ, tùy chọn | Chạy thử | Nhập thật | Rời màn |
+|---|---|---|---|---|
+| `idle`, chưa có tệp hoặc tệp sai | Cho phép | Khóa | Không có nút | Không giữ gì |
+| `idle`, có tệp hợp lệ | Cho phép | 1 POST `dry_run=true` | Không có nút | Không giữ gì |
+| `checking` | Khóa mọi ô | Khóa, bấm lần hai 0 POST | Không có nút | Hủy POST, không báo |
+| `checked`, không bị chặn | Về `idle`, xóa kết quả | Chạy lại, xóa kết quả cũ | Mở hộp xác nhận | Kết quả mất |
+| `checked`, bị `commitBlockOf` chặn | Như trên | Như trên | Khóa, có câu lý do | Kết quả mất |
+| `importing` | Khóa mọi ô, hộp đang mở và khóa đóng | Khóa | Khóa, bấm lần hai 0 POST | Trình duyệt hỏi lại khi đóng tab, tải lại. Đi trong ứng dụng thì **không** chặn, lệnh vẫn chạy ở máy chủ |
+| `imported` | Về `idle` | Cho phép, cùng tệp | Không có nút, phải chạy thử lại | Kết quả mất |
+| Lỗi (`failure` khác `null`) | Lỗi mất | Cho phép | Chỉ còn khi lỗi là 429 hoặc `busy` | Lỗi mất |
+
+**Khóa ghi khi mở lại màn** (theo `syncState`, chỉ xét khi `phase` khác `importing`)
+
+| `syncState.phase` | Hiện | Chạy thử, nhập thật |
+|---|---|---|
+| `idle` | Không có gì | Theo bảng trên |
+| `writing` | `previousRunning`: lượt nhập trước vẫn đang chạy | Khóa cả hai |
+| `awaiting_reload` | `previousDone`: lượt trước đã chạy xong khi bạn rời trang, kiểm danh sách và nhật ký. Nút "Đã hiểu" gọi `acknowledge` | Khóa tới khi bấm "Đã hiểu" |
+| `refreshing_session`, `session_refresh_failed` | Không thể xảy ra (`refreshSession: 'never'`) | – |
+
+**Phản hồi muộn, hai người cùng làm, đổi người, rời màn, mất quyền**
+
+| ID | Tình huống | Hành động bắt buộc |
+|---|---|---|
+| 14-S1 | Bấm Chạy thử hai lần liền, kể cả trong lúc đang đọc tệp | 1 POST |
+| 14-S2 | Bấm xác nhận hai lần liền | 1 POST `dry_run=false` |
+| 14-S3 | Rời màn khi chạy thử đang chờ | `signal.aborted` là `true`, không báo lỗi, 0 lần làm mới khóa |
+| 14-S4 | Rời màn khi nhập thật đang chờ, phản hồi về sau | Ba nhóm khóa được làm mới. Mở lại màn thấy `previousDone`, hai lệnh bị khóa tới khi "Đã hiểu" |
+| 14-S5 | Rời màn khi nhập thật đang chờ, mở lại **trước** khi có phản hồi | Thấy `previousRunning`, 0 POST khi bấm. Phản hồi về thì đổi sang `previousDone` |
+| 14-S6 | Đổi người hoặc phạm vi khi chạy thử hay nhập thật đang chờ | Cây dựng lại từ đầu, tệp và kết quả mất, phản hồi cũ không hiện, không làm mới khóa của người mới |
+| 14-S7 | Tệp trên đĩa bị sửa hoặc xóa sau khi chạy thử | Nhập thật vẫn gửi đúng nội dung đã chạy thử |
+| 14-S8 | Tệp bị sửa, xóa **trước** khi bấm Chạy thử nên trình duyệt không đọc được | 0 POST, câu `errors.read`, bảo chọn lại tệp |
+| 14-S9 | Đã có kết quả chạy thử, nhập thật trả 403 (quyền vừa bị rút) | Kết quả và `request` bị xóa, hiện câu 403. Phiên đọc lại `/me`. Quyền đổi thì màn được gỡ, quyền không đổi thì màn còn nguyên các ô |
+| 14-S10 | Nhập thật mất mạng, 5xx, hoặc thân trả lời hỏng | Không nói là đã hay chưa ghi. Câu `errors.unknownOutcome`, làm mới ba nhóm khóa, xóa kết quả, phải chạy thử lại |
+| 14-S11 | Người khác sửa máy sau khi tệp được soạn, kể cả giữa chạy thử và nhập thật | Tệp thắng ở các ô có giá trị, ô trống giữ bản người kia vừa sửa (QĐ-c). Hộp xác nhận đã nói trước. Kết quả hiện theo phản hồi nhập thật, không theo chạy thử. Chiều ngược lại đã được chặn (QĐ2): hộp sửa máy đang mở nhận 409 vì `version` tăng, hộp liên hệ nhận 409 vì tập liên hệ khác `base_contact_ids` |
+| 14-S12 | Hai người cùng nhập, máy chủ hết chỗ hoặc chờ khóa quá lâu | 429: chưa ghi gì. Giữ kết quả chạy thử, bấm nhập lại được ngay |
+| 14-S13 | Dữ liệu nền đổi giữa hai lượt (ví dụ khách hàng bị đổi tên, mức SLA ghi trong tệp vừa bị ngừng) nên nhập thật trả 200 với `imported_rows: 0` | Tiêu đề vàng "Không có dòng nào được ghi", có danh sách lỗi |
+| 14-S14 | Xuất đang tải thì đổi lọc | Tệp theo lọc lúc bấm |
+| 14-S15 | Xuất hoặc tải mẫu đang chờ thì rời màn, đổi phạm vi | Không lưu tệp, không báo lỗi |
+| 14-S16 | Đang có danh sách ở EQ-01, xuất trả 403, hoặc 409 vì phạm vi trạm vừa đổi trong lúc dựng tệp | Lỗi hiện ở khối xuất, không lưu tệp. Danh sách, lọc, trang giữ nguyên |
+
+404 không xảy ra với các API này: máy ngoài phạm vi nằm trong lỗi dòng, không phải lỗi HTTP. Nếu vẫn gặp, xử lý như dòng "Mã khác" ở mục 8.
+
+**Giới hạn đã biết** Lượt nhập trước **lỗi 4xx** khi người dùng đã rời màn thì khóa về `idle` và không có thông báo. Lúc đó chắc chắn chưa ghi gì, nên không mất dữ liệu.
+
+#### 8. Chỗ hiện của từng lỗi
+
+**Lệnh chạy thử và nhập thật** `describeImportError` xét từ trên xuống. Chỗ hiện là `import-failure`.
+
+| Điều kiện | Câu | Đã ghi chưa |
+|---|---|---|
+| Nhập thật và `isUnknownImportOutcome` | `excel:errors.unknownOutcome` | Không rõ |
+| Chạy thử và mất mạng, 5xx, thân hỏng | `translateApiError` | Chưa |
+| `status === 413` (kể cả thân không phải JSON) | `excel:errors.tooLarge` | Chưa |
+| 429 có `details.reason === 'LOCK_TIMEOUT'` | `translateApiError` | Chưa |
+| 429 khác | `excel:errors.busy` | Chưa |
+| 403 `FORBIDDEN`, loại thiết bị | `excel:errors.forbiddenEquipment` | Chưa |
+| 400 `MISSING_COLUMN` | `excel:errors.missingColumns`, tên cột từ `details.columns` qua `importColumnLabel`. Không đọc được `details` thì dùng `translateApiError` | Chưa |
+| 400 `DUPLICATE_COLUMN` | `excel:errors.duplicateColumn`, tên cột từ `details.column`. Như trên khi thiếu | Chưa |
+| 400 `VALIDATION_FAILED` | `excel:errors.unreadable`: gộp ba nguyên nhân, vì máy chủ không phân biệt | Chưa |
+| Mã khác | `translateApiError` | Chưa |
+| 401 | `SessionProvider` xử lý, màn bị gỡ | – |
+
+`FORBIDDEN` khi nhập module, liên hệ rơi vào dòng "Mã khác". `PASSWORD_CHANGE_REQUIRED` do `SessionProvider` xử lý.
+
+**Lỗi khác**
+
+| Nguồn | Mã | Chỗ hiện |
+|---|---|---|
+| Ô tệp | `extension`, `empty`, `size` | Tại ô `FileInput` qua `error` |
+| Đọc tệp trước chạy thử | lỗi đọc | `import-failure`, `excel:errors.read` |
+| Khóa ghi đang bận | `busy` | `import-failure`, `excel:errors.previousBusy` |
+| Tải mẫu | 429 không phải `LOCK_TIMEOUT` | Dưới nút tải mẫu, `excel:errors.busy` |
+| | mã khác | Dưới nút tải mẫu, `translateApiError` |
+| Xuất ở EQ-01 | 400 `VALIDATION_FAILED` | `equipment-export-error`, `equipment:export.tooMany` |
+| | 429 không phải `LOCK_TIMEOUT` | `equipment:export.busy` |
+| | 409 `EXPORT_SCOPE_CHANGED`, 429 `LOCK_TIMEOUT`, 403, mã khác | `translateApiError`. Câu của 409 đã có trong `errors.json` (#183) |
+| Lỗi dòng, cảnh báo dòng | mọi mã trong `EXCEL_IMPORT_ERROR_CODES`, `VALIDATION_FAILED`, `BRANCH_VALUE_MISMATCH` | Danh sách trong `import-result`. `column` là `null` thì câu không có tên cột |
+| Mức SLA của dòng | `SLA_LEVEL_INVALID` | Như dòng trên, cột "Mức SLA". Chỉ có khi ô ghi tên mức đã ngừng **khác** mức máy đang gắn. Ô trống không bao giờ ra lỗi này |
+
+#### 9. Bản dịch
+
+**`equipment.json`, thêm nhóm `export` (14A)**
+
+| Khóa | Vi | En |
+|---|---|---|
+| `export.button` | Xuất Excel | Export to Excel |
+| `export.tooMany` | Danh sách quá 50.000 máy nên không xuất được. Lọc hẹp hơn rồi xuất lại. | The list has more than 50,000 machines and cannot be exported. Narrow the filters and try again. |
+| `export.busy` | Hệ thống đang xuất tệp cho người khác. Thử lại sau giây lát. | The system is exporting files for other users. Try again shortly. |
+
+**`errors.json` (14B)**
+
+| Khóa | Vi | En |
+|---|---|---|
+| `BRANCH_VALUE_MISMATCH` | Giá trị khác với dòng trước của cùng chi nhánh trong tệp. Hệ thống dùng giá trị đầu tiên. | The value differs from an earlier row for the same branch in this file. The first value is used. |
+
+**`excel.json` (14B)**
+
+```json
+{
+  "title": "Nhập thiết bị",
+  "subtitle": "Nhập thiết bị, module và liên hệ từ tệp Excel. Luôn chạy thử trước khi nhập thật.",
+  "kind": {
+    "label": "Loại dữ liệu", "equipment": "Thiết bị", "modules": "Module", "contacts": "Liên hệ",
+    "hint": {
+      "equipment": "Ô trống giữ nguyên giá trị đang có. Ô có giá trị sẽ ghi đè.",
+      "modules": "Nhập module thay toàn bộ cấu hình module của từng máy có trong tệp. Hãy gom đủ mọi module của mỗi máy vào cùng một tệp.",
+      "contacts": "Liên hệ đang gắn với máy được giữ nguyên. Chỉ thêm liên kết mới."
+    },
+    "textHint": "Các cột mã phải để định dạng Text trong Excel để giữ số 0 ở đầu."
+  },
+  "template": { "download": "Tải tệp mẫu" },
+  "file": {
+    "label": "Tệp Excel", "placeholder": "Chọn tệp .xlsx", "clear": "Bỏ chọn tệp",
+    "description": "Tối đa 10 MB và 20.000 dòng.",
+    "problem": { "extension": "Chỉ nhận tệp .xlsx.", "size": "Tệp lớn hơn 10 MB.", "empty": "Tệp trống." },
+    "sensitiveHint": "Bạn không có quyền nhập giá và mật khẩu BIOS. Tệp có tiêu đề các cột đó sẽ bị từ chối, kể cả khi cột để trống."
+  },
+  "mode": {
+    "label": "Khi có dòng lỗi",
+    "ALL_OR_NOTHING": "Dừng, không nhập dòng nào", "ALL_OR_NOTHING_hint": "Phải sửa hết lỗi rồi mới nhập được.",
+    "VALID_ONLY": "Bỏ dòng lỗi, nhập phần còn lại", "VALID_ONLY_hint": "Với module, một dòng lỗi sẽ bỏ qua cả máy đó."
+  },
+  "branches": { "label": "Tạo chi nhánh chưa có", "description": "Tắt thì dòng có chi nhánh chưa có trong hệ thống sẽ báo lỗi." },
+  "actions": {
+    "check": "Chạy thử", "commit": "Nhập thật", "viewList": "Xem danh sách thiết bị",
+    "again": "Muốn nhập tiếp, hãy chạy thử lại."
+  },
+  "blocked": {
+    "noRows": "Tệp không có dòng dữ liệu nào.",
+    "noValidRows": "Không có dòng nào hợp lệ để nhập.",
+    "hasErrors": "Còn dòng lỗi. Sửa tệp rồi chạy thử lại, hoặc chọn chế độ bỏ dòng lỗi."
+  },
+  "previous": {
+    "running": "Lượt nhập trước vẫn đang chạy. Chờ xong rồi mới nhập tiếp.",
+    "done": "Lượt nhập trước đã chạy xong khi bạn rời trang. Kiểm danh sách thiết bị và nhật ký để xem kết quả.",
+    "acknowledge": "Đã hiểu"
+  },
+  "result": {
+    "checkTitle": "Kết quả chạy thử", "checkNote": "Chưa ghi gì vào hệ thống.",
+    "complete": "Đã nhập xong.", "partial": "Đã nhập một phần. Các dòng lỗi bị bỏ qua.", "nothing": "Không có dòng nào được ghi.",
+    "total_rows": "Tổng số dòng", "valid_rows": "Dòng hợp lệ", "imported_rows": "Dòng đã ghi",
+    "created": { "equipment": "Thiết bị đã tạo", "modules": "Module đã tạo", "contacts": "Liên hệ đã tạo" },
+    "updated": "Thiết bị đã cập nhật",
+    "branchesPlanned": "Chi nhánh sẽ tạo ({{total}})", "branchesCreated": "Chi nhánh đã tạo ({{total}})",
+    "branchItem": "{{customer}} – {{branch}}",
+    "errors": "Dòng lỗi ({{total}})", "warnings": "Cảnh báo ({{total}})",
+    "warningsHint": "Cảnh báo không chặn nhập. Hệ thống dùng giá trị đầu tiên trong tệp.",
+    "errorsPages": "Trang của danh sách lỗi", "warningsPages": "Trang của danh sách cảnh báo"
+  },
+  "confirm": {
+    "title": "Xác nhận nhập thật", "submit": "Nhập thật", "cancel": "Quay lại",
+    "file": "Tệp", "kind": "Loại dữ liệu", "mode": "Khi có dòng lỗi",
+    "branches": "Tạo chi nhánh chưa có", "branchesOn": "Bật, dự kiến {{total}} chi nhánh", "branchesOff": "Tắt",
+    "rows": "Số dòng sẽ nhập", "skipped": "Số dòng bị bỏ qua",
+    "equipmentWarning": "Ô có giá trị sẽ ghi đè thông tin đang có của máy, kể cả phần người khác vừa sửa. Ô trống không ghi đè.",
+    "modulesWarning": "Toàn bộ cấu hình module của từng máy có trong tệp sẽ bị thay, kể cả phần người khác vừa nhập. Module không có trong tệp sẽ mất. Ô trống trong tệp sẽ thành trống.",
+    "modulesAck": "Tôi đã gom đủ mọi module của từng máy",
+    "contactsNote": "Liên hệ đang gắn với máy được giữ. Chỉ thêm liên kết mới."
+  },
+  "errors": {
+    "read": "Không đọc được tệp. Tệp có thể vừa bị sửa, đổi tên hoặc xóa. Hãy chọn lại tệp.",
+    "previousBusy": "Một lượt nhập khác của bạn chưa kết thúc. Chờ xong rồi thử lại.",
+    "tooLarge": "Tệp lớn hơn 10 MB. Tách tệp rồi thử lại.",
+    "busy": "Hệ thống đang xử lý tệp của người khác. Thử lại sau giây lát.",
+    "forbiddenEquipment": "Không được nhập tệp này. Tệp có cột giá hoặc mật khẩu BIOS mà bạn không có quyền, hoặc quyền của bạn vừa thay đổi.",
+    "missingColumns": "Tệp thiếu cột bắt buộc: {{columns}}.",
+    "duplicateColumn": "Cột {{column}} xuất hiện nhiều lần trong tệp.",
+    "unreadable": "Không đọc được tệp. Tệp phải là .xlsx đúng định dạng và không quá 20.000 dòng.",
+    "unknownOutcome": "Mất kết nối khi đang nhập nên chưa rõ dữ liệu đã được ghi hay chưa. Kiểm danh sách thiết bị và nhật ký trước khi nhập lại."
+  }
+}
+```
+
+Tiếng Anh, cùng bộ khóa:
+
+```json
+{
+  "title": "Import equipment",
+  "subtitle": "Import equipment, modules and contacts from an Excel file. Always run a check before importing.",
+  "kind": {
+    "label": "Data type", "equipment": "Equipment", "modules": "Modules", "contacts": "Contacts",
+    "hint": {
+      "equipment": "Empty cells keep the current value. Cells with a value overwrite it.",
+      "modules": "Importing modules replaces the whole module configuration of every machine in the file. Put all modules of each machine in the same file.",
+      "contacts": "Contacts already linked to a machine are kept. Only new links are added."
+    },
+    "textHint": "Code columns must use the Text format in Excel to keep leading zeros."
+  },
+  "template": { "download": "Download template" },
+  "file": {
+    "label": "Excel file", "placeholder": "Choose an .xlsx file", "clear": "Clear file",
+    "description": "Up to 10 MB and 20,000 rows.",
+    "problem": { "extension": "Only .xlsx files are accepted.", "size": "The file is larger than 10 MB.", "empty": "The file is empty." },
+    "sensitiveHint": "You are not allowed to import prices or BIOS passwords. A file with those column headers is rejected, even if the columns are empty."
+  },
+  "mode": {
+    "label": "When a row has errors",
+    "ALL_OR_NOTHING": "Stop and import nothing", "ALL_OR_NOTHING_hint": "All errors must be fixed before importing.",
+    "VALID_ONLY": "Skip rows with errors and import the rest", "VALID_ONLY_hint": "For modules, one invalid row skips the whole machine."
+  },
+  "branches": { "label": "Create missing branches", "description": "When off, rows with a branch that does not exist yet are reported as errors." },
+  "actions": {
+    "check": "Run check", "commit": "Import", "viewList": "View equipment list",
+    "again": "Run the check again to import more."
+  },
+  "blocked": {
+    "noRows": "The file has no data rows.",
+    "noValidRows": "There are no valid rows to import.",
+    "hasErrors": "Some rows have errors. Fix the file and run the check again, or choose to skip rows with errors."
+  },
+  "previous": {
+    "running": "The previous import is still running. Wait for it to finish.",
+    "done": "The previous import finished after you left this page. Check the equipment list and the audit log for the result.",
+    "acknowledge": "Got it"
+  },
+  "result": {
+    "checkTitle": "Check result", "checkNote": "Nothing has been saved.",
+    "complete": "Import finished.", "partial": "Partly imported. Rows with errors were skipped.", "nothing": "No rows were saved.",
+    "total_rows": "Total rows", "valid_rows": "Valid rows", "imported_rows": "Saved rows",
+    "created": { "equipment": "Machines created", "modules": "Modules created", "contacts": "Contacts created" },
+    "updated": "Machines updated",
+    "branchesPlanned": "Branches to be created ({{total}})", "branchesCreated": "Branches created ({{total}})",
+    "branchItem": "{{customer}} – {{branch}}",
+    "errors": "Rows with errors ({{total}})", "warnings": "Warnings ({{total}})",
+    "warningsHint": "Warnings do not block the import. The first value in the file is used.",
+    "errorsPages": "Error list pages", "warningsPages": "Warning list pages"
+  },
+  "confirm": {
+    "title": "Confirm import", "submit": "Import", "cancel": "Back",
+    "file": "File", "kind": "Data type", "mode": "When a row has errors",
+    "branches": "Create missing branches", "branchesOn": "On, {{total}} expected", "branchesOff": "Off",
+    "rows": "Rows to import", "skipped": "Rows skipped",
+    "equipmentWarning": "Cells with a value overwrite the machine's current information, including changes others have just made. Empty cells overwrite nothing.",
+    "modulesWarning": "The whole module configuration of every machine in the file will be replaced, including what others have just imported. Modules not in the file will be lost. Empty cells in the file become empty.",
+    "modulesAck": "I have included all modules of each machine",
+    "contactsNote": "Contacts already linked to a machine are kept. Only new links are added."
+  },
+  "errors": {
+    "read": "The file could not be read. It may have been changed, renamed or deleted. Choose the file again.",
+    "previousBusy": "Another import of yours has not finished. Wait and try again.",
+    "tooLarge": "The file is larger than 10 MB. Split it and try again.",
+    "busy": "The system is processing files for other users. Try again shortly.",
+    "forbiddenEquipment": "This file cannot be imported. It has price or BIOS password columns you are not allowed to use, or your permissions have just changed.",
+    "missingColumns": "The file is missing required columns: {{columns}}.",
+    "duplicateColumn": "Column {{column}} appears more than once in the file.",
+    "unreadable": "The file could not be read. It must be a valid .xlsx file with at most 20,000 rows.",
+    "unknownOutcome": "The connection was lost during the import, so it is unclear whether data was saved. Check the equipment list and the audit log before importing again."
+  }
+}
+```
+
+**Nhóm `columns` của `excel.json`** Thêm vào **cả hai** tệp, cùng nội dung tiếng Việt, vì đây là tên cột in trong tệp Excel. Câu lỗi tiếng Anh sẽ là "Row 5, column Số seri (S/N): …", đúng tên người dùng thấy trong tệp.
+
+```json
+"columns": {
+  "equipment": {
+    "serial_no": "Số seri (S/N)", "terminal_no": "Mã máy (Terminal No.)", "equipment_type": "Loại thiết bị", "model": "Model",
+    "manufacturer": "Hãng sản xuất", "distributor": "Nhà phân phối", "customer_name": "Khách hàng", "branch_name": "Chi nhánh",
+    "branch_address": "Địa chỉ chi nhánh", "branch_type": "Loại chi nhánh", "station_name": "Trạm dịch vụ",
+    "equipment_status": "Trạng thái thiết bị", "service_status": "Trạng thái dịch vụ", "sla_level_name": "Mức SLA",
+    "contract_no": "Số hợp đồng", "install_date": "Ngày lắp đặt", "service_date": "Ngày dịch vụ", "relocation_date": "Ngày di dời",
+    "manufacture_date": "Ngày sản xuất", "ship_date": "Ngày xuất xưởng", "warranty_start": "Ngày bắt đầu bảo hành",
+    "warranty_end": "Ngày kết thúc bảo hành", "software_version": "Phiên bản phần mềm", "firmware_version": "Phiên bản firmware",
+    "os": "Hệ điều hành", "os_version": "Phiên bản hệ điều hành", "note": "Ghi chú", "bios_password": "Mật khẩu BIOS",
+    "list_price": "Giá niêm yết", "sales_price": "Giá bán", "settlement_price": "Giá quyết toán", "cost_price": "Giá vốn"
+  },
+  "modules": {
+    "equipment_serial_no": "Số seri thiết bị", "sparepart_code": "Mã linh kiện", "serial_no": "Số seri module", "description": "Mô tả",
+    "brand": "Hãng", "model_type": "Loại module", "factory_serial_no": "Số seri nhà máy", "hardware_version": "Phiên bản phần cứng",
+    "software_version": "Phiên bản phần mềm", "made_date": "Ngày sản xuất", "warranty_start": "Ngày bắt đầu bảo hành",
+    "warranty_end": "Ngày kết thúc bảo hành"
+  },
+  "contacts": {
+    "equipment_serial_no": "Số seri thiết bị", "name": "Họ tên", "gender": "Giới tính", "title": "Chức danh", "duty": "Nhiệm vụ",
+    "office_phone": "SĐT cơ quan", "mobile_phone": "SĐT di động", "home_phone": "SĐT nhà riêng", "email": "Email"
+  }
+}
+```
+
+Nguồn: `M3/import-columns.ts:11–44,65–136,138–153`. Ca 14-E1 so nhãn này với tệp mẫu thật, nên máy chủ đổi tiêu đề thì ca đỏ.
+
+#### 10. Bảng tiêu chí đạt
+
+Viết trước. Tên ca là `<ID>: <mô tả>`. Ca `[Hồi quy]`, `[Bố cục]` không cần đỏ. Mỗi ca Vitest khác tạm bỏ **đúng một** điều kiện ở cột cuối, chạy một tệp, dán dòng `FAIL` thật, khôi phục rồi chạy xanh. Hai đối chứng trong một dòng là hai lần chạy riêng.
+
+**14A – lớp HTTP, client, tải tệp**
+
+| Ca | Khẳng định | Tầng kiểm/helper | Đối chứng |
+|---|---|---|---|
+| 14-H1 | `body` là `FormData`: `init.body` đúng là đối tượng đó, không có `Content-Type`, có `X-CSRF-Token` | `http.test.ts` | Bỏ nhánh `instanceof FormData` → thân thành chuỗi |
+| 14-H2 | `[Hồi quy]` Thân thường vẫn là JSON có `Content-Type: application/json` | cùng tệp | – |
+| 14-H3 | `responseType: 'blob'`, trả 200: nhận `Blob` có đúng byte | cùng tệp | Bỏ nhánh `'blob'` → ném lỗi đọc JSON |
+| 14-H4 | `[Hồi quy]` `responseType: 'blob'`, trả 400, 403, 429 thân JSON: ra `ApiRequestError` đúng `code`, `details`. 403 gọi `onForbidden` đúng một lần | cùng tệp | – |
+| 14-H5 | `[Hồi quy]` 401 khi tải Blob: gọi `onUnauthorized`. 401 của thế hệ cũ: không gọi. 413 thân HTML: `status` là 413 | cùng tệp | – |
+| 14-H6 | `[Hồi quy]` Hủy khi đang tải Blob: từ chối bằng `AbortError`, không gọi `onUnauthorized` | cùng tệp | – |
+| 14-C1 | `importEquipment`: đúng đường, form có **đúng** bốn khóa, giá trị là chuỗi `'true'`, `'false'`, tệp giữ đúng tên và byte. Cả hai giá trị của `createMissingBranches` | `excel.test.ts`, đọc `FormData` | Chỉ gắn khóa khi bật → thiếu khóa ở ca tắt |
+| 14-C2 | `importModules`, `importContacts`: đúng đường, form có **đúng** ba khóa, kể cả khi đối tượng truyền vào thừa `createMissingBranches` | cùng tệp | Dùng chung hàm dựng form của thiết bị → thừa khóa |
+| 14-C3 | `dryRun: false` gửi `'false'` | cùng tệp | Chỉ gắn `dry_run` khi `true` → thiếu khóa |
+| 14-C4 | `exportEquipment` gửi đúng các khóa nhận được, giữ `has_sla=false`, chuyển `signal`. `downloadImportTemplate` gửi đúng `kind` cho ba loại | cùng tệp | Bỏ giá trị "falsy" → mất `has_sla` |
+| 14-B1 | `saveBlob`: `a.download` đúng tên, `click` một lần, thẻ đã gỡ, URL bị thu hồi đúng một lần sau `OBJECT_URL_TTL_MS`, chưa thu hồi trước đó | `save-blob.test.ts`, bộ hẹn giờ giả | Bỏ lệnh thu hồi |
+| 14-B2 | `click` ném lỗi: vẫn thu hồi | cùng tệp | Đưa thu hồi ra ngoài `finally` |
+| 14-B3 | Gọi `download` hai lần liền: 1 yêu cầu, lần hai trả `busy`. Xong thì gọi lại được | `blob-download.test.tsx`, `createDeferred` | Bỏ kiểm `controllerRef` → 2 yêu cầu |
+| 14-B4 | Gỡ màn khi đang tải: `signal.aborted` là `true` | cùng tệp | Bỏ `abort()` trong hàm dọn |
+| 14-B5 | Đổi thế hệ khi đang tải rồi mới trả Blob: `stale`, `saveBlob` không được gọi | cùng tệp, `createFakeSession` | Bỏ phép so thế hệ |
+| 14-B6 | Thiếu quyền: `stale`, 0 yêu cầu | cùng tệp | Bỏ `isReadyNow()` ở bước 1 |
+| 14-X1 | Lọc trạng thái và "chưa có mức SLA", sang trang 2, gõ dở S/N, bấm xuất: 1 GET có đúng hai lọc, không có `page`, `page_size`, `serial_no` | `EquipmentListPage.export.test.tsx`, `mockEquipmentApi` | Truyền thẳng `appliedQuery` → có `page` |
+| 14-X2 | Chưa khởi tạo lọc: nút khóa, 0 GET | cùng tệp, giữ GET tùy chọn | Bỏ `!filtersInitialized` |
+| 14-X3 | 400, 409 `EXPORT_SCOPE_CHANGED`, 429 bận, 429 `LOCK_TIMEOUT`, 403, 500: đúng câu ở mục 8, đúng 1 GET xuất (không tự gửi lại), `saveBlob` không được gọi, vi và en. Danh sách, lọc, trang giữ nguyên | cùng tệp | Bỏ nhánh 400 → câu chung. Bỏ nhánh 429 → câu "quá nhanh" |
+| 14-X4 | Có lỗi xuất, đổi lọc: lỗi mất. Đang tải mà đổi lọc: GET cũ không bị hủy, tệp vẫn được lưu | cùng tệp | Bỏ lệnh xóa lỗi khi đổi lọc |
+| 14-X6 | Nút xuất nằm giữa nút cột hiển thị và nút tạo máy. Người thiếu `equipment.manage` vẫn có nút xuất, không có nút tạo | cùng tệp | Đưa nút xuất vào trong điều kiện quyền của nút tạo |
+| 14-X5 | `[Hồi quy]` Có `equipment.view_sensitive`: khối nút và lỗi xuất không có chữ về giá (QĐ1) | cùng tệp | – |
+
+**14B – logic thuần, hook**
+
+| Ca | Khẳng định | Tầng kiểm/helper | Đối chứng |
+|---|---|---|---|
+| 14-R1 | `it.each` bốn lệnh `…Changed` từ `checked` và `imported`: về `idle`, `request`, `result`, `failure` là `null` | `import-state.test.ts` | Bỏ xóa ở `modeChanged` → còn `result` |
+| 14-R2 | Bốn lệnh đó ở `checking`, `importing`: trả đúng đối tượng cũ | cùng tệp | Bỏ phép chặn theo pha |
+| 14-R3 | `kindChanged` bỏ tệp và tắt tạo chi nhánh. Chọn lại cùng loại: không đổi gì | cùng tệp | Giữ `createMissingBranches` |
+| 14-R4 | `commitBlockOf`: 0 dòng, `ALL_OR_NOTHING` có lỗi, `VALID_ONLY` có lỗi mà còn dòng đúng (`null`), `VALID_ONLY` 0 dòng đúng, chỉ có cảnh báo (`null`) | cùng tệp | Bỏ vế `mode` ở `hasErrors` → `VALID_ONLY` bị chặn |
+| 14-R5 | `importFailed`: 429 giữ `request` và về `checked`. 403, 400, 413, 500, mất mạng: về `idle`, xóa cả hai | cùng tệp | Bỏ nhánh 429 → mất `request` |
+| 14-R6 | `outcomeOf` với `valid_rows: 5, imported_rows: 0` là `nothing` | cùng tệp | Dùng `valid_rows` |
+| 14-R7 | `checkImportFile`: `A.XLSX` qua, `.xls`, `.csv` là `extension`, 0 byte, đúng 10 MB qua, thêm 1 byte là `size` | `import-file.test.ts` | Đổi `>` thành `>=` |
+| 14-R8 | `snapshotImportFile`: bản chép giữ tên, byte, và không đọc lại tệp gốc | cùng tệp, `File` giả có `arrayBuffer` đếm lượt gọi | Trả thẳng `file` |
+| 14-R9 | `describeImportError`: từng dòng của bảng mục 8, cả hai bước, vi và en. Không câu nào chứa `message` của máy chủ hay key tiếng Anh của cột | `import-errors.test.ts` | Bỏ `importColumnLabel` → thấy `serial_no` |
+| 14-R10 | Hỏng `details` (không phải mảng, thiếu): không ném lỗi, ra câu chung | cùng tệp | Bỏ phép kiểm kiểu |
+| 14-W1 | `dryRun` thành công: 0 lần hủy, 0 lần làm mới khóa, `syncState` luôn `idle` | `excel.test.tsx` | Cho `dryRun` đi qua `runScopedWrite` |
+| 14-W2 | `commit` thành công, kể cả `imported_rows` nhỏ hơn `total_rows`: ba nhóm khóa bị đánh dấu cũ, nhóm `['org']` không đổi | cùng tệp, cache dựng sẵn khóa chi tiết máy, module, chi nhánh, liên hệ, nhật ký | Bỏ `['customers']` khỏi danh sách khóa |
+| 14-W3 | `commit` lỗi 500, mất mạng: ba nhóm khóa bị đánh dấu cũ. Lỗi 403, 429: không | cùng tệp | Bỏ nhánh `isUnknownImportOutcome` |
+| 14-W4 | `commit` hai lần liền: lần hai `busy`, 1 POST. Trước `acknowledge` cũng `busy`, sau thì gửi được | cùng tệp | Bỏ `lockId` |
+| 14-W5 | `commit` gửi cùng `kind`, `mode`, tệp, `createMissingBranches` như `dryRun`, chỉ khác `dryRun` | cùng tệp | Đặt cứng `createMissingBranches: false` ở `commit` |
+| 14-W6 | Đổi thế hệ khi `commit` đang chờ, rồi trả lỗi 500: `stale`, 0 lần làm mới khóa | cùng tệp, `createDeferred` | Đặt phép so thế hệ sau bước làm mới |
+
+**14B – màn hình**
+
+| Ca | Khẳng định | Tầng kiểm/helper | Đối chứng |
+|---|---|---|---|
+| 14-N1 | Có `equipment.manage`: vào được, menu thứ tự 30. Chỉ có `equipment.view`: `canEnter` là `false` | `ExcelImportPage.test.tsx` qua `managementRoutes` | Đổi `access` thành `equipment.view` |
+| 14-N2 | Chạy thử có kết quả, đổi lần lượt tệp, loại, chế độ, tùy chọn chi nhánh: kết quả và nút nhập thật mất. Đổi loại thì ô tệp trống | cùng tệp | Bỏ gọi `dispatch` ở ô chế độ (giữ state riêng) |
+| 14-N3 | Chọn tệp A, bỏ, chọn lại A: có tệp, chạy thử được | cùng tệp | Bỏ `resetRef` |
+| 14-N4 | Loại module: cảnh báo thay cấu hình hiện **trước** khi chọn tệp. Trong hộp chưa tích thì nút khóa, gửi biểu mẫu 0 POST. Đóng rồi mở lại: bỏ tích | cùng tệp | Bỏ `submitDisabled` |
+| 14-N5 | Thiếu `customer.manage`: ô tạo chi nhánh khóa, nêu đúng quyền, form gửi `'false'`. Hai loại kia không có ô này | cùng tệp | Bỏ điều kiện quyền |
+| 14-N6 | Thiếu `equipment.view_sensitive`: có `sensitiveHint` ở loại thiết bị, không có ở hai loại kia. Đủ quyền: không có | cùng tệp | Bỏ điều kiện loại |
+| 14-N7 | Kết quả chạy thử: ba số ghi là 0 lấy từ API, có câu chưa ghi, chi nhánh ở nhóm "sẽ tạo". Nhập thật: số thật, nhóm "đã tạo". `updated` chỉ có ở thiết bị | `ImportResultPanel.test.tsx` | Hiện `valid_rows` ở ô "Dòng đã ghi" |
+| 14-N8 | Lỗi có cột, lỗi cột `null`, cảnh báo: đúng dòng, nhãn cột tiếng Việt ở cả vi và en, không có `message` (canary) | cùng tệp, `expectSafe` | Truyền `item` nguyên → thấy key |
+| 14-N9 | 120 lỗi: trang 1 có 50 dòng, trang 3 có 20. Có kết quả mới: về trang 1 | cùng tệp | Bỏ `key` theo lượt chạy |
+| 14-N10 | Nhập thật trả `imported_rows: 0`: tiêu đề vàng "Không có dòng nào được ghi" | cùng tệp | Luôn dùng câu `complete` |
+| 14-N11 | Hộp xác nhận: đủ tên tệp, loại, chế độ, số dòng, số chi nhánh, câu riêng của từng loại. Câu của thiết bị và module nói rõ ghi đè cả phần người khác vừa sửa, vừa nhập, ở vi và en (QĐ-c) | `ExcelImportPage.test.tsx` | Bỏ câu ghi đè của thiết bị |
+| 14-N15 | Đóng hộp xác nhận bằng Escape, "Quay lại": tiêu điểm về nút "Nhập thật". Nhập xong: về tiêu đề màn | cùng tệp | Bỏ `useReturnFocus` |
+| 14-N12 | Tải mẫu: ba loại gửi đúng `kind`, đúng tên tệp. Lỗi 429 hiện dưới nút | cùng tệp | Đặt cứng `kind` |
+| 14-N13 | `[Hồi quy]` Sau nhập, không có tên tệp hay nội dung ô trong URL, `history.state`, `localStorage`, `sessionStorage`, cache | cùng tệp | – |
+| 14-N14 | QĐ-d. Mở màn, không đụng ô chế độ, chạy thử: form gửi `mode=ALL_OR_NOTHING`. Đổi sang bỏ dòng lỗi: form gửi `VALID_ONLY`. Rời màn rồi mở lại: về "Dừng, không nhập dòng nào" | cùng tệp, `mockImportApi` | Đổi `INITIAL_IMPORT_STATE.mode` thành `VALID_ONLY` |
+
+**14B – bất đồng bộ** Tệp `ExcelImportPage.sync.test.tsx`, điều khiển bằng `createDeferred`.
+
+| Ca | Khẳng định | Đối chứng |
+|---|---|---|
+| 14-S1 | Theo mục 7: 1 POST, kể cả khi `arrayBuffer()` chưa xong | Bỏ `runningRef` ở `handleCheck` |
+| 14-S2 | `[Hồi quy]` Gửi biểu mẫu hộp hai lần: 1 POST `dry_run=false`. Hai lớp chặn (`runningRef`, `lockId`), lớp sau có đối chứng ở 14-W4 | – |
+| 14-S3 | Theo mục 7 | Bỏ `abort()` khi gỡ màn |
+| 14-S4 | Theo mục 7. Bấm "Đã hiểu" rồi chạy thử được | Gọi `acknowledge` cả khi đã gỡ màn → không còn thông báo |
+| 14-S5 | Theo mục 7 | Bỏ khóa theo `writing` ở nút Chạy thử |
+| 14-S6 | `[Hồi quy]` Tăng `scopeSeq`, xóa cache, trả phản hồi cũ: màn trống, không có kết quả cũ | – |
+| 14-S7 | Sau chạy thử, làm `arrayBuffer()` của tệp gốc ném lỗi: nhập thật vẫn gửi đúng byte cũ | Dựng lại `request` từ `state.file` khi xác nhận |
+| 14-S8 | Theo mục 7 | Bỏ `catch` của bước đọc tệp |
+| 14-S9 | Theo mục 7, quyền không đổi: loại, chế độ, tệp còn nguyên | Giữ `result` khi 403 |
+| 14-S10 | `it.each` mất mạng, 502, thân hỏng: câu `unknownOutcome`, không có nút nhập thật | Coi 5xx như 4xx |
+| 14-S12 | 429: nút nhập thật còn, bấm lại gửi cùng tệp và tham số | Xóa `request` khi 429 |
+| 14-S17 | Đang nhập thật: `beforeunload` bị chặn. Xong: không chặn | Bỏ gỡ sự kiện khi xong |
+
+14-S11 do 14-N7, N11, E15 giữ (chiều ngược lại do 13V-6, 13V-8 ở `apps/api/test/m3/record-version.e2e.test.ts:303,344` và ca 409 trên màn của Task 13 giữ), 14-S13 do 14-N10 giữ. 14-S14 đến S16 do 14-X3, X4, B4, B5 giữ.
+
+**Playwright 14A** `e2e/real/excel-export.spec.ts`
+
+| Ca | Khẳng định | Helper | Đối chứng |
+|---|---|---|---|
+| 14-E6 | `makeWorkbook` rồi `readWorkbook` giữ chuỗi `'00123'`, số, `true`, ngày, ô `null` giữa dòng. Chạy hai lượt liền đúng thứ tự | fixture | Bỏ `serialization: 'advanced'` → ngày thành chuỗi |
+| 14-E7 | `[Hồi quy]` COORD gán trạm cha, 53 máy trong phạm vi (có trạm con) và 2 máy ngoài. Lọc một trạng thái còn 51 máy, sang trang 2, xuất: tệp có đúng 51 S/N đó. Không có bốn cột giá, không có cột BIOS. Gọi thẳng tải mẫu và ba lệnh nhập: 403. TEAM_LEAD, ENG gọi thẳng lệnh xuất: 403 (QĐ-f) | `createFourLevelStationTree`, `createAndLoginRoleUser`, `captureDownload`, `readWorkbook`, `expectExactIdSet` | Vitest 14-X1 |
+| 14-E8 | `[Hồi quy]` ADMIN xuất: có đúng bốn cột giá với giá trị đã nhập, không có cột BIOS dù máy có mật khẩu. S/N `00…` còn là chuỗi | `captureDownload`, `expectSafe` | – |
+
+**Playwright 14B** `e2e/real/excel.spec.ts`. Mọi ca đếm số máy, module, liên hệ, chi nhánh qua API trước và sau.
+
+| Ca | Khẳng định | Helper | Đối chứng |
+|---|---|---|---|
+| 14-E1 | `[Hồi quy]` Tải mẫu ba loại trên màn: đúng tên tệp, dòng đầu **bằng** nhãn `excel:columns.<loại>` theo thứ tự cột. Người thiếu `equipment.view_sensitive`: mẫu thiết bị không có bốn cột giá và BIOS. ADMIN: có đủ | `captureDownload`, `readWorkbook` | – |
+| 14-E2 | Tệp `.txt` đổi tên `.xlsx`, tệp 20.001 dòng: câu `unreadable`. Tệp 11 MB trên màn: báo tại ô, 0 POST. 11 MB gọi thẳng API: 413. Không ghi gì | `makeWorkbook`, `apiCall` | Vitest 14-R7, R9 |
+| 14-E3 | Ba dòng: S/N chuỗi `'000…'`, S/N ô số, dòng đúng. Báo đúng dòng, cột "Số seri (S/N)". `ALL_OR_NOTHING`: nút khóa, 0 máy mới. `VALID_ONLY`: tạo đúng 2, số 0 đầu còn nguyên | `makeWorkbook` | Vitest 14-R4 |
+| 14-E4 | Hai dòng cùng chi nhánh mới, khác địa chỉ. Tắt tạo: `REF_NOT_FOUND`. Bật: một chi nhánh "sẽ tạo", một cảnh báo, ba số ghi là 0, chưa có chi nhánh ở API. Nhập thật: đúng một chi nhánh, địa chỉ của dòng đầu | như trên | Vitest 14-W5 |
+| 14-E5 | `[Hồi quy]` Hai máy đã có module. Tệp có máy 1 một dòng sai, một dòng đúng, máy 2 toàn dòng đúng. `VALID_ONLY`: có `EQUIPMENT_HAS_ERRORS` không kèm cột, module máy 1 còn nguyên, máy 2 chỉ còn module trong tệp | `getEquipmentViaApi` | – |
+| 14-E9 | **QĐ1, QĐ3.** ADMIN nhập tệp có bốn giá ở EQ-03, mở máy ở EQ-02 sửa ghi chú rồi lưu, xuất ở EQ-01: bốn giá trong tệp bằng đúng số đã nhập, ghi chú là bản mới. Sau đó nhập lại tệp với ô giá trống: giá vẫn giữ | `captureDownload`, `openEquipmentDetail`, `expectSafe` | 13V-10 giữ đối chứng ở máy chủ (`apps/api/test/m3/sensitive.e2e.test.ts:1476`) |
+| 14-E10 | `[Hồi quy]` Nhập liên hệ: một người đã gắn, một người mới. Số liên hệ của khách tăng 1, máy có cả liên kết cũ và mới, nhập lại lần hai không tăng. Máy ngoài trạm và máy không có: cùng `REF_NOT_FOUND`, cùng cột | `loginWithPermissions` | – |
+| 14-E11 | Thiếu `customer.manage` bật tạo chi nhánh (gọi API), thiếu `equipment.view_sensitive` gửi cột giá, rồi cột BIOS, ô để trống: 403 ở **cả** chạy thử và nhập thật. Trên màn hiện câu `forbiddenEquipment`, màn còn nguyên | `apiCall`, `readErrorCode` | Vitest 14-R9 |
+| 14-E12 | Chi tiết khách hàng và máy đang có trong cache, nhập thật xong mở lại không tải lại trang: thấy chi nhánh, liên hệ, module mới | điều hướng bằng menu | Vitest 14-W2 |
+| 14-E13 | `[Bố cục]` Ba loại, kết quả có lỗi và cảnh báo dài, ba hộp xác nhận, ở bốn khổ: không tràn, nút cuối bấm được. Hai khổ điện thoại đo vùng bấm và cỡ chữ ô nhập | `expectNoOverflowInPageAndDialogs`, `touchTargetsSafely`, `VIEWPORTS` | – |
+| 14-E14 | `[Hồi quy]` QĐ-a, hai lượt nhập: ô mức SLA trống, rồi ô ghi đúng tên mức đang gắn. Gắn mức SLA cho máy rồi ngừng mức đó qua API. ADMIN nhập trên màn tệp có S/N, khách, trạm, giá mới (mỗi lượt một giá khác), chế độ mặc định: không có dòng lỗi, nhập xong. Đọc API sau từng lượt: mức SLA giữ nguyên, giá mới | `makeWorkbook`, `getEquipmentViaApi`, `expectSafe` | 13N-1, 13N-3 giữ đối chứng ở máy chủ |
+| 14-E15 | `[Hồi quy]` QĐ-c. Chạy thử xong, người khác sửa **hợp đồng** và **ghi chú** của máy qua API. Tệp có ghi chú, ô hợp đồng trống. Nhập thật: ghi chú theo tệp, hợp đồng là bản người kia vừa sửa, nhật ký có hai người | `getEquipmentViaApi`, `putEquipmentViaApi` (13B) | (vào) Trước khi nhập thật, API đã trả ghi chú của người kia, nên ghi chú cuối đúng là do tệp ghi đè |
+
+**Trợ giúp kiểm thử mới**
+
+```ts
+// apps/web/test/helpers/excel.tsx (14B). NOT_HANDLED, apiError nhập từ './customers', không sửa tệp đó
+export function makeImportResult(overrides?: Partial<ImportResult>): ImportResult;      // 2 dòng đúng, ba số ghi là 0
+export function makeXlsxFile(name?: string, bytes?: Uint8Array): File;                  // byte tự dựng, không cần là xlsx thật
+export interface CapturedImport {
+  path: string; mode: string; dryRun: string; createMissingBranches: string | null;
+  keys: string[]; fileName: string; bytes: () => Promise<Uint8Array>; signal: AbortSignal | undefined;
+}
+export type ImportHandler = (request: CapturedImport) => unknown;
+export function mockImportApi(handler?: ImportHandler): {
+  posts: () => CapturedImport[]; templates: () => string[];                             // templates: các kind đã tải
+};
+export function importSession(permissions?: Permission[]): FakeSessionController;        // mặc định equipment.view, equipment.manage, customer.manage, equipment.view_sensitive
+export function renderImport(options?: { session?: FakeSessionController; queryClient?: QueryClient }):
+  RenderResult & { session: FakeSessionController; queryClient: QueryClient; leave: () => void; comeBack: () => void };
+export function chooseFile(file: File): void;
+export function setupImportTests(): void;                                                // beforeEach, afterEach, gọi clearScopedWriteState
+
+// e2e/real/download.fixture.ts (14A)
+export interface CapturedDownload { fileName: string; file: Buffer }
+export function captureDownload(page: PwPage, apiPath: string, action: () => Promise<void>): Promise<CapturedDownload>;
+
+// e2e/real/excel.fixture.ts (14B)
+export interface ImportCounts { equipment: number; customers: number }
+export function openImportPage(page: PwPage): Promise<void>;
+export function chooseKind(page: PwPage, kind: ImportKind): Promise<void>;
+export function uploadWorkbook(page: PwPage, name: string, file: Buffer): Promise<void>;  // setInputFiles từ bộ nhớ
+export function runCheck(page: PwPage): Promise<void>;                                   // chờ data-stage="check"
+export function confirmImport(page: PwPage): Promise<void>;                              // tích ô module nếu có, chờ data-stage="commit"
+export function readCountsViaApi(apiCall: ApiCallFn, session: RealSession): Promise<ImportCounts>;
+export function importViaApi(apiCall: ApiCallFn, session: RealSession, kind: ImportKind, file: Buffer,
+  form: Readonly<Record<string, string>>): Promise<APIResponse>;
+```
+
+`captureDownload` chờ đồng thời phản hồi `GET /api/v1<apiPath>` và sự kiện `download`, lấy byte từ `response.body()`, tên từ `download.suggestedFilename()`, rồi `download.delete()`. Không gọi `download.path()`, `saveAs()`. Mọi so sánh có thể in giá, tên, SĐT đi qua `expectSafe` hoặc `expectExactIdSet`. Dữ liệu tự dựng, SĐT và email theo mẫu đang dùng trong `audit.fixture.ts`.
+
+#### 11. Bẫy
+
+- HTTP 200 vẫn có thể có lỗi dòng, và nhập thật 200 vẫn có thể ghi 0 dòng. Chỉ `imported_rows` cho biết đã ghi bao nhiêu.
+- Không tự gộp chi nhánh, không cộng trừ số của API, không bỏ tùy chọn ở lượt nhập thật.
+- `create_missing_branches` gửi cho module, liên hệ là 400.
+- `updated` tính cả máy không đổi gì. Ca kiểm muốn biết máy có đổi thật thì đọc `version` hoặc nhật ký.
+- Tệp **xuất** ghi tên mức SLA đã ngừng ở ô mức SLA. Nhập lại tệp xuất thì máy đang gắn đúng mức đó không báo lỗi.
+- Không tự ghi nhật ký khi xuất tệp có giá: máy chủ đã ghi (#171).
+- Không gán `Content-Type` cho `FormData`: thiếu boundary thì máy chủ không đọc được tệp.
+- Không đưa `File`, `Blob`, tên tệp hay kết quả vào TanStack Query, `localStorage`, log. Kết quả có tên khách hàng, chi nhánh.
+- `AdminAlert` bọc nội dung trong `p`. Danh sách lỗi đặt ngoài.
+- `useBlocker` không chạy với `MemoryRouter` của kiểm thử. Không dùng.
+- Máy chủ chỉ chạy 2 lượt nhập cùng lúc cho mọi người, tính cả chạy thử. Không tự chạy thử khi vừa chọn tệp, không tự gửi lại khi 429.
+- `i18next` tắt `escapeValue`, React tự thoát ký tự. Không dùng `dangerouslySetInnerHTML` cho tên lấy từ tệp.
+- Không chụp ảnh có giá, BIOS. Ảnh dùng tệp không có các cột đó.
+
+#### 12. Các bước
+
+Mỗi bước: viết ca, chạy đỏ, viết mã, chạy xanh, commit.
+
+**14A**
+
+1. `http.ts`. Ca 14-H1 đến H6.
+2. `endpoints/excel.ts`, export. Ca 14-C1 đến C4.
+3. `save-blob.ts`, `blob-download.ts`. Ca 14-B1 đến B6.
+4. Bản dịch `export`, nút xuất. Ca 14-X1 đến X6.
+5. `web-excel.ts`, IPC, hai fixture, `download.fixture.ts`. Ca 14-E6, rồi E7, E8.
+6. Chạy lại **toàn bộ** `e2e:real`, vì `serialization` đổi kênh IPC của mọi ca.
+
+**14B**
+
+1. `import-file.ts`, `import-state.ts`, `import-errors.ts`, `excel.json`, câu trong `errors.json`. Ca 14-R1 đến R10.
+2. `queries/excel.ts`. Ca 14-W1 đến W6.
+3. `test/helpers/excel.tsx`, bốn component, route. Ca 14-N1 đến N15.
+4. Ca bất đồng bộ 14-S1 đến S17.
+5. E2e 14-E1 đến E5, E9 đến E15, ảnh.
+
+**Kiểm tra xong** Trong lúc làm chỉ chạy tệp liên quan: `pnpm --filter @vpm/web exec vitest run <tệp> -t "<ID>:"`, `pnpm --filter @vpm/api-client exec vitest run test/http.test.ts test/excel.test.ts`. 14A: `pnpm --filter @vpm/web e2e:real excel-export.spec.ts`. 14B: `pnpm --filter @vpm/web e2e:real excel.spec.ts`. Trước khi mở PR chạy lệnh B và `pnpm check:test-safety`. PR có bảng `ID | tệp:dòng ca | điều kiện đã bỏ (tệp:dòng) | dòng FAIL thật`.
+
+**Ảnh** 1440×900 và 390×844, đủ vi/en. 14A: nút xuất với ADMIN và COORD, một lỗi xuất. 14B: ba loại nhập, chạy thử có lỗi và cảnh báo, xác nhận thay module, kết quả.
+
+#### 13. Để lại và phụ thuộc ngoài task
+
+**Việc của người khác**
+
+| Việc | Ai | Ảnh hưởng tới Task 14 |
+|---|---|---|
+| Ghi QĐ-c, QĐ-d vào đặc tả: FR-M3-03 (dòng 411) và FR-M1-09 (dòng 372). Đặc tả chưa nói chế độ mặc định và việc ghi đè | Trưởng nhóm, chủ dự án duyệt | Không đổi mã |
+| Ghi mã 409 `EXPORT_SCOPE_CHANGED` của lệnh xuất vào đặc tả 3.3 hoặc 9.2 (câu hỏi còn mở của PR #185) | Trưởng nhóm, chủ dự án duyệt | Không đổi mã |
+
+**Để lại cho Task 15**
+
+| Phần | Chuẩn bị sẵn |
+|---|---|
+| Dựng, đọc sổ Excel | `makeWorkbook`, `readWorkbook`, `ExcelCell` ở `e2e/real/fixture.ts` |
+| Tải tệp trên màn | `captureDownload`. Task 15 dùng hàm này để xuất trên màn |
+| Thao tác EQ-03 | `excel.fixture.ts` |
+| Nhãn thật | Tiêu đề "Nhập thiết bị". Nút "Chạy thử", "Nhập thật", "Xuất Excel". Nhập thật có hộp xác nhận, nút gửi cũng là "Nhập thật" |
+| Chế độ mặc định | `ALL_OR_NOTHING` (QĐ-d). Ca Q2 có một dòng sai trạm thì nút nhập thật bị khóa |
+| GET của EQ-03 khi mở màn | 0 GET nghiệp vụ |
+
+#### 14. Câu hỏi và phần chưa kiểm được
+
+Không còn câu hỏi nghiệp vụ.
+
+**Chưa kiểm được**
+
+- Chưa chạy kiểm thử, biên dịch hay e2e nào khi viết kế hoạch. Đối chứng suy từ mã.
+- Trợ giúp e2e của 13B **(13B)** chưa có mã lúc viết. So lại tên trước khi giao.
+- `response.body()` của phản hồi được đọc thành Blob, và sự kiện `download` của object URL, chưa thử trên Playwright của kho. Mặc định Playwright vẫn ghi tệp tạm rồi `download.delete()` mới xóa. Nếu coi vậy là "ra đĩa" thì phải tạo context với `acceptDownloads: false` và thử lại sự kiện.
+- Tệp 11 MB đi qua proxy của `vite preview` có thể bị ngắt trước khi nhận 413. Khi đó ca 14-E2 gọi thẳng cổng API.
+- Chưa đo thời gian dựng tệp 20.001 dòng qua IPC (giới hạn 30 giây).
+- jsdom có phát lại sự kiện khi chọn cùng tệp hay không: ca 14-N3 có thể phải chuyển sang e2e.
 
 ---
 
@@ -3406,7 +4404,7 @@ Không còn câu nào. Câu về ô ghi tên mức đã ngừng đã chốt 24/1
 
 Trưởng nhóm lập bảng **ĐẠT / CHƯA ĐẠT** cho từng dòng, kèm liên kết PR, lần chạy CI, ca kiểm và ảnh. Kết luận **ĐẠT** khi đủ mọi dòng. Còn thiếu bằng chứng hoặc quyết định chặn thì ghi **CHƯA ĐẠT**, nêu rõ task, lỗi và bước tiếp.
 
-- 19/19 task đã gộp vào `dev` (vẫn 15 màn), gồm hai PR máy chủ (Task 1, 8V), một PR khung dùng chung (Task 7K), hai PR riêng cho AD-02 (Task 7A), AD-06 (Task 7B), hai PR cho AD-01 (Task 8A, 8B) và một PR cho EQ-01 (Task 12), bốn PR cho EQ-02 (Task 13: 13V #167, 13N #173, 13A, 13B). Không còn lỗi **Phải sửa**.
+- 19/19 task đã gộp vào `dev` (vẫn 15 màn), gồm hai PR máy chủ (Task 1, 8V), một PR khung dùng chung (Task 7K), hai PR riêng cho AD-02 (Task 7A), AD-06 (Task 7B), hai PR cho AD-01 (Task 8A, 8B) và một PR cho EQ-01 (Task 12), bốn PR cho EQ-02 (Task 13: 13V #167, 13N #173, 13A, 13B), hai PR cho EQ-03 (Task 14: 14A, 14B). Không còn lỗi **Phải sửa**.
 - Trên cùng commit `dev`, bốn job `check`, `web`, `api-postgres`, `quet-bao-mat` xanh. Dán kết quả lint, typecheck, build, test, 70/70 thư, design:lint, test:build, e2e demo và e2e thật. Ghi số qua/tổng từng bộ, giải thích ca chỉ chạy trên PostgreSQL. Không có lỗi chưa xử lý.
 - 15/15 màn chạy với API thật. Có bảng đối chiếu quyền, cả vi/en, ít nhất 30 ảnh cuối đợt ở hai khổ. Kiểm bốn chiều rộng theo quy ước. Kiểm Q3 cho COORD ở CU-01, CU-02, Q4 giữ tham chiếu khi thiếu quyền và Q5 chỉ lưu bộ lọc trong danh sách trắng. Luồng liên màn Task 15 và các ca từ chối đều qua.
 - Task 1 nâng cấp theo Q1 thu hồi phiên cũ một lần, giữ mốc đã thu hồi. Việc 35 qua hai chiều, nguồn ghi đúng, APP không lấy được giá và BIOS. #53 mục 6 kiểm riêng hai vế `username` dạng email, chỉ che khi thiếu `user.manage`. AD-05 đúng phạm vi việc 34. Không lộ dữ liệu khi đổi người hoặc đổi quyền. D38 và D45 qua cả UI lẫn API.
