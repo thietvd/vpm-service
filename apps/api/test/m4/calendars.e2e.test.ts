@@ -372,18 +372,17 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
       },
     ]);
 
-    // 5. Sending base_version: 1 again -> 409 STALE_VERSION
-    const staleHolRes = await request(server)
-      .put('/api/v1/sla/holidays')
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({
-        calendar_id: v1.id,
-        base_version: 1,
-        holidays: [{ date: '2027-04-30', name: '30/4' }],
-      });
+    // 5. Latest id with an old base_version -> 409 STALE_VERSION
+    const staleHolRes = await send('put', '/api/v1/sla/holidays', {
+      calendar_id: v2.id,
+      base_version: 1,
+      holidays: [{ date: '2027-04-30', name: '30/4' }],
+    });
     expect(staleHolRes.status).toBe(409);
-    expect((staleHolRes.body as { code: string }).code).toBe('STALE_VERSION');
+    expect(staleHolRes.body).toMatchObject({
+      code: 'STALE_VERSION',
+      details: { current_version: 2 },
+    });
 
     // 6. No-op PUT with identical hours & normalized holidays (no effective_from) -> no new version, no audit rows
     const auditBeforeNoop = await testApp.db
@@ -1310,6 +1309,35 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     expect(res.status).toBe(409);
     expect(res.body).toMatchObject({ code: 'STALE_VERSION', details: { current_version: 2 } });
     expect(await calendarState(customerId)).toEqual(before);
+  });
+
+  it('id mới nhất kèm base_version cũ -> 409 ở cả hai đường, không ghi gì (#154)', async () => {
+    // Mỗi đường một khách hàng: đường này ghi nhầm không được làm đường kia bị chặn thay.
+    const cal = await createTwoVersions('Old Version Calendar Bank', baseHours);
+    const hol = await createTwoVersions('Old Version Holidays Bank', baseHours);
+    const calBefore = await calendarState(cal.customerId);
+    const calRes = await send('put', `/api/v1/sla/calendars/${cal.v2.id}`, {
+      ...newHours,
+      base_version: 1,
+    });
+    const calAfter = await calendarState(cal.customerId);
+    const holBefore = await calendarState(hol.customerId);
+    const holRes = await send('put', '/api/v1/sla/holidays', {
+      calendar_id: hol.v2.id,
+      base_version: 1,
+      holidays: [{ date: '2027-04-30', name: 'Giải phóng miền Nam' }],
+    });
+    const holAfter = await calendarState(hol.customerId);
+
+    const stale = { code: 'STALE_VERSION', details: { current_version: 2 } };
+    expect({ calendar: calRes.status, holidays: holRes.status }).toEqual({
+      calendar: 409,
+      holidays: 409,
+    });
+    expect(calRes.body).toMatchObject(stale);
+    expect(holRes.body).toMatchObject(stale);
+    expect(calAfter).toEqual(calBefore);
+    expect(holAfter).toEqual(holBefore);
   });
 
   it('[Hồi quy] id và base_version mới nhất vẫn ghi được: sửa lịch giữ ngày lễ, sửa ngày lễ giữ giờ (#154)', async () => {
