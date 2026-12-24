@@ -556,11 +556,15 @@ export function CustomerConfigPanel() {
           // GET nền phát trước 409 về sau sẽ xóa dấu cũ. Hủy nó trước, vì hủy đưa cache về trạng
           // thái lúc GET bắt đầu, rồi mới đánh dấu cũ. Vẫn giữ khóa gửi trong lúc chờ.
           await queryClient.cancelQueries({ queryKey: targetKey, exact: true });
-          void queryClient.invalidateQueries({
-            queryKey: targetKey,
-            exact: true,
-            refetchType: 'none',
-          });
+          // Thế hệ đã đổi thì khóa này có thể đã dựng lại cho phạm vi mới: không đụng vào cache.
+          // Chỉ màn hay lượt đổi thì vẫn đánh dấu, vì bản trên máy chủ đã đổi thật.
+          if (getScopeGeneration() === expectedScope) {
+            void queryClient.invalidateQueries({
+              queryKey: targetKey,
+              exact: true,
+              refetchType: 'none',
+            });
+          }
           if (!canApplyResult()) {
             return;
           }

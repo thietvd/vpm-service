@@ -523,54 +523,99 @@ describe('SLA-01 CustomerConfigPanel async sync (S1–S8 and denied cleanup)', (
     },
   );
 
-  it('#177: đổi thế hệ trong lúc hủy GET sau 409: vẫn khóa gửi, không báo xung đột', async () => {
-    const pendingUpdate = createDeferred<ScopedWriteResult<SlaConfigDto>>();
-    const updateMock = vi.fn(() => pendingUpdate.promise);
-    let liveScope = 1;
-    const origUseConfigMutation = slaQueries.useSlaConfigMutation;
-    vi.spyOn(slaQueries, 'useSlaConfigMutation').mockImplementation((customerId) => {
-      const real = origUseConfigMutation(customerId);
-      return {
-        ...real,
-        scopeGenAtRender: 1,
-        deps: { ...real.deps, getScopeGeneration: () => liveScope },
-        update: updateMock,
-      };
-    });
-    vi.spyOn(http, 'request').mockImplementation((_m, path) =>
-      path === '/customers' ? Promise.resolve(CUSTOMERS_PAGE) : Promise.resolve(makeConfig(101)),
-    );
-    const { queryClient } = renderPanel();
-    await selectCustomer('Ngân hàng A');
-    await screen.findByTestId('sla-config-running-hours');
-    const cancel = createDeferred<void>();
-    const original = queryClient.cancelQueries.bind(queryClient);
-    vi.spyOn(queryClient, 'cancelQueries').mockImplementation((filters, options) =>
-      filters?.exact === true
-        ? cancel.promise.then(() => original(filters, options))
-        : original(filters, options),
-    );
-    const form = screen.getByTestId('sla-config-form');
-    fireEvent.submit(form);
-    await act(async () => {
-      pendingUpdate.resolve({
-        status: 'error',
-        error: new ApiRequestError(409, 'STALE_VERSION', 'stale'),
+  it.each([
+    { change: 'đổi thế hệ, khóa dựng lại với dữ liệu mới', marked: false, conflict: false },
+    { change: 'màn đã gỡ', marked: true, conflict: false },
+    {
+      change: 'nguồn bị từ chối rồi tải lại nên đã sang lượt nháp khác',
+      marked: true,
+      conflict: false,
+    },
+    { change: 'không có gì đổi', marked: true, conflict: true },
+  ])(
+    '#177: trong lúc hủy GET sau 409 mà $change: vẫn khóa gửi, đánh dấu cũ: $marked, báo xung đột: $conflict',
+    async ({ change, marked, conflict }) => {
+      const CONFIG_KEY = slaKeys.getSlaConfig(ME_ID, 101);
+      const pendingUpdate = createDeferred<ScopedWriteResult<SlaConfigDto>>();
+      const updateMock = vi.fn(() => pendingUpdate.promise);
+      let liveScope = 1;
+      const origUseConfigMutation = slaQueries.useSlaConfigMutation;
+      vi.spyOn(slaQueries, 'useSlaConfigMutation').mockImplementation((customerId) => {
+        const real = origUseConfigMutation(customerId);
+        return {
+          ...real,
+          scopeGenAtRender: 1,
+          deps: { ...real.deps, getScopeGeneration: () => liveScope },
+          update: updateMock,
+        };
       });
-      await pendingUpdate.promise;
-    });
-    fireEvent.submit(form);
-    expectSafe(updateMock.mock.calls.length === 1, 'Đang hủy GET thì vẫn phải khóa gửi');
+      let isDenied = false;
+      vi.spyOn(http, 'request').mockImplementation((_m, path) => {
+        if (path === '/customers') {
+          return Promise.resolve(CUSTOMERS_PAGE);
+        }
+        return isDenied
+          ? Promise.reject(new ApiRequestError(403, 'FORBIDDEN', 'denied'))
+          : Promise.resolve(makeConfig(101));
+      });
+      const { queryClient, unmount } = renderPanel();
+      await selectCustomer('Ngân hàng A');
+      await screen.findByTestId('sla-config-running-hours');
+      const cancel = createDeferred<void>();
+      const original = queryClient.cancelQueries.bind(queryClient);
+      vi.spyOn(queryClient, 'cancelQueries').mockImplementation((filters, options) =>
+        filters?.exact === true
+          ? cancel.promise.then(() => original(filters, options))
+          : original(filters, options),
+      );
+      const form = screen.getByTestId('sla-config-form');
+      fireEvent.submit(form);
+      await act(async () => {
+        pendingUpdate.resolve({
+          status: 'error',
+          error: new ApiRequestError(409, 'STALE_VERSION', 'stale'),
+        });
+        await pendingUpdate.promise;
+      });
+      fireEvent.submit(form);
+      expectSafe(updateMock.mock.calls.length === 1, 'Đang hủy GET thì vẫn phải khóa gửi');
 
-    liveScope = 2;
-    await act(async () => {
-      cancel.resolve();
-      await cancel.promise;
-    });
-    const customerInput = screen.getByRole<HTMLInputElement>('combobox', { name: 'Khách hàng' });
-    await waitForSafe(() => !customerInput.disabled, 'Màn phải xử lý xong kết quả PUT');
-    expectSafe(screen.queryByTestId('stale-load-latest') === null, 'Không được báo xung đột');
-  });
+      const state = () => queryClient.getQueryState(CONFIG_KEY);
+      if (change.startsWith('đổi thế hệ')) {
+        liveScope = 2;
+        act(() => {
+          queryClient.removeQueries({ queryKey: CONFIG_KEY, exact: true });
+          queryClient.setQueryData(CONFIG_KEY, makeConfig(101, { running_hours_per_day: 17 }));
+        });
+      } else if (change === 'màn đã gỡ') {
+        unmount();
+      } else if (change.startsWith('nguồn bị từ chối')) {
+        isDenied = true;
+        await act(() => queryClient.refetchQueries({ queryKey: CONFIG_KEY }));
+        isDenied = false;
+        fireEvent.click(await screen.findByRole('button', { name: 'Thử lại' }));
+        await screen.findByTestId('sla-config-running-hours');
+      }
+      await waitForSafe(
+        () => state()?.status === 'success' && state()?.fetchStatus === 'idle',
+        'Nguồn phải ổn định trước khi hủy xong',
+      );
+      expect(state()?.isInvalidated).toBe(false);
+
+      await act(async () => {
+        cancel.resolve();
+        await cancel.promise;
+      });
+      if (change !== 'màn đã gỡ') {
+        const customerInput = screen.getByRole<HTMLInputElement>('combobox', {
+          name: 'Khách hàng',
+        });
+        await waitForSafe(() => !customerInput.disabled, 'Màn phải xử lý xong kết quả PUT');
+      }
+      expect(state()?.isInvalidated).toBe(marked);
+      expect(screen.queryByTestId('stale-load-latest') !== null).toBe(conflict);
+    },
+  );
 
   it.each([403, 404] as const)(
     '11-16.8a: S8 config GET returning %i evicts config cache and hides form',
