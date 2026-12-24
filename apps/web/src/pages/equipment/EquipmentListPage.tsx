@@ -1,20 +1,33 @@
-import { Card, Group, Pagination, Stack, Text, Title } from '@mantine/core';
+import { Button, Card, Group, Pagination, Stack, Text, Title } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
+import { IconPlus } from '@tabler/icons-react';
 import type { EquipmentExportQuery } from '@vpm/api-client';
-import type { EquipmentListItemDto, ListEquipmentQuery, Page } from '@vpm/shared';
+import type {
+  EquipmentDetailDto,
+  EquipmentListItemDto,
+  ListEquipmentQuery,
+  Page,
+} from '@vpm/shared';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useNavigate } from 'react-router';
 import { ListStates } from '../../components/admin/ListStates';
 import {
   ResponsiveRecords,
+  type ResponsiveRecordAction,
   type ResponsiveRecordColumn,
 } from '../../components/admin/ResponsiveRecords';
 import { ListPreferences } from '../../components/ListPreferences';
 import { equipmentKeys, useListEquipment } from '../../queries/equipment';
+import { useEquipmentCreate } from '../../queries/equipment-detail';
 import { useListPreferences, useListView } from '../../queries/preferences';
+import { useSession } from '../../session/useSession';
 import { useSessionReady } from '../../session/useSessionReady';
 import { tokens } from '../../theme/tokens.gen';
+import { useRecordModal } from '../customers/useRecordModal';
+import { SavedNotice } from '../customers/WriteFeedback';
 import { toSourceState, useDeniedQuery, type SourceState } from '../users/useDeniedQuery';
+import { useSettledQuery } from '../users/useSettledQuery';
 import { formatUserDateTime } from '../users/user-helpers';
 import {
   applyEquipmentFilters,
@@ -33,11 +46,15 @@ import {
   type EquipmentTextDraft,
 } from './equipment-filters';
 import { EquipmentFilters } from './EquipmentFilters';
+import { EquipmentFormModal, type EquipmentFormSubmitPayload } from './EquipmentFormModal';
 import { EquipmentLookup } from './EquipmentLookup';
+import { SerialText } from './SerialText';
 import { useEquipmentCatalogs } from './useEquipmentCatalogs';
+import { useOsCatalog } from './useOsCatalog';
 
 /** Danh sách khi chưa biết phải lọc gì: như đang tải, không hiện bản hay lỗi có sẵn trong cache. */
 const FILTERS_PENDING = {
+  query: { status: 'pending', fetchStatus: 'fetching', dataUpdatedAt: 0, isSuccess: false },
   source: {
     data: undefined,
     isPending: true,
@@ -49,7 +66,9 @@ const FILTERS_PENDING = {
 } as const;
 
 export function EquipmentListPage() {
-  const { t, i18n } = useTranslation(['equipment', 'common']);
+  const { t, i18n } = useTranslation(['equipment', 'equipment-detail', 'common']);
+  const navigate = useNavigate();
+  const { can } = useSession();
   const language = i18n.language;
   const isDesktop = useMediaQuery('(min-width: 48em)', false, { getInitialValueInEffect: false });
   const { ready: sessionReady, userId } = useSessionReady({ permission: 'equipment.view' });
@@ -109,26 +128,52 @@ export function EquipmentListPage() {
     }
   }, [filtersInitialized, remember, appliedQuery]);
 
-  const listDenied = useDeniedQuery(equipmentKeys.listEquipment(userId, appliedQuery));
+  const listKey = equipmentKeys.listEquipment(userId, appliedQuery);
+  const listDenied = useDeniedQuery(listKey);
   const isDenied = listDenied.deniedError !== null;
   const equipmentQuery = useListEquipment(
     appliedQuery,
     sessionReady && filtersInitialized && !isDenied,
   );
-  const { source: list, error: listError } = filtersInitialized
+  // Truy vấn chưa bật vẫn trả bản trong cache, nên mở hộp và xác nhận tải lại cũng lấy từ đây.
+  const {
+    source: list,
+    error: listError,
+    query: listQuery,
+  } = filtersInitialized
     ? {
         source: toSourceState(equipmentQuery, listDenied),
         error: listDenied.deniedError ?? equipmentQuery.error,
+        query: equipmentQuery,
       }
     : FILTERS_PENDING;
+  const settledList = useSettledQuery<Page<EquipmentListItemDto>>(listKey);
+
+  const createEquipment = useEquipmentCreate();
+  const record = useRecordModal<EquipmentDetailDto>({
+    queryKey: listKey,
+    query: listQuery,
+    isDenied,
+    write: createEquipment,
+  });
+  const { modal } = record;
+  // Danh sách không cần hệ điều hành, nên chỉ đọc khi mở hộp.
+  const os = useOsCatalog(sessionReady && modal !== null);
 
   const items = list.data?.items ?? [];
   const total = list.data?.total ?? 0;
   const page = appliedQuery.page ?? 1;
   const totalPages = Math.max(1, Math.ceil(total / EQUIPMENT_PAGE_SIZE));
   const isPastLastPage = list.isReady && page > totalPages;
-  // Đang tải hay tạm dừng thì tổng đang có là bản cũ của trang này, chưa được lùi theo nó.
-  if (isPastLastPage && equipmentQuery.fetchStatus === 'idle') {
+  // Đang mở hộp mà đổi trang thì nguồn của hộp đổi theo, nên chờ đóng hộp rồi mới lùi. Tổng cũ thì
+  // chưa được lùi theo: `settledList` loại bản đã bị đánh dấu cũ. Lần dựng đầu của một trang còn trong
+  // cache thì GET chưa bắt đầu nên `settledList` vẫn có bản cũ, chỉ `fetchStatus` của hook biết là sắp tải.
+  if (
+    isPastLastPage &&
+    equipmentQuery.fetchStatus === 'idle' &&
+    settledList !== undefined &&
+    modal === null
+  ) {
     setAppliedQuery((prev) => ({ ...prev, page: totalPages }));
   }
 
@@ -147,6 +192,25 @@ export function EquipmentListPage() {
   const changePage = (next: number) => {
     listDenied.retry();
     setAppliedQuery((prev) => ({ ...prev, page: next }));
+  };
+
+  const openDetail = (id: number) => void navigate(`/thiet-bi/${id}`);
+  // Theo `saved` chứ không trong callback của lệnh ghi: `saved` mất khi đổi phạm vi.
+  const savedId = record.saved?.id ?? null;
+  useEffect(() => {
+    if (savedId !== null) {
+      void navigate(`/thiet-bi/${savedId}`);
+    }
+  }, [savedId, navigate]);
+
+  const submitCreate = (payload: EquipmentFormSubmitPayload) => {
+    if (payload.kind !== 'create') {
+      return;
+    }
+    const { openSeq, input } = payload;
+    void record.submit({ openSeq, targetId: null }, (expectedScope) =>
+      createEquipment.create({ input, expectedScope }),
+    );
   };
 
   const columnOptions = useMemo(
@@ -179,7 +243,7 @@ export function EquipmentListPage() {
         key: 'serial_no',
         header: t('equipment:fields.serial_no'),
         mobile: 'title',
-        render: (item) => item.serial_no,
+        render: (item) => <SerialText value={item.serial_no} />,
       },
       ...EQ01_COLUMNS.filter((col) => prefs.columns.includes(col)).map(
         (col): ResponsiveRecordColumn<EquipmentListItemDto> => ({
@@ -191,6 +255,15 @@ export function EquipmentListPage() {
       ),
     ];
   }, [t, language, prefs.columns, statusItems, serviceItems, typeItems, lineItems]);
+
+  const rowActions: ResponsiveRecordAction<EquipmentListItemDto>[] = [
+    {
+      key: 'open',
+      label: t('equipment:lookup.open'),
+      ariaLabel: (item) => t('equipment:lookup.openItem', { serial: item.serial_no }),
+      onClick: (item) => openDetail(item.id),
+    },
+  ];
 
   const hasFilters = hasEquipmentFilters(appliedQuery);
 
@@ -210,10 +283,30 @@ export function EquipmentListPage() {
             filters={pickPreferenceFilters(appliedQuery)}
             onReset={clearFilters}
           />
+          {/* Khách hàng là bắt buộc khi tạo, nên thiếu quyền xem khách thì không tạo được. */}
+          {can('equipment.manage') && can('customer.view') ? (
+            <Button
+              type="button"
+              className="vpm-touch-control"
+              disabled={record.isLocked}
+              leftSection={<IconPlus size={16} aria-hidden="true" />}
+              onClick={() => record.open({ kind: 'create' })}
+            >
+              {t('equipment-detail:create')}
+            </Button>
+          ) : null}
         </Group>
       </Group>
 
-      <EquipmentLookup catalogs={catalogs} />
+      {/* Tạo xong thì sang chi tiết ngay, nên ở đây chỉ báo khi chưa đọc lại được danh sách. */}
+      <SavedNotice
+        name={null}
+        needsReload={record.needsReload}
+        onReload={list.retry}
+        onDismiss={record.dismissSaved}
+      />
+
+      <EquipmentLookup catalogs={catalogs} onOpen={openDetail} />
 
       <Card style={{ backgroundColor: tokens.colors.surface, borderColor: tokens.colors.border }}>
         <Stack gap="md">
@@ -252,7 +345,9 @@ export function EquipmentListPage() {
             getKey={(item) => item.id}
             getTestId={(item) => `equipment-row-${item.id}`}
             columns={columns}
-            minTableWidth={1680}
+            actions={rowActions}
+            actionsHeader={t('equipment:lookup.actionsHeader')}
+            minTableWidth={1820}
           />
           {totalPages > 1 ? (
             <Group justify={isDesktop ? 'flex-end' : 'center'}>
@@ -273,6 +368,22 @@ export function EquipmentListPage() {
           ) : null}
         </Stack>
       </ListStates>
+
+      {/* Ngoài ListStates, để danh sách lỗi không gỡ hộp đang nhập. */}
+      {modal !== null ? (
+        <EquipmentFormModal
+          key={modal.openSeq}
+          target={modal}
+          catalogs={catalogs}
+          os={os}
+          conflict={null}
+          isSubmitting={record.isSaving}
+          submitError={record.submitError}
+          onLatestLoaded={() => record.latestLoaded(modal.openSeq)}
+          onClose={() => record.close(modal.openSeq)}
+          onSubmit={submitCreate}
+        />
+      ) : null}
     </Stack>
   );
 }
