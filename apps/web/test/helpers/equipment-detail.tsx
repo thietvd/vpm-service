@@ -8,7 +8,7 @@ import type {
   EquipmentModuleNodeDto,
   UserPreferenceDto,
 } from '@vpm/shared';
-import { render } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import { useEffect, type ComponentType } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router';
@@ -282,6 +282,14 @@ export function mockEquipmentDetailApi({
     /** Người khác vừa sửa: thay bản cùng id máy chủ đang giữ. Không đụng cache của màn. */
     setDetail: save,
   };
+}
+
+/** Giá trị đứng ngay sau nhãn trong một khối của EQ-02. `null` là khối không có mục đó. */
+export function factOf(panelTestId: string, label: string): string | null {
+  const found = Array.from(screen.getByTestId(panelTestId).querySelectorAll('p')).find(
+    (item) => item.textContent === label,
+  );
+  return found?.nextElementSibling?.textContent ?? null;
 }
 
 type EquipmentView = ReturnType<typeof renderEquipment>;
