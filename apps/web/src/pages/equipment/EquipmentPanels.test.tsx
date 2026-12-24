@@ -77,7 +77,7 @@ function renderBasic(
 /** Mỗi mục: nhãn và giá trị phải hiện. */
 function expectFacts(panelTestId: string, facts: readonly (readonly [string, string])[]): void {
   for (const [label, value] of facts) {
-    expectSafe(factOf(panelTestId, label) === value, `Mục "${label}" phải hiện đúng giá trị`);
+    expectSafe(factOf(panelTestId, label) === value, 'Mỗi mục của khối phải hiện đúng giá trị');
   }
 }
 
