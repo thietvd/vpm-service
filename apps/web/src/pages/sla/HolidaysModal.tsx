@@ -204,6 +204,8 @@ export function HolidaysModal({
   const [seenError, setSeenError] = useState<unknown>(null);
   const [checkedRows, setCheckedRows] = useState<readonly HolidayRow[] | null>(null);
   const newRowSeqRef = useRef(0);
+  // Từ lần Lưu báo lỗi kiểm tra tới khi ghép hoặc bỏ, lỗi trùng ngày theo sát các dòng.
+  const [tracksDuplicates, setTracksDuplicates] = useState(false);
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const flow = useStaleFlow<WorkCalendarDto>(staleDetectedSeq, onLoadLatest);
 
@@ -215,23 +217,21 @@ export function HolidaysModal({
   if (form !== null && isKeepExpired(form.choice, form.base, new Date())) {
     setForm({ ...form, choice: defaultEffectiveChoice(form.base, new Date()), choiceReset: true });
   }
-  // Đổi ngày hoặc xóa dòng: dòng hết trùng thì hết lỗi trùng, lỗi khác giữ nguyên.
+  // Đổi ngày hoặc xóa dòng: lỗi trùng ngày là đúng các dòng đang trùng, lỗi khác giữ nguyên.
   if (form !== null && form.rows !== checkedRows) {
     setCheckedRows(form.rows);
-    const built = buildHolidaysUpdate(form.rows, form.base, form.choice, new Date());
-    const stillDuplicate = new Set(
-      built.ok
-        ? []
-        : form.rows
-            .filter((row, index) => built.errors[`holidays.${index}.date`] === DUPLICATE_ERROR)
-            .map((row) => `${row.key}.date`),
-    );
-    const resolved = Object.keys(clientErrors).filter(
-      (key) => clientErrors[key] === DUPLICATE_ERROR && !stillDuplicate.has(key),
-    );
-    if (resolved.length > 0) {
+    if (tracksDuplicates) {
+      const built = buildHolidaysUpdate(form.rows, form.base, form.choice, new Date());
+      const duplicates = form.rows
+        .filter(
+          (_row, index) => !built.ok && built.errors[`holidays.${index}.date`] === DUPLICATE_ERROR,
+        )
+        .map((row) => [`${row.key}.date`, DUPLICATE_ERROR] as const);
       setClientErrors((prev) =>
-        Object.fromEntries(Object.entries(prev).filter(([key]) => !resolved.includes(key))),
+        Object.fromEntries([
+          ...Object.entries(prev).filter(([, error]) => error !== DUPLICATE_ERROR),
+          ...duplicates,
+        ]),
       );
     }
   }
@@ -373,6 +373,7 @@ export function HolidaysModal({
   };
 
   const handleResolve = (date: string, choice: StaleResolutionChoice) => {
+    setTracksDuplicates(false);
     const { phase } = flow;
     // Lượt chọn đã kết thúc khi người dùng sửa tiếp sau khi chọn hết.
     const conflict =
@@ -412,6 +413,7 @@ export function HolidaysModal({
     }
     setClientErrors({});
     setSentRowKeys(rowKeys);
+      setTracksDuplicates(true);
     onSubmit({ kind: 'holidays', openSeq, input: built.input });
   };
 

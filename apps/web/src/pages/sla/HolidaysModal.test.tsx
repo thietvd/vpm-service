@@ -347,6 +347,24 @@ describe('SLA-02 HolidaysModal: sửa danh sách ngày lễ', () => {
     ]);
   });
 
+  it('R-09: sau khi Lưu báo lỗi, đổi dòng trùng sang ngày khác vẫn trùng thì vẫn báo, hết trùng thì hết báo', async () => {
+    await openHolidays({ holidays: [TET] });
+    addRow(2, '2027-01-02', 'Dòng hai');
+    addRow(3, '2027-01-01', 'Dòng ba');
+    const invalidDates = () => [1, 2, 3].map((index) => isInvalid(date(index)));
+    expect(invalidDates()).toStrictEqual([false, false, false]);
+    fireEvent.click(button('Lưu'));
+    expect(invalidDates()).toStrictEqual([false, false, true]);
+    change('sla-holiday-date-3', '2027-01-02');
+    expect(invalidDates()).toStrictEqual([false, false, true]);
+    expectSafe(pageHas('Ngày lễ bị trùng với dòng phía trên'), 'Dòng còn trùng phải còn câu lỗi');
+    change('sla-holiday-date-3', '2027-01-03');
+    expect(invalidDates()).toStrictEqual([false, false, false]);
+    // Đã hết lỗi rồi lại trùng: vẫn báo ngay, vì lần Lưu gần nhất đã báo lỗi.
+    change('sla-holiday-date-2', '2027-01-01');
+    expect(invalidDates()).toStrictEqual([false, true, false]);
+  });
+
   it('11-F9: đủ 500 dòng thì khóa nút thêm, xóa một dòng thì mở lại', async () => {
     const holidays = Array.from({ length: 500 }, (_, index) => {
       const day = new Date(Date.UTC(2027, 0, 1 + index)).toISOString().slice(0, 10);
@@ -485,6 +503,24 @@ describe('SLA-02 HolidaysModal: sửa danh sách ngày lễ', () => {
         expect(server.writes).toHaveLength(1);
       },
     );
+
+    it('R-09: đã báo lỗi kiểm tra rồi ghép bản mới thì trùng ngày chỉ báo lại sau lần Lưu kế tiếp', async () => {
+      const { server } = await openHolidays();
+      addRow(3, '2027-01-01', 'Trùng ngày');
+      fireEvent.click(button('Lưu'));
+      expect(isInvalid(date(3))).toBe(true);
+      change('sla-holiday-date-3', '2027-05-01');
+      server.apply(41, 3, { holidays: [TET] });
+      fireEvent.click(button('Lưu'));
+      await screen.findByTestId('stale-load-latest');
+      await loadLatest();
+      fireEvent.click(screen.getByTestId('stale-merge'));
+      change('sla-holiday-date-2', '2027-01-01');
+      expect(isInvalid(date(2))).toBe(false);
+      fireEvent.click(button('Lưu'));
+      expect(isInvalid(date(2))).toBe(true);
+      expect(server.writes).toHaveLength(1);
+    });
 
     it('11-11.4: bỏ phần tôi sửa thì các dòng theo bản mới, 0 PUT thêm', async () => {
       const { server } = await conflict([holiday('2027-01-01', 'Tên của họ')]);
