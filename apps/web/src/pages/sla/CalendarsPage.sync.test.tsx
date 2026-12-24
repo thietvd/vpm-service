@@ -563,6 +563,52 @@ describe('SLA-02 CalendarsPage: kiểm ngay trước khi ghi và vòng đời h�
     },
   );
 
+  it.each(KINDS)(
+    'U-03: %s: có nháp mà nguồn đang tải thì báo đang tải, nút khóa; GET lỗi thì yêu cầu tải lại, vi/en',
+    async (kind) => {
+      const server = startServer([makeCalendar()]);
+      const { queryClient } = renderPage();
+      await openKind(kind);
+      const unavailable =
+        kind === 'create'
+          ? { vi: 'Chưa có danh sách lịch mới nhất', en: 'The latest calendar list is not' }
+          : { vi: 'Chưa có bản mới nhất của lịch này', en: 'The latest version of this calendar' };
+      /** Câu trong khối Tải lại, cùng trạng thái khóa của nút. */
+      const block = () => {
+        const retry = screen.queryByTestId<HTMLButtonElement>('sla-calendar-retry-base');
+        const text = retry?.closest('[role="alert"]')?.textContent ?? '';
+        return { has: (part: string) => text.includes(part), locked: retry?.disabled };
+      };
+      const isLoading = (loading: string, reload: string) =>
+        block().has(loading) && !block().has(reload) && block().locked === true;
+      const isUnavailable = (loading: string, reload: string) =>
+        block().has(reload) && !block().has(loading) && block().locked === false;
+      const switchTo = (lang: 'vi' | 'en') =>
+        act(async () => {
+          await i18n.changeLanguage(lang);
+        });
+
+      const get = createDeferred<WorkCalendarDto[]>();
+      server.nextGets.push(() => get.promise);
+      act(() => {
+        void queryClient.refetchQueries({ queryKey: LIST_KEY });
+      });
+      await waitForSafe(() => block().locked !== undefined, 'Phải hiện khối Tải lại');
+      expectSafe(isLoading('Đang tải...', unavailable.vi), 'Đang tải: câu vi và nút khóa');
+      await switchTo('en');
+      expectSafe(isLoading('Loading...', unavailable.en), 'Đang tải: câu en và nút khóa');
+
+      await act(async () => {
+        get.reject(new ApiRequestError(500, 'INTERNAL_ERROR', 'raw 500'));
+        await get.promise.catch(() => undefined);
+      });
+      await waitForSafe(() => block().locked === false, 'GET lỗi thì nút Tải lại phải mở');
+      expectSafe(isUnavailable('Loading...', unavailable.en), 'GET lỗi: câu en, nút bấm được');
+      await switchTo('vi');
+      expectSafe(isUnavailable('Đang tải...', unavailable.vi), 'GET lỗi: câu vi, nút bấm được');
+    },
+  );
+
   it.each(['hours', 'holidays'] as const)(
     '11-16.1d: %s: lịch không còn trong danh sách ngay trước khi gửi thì 0 lệnh ghi',
     async (kind) => {

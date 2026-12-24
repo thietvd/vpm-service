@@ -310,6 +310,7 @@ export function CalendarFormModal({
     }
   };
 
+  const isReloading = baseStatus === 'loading';
   const renderReload = (message: string) => (
     <AdminAlert
       variant="warning"
@@ -319,13 +320,15 @@ export function CalendarFormModal({
           variant="default"
           className="vpm-touch-control"
           data-testid="sla-calendar-retry-base"
+          loading={isReloading}
+          disabled={isReloading}
           onClick={onRetryBase}
         >
           {t('common:retry')}
         </Button>
       }
     >
-      {message}
+      {isReloading ? t('common:loading') : message}
     </AdminAlert>
   );
 

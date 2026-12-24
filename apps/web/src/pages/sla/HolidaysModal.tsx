@@ -204,9 +204,9 @@ export function HolidaysModal({
   const [dismissedError, setDismissedError] = useState<unknown>(null);
   const [seenError, setSeenError] = useState<unknown>(null);
   const [checkedRows, setCheckedRows] = useState<readonly HolidayRow[] | null>(null);
-  const newRowSeqRef = useRef(0);
   // Từ lần Lưu báo lỗi kiểm tra tới khi ghép hoặc bỏ, lỗi trùng ngày theo sát các dòng.
   const [tracksDuplicates, setTracksDuplicates] = useState(false);
+  const newRowSeqRef = useRef(0);
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const flow = useStaleFlow<WorkCalendarDto>(staleDetectedSeq, onLoadLatest);
 
@@ -373,12 +373,12 @@ export function HolidaysModal({
     });
     showYear(null);
     setClientErrors({});
+    setTracksDuplicates(false);
     setDismissedError(submitError);
     flow.finishReplace(conflicts);
   };
 
   const handleResolve = (date: string, choice: StaleResolutionChoice) => {
-    setTracksDuplicates(false);
     const { phase } = flow;
     // Lượt chọn đã kết thúc khi người dùng sửa tiếp sau khi chọn hết.
     const conflict =
@@ -413,12 +413,12 @@ export function HolidaysModal({
     if (!built.ok) {
       const errors = errorsByRow(built.errors, rowKeys);
       setClientErrors({ ...errors.rest, ...errors.rows });
+      setTracksDuplicates(true);
       revealErrors(errors.rows);
       return;
     }
     setClientErrors({});
     setSentRowKeys(rowKeys);
-      setTracksDuplicates(true);
     onSubmit({ kind: 'holidays', openSeq, input: built.input });
   };
 
@@ -429,6 +429,7 @@ export function HolidaysModal({
   const rowError = (row: HolidayRow, field: RowField) =>
     clientError(`${row.key}.${field}`) ?? serverErrors.rows[`${row.key}.${field}`];
 
+  const isReloading = baseStatus === 'loading';
   const renderReload = () => (
     <AdminAlert
       variant="warning"
@@ -438,13 +439,15 @@ export function HolidaysModal({
           variant="default"
           className="vpm-touch-control"
           data-testid="sla-calendar-retry-base"
+          loading={isReloading}
+          disabled={isReloading}
           onClick={onRetryBase}
         >
           {t('common:retry')}
         </Button>
       }
     >
-      {t('sla:calendars.form.baseUnavailable')}
+      {t(isReloading ? 'common:loading' : 'sla:calendars.form.baseUnavailable')}
     </AdminAlert>
   );
 
