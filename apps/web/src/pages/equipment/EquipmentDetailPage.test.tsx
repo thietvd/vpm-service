@@ -1,4 +1,3 @@
-import type { Permission } from '@vpm/shared';
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import { describe, it } from 'vitest';
 import { expectSafe } from '../../../e2e/helpers-core';
@@ -24,10 +23,14 @@ import {
   setupEquipmentTests,
 } from '../../../test/helpers/equipment';
 import {
+  DETAIL_KEY,
+  DETAIL_PATH,
+  DETAIL_PERMISSIONS as FULL,
   factOf,
   mockEquipmentDetailApi,
+  openDetailPage as openPage,
   renderEquipmentDetail,
-  type DetailMockOptions,
+  shownPanels,
 } from '../../../test/helpers/equipment-detail';
 import {
   biosCanary,
@@ -40,16 +43,6 @@ import { waitForSafe } from '../../../test/helpers/safe-dom';
 import i18n from '../../i18n';
 import { parseEquipmentId } from './EquipmentDetailPage';
 
-const FULL: Permission[] = [
-  'equipment.view',
-  'equipment.manage',
-  'equipment.view_sensitive',
-  'contact.manage',
-  'customer.view',
-  'sla.manage',
-];
-const DETAIL_PATH = '/equipment/101';
-const DETAIL_KEY = ['equipment', 'getEquipment', 5, 101];
 const CHILD_PATHS = ['/equipment/101/modules', '/equipment/101/tickets', '/equipment/101/log'];
 const EDIT = 'Sửa thiết bị';
 const MANAGE_CONTACTS = 'Gắn liên hệ';
@@ -57,25 +50,7 @@ const VIEW_BIOS = 'Xem mật khẩu BIOS';
 const SERVER_ERROR = 'Máy chủ gặp sự cố. Vui lòng thử lại sau.';
 
 const PANELS = ['basic', 'install', 'contacts', 'modules', 'parts', 'tickets', 'log'];
-const shownPanels = () =>
-  Array.from(document.querySelectorAll('section[data-testid^="equipment-"]'), (item) =>
-    item.getAttribute('data-testid')!.replace('equipment-', ''),
-  );
 const panelText = (name: string) => screen.getByTestId(`equipment-${name}`).textContent ?? '';
-
-async function openPage(
-  options: DetailMockOptions = {},
-  {
-    permissions = FULL,
-    queryClient = createTestQueryClient(),
-  }: { permissions?: Permission[]; queryClient?: ReturnType<typeof createTestQueryClient> } = {},
-) {
-  const api = mockEquipmentDetailApi(options);
-  const view = renderEquipmentDetail({ session: equipmentSession(permissions), queryClient });
-  await waitForSafe(() => shownPanels().length === 7, 'Trang phải dựng đủ bảy khối');
-  await settle();
-  return { ...api, ...view };
-}
 
 describe('EquipmentDetailPage: hiển thị', () => {
   setupEquipmentTests();

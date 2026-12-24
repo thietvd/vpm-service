@@ -6,6 +6,7 @@ import type {
   EquipmentDetailDto,
   EquipmentListItemDto,
   EquipmentModuleNodeDto,
+  Permission,
   UserPreferenceDto,
 } from '@vpm/shared';
 import { render, screen } from '@testing-library/react';
@@ -24,17 +25,20 @@ import {
   makeContact,
   makeCustomer,
   NOT_HANDLED,
+  settle,
   type Captured,
   type CustomerHandler,
 } from './customers';
 import {
   CATALOG_ITEMS,
   equipmentSession,
+  ME_ID,
   mockEquipmentApi,
   type renderEquipment,
 } from './equipment';
 import { makeEquipmentDetail, OS_ITEMS } from './equipment-form';
 import { createTestQueryClient } from './query';
+import { waitForSafe } from './safe-dom';
 import type { FakeSessionController } from './session';
 
 export interface DetailMockOptions {
@@ -353,3 +357,40 @@ export function renderEquipmentDetail({
   );
   return { ...view, session, queryClient, router: () => probe! };
 }
+
+/** Đủ mọi quyền mà EQ-02 dùng tới. */
+export const DETAIL_PERMISSIONS: Permission[] = [
+  'equipment.view',
+  'equipment.manage',
+  'equipment.view_sensitive',
+  'contact.manage',
+  'customer.view',
+  'sla.manage',
+];
+export const DETAIL_PATH = '/equipment/101';
+export const DETAIL_KEY = ['equipment', 'getEquipment', ME_ID, 101];
+
+/** Tên các khối đang hiện, theo thứ tự trên trang. */
+export const shownPanels = () =>
+  Array.from(document.querySelectorAll('section[data-testid^="equipment-"]'), (item) =>
+    item.getAttribute('data-testid')!.replace('equipment-', ''),
+  );
+
+/** Mở màn máy 101 và chờ mọi khối đọc xong. */
+export async function openDetailPage(
+  options: DetailMockOptions = {},
+  {
+    permissions = DETAIL_PERMISSIONS,
+    queryClient = createTestQueryClient(),
+  }: { permissions?: Permission[]; queryClient?: QueryClient } = {},
+) {
+  const api = mockEquipmentDetailApi(options);
+  const view = renderEquipmentDetail({ session: equipmentSession(permissions), queryClient });
+  await waitForSafe(() => shownPanels().length === 7, 'Trang phải dựng đủ bảy khối');
+  await settle();
+  return { ...api, ...view };
+}
+
+/** Các yêu cầu đã gửi, dạng `GET /equipment/101`. */
+export const trafficOf = (requests: readonly Captured[]) =>
+  requests.map(({ method, path }) => `${method} ${path}`).join();
