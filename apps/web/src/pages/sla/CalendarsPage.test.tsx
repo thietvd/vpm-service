@@ -317,6 +317,18 @@ describe('SLA-02 CalendarsPage: bảng lịch, quyền, nguồn tham chiếu, t�
       scopes.textContent?.includes('Thiếu quyền Xem khách hàng.') === true,
       'Ô phạm vi phải nêu quyền còn thiếu',
     );
+    await act(async () => {
+      await i18n.changeLanguage('en');
+    });
+    expectSafe(
+      row.textContent?.includes('The customer.view permission is required to see the name') ===
+        true && scopes.textContent?.includes('Missing permission View customers.') === true,
+      'Câu thiếu quyền phải có bản tiếng Anh ở ô khách hàng và ô phạm vi',
+    );
+    expectSafe(!pageHas('Thiếu quyền Xem khách hàng'), 'Tiếng Anh không còn câu tiếng Việt');
+    await act(async () => {
+      await i18n.changeLanguage('vi');
+    });
     expect(customerFieldSpy.renders).toBe(0);
 
     const station = await screen.findByRole<HTMLInputElement>('combobox', { name: 'Trạm' });

@@ -483,6 +483,34 @@ describe('SLA-02 CalendarFormModal: tạo lịch và sửa giờ làm', () => {
       });
     });
 
+    it('R-01: chọn hết rồi sửa một ô giờ thì nút chọn khóa, bấm lại không đổi nháp, Lưu gửi đúng nháp', async () => {
+      const { server } = await conflict({ weekday_end: '19:00' });
+      await loadLatest();
+      fireEvent.click(screen.getByTestId('stale-merge'));
+      const choose = (side: 'mine' | 'theirs') =>
+        screen.getByTestId<HTMLButtonElement>(`stale-choose-${side}-weekday`);
+      fireEvent.click(choose('mine'));
+      fireEvent.click(choose('theirs'));
+      expect(input('sla-calendar-weekday_end').value).toBe('19:00');
+      fireEvent.click(choose('mine'));
+      expect(input('sla-calendar-weekday_end').value).toBe('18:00');
+      fireEvent.click(input('sla-effective-at'));
+      expect([choose('mine').disabled, choose('theirs').disabled]).toStrictEqual([false, false]);
+      fireEvent.click(input('sla-effective-now'));
+      change('sla-calendar-saturday_end', '11:00');
+      expect([choose('mine').disabled, choose('theirs').disabled]).toStrictEqual([true, true]);
+      fireEvent.click(choose('theirs'));
+      expect(input('sla-calendar-weekday_end').value).toBe('18:00');
+      fireEvent.click(button('Lưu'));
+      await dialogClosed();
+      expect(server.writes[1]!.body).toStrictEqual({
+        ...HOURS_BODY,
+        weekday_end: '18:00',
+        saturday_end: '11:00',
+        base_version: 4,
+      });
+    });
+
     it('11-11.4: bỏ phần tôi sửa thì ô nhập theo bản mới, 0 PUT thêm', async () => {
       const { server } = await conflict({ weekday_end: '19:00' });
       await loadLatest();
@@ -556,6 +584,11 @@ describe('SLA-02 CalendarFormModal: tạo lịch và sửa giờ làm', () => {
   });
 
   it('11-13.1: 400 ở weekday_end hiện đúng ô vi/en, giữ nháp, không lộ dữ liệu thô', async () => {
+    /** Câu lỗi gắn với ô giờ kết thúc ngày thường qua `aria-describedby`. */
+    const fieldErrorHas = (text: string) =>
+      (input('sla-calendar-weekday_end').getAttribute('aria-describedby') ?? '')
+        .split(' ')
+        .some((id) => document.getElementById(id)?.textContent?.includes(text) === true);
     const server = startServer([makeCalendar()]);
     server.nextWrites.push(() =>
       Promise.reject(
@@ -573,11 +606,13 @@ describe('SLA-02 CalendarFormModal: tạo lịch và sửa giờ làm', () => {
       'Lỗi phải gắn ở ô giờ kết thúc ngày thường',
     );
     expect(input('sla-calendar-saturday_end').getAttribute('aria-invalid')).not.toBe('true');
-    expectSafe(pageHas('Dữ liệu nhập chưa hợp lệ') && !pageHas('raw'), 'Chỉ hiện câu dịch vi');
+    expectSafe(fieldErrorHas('Dữ liệu nhập chưa hợp lệ'), 'Câu lỗi vi phải ở ô giờ kết thúc');
+    expectSafe(!pageHas('raw'), 'Tiếng Việt không được lộ dữ liệu thô');
     await act(async () => {
       await i18n.changeLanguage('en');
     });
-    expectSafe(!pageHas('Dữ liệu nhập chưa hợp lệ') && !pageHas('raw'), 'Chỉ hiện câu dịch en');
+    expectSafe(fieldErrorHas('The submitted data is invalid'), 'Câu lỗi en phải ở ô giờ kết thúc');
+    expectSafe(!pageHas('Dữ liệu nhập chưa hợp lệ') && !pageHas('raw'), 'Tiếng Anh không lộ dữ liệu thô');
     expect(input('sla-calendar-weekday_end').value).toBe('18:00');
     expect(button('Save').disabled).toBe(false);
   });
@@ -589,11 +624,13 @@ describe('SLA-02 CalendarFormModal: tạo lịch và sửa giờ làm', () => {
         issues: [{ path: ['unknown', 0, 'x'], message: 'raw issue' }],
       }),
       vi: 'Dữ liệu nhập chưa hợp lệ',
+      en: 'The submitted data is invalid',
     },
     {
       name: '404',
       error: new ApiRequestError(404, 'NOT_FOUND', 'raw 404'),
       vi: 'Không tìm thấy dữ liệu yêu cầu',
+      en: 'The requested record was not found',
     },
     {
       name: '429 chờ khóa',
@@ -602,24 +639,28 @@ describe('SLA-02 CalendarFormModal: tạo lịch và sửa giờ làm', () => {
         current_version: 7654321,
       }),
       vi: 'Hệ thống đang bận xử lý dữ liệu liên quan',
+      en: 'The system is busy processing related data',
     },
   ])(
     '11-13.3: $name hiện thông báo chung vi/en, giữ nháp, lưu lại được',
-    async ({ error, vi: text }) => {
+    async ({ error, vi: text, en }) => {
+      const alertHas = (value: string) =>
+        screen.getAllByRole('alert').some((item) => item.textContent?.includes(value) === true);
       const server = startServer([makeCalendar()]);
       server.nextWrites.push(() => Promise.reject(error));
       renderPage();
       await openRow(C, 'Sửa giờ làm');
       change('sla-calendar-weekday_end', '18:00');
       fireEvent.click(button('Lưu'));
-      await waitForSafe(() => pageHas(text), 'Phải hiện câu dịch chung');
+      await waitForSafe(() => alertHas(text), 'Phải hiện câu dịch chung ở vùng lỗi');
       const leaks = () => ['raw', '7654321', 'LOCK_TIMEOUT'].some(pageHas);
       expectSafe(!leaks(), 'Tiếng Việt không được lộ dữ liệu thô');
       expect(input('sla-calendar-weekday_end').value).toBe('18:00');
       await act(async () => {
         await i18n.changeLanguage('en');
       });
-      expectSafe(!pageHas(text) && !leaks(), 'Tiếng Anh phải dịch và không lộ dữ liệu thô');
+      expectSafe(alertHas(en), 'Câu dịch chung en phải ở vùng lỗi');
+      expectSafe(!pageHas(text) && !leaks(), 'Tiếng Anh không lộ dữ liệu thô');
       fireEvent.click(button('Save'));
       await dialogClosed();
       expect(server.writes).toHaveLength(2);

@@ -162,6 +162,9 @@ const input = (testId: string) => screen.getByTestId<HTMLInputElement>(testId);
 const change = (testId: string, value: string) =>
   fireEvent.change(input(testId), { target: { value } });
 const button = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name });
+const pageHas = (text: string) => document.body.textContent?.includes(text) === true;
+const dialogClosed = () =>
+  waitForSafe(() => screen.queryByRole('dialog') === null, 'Lưu xong thì hộp phải đóng');
 
 /** Bấm một thao tác trên dòng của phạm vi `key` khi bảng đã mở khóa. */
 async function openRow(key: string, action: 'Sửa giờ làm' | 'Sửa ngày lễ') {
@@ -208,6 +211,7 @@ const HOURS = {
   theirs: '19:00',
   latest: '20:00',
   path: 'weekday',
+  label: { vi: 'Ngày thường (thứ Hai đến thứ Sáu)', en: 'Weekdays (Monday to Friday)' },
   extra: 'sla-calendar-saturday_end',
   extraValue: '11:00',
   patch: (value: string): Partial<WorkCalendarDto> => ({ weekday_end: value }),
@@ -220,6 +224,7 @@ const HOLIDAYS = {
   theirs: 'Tên của họ',
   latest: 'Tên lần ba',
   path: TET,
+  label: { vi: '01/01/2027', en: '01/01/2027' },
   extra: 'sla-holiday-name-2',
   extraValue: 'Tên sửa thêm',
   patch: (value: string): Partial<WorkCalendarDto> => ({
@@ -376,5 +381,244 @@ describe.each([HOURS, HOLIDAYS])('SLA-02 vòng đời xung đột của hộp $n
     server.nextGets.push(() => Promise.reject(new ApiRequestError(403, 'FORBIDDEN', 'raw denied')));
     fireEvent.click(screen.getByTestId('stale-load-latest'));
     await waitForSafe(() => screen.queryByRole('dialog') === null, '403 thì phải đóng hộp');
+  });
+
+  /** Ghép xong và chọn "Giữ của tôi" cho mục xung đột, chưa sửa thêm gì. */
+  async function resolveMine() {
+    const view = await conflict();
+    await loadLatest();
+    fireEvent.click(screen.getByTestId('stale-merge'));
+    fireEvent.click(await screen.findByTestId(`stale-choose-mine-${box.path}`));
+    return view;
+  }
+
+  const choiceButtons = () =>
+    [`stale-choose-mine-${box.path}`, `stale-choose-theirs-${box.path}`].map(
+      (id) => screen.getByTestId<HTMLButtonElement>(id).disabled,
+    );
+
+  it('R-01: chọn hết rồi sửa tiếp thì nút chọn khóa, callback chọn giữ từ trước không đổi nháp', async () => {
+    const { server } = await resolveMine();
+    // Chưa sửa gì: vẫn đổi lựa chọn được.
+    expect(choiceButtons()).toStrictEqual([false, false]);
+    const oldChoose = panelSpy.props!.onResolveConflict;
+    change(box.extra, box.extraValue);
+    expect(choiceButtons()).toStrictEqual([true, true]);
+    expectSafe(screen.queryByTestId('stale-version-panel') !== null, 'Khối xung đột còn để đối chiếu');
+    act(() => oldChoose(box.path, 'theirs'));
+    expect(input(box.field).value).toBe(box.mine);
+    expect(input(box.extra).value).toBe(box.extraValue);
+    expect(button('Lưu').disabled).toBe(false);
+    expect(server.writes).toHaveLength(1);
+  });
+
+  it('R-01: callback chọn của lần dựng sau khi đã sửa tiếp cũng không đổi nháp', async () => {
+    const { server } = await resolveMine();
+    change(box.extra, box.extraValue);
+    const freshChoose = panelSpy.props!.onResolveConflict;
+    act(() => freshChoose(box.path, 'theirs'));
+    expect(input(box.field).value).toBe(box.mine);
+    expect(input(box.extra).value).toBe(box.extraValue);
+    expect(server.writes).toHaveLength(1);
+  });
+
+  it('U-01: nút chọn xung đột có tên trợ năng nêu mục và lựa chọn, nhóm theo mục, vi/en', async () => {
+    await conflict();
+    await loadLatest();
+    fireEvent.click(screen.getByTestId('stale-merge'));
+    const named = (lang: 'vi' | 'en', mine: string, theirs: string) => {
+      const group = screen.getByRole('group', { name: box.label[lang] });
+      return [
+        within(group).queryByRole('button', { name: `${mine}: ${box.label[lang]}` }),
+        within(group).queryByRole('button', { name: `${theirs}: ${box.label[lang]}` }),
+      ].every((item) => item !== null);
+    };
+    await waitForSafe(() => named('vi', 'Giữ của tôi', 'Lấy bản mới'), 'Nút chọn phải nêu mục vi');
+    await act(async () => {
+      await i18n.changeLanguage('en');
+    });
+    expectSafe(named('en', 'Keep mine', 'Use latest'), 'Nút chọn phải nêu mục en');
+  });
+
+  it('R-04: tải bản mới lần nữa khi lần trước chưa về thì kết quả lần trước không đổi pha', async () => {
+    const { server } = await conflict();
+    const first = createDeferred<WorkCalendarDto[]>();
+    const second = createDeferred<WorkCalendarDto[]>();
+    server.nextGets.push(
+      () => first.promise,
+      () => second.promise,
+    );
+    const gets = server.gets;
+    fireEvent.click(screen.getByTestId('stale-load-latest'));
+    await waitForSafe(() => server.gets === gets + 1, 'Phải phát GET tải bản mới');
+    const reloadWhileLoading = panelSpy.props!.onLoadLatest;
+    await act(async () => {
+      reloadWhileLoading();
+      await Promise.resolve();
+    });
+    await waitForSafe(() => server.gets === gets + 2, 'Phải phát GET lần hai');
+    await act(async () => {
+      first.resolve(server.calendars);
+      await first.promise;
+    });
+    expectSafe(
+      screen.queryByTestId('stale-retry-load') === null &&
+        screen.queryByTestId('stale-merge') === null &&
+        pageHas('Đang tải bản mới nhất'),
+      'Kết quả của lần tải trước không được đổi pha',
+    );
+    await act(async () => {
+      second.resolve(server.calendars);
+      await second.promise;
+    });
+    await screen.findByTestId('stale-merge');
+  });
+
+  it('R-03: GET nền phát trước 409 về muộn với bản cũ thì đóng, mở lại vẫn không dựng nháp từ bản cũ', async () => {
+    const server = startServer([
+      makeCalendar({ holidays: box.patch('Tết Dương lịch').holidays ?? [] }),
+    ]);
+    const { queryClient } = renderPage();
+    await openRow(C, box.action);
+    await screen.findByTestId(box.field);
+    const before409 = server.calendars;
+    server.apply(41, 3, box.patch(box.theirs));
+    change(box.field, box.mine);
+    const put = createDeferred<WorkCalendarDto>();
+    server.nextWrites.push(() => put.promise);
+    fireEvent.click(button('Lưu'));
+    await waitForSafe(() => server.writes.length === 1, 'Phải gửi PUT');
+    // GET nền (vd. quay lại tab) phát khi PUT còn chờ, về sau 409 với bản trước khi phiên kia lưu.
+    const late = createDeferred<WorkCalendarDto[]>();
+    server.nextGets.push(() => late.promise);
+    const gets = server.gets;
+    act(() => {
+      void queryClient.refetchQueries({ queryKey: LIST_KEY });
+    });
+    await waitForSafe(() => server.gets === gets + 1, 'Phải phát GET nền');
+    await act(async () => {
+      put.reject(new ApiRequestError(409, 'STALE_VERSION', 'raw stale', { current_version: 1 }));
+      await put.promise.catch(() => undefined);
+    });
+    await screen.findByTestId('stale-load-latest');
+    await act(async () => {
+      late.resolve(before409);
+      await late.promise;
+    });
+    fireEvent.click(button('Hủy'));
+    await openRow(C, box.action);
+    expect(screen.queryByTestId(box.field)).toBeNull();
+    expect(button('Lưu').disabled).toBe(true);
+    fireEvent.click(screen.getByTestId('sla-calendar-retry-base'));
+    await screen.findByTestId(box.field);
+    expect(input(box.field).value).toBe(box.theirs);
+    expect(server.writes).toHaveLength(1);
+  });
+
+  describe('R-02: thời điểm "giữ" khi ghép, bỏ và khi mốc hẹn tới trong lúc mở hộp', () => {
+    const PENDING = '2027-01-24T08:00:30+07:00';
+
+    /** Lịch đang hẹn PENDING, phiên khác chỉ đổi thời điểm thành `theirs`, tôi sửa ô rồi Lưu. */
+    async function keepConflict(theirs: string) {
+      const server = startServer([
+        makeCalendar({
+          effective_from: PENDING,
+          holidays: box.patch('Tết Dương lịch').holidays ?? [],
+        }),
+      ]);
+      renderPage();
+      await openRow(C, box.action);
+      await screen.findByTestId(box.field);
+      expect(input('sla-effective-keep').checked).toBe(true);
+      server.apply(41, 3, { effective_from: theirs });
+      change(box.field, box.mine);
+      fireEvent.click(button('Lưu'));
+      await loadLatest();
+      return server;
+    }
+
+    const resetShown = () => screen.queryByTestId('sla-effective-reset') !== null;
+
+    it.each(
+      (['ghép', 'bỏ'] as const).flatMap((action) => [
+        { action, name: 'cùng mốc, khác cách viết', theirs: '2027-01-24T01:00:30.000Z', keep: true, notice: false },
+        { action, name: 'mốc muộn hơn', theirs: '2027-03-01T08:00:30+07:00', keep: true, notice: true },
+        { action, name: 'mốc sớm hơn', theirs: '2027-01-10T08:00:30+07:00', keep: true, notice: true },
+        { action, name: 'bản mới đã hiệu lực', theirs: '2026-12-20T08:00:00+07:00', keep: false, notice: true },
+      ]),
+    )('$action khi giữ và bản mới $name', async ({ action, theirs, keep, notice }) => {
+      const server = await keepConflict(theirs);
+      fireEvent.click(screen.getByTestId(action === 'ghép' ? 'stale-merge' : 'stale-discard'));
+      const mode = keep ? 'sla-effective-keep' : 'sla-effective-now';
+      expectSafe(
+        screen.queryByTestId(mode) !== null && input(mode).checked,
+        'Lựa chọn thời điểm phải theo bản mới',
+      );
+      expectSafe(resetShown() === notice, 'Chỉ báo khi mốc đang giữ bị thay đổi');
+      if (notice) {
+        expectSafe(pageHas('đã đưa về mặc định'), 'Câu báo vi');
+        await act(async () => {
+          await i18n.changeLanguage('en');
+        });
+        expectSafe(pageHas('it was reset to the default'), 'Câu báo en');
+      }
+      if (action === 'ghép') {
+        fireEvent.click(screen.getByRole('button', { name: notice ? 'Save' : 'Lưu' }));
+        await dialogClosed();
+        expect(server.writes[1]!.body['effective_from']).toBe(keep ? theirs : undefined);
+      }
+    });
+
+    it('mốc hẹn tới trong lúc hộp mở: lần dựng kế tiếp về "áp dụng ngay", mất lựa chọn giữ, có báo', async () => {
+      const server = startServer([
+        makeCalendar({
+          effective_from: '2026-12-24T10:05:30+07:00',
+          holidays: box.patch('Tết Dương lịch').holidays ?? [],
+        }),
+      ]);
+      renderPage();
+      await openRow(C, box.action);
+      await screen.findByTestId(box.field);
+      expect(input('sla-effective-keep').checked).toBe(true);
+      vi.setSystemTime(Date.parse('2026-12-24T10:05:30+07:00'));
+      change(box.field, box.mine);
+      expectSafe(
+        screen.queryByTestId('sla-effective-keep') === null && input('sla-effective-now').checked,
+        'Hết mốc hẹn thì về "Áp dụng ngay"',
+      );
+      expectSafe(resetShown() && pageHas('đã đưa về mặc định'), 'Phải báo vi');
+      await act(async () => {
+        await i18n.changeLanguage('en');
+      });
+      expectSafe(pageHas('it was reset to the default'), 'Phải báo en');
+      fireEvent.click(button('Save'));
+      await dialogClosed();
+      expectSafe(!('effective_from' in server.writes[0]!.body), 'Không gửi mốc đã qua');
+    });
+
+    it('mốc hẹn tới mà chưa dựng lại đã bấm Lưu: 0 PUT, về "áp dụng ngay", có báo, Lưu lần nữa không gửi mốc', async () => {
+      const server = startServer([
+        makeCalendar({
+          effective_from: '2026-12-24T10:05:30+07:00',
+          holidays: box.patch('Tết Dương lịch').holidays ?? [],
+        }),
+      ]);
+      renderPage();
+      await openRow(C, box.action);
+      await screen.findByTestId(box.field);
+      change(box.field, box.mine);
+      expect(input('sla-effective-keep').checked).toBe(true);
+      vi.setSystemTime(Date.parse('2026-12-24T10:05:30+07:00'));
+      fireEvent.click(button('Lưu'));
+      expect(server.writes).toHaveLength(0);
+      expectSafe(
+        input('sla-effective-now').checked && resetShown() && pageHas('đã đưa về mặc định'),
+        'Phải về "Áp dụng ngay" và báo',
+      );
+      fireEvent.click(button('Lưu'));
+      await dialogClosed();
+      expect(server.writes).toHaveLength(1);
+      expectSafe(!('effective_from' in server.writes[0]!.body), 'Không gửi mốc đã qua');
+    });
   });
 });

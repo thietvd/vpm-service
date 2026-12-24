@@ -204,7 +204,9 @@
       "merge": "Merge with latest",
       "discard": "Discard my changes, use latest",
       "keepMine": "Keep mine",
-      "useTheirs": "Use latest"
+      "useTheirs": "Use latest",
+      "keepMineOf": "Keep mine: {{item}}",
+      "useTheirsOf": "Use latest: {{item}}"
     },
     "labels": {
       "mine": "Mine",

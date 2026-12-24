@@ -42,8 +42,7 @@ export function EffectiveFromField({
   onChange,
 }: EffectiveFromFieldProps) {
   const { t } = useTranslation('sla');
-  // Mốc hẹn có thể tới trong lúc hộp đang mở, khi đó lựa chọn "giữ" vẫn phải thấy được.
-  const canKeep = base !== null && (choice.mode === 'keep' || isPendingEffective(base, new Date()));
+  const canKeep = base !== null && isPendingEffective(base, new Date());
 
   const selectMode = (mode: string) => {
     if (mode === 'at') {

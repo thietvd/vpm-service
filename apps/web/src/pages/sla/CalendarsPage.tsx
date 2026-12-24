@@ -170,8 +170,8 @@ export function CalendarsPage() {
     [isListDenied, calendarsQuery.data],
   );
 
-  const readyList =
-    calendarsQuery.isSuccess && !calendarsQuery.isFetching ? settledList : undefined;
+  // Chỉ bản đã tải xong, không đang tải lại và chưa bị đánh dấu cũ (readSettledQuery).
+  const readyList = settledList;
   const settledCalendar = readyList?.find((item) => scopeKey(item) === modal?.calendarKey);
   // Tạo lịch cũng cần danh sách đã tải xong và còn mới, chỉ khác là không tìm theo phạm vi.
   const isBaseReady =
@@ -275,6 +275,7 @@ export function CalendarsPage() {
   };
 
   const isActiveModal = (openSeq: number) => activeModalRef.current?.openSeq === openSeq;
+  const isScopeCurrent = () => mutations.deps.getScopeGeneration() === scopeGenAtRender;
 
   const closeModal = (openSeq: number) => {
     if (!submittingRef.current && isActiveModal(openSeq)) {
@@ -293,6 +294,13 @@ export function CalendarsPage() {
     void calendarsQuery.refetch();
   };
 
+  /** Nút Tải lại trong hộp: callback của lượt mở trước hay phạm vi cũ không phát GET. */
+  const retryBase = (openSeq: number) => {
+    if (isActiveModal(openSeq) && isScopeCurrent()) {
+      handleRetryList();
+    }
+  };
+
   const markListStale = () =>
     void queryClient.invalidateQueries({ queryKey: listKey, exact: true, refetchType: 'none' });
 
@@ -307,6 +315,14 @@ export function CalendarsPage() {
     // thì cache trở về trạng thái đó, không về bản trước 409.
     markListStale();
     await calendarsQuery.refetch();
+    // Trong lúc chờ, hộp có thể đã đóng, mở lượt khác hay đổi phạm vi: không chuyển pha hộp.
+    // Phạm vi đổi mà màn chưa dựng lại thì đóng hộp ngay, như hàm gửi.
+    if (isActiveModal(openSeq) && !isScopeCurrent()) {
+      setModal(null);
+    }
+    if (!isActiveModal(openSeq) || !isScopeCurrent()) {
+      throw new Error('Reload no longer current');
+    }
     const latestList = readSettledQuery<WorkCalendarDto[]>(queryClient, listKey);
     if (latestList === undefined) {
       throw new Error('Reload failed');
@@ -365,7 +381,17 @@ export function CalendarsPage() {
       } else if (result.status === 'error') {
         const { error } = result;
         if (payload.kind !== 'create' && isStaleVersionError(error)) {
+          // GET nền phát trước 409 về sau sẽ xóa dấu cũ. Hủy nó trước, vì hủy đưa cache về trạng
+          // thái lúc GET bắt đầu, rồi mới đánh dấu cũ. Vẫn giữ khóa gửi trong lúc chờ.
+          await queryClient.cancelQueries({ queryKey: listKey, exact: true });
           markListStale();
+          if (!isActiveModal(openSeq)) {
+            return;
+          }
+          if (!isScopeCurrent()) {
+            setModal(null);
+            return;
+          }
           patchModal(openSeq, (prev) => ({ staleSeq: prev.staleSeq + 1 }));
         } else {
           patchModal(openSeq, () => ({ submitError: error }));
@@ -505,7 +531,7 @@ export function CalendarsPage() {
           submitError={modal.submitError}
           staleDetectedSeq={modal.staleSeq}
           onLoadLatest={() => loadLatest(modal)}
-          onRetryBase={handleRetryList}
+          onRetryBase={() => retryBase(modal.openSeq)}
           onClose={() => closeModal(modal.openSeq)}
           onSubmit={(payload) => void handleSubmit(payload)}
         />
@@ -525,7 +551,7 @@ export function CalendarsPage() {
           submitError={modal.submitError}
           staleDetectedSeq={modal.staleSeq}
           onLoadLatest={() => loadLatest(modal)}
-          onRetryBase={handleRetryList}
+          onRetryBase={() => retryBase(modal.openSeq)}
           onClose={() => closeModal(modal.openSeq)}
           onSubmit={(payload) => void handleSubmit(payload)}
         />

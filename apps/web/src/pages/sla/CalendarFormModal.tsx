@@ -27,6 +27,7 @@ import {
   carryEffectiveChoice,
   defaultEffectiveChoice,
   draftFromHours,
+  isKeepExpired,
   mergeHoursDraft,
   type CreateScope,
   type EffectiveChoice,
@@ -178,6 +179,10 @@ export function CalendarFormModal({
   if (form === null && baseStatus === 'ready' && settledCalendar !== undefined) {
     setForm(initialForm(settledCalendar, canViewCustomers, new Date()));
   }
+  // Mốc hẹn tới trong lúc hộp đang mở thì "giữ" không còn nghĩa: về mặc định và báo.
+  if (form !== null && isKeepExpired(form.choice, form.base, new Date())) {
+    setForm({ ...form, choice: defaultEffectiveChoice(form.base, new Date()), choiceReset: true });
+  }
 
   const staleBlocksSave = isStalePhaseBlockingSave(flow.phase);
   const readOnly = isSubmitting || staleBlocksSave;
@@ -219,8 +224,10 @@ export function CalendarFormModal({
       scope: { ...prev.scope, ...patch },
     }));
 
-  const editHours = (patch: Partial<HoursDraft>) =>
+  const editHours = (patch: Partial<HoursDraft>) => {
+    flow.endChoices();
     edit(Object.keys(patch), (prev) => ({ ...prev, hours: { ...prev.hours, ...patch } }));
+  };
 
   const unchanged = useMemo(() => {
     if (form === null || form.base === null) {
@@ -237,7 +244,7 @@ export function CalendarFormModal({
     }
     const now = new Date();
     const latestHours = draftFromHours(latest);
-    const carried = carryEffectiveChoice(form.choice, latest, now);
+    const carried = carryEffectiveChoice(form.choice, form.base, latest, now);
     const { merged, conflicts } = keepMine
       ? mergeHoursDraft(form.hours, draftFromHours(form.base), latestHours)
       : { merged: latestHours, conflicts: [] };
@@ -255,9 +262,11 @@ export function CalendarFormModal({
   };
 
   const handleResolve = (path: string, choice: StaleResolutionChoice) => {
-    const { latest } = flow;
+    const { latest, phase } = flow;
     const day = DAYS.find((item) => item === path);
-    if (latest === null || day === undefined || !flow.isCurrent()) {
+    // Lượt chọn đã kết thúc khi người dùng sửa tiếp sau khi chọn hết.
+    const open = phase?.kind === 'resolving' && phase.closed !== true;
+    if (latest === null || day === undefined || !open || !flow.isCurrent()) {
       return;
     }
     setForm((prev) =>
@@ -276,6 +285,11 @@ export function CalendarFormModal({
       return;
     }
     const now = new Date();
+    // Mốc hẹn vừa tới mà hộp chưa dựng lại: không gửi thời điểm đã qua, về mặc định và báo.
+    if (isKeepExpired(form.choice, form.base, now)) {
+      setForm({ ...form, choice: defaultEffectiveChoice(form.base, now), choiceReset: true });
+      return;
+    }
     if (form.base === null) {
       const built = buildCalendarCreate(form.scope, form.hours, form.choice, now);
       setClientErrors(built.ok ? {} : built.errors);
@@ -466,7 +480,7 @@ export function CalendarFormModal({
               formatValue={(_path, value) => value ?? t('sla:calendars.dayOff')}
             />
           ) : null}
-          {baseStatus === 'unavailable' && (flow.phase === null || flow.phase.kind === 'resolving')
+          {baseStatus !== 'ready' && (flow.phase === null || flow.phase.kind === 'resolving')
             ? renderReload(
                 t(
                   isEdit

@@ -10,6 +10,7 @@ import {
   draftFromHours,
   earliestEffectiveLocal,
   formatYmd,
+  isKeepExpired,
   mergeHolidays,
   mergeHoursDraft,
   resolveEffectiveFrom,
@@ -396,35 +397,39 @@ describe('pages/sla/calendar-form (11-F7 to 11-F10)', () => {
     const pending = makeCalendar({ effective_from: '2027-02-01T08:00:00+07:00' });
     const atEarlier = { mode: 'at', local: '2027-01-15T08:00' } as const;
     const atLater = { mode: 'at', local: '2027-03-01T08:00' } as const;
+    const carry = (choice: Parameters<typeof carryEffectiveChoice>[0], latest: typeof active) =>
+      carryEffectiveChoice(choice, active, latest, FIXED_NOW);
 
-    expect(carryEffectiveChoice({ mode: 'now' }, active, FIXED_NOW)).toStrictEqual({
+    expect(carry({ mode: 'now' }, active)).toStrictEqual({ choice: { mode: 'now' }, reset: false });
+    expect(carry({ mode: 'now' }, pending)).toStrictEqual({ choice: { mode: 'keep' }, reset: true });
+    expect(carry(atEarlier, active)).toStrictEqual({ choice: atEarlier, reset: false });
+    expect(carry(atEarlier, pending)).toStrictEqual({ choice: { mode: 'keep' }, reset: true });
+    expect(carry(atLater, pending)).toStrictEqual({ choice: atLater, reset: false });
+  });
+
+  it('R-02: "giữ" chỉ còn giữ khi bản mới hẹn đúng mốc cũ theo timestamp, khác mốc hoặc đã hiệu lực thì báo', () => {
+    const oldBase = makeCalendar({ effective_from: '2027-02-01T08:00:30+07:00' });
+    const keep = { mode: 'keep' } as const;
+    const carry = (effective_from: string) =>
+      carryEffectiveChoice(keep, oldBase, makeCalendar({ effective_from }), FIXED_NOW);
+
+    expect(carry('2027-02-01T01:00:30.000Z')).toStrictEqual({ choice: keep, reset: false });
+    expect(carry('2027-03-01T08:00:30+07:00')).toStrictEqual({ choice: keep, reset: true });
+    expect(carry('2027-01-20T08:00:30+07:00')).toStrictEqual({ choice: keep, reset: true });
+    expect(carry('2027-02-01T08:00:31+07:00')).toStrictEqual({ choice: keep, reset: true });
+    expect(carry('2026-12-10T08:00:00+07:00')).toStrictEqual({
       choice: { mode: 'now' },
-      reset: false,
-    });
-    expect(carryEffectiveChoice({ mode: 'now' }, pending, FIXED_NOW)).toStrictEqual({
-      choice: { mode: 'keep' },
       reset: true,
     });
-    expect(carryEffectiveChoice({ mode: 'keep' }, pending, FIXED_NOW)).toStrictEqual({
-      choice: { mode: 'keep' },
-      reset: false,
-    });
-    expect(carryEffectiveChoice({ mode: 'keep' }, active, FIXED_NOW)).toStrictEqual({
-      choice: { mode: 'now' },
-      reset: true,
-    });
-    expect(carryEffectiveChoice(atEarlier, active, FIXED_NOW)).toStrictEqual({
-      choice: atEarlier,
-      reset: false,
-    });
-    expect(carryEffectiveChoice(atEarlier, pending, FIXED_NOW)).toStrictEqual({
-      choice: { mode: 'keep' },
-      reset: true,
-    });
-    expect(carryEffectiveChoice(atLater, pending, FIXED_NOW)).toStrictEqual({
-      choice: atLater,
-      reset: false,
-    });
+  });
+
+  it('R-02: isKeepExpired chỉ đúng khi đang giữ mà bản gốc đã tới mốc', () => {
+    const base = makeCalendar({ effective_from: '2027-02-01T08:00:30+07:00' });
+    const at = (iso: string) => new Date(iso);
+    expect(isKeepExpired({ mode: 'keep' }, base, at('2027-02-01T08:00:29+07:00'))).toBe(false);
+    expect(isKeepExpired({ mode: 'keep' }, base, at('2027-02-01T08:00:30+07:00'))).toBe(true);
+    expect(isKeepExpired({ mode: 'now' }, base, at('2027-02-01T08:00:30+07:00'))).toBe(false);
+    expect(isKeepExpired({ mode: 'keep' }, null, FIXED_NOW)).toBe(true);
   });
 
   it('11-9: phút sớm nhất theo +07:00, làm tròn lên khi có giây lẻ; ngày thuần không qua múi giờ', () => {

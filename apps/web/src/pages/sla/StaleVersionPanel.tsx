@@ -1,5 +1,5 @@
 import { Button, Card, Group, Stack, Text } from '@mantine/core';
-import { useInsertionEffect, useRef, useState } from 'react';
+import { useCallback, useInsertionEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AdminAlert } from '../../components/admin/AdminAlert';
 import { tokens } from '../../theme/tokens.gen';
@@ -17,6 +17,8 @@ export type StalePhase =
       kind: 'resolving';
       conflicts: readonly MergeConflict[];
       choices: Readonly<Record<string, StaleResolutionChoice>>;
+      /** Đã chọn hết rồi sửa tiếp nháp: lượt chọn kết thúc, khối chỉ còn để đối chiếu. */
+      closed?: boolean;
     };
 
 export interface StaleVersionPanelProps {
@@ -61,6 +63,11 @@ export interface StaleFlow<T> {
   /** Gọi sau khi đã thay bản gốc và nháp. Không còn xung đột thì hết trạng thái chặn. */
   finishReplace: (conflicts: readonly MergeConflict[]) => void;
   choose: (path: string, choice: StaleResolutionChoice) => void;
+  /**
+   * Gọi mỗi khi người dùng sửa nháp. Đã chọn hết xung đột thì kết thúc lượt chọn: nút chọn khóa và
+   * mọi callback giữ từ trước hết tác dụng. Hàm ổn định giữa các lần dựng.
+   */
+  endChoices: () => void;
 }
 
 /**
@@ -93,11 +100,18 @@ export function useStaleFlow<T>(detectedSeq: number, load: () => Promise<T | nul
       return;
     }
     moveTo({ kind: 'loading' }, null);
+    const loadingSeq = liveSeqRef.current;
+    // Trong lúc chờ, hộp có thể đã sang lượt khác (tải lại lần nữa, xung đột mới): bỏ kết quả cũ.
+    const stillLoading = () => liveSeqRef.current === loadingSeq;
     try {
       const latest = await load();
-      moveTo({ kind: latest === null ? 'missing' : 'loaded' }, latest);
+      if (stillLoading()) {
+        moveTo({ kind: latest === null ? 'missing' : 'loaded' }, latest);
+      }
     } catch {
-      moveTo({ kind: 'load_error' }, null);
+      if (stillLoading()) {
+        moveTo({ kind: 'load_error' }, null);
+      }
     }
   };
 
@@ -111,7 +125,7 @@ export function useStaleFlow<T>(detectedSeq: number, load: () => Promise<T | nul
 
   const choose = (path: string, choice: StaleResolutionChoice) => {
     setState((prev) =>
-      prev.phase?.kind === 'resolving'
+      prev.phase?.kind === 'resolving' && prev.phase.closed !== true
         ? {
             ...prev,
             phase: { ...prev.phase, choices: { ...prev.phase.choices, [path]: choice } },
@@ -120,7 +134,29 @@ export function useStaleFlow<T>(detectedSeq: number, load: () => Promise<T | nul
     );
   };
 
-  return { phase: state.phase, latest: state.latest, isCurrent, loadLatest, finishReplace, choose };
+  const endChoices = useCallback(() => {
+    setState((prev) => {
+      const { phase } = prev;
+      if (
+        phase?.kind !== 'resolving' ||
+        phase.closed === true ||
+        phase.conflicts.some((c) => phase.choices[c.path] === undefined)
+      ) {
+        return prev;
+      }
+      return { ...prev, seq: prev.seq + 1, phase: { ...phase, closed: true } };
+    });
+  }, []);
+
+  return {
+    phase: state.phase,
+    latest: state.latest,
+    isCurrent,
+    loadLatest,
+    finishReplace,
+    choose,
+    endChoices,
+  };
 }
 
 export function StaleVersionPanel({
@@ -163,8 +199,10 @@ export function StaleVersionPanel({
     return value;
   };
 
+  const choicesLocked = disabled || (phase.kind === 'resolving' && phase.closed === true);
+
   const handleChoiceSelect = (path: string, choice: StaleResolutionChoice) => {
-    if (disabled) {
+    if (choicesLocked) {
       return;
     }
     onResolveConflict(path, choice);
@@ -284,6 +322,7 @@ export function StaleVersionPanel({
       <Stack gap="xs">
         {phase.conflicts.map((conflict) => {
           const chosen = phase.choices[conflict.path];
+          const item = labelForPath(conflict.path);
           return (
             <Card
               key={conflict.path}
@@ -298,7 +337,7 @@ export function StaleVersionPanel({
                   fw={tokens.typography['label-md'].fontWeight}
                   style={{ overflowWrap: 'anywhere' }}
                 >
-                  {labelForPath(conflict.path)}
+                  {item}
                 </Text>
                 <Group gap="md" wrap="wrap">
                   <Text size="sm" c={tokens.colors.text} style={{ overflowWrap: 'anywhere' }}>
@@ -308,13 +347,14 @@ export function StaleVersionPanel({
                     {t('sla:stale.labels.theirs')}: {labelForValue(conflict.path, conflict.theirs)}
                   </Text>
                 </Group>
-                <Group gap="xs" wrap="wrap">
+                <Group gap="xs" wrap="wrap" role="group" aria-label={item}>
                   <Button
                     type="button"
                     size="xs"
                     variant={chosen === 'mine' ? 'filled' : 'default'}
                     aria-pressed={chosen === 'mine'}
-                    disabled={disabled}
+                    aria-label={t('sla:stale.actions.keepMineOf', { item })}
+                    disabled={choicesLocked}
                     className="vpm-touch-control"
                     data-testid={`stale-choose-mine-${conflict.path}`}
                     onClick={() => handleChoiceSelect(conflict.path, 'mine')}
@@ -326,7 +366,8 @@ export function StaleVersionPanel({
                     size="xs"
                     variant={chosen === 'theirs' ? 'filled' : 'default'}
                     aria-pressed={chosen === 'theirs'}
-                    disabled={disabled}
+                    aria-label={t('sla:stale.actions.useTheirsOf', { item })}
+                    disabled={choicesLocked}
                     className="vpm-touch-control"
                     data-testid={`stale-choose-theirs-${conflict.path}`}
                     onClick={() => handleChoiceSelect(conflict.path, 'theirs')}

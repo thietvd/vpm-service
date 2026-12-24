@@ -204,7 +204,9 @@
       "merge": "Ghép với bản mới",
       "discard": "Bỏ phần tôi sửa, dùng bản mới",
       "keepMine": "Giữ của tôi",
-      "useTheirs": "Lấy bản mới"
+      "useTheirs": "Lấy bản mới",
+      "keepMineOf": "Giữ của tôi: {{item}}",
+      "useTheirsOf": "Lấy bản mới: {{item}}"
     },
     "labels": {
       "mine": "Của tôi",

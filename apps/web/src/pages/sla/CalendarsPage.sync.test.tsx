@@ -237,6 +237,9 @@ function payloadFor(kind: Kind, openSeq: number): AnyPayload {
   }
 }
 
+const staleError = () =>
+  new ApiRequestError(409, 'STALE_VERSION', 'raw stale', { current_version: 7654321 });
+
 const createButton = () => screen.getByTestId<HTMLButtonElement>('sla-calendar-create-btn');
 
 async function openKind(kind: Kind) {
@@ -302,21 +305,23 @@ describe('SLA-02 CalendarsPage: kiểm ngay trước khi ghi và vòng đời h�
     '11-16.1a: %s mở khi GET mới chưa về thì chưa dựng nháp từ bản cũ',
     async (kind) => {
       const server = startServer([makeCalendar({ holidays: [holiday('2027-01-01', 'Bản cũ')] })]);
-      const original = slaQueries.useListCalendars;
-      let holding = true;
-      vi.spyOn(slaQueries, 'useListCalendars').mockImplementation((enabled) => {
-        const query = original(enabled);
-        return holding ? { ...query, isFetching: true } : query;
-      });
-      const { queryClient } = renderPage();
+      // Cache còn bản cũ từ lần vào màn trước và đã quá hạn, nên vào lại màn thì phát GET mới.
+      const queryClient = createTestQueryClient();
+      queryClient.setQueryData(LIST_KEY, server.calendars, { updatedAt: Date.now() - 60_000 });
+      server.apply(41, 3, { weekday_end: '19:00', holidays: [holiday('2027-01-01', 'Bản mới')] });
+      const fresh = createDeferred<WorkCalendarDto[]>();
+      server.nextGets.push(() => fresh.promise);
+      renderPage(undefined, queryClient);
+      await waitForSafe(() => server.gets === 1, 'Vào lại màn phải phát GET mới');
       await openKind(kind);
       const field = kind === 'hours' ? 'sla-calendar-weekday_end' : 'sla-holiday-name-1';
       expect(screen.queryByTestId(field)).toBeNull();
       expect(button('Lưu').disabled).toBe(true);
 
-      server.apply(41, 3, { weekday_end: '19:00', holidays: [holiday('2027-01-01', 'Bản mới')] });
-      holding = false;
-      await act(() => queryClient.refetchQueries({ queryKey: LIST_KEY }));
+      await act(async () => {
+        fresh.resolve(server.calendars);
+        await fresh.promise;
+      });
       await screen.findByTestId(field);
       expect(input(field).value).toBe(kind === 'hours' ? '19:00' : 'Bản mới');
     },
@@ -345,6 +350,89 @@ describe('SLA-02 CalendarsPage: kiểm ngay trước khi ghi và vòng đời h�
     await openKind(kind);
     act(() => oldClose());
     expectSafe(screen.queryByRole('dialog') !== null, 'Callback đóng cũ không được đóng hộp mới');
+  });
+
+  it.each(KINDS)(
+    '11-16.1b: %s: nút Tải lại của lượt mở trước không phát GET ở lượt mới',
+    async (kind) => {
+      const server = startServer([makeCalendar()]);
+      renderPage();
+      await openKind(kind);
+      const oldRetry = modalSpy.props!.onRetryBase;
+      fireEvent.click(button('Hủy'));
+      await openKind(kind);
+      const before = server.gets;
+      act(() => oldRetry());
+      expectSafe(server.gets === before, 'Tải lại của lượt trước không được phát GET');
+      act(() => modalSpy.props!.onRetryBase());
+      expectSafe(server.gets === before + 1, 'Tải lại của lượt đang mở phải phát GET');
+    },
+  );
+
+  it('11-16.1e: đổi thế hệ mà màn chưa dựng lại thì nút Tải lại trong hộp không phát GET', async () => {
+    const server = startServer([makeCalendar()]);
+    let liveScope = 1;
+    mockWrites({ getScopeGeneration: () => liveScope });
+    renderPage();
+    await openKind('hours');
+    const { props } = modalSpy;
+    liveScope = 2;
+    const before = server.gets;
+    act(() => props!.onRetryBase());
+    expectSafe(server.gets === before, 'Thế hệ đã đổi thì Tải lại không được phát GET');
+  });
+
+  it('11-16.1e: đổi thế hệ trong lúc tải bản mới sau 409 thì đóng hộp, không sang pha ghép', async () => {
+    const server = startServer([makeCalendar()]);
+    let liveScope = 1;
+    const { pending } = mockWrites({ getScopeGeneration: () => liveScope });
+    renderPage();
+    await openKind('hours');
+    makeDirty('hours');
+    fireEvent.click(button('Lưu'));
+    await act(async () => {
+      pending.resolve({ status: 'error', error: staleError() });
+      await pending.promise;
+    });
+    const latest = createDeferred<WorkCalendarDto[]>();
+    server.nextGets.push(() => latest.promise);
+    fireEvent.click(await screen.findByTestId('stale-load-latest'));
+    await waitForSafe(() => pageHas('Đang tải bản mới nhất'), 'Phải sang pha đang tải');
+    liveScope = 2;
+    await act(async () => {
+      latest.resolve(server.calendars);
+      await latest.promise;
+    });
+    await waitForSafe(() => screen.queryByRole('dialog') === null, 'Đổi thế hệ phải đóng hộp');
+    expectSafe(screen.queryByTestId('stale-merge') === null, 'Không được sang pha ghép');
+  });
+
+  it('11-16.1e: đổi thế hệ trong lúc hủy GET sau 409 thì đóng hộp, không báo xung đột', async () => {
+    startServer([makeCalendar()]);
+    let liveScope = 1;
+    const { pending } = mockWrites({ getScopeGeneration: () => liveScope });
+    const { queryClient } = renderPage();
+    await openKind('hours');
+    makeDirty('hours');
+    const cancel = createDeferred<void>();
+    const original = queryClient.cancelQueries.bind(queryClient);
+    vi.spyOn(queryClient, 'cancelQueries').mockImplementation((filters, options) =>
+      filters?.exact === true
+        ? cancel.promise.then(() => original(filters, options))
+        : original(filters, options),
+    );
+    fireEvent.click(button('Lưu'));
+    await act(async () => {
+      pending.resolve({ status: 'error', error: staleError() });
+      await pending.promise;
+    });
+    liveScope = 2;
+    await act(async () => {
+      cancel.resolve();
+      await cancel.promise;
+    });
+    await waitForSafe(() => screen.queryByRole('dialog') === null, 'Đổi thế hệ phải đóng hộp');
+    expectSafe(screen.queryByTestId('stale-load-latest') === null, 'Không được báo xung đột');
   });
 
   it('11-16.1b: hàm tải bản mới của lượt mở trước không phát GET ở lượt mới', async () => {
@@ -402,6 +490,10 @@ describe('SLA-02 CalendarsPage: kiểm ngay trước khi ghi và vòng đời h�
       }
 
       if (source === 'đang tải lại') {
+        await waitForSafe(
+          () => screen.queryByTestId('sla-calendar-retry-base') !== null,
+          'Nguồn đang tải thì phải có nút Tải lại',
+        );
         await act(async () => {
           pendingGet.resolve(server.calendars);
           await pendingGet.promise;

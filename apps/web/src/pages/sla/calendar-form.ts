@@ -138,15 +138,29 @@ export function resolveEffectiveFrom(
   return { ok: true, value: iso };
 }
 
-/** Chỉ bản chưa hiệu lực mới có thời điểm đã hẹn để giữ. */
+/** "Giữ thời điểm đã hẹn" hết nghĩa khi bản gốc đã tới mốc hẹn. */
+export function isKeepExpired(
+  choice: EffectiveChoice,
+  base: WorkCalendarDto | null,
+  now: Date,
+): boolean {
+  return choice.mode === 'keep' && !isPendingEffective(base, now);
+}
+
+/**
+ * Chuyển lựa chọn thời điểm sang bản mới khi ghép hoặc bỏ. "Giữ" chỉ còn giữ khi bản mới vẫn hẹn
+ * đúng mốc của bản gốc cũ, so bằng timestamp; mốc khác hoặc đã hiệu lực thì về mặc định và báo.
+ */
 export function carryEffectiveChoice(
   choice: EffectiveChoice,
+  oldBase: WorkCalendarDto,
   latest: WorkCalendarDto,
   now: Date,
 ): { choice: EffectiveChoice; reset: boolean } {
   const usable =
     choice.mode === 'keep'
-      ? isPendingEffective(latest, now)
+      ? isPendingEffective(latest, now) &&
+        Date.parse(latest.effective_from) === Date.parse(oldBase.effective_from)
       : resolveEffectiveFrom(choice, latest, now).ok;
   return usable
     ? { choice, reset: false }

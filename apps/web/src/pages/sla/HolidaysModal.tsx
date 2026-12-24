@@ -13,6 +13,7 @@ import {
   carryEffectiveChoice,
   defaultEffectiveChoice,
   formatYmd,
+  isKeepExpired,
   MAX_HOLIDAYS,
   mergeHolidays,
   type EffectiveChoice,
@@ -30,6 +31,7 @@ import {
 const INPUT_STYLES = { input: { fontSize: tokens.typography['body-lg'].fontSize } };
 const ALL_YEARS = 'ALL';
 const ROW_ERROR_RE = /^holidays\.(\d+)\.(date|name)$/;
+const DUPLICATE_ERROR = 'validation.holidayDateDuplicate';
 
 type RowField = 'date' | 'name';
 
@@ -58,6 +60,8 @@ interface HolidaysFormState {
   choice: EffectiveChoice;
   choiceReset: boolean;
   base: WorkCalendarDto;
+  /** Khóa dòng của từng ngày đang xung đột, để chọn lại chỉ đụng đúng dòng đó. */
+  conflictKeys: Readonly<Record<string, string>>;
 }
 
 function sortByDate(rows: readonly HolidayRow[]): HolidayRow[] {
@@ -74,6 +78,7 @@ function initialForm(base: WorkCalendarDto): HolidaysFormState {
     choice: defaultEffectiveChoice(base, new Date()),
     choiceReset: false,
     base,
+    conflictKeys: {},
   };
 }
 
@@ -197,6 +202,7 @@ export function HolidaysModal({
   const [sentRowKeys, setSentRowKeys] = useState<readonly string[]>([]);
   const [dismissedError, setDismissedError] = useState<unknown>(null);
   const [seenError, setSeenError] = useState<unknown>(null);
+  const [checkedRows, setCheckedRows] = useState<readonly HolidayRow[] | null>(null);
   const newRowSeqRef = useRef(0);
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const flow = useStaleFlow<WorkCalendarDto>(staleDetectedSeq, onLoadLatest);
@@ -204,6 +210,30 @@ export function HolidaysModal({
   // Chốt bản gốc đúng một lần khi bản đã ổn định, tải nền về sau không đè nháp.
   if (form === null && baseStatus === 'ready' && settledCalendar !== undefined) {
     setForm(initialForm(settledCalendar));
+  }
+  // Mốc hẹn tới trong lúc hộp đang mở thì "giữ" không còn nghĩa: về mặc định và báo.
+  if (form !== null && isKeepExpired(form.choice, form.base, new Date())) {
+    setForm({ ...form, choice: defaultEffectiveChoice(form.base, new Date()), choiceReset: true });
+  }
+  // Đổi ngày hoặc xóa dòng: dòng hết trùng thì hết lỗi trùng, lỗi khác giữ nguyên.
+  if (form !== null && form.rows !== checkedRows) {
+    setCheckedRows(form.rows);
+    const built = buildHolidaysUpdate(form.rows, form.base, form.choice, new Date());
+    const stillDuplicate = new Set(
+      built.ok
+        ? []
+        : form.rows
+            .filter((row, index) => built.errors[`holidays.${index}.date`] === DUPLICATE_ERROR)
+            .map((row) => `${row.key}.date`),
+    );
+    const resolved = Object.keys(clientErrors).filter(
+      (key) => clientErrors[key] === DUPLICATE_ERROR && !stillDuplicate.has(key),
+    );
+    if (resolved.length > 0) {
+      setClientErrors((prev) =>
+        Object.fromEntries(Object.entries(prev).filter(([key]) => !resolved.includes(key))),
+      );
+    }
   }
 
   const staleBlocksSave = isStalePhaseBlockingSave(flow.phase);
@@ -270,22 +300,26 @@ export function HolidaysModal({
     [],
   );
 
+  const { endChoices } = flow;
+
   const handleRowChange = useCallback(
     (key: string, field: RowField, value: string) => {
       clearErrors([`${key}.${field}`]);
+      endChoices();
       setTouchedKeys((prev) => (prev.has(key) ? prev : new Set(prev).add(key)));
       updateRows((prev) => prev.map((row) => (row.key === key ? { ...row, [field]: value } : row)));
     },
-    [clearErrors, updateRows],
+    [clearErrors, endChoices, updateRows],
   );
 
   const handleRemove = useCallback(
     (key: string) => {
       clearErrors([`${key}.date`, `${key}.name`, 'holidays']);
+      endChoices();
       updateRows((prev) => prev.filter((row) => row.key !== key));
       addButtonRef.current?.focus();
     },
-    [clearErrors, updateRows],
+    [clearErrors, endChoices, updateRows],
   );
 
   const nextRowKey = () => {
@@ -296,6 +330,7 @@ export function HolidaysModal({
   const handleAdd = () => {
     const key = nextRowKey();
     setDismissedError(submitError);
+    endChoices();
     setTouchedKeys((prev) => new Set(prev).add(key));
     updateRows((prev) => [...prev, { key, date: '', name: '' }]);
   };
@@ -314,15 +349,19 @@ export function HolidaysModal({
       return;
     }
     const now = new Date();
-    const carried = carryEffectiveChoice(form.choice, latest, now);
+    const carried = carryEffectiveChoice(form.choice, form.base, latest, now);
     const { merged, conflicts } = keepMine
       ? mergeHolidays(form.rows, form.base.holidays, latest.holidays)
       : { merged: rowsFromBase(latest.holidays), conflicts: [] };
+    const conflictKeys = Object.fromEntries(
+      conflicts.map(({ path }) => [path, merged.find((row) => row.date === path)?.key ?? nextRowKey()]),
+    );
     setForm({
       rows: merged,
       base: latest,
       choice: keepMine ? carried.choice : defaultEffectiveChoice(latest, now),
       choiceReset: carried.reset,
+      conflictKeys,
     });
     showYear(null);
     setClientErrors({});
@@ -331,17 +370,20 @@ export function HolidaysModal({
   };
 
   const handleResolve = (date: string, choice: StaleResolutionChoice) => {
+    const { phase } = flow;
+    // Lượt chọn đã kết thúc khi người dùng sửa tiếp sau khi chọn hết.
     const conflict =
-      flow.phase?.kind === 'resolving'
-        ? flow.phase.conflicts.find((item) => item.path === date)
+      phase?.kind === 'resolving' && phase.closed !== true
+        ? phase.conflicts.find((item) => item.path === date)
         : undefined;
-    if (conflict === undefined || !flow.isCurrent()) {
+    const key = form?.conflictKeys[date];
+    if (conflict === undefined || key === undefined || !flow.isCurrent()) {
       return;
     }
     const name = choice === 'mine' ? conflict.mine : conflict.theirs;
-    const key = nextRowKey();
+    // Chỉ thay đúng dòng của xung đột này, không đụng dòng khác dù cùng ngày.
     updateRows((prev) => {
-      const others = prev.filter((row) => row.date !== date);
+      const others = prev.filter((row) => row.key !== key);
       return name === null ? others : sortByDate([...others, { key, date, name }]);
     });
     flow.choose(date, choice);
@@ -351,8 +393,14 @@ export function HolidaysModal({
     if (form === null || !flow.isCurrent()) {
       return;
     }
+    const now = new Date();
+    // Mốc hẹn vừa tới mà hộp chưa dựng lại: không gửi thời điểm đã qua, về mặc định và báo.
+    if (isKeepExpired(form.choice, form.base, now)) {
+      setForm({ ...form, choice: defaultEffectiveChoice(form.base, now), choiceReset: true });
+      return;
+    }
     const rowKeys = form.rows.map((row) => row.key);
-    const built = buildHolidaysUpdate(form.rows, form.base, form.choice, new Date());
+    const built = buildHolidaysUpdate(form.rows, form.base, form.choice, now);
     if (!built.ok) {
       const errors = errorsByRow(built.errors, rowKeys);
       setClientErrors({ ...errors.rest, ...errors.rows });
@@ -425,7 +473,7 @@ export function HolidaysModal({
               formatPath={formatYmd}
             />
           ) : null}
-          {baseStatus === 'unavailable' && (flow.phase === null || flow.phase.kind === 'resolving')
+          {baseStatus !== 'ready' && (flow.phase === null || flow.phase.kind === 'resolving')
             ? renderReload()
             : null}
           {scopeSummary}

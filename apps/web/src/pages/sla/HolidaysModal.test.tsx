@@ -182,6 +182,11 @@ const date = (index: number) => input(`sla-holiday-date-${index}`);
 const nameOf = (index: number) => input(`sla-holiday-name-${index}`);
 const count = () => screen.getByTestId('sla-holiday-count').textContent;
 const isInvalid = (element: HTMLElement) => element.getAttribute('aria-invalid') === 'true';
+/** Có câu `text` trong một vùng báo lỗi (`role="alert"`) của hộp. */
+const alertHas = (text: string) =>
+  screen.getAllByRole('alert').some((item) => item.textContent?.includes(text) === true);
+const rowHas = (index: number, text: string) =>
+  screen.getByTestId(`sla-holiday-row-${index}`).textContent?.includes(text) === true;
 /** Chỉ số các dòng đang hiện, theo thứ tự trên màn. */
 const visibleRows = () =>
   screen
@@ -317,9 +322,29 @@ describe('SLA-02 HolidaysModal: sửa danh sách ngày lễ', () => {
       'Phải hiện đủ hai câu lỗi',
     );
     expect(server.writes).toHaveLength(0);
+    // R-09: xóa dòng gốc của cặp trùng thì dòng còn lại hết lỗi trùng, lỗi tên vẫn giữ.
     fireEvent.click(screen.getByTestId('sla-holiday-remove-2'));
-    expect(isInvalid(nameOf(1))).toBe(true);
-    expect(isInvalid(date(2))).toBe(true);
+    expect([isInvalid(nameOf(1)), isInvalid(date(2))]).toStrictEqual([true, false]);
+    expectSafe(!pageHas('Ngày lễ bị trùng với dòng phía trên'), 'Hết trùng thì hết câu lỗi trùng');
+  });
+
+  it('R-09: đổi ngày của dòng phía trên thì dòng dưới hết lỗi trùng, dòng còn trùng vẫn báo', async () => {
+    await openHolidays({ holidays: [TET] });
+    addRow(2, '2027-01-01', 'Trùng lần một');
+    addRow(3, '2027-01-01', 'Trùng lần hai');
+    change('sla-holiday-name-1', ' ');
+    fireEvent.click(button('Lưu'));
+    expect([isInvalid(nameOf(1)), isInvalid(date(2)), isInvalid(date(3))]).toStrictEqual([
+      true,
+      true,
+      true,
+    ]);
+    change('sla-holiday-date-1', '2027-02-02');
+    expect([isInvalid(nameOf(1)), isInvalid(date(2)), isInvalid(date(3))]).toStrictEqual([
+      true,
+      false,
+      true,
+    ]);
   });
 
   it('11-F9: đủ 500 dòng thì khóa nút thêm, xóa một dòng thì mở lại', async () => {
@@ -417,6 +442,47 @@ describe('SLA-02 HolidaysModal: sửa danh sách ngày lễ', () => {
       ]);
     });
 
+    it.each([
+      { name: 'một năm', holidays: [TET, LIBERATION], other: 2, filter: null },
+      { name: 'hai năm, đang lọc năm của Y', holidays: [OLD_YEAR, TET], other: 1, filter: '2026' },
+    ])(
+      'R-01: chọn hết rồi đổi ngày Y thành X ($name): nút chọn khóa, không mất dòng, trùng báo ở dòng sau, 0 PUT',
+      async ({ holidays, other, filter }) => {
+        const tet = holidays.indexOf(TET) + 1;
+        const { server } = await openHolidays({ holidays });
+        server.apply(41, 3, {
+          holidays: holidays.map((item) => (item === TET ? holiday(TET.date, 'Tên của họ') : item)),
+        });
+        change(`sla-holiday-name-${tet}`, 'Tên của tôi');
+        fireEvent.click(button('Lưu'));
+        await screen.findByTestId('stale-load-latest');
+        await loadLatest();
+        fireEvent.click(screen.getByTestId('stale-merge'));
+        const choose = (side: 'mine' | 'theirs') =>
+          screen.getByTestId<HTMLButtonElement>(`stale-choose-${side}-${TET.date}`);
+        // Chọn hết, chưa sửa gì: vẫn đổi lựa chọn được.
+        fireEvent.click(choose('theirs'));
+        expect(nameOf(tet).value).toBe('Tên của họ');
+        fireEvent.click(choose('mine'));
+        expect(nameOf(tet).value).toBe('Tên của tôi');
+        if (filter !== null) {
+          await filterYear(filter);
+        }
+        change(`sla-holiday-date-${other}`, TET.date);
+        expect([choose('mine').disabled, choose('theirs').disabled]).toStrictEqual([true, true]);
+        fireEvent.click(choose('theirs'));
+        expect(count()).toBe('2/500 ngày lễ');
+        fireEvent.click(button('Lưu'));
+        expect(visibleRows()).toStrictEqual([1, 2]);
+        expect([date(1).value, date(2).value]).toStrictEqual([TET.date, TET.date]);
+        expect(nameOf(tet).value).toBe('Tên của tôi');
+        expect(nameOf(other).value).toBe(holidays[other - 1]!.name);
+        expect([isInvalid(date(1)), isInvalid(date(2))]).toStrictEqual([false, true]);
+        expectSafe(pageHas('Ngày lễ bị trùng với dòng phía trên'), 'Trùng ngày phải báo ở dòng sau');
+        expect(server.writes).toHaveLength(1);
+      },
+    );
+
     it('11-11.4: bỏ phần tôi sửa thì các dòng theo bản mới, 0 PUT thêm', async () => {
       const { server } = await conflict([holiday('2027-01-01', 'Tên của họ')]);
       await loadLatest();
@@ -498,11 +564,20 @@ describe('SLA-02 HolidaysModal: sửa danh sách ngày lễ', () => {
     expect(invalid()).toStrictEqual(['name-1', 'date-3']);
     expect(visibleRows()).toStrictEqual([1, 2, 3]);
     expect(nameOf(2).value).toBe('Năm mới');
-    expectSafe(pageHas('Dữ liệu nhập chưa hợp lệ') && !pageHas('raw'), 'Chỉ hiện câu dịch vi');
+    expectSafe(
+      rowHas(1, 'Dữ liệu nhập chưa hợp lệ') && rowHas(3, 'Dữ liệu nhập chưa hợp lệ'),
+      'Câu lỗi vi phải nằm ở hai dòng lỗi',
+    );
+    expectSafe(!pageHas('raw'), 'Tiếng Việt không được lộ dữ liệu thô');
     await act(async () => {
       await i18n.changeLanguage('en');
     });
-    expectSafe(!pageHas('Dữ liệu nhập chưa hợp lệ') && !pageHas('raw'), 'Chỉ hiện câu dịch en');
+    expectSafe(
+      rowHas(1, 'The submitted data is invalid') && rowHas(3, 'The submitted data is invalid'),
+      'Câu lỗi en phải nằm ở hai dòng lỗi',
+    );
+    expect(invalid()).toStrictEqual(['name-1', 'date-3']);
+    expectSafe(!pageHas('Dữ liệu nhập chưa hợp lệ') && !pageHas('raw'), 'Tiếng Anh không lộ dữ liệu thô');
     // Sửa bất kỳ ô nào thì lỗi của lần gửi cũ hết hiệu lực.
     change('sla-holiday-name-1', 'Quốc khánh 2/9');
     expect(invalid()).toStrictEqual([]);
@@ -515,11 +590,13 @@ describe('SLA-02 HolidaysModal: sửa danh sách ngày lễ', () => {
         issues: [{ path: ['holidays', 99, 'name'], message: 'raw issue' }],
       }),
       vi: 'Dữ liệu nhập chưa hợp lệ',
+      en: 'The submitted data is invalid',
     },
     {
       name: '404',
       error: new ApiRequestError(404, 'NOT_FOUND', 'raw 404'),
       vi: 'Không tìm thấy dữ liệu yêu cầu',
+      en: 'The requested record was not found',
     },
     {
       name: '429 chờ khóa',
@@ -528,22 +605,24 @@ describe('SLA-02 HolidaysModal: sửa danh sách ngày lễ', () => {
         current_version: 7654321,
       }),
       vi: 'Hệ thống đang bận xử lý dữ liệu liên quan',
+      en: 'The system is busy processing related data',
     },
   ])(
     '11-13.3: $name hiện thông báo chung vi/en, giữ nháp, lưu lại được',
-    async ({ error, vi: text }) => {
+    async ({ error, vi: text, en }) => {
       const { server } = await openHolidays();
       server.nextWrites.push(() => Promise.reject(error));
       change('sla-holiday-name-1', 'Năm mới');
       fireEvent.click(button('Lưu'));
-      await waitForSafe(() => pageHas(text), 'Phải hiện câu dịch chung');
+      await waitForSafe(() => alertHas(text), 'Phải hiện câu dịch chung ở vùng lỗi');
       const leaks = () => ['raw', '7654321', 'LOCK_TIMEOUT'].some(pageHas);
       expectSafe(!leaks(), 'Tiếng Việt không được lộ dữ liệu thô');
       expect(nameOf(1).value).toBe('Năm mới');
       await act(async () => {
         await i18n.changeLanguage('en');
       });
-      expectSafe(!pageHas(text) && !leaks(), 'Tiếng Anh phải dịch và không lộ dữ liệu thô');
+      expectSafe(alertHas(en), 'Câu dịch chung en phải ở vùng lỗi');
+      expectSafe(!pageHas(text) && !leaks(), 'Tiếng Anh không lộ dữ liệu thô');
       fireEvent.click(button('Save'));
       await dialogClosed();
       expect(server.writes).toHaveLength(2);
