@@ -255,12 +255,13 @@ describe.each([HOURS, HOLIDAYS])('SLA-02 vòng đời xung đột của hộp $n
     const view = renderPage();
     await openRow(C, box.action);
     await screen.findByTestId(box.field);
+    const before409 = server.calendars;
     server.apply(41, 3, box.patch(box.theirs));
     change(box.field, box.mine);
     const oldSave = holdFormSubmit();
     fireEvent.click(button('Lưu'));
     await screen.findByTestId('stale-load-latest');
-    return { server, oldSave, ...view };
+    return { server, oldSave, before409, ...view };
   }
 
   const loadLatest = async () => {
@@ -312,7 +313,10 @@ describe.each([HOURS, HOLIDAYS])('SLA-02 vòng đời xung đột của hộp $n
   });
 
   it('11-11.5: GET tải bản mới bị hủy thì không nhận bản cũ khôi phục từ cache, còn nháp, thử lại được', async () => {
-    const { server, queryClient } = await conflict();
+    const { server, queryClient, before409 } = await conflict();
+    // Một GET phát từ trước khi phiên kia lưu về muộn, làm cache trông như còn mới.
+    server.nextGets.push(() => Promise.resolve(before409));
+    await act(() => queryClient.refetchQueries({ queryKey: LIST_KEY }));
     const held = createDeferred<WorkCalendarDto[]>();
     server.nextGets.push(() => held.promise);
     const gets = server.gets;
@@ -353,6 +357,18 @@ describe.each([HOURS, HOLIDAYS])('SLA-02 vòng đời xung đột của hộp $n
     fireEvent.click(button('Lưu'));
     await waitForSafe(() => server.writes.length === 2, 'Phải gửi PUT thứ hai');
     expect(server.writes[1]!.body['base_version']).toBe(4);
+  });
+
+  it('11-11: đóng hộp sau 409 rồi mở lại thì không dựng nháp từ bản cũ, phải tải lại', async () => {
+    const { server } = await conflict();
+    fireEvent.click(button('Hủy'));
+    await openRow(C, box.action);
+    expect(screen.queryByTestId(box.field)).toBeNull();
+    expect(button('Lưu').disabled).toBe(true);
+    fireEvent.click(screen.getByTestId('sla-calendar-retry-base'));
+    await screen.findByTestId(box.field);
+    expect(input(box.field).value).toBe(box.theirs);
+    expect(server.writes).toHaveLength(1);
   });
 
   it('11-16.8: GET tải bản mới trả 403 thì đóng hộp, bỏ nháp', async () => {
