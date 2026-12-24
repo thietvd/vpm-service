@@ -24,8 +24,8 @@ import {
 } from './equipment-filters';
 import type { EquipmentCatalogs } from './useEquipmentCatalogs';
 
-/** Nằm ngoài miền mã danh mục, vì danh mục được phép có mã "ALL". */
-const ALL = '__all__';
+/** Ký tự "@" nằm ngoài `CATALOG_CODE_RE`, nên không mã danh mục nào trùng được với giá trị này. */
+const ALL = '@all';
 const SEARCHABLE_OVER = 8;
 const SELECT_CLASS_NAMES = { input: 'vpm-touch-input', option: 'vpm-touch-control' };
 const INPUT_STYLES = { input: { fontSize: tokens.typography['body-lg'].fontSize } };
