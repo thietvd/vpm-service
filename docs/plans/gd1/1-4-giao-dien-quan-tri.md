@@ -2310,40 +2310,1033 @@ Task 12 không gắn liên kết hay nút nào dẫn tới `/thiet-bi/:id`, `/th
 
 **Câu hỏi cho chủ dự án** Không còn.
 
-### Task 13 – EQ-02 chi tiết, tạo, sửa thiết bị, giá, BIOS và liên hệ
+### Task 13 – EQ-02 chi tiết, tạo, sửa thiết bị, BIOS và liên hệ
 
-**Phức tạp.** FR-M2-03, FR-M3-01, 04, 05, D3, D37, D46–D49. Sau 12. Áp dụng Q4.
+**Phức tạp.** FR-M2-03, FR-M3-01, 04, 05, D3, D37, D46–D49, Q4. Phần máy chủ đã gộp đủ vào `dev`: **13V** (#167) và **13N** (#173). Còn hai PR web: **13A** (client, hook, hai hộp sửa) làm trước (Task 12 đã gộp), **13B** (màn EQ-02, nối EQ-01, e2e) làm sau 13A.
 
-**Tệp được sửa** Bộ `equipment-detail` và `pages/equipment/*.tsx` (kể cả tra nhanh và kiểm thử) để mở chi tiết, thêm nút tạo theo quyền và giữ trang khi quay lại. Dùng lại `CustomerPicker`, `AuditTable` và hook danh sách của Task 12.
+**Quyết định của chủ dự án 23/12/2026** áp cho cả bản này:
 
-**Kiểm thử viết trước**
+- **QĐ1.** Không có ô giá trên màn EQ-01, EQ-02 (xem, tạo, sửa). Bốn giá vẫn ở CSDL, tệp Excel nhập và xuất, quyền xem như cũ. BIOS giữ như kế hoạch.
+- **QĐ2.** Chặn hai người ghi đè. Sửa máy: gửi `base_version`. Liên hệ của máy: gửi `base_contact_ids` (tập id lúc mở hộp), **không** dùng `version` của máy. Lệch thì 409 `STALE_VERSION`. Đã có trên `dev`.
+- **QĐ3.** PUT không gửi giá thì giữ nguyên, gửi `null` rõ ràng mới xóa. Người không được xem giá vẫn không được gửi giá. Đã có trên `dev`.
+- **QĐ4.** Máy đang gắn mức SLA đã ngừng vẫn sửa được ô khác khi giữ nguyên mức đó. Chỉ cấm gán mới mức đã ngừng. Đã có trên `dev` cho PUT.
 
-1. Từ danh sách hoặc tra nhanh, mở đúng máy, kiểm bảy khối kể cả giá trị null, cây module và hai lịch sử chưa có dữ liệu GĐ1. Back giữ trang và bộ lọc. Gọi thẳng chi tiết và các route con ngoài phạm vi → 404 với người có quyền chức năng. Kiểm id sai theo Task 5 và kiểm tạo máy không đăng ký `/thiet-bi/moi`.
-2. Tạo máy, gán SLA từng máy, bỏ mức về null, thay trạm ngoài phạm vi → 404. Trùng serial → 409. Thử chi nhánh khác khách, mức ngừng, đổi khách khi còn liên hệ. Gắn hai liên hệ, gỡ một và đọc lại. COORD làm được phần liên hệ, không ghi được máy.
-3. Với ADMIN WEB, đổi một ô thường giữ đủ bốn giá và BIOS. Đọc BIOS theo thao tác riêng có nhật ký `BIOS_PASSWORD_VIEWED`. Bỏ qua, thay nguyên văn có khoảng trắng, xóa rõ ràng. Kiểm đóng hộp và đổi người không còn giá trị cũ.
-4. Với COORD, vai trò quản lý máy thiếu quyền nhạy cảm và phiên APP có quyền, kiểm JSON không có khóa giá, nhật ký che cả hai vế, không có điều khiển nhạy cảm khi thiếu quyền. Đọc BIOS → 403. Gửi thẳng một giá null hoặc BIOS → 403 với người có quyền ghi nhưng thiếu quyền nhạy cảm. Kiểm ghi bình thường vẫn giữ dữ liệu gốc.
-5. Có quyền xem và quản lý máy nhưng thiếu `customer.view` hoặc `sla.manage`. Kiểm Q4 khi sửa trường khác, giữ nguyên khách hàng, chi nhánh, liên hệ và mức SLA, không tải nguồn bị cấm.
+**Quyết định 24/12/2026** có liên quan tới Task 13:
 
-**Làm**
+- **QĐ-a.** Nhập Excel: máy gắn mức SLA đã ngừng mà ô mức SLA để trống thì cho qua, giữ nguyên mức; ô ghi đúng tên mức đã ngừng mà máy **đang gắn** cũng cho qua (chốt thêm 24/12/2026). Gán mới mức đã ngừng vẫn `SLA_LEVEL_INVALID`. Đã có trên `dev` (#173).
+- **QĐ-b.** Nhật ký của máy hiện giá cũ và giá mới cho người có quyền xem giá. Đây là ngoại lệ duy nhất của QĐ1 trên EQ-02. Máy chủ đã làm đúng như vậy.
+- **QĐ-f.** KTV và trưởng nhóm KTV chưa được xem nhật ký và xuất dữ liệu ở GĐ1. Đặc tả 3.3 đã ghi (#172). Mã không phải đổi, xem mục 14.
 
-- `GET /equipment/:id` → `EquipmentDetailDto`. Hiện đủ bảy khối dưới đây. Quyền đọc `equipment.view`.
+QĐ-c, QĐ-d (nhập Excel) thuộc Task 14. QĐ-e (ghi nhật ký khi xuất tệp có giá) làm ở #171.
 
-| Khối | Nguồn |
+**Đã đối chiếu** `dev` tại `ba8ba2f` (24/12/2026), đã có 10A, 10B, #164, 13V (#167), 13N (#173), đặc tả 3.3 (#172) và SLA-02 (#175). Task 12 (#180) và #177 (#178) đã gộp: tên và số dòng của Task 12 đối chiếu với `dev` tại `b2866c4` (xem bảng Task 12 ở mục 2). `M3/` là `apps/api/src/modules/m3-equipment/`. Đường dẫn khác theo Ràng buộc chung.
+
+#### 1. Đọc trước
+
+- K1–K10, dòng EQ-02 của bảng route, Q4, Quy ước tệp cho Task 6–14, cả **Giao thức mở sửa và lưu có `base_version`**.
+- `docs/thiet-ke/giao-dien/khung-crud.md` mục 3.2, 3.3, 3.6 và **3.7 (ranh giới bí mật)**.
+- Đặc tả mục 3.3 (đoạn "Trường nhạy cảm của thiết bị"), 5.3, 6.2 ("Phiên bản bản ghi"), 6.3.
+- Màn mẫu trên `dev`: `pages/customers/{CustomerDetailPage,BranchesPanel,BranchFormModal,ContactsPanel,useRecordModal,WriteFeedback}`.
+
+#### 2. Hiện trạng, dùng lại
+
+| Thứ | Chỗ | Ghi chú |
+|---|---|---|
+| `runScopedWrite`, `useScopedWrite`, `useScopedWriteState`, `acknowledgeScopedReload` | `queries/scoped-write.ts:117–156,244` | Không truyền `lockId` thì không khóa, không có pha |
+| `useScopedQuery`, `useSessionReady` | `queries/scoped-query.ts:25`, `session/useSessionReady.ts:41` | Tự kiểm quyền và thế hệ. **Cấm dùng cho BIOS** |
+| `useDeniedQuery`, `toSourceState`, `useLatestRecord`, `SourceError`, `missingPermissionText` | `pages/users/` | |
+| `isStaleVersionError` | `api/stale-version.ts:4` | Chỉ xét mã lỗi, nên dùng được cho cả 409 của liên hệ, vốn không có `details` |
+| `AuditTable`, `auditKeys` | `components/AuditTable.tsx:55–74`, `queries/audit.ts:7` | Nhận `columns`. Bỏ `entity_id` vì luôn là máy đang xem. Rỗng thì tự hiện câu `audit:empty` nói về bộ lọc, nên phải bọc `ListStates` (mục 6) |
+| `useListPreferences`, `ListPreferences` | `queries/preferences.ts:211`, `components/ListPreferences.tsx:23` | `EQ-02` hợp lệ theo `SCREEN_CODE_RE` (`packages/shared/src/schemas/me.ts:6`) |
+| `FormModalShell`, `ListStates`, `ResponsiveRecords`, `AdminAlert` | `components/admin/` | |
+| `mapApiErrorToForm(t, error, { fields, codeToField })` | `i18n/form-errors.ts:15–57` | 409 **không** đi qua `codeToField`, chỉ nhận `details.field` |
+| `EQUIPMENT_SENSITIVE_FIELDS` | `packages/shared/src/catalog.ts:68` | Bốn khóa giá. Màn chỉ dùng để biết phiên này có được xem phần nhạy cảm không, không hiện giá |
+| `formatUserDateTime(value, fallback)` | `pages/users/user-helpers.ts:4` | Không nhập gì từ `pages/tickets/`: `build-no-mock.test.ts:179–197` cấm trong bản thường |
+| `nav:equipmentDetail` vi và en | `i18n/{vi,en}/nav.json:17` | Không sửa `nav.json` |
+
+**Của Task 10, đã có trên `dev`**
+
+| Thứ | Chỗ | Ghi chú |
+|---|---|---|
+| `useRecordModal<T>({ queryKey, query, isDenied, write })` | `pages/customers/useRecordModal.ts` | Trả `modal, saved, dismissSaved, submitError, hasConflict, isSaving, isLocked, needsReload, open, close, latestLoaded, submit`. `T` đang đòi `{ id; name }`. Chỉ coi `STALE_VERSION` là xung đột (dòng 176), 13A thêm tham số `isConflict` (mục 5.2). `saved` có ngay khi PUT 200, trước khi GET đọc lại xong |
+| `useFieldErrors(fields, submitError)` | `pages/customers/useFieldErrors.ts` | `clear(...fields)` nhận nhiều ô. Chưa nhận `codeToField` |
+| `SavedNotice({ name, needsReload, onReload, onDismiss, action? })`, `ConflictAlert`, khóa dịch `customers:sync.*`, `customers:contact.*` | `pages/customers/WriteFeedback.tsx`, `i18n/{vi,en}/customers.json` | `needsReload` đúng thì hiện dải vàng, sai mà có `name` thì hiện dải xanh |
+| `CustomerWriteBase`, `useListContacts(customerId, query?, enabled?)`, `customersKeys.listContacts`, `useListBranches` | `queries/customers.ts` | `useListContacts` tự kiểm `customer.view`, lọc bằng `q`. `useListBranches` **không** tự kiểm quyền |
+| `CustomerPicker` | `components/CustomerPicker.tsx:28–41` | Tự kiểm `customer.view` |
+| `makeContact(overrides)`, `advanceClock`, `choose`, `settle`, `NOT_HANDLED`, `apiError`, `pageShows`, `Captured`, `CustomerHandler` | `test/helpers/customers.tsx` | Dùng lại, không khai lại |
+
+**Của Task 12, đã gộp, đối chiếu với `dev` tại `b2866c4`.** Trước khi viết mã, mở lại tệp trên `dev` và so chữ ký. Khác thì dừng, hỏi trưởng nhóm.
+
+| Thứ | Chỗ | Ghi chú |
+|---|---|---|
+| `catalogLabel(items \| undefined, code, language)`, `withCurrentOption(options, value \| null, fallbackLabel)`, `FilterOption`, `formatDateOnly(value \| null, fallback)`, `EQUIPMENT_PAGE_SIZE` | `pages/equipment/equipment-filters.ts` | |
+| `useEquipmentCatalogs(enabled): EquipmentCatalogs` | `pages/equipment/useEquipmentCatalogs.ts` | `Record<EquipmentCatalogGroup, SourceState<CatalogItemDto[]>>`, chỉ bốn nhóm `EQUIPMENT_STATUS`, `SERVICE_STATUS`, `EQUIPMENT_TYPE`, `EQUIPMENT_LINE`. **Không có `OS`** |
+| `EquipmentLookup({ catalogs, onOpen? })` | `pages/equipment/EquipmentLookup.tsx` | `catalogs` bắt buộc. Có `onOpen` thì mỗi kết quả có nút "Mở chi tiết". Trang đang dựng `<EquipmentLookup catalogs={catalogs} />`, chưa truyền `onOpen` |
+| `EquipmentListPage` | `pages/equipment/EquipmentListPage.tsx` | `FILTERS_PENDING` chỉ có `source`, `error`, **chưa có `query`**. Lùi trang khi `isPastLastPage && equipmentQuery.fetchStatus === 'idle'`. Vùng nút ở tiêu đề là `<Group wrap="wrap" gap="xs">` đang chứa `ListPreferences`. `ResponsiveRecords` chưa có `actions` |
+| `EquipmentFilters` | `pages/equipment/EquipmentFilters.tsx` | Mẫu cặp `useDeniedQuery` và hook cho trạm, chi nhánh, mức SLA. `SourceSelect` trong đó **không** xuất |
+| `equipmentKeys.listEquipment`, `lookupEquipment` | `queries/equipment.ts` | |
+| Khóa dịch `equipment:fields.*`, `filters.inactive`, `filters.branchNeedsCustomer`, `list.noSla`, `emptyValue`, `lookup.open`, `lookup.openItem`, `lookup.actionsHeader` | `i18n/{vi,en}/equipment.json` | `filters.inactive` là "{{label}} (đã ngừng dùng)" |
+| `ME_ID`, `makeEquipment`, `makeLookupItem`, `CATALOG_ITEMS`, `mockEquipmentApi`, `equipmentSession`, `renderEquipment`, `setupEquipmentTests`, `LIST_KEY`, `rowIds`, `waitForRows`, `control`, `cell`, `lookUp`, `waitForLookup` | `test/helpers/equipment.tsx` | `mockEquipmentApi` **ném lỗi** với mọi lệnh ghi (trừ `PUT /me/preferences`) và route lạ, kể cả `/catalog/OS`. `renderEquipment` chỉ dựng `/thiet-bi` và `/tai-khoan`, không nhận đường dẫn |
+| `createEquipmentViaApi`, `openEquipmentPage`, `readEquipmentRowIds` | `e2e/real/equipment.fixture.ts` | Đã có mã, khớp tại `b2866c4`. Chữ ký lấy từ Task 12 mục 10 trong `docs/plans/gd1/1-4-giao-dien-quan-tri.md:2237–2242` |
+
+#### 3. Hợp đồng máy chủ đã kiểm
+
+| Hợp đồng | Chỗ |
 |---|---|
-| Cơ bản, lắp đặt (2 khối) | DTO chi tiết, tham chiếu lồng như Task 2, ngày, hệ điều hành, hợp đồng, bảo hành, ghi chú |
-| Liên hệ | `contacts` hoặc `GET /equipment/:id/contacts` → `ContactDto[]`. `contact.manage` được PUT cùng đường dẫn với `{ contact_ids }` đủ danh sách, tối đa 200. Tìm theo khách hàng của máy |
-| Cây module | `GET /equipment/:id/modules` → `EquipmentModuleNodeDto[]`, đọc `children`, cho phép serial trống |
-| Nhật ký thay linh kiện | Trạng thái chưa có dữ liệu đến GĐ3. Chưa có route riêng |
-| Lịch sử ticket | `GET /equipment/:id/tickets` → `Page<never>` rỗng ở GĐ1 |
-| Nhật ký thay đổi | `GET /equipment/:id/log` → `Page<AuditLogDto>`, chỉ gửi phân trang |
+| `GET /equipment/:id`, `/modules`, `/contacts`, `/log`, `/tickets` cần `equipment.view`. `POST`, `PUT /:id` cần `equipment.manage`. `PUT /:id/contacts` cần `contact.manage`. `GET /:id/bios-password` cần `equipment.view_sensitive` | `M3/equipment.controller.ts:156–239` |
+| Mọi route con ngoài phạm vi trạm trả 404 `NOT_FOUND`, giống máy không có | `M3/equipment.service.ts:184–204` |
+| PUT **thay toàn bộ**. Bỏ khóa tùy chọn thì schema điền `null`, trừ bốn giá và BIOS (vẫn là vắng mặt). Schema tạo có 30 khóa: 25 khóa thường, `bios_password`, bốn giá. Schema sửa thêm `base_version` bắt buộc. Khóa lạ bị 400 (`strictObject`) | `packages/shared/src/schemas/equipment.ts:127–166` |
+| PUT máy lệch `base_version`: 409 `STALE_VERSION`, có `details.current_version`. Kiểm ngay sau phép 404 của máy, trước phép kiểm trạm mới | `M3/equipment.service.ts:912–926`, `common/record-version.ts` |
+| `version` có trong danh sách và chi tiết, mọi phiên đều thấy. Có đổi thật thì tăng 1, kể cả chỉ đổi giá hay BIOS | `M3/equipment-dto.ts:82`, `M3/equipment.service.ts:1025–1061,1099` |
+| Bốn giá chỉ **có khóa** trong DTO khi phiên không phải `APP` và có `equipment.view_sensitive` | `M3/equipment.service.ts:97–99`, `M3/equipment-dto.ts:87–92` |
+| Người thiếu quyền nhạy cảm hoặc phiên `APP` gửi bất kỳ khóa giá hay BIOS, kể cả `null`: 403, trước cả phép kiểm phiên bản. Không gửi thì giữ | `M3/equipment.service.ts:73–78,904–910` |
+| Người **đủ** quyền mà bỏ khóa giá nào thì giữ giá đó, `null` mới xóa. Bỏ khóa BIOS: giữ. BIOS `null` hoặc `''`: xóa | `M3/equipment.service.ts:993–1023` |
+| Nhập Excel luôn gửi đủ bốn giá khi người nhập được xem, ô trống lấy giá cũ. Có đổi thật thì tăng `version`, không đòi `base_version` | `M3/equipment-import.service.ts:1193–1201`, `M3/equipment.service.ts:573–579,689` |
+| BIOS không bị cắt khoảng trắng, tối đa 256 ký tự | `schemas/equipment.ts:61` |
+| Đọc BIOS ghi một dòng `BIOS_PASSWORD_VIEWED` mỗi lần, kể cả khi chưa đặt (trả `null`). Phiên `APP` luôn 403 | `M3/equipment.service.ts:1143–1179` |
+| Trạm mới không có hoặc ngoài phạm vi: 404 `NOT_FOUND`, **không** có `details.field`, cùng mã với máy ngoài phạm vi | `M3/equipment.service.ts:747,921–926` |
+| Trùng S/N: 409 `CONFLICT`, `details.field = 'serial_no'` | `M3/equipment.service.ts:849,1105–1110` |
+| Đổi khách khi máy còn liên hệ: 422 `EQUIPMENT_HAS_CONTACTS`, `details.field = 'customer_id'`. Người khác vừa gắn liên hệ thì `version` không đổi, nên lỗi này đến thẳng, không qua 409 | `M3/equipment.service.ts:932–946` |
+| `BRANCH_NOT_OF_CUSTOMER`, `CUSTOMER_NOT_FOUND`, `SLA_LEVEL_INVALID`: 422, không có `details.field` | `M3/equipment.service.ts:928–961` |
+| PUT giữ mức SLA đã ngừng đang gán thì qua, gán mới thì 422 | `M3/equipment.service.ts:955–961`, `apps/api/test/m3/equipment.e2e.test.ts:993–1062` |
+| Nhập Excel: ô mức SLA trống, hoặc ghi đúng tên mức máy đang gắn, thì giữ mức đó, kể cả đã ngừng (QĐ-a). Gán mới mức đã ngừng: `SLA_LEVEL_INVALID` | `M3/equipment-import.service.ts:700–733`, ca 13N-1 đến 13N-3 ở `apps/api/test/m3/import-equipment.e2e.test.ts:1347,1348,1404` |
+| Mã danh mục đã ngừng nhưng đang dùng thì được giữ. Sai thì 422 có `details.field` | `M3/equipment.service.ts:963–991` |
+| `PUT /contacts` thay cả tập. `contact_ids` tối đa 200, `base_contact_ids` bắt buộc, tối đa 1000, cả hai bỏ trùng, không xét thứ tự | `schemas/equipment.ts:170–176` |
+| `PUT /contacts` khóa dòng máy `FOR UPDATE`, rồi so `base_contact_ids` với tập đang lưu. Lệch: 409 `STALE_VERSION`, **không** có `details`. Khớp mới xét id khác khách: 422 `CONTACT_NOT_OF_CUSTOMER`. Tập không đổi: 200, 0 nhật ký. Trả `ContactDto[]` | `M3/equipment.service.ts:1206–1299`, `common/record-version.ts` (`assertBaseIdSet`) |
+| Gắn, gỡ liên hệ, nhập liên hệ và nhập module bằng Excel **không** tăng `version` của máy, không đụng dòng `equipment`. Nhập liên hệ cũng khóa dòng máy `FOR UPDATE` | `M3/equipment.service.ts:1253–1297`, `M3/equipment-import.service.ts:355–373,1553–1564,1858–1861`, ca 13V-6, 13V-8 ở `apps/api/test/m3/record-version.e2e.test.ts:303,344` |
+| Không có route xóa liên hệ, sửa liên hệ không đổi khách. Vì vậy `CONTACT_NOT_OF_CUSTOMER` từ màn này chỉ xảy ra khi **khách của máy** vừa đổi | `apps/api/src/modules/m2-customers/` không có `@Delete`, `schemas/customers.ts:170–173` |
+| Nhật ký gồm ba loại `equipment`, `equipment_module`, `equipment_contact`. Đủ quyền thì thấy giá cũ và mới (QĐ-b). Thiếu quyền thì che giá cả hai vế thành `***`, vế `null` giữ `null`. BIOS luôn che | `M3/equipment.service.ts:51,1301–1321`, `M3/equipment-dto.ts:175–198` |
+| `updated_at` trong DTO chỉ chính xác đến **giây** | `packages/shared/src/time.ts:7–20` |
 
-- Từ EQ-01 mở hộp thoại hoặc ngăn kéo tạo ngay trên `/thiet-bi` khi có `equipment.manage`. Không thêm route. Tạo thành công dùng `EquipmentDetailDto.id` trả về để đi tới `/thiet-bi/:id`. Danh sách và tra nhanh đều mở chi tiết bằng điều hướng thêm mục lịch sử, giữ nguyên bản nhớ Task 12. Quyền này cho phép `POST /equipment`, `PUT /equipment/:id` theo `createEquipmentSchema`, `updateEquipmentSchema`. Gửi đủ trường thay thế, gồm serial, mã model, khách hàng và trạm bắt buộc. Không gửi các đối tượng đọc, `equipment_line` hay `module_count`. Dùng `has_bios_password` làm chỉ báo, không suy ra quyền.
-- Trên web có `equipment.view_sensitive` mới hiển thị giá và nút xem riêng `GET /equipment/:id/bios-password` → `EquipmentBiosPasswordDto`. Không tải trước. Phân biệt giá bị bỏ khỏi DTO và giá null. Thiếu khóa giá trên bản đọc thì không tự điền null vào PUT. Thu hồi dữ liệu cũ khi nhận 403 hoặc 404, kể cả khi có dữ liệu trong cache. Khi được phép sửa giá, gửi đủ `list_price,sales_price,settlement_price,cost_price`. Bỏ `bios_password` để giữ, gửi null khi xác nhận xóa, không trim khi đặt mới.
-- Dùng `useListContacts` Task 10 để tìm, `AuditTable` Task 6 để đọc nhật ký. Các khóa trong `queries/equipment-detail.ts` có dạng `['equipment', tênHàmĐọc, userId, id, ...]` với `getEquipment`, `getEquipmentModules`, `getEquipmentContacts`, `getEquipmentTickets`, `getEquipmentLog`. Hai danh sách phân trang nối thêm query. Ghi máy, liên hệ và đọc BIOS có ghi nhật ký thì làm mới `equipment` và `audit`. Không lưu BIOS trong cache.
+**Chỗ lệch giữa yêu cầu cũ của Task 13 và mã**
 
-**Bẫy** PUT thiếu giá của người đủ quyền có thể xóa giá. Người thiếu quyền không gửi cả khóa rỗng. APP không nhận giá kể cả ADMIN. Kiểm cả cache, DOM, hộp thoại và lỗi khi đổi quyền. Không thêm API thay linh kiện giả.
+| Yêu cầu hoặc giả định cũ | Mã thật | Xử lý trong bản này |
+|---|---|---|
+| Hiện giá, "được phép sửa giá thì gửi đủ bốn giá" | – | **Bỏ theo QĐ1.** Màn không bao giờ gửi khóa giá, giá được giữ nhờ QĐ3 |
+| Máy và liên hệ chung `version` | Máy so `version`, liên hệ so tập id. Sửa bên này không làm bên kia xung đột | Hai hộp có bản gốc riêng. Khóa ghi trên màn vẫn chung, vì lý do khác (mục 5.2, 7.2) |
+| Đổi khách của máy khi hộp liên hệ đang mở thì nhận 409 | Đổi khách được thì máy không còn liên hệ. Hộp mở lúc máy chưa có liên hệ có `base_contact_ids` rỗng, vẫn khớp, nên lỗi là 422 `CONTACT_NOT_OF_CUSTOMER` | Hộp liên hệ coi mã này như xung đột: mời tải bản mới (mục 5.2, S11) |
+| `GET /equipment/:id/tickets` dùng được ngay | `apps/web/test/build-no-mock.test.ts:62` cấm mọi chuỗi `/tickets` trong bản thường, nên `test:build` đỏ khi màn dùng hàm này | Sửa phép kiểm ở bước đầu của 13B, mã ở mục 5.5 |
+| Một PR | Khoảng 30 tệp web | Hai PR web, mục 4. Phần máy chủ đã gộp riêng (#167, #173) |
+| Liên hệ lấy từ `contacts` của DTO **hoặc** GET riêng | Cả hai trả đủ tập id, đều dùng làm `base_contact_ids` được (`M3/equipment.service.ts:170–182,1196–1204`). Chi tiết đọc máy và liên hệ trong cùng một giao dịch `repeatable read` (`:460–475`), nên khách của máy và liên hệ luôn khớp nhau | Chỉ dùng `detail.contacts`: hộp cần cả `customer_id` để tìm liên hệ, và màn chỉ có một nguồn phải đọc lại. Bỏ hàm và khóa `getEquipmentContacts` khỏi màn. Route đó vẫn được kiểm bằng API ở 13-E2 |
+| "Phiên APP có quyền" trên web | `MeDto` không cho biết loại phiên | Coi là được dùng phần BIOS khi **vừa** có quyền **vừa** thấy đủ bốn khóa giá trong DTO (dấu hiệu máy chủ cho phiên này xem phần nhạy cảm) |
 
-**Kiểm tra xong** Chạy riêng `pnpm --filter @vpm/web e2e:real equipment-detail.spec.ts`, sau đó chạy B. **Ảnh** Bảy khối, cây module, gắn liên hệ và màn thiếu quyền nhạy cảm ở 1440×900 và 390×844. Không chụp giá hoặc BIOS.
+#### 4. Tách PR và tệp
+
+Mỗi tệp thuộc đúng một PR. 13A chưa có màn để xem, nên ảnh và e2e nằm hết ở 13B.
+
+**Đã gộp trên `dev`, không làm lại:** 13V (#167: migration `0015`, shared, `audit-diff`, `equipment.service.ts`, `equipment-dto.ts`, dữ liệu mẫu, đặc tả 6.2, 6.3, 9.1) và 13N (#173: `equipment-import.service.ts`, ca kiểm của nó, đặc tả 6.3).
+
+**PR 13A – client, hook, hai hộp sửa**
+
+| Tệp | Việc |
+|---|---|
+| `client/endpoints/equipment-detail.ts`, `client/index.ts`, `packages/api-client/test/equipment-detail.test.ts` | Tám hàm ở mục 5.2 |
+| `queries/equipment-detail.ts`, `queries/equipment-detail.test.tsx` | Khóa, bốn hook đọc, ba hook ghi, hook đọc BIOS |
+| `pages/equipment/equipment-form.ts`, `equipment-form.test.ts` | Logic thuần |
+| `pages/equipment/useOsCatalog.ts` | Nguồn danh mục `OS` |
+| `pages/equipment/EquipmentFormModal.tsx`, `EquipmentFormModal.test.tsx` | Hộp tạo, sửa máy |
+| `pages/equipment/EquipmentContactsModal.tsx`, `EquipmentContactsModal.test.tsx` | Hộp gắn, gỡ liên hệ |
+| `pages/customers/useRecordModal.ts`, `useRecordModal.test.tsx` (mới) | **Chỉ** hai việc: `T` còn đòi `{ id: number }`, thêm tham số tùy chọn `isConflict` (mục 5.2). Nơi gọi cũ không đổi |
+| `pages/customers/useFieldErrors.ts` | Thêm tham số thứ ba, tùy chọn. Nơi gọi cũ không đổi |
+| `i18n/{vi,en}/equipment-form.json` | Mục 9 |
+| `test/helpers/equipment-form.tsx` | Trợ giúp Vitest |
+
+**PR 13B – màn và nối EQ-01**
+
+| Tệp | Việc |
+|---|---|
+| `pages/equipment/{EquipmentDetailPage,EquipmentInfoPanels,BiosPasswordDialog,EquipmentContactsPanel,EquipmentModulesPanel,EquipmentHistoryPanels,EquipmentLogPanel}.tsx` | Mới |
+| `pages/equipment/{EquipmentDetailPage,EquipmentDetailPage.sync,BiosPasswordDialog,EquipmentPanels}.test.tsx` | Mới, mỗi tệp dưới khoảng 700 dòng |
+| `pages/equipment/equipment-detail-columns.ts` | Mới |
+| `apps/web/test/build-no-mock.test.ts` | Bỏ hai chuỗi cấm `'/tickets'`, `'/me/tickets'` (dòng 62–63), thay bằng `findTicketApiMatches` (mục 5.5). Giữ `'/reports/tickets'` (dòng 61). Task 15 dùng lại hàm này |
+| `pages/equipment/EquipmentListPage.tsx`, `EquipmentListPage.open.test.tsx` (mới) | Nút mở dòng, `onOpen` của tra nhanh, nút và hộp tạo (mục 6, "Nối EQ-01") |
+| `routes/management/equipment-detail.tsx` | Mới, mảng một phần tử |
+| `i18n/{vi,en}/equipment-detail.json` | Mục 9 |
+| `test/helpers/equipment-detail.tsx`, `e2e/real/{equipment-detail.spec,equipment-detail.fixture}.ts` | Mới |
+
+Không sửa ở 13A, 13B: `test/helpers/{equipment,customers}.tsx`, kiểm thử của Task 12 (trừ khi gặp bẫy cuối mục 12), `queries/{equipment,customers,org,sla,preferences,scoped-query,scoped-write}.ts`, `components/**`, `pages/users/**`, `SessionProvider`, router, menu, `routes/management/equipment.tsx`, `errors.json`, `common.json`, `nav.json`, fixture chung, shared, máy chủ. Buộc phải sửa thì dừng và hỏi.
+
+#### 5. Giao diện mã đã chốt
+
+**5.1 Máy chủ**
+
+Hiện trạng trên `dev` (#167, #173), màn dựa vào, không sửa:
+
+```ts
+// packages/shared/src/schemas/equipment.ts:162–176
+export const updateEquipmentSchema = createEquipmentSchema.extend({ base_version: baseVersionSchema });
+export type UpdateEquipmentInput = z.infer<typeof updateEquipmentSchema>;
+export const updateEquipmentContactsSchema = z.strictObject({
+  contact_ids: z.array(positiveIntId).max(200),
+  base_contact_ids: z.array(positiveIntId).max(1000),   // tập id đang gắn lúc mở hộp, không phải version
+});
+export type UpdateEquipmentContactsInput = z.infer<typeof updateEquipmentContactsSchema>;
+// EquipmentListItemDto có version: number (:225). LookupItem không có. PUT liên hệ trả ContactDto[].
+
+// apps/api/src/common/record-version.ts
+export function assertBaseVersion(label: string, baseVersion: number | null, currentVersion: number | null): void;
+export function assertBaseIdSet(label: string, baseIds: readonly number[], currentIds: readonly number[]): void;
+```
+
+| Đường ghi | Đang chạy thế nào |
+|---|---|
+| Sửa máy | 401, 403 (quyền, trường nhạy cảm) → 400 → 404 → **409 `base_version`** → trạm mới 404 → luật 422 → không đổi thì trả bản hiện tại → tăng `version` |
+| Sửa liên hệ của máy | 401, 403 → 400 → 404 → **409 tập id** → 422 khác khách → không đổi thì trả bản hiện tại → ghi. `version`, `updated_at` của máy giữ nguyên |
+| Nhập Excel thiết bị | Không kiểm bản gốc. Có đổi thật thì tăng `version`. Giữ mức SLA đã ngừng máy đang gắn (QĐ-a) |
+| Nhập Excel liên hệ, module, xem BIOS | Không tăng `version` |
+
+`updateRowInTx` (nhập Excel) vẫn coi giá vắng mặt là `null` (`M3/equipment.service.ts:588–594`). Hiện vô hại vì nơi gọi duy nhất luôn gửi đủ bốn giá, chỉ ghi vào bẫy.
+
+**5.2 Client và hook (13A)**
+
+```ts
+// client/endpoints/equipment-detail.ts. Xuất cả tám hàm qua client/index.ts
+export function getEquipment(http: Http, id: number, signal?: AbortSignal): Promise<EquipmentDetailDto>;
+export function getEquipmentModules(http: Http, id: number, signal?: AbortSignal): Promise<EquipmentModuleNodeDto[]>;
+export function getEquipmentTickets(http: Http, id: number, query: PageQuery, signal?: AbortSignal): Promise<Page<never>>;
+export function getEquipmentLog(http: Http, id: number, query: PageQuery, signal?: AbortSignal): Promise<Page<AuditLogDto>>;
+export function getEquipmentBiosPassword(http: Http, id: number): Promise<EquipmentBiosPasswordDto>;
+export function createEquipment(http: Http, input: CreateEquipmentInput): Promise<EquipmentDetailDto>;      // createEquipmentSchema.parse
+export function updateEquipment(http: Http, id: number, input: UpdateEquipmentInput): Promise<EquipmentDetailDto>;   // updateEquipmentSchema.parse
+export function updateEquipmentContacts(http: Http, id: number, input: UpdateEquipmentContactsInput): Promise<ContactDto[]>;
+// getEquipmentTickets viết liền một chuỗi: `/equipment/${encodeURIComponent(String(id))}/tickets`, trang và cỡ trang đi qua opts.query. Không tách
+// phần đầu ra helper kiểu customerPath(id): bản đóng gói sẽ thành `${x(e)}/tickets` và bị findTicketApiMatches bắt (mục 5.5).
+// Hai hàm ghi máy gửi đúng kết quả parse. Khóa BIOS vắng mặt ở đầu vào thì vắng mặt trong JSON. Màn không bao giờ đưa khóa giá vào.
+
+// queries/equipment-detail.ts
+export const EQUIPMENT_CREATE_LOCK_ID = 'equipment-create';
+export function equipmentLockId(id: number): string;             // `equipment:${id}`, dùng chung cho sửa máy và gắn liên hệ vì chung nguồn đọc (chi tiết máy)
+export const EQUIPMENT_CANCEL_KEYS = [['equipment']] as const;
+export const EQUIPMENT_INVALIDATION_KEYS = [['equipment'], ['audit']] as const;
+
+export const equipmentDetailKeys: {
+  getEquipment: (userId: number | null, id: number) => readonly ['equipment', 'getEquipment', number | null, number];
+  getEquipmentModules: (userId: number | null, id: number) => readonly ['equipment', 'getEquipmentModules', number | null, number];
+  getEquipmentTickets: (userId: number | null, id: number, query: PageQuery) => readonly ['equipment', 'getEquipmentTickets', number | null, number, PageQuery];
+  getEquipmentLog: (userId: number | null, id: number, query: PageQuery) => readonly ['equipment', 'getEquipmentLog', number | null, number, PageQuery];
+};
+
+// Bốn hook đọc: useSessionReady({ permission: 'equipment.view' }) rồi useScopedQuery
+export function useGetEquipment(id: number, enabled?: boolean): UseQueryResult<EquipmentDetailDto, Error>;
+export function useGetEquipmentModules(id: number, enabled?: boolean): UseQueryResult<EquipmentModuleNodeDto[], Error>;
+export function useGetEquipmentTickets(id: number, query: PageQuery, enabled?: boolean): UseQueryResult<Page<never>, Error>;
+export function useGetEquipmentLog(id: number, query: PageQuery, enabled?: boolean): UseQueryResult<Page<AuditLogDto>, Error>;
+
+export interface EquipmentCreateHandle extends CustomerWriteBase {
+  create: (params: { input: CreateEquipmentInput; expectedScope: number }) => Promise<ScopedWriteResult<EquipmentDetailDto>>;
+}
+export interface EquipmentUpdateHandle extends CustomerWriteBase {
+  update: (params: { input: UpdateEquipmentInput; expectedScope: number }) => Promise<ScopedWriteResult<EquipmentDetailDto>>;
+}
+export interface EquipmentContactsUpdateHandle extends CustomerWriteBase {
+  update: (params: { base: EquipmentDetailDto; input: UpdateEquipmentContactsInput; expectedScope: number }) => Promise<ScopedWriteResult<EquipmentDetailDto>>;
+  // trả { ...base, contacts: <phản hồi> }, chỉ để SavedNotice nêu S/N. Không ghi vào cache
+}
+export function useEquipmentCreate(): EquipmentCreateHandle;                              // equipment.manage
+export function useEquipmentUpdate(id: number): EquipmentUpdateHandle;                    // equipment.manage
+export function useEquipmentContactsUpdate(id: number): EquipmentContactsUpdateHandle;    // contact.manage
+
+export type BiosReadResult =
+  | { status: 'succeeded'; biosPassword: string | null }
+  | { status: 'error'; error: unknown }
+  | { status: 'stale' };
+export function useReadBiosPassword(id: number): {
+  scopeGenAtRender: number;
+  read: (params: { expectedScope: number }) => Promise<BiosReadResult>;                   // equipment.view_sensitive
+};
+```
+
+| Hàm | Quy tắc |
+|---|---|
+| Ba hook ghi | Theo khuôn `useCustomerWrite` (`queries/customers.ts`, hàm không xuất nên viết lại trong tệp mới): `refreshSession: 'never'`, đúng `lockId`, hai danh sách khóa trên, sau `await` so lại thế hệ, lệch thì trả `stale` |
+| **Khóa ghi chung** cho máy và liên hệ | Hai bản ghi không còn chung phiên bản, nhưng hai hộp lấy bản gốc từ **cùng một GET chi tiết**. Giữ quy ước ở `queries/customers.ts`: mỗi nguồn đọc một khóa. Tách khóa thì vừa đổi khách xong, chưa đọc lại, vẫn mở được hộp liên hệ với khách cũ và chắc chắn gặp 422. Tách cũng gần như không lợi gì: GET lỗi thì `query.isSuccess` sai, cả hai hộp vẫn khóa. Khóa này chỉ chặn trong một tab, hai người khác nhau do máy chủ chặn |
+| Lỗi 403, 404 của `useEquipmentUpdate`, `useEquipmentContactsUpdate`, `read`, và 422 `EQUIPMENT_HAS_CONTACTS` của `useEquipmentUpdate` | Sau phép so thế hệ, gọi `void queryClient.invalidateQueries({ queryKey: equipmentDetailKeys.getEquipment(userId, id), exact: true })` rồi trả `error`. Máy đã ra ngoài phạm vi thì GET này nhận 404 và màn tự đóng. Với 422, khối liên hệ phía sau hiện liên hệ người khác vừa gắn |
+| 409 và 422 `CONTACT_NOT_OF_CUSTOMER` | Hook **không** tự đọc lại: `useRecordModal` đã làm khi `isConflict` đúng. Làm cả hai nơi thì thành hai GET |
+| `read` | Gọi `runScopedWrite<null>` **không** `lockId`, cùng hai danh sách khóa. Trong `request`, chép mật khẩu vào biến cục bộ của lần gọi rồi trả `null`. Lõi không bao giờ thấy mật khẩu. Không dùng `useQuery`, `useMutation`. Sau `await` so lại thế hệ như ba hook ghi, lệch thì trả `stale`, không kèm mật khẩu. `busy`, `session_refresh_failed` không thể xảy ra, gộp vào `stale` |
+| `useOsCatalog(enabled: boolean): SourceState<CatalogItemDto[]>` | Cặp `useDeniedQuery(['org', 'listCatalog', userId, 'OS', { include_inactive: true }])` và `useListCatalog('OS', { include_inactive: true }, enabled && deniedError === null)` |
+
+```ts
+// pages/customers/useFieldErrors.ts
+export interface UseFieldErrorsOptions {
+  codeToField?: Readonly<Record<string, string>>;
+  textByCode?: Readonly<Record<string, string>>;     // mã lỗi → khóa i18n, thay câu mặc định tại ô
+}
+export function useFieldErrors<F extends string>(fields: readonly F[], submitError: unknown, options?: UseFieldErrorsOptions): {
+  general: string | null; errorOf: (field: F) => string | null; clear: (...cleared: F[]) => void;   // clear như hiện nay
+  setClientErrors: Dispatch<SetStateAction<Partial<Record<F, string>>>>;
+};
+```
+
+Đổi khách gọi `clear('customer_id', 'branch_id')`, vì chi nhánh cũng bị bỏ. `codeToField` chuyển thẳng cho `mapApiErrorToForm`. `textByCode` chỉ thay chữ của ô đã được gán lỗi, không đổi `general`.
+
+```ts
+// pages/customers/useRecordModal.ts
+export interface UseRecordModalOptions extends UseReloadAckOptions {
+  isConflict?: (error: unknown) => boolean;          // lỗi nào nghĩa là bản gốc đã cũ. Mặc định isStaleVersionError
+}
+export function useRecordModal<T extends { id: number }>(options: UseRecordModalOptions): {
+  modal: RecordModalTarget<T> | null; saved: T | null; dismissSaved: () => void; submitError: unknown;
+  hasConflict: boolean; isSaving: boolean; isLocked: boolean; needsReload: boolean;
+  open: (next: { kind: 'create' } | { kind: 'edit'; base: T }) => void;
+  close: (openSeq: number) => void; latestLoaded: (openSeq: number) => void;
+  submit: (origin: RecordSubmitOrigin, send: (expectedScope: number) => Promise<ScopedWriteResult<T>>) => Promise<void>;
+};
+// Thân hàm chỉ đổi một chỗ: `targetId !== null && isStaleVersionError(result.error)` thành `targetId !== null && isConflict(result.error)`
+```
+
+Chỉ hộp liên hệ của máy truyền `isConflict: isContactsConflict` (mục 5.3). Hộp máy và mọi nơi gọi cũ dùng mặc định.
+
+**5.3 Logic thuần `pages/equipment/equipment-form.ts` (13A)** Không React, không i18n.
+
+```ts
+export const EQUIPMENT_TEXT_FIELDS = ['serial_no', 'terminal_no', 'model', 'manufacturer', 'distributor', 'contract_no',
+  'software_version', 'firmware_version', 'os_version', 'note'] as const;
+export const EQUIPMENT_DATE_FIELDS = ['install_date', 'service_date', 'relocation_date', 'manufacture_date', 'ship_date',
+  'warranty_start', 'warranty_end'] as const;
+export const EQUIPMENT_CATALOG_FIELDS = ['equipment_type', 'equipment_status', 'service_status', 'os'] as const;
+export const EQUIPMENT_REF_FIELDS = ['customer_id', 'branch_id', 'station_id', 'sla_level_id'] as const;
+export type EquipmentTextField = (typeof EQUIPMENT_TEXT_FIELDS)[number];
+export type EquipmentDateField = (typeof EQUIPMENT_DATE_FIELDS)[number];
+export type EquipmentCatalogField = (typeof EQUIPMENT_CATALOG_FIELDS)[number];
+export type EquipmentRefField = (typeof EQUIPMENT_REF_FIELDS)[number];
+export type EquipmentFormField = EquipmentTextField | EquipmentDateField | EquipmentCatalogField | EquipmentRefField
+  | 'bios_password';
+export const EQUIPMENT_FORM_FIELDS: readonly EquipmentFormField[];     // 26 tên: 30 khóa của createEquipmentSchema trừ bốn khóa giá
+
+export type BiosDraft = { mode: 'keep' } | { mode: 'set'; value: string } | { mode: 'clear'; confirmed: boolean };
+export interface EquipmentDraft {
+  text: Record<EquipmentTextField, string>;
+  dates: Record<EquipmentDateField, string>;                            // '' hoặc 'YYYY-MM-DD'
+  codes: Record<EquipmentCatalogField, string | null>;
+  refs: Record<EquipmentRefField, number | null>;
+  bios: BiosDraft | null;                                               // null: không được dùng phần BIOS, không gửi khóa
+}
+
+export function hasSensitiveAccess(canViewSensitive: boolean, dto: EquipmentListItemDto): boolean;
+export function emptyEquipmentDraft(canViewSensitive: boolean): EquipmentDraft;
+export function draftFromEquipment(dto: EquipmentDetailDto, canViewSensitive: boolean): EquipmentDraft;
+export function changeCustomer(draft: EquipmentDraft, customerId: number | null): EquipmentDraft;
+export function buildEquipmentCreate(draft: EquipmentDraft): CreateEquipmentInput;
+export function buildEquipmentUpdate(draft: EquipmentDraft, base: EquipmentDetailDto): UpdateEquipmentInput;
+export function validateEquipmentDraft(draft: EquipmentDraft, kind: 'create' | 'edit', badDates: ReadonlySet<EquipmentDateField>):
+  Partial<Record<EquipmentFormField, string>>;                          // giá trị là khóa i18n
+export function buildContactsInput(selectedIds: readonly number[], base: EquipmentDetailDto): UpdateEquipmentContactsInput;
+export function isContactsConflict(error: unknown): boolean;
+```
+
+| Hàm | Quy tắc |
+|---|---|
+| Mẫu | `pages/customers/branch-form.ts`: `validate…` dựng thân từ nháp rồi chạy schema shared, ánh xạ `issue.path[0]` sang khóa i18n |
+| `hasSensitiveAccess` | `canViewSensitive` và `Object.hasOwn(dto, khóa)` đúng cho **cả bốn** khóa giá |
+| `emptyEquipmentDraft` | Mọi ô trống. `bios` là `keep` khi có quyền, `null` khi không. Trạng thái máy để trống, không tự chọn `IN_USE` (D48) |
+| `draftFromEquipment` | `bios` là `keep` khi `hasSensitiveAccess`, `null` khi không. Không chép giá vào nháp |
+| `changeCustomer` | Id khác id trong nháp thì `branch_id` về `null`. Cùng id thì trả nguyên nháp |
+| `buildEquipmentUpdate` | Luôn đủ 25 khóa thường và `base_version` của **bản gốc**. **Không bao giờ có khóa giá**, kể cả khi DTO có. BIOS: `null` hoặc `keep` không có khóa, `set` gửi nguyên văn, `clear` gửi `null` |
+| `buildEquipmentCreate` | Đủ 25 khóa thường, không có khóa giá. BIOS chỉ có khóa khi `set`. Hai hàm `build…` chỉ được gọi khi `validateEquipmentDraft` không có lỗi. Ba ô bắt buộc (`equipment_type`, `customer_id`, `station_id`) còn `null` thì ném lỗi lập trình |
+| Ô chữ | Qua một hàm `textOrNull` chung: cắt khoảng trắng, trống thành `null`. `serial_no` trống giữ `''` để schema báo lỗi. **BIOS không đi qua hàm này** |
+| Ô ngày | `''` thành `null` khi dựng thân, còn lại gửi nguyên |
+| `validateEquipmentDraft` | Trả lỗi của **mọi** ô cùng lúc, giá trị là khóa `equipment-form:errors.*`. Bước 1, kiểm trước: `equipment_type`, `customer_id`, `station_id` là `null` thì `required`; ô trong `badDates` thì `dateInvalid`; BIOS theo dòng dưới. Bước 2: thay giá trị giữ chỗ hợp lệ cho các ô đã lỗi ở bước 1 (mã `'X'`, id `1`, ngày `null`, bỏ khóa BIOS), dựng bằng `buildEquipmentCreate` rồi chạy `createEquipmentSchema.safeParse`, chỉ thêm lỗi cho ô chưa có: `too_small` là `required`, `too_big` là `tooLong`, mã khác là `dateInvalid` ở ô ngày và `invalid` ở ô còn lại. Không dùng schema sửa: `base_version` không phải ô nhập |
+| BIOS trong `validateEquipmentDraft` | `set` rỗng (`value === ''`): `biosRequiredCreate` khi `kind === 'create'`, `biosRequired` khi `'edit'`. `set` quá 256: `biosTooLong`. `clear` chưa xác nhận: `biosConfirm`. `clear` khi `kind === 'create'`: `invalid`. Chuỗi chỉ có khoảng trắng là hợp lệ |
+| `buildContactsInput` | `contact_ids` là `selectedIds` bỏ trùng, xếp tăng. `base_contact_ids` là id của `base.contacts`, xếp tăng, **không** lấy từ lựa chọn đang sửa. Không có `base_version`: `strictObject` sẽ trả 400 |
+| `isContactsConflict` | `isStaleVersionError(error)`, hoặc `ApiRequestError` có `code === 'CONTACT_NOT_OF_CUSTOMER'`. Mã sau nghĩa là khách của máy đã đổi, danh sách đang chọn không còn dùng được |
+
+**5.4 Hai hộp (13A)**
+
+```ts
+// pages/equipment/EquipmentFormModal.tsx
+export type EquipmentFormSubmitPayload =
+  | { kind: 'create'; openSeq: number; input: CreateEquipmentInput }
+  | { kind: 'edit'; openSeq: number; id: number; input: UpdateEquipmentInput };
+export interface EquipmentFormModalProps {
+  target: RecordModalTarget<EquipmentDetailDto>;
+  catalogs: EquipmentCatalogs;                         // từ trang, không tự đọc
+  os: SourceState<CatalogItemDto[]>;
+  conflict: (LatestRecord<EquipmentDetailDto> & { reload: () => void }) | null;
+  isSubmitting: boolean;
+  submitError: unknown;
+  onLatestLoaded: () => void;
+  onClose: () => void;
+  onSubmit: (payload: EquipmentFormSubmitPayload) => void;
+}
+export function EquipmentFormModal(props: EquipmentFormModalProps): ReactElement;
+
+// pages/equipment/EquipmentContactsModal.tsx
+export interface EquipmentContactsSubmitPayload { openSeq: number; base: EquipmentDetailDto; input: UpdateEquipmentContactsInput }
+export interface EquipmentContactsModalProps {
+  target: Extract<RecordModalTarget<EquipmentDetailDto>, { kind: 'edit' }>;
+  conflict: (LatestRecord<EquipmentDetailDto> & { reload: () => void }) | null;
+  isSubmitting: boolean;
+  submitError: unknown;
+  onLatestLoaded: () => void;
+  onClose: () => void;
+  onSubmit: (payload: EquipmentContactsSubmitPayload) => void;
+}
+export function EquipmentContactsModal(props: EquipmentContactsModalProps): ReactElement;
+```
+
+Hai hộp giữ bản gốc và nháp trong **một** state khởi tạo một lần từ `target`, như `BranchFormModal`. `target` đổi trong cùng lượt mở thì không ảnh hưởng. "Tải bản mới" thay cả hai trong một lần đặt state.
+
+Hộp máy chụp cờ `submittedWithChangedStation` **ngay trước khi gọi `onSubmit`**, sau khi `validateEquipmentDraft` không còn lỗi (chụp sớm hơn thì lần bấm Lưu bị chặn vì lỗi nhập vẫn đổi cờ, làm lỗi 404 của lần gửi trước hiện lại thành lỗi chung): `true` khi tạo, hoặc `draft.refs.station_id !== base.station_id`. `codeToField` ở mục 8 dùng cờ này, không tính theo nháp đang gõ. Tính theo nháp thì chọn lại trạm cũ sẽ đẩy lỗi 404 cũ lên thành lỗi chung.
+
+**5.5 Màn (13B)**
+
+```ts
+// pages/equipment/EquipmentDetailPage.tsx
+export function parseEquipmentId(raw: string | undefined): number | null;   // chỉ /^[1-9]\d*$/ và <= 2_147_483_647, như isValidRouteId (routes/route-access.ts:18)
+export function EquipmentDetailPage(): ReactElement;                        // id sai: <NotFoundPage />. Đúng: <EquipmentDetail key={id} equipmentId={id} />
+
+// pages/equipment/EquipmentInfoPanels.tsx. Hai khối thuần hiển thị, không đọc API
+export interface EquipmentPanelProps { equipment: EquipmentDetailDto; catalogs: EquipmentCatalogs; os: SourceState<CatalogItemDto[]> }
+export function EquipmentBasicPanel(props: EquipmentPanelProps & { showBios: boolean; onReadBios: () => void }): ReactElement;
+export function EquipmentInstallPanel(props: { equipment: EquipmentDetailDto }): ReactElement;
+
+// pages/equipment/BiosPasswordDialog.tsx
+export function BiosPasswordDialog(props: { equipmentId: number; onClose: () => void }): ReactElement;
+
+// Khối liên hệ đọc equipment.contacts. Hộp và useRecordModal nằm ở trang
+export function EquipmentContactsPanel(props: { equipment: EquipmentDetailDto; isLocked: boolean; onManage: () => void }): ReactElement;
+
+// Ba khối tự đọc nguồn của mình, một khối tĩnh
+export function EquipmentModulesPanel(props: { equipmentId: number }): ReactElement;
+export function EquipmentTicketsPanel(props: { equipmentId: number }): ReactElement;      // EquipmentHistoryPanels.tsx
+export function EquipmentPartsPanel(): ReactElement;                                     // EquipmentHistoryPanels.tsx, 0 GET
+export function EquipmentLogPanel(props: { equipmentId: number }): ReactElement;
+
+// pages/equipment/equipment-detail-columns.ts
+export const EQ02_CONTACT_COLUMNS = ['title', 'duty', 'mobile_phone', 'office_phone', 'email'] as const;   // tên luôn hiện, không nằm trong tùy chọn
+export const EQ02_LOG_COLUMNS = ['at', 'user_id', 'source', 'entity', 'field', 'old_value', 'new_value'] as const;
+export const EQ02_COLUMNS: readonly string[];        // `contacts.<cột>` rồi `log.<cột>`
+export const EQ02_LOG_PAGE_SIZE = 20;
+
+// routes/management/equipment-detail.tsx: một phần tử
+{ path: '/thiet-bi/:id', component: EquipmentDetailPage, titleKey: 'nav:equipmentDetail', access: { permission: 'equipment.view' } }   // không có nav
+```
+
+Tên cột liên hệ là tên trường của `ContactDto` (`schemas/customers.ts:176–190`). Hai bảng dùng `useListPreferences({ screenCode: 'EQ-02', tableKey: 'contacts' | 'log', allowedColumns: EQ02_COLUMNS, allowedFilters: {} })`. Phải khai cột của **cả hai** bảng, vì lần lưu tùy chọn bỏ mọi cột không khai (như `CU02_COLUMNS`). Không nhập `isValidRouteId` vào trang: `route-access.ts` nhập `managementRoutes`, mà `managementRoutes` nhập trang, thành vòng.
+
+Trang giữ `biosOpen: boolean`, dựng `BiosPasswordDialog` khi `biosOpen`. Ngay trong lúc dựng, `biosOpen && !showBios` thì `setBiosOpen(false)`, nên hộp mất cùng lúc với quyền và có quyền trở lại cũng không tự mở.
+
+**Xóa cache khi chi tiết 403/404.** Chỉ có một cách, đặt trong `EquipmentDetail`:
+
+```ts
+const detailDenied = useDeniedQuery(equipmentDetailKeys.getEquipment(userId, equipmentId));
+const isDenied = detailDenied.deniedError !== null;
+const detailQuery = useGetEquipment(equipmentId, !isDenied);
+// Nhật ký giữ giá cũ và mới (QĐ-b), nên phải xóa cả nhóm, không chỉ khóa chi tiết.
+useEffect(() => {
+  if (isDenied) queryClient.removeQueries({ queryKey: ['equipment'] });
+}, [isDenied, queryClient]);
+```
+
+| Điều cần biết | Căn cứ |
+|---|---|
+| Không lọc `type: 'inactive'`, không gọi ngay lúc bắt lỗi | Lúc bắt lỗi các khối con còn sống. Xóa lúc đó thì lần dựng sau của khối con tạo truy vấn mới và GET lại |
+| Trong `useEffect` thì an toàn | Lần dựng có `isDenied` đã thay cả trang bằng `ErrorState`, nên khối con đã gỡ và `useGetEquipment` đã tắt trước khi effect chạy |
+| Xóa truy vấn còn observer không gây GET hay lỗi | `query-core` 5.108.7: `removeQueries` chỉ gọi `queryCache.remove`, `query.destroy()` hủy im lặng (`queryClient.ts:402–411`, `query.ts:441–445`). Observer chỉ GET lại ở lần dựng sau khi `enabled` (`queryObserver.ts:837–854,945–957`), nên bấm thử lại ra đúng một GET |
+| 403 do mất quyền | `SessionProvider` đọc lại phiên và xóa cả cache khi quyền đổi. 404 (máy sang trạm khác) thì không, nên effect này là chỗ dọn duy nhất |
+
+**Phép kiểm đường `/tickets`** trong `apps/web/test/build-no-mock.test.ts`:
+
+```ts
+/** Chỉ cho đường lịch sử ticket của một máy, viết liền trong một template literal. */
+const ALLOWED_TICKET_BEFORE = /`\/equipment\/\$\{[^{}`]{1,80}\}$/;
+const ALLOWED_TICKET_AFTER = /^`/;
+
+function findTicketApiMatches(dir: string): Array<{ file: string; token: string }> {
+  const token = '/tickets';
+  const hits: Array<{ file: string; token: string }> = [];
+  for (const file of collectFiles(dir)) {
+    const text = readFileSync(file).toString('latin1');
+    for (let at = text.indexOf(token); at !== -1; at = text.indexOf(token, at + token.length)) {
+      const before = text.slice(Math.max(0, at - 120), at);
+      const after = text.slice(at + token.length, at + token.length + 1);
+      if (!ALLOWED_TICKET_BEFORE.test(before) || !ALLOWED_TICKET_AFTER.test(after)) {
+        hits.push({ file: path.relative(dir, file), token });
+      }
+    }
+  }
+  return hits;
+}
+```
+
+Hàm quét mọi tệp của bản đóng gói, như `findForbiddenByteMatches`. Ca bản thường (dòng 203 trở đi) thêm `expect(findTicketApiMatches(prodOutDir)).toEqual([])`. Vế trước đòi dấu huyền mở đầu ngay trước `/equipment/`, vế sau đòi dấu huyền đóng ngay sau `/tickets`, nên đường con, đường có `?` ghép tay hay nối chuỗi đều bị bắt. Bản thường đỏ vì `getEquipmentTickets` thì sửa cách viết của hàm đó, **không** nới hai biểu thức.
+
+#### 6. Giao diện đã chốt
+
+**Trang EQ-02, từ trên xuống:** tiêu đề là S/N kèm nhãn trạng thái máy và nút "Sửa thiết bị", **một** `SavedNotice` dùng chung cho hai hộp, dải lỗi nền (chỉ khi `source.isFailed && !needsReload`), rồi bảy khối:
+
+| # | Khối (`data-testid`) | Nội dung | Nguồn |
+|---|---|---|---|
+| 1 | Cơ bản `equipment-basic` | S/N, Terminal No., loại, dòng máy, model, hãng, nhà phân phối, khách hàng, chi nhánh, trạm, trạng thái máy, trạng thái dịch vụ, mức SLA, số hợp đồng, phần mềm, firmware, HĐH và phiên bản, số module, ghi chú, cập nhật lúc. Khi `showBios`: dòng "Mật khẩu BIOS: đã đặt / chưa đặt" và nút "Xem mật khẩu BIOS" | Chi tiết |
+| 2 | Lắp đặt `equipment-install` | Sáu mục: năm ngày đơn (lắp đặt, bắt đầu dịch vụ, di dời, sản xuất, xuất hàng) và một dòng "Bảo hành" từ–đến theo `equipment:lookup.warrantyRange`. Trống cả hai đầu thì một dấu "—" | Chi tiết |
+| 3 | Liên hệ `equipment-contacts` | Danh sách liên hệ, nút "Gắn liên hệ" khi có `contact.manage` | Chi tiết |
+| 4 | Cây module `equipment-modules` | `ul`/`li` lồng nhau, đủ trường của `EquipmentModuleNodeDto` trừ `ticket_id`, trống ghi "—" | `/modules` |
+| 5 | Thay linh kiện `equipment-parts` | Câu "Chưa có dữ liệu. Phần này có từ giai đoạn 3." **Không** gọi API | – |
+| 6 | Lịch sử ticket `equipment-tickets` | Trạng thái trống | `/tickets` |
+| 7 | Nhật ký thay đổi `equipment-log` | `AuditTable` bọc trong `ListStates`, 20 dòng một trang | `/log` |
+
+- Giá trị `null` hiện "—", trừ mức SLA là "Chưa có mức SLA" và trạng thái máy là "Chưa khai trạng thái". Số module `0` hiện `0`.
+- **Không có giá ở sáu khối đầu và hai hộp (QĐ1)**, kể cả với `ADMIN`. Không có câu nhắc về giá. Riêng khối nhật ký hiện đúng dữ liệu máy chủ trả: người có quyền xem giá thấy giá cũ và mới, người khác thấy `***` (QĐ-b). Màn không tự lọc hay tự che, vì lọc ở màn sẽ sai số trang.
+- `showBios = hasSensitiveAccess(can('equipment.view_sensitive'), equipment)`. Sai thì **không dựng** chỉ báo BIOS và nút. Không hiện "không có quyền", không suy gì từ `has_bios_password`.
+- Khối 4, 6, 7 chỉ dựng sau khi chi tiết đã có dữ liệu. Mỗi khối có trạng thái tải, lỗi, thử lại riêng.
+- Trang có hai `useRecordModal<EquipmentDetailDto>` cùng `queryKey` là khóa chi tiết và cùng `isDenied`: `equipmentRecord` với `useEquipmentUpdate(id)`, `contactsRecord` với `useEquipmentContactsUpdate(id)` và `isConflict: isContactsConflict`. Hai `useLatestRecord` cũng đọc khóa đó. `isDenied` thì cả hai hộp đóng.
+- `SavedNotice` chung, vì khóa ghi chung nên `needsReload` của hai bên luôn bằng nhau, kể cả với người không có `equipment.manage`:
+
+```tsx
+<SavedNotice
+  name={(contactsRecord.saved ?? equipmentRecord.saved)?.serial_no ?? null}
+  needsReload={equipmentRecord.needsReload}
+  onReload={source.retry}
+  onDismiss={() => { equipmentRecord.dismissSaved(); contactsRecord.dismissSaved(); }}
+/>
+```
+
+- Chưa có dữ liệu thì `SavedNotice` vẫn dựng trên `LoadingState` hoặc `ErrorState`, như `CustomerDetailPage.tsx:66–88`: khóa ghi có thể đang chờ từ lần lưu trước.
+- Mở hộp nào thì gọi `dismissSaved()` của hộp **kia** trước khi `open`, để thông báo không nêu bản đã lưu trước đó.
+- Nút "Sửa thiết bị" khi `can('equipment.manage')`, khóa theo `equipmentRecord.isLocked`. Nút "Gắn liên hệ" khóa theo `contactsRecord.isLocked`. Nút "Xem mật khẩu BIOS" chỉ đọc, không theo khóa ghi. Không có nút xóa máy.
+- Danh mục và `OS` đọc ở trang: `useEquipmentCatalogs(sessionReady)`, `useOsCatalog(sessionReady)`.
+- `parseEquipmentId` trả `null`: `<NotFoundPage />` như bộ định tuyến, **0 GET**. Trong ứng dụng thật, `router.tsx:365` đã chặn id sai trước khi tới trang. Vì vậy `/thiet-bi/moi` cũng ra "không tìm thấy", không cần đăng ký route.
+
+**Ba khối tự đọc nguồn** (`EquipmentModulesPanel`, `EquipmentTicketsPanel`, `EquipmentLogPanel`) cùng một khuôn:
+
+- Cặp `useDeniedQuery(khóa của khối)` và hook đọc với `enabled = deniedError === null`, đưa qua `toSourceState`, bọc bằng `ListStates` với `error = deniedError ?? query.error`.
+- `useEffect` theo `deniedError`: khác `null` thì `void queryClient.invalidateQueries({ queryKey: khóa chi tiết, exact: true })`. Máy cũng mất thì chi tiết nhận 404 và trang dọn cả nhóm (mục 5.5).
+- `EquipmentLogPanel`: `isLoading = source.isPending || isPastLastPage`, `isEmpty = items.length === 0`, `emptyMessage = t('equipment-detail:log.empty')`. Trang vượt trang cuối và GET đã nghỉ thì về trang cuối.
+
+**Hộp tạo, sửa máy** `FormModalShell size="xl"`, chia nhóm bằng `Fieldset`: Nhận dạng, Khách hàng và trạm, Trạng thái và dịch vụ, Các mốc ngày, Phần mềm, Mật khẩu BIOS (chỉ khi `draft.bios !== null`), Ghi chú.
+
+| Ô | Điều khiển và luật |
+|---|---|
+| Mười ô chữ | `TextInput`, `note` là `Textarea`. Không đặt `maxLength`, quá dài thì báo tại ô. `serial_no` có dấu bắt buộc |
+| Bốn ô danh mục | `Select`, có "Không chọn" trừ `equipment_type`. Bỏ mã đã ngừng, trừ mã của bản gốc (nhãn qua `equipment:filters.inactive`, là "(đã ngừng dùng)"). Nguồn chưa sẵn sàng: khóa đúng ô, giữ giá trị, `SourceError` có thử lại |
+| `customer_id` | `CustomerPicker`, `fallbackLabel` là `base.customer.name` **chỉ khi** `draft.refs.customer_id === base.customer_id`, còn lại `null`. Truyền luôn tên cũ thì ô chọn khách mới có thể hiện tên khách cũ. Đổi khách gọi `changeCustomer`. Bản gốc còn liên hệ thì có gợi ý "Phải gỡ hết liên hệ trước khi đổi khách hàng", không khóa ô. Gợi ý theo bản gốc của hộp, nên có thể thiếu khi người khác vừa gắn: lúc đó lỗi 422 tại ô nói thay (S18) |
+| `branch_id` | Nhãn của `base.branch` cũng chỉ dùng khi `branch_id` còn là của bản gốc. `Select` từ `useListBranches(customer_id)`, có "Không chọn". Chưa chọn khách thì khóa, `description` là `equipment:filters.branchNeedsCustomer` |
+| `station_id` | `Select searchable` từ `useListStations`. Bỏ trạm đã ngừng, trừ trạm của bản gốc, kèm nhãn "(đã ngừng dùng)" |
+| `sla_level_id` | `Select` từ `useListSlaLevels`, lựa chọn đầu "Chưa có mức SLA" gửi `null`. Mức đã ngừng chỉ có khi là mức của bản gốc, nhãn thêm "(đã ngừng dùng)". Giữ nguyên thì lưu được (QĐ4) |
+| Bảy ô ngày | `TextInput type="date"`. Lúc gửi đọc `ref.validity.badInput`, ô nào sai thì vào `badDates`, không gửi `null` thay |
+| BIOS | `SegmentedControl` Giữ nguyên / Đặt mới / Xóa. Hộp tạo chỉ có Không đặt (`mode: 'keep'`) / Đặt mới. `styles` cho `root` và `label` có `minHeight: tokens.spacing['touch-target']`, như `SEGMENT_STYLES` của `EquipmentLookup.tsx`. "Xóa" chỉ có khi `has_bios_password`, kèm ô đánh dấu xác nhận. "Đặt mới" là `PasswordInput`, `autoComplete="new-password"`, gợi ý "Khoảng trắng cũng được tính". Lỗi `bios_password` gắn vào `PasswordInput` khi `set`, vào ô đánh dấu khi `clear`. Đổi lựa chọn thì gọi `errors.clear('bios_password')` |
+
+- **Thiếu quyền tham chiếu (Q4):** thiếu `customer.view` thì ô khách và chi nhánh khóa, nhãn lấy từ DTO, 0 GET khách, chi nhánh. Thiếu `sla.manage` thì ô mức SLA khóa, 0 GET mức. Dưới ô có `missingPermissionText`. Giá trị vẫn được gửi lại nguyên. Ở hộp **tạo**, thiếu `customer.view` thì không tạo được vì khách là bắt buộc: ẩn nút tạo ở EQ-01. Thiếu `sla.manage` thì tạo máy với mức SLA trống.
+- Trạm, chi nhánh, mức SLA đọc trong hộp bằng cặp `useDeniedQuery` và hook như `EquipmentFilters` của Task 12. `useListBranches` không tự kiểm quyền, nên `enabled` phải có `can('customer.view')`. Trên EQ-01, hộp tạo và bộ lọc cùng theo dõi khóa trạm, mức SLA: chấp nhận được, mỗi bên giữ dấu từ chối riêng và tự thử lại.
+
+**Hộp liên hệ** `FormModalShell size="lg"`, `generalError` là `translateApiError(t, submitError)` khi không ở trạng thái xung đột. Phần trên là "Đã gắn (n)", mỗi dòng có nút gỡ. Phần dưới là tìm và thêm: ô tìm, danh sách `useListContacts(customerId, { page, page_size: 50, q })` (bỏ `q` khi trống), nút "Thêm" từng dòng, phân trang. Danh sách bọc bằng `ListStates`, cặp với `useDeniedQuery(customersKeys.listContacts(...))` để 403, 404 xóa tên, số điện thoại khỏi cache. Trang vượt trang cuối thì về trang cuối, dùng `useSettledQuery` như `ContactsPanel`.
+
+- Lựa chọn là `Map<number, ContactDto>` trong state, nên sang trang hay tìm lại không mất.
+- Đủ 200 thì khóa nút thêm và báo. Không có thay đổi thì vẫn cho lưu, máy chủ trả bản hiện tại.
+- Thiếu `customer.view`: ẩn phần tìm, hiện `missingPermissionText`, vẫn gỡ được. 0 GET liên hệ của khách.
+- Bản gốc gồm `customer_id` và `contacts` của **cùng một** chi tiết lúc mở hộp. GET nền không thay bản gốc. Máy đổi ô khác thì bản gốc này vẫn đúng, lưu được.
+- Tìm theo `customer_id` của **bản gốc trong hộp**. "Tải bản mới" thay bản gốc, danh sách đã gắn, và đưa ô tìm, trang về đầu. Máy đã sang khách khác thì từ đó tìm theo khách mới.
+- `q`, tên, số điện thoại không vào URL, `useListPreferences`, log.
+
+**Hộp BIOS**
+
+```ts
+type BiosView = { phase: 'idle' | 'loading' } | { phase: 'shown'; value: string | null } | { phase: 'failed'; error: unknown };
+```
+
+- Mở hộp **chưa** đọc. Có câu "Mỗi lần xem đều được ghi vào nhật ký" và nút "Hiện mật khẩu". Bấm mới gửi GET.
+- `shown`: `<Text component="pre">` với `white-space: pre-wrap`, giữ khoảng trắng đầu cuối. `null` hiện "Máy chưa đặt mật khẩu BIOS".
+- `view` chỉ nằm trong state của hộp. Không đưa vào cha, ref toàn cục, cache, URL, log, thuộc tính `data-*`.
+- Không có nút sao chép, không tự ẩn sau vài giây (đặc tả không yêu cầu).
+
+**Nối EQ-01 (13B)** Sửa đúng bảy điểm ở `EquipmentListPage`, theo mẫu `CustomersPage.tsx:55–64,125–152`:
+
+1. `FILTERS_PENDING` thêm `query: { status: 'pending', fetchStatus: 'fetching', dataUpdatedAt: 0, isSuccess: false }`. Khi đã khởi tạo lọc thì `query` là `equipmentQuery`. Tách ra `{ source: list, error: listError, query: listQuery }`. Truyền `listQuery` vào `useRecordModal`, không truyền thẳng `equipmentQuery`: truy vấn đang tắt vẫn trả bản cũ trong cache nên nút tạo mở được trên khóa chưa phải của màn.
+2. Hộp tạo và nguồn `OS`:
+
+```tsx
+const record = useRecordModal<EquipmentDetailDto>({
+  queryKey: equipmentKeys.listEquipment(userId, appliedQuery), query: listQuery, isDenied, write: useEquipmentCreate(),
+});
+const os = useOsCatalog(sessionReady && record.modal !== null);   // chỉ tải khi mở hộp, để mở EQ-01 không thêm GET nào
+```
+
+   `EquipmentFormModal` dựng ngoài `ListStates`, khi `record.modal !== null`, `key={modal.openSeq}`, `conflict={null}`, `catalogs` và `os` của trang.
+3. Lùi trang: thay `equipmentQuery.fetchStatus === 'idle'` bằng `settledList !== undefined && record.modal === null`, với `settledList = useSettledQuery(equipmentKeys.listEquipment(userId, appliedQuery))`. Ca 12-8, 12-8b phải còn xanh.
+4. `actions` của danh sách: nút `equipment:lookup.open`, nhãn trợ năng `equipment:lookup.openItem`, `actionsHeader` là `equipment:lookup.actionsHeader`. Bấm thì `navigate('/thiet-bi/<id>')`, thêm mục lịch sử nên Back về đúng trang và lọc (`useListView('EQ-01')`).
+5. `EquipmentLookup` thêm `onOpen` dùng cùng hàm.
+6. Nút "Tạo thiết bị" trong `Group` ở tiêu đề, khi `can('equipment.manage') && can('customer.view')`, khóa khi `record.isLocked`.
+7. `useEffect` theo `record.saved`: khác `null` thì `navigate('/thiet-bi/<saved.id>')`. `SavedNotice name={null} needsReload={record.needsReload} onReload={list.retry}` ở EQ-01 chỉ để báo "đã lưu nhưng chưa tải lại được".
+
+#### 7. Pha và thao tác
+
+Áp dụng cả bảng trạng thái chung của Task 6–14.
+
+**7.1 Đọc trang và khối**
+
+| Pha | Trang | Khối con | Nút sửa, gắn liên hệ |
+|---|---|---|---|
+| Phiên chưa sẵn sàng | Khung chờ | Không dựng | Không có |
+| Chi tiết đang tải lần đầu | `LoadingState` | Không dựng, 0 GET con | Không có |
+| Chi tiết lỗi lần đầu (5xx, mạng) | `ErrorState`, thử lại gọi đúng GET chi tiết | Không dựng | Không có |
+| Có dữ liệu | Đủ khối | Mỗi khối tự tải | Bật khi khóa ghi là `idle` |
+| Đọc lại nền | Giữ dữ liệu | Giữ | Bật, hộp đang mở giữ nguyên nháp |
+| Chi tiết lỗi nền 5xx | Giữ dữ liệu, thêm dải lỗi | Giữ | Hai nút khóa đến khi đọc lại được. Hộp đang mở vẫn lưu được. Nút xem BIOS không khóa |
+| Chi tiết 403/404 sau khi đã có dữ liệu | Thay cả trang bằng `ErrorState`. Đóng mọi hộp, bỏ nháp, bỏ mật khẩu đang hiện. Sau khi các khối đã gỡ, `useEffect` xóa cả nhóm `['equipment']` khỏi cache (mục 5.5) | Gỡ, cache không còn nhật ký, module | Không có |
+| Một khối con 403/404 | Giữ | Khối đó xóa dữ liệu, hiện lỗi. Gọi `invalidateQueries` đúng khóa chi tiết để biết cả máy có mất không | – |
+| Một khối con 5xx | Giữ | Khối đó báo lỗi, thử lại riêng, khối khác không đổi | – |
+| Đổi `:id` | Dựng lại theo `key` | Dựng lại | Hộp, nháp, trang nhật ký của máy cũ mất |
+| Trang nhật ký vượt trang cuối | – | Về trang cuối | – |
+
+**7.2 Ghi máy và ghi liên hệ** (hai bản gốc riêng, hai `useRecordModal`, một khóa ghi vì chung nguồn đọc)
+
+"Lệch bản gốc" ở hộp máy là 409. Ở hộp liên hệ là 409 hoặc 422 `CONTACT_NOT_OF_CUSTOMER`.
+
+| Pha | Mở hộp | Sửa nháp | Lưu | Đóng | Hiện |
+|---|---|---|---|---|---|
+| `idle`, chưa mở | Được | – | – | – | – |
+| Đang nhập | – | Được | Được | Được, bỏ nháp | – |
+| Lỗi kiểm tại màn | – | Được, sửa ô nào xóa lỗi ô đó | Được, 0 lệnh ghi khi còn lỗi | Được | Mọi ô sai cùng lúc |
+| Đang gửi | Khóa | Khóa | Khóa, bấm lặp chỉ có một lệnh | Khóa | "Đang lưu..." |
+| Lỗi 4xx, 5xx | – | Được, nháp còn nguyên | Được | Được | Mục 8 |
+| Mất mạng khi gửi | – | Được | Được. Máy chủ có thể đã ghi: lần gửi lại với `base_version` hoặc `base_contact_ids` cũ nhận 409 và chuyển sang xung đột. Tạo máy thì nhận 409 trùng S/N | Được | Câu lỗi mạng chung |
+| Lệch bản gốc, đang tải bản mới | – | Giữ, không gửi được | Khóa | Được | `ConflictAlert`, nút khóa |
+| Lệch bản gốc, bản mới sẵn sàng | – | Giữ | Khóa đến khi bấm "Tải bản mới" | Được | Bấm thì bản gốc và nháp thay **cùng lúc**. Hộp máy: BIOS về `keep`. Hộp liên hệ: danh sách đã gắn, khách để tìm, ô tìm và trang đều theo bản mới |
+| Lệch bản gốc, tải bản mới lỗi | – | Giữ | Khóa | Được | "Tải lại" |
+| Lưu xong, chờ đọc lại | Khóa | – | – | – | "Đã lưu". Cả "Sửa thiết bị" lẫn "Gắn liên hệ" chờ GET chi tiết mới: sửa lại cùng hộp cần `version` hoặc tập id mới, mở hộp kia cần khách và liên hệ mới |
+| Lưu xong, đọc lại lỗi | Khóa | – | – | – | Đúng một thông báo "Đã lưu nhưng chưa tải lại được" có S/N, nút chỉ gọi GET, không ghi lại |
+| Tạo xong | – | – | – | – | Sang `/thiet-bi/<id mới>`. Quay lại EQ-01 thì GET mới mở khóa tạo |
+
+**Người khác vừa làm gì, thì bấm Lưu ở hộp đang mở ra sao** (theo mã máy chủ ở mục 3)
+
+| Người khác vừa | Hộp sửa máy | Hộp liên hệ |
+|---|---|---|
+| Sửa ô của máy, không đổi khách | 409, xung đột | Lưu được, phần của người kia còn nguyên |
+| Đổi khách của máy (chỉ được khi máy hết liên hệ) | 409, xung đột | Bản gốc có liên hệ: 409. Bản gốc rỗng và có chọn liên hệ: 422 `CONTACT_NOT_OF_CUSTOMER`, xử lý như xung đột. Bản gốc rỗng và không chọn ai: 200, không ghi gì |
+| Gắn, gỡ liên hệ | Không đổi khách: lưu được, liên hệ của người kia còn nguyên. Có đổi khách mà máy còn liên hệ: 422 tại ô khách hàng | 409, xung đột |
+| Nhập Excel thiết bị làm đổi máy | Như dòng 1 hoặc 2 | Như dòng 1 hoặc 2 |
+| Nhập Excel liên hệ có liên kết mới | Như dòng 3 | 409, xung đột |
+| Nhập Excel module, xem BIOS, sửa tên hay số điện thoại của liên hệ | Lưu được | Lưu được |
+
+**7.3 Đọc BIOS**
+
+| Pha | Bấm "Hiện mật khẩu" | Đóng hộp | Đổi phạm vi, đổi người, gỡ màn |
+|---|---|---|---|
+| `idle` | Gửi một GET, sang `loading` | Đóng | Đóng |
+| `loading` | Bỏ qua (chặn bằng ref) | Được. Phản hồi về sau bị bỏ. Máy chủ vẫn đã ghi nhật ký | Đóng, bỏ phản hồi |
+| `shown` | Không có nút | Xóa giá trị khỏi state và DOM | Xóa |
+| `failed` | Thành "Thử lại", gửi GET mới | Đóng | Đóng |
+
+**7.4 Bất đồng bộ** Mỗi dòng là một ca ở mục 11.
+
+| Mã | Tình huống | Kết quả đúng |
+|---|---|---|
+| S1 | A và B cùng mở hộp sửa, B lưu trước, A lưu | A nhận xung đột, không ghi. Tải bản mới, sửa lại, lưu được với `base_version` mới |
+| S2 | A mở hộp sửa, B nhập Excel đổi giá của máy đó, A lưu ô khác | A nhận xung đột, dù màn không hiện giá. Tải bản mới, lưu lại được, giá của B còn nguyên |
+| S3 | A và B cùng mở hộp liên hệ, B gắn X, A gắn Y | A nhận xung đột vì tập id đã khác. X không mất. Tải bản mới, thêm Y, lưu được cả hai |
+| S4 | A mở hộp sửa máy và không đổi khách, B gắn liên hệ. Hoặc A mở hộp liên hệ, B sửa ghi chú của máy | A lưu được ngay, không có `ConflictAlert`. Phần của B còn nguyên |
+| S5 | GET nền về bản mới khi hộp đang mở | Nháp, `base_version` và `base_contact_ids` của hộp không đổi |
+| S6 | Đóng hộp X trong khi chờ tải bản mới, mở lại hộp | Kết quả của lượt cũ không tác động hộp mới |
+| S7 | PUT thành công sau khi đã rời màn | Không đổi state. Quay lại thì đọc GET mới rồi mới mở khóa |
+| S8 | PUT hoặc POST về sau khi đổi người hay phạm vi | Không thông báo, không điều hướng, không ghi cache |
+| S9 | Chi tiết 404 khi hộp sửa đang mở | Đóng hộp, bỏ nháp, trang báo không tìm thấy |
+| S10 | PUT trả 404 | GET chi tiết được gọi lại. Cũng 404 thì như S9. Vẫn 200 thì lỗi ở ô trạm nếu vừa đổi trạm, còn lại là lỗi chung |
+| S11 | Khách của máy đổi khi hộp liên hệ đang mở. Nhánh a: bản gốc rỗng, A chọn liên hệ của khách cũ. Nhánh b: bản gốc có liên hệ | a: 422 `CONTACT_NOT_OF_CUSTOMER`. b: 409. Cả hai hiện `ConflictAlert`, không ghi gì. Tải bản mới: bỏ lựa chọn cũ, tìm liên hệ của khách mới |
+| S12 | BIOS về sau khi đã đóng hộp, rồi mở lại | Hộp mới ở `idle`, DOM không có mật khẩu |
+| S13 | BIOS về sau khi đổi người trên cùng tab | DOM và cache không có mật khẩu |
+| S14 | BIOS 403 vì vừa bị thu quyền | Báo lỗi trong hộp. Chi tiết được đọc lại, DTO hết khóa giá thì phần BIOS biến mất, hộp đóng |
+| S15 | Rời máy 1 sang máy 2 khi GET máy 1 chưa về | Màn chỉ hiện máy 2 |
+| S16 | Chi tiết 404 sau khi đã hiện, người dùng bấm Back | EQ-01 đọc lại, không hiện máy đã mất từ cache |
+| S17 | A vừa được cấp quyền xem giá ở máy chủ, màn chưa biết, A lưu ghi chú | Lưu được, bốn giá còn nguyên (QĐ3) |
+| S18 | A mở hộp sửa máy chưa có liên hệ và đổi khách, B vừa gắn liên hệ | 422 `EQUIPMENT_HAS_CONTACTS` tại ô khách, nháp còn nguyên, không phải xung đột. Chi tiết được đọc lại, khối liên hệ hiện liên hệ của B. A chọn lại khách cũ (và chi nhánh, vì đổi khách đã bỏ chi nhánh) thì lưu được, vì `version` không đổi |
+| S19 | A vừa lưu đổi khách, GET chi tiết chưa về, bấm "Gắn liên hệ" | Nút khóa. GET về rồi mới mở, hộp tìm theo khách mới |
+
+#### 8. Chỗ hiện của từng lỗi
+
+`codeToField` của hộp máy: `SLA_LEVEL_INVALID → sla_level_id`, `BRANCH_NOT_OF_CUSTOMER → branch_id`, `CUSTOMER_NOT_FOUND → customer_id`. Thêm `NOT_FOUND → station_id` **chỉ khi** cờ `submittedWithChangedStation` của lần gửi đó là `true` (mục 5.4).
+
+| Mã | Khi nào | Chỗ hiện |
+|---|---|---|
+| 400 `VALIDATION_FAILED` có `issues` | Lọt kiểm tại màn | Tại ô, ô lạ thì lỗi chung |
+| 409 `CONFLICT`, `field: serial_no` | Trùng S/N | Ô S/N, câu "Số S/N này đã có", qua `textByCode: { CONFLICT: 'equipment-form:errors.serialTaken' }` |
+| 409 `STALE_VERSION` | Hộp máy: lệch `base_version`. Hộp liên hệ: lệch `base_contact_ids` | `ConflictAlert` đầu hộp đó, hộp kia không ảnh hưởng |
+| 422 `CATALOG_CODE_UNKNOWN`, `CATALOG_CODE_INACTIVE` | Danh mục đổi sau khi mở hộp | Ô theo `details.field` |
+| 422 `EQUIPMENT_HAS_CONTACTS` | Đổi khách khi còn liên hệ, kể cả liên hệ người khác vừa gắn | Ô khách hàng, chi tiết được đọc lại |
+| 422 `CUSTOMER_NOT_FOUND`, `BRANCH_NOT_OF_CUSTOMER` | Khách hoặc chi nhánh vừa đổi | Ô khách, chi nhánh |
+| 422 `SLA_LEVEL_INVALID` | Gán **mới** một mức vừa bị ngừng sau khi mở hộp | Ô mức SLA |
+| 422 `CONTACT_NOT_OF_CUSTOMER` | Khách của máy vừa đổi, hộp mở lúc máy chưa có liên hệ (S11 nhánh a) | `ConflictAlert` đầu hộp liên hệ, như 409 |
+| 404 `NOT_FOUND` | Trạm mới ngoài phạm vi, hoặc máy không còn | S10 |
+| 403 `FORBIDDEN` khi ghi | Vừa bị thu quyền | Lỗi chung, giữ nháp |
+| 429, 5xx, mạng | – | Lỗi chung của hộp, hộp BIOS thì trong hộp |
+| 403, 404 khi đọc | – | Bảng 7.1 |
+
+**Từng ô khi nhập sai**
+
+| Ô | Lỗi tại màn (khóa trong `equipment-form:errors`) |
+|---|---|
+| `serial_no` | `required`, `tooLong` |
+| `equipment_type`, `customer_id`, `station_id` | `required` |
+| Chín ô chữ còn lại | `tooLong` |
+| `equipment_status`, `service_status`, `os`, `branch_id`, `sla_level_id` | Chỉ có lỗi từ máy chủ, hiện tại ô |
+| Bảy ô ngày | `dateInvalid` |
+| `bios_password` | `biosRequired` (hộp sửa), `biosRequiredCreate` (hộp tạo), `biosTooLong`, `biosConfirm` |
+
+#### 9. Bản dịch
+
+Chữ chung dùng lại: `customers:sync.*`, `equipment:filters.inactive` (nhãn "(đã ngừng dùng)"), `equipment:filters.branchNeedsCustomer`, `equipment:lookup.{open,openItem,actionsHeader,warrantyRange}`, `equipment:emptyValue`, `customers:picker.*`, `customers:contact.fields.*`, `customers:contact.filters.*` (ô tìm và gợi ý nhập từ 3 chữ số), `customers:contact.empty.noMatches`, `customers:list.pagination.*`, `common:*`, `errors:*`. Hai tệp mới tự được nạp theo tên. Không chép chữ từ `samples:*`. Nhãn trạng thái và trạm viết đúng như `equipment:fields.*` của EQ-01.
+
+`i18n/vi/equipment-form.json` (13A):
+
+```json
+{
+  "createTitle": "Tạo thiết bị", "editTitle": "Sửa thiết bị",
+  "groups": { "identity": "Nhận dạng", "place": "Khách hàng và trạm", "status": "Trạng thái và dịch vụ", "dates": "Các mốc ngày",
+    "software": "Phần mềm", "bios": "Mật khẩu BIOS", "note": "Ghi chú" },
+  "fields": {
+    "serial_no": "Số S/N", "terminal_no": "Terminal No.", "equipment_type": "Loại máy", "model": "Model", "manufacturer": "Hãng sản xuất",
+    "distributor": "Nhà phân phối", "customer_id": "Khách hàng", "branch_id": "Chi nhánh", "station_id": "Trạm",
+    "equipment_status": "Trạng thái thiết bị", "service_status": "Trạng thái dịch vụ", "sla_level_id": "Mức SLA", "contract_no": "Số hợp đồng",
+    "install_date": "Ngày lắp đặt", "service_date": "Ngày bắt đầu dịch vụ", "relocation_date": "Ngày di dời", "manufacture_date": "Ngày sản xuất",
+    "ship_date": "Ngày xuất hàng", "warranty_start": "Bảo hành từ", "warranty_end": "Bảo hành đến", "software_version": "Phiên bản phần mềm",
+    "firmware_version": "Phiên bản firmware", "os": "Hệ điều hành", "os_version": "Phiên bản hệ điều hành", "note": "Ghi chú",
+    "bios_password": "Mật khẩu BIOS"
+  },
+  "none": "Không chọn", "noSla": "Chưa có mức SLA", "sourceLoading": "Đang tải danh sách...",
+  "sourceError": "Không tải được danh sách này. Giá trị hiện tại vẫn được giữ.",
+  "currentValue": "Giá trị hiện tại",
+  "customerHasContacts": "Máy đang có liên hệ. Phải gỡ hết liên hệ trước khi đổi khách hàng.",
+  "bios": { "keep": "Giữ nguyên", "unset": "Không đặt", "set": "Đặt mới", "clear": "Xóa", "newValue": "Mật khẩu BIOS mới",
+    "spaceHint": "Khoảng trắng cũng được tính.", "confirmClear": "Tôi muốn xóa mật khẩu BIOS của máy này" },
+  "contacts": { "title": "Gắn liên hệ cho máy", "selected_one": "Đã gắn {{count}} liên hệ", "selected_other": "Đã gắn {{count}} liên hệ",
+    "selectedEmpty": "Chưa gắn liên hệ nào.", "add": "Thêm", "remove": "Gỡ",
+    "addContact": "Thêm liên hệ {{name}}", "removeContact": "Gỡ liên hệ {{name}}", "added": "Đã chọn", "customerEmpty": "Khách hàng này chưa có liên hệ nào.",
+    "limit": "Mỗi máy gắn tối đa {{max}} liên hệ." },
+  "errors": { "required": "Vui lòng nhập trường này.", "tooLong": "Nội dung vượt quá độ dài cho phép.", "invalid": "Giá trị chưa hợp lệ.",
+    "dateInvalid": "Ngày chưa đúng.",
+    "biosRequired": "Nhập mật khẩu mới, hoặc chọn Giữ nguyên.", "biosRequiredCreate": "Nhập mật khẩu mới, hoặc chọn Không đặt.", "biosTooLong": "Mật khẩu tối đa 256 ký tự.",
+    "biosConfirm": "Đánh dấu xác nhận trước khi xóa.", "serialTaken": "Số S/N này đã có." }
+}
+```
+
+`i18n/en/equipment-form.json`:
+
+```json
+{
+  "createTitle": "Create machine", "editTitle": "Edit machine",
+  "groups": { "identity": "Identity", "place": "Customer and station", "status": "Status and service", "dates": "Dates",
+    "software": "Software", "bios": "BIOS password", "note": "Note" },
+  "fields": {
+    "serial_no": "Serial No.", "terminal_no": "Terminal No.", "equipment_type": "Machine type", "model": "Model", "manufacturer": "Manufacturer",
+    "distributor": "Distributor", "customer_id": "Customer", "branch_id": "Branch", "station_id": "Station",
+    "equipment_status": "Equipment status", "service_status": "Service status", "sla_level_id": "SLA level", "contract_no": "Contract No.",
+    "install_date": "Install date", "service_date": "Service start date", "relocation_date": "Relocation date", "manufacture_date": "Manufacture date",
+    "ship_date": "Ship date", "warranty_start": "Warranty from", "warranty_end": "Warranty to", "software_version": "Software version",
+    "firmware_version": "Firmware version", "os": "Operating system", "os_version": "OS version", "note": "Note",
+    "bios_password": "BIOS password"
+  },
+  "none": "None", "noSla": "No SLA level", "sourceLoading": "Loading list...",
+  "sourceError": "Could not load this list. The current value is kept.",
+  "currentValue": "Current value",
+  "customerHasContacts": "This machine has contacts. Remove all of them before changing the customer.",
+  "bios": { "keep": "Keep", "unset": "Not set", "set": "Set new", "clear": "Clear", "newValue": "New BIOS password",
+    "spaceHint": "Spaces are part of the password.", "confirmClear": "I want to clear the BIOS password of this machine" },
+  "contacts": { "title": "Machine contacts", "selected_one": "{{count}} contact attached", "selected_other": "{{count}} contacts attached",
+    "selectedEmpty": "No contacts attached.", "add": "Add", "remove": "Remove",
+    "addContact": "Add contact {{name}}", "removeContact": "Remove contact {{name}}", "added": "Selected", "customerEmpty": "This customer has no contacts yet.",
+    "limit": "A machine can have at most {{max}} contacts." },
+  "errors": { "required": "This field is required.", "tooLong": "This text is too long.", "invalid": "This value is not valid.",
+    "dateInvalid": "This date is not valid.",
+    "biosRequired": "Enter a new password, or choose Keep.", "biosRequiredCreate": "Enter a new password, or choose Not set.", "biosTooLong": "The password can have at most 256 characters.",
+    "biosConfirm": "Tick the box before clearing.", "serialTaken": "This S/N already exists." }
+}
+```
+
+`equipment-detail.json` (13B). Nhãn trường của máy dùng lại `equipment-form:fields.*`, riêng dòng máy, số module, bảo hành, cập nhật lúc dùng `equipment:fields.{equipment_line,module_count,warranty,updated_at}`. Của liên hệ dùng lại `customers:contact.fields.*`.
+
+| Khóa | vi | en |
+|---|---|---|
+| `edit`, `create` | Sửa thiết bị. Tạo thiết bị | Edit machine. Create machine |
+| `noStatus` | Chưa khai trạng thái | Status not set |
+| `basic.title`, `install.title` | Thông tin cơ bản. Lắp đặt và bảo hành | Basic information. Installation and warranty |
+| `contacts.title`, `contacts.manage`, `contacts.empty` | Liên hệ. Gắn liên hệ. Máy chưa có liên hệ nào. | Contacts. Manage contacts. This machine has no contacts. |
+| `modules.title`, `modules.empty` | Cây module. Máy chưa có dữ liệu module. | Module tree. This machine has no module data. |
+| `modules.fields.sparepart_code`, `description`, `brand`, `model_type`, `serial_no`, `factory_serial_no` | Mã linh kiện. Mô tả. Hãng. Kiểu. Số S/N. S/N nhà máy | Part code. Description. Brand. Type. S/N. Factory S/N |
+| `modules.fields.hardware_version`, `software_version`, `made_date`, `warranty` | Phiên bản phần cứng. Phiên bản phần mềm. Ngày sản xuất. Bảo hành | Hardware version. Software version. Made date. Warranty |
+| `parts.title`, `parts.empty` | Thay linh kiện. Chưa có dữ liệu. Phần này có từ giai đoạn 3. | Part replacements. No data yet. Available from phase 3. |
+| `tickets.title`, `tickets.empty` | Lịch sử ticket. Chưa có ticket nào. | Ticket history. No tickets yet. |
+| `log.title`, `log.empty` | Nhật ký thay đổi. Chưa có thay đổi nào. | Change log. No changes yet. |
+| `bios.state.set`, `bios.state.unset` | Đã đặt. Chưa đặt | Set. Not set |
+| `bios.view`, `bios.title`, `bios.reveal` | Xem mật khẩu BIOS. Mật khẩu BIOS. Hiện mật khẩu | View BIOS password. BIOS password. Reveal password |
+| `bios.logged`, `bios.none` | Mỗi lần xem đều được ghi vào nhật ký. Máy chưa đặt mật khẩu BIOS. | Every view is recorded in the log. No BIOS password is set. |
+
+#### 10. Trợ giúp kiểm thử mới
+
+```ts
+// test/helpers/equipment-form.tsx (13A). makeEquipment, CATALOG_ITEMS nhập từ './equipment' của Task 12, makeContact từ './customers' (đã có)
+export const PRICES: Readonly<Record<EquipmentSensitiveField, number>>;           // { 100, 0, 99.5, 12.25 }, tự dựng
+export function makeEquipmentDetail(overrides?: Partial<EquipmentDetailDto>): EquipmentDetailDto;   // KHÔNG có khóa giá
+export function makeSensitiveDetail(overrides?: Partial<EquipmentDetailDto>): EquipmentDetailDto;   // có đủ bốn khóa giá
+export const OS_ITEMS: CatalogItemDto[];                                          // nhóm OS, có ít nhất một mã đã ngừng
+export function readyCatalogs(): { catalogs: EquipmentCatalogs; os: SourceState<CatalogItemDto[]> };
+export function biosCanary(): string;                                             // chuỗi ngẫu nhiên mỗi lần, có khoảng trắng hai đầu
+export function cacheHolds(client: QueryClient, text: string): boolean;           // tìm trong cả query cache và mutation cache
+
+// test/helpers/equipment-detail.tsx (13B)
+export interface DetailMockOptions {
+  details?: EquipmentDetailDto[];                                                  // máy chủ đang giữ, mặc định [makeEquipmentDetail()]
+  equipment?: EquipmentListItemDto[];                                              // danh sách của EQ-01, mặc định lấy từ details
+  customerContacts?: ContactDto[]; modules?: EquipmentModuleNodeDto[]; log?: AuditLogDto[]; bios?: string | null;
+  created?: EquipmentDetailDto;                                                    // phản hồi của POST, thêm vào details. Mặc định id 900
+  handler?: CustomerHandler;                                                       // chạy trước mọi thứ, để ca nào cần thì trả lỗi khác hoặc treo
+}
+export function mockEquipmentDetailApi(options?: DetailMockOptions): {
+  requests: Captured[]; gets: (path: string) => Captured[]; writes: () => Captured[];   // writes: PUT, POST, trừ /me/preferences
+  setDetail: (next: EquipmentDetailDto) => void;                                   // người khác vừa sửa: thay bản cùng id máy chủ đang giữ
+};
+export function renderEquipmentDetail(options?: { path?: string; session?: FakeSessionController; queryClient?: QueryClient }):
+  ReturnType<typeof renderEquipment>;                                             // path mặc định '/thiet-bi/101'
+
+// e2e/real/equipment-detail.fixture.ts (13B)
+export function getEquipmentViaApi(apiCall: ApiCallFn, session: RealSession, id: number): Promise<EquipmentDetailDto>;
+export function putBodyOfEquipment(dto: EquipmentDetailDto, patch?: Partial<UpdateEquipmentInput>): UpdateEquipmentInput;   // 25 khóa thường và base_version. Giá, BIOS chỉ có khi nằm trong patch
+export function putEquipmentViaApi(apiCall: ApiCallFn, session: RealSession, id: number, body: UpdateEquipmentInput): Promise<EquipmentDetailDto>;
+export function putContactsViaApi(apiCall: ApiCallFn, session: RealSession, id: number, body: UpdateEquipmentContactsInput): Promise<ContactDto[]>;   // base_contact_ids lấy từ getEquipmentViaApi(...).contacts
+export function openEquipmentDetail(page: PwPage, id: number): Promise<void>;
+export function importPricesViaExcel(apiCall: ApiCallFn, session: RealSession,
+  row: { serial_no: string; customer_name: string; station_name: string; prices: Readonly<Record<EquipmentSensitiveField, string>> }): Promise<void>;
+// POST /equipment/import, multipart như e2e/real/audit.spec.ts:228–244 (mode 'ALL_OR_NOTHING', dry_run 'false'), tệp dựng bằng buildMinimalTextXlsx.
+// Tiêu đề: 'Số seri (S/N)', 'Khách hàng', 'Trạm dịch vụ', 'Giá niêm yết', 'Giá bán', 'Giá quyết toán', 'Giá vốn' (M3/import-columns.ts:11–43). Khác 200, hoặc không đúng
+// imported_rows === 1 && errors.length === 0, thì ném câu cố định: máy chủ trả 200 cả khi dòng bị từ chối.
+```
+
+**`mockEquipmentDetailApi`** gọi `mockEquipmentApi({ equipment, handler })` của Task 12, nên danh mục, trạm, khách, chi nhánh, mức SLA, tra nhanh và tùy chọn EQ-01 có sẵn. `handler` truyền vào chạy `options.handler` trước, rồi tới các route sau, còn lại trả `NOT_HANDLED`:
+
+| Route | Trả |
+|---|---|
+| `GET /equipment/:id`, `/modules`, `/tickets`, `/log`, `/bios-password` | Dữ liệu đang giữ. `/tickets` là trang rỗng. `/log` cắt trang theo query. Id lạ: 404 `NOT_FOUND` |
+| `PUT /equipment/:id` | `base_version` khác `version`: 409 có `details.current_version`. Đổi khách khi còn liên hệ: 422 `EQUIPMENT_HAS_CONTACTS`, `details.field = 'customer_id'`. Đạt thì ghi và tăng `version` |
+| `PUT /equipment/:id/contacts` | `base_contact_ids` khác tập id đang giữ: 409 không `details`. Id không thuộc khách của máy: 422 `CONTACT_NOT_OF_CUSTOMER`. Đạt thì ghi, **không** tăng `version` |
+| `POST /equipment` | `created` |
+| `GET /catalog/OS` | `OS_ITEMS` |
+| `GET /customers/:id` | Khách 20 hoặc 21, tên như danh sách. Ô khách gọi route này khi khách đang chọn không có trong trang |
+| `GET /customers/:id/contacts` | `customerContacts` của khách đó, lọc `q`, cắt trang |
+| `/me/preferences` với `screen_code` là `EQ-02` | Giữ riêng, không lẫn với EQ-01 |
+
+Ở 13A chưa có tệp này. `EquipmentFormModal.test.tsx` và `EquipmentContactsModal.test.tsx` gọi thẳng `mockEquipmentApi({ handler })`, `handler` tự trả `GET /customers/:id` và `GET /customers/:id/contacts`. Riêng 13-M15, `handler` còn phải trả `GET /customers` có `q` với danh sách **không có khách 21**: mock gốc trả cứng cả 20 và 21, không lọc theo `q`, nên không vào được nhánh `fallbackLabel`. Danh mục và `OS` đưa qua props bằng `readyCatalogs()`.
+
+Mọi GET tự xử lý phải gọi `advanceClock()` (từ `./customers`): `mockEquipmentApi` chỉ tăng giờ cho GET do chính nó trả, mà khóa ghi chỉ mở khi bản đọc **mới hơn** lần ghi. Thiếu lời gọi này thì nút khóa mãi.
+
+`renderEquipmentDetail` tự dựng theo mẫu `renderEquipment`: mọi `managementRoutes` có `path.startsWith('/thiet-bi')` và `/tai-khoan`, `key={scopeSeq}`. Không sửa hai tệp trợ giúp của Task 10, 12.
+
+So sánh có thể in giá, BIOS, tên hay số điện thoại luôn qua `expectSafe`, chỉ báo câu cố định.
+
+#### 11. Tiêu chí đạt
+
+Mỗi đối chứng tạm bỏ đúng **một** điều kiện của mã sản phẩm, không sửa đầu vào của ca. Một ca ghi hai đối chứng thì chạy hai lượt riêng, bỏ từng cái. `[Hồi quy]`, `[Bố cục]` không cần đối chứng. Ca ghi `[Hồi quy]` vì có nhiều lớp cùng chặn thì cột cuối nêu ca chứng minh từng lớp.
+
+**13V, 13N – ca đã có trên `dev` (#167, #173), màn dựa vào, không viết lại.** Mã ca lấy theo tên trong mã. Không ghi khác thì ở `apps/api/test/m3/record-version.e2e.test.ts`.
+
+| Ca trong mã | Chứng minh | Chỗ |
+|---|---|---|
+| 13V-1, 13V-2, 13V-9 | Bắt đầu từ 1, đổi thật tăng 1, không đổi giữ nguyên, thiếu `base_version` 400, cũ thì 409 | `:208–212` |
+| 13V-3 | Hai PUT đồng thời: một 200, một 409. Khóa dòng chỉ được chứng minh khi chạy PostgreSQL thật (CI), PGlite chỉ chứng minh phép so | `:214–217` |
+| 13V-4 | 409 đi trước 404 của trạm mới. Máy ngoài phạm vi 404, 403 trường nhạy cảm đi trước 409 | `:222–270` |
+| 13V-5, 13V-7 | Chỉ đổi giá hay BIOS cũng tăng. Người không xem được giá vẫn thấy `version` mới. Nhật ký không có `version` | `:219,272–301` |
+| 13V-6 | Nhập thiết bị tăng khi đổi thật. Nhập module và **liên hệ không tăng** | `:303–341` |
+| 13V-8, 13V-9 | `PUT /contacts` lệch tập thì 409 không `details`, 409 đi trước 422, không xét thứ tự và trùng, **`version` không đổi**. Hai lần lưu đồng thời: một 200, một 409. Thiếu `base_contact_ids` 400 | `:343–399` |
+| 13V-10 | QĐ3 | `:401`, `sensitive.e2e.test.ts:1476`, `packages/shared/test/record-version.test.ts` |
+| 13V-11 | QĐ4 cho PUT | `equipment.e2e.test.ts:993` |
+| 13V-12 | Migration `0015` | `record-version-migration.test.ts:71,94` |
+| Không mang mã 13V | 403 khi gửi giá, BIOS mà thiếu quyền. Nhật ký che và không che giá (QĐ-b). Nhập Excel để trống ô giá thì giữ | `sensitive.e2e.test.ts:1339,456`, `import-equipment.e2e.test.ts:3442–3456` |
+| 13N-1, 13N-3 | QĐ-a: ô mức SLA trống, hoặc ghi đúng tên mức đã ngừng đang gắn, thì nhập được, giữ mức, nhật ký chỉ có dòng `model` | `import-equipment.e2e.test.ts:1346–1402` |
+| 13N-2 | Gán mới mức đã ngừng bằng Excel: `SLA_LEVEL_INVALID`, không ghi gì | `import-equipment.e2e.test.ts:1404` |
+
+Chưa có ca máy chủ cho hai tình huống giao nhau của máy và liên hệ. Mã đã đúng, nên màn kiểm bằng 13-E11 (`[Hồi quy]`, máy chủ thật), không mở thêm PR máy chủ.
+
+**PR 13A – logic, client, hook**
+
+| Ca | Khẳng định | Tầng kiểm/helper | Đối chứng |
+|---|---|---|---|
+| 13-F1 | `EQUIPMENT_FORM_FIELDS` đúng bằng tập khóa của `createEquipmentSchema` trừ `EQUIPMENT_SENSITIVE_FIELDS` | `equipment-form.test.ts` | Bỏ một tên |
+| 13-F2 | Sửa một ô, DTO **có** bốn giá: đủ 25 khóa và `base_version` của bản gốc. `[Hồi quy]` không có khóa giá hay `bios_password` nào (`Object.hasOwn`) | `equipment-form.test.ts` | Bỏ `base_version: base.version` |
+| 13-F3 | DTO thiếu khóa giá: `bios` là `null`, không có khóa BIOS | cùng tệp | `hasSensitiveAccess` chỉ xét quyền |
+| 13-F4 | Chỉ thiếu một trong bốn khóa giá: coi như không được xem | cùng tệp | Đổi "cả bốn" thành "có một" |
+| 13-F5 | BIOS: `keep` không có khóa, `set` giữ khoảng trắng hai đầu, `clear` gửi `null` | cùng tệp, `biosCanary` | Đưa giá trị `set` qua `textOrNull` |
+| 13-F6 | Tạo máy: không có khóa giá, khóa BIOS chỉ có khi `set` | cùng tệp | Bỏ điều kiện `mode === 'set'` quanh khóa BIOS |
+| 13-F7 | Đổi khách: chi nhánh về `null`. Chọn lại đúng khách cũ: giữ | cùng tệp | Bỏ điều kiện khác id |
+| 13-F8 | Nhiều ô sai cùng lúc (S/N trống, chưa chọn khách, Terminal No. quá dài, một ngày trong `badDates`): trả đủ mọi lỗi, đúng khóa `required`, `tooLong`, `dateInvalid` | cùng tệp | Bỏ phần ghép `badDates`. Rồi bỏ phép kiểm trước ba ô bắt buộc (ra `invalid` thay `required`) |
+| 13-F8b | `set` rỗng: hộp tạo ra `biosRequiredCreate`, hộp sửa ra `biosRequired`. Chuỗi toàn khoảng trắng hợp lệ | cùng tệp | Bỏ vế `kind === 'create'` |
+| 13-F9 | `buildContactsInput`: `base_contact_ids` đúng bằng tập id của bản gốc dù lựa chọn đã thêm và gỡ, không có khóa `base_version` | cùng tệp, `expectExactIdSet` | Lấy `base_contact_ids` từ `selectedIds` |
+| 13-F10 | `isContactsConflict`: đúng với `STALE_VERSION` và `CONTACT_NOT_OF_CUSTOMER`, sai với 409 `CONFLICT`, 422 khác, lỗi mạng | cùng tệp | Bỏ vế `CONTACT_NOT_OF_CUSTOMER` |
+| 13-C1 | Tám hàm đúng phương thức, đường dẫn, query. `updateEquipment` nhận `serial_no: '  SN-01  '`, `terminal_no: '   '` thì thân PUT đã chuẩn hóa. Đối tượng dư `equipment_line` thì ném lỗi, 0 yêu cầu | `equipment-detail.test.ts` (api-client) | Bỏ `.parse` trong `updateEquipment` |
+| 13-W1 | Bốn khóa đúng dạng, có `userId`, có query ở hai danh sách phân trang | `equipment-detail.test.tsx`, `k7` | Bỏ `userId` khỏi khóa |
+| 13-W2 | Thiếu quyền: 0 GET, 0 ghi. `useEquipmentContactsUpdate` cần `contact.manage`, không cần `equipment.manage` | `session` | Đổi quyền của hook liên hệ |
+| 13-W3 | Ghi xong làm mới `equipment` và `audit`, không đụng `customers` | `query` | Bỏ `['audit']` |
+| 13-W4 | Vừa lưu đổi khách của máy, chưa đọc lại chi tiết: ghi liên hệ của máy đó trả `busy`, 0 PUT. Đọc lại xong thì ghi được. Máy khác vẫn ghi được | `createDeferred` | Tách `lockId` riêng cho liên hệ |
+| 13-W5 | `it.each` PUT máy 403, 404, 422 `EQUIPMENT_HAS_CONTACTS`; PUT liên hệ 403, 404; `read` 403, 404: GET chi tiết được gọi lại đúng một lần. PUT máy 500 thì không gọi lại | `equipment-detail.test.tsx` | Bỏ `invalidateQueries` của từng hook. Rồi bỏ `EQUIPMENT_HAS_CONTACTS` khỏi các mã phải đọc lại |
+| 13-W6 | `read` trả đúng giá trị. `[Hồi quy]` `cacheHolds` là `false` lúc đang đọc và sau khi đọc | `biosCanary`, `cacheHolds` | Bỏ dòng chép mật khẩu vào biến cục bộ trong `request` |
+| 13-W7 | Đổi thế hệ **bên trong spy của `queryClient.invalidateQueries`** (bước cuối của lõi, sau lần lõi tự kiểm): `read` trả `stale`, không có khóa `biosPassword`. Đổi sớm hơn thì lõi đã chặn, ca không chứng minh gì | `setScopeGeneration` của `createFakeSession` | Bỏ phép so thế hệ sau `await` trong `read` |
+| 13-W8 | Như 13-W7 cho ba hook ghi (`it.each`): trả `stale`, không có `data` | cùng cách, mẫu 10-W1.4 | Bỏ phép so thế hệ sau `await` trong khuôn ghi chung của tệp |
+| 13-R1 | `useRecordModal` có `isConflict` nhận 422 `CONTACT_NOT_OF_CUSTOMER`: `hasConflict` đúng, `submitError` là `null`, đọc lại đúng `queryKey`. Không truyền `isConflict` thì lỗi đó là `submitError`, còn `STALE_VERSION` vẫn là xung đột | `pages/customers/useRecordModal.test.tsx` | Thay `isConflict(result.error)` bằng `isStaleVersionError(result.error)` |
+
+**PR 13A – hai hộp**
+
+| Ca | Khẳng định | Tầng kiểm/helper | Đối chứng |
+|---|---|---|---|
+| 13-M1 | Hộp sửa hiện đúng giá trị của 25 ô. Lưu không sửa gì gửi đúng bản gốc | `EquipmentFormModal.test.tsx` | Bỏ một ô khỏi `draftFromEquipment` |
+| 13-M2 | Không được dùng phần BIOS: không có nhóm "Mật khẩu BIOS" trong DOM, thân gửi không có khóa BIOS | cùng tệp | Cho `draftFromEquipment` luôn trả `bios: { mode: 'keep' }` |
+| 13-M3 | Thiếu `customer.view`: 0 GET khách, chi nhánh, ô khóa, hiện tên từ DTO, vẫn gửi đủ id cũ | cùng tệp | Bỏ điều kiện quyền của nguồn chi nhánh |
+| 13-M4 | Thiếu `sla.manage`: dưới ô nêu đúng quyền thiếu, không ghi "đang tải", lưu vẫn gửi `sla_level_id` cũ. `[Hồi quy]` ô khóa và 0 GET mức: hook tự kiểm quyền, nguồn chưa sẵn sàng cũng khóa ô | cùng tệp | Bỏ nhánh `missingPermissionText` của ô mức SLA |
+| 13-M5 | Nguồn danh mục lỗi: ô đó khóa, ô khác không, giữ giá trị, thử lại mở được | cùng tệp | Bỏ điều kiện khóa ô khi nguồn chưa sẵn sàng |
+| 13-M6 | Mã, trạm, mức đã ngừng chỉ có khi bản gốc đang dùng, kèm nhãn | cùng tệp | Bỏ lọc `active` |
+| 13-M7 | `it.each` mã lỗi ở mục 8: lỗi hiện đúng ô. 409 S/N hiện câu riêng | cùng tệp | Bỏ một dòng `codeToField` |
+| 13-M8 | 404 khi không đổi trạm: lỗi chung. Khi đổi trạm: tại ô trạm. Sau đó chọn lại trạm cũ: lỗi ở ô mất và **không** hiện lỗi chung | cùng tệp | Bỏ điều kiện cờ, luôn ánh xạ `NOT_FOUND`. Rồi tính theo nháp đang gõ thay cờ đã chụp |
+| 13-M9 | Ngày nhập dở (`badInput`): báo tại ô, 0 lệnh ghi | cùng tệp, `Object.defineProperty(input, 'validity', { configurable: true, value: { badInput: true } })` | Bỏ phần đọc `validity.badInput` |
+| 13-M10 | Xóa BIOS chưa đánh dấu: lỗi gắn với ô đánh dấu, 0 lệnh ghi. Đổi sang "Giữ nguyên" thì lỗi mất. Máy chưa đặt BIOS: không có lựa chọn "Xóa" | cùng tệp | Bỏ kiểm `confirmed`. Rồi bỏ điều kiện `has_bios_password` |
+| 13-M11 | "Tải bản mới" thay cả nháp lẫn `base_version`, BIOS về "Giữ nguyên" | cùng tệp | Chỉ thay nháp, giữ bản gốc cũ |
+| 13-M14 | Dựng lại với `target.base` mới trong **cùng** lượt mở: nháp không đổi, lần lưu vẫn gửi `base_version` lúc mở hộp | cùng tệp, `rerender` | Dựng thân từ `target.base` thay bản gốc trong state |
+| 13-M15 | Đổi khách sang khách 21, rồi tìm lại để danh sách không còn khách 21: ô khách không hiện tên khách cũ | cùng tệp | Bỏ điều kiện `draft.refs.customer_id === base.customer_id` quanh `fallbackLabel` |
+| 13-M12 | Máy đang gắn mức SLA đã ngừng: ô hiện mức đó kèm nhãn, sửa ghi chú rồi lưu gửi đúng `sla_level_id` cũ. Mức đã ngừng khác không có trong danh sách | cùng tệp | Bỏ ngoại lệ mức của bản gốc khỏi phép lọc |
+| 13-M13 | `[Hồi quy]` DTO có bốn giá mang số nhận dạng: hộp tạo và hộp sửa không có số đó, không có ô giá | cùng tệp, `PRICES`, `expectSafe` | – |
+| 13-K1 | Chọn ở trang 1, sang trang 2, tìm lại: lựa chọn còn đủ | `EquipmentContactsModal.test.tsx`, `expectExactIdSet` | Lấy lựa chọn từ trang đang hiện |
+| 13-K2 | Dựng lại với `target.base` đã có liên hệ mới, cùng lượt mở: lưu vẫn gửi cả tập đang chọn và `base_contact_ids` lúc mở hộp | cùng tệp, `rerender`, `expectExactIdSet` | Lấy `target.base` thay bản gốc trong state |
+| 13-K3 | Thiếu `customer.view`: không có phần tìm, hiện quyền thiếu, gỡ được. `[Hồi quy]` 0 GET liên hệ của khách: `useListContacts` tự kiểm quyền | cùng tệp | Bỏ điều kiện ẩn phần tìm |
+| 13-K4 | Đủ 200: nút thêm khóa, có câu báo | cùng tệp | Bỏ giới hạn |
+| 13-K5 | "Tải bản mới" với máy đã sang khách khác: danh sách đã gắn theo bản mới, lựa chọn cũ bỏ hết, GET liên hệ kế tiếp dùng khách mới, trang 1, không còn từ khóa. Lần lưu sau gửi `base_contact_ids` của bản mới | cùng tệp | Tìm theo `target.base.customer_id` thay bản gốc trong state |
+| 13-K6 | Danh sách liên hệ của khách nhận 403 khi đã hiện: DOM và cache không còn tên, số điện thoại của danh sách đó, phần đã gắn còn nguyên | cùng tệp, `cacheHolds` | Bỏ `useDeniedQuery` của danh sách |
+
+**PR 13B – màn**
+
+| Ca | Khẳng định | Tầng kiểm/helper | Đối chứng |
+|---|---|---|---|
+| 13-1 | Bảy khối, giá trị `null` ra "—" hoặc câu riêng, số module `0` ra `0` | `EquipmentDetailPage.test.tsx` | Dùng `value \|\| '—'` cho số module |
+| 13-2 | `it.each` `abc`, `0`, `01`, `-1`, `1.5`, `2147483648`, `99999999999`, `moi`: trang không tìm thấy, 0 GET | cùng tệp | Bỏ phép so biểu thức số. Rồi bỏ phép so với 2147483647 |
+| 13-3 | Chi tiết chưa xong: 0 GET ba nguồn con. Khối linh kiện không gọi API nào | cùng tệp, `gets` | Dựng khối con ngay |
+| 13-4 | Bốn tổ hợp quyền × khóa giá trong DTO: chỉ "có quyền và có khóa" mới có chỉ báo và nút BIOS | cùng tệp | Bỏ vế quyền, rồi bỏ vế khóa (hai lần chạy) |
+| 13-4b | `[Hồi quy]` Đủ quyền, DTO có bốn giá mang số nhận dạng: khối cơ bản và lắp đặt không có số đó, không có chữ về giá | cùng tệp, `PRICES`, `expectSafe` | – |
+| 13-5 | Cây module ba tầng đúng cha con, serial `null` ra "—" | `EquipmentPanels.test.tsx` | Dựng phẳng |
+| 13-6 | Nhật ký không có cột `entity_id`, chỉ gửi `page`, `page_size`. Tùy chọn cột của hai bảng không lẫn nhau | cùng tệp | Bỏ `tableKey` |
+| 13-6b | `[Hồi quy]` QĐ-b: dòng đổi giá có giá trị thật thì hiện cả cũ và mới, dòng máy chủ đã che thì hiện `***`. Không lọc dòng nào, tổng số đúng `total` | cùng tệp, `PRICES`, `expectSafe` | – |
+| 13-7 | Một khối 5xx: khối đó hiện lỗi, khối khác còn nguyên, thử lại chỉ gọi khối đó | cùng tệp | Bỏ `error` truyền vào `ListStates` của khối |
+| 13-8 | Nhật ký 403 sau khi đã hiện: DOM và `getQueryData(khóa nhật ký)` không còn dữ liệu, chi tiết được đọc lại đúng một lần | cùng tệp, `pageShows` | Bỏ `useDeniedQuery` của khối (cache còn dữ liệu). Rồi bỏ `useEffect` đọc lại chi tiết |
+| 13-9 | EQ-01: nút chi tiết và nút của tra nhanh tới đúng id. `[Hồi quy]` Back về đúng trang và lọc | `EquipmentListPage.open.test.tsx` | Bỏ `actions` của danh sách. Rồi bỏ `onOpen` truyền vào `EquipmentLookup` |
+| 13-10 | Nút tạo: cần cả `equipment.manage` lẫn `customer.view`. Tạo xong tới `/thiet-bi/<id trả về>` | cùng tệp | Bỏ vế `customer.view`. Rồi bỏ `useEffect` điều hướng |
+| 13-10b | Mở EQ-01: 0 GET `/catalog/OS`. Mở hộp tạo: đúng một GET | cùng tệp, `gets` | Bỏ `record.modal !== null` khỏi `enabled` |
+| 13-10c | Đang chờ tùy chọn đã lưu, cache có sẵn danh sách không lọc: nút tạo khóa. Có tùy chọn và danh sách rồi thì mở | cùng tệp, `createDeferred` | Truyền thẳng `equipmentQuery` vào `useRecordModal` |
+| 13-10d | Ở trang 3 mở hộp tạo, GET nền về còn hai trang: chưa lùi trang, hộp còn nguyên. Đóng hộp thì về trang 2 | cùng tệp, `refetchInBackground` | Bỏ `record.modal === null` khỏi điều kiện lùi trang |
+| 13-11 | PUT liên hệ 200 rồi GET chi tiết 500: đúng một thông báo vàng có S/N, không có thông báo xanh, thử lại chỉ gửi GET | `EquipmentDetailPage.test.tsx` | Truyền `needsReload={false}` |
+| 13-12 | Lưu liên hệ, rồi lưu máy đổi S/N: chỉ một thông báo, nêu S/N mới | cùng tệp | Bỏ `dismissSaved` của hộp kia khi mở |
+| 13-B1 | `[Hồi quy]` Mở hộp: 0 GET. Bấm hai lần trong **cùng một** `act`: đúng một GET (tách hai `act` thì nút đã mất, ref không được kiểm) | `BiosPasswordDialog.test.tsx` | Bỏ ref chặn bấm lặp |
+| 13-B2 | `null` ra câu chưa đặt. `[Hồi quy]` giá trị hiện nguyên văn cả khoảng trắng | cùng tệp, `biosCanary` | Bỏ nhánh `value === null` |
+| 13-B3 | Đóng hộp đang hiện mật khẩu: DOM không có canary. `[Hồi quy]` query cache, mutation cache, URL, `history.state` cũng không | `EquipmentDetailPage.test.tsx`, `cacheHolds` | Bỏ `setBiosOpen(false)` trong `onClose` |
+| 13-B4 | 403, 404, 429, 500: lỗi trong hộp, thử lại được | `BiosPasswordDialog.test.tsx` | Bỏ nhánh đặt pha `failed` |
+| 13-N1 | `findTicketApiMatches` cho qua đúng một dạng `` `/equipment/${e}/tickets` ``. Bắt (`it.each`, mỗi mẫu một tệp trong thư mục tạm) `/tickets`, `/tickets/${e}`, `/me/tickets`, `/customers/${e}/tickets`, `/equipment/${e}/tickets/export`, `/equipment/${e}/tickets?x=1`, `${p(e)}/tickets`, `"/equipment/"+e+"/tickets"`. Bản thường ra 0 | `build-no-mock.test.ts` | Bỏ vế `ALLOWED_TICKET_BEFORE`. Rồi bỏ vế `ALLOWED_TICKET_AFTER` |
+
+**Bất đồng bộ** Tệp `EquipmentDetailPage.sync.test.tsx`. Điều khiển bằng `createDeferred`.
+
+| Ca | Tình huống ở bảng 7.4 | Đối chứng |
+|---|---|---|
+| 13-S1 | S1: 0 thay đổi trước khi tải bản mới, lần lưu sau mang phiên bản mới | "Tải bản mới" chỉ thay nháp, không thay bản gốc |
+| 13-S2 | `[Hồi quy]` S2: 409 khi bản mới chỉ khác `version` và giá. Vẫn hiện xung đột, không hiện giá | – (13-S1, 13-M13) |
+| 13-S3 | S3: `ConflictAlert` ở hộp liên hệ, 0 thay đổi. Tải bản mới, thêm Y, lần lưu sau gửi đủ X và Y với `base_contact_ids` mới | "Tải bản mới" không thay bản gốc của hộp liên hệ |
+| 13-S4 | `[Hồi quy]` S4, cả hai chiều: một PUT, 200, không có `ConflictAlert`, phần của B còn trong bản máy chủ giữ | – |
+| 13-S5 | `[Hồi quy]` S5: hai lớp cùng giữ (bản gốc chốt ở `useRecordModal`, và trong state của hộp) | – (13-M14, 13-K2) |
+| 13-S6 | `[Hồi quy]` S6: đóng hộp đã gỡ thành phần, nên bỏ `key` ca vẫn xanh | – (của `useRecordModal`) |
+| 13-S7 | `[Hồi quy]` S7 | – (của `useRecordModal`) |
+| 13-S8 | `[Hồi quy]` S8, cả tạo lẫn sửa: lõi ghi, `useRecordModal` và `key={scopeSeq}` cùng chặn | – (13-W8) |
+| 13-S9 | S9: hộp mất, thử lại được 200 thì **không hộp nào tự mở lại**. Ngay khi trang báo không tìm thấy, cache không còn chi tiết, module và nhật ký mang `PRICES`, không có GET nào ngoài GET vừa bị từ chối. Bấm thử lại ra đúng một GET chi tiết | Bỏ `isDenied` truyền vào `useRecordModal`. Rồi bỏ `useEffect` xóa nhóm `['equipment']` |
+| 13-S10 | S10, đủ ba nhánh | Bỏ `invalidateQueries` |
+| 13-S11 | S11, cả hai nhánh | Nhánh a: bỏ `isConflict` truyền vào `useRecordModal` của hộp liên hệ. Nhánh b `[Hồi quy]` |
+| 13-S12 | `[Hồi quy]` S12: đóng hộp đã gỡ thành phần | – (13-B3) |
+| 13-S13 | `[Hồi quy]` S13: `read` trả `stale`, `key={scopeSeq}` gỡ màn | – (13-W7) |
+| 13-S14 | S14: hết quyền thì phần BIOS mất và hộp đóng. Có quyền trở lại thì hộp không tự mở | Bỏ dòng đặt lại `biosOpen` khi `!showBios` |
+| 13-S15 | S15: ở máy 1 mở hộp sửa và sang trang 2 nhật ký, điều hướng sang máy 2: không còn hộp, nhật ký ở trang 1. `[Hồi quy]` GET muộn của máy 1 không hiện | Bỏ `key={id}` |
+| 13-S16 | S16: vào từ EQ-01, chi tiết 404, Back. Treo `GET /equipment`, kiểm **ngay trong lúc chờ** rằng DOM và cache không còn máy đã mất. Chờ GET xong mới kiểm thì cache tự được ghi đè, ca không chứng minh gì | Bỏ `useEffect` xóa nhóm `['equipment']` |
+| 13-S17 | S17 | Không có ca riêng: máy chủ đã có 13V-10, phía màn là 13-F2 |
+| 13-S18 | S18: lỗi ở ô khách, không có `ConflictAlert`, nháp còn, khối liên hệ hiện liên hệ của B. Chọn lại khách cũ rồi lưu được với `base_version` cũ | Bỏ `EQUIPMENT_HAS_CONTACTS` khỏi các mã phải đọc lại |
+| 13-S19 | S19: nút khóa khi GET chưa về, mở được sau đó và GET liên hệ dùng khách mới | Tách `lockId` riêng cho liên hệ |
+
+**E2E** `equipment-detail.spec.ts`
+
+| Ca | Khẳng định | Tầng kiểm/helper | Đối chứng |
+|---|---|---|---|
+| 13-E1 | Từ trang 2 có lọc mở đúng máy, đủ bảy khối, Back về đúng trang và lọc. Từ tra nhanh cũng vậy | `createEquipmentViaApi`, `openEquipmentPage` | Vitest 13-9 |
+| 13-E2 | Người trạm A có đủ quyền: màn và năm route đọc của máy trạm B đều 404. PUT, PUT liên hệ và BIOS cũng 404 | `loginWithPermissions`, `apiCall` | – `[Hồi quy]` |
+| 13-E3 | Tạo máy trên màn, gán mức SLA, sửa về "Chưa có mức SLA", đọc lại API ra `null`. Trùng S/N báo tại ô | e2e | Vitest 13-M7 |
+| 13-E4 | API: trạm ngoài phạm vi 404, chi nhánh khác khách 422, gán mới mức đã ngừng 422, đổi khách khi còn liên hệ 422. Lỗi cuối kiểm thêm trên màn | `apiCall`, `readErrorCode` | – `[Hồi quy]` |
+| 13-E5 | COORD gắn hai liên hệ, gỡ một, đọc lại còn đúng một. COORD không có nút sửa máy, PUT máy 403 | `createContact` (`audit.fixture.ts:209`), `expectExactIdSet` | Vitest 13-W2 |
+| 13-E6 | **QĐ1, QĐ3:** nhập bốn giá bằng Excel, `ADMIN` mở máy trên màn, sửa ghi chú, lưu. Đọc lại API: ghi chú mới, bốn giá và BIOS còn nguyên. Khối cơ bản, lắp đặt và hộp sửa không có chữ hay số giá nào. **QĐ-b:** nhập lại giá mới bằng Excel, khối nhật ký của `ADMIN` có đủ giá cũ và mới, của COORD là `***` | `importPricesViaExcel`, `getEquipmentViaApi`, `expectSafe` trên chữ của từng khối | Vitest 13-F2, API 13V-10 |
+| 13-E7 | BIOS: đặt có khoảng trắng, xem đúng nguyên văn, có một dòng `BIOS_PASSWORD_VIEWED`. Sửa ô khác giữ, xóa có xác nhận thì hết | `fillSecret`, `safely`, `listEquipmentLog` qua `apiCall` | Vitest 13-F5 |
+| 13-E8 | Đóng hộp BIOS rồi đăng nhập người khác trên cùng tab: trang không còn mật khẩu | `pageKeepsText` (`users.fixture.ts:499`) | Vitest 13-B3 |
+| 13-E9 | Ba phiên COORD, WEB quản lý máy thiếu quyền nhạy cảm, APP có quyền: JSON không có khóa giá, nhật ký che cả hai vế. Đọc BIOS 403. Người có quyền ghi gửi một giá `null` hoặc BIOS: 403. Ghi thường: giá gốc còn nguyên | `loginWithPermissions({ clientType })` | – `[Hồi quy]` |
+| 13-E10 | Thiếu `customer.view`, rồi thiếu `sla.manage`: sửa ghi chú lưu được, khách, chi nhánh, liên hệ, mức SLA không đổi, 0 GET nguồn bị cấm. Lặp lại với máy đang gắn mức SLA vừa bị ngừng, người thiếu `sla.manage`: vẫn lưu được (QĐ4) | `trackGets` | Vitest 13-M3, M4, M12 |
+| 13-E11 | Hai ngữ cảnh trình duyệt. Cùng sửa một máy, rồi cùng sửa liên hệ: người sau thấy xung đột, tải bản mới, lưu được. Một người sửa ghi chú, một người gắn liên hệ: cả hai lưu được, đọc lại API còn đủ hai phần. Đổi khách khi hộp liên hệ (bản gốc rỗng) đang mở: xung đột, tải bản mới thấy liên hệ của khách mới | e2e, `getEquipmentViaApi`, `expectExactIdSet` | Vitest 13-S1, S3, S11. Phần hai người lưu hai nơi `[Hồi quy]` |
+| 13-E12 | `[Bố cục]` Trang, hai hộp, hộp BIOS (dùng giá trị rỗng) ở bốn khổ, vi và en: không tràn, tới được nút cuối. Hai khổ điện thoại đo vùng bấm và cỡ chữ ô nhập từ 16px. Cây module năm tầng không tràn | `VIEWPORTS`, `expectNoOverflowInPageAndDialogs`, `expectAllTouchTargets`, `expectMobileInputFont` | – |
+
+`listEquipmentLog` ở 13-E7 là GET `/equipment/:id/log` gọi thẳng bằng `apiCall`, không phải hàm mới.
+
+#### 12. Bẫy
+
+- Không dựng thân PUT từ DTO bằng `{ ...dto }`. Schema chặn khóa lạ, và khóa giá lọt vào sẽ gây 403 hoặc ghi đè giá mới bằng giá cũ.
+- Không gửi giá `null` "cho đủ trường": `null` nghĩa là xóa giá (QĐ3).
+- DTO của `ADMIN` vẫn có bốn khóa giá. Chỉ dùng `Object.hasOwn` để xét quyền, không đưa giá trị vào màn, nháp hay log. Giá chỉ hiện ở khối nhật ký (QĐ-b).
+- `updateRowInTx` coi giá vắng mặt là xóa. Ai thêm nơi gọi mới ngoài nhập Excel phải gửi đủ bốn giá.
+- Không suy quyền xem BIOS từ `has_bios_password`: DTO trả cờ này cho mọi người.
+- Mật khẩu BIOS không được qua `useQuery`, `useMutation`, `setQueryData`, giá trị trả của `runScopedWrite`, tên ảnh, thông báo lỗi của kiểm thử.
+- `type="date"` nhập dở trả `''`, dễ thành xóa ngày.
+- Bản gốc của hộp liên hệ là `customer_id` và `contacts` của **cùng một** lần đọc chi tiết. `base_contact_ids` phải là tập id người dùng đã thấy lúc mở hộp. Lấy tập mới nhất trong cache lúc gửi thì phép kiểm mất tác dụng và xóa mất liên hệ người khác vừa gắn.
+- `PUT /equipment/:id/contacts` không nhận `base_version`, gửi vào là 400. `ContactDto.version` là phiên bản của liên hệ, chỉ dùng khi sửa liên hệ ở CU-02, không liên quan việc gắn.
+- 409 của liên hệ không có `details.current_version`. Không đọc khóa này để nhận ra xung đột.
+- Không suy ra "máy không đổi" từ việc liên hệ lưu được, và ngược lại: hai bên không chặn nhau.
+- Danh mục, `OS` đọc ở trang rồi truyền xuống hộp, không dựng `useDeniedQuery` lần hai cho cùng khóa trong một màn. Trường hợp trạm, mức SLA trên EQ-01: xem mục 6.
+- Không xóa cache trong lúc các khối con còn dựng, không lọc `type: 'inactive'` (mục 5.5).
+- Hộp đặt ngoài `ListStates` và ngoài khối, để lỗi nền không gỡ nháp.
+- `navigate` sau khi tạo nằm trong `useEffect` theo `saved`, không nằm trong callback của PUT.
+- Không tự thêm API thay linh kiện, nút xóa máy.
+- Không chỉ xóa `'/tickets'` khỏi danh sách cấm của `build-no-mock.test.ts`: phải thay bằng `findTicketApiMatches`. Đỏ thì sửa cách viết `getEquipmentTickets`, không nới biểu thức.
+- `mockEquipmentApi` ném lỗi với `/catalog/OS` và mọi lệnh ghi. Tệp kiểm mới dùng `mockEquipmentDetailApi`, tệp của Task 12 giữ nguyên.
+- Giá trị đặc biệt của ô chọn ("Không chọn", "Chưa có mức SLA") phải nằm ngoài miền mã danh mục: dùng ký tự `@` như `ALL = '@all'` ở `EquipmentFilters.tsx`, không dùng `__all__`.
+- Bảng rộng tối thiểu 1680 px (danh sách) và 1480 px (tra nhanh) để mã S/N không bị bẻ dòng. Thêm cột thao tác thì tăng thêm bề rộng cột đó, xem lại ảnh khổ 1440.
+- Ca Vitest thao tác nhiều ô trên danh sách 50 dòng dễ quá hạn 5 giây trên CI: dựng danh sách ngắn khi thao tác, hoặc đặt hạn riêng cho ca đó. E2E đọc JSON qua `readJson` của `e2e/real/fixture.ts`.
+- **Bốn chỗ chưa chạy thử khi viết kế hoạch.** Sai khác thì ghi vào PR, không đổi hành vi đã chốt:
+  - `findTicketApiMatches` mới thử trên chuỗi mẫu và bản đóng gói chưa có `getEquipmentTickets`.
+  - `importPricesViaExcel`: hàm đọc giá nhận chuỗi (`M3/equipment-import.service.ts:104`), nên ô chữ của `buildMinimalTextXlsx` có cơ sở dùng được.
+  - S4 và S11 nhánh a suy từ mã máy chủ, chưa có ca máy chủ, chờ 13-E11.
+  - `validity.badInput` ghi đè được trên ô ngày trơn của jsdom, chưa thử qua `TextInput` của Mantine (13-M9). Không được thì chuyển ca này sang e2e.
+- Ca của Task 12 khẳng định danh sách không có cột thao tác hay nút mở phải sửa ở 13B: tại `b2866c4` chỉ có `EquipmentListPage.test.tsx:686` (ca 12-13 so danh sách tiêu đề cột), ghi rõ trong PR.
+
+#### 13. Các bước
+
+Mỗi bước: viết ca, chạy đỏ, viết mã, chạy xanh, commit.
+
+**13A**
+
+1. Tám hàm client. Ca 13-C1.
+2. Phần dữ liệu của `test/helpers/equipment-form.tsx` (`PRICES`, `makeEquipmentDetail`, `makeSensitiveDetail`, `biosCanary`, `cacheHolds`, `OS_ITEMS`), rồi `equipment-form.ts`. Ca 13-F1 đến F10.
+3. `queries/equipment-detail.ts`, `useOsCatalog.ts`. Ca 13-W1 đến W8.
+4. `useRecordModal` (ca 13-R1), `useFieldErrors`. Chạy lại toàn bộ kiểm thử của `pages/customers`.
+5. `i18n/{vi,en}/equipment-form.json`, `readyCatalogs`, `EquipmentFormModal`. Ca 13-M1 đến M15.
+6. `EquipmentContactsModal`. Ca 13-K1 đến K6.
+
+**13B**
+
+1. `build-no-mock.test.ts`. Ca 13-N1. Làm trước tiên, vì từ lúc có route thì `getEquipmentTickets` mới vào bản đóng gói.
+2. `i18n/{vi,en}/equipment-detail.json`, `equipment-detail-columns.ts`, `test/helpers/equipment-detail.tsx`.
+3. `BiosPasswordDialog`. Ca 13-B1, B2, B4.
+4. Các khối, `EquipmentDetailPage` và `routes/management/equipment-detail.tsx` (route nhập trang nên cùng bước). Ca 13-1 đến 13-8, 13-11, 13-12, 13-B3. Chạy `pnpm --filter @vpm/web test:build` ngay sau bước này.
+5. Nối `EquipmentListPage`. Ca 13-9, 13-10 đến 13-10d. Chạy lại kiểm thử của Task 12.
+6. Ca bất đồng bộ 13-S1 đến S19.
+7. E2E 13-E1 đến E12, ảnh, `test:build`, mở PR.
+
+**Kiểm tra xong** Trong lúc làm: `pnpm --filter @vpm/web exec vitest run <tệp> -t "<ID>:"`, `pnpm --filter @vpm/api-client exec vitest run test/equipment-detail.test.ts`. 13B: `pnpm --filter @vpm/web e2e:real equipment-detail.spec.ts`. Trước khi mở mỗi PR chạy B và `pnpm check:test-safety`. PR có bảng `ID | tệp:dòng ca | điều kiện đã bỏ (tệp:dòng) | dòng FAIL thật`.
+
+**Ảnh** (13B) Bảy khối, cây module, hộp gắn liên hệ, màn thiếu quyền nhạy cảm, hộp xung đột. Khổ 1440×900 và 390×844, đủ vi/en. Chụp bằng phiên **không** có `equipment.view_sensitive`, nên không thể dính giá hay BIOS, kể cả ở khối nhật ký.
+
+#### 14. Phụ thuộc và phần để lại
+
+| Task | Nội dung |
+|---|---|
+| Đã có trên `dev` | 10A, 10B, #164, 13V (#167), 13N (#173), đặc tả 3.3 (#172), SLA-02 (#175) |
+| Cần trước | 13A: không còn, Task 12 đã gộp (#180). 13B: 13A |
+| 14 | Sửa tiếp `EquipmentListPage` (nút xuất). 13B để vùng nút ở tiêu đề thành một `Group` cho Task 14 thêm vào. Nhập thiết bị tăng `version`, nhập liên hệ **không** tăng nhưng làm hộp liên hệ đang mở nhận 409. QĐ-c, QĐ-d làm ở Task 14. |
+| #171 | QĐ-e: ghi nhật ký khi xuất tệp có giá. Không nằm trong Task 13–15 |
+| Quyền | QĐ-f đã vào đặc tả 3.3 (`docs/dac-ta-he-thong-vpm.md:246,248`, #172). Mã không phải đổi theo mặc định: hai vai trò này chưa có `equipment.view` (`apps/api/src/migrations/0004_seed_initial_roles.sql:14–21`). Lưu ý: khối nhật ký ở EQ-02 và nút xuất chỉ đòi `equipment.view` (`M3/equipment.controller.ts:98–109,202–210`), nên GĐ1 không được cấp quyền này cho KTV và trưởng nhóm KTV |
+| 15 | Rà quyền EQ-02, ảnh và bản mẫu `/mau`. Phép kiểm `/tickets` làm ở 13B. Task 15 dùng lại hàm ở mục 5.5, không viết bản khác. Mẫu `/equipment/${e}/tickets/export` của ca B2 đã có trong 13-N1 |
+| GĐ2, GĐ3 | Khối ticket nhận kiểu thật thay `Page<never>`. Khối linh kiện có API và cột `ticket_id` của module |
+
+#### 15. Câu hỏi cho chủ dự án
+
+Không còn câu nào. Câu về ô ghi tên mức đã ngừng đã chốt 24/12/2026: cho qua khi trùng mức máy đang gắn (QĐ-a).
 
 ### Task 14 – EQ-03 nhập ba loại tệp và xuất từ EQ-01
 
@@ -2413,7 +3406,7 @@ Task 12 không gắn liên kết hay nút nào dẫn tới `/thiet-bi/:id`, `/th
 
 Trưởng nhóm lập bảng **ĐẠT / CHƯA ĐẠT** cho từng dòng, kèm liên kết PR, lần chạy CI, ca kiểm và ảnh. Kết luận **ĐẠT** khi đủ mọi dòng. Còn thiếu bằng chứng hoặc quyết định chặn thì ghi **CHƯA ĐẠT**, nêu rõ task, lỗi và bước tiếp.
 
-- 19/19 task đã gộp vào `dev` (vẫn 15 màn), gồm hai PR máy chủ (Task 1, 8V), một PR khung dùng chung (Task 7K), hai PR riêng cho AD-02 (Task 7A), AD-06 (Task 7B), hai PR cho AD-01 (Task 8A, 8B) và hai PR riêng cho EQ-01 (Task 12), EQ-02 (Task 13). Không còn lỗi **Phải sửa**.
+- 19/19 task đã gộp vào `dev` (vẫn 15 màn), gồm hai PR máy chủ (Task 1, 8V), một PR khung dùng chung (Task 7K), hai PR riêng cho AD-02 (Task 7A), AD-06 (Task 7B), hai PR cho AD-01 (Task 8A, 8B) và một PR cho EQ-01 (Task 12), bốn PR cho EQ-02 (Task 13: 13V #167, 13N #173, 13A, 13B). Không còn lỗi **Phải sửa**.
 - Trên cùng commit `dev`, bốn job `check`, `web`, `api-postgres`, `quet-bao-mat` xanh. Dán kết quả lint, typecheck, build, test, 70/70 thư, design:lint, test:build, e2e demo và e2e thật. Ghi số qua/tổng từng bộ, giải thích ca chỉ chạy trên PostgreSQL. Không có lỗi chưa xử lý.
 - 15/15 màn chạy với API thật. Có bảng đối chiếu quyền, cả vi/en, ít nhất 30 ảnh cuối đợt ở hai khổ. Kiểm bốn chiều rộng theo quy ước. Kiểm Q3 cho COORD ở CU-01, CU-02, Q4 giữ tham chiếu khi thiếu quyền và Q5 chỉ lưu bộ lọc trong danh sách trắng. Luồng liên màn Task 15 và các ca từ chối đều qua.
 - Task 1 nâng cấp theo Q1 thu hồi phiên cũ một lần, giữ mốc đã thu hồi. Việc 35 qua hai chiều, nguồn ghi đúng, APP không lấy được giá và BIOS. #53 mục 6 kiểm riêng hai vế `username` dạng email, chỉ che khi thiếu `user.manage`. AD-05 đúng phạm vi việc 34. Không lộ dữ liệu khi đổi người hoặc đổi quyền. D38 và D45 qua cả UI lẫn API.
@@ -2453,7 +3446,7 @@ Giao agy qua Orca. Bảng ghi model đầy đủ của người làm. Người s
 | 10. CU | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Quyền đọc, ghi khác nhau và cấu hình nhạy cảm | 6, 7K, 8A, 8V, 8B |
 | 11. SLA | phức tạp | `gemini-4-neon-high` | Astra + Terra | Phiên bản độc lập, thay lịch, lễ và thời điểm áp dụng | 6, 7K, 8A, 8V |
 | 12. EQ-01 | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Phạm vi, 13 bộ lọc, tra mã và dữ liệu theo quyền | 9–11 |
-| 13. EQ-02 | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Bảy khối, ghi thay thế, giá, BIOS và liên hệ | 12 |
+| 13. EQ-02 | phức tạp | Claude Opus 5.6 high | Astra + Terra + BM | Bảy khối, ghi thay thế, chặn ghi đè, BIOS và liên hệ | 12 |
 | 14. EQ-03, xuất | phức tạp | `gemini-4-neon-high` | Astra + Terra + BM | Tệp, CSRF, quyền bổ sung và ghi theo nhóm máy | 13 |
 | 15. Kiểm liên màn | vừa | `gemini-4-neon-medium` | Sol + Terra + BM | Ma trận và kết quả đã nêu, chỉ thêm kiểm thử | 8B, 14 |
 
