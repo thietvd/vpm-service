@@ -1705,27 +1705,610 @@ mergeHolidays(mine: readonly HolidayRow[], oldBase: readonly HolidayInput[], new
 
 ### Task 12 – EQ-01 danh sách, bộ lọc và tra nhanh thiết bị
 
-**Phức tạp.** FR-M3-02, 06, mục 5.3.1, D3, D37, D46–D48. Sau 9–11. Áp dụng Q4, Q5.
+**Phức tạp.** FR-M3-02, FR-M3-06, mục 5.3.1, D3, D37, D46–D48, Q4, Q5. Mọi phần phải có trước đã gộp vào `dev`: Task 6, 7K, 8A, 10A (#163), 10B (#168), lọc trạm gồm trạm con (#165 cho issue #164), phiên bản thiết bị (#167), SLA-01 (#162). **Không cần gì của SLA-02**, làm trước hay sau SLA-02 đều được. Một PR. Màn này chỉ đọc, lệnh ghi duy nhất là lưu tùy chọn cột và lọc (hook của Task 6).
 
-**Tệp được sửa** Bộ `equipment`. Dùng `CustomerPicker` và các hook đã có. Đặt tên trang danh sách là `pages/equipment/EquipmentListPage.tsx`. Tệp này xuất `EquipmentListPage()` và giữ biến `appliedQuery: Partial<ListEquipmentQuery>` dùng chung cho danh sách và nút xuất ở Task 14.
+**Đã đối chiếu** `dev` tại `a1c88f8` (24/12/2026). `M3/` là `apps/api/src/modules/m3-equipment/`. Đường dẫn khác theo Ràng buộc chung.
 
-**Kiểm thử viết trước**
+#### 1. Đọc trước
 
-1. Máy ở trạm con, máy ngoài trạm, máy chưa khai chi nhánh, trạng thái, SLA. Kiểm riêng từng bộ lọc, kết hợp dòng máy và `has_sla=false`, kết quả rỗng, trang 2, đổi lọc về trang 1. So `total` với API. Không thấy hoặc đếm được máy ngoài phạm vi. Ngay ở Task 12, đi từ trang 2 có lọc tới `/tai-khoan` rồi Back, kiểm cả query đầu tiên và giao diện khôi phục đúng, URL không chứa bộ lọc. Đổi phiên rồi Back không khôi phục dữ liệu cũ.
-2. Tra chuỗi giữ số 0 đầu và khoảng trắng biên. Kiểm bốn kết quả theo mục 5.3.1, kể cả null → `KHONG_CON_SU_DUNG` khi khớp một máy. Phản hồi tra mã luôn thiếu trường nhạy cảm.
-3. Thiếu `customer.view` hoặc `sla.manage` thì kiểm Q4 với khách hàng, chi nhánh và mức SLA. Theo Q5, EQ-01 chỉ lưu `equipment_status`, `service_status`, `equipment_type`, `equipment_line`, `has_sla`, `has_modules`. Kiểm cả lưu rồi tải lại khi có mã tìm tự do, ID và cờ false.
-4. Đối chiếu danh sách giữa WEB đủ quyền nhạy cảm, WEB thiếu quyền và APP. Không có khóa giá khi bị chặn, kể cả sau khi đổi người.
-5. So query do `toEquipmentExportQuery` dựng với query danh sách đủ 13 bộ lọc, có `false`, mã có số 0 đầu và phân trang. Kiểm không sửa đối số, không lấy giá trị ô đang nhập dở.
+- K1–K10, dòng EQ-01 của bảng route, Q4, Q5, Quy ước tệp cho Task 6–14 (cả bảng trạng thái chung và helper), hợp đồng `useListPreferences`, `ListPreferences`, `useListView` ở Task 6.
+- `docs/thiet-ke/giao-dien/khung-crud.md` mục 3.1, 3.2, 3.6.
+- Đặc tả mục 5.3 (FR-M3-02, 06), 5.3.1, D3, D37, D46–D48.
+- Màn mẫu gần nhất: `pages/customers/CustomersPage.tsx` (khởi tạo lọc dòng 87–98, `useListView`, nguồn khi chưa khởi tạo dòng 54–65 và 123–131, phân trang) và ca kiểm `CustomersPage.test.tsx`.
 
-**Làm**
+#### 2. Hiện trạng
 
-- `GET /equipment` theo `ListEquipmentQuery`. Cho lọc `serial_no,terminal_no,equipment_type,equipment_line,station_id,customer_id,branch_id,equipment_status,service_status,has_modules,sla_level_id,has_sla,contract_no`. Đổi khách hàng thì bỏ chi nhánh cũ. Dùng nhãn danh mục theo locale. Dòng máy lấy từ model theo D46. Không gọi `/sla/levels` khi thiếu `sla.manage`, tên mức hiện có lấy từ `sla_level`.
-- Dùng `useListView<Partial<ListEquipmentQuery>>('EQ-01')` của Task 6 với `appliedQuery`. Khi đổi lọc và về trang 1, ghi cả hai cùng lúc. Trong `client/endpoints/equipment.ts` xuất `type EquipmentExportQuery = Omit<Partial<ListEquipmentQuery>, 'page' | 'page_size'>` và `toEquipmentExportQuery(filters: Partial<ListEquipmentQuery>): EquipmentExportQuery` qua `client/index.ts`. Sao chép đúng 13 trường lọc đã áp dụng, bỏ `undefined`, giữ `false` và chuỗi nguyên dạng. Dùng chung hàm này khi dựng query list rồi thêm hai trường phân trang cho riêng list. `exportEquipmentQuerySchema` của API cũng bỏ hai trường này.
-- `GET /equipment/lookup?no_type=1&code=…` (S/N), loại 2 cho Terminal No. Dùng `EquipmentLookupResponse` gồm `result,items`, id ở `LookupItem.equipment_id`. Hiện `TIM_THAY`, `KHONG_TIM_THAY`, `KHONG_CON_SU_DUNG`, `NHIEU_KET_QUA` qua bản dịch. Không chuyển sang tạo ticket thật. Xuất `lookupEquipment(http: Http, query: LookupEquipmentQuery, signal?: AbortSignal): Promise<EquipmentLookupResponse>` và `useEquipmentLookup(query: LookupEquipmentQuery | null, enabled?: boolean): UseQueryResult<EquipmentLookupResponse, Error>` ở `queries/equipment.ts`. Không gọi khi query null. Dùng `['equipment', 'lookupEquipment', userId, query]`. Nếu tách `EquipmentLookup.tsx`, xuất `EquipmentLookup` với `onOpen?: (equipmentId: number) => void`, chỉ bật mở khi được truyền callback.
+**Đã có, dùng lại**
 
-**Bẫy** Không ép mã thành số, không tính lại tổng sau phân trang. Chỉ bật liên kết chi tiết và thao tác tạo máy khi Task 13 bổ sung EQ-02. Task 14 dùng lại chính bộ lọc đang áp dụng để xuất.
+| Thứ | Chỗ | Ghi chú |
+|---|---|---|
+| `listEquipment`, `equipmentKeys.listEquipment`, `useListEquipment(query?, enabled?)` | `client/endpoints/equipment.ts:4–32`, `queries/equipment.ts:7–23` | Hook **không** kiểm quyền, chỉ kiểm `userId`. Màn tự truyền `enabled`. Đang dùng ở `pages/samples/EquipmentPage.tsx:41` và `pages/tickets/TicketCreatePage.tsx:144` (bản mẫu) |
+| `useListPreferences`, `useListView`, kiểu `ListFilters` | `queries/preferences.ts:9,211–386,388–425` | `useListView` đã nhận `'EQ-01'` |
+| `ListPreferences` | `components/ListPreferences.tsx:16–21` | |
+| `useScopedQuery`, `useSessionReady` | `queries/scoped-query.ts:25`, `session/useSessionReady.ts:41` | Dùng cho hook tra nhanh mới |
+| `useDeniedQuery`, `toSourceState`, `SourceState` | `pages/users/useDeniedQuery.ts:14,44,52` | |
+| `SourceError`, `missingPermissionText(t, permission)` | `pages/users/SourceError.tsx:13`, `pages/users/user-helpers.ts:62` | Nhãn quyền nằm ở `users:permissions.*`, đủ cả `customer.view`, `sla.manage` |
+| `ListStates`, `ResponsiveRecords`, `AdminAlert` | `components/admin/` | |
+| `useListStations`, `useListCatalog`, `orgKeys.listStations` | `queries/org.ts:26,56,19` | `useListCatalog` có khóa `['org', 'listCatalog', userId, group, query ?? null]`, không có hàm dựng khóa |
+| `useListBranches(customerId, enabled?)`, `customersKeys.listBranches` | `queries/customers.ts:120,77` | **Không** tự kiểm quyền, màn phải truyền `enabled` theo `customer.view` |
+| `useListSlaLevels(enabled?)`, `slaKeys.listSlaLevels` | `queries/sla.ts:59,53` | Tự kiểm `sla.manage` và thế hệ. Trả cả mức đã ngừng (`active: false`). Truy vấn bị tắt vẫn trả bản trong cache |
+| `CustomerPicker` | `components/CustomerPicker.tsx:28–41` | `CustomerPickerProps`: `value: number \| null`, `onChange: (value: number \| null) => void`, `fallbackLabel?: string \| null`, `clearable?`, `required?`, `disabled?`, `sourcesEnabled?: boolean`, `error?: string \| null`, `label?: string`, `labels?: Partial<CustomerPickerLabels>`. Tự kiểm `customer.view`, tự hiện câu thiếu quyền, tự khóa, tự hiện lỗi nguồn kèm nút thử lại. Có `clearable` thì có nút "Bỏ chọn khách hàng", nút này cũng khóa khi thiếu quyền |
+| `customers:picker.*`, `customers:list.pagination.*` | `i18n/{vi,en}/customers.json` | `CustomerPicker` tự dùng, Task 12 không sửa |
+| `formatUserDateTime(iso, fallback)` | `pages/users/user-helpers.ts:4` | Ngày thuần thì **không** dùng `formatVnDate` của `pages/tickets/format.ts`, xem bảng chỗ lệch ở mục 3 |
+| Trợ giúp Vitest của Task 10 | `test/helpers/customers.tsx` | `NOT_HANDLED`, `apiError`, `choose`, `pageShows`, `queryIs`, `settle`, `refetchInBackground`, kiểu `Captured`, `CustomerHandler`. Không sửa tệp này |
+| Trợ giúp e2e | `e2e/real/{users,customers,teams,audit}.fixture.ts` | `trackGets`, `pickOption`, `safely`, `VIEWPORTS`, `readJson`, `createCustomer`, `createBranch` (bản đã bọc lỗi của `customers.fixture.ts`), `createFourLevelStationTree`, `buildMinimalTextXlsx`. Không sửa các tệp này |
+| `LOOKUP_MAX_ITEMS`, `isInUseStatus`, các kiểu thiết bị | `packages/shared/src/{equipment.ts,schemas/equipment.ts}` | |
+| Khóa menu `nav:equipment` ở vi và en | `i18n/{vi,en}/nav.json:16` | Không sửa `nav.json` |
 
-**Kiểm tra xong** Chạy riêng `pnpm --filter @vpm/web e2e:real equipment.spec.ts`, sau đó chạy B. **Ảnh** Bộ lọc, máy thiếu SLA và các kết quả tra nhanh ở 1440×900 và 390×844. Không chụp giá.
+Không còn phần nào phải giả định. Task 12 không sửa API.
+
+#### 3. Hợp đồng máy chủ đã kiểm
+
+| Hợp đồng | Chỗ |
+|---|---|
+| `GET /equipment`, `/lookup`, `/export` cần `equipment.view`. Tuyến tĩnh khai trước `:id` | `M3/equipment.controller.ts:74–109,147–154` |
+| Danh sách nhận đúng 13 bộ lọc và `page`, `page_size` | `packages/shared/src/schemas/equipment.ts:89–103` |
+| Bộ lọc chữ được `NFC` rồi `trim`, tối đa 200 ký tự, trống thành bỏ lọc. ID phải là số nguyên dương 32-bit. Cờ chỉ nhận `true`, `false` | cùng tệp `:63–85` |
+| `serial_no`, `terminal_no`, `contract_no` khớp **một phần**, không phân biệt hoa thường | `M3/equipment.service.ts:224–232,290–293` |
+| `equipment_line` suy từ `parent_code` của mã model, tính cả mã đã ngừng. Dòng không có model nào thì trả `total: 0` | `M3/equipment.service.ts:400–409` |
+| `station_id` nhận một id, trả máy của trạm đó **và mọi trạm con, cháu** trong phạm vi người xem. Trạm ngoài phạm vi hoặc không có thì 0 dòng, không báo lỗi. Danh sách và xuất Excel dùng chung | `M3/equipment.service.ts:206–211,243–246,333,420`, ca kiểm `apps/api/test/m3/equipment-scope.e2e.test.ts:519–630` |
+| Phạm vi trạm áp vào cả `COUNT` lẫn `SELECT`, thứ tự `serial_no, id` | `M3/equipment.service.ts:220–222,421–446` |
+| Giá chỉ có khóa trong DTO khi phiên không phải `APP` và có `equipment.view_sensitive` | `M3/equipment.service.ts:97–99`, `M3/equipment-dto.ts:87–92` |
+| `EquipmentListItemDto` có `version: number` bắt buộc (#167), `LookupItem` không có. EQ-01 không hiện và không dùng `version`, nhưng dữ liệu giả phải có | `schemas/equipment.ts:225`, `M3/equipment-dto.ts:82` |
+| Tra nhanh: `no_type` 1 là S/N, 2 là Terminal No. So khớp chính xác sau `normalizeText` (NFC, cắt khoảng trắng, bỏ dấu nháy đơn ở đầu). Mã trống trả `KHONG_TIM_THAY`. Mã dài hơn 200 trả 400 | `schemas/equipment.ts:107–121`, `packages/shared/src/text.ts:1–7`, `M3/equipment-lookup.service.ts:40–70` |
+| Tra nhanh áp phạm vi trạm **trước** khi đếm, nên số kết quả phụ thuộc người tra. Tối đa 50 dòng, không cho biết còn nữa hay không | `M3/equipment-lookup.service.ts:68–85,109–118` |
+| `LookupItem` có đúng 12 trường, không có giá, BIOS, `equipment_line` | `schemas/equipment.ts:259–272`, `M3/equipment-dto.ts:109–132` |
+| `serial_no` là duy nhất, `terminal_no` thì không. **`NHIEU_KET_QUA` chỉ xảy ra với `no_type = 2`** | `M3/schema.ts:45–46,90,109` |
+| `GET /sla/levels` cần `sla.manage`, trả mọi mức kể cả đã ngừng, thứ tự theo `id` | `apps/api/src/modules/m4-sla-config/sla-levels.service.ts` (hàm `list`) |
+| `GET /catalog/:group` chỉ cần đăng nhập, `include_inactive=true` không cần thêm quyền | `apps/api/src/modules/m1-platform/catalog.controller.ts:19–25` |
+| `GET /stations` cho người nội bộ, đã gồm trạm con đệ quy | `apps/api/src/modules/m1-platform/stations.service.ts:60–99` |
+| `exportEquipmentQuerySchema` là schema danh sách bỏ `page`, `page_size` | `M3/equipment-export.service.ts:22–25` |
+
+**Chỗ lệch giữa yêu cầu cũ của Task 12 và mã**
+
+| Yêu cầu cũ | Mã thật | Xử lý trong bản này |
+|---|---|---|
+| Kiểm quyền trước khi bật truy vấn (Q4) | `useListEquipment` chỉ kiểm `userId` | **Giữ nguyên hook**. `TicketCreatePage.test.tsx:17–19,139–143` giả phiên chỉ có `me, status, roles`, đổi hook sang `useSessionReady` thì tệp đó vỡ. Màn EQ-01 truyền `enabled` theo quyền |
+| `EquipmentLookup` chỉ có prop `onOpen?` | Cần nhãn danh mục. Nếu tự đọc thì có hai bộ `useDeniedQuery` cho cùng khóa, thử lại ở màn không mở khóa được bản trong khối tra | Thêm prop bắt buộc `catalogs`. `onOpen?` giữ nguyên |
+| Kiểm bốn kết quả tra nhanh, không nói loại mã | S/N không thể trùng | Ca `NHIEU_KET_QUA` dựng bằng Terminal No. |
+| Khởi tạo lọc như CU-01 | CU-01 không có nguồn danh mục. EQ-01 cần bốn nhóm danh mục mới kiểm được mã đã lưu. Một nhóm lỗi thì `prefs.isPending` không bao giờ tắt (`queries/preferences.ts:379`) | Thêm nhánh "danh mục lỗi thì bắt đầu bằng lọc rỗng", như `UsersTab.tsx:196–209` |
+| Hiện ngày bảo hành bằng `formatVnDate` | Hàm nằm trong `pages/tickets/format.ts`. `apps/web/test/build-no-mock.test.ts:179–197` cấm mọi mô-đun của `src/pages/tickets/` trong bản thường, nên nhập hàm này thì `test:build` đỏ. Hiện chỉ màn mẫu dùng | Viết `formatDateOnly` trong `equipment-filters.ts` (mục 5). Không nhập gì từ `pages/tickets/` hay `pages/samples/` |
+| Trang vượt trang cuối thì lùi "như CU-01" | `CustomersPage.tsx:133,150–152` chờ thêm việc đóng hộp tạo và GET sau ghi, EQ-01 chưa có hai thứ đó. Bản cũ của trang vượt cuối còn trong cache (mặc định `staleTime` 0) nên lần dựng đầu có tổng cũ | Chỉ lùi khi truy vấn đã nghỉ (`fetchStatus === 'idle'`), xem mục 5 và ca 12-8b |
+
+Phiên đang xác thực lại thì `ProtectedShell` gỡ cả cây màn (`router.tsx:315–321`), nên màn luôn được dựng khi phiên đã sẵn sàng. Không cần xử lý riêng ca này.
+
+#### 4. Tệp
+
+| Tệp | Việc |
+|---|---|
+| `client/endpoints/equipment.ts`, `client/index.ts` | Thêm kiểu và hai hàm ở mục 5, `listEquipment` dùng chung `toEquipmentExportQuery` |
+| `packages/api-client/test/equipment.test.ts` | Mới |
+| `queries/equipment.ts` | Thêm khóa và hook tra nhanh. Giữ nguyên `useListEquipment` và khóa `listEquipment` |
+| `queries/equipment.test.tsx` | Mới |
+| `pages/equipment/equipment-filters.ts`, `equipment-filters.test.ts` | Mới. Logic thuần, không React |
+| `pages/equipment/useEquipmentCatalogs.ts` | Mới |
+| `pages/equipment/{EquipmentListPage,EquipmentFilters,EquipmentLookup}.tsx` | Mới |
+| `pages/equipment/{EquipmentListPage,EquipmentListPage.sync,EquipmentLookup}.test.tsx` | Mới, mỗi tệp dưới khoảng 700 dòng |
+| `routes/management/equipment.tsx` | Mới, mảng một phần tử |
+| `i18n/{vi,en}/equipment.json` | Mới, nội dung ở mục 9 |
+| `apps/web/test/helpers/equipment.tsx` | Mới, trợ giúp Vitest |
+| `e2e/real/{equipment.spec,equipment.fixture}.ts` | Mới |
+
+Không sửa: `queries/{org,customers,sla,preferences,scoped-query}.ts`, `components/**`, `pages/{users,customers,samples,tickets}/**`, `SessionProvider`, router, menu, `errors.json`, `common.json`, `nav.json`, fixture chung, `test/helpers/{k7,session,customers}.*`, `test/lists.test.ts` của api-client, shared, máy chủ. Thấy buộc phải sửa thì dừng và hỏi.
+
+#### 5. Giao diện mã đã chốt
+
+Tên, tham số và kiểu trả về giữ đúng như dưới.
+
+```ts
+// client/endpoints/equipment.ts. Xuất ba hàm và kiểu EquipmentExportQuery qua client/index.ts
+export type EquipmentExportQuery = Omit<Partial<ListEquipmentQuery>, 'page' | 'page_size'>;
+export function toEquipmentExportQuery(filters: Partial<ListEquipmentQuery>): EquipmentExportQuery;
+export function listEquipment(http: Http, query?: Partial<ListEquipmentQuery>, signal?: AbortSignal): Promise<Page<EquipmentListItemDto>>;
+export function lookupEquipment(http: Http, query: LookupEquipmentQuery, signal?: AbortSignal): Promise<EquipmentLookupResponse>;
+
+// queries/equipment.ts
+export const equipmentKeys: {
+  listEquipment: (userId: number | null, query?: Partial<ListEquipmentQuery>) =>
+    readonly ['equipment', 'listEquipment', number | null, Partial<ListEquipmentQuery> | null];   // không đổi
+  lookupEquipment: (userId: number | null, query: LookupEquipmentQuery | null) =>
+    readonly ['equipment', 'lookupEquipment', number | null, LookupEquipmentQuery | null];
+};
+export function useListEquipment(query?: Partial<ListEquipmentQuery>, enabled?: boolean): UseQueryResult<Page<EquipmentListItemDto>, Error>;   // không đổi
+export function useEquipmentLookup(query: LookupEquipmentQuery | null, enabled?: boolean): UseQueryResult<EquipmentLookupResponse, Error>;   // thân hàm khai `enabled = true`
+
+// pages/equipment/equipment-filters.ts, thuần
+export const EQUIPMENT_PAGE_SIZE = 50;
+export const EQUIPMENT_CATALOG_GROUPS = ['EQUIPMENT_STATUS', 'SERVICE_STATUS', 'EQUIPMENT_TYPE', 'EQUIPMENT_LINE'] as const;
+export type EquipmentCatalogGroup = (typeof EQUIPMENT_CATALOG_GROUPS)[number];
+export const EQ01_COLUMNS = ['terminal_no', 'equipment_type', 'equipment_line', 'model', 'customer', 'branch', 'station',
+  'equipment_status', 'service_status', 'sla_level', 'contract_no', 'module_count', 'warranty_end', 'updated_at'] as const;
+export type Eq01Column = (typeof EQ01_COLUMNS)[number];
+export type EquipmentTextDraft = Record<'serial_no' | 'terminal_no' | 'contract_no', string>;
+export const EMPTY_TEXT_DRAFT: EquipmentTextDraft;                                   // ba chuỗi rỗng
+export interface FilterOption { value: string; label: string }
+
+export function buildEq01Filters(catalogs: Record<EquipmentCatalogGroup, readonly CatalogItemDto[] | undefined>): Readonly<Record<string, 'boolean' | readonly string[]>>;
+export function initialEquipmentQuery(saved: ListFilters): Partial<ListEquipmentQuery>;
+export function applyEquipmentFilters(current: Partial<ListEquipmentQuery>, patch: EquipmentExportQuery): Partial<ListEquipmentQuery>;
+export function textDraftOf(query: Partial<ListEquipmentQuery>): EquipmentTextDraft;
+export function textPatchOf(draft: EquipmentTextDraft): EquipmentExportQuery;
+export function pickPreferenceFilters(query: Partial<ListEquipmentQuery>): ListFilters;
+export function hasEquipmentFilters(query: Partial<ListEquipmentQuery>): boolean;
+export function catalogLabel(items: readonly CatalogItemDto[] | undefined, code: string, language: string): string;
+export function withCurrentOption(options: readonly FilterOption[], value: string | null, fallbackLabel: string): FilterOption[];
+export function formatDateOnly(value: string | null, fallback: string): string;       // 'YYYY-MM-DD' ra 'DD/MM/YYYY'
+
+// pages/equipment/useEquipmentCatalogs.ts
+export type EquipmentCatalogs = Record<EquipmentCatalogGroup, SourceState<CatalogItemDto[]>>;
+export function useEquipmentCatalogs(enabled: boolean): EquipmentCatalogs;
+
+// pages/equipment/EquipmentFilters.tsx
+export interface EquipmentFiltersProps {
+  appliedQuery: Partial<ListEquipmentQuery>;
+  textDraft: EquipmentTextDraft;
+  onTextDraftChange: (draft: EquipmentTextDraft) => void;
+  onApply: (patch: EquipmentExportQuery) => void;
+  onClear: () => void;
+  catalogs: EquipmentCatalogs;
+  sourcesEnabled: boolean;
+}
+export function EquipmentFilters(props: EquipmentFiltersProps): ReactElement;
+
+// pages/equipment/EquipmentLookup.tsx
+export interface EquipmentLookupProps {
+  catalogs: EquipmentCatalogs;
+  onOpen?: (equipmentId: number) => void;      // Task 12 không truyền. Task 13 truyền để mở chi tiết
+}
+export function EquipmentLookup(props: EquipmentLookupProps): ReactElement;
+
+// pages/equipment/EquipmentListPage.tsx
+export function EquipmentListPage(): ReactElement;
+```
+
+**Quy tắc của từng hàm**
+
+| Hàm | Quy tắc |
+|---|---|
+| `toEquipmentExportQuery` | Danh sách khóa cố định đúng 13 tên, khai bằng `as const satisfies readonly (keyof EquipmentExportQuery)[]`. Trả đối tượng mới, chỉ chép khóa có giá trị khác `undefined`. Giữ `false`, giữ chuỗi nguyên dạng (không `trim`), không sửa đối số |
+| `listEquipment` | Không có `query` thì không gửi query, như hiện nay. Có thì gửi `{ ...toEquipmentExportQuery(query), page: query.page, page_size: query.page_size }` |
+| `lookupEquipment` | `GET /equipment/lookup`, query `{ no_type, code }`. `code` gửi nguyên dạng, kể cả khoảng trắng và chuỗi rỗng. Máy chủ lo chuẩn hóa |
+| `useEquipmentLookup` | `useSessionReady({ permission: 'equipment.view' })` rồi `useScopedQuery` với `enabled: enabled && query !== null`. Tham số khai `enabled = true` như `useListBranches`: để `undefined` lọt vào thì `useScopedQuery` hiểu là `true` và tự chạy khi `query === null`. `queryFn` ném lỗi khi `query === null` |
+| `buildEq01Filters` | Đúng sáu khóa: `equipment_status`, `service_status`, `equipment_type`, `equipment_line` là mảng mã của nhóm tương ứng (tính cả mã đã ngừng, nguồn `undefined` ra `[]`), `has_sla`, `has_modules` là `'boolean'` |
+| `initialEquipmentQuery` | `{ ...sáu khóa có trong saved, page: 1, page_size: 50 }`. Giữ `false` |
+| `applyEquipmentFilters` | Ghép `patch` lên `current`, khóa có giá trị `undefined` trong `patch` nghĩa là bỏ lọc. `patch` có `customer_id` **khác** giá trị hiện tại thì bỏ `branch_id`. Luôn trả `page: 1, page_size: 50` |
+| `textPatchOf` | `trim` từng ô, rỗng thành `undefined`. Luôn có đủ ba khóa |
+| `pickPreferenceFilters` | Chỉ sáu khóa Q5, bỏ `undefined`, giữ `false` |
+| `hasEquipmentFilters` | `Object.keys(toEquipmentExportQuery(query)).length > 0` |
+| `catalogLabel` | So mã không phân biệt hoa thường (5.3.1 quy tắc 4). `language` bắt đầu bằng `en` thì `label_en`, còn lại `label_vi`. Không thấy thì trả nguyên mã |
+| `withCurrentOption` | `value` khác `null` mà không có trong `options` thì thêm lựa chọn mang `fallbackLabel`. Không hiện id |
+| `formatDateOnly` | `null` trả `fallback`. Còn lại đổi chỗ ba phần của chuỗi, không qua `Date` để không lệch ngày theo múi giờ (K9) |
+| `useEquipmentCatalogs` | Mỗi nhóm một cặp `useDeniedQuery(['org', 'listCatalog', userId, group, { include_inactive: true }])` và `useListCatalog(group, { include_inactive: true }, enabled && deniedError === null)`, ghép bằng `toSourceState`. Gọi đủ bốn nhóm theo thứ tự cố định, không gọi hook trong vòng lặp có điều kiện |
+
+**Ba nguồn phụ trong `EquipmentFilters`** Trạm, chi nhánh, mức SLA đều dựng bằng cặp `useDeniedQuery(khóa)` và hook đọc, ghép bằng `toSourceState`. Khóa lần lượt là `orgKeys.listStations(userId)`, `customersKeys.listBranches(userId, customerId)`, `slaKeys.listSlaLevels(userId)`. `enabled` là `sourcesEnabled && deniedError === null`, cộng điều kiện quyền ở bảng bộ lọc mục 6. Thiếu quyền thì không dùng cả dữ liệu còn trong cache.
+
+**Khóa đổi thì xóa dấu từ chối** `useDeniedQuery` nhớ lần bị từ chối gần nhất theo khóa, chỉ `retry()` mới xóa. Lọc A bị 403, sang B, quay lại A thì lỗi cũ hiện lại với 0 GET. Vì vậy gọi `retry()` ngay trong hàm xử lý thao tác, không dùng `useEffect`:
+
+| Nguồn | Gọi ở đâu |
+|---|---|
+| Danh sách (`listDenied`) | `applyFilters`, `clearFilters`, đổi trang |
+| Chi nhánh (`branchesDenied`) | Hàm chọn hoặc bỏ chọn khách trong `EquipmentFilters`, trước `onApply` |
+| Tra nhanh (`denied`) | Sửa mã, đổi loại mã, cùng lúc với `setSubmitted(null)` |
+
+**Thứ tự xét của hai ô phụ thuộc quyền** Truy vấn bị tắt vẫn báo `isPending`, nên xét quyền trước nguồn:
+
+1. `branch_id`: thiếu `customer.view` → chưa chọn khách → đang tải → lỗi (`SourceError`) → danh sách.
+2. `sla_level_id`: thiếu `sla.manage` → đang tải → lỗi (`SourceError`) → danh sách.
+
+**Vì sao `useListEquipment` không cần kiểm thế hệ** Khi đổi phạm vi, `clearScope` tăng thế hệ, hủy mọi truy vấn rồi xóa cache trước khi dựng lại cây màn (`session/SessionProvider.tsx:206–219`). Hook có truyền `signal`, nên GET cũ bị hủy.
+
+**Trạng thái của `EquipmentListPage`**
+
+```ts
+const [appliedQuery, setAppliedQuery] = useState<Partial<ListEquipmentQuery>>(() => initialEquipmentQuery({}));
+const [textDraft, setTextDraft] = useState<EquipmentTextDraft>(EMPTY_TEXT_DRAFT);
+const [filtersInitialized, setFiltersInitialized] = useState(false);
+```
+
+- `appliedQuery` giữ cả lọc lẫn trang trong **một** state, nên đổi lọc và về trang 1 luôn là một lần ghi. Không tách `page` ra state riêng. Task 14 dùng lại đúng biến này.
+- Mọi lần đổi lọc đi qua một hàm `applyFilters(patch)`: đặt `filtersInitialized = true`, gọi `listDenied.retry()` và `setAppliedQuery((prev) => applyEquipmentFilters(prev, patch))`. Xóa lọc đi qua `clearFilters()`: cũng đặt `filtersInitialized = true`, gọi `listDenied.retry()`, đưa `appliedQuery` về `initialEquipmentQuery({})` và `textDraft` về rỗng. Đổi trang: `listDenied.retry()` rồi `setAppliedQuery((prev) => ({ ...prev, page }))`.
+- Khởi tạo đúng một lần, ngay trong lúc dựng như CU-01, theo thứ tự ưu tiên: (1) `restored` có giá trị: dùng nguyên và đặt `textDraft = textDraftOf(restored)`, không chờ tùy chọn hay danh mục. (2) Có nhóm danh mục `isFailed`: lọc rỗng. (3) `!prefs.isPending`: `initialEquipmentQuery(prefs.filters)`. Chưa rơi vào ca nào thì chờ.
+- `useListPreferences({ screenCode: 'EQ-01', allowedColumns: EQ01_COLUMNS, allowedFilters, sourcesReady })`, không có `tableKey`. `allowedFilters` bọc `useMemo` theo bốn mảng `data`. `sourcesReady` là cả bốn nhóm `isReady`.
+- `useEffect` gọi `remember(appliedQuery)` khi `filtersInitialized`.
+- `const equipmentQuery = useListEquipment(appliedQuery, sessionReady && filtersInitialized && !isDenied)`, `sessionReady` lấy từ `useSessionReady({ permission: 'equipment.view' })`, `isDenied` là `listDenied.deniedError !== null`. Gọi `useEquipmentCatalogs(sessionReady)` và truyền `sourcesEnabled={sessionReady}`, không truyền `filtersInitialized`: tùy chọn chờ danh mục, danh mục chờ lại khởi tạo thì màn treo. `items` là `list.data?.items ?? []`, với `list` là `toSourceState(equipmentQuery, listDenied)` khi đã khởi tạo. Không gạn thêm theo `isReady`. Khi chưa khởi tạo, coi nguồn là đang tải, không hiện bản hay lỗi có sẵn trong cache, như `FILTERS_PENDING` của `CustomersPage.tsx:54–65,123–131`.
+- `isPastLastPage` là nguồn `isReady` và `page` lớn hơn trang cuối theo `total`. Khi đó `ListStates` ở trạng thái tải, không báo rỗng. Chỉ lùi về trang cuối khi `isPastLastPage && equipmentQuery.fetchStatus === 'idle'`: đang tải hay tạm dừng thì `total` đang có là bản cũ của trang đó.
+
+#### 6. Giao diện đã chốt
+
+**Route** Một phần tử: `path: '/thiet-bi'`, `component: EquipmentListPage`, `titleKey: 'nav:equipment'`, `access: { permission: 'equipment.view' }`, `nav: { order: 20, labelKey: 'nav:equipment', icon: IconDeviceDesktop }`.
+
+**Bố cục từ trên xuống** Tiêu đề và nút "Cột hiển thị" (`ListPreferences`) đặt trong một `Group` vùng nút như `CustomersPage.tsx:247–265` (Task 13, 14 thêm nút vào đó), khối tra nhanh, khối bộ lọc có dòng tổng, danh sách, phân trang.
+
+**Bộ lọc** Tên trường API ở cột đầu. Lưới `SimpleGrid cols={{ base: 1, sm: 2, lg: 4 }}`.
+
+| Trường | Điều khiển | Áp dụng khi | Nguồn và quyền |
+|---|---|---|---|
+| `serial_no`, `terminal_no`, `contract_no` | Ba `TextInput`, `maxLength={200}`, chung một `<form>` | Bấm "Tìm" hoặc Enter, cả ba cùng lúc qua `textPatchOf` | – |
+| `equipment_type`, `equipment_line`, `equipment_status`, `service_status` | `Select`, lựa chọn đầu "Tất cả". Mã đã ngừng vẫn có, nhãn thêm "(đã ngừng dùng)". Loại máy `searchable` | Ngay khi chọn | Bốn nhóm danh mục, chỉ cần đăng nhập |
+| `station_id` | `Select`, `searchable` khi trên 8 trạm. Mô tả dưới ô (`stationHint`): gồm cả máy ở trạm con, cháu. Chỉ gửi một `station_id` là trạm đã chọn, máy chủ tự gồm trạm dưới | Ngay khi chọn | `useListStations` |
+| `customer_id` | `CustomerPicker` có `clearable`, `sourcesEnabled`, `labels={{ current: t('equipment:filters.current') }}` (mặc định là "Khách hàng hiện tại", không hợp với ô lọc). Đặt **ngoài** `<form>` của ba ô chữ. Thiếu quyền thì nút bỏ chọn cũng khóa, muốn bỏ lọc khách thì dùng "Xóa bộ lọc" | Ngay khi chọn hoặc bỏ chọn | `customer.view`, picker tự kiểm |
+| `branch_id` | `Select`, `searchable` khi trên 8 chi nhánh | Ngay khi chọn | `useListBranches(customerId, enabled)`, `enabled` gồm `can('customer.view')` và đã chọn khách |
+| `sla_level_id` | `Select`. Mức đã ngừng vẫn có, nhãn thêm "(đã ngừng dùng)" | Ngay khi chọn | `useListSlaLevels(enabled)`, `enabled` gồm `can('sla.manage')` |
+| `has_sla` | `Select` ba lựa chọn: tất cả, đã có mức SLA, chưa có mức SLA | Ngay khi chọn | – |
+| `has_modules` | `Select` ba lựa chọn: tất cả, đã có, chưa có cấu hình module | Ngay khi chọn | – |
+
+- Các ô ghép bằng AND như API. Chọn tổ hợp trái nhau (vd một mức SLA và "chưa có mức SLA") thì ra danh sách rỗng, có nút xóa lọc. Không tự bỏ ô nào, trừ chi nhánh khi đổi khách.
+- Ô `equipment_status` chỉ có "Tất cả" và các mã trong danh mục, không có lựa chọn "chưa khai" (quyết định 3, mục 14). Máy trống trạng thái hiện khi chọn "Tất cả", cột ghi "—".
+- Chữ đang gõ mà chưa bấm "Tìm" là nháp. Đổi một ô chọn khác **không** áp dụng chữ nháp và cũng không xóa nó.
+- Dùng hằng `ALL = '__all__'` cho lựa chọn "Tất cả", đặt ngoài miền mã danh mục như `UsersTab.tsx:66–67`.
+- Nút "Xóa bộ lọc" trong khối lọc hiện khi `hasEquipmentFilters(appliedQuery)` hoặc có chữ nháp. Bấm thì gọi `clearFilters()` ở mục 5. `ListPreferences.onReset` và `ListStates.onClearFilters` dùng cùng hàm này.
+
+**Danh sách** `ResponsiveRecords`, `getTestId` là `equipment-row-<id>`, `minTableWidth={1280}`, không truyền `actions`. Cột `serial_no` luôn hiện, `mobile: 'title'`, không nằm trong tùy chọn cột. Các cột còn lại theo `EQ01_COLUMNS`, `mobile: 'meta'`, riêng `updated_at` là `'hidden'`.
+
+| Cột | Hiện |
+|---|---|
+| `customer`, `branch`, `station` | `.name` trong DTO, chi nhánh `null` hiện "—". Tên có sẵn trong DTO nên hiện cả khi thiếu `customer.view` |
+| `equipment_type`, `equipment_line`, `equipment_status`, `service_status` | `catalogLabel`, `null` hiện "—" |
+| `sla_level` | `.name`, `null` hiện nhãn "Chưa có mức SLA". Không lấy tên từ `/sla/levels` |
+| `module_count` | Số, kể cả `0` |
+| `warranty_end`, `updated_at` | `formatDateOnly`, `formatUserDateTime` |
+
+Không có cột giá, kể cả khi người xem có `equipment.view_sensitive` (quyết định 2, mục 14). Cũng không có cờ BIOS hay ghi chú. Dòng tổng `data-testid="equipment-total"` lấy `total` của API, chỉ hiện khi danh sách đã tải xong. Phân trang như `CustomersPage`, 50 dòng một trang.
+
+**Tra nhanh** Một `<form>` riêng: `SegmentedControl` chọn loại mã (S/N là `1`, mặc định; Terminal No. là `2`), ô mã, nút "Tra mã". `SegmentedControl` đặt `styles` cho `root` và `label` tối thiểu `tokens.spacing['touch-target']` như `LanguagePicker.tsx:62–73`. Ô mã **không** đặt `maxLength`, vì trình duyệt cắt chuỗi dán vào rồi tra nhầm mã khác. Kết quả nằm trong `data-testid="lookup-result"` có thuộc tính `data-result`.
+
+| `result` | Hiện |
+|---|---|
+| `TIM_THAY` | `AdminAlert` thành công và thẻ máy |
+| `KHONG_CON_SU_DUNG` | `AdminAlert` cảnh báo kèm nhãn trạng thái, `equipment_status` là `null` thì ghi "chưa khai trạng thái". Vẫn hiện thẻ máy |
+| `NHIEU_KET_QUA` | Câu "Có nhiều máy cùng mã này" và danh sách máy. `items.length === LOOKUP_MAX_ITEMS` thì thêm "Chỉ hiện tối đa 50 máy" |
+| `KHONG_TIM_THAY` | Câu "Không tìm thấy máy có mã này trong phạm vi trạm của bạn". Không gợi ý máy có tồn tại ở nơi khác |
+
+- Thẻ và danh sách máy dùng `ResponsiveRecords` với `LookupItem`: S/N, Terminal No., khách hàng, chi nhánh và địa chỉ, loại máy, model, trạm, trạng thái, bảo hành từ–đến (hai đầu qua `formatDateOnly`, đầu trống ghi "—", trống cả hai thì một dấu "—"), mức SLA (`null` ghi `equipment:list.noSla`). Chi nhánh và địa chỉ là hai cột riêng. `serial_no` là `mobile: 'title'`, các cột khác `'meta'`, trống ghi `emptyValue`. Test id `lookup-item-<equipment_id>`.
+- `actions` chỉ có nút "Mở chi tiết" khi có `onOpen`, gọi `onOpen(item.equipment_id)`.
+- Theo `result` của máy chủ, không tự suy lại bằng `equipment_status` hay `items.length`.
+- State: `noType`, `code`, `submitted: LookupEquipmentQuery | null`. Sửa mã hoặc đổi loại thì đặt `submitted = null`, kết quả cũ mất ngay, đồng thời gọi `denied.retry()`.
+- Gọi `useEquipmentLookup(submitted, denied.deniedError === null)`. Thiếu tham số thứ hai thì truy vấn vừa bị xóa khỏi cache sẽ tự gọi lại, lặp mãi với 403, 404.
+- Có nhãn, cảnh báo dùng `role` sẵn có của `AdminAlert`. Vùng kết quả có `aria-live="polite"`.
+
+#### 7. Pha và thao tác
+
+Áp dụng cả bảng trạng thái chung của Task 6–14. "Nguồn phụ" là danh mục, trạm, khách hàng, chi nhánh, mức SLA.
+
+**Đọc danh sách, lọc, phân trang, tùy chọn**
+
+| Pha của danh sách | Đổi lọc, xóa lọc | Đổi trang | Lưu hoặc đặt lại tùy chọn |
+|---|---|---|---|
+| Chưa khởi tạo (đang chờ tùy chọn hoặc danh mục) | Cho phép. Đánh dấu đã khởi tạo, dùng lọc của người dùng. Tùy chọn về sau không ghi đè | Không có nút | Khóa (`prefs.isPending`) |
+| Đang tải lần đầu của khóa | Cho phép. Khóa mới, GET cũ bị hủy qua `signal` | Không có nút | Theo `prefs`, độc lập với danh sách |
+| Có dữ liệu | Cho phép, về trang 1 | Cho phép | Cho phép. Lưu gửi sáu khóa của `appliedQuery`, không gồm chữ nháp |
+| Có dữ liệu, đang tải nền | Như trên | Như trên | Như trên |
+| Trang đang xem vượt trang cuối | Cho phép, về trang 1 | Không có nút, hiện trạng thái tải. GET nghỉ rồi mới tự lùi về trang cuối | Như trên |
+| Rỗng | Cho phép, có nút xóa lọc khi đang lọc | Không có nút | Cho phép |
+| Lỗi 5xx, mất mạng, 400 | Cho phép, giữ nguyên lọc và chữ nháp. Có "Thử lại" | Không có nút | Theo `prefs` |
+| Bị từ chối 403, 404 | Cho phép, xóa dấu từ chối, 1 GET mới kể cả khi quay lại đúng lọc từng bị từ chối | Không có nút | Theo `prefs` |
+| Đổi phạm vi, đổi người, đăng xuất | Cây màn dựng lại theo `scopeSeq`, về lọc mặc định | – | Lệnh cũ bị `useListPreferences` từ chối |
+
+**Lưu tùy chọn** Dùng nguyên hook của Task 6: đang lưu thì khóa hai nút, lỗi thì hiện trong hộp và giữ bản chọn, đặt lại thành công thì gọi `onReset`. Task 12 không viết lại phần này.
+
+**Tra nhanh**
+
+| Pha | Bấm "Tra mã" hoặc Enter | Sửa mã, đổi loại | Hiện |
+|---|---|---|---|
+| Chưa tra | Đặt `submitted`, 1 GET | Chỉ đổi ô | Không có kết quả |
+| Đang tra (`isPending \|\| isFetching`) | Nút khóa, hàm gửi cũng trả về ngay, 0 GET thêm | `submitted = null`, GET bị hủy, kết quả muộn không hiện | "Đang tra…", **không** hiện kết quả cũ dù cache còn |
+| Có kết quả, mã không đổi | `refetch()`, đúng 1 GET mới | `submitted = null`, kết quả mất | Kết quả theo bảng ở mục 6 |
+| Lỗi 400 | Như trên | Lỗi tại ô mất | Lỗi tại ô mã |
+| Lỗi 5xx, mất mạng | Như trên. "Thử lại" cũng gọi 1 GET | Lỗi mất | `ErrorState` trong khối tra |
+| Bị từ chối 403, 404 | `denied.retry()`, 1 GET | `submitted = null`, `denied.retry()`, lỗi mất. Gõ lại đúng mã đó rồi tra: 1 GET | `ErrorState`, cache của đúng khóa đã xóa |
+
+Thứ tự xét pha, dùng chung cho phần dựng, khóa nút và hàm gửi: `submitted === null` → bị từ chối → đang tải (`isPending || isFetching`) → lỗi → kết quả. Chỉ xét `isFetching` thì lúc mất mạng, truy vấn tạm dừng, sẽ rơi vào nhánh kết quả khi `data` là `undefined`. Bị từ chối thì cache đã xóa nên `isPending` là `true`: phải xét từ chối trước, nếu không nút "Tra mã" khóa mãi. Khóa của `useDeniedQuery` là `equipmentKeys.lookupEquipment(userId, submitted)`.
+
+**Phản hồi muộn, rời màn, mất quyền**
+
+| ID | Tình huống | Hành động bắt buộc |
+|---|---|---|
+| 12-S1 | GET lọc A đang chờ, đổi sang lọc B, B về trước rồi A về | Màn hiện B, tổng của B |
+| 12-S2 | Người dùng đã lọc trước khi tùy chọn đã lưu về | Giữ lọc của người dùng, không áp tùy chọn đè lên |
+| 12-S3 | Danh sách đang có dữ liệu, tải nền trả 403 hoặc 404 | Xóa đúng khóa khỏi cache, mất dòng và tổng, 0 GET tự phát. "Thử lại" gửi đúng 1 GET. Lọc giữ nguyên |
+| 12-S4 | Danh sách đang có dữ liệu, tải nền lỗi 500 | Hiện lỗi thay cho dòng cũ, lọc và chữ nháp giữ nguyên |
+| 12-S5 | Đổi phạm vi hoặc quyền cùng user id khi GET đang chờ, màn đang ở trang 2 có lọc | Dựng lại từ đầu, lọc mặc định, chữ nháp và kết quả tra mất, phản hồi cũ không vào cache |
+| 12-S6 | Tra mã A đang chờ, sửa thành B rồi tra, B về trước, A về sau | Chỉ hiện kết quả của B |
+| 12-S7 | Tra lại đúng mã vừa tra (máy có thể vừa đổi trạng thái) | Có GET mới, trong lúc chờ không hiện kết quả cũ |
+| 12-S8 | Đang hiện kết quả tra, tra lại thì 403 hoặc 404 | Mất kết quả, cache của khóa bị xóa, 0 GET tự phát |
+| 12-S9 | Bấm "Tra mã" hai lần liền | 1 GET |
+| 12-S10 | Rời màn khi GET đang chờ | `signal` bị hủy, không báo lỗi ở màn khác |
+| 12-S11 | Một nguồn phụ trả 403, 404 hoặc 500 | Khóa riêng ô đó, giữ giá trị đang lọc bằng nhãn trung tính, có nút thử lại đúng nguồn đó. Danh sách và các ô khác vẫn dùng được |
+| 12-S12 | Đổi khách A sang B khi GET chi nhánh của A đang chờ | Danh sách chi nhánh là của B, `branch_id` đã bỏ |
+
+#### 8. Chỗ hiện của từng lỗi
+
+| Nguồn | Mã | Chỗ hiện |
+|---|---|---|
+| `GET /equipment` | 400 `VALIDATION_FAILED`, 403, 404, 5xx, mất mạng | `ErrorState` thay cho danh sách, câu từ `translateApiError`, có "Thử lại". Nút "Xóa bộ lọc" vẫn dùng được trong khối lọc |
+| `GET /equipment/lookup` | 400 | Lỗi tại ô mã, `equipment:lookup.codeInvalid` |
+| | 403, 404, 5xx, mất mạng | `ErrorState` trong khối tra |
+| Bốn nhóm danh mục | mọi lỗi | `SourceError` dưới đúng ô, `testId` là `filter-error-<GROUP>`. Bảng hiện nguyên mã. Lọc đã lưu không được áp |
+| Trạm | mọi lỗi | `filter-error-stations` |
+| Khách hàng | mọi lỗi, thiếu `customer.view` | `CustomerPicker` tự hiện |
+| Chi nhánh | mọi lỗi | `filter-error-branches` |
+| | thiếu `customer.view` | Khóa ô, mô tả `missingPermissionText(t, 'customer.view')` |
+| | chưa chọn khách | Khóa ô, mô tả "Chọn khách hàng trước" |
+| Mức SLA | mọi lỗi | `filter-error-sla` |
+| | thiếu `sla.manage` | Khóa ô, mô tả `missingPermissionText(t, 'sla.manage')`. Ô "Có mức SLA" vẫn dùng được |
+| `GET`, `PUT /me/preferences` | mọi lỗi | Trong hộp "Cột hiển thị" của `ListPreferences`. GET lỗi thì danh sách vẫn mở với lọc rỗng |
+| Một nhóm danh mục lỗi | – | Hộp "Cột hiển thị" ở trạng thái đang tải, chưa lưu được, đến khi thử lại nhóm đó thành công. Đây là cách `useListPreferences` đang chạy (`queries/preferences.ts:379`), giống AD-01. Không sửa ở task này |
+| Mọi API | 401 | `SessionProvider` xử lý, màn không hiện gì thêm |
+
+Không hiện `message` của máy chủ ở bất kỳ chỗ nào.
+
+#### 9. Bản dịch `equipment.json`
+
+Hai tệp cùng bộ khóa. Tiếng Việt, bản tiếng Anh ở bảng sau.
+
+```json
+{
+  "emptyValue": "—",
+  "list": {
+    "title": "Thiết bị",
+    "subtitle": "Tìm máy theo mã, vị trí, trạng thái và mức SLA.",
+    "summaryCount_one": "Tổng {{count}} thiết bị",
+    "summaryCount_other": "Tổng {{count}} thiết bị",
+    "noSla": "Chưa có mức SLA",
+    "empty": { "none": "Chưa có thiết bị nào.", "noMatches": "Không có thiết bị nào khớp với bộ lọc." },
+    "pagination": { "first": "Trang đầu", "previous": "Trang trước", "next": "Trang sau", "last": "Trang cuối", "dots": "Thêm trang", "page": "Trang {{page}}" }
+  },
+  "fields": {
+    "serial_no": "Số S/N", "terminal_no": "Terminal No.", "equipment_type": "Loại máy", "equipment_line": "Dòng máy",
+    "model": "Model", "customer": "Khách hàng", "branch": "Chi nhánh", "branch_address": "Địa chỉ chi nhánh", "station": "Trạm",
+    "equipment_status": "Trạng thái thiết bị", "service_status": "Trạng thái dịch vụ", "sla_level": "Mức SLA",
+    "contract_no": "Số hợp đồng", "module_count": "Số module", "warranty": "Bảo hành", "warranty_end": "Hết bảo hành", "updated_at": "Cập nhật lúc"
+  },
+  "filters": {
+    "title": "Bộ lọc", "apply": "Tìm", "all": "Tất cả", "inactive": "{{label}} (đã ngừng dùng)", "current": "Giá trị đang lọc",
+    "loading": "Đang tải danh sách...", "sourceError": "Không tải được danh sách chọn. Giá trị đang lọc vẫn được giữ.",
+    "stationHint": "Gồm cả máy ở các trạm con, cháu của trạm đã chọn.",
+    "branchNeedsCustomer": "Chọn khách hàng trước.",
+    "has_sla": "Có mức SLA", "has_sla_true": "Đã có mức SLA", "has_sla_false": "Chưa có mức SLA",
+    "has_modules": "Cấu hình module", "has_modules_true": "Đã có cấu hình module", "has_modules_false": "Chưa có cấu hình module"
+  },
+  "lookup": {
+    "title": "Tra nhanh theo mã", "noType": "Loại mã", "serial": "S/N", "terminal": "Terminal No.", "code": "Mã thiết bị",
+    "hint": "Nhập đủ mã, gồm cả số 0 ở đầu.", "submit": "Tra mã", "loading": "Đang tra...",
+    "codeInvalid": "Mã không hợp lệ hoặc quá dài.", "noStatus": "chưa khai trạng thái", "open": "Mở chi tiết",
+    "openItem": "Mở chi tiết máy {{serial}}", "warrantyRange": "{{start}} – {{end}}", "limit": "Chỉ hiện tối đa {{max}} máy.",
+    "actionsHeader": "Thao tác",
+    "result": {
+      "TIM_THAY": "Đã tìm thấy máy đang sử dụng.",
+      "KHONG_CON_SU_DUNG": "Máy này không ở trạng thái đang sử dụng: {{status}}.",
+      "NHIEU_KET_QUA": "Có nhiều máy cùng mã này.",
+      "KHONG_TIM_THAY": "Không tìm thấy máy có mã này trong phạm vi trạm của bạn."
+    }
+  }
+}
+```
+
+| Khóa | Tiếng Anh |
+|---|---|
+| `emptyValue` | — |
+| `list.title`, `list.subtitle` | Equipment. Find machines by code, location, status and SLA level. |
+| `list.summaryCount_one`, `_other` | {{count}} machine in total. {{count}} machines in total |
+| `list.noSla`, `list.empty.none`, `list.empty.noMatches` | No SLA level. No equipment yet. No equipment matches the filters. |
+| `list.pagination.first`, `previous`, `next`, `last`, `dots`, `page` | First page. Previous page. Next page. Last page. More pages. Page {{page}} |
+| `fields.serial_no`, `terminal_no`, `equipment_type`, `equipment_line`, `model` | Serial No. Terminal No. Machine type. Machine line. Model |
+| `fields.customer`, `branch`, `branch_address`, `station` | Customer. Branch. Branch address. Station |
+| `fields.equipment_status`, `service_status`, `sla_level`, `contract_no` | Equipment status. Service status. SLA level. Contract No. |
+| `fields.module_count`, `warranty`, `warranty_end`, `updated_at` | Modules. Warranty. Warranty end. Updated at |
+| `filters.title`, `apply`, `all`, `inactive`, `current` | Filters. Search. All. {{label}} (inactive). Current filter value |
+| `filters.loading`, `sourceError` | Loading options... Could not load the options. The current filter value is kept. |
+| `filters.stationHint`, `branchNeedsCustomer` | Includes machines at all stations under the selected one. Select a customer first. |
+| `filters.has_sla`, `_true`, `_false` | SLA assigned. Has an SLA level. No SLA level |
+| `filters.has_modules`, `_true`, `_false` | Module configuration. Has modules. No modules |
+| `lookup.title`, `noType`, `serial`, `terminal`, `code`, `hint` | Quick lookup. Code type. S/N. Terminal No. Equipment code. Enter the full code, including leading zeros. |
+| `lookup.submit`, `loading`, `codeInvalid`, `noStatus` | Look up. Looking up... The code is invalid or too long. no status set |
+| `lookup.open`, `openItem`, `warrantyRange`, `limit`, `actionsHeader` | Open details. Open details of machine {{serial}}. {{start}} – {{end}}. Showing at most {{max}} machines. Actions |
+| `lookup.result.TIM_THAY`, `KHONG_CON_SU_DUNG` | Found a machine in use. This machine is not in use: {{status}}. |
+| `lookup.result.NHIEU_KET_QUA`, `KHONG_TIM_THAY` | Several machines share this code. No machine with this code was found within your stations. |
+
+Trong bảng, dấu chấm ngăn giữa hai khóa không thuộc bản dịch của nhãn ngắn ("Serial No.", "Terminal No.", "Contract No." thì giữ dấu chấm).
+
+#### 10. Bảng tiêu chí đạt
+
+Viết trước. Tên ca là `<ID>: <mô tả>`. Ca `[Hồi quy]`, `[Bố cục]` không cần đỏ. Mỗi ca Vitest khác tạm bỏ **đúng một** điều kiện ở cột cuối, chạy một tệp, dán dòng `FAIL` thật, khôi phục rồi chạy xanh. Hai đối chứng trong một dòng là hai lần chạy riêng.
+
+**Logic thuần, client, hook**
+
+| Ca | Khẳng định | Tầng kiểm/helper | Đối chứng |
+|---|---|---|---|
+| 12-F1 | `applyEquipmentFilters` từ trang 2 với `{ has_sla: false }`: `page` là 1, `page_size` là 50, `has_sla` là `false`, các lọc khác còn nguyên | `equipment-filters.test.ts` | Giữ `current.page` → `page` là 2 |
+| 12-F2 | Đang lọc khách 20, chi nhánh 31. (1) Sang khách 21: không còn khóa `branch_id`. (2) Bỏ khách (`undefined`): mất cả hai khóa. (3) Chọn lại khách 20: còn chi nhánh. (4) Đổi trạng thái: còn cả hai. Kiểm bằng `Object.hasOwn` | cùng tệp | Bỏ lệnh xóa `branch_id` → ca 1 đỏ. Bỏ phép so khác giá trị cũ → ca 3 đỏ |
+| 12-F3 | `textPatchOf`: `'  00099 '` ra `'00099'`, `'   '` ra `undefined` và khóa vẫn có mặt | cùng tệp | Bỏ `trim` → còn khoảng trắng |
+| 12-F4 | `pickPreferenceFilters` với đủ 13 lọc, `has_sla: false`, `has_modules: false`: `expectExactIdSet` trên tên khóa bằng đúng sáu khóa, hai cờ là `false` | cùng tệp | Trả thẳng `toEquipmentExportQuery(query)` → thừa bảy khóa. Lọc theo giá trị "truthy" → mất hai cờ |
+| 12-F5 | `buildEq01Filters`: có cả mã đã ngừng, nguồn `undefined` ra `[]`, hai cờ là `'boolean'` | cùng tệp | Chỉ lấy mã `active` → thiếu mã đã ngừng |
+| 12-F6 | `initialEquipmentQuery({ has_sla: false, equipment_status: 'IN_USE' })` giữ cả hai, trang 1, cỡ 50 | cùng tệp | Bỏ giá trị "falsy" → mất `has_sla` |
+| 12-F7 | `catalogLabel`: `I60Xl` khớp mã `I60XL`. `vi`, `en`, `en-US` ra đúng nhãn. Mã lạ trả nguyên mã | cùng tệp | So bằng `===` → trả mã thô |
+| 12-F8 | `withCurrentOption`: giá trị vắng mặt có nhãn trung tính, nhãn không chứa id. Giá trị có mặt thì không thêm | cùng tệp | Dùng `value` làm nhãn → thấy id |
+| 12-F9 | `formatDateOnly('2026-12-05', '—')` ra `05/12/2026`, `null` ra `—` | cùng tệp | Bỏ nhánh `null` → ca `null` đỏ |
+| 12-C1 | `toEquipmentExportQuery` với đối số `Object.freeze`, đủ 13 lọc, có `false`, `serial_no: ' 00099 '`, `page: 2`, một khóa `undefined`: đúng 13 tên khóa khi đủ giá trị, không có `page`, `page_size`, không có khóa `undefined`, chuỗi nguyên dạng, đối số không đổi | `api-client/test/equipment.test.ts` | Trải nguyên đối số → có `page`. Bỏ giá trị "falsy" → mất cờ. `trim` → chuỗi đổi |
+| 12-C2 | Query thật của `listEquipment` sau khi bỏ `page`, `page_size` bằng query dựng từ `toEquipmentExportQuery` cùng bộ lọc | cùng tệp, `new URL(...).searchParams` | `listEquipment` tự chép khóa và bỏ cờ `false` → lệch |
+| 12-C3 | `lookupEquipment`: `GET /equipment/lookup`, `no_type=1`, `code` đọc lại đúng `'  00123 '`, chuyển `signal`. Mã rỗng vẫn gửi `code=` | cùng tệp | `trim` mã → mất khoảng trắng. `Number(code)` → mất số 0 |
+| 12-C4 | `[Hồi quy]` Ca `listEquipment` 13 lọc hiện có vẫn xanh | `api-client/test/lists.test.ts:134` | – |
+| 12-W1 | `useEquipmentLookup(null)`: 0 yêu cầu, `fetchStatus` là `idle`, `isError` là `false`. Có query thì khóa bằng đúng `['equipment', 'lookupEquipment', 5, { no_type: 1, code: '00123' }]` viết thẳng trong ca. Gọi hook không truyền `enabled`, chờ `await settle()` rồi mới kiểm cả ba điều. Chỉ xả vi tác vụ bằng `act` là chưa đủ, vì TanStack Query báo kết quả qua `setTimeout(0)` | `queries/equipment.test.tsx`, `equipmentSession()`, `retry: false` | Bỏ `query !== null` khỏi `enabled` → `isError` là `true`. Bỏ mặc định `= true` → `isError` là `true` |
+| 12-W2 | Thiếu `equipment.view`: 0 yêu cầu, kể cả khi gọi `refetch()` | cùng tệp | Bỏ `permission` ở `useSessionReady` → có 1 yêu cầu |
+| 12-W3 | `[Hồi quy]` Đổi thế hệ khi GET tra mã đang chờ: kết quả không vào cache | cùng tệp, `createDeferred` | – |
+
+**Màn hình, đọc, lọc, quyền**
+
+| Ca | Khẳng định | Tầng kiểm/helper | Đối chứng |
+|---|---|---|---|
+| 12-1 | Có `equipment.view`: vào được `/thiet-bi`, có mục menu thứ tự 20. Thiếu quyền: `canEnter` trả `false`, e2e 0 GET `/equipment` | `EquipmentListPage.test.tsx` qua `managementRoutes`, e2e `trackGets` | Đổi `access` thành `customer.view` → người chỉ có `equipment.view` không vào được |
+| 12-2 | `it.each` cho từng trường trong 13 lọc: thao tác đúng ô rồi GET kế tiếp có đúng tên và giá trị, chỉ thêm một khóa so với trước (riêng `branch_id` dựng khi đã chọn khách). Chọn trạm cha: đúng một `station_id` là trạm cha, không gửi id trạm con | `EquipmentListPage.test.tsx` | Ở `has_sla`, đổi giá trị "chưa có" thành bỏ lọc → thiếu `has_sla=false` |
+| 12-3 | Trang 2, chọn dòng máy VTM rồi "Chưa có mức SLA": không GET nào vừa có lọc mới vừa có `page=2`. GET cuối có cả hai lọc và `page=1` | cùng tệp | Bỏ `page: 1` trong `applyEquipmentFilters` → có GET `page=2` |
+| 12-4 | Gõ S/N chưa bấm Tìm, đổi trạng thái: GET không có `serial_no`, ô vẫn còn chữ. Bấm Tìm: GET có `serial_no` | cùng tệp | Ghép `textPatchOf(textDraft)` vào mọi `applyFilters` → GET có `serial_no` sớm |
+| 12-5 | Đang lọc khách 20 và chi nhánh, đổi sang khách 21: đúng 1 GET `/equipment` mới, có `customer_id=21`, không có `branch_id`. Ô chi nhánh nạp theo khách 21 | cùng tệp | Bỏ lệnh xóa `branch_id` → GET còn chi nhánh cũ |
+| 12-6 | Thiếu `customer.view` và `sla.manage`, bản nhớ dựng sẵn có `customer_id`: nạp trước khi dựng bằng `queryClient.setQueryData(['preferences', 'view', ME_ID, 0, 'EQ-01', 'default'], { customer_id: 20, page: 1, page_size: 50 })`, `0` là `scopeSeq` (`queries/preferences.ts`, `viewKey`). 0 GET `/customers`, `/customers/*`, `/sla/levels`. Ba ô khóa và nêu đúng quyền, vi và en. Bảng vẫn hiện tên khách, chi nhánh, mức SLA từ DTO. Lọc `has_sla` vẫn chạy và **giữ** `customer_id`. Ca phụ không có bản nhớ: ô chi nhánh vẫn nêu thiếu quyền, không ghi "Chọn khách hàng trước" | cùng tệp | Bỏ `can('customer.view')` khỏi `enabled` của chi nhánh → có GET chi nhánh. Bỏ nhánh thiếu quyền ở mô tả ô mức SLA → mất câu nêu quyền. Xét "chưa chọn khách" trước quyền → ca phụ đỏ |
+| 12-7 | Rỗng khi đang lọc: câu "không khớp" và nút xóa. Bấm xóa: lọc, trang, ba ô chữ về mặc định. Rỗng khi không lọc: câu "chưa có", không có nút | cùng tệp | Bỏ `setTextDraft` trong hàm xóa → ô chữ còn nội dung |
+| 12-8 | Đang ở trang 3, tải lại thì tổng chỉ còn đủ hai trang: tự về trang 2 | cùng tệp | Bỏ nhánh về trang cuối → vẫn ở trang 3, không có dòng nào |
+| 12-8b | Tiếp ca 12-8: thêm lại máy, tải nền trang 2 để hiện nút "Trang 3" rồi bấm. Cache của trang 3 còn tổng cũ nhưng không bị đẩy về trang 2, GET về thì hiện dòng của trang 3 | cùng tệp, `refetchInBackground` | Bỏ `fetchStatus === 'idle'` → bị đẩy về trang 2 |
+| 12-9 | Trang 2 có đủ loại lọc, đi `/tai-khoan` rồi Back: GET `/equipment` **đầu tiên** sau Back có `page=2` và đủ lọc, ba ô chữ có lại nội dung. `search`, `hash` rỗng, `history.state` không chứa mã đang tìm | cùng tệp, e2e | Bỏ nhánh `restored` khi khởi tạo → GET đầu là `page=1`, không lọc |
+| 12-10 | Giữ GET tùy chọn: 0 GET `/equipment`. Trả `{ equipment_status: 'IN_USE', has_sla: false, equipment_type: 'MA_LA', serial_no: '00099' }`: GET đầu tiên có đúng hai lọc đầu | cùng tệp, `createDeferred` | Bỏ `filtersInitialized` khỏi `enabled` → có GET không lọc |
+| 12-11 | Đặt đủ 13 lọc rồi lưu: `filters_json` có đúng sáu khóa, `has_sla: false`. Tải lại màn, lọc đã lưu được áp, ô chữ và ID trống | cùng tệp, e2e | Bỏ `has_sla` khỏi `buildEq01Filters` → `filters_json` thiếu khóa |
+| 12-12 | Một nhóm danh mục lỗi 500: danh sách vẫn tải với lọc rỗng, bảng hiện mã thô, đúng ô đó khóa và có thử lại. Thử lại được thì hiện nhãn, không tự áp lọc đã lưu | cùng tệp | Bỏ nhánh "danh mục lỗi" khi khởi tạo → 0 GET `/equipment` |
+| 12-13 | Null: chi nhánh, trạng thái, dòng máy hiện "—", mức SLA hiện "Chưa có mức SLA", `module_count` là 0 hiện `0`. Ô lọc trạng thái chỉ có "Tất cả" và các mã danh mục. Đổi vi ↔ en: tiêu đề cột, nhãn danh mục, lựa chọn, thông báo đều đổi | cùng tệp | Luôn dùng `label_vi` → nhãn en sai |
+| 12-14 | `[Hồi quy]` Phiên có thêm `equipment.view_sensitive`, DTO giả có bốn khóa giá mang số nhận dạng: số đó không có trong DOM, không có cột giá trong hộp chọn cột | cùng tệp, `expectSafe` | – |
+
+**Tra nhanh**
+
+| Ca | Khẳng định | Tầng kiểm/helper | Đối chứng |
+|---|---|---|---|
+| 12-L1 | Bốn `result`, vi và en, mỗi cái đúng câu và đúng số máy. `KHONG_CON_SU_DUNG` với trạng thái có mã hiện nhãn, với `null` hiện "chưa khai trạng thái" | `EquipmentLookup.test.tsx` | Bỏ nhánh `null` → không có câu "chưa khai" |
+| 12-L2 | Gõ `'  00123 '`, bấm Tra: query có đúng chuỗi đó, kiểu chuỗi. Chọn Terminal No.: `no_type` là 2 | cùng tệp | `trim` khi gửi → mất khoảng trắng. Dùng hằng 1 → sai loại |
+| 12-L3 | Không truyền `onOpen`: không có nút mở. Có truyền: nút gọi với đúng `equipment_id` | cùng tệp | Bỏ điều kiện `onOpen` → có nút |
+| 12-L4 | `NHIEU_KET_QUA` 50 máy: có câu giới hạn. 49 máy: không có | cùng tệp | Bỏ điều kiện độ dài → 49 máy cũng có câu |
+| 12-L5 | API trả 400: lỗi gắn vào ô mã qua `aria-describedby`, không có `ErrorState`. Sửa mã thì hết lỗi | cùng tệp | Bỏ nhánh 400 → hiện `ErrorState` |
+| 12-L6 | `[Hồi quy]` Enter ở ô mã chỉ gửi GET tra mã, 0 GET `/equipment` mới | `EquipmentListPage.test.tsx` | – |
+
+**Bất đồng bộ** Tệp `EquipmentListPage.sync.test.tsx`, riêng S6–S9 ở `EquipmentLookup.test.tsx`. Phản hồi điều khiển bằng `createDeferred`.
+
+| Ca | Dữ liệu dựng và khẳng định | Tầng kiểm/helper | Đối chứng |
+|---|---|---|---|
+| 12-S1 | `[Hồi quy]` Lọc A giữ GET, sang B, trả B, trả A. Dòng và tổng là của B | Vitest | – |
+| 12-S2 | Giữ GET tùy chọn. Tìm S/N `00099`. Trả tùy chọn có `equipment_status`. Không GET nào có `equipment_status`, ô S/N còn nguyên | Vitest | Bỏ `setFiltersInitialized(true)` trong `applyFilters` → lọc bị đè |
+| 12-S3 | Hai ca 403 và 404, đều sau khi đã có dữ liệu: `getQueryData` là `undefined`, mất dòng và tổng, số GET không tự tăng, "Thử lại" tăng đúng 1 | Vitest | Bỏ `!isDenied` khỏi `enabled` → có GET tự phát |
+| 12-S3b | Lọc A trả 403, sang lọc B thành công, quay lại lọc A (API nay trả 200): thêm đúng 1 GET của A, có dòng, không có `ErrorState` | Vitest | Bỏ `listDenied.retry()` trong `applyFilters` → 0 GET, lỗi cũ hiện lại |
+| 12-S3c | Chi nhánh của khách 20 trả 403, sang khách 21, quay lại khách 20 (API nay trả 200): thêm đúng 1 GET chi nhánh của khách 20, ô mở và có chi nhánh 31 | Vitest | Bỏ `branchesDenied.retry()` khi đổi khách → 0 GET, ô vẫn khóa |
+| 12-S4 | Tải nền trả 500: có `ErrorState`, không còn dòng cũ, ô lọc và chữ nháp giữ nguyên | Vitest | Bật `keepStaleData` của `ListStates` → dòng cũ còn |
+| 12-S5 | `[Hồi quy]` Ở trang 2 có lọc và kết quả tra, giữ GET. Tăng thế hệ và `scopeSeq`, xóa cache, trả GET cũ: GET mới không lọc, kết quả tra mất, dữ liệu cũ không vào cache | Vitest, helper dựng `key={scopeSeq}` | – |
+| 12-S6a | Có kết quả mã A, sửa ô thành B mà chưa tra: kết quả A mất | Vitest | Bỏ `setSubmitted(null)` khi sửa ô → còn kết quả A |
+| 12-S6b | `[Hồi quy]` Giữ GET A, tra B, trả B rồi trả A: chỉ có B | Vitest | – |
+| 12-S7a | Tra lại đúng mã vừa có kết quả: số GET tăng 1 | Vitest | Bỏ nhánh `refetch()` → 0 GET mới |
+| 12-S7b | Trong lúc GET lần hai chờ: chữ "Đang tra", không có `lookup-result` cũ | Vitest | Chỉ xét `isPending`, bỏ `isFetching` → kết quả cũ còn |
+| 12-S8 | Hai ca 403, 404 khi tra lại: `getQueryData` là `undefined`, kết quả mất, số GET không tự tăng. Bấm thẳng "Tra mã" khi đang báo từ chối: thêm đúng 1 GET | Vitest | Bỏ `useDeniedQuery` ở khối tra → cache còn. Bỏ `denied.deniedError === null` khỏi `enabled` → có GET tự phát. Khóa nút theo `isPending` mà không xét từ chối trước → 0 GET khi bấm |
+| 12-S8b | Tra A bị 403, sửa ô rồi gõ lại đúng A và tra (API nay trả 200): thêm đúng 1 GET, có kết quả | Vitest | Bỏ `denied.retry()` khi sửa ô → 0 GET, lỗi cũ hiện lại |
+| 12-S9 | **Đã có kết quả**, gửi biểu mẫu lần hai và giữ GET, gửi lần ba bằng `fireEvent.submit(form)`: tổng 2 GET | Vitest | Bỏ chặn `isFetching` trong hàm gửi → 3 GET |
+| 12-S10 | `[Hồi quy]` Rời màn khi GET chờ: `signal.aborted` là `true` | Vitest. `Captured` không giữ `signal`, lấy từ `vi.mocked(http.request).mock.calls` (tham số thứ ba) | – |
+| 12-S11 | Ca riêng cho trạm, chi nhánh, mức SLA, một nhóm danh mục: đang lọc theo ô đó rồi nguồn trả 403. Ô khóa, hiện "Giá trị đang lọc", không hiện id hay tên cũ, danh sách còn dòng, "Thử lại" gửi đúng 1 GET của nguồn đó | Vitest | Bỏ `withCurrentOption` ở từng ô → mất nhãn trung tính |
+| 12-S12 | `[Hồi quy]` Giữ GET chi nhánh khách 20, đổi sang 21, trả 21 rồi trả 20: lựa chọn là của 21 | Vitest | – |
+
+Ca 12-S9 phải dựng trên kết quả đã có. Ở lần tra đầu, TanStack Query tự gộp hai lần gọi khi chưa có dữ liệu, nên bỏ chặn vẫn xanh.
+
+**Playwright** `e2e/real/equipment.spec.ts`
+
+| Ca | Khẳng định | Tầng kiểm/helper | Đối chứng |
+|---|---|---|---|
+| 12-E1 | `[Hồi quy]` Trạm cha A, trạm con A1, trạm cháu A2, trạm ngoài B. 1 máy ở A, 51 ở A1, 1 ở A2, 2 ở B. COORD gán A, không lọc: đủ 53 máy qua hai trang, ID và tổng trên màn khớp API, không có ID máy ở B | `createFourLevelStationTree`, `expectUiIdsMatchApi`, `expectExactIdSet` | – |
+| 12-E10 | `[Hồi quy]` Lọc trạm gồm trạm con, cháu, cùng dữ liệu 12-E1. ADMIN (thấy mọi trạm) lọc A: đúng 53 máy của A, A1, A2 qua hai trang, không có máy ở B. Lọc A1: đúng 52 máy của A1, A2, không có máy ở A. Lọc A2: đúng 1 máy. COORD gán A1 lọc A1: đúng 52 máy. Tập ID so với tập dựng sẵn **và** API, tổng khớp | như 12-E1. Dùng ADMIN vì với COORD gán A, lọc A trùng kết quả không lọc nên không phát hiện được lọc bị bỏ | Phần API do `apps/api/test/m3/equipment-scope.e2e.test.ts:519–630` giữ. Vitest 12-2 giữ phần gửi `station_id` |
+| 12-E2 | Từng lọc trong 13 lọc và tổ hợp VTM với chưa có SLA: tập ID trên màn bằng tập dựng sẵn **và** bằng API. Có máy không chi nhánh, không trạng thái, không SLA. Máy trống trạng thái có mặt khi không lọc, vắng mặt khi lọc một trạng thái. Có ca rỗng | `expectExactIdSet` với ID viết từ dữ liệu dựng | Vitest 12-2 giữ đối chứng |
+| 12-E3 | Ca 12-9 trên trình duyệt thật. Thêm: từ `/thiet-bi` sang `/tai-khoan` rồi mới đăng xuất (đăng xuất thay mục lịch sử hiện tại, `router.tsx:288–290`), người khác đăng nhập, Back tới `/thiet-bi` thì lọc mặc định, không còn ID nào ngoài phạm vi người mới | `page.goBack()`, bắt request đầu | Vitest 12-9 giữ đối chứng |
+| 12-E4 | `loginWithPermissions({ permissions: ['equipment.view'] })`: 0 GET `/customers`, `/customers/*`, `/sla/levels`. Ba ô khách hàng, chi nhánh, mức SLA khóa và nêu đúng quyền thiếu, vi và en. Bảng vẫn hiện tên khách, chi nhánh, mức SLA. Lọc `has_sla` vẫn chạy. Không kiểm phần giữ `customer_id`: bản nhớ chỉ nằm trong bộ nhớ, trình duyệt thật không dựng được | `trackGets` | Vitest 12-6 |
+| 12-E5 | Lưu cột và lọc khi có mã tìm, ID và `has_sla=false`, tải lại: chỉ còn lọc Q5. GET `/me/preferences` khớp | `apiCall` | Vitest 12-11 |
+| 12-E6 | `[Hồi quy]` Cùng một máy có giá, ba phiên: WEB có `equipment.view_sensitive`, WEB thiếu, APP có quyền. Chỉ phiên đầu có bốn khóa giá trong JSON danh sách. Tra mã ở cả ba phiên không có khóa giá, BIOS. Kiểm bằng `Object.hasOwn` | `apiCall`, `loginWithPermissions({ clientType })`, `expectSafe` | – |
+| 12-E7 | Máy `00123<đuôi>` và `123<đuôi>`: tra mỗi mã ra đúng một máy. Mã có khoảng trắng biên vẫn ra. Bốn `result` trên màn, `NHIEU_KET_QUA` bằng hai máy khác khách cùng Terminal No. COORD của A tra máy ở B: `KHONG_TIM_THAY`. Một máy ở A và một ở B cùng Terminal No.: COORD thấy `TIM_THAY` với đúng một máy | e2e | Vitest 12-L1, L2 |
+| 12-E8 | `[Bố cục]` Trang, hộp cột, từng kết quả tra, danh sách có tên dài ở bốn khổ: không tràn, thấy ô cuối và nút phân trang sau khi cuộn. Hai khổ điện thoại đo vùng bấm và cỡ chữ ô nhập từ 16px | `expectNoOverflowInPageAndDialogs`, `expectInViewport`, `expectAllTouchTargets`, `VIEWPORTS` | – |
+| 12-E9 | `[Hồi quy]` `/thiet-bi` của bản mẫu còn chạy | `e2e/trang-mau.spec.ts` | – |
+
+**Trợ giúp kiểm thử mới**
+
+```ts
+// apps/web/test/helpers/equipment.tsx, theo khuôn test/helpers/customers.tsx
+// Nhập lại từ './customers': NOT_HANDLED, apiError, choose, pageShows, queryIs, settle, refetchInBackground và kiểu Captured, CustomerHandler. Không sửa tệp đó.
+export const ME_ID = 5;
+export function makeEquipment(overrides?: Partial<EquipmentListItemDto>): EquipmentListItemDto;   // version: 1, không có khóa giá
+export function makeLookupItem(overrides?: Partial<LookupItem>): LookupItem;
+export const CATALOG_ITEMS: Record<EquipmentCatalogGroup, CatalogItemDto[]>;     // mỗi nhóm có ít nhất một mã đã ngừng
+export interface EquipmentMockOptions {
+  equipment?: EquipmentListItemDto[]; lookup?: EquipmentLookupResponse;
+  preference?: Partial<UserPreferenceDto>; handler?: CustomerHandler;
+}
+export function mockEquipmentApi(options?: EquipmentMockOptions): {
+  requests: Captured[]; gets: (path: string) => Captured[]; preferenceWrites: () => Captured[];
+};
+export function equipmentSession(permissions?: Permission[]): FakeSessionController;   // mặc định equipment.view, customer.view, sla.manage
+export function renderEquipment(options?: { session?: FakeSessionController; queryClient?: QueryClient }):
+  RenderResult & { session: FakeSessionController; queryClient: QueryClient; router: () => { pathname: string; search: string; hash: string; state: unknown; navigate: (to: string | -1) => void } };
+export function setupEquipmentTests(): void;                                            // beforeAll, beforeEach, afterEach như setupCustomerTests
+
+// apps/web/e2e/real/equipment.fixture.ts. ApiCallFn từ teams.fixture, bọc lỗi bằng safely của users.fixture
+export interface EquipmentSeed {
+  serial_no: string; customer_id: number; station_id: number; terminal_no?: string | null; equipment_type?: string;
+  branch_id?: number | null; equipment_status?: string | null; service_status?: string | null;
+  sla_level_id?: number | null; contract_no?: string | null; list_price?: number;
+}
+export function createEquipmentViaApi(apiCall: ApiCallFn, session: RealSession, seed: EquipmentSeed): Promise<EquipmentDetailDto>;
+export function listEquipmentViaApi(apiCall: ApiCallFn, session: RealSession, filter: Readonly<Record<string, string>>, page: number): Promise<Page<EquipmentListItemDto>>;
+export function lookupViaApi(apiCall: ApiCallFn, session: RealSession, noType: 1 | 2, code: string): Promise<EquipmentLookupResponse>;
+export function openEquipmentPage(page: PwPage): Promise<void>;
+export function readEquipmentRowIds(page: PwPage): Promise<number[]>;
+export function readEquipmentTotal(page: PwPage): Promise<number>;
+```
+
+`renderEquipment` dựng hai route: `/thiet-bi` lấy từ `managementRoutes` và `/tai-khoan` là trang trống, có `key={scopeSeq}` như `ProtectedShell`. Máy chủ giả lọc và phân trang thật theo query để tổng và dòng khớp nhau. Nó trả sẵn: khách 20 và 21, chi nhánh 31 của khách 20 và 41 của khách 21, bốn trạm (cha, con, cháu và một trạm ngoài; lọc `station_id` giả cũng gồm trạm con, cháu như API), hai mức SLA (một đã ngừng), bốn nhóm danh mục, tùy chọn EQ-01. Yêu cầu ngoài danh sách thì ném lỗi, như `mockCustomerApi`.
+
+**Dữ liệu e2e** Trạm dùng `createFourLevelStationTree` (`level1` là A, `level2` là A1, `level3` là A2, `otherRoot` là B). Số máy: A 1, A1 51, A2 1, B 2, dùng chung cho 12-E1 và 12-E10. Các ca khác dựng máy trên cây trạm riêng để không lệch số đếm. Model `I60XL`, `H68VL` thuộc dòng VTM, `CDMP5500` thuộc CDM, `CM200` không có dòng (`apps/api/src/migrations/0011_seed_m3_equipment_catalog.sql:9,24–27`). Mức SLA lấy id từ `GET /sla/levels`. Máy có module dựng bằng `POST /equipment/import-modules` với `buildMinimalTextXlsx`, theo `e2e/real/audit.spec.ts:228–244`. Hàm `createEquipment` của `audit.fixture.ts:231` cố định nhiều trường nên không dùng. Khách hàng và chi nhánh dựng bằng `createCustomer`, `createBranch` của `customers.fixture.ts:38,45`, không dùng bản của `audit.fixture.ts` vì bản đó đưa tên vào câu lỗi.
+
+#### 11. Bẫy
+
+- Không ép mã thành số, không tính lại tổng hay lọc lại sau phân trang.
+- `GET` tra mã khớp **chính xác**, lọc danh sách khớp **một phần**. Không dùng lẫn hai API.
+- Không tự gom id trạm con ở web, không gửi nhiều `station_id`, không lọc lại theo trạm sau khi nhận. Máy chủ lo phần trạm con, cháu (#164).
+- Không nhập gì từ `pages/tickets/`, `pages/samples/`, kể cả một hàm định dạng: `test:build` sẽ đỏ (`build-no-mock.test.ts:179–197`).
+- `enabled: false` không xóa dữ liệu trong cache. Trước khi khởi tạo và khi bị từ chối phải tự coi là không có dữ liệu.
+- `refetch()` vẫn chạy khi truy vấn bị tắt. Nút thử lại của nguồn bị từ chối phải đi qua `denied.retry()`, dùng `toSourceState(...).retry`.
+- `Select` của Mantine nhớ nhãn cũ khi nguồn mất. Dùng `withCurrentOption`.
+- `CustomerPicker` có ô chữ riêng, đã chặn Enter. Vẫn không lồng nó vào `<form>` của ba ô mã.
+- `Badge` dùng `component="span"`, nút không gửi biểu mẫu có `type="button"`. Khóa đếm có `_one`, `_other`.
+- Không ghi mã đang tìm vào URL, `history.state`, `localStorage`, log hay tên tệp ảnh.
+- Dữ liệu tự dựng. Mọi so sánh có thể in dữ liệu dùng `expectSafe`, `expectExactIdSet`.
+- Khóa `samples:equipment.columns.equipmentType` của bản mẫu ghi "Dòng máy" cho loại máy. Không chép sang màn thật, không sửa bản mẫu trong task này.
+
+#### 12. Các bước
+
+Mỗi bước: viết ca, chạy đỏ, viết mã, chạy xanh, commit.
+
+1. Client: kiểu, ba hàm, export. Ca 12-C1 đến C4.
+2. `equipment-filters.ts`. Ca 12-F1 đến F9.
+3. Phần dữ liệu của `test/helpers/equipment.tsx` (`ME_ID`, `makeEquipment`, `makeLookupItem`, `equipmentSession`), rồi `useEquipmentLookup`. Ca 12-W1 đến W3.
+4. Bản dịch, phần còn lại của `test/helpers/equipment.tsx`, `useEquipmentCatalogs`, `EquipmentFilters`, `EquipmentListPage`, route. Ca 12-1 đến 12-14, cả 12-8b. Chạy `pnpm --filter @vpm/web test:build` ngay sau bước này.
+5. `EquipmentLookup`, gắn vào trang. Ca 12-L1 đến L6.
+6. Ca bất đồng bộ 12-S1 đến S12, cả S3b, S3c, S8b.
+7. E2E 12-E1 đến E10, ảnh, `pnpm check:test-safety`, lệnh B, mở PR vào `dev`.
+
+**Kiểm tra xong** Trong lúc làm chỉ chạy tệp liên quan: `pnpm --filter @vpm/web exec vitest run <tệp> -t "<ID>:"`, `pnpm --filter @vpm/api-client exec vitest run test/equipment.test.ts`, `pnpm --filter @vpm/web e2e:real equipment.spec.ts`. Trước khi mở PR chạy B và `pnpm check:test-safety`. PR có bảng `ID | tệp:dòng ca | điều kiện đã bỏ (tệp:dòng) | dòng FAIL thật`.
+
+**Ảnh** Bộ lọc đang có lọc, danh sách có máy thiếu mức SLA, bốn kết quả tra nhanh, ô bị khóa do thiếu quyền. Hai khổ 1440×900 và 390×844, đủ vi/en. Không chụp giá.
+
+#### 13. Để lại cho task sau
+
+| Task | Phần để lại | Task 12 chuẩn bị sẵn |
+|---|---|---|
+| 13 | Mở chi tiết từ dòng và từ kết quả tra, nút tạo máy, trang `/thiet-bi/:id` | `EquipmentLookup.onOpen`, `useListView` giữ trang và lọc khi Back, `EquipmentListPage` chưa truyền `actions` |
+| 13 | Hai hộp sửa dùng lại nguồn danh mục, nhãn, ngày | `useEquipmentCatalogs`, `EquipmentCatalogs`, `catalogLabel`, `withCurrentOption`, `FilterOption`, `formatDateOnly`, khóa dịch `equipment:lookup.open`, `lookup.openItem`. Kiểm thử: `makeEquipment`, `CATALOG_ITEMS`, `renderEquipment`, `createEquipmentViaApi`, `openEquipmentPage` |
+| 13 | Khi thêm hộp tạo vào EQ-01, việc lùi trang phải chờ thêm hộp đóng và GET sau ghi | Điều kiện lùi trang ở mục 5. 13B thêm `modal === null` và `useSettledQuery` như `CustomersPage.tsx:133,150–152` |
+| 13 | Khóa `getEquipment`, `getEquipmentModules`, `getEquipmentContacts`, `getEquipmentTickets`, `getEquipmentLog` | Cùng nhóm `['equipment']`, nên lệnh ghi của Task 13 làm mới luôn danh sách và tra nhanh |
+| 13 | Giá, mật khẩu BIOS | Không hiện gì ở EQ-01 (giá: quyết định 2, mục 14) |
+| 14 | Nút xuất Excel, `exportEquipment`, tải Blob, nhập tệp | `appliedQuery` trong `EquipmentListPage` và `toEquipmentExportQuery`. Task 14 gọi `exportEquipment(http, toEquipmentExportQuery(appliedQuery), signal)` ngay trong tệp này. Tệp xuất khi lọc trạm cũng gồm trạm con, cháu nhờ #164 |
+
+Task 12 không gắn liên kết hay nút nào dẫn tới `/thiet-bi/:id`, `/thiet-bi/nhap` hoặc màn tạo ticket.
+
+#### 14. Quyết định của chủ dự án
+
+**23/12/2026**
+
+1. **Lọc trạm gồm cả trạm con, cháu**, trong phạm vi trạm của người xem. API đã sửa ở #164, đã có trên `dev`. Xuất Excel dùng chung điều kiện lọc nên cũng theo quy tắc này. Ca 12-2, 12-E10.
+2. **EQ-01 không hiện giá**, kể cả với người có `equipment.view_sensitive`. Ca 12-14.
+3. **Chưa lọc máy trống trạng thái.** Máy đó vẫn hiện khi không lọc trạng thái. Ca 12-13, 12-E2.
+
+**24/12/2026.** Không quyết định nào làm đổi việc của Task 12:
+
+| Quyết định | Quan hệ với Task 12 |
+|---|---|
+| QĐ-b: nhật ký của máy hiện giá cũ và mới cho người được xem giá | Chỉ ở EQ-02 (Task 13). EQ-01 vẫn không hiện giá |
+| QĐ-e: xuất tệp có giá thì ghi nhật ký | Issue #171, máy chủ. `toEquipmentExportQuery` không đổi |
+| QĐ-f: GĐ1 chưa cho KTV, trưởng nhóm KTV xem nhật ký và xuất dữ liệu | EQ-01 của Task 12 không có nhật ký hay nút xuất. Đặc tả 3.3 đã sửa ở #172 |
+| #167: PUT liên hệ của máy gửi `{ contact_ids, base_contact_ids }`, PUT máy gửi `base_version` | EQ-01 không ghi máy. Chỉ cần `version: 1` trong dữ liệu giả |
+| QĐ-a, QĐ-c, QĐ-d (nhập Excel), #154 (lịch làm việc) | Không liên quan |
+
+**Câu hỏi cho chủ dự án** Không còn.
 
 ### Task 13 – EQ-02 chi tiết, tạo, sửa thiết bị, giá, BIOS và liên hệ
 
