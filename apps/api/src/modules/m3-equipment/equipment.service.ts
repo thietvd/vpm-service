@@ -1143,17 +1143,45 @@ export class EquipmentService {
   }
 
   /**
-   * Ghi một dòng nhật ký cho một lần xuất tệp có cột giá (#171). Chỉ ghi số dòng và bộ lọc, không ghi giá.
+   * Kiểm lại phiên, quyền và phạm vi trạm sau khi dựng xong tệp xuất, ngay trước khi trả (#183).
+   * So theo trạm của từng máy trong tệp (`stationIds`): phạm vi đổi mà mọi máy vẫn thuộc phạm vi thì vẫn trả tệp.
+   *
+   * Tệp có cột giá thì ghi thêm một dòng nhật ký (#171). Chỉ ghi số dòng và bộ lọc, không ghi giá.
    * `entity` riêng vì một lần xuất gồm nhiều máy, không lọc được theo trạm của từng máy.
-   * Kiểm lại phiên và quyền ngay lúc ghi, như khi xem mật khẩu BIOS: vừa bị thu quyền thì không trả tệp.
    */
-  async recordPriceExport(
-    query: EquipmentFilterQuery,
-    rowCount: number,
+  async confirmExport(
+    {
+      query,
+      stationIds,
+      rowCount,
+      hasPrices,
+    }: {
+      query: EquipmentFilterQuery;
+      stationIds: readonly number[];
+      rowCount: number;
+      hasPrices: boolean;
+    },
     caller: WriteCaller,
   ): Promise<void> {
     await this.callerVerification.runAdminTx(this.db, async (tx) => {
-      await this.callerVerification.verifyWriterInTx(tx, caller, 'equipment.view_sensitive');
+      const { callerPermissions, callerScope } = await this.callerVerification.verifyWriterInTx(
+        tx,
+        caller,
+        'equipment.view',
+      );
+      if (hasPrices && !this.canViewSensitive(caller, callerPermissions)) {
+        throw new ApiError(403, 'FORBIDDEN', 'Insufficient permissions');
+      }
+      if ([...new Set(stationIds)].some((stationId) => !inScope(callerScope, stationId))) {
+        throw new ApiError(
+          409,
+          'EXPORT_SCOPE_CHANGED',
+          'Station scope changed while the export was being generated',
+        );
+      }
+      if (!hasPrices) {
+        return;
+      }
       await this.auditService.write(tx, caller.actor, [
         {
           entity: EQUIPMENT_EXPORT_AUDIT_ENTITY,

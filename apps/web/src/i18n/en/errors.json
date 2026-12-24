@@ -43,6 +43,7 @@
   "SLA_LEVEL_INVALID": "The selected SLA level does not exist or is invalid.",
   "CONTACT_NOT_OF_CUSTOMER": "The selected contact does not belong to the equipment's customer.",
   "EQUIPMENT_HAS_CONTACTS": "Remove linked contacts from the equipment before changing its customer.",
+  "EXPORT_SCOPE_CHANGED": "Your station scope has just changed. Please export again.",
   "MISSING_COLUMN": "The file is missing a required column.",
   "DUPLICATE_COLUMN": "The file contains duplicate column headers.",
   "CELL_MUST_BE_TEXT": "The cell value must be formatted as text.",
