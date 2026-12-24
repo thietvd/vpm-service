@@ -3340,7 +3340,7 @@ Không còn câu nào. Câu về ô ghi tên mức đã ngừng đã chốt 24/1
 
 ### Task 14 – EQ-03 nhập ba loại tệp và xuất từ EQ-01
 
-**Phức tạp.** FR-M1-09, FR-M3-03, FR-M3-07, D3, D52–D54, Q4. Hai PR nối tiếp: **14A** (lớp HTTP, hàm client, tải tệp, nút xuất ở EQ-01, fixture Excel), **14B** (màn EQ-03). Làm sau khi 13B gộp vào `dev`. Người viết `gemini-4-neon-high` hoặc Opus 5.6 high, trưởng nhóm chọn khi giao. Người soát khác họ model với người viết, gồm phần mã, giao diện và bảo mật.
+**Phức tạp.** FR-M1-09, FR-M3-03, FR-M3-07, D3, D52–D54, Q4. Hai PR nối tiếp: **14A** (lớp HTTP, hàm client, tải tệp, nút xuất ở EQ-01, fixture Excel), **14B** (màn EQ-03). 14A làm sau khi 13B gộp vào `dev`, 14B làm sau khi 14A gộp (#179 mà 14B dùng đã có trên `dev`, PR #186). Người viết `gemini-4-neon-high` hoặc Opus 5.6 high, trưởng nhóm chọn khi giao. Người soát khác họ model với người viết, gồm phần mã, giao diện và bảo mật.
 
 **Quyết định của chủ dự án 23/12/2026** ảnh hưởng tới task này:
 
@@ -3652,8 +3652,8 @@ export function useEquipmentImport(): EquipmentImportHandle;      // quyền equ
 | `isUnknownImportOutcome` | `false` khi là `ApiRequestError` có `status` từ 400 tới 499. Mọi thứ khác là `true`: mất mạng, 5xx, thân 200 đọc không được |
 | `dryRun` | Gọi thẳng hàm client với `dryRun: true` và `signal`. **Không** qua `runScopedWrite`, không hủy hay làm mới khóa nào, vì không ghi. Trước khi gửi và sau khi nhận (cả lỗi) đều kiểm `!signal.aborted && isReadyNow() && getScopeGeneration() === expectedScope`, sai thì `stale` |
 | `commit` | `runScopedWrite` với `lockId: IMPORT_LOCK_ID`, `ready: isReadyNow()`, `refreshSession: 'never'`, hai danh sách khóa trên, `dryRun: false`. **Không** truyền `signal`: hủy ở trình duyệt không làm máy chủ dừng ghi |
-| `commit` khi lỗi | `result.status === 'error'` và `isUnknownImportOutcome(result.error)`: gọi `invalidateQueries` cho cả ba khóa trong hook rồi mới trả kết quả. Làm trong hook để vẫn chạy khi màn đã gỡ |
-| `commit` sau `await` | `getScopeGeneration() !== expectedScope` thì trả `stale`, trước bước làm mới ở dòng trên |
+| `commit` khi không rõ kết quả | Lõi đưa khóa về `idle` với **mọi** lỗi do `request` ném ra (`scoped-write.ts`, `catch` của `runScopedWrite`), nên ném thẳng thì người đã rời màn mất cảnh báo. Vì vậy **trong** `request` truyền cho lõi: bắt lỗi, `isUnknownImportOutcome(error)` thì **trả** `{ ok: false as const, error }`, lỗi khác thì ném lại. Thành công trả `{ ok: true as const, data }`. Nhờ đó lõi tự hủy, chuyển khóa sang `awaiting_reload` và làm mới ba nhóm khóa đúng một lần, kể cả khi màn đã gỡ |
+| `commit` trả kết quả | Lõi trả `succeeded` với `ok: false`: hook trả `{ status: 'error', error }`. Với `ok: true`: trả `succeeded` kèm `data` và `writeCompletedAt`. Các trạng thái khác giữ nguyên. Hook không tự làm mới khóa, không tự so thế hệ: lõi đã làm cả hai |
 | `acknowledge` | `acknowledgeScopedReload(userId, expectedScope, IMPORT_LOCK_ID)` |
 
 `syncState` đọc bằng `useScopedWriteState(userId, scopeGenAtRender, IMPORT_LOCK_ID)`.
@@ -3742,7 +3742,7 @@ export interface ImportOptionsFormProps {
   canCreateBranches: boolean;                         // can('customer.manage')
   canViewSensitive: boolean;                          // can('equipment.view_sensitive')
   isDownloadingTemplate: boolean;
-  templateError: string | null;
+  templateError: unknown;                              // lỗi gốc, null là không có lỗi
   onKindChange: (kind: ImportKind) => void;
   onModeChange: (mode: ExcelImportMode) => void;
   onCreateBranchesChange: (value: boolean) => void;
@@ -3774,9 +3774,13 @@ export function ImportResultPanel(props: ImportResultPanelProps): ReactElement;
 **Trình tự của `ExcelImportPage`**
 
 - `runningRef` khóa cả hai lệnh ngay trong lượt bấm, vì `phase` chỉ đổi ở lần dựng sau. `mountedRef` đặt `true` **trong** `useEffect` và `false` khi gỡ, để đúng cả với StrictMode.
-- `handleCheck`: kiểm `runningRef`, `canCheck` → `checkStarted` → `snapshotImportFile` (lỗi thì `checkFailed` với `{ step: 'read' }`) → dựng `ImportRequest` từ state lúc bấm → `dryRun` với `AbortController` của lượt → `checkSucceeded`, `checkFailed` hoặc `checkDropped`. Rời màn thì `abort()`.
+- `handleCheck`: kiểm `runningRef`, `locked`, `canCheck` → `checkStarted` → `snapshotImportFile` (lỗi thì `checkFailed` với `{ step: 'read' }`) → dựng `ImportRequest` từ state lúc bấm → `dryRun` với `AbortController` của lượt → `checkSucceeded`, `checkFailed` hoặc `checkDropped`. Rời màn thì `abort()`.
 - `handleConfirm`: kiểm `runningRef` → `importStarted` → `commit({ request: state.request, expectedScope })`. Dùng **nguyên** `state.request`, không dựng lại từ các ô.
-- `commit` xong mà `mountedRef` còn `true`: gọi `acknowledge(expectedScope)` rồi mới `importSucceeded`. Đã gỡ màn thì **không** gọi `acknowledge`, để lần mở sau còn báo.
+- `commit` xong mà `mountedRef` còn `true`: `succeeded`, hoặc `error` có `isUnknownImportOutcome(error)`, thì gọi `acknowledge(expectedScope)` trước, rồi mới `importSucceeded` hoặc `importFailed`. **Không** gọi `acknowledge` khi `busy`, vì khóa lúc đó là của lượt khác.
+- Đã gỡ màn thì **không** gọi `acknowledge`, không `dispatch`, để lần mở sau còn báo.
+- Mọi nhánh kết thúc của `commit` khi màn còn (`succeeded`, `error` kể cả 429, `stale`, `busy`) đều gọi `setConfirmSeq(null)` cùng lúc với `dispatch`. Thiếu thì hộp không đóng, tiêu điểm không được trả, và hộp tự mở lại ở lần chạy thử sau.
+- `locked` là `phase === 'checking' || phase === 'importing' || syncState.phase !== 'idle'`. Nó khóa **mọi** ô của `ImportOptionsForm`, kể cả ô tệp, và nút Chạy thử (`disabled={locked || !canCheck(state)}`). `handleCheck` cũng kiểm chính biến `locked` này. `handleConfirm` không gửi gì khi `syncState.phase !== 'idle'`.
+- Lỗi tải mẫu giữ lỗi gốc kiểu `unknown`, dịch lúc dựng để đổi ngôn ngữ thì câu đổi theo. Xóa khi đổi loại hoặc khi tải lại.
 - `stale` thì `importDropped({ busy: false })`, `busy` thì `importDropped({ busy: true })`. `session_refresh_failed` không thể xảy ra vì `refreshSession` là `'never'`, gộp vào `stale`.
 - `expectedScope` là `scopeGenAtRender` chụp lúc bấm.
 - Khi `phase === 'importing'`: gắn `beforeunload` có `preventDefault()`, gỡ khi xong.
@@ -3789,7 +3793,7 @@ export function ImportResultPanel(props: ImportResultPanelProps): ReactElement;
 
 - Khóa khi `!filtersInitialized` hoặc đang tải. **Không** khóa khi danh sách rỗng, đang tải lại hay đang lỗi: xuất là yêu cầu riêng.
 - Chữ gõ dở ở ba ô mã không được đưa vào tệp, vì chưa nằm trong `appliedQuery`.
-- Lỗi hiện bằng `AdminAlert` ngay dưới tiêu đề, `data-testid="equipment-export-error"`. Mất khi xuất lại hoặc khi đổi lọc (xóa trong `applyFilters`, `clearFilters`). Đổi trang thì giữ, vì tệp không theo trang.
+- Lỗi hiện ngay dưới tiêu đề: `<Box data-testid="equipment-export-error"><AdminAlert variant="danger">…</AdminAlert></Box>`. `AdminAlert` không nhận `data-testid`, nên bọc `Box` như `pages/users/SourceError.tsx`, không sửa `AdminAlert`. State giữ lỗi gốc kiểu `unknown`, dịch lúc dựng. Mất khi xuất lại hoặc khi đổi lọc (xóa trong `applyFilters`, `clearFilters`). Đổi trang thì giữ, vì tệp không theo trang.
 - Đổi lọc trong lúc đang tải thì tệp vẫn theo lọc **lúc bấm**, không hủy.
 - Lỗi 409 `EXPORT_SCOPE_CHANGED`, 403 không tự tải lại danh sách, không tự xuất lại. 403 thì phiên đọc lại `/me` như mục 2.
 - Xuất xong không làm mới khóa nào, kể cả tệp có giá: màn nhật ký tự đọc lại khi mở vì `staleTime` là 0.
@@ -3803,7 +3807,7 @@ export function ImportResultPanel(props: ImportResultPanelProps): ReactElement;
 | Báo lượt trước | Chỉ hiện khi có, mục 7 |
 | Bước 1 | `SegmentedControl` ba loại. Danh sách gợi ý theo loại. Nút "Tải tệp mẫu", lỗi ngay dưới nút |
 | Bước 2 | `FileInput` nhận `.xlsx`. `Radio.Group` chế độ. Riêng loại thiết bị có `Checkbox` tạo chi nhánh. Nút "Chạy thử" |
-| Lỗi của lượt chạy | `AdminAlert`, `data-testid="import-failure"` |
+| Lỗi của lượt chạy | `<Box data-testid="import-failure"><AdminAlert variant="danger">…</AdminAlert></Box>`, cùng lý do như nút xuất |
 | Kết quả | `ImportResultPanel`, `data-testid="import-result"`, thuộc tính `data-stage` là `check` hoặc `commit` |
 | Nút nhập thật | Chỉ hiện ở `checked`. Bị khóa thì có câu lý do theo `commitBlockOf` |
 | Sau khi nhập | Nút "Xem danh sách thiết bị" khi `can('equipment.view')`, câu nhắc muốn nhập tiếp thì chạy thử lại |
@@ -3825,7 +3829,7 @@ export function ImportResultPanel(props: ImportResultPanelProps): ReactElement;
 | `total_rows`, `valid_rows` | Luôn hiện |
 | `imported_rows`, `created`, `updated` | Lấy **nguyên** số của API. Chạy thử thì cả ba là 0 và khối có câu "Chưa ghi gì vào hệ thống". Nhãn `created` đổi theo loại. `updated` chỉ hiện với thiết bị, vì hai loại kia luôn là 0 |
 | `branches_created` | Danh sách khách hàng, chi nhánh. Tiêu đề là "sẽ tạo" ở chạy thử, "đã tạo" ở nhập thật. Rỗng thì không hiện khối |
-| `errors`, `warnings` | Hai khối riêng, có số lượng. Mỗi mục một dòng `translateImportIssue(t, { ...item, column: nhãn })`. Phân trang phía web 50 mục một trang, mỗi khối một trang riêng |
+| `errors`, `warnings` | Hai khối riêng, có số lượng. Mỗi mục một dòng `translateImportIssue(t, { ...item, column: nhãn })`. Phân trang phía web 50 mục một trang, mỗi khối một trang riêng. `<Pagination>` theo mẫu `EquipmentListPage.tsx:259–271`: `classNames={{ control: 'vpm-touch-control' }}`, `getControlProps`, `getItemProps` dùng khóa `equipment:list.pagination.*`, `aria-label` của khối là `excel:result.errorsPages` hoặc `warningsPages` |
 
 - Tiêu đề kết quả nhập thật theo `outcomeOf`: `complete` xanh, `partial` vàng, `nothing` vàng. Không bao giờ hiện xanh khi `imported_rows` là 0.
 - Khối lỗi nằm **ngoài** `AdminAlert`. Không hiện `message` của máy chủ.
@@ -3874,7 +3878,7 @@ Lượt nhập thật kết thúc bằng bất kỳ cách nào thì hộp đóng
 |---|---|---|
 | `idle` | Không có gì | Theo bảng trên |
 | `writing` | `previousRunning`: lượt nhập trước vẫn đang chạy | Khóa cả hai |
-| `awaiting_reload` | `previousDone`: lượt trước đã chạy xong khi bạn rời trang, kiểm danh sách và nhật ký. Nút "Đã hiểu" gọi `acknowledge` | Khóa tới khi bấm "Đã hiểu" |
+| `awaiting_reload` | `previousDone`: lượt trước đã kết thúc khi bạn rời trang (ghi xong, **hoặc** không rõ kết quả), kiểm danh sách và nhật ký. Nút "Đã hiểu" gọi `acknowledge` | Khóa tới khi bấm "Đã hiểu" |
 | `refreshing_session`, `session_refresh_failed` | Không thể xảy ra (`refreshSession: 'never'`) | – |
 
 **Phản hồi muộn, hai người cùng làm, đổi người, rời màn, mất quyền**
@@ -3885,7 +3889,7 @@ Lượt nhập thật kết thúc bằng bất kỳ cách nào thì hộp đóng
 | 14-S2 | Bấm xác nhận hai lần liền | 1 POST `dry_run=false` |
 | 14-S3 | Rời màn khi chạy thử đang chờ | `signal.aborted` là `true`, không báo lỗi, 0 lần làm mới khóa |
 | 14-S4 | Rời màn khi nhập thật đang chờ, phản hồi về sau | Ba nhóm khóa được làm mới. Mở lại màn thấy `previousDone`, hai lệnh bị khóa tới khi "Đã hiểu" |
-| 14-S5 | Rời màn khi nhập thật đang chờ, mở lại **trước** khi có phản hồi | Thấy `previousRunning`, 0 POST khi bấm. Phản hồi về thì đổi sang `previousDone` |
+| 14-S5 | Rời màn khi nhập thật đang chờ, mở lại **trước** khi có phản hồi | Thấy `previousRunning`, mọi ô và nút Chạy thử bị khóa, 0 POST khi bấm. Phản hồi về thì đổi sang `previousDone` |
 | 14-S6 | Đổi người hoặc phạm vi khi chạy thử hay nhập thật đang chờ | Cây dựng lại từ đầu, tệp và kết quả mất, phản hồi cũ không hiện, không làm mới khóa của người mới |
 | 14-S7 | Tệp trên đĩa bị sửa hoặc xóa sau khi chạy thử | Nhập thật vẫn gửi đúng nội dung đã chạy thử |
 | 14-S8 | Tệp bị sửa, xóa **trước** khi bấm Chạy thử nên trình duyệt không đọc được | 0 POST, câu `errors.read`, bảo chọn lại tệp |
@@ -3897,10 +3901,11 @@ Lượt nhập thật kết thúc bằng bất kỳ cách nào thì hộp đóng
 | 14-S14 | Xuất đang tải thì đổi lọc | Tệp theo lọc lúc bấm |
 | 14-S15 | Xuất hoặc tải mẫu đang chờ thì rời màn, đổi phạm vi | Không lưu tệp, không báo lỗi |
 | 14-S16 | Đang có danh sách ở EQ-01, xuất trả 403, hoặc 409 vì phạm vi trạm vừa đổi trong lúc dựng tệp | Lỗi hiện ở khối xuất, không lưu tệp. Danh sách, lọc, trang giữ nguyên |
+| 14-S18 | Rời màn khi nhập thật đang chờ, sau đó mất mạng, 5xx hoặc thân trả lời hỏng | Ba nhóm khóa được làm mới. Mở lại màn thấy `previousDone`, khóa tới khi "Đã hiểu". Không được về rảnh trong im lặng |
 
 404 không xảy ra với các API này: máy ngoài phạm vi nằm trong lỗi dòng, không phải lỗi HTTP. Nếu vẫn gặp, xử lý như dòng "Mã khác" ở mục 8.
 
-**Giới hạn đã biết** Lượt nhập trước **lỗi 4xx** khi người dùng đã rời màn thì khóa về `idle` và không có thông báo. Lúc đó chắc chắn chưa ghi gì, nên không mất dữ liệu.
+**Giới hạn đã biết** Lượt nhập trước **lỗi 4xx** khi người dùng đã rời màn thì khóa về `idle` và không có thông báo. Lúc đó chắc chắn chưa ghi gì, nên không mất dữ liệu. Lỗi không rõ kết quả thì có báo (14-S18).
 
 #### 8. Chỗ hiện của từng lỗi
 
@@ -3992,7 +3997,7 @@ Lượt nhập thật kết thúc bằng bất kỳ cách nào thì hộp đóng
   },
   "previous": {
     "running": "Lượt nhập trước vẫn đang chạy. Chờ xong rồi mới nhập tiếp.",
-    "done": "Lượt nhập trước đã chạy xong khi bạn rời trang. Kiểm danh sách thiết bị và nhật ký để xem kết quả.",
+    "done": "Lượt nhập trước đã kết thúc khi bạn rời trang. Kiểm danh sách thiết bị và nhật ký để biết dữ liệu đã được ghi chưa.",
     "acknowledge": "Đã hiểu"
   },
   "result": {
@@ -4070,7 +4075,7 @@ Tiếng Anh, cùng bộ khóa:
   },
   "previous": {
     "running": "The previous import is still running. Wait for it to finish.",
-    "done": "The previous import finished after you left this page. Check the equipment list and the audit log for the result.",
+    "done": "The previous import ended after you left this page. Check the equipment list and the audit log to see whether the data was saved.",
     "acknowledge": "Got it"
   },
   "result": {
@@ -4147,7 +4152,7 @@ Viết trước. Tên ca là `<ID>: <mô tả>`. Ca `[Hồi quy]`, `[Bố cục]
 
 | Ca | Khẳng định | Tầng kiểm/helper | Đối chứng |
 |---|---|---|---|
-| 14-H1 | `body` là `FormData`: `init.body` đúng là đối tượng đó, không có `Content-Type`, có `X-CSRF-Token` | `http.test.ts` | Bỏ nhánh `instanceof FormData` → thân thành chuỗi |
+| 14-H1 | `body` là `FormData`: `init.body` đúng là đối tượng đó, không có `Content-Type`, có `X-CSRF-Token`. So tiêu đề ra biến boolean trước rồi mới `expect`, vì `check:test-safety` chặn chuỗi này trong `expect` | `http.test.ts` | Bỏ nhánh `instanceof FormData` → thân thành chuỗi |
 | 14-H2 | `[Hồi quy]` Thân thường vẫn là JSON có `Content-Type: application/json` | cùng tệp | – |
 | 14-H3 | `responseType: 'blob'`, trả 200: nhận `Blob` có đúng byte | cùng tệp | Bỏ nhánh `'blob'` → ném lỗi đọc JSON |
 | 14-H4 | `[Hồi quy]` `responseType: 'blob'`, trả 400, 403, 429 thân JSON: ra `ApiRequestError` đúng `code`, `details`. 403 gọi `onForbidden` đúng một lần | cùng tệp | – |
@@ -4181,15 +4186,15 @@ Viết trước. Tên ca là `<ID>: <mô tả>`. Ca `[Hồi quy]`, `[Bố cục]
 | 14-R5 | `importFailed`: 429 giữ `request` và về `checked`. 403, 400, 413, 500, mất mạng: về `idle`, xóa cả hai | cùng tệp | Bỏ nhánh 429 → mất `request` |
 | 14-R6 | `outcomeOf` với `valid_rows: 5, imported_rows: 0` là `nothing` | cùng tệp | Dùng `valid_rows` |
 | 14-R7 | `checkImportFile`: `A.XLSX` qua, `.xls`, `.csv` là `extension`, 0 byte, đúng 10 MB qua, thêm 1 byte là `size` | `import-file.test.ts` | Đổi `>` thành `>=` |
-| 14-R8 | `snapshotImportFile`: bản chép giữ tên, byte, và không đọc lại tệp gốc | cùng tệp, `File` giả có `arrayBuffer` đếm lượt gọi | Trả thẳng `file` |
+| 14-R8 | `snapshotImportFile`: bản chép giữ tên, byte, và không đọc lại tệp gốc. Không đặt tên biến là `snapshot` trong `expect` (`check:test-safety` chặn) | cùng tệp, `File` giả có `arrayBuffer` đếm lượt gọi | Trả thẳng `file` |
 | 14-R9 | `describeImportError`: từng dòng của bảng mục 8, cả hai bước, vi và en. Không câu nào chứa `message` của máy chủ hay key tiếng Anh của cột | `import-errors.test.ts` | Bỏ `importColumnLabel` → thấy `serial_no` |
 | 14-R10 | Hỏng `details` (không phải mảng, thiếu): không ném lỗi, ra câu chung | cùng tệp | Bỏ phép kiểm kiểu |
 | 14-W1 | `dryRun` thành công: 0 lần hủy, 0 lần làm mới khóa, `syncState` luôn `idle` | `excel.test.tsx` | Cho `dryRun` đi qua `runScopedWrite` |
 | 14-W2 | `commit` thành công, kể cả `imported_rows` nhỏ hơn `total_rows`: ba nhóm khóa bị đánh dấu cũ, nhóm `['org']` không đổi | cùng tệp, cache dựng sẵn khóa chi tiết máy, module, chi nhánh, liên hệ, nhật ký | Bỏ `['customers']` khỏi danh sách khóa |
-| 14-W3 | `commit` lỗi 500, mất mạng: ba nhóm khóa bị đánh dấu cũ. Lỗi 403, 429: không | cùng tệp | Bỏ nhánh `isUnknownImportOutcome` |
+| 14-W3 | `commit` lỗi 500, mất mạng: trả `error` kèm lỗi gốc, ba nhóm khóa bị đánh dấu cũ, `syncState` là `awaiting_reload`. Lỗi 403, 429: khóa không bị đánh dấu, `syncState` về `idle` | cùng tệp | Trong `request`, ném lại mọi lỗi thay vì trả `ok: false` |
 | 14-W4 | `commit` hai lần liền: lần hai `busy`, 1 POST. Trước `acknowledge` cũng `busy`, sau thì gửi được | cùng tệp | Bỏ `lockId` |
 | 14-W5 | `commit` gửi cùng `kind`, `mode`, tệp, `createMissingBranches` như `dryRun`, chỉ khác `dryRun` | cùng tệp | Đặt cứng `createMissingBranches: false` ở `commit` |
-| 14-W6 | Đổi thế hệ khi `commit` đang chờ, rồi trả lỗi 500: `stale`, 0 lần làm mới khóa | cùng tệp, `createDeferred` | Đặt phép so thế hệ sau bước làm mới |
+| 14-W6 | `[Hồi quy]` Đổi thế hệ khi `commit` đang chờ, rồi trả lỗi 500: `stale`, 0 lần làm mới khóa. Lõi giữ ca này | cùng tệp, `createDeferred` | – |
 
 **14B – màn hình**
 
@@ -4197,7 +4202,7 @@ Viết trước. Tên ca là `<ID>: <mô tả>`. Ca `[Hồi quy]`, `[Bố cục]
 |---|---|---|---|
 | 14-N1 | Có `equipment.manage`: vào được, menu thứ tự 30. Chỉ có `equipment.view`: `canEnter` là `false` | `ExcelImportPage.test.tsx` qua `managementRoutes` | Đổi `access` thành `equipment.view` |
 | 14-N2 | Chạy thử có kết quả, đổi lần lượt tệp, loại, chế độ, tùy chọn chi nhánh: kết quả và nút nhập thật mất. Đổi loại thì ô tệp trống | cùng tệp | Bỏ gọi `dispatch` ở ô chế độ (giữ state riêng) |
-| 14-N3 | Chọn tệp A, bỏ, chọn lại A: có tệp, chạy thử được | cùng tệp | Bỏ `resetRef` |
+| 14-N3 | Chọn tệp A, chạy thử, rồi chọn lại tệp cùng tên A (không bấm xóa): về `idle`, chạy thử lại được. Sau mỗi lần chọn, `value` của ô tệp thật đã bị đặt về chuỗi rỗng | cùng tệp. jsdom luôn phát `change` và `chooseFile` không đổi `value`, nên kiểm bằng cách gắn getter, setter riêng cho `value` của ô `input[type=file]`, gán sẵn tên tệp trước khi chọn | Bỏ lời gọi `resetRef` sau khi chọn → `value` còn tên tệp |
 | 14-N4 | Loại module: cảnh báo thay cấu hình hiện **trước** khi chọn tệp. Trong hộp chưa tích thì nút khóa, gửi biểu mẫu 0 POST. Đóng rồi mở lại: bỏ tích | cùng tệp | Bỏ `submitDisabled` |
 | 14-N5 | Thiếu `customer.manage`: ô tạo chi nhánh khóa, nêu đúng quyền, form gửi `'false'`. Hai loại kia không có ô này | cùng tệp | Bỏ điều kiện quyền |
 | 14-N6 | Thiếu `equipment.view_sensitive`: có `sensitiveHint` ở loại thiết bị, không có ở hai loại kia. Đủ quyền: không có | cùng tệp | Bỏ điều kiện loại |
@@ -4207,7 +4212,7 @@ Viết trước. Tên ca là `<ID>: <mô tả>`. Ca `[Hồi quy]`, `[Bố cục]
 | 14-N10 | Nhập thật trả `imported_rows: 0`: tiêu đề vàng "Không có dòng nào được ghi" | cùng tệp | Luôn dùng câu `complete` |
 | 14-N11 | Hộp xác nhận: đủ tên tệp, loại, chế độ, số dòng, số chi nhánh, câu riêng của từng loại. Câu của thiết bị và module nói rõ ghi đè cả phần người khác vừa sửa, vừa nhập, ở vi và en (QĐ-c) | `ExcelImportPage.test.tsx` | Bỏ câu ghi đè của thiết bị |
 | 14-N15 | Đóng hộp xác nhận bằng Escape, "Quay lại": tiêu điểm về nút "Nhập thật". Nhập xong: về tiêu đề màn | cùng tệp | Bỏ `useReturnFocus` |
-| 14-N12 | Tải mẫu: ba loại gửi đúng `kind`, đúng tên tệp. Lỗi 429 hiện dưới nút | cùng tệp | Đặt cứng `kind` |
+| 14-N12 | Tải mẫu: ba loại gửi đúng `kind`, đúng tên tệp. Lỗi 429 hiện dưới nút, đổi sang tiếng Anh thì câu đổi theo | cùng tệp, `onTemplate` của `mockImportApi` | Đặt cứng `kind` |
 | 14-N13 | `[Hồi quy]` Sau nhập, không có tên tệp hay nội dung ô trong URL, `history.state`, `localStorage`, `sessionStorage`, cache | cùng tệp | – |
 | 14-N14 | QĐ-d. Mở màn, không đụng ô chế độ, chạy thử: form gửi `mode=ALL_OR_NOTHING`. Đổi sang bỏ dòng lỗi: form gửi `VALID_ONLY`. Rời màn rồi mở lại: về "Dừng, không nhập dòng nào" | cùng tệp, `mockImportApi` | Đổi `INITIAL_IMPORT_STATE.mode` thành `VALID_ONLY` |
 
@@ -4215,11 +4220,11 @@ Viết trước. Tên ca là `<ID>: <mô tả>`. Ca `[Hồi quy]`, `[Bố cục]
 
 | Ca | Khẳng định | Đối chứng |
 |---|---|---|
-| 14-S1 | Theo mục 7: 1 POST, kể cả khi `arrayBuffer()` chưa xong | Bỏ `runningRef` ở `handleCheck` |
+| 14-S1 | Theo mục 7: 1 POST, kể cả khi `arrayBuffer()` chưa xong. Hai lần bấm nằm trong **cùng một** `act`, nếu không màn dựng lại giữa hai lần và nút đã khóa che mất `runningRef` | Bỏ `runningRef` ở `handleCheck` |
 | 14-S2 | `[Hồi quy]` Gửi biểu mẫu hộp hai lần: 1 POST `dry_run=false`. Hai lớp chặn (`runningRef`, `lockId`), lớp sau có đối chứng ở 14-W4 | – |
 | 14-S3 | Theo mục 7 | Bỏ `abort()` khi gỡ màn |
 | 14-S4 | Theo mục 7. Bấm "Đã hiểu" rồi chạy thử được | Gọi `acknowledge` cả khi đã gỡ màn → không còn thông báo |
-| 14-S5 | Theo mục 7 | Bỏ khóa theo `writing` ở nút Chạy thử |
+| 14-S5 | Mở lại màn lúc `writing`: ô tệp và nút Chạy thử khóa. Vẫn phát `change` với tệp hợp lệ rồi bấm Chạy thử: 0 POST thêm | Bỏ vế `syncState.phase !== 'idle'` khỏi `locked` → có POST chạy thử |
 | 14-S6 | `[Hồi quy]` Tăng `scopeSeq`, xóa cache, trả phản hồi cũ: màn trống, không có kết quả cũ | – |
 | 14-S7 | Sau chạy thử, làm `arrayBuffer()` của tệp gốc ném lỗi: nhập thật vẫn gửi đúng byte cũ | Dựng lại `request` từ `state.file` khi xác nhận |
 | 14-S8 | Theo mục 7 | Bỏ `catch` của bước đọc tệp |
@@ -4227,6 +4232,7 @@ Viết trước. Tên ca là `<ID>: <mô tả>`. Ca `[Hồi quy]`, `[Bố cục]
 | 14-S10 | `it.each` mất mạng, 502, thân hỏng: câu `unknownOutcome`, không có nút nhập thật | Coi 5xx như 4xx |
 | 14-S12 | 429: nút nhập thật còn, bấm lại gửi cùng tệp và tham số | Xóa `request` khi 429 |
 | 14-S17 | Đang nhập thật: `beforeunload` bị chặn. Xong: không chặn | Bỏ gỡ sự kiện khi xong |
+| 14-S18 | `it.each` mất mạng, 502, thân hỏng, theo mục 7. Bấm "Đã hiểu" rồi chạy thử được | Trong `request` của `commit`, ném lại mọi lỗi → không còn thông báo |
 
 14-S11 do 14-N7, N11, E15 giữ (chiều ngược lại do 13V-6, 13V-8 ở `apps/api/test/m3/record-version.e2e.test.ts:303,344` và ca 409 trên màn của Task 13 giữ), 14-S13 do 14-N10 giữ. 14-S14 đến S16 do 14-X3, X4, B4, B5 giữ.
 
@@ -4266,7 +4272,10 @@ export interface CapturedImport {
   keys: string[]; fileName: string; bytes: () => Promise<Uint8Array>; signal: AbortSignal | undefined;
 }
 export type ImportHandler = (request: CapturedImport) => unknown;
-export function mockImportApi(handler?: ImportHandler): {
+export interface ImportMockOptions {
+  onTemplate?: (kind: string) => unknown;                                               // trả NOT_HANDLED thì dùng Blob mẫu mặc định
+}
+export function mockImportApi(handler?: ImportHandler, options?: ImportMockOptions): {
   posts: () => CapturedImport[]; templates: () => string[];                             // templates: các kind đã tải
 };
 export function importSession(permissions?: Permission[]): FakeSessionController;        // mặc định equipment.view, equipment.manage, customer.manage, equipment.view_sensitive
@@ -4291,7 +4300,7 @@ export function importViaApi(apiCall: ApiCallFn, session: RealSession, kind: Imp
   form: Readonly<Record<string, string>>): Promise<APIResponse>;
 ```
 
-`captureDownload` chờ đồng thời phản hồi `GET /api/v1<apiPath>` và sự kiện `download`, lấy byte từ `response.body()`, tên từ `download.suggestedFilename()`, rồi `download.delete()`. Không gọi `download.path()`, `saveAs()`. Mọi so sánh có thể in giá, tên, SĐT đi qua `expectSafe` hoặc `expectExactIdSet`. Dữ liệu tự dựng, SĐT và email theo mẫu đang dùng trong `audit.fixture.ts`.
+`apiPath` chỉ là đường dẫn, **không** kèm query (`'/equipment/export'`, `'/equipment/import/template'`). `captureDownload` chờ đồng thời phản hồi có phương thức `GET` và `new URL(res.url()).pathname === '/api/v1' + apiPath` (không lọc mã trạng thái, khác 200 thì ném lỗi câu cố định để ca không treo) và sự kiện `download`, lấy byte từ `response.body()`, tên từ `download.suggestedFilename()`, rồi `download.delete()`. Không gọi `download.path()`, `saveAs()`. Mọi so sánh có thể in giá, tên, SĐT đi qua `expectSafe` hoặc `expectExactIdSet`. Dữ liệu tự dựng, SĐT và email theo mẫu đang dùng trong `audit.fixture.ts`.
 
 #### 11. Bẫy
 
@@ -4324,10 +4333,10 @@ Mỗi bước: viết ca, chạy đỏ, viết mã, chạy xanh, commit.
 
 **14B**
 
-1. `import-file.ts`, `import-state.ts`, `import-errors.ts`, `excel.json`, câu trong `errors.json`. Ca 14-R1 đến R10.
-2. `queries/excel.ts`. Ca 14-W1 đến W6.
+1. `queries/excel.ts`. Ca 14-W1 đến W6. Làm trước, vì bước 2 nhập `ImportRequest` và `isUnknownImportOutcome` từ đây.
+2. `import-file.ts`, `import-state.ts`, `import-errors.ts`, `excel.json`, câu trong `errors.json`. Ca 14-R1 đến R10.
 3. `test/helpers/excel.tsx`, bốn component, route. Ca 14-N1 đến N15.
-4. Ca bất đồng bộ 14-S1 đến S17.
+4. Ca bất đồng bộ 14-S1 đến S18.
 5. E2e 14-E1 đến E5, E9 đến E15, ảnh.
 
 **Kiểm tra xong** Trong lúc làm chỉ chạy tệp liên quan: `pnpm --filter @vpm/web exec vitest run <tệp> -t "<ID>:"`, `pnpm --filter @vpm/api-client exec vitest run test/http.test.ts test/excel.test.ts`. 14A: `pnpm --filter @vpm/web e2e:real excel-export.spec.ts`. 14B: `pnpm --filter @vpm/web e2e:real excel.spec.ts`. Trước khi mở PR chạy lệnh B và `pnpm check:test-safety`. PR có bảng `ID | tệp:dòng ca | điều kiện đã bỏ (tệp:dòng) | dòng FAIL thật`.
@@ -4365,7 +4374,7 @@ Không còn câu hỏi nghiệp vụ.
 - `response.body()` của phản hồi được đọc thành Blob, và sự kiện `download` của object URL, chưa thử trên Playwright của kho. Mặc định Playwright vẫn ghi tệp tạm rồi `download.delete()` mới xóa. Nếu coi vậy là "ra đĩa" thì phải tạo context với `acceptDownloads: false` và thử lại sự kiện.
 - Tệp 11 MB đi qua proxy của `vite preview` có thể bị ngắt trước khi nhận 413. Khi đó ca 14-E2 gọi thẳng cổng API.
 - Chưa đo thời gian dựng tệp 20.001 dòng qua IPC (giới hạn 30 giây).
-- jsdom có phát lại sự kiện khi chọn cùng tệp hay không: ca 14-N3 có thể phải chuyển sang e2e.
+- Trình duyệt thật có phát `change` khi chọn lại cùng tệp sau `resetRef`: `setInputFiles` của Playwright luôn phát sự kiện nên không chứng minh được. 14-N3 kiểm `value` đã về rỗng.
 
 ---
 
