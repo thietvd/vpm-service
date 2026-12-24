@@ -253,6 +253,8 @@ describe('SLA-02 CalendarsPage: bảng lịch, quyền, nguồn tham chiếu, t�
     await openRow(C, 'Sửa ngày lễ');
     change('sla-holiday-name-2', 'Ngày Thống nhất');
     fireEvent.click(button('Lưu'));
+    await waitForSafe(() => server.writes.length === 2, 'Phải gửi lệnh ghi thứ hai');
+    expect(server.writes[1]!.body['calendar_id']).toBe(900);
     await dialogClosed();
     expectSafe(pageHas('Đã lưu ngày lễ.'), 'Lưu ngày lễ xong phải có thông báo');
 

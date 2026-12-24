@@ -292,8 +292,8 @@ describe('SLA-02 HolidaysModal: sửa danh sách ngày lễ', () => {
   it('11-10: đang lọc mà thêm dòng hoặc đổi sang năm khác thì dòng đó không biến mất', async () => {
     await openHolidays({ holidays: [OLD_YEAR, TET] });
     await filterYear('2027');
-    addRow(3, '2028-01-01', 'Năm sau');
     change('sla-holiday-date-2', '2026-01-01');
+    fireEvent.click(screen.getByTestId('sla-holiday-add'));
     expect(visibleRows()).toStrictEqual([2, 3]);
     await filterYear('Tất cả các năm');
     expect(visibleRows()).toStrictEqual([1, 2, 3]);
@@ -374,7 +374,7 @@ describe('SLA-02 HolidaysModal: sửa danh sách ngày lễ', () => {
       fireEvent.click(screen.getByTestId('stale-merge'));
       expect(server.writes).toHaveLength(1);
       fireEvent.click(button('Lưu'));
-      await dialogClosed();
+      await waitForSafe(() => server.writes.length === 2, 'Phải gửi PUT thứ hai');
       expect(server.writes[1]!.body).toStrictEqual({
         calendar_id: 900,
         base_version: 4,
@@ -385,6 +385,7 @@ describe('SLA-02 HolidaysModal: sửa danh sách ngày lễ', () => {
           { date: '2027-09-02', name: 'Quốc khánh' },
         ],
       });
+      await dialogClosed();
     });
 
     it('11-11.3: ngày một bên đã xóa vẫn hiện để chọn khi hai năm, chọn hết mới mở Lưu, body đúng lựa chọn', async () => {
@@ -488,20 +489,21 @@ describe('SLA-02 HolidaysModal: sửa danh sách ngày lễ', () => {
     await filterYear('2027');
     change('sla-holiday-name-2', 'Năm mới');
     fireEvent.click(button('Lưu'));
-    await waitForSafe(() => visibleRows().length === 3, 'Phải bỏ lọc để thấy dòng lỗi');
+    await waitForSafe(() => pageHas('Dữ liệu nhập chưa hợp lệ'), 'Phải hiện lỗi máy chủ');
     const invalid = () =>
-      [1, 2, 3].flatMap((index) => [
+      visibleRows().flatMap((index) => [
         ...(isInvalid(date(index)) ? [`date-${index}`] : []),
         ...(isInvalid(nameOf(index)) ? [`name-${index}`] : []),
       ]);
     expect(invalid()).toStrictEqual(['name-1', 'date-3']);
+    expect(visibleRows()).toStrictEqual([1, 2, 3]);
     expect(nameOf(2).value).toBe('Năm mới');
     expectSafe(pageHas('Dữ liệu nhập chưa hợp lệ') && !pageHas('raw'), 'Chỉ hiện câu dịch vi');
     await act(async () => {
       await i18n.changeLanguage('en');
     });
     expectSafe(!pageHas('Dữ liệu nhập chưa hợp lệ') && !pageHas('raw'), 'Chỉ hiện câu dịch en');
-    // Xóa dòng đầu thì lỗi của dòng cuối đi theo dòng, không theo chỉ số.
+    // Sửa bất kỳ ô nào thì lỗi của lần gửi cũ hết hiệu lực.
     change('sla-holiday-name-1', 'Quốc khánh 2/9');
     expect(invalid()).toStrictEqual([]);
   });

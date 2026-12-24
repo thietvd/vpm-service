@@ -440,12 +440,13 @@ describe('SLA-02 CalendarFormModal: tạo lịch và sửa giờ làm', () => {
       expect(input('sla-calendar-saturday_end').value).toBe('11:00');
       expect(server.writes).toHaveLength(1);
       fireEvent.click(button('Lưu'));
-      await dialogClosed();
+      await waitForSafe(() => server.writes.length === 2, 'Phải gửi PUT thứ hai');
       expect(server.writes[1]).toStrictEqual({
         method: 'PUT',
         path: '/sla/calendars/900',
         body: { ...HOURS_BODY, weekday_end: '18:00', saturday_end: '11:00', base_version: 4 },
       });
+      await dialogClosed();
     });
 
     it('11-11.3: hai mục xung đột khóa Lưu đến khi chọn hết, chọn hai kiểu ra đúng body', async () => {
