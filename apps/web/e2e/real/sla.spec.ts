@@ -197,6 +197,14 @@ test.describe('Real API E2E — SLA-01 Mức SLA và cấu hình khách hàng', 
 
     // U-03: đúng bốn mức khởi tạo A–D, mỗi ô cam kết của từng mức hiện "Chưa khai"
     const allLevels = await listSlaLevelsViaApi(apiCall, adminSession);
+    const firstSeed = allLevels.find((level) => level.name === SEED_LEVEL_NAMES[0]);
+    expectSafe(firstSeed !== undefined, 'Phải có mức khởi tạo đầu tiên');
+    // Nút tạo hiện cả khi danh sách đang tải; chờ dòng dữ liệu rồi mới đọc tiêu đề bảng.
+    await expectState(
+      page.getByTestId(`sla-level-row-${firstSeed!.id}`),
+      'visible',
+      'Dòng mức khởi tạo đầu tiên',
+    );
     const commitmentHeaders = ['Không thay linh kiện', 'Có thay linh kiện'];
     const headerIndexes = await safely(async () => {
       const headers = (await page.locator('thead th').allInnerTexts()).map((text) => text.trim());

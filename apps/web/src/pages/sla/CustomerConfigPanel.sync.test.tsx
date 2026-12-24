@@ -351,8 +351,16 @@ describe('SLA-01 CustomerConfigPanel async sync (S1–S8 and denied cleanup)', (
     expect(puts.a).toBe(1);
   });
 
-  it('11-16.6b: S6 sang B rồi quay lại A thì A vẫn chờ tải lại, GET mới mở khóa và lưu tiếp v2', async () => {
+  it('11-16.6b: S6 A chờ tải lại thì vẫn lưu được B; quay lại A vẫn chờ, GET mới mở khóa và lưu tiếp v2', async () => {
+    // Hoãn riêng bước xác nhận tải lại của B; `update` và khóa ghi vẫn là mã thật. Nhờ vậy, nếu A và B
+    // dùng chung khóa thì GET của B không mở hộ pha chờ của A và PUT B bị chặn.
+    const origUseConfigMutation = slaQueries.useSlaConfigMutation;
+    vi.spyOn(slaQueries, 'useSlaConfigMutation').mockImplementation((customerId) => {
+      const handle = origUseConfigMutation(customerId);
+      return customerId === 102 ? { ...handle, acknowledgeReload: () => {} } : handle;
+    });
     let aGets = 0;
+    let bPuts = 0;
     const postWriteGetA = createDeferred<SlaConfigDto>();
     const returnGetA = createDeferred<SlaConfigDto>();
     const putBodiesA: Array<Record<string, unknown>> = [];
@@ -363,6 +371,9 @@ describe('SLA-01 CustomerConfigPanel async sync (S1–S8 and denied cleanup)', (
         return Promise.resolve(CUSTOMERS_PAGE);
       }
       if (path === '/customers/102/sla-config') {
+        if (method === 'PUT') {
+          bPuts += 1;
+        }
         return Promise.resolve(makeConfig(102, { running_hours_per_day: 18 }));
       }
       if (method === 'PUT') {
@@ -388,13 +399,13 @@ describe('SLA-01 CustomerConfigPanel async sync (S1–S8 and denied cleanup)', (
     fireEvent.click(screen.getByTestId('sla-config-save'));
     await waitFor(() => expect(aGets).toBe(2));
 
+    // PUT A đã xong, GET sau ghi của A còn bị giữ.
     await selectCustomer('Ngân hàng B');
-    await waitForSafe(
-      () =>
-        screen.queryByTestId<HTMLInputElement>('sla-config-running-hours')?.value === '18' &&
-        !screen.getByTestId<HTMLButtonElement>('sla-config-save').disabled,
-      'B phải sửa và lưu được khi A còn chờ tải lại',
-    );
+    await waitForRunningHours('18');
+    fireEvent.click(screen.getByTestId('sla-config-save'));
+    await waitForSafe(() => bPuts === 1, 'Phải gửi đúng một PUT của B khi A còn chờ tải lại');
+    expect(putBodiesA).toHaveLength(1);
+    expect(aGets).toBe(2);
 
     // Quay lại A, GET #3 lỗi: A vẫn ở pha chờ tải lại của riêng nó.
     await selectCustomer('Ngân hàng A');
