@@ -1414,7 +1414,7 @@ CU02_COLUMNS = ['branches.address', 'branches.type', 'branches.cit_company', 'br
 
 ### Task 11 – SLA-01 mức, cam kết, cấu hình và SLA-02 lịch, ngày lễ
 
-**Phức tạp.** Issue #98. FR-M4-01–05, D17, D22, D41, D48–D50, Q4, Q5. Sau 6, 7K, 8A (dùng lại `CustomerField`, `useGetCustomer`) và 8V (dùng lại `isStaleVersionError`). Hai route kiểm cùng quyền `sla.manage`. Viết lại 22/12/2026 theo mã thật. Bước 1–4 làm SLA-01, bước 5–6 làm SLA-02, làm thành hai PR, SLA-01 rồi SLA-02. Lỗi có từ trước của API lịch theo dõi ở #154, không sửa trong task này.
+**Phức tạp.** Issue #98. FR-M4-01–05, D17, D22, D41, D48–D50, Q4, Q5. Sau 6, 7K, 8A (dùng lại `CustomerField`, `useGetCustomer`) và 8V (dùng lại `isStaleVersionError`). Hai route kiểm cùng quyền `sla.manage`. Viết lại 22/12/2026 theo mã thật. Bước 1–4 làm SLA-01, bước 5–6 làm SLA-02, làm thành hai PR, SLA-01 rồi SLA-02. API lịch chỉ nhận `id` của bản mới nhất từ #154, không sửa máy chủ trong task này.
 
 **Đọc trước**
 
@@ -1459,7 +1459,7 @@ Không sửa `queries/{org,customers,teams}.ts`, `components/admin/*`, `SessionP
 - **`POST /sla/levels` chỉ nhận `name`, `active`.** Khai giờ cam kết là lệnh `PUT` sau đó. `PUT /sla/levels/:id` chạy trong một giao dịch: một nhánh lệch phiên bản thì tên, trạng thái và nhánh kia cũng không được lưu (`M4/sla-levels.service.ts:233–362`).
 - **`name`, `active` không có phiên bản**, người ghi sau thắng. Vì vậy chỉ gửi trường người dùng thật sự đổi. Nhánh không đổi cũng không gửi, để tránh 409 thừa.
 - **Lịch có phiên bản đổi id.** Mỗi lần ghi có thay đổi tạo dòng mới với `id` mới, `version + 1`. Bản cũ giữ nguyên. Danh tính của lịch là cặp `customer_id`, `station_id`, không phải `id` (`M4/calendars.service.ts:235–281,520–541`).
-- **`id` và `base_version` phải lấy từ cùng một DTO.** `PUT /sla/holidays` chép giờ làm từ lịch có `calendar_id` gửi lên, không phải từ bản mới nhất (`M4/calendars.service.ts:638–660`). Ghép `id` cũ với `base_version` mới thì máy chủ nhận, và giờ làm bị đưa về bản cũ. `PUT /sla/calendars/:id` bỏ `holidays` cũng chép ngày lễ theo cách đó (`:489–501`).
+- **`id` và `base_version` phải lấy từ cùng một DTO.** Cả `PUT /sla/calendars/:id` và `PUT /sla/holidays` chỉ nhận `id` của bản có `version` lớn nhất trong phạm vi, kể cả khi bản đó chưa hiệu lực. `id` cũ hoặc `base_version` cũ đều trả 409 `STALE_VERSION` kèm `details.current_version`, không ghi gì (`assertBaseIsLatest` trong `M4/calendars.service.ts`, #154). Bỏ `holidays` khi sửa lịch thì chép ngày lễ của bản mới nhất; sửa ngày lễ thì chép giờ làm của bản mới nhất.
 - **`GET /sla/calendars` chỉ trả bản có `version` lớn nhất** của từng phạm vi. Bản này có thể chưa hiệu lực. API không cho biết bản đang áp dụng.
 - **Máy chủ chọn bản theo `effective_from` giảm dần rồi mới tới `version`** (`M4/calendars.service.ts:733–746`, ca `apps/api/test/m4/calendar-resolve.test.ts:198–235`). Bản mới có `effective_from` sớm hơn bản trước sẽ bị bản trước đè lên từ ngày bản trước hiệu lực. Bỏ `effective_from` thì máy chủ lấy giờ hiện tại. Hệ quả: sửa một lịch đang hẹn áp dụng tháng sau mà không gửi `effective_from` thì bản sửa có hiệu lực ngay, rồi tới tháng sau mất tác dụng.
 - **Giới hạn phải biết:** giao diện chỉ so được với bản GET trả về. Nếu lịch sử có bản cũ hơn nhưng hẹn muộn hơn (v1 01/01, v2 01/03, v3 01/02), bản sửa trên v3 vẫn bị v2 đè từ 01/03. Quy tắc "không sớm hơn bản gốc" dưới đây giữ cho lịch sử tạo từ màn này luôn tăng dần, nên chỉ dữ liệu ghi thẳng qua API mới rơi vào ca đó. Không hứa trên màn rằng bản sửa chắc chắn được áp dụng.

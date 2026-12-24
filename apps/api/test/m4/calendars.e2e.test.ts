@@ -372,18 +372,17 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
       },
     ]);
 
-    // 5. Sending base_version: 1 again -> 409 STALE_VERSION
-    const staleHolRes = await request(server)
-      .put('/api/v1/sla/holidays')
-      .set('Cookie', adminUser.cookie)
-      .set('X-CSRF-Token', adminUser.csrfToken)
-      .send({
-        calendar_id: v1.id,
-        base_version: 1,
-        holidays: [{ date: '2027-04-30', name: '30/4' }],
-      });
+    // 5. Latest id with an old base_version -> 409 STALE_VERSION
+    const staleHolRes = await send('put', '/api/v1/sla/holidays', {
+      calendar_id: v2.id,
+      base_version: 1,
+      holidays: [{ date: '2027-04-30', name: '30/4' }],
+    });
     expect(staleHolRes.status).toBe(409);
-    expect((staleHolRes.body as { code: string }).code).toBe('STALE_VERSION');
+    expect(staleHolRes.body).toMatchObject({
+      code: 'STALE_VERSION',
+      details: { current_version: 2 },
+    });
 
     // 6. No-op PUT with identical hours & normalized holidays (no effective_from) -> no new version, no audit rows
     const auditBeforeNoop = await testApp.db
@@ -415,7 +414,7 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
       .where(eq(auditLog.entity, 'work_calendar'));
     expect(auditAfterNoop.length).toBe(auditBeforeNoop.length);
 
-    // 7. Create v3 with effective_from next year, then PUT from v2 (base_version: 3, effective_from today) -> v4
+    // 7. Create v3 with effective_from next year, then PUT from v3 (base_version: 3, effective_from today) -> v4
     const nextYear = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
     const v3Res = await request(server)
       .put(`/api/v1/sla/calendars/${v2.id}`)
@@ -437,10 +436,21 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
     const v3 = v3Res.body as WorkCalendarResponse;
     expect(v3.version).toBe(3);
 
-    // PUT from v2 (omitting holidays copies v2's holidays: 2027-01-01!) with base_version: 3 and effective_from today
+    // v2 is still in effect but no longer the latest: PUT from v2 -> 409 (#154); edit from v3 instead
     const todayIso = new Date(Date.now() - 60_000).toISOString();
+    const fromV2Res = await send('put', `/api/v1/sla/calendars/${v2.id}`, {
+      ...newHours,
+      effective_from: todayIso,
+      base_version: 3,
+    });
+    expect(fromV2Res.status).toBe(409);
+    expect(fromV2Res.body).toMatchObject({
+      code: 'STALE_VERSION',
+      details: { current_version: 3 },
+    });
+
     const v4Res = await request(server)
-      .put(`/api/v1/sla/calendars/${v2.id}`)
+      .put(`/api/v1/sla/calendars/${v3.id}`)
       .set('Cookie', adminUser.cookie)
       .set('X-CSRF-Token', adminUser.csrfToken)
       .send({
@@ -453,6 +463,7 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
         timezone: '+07:00',
         effective_from: todayIso,
         base_version: 3,
+        holidays: [{ date: '2027-01-01', name: 'Tết Dương lịch' }],
       });
     expect(v4Res.status).toBe(200);
     const v4 = v4Res.body as WorkCalendarResponse;
@@ -1200,5 +1211,155 @@ describe('M4 Work Calendars & Holidays (e2e)', { timeout: 20_000 }, () => {
       .from(workCalendars)
       .where(eq(workCalendars.customer_id, custRace.id));
     expect(rowsAfterPut.map((r) => r.version).sort((a, b) => a - b)).toEqual([1, 2]);
+  });
+
+  const baseHours = {
+    weekday_start: '08:00',
+    weekday_end: '17:00',
+    saturday_start: null,
+    saturday_end: null,
+    sunday_start: null,
+    sunday_end: null,
+  };
+  const newHours = { ...baseHours, weekday_start: '09:00', weekday_end: '18:00' };
+
+  function send(method: 'post' | 'put', path: string, body: object) {
+    const agent = request(testApp.app.getHttpServer());
+    return (method === 'post' ? agent.post(path) : agent.put(path))
+      .set('Cookie', adminUser.cookie)
+      .set('X-CSRF-Token', adminUser.csrfToken)
+      .send(body);
+  }
+
+  async function createTwoVersions(customerName: string, v2Hours: typeof baseHours) {
+    const customer = await insertTestCustomer(testApp.db, { name: customerName });
+    const v1Res = await send('post', '/api/v1/sla/calendars', {
+      customer_id: customer.id,
+      station_id: null,
+      ...baseHours,
+      holidays: [],
+    });
+    expect(v1Res.status).toBe(201);
+    const v1 = v1Res.body as WorkCalendarResponse;
+    const v2Res = await send('put', `/api/v1/sla/calendars/${v1.id}`, {
+      ...v2Hours,
+      base_version: 1,
+      holidays: [{ date: '2027-01-01', name: 'Tết Dương lịch' }],
+    });
+    expect(v2Res.status).toBe(200);
+    return { customerId: customer.id, v1, v2: v2Res.body as WorkCalendarResponse };
+  }
+
+  async function calendarState(customerId: number) {
+    const versions = await testApp.db
+      .select()
+      .from(workCalendars)
+      .where(eq(workCalendars.customer_id, customerId))
+      .orderBy(asc(workCalendars.version));
+    const latest = versions.at(-1);
+    const latestHolidays = await testApp.db
+      .select()
+      .from(holidays)
+      .where(eq(holidays.calendar_id, latest?.id ?? 0))
+      .orderBy(asc(holidays.date));
+    return { versions, latestHolidays, auditId: await maxAuditId() };
+  }
+
+  it('PUT /sla/holidays: id bản cũ kèm base_version mới nhất -> 409 STALE_VERSION, không ghi gì (#154)', async () => {
+    const { customerId, v1 } = await createTwoVersions('Old Id Holidays Bank', newHours);
+    const before = await calendarState(customerId);
+
+    const res = await send('put', '/api/v1/sla/holidays', {
+      calendar_id: v1.id,
+      base_version: 2,
+      holidays: [{ date: '2027-04-30', name: 'Giải phóng miền Nam' }],
+    });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ code: 'STALE_VERSION', details: { current_version: 2 } });
+    expect(await calendarState(customerId)).toEqual(before);
+  });
+
+  it('PUT /sla/holidays: id bản cũ vẫn 409 khi nội dung trùng bản mới nhất (#154)', async () => {
+    const { customerId, v1 } = await createTwoVersions('Old Id Same Content Bank', baseHours);
+    const before = await calendarState(customerId);
+
+    const res = await send('put', '/api/v1/sla/holidays', {
+      calendar_id: v1.id,
+      base_version: 2,
+      holidays: [{ date: '2027-01-01', name: 'Tết Dương lịch' }],
+    });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ code: 'STALE_VERSION', details: { current_version: 2 } });
+    expect(await calendarState(customerId)).toEqual(before);
+  });
+
+  it('PUT /sla/calendars/:id: id bản cũ kèm base_version mới nhất -> 409, ngày lễ bản mới nhất còn nguyên (#154)', async () => {
+    const { customerId, v1 } = await createTwoVersions('Old Id Calendar Bank', baseHours);
+    const before = await calendarState(customerId);
+    expect(before.latestHolidays.map((h) => h.date)).toEqual(['2027-01-01']);
+
+    // Không gửi holidays: mã cũ sao danh sách rỗng của v1, làm mất ngày lễ của v2.
+    const res = await send('put', `/api/v1/sla/calendars/${v1.id}`, {
+      ...newHours,
+      base_version: 2,
+    });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ code: 'STALE_VERSION', details: { current_version: 2 } });
+    expect(await calendarState(customerId)).toEqual(before);
+  });
+
+  it('id mới nhất kèm base_version cũ -> 409 ở cả hai đường, không ghi gì (#154)', async () => {
+    // Mỗi đường một khách hàng: đường này ghi nhầm không được làm đường kia bị chặn thay.
+    const cal = await createTwoVersions('Old Version Calendar Bank', baseHours);
+    const hol = await createTwoVersions('Old Version Holidays Bank', baseHours);
+    const calBefore = await calendarState(cal.customerId);
+    const calRes = await send('put', `/api/v1/sla/calendars/${cal.v2.id}`, {
+      ...newHours,
+      base_version: 1,
+    });
+    const calAfter = await calendarState(cal.customerId);
+    const holBefore = await calendarState(hol.customerId);
+    const holRes = await send('put', '/api/v1/sla/holidays', {
+      calendar_id: hol.v2.id,
+      base_version: 1,
+      holidays: [{ date: '2027-04-30', name: 'Giải phóng miền Nam' }],
+    });
+    const holAfter = await calendarState(hol.customerId);
+
+    const stale = { code: 'STALE_VERSION', details: { current_version: 2 } };
+    expect({ calendar: calRes.status, holidays: holRes.status }).toEqual({
+      calendar: 409,
+      holidays: 409,
+    });
+    expect(calRes.body).toMatchObject(stale);
+    expect(holRes.body).toMatchObject(stale);
+    expect(calAfter).toEqual(calBefore);
+    expect(holAfter).toEqual(holBefore);
+  });
+
+  it('[Hồi quy] id và base_version mới nhất vẫn ghi được: sửa lịch giữ ngày lễ, sửa ngày lễ giữ giờ (#154)', async () => {
+    const { v2 } = await createTwoVersions('Latest Id Bank', baseHours);
+
+    const calRes = await send('put', `/api/v1/sla/calendars/${v2.id}`, {
+      ...newHours,
+      base_version: 2,
+    });
+    expect(calRes.status).toBe(200);
+    const v3 = calRes.body as WorkCalendarResponse;
+    expect(v3).toMatchObject({ ...newHours, version: 3 });
+    expect(v3.holidays.map((h) => h.date)).toEqual(['2027-01-01']);
+
+    const holRes = await send('put', '/api/v1/sla/holidays', {
+      calendar_id: v3.id,
+      base_version: 3,
+      holidays: [{ date: '2027-04-30', name: 'Giải phóng miền Nam' }],
+    });
+    expect(holRes.status).toBe(200);
+    const v4 = holRes.body as WorkCalendarResponse;
+    expect(v4).toMatchObject({ ...newHours, version: 4 });
+    expect(v4.holidays.map((h) => h.date)).toEqual(['2027-04-30']);
   });
 });

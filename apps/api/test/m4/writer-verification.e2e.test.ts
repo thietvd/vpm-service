@@ -124,6 +124,7 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
     expectWriterVerificationSql(postCalSql, { beforeSql: /pg_advisory_xact_lock/i });
 
     // 4. PUT /sla/calendars/:id (verify BEFORE M4_CALENDAR_SCOPE_NS advisory lock)
+    let latestCalId = 0;
     const putCalSql = await captureTxSql(testApp.db, async () => {
       const res = await request(server)
         .put(`/api/v1/sla/calendars/${calId}`)
@@ -139,6 +140,7 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
           base_version: 1,
         });
       expect(res.status).toBe(200);
+      latestCalId = (res.body as { id: number }).id;
     });
     expectWriterVerificationSql(putCalSql, { beforeSql: /pg_advisory_xact_lock/i });
 
@@ -149,7 +151,7 @@ describe('M4 SLA & Calendar Writer Caller Verification (e2e)', { timeout: 25_000
         .set('Cookie', m4Writer.cookie)
         .set('X-CSRF-Token', m4Writer.csrfToken)
         .send({
-          calendar_id: calId,
+          calendar_id: latestCalId,
           base_version: 2,
           holidays: [{ date: '2026-09-02', name: 'Quốc khánh' }],
         });
