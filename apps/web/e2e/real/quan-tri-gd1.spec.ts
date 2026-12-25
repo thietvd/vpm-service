@@ -1,5 +1,10 @@
 import type { Locator, Page as PwPage } from '@playwright/test';
-import type { CatalogItemDto, ContactDto, Page } from '@vpm/shared';
+import {
+  type CatalogItemDto,
+  type ContactDto,
+  EQUIPMENT_SENSITIVE_FIELDS,
+  type Page,
+} from '@vpm/shared';
 import { expectExactIdSet, expectSafe } from '../helpers';
 import {
   listBranches,
@@ -10,7 +15,11 @@ import {
   saveAndClose,
 } from './customers.fixture';
 import { captureDownload } from './download.fixture';
-import { getEquipmentViaApi, openEquipmentDetail } from './equipment-detail.fixture';
+import {
+  getEquipmentViaApi,
+  openEquipmentDetail,
+  putBodyOfEquipment,
+} from './equipment-detail.fixture';
 import {
   afterEquipmentList,
   type EquipmentFilter,
@@ -27,7 +36,7 @@ import {
   uploadWorkbook,
 } from './excel.fixture';
 import { type ExcelCell, expect, readJson, type RealSession, test, WEB_ORIGIN } from './fixture';
-import { expectMenu, filterAuditOnScreen, matchesApi } from './gd1.fixture';
+import { expectMenu, expectNoTrace, filterAuditOnScreen, matchesApi } from './gd1.fixture';
 import {
   calendarComparable,
   fillHoliday,
@@ -961,7 +970,134 @@ test.describe('GĐ1: luồng quản trị trọn vẹn', () => {
         const [machineRows, contactRows] = await auditTotals(coordPage);
         expectSafe(machineRows > 0 && contactRows > 0, 'COORD phải thấy cả hai loại nhật ký');
       });
-      expectSafe(coordHeaders.length > 0, 'Phải đọc được tiêu đề tệp của COORD');
+
+      await test.step('19: ADMIN chuyển máy 1 sang Trạm Khác, xuất Excel đủ giá', async () => {
+        const readMachine = () =>
+          safely(
+            () => getEquipmentViaApi(apiCall, adminSession, machine1.id),
+            'Không đọc được máy 1',
+          );
+        await withLiveServers(() => openEquipmentDetail(page, machine1.id));
+        const original = await readMachine();
+        const write = await saveOnce(admin, 'PUT', '/equipment/:id', async () => {
+          const dialog = await openDialogBy(page, button(page, 'Sửa thiết bị'), 'Sửa thiết bị');
+          await pickOption(page, dialog, 'Trạm', stations.other.name);
+          await saveAndClose(dialog);
+        });
+        const sent = JSON.parse(write.body ?? '{}') as Record<string, unknown>;
+        expectSafe(
+          sent['station_id'] === stations.other.id &&
+            [...EQUIPMENT_SENSITIVE_FIELDS, 'bios_password'].every((key) => !(key in sent)),
+          'Thân PUT phải mang trạm mới và không có khóa giá hay BIOS',
+        );
+        const moved = await readMachine();
+        expectSafe(
+          JSON.stringify(putBodyOfEquipment(moved)) ===
+            JSON.stringify(
+              putBodyOfEquipment(original, {
+                station_id: stations.other.id,
+                base_version: moved.version,
+              }),
+            ),
+          'Ngoài trạm, mọi giá trị thường của máy 1 phải giữ nguyên',
+        );
+        expectSafe(
+          moved.customer_id === customer.id &&
+            moved.branch_id === branch.id &&
+            moved.sla_level_id === level.id &&
+            moved.contacts.map(({ id }) => id).join() === String(contact.id),
+          'Khách hàng, chi nhánh, mức SLA và liên hệ phải giữ nguyên',
+        );
+
+        await afterEquipmentList(page, {}, 1, () =>
+          withLiveServers(async () => {
+            await page.goto('/thiet-bi');
+          }),
+        );
+        const rows = await exportOnScreen(page, readWorkbook);
+        const fileSerials = columnValues(rows, 'Số seri (S/N)');
+        expectExactIdSet(fileSerials, serials, 'S/N trong tệp của ADMIN');
+        const at = fileSerials.indexOf(serials[0]);
+        expectSafe(
+          PRICE_HEADERS.every(
+            (header, index) => columnValues(rows, header)[at] === String(PRICES[index]),
+          ),
+          'Bốn giá của máy 1 phải đúng số đã nhập',
+        );
+        expectSafe(
+          (rows[0] ?? [])
+            .map(String)
+            .filter((header) => !PRICE_HEADERS.some((price) => price === header))
+            .join('|') === coordHeaders.join('|'),
+          'Tệp của COORD phải bằng tệp của ADMIN bỏ đúng bốn cột giá',
+        );
+      });
+
+      await test.step('20: COORD chỉ còn thấy máy 2', async () => {
+        await openCoordList([machine2.id]);
+        await expectAdminSeesAll();
+      });
+
+      await test.step('21: COORD mở URL cũ của máy 1 thì không thấy gì', async () => {
+        const [response] = await safely(
+          () =>
+            withLiveServers(() =>
+              Promise.all([
+                coordPage.waitForResponse(
+                  (res) =>
+                    res.request().method() === 'GET' &&
+                    new URL(res.url()).pathname === `/api/v1/equipment/${machine1.id}`,
+                ),
+                coordPage.goto(`/thiet-bi/${machine1.id}`),
+              ]),
+            ),
+          'Trang phải đọc máy theo URL cũ',
+        );
+        expect(response.status(), 'Máy ngoài phạm vi phải trả 404').toBe(404);
+        await expectState(
+          coordPage.getByText('Không tìm thấy dữ liệu yêu cầu.', { exact: true }),
+          'visible',
+          'Câu báo không tìm thấy',
+        );
+        await coordPage.waitForLoadState('networkidle');
+        await expectNoTrace(
+          coordPage,
+          [serials[0], `TM1-${suffix}`],
+          'Trang không được còn S/N hay mã máy của máy 1',
+        );
+      });
+
+      await test.step('22: COORD không còn thấy nhật ký của máy 1', async () => {
+        const [machineRows, contactRows] = await auditTotals(coordPage);
+        expectSafe(machineRows === 0 && contactRows === 0, 'COORD phải thấy tổng 0 ở cả hai');
+        const [adminMachineRows, adminContactRows] = await auditTotals(page);
+        expectSafe(
+          adminMachineRows > 0 && adminContactRows > 0,
+          'ADMIN vẫn thấy cả hai loại nhật ký',
+        );
+      });
+
+      await test.step('23: COORD xuất Excel chỉ có máy 2', async () => {
+        await openCoordList([machine2.id]);
+        const rows = await exportOnScreen(coordPage, readWorkbook);
+        expectExactIdSet(
+          columnValues(rows, 'Số seri (S/N)'),
+          [serials[1]],
+          'S/N trong tệp của COORD',
+        );
+        await expectAdminSeesAll();
+      });
+
+      await test.step('24: ADMIN đếm lại dữ liệu', async () => {
+        expect(await readTotals(apiCall, adminSession)).toEqual({
+          stations: before.stations + 3,
+          users: before.users + 3,
+          teams: before.teams + 1,
+          customers: before.customers + 1,
+          slaLevels: before.slaLevels + 1,
+          equipment: before.equipment + 3,
+        });
+      });
     } finally {
       await closeSafely(coordContext);
     }
