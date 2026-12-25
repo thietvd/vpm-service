@@ -80,4 +80,4 @@ T02-01, 02, 03, 06 phải xanh cả trên PGlite lẫn PostgreSQL.
 
 ## Bằng chứng trong PR
 
-Dòng `FAIL` của T02-02 đến 05, 07; `pnpm audit --prod`; log khởi động và tắt của `start:worker` trên PostgreSQL, hoặc ghi rõ chưa chạy được.
+Dòng `FAIL` của T02-02 đến 05, 07; `pnpm audit --prod`; log khởi động và tắt của `start:worker` trên PostgreSQL; bộ nhớ (RSS) của tiến trình nền và số kết nối CSDL khi rảnh, đo sau khi chạy 1 phút. Phần nào chưa chạy được thì ghi rõ.

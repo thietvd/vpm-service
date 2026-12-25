@@ -60,6 +60,7 @@ Tra trên npm, Context7 và OSV ngày 25/12/2026.
 - **Gói mới phải phát hành được ít nhất 7 ngày.** Task 02 đặt `minimumReleaseAge: 10080` (phút) trong `pnpm-workspace.yaml`. Đã thử với pnpm 10.34.10: chọn `@aws-sdk/client-s3` 3.1193.0 và `cron-parser` 5.10.7, thay cho hai bản mới ra ngày 23 và 24/12/2026. Không tắt cài đặt này để cài cho được.
 - `cron-parser` có bốn thông báo trên GitHub, đều cần biểu thức lịch hoặc tệp crontab từ người lạ. Đợt này không dùng việc theo lịch. Hai thông báo `GHSA-7jm7-f8vg-h8wf` và `GHSA-vh7f-3c46-hfp3` không ghi bản đã sửa, nên đợt 2.3 kiểm lại trước khi dùng lịch, và lịch chỉ lấy từ hằng số trong mã.
 - `pnpm audit` và OSV có thể sót như trên, nên thêm gói thì xem cả mục Security advisories trên GitHub. Người làm dán kết quả `pnpm audit --prod` vào PR.
+- **Ảnh hưởng đến hệ thống** (đo 25/12/2026): thêm 33 gói, khoảng 16 MB trên máy chủ; không thêm gì vào `apps/web`; không cần thêm dịch vụ hàng đợi; CSDL thêm tối đa 8 kết nối (K2). Bộ nhớ của tiến trình nền chưa đo, Task 02 đo.
 - **Đếm giờ làm việc: tự viết.** Hàm dưới 60 dòng, chỉ cộng giờ mở cửa từng ngày ở múi giờ cố định `+07:00`. Lịch của ta (giờ riêng thứ 7, ngày lễ theo từng lịch) có sẵn từ `CalendarsService`; dùng thư viện vẫn phải viết phần chuyển đổi. Chưa so từng thư viện trên npm.
 - Không thêm thư viện nào khác. Thấy cần thì dừng và hỏi.
 
