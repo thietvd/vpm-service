@@ -48,7 +48,7 @@ Giữ các đường dẫn đã có. Trang con dùng id nguyên dương 32-bit t
 | AD-03 | `/danh-muc` | `catalog.manage` | `nav:catalog` | 70 | 9 |
 | AD-04 | `/cau-hinh` | `settings.manage` | `nav:settings` | 80 | 9 |
 | AD-05 | `/nhat-ky` | `audit.view` | `nav:audit` | 110 | 6 |
-| AD-06 | `/nhom-ktv` | `team.manage` theo mục 8. `team.view` riêng chỉ cho phép đọc API nhóm theo phạm vi | `nav:teams` | 60 | 7B |
+| AD-06 | `/nhom-ktv` | `team.manage` theo mục 8. `team.view` riêng chỉ cho phép đọc API nhóm theo phạm vi | `nav:teams` | 55 | 7B |
 | CU-01 | `/khach-hang` | `customer.view`, COORD chỉ xem | `nav:customers` | 10 | 10 |
 | CU-02 | `/khach-hang/:id` | `customer.view`, COORD chỉ thêm, sửa liên hệ và không xem cấu hình | `nav:customerDetail` | – | 10 |
 | EQ-01 | `/thiet-bi` | `equipment.view` | `nav:equipment` | 20 | 12 |
@@ -4379,22 +4379,969 @@ Không còn câu hỏi nghiệp vụ.
 
 ### Task 15 – Kiểm thử liên màn và đối chiếu hai bản build
 
-**Vừa.** Sau 8B và 14. Không kiêm issue sửa lỗi ngoài phạm vi.
+**Đã đối chiếu `dev` tại `3655abd`** (25/12/2026), đủ mọi task phụ thuộc. Mã ở 5.1, 5.3, 5.4 đã biên dịch, qua eslint và `check:test-safety`. R1, R2, R8–R11 đã chạy xanh. Tập GET của 14 màn (ADMIN, COORD) đã đo trên trình duyệt. Các chuỗi cấm mới đã quét cả hai bản build. Số dòng ở mục 3 đọc ở `7d1f988`, có thể xê dịch: tìm theo tên hàm.
 
-**Tệp được sửa** `e2e/real/{quan-tri-gd1,phan-quyen-gd1}.spec.ts`, `test/build-no-mock.test.ts`, `routes/management.test.tsx`. Bằng chứng và báo cáo ở issue, PR.
+**Quyết định của chủ dự án 23/12/2026 áp cho task này:**
 
-**Kiểm thử viết trước**
+- **QĐ1.** EQ-01, EQ-02 không có ô giá (xem, tạo, sửa). Bốn giá chỉ nằm ở CSDL và tệp Excel, quyền xem như cũ. Ca Q3, Q5.
+- **QĐ2.** Chặn hai người ghi đè khi sửa máy và liên hệ của máy, 409 `STALE_VERSION`. Ca P12b, P12c.
+- **QĐ3.** PUT không gửi giá thì giữ nguyên, `null` mới xóa. Ca Q5.
+- **QĐ4.** Máy đang gắn mức SLA đã ngừng vẫn sửa được ô khác, chỉ cấm gán mới. Ca Q6.
 
-1. Lập bảng kỳ vọng độc lập theo 15 dòng route, đối chiếu khóa và thứ tự menu (kể cả màn không lên menu), tiêu đề, quyền mở thẳng, nội dung và API phát ra cho từng màn ở cả hai ngôn ngữ. Bỏ một route, bỏ điều kiện quyền hoặc để lẫn trang mẫu phải làm kiểm thử đỏ. Không sinh kỳ vọng từ chính danh sách route đang kiểm. Đối chiếu `authRoutes`, `accountRoutes` và `managementRoutes` với bảng độc lập. Thử cả id sai, đường dẫn nhập tĩnh và `/thiet-bi/moi` không tồn tại.
-2. Qua UI thật, ADMIN tạo trạm cha và con, tạo người dùng và trưởng nhóm, cấp lại mật khẩu. COORD đổi mật khẩu bắt buộc, đổi trưởng nhóm trạm con. ADMIN lập khách hàng, chi nhánh, mức SLA, lịch có lễ, gán dòng máy, chạy thử và nhập máy. COORD vào CU-01 chỉ xem, thêm và sửa liên hệ ở CU-02 mà không thấy hay tải cấu hình, gắn liên hệ, lọc máy, xuất Excel, đọc nhật ký. Đối chiếu thay đổi sau tải lại và số ghi với dữ liệu dựng ban đầu.
-3. ADMIN chuyển máy ra ngoài phạm vi. COORD tải lại danh sách, mở URL cũ, xem nhật ký và xuất lại. Không còn dòng hoặc số đếm của máy. Kiểm đăng xuất, đổi người, Back và hai tab. Thử vai trò tự tạo không cùng bộ quyền với vai trò mặc định. Kiểm Q4 khi thiếu quyền đọc nguồn, Q5 trên PUT tùy chọn và hai vế `username` dạng email theo `user.manage` trên AD-05. Thêm ca giữ cùng user id, rút quyền hoặc thu hẹp trạm khi hộp thoại đang mở, kích hoạt đọc lại phiên qua 403 `FORBIDDEN` hoặc trở lại tab sau mốc kiểm phiên và kiểm phản hồi chậm không phục hồi dữ liệu. Kiểm Back ở CU-01, EQ-01 và dùng `makeWorkbook`, `readWorkbook` của Task 14 cho nhập, xuất.
-4. Mở bản thường không có MSW, tài khoản mẫu, ảnh mẫu, màn chỉ xem hoặc API ticket. Build demo và đi lại luồng thư → giao → KTV xử lý, ký → điều phối xem → ngân hàng ký, cả nhánh trả lại. Bảo toàn các ca của #61.
+QĐ2, QĐ3, QĐ4 (phần PUT) đã có trên `dev` từ 13V (#167).
 
-**Làm** Bổ sung các ca liên màn và kiểm ranh giới build. Dùng dữ liệu tự dựng mới mỗi lần. Có lỗi ở màn nào thì trưởng nhóm giao lại đúng task hoặc mở issue sửa riêng. Không thay đổi kết quả mong đợi cho khớp lỗi.
+**Quyết định của chủ dự án 24/12/2026 áp cho task này:**
 
-**Bẫy** Ca đã xanh trên mã gộp là hồi quy. Chứng minh phép kiểm bằng tình huống đối chứng sai. Không dùng MSW cho bản thật, không dùng cookie ADMIN cho bước COORD. Không dùng lại `dist/` demo để nghiệm thu bản thường.
+- **QĐ-a.** Nhập Excel: máy đang gắn mức SLA đã ngừng mà ô mức SLA để trống thì cho qua, giữ nguyên mức; ô ghi đúng tên mức đã ngừng mà máy **đang gắn** cũng cho qua (chốt thêm 24/12/2026). Gán mới mức đã ngừng vẫn `SLA_LEVEL_INVALID`. Đã có trên `dev` (13N, #173). Ca Q6.
+- **QĐ-b.** Nhật ký của máy hiện giá cũ và mới cho người có quyền xem giá. Ca Q5, bẫy 14.
+- **QĐ-d.** Tệp có dòng lỗi thì mặc định dừng, không nhập dòng nào. Ca Q2.
+- **QĐ-f.** KTV và trưởng nhóm KTV: giai đoạn 1 chưa được xem nhật ký và xuất dữ liệu. Ca P1c.
+- **#154, phương án A.** Lịch chỉ sửa được từ bản mới nhất, `id` của bản cũ trả 409 `STALE_VERSION`. Ca Q1 bước 9, bẫy 17.
+- QĐ-c (nhập Excel ghi đè, hộp xác nhận nói rõ) do ca 14-N11, 14-E15 giữ. QĐ-e (nhật ký khi xuất tệp có giá) đã có trên `dev` (#171, PR #182). Task 15 không thêm ca cho hai quyết định này.
 
-**Kiểm tra xong** Chạy riêng `pnpm --filter @vpm/web e2e:real quan-tri-gd1.spec.ts phan-quyen-gd1.spec.ts`, sau đó chạy B từ đầu. **Ảnh** Mỗi màn có ít nhất một ảnh ở 1440×900 và một ảnh ở 390×844 trên bản thường cuối đợt. Ghi màn, vai trò và ngôn ngữ. Trưởng nhóm tự đi lại hai luồng và kiểm ảnh.
+Độ khó **Vừa**. Sau 8B và 14. Không kiêm issue sửa lỗi ngoài phạm vi. Task này chỉ viết kiểm thử, **không sửa mã màn hay máy chủ**.
+
+#### 0. Tách PR
+
+Hai PR nối tiếp. Mỗi tệp thuộc đúng một PR.
+
+| PR | Tệp | Nội dung | Vì sao tách |
+|---|---|---|---|
+| **15A** | `apps/web/src/routes/management.test.tsx` (tạo mới), `apps/web/test/build-no-mock.test.ts`, `apps/web/e2e/real/gd1.fixture.ts` (tạo mới), `apps/web/e2e/real/phan-quyen-gd1.spec.ts` (tạo mới) | Bảng 15 màn, cách ly bản build, phân quyền, đổi phiên, phản hồi muộn | Soát theo góc quyền và bảo mật |
+| **15B** | `apps/web/e2e/real/quan-tri-gd1.spec.ts` (tạo mới) | Luồng quản trị trọn vẹn, chuyển máy, Excel, ảnh cuối đợt | Soát theo góc nghiệp vụ. Dùng `gd1.fixture.ts` của 15A |
+
+Không để tệp spec này nhập từ tệp spec kia, vì Playwright sẽ chạy lại cả ca của tệp được nhập.
+
+#### 1. Đọc trước
+
+- Cùng tệp này: bảng route (38–58), Q3–Q5 (67–69), "Ràng buộc chung" (75–87), quy ước (286–353), "Điểm cần soát", "Xong đợt khi".
+- Đặc tả mục 3.1–3.3, 5.3.1, 8, 9.2, 13.4 và D37, D38, D45–D49, D52–D54.
+- `AGENTS.md` mục 5, 6. `REVIEW.md`.
+- Mã kiểm thử đang có, dùng lại chứ không viết lại: `e2e/real/fixture.ts`, `users.fixture.ts`, `teams.fixture.ts`, `audit.fixture.ts`; `customers.fixture.ts`; `sla.fixture.ts` (SLA-01); `equipment.fixture.ts`; `equipment-detail.fixture.ts`; `download.fixture.ts`; `excel.fixture.ts`.
+
+#### 2. Hiện trạng
+
+| Yêu cầu của task | Đã có trên `dev` | Task 15 còn phải làm |
+|---|---|---|
+| Đối chiếu route, menu, quyền | `route-access.test.ts` dùng **mảng giả** `SAMPLE_MANAGEMENT_ROUTES` (dòng 11–53), không kiểm danh sách thật | Bảng 15 dòng viết tay, so với route thật |
+| Đường demo và id sai ra "Không tìm thấy trang" | `route.spec.ts:122–137` | Đường nhập tĩnh, `/thiet-bi/moi`, id sai của cả hai màn chi tiết |
+| Chuyển máy, nhật ký theo trạm hiện tại | `audit.spec.ts:148–577` (chuyển bằng API) | Chuyển **qua màn EQ-02**, rồi kiểm EQ-01, URL cũ, nhật ký, Excel trong cùng một ca |
+| Che `username` dạng email | `audit.spec.ts:579–720`, `:849` | Một ca gộp hai vế trong cùng dữ liệu, `[Hồi quy]` |
+| Mật khẩu tạm, cấp lại, buộc đổi | `users.spec.ts:297–402` | Dùng trong luồng dài, không kiểm lại chi tiết |
+| COORD đổi trưởng nhóm | `teams.spec.ts:943–994` | Dùng trong luồng dài |
+| Bản thường không có mã demo | `build-no-mock.test.ts` 7 ca, và ca 13-N1 của 13B | Thêm chuỗi còn thiếu, thêm ca chứng minh phép kiểm còn hiệu lực |
+| Hai người cùng sửa máy, liên hệ của máy | Máy chủ: `apps/api/test/m3/record-version.e2e.test.ts:208–399`. Trên màn: 13-E11 | Hai **người khác nhau** trong hai context, kiểm cả nhật ký |
+| Giá nhập từ Excel còn nguyên sau khi sửa trên màn | 13-E6, 14-E9 | Đi trọn EQ-03 → EQ-02 → EQ-01 trong luồng nhiều vai trò, `[Hồi quy]` |
+| Luồng demo thư → giao → KTV → ký → điều phối → ngân hàng | `luong-tron-ven.spec.ts:23` | Chỉ chạy lại, trưởng nhóm đi lại bằng tay |
+| Demo nhánh trả lại | `duyet-ky.spec.ts:635` (ngân hàng trả lại, KTV gửi lại không ký lại), `:753` (điều phối trả lại), `ktv.spec.ts:511` | Chỉ chạy lại |
+
+#### 3. Hợp đồng đã kiểm và chỗ lệch
+
+##### 3.1. Hợp đồng
+
+| Hợp đồng | Chỗ kiểm |
+|---|---|
+| `managementRoutes` gộp mọi `routes/management/*.tsx`, sắp theo **tên tệp**, không theo thứ tự menu | `apps/web/src/routes/management.tsx:22–36` |
+| Menu sắp theo `nav.order`, bằng nhau thì theo `path`. `/tai-khoan` thêm cứng, thứ tự 120 | `apps/web/src/layout/nav-items.ts:120–148` |
+| Route tĩnh xét trước `:id`. Id hợp lệ là số nguyên 1 tới 2147483647, không có số 0 đứng đầu | `apps/web/src/routes/route-access.ts:6, 20–26, 112–129` |
+| Route lạ hiện `NotFoundPage`, thiếu quyền hiện `NoAccessPage`; cả hai không dựng màn | `apps/web/src/router.tsx:364–375` |
+| Tiêu đề tab là `<nhãn> – <tên ứng dụng>` | `apps/web/src/router.tsx:94–131` |
+| Đăng xuất **thay** mục lịch sử đang đứng bằng `/dang-nhap` | `apps/web/src/router.tsx:288–290` |
+| Đổi quyền hoặc trạm của cùng người: hủy truy vấn, xóa bộ nhớ đệm, dựng lại cả cây (`key={scopeSeq}`) | `SessionProvider.tsx:103–117, 206–219`, `router.tsx:341` |
+| 403 `FORBIDDEN` làm trang đọc lại `/me`. **404 thì không** | `SessionProvider.tsx:402–411` |
+| Trở lại tab chỉ đọc lại `/me` khi lần kiểm trước cách từ 60 giây | `SessionProvider.tsx:29, 384–393` |
+| Hai tab báo nhau qua `BroadcastChannel` khi đăng nhập, đăng xuất, đổi người | `SessionProvider.tsx:372–382` |
+| Ngôn ngữ của bản thường theo `me.locale` | `SessionProvider.tsx:119–126` |
+| Mỗi ca e2e thật có CSDL mới, `adminSession` và người do `loginWithPermissions` tạo ở context riêng | `e2e/real/fixture.ts:708–724, 814–915` |
+| Quyền mặc định của COORD: `customer.view, contact.manage, equipment.view, team.view, team.manage, audit.view`. TEAM_LEAD: `team.view`. ENG, CUSTOMER_SIGNER: không có | `apps/api/src/migrations/0004_seed_initial_roles.sql:10–24` |
+| `GET /customers/:id/config` cần `customer.manage` | `customers.controller.ts:146–147` |
+| `PUT /equipment/:id/contacts` cần `contact.manage`, không cần `equipment.manage` | `equipment.controller.ts:192–193` |
+| `GET /equipment/:id/tickets` có thật, cần `equipment.view` | `equipment.controller.ts:212–213` |
+| Nhật ký của máy, module, liên hệ máy lọc theo trạm **hiện tại** của máy | `M3/equipment-audit-scope.service.ts:14–34` |
+| Xuất Excel: cột BIOS không bao giờ có, bốn cột giá chỉ có khi đủ `equipment.view_sensitive` | `m3-equipment/import-columns.ts:53–63`, `equipment-export.service.ts:73, 111–117` |
+| Cột bắt buộc khi nhập máy: `Số seri (S/N)`, `Khách hàng`, `Trạm dịch vụ` | `import-columns.ts:12, 18, 22` |
+| Model `CM200` chưa có dòng, `I60XL` thuộc dòng `VTM` | `0011_seed_m3_equipment_catalog.sql:9, 25` |
+| `PUT /equipment/:id` bắt buộc `base_version`; DTO máy có `version` | `schemas/equipment.ts:162–164, 225`, `equipment.service.ts:919` |
+| `PUT /equipment/:id/contacts` bắt buộc `base_contact_ids`, so **tập liên hệ** lúc mở hộp với tập hiện tại, không dùng `version` của máy; lệch thì 409 `STALE_VERSION` | `schemas/equipment.ts:170–174`, `equipment.service.ts:1230`, `common/record-version.ts:25–35` |
+| PUT bỏ khóa giá thì giữ, `null` thì xóa | `apps/api/test/m3/sensitive.e2e.test.ts:1476` |
+| PUT giữ được mức SLA đã ngừng đang gắn, gán mới thì 422 | `equipment.service.ts:956–959`, `apps/api/test/m3/equipment.e2e.test.ts:993` |
+| Nhập Excel để trống ô mức SLA, hoặc ghi đúng tên mức đã ngừng mà máy đang gắn: giữ mức, không báo lỗi. Gán mới mức đã ngừng: `SLA_LEVEL_INVALID` | `equipment-import.service.ts:724`, ca 14-E14 |
+| `PUT /sla/calendars/:id`, `PUT /sla/holidays`: mỗi lần đổi sinh bản mới có `id` mới. So cả `id` lẫn `base_version` với bản mới nhất, lệch thì 409 `STALE_VERSION` | `calendars.service.ts`: `assertBaseIsLatest` (187, 490, 605) |
+| `GET /audit` cần `audit.view`, `GET /equipment/export` và `GET /equipment/:id/log` cần `equipment.view`. TEAM_LEAD, ENG không có quyền nào trong số đó | `audit.controller.ts:43`, `equipment.controller.ts:98–99, 202–203`, `0004_seed_initial_roles.sql:10–24` |
+
+##### 3.2. Chỗ lệch giữa kế hoạch và mã
+
+| # | Kế hoạch viết | Mã thật | Cách xử lý |
+|---|---|---|---|
+| L1 | `routes/management.test.tsx` là tệp **được sửa** | Tệp **chưa tồn tại** | Task 15 tạo mới. Dự án `jsdom` nhận `src/**/*.test.tsx` (`vitest.config.ts:36`) |
+| L2 | AD-06 thứ tự menu **60** | Mã đặt **55** (`routes/management/teams.tsx:24`) | Kiểm **thứ tự các mục**, không kiểm con số. Bảng route đã sửa thành 55 |
+| L3 | Task 13 gọi `GET /equipment/:id/tickets` | `build-no-mock.test.ts:62` cấm mọi chuỗi `/tickets` trong bản thường, nên `test:build` **đỏ ngay ở Task 13** | Đã xử lý: nháp Task 13 đưa phép kiểm phân biệt vào PR 13B (ca 13-N1). Task 15 không làm lại, chỉ dùng hàm đó ở ca B4 |
+| L4 | "Không có màn chỉ xem" trong bản thường | Mọi tệp dịch đều được gộp (`i18n/index.ts:7–11`), nên **chữ** của `samples.json` có trong bản thường | Kiểm theo **module** `/src/pages/samples/`, `/src/routes/samples.tsx` (đã có ở `build-no-mock.test.ts:179–193`), không kiểm theo chữ |
+| L5 | "Đối chiếu hai bản build" | `e2e:real` dựng bằng `--mode e2e-real`, còn `test:build` dựng `production` | Hai chế độ chỉ khác `envDir` (`vite.config.ts:130`), `VITE_MOCK_API` đều là `'0'` (`:137`). Ghi rõ trong báo cáo, không coi là một bản |
+| L6 | Đặc tả 3.3 cho TEAM_LEAD, ENG xem nhật ký và xuất dữ liệu trong phạm vi | Mục 8 AD-05 chỉ ghi ADMIN, COORD; dữ liệu gốc không cấp quyền | Kỳ vọng theo mục 8 và dữ liệu gốc, đúng QĐ-f. Đặc tả 3.3 đã sửa (#172) |
+| L7 | Ca hai người cùng sửa | Máy chủ và màn đều đã có trên `dev` | Viết P12b, P12c như bảng 10.3 |
+| L8 | Chặn ghi đè liên hệ của máy bằng phiên bản | `dev` dùng `base_contact_ids`, đã chốt | Ca P12c kiểm **qua màn** và dữ liệu cuối, không dựng thân PUT. Đối chứng của P12c dựa trên `assertBaseIdSet` |
+| L9 | QĐ4 áp cho cả nhập Excel | Đã đủ: #167 cho PUT, #173 cho nhập Excel | Ca Q6 viết được ngay |
+
+Bổ sung cho 3.1: đổi vai trò hoặc trạm của một người **không** kết thúc phiên; chỉ khóa và cấp lại mật khẩu mới kết thúc (`users.service.ts:1215–1216, 1314`). Nhờ vậy ca "giữ cùng user id, rút quyền" chạy được trên API thật.
+
+#### 4. Tệp
+
+| Tệp | Loại | PR | Trách nhiệm |
+|---|---|---|---|
+| `apps/web/src/routes/management.test.tsx` | Tạo | 15A | Bảng 15 màn viết tay, hàm so, các đầu vào sai |
+| `apps/web/test/build-no-mock.test.ts` | Sửa | 15A | Thêm chuỗi cấm, kiểm module đủ màn, kiểm phép quét còn hiệu lực. Phần `/tickets` đã có từ 13B |
+| `apps/web/e2e/real/gd1.fixture.ts` | Tạo | 15A | Hàm dùng chung của hai spec |
+| `apps/web/e2e/real/phan-quyen-gd1.spec.ts` | Tạo | 15A | Ca P1–P13 |
+| `apps/web/e2e/real/quan-tri-gd1.spec.ts` | Tạo | 15B | Ca Q1–Q6 |
+
+**Phụ thuộc:** mọi task trước đã có trên `dev`. 15B sau 15A.
+**Không đụng:** mã trong `src/` ngoài tệp kiểm thử, `apps/api/**`, `packages/**`, các spec của task khác, spec demo.
+
+#### 5. Mã đã chốt
+
+##### 5.1. `src/routes/management.test.tsx`
+
+Bảng dưới chép tay từ bảng route của kế hoạch. **Không** sinh từ `managementRoutes`, không nhập từ tệp nào của `src/routes/`.
+
+```tsx
+import { PERMISSIONS, type MeDto, type Permission } from '@vpm/shared';
+import type { RouteObject } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import i18n from '../i18n';
+import { getNavItems } from '../layout/nav-items';
+import { accountRoutes } from './account';
+import { authRoutes } from './auth';
+import { managementRoutes, type ManagementRoute, type ManagementRouteAccess } from './management';
+import { canEnter, isKnownRoute } from './route-access';
+
+interface ExpectedScreen {
+  code: string;
+  path: string;
+  /** Rỗng: màn không thuộc nhóm route quản trị. Nhiều quyền: chỉ cần có một. */
+  anyOf: readonly Permission[];
+  source: 'auth' | 'account' | 'management';
+  titleKey: string;
+  inMenu: boolean;
+  vi: string;
+  en: string;
+}
+
+const EXPECTED_SCREENS: readonly ExpectedScreen[] = [
+  { code: 'AUTH-01', path: '/dang-nhap', anyOf: [], source: 'auth', titleKey: 'nav:login', inMenu: false, vi: 'Đăng nhập', en: 'Sign in' },
+  { code: 'AUTH-02', path: '/tai-khoan', anyOf: [], source: 'account', titleKey: 'nav:account', inMenu: true, vi: 'Tài khoản', en: 'Account' },
+  { code: 'AD-01', path: '/nguoi-dung', anyOf: ['user.manage', 'role.manage'], source: 'management', titleKey: 'nav:users', inMenu: true, vi: 'Người dùng', en: 'Users' },
+  { code: 'AD-02', path: '/tram', anyOf: ['station.manage'], source: 'management', titleKey: 'nav:stations', inMenu: true, vi: 'Trạm dịch vụ', en: 'Service stations' },
+  { code: 'AD-03', path: '/danh-muc', anyOf: ['catalog.manage'], source: 'management', titleKey: 'nav:catalog', inMenu: true, vi: 'Danh mục', en: 'Catalogs' },
+  { code: 'AD-04', path: '/cau-hinh', anyOf: ['settings.manage'], source: 'management', titleKey: 'nav:settings', inMenu: true, vi: 'Cấu hình hệ thống', en: 'System settings' },
+  { code: 'AD-05', path: '/nhat-ky', anyOf: ['audit.view'], source: 'management', titleKey: 'nav:audit', inMenu: true, vi: 'Nhật ký thao tác', en: 'Audit log' },
+  { code: 'AD-06', path: '/nhom-ktv', anyOf: ['team.manage'], source: 'management', titleKey: 'nav:teams', inMenu: true, vi: 'Nhóm KTV', en: 'Technician teams' },
+  { code: 'CU-01', path: '/khach-hang', anyOf: ['customer.view'], source: 'management', titleKey: 'nav:customers', inMenu: true, vi: 'Khách hàng', en: 'Customers' },
+  { code: 'CU-02', path: '/khach-hang/:id', anyOf: ['customer.view'], source: 'management', titleKey: 'nav:customerDetail', inMenu: false, vi: 'Chi tiết khách hàng', en: 'Customer detail' },
+  { code: 'EQ-01', path: '/thiet-bi', anyOf: ['equipment.view'], source: 'management', titleKey: 'nav:equipment', inMenu: true, vi: 'Thiết bị', en: 'Equipment' },
+  { code: 'EQ-02', path: '/thiet-bi/:id', anyOf: ['equipment.view'], source: 'management', titleKey: 'nav:equipmentDetail', inMenu: false, vi: 'Chi tiết thiết bị', en: 'Equipment detail' },
+  { code: 'EQ-03', path: '/thiet-bi/nhap', anyOf: ['equipment.manage'], source: 'management', titleKey: 'nav:equipmentImport', inMenu: true, vi: 'Nhập thiết bị', en: 'Import equipment' },
+  { code: 'SLA-01', path: '/sla', anyOf: ['sla.manage'], source: 'management', titleKey: 'nav:sla', inMenu: true, vi: 'Mức SLA', en: 'SLA levels' },
+  { code: 'SLA-02', path: '/lich-lam-viec', anyOf: ['sla.manage'], source: 'management', titleKey: 'nav:calendars', inMenu: true, vi: 'Lịch làm việc', en: 'Work calendars' },
+];
+
+/** Thứ tự menu của ADMIN, chép từ cột thứ tự của kế hoạch. */
+const EXPECTED_MENU: readonly string[] = [
+  '/khach-hang', '/thiet-bi', '/thiet-bi/nhap', '/nguoi-dung', '/tram', '/nhom-ktv',
+  '/danh-muc', '/cau-hinh', '/sla', '/lich-lam-viec', '/nhat-ky', '/tai-khoan',
+];
+
+interface ActualRoutes {
+  auth: readonly RouteObject[];
+  account: readonly RouteObject[];
+  management: readonly ManagementRoute[];
+}
+
+const REAL_ROUTES: ActualRoutes = {
+  auth: authRoutes,
+  account: accountRoutes,
+  management: managementRoutes,
+};
+
+function accessOf(access: ManagementRouteAccess): string {
+  return 'permission' in access
+    ? access.permission
+    : [...access.anyOfPermissions].sort().join('|');
+}
+
+function titleKeyOf(route: RouteObject): string | undefined {
+  return (route.handle as { titleKey?: string } | undefined)?.titleKey;
+}
+
+/** Mỗi chỗ sai một dòng. Mảng rỗng nghĩa là khớp hết. */
+function findMismatches(actual: ActualRoutes): string[] {
+  const problems: string[] = [];
+  for (const screen of EXPECTED_SCREENS) {
+    if (screen.source !== 'management') {
+      const found = actual[screen.source].filter((route) => route.path === screen.path);
+      if (found.length !== 1) problems.push(`${screen.code}: số route ${found.length}`);
+      else if (titleKeyOf(found[0]!) !== screen.titleKey) problems.push(`${screen.code}: sai tiêu đề`);
+      continue;
+    }
+    const found = actual.management.filter((route) => route.path === screen.path);
+    if (found.length !== 1) {
+      problems.push(`${screen.code}: số route ${found.length}`);
+      continue;
+    }
+    const route = found[0]!;
+    if (accessOf(route.access) !== [...screen.anyOf].sort().join('|')) problems.push(`${screen.code}: sai quyền`);
+    if (route.titleKey !== screen.titleKey) problems.push(`${screen.code}: sai tiêu đề`);
+    if ((route.nav !== undefined) !== screen.inMenu) problems.push(`${screen.code}: sai mục menu`);
+    if (route.nav && route.nav.labelKey !== screen.titleKey) problems.push(`${screen.code}: sai nhãn menu`);
+  }
+  const known = new Set(EXPECTED_SCREENS.map((screen) => screen.path));
+  for (const route of [...actual.auth, ...actual.account, ...actual.management]) {
+    if (route.path === undefined || !known.has(route.path)) problems.push(`Thừa route ${route.path ?? '(trống)'}`);
+  }
+  const menu = getNavItems(actual.management).map((item) => item.path);
+  if (menu.join(' ') !== EXPECTED_MENU.join(' ')) problems.push('Sai thứ tự menu');
+  return problems;
+}
+
+function makeMe(permissions: readonly Permission[]): MeDto {
+  return {
+    id: 1, username: 'nguoi.thu', full_name: 'Người Thử', email: null, phone: null, locale: 'vi',
+    must_change_password: false, roles: ['E2E_KHAC'], permissions: [...permissions],
+    stations: { all: true, ids: [] }, team_id: null, csrf_token: 'csrf',
+  };
+}
+
+const concrete = (path: string): string => path.replace(':id', '1');
+```
+
+Đã đối chiếu: `MeDto.roles`, `MeDto.permissions` là `string[]` (`schemas/me.ts:69–70`); `../i18n` xuất mặc định đối tượng i18next (`i18n/index.ts:71`), đọc chữ bằng `i18n.getFixedT('en')('nav:users')`.
+
+Trong `beforeEach` gọi `vi.stubEnv('VITE_MOCK_API', '0')`, trong `afterEach` gọi `vi.unstubAllEnvs()`. `managementRoutes` luôn được truyền tường minh nên không phụ thuộc bản demo.
+
+##### 5.2. `test/build-no-mock.test.ts`
+
+**Phép kiểm `/tickets`** đã có từ 13B: hàm `findTicketApiMatches(dir)` trong chính tệp này, chỉ cho `` `/equipment/${…}/tickets` `` viết liền trong một template literal. Ca bản thường đã gọi hàm này. Ca 13-N1 đã bắt tám mẫu sai, gồm cả `/tickets/export`. Task 15 **không** sửa hàm, không thêm mẫu, chỉ gọi lại ở ca B4.
+
+**Chuỗi cấm thêm vào `FORBIDDEN_STRINGS`:** `mockServiceWorker`, `ktv.mb1`, `ktv.mb2`, `anh-2.webp`, `anh-3.webp`, `anh-4.webp`, `/ticket/moi`. Đã quét ngày 25/12: bản thường không có chuỗi nào, bản demo có đủ cả bảy. Sáu chuỗi đầu chỉ có trong `src/mock/**` và tệp kiểm thử. Chuỗi `/ticket/moi` cũng nằm ở `getDemoRouteRules` (`route-access.ts`) và trình đóng gói bỏ nhánh đó ở bản thường. Sau này đỏ thì báo trưởng nhóm, không sửa `route-access.ts`.
+
+**Module phải có trong bản thường** (chống trường hợp quét một bản build rỗng):
+
+```ts
+const REQUIRED_ROUTE_MODULES = [
+  '/src/routes/management/audit.tsx',
+  '/src/routes/management/customers.tsx',
+  '/src/routes/management/equipment.tsx',
+  '/src/routes/management/equipment-detail.tsx',
+  '/src/routes/management/excel.tsx',
+  '/src/routes/management/settings.tsx',
+  '/src/routes/management/sla.tsx',
+  '/src/routes/management/teams.tsx',
+  '/src/routes/management/users.tsx',
+] as const;
+
+function findMissingModules(moduleIds: readonly string[]): string[] {
+  return REQUIRED_ROUTE_MODULES.filter((id) => !moduleIds.some((item) => item.endsWith(id)));
+}
+```
+
+Trong ca kiểm module (dòng 145–201), `expect(findMissingModules(bundledModules.map((m) => m.id))).toEqual([])`.
+
+**Chuỗi còn hiệu lực:** một chuỗi cấm mà bản demo cũng không có thì phép kiểm không còn bắt được gì.
+
+```ts
+const LIVE_IN_DEMO = [
+  '__mock', 'vpm-mock-db', 'dieuphoi.mb', 'nganhang.a', 'ktv.mb1', 'ktv.mb2',
+  'anh-1.webp', 'anh-2.webp', 'anh-3.webp', 'anh-4.webp', '/hop-thu', '/emails',
+  '/reports/tickets', 'ktv-bottom-nav', 'mockServiceWorker', '/ticket/moi',
+] as const;
+```
+
+Trong ca bản demo (dòng 228–255): mỗi chuỗi của `LIVE_IN_DEMO` xuất hiện trong `findForbiddenByteMatches(demoOutDir)`, và `findTicketApiMatches(demoOutDir).length` lớn hơn 0.
+
+##### 5.3. `e2e/real/gd1.fixture.ts`
+
+```ts
+import type { Locator, Page as PwPage } from '@playwright/test';
+import type { AuditLogDto, Page, Permission, RoleDto, UpdateUserInput, UserDto } from '@vpm/shared';
+import { expectSafe } from '../helpers';
+import { expect, fillSecret, type RealSession } from './fixture';
+import type { ApiCallFn } from './teams.fixture';
+import {
+  clickSafely, expectEventually, expectText, getUserViaApi, listRolesViaApi,
+  pickOption, putBodyOf, safely,
+} from './users.fixture';
+
+export interface ApiTrace {
+  gets: () => string[];
+  writes: () => string[];
+  clear: () => void;
+}
+
+/** Ghi phương thức và đường dẫn, bỏ query để không giữ chữ tìm kiếm. */
+export function traceApi(page: PwPage): ApiTrace {
+  let gets: string[] = [];
+  let writes: string[] = [];
+  page.on('request', (req) => {
+    const { pathname } = new URL(req.url());
+    if (!pathname.startsWith('/api/v1/')) return;
+    const path = pathname.slice('/api/v1'.length);
+    if (req.method() === 'GET') gets.push(path);
+    else writes.push(`${req.method()} ${path}`);
+  });
+  return {
+    gets: () => [...gets],
+    writes: () => [...writes],
+    clear: () => { gets = []; writes = []; },
+  };
+}
+
+/** Mẫu có `:id` khớp một số nguyên dương, `*` khớp đúng một đoạn. */
+export function matchesApi(pattern: string, path: string): boolean {
+  const want = pattern.split('/');
+  const got = path.split('/');
+  return (
+    want.length === got.length &&
+    want.every((part, i) =>
+      part === ':id' ? /^[1-9]\d*$/.test(got[i]!) : part === '*' ? got[i] !== '' : part === got[i],
+    )
+  );
+}
+
+export async function readMenu(page: PwPage): Promise<string[]> {
+  return safely(
+    async () =>
+      (await page.getByRole('navigation').getByRole('link').allInnerTexts()).map((text) => text.trim()),
+    'Không đọc được menu',
+  );
+}
+
+export async function expectMenu(page: PwPage, labels: readonly string[], label: string): Promise<void> {
+  await expectEventually(
+    async () => (await readMenu(page)).join('|') === labels.join('|'),
+    `${label}: sai menu`,
+  );
+}
+
+export async function expectTabTitle(page: PwPage, prefix: string, label: string): Promise<void> {
+  await expectEventually(
+    async () => (await page.title()).startsWith(`${prefix} – `),
+    `${label}: sai tiêu đề tab`,
+  );
+}
+
+export interface HeldResponse {
+  /** Máy chủ thật đã trả lời, trang chưa nhận. */
+  received: Promise<void>;
+  /** Giao phản hồi cho trang, đợi giao xong hoặc trang đã hủy yêu cầu. */
+  release: () => Promise<void>;
+}
+
+/** Giữ phản hồi THẬT của GET kế tiếp. Không dựng dữ liệu giả. */
+export async function holdNextGet(page: PwPage, apiPath: string): Promise<HeldResponse> {
+  const received = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  const delivered = Promise.withResolvers<void>();
+  let used = false;
+  await page.route(
+    (url) => url.pathname === `/api/v1${apiPath}`,
+    async (route) => {
+      if (used || route.request().method() !== 'GET') {
+        await route.fallback();
+        return;
+      }
+      used = true;
+      try {
+        const response = await route.fetch();
+        if (response.status() !== 200) throw new Error();
+        received.resolve();
+        await gate.promise;
+        await route.fulfill({ response }).catch(() => {}); // trang đã hủy thì không giao được
+      } catch {
+        received.reject(new Error('Phản hồi được giữ phải là 200 từ máy chủ thật'));
+        await route.abort().catch(() => {});
+      } finally {
+        delivered.resolve();
+      }
+    },
+  );
+  return {
+    received: received.promise,
+    release: async () => {
+      gate.resolve();
+      await delivered.promise;
+    },
+  };
+}
+
+/** Phải gọi `page.clock.install()` trước lần `goto` đầu tiên. Mốc kiểm phiên là 60 giây. */
+export async function returnToTabAfterIdle(page: PwPage): Promise<void> {
+  await page.clock.fastForward(61_000);
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+}
+
+export async function signOutFromHeader(page: PwPage): Promise<void> {
+  await clickSafely(
+    page.getByTestId('app-header').getByRole('button', { name: 'Đăng xuất', exact: true }),
+    'Đăng xuất',
+  );
+  await expectEventually(
+    () => Promise.resolve(new URL(page.url()).pathname === '/dang-nhap'),
+    'Đăng xuất phải về trang đăng nhập',
+  );
+}
+
+export async function signInOnScreen(page: PwPage, username: string, password: string): Promise<void> {
+  await fillSecret(page.getByLabel('Tên đăng nhập', { exact: true }), username, 'Tên đăng nhập');
+  await fillSecret(page.getByLabel('Mật khẩu', { exact: true }), password, 'Mật khẩu');
+  await clickSafely(page.getByRole('button', { name: 'Đăng nhập', exact: true }), 'Đăng nhập');
+}
+
+/** ADMIN sửa người dùng, chỉ đổi phần trong `patch`. */
+export async function patchUserViaApi(
+  apiCall: ApiCallFn,
+  adminSession: RealSession,
+  userId: number,
+  patch: Partial<UpdateUserInput>,
+): Promise<UserDto> {
+  const before = await getUserViaApi(apiCall, adminSession, userId);
+  const res = await apiCall(adminSession, 'PUT', `/users/${userId}`, { data: putBodyOf(before, patch) });
+  expect(res.status(), 'PUT /users/:id phải trả 200').toBe(200);
+  return safely(async () => (await res.json()) as UserDto, 'Không đọc được người dùng sau khi sửa');
+}
+
+/** ADMIN thay bộ quyền của vai trò mà người dùng đang mang. */
+export async function setRolePermissionsViaApi(
+  apiCall: ApiCallFn,
+  adminSession: RealSession,
+  roleCode: string,
+  permissions: readonly Permission[],
+): Promise<void> {
+  const role: RoleDto | undefined = (await listRolesViaApi(apiCall, adminSession)).find(
+    (item) => item.code === roleCode,
+  );
+  expectSafe(role !== undefined, 'Phải tìm thấy vai trò cần sửa');
+  const res = await apiCall(adminSession, 'PUT', `/roles/${role!.id}`, {
+    data: {
+      name_vi: role!.name_vi,
+      name_en: role!.name_en,
+      permissions: [...permissions],
+      base_version: role!.version,
+    },
+  });
+  expect(res.status(), 'PUT /roles/:id phải trả 200').toBe(200);
+}
+
+export async function auditTotalViaApi(
+  apiCall: ApiCallFn,
+  session: RealSession,
+  entity: string,
+  entityId: number,
+): Promise<number> {
+  const res = await apiCall(session, 'GET', `/audit?entity=${entity}&entity_id=${entityId}&page=1&page_size=50`);
+  expect(res.status(), 'GET /audit phải trả 200').toBe(200);
+  return safely(async () => ((await res.json()) as Page<AuditLogDto>).total, 'Không đọc được tổng nhật ký');
+}
+
+/** Lọc AD-05 theo thực thể và mã đối tượng, trả tổng đang hiện. */
+export async function filterAuditOnScreen(page: PwPage, entityLabel: string, entityId: number): Promise<void> {
+  await pickOption(page, page, 'Thực thể', entityLabel);
+  await fillSecret(page.getByLabel('Mã đối tượng', { exact: true }), String(entityId), 'Mã đối tượng');
+  await clickSafely(page.getByRole('button', { name: 'Lọc', exact: true }), 'Lọc');
+}
+
+export async function expectAuditTotal(page: PwPage, total: number, label: string): Promise<void> {
+  await expectText(page.getByTestId('audit-table-total'), `Tổng ${total} bản ghi`, label);
+}
+
+/** Không chuỗi nào còn trong trang, kho trình duyệt, URL hay lịch sử. */
+export async function expectNoTrace(page: PwPage, needles: readonly string[], label: string): Promise<void> {
+  const kept = await safely(
+    () =>
+      page.evaluate((items) => {
+        const places = [
+          document.documentElement.outerHTML,
+          JSON.stringify({ ...localStorage }),
+          JSON.stringify({ ...sessionStorage }),
+          window.location.href,
+          JSON.stringify(window.history.state),
+        ];
+        return items.some((item) => places.some((place) => place.includes(item)));
+      }, [...needles]),
+    'Không đọc được trang',
+  );
+  expectSafe(!kept, label);
+}
+
+/** Hộp thoại đang mở duy nhất. */
+export const openDialog = (page: PwPage): Locator => page.getByRole('dialog');
+```
+
+`RoleDto` và thân `PUT /roles/:id` đã đối chiếu `packages/shared/src/schemas/roles.ts:22–40`.
+
+Dùng lại, không viết mới: `setLocaleViaApi(apiCall, session, locale)` ở `sla.fixture.ts` (SLA-01); `openCustomersPage`, `openCustomerDetail`, `readCustomerRowIds`, `readCustomersTotal`, `openDialogBy`, `saveAndClose`, `getCustomer`, `customerPutBody` ở `customers.fixture.ts` (10A); `openEquipmentPage`, `readEquipmentRowIds`, `readEquipmentTotal`, `createEquipmentViaApi`, `listEquipmentViaApi` ở `equipment.fixture.ts`; `getEquipmentViaApi`, `putBodyOfEquipment`, `putEquipmentViaApi`, `openEquipmentDetail` ở `equipment-detail.fixture.ts`; fixture `makeWorkbook`, `readWorkbook` và kiểu `ExcelCell` ở `fixture.ts`, `captureDownload` ở `download.fixture.ts`; `openImportPage`, `chooseKind`, `uploadWorkbook`, `runCheck`, `confirmImport` ở `excel.fixture.ts` (`confirmImport` tự tích ô xác nhận của loại module); `openCalendarsPage`, `calendarRow`, `openCalendarDialog`, `fillHoliday`, `saveDialog`, `listCalendarsViaApi`, `getCalendarViaApi` ở `sla.fixture.ts` (SLA-02). `equipment.fixture.ts` cũng có `setLocale` làm cùng việc với `setLocaleViaApi`: chỉ dùng một hàm.
+
+##### 5.4. Kiểu và hàm riêng của hai spec
+
+`phan-quyen-gd1.spec.ts`:
+
+```ts
+type Locale = 'vi' | 'en';
+
+interface ScreenContract {
+  code: string;
+  /** Đường mở thẳng, id lấy từ dữ liệu dựng của ca. */
+  path: (ids: { customerId: number; equipmentId: number }) => string;
+  tab: Record<Locale, string>;
+  /** `null`: tiêu đề trang là tên khách hàng hoặc số máy, kiểm riêng. */
+  heading: Record<Locale, string> | null;
+  /** AD-03, AD-04 đang dùng cấp 2 (ghi ở #147), các màn khác cấp 1. */
+  headingLevel: 1 | 2;
+  /** GET bắt buộc phải phát ra. */
+  must: readonly string[];
+  /** GET tham chiếu được phép. Mọi GET ngoài `must`, `mayRead`, ALWAYS là lỗi. */
+  mayRead: readonly string[];
+}
+
+const ALWAYS: readonly string[] = ['/me', '/me/preferences'];
+
+/** Trả các đường GET không được phép. */
+function unexpectedGets(gets: readonly string[], screen: ScreenContract): string[];
+/** Trả các mẫu bắt buộc chưa thấy. */
+function missingGets(gets: readonly string[], screen: ScreenContract): string[];
+/** Mở màn, đợi tiêu đề và GET bắt buộc, rồi so tập GET. */
+async function checkScreen(
+  page: PwPage,
+  trace: ApiTrace,
+  screen: ScreenContract,
+  ids: { customerId: number; equipmentId: number },
+  locale: Locale,
+): Promise<void>;
+/** Mở thẳng màn không được phép: trang "Không có quyền", 0 GET ngoài `/me`. */
+async function checkNoAccess(page: PwPage, trace: ApiTrace, path: string, locale: Locale): Promise<void>;
+```
+
+Thân của bốn hàm:
+
+```ts
+function unexpectedGets(gets: readonly string[], screen: ScreenContract): string[] {
+  const allowed = [...ALWAYS, ...screen.must, ...screen.mayRead];
+  return gets.filter((path) => !allowed.some((pattern) => matchesApi(pattern, path)));
+}
+
+function missingGets(gets: readonly string[], screen: ScreenContract): string[] {
+  return screen.must.filter((pattern) => !gets.some((path) => matchesApi(pattern, path)));
+}
+
+async function checkScreen(
+  page: PwPage, trace: ApiTrace, screen: ScreenContract,
+  ids: { customerId: number; equipmentId: number }, locale: Locale,
+): Promise<void> {
+  trace.clear();
+  await page.goto(screen.path(ids));
+  await expectTabTitle(page, screen.tab[locale], screen.code);
+  if (screen.heading) {
+    const title = page.getByRole('heading', { level: screen.headingLevel }).first();
+    await expectText(title, screen.heading[locale], screen.code);
+  }
+  await expectEventually(
+    () => Promise.resolve(missingGets(trace.gets(), screen).length === 0),
+    `${screen.code}: thiếu GET bắt buộc`,
+  );
+  await page.waitForLoadState('networkidle');
+  expect(unexpectedGets(trace.gets(), screen), `${screen.code}: GET ngoài danh sách`).toEqual([]);
+  expect(trace.writes(), `${screen.code}: mở màn không được ghi`).toEqual([]);
+}
+
+async function checkNoAccess(page: PwPage, trace: ApiTrace, path: string, locale: Locale): Promise<void> {
+  trace.clear();
+  await page.goto(path);
+  const title = locale === 'vi' ? 'Không có quyền' : 'Access denied';
+  await expectText(page.getByRole('heading', { level: 1 }), title, 'Trang không có quyền');
+  await expectTabTitle(page, title, 'Trang không có quyền');
+  await page.waitForLoadState('networkidle');
+  expect(trace.gets().filter((item) => item !== '/me'), 'Màn bị chặn không được tải dữ liệu').toEqual([]);
+}
+```
+
+Đường GET không chứa dữ liệu cá nhân (đã bỏ query, chỉ còn id), nên so bằng `toEqual` được.
+
+`quan-tri-gd1.spec.ts`:
+
+```ts
+interface Totals { stations: number; users: number; teams: number; customers: number; slaLevels: number; equipment: number }
+
+async function readTotals(apiCall: ApiCallFn, adminSession: RealSession): Promise<Totals>;
+type ReadWorkbook = (file: Buffer) => Promise<ExcelCell[][]>;
+/** Bấm Xuất Excel ở EQ-01, đọc tệp từ bộ nhớ. `readWorkbook` là fixture nên phải truyền vào. */
+async function exportOnScreen(page: PwPage, readWorkbook: ReadWorkbook): Promise<ExcelCell[][]>;
+/** Giá trị của một cột theo tiêu đề, bỏ dòng đầu. */
+function columnValues(rows: readonly ExcelCell[][], header: string): string[];
+
+/** Chép tay từ `import-columns.ts:40–43`. */
+const PRICE_HEADERS = ['Giá niêm yết', 'Giá bán', 'Giá quyết toán', 'Giá vốn'] as const;
+/** Số tự dựng, khác nhau và không trùng số nào khác trên màn. */
+const PRICES = [71300001, 71300002, 71300003, 71300004] as const;
+/** Bốn giá của máy có S/N đã cho, theo thứ tự `PRICE_HEADERS`. Ô trống là `null`. */
+function pricesOf(rows: readonly ExcelCell[][], serialNo: string): (number | null)[];
+/** Vùng này có nhãn giá hoặc một trong bốn số giá. */
+async function hasPrice(scope: Locator): Promise<boolean>;
+/** Trong vùng này không có nhãn giá hay số giá nào. */
+async function expectNoPrice(scope: Locator, label: string): Promise<void>;
+```
+
+```ts
+async function readTotals(apiCall: ApiCallFn, adminSession: RealSession): Promise<Totals> {
+  const read = async (path: string): Promise<number> => {
+    const res = await apiCall(adminSession, 'GET', path);
+    expect(res.status(), 'GET đếm dữ liệu phải trả 200').toBe(200);
+    const body = await safely(async () => (await res.json()) as unknown, 'Không đọc được dữ liệu đếm');
+    return Array.isArray(body) ? body.length : (body as { total: number }).total;
+  };
+  return {
+    stations: await read('/stations'),
+    users: await read('/users?page=1&page_size=1'),
+    teams: await read('/teams'),
+    customers: await read('/customers?page=1&page_size=1'),
+    slaLevels: await read('/sla/levels'),
+    equipment: await read('/equipment?page=1&page_size=1'),
+  };
+}
+
+async function exportOnScreen(page: PwPage, readWorkbook: ReadWorkbook): Promise<ExcelCell[][]> {
+  const { file } = await captureDownload(page, '/equipment/export', () =>
+    clickSafely(page.getByRole('button', { name: 'Xuất Excel', exact: true }), 'Xuất Excel'),
+  );
+  return readWorkbook(file);
+}
+
+function pricesOf(rows: readonly ExcelCell[][], serialNo: string): (number | null)[] {
+  const at = columnValues(rows, 'Số seri (S/N)').indexOf(serialNo);
+  expectSafe(at >= 0, 'Tệp xuất phải có máy cần đọc');
+  return PRICE_HEADERS.map((header) => {
+    const value = columnValues(rows, header)[at] ?? '';
+    return value === '' ? null : Number(value);
+  });
+}
+
+async function hasPrice(scope: Locator): Promise<boolean> {
+  // Đọc cả giá trị ô nhập, vì `innerText` không có. Bỏ dấu phân cách nghìn trước khi so.
+  const text = await safely(
+    () =>
+      scope.evaluate((el) =>
+        [
+          el.textContent ?? '',
+          ...Array.from(el.querySelectorAll('input, textarea'), (item) =>
+            (item as HTMLInputElement | HTMLTextAreaElement).value),
+        ].join('\n'),
+      ),
+    'Không đọc được vùng cần kiểm giá',
+  );
+  const digits = text.replace(/(?<=\d)[.,\s](?=\d)/g, '');
+  return (
+    PRICE_HEADERS.some((item) => text.includes(item)) ||
+    PRICES.some((item) => digits.includes(String(item)))
+  );
+}
+
+async function expectNoPrice(scope: Locator, label: string): Promise<void> {
+  expectSafe(!(await hasPrice(scope)), label);
+}
+
+function columnValues(rows: readonly ExcelCell[][], header: string): string[] {
+  const at = (rows[0] ?? []).findIndex((cell) => cell === header);
+  expectSafe(at >= 0, 'Tệp xuất phải có cột cần đọc');
+  return rows.slice(1).map((row) => String(row[at] ?? ''));
+}
+```
+
+Hàm `read` nhận cả mảng lẫn trang; `page_size=1` hợp lệ (`packages/shared/src/api.ts:130–133`). Lịch **không** nằm trong bảng đếm, vì mỗi lần ghi lịch có thể sinh bản mới với `id` khác; ca Q1 tìm lịch theo cặp `customer_id, station_id`, không giữ `id` qua hai lần ghi (#154).
+
+#### 6. Kỳ vọng từng màn (chép tay, dùng cho `ScreenContract`)
+
+Task này không thêm giao diện. Bảng dưới là kỳ vọng cho ca P1. Tiêu đề tab lấy ở mục 5.1. Tiêu đề và tập GET đã đo với ADMIN và COORD ngày 25/12, khớp bảng. Mọi màn không ghi gì khi mở.
+
+| Màn | Tiêu đề trang vi / en | GET bắt buộc (`must`) | GET được phép thêm (`mayRead`) |
+|---|---|---|---|
+| AUTH-02 | Tài khoản / Account | không | không |
+| AD-01 | Người dùng và vai trò / Users and roles | `/users` | `/roles`, `/stations`, `/teams`, `/customers` |
+| AD-02 | Trạm dịch vụ / Service stations | `/stations` | không |
+| AD-03 | Danh mục hệ thống / System catalogs (cấp 2) | `/catalog/*` | không |
+| AD-04 | Cấu hình hệ thống / System settings (cấp 2) | `/settings` | không |
+| AD-05 | Nhật ký thao tác / Audit log | `/audit` | không |
+| AD-06 | Nhóm KTV / Technician teams | `/teams` | `/stations` |
+| CU-01 | Khách hàng / Customers | `/customers` | không |
+| CU-02 | tên khách hàng | `/customers/:id`, `/customers/:id/branches`, `/customers/:id/contacts`, ADMIN thêm `/customers/:id/config` | `/catalog/*` |
+| EQ-01 | Thiết bị / Equipment | `/equipment` | `/catalog/*`, `/stations`, `/customers`, `/customers/:id/branches`, `/sla/levels` |
+| EQ-02 | S/N của máy | `/equipment/:id`, `/equipment/:id/modules`, `/equipment/:id/tickets`, `/equipment/:id/log` | `/catalog/*`. Trạm, khách hàng, chi nhánh, liên hệ của khách, mức SLA chỉ được tải khi **mở hộp**, nên mở trang mà thấy là lỗi (đã đối chiếu `EquipmentFormModal.tsx:263–276`, `EquipmentContactsModal.tsx:132`) |
+| EQ-03 | Nhập thiết bị / Import equipment | không | không |
+| SLA-01 | Mức SLA và cấu hình khách hàng / SLA levels and customer config | `/sla/levels` | `/customers` |
+| SLA-02 | Lịch làm việc và ngày lễ / Work calendars and holidays | `/sla/calendars` | `/stations`, `/customers/:id` (tên khách của từng lịch, chỉ khi có `customer.view`) |
+
+**Bảng riêng của COORD**, thắng bảng trên:
+
+| Màn | Tuyệt đối không GET |
+|---|---|
+| CU-02 | `/customers/:id/config` |
+| EQ-01, EQ-02 | `/sla/levels`, `/sla/calendars`, `/customers/:id/config`, `/equipment/:id/bios-password` |
+| AD-05, AD-06 | `/users`, `/roles` |
+
+Với cả ADMIN, mở EQ-02 **không** được tự GET `/equipment/:id/bios-password` (chỉ tải khi bấm nút xem).
+
+**Màn từng vai trò mở được:**
+
+| Người | Màn mở được | Menu vi, đúng thứ tự |
+|---|---|---|
+| ADMIN | cả 14 màn sau đăng nhập | Khách hàng, Thiết bị, Nhập thiết bị, Người dùng, Trạm dịch vụ, Nhóm KTV, Danh mục, Cấu hình hệ thống, Mức SLA, Lịch làm việc, Nhật ký thao tác, Tài khoản |
+| COORD | AUTH-02, AD-05, AD-06, CU-01, CU-02, EQ-01, EQ-02 | Khách hàng, Thiết bị, Nhóm KTV, Nhật ký thao tác, Tài khoản |
+| TEAM_LEAD (`team.view`, không có `team.manage`) | AUTH-02 | Tài khoản |
+| ENG | AUTH-02 | Tài khoản |
+| CUSTOMER_SIGNER | AUTH-02 | Tài khoản |
+| Vai trò tự tạo `role.manage, customer.view, sla.manage` | AUTH-02, AD-01, CU-01, CU-02, SLA-01, SLA-02 | Khách hàng, Người dùng, Mức SLA, Lịch làm việc, Tài khoản |
+
+#### 7. Pha và thao tác
+
+Chỉ gồm luồng mà ca kiểm đi qua. Cột cuối là ca chứng minh.
+
+| Luồng | Đang tải | Có dữ liệu | Đang ghi | Lỗi hoặc bị từ chối | Đổi người, quyền, trạm | Rời màn, quay lại | Ca |
+|---|---|---|---|---|---|---|---|
+| Đọc danh sách máy | khung chờ | dòng và tổng khớp API | không áp dụng | 403: đọc lại `/me`, rồi "Không có quyền" | xóa bộ nhớ đệm, tải lại theo trạm mới, phản hồi cũ bị bỏ | Back giữ bộ lọc, trang; không giữ nếu đã đổi người | P10, P11, P13, Q1 |
+| Đọc chi tiết máy | khung chờ | đủ khối | không áp dụng | 404: câu lỗi, **không** còn dữ liệu cũ | như trên | mở URL cũ sau khi máy rời phạm vi: 404 | Q1 |
+| Ghi khách hàng (tạo, sửa) | hộp chưa mở | hộp có bản gốc | khóa hộp, một yêu cầu | 409: giữ nháp, "Tải bản mới"; 403: xem cột sau | mất `customer.manage`: hộp và nháp biến mất, 0 bản ghi mới | đóng hộp bỏ nháp | P8, P12a |
+| Ghi nhóm KTV | ứng viên đang tải thì khóa Lưu | sửa được trưởng nhóm | khóa hộp | giữ nháp, câu lỗi trong hộp | thu hẹp trạm: hộp biến mất, 0 PUT | không áp dụng | P9, Q1 |
+| Thêm, sửa liên hệ ở CU-02 | khung chờ | COORD thêm, sửa được | khóa hộp | câu lỗi trong hộp | không kiểm lại ở đây | tải lại trang còn đúng | Q1 |
+| Sửa máy ở EQ-02 | hộp chưa mở | hộp có bản gốc, không có ô giá | khóa hộp, một PUT, thân không có khóa giá | 409: giữ nháp, "Tải bản mới" | thiếu quyền nguồn: ô khóa, giá trị giữ nguyên | đóng hộp bỏ nháp | P5, P12b, Q1, Q5, Q6 |
+| Gắn, gỡ liên hệ của máy | khung chờ | COORD gắn được | khóa hộp, một PUT | 409: giữ lựa chọn, "Tải bản mới" | không kiểm lại ở đây | tải lại trang còn đúng | P12c, Q1 |
+| Nhập Excel | chưa chọn tệp thì chưa gửi được | kết quả chạy thử | khóa nút, một yêu cầu | bảng dòng lỗi, 0 ghi | không kiểm lại ở đây | không kiểm lại ở đây | Q1, Q2, Q5, Q6 |
+| Ghi lịch, ngày lễ | khung chờ | bản mới nhất của phạm vi | khóa hộp, một yêu cầu mỗi lần lưu | 409: màn do SLA-02 kiểm, ở đây chỉ đối chứng bằng API | không kiểm lại ở đây | lần lưu sau dùng `id` của bản mới | Q1 bước 9 |
+| Xuất Excel | nút khóa khi đang tải | tệp khớp bộ lọc và phạm vi | không áp dụng | câu lỗi trên màn (Task 14 kiểm) | xuất lại sau khi máy rời phạm vi: không còn dòng | không áp dụng | Q1, Q3, Q5 |
+| Phiên | trang chờ | menu theo quyền | đăng xuất đang chạy | 401: về đăng nhập | hai tab báo nhau | Back sau đổi người không hiện dữ liệu cũ | P11 |
+
+**Khóa dữ liệu:** mọi khóa truy vấn có `userId`, nhưng **không** có trạm. Vì vậy khi cùng người bị thu hẹp trạm, thứ bảo vệ là `cancelQueries` và `clear` trong `clearScope` (`SessionProvider.tsx:206–219`). P10 kiểm đúng chỗ này.
+
+#### 8. Lỗi và ô nhập
+
+##### 8.1. Mã lỗi mà ca kiểm gặp
+
+| Mã | Khi nào | Chỗ hiện mong đợi | Ca |
+|---|---|---|---|
+| 401 `UNAUTHENTICATED` | phiên đã đăng xuất ở tab kia | về `/dang-nhap`, không hiện dữ liệu | P11 |
+| 403 `PASSWORD_CHANGE_REQUIRED` | COORD vào lần đầu | màn "Đổi mật khẩu bắt buộc", không có menu | Q1 |
+| 403 `FORBIDDEN` khi ghi | mất quyền lúc hộp đang mở | hộp đóng do đọc lại phiên; nút của quyền đã mất biến khỏi màn | P8 |
+| 403 `FORBIDDEN` khi đọc | mất quyền xem | trang "Không có quyền" | P8 |
+| 404 `NOT_FOUND` | URL máy đã rời phạm vi | "Không tìm thấy dữ liệu yêu cầu." trong khung lỗi của trang | Q1 |
+| 409 `STALE_VERSION` của lịch | gửi `id` của bản lịch cũ (#154) | ca chỉ gọi API để đối chứng, không hiện trên màn. Hai người cùng sửa lịch trên màn do SLA-02 kiểm | Q1 bước 9 |
+| Lỗi dòng `SLA_LEVEL_INVALID` | không được xảy ra khi ô mức SLA trống (QĐ-a) | khối `import-result` không có dòng lỗi | Q6 |
+| 403 `FORBIDDEN` khi gọi thẳng API | TEAM_LEAD, ENG đọc nhật ký, xuất dữ liệu (QĐ-f) | ca chỉ gọi API, không hiện trên màn | P1c |
+| 409 `STALE_VERSION` | hai người sửa một khách hàng, một máy, hoặc danh sách liên hệ của một máy | trong hộp: "Dữ liệu này vừa được thay đổi ở nơi khác, nên chưa lưu. Tải bản mới sẽ bỏ phần bạn đang sửa." (`customers:sync.conflict`, hộp máy dùng lại câu này) | P12a–c |
+| Lỗi theo dòng của tệp nhập | trạm không tồn tại | khối `import-result` của EQ-03, đúng số dòng Excel | Q2 |
+| Thiếu quyền nguồn (không gọi API) | quyết định Q4 của kế hoạch | cạnh ô bị khóa: "Thiếu quyền Xem khách hàng. Liên hệ quản trị viên để được cấp thêm." | P5 |
+
+Các mã 400, 422, 429, 5xx của từng ô do task của từng màn kiểm, không lặp ở đây.
+
+##### 8.2. Ô mà luồng dài điền
+
+| Màn | Ô (nhãn vi) | Giá trị tự dựng | Nguồn nhãn |
+|---|---|---|---|
+| AD-02 | Tên trạm, Tỉnh, Thành phố; nút `Thêm trạm gốc`, `Thêm trạm con cho <tên>`, `Lưu` | `Trạm Cha <hậu tố>`, `Trạm Con <hậu tố>`, `Trạm Khác <hậu tố>` | `i18n/vi/teams.json:23–62` |
+| AD-01 | Tên đăng nhập, Họ và tên, ô chọn vai trò, ô chọn trạm; `Tạo người dùng`, `Cấp lại mật khẩu`, `Xác nhận cấp lại`, `Đã ghi lại, đóng` | `dp.<hậu tố>`, `tn1.<hậu tố>`, `tn2.<hậu tố>` | `i18n/vi/users.json:101–187` |
+| AD-06 | Trạm dịch vụ, Tên nhóm, Trưởng nhóm; `Tạo nhóm`, `Sửa nhóm <tên>` | `Nhóm <hậu tố>` | `i18n/vi/teams.json:91–143` |
+| CU-01, CU-02 | Tên khách hàng, Địa chỉ đăng ký; Tên chi nhánh; `Tạo khách hàng`, `Thêm chi nhánh` | `Ngân hàng Thử <hậu tố>`, `Chi nhánh Thử <hậu tố>` | 10A `i18n/vi/customers.json` |
+| CU-02 liên hệ | Tên liên hệ, Giới tính, Di động, Chức danh; `Thêm liên hệ`, `Sửa liên hệ <tên>` | `Liên Hệ <hậu tố>`, `0900000004` | `i18n/vi/customers.json`, nhánh `contact` |
+| SLA-01 | Tên mức SLA; bốn ô giờ của mỗi nhánh; `Thêm mức SLA`, `Sửa mức SLA <tên>` | `Mức Thử <hậu tố>`, 2/4/8 giờ | SLA-01 `i18n/vi/sla.json` |
+| SLA-02 | `Thêm lịch`; Phạm vi áp dụng (`Khách hàng tại trạm`), Khách hàng, Trạm; `Ngày thường (thứ Hai đến thứ Sáu) – giờ bắt đầu`, `… – giờ kết thúc`; nút `Ngày lễ` của dòng, `Thêm ngày lễ` | 08:00 tới 17:00, một ngày lễ | `i18n/vi/sla.json`, nhánh `calendars` |
+| AD-03 | nhóm `Loại máy (Model)`, dòng `CM200`, ô dòng máy | `CRS (CRS)` | `settings.spec.ts:435–448, 726–744` |
+| EQ-03 | loại dữ liệu, tệp; `Chạy thử`, `Nhập thật` (nút trên màn và nút trong hộp xác nhận cùng tên). Khi có dòng lỗi: mặc định `Dừng, không nhập dòng nào` | tệp do `makeWorkbook` dựng | `i18n/vi/excel.json` |
+| EQ-02 | `Sửa thiết bị`: Trạm phụ trách, Ghi chú, Mức SLA. `Gắn liên hệ`: `Thêm liên hệ <tên>`. Không có ô giá | `Trạm Khác <hậu tố>` | `i18n/vi/equipment-detail.json`, `equipment-form.json` |
+
+#### 9. Bản dịch
+
+Không thêm khóa nào. Thiếu chữ hoặc chữ sai thì báo trưởng nhóm, không sửa tệp ngôn ngữ trong task này.
+
+#### 10. Bảng tiêu chí đạt
+
+Mọi ca xanh ngay trên mã đã gộp là `[Hồi quy]`. Cột **Đối chứng** là cách chứng minh ca biết đỏ. Hai kiểu:
+
+- **(vào)**: đầu vào sai nằm sẵn trong tệp kiểm thử, chạy mỗi lần.
+- **(sửa tạm)**: sửa đúng một chỗ trong mã, chạy ca, dán dòng `FAIL` vào PR, khôi phục, chạy lại cho xanh. `git diff` phải trống ngoài tệp kiểm thử trước khi commit.
+
+##### 10.1. Vitest `management.test.tsx`
+
+| Ca | Khẳng định | Tầng/helper | Đối chứng |
+|---|---|---|---|
+| R1 | `findMismatches(REAL_ROUTES)` bằng `[]` | `jsdom` | (vào) R2 tới R7 |
+| R2 | Bỏ route `/nhat-ky` thì có `AD-05: số route 0` | `findMismatches` | (vào) lọc bỏ đúng một route |
+| R3 | Đổi quyền `/cau-hinh` thành `catalog.manage` thì có `AD-04: sai quyền` | như trên | (vào) đổi đúng `access` |
+| R4 | `/nguoi-dung` chỉ còn `user.manage` thì có `AD-01: sai quyền` | như trên | (vào) bỏ một quyền trong `anyOfPermissions` |
+| R5 | Thêm route `/bao-cao` thì có `Thừa route /bao-cao` | như trên | (vào) thêm một route mẫu |
+| R6 | Đổi chỗ thứ tự `/tram` và `/nhom-ktv` thì có `Sai thứ tự menu` | như trên | (vào) hoán đổi hai `nav.order` |
+| R7 | Gắn `nav` cho `/thiet-bi/:id` thì có `EQ-02: sai mục menu` | như trên | (vào) thêm đúng `nav` |
+| R8 | Với từng màn quản trị: người có **đúng một** quyền cần thiết vào được; người có **mọi quyền khác** không vào được | `canEnter(concrete(path), makeMe(...), managementRoutes)` | (sửa tạm) `hasRouteAccess` luôn trả `true` cho `permission` |
+| R9 | Nhãn `titleKey` ở vi và en bằng cột `vi`, `en` | `i18n.getFixedT` | (vào) so `nav:users` với chữ của `nav:teams` phải khác |
+| R10 | `/thiet-bi/moi`, `/khach-hang/moi`, và id `0`, `-1`, `01`, `1.5`, `abc`, `2147483648` ở cả hai màn chi tiết: `isKnownRoute` là `false`. `2147483647` là `true` | `isKnownRoute` | (sửa tạm) bỏ kiểm giới hạn trên trong `isValidRouteId` |
+| R11 | `/thiet-bi/nhap` cần `equipment.manage`: người chỉ có `equipment.view` không vào được, kể cả khi mảng route bị đảo ngược | `canEnter` với `[...managementRoutes].reverse()` | (sửa tạm) gộp hai vòng lặp tĩnh và động của `matchRouteRule` thành một |
+
+##### 10.2. Vitest bản build
+
+| Ca | Khẳng định | Tầng/helper | Đối chứng |
+|---|---|---|---|
+| B1 | Bản thường không có chuỗi cấm, gồm cả chuỗi mới | `test:build` | (vào) tệp tạm chứa `ktv.mb1` phải bị bắt |
+| B2 | `[Hồi quy]` Phép kiểm `/tickets` của 13B vẫn chạy trên bản thường và ra 0. Không thêm ca | `findTicketApiMatches` | 13-N1 giữ |
+| B3 | Bản thường có đủ chín module route quản trị | `findMissingModules` | (vào) bỏ `sla.tsx` khỏi danh sách module thì hàm trả đúng `sla.tsx` |
+| B4 | Bản demo có mọi chuỗi trong `LIVE_IN_DEMO` và có đường `/tickets` của M5 | ca bản demo | (vào) quét bản thường bằng cùng danh sách phải ra 0 |
+| B5 | Bảy ca đang có vẫn xanh | `[Hồi quy]` | giữ đối chứng sẵn có |
+
+##### 10.3. Playwright `phan-quyen-gd1.spec.ts`
+
+`(Q3)`, `(Q4)`, `(Q5)` sau mã ca P là **quyết định Q của kế hoạch** (dòng 67–69), không phải ca Q ở mục 10.4.
+
+| Ca | Khẳng định | Helper | Đối chứng |
+|---|---|---|---|
+| P1a | ADMIN, vi rồi en: menu đúng thứ tự; 14 màn mở thẳng đúng tiêu đề tab, tiêu đề trang, tập GET; mở màn không ghi gì | `checkScreen`, `expectMenu`, `setLocaleViaApi` | (vào) `unexpectedGets(['/tickets'], màn)` khác rỗng; `missingGets([], CU-01)` khác rỗng |
+| P1b | COORD, vi rồi en: menu 5 mục, 7 màn mở được, 7 màn còn lại "Không có quyền" với 0 GET dữ liệu | thêm `checkNoAccess` | (sửa tạm) đổi quyền `/tram` trong `routes/management/teams.tsx` thành `team.manage` |
+| P1c (QĐ-f) | TEAM_LEAD, ENG, CUSTOMER_SIGNER: menu chỉ Tài khoản, 13 màn bị chặn. Cả ba gọi thẳng `GET /audit`, `GET /equipment/export`, `GET /equipment/:id/log`: 403 | như trên, thêm `expectForbidden` | (vào) TEAM_LEAD có `team.view` trong `me.permissions` mà vẫn bị chặn ở `/nhom-ktv`. (vào) COORD gọi cùng ba lệnh, với máy trong trạm mình, nhận 200 |
+| P1d | Vai trò tự tạo ở mục 6: đúng màn và menu, không trùng bộ của vai trò mặc định nào | `loginWithPermissions` | (sửa tạm) `NavMenu` bỏ lọc `hasRouteAccess` |
+| P2 | Id sai, `/thiet-bi/moi`: "Không tìm thấy trang", 0 GET dữ liệu, ở vi và en. `/thiet-bi/nhap` với người chỉ có `equipment.view`: "Không có quyền" | `traceApi` | (sửa tạm) `matchPattern` nhận mọi chuỗi cho `:id` |
+| P3 | Chưa đăng nhập, mở thẳng từng màn quản trị: về `/dang-nhap?next=<đường dẫn>`, chỉ GET `/me` | `expectPath` | (vào) `/ticket/1` thì không có `next` |
+| P4 (Q3) | COORD ở CU-01: không có `Tạo khách hàng`; ở CU-02: không có `Sửa thông tin`, `Thêm chi nhánh`, khối cấu hình; có nút thêm liên hệ; 0 GET `/config`. API: COORD `PUT /customers/:id` và `GET /config` trả 403 | `expectForbidden` | (sửa tạm) bỏ điều kiện `customer.manage` quanh khối cấu hình |
+| P5 (Q4) | Người có `user.manage, equipment.view, equipment.manage, sla.manage`, **thiếu** `customer.view, role.manage, team.view`, đi qua AD-01, EQ-01, EQ-02, SLA-01, SLA-02: 0 GET `/customers*`, `/roles`, `/teams`; ô khách hàng khóa và có câu thiếu quyền. Sửa ghi chú một máy ở EQ-02 rồi đọc bằng ADMIN: khách hàng, chi nhánh, mức SLA và bốn giá giữ nguyên | `traceApi`, `getEquipmentViaApi` | (sửa tạm) bỏ điều kiện `customer.view` ở nguồn khách hàng của EQ-01 |
+| P6 (Q5) | Ở CU-01 và EQ-01: gõ tìm tự do và chọn khách hàng, bật lọc trạng thái, lưu tùy chọn cột. `filters_json` chỉ có khóa trong danh sách trắng (`active`; sáu khóa của EQ-01), không có chữ đã gõ, không có id. Tải lại: ô tìm trống, lọc trạng thái còn | `waitForRequest` PUT `/me/preferences` | (sửa tạm) thêm `q` vào `allowedFilters` của CU-01 |
+| P7 | Một người có tên đăng nhập dạng email. Ở AD-05, người chỉ có `audit.view` thấy `***`; người có thêm `user.manage` thấy đúng tên | `filterAuditOnScreen` | (vào) người thường có tên không dạng email thì cả hai cùng thấy tên |
+| P8 | Hộp Tạo khách hàng đang mở có nháp. ADMIN gỡ `customer.manage` khỏi vai trò. Bấm Lưu: POST trả 403, hộp đóng, nút Tạo biến mất, danh sách còn, `me.id` không đổi, số khách hàng không đổi. Gỡ tiếp `customer.view`, bấm Tìm: "Không có quyền", tên khách hàng không còn trong trang | `setRolePermissionsViaApi`, `expectNoTrace` | (sửa tạm) bỏ `background('forbidden')` ở `SessionProvider.tsx:409` |
+| P9 | Hộp sửa nhóm ở trạm B đang mở. ADMIN thu người đó về trạm A. Trở lại tab sau 61 giây: hộp đóng, chỉ còn nhóm trạm A, tên nhóm B không còn trong trang, 0 PUT | `returnToTabAfterIdle`, `patchUserViaApi` | (vào) trở lại tab sau 10 giây thì **chưa** GET `/me`; (sửa tạm) bỏ so `stations.ids` trong `hasScopeChanged` |
+| P10 | Giữ phản hồi thật của GET `/equipment` có máy trạm A và B. Thu về trạm A, trở lại tab, thấy tổng 1. Giao phản hồi cũ: vẫn tổng 1, số máy B không xuất hiện | `holdNextGet`, `expectNoTrace` | (sửa tạm) bỏ cả `cancelQueries` và lần dựng lại cây trong `clearScope`. Ghi kết quả thật, kể cả khi ca vẫn xanh vì còn lớp chặn khác |
+| P11a | Hai tab cùng context, người 1 ở `/thiet-bi`. Tab 2 đăng xuất: tab 1 về đăng nhập, không còn số máy. Tab 2 đăng nhập người 2: tab 1 hiện tên người 2, không có máy của người 1 | `signOutFromHeader`, `signInOnScreen` | (sửa tạm) bỏ `postSessionEvent(channel, 'logout')` |
+| P11b | Người 1 đi `/thiet-bi` → `/tai-khoan` → đăng xuất, người 2 đăng nhập, Back tới `/thiet-bi`: chỉ có máy của người 2, bộ lọc của người 1 không còn | `page.goBack` tối đa 3 lần tới đúng đường dẫn | (vào) cùng người quay lại thì bộ lọc **còn** (P13) |
+| P12a | ADMIN và một người có `customer.manage` cùng mở một khách hàng. Người kia đổi tên khác và lưu trước. ADMIN sửa địa chỉ rồi lưu: 409, nháp còn, có câu xung đột, dữ liệu chưa đổi. Tải bản mới, sửa lại, lưu: còn cả thay đổi của người kia, nhật ký có hai người | `customers.fixture.ts` | (vào) `PUT` với `base_version` mới nhất trả 200, cũ trả 409 |
+| P12b (QĐ2) | Như P12a với **một máy** ở EQ-02: người kia có `equipment.view, equipment.manage, customer.view`, sửa hợp đồng và lưu trước; ADMIN sửa ghi chú. Sau khi tải bản mới và lưu: hợp đồng của người kia và ghi chú của ADMIN cùng còn | `openEquipmentDetail`, `getEquipmentViaApi` | (vào) như P12a. (sửa tạm) bỏ `assertBaseVersion` ở `updateInTx` thì hợp đồng bị ghi đè |
+| P12c (QĐ2) | COORD và ADMIN cùng mở hộp liên hệ của một máy. ADMIN gắn liên hệ 1 và lưu. COORD chọn liên hệ 2 rồi lưu: 409, máy vẫn chỉ có liên hệ 1. Tải bản mới, chọn lại, lưu: có đúng cả hai | `expectExactIdSet` | (vào) COORD mở hộp **sau khi** ADMIN đã lưu thì lưu được ngay, không có 409. (sửa tạm) bỏ `assertBaseIdSet` ở `setContacts` thì liên hệ 1 mất |
+| P13 | 51 khách hàng cùng tiền tố: CU-01 tìm, sang trang 2, mở chi tiết, Back: đúng ô tìm, trang 2, đúng tập dòng, URL không có chữ tìm. Lặp lại ở EQ-01 | `readCustomerRowIds`, `readEquipmentRowIds`, `expectExactIdSet` | (sửa tạm) bỏ khôi phục trạng thái của `useListView` |
+
+##### 10.4. Playwright `quan-tri-gd1.spec.ts`
+
+| Ca | Khẳng định | Helper | Đối chứng |
+|---|---|---|---|
+| Q1 | Luồng trọn vẹn ở mục 12.3, một ca, chia bằng `test.step` | mục 5.3, 5.4 | (vào) máy thứ ba ở `Trạm Khác` không bao giờ hiện với COORD, còn ADMIN luôn thấy đủ ba máy |
+| Q2 (QĐ-d) | Tệp có một dòng đúng, một dòng sai trạm. Không đụng ô chế độ. Chạy thử: báo đúng dòng sai, nút `Nhập thật` khóa vì mặc định là dừng, số máy và số dòng nhật ký máy không đổi | `makeWorkbook`, `uploadWorkbook`, `runCheck`, `readTotals` | (vào) bỏ dòng sai thì chạy thử không còn lỗi, nút mở, và số máy **vẫn** không đổi |
+| Q3 | ADMIN và COORD xuất cùng bộ lọc: ADMIN có bốn cột giá đúng số đã nhập, COORD không có; không ai có cột `Mật khẩu BIOS` | `exportOnScreen`, `pricesOf` | (vào) `has_bios_password` của máy là `true` và ADMIN đọc được giá, nên cột thiếu không phải do dữ liệu trống |
+| Q4 `[Bố cục]` | 15 màn ở 1440×900 và 390×844: không tràn ngang; ở 390 vùng bấm đủ 48px. Chụp ảnh khi có `VPM_SCREENSHOT_DIR` | `expectNoOverflowInPageAndDialogs`, `expectAllTouchTargets`, `maybeCaptureScreenshot` | giữ đối chứng của helper ở `smoke.spec.ts:741` |
+| Q5 `[Hồi quy]` (QĐ1, QĐ3, QĐ-b) | ADMIN nhập tệp có bốn giá ở EQ-03, rồi sửa ghi chú của máy trên màn EQ-02. PUT không có khóa giá nào. Xuất lại ở EQ-01: ghi chú mới, bốn giá đúng số đã nhập. Bảng EQ-01, khối `equipment-basic`, `equipment-install` và hộp sửa không có nhãn hay số giá, với chính ADMIN | `confirmImport`, `exportOnScreen`, `pricesOf`, `expectNoPrice` | (vào) cuối ca, gọi API gửi `list_price: null`: xuất lại chỉ mất đúng giá niêm yết. (vào) sau bước đó, `hasPrice` trên khối `equipment-log` của ADMIN phải là `true` vì nhật ký hiện giá cũ (QĐ-b), chứng minh phép tìm có hiệu lực |
+| Q6 (QĐ4, QĐ-a) | Máy 1 đang gắn `Mức Thử`. ADMIN ngừng mức đó ở SLA-01. Mở máy 1 ở EQ-02, sửa ghi chú, lưu được, mức vẫn là `Mức Thử`. Ở EQ-03, nhập tệp có máy 1, số hợp đồng mới, ô mức SLA **trống**, chế độ mặc định: không có dòng lỗi, nhập xong, đọc API thấy hợp đồng mới, ghi chú vừa sửa còn nguyên, mức vẫn là `Mức Thử`. Mở máy 2 chưa có mức: danh sách mức không có `Mức Thử` | `getEquipmentViaApi`, `openEquipmentDetail`, `uploadWorkbook`, `runCheck`, `confirmImport` | (vào) gọi API gán `Mức Thử` cho máy 2 trả 422 `SLA_LEVEL_INVALID`. (sửa tạm) bỏ vế so với mức đang gán ở `updateInTx` thì bước lưu máy 1 đỏ. Bước nhập Excel do đối chứng của 13N-1 giữ |
+
+#### 11. Bẫy
+
+1. **Ca xanh ngay từ đầu.** Chưa có đối chứng thì chưa tính là xong.
+2. **404 không làm trang đọc lại phiên.** Thu hẹp trạm rồi bấm Lưu sẽ ra 404 và hộp vẫn mở. P9 phải đi đường trở lại tab, không đi đường bấm Lưu.
+3. **Không chờ thật 60 giây.** Gọi `page.clock.install()` trước `goto` đầu tiên rồi `fastForward`.
+4. **Giữ phản hồi phải `route.fetch()` trước khi thu quyền.** Nếu giữ yêu cầu rồi mới gửi, máy chủ trả theo quyền mới và ca không kiểm được gì.
+5. **`adminSession` dùng `context` mặc định của ca.** Mọi bước COORD phải ở context riêng. Không đăng nhập COORD trong context của ADMIN.
+6. **Mỗi ca có CSDL mới.** Không truyền dữ liệu giữa các ca. Q1 dài nên đặt `test.setTimeout(300_000)`, các ca P1 đặt `180_000`.
+7. **`loginWithPermissions` không trả mật khẩu.** P11 cần đăng nhập trên màn, nên dựng người bằng `createUserViaApi` và `loginAndChangeOnScreen`.
+8. **CUSTOMER_SIGNER cần khách hàng.** `createUserViaApi` không nhận `customer_id`, nên gọi thẳng `apiCall(adminSession, 'POST', '/users', …)` với `customer_id`, `branch_ids: []`.
+9. **Không in dữ liệu khi đỏ.** So bằng `expectSafe`, `expectText`, `expectNoTrace`. Mọi `describe` có `afterEach` gọi `blankPages` cho mọi context như `users.spec.ts:68–70`.
+10. **Không chụp khi hộp mật khẩu tạm đang mở.** `maybeCaptureScreenshot` đã chặn. Ảnh cũng không được có giá hay BIOS: Q4 dùng máy không có giá, không nhập giá trước khi chụp nhật ký.
+11. **`dist/`** bị build demo ghi đè. Chạy lệnh nguyên vẹn của `package.json`, không chạy `playwright test` rời sau khi vừa build demo.
+12. **`networkidle`** chỉ dùng trong `checkScreen` và `checkNoAccess` để chốt tập GET. Không dùng để chờ nội dung.
+13. **Lỗi thật của màn.** Dừng, báo trưởng nhóm kèm ca đỏ. Không sửa kỳ vọng, không bỏ ca, không sửa mã màn.
+14. **"Không có giá trên màn" không áp cho nhật ký (QĐ-b).** AD-05 và khối nhật ký EQ-02 hiện giá cũ và mới cho người có `equipment.view_sensitive`, người khác thấy `***`. Chỉ kiểm giá trong bảng EQ-01, hai khối đầu và hộp sửa của EQ-02.
+15. **Mọi lệnh PUT máy gọi thẳng API phải có `base_version`**, PUT liên hệ phải có `base_contact_ids`. Dùng `putBodyOfEquipment`, không tự dựng thân. Không thêm `null` cho giá, trừ đúng một lần ở đối chứng của Q5.
+16. **Sửa tạm mã máy chủ** (P12b, P12c, Q6) chỉ để lấy dòng `FAIL`, khôi phục ngay. PR của Task 15 không có thay đổi nào ở `apps/api/`.
+17. **`id` của lịch đổi sau mỗi lần lưu (#154).** Lần ghi sau phải đọc lại lịch mới nhất. Dùng `id` cũ thì nhận 409 dù `base_version` đúng.
+18. **Tệp xuất ghi tên mức SLA đã ngừng.** Ca Q6 dựng tệp bằng `makeWorkbook` với ô mức SLA trống, ca ô ghi tên mức đang gắn đã có ở 13N-3 và 14-E14.
+19. **Xuất tệp có giá sinh thêm dòng nhật ký** (QĐ-e, #171). Lệnh xuất cũng kiểm lại phiên, quyền, phạm vi trước khi trả tệp, lệch thì 409 `EXPORT_SCOPE_CHANGED` (#183). Ca nào đếm nhật ký thì đọc số đếm ngay trước thao tác cần kiểm, không so với đầu ca.
+
+#### 12. Các bước
+
+##### 12.1. 15A, phần Vitest
+
+1. Tạo `management.test.tsx` với R1–R11. R1 đỏ thì so từng dòng với bảng route của kế hoạch trước khi kết luận lỗi ở đâu.
+2. Chạy `pnpm --filter @vpm/web exec vitest run src/routes/management.test.tsx`.
+3. Sửa `build-no-mock.test.ts`: B1, B3, B4. `findTicketApiMatches` đã có sẵn.
+4. Chạy `pnpm --filter @vpm/web test:build`.
+5. Chạy các đối chứng (sửa tạm) của R8, R10, R11, dán `FAIL`, khôi phục.
+
+##### 12.2. 15A, phần Playwright
+
+1. Tạo `gd1.fixture.ts` theo mục 5.3.
+2. Viết P2, P3 trước (không cần dữ liệu), rồi P1, P4–P7, cuối cùng P8–P13.
+3. Dữ liệu chung của P1: một khách hàng, một chi nhánh, một máy, dựng bằng API.
+4. Chạy `pnpm --filter @vpm/web e2e:real phan-quyen-gd1.spec.ts`. Chạy lại ba lần liên tiếp cho P9, P10, P11 để loại ca chập chờn.
+5. Chạy đối chứng (sửa tạm) từng ca. Mỗi lần sửa mã `src/` phải build lại, nên dùng lệnh `e2e:real`, không dùng `playwright test` trực tiếp.
+
+##### 12.3. 15B, ca Q1
+
+Đọc `readTotals` trước bước 1. Mỗi lần lưu kiểm đúng **một** yêu cầu ghi, tải lại trang, rồi đối chiếu bằng API.
+
+| Bước | Người | Việc trên màn | Kiểm |
+|---|---|---|---|
+| 1 | ADMIN | `/tram`: tạo `Trạm Cha`, `Trạm Con` dưới cha, `Trạm Khác` | `parent_id` đúng, cây sau tải lại đúng |
+| 2 | ADMIN | `/nguoi-dung`: tạo hai trưởng nhóm ở `Trạm Con` (vai trò Trưởng nhóm KTV), một COORD ở `Trạm Cha` | vai trò và trạm đúng |
+| 3 | ADMIN | Cấp lại mật khẩu cho COORD | mật khẩu mới khác mật khẩu đầu, đóng hộp thì không còn trong trang |
+| 4 | ADMIN | `/nhom-ktv`: tạo nhóm ở `Trạm Con`, trưởng nhóm 1 | nhóm đúng trạm |
+| 5 | COORD, context riêng | Đăng nhập bằng mật khẩu cấp lại, bị buộc đổi | trước khi đổi không có menu; sau khi đổi menu đúng 5 mục |
+| 6 | COORD | `/nhom-ktv`: đổi sang trưởng nhóm 2 | tên, trạm, thành viên giữ nguyên; 0 GET `/users` |
+| 7 | ADMIN | `/khach-hang`: tạo khách hàng, thêm chi nhánh | đọc lại đúng |
+| 8 | ADMIN | `/sla`: tạo mức, mở lại khai giờ hai nhánh | hai nhánh đúng số giờ |
+| 9 | ADMIN | `/lich-lam-viec`: tạo lịch của khách hàng ở `Trạm Con`, lưu. Mở hộp ngày lễ của chính lịch đó, thêm một ngày lễ, lưu | không có 409. Đúng một lịch hiện hành của cặp đó, giờ làm không đổi, có ngày lễ, `id` khác lần lưu đầu. (vào) Gọi API `PUT /sla/holidays` với `calendar_id` của lần lưu đầu và `base_version` mới nhất: 409 `STALE_VERSION`, lịch không đổi (#154) |
+| 10 | ADMIN | `/danh-muc`: gán dòng `CRS` cho `CM200` | các model khác không đổi |
+| 11 | ADMIN | `/thiet-bi/nhap`: chọn tệp ba máy, **chạy thử** | 3 dòng hợp lệ, số máy chưa đổi |
+| 12 | ADMIN | **Nhập thật** cùng tệp, xác nhận trong hộp | tạo 3, số máy tăng đúng 3 |
+| 13 | COORD | `/khach-hang` rồi chi tiết | chỉ xem, không thấy và không GET cấu hình |
+| 14 | COORD | Thêm một liên hệ, sửa chức danh | còn sau tải lại |
+| 15 | COORD | `/thiet-bi`: xem, lọc dòng `CRS`, lọc `Trạm Cha` | không lọc: máy 1, 2. Lọc dòng: máy 1. Lọc trạm cha: máy 1, 2 (gồm trạm con, #164) |
+| 16 | COORD | Mở máy 1, gắn liên hệ | liên hệ còn sau tải lại |
+| 17 | COORD | Xuất Excel không lọc | đúng số máy 1, 2; không cột giá, không cột BIOS |
+| 18 | COORD | `/nhat-ky` lọc Thiết bị theo máy 1 | tổng khớp API, lớn hơn 0 |
+| 19 | ADMIN | Chi tiết máy 1, `Sửa thiết bị`: đổi Trạm phụ trách sang `Trạm Khác` | khách hàng, mức SLA, liên hệ giữ nguyên. ADMIN xuất lại: bốn giá của máy 1 đúng số ở bước 11 |
+| 20 | COORD | Tải lại danh sách | tổng 1, chỉ còn máy 2 |
+| 21 | COORD | Mở URL cũ của máy 1 | câu 404, không còn số máy trong trang |
+| 22 | COORD | Nhật ký của máy 1 theo Thiết bị, Liên hệ thiết bị | tổng 0 ở cả hai |
+| 23 | COORD | Xuất lại | một dòng, không có số máy 1 |
+| 24 | ADMIN | Đọc `readTotals` lần cuối | so với lần đầu: trạm +3, người dùng +3, nhóm +1, khách hàng +1, mức SLA +1, máy +3 |
+
+Tệp nhập của bước 11, dòng đầu là tiêu đề:
+
+| Số seri (S/N) | Mã máy (Terminal No.) | Loại thiết bị | Khách hàng | Chi nhánh | Trạm dịch vụ | Mức SLA | bốn cột của `PRICE_HEADERS` |
+|---|---|---|---|---|---|---|---|
+| `SN1-<hậu tố>` | `TM1-<hậu tố>` | CM200 | khách hàng bước 7 | chi nhánh bước 7 | Trạm Con | mức bước 8 | bốn số của `PRICES` |
+| `SN2-<hậu tố>` | `TM2-<hậu tố>` | I60XL | như trên | như trên | Trạm Con | để trống | để trống |
+| `SN3-<hậu tố>` | `TM3-<hậu tố>` | I60XL | như trên | như trên | Trạm Khác | để trống | để trống |
+
+Q3, Q5, Q6 dựng khách hàng, trạm, mức SLA bằng API rồi dùng cùng dạng tệp. Q3 đặt thêm BIOS cho máy 1 qua `putBodyOfEquipment(dto, { bios_password: … })` với chuỗi ngẫu nhiên, không in ra.
+
+##### 12.4. 15B, phần còn lại
+
+1. Viết Q2, Q3, Q5, Q6, cuối cùng Q4.
+2. Chạy `pnpm --filter @vpm/web e2e:real quan-tri-gd1.spec.ts phan-quyen-gd1.spec.ts`.
+3. Chạy lệnh B từ đầu: `pnpm lint`, `pnpm typecheck`, `pnpm build`, `pnpm test`, `pnpm design:lint`, `pnpm --filter @vpm/web test:build`, `pnpm --filter @vpm/web e2e`, `pnpm --filter @vpm/web e2e:real`. Thêm `pnpm check:test-safety`.
+4. Đặt `VPM_SCREENSHOT_DIR` ngoài kho rồi chạy Q4. Đủ 15 màn × 2 khổ tiếng Việt (30 ảnh), thêm 15 ảnh tiếng Anh ở 1440×900. Tên `<mã màn>-<vai trò>-<vi|en>-<khổ>.png`. Đính vào PR, không commit.
+5. Lập bảng đối chiếu vào issue đợt: màn, vai trò, ngôn ngữ, ca chứng minh, ảnh.
+
+##### 12.5. Trưởng nhóm làm tay
+
+- Bản thường: đi lại luồng Q1 với một ADMIN và một COORD.
+- Bản demo: `pnpm --filter @vpm/web e2e` xanh ở `luong-tron-ven.spec.ts`, `duyet-ky.spec.ts`, `ktv.spec.ts`. Sau đó đi tay luồng thư → giao → KTV xử lý, ký → điều phối xem → ngân hàng ký, và nhánh trả lại. Các ca của #61 phải còn nguyên, không bị bỏ hay sửa.
+
+#### 13. Để lại cho sau
+
+- Lỗi của màn nào tìm thấy thì về đúng task hoặc issue của màn đó.
+- Lịch sử ticket thật của máy (M5), khi đó phép kiểm B2 phải xem lại.
+- Các mục "Để lại đợt sau" của kế hoạch giữ nguyên.
+- Bảng đối chiếu và ảnh của 15B là bằng chứng cho báo cáo ĐẠT/CHƯA ĐẠT của PR `dev → main`.
+
+#### 14. Câu hỏi cho chủ dự án
+
+Không còn câu nào riêng của Task 15. Ba câu của bản trước đã có trả lời (QĐ-a, QĐ-b, QĐ-f, đầu tài liệu).
+
+**Trưởng nhóm đã chốt:**
+
+- **T1.** Có tệp thêm `e2e/real/gd1.fixture.ts`.
+- **T2.** AD-06 có thứ tự menu 55 trong mã, 60 trong kế hoạch. Bảng route của kế hoạch đã sửa thành 55, không đụng mã.
+- **T3.** Ảnh cuối đợt chụp từ bản của `e2e:real` (`--mode e2e-real`), chỉ khác bản thường ở chỗ không đọc tệp cấu hình môi trường. Chấp nhận, ghi rõ trong báo cáo.
+
+**Chưa kiểm được**
+
+- P9, P10 dựa vào đồng hồ giả của Playwright và việc giữ phản hồi, chưa chạy thử. Chập chờn thì báo trưởng nhóm kèm log, không tăng thời gian chờ để che.
+- Chưa chạy ca e2e nào của mục 10.3, 10.4. Các bộ GET của người ở P1d, P5 suy từ quyền, chưa đo.
 
 ## Điểm cần soát
 
