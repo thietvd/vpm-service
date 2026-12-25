@@ -380,12 +380,13 @@ test.describe('GĐ1: luồng quản trị trọn vẹn', () => {
           page
             .getByTestId(`station-children-${parent.id}`)
             .locator(`> [data-testid="station-tree-node"][data-station-id="${id}"]`);
+        const atRoot = (id: number) =>
+          page.locator(
+            `[data-testid="station-tree-node"][data-station-id="${id}"][data-station-depth="0"]`,
+          );
+        await expectState(atRoot(parent.id), 'visible', 'Trạm cha ở cấp gốc');
         await expectState(underParent(child.id), 'visible', 'Trạm con dưới trạm cha');
-        await expectState(
-          page.locator(`[data-testid="station-tree-node"][data-station-id="${other.id}"]`),
-          'visible',
-          'Trạm khác',
-        );
+        await expectState(atRoot(other.id), 'visible', 'Trạm khác ở cấp gốc');
         await expectState(underParent(other.id), 'hidden', 'Trạm khác dưới trạm cha');
         return { parent, child, other };
       });
@@ -553,6 +554,9 @@ test.describe('GĐ1: luồng quản trị trọn vẹn', () => {
           await pickOption(coordPage, dialog, 'Trưởng nhóm', users.lead2.fullName);
           await saveAndClose(dialog);
         });
+        // Màn đọc xong sau tải lại rồi mới đếm GET ở cuối bước.
+        await expectState(coordPage.getByTestId('teams-total'), 'visible', 'Tổng số nhóm');
+        await safely(() => coordPage.waitForLoadState('networkidle'), 'Màn nhóm phải tải xong');
         const team = await readTeam();
         expectSafe(
           team.lead_user_id === users.lead2.id &&
@@ -787,6 +791,8 @@ test.describe('GĐ1: luồng quản trị trọn vẹn', () => {
         await withLiveServers(() => page.goto('/danh-muc'));
         await saveOnce(admin, 'PUT', '/catalog/EQUIPMENT_TYPE', async () => {
           await pickOption(page, page, 'Nhóm danh mục', 'Loại máy (Model)');
+          // Lựa chọn dòng máy đọc bằng một GET riêng.
+          await safely(() => page.waitForLoadState('networkidle'), 'Danh mục phải tải xong');
           const row = page.locator('[data-catalog-row][data-catalog-code="CM200"]');
           await clickSafely(
             row.locator('[data-catalog-field="parent_code"] input[role="combobox"]'),
@@ -1073,7 +1079,11 @@ test.describe('GĐ1: luồng quản trị trọn vẹn', () => {
           'Khối liên hệ sau tải lại phải hiện liên hệ vừa gắn',
         );
         // Đối chứng cho bước 21: trang đang hiện máy 1 thì tìm thấy S/N của nó.
-        expectSafe(await pageKeepsText(coordPage, serials[0]), 'Trang máy 1 phải hiện S/N');
+        const showsSerial = await safely(
+          () => pageKeepsText(coordPage, serials[0]),
+          'Không đọc được trang máy 1',
+        );
+        expectSafe(showsSerial, 'Trang máy 1 phải hiện S/N');
       });
 
       const coordHeaders = await test.step('17: COORD xuất Excel không có giá', async () => {
@@ -1087,8 +1097,7 @@ test.describe('GĐ1: luồng quản trị trọn vẹn', () => {
         const headers = (rows[0] ?? []).map(String);
         expectSafe(
           headers.every(
-            (header) =>
-              !PRICE_HEADERS.some((price) => price === header) && !header.includes('BIOS'),
+            (header) => !PRICE_HEADERS.some((price) => price === header) && !/bios/i.test(header),
           ),
           'Tệp của COORD không được có cột giá hay cột BIOS',
         );
@@ -1101,16 +1110,15 @@ test.describe('GĐ1: luồng quản trị trọn vẹn', () => {
       });
 
       const auditTotals = async (target: PwPage) => {
-        await withLiveServers(async () => {
-          await target.goto('/nhat-ky');
-        });
+        // Tải lại màn trước mỗi lượt: còn mã đối tượng cũ thì GET đi ngay khi chọn thực thể,
+        // trước lúc helper bắt đầu chờ, và bấm Lọc không gửi thêm GET nào.
+        const totalOf = async (entity: { code: string; label: string }) => {
+          await withLiveServers(() => target.goto('/nhat-ky'));
+          return filterAuditOnScreen(target, entity, machine1.id);
+        };
         return [
-          await filterAuditOnScreen(target, { code: 'equipment', label: 'Thiết bị' }, machine1.id),
-          await filterAuditOnScreen(
-            target,
-            { code: 'equipment_contact', label: 'Liên hệ thiết bị' },
-            machine1.id,
-          ),
+          await totalOf({ code: 'equipment', label: 'Thiết bị' }),
+          await totalOf({ code: 'equipment_contact', label: 'Liên hệ thiết bị' }),
         ] as const;
       };
 
@@ -1132,7 +1140,11 @@ test.describe('GĐ1: luồng quản trị trọn vẹn', () => {
           await pickOption(page, dialog, 'Trạm', stations.other.name);
           await saveAndClose(dialog);
         });
-        const sent = JSON.parse(write.body ?? '{}') as Record<string, unknown>;
+        // Lỗi giải mã kèm một đoạn thân thô, nên thay bằng câu cố định.
+        const sent = await safely(
+          () => Promise.resolve(write.body ?? '').then((body) => JSON.parse(body) as unknown),
+          'Thân PUT /equipment/:id không phải JSON hợp lệ',
+        ).then((body) => body as Record<string, unknown>);
         expectSafe(
           sent['station_id'] === stations.other.id &&
             [...EQUIPMENT_SENSITIVE_FIELDS, 'bios_password'].every((key) => !(key in sent)),
@@ -1360,6 +1372,7 @@ test.describe('GĐ1: luồng quản trị trọn vẹn', () => {
               const english = picker.getByText('English', { exact: true });
               await clickSafely(english, 'English');
               await expectTabTitle(target, screen.tab.en, screen.code);
+              await expectState(button(target, 'Sign in'), 'visible', 'Nút Sign in');
               // Ô chọn trượt có hiệu ứng: chờ nó tới đúng chỗ rồi mới chụp.
               await expectEventually(async () => {
                 const mark = await picker
