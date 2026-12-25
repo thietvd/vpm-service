@@ -4992,6 +4992,30 @@ export function traceApi(page: PwPage): ApiTrace {
 export const isGetOk = ({ method, status, end }: ApiEvent): boolean =>
   method === 'GET' && status === 200 && end === 'finished';
 
+/** Một yêu cầu được gửi (`status` là `null`) hoặc một phản hồi vừa tới. `id` nhận ra yêu cầu. */
+export interface NetStep<T> {
+  id: T;
+  method: string;
+  path: string;
+  status: number | null;
+}
+
+/** Yêu cầu GET `/me` đầu tiên được GỬI sau khi `denied` nhận 403. Gửi trước mà về sau thì bỏ. */
+export function firstMeAfterDenied<T>(
+  steps: readonly NetStep<T>[],
+  denied: { method: string; path: string },
+): { denied: T | null; me: T | null } {
+  const at = steps.findIndex(
+    ({ method, path, status }) =>
+      status === 403 && method === denied.method && path === denied.path,
+  );
+  if (at < 0) return { denied: null, me: null };
+  const me = steps
+    .slice(at + 1)
+    .find(({ method, path, status }) => status === null && method === 'GET' && path === '/me');
+  return { denied: steps[at]!.id, me: me?.id ?? null };
+}
+
 /** `:id` khớp một số nguyên dương, `*` khớp đúng một đoạn, còn lại so đúng chữ. */
 export function matchesApi(pattern: string, path: string): boolean {
   const want = pattern.split('/');
@@ -5224,7 +5248,7 @@ export async function expectNoTrace(
 Bảng `SCREENS` và bốn `RoleView` là **kỳ vọng viết tay**, đã đo trên trình duyệt với cả bốn vai. Chép nguyên tệp, chỉ sửa khi `dev` đã đổi so với `0edc4fa`.
 
 ```ts
-import type { Browser, Locator, Page as PwPage } from '@playwright/test';
+import type { Browser, Locator, Page as PwPage, Request, Response } from '@playwright/test';
 import type { EquipmentListItemDto, MeDto, Page, Permission } from '@vpm/shared';
 import { expectExactIdSet, expectSafe } from '../helpers';
 import {
@@ -5245,7 +5269,7 @@ import {
   readEquipmentTotal,
   signInOnOpenPage,
 } from './equipment.fixture';
-import { readCountsViaApi } from './excel.fixture';
+import { checkButton, readCountsViaApi } from './excel.fixture';
 import { expect, readJson, type RealSession, test, WEB_ORIGIN } from './fixture';
 import {
   type ApiTrace,
@@ -5253,9 +5277,11 @@ import {
   expectNoTrace,
   expectTabTitle,
   failedOutcome,
+  firstMeAfterDenied,
   holdNextGet,
   isGetOk,
   matchesApi,
+  type NetStep,
   patchUserViaApi,
   returnToTab,
   setRolePermissionsViaApi,
@@ -5322,7 +5348,8 @@ const SCREENS: readonly ScreenContract[] = [
     path: () => '/tai-khoan',
     tab: { vi: 'Tài khoản', en: 'Account' },
     heading: { vi: 'Tài khoản', en: 'Account' },
-    ready: byTestId('header-user-name'),
+    ready: (page) =>
+      page.getByRole('heading', { level: 2, name: /^(Thông tin cá nhân|Personal profile)$/ }),
     must: [],
     mayRead: [],
   },
@@ -5350,7 +5377,7 @@ const SCREENS: readonly ScreenContract[] = [
     tab: { vi: 'Danh mục', en: 'Catalogs' },
     heading: { vi: 'Danh mục hệ thống', en: 'System catalogs' },
     headingLevel: 2,
-    ready: byTestId('catalog-table-desktop'),
+    ready: (page) => page.locator('[data-catalog-row]').first(),
     must: ['/catalog/*'],
     mayRead: [],
   },
@@ -5433,7 +5460,7 @@ const SCREENS: readonly ScreenContract[] = [
     path: () => '/thiet-bi/nhap',
     tab: { vi: 'Nhập thiết bị', en: 'Import equipment' },
     heading: { vi: 'Nhập thiết bị', en: 'Import equipment' },
-    ready: byTestId('header-user-name'),
+    ready: checkButton,
     must: [],
     mayRead: [],
   },
@@ -5664,7 +5691,15 @@ const loginAs = (
     'Không dựng được người dùng của vai',
   );
 
-/** Làm `action` rồi trả `/me` 200 mà trang đọc SAU đó. Phiên phải vẫn là người `userId`. */
+async function readOwnMe(response: Response | null, userId: number): Promise<MeDto> {
+  if (response === null) throw new Error('GET /me phải có phản hồi');
+  expect(response.status(), 'GET /me phải trả 200').toBe(200);
+  const me = await readJson<MeDto>(response, 'GET /me');
+  expectSafe(me.id === userId, 'Phải vẫn là cùng một người');
+  return me;
+}
+
+/** Làm `action` rồi trả GET `/me` kế tiếp. Bị 403 thì dùng `readMeAfterDenied`. */
 async function readNextMe(
   page: PwPage,
   userId: number,
@@ -5673,17 +5708,59 @@ async function readNextMe(
   const [response] = await Promise.all([
     safely(
       () =>
-        page.waitForResponse((res) => new URL(res.url()).pathname === '/api/v1/me', {
-          timeout: 10_000,
-        }),
+        page.waitForResponse(
+          (res) => res.request().method() === 'GET' && new URL(res.url()).pathname === '/api/v1/me',
+          { timeout: 10_000 },
+        ),
       'Trang phải đọc lại phiên',
     ),
     action(),
   ]);
-  expect(response.status(), 'GET /me phải trả 200').toBe(200);
-  const me = await readJson<MeDto>(response, 'GET /me');
-  expectSafe(me.id === userId, 'Phải vẫn là cùng một người');
-  return me;
+  return readOwnMe(response, userId);
+}
+
+/**
+ * Làm `action`, chờ đúng yêu cầu `denied` nhận 403 `FORBIDDEN`, rồi trả `/me` của chính yêu cầu
+ * mà trang GỬI sau phản hồi 403 đó.
+ */
+async function readMeAfterDenied(
+  page: PwPage,
+  userId: number,
+  denied: { method: string; path: string },
+  action: () => Promise<void>,
+): Promise<MeDto> {
+  const steps: NetStep<Request>[] = [];
+  const add = (req: Request, status: number | null) => {
+    const { pathname } = new URL(req.url());
+    const path = pathname.replace(/^\/api\/v1/, '');
+    steps.push({ id: req, method: req.method(), path, status });
+  };
+  const onRequest = (req: Request) => add(req, null);
+  const onResponse = (res: Response) => add(res.request(), res.status());
+  page.on('request', onRequest);
+  page.on('response', onResponse);
+  try {
+    await action();
+    await expectEventually(
+      () => Promise.resolve(firstMeAfterDenied(steps, denied).denied !== null),
+      'Thao tác khi đã mất quyền phải nhận 403',
+    );
+    await expectEventually(
+      () => Promise.resolve(firstMeAfterDenied(steps, denied).me !== null),
+      'Trang phải đọc lại phiên sau 403',
+    );
+  } finally {
+    page.off('request', onRequest);
+    page.off('response', onResponse);
+  }
+  const found = firstMeAfterDenied(steps, denied);
+  const refusal = await safely(() => found.denied!.response(), 'Không đọc được phản hồi 403');
+  const { code } = await readJson<{ code?: string }>(refusal!, 'phản hồi 403');
+  expectSafe(code === 'FORBIDDEN', 'Phải từ chối đúng mã FORBIDDEN');
+  return readOwnMe(
+    await safely(() => found.me!.response(), 'Không đọc được phản hồi GET /me'),
+    userId,
+  );
 }
 
 /** Yêu cầu gửi trước mốc này chắc chắn đã được ghi lại. */
@@ -5886,6 +5963,26 @@ test.describe('GĐ1: quyền và phiên trên mọi màn', () => {
     loginWithPermissions,
     withLiveServers,
   }) => {
+    // Đối chứng: `/me` gửi trước 403 mà về sau 403, PUT `/me`, hay 403 của yêu cầu khác đều bị bỏ.
+    const denied = { method: 'POST', path: '/customers' };
+    const step = (id: string, method: string, path: string, status: number | null) => ({
+      id,
+      method,
+      path,
+      status,
+    });
+    const refused = step('ghi', 'POST', '/customers', 403);
+    const late = [
+      step('sớm', 'GET', '/me', null),
+      refused,
+      step('sớm', 'GET', '/me', 200),
+      step('sửa', 'PUT', '/me', null),
+    ];
+    expect(firstMeAfterDenied(late, denied)).toEqual({ denied: 'ghi', me: null });
+    expect(firstMeAfterDenied([...late, step('đúng', 'GET', '/me', null)], denied).me).toBe('đúng');
+    const other = [step('đọc', 'GET', '/customers', 403), step('sau', 'GET', '/me', null)];
+    expect(firstMeAfterDenied(other, denied)).toEqual({ denied: null, me: null });
+
     const suffix = uniqueSuffix();
     const customer = await createCustomer(apiCall, adminSession, `Khách ${suffix}`);
     const user = await loginWithPermissions({
@@ -5902,11 +5999,12 @@ test.describe('GĐ1: quyền và phiên trên mọi màn', () => {
     await fillField(dialog, 'Địa chỉ đăng ký', `Số 1 ${suffix}`);
     await setRolePermissionsViaApi(apiCall, adminSession, roleCode, ['customer.view']);
     trace.clear();
-    const posted = page.waitForResponse((res) => isWrite(res.request(), 'POST', '/customers'));
-    const viewer = await readNextMe(page, user.me.id, async () => {
-      await clickSafely(button(dialog, 'Lưu'), 'Lưu');
-      expect((await posted).status(), 'POST khi đã mất quyền phải 403').toBe(403);
-    });
+    const viewer = await readMeAfterDenied(
+      page,
+      user.me.id,
+      { method: 'POST', path: '/customers' },
+      () => clickSafely(button(dialog, 'Lưu'), 'Lưu'),
+    );
     expect(viewer.permissions).toEqual(['customer.view']);
     await expectState(dialog, 'hidden', 'Hộp tạo khách hàng');
     await expectCount(button(page, 'Tạo khách hàng'), 0, 'Nút Tạo khách hàng');
@@ -5926,15 +6024,14 @@ test.describe('GĐ1: quyền và phiên trên mọi màn', () => {
     // Từ khóa mới thì khóa truy vấn mới, nên màn chắc chắn gửi GET.
     await fillField(page, 'Tìm khách hàng', customer.name);
     trace.clear();
-    const nobody = await readNextMe(page, user.me.id, () =>
-      clickSafely(button(page, 'Tìm'), 'Tìm'),
+    const nobody = await readMeAfterDenied(
+      page,
+      user.me.id,
+      { method: 'GET', path: '/customers' },
+      () => clickSafely(button(page, 'Tìm'), 'Tìm'),
     );
     expect(nobody.permissions).toEqual([]);
     await expectText(page.getByRole('heading', { level: 1 }), NO_ACCESS.vi, 'Tiêu đề');
-    expectSafe(
-      trace.events().some(({ path, status }) => path === '/customers' && status === 403),
-      'GET khách hàng phải 403',
-    );
     await expectNoTrace(page, [customer.name], 'Tên khách hàng phải mất');
     await expectMenu(page, ['Tài khoản'], 'Menu sau khi mất quyền');
   });
@@ -6050,6 +6147,12 @@ test.describe('GĐ1: quyền và phiên trên mọi màn', () => {
     );
     expect(await kept.release()).toBe('delivered');
     await expectState(control.getByTestId(`equipment-row-${ids[1]}`), 'visible', 'Máy trạm B');
+    expectExactIdSet(
+      await readEquipmentRowIds(control),
+      ids,
+      'Đối chứng không thu trạm phải hiện đủ hai máy',
+    );
+    expect(await readEquipmentTotal(control)).toBe(2);
     await control.close();
 
     const page = await user.context.newPage();
@@ -6258,10 +6361,9 @@ async function exportOnScreen(
   const { file } = await captureDownload(page, '/equipment/export', () =>
     clickSafely(page.getByRole('button', { name: 'Xuất Excel', exact: true }), 'Xuất Excel'),
   );
-  const filters = ['q', 'customer_id', 'station_id', 'equipment_line', 'page', 'page_size'];
   expectSafe(
-    sent.length === 1 && filters.every((key) => !(key in sent[0]!)),
-    'Lệnh xuất không được mang bộ lọc hay trang',
+    sent.length === 1 && sameParams(sent[0], {}),
+    'Lệnh xuất phải có đúng một GET và không có tham số',
   );
   return readWorkbook(file);
 }
@@ -6273,6 +6375,8 @@ function columnValues(rows: readonly ExcelCell[][], header: string): string[] {
   return rows.slice(1).map((row) => String(row[at] ?? ''));
 }
 ```
+
+`sameParams`, `trackParams` nhập từ `equipment.fixture.ts`. So với `{}` chứ không liệt kê khóa cấm, vì danh sách máy có 13 khóa lọc. Đầu ca Q1 đặt đối chứng (vào): `sameParams({ branch_id: '1' }, {})` và `sameParams({ has_modules: 'false' }, {})` đều là `false`. Bước 17, 19, 23 dùng chung helper này.
 
 Lịch **không** nằm trong `Totals`, vì mỗi lần ghi lịch sinh bản mới với `id` khác.
 
@@ -6369,7 +6473,7 @@ Dữ liệu của P1: cây trạm `createFourLevelStationTree`, một khách hà
 | P1d | Vai tự tạo `role.manage, customer.view, sla.manage`: đúng 6 màn, đúng GET, menu 5 mục | (sửa tạm) `NavMenu` bỏ lọc `hasRouteAccess` |
 | P2 | Chưa đăng nhập, mở từng màn trong 14 màn: về `/dang-nhap?next=<đường đã mã hóa>`, chỉ GET `/me` nhận 401 | (sửa tạm) thay điều kiện `isKnownRoute` ở `router.tsx:297` bằng `false` |
 | P3 | ADMIN, vi rồi en: `/khach-hang/0`, `/thiet-bi/2147483648`, `/thiet-bi/moi` hiện "Không tìm thấy trang", chỉ GET `/me` | (sửa tạm) bỏ giới hạn trên trong `isValidRouteId` |
-| P8 | Mất quyền ghi rồi mất quyền xem khi đang mở màn, theo bước dưới | (sửa tạm) bỏ `background('forbidden')` trong `SessionProvider.tsx`: báo "Trang phải đọc lại phiên" |
+| P8 | Mất quyền ghi rồi mất quyền xem khi đang mở màn. Mỗi lần: đúng yêu cầu nhận 403 `FORBIDDEN`, rồi trang mới gửi GET `/me`, 200, cùng người, bộ quyền mới | (vào) `firstMeAfterDenied` bỏ `/me` gửi trước 403 mà về sau, PUT `/me`, và 403 của yêu cầu khác; (sửa tạm) bỏ `background('forbidden')` trong `SessionProvider.tsx`: báo "Trang phải đọc lại phiên sau 403" |
 | P9 | Thu trạm khi hộp sửa nhóm đang mở | (vào) trở lại tab sau 10 giây thì 0 yêu cầu, hộp còn; (sửa tạm) bỏ so `stations.ids` trong `hasScopeChanged` |
 | P10 | Phản hồi cũ của danh sách máy bị hủy, máy ngoài phạm vi mới không xuất hiện dù chỉ thoáng qua | (vào) không thu trạm thì phản hồi được giữ **tới** trang, hiện đủ hai máy; `failedOutcome` không tính lỗi mạng hay lỗi của helper là trang tự hủy; (sửa tạm) bỏ so `stations.ids` |
 | P11 | Hai tab: đăng xuất và đổi người ở tab 2 thì tab 1 theo | (sửa tạm) bỏ `postSessionEvent(channel, 'logout')` trong `reset` |
@@ -6377,7 +6481,7 @@ Dữ liệu của P1: cây trạm `createFourLevelStationTree`, một khách hà
 
 Thân ca có trọn ở mục 5.4. Ba chỗ dễ sửa hỏng:
 
-- **P8:** `readNextMe` chỉ nhận `/me` đọc **sau** thao tác, cùng người. Bước hai phải nhập từ khóa mới, vì từ khóa cũ thì khóa truy vấn không đổi, màn có thể không gửi GET.
+- **P8:** dùng `readMeAfterDenied`, không dùng `readNextMe`: chỉ nhận GET `/me` được **gửi** sau phản hồi 403 của đúng yêu cầu. Bước hai phải nhập từ khóa mới, vì từ khóa cũ thì khóa truy vấn không đổi, màn có thể không gửi GET.
 - **P9, P10:** phải truyền `stationIds`, nếu không `stations.all` là `true` và ca kiểm nhầm điều kiện. `/me` trả trạm được gán **kèm mọi trạm con**, nên tập đúng của A là bốn trạm. `page.clock.install()` đứng trước `goto` đầu tiên.
 - **P10:** gắn `MutationObserver` trước khi thu trạm. Kết cục `cancelled` phải có **trước** khi thả phản hồi. Không dùng `openEquipmentPage` vì hàm đó chờ danh sách.
 
@@ -6388,7 +6492,7 @@ Thân ca có trọn ở mục 5.4. Ba chỗ dễ sửa hỏng:
 | Q1 | Luồng trọn vẹn ở mục 12.3, một ca, chia bằng `test.step`, `test.setTimeout(300_000)` | (vào) máy 3 ở `Trạm Khác` không bao giờ hiện với COORD, còn ADMIN luôn thấy đủ ba máy; số ở bước 18 lớn hơn 0 trước khi về 0 ở bước 22 |
 | Q4 `[Bố cục]` | 15 màn ở **bốn khổ** (`VIEWPORTS`), ADMIN, vi: không tràn ngang. Ở 390 và 360: vùng bấm đủ 48px (`touchTargetsSafely`), chữ ô nhập từ 16px (`expectMobileInputFont`, chỉ khi màn có ô nhập). Chụp ảnh ở 1440×900 và 390×844 khi có `VPM_SCREENSHOT_DIR` | helper đã có đối chứng ở `e2e/helpers.spec.ts` |
 
-Q4 tự khai mảng 15 cặp `[mã màn, đường dẫn]` trong tệp của mình. Mỗi màn chờ xong mới đo và chụp: tiêu đề tab đúng (`expectTabTitle`) và dữ liệu đã hiện. Dấu hiệu dữ liệu lấy như cột `ready` của `SCREENS` (mục 5.4), riêng AD-03 dùng `catalog-group-select` vì bảng ở điện thoại có dạng khác; AUTH-01 là nút `Đăng nhập`. Sau đó cuộn tới nút, liên kết hoặc ô nhập **cuối cùng đang hiện** trong `main` và kiểm bằng `inViewportSafely`. Ảnh tiếng Anh: AUTH-01 đổi bằng `language-picker` (mẫu `auth.spec.ts:129`), màn khác dùng `setLocaleViaApi`. AUTH-01 mở ở context **chưa đăng nhập** (`browser.newContext`), phần tử kiểm là cả trang vì màn này không có menu. Dữ liệu Q4: một khách hàng, một chi nhánh, một máy **không có giá, không có BIOS**.
+Q4 tự khai mảng 15 cặp `[mã màn, đường dẫn]` trong tệp của mình. Mỗi màn chờ xong mới đo và chụp: tiêu đề tab đúng (`expectTabTitle`) và dữ liệu đã hiện. Dấu hiệu dữ liệu lấy như cột `ready` của `SCREENS` (mục 5.4): AD-03 là dòng `[data-catalog-row]` đầu tiên (có ở cả bảng và thẻ điện thoại), AUTH-02 là tiêu đề khối `Thông tin cá nhân`. Hai ngoại lệ: EQ-03 gọi `expectImportPage` (`excel.fixture.ts:57`), AUTH-01 là nút `Đăng nhập`, bản tiếng Anh là `Sign in`. Không dùng `header-user-name` hay `catalog-group-select`, vì chúng hiện cả khi màn chưa có dữ liệu. Sau đó cuộn tới nút, liên kết hoặc ô nhập **cuối cùng đang hiện** trong `main` và kiểm bằng `inViewportSafely`. Ảnh tiếng Anh: AUTH-01 đổi bằng `language-picker` (mẫu `auth.spec.ts:129`), màn khác dùng `setLocaleViaApi`. AUTH-01 mở ở context **chưa đăng nhập** (`browser.newContext`), phần tử kiểm là cả trang vì màn này không có menu. Dữ liệu Q4: một khách hàng, một chi nhánh, một máy **không có giá, không có BIOS**.
 
 #### 11. Bẫy
 
@@ -6420,7 +6524,7 @@ Q4 tự khai mảng 15 cặp `[mã màn, đường dẫn]` trong tệp của mì
 1. Viết Q1 rồi Q4. Chạy `pnpm --filter @vpm/web e2e:real quan-tri-gd1.spec.ts`.
 2. Chạy lệnh B và `pnpm check:test-safety`.
 3. Đặt `VPM_SCREENSHOT_DIR` ngoài kho rồi chạy Q4: 15 màn × 2 khổ tiếng Việt (30 ảnh), thêm 15 ảnh tiếng Anh ở 1440×900. Tên `<mã màn>-<vi|en>-<khổ>.png`. Đính vào PR, không commit.
-4. Lập bảng đối chiếu vào issue đợt: màn, vai trò, ngôn ngữ, ca chứng minh (gồm ca cũ ở mục 2), ảnh.
+4. Lập bảng đối chiếu vào issue đợt: màn, vai trò, ngôn ngữ, ca chứng minh (gồm ca cũ ở mục 2), bốn khổ đã đo (mỗi khổ một ô: 1440, 1280, 390, 360), ảnh.
 
 ##### 12.3. Ca Q1
 
@@ -6480,7 +6584,7 @@ Không còn câu nào. **Trưởng nhóm đã chốt:**
 - **T2.** AD-06 có thứ tự menu 55 trong mã. Bảng route của kế hoạch đã sửa theo.
 - **T3.** Ảnh cuối đợt chụp từ bản của `e2e:real` (`--mode e2e-real`), chỉ khác bản thường ở chỗ không đọc tệp cấu hình môi trường. Ghi rõ trong báo cáo.
 
-**Chưa kiểm được:** Q1, Q4, B1, B3, B4 ở dạng ca hoàn chỉnh. P1b từng đỏ một lần trong khoảng 24 lượt nháp (AD-06 chưa hiện dữ liệu sau 5 giây), chưa rõ nguyên nhân, chạy lại không gặp. `checkScreen` nay báo rõ GET nào chưa về. Gặp lại thì gửi trưởng nhóm dòng đó, không tăng thời gian chờ.
+**Chưa kiểm được:** Q1, Q4, B1, B3, B4 ở dạng ca hoàn chỉnh. Riêng phép kiểm truy vấn của `exportOnScreen` và dấu hiệu sẵn sàng của AD-03, AUTH-02, EQ-03 ở khổ máy tính và điện thoại đã chạy thử xanh. P1b từng đỏ một lần trong khoảng 24 lượt nháp (AD-06 chưa hiện dữ liệu sau 5 giây), chưa rõ nguyên nhân, chạy lại không gặp. `checkScreen` nay báo rõ GET nào chưa về. Gặp lại thì gửi trưởng nhóm dòng đó, không tăng thời gian chờ.
 
 ## Điểm cần soát
 
