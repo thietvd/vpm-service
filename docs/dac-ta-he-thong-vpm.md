@@ -1,6 +1,6 @@
 # ĐẶC TẢ HỆ THỐNG QUẢN LÝ DỊCH VỤ BẢO TRÌ THIẾT BỊ (VPM)
 
-Phiên bản: 0.1 (bản nháp để VPM duyệt) · Cập nhật: 23/12/2026
+Phiên bản: 0.1 (bản nháp để VPM duyệt) · Cập nhật: 25/12/2026
 Mục đích: là tài liệu yêu cầu và đặc tả chi tiết để thiết kế, xây dựng và nghiệm thu hệ thống quản lý dịch vụ bảo trì thiết bị của công ty VPM.
 
 **Lịch sử sửa đổi**
@@ -22,6 +22,7 @@ Mục đích: là tài liệu yêu cầu và đặc tả chi tiết để thiế
 | 0.1       | 24/12/2026 | Chủ dự án chốt: ở GĐ1 `TEAM_LEAD` và `ENG` chưa được xem nhật ký thao tác, `TEAM_LEAD` chưa được xuất dữ liệu; sửa mục 3.3 và 9.2 cho khớp AD-05 (#103) |
 | 0.1       | 24/12/2026 | Nhập Excel giữ được mức SLA đã ngừng mà máy đang gắn, khi ô mức SLA để trống hoặc ghi đúng tên mức đó; gán mới vẫn bị từ chối (mục 6.3) (#100) |
 | 0.1       | 24/12/2026 | Ghi nhật ký mỗi lần xuất tệp thiết bị có cột giá, che số dòng và bộ lọc với người không được xem giá hoặc không phụ trách toàn bộ trạm (mục 3.3) (#171) |
+| 0.1       | 25/12/2026 | Ghi lại ba điều đã chốt: có dòng sai thì mặc định không nhập dòng nào (FR-M1-09); nhập Excel thiết bị ghi đè phần người khác vừa sửa, ô trống không ghi đè, nhập module vẫn thay toàn bộ cấu hình (FR-M3-03); xuất tệp thiết bị trả `409 EXPORT_SCOPE_CHANGED` khi phạm vi trạm đổi giữa chừng (mục 3.3, 9.1) (#101, #183) |
 
 
 > **Cách đọc tài liệu**
@@ -256,6 +257,8 @@ Bảng trên gồm 4 vai trò nội bộ (D36; quyết định D12 bổ sung `TE
 
 **Trường nhạy cảm của thiết bị** (giá bán, giá thanh toán, giá vốn, mật khẩu BIOS): chỉ `ADMIN` và `TECH_DOC` xem; **không trả về** cho giao diện tạo ticket hay app VPM Service.
 
+**Kiểm lại khi xuất tệp thiết bị:** dựng xong tệp của `GET /equipment/export`, máy chủ kiểm lại phiên, quyền và phạm vi trạm trước khi trả, dù tệp có cột giá hay không. Mất quyền thì trả `403 FORBIDDEN`. Có máy trong tệp không còn thuộc phạm vi của người xuất thì trả `409 EXPORT_SCOPE_CHANGED`, không kèm `details`, không trả tệp; người dùng xuất lại. Phạm vi đổi mà mọi máy trong tệp vẫn thuộc phạm vi thì vẫn trả tệp.
+
 **Nhật ký xuất tệp có giá:** mỗi lần xuất tệp thiết bị có cột giá (`GET /equipment/export`), máy chủ ghi một dòng nhật ký `entity = 'equipment_export'`, `field = 'PRICE_EXPORTED'`, `entity_id` là ID người xuất, `new_value` gồm số dòng và bộ lọc đã dùng, không ghi giá. Tệp có cột giá mà không có dòng nào vẫn ghi; tệp không có cột giá thì không ghi. Không ghi được nhật ký thì không trả tệp. Mọi người có `audit.view` đều thấy có lần xuất, nhưng chỉ người được xem giá **và** có phạm vi toàn bộ trạm mới thấy `new_value`, còn lại hiện `***`, vì bộ lọc có thể chứa mã máy của trạm khác (#171, 24/12/2026).
 
 **Nhật ký xác thực (`audit.view_auth`):** dòng nhật ký có `entity = 'auth'` (đăng nhập sai, khóa tài khoản và các sự kiện xác thực) và các dòng `entity = 'user'` của ba trường `failed_login_count`, `locked_until`, `locked` chỉ hiển thị cho người có quyền `audit.view_auth` (mặc định chỉ `ADMIN` có, gán được cho vai trò khác; vẫn cần đồng thời quyền `audit.view`). Người có `audit.view` nhưng không có `audit.view_auth` bị máy chủ loại các dòng này trong điều kiện `WHERE` dùng chung cho cả truy vấn đếm (`COUNT`) và truy vấn lấy trang trước `LIMIT`/`OFFSET`; lọc `?entity=auth` trả trang rỗng `{ total: 0, items: [] }`, không trả `403` (#116, 19/12/2026).
@@ -374,7 +377,7 @@ Mỗi module gồm: mục đích, yêu cầu chức năng (FR) và quy tắc ngh
 | FR-M1-06 | **Danh mục quản trị được** (mục 7): thêm, sửa nhãn, ngừng dùng, bổ sung dòng máy cho mã model (D46); không xóa mã đã được tham chiếu.                                                                                                                     | P1      |
 | FR-M1-07 | **Đa ngôn ngữ:** tiếng Việt và tiếng Anh; chuỗi giao diện tách khỏi mã; nhãn danh mục có bản dịch riêng (căn cứ: CC-18).                                                                                             | P2      |
 | FR-M1-08 | Mỗi người lưu **bộ cột và bộ lọc mặc định** cho từng danh sách.                                                                                                                                                      | P2      |
-| FR-M1-09 | **Nhập và xuất Excel** dùng chung: tải mẫu, kiểm tra từng dòng, báo lỗi theo dòng; người nhập chọn một trong hai: nhập các dòng hợp lệ và liệt kê dòng sai, hoặc không nhập gì nếu có dòng sai.                      | P1      |
+| FR-M1-09 | **Nhập và xuất Excel** dùng chung: tải mẫu, kiểm tra từng dòng, báo lỗi theo dòng; người nhập chọn một trong hai: nhập các dòng hợp lệ và liệt kê dòng sai, hoặc không nhập gì nếu có dòng sai. Màn hình chọn sẵn cách thứ hai (có dòng sai thì không nhập dòng nào), người nhập đổi được. | P1      |
 | FR-M1-10 | Cấu hình hệ thống: múi giờ (+07:00), ngưỡng cảnh báo, ngưỡng gắn cờ bấm dồn mốc thời gian (mặc định 60 giây, quyết định D14; lưu duy nhất tại cấu hình hệ thống), trần độ trễ lệnh offline `FR-APP-02` (mặc định 24 giờ), kênh thông báo, thời hạn lưu thư gốc. | P1      |
 | FR-M1-11 | Quản lý **nhóm KTV** theo trạm (`team`: tên nhóm, trưởng nhóm `lead_user_id` — nguồn sự thật, một `TEAM_LEAD` có thể phụ trách nhiều nhóm, `ADMIN` sửa được, `COORD` sửa được với nhóm thuộc phạm vi trạm của mình, ràng buộc `team.station_id` thuộc phạm vi trạm của trưởng nhóm theo quyết định D38; trạng thái hoạt động; gán KTV thành viên qua `user.team_id` nullable; quyết định D12). Trạm chưa chia nhóm không cần khai báo và giữ nguyên vận hành hiện tại. | P1      |
 | FR-M1-12 | Quản lý **vai trò và bộ quyền** lưu trong cơ sở dữ liệu (quyết định D36): `ADMIN` tạo vai trò mới hoặc sửa bộ quyền của vai trò từ danh mục quyền chức năng có sẵn mà không cần sửa mã; bộ quyền khởi tạo của `TEAM_LEAD` bao gồm đủ quyền thao tác ticket cá nhân của `ENG`; mọi thay đổi ghi nhật ký thao tác (FR-M1-05). | P1      |
@@ -413,7 +416,7 @@ Khi thêm máy hoặc nhập từ Excel, khách hàng và trạm vẫn bắt bu�
 | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
 | FR-M3-01 | CRUD thiết bị (trường ở mục 6.3). Thêm tay do `ADMIN`; thêm hàng loạt qua nhập Excel.                                                                                                                                                    | P1      |
 | FR-M3-02 | Tìm kiếm thiết bị theo: S/N, Terminal No., loại máy (mã model), **dòng máy**, trạm, khách hàng, chi nhánh, trạng thái thiết bị (8 giá trị), trạng thái dịch vụ (In Service, Out of Service), có cấu hình module hay không, **có/không có mức SLA**, số hợp đồng.     | P1      |
-| FR-M3-03 | **Nhập thiết bị** từ Excel theo mẫu, có tùy chọn tự tạo chi nhánh còn thiếu (D52, D54). **Nhập cấu hình module** một cấp từ Excel (D53). Tệp phải đủ module của từng máy vì mỗi lần nhập thay toàn bộ cấu hình của máy đó. Khi chỉ nhập dòng hợp lệ, bỏ qua cả máy có dòng module lỗi. **Nhập danh bạ liên hệ theo thiết bị** (`equipment_contact`) từ Excel để chuẩn bị bật tự động cho CRS. | P1      |
+| FR-M3-03 | **Nhập thiết bị** từ Excel theo mẫu, có tùy chọn tự tạo chi nhánh còn thiếu (D52, D54). Ô có giá trị ghi đè thông tin đang có của máy, kể cả phần người khác vừa sửa, không kiểm phiên bản; ô trống không ghi đè. Hộp xác nhận trước khi nhập phải nói rõ điều này. **Nhập cấu hình module** một cấp từ Excel (D53). Tệp phải đủ module của từng máy vì mỗi lần nhập thay toàn bộ cấu hình của máy đó, kể cả phần người khác vừa nhập, và ô trống trong tệp thành trống; hộp xác nhận cũng phải nói rõ. Khi chỉ nhập dòng hợp lệ, bỏ qua cả máy có dòng module lỗi. **Nhập danh bạ liên hệ theo thiết bị** (`equipment_contact`) từ Excel để chuẩn bị bật tự động cho CRS. | P1      |
 | FR-M3-04 | **Màn hình chi tiết** gồm 7 khối: thông tin cơ bản, lắp đặt, người liên hệ, cấu hình module (cây), nhật ký thay linh kiện, lịch sử ticket của máy, nhật ký thay đổi. Hai khối nhật ký thay linh kiện và lịch sử ticket có dữ liệu từ GĐ3.                                                                     | P1      |
 | FR-M3-05 | **Cấu hình module** dạng cây: mỗi nút là một linh kiện lắp trong máy (mã linh kiện, serial, số serial hãng, phiên bản phần cứng/phần mềm, bảo hành, ngày sản xuất, nút cha; căn cứ: CC-17).                                              | P2      |
 | FR-M3-06 | **Tra cứu thiết bị theo mã** (dùng khi tạo ticket) theo quy tắc ở mục 5.3.1.                                                                                                                                                             | P1      |
@@ -1266,7 +1269,7 @@ Dấu **GĐ** là giai đoạn. Các màn hình di động (App VPM Service) n�
 
 - REST, JSON UTF-8, tiền tố `/api/v1`. Thời gian theo ISO 8601 kèm `+07:00`. Header `Content-Type: application/json` đúng chuẩn (căn cứ: CC-18).
 - Phân trang: `page`, `page_size` (tối đa 200); trả `{ "total": n, "items": [...] }`.
-- Lỗi: `{ "code": "...", "message": "...", "details": {...} }` với mã HTTP đúng nghĩa (400 dữ liệu sai, 401 chưa đăng nhập, 403 không quyền, 404, 409 xung đột như trùng mã sự cố hoặc lệch phiên bản, lệch danh sách liên hệ của máy khi sửa (`STALE_VERSION`, mục 6.2), 422 vi phạm quy tắc nghiệp vụ).
+- Lỗi: `{ "code": "...", "message": "...", "details": {...} }` với mã HTTP đúng nghĩa (400 dữ liệu sai, 401 chưa đăng nhập, 403 không quyền, 404, 409 xung đột như trùng mã sự cố hoặc lệch phiên bản, lệch danh sách liên hệ của máy khi sửa (`STALE_VERSION`, mục 6.2), phạm vi trạm đổi trong lúc xuất tệp thiết bị (`EXPORT_SCOPE_CHANGED`, mục 3.3), 422 vi phạm quy tắc nghiệp vụ).
 - Quyền được kiểm tra **ở máy chủ**, gồm cả lọc theo trạm cho danh sách và chi tiết.
 - Tạo mới có `Idempotency-Key` để tránh tạo trùng khi thử lại (app VPM Service dùng mạng yếu).
 - Mọi ghi đều sinh bản ghi `audit_log`.
