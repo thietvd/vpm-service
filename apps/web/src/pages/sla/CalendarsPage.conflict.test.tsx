@@ -10,6 +10,7 @@ import {
   screen,
   within,
 } from '@testing-library/react';
+import { Fragment } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -149,6 +150,7 @@ function startServer(initial: WorkCalendarDto[]) {
 function renderPage(
   permissions: Permission[] = ['sla.manage', 'customer.view'],
   queryClient = createTestQueryClient(),
+  Frame: 'main' | typeof Fragment = Fragment,
 ) {
   const session = createFakeSession({ me: makeMe({ id: ME_ID, permissions }), scopeGeneration: 1 });
   const Wrapper = session.createWrapper(queryClient);
@@ -157,7 +159,9 @@ function renderPage(
       <I18nextProvider i18n={i18n}>
         <MantineProvider env="test" theme={vpmTheme}>
           <Wrapper>
-            <CalendarsPage />
+            <Frame>
+              <CalendarsPage />
+            </Frame>
           </Wrapper>
         </MantineProvider>
       </I18nextProvider>
@@ -174,14 +178,28 @@ const pageHas = (text: string) => document.body.textContent?.includes(text) === 
 const dialogClosed = () =>
   waitForSafe(() => screen.queryByRole('dialog') === null, 'Lưu xong thì hộp phải đóng');
 
-/** Bấm một thao tác trên dòng của phạm vi `key` khi bảng đã mở khóa. */
-async function openRow(key: string, action: 'Sửa giờ làm' | 'Sửa ngày lễ') {
+/** Bấm một thao tác trên dòng của phạm vi `key` khi bảng đã mở khóa. Trả nút đã bấm. */
+async function openRow(
+  key: string,
+  action: 'Sửa giờ làm' | 'Sửa ngày lễ',
+  { focusOpener = false } = {},
+) {
   const row = await screen.findByTestId(`sla-calendar-row-${key}`);
   const target = within(row).getByRole<HTMLButtonElement>('button', { name: new RegExp(action) });
   await waitForSafe(() => !target.disabled, 'Thao tác trên dòng phải mở khóa');
+  if (focusOpener) {
+    act(() => target.focus());
+  }
   fireEvent.click(target);
   await screen.findByRole('dialog');
+  return target;
 }
+
+const focusEntersDialog = () =>
+  waitForSafe(
+    () => screen.queryByRole('dialog')?.contains(document.activeElement) === true,
+    'Mở hộp thì tiêu điểm phải vào hộp',
+  );
 
 const panelSpy: { props: StaleVersionPanelProps | null } = { props: null };
 
@@ -277,7 +295,7 @@ describe.each([HOURS, HOLIDAYS])('SLA-02 vòng đời xung đột của hộp $n
   });
 
   /** Mở hộp trên bản 3, phiên khác lưu `theirs`, tôi sửa đúng ô đó và bấm Lưu. */
-  async function conflict() {
+  async function conflict(beforeSave: () => Promise<void> = () => Promise.resolve()) {
     const server = startServer([
       makeCalendar({ holidays: box.patch('Tết Dương lịch').holidays ?? [] }),
     ]);
@@ -288,6 +306,7 @@ describe.each([HOURS, HOLIDAYS])('SLA-02 vòng đời xung đột của hộp $n
     server.apply(41, 3, box.patch(box.theirs));
     change(box.field, box.mine);
     const oldSave = holdFormSubmit();
+    await beforeSave();
     fireEvent.click(button('Lưu'));
     await screen.findByTestId('stale-load-latest');
     return { server, oldSave, before409, ...view };
@@ -401,7 +420,7 @@ describe.each([HOURS, HOLIDAYS])('SLA-02 vòng đời xung đột của hộp $n
   });
 
   it('KH-9: gặp 409 thì tiêu điểm ở cảnh báo, đóng hộp thì vẫn theo useReturnFocus của màn', async () => {
-    await conflict();
+    await conflict(focusEntersDialog);
     const region = screen.queryByTestId('form-modal-notice');
     expectSafe(
       region !== null && region.contains(screen.getByTestId('stale-load-latest')),
@@ -416,6 +435,32 @@ describe.each([HOURS, HOLIDAYS])('SLA-02 vòng đời xung đột của hộp $n
       document.activeElement === screen.getByRole('heading', { level: 1 }),
       'Đóng hộp thì tiêu điểm phải về tiêu đề màn',
     );
+  });
+
+  it('KH-9: màn nằm trong `main`, lưu xong nút mở bị khóa thì tiêu điểm về tiêu đề màn, không về `main`', async () => {
+    const server = startServer([
+      makeCalendar({ holidays: box.patch('Tết Dương lịch').holidays ?? [] }),
+    ]);
+    renderPage(undefined, undefined, 'main');
+    const opener = await openRow(C, box.action, { focusOpener: true });
+    await screen.findByTestId(box.field);
+    await focusEntersDialog();
+    change(box.field, box.mine);
+    // Giữ lần tải lại sau khi lưu, để nút trên dòng còn khóa lúc hộp đóng.
+    const reload = createDeferred<WorkCalendarDto[]>();
+    server.nextGets.push(() => reload.promise);
+    fireEvent.click(button('Lưu'));
+    await dialogClosed();
+    expect(opener.isConnected && opener.disabled).toBe(true);
+    expectSafe(
+      document.activeElement === screen.getByRole('heading', { level: 1 }),
+      'Lưu xong thì tiêu điểm phải về tiêu đề màn',
+    );
+    expect(screen.getByRole('main').hasAttribute('tabindex')).toBe(false);
+    await act(async () => {
+      reload.resolve(server.calendars);
+      await reload.promise;
+    });
   });
 
   it('11-16.8: GET tải bản mới trả 403 thì đóng hộp, bỏ nháp', async () => {

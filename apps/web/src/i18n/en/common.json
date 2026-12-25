@@ -5,6 +5,7 @@
   "retry": "Retry",
   "clearFilters": "Clear filters",
   "close": "Close",
+  "formNotice": "Form notice",
   "missingPermission": "Missing permission {{permission}}. Contact an administrator to request access.",
   "backHome": "Back to home",
   "toggleMenu": "Open or close navigation menu",

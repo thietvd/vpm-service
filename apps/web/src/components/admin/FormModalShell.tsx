@@ -21,42 +21,75 @@ export interface FormModalShellProps {
   size?: string | number;
 }
 
-const isFocusLost = () =>
-  document.activeElement === null || document.activeElement === document.body;
+const DIALOG = '[role="dialog"]';
+
+/** Phần tử đang giữ tiêu điểm, `null` khi tiêu điểm đã rơi về trang. */
+const focusedElement = () =>
+  document.activeElement === document.body ? null : document.activeElement;
 
 /** Nút mở của hộp vừa bị gỡ, để hộp thay nó trong cùng lượt dựng nhận lại. */
-let handedOverOpener: Element | null = null;
+let handover: { opener: Element } | null = null;
 
-/** Đưa tiêu điểm về nút mở hộp, chỉ khi nó đã rơi về trang và không còn hộp nào khác. */
-function returnFocusTo(opener: Element | null) {
-  if (!isFocusLost()) {
+function handOver(opener: Element) {
+  const current = { opener };
+  handover = current;
+  // Hết lượt dựng này thì quên, để hộp mở sau không nhận nhầm. Lượt sau đã bàn giao thì để yên.
+  queueMicrotask(() => {
+    if (handover === current) {
+      handover = null;
+    }
+  });
+}
+
+/** Cho `main` giữ tiêu điểm tạm, rời đi thì trả `tabindex` và viền như trước. */
+function focusMain(main: HTMLElement) {
+  // Đã có `tabindex`: của màn, hoặc của lần dự phòng trước chưa kịp trả.
+  if (main.hasAttribute('tabindex')) {
+    main.focus({ preventScroll: true });
     return;
   }
-  if (document.querySelector('[role="dialog"]') !== null) {
-    // Hết lượt dựng này thì quên, để hộp mở sau không nhận nhầm.
-    handedOverOpener = opener;
-    queueMicrotask(() => {
-      handedOverOpener = null;
-    });
-    return;
-  }
-  if (!(opener instanceof HTMLElement) || !opener.isConnected) {
-    return;
-  }
-  if (!opener.matches(':disabled')) {
-    opener.focus({ preventScroll: true });
-    return;
-  }
-  // Nút đang khóa (màn đang tải lại sau khi lưu) thì không nhận được tiêu điểm.
-  const main = opener.closest('main');
-  if (main === null) {
-    return;
-  }
-  if (!main.hasAttribute('tabindex')) {
-    main.setAttribute('tabindex', '-1');
-  }
+  const { outline } = main.style;
+  const restore = () => {
+    // Chuyển sang cửa sổ khác cũng phát `blur`, nhưng trang vẫn giữ tiêu điểm ở đây.
+    if (focusedElement() === main) {
+      return;
+    }
+    main.removeEventListener('blur', restore);
+    main.removeAttribute('tabindex');
+    main.style.outline = outline;
+  };
+  main.setAttribute('tabindex', '-1');
   main.style.outline = 'none';
+  main.addEventListener('blur', restore);
   main.focus({ preventScroll: true });
+  // `main` không nhận được tiêu điểm thì trả luôn, vì sẽ không có `blur`.
+  restore();
+}
+
+/** Hộp bị gỡ: đưa tiêu điểm về nút mở nếu nó đã rơi, hoặc bàn giao nút mở cho hộp khác đang mở. */
+function returnFocusTo(opener: Element | null) {
+  if (opener === null) {
+    return;
+  }
+  const focused = focusedElement();
+  const isOtherDialogOpen =
+    focused === null ? document.querySelector(DIALOG) !== null : focused.closest(DIALOG) !== null;
+  if (isOtherDialogOpen) {
+    handOver(opener);
+    return;
+  }
+  if (focused !== null || !(opener instanceof HTMLElement) || !opener.isConnected) {
+    return;
+  }
+  opener.focus({ preventScroll: true });
+  if (focusedElement() === opener) {
+    return;
+  }
+  // Nút đang khóa (màn tải lại sau khi lưu), bị ẩn hoặc `inert` thì không nhận được tiêu điểm.
+  const main = opener.closest('main');
+  if (main !== null) {
+    focusMain(main);
+  }
 }
 
 export function FormModalShell({
@@ -90,6 +123,11 @@ export function FormModalShell({
     if (!opened || !justSettled || region === null) {
       return;
     }
+    // Người dùng đã sang chỗ khác ngoài hộp trong lúc lưu thì không giành lại.
+    const focused = focusedElement();
+    if (focused !== null && region.closest(DIALOG)?.contains(focused) !== true) {
+      return;
+    }
     region.focus({ preventScroll: true });
     // jsdom không có hàm này.
     if ('scrollIntoView' in region) {
@@ -98,15 +136,28 @@ export function FormModalShell({
   });
 
   // Mantine chỉ trả tiêu điểm khi `opened` đổi. Màn gỡ hẳn hộp thì khung phải tự trả.
-  // Dùng `useEffect`: lúc ghi thì Mantine chưa dời tiêu điểm vào hộp, lúc gỡ thì hộp đã rời trang.
+  // Ghi nút mở ở layout effect, vì tới effect thụ động thì tiêu điểm có thể đã vào hộp.
+  const formRef = useRef<HTMLFormElement>(null);
   const openerRef = useRef<Element | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!opened) {
       openerRef.current = null;
       return;
     }
-    openerRef.current = isFocusLost() ? handedOverOpener : document.activeElement;
+    // StrictMode chạy lại effect khi nội dung hộp có thể đã giữ tiêu điểm: giữ nút đã ghi.
+    const focused = focusedElement();
+    const ownDialog = formRef.current?.closest(DIALOG);
+    if (focused !== null && ownDialog?.contains(focused) !== true) {
+      openerRef.current = focused;
+    }
   }, [opened]);
+  // Hộp trước bàn giao lúc dọn effect thụ động, tức là ngay trước effect này.
+  useEffect(() => {
+    if (opened) {
+      openerRef.current ??= handover?.opener ?? null;
+    }
+  }, [opened]);
+  // Trả ở effect thụ động: lúc đó hộp đã rời trang và hook riêng của màn đã chạy xong.
   useEffect(() => () => returnFocusTo(openerRef.current), []);
 
   const handleFormSubmit = (event: FormEvent<HTMLFormElement>) => {
@@ -161,6 +212,7 @@ export function FormModalShell({
       }
     >
       <form
+        ref={formRef}
         onSubmit={handleFormSubmit}
         noValidate
         style={
@@ -189,7 +241,14 @@ export function FormModalShell({
         >
           <Stack gap="md">
             {Boolean(generalError) || Boolean(notice) ? (
-              <Stack gap="md" ref={noticeRef} tabIndex={-1} data-testid="form-modal-notice">
+              <Stack
+                gap="md"
+                ref={noticeRef}
+                role="group"
+                aria-label={t('common:formNotice')}
+                tabIndex={-1}
+                data-testid="form-modal-notice"
+              >
                 {generalError ? <AdminAlert variant="danger">{generalError}</AdminAlert> : null}
                 {notice}
               </Stack>

@@ -65,6 +65,15 @@ const scrollPhoneBodyToEnd = (dialog: Locator) =>
     'Không cuộn được thân hộp tới cuối',
   );
 
+/** Chỉ thân hộp cuộn. Khung hộp mà cũng cuộn được thì thành cuộn đôi. */
+async function expectSingleScroller(dialog: Locator, label: string): Promise<void> {
+  const isFixed = await safely(
+    () => dialog.evaluate((el) => el.scrollHeight <= el.clientHeight),
+    `Không đo được khung hộp ${label}`,
+  );
+  expectSafe(isFixed, 'Khung hộp không được tự cuộn');
+}
+
 /** Đầu hộp phải khuất trước khi lưu, nếu không ca không chứng minh được việc cuộn. */
 async function expectTopHidden(dialog: Locator): Promise<void> {
   const isHidden = await safely(
@@ -163,12 +172,14 @@ test.describe('Real API E2E — khung hộp dùng chung', () => {
           putBodyOfEquipment(machine, { note: `Ghi chú nơi khác ${size}` }),
         );
         await fillField(dialog, text.note, 'Ghi chú đang sửa');
+        await expectSingleScroller(dialog, size);
         await scrollPhoneBodyToEnd(dialog);
         await expectTopHidden(dialog);
         await saveIntoConflict(page, dialog, text.save, `/equipment/${id}`);
 
         await expectFocused(noticeOf(dialog), `vùng cảnh báo ${size}`);
         await expectNoticeFullyShown(page, dialog, size);
+        await expectSingleScroller(dialog, size);
         const loadLatest = button(noticeOf(dialog), text.latest);
         await expectState(loadLatest, 'enabled', `Nút Tải bản mới ${size}`);
         await inViewportSafely(page, loadLatest, `Nút Tải bản mới ${size}`);

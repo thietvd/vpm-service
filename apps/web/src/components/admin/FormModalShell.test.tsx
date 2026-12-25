@@ -1,6 +1,6 @@
 import { MantineProvider } from '@mantine/core';
-import { fireEvent, render, screen, within } from '@testing-library/react';
-import { StrictMode, useState, type ReactNode } from 'react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { Fragment, StrictMode, useLayoutEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../../e2e/helpers-core';
 import {
@@ -16,6 +16,7 @@ import {
 } from '../../../test/helpers/customers';
 import { mockMediaWidth, type MockMediaController } from '../../../test/helpers/media';
 import { waitForSafe } from '../../../test/helpers/safe-dom';
+import i18n from '../../i18n';
 import { vpmTheme } from '../../theme/theme';
 import { AdminAlert } from './AdminAlert';
 import { FormModalShell, type FormModalShellProps } from './FormModalShell';
@@ -58,6 +59,7 @@ describe('FormModalShell: cảnh báo sau khi lưu', () => {
   function renderShell(initial: Overrides = {}, env: 'test' | 'default' = 'test') {
     const ui = (overrides: Overrides) => (
       <MantineProvider env={env} theme={vpmTheme}>
+        <input aria-label="Ô ngoài" />
         <FormModalShell
           opened
           title="Hộp mẫu"
@@ -190,7 +192,53 @@ describe('FormModalShell: cảnh báo sau khi lưu', () => {
     }
     expect(scrollIntoView).not.toHaveBeenCalled();
   });
+
+  it('KH-11: lưu xong mà người dùng đang ở ngoài hộp thì không dời tiêu điểm, không cuộn', async () => {
+    const { update } = renderShell();
+    await focusField();
+    update({ isSubmitting: true });
+    const outside = screen.getByRole('textbox', { name: 'Ô ngoài', hidden: true });
+    outside.focus();
+    update({ generalError: 'Lỗi mẫu' });
+    expectSafe(notice() !== null, 'Vùng cảnh báo phải hiện');
+    expectSafe(isFocused(outside), 'Tiêu điểm phải ở nguyên chỗ người dùng chọn');
+    expect(scrollIntoView).not.toHaveBeenCalled();
+  });
+
+  it('KH-11: lưu xong mà tiêu điểm đã rơi về trang thì vẫn tới vùng cảnh báo', async () => {
+    const { update } = renderShell();
+    const input = await focusField();
+    update({ isSubmitting: true });
+    // Trình duyệt thật bỏ tiêu điểm khỏi nút bị khóa, jsdom thì không.
+    input.blur();
+    update({ generalError: 'Lỗi mẫu' });
+    expectMovedToNotice();
+  });
+
+  it('KH-12: vùng cảnh báo là nhóm có tên theo ngôn ngữ, cảnh báo bên trong giữ role alert', async () => {
+    await i18n.changeLanguage('vi');
+    renderShell({ generalError: 'Lỗi mẫu' });
+    const nameIs = (name: string) =>
+      within(dialog()).queryByRole('group', { name }) === notice() && notice() !== null;
+    expectSafe(nameIs('Thông báo của biểu mẫu'), 'Vùng cảnh báo phải là nhóm có tên tiếng Việt');
+    await act(() => i18n.changeLanguage('en'));
+    expectSafe(nameIs('Form notice'), 'Vùng cảnh báo phải là nhóm có tên tiếng Anh');
+    expect(within(notice()!).getAllByRole('alert')).toHaveLength(1);
+    await act(() => i18n.changeLanguage('vi'));
+  });
 });
+
+/**
+ * Đặt ngay sau khung: đưa tiêu điểm vào hộp sau layout effect và trước effect thụ động của khung, như
+ * lúc hẹn giờ của Mantine chen vào giữa. Ô con tự lấy tiêu điểm thì không mô phỏng được: `env="test"`
+ * bỏ Portal nên ô con chạy trước cả khung, còn bản thật thì Portal dựng nội dung ở lần sau.
+ */
+function EagerFocus() {
+  useLayoutEffect(() => {
+    document.querySelector<HTMLElement>('[role="dialog"] input')?.focus();
+  }, []);
+  return null;
+}
 
 describe('FormModalShell: trả tiêu điểm khi hộp bị gỡ', () => {
   let media: MockMediaController;
@@ -210,14 +258,27 @@ describe('FormModalShell: trả tiêu điểm khi hộp bị gỡ', () => {
     otherDialog?: boolean;
     /** Giữ khung trong cây và chỉ đổi `opened`. */
     keepShell?: boolean;
+    /** Tiêu điểm vào hộp trước khi effect thụ động của khung chạy. */
+    eager?: boolean;
+    /** Thẻ `main` của màn vốn đã nhận được tiêu điểm. */
+    mainTabIndex?: number;
   }
 
-  function Host({ lockOnClose, removeOnClose, otherDialog, keepShell = false }: HostProps) {
-    const [step, setStep] = useState<'closed' | 'first' | 'second' | 'done' | 'removed'>('closed');
-    const isOpen = step === 'first' || step === 'second';
+  function Host({
+    lockOnClose,
+    removeOnClose,
+    otherDialog,
+    keepShell = false,
+    eager = false,
+    mainTabIndex,
+  }: HostProps) {
+    const [step, setStep] = useState<'closed' | 'first' | 'saving' | 'second' | 'done' | 'removed'>(
+      'closed',
+    );
+    const isOpen = step === 'first' || step === 'saving' || step === 'second';
     const isDone = step === 'done';
     return (
-      <main>
+      <main tabIndex={mainTabIndex}>
         {isDone && removeOnClose ? null : (
           <button type="button" disabled={isDone && lockOnClose} onClick={() => setStep('first')}>
             Mở
@@ -230,20 +291,24 @@ describe('FormModalShell: trả tiêu điểm khi hộp bị gỡ', () => {
         <button type="button" onClick={() => setStep('removed')}>
           Gỡ khung
         </button>
+        <button type="button" onClick={() => setStep('done')}>
+          Lưu xong
+        </button>
         {isOpen || (keepShell && step !== 'removed') ? (
           <FormModalShell
             key={step === 'second' ? 'second' : 'first'}
             opened={isOpen}
             title="Hộp mẫu"
-            isSubmitting={false}
+            isSubmitting={step === 'saving'}
             submitLabel="Lưu"
             cancelLabel="Hủy"
             onClose={() => setStep('done')}
-            onSubmit={() => {}}
+            onSubmit={() => setStep('saving')}
           >
             <input aria-label="Ô mẫu" />
           </FormModalShell>
         ) : null}
+        {isOpen && eager ? <EagerFocus key={`eager-${step}`} /> : null}
         {isDone && otherDialog ? <div role="dialog" aria-label="Hộp khác" /> : null}
       </main>
     );
@@ -252,16 +317,21 @@ describe('FormModalShell: trả tiêu điểm khi hộp bị gỡ', () => {
   const outer = (name: string) =>
     screen.getByRole<HTMLButtonElement>('button', { name, hidden: true });
 
-  async function openHost(
-    props: HostProps = {},
-    wrap: (node: ReactNode) => ReactNode = (node) => node,
-  ) {
+  /** `env="test"` dựng hộp ngay tại chỗ. Bản `default` đi qua Portal và hiệu ứng như khi chạy thật. */
+  const MODES = {
+    thường: { Root: Fragment, env: 'test' },
+    StrictMode: { Root: StrictMode, env: 'test' },
+    'StrictMode, Portal thật': { Root: StrictMode, env: 'default' },
+  } as const;
+
+  async function openHost(props: HostProps = {}, mode: keyof typeof MODES = 'thường') {
+    const { Root, env } = MODES[mode];
     render(
-      wrap(
-        <MantineProvider env="test" theme={vpmTheme}>
+      <Root>
+        <MantineProvider env={env} theme={vpmTheme}>
           <Host {...props} />
-        </MantineProvider>,
-      ),
+        </MantineProvider>
+      </Root>,
     );
     const opener = outer('Mở');
     opener.focus();
@@ -272,22 +342,60 @@ describe('FormModalShell: trả tiêu điểm khi hộp bị gỡ', () => {
 
   const closeDialog = () => fireEvent.click(within(dialog()).getByRole('button', { name: 'Hủy' }));
 
-  it.each([
-    ['thường', (node: ReactNode) => node],
-    ['StrictMode', (node: ReactNode) => <StrictMode>{node}</StrictMode>],
-  ] as const)('KH-5: hộp bị gỡ thì tiêu điểm về nút mở (%s)', async (_mode, wrap) => {
-    const opener = await openHost({}, wrap);
-    closeDialog();
-    expect(noDialog()).toBe(true);
-    expectSafe(isFocused(opener), 'Đóng hộp thì tiêu điểm phải về nút mở');
+  const CLOSERS = {
+    Hủy: closeDialog,
+    'nút X': () => {
+      const close = within(dialog()).getByRole('button', { name: i18n.t('common:close') });
+      close.focus();
+      fireEvent.click(close);
+    },
+    Escape: () => fireEvent.keyDown(document.activeElement!, { key: 'Escape' }),
+    'lưu xong': () => {
+      const save = within(dialog()).getByRole<HTMLButtonElement>('button', { name: 'Lưu' });
+      save.focus();
+      fireEvent.click(save);
+      expect(save.disabled).toBe(true);
+      // Trình duyệt thật bỏ tiêu điểm khỏi nút bị khóa, jsdom thì không.
+      save.blur();
+      expectSafe(isFocused(document.body), 'Nút Lưu bị khóa thì tiêu điểm phải rơi về trang');
+      fireEvent.click(outer('Lưu xong'));
+    },
+  };
+
+  describe.each(['thường', 'StrictMode', 'StrictMode, Portal thật'] as const)('%s', (mode) => {
+    it.each(['Hủy', 'nút X', 'Escape', 'lưu xong'] as const)(
+      'KH-5: đóng bằng %s, hộp bị gỡ thì tiêu điểm về nút mở',
+      async (how) => {
+        const opener = await openHost({}, mode);
+        CLOSERS[how]();
+        expect(noDialog()).toBe(true);
+        expectSafe(isFocused(opener), 'Đóng hộp thì tiêu điểm phải về nút mở');
+      },
+    );
+
+    it('KH-5: hộp này thay hộp kia trong cùng một lượt thì đóng hộp sau vẫn về nút mở ban đầu', async () => {
+      const opener = await openHost({}, mode);
+      fireEvent.click(outer('Đổi hộp'));
+      await focusEntersDialog();
+      closeDialog();
+      expectSafe(isFocused(opener), 'Đóng hộp sau thì tiêu điểm phải về nút mở ban đầu');
+    });
   });
 
-  it('KH-5: hộp này thay hộp kia trong cùng một lượt thì đóng hộp sau vẫn về nút mở ban đầu', async () => {
-    const opener = await openHost();
-    fireEvent.click(outer('Đổi hộp'));
-    await focusEntersDialog();
-    closeDialog();
-    expectSafe(isFocused(opener), 'Đóng hộp sau thì tiêu điểm phải về nút mở ban đầu');
+  describe.each(['thường', 'StrictMode'] as const)('%s, tiêu điểm vào hộp sớm', (mode) => {
+    it('KH-13: đóng hộp thì tiêu điểm về nút mở', async () => {
+      const opener = await openHost({ eager: true }, mode);
+      closeDialog();
+      expectSafe(isFocused(opener), 'Đóng hộp thì tiêu điểm phải về nút mở');
+    });
+
+    it('KH-13: hộp này thay hộp kia trong cùng một lượt thì đóng hộp sau vẫn về nút mở ban đầu', async () => {
+      const opener = await openHost({ eager: true }, mode);
+      fireEvent.click(outer('Đổi hộp'));
+      await focusEntersDialog();
+      closeDialog();
+      expectSafe(isFocused(opener), 'Đóng hộp sau thì tiêu điểm phải về nút mở ban đầu');
+    });
   });
 
   it('KH-5: khung còn trong cây và chỉ đổi `opened` thì để Mantine trả, khung không trả thêm', async () => {
@@ -313,12 +421,95 @@ describe('FormModalShell: trả tiêu điểm khi hộp bị gỡ', () => {
     expect(main.style.outlineStyle).toBe('none');
   });
 
+  it('KH-6: nút mở không nhận được tiêu điểm (bị ẩn, inert) thì cũng về vùng nội dung chính', async () => {
+    const opener = await openHost();
+    // jsdom vẫn cho phần tử ẩn hoặc inert nhận tiêu điểm, nên giả lập lệnh gọi không có tác dụng.
+    vi.spyOn(opener, 'focus').mockImplementation(() => {});
+    closeDialog();
+    expectSafe(
+      isFocused(screen.getByRole('main')),
+      'Nút mở không nhận được tiêu điểm thì phải về vùng nội dung chính',
+    );
+  });
+
+  const outside = () => screen.getByRole('textbox', { name: 'Ô ngoài', hidden: true });
+
+  it('KH-14: rời vùng nội dung chính thì `tabindex` và viền trả đúng như trước', async () => {
+    await openHost({ lockOnClose: true });
+    const main = screen.getByRole('main', { hidden: true });
+    main.style.outline = 'red solid 3px';
+    const before = main.style.outline;
+    closeDialog();
+    expectSafe(isFocused(main), 'Tiêu điểm phải ở vùng nội dung chính');
+    // Chuyển sang cửa sổ khác: có `blur` nhưng trang vẫn giữ tiêu điểm ở đây.
+    fireEvent.blur(main);
+    expect(main.getAttribute('tabindex')).toBe('-1');
+
+    outside().focus();
+    expect(main.hasAttribute('tabindex')).toBe(false);
+    expect(main.style.outline).toBe(before);
+  });
+
+  it('KH-14: vùng nội dung chính vốn có `tabindex` thì không đụng tới `tabindex` và viền', async () => {
+    await openHost({ lockOnClose: true, mainTabIndex: 0 });
+    const main = screen.getByRole('main', { hidden: true });
+    main.style.outline = 'red solid 3px';
+    const before = main.style.outline;
+    closeDialog();
+    expectSafe(isFocused(main), 'Tiêu điểm phải ở vùng nội dung chính');
+    expect(main.getAttribute('tabindex')).toBe('0');
+    expect(main.style.outline).toBe(before);
+    outside().focus();
+    expect(main.getAttribute('tabindex')).toBe('0');
+    expect(main.style.outline).toBe(before);
+  });
+
+  it('KH-14: dự phòng hai lần liền thì vẫn trả về bản gốc', async () => {
+    await openHost({ lockOnClose: true });
+    const main = screen.getByRole('main', { hidden: true });
+    main.style.outline = 'red solid 3px';
+    const before = main.style.outline;
+    closeDialog();
+    expectSafe(isFocused(main), 'Tiêu điểm phải ở vùng nội dung chính');
+
+    // Tiêu điểm rời đi mà `main` không nhận được `blur`, nên lần thứ hai gặp `main` còn tạm.
+    const swallow = (event: FocusEvent) => event.stopImmediatePropagation();
+    window.addEventListener('blur', swallow, true);
+    const second = outer('Đổi hộp');
+    second.focus();
+    window.removeEventListener('blur', swallow, true);
+    expect(main.getAttribute('tabindex')).toBe('-1');
+    vi.spyOn(second, 'focus').mockImplementation(() => {});
+    fireEvent.click(second);
+    await focusEntersDialog();
+    closeDialog();
+    expectSafe(isFocused(main), 'Lần thứ hai tiêu điểm cũng phải ở vùng nội dung chính');
+
+    outside().focus();
+    expect(main.hasAttribute('tabindex')).toBe(false);
+    expect(main.style.outline).toBe(before);
+  });
+
+  it('KH-7: mở hộp khi không có gì giữ tiêu điểm thì đóng hộp không làm gì', async () => {
+    render(
+      <MantineProvider env="test" theme={vpmTheme}>
+        <Host />
+      </MantineProvider>,
+    );
+    fireEvent.click(outer('Mở'));
+    await focusEntersDialog();
+    const focus = vi.spyOn(document.body, 'focus');
+    closeDialog();
+    expect(focus).not.toHaveBeenCalled();
+    focus.mockRestore();
+    expect(screen.getByRole('main').hasAttribute('tabindex')).toBe(false);
+  });
+
   it('KH-7: người dùng đã sang chỗ khác thì không giành lại tiêu điểm', async () => {
     await openHost();
-    const outside = screen.getByRole('textbox', { name: 'Ô ngoài', hidden: true });
-    outside.focus();
+    outside().focus();
     closeDialog();
-    expectSafe(isFocused(outside), 'Tiêu điểm phải ở nguyên chỗ người dùng chọn');
+    expectSafe(isFocused(outside()), 'Tiêu điểm phải ở nguyên chỗ người dùng chọn');
   });
 
   it('KH-7: còn hộp khác đang mở thì không đưa tiêu điểm ra ngoài hộp đó', async () => {
