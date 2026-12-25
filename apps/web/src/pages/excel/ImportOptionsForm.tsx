@@ -52,6 +52,8 @@ export interface ImportOptionsFormProps {
   state: ImportState;
   /** Đang chạy, hoặc lượt trước chưa xong hay chưa được xác nhận. */
   locked: boolean;
+  /** `id` của lời báo vì sao form đang khóa. */
+  lockReasonId?: string;
   canCreateBranches: boolean;
   canViewSensitive: boolean;
   isDownloadingTemplate: boolean;
@@ -68,6 +70,7 @@ export interface ImportOptionsFormProps {
 export function ImportOptionsForm({
   state,
   locked,
+  lockReasonId,
   canCreateBranches,
   canViewSensitive,
   isDownloadingTemplate,
@@ -210,6 +213,7 @@ export function ImportOptionsForm({
               className="vpm-touch-control"
               disabled={locked || !canCheck(state)}
               loading={state.phase === 'checking'}
+              aria-describedby={lockReasonId}
               onClick={onCheck}
             >
               {t('excel:actions.check')}

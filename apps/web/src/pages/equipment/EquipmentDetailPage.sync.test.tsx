@@ -75,6 +75,21 @@ async function clickLoadLatest(): Promise<void> {
 describe('EQ-02, bất đồng bộ: hai người cùng sửa máy', () => {
   setupEquipmentTests();
 
+  // Ca đầu tệp gánh thêm thời gian khởi động, nên để ca nhẹ đứng đầu. CI chậm hơn máy phát triển nhiều.
+  it('13-S4: [Hồi quy] người khác gắn liên hệ thì vẫn lưu được máy, liên hệ còn nguyên', async () => {
+    const { writes, setDetail } = await openDetailPage();
+    await clickReady(EDIT);
+    type(NOTE, 'Của A');
+    setDetail(makeEquipmentDetail({ contacts: [makeContact()] }));
+    fireEvent.click(saveButton());
+    await settle();
+
+    expectSafe(noDialog() && !pageShows(CONFLICT), 'Phải lưu được ngay, không xung đột');
+    expectSafe(writes().length === 1, 'Chỉ được gửi một lệnh ghi');
+    await waitForSafe(() => pageNote() === 'Của A', 'Trang phải hiện ghi chú vừa lưu');
+    expectSafe(pageShows('Liên Hệ Một'), 'Liên hệ người khác gắn phải còn');
+  });
+
   it('13-S1: người khác lưu trước thì báo xung đột, tải bản mới rồi lưu lại mang phiên bản mới', async () => {
     const { writes, setDetail } = await openDetailPage();
     await clickReady(EDIT);
@@ -128,20 +143,6 @@ describe('EQ-02, bất đồng bộ: hai người cùng sửa máy', () => {
     );
     const cached = queryClient.getQueryData<{ list_price?: number }>(DETAIL_KEY);
     expectSafe(cached?.list_price === 918273645, 'Giá của B phải còn nguyên ở máy chủ');
-  });
-
-  it('13-S4: [Hồi quy] người khác gắn liên hệ thì vẫn lưu được máy, liên hệ còn nguyên', async () => {
-    const { writes, setDetail } = await openDetailPage();
-    await clickReady(EDIT);
-    type(NOTE, 'Của A');
-    setDetail(makeEquipmentDetail({ contacts: [makeContact()] }));
-    fireEvent.click(saveButton());
-    await settle();
-
-    expectSafe(noDialog() && !pageShows(CONFLICT), 'Phải lưu được ngay, không xung đột');
-    expectSafe(writes().length === 1, 'Chỉ được gửi một lệnh ghi');
-    await waitForSafe(() => pageNote() === 'Của A', 'Trang phải hiện ghi chú vừa lưu');
-    expectSafe(pageShows('Liên Hệ Một'), 'Liên hệ người khác gắn phải còn');
   });
 
   it('13-S5: [Hồi quy] GET nền về bản mới thì nháp và phiên bản gốc của hộp không đổi', async () => {

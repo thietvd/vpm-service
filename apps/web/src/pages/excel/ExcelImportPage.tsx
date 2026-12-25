@@ -219,7 +219,9 @@ export function ExcelImportPage() {
   const commitBlock = commitBlockOf(state);
   const blockReasonId = useId();
   const previousNoticeId = useId();
-  const hasPreviousNotice = phase !== 'importing' && syncState.phase !== 'idle';
+  const hasPreviousNotice =
+    phase !== 'importing' &&
+    (syncState.phase === 'writing' || syncState.phase === 'awaiting_reload');
 
   return (
     <Stack gap="lg">
@@ -260,6 +262,7 @@ export function ExcelImportPage() {
       <ImportOptionsForm
         state={state}
         locked={isLocked}
+        lockReasonId={hasPreviousNotice ? previousNoticeId : undefined}
         canCreateBranches={can('customer.manage')}
         canViewSensitive={can('equipment.view_sensitive')}
         isDownloadingTemplate={isDownloading}

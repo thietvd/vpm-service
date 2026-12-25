@@ -32,6 +32,8 @@ function renderVariantIcon(variant: AdminAlertVariant): ReactNode {
 
 export function AdminAlert({ variant, title, children, action, role }: AdminAlertProps) {
   const alertToken = ALERT_TOKEN_MAP[variant];
+  // Chữ dài không có dấu cách (S/N, tên tệp) phải xuống dòng trong khung, không đẩy tràn màn hẹp.
+  const textStyle = { color: alertToken.textColor, overflowWrap: 'anywhere' } as const;
   const resolvedRole = role ?? (variant === 'success' ? 'status' : 'alert');
 
   return (
@@ -60,13 +62,13 @@ export function AdminAlert({ variant, title, children, action, role }: AdminAler
     >
       {action ? (
         <Group justify="space-between" align="center" wrap="wrap" gap="sm">
-          <Text size="sm" style={{ color: alertToken.textColor }}>
+          <Text size="sm" style={textStyle}>
             {children}
           </Text>
           {action}
         </Group>
       ) : (
-        <Text size="sm" style={{ color: alertToken.textColor }}>
+        <Text size="sm" style={textStyle}>
           {children}
         </Text>
       )}

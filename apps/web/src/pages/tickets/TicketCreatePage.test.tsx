@@ -5,6 +5,7 @@ import type { EquipmentListItemDto } from '@vpm/shared';
 import { http as mswHttp, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createFakeSession } from '../../../test/helpers/session';
 import i18next from '../../i18n';
 import coordVi from '../../i18n/vi/coord.json';
 import { MOCK_ACCOUNTS, toMeDto } from '../../mock/db/accounts';
@@ -136,11 +137,8 @@ afterAll(() => {
 
 beforeEach(() => {
   const coord = MOCK_ACCOUNTS.find((a) => a.user.username === 'dieuphoi.mb')!;
-  mockUseSession.mockReturnValue({
-    me: toMeDto(coord, 'csrf-test'),
-    status: 'authenticated',
-    roles: ['COORD'],
-  });
+  const session = createFakeSession({ me: toMeDto(coord, 'csrf-test') });
+  mockUseSession.mockReturnValue(session.getValue());
   if (i18next.hasResourceBundle('vi', 'demo')) {
     i18next.removeResourceBundle('vi', 'demo');
   }
