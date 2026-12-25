@@ -63,31 +63,32 @@ Bảng này chỉ để tìm chỗ đọc, không thêm quy tắc. Dòng nào l�
 
 | Việc | Yêu cầu (FR) | Quyết định (D) | Quyền và dữ liệu | Màn hình và API |
 | --- | --- | --- | --- | --- |
-| Đăng nhập, mật khẩu, hồ sơ cá nhân, ngôn ngữ, bộ cột và bộ lọc | FR-M1-01, 03, 07, 08, 13 | D43 | Mục 3.3 (phiên `WEB`/`APP`); `user`, `user_preference`, `audit_log` | AUTH-01, AUTH-02, APP-01; `/auth/login`, `/auth/password`, `/me`, `/me/preferences` |
-| Người dùng, vai trò, trạm, nhóm KTV | FR-M1-02, 04, 11, 12 | D12, D31, D36, D37, D38, D45 | Mục 3.1, 3.2, 3.3; `user`, `role`, `station`, `team`, `user_station` | AD-01, AD-02, AD-06; `/users`, `/roles`, `/stations`, `/teams` |
+| Đăng nhập, mật khẩu, hồ sơ cá nhân, ngôn ngữ, bộ cột và bộ lọc | FR-M1-01, 03, 07, 08, 13 | D43 | Mục 3.3 (phiên `WEB`/`APP`); `user`, `user_preference`, `audit_log` | AUTH-01, AUTH-02, AD-01, APP-01; `/auth/login`, `/auth/password`, `/me`, `/me/preferences`, `/users/{id}/reset-password` |
+| Người dùng, vai trò, trạm, nhóm KTV | FR-M1-02, 04, 11, 12 | D12, D31, D36, D37, D38, D45 | Mục 3.1, 3.2, 3.3; `user`, `role`, `user_role`, `station`, `team`, `user_station`, `user_branch` | AD-01, AD-02, AD-06; `/users`, `/roles`, `/stations`, `/teams` |
 | Danh mục, cấu hình hệ thống, nhật ký | FR-M1-05, 06, 10 | D46 | Mục 3.3; `catalog`, `audit_log`; mã ở mục 7 | AD-03, AD-04, AD-05; `/catalog/{group}`, `/settings`, `/audit` |
-| Khách hàng, chi nhánh, liên hệ | FR-M2-01 đến 08 | D10, D25, D40, D54 | Mục 3.3; `customer`, `branch`, `contact`, `customer_config` | CU-01, CU-02; `/customers` |
-| Thiết bị, nhập và xuất Excel | FR-M3-01 đến 09, FR-M1-09 | D3, D46, D48, D52, D53, D54 | Mục 3.3 (trường nhạy cảm, xuất tệp); mục 6.3 | EQ-01, EQ-02, EQ-03; `/equipment`, `/equipment/import`, `/equipment/export` |
+| Khách hàng, chi nhánh, liên hệ | FR-M2-01 đến 08 | D9, D10, D25, D40, D54 | Mục 3.3; `customer`, `branch`, `contact`, `customer_config`, `equipment_contact` | CU-01, CU-02; `/customers`, `/customers/{id}/branches`, `/customers/{id}/contacts`, `/customers/{id}/config`, `/equipment/{id}/contacts` |
+| Thiết bị, nhập và xuất Excel | FR-M3-01 đến 09, FR-M1-09 | D3, D46, D47, D48, D49, D52, D53, D54 | Mục 3.3 (trường nhạy cảm, xuất tệp); mục 6.3 | EQ-01, EQ-02, EQ-03; `/equipment`, `/equipment/{id}/modules`, `/equipment/import`, `/equipment/import-modules`, `/equipment/import-contacts`, `/equipment/export` |
 | Tra mã máy để khớp ticket | FR-M3-06, FR-M5-05; mục 5.3.1 | D47 | `equipment` | `/equipment/lookup` |
-| Mức SLA, lịch làm việc, ngày lễ | FR-M4-01 đến 05 | D49, D50, D55, D56 | `sla_level`, `sla_commitment`, `work_calendar`, `holiday`, `sla_config` | SLA-01, SLA-02; `/sla/levels`, `/sla/calendars`, `/sla/holidays` |
-| Nhận thư, lọc nguồn, đọc mẫu thư | FR-M5-01 đến 04, FR-M5-12 | D19, D29, D34, D35 | `email_message`, `email_template`; ngưỡng ở mục 11.4 | EM-01, EM-04, EM-05; `/emails`, `/emails/templates`, `/emails/health` |
-| Khớp máy và làm giàu dữ liệu từ thư | FR-M5-05, 06 | D34, D46, D47, D48, D51, D56 | `equipment`, `contact`, `email_message` | EM-01, EM-02; `/emails/{id}` |
-| Thư cùng mã INC: tạo, gửi lại, `Arrived`, `Close`, ghép muộn | FR-M5-07 | D8, D10, D11, D13, D57 | `ticket` (nhóm Mẫu email và vòng đời TMS), `email_message`, `notification_log` | EM-01, TK-03; `/tickets/{id}/tms-resend` |
+| Mức SLA, lịch làm việc, ngày lễ | FR-M4-01 đến 05 | D17, D22, D41, D49, D50, D55, D56 | `sla_level`, `sla_commitment`, `work_calendar`, `holiday`, `sla_config` | SLA-01, SLA-02; `/sla/levels`, `/sla/calendars`, `/sla/holidays`, `/customers/{id}/sla-config` |
+| Nhận thư, lọc nguồn, đọc mẫu thư | FR-M5-01 đến 04, FR-M5-12 | D10, D19, D29, D34, D35 | `email_message`, `email_template`; mục 11.2 (dữ liệu không lưu vào ticket), 11.4 (ngưỡng) | EM-01, EM-04, EM-05; `/emails`, `/emails/templates`, `/emails/health` |
+| Khớp máy và làm giàu dữ liệu từ thư | FR-M5-05, 06 | D24, D34, D46, D47, D48, D49, D51, D56 | `equipment`, `contact`, `equipment_contact`, `email_message` | EM-01, EM-02; `/emails/{id}` |
+| Thư cùng mã INC: tạo, gửi lại, `Arrived`, `Close`, ghép muộn | FR-M5-07 | D7, D8, D10, D11, D13, D57 | `ticket` (nhóm Mẫu email và vòng đời TMS), `email_message`, `notification_log` | EM-01, TK-03; `/tickets/{id}/tms-resend` |
 | Chế độ chạy thử và đối chiếu | FR-M5-08, 09; mục 12.2 | D28, D39 | `email_template`, `email_message` | EM-03, EM-04; `/emails/templates/{id}/mode`, `/emails/compare` |
-| Hàng đợi xử lý tay | FR-M5-10 | D10, D57 | Mục 3.3 (xử lý hàng đợi email); mã `reason` ở mục 6.6 | EM-02; `/emails/queue`, `/emails/{id}/create-ticket` |
+| Hàng đợi xử lý tay | FR-M5-10 | D10, D57 | Mục 3.3 (xử lý hàng đợi email); mã `reason` ở mục 6.6; ngưỡng ở mục 11.4 | EM-02; `/emails/queue`, `/emails/{id}/create-ticket`, `/emails/{id}/attach`, `/emails/{id}/ignore`, `/emails/{id}/reprocess` |
 | Cờ nghi trùng, lỗi lặp | FR-M5-11, 112, FR-M9-07 | D6, D16, D20 | `ticket.dup_flags`, `ticket.related_ticket_id` | TK-01, TK-03, RP-05; `/tickets/{id}/dup-flag/clear` |
-| Tạo ticket tay, danh sách ticket | FR-M5-20 đến 24, 30 đến 36 | D26, D44, D56 | Mục 3.2, 3.3; `ticket` | TK-01, TK-02, TK-06, APP-02, APP-20; `/tickets`, `/me/tickets` |
-| Giao việc, điều phối lại | FR-M5-40 đến 44 | D4, D12, D21, D38, D42 | Mục 3.3; `ticket`, `ticket_step` | TK-04, APP-20; `/tickets/{id}/assign`, `/tickets/{id}/redispatch` |
-| KTV xử lý, mốc giờ, tạm dừng | FR-M5-50 đến 58, 60 đến 66; mục 5.5.1 | D14, D15, D22, D24 | `ticket`, `ticket_step`, `ticket_pause`, `ticket_appointment_log` | TK-07, APP-03, APP-04, APP-05; `/tickets/{id}/transition`, `/tickets/{id}/times`, `/tickets/{id}/pauses` |
-| Gọi chi nhánh khi có thư `Close` | FR-M5-36, 57, FR-APP-09 | D8, D13, D57 | `ticket` (nhóm Mẫu email và vòng đời TMS) | TK-11, APP-11; `/tickets/{id}/close-call` |
-| Đính kèm, chữ ký, báo cáo điện tử | FR-M5-80 đến 85 | D7, D42, D56 | Mục 3.2 (điều kiện ký chung); `ticket_sign`, `ticket_file` | TK-10, APP-07, APP-08, APP-22; `/tickets/{id}/files`, `/tickets/{id}/signs`, `/tickets/signs/batch` |
-| Gửi duyệt, duyệt, trả sửa, hủy | FR-M5-90 đến 95, 100, 101; mục 5.5.1 | D2, D5, D7, D8, D56 | Mục 3.3; `ticket`, `ticket_sign` | TK-05, TK-08, TK-09, APP-09, APP-23; `/tickets/{id}/approve`, `/tickets/{id}/reject`, `/tickets/{id}/branch`, `/tickets/{id}/discard` |
-| Chi tiết ticket, nhật ký ticket | FR-M5-110 đến 112 | D16 | Mục 3.3 (xem nhật ký); `ticket_log` | TK-03, APP-03; `/tickets/{id}`, `/log` |
+| Tạo ticket tay, danh sách ticket | FR-M5-20 đến 24, 30 đến 36, FR-M2-06 | D1, D12, D13, D14, D17, D26, D37, D38, D44, D56 | Mục 3.2, 3.3; `ticket` | TK-01, TK-02, TK-06, APP-02, APP-20; `/tickets`, `/me/tickets`, `/tickets/export` |
+| Giao việc, điều phối lại | FR-M5-40 đến 44; mục 5.5.1 | D4, D7, D12, D21, D37, D38, D40, D41, D42 | Mục 3.3; `ticket`, `ticket_step` | TK-04, APP-20; `/tickets/{id}/assign`, `/tickets/{id}/redispatch` |
+| KTV xử lý, mốc giờ, giờ hẹn, tạm dừng | FR-M5-50 đến 58, 60 đến 66; mục 5.5.1 | D7, D11, D14, D15, D22, D24 | `ticket`, `ticket_step`, `ticket_pause`, `ticket_appointment_log` | TK-07, APP-03, APP-04, APP-05; `/tickets/{id}`, `/tickets/{id}/transition`, `/tickets/{id}/times`, `/tickets/{id}/appointments`, `/tickets/{id}/pauses` |
+| Linh kiện trên ticket | FR-M5-70 đến 73; mục 5.5.8 | D7, D49 | `ticket_part` | TK-07, APP-06; `/tickets/{id}/parts` |
+| Gọi chi nhánh khi có thư `Close` | FR-M5-36, 57, FR-APP-09 | D8, D13, D57 | `ticket` (nhóm Mẫu email và vòng đời TMS) | TK-07, TK-11, APP-03, APP-11; `/tickets/{id}/close-call` |
+| Đính kèm, chữ ký, báo cáo điện tử, chứng từ giấy | FR-M5-80 đến 85 | D7, D42, D56 | Mục 3.2 (điều kiện ký chung); `ticket_sign`, `ticket_file` | TK-10, APP-07, APP-08, APP-22; `/tickets/{id}/files`, `/tickets/{id}/signs`, `/tickets/signs/batch`, `/tickets/{id}/document-status` |
+| Gửi duyệt, duyệt, trả sửa, gọi lại khách, hủy | FR-M5-90 đến 95, 100, 101; mục 5.5.1 | D2, D5, D7, D8, D56 | Mục 3.2, 3.3; `ticket`, `ticket_sign`, `ticket_file` | TK-05, TK-08, TK-09, TK-10, APP-09, APP-22, APP-23; `/approvals`, `/tickets/{id}/transition`, `/tickets/{id}/approve`, `/tickets/{id}/reject`, `/tickets/{id}/review-comment`, `/tickets/{id}/branch`, `/tickets/{id}/follow-up`, `/tickets/{id}/discard` |
+| Chi tiết ticket, nhật ký ticket | FR-M5-110 đến 112; mục 5.5.12 | D16 | Mục 3.3 (xem nhật ký); `ticket_log`, `ticket_step`, `ticket_appointment_log` | TK-03, APP-03; `/tickets/{id}`, `/tickets/{id}/log`, `/tickets/{id}/steps`, `/tickets/{id}/history` |
 | App: mạng yếu, thông báo đẩy, menu theo quyền | FR-APP-01 đến 11 | D14, D15, D23, D35, D42 | Mục 10.3, 10.4; `ticket_step` | APP-01 đến APP-23; `/tickets/{id}/transition` |
-| Tính SLA | FR-M6-01 đến 05 | D22, D49, D50, D55, D56 | `ticket_sla_result`, `sla_commitment` | TK-03; `/sla/recalculate` |
-| Thông báo, thư báo ngân hàng, cảnh báo sớm | FR-M7-01 đến 05 | D9, D17, D40, D41 | `notification_rule`, `notification_log`, `customer_config` | NT-01, APP-11; `/notifications/rules`, `/me/notifications` |
-| Dashboard, báo cáo | FR-M8-01 đến 03, FR-M9-01 đến 07 | D16, D56 | Mục 3.3; `ticket`, `ticket_sla_result` | HOME-01, RP-01 đến RP-05; `/reports/tickets`, `/reports/service` |
-| Kho linh kiện | FR-M10-01 đến 15, FR-M5-70 đến 73 | D30 | Mục 5.10, 6.8 | WH-01 đến WH-07, APP-06, APP-10; `/stock/orders`, `/stock/balance` |
+| Tính SLA | FR-M6-01 đến 05 | D22, D49, D50, D55, D56 | `ticket_sla_result`, `sla_commitment` | TK-03; `/tickets/{id}/sla`, `/sla/recalculate` |
+| Thông báo, thư báo ngân hàng, cảnh báo sớm | FR-M7-01 đến 05 | D7, D9, D11, D13, D17, D40, D41, D56, D57 | `notification_rule`, `notification_log`, `customer_config` | NT-01, APP-11; `/notifications/rules`, `/me/notifications` |
+| Dashboard, báo cáo | FR-M8-01 đến 03, FR-M9-01 đến 07 | D13, D14, D15, D16, D46, D56 | Mục 3.3; `ticket`, `ticket_sla_result` | HOME-01, RP-01 đến RP-05, APP-21; `/dashboard/widgets/{name}`, `/me/dashboard`, `/reports/tickets`, `/reports/service`, `/reports/engineers`, `/reports/{name}/export` |
+| Kho linh kiện | FR-M10-01 đến 15 | D30 | Mục 5.10, 6.8 | WH-01 đến WH-07, APP-10; `/spareparts`, `/stock/locations`, `/stock/balance`, `/stock/engineer`, `/stock/orders`, `/stock/stocktake` |
 | Tài liệu kỹ thuật, BOM | FR-M11-01 đến 03 | — | Mục 3.3 (`TECH_DOC`), mục 5.11 | DOC-01, DOC-02; `/bom`, `/documents` |
 
 ---
@@ -599,7 +600,7 @@ M5 là trung tâm của hệ thống. Các mục con: 5.5.1 vòng đời, 5.5.2 
 
 ##### FR-M5-07. Xử lý theo vòng đời INC và chống trùng
 
-Chống trùng theo `gmail_message_id` và `rfc_message_id`. Mã sự cố `INC` duy nhất theo khách hàng; thư có mã `INC` xử lý theo bốn nhánh dưới đây.
+Chống trùng theo `gmail_message_id` và `rfc_message_id`. Mã sự cố `INC` duy nhất theo khách hàng. Thư xử lý theo bốn nhánh dưới đây; số nhánh không phải thứ tự kiểm (bước lạ ở nhánh (4) không cần có mã `INC`).
 
 **(1) Thư `Assigned`/`In Progress`, mã INC mới**
 
@@ -619,13 +620,13 @@ Chống trùng theo `gmail_message_id` và `rfc_message_id`. Mã sự cố `INC`
   - Tăng `tms_resend_count`.
   - Hiện nhãn *"TMS gửi lại / lỗi tái diễn"*, hoặc *"TMS gửi lại sau khi đóng"* khi `header_date` sau thư `Close` mà vẫn giữ `tms_closed_at` lần đầu.
   - Thông báo KTV phụ trách, và điều phối viên nếu chưa giao.
-- **Riêng khi trường sẽ đổi thuộc nội dung đã ký** (mô tả lỗi, `Tower`) và bản nội dung hiện tại đang có chữ ký còn hiệu lực → **không tự ghi đè**: lưu thư, gắn nhãn, báo `COORD` và đặt thư làm thư chờ (`ticket.tms_resend_pending_email_id`).
+- **Riêng khi trường sẽ đổi thuộc nội dung đã ký** (mô tả lỗi, `Tower`) và bản nội dung hiện tại đang có chữ ký còn hiệu lực → **không tự ghi đè**: lưu thư (`DA_CAP_NHAT_TICKET`), gắn nhãn như trên, báo `COORD` và đặt thư làm thư chờ (`ticket.tms_resend_pending_email_id`).
 - **Thư giao có `header_date` sau thư `Close`** → đặt `tms_close_ignored = true`, không phát thêm nhắc `Close` (nhắc đã phát trước đó giữ nguyên), bỏ khỏi danh sách chưa gọi, vẫn giữ `tms_closed_at` đầu (D8, D57).
 
 *Thư chờ* (D8):
 
 - Thư chờ mới nhất thay thư chờ trước, thư cũ vẫn tra được, không áp dụng dồn.
-- Thư mới nhất không khác mốc đã áp dụng thì không thành thư chờ mà tự đóng "không đổi" cùng thư chờ trước đó, không báo `COORD` quyết, thư vẫn lưu.
+- Thư mới nhất không khác mốc đã áp dụng thì không thành thư chờ mà tự đóng "không đổi" cùng thư chờ trước đó, không báo `COORD` quyết, thư vẫn lưu (`DA_CAP_NHAT_TICKET`).
 - `COORD`/`ADMIN` đúng phạm vi trạm quyết:
   - **Áp dụng:** cập nhật theo đủ nội dung thư chờ so với mốc đã áp dụng (D8), rồi **xét chữ ký tại thời điểm quyết định**. Bản hiện tại còn chữ ký hiệu lực thì tạo đúng một bản mới, vô hiệu các chữ ký của bản cũ và KTV ký lại theo D7; không còn (ví dụ sau `REJECTED → ASSIGN`) thì cập nhật như bình thường, không tạo bản.
   - **Giữ:** giữ bản hiện tại, thư vẫn lưu để tra.

@@ -27,7 +27,7 @@ Thứ tự kiểm khi tạo, sửa một máy:
 7. Mã danh mục kiểm bằng `CatalogService.assertCode`, lưu mã chuẩn; máy cũ giữ được mã đã ngừng.
 8. `serial_no` trùng → `409 CONFLICT`.
 
-- Ô giá hoặc `bios_password` không gửi thì giữ nguyên, gửi `null` mới xóa. Mật khẩu BIOS mã hóa bằng `encryptSecret`, giữ nguyên từng ký tự.
+- Ô giá hoặc `bios_password` không gửi thì giữ nguyên. Ô giá gửi `null` mới xóa; `bios_password` gửi `null` hoặc chuỗi rỗng đều xóa. Mật khẩu BIOS mã hóa bằng `encryptSecret`, giữ nguyên từng ký tự.
 - Nhật ký của module và liên hệ theo máy: `entity_id` luôn là **id máy**.
 - Nhập Excel: quy tắc nghiệp vụ ở FR-M3-03, D52–D54. Hợp đồng từng cột và cách đếm kết quả giữ ở [kế hoạch đợt 1.2, Task 8](../plans/gd1/1-2-nen-tang-api.md) vì đã xong và không module nào khác dùng.
 
@@ -60,3 +60,4 @@ Thứ tự kiểm khi tạo, sửa một máy:
 | Danh bạ của máy làm liên hệ dự phòng (FR-M5-06) | `getContacts(id, callerUserId)` đòi người dùng; tiến trình nền không có. Cần hàm riêng cho hệ thống |
 | Chọn một liên hệ khi máy có nhiều | Bảng không có thứ tự ưu tiên, `findByIds` xếp theo `id`; đặc tả chưa nói chọn ai. Hỏi chủ dự án cùng R2 ở [bo-doc-email.md](bo-doc-email.md) §17 |
 | Dòng máy để lọc và thống kê chạy thử theo CRS, VTM, CDM | `LookupItem` cố ý không có dòng máy (đặc tả 5.3.1 quy tắc 3). Suy từ `equipment_type` qua `CatalogService`, không thêm vào `LookupItem` |
+| Tra máy trong lúc xử lý thư | `lookup` tự mở giao dịch chỉ đọc, chưa nhận `tx`. Gọi trước khi mở giao dịch ghi, hoặc thêm tham số `tx`; gọi lồng trong giao dịch khác sẽ treo khi kiểm thử bằng PGlite (một kết nối) |

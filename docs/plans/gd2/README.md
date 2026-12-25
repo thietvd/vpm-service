@@ -1,6 +1,6 @@
 # GĐ2 – đầu vào cho kế hoạch
 
-**Chưa phải kế hoạch.** Tệp này giữ phần "Kế hoạch triển khai và kiểm thử" chuyển từ mục 16 của [bo-doc-email.md](../../thiet-ke/bo-doc-email.md) (25/12/2026, #126) để người viết kế hoạch chia vào các đợt. Khi mọi mục đã nằm trong kế hoạch các đợt, thay nội dung tệp này bằng mục lục đợt của GĐ2.
+**Chưa phải kế hoạch.** Tệp này giữ phần "Kế hoạch triển khai và kiểm thử" chuyển từ mục 16 của [bo-doc-email.md](../../thiet-ke/bo-doc-email.md) (25/12/2026, #126) để người viết kế hoạch chia vào các đợt. Mục nào đã nằm trong kế hoạch một đợt GĐ2 thì bỏ khỏi đây. Phần của GĐ3 (bước 4–5, mục 3.2 và phần ghi GĐ3 ở mục 2) giữ lại đến khi lập kế hoạch GĐ3. Mục lục các đợt nằm ở [docs/plans/README.md](../README.md), không nằm ở tệp này.
 
 Yêu cầu: đặc tả mục 5.5.2 (gồm phần phân kỳ), 13.4 dòng GĐ2. Thiết kế: [bo-doc-email.md](../../thiet-ke/bo-doc-email.md), [m2-khach-hang.md](../../thiet-ke/m2-khach-hang.md), [m3-thiet-bi.md](../../thiet-ke/m3-thiet-bi.md), [m4-sla-lich.md](../../thiet-ke/m4-sla-lich.md).
 
@@ -63,6 +63,10 @@ Yêu cầu: đặc tả mục 5.5.2 (gồm phần phân kỳ), 13.4 dòng GĐ2. 
 - `Pending Arrival`: ticket còn `ASSIGN` → ghi `tms_pending_arrival_at`, nhãn *"Ngân hàng nhắc KTV chưa đến lúc …"*, **có thông báo** điều phối viên/KTV; ticket từ `ARRIVED` → chỉ ghi mốc và nhật ký.
 - `Close`: không đổi trạng thái ở mọi trạng thái ticket; nhắc theo D13 (đã giao, chưa `ARRIVED` → KTV phụ trách gọi chi nhánh và ghi `close_call_result`; `NEW` → `TEAM_LEAD`, hoặc `COORD` nếu trạm chưa chia nhóm; từ `ARRIVED` → chỉ hiện nhãn *"TMS đã đóng lúc …"*).
 
+**Bước TMS chưa có ticket**
+- `Arrived`, `Pending Arrival`, `Close` không có ticket → `TMS_KHONG_KHOP`, không tạo ticket, không vào `HANG_DOI_TAY` kể cả khi `ATM ID` chưa khớp thiết bị.
+- Thư giao đến sau ở `TU_DONG` tự tạo ticket (không qua `create-ticket`): gắn sẵn `tms_arrived_at`/`tms_pending_arrival_at`/`tms_closed_at`, gán `ticket_id`, đổi các thư `TMS_KHONG_KHOP` sang `DA_CAP_NHAT_TICKET`.
+
 **Hàng đợi, ghép muộn (thiết kế §9.2, §10.1)**
 - D10 ở `HO_TRO`/`TU_DONG` → hàng đợi tay `LOAI_LOI_CAN_DUYET`.
 - Thư cùng INC đến khi thư giao đầu ở `CHO_XAC_NHAN` hoặc `HANG_DOI_TAY` được gắn chờ và tự gom khi bấm `create-ticket`, kể cả `TMS_KHONG_KHOP` đến trước (gắn sẵn các mốc, gán `ticket_id`, đổi sang `DA_CAP_NHAT_TICKET`).
@@ -70,7 +74,7 @@ Yêu cầu: đặc tả mục 5.5.2 (gồm phần phân kỳ), 13.4 dòng GĐ2. 
 
 ## 4. Việc phải xử lý khi viết kế hoạch
 
-- Các điểm R1–R5 ở [thiết kế §17](../../thiet-ke/bo-doc-email.md#17-việc-cần-quyết-định-và-thông-tin-còn-thiếu): hỏi chủ dự án trước khi chia task có liên quan. R6 chốt trước GĐ3.
+- Các điểm R1–R5 và R8 ở [thiết kế §17](../../thiet-ke/bo-doc-email.md#17-việc-cần-quyết-định-và-thông-tin-còn-thiếu): hỏi chủ dự án trước khi chia task có liên quan. R6, R7, R9–R11 chốt trước GĐ3.
 - Phần lõi phân tích còn thiếu: thiết kế §6.3.
 - Service M2, M3, M4 chưa đủ cho tiến trình nền: mục "GĐ2 cần thêm" ở từng tệp thiết kế.
 - `EM-01` có danh sách "Thư TMS không khớp ticket" (`state = TMS_KHONG_KHOP`) từ GĐ2, nhưng ở `CHAY_THU` các thư này giữ `DA_PHAN_TICH` nên danh sách luôn trống nếu lọc theo `state`. Kế hoạch chốt cách lọc theo nhánh dự kiến.

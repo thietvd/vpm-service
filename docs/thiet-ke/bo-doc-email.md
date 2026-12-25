@@ -110,7 +110,7 @@ Theo quyết định **D35** của đặc tả, tầng thu nhận thiết kế t
 
 Trong hộp thư vận hành thực tế, các thư trả lời/chuyển tiếp (`Re:`/`Fw:`) và thư ngoài luồng cảnh báo TMS chiếm tỷ trọng đáng kể (căn cứ: CC-03, CC-19). Các luật dưới đây loại bỏ trọn nhóm thư này sang trạng thái `BO_QUA`, không để bảng TMS bị trích dẫn lại hoặc thư thông báo trạng thái tạo ticket giả:
 
-1. **Lọc theo header trước khi tải thân thư:** thư trả lời/chuyển tiếp thực tế thường đính kèm nhiều ảnh, tài liệu PDF hoặc video dung lượng lớn (căn cứ: CC-03, CC-19). Bước thu nhận đọc metadata/header trước (`From`, `Subject`, `In-Reply-To`, `References`, `Authentication-Results`); nếu bị loại ngay ở bước lọc nguồn thì ghi bản ghi `BO_QUA` mà **không cần tải toàn bộ thân thư và tệp đính kèm**.
+1. **Lọc theo header trước khi tải thân thư:** thư trả lời/chuyển tiếp thực tế thường đính kèm nhiều ảnh, tài liệu PDF hoặc video dung lượng lớn (căn cứ: CC-03, CC-19). Bước thu nhận đọc metadata/header trước, đủ 9 header lõi cần (`From`, `Subject`, `Date`, `Message-ID`, `In-Reply-To`, `References`, `Auto-Submitted`, `X-Autoreply`, `Authentication-Results`); nếu bị loại ngay ở bước lọc nguồn thì ghi bản ghi `BO_QUA` mà **không cần tải toàn bộ thân thư và tệp đính kèm**. Chỉ `BO_QUA` mới bỏ tải; thư `XAC_THUC_THAT_BAI` vẫn tải đủ `.eml` để hiện và gợi ý trường trên hàng đợi tay.
 2. **Loại thư trả lời/chuyển tiếp (Re/Fw) — kiểm tra TRƯỚC danh sách người gửi:** bỏ qua thư có header `In-Reply-To`/`References` hoặc tiêu đề bắt đầu bằng `Re:`/`Fw:`/`Fwd:`/`TL:`/`TR:` (không phân biệt hoa thường) → `BO_QUA` với lý do **`RE_FW`**, kể cả khi người gửi không thuộc danh sách cho phép hoặc thân thư có trích lại bảng HTML của TMS.
 3. **Danh sách người gửi cho phép** (cấu hình theo khách hàng): ban đầu chỉ địa chỉ TMS của TPBank (`support.vhml@tpb.com.vn`). Thư từ địa chỉ khác → `BO_QUA` với lý do **`NGUOI_GUI_LA`** (tương ứng `NON_TMS_SENDER` trong `docs/test-emails/expected.json`). Riêng thư từ chính địa chỉ gửi của hệ thống VPM được kiểm **trước** danh sách này và ghi lý do `VONG_LAP` (mục 4), để thống kê vòng lặp không lẫn vào `NGUOI_GUI_LA`.
 4. **Chống vòng lặp (áp dụng chung trên header cho toàn hộp thư, không phụ thuộc bước khớp thiết bị để đọc `equipment.distributor`):**
@@ -195,22 +195,22 @@ Lõi `packages/email-parser` (đợt 1.1, rà ngày 25/12/2026 ở commit `68a96
 | Nhánh (`Lifecycle`) | Nghĩa | Trạng thái, lý do của thư ở `TU_DONG` |
 |---|---|---|
 | `TAO_MOI` | Thư giao, mã INC mới | `DA_TAO_TICKET`, hoặc `HANG_DOI_TAY` nếu khớp thiết bị không thành (§7) |
-| `LOAI_LOI_CAN_DUYET` | Thư giao, mã INC mới, thuộc D10 | `HANG_DOI_TAY`, `LOAI_LOI_CAN_DUYET` |
+| `LOAI_LOI_CAN_DUYET` | Thư giao, mã INC mới, thuộc D10 | `HANG_DOI_TAY`, `LOAI_LOI_CAN_DUYET`; khớp thiết bị không thành thì theo lý do của §7 vì bước ⑤ chạy trước bước ⑦ |
 | `CAP_NHAT_GUI_LAI` | Gửi lại, có đổi hoặc sau `Close` | `DA_CAP_NHAT_TICKET` |
 | `BO_TRUNG` | Gửi lại, không đổi | `TRUNG` |
 | `TMS_ARRIVED`, `TMS_PENDING_ARRIVAL`, `DONG_TMS` | Bước TMS, đã có ticket | `DA_CAP_NHAT_TICKET` |
 | `TMS_KHONG_KHOP` | Bước TMS, chưa có ticket | `TMS_KHONG_KHOP` |
 | `KHONG_KHOP_MAU`, `BUOC_TMS_LA`, `THIEU_TRUONG_BAT_BUOC` | Không xử lý tự động được; kiểm theo đúng thứ tự này | `HANG_DOI_TAY`, lý do cùng tên |
 
-Ở `CHAY_THU`, thư khớp mẫu giữ `DA_PHAN_TICH` và chỉ ghi nhánh vào `parsed` (§10).
+Ở `CHAY_THU`, thư xử lý được (sáu hàng đầu của bảng; thư giao phải khớp đúng một thiết bị theo §7) giữ `DA_PHAN_TICH` và chỉ ghi nhánh vào `parsed` (§10). Hàng cuối của bảng và thư giao không khớp hoặc khớp nhiều thiết bị, kể cả thư D10, vẫn vào `HANG_DOI_TAY`.
 
 **Phần lõi chưa có, GĐ2 phải làm:**
 
 | Thiết kế | Mã hiện tại |
 |---|---|
-| Mẫu có phiên bản, đổi cấu trúc trường không cần sửa mã (§6.1, FR-M5-04) | `ParserConfig` chỉ nhận danh sách người gửi, mẫu tiêu đề, bật chặn DMARC, quy tắc D10 và cửa sổ lặp. Tên 9 cột, regex và luật `tower_v1` viết cứng trong `table-fields.ts`, `tower.ts`; `fields` và `defaults` chưa được đọc |
+| Mẫu có phiên bản, đổi cấu trúc trường không cần sửa mã (§6.1, FR-M5-04) | `ParserConfig` chỉ nhận danh sách người gửi, địa chỉ gửi của hệ thống (`systemSenders`, đang để trống, khi chạy thật phải nạp), mẫu tiêu đề, bật chặn DMARC, quy tắc D10 và cửa sổ lặp. Tên 9 cột, regex, luật `tower_v1` và mẫu câu mở đầu viết cứng trong `table-fields.ts`, `tower.ts`, `intro.ts`; `fields` và `defaults` chưa được đọc |
 | Tách ô `Contact` thành tên, SĐT, email và chọn liên hệ chính (§6.2) | `contacts` là mảng dòng thô; `hasPrimaryContact` chỉ cho biết có dòng nào chứa dãy 9–11 chữ số bắt đầu bằng `0`, xét trên cả dòng |
-| So với thư đã xử lý trước đó, thư đến lần lượt | `processBatch` xử lý cả lô trong bộ nhớ, xếp theo header `Date`. Khi chạy thật phải dựng `IncSnapshot` và danh sách `PriorTicket` từ `email_message.parsed` rồi gọi `decideLifecycle`, `checkRepeat` |
+| So với thư đã xử lý trước đó, thư đến lần lượt | `processBatch` xử lý cả lô trong bộ nhớ, xếp theo header `Date`. Khi chạy thật phải dựng `IncSnapshot` và danh sách `PriorTicket` từ `email_message.parsed` rồi gọi `decideLifecycle`, `checkRepeat`, và mở rộng trước các điểm sau vì thư thật đến lệch thứ tự: (1) khóa theo `(customer_id, reference_no)`, hiện chỉ theo mã sự cố; (2) lưu mốc `header_date` của thư `Close` và so với thư giao: `closedSeen` hiện chỉ là đúng/sai, bỏ qua `Close` đến trước thư giao và mất sau lần gửi lại đầu tiên; (3) kiểm lặp theo `equipment_id` đã khớp, hiện theo `terminalNo` |
 | Gắn chờ thư cùng mã INC khi thư giao đầu ở hàng đợi tay (§10.1) | Thư D10 không để lại dấu: gửi lại vẫn ra `LOAI_LOI_CAN_DUYET`, `Arrived`/`Close` sau đó ra `TMS_KHONG_KHOP` |
 | Lọc header trước khi tải thân thư (§5) | `filterSource` chỉ cần header nên dùng lại được; `readEml` đọc cả thư, phần tải riêng header chưa có |
 
@@ -299,30 +299,31 @@ Khóa duy nhất trong CSDL: `(customer_id, reference_no)` trên bảng ticket; 
 
 **Bước 1 – Ticket đã khóa** (`APPROVAL`, `SUCCESS`, `DISCARD`): không sửa dữ liệu ticket. Gắn thư (`DA_CAP_NHAT_TICKET`), hiện nhãn **"TMS gửi lại sau khi đóng"**, báo điều phối viên tự quyết (tạo ticket mới tay nếu cần). Không tạo thư chờ. Dừng.
 
-**Bước 2 – Ticket đang mở** (kể cả `REJECTED`): so `Problem` và `Tower` của thư mới với **thư giao TMS gần nhất** cùng mã INC, lấy từ `email_message.parsed`. Không so với `ticket.fault_description` vì chuỗi này đã nối thêm, sẽ nối lặp khi lần gửi lại thứ ba giống lần hai.
+**Bước 2 – Ticket đang mở** (kể cả `REJECTED`): so `Problem` và `Tower` của thư mới với **thư giao TMS gần nhất** cùng mã INC, lấy từ `email_message.parsed`; tính cả thư đang chờ, đã giữ hoặc đã tự đóng. Bước này **chỉ để phát hiện gửi lại**; trường nào được ghi vào ticket thì xét ở bước 4. Không so với `ticket.fault_description` vì chuỗi này đã nối thêm, sẽ nối lặp khi lần gửi lại thứ ba giống lần hai.
 
 - **Không đổi cả hai và thư không sau thư `Close`** → chỉ ghi log, gắn vào ticket, thư là `TRUNG`. Dừng.
 - **Có đổi, hoặc `header_date` của thư giao sau thư `Close`** → sang bước 3.
 
 **Bước 3 – Gắn thư và nhãn** (áp cho mọi dòng của bước 4):
-- Gắn thư vào ticket, thư là `DA_CAP_NHAT_TICKET`, hiện dấu **"TMS gửi lại / lỗi tái diễn"**.
+- Gắn thư vào ticket, thư là `DA_CAP_NHAT_TICKET`, cập nhật `tms_step_raw`, hiện dấu **"TMS gửi lại / lỗi tái diễn"**.
 - Ticket đã có `tms_closed_at` và thư giao có `header_date` mới hơn thư `Close`: đổi nhãn thành **"TMS gửi lại sau khi đóng"**, giữ `tms_closed_at` lần đầu, đặt `tms_close_ignored = true` (không nhắc `Close` nữa, bỏ khỏi danh sách chưa gọi; nhắc đã phát trước đó giữ nguyên).
 
-**Bước 4 – Áp nội dung mới vào ticket:**
+**Bước 4 – Áp nội dung mới vào ticket.** `Problem`, `Tower` "đổi" ở bước này luôn là khác **mốc đã áp dụng** (định nghĩa dưới bảng), kể cả khi ticket chưa có chữ ký; không dùng kết quả so ở bước 2.
 
 | Bản nội dung hiện tại | Xử lý |
 |---|---|
-| Không có chữ ký còn hiệu lực | Tự cập nhật ticket theo cách dưới đây, tăng `tms_resend_count` (cách đếm khi thư thành thư chờ: §17 R7), cập nhật `tms_step_raw`, báo kỹ thuật viên phụ trách (và điều phối viên nếu chưa giao). Nếu còn thư chờ cũ (chữ ký đã mất sau khi thư đó đến) thì thư chờ cũ tự đóng vì đã bị thay |
-| Có chữ ký còn hiệu lực, thư mới **không khác mốc đã áp dụng** | Thư tự đóng "không đổi", thư chờ trước đó cũng đóng. Không báo `COORD` quyết, không tạo bản mới, giữ mọi chữ ký |
-| Có chữ ký còn hiệu lực, thư mới **khác mốc đã áp dụng** | **Không tự ghi đè.** Gắn nhãn, báo `COORD`, đặt thư làm **thư chờ** (`ticket.tms_resend_pending_email_id`). Đang có thư chờ thì thư mới nhất thay thư cũ, không áp dụng dồn |
+| Không có chữ ký còn hiệu lực | Tự cập nhật ticket theo cách dưới đây, tăng `tms_resend_count` (cách đếm khi thư thành thư chờ: §17 R7), báo kỹ thuật viên phụ trách (và điều phối viên nếu chưa giao). Nếu còn thư chờ cũ (chữ ký đã mất sau khi thư đó đến) thì thư chờ cũ tự đóng vì đã bị thay |
+| Có chữ ký còn hiệu lực, thư mới **không khác mốc đã áp dụng** | Thư tự đóng "không đổi", thư chờ trước đó cũng đóng. Không báo `COORD` quyết, không tạo bản mới, giữ mọi chữ ký. Riêng thư đi tiếp vì sau thư `Close` thì vẫn báo kỹ thuật viên phụ trách (và điều phối viên nếu chưa giao) như dòng đầu |
+| Có chữ ký còn hiệu lực, thư mới **khác mốc đã áp dụng** | **Không tự ghi đè.** Báo `COORD`, đặt thư làm **thư chờ** (`ticket.tms_resend_pending_email_id`). Đang có thư chờ thì thư mới nhất thay thư cũ, không áp dụng dồn |
 
 *Cách cập nhật:*
 - `Problem` đổi: nối `\n--- [TMS gửi lại lúc YYYY-MM-DD HH:mm] ---\n<nội dung Problem mới>` vào `ticket.fault_description`, giữ nguyên `fault_description_original`.
 - `Tower` đổi: cập nhật `tower`, `tower_note`. Thư gửi lại có ô `Tower` trống hoặc `tower_inferred = true` thì **không** ghi đè `tower` đã xác định rõ (`tower_inferred = false`).
 
-*Mốc đã áp dụng* (đặc tả D8) là giá trị nguồn TMS gần nhất đã thực sự ghi vào ticket, xét riêng từng trường, gồm cả lần tự cập nhật khi chưa ký. `Tower` trống hoặc suy luận không tính là khác khi ticket đã có `tower` xác định rõ.
+*Mốc đã áp dụng* (đặc tả D8) là giá trị nguồn TMS gần nhất đã thực sự ghi vào ticket, xét riêng từng trường, lấy lần ghi sau cùng: từ thư tạo ticket, từ thư đã tự cập nhật khi chưa ký, hoặc từ thư đã Áp dụng. Không tính thư đang chờ, đã bị thay, đã Giữ, đã tự đóng, và giá trị `Tower` trống hoặc suy luận đã bị bỏ qua. `Tower` trống hoặc suy luận không tính là khác khi ticket đã có `tower` xác định rõ.
 
 **Quyết thư chờ:**
+- Thư chờ hết hiệu lực vì bất kỳ lý do nào (Áp dụng, Giữ, tự đóng "không đổi", tự đóng vì bị thay khi đã mất chữ ký, đóng "không áp dụng") thì đưa `ticket.tms_resend_pending_email_id` về `NULL`; bị thư chờ mới hơn thay thì trỏ sang thư mới.
 - Người quyết: `COORD` hoặc `ADMIN` đúng phạm vi trạm, gửi kèm `email_id` của thư chờ hiện tại. Thư cũ hoặc đã đóng bị từ chối.
 - **Áp dụng:** cập nhật theo đủ nội dung thư chờ so với mốc đã áp dụng, rồi xét chữ ký tại lúc quyết. Còn chữ ký hiệu lực thì tạo đúng một bản mới theo D7 (vô hiệu chữ ký bản cũ, KTV ký lại); không còn (ví dụ sau `REJECTED → ASSIGN`) thì cập nhật như bình thường.
 - **Giữ:** giữ bản hiện tại, thư vẫn lưu để tra.
@@ -368,14 +369,16 @@ Chế độ đặt **theo từng mẫu** (theo khách hàng), không phải cho 
 
 **Trạng thái của các thư khác theo chế độ:**
 
-| Thư | `TU_DONG`, và `HO_TRO` sau khi xác nhận | `CHAY_THU` | `OFF` |
+| Thư | `TU_DONG` và `HO_TRO` | `CHAY_THU` | `OFF` |
 |---|---|---|---|
-| Bị loại ở bước lọc nguồn (bước ③, chạy trước khi kiểm chế độ) | `BO_QUA`; không đạt DMARC: `HANG_DOI_TAY` | như bên trái | như bên trái |
+| Bị loại ở bước lọc nguồn (bước ③, chạy trước khi kiểm chế độ) | `BO_QUA`; không đạt DMARC: `HANG_DOI_TAY` | như bên trái | như bên trái; thư không đạt DMARC còn chờ chốt (§17 R8) |
 | Bỏ trùng thật | `TRUNG` | `DA_PHAN_TICH`, ghi nhánh dự kiến | `MOI` |
 | Gửi lại có thay đổi; `Arrived`/`Pending Arrival`/`Close` đã gắn ticket | `DA_CAP_NHAT_TICKET` | `DA_PHAN_TICH`, ghi nhánh dự kiến | `MOI` |
 | `Arrived`/`Pending Arrival`/`Close` không có ticket | `TMS_KHONG_KHOP` | `DA_PHAN_TICH`, ghi nhánh dự kiến | `MOI` |
 | Loại lỗi cần duyệt (D10) | `HANG_DOI_TAY`, `LOAI_LOI_CAN_DUYET` | `DA_PHAN_TICH`, ghi nhánh dự kiến | `MOI` |
-| Không xử lý được sau bước lọc nguồn | `HANG_DOI_TAY` hoặc `LOI` | `HANG_DOI_TAY` hoặc `LOI` | `MOI` |
+| Không xử lý được sau bước lọc nguồn | `HANG_DOI_TAY` hoặc `LOI` | `HANG_DOI_TAY` hoặc `LOI` | `MOI` vì chưa phân tích; lỗi hệ thống lúc thu nhận, lưu thư: `LOI` |
+
+Ở `HO_TRO`, chỉ thư giao mã INC mới chờ xác nhận. Thư khác nhận trạng thái ở bảng này ngay, trừ thư gắn chờ theo thư giao đầu (§10.1): chỉ nhận trạng thái khi thư đầu được tạo ticket hoặc bị từ chối.
 
 **Thứ tự chạy thử và chuyển đổi (đặc tả D28):** vì máy **CRS do VPM phân phối** không có trên iService (không có nguy cơ tạo trùng ticket với iService), **chạy thử và bật `TU_DONG` cho nhóm máy CRS trước** (đối chiếu bằng kiểm tra tay của điều phối viên; căn cứ: CC-01, CC-03), rồi mới chuyển **VTM và CDM (máy GRG)** theo từng trạm, **Đà Nẵng đầu tiên** (xem đặc tả D28 và mục 12.2; căn cứ: CC-01).
 
@@ -393,7 +396,7 @@ Chế độ đặt **theo từng mẫu** (theo khách hàng), không phải cho 
 
 Thư ở `CHO_XAC_NHAN` hiện trong hàng đợi (§11) ở nhóm riêng "chờ xác nhận".
 
-- **Gắn chờ:** thư giao đầu đang ở `CHO_XAC_NHAN` hoặc `HANG_DOI_TAY` (ví dụ `LOAI_LOI_CAN_DUYET`, `KHONG_TIM_THAY_THIET_BI`) thì mọi thư cùng `(customer_id, reference_no)` đến sau được gắn liên kết chờ theo thư đó và hiện cùng nhóm. Không tạo bản ghi chờ thứ hai, tránh đụng khóa duy nhất khi duyệt.
+- **Gắn chờ:** thư giao đầu đang ở `CHO_XAC_NHAN` hoặc `HANG_DOI_TAY` (ví dụ `LOAI_LOI_CAN_DUYET`, `KHONG_TIM_THAY_THIET_BI`) thì mọi thư cùng `(customer_id, reference_no)` đến sau thuộc 5 bước chuẩn (`Assigned`/`In Progress` gửi lại, `Arrived`, `Pending Arrival`, `Close`) được gắn liên kết chờ theo thư đó và hiện cùng nhóm. Không tạo bản ghi chờ thứ hai, tránh đụng khóa duy nhất khi duyệt.
 - **Bấm Tạo ticket** (`POST /emails/{id}/create-ticket`, dùng cho cả hai trạng thái): tự gom mọi thư liên quan, gồm thư `TMS_KHONG_KHOP` đến trước và thư gắn chờ đến sau, rồi áp đúng quy tắc vòng đời INC:
   - gửi lại không đổi → `TRUNG`;
   - gửi lại có đổi → `DA_CAP_NHAT_TICKET`, cập nhật `Problem`/`Tower`;
@@ -504,7 +507,11 @@ Hệ thống VPM tự động gửi thư báo trạng thái cho ngân hàng ở 
 | R4 | Ở `CHAY_THU`, thư cùng mã INC đến sau thư D10 ghi nhánh dự kiến nào | Lõi đang ra `TMS_KHONG_KHOP` cho bước TMS, còn khi chạy thật là gắn chờ (§10.1); ảnh hưởng tỷ lệ đúng khi đối chiếu | GĐ2 |
 | R5 | Mã và nơi lưu các cờ "máy không còn sử dụng", "thiếu liên hệ", "thiếu mức SLA", "thiếu chi nhánh" | Đặc tả yêu cầu cảnh báo nhưng `dup_flags` chỉ có hai mã nghi trùng | GĐ2 nếu hiện trong kết quả dự kiến, muộn nhất GĐ3 |
 | R6 | Cách bật chế độ riêng theo dòng máy và theo trạm (§10) | Chế độ đang đặt theo mẫu, ba dòng máy dùng chung một mẫu | GĐ3 |
-| R7 | `tms_resend_count` có tăng khi thư gửi lại chỉ thành thư chờ (hoặc tự đóng "không đổi"), và khi thư giao sau `Close` nhưng `Problem`, `Tower` không đổi | Đặc tả 6.5 định nghĩa là số lần gửi lại "có thay đổi", FR-M5-07 chỉ nói tăng khi cập nhật ticket | GĐ3 |
+| R7 | Thư gửi lại không làm đổi dữ liệu trên ticket (thành thư chờ, tự đóng "không đổi", chỉ khác ở ô `Tower` trống hoặc suy luận, hoặc sau `Close` mà `Problem`, `Tower` như cũ): có tăng `tms_resend_count` không; riêng ca chỉ khác `Tower` trống có hiện nhãn và báo KTV không | Đặc tả 6.5 định nghĩa là số lần gửi lại "có thay đổi", FR-M5-07 chỉ nói tăng khi cập nhật ticket | GĐ3 |
+| R8 | Ở chế độ `OFF`, thư không đạt DMARC vào `HANG_DOI_TAY` hay giữ `MOI` | Lọc nguồn (bước ③) chạy trước khi kiểm chế độ (④a) nên ra `HANG_DOI_TAY`, còn bản thiết kế trước 25/12/2026 ghi "ở `OFF` mọi thư giữ `MOI`" | GĐ2 |
+| R9 | Thư giao đầu bị từ chối (`BO_QUA`) thì thư giao gửi lại đang gắn chờ theo nó đi đâu | FR-M5-10 chỉ nói `Arrived`/`Pending Arrival`/`Close` chuyển `TMS_KHONG_KHOP` | GĐ3 |
+| R10 | Thư giao gửi lại của mã INC đã có ticket nhưng `ATM ID` không khớp danh mục: tra ticket trước hay khớp thiết bị trước | Theo §3 thư giao khớp thiết bị trước nên rơi vào `HANG_DOI_TAY`, dù điều phối viên đã chọn máy và tạo ticket từ thư đầu | GĐ3 |
+| R11 | Thư báo trạng thái gửi ngân hàng (FR-M7-04) có đặt `In-Reply-To`/`References` không | Nếu có, thư quay lại hộp thư bị ghi `RE_FW` thay vì `VONG_LAP` (vẫn `BO_QUA`), thống kê vòng lặp bị sót | GĐ3 |
 
 Đã chốt (không còn cần quyết định):
 - Cảnh báo mới khi máy đang có ticket mở thì **tạo ticket mới và liên kết, không gộp** (quyết định D6 của đặc tả; căn cứ: CC-12).
