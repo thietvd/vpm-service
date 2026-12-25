@@ -34,7 +34,7 @@ pnpm --filter @vpm/api start:worker
 
 Nếu chỉ muốn chạy thử một tiến trình trên PGlite từ đĩa (`PGLITE_DIR`), cần migrate trước (ví dụ khởi động API với `PGLITE_DIR=/duong-dan` rồi dừng hẳn API) rồi mới khởi động `start:worker` với cùng `PGLITE_DIR` (PGlite chỉ cho một tiến trình truy cập cùng lúc).
 
-Khi chạy với PostgreSQL (`DATABASE_URL`), tiến trình nền dùng tối đa 5 kết nối cho kho Drizzle và tối đa 3 kết nối cho `pg-boss` (`application_name = 'vpm-worker-jobs'`, bỏ qua `application_name` nếu có trong `DATABASE_URL`). Khi nhận `SIGINT`/`SIGTERM`, tiến trình nền chờ việc đang chạy tối đa 30 giây (`boss.stop()`) rồi mới đóng kho CSDL.
+Khi chạy với PostgreSQL (`DATABASE_URL`), tiến trình nền dùng tối đa 5 kết nối cho kho Drizzle và tối đa 3 kết nối cho `pg-boss` (`application_name = 'vpm-worker-jobs'`, bỏ qua `application_name` nếu có trong `DATABASE_URL`). Khi nhận `SIGINT`/`SIGTERM`, tiến trình nền chờ việc đang chạy tối đa 30 giây (`boss.stop()`) rồi mới đóng kho CSDL. Nếu sau 40 giây kể từ lúc bắt đầu tắt mà tiến trình vẫn chưa thoát (ví dụ truy vấn CSDL bị treo), chốt chặn ghi log `WORKER_SHUTDOWN_HARD_LIMIT` và thoát mã 1.
 
 ## Sinh migration CSDL
 

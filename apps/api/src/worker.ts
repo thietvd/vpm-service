@@ -12,6 +12,7 @@ import { WorkerModule } from './worker.module.js';
 const DEFAULT_MIGRATION_TIMEOUT_MS = 60_000;
 const DEFAULT_MIGRATION_INTERVAL_MS = 2_000;
 const ERROR_CLOSE_TIMEOUT_MS = 5_000;
+const SHUTDOWN_HARD_LIMIT_MS = 40_000;
 
 type RaceResult<T> =
   | { kind: 'value'; value: T }
@@ -116,14 +117,15 @@ async function waitForMigrationsInternal(
   try {
     while (true) {
       const outcome = await racePending(() => h.pendingMigrations());
-      if (outcome.kind === 'aborted') {
+      if (outcome.kind === 'aborted' || signal?.aborted) {
         return false;
+      }
+      // Checked before the query error: an error arriving after the deadline is still a timeout.
+      if (outcome.kind === 'timeout' || timedOut || Date.now() > deadline) {
+        throw new Error('MIGRATIONS_PENDING_TIMEOUT');
       }
       if (outcome.kind === 'error') {
         throw outcome.error;
-      }
-      if (outcome.kind === 'timeout' || timedOut || Date.now() > deadline) {
-        throw new Error('MIGRATIONS_PENDING_TIMEOUT');
       }
       if (outcome.value === 0) {
         return true;
@@ -173,11 +175,44 @@ async function closeAppWithTimeout(
   }
 }
 
+/**
+ * Last resort when shutdown hangs, e.g. pool.end() waiting on a query that never returns.
+ * The timer is unref-ed so it never keeps the process alive, and cleared once app.close() succeeds.
+ */
+function armShutdownHardLimit(
+  app: INestApplicationContext,
+  stopSignal: AbortSignal,
+  logger: AppLogger,
+  limitMs: number,
+  exitProcess: (code: number) => void,
+): void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  stopSignal.addEventListener(
+    'abort',
+    () => {
+      timer = setTimeout(() => {
+        logger.error('Worker shutdown exceeded limit (code=WORKER_SHUTDOWN_HARD_LIMIT)');
+        exitProcess(1);
+      }, limitMs);
+      timer.unref();
+    },
+    { once: true },
+  );
+
+  const closeApp = app.close.bind(app);
+  app.close = async (): Promise<void> => {
+    await closeApp();
+    clearTimeout(timer);
+  };
+}
+
 export interface BootstrapWorkerOptions {
   logger?: AppLogger;
   createContext?: () => Promise<INestApplicationContext>;
   migrationOpts?: { timeoutMs?: number; intervalMs?: number };
   errorCloseTimeoutMs?: number;
+  shutdownHardLimitMs?: number;
+  exitProcess?: (code: number) => void;
 }
 
 export async function bootstrapWorker(
@@ -190,6 +225,13 @@ export async function bootstrapWorker(
   app.enableShutdownHooks();
 
   const boss = app.get(BossService);
+  armShutdownHardLimit(
+    app,
+    boss.stopSignal,
+    logger,
+    opts?.shutdownHardLimitMs ?? SHUTDOWN_HARD_LIMIT_MS,
+    opts?.exitProcess ?? ((code) => process.exit(code)),
+  );
   try {
     const dbHandle = app.get<DbHandle>(DB_HANDLE);
     const completed = await waitForMigrationsInternal(

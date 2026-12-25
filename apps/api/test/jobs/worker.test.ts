@@ -136,8 +136,9 @@ describe(
     let tempDirs: string[] = [];
 
     afterEach(async () => {
-      vi.useRealTimers();
+      // Mocks first: a spy on a fake timer function would otherwise put the fake back.
       vi.restoreAllMocks();
+      vi.useRealTimers();
       await testApp?.close();
       testApp = undefined;
       await singleDb?.cleanup();
@@ -242,6 +243,41 @@ describe(
         '0 returned after deadline must reject with MIGRATIONS_PENDING_TIMEOUT',
       );
       expectSafe(vi.getTimerCount() === 0, 'late-0 rejection must clear all timers');
+
+      // 4b) Query rejecting after the deadline, before the deadline timer callback ran -> timeout wins
+      const lateReject = createDeferred<number>();
+      let lateRejectErr: unknown;
+      const waitLateReject = waitForMigrations({
+        pendingMigrations: () => lateReject.promise,
+      }).catch((err: unknown) => {
+        lateRejectErr = err;
+      });
+      vi.setSystemTime(Date.now() + 60_001);
+      lateReject.reject(new Error('LATE_DB_ERROR'));
+      await waitLateReject;
+      expectSafe(
+        lateRejectErr instanceof Error && lateRejectErr.message === 'MIGRATIONS_PENDING_TIMEOUT',
+        'query error after deadline must reject with MIGRATIONS_PENDING_TIMEOUT',
+      );
+      expectSafe(vi.getTimerCount() === 0, 'late query error must clear all timers');
+
+      // 4c) Query rejecting before the deadline -> the very same error is rethrown
+      const earlyReject = createDeferred<number>();
+      const earlyError = new Error('EARLY_DB_ERROR');
+      let earlyRejectErr: unknown;
+      const waitEarlyReject = waitForMigrations({
+        pendingMigrations: () => earlyReject.promise,
+      }).catch((err: unknown) => {
+        earlyRejectErr = err;
+      });
+      vi.setSystemTime(Date.now() + 59_999);
+      earlyReject.reject(earlyError);
+      await waitEarlyReject;
+      expectSafe(
+        earlyRejectErr === earlyError,
+        'query error before deadline must be rethrown as is',
+      );
+      expectSafe(vi.getTimerCount() === 0, 'early query error must clear all timers');
 
       // 5) Hung query that rejects after deadline -> no unhandled rejection
       const unhandled: unknown[] = [];
@@ -417,8 +453,14 @@ describe(
       await startEntered.promise;
       const close3P = modRef3.close();
       await shutdownHookEntered.promise;
-      startRelease.resolve();
+      // PgBoss.start() stays pending until PgBoss.stop() has been called on it.
       await stopEntered.promise;
+      expectSafe(
+        !order.includes('pgboss:start-exit') && !order.includes('db:close'),
+        'PgBoss.stop() must be called while PgBoss.start() is pending and before DB closes',
+      );
+      startRelease.resolve();
+      await boot3P;
       expectSafe(
         !order.includes('db:close'),
         'DB must not close while PgBoss.stop() is still running',
@@ -434,9 +476,166 @@ describe(
       );
       expectSafe(
         order.join(',') ===
-          'pgboss:start-enter,pgboss:start-exit,pgboss:stop-enter,pgboss:stop-exit,db:close',
+          'pgboss:start-enter,pgboss:stop-enter,pgboss:start-exit,pgboss:stop-exit,db:close',
         'PgBoss.stop() must complete before DbModule closes the DB pool',
       );
+    });
+
+    for (const phase of ['PgBoss.start()', 'createQueue'] as const) {
+      it(`C-hang: shutdown while ${phase} never settles closes DB after PgBoss.stop() within 5s`, async () => {
+        const order: string[] = [];
+        const entered = createDeferred<void>();
+        const never = createDeferred<void>();
+        const logs: string[] = [];
+        const logger = new AppLogger('TestWorkerHang', { write: (line) => logs.push(line) });
+        vi.spyOn(ConsoleLogger.prototype, 'warn').mockImplementation(() => undefined);
+        vi.spyOn(PgBoss.prototype, 'start').mockImplementation(async function (this: PgBoss) {
+          if (phase === 'PgBoss.start()') {
+            entered.resolve();
+            await never.promise;
+          }
+          return this;
+        });
+        vi.spyOn(PgBoss.prototype, 'createQueue').mockImplementation(async () => {
+          entered.resolve();
+          await never.promise;
+        });
+        vi.spyOn(PgBoss.prototype, 'stop').mockImplementation(() => {
+          order.push('pgboss:stop');
+          return Promise.resolve();
+        });
+
+        const handle: DbHandle = {
+          db: {} as Db,
+          migrate: () => Promise.resolve(),
+          pendingMigrations: () => Promise.resolve(0),
+          bossOptions: () => ({ connectionString: UNREACHABLE_URL }),
+          close: () => {
+            order.push('db:close');
+            return Promise.resolve();
+          },
+        };
+        const modRef = await Test.createTestingModule({ imports: [WorkerModule] })
+          .overrideProvider(ENV)
+          .useValue(loadEnv({ NODE_ENV: 'test', LOGIN_RATE_LIMIT_PER_MIN: '0' }))
+          .overrideProvider(DB_HANDLE)
+          .useValue(handle)
+          .compile();
+
+        vi.useFakeTimers();
+        const exitProcess = vi.fn<(code: number) => void>();
+        const bootP = bootstrapWorker({
+          logger,
+          createContext: () => Promise.resolve(modRef),
+          exitProcess,
+        });
+        await entered.promise;
+
+        let closed = false;
+        const closeP = modRef.close().then(() => {
+          closed = true;
+        });
+        await vi.advanceTimersByTimeAsync(4_999);
+        expectSafe(
+          order.join(',') === 'pgboss:stop',
+          'PgBoss.stop() must be called first, DB must stay open before 5_000ms',
+        );
+        expectSafe(!closed, 'app.close() must still wait for startup before 5_000ms');
+        await vi.advanceTimersByTimeAsync(1);
+        expectSafe(closed, 'app.close() must finish at 5_000ms when startup hangs');
+        await closeP;
+        expectSafe(
+          order.join(',') === 'pgboss:stop,db:close',
+          'DB must close only after PgBoss.stop() was called',
+        );
+        expectSafe((await bootP) === null, 'bootstrapWorker must return null when interrupted');
+        expectSafe(
+          !logs.some((line) => line.includes('VPM worker started')),
+          'must not log VPM worker started when startup hangs',
+        );
+        expectSafe(vi.getTimerCount() === 0, 'hard limit timer must be cleared after close');
+        expectSafe(exitProcess.mock.calls.length === 0, 'hard limit must not fire after close');
+      });
+    }
+
+    it('C-hard-limit: exits once with code 1 after 40s when shutdown hangs, never when close finishes', async () => {
+      vi.useFakeTimers();
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+
+      const boot = (
+        closeApp: Promise<void>,
+        limitMs?: number,
+      ): {
+        app: INestApplicationContext;
+        bootP: Promise<INestApplicationContext | null>;
+        exitProcess: ReturnType<typeof vi.fn<(code: number) => void>>;
+        logs: string[];
+      } => {
+        const logs: string[] = [];
+        const hungMigration = createDeferred<number>();
+        const handle = {
+          pendingMigrations: () => hungMigration.promise,
+          bossOptions: () => ({ connectionString: UNREACHABLE_URL }),
+        } as unknown as DbHandle;
+        const boss = new BossService(handle);
+        const app = {
+          enableShutdownHooks: vi.fn(),
+          get: (token: unknown) => (token === DB_HANDLE ? handle : boss),
+          close: async () => {
+            await boss.beforeApplicationShutdown('SIGTERM');
+            await closeApp;
+          },
+        } as unknown as INestApplicationContext;
+        const exitProcess = vi.fn<(code: number) => void>();
+        const bootP = bootstrapWorker({
+          logger: new AppLogger('TestHardLimit', { write: (line) => logs.push(line) }),
+          createContext: () => Promise.resolve(app),
+          exitProcess,
+          ...(limitMs !== undefined ? { shutdownHardLimitMs: limitMs } : {}),
+        });
+        return { app, bootP, exitProcess, logs };
+      };
+
+      // 1) Hung migration query + hung app.close() after the signal -> exit(1) exactly once at 40s
+      const hung = boot(createDeferred<void>().promise);
+      await vi.advanceTimersByTimeAsync(0);
+      hung.app.close().catch(() => undefined);
+      expectSafe((await hung.bootP) === null, 'signal must interrupt the migration wait');
+      const hardTimerIdx = setTimeoutSpy.mock.calls.findIndex((call) => call[1] === 40_000);
+      const hardTimer = setTimeoutSpy.mock.results[hardTimerIdx]?.value as
+        NodeJS.Timeout | undefined;
+      expectSafe(hardTimer?.hasRef() === false, 'hard limit timer must be unref-ed');
+      await vi.advanceTimersByTimeAsync(39_999);
+      expectSafe(hung.exitProcess.mock.calls.length === 0, 'must not exit before 40_000ms');
+      await vi.advanceTimersByTimeAsync(1);
+      expectSafe(
+        hung.exitProcess.mock.calls.length === 1 && hung.exitProcess.mock.calls[0]?.[0] === 1,
+        'must exit with code 1 at 40_000ms when shutdown hangs',
+      );
+      await vi.advanceTimersByTimeAsync(80_000);
+      expectSafe(hung.exitProcess.mock.calls.length === 1, 'must exit exactly once');
+      expectSafe(
+        hung.logs.filter((line) => line.includes('code=WORKER_SHUTDOWN_HARD_LIMIT')).length === 1,
+        'hard limit must log exactly one line with WORKER_SHUTDOWN_HARD_LIMIT',
+      );
+
+      // 2) app.close() finishes in time -> timer cleared, no exit
+      const clean = boot(Promise.resolve());
+      await vi.advanceTimersByTimeAsync(0);
+      await clean.app.close();
+      expectSafe((await clean.bootP) === null, 'signal must interrupt the migration wait');
+      expectSafe(vi.getTimerCount() === 0, 'hard limit timer must be cleared after close');
+      await vi.advanceTimersByTimeAsync(80_000);
+      expectSafe(clean.exitProcess.mock.calls.length === 0, 'must not exit after a clean close');
+
+      // 3) Injected limit is honoured
+      const short = boot(createDeferred<void>().promise, 100);
+      await vi.advanceTimersByTimeAsync(0);
+      short.app.close().catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(99);
+      expectSafe(short.exitProcess.mock.calls.length === 0, 'must not exit before injected limit');
+      await vi.advanceTimersByTimeAsync(1);
+      expectSafe(short.exitProcess.mock.calls.length === 1, 'must exit at the injected limit');
     });
 
     it('T02-05 & E: pendingMigrations handles empty, partial, full, >journal rows, 3F000, 42P01, and rethrows exact error', async () => {

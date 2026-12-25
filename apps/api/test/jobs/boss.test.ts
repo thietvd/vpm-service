@@ -97,6 +97,13 @@ function isExactEmailPayload(value: unknown, expectedEmailId: number): boolean {
   );
 }
 
+/** Lets pending microtasks and unhandled-rejection checks run without relying on timers. */
+function flushAsync(): Promise<void> {
+  return new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+}
+
 async function readQueueConfig(handle: DbHandle): Promise<{
   retry_limit?: unknown;
   retry_delay?: unknown;
@@ -141,7 +148,9 @@ describe('BossService (T02-01, T02-02, T02-03, T02-06 & review fixes)', { timeou
   let bossService: BossService | undefined;
 
   afterEach(async () => {
+    // Mocks first: a spy on a fake timer function would otherwise put the fake back.
     vi.restoreAllMocks();
+    vi.useRealTimers();
     await bossService?.stop();
     bossService = undefined;
     await isolated?.cleanup();
@@ -294,7 +303,13 @@ describe('BossService (T02-01, T02-02, T02-03, T02-06 & review fixes)', { timeou
         });
         return Promise.reject(sensitiveErr);
       }
-      return Promise.reject(new Error('PROCESS_FAILED'));
+      const codedErr = Object.assign(new Error('PROCESS_FAILED'), {
+        query: `SELECT '${sentinel}'`,
+        params: [sentinel],
+        cause: new Error(`cause ${sentinel}`),
+        customDetail: { note: sentinel },
+      });
+      return Promise.reject(codedErr);
     });
 
     await isolated.handle.db.transaction(async (tx) => {
@@ -562,13 +577,24 @@ describe('BossService (T02-01, T02-02, T02-03, T02-06 & review fixes)', { timeou
         stopSettled = true;
       });
 
-      startRelease.resolve();
-      await Promise.race([stopEntered.promise, stopP]);
+      // PgBoss.start() is still pending here: stop() must not wait for it first.
+      expectSafe(
+        stopSpy.mock.calls.length === 1,
+        'PgBoss.stop() must be called while PgBoss.start() is still pending',
+      );
+      await stopEntered.promise;
       expectSafe(
         stopSpy.mock.instances[0] === startSpy.mock.instances[0] &&
           startSpy.mock.instances[0] !== undefined,
         'stop() must run on the exact same PgBoss instance created by start()',
       );
+      expectSafe(
+        stopSpy.mock.calls[0]?.[0]?.graceful === false,
+        'stop() during PgBoss.start() must use graceful: false',
+      );
+
+      startRelease.resolve();
+      await flushAsync();
       expectSafe(!stopSettled, 'stop() must wait until PgBoss.stop() finishes');
       expectSafe(
         createQueueSpy.mock.calls.length === 0,
@@ -632,10 +658,12 @@ describe('BossService (T02-01, T02-02, T02-03, T02-06 & review fixes)', { timeou
       ) {
         return Promise.resolve(this);
       });
-      vi.spyOn(PgBoss.prototype, 'createQueue').mockImplementation(async () => {
-        queueEntered.resolve();
-        await queueRelease.promise;
-      });
+      const createQueueSpy = vi
+        .spyOn(PgBoss.prototype, 'createQueue')
+        .mockImplementation(async () => {
+          queueEntered.resolve();
+          await queueRelease.promise;
+        });
       const updateQueueSpy = vi.spyOn(PgBoss.prototype, 'updateQueue').mockResolvedValue(undefined);
       const stopSpy = vi.spyOn(PgBoss.prototype, 'stop').mockImplementation(async () => {
         stopEntered.resolve();
@@ -652,22 +680,220 @@ describe('BossService (T02-01, T02-02, T02-03, T02-06 & review fixes)', { timeou
         stopSettled = true;
       });
 
-      queueRelease.resolve();
-      await Promise.race([stopEntered.promise, stopP]);
+      // createQueue is still pending here: stop() must not wait for it first.
+      expectSafe(
+        stopSpy.mock.calls.length === 1,
+        'PgBoss.stop() must be called while createQueue is still pending',
+      );
+      await stopEntered.promise;
       expectSafe(
         stopSpy.mock.instances[0] === startSpy.mock.instances[0] &&
           startSpy.mock.instances[0] !== undefined,
         'stop() during createQueue must stop the exact same PgBoss instance',
       );
-      expectSafe(!stopSettled, 'stop() must wait until PgBoss.stop() finishes');
       expectSafe(
-        updateQueueSpy.mock.calls.length === 0,
-        'updateQueue must not run after stop() was requested during createQueue',
+        stopSpy.mock.calls[0]?.[0]?.graceful === false,
+        'stop() during createQueue must use graceful: false',
       );
 
       stopRelease.resolve();
+      await flushAsync();
+      expectSafe(!stopSettled, 'stop() must wait until the in-flight createQueue settles');
+
+      queueRelease.resolve();
       await stopP;
       expectSafe(stopSettled, 'stop() must resolve after PgBoss.stop() completes');
+      expectSafe(
+        createQueueSpy.mock.calls.length === 1 && updateQueueSpy.mock.calls.length === 0,
+        'createQueue/updateQueue must not run after stop() was requested during createQueue',
+      );
+    });
+
+    for (const phase of ['PgBoss.start()', 'createQueue'] as const) {
+      for (const lateOutcome of ['resolves', 'rejects'] as const) {
+        it(`C-hang: stop() is capped at 5s when ${phase} hangs, and stays stopped when it ${lateOutcome} late`, async () => {
+          vi.useFakeTimers();
+          const warn = vi
+            .spyOn(ConsoleLogger.prototype, 'warn')
+            .mockImplementation(() => undefined);
+          const unhandled: unknown[] = [];
+          const onUnhandled = (reason: unknown): void => {
+            unhandled.push(reason);
+          };
+          process.on('unhandledRejection', onUnhandled);
+          try {
+            const entered = createDeferred<void>();
+            const hung = createDeferred<void>();
+            vi.spyOn(PgBoss.prototype, 'start').mockImplementation(async function (this: PgBoss) {
+              if (phase === 'PgBoss.start()') {
+                entered.resolve();
+                await hung.promise;
+              }
+              return this;
+            });
+            const createQueueSpy = vi
+              .spyOn(PgBoss.prototype, 'createQueue')
+              .mockImplementation(async () => {
+                entered.resolve();
+                await hung.promise;
+              });
+            const updateQueueSpy = vi
+              .spyOn(PgBoss.prototype, 'updateQueue')
+              .mockResolvedValue(undefined);
+            const stopSpy = vi.spyOn(PgBoss.prototype, 'stop').mockResolvedValue(undefined);
+
+            const svc = new BossService(fakeDbHandle());
+            let startOutcome: unknown = 'pending';
+            svc.start().then(
+              () => {
+                startOutcome = 'started';
+              },
+              (err: unknown) => {
+                startOutcome = err;
+              },
+            );
+            await entered.promise;
+            const createQueueCalls = createQueueSpy.mock.calls.length;
+
+            let stopSettled = false;
+            void svc.stop().then(() => {
+              stopSettled = true;
+            });
+            expectSafe(
+              stopSpy.mock.calls.length === 1,
+              'PgBoss.stop() must be called while the startup operation is still hung',
+            );
+
+            await vi.advanceTimersByTimeAsync(4_999);
+            expectSafe(!stopSettled, 'stop() must keep waiting for startup before 5_000ms');
+            await vi.advanceTimersByTimeAsync(1);
+            expectSafe(stopSettled, 'stop() must resolve at 5_000ms when startup hangs');
+            expectSafe(vi.getTimerCount() === 0, 'stop() must clear its startup timer');
+            expectSafe(
+              startOutcome instanceof Error && startOutcome.message === 'BOSS_STOPPING',
+              'start() interrupted by stop() must reject with BOSS_STOPPING even when hung',
+            );
+            expectSafe(
+              warn.mock.calls.length === 1 &&
+                String(warn.mock.calls[0]?.[0]).includes('code=BOSS_STARTUP_STOP_TIMEOUT'),
+              'capped stop() must log exactly one line with BOSS_STARTUP_STOP_TIMEOUT',
+            );
+
+            if (lateOutcome === 'resolves') {
+              hung.resolve();
+            } else {
+              hung.reject(new Error('LATE_STARTUP_ERROR'));
+            }
+            // A real macrotask is needed for Node to report unhandled rejections.
+            vi.useRealTimers();
+            await flushAsync();
+            expectSafe(
+              unhandled.length === 0,
+              'late startup outcome must not cause unhandledRejection',
+            );
+            expectSafe(
+              createQueueSpy.mock.calls.length === createQueueCalls &&
+                updateQueueSpy.mock.calls.length === 0,
+              'no queue call may follow a stop() request',
+            );
+            expectSafe(stopSpy.mock.calls.length === 1, 'PgBoss.stop() must only be called once');
+
+            let workErr: unknown;
+            try {
+              await svc.work(QUEUES.EMAIL_PROCESS, () => Promise.resolve());
+            } catch (err) {
+              workErr = err;
+            }
+            expectSafe(
+              workErr instanceof Error && workErr.message === 'BOSS_NOT_STARTED',
+              'service must never become running after stop()',
+            );
+          } finally {
+            process.off('unhandledRejection', onUnhandled);
+          }
+        });
+      }
+    }
+
+    it('C-hang: PgBoss.stop() hanging or failing during startup is capped and logged by code only', async () => {
+      vi.useFakeTimers();
+      const warn = vi.spyOn(ConsoleLogger.prototype, 'warn').mockImplementation(() => undefined);
+      vi.spyOn(PgBoss.prototype, 'start').mockImplementation(function (this: PgBoss) {
+        return Promise.resolve(this);
+      });
+      const queue = createDeferred<void>();
+      vi.spyOn(PgBoss.prototype, 'createQueue').mockImplementation(() => queue.promise);
+      const pgBossStop = createDeferred<void>();
+      const stopSpy = vi
+        .spyOn(PgBoss.prototype, 'stop')
+        .mockImplementation(() => pgBossStop.promise);
+
+      // 1) startup settles but PgBoss.stop() never does -> still capped at 5s
+      const hungSvc = new BossService(fakeDbHandle());
+      hungSvc.start().catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      let hungSettled = false;
+      void hungSvc.stop().then(() => {
+        hungSettled = true;
+      });
+      queue.resolve();
+      await vi.advanceTimersByTimeAsync(4_999);
+      expectSafe(!hungSettled, 'stop() must wait for PgBoss.stop() before 5_000ms');
+      await vi.advanceTimersByTimeAsync(1);
+      expectSafe(hungSettled, 'stop() must resolve at 5_000ms when PgBoss.stop() hangs');
+
+      // 2) PgBoss.stop() rejects -> stop() resolves, log has the SQLSTATE but not the message
+      const queue2 = createDeferred<void>();
+      vi.spyOn(PgBoss.prototype, 'createQueue').mockImplementation(() => queue2.promise);
+      const stopErr = new pg.DatabaseError('sensitive-stop-detail', 100, 'error');
+      stopErr.code = '57P01';
+      stopSpy.mockRejectedValue(stopErr);
+      const failingSvc = new BossService(fakeDbHandle());
+      failingSvc.start().catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      let failingOutcome = 'pending';
+      failingSvc.stop().then(
+        () => {
+          failingOutcome = 'resolved';
+        },
+        () => {
+          failingOutcome = 'rejected';
+        },
+      );
+      queue2.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expectSafe(
+        failingOutcome === 'resolved',
+        'failed PgBoss.stop() during startup must not block closing the DB',
+      );
+      expectSafe(vi.getTimerCount() === 0, 'stop() must clear its timer when it settles early');
+      const logged = warn.mock.calls.map((call) => call.map(String).join(' ')).join('\n');
+      expectSafe(
+        logged.includes('code=57P01') && !logged.includes('sensitive-stop-detail'),
+        'failed PgBoss.stop() must be logged by code only',
+      );
+    });
+
+    it('C-real: stop() right after start() on a real pg-boss instance leaves nothing running', async () => {
+      isolated = await createMigratedHandle();
+      const svc = new BossService(isolated.handle);
+      let startErr: unknown;
+      const startP = svc.start().catch((err: unknown) => {
+        startErr = err;
+      });
+      const instance = (svc as unknown as { instance: PgBoss }).instance;
+      let stoppedEvents = 0;
+      instance.on('stopped', () => {
+        stoppedEvents += 1;
+      });
+
+      await svc.stop();
+      await startP;
+      expectSafe(
+        startErr instanceof Error && startErr.message === 'BOSS_STOPPING',
+        'interrupted start() must reject with BOSS_STOPPING on real pg-boss',
+      );
+      expectSafe(stoppedEvents === 1, 'real pg-boss instance must be stopped when stop() resolves');
     });
 
     it('C-row4b: error during createQueue stops same instance with graceful:false and rethrows', async () => {

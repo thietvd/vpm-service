@@ -15,6 +15,7 @@ export const EMAIL_PROCESS_QUEUE_OPTIONS = {
 } as const;
 
 const STOP_TIMEOUT_MS = 30_000;
+const STARTUP_STOP_TIMEOUT_MS = 5_000;
 const SAFE_JOB_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
 
 type BossState = 'idle' | 'starting' | 'running' | 'stopping' | 'stopped';
@@ -44,6 +45,8 @@ export class BossService implements JobQueue, BeforeApplicationShutdown {
   private state: BossState = 'idle';
   private instance: PgBoss | null = null;
   private startPromise: Promise<void> | null = null;
+  /** The startup work itself; may still be pending after startPromise rejects with BOSS_STOPPING. */
+  private startupWork: Promise<void> | null = null;
   private stopPromise: Promise<void> | null = null;
   private shutdownRequested = false;
 
@@ -69,7 +72,7 @@ export class BossService implements JobQueue, BeforeApplicationShutdown {
       this.logger.warn(`pg-boss error (code=${sqlStateOf(err)})`);
     });
 
-    // Store instance and startPromise before any await so concurrent stop() reaches the same instance.
+    // Store instance and promises before any await so concurrent stop() reaches the same instance.
     this.instance = boss;
     this.state = 'starting';
 
@@ -107,11 +110,13 @@ export class BossService implements JobQueue, BeforeApplicationShutdown {
         throw err;
       } finally {
         this.startPromise = null;
+        this.startupWork = null;
       }
     })();
 
-    this.startPromise = run;
-    return run;
+    this.startupWork = run;
+    this.startPromise = this.rejectOnStop(run);
+    return this.startPromise;
   }
 
   stop(): Promise<void> {
@@ -128,15 +133,14 @@ export class BossService implements JobQueue, BeforeApplicationShutdown {
     }
 
     this.state = 'stopping';
-    const pendingStart = this.startPromise;
+    const boss = this.instance;
+    const startupWork = this.startupWork;
 
     this.stopPromise = (async () => {
       try {
-        if (pendingStart !== null) {
-          await pendingStart.catch(() => undefined);
-        }
-        const boss = this.instance;
-        if (boss !== null) {
+        if (boss !== null && startupWork !== null) {
+          await this.stopDuringStartup(boss, startupWork);
+        } else if (boss !== null) {
           await boss.stop({ graceful: true, timeout: STOP_TIMEOUT_MS });
         }
       } finally {
@@ -188,6 +192,43 @@ export class BossService implements JobQueue, BeforeApplicationShutdown {
         }
       }
     });
+  }
+
+  /** start() must settle as soon as stop() is requested, even when a database call never returns. */
+  private async rejectOnStop(work: Promise<void>): Promise<void> {
+    const signal = this.stopController.signal;
+    let onAbort: () => void = () => undefined;
+    const stopRequested = new Promise<never>((_resolve, reject) => {
+      onAbort = () => reject(new Error('BOSS_STOPPING'));
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    try {
+      await Promise.race([work, stopRequested]);
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+
+  /**
+   * Stops the instance without waiting for startup first: a hung query would block that wait forever.
+   * PgBoss.stop() itself waits for an in-flight PgBoss.start(), so both waits share one time limit.
+   */
+  private async stopDuringStartup(boss: PgBoss, startupWork: Promise<void>): Promise<void> {
+    const stopped = boss.stop({ graceful: false }).catch((err: unknown) => {
+      this.logger.warn(`pg-boss stop during startup failed (code=${sqlStateOf(err)})`);
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), STARTUP_STOP_TIMEOUT_MS);
+    });
+    try {
+      const outcome = await Promise.race([Promise.allSettled([stopped, startupWork]), timedOut]);
+      if (outcome === 'timeout') {
+        this.logger.warn('pg-boss stop during startup timed out (code=BOSS_STARTUP_STOP_TIMEOUT)');
+      }
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private requireRunningBoss(): PgBoss {
