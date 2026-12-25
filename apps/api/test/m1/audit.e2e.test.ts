@@ -643,9 +643,12 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       ]);
 
       // 3. Exactly 366 calendar days -> 200; 367 calendar days -> 422 AUDIT_RANGE_INVALID (details.field = 'to')
-      const ok366 = await request(server)
-        .get('/api/v1/audit?from=2026-01-01&to=2027-01-01')
-        .set('Cookie', clockAdmin.cookie);
+      const ok366 = await awaitSensitiveRequest(
+        'read the 366-day audit window',
+        request(server)
+          .get('/api/v1/audit?from=2026-01-01&to=2027-01-01')
+          .set('Cookie', clockAdmin.cookie),
+      );
       expect(ok366.status).toBe(200);
 
       const err367 = await request(server)

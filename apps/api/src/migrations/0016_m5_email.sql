@@ -30,7 +30,9 @@ CREATE TABLE "email_message" (
 	"updated_at" timestamp with time zone NOT NULL,
 	CONSTRAINT "email_message_gmail_message_id_unique" UNIQUE("gmail_message_id"),
 	CONSTRAINT "email_message_state_check" CHECK ("email_message"."state" IN ('MOI', 'BO_QUA', 'DA_PHAN_TICH', 'CHO_XAC_NHAN', 'HANG_DOI_TAY', 'TRUNG', 'DA_CAP_NHAT_TICKET', 'TMS_KHONG_KHOP', 'DA_TAO_TICKET', 'LOI')),
-	CONSTRAINT "email_message_reason_check" CHECK (("email_message"."state" = 'BO_QUA' AND "email_message"."reason" IS NOT NULL AND "email_message"."reason" IN ('RE_FW', 'NGUOI_GUI_LA', 'VONG_LAP', 'TU_CHOI_THU_CONG')) OR ("email_message"."state" = 'HANG_DOI_TAY' AND "email_message"."reason" IS NOT NULL AND "email_message"."reason" IN ('KHONG_KHOP_MAU', 'THIEU_TRUONG_BAT_BUOC', 'BUOC_TMS_LA', 'LOAI_LOI_CAN_DUYET', 'KHONG_TIM_THAY_THIET_BI', 'NHIEU_THIET_BI', 'KHAC_KHACH_HANG', 'XAC_THUC_THAT_BAI', 'LOI_HE_THONG')) OR ("email_message"."state" NOT IN ('BO_QUA', 'HANG_DOI_TAY') AND "email_message"."reason" IS NULL))
+	CONSTRAINT "email_message_reason_check" CHECK (("email_message"."state" = 'BO_QUA' AND "email_message"."reason" IS NOT NULL AND "email_message"."reason" IN ('RE_FW', 'NGUOI_GUI_LA', 'VONG_LAP', 'TU_CHOI_THU_CONG')) OR ("email_message"."state" = 'HANG_DOI_TAY' AND "email_message"."reason" IS NOT NULL AND "email_message"."reason" IN ('KHONG_KHOP_MAU', 'THIEU_TRUONG_BAT_BUOC', 'BUOC_TMS_LA', 'LOAI_LOI_CAN_DUYET', 'KHONG_TIM_THAY_THIET_BI', 'NHIEU_THIET_BI', 'KHAC_KHACH_HANG', 'XAC_THUC_THAT_BAI', 'LOI_HE_THONG')) OR ("email_message"."state" NOT IN ('BO_QUA', 'HANG_DOI_TAY') AND "email_message"."reason" IS NULL)),
+	CONSTRAINT "email_message_sender_check" CHECK ("email_message"."sender" = lower("email_message"."sender")),
+	CONSTRAINT "email_message_last_error_check" CHECK ("email_message"."last_error" IN ('EML_FETCH_FAILED', 'EML_STORE_FAILED', 'EML_READ_FAILED', 'PARSE_FAILED', 'PROCESS_FAILED'))
 );
 --> statement-breakpoint
 CREATE TABLE "email_template" (

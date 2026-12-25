@@ -1,7 +1,7 @@
 import type { EmailTemplateDefinition } from '../../src/index.js';
 
 /** Sender of the TMS template. Tests take addresses from here: Vitest prints the failing lines. */
-export const TMS_SENDER = 'support.vhml@tpb.com.vn';
+export const TMS_SENDER = 'tms.alerts@example.com';
 
 export function testSender(name: string): string {
   return `${name}@example.com`;

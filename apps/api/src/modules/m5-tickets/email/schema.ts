@@ -1,6 +1,7 @@
 import type { AuthResult } from '@vpm/email-parser';
 import type {
   EmailMode,
+  EmailLastError,
   EmailState,
   EmailTemplateCondition,
   EmailTemplateDefaults,
@@ -90,7 +91,7 @@ export const emailMessages = pgTable(
     fault_start_time: timestamp('fault_start_time', { withTimezone: true }),
     parsed: jsonb('parsed').$type<Record<string, unknown>>(),
     retry_count: integer('retry_count').notNull().default(0),
-    last_error: text('last_error'),
+    last_error: text('last_error').$type<EmailLastError>(),
     processed_at: timestamp('processed_at', { withTimezone: true }),
     created_at: timestamp('created_at', { withTimezone: true })
       .notNull()
@@ -109,6 +110,11 @@ export const emailMessages = pgTable(
     check(
       'email_message_reason_check',
       sql`(${table.state} = 'BO_QUA' AND ${table.reason} IS NOT NULL AND ${table.reason} IN ('RE_FW', 'NGUOI_GUI_LA', 'VONG_LAP', 'TU_CHOI_THU_CONG')) OR (${table.state} = 'HANG_DOI_TAY' AND ${table.reason} IS NOT NULL AND ${table.reason} IN ('KHONG_KHOP_MAU', 'THIEU_TRUONG_BAT_BUOC', 'BUOC_TMS_LA', 'LOAI_LOI_CAN_DUYET', 'KHONG_TIM_THAY_THIET_BI', 'NHIEU_THIET_BI', 'KHAC_KHACH_HANG', 'XAC_THUC_THAT_BAI', 'LOI_HE_THONG')) OR (${table.state} NOT IN ('BO_QUA', 'HANG_DOI_TAY') AND ${table.reason} IS NULL)`,
+    ),
+    check('email_message_sender_check', sql`${table.sender} = lower(${table.sender})`),
+    check(
+      'email_message_last_error_check',
+      sql`${table.last_error} IN ('EML_FETCH_FAILED', 'EML_STORE_FAILED', 'EML_READ_FAILED', 'PARSE_FAILED', 'PROCESS_FAILED')`,
     ),
     index('email_message_customer_id_reference_no_received_at_idx').on(
       table.customer_id,

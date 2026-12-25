@@ -57,3 +57,14 @@ export type TicketWarningFlag = (typeof TICKET_WARNING_FLAGS)[number];
 export const EMAIL_MODES = ['OFF', 'CHAY_THU', 'HO_TRO', 'TU_DONG'] as const;
 
 export type EmailMode = (typeof EMAIL_MODES)[number];
+
+/** The only values `email_message.last_error` holds: never a library message. */
+export const EMAIL_LAST_ERRORS = [
+  'EML_FETCH_FAILED',
+  'EML_STORE_FAILED',
+  'EML_READ_FAILED',
+  'PARSE_FAILED',
+  'PROCESS_FAILED',
+] as const;
+
+export type EmailLastError = (typeof EMAIL_LAST_ERRORS)[number];

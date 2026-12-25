@@ -1,10 +1,17 @@
-import { EMAIL_STATES, MANUAL_QUEUE_REASONS, SKIP_REASONS } from '@vpm/shared';
+import {
+  EMAIL_LAST_ERRORS,
+  EMAIL_STATES,
+  MANUAL_QUEUE_REASONS,
+  SKIP_REASONS,
+  type EmailLastError,
+} from '@vpm/shared';
 import { count, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   testSender,
   tmsTemplateDefinition,
 } from '../../../../packages/shared/test/fixtures/email-template.js';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { getPgError } from '../../src/db/pg-utils.js';
 import { emailMessages, emailTemplates } from '../../src/modules/m5-tickets/email/schema.js';
 import { insertTestCustomer } from '../helpers/rbac.js';
@@ -127,16 +134,36 @@ describe('Email tables', { timeout: 60_000 }, () => {
     expect({
       state: row?.state,
       reason: row?.reason,
-      recipient_count: row?.recipients.length,
       retry_count: row?.retry_count,
       has_attachment: row?.has_attachment,
     }).toEqual({
       state: 'MOI',
       reason: null,
-      recipient_count: 0,
       retry_count: 0,
       has_attachment: null,
     });
+    expectSafe(
+      Array.isArray(row?.recipients) && row.recipients.length === 0,
+      'recipients of a new message is not an empty array',
+    );
+  });
+
+  it('T01-05: rejects a sender that is not lowercase and accepts an empty one', async () => {
+    expect(await pgErrorOf(() => insertMessage({ sender: testSender('Alerts') }))).toBe(
+      '23514 email_message_sender_check',
+    );
+    expect(await pgErrorOf(() => insertMessage({ sender: '' }))).toBe('no error');
+  });
+
+  it('T01-05: last_error only holds a known code', async () => {
+    for (const last_error of [null, ...EMAIL_LAST_ERRORS]) {
+      expect(await pgErrorOf(() => insertMessage({ last_error }))).toBe('no error');
+    }
+    for (const bad of ['', 'eml_fetch_failed', 'connect ECONNREFUSED']) {
+      expect(
+        await pgErrorOf(() => insertMessage({ last_error: bad as unknown as EmailLastError })),
+      ).toBe('23514 email_message_last_error_check');
+    }
   });
 
   it('checks code, version, mode and customer of a template', async () => {

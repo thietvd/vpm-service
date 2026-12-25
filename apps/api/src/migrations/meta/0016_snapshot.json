@@ -1,5 +1,5 @@
 {
-  "id": "b041645d-dd45-47f8-97b4-f3bcec2b0492",
+  "id": "6cdd6aed-39dd-48de-98c9-21a58eaccca2",
   "prevId": "6ff00b19-4551-46ff-9eb5-f72e686fb1b3",
   "version": "7",
   "dialect": "postgresql",
@@ -3784,6 +3784,14 @@
         "email_message_reason_check": {
           "name": "email_message_reason_check",
           "value": "(\"email_message\".\"state\" = 'BO_QUA' AND \"email_message\".\"reason\" IS NOT NULL AND \"email_message\".\"reason\" IN ('RE_FW', 'NGUOI_GUI_LA', 'VONG_LAP', 'TU_CHOI_THU_CONG')) OR (\"email_message\".\"state\" = 'HANG_DOI_TAY' AND \"email_message\".\"reason\" IS NOT NULL AND \"email_message\".\"reason\" IN ('KHONG_KHOP_MAU', 'THIEU_TRUONG_BAT_BUOC', 'BUOC_TMS_LA', 'LOAI_LOI_CAN_DUYET', 'KHONG_TIM_THAY_THIET_BI', 'NHIEU_THIET_BI', 'KHAC_KHACH_HANG', 'XAC_THUC_THAT_BAI', 'LOI_HE_THONG')) OR (\"email_message\".\"state\" NOT IN ('BO_QUA', 'HANG_DOI_TAY') AND \"email_message\".\"reason\" IS NULL)"
+        },
+        "email_message_sender_check": {
+          "name": "email_message_sender_check",
+          "value": "\"email_message\".\"sender\" = lower(\"email_message\".\"sender\")"
+        },
+        "email_message_last_error_check": {
+          "name": "email_message_last_error_check",
+          "value": "\"email_message\".\"last_error\" IN ('EML_FETCH_FAILED', 'EML_STORE_FAILED', 'EML_READ_FAILED', 'PARSE_FAILED', 'PROCESS_FAILED')"
         }
       },
       "isRLSEnabled": false
