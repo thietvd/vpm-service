@@ -1,6 +1,8 @@
+import { isDeepStrictEqual } from 'node:util';
 import { describe, expect, it } from 'vitest';
+import { expectSafe } from '../../../apps/web/e2e/helpers-core.js';
 import { emailTemplateDefinitionSchema } from '../src/index.js';
-import { tmsTemplateDefinition } from './fixtures/email-template.js';
+import { testSender, tmsTemplateDefinition } from './fixtures/email-template.js';
 
 type Loose = Record<string, Record<string, unknown>>;
 
@@ -16,17 +18,25 @@ function issuesOf(change: (def: Loose, fields: Loose) => void): string[] {
 
 describe('emailTemplateDefinitionSchema', () => {
   it('T01-02: accepts the TMS template of the design and returns the same data', () => {
-    expect(emailTemplateDefinitionSchema.parse(tmsTemplateDefinition())).toEqual(
-      tmsTemplateDefinition(),
+    const parsed = emailTemplateDefinitionSchema.safeParse(tmsTemplateDefinition());
+    expectSafe(
+      parsed.success && isDeepStrictEqual(parsed.data, tmsTemplateDefinition()),
+      'The TMS template must come back unchanged',
     );
   });
 
   it('T01-02: lowercases senders and normalizes column names', () => {
-    const def = tmsTemplateDefinition(['Alerts@Example.COM']);
+    const def = tmsTemplateDefinition([testSender('Alerts').toUpperCase()]);
     def.fields.address.column = '  Địa chỉ '.normalize('NFD');
-    const parsed = emailTemplateDefinitionSchema.parse(def);
-    expect(parsed.condition.sender).toEqual(['alerts@example.com']);
-    expect(parsed.fields.address.column).toBe('Địa chỉ'.normalize('NFC'));
+    const { data } = emailTemplateDefinitionSchema.safeParse(def);
+    expectSafe(
+      isDeepStrictEqual(data?.condition.sender, [testSender('alerts')]),
+      'The sender must be lowercase',
+    );
+    expectSafe(
+      data?.fields.address.column === 'Địa chỉ'.normalize('NFC'),
+      'The column name must be trimmed and in NFC',
+    );
   });
 
   it.each<[string, string, (def: Loose, fields: Loose) => void]>([
@@ -117,10 +127,25 @@ describe('emailTemplateDefinitionSchema', () => {
       '21 senders',
       'condition.sender:too_big',
       (def) =>
-        (def['condition']!['sender'] = Array.from({ length: 21 }, (_, i) => `a${i}@example.com`)),
+        (def['condition']!['sender'] = Array.from({ length: 21 }, (_, i) => testSender(`a${i}`))),
     ],
   ])('T01-03: rejects %s', (_name, issue, change) => {
     expect(issuesOf(change)).toEqual([issue]);
+  });
+
+  it.each([
+    'terminal_no',
+    'reference_no',
+    'atm_name',
+    'fault_start_time',
+    'fault_description',
+    'tower',
+    'contacts',
+    'address',
+  ])('T01-03: rejects unknown key in fields.%s', (name) => {
+    expect(issuesOf((_def, fields) => (fields[name]!['extra'] = 1))).toEqual([
+      `fields.${name}:unrecognized_keys`,
+    ]);
   });
 
   it('T01-03: accepts the boundary values', () => {

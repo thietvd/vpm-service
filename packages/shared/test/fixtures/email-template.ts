@@ -1,9 +1,14 @@
 import type { EmailTemplateDefinition } from '../../src/index.js';
 
+/** Sender of the TMS template. Tests take addresses from here: Vitest prints the failing lines. */
+export const TMS_SENDER = 'support.vhml@tpb.com.vn';
+
+export function testSender(name: string): string {
+  return `${name}@example.com`;
+}
+
 /** The configurable part of the TPBank TMS template in `bo-doc-email.md` §6.1. A new copy each call. */
-export function tmsTemplateDefinition(
-  sender: string[] = ['support.vhml@tpb.com.vn'],
-): EmailTemplateDefinition {
+export function tmsTemplateDefinition(sender: string[] = [TMS_SENDER]): EmailTemplateDefinition {
   return {
     condition: { sender, subject_hint_regex: '\\bKPSC\\b' },
     fields: {
