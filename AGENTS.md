@@ -11,7 +11,7 @@ Hệ thống quản lý dịch vụ bảo trì thiết bị ngân hàng (ATM/VTM
 | `docs/dac-ta-he-thong-vpm.md` | Đặc tả yêu cầu (FR, máy trạng thái, dữ liệu, màn hình, API, các quyết định D ở mục 4.2) |
 | `docs/thiet-ke/` | Thiết kế chi tiết, mỗi module một file (mục lục + trạng thái ở `README.md`); kiến trúc chung: `kien-truc.md`; bộ đọc email: `bo-doc-email.md`; giao diện: `giao-dien/` |
 | `docs/test-emails/` | 70 thư mẫu đã ẩn danh + `expected.json` (kết quả mong đợi, chuẩn chấm) |
-| `docs/plans/` | Kế hoạch: mỗi giai đoạn một thư mục `gd<N>/`, mỗi đợt một file `<N>-<đợt>-<mô-tả>.md` (mục lục + trạng thái ở `README.md`) |
+| `docs/plans/` | Kế hoạch: mỗi giai đoạn một thư mục `gd<N>/`. Từ GĐ2 mỗi đợt một thư mục `<N>-<đợt>-<mô-tả>/` gồm `README.md` (phần chung) và mỗi task một tệp `task-NN-<mô-tả>.md`; GĐ1 giữ mỗi đợt một tệp. Mục lục, trạng thái và quy ước ở `docs/plans/README.md` |
 | `REVIEW.md` | Cách soát PR: lỗi nguy hiểm riêng của dự án, nhãn lỗi, số lượt soát, khi nào soát bảo mật |
 
 - Tài liệu mới đặt đúng chỗ theo bảng trên (yêu cầu → đặc tả; thiết kế → `docs/thiet-ke/`; kế hoạch → `docs/plans/`) và thêm một dòng vào `README.md` mục lục của thư mục đó. Không tạo file `.md` rải rác ngoài các chỗ này; ghi chú, nháp để trong issue/PR.

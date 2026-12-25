@@ -1,13 +1,40 @@
 # Kế hoạch theo giai đoạn
 
-Mỗi giai đoạn một thư mục `gd<N>/`, mỗi đợt một file `<N>-<đợt>-<mô-tả>.md` (ví dụ `gd1/1-2-nen-tang-api.md`) để file tự xếp đúng thứ tự đợt; đợt xong vẫn giữ nguyên chỗ, chỉ đổi trạng thái trong bảng dưới. Mỗi task trong file là một issue GitHub (nhãn giai đoạn + độ khó). Tiến độ theo dõi trên issue, không đánh dấu trong file. Đặc tả là nguồn sự thật: khi đặc tả đổi, viết lại kế hoạch.
+Mỗi giai đoạn một thư mục `gd<N>/`. Đợt xong vẫn giữ nguyên chỗ, chỉ đổi trạng thái trong bảng dưới. Mỗi task là một issue GitHub (nhãn giai đoạn + độ khó). Tiến độ theo dõi trên issue, không đánh dấu trong tệp. Đặc tả là nguồn sự thật: khi đặc tả đổi, viết lại kế hoạch.
 
-Cuối mỗi đợt, PR `dev → main` kèm báo cáo nghiệm thu gồm:
+## Cách chia tệp
+
+**Từ GĐ2** (chủ dự án chốt 25/12/2026), mỗi đợt một thư mục để người làm và người soát chỉ đọc phần chung cùng task của mình:
+
+```
+gd<N>/<N>-<đợt>-<mô-tả>/
+  README.md              phần chung của đợt
+  task-01-<mô-tả>.md     mỗi task một tệp, số hai chữ số để tự xếp thứ tự
+  task-02-<mô-tả>.md
+```
+
+| Tệp | Nội dung |
+|---|---|
+| `README.md` | Mục tiêu và "Xong đợt khi"; quyết định kỹ thuật và ràng buộc chung; hợp đồng dùng từ hai task trở lên (kiểu, mã lỗi, bảng); kết quả tra thư viện; mục lục task kèm số issue, phụ thuộc, tệp dùng chung và thứ tự gộp; bảng giao việc |
+| `task-NN-<mô-tả>.md` | **Đọc trước** (đúng các mục đặc tả, thiết kế, phần chung cần đọc); **Phạm vi** (tệp được sửa, việc không làm); **Hợp đồng riêng** (chữ ký, kiểu, API, bảng trạng thái); **Tiêu chí đạt** có ID (ví dụ `T03-05`); **Bẫy**; **Bằng chứng** phải dán vào PR |
+
+- Tệp task **trỏ tới** đặc tả, thiết kế và quyết định chung bằng mã hoặc tên mục, không chép lại. Nội dung hai task cùng cần thì đưa lên `README.md`.
+- Thiết kế còn dùng sau khi đợt kết thúc (bảng, hợp đồng service, máy trạng thái) viết ở `docs/thiet-ke/`, kế hoạch chỉ trỏ tới.
+- Issue của task trỏ tới tệp task và phần chung, không chép nội dung kế hoạch.
+- Mỗi đợt chỉ thêm một dòng vào bảng dưới, trỏ tới `README.md` của đợt.
+
+**GĐ1** giữ nguyên mỗi đợt một tệp `<N>-<đợt>-<mô-tả>.md`, không tách lại.
+
+## Báo cáo nghiệm thu
+
+Cuối mỗi đợt, PR `dev → main` kèm báo cáo gồm:
 
 - Kết luận ĐẠT / CHƯA ĐẠT theo mục "Xong đợt khi" của kế hoạch, kèm kết quả lint, typecheck, kiểm thử.
 - Hạn mức đã dùng: `agy usage` và hạn mức Codex lúc đầu và cuối đợt; tổng token các lượt soát chạy trên Claude.
 - Độ chính xác người soát: theo từng người soát (reviewer, Codex, công cụ soát bảo mật), số lỗi báo ra chia thành đúng và đã sửa / sai / bỏ qua có lý do.
 - Lỗi lọt: lỗi phát hiện sau khi PR đã gộp, PR nào, lẽ ra lớp soát nào phải bắt.
+
+## Mục lục
 
 | Giai đoạn | Kế hoạch | Trạng thái | Issue |
 |---|---|---|---|
@@ -15,3 +42,4 @@ Cuối mỗi đợt, PR `dev → main` kèm báo cáo nghiệm thu gồm:
 | GĐ1 đợt 1.2 – Máy chủ API và nền tảng M1–M4 | [gd1/1-2-nen-tang-api.md](gd1/1-2-nen-tang-api.md) | Xong 8/8 task (18/12/2026), nghiệm thu ở PR `dev → main` | #36–#43 |
 | GĐ1 đợt 1.3 – Khung web và bản mẫu luồng ticket (dữ liệu tự dựng) | [gd1/1-3-khung-web-ban-mau.md](gd1/1-3-khung-web-ban-mau.md) | Xong (gộp `main` 15/12/2026, PR #70) | #55–#61 |
 | GĐ1 đợt 1.4 – Giao diện quản trị GĐ1 nối API thật | [gd1/1-4-giao-dien-quan-tri.md](gd1/1-4-giao-dien-quan-tri.md) | Xong 19/19 task (25/12/2026), nghiệm thu ở PR `dev → main` | #88–#102, #124, #139, #146, #153 |
+| GĐ2 – Bộ đọc email ở chế độ `OFF`/`CHAY_THU` | [gd2/README.md](gd2/README.md) | Mới có đầu vào, chưa viết kế hoạch | – |
