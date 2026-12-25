@@ -78,7 +78,7 @@ class EmailMatchService {
 | So với | Thư được xét khác cùng `customer_id`, cùng máy, khác `reference_no`, đứng trước theo (`received_at`, `gmail_message_id`) |
 | Cửa sổ | `options.repeat_window_hours`; dùng `checkRepeat` có sẵn |
 | **Điểm lặp** của một thư | Bộ (`equipment_id`, `fault_start_time`, `reference_no`, dòng đầu `Problem`) khi thư được xét; không được xét thì là không có |
-| Phải tính lại | Lấy điểm lặp **trước và sau** của thư đang xử lý và của **mọi thư bị bước 6 đổi**. Thư nào có hai điểm khác nhau thì cả hai là điểm đổi. Quanh mỗi điểm đổi, tính lại mọi thư được xét cùng máy có `fault_start_time` trong ±1 cửa sổ. Tải thư để so trong ±2 cửa sổ |
+| Phải tính lại | Lấy điểm lặp **trước và sau** của thư đang xử lý và của **mọi thư bị bước 6 đổi**. Thư nào có hai điểm khác nhau thì cả hai là điểm đổi. Thư đang xử lý mà được xét thì điểm sau của nó **luôn** là điểm đổi, vì bước 5 vừa ghi đè `parsed.repeat` và cửa sổ lặp có thể đã đổi. Quanh mỗi điểm đổi, tính lại mọi thư được xét cùng máy có `fault_start_time` trong ±1 cửa sổ. Tải thư để so trong ±2 cửa sổ |
 | Thư không còn được xét | `{ repeat: false, same_problem: null }` |
 
 **Lỗi:** `emlStore.get` hoặc `readEml` lỗi → `EML_READ_FAILED`; phần còn lại của bước 2 → `PARSE_FAILED`; bước 1 và 3–8 → `PROCESS_FAILED`. Sau khi giao dịch đã hủy, ghi `retry_count + 1` và `last_error` bằng câu lệnh riêng, rồi ném `new Error(<mã>)`, không kèm `cause`. Câu lệnh riêng đó cũng hỏng thì vẫn ném lỗi chỉ có mã, không để lỗi CSDL gốc thoát ra. `markExhausted` và `reprocess` theo cùng quy tắc, mã `PROCESS_FAILED`.
@@ -92,7 +92,7 @@ class EmailMatchService {
 | ID | Ca | Khẳng định | Bỏ gì để đỏ |
 |---|---|---|---|
 | T08-01 | **70 thư mẫu**, `CHAY_THU` | Bảng chấm dưới đây, 70/70 | – |
-| T08-02 | Xử lý lại cả 70 thư | Mọi dòng giống hệt, trừ `processed_at`, `updated_at` | – |
+| T08-02 | Xử lý lại cả 70 thư | Mọi dòng giống hệt, trừ `processed_at`, `updated_at`; gồm hai thư có `repeat` đúng | Chỉ tính lại khi điểm lặp đổi |
 | T08-03 | Xử lý 70 thư theo thứ tự ngược, rồi theo một thứ tự trộn cố định | Cùng `state`, `reason`, `lifecycle`, `head_email_id`, `parsed` với T08-01 | Chỉ cập nhật thư đang xử lý |
 | T08-04 | Khớp máy: từng dòng của bảng, gồm hai máy trùng mã ở hai khách hàng | Đúng `reason`; `equipment_id` null khi có `reason` | Bỏ kiểm khách hàng |
 | T08-05 | `Close` xử lý trước thư giao cùng INC: (a) `Close` nhận sau; (b) `Close` nhận trước | (a) `TAO_MOI`, `DONG_TMS`; (b) `TAO_MOI`, `TMS_KHONG_KHOP`. Cả hai `head_email_id` trỏ thư giao | Không chạy lại chuỗi |
@@ -102,7 +102,7 @@ class EmailMatchService {
 | T08-09 | Máy ngừng dùng, không SLA, không chi nhánh; ô `Contact` toàn `N/A`; danh bạ: (a) người đầu không SĐT, người hai chỉ có `office_phone`; (b) trống | (a) người hai, ba cờ; (b) `contact` null, đủ bốn cờ đúng thứ tự. Cả hai `DA_PHAN_TICH` | Bỏ từng cờ |
 | T08-10 | Mẫu `OFF`: (a) từ trước khi việc chạy, kho tệp đang lỗi, rồi `markExhausted`; (b) chuyển giữa bước 2 và 3. Sau đó bật lại và `reprocess` | (a) không gọi `emlStore.get`, `retry_count` 0; cả hai giữ `MOI`; sau đó `DA_PHAN_TICH` | Bỏ kiểm ở bước 1; ở bước 3; ở `markExhausted` |
 | T08-11 | Thư không đạt DMARC cùng INC với chuỗi có sẵn | `HANG_DOI_TAY`, có `parsed`; chuỗi kia không đổi | Cho vào chuỗi |
-| T08-12 | Hai INC cùng máy: cách 23 giờ, thư nhận sau xử lý trước; cách 25 giờ; cùng `terminal_no` nhưng hai máy khác `equipment_id` | Thư nhận sau `repeat` đúng; sai; sai | Bỏ tính lại; so theo `terminal_no` |
+| T08-12 | Hai INC cùng máy: cách 23 giờ, thư nhận sau xử lý trước; cách 25 giờ; cùng `terminal_no` nhưng hai máy khác `equipment_id`; ca 25 giờ sau khi nâng `repeat_window_hours` lên 48 và `reprocess` | Thư nhận sau `repeat` đúng; sai; sai; đúng | Bỏ tính lại; so theo `terminal_no` |
 | T08-13 | `emlStore.get` lỗi | Ném; `MOI`, `retry_count` 1, `EML_READ_FAILED`. Sau `markExhausted`: `HANG_DOI_TAY`, `LOI_HE_THONG` | – |
 | T08-14 | `markExhausted` trên thư `DA_PHAN_TICH` | Không đổi | Bỏ kiểm trạng thái |
 | T08-15 | Bắt toàn bộ log và mọi lỗi ném ra khi chạy: 70 thư; T08-13; `TRUNG_RFC`; phân tích ném lỗi có nội dung thư; câu lệnh CSDL ở bước 1, bước 5, câu ghi `retry_count` và `markExhausted` ném lỗi có câu SQL | Không có `@`, `09000`, mã `INC`, tiêu đề, `sourceId`, câu SQL trong log, `message`, `stack`, `cause` | Ném lỗi gốc ở từng chỗ |

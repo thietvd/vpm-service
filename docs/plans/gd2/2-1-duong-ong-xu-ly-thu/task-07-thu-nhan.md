@@ -23,7 +23,7 @@ Không làm: Gmail, IMAP, gắn nhãn, quét theo lịch (đợt 2.3).
 ```ts
 // packages/email-parser
 export function readHeaders(headerBlock: Uint8Array): Promise<{ headers: MailHeaders; recipients: string[] }>;
-// MailHeaders thêm: fromAddress: string | null   địa chỉ thật trong From; null khi From không có đúng một địa chỉ
+// MailHeaders thêm: fromAddress: string | null   địa chỉ thật trong From; null khi không có đúng một header From chứa đúng một địa chỉ
 // RawMail thêm: recipients: string[] (To rồi Cc, chữ thường, bỏ trùng); hasAttachment: boolean
 
 // file-mail-source.ts
@@ -45,7 +45,7 @@ export function splitHeaderBlock(raw: Buffer): Buffer;   // tới hết dòng tr
 2. `readHeaders`. Lấy người gửi đã chuẩn hóa (dùng `filterSource(...).sender`, không tự tách `From`), rồi `findBySender`.
 3. `filterSource`: có mẫu thì dùng `parserConfigFrom(mẫu, { systemSenders: env.emailSystemSenders, reviewRules: [] })`. Không có mẫu thì dùng `TPBANK_TMS_CONFIG` với `systemSenders` như trên và `allowedSenders: []`, để vẫn ra đúng `RE_FW`, `VONG_LAP` hoặc `NGUOI_GUI_LA`.
 4. `BO_QUA` → ghi dòng từ header, `processed_at = now`; có mẫu thì ghi cả `customer_id`, `template_id`, `template_version`. **Không gọi `fetchRaw`.**
-5. Có `rfc_message_id`, và đã có thư khác (`gmail_message_id` khác) cùng `customer_id`, `rfc_message_id`, có `eml_path`, trạng thái khác `BO_QUA`, `auth_result.dmarc = 'pass'` → `TRUNG_RFC`, log chỉ ghi `email_message.id` của thư đã có. Không xét thư đang tới đạt DMARC hay không. Thư đang làm lại dòng `LOI` của chính nó thì **bỏ qua bước này**, để dòng đó không kẹt ở `LOI`; chuỗi INC sẽ ghi nó là `BO_TRUNG`.
+5. Có `rfc_message_id`, và đã có thư khác (`gmail_message_id` khác) cùng `customer_id`, `rfc_message_id`, có `eml_path`, trạng thái khác `BO_QUA`, `auth_result.dmarc = 'pass'` → `TRUNG_RFC`, log chỉ ghi `email_message.id` của thư đã có. Không xét thư đang tới đạt DMARC hay không. Thư đang có dòng `LOI` chưa có tệp của chính nó thì xóa dòng đó, để không kẹt ở `LOI`: mở giao dịch, khóa `[5001, customer_id]`, kiểm lại bước 1 và điều kiện của bước này, rồi `DELETE … WHERE gmail_message_id = <sourceId> AND state = 'LOI' AND eml_path IS NULL`. Không gọi `fetchRaw`.
 6. `fetchRaw`, rồi `emlStore.put(emlKeyOf(…))`. Lỗi → ghi dòng `LOI` với `last_error`, `retry_count + 1`, trả `LOI`, **không ném**.
 7. Một giao dịch: khóa `[5001, customer_id]`; làm lại bước 1 và 5; đọc lại mẫu bằng `findBySender(sender, tx)` rồi lọc lại như bước 3. Mẫu thuộc khách hàng khác khách đang khóa → ném lỗi, lần quét sau làm lại. Lọc ra `BO_QUA` → ghi `BO_QUA` cùng lý do, **vẫn ghi `eml_path`** để đợt 2.3 xóa được tệp. Còn lại ghi dòng `MOI`, `last_error = null`; mẫu không `OFF` thì `enqueueEmail(tx, id)`.
 
@@ -65,14 +65,14 @@ export function splitHeaderBlock(raw: Buffer): Buffer;   // tới hết dòng tr
 | T07-04 | `ingest` hai lần cùng thư | Lần hai `DA_CO`; một dòng, một việc | Bỏ bước 1 (cả ở bước 7) |
 | T07-05 | Cùng `Message-ID`, khác `sourceId`. Thư đầu → thư sau: (a) đạt → đạt; (b) không đạt → đạt; (c) `BO_QUA` → đạt; (d) đạt → không đạt; (e) `LOI` chưa có tệp → đạt; (f) hai thư đều không có `Message-ID` | (a), (d) `TRUNG_RFC`, không thêm dòng; còn lại `DA_LUU` | Bỏ từng điều kiện: DMARC của thư đã có; trạng thái; `eml_path` |
 | T07-06 | Mẫu `OFF`: thư đạt DMARC; không đạt DMARC; `Re:` | `MOI`, `MOI`, `BO_QUA`; 0 việc | Bỏ kiểm chế độ |
-| T07-07 | `emlStore.put` lỗi lần đầu, lần sau được; làm lại ca này khi giữa hai lần có bản khác cùng `Message-ID` đã `DA_LUU` | Lần đầu `LOI`, `EML_STORE_FAILED`, `retry_count` 1, 0 việc; lần sau `DA_LUU`, cùng `id`, `last_error` null, một việc. Cả hai ca như nhau | Coi mọi dòng `LOI` là `DA_CO`; không bỏ qua bước 5 |
+| T07-07 | `emlStore.put` lỗi lần đầu, lần sau được; làm lại ca này khi giữa hai lần có bản khác cùng `Message-ID` đã `DA_LUU` | Lần đầu `LOI`, `EML_STORE_FAILED`, `retry_count` 1, 0 việc. Lần sau: `DA_LUU`, cùng `id`, `last_error` null, một việc. Có bản khác đã lưu: `TRUNG_RFC`, `fetchRaw` 0 lần, dòng `LOI` không còn, CSDL chỉ có dòng và việc của bản đã lưu | Coi mọi dòng `LOI` là `DA_CO`; không xóa dòng `LOI` |
 | T07-08 | `fetchRaw` ném lỗi có email trong thông báo | `last_error = 'EML_FETCH_FAILED'`; log không có email đó | Ghi thông báo gốc |
 | T07-09 | `enqueueEmail` ném lỗi, rồi gọi lại bình thường | Lần đầu ném, không có dòng thư; lần sau `DA_LUU`, một dòng, một việc | Tách giao dịch |
 | T07-10 | PostgreSQL, chạy đồng thời: (a) cùng một thư; (b) hai `sourceId` cùng `Message-ID`, đều đạt DMARC | Mỗi ca một dòng, một việc | Bỏ kiểm lại ở bước 7 |
 | T07-11 | `recipients`, `has_attachment` | To rồi Cc, chữ thường, không trùng; thư có tệp đính kèm → `true`, không có → `false` | – |
 | T07-12 | Lệnh `email-template:init`: chạy hai lần; khách hàng không tồn tại; mẫu khác đã giữ người gửi; CSDL còn thiếu migration | Lần hai mã 0, vẫn một mẫu `OFF`; ba ca sau mã 1, không thêm mẫu, không chạy migration | Coi 422 là đã tồn tại; gọi `migrate()` |
 | T07-13 | Mẫu chuyển `OFF` sau bước 2, trước bước 7 | Dòng `MOI`, 0 việc | Không đọc lại mẫu |
-| T07-14 | Thư giả mạo: `dmarc=pass` nằm trong chú thích, chú thích lồng, thuộc tính `smtp.mailfrom`, chuỗi có `"`, chuỗi có `\"`, chú thích không đóng; địa chỉ TMS nằm ở tên hiển thị; `From` có hai địa chỉ | Sáu ca đầu `HANG_DOI_TAY`, `XAC_THUC_THAT_BAI`; hai ca sau `NGUOI_GUI_LA` | Mã hiện tại (cả tám ca đỏ) |
+| T07-14 | Thư giả mạo: `dmarc=pass` nằm trong chú thích, chú thích lồng, thuộc tính `smtp.mailfrom`, chuỗi có `"`, chuỗi có `\"`, chú thích không đóng; địa chỉ TMS nằm ở tên hiển thị; `From` có hai địa chỉ; hai header `From`; `From` chỉ có tên | Sáu ca đầu `HANG_DOI_TAY`, `XAC_THUC_THAT_BAI`; bốn ca sau `NGUOI_GUI_LA`, `fromAddress` là `null` | Mã hiện tại |
 | T07-15 | Hai luồng cùng một thư: luồng A tới bước 7 xong, rồi luồng B lỗi ở bước 6 | Dòng giữ `MOI`, có `eml_path`, một việc; B trả `DA_CO` | Bỏ `WHERE` ở câu ghi |
 | T07-16 | Người gửi bị bỏ khỏi mẫu sau bước 2, trước bước 7 | `BO_QUA`, `NGUOI_GUI_LA`, có `eml_path`, 0 việc | Không lọc lại |
 
@@ -86,4 +86,4 @@ export function splitHeaderBlock(raw: Buffer): Buffer;   // tới hết dòng tr
 
 Dòng `FAIL` của T07-02, 04 đến 10, 12 đến 16.
 
-Kết quả nháp 25/12/2026: đọc riêng phần header bằng `readEml` hiện có cho cùng `headers` và cùng kết quả lọc trên 70/70 thư. T07-14 đã chạy: đỏ cả tám ca trên mã cũ, xanh trên mã nháp, bộ 70 thư vẫn khớp. Các ca khác chưa chạy.
+Kết quả nháp 25/12/2026: đọc riêng phần header bằng `readEml` hiện có cho cùng `headers` và cùng kết quả lọc trên 70/70 thư. T07-14 đã chạy: các ca giả mạo đỏ trên mã cũ, xanh trên mã nháp, bộ 70 thư vẫn khớp. Các ca khác chưa chạy.

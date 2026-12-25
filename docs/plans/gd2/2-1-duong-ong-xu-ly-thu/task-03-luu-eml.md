@@ -55,7 +55,7 @@ emailSystemSenders: readonly string[];
 - Cả `S3BlobStore`, `FileBlobStore` và `EncryptedEmlStore` (kể cả lỗi giải mã) chỉ ném `EmlStoreError`.
 - `StorageModule` lấy bộ khóa từ `ENV` (`dataKeys`, `dataKeyCurrent`) đưa vào `EncryptedEmlStore`, không để nó tự đọc `process.env`.
 - Có nhóm S3 hoặc `EML_DIR` mà thiếu `DATA_KEYS` → `Missing required environment variable: DATA_KEYS`, ở mọi môi trường. Thiếu khóa thì mỗi lần khởi động sinh khóa mới, thư đã lưu không đọc lại được.
-- S3 client: `requestChecksumCalculation` và `responseChecksumValidation` đều `'WHEN_REQUIRED'` (nhiều kho tương thích S3 không nhận kiểu kiểm tra mới), `maxAttempts: 3`, `requestHandler: { connectionTimeout: 5_000, requestTimeout: 30_000, throwOnRequestTimeout: true }`. SDK nhận thẳng object này, không thêm gói; thiếu `throwOnRequestTimeout` thì quá giờ chỉ ghi cảnh báo. `Body` là `Buffer`, không dùng stream.
+- S3 client: `requestChecksumCalculation` và `responseChecksumValidation` đều `'WHEN_REQUIRED'` (nhiều kho tương thích S3 không nhận kiểu kiểm tra mới), `maxAttempts: 3`, `requestHandler: { connectionTimeout: 5_000, requestTimeout: 30_000, throwOnRequestTimeout: true }`. SDK nhận thẳng object này, không thêm gói. Ghi rõ `throwOnRequestTimeout` vì có bản quá giờ chỉ ghi cảnh báo. `Body` là `Buffer`, không dùng stream.
 - `FileBlobStore`: từ chối khóa ra ngoài thư mục gốc (so bằng `path.relative`, không so tiền tố chuỗi); tạo thư mục `mode: 0o700`; ghi tệp tạm tên ngẫu nhiên `mode: 0o600` rồi đổi tên.
 
 ## Tiêu chí đạt
@@ -72,7 +72,7 @@ emailSystemSenders: readonly string[];
 | T03-08 | `FileBlobStore` với khóa `../x` và `../<tên thư mục gốc>-2/x` | Ném lỗi, không tạo tệp | Bỏ kiểm |
 | T03-09 | `loadEnv` | Production thiếu từng biến S3 → lỗi đúng tên; `http:` ở production → lỗi; `" A@Example.com, b@example.com "` → hai địa chỉ chữ thường; `"abc"` → lỗi; ngoài production có `EML_DIR` mà thiếu `DATA_KEYS` → lỗi | Bỏ từng kiểm |
 | T03-10 | `emlKeyOf` | Cùng đầu vào cho cùng khóa; khóa không chứa `sourceId`; `2026-12-31T23:30:00Z` → `eml/2026/12/` | – |
-| T03-11 | Máy chủ S3 nhận kết nối nhưng không trả lời; ca thử đặt `requestTimeout` 200 ms, `maxAttempts` 1 | `EmlStoreError` trong 5 giây | Bỏ `throwOnRequestTimeout` |
+| T03-11 | Máy chủ S3 nhận kết nối nhưng không trả lời; ca thử đặt `requestTimeout` 200 ms, `maxAttempts` 1 | `EmlStoreError` trong 5 giây | Bỏ cả `requestHandler` |
 
 ## Bẫy
 
