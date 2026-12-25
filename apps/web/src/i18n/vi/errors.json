@@ -52,7 +52,7 @@
   "REF_AMBIGUOUS": "Tìm thấy nhiều bản ghi tham chiếu trùng tên.",
   "OUT_OF_SCOPE": "Dữ liệu nằm ngoài phạm vi trạm được phép.",
   "EQUIPMENT_HAS_ERRORS": "Thiết bị bị bỏ qua vì có dòng dữ liệu khác bị lỗi.",
-  "BRANCH_VALUE_MISMATCH": "Thông tin chi nhánh trong tệp khác với dữ liệu hiện có.",
+  "BRANCH_VALUE_MISMATCH": "Giá trị khác với dòng trước của cùng chi nhánh trong tệp. Hệ thống dùng giá trị đầu tiên.",
   "MOCK_STORAGE_FULL": "Bộ nhớ dữ liệu bản mẫu đã đầy. Vui lòng chọn Làm lại từ đầu để tiếp tục.",
   "MISSING_FIELDS": "Vui lòng nhập đầy đủ các trường bắt buộc trước khi tiếp tục.",
   "MISSING_SIGNATURES": "Chưa đủ chữ ký xác nhận để thực hiện thao tác này.",

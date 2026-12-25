@@ -1,0 +1,171 @@
+{
+  "title": "Nhập thiết bị",
+  "subtitle": "Nhập thiết bị, module và liên hệ từ tệp Excel. Luôn chạy thử trước khi nhập thật.",
+  "kind": {
+    "label": "Loại dữ liệu",
+    "equipment": "Thiết bị",
+    "modules": "Module",
+    "contacts": "Liên hệ",
+    "hint": {
+      "equipment": "Ô trống giữ nguyên giá trị đang có. Ô có giá trị sẽ ghi đè.",
+      "modules": "Nhập module thay toàn bộ cấu hình module của từng máy có trong tệp. Hãy gom đủ mọi module của mỗi máy vào cùng một tệp.",
+      "contacts": "Liên hệ đang gắn với máy được giữ nguyên. Chỉ thêm liên kết mới."
+    },
+    "textHint": "Các cột mã phải để định dạng Text trong Excel để giữ số 0 ở đầu."
+  },
+  "template": {
+    "download": "Tải tệp mẫu"
+  },
+  "file": {
+    "label": "Tệp Excel",
+    "placeholder": "Chọn tệp .xlsx",
+    "clear": "Bỏ chọn tệp",
+    "description": "Tối đa 10 MB và 20.000 dòng.",
+    "problem": {
+      "extension": "Chỉ nhận tệp .xlsx.",
+      "size": "Tệp lớn hơn 10 MB.",
+      "empty": "Tệp trống."
+    },
+    "sensitiveHint": "Bạn không có quyền nhập giá và mật khẩu BIOS. Tệp có tiêu đề các cột đó sẽ bị từ chối, kể cả khi cột để trống."
+  },
+  "mode": {
+    "label": "Khi có dòng lỗi",
+    "ALL_OR_NOTHING": "Dừng, không nhập dòng nào",
+    "ALL_OR_NOTHING_hint": "Phải sửa hết lỗi rồi mới nhập được.",
+    "VALID_ONLY": "Bỏ dòng lỗi, nhập phần còn lại",
+    "VALID_ONLY_hint": "Với module, một dòng lỗi sẽ bỏ qua cả máy đó."
+  },
+  "branches": {
+    "label": "Tạo chi nhánh chưa có",
+    "description": "Tắt thì dòng có chi nhánh chưa có trong hệ thống sẽ báo lỗi."
+  },
+  "actions": {
+    "check": "Chạy thử",
+    "commit": "Nhập thật",
+    "viewList": "Xem danh sách thiết bị",
+    "again": "Muốn nhập tiếp, hãy chạy thử lại."
+  },
+  "blocked": {
+    "noRows": "Tệp không có dòng dữ liệu nào.",
+    "noValidRows": "Không có dòng nào hợp lệ để nhập.",
+    "hasErrors": "Còn dòng lỗi. Sửa tệp rồi chạy thử lại, hoặc chọn chế độ bỏ dòng lỗi."
+  },
+  "previous": {
+    "running": "Lượt nhập trước vẫn đang chạy. Chờ xong rồi mới nhập tiếp.",
+    "done": "Lượt nhập trước đã kết thúc khi bạn rời trang. Kiểm danh sách thiết bị và nhật ký để biết dữ liệu đã được ghi chưa.",
+    "acknowledge": "Đã hiểu"
+  },
+  "result": {
+    "checkTitle": "Kết quả chạy thử",
+    "checkNote": "Chưa ghi gì vào hệ thống.",
+    "complete": "Đã nhập xong.",
+    "partial": "Đã nhập một phần. Các dòng lỗi bị bỏ qua.",
+    "nothing": "Không có dòng nào được ghi.",
+    "total_rows": "Tổng số dòng",
+    "valid_rows": "Dòng hợp lệ",
+    "imported_rows": "Dòng đã ghi",
+    "created": {
+      "equipment": "Thiết bị đã tạo",
+      "modules": "Module đã tạo",
+      "contacts": "Liên hệ đã tạo"
+    },
+    "updated": "Thiết bị đã cập nhật",
+    "branchesPlanned": "Chi nhánh sẽ tạo ({{total}})",
+    "branchesCreated": "Chi nhánh đã tạo ({{total}})",
+    "branchItem": "{{customer}} – {{branch}}",
+    "errors": "Dòng lỗi ({{total}})",
+    "warnings": "Cảnh báo ({{total}})",
+    "warningsHint": "Cảnh báo không chặn nhập. Hệ thống dùng giá trị đầu tiên trong tệp.",
+    "errorsPages": "Trang của danh sách lỗi",
+    "warningsPages": "Trang của danh sách cảnh báo"
+  },
+  "confirm": {
+    "title": "Xác nhận nhập thật",
+    "submit": "Nhập thật",
+    "cancel": "Quay lại",
+    "file": "Tệp",
+    "kind": "Loại dữ liệu",
+    "mode": "Khi có dòng lỗi",
+    "branches": "Tạo chi nhánh chưa có",
+    "branchesOn": "Bật, dự kiến {{total}} chi nhánh",
+    "branchesOff": "Tắt",
+    "rows": "Số dòng sẽ nhập",
+    "skipped": "Số dòng bị bỏ qua",
+    "equipmentWarning": "Ô có giá trị sẽ ghi đè thông tin đang có của máy, kể cả phần người khác vừa sửa. Ô trống không ghi đè.",
+    "modulesWarning": "Toàn bộ cấu hình module của từng máy có trong tệp sẽ bị thay, kể cả phần người khác vừa nhập. Module không có trong tệp sẽ mất. Ô trống trong tệp sẽ thành trống.",
+    "modulesAck": "Tôi đã gom đủ mọi module của từng máy",
+    "contactsNote": "Liên hệ đang gắn với máy được giữ. Chỉ thêm liên kết mới."
+  },
+  "errors": {
+    "read": "Không đọc được tệp. Tệp có thể vừa bị sửa, đổi tên hoặc xóa. Hãy chọn lại tệp.",
+    "previousBusy": "Một lượt nhập khác của bạn chưa kết thúc. Chờ xong rồi thử lại.",
+    "tooLarge": "Tệp lớn hơn 10 MB. Tách tệp rồi thử lại.",
+    "busy": "Hệ thống đang xử lý tệp của người khác. Thử lại sau giây lát.",
+    "forbiddenEquipment": "Không được nhập tệp này. Tệp có cột giá hoặc mật khẩu BIOS mà bạn không có quyền, hoặc quyền của bạn vừa thay đổi.",
+    "missingColumns": "Tệp thiếu cột bắt buộc: {{columns}}.",
+    "duplicateColumn": "Cột {{column}} xuất hiện nhiều lần trong tệp.",
+    "unreadable": "Không đọc được tệp. Tệp phải là .xlsx đúng định dạng và không quá 20.000 dòng.",
+    "unknownOutcome": "Mất kết nối khi đang nhập nên chưa rõ dữ liệu đã được ghi hay chưa. Kiểm danh sách thiết bị và nhật ký trước khi nhập lại."
+  },
+  "columns": {
+    "equipment": {
+      "serial_no": "Số seri (S/N)",
+      "terminal_no": "Mã máy (Terminal No.)",
+      "equipment_type": "Loại thiết bị",
+      "model": "Model",
+      "manufacturer": "Hãng sản xuất",
+      "distributor": "Nhà phân phối",
+      "customer_name": "Khách hàng",
+      "branch_name": "Chi nhánh",
+      "branch_address": "Địa chỉ chi nhánh",
+      "branch_type": "Loại chi nhánh",
+      "station_name": "Trạm dịch vụ",
+      "equipment_status": "Trạng thái thiết bị",
+      "service_status": "Trạng thái dịch vụ",
+      "sla_level_name": "Mức SLA",
+      "contract_no": "Số hợp đồng",
+      "install_date": "Ngày lắp đặt",
+      "service_date": "Ngày dịch vụ",
+      "relocation_date": "Ngày di dời",
+      "manufacture_date": "Ngày sản xuất",
+      "ship_date": "Ngày xuất xưởng",
+      "warranty_start": "Ngày bắt đầu bảo hành",
+      "warranty_end": "Ngày kết thúc bảo hành",
+      "software_version": "Phiên bản phần mềm",
+      "firmware_version": "Phiên bản firmware",
+      "os": "Hệ điều hành",
+      "os_version": "Phiên bản hệ điều hành",
+      "note": "Ghi chú",
+      "bios_password": "Mật khẩu BIOS",
+      "list_price": "Giá niêm yết",
+      "sales_price": "Giá bán",
+      "settlement_price": "Giá quyết toán",
+      "cost_price": "Giá vốn"
+    },
+    "modules": {
+      "equipment_serial_no": "Số seri thiết bị",
+      "sparepart_code": "Mã linh kiện",
+      "serial_no": "Số seri module",
+      "description": "Mô tả",
+      "brand": "Hãng",
+      "model_type": "Loại module",
+      "factory_serial_no": "Số seri nhà máy",
+      "hardware_version": "Phiên bản phần cứng",
+      "software_version": "Phiên bản phần mềm",
+      "made_date": "Ngày sản xuất",
+      "warranty_start": "Ngày bắt đầu bảo hành",
+      "warranty_end": "Ngày kết thúc bảo hành"
+    },
+    "contacts": {
+      "equipment_serial_no": "Số seri thiết bị",
+      "name": "Họ tên",
+      "gender": "Giới tính",
+      "title": "Chức danh",
+      "duty": "Nhiệm vụ",
+      "office_phone": "SĐT cơ quan",
+      "mobile_phone": "SĐT di động",
+      "home_phone": "SĐT nhà riêng",
+      "email": "Email"
+    }
+  }
+}
