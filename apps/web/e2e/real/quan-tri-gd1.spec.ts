@@ -165,7 +165,7 @@ async function saveOnce(
       first !== undefined &&
       first.method === method &&
       matchesApi(pattern, first.path),
-    `Lần lưu phải gửi đúng một ${method} ${pattern}`,
+    'Lần lưu phải gửi đúng một yêu cầu ghi, đúng phương thức và đường dẫn',
   );
   return first!;
 }
