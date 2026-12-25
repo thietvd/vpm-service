@@ -43,6 +43,6 @@ Module khác gọi qua service, không đọc thẳng bảng. Tham số `tx` đ�
 
 Hai hàm `createInTx` không mở giao dịch riêng và **không kiểm quyền**: người gọi phải kiểm trước.
 
-## 4. GĐ2 cần thêm
+## 4. Hàm cho tiến trình nền (GĐ2)
 
-- `CustomerConfigService.getByCustomer` tự mở giao dịch đọc và không nhận `tx`. Bộ đọc thư cần quy tắc D10 theo `customer_id` của mẫu; nếu phải đọc trong cùng giao dịch với việc ghi thư thì thêm hàm nhận `tx`, không đổi hàm cũ.
+- `CustomerConfigService.getReviewRulesInTx(customerId, tx)` → `ReviewRule[]`: đọc quy tắc D10 trong giao dịch `tx` đang mở của tiến trình nền; khách hàng chưa có cấu hình trả `DEFAULT_REVIEW_RULES`, khách hàng đã cấu hình mảng rỗng trả `[]`, không có khách hàng → `404 NOT_FOUND`. `getByCustomer` giữ nguyên hành vi (tự mở giao dịch chỉ đọc).

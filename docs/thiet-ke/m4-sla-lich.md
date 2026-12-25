@@ -47,7 +47,7 @@ Chuỗi trạm là trạm của máy, rồi các trạm cha đến gốc. Thử 
 
 Mức A–D khởi tạo **chưa có giờ cam kết** (chờ hợp đồng, đặc tả 16.2 dòng 2), nên `currentCommitment` trả `null` là trường hợp thường gặp, kể cả khi máy đã gắn mức SLA.
 
-## 4. GĐ2 cần thêm
+## 4. Đếm giờ làm việc (GĐ2)
 
-- Chưa có hàm đếm phút làm việc giữa hai mốc. Đặc tả đặt hàm này ở M6 (GĐ3), trong khi cảnh báo 15 phút của GĐ2 đã cần. Chủ dự án chốt 25/12/2026: làm sớm hàm đếm phút làm việc trong `packages/sla-engine` ở GĐ2, GĐ3 dùng lại cho bộ tính SLA.
-- Hàng đợi tay chưa có máy hoặc trạm (thư không khớp thiết bị) thì gọi `resolve(customerId của mẫu, null, at)`.
+- `workingMillisBetween(cal: WorkCalendar, from: Date, to: Date): number` trong gói `@vpm/sla-engine` (`packages/sla-engine/src/working-time.ts`): trả số mili giây làm việc trong khoảng `[from, to)` theo múi giờ cố định `+07:00`, không làm tròn (`to <= from` trả `0`); kiểm toàn bộ lịch và mốc ngày ngay đầu hàm, sai ném `RangeError`. GĐ3 dùng lại cho bộ tính SLA.
+- `ResolvedCalendar` của M4 gán thẳng vào `WorkCalendar`. Hàng đợi tay chưa có máy hoặc trạm (thư không khớp thiết bị) thì gọi `resolve(customerId của mẫu, null, at)`.
