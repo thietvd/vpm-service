@@ -23,12 +23,18 @@ Mặc định (khi không đặt `DATABASE_URL`), máy chủ chạy với PGlite
 
 Tiến trình nền dùng `pg-boss` (schema `pgboss` riêng) và **không tự chạy migration**: cần chạy máy chủ API (hoặc migrate CSDL) trước. Khi khởi động, tiến trình nền chờ tối đa 60 giây cho tới khi không còn migration nào thiếu rồi mới khởi động `pg-boss`; nếu quá hạn sẽ thoát mã 1.
 
+**Điều kiện chạy hai tiến trình cùng lúc:** máy chủ API và tiến trình nền **phải dùng chung cùng một `DATABASE_URL` (PostgreSQL)**. Chế độ mặc định PGlite trong bộ nhớ (khi bỏ trống `DATABASE_URL` và `PGLITE_DIR`) mở hai CSDL độc lập cho mỗi tiến trình nên tiến trình nền không thấy migration của API và sẽ hết hạn.
+
 ```bash
 pnpm build
+# Đặt cùng DATABASE_URL trong .env (hoặc biến môi trường) cho cả hai tiến trình:
+pnpm --filter @vpm/api start
 pnpm --filter @vpm/api start:worker
 ```
 
-Khi chạy với PostgreSQL (`DATABASE_URL`), tiến trình nền dùng tối đa 5 kết nối cho kho Drizzle và tối đa 3 kết nối cho `pg-boss` (`application_name = 'vpm-worker-jobs'`). Khi nhận `SIGINT`/`SIGTERM`, tiến trình nền chờ việc đang chạy tối đa 30 giây (`boss.stop()`) rồi mới đóng kho CSDL.
+Nếu chỉ muốn chạy thử một tiến trình trên PGlite từ đĩa (`PGLITE_DIR`), cần migrate trước (ví dụ khởi động API với `PGLITE_DIR=/duong-dan` rồi dừng hẳn API) rồi mới khởi động `start:worker` với cùng `PGLITE_DIR` (PGlite chỉ cho một tiến trình truy cập cùng lúc).
+
+Khi chạy với PostgreSQL (`DATABASE_URL`), tiến trình nền dùng tối đa 5 kết nối cho kho Drizzle và tối đa 3 kết nối cho `pg-boss` (`application_name = 'vpm-worker-jobs'`, bỏ qua `application_name` nếu có trong `DATABASE_URL`). Khi nhận `SIGINT`/`SIGTERM`, tiến trình nền chờ việc đang chạy tối đa 30 giây (`boss.stop()`) rồi mới đóng kho CSDL.
 
 ## Sinh migration CSDL
 
