@@ -12,6 +12,7 @@ import { AuditService } from '../../src/modules/m1-platform/core/audit.service.j
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
 import { createTestApp, type TestApp } from './test-app.js';
 import type { TestDb } from './test-db.js';
+import { makeWorkbookBuffer, readWorkbookRows, type ExcelCell } from './web-excel.js';
 
 const DEFAULT_API_PORT = 4175;
 const DEFAULT_WEB_ORIGIN = 'http://127.0.0.1:4174';
@@ -28,7 +29,16 @@ const SILENT_LOGGER: LoggerService = {
   fatal: () => undefined,
 };
 
+type IpcExcelRequest =
+  | { id: number; type: 'makeWorkbook'; rows: ExcelCell[][] }
+  | { id: number; type: 'readWorkbook'; file: Uint8Array };
+
+type IpcExcelResponse =
+  | { id: number; type: 'workbook'; file: Uint8Array }
+  | { id: number; type: 'rows'; rows: ExcelCell[][] };
+
 type IpcRequest =
+  | IpcExcelRequest
   | {
       id: number;
       type: 'reset';
@@ -52,6 +62,7 @@ type IpcRequest =
     };
 
 type IpcResponse =
+  | IpcExcelResponse
   | { type: 'booted' }
   | { type: 'boot_error'; message: string }
   | { id: number; type: 'ready'; username: string; tempPassword: string }
@@ -208,6 +219,25 @@ async function handleMessage(msg: IpcRequest): Promise<void> {
       const env = currentApp.app.get<Env>(ENV);
       env.loginRateLimitPerMin = msg.limit;
       sendIpc({ id: msg.id, type: 'ok' });
+      return;
+    }
+
+    // Lỗi của thư viện Excel có thể kèm nội dung ô, nên hai nhánh này chỉ trả câu cố định.
+    case 'makeWorkbook': {
+      try {
+        sendIpc({ id: msg.id, type: 'workbook', file: await makeWorkbookBuffer(msg.rows) });
+      } catch {
+        sendIpc({ id: msg.id, type: 'error', message: 'makeWorkbook failed' });
+      }
+      return;
+    }
+
+    case 'readWorkbook': {
+      try {
+        sendIpc({ id: msg.id, type: 'rows', rows: await readWorkbookRows(msg.file) });
+      } catch {
+        sendIpc({ id: msg.id, type: 'error', message: 'readWorkbook failed' });
+      }
       return;
     }
 

@@ -79,11 +79,16 @@ export async function readJson<T>(res: Pick<APIResponse, 'json'>, label: string)
   }
 }
 
+/** Giá trị một ô của sổ Excel. Khai lại kiểu của `apps/api/test/helpers/web-excel.ts`. */
+export type ExcelCell = string | number | boolean | Date | null;
+
 type ServerIpcMessage =
   | { type: 'booted' }
   | { type: 'boot_error'; message: string }
   | { id: number; type: 'ready'; username: string; tempPassword: string }
   | { id: number; type: 'ok' }
+  | { id: number; type: 'workbook'; file: Uint8Array }
+  | { id: number; type: 'rows'; rows: ExcelCell[][] }
   | { id: number; type: 'error'; message: string };
 
 interface ResetResult {
@@ -95,6 +100,8 @@ interface RealApiController {
   reset(): Promise<ResetResult>;
   closeCurrent(): Promise<void>;
   setLoginRateLimit(limit: number): Promise<void>;
+  makeWorkbook(rows: ExcelCell[][]): Promise<Buffer>;
+  readWorkbook(file: Buffer): Promise<ExcelCell[][]>;
   shutdown(): Promise<void>;
   isExited(): boolean;
   onUnexpectedExit(cb: () => void): void;
@@ -137,6 +144,8 @@ interface RealTestFixtures {
     options?: ApiCallOptions,
   ) => Promise<APIResponse>;
   setLoginRateLimit: (limit: number) => Promise<void>;
+  makeWorkbook: (rows: ExcelCell[][]) => Promise<Buffer>;
+  readWorkbook: (file: Buffer) => Promise<ExcelCell[][]>;
 }
 
 function buildCleanEnv(overrides: Record<string, string>): NodeJS.ProcessEnv {
@@ -200,6 +209,8 @@ async function startRealApiProcess(apiRoot: string): Promise<RealApiController> 
       APP_ORIGIN: WEB_ORIGIN,
     }),
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    // Mặc định là JSON: ngày thành chuỗi, tệp thành đối tượng.
+    serialization: 'advanced',
   });
 
   let nextId = 1;
@@ -356,6 +367,20 @@ async function startRealApiProcess(apiRoot: string): Promise<RealApiController> 
       if (reply.type !== 'ok') {
         throw new Error(`Unexpected web-server reply to setLoginRateLimit: ${reply.type}`);
       }
+    },
+    async makeWorkbook(rows: ExcelCell[][]): Promise<Buffer> {
+      const reply = await sendRequest({ type: 'makeWorkbook', rows });
+      if (reply.type !== 'workbook') {
+        throw new Error(`Unexpected web-server reply to makeWorkbook: ${reply.type}`);
+      }
+      return Buffer.from(reply.file);
+    },
+    async readWorkbook(file: Buffer): Promise<ExcelCell[][]> {
+      const reply = await sendRequest({ type: 'readWorkbook', file });
+      if (reply.type !== 'rows') {
+        throw new Error(`Unexpected web-server reply to readWorkbook: ${reply.type}`);
+      }
+      return reply.rows;
     },
     async shutdown(): Promise<void> {
       if (child.connected && child.exitCode === null) {
@@ -936,6 +961,20 @@ export const test = base.extend<RealTestFixtures, RealWorkerFixtures>({
     await provide((limit: number) => {
       _realServers.assertAlive();
       return _realServers.api.setLoginRateLimit(limit);
+    });
+  },
+
+  makeWorkbook: async ({ _realServers }, provide) => {
+    await provide((rows) => {
+      _realServers.assertAlive();
+      return _realServers.api.makeWorkbook(rows);
+    });
+  },
+
+  readWorkbook: async ({ _realServers }, provide) => {
+    await provide((file) => {
+      _realServers.assertAlive();
+      return _realServers.api.readWorkbook(file);
     });
   },
 });
