@@ -321,6 +321,7 @@ describe('FormModalShell: trả tiêu điểm khi hộp bị gỡ', () => {
   const MODES = {
     thường: { Root: Fragment, env: 'test' },
     StrictMode: { Root: StrictMode, env: 'test' },
+    'Portal thật': { Root: Fragment, env: 'default' },
     'StrictMode, Portal thật': { Root: StrictMode, env: 'default' },
   } as const;
 
@@ -362,7 +363,9 @@ describe('FormModalShell: trả tiêu điểm khi hộp bị gỡ', () => {
     },
   };
 
-  describe.each(['thường', 'StrictMode', 'StrictMode, Portal thật'] as const)('%s', (mode) => {
+  const MODE_NAMES = ['thường', 'StrictMode', 'Portal thật', 'StrictMode, Portal thật'] as const;
+
+  describe.each(MODE_NAMES)('%s', (mode) => {
     it.each(['Hủy', 'nút X', 'Escape', 'lưu xong'] as const)(
       'KH-5: đóng bằng %s, hộp bị gỡ thì tiêu điểm về nút mở',
       async (how) => {

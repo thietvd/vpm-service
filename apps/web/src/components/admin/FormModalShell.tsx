@@ -66,19 +66,17 @@ function focusMain(main: HTMLElement) {
   restore();
 }
 
-/** Hộp bị gỡ: đưa tiêu điểm về nút mở nếu nó đã rơi, hoặc bàn giao nút mở cho hộp khác đang mở. */
+/** Hộp bị gỡ: đưa tiêu điểm về nút mở, chỉ khi nó đã rơi về trang và không còn hộp nào khác. */
 function returnFocusTo(opener: Element | null) {
   if (opener === null) {
     return;
   }
-  const focused = focusedElement();
-  const isOtherDialogOpen =
-    focused === null ? document.querySelector(DIALOG) !== null : focused.closest(DIALOG) !== null;
-  if (isOtherDialogOpen) {
-    handOver(opener);
+  // Luôn bàn giao: Portal dựng nội dung hộp thay thế ở lần sau, nên lúc này chưa chắc thấy hộp đó.
+  handOver(opener);
+  if (focusedElement() !== null || document.querySelector(DIALOG) !== null) {
     return;
   }
-  if (focused !== null || !(opener instanceof HTMLElement) || !opener.isConnected) {
+  if (!(opener instanceof HTMLElement) || !opener.isConnected) {
     return;
   }
   opener.focus({ preventScroll: true });
