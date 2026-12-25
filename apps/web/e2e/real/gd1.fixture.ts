@@ -1,4 +1,4 @@
-import type { Page as PwPage, Request } from '@playwright/test';
+import type { APIResponse, Page as PwPage, Request } from '@playwright/test';
 import type { AuditLogDto, Page, Permission, UpdateUserInput } from '@vpm/shared';
 import { expectSafe } from '../helpers';
 import { expect, readJson, type RealSession } from './fixture';
@@ -156,18 +156,21 @@ export async function holdNextGet<T>(page: PwPage, apiPath: string): Promise<Hel
         return;
       }
       held = route.request();
+      let response: APIResponse;
       try {
-        const response = await route.fetch();
+        response = await route.fetch();
         if (response.status() !== 200) throw new Error();
         received.resolve(await readJson<T>(response, 'GET đang giữ'));
-        await gate.promise;
-        if (outcome === null) await route.fulfill({ response });
       } catch {
         received.reject(new Error('Phản hồi được giữ phải là 200 từ máy chủ thật'));
         helperAborted = true;
         await route.abort().catch(() => undefined);
         outcome ??= 'error';
+        return;
       }
+      await gate.promise;
+      // Trang vừa hủy thì `fulfill` có thể lỗi. Kết cục do `requestfailed` của trình duyệt quyết định.
+      if (outcome === null) await route.fulfill({ response }).catch(() => undefined);
     },
   );
   return {

@@ -845,12 +845,12 @@ test.describe('GĐ1: quyền và phiên trên mọi màn', () => {
     await expectState(dialog, 'hidden', 'Hộp sửa nhóm');
     await expectState(button(page, `Sửa nhóm ${teamA.name}`), 'visible', 'Nhóm của trạm A');
     await expectNoTrace(page, [teamB.name], 'Nhóm của trạm B phải mất');
-    const events = trace.events();
-    expect(events.filter(({ method }) => method !== 'GET').length).toBe(0);
-    expectSafe(
-      events.some((event) => isGetOk(event) && event.path === '/teams'),
+    await expectEventually(
+      () =>
+        Promise.resolve(trace.events().some((event) => isGetOk(event) && event.path === '/teams')),
       'Danh sách nhóm phải tải lại',
     );
+    expect(trace.events().filter(({ method }) => method !== 'GET').length).toBe(0);
   });
 
   test('P10: phản hồi cũ sau khi thu trạm', async ({
@@ -992,10 +992,8 @@ test.describe('GĐ1: quyền và phiên trên mọi màn', () => {
       const tab2 = await context.newPage();
       await withLiveServers(() => tab2.goto('/tai-khoan').then(() => undefined));
       await signOutFromHeader(tab2);
-      await expectEventually(
-        () => Promise.resolve(new URL(tab1.url()).pathname === '/dang-nhap'),
-        'Tab 1 phải về đăng nhập',
-      );
+      // So trọn URL: đăng xuất thì không được mang `?next=` của người cũ.
+      await expectPath(tab1, '/dang-nhap');
       await expectState(button(tab1, 'Đăng nhập'), 'visible', 'Nút Đăng nhập ở tab 1');
       const old = [first.machine.serial_no, first.fullName];
       await expectNoTrace(tab1, old, 'Tab 1 còn dữ liệu người 1');
@@ -1043,7 +1041,7 @@ test.describe('GĐ1: quyền và phiên trên mọi màn', () => {
     const seen = new Set((await log()).map((row) => row.id));
     const fresh = async () =>
       (await log())
-        .filter((row) => !seen.has(row.id) && (row.field === 'contract_no' || row.field === 'note'))
+        .filter((row) => !seen.has(row.id))
         .map((row) => {
           const expected = row.field === 'note' ? `Ghi chú ${suffix}` : `HD-${suffix}`;
           const valueOk = row.old_value === null && row.new_value === expected;
