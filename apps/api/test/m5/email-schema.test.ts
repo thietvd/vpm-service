@@ -1,10 +1,14 @@
 import { EMAIL_STATES, MANUAL_QUEUE_REASONS, SKIP_REASONS } from '@vpm/shared';
 import { count, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { tmsTemplateDefinition } from '../../../../packages/shared/test/fixtures/email-template.js';
+import {
+  testSender,
+  tmsTemplateDefinition,
+} from '../../../../packages/shared/test/fixtures/email-template.js';
 import { getPgError } from '../../src/db/pg-utils.js';
 import { emailMessages, emailTemplates } from '../../src/modules/m5-tickets/email/schema.js';
 import { insertTestCustomer } from '../helpers/rbac.js';
+import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestDb, type TestDb } from '../helpers/test-db.js';
 
 async function pgErrorOf(run: () => PromiseLike<unknown>): Promise<string> {
@@ -35,7 +39,7 @@ describe('Email tables', { timeout: 60_000 }, () => {
     seq += 1;
     return testDb.db.insert(emailMessages).values({
       gmail_message_id: `file:schema-${seq}.eml`,
-      sender: 'alerts@example.com',
+      sender: testSender('alerts'),
       subject: 'Test alert',
       received_at: new Date('2026-12-05T01:00:00.000Z'),
       ...values,
@@ -48,7 +52,7 @@ describe('Email tables', { timeout: 60_000 }, () => {
       customer_id: customerId,
       code: `schema-${seq}`,
       name: 'Schema template',
-      ...tmsTemplateDefinition(['alerts@example.com']),
+      ...tmsTemplateDefinition([testSender('alerts')]),
       ...values,
     });
   };
@@ -113,23 +117,23 @@ describe('Email tables', { timeout: 60_000 }, () => {
   });
 
   it('T01-05: accepts two messages with the same rfc_message_id', async () => {
-    const rfc_message_id = '<same@example.com>';
+    const rfc_message_id = `<${testSender('same')}>`;
     expect(await pgErrorOf(() => insertMessage({ rfc_message_id }))).toBe('no error');
     expect(await pgErrorOf(() => insertMessage({ rfc_message_id }))).toBe('no error');
   });
 
   it('fills the defaults of a new message', async () => {
-    const [row] = await insertMessage().returning();
+    const [row] = await awaitSensitiveDb('insert a message', insertMessage().returning());
     expect({
       state: row?.state,
       reason: row?.reason,
-      recipients: row?.recipients,
+      recipient_count: row?.recipients.length,
       retry_count: row?.retry_count,
       has_attachment: row?.has_attachment,
     }).toEqual({
       state: 'MOI',
       reason: null,
-      recipients: [],
+      recipient_count: 0,
       retry_count: 0,
       has_attachment: null,
     });

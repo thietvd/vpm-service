@@ -2,7 +2,6 @@ import { rm } from 'node:fs/promises';
 import { sql } from 'drizzle-orm';
 import { afterEach, describe, expect, it } from 'vitest';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
-import { resolveMigrationsDir } from '../../src/config/env.js';
 import type { Db } from '../../src/db/client.js';
 import { extractRows, getPgError } from '../../src/db/pg-utils.js';
 import {
@@ -96,7 +95,10 @@ describe('Migration 0016: email tables (#203)', { timeout: 60_000 }, () => {
     const oldTables = await publicTables(isolated.handle.db);
     const before = await dumpTables(isolated.handle.db, oldTables);
 
-    const upgraded = await isolated.reopenWithMigrations(resolveMigrationsDir());
+    // Stops at 0016, so a later migration cannot change what this test sees.
+    const targetDir = await buildMigrationsDirThrough(16);
+    tempDirs.push(targetDir);
+    const upgraded = await isolated.reopenWithMigrations(targetDir);
     expect(await pgErrorCodeOf(() => upgraded.migrate())).toBe('no error');
     const after = await dumpTables(upgraded.db, oldTables);
     const changed = oldTables.filter((table) => after.get(table) !== before.get(table));

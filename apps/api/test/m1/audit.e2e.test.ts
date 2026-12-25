@@ -3,6 +3,7 @@ import { and, desc, eq, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
+import { testSender } from '../../../../packages/shared/test/fixtures/email-template.js';
 import { AuditController } from '../../src/modules/m1-platform/audit.controller.js';
 import type { AuthenticatedRequest } from '../../src/modules/m1-platform/core/auth.guard.js';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
@@ -14,6 +15,7 @@ import {
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
 import { versionOf } from '../helpers/record-version.js';
+import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { awaitSensitiveRequest, createCustomRole } from '../helpers/writer-verification.js';
 
@@ -455,35 +457,41 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
 
   it('T01-12: masks email_template values for callers without customer.manage, keeping null', async () => {
     const server = testApp.app.getHttpServer();
-    const oldValue = '{"sender":["old@example.com"]}';
-    const newValue = '{"sender":["new@example.com"]}';
+    const oldValue = JSON.stringify({ sender: [testSender('old')] });
+    const newValue = JSON.stringify({ sender: [testSender('new')] });
     const base = {
       entity: 'email_template',
       entity_id: '12',
       user_id: null,
       source: 'SYSTEM',
     };
-    await testApp.db.insert(auditLog).values([
-      {
-        ...base,
-        field: 'condition',
-        old_value: null,
-        new_value: oldValue,
-        at: new Date('2026-12-11T01:00:00Z'),
-      },
-      {
-        ...base,
-        field: 'condition',
-        old_value: oldValue,
-        new_value: newValue,
-        at: new Date('2026-12-11T02:00:00Z'),
-      },
-    ]);
+    await awaitSensitiveDb(
+      'insert email_template audit rows',
+      testApp.db.insert(auditLog).values([
+        {
+          ...base,
+          field: 'condition',
+          old_value: null,
+          new_value: oldValue,
+          at: new Date('2026-12-11T01:00:00Z'),
+        },
+        {
+          ...base,
+          field: 'condition',
+          old_value: oldValue,
+          new_value: newValue,
+          at: new Date('2026-12-11T02:00:00Z'),
+        },
+      ]),
+    );
 
     const valuesSeenBy = async (user: LoggedInTestUser) => {
-      const res = await request(server)
-        .get('/api/v1/audit?entity=email_template&from=2026-12-11&to=2026-12-11')
-        .set('Cookie', user.cookie);
+      const res = await awaitSensitiveRequest(
+        'GET /audit for email_template',
+        request(server)
+          .get('/api/v1/audit?entity=email_template&from=2026-12-11&to=2026-12-11')
+          .set('Cookie', user.cookie),
+      );
       expect(res.status).toBe(200);
       return (res.body as Page<AuditLogDto>).items.map((r) => [r.old_value, r.new_value]);
     };
