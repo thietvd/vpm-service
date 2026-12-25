@@ -81,8 +81,9 @@ const FORBIDDEN_STRINGS = [
   '/ticket/moi',
 ];
 
-/** Chuỗi cấm mà bản demo phải có: thiếu thì phép quét bản thường không còn bắt được gì. */
+/** Chuỗi cấm mà bản demo phải có, trừ nhóm CSS biểu đồ (có ca riêng): thiếu thì phép quét bản thường không còn bắt được gì. */
 const LIVE_IN_DEMO = [
+  'msw',
   '__mock',
   'vpm-mock-db',
   'dieuphoi.mb',
@@ -93,7 +94,12 @@ const LIVE_IN_DEMO = [
   'anh-2.webp',
   'anh-3.webp',
   'anh-4.webp',
+  '/viec-cua-toi',
   '/hop-thu',
+  '/cho-duyet',
+  '/ky-xac-nhan',
+  '/bao-cao',
+  '/dashboard/widget',
   '/emails',
   '/reports/tickets',
   'ktv-bottom-nav',
@@ -378,7 +384,7 @@ describe('Production build vs Demo build isolation (Điểm cần soát 1 & W4)'
         f.endsWith('.js'),
       );
       expect(jsFiles.some((file) => readFileSync(file, 'utf8').includes('__mock'))).toBe(true);
-      // B4: mọi chuỗi cấm vẫn còn hiệu lực.
+      // B4: chuỗi cấm của dữ liệu và màn demo vẫn còn hiệu lực.
       expect(findMissingLiveStrings(demoOutDir)).toEqual([]);
     } finally {
       rmSync(demoOutDir, { recursive: true, force: true });
