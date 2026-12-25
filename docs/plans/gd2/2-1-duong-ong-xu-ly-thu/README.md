@@ -220,12 +220,12 @@ class EmailProcessService {
 
 | Task | Nội dung | Cần xong trước | Độ khó | Issue |
 |---|---|---|---|---|
-| [01](task-01-bang-va-ma.md) | Bảng, migration, mã mới, service mẫu email | – | Khó (migration) | – |
-| [02](task-02-tien-trinh-nen.md) | Tiến trình nền và pg-boss | – | Vừa | – |
+| [01](task-01-bang-va-ma.md) | Bảng, migration, mã mới, service mẫu email | – | Khó (migration) | #203 |
+| [02](task-02-tien-trinh-nen.md) | Tiến trình nền và pg-boss | – | Vừa | #204 |
 | [03](task-03-luu-eml.md) | Lưu `.eml` mã hóa | 02 | Vừa (bảo mật) | – |
 | [04](task-04-mau-cau-hinh.md) | Lõi đọc mẫu từ cấu hình | 01 | Vừa | – |
 | [05](task-05-vong-doi-inc.md) | Lõi: vòng đời INC, liên hệ, trạng thái | 04 | Khó | – |
-| [06](task-06-ham-m2-m4.md) | Hàm M2, M3 cho tiến trình nền; đếm giờ làm việc | – | Vừa | – |
+| [06](task-06-ham-m2-m4.md) | Hàm M2, M3 cho tiến trình nền; đếm giờ làm việc | – | Vừa | #205 |
 | [07](task-07-thu-nhan.md) | Thu nhận thư | 01, 02, 03, 05 | Khó | – |
 | [08](task-08-xu-ly-thu.md) | Xử lý thư, xử lý lại, chấm 70 thư | 06, 07 | Khó | – |
 
