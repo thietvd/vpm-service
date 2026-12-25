@@ -308,11 +308,11 @@ Khóa duy nhất trong CSDL: `(customer_id, reference_no)` trên bảng ticket; 
 - Gắn thư vào ticket, thư là `DA_CAP_NHAT_TICKET`, cập nhật `tms_step_raw`, hiện dấu **"TMS gửi lại / lỗi tái diễn"**.
 - Ticket đã có `tms_closed_at` và thư giao có `header_date` mới hơn thư `Close`: đổi nhãn thành **"TMS gửi lại sau khi đóng"**, giữ `tms_closed_at` lần đầu, đặt `tms_close_ignored = true` (không nhắc `Close` nữa, bỏ khỏi danh sách chưa gọi; nhắc đã phát trước đó giữ nguyên).
 
-**Bước 4 – Áp nội dung mới vào ticket.** `Problem`, `Tower` "đổi" ở bước này luôn là khác **mốc đã áp dụng** (định nghĩa dưới bảng), kể cả khi ticket chưa có chữ ký; không dùng kết quả so ở bước 2.
+**Bước 4 – Áp nội dung mới vào ticket.** `Problem`, `Tower` "đổi" ở bước này luôn là khác **mốc đã áp dụng** (định nghĩa dưới bảng), kể cả khi ticket chưa có chữ ký; không dùng kết quả so ở bước 2. Khi thư gửi lại không làm đổi dữ liệu trên ticket, việc tăng `tms_resend_count`, hiện nhãn và báo người phụ trách còn chờ chốt (§17 R7).
 
 | Bản nội dung hiện tại | Xử lý |
 |---|---|
-| Không có chữ ký còn hiệu lực | Tự cập nhật ticket theo cách dưới đây, tăng `tms_resend_count` (cách đếm khi thư thành thư chờ: §17 R7), báo kỹ thuật viên phụ trách (và điều phối viên nếu chưa giao). Nếu còn thư chờ cũ (chữ ký đã mất sau khi thư đó đến) thì thư chờ cũ tự đóng vì đã bị thay |
+| Không có chữ ký còn hiệu lực | Tự cập nhật ticket theo cách dưới đây, tăng `tms_resend_count`, báo kỹ thuật viên phụ trách (và điều phối viên nếu chưa giao). Nếu còn thư chờ cũ (chữ ký đã mất sau khi thư đó đến) thì thư chờ cũ tự đóng vì đã bị thay |
 | Có chữ ký còn hiệu lực, thư mới **không khác mốc đã áp dụng** | Thư tự đóng "không đổi", thư chờ trước đó cũng đóng. Không báo `COORD` quyết, không tạo bản mới, giữ mọi chữ ký. Riêng thư đi tiếp vì sau thư `Close` thì vẫn báo kỹ thuật viên phụ trách (và điều phối viên nếu chưa giao) như dòng đầu |
 | Có chữ ký còn hiệu lực, thư mới **khác mốc đã áp dụng** | **Không tự ghi đè.** Báo `COORD`, đặt thư làm **thư chờ** (`ticket.tms_resend_pending_email_id`). Đang có thư chờ thì thư mới nhất thay thư cũ, không áp dụng dồn |
 
@@ -507,7 +507,7 @@ Hệ thống VPM tự động gửi thư báo trạng thái cho ngân hàng ở 
 | R4 | Ở `CHAY_THU`, thư cùng mã INC đến sau thư D10 ghi nhánh dự kiến nào | Lõi đang ra `TMS_KHONG_KHOP` cho bước TMS, còn khi chạy thật là gắn chờ (§10.1); ảnh hưởng tỷ lệ đúng khi đối chiếu | GĐ2 |
 | R5 | Mã và nơi lưu các cờ "máy không còn sử dụng", "thiếu liên hệ", "thiếu mức SLA", "thiếu chi nhánh" | Đặc tả yêu cầu cảnh báo nhưng `dup_flags` chỉ có hai mã nghi trùng | GĐ2 nếu hiện trong kết quả dự kiến, muộn nhất GĐ3 |
 | R6 | Cách bật chế độ riêng theo dòng máy và theo trạm (§10) | Chế độ đang đặt theo mẫu, ba dòng máy dùng chung một mẫu | GĐ3 |
-| R7 | Thư gửi lại không làm đổi dữ liệu trên ticket (thành thư chờ, tự đóng "không đổi", chỉ khác ở ô `Tower` trống hoặc suy luận, hoặc sau `Close` mà `Problem`, `Tower` như cũ): có tăng `tms_resend_count` không; riêng ca chỉ khác `Tower` trống có hiện nhãn và báo KTV không | Đặc tả 6.5 định nghĩa là số lần gửi lại "có thay đổi", FR-M5-07 chỉ nói tăng khi cập nhật ticket | GĐ3 |
+| R7 | Thư gửi lại không làm đổi dữ liệu trên ticket (thành thư chờ, tự đóng "không đổi", chỉ khác ở ô `Tower` trống hoặc suy luận, hoặc sau `Close` mà `Problem`, `Tower` như cũ): có tăng `tms_resend_count` không; khi `COORD` bấm Áp dụng thư chờ thì tăng thế nào; riêng ca không sau `Close` mà chỉ khác ở ô `Tower` trống hoặc suy luận (bị bỏ qua) có hiện nhãn và báo KTV/điều phối viên không | Đặc tả 6.5 định nghĩa là số lần gửi lại "có thay đổi", FR-M5-07 chỉ nói tăng khi cập nhật ticket | GĐ3 |
 | R8 | Ở chế độ `OFF`, thư không đạt DMARC vào `HANG_DOI_TAY` hay giữ `MOI` | Lọc nguồn (bước ③) chạy trước khi kiểm chế độ (④a) nên ra `HANG_DOI_TAY`, còn bản thiết kế trước 25/12/2026 ghi "ở `OFF` mọi thư giữ `MOI`" | GĐ2 |
 | R9 | Thư giao đầu bị từ chối (`BO_QUA`) thì thư giao gửi lại đang gắn chờ theo nó đi đâu | FR-M5-10 chỉ nói `Arrived`/`Pending Arrival`/`Close` chuyển `TMS_KHONG_KHOP` | GĐ3 |
 | R10 | Thư giao gửi lại của mã INC đã có ticket nhưng `ATM ID` không khớp danh mục: tra ticket trước hay khớp thiết bị trước | Theo §3 thư giao khớp thiết bị trước nên rơi vào `HANG_DOI_TAY`, dù điều phối viên đã chọn máy và tạo ticket từ thư đầu | GĐ3 |
