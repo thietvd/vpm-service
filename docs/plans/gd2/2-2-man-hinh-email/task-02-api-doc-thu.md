@@ -45,7 +45,7 @@ export type MailBlock =
   | { kind: 'hidden_table'; row_count: number };
 export function mailBlocks(
   html: string, fieldColumns: readonly string[],
-  limits?: { blocks: number; rows: number; chars: number },   // 200, 200, 200_000
+  limits?: { blocks: number; rows: number; chars: number; depth: number },   // 200, 200, 200_000, 200
 ): { blocks: MailBlock[]; truncated: boolean };
 ```
 
@@ -82,7 +82,7 @@ export function mailBlocks(
 | Dòng đầu có đúng một ô khác rỗng là `List Events` | `table` |
 | Còn lại, gồm bảng hộc tiền, bảng thẻ, bảng lạ | `hidden_table`, chỉ có số dòng |
 
-Bảng lồng trong bảng khác tách thành khối riêng và phân loại riêng; chữ của nó **không** được nằm trong ô của bảng ngoài. Bỏ nội dung `style`, `script`, `head`, `title`, `noscript`, `template`, `iframe`, `object`, `svg`, `math`. Không trả thuộc tính nào của HTML (liên kết, ảnh). Vượt giới hạn thì dừng và đặt `truncated`.
+Bảng lồng trong bảng khác tách thành khối riêng và phân loại riêng; chữ của nó **không** được nằm trong ô của bảng ngoài. Bỏ nội dung `style`, `script`, `head`, `title`, `noscript`, `template`, `iframe`, `object`, `svg`, `math`. Không trả thuộc tính nào của HTML (liên kết, ảnh). Vượt giới hạn thì dừng và đặt `truncated`. Cắt phần lồng sâu quá `depth` bằng ngăn xếp riêng **trước** khi duyệt đệ quy: thư lồng 50 000 thẻ `div` làm tràn ngăn xếp (đã gặp khi chạy nháp).
 
 **`seedEmails`** (IPC, chỉ trong `apps/api/test`): dựng khách hàng, mẫu `CHAY_THU`, các máy cần thiết, rồi chạy `ingest` và `process` cho danh sách tên tệp mẫu được gửi tới; trả `[{ file, id }]`. Kho tệp và hàng đợi là bản trong bộ nhớ.
 
@@ -90,7 +90,7 @@ Bảng lồng trong bảng khác tách thành khối riêng và phân loại ri�
 
 | ID | Ca | Khẳng định | Bỏ gì để đỏ |
 |---|---|---|---|
-| T02-01 | Trạm cha A có trạm con A1, trạm B. Thư: máy ở A1; máy ở B; chưa khớp; `Arrived` có thư giao đầu ở B; thư ở B được chọn tay máy A1; thư ở A1 được chọn tay máy B; `Arrived` có thư giao đầu được chọn tay máy A1. Người xem: `COORD` của A, của B, "Tất cả trạm", không gán trạm | Đúng **tập id** từng người, giống nhau ở `GET /emails`, `/emails/{id}`, `/source` | Bỏ từng vế của `COALESCE`; bỏ mở rộng trạm con |
+| T02-01 | Trạm cha A có trạm con A1, trạm B. Thư: máy ở A1; máy ở B; chưa khớp; `Arrived` có thư giao đầu ở B; thư ở B được chọn tay máy A1; thư ở A1 được chọn tay máy B; `Arrived` có thư giao đầu được chọn tay máy A1; thư giao gửi lại đã khớp máy ở A1 mà thư giao đầu ở B. Người xem: `COORD` của A, của B, "Tất cả trạm", không gán trạm | Đúng **tập id** từng người, giống nhau ở `GET /emails`, `/emails/{id}`, `/source` | Bỏ từng vế của `COALESCE`; đổi thứ tự hai vế đầu; bỏ mở rộng trạm con |
 | T02-02 | Máy chuyển từ A1 sang B | Thư theo trạm mới | Lưu trạm trên thư |
 | T02-03 | Không đăng nhập; `ENG`; `COORD`; thu quyền của vai trò giữa hai lần gọi | 401; 403; 200; 403 | Bỏ `RequirePermission` |
 | T02-04 | Ngoài phạm vi và id không có | Cùng thân 404 | – |
@@ -99,7 +99,7 @@ Bảng lồng trong bảng khác tách thành khối riêng và phân loại ri�
 | T02-07 | `allowed_actions` cho từng `state`, mẫu `OFF`, `eml_path` null, `TU_CHOI_THU_CONG` | Đúng bảng | Bỏ từng điều kiện |
 | T02-08 | `mailBlocks` trên 70 thư | Tổng 106 `table`, 114 `hidden_table`; không khối nào có `TOTAL CASH`, `DENOM`, `COUNTER`, `Card Name` | Trả mọi bảng |
 | T02-09 | HTML tự dựng: bảng tiền lồng trong ô của bảng 9 cột; bảng tiền có thêm một cột tên `Step`; `<script>`, `onclick`, `<img onerror>`, liên kết | Không có số tiền; bảng thứ hai bị ẩn; không có mã, thuộc tính hay địa chỉ liên kết | Lấy chữ của bảng lồng; cho qua khi chỉ **một** ô khớp |
-| T02-10 | Thư 201 khối, bảng 201 dòng, chữ quá 200 000 ký tự | `truncated`, không vượt giới hạn | Bỏ giới hạn |
+| T02-10 | Thư 201 khối, bảng 201 dòng, chữ quá 200 000 ký tự; 50 000 thẻ `div` lồng nhau; 5 000 bảng lồng nhau | `truncated`, không vượt giới hạn, không ném lỗi | Bỏ từng giới hạn |
 | T02-11 | `GET /emails/{id}/source` khi kho tệp ném lỗi có đường dẫn và nội dung thư | 503 đúng mã; thân trả về và log không có nội dung đó | Ném lỗi gốc |
 | T02-12 | `GET /emails/queue`, `/emails/templates` không rơi vào `:id` | Không phải 400 vì id | Đổi thứ tự khai báo |
 | T02-13 | Danh sách 50 thư | Số câu lệnh CSDL không tăng theo số dòng (so trang 1 dòng với 50 dòng) | Tra tên từng dòng |
@@ -113,4 +113,6 @@ Bảng lồng trong bảng khác tách thành khối riêng và phân loại ri�
 
 ## Bằng chứng trong PR
 
-Dòng `FAIL` của T02-01, 02, 05 đến 13. Kết quả nháp 26/12/2026: T02-08 và phần bảng lồng, `script`, `onclick`, `img` của T02-09 đã chạy đạt trên mã nháp; phần còn lại chưa chạy.
+Dòng `FAIL` của T02-01, 02, 05 đến 13.
+
+**Kết quả nháp 26/12/2026** (tệp gửi kèm: `mail-blocks.mjs`, `doi-chung.mjs`, `pham-vi.mjs`): T02-08, 09, 10 và câu lọc của T02-01 đã xanh; bỏ lần lượt từng điều kiện thì ca tương ứng đỏ. Câu lọc chạy trên bảng rút gọn trong PGlite, chưa chạy với schema thật. Các ca còn lại chưa chạy.

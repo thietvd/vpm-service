@@ -220,5 +220,6 @@ Task 01 và 02 không phụ thuộc câu nào ở trên.
 
 ## Phần chưa chạy thử khi viết kế hoạch
 
-- Đã chạy: hàm tách thư gốc trên 70 thư mẫu và một thư tự dựng có bảng tiền lồng trong bảng thường (mã nháp gửi kèm Task 02).
-- Chưa chạy: gửi việc pg-boss từ API (T04-01 kiểm đầu tiên); câu lọc phạm vi K2; tách phần chạy lại chuỗi ở Task 03, vì mã Task 08 đợt 2.1 chưa có.
+- Đã chạy, có ca đỏ khi cố ý bỏ từng điều kiện: hàm tách thư gốc (70 thư mẫu và thư tự dựng), câu lọc phạm vi K2 (bảng rút gọn, PGlite). Mã nháp gửi kèm Task 02.
+- Đã chạy trên PGlite: gửi việc pg-boss từ một bản chỉ gửi (Task 04).
+- Chưa chạy: gửi việc trên PostgreSQL (T04-01 kiểm đầu tiên); tách phần chạy lại chuỗi ở Task 03 vì mã Task 08 đợt 2.1 chưa có; phần web.
