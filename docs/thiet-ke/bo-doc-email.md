@@ -312,7 +312,7 @@ Khóa duy nhất trong CSDL: `(customer_id, reference_no)` trên bảng ticket; 
 
 | Bản nội dung hiện tại | Xử lý |
 |---|---|
-| Không có chữ ký còn hiệu lực | Tự cập nhật ticket theo cách dưới đây, tăng `tms_resend_count`, cập nhật `tms_step_raw`, báo kỹ thuật viên phụ trách (và điều phối viên nếu chưa giao). Nếu còn thư chờ cũ (chữ ký đã mất sau khi thư đó đến) thì thư chờ cũ tự đóng vì đã bị thay |
+| Không có chữ ký còn hiệu lực | Tự cập nhật ticket theo cách dưới đây, tăng `tms_resend_count` (cách đếm khi thư thành thư chờ: §17 R7), cập nhật `tms_step_raw`, báo kỹ thuật viên phụ trách (và điều phối viên nếu chưa giao). Nếu còn thư chờ cũ (chữ ký đã mất sau khi thư đó đến) thì thư chờ cũ tự đóng vì đã bị thay |
 | Có chữ ký còn hiệu lực, thư mới **không khác mốc đã áp dụng** | Thư tự đóng "không đổi", thư chờ trước đó cũng đóng. Không báo `COORD` quyết, không tạo bản mới, giữ mọi chữ ký |
 | Có chữ ký còn hiệu lực, thư mới **khác mốc đã áp dụng** | **Không tự ghi đè.** Gắn nhãn, báo `COORD`, đặt thư làm **thư chờ** (`ticket.tms_resend_pending_email_id`). Đang có thư chờ thì thư mới nhất thay thư cũ, không áp dụng dồn |
 
@@ -504,6 +504,7 @@ Hệ thống VPM tự động gửi thư báo trạng thái cho ngân hàng ở 
 | R4 | Ở `CHAY_THU`, thư cùng mã INC đến sau thư D10 ghi nhánh dự kiến nào | Lõi đang ra `TMS_KHONG_KHOP` cho bước TMS, còn khi chạy thật là gắn chờ (§10.1); ảnh hưởng tỷ lệ đúng khi đối chiếu | GĐ2 |
 | R5 | Mã và nơi lưu các cờ "máy không còn sử dụng", "thiếu liên hệ", "thiếu mức SLA", "thiếu chi nhánh" | Đặc tả yêu cầu cảnh báo nhưng `dup_flags` chỉ có hai mã nghi trùng | GĐ2 nếu hiện trong kết quả dự kiến, muộn nhất GĐ3 |
 | R6 | Cách bật chế độ riêng theo dòng máy và theo trạm (§10) | Chế độ đang đặt theo mẫu, ba dòng máy dùng chung một mẫu | GĐ3 |
+| R7 | `tms_resend_count` có tăng khi thư gửi lại chỉ thành thư chờ (hoặc tự đóng "không đổi"), và khi thư giao sau `Close` nhưng `Problem`, `Tower` không đổi | Đặc tả 6.5 định nghĩa là số lần gửi lại "có thay đổi", FR-M5-07 chỉ nói tăng khi cập nhật ticket | GĐ3 |
 
 Đã chốt (không còn cần quyết định):
 - Cảnh báo mới khi máy đang có ticket mở thì **tạo ticket mới và liên kết, không gộp** (quyết định D6 của đặc tả; căn cứ: CC-12).
