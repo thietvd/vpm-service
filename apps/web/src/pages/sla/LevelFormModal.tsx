@@ -545,6 +545,18 @@ export function LevelFormModal({
       cancelLabel={t('sla:levels.actions.cancel')}
       submitDisabled={submitDisabled}
       generalError={serverMapped.general}
+      notice={
+        isEdit && editForm !== null && stalePhase !== null ? (
+          <StaleVersionPanel
+            phase={stalePhase}
+            disabled={isSubmitting}
+            onLoadLatest={() => void handleLoadLatest()}
+            onMerge={handleMergeLatest}
+            onDiscard={handleDiscardChanges}
+            onResolveConflict={handleResolveConflict}
+          />
+        ) : null
+      }
       size={isEdit ? 'lg' : 'md'}
       onClose={onClose}
       onSubmit={handleFormSubmit}
@@ -585,16 +597,6 @@ export function LevelFormModal({
         )
       ) : (
         <Stack gap="md">
-          {stalePhase !== null ? (
-            <StaleVersionPanel
-              phase={stalePhase}
-              disabled={isSubmitting}
-              onLoadLatest={() => void handleLoadLatest()}
-              onMerge={handleMergeLatest}
-              onDiscard={handleDiscardChanges}
-              onResolveConflict={handleResolveConflict}
-            />
-          ) : null}
           {baseStatus !== 'ready' && (stalePhase === null || stalePhase.kind === 'resolving')
             ? renderReloadAlert(t('sla:levels.modal.baseUnavailable'))
             : null}

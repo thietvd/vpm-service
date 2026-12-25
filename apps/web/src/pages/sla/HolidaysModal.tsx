@@ -469,6 +469,19 @@ export function HolidaysModal({
       cancelLabel={t('sla:calendars.actions.cancel')}
       submitDisabled={baseStatus !== 'ready' || form === null || staleBlocksSave || unchanged}
       generalError={serverErrors.general}
+      notice={
+        form !== null && flow.phase !== null ? (
+          <StaleVersionPanel
+            phase={flow.phase}
+            disabled={isSubmitting}
+            onLoadLatest={() => void flow.loadLatest()}
+            onMerge={() => replaceBase(true)}
+            onDiscard={() => replaceBase(false)}
+            onResolveConflict={handleResolve}
+            formatPath={formatYmd}
+          />
+        ) : null
+      }
       size="lg"
       onClose={onClose}
       onSubmit={handleSubmit}
@@ -481,17 +494,6 @@ export function HolidaysModal({
         )
       ) : (
         <Stack gap="md">
-          {flow.phase !== null ? (
-            <StaleVersionPanel
-              phase={flow.phase}
-              disabled={isSubmitting}
-              onLoadLatest={() => void flow.loadLatest()}
-              onMerge={() => replaceBase(true)}
-              onDiscard={() => replaceBase(false)}
-              onResolveConflict={handleResolve}
-              formatPath={formatYmd}
-            />
-          ) : null}
           {baseStatus !== 'ready' && (flow.phase === null || flow.phase.kind === 'resolving')
             ? renderReload()
             : null}

@@ -499,64 +499,73 @@ function TeamFormBody({
       cancelLabel={t('teams:teams.actions.cancel')}
       submitDisabled={submitDisabled}
       generalError={mappedErrors.general}
+      notice={
+        partialCreatedTeam !== null ||
+        showInDialogSessionRefreshFailed ||
+        showInDialogUnsettledAlert ? (
+          <>
+            {partialCreatedTeam !== null ? (
+              <AdminAlert variant="warning">
+                <span style={WRAPPABLE_NOTICE_STYLE}>
+                  {t('teams:teams.notices.createdWithoutMembers', {
+                    name: partialCreatedTeam.name,
+                  })}
+                </span>
+              </AdminAlert>
+            ) : null}
+
+            {showInDialogSessionRefreshFailed ? (
+              <AdminAlert
+                variant="warning"
+                action={
+                  onRetrySessionRefresh ? (
+                    <Button
+                      type="button"
+                      variant="default"
+                      className="vpm-touch-control"
+                      loading={isRetryingSession}
+                      disabled={isRetryingSession}
+                      onClick={onRetrySessionRefresh}
+                    >
+                      {t('teams:teams.actions.retrySession')}
+                    </Button>
+                  ) : undefined
+                }
+              >
+                <span style={WRAPPABLE_NOTICE_STYLE}>
+                  {partialCreatedTeam
+                    ? t('teams:teams.notices.savedSessionFailed', { name: partialCreatedTeam.name })
+                    : t('teams:teams.notices.savedSessionFailedGeneric')}
+                </span>
+              </AdminAlert>
+            ) : null}
+
+            {showInDialogUnsettledAlert ? (
+              <AdminAlert
+                variant="warning"
+                action={
+                  onRetryTeamsList && !isTeamsListFetching ? (
+                    <Button
+                      type="button"
+                      variant="default"
+                      className="vpm-touch-control"
+                      onClick={onRetryTeamsList}
+                    >
+                      {t('teams:teams.actions.retryReload')}
+                    </Button>
+                  ) : undefined
+                }
+              >
+                {t('teams:teams.form.membersNotReady')}
+              </AdminAlert>
+            ) : null}
+          </>
+        ) : null
+      }
       onClose={onClose}
       onSubmit={handleSubmit}
       size="lg"
     >
-      {partialCreatedTeam !== null ? (
-        <AdminAlert variant="warning">
-          <span style={WRAPPABLE_NOTICE_STYLE}>
-            {t('teams:teams.notices.createdWithoutMembers', { name: partialCreatedTeam.name })}
-          </span>
-        </AdminAlert>
-      ) : null}
-
-      {showInDialogSessionRefreshFailed ? (
-        <AdminAlert
-          variant="warning"
-          action={
-            onRetrySessionRefresh ? (
-              <Button
-                type="button"
-                variant="default"
-                className="vpm-touch-control"
-                loading={isRetryingSession}
-                disabled={isRetryingSession}
-                onClick={onRetrySessionRefresh}
-              >
-                {t('teams:teams.actions.retrySession')}
-              </Button>
-            ) : undefined
-          }
-        >
-          <span style={WRAPPABLE_NOTICE_STYLE}>
-            {partialCreatedTeam
-              ? t('teams:teams.notices.savedSessionFailed', { name: partialCreatedTeam.name })
-              : t('teams:teams.notices.savedSessionFailedGeneric')}
-          </span>
-        </AdminAlert>
-      ) : null}
-
-      {showInDialogUnsettledAlert ? (
-        <AdminAlert
-          variant="warning"
-          action={
-            onRetryTeamsList && !isTeamsListFetching ? (
-              <Button
-                type="button"
-                variant="default"
-                className="vpm-touch-control"
-                onClick={onRetryTeamsList}
-              >
-                {t('teams:teams.actions.retryReload')}
-              </Button>
-            ) : undefined
-          }
-        >
-          {t('teams:teams.form.membersNotReady')}
-        </AdminAlert>
-      ) : null}
-
       <Select
         required
         label={t('teams:teams.form.station')}
