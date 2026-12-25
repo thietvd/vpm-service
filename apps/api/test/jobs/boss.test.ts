@@ -3,7 +3,7 @@ import { ConsoleLogger } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import pg from 'pg';
 import { PgBoss } from 'pg-boss';
-import { afterAll, afterEach, beforeAll, describe, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, vi } from 'vitest';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { createDeferred } from '../../../web/test/helpers/deferred.js';
 import { createDb, type DbHandle } from '../../src/db/client.js';
@@ -11,12 +11,16 @@ import { extractRows } from '../../src/db/pg-utils.js';
 import { BossService } from '../../src/jobs/boss.service.js';
 import { QUEUES } from '../../src/jobs/job-queue.js';
 
+const HAS_POSTGRES = Boolean(process.env['TEST_DATABASE_URL']);
+
 interface IsolatedHandle {
   handle: DbHandle;
+  dbName?: string;
+  targetUrl?: string;
   cleanup(): Promise<void>;
 }
 
-async function createMigratedHandle(): Promise<IsolatedHandle> {
+async function createMigratedHandle(urlQuery?: Record<string, string>): Promise<IsolatedHandle> {
   const testDbUrl = process.env['TEST_DATABASE_URL'];
   if (!testDbUrl) {
     const handle = await createDb({ kind: 'pglite' });
@@ -38,9 +42,16 @@ async function createMigratedHandle(): Promise<IsolatedHandle> {
 
   const targetUrl = new URL(testDbUrl);
   targetUrl.pathname = `/${dbName}`;
+  if (urlQuery) {
+    for (const [k, v] of Object.entries(urlQuery)) {
+      targetUrl.searchParams.set(k, v);
+    }
+  }
+  const urlString = targetUrl.toString();
+
   const handle = await createDb({
     kind: 'pg',
-    url: targetUrl.toString(),
+    url: urlString,
     connectionTimeoutMillis: 3000,
   });
   try {
@@ -59,6 +70,8 @@ async function createMigratedHandle(): Promise<IsolatedHandle> {
 
   return {
     handle,
+    dbName,
+    targetUrl: urlString,
     cleanup: async () => {
       await handle.close();
       const dropAdmin = new pg.Client({ connectionString: testDbUrl });
@@ -72,7 +85,58 @@ async function createMigratedHandle(): Promise<IsolatedHandle> {
   };
 }
 
-describe('BossService (T02-01, T02-02, T02-03, T02-06)', () => {
+function isExactEmailPayload(value: unknown, expectedEmailId: number): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const keys = Object.keys(value);
+  return (
+    keys.length === 1 &&
+    keys[0] === 'email_id' &&
+    (value as { email_id: unknown }).email_id === expectedEmailId
+  );
+}
+
+async function readQueueConfig(handle: DbHandle): Promise<{
+  retry_limit?: unknown;
+  retry_delay?: unknown;
+  retry_backoff?: unknown;
+  expire_seconds?: unknown;
+  dead_letter?: unknown;
+}> {
+  const queueRes = await handle.db.execute(
+    sql`SELECT retry_limit, retry_delay, retry_backoff, expire_seconds, dead_letter
+        FROM pgboss.queue
+        WHERE name = ${QUEUES.EMAIL_PROCESS}`,
+  );
+  return (
+    extractRows<{
+      retry_limit?: unknown;
+      retry_delay?: unknown;
+      retry_backoff?: unknown;
+      expire_seconds?: unknown;
+      dead_letter?: unknown;
+    }>(queueRes)[0] ?? {}
+  );
+}
+
+function hasExpectedQueueConfig(row: {
+  retry_limit?: unknown;
+  retry_delay?: unknown;
+  retry_backoff?: unknown;
+  expire_seconds?: unknown;
+  dead_letter?: unknown;
+}): boolean {
+  return (
+    row.retry_limit === 5 &&
+    row.retry_delay === 30 &&
+    row.retry_backoff === true &&
+    row.expire_seconds === 300 &&
+    row.dead_letter === QUEUES.EMAIL_PROCESS_DEAD
+  );
+}
+
+describe('BossService (T02-01, T02-02, T02-03, T02-06 & review fixes)', { timeout: 30_000 }, () => {
   let isolated: IsolatedHandle | undefined;
   let bossService: BossService | undefined;
 
@@ -82,19 +146,17 @@ describe('BossService (T02-01, T02-02, T02-03, T02-06)', () => {
     bossService = undefined;
     await isolated?.cleanup();
     isolated = undefined;
-  });
+  }, 30_000);
 
-  it('T02-01: pg-boss starts on migrated DB, enqueues and delivers one job with { email_id }', async () => {
+  it('T02-01: pg-boss starts on migrated DB, enqueues 1 job and delivers exact { email_id } once', async () => {
     isolated = await createMigratedHandle();
     bossService = new BossService(isolated.handle);
     await bossService.start();
 
-    const received: Array<{ email_id: number }> = [];
-    const done = createDeferred<void>();
+    const received: unknown[] = [];
 
     await bossService.work(QUEUES.EMAIL_PROCESS, (data) => {
       received.push(data);
-      done.resolve();
       return Promise.resolve();
     });
 
@@ -102,10 +164,34 @@ describe('BossService (T02-01, T02-02, T02-03, T02-06)', () => {
       await bossService!.enqueueEmail(tx, 42);
     });
 
-    await done.promise;
+    const totalRes = await isolated.handle.db.execute(
+      sql`SELECT COUNT(*)::int AS count FROM pgboss.job WHERE name = ${QUEUES.EMAIL_PROCESS}`,
+    );
+    const totalCount = Number(extractRows<{ count?: unknown }>(totalRes)[0]?.count ?? -1);
+    expectSafe(totalCount === 1, 'enqueueEmail must insert exactly 1 job row');
+
+    await vi.waitFor(
+      async () => {
+        const res = await isolated!.handle.db.execute(
+          sql`SELECT COUNT(*)::int AS total,
+                     COUNT(*) FILTER (WHERE state = 'completed')::int AS completed
+              FROM pgboss.job
+              WHERE name = ${QUEUES.EMAIL_PROCESS}`,
+        );
+        const row = extractRows<{ total?: unknown; completed?: unknown }>(res)[0];
+        const total = Number(row?.total ?? -1);
+        const completed = Number(row?.completed ?? -1);
+        expectSafe(
+          total === 1 && completed === 1,
+          'all created jobs must finish in completed state',
+        );
+      },
+      { timeout: 10_000, interval: 50 },
+    );
+
     expectSafe(
-      received.length === 1 && received[0]?.email_id === 42,
-      'handler must receive { email_id: 42 } exactly once',
+      received.length === 1 && isExactEmailPayload(received[0], 42),
+      'handler must receive exact { email_id: 42 } once without extra fields',
     );
   });
 
@@ -113,28 +199,24 @@ describe('BossService (T02-01, T02-02, T02-03, T02-06)', () => {
     let txIsolated: IsolatedHandle | undefined;
     let txBoss: BossService | undefined;
 
-    beforeAll(async () => {
+    beforeEach(async () => {
       txIsolated = await createMigratedHandle();
       txBoss = new BossService(txIsolated.handle);
       await txBoss.start();
-    });
+    }, 30_000);
 
-    afterAll(async () => {
+    afterEach(async () => {
       await txBoss?.stop();
       txBoss = undefined;
       await txIsolated?.cleanup();
       txIsolated = undefined;
-    });
+    }, 30_000);
 
-    it('T02-02: enqueueEmail rolls back with aborted tx and delivers once on committed tx', async () => {
-      const received: number[] = [];
-      const committedReceived = createDeferred<void>();
+    it('T02-02: enqueueEmail rolls back with aborted tx and delivers exact job once on committed tx', async () => {
+      const received: unknown[] = [];
 
       await txBoss!.work(QUEUES.EMAIL_PROCESS, (data) => {
-        received.push(data.email_id);
-        if (data.email_id === 202) {
-          committedReceived.resolve();
-        }
+        received.push(data);
         return Promise.resolve();
       });
 
@@ -160,15 +242,37 @@ describe('BossService (T02-01, T02-02, T02-03, T02-06)', () => {
         await txBoss!.enqueueEmail(tx, 202);
       });
 
-      await committedReceived.promise;
+      const totalRes = await txIsolated!.handle.db.execute(
+        sql`SELECT COUNT(*)::int AS count FROM pgboss.job WHERE name = ${QUEUES.EMAIL_PROCESS}`,
+      );
+      const totalCreated = Number(extractRows<{ count?: unknown }>(totalRes)[0]?.count ?? -1);
+      expectSafe(totalCreated === 1, 'committed transaction must insert exactly 1 job');
+
+      await vi.waitFor(
+        async () => {
+          const res = await txIsolated!.handle.db.execute(
+            sql`SELECT COUNT(*)::int AS total,
+                         COUNT(*) FILTER (WHERE state = 'completed')::int AS completed
+                  FROM pgboss.job
+                  WHERE name = ${QUEUES.EMAIL_PROCESS}`,
+          );
+          const row = extractRows<{ total?: unknown; completed?: unknown }>(res)[0];
+          expectSafe(
+            Number(row?.total ?? -1) === 1 && Number(row?.completed ?? -1) === 1,
+            'committed job must finish in completed state',
+          );
+        },
+        { timeout: 4_000, interval: 50 },
+      );
+
       expectSafe(
-        received.length === 1 && received[0] === 202,
-        'handler must receive only the committed job { email_id: 202 }',
+        received.length === 1 && isExactEmailPayload(received[0], 202),
+        'handler must receive exact { email_id: 202 } once without extra fields',
       );
     }, 5_000);
   });
 
-  it('T02-03: always-failing handler moves job to email.process.dead preserving email_id', async () => {
+  it('T02-03 & A: always-failing handler moves job to dead-letter, sanitizes sensitive errors, preserves valid code', async () => {
     isolated = await createMigratedHandle();
     bossService = new BossService(isolated.handle);
     await bossService.start();
@@ -177,40 +281,90 @@ describe('BossService (T02-01, T02-02, T02-03, T02-06)', () => {
       sql`UPDATE pgboss.queue SET retry_limit = 0 WHERE name = ${QUEUES.EMAIL_PROCESS}`,
     );
 
+    const sentinel = 'SENTINEL_SENSITIVE_BODY_991122';
     const attempts: number[] = [];
+
     await bossService.work(QUEUES.EMAIL_PROCESS, (data) => {
       attempts.push(data.email_id);
+      if (data.email_id === 777) {
+        const sensitiveErr = Object.assign(new Error(`Sensitive leak: ${sentinel}`), {
+          query: `SELECT '${sentinel}'`,
+          params: [sentinel],
+          cause: new Error(`cause ${sentinel}`),
+        });
+        return Promise.reject(sensitiveErr);
+      }
       return Promise.reject(new Error('PROCESS_FAILED'));
     });
 
     await isolated.handle.db.transaction(async (tx) => {
       await bossService!.enqueueEmail(tx, 777);
+      await bossService!.enqueueEmail(tx, 778);
     });
 
     await vi.waitFor(
       async () => {
         const failedRes = await isolated!.handle.db.execute(
-          sql`SELECT state FROM pgboss.job WHERE name = ${QUEUES.EMAIL_PROCESS}`,
+          sql`SELECT COUNT(*)::int AS count FROM pgboss.job WHERE name = ${QUEUES.EMAIL_PROCESS} AND state = 'failed'`,
         );
-        const states = extractRows<{ state?: unknown }>(failedRes).map((r) => r.state);
-        expectSafe(states.includes('failed'), 'original email.process job must reach failed state');
+        const failedCount = Number(extractRows<{ count?: unknown }>(failedRes)[0]?.count ?? -1);
+        expectSafe(failedCount === 2, 'both jobs must reach failed state');
       },
-      { timeout: 5_000, interval: 50 },
+      { timeout: 10_000, interval: 50 },
     );
 
+    const origRes = await isolated.handle.db.execute(
+      sql`SELECT data, output, source_output FROM pgboss.job WHERE name = ${QUEUES.EMAIL_PROCESS}`,
+    );
     const deadRes = await isolated.handle.db.execute(
-      sql`SELECT data FROM pgboss.job WHERE name = ${QUEUES.EMAIL_PROCESS_DEAD}`,
+      sql`SELECT data, output, source_output FROM pgboss.job WHERE name = ${QUEUES.EMAIL_PROCESS_DEAD}`,
     );
-    const deadRows = extractRows<{ data?: unknown }>(deadRes);
-    const deadData = deadRows[0]?.data as { email_id?: unknown } | undefined;
+
+    const origRows = extractRows<{
+      data?: { email_id?: unknown };
+      output?: { message?: unknown };
+      source_output?: unknown;
+    }>(origRes);
+    const deadRows = extractRows<{
+      data?: { email_id?: unknown };
+      output?: unknown;
+      source_output?: { message?: unknown };
+    }>(deadRes);
+
+    expectSafe(deadRows.length === 2, 'both failed jobs must move to email.process.dead');
+    expectSafe(attempts.length === 2, 'each job must be attempted once when retryLimit is 0');
+
+    const serializedAll = JSON.stringify({ origRows, deadRows });
     expectSafe(
-      deadRows.length === 1 && deadData?.email_id === 777,
-      'failed job must be moved to email.process.dead with { email_id: 777 }',
+      !serializedAll.includes(sentinel),
+      'output and source_output in both queues must never contain sentinel text',
     );
-    expectSafe(attempts.length === 1, 'handler must be attempted once when retryLimit is 0');
+
+    const orig777 = origRows.find((r) => r.data?.email_id === 777);
+    const dead777 = deadRows.find((r) => r.data?.email_id === 777);
+    expectSafe(
+      orig777?.output?.message === 'JOB_FAILED' && dead777?.source_output?.message === 'JOB_FAILED',
+      'non-code handler error must be normalized to JOB_FAILED in output and source_output',
+    );
+    expectSafe(
+      isExactEmailPayload(dead777?.data, 777),
+      'dead-letter job 777 must preserve exact { email_id: 777 }',
+    );
+
+    const orig778 = origRows.find((r) => r.data?.email_id === 778);
+    const dead778 = deadRows.find((r) => r.data?.email_id === 778);
+    expectSafe(
+      orig778?.output?.message === 'PROCESS_FAILED' &&
+        dead778?.source_output?.message === 'PROCESS_FAILED',
+      'valid error code PROCESS_FAILED must be preserved in output and source_output',
+    );
+    expectSafe(
+      isExactEmailPayload(dead778?.data, 778),
+      'dead-letter job 778 must preserve exact { email_id: 778 }',
+    );
   });
 
-  it('T02-06: pre-existing email.process with retryLimit 1 is updated across two BossService starts', async () => {
+  it('T02-06: updates skewed email.process config on first start AND again after re-skewing before second start', async () => {
     isolated = await createMigratedHandle();
 
     const preBoss = new PgBoss(isolated.handle.bossOptions());
@@ -228,31 +382,33 @@ describe('BossService (T02-01, T02-02, T02-03, T02-06)', () => {
 
     const firstBoss = new BossService(isolated.handle);
     await firstBoss.start();
-    await firstBoss.stop();
+    try {
+      const afterFirst = await readQueueConfig(isolated.handle);
+      expectSafe(
+        hasExpectedQueueConfig(afterFirst),
+        'first BossService.start() must update email.process queue options',
+      );
+    } finally {
+      await firstBoss.stop();
+    }
+
+    await isolated.handle.db.execute(
+      sql`UPDATE pgboss.queue
+          SET retry_limit = 2,
+              retry_delay = 5,
+              retry_backoff = false,
+              expire_seconds = 120,
+              dead_letter = NULL
+          WHERE name = ${QUEUES.EMAIL_PROCESS}`,
+    );
 
     bossService = new BossService(isolated.handle);
     await bossService.start();
 
-    const queueRes = await isolated.handle.db.execute(
-      sql`SELECT retry_limit, retry_delay, retry_backoff, expire_seconds, dead_letter
-          FROM pgboss.queue
-          WHERE name = ${QUEUES.EMAIL_PROCESS}`,
-    );
-    const row = extractRows<{
-      retry_limit?: unknown;
-      retry_delay?: unknown;
-      retry_backoff?: unknown;
-      expire_seconds?: unknown;
-      dead_letter?: unknown;
-    }>(queueRes)[0];
-
+    const afterSecond = await readQueueConfig(isolated.handle);
     expectSafe(
-      row?.retry_limit === 5 &&
-        row?.retry_delay === 30 &&
-        row?.retry_backoff === true &&
-        row?.expire_seconds === 300 &&
-        row?.dead_letter === QUEUES.EMAIL_PROCESS_DEAD,
-      'email.process queue must be updated to retryLimit=5, retryDelay=30, retryBackoff=true, expireInSeconds=300, deadLetter=email.process.dead',
+      hasExpectedQueueConfig(afterSecond),
+      'second BossService.start() must re-apply email.process queue options',
     );
   });
 
@@ -271,7 +427,7 @@ describe('BossService (T02-01, T02-02, T02-03, T02-06)', () => {
       return Promise.resolve();
     });
 
-    const internalBoss = (bossService as unknown as { boss: PgBoss }).boss;
+    const internalBoss = (bossService as unknown as { instance: PgBoss }).instance;
     await internalBoss.send(QUEUES.EMAIL_PROCESS, { wrong: true });
 
     await vi.waitFor(
@@ -282,7 +438,7 @@ describe('BossService (T02-01, T02-02, T02-03, T02-06)', () => {
         const rows = extractRows<{ state?: unknown; output?: unknown }>(res);
         expectSafe(rows[0]?.state === 'failed', 'malformed job must fail');
       },
-      { timeout: 5_000, interval: 50 },
+      { timeout: 10_000, interval: 50 },
     );
 
     const res = await isolated.handle.db.execute(
@@ -297,26 +453,343 @@ describe('BossService (T02-01, T02-02, T02-03, T02-06)', () => {
     );
   });
 
-  it('logs pg-boss error events using only sqlStateOf without crashing', async () => {
+  it('B: logs pg-boss plain error objects using SQLSTATE and masks non-SQLSTATE / raw messages', async () => {
     const warn = vi.spyOn(ConsoleLogger.prototype, 'warn').mockImplementation(() => undefined);
     isolated = await createMigratedHandle();
     bossService = new BossService(isolated.handle);
     await bossService.start();
 
-    const internalBoss = (bossService as unknown as { boss: PgBoss }).boss;
+    const internalBoss = (bossService as unknown as { instance: PgBoss }).instance;
     const dbErr = new pg.DatabaseError('sensitive-connection-detail', 100, 'error');
     dbErr.code = '57P01';
     internalBoss.emit('error', dbErr);
-    internalBoss.emit('error', new Error('raw-socket-detail'));
+    // pg-boss wraps DB errors into plain objects: { ...err, message, stack, queue, worker }
+    internalBoss.emit('error', {
+      severity: 'ERROR',
+      code: '42501',
+      message: 'permission-denied-secret-detail',
+      queue: QUEUES.EMAIL_PROCESS,
+      worker: 'worker-1',
+    } as unknown as Error);
+    internalBoss.emit('error', {
+      code: 'EPIPE',
+      message: 'write-epipe-secret-detail',
+      queue: QUEUES.EMAIL_PROCESS,
+    } as unknown as Error);
 
     const logged = warn.mock.calls.map((call) => call.map(String).join(' ')).join('\n');
     expectSafe(
-      logged.includes('code=57P01') && logged.includes('code=UNKNOWN'),
-      'pg-boss error listener must log SQLSTATE and UNKNOWN',
+      logged.includes('code=57P01') &&
+        logged.includes('code=42501') &&
+        logged.includes('code=UNKNOWN'),
+      'pg-boss error listener must log 57P01, 42501 (plain object), and UNKNOWN (EPIPE)',
     );
     expectSafe(
-      !logged.includes('sensitive-connection-detail') && !logged.includes('raw-socket-detail'),
-      'pg-boss error listener must never log raw error messages',
+      !logged.includes('sensitive-connection-detail') &&
+        !logged.includes('permission-denied-secret-detail') &&
+        !logged.includes('write-epipe-secret-detail') &&
+        !logged.includes('EPIPE'),
+      'pg-boss error listener must never log raw error messages or Node error codes',
     );
+  });
+
+  describe('C: BossService start/stop lifecycle matrix', () => {
+    const fakeDbHandle = (): DbHandle =>
+      ({
+        bossOptions: () => ({ connectionString: 'postgres://vpm:unused@127.0.0.1:1/vpm_unused' }),
+      }) as unknown as DbHandle;
+
+    it('C-row1: stop() before start() is a no-op and subsequent start() throws BOSS_STOPPING', async () => {
+      const startSpy = vi.spyOn(PgBoss.prototype, 'start');
+      const stopSpy = vi.spyOn(PgBoss.prototype, 'stop');
+      const svc = new BossService(fakeDbHandle());
+
+      await svc.stop();
+      expectSafe(startSpy.mock.calls.length === 0, 'PgBoss.start must not be called');
+      expectSafe(stopSpy.mock.calls.length === 0, 'PgBoss.stop must not be called');
+
+      let startErr: unknown;
+      try {
+        await svc.start();
+      } catch (err) {
+        startErr = err;
+      }
+      expectSafe(
+        startErr instanceof Error && startErr.message === 'BOSS_STOPPING',
+        'start() after stop() must reject with BOSS_STOPPING',
+      );
+    });
+
+    it('C-row3a: stop() during PgBoss.start() stops the SAME instance and waits for it before resolving', async () => {
+      const startEntered = createDeferred<void>();
+      const startRelease = createDeferred<void>();
+      const stopEntered = createDeferred<void>();
+      const stopRelease = createDeferred<void>();
+
+      const createQueueSpy = vi.spyOn(PgBoss.prototype, 'createQueue').mockResolvedValue(undefined);
+
+      const startSpy = vi.spyOn(PgBoss.prototype, 'start').mockImplementation(async function (
+        this: PgBoss,
+      ) {
+        startEntered.resolve();
+        await startRelease.promise;
+        return this;
+      });
+      const stopSpy = vi.spyOn(PgBoss.prototype, 'stop').mockImplementation(async () => {
+        stopEntered.resolve();
+        await stopRelease.promise;
+      });
+
+      const svc = new BossService(fakeDbHandle());
+      const startP = svc.start();
+      startP.catch(() => undefined);
+      await startEntered.promise;
+
+      // While starting, work/enqueueEmail must still throw BOSS_NOT_STARTED
+      let notStartedErr: unknown;
+      try {
+        await svc.work(QUEUES.EMAIL_PROCESS, () => Promise.resolve());
+      } catch (err) {
+        notStartedErr = err;
+      }
+      expectSafe(
+        notStartedErr instanceof Error && notStartedErr.message === 'BOSS_NOT_STARTED',
+        'work() during start() must reject with BOSS_NOT_STARTED',
+      );
+
+      let stopSettled = false;
+      const stopP = svc.stop().then(() => {
+        stopSettled = true;
+      });
+
+      startRelease.resolve();
+      await Promise.race([stopEntered.promise, stopP]);
+      expectSafe(
+        stopSpy.mock.instances[0] === startSpy.mock.instances[0] &&
+          startSpy.mock.instances[0] !== undefined,
+        'stop() must run on the exact same PgBoss instance created by start()',
+      );
+      expectSafe(!stopSettled, 'stop() must wait until PgBoss.stop() finishes');
+      expectSafe(
+        createQueueSpy.mock.calls.length === 0,
+        'createQueue must not run after stop() was requested during PgBoss.start()',
+      );
+
+      stopRelease.resolve();
+      await stopP;
+      expectSafe(stopSettled, 'stop() must resolve once PgBoss.stop() completes');
+
+      let startErr: unknown;
+      try {
+        await startP;
+      } catch (err) {
+        startErr = err;
+      }
+      expectSafe(
+        startErr instanceof Error && startErr.message === 'BOSS_STOPPING',
+        'in-flight start() aborted by stop() must reject with BOSS_STOPPING',
+      );
+    });
+
+    it('C-row3b: error during PgBoss.start() stops same instance with graceful:false and rethrows', async () => {
+      let stopOpts: unknown;
+      const boom = new Error('START_BOOM');
+
+      const startSpy = vi.spyOn(PgBoss.prototype, 'start').mockRejectedValue(boom);
+      const stopSpy = vi.spyOn(PgBoss.prototype, 'stop').mockImplementation((opts?: unknown) => {
+        stopOpts = opts;
+        return Promise.resolve();
+      });
+
+      const svc = new BossService(fakeDbHandle());
+      let caught: unknown;
+      try {
+        await svc.start();
+      } catch (err) {
+        caught = err;
+      }
+
+      expectSafe(caught === boom, 'start() must rethrow the original PgBoss.start() error');
+      expectSafe(
+        stopSpy.mock.instances[0] === startSpy.mock.instances[0] &&
+          startSpy.mock.instances[0] !== undefined,
+        'failed PgBoss.start() must stop the exact same PgBoss instance',
+      );
+      expectSafe(
+        (stopOpts as { graceful?: unknown } | undefined)?.graceful === false,
+        'failed PgBoss.start() must clean up with graceful: false',
+      );
+    });
+
+    it('C-row4a: stop() during createQueue stops the SAME instance and waits before resolving', async () => {
+      const queueEntered = createDeferred<void>();
+      const queueRelease = createDeferred<void>();
+      const stopEntered = createDeferred<void>();
+      const stopRelease = createDeferred<void>();
+
+      const startSpy = vi.spyOn(PgBoss.prototype, 'start').mockImplementation(function (
+        this: PgBoss,
+      ) {
+        return Promise.resolve(this);
+      });
+      vi.spyOn(PgBoss.prototype, 'createQueue').mockImplementation(async () => {
+        queueEntered.resolve();
+        await queueRelease.promise;
+      });
+      const updateQueueSpy = vi.spyOn(PgBoss.prototype, 'updateQueue').mockResolvedValue(undefined);
+      const stopSpy = vi.spyOn(PgBoss.prototype, 'stop').mockImplementation(async () => {
+        stopEntered.resolve();
+        await stopRelease.promise;
+      });
+
+      const svc = new BossService(fakeDbHandle());
+      const startP = svc.start();
+      startP.catch(() => undefined);
+      await queueEntered.promise;
+
+      let stopSettled = false;
+      const stopP = svc.stop().then(() => {
+        stopSettled = true;
+      });
+
+      queueRelease.resolve();
+      await Promise.race([stopEntered.promise, stopP]);
+      expectSafe(
+        stopSpy.mock.instances[0] === startSpy.mock.instances[0] &&
+          startSpy.mock.instances[0] !== undefined,
+        'stop() during createQueue must stop the exact same PgBoss instance',
+      );
+      expectSafe(!stopSettled, 'stop() must wait until PgBoss.stop() finishes');
+      expectSafe(
+        updateQueueSpy.mock.calls.length === 0,
+        'updateQueue must not run after stop() was requested during createQueue',
+      );
+
+      stopRelease.resolve();
+      await stopP;
+      expectSafe(stopSettled, 'stop() must resolve after PgBoss.stop() completes');
+    });
+
+    it('C-row4b: error during createQueue stops same instance with graceful:false and rethrows', async () => {
+      let stopOpts: unknown;
+      const queueBoom = new Error('QUEUE_BOOM');
+
+      const startSpy = vi.spyOn(PgBoss.prototype, 'start').mockImplementation(function (
+        this: PgBoss,
+      ) {
+        return Promise.resolve(this);
+      });
+      vi.spyOn(PgBoss.prototype, 'createQueue').mockRejectedValue(queueBoom);
+      const stopSpy = vi.spyOn(PgBoss.prototype, 'stop').mockImplementation((opts?: unknown) => {
+        stopOpts = opts;
+        return Promise.resolve();
+      });
+
+      const svc = new BossService(fakeDbHandle());
+      let caught: unknown;
+      try {
+        await svc.start();
+      } catch (err) {
+        caught = err;
+      }
+
+      expectSafe(caught === queueBoom, 'start() must rethrow createQueue error');
+      expectSafe(
+        stopSpy.mock.instances[0] === startSpy.mock.instances[0] &&
+          startSpy.mock.instances[0] !== undefined,
+        'failed createQueue must stop the exact same PgBoss instance',
+      );
+      expectSafe(
+        (stopOpts as { graceful?: unknown } | undefined)?.graceful === false,
+        'failed createQueue must clean up with graceful: false',
+      );
+    });
+
+    it('C-row6: concurrent and repeated stop() share one promise; start() while stopping/stopped throws BOSS_STOPPING', async () => {
+      const stopEntered = createDeferred<void>();
+      const stopRelease = createDeferred<void>();
+
+      vi.spyOn(PgBoss.prototype, 'start').mockImplementation(function (this: PgBoss) {
+        return Promise.resolve(this);
+      });
+      vi.spyOn(PgBoss.prototype, 'createQueue').mockResolvedValue(undefined);
+      vi.spyOn(PgBoss.prototype, 'updateQueue').mockResolvedValue(undefined);
+      const stopSpy = vi.spyOn(PgBoss.prototype, 'stop').mockImplementation(async () => {
+        stopEntered.resolve();
+        await stopRelease.promise;
+      });
+
+      const svc = new BossService(fakeDbHandle());
+      await svc.start();
+
+      const stopP1 = svc.stop();
+      const stopP2 = svc.stop();
+      expectSafe(stopP1 === stopP2, 'concurrent stop() calls must share the exact same promise');
+
+      await stopEntered.promise;
+
+      let startWhileStoppingErr: unknown;
+      try {
+        await svc.start();
+      } catch (err) {
+        startWhileStoppingErr = err;
+      }
+      expectSafe(
+        startWhileStoppingErr instanceof Error && startWhileStoppingErr.message === 'BOSS_STOPPING',
+        'start() while stopping must reject with BOSS_STOPPING',
+      );
+
+      stopRelease.resolve();
+      await stopP1;
+
+      const stopP3 = svc.stop();
+      expectSafe(stopP3 === stopP1, 'stop() after stopped must return the same promise');
+      expectSafe(stopSpy.mock.calls.length === 1, 'PgBoss.stop() must only be called once');
+
+      let startAfterStoppedErr: unknown;
+      try {
+        await svc.start();
+      } catch (err) {
+        startAfterStoppedErr = err;
+      }
+      expectSafe(
+        startAfterStoppedErr instanceof Error && startAfterStoppedErr.message === 'BOSS_STOPPING',
+        'start() after stopped must reject with BOSS_STOPPING',
+      );
+    });
+  });
+
+  describe.skipIf(!HAS_POSTGRES)('F (PostgreSQL): application_name override', () => {
+    it('pg-boss connects with application_name=vpm-worker-jobs even when DATABASE_URL sets application_name=x', async () => {
+      isolated = await createMigratedHandle({ application_name: 'x' });
+      bossService = new BossService(isolated.handle);
+      await bossService.start();
+
+      const admin = new pg.Client({ connectionString: process.env['TEST_DATABASE_URL']! });
+      await admin.connect();
+      try {
+        await vi.waitFor(
+          async () => {
+            const res = await admin.query<{ application_name: string; count: number }>(
+              `SELECT application_name, COUNT(*)::int AS count
+               FROM pg_stat_activity
+               WHERE datname = $1 AND pid <> pg_backend_pid()
+               GROUP BY application_name`,
+              [isolated!.dbName!],
+            );
+            const hasWorkerJobs = res.rows.some(
+              (r) => r.application_name === 'vpm-worker-jobs' && r.count >= 1,
+            );
+            expectSafe(
+              hasWorkerJobs,
+              'pg_stat_activity must show pg-boss connection with application_name=vpm-worker-jobs',
+            );
+          },
+          { timeout: 10_000, interval: 100 },
+        );
+      } finally {
+        await admin.end();
+      }
+    });
   });
 });
