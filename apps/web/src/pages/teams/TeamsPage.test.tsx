@@ -662,7 +662,9 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       expectSafe(leadInput !== undefined, 'Team lead field must be present');
       const leadWrapper = leadInput?.closest('.mantine-InputWrapper-root');
       const alerts = dialog.querySelectorAll('[role="alert"]');
-      const formStack = dialog.querySelector('form > div');
+      // form > phần cuộn > cột nội dung
+      const formStack = dialog.querySelector('form > div > div');
+      expectSafe(formStack !== null, 'Dialog content stack must be present');
 
       if (placement === 'lead_field') {
         expectSafe(
@@ -693,10 +695,12 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         );
       } else {
         // 409 CONFLICT -> top generalError alert inside FormModalShell, NOT on lead field
-        const firstChild = formStack?.firstElementChild;
+        const region = formStack?.firstElementChild;
+        const firstAlert = region?.firstElementChild;
         expectSafe(
-          firstChild?.getAttribute('role') === 'alert' &&
-            (firstChild.textContent ?? '').includes(expectedText),
+          region?.getAttribute('data-testid') === 'form-modal-notice' &&
+            firstAlert?.getAttribute('role') === 'alert' &&
+            (firstAlert.textContent ?? '').includes(expectedText),
           '409 CONFLICT must render in top general alert banner',
         );
         expectSafe(

@@ -1,6 +1,6 @@
 import { Button, Group, Modal, Stack } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import type { FormEvent, ReactNode } from 'react';
+import { useLayoutEffect, useRef, type FormEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { tokens } from '../../theme/tokens.gen';
 import { AdminAlert } from './AdminAlert';
@@ -13,6 +13,8 @@ export interface FormModalShellProps {
   cancelLabel: string;
   submitDisabled?: boolean;
   generalError?: string | null;
+  /** Cảnh báo sinh ra khi lưu (xung đột, lưu dở dang). Không có thì truyền `null`. */
+  notice?: ReactNode;
   onClose: () => void;
   onSubmit: () => void;
   children: ReactNode;
@@ -27,6 +29,7 @@ export function FormModalShell({
   cancelLabel,
   submitDisabled = false,
   generalError = null,
+  notice = null,
   onClose,
   onSubmit,
   children,
@@ -35,6 +38,25 @@ export function FormModalShell({
   const { t } = useTranslation('common');
   const isDesktop = useMediaQuery('(min-width: 48em)', false, {
     getInitialValueInEffect: false,
+  });
+
+  const noticeRef = useRef<HTMLDivElement>(null);
+  const wasSubmittingRef = useRef(false);
+
+  // Hộp dài: người dùng bấm Lưu ở cuối, cảnh báo hiện ở đầu. Chỉ dời ở đúng lần dựng vừa lưu xong,
+  // nên chạy sau mọi lần dựng thay vì theo danh sách phụ thuộc.
+  useLayoutEffect(() => {
+    const justSettled = wasSubmittingRef.current && !isSubmitting;
+    wasSubmittingRef.current = isSubmitting;
+    const region = noticeRef.current;
+    if (!opened || !justSettled || region === null) {
+      return;
+    }
+    region.focus({ preventScroll: true });
+    // jsdom không có hàm này.
+    if ('scrollIntoView' in region) {
+      region.scrollIntoView({ block: 'center' });
+    }
   });
 
   const handleFormSubmit = (event: FormEvent<HTMLFormElement>) => {
@@ -116,7 +138,12 @@ export function FormModalShell({
           }
         >
           <Stack gap="md">
-            {generalError ? <AdminAlert variant="danger">{generalError}</AdminAlert> : null}
+            {Boolean(generalError) || Boolean(notice) ? (
+              <Stack gap="md" ref={noticeRef} tabIndex={-1} data-testid="form-modal-notice">
+                {generalError ? <AdminAlert variant="danger">{generalError}</AdminAlert> : null}
+                {notice}
+              </Stack>
+            ) : null}
             {children}
           </Stack>
         </div>

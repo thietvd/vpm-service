@@ -400,6 +400,24 @@ describe.each([HOURS, HOLIDAYS])('SLA-02 vòng đời xung đột của hộp $n
     expect(server.writes).toHaveLength(1);
   });
 
+  it('KH-9: gặp 409 thì tiêu điểm ở cảnh báo, đóng hộp thì vẫn theo useReturnFocus của màn', async () => {
+    await conflict();
+    const region = screen.queryByTestId('form-modal-notice');
+    expectSafe(
+      region !== null && region.contains(screen.getByTestId('stale-load-latest')),
+      'Khối xung đột phải nằm trong vùng cảnh báo',
+    );
+    expectSafe(document.activeElement === region, 'Gặp 409 thì tiêu điểm phải ở vùng cảnh báo');
+    await loadLatest();
+    fireEvent.click(button('Hủy'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    // Ca này mở hộp mà nút trên dòng không nhận tiêu điểm, nên hook của màn chọn tiêu đề.
+    expectSafe(
+      document.activeElement === screen.getByRole('heading', { level: 1 }),
+      'Đóng hộp thì tiêu điểm phải về tiêu đề màn',
+    );
+  });
+
   it('11-16.8: GET tải bản mới trả 403 thì đóng hộp, bỏ nháp', async () => {
     const { server } = await conflict();
     server.nextGets.push(() => Promise.reject(new ApiRequestError(403, 'FORBIDDEN', 'raw denied')));

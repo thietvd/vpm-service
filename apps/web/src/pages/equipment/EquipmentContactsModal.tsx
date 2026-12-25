@@ -1,4 +1,4 @@
-import { Button,Group, Pagination, Stack, Text, TextInput } from '@mantine/core';
+import { Button, Group, Pagination, Stack, Text, TextInput } from '@mantine/core';
 import { IconPlus, IconSearch, IconTrash } from '@tabler/icons-react';
 import type {
   ContactDto,
@@ -183,12 +183,11 @@ export function EquipmentContactsModal({
       generalError={
         conflict === null && submitError !== null ? translateApiError(t, submitError) : null
       }
+      notice={conflict !== null ? <ConflictAlert latest={conflict} onLoad={loadLatest} /> : null}
       size="lg"
       onClose={onClose}
       onSubmit={handleSubmit}
     >
-      {conflict !== null ? <ConflictAlert latest={conflict} onLoad={loadLatest} /> : null}
-
       <Stack gap="xs">
         <Text fw={600}>{t('equipment-form:contacts.selected', { count: selected.size })}</Text>
         {selected.size === 0 ? (

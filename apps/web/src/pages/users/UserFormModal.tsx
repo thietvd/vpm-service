@@ -450,6 +450,26 @@ export function UserFormModal({
       cancelLabel={t('users:users.actions.cancel')}
       submitDisabled={draft === null || (isEdit && (baseStatus !== 'ready' || hasConflict))}
       generalError={generalError}
+      notice={
+        hasConflict ? (
+          <AdminAlert
+            variant="warning"
+            action={
+              <Button
+                type="button"
+                variant="default"
+                className="vpm-touch-control"
+                disabled={settledUser === undefined}
+                onClick={loadLatest}
+              >
+                {t('users:users.actions.loadLatest')}
+              </Button>
+            }
+          >
+            {t('users:users.form.conflict')}
+          </AdminAlert>
+        ) : null
+      }
       size="lg"
       onClose={onClose}
       onSubmit={handleSubmit}
@@ -469,25 +489,6 @@ export function UserFormModal({
           }
         >
           {t('users:users.form.baseNotReady')}
-        </AdminAlert>
-      ) : null}
-
-      {hasConflict ? (
-        <AdminAlert
-          variant="warning"
-          action={
-            <Button
-              type="button"
-              variant="default"
-              className="vpm-touch-control"
-              disabled={settledUser === undefined}
-              onClick={loadLatest}
-            >
-              {t('users:users.actions.loadLatest')}
-            </Button>
-          }
-        >
-          {t('users:users.form.conflict')}
         </AdminAlert>
       ) : null}
 
