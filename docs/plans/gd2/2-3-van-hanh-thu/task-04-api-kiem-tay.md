@@ -1,0 +1,90 @@
+# Task 04 – API kiểm tay kết quả đọc thư
+
+**Đọc trước:** [phần chung](README.md) K8, câu hỏi Q1–Q3, Q5; đặc tả FR-M5-09, D28, D39; thiết kế bộ đọc email §10, §12.2; [phần chung](../2-2-man-hinh-email/README.md) (K2, thứ tự khóa) và [Task 02](../2-2-man-hinh-email/task-02-api-doc-thu.md) đợt 2.2.
+
+## Phạm vi
+
+| Tệp | Việc |
+|---|---|
+| `packages/shared/src/schemas/email-review.ts` (mới), `index.ts`, `api.ts` | Hằng số, schema, DTO, mã `EMAIL_READING_CHANGED` |
+| `apps/api/src/modules/m5-tickets/email/schema.ts`, `migrations/` | Bảng `email_review` |
+| `email/email-review.service.ts`, `email-reviews.controller.ts` (mới), `email-api.module.ts` | Ba API |
+| `m1-platform/core/audit-diff.ts`, `audit.controller.ts`, `audit.json`, `audit-entities.ts` | `email_review`: không ghi `version`; che như `email_message` |
+| `docs/dac-ta-he-thong-vpm.md` 9.2; `docs/thiet-ke/bo-doc-email.md` §10, §12.1 | API, bảng, cách tính |
+
+Không làm: nhập tệp iService; tự động so với nguồn khác; kiểm thư `Arrived`, `Pending Arrival`, `Close`.
+
+## Hợp đồng riêng
+
+```ts
+export const REVIEW_FIELDS = ['reference_no', 'equipment', 'fault_start_time', 'fault_description', 'tower', 'contact', 'lifecycle'] as const;
+export type ReviewField = (typeof REVIEW_FIELDS)[number];
+export const REQUIRED_REVIEW_FIELDS = ['reference_no', 'equipment', 'fault_start_time', 'fault_description', 'tower'] as const;
+export const REVIEW_TARGET = 0.97;
+export const REVIEW_LINES = ['CRS', 'VTM', 'CDM'] as const;
+
+export const saveEmailReviewSchema;       // strictObject { base_version: số nguyên >= 0 (0 = chưa kiểm), reading_hash: 64 ký tự hex thường, correct: strictObject đủ 7 khóa boolean, note: 1–500 ký tự hoặc null }
+export const listEmailReviewsQuerySchema; // pageQuery + line (mặc định 'CRS'), status ('TODO' | 'DONE' | 'STALE', mặc định 'TODO'), from, to (YYYY-MM-DD, +07:00, tính cả ngày cuối, tối đa 366 ngày)
+export const emailReviewSummaryQuerySchema;   // line, from, to như trên
+
+export interface EmailReviewItemDto {
+  email: EmailListItemDto;
+  reading: { reference_no: string | null; equipment: EmailEquipmentDto | null; fault_start_time: string | null; fault_description: string; tower: 'LEFT' | 'RIGHT'; tower_inferred: boolean; contact: { name: string; phone: string; source: 'EMAIL' | 'DANH_BA' } | null; lifecycle: string | null };
+  reading_hash: string;
+  review: { version: number; stale: boolean; correct: Record<ReviewField, boolean>; note: string | null; reviewed_by: { id: number; full_name: string } | null; reviewed_at: string } | null;
+}
+export interface EmailReviewSummaryDto {
+  line: (typeof REVIEW_LINES)[number]; from: string; to: string;
+  total: number; reviewed: number; stale: number; unreviewed: number;      // total = reviewed + stale + unreviewed
+  unmatched: number;                                                        // thư giao chưa khớp máy trong kỳ
+  fields: { field: ReviewField; required: boolean; correct: number; wrong: number; rate: number | null }[];   // đủ 7, đúng thứ tự
+  meets_target: boolean | null;                                             // null khi reviewed = 0
+}
+export function readingHashInput(r: EmailReviewItemDto['reading']): string;  // chuỗi JSON mảng, thứ tự cố định
+
+class EmailReviewService {
+  list(q: ListEmailReviewsQuery, caller: WriteCaller): Promise<Page<EmailReviewItemDto>>;
+  summary(q: EmailReviewSummaryQuery, caller: WriteCaller): Promise<EmailReviewSummaryDto>;
+  save(emailId: number, input: SaveEmailReviewInput, caller: WriteCaller): Promise<EmailReviewItemDto>;
+}
+```
+
+**Bảng `email_review`:** `email_id` (khóa chính, FK `email_message`), `reading_hash` text not null, `correct` jsonb not null, `note` text null, `version` integer not null `>= 1`, `reviewed_by` FK `user`, `reviewed_at`, `created_at`, `updated_at` not null.
+
+**Thư cần kiểm:** `state = 'DA_PHAN_TICH'`; `step` là `Assigned` hoặc `In Progress`; `parsed.enrich.equipment_line` bằng `line`; `received_at` trong khoảng; trong phạm vi người xem. Dùng **máy do máy đọc khớp** (`equipment_id`), không dùng máy chọn tay, vì đang chấm bản máy đọc.
+
+**`unmatched`:** thư giao trong khoảng và trong phạm vi, `HANG_DOI_TAY` với lý do `KHONG_TIM_THAY_THIET_BI`, `NHIEU_THIET_BI`, `KHAC_KHACH_HANG`. Không biết dòng máy nên đếm chung, không cộng vào tỷ lệ; màn phải hiện số này cạnh tỷ lệ, vì chúng là thư đọc chưa thành công.
+
+**Dấu vân tay:** SHA-256 hex của `readingHashInput`. `equipment` góp bằng `id`, không góp tên hay trạm. `fault_start_time` theo ISO UTC. `STALE` khi `reading_hash` lưu khác dấu vân tay hiện tại, hoặc thư không còn thuộc nhóm cần kiểm **thì không hiện và không đếm**. Tính ở máy chủ khi đọc; lọc `status` cần dấu vân tay nên đọc tối đa 5 000 thư trong khoảng rồi lọc trong bộ nhớ, vượt thì 400 `VALIDATION_FAILED` yêu cầu thu hẹp khoảng ngày.
+
+**`save`**, trong `runAdminTx`: `verifyWriterInTx(…, 'email.handle')` → `requireVisible` → khóa `[5001, customer_id]` → `requireVisible` lần nữa → thư không thuộc nhóm cần kiểm: 422 `EMAIL_STATE_NOT_ALLOWED` → `base_version` khác `version` hiện có (chưa có là 0): 409 `STALE_VERSION` → `reading_hash` khác dấu vân tay hiện tại: 409 `EMAIL_READING_CHANGED` → giống hệt bản đang lưu và không cũ thì trả bản hiện tại → ghi, `version + 1`, nhật ký `entity = 'email_review'`, `note` ghi `'***'`.
+
+**Tỷ lệ:** chỉ trên thư `reviewed` (có kết quả, không cũ). `rate = correct / (correct + wrong)`, không làm tròn. `meets_target`: **mọi** trường bắt buộc có `rate >= 0.97`. Hiện `rate` làm tròn **xuống** một chữ số thập phân để 96,96% không thành 97%.
+
+## Tiêu chí đạt
+
+| ID | Ca | Khẳng định | Bỏ gì để đỏ |
+|---|---|---|---|
+| T04-01 | Thư giao CRS, VTM, `Arrived` của CRS, CRS không khớp máy, CRS `BO_QUA`, hai thư ở biên ngày `+07:00` | Đúng tập id theo `line`; `unmatched` 1 | Bỏ từng điều kiện |
+| T04-02 | `COORD` trạm A, "Tất cả trạm"; thư máy trạm B | Không thấy ở cả ba API; 404 khi lưu; `total`, `unmatched` không đếm | Bỏ phạm vi ở từng API |
+| T04-03 | Thư máy đọc ở trạm A, máy chọn tay ở trạm B | Phạm vi theo K2 đợt 2.2; `reading.equipment` vẫn là máy đọc | Dùng máy chọn tay |
+| T04-04 | Lưu lần đầu với `base_version` 0; lưu lại cùng nội dung; sửa một trường | `version` 1; vẫn 1, không thêm nhật ký; 2 | Bỏ so nội dung |
+| T04-05 | Hai người cùng lưu lần đầu (PostgreSQL, `advisory-race.ts`) | Một 200, một 409 | Không đọc lại sau khóa |
+| T04-06 | Chạy lại thư ra `tower` khác; ra kết quả y hệt; máy đổi trạm | `STALE`, không vào tỷ lệ; vẫn `DONE`; vẫn `DONE` | Bỏ so dấu vân tay; góp trạm vào dấu vân tay |
+| T04-07 | Lưu với `reading_hash` cũ | 409 `EMAIL_READING_CHANGED`, không ghi | Bỏ kiểm |
+| T04-08 | 100 thư, trường bắt buộc đúng 97, rồi 96; trường `contact` đúng 50 | Đạt; không đạt; không ảnh hưởng | Dùng `>`; tính cả trường không bắt buộc; tính gộp |
+| T04-09 | 0 thư đã kiểm | `rate` null, `meets_target` null | Chia cho 0 |
+| T04-10 | Thiếu một khóa trong `correct`; khóa lạ; ghi chú 501 ký tự; khoảng 367 ngày; 5 001 thư (hạ giới hạn trong ca thử) | 400 | Bỏ từng quy tắc |
+| T04-11 | `ENG`; thiếu CSRF | 403; 403 | – |
+| T04-12 | Nhật ký | Không có SĐT, ghi chú; `COORD` theo trạm thấy `'***'` | Bỏ che |
+| T04-13 | `parsed`, `manual_edit`, `version` của thư sau khi lưu | Không đổi | – |
+
+## Bẫy
+
+- `reading.contact` có SĐT: không log, kiểm thử dùng `expectSafe`.
+- Dấu vân tay không được tính từ `jsonb` nguyên khối: PostgreSQL đổi thứ tự khóa.
+- `reviews` khai trước `:id`.
+
+## Bằng chứng trong PR
+
+Dòng `FAIL` của T04-01 đến 10, 12; job `api-postgres`; thời gian `list` với 2 000 thư.

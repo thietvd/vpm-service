@@ -6,7 +6,7 @@
 |---|---|---|
 | 2.1 | Đường ống xử lý thư: bảng, tiến trình nền, lưu `.eml`, lõi phân tích, khớp máy, vòng đời INC dự kiến | [2-1-duong-ong-xu-ly-thu](2-1-duong-ong-xu-ly-thu/README.md) |
 | 2.2 | API và màn hình `EM-01` đến `EM-05`, quyền email | [2-2-man-hinh-email](2-2-man-hinh-email/README.md), trừ `EM-03` (chờ tệp xuất iService mẫu) |
-| 2.3 | Nối hộp thư, giám sát, đối chiếu, triển khai | Chưa viết |
+| 2.3 | Nối hộp thư, giám sát, đối chiếu, triển khai | [2-3-van-hanh-thu](2-3-van-hanh-thu/README.md), bản nháp; chưa có phần nối hộp thư, nhập tệp iService, máy chủ (chờ thông tin) |
 | 2.4 | Chạy thử tối thiểu 2 tuần | Chưa viết |
 
 **Chủ dự án chốt 25/12/2026, đợt tương ứng đưa vào đặc tả và thiết kế:**
