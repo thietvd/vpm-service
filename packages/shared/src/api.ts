@@ -74,6 +74,9 @@ export const M3_EQUIPMENT_ERROR_CODES = [
 ] as const;
 export type M3EquipmentErrorCode = (typeof M3_EQUIPMENT_ERROR_CODES)[number];
 
+export const M5_EMAIL_ERROR_CODES = ['EMAIL_MODE_NOT_AVAILABLE', 'EMAIL_SENDER_TAKEN'] as const;
+export type M5EmailErrorCode = (typeof M5_EMAIL_ERROR_CODES)[number];
+
 export const EXCEL_IMPORT_ERROR_CODES = [
   'MISSING_COLUMN',
   'DUPLICATE_COLUMN',

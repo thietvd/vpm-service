@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { API_ERROR_CODES, pageQuerySchema, type ApiErrorBody, type Page } from '../src/index.js';
+import {
+  API_ERROR_CODES,
+  M5_EMAIL_ERROR_CODES,
+  pageQuerySchema,
+  type ApiErrorBody,
+  type Page,
+} from '../src/index.js';
 
 describe('API shared definitions', () => {
   it('defines standard error codes excluding 422 business rule codes', () => {
@@ -25,6 +31,12 @@ describe('API shared definitions', () => {
     const page: Page<string> = { total: 1, items: ['a'] };
     expect(body.code).toBe('NOT_FOUND');
     expect(page.total).toBe(1);
+  });
+
+  it('keeps the email rule codes out of API_ERROR_CODES', () => {
+    expect(M5_EMAIL_ERROR_CODES).toEqual(['EMAIL_MODE_NOT_AVAILABLE', 'EMAIL_SENDER_TAKEN']);
+    const standard: readonly string[] = API_ERROR_CODES;
+    expect(M5_EMAIL_ERROR_CODES.some((code) => standard.includes(code))).toBe(false);
   });
 
   it('defaults pageQuerySchema to page=1 and page_size=50', () => {

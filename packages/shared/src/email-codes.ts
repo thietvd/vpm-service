@@ -24,6 +24,7 @@ export const MANUAL_QUEUE_REASONS = [
   'LOAI_LOI_CAN_DUYET',
   'KHONG_TIM_THAY_THIET_BI',
   'NHIEU_THIET_BI',
+  'KHAC_KHACH_HANG',
   'XAC_THUC_THAT_BAI',
   'LOI_HE_THONG',
 ] as const;
@@ -43,3 +44,16 @@ export const TMS_STEPS = [
 ] as const;
 
 export type TmsStep = (typeof TMS_STEPS)[number];
+
+export const TICKET_WARNING_FLAGS = [
+  'MAY_KHONG_CON_SU_DUNG',
+  'THIEU_LIEN_HE',
+  'THIEU_MUC_SLA',
+  'THIEU_CHI_NHANH',
+] as const;
+
+export type TicketWarningFlag = (typeof TICKET_WARNING_FLAGS)[number];
+
+export const EMAIL_MODES = ['OFF', 'CHAY_THU', 'HO_TRO', 'TU_DONG'] as const;
+
+export type EmailMode = (typeof EMAIL_MODES)[number];
