@@ -1911,6 +1911,10 @@ describe(
               db: testApp.db,
               migrate: () => Promise.resolve(),
               close: () => Promise.resolve(),
+              pendingMigrations: () => Promise.resolve(0),
+              bossOptions: () => {
+                throw new Error('bossOptions is not available in CLI test');
+              },
             }),
           createAdminFn: () => {
             const dbErr = new Error(

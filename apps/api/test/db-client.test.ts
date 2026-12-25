@@ -121,4 +121,25 @@ describe('createDb (pg) pool error handling', () => {
     handle = await createDb({ kind: 'pg', url: UNREACHABLE_URL });
     expect(poolOf(handle).options.connectionTimeoutMillis ?? 0).toBe(0);
   });
+
+  it('passes max to the pool only when given and configures pg bossOptions', async () => {
+    handle = await createDb({ kind: 'pg', url: UNREACHABLE_URL, max: 5 });
+    expect(poolOf(handle).options.max).toBe(5);
+    expect(handle.bossOptions()).toEqual({
+      connectionString: UNREACHABLE_URL,
+      max: 3,
+      application_name: 'vpm-worker-jobs',
+    });
+    await handle.close();
+
+    handle = await createDb({ kind: 'pg', url: UNREACHABLE_URL });
+    expect(poolOf(handle).options.max).toBe(10);
+  });
+
+  it('configures pglite bossOptions with backend pglite and adapter db', async () => {
+    handle = await createDb({ kind: 'pglite' });
+    const opts = handle.bossOptions();
+    expect(opts.backend).toBe('pglite');
+    expect(typeof opts.db?.executeSql).toBe('function');
+  });
 });

@@ -1,19 +1,31 @@
-import { Global, Inject, Module, type OnApplicationShutdown } from '@nestjs/common';
+import {
+  Global,
+  Inject,
+  Module,
+  type DynamicModule,
+  type OnApplicationShutdown,
+  type Provider,
+} from '@nestjs/common';
 import { ENV, loadEnv, type Env } from '../config/env.js';
 import { createDb, type Db, type DbConfig, type DbHandle } from './client.js';
 
 export const DB = Symbol('DB');
 export const DB_HANDLE = Symbol('DB_HANDLE');
 
-function dbConfigFromEnv(env: Env): DbConfig {
+const WORKER_DB_POOL_MAX = 5;
+
+function dbConfigFromEnv(env: Env, pgMax?: number): DbConfig {
   return env.databaseUrl !== undefined
-    ? { kind: 'pg', url: env.databaseUrl }
+    ? {
+        kind: 'pg',
+        url: env.databaseUrl,
+        ...(pgMax !== undefined ? { max: pgMax } : {}),
+      }
     : { kind: 'pglite', ...(env.pgliteDir !== undefined ? { dataDir: env.pgliteDir } : {}) };
 }
 
-@Global()
-@Module({
-  providers: [
+function createDbProviders(pgMax?: number): Provider[] {
+  return [
     {
       provide: ENV,
       useFactory: (): Env => loadEnv(process.env),
@@ -21,7 +33,7 @@ function dbConfigFromEnv(env: Env): DbConfig {
     {
       provide: DB_HANDLE,
       useFactory: async (env: Env): Promise<DbHandle> =>
-        createDb(dbConfigFromEnv(env), { migrationsDir: env.migrationsDir }),
+        createDb(dbConfigFromEnv(env, pgMax), { migrationsDir: env.migrationsDir }),
       inject: [ENV],
     },
     {
@@ -29,11 +41,25 @@ function dbConfigFromEnv(env: Env): DbConfig {
       useFactory: (handle: DbHandle): Db => handle.db,
       inject: [DB_HANDLE],
     },
-  ],
+  ];
+}
+
+@Global()
+@Module({
+  providers: createDbProviders(),
   exports: [ENV, DB, DB_HANDLE],
 })
 export class DbModule implements OnApplicationShutdown {
   constructor(@Inject(DB_HANDLE) private readonly handle: DbHandle) {}
+
+  static forWorker(): DynamicModule {
+    return {
+      module: DbModule,
+      global: true,
+      providers: createDbProviders(WORKER_DB_POOL_MAX),
+      exports: [ENV, DB, DB_HANDLE],
+    };
+  }
 
   async onApplicationShutdown(): Promise<void> {
     await this.handle.close();
