@@ -156,6 +156,14 @@ function resolveCatalogCandidate(
     return byLabelEn.code;
   }
 
+  // Chỉ mở cho giới tính. Nhãn tiếng Việt của nhóm khác quản trị sửa được và có thể trùng nhau.
+  if (group === 'GENDER') {
+    const byLabelVi = items.find((item) => normalizeLookupKey(item.label_vi) === lower);
+    if (byLabelVi) {
+      return byLabelVi.code;
+    }
+  }
+
   return rawValue;
 }
 
