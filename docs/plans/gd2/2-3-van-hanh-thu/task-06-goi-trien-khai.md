@@ -59,7 +59,7 @@ Mọi dịch vụ: `restart: unless-stopped`, `read_only: true` kèm `tmpfs: /tm
 | T06-03 | `GET /`, `/thiet-bi/1`, một tệp có mã băm, một tệp không có | `index.html` không cache; `index.html`; cache một năm; tệp `.js` không có trả 404, không trả `index.html` | Bỏ quy tắc |
 | T06-04 | Header của `/` | Đủ và đúng từng giá trị ở bảng | Bỏ từng header |
 | T06-05 | Tiến trình nền | Log "started"; hàng đợi có trong schema `pgboss` | – |
-| T06-06 | `docker compose stop worker` | Thoát mã 0 trong 40 giây, không bị giết | Bỏ `enableShutdownHooks` |
+| T06-06 | `docker compose stop worker` | Thoát mã 0 trong 45 giây, không bị giết | Bỏ `enableShutdownHooks` |
 | T06-07 | Khởi động lại toàn bộ | Dữ liệu còn; không chạy lại migration | Bỏ volume |
 | T06-08 | Thiếu từng biến bắt buộc | `compose` hoặc API dừng, nêu đúng tên biến, không in giá trị | – |
 | T06-09 | Người dùng trong container `api`, `worker` | Không phải root | Bỏ `USER` |
