@@ -9,7 +9,7 @@
 | `packages/api-client/src/endpoints/email-templates.ts` (mới), `index.ts` | Năm hàm gọi |
 | `apps/web/src/queries/email-templates.ts` (mới) | `useListEmailTemplates`, `useEmailTemplate`, `useEmailTemplateMutations` |
 | `apps/web/src/pages/email-templates/` (mới): `EmailTemplatesPage.tsx`, `EmailTemplateDetailPage.tsx`, `EmailTemplateForm.tsx`, `ModeModal.tsx`, `ReprocessModal.tsx`, `template-form.ts` | |
-| `routes/management/mailbox.tsx`, `mailbox.json`, `nav.json`, `e2e/real/email-templates.spec.ts` | |
+| `routes/management/mailbox.tsx`, `routes/management.test.tsx`, `mailbox.json`, `nav.json`, `e2e/real/email-templates.spec.ts` | Route, menu (`nav:emailTemplates`), chữ, e2e |
 
 ## Hợp đồng riêng
 
@@ -50,7 +50,7 @@ export function templateDraftFrom(dto: EmailTemplateDto): TemplateDraft;
 
 **`ReprocessModal`**: từ ngày, đến ngày (tối đa 366 ngày). Xong thì báo "Đã xếp {{count}} thư vào hàng chờ xử lý"; 0 thư thì báo không có thư nào. Khóa khi mẫu `OFF`.
 
-**Kết quả lệnh ghi:** 409 giữ nháp và có nút tải bản mới; 422 `EMAIL_SENDER_TAKEN` hiện ở ô người gửi; 422 `EMAIL_MODE_NOT_AVAILABLE`, `EMAIL_TEMPLATE_OFF` hiện trong hộp; 503 `JOB_QUEUE_UNAVAILABLE` hiện câu "Tiến trình xử lý thư chưa chạy", giữ hộp; 404 về danh sách. Ba lệnh cùng khóa `templateLockId`, nên khi một lệnh đang chạy hoặc chờ tải lại thì cả ba nút khóa.
+**Kết quả lệnh ghi:** 409 giữ nháp và có nút tải bản mới; 422 `EMAIL_SENDER_TAKEN` hiện ở ô người gửi; 422 `EMAIL_MODE_NOT_AVAILABLE`, `EMAIL_TEMPLATE_OFF` hiện trong hộp; 503 `JOB_QUEUE_UNAVAILABLE` hiện câu "Chưa gửi được việc cho tiến trình xử lý thư. Kiểm tra tiến trình này rồi thử lại", giữ hộp; 404 về danh sách. Ba lệnh cùng khóa `templateLockId`, nên khi một lệnh đang chạy hoặc chờ tải lại thì cả ba nút khóa.
 
 ## Tiêu chí đạt
 

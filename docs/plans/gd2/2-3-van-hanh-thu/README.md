@@ -76,7 +76,8 @@ export class MailSourceError extends Error { constructor(readonly code: MailSour
 ## Ràng buộc chung
 
 - Giữ ràng buộc chung của [đợt 2.1](../2-1-duong-ong-xu-ly-thu/README.md#ràng-buộc-chung) và [đợt 2.2](../2-2-man-hinh-email/README.md#ràng-buộc-chung), gồm thứ tự khóa khi ghi.
-- Mọi API theo thư dùng chung điều kiện phạm vi của `EmailQueryService` (đợt 2.2). Không viết lại.
+- Mọi API theo thư dùng chung điều kiện phạm vi của `EmailVisibilityService` (đợt 2.2 Task 01), máy hiệu lực lấy bằng `effectiveEquipmentId`. Không viết lại.
+- API ghi theo thư làm đúng khung chung của Task 03 đợt 2.2: lấy khóa xong thì tính lại phạm vi rồi mới `requireVisible` lần hai.
 - Lỗi của nguồn thư chỉ còn mã. Không log địa chỉ hộp thư, tên máy chủ thư, tiêu đề.
 - Kiểm thử thời gian dùng đồng hồ giả hoặc tham số `now`, không chờ thật.
 

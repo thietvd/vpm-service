@@ -9,7 +9,7 @@
 | `packages/shared/src/schemas/email-review.ts` (mới), `index.ts`, `api.ts` | Hằng số, schema, DTO, mã `EMAIL_READING_CHANGED` |
 | `apps/api/src/modules/m5-tickets/email/schema.ts`, `migrations/` | Bảng `email_review` |
 | `email/email-review.service.ts`, `email-reviews.controller.ts` (mới), `email-api.module.ts` | Ba API |
-| `m1-platform/core/audit-diff.ts`, `audit.controller.ts`, `audit.json`, `audit-entities.ts` | `email_review`: không ghi `version`; che như `email_message` |
+| `m1-platform/core/audit-diff.ts`, `audit.controller.ts`, `audit.json`, `audit-entities.ts` | `email_review`: không ghi `version`; `EmailVisibilityService.buildAuditScopeCondition` lọc `email_review` cùng cách với `email_message` (`entity_id` là id thư) |
 | `docs/dac-ta-he-thong-vpm.md` 9.2; `docs/thiet-ke/bo-doc-email.md` §10, §12.1 | API, bảng, cách tính |
 
 Không làm: nhập tệp iService; tự động so với nguồn khác; kiểm thư `Arrived`, `Pending Arrival`, `Close`.
@@ -57,7 +57,7 @@ class EmailReviewService {
 
 **Dấu vân tay:** SHA-256 hex của `readingHashInput`. `equipment` góp bằng `id`, không góp tên hay trạm. `fault_start_time` theo ISO UTC. `STALE` khi `reading_hash` lưu khác dấu vân tay hiện tại, hoặc thư không còn thuộc nhóm cần kiểm **thì không hiện và không đếm**. Tính ở máy chủ khi đọc; lọc `status` cần dấu vân tay nên đọc tối đa 5 000 thư trong khoảng rồi lọc trong bộ nhớ, vượt thì 400 `VALIDATION_FAILED` yêu cầu thu hẹp khoảng ngày.
 
-**`save`**, trong `runAdminTx`: `verifyWriterInTx(…, 'email.handle')` → `requireVisible` → khóa `[5001, customer_id]` → `requireVisible` lần nữa → thư không thuộc nhóm cần kiểm: 422 `EMAIL_STATE_NOT_ALLOWED` → `base_version` khác `version` hiện có (chưa có là 0): 409 `STALE_VERSION` → `reading_hash` khác dấu vân tay hiện tại: 409 `EMAIL_READING_CHANGED` → giống hệt bản đang lưu và không cũ thì trả bản hiện tại → ghi, `version + 1`, nhật ký `entity = 'email_review'`, `note` ghi `'***'`.
+**`save`**, trong `runAdminTx`: `verifyWriterInTx(…, 'email.handle')` → `requireVisible` → khóa `[5001, customer_id]` → tính lại phạm vi, `requireVisible` lần nữa → thư không thuộc nhóm cần kiểm: 422 `EMAIL_STATE_NOT_ALLOWED` → `base_version` khác `version` hiện có (chưa có là 0): 409 `STALE_VERSION` → `reading_hash` khác dấu vân tay hiện tại: 409 `EMAIL_READING_CHANGED` → giống hệt bản đang lưu và không cũ thì trả bản hiện tại → ghi, `version + 1`, nhật ký `entity = 'email_review'`, `note` ghi `'***'`.
 
 **Tỷ lệ:** chỉ trên thư `reviewed` (có kết quả, không cũ). `rate = correct / (correct + wrong)`, không làm tròn. `meets_target`: **mọi** trường bắt buộc có `rate >= 0.97`. Hiện `rate` làm tròn **xuống** một chữ số thập phân để 96,96% không thành 97%.
 
@@ -67,7 +67,7 @@ class EmailReviewService {
 |---|---|---|---|
 | T04-01 | Thư giao CRS, VTM, `Arrived` của CRS, CRS không khớp máy, CRS `BO_QUA`, hai thư ở biên ngày `+07:00` | Đúng tập id theo `line`; `unmatched` 1 | Bỏ từng điều kiện |
 | T04-02 | `COORD` trạm A, "Tất cả trạm"; thư máy trạm B | Không thấy ở cả ba API; 404 khi lưu; `total`, `unmatched` không đếm | Bỏ phạm vi ở từng API |
-| T04-03 | Thư máy đọc ở trạm A, máy chọn tay ở trạm B | Phạm vi theo K2 đợt 2.2; `reading.equipment` vẫn là máy đọc | Dùng máy chọn tay |
+| T04-03 | Thư `DA_PHAN_TICH` máy đọc ở trạm A, còn bản chọn tay máy ở trạm B | `COORD` của A thấy, của B không (K2 đợt 2.2); `reading.equipment` là máy đọc | Dùng máy chọn tay |
 | T04-04 | Lưu lần đầu với `base_version` 0; lưu lại cùng nội dung; sửa một trường | `version` 1; vẫn 1, không thêm nhật ký; 2 | Bỏ so nội dung |
 | T04-05 | Hai người cùng lưu lần đầu (PostgreSQL, `advisory-race.ts`) | Một 200, một 409 | Không đọc lại sau khóa |
 | T04-06 | Chạy lại thư ra `tower` khác; ra kết quả y hệt; máy đổi trạm | `STALE`, không vào tỷ lệ; vẫn `DONE`; vẫn `DONE` | Bỏ so dấu vân tay; góp trạm vào dấu vân tay |
@@ -76,7 +76,7 @@ class EmailReviewService {
 | T04-09 | 0 thư đã kiểm | `rate` null, `meets_target` null | Chia cho 0 |
 | T04-10 | Thiếu một khóa trong `correct`; khóa lạ; ghi chú 501 ký tự; khoảng 367 ngày; 5 001 thư (hạ giới hạn trong ca thử) | 400 | Bỏ từng quy tắc |
 | T04-11 | `ENG`; thiếu CSRF | 403; 403 | – |
-| T04-12 | Nhật ký | Không có SĐT, ghi chú; `COORD` theo trạm thấy `'***'` | Bỏ che |
+| T04-12 | Nhật ký | Không có SĐT, ghi chú; `COORD` trạm A chỉ thấy dòng của thư trong phạm vi, `total` đúng; không có `email.handle` thì 0 dòng | Bỏ `email_review` khỏi điều kiện lọc |
 | T04-13 | `parsed`, `manual_edit`, `version` của thư sau khi lưu | Không đổi | – |
 
 ## Bẫy

@@ -36,7 +36,7 @@ export interface SweepResult { seen: number; saved: number; failed: number; erro
 class MailSweepService implements BeforeApplicationShutdown {
   /** Không có nguồn → không làm gì. Gọi lần hai → không mở vòng thứ hai. */
   start(): void;
-  /** Dừng sau thư đang làm; trả về khi vòng đã dừng hẳn. Tối đa 30 giây. */
+  /** Dừng sau thư đang làm; trả về khi vòng đã dừng hẳn. Tối đa `SWEEP_STOP_TIMEOUT_MS = 8_000`. */
   stop(): Promise<void>;
   sweepOnce(): Promise<SweepResult>;
 }
@@ -64,11 +64,11 @@ class MailSourceStateService {
 | Pha | `stop()` | Lỗi |
 |---|---|---|
 | Đang nghỉ giữa hai lượt | Hủy hẹn giờ, xong ngay | – |
-| Đang `list` chờ mạng | Gọi `return()` của bộ lặp; quá 30 giây thì trả về, ghi log một mã | – |
+| Đang `list` chờ mạng | Gọi `return()` của bộ lặp; quá 8 giây thì trả về, ghi log một mã | – |
 | Đang `ingest` | Chờ thư đó xong, không lấy thư kế tiếp | – |
 | Ghi trạng thái hỏng (CSDL) | – | Ghi log mã, vòng vẫn tiếp tục sau `nextDelayMs`; **không để vòng chết** |
 
-- Tắt: dừng vòng quét **trước** khi dừng pg-boss, vì `ingest` còn gửi việc. Đặt `stop()` của vòng quét vào chỗ mà `BossService.beforeApplicationShutdown` chờ được, và có ca giữ thứ tự.
+- Tắt: dừng vòng quét **trước** khi dừng pg-boss, vì `ingest` còn gửi việc. Đặt `stop()` của vòng quét vào chỗ mà `BossService.beforeApplicationShutdown` chờ được, và có ca giữ thứ tự. Tiến trình nền có chốt chặn 40 giây kể từ tín hiệu tắt (PR #209, `SHUTDOWN_HARD_LIMIT_MS`), pg-boss dùng tối đa 30 giây, nên vòng quét chỉ được 8 giây. Dừng giữa chừng một thư thì không mất: `ingest` gọi lại được.
 - Log mỗi lượt có việc: `seen`, `saved`, `failed`, mã lỗi. Lượt không có thư thì không log.
 
 ## Tiêu chí đạt
@@ -92,7 +92,7 @@ class MailSourceStateService {
 ## Bẫy
 
 - `for await` tự gọi `return()` khi `break`, nhưng không khi đang chờ `next()`: phải giữ bộ lặp để gọi tay lúc `stop()`.
-- Gọi `return()` trên hàm sinh bất đồng bộ đang chờ thì lệnh đó cũng xếp hàng chờ: giới hạn 30 giây là bắt buộc.
+- Gọi `return()` trên hàm sinh bất đồng bộ đang chờ thì lệnh đó cũng xếp hàng chờ: giới hạn 8 giây là bắt buộc.
 - `AppModule` nhập `EmailApiModule`, không nhập `EmailModule`: vòng quét không được chạy trong API. Có ca kiểm.
 
 ## Bằng chứng trong PR

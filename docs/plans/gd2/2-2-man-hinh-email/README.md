@@ -22,7 +22,7 @@
 | # | Quyết định | Vì sao |
 |---|---|---|
 | K1 | Hai quyền: `email.handle` (xem thư, xử lý hàng đợi) cho `ADMIN`, `COORD`; `email_template.manage` (mẫu, chế độ, giám sát) cho `ADMIN` | Đúng hai dòng của ma trận 3.3 |
-| K2 | **Máy hiệu lực** của thư là giá trị đầu tiên khác trống theo thứ tự: máy chọn tay của thư, máy của thư, máy chọn tay của thư giao đầu, máy của thư giao đầu. Có máy hiệu lực thì `COORD` chỉ thấy khi trạm hiện tại của máy thuộc phạm vi; không có thì mọi người có `email.handle` thấy | Chủ dự án chốt 25/12/2026. Thư `Arrived`, `Close` không tự khớp máy nên lấy theo thư giao đầu, nếu không điều phối viên trạm khác vẫn đọc được |
+| K2 | **Máy hiệu lực** của thư là giá trị đầu tiên khác trống theo thứ tự: máy chọn tay của thư, máy của thư, máy chọn tay của thư giao đầu, máy của thư giao đầu. Máy chọn tay của một thư **chỉ tính khi thư đó chưa ở `DA_PHAN_TICH`**: chạy lại mà máy đã tự khớp thì theo máy tự khớp. Có máy hiệu lực thì `COORD` chỉ thấy khi trạm hiện tại của máy thuộc phạm vi; không có thì mọi người có `email.handle` thấy | Chủ dự án chốt 25/12/2026. Thư `Arrived`, `Close` không tự khớp máy nên lấy theo thư giao đầu, nếu không điều phối viên trạm khác vẫn đọc được. Thư có bước lạ (`BUOC_TMS_LA`) không vào chuỗi nên tính là chưa khớp máy, kể cả khi trùng mã INC |
 | K3 | Bản sửa tay lưu ở cột riêng, không động tới `parsed`, `equipment_id`, chuỗi INC, cảnh báo lặp | Chủ dự án chốt 25/12/2026: 97% tính theo bản máy đọc |
 | K4 | Thư đã có bản sửa tay **vẫn ở `HANG_DOI_TAY`**, nằm ở nhóm "Đã sửa", không tính vào số chờ | GĐ2 chưa tạo được ticket nên thư chưa có trạng thái cuối; không thêm mã trạng thái mới |
 | K5 | **Chạy lại một thư là gọi thẳng `EmailProcessService.process` trong yêu cầu API**, không qua hàng đợi | Người dùng thấy kết quả ngay; hàm chạy lại bao nhiêu lần cũng được và đã có khóa |
@@ -31,6 +31,8 @@
 | K8 | Sửa mẫu **không cho sửa biểu thức chính quy** ở đợt này | Biểu thức viết sai có thể làm treo tiến trình nền và API. Người gửi, tên cột, chế độ chặn DMARC, cửa sổ lặp thì sửa được (câu hỏi Q3) |
 | K9 | Màn bản mẫu (`VITE_MOCK_API=1`) giữ nguyên: `pages/emails`, `endpoints/emails.ts`, `tam/email.ts`, `queries/emails.ts`, `mock/**` không sửa. Màn thật ở `pages/mailbox` | Bản mẫu có ticket giả gắn với thư, đổi theo sẽ kéo cả luồng ticket. GĐ3 bỏ một lần |
 | K10 | Không thêm thư viện | Tách bảng dùng `htmlparser2` có sẵn trong `packages/email-parser`; chọn máy dùng `GET /equipment` có sẵn |
+| K11 | Ba API xử lý thư trả `{ email: EmailDetailDto \| null }`. `null` nghĩa là **đã ghi xong** nhưng thư vừa rời phạm vi người gọi (máy khớp sang trạm khác) | Trả chi tiết thì lộ thư của trạm khác; trả 404 thì màn tưởng là lỗi và không làm mới danh sách |
+| K12 | Nhật ký `email_message` lọc theo phạm vi thư ngay ở điều kiện `WHERE` của `GET /audit` | Chỉ che giá trị thì vẫn lộ số dòng, mã thư, người làm. Cùng cách với nhật ký thiết bị của M3 |
 
 **Ảnh hưởng đến hệ thống:** không thêm gói; API thêm tối đa 2 kết nối CSDL cho pg-boss (tổng tối đa 20 trên 100); mỗi lần xem thư gốc đọc một tệp S3 và tách HTML (đo nháp: 70 thư hết khoảng 200 ms cả đọc MIME, kết quả lớn nhất dưới 2 KB).
 
@@ -64,10 +66,12 @@ export interface EmailListItemDto {
   customer: { id: number; name: string } | null;
   reference_no: string | null; step: string | null; terminal_no: string | null;  // terminal_no lấy từ parsed
   equipment: EmailEquipmentDto | null;                                           // máy hiệu lực (K2)
+  equipment_from: 'MANUAL' | 'MAIL' | 'INCIDENT' | null;                         // chọn tay của thư này, máy của thư này, theo thư giao đầu
   has_manual_edit: boolean;
 }
 export interface EmailManualEditDto {
   equipment: EmailEquipmentDto | null;
+  equipment_hidden: boolean;                                       // có chọn máy nhưng máy ngoài phạm vi người xem; khi đó `equipment` là null
   reference_no: string | null; fault_start_time: string | null; fault_description: string | null;
   tower: 'LEFT' | 'RIGHT' | null; contact_name: string | null; contact_phone: string | null;
   edited_by: { id: number; full_name: string } | null; edited_at: string;
@@ -87,8 +91,10 @@ export interface EmailDetailDto extends EmailListItemDto {
   allowed_actions: EmailAction[];
 }
 
+export interface EmailActionResultDto { email: EmailDetailDto | null }   // K11
+
 export const listEmailMessagesQuerySchema;   // pageQuery + state, reason, lifecycle, customer_id, q (1–200), received_from, received_to (YYYY-MM-DD, giờ +07:00, tính cả ngày cuối; from > to → 400)
-export const listEmailQueueQuerySchema;      // pageQuery + reason, q, handled ('true' | 'false', mặc định 'false')
+export const listEmailQueueQuerySchema;      // pageQuery + reason, q, handled: nhận 'true' | 'false', **đổi ra boolean**, thiếu thì false
 export type ListEmailMessagesQuery; export type ListEmailQueueQuery;
 
 export const updateEmailManualSchema;        // strictObject, đủ tám khóa, xem Task 03
@@ -142,7 +148,7 @@ Mọi mốc thời gian trả về là ISO 8601 `+07:00` qua `toVnIso`. Kiểu `
 | | `ignored_note`, `ignored_by`, `ignored_at` | text, integer FK `user`, timestamptz; null |
 | | `first_processed_at` | timestamptz, null. Lần đầu thư có kết quả, không đổi khi chạy lại |
 
-- Check: `manual_edit`, `manual_edited_at` cùng null hoặc cùng khác null; `manual_equipment_id` khác null thì `manual_edit` khác null; `reason = 'TU_CHOI_THU_CONG'` khi và chỉ khi `ignored_at` khác null. Ở check cuối dùng `reason IS NOT DISTINCT FROM 'TU_CHOI_THU_CONG'`.
+- Check: `manual_edit`, `manual_edited_at` cùng null hoặc cùng khác null; `manual_equipment_id` khác null thì `manual_edit` khác null; `ignored_at`, `ignored_note` cùng null hoặc cùng khác null; `reason = 'TU_CHOI_THU_CONG'` khi và chỉ khi `ignored_at` khác null. Viết hai chiều: `(manual_edit IS NULL) = (manual_edited_at IS NULL)`, `(ignored_at IS NULL) = (ignored_note IS NULL)`, `(reason IS NOT DISTINCT FROM 'TU_CHOI_THU_CONG') = (ignored_at IS NOT NULL)`.
 - Chỉ mục: `(received_at DESC, id DESC)`; `(manual_equipment_id)`; `(head_email_id)`.
 - Cột mới ghi thêm vào thiết kế §12.1 trong cùng PR.
 
@@ -172,23 +178,30 @@ Tiến trình nền chỉ lấy khóa ở bước 3, không khóa người dùng
 | Task | Nội dung | Cần xong trước | Độ khó | Issue |
 |---|---|---|---|---|
 | [01](task-01-quyen-va-cot.md) | Quyền, schema dùng chung, migration `0017`, nhật ký | 2.1 Task 08 | Vừa (migration, phân quyền) | – |
-| [02](task-02-api-doc-thu.md) | API đọc: danh sách, hàng đợi, chi tiết, thư gốc | 01 | Khó (phạm vi, dữ liệu nhạy cảm) | – |
-| [03](task-03-api-xu-ly.md) | API xử lý: sửa gợi ý, bỏ qua, chạy lại | 02 | Khó (chuỗi INC, đồng thời) | – |
-| [04](task-04-api-mau.md) | API mẫu, chế độ, chạy lại theo khoảng ngày | 01 | Khó (khóa, hàng đợi) | – |
+| [02](task-02-api-doc-thu.md) | API đọc: danh sách, hàng đợi, chi tiết, thư gốc; `EmailApiModule` | 01 | Khó (phạm vi, dữ liệu nhạy cảm) | – |
+| [03](task-03-api-xu-ly.md) | API xử lý: sửa gợi ý, bỏ qua, chạy lại | 02, 04 (`JOB_QUEUE` cho API) | Khó (chuỗi INC, đồng thời) | – |
+| [04](task-04-api-mau.md) | API mẫu, chế độ, chạy lại theo khoảng ngày | 02 (`EmailApiModule`) | Khó (khóa, hàng đợi) | – |
 | [05](task-05-man-hop-thu.md) | Màn `EM-01` và chi tiết thư | 02 | Vừa | – |
 | [06](task-06-man-hang-doi.md) | Màn `EM-02` và ba thao tác | 03, 05 | Khó (hai người cùng sửa) | – |
 | [07](task-07-man-mau.md) | Màn `EM-04` | 04, 05 | Vừa | – |
 | [08](task-08-giam-sat.md) | API và màn `EM-05` | 04, 05 | Vừa | – |
 
-**Chạy song song được:** 02 và 04 sau 01; 03 và 05 sau 02; 06, 07, 08 sau 03, 04, 05.
+**Chạy song song được:** 04 và 05 sau 02; 03 sau 04; 07, 08 sau 04 và 05; 06 sau 03 và 05.
+
+Vì sao 03 chờ 04: `EmailProcessService` của đợt 2.1 cần `JOB_QUEUE` (dùng trong `reprocess`). `AppModule` không được nhập `JobsModule`, nên phải có `JobSenderModule` của Task 04 thì API mới khởi động được.
 
 **Tệp nhiều task cùng sửa:**
 
 | Tệp | Task, theo thứ tự gộp |
 |---|---|
 | `packages/shared/src/schemas/email.ts` | 01 viết đủ mọi schema và DTO trừ `EmailHealthDto` (08) |
-| `apps/api/src/modules/m5-tickets/email/email.module.ts`, `app.module.ts` | 02 tạo `EmailApiModule`; 03, 04, 08 thêm service, controller |
+| `apps/api/src/modules/m5-tickets/email/email-api.module.ts` | 02 tạo; 04, 03, 08 thêm service, controller |
+| `apps/api/src/modules/m5-tickets/email/email.module.ts` (của tiến trình nền) | 03 thêm `EmailChainService` |
+| `apps/api/src/modules/m3-equipment/equipment-scope.service.ts` | 01 tạo `inStations`; 02 thêm `findSummariesByIds` |
+| `apps/api/test/helpers/test-app.ts` | 02 thêm kho thư trong bộ nhớ; 04 thêm `bossSenderOptions` |
 | `apps/api/test/helpers/web-server.ts`, `apps/web/e2e/real/fixture.ts` | 02 thêm lệnh dựng thư; 05 dùng |
+| `apps/web/src/queries/preferences.ts` | 05, đủ khóa lọc cho cả `EM-01` và `EM-02` |
+| `apps/web/src/routes/management.test.tsx` (danh sách màn, thứ tự menu) | 05, 06, 07, 08, mỗi task đúng dòng của mình |
 | `packages/api-client/src/endpoints/mailbox.ts`, `apps/web/src/queries/mailbox.ts` | 05 tạo phần đọc; 06, 07, 08 thêm phần của mình |
 | `apps/web/src/i18n/{vi,en}/mailbox.json`, `nav.json` | 05, 06, 07, 08 |
 | `apps/web/src/routes/management/mailbox.tsx` | 05 tạo; 06, 07, 08 thêm route |
@@ -212,7 +225,7 @@ Chủ dự án duyệt PR 01 (migration, phân quyền) và 02, 03, 04 (sửa đ
 |---|---|---|---|
 | Q1 | `EM-03`: phần nhập tệp iService cần **một tệp xuất thật đã ẩn danh** (tên cột, kiểu ngày) mới viết được. Phần kiểm tay CRS đã xếp ở đợt 2.3. Có dời cả `EM-03` sang đợt 2.3 không? | Dời | Thêm một task, sau khi có tệp mẫu |
 | Q2 | Thư đã sửa tay ở hàng đợi: để ở nhóm "Đã sửa", không tính vào số chờ (K4)? | Có | Đổi điều kiện lọc và đếm |
-| Q3 | Tạm không cho sửa biểu thức chính quy trên màn mẫu (K8)? | Có | Thêm lớp chạy có giới hạn thời gian |
+| Q3 | Tạm không cho sửa biểu thức chính quy và danh sách bước TMS hợp lệ trên màn mẫu (K8)? Đặc tả FR-M5-04 muốn đổi mẫu không cần sửa mã, nên đây là thu hẹp tạm thời | Có | Thêm lớp chạy có giới hạn thời gian |
 | Q4 | Chỉ được chọn máy cùng khách hàng với mẫu thư? | Có | Bỏ một điều kiện ở Task 03 |
 | Q5 | Chưa có bản vẽ `EM-02`, `04`, `05`. Làm theo mô tả bố cục trong Task 05–08 rồi anh xem trên bản chạy thử? | Có | Vẽ trước, lùi Task 05–08 |
 
@@ -220,6 +233,6 @@ Task 01 và 02 không phụ thuộc câu nào ở trên.
 
 ## Phần chưa chạy thử khi viết kế hoạch
 
-- Đã chạy, có ca đỏ khi cố ý bỏ từng điều kiện: hàm tách thư gốc (70 thư mẫu và thư tự dựng), câu lọc phạm vi K2 (bảng rút gọn, PGlite). Mã nháp gửi kèm Task 02.
+- Đã chạy, có ca đỏ khi cố ý bỏ từng điều kiện: hàm tách thư gốc (70 thư mẫu và thư tự dựng, 13 điều kiện), câu lọc phạm vi K2 (bảng rút gọn, PGlite, 8 cách viết sai). Đo thư lớn: 31 MB có tệp đính kèm, cắt còn 5 MB thì đọc trong khoảng 30 ms; HTML 1 triệu ký tự toàn dòng bảng tách trong khoảng 105 ms. Mã nháp gửi kèm Task 02.
 - Đã chạy trên PGlite: gửi việc pg-boss từ một bản chỉ gửi (Task 04).
 - Chưa chạy: gửi việc trên PostgreSQL (T04-01 kiểm đầu tiên); tách phần chạy lại chuỗi ở Task 03 vì mã Task 08 đợt 2.1 chưa có; phần web.

@@ -9,7 +9,7 @@
 | `packages/shared/src/schemas/email.ts` | `EmailHealthDto` |
 | `apps/api/src/modules/m5-tickets/email/email-health.service.ts`, `email-health.controller.ts` (mới), `email-api.module.ts` | `GET /emails/health` |
 | `packages/api-client/src/endpoints/mailbox.ts`, `apps/web/src/queries/mailbox.ts` | `getEmailHealth`, `useEmailHealth` |
-| `apps/web/src/pages/mailbox/EmailHealthPage.tsx`, `routes/management/mailbox.tsx`, `mailbox.json`, `nav.json`, `e2e/real/email-health.spec.ts` | Màn `/giam-sat-thu`, menu "Giám sát thư", `order: 104`, quyền `email_template.manage` |
+| `apps/web/src/pages/mailbox/EmailHealthPage.tsx`, `routes/management/mailbox.tsx`, `routes/management.test.tsx`, `mailbox.json`, `nav.json`, `e2e/real/email-health.spec.ts` | Màn `/giam-sat-thu`, menu "Giám sát thư", `order: 104`, quyền `email_template.manage` |
 
 Không làm (đợt 2.3): trạng thái kết nối hộp thư, cảnh báo "không nhận được thư quá 2 giờ", cảnh báo 15 phút làm việc. Màn có chỗ sẵn, ghi "Chưa nối hộp thư".
 
@@ -33,6 +33,8 @@ class EmailHealthService { get(caller: WriteCaller, now?: Date): Promise<EmailHe
 
 | Số | Cách tính |
 |---|---|
+| `last_received_at` | `MAX(received_at)` của **mọi** dòng `email_message`, kể cả `BO_QUA`: đo việc hộp thư còn nhận được thư |
+| `queue.oldest_received_at` | `MIN(received_at)` của riêng nhóm `waiting`; null khi `waiting = 0`. Không tính thư đã sửa tay |
 | `queue.waiting`, `edited` | `HANG_DOI_TAY`, chia theo `manual_edit` null hay không |
 | `queue.over_limit` | `waiting > 10` |
 | `pending.new_count` | `MOI` của mẫu khác `OFF` |
@@ -55,11 +57,12 @@ class EmailHealthService { get(caller: WriteCaller, now?: Date): Promise<EmailHe
 |---|---|---|---|
 | T08-01 | CSDL trống | Các số 0, tỷ lệ và độ trễ null, không lỗi chia 0 | Bỏ xử lý 0 |
 | T08-02 | Bộ dữ liệu dựng sẵn đủ mọi `state`, thư ở đúng mốc 24 giờ và sớm hơn 1 ms | Đúng từng số viết sẵn trong ca | Đổi từng điều kiện |
+| T08-10 | 0 thư chờ, 3 thư đã sửa tay; 2 thư chờ mới hơn 1 thư đã sửa tay; thư mới nhất là `BO_QUA` | `oldest_received_at` null; mốc của thư chờ cũ hơn; `last_received_at` là thư `BO_QUA` | Tính trên cả `HANG_DOI_TAY`; bỏ `BO_QUA` |
 | T08-03 | Thư đã xử lý được chạy lại sau 1 giờ | Độ trễ không đổi | Dùng `processed_at` |
 | T08-04 | 10 và 11 thư chờ; tỷ lệ 5% và 6% | Sai, đúng; sai, đúng | Dùng `>=` |
 | T08-05 | `COORD`; vai trò có `email_template.manage` | 403; 200 | – |
 | T08-06 | Màn: tải lần đầu, lỗi khi tự tải lại, 403 khi tự tải lại | Giữ số cũ kèm cảnh báo; xóa số cũ | Giữ số khi 403 |
-| T08-07 | `?state=LOI` | `EM-01` lọc đúng | – |
+| T08-07 | Bấm "thư lỗi"; không có `email.handle` | Mở `/hop-thu?state=LOI` (phần lọc đã có T05-12 giữ); chỉ là chữ, không phải liên kết | Bỏ kiểm quyền |
 | T08-08 | Tab ẩn | Không gọi thêm | Bỏ điều kiện tab |
 | T08-09 | e2e API thật với `seedEmails`; 390×844, 360×740 | Số trên màn khớp API; không tràn | – |
 
@@ -70,4 +73,4 @@ class EmailHealthService { get(caller: WriteCaller, now?: Date): Promise<EmailHe
 
 ## Bằng chứng trong PR
 
-Dòng `FAIL` của T08-01 đến 04, 06, 08; ảnh màn.
+Dòng `FAIL` của T08-01 đến 04, 06, 07, 08, 10; ảnh màn.

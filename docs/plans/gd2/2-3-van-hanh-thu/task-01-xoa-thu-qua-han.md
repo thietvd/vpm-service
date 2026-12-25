@@ -6,7 +6,7 @@
 
 | Tệp | Việc |
 |---|---|
-| `apps/api/src/storage/eml-store.ts`, `s3-blob.ts`, `file-blob.ts` | `delete` |
+| `apps/api/src/storage/eml-store.ts`, `s3-blob.ts`, `file-blob.ts`, `apps/api/test/helpers/memory-eml-store.ts` | `delete` |
 | `apps/api/src/jobs/job-queue.ts`, `boss.service.ts` | Hàng đợi `email.retention`, `workTick`, `scheduleDaily` |
 | `apps/api/src/modules/m5-tickets/email/email-retention.service.ts` (mới), `email.module.ts`, `apps/api/src/worker.ts` | Việc xóa |
 | `email/schema.ts`, `migrations/` | `eml_deleted_at` và check |

@@ -12,19 +12,48 @@
 | `apps/api/src/migrations/0018_*.sql` | Cấp `email.handle` cho `COORD`, theo mẫu `0004` (`ON CONFLICT DO NOTHING`); tạo bằng `db:generate --custom --name=seed_email_permission` |
 | `email-process.service.ts`, `email-ingest.service.ts` | Ghi `first_processed_at` |
 | `apps/api/src/modules/m1-platform/core/audit-diff.ts` | Thêm `'email_message'` vào `ENTITIES_WITHOUT_VERSION_AUDIT` |
-| `apps/api/src/modules/m1-platform/audit.controller.ts` | Hai quy tắc che dưới đây |
+| `apps/api/src/modules/m3-equipment/equipment-scope.service.ts` (mới), `m3-audit-scope.module.ts`, `m3.module.ts` | `EquipmentScopeService.inStations`; cấp ở `M3AuditScopeModule`, `M3Module` nhập và xuất lại module đó |
+| `apps/api/src/modules/m5-tickets/email/email-visibility.service.ts`, `m5-audit-scope.module.ts` (mới) | Điều kiện phạm vi thư (K2), dùng cho nhật ký ở đây và cho API của Task 02 |
+| `apps/api/src/modules/m1-platform/audit.controller.ts`, `m1.module.ts` | Lọc và che nhật ký như dưới đây |
 | `apps/web/src/i18n/{vi,en}/users.json`, `errors.json`, `audit.json`; `pages/audit/audit-entities.ts` | Nhãn hai quyền, câu cho sáu mã lỗi mới, nhãn `email_message`, `email_template` |
+| `apps/web/src/i18n/api-error.ts`, `api-error.test.ts` | Thêm `...M5_EMAIL_ERROR_CODES` vào `KNOWN_ERROR_CODES`. Thiếu dòng này thì mọi mã của M5 hiện thành "lỗi không xác định" dù đã có câu dịch |
 | `docs/thiet-ke/bo-doc-email.md` §12.1 | Thêm các cột mới |
-| Kiểm thử cũ đang khóa danh sách quyền | `packages/shared/test/rbac-schemas.test.ts:21`; `apps/web/e2e/real/roles.spec.ts` (`PERMISSION_COUNT` 16 → 18); chỗ khác tìm bằng `rg "equipment.view_sensitive" apps packages` |
+| Kiểm thử cũ đang khóa danh sách quyền | `packages/shared/test/rbac-schemas.test.ts:21`; `apps/web/e2e/real/roles.spec.ts` (`PERMISSION_COUNT` 16 → 18); quyền khởi tạo của `COORD` ở `apps/api/test/m1/roles.e2e.test.ts` (khoảng dòng 97, 177, 201, 232) và `users.e2e.test.ts` (khoảng dòng 178); chỗ khác tìm bằng `rg "equipment\.(view|view_sensitive)'" apps packages` |
+| `apps/api/test/m5/**` của đợt 2.1 | Ca dựng thẳng dòng `TU_CHOI_THU_CONG` (T08-21) thêm `ignored_at`, `ignored_note` cho đúng check mới. Không đổi khẳng định |
 
 Không làm: API, màn hình; quyền trong `apps/web/src/mock/**` (K9).
 
 ## Hợp đồng riêng
 
 - `first_processed_at`: `process` (bước 8) và `markExhausted` ghi `COALESCE(first_processed_at, now)`; `ingest` ghi `now` khi kết quả là `BO_QUA`. Kiểm thử T08-02 của đợt 2.1 so mọi cột nên phải giữ xanh.
-- Che nhật ký ở `GET /audit`:
-  - `email_template`: đổi điều kiện từ `customer.manage` (đợt 2.1) sang `email_template.manage`.
-  - `email_message`: người xem không có `email.handle`, **hoặc** không phải "Tất cả trạm" thì `old_value`, `new_value` thành `'***'`. Nhật ký không biết thư thuộc trạm nào nên che cho chắc.
+- Phạm vi thư, viết **một chỗ**, Task 02 và đợt 2.3 dùng lại:
+
+```ts
+// m3-equipment/equipment-scope.service.ts
+class EquipmentScopeService {
+  /** Điều kiện: máy ở biểu thức `equipmentId` thuộc một trong các trạm. Mảng rỗng → luôn sai. */
+  inStations(equipmentId: SQL, stationIds: readonly number[]): SQL;
+}
+// m5-tickets/email/email-visibility.service.ts – chỉ dựng câu SQL, không truy vấn
+type EmailMessageAlias = typeof emailMessages;       // `m` là thư, `h` là thư giao đầu, tạo bằng `alias(emailMessages, 'h')`
+class EmailVisibilityService {
+  /** Máy hiệu lực (K2). */
+  effectiveEquipmentId(m: EmailMessageAlias, h: EmailMessageAlias): SQL<number | null>;
+  /** undefined khi "Tất cả trạm". Người gọi phải nối trái `h` theo `m.head_email_id`. */
+  visibleCondition(scope: Pick<UserScope, 'allStations' | 'stationIds'>, m: EmailMessageAlias, h: EmailMessageAlias): SQL | undefined;
+  /** Điều kiện cho `GET /audit`. undefined khi không phải lọc. */
+  buildAuditScopeCondition(
+    scope: Pick<UserScope, 'allStations' | 'stationIds'>, canHandle: boolean,
+    columns: { entity: AnyColumn; entityId: AnyColumn },
+  ): SQL | undefined;
+}
+```
+
+  `effectiveEquipmentId` là `COALESCE(tay(m), m.equipment_id, tay(h), h.equipment_id)`, với `tay(x)` là `CASE WHEN x.state = 'DA_PHAN_TICH' THEN NULL ELSE x.manual_equipment_id END`. `visibleCondition`: máy hiệu lực null, **hoặc** `inStations(máy hiệu lực, scope.stationIds)`.
+- `GET /audit`:
+  - `email_message`: lọc ngay ở `WHERE`, trước khi đếm `total`. Không có `email.handle` → loại mọi dòng `email_message`. Có quyền, không phải "Tất cả trạm" → `EXISTS` thư có `m.id::text = entity_id` thỏa `visibleCondition`. "Tất cả trạm" có quyền → không lọc.
+  - `email_template`: đổi điều kiện che từ `customer.manage` (đợt 2.1) sang `email_template.manage`.
+  - `M5AuditScopeModule` chỉ nhập `M3AuditScopeModule`; không nhập `M1Module` (vòng lặp module).
 - Nhãn quyền: `email.handle` = "Xem và xử lý thư cảnh báo" / "View and handle alert emails"; `email_template.manage` = "Quản lý mẫu email và giám sát hộp thư" / "Manage email templates and mailbox monitoring".
 
 ## Tiêu chí đạt
@@ -34,12 +63,14 @@ Không làm: API, màn hình; quyền trong `apps/web/src/mock/**` (K9).
 | T01-01 | `PERMISSIONS`, `M5_EMAIL_ERROR_CODES` | Bằng đúng danh sách, đúng thứ tự | – |
 | T01-02 | Nâng CSDL có dữ liệu từ `0016` | Thư cũ còn nguyên, `version` 1; `COORD` có `email.handle`, không có `email_template.manage`; `ENG`, `TEAM_LEAD` không có quyền nào; `ADMIN` có cả hai qua `GET /me` | Bỏ `0018` |
 | T01-03 | Chạy `0018` khi `COORD` đã được cấp tay `email.handle` | Không lỗi, một dòng | Bỏ `ON CONFLICT` |
-| T01-04 | Check | CSDL từ chối: `manual_equipment_id` mà không có `manual_edit`; `manual_edit` mà không có `manual_edited_at`; `TU_CHOI_THU_CONG` mà không có `ignored_at`; `ignored_at` khi `reason` null; `version` 0 | Bỏ từng check |
+| T01-04 | Check | CSDL từ chối: `manual_equipment_id` mà không có `manual_edit`; `manual_edit` mà không có `manual_edited_at`; `TU_CHOI_THU_CONG` mà không có `ignored_at`; `ignored_at` khi `reason` null; `version` 0. Chiều ngược: `manual_edited_at` mà không có `manual_edit`; `ignored_at` khi `reason` là `RE_FW`; `ignored_at` mà không có `ignored_note`; `ignored_note` mà không có `ignored_at` | Bỏ từng check; viết từng check thành một chiều |
 | T01-05 | Schema từ chối | `received_from` sau `received_to`; ngày `2027-02-30`; khóa lạ; ghi chú chỉ có dấu cách; ghi chú 501 ký tự; khoảng chạy lại 367 ngày | Bỏ từng quy tắc |
 | T01-06 | `received_from = received_to = 2026-12-21` | Nhận; đổi ra khoảng `[2026-12-20T17:00Z, 2026-12-21T17:00Z)` | Dùng giờ UTC |
 | T01-07 | `process` hai lần, cách 1 giờ (đồng hồ giả); `markExhausted`; `ingest` ra `BO_QUA` | `first_processed_at` giữ mốc đầu; có giá trị; có giá trị | Bỏ `COALESCE` |
-| T01-08 | `GET /audit` với dòng `email_message` | `COORD` theo trạm: `'***'`; `COORD` "Tất cả trạm": thấy giá trị; vai trò có `audit.view`, "Tất cả trạm", không có `email.handle`: `'***'` | Bỏ từng vế |
+| T01-08 | `GET /audit?entity=email_message`: dòng của thư ở trạm A, ở trạm B, chưa khớp máy. Người xem: `COORD` của A; `COORD` "Tất cả trạm"; vai trò có `audit.view`, "Tất cả trạm", không có `email.handle` | Đúng **tập id dòng nhật ký** và đúng `total`: A và chưa khớp; cả ba; rỗng, `total` 0 | Chỉ che giá trị; lọc sau khi đếm; bỏ từng vế |
 | T01-09 | `GET /audit` với dòng `email_template` | `COORD`: `'***'`; vai trò tự tạo có `email_template.manage` mà không có `customer.manage`: thấy | Giữ điều kiện cũ |
+| T01-11 | Máy hiệu lực và `visibleCondition` với 13 thư của `pham-vi.mjs` trên schema thật | Đúng tập id viết sẵn trong tệp nháp cho A, B, không gán trạm | Tám cách viết sai liệt kê trong tệp nháp |
+| T01-12 | `translateApiError` với từng mã của `M5_EMAIL_ERROR_CODES`, vi và en | Ra câu của mã, không phải `errors:UNKNOWN` | Bỏ mã khỏi `KNOWN_ERROR_CODES` |
 | T01-10 | Màn Vai trò, Nhật ký | Hai quyền và hai loại đối tượng có nhãn, vi và en | Thiếu khóa |
 
 ## Bẫy
@@ -49,4 +80,4 @@ Không làm: API, màn hình; quyền trong `apps/web/src/mock/**` (K9).
 
 ## Bằng chứng trong PR
 
-Dòng `FAIL` của T01-02 đến 09; nội dung `0017`, `0018`; kết quả job `api-postgres`.
+Dòng `FAIL` của T01-02 đến 09, 11, 12; nội dung `0017`, `0018`; kết quả job `api-postgres`.
