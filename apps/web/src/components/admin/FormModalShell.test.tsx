@@ -92,6 +92,25 @@ describe('FormModalShell: cảnh báo sau khi lưu', () => {
     expect(scrollIntoView).toHaveBeenCalledWith({ block: 'center' });
   }
 
+  it('KH-10 [Bố cục]: ở điện thoại, phần cuộn không phải cột flex nên khối trong thân hộp không bị ép', () => {
+    media.setWidth(30);
+    renderShell({ generalError: 'Lỗi mẫu' });
+    const scroller = dialog().querySelector<HTMLElement>('form > div');
+    const column = scroller?.firstElementChild;
+    expectSafe(scroller?.style.overflowY === 'auto', 'Thân hộp phải là phần cuộn');
+    expectSafe(
+      scroller?.classList.contains('mantine-Stack-root') === false,
+      'Phần cuộn không được là cột flex',
+    );
+    expectSafe(
+      column instanceof HTMLElement &&
+        column.classList.contains('mantine-Stack-root') &&
+        column.style.height === '' &&
+        column.contains(notice()),
+      'Cột nội dung phải nằm trong phần cuộn và cao tự nhiên',
+    );
+  });
+
   it('KH-1: lưu xong có lỗi chung thì tiêu điểm và khung nhìn tới vùng cảnh báo', async () => {
     const { update } = renderShell();
     await focusField();

@@ -1,13 +1,6 @@
 import type { Locator, Page as PwPage } from '@playwright/test';
 import { expectNoOverflowInPageAndDialogs, expectSafe } from '../helpers';
-import {
-  createCustomer,
-  customerPutBody,
-  getCustomer,
-  isWrite,
-  openCustomerDetail,
-  openDialogBy,
-} from './customers.fixture';
+import { createCustomer, isWrite, openDialogBy } from './customers.fixture';
 import {
   getEquipmentViaApi,
   openEquipmentDetail,
@@ -34,15 +27,15 @@ import {
 
 const TEXTS = {
   vi: {
-    editCustomer: 'Sửa thông tin',
-    alias: 'Tên khác',
+    edit: 'Sửa thiết bị',
+    note: 'Ghi chú',
     save: 'Lưu',
     cancel: 'Hủy',
     latest: 'Tải bản mới',
   },
   en: {
-    editCustomer: 'Edit details',
-    alias: 'Alias',
+    edit: 'Edit machine',
+    note: 'Note',
     save: 'Save',
     cancel: 'Cancel',
     latest: 'Load latest version',
@@ -71,6 +64,26 @@ const scrollPhoneBodyToEnd = (dialog: Locator) =>
         }),
     'Không cuộn được thân hộp tới cuối',
   );
+
+/** Đầu hộp phải khuất trước khi lưu, nếu không ca không chứng minh được việc cuộn. */
+async function expectTopHidden(dialog: Locator): Promise<void> {
+  const isHidden = await safely(
+    () =>
+      dialog
+        .getByRole('textbox')
+        .first()
+        .evaluate((el) => {
+          const header = el.closest('[role="dialog"]')?.querySelector('header');
+          return (
+            header !== null &&
+            header !== undefined &&
+            el.getBoundingClientRect().bottom <= header.getBoundingClientRect().bottom
+          );
+        }),
+    'Không đo được ô đầu của hộp',
+  );
+  expectSafe(isHidden, 'Cuộn tới cuối thì ô đầu của hộp phải khuất');
+}
 
 /** Bấm Lưu trên bản cũ và chờ máy chủ thật trả 409. */
 async function saveIntoConflict(
@@ -117,36 +130,42 @@ test.describe('Real API E2E — khung hộp dùng chung', () => {
     await Promise.all(browser.contexts().map(blankPages));
   });
 
-  test('KH-E1 [Bố cục]: hộp sửa khách hàng gặp 409 sau khi cuộn cuối, cảnh báo hiện trọn ở hai khổ điện thoại, vi và en', async ({
+  test('KH-E1 [Bố cục]: hộp sửa thiết bị gặp 409 sau khi cuộn cuối, cảnh báo hiện trọn ở hai khổ điện thoại, vi và en', async ({
     adminSession,
     apiCall,
     withLiveServers,
   }) => {
     test.setTimeout(180_000);
-    const customer = await createCustomer(apiCall, adminSession, `Khách ${uniqueSuffix()}`);
-    const path = `/customers/${customer.id}`;
+    const suffix = uniqueSuffix();
+    const tree = await createFourLevelStationTree(apiCall, adminSession, suffix);
+    const customer = await createCustomer(apiCall, adminSession, `Khách ${suffix}`);
+    const { id } = await createEquipmentViaApi(apiCall, adminSession, {
+      serial_no: `SN-${suffix}`,
+      customer_id: customer.id,
+      station_id: tree.level1.id,
+    });
     const page = await adminSession.context.newPage();
     for (const language of ['vi', 'en'] as const) {
       const text = TEXTS[language];
       await setLocale(apiCall, adminSession, language);
       for (const { width, height } of VIEWPORTS.filter(({ mobile }) => mobile)) {
         const size = `${width}x${height} ${language}`;
-        await withLiveServers(() => openCustomerDetail(page, customer.id));
+        await withLiveServers(() => openEquipmentDetail(page, id));
         await setViewportAndWaitLayout(page, width, height);
-        const opener = button(page, text.editCustomer);
-        const dialog = await openDialogBy(page, opener, 'Sửa thông tin');
+        const opener = button(page, text.edit);
+        const dialog = await openDialogBy(page, opener, 'Sửa thiết bị');
 
-        const current = await getCustomer(apiCall, adminSession, customer.id);
-        const elsewhere = await apiCall(adminSession, 'PUT', path, {
-          data: customerPutBody(current, {
-            register_address: `Số ${current.version + 1} Đường Mẫu`,
-          }),
-        });
-        expect(elsewhere.status(), 'Sửa ở nơi khác phải lưu được').toBe(200);
-
-        await fillField(dialog, text.alias, 'Tên đang sửa');
+        const machine = await getEquipmentViaApi(apiCall, adminSession, id);
+        await putEquipmentViaApi(
+          apiCall,
+          adminSession,
+          id,
+          putBodyOfEquipment(machine, { note: `Ghi chú nơi khác ${size}` }),
+        );
+        await fillField(dialog, text.note, 'Ghi chú đang sửa');
         await scrollPhoneBodyToEnd(dialog);
-        await saveIntoConflict(page, dialog, text.save, path);
+        await expectTopHidden(dialog);
+        await saveIntoConflict(page, dialog, text.save, `/equipment/${id}`);
 
         await expectFocused(noticeOf(dialog), `vùng cảnh báo ${size}`);
         await expectNoticeFullyShown(page, dialog, size);
@@ -193,20 +212,7 @@ test.describe('Real API E2E — khung hộp dùng chung', () => {
     );
     await fillField(dialog, 'Ghi chú', 'Ghi chú đang sửa');
     await scrollDialogToEnd(dialog);
-    // Đầu hộp phải khuất trước khi lưu, nếu không ca này không chứng minh được việc cuộn.
-    const isTopHidden = await safely(
-      () =>
-        dialog.getByRole('textbox', { name: 'Số S/N', exact: true }).evaluate((el) => {
-          const header = el.closest('[role="dialog"]')?.querySelector('header');
-          return (
-            header !== null &&
-            header !== undefined &&
-            el.getBoundingClientRect().bottom <= header.getBoundingClientRect().bottom
-          );
-        }),
-      'Không đo được ô đầu của hộp',
-    );
-    expectSafe(isTopHidden, 'Cuộn tới cuối thì ô đầu của hộp phải khuất');
+    await expectTopHidden(dialog);
     await saveIntoConflict(page, dialog, 'Lưu', `/equipment/${id}`);
 
     await expectFocused(noticeOf(dialog), 'vùng cảnh báo');
