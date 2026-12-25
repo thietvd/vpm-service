@@ -1,5 +1,5 @@
 import type { Locator, Page as PwPage } from '@playwright/test';
-import type { CatalogItemDto } from '@vpm/shared';
+import type { CatalogItemDto, ContactDto, Page } from '@vpm/shared';
 import { expectExactIdSet, expectSafe } from '../helpers';
 import {
   listBranches,
@@ -9,8 +9,16 @@ import {
   openDialogBy,
   saveAndClose,
 } from './customers.fixture';
-import { getEquipmentViaApi } from './equipment-detail.fixture';
-import { listEquipmentViaApi } from './equipment.fixture';
+import { captureDownload } from './download.fixture';
+import { getEquipmentViaApi, openEquipmentDetail } from './equipment-detail.fixture';
+import {
+  afterEquipmentList,
+  type EquipmentFilter,
+  listEquipmentViaApi,
+  readEquipmentRowIds,
+  sameParams,
+  trackParams,
+} from './equipment.fixture';
 import {
   confirmImport,
   expectStat,
@@ -18,8 +26,8 @@ import {
   runCheck,
   uploadWorkbook,
 } from './excel.fixture';
-import { expect, readJson, type RealSession, test, WEB_ORIGIN } from './fixture';
-import { expectMenu, matchesApi } from './gd1.fixture';
+import { type ExcelCell, expect, readJson, type RealSession, test, WEB_ORIGIN } from './fixture';
+import { expectMenu, filterAuditOnScreen, matchesApi } from './gd1.fixture';
 import {
   calendarComparable,
   fillHoliday,
@@ -39,13 +47,17 @@ import {
   blankPages,
   clickSafely,
   closeSafely,
+  expectCount,
+  expectEventually,
   expectState,
+  expectText,
   fillField,
   findUserViaApi,
   getUserViaApi,
   loginAndChangeOnScreen,
   newPassword,
   openUsersPage,
+  pageKeepsText,
   pickOption,
   roleNameOf,
   rowButton,
@@ -130,6 +142,29 @@ async function saveOnce(
   return first!;
 }
 
+/** Bấm Xuất Excel ở EQ-01 đang mở, không lọc. `readWorkbook` là fixture nên phải truyền vào. */
+async function exportOnScreen(
+  page: PwPage,
+  readWorkbook: (file: Buffer) => Promise<ExcelCell[][]>,
+): Promise<ExcelCell[][]> {
+  const sent = trackParams(page, '/equipment/export');
+  const { file } = await captureDownload(page, '/equipment/export', () =>
+    clickSafely(page.getByRole('button', { name: 'Xuất Excel', exact: true }), 'Xuất Excel'),
+  );
+  expectSafe(
+    sent.length === 1 && sameParams(sent[0], {}),
+    'Lệnh xuất phải có đúng một GET và không có tham số',
+  );
+  return readWorkbook(file);
+}
+
+/** Giá trị của một cột theo tiêu đề, bỏ dòng đầu. */
+function columnValues(rows: readonly ExcelCell[][], header: string): string[] {
+  const at = (rows[0] ?? []).findIndex((cell) => cell === header);
+  expectSafe(at >= 0, 'Tệp xuất phải có cột cần đọc');
+  return rows.slice(1).map((row) => String(row[at] ?? ''));
+}
+
 const button = (scope: PwPage | Locator, name: string) =>
   scope.getByRole('button', { name, exact: true });
 
@@ -145,8 +180,12 @@ test.describe('GĐ1: luồng quản trị trọn vẹn', () => {
     sessionFetch,
     withLiveServers,
     makeWorkbook,
+    readWorkbook,
   }) => {
     test.setTimeout(300_000);
+    // Đối chứng cho phép so tham số của lệnh xuất: tham số thừa phải bị bắt.
+    expect(sameParams({ branch_id: '1' }, {})).toBe(false);
+    expect(sameParams({ has_modules: 'false' }, {})).toBe(false);
     const suffix = uniqueSuffix();
     const before = await readTotals(apiCall, adminSession);
 
@@ -711,6 +750,218 @@ test.describe('GĐ1: luồng quản trị trọn vẹn', () => {
         machine1.id !== machine2.id && machine2.id !== machine3.id && machine1.id !== machine3.id,
         'Ba máy phải khác nhau',
       );
+
+      /** Đối chứng cho mọi lần COORD không thấy máy 3: ADMIN vẫn thấy đủ ba máy. */
+      const expectAdminSeesAll = async () =>
+        expectExactIdSet(
+          (await listAll()).map(({ id }) => id),
+          [machine1.id, machine2.id, machine3.id],
+          'ADMIN phải thấy đủ ba máy',
+        );
+      /** Gửi đúng GET với bộ lọc đó, rồi dòng và tổng trên màn COORD đúng tập máy. */
+      const coordList = async (
+        filter: EquipmentFilter,
+        ids: readonly number[],
+        action: () => Promise<void>,
+      ) => {
+        await afterEquipmentList(coordPage, filter, 1, action);
+        const wanted = [...ids].sort((a, b) => a - b).join();
+        await expectEventually(
+          async () =>
+            (await readEquipmentRowIds(coordPage)).sort((a, b) => a - b).join() === wanted,
+          'Danh sách máy của COORD sai tập dòng',
+        );
+        expectExactIdSet(await readEquipmentRowIds(coordPage), ids, 'Dòng máy trên màn');
+        await expectText(
+          coordPage.getByTestId('equipment-total'),
+          `Tổng ${ids.length} thiết bị`,
+          'Tổng số máy',
+        );
+      };
+      const openCoordList = (ids: readonly number[]) =>
+        coordList({}, ids, () =>
+          withLiveServers(async () => {
+            await coordPage.goto('/thiet-bi');
+          }),
+        );
+
+      await test.step('13: COORD xem khách hàng, không có khối cấu hình', async () => {
+        const gets = trackGets(coordPage);
+        await withLiveServers(() => openCustomersPage(coordPage));
+        await expectState(
+          coordPage.getByTestId(`customer-row-${customer.id}`),
+          'visible',
+          'Dòng khách hàng',
+        );
+        await withLiveServers(() => openCustomerDetail(coordPage, customer.id));
+        await expectText(
+          coordPage.getByRole('heading', { level: 1 }),
+          customerName,
+          'Tiêu đề trang chi tiết',
+        );
+        await expectState(
+          coordPage.getByTestId(`branch-row-${branch.id}`),
+          'visible',
+          'Dòng chi nhánh',
+        );
+        await coordPage.waitForLoadState('networkidle');
+        await expectCount(coordPage.getByTestId('customer-config'), 0, 'Khối cấu hình');
+        expectSafe(
+          gets(`/customers/${customer.id}/branches`) > 0,
+          'Bộ đếm GET phải thấy trang đọc chi nhánh',
+        );
+        expectSafe(gets(`/customers/${customer.id}/config`) === 0, 'COORD không được GET cấu hình');
+      });
+
+      const contact = await test.step('14: COORD thêm liên hệ, sửa chức danh', async () => {
+        const name = `Liên Hệ Q1 ${suffix}`;
+        const read = async () => {
+          const res = await apiCall(
+            adminSession,
+            'GET',
+            `/customers/${customer.id}/contacts?page=1&page_size=50`,
+          );
+          expect(res.status(), 'GET liên hệ phải trả 200').toBe(200);
+          const { items } = await readJson<Page<ContactDto>>(res, 'GET liên hệ');
+          expectSafe(items.length === 1, 'Khách hàng phải có đúng một liên hệ');
+          return items[0]!;
+        };
+        await saveOnce(coord, 'POST', '/customers/:id/contacts', async () => {
+          const dialog = await openDialogBy(
+            coordPage,
+            button(coordPage, 'Thêm liên hệ'),
+            'Thêm liên hệ',
+          );
+          await fillField(dialog, 'Tên liên hệ', name);
+          await pickOption(coordPage, dialog, 'Giới tính', 'Nữ');
+          await fillField(dialog, 'Di động', '0900000151');
+          await fillField(dialog, 'Chức danh', 'Chức danh đầu');
+          await saveAndClose(dialog);
+        });
+        const created = await read();
+        expectSafe(
+          created.name === name &&
+            created.mobile_phone === '0900000151' &&
+            created.title === 'Chức danh đầu',
+          'Liên hệ mới phải đúng các ô đã nhập',
+        );
+        await saveOnce(coord, 'PUT', '/customers/:id/contacts/:id', async () => {
+          const dialog = await openDialogBy(
+            coordPage,
+            button(coordPage, `Sửa liên hệ ${name}`),
+            'Sửa liên hệ',
+          );
+          await fillField(dialog, 'Chức danh', 'Chức danh đã sửa');
+          await saveAndClose(dialog);
+        });
+        const saved = await read();
+        expectSafe(
+          saved.id === created.id &&
+            saved.title === 'Chức danh đã sửa' &&
+            saved.name === name &&
+            saved.mobile_phone === created.mobile_phone &&
+            saved.gender === created.gender,
+          'Chỉ chức danh được đổi',
+        );
+        const row = coordPage.getByTestId(`contact-row-${saved.id}`);
+        await expectEventually(
+          async () => (await row.textContent())?.includes('Chức danh đã sửa') === true,
+          'Dòng liên hệ sau tải lại phải hiện chức danh mới',
+        );
+        return saved;
+      });
+
+      await test.step('15: COORD lọc danh sách máy, máy 3 không hiện', async () => {
+        const clear = () => clickSafely(button(coordPage, 'Xóa bộ lọc'), 'Xóa bộ lọc');
+        const both = [machine1.id, machine2.id];
+        await openCoordList(both);
+        await coordList({ equipment_line: 'CRS' }, [machine1.id], () =>
+          pickOption(coordPage, coordPage, 'Dòng máy', 'CRS'),
+        );
+        await coordList({}, both, clear);
+        await coordList({ station_id: String(stations.parent.id) }, both, () =>
+          pickOption(coordPage, coordPage, 'Trạm', stations.parent.name),
+        );
+        await coordList({}, both, clear);
+        await expectCount(button(coordPage, 'Xóa bộ lọc'), 0, 'Nút Xóa bộ lọc');
+        await expectAdminSeesAll();
+      });
+
+      await test.step('16: COORD gắn liên hệ cho máy 1', async () => {
+        await withLiveServers(() => openEquipmentDetail(coordPage, machine1.id));
+        await saveOnce(coord, 'PUT', '/equipment/:id/contacts', async () => {
+          const dialog = await openDialogBy(
+            coordPage,
+            button(coordPage, 'Gắn liên hệ'),
+            'Gắn liên hệ',
+          );
+          await clickSafely(
+            dialog.getByTestId(`contact-option-${contact.id}`).getByRole('button'),
+            'Thêm liên hệ',
+          );
+          await saveAndClose(dialog);
+        });
+        const saved = await safely(
+          () => getEquipmentViaApi(apiCall, adminSession, machine1.id),
+          'Không đọc được máy 1',
+        );
+        expectExactIdSet(
+          saved.contacts.map(({ id }) => id),
+          [contact.id],
+          'Liên hệ của máy 1',
+        );
+        const panel = coordPage.getByTestId('equipment-contacts');
+        await expectEventually(
+          async () => (await panel.textContent())?.includes(contact.name) === true,
+          'Khối liên hệ sau tải lại phải hiện liên hệ vừa gắn',
+        );
+        // Đối chứng cho bước 21: trang đang hiện máy 1 thì tìm thấy S/N của nó.
+        expectSafe(await pageKeepsText(coordPage, serials[0]), 'Trang máy 1 phải hiện S/N');
+      });
+
+      const coordHeaders = await test.step('17: COORD xuất Excel không có giá', async () => {
+        await openCoordList([machine1.id, machine2.id]);
+        const rows = await exportOnScreen(coordPage, readWorkbook);
+        expectExactIdSet(
+          columnValues(rows, 'Số seri (S/N)'),
+          [serials[0], serials[1]],
+          'S/N trong tệp của COORD',
+        );
+        const headers = (rows[0] ?? []).map(String);
+        expectSafe(
+          headers.every(
+            (header) =>
+              !PRICE_HEADERS.some((price) => price === header) && !header.includes('BIOS'),
+          ),
+          'Tệp của COORD không được có cột giá hay cột BIOS',
+        );
+        expectSafe(
+          rows.flat().every((cell) => !PRICES.some((price) => String(cell) === String(price))),
+          'Tệp của COORD không được có giá ở bất kỳ ô nào',
+        );
+        await expectAdminSeesAll();
+        return headers;
+      });
+
+      const auditTotals = async (page_: PwPage) => {
+        await withLiveServers(async () => {
+          await page_.goto('/nhat-ky');
+        });
+        return [
+          await filterAuditOnScreen(page_, { code: 'equipment', label: 'Thiết bị' }, machine1.id),
+          await filterAuditOnScreen(
+            page_,
+            { code: 'equipment_contact', label: 'Liên hệ thiết bị' },
+            machine1.id,
+          ),
+        ] as const;
+      };
+
+      await test.step('18: COORD thấy nhật ký của máy 1', async () => {
+        const [machineRows, contactRows] = await auditTotals(coordPage);
+        expectSafe(machineRows > 0 && contactRows > 0, 'COORD phải thấy cả hai loại nhật ký');
+      });
+      expectSafe(coordHeaders.length > 0, 'Phải đọc được tiêu đề tệp của COORD');
     } finally {
       await closeSafely(coordContext);
     }
