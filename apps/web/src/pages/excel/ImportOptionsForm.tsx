@@ -37,6 +37,12 @@ const SEGMENT_STYLES = {
     justifyContent: 'center',
   },
 };
+/** Có dòng mô tả bên dưới nên nút tròn, ô tích phải ngang với nhãn, không ngang giữa cả khối. */
+const OPTION_STYLES = {
+  ...CHOICE_STYLES,
+  body: { width: '100%', alignItems: 'flex-start' },
+  inner: { height: tokens.spacing['touch-target'], display: 'flex', alignItems: 'center' },
+};
 const FILE_CLASS_NAMES = { input: 'vpm-touch-input', wrapper: 'vpm-touch-password-wrapper' };
 const FILE_STYLES = { input: { fontSize: tokens.typography['body-lg'].fontSize } };
 
@@ -177,7 +183,7 @@ export function ImportOptionsForm({
                 label={t(`excel:mode.${item}`)}
                 description={t(`excel:mode.${item}_hint`)}
                 disabled={locked}
-                styles={CHOICE_STYLES}
+                styles={OPTION_STYLES}
               />
             ))}
           </Radio.Group>
@@ -191,7 +197,7 @@ export function ImportOptionsForm({
               }
               checked={state.createMissingBranches}
               disabled={locked || !canCreateBranches}
-              styles={CHOICE_STYLES}
+              styles={OPTION_STYLES}
               onChange={(event) => onCreateBranchesChange(event.currentTarget.checked)}
             />
           ) : null}
