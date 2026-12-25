@@ -1100,14 +1100,14 @@ test.describe('GĐ1: luồng quản trị trọn vẹn', () => {
         return headers;
       });
 
-      const auditTotals = async (page_: PwPage) => {
+      const auditTotals = async (target: PwPage) => {
         await withLiveServers(async () => {
-          await page_.goto('/nhat-ky');
+          await target.goto('/nhat-ky');
         });
         return [
-          await filterAuditOnScreen(page_, { code: 'equipment', label: 'Thiết bị' }, machine1.id),
+          await filterAuditOnScreen(target, { code: 'equipment', label: 'Thiết bị' }, machine1.id),
           await filterAuditOnScreen(
-            page_,
+            target,
             { code: 'equipment_contact', label: 'Liên hệ thiết bị' },
             machine1.id,
           ),
@@ -1356,11 +1356,20 @@ test.describe('GĐ1: luồng quản trị trọn vẹn', () => {
             await target.setViewportSize(desktop);
             if (screen.code === 'AUTH-01') {
               await withLiveServers(() => openLayoutScreen(target, screen, data, 'vi'));
-              await clickSafely(
-                target.getByTestId('language-picker').getByText('English', { exact: true }),
-                'English',
-              );
+              const picker = target.getByTestId('language-picker');
+              const english = picker.getByText('English', { exact: true });
+              await clickSafely(english, 'English');
               await expectTabTitle(target, screen.tab.en, screen.code);
+              // Ô chọn trượt có hiệu ứng: chờ nó tới đúng chỗ rồi mới chụp.
+              await expectEventually(async () => {
+                const mark = await picker
+                  .locator('.mantine-SegmentedControl-indicator')
+                  .boundingBox();
+                const label = await english.boundingBox();
+                if (mark === null || label === null) return false;
+                const middle = mark.x + mark.width / 2;
+                return Math.abs(middle - (label.x + label.width / 2)) < 2;
+              }, 'Ô chọn ngôn ngữ phải trượt tới English');
             } else {
               await withLiveServers(() => openLayoutScreen(target, screen, data, 'en'));
             }
