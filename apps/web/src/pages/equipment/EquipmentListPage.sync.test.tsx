@@ -74,20 +74,26 @@ describe('EQ-01 EquipmentListPage, bất đồng bộ', () => {
     const { session } = renderEquipment();
     await waitForSafe(() => listRetry().length === 1, 'Danh sách phải báo lỗi');
     await settle();
-    isBroken = false;
 
     act(() => session.update({ isRevalidating: true }));
     await settle();
     const before = gets('/equipment').length;
-    for (const button of listRetry()) fireEvent.click(button);
+    expectSafe(listRetry().length === 1, 'Đang đọc lại phiên thì vẫn còn nút Thử lại');
+    fireEvent.click(listRetry()[0]!);
     await settle();
     expectSafe(gets('/equipment').length === before, 'Phiên chưa sẵn sàng không được gửi GET');
 
     act(() => session.update({ isRevalidating: false }));
+    // Phiên sẵn sàng thì màn tự đọc lại một lần. Lần đó vẫn lỗi nên nút Thử lại còn đó để bấm.
+    await waitForSafe(
+      () => gets('/equipment').length === before + 1 && listRetry().length === 1,
+      'Tự đọc lại xong phải còn báo lỗi',
+    );
     await settle();
-    for (const button of listRetry()) fireEvent.click(button);
+    isBroken = false;
+    fireEvent.click(listRetry()[0]!);
     await waitForRows([VTM.id]);
-    expectSafe(gets('/equipment').length === before + 1, 'Sẵn sàng rồi thì đúng một GET');
+    expectSafe(gets('/equipment').length === before + 2, 'Bấm Thử lại phải gửi đúng một GET');
   });
 
   it('12-S1: [Hồi quy] lọc A về sau lọc B thì dòng và tổng là của B', async () => {

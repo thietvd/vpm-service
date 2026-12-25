@@ -138,7 +138,7 @@ afterAll(() => {
 beforeEach(() => {
   const coord = MOCK_ACCOUNTS.find((a) => a.user.username === 'dieuphoi.mb')!;
   const session = createFakeSession({ me: toMeDto(coord, 'csrf-test') });
-  mockUseSession.mockReturnValue({ ...session.getValue(), roles: ['COORD'] });
+  mockUseSession.mockReturnValue(session.getValue());
   if (i18next.hasResourceBundle('vi', 'demo')) {
     i18next.removeResourceBundle('vi', 'demo');
   }
