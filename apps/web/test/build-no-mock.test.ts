@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { build, createServer } from 'vite';
 import { describe, expect, it } from 'vitest';
+import { expectSafe } from '../e2e/helpers-core';
 import { publicDemoPlugin } from '../vite.config';
 
 const webRoot = path.resolve(import.meta.dirname, '..');
@@ -71,7 +72,51 @@ const FORBIDDEN_STRINGS = [
   '--chart-grid-color',
   '--chart-cursor-fill',
   '--chart-bar-label-color',
+  'mockServiceWorker',
+  'ktv.mb1',
+  'ktv.mb2',
+  'anh-2.webp',
+  'anh-3.webp',
+  'anh-4.webp',
+  '/ticket/moi',
 ];
+
+/** Chuỗi cấm mà bản demo phải có: thiếu thì phép quét bản thường không còn bắt được gì. */
+const LIVE_IN_DEMO = [
+  '__mock',
+  'vpm-mock-db',
+  'dieuphoi.mb',
+  'nganhang.a',
+  'ktv.mb1',
+  'ktv.mb2',
+  'anh-1.webp',
+  'anh-2.webp',
+  'anh-3.webp',
+  'anh-4.webp',
+  '/hop-thu',
+  '/emails',
+  '/reports/tickets',
+  'ktv-bottom-nav',
+  'mockServiceWorker',
+  '/ticket/moi',
+] as const;
+
+/** Chống trường hợp phép quét chạy trên một bản build rỗng hoặc thiếu màn. */
+const REQUIRED_ROUTE_MODULES = [
+  '/src/routes/management/audit.tsx',
+  '/src/routes/management/customers.tsx',
+  '/src/routes/management/equipment.tsx',
+  '/src/routes/management/equipment-detail.tsx',
+  '/src/routes/management/excel.tsx',
+  '/src/routes/management/settings.tsx',
+  '/src/routes/management/sla.tsx',
+  '/src/routes/management/teams.tsx',
+  '/src/routes/management/users.tsx',
+] as const;
+
+function findMissingModules(moduleIds: readonly string[]): string[] {
+  return REQUIRED_ROUTE_MODULES.filter((id) => !moduleIds.some((item) => item.endsWith(id)));
+}
 
 function findForbiddenByteMatches(dir: string): Array<{ file: string; token: string }> {
   const hits: Array<{ file: string; token: string }> = [];
@@ -84,6 +129,12 @@ function findForbiddenByteMatches(dir: string): Array<{ file: string; token: str
     }
   }
   return hits;
+}
+
+/** Các chuỗi của `LIVE_IN_DEMO` không tìm thấy trong tệp nào dưới `dir`. */
+function findMissingLiveStrings(dir: string): string[] {
+  const found = new Set(findForbiddenByteMatches(dir).map((hit) => hit.token));
+  return LIVE_IN_DEMO.filter((token) => !found.has(token));
 }
 
 /** Chỉ cho đường lịch sử ticket của một máy, viết liền trong một template literal. */
@@ -133,6 +184,29 @@ describe('Production build vs Demo build isolation (Điểm cần soát 1 & W4)'
     '"/equipment/"+e+"/tickets"',
   ])('13-N1: bắt đường ticket khác: %s', (source) => {
     expect(scanTicketApi(source)).toEqual(['bundle.js']);
+  });
+
+  const inTempBundle = <T>(source: string, scan: (dir: string) => T): T => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'vpm-string-scan-'));
+    try {
+      writeFileSync(path.join(tmpDir, 'bundle.js'), source, 'utf8');
+      return scan(tmpDir);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  };
+
+  it('B1: tệp tạm chứa tài khoản demo KTV thì bị bắt', () => {
+    const hits = inTempBundle('const u="ktv.mb1";', findForbiddenByteMatches);
+    expectSafe(
+      hits.length === 1 && hits[0]?.file === 'bundle.js' && hits[0]?.token === 'ktv.mb1',
+      'Tệp tạm phải bị bắt đúng một chuỗi cấm',
+    );
+  });
+
+  it('B4: thư mục thiếu một chuỗi của bản demo thì báo đúng chuỗi đó', () => {
+    const source = LIVE_IN_DEMO.filter((token) => token !== 'ktv.mb2').join('\n');
+    expect(inTempBundle(source, findMissingLiveStrings)).toEqual(['ktv.mb2']);
   });
 
   it('byte scanner catches forbidden tokens in .map, .svg, and extensionless files', () => {
@@ -241,6 +315,14 @@ describe('Production build vs Demo build isolation (Điểm cần soát 1 & W4)'
         forbiddenModulePatterns.some((pattern) => m.id.includes(pattern)),
       );
       expect(leakedModules).toEqual([]);
+
+      // B3: đủ module route quản trị, và bỏ một module thì bị báo đúng tên.
+      const moduleIds = bundledModules.map((m) => m.id);
+      expect(findMissingModules(moduleIds)).toEqual([]);
+      const slaModule = '/src/routes/management/sla.tsx';
+      expect(findMissingModules(moduleIds.filter((id) => !id.endsWith(slaModule)))).toEqual([
+        slaModule,
+      ]);
     } finally {
       rmSync(prodOutDir, { recursive: true, force: true });
     }
@@ -296,6 +378,8 @@ describe('Production build vs Demo build isolation (Điểm cần soát 1 & W4)'
         f.endsWith('.js'),
       );
       expect(jsFiles.some((file) => readFileSync(file, 'utf8').includes('__mock'))).toBe(true);
+      // B4: mọi chuỗi cấm vẫn còn hiệu lực.
+      expect(findMissingLiveStrings(demoOutDir)).toEqual([]);
     } finally {
       rmSync(demoOutDir, { recursive: true, force: true });
     }
