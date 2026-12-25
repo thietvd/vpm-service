@@ -955,7 +955,7 @@ test.describe('Real API E2E — nhập Excel ở EQ-03', () => {
     const before = await readCountsViaApi(apiCall, adminSession);
     // Không có dấu cách, để bắt việc chữ dài không xuống dòng.
     const longName = `${'ChiNhanhTenRatDai'.repeat(10)}${suffix}`;
-    const longFile = `${'tep-ten-rat-dai-'.repeat(8)}.xlsx`;
+    const longFile = `${'TepTenRatDai'.repeat(12)}.xlsx`;
     const many = <T>(make: (index: number) => T): T[] =>
       Array.from({ length: 60 }, (_, index) => make(index));
     const files: Readonly<Record<ImportKind, Buffer>> = {
