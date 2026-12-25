@@ -194,7 +194,7 @@ describe('FormModalShell: trả tiêu điểm khi hộp bị gỡ', () => {
   }
 
   function Host({ lockOnClose, removeOnClose, otherDialog, keepShell = false }: HostProps) {
-    const [step, setStep] = useState<'closed' | 'first' | 'second' | 'done'>('closed');
+    const [step, setStep] = useState<'closed' | 'first' | 'second' | 'done' | 'removed'>('closed');
     const isOpen = step === 'first' || step === 'second';
     const isDone = step === 'done';
     return (
@@ -208,7 +208,10 @@ describe('FormModalShell: trả tiêu điểm khi hộp bị gỡ', () => {
         <button type="button" onClick={() => setStep('second')}>
           Đổi hộp
         </button>
-        {isOpen || keepShell ? (
+        <button type="button" onClick={() => setStep('removed')}>
+          Gỡ khung
+        </button>
+        {isOpen || (keepShell && step !== 'removed') ? (
           <FormModalShell
             key={step === 'second' ? 'second' : 'first'}
             opened={isOpen}
@@ -275,6 +278,11 @@ describe('FormModalShell: trả tiêu điểm khi hộp bị gỡ', () => {
     expect(focus).not.toHaveBeenCalled();
     await waitForSafe(() => isFocused(opener), 'Mantine phải trả tiêu điểm về nút mở');
     expect(focus).toHaveBeenCalledTimes(1);
+
+    // Hộp đã đóng từ trước, sau đó khung mới bị gỡ: không còn việc gì để trả.
+    opener.blur();
+    fireEvent.click(outer('Gỡ khung'));
+    expect(focus).toHaveBeenCalledTimes(1);
   });
 
   it('KH-6: nút mở đang khóa lúc gỡ thì tiêu điểm về vùng nội dung chính, không có viền', async () => {
@@ -302,8 +310,11 @@ describe('FormModalShell: trả tiêu điểm khi hộp bị gỡ', () => {
   });
 
   it('KH-7: nút mở không còn trong trang thì không làm gì', async () => {
-    await openHost({ removeOnClose: true });
+    const opener = await openHost({ removeOnClose: true });
+    // Nút đã rời trang thì `focus()` không có tác dụng, nên phải theo dõi chính lệnh gọi.
+    const focus = vi.spyOn(opener, 'focus');
     closeDialog();
+    expect(focus).not.toHaveBeenCalled();
     expectSafe(isFocused(document.body), 'Nút mở đã mất thì không được dời tiêu điểm');
   });
 });
@@ -331,7 +342,7 @@ describe('FormModalShell: màn khách hàng thật', () => {
       within(notice()!).getByRole<HTMLButtonElement>('button', { name: 'Tải bản mới' });
     await waitForSafe(() => !loadLatest().disabled, 'Phải tải được bản mới');
     fireEvent.click(loadLatest());
-    expect(notice()).toBeNull();
+    expectSafe(notice() === null, 'Tải bản mới xong thì vùng cảnh báo phải mất');
     expectSafe(field('Tên khác').value === 'K20 MỚI', 'Hộp phải theo bản mới');
 
     fireEvent.click(within(dialog()).getByRole('button', { name: 'Hủy' }));
