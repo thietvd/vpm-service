@@ -33,7 +33,7 @@ Check: `last_error` và `last_error_at` cùng null hoặc cùng khác null.
 
 ```ts
 export interface SweepResult { seen: number; saved: number; failed: number; error: MailSourceErrorCode | null }
-class MailSweepService implements BeforeApplicationShutdown {
+class MailSweepService implements OnModuleDestroy {      // onModuleDestroy() gọi stop()
   /** Không có nguồn → không làm gì. Gọi lần hai → không mở vòng thứ hai. */
   start(): void;
   /** Dừng sau thư đang làm; trả về khi vòng đã dừng hẳn. Tối đa `SWEEP_STOP_TIMEOUT_MS = 8_000`. */
@@ -70,7 +70,7 @@ Phần "Mã nháp" ở cuối tệp là lõi đã chạy; dùng làm gốc.
 | Đang `ingest`, `settle` | Chờ thư đó xong, không lấy thư kế tiếp. Quá 8 giây thì trả về, ghi log `SWEEP_STOP_TIMEOUT` | – |
 | Ghi trạng thái hỏng (CSDL) | – | Ghi log mã, vòng vẫn tiếp tục sau `nextDelayMs`; **không để vòng chết** |
 
-- Tắt: dừng vòng quét **trước** khi dừng pg-boss, vì `ingest` còn gửi việc. Đặt `stop()` của vòng quét vào chỗ mà `BossService.beforeApplicationShutdown` chờ được, và có ca giữ thứ tự. Tiến trình nền có chốt chặn 40 giây kể từ tín hiệu tắt (PR #209, `SHUTDOWN_HARD_LIMIT_MS`), pg-boss dùng tối đa 30 giây, nên vòng quét chỉ được 8 giây. Dừng giữa chừng một thư thì không mất: `ingest` gọi lại được.
+- Tắt: dừng vòng quét **trước** khi dừng pg-boss, vì `ingest` còn gửi việc. Gọi `stop()` trong `onModuleDestroy`: NestJS chờ xong `onModuleDestroy` của mọi module rồi mới tới `beforeApplicationShutdown` (`BossService`), sau cùng là `onApplicationShutdown` (kho CSDL). Không cài `beforeApplicationShutdown` cho vòng quét, vì khi đó thứ tự tùy bậc module. Không sửa `boss.service.ts`. Có ca giữ thứ tự. Tiến trình nền có chốt chặn 40 giây kể từ tín hiệu tắt (PR #209, `SHUTDOWN_HARD_LIMIT_MS`), pg-boss dùng tối đa 30 giây, nên vòng quét chỉ được 8 giây. Dừng giữa chừng một thư thì không mất: `ingest` gọi lại được.
 - Log mỗi lượt có việc: `seen`, `saved`, `failed`, mã lỗi. Lượt không có thư thì không log.
 
 ## Tiêu chí đạt
@@ -81,9 +81,9 @@ Phần "Mã nháp" ở cuối tệp là lõi đã chạy; dùng làm gốc.
 | T02-02 | Nguồn ném `MAILBOX_UNREACHABLE` sau thư thứ hai; lượt sau được | Hai thư đã lưu; `failure_count` 1, đúng mã; lượt sau đủ ba thư, không trùng, lỗi được xóa, `last_success_at` có | Bỏ xóa lỗi |
 | T02-03 | Thư thứ hai làm `ingest` ném lỗi | Thư một, ba được lưu; `settle` thư hai nhận `THAT_BAI`; `MAIL_INGEST_FAILED`; `last_success_at` không đổi | Dừng ở lỗi đầu; coi lượt là thành công |
 | T02-04 | Năm thư đều ném lỗi | `ingest` gọi đúng ba lần. Xen một thư thành công ở giữa thì không dừng | Đếm tổng thay vì liên tiếp |
-| T02-05 | `settle` ném lỗi ở một thư | Các thư khác vẫn làm; `MAILBOX_SETTLE_FAILED` | Để lỗi thoát ra |
+| T02-05 | `settle` ném lỗi ở một thư | Các thư khác vẫn làm; `MAILBOX_SETTLE_FAILED`. `list` ném `MAILBOX_UNREACHABLE` sau đó trong cùng lượt thì vẫn ghi `MAILBOX_SETTLE_FAILED` | Để lỗi thoát ra; ghi lỗi cuối |
 | T02-06 | `nextDelayMs` 0 đến 5; vòng chạy với đồng hồ giả, một lượt dài 90 giây | Đúng bảng; lượt sau bắt đầu 60 giây sau khi lượt trước **xong**; không bao giờ có hai lượt cùng lúc | Dùng `setInterval` |
-| T02-07 | Lượt dài 5 phút (đồng hồ giả) | `last_started_at` được làm mới ít nhất mỗi 60 giây | Chỉ ghi đầu lượt |
+| T02-07 | Lượt dài 5 phút (đồng hồ giả) | `last_started_at` được làm mới ít nhất mỗi 60 giây; `first_started_at` giữ mốc của lần gọi đầu, kể cả sau khi khởi động lại | Chỉ ghi đầu lượt; ghi đè `first_started_at` |
 | T02-08 | `stop()` ở từng pha của bảng, chặn bằng `createDeferred` | Đúng bảng; sau `stop()` không còn `ingest` nào; hẹn giờ đã hủy | Bỏ cờ dừng; bỏ hủy hẹn giờ |
 | T02-09 | Tắt tiến trình khi đang `ingest` | Thư lưu xong và có việc; thứ tự đóng: vòng quét, pg-boss, kho CSDL | Đảo thứ tự |
 | T02-10 | `markStarted` ném lỗi CSDL ba lần rồi bình thường | Vòng tự chạy lại, không có unhandled rejection | Bỏ bắt lỗi |
@@ -94,6 +94,7 @@ Phần "Mã nháp" ở cuối tệp là lõi đã chạy; dùng làm gốc.
 | T02-15 | `list` lỗi **sau** khi `stop()` đã trả về | 0 unhandled rejection | Bỏ nhánh nuốt lỗi |
 | T02-17 | `ingest` của thư đầu treo; thư sau bình thường. Rồi lệnh treo ném lỗi muộn | Sau 10 phút: thư đầu `THAT_BAI`, thư sau vẫn lưu, `MAIL_INGEST_FAILED`; 0 unhandled rejection | Bỏ hạn chờ |
 | T02-18 | `settle` của thư đầu treo | Sau 2 phút: `MAILBOX_SETTLE_FAILED`, thư sau vẫn lưu | Bỏ hạn chờ |
+| T02-19 | Dừng lúc `list` treo; `list` treo quá 2 phút. `return()` của bộ lặp ném lỗi | `return()` được gọi đúng một lần mỗi ca; 0 unhandled rejection | Bỏ lệnh gọi `return()`; không nuốt lỗi |
 | T02-16 | Một thư `LOI`, một thư được | `failed` 1, vẫn `markSuccess` | Coi `LOI` là lỗi kết nối |
 
 ## Bẫy
@@ -104,11 +105,11 @@ Phần "Mã nháp" ở cuối tệp là lõi đã chạy; dùng làm gốc.
 
 ## Bằng chứng trong PR
 
-Dòng `FAIL` của T02-02 đến 10, 12 đến 18.
+Dòng `FAIL` của T02-02 đến 10, 12 đến 19.
 
 ## Mã nháp
 
-Đã chạy 26/12/2026 với đồng hồ giả của `node:test`: 22 ca xanh, bỏ từng điều kiện trong 20 điều kiện thì ca tương ứng đỏ. Người làm chuyển sang TypeScript, tách trạng thái ra `MailSourceStateService`. Chưa chạy: nối vào `BossService`, ghi CSDL thật, tiến trình thật.
+Đã chạy 26/12/2026 với đồng hồ giả của `node:test`: 23 ca xanh, bỏ từng điều kiện trong 22 điều kiện thì ca tương ứng đỏ. Người làm chuyển sang TypeScript, tách trạng thái ra `MailSourceStateService`. Chưa chạy: nối vào `BossService`, ghi CSDL thật, tiến trình thật.
 
 ```js
 const HEARTBEAT_MS = 60_000, NEXT_TIMEOUT_MS = 120_000, STOP_TIMEOUT_MS = 8_000, MAX_CONSECUTIVE = 3,

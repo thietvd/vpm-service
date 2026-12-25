@@ -20,12 +20,13 @@ Không làm: chọn máy chủ, tên miền thật, kho S3, sao lưu, Uptime Kum
 
 | Tầng | Việc |
 |---|---|
-| `build` | `corepack enable`; chép tệp `package.json`, khóa, `pnpm-workspace.yaml` trước rồi `pnpm install --frozen-lockfile`; chép mã; build `@vpm/api...` và `@vpm/web` (bản thường, không phải `demo`) |
-| `server` | Cài lại `pnpm install --frozen-lockfile --prod --filter '@vpm/api...'`; chép `dist` của `api`, `shared`, `email-parser` và gói `workspace` khác mà `api` dùng, `apps/api/src/migrations`; người dùng `node`, không phải root; `CMD ["node", "apps/api/dist/main.js"]` |
+| `build` | `corepack enable`; chép tệp `package.json`, khóa, `pnpm-workspace.yaml` trước rồi `pnpm install --frozen-lockfile`; chép mã; `pnpm -r build` (web bản thường, không phải `demo`) |
+| `server` | Cài lại `pnpm install --frozen-lockfile --prod --filter '@vpm/api...'`; chép `dist` của `api`, `shared`, `email-parser`, `ticket-rules`, `sla-engine` (Task 03 mới dùng tới, chép sẵn để khỏi sửa lại tệp này; đối chiếu danh sách với `apps/api/package.json`), `apps/api/src/migrations`; người dùng `node`, không phải root; `CMD ["node", "apps/api/dist/main.js"]` |
 | `web` | `caddy:2` ghim digest, bản build web, `Caddyfile` |
 
 - Tiến trình nền dùng cùng ảnh, lệnh `node apps/api/dist/worker.js`.
-- `.dockerignore`: `.git`, `node_modules`, `dist`, `.env*`, `reference`, `docs`, `*.eml`, `*.mbox`, kết quả kiểm thử. Không có tệp thư mẫu hay bí mật trong ảnh.
+- `.dockerignore`: `.git`, `node_modules`, `dist`, `.env*`, `reference`, `docs` (trừ một tệp, xem dưới), `*.eml`, `*.mbox`, kết quả kiểm thử. Không có tệp thư mẫu hay bí mật trong ảnh.
+- `prebuild` của web chạy `gen-theme.ts`, đọc `docs/thiet-ke/giao-dien/DESIGN.md` và cấu hình `prettier`. `.dockerignore` mở đúng tệp đó, theo thứ tự: `docs/*`, `!docs/thiet-ke`, `docs/thiet-ke/*`, `!docs/thiet-ke/giao-dien`, `docs/thiet-ke/giao-dien/*`, `!docs/thiet-ke/giao-dien/DESIGN.md`; giữ `.prettierrc.json`. Chỉ tầng `build` có tệp này.
 
 **`compose.yaml`**
 
@@ -40,6 +41,7 @@ Mọi dịch vụ: `restart: unless-stopped`, `read_only: true` kèm `tmpfs: /tm
 
 - Không dùng mạng `internal: true` cho `api`, `worker`: hai dịch vụ này phải gọi ra kho tệp và hộp thư.
 - `web` có volume cho `/data` và `/config`: chứng chỉ HTTPS nằm ở `/data`, mất mỗi lần dựng lại thì dễ bị giới hạn số lần cấp.
+- Lệnh trong container gọi thẳng bằng `node` (`node apps/api/dist/cli/create-admin.js`), không qua `pnpm`: Corepack ghi vào thư mục người dùng nên lỗi khi `read_only`. Ghi như vậy cả trong `deploy/README.md`.
 - `postgres` chạy `read_only` thì cần thêm `tmpfs` cho `/var/run/postgresql`.
 
 **`Caddyfile`:** `{$SITE_ADDRESS}`; `/api/v1/*` → `api:3000`; còn lại là tệp tĩnh, không có thì trả `index.html`. `index.html` không lưu cache; tệp có mã băm trong tên thì cache một năm. Nén. Giới hạn thân yêu cầu 12 MB (tệp nhập tối đa 10 MB cộng phần bọc). Header:
@@ -61,13 +63,13 @@ Mọi dịch vụ: `restart: unless-stopped`, `read_only: true` kèm `tmpfs: /tm
 | T06-01 | Dựng từ kho sạch | Hai ảnh dựng được; `docker history` và danh sách tệp không có `.env`, `*.eml`, `reference`, `.git` | Bỏ `.dockerignore` |
 | T06-02 | `GET /api/v1/health` qua Caddy | 200, `db: ok` | – |
 | T06-03 | `GET /`, `/thiet-bi/1`, một tệp có mã băm, một tệp không có | `index.html` không cache; `index.html`; cache một năm; tệp `.js` không có trả 404, không trả `index.html` | Bỏ quy tắc |
-| T06-04 | Header của `/` | Đủ và đúng từng giá trị ở bảng | Bỏ từng header |
+| T06-04 | Header của `/` | Đủ và đúng từng giá trị ở bảng. `Strict-Transport-Security` kiểm bằng lần chạy riêng với `SITE_ADDRESS=https://localhost` và chứng chỉ nội bộ của Caddy (`curl -k`); ở `:80` thì không có header này | Bỏ từng header |
 | T06-05 | Tiến trình nền | Log "started"; hàng đợi có trong schema `pgboss` | – |
 | T06-06 | `docker compose stop worker` | Thoát mã 0 trong 45 giây, không bị giết | Bỏ `enableShutdownHooks` |
 | T06-07 | Khởi động lại toàn bộ | Dữ liệu còn; không chạy lại migration | Bỏ volume |
 | T06-08 | Thiếu từng biến bắt buộc | `compose` hoặc API dừng, nêu đúng tên biến, không in giá trị | – |
 | T06-09 | Người dùng trong container `api`, `worker` | Không phải root | Bỏ `USER` |
-| T06-10 | Mở trang đăng nhập bằng Playwright sau Caddy, tạo quản trị bằng lệnh `create-admin`, đăng nhập, mở ba màn | Không có lỗi CSP trong bảng điều khiển | – |
+| T06-10 | Mở trang đăng nhập bằng Playwright sau Caddy, tạo quản trị bằng `node apps/api/dist/cli/create-admin.js`, đăng nhập, mở ba màn | Không có lỗi CSP trong bảng điều khiển | – |
 | T06-11 | Cổng ra ngoài | Chỉ cổng của `web` | – |
 
 ## Bẫy

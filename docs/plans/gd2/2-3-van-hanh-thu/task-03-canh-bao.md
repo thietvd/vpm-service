@@ -6,7 +6,9 @@
 
 | Tệp | Việc |
 |---|---|
-| `packages/shared/src/settings.ts` và kiểm thử khóa danh sách | Hai khóa cấu hình |
+| `packages/shared/src/settings.ts` | Hai khóa cấu hình |
+| `packages/shared/test/auth-settings.test.ts`, `packages/api-client/test/settings.test.ts`, `apps/api/test/m1/settings.e2e.test.ts`, `pages/settings/{settings-form,SettingsPage,CatalogPage}.test.*` | Kiểm thử khóa cứng danh sách cấu hình: cập nhật theo hai khóa mới |
+| Kiểm thử `EmailHealthDto` của đợt 2.2 Task 08; `e2e/real/phan-quyen-gd1.spec.ts` | Theo DTO mới; thêm `GET /emails/queue/alert` vào danh sách đường được gọi nếu màn `EM-02` đã có trong tệp này |
 | `packages/shared/src/schemas/email.ts` | DTO dưới đây |
 | `apps/api/package.json` | Thêm `@vpm/sla-engine` (`workspace:*`) |
 | `apps/api/src/modules/m5-tickets/email/email-alert.service.ts` (mới), `email-health.service.ts`, `emails.controller.ts`, `email-api.module.ts` | Tính cảnh báo |
@@ -73,7 +75,7 @@ Lịch thử: thứ 2–6 `08:30–18:00`, thứ 7 `08:30–12:00`. Giờ `+07:0
 |---|---|---|---|
 | T03-01 | Thư nhận 17:50 thứ hai; xét lúc 08:34:59, 08:35:00, 08:35:01 thứ ba | Chưa quá; chưa quá (đúng 15 phút); quá | Dùng giờ đồng hồ; dùng `>=` |
 | T03-02 | Hai thư ở hai trạm có lịch khác nhau: thư nhận **sớm hơn** ở trạm đang nghỉ, thư nhận muộn hơn ở trạm đang làm việc | `longest_wait_ms` lấy theo thư thứ hai | Chỉ xét thư cũ nhất toàn hàng đợi |
-| T03-03 | Máy chọn tay, máy của thư giao đầu, chưa có máy | Đúng lịch của trạm, của trạm, của khách hàng | Dùng `equipment_id` của thư |
+| T03-03 | Thư chờ xử lý, chưa sửa tay: tự khớp máy; không có máy nhưng thư giao đầu có máy; chưa có máy nào. Hai trạm và khách hàng có lịch khác nhau | Lịch trạm của thư; lịch trạm của thư giao đầu; lịch khách hàng | Chỉ dùng `equipment_id` của thư |
 | T03-04 | 10 và 11 thư chờ; thư đã sửa tay; đổi `email.queue_max_waiting` thành 5 | Không, có; không tính; có từ 6 | Viết cứng 10 |
 | T03-05 | `COORD` trạm A; trạm B có 11 thư chờ quá giờ | `waiting` 0, không cảnh báo | Bỏ phạm vi |
 | T03-06 | 50 thư cùng khách hàng và trạm | `resolve` gọi một lần | Gọi theo từng thư |
@@ -83,6 +85,7 @@ Lịch thử: thứ 2–6 `08:30–18:00`, thứ 7 `08:30–12:00`. Giờ `+07:0
 | T03-14 | Thư mới nhất nhận từ ba ngày trước, nguồn bắt đầu 08:00 hôm nay, xét 09:00 | `NONE` | Chỉ đếm từ `last_mail_at` |
 | T03-10 | `GET /emails/queue/alert`: `ENG`; `COORD`; id thư tên `queue` | 403; 200; không rơi vào `:id` | – |
 | T03-11 | Màn: từng `status`, từng mức; mã lỗi lạ; 403 khi tự tải lại | Đúng câu, vi và en; không lộ mã; xóa số cũ | – |
+| T03-15 | Màn `EM-02`: chỉ `over_wait`; chỉ `over_count`; không cái nào; ngưỡng đã đổi thành 20 phút, 5 thư; tab ẩn quá 60 giây; 403 khi tự tải lại | Đúng câu cho từng ca, đúng ngưỡng mới; không cảnh báo; không gọi thêm; xóa cảnh báo cũ. Không còn lời gọi `page_size: 1` | Chỉ hiện khi quá số thư; viết cứng ngưỡng |
 | T03-12 | `[Hồi quy]` Màn Cấu hình | Hai ô mới lưu được; số ô trong ca cũ cập nhật | – |
 | T03-13 | 390×844, 360×740 | Không tràn; vùng bấm đủ | – |
 
@@ -94,4 +97,4 @@ Lịch thử: thứ 2–6 `08:30–18:00`, thứ 7 `08:30–12:00`. Giờ `+07:0
 
 ## Bằng chứng trong PR
 
-Dòng `FAIL` của T03-01 đến 09, 14; ảnh `EM-02`, `EM-05` lúc có cảnh báo.
+Dòng `FAIL` của T03-01 đến 09, 14, 15; ảnh `EM-02`, `EM-05` lúc có cảnh báo.

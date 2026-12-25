@@ -11,6 +11,7 @@ Tệp nằm trong `apps/api/src/modules/m5-tickets/email/` trừ khi ghi khác.
 | `email-query.service.ts`, `emails.controller.ts` (mới) | Bốn API đọc |
 | `email-api.module.ts` (mới), `apps/api/src/app.module.ts` | `EmailApiModule`: nhập `M1`–`M4`, `StorageModule`, `M5AuditScopeModule`; tự khai các service nó cần (`EmailTemplateService`, `EmailQueryService`), **không nhập `EmailModule`** của tiến trình nền vì module đó cần `JOB_QUEUE`; `AppModule` nhập nó |
 | `apps/api/src/modules/m3-equipment/equipment-scope.service.ts` | Thêm `findSummariesByIds` |
+| `apps/api/src/modules/m1-platform/users.service.ts` | Thêm `findNamesByIds`, dùng cho `edited_by`, `ignored.by` |
 | `packages/email-parser/src/mail-blocks.ts`, `read-eml-body.ts` (mới), `index.ts` | Tách thư gốc |
 | `apps/api/test/helpers/test-app.ts` | `createTestApp` thay `EML_STORE` bằng `MemoryEmlStore` (mới, `test/helpers/memory-eml-store.ts`), nhận `options.emlStore` để thay bằng bản khác. Kiểm thử không ghi thư ra đĩa |
 | `apps/api/test/helpers/web-server.ts`, `apps/web/e2e/real/fixture.ts` | Lệnh IPC `seedEmails` |
@@ -24,6 +25,12 @@ class EquipmentScopeService {
   // inStations: Task 01 đã có
   /** Đọc theo trạm hiện tại của máy; không kiểm phạm vi. */
   findSummariesByIds(ids: readonly number[], tx: Db): Promise<EmailEquipmentDto[]>;
+}
+
+// m1-platform/users.service.ts
+class UsersService {
+  /** Đọc trong `tx`, không lọc theo người xem: điều phối viên vẫn thấy tên quản trị đã xử lý thư. Id không có thì bỏ qua. */
+  findNamesByIds(ids: readonly number[], tx: Db): Promise<{ id: number; full_name: string }[]>;
 }
 
 // email-query.service.ts

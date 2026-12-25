@@ -85,12 +85,12 @@ export class MailSourceError extends Error { constructor(readonly code: MailSour
 
 | Task | Nội dung | Cần xong trước | Độ khó | Issue |
 |---|---|---|---|---|
-| [01](task-01-xoa-thu-qua-han.md) | Xóa thư gốc quá hạn lưu | 2.1 Task 08, 2.2 Task 01 | Vừa (xóa dữ liệu) | – |
+| [01](task-01-xoa-thu-qua-han.md) | Xóa thư gốc quá hạn lưu | 2.1 Task 08, 2.2 Task 03 và 05 | Vừa (xóa dữ liệu) | – |
 | [02](task-02-vong-quet.md) | Vòng quét, trạng thái kết nối | 01 | Khó (bất đồng bộ) | – |
 | [03](task-03-canh-bao.md) | Cảnh báo ở `EM-02`, `EM-05` | 02, 2.2 Task 06 và 08, 2.1 Task 06 | Vừa | – |
 | [04](task-04-api-kiem-tay.md) | API kiểm tay | 01, 2.2 Task 02 | Khó (phạm vi, tính tỷ lệ) | – |
 | [05](task-05-man-kiem-tay.md) | Màn `EM-03`, phần kiểm tay | 04, 2.2 Task 05 | Vừa | – |
-| [06](task-06-goi-trien-khai.md) | Gói triển khai | 2.1 Task 08 | Vừa | – |
+| [06](task-06-goi-trien-khai.md) | Gói triển khai | 2.1 Task 06 và 08 | Vừa | – |
 
 **Chạy song song được:** 01 và 06; rồi 02 và 04; rồi 03 và 05. Task 01, 02, 04 đều có migration nên gộp lần lượt; PR sau sinh lại migration trên `dev` mới.
 
@@ -102,6 +102,9 @@ export class MailSourceError extends Error { constructor(readonly code: MailSour
 | `apps/api/src/modules/m5-tickets/email/schema.ts`, `migrations/` | 01, 02, 04 |
 | `apps/api/src/modules/m5-tickets/email/emails.controller.ts`, `email-api.module.ts` | 03, 04 |
 | `apps/web/src/i18n/{vi,en}/mailbox.json`, `queries/mailbox.ts`, `endpoints/mailbox.ts` | 01 (chỉ chữ), 03, 05 |
+| `apps/web/src/i18n/{vi,en}/settings.json`, `SettingsPage.test.tsx`, `e2e/real/settings.spec.ts` | 01, 03 |
+| `audit.json`, `pages/audit/audit-entities.ts`, `AuditLogPage.test.tsx` | 01, 04 |
+| `e2e/real/phan-quyen-gd1.spec.ts` | 03, 05 |
 | `docs/thiet-ke/bo-doc-email.md` | 01 (§12.1, §14), 02 (§4, §12.1), 04 (§10, §12.1) |
 
 ## Giao việc
