@@ -41,6 +41,46 @@ describe('Admin UI components (KC-17)', () => {
     expect(screen.getByRole('status')).toBeTruthy();
   });
 
+  it('147-A: chữ dài không có dấu cách thì xuống dòng trong khung cảnh báo', () => {
+    renderWithMantine(
+      <div>
+        <AdminAlert variant="danger">khong-nut</AdminAlert>
+        <AdminAlert variant="warning" action={<button type="button">nut</button>}>
+          co-nut
+        </AdminAlert>
+      </div>,
+    );
+    for (const text of ['khong-nut', 'co-nut']) {
+      expect(screen.getByText(text).style.overflowWrap).toBe('anywhere');
+    }
+  });
+
+  it.each([
+    [40, 'calc(1.25rem * var(--mantine-scale))'],
+    [80, ''],
+  ])('147-B: hộp rộng %d em thì dấu × có cỡ biểu tượng "%s"', (width, iconSize) => {
+    const media = mockMediaWidth(width);
+    try {
+      renderWithMantine(
+        <FormModalShell
+          opened
+          title="Hộp"
+          isSubmitting={false}
+          submitLabel="Lưu"
+          cancelLabel="Hủy"
+          onClose={vi.fn()}
+          onSubmit={vi.fn()}
+        >
+          <div />
+        </FormModalShell>,
+      );
+      const close = screen.getByRole('button', { name: i18n.t('common:close') });
+      expect(close.style.getPropertyValue('--cb-icon-size')).toBe(iconSize);
+    } finally {
+      media.restore();
+    }
+  });
+
   it('KC-17 (FormModalShell): blocks X, Esc, backdrop click, and Cancel while submitting, then allows all 4 paths once idle', () => {
     mockMediaWidth(60);
     const onClose = vi.fn();

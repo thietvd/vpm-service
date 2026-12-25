@@ -1,4 +1,4 @@
-import { useQuery, type UseQueryResult } from '@tanstack/react-query';
+import type { UseQueryResult } from '@tanstack/react-query';
 import { listEquipment, lookupEquipment } from '@vpm/api-client';
 import type {
   EquipmentListItemDto,
@@ -8,7 +8,6 @@ import type {
   Page,
 } from '@vpm/shared';
 import { http } from '../api/http';
-import { useSession } from '../session/useSession';
 import { useSessionReady } from '../session/useSessionReady';
 import { useScopedQuery } from './scoped-query';
 
@@ -23,12 +22,13 @@ export function useListEquipment(
   query?: Partial<ListEquipmentQuery>,
   enabled = true,
 ): UseQueryResult<Page<EquipmentListItemDto>, Error> {
-  const { me } = useSession();
-  const userId = me?.id ?? null;
-  return useQuery<Page<EquipmentListItemDto>, Error>({
+  const { ready, userId, isReadyNow } = useSessionReady({ permission: 'equipment.view' });
+  return useScopedQuery<Page<EquipmentListItemDto>>({
     queryKey: equipmentKeys.listEquipment(userId, query),
-    queryFn: ({ signal }) => listEquipment(http, query, signal),
-    enabled: enabled && userId !== null,
+    ready,
+    isReadyNow,
+    queryFn: (signal) => listEquipment(http, query, signal),
+    enabled,
   });
 }
 

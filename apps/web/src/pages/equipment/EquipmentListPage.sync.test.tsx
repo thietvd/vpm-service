@@ -62,6 +62,34 @@ const denied = (status: number) => apiError(status, status === 403 ? 'FORBIDDEN'
 describe('EQ-01 EquipmentListPage, bất đồng bộ', () => {
   setupEquipmentTests();
 
+  it('147-R: phiên đang đọc lại thì bấm Thử lại không gửi GET, đọc xong thì gửi được', async () => {
+    let isBroken = true;
+    const { gets } = mockEquipmentApi({
+      equipment: [VTM],
+      handler: (request) => {
+        if (isBroken && isList(request)) throw apiError(500, 'INTERNAL_ERROR');
+        return NOT_HANDLED;
+      },
+    });
+    const { session } = renderEquipment();
+    await waitForSafe(() => listRetry().length === 1, 'Danh sách phải báo lỗi');
+    await settle();
+    isBroken = false;
+
+    act(() => session.update({ isRevalidating: true }));
+    await settle();
+    const before = gets('/equipment').length;
+    for (const button of listRetry()) fireEvent.click(button);
+    await settle();
+    expectSafe(gets('/equipment').length === before, 'Phiên chưa sẵn sàng không được gửi GET');
+
+    act(() => session.update({ isRevalidating: false }));
+    await settle();
+    for (const button of listRetry()) fireEvent.click(button);
+    await waitForRows([VTM.id]);
+    expectSafe(gets('/equipment').length === before + 1, 'Sẵn sàng rồi thì đúng một GET');
+  });
+
   it('12-S1: [Hồi quy] lọc A về sau lọc B thì dòng và tổng là của B', async () => {
     const heldA = createDeferred<void>();
     const heldB = createDeferred<void>();

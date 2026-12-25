@@ -181,6 +181,8 @@ export function FormModalShell({
         'aria-label': t('common:close'),
         className: 'vpm-touch-control',
         disabled: isSubmitting,
+        // Vùng bấm 48px, biểu tượng giữ cỡ thường. Mặc định biểu tượng to theo vùng bấm.
+        iconSize: isDesktop ? undefined : 20,
         style: isDesktop
           ? undefined
           : {

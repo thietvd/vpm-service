@@ -260,6 +260,7 @@ export function ExcelImportPage() {
       <ImportOptionsForm
         state={state}
         locked={isLocked}
+        lockReasonId={hasPreviousNotice ? previousNoticeId : undefined}
         canCreateBranches={can('customer.manage')}
         canViewSensitive={can('equipment.view_sensitive')}
         isDownloadingTemplate={isDownloading}

@@ -80,6 +80,11 @@ async function startCommit() {
 
 const failure = () => textOf('import-failure');
 const previous = () => textOf('import-previous');
+/** Chữ mà trình đọc màn hình đọc kèm nút Chạy thử. `null`: nút không trỏ tới đâu. */
+const checkReason = () => {
+  const id = pageButton('Chạy thử')?.getAttribute('aria-describedby');
+  return id ? (document.getElementById(id)?.textContent ?? 'trỏ sai') : null;
+};
 
 describe('EQ-03: bất đồng bộ', () => {
   setupImportTests();
@@ -180,12 +185,17 @@ describe('EQ-03: bất đồng bộ', () => {
     await settle();
     expectSafe(checks().length === 1, 'Không được gửi POST chạy thử mới');
     expectSafe(!isOpenButton(pageButton('Chạy thử')), 'Nút chạy thử phải khóa');
+    expectSafe(checkReason() === RUNNING, 'Nút khóa phải trỏ tới lời báo đang chạy');
 
     held.resolve(makeCommitResult());
     await waitForSafe(
       () => previous()?.includes(DONE) === true,
       'Có phản hồi thì phải đổi sang đã kết thúc',
     );
+    expectSafe(checkReason()?.includes(DONE) === true, 'Nút phải trỏ tới lời báo đã kết thúc');
+    press(pageButton('Đã hiểu'));
+    await waitForSafe(() => previous() === null, 'Bấm Đã hiểu thì lời báo phải mất');
+    expectSafe(checkReason() === null, 'Hết lời báo thì nút không được trỏ tới đâu');
     expectSafe(commits().length === 1, 'Không được gửi POST nhập thật mới');
   });
 

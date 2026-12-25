@@ -73,8 +73,12 @@ const SEGMENT_STYLES = {
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
+    // Màn hẹp, phông rộng: xuống dòng thay vì cắt chữ.
+    whiteSpace: 'normal',
+    overflowWrap: 'anywhere',
+    lineHeight: 1.25,
   },
-};
+} as const;
 const CHECKBOX_STYLES = {
   root: { minHeight: tokens.spacing['touch-target'], display: 'flex', alignItems: 'center' },
   body: { width: '100%', alignItems: 'center' },
