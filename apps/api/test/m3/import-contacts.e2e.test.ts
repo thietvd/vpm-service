@@ -220,6 +220,63 @@ describe('M3 Equipment Contacts Import (e2e)', { timeout: 30_000 }, () => {
     expect(await snapshotAllTables(testApp)).toEqual(snapBeforeScope);
   });
 
+  it('nhận cột giới tính bằng mã, nhãn tiếng Việt và nhãn tiếng Anh, giá trị lạ vẫn báo lỗi dòng', async () => {
+    const testApp = await createTestApp();
+    activeApp = testApp;
+    const server = testApp.app.getHttpServer();
+    const station = await insertTestStation(testApp.db, { name: 'HN', type: 'OPT' });
+    const admin = await createAndLoginUser(testApp.db, server, {
+      username: 'ct.gender.admin',
+      full_name: 'Admin Ct Gender',
+      all_stations: true,
+      roleCodes: ['ADMIN'],
+    });
+    const [cust] = await testApp.db
+      .insert(customers)
+      .values({ name: 'KH G', register_address: '10 Duong G' })
+      .returning();
+    await testApp.db.insert(equipment).values({
+      serial_no: 'G1',
+      equipment_type: 'I60XL',
+      customer_id: cust!.id,
+      station_id: station.id,
+    });
+
+    const accepted = [
+      ['Nam', 'MALE'],
+      ['Nữ', 'FEMALE'],
+      [' nam ', 'MALE'],
+      ['NỮ', 'FEMALE'],
+      // Tệp lưu từ máy Mac tách dấu khỏi chữ.
+      ['Nữ'.normalize('NFD'), 'FEMALE'],
+      ['Male', 'MALE'],
+      ['FEMALE', 'FEMALE'],
+    ] as const;
+    const rejected = ['Nu', 'Khác'];
+    const buf = await buildXlsx(
+      ['equipment_serial_no', 'name', 'gender', 'mobile_phone'],
+      [...accepted.map(([raw]) => raw), ...rejected].map((raw, index) => [
+        textCell('G1'),
+        strCell(`Người ${index}`),
+        strCell(raw),
+        strCell(`090000020${index}`),
+      ]),
+    );
+
+    const res = await postContactsImport(testApp, admin, buf, 'VALID_ONLY', 'false');
+    expect(res.status).toBe(200);
+    const body = res.body as ImportResult;
+    expect(body.errors.map(({ row, column }) => [row, column])).toEqual([
+      [accepted.length + 2, 'gender'],
+      [accepted.length + 3, 'gender'],
+    ]);
+    const saved = await testApp.db
+      .select({ gender: contacts.gender })
+      .from(contacts)
+      .orderBy(asc(contacts.name));
+    expect(saved.map(({ gender }) => gender)).toEqual(accepted.map(([, code]) => code));
+  });
+
   it('reuses matching contact by normalized name + digitsOnly phone, creates missing, preserves old links, rejects missing mobile_phone and REF_AMBIGUOUS', async () => {
     const testApp = await createTestApp();
     activeApp = testApp;
