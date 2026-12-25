@@ -19,6 +19,11 @@
       "page": "Page {{page}}"
     }
   },
+  "export": {
+    "button": "Export to Excel",
+    "tooMany": "The list has more than 50,000 machines and cannot be exported. Narrow the filters and try again.",
+    "busy": "The system is exporting files for other users. Try again shortly."
+  },
   "fields": {
     "serial_no": "Serial No.",
     "terminal_no": "Terminal No.",

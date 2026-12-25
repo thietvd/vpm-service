@@ -1,16 +1,24 @@
-import { Button, Card, Group, Pagination, Stack, Text, Title } from '@mantine/core';
+import { Box, Button, Card, Group, Pagination, Stack, Text, Title } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { IconPlus } from '@tabler/icons-react';
-import type { EquipmentExportQuery } from '@vpm/api-client';
+import { IconDownload, IconPlus } from '@tabler/icons-react';
+import {
+  ApiRequestError,
+  exportEquipment,
+  toEquipmentExportQuery,
+  type EquipmentExportQuery,
+} from '@vpm/api-client';
 import type {
   EquipmentDetailDto,
   EquipmentListItemDto,
   ListEquipmentQuery,
   Page,
 } from '@vpm/shared';
+import type { TFunction } from 'i18next';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router';
+import { http } from '../../api/http';
+import { AdminAlert } from '../../components/admin/AdminAlert';
 import { ListStates } from '../../components/admin/ListStates';
 import {
   ResponsiveRecords,
@@ -18,6 +26,8 @@ import {
   type ResponsiveRecordColumn,
 } from '../../components/admin/ResponsiveRecords';
 import { ListPreferences } from '../../components/ListPreferences';
+import { translateApiError } from '../../i18n/api-error';
+import { useBlobDownload } from '../../queries/blob-download';
 import { equipmentKeys, useListEquipment } from '../../queries/equipment';
 import { useEquipmentCreate } from '../../queries/equipment-detail';
 import { useListPreferences, useListView } from '../../queries/preferences';
@@ -64,6 +74,21 @@ const FILTERS_PENDING = {
   } satisfies SourceState<Page<EquipmentListItemDto>>,
   error: null,
 } as const;
+
+const EXPORT_FILE_NAME = 'vpm-equipment-export.xlsx';
+
+/** Hai mã có câu riêng, vì câu chung nói sai nguyên nhân của lệnh xuất. */
+function describeExportError(t: TFunction, error: unknown): string {
+  if (error instanceof ApiRequestError) {
+    if (error.status === 400 && error.code === 'VALIDATION_FAILED') {
+      return t('equipment:export.tooMany');
+    }
+    if (error.status === 429 && error.details?.['reason'] !== 'LOCK_TIMEOUT') {
+      return t('equipment:export.busy');
+    }
+  }
+  return translateApiError(t, error);
+}
 
 export function EquipmentListPage() {
   const { t, i18n } = useTranslation(['equipment', 'equipment-detail', 'common']);
@@ -177,14 +202,31 @@ export function EquipmentListPage() {
     setAppliedQuery((prev) => ({ ...prev, page: totalPages }));
   }
 
+  const { isDownloading, download } = useBlobDownload('equipment.view');
+  // Giữ lỗi gốc, dịch lúc dựng để câu đổi theo ngôn ngữ.
+  const [exportError, setExportError] = useState<unknown>(null);
+  // Tệp theo lọc lúc bấm. Đổi lọc khi đang tải không hủy và không đổi tệp.
+  const exportList = async () => {
+    setExportError(null);
+    const result = await download({
+      request: (signal) => exportEquipment(http, toEquipmentExportQuery(appliedQuery), signal),
+      fileName: EXPORT_FILE_NAME,
+    });
+    if (result.status === 'error') {
+      setExportError(result.error);
+    }
+  };
+
   // Khóa đổi thì xóa dấu từ chối, để quay lại đúng lọc từng bị từ chối vẫn có GET mới.
   const applyFilters = (patch: EquipmentExportQuery) => {
     setFiltersInitialized(true);
+    setExportError(null);
     listDenied.retry();
     setAppliedQuery((prev) => applyEquipmentFilters(prev, patch));
   };
   const clearFilters = () => {
     setFiltersInitialized(true);
+    setExportError(null);
     listDenied.retry();
     setAppliedQuery(initialEquipmentQuery({}));
     setTextDraft(EMPTY_TEXT_DRAFT);
@@ -283,6 +325,17 @@ export function EquipmentListPage() {
             filters={pickPreferenceFilters(appliedQuery)}
             onReset={clearFilters}
           />
+          <Button
+            type="button"
+            variant="default"
+            className="vpm-touch-control"
+            disabled={!filtersInitialized}
+            loading={isDownloading}
+            leftSection={<IconDownload size={16} aria-hidden="true" />}
+            onClick={() => void exportList()}
+          >
+            {t('equipment:export.button')}
+          </Button>
           {/* Khách hàng là bắt buộc khi tạo, nên thiếu quyền xem khách thì không tạo được. */}
           {can('equipment.manage') && can('customer.view') ? (
             <Button
@@ -297,6 +350,12 @@ export function EquipmentListPage() {
           ) : null}
         </Group>
       </Group>
+
+      {exportError !== null ? (
+        <Box data-testid="equipment-export-error">
+          <AdminAlert variant="danger">{describeExportError(t, exportError)}</AdminAlert>
+        </Box>
+      ) : null}
 
       {/* Tạo xong thì sang chi tiết ngay, nên ở đây chỉ báo khi chưa đọc lại được danh sách. */}
       <SavedNotice
