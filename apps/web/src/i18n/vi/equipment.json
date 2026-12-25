@@ -19,6 +19,11 @@
       "page": "Trang {{page}}"
     }
   },
+  "export": {
+    "button": "Xuất Excel",
+    "tooMany": "Danh sách quá 50.000 máy nên không xuất được. Lọc hẹp hơn rồi xuất lại.",
+    "busy": "Hệ thống đang xuất tệp cho người khác. Thử lại sau giây lát."
+  },
   "fields": {
     "serial_no": "Số S/N",
     "terminal_no": "Terminal No.",

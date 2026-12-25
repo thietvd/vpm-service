@@ -7,10 +7,13 @@ export type QueryValue = string | number | boolean | readonly (string | number)[
 
 export interface RequestOptions {
   query?: Record<string, QueryValue>;
+  /** `FormData` thì gửi nguyên, còn lại gửi JSON. */
   body?: unknown;
   signal?: AbortSignal;
   idempotencyKey?: string;
   authProbe?: boolean;
+  /** Mặc định `json`. Lỗi luôn đọc theo JSON, kể cả khi tải tệp. */
+  responseType?: 'json' | 'blob';
 }
 
 export interface Http {
@@ -98,8 +101,10 @@ export function createHttp(opts: CreateHttpOptions): Http {
       const isPublicLogin = method === 'POST' && normalizedPath === '/auth/login';
       const url = buildUrl(opts.baseUrl, normalizedPath, reqOpts?.query);
       const headers = new Headers();
+      const formData = reqOpts?.body instanceof FormData ? reqOpts.body : null;
 
-      if (reqOpts?.body !== undefined) {
+      // FormData thì trình duyệt tự đặt Content-Type kèm boundary.
+      if (reqOpts?.body !== undefined && formData === null) {
         headers.set('Content-Type', 'application/json');
       }
       if (reqOpts?.idempotencyKey !== undefined) {
@@ -114,7 +119,9 @@ export function createHttp(opts: CreateHttpOptions): Http {
         credentials: 'include',
         headers,
       };
-      if (reqOpts?.body !== undefined) {
+      if (formData !== null) {
+        init.body = formData;
+      } else if (reqOpts?.body !== undefined) {
         init.body = JSON.stringify(reqOpts.body);
       }
       if (reqOpts?.signal !== undefined) {
@@ -164,6 +171,10 @@ export function createHttp(opts: CreateHttpOptions): Http {
 
       if (response.status === 204) {
         return undefined as T;
+      }
+
+      if (reqOpts?.responseType === 'blob') {
+        return (await response.blob()) as T;
       }
 
       return (await response.json()) as T;

@@ -37,6 +37,18 @@ export {
   type EquipmentExportQuery,
 } from './endpoints/equipment.js';
 export {
+  XLSX_MIME_TYPE,
+  IMPORT_KINDS,
+  exportEquipment,
+  downloadImportTemplate,
+  importEquipment,
+  importModules,
+  importContacts,
+  type ImportKind,
+  type ImportFileInput,
+  type ImportEquipmentInput,
+} from './endpoints/excel.js';
+export {
   getEquipment,
   getEquipmentModules,
   getEquipmentTickets,
