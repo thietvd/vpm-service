@@ -15,7 +15,7 @@
 | `apps/api/src/modules/m3-equipment/equipment-scope.service.ts` (mới), `m3-audit-scope.module.ts`, `m3.module.ts` | `EquipmentScopeService.inStations`; cấp ở `M3AuditScopeModule`, `M3Module` nhập và xuất lại module đó |
 | `apps/api/src/modules/m5-tickets/email/email-visibility.service.ts`, `m5-audit-scope.module.ts` (mới) | Điều kiện phạm vi thư (K2), dùng cho nhật ký ở đây và cho API của Task 02 |
 | `apps/api/src/modules/m1-platform/audit.controller.ts`, `m1.module.ts` | Lọc và che nhật ký như dưới đây |
-| `apps/web/src/i18n/{vi,en}/users.json`, `errors.json`, `audit.json`; `pages/audit/audit-entities.ts` | Nhãn hai quyền, câu cho sáu mã lỗi mới, nhãn `email_message`, `email_template` |
+| `apps/web/src/i18n/{vi,en}/users.json`, `errors.json`, `audit.json`; `pages/audit/audit-entities.ts`, `AuditLogPage.test.tsx` | Nhãn hai quyền, câu cho sáu mã lỗi mới, nhãn `email_message`, `email_template`; ca khóa cứng danh sách thực thể cập nhật theo |
 | `apps/web/src/i18n/api-error.ts`, `api-error.test.ts` | Thêm `...M5_EMAIL_ERROR_CODES` vào `KNOWN_ERROR_CODES`. Thiếu dòng này thì mọi mã của M5 hiện thành "lỗi không xác định" dù đã có câu dịch |
 | `docs/thiet-ke/bo-doc-email.md` §12.1 | Thêm các cột mới |
 | Kiểm thử cũ đang khóa danh sách quyền | `packages/shared/test/rbac-schemas.test.ts:21`; `apps/web/e2e/real/roles.spec.ts` (`PERMISSION_COUNT` 16 → 18); quyền khởi tạo của `COORD` ở `apps/api/test/m1/roles.e2e.test.ts` (khoảng dòng 97, 177, 201, 232) và `users.e2e.test.ts` (khoảng dòng 178); chỗ khác tìm bằng `rg "equipment\.(view|view_sensitive)'" apps packages` |

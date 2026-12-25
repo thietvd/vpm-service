@@ -133,7 +133,7 @@ Mọi mốc thời gian trả về là ISO 8601 `+07:00` qua `toVnIso`. Kiểu `
 
 - Đặc tả 9.2 chưa có `/source`, `/manual`, `/templates/{id}`, `/templates/{id}/reprocess`: Task 02, 03, 04 bổ sung đúng dòng của mình vào đặc tả, chủ dự án duyệt trong PR.
 - `GET /emails/queue` ở GĐ2 chỉ trả `HANG_DOI_TAY`. Tham số `state` của đặc tả thêm ở GĐ3 cùng nhóm `CHO_XAC_NHAN`.
-- Đường tĩnh (`queue`, `templates`, `health`) khai trước `:id`.
+- Đường tĩnh trong cùng controller (`queue`) khai trước `:id`. `EmailsController` luôn là phần tử **cuối** của `controllers` trong `EmailApiModule`: Nest đăng ký route theo thứ tự mảng, controller khác đứng sau sẽ bị `GET /emails/:id` bắt mất (mẫu: `m4.module.ts`).
 
 ### Cột mới (migration `0017`, Task 01)
 
@@ -195,13 +195,14 @@ Vì sao 03 chờ 04: `EmailProcessService` của đợt 2.1 cần `JOB_QUEUE` (d
 | Tệp | Task, theo thứ tự gộp |
 |---|---|
 | `packages/shared/src/schemas/email.ts` | 01 viết đủ mọi schema và DTO trừ `EmailHealthDto` (08) |
-| `apps/api/src/modules/m5-tickets/email/email-api.module.ts` | 02 tạo; 04, 03, 08 thêm service, controller |
+| `apps/api/src/modules/m5-tickets/email/email-api.module.ts` | 02 tạo; 04, 03, 08 thêm service; controller mới đặt trước `EmailsController` |
 | `apps/api/src/modules/m5-tickets/email/email.module.ts` (của tiến trình nền) | 03 thêm `EmailChainService` |
 | `apps/api/src/modules/m3-equipment/equipment-scope.service.ts` | 01 tạo `inStations`; 02 thêm `findSummariesByIds` |
 | `apps/api/test/helpers/test-app.ts` | 02 thêm kho thư trong bộ nhớ; 04 thêm `bossSenderOptions` |
 | `apps/api/test/helpers/web-server.ts`, `apps/web/e2e/real/fixture.ts` | 02 thêm lệnh dựng thư; 05 dùng |
 | `apps/web/src/queries/preferences.ts` | 05, đủ khóa lọc cho cả `EM-01` và `EM-02` |
 | `apps/web/src/routes/management.test.tsx` (danh sách màn, thứ tự menu) | 05, 06, 07, 08, mỗi task đúng dòng của mình |
+| `apps/web/e2e/real/phan-quyen-gd1.spec.ts` (menu của `ADMIN`, `COORD`), `quan-tri-gd1.spec.ts` (menu của `COORD`) | 05, 06, 07, 08 (tệp sau chỉ 05, 06), mỗi task thêm đúng nhãn menu của mình |
 | `packages/api-client/src/endpoints/mailbox.ts`, `apps/web/src/queries/mailbox.ts` | 05 tạo phần đọc; 06, 07, 08 thêm phần của mình |
 | `apps/web/src/i18n/{vi,en}/mailbox.json`, `nav.json` | 05, 06, 07, 08 |
 | `apps/web/src/routes/management/mailbox.tsx` | 05 tạo; 06, 07, 08 thêm route |

@@ -7,10 +7,10 @@
 | Tệp | Việc |
 |---|---|
 | `apps/api/src/modules/m5-tickets/email/email-template.service.ts` | Thêm `list`, `getDto`, `update`, `setModeByUser`; `create` lấy thêm khóa `5002` |
-| `email-templates.controller.ts` (mới), `email-api.module.ts` | Năm API |
+| `email-templates.controller.ts` (mới), `email-api.module.ts` | Năm API. Controller mới đặt trước `EmailsController` |
 | `apps/api/src/jobs/job-sender.service.ts`, `job-sender.module.ts` (mới) | `JOB_QUEUE` cho API |
 | `apps/api/src/db/client.ts` | `bossSenderOptions()` |
-| `apps/api/test/helpers/test-app.ts`, `test-db.ts` và các tệp kiểm thử tự dựng `DbHandle` giả (tìm bằng `rg "bossOptions" apps/api/test`) | Thêm `bossSenderOptions`. `TestDb` thêm `handle: DbHandle` thật để T04-01, T04-11 nối được bộ gửi vào CSDL thử riêng; `createTestApp` nhận `options.useRealHandle` để dùng nó, mặc định vẫn là bản giả ném lỗi |
+| `apps/api/test/helpers/test-app.ts`, `test-db.ts` và các tệp kiểm thử tự dựng `DbHandle` giả (tìm bằng `rg "bossOptions" apps/api/test`) | Thêm `bossSenderOptions`. `TestDb` thêm `handle?: DbHandle` để T04-01, T04-11 nối được bộ gửi vào CSDL thử riêng; `createTestDb` luôn điền. Để tùy chọn vì `web-server.ts` tự dựng `TestDb` và không cần tới; `createTestApp` nhận `options.useRealHandle` để dùng nó (thiếu `handle` thì ném lỗi), mặc định vẫn là bản giả ném lỗi |
 | `apps/api/src/db/pg-utils.ts` | `M5_EMAIL_TEMPLATE_SENDERS: [5002, 0]` |
 | `docs/dac-ta-he-thong-vpm.md` 9.2 | Thêm `GET/PUT /emails/templates/{id}`, `POST /emails/templates/{id}/reprocess` |
 
@@ -73,7 +73,7 @@ So "không đổi" và đưa vào `auditDiff`: cho **cả bản cũ lẫn bản 
 | T04-09 | `mode`: `HO_TRO` → 422 `EMAIL_MODE_NOT_AVAILABLE`; cùng chế độ hiện tại → 200, không tăng `version` | Như bên | – |
 | T04-10 | Bật từ `OFF` sang `CHAY_THU` | 0 việc | Tự chạy lại |
 | T04-11 | Chạy lại `2026-12-21` đến `2026-12-21`; thư ở 20/12 23:59:59, 21/12 00:00:00, 21/12 23:59:59, 22/12 00:00:00 (`+07:00`) | Đúng hai thư giữa; `queued` 2; có nhật ký | Dùng giờ UTC; bỏ ngày cuối |
-| T04-12 | `COORD` gọi cả năm API; vai trò có `email_template.manage` mà không có `email.handle` | 403 hết; dùng được cả năm, `GET /emails` là 403 | – |
+| T04-12 | `COORD` gọi cả năm API; vai trò có `email_template.manage` mà không có `email.handle` | 403 hết; dùng được cả năm, `GET /emails` là 403 | Đặt controller sau `EmailsController` |
 | T04-13 | Tắt API trong lúc bộ gửi đang mở | Không còn kết nối treo, tiến trình thoát | Bỏ `stop` |
 
 ## Bẫy

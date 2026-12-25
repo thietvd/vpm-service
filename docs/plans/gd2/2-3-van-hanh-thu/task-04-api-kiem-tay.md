@@ -8,8 +8,8 @@
 |---|---|
 | `packages/shared/src/schemas/email-review.ts` (mới), `index.ts`, `api.ts` | Hằng số, schema, DTO, mã `EMAIL_READING_CHANGED` |
 | `apps/api/src/modules/m5-tickets/email/schema.ts`, `migrations/` | Bảng `email_review` |
-| `email/email-review.service.ts`, `email-reviews.controller.ts` (mới), `email-api.module.ts` | Ba API |
-| `m1-platform/core/audit-diff.ts`, `audit.controller.ts`, `audit.json`, `audit-entities.ts` | `email_review`: không ghi `version`; `EmailVisibilityService.buildAuditScopeCondition` lọc `email_review` cùng cách với `email_message` (`entity_id` là id thư) |
+| `email/email-review.service.ts`, `email-reviews.controller.ts` (mới), `email-api.module.ts` | Ba API. Controller mới đặt trước `EmailsController` |
+| `m1-platform/core/audit-diff.ts`, `audit.controller.ts`, `audit.json`, `audit-entities.ts`, `AuditLogPage.test.tsx` | `email_review`: không ghi `version`; `EmailVisibilityService.buildAuditScopeCondition` lọc `email_review` cùng cách với `email_message` (`entity_id` là id thư) |
 | `docs/dac-ta-he-thong-vpm.md` 9.2; `docs/thiet-ke/bo-doc-email.md` §10, §12.1 | API, bảng, cách tính |
 
 Không làm: nhập tệp iService; tự động so với nguồn khác; kiểm thư `Arrived`, `Pending Arrival`, `Close`.
@@ -77,7 +77,7 @@ class EmailReviewService {
 | T04-08 | 100 thư, trường bắt buộc đúng 97, rồi 96; trường `contact` đúng 50 | Đạt; không đạt; không ảnh hưởng | Dùng `>`; tính cả trường không bắt buộc; tính gộp |
 | T04-09 | 0 thư đã kiểm | `rate` null, `meets_target` null | Chia cho 0 |
 | T04-10 | Thiếu một khóa trong `correct`; khóa lạ; ghi chú 501 ký tự; khoảng 367 ngày; 5 001 thư (hạ giới hạn trong ca thử) | 400 | Bỏ từng quy tắc |
-| T04-11 | `ENG`; thiếu CSRF | 403; 403 | – |
+| T04-11 | `ENG`; thiếu CSRF; `GET /emails/reviews` không rơi vào `:id` | 403; 403; 200 | Đặt controller sau `EmailsController` |
 | T04-12 | Nhật ký | Không có SĐT, ghi chú; `COORD` trạm A chỉ thấy dòng của thư trong phạm vi, `total` đúng; không có `email.handle` thì 0 dòng | Bỏ `email_review` khỏi điều kiện lọc |
 | T04-13 | `parsed`, `manual_edit`, `version` của thư sau khi lưu | Không đổi | – |
 

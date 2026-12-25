@@ -9,7 +9,7 @@
 | `packages/api-client/src/endpoints/email-templates.ts` (mới), `index.ts` | Năm hàm gọi |
 | `apps/web/src/queries/email-templates.ts` (mới) | `useListEmailTemplates`, `useEmailTemplate`, `useEmailTemplateMutations` |
 | `apps/web/src/pages/email-templates/` (mới): `EmailTemplatesPage.tsx`, `EmailTemplateDetailPage.tsx`, `EmailTemplateForm.tsx`, `ModeModal.tsx`, `ReprocessModal.tsx`, `template-form.ts` | |
-| `routes/management/mailbox.tsx`, `routes/management.test.tsx`, `mailbox.json`, `nav.json`, `e2e/real/email-templates.spec.ts` | Route, menu (`nav:emailTemplates`), chữ, e2e |
+| `routes/management/mailbox.tsx`, `routes/management.test.tsx`, `e2e/real/phan-quyen-gd1.spec.ts`, `mailbox.json`, `nav.json`, `e2e/real/email-templates.spec.ts` | Route, menu (`nav:emailTemplates`), chữ, e2e |
 
 ## Hợp đồng riêng
 

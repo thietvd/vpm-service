@@ -11,7 +11,7 @@
 | `apps/api/src/modules/m5-tickets/email/email-retention.service.ts` (mới), `email.module.ts`, `apps/api/src/worker.ts` | Việc xóa |
 | `email/schema.ts`, `migrations/` | `eml_deleted_at` và check |
 | `packages/shared/src/schemas/email.ts`, `email-query.service.ts` | `EmailDetailDto.source_deleted_at: string \| null` |
-| `apps/web/src/pages/mailbox/EmailDetailPage.tsx`, `mailbox.json`, `audit.json`, `pages/audit/audit-entities.ts` | Câu "Thư gốc đã hết hạn lưu"; nhãn `email_retention` |
+| `apps/web/src/pages/mailbox/EmailDetailPage.tsx`, `mailbox.json`, `audit.json`, `pages/audit/audit-entities.ts`, `AuditLogPage.test.tsx` | Câu "Thư gốc đã hết hạn lưu"; nhãn `email_retention` |
 | `docs/thiet-ke/bo-doc-email.md` §12.1, §14 | Cột mới, cách xóa |
 
 Không làm: xóa tay một thư; xóa `parsed` hay dòng thư; ẩn danh hóa.

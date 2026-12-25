@@ -71,7 +71,7 @@ export class MailSourceError extends Error { constructor(readonly code: MailSour
 | `GET /emails/health` (thêm trường) | `email_template.manage` | 03 |
 | `GET /emails/reviews`, `GET /emails/reviews/summary`, `PUT /emails/{id}/review` | `email.handle` | 04 |
 
-Đặc tả 9.2 chưa có `/queue/alert` và `/reviews`: Task 03, 04 bổ sung đúng dòng của mình, chủ dự án duyệt trong PR. Đường tĩnh khai trước `:id`.
+Đặc tả 9.2 chưa có `/queue/alert` và `/reviews`: Task 03, 04 bổ sung đúng dòng của mình, chủ dự án duyệt trong PR. `EmailReviewsController` đặt trước `EmailsController` trong `EmailApiModule` (ràng buộc chung đợt 2.2).
 
 ## Ràng buộc chung
 

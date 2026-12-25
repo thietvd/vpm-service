@@ -112,7 +112,7 @@ Bảng lồng trong bảng khác tách thành khối riêng và phân loại ri�
 | T02-11 | `GET /emails/{id}/source` khi kho tệp ném lỗi có đường dẫn và nội dung thư | 503 đúng mã; thân trả về và log không có nội dung đó | Ném lỗi gốc |
 | T02-14 | Thư chỉ có `text/plain`; thư không có phần nào | Một khối `text` đủ các dòng; `blocks` rỗng, `truncated` sai | Chỉ đọc `html` |
 | T02-15 | Chi tiết thư `DA_PHAN_TICH` máy ở B, bản chọn tay máy A1: `COORD` của B, "Tất cả trạm" | `equipment` null, `equipment_hidden` đúng, thân trả về không có S/N máy A1; hiện đủ | Trả thẳng máy chọn tay |
-| T02-12 | `GET /emails/queue`, `/emails/templates` không rơi vào `:id` | Không phải 400 vì id | Đổi thứ tự khai báo |
+| T02-12 | `GET /emails/queue` không rơi vào `:id` | 200 | Đổi thứ tự khai báo |
 | T02-13 | Danh sách 50 thư | Số câu lệnh CSDL không tăng theo số dòng (so trang 1 dòng với 50 dòng) | Tra tên từng dòng |
 
 ## Bẫy

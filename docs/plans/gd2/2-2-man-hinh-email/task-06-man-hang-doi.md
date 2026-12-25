@@ -9,7 +9,7 @@
 | `packages/api-client/src/endpoints/mailbox.ts` | `listEmailQueue`, `updateEmailManual`, `ignoreEmail`, `reprocessEmail` |
 | `apps/web/src/queries/mailbox.ts` | `useListEmailQueue`, `useEmailActions` |
 | `apps/web/src/pages/mailbox/`: `EmailQueuePage.tsx`, `EmailManualModal.tsx`, `EmailIgnoreModal.tsx`, `EmailActionBar.tsx`, `EmailEquipmentPicker.tsx`, `manual-form.ts` (mới); `EmailDetailPage.tsx` | Màn và hộp |
-| `routes/management/mailbox.tsx`, `routes/management.test.tsx`, `mailbox.json`, `nav.json`, `e2e/real/email-queue.spec.ts` | Route, menu (`nav:mailboxQueue`), chữ, e2e |
+| `routes/management/mailbox.tsx`, `routes/management.test.tsx`, `e2e/real/phan-quyen-gd1.spec.ts`, `e2e/real/quan-tri-gd1.spec.ts`, `mailbox.json`, `nav.json`, `e2e/real/email-queue.spec.ts` | Route, menu (`nav:mailboxQueue`), chữ, e2e |
 
 ## Hợp đồng riêng
 
@@ -62,11 +62,11 @@ export function toManualInput(draft: ManualDraft, email: EmailDetailDto, opts: {
 | Kết quả | Màn làm |
 |---|---|
 | Thành công, `email` khác null | Đóng hộp, báo đã lưu. Sau `reprocess`, báo theo `state` mới: `DA_PHAN_TICH` "Đã phân tích xong"; `HANG_DOI_TAY` "Vẫn cần xử lý tay" kèm lý do; `BO_QUA` "Thư không còn thuộc nguồn theo dõi" kèm lý do; `MOI` "Chưa phân tích được, thử lại sau". Mã khác: câu chung |
-| Thành công, `email` null (K11) | Gọi `acknowledgeReload(expectedScope)` để nhả khóa, `dropEmail`, đóng hộp, về danh sách trước đó, báo "Đã lưu. Thư này thuộc trạm khác nên không còn trong danh sách của bạn" |
+| Thành công, `email` null (K11) | Gọi `acknowledgeReload(expectedScope)` để nhả khóa, đặt cờ từ chối tại màn để tắt `enabled` của `useEmailMessage` và `useEmailSource`, `dropEmail`, đóng hộp, về danh sách trước đó, báo "Đã lưu. Thư này thuộc trạm khác nên không còn trong danh sách của bạn" |
 | 409 `STALE_VERSION` | Giữ bản nháp; báo thư vừa được người khác xử lý; nút "Tải bản mới" (bỏ nháp) |
 | 422 `EMAIL_STATE_NOT_ALLOWED`, `EMAIL_TEMPLATE_OFF` | Báo câu của mã, tải lại chi tiết để cập nhật nút |
 | 422 `EMAIL_EQUIPMENT_INVALID` | Lỗi ở ô máy, giữ nháp |
-| 403, 404 | `dropEmail`, đóng hộp, "Không tìm thấy" hoặc "Không có quyền"; gọi `invalidateQueries(['mailbox'])` trong cùng thế hệ phiên, vì `runScopedWrite` **không** làm mới gì khi lệnh ghi lỗi |
+| 403, 404 | Đặt cờ từ chối như dòng trên, `dropEmail`, đóng hộp, "Không tìm thấy" hoặc "Không có quyền"; gọi `invalidateQueries(['mailbox'])` trong cùng thế hệ phiên, vì `runScopedWrite` **không** làm mới gì khi lệnh ghi lỗi |
 | 503 | Báo câu của mã, giữ nút; bấm lại được |
 | 429, mất mạng | Câu chung có sẵn, giữ nháp, không tự gửi lại |
 | `stale` | Bỏ kết quả, không báo |
@@ -82,8 +82,8 @@ export function toManualInput(draft: ManualDraft, email: EmailDetailDto, opts: {
 | T06-05 | 409 khi lưu gợi ý | Nháp còn; "Tải bản mới" thay nháp bằng dữ liệu mới; lưu lại gửi `base_version` mới | Vitest | Đóng hộp khi 409 |
 | T06-06 | Mở thư A, lưu chậm, chuyển sang thư B, thả kết quả A | Màn B không đổi, không báo | Vitest | Không so lượt mở và id |
 | T06-07 | Từng dòng còn lại của bảng kết quả | Như bảng | Vitest | Gộp mọi lỗi vào câu chung |
-| T06-15 | Lệnh ghi trả `{ email: null }`, cho cả ba lệnh | Khóa về `idle`; chi tiết và thư gốc hết trong cache; danh sách tải lại; không có câu "Không tìm thấy" | Vitest | Coi như thành công thường |
-| T06-16 | Lệnh ghi trả 404 | Danh sách hàng đợi tải lại, thư đó không còn; cache `source` bị xóa | Vitest | Bỏ `invalidateQueries`; chỉ xóa `detail` |
+| T06-15 | Lệnh ghi trả `{ email: null }`, cho cả ba lệnh | Khóa về `idle`; chi tiết và thư gốc hết trong cache; 0 lời gọi `GET /emails/{id}` sau đó; danh sách tải lại; không có câu "Không tìm thấy" | Vitest | Coi như thành công thường |
+| T06-16 | Lệnh ghi trả 404 | Danh sách hàng đợi tải lại, thư đó không còn; cache `detail`, `source` bị xóa; 0 lời gọi `GET /emails/{id}` sau đó | Vitest | Bỏ `invalidateQueries`; `dropEmail` chỉ xóa một khóa; bỏ cờ từ chối |
 | T06-17 | `reprocess` trả lần lượt bốn `state` | Đúng bốn câu; chỉ `DA_PHAN_TICH` có "Đã phân tích xong" | Vitest | Báo xong khi hết ở hàng đợi |
 | T06-18 | Cột Máy với ba giá trị `equipment_from` và null | Đúng nhãn; máy tự khớp không mang nhãn "đã chọn tay" | Vitest | Bỏ `equipment_from` |
 | T06-08 | `allowed_actions` rỗng, từng phần tử, đủ ba | Đúng nút, đúng thứ tự | Vitest | Suy nút từ `state` |

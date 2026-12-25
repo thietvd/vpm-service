@@ -9,7 +9,7 @@
 | `packages/api-client/src/endpoints/email-reviews.ts` (mới), `index.ts` | `listEmailReviews`, `getEmailReviewSummary`, `saveEmailReview` |
 | `apps/web/src/queries/email-reviews.ts` (mới) | Hook |
 | `apps/web/src/pages/email-reviews/` (mới): `EmailReviewsPage.tsx`, `ReviewSummary.tsx`, `ReviewCard.tsx`, `review-draft.ts` | Màn |
-| `routes/management/mailbox.tsx`, `routes/management.test.tsx`, `mailbox.json`, `nav.json`, `errors.json`, `e2e/real/email-reviews.spec.ts` | Route, menu, chữ, e2e |
+| `routes/management/mailbox.tsx`, `routes/management.test.tsx`, `e2e/real/phan-quyen-gd1.spec.ts`, `e2e/real/quan-tri-gd1.spec.ts`, `mailbox.json`, `nav.json`, `errors.json`, `e2e/real/email-reviews.spec.ts` | Route, menu, chữ, e2e |
 
 Không làm: nhập tệp iService. Màn chừa chỗ, chưa hiện nút.
 

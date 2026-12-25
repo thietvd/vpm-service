@@ -12,6 +12,7 @@
 | `apps/web/src/queries/scoped-query.ts`, kiểm thử của nó | `UseScopedQueryOptions` thêm `gcTime?: number`, chuyển thẳng cho `useQuery`; không truyền thì như cũ. Đây là thay đổi khung duy nhất của task |
 | `apps/web/test/build-no-mock.test.ts` | Bỏ `'/hop-thu'`, `'/emails'` khỏi `FORBIDDEN_STRINGS` và `LIVE_IN_DEMO` (bản thật nay có hai chuỗi này); thêm `mailbox.tsx` vào `REQUIRED_ROUTE_MODULES`. Các chuỗi cấm khác giữ nguyên |
 | `apps/web/src/routes/management.test.tsx` | Thêm hai màn vào `EXPECTED_SCREENS` và thứ tự menu |
+| `apps/web/e2e/real/phan-quyen-gd1.spec.ts`, `quan-tri-gd1.spec.ts` | Hai tệp khóa cứng menu của `ADMIN`, `COORD`: thêm nhãn "Hộp thư" (vi, en) |
 | `apps/web/src/pages/mailbox/` (mới): `MailboxPage.tsx`, `EmailDetailPage.tsx`, `EmailSourcePanel.tsx`, `mailbox-columns.ts`, `mailbox-format.ts` | Hai màn |
 | `apps/web/src/routes/management/mailbox.tsx` (mới) | `/hop-thu`, `/hop-thu/:id` |
 | `apps/web/src/i18n/{vi,en}/mailbox.json` (mới), `nav.json`, `index.ts` | Chữ |
@@ -60,7 +61,7 @@ Khóa chữ của menu và tiêu đề là `nav:mailbox`, `nav:mailboxDetail` (m
 
 **`EmailSourcePanel`**: `text` → mỗi dòng một đoạn; `table` → bảng, dòng đầu là tiêu đề, cuộn ngang trong khung; `hidden_table` → "Đã ẩn một bảng ({{count}} dòng)". `truncated` → báo thư dài quá, chỉ hiện phần đầu. **Cấm** `dangerouslySetInnerHTML`; không tự biến chữ thành liên kết.
 
-**Trạng thái đọc:** 403, 404 → `useDeniedQuery`: xóa dữ liệu đang hiện, báo không có quyền hoặc không tìm thấy. `useDeniedQuery` chỉ lo đúng một khóa, nên chi tiết bị từ chối thì màn còn phải: tắt `enabled` của `useEmailSource`, `cancelQueries` rồi `removeQueries` khóa `source` của thư đó, đóng khung thư gốc. Gom vào một hàm `dropEmail(queryClient, userId, id)` trong `queries/mailbox.ts`; Task 06 dùng lại. Lỗi khác giữ nút thử lại. `source` lỗi không làm mất phần còn lại của trang.
+**Trạng thái đọc:** 403, 404 → `useDeniedQuery`: xóa dữ liệu đang hiện, báo không có quyền hoặc không tìm thấy. `useDeniedQuery` chỉ lo đúng một khóa, nên chi tiết bị từ chối thì màn còn phải: tắt `enabled` của `useEmailSource`, đóng khung thư gốc và gọi `dropEmail(queryClient: QueryClient, userId: number | null, id: number): Promise<void>` trong `queries/mailbox.ts`. Hàm này `cancelQueries` rồi `removeQueries` (`exact: true`) **cả hai khóa** `detail` và `source` của thư; Task 06 dùng lại. Lỗi khác giữ nút thử lại. `source` lỗi không làm mất phần còn lại của trang.
 
 ## Tiêu chí đạt
 
