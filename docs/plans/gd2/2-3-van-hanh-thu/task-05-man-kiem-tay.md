@@ -60,7 +60,10 @@ export function formatRateDown(rate: number | null): string;                    
 | 429, mất mạng | Câu chung, giữ lựa chọn, không tự gửi lại |
 | `stale` | Bỏ kết quả, không báo |
 
-**Bản nháp giữa chừng:** giữ theo `email.id` khi danh sách tự tải lại. `reading_hash` của thẻ đổi trong lúc đang chọn thì xóa nháp của thẻ đó và báo. Đổi bộ lọc, thẻ, trang hoặc rời màn khi còn nháp thì hỏi bỏ hay ở lại.
+- `runScopedWrite` không làm mới gì khi lệnh ghi lỗi: các dòng 409, 422, 404 ở bảng trên tự gọi `invalidateQueries(['emailReviews'])`, trong cùng thế hệ phiên.
+- Sau khi lưu được, khóa của thư ở pha `awaiting_reload` và thẻ thường đã rời danh sách, không còn ai nhả. Màn gọi `acknowledgeReload` ngay khi lệnh ghi thành công, vì phản hồi đã là bản mới nhất. Nếu không, mở thư đó ở thẻ "Đã kiểm" rồi sửa sẽ nhận `busy`.
+
+**Bản nháp giữa chừng:** giữ theo `email.id` khi danh sách tự tải lại. Thư đang có nháp mà không còn trong danh sách tải lại (người khác vừa kiểm, thư đổi trạng thái) thì bỏ nháp và báo. `reading_hash` của thẻ đổi trong lúc đang chọn thì xóa nháp của thẻ đó và báo. Đổi bộ lọc, thẻ, trang hoặc rời màn khi còn nháp thì hỏi bỏ hay ở lại.
 
 ## Tiêu chí đạt
 
@@ -75,6 +78,8 @@ export function formatRateDown(rate: number | null): string;                    
 | T05-07 | Bấm Lưu hai lần; lưu A chậm rồi thao tác B | Một PUT; B không bị khóa, không mất nháp | Vitest `createDeferred` | Khóa chung cả màn |
 | T05-08 | Đổi phạm vi khi lệnh đang chờ | `stale`, không báo | Vitest | Bỏ kiểm thế hệ |
 | T05-09 | Đổi bộ lọc khi còn nháp | Hỏi; ở lại thì nháp và bộ lọc giữ nguyên | Vitest | Bỏ câu hỏi |
+| T05-14 | Lưu xong, sang thẻ "Đã kiểm", sửa một trường của chính thư đó rồi lưu | PUT thứ hai được gửi, `base_version` 1 | Vitest | Bỏ `acknowledgeReload` |
+| T05-15 | Đang chọn dở thư A, danh sách tải lại không còn A | Nháp mất, có báo; đổi bộ lọc không hỏi | Vitest | Giữ nháp mồ côi |
 | T05-10 | API thật: kiểm hai thư CRS, một thư sai `tower` | Tập id ba thẻ và số tổng hợp khớp API | e2e | – |
 | T05-11 | API thật, hai phiên cùng kiểm một thư | Người sau thấy cảnh báo, lựa chọn còn | e2e | – |
 | T05-12 | 390×844, 360×740 | Không tràn; vùng bấm đủ 48×48 | e2e `[Bố cục]` | – |
@@ -87,4 +92,4 @@ export function formatRateDown(rate: number | null): string;                    
 
 ## Bằng chứng trong PR
 
-Dòng `FAIL` của T05-01 đến 09; ảnh màn ở 1440 và 390 với thư mẫu ẩn danh.
+Dòng `FAIL` của T05-01 đến 09, 14, 15; ảnh màn ở 1440 và 390 với thư mẫu ẩn danh.

@@ -55,10 +55,10 @@ Phần "Mã nháp" ở cuối tệp là lõi đã chạy; dùng làm gốc.
 
 1. `markStarted`, rồi nhịp tim `setInterval` 60 giây gọi lại `markStarted` cho tới khi lượt xong. Nhịp theo giờ, không theo thư: một thư lớn tải lâu vẫn không bị coi là tiến trình chết. Nhịp lỗi thì bỏ qua.
 2. Duyệt `source.list()`. Mỗi thư: `ingest` → `settle(mail, outcome)`.
-3. `ingest` **ném lỗi**: `settle(mail, 'THAT_BAI')`, ghi nhận lỗi `MAIL_INGEST_FAILED`, sang thư kế tiếp. Ba thư **liên tiếp** ném lỗi thì dừng lượt (CSDL đang hỏng).
+3. `ingest` **ném lỗi**: `settle(mail, 'THAT_BAI')`, ghi nhận lỗi `MAIL_INGEST_FAILED`, sang thư kế tiếp. Ba thư **liên tiếp** ném lỗi thì dừng lượt (CSDL đang hỏng). Một `ingest` quá 10 phút (`INGEST_TIMEOUT_MS`) tính như ném lỗi; lệnh cũ còn chạy dở không sao, vì `ingest` gọi lại được.
 4. `ingest` trả `LOI` (tải hoặc lưu tệp hỏng): `settle(mail, 'LOI')`, đếm `failed`, lượt vẫn tính là thành công về kết nối. Số thư `LOI` đã có ở `EM-05`.
-5. `settle` ném lỗi: ghi nhận `MAILBOX_SETTLE_FAILED`, đi tiếp; thư đó sẽ được đưa lại và `ingest` trả `DA_CO`.
-6. `list` ném `MailSourceError` → dùng mã của nó; ném lỗi khác → `MAILBOX_LIST_FAILED`. Dừng lượt. Chờ thư kế tiếp quá 2 phút cũng là `MAILBOX_LIST_FAILED`; không có hạn này thì một kết nối treo làm vòng quét đứng mãi mà nhịp tim vẫn đập.
+5. `settle` ném lỗi: ghi nhận `MAILBOX_SETTLE_FAILED`, đi tiếp; thư đó sẽ được đưa lại và `ingest` trả `DA_CO`. Quá 2 phút (`SETTLE_TIMEOUT_MS`) cũng vậy.
+6. `list` ném `MailSourceError` → dùng mã của nó; ném lỗi khác → `MAILBOX_LIST_FAILED`. Dừng lượt. Chờ thư kế tiếp quá 2 phút cũng là `MAILBOX_LIST_FAILED`; không có ba hạn ở bước 3, 5, 6 thì một kết nối treo làm vòng quét đứng mãi mà nhịp tim vẫn đập, màn vẫn báo bình thường. Ghi trạng thái mà treo thì nhịp tim cũng ngừng nên `EM-05` báo `STALE`, không cần hạn riêng.
 7. Có lỗi ở bước 3, 5, 6 → `markFailure` với lỗi **đầu tiên**. Không lỗi và nguồn đã đưa hết → `markSuccess`. Không lỗi nhưng bị `stop()` cắt ngang → không ghi gì.
 
 **Vòng đời**
@@ -92,6 +92,8 @@ Phần "Mã nháp" ở cuối tệp là lõi đã chạy; dùng làm gốc.
 | T02-13 | `start()` hai lần; `start()` sau `stop()` | Một vòng; không mở vòng mới | Bỏ kiểm |
 | T02-14 | `list` đưa một thư rồi treo | Sau 2 phút lượt kết thúc, `MAILBOX_LIST_FAILED`, thư đầu đã lưu | Bỏ hạn chờ |
 | T02-15 | `list` lỗi **sau** khi `stop()` đã trả về | 0 unhandled rejection | Bỏ nhánh nuốt lỗi |
+| T02-17 | `ingest` của thư đầu treo; thư sau bình thường. Rồi lệnh treo ném lỗi muộn | Sau 10 phút: thư đầu `THAT_BAI`, thư sau vẫn lưu, `MAIL_INGEST_FAILED`; 0 unhandled rejection | Bỏ hạn chờ |
+| T02-18 | `settle` của thư đầu treo | Sau 2 phút: `MAILBOX_SETTLE_FAILED`, thư sau vẫn lưu | Bỏ hạn chờ |
 | T02-16 | Một thư `LOI`, một thư được | `failed` 1, vẫn `markSuccess` | Coi `LOI` là lỗi kết nối |
 
 ## Bẫy
@@ -102,15 +104,21 @@ Phần "Mã nháp" ở cuối tệp là lõi đã chạy; dùng làm gốc.
 
 ## Bằng chứng trong PR
 
-Dòng `FAIL` của T02-02 đến 10, 12 đến 16.
+Dòng `FAIL` của T02-02 đến 10, 12 đến 18.
 
 ## Mã nháp
 
-Đã chạy 26/12/2026 với đồng hồ giả của `node:test`: 19 ca xanh, bỏ từng điều kiện trong 18 điều kiện thì ca tương ứng đỏ. Người làm chuyển sang TypeScript, tách trạng thái ra `MailSourceStateService`. Chưa chạy: nối vào `BossService`, ghi CSDL thật, tiến trình thật.
+Đã chạy 26/12/2026 với đồng hồ giả của `node:test`: 22 ca xanh, bỏ từng điều kiện trong 20 điều kiện thì ca tương ứng đỏ. Người làm chuyển sang TypeScript, tách trạng thái ra `MailSourceStateService`. Chưa chạy: nối vào `BossService`, ghi CSDL thật, tiến trình thật.
 
 ```js
-const HEARTBEAT_MS = 60_000, NEXT_TIMEOUT_MS = 120_000, STOP_TIMEOUT_MS = 8_000, MAX_CONSECUTIVE = 3;
+const HEARTBEAT_MS = 60_000, NEXT_TIMEOUT_MS = 120_000, STOP_TIMEOUT_MS = 8_000, MAX_CONSECUTIVE = 3,
+  INGEST_TIMEOUT_MS = 600_000, SETTLE_TIMEOUT_MS = 120_000;
 const swallow = (p) => { Promise.resolve(p).catch(() => undefined); };
+/** Quá hạn thì ném; promise gốc vẫn được nuốt lỗi khi về muộn. */
+const bounded = (p, ms) => new Promise((resolve, reject) => {
+  const t = setTimeout(() => reject(new Error('TIMEOUT')), ms);
+  Promise.resolve(p).then(resolve, reject).finally(() => clearTimeout(t));
+});
 
 export class Sweep {
   constructor({ name, source, ingest, state, log }) { Object.assign(this, { name, source, ingest, state, log }); this.ac = new AbortController(); this.loop = null; this.failures = 0; }
@@ -169,11 +177,11 @@ export class Sweep {
         if (r.kind === 'error') { fail(r.code); break; }
         res.seen++;
         let outcome;
-        try { outcome = await this.ingest(r.mail); consecutive = 0; }
+        try { outcome = await bounded(this.ingest(r.mail), INGEST_TIMEOUT_MS); consecutive = 0; }
         catch { outcome = 'THAT_BAI'; consecutive++; res.failed++; fail('MAIL_INGEST_FAILED'); }
         if (outcome === 'DA_LUU') res.saved++;
         if (outcome === 'LOI') res.failed++;
-        try { await this.source.settle?.(r.mail, outcome); } catch { fail('MAILBOX_SETTLE_FAILED'); }
+        try { await bounded(this.source.settle?.(r.mail, outcome), SETTLE_TIMEOUT_MS); } catch { fail('MAILBOX_SETTLE_FAILED'); }
         if (consecutive >= MAX_CONSECUTIVE) break;
       }
       // Bộ lặp chưa hết thì báo đóng, không chờ: nguồn đang treo sẽ không trả lời.

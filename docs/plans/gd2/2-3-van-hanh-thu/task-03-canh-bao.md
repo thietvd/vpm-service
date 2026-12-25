@@ -61,7 +61,7 @@ class EmailAlertService {
 
 10 phút là gấp đôi khoảng nghỉ dài nhất của vòng quét (5 phút).
 
-**Lâu không có thư.** Chỉ xét khi đã nối nguồn (`status` khác `NOT_CONFIGURED`), không thì `level = 'NONE'`, `quiet_ms = null`. `last_mail_at` là `received_at` lớn nhất của thư có `template_id` khác null, `state` khác `BO_QUA`. Mốc bắt đầu đếm: `last_mail_at`, chưa có thì `first_started_at`. `quiet_ms` = `workingMillisBetween` với lịch 08:00–21:00 cả bảy ngày, không ngày lễ. Trên 120 phút: `WARNING`; trên 240 phút: `CRITICAL`.
+**Lâu không có thư.** Chỉ xét khi đã nối nguồn (`status` khác `NOT_CONFIGURED`), không thì `level = 'NONE'`, `quiet_ms = null`. `last_mail_at` là `received_at` lớn nhất của thư có `template_id` khác null, `state` khác `BO_QUA`. Mốc bắt đầu đếm: giờ **muộn hơn** trong `last_mail_at` và `first_started_at`; thư cũ nạp trước khi nối hộp không được làm báo động ngay lúc vừa nối. `quiet_ms` = `workingMillisBetween` với lịch 08:00–21:00 cả bảy ngày, không ngày lễ. Trên 120 phút: `WARNING`; trên 240 phút: `CRITICAL`.
 
 **Màn `EM-05`:** khối kết nối thay câu "Chưa nối hộp thư"; câu riêng cho từng `status` và từng mã lỗi; mã lạ hiện "Lỗi không rõ". `STALE`, `CRITICAL` màu đỏ; `ERROR`, `WARNING`, `over_wait`, `over_count` màu vàng. **`EM-02`:** `AdminAlert` nêu đúng ngưỡng đang dùng.
 
@@ -80,6 +80,7 @@ Lịch thử: thứ 2–6 `08:30–18:00`, thứ 7 `08:30–12:00`. Giờ `+07:0
 | T03-07 | Từng dòng bảng kết nối; `last_started_at` cách đúng 10 phút và 10 phút 1 ms; vừa lỗi vừa quá 10 phút | Đúng bảng; `STALE` thắng `ERROR` | Đảo thứ tự |
 | T03-08 | Thư cuối 20:00; xét lúc 21:30, 08:30 hôm sau, 09:00:01, 11:00:01 | `NONE`; `NONE`; `WARNING`; `CRITICAL` | Đếm cả đêm |
 | T03-09 | Thư mới nhất là `BO_QUA`; chưa nhận thư nào, nguồn chạy từ 08:00, xét 10:00:01 | Không tính thư đó; `WARNING` | Tính mọi thư |
+| T03-14 | Thư mới nhất nhận từ ba ngày trước, nguồn bắt đầu 08:00 hôm nay, xét 09:00 | `NONE` | Chỉ đếm từ `last_mail_at` |
 | T03-10 | `GET /emails/queue/alert`: `ENG`; `COORD`; id thư tên `queue` | 403; 200; không rơi vào `:id` | – |
 | T03-11 | Màn: từng `status`, từng mức; mã lỗi lạ; 403 khi tự tải lại | Đúng câu, vi và en; không lộ mã; xóa số cũ | – |
 | T03-12 | `[Hồi quy]` Màn Cấu hình | Hai ô mới lưu được; số ô trong ca cũ cập nhật | – |
@@ -93,4 +94,4 @@ Lịch thử: thứ 2–6 `08:30–18:00`, thứ 7 `08:30–12:00`. Giờ `+07:0
 
 ## Bằng chứng trong PR
 
-Dòng `FAIL` của T03-01 đến 09; ảnh `EM-02`, `EM-05` lúc có cảnh báo.
+Dòng `FAIL` của T03-01 đến 09, 14; ảnh `EM-02`, `EM-05` lúc có cảnh báo.

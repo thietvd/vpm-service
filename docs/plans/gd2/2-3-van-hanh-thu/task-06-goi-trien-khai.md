@@ -32,11 +32,15 @@ Không làm: chọn máy chủ, tên miền thật, kho S3, sao lưu, Uptime Kum
 | Dịch vụ | Cấu hình |
 |---|---|
 | `postgres` | `postgres:17` như CI, ghim digest; volume; `healthcheck` bằng `pg_isready`; không mở cổng ra ngoài |
-| `api` | Chờ `postgres` khỏe; `healthcheck` gọi `/api/v1/health` bằng `node -e`; `TRUST_PROXY=1`; chỉ mạng trong |
+| `api` | Chờ `postgres` khỏe; `healthcheck` gọi `/api/v1/health` bằng `node -e`; `TRUST_PROXY=1`; không mở cổng ra ngoài |
 | `worker` | Chờ `api` khỏe (API đã migrate); `stop_grace_period: 45s`, dài hơn chốt chặn 40 giây của tiến trình nền (PR #209) |
 | `web` | Cổng 80, 443; chờ `api` khỏe |
 
-Mọi dịch vụ: `restart: unless-stopped`, `read_only: true` kèm `tmpfs: /tmp` khi chạy được, `cap_drop: [ALL]` (Caddy thêm lại `NET_BIND_SERVICE`), `no-new-privileges`, giới hạn log `10m` × 5. Biến môi trường đọc từ tệp ngoài kho; `compose.yaml` chỉ có tên biến. Thiếu biến bắt buộc thì `compose` báo lỗi (`${TÊN:?}`).
+Mọi dịch vụ: `restart: unless-stopped`, `read_only: true` kèm `tmpfs: /tmp` khi chạy được, `cap_drop: [ALL]` (Caddy thêm lại `NET_BIND_SERVICE`; `postgres` thêm lại `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETGID`, `SETUID`, vì ảnh này khởi động bằng root rồi mới đổi người dùng), `no-new-privileges`, giới hạn log `10m` × 5. Biến môi trường đọc từ tệp ngoài kho; `compose.yaml` chỉ có tên biến. Thiếu biến bắt buộc thì `compose` báo lỗi (`${TÊN:?}`).
+
+- Không dùng mạng `internal: true` cho `api`, `worker`: hai dịch vụ này phải gọi ra kho tệp và hộp thư.
+- `web` có volume cho `/data` và `/config`: chứng chỉ HTTPS nằm ở `/data`, mất mỗi lần dựng lại thì dễ bị giới hạn số lần cấp.
+- `postgres` chạy `read_only` thì cần thêm `tmpfs` cho `/var/run/postgresql`.
 
 **`Caddyfile`:** `{$SITE_ADDRESS}`; `/api/v1/*` → `api:3000`; còn lại là tệp tĩnh, không có thì trả `index.html`. `index.html` không lưu cache; tệp có mã băm trong tên thì cache một năm. Nén. Giới hạn thân yêu cầu 12 MB (tệp nhập tối đa 10 MB cộng phần bọc). Header:
 
