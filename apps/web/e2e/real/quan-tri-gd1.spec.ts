@@ -5,8 +5,10 @@ import {
   EQUIPMENT_SENSITIVE_FIELDS,
   type Page,
 } from '@vpm/shared';
-import { expectExactIdSet, expectSafe } from '../helpers';
+import { expectExactIdSet, expectNoOverflowInPageAndDialogs, expectSafe } from '../helpers';
 import {
+  createBranch,
+  createCustomer,
   listBranches,
   listFilteredCustomers,
   openCustomerDetail,
@@ -22,6 +24,7 @@ import {
 } from './equipment-detail.fixture';
 import {
   afterEquipmentList,
+  createEquipmentViaApi,
   type EquipmentFilter,
   listEquipmentViaApi,
   readEquipmentRowIds,
@@ -30,24 +33,36 @@ import {
 } from './equipment.fixture';
 import {
   confirmImport,
+  expectImportPage,
   expectStat,
   openImportPage,
   runCheck,
   uploadWorkbook,
 } from './excel.fixture';
 import { type ExcelCell, expect, readJson, type RealSession, test, WEB_ORIGIN } from './fixture';
-import { expectMenu, expectNoTrace, filterAuditOnScreen, matchesApi } from './gd1.fixture';
+import {
+  expectMenu,
+  expectNoTrace,
+  expectTabTitle,
+  filterAuditOnScreen,
+  matchesApi,
+} from './gd1.fixture';
 import {
   calendarComparable,
+  calendarRow,
+  expectMobileInputFont,
   fillHoliday,
   getCalendarViaApi,
+  inViewportSafely,
   listSlaLevelsViaApi,
   openCalendarDialog,
   openCalendarsPage,
   openSlaPage,
+  setLocaleViaApi,
 } from './sla.fixture';
 import {
   type ApiCallFn,
+  createStationViaApi,
   listStationsViaApi,
   listTeamsViaApi,
   updateTeamViaApi,
@@ -64,6 +79,7 @@ import {
   findUserViaApi,
   getUserViaApi,
   loginAndChangeOnScreen,
+  maybeCaptureScreenshot,
   newPassword,
   openUsersPage,
   pageKeepsText,
@@ -73,9 +89,12 @@ import {
   safely,
   searchUser,
   setCheckedSafely,
+  setViewportAndWaitLayout,
   takeTempPassword,
+  touchTargetsSafely,
   trackGets,
   uniqueSuffix,
+  VIEWPORTS,
 } from './users.fixture';
 
 interface Totals {
@@ -176,6 +195,135 @@ function columnValues(rows: readonly ExcelCell[][], header: string): string[] {
 
 const button = (scope: PwPage | Locator, name: string) =>
   scope.getByRole('button', { name, exact: true });
+
+type Locale = 'vi' | 'en';
+
+interface LayoutData {
+  customerId: number;
+  branchId: number;
+  equipmentId: number;
+}
+
+interface LayoutScreen {
+  code: string;
+  path: (d: LayoutData) => string;
+  tab: Record<Locale, string>;
+  /** Chờ tới khi dữ liệu của màn đã về. */
+  ready: (page: PwPage, d: LayoutData) => Promise<void>;
+}
+
+const shown =
+  (code: string, locator: (page: PwPage, d: LayoutData) => Locator) =>
+  (page: PwPage, d: LayoutData) =>
+    expectState(locator(page, d), 'visible', `${code}: dữ liệu của màn`);
+const byTestId = (code: string, id: string) => shown(code, (page) => page.getByTestId(id));
+
+const LAYOUT_SCREENS: readonly LayoutScreen[] = [
+  {
+    code: 'AUTH-01',
+    path: () => '/dang-nhap',
+    tab: { vi: 'Đăng nhập', en: 'Sign in' },
+    ready: shown('AUTH-01', (page) => page.getByRole('button', { name: /^(Đăng nhập|Sign in)$/ })),
+  },
+  {
+    code: 'AUTH-02',
+    path: () => '/tai-khoan',
+    tab: { vi: 'Tài khoản', en: 'Account' },
+    ready: shown('AUTH-02', (page) =>
+      page.getByRole('heading', { level: 2, name: /^(Thông tin cá nhân|Personal profile)$/ }),
+    ),
+  },
+  {
+    code: 'AD-01',
+    path: () => '/nguoi-dung',
+    tab: { vi: 'Người dùng', en: 'Users' },
+    ready: byTestId('AD-01', 'users-total'),
+  },
+  {
+    code: 'AD-02',
+    path: () => '/tram',
+    tab: { vi: 'Trạm dịch vụ', en: 'Service stations' },
+    ready: byTestId('AD-02', 'stations-total'),
+  },
+  {
+    code: 'AD-03',
+    path: () => '/danh-muc',
+    tab: { vi: 'Danh mục', en: 'Catalogs' },
+    ready: shown('AD-03', (page) => page.locator('[data-catalog-row]').first()),
+  },
+  {
+    code: 'AD-04',
+    path: () => '/cau-hinh',
+    tab: { vi: 'Cấu hình hệ thống', en: 'System settings' },
+    ready: byTestId('AD-04', 'timezone-readonly-note'),
+  },
+  {
+    code: 'AD-05',
+    path: () => '/nhat-ky',
+    tab: { vi: 'Nhật ký thao tác', en: 'Audit log' },
+    ready: byTestId('AD-05', 'audit-table-total'),
+  },
+  {
+    code: 'AD-06',
+    path: () => '/nhom-ktv',
+    tab: { vi: 'Nhóm KTV', en: 'Technician teams' },
+    ready: byTestId('AD-06', 'teams-total'),
+  },
+  {
+    code: 'CU-01',
+    path: () => '/khach-hang',
+    tab: { vi: 'Khách hàng', en: 'Customers' },
+    ready: shown('CU-01', (page, d) => page.getByTestId(`customer-row-${d.customerId}`)),
+  },
+  {
+    code: 'CU-02',
+    path: (d) => `/khach-hang/${d.customerId}`,
+    tab: { vi: 'Chi tiết khách hàng', en: 'Customer detail' },
+    ready: shown('CU-02', (page, d) => page.getByTestId(`branch-row-${d.branchId}`)),
+  },
+  {
+    code: 'EQ-01',
+    path: () => '/thiet-bi',
+    tab: { vi: 'Thiết bị', en: 'Equipment' },
+    ready: shown('EQ-01', (page, d) => page.getByTestId(`equipment-row-${d.equipmentId}`)),
+  },
+  {
+    code: 'EQ-02',
+    path: (d) => `/thiet-bi/${d.equipmentId}`,
+    tab: { vi: 'Chi tiết thiết bị', en: 'Equipment detail' },
+    ready: byTestId('EQ-02', 'equipment-basic'),
+  },
+  {
+    code: 'EQ-03',
+    path: () => '/thiet-bi/nhap',
+    tab: { vi: 'Nhập thiết bị', en: 'Import equipment' },
+    ready: (page) => expectImportPage(page),
+  },
+  {
+    code: 'SLA-01',
+    path: () => '/sla',
+    tab: { vi: 'Mức SLA', en: 'SLA levels' },
+    ready: byTestId('SLA-01', 'sla-levels-count'),
+  },
+  {
+    code: 'SLA-02',
+    path: () => '/lich-lam-viec',
+    tab: { vi: 'Lịch làm việc', en: 'Work calendars' },
+    ready: shown('SLA-02', (page) => calendarRow(page, { customer_id: null, station_id: null })),
+  },
+];
+
+async function openLayoutScreen(
+  page: PwPage,
+  screen: LayoutScreen,
+  data: LayoutData,
+  locale: Locale,
+): Promise<void> {
+  await page.goto(screen.path(data));
+  await expectTabTitle(page, screen.tab[locale], screen.code);
+  await screen.ready(page, data);
+  await page.waitForLoadState('networkidle');
+}
 
 test.describe('GĐ1: luồng quản trị trọn vẹn', () => {
   test.afterEach(async ({ context }) => {
@@ -1100,6 +1248,131 @@ test.describe('GĐ1: luồng quản trị trọn vẹn', () => {
       });
     } finally {
       await closeSafely(coordContext);
+    }
+  });
+
+  test('Q4 [Bố cục]: 15 màn ở bốn khổ không tràn ngang, vùng bấm và cỡ chữ đạt', async ({
+    adminSession,
+    apiCall,
+    browser,
+    withLiveServers,
+  }) => {
+    test.setTimeout(300_000);
+    const suffix = uniqueSuffix();
+    const station = await safely(
+      () =>
+        createStationViaApi(apiCall, adminSession, {
+          parent_id: null,
+          name: `Trạm Q4 ${suffix}`,
+          type: 'OPT',
+          province: null,
+          city: null,
+          active: true,
+        }),
+      'Không dựng được trạm',
+    );
+    const customer = await createCustomer(apiCall, adminSession, `Khách Q4 ${suffix}`);
+    const branch = await createBranch(apiCall, adminSession, customer.id, `Nhánh Q4 ${suffix}`);
+    // Không giá, không BIOS: ảnh chụp không được có hai thứ này.
+    const machine = await safely(
+      () =>
+        createEquipmentViaApi(apiCall, adminSession, {
+          serial_no: `SN-Q4-${suffix}`,
+          customer_id: customer.id,
+          branch_id: branch.id,
+          station_id: station.id,
+        }),
+      'Không dựng được máy',
+    );
+    const data: LayoutData = {
+      customerId: customer.id,
+      branchId: branch.id,
+      equipmentId: machine.id,
+    };
+    expectExactIdSet(
+      LAYOUT_SCREENS.map(({ code }) => code),
+      [
+        'AUTH-01',
+        'AUTH-02',
+        'AD-01',
+        'AD-02',
+        'AD-03',
+        'AD-04',
+        'AD-05',
+        'AD-06',
+        'CU-01',
+        'CU-02',
+        'EQ-01',
+        'EQ-02',
+        'EQ-03',
+        'SLA-01',
+        'SLA-02',
+      ],
+      'Đủ 15 màn',
+    );
+
+    // AUTH-01 cần context chưa đăng nhập.
+    const guest = await browser.newContext({ baseURL: WEB_ORIGIN });
+    try {
+      const guestPage = await guest.newPage();
+      const page = await adminSession.context.newPage();
+      const pageOf = (screen: LayoutScreen) => (screen.code === 'AUTH-01' ? guestPage : page);
+
+      for (const screen of LAYOUT_SCREENS) {
+        const target = pageOf(screen);
+        const isGuest = screen.code === 'AUTH-01';
+        for (const { width, height, mobile } of VIEWPORTS) {
+          await test.step(`${screen.code} ${width}x${height}`, async () => {
+            await target.setViewportSize({ width, height });
+            await withLiveServers(() => openLayoutScreen(target, screen, data, 'vi'));
+            // Màn đăng nhập không có khung menu, nên đo cả trang.
+            if (!isGuest) await setViewportAndWaitLayout(target, width, height);
+            await screen.ready(target, data);
+            const area = isGuest ? target.locator('body') : target.getByRole('main');
+            await expectNoOverflowInPageAndDialogs(target);
+            if (mobile) {
+              await touchTargetsSafely(area, `${screen.code} ${width}`);
+              await expectMobileInputFont(area);
+            }
+            if (width === 1440 || width === 390) {
+              await maybeCaptureScreenshot(target, `${screen.code}-vi-${width}x${height}.png`);
+            }
+            const last = area
+              .locator('button, a[href], input, textarea')
+              .filter({ visible: true })
+              .last();
+            await inViewportSafely(target, last, `${screen.code} ${width}: nút cuối`);
+          });
+        }
+      }
+
+      // Ảnh tiếng Anh chỉ cần khi có nơi lưu ảnh.
+      if (process.env['VPM_SCREENSHOT_DIR']) {
+        await setLocaleViaApi(apiCall, adminSession, 'en');
+        const [desktop] = VIEWPORTS;
+        for (const screen of LAYOUT_SCREENS) {
+          await test.step(`${screen.code} en`, async () => {
+            const target = pageOf(screen);
+            await target.setViewportSize(desktop);
+            if (screen.code === 'AUTH-01') {
+              await withLiveServers(() => openLayoutScreen(target, screen, data, 'vi'));
+              await clickSafely(
+                target.getByTestId('language-picker').getByText('English', { exact: true }),
+                'English',
+              );
+              await expectTabTitle(target, screen.tab.en, screen.code);
+            } else {
+              await withLiveServers(() => openLayoutScreen(target, screen, data, 'en'));
+            }
+            await maybeCaptureScreenshot(
+              target,
+              `${screen.code}-en-${desktop.width}x${desktop.height}.png`,
+            );
+          });
+        }
+      }
+    } finally {
+      await closeSafely(guest);
     }
   });
 });
