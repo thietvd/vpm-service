@@ -1199,8 +1199,8 @@ test.describe('Real API E2E — nhập Excel ở EQ-03', () => {
         await setCheckedSafely(main.getByRole('checkbox'), true, 'Tạo chi nhánh chưa có');
         await chooseMode(page, 'VALID_ONLY');
         await uploadWorkbook(page, 'thiet-bi-mau.xlsx', await makeEquipmentFile(run));
-        await runCheck(page);
         await shot('tuy-chon', checkButton(page));
+        await runCheck(page);
         await shot('chay-thu', commitButton(page));
 
         await confirmImport(page);
