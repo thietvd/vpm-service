@@ -1,0 +1,210 @@
+import { Inject, Injectable } from '@nestjs/common';
+import {
+  emailTemplateDefinitionSchema,
+  normalizeText,
+  type EmailMode,
+  type EmailTemplateDefinition,
+} from '@vpm/shared';
+import { asc, eq, sql, type SQL } from 'drizzle-orm';
+import { z } from 'zod';
+import { ApiError } from '../../../common/errors.js';
+import type { AuditActor } from '../../../common/request-context.js';
+import { ZodValidationPipe } from '../../../common/zod.pipe.js';
+import type { Db } from '../../../db/client.js';
+import { DB } from '../../../db/db.module.js';
+import {
+  acquireAdvisoryXactLock,
+  ADVISORY_LOCKS,
+  getPgError,
+  PG_INT_MAX,
+} from '../../../db/pg-utils.js';
+import { auditDiff } from '../../m1-platform/core/audit-diff.js';
+import { AuditService } from '../../m1-platform/core/audit.service.js';
+import { CustomersService } from '../../m2-customers/customers.service.js';
+import { emailTemplates, type EmailTemplateRow } from './schema.js';
+
+const createInputPipe = new ZodValidationPipe(
+  z.strictObject({
+    customerId: z.number().int().min(1).max(PG_INT_MAX),
+    code: z.string().regex(/^[a-z0-9][a-z0-9-]{1,48}$/),
+    name: z
+      .string()
+      .transform((val) => normalizeText(val) ?? '')
+      .pipe(z.string().min(1)),
+    definition: emailTemplateDefinitionSchema,
+  }),
+);
+
+/** Modes that need the `ticket` table stay closed until phase 3 (GĐ3). */
+const AVAILABLE_MODES: ReadonlySet<EmailMode> = new Set<EmailMode>(['OFF', 'CHAY_THU']);
+
+function toTemplateAudit(row: EmailTemplateRow): Record<string, unknown> {
+  return {
+    customer_id: row.customer_id,
+    code: row.code,
+    name: row.name,
+    version: row.version,
+    mode: row.mode,
+    condition: row.condition,
+    fields: row.fields,
+    options: row.options,
+    defaults: row.defaults,
+  };
+}
+
+/** Matches templates that list any of `senders`, which must already be lowercase. */
+function hasSender(senders: readonly string[]): SQL {
+  const values = sql.join(
+    senders.map((sender) => sql`${sender}`),
+    sql`, `,
+  );
+  return sql`EXISTS (
+    SELECT 1 FROM jsonb_array_elements_text(${emailTemplates.condition} -> 'sender') AS s(address)
+    WHERE lower(s.address) IN (${values})
+  )`;
+}
+
+function codeConflict(): ApiError {
+  return new ApiError(409, 'CONFLICT', 'Email template code already exists', { field: 'code' });
+}
+
+function templateNotFound(): ApiError {
+  return new ApiError(404, 'NOT_FOUND', 'Email template not found');
+}
+
+@Injectable()
+export class EmailTemplateService {
+  constructor(
+    @Inject(DB) private readonly db: Db,
+    private readonly customersService: CustomersService,
+    private readonly auditService: AuditService,
+  ) {}
+
+  /** The new template is always in `OFF` mode. */
+  async create(
+    actor: AuditActor,
+    input: { customerId: number; code: string; name: string; definition: EmailTemplateDefinition },
+  ): Promise<EmailTemplateRow> {
+    const { customerId, code, name, definition } = createInputPipe.transform(input);
+    try {
+      return await this.db.transaction(async (tx) => {
+        await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId]);
+
+        if (!(await this.customersService.exists(customerId, tx))) {
+          throw new ApiError(404, 'NOT_FOUND', 'Customer not found');
+        }
+        if (await this.findByCode(code, tx)) {
+          throw codeConflict();
+        }
+        const [taken] = await tx
+          .select({ id: emailTemplates.id })
+          .from(emailTemplates)
+          .where(hasSender(definition.condition.sender))
+          .limit(1);
+        if (taken) {
+          throw new ApiError(
+            422,
+            'EMAIL_SENDER_TAKEN',
+            'A sender already belongs to another email template',
+          );
+        }
+
+        const now = new Date();
+        const [created] = await tx
+          .insert(emailTemplates)
+          .values({
+            customer_id: customerId,
+            code,
+            name,
+            mode: 'OFF',
+            condition: definition.condition,
+            fields: definition.fields,
+            options: definition.options,
+            defaults: definition.defaults,
+            created_at: now,
+            created_by: actor.userId,
+            updated_at: now,
+            updated_by: actor.userId,
+          })
+          .returning();
+        if (!created) {
+          throw new Error('Failed to insert email template');
+        }
+        await this.auditService.write(
+          tx,
+          actor,
+          auditDiff('email_template', created.id, null, toTemplateAudit(created)),
+        );
+        return created;
+      });
+    } catch (err) {
+      // Another customer can take the code after the check: the two hold different locks.
+      const pgErr = getPgError(err);
+      if (pgErr?.code === '23505' && pgErr.constraint === 'email_template_code_unique') {
+        throw codeConflict();
+      }
+      throw err;
+    }
+  }
+
+  async setMode(actor: AuditActor, id: number, mode: EmailMode): Promise<EmailTemplateRow> {
+    if (!AVAILABLE_MODES.has(mode)) {
+      throw new ApiError(422, 'EMAIL_MODE_NOT_AVAILABLE', 'Email mode is not available yet');
+    }
+    return this.db.transaction(async (tx) => {
+      const current = await this.getById(id, tx);
+      if (!current) {
+        throw templateNotFound();
+      }
+      await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, current.customer_id]);
+      if (current.mode === mode) {
+        return current;
+      }
+
+      const [updated] = await tx
+        .update(emailTemplates)
+        .set({
+          mode,
+          version: current.version + 1,
+          updated_at: new Date(),
+          updated_by: actor.userId,
+        })
+        .where(eq(emailTemplates.id, id))
+        .returning();
+      if (!updated) {
+        throw new Error('Failed to update email template mode');
+      }
+      await this.auditService.write(
+        tx,
+        actor,
+        auditDiff('email_template', id, toTemplateAudit(current), toTemplateAudit(updated)),
+      );
+      return updated;
+    });
+  }
+
+  /** Returns the template with the lowest id when several list the same sender. */
+  async findBySender(sender: string, tx: Db = this.db): Promise<EmailTemplateRow | null> {
+    const [row] = await tx
+      .select()
+      .from(emailTemplates)
+      .where(hasSender([sender.toLowerCase()]))
+      .orderBy(asc(emailTemplates.id))
+      .limit(1);
+    return row ?? null;
+  }
+
+  async findByCode(code: string, tx: Db = this.db): Promise<EmailTemplateRow | null> {
+    const [row] = await tx
+      .select()
+      .from(emailTemplates)
+      .where(eq(emailTemplates.code, code))
+      .limit(1);
+    return row ?? null;
+  }
+
+  async getById(id: number, tx: Db = this.db): Promise<EmailTemplateRow | null> {
+    const [row] = await tx.select().from(emailTemplates).where(eq(emailTemplates.id, id)).limit(1);
+    return row ?? null;
+  }
+}
