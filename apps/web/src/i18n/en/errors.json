@@ -52,7 +52,7 @@
   "REF_AMBIGUOUS": "Multiple matching reference records were found.",
   "OUT_OF_SCOPE": "The record is outside your permitted station scope.",
   "EQUIPMENT_HAS_ERRORS": "Equipment was skipped because another row for it has errors.",
-  "BRANCH_VALUE_MISMATCH": "Branch information in the file differs from the existing record.",
+  "BRANCH_VALUE_MISMATCH": "The value differs from an earlier row for the same branch in this file. The first value is used.",
   "MOCK_STORAGE_FULL": "Demo storage is full. Please choose Reset demo data to continue.",
   "MISSING_FIELDS": "Please complete all required fields before continuing.",
   "MISSING_SIGNATURES": "Required confirmation signatures are missing for this action.",
