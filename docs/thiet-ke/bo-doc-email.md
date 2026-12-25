@@ -12,6 +12,7 @@ Phạm vi: thiết kế kỹ thuật chức năng đọc thư cảnh báo trong 
 | 0.1 | 12/12/2026 | Đổi tên cột/khóa `tower_suy_luan` → `tower_inferred` theo quy ước tên tiếng Anh (đặc tả, thiết kế, `expected.json`; giá trị không đổi). |
 | 0.1 | 20/12/2026 | Đồng bộ với đặc tả chốt T1–T4 (#138): lịch SLA dùng trọn lịch được chọn theo D50, D55 (§8.1, §17); ghép thư muộn D57, nhắc một lần mỗi ticket mỗi lần gom, loại `Close` bị loại, `notification_log.source_email_ids`, ca kiểm T3 (§9, §16); thiếu mức SLA hoặc chi nhánh theo D56 (§8, §8.1); nội dung thư chờ duyệt chia ba nhánh theo trạng thái ký (§15); cập nhật ticket do thư gửi lại áp quy tắc phiên bản nội dung đã ký (§9) |
 | 0.1 | 25/12/2026 | Rà với D45–D57 (#126): dòng máy tách khỏi loại máy (D46: §1, §7, §10); trạng thái khi tra mã (D47: §7); bản sao cam kết SLA (D49: §8, §12); thứ tự chọn lịch qua trạm cha (D50: §8.1); chưa có ticket cũ cho cả ba dòng máy (D51: §8). Tách các hàng quá dài ở §9, §10 thành §9.1, §9.2, §10.1, không đổi quy tắc. Thêm đối chiếu với mã lõi phân tích (§6.3) và điểm còn thiếu trước GĐ2 (§17). Chuyển kế hoạch triển khai và ca kiểm thử (§16 cũ) sang `docs/plans/gd2/README.md` |
+| 0.1 | 25/12/2026 | Thêm các điểm chủ dự án chốt: D58–D62 của đặc tả và nhánh dự kiến "gắn chờ" ở `CHAY_THU` (§6, §7, §8, §10, §17) |
 
 > **Cách đọc tài liệu**
 > - Đây là **tài liệu thiết kế kỹ thuật bộ đọc email tự tạo ticket** đi kèm [`docs/dac-ta-he-thong-vpm.md`](../dac-ta-he-thong-vpm.md), phục vụ lập trình, kiểm thử và nghiệm thu.
@@ -176,14 +177,14 @@ Khóa JSON dùng cùng tên với cột của bảng `email_template` và bảng
 
 | Trường | Quy tắc | Căn cứ |
 |---|---|---|
-| Thời điểm lỗi | Lấy từ ô `Start Date` trong bảng trường; định dạng `dd-Mmm-yyyy HH:mm:ss`, tháng viết tắt tiếng Anh, múi giờ `+07:00` | CC-03, CC-04, CC-05 |
+| Thời điểm lỗi | Lấy từ ô `Start Date` trong bảng trường; định dạng `dd-Mmm-yyyy HH:mm:ss`, tháng viết tắt tiếng Anh, múi giờ `+07:00`. Thư giao thiếu hoặc sai ô này → `THIEU_TRUONG_BAT_BUOC` (đặc tả D58) | CC-03, CC-04, CC-05 |
 | Trạng thái TMS (`step`) | Lấy từ ô `Step`, chuẩn hóa ô nhiều dòng → **dòng cuối khác rỗng**; 5 giá trị cho phép: `Assigned`, `In Progress`, `Arrived`, `Pending Arrival`, `Close`; lưu nguyên văn vào `tms_step_raw`. **Không dùng đuôi tiêu đề**. Giá trị ngoài 5 bước trên (ví dụ `Opening`) → hàng đợi tay (`BUOC_TMS_LA`). Các bước TMS không đổi trạng thái hay mốc xử lý của ticket (quyết định **D11**) | CC-06 |
 | Mô tả lỗi | Lấy **nguyên văn** ô `Problem` cho `fault_description` (`keep_raw`, kể cả nhật ký thiết bị chi tiết ở thư tự động hoặc ghi chú tái diễn ở thư gửi lại); lưu kèm đoạn mở đầu, `fault_name`, `intro_fault_name`, `fault_category` (tùy chọn) và toàn bộ `List Events` trong `email_message.parsed` (đặc tả D34); `intro_fault_name` chỉ dùng **dự phòng** cho `fault_name` khi dòng đầu `Problem` trống (thư eKYC/CRM khác mẫu không bắt buộc khớp) | CC-03, CC-04, CC-20 |
 | Thông điệp thiết bị và ghi chú | Tách nội dung ô `Problem` theo xuống dòng (`\r\n`, `\r`, `\n` hoặc thẻ ngắt dòng HTML). Dòng đầu là thông điệp thiết bị (thư tự động) hoặc tên lỗi người nhập (đồng thời là đầu vào lọc loại lỗi cần duyệt **D10**); các dòng sau là ghi chú. **Không tách theo dấu phẩy** | CC-03, CC-05 |
 | Mã sự cố | Lấy từ ô `Reference number`; khớp regex linh hoạt `^[A-Z]{1,4}\d{10,16}$` (bao quát cả định dạng hiện hành `INC` + 14 chữ số và định dạng cũ 13–16 chữ số) | CC-03, CC-05, CC-20 |
 | Terminal No. | Lấy từ ô `ATM ID`; chuỗi 8 chữ số, **giữ số 0 đứng đầu** (ví dụ giả lập `00000000`), không ép kiểu số | CC-03, CC-05 |
 | Tower | **Bắt buộc cho cả VTM, CDM, CRS**. Đọc **từ đầu tiên** của ô `Tower` khớp `left\|right` (không phân biệt hoa thường) → `LEFT`/`RIGHT`; phần chữ còn lại đưa vào `tower_note` (không bỏ). Nếu ô trống hoặc không có `LEFT`/`RIGHT` → dùng luật dự phòng **`tower_v1`** và gắn cờ **`tower_inferred = true`**: (1) đoạn ghi chú cuối bắt đầu bằng `Left`/`Right` → lấy giá trị đó; (2) khớp bộ từ khóa module tiền và EPP/Encryptor (không phân biệt hoa thường; xét dòng đầu `Problem` và các dòng ghi chú): `dispenser`, `deposit`, `acceptor`, `cash`, `cdm`, `crm`, `shutter`, `tiền`, `kẹt tiền`, `kén tiền`, `note`, `epp`, `encryptor` → `RIGHT`, còn lại (Receipt Printer, Lost Communications, Cam Face ID, DVR, Card Reader…) → `LEFT` | CC-04, CC-05, CC-20 |
-| Người liên hệ | Lấy từ ô `Contact` (**2–4 dòng**), tách từng dòng theo mẫu `Tên - SĐT - email` (SĐT có thể là `N/A`; có cả hộp thư nhóm DVKH, HUB). **Liên hệ chính** điền vào ticket là dòng đầu tiên có số điện thoại hợp lệ (bỏ qua dòng `N/A`; **tạm định nghĩa** SĐT hợp lệ là dãy 9–11 chữ số bắt đầu bằng `0`, khớp 70/70 thư mẫu; siết lại trước GĐ2: chỉ xét cột SĐT, chấp nhận dấu cách/chấm và `+84`); toàn bộ danh sách lưu trong `email_message.parsed` để hiển thị trên ticket. Dự phòng theo mục 8 khi ô trống hoặc không có SĐT hợp lệ | CC-03, CC-05 |
+| Người liên hệ | Lấy từ ô `Contact` (**2–4 dòng**), tách từng dòng theo mẫu `Tên - SĐT - email` (SĐT có thể là `N/A`; có cả hộp thư nhóm DVKH, HUB). **Liên hệ chính** điền vào ticket là dòng đầu tiên có số điện thoại hợp lệ (bỏ qua dòng `N/A`; SĐT hợp lệ theo đặc tả D59: chỉ xét cột SĐT, bỏ dấu cách và dấu chấm, `+84` đổi thành `0`, còn 9–11 chữ số bắt đầu bằng `0`); toàn bộ danh sách lưu trong `email_message.parsed` để hiển thị trên ticket. Dự phòng theo mục 8 khi ô trống hoặc không có SĐT hợp lệ | CC-03, CC-05 |
 | Giờ gọi vào (Call-in) | **Giờ Gmail nhận thư** (`internalDate`), không phải `Start Date`. Lưu riêng cả `Start Date` và header `Date` | CC-03, CC-05, CC-20 |
 | Mức lỗi | **Mức lỗi do ngân hàng quyết định:** mặc định `Normal` khi tạo tự động; KTV, `TEAM_LEAD`, `COORD` đổi được mức lỗi (nâng hoặc hạ) khi ngân hàng báo, mỗi lần đổi ghi nhật ký (đặc tả D24) | CC-05 |
 | Loại dịch vụ | Mặc định `Corrective Maintenance` | CC-05 |
@@ -209,9 +210,10 @@ Lõi `packages/email-parser` (đợt 1.1, rà ngày 25/12/2026 ở commit `68a96
 | Thiết kế | Mã hiện tại |
 |---|---|
 | Mẫu có phiên bản, đổi cấu trúc trường không cần sửa mã (§6.1, FR-M5-04) | `ParserConfig` chỉ nhận danh sách người gửi, địa chỉ gửi của hệ thống (`systemSenders`, đang để trống, khi chạy thật phải nạp), mẫu tiêu đề, bật chặn DMARC, quy tắc D10 và cửa sổ lặp. Tên 9 cột, regex, luật `tower_v1` và mẫu câu mở đầu viết cứng trong `table-fields.ts`, `tower.ts`, `intro.ts`; `fields` và `defaults` chưa được đọc |
-| Tách ô `Contact` thành tên, SĐT, email và chọn liên hệ chính (§6.2) | `contacts` là mảng dòng thô; `hasPrimaryContact` chỉ cho biết có dòng nào chứa dãy 9–11 chữ số bắt đầu bằng `0`, xét trên cả dòng |
+| Tách ô `Contact` thành tên, SĐT, email và chọn liên hệ chính (§6.2) | `contacts` là mảng dòng thô; `hasPrimaryContact` chỉ cho biết có dòng nào chứa dãy 9–11 chữ số bắt đầu bằng `0`, xét trên cả dòng; phải sửa theo D59 |
+| Thư giao thiếu hoặc sai `Start Date` vào hàng đợi tay (D58) | `decideLifecycle` chỉ xét `referenceNo` và, với thư giao, `terminalNo` |
 | So với thư đã xử lý trước đó, thư đến lần lượt | `processBatch` xử lý cả lô trong bộ nhớ, xếp theo header `Date`. Khi chạy thật phải dựng `IncSnapshot` và danh sách `PriorTicket` từ `email_message.parsed` rồi gọi `decideLifecycle`, `checkRepeat`, và mở rộng trước các điểm sau vì thư thật đến lệch thứ tự: (1) khóa theo `(customer_id, reference_no)`, hiện chỉ theo mã sự cố; (2) lưu mốc `header_date` của thư `Close` và so với thư giao: `closedSeen` hiện chỉ là đúng/sai, bỏ qua `Close` đến trước thư giao và mất sau lần gửi lại đầu tiên; (3) kiểm lặp theo `equipment_id` đã khớp, hiện theo `terminalNo` |
-| Gắn chờ thư cùng mã INC khi thư giao đầu ở hàng đợi tay (§10.1) | Thư D10 không để lại dấu: gửi lại vẫn ra `LOAI_LOI_CAN_DUYET`, `Arrived`/`Close` sau đó ra `TMS_KHONG_KHOP` |
+| Gắn chờ thư cùng mã INC khi thư giao đầu ở hàng đợi tay (§10.1) | Thư D10 không để lại dấu: gửi lại vẫn ra `LOAI_LOI_CAN_DUYET`, `Arrived`/`Close` sau đó ra `TMS_KHONG_KHOP`. Ở `CHAY_THU` cũng phải ghi nhánh dự kiến "gắn chờ" như lúc chạy thật (§10.1) |
 | Lọc header trước khi tải thân thư (§5) | `filterSource` chỉ cần header nên dùng lại được; `readEml` đọc cả thư, phần tải riêng header chưa có |
 
 ---
@@ -224,9 +226,10 @@ Lõi `packages/email-parser` (đợt 1.1, rà ngày 25/12/2026 ở commit `68a96
    | Kết quả tra mã (đặc tả 5.3.1) | Bộ đọc thư làm |
    |---|---|
    | `TIM_THAY` (đúng 1 máy, `IN_USE`) | Đi tiếp bước làm giàu (căn cứ: CC-05) |
-   | `KHONG_CON_SU_DUNG` (đúng 1 máy, trạng thái khác `IN_USE` hoặc trống, D47) | Đi tiếp như trên, vẫn tạo ticket, kèm cờ cảnh báo để điều phối viên kiểm tra (căn cứ: CC-17) |
+   | `KHONG_CON_SU_DUNG` (đúng 1 máy, trạng thái khác `IN_USE` hoặc trống, D47) | Đi tiếp như trên, vẫn tạo ticket, kèm cờ `MAY_KHONG_CON_SU_DUNG` (đặc tả D61) để điều phối viên kiểm tra (căn cứ: CC-17) |
    | `KHONG_TIM_THAY` | Hàng đợi tay, lý do `KHONG_TIM_THAY_THIET_BI` |
    | `NHIEU_KET_QUA` (từ 2 máy, cùng hay khác khách hàng) | Hàng đợi tay, lý do `NHIEU_THIET_BI` (căn cứ: CC-05, CC-17) |
+   | Đúng 1 máy nhưng thuộc khách hàng khác với khách hàng của mẫu | Hàng đợi tay, lý do `KHAC_KHACH_HANG` (đặc tả D60) |
 
    Tập trạng thái đang dùng là hằng số `IN_USE_STATUSES` (chỉ gồm `IN_USE`). Hàm tra mã: [m3-thiet-bi.md](m3-thiet-bi.md) §3.
 3. **Dự phòng S/N:** thư gốc TMS **không có số S/N thiết bị** (căn cứ: CC-03), nên không có đường khớp dự phòng theo S/N cho mẫu TPBank; giữ cơ chế khớp S/N trong thiết kế để dùng cho khách hàng khác nếu thư của họ có S/N.
@@ -239,10 +242,10 @@ Lõi `packages/email-parser` (đợt 1.1, rà ngày 25/12/2026 ở commit `68a96
 
 | Trường ticket | Lấy từ | Căn cứ |
 |---|---|---|
-| Khách hàng, chi nhánh, địa chỉ, trạm dịch vụ, loại máy (mã model), bảo hành | Thiết bị đã khớp (chi nhánh còn trống thì điều phối viên bổ sung trên ticket theo đặc tả D56, không sửa danh mục máy) — **trạm dịch vụ luôn lấy từ danh mục thiết bị, không suy từ nhãn trong `ATM NAME`** (ví dụ nhãn `NTG` — Nha Trang thuộc trạm Miền Trung/Đà Nẵng, không tương ứng 1-1 với tên trạm) | CC-04, CC-05, CC-17 |
-| SLA | Mức SLA (`sla_level_id`) **của thiết bị**; mức gán theo từng máy. Ticket lưu **bản sao** mức và giờ cam kết lúc tạo, nên đổi mức của máy sau đó không ảnh hưởng ticket cũ (D49). Thiết bị chưa có mức SLA thì vẫn tạo ticket, không vào hàng đợi tay, để trống hạn, báo điều phối viên (D48, D56) | CC-05 |
+| Khách hàng, chi nhánh, địa chỉ, trạm dịch vụ, loại máy (mã model), bảo hành | Thiết bị đã khớp (chi nhánh còn trống thì gắn cờ `THIEU_CHI_NHANH`, điều phối viên bổ sung trên ticket theo đặc tả D56, không sửa danh mục máy) — **trạm dịch vụ luôn lấy từ danh mục thiết bị, không suy từ nhãn trong `ATM NAME`** (ví dụ nhãn `NTG` — Nha Trang thuộc trạm Miền Trung/Đà Nẵng, không tương ứng 1-1 với tên trạm) | CC-04, CC-05, CC-17 |
+| SLA | Mức SLA (`sla_level_id`) **của thiết bị**; mức gán theo từng máy. Ticket lưu **bản sao** mức và giờ cam kết lúc tạo, nên đổi mức của máy sau đó không ảnh hưởng ticket cũ (D49). Thiết bị chưa có mức SLA thì vẫn tạo ticket, không vào hàng đợi tay, để trống hạn, gắn cờ `THIEU_MUC_SLA`, báo điều phối viên (D48, D56, D61) | CC-05 |
 | Giờ cam kết SLA | Theo mức SLA; **giờ xử lý và TAT đổi khi phải thay linh kiện** (ví dụ cùng một mức: 4/4/8 giờ nếu không thay, 4/14/18 giờ nếu thay) → bộ tính SLA phải biết ticket có dùng linh kiện; công thức ở mục 8.1; ánh xạ từng mức hợp đồng **[Cần xác nhận]** | CC-15 |
-| Người liên hệ, số điện thoại | **Liên hệ chính** (`contact_name`, `contact_phone`) lấy **dòng đầu tiên có số điện thoại** trong ô `Contact` của thư gốc (bỏ qua dòng `N/A`); toàn bộ danh sách 2–4 dòng lưu trong `email_message.parsed` và hiển thị trên ticket. Nếu ô `Contact` trống hoặc mọi dòng đều `N/A` → người liên hệ của **ticket gần nhất cùng thiết bị** → danh bạ gắn theo thiết bị; nếu vẫn không có → vẫn tạo ticket, để trống và gắn cờ cảnh báo thiếu liên hệ. **Chưa có ticket cũ ở cả ba dòng máy:** CRS chưa từng có, VTM/CDM thì chưa chuyển lịch sử từ iService (D51). Vì vậy lúc mới bật, nguồn dự phòng duy nhất là danh bạ: cần **nhập danh bạ liên hệ gắn theo máy trước khi bật tự động cho từng nhóm máy**, CRS trước theo D28 | CC-05 |
+| Người liên hệ, số điện thoại | **Liên hệ chính** (`contact_name`, `contact_phone`) lấy **dòng đầu tiên có số điện thoại** trong ô `Contact` của thư gốc (bỏ qua dòng `N/A`); toàn bộ danh sách 2–4 dòng lưu trong `email_message.parsed` và hiển thị trên ticket. Nếu ô `Contact` trống hoặc mọi dòng đều `N/A` → người liên hệ của **ticket gần nhất cùng thiết bị** → danh bạ gắn theo thiết bị (nhiều người thì lấy người đầu tiên có SĐT hợp lệ, xếp theo `contact.id`, đặc tả D59); nếu vẫn không có → vẫn tạo ticket, để trống và gắn cờ `THIEU_LIEN_HE`. **Chưa có ticket cũ ở cả ba dòng máy:** CRS chưa từng có, VTM/CDM thì chưa chuyển lịch sử từ iService (D51). Vì vậy lúc mới bật, nguồn dự phòng duy nhất là danh bạ: cần **nhập danh bạ liên hệ gắn theo máy trước khi bật tự động cho từng nhóm máy**, CRS trước theo D28 | CC-05 |
 | Chuẩn hóa chuỗi | Cắt khoảng trắng đầu/cuối, bỏ dấu `'` thừa đứng đầu tên | CC-13, CC-16 |
 | Kỹ sư | Để trống; bản đầu điều phối viên/trưởng nhóm giao tay (đặc tả D21), luật tự gán theo trạm để GĐ5 | CC-01 |
 
@@ -371,7 +374,7 @@ Chế độ đặt **theo từng mẫu** (theo khách hàng), không phải cho 
 
 | Thư | `TU_DONG` và `HO_TRO` | `CHAY_THU` | `OFF` |
 |---|---|---|---|
-| Bị loại ở bước lọc nguồn (bước ③, chạy trước khi kiểm chế độ) | `BO_QUA`; không đạt DMARC: `HANG_DOI_TAY` | như bên trái | như bên trái; thư không đạt DMARC còn chờ chốt (§17 R8) |
+| Bị loại ở bước lọc nguồn (bước ③, chạy trước khi kiểm chế độ) | `BO_QUA`; không đạt DMARC: `HANG_DOI_TAY` | như bên trái | `BO_QUA`; không đạt DMARC: `MOI`, xử lý lại khi bật chế độ khác (đặc tả D62) |
 | Bỏ trùng thật | `TRUNG` | `DA_PHAN_TICH`, ghi nhánh dự kiến | `MOI` |
 | Gửi lại có thay đổi; `Arrived`/`Pending Arrival`/`Close` đã gắn ticket | `DA_CAP_NHAT_TICKET` | `DA_PHAN_TICH`, ghi nhánh dự kiến | `MOI` |
 | `Arrived`/`Pending Arrival`/`Close` không có ticket | `TMS_KHONG_KHOP` | `DA_PHAN_TICH`, ghi nhánh dự kiến | `MOI` |
@@ -393,6 +396,8 @@ Chế độ đặt **theo từng mẫu** (theo khách hàng), không phải cho 
 - 0 trùng mã sự cố, 100% thư có trạng thái cuối.
 
 ### 10.1 Thư đến khi thư giao đầu còn chờ (`HO_TRO`, `TU_DONG`)
+
+Ở `CHAY_THU` không có gì để gắn, nhưng thư cùng mã INC đến sau thư đáng lẽ nằm chờ (ví dụ thư D10) phải ghi nhánh dự kiến "gắn chờ", giống lúc chạy thật (chủ dự án chốt 25/12/2026).
 
 Thư ở `CHO_XAC_NHAN` hiện trong hàng đợi (§11) ở nhóm riêng "chờ xác nhận".
 
@@ -499,16 +504,12 @@ Hệ thống VPM tự động gửi thư báo trạng thái cho ngân hàng ở 
 
 **Còn thiếu, phát hiện khi rà ngày 25/12/2026 (#126), chờ chủ dự án**
 
+Đã chốt 25/12/2026: R1 → đặc tả D58, R2 → D59, R3 → D60, R4 → §10.1, R5 → D61, R8 → D62.
+
 | # | Điểm | Vì sao cần | Chốt trước |
 |---|---|---|---|
-| R1 | Trường bắt buộc đầy đủ cho `THIEU_TRUONG_BAT_BUOC`, nhất là khi thiếu hoặc sai `Start Date` | Hiện chỉ xét mã sự cố và mã máy; thư thiếu `Start Date` vẫn đi tiếp với `fault_start_time` trống và không xét được cảnh báo lặp | GĐ2 |
-| R2 | Định nghĩa SĐT hợp lệ: chỉ xét cột SĐT, nhận dấu cách, dấu chấm và `+84` (§6.2) | Quyết định ai là liên hệ chính | GĐ2 |
-| R3 | Máy khớp được nhưng thuộc khách hàng khác với khách hàng của mẫu | Khóa mã sự cố dùng khách hàng của mẫu, ticket lại lấy khách hàng từ máy; đặc tả chưa nói bên nào thắng hay đưa vào hàng đợi tay | GĐ2 |
-| R4 | Ở `CHAY_THU`, thư cùng mã INC đến sau thư D10 ghi nhánh dự kiến nào | Lõi đang ra `TMS_KHONG_KHOP` cho bước TMS, còn khi chạy thật là gắn chờ (§10.1); ảnh hưởng tỷ lệ đúng khi đối chiếu | GĐ2 |
-| R5 | Mã và nơi lưu các cờ "máy không còn sử dụng", "thiếu liên hệ", "thiếu mức SLA", "thiếu chi nhánh" | Đặc tả yêu cầu cảnh báo nhưng `dup_flags` chỉ có hai mã nghi trùng | GĐ2 nếu hiện trong kết quả dự kiến, muộn nhất GĐ3 |
 | R6 | Cách bật chế độ riêng theo dòng máy và theo trạm (§10) | Chế độ đang đặt theo mẫu, ba dòng máy dùng chung một mẫu | GĐ3 |
 | R7 | Thư gửi lại không làm đổi dữ liệu trên ticket (thành thư chờ, tự đóng "không đổi", chỉ khác ở ô `Tower` trống hoặc suy luận, hoặc sau `Close` mà `Problem`, `Tower` như cũ): có tăng `tms_resend_count` không; khi `COORD` bấm Áp dụng thư chờ thì tăng thế nào; riêng ca không sau `Close` mà chỉ khác ở ô `Tower` trống hoặc suy luận (bị bỏ qua) có hiện nhãn và báo KTV/điều phối viên không | Đặc tả 6.5 định nghĩa là số lần gửi lại "có thay đổi", FR-M5-07 chỉ nói tăng khi cập nhật ticket | GĐ3 |
-| R8 | Ở chế độ `OFF`, thư không đạt DMARC vào `HANG_DOI_TAY` hay giữ `MOI` | Lọc nguồn (bước ③) chạy trước khi kiểm chế độ (④a) nên ra `HANG_DOI_TAY`, còn bản thiết kế trước 25/12/2026 ghi "ở `OFF` mọi thư giữ `MOI`" | GĐ2 |
 | R9 | Thư giao đầu bị từ chối (`BO_QUA`) thì thư giao gửi lại đang gắn chờ theo nó đi đâu | FR-M5-10 chỉ nói `Arrived`/`Pending Arrival`/`Close` chuyển `TMS_KHONG_KHOP` | GĐ3 |
 | R10 | Thư giao gửi lại của mã INC đã có ticket nhưng `ATM ID` không khớp danh mục: tra ticket trước hay khớp thiết bị trước | Theo §3 thư giao khớp thiết bị trước nên rơi vào `HANG_DOI_TAY`, dù điều phối viên đã chọn máy và tạo ticket từ thư đầu | GĐ3 |
 | R11 | Thư báo trạng thái gửi ngân hàng (FR-M7-04) có đặt `In-Reply-To`/`References` không | Nếu có, thư quay lại hộp thư bị ghi `RE_FW` thay vì `VONG_LAP` (vẫn `BO_QUA`), thống kê vòng lặp bị sót | GĐ3 |

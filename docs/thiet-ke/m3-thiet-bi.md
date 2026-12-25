@@ -58,6 +58,6 @@ Thứ tự kiểm khi tạo, sửa một máy:
 | Bộ đọc thư cần | Hiện trạng |
 |---|---|
 | Danh bạ của máy làm liên hệ dự phòng (FR-M5-06) | `getContacts(id, callerUserId)` đòi người dùng; tiến trình nền không có. Cần hàm riêng cho hệ thống |
-| Chọn một liên hệ khi máy có nhiều | Bảng không có thứ tự ưu tiên, `findByIds` xếp theo `id`; đặc tả chưa nói chọn ai. Hỏi chủ dự án cùng R2 ở [bo-doc-email.md](bo-doc-email.md) §17 |
+| Chọn một liên hệ khi máy có nhiều | Bảng không có thứ tự ưu tiên, `findByIds` xếp theo `id`; Lấy người đầu tiên có SĐT hợp lệ theo `id` (đặc tả D59), thứ tự ưu tiên làm sau |
 | Dòng máy để lọc và thống kê chạy thử theo CRS, VTM, CDM | `LookupItem` cố ý không có dòng máy (đặc tả 5.3.1 quy tắc 3). Suy từ `equipment_type` qua `CatalogService`, không thêm vào `LookupItem` |
 | Tra máy trong lúc xử lý thư | `lookup` tự mở giao dịch chỉ đọc, chưa nhận `tx`. Gọi trước khi mở giao dịch ghi, hoặc thêm tham số `tx`; gọi lồng trong giao dịch khác sẽ treo khi kiểm thử bằng PGlite (một kết nối) |

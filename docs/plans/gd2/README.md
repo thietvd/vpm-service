@@ -31,24 +31,27 @@ Yêu cầu: đặc tả mục 5.5.2 (gồm phần phân kỳ), 13.4 dòng GĐ2. 
 - Thư lạ.
 - `Re:/Fw:/Fwd:/TL:/TR:` kiểm trước danh sách người gửi → `RE_FW`; thư có trích bảng TMS và đính kèm nặng phải bị bỏ ở bước header.
 - Thư thông báo iService bị bỏ qua trên header cho toàn hộp thư.
-- Thư không đạt DMARC → `XAC_THUC_THAT_BAI`.
+- Thư không đạt DMARC → `XAC_THUC_THAT_BAI`; khi mẫu ở `OFF` thì giữ `MOI` và được xử lý lại khi bật chế độ khác (D62).
 - Mất kết nối Gmail; watch hết hạn.
 
 **Phân tích**
 - Thư có `KPSC` nhưng không có bảng 9 cột → `KHONG_KHOP_MAU`.
-- Thiếu ô `Start Date`.
+- Thư giao thiếu hoặc sai `Start Date` → `THIEU_TRUONG_BAT_BUOC`; thư bước TMS thiếu ô này vẫn đi tiếp (D58).
+- SĐT có dấu cách, dấu chấm, `+84`; dãy số nằm ngoài cột SĐT không tính (D59).
 - Ô `Step` nhiều dòng (`Assigned`/`In Progress`, `Assigned`/`Pending Arrival`) → lấy dòng cuối; giá trị lạ như `Opening` → `BUOC_TMS_LA`.
 - Ô `Tower` trống hoặc lẫn ghi chú (`tower_note`, `tower_inferred = true`).
 - Dòng đầu `Problem` khớp quy tắc D10 (`prefix` `"Laser Printer"`, `contains` `"Open slow transaction"`) → ở `CHAY_THU` chỉ ghi nhánh dự kiến.
 
 **Khớp thiết bị**
-- Terminal không có → `KHONG_TIM_THAY_THIET_BI`; trùng → `NHIEU_THIET_BI`.
+- Terminal không có → `KHONG_TIM_THAY_THIET_BI`; trùng → `NHIEU_THIET_BI`; máy thuộc khách hàng khác → `KHAC_KHACH_HANG` (D60).
+- Thiếu liên hệ, mức SLA, chi nhánh → ghi cờ dự kiến (D61).
 - Máy ngừng dùng hoặc trống trạng thái → đi tiếp, có cảnh báo (D47).
 
 **Vòng đời INC dự kiến** (so giữa các thư đã phân tích, không ghi bảng `ticket`)
 - Gửi lại có đổi và không đổi `Problem`/`Tower`; gửi lại sau `Close`; `Close` lặp cùng mã.
 - `Arrived`, `Pending Arrival`, `Close` có và không có thư giao trước đó, kể cả khi `ATM ID` chưa khớp thiết bị (không vào hàng đợi tay).
 - Bước TMS đến trước thư giao.
+- Thư cùng mã INC đến sau thư D10 → nhánh dự kiến "gắn chờ" (thiết kế §10.1).
 
 ### 3.2 Làm ở GĐ3 (cần bảng `ticket`)
 
@@ -74,7 +77,8 @@ Yêu cầu: đặc tả mục 5.5.2 (gồm phần phân kỳ), 13.4 dòng GĐ2. 
 
 ## 4. Việc phải xử lý khi viết kế hoạch
 
-- Các điểm R1–R5 và R8 ở [thiết kế §17](../../thiet-ke/bo-doc-email.md#17-việc-cần-quyết-định-và-thông-tin-còn-thiếu): hỏi chủ dự án trước khi chia task có liên quan. R6, R7, R9–R11 chốt trước GĐ3.
+- Các điểm cần cho GĐ2 đã chốt 25/12/2026 (đặc tả D58–D62, [thiết kế §17](../../thiet-ke/bo-doc-email.md#17-việc-cần-quyết-định-và-thông-tin-còn-thiếu)). R6, R7, R9–R11 chốt trước GĐ3.
+- Mã mới phải thêm vào `packages/shared`: lý do `KHAC_KHACH_HANG` (D60) và bốn cờ cảnh báo (D61).
 - Phần lõi phân tích còn thiếu: thiết kế §6.3.
 - Service M2, M3, M4 chưa đủ cho tiến trình nền: mục "GĐ2 cần thêm" ở từng tệp thiết kế.
 - `EM-01` có danh sách "Thư TMS không khớp ticket" (`state = TMS_KHONG_KHOP`) từ GĐ2, nhưng ở `CHAY_THU` các thư này giữ `DA_PHAN_TICH` nên danh sách luôn trống nếu lọc theo `state`. Kế hoạch chốt cách lọc theo nhánh dự kiến.

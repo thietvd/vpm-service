@@ -49,5 +49,5 @@ Mức A–D khởi tạo **chưa có giờ cam kết** (chờ hợp đồng, đ�
 
 ## 4. GĐ2 cần thêm
 
-- Chưa có hàm đếm phút làm việc giữa hai mốc. Đặc tả đặt hàm này ở M6 (GĐ3), trong khi cảnh báo 15 phút của GĐ2 đã cần. Kế hoạch GĐ2 chốt: làm sớm phần đếm giờ trong `packages/sla-engine`, hay chỉ kiểm "lúc này có trong giờ làm việc không".
+- Chưa có hàm đếm phút làm việc giữa hai mốc. Đặc tả đặt hàm này ở M6 (GĐ3), trong khi cảnh báo 15 phút của GĐ2 đã cần. Chủ dự án chốt 25/12/2026: làm sớm hàm đếm phút làm việc trong `packages/sla-engine` ở GĐ2, GĐ3 dùng lại cho bộ tính SLA.
 - Hàng đợi tay chưa có máy hoặc trạm (thư không khớp thiết bị) thì gọi `resolve(customerId của mẫu, null, at)`.
