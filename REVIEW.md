@@ -35,10 +35,17 @@ Chốt ngưỡng từ lượt 1. Xét những gì PR gây ra hoặc làm nặng 
 - Không chắc thì ghi thành **câu hỏi**. Không báo lỗi định dạng (Prettier, ESLint đã lo) hay sở thích cá nhân.
 
 ## 4. Lượt soát
-- Tối đa **3 lượt**. Lượt 1 soát toàn diff so với `dev`, ưu tiên mục 2 và từng dòng trong bảng tiêu chí đạt.
-- Lượt 2–3 chỉ kiểm mục chưa đóng và diff mới từ lượt trước. Mục chưa sửa đúng giữ nguyên nhãn. Không nâng **Nên sửa** lên **Phải sửa**, kể cả khi đã giao làm thêm.
+- Tối đa **3 lượt**, thêm một lượt hẹp (lượt 4) theo điều kiện ở cuối mục này. Lượt 1 soát toàn diff so với `dev`, ưu tiên mục 2 và từng dòng trong bảng tiêu chí đạt.
+- Từ lượt 2 chỉ kiểm mục chưa đóng và diff mới từ lượt trước. Mục chưa sửa đúng giữ nguyên nhãn. Không nâng **Nên sửa** lên **Phải sửa**, kể cả khi đã giao làm thêm.
 - Chỉ mở **Phải sửa** mới khi phần sửa gây lỗi mới đạt ngưỡng mục 3, hoặc sót lỗi nguy hiểm thuộc mục 2 từ lượt 1. Trường hợp sót ghi `[Sót từ L1 – mục 2.x]` (thay x bằng số tương ứng) và lý do bỏ sót.
-- Hết lượt 3 còn **Phải sửa** thì dừng, báo chủ dự án và hỏi trước khi xử lý tiếp. Không tự hạ nhãn.
+- Hết lượt 3 còn **Phải sửa** thì trưởng nhóm xét theo bảng dưới. Không tự hạ nhãn. Còn **Phải sửa** thì không gộp.
+
+| Tình huống | Xử lý |
+|---|---|
+| Lỗi ít hơn lượt trước, gọn một chỗ, cách sửa rõ, không đụng nghiệp vụ | Sửa rồi soát **lượt 4 hẹp**: chỉ kiểm các lỗi còn lại và diff mới. Ghi vào PR |
+| Lỗi không giảm, hoặc một lỗi sửa hai lần vẫn sai | Dừng, tìm nguyên nhân gốc, đề xuất cách làm khác, hỏi chủ dự án |
+| Phải đổi thiết kế, nghiệp vụ, phạm vi, hoặc muốn hạ nhãn | Hỏi chủ dự án |
+| Hết lượt 4 còn **Phải sửa** | Dừng, hỏi chủ dự án |
 
 ## 5. Soát bảo mật
 - PR đụng đăng nhập, phiên, quyền, phạm vi, dữ liệu nhạy cảm, tệp tải lên, mã hóa hay log có thêm một lượt soát bảo mật, chạy song song với lượt soát code. Trưởng nhóm gộp hai danh sách lỗi, bỏ trùng và bỏ lỗi sai trước khi giao sửa.
@@ -53,11 +60,11 @@ Chốt ngưỡng từ lượt 1. Xét những gì PR gây ra hoặc làm nặng 
 >
 > Chốt nhãn theo mục 3. Assertion/log có thể in bí mật hoặc dữ liệu cá nhân khi đỏ luôn là Phải sửa. Ghi dòng đếm, kết luận, rồi từng lỗi theo mục 3. Đánh số, gộp cùng loại, liệt kê đủ `tệp:dòng` và kèm lệnh `rg` cho từng mẫu cú pháp.
 
-**Lượt 2–3**
+**Lượt 2–4**
 
-> Soát lượt <2|3> PR #<số>, chỉ đọc. Đọc `AGENTS.md`, `REVIEW.md`, báo cáo và danh sách sửa lượt trước. Chỉ kiểm mục chưa đóng theo căn cứ và bảng tiêu chí đã chốt, cùng diff từ `<SHA trước>` đến `<SHA mới>`. Giữ ngưỡng mục 3, không nâng Nên sửa. Chỉ mở Phải sửa mới theo hai trường hợp ở mục 4, ghi nhãn và lý do nếu sót.
+> Soát lượt <2|3|4> PR #<số>, chỉ đọc. Đọc `AGENTS.md`, `REVIEW.md`, báo cáo và danh sách sửa lượt trước. Chỉ kiểm mục chưa đóng theo căn cứ và bảng tiêu chí đã chốt, cùng diff từ `<SHA trước>` đến `<SHA mới>`. Giữ ngưỡng mục 3, không nâng Nên sửa. Chỉ mở Phải sửa mới theo hai trường hợp ở mục 4, ghi nhãn và lý do nếu sót.
 >
-> Ghi dòng đếm và kết luận như lượt 1, tiếp theo là bảng dưới đây rồi các lỗi mới theo mục 3. Hết lượt 3 còn Phải sửa thì dừng, báo chủ dự án.
+> Ghi dòng đếm và kết luận như lượt 1, tiếp theo là bảng dưới đây rồi các lỗi mới theo mục 3. Từ lượt 3 còn Phải sửa thì ghi rõ từng lỗi có cách sửa gọn, rõ hay phải đổi thiết kế, nghiệp vụ.
 >
 > | Mục lượt trước | Đã sửa / chưa | Bằng chứng (`tệp:dòng`, ca kiểm hoặc kết quả `rg`) |
 > |---|---|---|
