@@ -49,23 +49,25 @@ class MailSourceStateService {
 }
 ```
 
+Phần "Mã nháp" ở cuối tệp là lõi đã chạy; dùng làm gốc.
+
 **`sweepOnce`**
 
-1. `markStarted`.
+1. `markStarted`, rồi nhịp tim `setInterval` 60 giây gọi lại `markStarted` cho tới khi lượt xong. Nhịp theo giờ, không theo thư: một thư lớn tải lâu vẫn không bị coi là tiến trình chết. Nhịp lỗi thì bỏ qua.
 2. Duyệt `source.list()`. Mỗi thư: `ingest` → `settle(mail, outcome)`.
 3. `ingest` **ném lỗi**: `settle(mail, 'THAT_BAI')`, ghi nhận lỗi `MAIL_INGEST_FAILED`, sang thư kế tiếp. Ba thư **liên tiếp** ném lỗi thì dừng lượt (CSDL đang hỏng).
 4. `ingest` trả `LOI` (tải hoặc lưu tệp hỏng): `settle(mail, 'LOI')`, đếm `failed`, lượt vẫn tính là thành công về kết nối. Số thư `LOI` đã có ở `EM-05`.
 5. `settle` ném lỗi: ghi nhận `MAILBOX_SETTLE_FAILED`, đi tiếp; thư đó sẽ được đưa lại và `ingest` trả `DA_CO`.
-6. `list` ném `MailSourceError` → dùng mã của nó; ném lỗi khác → `MAILBOX_LIST_FAILED`. Dừng lượt.
-7. Có lỗi ở bước 3, 5, 6 → `markFailure` với lỗi **đầu tiên**; không thì `markSuccess`.
+6. `list` ném `MailSourceError` → dùng mã của nó; ném lỗi khác → `MAILBOX_LIST_FAILED`. Dừng lượt. Chờ thư kế tiếp quá 2 phút cũng là `MAILBOX_LIST_FAILED`; không có hạn này thì một kết nối treo làm vòng quét đứng mãi mà nhịp tim vẫn đập.
+7. Có lỗi ở bước 3, 5, 6 → `markFailure` với lỗi **đầu tiên**. Không lỗi và nguồn đã đưa hết → `markSuccess`. Không lỗi nhưng bị `stop()` cắt ngang → không ghi gì.
 
 **Vòng đời**
 
 | Pha | `stop()` | Lỗi |
 |---|---|---|
 | Đang nghỉ giữa hai lượt | Hủy hẹn giờ, xong ngay | – |
-| Đang `list` chờ mạng | Gọi `return()` của bộ lặp; quá 8 giây thì trả về, ghi log một mã | – |
-| Đang `ingest` | Chờ thư đó xong, không lấy thư kế tiếp | – |
+| Đang `list` chờ mạng | Bỏ chờ ngay, gọi `return()` của bộ lặp mà **không đợi** | Lỗi đến sau khi dừng: nuốt, không thành unhandled rejection |
+| Đang `ingest`, `settle` | Chờ thư đó xong, không lấy thư kế tiếp. Quá 8 giây thì trả về, ghi log `SWEEP_STOP_TIMEOUT` | – |
 | Ghi trạng thái hỏng (CSDL) | – | Ghi log mã, vòng vẫn tiếp tục sau `nextDelayMs`; **không để vòng chết** |
 
 - Tắt: dừng vòng quét **trước** khi dừng pg-boss, vì `ingest` còn gửi việc. Đặt `stop()` của vòng quét vào chỗ mà `BossService.beforeApplicationShutdown` chờ được, và có ca giữ thứ tự. Tiến trình nền có chốt chặn 40 giây kể từ tín hiệu tắt (PR #209, `SHUTDOWN_HARD_LIMIT_MS`), pg-boss dùng tối đa 30 giây, nên vòng quét chỉ được 8 giây. Dừng giữa chừng một thư thì không mất: `ingest` gọi lại được.
@@ -87,14 +89,109 @@ class MailSourceStateService {
 | T02-10 | `markStarted` ném lỗi CSDL ba lần rồi bình thường | Vòng tự chạy lại, không có unhandled rejection | Bỏ bắt lỗi |
 | T02-11 | `MAIL_SOURCE` null | `start()` không làm gì, 0 dòng trạng thái, tiến trình nền vẫn chạy | – |
 | T02-12 | Nguồn ném lỗi có địa chỉ thư, mật khẩu giả trong `message`, `cause` | Không có trong log, CSDL | Ghi lỗi gốc |
-| T02-13 | `start()` hai lần | Một vòng | Bỏ kiểm |
+| T02-13 | `start()` hai lần; `start()` sau `stop()` | Một vòng; không mở vòng mới | Bỏ kiểm |
+| T02-14 | `list` đưa một thư rồi treo | Sau 2 phút lượt kết thúc, `MAILBOX_LIST_FAILED`, thư đầu đã lưu | Bỏ hạn chờ |
+| T02-15 | `list` lỗi **sau** khi `stop()` đã trả về | 0 unhandled rejection | Bỏ nhánh nuốt lỗi |
+| T02-16 | Một thư `LOI`, một thư được | `failed` 1, vẫn `markSuccess` | Coi `LOI` là lỗi kết nối |
 
 ## Bẫy
 
 - `for await` tự gọi `return()` khi `break`, nhưng không khi đang chờ `next()`: phải giữ bộ lặp để gọi tay lúc `stop()`.
-- Gọi `return()` trên hàm sinh bất đồng bộ đang chờ thì lệnh đó cũng xếp hàng chờ: giới hạn 8 giây là bắt buộc.
+- Gọi `return()` trên hàm sinh bất đồng bộ đang chờ thì lệnh đó cũng xếp hàng chờ: không được `await` nó.
 - `AppModule` nhập `EmailApiModule`, không nhập `EmailModule`: vòng quét không được chạy trong API. Có ca kiểm.
 
 ## Bằng chứng trong PR
 
-Dòng `FAIL` của T02-02 đến 10, 12, 13.
+Dòng `FAIL` của T02-02 đến 10, 12 đến 16.
+
+## Mã nháp
+
+Đã chạy 26/12/2026 với đồng hồ giả của `node:test`: 19 ca xanh, bỏ từng điều kiện trong 18 điều kiện thì ca tương ứng đỏ. Người làm chuyển sang TypeScript, tách trạng thái ra `MailSourceStateService`. Chưa chạy: nối vào `BossService`, ghi CSDL thật, tiến trình thật.
+
+```js
+const HEARTBEAT_MS = 60_000, NEXT_TIMEOUT_MS = 120_000, STOP_TIMEOUT_MS = 8_000, MAX_CONSECUTIVE = 3;
+const swallow = (p) => { Promise.resolve(p).catch(() => undefined); };
+
+export class Sweep {
+  constructor({ name, source, ingest, state, log }) { Object.assign(this, { name, source, ingest, state, log }); this.ac = new AbortController(); this.loop = null; this.failures = 0; }
+
+  start() {
+    if (!this.source || this.loop || this.ac.signal.aborted) return;
+    this.loop = this.run();
+  }
+
+  async run() {
+    while (!this.ac.signal.aborted) {
+      let error = null;
+      try { ({ error } = await this.sweepOnce()); }
+      catch { error = 'SWEEP_STATE_FAILED'; this.log('SWEEP_STATE_FAILED'); }
+      this.failures = error === null ? 0 : this.failures + 1;
+      await this.wait(nextDelayMs(this.failures));
+    }
+  }
+
+  /** Nghỉ, dậy ngay khi dừng. */
+  wait(ms) {
+    return new Promise((resolve) => {
+      if (this.ac.signal.aborted) return resolve();
+      const done = () => { clearTimeout(t); this.ac.signal.removeEventListener('abort', done); resolve(); };
+      const t = setTimeout(done, ms);
+      this.ac.signal.addEventListener('abort', done);
+    });
+  }
+
+  /** Chờ thư kế tiếp, có hạn và dậy khi dừng. Promise thua cuộc không thành unhandled rejection. */
+  next(it) {
+    return new Promise((resolve) => {
+      const end = (v) => { clearTimeout(t); this.ac.signal.removeEventListener('abort', onAbort); resolve(v); };
+      const onAbort = () => end({ kind: 'stop' });
+      const t = setTimeout(() => end({ kind: 'error', code: 'MAILBOX_LIST_FAILED' }), NEXT_TIMEOUT_MS);
+      this.ac.signal.addEventListener('abort', onAbort);
+      it.next().then((r) => end(r.done ? { kind: 'done' } : { kind: 'mail', mail: r.value }),
+        (e) => end({ kind: 'error', code: e instanceof MailSourceError ? e.code : 'MAILBOX_LIST_FAILED' }));
+    });
+  }
+
+  async sweepOnce() {
+    const res = { seen: 0, saved: 0, failed: 0, error: null };
+    const fail = (code) => { res.error ??= code; };
+    await this.state.markStarted(this.name, new Date());
+    // Nhịp tim chạy theo giờ, không theo thư: lượt dài hay thư lớn vẫn báo tiến trình còn sống.
+    const beat = setInterval(() => swallow(this.state.markStarted(this.name, new Date())), HEARTBEAT_MS);
+    let it = null, finished = false, consecutive = 0;
+    try {
+      try { it = this.source.list()[Symbol.asyncIterator](); }
+      catch (e) { fail(e instanceof MailSourceError ? e.code : 'MAILBOX_LIST_FAILED'); }
+      while (it && !this.ac.signal.aborted) {
+        const r = await this.next(it);
+        if (r.kind === 'done') { finished = true; break; }
+        if (r.kind === 'stop') break;
+        if (r.kind === 'error') { fail(r.code); break; }
+        res.seen++;
+        let outcome;
+        try { outcome = await this.ingest(r.mail); consecutive = 0; }
+        catch { outcome = 'THAT_BAI'; consecutive++; res.failed++; fail('MAIL_INGEST_FAILED'); }
+        if (outcome === 'DA_LUU') res.saved++;
+        if (outcome === 'LOI') res.failed++;
+        try { await this.source.settle?.(r.mail, outcome); } catch { fail('MAILBOX_SETTLE_FAILED'); }
+        if (consecutive >= MAX_CONSECUTIVE) break;
+      }
+      // Bộ lặp chưa hết thì báo đóng, không chờ: nguồn đang treo sẽ không trả lời.
+      if (it && !finished) { try { swallow(it.return?.()); } catch { /* bỏ qua */ } }
+    } finally { clearInterval(beat); }
+    if (res.error !== null) await this.state.markFailure(this.name, res.error, new Date());
+    else if (finished) await this.state.markSuccess(this.name, new Date());
+    if (res.seen > 0 || res.error !== null) this.log(`seen=${res.seen} saved=${res.saved} failed=${res.failed} error=${res.error}`);
+    return res;
+  }
+
+  async stop() {
+    this.ac.abort();
+    if (!this.loop) return;
+    await new Promise((resolve) => {
+      const t = setTimeout(() => { this.log('SWEEP_STOP_TIMEOUT'); resolve(); }, STOP_TIMEOUT_MS);
+      this.loop.then(() => { clearTimeout(t); resolve(); });
+    });
+  }
+}
+```

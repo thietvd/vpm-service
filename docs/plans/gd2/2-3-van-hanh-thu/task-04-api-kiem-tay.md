@@ -40,7 +40,7 @@ export interface EmailReviewSummaryDto {
   fields: { field: ReviewField; required: boolean; correct: number; wrong: number; rate: number | null }[];   // đủ 7, đúng thứ tự
   meets_target: boolean | null;                                             // null khi reviewed = 0
 }
-export function readingHashInput(r: EmailReviewItemDto['reading']): string;  // chuỗi JSON mảng, thứ tự cố định
+export function readingHashInput(r: EmailReviewItemDto['reading']): string;  // xem "Dấu vân tay"
 
 class EmailReviewService {
   list(q: ListEmailReviewsQuery, caller: WriteCaller): Promise<Page<EmailReviewItemDto>>;
@@ -55,9 +55,9 @@ class EmailReviewService {
 
 **`unmatched`:** thư giao trong khoảng và trong phạm vi, `HANG_DOI_TAY` với lý do `KHONG_TIM_THAY_THIET_BI`, `NHIEU_THIET_BI`, `KHAC_KHACH_HANG`. Không biết dòng máy nên đếm chung, không cộng vào tỷ lệ; màn phải hiện số này cạnh tỷ lệ, vì chúng là thư đọc chưa thành công.
 
-**Dấu vân tay:** SHA-256 hex của `readingHashInput`. `equipment` góp bằng `id`, không góp tên hay trạm. `fault_start_time` theo ISO UTC. `STALE` khi `reading_hash` lưu khác dấu vân tay hiện tại, hoặc thư không còn thuộc nhóm cần kiểm **thì không hiện và không đếm**. Tính ở máy chủ khi đọc; lọc `status` cần dấu vân tay nên đọc tối đa 5 000 thư trong khoảng rồi lọc trong bộ nhớ, vượt thì 400 `VALIDATION_FAILED` yêu cầu thu hẹp khoảng ngày.
+**Dấu vân tay:** SHA-256 hex của `JSON.stringify([1, reference_no, equipment?.id ?? null, fault_start_time, fault_description, tower, tower_inferred, contact && [name, phone, source], lifecycle])`. Số 1 đầu mảng là phiên bản cách tính. `equipment` chỉ góp `id`, không góp tên hay trạm. `fault_start_time` theo ISO UTC. Chuỗi qua `normalize('NFC')`. `STALE` khi `reading_hash` lưu khác dấu vân tay hiện tại, hoặc thư không còn thuộc nhóm cần kiểm **thì không hiện và không đếm**. Tính ở máy chủ khi đọc; lọc `status` cần dấu vân tay nên đọc tối đa 5 000 thư trong khoảng rồi lọc trong bộ nhớ, vượt thì 400 `VALIDATION_FAILED` yêu cầu thu hẹp khoảng ngày.
 
-**`save`**, trong `runAdminTx`: `verifyWriterInTx(…, 'email.handle')` → `requireVisible` → khóa `[5001, customer_id]` → tính lại phạm vi, `requireVisible` lần nữa → thư không thuộc nhóm cần kiểm: 422 `EMAIL_STATE_NOT_ALLOWED` → `base_version` khác `version` hiện có (chưa có là 0): 409 `STALE_VERSION` → `reading_hash` khác dấu vân tay hiện tại: 409 `EMAIL_READING_CHANGED` → giống hệt bản đang lưu và không cũ thì trả bản hiện tại → ghi, `version + 1`, nhật ký `entity = 'email_review'`, `note` ghi `'***'`.
+**`save`**, trong `runAdminTx`: `verifyWriterInTx(…, 'email.handle')` → `requireVisible` → khóa `[5001, customer_id]` → tính lại phạm vi, `requireVisible` lần nữa → `base_version` khác `version` hiện có (chưa có là 0): 409 `STALE_VERSION` → thư không thuộc nhóm cần kiểm: 422 `EMAIL_STATE_NOT_ALLOWED` → `reading_hash` khác dấu vân tay hiện tại: 409 `EMAIL_READING_CHANGED` → giống hệt bản đang lưu và không cũ thì trả bản hiện tại → ghi, `version + 1`, nhật ký `entity = 'email_review'`, `note` ghi `'***'`.
 
 **Tỷ lệ:** chỉ trên thư `reviewed` (có kết quả, không cũ). `rate = correct / (correct + wrong)`, không làm tròn. `meets_target`: **mọi** trường bắt buộc có `rate >= 0.97`. Hiện `rate` làm tròn **xuống** một chữ số thập phân để 96,96% không thành 97%.
 
@@ -71,13 +71,19 @@ class EmailReviewService {
 | T04-04 | Lưu lần đầu với `base_version` 0; lưu lại cùng nội dung; sửa một trường | `version` 1; vẫn 1, không thêm nhật ký; 2 | Bỏ so nội dung |
 | T04-05 | Hai người cùng lưu lần đầu (PostgreSQL, `advisory-race.ts`) | Một 200, một 409 | Không đọc lại sau khóa |
 | T04-06 | Chạy lại thư ra `tower` khác; ra kết quả y hệt; máy đổi trạm | `STALE`, không vào tỷ lệ; vẫn `DONE`; vẫn `DONE` | Bỏ so dấu vân tay; góp trạm vào dấu vân tay |
-| T04-07 | Lưu với `reading_hash` cũ | 409 `EMAIL_READING_CHANGED`, không ghi | Bỏ kiểm |
+| T04-07 | Lưu với `reading_hash` cũ; `base_version` cũng cũ; thư đã sang `HANG_DOI_TAY`, `base_version` sai rồi đúng | 409 `EMAIL_READING_CHANGED`, không ghi; 409 `STALE_VERSION`; 409 `STALE_VERSION`, 422 | Bỏ kiểm; đổi thứ tự |
+| T04-14 | Kiểm lại thư đang `STALE` với cùng bảy đáp án | `version` 2, về `DONE` | So nội dung mà quên so dấu vân tay |
+| T04-15 | Hiện 96,96% | 96,9%, không phải 97% | Làm tròn thường |
 | T04-08 | 100 thư, trường bắt buộc đúng 97, rồi 96; trường `contact` đúng 50 | Đạt; không đạt; không ảnh hưởng | Dùng `>`; tính cả trường không bắt buộc; tính gộp |
 | T04-09 | 0 thư đã kiểm | `rate` null, `meets_target` null | Chia cho 0 |
 | T04-10 | Thiếu một khóa trong `correct`; khóa lạ; ghi chú 501 ký tự; khoảng 367 ngày; 5 001 thư (hạ giới hạn trong ca thử) | 400 | Bỏ từng quy tắc |
 | T04-11 | `ENG`; thiếu CSRF | 403; 403 | – |
 | T04-12 | Nhật ký | Không có SĐT, ghi chú; `COORD` trạm A chỉ thấy dòng của thư trong phạm vi, `total` đúng; không có `email.handle` thì 0 dòng | Bỏ `email_review` khỏi điều kiện lọc |
 | T04-13 | `parsed`, `manual_edit`, `version` của thư sau khi lưu | Không đổi | – |
+
+## Phần đã chạy thử
+
+26/12/2026, PGlite với bảng rút gọn: 13 ca của nhóm cần kiểm, phạm vi, dấu vân tay, thứ tự lỗi, tỷ lệ đều xanh; 19 cách làm sai đều làm đỏ ca tương ứng. Chưa chạy: hai kết nối thật (T04-05), nhật ký, API, 2 000 thư.
 
 ## Bẫy
 
@@ -87,4 +93,4 @@ class EmailReviewService {
 
 ## Bằng chứng trong PR
 
-Dòng `FAIL` của T04-01 đến 10, 12; job `api-postgres`; thời gian `list` với 2 000 thư.
+Dòng `FAIL` của T04-01 đến 10, 12, 14, 15; job `api-postgres`; thời gian `list` với 2 000 thư.

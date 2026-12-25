@@ -1,6 +1,6 @@
 # GĐ2 đợt 2.3 – Quét hộp thư, giám sát, kiểm tay, triển khai: phần chung
 
-> **Bản nháp, mới viết phần không phải chờ bên ngoài.** Mỗi task là một issue. Người làm đọc `AGENTS.md`, tệp này và tệp task của mình. Mã hiện có đối chiếu ở `dev` `12a99e5`. Phần dựa vào đợt 2.1 và 2.2 đối chiếu với kế hoạch của hai đợt đó, vì mã chưa có; trưởng nhóm kiểm lại với mã đã gộp trước khi giao từng task.
+> **Mới viết phần không phải chờ bên ngoài.** Mỗi task là một issue. Người làm đọc `AGENTS.md`, tệp này và tệp task của mình. Mã hiện có đối chiếu ở `dev` `12a99e5`. Phần dựa vào đợt 2.1 và 2.2 đối chiếu với kế hoạch của hai đợt đó, vì mã chưa có; trưởng nhóm kiểm lại với mã đã gộp trước khi giao từng task.
 
 **Mục tiêu:** hệ thống tự quét hộp thư, tự báo khi có trục trặc, tự xóa thư quá hạn; điều phối viên kiểm tay được kết quả đọc thư; có gói cài lên máy chủ. Xong đợt này thì nối hộp thư thật là chạy thử được.
 
@@ -138,4 +138,5 @@ Lưu ý cho việc chọn kho tệp: MinIO bản cộng đồng đã ngừng, kh
 ## Phần chưa chạy thử khi viết kế hoạch
 
 - Đã chạy 26/12/2026: lịch pg-boss trên PGlite (gọi `schedule` hai lần vẫn một lịch, lấy biểu thức sau; dữ liệu việc là `null`; hàng đợi chưa tạo thì ném lỗi); cài gói theo K9 rồi chạy API, `GET /health` trả 200.
-- Chưa chạy: vòng quét, cảnh báo, kiểm tay, Docker (máy không có), lịch pg-boss trên PostgreSQL. Task 02 và 04 thuộc nhóm phức tạp nên **phải chạy nháp trước khi gửi soát chéo**; đây là lý do tài liệu này còn là bản nháp.
+- Đã chạy 26/12/2026: lõi vòng quét (Task 02) và lõi kiểm tay (Task 04), kèm đối chứng cố ý làm sai; kết quả ở từng task.
+- Chưa chạy: cảnh báo (Task 03), Docker (máy không có), lịch pg-boss trên PostgreSQL, nối vòng quét vào tiến trình nền thật.
