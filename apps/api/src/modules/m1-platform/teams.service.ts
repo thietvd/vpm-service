@@ -25,12 +25,13 @@ type TeamRow = typeof teams.$inferSelect;
 
 const TEAM_LEAD_OUT_OF_SCOPE_MESSAGE = 'Team lead does not exist or is outside team station scope';
 
-function toTeamDto(row: TeamRow, members: TeamMemberDto[]): TeamDto {
+function toTeamDto(row: TeamRow, leadFullName: string, members: TeamMemberDto[]): TeamDto {
   return {
     id: row.id,
     station_id: row.station_id,
     name: row.name,
     lead_user_id: row.lead_user_id,
+    lead_full_name: leadFullName,
     active: row.active,
     members,
     created_at: toVnIso(row.created_at),
@@ -159,13 +160,18 @@ export class TeamsService {
         }
 
         const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
-        const teamRows = await tx.select().from(teams).where(whereClause).orderBy(asc(teams.id));
+        const teamRows = await tx
+          .select({ team: teams, lead_full_name: users.full_name })
+          .from(teams)
+          .innerJoin(users, eq(users.id, teams.lead_user_id))
+          .where(whereClause)
+          .orderBy(asc(teams.id));
 
         if (teamRows.length === 0) {
           return [];
         }
 
-        const teamIds = teamRows.map((t) => t.id);
+        const teamIds = teamRows.map(({ team }) => team.id);
         const memberRows = await tx
           .select({
             id: users.id,
@@ -190,7 +196,9 @@ export class TeamsService {
           }
         }
 
-        return teamRows.map((row) => toTeamDto(row, membersByTeam.get(row.id) ?? []));
+        return teamRows.map(({ team, lead_full_name }) =>
+          toTeamDto(team, lead_full_name, membersByTeam.get(team.id) ?? []),
+        );
       },
       { isolationLevel: 'repeatable read', accessMode: 'read only' },
     );
@@ -380,7 +388,7 @@ export class TeamsService {
       const diff = auditDiff('team', created.id, null, { ...created });
       await this.auditService.write(tx, caller.actor, diff);
 
-      return toTeamDto(created, []);
+      return toTeamDto(created, lockedUsers.get(created.lead_user_id)!.full_name, []);
     });
   }
 
@@ -527,6 +535,7 @@ export class TeamsService {
       if (precheckRejectedMember) {
         throw new Error('Invariant violation: target user locks were skipped');
       }
+      const leadFullName = lockedUsers.get(input.lead_user_id)!.full_name;
 
       // Pass 2 (only after Pass 1 succeeds): no member may already belong to another ACTIVE team
       // (whose station is already verified within callerScope in Pass 1).
@@ -574,7 +583,7 @@ export class TeamsService {
           const row = lockedUsers.get(uid)!;
           return { id: row.id, full_name: row.full_name };
         });
-        return toTeamDto(existingTeam, currentMembers);
+        return toTeamDto(existingTeam, leadFullName, currentMembers);
       }
 
       const now = new Date();
@@ -647,7 +656,7 @@ export class TeamsService {
         const row = lockedUsers.get(uid)!;
         return { id: row.id, full_name: row.full_name };
       });
-      return toTeamDto(updatedTeam, finalMembers);
+      return toTeamDto(updatedTeam, leadFullName, finalMembers);
     });
   }
 }

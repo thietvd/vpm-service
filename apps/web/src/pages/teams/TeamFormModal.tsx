@@ -301,15 +301,11 @@ function TeamFormBody({
       leadUserId === savedTeam.lead_user_id &&
       !opts.some((o) => o.value === String(leadUserId))
     ) {
-      const fromMembers = savedTeam.members.find((m) => m.id === leadUserId);
-      opts.unshift({
-        value: String(leadUserId),
-        label: fromMembers ? fromMembers.full_name : t('teams:teams.form.currentLeadFallback'),
-      });
+      opts.unshift({ value: String(leadUserId), label: savedTeam.lead_full_name });
     }
 
     return opts;
-  }, [eligibleLeads, savedTeam, leadUserId, t]);
+  }, [eligibleLeads, savedTeam, leadUserId]);
 
   const mappedErrors = useMemo(
     () =>

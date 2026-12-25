@@ -139,6 +139,7 @@ function makeTeam(overrides: Partial<TeamDto> = {}): TeamDto {
     station_id: STATION_A.id,
     name: 'Nhóm Bảo Trì A1',
     lead_user_id: 101,
+    lead_full_name: 'Trưởng Nhóm A1',
     active: true,
     members: [
       { id: 103, full_name: 'KTV A1' },
@@ -1297,7 +1298,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
     expect(teamsGetCalls).toBe(3);
   });
 
-  it('lead display uses member full_name first, cached candidates when filtering by single station, else em-dash without extra API calls', async () => {
+  it('cột Trưởng nhóm hiện tên máy chủ trả, kể cả khi trưởng không phải thành viên, không gọi ứng viên', async () => {
     const teamWithLeadInMembers = makeTeam({
       id: 901,
       station_id: STATION_A.id,
@@ -1310,6 +1311,7 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       station_id: STATION_A.id,
       name: 'Nhóm Trưởng Ngoài Danh Sách TV',
       lead_user_id: 102,
+      lead_full_name: 'Trưởng Nhóm A2',
       members: [],
     });
 
@@ -1344,29 +1346,12 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
 
     // Zero GET /teams/candidates calls just to render lead names
     expect(candidatesCalls).toBe(0);
-    // Row 901 shows lead from members
     expect(within(screen.getByTestId('team-row-901')).getByText('Trưởng Nhóm A1')).toBeTruthy();
-    // Row 902 shows em-dash (NEVER #102)
-    expect(within(screen.getByTestId('team-row-902')).getByText('—')).toBeTruthy();
+    expect(within(screen.getByTestId('team-row-902')).getByText('Trưởng Nhóm A2')).toBeTruthy();
     expectSafe(
       !(screen.getByTestId('team-row-902').textContent ?? '').includes('#102'),
       'Lead column must never render raw #<id>',
     );
-
-    // Seed cached candidates for STATION_A and filter by STATION_A -> row 902 resolves from cached candidates with 0 extra API calls
-    act(() => {
-      qc.setQueryData(orgKeys.listCandidates(3, { station_id: STATION_A.id }), CANDIDATES_A);
-    });
-    selectMantineOption(screen.getByRole('combobox', { name: 'Lọc theo trạm' }), 'Trạm Con A');
-
-    await waitFor(() => {
-      expect(
-        within(screen.getByTestId('team-row-902')).getByText(
-          'Trưởng Nhóm A2 (Đang phụ trách nhóm khác)',
-        ),
-      ).toBeTruthy();
-    });
-    expect(candidatesCalls).toBe(0);
   });
 
   it('07B-4 (UI): rendering TeamsPage and TeamFormModal with team.view-only user hides manage controls and sends 0 GET /teams/candidates', async () => {
@@ -2441,12 +2426,13 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       );
     });
 
-    it('A7: 403/404 on candidates evicts cached candidates so lead column reverts to em-dash; 403/404 on teams closes open edit modal', async () => {
+    it('A7: 403/404 on candidates evicts cached candidates so lead column still shows the name from GET /teams; 403/404 on teams closes open edit modal', async () => {
       const teamExternalLead = makeTeam({
         id: 505,
         station_id: STATION_A.id,
         name: 'Nhóm A7',
         lead_user_id: 102,
+        lead_full_name: 'Trưởng Nhóm A2',
         members: [],
       });
       let candidatesShouldFail = false;
@@ -2480,18 +2466,14 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         expect(screen.getByTestId('team-row-505')).toBeTruthy();
       });
 
-      // Seed candidates cache and filter by Station A -> lead name appears
+      // Tên ứng viên khác tên máy chủ trả, để biết cột đọc từ đâu.
       const candidateKey = orgKeys.listCandidates(3, { station_id: STATION_A.id });
       act(() => {
         qc.setQueryData(candidateKey, CANDIDATES_A);
       });
       selectMantineOption(screen.getByRole('combobox', { name: 'Lọc theo trạm' }), 'Trạm Con A');
       await waitFor(() => {
-        expect(
-          within(screen.getByTestId('team-row-505')).getByText(
-            'Trưởng Nhóm A2 (Đang phụ trách nhóm khác)',
-          ),
-        ).toBeTruthy();
+        expect(within(screen.getByTestId('team-row-505')).getByText('Trưởng Nhóm A2')).toBeTruthy();
       });
 
       // Now open Edit and trigger 403 on candidates
@@ -2512,12 +2494,15 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
         true,
       );
 
-      // Close modal -> lead column MUST revert to em-dash (never resurface denied candidate name)
+      // Danh sách ứng viên bị từ chối không ảnh hưởng tên lấy từ GET /teams.
+      expect(
+        within(dialog).getByRole<HTMLInputElement>('combobox', { name: /Trưởng nhóm/ }).value,
+      ).toBe('Trưởng Nhóm A2');
       fireEvent.click(within(dialog).getByRole('button', { name: 'Đóng' }));
       await waitFor(() => {
         expect(screen.queryByRole('dialog')).toBeNull();
       });
-      expect(within(screen.getByTestId('team-row-505')).getByText('—')).toBeTruthy();
+      expect(within(screen.getByTestId('team-row-505')).getByText('Trưởng Nhóm A2')).toBeTruthy();
     });
 
     it.each([403, 404] as const)(

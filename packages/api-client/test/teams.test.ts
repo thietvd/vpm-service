@@ -239,6 +239,7 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
         station_id: 22,
         name: 'Nhóm KTV 1',
         lead_user_id: 5,
+        lead_full_name: 'Trưởng Nhóm',
         active: true,
         members: [
           { id: 8, full_name: 'KTV A' },
@@ -273,6 +274,7 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
           returnedTeam?.station_id === expectedTeam.station_id &&
           returnedTeam?.name === expectedTeam.name &&
           returnedTeam?.lead_user_id === expectedTeam.lead_user_id &&
+          returnedTeam?.lead_full_name === expectedTeam.lead_full_name &&
           returnedTeam?.active === expectedTeam.active &&
           returnedTeam?.created_at === expectedTeam.created_at &&
           returnedTeam?.updated_at === expectedTeam.updated_at,
@@ -317,6 +319,7 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
       station_id: 33,
       name: 'Nhóm Trạm Con',
       lead_user_id: 14,
+      lead_full_name: 'Trưởng Nhóm',
       active: false,
       members: [],
       created_at: '2026-12-20T08:00:00+07:00',
@@ -347,6 +350,7 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
         createdResult?.station_id === created.station_id &&
         createdResult?.name === created.name &&
         createdResult?.lead_user_id === created.lead_user_id &&
+        createdResult?.lead_full_name === created.lead_full_name &&
         createdResult?.active === created.active &&
         createdResult?.created_at === created.created_at &&
         createdResult?.updated_at === created.updated_at,
@@ -400,6 +404,7 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
       station_id: 33,
       name: 'Nhóm Đã Đổi Trưởng',
       lead_user_id: 15,
+      lead_full_name: 'Trưởng Nhóm',
       active: true,
       members: [
         { id: 31, full_name: 'KTV 1' },
@@ -442,6 +447,7 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
         firstResult?.station_id === updatedWithMembers.station_id &&
         firstResult?.name === updatedWithMembers.name &&
         firstResult?.lead_user_id === updatedWithMembers.lead_user_id &&
+        firstResult?.lead_full_name === updatedWithMembers.lead_full_name &&
         firstResult?.active === updatedWithMembers.active &&
         firstResult?.created_at === updatedWithMembers.created_at &&
         firstResult?.updated_at === updatedWithMembers.updated_at,
@@ -476,6 +482,7 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
         secondResult?.station_id === updatedEmpty.station_id &&
         secondResult?.name === updatedEmpty.name &&
         secondResult?.lead_user_id === updatedEmpty.lead_user_id &&
+        secondResult?.lead_full_name === updatedEmpty.lead_full_name &&
         secondResult?.active === updatedEmpty.active &&
         secondResult?.created_at === updatedEmpty.created_at &&
         secondResult?.updated_at === updatedEmpty.updated_at,

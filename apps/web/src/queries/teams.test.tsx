@@ -33,6 +33,7 @@ function makeTeam(overrides: Partial<TeamDto> = {}): TeamDto {
     station_id: 2,
     name: 'Nhóm KTV A',
     lead_user_id: 50,
+    lead_full_name: 'Trưởng A',
     active: true,
     members: [
       { id: 60, full_name: 'KTV 1' },

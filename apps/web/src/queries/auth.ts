@@ -5,6 +5,8 @@ export async function invalidateSelfAccountQueries(): Promise<void> {
     queryClient.invalidateQueries({ queryKey: ['org', 'listUsers'] }),
     queryClient.invalidateQueries({ queryKey: ['org', 'getUser'] }),
     queryClient.invalidateQueries({ queryKey: ['org', 'listCandidates'] }),
+    // Phản hồi nhóm có tên trưởng nhóm và thành viên.
+    queryClient.invalidateQueries({ queryKey: ['teams'] }),
     queryClient.invalidateQueries({ queryKey: ['audit'] }),
   ]);
 }

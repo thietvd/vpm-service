@@ -102,6 +102,7 @@ export const TEAMS: TeamDto[] = [
     station_id: 10,
     name: 'Nhóm Mẫu',
     lead_user_id: 9,
+    lead_full_name: 'Trưởng Mẫu',
     active: true,
     members: [],
   },

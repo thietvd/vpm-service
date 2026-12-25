@@ -446,6 +446,7 @@ describe('AccountPage & PasswordForm (AUTH-02)', () => {
     expect(invalidatedKeys).toContainEqual(['org', 'listUsers']);
     expect(invalidatedKeys).toContainEqual(['org', 'getUser']);
     expect(invalidatedKeys).toContainEqual(['org', 'listCandidates']);
+    expect(invalidatedKeys).toContainEqual(['teams']);
     expect(invalidatedKeys).toContainEqual(['audit']);
   });
 
@@ -785,7 +786,7 @@ describe('AccountPage & PasswordForm (AUTH-02)', () => {
     });
     expect(screen.getByTestId('header-user-name').textContent).toBe('Saved');
     expect(request.mock.calls.map(([verb]) => verb)).toEqual(['PUT', 'PUT', 'GET']);
-    expect(invalidate.mock.calls.length).toBe(4);
+    expect(invalidate.mock.calls.length).toBe(5);
     expect(post.mock.calls.length).toBe(1);
     expect((post.mock.calls[0]?.[0] as { type?: string })?.type === 'refresh').toBe(true);
   });

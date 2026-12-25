@@ -151,6 +151,7 @@ describe(
         station_id: hn1aId,
         name: 'Đội HN-1a A',
         lead_user_id: leadHn1.id,
+        lead_full_name: 'Lead HN One',
         active: true,
         members: [],
       });
@@ -254,6 +255,7 @@ describe(
         });
       expect(changeLeadRes.status).toBe(200);
       expect((changeLeadRes.body as TeamDto).lead_user_id).toBe(leadHn2.id);
+      expect((changeLeadRes.body as TeamDto).lead_full_name).toBe('Lead HN Two');
 
       // Restore leadHn1 for subsequent assertions
       const restoreLeadRes = await request(server)
@@ -267,6 +269,24 @@ describe(
           member_ids: [],
         });
       expect(restoreLeadRes.status).toBe(200);
+
+      // PUT không đổi gì vẫn trả đủ tên trưởng nhóm.
+      const unchangedRes = await request(server)
+        .put(`/api/v1/teams/${teamA.id}`)
+        .set('Cookie', coordHn.cookie)
+        .set('X-CSRF-Token', coordHn.csrfToken)
+        .send({
+          name: 'Đội HN-1a A',
+          lead_user_id: leadHn1.id,
+          active: true,
+          member_ids: [],
+        });
+      expect(unchangedRes.status).toBe(200);
+      expect(unchangedRes.body).toMatchObject({
+        lead_user_id: leadHn1.id,
+        lead_full_name: 'Lead HN One',
+        updated_at: (restoreLeadRes.body as TeamDto).updated_at,
+      });
 
       // COORD with scope HCM trying to edit team at HN -> 404 NOT_FOUND, no audit_log written
       const auditsBeforeDenied = await testApp.db
@@ -530,6 +550,32 @@ describe(
         .set('Cookie', memberLead.cookie);
       expect(memberLeadList.status).toBe(200);
       expect((memberLeadList.body as TeamDto[]).map((t) => t.id)).toEqual([hostTeam.id]);
+      // Trưởng nhóm không nằm trong thành viên, tên vẫn được trả.
+      expect((memberLeadList.body as TeamDto[])[0]).toMatchObject({
+        lead_user_id: leadHn2.id,
+        lead_full_name: 'Lead HN Two',
+        members: [{ id: memberLead.id, full_name: 'Member-Only Team Lead' }],
+      });
+
+      // Trưởng nhóm bị khóa thì nhóm vẫn hiện đủ.
+      await testApp.db.update(users).set({ locked: true }).where(eq(users.id, leadHn2.id));
+      try {
+        const withLockedLead = await request(server)
+          .get('/api/v1/teams')
+          .set('Cookie', memberLead.cookie);
+        expect(withLockedLead.status).toBe(200);
+        expect(withLockedLead.body).toEqual(memberLeadList.body);
+      } finally {
+        await testApp.db.update(users).set({ locked: false }).where(eq(users.id, leadHn2.id));
+      }
+
+      // Tên trưởng nhóm chỉ có trong phản hồi, không vào nhật ký của nhóm.
+      const teamAudits = await testApp.db
+        .select({ field: auditLog.field })
+        .from(auditLog)
+        .where(eq(auditLog.entity, 'team'));
+      expect(teamAudits.some(({ field }) => field === 'lead_user_id')).toBe(true);
+      expect(teamAudits.some(({ field }) => field === 'lead_full_name')).toBe(false);
 
       const leadListRes = await request(server).get('/api/v1/teams').set('Cookie', leadHn2.cookie);
       expect(leadListRes.status).toBe(200);

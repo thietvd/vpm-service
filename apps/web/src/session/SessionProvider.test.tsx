@@ -1007,6 +1007,7 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
         ['org', 'listUsers'],
         ['org', 'getUser'],
         ['org', 'listCandidates'],
+        ['teams'],
         ['audit'],
       ]);
       expect(post.mock.calls.length).toBe(1);
