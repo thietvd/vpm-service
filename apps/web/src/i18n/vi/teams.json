@@ -129,7 +129,6 @@
       "leadLoading": "Đang tải ứng viên trưởng nhóm...",
       "leadEmpty": "Chưa có ứng viên mang vai trò Trưởng nhóm KTV tại trạm này.",
       "leadRequired": "Vui lòng chọn trưởng nhóm.",
-      "currentLeadFallback": "Trưởng nhóm hiện tại",
       "members": "Thành viên KTV",
       "membersHint": "Chọn các kỹ thuật viên thuộc phạm vi trạm này. Có thể để trống để tạo nhóm trống hoặc gỡ toàn bộ thành viên.",
       "membersSelectStationFirst": "Chọn trạm dịch vụ trước để chọn thành viên.",

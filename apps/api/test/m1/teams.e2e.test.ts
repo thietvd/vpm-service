@@ -557,6 +557,26 @@ describe(
         members: [{ id: memberLead.id, full_name: 'Member-Only Team Lead' }],
       });
 
+      // Trưởng nhóm bị khóa thì nhóm vẫn hiện đủ.
+      await testApp.db.update(users).set({ locked: true }).where(eq(users.id, leadHn2.id));
+      try {
+        const withLockedLead = await request(server)
+          .get('/api/v1/teams')
+          .set('Cookie', memberLead.cookie);
+        expect(withLockedLead.status).toBe(200);
+        expect(withLockedLead.body).toEqual(memberLeadList.body);
+      } finally {
+        await testApp.db.update(users).set({ locked: false }).where(eq(users.id, leadHn2.id));
+      }
+
+      // Tên trưởng nhóm chỉ có trong phản hồi, không vào nhật ký của nhóm.
+      const teamAudits = await testApp.db
+        .select({ field: auditLog.field })
+        .from(auditLog)
+        .where(eq(auditLog.entity, 'team'));
+      expect(teamAudits.some(({ field }) => field === 'lead_user_id')).toBe(true);
+      expect(teamAudits.some(({ field }) => field === 'lead_full_name')).toBe(false);
+
       const leadListRes = await request(server).get('/api/v1/teams').set('Cookie', leadHn2.cookie);
       expect(leadListRes.status).toBe(200);
       const leadTeams = leadListRes.body as TeamDto[];

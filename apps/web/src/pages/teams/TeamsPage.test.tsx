@@ -2495,6 +2495,9 @@ describe('AD-06 TeamsPage & TeamFormModal', () => {
       );
 
       // Danh sách ứng viên bị từ chối không ảnh hưởng tên lấy từ GET /teams.
+      expect(
+        within(dialog).getByRole<HTMLInputElement>('combobox', { name: /Trưởng nhóm/ }).value,
+      ).toBe('Trưởng Nhóm A2');
       fireEvent.click(within(dialog).getByRole('button', { name: 'Đóng' }));
       await waitFor(() => {
         expect(screen.queryByRole('dialog')).toBeNull();

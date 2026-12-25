@@ -129,7 +129,6 @@
       "leadLoading": "Loading team lead candidates...",
       "leadEmpty": "No eligible Team Lead candidates are available at this station.",
       "leadRequired": "Please select a team lead.",
-      "currentLeadFallback": "Current team lead",
       "members": "Technician members",
       "membersHint": "Select technicians within this station scope. Leave empty to create an empty team or remove all members.",
       "membersSelectStationFirst": "Select a service station first to select members.",

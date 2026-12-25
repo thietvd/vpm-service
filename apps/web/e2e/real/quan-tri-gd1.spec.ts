@@ -557,17 +557,18 @@ test.describe('GĐ1: luồng quản trị trọn vẹn', () => {
         // Màn đọc xong sau tải lại rồi mới đếm GET ở cuối bước.
         await expectState(coordPage.getByTestId('teams-total'), 'visible', 'Tổng số nhóm');
         await safely(() => coordPage.waitForLoadState('networkidle'), 'Màn nhóm phải tải xong');
+        const team = await readTeam();
         // Trưởng nhóm mới không phải thành viên, màn vẫn phải hiện tên.
         await expectEventually(
           async () =>
-            (
-              await coordPage.getByTestId(`team-row-${(await readTeam()).id}`).textContent()
-            )?.includes(users.lead2.fullName) === true,
+            (await coordPage.getByTestId(`team-row-${team.id}`).textContent())?.includes(
+              users.lead2.fullName,
+            ) === true,
           'Dòng nhóm phải hiện tên trưởng nhóm mới',
         );
-        const team = await readTeam();
         expectSafe(
           team.lead_user_id === users.lead2.id &&
+            team.lead_full_name === users.lead2.fullName &&
             team.station_id === stations.child.id &&
             team.active,
           'Chỉ trưởng nhóm được đổi, trạm và trạng thái giữ nguyên',
