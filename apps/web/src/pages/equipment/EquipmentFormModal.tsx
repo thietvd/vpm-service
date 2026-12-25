@@ -1,5 +1,4 @@
 import {
-  Box,
   Checkbox,
   Fieldset,
   PasswordInput,
@@ -435,12 +434,7 @@ export function EquipmentFormModal({
       onClose={onClose}
       onSubmit={handleSubmit}
     >
-      {conflict !== null ? (
-        // Ở điện thoại thân hộp là cột flex, để trần thì khối cảnh báo bị ép còn một dòng.
-        <Box style={{ flexShrink: 0 }}>
-          <ConflictAlert latest={conflict} onLoad={loadLatest} />
-        </Box>
-      ) : null}
+      {conflict !== null ? <ConflictAlert latest={conflict} onLoad={loadLatest} /> : null}
 
       <FieldGroup legend={t('equipment-form:groups.identity')}>
         {renderText('serial_no')}

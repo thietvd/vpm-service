@@ -102,8 +102,8 @@ export function FormModalShell({
               }
         }
       >
-        <Stack
-          gap="md"
+        {/* Phần cuộn bọc ngoài cột flex. Gộp làm một thì khối có `overflow: hidden` bị ép thấp lại. */}
+        <div
           style={
             isDesktop
               ? undefined
@@ -115,9 +115,11 @@ export function FormModalShell({
                 }
           }
         >
-          {generalError ? <AdminAlert variant="danger">{generalError}</AdminAlert> : null}
-          {children}
-        </Stack>
+          <Stack gap="md">
+            {generalError ? <AdminAlert variant="danger">{generalError}</AdminAlert> : null}
+            {children}
+          </Stack>
+        </div>
 
         <Group
           justify="flex-end"
