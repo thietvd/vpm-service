@@ -15,10 +15,11 @@ const FILE_NAME = 'tep-mau.xlsx';
 const viewer = () => createFakeSession({ me: makeMe({ permissions: ['equipment.view'] }) });
 
 /** Mỗi lần gửi yêu cầu có một phản hồi riêng để ca tự quyết lúc trả. */
-function setup(session: FakeSessionController = viewer()) {
+function setup(session: FakeSessionController = viewer(), reactStrictMode = false) {
   const sent: { signal: AbortSignal; reply: PromiseWithResolvers<Blob> }[] = [];
   const hook = renderHook(() => useBlobDownload('equipment.view'), {
     wrapper: session.createWrapper(),
+    reactStrictMode,
   });
   const start = (): Promise<BlobDownloadResult> =>
     hook.result.current.download({
@@ -101,6 +102,19 @@ describe('useBlobDownload', () => {
     expectSafe(!signal.aborted, 'Đang tải thì chưa được hủy');
     unmount();
     expectSafe(signal.aborted, 'Gỡ màn phải hủy yêu cầu');
+  });
+
+  it('14-B4: [Ca thêm] StrictMode dựng, dọn rồi dựng lại vẫn tải được, gỡ màn vẫn hủy', async () => {
+    const { begin, start, sent, finish, unmount } = setup(viewer(), true);
+    const { pending, reply } = begin();
+    reply.resolve(FILE);
+    expectSafe((await finish(pending)).status === 'saved', 'Phải lưu được tệp');
+    act(() => {
+      void start();
+    });
+    expectSafe(sent[1]?.signal.aborted === false, 'Đang tải thì chưa được hủy');
+    unmount();
+    expectSafe(sent[1]?.signal.aborted === true, 'Gỡ màn phải hủy yêu cầu');
   });
 
   it.each(['resolve', 'reject'] as const)(

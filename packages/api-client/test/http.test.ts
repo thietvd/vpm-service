@@ -342,6 +342,12 @@ describe('FormData và Blob', () => {
     expectSafe(await hasBytes(file, BYTES), 'Phải nhận Blob đúng từng byte');
   });
 
+  it('14-H3: [Ca thêm] 204 vẫn trả undefined khi xin Blob', async () => {
+    const { http } = setup(() => new Response(null, { status: 204 }));
+    const file = await http.request('GET', '/file', getBlob);
+    expectSafe(file === undefined, '204 không được thành Blob rỗng');
+  });
+
   it.each([
     [400, 'VALIDATION_FAILED', 0],
     [403, 'FORBIDDEN', 1],
