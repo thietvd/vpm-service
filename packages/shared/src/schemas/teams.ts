@@ -49,6 +49,8 @@ export interface TeamDto {
   station_id: number;
   name: string;
   lead_user_id: number;
+  /** Trưởng nhóm có thể không nằm trong `members`, nên tên được trả riêng. */
+  lead_full_name: string;
   active: boolean;
   members: TeamMemberDto[];
   created_at: string;

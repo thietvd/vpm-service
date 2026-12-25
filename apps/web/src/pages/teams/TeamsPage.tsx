@@ -33,7 +33,6 @@ import {
   formatTeamDateTime,
   MAX_TEAM_MEMBERS,
   readSettledTeamForEdit,
-  resolveTeamLeadDisplayName,
   TEAM_COLUMNS,
   type TeamColumn,
 } from './team-helpers';
@@ -233,18 +232,6 @@ export function TeamsPage() {
     [stations],
   );
 
-  // Read ALREADY-LOADED settled candidates from cache when filtering by one station; never trigger an extra GET.
-  const cachedFilterCandidates: readonly TeamCandidateDto[] | undefined =
-    selectedStationId !== null &&
-    canManageTeams &&
-    userId !== null &&
-    !deniedCandidateStations.has(selectedStationId)
-      ? readSettledQuery<TeamCandidateDto[]>(
-          queryClient,
-          orgKeys.listCandidates(userId, { station_id: selectedStationId }),
-        )
-      : undefined;
-
   const stationFilterOptions = useMemo(
     () => [
       { value: ALL_STATIONS_FILTER_VALUE, label: t('teams:teams.filters.allStations') },
@@ -292,12 +279,7 @@ export function TeamsPage() {
         key: 'lead',
         header: t('teams:teams.columns.lead'),
         mobile: 'meta',
-        render: (team) =>
-          resolveTeamLeadDisplayName(
-            team,
-            selectedStationId === team.station_id ? cachedFilterCandidates : undefined,
-            dash,
-          ),
+        render: (team) => team.lead_full_name,
       },
       members: {
         key: 'members',
@@ -327,7 +309,7 @@ export function TeamsPage() {
     };
 
     return [nameColumn, ...visibleOptionalColumns.map((col) => optionalMap[col])];
-  }, [t, stationsById, dash, selectedStationId, cachedFilterCandidates, visibleOptionalColumns]);
+  }, [t, stationsById, dash, visibleOptionalColumns]);
 
   const openCreate = () => {
     if (!canManageTeams || actionsLocked) {

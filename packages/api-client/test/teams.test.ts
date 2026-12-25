@@ -239,6 +239,7 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
         station_id: 22,
         name: 'Nhóm KTV 1',
         lead_user_id: 5,
+        lead_full_name: 'Trưởng Nhóm',
         active: true,
         members: [
           { id: 8, full_name: 'KTV A' },
@@ -317,6 +318,7 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
       station_id: 33,
       name: 'Nhóm Trạm Con',
       lead_user_id: 14,
+      lead_full_name: 'Trưởng Nhóm',
       active: false,
       members: [],
       created_at: '2026-12-20T08:00:00+07:00',
@@ -400,6 +402,7 @@ describe('teams endpoints (@vpm/api-client — AD-06)', () => {
       station_id: 33,
       name: 'Nhóm Đã Đổi Trưởng',
       lead_user_id: 15,
+      lead_full_name: 'Trưởng Nhóm',
       active: true,
       members: [
         { id: 31, full_name: 'KTV 1' },

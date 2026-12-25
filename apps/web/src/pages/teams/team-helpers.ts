@@ -39,26 +39,6 @@ export function formatTeamDateTime(iso: string | null | undefined, fallback: str
   return `${dd}/${mm}/${yyyy} ${hh}:${min}`;
 }
 
-export function resolveTeamLeadDisplayName(
-  team: TeamDto,
-  stationCandidates: readonly TeamCandidateDto[] | undefined,
-  fallback: string,
-): string {
-  const fromMembers = Array.isArray(team.members)
-    ? team.members.find((m) => m.id === team.lead_user_id)
-    : undefined;
-  if (fromMembers) {
-    return fromMembers.full_name;
-  }
-  if (stationCandidates) {
-    const fromCandidates = stationCandidates.find((c) => c.id === team.lead_user_id);
-    if (fromCandidates) {
-      return fromCandidates.full_name;
-    }
-  }
-  return fallback;
-}
-
 export function filterEligibleLeads(candidates: readonly TeamCandidateDto[]): TeamCandidateDto[] {
   return candidates.filter((candidate) => candidate.roles.includes(TEAM_LEAD_ROLE_CODE));
 }
