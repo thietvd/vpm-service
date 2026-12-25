@@ -125,11 +125,11 @@ export function CustomerFormModal({
       cancelLabel={conflict?.status === 'missing' ? t('common:close') : t('customers:sync.cancel')}
       submitDisabled={conflict !== null}
       generalError={errors.general}
+      notice={conflict !== null ? <ConflictAlert latest={conflict} onLoad={loadLatest} /> : null}
       size="lg"
       onClose={onClose}
       onSubmit={handleSubmit}
     >
-      {conflict !== null ? <ConflictAlert latest={conflict} onLoad={loadLatest} /> : null}
       {renderText('name')}
       {renderText('alias')}
       {renderText('register_address')}

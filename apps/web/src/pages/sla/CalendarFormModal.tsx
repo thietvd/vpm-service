@@ -470,6 +470,20 @@ export function CalendarFormModal({
       cancelLabel={t('sla:calendars.actions.cancel')}
       submitDisabled={baseStatus !== 'ready' || form === null || staleBlocksSave || unchanged}
       generalError={serverErrors.general}
+      notice={
+        form !== null && flow.phase !== null ? (
+          <StaleVersionPanel
+            phase={flow.phase}
+            disabled={isSubmitting}
+            onLoadLatest={() => void flow.loadLatest()}
+            onMerge={() => replaceBase(true)}
+            onDiscard={() => replaceBase(false)}
+            onResolveConflict={handleResolve}
+            formatPath={(path) => t(`sla:calendars.days.${path}`)}
+            formatValue={(_path, value) => value ?? t('sla:calendars.dayOff')}
+          />
+        ) : null
+      }
       size="lg"
       onClose={onClose}
       onSubmit={handleSubmit}
@@ -482,18 +496,6 @@ export function CalendarFormModal({
         )
       ) : (
         <Stack gap="md">
-          {flow.phase !== null ? (
-            <StaleVersionPanel
-              phase={flow.phase}
-              disabled={isSubmitting}
-              onLoadLatest={() => void flow.loadLatest()}
-              onMerge={() => replaceBase(true)}
-              onDiscard={() => replaceBase(false)}
-              onResolveConflict={handleResolve}
-              formatPath={(path) => t(`sla:calendars.days.${path}`)}
-              formatValue={(_path, value) => value ?? t('sla:calendars.dayOff')}
-            />
-          ) : null}
           {baseStatus !== 'ready' && (flow.phase === null || flow.phase.kind === 'resolving')
             ? renderReload(
                 t(

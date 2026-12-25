@@ -5,6 +5,7 @@
   "retry": "Thử lại",
   "clearFilters": "Xóa bộ lọc",
   "close": "Đóng",
+  "formNotice": "Thông báo của biểu mẫu",
   "missingPermission": "Thiếu quyền {{permission}}. Liên hệ quản trị viên để được cấp thêm.",
   "backHome": "Về trang chính",
   "toggleMenu": "Mở hoặc đóng thanh điều hướng",

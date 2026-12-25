@@ -195,11 +195,11 @@ export function RoleFormModal({
       }
       submitDisabled={hasConflict}
       generalError={serverErrors.general}
+      notice={hasConflict ? renderConflict() : null}
       size="lg"
       onClose={onClose}
       onSubmit={handleSubmit}
     >
-      {hasConflict ? renderConflict() : null}
       {isEdit ? (
         <Text size="sm" c={tokens.colors.muted} style={{ overflowWrap: 'anywhere' }}>
           {t('users:roles.form.code')}: {draft.code}
