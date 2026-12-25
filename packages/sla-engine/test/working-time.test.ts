@@ -27,8 +27,17 @@ it.each<readonly [string, string, string, number]>([
   expect(w(cal, t(a), t(b))).toBe(min * 60_000);
 });
 
-it('T06-08 returns exact milliseconds without rounding (30s)', () => {
+it('T06-08 returns exact milliseconds without rounding (30s and sub-second)', () => {
   expect(w(cal, t('2026-12-21T09:00:00'), t('2026-12-21T09:00:30'))).toBe(30_000);
+  expect(w(cal, t('2026-12-21T09:00:00.123'), t('2026-12-21T09:00:00.456'))).toBe(333);
+});
+
+it('counts working time on Sunday when Sunday has working hours', () => {
+  const sundayWorkingCal: WorkCalendar = {
+    ...cal,
+    sunday: ['08:00', '12:00'],
+  };
+  expect(w(sundayWorkingCal, t('2026-12-27T09:00:00'), t('2026-12-27T09:15:00'))).toBe(900_000);
 });
 
 it.each(['UTC', 'America/New_York'])('T06-09 produces same results under TZ=%s', (tz) => {
@@ -59,4 +68,5 @@ it.each<[string, Partial<WorkCalendar>]>([
 
 it('T06-14 rejects an invalid date', () => {
   expect(() => w(cal, new Date(Number.NaN), t('2026-12-21T09:00:00'))).toThrow(RangeError);
+  expect(() => w(cal, t('2026-12-21T09:00:00'), new Date(Number.NaN))).toThrow(RangeError);
 });

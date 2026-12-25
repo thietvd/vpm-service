@@ -33,11 +33,12 @@ Thứ tự kiểm khi tạo, sửa một máy:
 
 ## 3. Tra cứu thiết bị theo mã
 
-`EquipmentLookupService.lookup(noType, code, scope?)` → `{ result, items }`
+`EquipmentLookupService.lookup(noType, code, scope?, tx?)` → `{ result, items }`
 
 - `noType`: `1` = S/N, `2` = Terminal No.; giá trị khác → `400 VALIDATION_FAILED`.
 - `code` qua `normalizeText`, rồi so **chuỗi chính xác**: giữ số 0 đầu, không ép số.
 - **Không truyền `scope` là tra toàn hệ thống**: dành cho bộ đọc thư. API cho người dùng luôn phải truyền `scope`.
+- Có `tx` thì chạy trên `tx` (không mở giao dịch lồng); không truyền `tx` thì tự mở giao dịch chỉ đọc.
 
 | Kết quả | Khi |
 |---|---|
@@ -51,7 +52,7 @@ Thứ tự kiểm khi tạo, sửa một máy:
 
 ## 4. Hàm cho module khác
 
-`M3Module` xuất `EquipmentService`, `EquipmentLookupService`, `EquipmentImportService`, `EquipmentExportService`. Phần đọc của `EquipmentService` đều đòi người gọi (`caller` hoặc `callerUserId`) để lọc phạm vi trạm.
+`M3Module` xuất `EquipmentService`, `EquipmentLookupService`, `EquipmentImportService`, `EquipmentExportService`. Các hàm đọc của `EquipmentService` dành cho người dùng đều đòi người gọi (`caller` hoặc `callerUserId`) để lọc phạm vi trạm; ngoại lệ duy nhất là `getSystemProfile(equipmentId, tx)` không kiểm người gọi và **chỉ dùng cho tiến trình nền**.
 
 ## 5. Hàm cho tiến trình nền (GĐ2)
 

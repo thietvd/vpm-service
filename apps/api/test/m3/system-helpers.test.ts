@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { Test, type TestingModule } from '@nestjs/testing';
+import { asc } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AppModule } from '../../src/app.module.js';
 import { ApiError } from '../../src/common/errors.js';
@@ -7,10 +8,11 @@ import { ENV, loadEnv } from '../../src/config/env.js';
 import type { Db, DbHandle } from '../../src/db/client.js';
 import { DB_HANDLE } from '../../src/db/db.module.js';
 import { catalogs } from '../../src/modules/m1-platform/schema.js';
-import { contacts } from '../../src/modules/m2-customers/schema.js';
+import { branches, contacts } from '../../src/modules/m2-customers/schema.js';
 import { EquipmentLookupService } from '../../src/modules/m3-equipment/equipment-lookup.service.js';
 import { EquipmentService } from '../../src/modules/m3-equipment/equipment.service.js';
 import { equipment, equipmentContacts } from '../../src/modules/m3-equipment/schema.js';
+import { slaLevels } from '../../src/modules/m4-sla-config/schema.js';
 import { insertTestCustomer, insertTestStation } from '../helpers/rbac.js';
 import { createTestDb, type TestDb } from '../helpers/test-db.js';
 
@@ -22,6 +24,8 @@ describe('M3 System Helpers (lookup tx & getSystemProfile)', { timeout: 20_000 }
   let equipmentService: EquipmentService;
   let customerId: number;
   let stationId: number;
+  let branchId: number;
+  let slaLevelId: number;
 
   beforeAll(async () => {
     testDb = await createTestDb();
@@ -55,6 +59,26 @@ describe('M3 System Helpers (lookup tx & getSystemProfile)', { timeout: 20_000 }
     customerId = customer.id;
 
     const now = new Date();
+    const [branch] = await db
+      .insert(branches)
+      .values({
+        customer_id: customerId,
+        name: 'Sys Helper Branch',
+        address: '100 Sys St',
+        type: 'ONSITE',
+        created_at: now,
+        updated_at: now,
+      })
+      .returning({ id: branches.id });
+    branchId = branch!.id;
+
+    const [sla] = await db
+      .select({ id: slaLevels.id })
+      .from(slaLevels)
+      .orderBy(asc(slaLevels.id))
+      .limit(1);
+    slaLevelId = sla!.id;
+
     await db.insert(catalogs).values([
       {
         group: 'EQUIPMENT_TYPE',
@@ -75,6 +99,17 @@ describe('M3 System Helpers (lookup tx & getSystemProfile)', { timeout: 20_000 }
         label_en: 'Model without line',
         sort: 902,
         active: true,
+        created_at: now,
+        updated_at: now,
+      },
+      {
+        group: 'EQUIPMENT_TYPE',
+        code: 'SYS_MODEL_INACTIVE',
+        parent_code: 'CRS',
+        label_vi: 'Model da ngung dung',
+        label_en: 'Inactive model',
+        sort: 903,
+        active: false,
         created_at: now,
         updated_at: now,
       },
@@ -99,7 +134,9 @@ describe('M3 System Helpers (lookup tx & getSystemProfile)', { timeout: 20_000 }
             terminal_no: '90010',
             equipment_type: 'SYS_MODEL_WITH_LINE',
             customer_id: customerId,
+            branch_id: branchId,
             station_id: stationId,
+            sla_level_id: slaLevelId,
             equipment_status: 'IN_USE',
             created_at: now,
             updated_at: now,
@@ -114,6 +151,8 @@ describe('M3 System Helpers (lookup tx & getSystemProfile)', { timeout: 20_000 }
       expect(result.res.items).toHaveLength(1);
       expect(result.res.items[0]!.equipment_id).toBe(result.insertedId);
       expect(result.res.items[0]!.serial_no).toBe('SN-T06-10-TX');
+      expect(result.res.items[0]!.branch?.id).toBe(branchId);
+      expect(result.res.items[0]!.sla_level?.id).toBe(slaLevelId);
     },
   );
 
@@ -189,17 +228,54 @@ describe('M3 System Helpers (lookup tx & getSystemProfile)', { timeout: 20_000 }
       })
       .returning({ id: equipment.id });
 
-    const [profileWithLine, profileNoLine] = await db.transaction(async (tx) => {
-      const p1 = await equipmentService.getSystemProfile(eqWithLine!.id, tx);
-      const p2 = await equipmentService.getSystemProfile(eqNoLine!.id, tx);
-      return [p1, p2] as const;
-    });
+    // Equipment whose model is inactive in catalog but has parent_code = 'CRS'
+    const [eqInactive] = await db
+      .insert(equipment)
+      .values({
+        serial_no: 'SN-T06-11-INACTIVE',
+        terminal_no: '90013',
+        equipment_type: 'SYS_MODEL_INACTIVE',
+        customer_id: customerId,
+        station_id: stationId,
+        equipment_status: 'IN_USE',
+        created_at: now,
+        updated_at: now,
+      })
+      .returning({ id: equipment.id });
+
+    // Equipment whose model does not exist in catalog
+    const [eqUnknown] = await db
+      .insert(equipment)
+      .values({
+        serial_no: 'SN-T06-11-UNKNOWN',
+        terminal_no: '90014',
+        equipment_type: 'SYS_MODEL_UNKNOWN',
+        customer_id: customerId,
+        station_id: stationId,
+        equipment_status: 'IN_USE',
+        created_at: now,
+        updated_at: now,
+      })
+      .returning({ id: equipment.id });
+
+    const [profileWithLine, profileNoLine, profileInactive, profileUnknown] = await db.transaction(
+      async (tx) => {
+        const p1 = await equipmentService.getSystemProfile(eqWithLine!.id, tx);
+        const p2 = await equipmentService.getSystemProfile(eqNoLine!.id, tx);
+        const p3 = await equipmentService.getSystemProfile(eqInactive!.id, tx);
+        const p4 = await equipmentService.getSystemProfile(eqUnknown!.id, tx);
+        return [p1, p2, p3, p4] as const;
+      },
+    );
 
     expect(profileWithLine.equipment_line).toBe('VTM');
     expect(profileWithLine.contacts.map((c) => c.id)).toEqual([c1!.id, c2!.id, c3!.id]);
 
     expect(profileNoLine.equipment_line).toBeNull();
     expect(profileNoLine.contacts).toEqual([]);
+
+    expect(profileInactive.equipment_line).toBe('CRS');
+    expect(profileUnknown.equipment_line).toBeNull();
 
     // Missing equipment -> 404
     let caught: unknown;

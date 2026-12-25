@@ -49,41 +49,59 @@ describe('M2 CustomerConfigService.getReviewRulesInTx', { timeout: 20_000 }, () 
     await testDb.close();
   });
 
-  it('T06-12: returns default rules when unconfigured, empty array when explicitly configured empty, and throws 404 when customer does not exist', async () => {
+  it('T06-12: returns default rules when unconfigured, empty array when explicitly configured empty, custom rules when configured, and throws 404 when customer does not exist', async () => {
     const unconfiguredCustomer = await insertTestCustomer(db, { name: 'Unconfigured Bank' });
     const emptyRulesCustomer = await insertTestCustomer(db, { name: 'Empty Rules Bank' });
+    const customRulesCustomer = await insertTestCustomer(db, { name: 'Custom Rules Bank' });
+
+    const customInputRules = [
+      { match: 'prefix' as const, pattern: 'TEST:' },
+      { match: 'contains' as const, pattern: 'CANH BAO TU DONG' },
+    ];
 
     const now = new Date();
-    await db.insert(customerConfigs).values({
-      customer_id: emptyRulesCustomer.id,
-      bank_notify_config: {
-        to: [],
-        cc: [],
-        events: {
-          NEW: false,
-          ASSIGN: false,
-          PAUSE: false,
-          ARRIVED: false,
-          SOLVING: false,
-          SOLVED: false,
-          APPROVAL: false,
-        },
+    const defaultNotify = {
+      to: [],
+      cc: [],
+      events: {
+        NEW: false,
+        ASSIGN: false,
+        PAUSE: false,
+        ARRIVED: false,
+        SOLVING: false,
+        SOLVED: false,
+        APPROVAL: false,
       },
-      d10_review_rules: [],
-      created_at: now,
-      updated_at: now,
-    });
+    };
+    await db.insert(customerConfigs).values([
+      {
+        customer_id: emptyRulesCustomer.id,
+        bank_notify_config: defaultNotify,
+        d10_review_rules: [],
+        created_at: now,
+        updated_at: now,
+      },
+      {
+        customer_id: customRulesCustomer.id,
+        bank_notify_config: defaultNotify,
+        d10_review_rules: customInputRules,
+        created_at: now,
+        updated_at: now,
+      },
+    ]);
 
-    const [defaultRules, emptyRules] = await db.transaction(async (tx) => {
+    const [defaultRules, emptyRules, customRules] = await db.transaction(async (tx) => {
       const r1 = await configService.getReviewRulesInTx(unconfiguredCustomer.id, tx);
       const r2 = await configService.getReviewRulesInTx(emptyRulesCustomer.id, tx);
-      return [r1, r2] as const;
+      const r3 = await configService.getReviewRulesInTx(customRulesCustomer.id, tx);
+      return [r1, r2, r3] as const;
     });
 
     expect(defaultRules).toEqual(
       DEFAULT_REVIEW_RULES.map((r) => ({ match: r.match, pattern: r.pattern })),
     );
     expect(emptyRules).toEqual([]);
+    expect(customRules).toEqual(customInputRules);
 
     // Non-existent customer -> 404
     let caught: unknown;

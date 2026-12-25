@@ -25,7 +25,7 @@ Cột theo đặc tả 6.2, 6.4. Phần dưới chỉ ghi ràng buộc đáng nh
 
 ## 3. Hàm cho module khác
 
-Module khác gọi qua service, không đọc thẳng bảng. Tham số `tx` để dùng chung giao dịch với người gọi, có thể bỏ trừ hai hàm `createInTx`.
+Module khác gọi qua service, không đọc thẳng bảng. Tham số `tx` để dùng chung giao dịch với người gọi, có thể bỏ trừ các hàm `*InTx`.
 
 | Service | Hàm | Trả về |
 |---|---|---|
@@ -40,6 +40,7 @@ Module khác gọi qua service, không đọc thẳng bảng. Tham số `tx` đ�
 | | `findAllByCustomerIds(customerIds, tx?)` | `{ id, customer_id, name, mobile_phone }[]` |
 | | `createInTx(tx, customerId, input, caller, opts?)` | `ContactDto`, ghi nhật ký trong `tx` |
 | `CustomerConfigService` | `getByCustomer(customerId)` | `CustomerConfigDto`, hoặc `404 NOT_FOUND` |
+| | `getReviewRulesInTx(customerId, tx)` | `ReviewRule[]` (chỉ cho tiến trình nền), hoặc `404 NOT_FOUND` |
 
 Hai hàm `createInTx` không mở giao dịch riêng và **không kiểm quyền**: người gọi phải kiểm trước.
 
