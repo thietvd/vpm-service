@@ -790,9 +790,21 @@ test.describe('GĐ1: luồng quản trị trọn vẹn', () => {
         );
         await withLiveServers(() => page.goto('/danh-muc'));
         await saveOnce(admin, 'PUT', '/catalog/EQUIPMENT_TYPE', async () => {
-          await pickOption(page, page, 'Nhóm danh mục', 'Loại máy (Model)');
-          // Lựa chọn dòng máy đọc bằng một GET riêng.
-          await safely(() => page.waitForLoadState('networkidle'), 'Danh mục phải tải xong');
+          // Lựa chọn dòng máy đọc bằng một GET riêng, có thể về sau bảng model.
+          const [lines] = await safely(
+            () =>
+              Promise.all([
+                page.waitForResponse(
+                  (res) =>
+                    res.request().method() === 'GET' &&
+                    new URL(res.url()).pathname === '/api/v1/catalog/EQUIPMENT_LINE',
+                  { timeout: 15_000 },
+                ),
+                pickOption(page, page, 'Nhóm danh mục', 'Loại máy (Model)'),
+              ]),
+            'Màn phải đọc danh sách dòng máy khi chọn nhóm Loại máy',
+          );
+          expectSafe(lines.status() === 200, 'GET dòng máy phải trả 200');
           const row = page.locator('[data-catalog-row][data-catalog-code="CM200"]');
           await clickSafely(
             row.locator('[data-catalog-field="parent_code"] input[role="combobox"]'),
