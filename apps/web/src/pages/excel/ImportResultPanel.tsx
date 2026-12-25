@@ -15,13 +15,14 @@ export const ISSUES_PAGE_SIZE = 50;
 const WRAP_ANYWHERE = { overflowWrap: 'anywhere' } as const;
 
 interface IssueListProps {
+  headingOrder: 2 | 3;
   group: 'errors' | 'warnings';
   kind: ImportKind;
   items: readonly Pick<ImportErrorItem, 'row' | 'column' | 'code'>[];
 }
 
 /** Tệp có thể có 20.000 dòng lỗi nên chia trang ở web. Không hiện `message` của máy chủ. */
-function IssueList({ group, kind, items }: IssueListProps) {
+function IssueList({ headingOrder, group, kind, items }: IssueListProps) {
   const { t } = useTranslation(['excel', 'errors', 'equipment']);
   const isDesktop = useMediaQuery('(min-width: 48em)', false, { getInitialValueInEffect: false });
   const [page, setPage] = useState(1);
@@ -30,7 +31,9 @@ function IssueList({ group, kind, items }: IssueListProps) {
 
   return (
     <Stack gap="sm" data-testid={`import-${group}`}>
-      <Title order={3}>{t(`excel:result.${group}`, { total: items.length })}</Title>
+      <Title order={headingOrder} size="h3">
+        {t(`excel:result.${group}`, { total: items.length })}
+      </Title>
       {group === 'warnings' ? (
         <Text size="sm" c={tokens.colors.muted}>
           {t('excel:result.warningsHint')}
@@ -81,6 +84,8 @@ export interface ImportResultPanelProps {
 export function ImportResultPanel({ kind, result, stage }: ImportResultPanelProps) {
   const { t } = useTranslation('excel');
   const outcome = outcomeOf(result);
+  // Nhập xong thì đầu khối là lời báo, không phải tiêu đề, nên các mục con lên một bậc.
+  const headingOrder = stage === 'check' ? 3 : 2;
 
   const stats: [string, string, number][] = [
     ['total_rows', t('excel:result.total_rows'), result.total_rows],
@@ -100,7 +105,7 @@ export function ImportResultPanel({ kind, result, stage }: ImportResultPanelProp
     >
       <Stack gap="lg">
         {stage === 'check' ? (
-          <Stack gap={4}>
+          <Stack gap={4} role="status">
             <Title order={2}>{t('excel:result.checkTitle')}</Title>
             <Text size="sm" c={tokens.colors.muted}>
               {t('excel:result.checkNote')}
@@ -127,7 +132,7 @@ export function ImportResultPanel({ kind, result, stage }: ImportResultPanelProp
 
         {result.branches_created.length > 0 ? (
           <Box data-testid="import-branches">
-            <Title order={3} mb="sm">
+            <Title order={headingOrder} size="h3" mb="sm">
               {t(`excel:result.${stage === 'check' ? 'branchesPlanned' : 'branchesCreated'}`, {
                 total: result.branches_created.length,
               })}
@@ -146,10 +151,15 @@ export function ImportResultPanel({ kind, result, stage }: ImportResultPanelProp
         ) : null}
 
         {result.errors.length > 0 ? (
-          <IssueList group="errors" kind={kind} items={result.errors} />
+          <IssueList headingOrder={headingOrder} group="errors" kind={kind} items={result.errors} />
         ) : null}
         {result.warnings.length > 0 ? (
-          <IssueList group="warnings" kind={kind} items={result.warnings} />
+          <IssueList
+            headingOrder={headingOrder}
+            group="warnings"
+            kind={kind}
+            items={result.warnings}
+          />
         ) : null}
       </Stack>
     </Card>

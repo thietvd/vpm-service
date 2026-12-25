@@ -82,6 +82,7 @@ export function ImportConfirmModal({
           label={t('excel:confirm.modulesAck')}
           checked={hasAllModules}
           disabled={isSubmitting}
+          aria-required="true"
           styles={CHOICE_STYLES}
           onChange={(event) => setHasAllModules(event.currentTarget.checked)}
         />

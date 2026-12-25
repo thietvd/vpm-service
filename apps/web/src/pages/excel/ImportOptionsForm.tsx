@@ -15,7 +15,7 @@ import { useMediaQuery } from '@mantine/hooks';
 import { IconDownload, IconFileSpreadsheet } from '@tabler/icons-react';
 import { IMPORT_KINDS, type ImportKind } from '@vpm/api-client';
 import type { ExcelImportMode } from '@vpm/shared';
-import { useId, useRef } from 'react';
+import { useId, useRef, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AdminAlert } from '../../components/admin/AdminAlert';
 import { tokens } from '../../theme/tokens.gen';
@@ -44,6 +44,8 @@ const OPTION_STYLES = {
   inner: { height: tokens.spacing['touch-target'], display: 'flex', alignItems: 'center' },
 };
 const FILE_CLASS_NAMES = { input: 'vpm-touch-input', wrapper: 'vpm-touch-password-wrapper' };
+/** Dấu xóa mặc định bằng 70% nút, nên ở điện thoại quá to so với biểu tượng tệp. */
+const CLEAR_ICON_STYLE = { '--cb-icon-size': '18px' } as CSSProperties;
 const FILE_STYLES = { input: { fontSize: tokens.typography['body-lg'].fontSize } };
 
 export interface ImportOptionsFormProps {
@@ -162,6 +164,7 @@ export function ImportOptionsForm({
             clearButtonProps={{
               'aria-label': t('excel:file.clear'),
               className: 'vpm-touch-control',
+              style: CLEAR_ICON_STYLE,
               disabled: locked,
             }}
             leftSection={<IconFileSpreadsheet size={16} aria-hidden="true" />}

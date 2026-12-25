@@ -28,6 +28,18 @@ import { ImportConfirmModal } from './ImportConfirmModal';
 import { ImportOptionsForm } from './ImportOptionsForm';
 import { ImportResultPanel } from './ImportResultPanel';
 
+/** Chừa chỗ cho đầu trang cố định. */
+const SCROLL_TARGET_STYLE = {
+  scrollMarginTop: `calc(${tokens.components.header.height} + ${tokens.spacing.md})`,
+};
+
+/** jsdom không có `scrollIntoView`. */
+function scrollToTop(element: HTMLElement | null): void {
+  if (element !== null && 'scrollIntoView' in element) {
+    element.scrollIntoView({ block: 'start' });
+  }
+}
+
 function describeFailure(t: TFunction, failure: ImportFailure, kind: ImportKind): string {
   switch (failure.step) {
     case 'read':
@@ -71,6 +83,22 @@ export function ExcelImportPage() {
 
   const headingRef = useRef<HTMLHeadingElement>(null);
   useReturnFocus(confirmSeq, headingRef);
+
+  // Kết quả nằm dưới nút Chạy thử, lỗi nằm trên danh sách dài: ở điện thoại cả hai dễ ngoài tầm nhìn.
+  // Chạy sau `useReturnFocus`, vốn đặt tiêu điểm mà không cuộn.
+  const resultRef = useRef<HTMLDivElement>(null);
+  const failureRef = useRef<HTMLDivElement>(null);
+  const { failure } = state;
+  useEffect(() => {
+    if (runSeq > 0) {
+      scrollToTop(resultRef.current);
+    }
+  }, [runSeq]);
+  useEffect(() => {
+    if (failure !== null) {
+      scrollToTop(failureRef.current);
+    }
+  }, [failure]);
 
   // Đi trong ứng dụng thì không chặn: lệnh vẫn chạy ở máy chủ và lần mở sau có lời báo.
   useEffect(() => {
@@ -133,7 +161,13 @@ export function ExcelImportPage() {
   const handleConfirm = async () => {
     // Đúng lượt đã chạy thử, không dựng lại từ các ô.
     const { request } = state;
-    if (runningRef.current || syncState.phase !== 'idle' || request === null) {
+    if (runningRef.current || request === null) {
+      return;
+    }
+    // Lượt khác đang giữ khóa: lời báo nằm sau hộp, nên đóng hộp và báo như khi máy bận.
+    if (syncState.phase !== 'idle') {
+      setConfirmSeq(null);
+      dispatch({ type: 'importDropped', busy: true });
       return;
     }
     runningRef.current = true;
@@ -184,6 +218,8 @@ export function ExcelImportPage() {
 
   const commitBlock = commitBlockOf(state);
   const blockReasonId = useId();
+  const previousNoticeId = useId();
+  const hasPreviousNotice = phase !== 'importing' && syncState.phase !== 'idle';
 
   return (
     <Stack gap="lg">
@@ -197,12 +233,12 @@ export function ExcelImportPage() {
       </Stack>
 
       {phase !== 'importing' && syncState.phase === 'writing' ? (
-        <Box data-testid="import-previous">
+        <Box id={previousNoticeId} data-testid="import-previous">
           <AdminAlert variant="warning">{t('excel:previous.running')}</AdminAlert>
         </Box>
       ) : null}
       {phase !== 'importing' && syncState.phase === 'awaiting_reload' ? (
-        <Box data-testid="import-previous">
+        <Box id={previousNoticeId} data-testid="import-previous">
           <AdminAlert
             variant="warning"
             action={
@@ -239,20 +275,21 @@ export function ExcelImportPage() {
         onCheck={() => void handleCheck()}
       />
 
-      {state.failure !== null ? (
-        <Box data-testid="import-failure">
-          <AdminAlert variant="danger">{describeFailure(t, state.failure, state.kind)}</AdminAlert>
+      {failure !== null ? (
+        <Box ref={failureRef} data-testid="import-failure" style={SCROLL_TARGET_STYLE}>
+          <AdminAlert variant="danger">{describeFailure(t, failure, state.kind)}</AdminAlert>
         </Box>
       ) : null}
 
       {result !== null ? (
-        <ImportResultPanel
-          // Có tiền tố, vì hộp xác nhận nằm cùng cấp cũng dùng khóa là số.
-          key={`run-${runSeq}`}
-          kind={state.kind}
-          result={result}
-          stage={phase === 'imported' ? 'commit' : 'check'}
-        />
+        <Box ref={resultRef} data-testid="import-result-anchor" style={SCROLL_TARGET_STYLE}>
+          <ImportResultPanel
+            key={runSeq}
+            kind={state.kind}
+            result={result}
+            stage={phase === 'imported' ? 'commit' : 'check'}
+          />
+        </Box>
       ) : null}
 
       {/* Lúc đang ghi nút vẫn còn nhưng khóa, để gặp 429 thì tiêu điểm về lại đúng nút này. */}
@@ -262,7 +299,14 @@ export function ExcelImportPage() {
             type="button"
             className="vpm-touch-control"
             disabled={isLocked || commitBlock !== null}
-            aria-describedby={commitBlock !== null ? blockReasonId : undefined}
+            aria-haspopup="dialog"
+            aria-describedby={
+              commitBlock !== null
+                ? blockReasonId
+                : hasPreviousNotice
+                  ? previousNoticeId
+                  : undefined
+            }
             onClick={openConfirm}
           >
             {t('excel:actions.commit')}

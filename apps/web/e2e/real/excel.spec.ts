@@ -46,7 +46,6 @@ import {
   listModulesViaApi,
   openImportConfirm,
   openImportPage,
-  readCountsViaApi,
   readDetailedCounts,
   resultPanel,
   runCheck,
@@ -942,6 +941,64 @@ test.describe('Real API E2E — nhập Excel ở EQ-03', () => {
     );
   });
 
+  test('14-U1: trên điện thoại, chạy thử xong, gặp 429, nhập xong đều thấy ngay kết quả hoặc lỗi', async ({
+    adminSession,
+    apiCall,
+    makeWorkbook,
+    withLiveServers,
+  }) => {
+    const { suffix, tree, customer } = await seedBase(apiCall, adminSession);
+    const page = await adminSession.context.newPage();
+    for (const { width, height } of VIEWPORTS.filter(({ mobile }) => mobile)) {
+      const label = `${width}x${height}`;
+      await withLiveServers(() => openImportPage(page));
+      await setViewportAndWaitLayout(page, width, height);
+      await chooseMode(page, 'VALID_ONLY');
+      // 40 dòng lỗi, để nút nhập thật nằm cách xa đầu khối kết quả.
+      await uploadWorkbook(
+        page,
+        'thiet-bi.xlsx',
+        await makeWorkbook([
+          [EQ.serial_no, EQ.customer_name, EQ.station_name, EQ.equipment_type],
+          [`U${width}-${suffix}`, customer.name, tree.level1.name, EQUIPMENT_TYPE],
+          ...Array.from({ length: 40 }, (_, index): ExcelCell[] => [
+            index + 1,
+            customer.name,
+            tree.level1.name,
+            EQUIPMENT_TYPE,
+          ]),
+        ]),
+      );
+      const check = resultPanel(page, 'check');
+      await runCheck(page);
+      await inViewportSafely(page, check.getByRole('heading').first(), `Kết quả chạy thử ${label}`);
+
+      // Máy chủ thật khó dựng 429 đúng lúc nên trả giả đúng một lần.
+      await page.route(
+        '**/api/v1/equipment/import',
+        (route) =>
+          route.fulfill({
+            status: 429,
+            contentType: 'application/json',
+            body: JSON.stringify({ error: { code: 'RATE_LIMITED', message: 'x' } }),
+          }),
+        { times: 1 },
+      );
+      const dialog = await openImportConfirm(page);
+      await clickSafely(dialog.locator('button[type="submit"]'), 'Nhập thật trong hộp');
+      await expectState(dialog, 'hidden', 'Hộp xác nhận');
+      await inViewportSafely(page, page.getByTestId('import-failure'), `Khối lỗi ${label}`);
+
+      await confirmImport(page);
+      await inViewportSafely(
+        page,
+        resultPanel(page, 'commit').getByTestId('import-stat-imported_rows'),
+        `Kết quả nhập thật ${label}`,
+      );
+    }
+    await page.close();
+  });
+
   test('14-E13 [Bố cục]: ba loại, danh sách lỗi và cảnh báo dài, ba hộp xác nhận ở bốn khổ', async ({
     adminSession,
     apiCall,
@@ -952,7 +1009,7 @@ test.describe('Real API E2E — nhập Excel ở EQ-03', () => {
     const base = await seedBase(apiCall, adminSession);
     const { suffix, tree, customer } = base;
     const machine = await createMachine(apiCall, adminSession, base, 'BC');
-    const before = await readCountsViaApi(apiCall, adminSession);
+    const before = await readDetailedCounts(apiCall, adminSession);
     // Không có dấu cách, để bắt việc chữ dài không xuống dòng.
     const longName = `${'ChiNhanhTenRatDai'.repeat(10)}${suffix}`;
     const longFile = `${'TepTenRatDai'.repeat(12)}.xlsx`;
@@ -1055,9 +1112,7 @@ test.describe('Real API E2E — nhập Excel ở EQ-03', () => {
       }
     }
     await page.close();
-    expect(await readCountsViaApi(apiCall, adminSession), 'Chỉ chạy thử, không ghi gì').toEqual(
-      before,
-    );
+    await expectCountsChanged(apiCall, adminSession, before, {}, 'Chỉ chạy thử');
   });
 
   test('Ảnh 14B [Bố cục]: ba loại, chạy thử có lỗi và cảnh báo, xác nhận thay module, kết quả ở hai khổ, vi và en', async ({

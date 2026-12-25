@@ -1,7 +1,7 @@
 import { act } from '@testing-library/react';
 import type { ImportResult } from '@vpm/shared';
 import type { QueryClient } from '@tanstack/react-query';
-import { describe, it } from 'vitest';
+import { afterEach, describe, it } from 'vitest';
 import { expectSafe } from '../../../e2e/helpers-core';
 import { createDeferred } from '../../../test/helpers/deferred';
 import {
@@ -390,6 +390,90 @@ describe('EQ-03: bất đồng bộ', () => {
     held.resolve(makeCommitResult());
     await waitForSafe(() => dialogBox() === null, 'Hộp phải đóng');
     expectSafe(stage() === 'check' && failure() === null, 'Không được hiện kết quả nhập thật');
+  });
+
+  it('14-S2: [Ca thêm] màn đã biết khóa ghi bận mà hộp còn mở thì bấm gửi phải đóng hộp và báo bận', async () => {
+    const { commits } = holdCommit();
+    const { session, queryClient } = renderImport();
+    await runCheck();
+    await openConfirm();
+    const other = createDeferred<null>();
+    act(() => {
+      void runScopedWrite(
+        {
+          queryClient,
+          getScopeGeneration: session.getScopeGeneration,
+          isSessionReady: () => true,
+          refreshSession: () => Promise.resolve(null),
+        },
+        {
+          ready: true,
+          userId: ME_ID,
+          expectedScope: 0,
+          lockId: 'equipment-import',
+          request: () => other.promise,
+          cancelKeys: [],
+          invalidateKeys: [],
+        },
+      );
+    });
+    await waitForSafe(() => previous()?.includes(RUNNING) === true, 'Màn phải biết khóa đang bận');
+    submitConfirm();
+    await waitForSafe(
+      () => failure() === 'Một lượt nhập khác của bạn chưa kết thúc. Chờ xong rồi thử lại.',
+      'Phải báo lượt khác chưa kết thúc',
+    );
+    expectSafe(commits().length === 0, 'Không được gửi POST nhập thật');
+    expectSafe(dialogBox() === null && stage() === 'check', 'Hộp phải đóng, kết quả phải còn');
+    other.resolve(null);
+    await settle();
+  });
+
+  describe('đưa kết quả vào tầm nhìn', () => {
+    const scrolled: (string | undefined)[] = [];
+    const install = () => {
+      scrolled.length = 0;
+      // jsdom không có hàm này.
+      Element.prototype.scrollIntoView = function (this: Element) {
+        scrolled.push((this as HTMLElement).dataset.testid);
+      };
+    };
+    afterEach(() => {
+      Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+    });
+
+    it('14-U1: chạy thử xong và nhập xong đều cuộn tới khối kết quả', async () => {
+      install();
+      mockImportApi(({ dryRun }) => (dryRun === 'true' ? makeImportResult() : makeCommitResult()));
+      renderImport();
+      expectSafe(scrolled.length === 0, 'Mới mở màn thì không được cuộn');
+      await runCheck();
+      expectSafe(scrolled.join() === 'import-result-anchor', 'Chạy thử xong phải cuộn một lần');
+      await openConfirm();
+      submitConfirm();
+      await waitForStage('commit');
+      expectSafe(
+        scrolled.join() === 'import-result-anchor,import-result-anchor',
+        'Nhập xong phải cuộn thêm một lần',
+      );
+    });
+
+    it('14-U1: nhập thật bị lỗi thì cuộn tới khối lỗi, không cuộn tới kết quả cũ', async () => {
+      install();
+      mockImportApi(({ dryRun }) => {
+        if (dryRun === 'true') return makeImportResult();
+        throw apiError(429, 'RATE_LIMITED');
+      });
+      renderImport();
+      await runCheck();
+      await openConfirm();
+      submitConfirm();
+      await waitForSafe(() => failure() !== null, 'Phải báo lỗi');
+      expectSafe(
+        scrolled.join() === 'import-result-anchor,import-failure',
+        'Phải cuộn tới khối lỗi đúng một lần',
+      );
+    });
   });
 
   it('14-S12: 429 thì giữ kết quả, bấm lại gửi cùng tệp và tham số', async () => {
