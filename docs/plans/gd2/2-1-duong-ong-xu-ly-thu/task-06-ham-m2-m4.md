@@ -10,7 +10,7 @@
 | `apps/api/src/modules/m3-equipment/equipment.service.ts` | `getSystemProfile` |
 | `apps/api/src/modules/m2-customers/customer-config.service.ts` | `getReviewRulesInTx` |
 | `packages/sla-engine/` (mới, cấu hình theo `packages/ticket-rules`, không phụ thuộc `@vpm/shared`) | `workingMillisBetween` |
-| `docs/thiet-ke/m2-khach-hang.md`, `m3-thiet-bi.md`, `m4-sla-lich.md`, `kien-truc.md` | Mục "GĐ2 cần thêm" chuyển thành mô tả hàm đã có |
+| `docs/thiet-ke/m2-khach-hang.md`, `m3-thiet-bi.md`, `m4-sla-lich.md` | Mục "GĐ2 cần thêm" chuyển thành mô tả hàm đã có |
 
 Không làm: bộ tính SLA (GĐ3), cảnh báo hàng đợi 15 phút (đợt 2.3). `apps/api` chưa cần phụ thuộc `@vpm/sla-engine`.
 
@@ -31,7 +31,7 @@ export interface WorkCalendar {
 export function workingMillisBetween(cal: WorkCalendar, from: Date, to: Date): number;
 ```
 
-- Trả mili giây trong khoảng `[from, to)`, giờ `+07:00`, **không làm tròn** vì quy tắc làm tròn SLA chưa chốt (thiết kế bộ đọc email §8.1). `to <= from` → 0. Giờ sai dạng hoặc ngày không hợp lệ → `RangeError`.
+- Trả mili giây trong khoảng `[from, to)`, giờ `+07:00`, **không làm tròn** vì quy tắc làm tròn SLA chưa chốt (thiết kế bộ đọc email §8.1). `to <= from` → 0. Kiểm cả lịch ngay đầu hàm, kể cả phần không dùng tới: giờ sai dạng, giờ đóng không sau giờ mở, ngày lễ không có thật, `from`/`to` không hợp lệ → `RangeError`.
 - `ResolvedCalendar` của M4 phải gán thẳng được vào `WorkCalendar`; thêm một ca kiểm kiểu ở `apps/api/test` là không cần, chỉ đối chiếu bằng mắt và ghi vào PR.
 
 ## Tiêu chí đạt
@@ -56,6 +56,7 @@ Lịch thử: thứ 2–6 `08:30–18:00`, thứ 7 `08:30–12:00`, Chủ nhật
 | T06-11 | `getSystemProfile`: ba liên hệ gắn ngược thứ tự `id`; mã model khác hoa thường danh mục; mã model không có `parent_code` | Xếp theo `id`; đúng dòng máy; `null` | Bỏ so không phân biệt hoa thường |
 | T06-12 | `getReviewRulesInTx`: chưa cấu hình; đã cấu hình mảng rỗng | Mặc định; mảng rỗng | Coi rỗng là chưa cấu hình |
 | T06-13 | `[Hồi quy]` Kiểm thử hiện có của M2, M3 | Xanh, không sửa | – |
+| T06-14 | Lịch có `99:99`; giờ Chủ nhật `8:00`; giờ đóng trước giờ mở; ngày lễ `2027-02-30`; `from` không hợp lệ. Bốn ca đầu gọi với `from = to` | `RangeError` | Kiểm giờ trong vòng lặp |
 
 ## Bẫy
 
@@ -65,6 +66,6 @@ Lịch thử: thứ 2–6 `08:30–18:00`, thứ 7 `08:30–12:00`, Chủ nhật
 
 ## Bằng chứng trong PR
 
-Dòng `FAIL` của T06-02, 04, 09 đến 12.
+Dòng `FAIL` của T06-02, 04, 09 đến 12, 14.
 
-Kết quả nháp 25/12/2026: T06-01 đến 08 xanh; bỏ phần cộng `+07:00` thì 5 ca đỏ.
+Kết quả nháp 25/12/2026: T06-01 đến 08, 14 xanh, ở cả hai múi giờ của T06-09; bỏ phần cộng `+07:00` thì 5 ca đỏ.

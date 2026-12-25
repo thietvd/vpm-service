@@ -36,7 +36,7 @@ Chữ ký ở phần chung. "Thư giao" là `Assigned` hoặc `In Progress`.
 - `headKey` của mọi thư trong chuỗi là `key` của `head`, kể cả thư nhận trước `head` (ghép muộn D57). Không có `head` thì `null`.
 - Không sửa mảng đầu vào.
 
-**`parseContactLine`**: tách theo ` - ` (có khoảng trắng hai bên). Từ ba phần trở lên: phần cuối là cột email, phần kề cuối là cột SĐT, còn lại là tên. Hai phần: phần cuối có `@` thì là email, không thì là SĐT. Một phần: là tên. `email` là `null` nếu không có `@`.
+**`parseContactLine`**: tách theo ` - ` (có khoảng trắng hai bên). Dấu ` -` ở cuối dòng cũng là dấu tách, vì `cellLines` đã cắt khoảng trắng cuối: cột email trống. Từ ba phần trở lên: phần cuối là cột email, phần kề cuối là cột SĐT, còn lại là tên. Hai phần: phần cuối có `@` thì là email, không thì là SĐT. Một phần: là tên. `email` là `null` nếu không có `@`.
 
 **`normalizePhone`**: bỏ khoảng trắng và dấu chấm, `+84` ở đầu thành `0`, rồi phải khớp `^0\d{8,10}$`; không khớp → `null`.
 
@@ -56,7 +56,7 @@ Chữ ký ở phần chung. "Thư giao" là `Assigned` hoặc `In Progress`.
 | T05-04 | `Close`, giao, giao giống hệt | `TMS_KHONG_KHOP`, `TAO_MOI`, `CAP_NHAT_GUI_LAI`; cả ba cùng `headKey`; `afterClose`: sai, đúng, đúng | Chỉ tính `Close` sau `head` |
 | T05-05 | Gửi lại nhận sau `Close`, giờ gửi trước / bằng / sau | `BO_TRUNG` / `BO_TRUNG` / `CAP_NHAT_GUI_LAI` | So `receivedAt` |
 | T05-06 | Đổi `Tower`, gửi lại y như vậy, rồi đổi về như đầu | `CAP_NHAT_GUI_LAI`, `BO_TRUNG`, `CAP_NHAT_GUI_LAI` | So với `head` |
-| T05-07 | Các dòng liên hệ dưới đây | Đúng cột SĐT | Xét cả dòng |
+| T05-07 | Các dòng liên hệ dưới đây; thêm một ca đi từ HTML qua `parseTableFields` với cột email trống | Đúng cột SĐT | Xét cả dòng; tách theo `/\s+-\s+/` |
 | T05-08 | Hai dòng, dòng đầu `N/A` | Chọn dòng thứ hai | – |
 | T05-09 | `ownQueueReason`: từng dòng của bảng; thư giao và `Close` cùng thiếu `faultStartTime` | Thư giao `THIEU_TRUONG_BAT_BUOC`; `Close` `null` | Bỏ kiểm `faultStartTime` |
 | T05-10 | `trialStateOf`: từng dòng của bảng §12.3; thêm `GAN_CHO` + thiếu trường, `GAN_CHO` + không thấy máy, `Close` + không thấy máy | Ba ca thêm đều `DA_PHAN_TICH` | Đảo dòng 2 và 3; bỏ điều kiện "thư giao" ở dòng 4 |
@@ -69,7 +69,7 @@ Dòng liên hệ của T05-07 (tên `Nguyễn Văn A01`, email `a01@example.com`
 | Dòng | SĐT |
 |---|---|
 | `… - 0900 000 001 - …`; `… - 090.000.0001 - …`; `… - +84 900 000 001 - …` | `0900000001` |
-| `… - 0900000001` (không có email); `… - 0900000001 - ` (cột email trống) | `0900000001` |
+| `… - 0900000001` (không có email); `… - 0900000001 - ` và `… - 0900000001 -` (cột email trống) | `0900000001` |
 | `Hub - Miền Bắc - 0900000001 - …` | `0900000001`, tên `Hub - Miền Bắc` |
 | `… - N/A - 0900000001@example.com`; `Phòng 0900000001 - N/A - …` | `null` |
 | `… - 09000000 - …` (8 số); `… - 090000000123 - …` (12 số); chỉ có tên | `null` |
@@ -92,4 +92,4 @@ Dòng liên hệ của T05-07 (tên `Nguyễn Văn A01`, email `a01@example.com`
 
 Dòng `FAIL` của T05-01 đến 07, 09, 10, 13.
 
-Kết quả nháp 25/12/2026: cả 13 ca xanh; mọi ca có ghi ở cột cuối đã đỏ khi làm sai đúng điều kiện đó.
+Kết quả nháp 25/12/2026: cả 13 ca xanh; mọi ca có ghi ở cột cuối đã đỏ khi làm sai đúng điều kiện đó. Bỏ trọn phần mới thì đúng 14 + 5 ca cũ ở trên đỏ, không ca nào khác.

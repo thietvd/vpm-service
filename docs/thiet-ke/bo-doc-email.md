@@ -117,7 +117,7 @@ Trong hộp thư vận hành thực tế, các thư trả lời/chuyển tiếp 
 4. **Chống vòng lặp (áp dụng chung trên header cho toàn hộp thư, không phụ thuộc bước khớp thiết bị để đọc `equipment.distributor`):**
    - Bỏ qua thư từ chính địa chỉ gửi của hệ thống VPM (kiểm trước mục 3) và thư tự động trả lời (header `Auto-Submitted` khác `no`, có `X-Autoreply`) → `BO_QUA` (`VONG_LAP`).
    - Bỏ qua thư từ địa chỉ gửi của iService (`VN.iService@grgbanking.com`, không phân biệt hoa thường; → `BO_QUA`, lý do `NGUOI_GUI_LA` / `NON_TMS_SENDER`) và thư có tiêu đề chứa mẫu `In Progress T\d{12}` hoặc `Đang xử lý T\d{12}` (→ `BO_QUA`, lý do `VONG_LAP`; mục đích nghiệp vụ là bảo vệ nhóm máy GRG khi chạy song song, áp dụng trực tiếp ở tầng header cho toàn hộp thư vì tiêu đề thư gốc TMS không chứa mã `T\d{12}`; căn cứ: CC-03, CC-13).
-5. **Xác thực người gửi:** đọc header `Authentication-Results` (SPF, DKIM, DMARC) và lưu lại; thư có nhiều header này thì chỉ dùng **header trên cùng**, do máy chủ nhận thư thêm vào sau cùng (các header dưới có thể do người gửi tự đặt). Thư gốc từ TMS đều đạt SPF, DKIM (`d=tpb.com.vn`) và DMARC (căn cứ: CC-03, CC-19). **Tạm theo mặc định cấu hình được (đặc tả 16.1 dòng 31):** **bật chặn thư không đạt DMARC** (kết quả `dmarc` khác `pass`, kể cả không có kết quả DMARC) bằng cách đưa vào hàng đợi tay với lý do `XAC_THUC_THAT_BAI` (không xóa thư); có cấu hình chuyển về chỉ ghi cảnh báo khi cần. *(Lưu ý: tên miền gửi thư riêng của VPM cần được IT VPM cấu hình đầy đủ SPF, DKIM, DMARC trước khi bật gửi thư báo trạng thái ra ngoài để tránh rơi vào Spam, xem §15 và §17; căn cứ: CC-13.)*
+5. **Xác thực người gửi:** đọc header `Authentication-Results` (SPF, DKIM, DMARC) và lưu lại; thư có nhiều header này thì chỉ dùng **header trên cùng**, do máy chủ nhận thư thêm vào sau cùng (các header dưới có thể do người gửi tự đặt). Trong header đó cũng có phần người gửi đặt được (chú thích, `smtp.mailfrom`), nên chỉ nhận `dmarc=` ở đầu mỗi mệnh đề, sau khi bỏ chú thích và chuỗi trong dấu ngoặc kép. Địa chỉ người gửi lấy từ địa chỉ thật của `From`, không lấy từ tên hiển thị; `From` không có đúng một địa chỉ thì coi là người gửi lạ. Thư gốc từ TMS đều đạt SPF, DKIM (`d=tpb.com.vn`) và DMARC (căn cứ: CC-03, CC-19). **Tạm theo mặc định cấu hình được (đặc tả 16.1 dòng 31):** **bật chặn thư không đạt DMARC** (kết quả `dmarc` khác `pass`, kể cả không có kết quả DMARC) bằng cách đưa vào hàng đợi tay với lý do `XAC_THUC_THAT_BAI` (không xóa thư); có cấu hình chuyển về chỉ ghi cảnh báo khi cần. *(Lưu ý: tên miền gửi thư riêng của VPM cần được IT VPM cấu hình đầy đủ SPF, DKIM, DMARC trước khi bật gửi thư báo trạng thái ra ngoài để tránh rơi vào Spam, xem §15 và §17; căn cứ: CC-13.)*
 6. **Thứ tự kiểm** (mỗi thư chỉ ghi lý do khớp đầu tiên): `RE_FW` → địa chỉ gửi của hệ thống VPM (`VONG_LAP`) → ngoài danh sách cho phép (`NGUOI_GUI_LA`) → `Auto-Submitted`/`X-Autoreply`/mẫu tiêu đề iService (`VONG_LAP`) → DMARC (`XAC_THUC_THAT_BAI`). Vì vậy thư tự động trả lời từ người gửi lạ mang lý do `NGUOI_GUI_LA`, không phải `VONG_LAP`; cả hai đều là `BO_QUA`.
 7. **Tệp đính kèm:** thư gốc TMS không có tệp đính kèm (căn cứ: CC-03); vẫn giữ quy tắc chỉ lưu, không mở hay chạy nếu phát sinh sau này.
 
@@ -519,18 +519,18 @@ interface ParsedEmailV1 {
 |---|---|---|
 | Đã có `gmail_message_id`, trạng thái khác `LOI` hoặc đã có `eml_path` | Không ghi gì | `DA_CO` |
 | Lọc nguồn ra `BO_QUA` | Ghi dòng thư từ header, không tải thân thư | `BO_QUA` |
-| Qua bộ lọc, hoặc không đạt DMARC; đã có thư khác cùng `customer_id` và `rfc_message_id`, đạt DMARC | Không ghi gì, chỉ ghi log mã thư | `TRUNG_RFC` |
+| Qua bộ lọc, hoặc không đạt DMARC; đã có thư khác cùng `customer_id` và `rfc_message_id`, đạt DMARC, đã lưu `.eml` và không phải `BO_QUA` | Không ghi gì, chỉ ghi log `email_message.id` của thư đã có. Không áp dụng khi đang làm lại dòng `LOI` của chính thư này | `TRUNG_RFC` |
 | Như trên, chưa có thư trùng | Tải, mã hóa, lưu `.eml`; rồi trong một giao dịch ghi dòng `MOI` và một việc `email.process` | `DA_LUU` |
 | Như trên, mẫu đang `OFF` | Lưu `.eml`, ghi dòng `MOI`, không tạo việc | `DA_LUU` |
 | Tải hoặc lưu `.eml` lỗi | Ghi dòng `LOI`, `last_error`, tăng `retry_count` | `LOI`; lần quét sau làm lại từ đầu |
 
 **Xử lý** (`email.process`), chạy lại bao nhiêu lần cũng ra cùng kết quả:
 
-1. Đọc và phân tích `.eml` ngoài giao dịch.
-2. Mở giao dịch, giữ khóa theo khách hàng. Mẫu đang `OFF` thì dừng, giữ `MOI`.
+1. Mẫu đang `OFF` thì dừng, giữ `MOI`, không đọc kho tệp. Còn lại: đọc và phân tích `.eml` ngoài giao dịch.
+2. Mở giao dịch, giữ khóa theo khách hàng, kiểm lại `OFF`. Lọc ra `BO_QUA` (mẫu đã đổi sau khi lưu thư) thì xóa kết quả cũ của thư, rồi vẫn làm bước 4, 5 cho chuỗi và máy cũ.
 3. Thư giao: khớp máy, làm giàu, tính cờ.
-4. Đọc mọi thư cùng `(customer_id, reference_no)`, **chạy lại cả chuỗi** theo giờ nhận, ghi lại những thư có kết quả đổi. Vì vậy thứ tự xử lý không ảnh hưởng kết quả.
-5. Tính lại cảnh báo lặp cho các máy liên quan.
+4. Đọc mọi thư cùng `(customer_id, reference_no)`, **chạy lại cả chuỗi** theo giờ nhận, ghi lại những thư có kết quả đổi. Làm cho cả mã cũ và mã mới của thư. Thư giao khác trong chuỗi đang khớp máy không thành thì khớp lại. Vì vậy thứ tự xử lý không ảnh hưởng kết quả.
+5. Tính lại cảnh báo lặp quanh mọi thư vừa đổi, theo cả giá trị cũ và mới.
 
 Khóa theo khách hàng khiến thư của một khách hàng xử lý lần lượt; đủ cho lượng thư hiện tại và tránh khóa chết.
 
@@ -544,7 +544,7 @@ Khóa theo khách hàng khiến thư của một khách hàng xử lý lần lư
 | 4 | Thư giao khớp máy không thành | `HANG_DOI_TAY` | theo §7 |
 | 5 | Còn lại, gồm D10 | `DA_PHAN_TICH` | – |
 
-**Khi lỗi:** mỗi lần chạy hỏng tăng `retry_count` và ghi mã lỗi vào `last_error`. Hết số lần thử thì thư sang `HANG_DOI_TAY`, `LOI_HE_THONG`. `last_error` chỉ chứa mã lỗi, không chứa nội dung thư.
+**Khi lỗi:** mỗi lần chạy hỏng tăng `retry_count` và ghi mã lỗi vào `last_error`. Hết số lần thử thì thư sang `HANG_DOI_TAY`, `LOI_HE_THONG`; mẫu đang `OFF` thì giữ `MOI`. `last_error` chỉ chứa mã lỗi, không chứa nội dung thư.
 
 **Nhật ký thao tác trên hàng đợi và thay đổi mẫu** — dùng `audit_log`.
 

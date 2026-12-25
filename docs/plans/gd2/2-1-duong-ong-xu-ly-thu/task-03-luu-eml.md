@@ -29,7 +29,7 @@ export interface BlobStore { put(key: string, body: Buffer): Promise<void>; get(
 export class EncryptedEmlStore implements EmlStore { constructor(blobs: BlobStore, ring?: R) }
 export function emlKeyOf(sourceId: string, receivedAt: Date): string;
 //   eml/<yyyy>/<MM>/<sha256 hex của sourceId>.bin, năm và tháng theo UTC
-export class EmlStoreError extends Error { constructor(readonly op: 'put' | 'get') }  // thông báo cố định, không kèm lỗi gốc
+export class EmlStoreError extends Error { constructor(readonly op: 'put' | 'get') }  // thông báo cố định, không kèm lỗi gốc, đường dẫn hay khóa
 ```
 
 | Biến | Bắt buộc | Nghĩa |
@@ -52,8 +52,11 @@ emailSystemSenders: readonly string[];
 - Có một trong bốn biến S3 bắt buộc mà thiếu biến khác → `Missing required environment variable: <tên>`.
 - Chọn nơi lưu: có `s3` → S3; không thì `EML_DIR`; không có cả hai → thư mục `vpm-eml` trong `os.tmpdir()`.
 - Production thiếu nhóm S3 thì cả API cũng không khởi động. Chấp nhận vì hệ thống chưa triển khai và đợt 2.2 API cần đọc `.eml`; ghi vào "Rủi ro" của PR.
-- S3 client: `requestChecksumCalculation` và `responseChecksumValidation` đều `'WHEN_REQUIRED'` (nhiều kho tương thích S3 không nhận kiểu kiểm tra mới), `maxAttempts: 3`, hết giờ mỗi yêu cầu 30 giây. `Body` là `Buffer`, không dùng stream.
-- `FileBlobStore`: từ chối khóa ra ngoài thư mục gốc; ghi tệp tạm rồi đổi tên.
+- Cả `S3BlobStore`, `FileBlobStore` và `EncryptedEmlStore` (kể cả lỗi giải mã) chỉ ném `EmlStoreError`.
+- `StorageModule` lấy bộ khóa từ `ENV` (`dataKeys`, `dataKeyCurrent`) đưa vào `EncryptedEmlStore`, không để nó tự đọc `process.env`.
+- Có nhóm S3 hoặc `EML_DIR` mà thiếu `DATA_KEYS` → `Missing required environment variable: DATA_KEYS`, ở mọi môi trường. Thiếu khóa thì mỗi lần khởi động sinh khóa mới, thư đã lưu không đọc lại được.
+- S3 client: `requestChecksumCalculation` và `responseChecksumValidation` đều `'WHEN_REQUIRED'` (nhiều kho tương thích S3 không nhận kiểu kiểm tra mới), `maxAttempts: 3`, `requestHandler: { connectionTimeout: 5_000, requestTimeout: 30_000, throwOnRequestTimeout: true }`. SDK nhận thẳng object này, không thêm gói; thiếu `throwOnRequestTimeout` thì quá giờ chỉ ghi cảnh báo. `Body` là `Buffer`, không dùng stream.
+- `FileBlobStore`: từ chối khóa ra ngoài thư mục gốc (so bằng `path.relative`, không so tiền tố chuỗi); tạo thư mục `mode: 0o700`; ghi tệp tạm tên ngẫu nhiên `mode: 0o600` rồi đổi tên.
 
 ## Tiêu chí đạt
 
@@ -65,10 +68,11 @@ emailSystemSenders: readonly string[];
 | T03-04 | Mã hóa bằng khóa 1, đổi khóa hiện tại sang 2 | Vẫn giải được | – |
 | T03-05 | `EncryptedEmlStore` với một thư mẫu | Dữ liệu tới `BlobStore` không chứa `Subject:`; `get` trả đúng thư gốc | Bỏ mã hóa |
 | T03-06 | **Làm sớm.** S3 client thật gọi tới máy chủ `node:http` dựng trong kiểm thử | `PUT /<bucket>/<key>` nhận đúng byte, không có header `x-amz-checksum-*` và `aws-chunked`; `GET` trả đúng | Bỏ `WHEN_REQUIRED` |
-| T03-07 | Máy chủ trả 404 và 500 | `EmlStoreError`; thông báo và `cause` không chứa URL, bucket, khóa | Ném lỗi gốc |
-| T03-08 | `FileBlobStore` với khóa `../x` | Ném lỗi, không tạo tệp | Bỏ kiểm |
-| T03-09 | `loadEnv` | Production thiếu từng biến S3 → lỗi đúng tên; `http:` ở production → lỗi; `" A@Example.com, b@example.com "` → hai địa chỉ chữ thường; `"abc"` → lỗi | Bỏ từng kiểm |
+| T03-07 | Máy chủ S3 trả 404 và 500; `FileBlobStore.get` tệp không có; `EncryptedEmlStore.get` dữ liệu bị sửa | Đều `EmlStoreError`; thông báo, `cause` và `stack` không chứa URL, bucket, khóa, đường dẫn kho tệp | Ném lỗi gốc, từng lớp |
+| T03-08 | `FileBlobStore` với khóa `../x` và `../<tên thư mục gốc>-2/x` | Ném lỗi, không tạo tệp | Bỏ kiểm |
+| T03-09 | `loadEnv` | Production thiếu từng biến S3 → lỗi đúng tên; `http:` ở production → lỗi; `" A@Example.com, b@example.com "` → hai địa chỉ chữ thường; `"abc"` → lỗi; ngoài production có `EML_DIR` mà thiếu `DATA_KEYS` → lỗi | Bỏ từng kiểm |
 | T03-10 | `emlKeyOf` | Cùng đầu vào cho cùng khóa; khóa không chứa `sourceId`; `2026-12-31T23:30:00Z` → `eml/2026/12/` | – |
+| T03-11 | Máy chủ S3 nhận kết nối nhưng không trả lời; ca thử đặt `requestTimeout` 200 ms, `maxAttempts` 1 | `EmlStoreError` trong 5 giây | Bỏ `throwOnRequestTimeout` |
 
 ## Bẫy
 
@@ -77,4 +81,4 @@ emailSystemSenders: readonly string[];
 
 ## Bằng chứng trong PR
 
-Dòng `FAIL` của T03-01, 05 đến 09; `pnpm audit --prod`.
+Dòng `FAIL` của T03-01, 05 đến 09, 11; `pnpm audit --prod`.

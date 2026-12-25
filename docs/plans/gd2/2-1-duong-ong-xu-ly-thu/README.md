@@ -121,6 +121,7 @@ export function incidentMailOf(
 export interface IncidentStep { key: string; lifecycle: Lifecycle; headKey: string | null; afterClose: boolean }
 export function replayIncident(mails: readonly IncidentMail[]): IncidentStep[];
 
+// types.ts giữ IncidentSource, OwnReason, MatchReason; index.ts xuất mọi tên trong khối này
 export type MatchReason = 'KHONG_TIM_THAY_THIET_BI' | 'NHIEU_THIET_BI' | 'KHAC_KHACH_HANG';
 export function trialStateOf(i: {
   filterReason: 'XAC_THUC_THAT_BAI' | null; ownReason: OwnReason | null;
@@ -140,6 +141,7 @@ class EmailTemplateService {
   create(actor: AuditActor, input: { customerId: number; code: string; name: string; definition: EmailTemplateDefinition }): Promise<EmailTemplateRow>;  // mode luôn 'OFF'
   setMode(actor: AuditActor, id: number, mode: EmailMode): Promise<EmailTemplateRow>;
   findBySender(sender: string, tx?: Db): Promise<EmailTemplateRow | null>;
+  findByCode(code: string, tx?: Db): Promise<EmailTemplateRow | null>;
   getById(id: number, tx?: Db): Promise<EmailTemplateRow | null>;
 }
 
@@ -183,6 +185,8 @@ class EmailProcessService {
 
 ### Mã lỗi mới
 
+`packages/shared/src/api.ts` thêm `M5_EMAIL_ERROR_CODES` và `type M5EmailErrorCode`, theo mẫu `M3_EQUIPMENT_ERROR_CODES`. Không thêm vào `API_ERROR_CODES`.
+
 | Mã | HTTP | Khi nào |
 |---|---|---|
 | `EMAIL_MODE_NOT_AVAILABLE` | 422 | Đặt chế độ `HO_TRO` hoặc `TU_DONG` ở GĐ2 |
@@ -195,6 +199,7 @@ class EmailProcessService {
 - Giữ ràng buộc chung của [đợt 1.2](../../gd1/1-2-nen-tang-api.md#ràng-buộc-chung): TypeScript strict, ESM đuôi `.js`, thời gian ghi CSDL lấy từ `new Date()` của Node, log qua `AppLogger`.
 - Module email chỉ đọc, ghi bảng `email_message`, `email_template`. Dữ liệu khác lấy qua service của M2, M3.
 - `packages/*` không nhập NestJS, CSDL, mạng.
+- Lỗi thoát ra ngoài service (tới pg-boss, nguồn thư, dòng lệnh) là lỗi mới chỉ có mã, không kèm `cause`: pg-boss ghi `message` và `stack` của lỗi vào CSDL.
 - Log chỉ có `email_message.id`, mã lỗi, trạng thái. Không ghi tiêu đề, người gửi, `parsed`, khóa S3 hay thông báo lỗi gốc của thư viện.
 - Kiểm thử chỉ dùng thư trong `docs/test-emails/` và dữ liệu tự dựng (`example.com`, `0900000…`).
 - Thêm biến môi trường thì thêm tên và chú thích vào tệp mẫu biến môi trường ở gốc kho, không ghi giá trị thật.
@@ -208,6 +213,8 @@ class EmailProcessService {
 | Lưu được tệp nhưng ghi CSDL hỏng | Lần quét sau làm lại, không thêm dòng | T07-09 |
 | Chuyển mẫu sang `OFF` khi còn việc trong hàng đợi | Thư giữ `MOI`, bật lại thì xử lý được | T08-10 |
 | Thư giả mạo dùng `Message-ID` của thư thật, tới trước | Thư thật vẫn được lưu và xử lý | T07-05 |
+| Người gửi nhét `dmarc=pass` hoặc địa chỉ TMS vào phần tự đặt được của header | Không được coi là đạt DMARC, không được coi là thư TMS | T07-14 |
+| Mẫu bị sửa sai làm thư thành `BO_QUA`, rồi sửa lại đúng | `reprocess` đưa thư trở lại chuỗi | T08-17 |
 
 ## Mục lục task
 
@@ -233,26 +240,28 @@ Bản trình 25/12/2026 có 7 task. Task 07 cũ tách thành 07 và 08 để m�
 | `apps/api/src/db/pg-utils.ts` | chỉ 01 |
 | `apps/api/package.json`, `pnpm-lock.yaml` | 02, 03, 06 (chỉ lockfile), 07 (chỉ script). Task gộp sau chạy lại `pnpm install` trên `dev` mới |
 | `packages/email-parser/src/{types,table-fields,process-batch,index}.ts` | 04, 05, 07 |
+| `packages/email-parser/src/{source-filter,read-eml}.ts` | chỉ 07 |
 | `apps/api/src/worker.module.ts` | 02 tạo; 03 thêm `StorageModule`; 07 thêm `EmailModule` |
 | `apps/api/src/worker.ts` | 02 tạo; 08 đăng ký việc |
 | `apps/api/src/modules/m5-tickets/email/email.module.ts` | 01 tạo; 07, 08 thêm service |
-| `docs/thiet-ke/kien-truc.md` | 06, 08 |
+| `docs/thiet-ke/kien-truc.md` | chỉ 08 |
 
 **Chạy song song được:** 01, 02, 06 cùng lúc; rồi 03 và 04; rồi 05; rồi 07; rồi 08.
 
 ## Giao việc
 
-Tới 07:00 ngày 04/01/2027 Claude viết mã, Codex soát. Sau mốc đó Gemini Neon viết; task đang dở do người cũ làm xong.
+Tới 07:00 ngày 04/01/2027 Claude viết mã, Codex soát; riêng Task 02 và 06 giao thẳng Neon (chủ dự án chốt 25/12/2026). Sau mốc đó Gemini Neon viết; task đang dở do người cũ làm xong.
 
 | Task | Người viết | Người soát | Vì sao effort này |
 |---|---|---|---|
 | 01, 05, 07, 08 | `implementer`, Opus 5.6, `high` | Codex `gpt-6.3-astra`, `high` | Migration, máy trạng thái, xử lý đồng thời |
 | 03 | `implementer`, Sonnet 5.6, `high` | Codex `gpt-6.3-astra`, `high` | Mã hóa dữ liệu nhạy cảm |
-| 02 | `implementer`, Sonnet 5.6, `high` | Codex `gpt-6.2-sol`, `medium` | Thư viện mới, có phần chưa chạy thử |
-| 04, 06 | `implementer`, Sonnet 5.6, `medium` | Codex `gpt-6.2-sol`, `medium` | Kết quả ghi sẵn, sai thì kiểm thử đỏ ngay |
+| 02 | agy `gemini-4-neon-high` | Codex `gpt-6.2-sol`, `medium` | Thư viện mới, có phần chưa chạy thử |
+| 04 | `implementer`, Sonnet 5.6, `medium` | Codex `gpt-6.2-sol`, `medium` | Kết quả ghi sẵn, sai thì kiểm thử đỏ ngay |
+| 06 | agy `gemini-4-neon-medium` | Codex `gpt-6.2-sol`, `medium` | Như trên |
 
 - Task 01 đụng migration, Task 06 và 08 sửa `docs/thiet-ke/`: chủ dự án duyệt. PR khác trưởng nhóm gộp khi được ủy quyền.
-- Có mã nháp cho Task 04, 05 và hàm đếm giờ của Task 06; trưởng nhóm gửi kèm lời giao. Người làm được sửa mã nháp, không được sửa hợp đồng.
+- Có mã nháp, mỗi task một tệp diff: phần `packages/shared` của Task 01, trọn Task 04 và 05, hàm đếm giờ của Task 06, phần chống giả mạo của Task 07. Trưởng nhóm gửi kèm lời giao. Người làm được sửa mã nháp, không được sửa hợp đồng.
 
 ## Phần chưa chạy thử khi viết kế hoạch
 

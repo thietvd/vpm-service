@@ -7,9 +7,10 @@
 | Tệp | Việc |
 |---|---|
 | `packages/shared/src/email-codes.ts`, `schemas/email-template.ts` (mới), `index.ts` | Mã và schema ở phần chung |
-| `packages/shared/src/api.ts` | Hai mã lỗi mới |
+| `packages/shared/src/api.ts` | `M5_EMAIL_ERROR_CODES`, `M5EmailErrorCode` |
 | `apps/web/src/i18n/{vi,en}/`, tệp chứa câu theo mã lỗi | Hai câu cho hai mã lỗi, chỉ khi có kiểm thử đòi đủ mã |
 | `apps/api/src/modules/m5-tickets/email/schema.ts`, `email-template.service.ts`, `email.module.ts` (mới) | Bảng, service, module |
+| `apps/api/src/modules/m1-platform/audit.controller.ts` và kiểm thử | Che giá trị nhật ký của `email_template` |
 | `apps/api/src/db/schema.ts`, `db/pg-utils.ts` | Một dòng export; `M5_EMAIL_CUSTOMER_NS: 5001` |
 | `apps/api/src/migrations/0016_m5_email.sql` và `meta/` | Sinh bằng `pnpm --filter @vpm/api db:generate --name=m5_email` |
 
@@ -37,7 +38,7 @@ Không làm: quyền mới, API. Không đưa mẫu vào migration, vì mẫu c�
 | `id` | integer identity | khóa chính |
 | `gmail_message_id` | text | not null, duy nhất |
 | `rfc_message_id`, `gmail_thread_id` | text | null |
-| `sender` | text | not null, chữ thường; rỗng nếu thư thiếu `From` |
+| `sender` | text | not null, chữ thường; rỗng nếu `From` không có đúng một địa chỉ |
 | `recipients` | jsonb `string[]` | not null, mặc định `[]` |
 | `subject` | text | not null |
 | `received_at` | timestamptz | not null |
@@ -80,9 +81,11 @@ Không làm: quyền mới, API. Không đưa mẫu vào migration, vì mẫu c�
 
 **`EmailTemplateService`**
 
-- `create`: kiểm `definition` bằng schema; khóa `[5001, customerId]`; khách hàng không có → 404; người gửi trùng mẫu khác → 422 `EMAIL_SENDER_TAKEN`; `code` trùng → 409 `CONFLICT` với `details.field = 'code'`; ghi nhật ký. Hai khách hàng tạo mẫu cùng lúc vẫn có thể trùng người gửi; chấp nhận vì đợt này chỉ tạo bằng lệnh, đợt 2.2 xử lý khi có API.
-- `setMode`: `HO_TRO`, `TU_DONG` → 422 `EMAIL_MODE_NOT_AVAILABLE`; không thấy mẫu → 404. Khóa `[5001, customer_id]`, tăng `version`, ghi nhật ký. Trùng chế độ hiện tại thì không ghi gì.
-- `findBySender`: so chữ thường với từng phần tử của `condition.sender`; nhiều mẫu khớp thì lấy `id` nhỏ nhất.
+- `create`: kiểm `definition` bằng schema; khóa `[5001, customerId]`; rồi theo đúng thứ tự: khách hàng không có → 404; `code` trùng → 409 `CONFLICT` với `details.field = 'code'`; người gửi trùng mẫu khác → 422 `EMAIL_SENDER_TAKEN`; ghi nhật ký. Hai khách hàng tạo mẫu cùng lúc vẫn có thể trùng người gửi; chấp nhận vì đợt này chỉ tạo bằng lệnh, đợt 2.2 xử lý khi có API.
+- `setMode`: `HO_TRO`, `TU_DONG` → 422 `EMAIL_MODE_NOT_AVAILABLE`; không thấy mẫu → 404. Đọc mẫu để biết `customer_id`, khóa `[5001, customer_id]`, **đọc lại mẫu sau khi có khóa** rồi mới tăng `version` và ghi nhật ký. Trùng chế độ hiện tại thì không ghi gì.
+- `findBySender`: so chữ thường với từng phần tử của `condition.sender`; nhiều mẫu khớp thì lấy `id` nhỏ nhất. Hàm tự đổi tham số sang chữ thường.
+
+**Nhật ký:** `GET /audit` mở cho cả `COORD`, còn mẫu email chỉ `ADMIN` được xem (đặc tả mục 8, 9.2). Người gọi thiếu quyền `customer.manage` thì `old_value`, `new_value` của `entity = 'email_template'` thành `'***'`: thêm vào đúng nhánh đang che `customer_config`. Đợt 2.2 đổi sang quyền mẫu email khi có.
 
 ## Tiêu chí đạt
 
@@ -90,13 +93,17 @@ Không làm: quyền mới, API. Không đưa mẫu vào migration, vì mẫu c�
 |---|---|---|---|
 | T01-01 | Mã mới | `MANUAL_QUEUE_REASONS`, `TICKET_WARNING_FLAGS`, `EMAIL_MODES` bằng đúng danh sách, đúng thứ tự | Thiếu `KHAC_KHACH_HANG` |
 | T01-02 | Schema nhận mẫu ở thiết kế §6.1 | `parse` trả lại đúng dữ liệu | – |
-| T01-03 | Schema từ chối | Từng ca: khóa lạ; regex hỏng `(`; regex 201 ký tự; hai cột trùng tên khác hoa thường; `allowed` rỗng; `allowed` có `Opening`; `repeat_window_hours` 0 và 169 | Bỏ từng quy tắc |
-| T01-04 | Check `state`/`reason` | CSDL từ chối `BO_QUA` + `KHONG_KHOP_MAU`, `HANG_DOI_TAY` + null, `DA_PHAN_TICH` + `RE_FW`; nhận `HANG_DOI_TAY` + `KHAC_KHACH_HANG` | Bỏ check |
+| T01-03 | Schema từ chối | Từng ca: khóa lạ; regex hỏng `(`; regex `\a` (chỉ hỏng khi có cờ `u`); regex 201 ký tự; hai cột trùng tên khác hoa thường; `allowed` rỗng; `allowed` có `Opening`; `repeat_window_hours` 0 và 169 | Bỏ từng quy tắc |
+| T01-04 | Check `state`/`reason` | CSDL từ chối `BO_QUA` + `KHONG_KHOP_MAU`, `BO_QUA` + null, `HANG_DOI_TAY` + null, `DA_PHAN_TICH` + `RE_FW`; nhận `HANG_DOI_TAY` + `KHAC_KHACH_HANG` | Bỏ check; bỏ `reason IS NOT NULL` ở từng nhánh |
 | T01-05 | Hai thư cùng `gmail_message_id` | Lỗi `23505` | Bỏ duy nhất |
 | T01-06 | `create` | `mode = 'OFF'`, `version = 1`; nhật ký có `source = 'SYSTEM'`, `user_id` null | – |
-| T01-07 | `create` trùng người gửi, khác hoa thường | 422 `EMAIL_SENDER_TAKEN`, không thêm dòng | Bỏ đổi chữ thường |
+| T01-07 | `create` trùng người gửi, khác hoa thường | 422 `EMAIL_SENDER_TAKEN`, không thêm dòng | Bỏ kiểm trùng |
 | T01-08 | `setMode` | `CHAY_THU` → `version` 2; gọi lại → vẫn 2, không thêm nhật ký; `TU_DONG` → 422, mẫu không đổi | Bỏ từng nhánh |
 | T01-09 | Nâng CSDL có dữ liệu từ `0015` | Chạy qua, dữ liệu cũ giữ nguyên (`createIsolatedDb`, `buildMigrationsDirThrough`) | – |
+| T01-10 | `findBySender('SUPPORT.VHML@TPB.COM.VN')`; hai mẫu cùng người gửi chèn thẳng vào CSDL; địa chỉ lạ | Thấy mẫu; lấy `id` nhỏ nhất; `null` | Bỏ đổi chữ thường của tham số; bỏ sắp xếp |
+| T01-11 | `create` trùng cả `code` lẫn người gửi | 409, `details.field = 'code'` | Đổi thứ tự kiểm |
+| T01-12 | `GET /audit?entity=email_template` | `COORD` (không có `customer.manage`) thấy `'***'`; `ADMIN` thấy giá trị | Bỏ dòng che |
+| T01-13 | PostgreSQL: `setMode` `CHAY_THU` và `OFF` chạy đồng thời từ `OFF`, ép `OFF` lấy khóa sau (`advisory-race.ts`) | `version` 3, hai lần ghi nhật ký nối tiếp nhau | Không đọc lại sau khóa |
 
 ## Bẫy
 
@@ -106,4 +113,4 @@ Không làm: quyền mới, API. Không đưa mẫu vào migration, vì mẫu c�
 
 ## Bằng chứng trong PR
 
-Dòng `FAIL` của T01-03, 04, 07, 08; nội dung `0016_m5_email.sql`; kết quả job `api-postgres`.
+Dòng `FAIL` của T01-03, 04, 07, 08, 10 đến 13; nội dung `0016_m5_email.sql`; kết quả job `api-postgres`.
