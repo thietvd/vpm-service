@@ -3,6 +3,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { userBranches } from '../../src/modules/m1-platform/schema.js';
 import { createAndLoginUser, insertTestStation, type LoggedInTestUser } from '../helpers/rbac.js';
+import { versionOf } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 
 describe('M2 CUSTOMER_SIGNER user_branch integration (e2e)', { timeout: 15_000 }, () => {
@@ -105,6 +106,7 @@ describe('M2 CUSTOMER_SIGNER user_branch integration (e2e)', { timeout: 15_000 }
         all_stations: false,
         customer_id: customerBId,
         locked: false,
+        base_version: await versionOf(testApp.db, 'user', created.id),
       });
     expect(switchCustRes.status).toBe(200);
     expect((switchCustRes.body as { branch_ids: number[] }).branch_ids).toEqual([]);
@@ -209,6 +211,7 @@ describe('M2 CUSTOMER_SIGNER user_branch integration (e2e)', { timeout: 15_000 }
         all_stations: false,
         locked: false,
         branch_ids: [],
+        base_version: await versionOf(testApp.db, 'user', validCoordId),
       });
     expect(nonSignerEmptyBranchPut.status).toBe(422);
     expect((nonSignerEmptyBranchPut.body as { code: string }).code).toBe(

@@ -1,15 +1,52 @@
-import { useQuery } from '@tanstack/react-query';
-import { listEquipment, type EquipmentItem, type ListEquipmentQuery } from '@vpm/api-client';
-import type { Page } from '@vpm/shared';
+import type { UseQueryResult } from '@tanstack/react-query';
+import { listEquipment, lookupEquipment } from '@vpm/api-client';
+import type {
+  EquipmentListItemDto,
+  EquipmentLookupResponse,
+  ListEquipmentQuery,
+  LookupEquipmentQuery,
+  Page,
+} from '@vpm/shared';
 import { http } from '../api/http';
-import { useSession } from '../session/useSession';
+import { useSessionReady } from '../session/useSessionReady';
+import { useScopedQuery } from './scoped-query';
 
-export function useListEquipment(query?: ListEquipmentQuery, enabled = true) {
-  const { me } = useSession();
-  const userId = me?.id ?? null;
-  return useQuery<Page<EquipmentItem>>({
-    queryKey: ['equipment', 'listEquipment', userId, query ?? null],
-    queryFn: ({ signal }) => listEquipment(http, query, signal),
-    enabled: enabled && userId !== null,
+export const equipmentKeys = {
+  listEquipment: (userId: number | null, query?: Partial<ListEquipmentQuery>) =>
+    ['equipment', 'listEquipment', userId, query ?? null] as const,
+  lookupEquipment: (userId: number | null, query: LookupEquipmentQuery | null) =>
+    ['equipment', 'lookupEquipment', userId, query] as const,
+};
+
+export function useListEquipment(
+  query?: Partial<ListEquipmentQuery>,
+  enabled = true,
+): UseQueryResult<Page<EquipmentListItemDto>, Error> {
+  const { ready, userId, isReadyNow } = useSessionReady({ permission: 'equipment.view' });
+  return useScopedQuery<Page<EquipmentListItemDto>>({
+    queryKey: equipmentKeys.listEquipment(userId, query),
+    ready,
+    isReadyNow,
+    queryFn: (signal) => listEquipment(http, query, signal),
+    enabled,
+  });
+}
+
+export function useEquipmentLookup(
+  query: LookupEquipmentQuery | null,
+  enabled = true,
+): UseQueryResult<EquipmentLookupResponse, Error> {
+  const { ready, userId, isReadyNow } = useSessionReady({ permission: 'equipment.view' });
+  return useScopedQuery<EquipmentLookupResponse>({
+    queryKey: equipmentKeys.lookupEquipment(userId, query),
+    ready,
+    isReadyNow,
+    queryFn: (signal) => {
+      if (query === null) {
+        throw new Error('Invalid lookup query');
+      }
+      return lookupEquipment(http, query, signal);
+    },
+    enabled: enabled && query !== null,
   });
 }

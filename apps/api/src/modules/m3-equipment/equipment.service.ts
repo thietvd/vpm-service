@@ -18,6 +18,7 @@ import {
 import { and, asc, eq, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 import { decryptSecret, encryptSecret, type DataKeyRing } from '../../common/crypto.js';
 import { ApiError } from '../../common/errors.js';
+import { assertBaseIdSet, assertBaseVersion } from '../../common/record-version.js';
 import type { WriteCaller } from '../../common/request-context.js';
 import { ENV, type Env } from '../../config/env.js';
 import type { Db } from '../../db/client.js';
@@ -25,6 +26,10 @@ import { DB } from '../../db/db.module.js';
 import { escapeLikePattern, getPgError } from '../../db/pg-utils.js';
 import { auditDiff, type AuditRow } from '../m1-platform/core/audit-diff.js';
 import { AuditService } from '../m1-platform/core/audit.service.js';
+import {
+  CallerVerificationService,
+  type VerifiedWriterCaller,
+} from '../m1-platform/core/caller-verification.service.js';
 import { CatalogService } from '../m1-platform/core/catalog.service.js';
 import { PermissionService } from '../m1-platform/core/permission.service.js';
 import { inScope, ScopeService, type UserScope } from '../m1-platform/core/scope.service.js';
@@ -42,6 +47,8 @@ import {
   type EquipmentRow,
 } from './equipment-dto.js';
 import { equipment, equipmentContacts, equipmentModules } from './schema.js';
+
+const EQUIPMENT_EXPORT_AUDIT_ENTITY = 'equipment_export';
 
 const EQUIPMENT_LOG_ENTITIES = ['equipment', 'equipment_module', 'equipment_contact'] as const;
 
@@ -81,6 +88,7 @@ export class EquipmentService {
     private readonly permissionService: PermissionService,
     private readonly catalogService: CatalogService,
     private readonly auditService: AuditService,
+    private readonly callerVerification: CallerVerificationService,
     private readonly stationsService: StationsService,
     private readonly customersService: CustomersService,
     private readonly branchesService: BranchesService,
@@ -180,8 +188,9 @@ export class EquipmentService {
     callerUserId: number,
     tx: Db,
     forUpdate = false,
+    prefetchedScope?: UserScope,
   ): Promise<{ row: EquipmentRow; callerScope: UserScope }> {
-    const callerScope = await this.scopeService.forUser(callerUserId, tx);
+    const callerScope = prefetchedScope ?? (await this.scopeService.forUser(callerUserId, tx));
     if (!callerScope.allStations && callerScope.stationIds.length === 0) {
       throw new ApiError(404, 'NOT_FOUND', 'Equipment not found');
     }
@@ -196,10 +205,18 @@ export class EquipmentService {
     return { row, callerScope };
   }
 
+  /** Station filter expanded to its whole subtree; null = no filter, [] = station does not exist. */
+  private async expandStationFilter(query: EquipmentFilterQuery, tx: Db): Promise<number[] | null> {
+    return query.station_id === undefined
+      ? null
+      : this.scopeService.expandStations([query.station_id], tx);
+  }
+
   private buildListConditions(
     query: EquipmentFilterQuery,
     callerScope: UserScope,
     lineMatchingTypes: string[] | null,
+    filterStationIds: number[] | null,
   ): SQL[] {
     const conditions: SQL[] = [];
     if (!callerScope.allStations) {
@@ -225,8 +242,9 @@ export class EquipmentService {
       conditions.push(inArray(equipment.equipment_type, lineMatchingTypes));
     }
 
-    if (query.station_id !== undefined) {
-      conditions.push(eq(equipment.station_id, query.station_id));
+    // An empty list must still be pushed: inArray(col, []) compiles to `false` (0 rows).
+    if (filterStationIds !== null) {
+      conditions.push(inArray(equipment.station_id, filterStationIds));
     }
 
     if (query.customer_id !== undefined) {
@@ -314,7 +332,13 @@ export class EquipmentService {
           return { rows: [], refs: emptyRefs, canViewSensitive };
         }
 
-        const conditions = this.buildListConditions(query, callerScope, lineMatchingTypes);
+        const filterStationIds = await this.expandStationFilter(query, tx);
+        const conditions = this.buildListConditions(
+          query,
+          callerScope,
+          lineMatchingTypes,
+          filterStationIds,
+        );
         const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
         const [countRow] = await tx
@@ -395,7 +419,13 @@ export class EquipmentService {
           return { total: 0, items: [] };
         }
 
-        const conditions = this.buildListConditions(query, callerScope, lineMatchingTypes);
+        const filterStationIds = await this.expandStationFilter(query, tx);
+        const conditions = this.buildListConditions(
+          query,
+          callerScope,
+          lineMatchingTypes,
+          filterStationIds,
+        );
         const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
         const [countRow] = await tx
@@ -540,11 +570,12 @@ export class EquipmentService {
   /**
    * Low-level pre-validated update for bulk import inside an already-locked transaction.
    * Caller must hold `FOR UPDATE` on `existing` and have validated scope, refs, and catalog codes.
+   * A file has no `base_version` to check, but a real change still bumps `version`.
    */
   async updateRowInTx(
     tx: Db,
     existing: EquipmentRow,
-    input: UpdateEquipmentInput,
+    input: CreateEquipmentInput,
     caller: WriteCaller,
     opts: { canViewSensitive: boolean },
   ): Promise<{ row: EquipmentRow; auditRows: AuditRow[] }> {
@@ -657,6 +688,7 @@ export class EquipmentService {
           sales_price: nextSalesPrice,
           settlement_price: nextSettlementPrice,
           cost_price: nextCostPrice,
+          version: existing.version + 1,
           updated_at: now,
           updated_by: caller.userId,
         })
@@ -683,7 +715,10 @@ export class EquipmentService {
     tx: Db,
     input: CreateEquipmentInput,
     caller: WriteCaller,
-    opts?: { equipmentLinesByTypeLower?: ReadonlyMap<string, string | null> },
+    opts?: {
+      equipmentLinesByTypeLower?: ReadonlyMap<string, string | null>;
+      verified?: VerifiedWriterCaller;
+    },
   ): Promise<EquipmentDetailDto> {
     const equipmentLinesByTypeLower =
       opts?.equipmentLinesByTypeLower ??
@@ -694,8 +729,11 @@ export class EquipmentService {
         ]),
       );
 
-    const callerPerms = await this.permissionService.permissionsOf(caller.userId, tx);
-    const callerScope = await this.scopeService.forUser(caller.userId, tx);
+    const callerPerms =
+      opts?.verified?.callerPermissions ??
+      (await this.permissionService.permissionsOf(caller.userId, tx));
+    const callerScope =
+      opts?.verified?.callerScope ?? (await this.scopeService.forUser(caller.userId, tx));
 
     const canViewSensitive = this.canViewSensitive(caller, callerPerms);
     if (!canViewSensitive && hasAnySensitiveFieldInInput(input)) {
@@ -831,9 +869,14 @@ export class EquipmentService {
   async create(input: CreateEquipmentInput, caller: WriteCaller): Promise<EquipmentDetailDto> {
     const equipmentLinesByTypeLower = await this.loadEquipmentLineMap();
 
-    return this.db.transaction(async (tx) =>
-      this.createInTx(tx, input, caller, { equipmentLinesByTypeLower }),
-    );
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      const verified = await this.callerVerification.verifyWriterInTx(
+        tx,
+        caller,
+        'equipment.manage',
+      );
+      return this.createInTx(tx, input, caller, { equipmentLinesByTypeLower, verified });
+    });
   }
 
   async updateInTx(
@@ -841,7 +884,10 @@ export class EquipmentService {
     id: number,
     input: UpdateEquipmentInput,
     caller: WriteCaller,
-    opts?: { equipmentLinesByTypeLower?: ReadonlyMap<string, string | null> },
+    opts?: {
+      equipmentLinesByTypeLower?: ReadonlyMap<string, string | null>;
+      verified?: VerifiedWriterCaller;
+    },
   ): Promise<EquipmentDetailDto> {
     const equipmentLinesByTypeLower =
       opts?.equipmentLinesByTypeLower ??
@@ -852,7 +898,9 @@ export class EquipmentService {
         ]),
       );
 
-    const callerPerms = await this.permissionService.permissionsOf(caller.userId, tx);
+    const callerPerms =
+      opts?.verified?.callerPermissions ??
+      (await this.permissionService.permissionsOf(caller.userId, tx));
     const canViewSensitive = this.canViewSensitive(caller, callerPerms);
 
     if (!canViewSensitive && hasAnySensitiveFieldInInput(input)) {
@@ -868,7 +916,9 @@ export class EquipmentService {
       caller.userId,
       tx,
       true,
+      opts?.verified?.callerScope,
     );
+    assertBaseVersion('Equipment', input.base_version, existing.version);
 
     // Check new station_id existence + scope BEFORE other business rules (Task 7).
     if (input.station_id !== existing.station_id) {
@@ -904,7 +954,8 @@ export class EquipmentService {
       throw new ApiError(422, 'BRANCH_NOT_OF_CUSTOMER', 'Branch does not belong to customer');
     }
 
-    if (input.sla_level_id !== null) {
+    // An inactive level may stay on the machine; it only cannot be newly assigned (#166).
+    if (input.sla_level_id !== null && input.sla_level_id !== existing.sla_level_id) {
       const slaLevel = await this.slaLevelsService.findById(input.sla_level_id, tx);
       if (!slaLevel || !slaLevel.active) {
         throw new ApiError(422, 'SLA_LEVEL_INVALID', 'SLA level does not exist or is inactive');
@@ -941,13 +992,16 @@ export class EquipmentService {
           })
         : null;
 
-    // Sensitive fields: Điểm 2 (preserve when caller lacks view_sensitive) & Điểm 3 (full replacement for view_sensitive, except bios_password omitted = preserve).
-    const nextListPrice = canViewSensitive ? (input.list_price ?? null) : existing.list_price;
-    const nextSalesPrice = canViewSensitive ? (input.sales_price ?? null) : existing.sales_price;
-    const nextSettlementPrice = canViewSensitive
-      ? (input.settlement_price ?? null)
-      : existing.settlement_price;
-    const nextCostPrice = canViewSensitive ? (input.cost_price ?? null) : existing.cost_price;
+    // Unlike the other optional fields, an omitted price or BIOS password keeps the stored value;
+    // only an explicit null clears it (#166).
+    const nextPrice = (field: (typeof EQUIPMENT_SENSITIVE_FIELDS)[number]): number | null => {
+      const sent = input[field];
+      return canViewSensitive && sent !== undefined ? sent : existing[field];
+    };
+    const nextListPrice = nextPrice('list_price');
+    const nextSalesPrice = nextPrice('sales_price');
+    const nextSettlementPrice = nextPrice('settlement_price');
+    const nextCostPrice = nextPrice('cost_price');
 
     let nextBiosPasswordEnc = existing.bios_password_enc;
     let biosChanged = false;
@@ -1044,6 +1098,7 @@ export class EquipmentService {
           sales_price: nextSalesPrice,
           settlement_price: nextSettlementPrice,
           cost_price: nextCostPrice,
+          version: existing.version + 1,
           updated_at: now,
           updated_by: caller.userId,
         })
@@ -1077,9 +1132,66 @@ export class EquipmentService {
   ): Promise<EquipmentDetailDto> {
     const equipmentLinesByTypeLower = await this.loadEquipmentLineMap();
 
-    return this.db.transaction(async (tx) =>
-      this.updateInTx(tx, id, input, caller, { equipmentLinesByTypeLower }),
-    );
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      const verified = await this.callerVerification.verifyWriterInTx(
+        tx,
+        caller,
+        'equipment.manage',
+      );
+      return this.updateInTx(tx, id, input, caller, { equipmentLinesByTypeLower, verified });
+    });
+  }
+
+  /**
+   * Kiểm lại phiên, quyền và phạm vi trạm sau khi dựng xong tệp xuất, ngay trước khi trả (#183).
+   * So theo trạm của từng máy trong tệp (`stationIds`): phạm vi đổi mà mọi máy vẫn thuộc phạm vi thì vẫn trả tệp.
+   *
+   * Tệp có cột giá thì ghi thêm một dòng nhật ký (#171). Chỉ ghi số dòng và bộ lọc, không ghi giá.
+   * `entity` riêng vì một lần xuất gồm nhiều máy, không lọc được theo trạm của từng máy.
+   */
+  async confirmExport(
+    {
+      query,
+      stationIds,
+      rowCount,
+      hasPrices,
+    }: {
+      query: EquipmentFilterQuery;
+      stationIds: readonly number[];
+      rowCount: number;
+      hasPrices: boolean;
+    },
+    caller: WriteCaller,
+  ): Promise<void> {
+    await this.callerVerification.runAdminTx(this.db, async (tx) => {
+      const { callerPermissions, callerScope } = await this.callerVerification.verifyWriterInTx(
+        tx,
+        caller,
+        'equipment.view',
+      );
+      if (hasPrices && !this.canViewSensitive(caller, callerPermissions)) {
+        throw new ApiError(403, 'FORBIDDEN', 'Insufficient permissions');
+      }
+      if ([...new Set(stationIds)].some((stationId) => !inScope(callerScope, stationId))) {
+        throw new ApiError(
+          409,
+          'EXPORT_SCOPE_CHANGED',
+          'Station scope changed while the export was being generated',
+        );
+      }
+      if (!hasPrices) {
+        return;
+      }
+      await this.auditService.write(tx, caller.actor, [
+        {
+          entity: EQUIPMENT_EXPORT_AUDIT_ENTITY,
+          entity_id: String(caller.userId),
+          field: 'PRICE_EXPORTED',
+          old_value: null,
+          new_value: JSON.stringify({ rows: rowCount, filters: query }),
+        },
+      ]);
+    });
   }
 
   async getBiosPassword(id: number, caller: WriteCaller): Promise<EquipmentBiosPasswordDto> {
@@ -1087,8 +1199,19 @@ export class EquipmentService {
       throw new ApiError(403, 'FORBIDDEN', 'BIOS password is not accessible from the mobile app');
     }
 
-    return this.db.transaction(async (tx) => {
-      const { row } = await this.requireScopedEquipment(id, caller.userId, tx);
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      const verified = await this.callerVerification.verifyWriterInTx(
+        tx,
+        caller,
+        'equipment.view_sensitive',
+      );
+      const { row } = await this.requireScopedEquipment(
+        id,
+        caller.userId,
+        tx,
+        false,
+        verified.callerScope,
+      );
 
       const biosPassword =
         row.bios_password_enc !== null
@@ -1141,8 +1264,24 @@ export class EquipmentService {
   ): Promise<ContactDto[]> {
     const nextIds = Array.from(new Set(input.contact_ids)).sort((a, b) => a - b);
 
-    return this.db.transaction(async (tx) => {
-      const { row: existing } = await this.requireScopedEquipment(id, caller.userId, tx, true);
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      const verified = await this.callerVerification.verifyWriterInTx(tx, caller, 'contact.manage');
+      const { row: existing } = await this.requireScopedEquipment(
+        id,
+        caller.userId,
+        tx,
+        true,
+        verified.callerScope,
+      );
+
+      const currentRows = await tx
+        .select({ contact_id: equipmentContacts.contact_id })
+        .from(equipmentContacts)
+        .where(eq(equipmentContacts.equipment_id, id))
+        .orderBy(asc(equipmentContacts.contact_id));
+
+      const currentIds = currentRows.map((r) => r.contact_id);
+      assertBaseIdSet('Equipment contacts', input.base_contact_ids, currentIds);
 
       if (
         nextIds.length > 0 &&
@@ -1155,13 +1294,6 @@ export class EquipmentService {
         );
       }
 
-      const currentRows = await tx
-        .select({ contact_id: equipmentContacts.contact_id })
-        .from(equipmentContacts)
-        .where(eq(equipmentContacts.equipment_id, id))
-        .orderBy(asc(equipmentContacts.contact_id));
-
-      const currentIds = currentRows.map((r) => r.contact_id);
       const currentSet = new Set(currentIds);
       const nextSet = new Set(nextIds);
 

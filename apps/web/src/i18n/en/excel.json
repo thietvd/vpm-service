@@ -1,0 +1,171 @@
+{
+  "title": "Import equipment",
+  "subtitle": "Import equipment, modules and contacts from an Excel file. Always run a check before importing.",
+  "kind": {
+    "label": "Data type",
+    "equipment": "Equipment",
+    "modules": "Modules",
+    "contacts": "Contacts",
+    "hint": {
+      "equipment": "Empty cells keep the current value. Cells with a value overwrite it.",
+      "modules": "Importing modules replaces the whole module configuration of every machine in the file. Put all modules of each machine in the same file.",
+      "contacts": "Contacts already linked to a machine are kept. Only new links are added."
+    },
+    "textHint": "Code columns must use the Text format in Excel to keep leading zeros."
+  },
+  "template": {
+    "download": "Download template"
+  },
+  "file": {
+    "label": "Excel file",
+    "placeholder": "Choose an .xlsx file",
+    "clear": "Clear file",
+    "description": "Up to 10 MB and 20,000 rows.",
+    "problem": {
+      "extension": "Only .xlsx files are accepted.",
+      "size": "The file is larger than 10 MB.",
+      "empty": "The file is empty."
+    },
+    "sensitiveHint": "You are not allowed to import prices or BIOS passwords. A file with those column headers is rejected, even if the columns are empty."
+  },
+  "mode": {
+    "label": "When a row has errors",
+    "ALL_OR_NOTHING": "Stop and import nothing",
+    "ALL_OR_NOTHING_hint": "All errors must be fixed before importing.",
+    "VALID_ONLY": "Skip rows with errors and import the rest",
+    "VALID_ONLY_hint": "For modules, one invalid row skips the whole machine."
+  },
+  "branches": {
+    "label": "Create missing branches",
+    "description": "When off, rows with a branch that does not exist yet are reported as errors."
+  },
+  "actions": {
+    "check": "Run check",
+    "commit": "Import",
+    "viewList": "View equipment list",
+    "again": "Run the check again to import more."
+  },
+  "blocked": {
+    "noRows": "The file has no data rows.",
+    "noValidRows": "There are no valid rows to import.",
+    "hasErrors": "Some rows have errors. Fix the file and run the check again, or choose to skip rows with errors."
+  },
+  "previous": {
+    "running": "The previous import is still running. Wait for it to finish.",
+    "done": "The previous import ended after you left this page. Check the equipment list and the audit log to see whether the data was saved.",
+    "acknowledge": "Got it"
+  },
+  "result": {
+    "checkTitle": "Check result",
+    "checkNote": "Nothing has been saved.",
+    "complete": "Import finished.",
+    "partial": "Partly imported. Rows with errors were skipped.",
+    "nothing": "No rows were saved.",
+    "total_rows": "Total rows",
+    "valid_rows": "Valid rows",
+    "imported_rows": "Saved rows",
+    "created": {
+      "equipment": "Machines created",
+      "modules": "Modules created",
+      "contacts": "Contacts created"
+    },
+    "updated": "Machines updated",
+    "branchesPlanned": "Branches to be created ({{total}})",
+    "branchesCreated": "Branches created ({{total}})",
+    "branchItem": "{{customer}} – {{branch}}",
+    "errors": "Rows with errors ({{total}})",
+    "warnings": "Warnings ({{total}})",
+    "warningsHint": "Warnings do not block the import. The first value in the file is used.",
+    "errorsPages": "Error list pages",
+    "warningsPages": "Warning list pages"
+  },
+  "confirm": {
+    "title": "Confirm import",
+    "submit": "Import",
+    "cancel": "Back",
+    "file": "File",
+    "kind": "Data type",
+    "mode": "When a row has errors",
+    "branches": "Create missing branches",
+    "branchesOn": "On, {{total}} expected",
+    "branchesOff": "Off",
+    "rows": "Rows to import",
+    "skipped": "Rows skipped",
+    "equipmentWarning": "Cells with a value overwrite the machine's current information, including changes others have just made. Empty cells overwrite nothing.",
+    "modulesWarning": "The whole module configuration of every machine in the file will be replaced, including what others have just imported. Modules not in the file will be lost. Empty cells in the file become empty.",
+    "modulesAck": "I have included all modules of each machine",
+    "contactsNote": "Contacts already linked to a machine are kept. Only new links are added."
+  },
+  "errors": {
+    "read": "The file could not be read. It may have been changed, renamed or deleted. Choose the file again.",
+    "previousBusy": "Another import of yours has not finished. Wait and try again.",
+    "tooLarge": "The file is larger than 10 MB. Split it and try again.",
+    "busy": "The system is processing files for other users. Try again shortly.",
+    "forbiddenEquipment": "This file cannot be imported. It has price or BIOS password columns you are not allowed to use, or your permissions have just changed.",
+    "missingColumns": "The file is missing required columns: {{columns}}.",
+    "duplicateColumn": "Column {{column}} appears more than once in the file.",
+    "unreadable": "The file could not be read. It must be a valid .xlsx file with at most 20,000 rows.",
+    "unknownOutcome": "The connection was lost during the import, so it is unclear whether data was saved. Check the equipment list and the audit log before importing again."
+  },
+  "columns": {
+    "equipment": {
+      "serial_no": "Số seri (S/N)",
+      "terminal_no": "Mã máy (Terminal No.)",
+      "equipment_type": "Loại thiết bị",
+      "model": "Model",
+      "manufacturer": "Hãng sản xuất",
+      "distributor": "Nhà phân phối",
+      "customer_name": "Khách hàng",
+      "branch_name": "Chi nhánh",
+      "branch_address": "Địa chỉ chi nhánh",
+      "branch_type": "Loại chi nhánh",
+      "station_name": "Trạm dịch vụ",
+      "equipment_status": "Trạng thái thiết bị",
+      "service_status": "Trạng thái dịch vụ",
+      "sla_level_name": "Mức SLA",
+      "contract_no": "Số hợp đồng",
+      "install_date": "Ngày lắp đặt",
+      "service_date": "Ngày dịch vụ",
+      "relocation_date": "Ngày di dời",
+      "manufacture_date": "Ngày sản xuất",
+      "ship_date": "Ngày xuất xưởng",
+      "warranty_start": "Ngày bắt đầu bảo hành",
+      "warranty_end": "Ngày kết thúc bảo hành",
+      "software_version": "Phiên bản phần mềm",
+      "firmware_version": "Phiên bản firmware",
+      "os": "Hệ điều hành",
+      "os_version": "Phiên bản hệ điều hành",
+      "note": "Ghi chú",
+      "bios_password": "Mật khẩu BIOS",
+      "list_price": "Giá niêm yết",
+      "sales_price": "Giá bán",
+      "settlement_price": "Giá quyết toán",
+      "cost_price": "Giá vốn"
+    },
+    "modules": {
+      "equipment_serial_no": "Số seri thiết bị",
+      "sparepart_code": "Mã linh kiện",
+      "serial_no": "Số seri module",
+      "description": "Mô tả",
+      "brand": "Hãng",
+      "model_type": "Loại module",
+      "factory_serial_no": "Số seri nhà máy",
+      "hardware_version": "Phiên bản phần cứng",
+      "software_version": "Phiên bản phần mềm",
+      "made_date": "Ngày sản xuất",
+      "warranty_start": "Ngày bắt đầu bảo hành",
+      "warranty_end": "Ngày kết thúc bảo hành"
+    },
+    "contacts": {
+      "equipment_serial_no": "Số seri thiết bị",
+      "name": "Họ tên",
+      "gender": "Giới tính",
+      "title": "Chức danh",
+      "duty": "Nhiệm vụ",
+      "office_phone": "SĐT cơ quan",
+      "mobile_phone": "SĐT di động",
+      "home_phone": "SĐT nhà riêng",
+      "email": "Email"
+    }
+  }
+}

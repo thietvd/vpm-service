@@ -1,0 +1,145 @@
+{
+  "stations": {
+    "title": "Service stations",
+    "subtitle": "Manage the parent-child station hierarchy and service coverage.",
+    "treeAriaLabel": "Service station tree",
+    "summaryCount": "Total {{count}} stations",
+    "scopeRootBadge": "Scope root",
+    "types": {
+      "OPT": "Operations team (OPT)",
+      "BRANCH": "Branch (BRANCH)"
+    },
+    "status": {
+      "active": "Active",
+      "inactive": "Inactive"
+    },
+    "filters": {
+      "searchLabel": "Search stations",
+      "searchPlaceholder": "Station name, province, city",
+      "clearSearch": "Clear station search",
+      "expandAll": "Expand all",
+      "collapseAll": "Collapse all"
+    },
+    "actions": {
+      "addRoot": "Add root station",
+      "addChild": "Add child",
+      "addChildOf": "Add child station under {{name}}",
+      "edit": "Edit",
+      "editStation": "Edit station {{name}}",
+      "expandBranch": "Expand branch {{name}}",
+      "collapseBranch": "Collapse branch {{name}}",
+      "save": "Save",
+      "saving": "Saving...",
+      "cancel": "Cancel",
+      "retryReload": "Reload",
+      "retrySession": "Retry session refresh"
+    },
+    "empty": {
+      "noStations": "No service stations are available in your scope.",
+      "noSearchMatches": "No stations matched your search query."
+    },
+    "notices": {
+      "saved": "Saved station \"{{name}}\".",
+      "savedReloadFailed": "Saved station \"{{name}}\", but the station list could not be reloaded.",
+      "savedSessionFailed": "Saved station \"{{name}}\", but the session could not be refreshed."
+    },
+    "form": {
+      "createRootTitle": "Add root station",
+      "createChildTitle": "Add child station",
+      "editTitle": "Edit service station",
+      "parent": "Parent station",
+      "parentRoot": "None (Root station)",
+      "parentOutsideScope": "Parent outside scope (#{{id}})",
+      "parentOutsideScopeHint": "Keep this selection to preserve the current parent station outside your scope.",
+      "name": "Station name",
+      "namePlaceholder": "Enter service station name",
+      "nameRequired": "Please enter a station name.",
+      "type": "Station type",
+      "province": "Province",
+      "provincePlaceholder": "Enter province (optional)",
+      "city": "City",
+      "cityPlaceholder": "Enter city (optional)",
+      "active": "Active"
+    }
+  },
+  "teams": {
+    "title": "Technician teams",
+    "subtitle": "Manage technician teams by service station, team lead, and members.",
+    "summaryCount_one": "Total {{count}} team",
+    "summaryCount_other": "Total {{count}} teams",
+    "emptyValue": "—",
+    "memberCount_one": "{{count}} member",
+    "memberCount_other": "{{count}} members",
+    "status": {
+      "active": "Active",
+      "inactive": "Inactive"
+    },
+    "columns": {
+      "name": "Team name",
+      "station": "Station",
+      "lead": "Team lead",
+      "members": "Members",
+      "active": "Status",
+      "updated_at": "Updated at",
+      "actions": "Actions"
+    },
+    "filters": {
+      "stationLabel": "Filter by station",
+      "allStations": "All stations in scope",
+      "clearStation": "Clear station filter"
+    },
+    "actions": {
+      "create": "Create team",
+      "edit": "Edit",
+      "editTeam": "Edit team {{name}}",
+      "save": "Save",
+      "saving": "Saving...",
+      "cancel": "Cancel",
+      "retryReload": "Reload",
+      "retrySession": "Retry session refresh",
+      "reloadCandidates": "Reload candidates",
+      "clearMembers": "Clear selection"
+    },
+    "empty": {
+      "noTeams": "No technician teams are available in your scope.",
+      "noTeamsForStation": "No technician teams exist for the selected station."
+    },
+    "notices": {
+      "saved": "Saved team \"{{name}}\".",
+      "savedGeneric": "Saved technician team.",
+      "savedReloadFailed": "Saved team \"{{name}}\", but the team list could not be reloaded.",
+      "savedReloadFailedGeneric": "Saved team, but the team list could not be reloaded.",
+      "savedSessionFailed": "Saved team \"{{name}}\", but the session could not be refreshed.",
+      "savedSessionFailedGeneric": "Saved team, but the session could not be refreshed.",
+      "createdWithoutMembers": "Created team \"{{name}}\", but members could not be added yet. Review the error and save again to update members."
+    },
+    "form": {
+      "createTitle": "Create technician team",
+      "editTitle": "Edit technician team",
+      "continueMembersTitle": "Update team members",
+      "station": "Service station",
+      "stationPlaceholder": "Select a service station",
+      "stationRequired": "Please select a service station.",
+      "name": "Team name",
+      "namePlaceholder": "Enter technician team name",
+      "nameRequired": "Please enter a team name.",
+      "lead": "Team lead",
+      "leadPlaceholder": "Select a team lead (Team Lead role)",
+      "leadSelectStationFirst": "Select a service station first to load candidates.",
+      "leadLoading": "Loading team lead candidates...",
+      "leadEmpty": "No eligible Team Lead candidates are available at this station.",
+      "leadRequired": "Please select a team lead.",
+      "members": "Technician members",
+      "membersHint": "Select technicians within this station scope. Leave empty to create an empty team or remove all members.",
+      "membersSelectStationFirst": "Select a service station first to select members.",
+      "membersLoading": "Loading candidates...",
+      "membersLoadError": "Could not load candidates for the selected station.",
+      "membersEmpty": "No candidates are available in this station scope.",
+      "candidatesNotReady": "Reload candidates before saving.",
+      "membersNotReady": "Synchronizing the team's current member list. Wait for completion or reload before saving.",
+      "membersMaxExceeded": "A team can have at most {{max}} members.",
+      "memberInAnotherTeam": "In another team",
+      "active": "Active"
+    }
+  }
+}

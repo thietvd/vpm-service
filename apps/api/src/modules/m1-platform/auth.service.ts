@@ -9,7 +9,7 @@ import {
 } from '@vpm/shared';
 import { eq } from 'drizzle-orm';
 import { ApiError } from '../../common/errors.js';
-import type { AuditActor, AuditSource } from '../../common/request-context.js';
+import type { AuditActor, ClientType } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
 import { auditDiff } from './core/audit-diff.js';
@@ -68,7 +68,7 @@ export interface LoginRequestMeta {
   ip: string | null;
   userAgent: string | null;
   oldSessionToken: string | undefined;
-  source: AuditSource;
+  source: ClientType;
 }
 
 @Injectable()
@@ -111,9 +111,7 @@ export class AuthService implements OnModuleInit {
     const now = new Date();
     if (user.locked_until !== null && user.locked_until.getTime() > now.getTime()) {
       await verifyPassword(user.password_hash, input.password);
-      throw new ApiError(401, 'ACCOUNT_LOCKED', 'Account is temporarily locked', {
-        locked_until: user.locked_until,
-      });
+      throw new ApiError(401, 'INVALID_CREDENTIALS', 'Invalid username or password');
     }
 
     const passwordOk = await verifyPassword(user.password_hash, input.password);
@@ -124,14 +122,14 @@ export class AuthService implements OnModuleInit {
         this.settingsService.get('auth.lockout_minutes'),
       ]);
 
-      const failOutcome = await this.db.transaction(async (tx) => {
+      await this.db.transaction(async (tx) => {
         const [fresh] = await tx.select().from(users).where(eq(users.id, user.id)).for('update');
         if (!fresh) {
-          return { kind: 'invalid' as const };
+          return;
         }
         const txNow = new Date();
         if (fresh.locked_until !== null && fresh.locked_until.getTime() > txNow.getTime()) {
-          return { kind: 'locked' as const, lockedUntil: fresh.locked_until };
+          return;
         }
 
         const nextCount = fresh.failed_login_count + 1;
@@ -156,7 +154,7 @@ export class AuthService implements OnModuleInit {
               new_value: toVnIso(lockedUntil),
             },
           ]);
-          return { kind: 'locked' as const, lockedUntil };
+          return;
         }
 
         await tx
@@ -178,15 +176,8 @@ export class AuthService implements OnModuleInit {
             new_value: String(nextCount),
           },
         ]);
-
-        return { kind: 'invalid' as const };
       });
 
-      if (failOutcome.kind === 'locked') {
-        throw new ApiError(401, 'ACCOUNT_LOCKED', 'Account is temporarily locked', {
-          locked_until: failOutcome.lockedUntil,
-        });
-      }
       throw new ApiError(401, 'INVALID_CREDENTIALS', 'Invalid username or password');
     }
 
@@ -201,7 +192,7 @@ export class AuthService implements OnModuleInit {
       }
       const txNow = new Date();
       if (fresh.locked_until !== null && fresh.locked_until.getTime() > txNow.getTime()) {
-        return { kind: 'locked' as const, lockedUntil: fresh.locked_until };
+        return { kind: 'locked' as const };
       }
       if (fresh.locked) {
         return { kind: 'disabled' as const };
@@ -227,7 +218,13 @@ export class AuthService implements OnModuleInit {
         throw new Error('Failed to update user on login');
       }
 
-      const session = await this.sessionService.create(fresh.id, meta.ip, meta.userAgent, tx);
+      const session = await this.sessionService.create(
+        fresh.id,
+        meta.ip,
+        meta.userAgent,
+        meta.source,
+        tx,
+      );
 
       await this.auditService.write(tx, { userId: fresh.id, source: meta.source }, [
         {
@@ -248,15 +245,10 @@ export class AuthService implements OnModuleInit {
       };
     });
 
-    if (okOutcome.kind === 'locked') {
-      throw new ApiError(401, 'ACCOUNT_LOCKED', 'Account is temporarily locked', {
-        locked_until: okOutcome.lockedUntil,
-      });
-    }
     if (okOutcome.kind === 'disabled') {
       throw new ApiError(401, 'ACCOUNT_DISABLED', 'Account is disabled');
     }
-    if (okOutcome.kind === 'invalid') {
+    if (okOutcome.kind === 'locked' || okOutcome.kind === 'invalid') {
       throw new ApiError(401, 'INVALID_CREDENTIALS', 'Invalid username or password');
     }
 
@@ -495,6 +487,7 @@ export class AuthService implements OnModuleInit {
           email,
           phone,
           locale: input.locale,
+          version: before.version + 1,
           updated_at: now,
           updated_by: userId,
         })

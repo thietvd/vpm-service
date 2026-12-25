@@ -79,6 +79,7 @@ export function toEquipmentListItemDto(
     note: row.note,
     has_bios_password: row.bios_password_enc !== null,
     module_count: refs.moduleCounts?.get(row.id) ?? 0,
+    version: row.version,
     created_at: toVnIso(row.created_at),
     updated_at: toVnIso(row.updated_at),
   };

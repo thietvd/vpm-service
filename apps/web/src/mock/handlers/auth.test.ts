@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DEMO_PASSWORD } from '../db/accounts';
-import { mockDb } from '../db/store';
+import { DEMO_EQUIPMENT } from '../db/seed';
+import { MOCK_DB_KEY, mockDb } from '../db/store';
 import { server } from '../node';
 
 beforeAll(() => {
@@ -214,5 +215,137 @@ describe('MSW auth and CSRF handlers', () => {
     expect(switchRes.status).toBe(401);
     await expect(switchRes.json()).resolves.toMatchObject({ code: 'UNAUTHENTICATED' });
     expect(mockDb.load().session).toBeNull();
+  });
+
+  it('redacts manually entered ticket contact fields on logout while preserving tickets, seeded contacts, and simulated email contacts', async () => {
+    const loginRes = await fetch('http://localhost/api/v1/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'dieuphoi.mb', password: DEMO_PASSWORD }),
+    });
+    expect(loginRes.status).toBe(200);
+    const { user } = (await loginRes.json()) as { user: { csrf_token: string } };
+
+    const seededRes = await fetch('http://localhost/api/v1/tickets/1');
+    expect(seededRes.status).toBe(200);
+    const seededBefore = (await seededRes.json()) as {
+      contact_name: string | null;
+      contact_phone: string | null;
+    };
+
+    const simRes = await fetch('http://localhost/api/v1/__mock/emails/simulate', {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': user.csrf_token },
+    });
+    expect(simRes.status).toBe(200);
+    const simulated = (await simRes.json()) as { ticket_id: number };
+    const simDetailBefore = (await (
+      await fetch(`http://localhost/api/v1/tickets/${simulated.ticket_id}`)
+    ).json()) as { contact_name: string | null; contact_phone: string | null };
+
+    const typedNameWithPhone = 'Liên hệ gõ tay có số mẫu';
+    const typedPhone = '09xx xxx 888';
+    const typedNameNoPhone = 'Liên hệ gõ tay không số mẫu';
+
+    const createWithPhoneRes = await fetch('http://localhost/api/v1/tickets', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': user.csrf_token,
+        'Idempotency-Key': 'manual-contact-1',
+      },
+      body: JSON.stringify({
+        equipment_id: DEMO_EQUIPMENT.A_VTM,
+        ticket_type: 1,
+        source: 'MANUAL',
+        tower: 'LEFT',
+        contact_name: typedNameWithPhone,
+        contact_phone: typedPhone,
+        fault_description: 'Mô tả sự cố thử nghiệm liên hệ 1',
+      }),
+    });
+    expect(createWithPhoneRes.status).toBe(201);
+    const manualTicket1 = (await createWithPhoneRes.json()) as { id: number };
+
+    const createNoPhoneRes = await fetch('http://localhost/api/v1/tickets', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': user.csrf_token,
+        'Idempotency-Key': 'manual-contact-2',
+      },
+      body: JSON.stringify({
+        equipment_id: DEMO_EQUIPMENT.A_VTM,
+        ticket_type: 1,
+        source: 'PHONE',
+        tower: 'RIGHT',
+        contact_name: typedNameNoPhone,
+        contact_phone: null,
+        fault_description: 'Mô tả sự cố thử nghiệm liên hệ 2',
+      }),
+    });
+    expect(createNoPhoneRes.status).toBe(201);
+    const manualTicket2 = (await createNoPhoneRes.json()) as { id: number };
+
+    const rawBefore = localStorage.getItem(MOCK_DB_KEY) ?? '';
+    expect(rawBefore).toContain(typedNameWithPhone);
+    expect(rawBefore).toContain(typedPhone);
+    expect(rawBefore).toContain(typedNameNoPhone);
+
+    const logoutRes = await fetch('http://localhost/api/v1/auth/logout', {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': user.csrf_token },
+    });
+    expect(logoutRes.status).toBe(204);
+
+    // Raw localStorage must no longer contain any manually typed contact strings
+    const rawAfter = localStorage.getItem(MOCK_DB_KEY) ?? '';
+    expect(rawAfter).not.toContain(typedNameWithPhone);
+    expect(rawAfter).not.toContain(typedPhone);
+    expect(rawAfter).not.toContain(typedNameNoPhone);
+
+    // Log back in and verify tickets are kept with null contacts (UI shows "—"),
+    // while seeded and simulated-email contacts remain untouched.
+    const reloginRes = await fetch('http://localhost/api/v1/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'dieuphoi.mb', password: DEMO_PASSWORD }),
+    });
+    expect(reloginRes.status).toBe(200);
+
+    const t1After = (await (
+      await fetch(`http://localhost/api/v1/tickets/${manualTicket1.id}`)
+    ).json()) as {
+      contact_name: string | null;
+      contact_phone: string | null;
+      fault_description: string;
+    };
+    expect(t1After.fault_description).toBe('Mô tả sự cố thử nghiệm liên hệ 1');
+    expect(t1After.contact_name).toBeNull();
+    expect(t1After.contact_phone).toBeNull();
+
+    const t2After = (await (
+      await fetch(`http://localhost/api/v1/tickets/${manualTicket2.id}`)
+    ).json()) as {
+      contact_name: string | null;
+      contact_phone: string | null;
+      fault_description: string;
+    };
+    expect(t2After.fault_description).toBe('Mô tả sự cố thử nghiệm liên hệ 2');
+    expect(t2After.contact_name).toBeNull();
+    expect(t2After.contact_phone).toBeNull();
+
+    const seededAfter = (await (await fetch('http://localhost/api/v1/tickets/1')).json()) as {
+      contact_name: string | null;
+      contact_phone: string | null;
+    };
+    expect(seededAfter.contact_name).toBe(seededBefore.contact_name);
+    expect(seededAfter.contact_phone).toBe(seededBefore.contact_phone);
+
+    const simDetailAfter = (await (
+      await fetch(`http://localhost/api/v1/tickets/${simulated.ticket_id}`)
+    ).json()) as { contact_name: string | null; contact_phone: string | null };
+    expect(simDetailAfter.contact_name).toBe(simDetailBefore.contact_name);
+    expect(simDetailAfter.contact_phone).toBe(simDetailBefore.contact_phone);
   });
 });

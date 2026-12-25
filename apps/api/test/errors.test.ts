@@ -104,19 +104,23 @@ describe('ApiExceptionFilter and ZodValidationPipe', () => {
 
     const res = invokeFilter(queryErr, logger);
     expect(res.status).toBe(500);
-    expect(res.body).toEqual({
-      code: 'INTERNAL_ERROR',
-      message: 'Internal server error',
-    });
-    expect(res.body).not.toHaveProperty('stack');
+    const bodyObj = res.body as Record<string, unknown> | null;
+    expect(
+      bodyObj !== null &&
+        typeof bodyObj === 'object' &&
+        Object.keys(bodyObj).length === 2 &&
+        bodyObj['code'] === 'INTERNAL_ERROR' &&
+        bodyObj['message'] === 'Internal server error',
+    ).toBe(true);
+    expect(bodyObj !== null && typeof bodyObj === 'object' && 'stack' in bodyObj).toBe(false);
 
     const logged = lines.join('\n');
-    expect(logged).not.toContain('s3cr3t-token');
-    expect(logged).not.toContain('params:');
-    expect(logged).not.toContain('invalid input syntax');
-    expect(logged).toContain('SELECT * FROM "user" WHERE id = $1');
-    expect(logged).toContain('22P02');
-    expect(logged).toContain('audit_log_source_check');
+    expect(logged.includes('s3cr3t-token')).toBe(false);
+    expect(logged.includes('params:')).toBe(false);
+    expect(logged.includes('invalid input syntax')).toBe(false);
+    expect(logged.includes('SELECT * FROM "user" WHERE id = $1')).toBe(true);
+    expect(logged.includes('22P02')).toBe(true);
+    expect(logged.includes('audit_log_source_check')).toBe(true);
   });
 
   it('maps Nest HttpExceptions and body-parser errors to fixed safe messages', () => {
@@ -180,7 +184,7 @@ describe('ApiExceptionFilter and ZodValidationPipe', () => {
     const res = invokeFilter(caught);
     expect(res.status).toBe(400);
     const serialized = JSON.stringify(res.body);
-    expect(serialized).not.toContain('a.b@example.com');
+    expect(serialized.includes('a.b@example.com')).toBe(false);
     const body = res.body as { code: string; details?: { issues?: unknown[] } };
     expect(body.code).toBe('VALIDATION_FAILED');
     expect(Array.isArray(body.details?.issues)).toBe(true);
@@ -202,18 +206,20 @@ describe('ApiExceptionFilter and ZodValidationPipe', () => {
     const res = invokeFilter(caught);
     expect(res.status).toBe(400);
     const serialized = JSON.stringify(res.body);
-    expect(serialized).not.toContain(hugeUnknownKey);
-    expect(res.body).toMatchObject({
-      code: 'VALIDATION_FAILED',
-      details: {
-        issues: [
-          expect.objectContaining({
-            code: 'unrecognized_keys',
-            unrecognized_key_count: 1,
-          }),
-        ],
-      },
-    });
+    expect(serialized.includes(hugeUnknownKey)).toBe(false);
+    const bodyObj = res.body as {
+      code?: unknown;
+      details?: { issues?: unknown };
+    } | null;
+    const issues = bodyObj?.details?.issues;
+    const firstIssue = Array.isArray(issues) ? (issues[0] as Record<string, unknown>) : undefined;
+    expect(
+      bodyObj?.code === 'VALIDATION_FAILED' &&
+        Array.isArray(issues) &&
+        issues.length === 1 &&
+        firstIssue?.['code'] === 'unrecognized_keys' &&
+        firstIssue?.['unrecognized_key_count'] === 1,
+    ).toBe(true);
   });
 
   it('does not leak partial email or phone straddling the 2000-char truncation point in 404 NotFoundException', () => {
@@ -224,9 +230,9 @@ describe('ApiExceptionFilter and ZodValidationPipe', () => {
     const bodyEmail = resEmail.body as { code: string; message: string };
     expect(bodyEmail.code).toBe('NOT_FOUND');
     expect(bodyEmail.message.endsWith('…[truncated]')).toBe(true);
-    expect(bodyEmail.message).not.toContain('user.test');
-    expect(bodyEmail.message).not.toContain('example');
-    expect(bodyEmail.message).not.toContain('@');
+    expect(bodyEmail.message.includes('user.test')).toBe(false);
+    expect(bodyEmail.message.includes('example')).toBe(false);
+    expect(bodyEmail.message.includes('@')).toBe(false);
 
     const urlWithPhone = `${prefix}${'a'.repeat(2000 - prefix.length - 6)}/0900001234/tail`;
     const resPhone = invokeFilter(new NotFoundException(urlWithPhone));
@@ -234,9 +240,9 @@ describe('ApiExceptionFilter and ZodValidationPipe', () => {
     const bodyPhone = resPhone.body as { code: string; message: string };
     expect(bodyPhone.code).toBe('NOT_FOUND');
     expect(bodyPhone.message.endsWith('…[truncated]')).toBe(true);
-    expect(bodyPhone.message).not.toContain('0900');
-    expect(bodyPhone.message).not.toContain('9000');
-    expect(bodyPhone.message).not.toContain('0000');
-    expect(bodyPhone.message).not.toContain('1234');
+    expect(bodyPhone.message.includes('0900')).toBe(false);
+    expect(bodyPhone.message.includes('9000')).toBe(false);
+    expect(bodyPhone.message.includes('0000')).toBe(false);
+    expect(bodyPhone.message.includes('1234')).toBe(false);
   });
 });

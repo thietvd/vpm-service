@@ -1,0 +1,87 @@
+{
+  "readOnlyBadge": "Demo – read-only",
+  "statusActive": "Active",
+  "statusInactive": "Inactive",
+  "statusLocked": "Locked",
+  "pagination": {
+    "first": "First page",
+    "previous": "Previous page",
+    "next": "Next page",
+    "last": "Last page",
+    "page": "Page {{page}}"
+  },
+  "customers": {
+    "title": "Customers",
+    "total": "Total: {{total}} customers",
+    "empty": "No customer data available.",
+    "columns": {
+      "name": "Customer name",
+      "alias": "Alias",
+      "level": "Customer level",
+      "status": "Status"
+    },
+    "levels": {
+      "VIP": "VIP",
+      "MEDIUM": "Medium",
+      "NORMAL": "Normal"
+    }
+  },
+  "equipment": {
+    "title": "Equipment",
+    "total": "Total: {{total}} equipment",
+    "empty": "No equipment data available.",
+    "columns": {
+      "serialNo": "Serial No.",
+      "terminalNo": "Terminal ID",
+      "equipmentType": "Equipment type",
+      "model": "Model",
+      "customer": "Customer",
+      "branch": "Branch",
+      "station": "Station",
+      "warrantyEnd": "Warranty end"
+    }
+  },
+  "reports": {
+    "title": "Ticket reports",
+    "total": "Total: {{total}} report rows",
+    "empty": "No report data available.",
+    "tatHours": "{{hours}} hrs",
+    "notCalculated": "Not calculated",
+    "columns": {
+      "ticketNo": "Ticket No.",
+      "status": "Status",
+      "customer": "Customer",
+      "branch": "Branch",
+      "equipment": "Equipment",
+      "callInTime": "Call-in time",
+      "commitTat": "Committed TAT",
+      "qualified": "SLA met"
+    }
+  },
+  "users": {
+    "title": "Users",
+    "total": "Total: {{total}} users",
+    "empty": "No user data available.",
+    "columns": {
+      "username": "Username",
+      "fullName": "Full name",
+      "email": "Email",
+      "roles": "Roles",
+      "stations": "Station scope",
+      "status": "Status"
+    }
+  },
+  "sla": {
+    "title": "SLA levels",
+    "total": "Total: {{total}} SLA levels",
+    "empty": "No SLA level data available.",
+    "tatHours": "{{hours}} hrs",
+    "notConfigured": "Not configured",
+    "columns": {
+      "name": "SLA level name",
+      "withoutPart": "TAT without part",
+      "withPart": "TAT with part",
+      "status": "Status"
+    }
+  }
+}

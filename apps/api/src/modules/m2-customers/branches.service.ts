@@ -7,13 +7,16 @@ import {
   type CreateBranchInput,
   type UpdateBranchInput,
 } from '@vpm/shared';
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { ApiError } from '../../common/errors.js';
+import { assertBaseVersion } from '../../common/record-version.js';
 import type { WriteCaller } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
+import { extractRows } from '../../db/pg-utils.js';
 import { auditDiff } from '../m1-platform/core/audit-diff.js';
 import { AuditService } from '../m1-platform/core/audit.service.js';
+import { CallerVerificationService } from '../m1-platform/core/caller-verification.service.js';
 import { CatalogService } from '../m1-platform/core/catalog.service.js';
 import { CustomersService } from './customers.service.js';
 import { branches } from './schema.js';
@@ -30,8 +33,34 @@ function toBranchDto(row: BranchRow): BranchDto {
     cit_company: row.cit_company,
     latitude: row.latitude,
     longitude: row.longitude,
+    version: row.version,
     created_at: toVnIso(row.created_at),
     updated_at: toVnIso(row.updated_at),
+  };
+}
+
+type Coordinates = Pick<BranchRow, 'latitude' | 'longitude'>;
+
+/**
+ * The coordinates as `numeric(9,6)` stores them. PostgreSQL does the rounding, because it rounds
+ * halves away from zero on the decimal value while JavaScript rounds the binary one.
+ */
+async function toStoredCoordinates(
+  tx: Pick<Db, 'execute'>,
+  { latitude, longitude }: Coordinates,
+): Promise<Coordinates> {
+  const [row] = extractRows<{ latitude: string | null; longitude: string | null }>(
+    await tx.execute(sql`
+      SELECT ${latitude === null ? null : String(latitude)}::numeric(9,6) AS latitude,
+             ${longitude === null ? null : String(longitude)}::numeric(9,6) AS longitude
+    `),
+  );
+  if (!row) {
+    throw new Error('Failed to round coordinates');
+  }
+  return {
+    latitude: row.latitude === null ? null : Number(row.latitude),
+    longitude: row.longitude === null ? null : Number(row.longitude),
   };
 }
 
@@ -42,6 +71,7 @@ export class BranchesService {
     private readonly customersService: CustomersService,
     private readonly catalogService: CatalogService,
     private readonly auditService: AuditService,
+    private readonly callerVerification: CallerVerificationService,
   ) {}
 
   async belongsTo(branchId: number, customerId: number, tx: Db = this.db): Promise<boolean> {
@@ -219,7 +249,10 @@ export class BranchesService {
     input: CreateBranchInput,
     caller: WriteCaller,
   ): Promise<BranchDto> {
-    return this.db.transaction(async (tx) => this.createInTx(tx, customerId, input, caller));
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      await this.callerVerification.verifyWriterInTx(tx, caller, 'customer.manage');
+      return this.createInTx(tx, customerId, input, caller);
+    });
   }
 
   async update(
@@ -228,7 +261,9 @@ export class BranchesService {
     input: UpdateBranchInput,
     caller: WriteCaller,
   ): Promise<BranchDto> {
-    return this.db.transaction(async (tx) => {
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      await this.callerVerification.verifyWriterInTx(tx, caller, 'customer.manage');
+
       const [existing] = await tx
         .select()
         .from(branches)
@@ -239,6 +274,7 @@ export class BranchesService {
       if (!existing) {
         throw new ApiError(404, 'NOT_FOUND', 'Branch not found');
       }
+      assertBaseVersion('Branch', input.base_version, existing.version);
 
       const canonicalType =
         input.type !== null
@@ -249,13 +285,14 @@ export class BranchesService {
             })
           : null;
 
+      const { latitude, longitude } = await toStoredCoordinates(tx, input);
       const unchanged =
         existing.name === input.name &&
         existing.address === input.address &&
         existing.type === canonicalType &&
         existing.cit_company === input.cit_company &&
-        existing.latitude === input.latitude &&
-        existing.longitude === input.longitude;
+        existing.latitude === latitude &&
+        existing.longitude === longitude;
 
       if (unchanged) {
         return toBranchDto(existing);
@@ -269,8 +306,9 @@ export class BranchesService {
           address: input.address,
           type: canonicalType,
           cit_company: input.cit_company,
-          latitude: input.latitude,
-          longitude: input.longitude,
+          latitude,
+          longitude,
+          version: existing.version + 1,
           updated_at: now,
           updated_by: caller.userId,
         })

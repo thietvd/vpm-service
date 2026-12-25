@@ -7,17 +7,19 @@ import {
   type SystemSettingsPatch,
   type SystemSettingsResponse,
 } from '@vpm/shared';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull, lt, ne } from 'drizzle-orm';
 import { sanitizeErrorDetails } from '../../../common/error.filter.js';
 import { ApiError } from '../../../common/errors.js';
 import type { AuditActor } from '../../../common/request-context.js';
 import type { Db } from '../../../db/client.js';
 import { DB } from '../../../db/db.module.js';
-import { systemSettings } from '../schema.js';
+import { systemSettings, userSessions } from '../schema.js';
 import { auditDiff, type AuditRow } from './audit-diff.js';
 import { AuditService } from './audit.service.js';
 
 const ORDERED_SETTING_KEYS = Object.keys(SYSTEM_SETTINGS) as SettingKey[];
+// Bù thời gian giao dịch khi đổi hạn nhàn rỗi; phiên sắp hết hạn trong 2 phút bị thu hồi sớm là chấp nhận được vì đổi cấu hình rất hiếm.
+const IDLE_REVOKE_GRACE_MS = 2 * 60 * 1000;
 
 @Injectable()
 export class SettingsService {
@@ -61,7 +63,7 @@ export class SettingsService {
     return result as SystemSettingsResponse;
   }
 
-  async setMany(actor: AuditActor, values: SystemSettingsPatch): Promise<void> {
+  private parseEntries(values: SystemSettingsPatch): Array<[SettingKey, unknown]> {
     const parsed = systemSettingsPatchSchema.safeParse(values);
     if (!parsed.success) {
       throw new ApiError(
@@ -79,72 +81,121 @@ export class SettingsService {
         entries.push([key, val]);
       }
     }
+    return entries;
+  }
 
+  private async revokeIdleExpiredSessionsInTx(
+    tx: Db,
+    oldIdleMinutes: number,
+    keepSessionId?: string,
+  ): Promise<void> {
+    const revokeNow = new Date();
+    const cutoff = new Date(
+      revokeNow.getTime() - oldIdleMinutes * 60 * 1000 + IDLE_REVOKE_GRACE_MS,
+    );
+    const condition =
+      keepSessionId !== undefined
+        ? and(
+            isNull(userSessions.revoked_at),
+            lt(userSessions.last_seen_at, cutoff),
+            ne(userSessions.id, keepSessionId),
+          )
+        : and(isNull(userSessions.revoked_at), lt(userSessions.last_seen_at, cutoff));
+    await tx.update(userSessions).set({ revoked_at: revokeNow }).where(condition);
+  }
+
+  async setManyInTx(
+    tx: Db,
+    actor: AuditActor,
+    values: SystemSettingsPatch,
+    options?: { keepSessionId?: string },
+  ): Promise<void> {
+    const entries = this.parseEntries(values);
+    if (entries.length === 0) {
+      return;
+    }
+
+    const now = new Date();
+    const auditRows: AuditRow[] = [];
+
+    for (const [key, newValue] of entries) {
+      let [existing] = await tx
+        .select({ key: systemSettings.key, value: systemSettings.value })
+        .from(systemSettings)
+        .where(eq(systemSettings.key, key))
+        .for('update');
+
+      if (!existing) {
+        const [created] = await tx
+          .insert(systemSettings)
+          .values({
+            key,
+            value: newValue,
+            created_at: now,
+            created_by: actor.userId,
+            updated_at: now,
+            updated_by: actor.userId,
+          })
+          .onConflictDoNothing({ target: systemSettings.key })
+          .returning({ key: systemSettings.key });
+
+        if (created) {
+          auditRows.push(...auditDiff('system_setting', key, null, { value: newValue }));
+          if (key === 'auth.session_idle_minutes') {
+            const idleSpec = SYSTEM_SETTINGS['auth.session_idle_minutes'];
+            const oldIdleMinutes = idleSpec.default;
+            const newIdleMinutes = idleSpec.schema.parse(newValue);
+            if (newIdleMinutes !== oldIdleMinutes) {
+              await this.revokeIdleExpiredSessionsInTx(tx, oldIdleMinutes, options?.keepSessionId);
+            }
+          }
+          continue;
+        }
+
+        [existing] = await tx
+          .select({ key: systemSettings.key, value: systemSettings.value })
+          .from(systemSettings)
+          .where(eq(systemSettings.key, key))
+          .for('update');
+      }
+
+      if (!existing) {
+        throw new Error(`Failed to lock existing setting: ${key}`);
+      }
+
+      const diff = auditDiff('system_setting', key, { value: existing.value }, { value: newValue });
+      if (diff.length > 0) {
+        await tx
+          .update(systemSettings)
+          .set({
+            value: newValue,
+            updated_at: now,
+            updated_by: actor.userId,
+          })
+          .where(eq(systemSettings.key, key));
+        auditRows.push(...diff);
+        if (key === 'auth.session_idle_minutes') {
+          const idleSpec = SYSTEM_SETTINGS['auth.session_idle_minutes'];
+          const oldIdleMinutes = idleSpec.schema.parse(existing.value);
+          const newIdleMinutes = idleSpec.schema.parse(newValue);
+          if (newIdleMinutes !== oldIdleMinutes) {
+            await this.revokeIdleExpiredSessionsInTx(tx, oldIdleMinutes, options?.keepSessionId);
+          }
+        }
+      }
+    }
+
+    await this.auditService.write(tx, actor, auditRows);
+  }
+
+  async setMany(actor: AuditActor, values: SystemSettingsPatch): Promise<void> {
+    const entries = this.parseEntries(values);
     if (entries.length === 0) {
       return;
     }
 
     await this.db.transaction(async (tx) => {
-      const now = new Date();
-      const auditRows: AuditRow[] = [];
-
-      for (const [key, newValue] of entries) {
-        let [existing] = await tx
-          .select({ key: systemSettings.key, value: systemSettings.value })
-          .from(systemSettings)
-          .where(eq(systemSettings.key, key))
-          .for('update');
-
-        if (!existing) {
-          const [created] = await tx
-            .insert(systemSettings)
-            .values({
-              key,
-              value: newValue,
-              created_at: now,
-              created_by: actor.userId,
-              updated_at: now,
-              updated_by: actor.userId,
-            })
-            .onConflictDoNothing({ target: systemSettings.key })
-            .returning({ key: systemSettings.key });
-
-          if (created) {
-            auditRows.push(...auditDiff('system_setting', key, null, { value: newValue }));
-            continue;
-          }
-
-          [existing] = await tx
-            .select({ key: systemSettings.key, value: systemSettings.value })
-            .from(systemSettings)
-            .where(eq(systemSettings.key, key))
-            .for('update');
-        }
-
-        if (!existing) {
-          throw new Error(`Failed to lock existing setting: ${key}`);
-        }
-
-        const diff = auditDiff(
-          'system_setting',
-          key,
-          { value: existing.value },
-          { value: newValue },
-        );
-        if (diff.length > 0) {
-          await tx
-            .update(systemSettings)
-            .set({
-              value: newValue,
-              updated_at: now,
-              updated_by: actor.userId,
-            })
-            .where(eq(systemSettings.key, key));
-          auditRows.push(...diff);
-        }
-      }
-
-      await this.auditService.write(tx, actor, auditRows);
+      await this.setManyInTx(tx, actor, values);
     });
   }
 }

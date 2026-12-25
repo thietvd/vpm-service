@@ -12,7 +12,7 @@ import {
   setTransactionLockTimeout,
   toLockTimeoutApiError,
 } from '../../../db/pg-utils.js';
-import { users } from '../schema.js';
+import { roles, userRoles, users } from '../schema.js';
 import { PermissionService } from './permission.service.js';
 import { ScopeService, type UserScope } from './scope.service.js';
 import { SessionService } from './session.service.js';
@@ -25,6 +25,13 @@ export interface VerifiedWriteCaller {
   callerIsAdmin: boolean;
   callerScope: UserScope;
   lockedUsers: Map<number, UserEntityRow>;
+}
+
+export interface VerifiedWriterCaller {
+  callerRoles: string[];
+  callerPermissions: Permission[];
+  callerIsAdmin: boolean;
+  callerScope: UserScope;
 }
 
 export interface VerifyCallerOptions {
@@ -159,6 +166,69 @@ export class CallerVerificationService {
       callerIsAdmin: callerRoles.includes('ADMIN'),
       callerScope,
       lockedUsers,
+    };
+  }
+
+  /**
+   * Re-verifies caller auth, session, live permissions, and station scope inside non-RBAC write
+   * transactions (M2, M3, M4, catalog, settings) WITHOUT acquiring `RBAC_ADMIN`.
+   *
+   * Strict lock hierarchy:
+   *   1. `set_config('lock_timeout', '<ADMIN_LOCK_TIMEOUT_MS>ms', true)` (55P03 -> 429 LOCK_TIMEOUT)
+   *   2. Caller `"user"` row `FOR SHARE` (reject missing or `locked = true` -> 401; ignore `locked_until`)
+   *   3. Caller `"user_session"` row `FOR UPDATE` via `isActiveById` (without target revoke -> 401)
+   *   4. Assigned `"role"` rows `ORDER BY role.id ASC FOR SHARE OF role`, then `accessSummaryOf`
+   *   5. Primary endpoint permission check (-> 403; conditional extra permissions checked by caller)
+   *   6. `ScopeService.forUser` (without locking station tree)
+   */
+  async verifyWriterInTx(
+    tx: Db,
+    caller: WriteCaller,
+    requiredPermission: Permission,
+  ): Promise<VerifiedWriterCaller> {
+    await setTransactionLockTimeout(tx, this.env.adminLockTimeoutMs);
+
+    const [callerRow] = await tx
+      .select({ id: users.id, locked: users.locked })
+      .from(users)
+      .where(eq(users.id, caller.userId))
+      .for('share');
+
+    if (!callerRow || callerRow.locked) {
+      throw new ApiError(401, 'UNAUTHENTICATED', 'Authentication required');
+    }
+
+    const sessionActive = await this.sessionService.isActiveById(
+      caller.sessionId,
+      caller.userId,
+      tx,
+    );
+    if (!sessionActive) {
+      throw new ApiError(401, 'UNAUTHENTICATED', 'Authentication required');
+    }
+
+    await tx
+      .select({ id: roles.id })
+      .from(roles)
+      .innerJoin(userRoles, eq(userRoles.role_id, roles.id))
+      .where(eq(userRoles.user_id, caller.userId))
+      .orderBy(asc(roles.id))
+      .for('share', { of: roles });
+
+    const { roles: callerRoles, permissions: callerPermissions } =
+      await this.permissionService.accessSummaryOf(caller.userId, tx);
+
+    if (!callerPermissions.includes(requiredPermission)) {
+      throw new ApiError(403, 'FORBIDDEN', 'Insufficient permissions');
+    }
+
+    const callerScope = await this.scopeService.forUser(caller.userId, tx);
+
+    return {
+      callerRoles,
+      callerPermissions,
+      callerIsAdmin: callerRoles.includes('ADMIN'),
+      callerScope,
     };
   }
 }

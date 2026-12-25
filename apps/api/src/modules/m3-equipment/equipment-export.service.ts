@@ -119,7 +119,18 @@ export class EquipmentExportService {
         return record;
       });
 
-      return await writeSheet(columns, exportRows);
+      const file = await writeSheet(columns, exportRows);
+      // Sau khi dựng xong tệp, trước khi trả về: kiểm lại không đạt hoặc không ghi được nhật ký thì không trả tệp.
+      await this.equipmentService.confirmExport(
+        {
+          query,
+          stationIds: rows.map((row) => row.station_id),
+          rowCount: rows.length,
+          hasPrices: canViewSensitive,
+        },
+        caller,
+      );
+      return file;
     } finally {
       this.activeExports -= 1;
     }

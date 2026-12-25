@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { pageQuerySchema } from '../api.js';
 import type { EquipmentLookupResult, EquipmentNoType } from '../equipment.js';
 import { normalizeText } from '../text.js';
+import { baseVersionSchema } from './base-version.js';
 import type { ContactDto } from './customers.js';
 
 const PG_INT_MAX = 2_147_483_647;
@@ -46,7 +47,7 @@ const isoDateField = z
 const optionalNullableDateField = isoDateField.nullable().optional().default(null);
 
 // Keep `undefined` distinct from `null` so the service can enforce Điểm 2 (403 if non-view_sensitive
-// sends any price field, preserve on PUT if omitted) and Điểm 3 (full replacement for view_sensitive).
+// sends any price field). On PUT an omitted price keeps the stored one, only `null` clears it (#166).
 const sensitivePriceField = z
   .number()
   .finite()
@@ -158,7 +159,9 @@ export const createEquipmentSchema = z.strictObject({
 
 export type CreateEquipmentInput = z.infer<typeof createEquipmentSchema>;
 
-export const updateEquipmentSchema = createEquipmentSchema;
+export const updateEquipmentSchema = createEquipmentSchema.extend({
+  base_version: baseVersionSchema,
+});
 
 export type UpdateEquipmentInput = z.infer<typeof updateEquipmentSchema>;
 
@@ -166,6 +169,8 @@ export type UpdateEquipmentInput = z.infer<typeof updateEquipmentSchema>;
 
 export const updateEquipmentContactsSchema = z.strictObject({
   contact_ids: z.array(positiveIntId).max(200),
+  /** Contacts linked when the client loaded the list; order and duplicates do not matter (#166). */
+  base_contact_ids: z.array(positiveIntId).max(1000),
 });
 
 export type UpdateEquipmentContactsInput = z.infer<typeof updateEquipmentContactsSchema>;
@@ -217,6 +222,7 @@ export interface EquipmentListItemDto {
   note: string | null;
   has_bios_password: boolean;
   module_count: number;
+  version: number;
   list_price?: number | null;
   sales_price?: number | null;
   settlement_price?: number | null;

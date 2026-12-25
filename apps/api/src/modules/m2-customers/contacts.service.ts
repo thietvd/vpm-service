@@ -12,12 +12,14 @@ import {
 } from '@vpm/shared';
 import { and, asc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { ApiError } from '../../common/errors.js';
+import { assertBaseVersion } from '../../common/record-version.js';
 import type { WriteCaller } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
 import { escapeLikePattern } from '../../db/pg-utils.js';
 import { auditDiff } from '../m1-platform/core/audit-diff.js';
 import { AuditService } from '../m1-platform/core/audit.service.js';
+import { CallerVerificationService } from '../m1-platform/core/caller-verification.service.js';
 import { CatalogService } from '../m1-platform/core/catalog.service.js';
 import { CustomersService } from './customers.service.js';
 import { contacts } from './schema.js';
@@ -36,6 +38,7 @@ function toContactDto(row: ContactRow): ContactDto {
     mobile_phone: row.mobile_phone,
     home_phone: row.home_phone,
     email: row.email,
+    version: row.version,
     created_at: toVnIso(row.created_at),
     updated_at: toVnIso(row.updated_at),
   };
@@ -48,6 +51,7 @@ export class ContactsService {
     private readonly customersService: CustomersService,
     private readonly catalogService: CatalogService,
     private readonly auditService: AuditService,
+    private readonly callerVerification: CallerVerificationService,
   ) {}
 
   async belongTo(contactIds: number[], customerId: number, tx: Db = this.db): Promise<boolean> {
@@ -209,7 +213,10 @@ export class ContactsService {
     input: CreateContactInput,
     caller: WriteCaller,
   ): Promise<ContactDto> {
-    return this.db.transaction(async (tx) => this.createInTx(tx, customerId, input, caller));
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      await this.callerVerification.verifyWriterInTx(tx, caller, 'contact.manage');
+      return this.createInTx(tx, customerId, input, caller);
+    });
   }
 
   async update(
@@ -218,7 +225,9 @@ export class ContactsService {
     input: UpdateContactInput,
     caller: WriteCaller,
   ): Promise<ContactDto> {
-    return this.db.transaction(async (tx) => {
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      await this.callerVerification.verifyWriterInTx(tx, caller, 'contact.manage');
+
       const [existing] = await tx
         .select()
         .from(contacts)
@@ -229,6 +238,7 @@ export class ContactsService {
       if (!existing) {
         throw new ApiError(404, 'NOT_FOUND', 'Contact not found');
       }
+      assertBaseVersion('Contact', input.base_version, existing.version);
 
       const canonicalGender = await this.catalogService.assertCode('GENDER', input.gender, {
         current: existing.gender,
@@ -262,6 +272,7 @@ export class ContactsService {
           mobile_phone: input.mobile_phone,
           home_phone: input.home_phone,
           email: input.email,
+          version: existing.version + 1,
           updated_at: now,
           updated_by: caller.userId,
         })

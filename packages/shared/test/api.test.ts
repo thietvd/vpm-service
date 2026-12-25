@@ -10,6 +10,7 @@ describe('API shared definitions', () => {
       'ACCOUNT_LOCKED',
       'ACCOUNT_DISABLED',
       'FORBIDDEN',
+      'WEB_SESSION_REQUIRED',
       'CSRF_INVALID',
       'PASSWORD_CHANGE_REQUIRED',
       'NOT_FOUND',

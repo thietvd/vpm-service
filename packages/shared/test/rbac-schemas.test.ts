@@ -27,6 +27,7 @@ describe('RBAC permissions and schemas', () => {
       'catalog.manage',
       'settings.manage',
       'audit.view',
+      'audit.view_auth',
       'customer.view',
       'customer.manage',
       'contact.manage',
@@ -45,6 +46,7 @@ describe('RBAC permissions and schemas', () => {
       'CUSTOMER_ONLY_FOR_SIGNER',
       'LAST_ADMIN',
       'ADMIN_REQUIRES_ALL_STATIONS',
+      'SELF_RESET_FORBIDDEN',
     ];
     expect(apiModule.M1_ROLE_ERROR_CODES).toEqual(expectedRoleErrors);
     expect(apiModule.M1_STATION_ERROR_CODES).toEqual(expectedStationErrors);
@@ -93,6 +95,7 @@ describe('RBAC permissions and schemas', () => {
         name_vi: 'A',
         name_en: 'A',
         permissions: [],
+        base_version: 1,
       }),
     ).toThrow();
 
@@ -101,6 +104,7 @@ describe('RBAC permissions and schemas', () => {
         name_vi: 'A',
         name_en: 'A',
         permissions: ['x.y'],
+        base_version: 1,
       }),
     ).toThrow();
   });
@@ -191,6 +195,7 @@ describe('RBAC permissions and schemas', () => {
         station_ids: [],
         all_stations: false,
         locked: false,
+        base_version: 1,
       }),
     ).toThrow();
 
@@ -215,6 +220,7 @@ describe('RBAC permissions and schemas', () => {
         station_ids: [1],
         all_stations: false,
         locked: false,
+        base_version: 1,
       }),
     ).toThrow();
 

@@ -16,6 +16,7 @@ import type {
 import {
   TICKET_TYPE,
   toVnIso,
+  type CustomerDto,
   type DupFlag,
   type EmailState,
   type FaultCause,
@@ -59,6 +60,7 @@ export interface StoredTicket {
   reference_no: string | null;
   contact_name: string | null;
   contact_phone: string | null;
+  has_manual_contact?: boolean;
   tower: TicketTower | null;
   fault_level: number | null;
   fault_description: string;
@@ -104,12 +106,23 @@ export interface StoredEmail {
   ticket_no: string | null;
 }
 
-export interface StoredCustomer {
-  id: number;
-  name: string;
-  alias: string;
-  active: boolean;
+export interface StoredCustomer extends CustomerDto {
   signature_stage: SignatureStage;
+}
+
+export function toCustomerDto(customer: StoredCustomer): CustomerDto {
+  return {
+    id: customer.id,
+    name: customer.name,
+    alias: customer.alias,
+    register_address: customer.register_address,
+    email: customer.email,
+    level: customer.level,
+    active: customer.active,
+    version: customer.version,
+    created_at: customer.created_at,
+    updated_at: customer.updated_at,
+  };
 }
 
 export interface IdempotencyRecord {

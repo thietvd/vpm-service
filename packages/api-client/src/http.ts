@@ -7,16 +7,20 @@ export type QueryValue = string | number | boolean | readonly (string | number)[
 
 export interface RequestOptions {
   query?: Record<string, QueryValue>;
+  /** `FormData` thì gửi nguyên, còn lại gửi JSON. */
   body?: unknown;
   signal?: AbortSignal;
   idempotencyKey?: string;
   authProbe?: boolean;
+  /** Mặc định `json`. Lỗi luôn đọc theo JSON, kể cả khi tải tệp. */
+  responseType?: 'json' | 'blob';
 }
 
 export interface Http {
   request<T>(method: HttpMethod, path: string, opts?: RequestOptions): Promise<T>;
   setCsrfToken(t: string | null): void;
   onUnauthorized(cb: () => void): () => void;
+  onForbidden(cb: (error: ApiRequestError) => void): () => void;
 }
 
 export interface CreateHttpOptions {
@@ -25,6 +29,7 @@ export interface CreateHttpOptions {
 }
 
 const WRITE_METHODS = new Set<HttpMethod>(['POST', 'PUT', 'PATCH', 'DELETE']);
+const FORBIDDEN_NOTIFY_CODES = new Set<string>(['FORBIDDEN', 'PASSWORD_CHANGE_REQUIRED']);
 
 function buildUrl(baseUrl: string, path: string, query?: Record<string, QueryValue>): string {
   const normalizedBase = baseUrl.replace(/\/+$/, '');
@@ -68,6 +73,7 @@ export function createHttp(opts: CreateHttpOptions): Http {
   let csrfToken: string | null = null;
   let sessionGeneration = 0;
   const unauthorizedListeners = new Set<() => void>();
+  const forbiddenListeners = new Set<(error: ApiRequestError) => void>();
 
   return {
     setCsrfToken(token: string | null): void {
@@ -82,14 +88,23 @@ export function createHttp(opts: CreateHttpOptions): Http {
       };
     },
 
+    onForbidden(cb: (error: ApiRequestError) => void): () => void {
+      forbiddenListeners.add(cb);
+      return () => {
+        forbiddenListeners.delete(cb);
+      };
+    },
+
     async request<T>(method: HttpMethod, path: string, reqOpts?: RequestOptions): Promise<T> {
       const requestGeneration = sessionGeneration;
       const normalizedPath = path.startsWith('/') ? path : `/${path}`;
       const isPublicLogin = method === 'POST' && normalizedPath === '/auth/login';
       const url = buildUrl(opts.baseUrl, normalizedPath, reqOpts?.query);
       const headers = new Headers();
+      const formData = reqOpts?.body instanceof FormData ? reqOpts.body : null;
 
-      if (reqOpts?.body !== undefined) {
+      // FormData thì trình duyệt tự đặt Content-Type kèm boundary.
+      if (reqOpts?.body !== undefined && formData === null) {
         headers.set('Content-Type', 'application/json');
       }
       if (reqOpts?.idempotencyKey !== undefined) {
@@ -104,7 +119,9 @@ export function createHttp(opts: CreateHttpOptions): Http {
         credentials: 'include',
         headers,
       };
-      if (reqOpts?.body !== undefined) {
+      if (formData !== null) {
+        init.body = formData;
+      } else if (reqOpts?.body !== undefined) {
         init.body = JSON.stringify(reqOpts.body);
       }
       if (reqOpts?.signal !== undefined) {
@@ -130,18 +147,34 @@ export function createHttp(opts: CreateHttpOptions): Http {
         } catch {
           parsed = null;
         }
-        if (isApiErrorBody(parsed)) {
-          throw new ApiRequestError(response.status, parsed.code, parsed.message, parsed.details);
+        const apiError = isApiErrorBody(parsed)
+          ? new ApiRequestError(response.status, parsed.code, parsed.message, parsed.details)
+          : new ApiRequestError(
+              response.status,
+              'INTERNAL_ERROR',
+              response.statusText || 'Internal error',
+            );
+
+        if (
+          apiError.status === 403 &&
+          FORBIDDEN_NOTIFY_CODES.has(apiError.code) &&
+          !reqOpts?.authProbe &&
+          requestGeneration === sessionGeneration
+        ) {
+          for (const listener of [...forbiddenListeners]) {
+            listener(apiError);
+          }
         }
-        throw new ApiRequestError(
-          response.status,
-          'INTERNAL_ERROR',
-          response.statusText || 'Internal error',
-        );
+
+        throw apiError;
       }
 
       if (response.status === 204) {
         return undefined as T;
+      }
+
+      if (reqOpts?.responseType === 'blob') {
+        return (await response.blob()) as T;
       }
 
       return (await response.json()) as T;

@@ -1,10 +1,17 @@
-import type { BranchItem, EquipmentItem, SlaLevelItem } from '@vpm/api-client';
-import { toVnIso, type CatalogItemDto, type StationDto, type UserDto } from '@vpm/shared';
+import {
+  toVnIso,
+  type BranchDto,
+  type CatalogItemDto,
+  type EquipmentListItemDto,
+  type SlaLevelDto,
+  type StationDto,
+  type UserDto,
+} from '@vpm/shared';
 import { seedData } from './seed';
 import type { IdempotencyRecord, StoredCustomer, StoredEmail, StoredTicket } from './selectors';
 
 export const MOCK_DB_KEY = 'vpm-mock-db';
-export const MOCK_DB_VERSION = 2;
+export const MOCK_DB_VERSION = 6;
 const MAX_STORAGE_BYTES = 4 * 1024 * 1024;
 
 export interface MockSession {
@@ -28,9 +35,9 @@ export interface MockData {
   stations: StationDto[];
   catalogs: CatalogItemDto[];
   customers: StoredCustomer[];
-  branches: BranchItem[];
-  equipment: EquipmentItem[];
-  slaLevels: SlaLevelItem[];
+  branches: BranchDto[];
+  equipment: EquipmentListItemDto[];
+  slaLevels: SlaLevelDto[];
   tickets: StoredTicket[];
   emails: StoredEmail[];
   idempotency: IdempotencyRecord[];
@@ -109,19 +116,21 @@ function isValidCounters(value: unknown): value is MockCounters {
   return true;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
 function isValidEnvelope(value: unknown): value is RawStoredEnvelope {
-  if (typeof value !== 'object' || value === null) {
+  if (!isRecord(value)) {
     return false;
   }
-  const obj = value as Record<string, unknown>;
-  if (obj['version'] !== MOCK_DB_VERSION || typeof obj['seeded_at'] !== 'string') {
+  if (value['version'] !== MOCK_DB_VERSION || typeof value['seeded_at'] !== 'string') {
     return false;
   }
-  const data = obj['data'];
-  if (typeof data !== 'object' || data === null) {
+  const d = value['data'];
+  if (!isRecord(d)) {
     return false;
   }
-  const d = data as Record<string, unknown>;
   const requiredArrays = [
     'users',
     'stations',
@@ -139,7 +148,48 @@ function isValidEnvelope(value: unknown): value is RawStoredEnvelope {
       return false;
     }
   }
-  if (typeof d['userBranches'] !== 'object' || d['userBranches'] === null) {
+  const customers = d['customers'];
+  if (Array.isArray(customers) && customers.length > 0) {
+    const firstCust: unknown = customers[0];
+    if (
+      !isRecord(firstCust) ||
+      typeof firstCust['register_address'] !== 'string' ||
+      typeof firstCust['created_at'] !== 'string'
+    ) {
+      return false;
+    }
+  }
+  const branches = d['branches'];
+  if (Array.isArray(branches) && branches.length > 0) {
+    const firstBranch: unknown = branches[0];
+    if (!isRecord(firstBranch) || typeof firstBranch['created_at'] !== 'string') {
+      return false;
+    }
+  }
+  const equipment = d['equipment'];
+  if (Array.isArray(equipment) && equipment.length > 0) {
+    const firstEq: unknown = equipment[0];
+    if (
+      !isRecord(firstEq) ||
+      !isRecord(firstEq['customer']) ||
+      !isRecord(firstEq['station']) ||
+      typeof firstEq['created_at'] !== 'string'
+    ) {
+      return false;
+    }
+  }
+  const slaLevels = d['slaLevels'];
+  if (Array.isArray(slaLevels) && slaLevels.length > 0) {
+    const firstSla: unknown = slaLevels[0];
+    if (
+      !isRecord(firstSla) ||
+      !isRecord(firstSla['commitments']) ||
+      typeof firstSla['created_at'] !== 'string'
+    ) {
+      return false;
+    }
+  }
+  if (!isRecord(d['userBranches'])) {
     return false;
   }
   const counters = d['counters'];
@@ -150,11 +200,10 @@ function isValidEnvelope(value: unknown): value is RawStoredEnvelope {
   if (session === null) {
     return true;
   }
-  if (typeof session !== 'object') {
+  if (!isRecord(session)) {
     return false;
   }
-  const s = session as Record<string, unknown>;
-  return typeof s['user_id'] === 'number' && typeof s['csrf_token'] === 'string';
+  return typeof session['user_id'] === 'number' && typeof session['csrf_token'] === 'string';
 }
 
 function writeEnvelope(envelope: StoredEnvelope): void {

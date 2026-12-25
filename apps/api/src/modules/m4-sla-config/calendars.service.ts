@@ -23,6 +23,7 @@ import {
 } from '../../db/pg-utils.js';
 import { auditDiff } from '../m1-platform/core/audit-diff.js';
 import { AuditService } from '../m1-platform/core/audit.service.js';
+import { CallerVerificationService } from '../m1-platform/core/caller-verification.service.js';
 import { ScopeService } from '../m1-platform/core/scope.service.js';
 import { StationsService } from '../m1-platform/stations.service.js';
 import { CustomersService } from '../m2-customers/customers.service.js';
@@ -182,6 +183,22 @@ function toCalendarAuditSnapshot(
   };
 }
 
+/** Bản gốc phải là phiên bản mới nhất: `base_version` mới kèm `id` cũ cũng là bản cũ (#154). */
+function assertBaseIsLatest(
+  baseId: number,
+  baseVersion: number | null,
+  latest: WorkCalendarRow,
+): void {
+  if (baseId !== latest.id || baseVersion !== latest.version) {
+    throw new ApiError(
+      409,
+      'STALE_VERSION',
+      'Work calendar version does not match latest version',
+      { current_version: latest.version },
+    );
+  }
+}
+
 function isCalendarScopeConflict(err: unknown): boolean {
   const pgErr = getPgError(err);
   return pgErr?.code === '23505' && pgErr.constraint === 'work_calendar_scope_version_unique';
@@ -195,6 +212,7 @@ export class CalendarsService {
     private readonly stationsService: StationsService,
     private readonly scopeService: ScopeService,
     private readonly auditService: AuditService,
+    private readonly callerVerification: CallerVerificationService,
   ) {}
 
   private async stationExists(stationId: number, tx: Db): Promise<boolean> {
@@ -329,7 +347,9 @@ export class CalendarsService {
   }
 
   async create(input: CreateCalendarInput, caller: WriteCaller): Promise<WorkCalendarDto> {
-    return this.db.transaction(async (tx) => {
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      await this.callerVerification.verifyWriterInTx(tx, caller, 'sla.manage');
+
       if (
         input.customer_id !== null &&
         !(await this.customersService.exists(input.customer_id, tx))
@@ -424,7 +444,9 @@ export class CalendarsService {
     input: UpdateCalendarInput,
     caller: WriteCaller,
   ): Promise<WorkCalendarDto> {
-    return this.db.transaction(async (tx) => {
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      await this.callerVerification.verifyWriterInTx(tx, caller, 'sla.manage');
+
       const [baseRow] = await tx
         .select()
         .from(workCalendars)
@@ -465,14 +487,7 @@ export class CalendarsService {
         throw new ApiError(404, 'NOT_FOUND', 'Work calendar not found');
       }
 
-      if (input.base_version !== latest.version) {
-        throw new ApiError(
-          409,
-          'STALE_VERSION',
-          'Work calendar version does not match latest version',
-          { current_version: latest.version },
-        );
-      }
+      assertBaseIsLatest(baseRow.id, input.base_version, latest);
 
       const latestHolidays = await tx
         .select()
@@ -480,19 +495,10 @@ export class CalendarsService {
         .where(eq(holidays.calendar_id, latest.id))
         .orderBy(asc(holidays.date));
 
-      let targetHolidays: HolidayInput[];
-      if (input.holidays !== undefined) {
-        targetHolidays = sortHolidays(input.holidays);
-      } else if (baseRow.id === latest.id) {
-        targetHolidays = latestHolidays.map((h) => ({ date: h.date, name: h.name }));
-      } else {
-        const baseHolidays = await tx
-          .select({ date: holidays.date, name: holidays.name })
-          .from(holidays)
-          .where(eq(holidays.calendar_id, baseRow.id))
-          .orderBy(asc(holidays.date));
-        targetHolidays = baseHolidays;
-      }
+      const targetHolidays =
+        input.holidays !== undefined
+          ? sortHolidays(input.holidays)
+          : latestHolidays.map((h) => ({ date: h.date, name: h.name }));
 
       const inputEffectiveFrom =
         input.effective_from !== undefined
@@ -578,7 +584,9 @@ export class CalendarsService {
   }
 
   async updateHolidays(input: UpdateHolidaysInput, caller: WriteCaller): Promise<WorkCalendarDto> {
-    return this.db.transaction(async (tx) => {
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      await this.callerVerification.verifyWriterInTx(tx, caller, 'sla.manage');
+
       const [baseRow] = await tx
         .select()
         .from(workCalendars)
@@ -594,14 +602,7 @@ export class CalendarsService {
         throw new ApiError(404, 'NOT_FOUND', 'Work calendar not found');
       }
 
-      if (input.base_version !== latest.version) {
-        throw new ApiError(
-          409,
-          'STALE_VERSION',
-          'Work calendar version does not match latest version',
-          { current_version: latest.version },
-        );
-      }
+      assertBaseIsLatest(baseRow.id, input.base_version, latest);
 
       const latestHolidays = await tx
         .select()

@@ -1,0 +1,234 @@
+{
+  "title": "Người dùng và vai trò",
+  "subtitle": "Quản lý tài khoản, vai trò, phạm vi trạm và cấp lại mật khẩu.",
+  "emptyValue": "—",
+  "tabs": {
+    "label": "Người dùng và vai trò",
+    "users": "Người dùng",
+    "roles": "Vai trò"
+  },
+  "permissions": {
+    "user": {
+      "manage": "Quản lý người dùng"
+    },
+    "role": {
+      "manage": "Quản lý vai trò"
+    },
+    "station": {
+      "manage": "Quản lý trạm dịch vụ"
+    },
+    "team": {
+      "view": "Xem nhóm KTV",
+      "manage": "Quản lý nhóm KTV"
+    },
+    "catalog": {
+      "manage": "Quản lý danh mục"
+    },
+    "settings": {
+      "manage": "Quản lý cấu hình hệ thống"
+    },
+    "audit": {
+      "view": "Xem nhật ký thao tác",
+      "view_auth": "Xem nhật ký xác thực"
+    },
+    "customer": {
+      "view": "Xem khách hàng",
+      "manage": "Quản lý khách hàng"
+    },
+    "contact": {
+      "manage": "Quản lý liên hệ khách hàng"
+    },
+    "equipment": {
+      "view": "Xem thiết bị",
+      "manage": "Quản lý thiết bị",
+      "view_sensitive": "Xem thông tin nhạy cảm của thiết bị"
+    },
+    "sla": {
+      "manage": "Quản lý SLA và lịch làm việc"
+    }
+  },
+  "picker": {
+    "filterLabel": "Lọc danh sách {{label}}",
+    "filterPlaceholder": "Nhập để lọc",
+    "empty": "Chưa có mục nào để chọn.",
+    "noMatches": "Không có mục nào khớp với từ khóa.",
+    "selectedCount_one": "Đã chọn {{count}} mục",
+    "selectedCount_other": "Đã chọn {{count}} mục"
+  },
+  "pagination": {
+    "next": "Trang sau",
+    "previous": "Trang trước",
+    "first": "Trang đầu",
+    "last": "Trang cuối",
+    "dots": "Thêm trang",
+    "page": "Trang {{page}}"
+  },
+  "users": {
+    "summaryCount_one": "Tổng {{count}} người dùng",
+    "summaryCount_other": "Tổng {{count}} người dùng",
+    "allStations": "Tất cả trạm",
+    "unknownStation": "Trạm ngoài danh sách được xem",
+    "unknownTeam": "Nhóm ngoài danh sách được xem",
+    "columns": {
+      "full_name": "Họ và tên",
+      "username": "Tên đăng nhập",
+      "roles": "Vai trò",
+      "stations": "Trạm",
+      "team": "Nhóm KTV",
+      "locked": "Trạng thái",
+      "last_login_at": "Đăng nhập gần nhất",
+      "updated_at": "Cập nhật lúc",
+      "actions": "Thao tác"
+    },
+    "status": {
+      "locked": "Đang khóa",
+      "active": "Đang hoạt động"
+    },
+    "filters": {
+      "search": "Tìm người dùng",
+      "searchPlaceholder": "Tên đăng nhập hoặc họ tên",
+      "apply": "Tìm",
+      "role": "Lọc theo vai trò",
+      "allRoles": "Tất cả vai trò",
+      "station": "Lọc theo trạm",
+      "allStations": "Tất cả trạm trong phạm vi",
+      "locked": "Lọc theo trạng thái",
+      "lockedAll": "Tất cả trạng thái",
+      "sourceError": "Không tải được danh sách để lọc. Danh sách người dùng vẫn dùng được.",
+      "currentRole": "Vai trò đang lọc",
+      "currentStation": "Trạm đang lọc"
+    },
+    "actions": {
+      "create": "Tạo người dùng",
+      "edit": "Sửa",
+      "editUser": "Sửa người dùng {{name}}",
+      "reset": "Cấp lại mật khẩu",
+      "resetUser": "Cấp lại mật khẩu cho {{name}}",
+      "resetSelf": "Không thể tự cấp lại mật khẩu cho mình. Đổi mật khẩu ở trang Tài khoản.",
+      "save": "Lưu",
+      "saving": "Đang lưu...",
+      "cancel": "Hủy",
+      "retryReload": "Tải lại",
+      "retrySession": "Thử lại cập nhật phiên",
+      "loadLatest": "Tải bản mới"
+    },
+    "empty": {
+      "none": "Chưa có người dùng nào trong phạm vi của bạn.",
+      "noMatches": "Không có người dùng nào khớp với bộ lọc."
+    },
+    "notices": {
+      "saved": "Đã lưu người dùng \"{{name}}\".",
+      "savedReloadFailed": "Đã lưu người dùng \"{{name}}\", nhưng chưa tải lại được danh sách.",
+      "savedReloadFailedGeneric": "Đã lưu, nhưng chưa tải lại được danh sách người dùng.",
+      "savedSessionFailed": "Đã lưu người dùng \"{{name}}\", nhưng chưa cập nhật được phiên làm việc.",
+      "savedSessionFailedGeneric": "Đã lưu, nhưng chưa cập nhật được phiên làm việc.",
+      "passwordReset": "Đã cấp lại mật khẩu cho \"{{name}}\"."
+    },
+    "form": {
+      "createTitle": "Tạo người dùng",
+      "editTitle": "Sửa người dùng",
+      "loadingBase": "Đang tải thông tin người dùng...",
+      "baseNotReady": "Chưa có dữ liệu mới nhất của người dùng này. Hãy tải lại trước khi lưu.",
+      "username": "Tên đăng nhập",
+      "full_name": "Họ và tên",
+      "email": "Email",
+      "phone": "Số điện thoại",
+      "locale": "Ngôn ngữ",
+      "roles": "Vai trò",
+      "rolesHint": "Có thể chọn nhiều vai trò. Vai trò Khách hàng ký xác nhận không dùng chung với vai trò khác.",
+      "roleNotAssignable": "Bạn không đủ quyền để gán vai trò này.",
+      "allStations": "Tất cả trạm",
+      "allStationsAdmin": "Vai trò Quản trị hệ thống luôn có tất cả trạm.",
+      "allStationsLocked": "Chỉ người có phạm vi tất cả trạm mới đổi được ô này.",
+      "stations": "Trạm dịch vụ",
+      "stationsHint": "Chọn trạm cha thì có quyền ở cả các trạm con.",
+      "team": "Nhóm KTV",
+      "teamNone": "Không thuộc nhóm",
+      "teamOutside": "Nhóm hiện tại (ngoài danh sách được xem)",
+      "teamOption": "{{name}} – {{station}}",
+      "customer": "Khách hàng",
+      "customerPlaceholder": "Chọn khách hàng",
+      "customerCurrent": "Khách hàng hiện tại",
+      "customerSearch": "Tìm khách hàng",
+      "customerSearchPlaceholder": "Tên khách hàng",
+      "customerSearchApply": "Tìm",
+      "customerEmpty": "Không tìm thấy khách hàng phù hợp.",
+      "branches": "Chi nhánh",
+      "branchesHint": "Không chọn chi nhánh nghĩa là được ký cho toàn bộ chi nhánh của khách hàng.",
+      "branchesSelectCustomerFirst": "Chọn khách hàng trước để tải chi nhánh.",
+      "locked": "Khóa tài khoản",
+      "lockedHint": "Khóa tài khoản sẽ đăng xuất người dùng khỏi mọi phiên.",
+      "sourceLoading": "Đang tải danh sách...",
+      "sourceLoadError": "Không tải được danh sách. Giá trị hiện tại vẫn được giữ.",
+      "customerLoadError": "Không tải được khách hàng đang gán. Khách hàng và chi nhánh hiện tại vẫn được giữ.",
+      "conflict": "Người dùng này vừa được thay đổi ở nơi khác, nên chưa lưu. Tải bản mới sẽ bỏ phần bạn đang sửa.",
+      "errors": {
+        "required": "Vui lòng nhập trường này.",
+        "tooLong": "Nội dung vượt quá độ dài cho phép.",
+        "emailInvalid": "Email không đúng định dạng.",
+        "rolesRequired": "Vui lòng chọn ít nhất một vai trò.",
+        "stationsRequired": "Vui lòng chọn ít nhất một trạm hoặc bật Tất cả trạm.",
+        "invalid": "Giá trị chưa hợp lệ."
+      }
+    },
+    "reset": {
+      "title": "Cấp lại mật khẩu",
+      "body": "Cấp mật khẩu tạm mới cho \"{{name}}\" ({{username}})?",
+      "consequence": "Mật khẩu hiện tại hết hiệu lực, mọi phiên đang mở bị đăng xuất. Người dùng phải đổi mật khẩu ở lần đăng nhập sau.",
+      "confirm": "Xác nhận cấp lại",
+      "sending": "Đang cấp lại..."
+    },
+    "secret": {
+      "title": "Mật khẩu tạm",
+      "body": "Gửi mật khẩu tạm này cho người dùng. Mật khẩu chỉ hiện một lần và không xem lại được sau khi đóng.",
+      "account": "Tên đăng nhập",
+      "value": "Mật khẩu tạm",
+      "close": "Đã ghi lại, đóng"
+    }
+  },
+  "roles": {
+    "summaryCount_one": "Tổng {{count}} vai trò",
+    "summaryCount_other": "Tổng {{count}} vai trò",
+    "permissionCount_one": "{{count}} quyền",
+    "permissionCount_other": "{{count}} quyền",
+    "empty": "Chưa có vai trò nào.",
+    "protected": "Vai trò được bảo vệ",
+    "columns": {
+      "name": "Tên vai trò",
+      "code": "Mã",
+      "permissions": "Số quyền",
+      "updated_at": "Cập nhật lúc",
+      "actions": "Thao tác"
+    },
+    "actions": {
+      "create": "Tạo vai trò",
+      "edit": "Sửa",
+      "editRole": "Sửa vai trò {{name}}",
+      "editProtected": "Không thể sửa vai trò {{name}} vì đây là vai trò được bảo vệ"
+    },
+    "notices": {
+      "saved": "Đã lưu vai trò \"{{name}}\".",
+      "savedReloadFailed": "Đã lưu vai trò \"{{name}}\", nhưng chưa tải lại được danh sách.",
+      "savedReloadFailedGeneric": "Đã lưu, nhưng chưa tải lại được danh sách vai trò.",
+      "savedSessionFailed": "Đã lưu vai trò \"{{name}}\", nhưng chưa cập nhật được phiên làm việc."
+    },
+    "form": {
+      "createTitle": "Tạo vai trò",
+      "editTitle": "Sửa vai trò",
+      "code": "Mã",
+      "codeHint": "Chữ hoa, số và gạch dưới, bắt đầu bằng chữ, 2–32 ký tự. Không đổi được sau khi tạo.",
+      "name_vi": "Tên tiếng Việt",
+      "name_en": "Tên tiếng Anh",
+      "permissions": "Quyền",
+      "permissionsHint": "Vai trò chỉ làm được những việc được chọn ở đây.",
+      "permissionLocked": "Bạn không có quyền này nên không cấp được cho vai trò.",
+      "signerPermissions": "Vai trò Khách hàng ký xác nhận không được cấp quyền.",
+      "conflict": "Vai trò này vừa được thay đổi ở nơi khác, nên chưa lưu. Tải bản mới sẽ bỏ phần bạn đang sửa.",
+      "latestFailed": "Chưa tải được bản mới.",
+      "missing": "Vai trò này không còn trong danh sách đang xem.",
+      "errors": {
+        "code": "Mã chỉ gồm chữ hoa, số và gạch dưới, bắt đầu bằng chữ, dài 2–32 ký tự."
+      }
+    }
+  }
+}

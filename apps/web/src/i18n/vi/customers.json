@@ -1,0 +1,222 @@
+{
+  "list": {
+    "title": "Khách hàng",
+    "subtitle": "Danh sách ngân hàng, đơn vị đang dùng dịch vụ. Mở từng khách hàng để xem và sửa chi tiết.",
+    "summaryCount_one": "Tổng {{count}} khách hàng",
+    "summaryCount_other": "Tổng {{count}} khách hàng",
+    "actions": {
+      "create": "Tạo khách hàng",
+      "open": "Chi tiết",
+      "openCustomer": "Xem chi tiết khách hàng {{name}}",
+      "openSaved": "Mở khách hàng"
+    },
+    "filters": {
+      "search": "Tìm khách hàng",
+      "searchPlaceholder": "Tên hoặc tên khác",
+      "apply": "Tìm",
+      "active": "Lọc theo trạng thái",
+      "activeAll": "Tất cả trạng thái"
+    },
+    "empty": {
+      "none": "Chưa có khách hàng nào. Bấm \"Tạo khách hàng\" để thêm khách hàng đầu tiên.",
+      "noneViewOnly": "Chưa có khách hàng nào. Liên hệ người có quyền Quản lý khách hàng nếu cần thêm.",
+      "noMatches": "Không có khách hàng nào khớp với bộ lọc."
+    },
+    "actionsHeader": "Thao tác",
+    "pagination": {
+      "next": "Trang sau",
+      "previous": "Trang trước",
+      "first": "Trang đầu",
+      "last": "Trang cuối",
+      "dots": "Thêm trang",
+      "page": "Trang {{page}}"
+    }
+  },
+  "detail": {
+    "info": "Thông tin khách hàng",
+    "edit": "Sửa thông tin"
+  },
+  "customer": {
+    "emptyValue": "—",
+    "createTitle": "Tạo khách hàng",
+    "editTitle": "Sửa thông tin khách hàng",
+    "levelNone": "Chưa xếp mức",
+    "levels": {
+      "VIP": "VIP",
+      "MEDIUM": "Trung bình",
+      "NORMAL": "Thông thường"
+    },
+    "status": {
+      "active": "Đang hoạt động",
+      "inactive": "Ngừng hoạt động"
+    },
+    "fields": {
+      "name": "Tên khách hàng",
+      "alias": "Tên khác",
+      "register_address": "Địa chỉ đăng ký",
+      "email": "Email",
+      "level": "Mức khách hàng",
+      "active": "Trạng thái",
+      "updated_at": "Cập nhật lúc"
+    },
+    "activeLabel": "Đang hoạt động",
+    "activeHint": "Tắt để ngừng dùng khách hàng này. Dữ liệu cũ vẫn được giữ."
+  },
+  "branch": {
+    "title": "Chi nhánh",
+    "summaryCount_one": "Tổng {{count}} chi nhánh",
+    "summaryCount_other": "Tổng {{count}} chi nhánh",
+    "actions": {
+      "create": "Thêm chi nhánh",
+      "edit": "Sửa",
+      "editBranch": "Sửa chi nhánh {{name}}"
+    },
+    "actionsHeader": "Thao tác",
+    "empty": {
+      "none": "Khách hàng này chưa có chi nhánh nào. Bấm \"Thêm chi nhánh\" để thêm chi nhánh đầu tiên.",
+      "noneViewOnly": "Khách hàng này chưa có chi nhánh nào. Liên hệ người có quyền Quản lý khách hàng nếu cần thêm."
+    },
+    "createTitle": "Thêm chi nhánh",
+    "editTitle": "Sửa chi nhánh",
+    "fields": {
+      "name": "Tên chi nhánh",
+      "address": "Địa chỉ",
+      "type": "Loại chi nhánh",
+      "cit_company": "Công ty CIT",
+      "latitude": "Vĩ độ",
+      "longitude": "Kinh độ",
+      "coordinates": "Tọa độ",
+      "updated_at": "Cập nhật lúc"
+    },
+    "coordinatesValue": "{{latitude}}, {{longitude}}",
+    "latitudeHint": "Từ -90 đến 90, dùng dấu chấm cho phần lẻ.",
+    "longitudeHint": "Từ -180 đến 180, dùng dấu chấm cho phần lẻ.",
+    "typeNone": "Không chọn",
+    "typeInactive": "{{label}} (đã ngừng dùng)",
+    "typeLoading": "Đang tải danh sách loại chi nhánh...",
+    "typeLoadError": "Không tải được danh sách loại chi nhánh. Giá trị hiện tại vẫn được giữ."
+  },
+  "contact": {
+    "title": "Người liên hệ",
+    "summaryCount_one": "Tổng {{count}} liên hệ",
+    "summaryCount_other": "Tổng {{count}} liên hệ",
+    "actions": {
+      "create": "Thêm liên hệ",
+      "edit": "Sửa",
+      "editContact": "Sửa liên hệ {{name}}"
+    },
+    "actionsHeader": "Thao tác",
+    "filters": {
+      "search": "Tìm liên hệ",
+      "searchPlaceholder": "Tên hoặc số điện thoại",
+      "apply": "Tìm",
+      "searchHint": "Tìm theo số điện thoại thì nhập từ 3 chữ số liền nhau trở lên."
+    },
+    "empty": {
+      "none": "Khách hàng này chưa có liên hệ nào. Bấm \"Thêm liên hệ\" để thêm liên hệ đầu tiên.",
+      "noneViewOnly": "Khách hàng này chưa có liên hệ nào. Liên hệ người có quyền Quản lý liên hệ khách hàng nếu cần thêm.",
+      "noMatches": "Không có liên hệ nào khớp với từ khóa."
+    },
+    "createTitle": "Thêm liên hệ",
+    "editTitle": "Sửa liên hệ",
+    "fields": {
+      "name": "Tên liên hệ",
+      "gender": "Giới tính",
+      "title": "Chức danh",
+      "duty": "Công việc phụ trách",
+      "mobile_phone": "Di động",
+      "office_phone": "Điện thoại văn phòng",
+      "home_phone": "Điện thoại nhà",
+      "email": "Email",
+      "updated_at": "Cập nhật lúc"
+    },
+    "genderPlaceholder": "Chọn giới tính",
+    "genderInactive": "{{label}} (đã ngừng dùng)",
+    "genderLoading": "Đang tải danh sách giới tính...",
+    "genderLoadError": "Không tải được danh sách giới tính. Giá trị hiện tại vẫn được giữ."
+  },
+  "config": {
+    "title": "Cấu hình thư báo và loại lỗi cần duyệt",
+    "savedName": "Cấu hình khách hàng",
+    "saveOnly": "Màn này chỉ lưu cấu hình, không gửi thư.",
+    "defaultBadge": "Đang dùng mặc định, chưa lưu",
+    "loadFailed": "Chưa tải được cấu hình.",
+    "save": "Lưu cấu hình",
+    "saving": "Đang lưu...",
+    "discard": "Bỏ thay đổi",
+    "to": {
+      "title": "Người nhận (To)",
+      "row": "Địa chỉ nhận {{index}}",
+      "add": "Thêm địa chỉ nhận",
+      "remove": "Xóa địa chỉ nhận {{index}}",
+      "empty": "Chưa có địa chỉ nhận nào."
+    },
+    "cc": {
+      "title": "Đồng gửi (Cc)",
+      "row": "Địa chỉ đồng gửi {{index}}",
+      "add": "Thêm địa chỉ đồng gửi",
+      "remove": "Xóa địa chỉ đồng gửi {{index}}",
+      "empty": "Chưa có địa chỉ đồng gửi nào."
+    },
+    "events": {
+      "title": "Sự kiện gửi thư báo",
+      "NEW": "Tạo mới",
+      "ASSIGN": "Điều phối",
+      "PAUSE": "Tạm dừng",
+      "ARRIVED": "Đến nơi",
+      "SOLVING": "Bắt đầu sửa",
+      "SOLVED": "Đã giải quyết",
+      "APPROVAL": "Chờ duyệt"
+    },
+    "rules": {
+      "title": "Loại lỗi cần điều phối viên duyệt",
+      "hint": "Thư giao có dòng đầu ô Problem khớp một quy tắc thì chờ điều phối viên duyệt, không phân biệt hoa thường.",
+      "match": "Kiểu so khớp của quy tắc {{index}}",
+      "pattern": "Mẫu của quy tắc {{index}}",
+      "matches": {
+        "prefix": "Bắt đầu bằng",
+        "contains": "Có chứa"
+      },
+      "add": "Thêm quy tắc",
+      "remove": "Xóa quy tắc {{index}}",
+      "empty": "Chưa có quy tắc nào."
+    }
+  },
+  "picker": {
+    "label": "Khách hàng",
+    "search": "Tìm khách hàng",
+    "searchPlaceholder": "Tên khách hàng",
+    "searchApply": "Tìm",
+    "placeholder": "Chọn khách hàng",
+    "current": "Khách hàng hiện tại",
+    "loading": "Đang tải danh sách...",
+    "loadError": "Không tải được danh sách khách hàng. Giá trị hiện tại vẫn được giữ.",
+    "selectedLoadError": "Không tải được khách hàng đang chọn. Giá trị hiện tại vẫn được giữ.",
+    "empty": "Không tìm thấy khách hàng phù hợp.",
+    "clear": "Bỏ chọn khách hàng"
+  },
+  "errors": {
+    "required": "Vui lòng nhập trường này.",
+    "tooLong": "Nội dung vượt quá độ dài cho phép.",
+    "emailInvalid": "Email không đúng định dạng.",
+    "invalid": "Giá trị chưa hợp lệ.",
+    "coordinateInvalid": "Tọa độ phải là số, dùng dấu chấm cho phần lẻ.",
+    "latitudeRange": "Vĩ độ phải từ -90 đến 90.",
+    "longitudeRange": "Kinh độ phải từ -180 đến 180.",
+    "tooManyEmails": "Tối đa 20 địa chỉ trong mỗi danh sách.",
+    "tooManyRules": "Tối đa 50 quy tắc."
+  },
+  "sync": {
+    "save": "Lưu",
+    "saving": "Đang lưu...",
+    "cancel": "Hủy",
+    "saved": "Đã lưu \"{{name}}\".",
+    "savedReloadFailed": "Đã lưu \"{{name}}\", nhưng chưa tải lại được dữ liệu.",
+    "savedReloadFailedGeneric": "Đã lưu, nhưng chưa tải lại được dữ liệu.",
+    "reload": "Tải lại",
+    "loadLatest": "Tải bản mới",
+    "conflict": "Dữ liệu này vừa được thay đổi ở nơi khác, nên chưa lưu. Tải bản mới sẽ bỏ phần bạn đang sửa.",
+    "latestFailed": "Chưa tải được bản mới.",
+    "missing": "Bản ghi này không còn trong danh sách đang xem."
+  }
+}

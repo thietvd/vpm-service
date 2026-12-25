@@ -1,7 +1,7 @@
 import { Alert, Button, Group, Text } from '@mantine/core';
 import { IconAlertCircle } from '@tabler/icons-react';
-import { ApiRequestError } from '@vpm/api-client';
 import { useTranslation } from 'react-i18next';
+import { translateApiError } from '../i18n/api-error';
 import { tokens } from '../theme/tokens.gen';
 
 export interface ErrorStateProps {
@@ -12,10 +12,7 @@ export interface ErrorStateProps {
 export function ErrorState({ error, onRetry }: ErrorStateProps) {
   const { t } = useTranslation(['errors', 'common']);
 
-  const code = error instanceof ApiRequestError ? error.code : 'UNKNOWN';
-  const message = t(`errors:${code}`, {
-    defaultValue: t('errors:UNKNOWN'),
-  });
+  const message = translateApiError(t, error);
   const alertToken = tokens.components['alert-danger'];
 
   return (

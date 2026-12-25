@@ -55,6 +55,7 @@ export const users = pgTable(
     locked_until: timestamp('locked_until', { withTimezone: true }),
     last_login_at: timestamp('last_login_at', { withTimezone: true }),
     locale: text('locale').notNull().default('vi'),
+    version: integer('version').notNull().default(1),
     created_at: timestamp('created_at', { withTimezone: true })
       .notNull()
       .$defaultFn(() => new Date()),
@@ -71,6 +72,7 @@ export const users = pgTable(
       sql`${table.username} = lower(btrim(${table.username})) AND char_length(${table.username}) > 0`,
     ),
     check('user_failed_login_count_check', sql`${table.failed_login_count} >= 0`),
+    check('user_version_check', sql`${table.version} >= 1`),
     index('user_team_id_idx').on(table.team_id),
     index('user_customer_id_idx').on(table.customer_id),
   ],
@@ -87,6 +89,7 @@ export const userSessions = pgTable(
     user_id: integer('user_id')
       .notNull()
       .references(() => users.id),
+    client_type: text('client_type').notNull(),
     created_at: timestamp('created_at', { withTimezone: true }).notNull(),
     last_seen_at: timestamp('last_seen_at', { withTimezone: true }).notNull(),
     expires_at: timestamp('expires_at', { withTimezone: true }).notNull(),
@@ -94,7 +97,10 @@ export const userSessions = pgTable(
     ip: text('ip'),
     user_agent: text('user_agent'),
   },
-  (table) => [index('user_session_user_id_idx').on(table.user_id)],
+  (table) => [
+    check('user_session_client_type_check', sql`${table.client_type} IN ('WEB', 'APP')`),
+    index('user_session_user_id_idx').on(table.user_id),
+  ],
 );
 
 export const systemSettings = pgTable('system_setting', {
@@ -141,6 +147,7 @@ export const roles = pgTable(
     code: text('code').notNull().unique(),
     name_vi: text('name_vi').notNull(),
     name_en: text('name_en').notNull(),
+    version: integer('version').notNull().default(1),
     created_at: timestamp('created_at', { withTimezone: true })
       .notNull()
       .$defaultFn(() => new Date()),
@@ -150,7 +157,10 @@ export const roles = pgTable(
       .$defaultFn(() => new Date()),
     updated_by: integer('updated_by'),
   },
-  (table) => [check('role_code_format_check', sql`${table.code} ~ '^[A-Z][A-Z0-9_]{1,31}$'`)],
+  (table) => [
+    check('role_code_format_check', sql`${table.code} ~ '^[A-Z][A-Z0-9_]{1,31}$'`),
+    check('role_version_check', sql`${table.version} >= 1`),
+  ],
 );
 
 export const rolePermissions = pgTable(

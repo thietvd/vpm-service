@@ -2,10 +2,12 @@ import { SYSTEM_SETTINGS } from '@vpm/shared';
 import { eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { auditLog } from '../../src/modules/m1-platform/schema.js';
+import { auditLog, users } from '../../src/modules/m1-platform/schema.js';
+import { expectUnifiedInvalidCredentials } from '../helpers/auth-assertions.js';
 import { createAndLoginUser, type LoggedInTestUser } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { insertTestUser } from '../helpers/test-user.js';
+import { awaitSensitiveRequest } from '../helpers/writer-verification.js';
 
 describe('M1 System Settings API (e2e)', { timeout: 15_000 }, () => {
   let testApp: TestApp;
@@ -129,14 +131,34 @@ describe('M1 System Settings API (e2e)', { timeout: 15_000 }, () => {
       const failRes = await request(server)
         .post('/api/v1/auth/login')
         .send({ username: victim.username, password: 'WrongPassword123!' });
-      expect(failRes.status).toBe(401);
-      expect(failRes.body).toMatchObject({ code: 'INVALID_CREDENTIALS' });
+      expectUnifiedInvalidCredentials(failRes);
     }
 
-    const thirdFail = await request(server)
-      .post('/api/v1/auth/login')
-      .send({ username: victim.username, password: 'WrongPassword123!' });
-    expect(thirdFail.status).toBe(401);
-    expect(thirdFail.body).toMatchObject({ code: 'ACCOUNT_LOCKED' });
+    const thirdFail = await awaitSensitiveRequest(
+      'Settings lockout 3rd wrong login',
+      request(server)
+        .post('/api/v1/auth/login')
+        .send({ username: victim.username, password: 'WrongPassword123!' }),
+    );
+    expectUnifiedInvalidCredentials(thirdFail);
+
+    const [victimRow] = await testApp.db
+      .select({
+        failed_login_count: users.failed_login_count,
+        locked_until: users.locked_until,
+      })
+      .from(users)
+      .where(eq(users.id, victim.id));
+    expect(victimRow).toBeDefined();
+    expect(victimRow!.failed_login_count).toBe(0);
+    expect(victimRow!.locked_until).toBeInstanceOf(Date);
+
+    const rightWhileLocked = await awaitSensitiveRequest(
+      'Settings lockout right password while locked',
+      request(server)
+        .post('/api/v1/auth/login')
+        .send({ username: victim.username, password: victim.password }),
+    );
+    expectUnifiedInvalidCredentials(rightWhileLocked);
   });
 });

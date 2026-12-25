@@ -8,7 +8,7 @@ Hệ thống quản lý dịch vụ bảo trì thiết bị ngân hàng (ATM/VTM
 ## 2. Nguồn sự thật (đọc, không đoán)
 | Tài liệu | Nội dung |
 |---|---|
-| `docs/dac-ta-he-thong-vpm.md` | Đặc tả yêu cầu (FR, máy trạng thái, dữ liệu, màn hình, API, quyết định D1–D45 ở mục 4.2) |
+| `docs/dac-ta-he-thong-vpm.md` | Đặc tả yêu cầu (FR, máy trạng thái, dữ liệu, màn hình, API, các quyết định D ở mục 4.2) |
 | `docs/thiet-ke/` | Thiết kế chi tiết, mỗi module một file (mục lục + trạng thái ở `README.md`); kiến trúc chung: `kien-truc.md`; bộ đọc email: `bo-doc-email.md`; giao diện: `giao-dien/` |
 | `docs/test-emails/` | 70 thư mẫu đã ẩn danh + `expected.json` (kết quả mong đợi, chuẩn chấm) |
 | `docs/plans/` | Kế hoạch: mỗi giai đoạn một thư mục `gd<N>/`, mỗi đợt một file `<N>-<đợt>-<mô-tả>.md` (mục lục + trạng thái ở `README.md`) |
@@ -23,7 +23,11 @@ Hệ thống quản lý dịch vụ bảo trì thiết bị ngân hàng (ATM/VTM
 - Máy chủ: NestJS, PostgreSQL, hàng đợi nền pg-boss, lưu tệp chuẩn S3.
 - Giao diện: React, PWA "VPM Service" dùng chung cho mọi vai trò (sau này Capacitor).
 - Triển khai: Docker + Caddy; giám sát Uptime Kuma. Kiến trúc một khối (monolith) chia module.
-- Thêm thư viện mới: chỉ khi cần, ghi lý do trong PR; ưu tiên thư viện phổ biến, còn bảo trì, giấy phép MIT/Apache/BSD.
+- **Thư viện: tra cái có sẵn trước khi viết mới.** Khi lập kế hoạch (`docs/plans/`) cho phần logic dùng chung hoặc bài toán phổ biến (đọc thư, tính giờ làm việc và ngày lễ, Excel, PDF, chữ ký, ngoại tuyến của PWA…), trưởng nhóm tra thư viện hoặc mã nguồn mở đã làm việc đó (trên npm, GitHub hoặc qua Context7).
+  - Kết quả ghi vào kế hoạch: dùng gì và vì sao, hoặc vì sao tự viết.
+  - Ưu tiên cài gói thay vì chép mã. Chỉ thêm khi cần, ghi lý do trong PR. Gói hoặc mã chép phải còn bảo trì, không có lỗ hổng đã biết, giấy phép MIT/Apache/BSD; ưu tiên gói phổ biến. Buộc phải chép một đoạn thì giữ nguyên thông báo bản quyền và giấy phép ngay trong tệp mã, ghi nguồn trong PR.
+  - Khi tra không gửi dữ liệu, tên hay mã nội bộ của dự án ra ngoài (mục 5).
+  - Worker không tự tìm thư viện mới và không tự thêm thư viện ngoài kế hoạch; vẫn được đọc tài liệu (kể cả qua Context7) của thư viện đã có trong kho hoặc trong kế hoạch. Thấy cần thư viện mới thì dừng và hỏi trưởng nhóm trước khi viết mã (ghi câu hỏi vào PR/issue, như mục 2), không tự viết rồi mới hỏi.
 
 ## 4. Quy ước code
 - Tên biến, hàm, bảng, cột: tiếng Anh, theo đúng tên trong đặc tả mục 6 (ví dụ `ticket_no`, `fault_start_time`).
@@ -43,10 +47,14 @@ Hệ thống quản lý dịch vụ bảo trì thiết bị ngân hàng (ATM/VTM
 1. Đọc issue và đúng các mục đặc tả được trỏ tới.
 2. Tạo nhánh `gd<N>/<số-issue>-<mô-tả-ngắn>` **từ `dev`** (ví dụ `gd1/12-loc-nguon-header`).
 3. **Viết kiểm thử trước** (TDD), rồi mới viết code cho kiểm thử qua.
+   - Với mỗi ca logic, hook, component trong bảng tiêu chí đạt, tạm bỏ riêng phần sửa, chạy **Vitest một tệp**, dán đúng dòng `FAIL` thật vào PR, khôi phục phần sửa và chạy lại cho xanh. Ghi `[Hồi quy]` cho hành vi đã có, `[Bố cục]` cho ca bố cục. Không ghi “đã đỏ” khi chưa chạy.
+   - Dùng helper chung của web, không tự viết so sánh có thể in dữ liệu. Playwright nhập `expectSafe`, `expectExactIdSet`, `collectAllApiPages`, `expectUiIdsMatchApi` và `expectAllTouchTargets` từ `apps/web/e2e/helpers.ts`. Chỉ dùng `expectAllTouchTargets(container)` để đo vùng bấm tối thiểu 48×48px ở hai khổ điện thoại (390×844, 360×740).
+   - Vitest nhập `expectSafe` và `expectExactIdSet` từ `apps/web/e2e/helpers-core.ts`, nhập `createDeferred` từ `apps/web/test/helpers/deferred.ts` để điều khiển phản hồi.
 4. Commit nhỏ, thông điệp rõ (tiếng Việt hoặc Anh), không gộp việc ngoài phạm vi.
 5. Trước khi báo xong, chạy và dán kết quả: lint, typecheck, toàn bộ kiểm thử. Với bộ đọc email: **khớp 100% `expected.json` (70/70 thư)**.
-6. Mở Pull Request **vào `dev`** theo mẫu, ghi `Closes #<số>`, liệt kê: đã làm gì, căn cứ mục đặc tả nào, kết quả kiểm thử, rủi ro, cách hoàn tác, câu hỏi còn mở.
+6. Chạy `pnpm check:test-safety` trước khi mở PR. Mở Pull Request **vào `dev`** theo mẫu, ghi `Closes #<số>`, liệt kê: đã làm gì, căn cứ mục đặc tả nào, kết quả kiểm thử, rủi ro, cách hoàn tác, câu hỏi còn mở.
 7. PR được soát theo `REVIEW.md`. Người soát báo lỗi thì sửa đúng các lỗi đó trên cùng nhánh; lỗi nhãn "Có từ trước" không sửa trong PR này.
+   - Sửa **cả loại lỗi** trong toàn bộ các tệp của PR. Sau khi viết xong cả kiểm thử mới, chạy lại từng lệnh `rg` người soát đưa trên đủ các tệp đó. Liệt kê `tệp:dòng` đã sửa và dán lệnh cùng kết quả 0 dòng vào PR.
 
 **Hai nhánh:** `dev` là nhánh mặc định, nơi tích hợp mọi PR task. `main` là bản đã nghiệm thu, chỉ nhận PR `dev → main` cuối mỗi đợt.
 

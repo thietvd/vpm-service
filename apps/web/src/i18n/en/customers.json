@@ -1,0 +1,222 @@
+{
+  "list": {
+    "title": "Customers",
+    "subtitle": "Banks and organizations using the service. Open a customer to view and edit its details.",
+    "summaryCount_one": "{{count}} customer in total",
+    "summaryCount_other": "{{count}} customers in total",
+    "actions": {
+      "create": "Create customer",
+      "open": "Details",
+      "openCustomer": "View details of customer {{name}}",
+      "openSaved": "Open customer"
+    },
+    "filters": {
+      "search": "Find a customer",
+      "searchPlaceholder": "Name or alias",
+      "apply": "Search",
+      "active": "Filter by status",
+      "activeAll": "All statuses"
+    },
+    "empty": {
+      "none": "No customers yet. Select \"Create customer\" to add the first one.",
+      "noneViewOnly": "No customers yet. Contact someone with the Manage customers permission to add one.",
+      "noMatches": "No customers match the filters."
+    },
+    "actionsHeader": "Actions",
+    "pagination": {
+      "next": "Next page",
+      "previous": "Previous page",
+      "first": "First page",
+      "last": "Last page",
+      "dots": "More pages",
+      "page": "Page {{page}}"
+    }
+  },
+  "detail": {
+    "info": "Customer details",
+    "edit": "Edit details"
+  },
+  "customer": {
+    "emptyValue": "—",
+    "createTitle": "Create customer",
+    "editTitle": "Edit customer details",
+    "levelNone": "Not ranked",
+    "levels": {
+      "VIP": "VIP",
+      "MEDIUM": "Medium",
+      "NORMAL": "Normal"
+    },
+    "status": {
+      "active": "Active",
+      "inactive": "Inactive"
+    },
+    "fields": {
+      "name": "Customer name",
+      "alias": "Alias",
+      "register_address": "Registered address",
+      "email": "Email",
+      "level": "Customer level",
+      "active": "Status",
+      "updated_at": "Updated at"
+    },
+    "activeLabel": "Active",
+    "activeHint": "Turn off to stop using this customer. Existing data is kept."
+  },
+  "branch": {
+    "title": "Branches",
+    "summaryCount_one": "{{count}} branch in total",
+    "summaryCount_other": "{{count}} branches in total",
+    "actions": {
+      "create": "Add branch",
+      "edit": "Edit",
+      "editBranch": "Edit branch {{name}}"
+    },
+    "actionsHeader": "Actions",
+    "empty": {
+      "none": "This customer has no branches yet. Select \"Add branch\" to add the first one.",
+      "noneViewOnly": "This customer has no branches yet. Contact someone with the Manage customers permission to add one."
+    },
+    "createTitle": "Add branch",
+    "editTitle": "Edit branch",
+    "fields": {
+      "name": "Branch name",
+      "address": "Address",
+      "type": "Branch type",
+      "cit_company": "CIT company",
+      "latitude": "Latitude",
+      "longitude": "Longitude",
+      "coordinates": "Coordinates",
+      "updated_at": "Updated at"
+    },
+    "coordinatesValue": "{{latitude}}, {{longitude}}",
+    "latitudeHint": "From -90 to 90, with a dot for decimals.",
+    "longitudeHint": "From -180 to 180, with a dot for decimals.",
+    "typeNone": "None",
+    "typeInactive": "{{label}} (no longer used)",
+    "typeLoading": "Loading branch types...",
+    "typeLoadError": "The branch types could not be loaded. The current value is kept."
+  },
+  "contact": {
+    "title": "Contacts",
+    "summaryCount_one": "{{count}} contact in total",
+    "summaryCount_other": "{{count}} contacts in total",
+    "actions": {
+      "create": "Add contact",
+      "edit": "Edit",
+      "editContact": "Edit contact {{name}}"
+    },
+    "actionsHeader": "Actions",
+    "filters": {
+      "search": "Find a contact",
+      "searchPlaceholder": "Name or phone number",
+      "apply": "Search",
+      "searchHint": "To search by phone number, enter at least 3 consecutive digits."
+    },
+    "empty": {
+      "none": "This customer has no contacts yet. Select \"Add contact\" to add the first one.",
+      "noneViewOnly": "This customer has no contacts yet. Contact someone with the Manage customer contacts permission to add one.",
+      "noMatches": "No contacts match the keyword."
+    },
+    "createTitle": "Add contact",
+    "editTitle": "Edit contact",
+    "fields": {
+      "name": "Contact name",
+      "gender": "Gender",
+      "title": "Job title",
+      "duty": "Responsibilities",
+      "mobile_phone": "Mobile",
+      "office_phone": "Office phone",
+      "home_phone": "Home phone",
+      "email": "Email",
+      "updated_at": "Updated at"
+    },
+    "genderPlaceholder": "Select a gender",
+    "genderInactive": "{{label}} (no longer used)",
+    "genderLoading": "Loading genders...",
+    "genderLoadError": "The genders could not be loaded. The current value is kept."
+  },
+  "config": {
+    "title": "Notification emails and faults that need approval",
+    "savedName": "Customer settings",
+    "saveOnly": "This section only saves the settings. It does not send any email.",
+    "defaultBadge": "Using defaults, not saved yet",
+    "loadFailed": "The settings could not be loaded.",
+    "save": "Save settings",
+    "saving": "Saving...",
+    "discard": "Discard changes",
+    "to": {
+      "title": "Recipients (To)",
+      "row": "Recipient address {{index}}",
+      "add": "Add recipient address",
+      "remove": "Remove recipient address {{index}}",
+      "empty": "No recipient addresses yet."
+    },
+    "cc": {
+      "title": "Copies (Cc)",
+      "row": "Copy address {{index}}",
+      "add": "Add copy address",
+      "remove": "Remove copy address {{index}}",
+      "empty": "No copy addresses yet."
+    },
+    "events": {
+      "title": "Events that send an email",
+      "NEW": "Created",
+      "ASSIGN": "Assigned",
+      "PAUSE": "Paused",
+      "ARRIVED": "Arrived",
+      "SOLVING": "Repair started",
+      "SOLVED": "Solved",
+      "APPROVAL": "Waiting for approval"
+    },
+    "rules": {
+      "title": "Faults that need dispatcher approval",
+      "hint": "A dispatch email whose first Problem line matches a rule waits for dispatcher approval. Letter case is ignored.",
+      "match": "Match type of rule {{index}}",
+      "pattern": "Pattern of rule {{index}}",
+      "matches": {
+        "prefix": "Starts with",
+        "contains": "Contains"
+      },
+      "add": "Add rule",
+      "remove": "Remove rule {{index}}",
+      "empty": "No rules yet."
+    }
+  },
+  "picker": {
+    "label": "Customer",
+    "search": "Find a customer",
+    "searchPlaceholder": "Customer name",
+    "searchApply": "Search",
+    "placeholder": "Select a customer",
+    "current": "Current customer",
+    "loading": "Loading list...",
+    "loadError": "The customer list could not be loaded. The current value is kept.",
+    "selectedLoadError": "The selected customer could not be loaded. The current value is kept.",
+    "empty": "No matching customers found.",
+    "clear": "Clear customer"
+  },
+  "errors": {
+    "required": "Please fill in this field.",
+    "tooLong": "The value is longer than allowed.",
+    "emailInvalid": "The email format is not valid.",
+    "invalid": "The value is not valid.",
+    "coordinateInvalid": "Coordinates must be numbers, with a dot for decimals.",
+    "latitudeRange": "Latitude must be between -90 and 90.",
+    "longitudeRange": "Longitude must be between -180 and 180.",
+    "tooManyEmails": "Each list can have at most 20 addresses.",
+    "tooManyRules": "There can be at most 50 rules."
+  },
+  "sync": {
+    "save": "Save",
+    "saving": "Saving...",
+    "cancel": "Cancel",
+    "saved": "\"{{name}}\" was saved.",
+    "savedReloadFailed": "\"{{name}}\" was saved, but the data could not be reloaded.",
+    "savedReloadFailedGeneric": "Saved, but the data could not be reloaded.",
+    "reload": "Reload",
+    "loadLatest": "Load latest version",
+    "conflict": "This record was just changed elsewhere, so nothing was saved. Loading the latest version discards your edits.",
+    "latestFailed": "The latest version could not be loaded.",
+    "missing": "This record is no longer in the list you are viewing."
+  }
+}

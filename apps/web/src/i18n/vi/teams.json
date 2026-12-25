@@ -1,0 +1,145 @@
+{
+  "stations": {
+    "title": "Trạm dịch vụ",
+    "subtitle": "Quản lý cây trạm cha – con và phạm vi phục vụ.",
+    "treeAriaLabel": "Cây trạm dịch vụ",
+    "summaryCount": "Tổng {{count}} trạm",
+    "scopeRootBadge": "Đầu phạm vi",
+    "types": {
+      "OPT": "Đội vận hành (OPT)",
+      "BRANCH": "Chi nhánh (BRANCH)"
+    },
+    "status": {
+      "active": "Đang hoạt động",
+      "inactive": "Ngừng hoạt động"
+    },
+    "filters": {
+      "searchLabel": "Tìm trạm",
+      "searchPlaceholder": "Tên trạm, tỉnh, thành phố",
+      "clearSearch": "Xóa từ khóa tìm trạm",
+      "expandAll": "Mở tất cả",
+      "collapseAll": "Thu gọn tất cả"
+    },
+    "actions": {
+      "addRoot": "Thêm trạm gốc",
+      "addChild": "Thêm con",
+      "addChildOf": "Thêm trạm con cho {{name}}",
+      "edit": "Sửa",
+      "editStation": "Sửa trạm {{name}}",
+      "expandBranch": "Mở nhánh {{name}}",
+      "collapseBranch": "Thu gọn nhánh {{name}}",
+      "save": "Lưu",
+      "saving": "Đang lưu...",
+      "cancel": "Hủy",
+      "retryReload": "Tải lại",
+      "retrySession": "Thử lại cập nhật phiên"
+    },
+    "empty": {
+      "noStations": "Chưa có trạm dịch vụ nào trong phạm vi của bạn.",
+      "noSearchMatches": "Không tìm thấy trạm phù hợp với từ khóa đã nhập."
+    },
+    "notices": {
+      "saved": "Đã lưu trạm \"{{name}}\".",
+      "savedReloadFailed": "Đã lưu trạm \"{{name}}\", nhưng chưa tải lại được danh sách trạm.",
+      "savedSessionFailed": "Đã lưu trạm \"{{name}}\", nhưng chưa cập nhật được phiên làm việc."
+    },
+    "form": {
+      "createRootTitle": "Thêm trạm gốc",
+      "createChildTitle": "Thêm trạm con",
+      "editTitle": "Sửa trạm dịch vụ",
+      "parent": "Trạm cha",
+      "parentRoot": "Không có (Trạm gốc)",
+      "parentOutsideScope": "Trạm cha ngoài phạm vi (#{{id}})",
+      "parentOutsideScopeHint": "Giữ nguyên lựa chọn này để không làm thay đổi trạm cha nằm ngoài phạm vi của bạn.",
+      "name": "Tên trạm",
+      "namePlaceholder": "Nhập tên trạm dịch vụ",
+      "nameRequired": "Vui lòng nhập tên trạm.",
+      "type": "Loại trạm",
+      "province": "Tỉnh",
+      "provincePlaceholder": "Nhập tỉnh (không bắt buộc)",
+      "city": "Thành phố",
+      "cityPlaceholder": "Nhập thành phố (không bắt buộc)",
+      "active": "Đang hoạt động"
+    }
+  },
+  "teams": {
+    "title": "Nhóm KTV",
+    "subtitle": "Quản lý nhóm kỹ thuật viên theo trạm dịch vụ, trưởng nhóm và thành viên.",
+    "summaryCount_one": "Tổng {{count}} nhóm",
+    "summaryCount_other": "Tổng {{count}} nhóm",
+    "emptyValue": "—",
+    "memberCount_one": "{{count}} thành viên",
+    "memberCount_other": "{{count}} thành viên",
+    "status": {
+      "active": "Hoạt động",
+      "inactive": "Ngừng"
+    },
+    "columns": {
+      "name": "Tên nhóm",
+      "station": "Trạm",
+      "lead": "Trưởng nhóm",
+      "members": "Thành viên",
+      "active": "Trạng thái",
+      "updated_at": "Cập nhật lúc",
+      "actions": "Thao tác"
+    },
+    "filters": {
+      "stationLabel": "Lọc theo trạm",
+      "allStations": "Tất cả trạm trong phạm vi",
+      "clearStation": "Xóa bộ lọc trạm"
+    },
+    "actions": {
+      "create": "Tạo nhóm",
+      "edit": "Sửa",
+      "editTeam": "Sửa nhóm {{name}}",
+      "save": "Lưu",
+      "saving": "Đang lưu...",
+      "cancel": "Hủy",
+      "retryReload": "Tải lại",
+      "retrySession": "Thử lại cập nhật phiên",
+      "reloadCandidates": "Tải lại ứng viên",
+      "clearMembers": "Xóa lựa chọn"
+    },
+    "empty": {
+      "noTeams": "Chưa có nhóm KTV nào trong phạm vi của bạn.",
+      "noTeamsForStation": "Chưa có nhóm KTV nào tại trạm đã chọn."
+    },
+    "notices": {
+      "saved": "Đã lưu nhóm \"{{name}}\".",
+      "savedGeneric": "Đã lưu nhóm KTV.",
+      "savedReloadFailed": "Đã lưu nhóm \"{{name}}\", nhưng chưa tải lại được danh sách nhóm.",
+      "savedReloadFailedGeneric": "Đã lưu nhóm, nhưng chưa tải lại được danh sách nhóm.",
+      "savedSessionFailed": "Đã lưu nhóm \"{{name}}\", nhưng chưa cập nhật được phiên làm việc.",
+      "savedSessionFailedGeneric": "Đã lưu nhóm, nhưng chưa cập nhật được phiên làm việc.",
+      "createdWithoutMembers": "Đã tạo nhóm \"{{name}}\", nhưng chưa thêm được thành viên. Vui lòng kiểm tra lỗi và lưu lại để cập nhật thành viên."
+    },
+    "form": {
+      "createTitle": "Tạo nhóm KTV",
+      "editTitle": "Sửa nhóm KTV",
+      "continueMembersTitle": "Cập nhật thành viên nhóm KTV",
+      "station": "Trạm dịch vụ",
+      "stationPlaceholder": "Chọn trạm dịch vụ",
+      "stationRequired": "Vui lòng chọn trạm dịch vụ.",
+      "name": "Tên nhóm",
+      "namePlaceholder": "Nhập tên nhóm KTV",
+      "nameRequired": "Vui lòng nhập tên nhóm KTV.",
+      "lead": "Trưởng nhóm",
+      "leadPlaceholder": "Chọn trưởng nhóm (vai trò Trưởng nhóm KTV)",
+      "leadSelectStationFirst": "Chọn trạm dịch vụ trước để tải ứng viên.",
+      "leadLoading": "Đang tải ứng viên trưởng nhóm...",
+      "leadEmpty": "Chưa có ứng viên mang vai trò Trưởng nhóm KTV tại trạm này.",
+      "leadRequired": "Vui lòng chọn trưởng nhóm.",
+      "members": "Thành viên KTV",
+      "membersHint": "Chọn các kỹ thuật viên thuộc phạm vi trạm này. Có thể để trống để tạo nhóm trống hoặc gỡ toàn bộ thành viên.",
+      "membersSelectStationFirst": "Chọn trạm dịch vụ trước để chọn thành viên.",
+      "membersLoading": "Đang tải danh sách ứng viên...",
+      "membersLoadError": "Không tải được danh sách ứng viên của trạm đã chọn.",
+      "membersEmpty": "Chưa có ứng viên nào trong phạm vi trạm này.",
+      "candidatesNotReady": "Hãy tải lại danh sách ứng viên trước khi lưu.",
+      "membersNotReady": "Đang đồng bộ danh sách thành viên hiện tại của nhóm. Vui lòng đợi hoàn tất hoặc tải lại trước khi lưu.",
+      "membersMaxExceeded": "Một nhóm chỉ được chọn tối đa {{max}} thành viên.",
+      "memberInAnotherTeam": "Đang thuộc nhóm khác",
+      "active": "Đang hoạt động"
+    }
+  }
+}

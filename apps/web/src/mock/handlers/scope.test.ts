@@ -7,6 +7,7 @@ import {
   listBankApprovals,
   listBankTickets,
   listCandidates,
+  listCustomers,
   listTickets,
   listUsers,
   login,
@@ -174,6 +175,14 @@ describe('MSW scope enforcement and BankTicketView allowlist', () => {
       code: 'NOT_FOUND',
     });
 
+    // Internal signature_stage mutation never leaks into GET /customers for ADMIN or COORD
+    await signInAs('admin');
+    const adminCustomers = await listCustomers(http);
+    expect(adminCustomers.items.every((c) => !Object.hasOwn(c, 'signature_stage'))).toBe(true);
+    await signInAs('dieuphoi.mb');
+    const coordCustomers = await listCustomers(http);
+    expect(coordCustomers.items.every((c) => !Object.hasOwn(c, 'signature_stage'))).toBe(true);
+
     // Restore BOTH and test branch-restricted signer scoped to A_APPROVAL_2's branch
     const db2 = mockDb.load();
     db2.customers.find((c) => c.id === 1)!.signature_stage = 'BOTH';
@@ -197,6 +206,7 @@ describe('MSW scope enforcement and BankTicketView allowlist', () => {
       last_login_at: null,
       roles: ['CUSTOMER_SIGNER'],
       station_ids: [],
+      version: 1,
       created_at: a1.call_in_time,
       updated_at: a1.call_in_time,
     });

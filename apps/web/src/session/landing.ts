@@ -7,14 +7,16 @@ export function extractRoleCodes(roles: readonly string[]): RoleCode[] {
 }
 
 export function landingFor(roles: readonly RoleCode[]): string {
-  if (roles.includes('ADMIN') || roles.includes('COORD')) {
-    return '/';
-  }
-  if (roles.includes('ENG') || roles.includes('TEAM_LEAD')) {
-    return '/viec-cua-toi';
-  }
-  if (roles.includes('CUSTOMER_SIGNER')) {
-    return '/ky-xac-nhan';
+  if (import.meta.env.VITE_MOCK_API === '1') {
+    if (roles.includes('ADMIN') || roles.includes('COORD')) {
+      return '/';
+    }
+    if (roles.includes('ENG') || roles.includes('TEAM_LEAD')) {
+      return '/viec-cua-toi';
+    }
+    if (roles.includes('CUSTOMER_SIGNER')) {
+      return '/ky-xac-nhan';
+    }
   }
   return '/tai-khoan';
 }

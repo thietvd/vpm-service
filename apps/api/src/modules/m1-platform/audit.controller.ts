@@ -1,21 +1,44 @@
 import { Controller, Get, Inject, Query, Req } from '@nestjs/common';
 import {
+  AUDIT_MAX_RANGE_DAYS,
   EQUIPMENT_SENSITIVE_FIELDS,
   listAuditQuerySchema,
+  resolveAuditDateRange,
   toVnIso,
   type AuditLogDto,
   type ListAuditQuery,
   type Page,
 } from '@vpm/shared';
-import { and, desc, eq, gte, lte, sql, type SQL } from 'drizzle-orm';
+import {
+  and,
+  desc,
+  eq,
+  gte,
+  isNull,
+  lt,
+  lte,
+  ne,
+  notInArray,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
 import { ApiError } from '../../common/errors.js';
 import { ZodValidationPipe } from '../../common/zod.pipe.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
+import { EquipmentAuditScopeService } from '../m3-equipment/equipment-audit-scope.service.js';
 import type { AuthenticatedRequest } from './core/auth.guard.js';
 import { PermissionService } from './core/permission.service.js';
 import { RequirePermission } from './core/require-permission.js';
+import { ScopeService } from './core/scope.service.js';
 import { auditLog } from './schema.js';
+
+// Broad email-shaped username matcher (PostgreSQL ARE, evaluated per side in SQL).
+const EMAIL_VALUE_PG_REGEX = '^[^[:space:]@]+@[^[:space:]@]+\\.[^[:space:]@]+$';
+
+// User audit fields that expose account lock / failed-login state (require audit.view_auth).
+const USER_AUTH_AUDIT_FIELDS = ['failed_login_count', 'locked_until', 'locked'] as const;
 
 @RequirePermission('audit.view')
 @Controller('audit')
@@ -23,6 +46,8 @@ export class AuditController {
   constructor(
     @Inject(DB) private readonly db: Db,
     private readonly permissionService: PermissionService,
+    private readonly scopeService: ScopeService,
+    private readonly equipmentAuditScopeService: EquipmentAuditScopeService,
   ) {}
 
   @Get()
@@ -30,10 +55,24 @@ export class AuditController {
     @Query(new ZodValidationPipe(listAuditQuerySchema)) query: ListAuditQuery,
     @Req() req: AuthenticatedRequest,
   ): Promise<Page<AuditLogDto>> {
-    if (!req.user) {
+    if (!req.user || !req.authSession) {
       throw new ApiError(401, 'UNAUTHENTICATED', 'Authentication required');
     }
     const callerUserId = req.user.id;
+    const callerClientType = req.authSession.clientType;
+
+    const rangeResult = resolveAuditDateRange(query);
+    if (!rangeResult.ok) {
+      throw new ApiError(
+        422,
+        rangeResult.code,
+        rangeResult.reason === 'INVERTED'
+          ? 'from must be less than or equal to to'
+          : `Date range must not exceed ${AUDIT_MAX_RANGE_DAYS} days`,
+        { field: rangeResult.field },
+      );
+    }
+    const { range } = rangeResult;
 
     return this.db.transaction(
       async (tx) => {
@@ -42,12 +81,30 @@ export class AuditController {
           throw new ApiError(403, 'FORBIDDEN', 'Insufficient permissions');
         }
 
-        const canViewEquipmentSensitive = callerPerms.includes('equipment.view_sensitive');
+        const callerScope = await this.scopeService.forUser(callerUserId, tx);
+
+        const canViewAuthAudit = callerPerms.includes('audit.view_auth');
+        const canViewEquipmentSensitive =
+          callerClientType === 'WEB' && callerPerms.includes('equipment.view_sensitive');
         const canViewCustomer = callerPerms.includes('customer.view');
         const canManageCustomer = callerPerms.includes('customer.manage');
         const canManageUser = callerPerms.includes('user.manage');
 
-        const conditions: SQL[] = [];
+        const conditions: SQL[] = [
+          gte(auditLog.at, range.from),
+          range.toExclusive ? lt(auditLog.at, range.to) : lte(auditLog.at, range.to),
+        ];
+        if (!canViewAuthAudit) {
+          conditions.push(ne(auditLog.entity, 'auth'));
+          const userAuthFieldExclusion = or(
+            ne(auditLog.entity, 'user'),
+            isNull(auditLog.field),
+            notInArray(auditLog.field, [...USER_AUTH_AUDIT_FIELDS]),
+          );
+          if (userAuthFieldExclusion !== undefined) {
+            conditions.push(userAuthFieldExclusion);
+          }
+        }
         if (query.entity !== undefined) {
           conditions.push(eq(auditLog.entity, query.entity));
         }
@@ -57,14 +114,16 @@ export class AuditController {
         if (query.user_id !== undefined) {
           conditions.push(eq(auditLog.user_id, query.user_id));
         }
-        if (query.from !== undefined) {
-          conditions.push(gte(auditLog.at, query.from));
-        }
-        if (query.to !== undefined) {
-          conditions.push(lte(auditLog.at, query.to));
+
+        const scopeCondition = this.equipmentAuditScopeService.buildAuditScopeCondition(
+          callerScope,
+          { entity: auditLog.entity, entityId: auditLog.entity_id },
+        );
+        if (scopeCondition !== undefined) {
+          conditions.push(scopeCondition);
         }
 
-        const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+        const whereClause = and(...conditions);
 
         const [countRow] = await tx
           .select({ total: sql<number>`COUNT(*)::int` })
@@ -87,6 +146,10 @@ export class AuditController {
             sql`(${auditLog.entity} = 'equipment' AND ${auditLog.field} IN (${sensitiveFieldsSql}))`,
           );
         }
+        // Một lần xuất gồm máy của nhiều trạm, bộ lọc có thể chứa S/N, số hợp đồng ngoài phạm vi người xem.
+        if (!canViewEquipmentSensitive || !callerScope.allStations) {
+          maskClauses.push(sql`(${auditLog.entity} = 'equipment_export')`);
+        }
         if (!canManageCustomer) {
           maskClauses.push(sql`(${auditLog.entity} = 'customer_config')`);
         }
@@ -104,16 +167,30 @@ export class AuditController {
           );
         }
 
-        const maskCondition = maskClauses.length > 0 ? sql.join(maskClauses, sql` OR `) : null;
-        const oldValueSelect = maskCondition
+        const oldMaskClauses: SQL[] = [...maskClauses];
+        const newMaskClauses: SQL[] = [...maskClauses];
+        if (!canManageUser) {
+          oldMaskClauses.push(
+            sql`(${auditLog.entity} = 'user' AND ${auditLog.field} = 'username' AND ${auditLog.old_value} ~ ${EMAIL_VALUE_PG_REGEX})`,
+          );
+          newMaskClauses.push(
+            sql`(${auditLog.entity} = 'user' AND ${auditLog.field} = 'username' AND ${auditLog.new_value} ~ ${EMAIL_VALUE_PG_REGEX})`,
+          );
+        }
+
+        const oldMaskCondition =
+          oldMaskClauses.length > 0 ? sql.join(oldMaskClauses, sql` OR `) : null;
+        const newMaskCondition =
+          newMaskClauses.length > 0 ? sql.join(newMaskClauses, sql` OR `) : null;
+        const oldValueSelect = oldMaskCondition
           ? sql<
               string | null
-            >`CASE WHEN ${auditLog.old_value} IS NOT NULL AND (${maskCondition}) THEN '***' ELSE ${auditLog.old_value} END`
+            >`CASE WHEN ${auditLog.old_value} IS NOT NULL AND (${oldMaskCondition}) THEN '***' ELSE ${auditLog.old_value} END`
           : auditLog.old_value;
-        const newValueSelect = maskCondition
+        const newValueSelect = newMaskCondition
           ? sql<
               string | null
-            >`CASE WHEN ${auditLog.new_value} IS NOT NULL AND (${maskCondition}) THEN '***' ELSE ${auditLog.new_value} END`
+            >`CASE WHEN ${auditLog.new_value} IS NOT NULL AND (${newMaskCondition}) THEN '***' ELSE ${auditLog.new_value} END`
           : auditLog.new_value;
 
         const offset = (query.page - 1) * query.page_size;

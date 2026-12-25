@@ -53,6 +53,13 @@ export const authHandlers = [
 
       const db = mockDb.load();
       db.session = null;
+      for (const ticket of db.tickets) {
+        if (ticket.has_manual_contact) {
+          ticket.contact_name = null;
+          ticket.contact_phone = null;
+          delete ticket.has_manual_contact;
+        }
+      }
       mockDb.save(db);
 
       return new HttpResponse(null, { status: 204 });

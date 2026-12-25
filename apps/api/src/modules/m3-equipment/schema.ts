@@ -76,6 +76,7 @@ export const equipment = pgTable(
     sales_price: numeric('sales_price', { precision: 14, scale: 2, mode: 'number' }),
     settlement_price: numeric('settlement_price', { precision: 14, scale: 2, mode: 'number' }),
     cost_price: numeric('cost_price', { precision: 14, scale: 2, mode: 'number' }),
+    version: integer('version').notNull().default(1),
     created_at: timestamp('created_at', { withTimezone: true })
       .notNull()
       .$defaultFn(() => new Date()),
@@ -104,6 +105,7 @@ export const equipment = pgTable(
       'equipment_cost_price_check',
       sql`${table.cost_price} IS NULL OR ${table.cost_price} >= 0`,
     ),
+    check('equipment_version_check', sql`${table.version} >= 1`),
     index('equipment_terminal_no_idx').on(table.terminal_no),
     index('equipment_station_id_idx').on(table.station_id),
     index('equipment_customer_id_idx').on(table.customer_id),

@@ -7,12 +7,70 @@ export {
   type QueryValue,
   type RequestOptions,
 } from './http.js';
-export { login, logout } from './endpoints/auth.js';
-export { getMe } from './endpoints/me.js';
+export { changePassword, login, logout } from './endpoints/auth.js';
+export { getMe, getPreference, updateMe, upsertPreference } from './endpoints/me.js';
+export { listAudit } from './endpoints/audit.js';
 export { listStations, listCandidates, listUsers, listCatalog } from './endpoints/org.js';
-export { listCustomers, listBranches } from './endpoints/customers.js';
-export { listEquipment } from './endpoints/equipment.js';
-export { listSlaLevels } from './endpoints/sla.js';
+export { getUser, createUser, updateUser, resetUserPassword } from './endpoints/users.js';
+export { listRoles, createRole, updateRole } from './endpoints/roles.js';
+export { createStation, updateStation } from './endpoints/stations.js';
+export { listTeams, createTeam, updateTeam } from './endpoints/teams.js';
+export { getSettings, updateSettings, upsertCatalog } from './endpoints/settings.js';
+export {
+  listCustomers,
+  getCustomer,
+  createCustomer,
+  updateCustomer,
+  listBranches,
+  createBranch,
+  updateBranch,
+  listContacts,
+  createContact,
+  updateContact,
+  getCustomerConfig,
+  updateCustomerConfig,
+} from './endpoints/customers.js';
+export {
+  listEquipment,
+  lookupEquipment,
+  toEquipmentExportQuery,
+  type EquipmentExportQuery,
+} from './endpoints/equipment.js';
+export {
+  XLSX_MIME_TYPE,
+  IMPORT_KINDS,
+  exportEquipment,
+  downloadImportTemplate,
+  importEquipment,
+  importModules,
+  importContacts,
+  type ImportKind,
+  type ImportFileInput,
+  type ImportEquipmentInput,
+} from './endpoints/excel.js';
+export {
+  getEquipment,
+  getEquipmentModules,
+  getEquipmentTickets,
+  getEquipmentLog,
+  getEquipmentBiosPassword,
+  createEquipment,
+  updateEquipment,
+  updateEquipmentContacts,
+} from './endpoints/equipment-detail.js';
+export {
+  listSlaLevels,
+  createSlaLevel,
+  updateSlaLevel,
+  getSlaConfig,
+  updateSlaConfig,
+  listCalendars,
+  createCalendar,
+  updateCalendar,
+  updateHolidays,
+  type CreateCalendarBody,
+  type UpdateCalendarBody,
+} from './endpoints/sla.js';
 export {
   listTickets,
   listBankTickets,
@@ -42,9 +100,6 @@ export { listEmails, getEmail } from './endpoints/emails.js';
 export { getWidget } from './endpoints/dashboard.js';
 export { listTicketReports } from './endpoints/reports.js';
 
-export * from './tam/customer.js';
-export * from './tam/equipment.js';
-export * from './tam/sla.js';
 export * from './tam/ticket.js';
 export * from './tam/email.js';
 export * from './tam/dashboard.js';

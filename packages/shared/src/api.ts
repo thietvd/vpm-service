@@ -7,6 +7,7 @@ export const API_ERROR_CODES = [
   'ACCOUNT_LOCKED',
   'ACCOUNT_DISABLED',
   'FORBIDDEN',
+  'WEB_SESSION_REQUIRED',
   'CSRF_INVALID',
   'PASSWORD_CHANGE_REQUIRED',
   'NOT_FOUND',
@@ -40,6 +41,7 @@ export const M1_USER_ERROR_CODES = [
   'CUSTOMER_ONLY_FOR_SIGNER',
   'LAST_ADMIN',
   'ADMIN_REQUIRES_ALL_STATIONS',
+  'SELF_RESET_FORBIDDEN',
 ] as const;
 export type M1UserErrorCode = (typeof M1_USER_ERROR_CODES)[number];
 
@@ -57,6 +59,9 @@ export const M1_CATALOG_ERROR_CODES = [
 ] as const;
 export type M1CatalogErrorCode = (typeof M1_CATALOG_ERROR_CODES)[number];
 
+export const M1_AUDIT_ERROR_CODES = ['AUDIT_RANGE_INVALID'] as const;
+export type M1AuditErrorCode = (typeof M1_AUDIT_ERROR_CODES)[number];
+
 export const M2_CUSTOMER_ERROR_CODES = ['CUSTOMER_NOT_FOUND', 'BRANCH_NOT_OF_CUSTOMER'] as const;
 export type M2CustomerErrorCode = (typeof M2_CUSTOMER_ERROR_CODES)[number];
 
@@ -65,6 +70,7 @@ export const M3_EQUIPMENT_ERROR_CODES = [
   'SLA_LEVEL_INVALID',
   'CONTACT_NOT_OF_CUSTOMER',
   'EQUIPMENT_HAS_CONTACTS',
+  'EXPORT_SCOPE_CHANGED',
 ] as const;
 export type M3EquipmentErrorCode = (typeof M3_EQUIPMENT_ERROR_CODES)[number];
 

@@ -17,23 +17,31 @@ import { ApiRequestError } from '@vpm/api-client';
 import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Navigate, useSearchParams } from 'react-router';
+import { LanguagePicker } from '../components/LanguagePicker';
 import { DemoSlot } from '../demo-bridge';
+import { extractFieldErrors, translateApiError } from '../i18n/api-error';
+import { useActiveManagementRoutes } from '../routes/management';
 import { canEnter } from '../routes/route-access';
 import { landingFor } from '../session/landing';
 import { safeNext } from '../session/safe-next';
 import { useSession } from '../session/useSession';
 import { tokens } from '../theme/tokens.gen';
 
+type LoginError = { kind: 'validation' } | { kind: 'api'; error: unknown } | null;
+
 export function LoginPage() {
   const { t } = useTranslation(['auth', 'common', 'errors']);
   const { me, roles, status, signIn, signInSeq } = useSession();
+  const activeRoutes = useActiveManagementRoutes();
   const [searchParams] = useSearchParams();
   const [initialSignInSeq] = useState(signInSeq);
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [loginError, setLoginError] = useState<LoginError>(null);
+
+  const isDemo = import.meta.env.VITE_MOCK_API === '1';
 
   if (status === 'loading') {
     return (
@@ -44,12 +52,17 @@ export function LoginPage() {
   }
 
   if (status === 'authenticated' && me) {
+    if (me.must_change_password) {
+      return <Navigate to="/tai-khoan" replace />;
+    }
     const landing = landingFor(roles);
     const justSignedIn = signInSeq > initialSignInSeq;
     const destination = justSignedIn
       ? (() => {
-          const candidate = safeNext(searchParams.get('next'), landing);
-          return canEnter(candidate, me) ? candidate : landing;
+          const candidate = safeNext(searchParams.get('next'), landing, undefined, {
+            stripQuery: !isDemo,
+          });
+          return canEnter(candidate, me, activeRoutes) ? candidate : landing;
         })()
       : landing;
     return <Navigate to={destination} replace />;
@@ -59,26 +72,35 @@ export function LoginPage() {
     e.preventDefault();
     const trimmed = username.trim();
     if (!trimmed || !password) {
-      setErrorMessage(t('auth:validationRequired'));
+      setLoginError({ kind: 'validation' });
       return;
     }
 
     setSubmitting(true);
-    setErrorMessage(null);
+    setLoginError(null);
     try {
       await signIn({ username: trimmed, password });
+      setPassword('');
     } catch (err: unknown) {
-      if (err instanceof ApiRequestError) {
-        setErrorMessage(t(`errors:${err.code}`, { defaultValue: t('errors:UNKNOWN') }));
-      } else {
-        setErrorMessage(t('errors:UNKNOWN'));
-      }
+      setLoginError({ kind: 'api', error: err });
     } finally {
       setSubmitting(false);
     }
   };
 
-  const isDemo = import.meta.env.VITE_MOCK_API === '1';
+  const errorMessage =
+    loginError === null
+      ? null
+      : loginError.kind === 'validation'
+        ? t('auth:validationRequired')
+        : translateApiError(t, loginError.error);
+
+  const isValidationApiError =
+    loginError?.kind === 'api' &&
+    loginError.error instanceof ApiRequestError &&
+    loginError.error.status === 422 &&
+    loginError.error.code === 'VALIDATION_FAILED';
+  const fieldErrors = isValidationApiError ? extractFieldErrors(t, loginError.error) : {};
 
   return (
     <Box
@@ -100,15 +122,18 @@ export function LoginPage() {
           >
             <Stack gap="lg">
               <Stack gap="xs">
-                <Group gap="sm" align="center">
-                  <img
-                    src="/logo-vpm.png"
-                    alt={t('common:appName')}
-                    style={{ height: tokens.components.logo.height, width: 'auto' }}
-                  />
-                  <Text fw={tokens.typography['headline-md'].fontWeight} size="lg">
-                    {t('common:appName')}
-                  </Text>
+                <Group justify="space-between" align="center" wrap="wrap" gap="sm">
+                  <Group gap="sm" align="center">
+                    <img
+                      src="/logo-vpm.png"
+                      alt={t('common:appName')}
+                      style={{ height: tokens.components.logo.height, width: 'auto' }}
+                    />
+                    <Text fw={tokens.typography['headline-md'].fontWeight} size="lg">
+                      {t('common:appName')}
+                    </Text>
+                  </Group>
+                  <LanguagePicker />
                 </Group>
                 <Title order={1}>{t('auth:heading')}</Title>
                 <Text size="sm" c={tokens.colors.muted}>
@@ -146,6 +171,7 @@ export function LoginPage() {
                     onChange={(e) => setUsername(e.currentTarget.value)}
                     autoComplete="username"
                     disabled={submitting}
+                    error={fieldErrors['username']}
                     classNames={{ input: 'vpm-touch-input' }}
                     styles={{
                       input: {
@@ -161,6 +187,7 @@ export function LoginPage() {
                     onChange={(e) => setPassword(e.currentTarget.value)}
                     autoComplete="current-password"
                     disabled={submitting}
+                    error={fieldErrors['password']}
                     visibilityToggleFocusable
                     visibilityToggleButtonProps={{
                       'aria-label': t('auth:togglePasswordVisibility'),
@@ -195,6 +222,10 @@ export function LoginPage() {
                   </Button>
                 </Stack>
               </form>
+
+              <Text size="sm" c={tokens.colors.muted}>
+                {t('auth:forgotPasswordHint')}
+              </Text>
             </Stack>
           </Paper>
 

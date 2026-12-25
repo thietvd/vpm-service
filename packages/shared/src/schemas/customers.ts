@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { pageQuerySchema } from '../api.js';
 import { normalizeText } from '../text.js';
+import { baseVersionSchema } from './base-version.js';
 
 export const CUSTOMER_LEVELS = ['VIP', 'MEDIUM', 'NORMAL'] as const;
 export type CustomerLevel = (typeof CUSTOMER_LEVELS)[number];
@@ -83,6 +84,7 @@ export const updateCustomerSchema = z.strictObject({
   email: optionalNullableEmail,
   level: z.enum(CUSTOMER_LEVELS).nullable().optional().default(null),
   active: z.boolean().optional(),
+  base_version: baseVersionSchema,
 });
 
 export type UpdateCustomerInput = z.infer<typeof updateCustomerSchema>;
@@ -95,6 +97,7 @@ export interface CustomerDto {
   email: string | null;
   level: CustomerLevel | null;
   active: boolean;
+  version: number;
   created_at: string;
   updated_at: string;
 }
@@ -120,7 +123,9 @@ export const createBranchSchema = z.strictObject({
 
 export type CreateBranchInput = z.infer<typeof createBranchSchema>;
 
-export const updateBranchSchema = createBranchSchema;
+export const updateBranchSchema = createBranchSchema.extend({
+  base_version: baseVersionSchema,
+});
 export type UpdateBranchInput = z.infer<typeof updateBranchSchema>;
 
 export interface BranchDto {
@@ -132,6 +137,7 @@ export interface BranchDto {
   cit_company: string | null;
   latitude: number | null;
   longitude: number | null;
+  version: number;
   created_at: string;
   updated_at: string;
 }
@@ -162,7 +168,9 @@ export const createContactSchema = z.strictObject({
 
 export type CreateContactInput = z.infer<typeof createContactSchema>;
 
-export const updateContactSchema = createContactSchema;
+export const updateContactSchema = createContactSchema.extend({
+  base_version: baseVersionSchema,
+});
 export type UpdateContactInput = z.infer<typeof updateContactSchema>;
 
 export interface ContactDto {
@@ -176,6 +184,7 @@ export interface ContactDto {
   mobile_phone: string;
   home_phone: string | null;
   email: string | null;
+  version: number;
   created_at: string;
   updated_at: string;
 }
@@ -215,6 +224,8 @@ export type D10ReviewRule = z.infer<typeof d10ReviewRuleSchema>;
 export const updateCustomerConfigSchema = z.strictObject({
   bank_notify_config: bankNotifyConfigSchema,
   d10_review_rules: z.array(d10ReviewRuleSchema).max(50),
+  // null: the client saw the default config, which has no stored row yet.
+  base_version: baseVersionSchema.nullable(),
 });
 
 export type UpdateCustomerConfigInput = z.infer<typeof updateCustomerConfigSchema>;
@@ -223,4 +234,6 @@ export interface CustomerConfigDto {
   bank_notify_config: BankNotifyConfig;
   d10_review_rules: D10ReviewRule[];
   is_default: boolean;
+  /** null while `is_default` is true (no stored row yet). */
+  version: number | null;
 }

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { pageQuerySchema } from '../api.js';
+import { baseVersionSchema } from './base-version.js';
 import { USER_LOCALES, type UserLocale } from './me.js';
 
 const PG_INT_MAX = 2_147_483_647;
@@ -86,6 +87,7 @@ export const updateUserSchema = z
     customer_id: pgIntIdSchema.nullable().optional().default(null),
     branch_ids: z.array(pgIntIdSchema).max(500).optional(),
     locked: z.boolean(),
+    base_version: baseVersionSchema,
   })
   .superRefine(enforceInternalUserHasStation);
 
@@ -114,6 +116,7 @@ export interface UserDto {
   roles: string[];
   station_ids: number[];
   branch_ids?: number[];
+  version: number;
   created_at: string;
   updated_at: string;
 }

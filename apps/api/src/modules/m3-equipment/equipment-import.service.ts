@@ -27,6 +27,10 @@ import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
 import type { AuditRow } from '../m1-platform/core/audit-diff.js';
 import { AuditService } from '../m1-platform/core/audit.service.js';
+import {
+  CallerVerificationService,
+  type VerifiedWriterCaller,
+} from '../m1-platform/core/caller-verification.service.js';
 import { CatalogService } from '../m1-platform/core/catalog.service.js';
 import { PermissionService } from '../m1-platform/core/permission.service.js';
 import { inScope, ScopeService, type UserScope } from '../m1-platform/core/scope.service.js';
@@ -152,6 +156,14 @@ function resolveCatalogCandidate(
     return byLabelEn.code;
   }
 
+  // Chỉ mở cho giới tính. Nhãn tiếng Việt của nhóm khác quản trị sửa được và có thể trùng nhau.
+  if (group === 'GENDER') {
+    const byLabelVi = items.find((item) => normalizeLookupKey(item.label_vi) === lower);
+    if (byLabelVi) {
+      return byLabelVi.code;
+    }
+  }
+
   return rawValue;
 }
 
@@ -260,6 +272,7 @@ export class EquipmentImportService {
     private readonly permissionService: PermissionService,
     private readonly catalogService: CatalogService,
     private readonly auditService: AuditService,
+    private readonly callerVerification: CallerVerificationService,
     private readonly customersService: CustomersService,
     private readonly branchesService: BranchesService,
     private readonly contactsService: ContactsService,
@@ -301,12 +314,16 @@ export class EquipmentImportService {
     }
   }
 
-  private async runTx<T>(dryRun: boolean, fn: (tx: Db) => Promise<T>): Promise<T> {
+  private async runTx<T>(
+    dryRun: boolean,
+    caller: WriteCaller,
+    fn: (tx: Db, verified: VerifiedWriterCaller | null) => Promise<T>,
+  ): Promise<T> {
     if (dryRun) {
       return this.db.transaction(
         async (tx) => {
           await tx.execute(sql`SET LOCAL statement_timeout = '120s'`);
-          return fn(tx);
+          return fn(tx, null);
         },
         {
           isolationLevel: 'repeatable read',
@@ -314,10 +331,15 @@ export class EquipmentImportService {
         },
       );
     }
-    return this.db.transaction(async (tx) => {
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      const verified = await this.callerVerification.verifyWriterInTx(
+        tx,
+        caller,
+        'equipment.manage',
+      );
       await tx.execute(sql`SET LOCAL lock_timeout = '5s'`);
       await tx.execute(sql`SET LOCAL statement_timeout = '120s'`);
-      return fn(tx);
+      return fn(tx, verified);
     });
   }
 
@@ -423,16 +445,15 @@ export class EquipmentImportService {
       }
       const uniqueSerials = Array.from(serialCounts.keys());
 
-      return this.runTx(form.dry_run, async (tx) => {
-        // Lock all targeted existing equipment rows in ascending id order BEFORE reading any
-        // related state (permissions, scope, contacts, branches, catalogs) when writing.
-        const existingEqRows = await this.loadEquipmentBySerials(tx, uniqueSerials, !form.dry_run);
-        const existingBySerial = new Map<string, EquipmentRow>(
-          existingEqRows.map((r) => [r.serial_no, r]),
-        );
-
-        const callerPerms = await this.permissionService.permissionsOf(caller.userId, tx);
-        const callerScope = await this.scopeService.forUser(caller.userId, tx);
+      return this.runTx(form.dry_run, caller, async (tx, verified) => {
+        const callerPerms =
+          verified !== null
+            ? verified.callerPermissions
+            : await this.permissionService.permissionsOf(caller.userId, tx);
+        const callerScope =
+          verified !== null
+            ? verified.callerScope
+            : await this.scopeService.forUser(caller.userId, tx);
 
         if (form.create_missing_branches && !callerPerms.includes('customer.manage')) {
           throw new ApiError(
@@ -450,6 +471,12 @@ export class EquipmentImportService {
             'Insufficient permissions to import sensitive equipment fields',
           );
         }
+
+        // Lock all targeted existing equipment rows in ascending id order AFTER caller verification.
+        const existingEqRows = await this.loadEquipmentBySerials(tx, uniqueSerials, !form.dry_run);
+        const existingBySerial = new Map<string, EquipmentRow>(
+          existingEqRows.map((r) => [r.serial_no, r]),
+        );
 
         // Load reference lookups via module services in the same locked transaction.
         const [
@@ -483,10 +510,8 @@ export class EquipmentImportService {
         }
 
         const slaByLower = new Map<string, Array<{ id: number; name: string; active: boolean }>>();
-        const slaById = new Map<number, { id: number; name: string; active: boolean }>();
         for (const l of allSlaLevels) {
           pushToMapArray(slaByLower, normalizeLookupKey(l.name), l);
-          slaById.set(l.id, l);
         }
 
         // Load which existing equipment have linked contacts (for EQUIPMENT_HAS_CONTACTS check).
@@ -680,7 +705,7 @@ export class EquipmentImportService {
             }
           }
 
-          // Resolve SLA level (and check existing equipment's SLA level if preserved)
+          // Resolve SLA level
           const slaNameCell = cells['sla_level_name'] ?? null;
           let slaLevelId: number | null = null;
           if (slaNameCell !== null) {
@@ -699,7 +724,8 @@ export class EquipmentImportService {
                 code: 'REF_AMBIGUOUS',
                 message: 'Multiple SLA levels match the given name',
               });
-            } else if (!matches[0]!.active) {
+            } else if (!matches[0]!.active && matches[0]!.id !== existingEq?.sla_level_id) {
+              // Chỉ cấm gán mới mức đã ngừng; tệp xuất ghi sẵn tên mức máy đang gắn.
               rowErrors.push({
                 row: excelRow,
                 column: 'sla_level_name',
@@ -709,18 +735,9 @@ export class EquipmentImportService {
             } else {
               slaLevelId = matches[0]!.id;
             }
-          } else if (existingEq !== null && existingEq.sla_level_id !== null) {
-            const currentSla = slaById.get(existingEq.sla_level_id);
-            if (!currentSla || !currentSla.active) {
-              rowErrors.push({
-                row: excelRow,
-                column: 'sla_level_name',
-                code: 'SLA_LEVEL_INVALID',
-                message: 'Current equipment SLA level is inactive',
-              });
-            } else {
-              slaLevelId = existingEq.sla_level_id;
-            }
+          } else if (existingEq !== null) {
+            // Ô trống giữ mức đang gắn, kể cả đã ngừng (#166).
+            slaLevelId = existingEq.sla_level_id;
           }
 
           // Resolve Branch (D52, D54)
@@ -1241,23 +1258,22 @@ export class EquipmentImportService {
         }
       }
 
-      return this.runTx(form.dry_run, async (tx) => {
+      return this.runTx(form.dry_run, caller, async (tx, verified) => {
         // Filter station scope inside the FOR UPDATE query (same pattern as PUT /equipment/{id})
         // so out-of-scope rows are never locked or waited on, ordered by id asc.
-        const initialScope = await this.scopeService.forUser(caller.userId, tx);
+        const callerScope =
+          verified !== null
+            ? verified.callerScope
+            : await this.scopeService.forUser(caller.userId, tx);
         const matchedEqRows = await this.loadScopedEquipmentBySerials(
           tx,
           serialNos,
-          initialScope,
+          callerScope,
           !form.dry_run,
         );
-        const verifiedScope =
-          !form.dry_run && matchedEqRows.length > 0
-            ? await this.scopeService.forUser(caller.userId, tx)
-            : initialScope;
         const scopedEqBySerial = new Map<string, EquipmentRow>();
         for (const row of matchedEqRows) {
-          if (inScope(verifiedScope, row.station_id)) {
+          if (inScope(callerScope, row.station_id)) {
             scopedEqBySerial.set(row.serial_no, row);
           }
         }
@@ -1541,25 +1557,24 @@ export class EquipmentImportService {
         }
       }
 
-      return this.runTx(form.dry_run, async (tx) => {
+      return this.runTx(form.dry_run, caller, async (tx, verified) => {
         // Filter station scope inside the FOR UPDATE query (same pattern as PUT /equipment/{id})
         // so out-of-scope rows are never locked or waited on, ordered by id asc.
-        const initialScope = await this.scopeService.forUser(caller.userId, tx);
+        const callerScope =
+          verified !== null
+            ? verified.callerScope
+            : await this.scopeService.forUser(caller.userId, tx);
         const matchedEqRows = await this.loadScopedEquipmentBySerials(
           tx,
           serialNos,
-          initialScope,
+          callerScope,
           !form.dry_run,
         );
-        const verifiedScope =
-          !form.dry_run && matchedEqRows.length > 0
-            ? await this.scopeService.forUser(caller.userId, tx)
-            : initialScope;
         const genderCatalog = await this.catalogService.listInTx(tx, 'GENDER', true);
 
         const scopedEqBySerial = new Map<string, EquipmentRow>();
         for (const row of matchedEqRows) {
-          if (inScope(verifiedScope, row.station_id)) {
+          if (inScope(callerScope, row.station_id)) {
             scopedEqBySerial.set(row.serial_no, row);
           }
         }

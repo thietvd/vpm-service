@@ -1,9 +1,11 @@
-import { Badge, Card, Group, Stack, Table, Text, Title } from '@mantine/core';
+import { Badge, Card, Divider, Group, SimpleGrid, Stack, Table, Text, Title } from '@mantine/core';
+import { useMediaQuery } from '@mantine/hooks';
 import { ApiRequestError } from '@vpm/api-client';
 import { useTranslation } from 'react-i18next';
 import { EmptyState } from '../../components/EmptyState';
 import { ErrorState } from '../../components/ErrorState';
 import { LoadingState } from '../../components/LoadingState';
+import { MobileField } from '../../components/MobileField';
 import { useListSlaLevels } from '../../queries/sla';
 import { tokens } from '../../theme/tokens.gen';
 
@@ -16,6 +18,9 @@ function isTemporaryReloadError(error: Error): boolean {
 
 export function SlaPage() {
   const { t } = useTranslation(['samples']);
+  const isDesktop = useMediaQuery('(min-width: 48em)', false, {
+    getInitialValueInEffect: false,
+  });
 
   const { data, isPending, isError, error, refetch } = useListSlaLevels();
   const keepList = Boolean(data) && isError && isTemporaryReloadError(error);
@@ -92,11 +97,13 @@ export function SlaPage() {
         />
       ) : null}
 
-      <Card style={{ backgroundColor: tokens.colors.surface, borderColor: tokens.colors.border }}>
-        {data.length === 0 ? (
+      {data.length === 0 ? (
+        <Card style={{ backgroundColor: tokens.colors.surface, borderColor: tokens.colors.border }}>
           <EmptyState message={t('samples:sla.empty')} />
-        ) : (
-          <Table.ScrollContainer minWidth={660}>
+        </Card>
+      ) : isDesktop ? (
+        <Card style={{ backgroundColor: tokens.colors.surface, borderColor: tokens.colors.border }}>
+          <Table.ScrollContainer minWidth={660} data-testid="sample-sla-desktop">
             <Table highlightOnHover verticalSpacing="sm" horizontalSpacing="lg">
               <Table.Thead
                 style={{ backgroundColor: tokens.components['table-header'].backgroundColor }}
@@ -124,14 +131,32 @@ export function SlaPage() {
                         whiteSpace: 'nowrap',
                       }}
                     >
-                      {t('samples:sla.tatHours', {
-                        hours: item.commitments.without_part.tat_hours,
-                      })}
+                      {item.commitments.without_part ? (
+                        t('samples:sla.tatHours', {
+                          hours: item.commitments.without_part.tat_hours,
+                        })
+                      ) : (
+                        <Text size="sm" c={tokens.colors.muted}>
+                          {t('samples:sla.notConfigured')}
+                        </Text>
+                      )}
                     </Table.Td>
-                    <Table.Td pl="lg" style={{ whiteSpace: 'nowrap' }}>
-                      <Text size="sm" c={tokens.colors.muted}>
-                        {t('samples:sla.notConfigured')}
-                      </Text>
+                    <Table.Td
+                      pl="lg"
+                      style={{
+                        fontFeatureSettings: tokens.typography['data-md'].fontFeature,
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {item.commitments.with_part ? (
+                        t('samples:sla.tatHours', {
+                          hours: item.commitments.with_part.tat_hours,
+                        })
+                      ) : (
+                        <Text size="sm" c={tokens.colors.muted}>
+                          {t('samples:sla.notConfigured')}
+                        </Text>
+                      )}
                     </Table.Td>
                     <Table.Td>
                       <Badge
@@ -157,8 +182,76 @@ export function SlaPage() {
               </Table.Tbody>
             </Table>
           </Table.ScrollContainer>
-        )}
-      </Card>
+        </Card>
+      ) : (
+        <Stack gap="sm" data-testid="sample-sla-mobile">
+          {data.map((item) => (
+            <Card
+              key={item.id}
+              data-testid="sample-sla-card"
+              style={{ backgroundColor: tokens.colors.surface, borderColor: tokens.colors.border }}
+            >
+              <Stack gap="sm">
+                <Group justify="space-between" align="flex-start" wrap="wrap" gap="xs">
+                  <Text
+                    size="sm"
+                    fw={tokens.typography['label-md'].fontWeight}
+                    style={{ overflowWrap: 'anywhere' }}
+                  >
+                    {item.name}
+                  </Text>
+                  <Badge
+                    variant="light"
+                    radius="xl"
+                    styles={{
+                      root: {
+                        backgroundColor: item.active
+                          ? tokens.colors['success-soft']
+                          : tokens.colors['status-discard-bg'],
+                        color: item.active
+                          ? tokens.colors.success
+                          : tokens.colors['status-discard-text'],
+                        textTransform: 'none',
+                      },
+                    }}
+                  >
+                    {item.active ? t('samples:statusActive') : t('samples:statusInactive')}
+                  </Badge>
+                </Group>
+
+                <Divider color={tokens.colors.border} />
+
+                <SimpleGrid cols={2} spacing="sm">
+                  <MobileField
+                    label={t('samples:sla.columns.withoutPart')}
+                    value={
+                      item.commitments.without_part
+                        ? t('samples:sla.tatHours', {
+                            hours: item.commitments.without_part.tat_hours,
+                          })
+                        : t('samples:sla.notConfigured')
+                    }
+                    tabular={Boolean(item.commitments.without_part)}
+                    muted={!item.commitments.without_part}
+                  />
+                  <MobileField
+                    label={t('samples:sla.columns.withPart')}
+                    value={
+                      item.commitments.with_part
+                        ? t('samples:sla.tatHours', {
+                            hours: item.commitments.with_part.tat_hours,
+                          })
+                        : t('samples:sla.notConfigured')
+                    }
+                    tabular={Boolean(item.commitments.with_part)}
+                    muted={!item.commitments.with_part}
+                  />
+                </SimpleGrid>
+              </Stack>
+            </Card>
+          ))}
+        </Stack>
+      )}
     </Stack>
   );
 }

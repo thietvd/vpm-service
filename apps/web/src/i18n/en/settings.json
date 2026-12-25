@@ -1,0 +1,111 @@
+{
+  "title": "System settings",
+  "save": "Save changes",
+  "saving": "Saving...",
+  "saved": "System settings saved.",
+  "reloadFailed": "Changes were saved, but the latest data could not be reloaded.",
+  "defaultValue": "Default: {{value}} {{unit}}",
+  "timezoneDefault": "Default: {{value}}",
+  "timezoneReadOnly": "Timezone is fixed and read-only.",
+  "groups": {
+    "system": "System",
+    "auth": "Authentication and sessions"
+  },
+  "fields": {
+    "timezone": {
+      "label": "System timezone"
+    },
+    "bam_don_threshold_seconds": {
+      "label": "Rapid click threshold"
+    },
+    "offline_max_delay_hours": {
+      "label": "Maximum offline sync delay"
+    },
+    "eml_retention_months": {
+      "label": "Alert email retention period"
+    },
+    "auth.max_failed_logins": {
+      "label": "Maximum failed login attempts"
+    },
+    "auth.lockout_minutes": {
+      "label": "Account lockout duration"
+    },
+    "auth.session_idle_minutes": {
+      "label": "Idle session timeout"
+    },
+    "auth.session_absolute_hours": {
+      "label": "Absolute session lifetime"
+    }
+  },
+  "units": {
+    "seconds": "seconds",
+    "hours": "hours",
+    "months": "months",
+    "times": "times",
+    "minutes": "minutes"
+  },
+  "validation": {
+    "required": "Please enter a value.",
+    "integer": "Please enter a non-negative integer.",
+    "range": "Value must be between {{min}} and {{max}}."
+  },
+  "catalog": {
+    "title": "System catalogs",
+    "groupLabel": "Catalog group",
+    "extensibleBadge": "New codes allowed",
+    "fixedBadge": "Fixed group (edit existing codes only)",
+    "addRow": "Add code",
+    "removeNewRow": "Remove new row",
+    "save": "Save changes",
+    "saving": "Saving...",
+    "saved": "Catalog changes saved.",
+    "reloadFailed": "Catalog changes were saved, but the latest list could not be reloaded.",
+    "empty": "No codes exist in this catalog group yet.",
+    "parentLoadError": "Unable to load equipment lines. Existing parent assignments are preserved.",
+    "parentPlaceholder": "Select equipment line",
+    "parentActiveOption": "{{label}} ({{code}})",
+    "parentInactiveOption": "{{label}} ({{code}}) — inactive",
+    "parentInactiveNotice": "{{label}} ({{code}}) — inactive",
+    "clearParent": "Clear equipment line",
+    "activeLabel": "Active",
+    "inactiveLabel": "Inactive",
+    "notApplicable": "—",
+    "groups": {
+      "EQUIPMENT_STATUS": "Equipment status",
+      "SERVICE_STATUS": "Service status",
+      "BRANCH_TYPE": "Branch type",
+      "GENDER": "Gender",
+      "OS": "Operating system",
+      "EQUIPMENT_LINE": "Equipment line",
+      "EQUIPMENT_TYPE": "Equipment type (Model)"
+    },
+    "columns": {
+      "code": "Code",
+      "parent_code": "Equipment line",
+      "label_vi": "Vietnamese label",
+      "label_en": "English label",
+      "sort": "Sort order",
+      "active": "Status",
+      "actions": "Actions"
+    },
+    "placeholders": {
+      "code": "e.g. MODEL_A1",
+      "label_vi": "Enter Vietnamese label",
+      "label_en": "Enter English label",
+      "sort": "0"
+    },
+    "errors": {
+      "required": "Please enter a value.",
+      "code_format": "Code may contain only ASCII letters, digits, and _ . - (max 40 characters).",
+      "duplicate": "Duplicate catalog code.",
+      "not_extensible": "Fixed catalog groups do not allow adding new codes.",
+      "too_long": "Label must not exceed 200 characters.",
+      "sort_integer": "Sort order must be a non-negative integer.",
+      "sort_range": "Sort order exceeds the 32-bit integer limit.",
+      "parent_invalid": "Selected equipment line does not exist or is inactive. Choose an active line or clear it.",
+      "parent_not_loaded": "Active equipment lines are not loaded yet. Reload before saving.",
+      "stale_row": "This row changed on the server. Reload the catalog before saving.",
+      "too_many": "You can save at most {{max}} rows at once."
+    }
+  }
+}

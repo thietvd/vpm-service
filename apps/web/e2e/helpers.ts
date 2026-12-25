@@ -76,6 +76,140 @@ export async function expectNoHorizontalScroll(page: Page): Promise<void> {
   expect(dims.scrollWidth).toBeLessThanOrEqual(dims.clientWidth);
 }
 
+export async function expectNoOverflowInPageAndDialogs(page: Page): Promise<void> {
+  const violations = await page.evaluate(() => {
+    const round01 = (n: number): number => Math.round(n * 100) / 100;
+    const viewportWidth = document.documentElement.clientWidth;
+    const issues: string[] = [];
+
+    const describeEl = (el: Element): string => {
+      const tag = el.tagName.toLowerCase();
+      const role = el.getAttribute('role');
+      const testId = el.getAttribute('data-testid');
+      const parts = [tag];
+      if (role) {
+        parts.push(`[role="${role}"]`);
+      }
+      if (testId) {
+        parts.push(`[data-testid="${testId}"]`);
+      }
+      return parts.join('');
+    };
+
+    const isVisible = (el: Element): boolean => {
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+        return false;
+      }
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    };
+
+    const isInsideAllowedHorizontalScroll = (el: Element): boolean =>
+      el.closest(
+        '[data-allow-horizontal-scroll], .mantine-TableScrollContainer-scrollContainer',
+      ) !== null;
+
+    // 1. Document root and body.
+    if (document.documentElement.scrollWidth > document.documentElement.clientWidth) {
+      issues.push(
+        `documentElement scrollWidth (${document.documentElement.scrollWidth}) > clientWidth (${document.documentElement.clientWidth})`,
+      );
+    }
+    if (document.body && document.body.scrollWidth > viewportWidth) {
+      issues.push(
+        `body scrollWidth (${document.body.scrollWidth}) > viewportWidth (${viewportWidth})`,
+      );
+    }
+
+    // 2. Visible cards / papers on the page.
+    const cardSelectors = [
+      '[class*="mantine-Card-root"]',
+      '[class*="mantine-Paper-root"]',
+      'article',
+      '[data-testid*="card"]',
+    ].join(', ');
+    for (const card of document.querySelectorAll(cardSelectors)) {
+      if (!isVisible(card) || isInsideAllowedHorizontalScroll(card)) {
+        continue;
+      }
+      const rect = card.getBoundingClientRect();
+      if (round01(rect.left) < 0 || round01(rect.right) > viewportWidth) {
+        issues.push(
+          `card ${describeEl(card)} exceeds viewport [${round01(rect.left)}, ${round01(rect.right)}] vs [0, ${viewportWidth}]`,
+        );
+      }
+      if (card.scrollWidth > card.clientWidth) {
+        issues.push(
+          `card ${describeEl(card)} scrollWidth (${card.scrollWidth}) > clientWidth (${card.clientWidth})`,
+        );
+      }
+    }
+
+    // 3. Open dialogs, drawers, and their content/body containers.
+    const dialogSelectors = [
+      '[role="dialog"]',
+      '[role="alertdialog"]',
+      'dialog[open]',
+      '[class*="mantine-Modal-content"]',
+      '[class*="mantine-Modal-body"]',
+      '[class*="mantine-Drawer-content"]',
+      '[class*="mantine-Drawer-body"]',
+    ].join(', ');
+    const checkedDialogs = new Set<Element>();
+    for (const dialog of document.querySelectorAll(dialogSelectors)) {
+      if (checkedDialogs.has(dialog) || !isVisible(dialog)) {
+        continue;
+      }
+      checkedDialogs.add(dialog);
+
+      const dialogRect = dialog.getBoundingClientRect();
+      if (round01(dialogRect.left) < 0 || round01(dialogRect.right) > viewportWidth) {
+        issues.push(
+          `dialog ${describeEl(dialog)} exceeds viewport [${round01(dialogRect.left)}, ${round01(dialogRect.right)}] vs [0, ${viewportWidth}]`,
+        );
+      }
+      if (dialog.scrollWidth > dialog.clientWidth) {
+        issues.push(
+          `dialog ${describeEl(dialog)} scrollWidth (${dialog.scrollWidth}) > clientWidth (${dialog.clientWidth})`,
+        );
+      }
+
+      for (const child of dialog.querySelectorAll('*')) {
+        if (!isVisible(child) || isInsideAllowedHorizontalScroll(child)) {
+          continue;
+        }
+        if (child.scrollWidth > child.clientWidth) {
+          const style = window.getComputedStyle(child);
+          if (
+            style.overflowX === 'auto' ||
+            style.overflowX === 'scroll' ||
+            style.overflowX === 'hidden' ||
+            style.overflowX === 'clip'
+          ) {
+            issues.push(
+              `dialog descendant ${describeEl(child)} scrollWidth (${child.scrollWidth}) > clientWidth (${child.clientWidth})`,
+            );
+          }
+        }
+        const childRect = child.getBoundingClientRect();
+        if (
+          round01(childRect.left) < round01(dialogRect.left) ||
+          round01(childRect.right) > round01(dialogRect.right)
+        ) {
+          issues.push(
+            `dialog descendant ${describeEl(child)} exceeds container [${round01(childRect.left)}, ${round01(childRect.right)}] vs [${round01(dialogRect.left)}, ${round01(dialogRect.right)}]`,
+          );
+        }
+      }
+    }
+
+    return issues;
+  });
+
+  expect(violations, violations.join('\n')).toEqual([]);
+}
+
 export async function expectInViewport(page: Page, locator: Locator): Promise<void> {
   await expect(locator).toBeVisible();
   const box = await locator.boundingBox();
@@ -197,4 +331,121 @@ export async function expectTouchTarget(locator: Locator, minPx = 48): Promise<v
   const height = Math.round(box.height * 100) / 100;
   expect(width, `width ${box.width} < ${minPx}`).toBeGreaterThanOrEqual(minPx);
   expect(height, `height ${box.height} < ${minPx}`).toBeGreaterThanOrEqual(minPx);
+}
+
+export {
+  expectSafe,
+  expectExactIdSet,
+  collectAllApiPages,
+  expectUiIdsMatchApi,
+} from './helpers-core';
+
+/** Gọi sau khi vùng đã tải xong. Chỉ đưa nhãn cố định đã biết ra khỏi trình duyệt. */
+export async function expectAllTouchTargets(container: Locator, minPx = 48): Promise<void> {
+  if (!Number.isFinite(minPx) || minPx <= 0) throw new Error('Sai kích thước vùng bấm');
+  const { count, violations } = await container.evaluate((root, minimum) => {
+    const roles = [
+      'button',
+      'link',
+      'checkbox',
+      'radio',
+      'switch',
+      'combobox',
+      'option',
+      'menuitem',
+      'menuitemcheckbox',
+      'menuitemradio',
+      'tab',
+      'slider',
+      'spinbutton',
+      'textbox',
+      'treeitem',
+    ];
+    const selector = [
+      'button',
+      'input:not([type=hidden])',
+      'select',
+      'textarea',
+      'summary',
+      'a[href]',
+      '.mantine-NavLink-root',
+      '.mantine-Anchor-root',
+      '.mantine-UnstyledButton-root',
+      '[contenteditable=true]',
+      '[onclick]',
+      '[tabindex]:not([tabindex="-1"])',
+      ...roles.map((role) => `[role="${role}"]`),
+    ].join(',');
+    const safeNames = new Set([
+      'Đóng',
+      'Close',
+      'Xóa',
+      'Clear',
+      'Lọc',
+      'Filter',
+      'Xóa bộ lọc thực thể',
+      'Clear entity filter',
+      'Lưu tùy chọn',
+      'Save preferences',
+      'Đặt lại mặc định',
+      'Reset to default',
+      'Lưu',
+      'Save',
+      'Hủy',
+      'Cancel',
+    ]);
+    const visible = (el: Element) => {
+      const rect = el.getBoundingClientRect();
+      return (
+        rect.width > 0 &&
+        rect.height > 0 &&
+        el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+      );
+    };
+    const large = (el: Element) => {
+      const rect = el.getBoundingClientRect();
+      return [rect.width, rect.height].every((size) => Math.round(size * 100) / 100 >= minimum);
+    };
+    const violations: string[] = [];
+    let count = 0;
+    for (const control of root.querySelectorAll(selector)) {
+      const checkable =
+        control instanceof HTMLInputElement && ['checkbox', 'radio'].includes(control.type);
+      const labels = checkable
+        ? [...(control.labels ?? [])].filter((label) => root.contains(label) && visible(label))
+        : [];
+      if (!visible(control) && !labels.length) continue;
+      count++;
+      const role = control.getAttribute('role') ?? '';
+      // Hộp treeitem mở gồm cả cây con. Chỉ hàng nhãn của chính nút này nhận thao tác.
+      let target: Element | undefined = control;
+      if (role === 'treeitem' && control.querySelector(':scope > [role="group"]')) {
+        target =
+          control.querySelector(':scope > .mantine-Tree-label') ??
+          [...control.children].find(
+            (child) => child.getAttribute('role') !== 'group' && visible(child),
+          );
+      }
+      if (labels.length ? labels.every(large) : target && large(target)) continue;
+      const kind = roles.includes(role)
+        ? role
+        : checkable
+          ? control.type
+          : control.localName === 'a'
+            ? 'link'
+            : control.localName;
+      const name = (
+        control.getAttribute('aria-label') ??
+        labels[0]?.textContent ??
+        control.textContent ??
+        ''
+      ).trim();
+      violations.push(`${kind} #${count}${safeNames.has(name) ? ' ' + name : ''}`);
+    }
+    return { count, violations };
+  }, minPx);
+  if (!count) throw new Error('Không tìm thấy điều khiển hiển thị');
+  if (violations.length) {
+    throw new Error(`${violations.length} vùng bấm dưới ${minPx}px — ${violations.join(', ')}`);
+  }
 }

@@ -1,0 +1,213 @@
+{
+  "tickets": {
+    "title": "Tickets",
+    "createButton": "Create ticket",
+    "total": "Total: {{total}} tickets",
+    "searchLabel": "Search",
+    "searchPlaceholder": "Ticket No., Terminal, S/N...",
+    "statusLabel": "Status",
+    "statusPlaceholder": "Select status",
+    "stationLabel": "Service station",
+    "stationPlaceholder": "All stations",
+    "customerLabel": "Customer",
+    "customerPlaceholder": "All customers",
+    "overtimeOnly": "Overdue",
+    "columnsButton": "Columns",
+    "columnsTitle": "Visible columns",
+    "pageSizeLabel": "Show",
+    "pageSizeOption": "{{count}} / page",
+    "activeFilters": {
+      "notOvertime": "On time",
+      "equipment": "Equipment #{{id}}",
+      "engineer": "Technician #{{id}}",
+      "ticketType": "Type: {{type}}",
+      "dateRange": "Call-in: {{from}} – {{to}}"
+    },
+    "columns": {
+      "ticket_no": "Ticket No.",
+      "status": "Status",
+      "equipment": "Equipment",
+      "branch_name": "Branch",
+      "engineer_name": "Technician",
+      "call_in_time": "Call-in time",
+      "due_at": "Due",
+      "actions": "Actions",
+      "customer_name": "Customer",
+      "ticket_type": "Service type",
+      "source": "Source",
+      "slm_appointment_time": "SLM appointment"
+    },
+    "actions": {
+      "view": "View",
+      "assign": "Assign",
+      "reassign": "Reassign",
+      "redispatch": "Redispatch",
+      "back": "Back",
+      "officialOnly": "Available in official release"
+    },
+    "empty": "No tickets in your scope yet. Create a new ticket or simulate an alert email.",
+    "emptyFiltered": "No tickets match the current filters."
+  },
+  "ticketTypes": {
+    "1": "Corrective maintenance (CM)",
+    "2": "Preventive maintenance (PM)"
+  },
+  "sources": {
+    "EMAIL": "Email",
+    "MANUAL": "Manual",
+    "APP": "App",
+    "PHONE": "Branch phone call",
+    "SCHEDULED": "Scheduled",
+    "IMPORT": "Import"
+  },
+  "towers": {
+    "LEFT": "Left (LEFT)",
+    "RIGHT": "Right (RIGHT)"
+  },
+  "signatureStages": {
+    "BEFORE_SUBMIT": "Field signature before submission",
+    "AT_APPROVAL": "Bank signature at approval",
+    "BOTH": "Field signature and bank approval signature"
+  },
+  "satisfactionLabels": {
+    "1": "1 – Excellent",
+    "2": "2 – Good",
+    "3": "3 – Average",
+    "4": "4 – Poor",
+    "5": "5 – Very poor"
+  },
+  "create": {
+    "title": "Create new ticket",
+    "subtitle": "Select equipment to auto-fill customer, branch, station, and warranty details",
+    "equipmentSection": "1. Equipment",
+    "searchModeLabel": "Search equipment by",
+    "searchBySerial": "Serial No. (S/N)",
+    "searchByTerminal": "Terminal ID",
+    "equipmentLabel": "Equipment",
+    "equipmentPlaceholderSerial": "Enter S/N to search...",
+    "equipmentPlaceholderTerminal": "Enter Terminal ID (keep leading zeros)...",
+    "equipmentLoading": "Searching equipment...",
+    "equipmentNoResults": "No matching equipment found.",
+    "equipmentPageInfo": "Page {{page}}/{{totalPages}} · {{total}} equipment",
+    "prevPage": "Previous page",
+    "nextPage": "Next page",
+    "equipmentOption": "{{serial}} · Terminal {{terminal}} · {{type}} – {{branch}}",
+    "equipmentOptionNoTerminal": "{{serial}} · {{type}} – {{branch}}",
+    "equipmentAutoFilled": "Auto-filled from equipment",
+    "equipmentModel": "Model",
+    "ticketSection": "2. Fault and contact details",
+    "ticketTypeLabel": "Service type",
+    "towerLabel": "Tower",
+    "towerPlaceholder": "Select Tower (Left or Right)",
+    "towerDescription": "Required for CM tickets on VTM, CDM, and CRS equipment",
+    "contactNameLabel": "Contact person",
+    "contactNamePlaceholder": "Enter branch contact person name",
+    "contactPhoneLabel": "Contact phone",
+    "contactPhonePlaceholder": "Enter contact phone number",
+    "phoneSourceLabel": "Reported via branch phone call",
+    "faultDescriptionLabel": "Fault description",
+    "faultDescriptionPlaceholder": "Describe the equipment issue in detail...",
+    "submit": "Save ticket",
+    "cancel": "Cancel",
+    "success": "Created ticket {{ticketNo}}",
+    "errors": {
+      "equipment_id": "Please select equipment.",
+      "station_id": "Equipment does not have an assigned service station.",
+      "ticket_type": "Please select a service type.",
+      "contact_name": "Please enter the contact person name.",
+      "contact_name_too_long": "Contact name must be at most 200 characters.",
+      "contact_phone": "Phone number format is not allowed.",
+      "fault_description": "Please enter the fault description.",
+      "fault_description_too_long": "Fault description must be at most 2,000 characters.",
+      "tower": "Please select a Tower for VTM/CDM/CRS corrective maintenance tickets.",
+      "too_long": "Value exceeds the maximum allowed length.",
+      "invalid_format": "Value format is not allowed."
+    }
+  },
+  "detail": {
+    "blocks": {
+      "header": "1. Ticket overview",
+      "basicInfo": "2. Basic information",
+      "processing": "3. Service processing",
+      "pauses": "4. Pauses",
+      "parts": "5. Faulty and replacement parts",
+      "attachments": "6. Attachments and signatures",
+      "review": "7. Approval review",
+      "history": "8. Equipment fault history",
+      "logs": "9. Ticket logs",
+      "sla": "10. SLA result"
+    },
+    "tmsClosed": "TMS closed at {{time}}",
+    "submissionNo": "Submission round: {{count}}",
+    "signatureStage": "Signature stage",
+    "emailRef": "Alert email #{{id}}",
+    "timestamps": {
+      "assigned_at": "Assigned at",
+      "receiving_time": "Received at",
+      "setoff_time": "Departed at",
+      "arrive_time": "Arrived at",
+      "start_time": "Started at",
+      "completion_time": "Completed at",
+      "submitted_at": "Submitted at",
+      "approved_at": "Approved at"
+    },
+    "emptyProcessing": "No service processing details from the technician yet.",
+    "emptyPauses": "No pauses have been recorded.",
+    "emptyParts": "No faulty or replacement parts recorded.",
+    "emptyPhotos": "No field photos attached.",
+    "emptySigns": "No confirmation signatures yet.",
+    "emptyReview": "No satisfaction rating or approval review yet.",
+    "emptySla": "Official SLA calculation is not available in demo mode.",
+    "photosTitle": "Field photos",
+    "photoAlt": "Field photo #{{id}}",
+    "signsTitle": "Confirmation signatures",
+    "signStage": {
+      "SOLVED": "Field signature",
+      "APPROVAL": "Bank approval signature"
+    },
+    "signerType": {
+      "ENG": "Technician",
+      "CUSTOMER": "Customer / Branch"
+    },
+    "signInvalidated": "Invalidated at {{time}}",
+    "signSignedAt": "Signed at {{time}}",
+    "partKinds": {
+      "FAULTY": "Faulty part",
+      "REPLACE": "Replacement part"
+    },
+    "partColumns": {
+      "kind": "Kind",
+      "code": "Part code",
+      "description": "Description",
+      "serial": "Serial No.",
+      "qty": "Qty",
+      "module": "Module level"
+    },
+    "faultLevels": {
+      "1": "Level 1 – Critical",
+      "2": "Level 2 – High",
+      "3": "Level 3 – Normal",
+      "4": "Level 4 – Low"
+    },
+    "invalidId": "Invalid ticket ID."
+  },
+  "assign": {
+    "title": "Assign technician",
+    "subtitle": "Ticket {{ticketNo}} – Select a technician in the ticket's service station",
+    "searchLabel": "Search technician",
+    "searchPlaceholder": "Enter name or username...",
+    "activeJobs": "{{count}} active jobs",
+    "countsLoading": "Loading active jobs...",
+    "countsUnknown": "Unknown workload",
+    "countsError": "Unable to load technician active job counts.",
+    "retryCounts": "Retry",
+    "notSelected": "No technician selected",
+    "staleTicketNotice": "Ticket status has changed. Close this dialog to view the latest data.",
+    "reselectAssignee": "The technician list has been refreshed. Please choose a technician again.",
+    "forbiddenNotice": "You do not have permission to assign this ticket.",
+    "emptyCandidates": "No matching technicians found in this station.",
+    "confirm": "Confirm assignment",
+    "cancel": "Cancel",
+    "success": "Assigned ticket {{ticketNo}} to {{engineer}}"
+  }
+}

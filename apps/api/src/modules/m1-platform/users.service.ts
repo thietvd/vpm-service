@@ -11,8 +11,9 @@ import {
   type UserDto,
   type UserLocale,
 } from '@vpm/shared';
-import { and, asc, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { ApiError } from '../../common/errors.js';
+import { assertBaseVersion } from '../../common/record-version.js';
 import type { WriteCaller } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
@@ -50,6 +51,7 @@ interface PublicUserRow {
   team_id: number | null;
   customer_id: number | null;
   last_login_at: Date | null;
+  version: number;
   created_at: Date;
   updated_at: Date;
 }
@@ -77,6 +79,7 @@ function toUserDto(
     roles: roleCodes,
     station_ids: stationIds,
     branch_ids: branchIds,
+    version: row.version,
     created_at: toVnIso(row.created_at),
     updated_at: toVnIso(row.updated_at),
   };
@@ -460,6 +463,40 @@ export class UsersService {
       lockTeams,
     } = params;
 
+    const teamIdsToLoad = Array.from(
+      new Set([
+        ...(existingTeamId !== null ? [existingTeamId] : []),
+        ...(targetTeamId !== null ? [targetTeamId] : []),
+      ]),
+    ).sort((a, b) => a - b);
+
+    const teamConditions: SQL[] = [];
+    if (userId !== null) {
+      teamConditions.push(eq(teams.lead_user_id, userId));
+    }
+    if (teamIdsToLoad.length > 0) {
+      teamConditions.push(inArray(teams.id, teamIdsToLoad));
+    }
+    if (teamConditions.length === 0) {
+      return;
+    }
+
+    const whereClause = teamConditions.length === 1 ? teamConditions[0]! : or(...teamConditions)!;
+    const teamQuery = tx
+      .select({
+        id: teams.id,
+        station_id: teams.station_id,
+        active: teams.active,
+        lead_user_id: teams.lead_user_id,
+      })
+      .from(teams)
+      .where(whereClause)
+      .orderBy(asc(teams.id));
+    const loadedTeams = lockTeams ? await teamQuery.for('share') : await teamQuery;
+
+    const ledTeams = userId !== null ? loadedTeams.filter((t) => t.lead_user_id === userId) : [];
+    const teamById = new Map(loadedTeams.map((t) => [t.id, t]));
+
     let proposedScope: UserScope | undefined;
     const getProposedScope = async (): Promise<UserScope> => {
       proposedScope ??= await this.computeProposedScope(allStations, stationIds, tx);
@@ -468,37 +505,28 @@ export class UsersService {
 
     // 1. If updating an existing user who leads one or more teams (including inactive teams per
     //    spec 3.2), they must retain TEAM_LEAD role and cover every led team's station.
-    if (userId !== null) {
-      const ledQuery = tx
-        .select({ id: teams.id, station_id: teams.station_id })
-        .from(teams)
-        .where(eq(teams.lead_user_id, userId))
-        .orderBy(asc(teams.id));
-      const ledTeams = lockTeams ? await ledQuery.for('share') : await ledQuery;
+    if (ledTeams.length > 0) {
+      if (!roleCodes.includes('TEAM_LEAD')) {
+        throw new ApiError(
+          422,
+          'TEAM_LEAD_NOT_ELIGIBLE',
+          'Cannot remove TEAM_LEAD role from a user leading one or more teams',
+          { team_ids: ledTeams.map((t) => t.id) },
+        );
+      }
 
-      if (ledTeams.length > 0) {
-        if (!roleCodes.includes('TEAM_LEAD')) {
-          throw new ApiError(
-            422,
-            'TEAM_LEAD_NOT_ELIGIBLE',
-            'Cannot remove TEAM_LEAD role from a user leading one or more teams',
-            { team_ids: ledTeams.map((t) => t.id) },
-          );
-        }
+      const nextScope = await getProposedScope();
+      const outOfScopeTeamIds = ledTeams
+        .filter((t) => !inScope(nextScope, t.station_id))
+        .map((t) => t.id);
 
-        const nextScope = await getProposedScope();
-        const outOfScopeTeamIds = ledTeams
-          .filter((t) => !inScope(nextScope, t.station_id))
-          .map((t) => t.id);
-
-        if (outOfScopeTeamIds.length > 0) {
-          throw new ApiError(
-            422,
-            'TEAM_LEAD_OUT_OF_SCOPE',
-            'Updated station scope does not cover all teams led by this user',
-            { team_ids: outOfScopeTeamIds },
-          );
-        }
+      if (outOfScopeTeamIds.length > 0) {
+        throw new ApiError(
+          422,
+          'TEAM_LEAD_OUT_OF_SCOPE',
+          'Updated station scope does not cover all teams led by this user',
+          { team_ids: outOfScopeTeamIds },
+        );
       }
     }
 
@@ -508,24 +536,10 @@ export class UsersService {
     //      scope (active OR inactive) -> 422 TEAM_MEMBER_OUT_OF_SCOPE (before 409 CONFLICT).
     //    - Target team station not covered by target user's scope or non-internal user -> 422.
     //    - Moving away from an in-scope ACTIVE team -> 409 CONFLICT.
-    const teamIdsToLoad = Array.from(
-      new Set([
-        ...(targetTeamId !== null ? [targetTeamId] : []),
-        ...(existingTeamId !== null && existingTeamId !== targetTeamId ? [existingTeamId] : []),
-      ]),
-    ).sort((a, b) => a - b);
-
     if (teamIdsToLoad.length === 0) {
       return;
     }
 
-    const teamQuery = tx
-      .select({ id: teams.id, station_id: teams.station_id, active: teams.active })
-      .from(teams)
-      .where(inArray(teams.id, teamIdsToLoad))
-      .orderBy(asc(teams.id));
-    const loadedTeams = lockTeams ? await teamQuery.for('share') : await teamQuery;
-    const teamById = new Map(loadedTeams.map((t) => [t.id, t]));
     const details = userId !== null ? { user_ids: [userId] } : undefined;
 
     // 2a. Explicit target team nonexistent or outside caller station scope -> 404 NOT_FOUND.
@@ -672,6 +686,7 @@ export class UsersService {
             team_id: users.team_id,
             customer_id: users.customer_id,
             last_login_at: users.last_login_at,
+            version: users.version,
             created_at: users.created_at,
             updated_at: users.updated_at,
           })
@@ -724,6 +739,7 @@ export class UsersService {
             team_id: users.team_id,
             customer_id: users.customer_id,
             last_login_at: users.last_login_at,
+            version: users.version,
             created_at: users.created_at,
             updated_at: users.updated_at,
           })
@@ -1008,11 +1024,14 @@ export class UsersService {
       }
 
       await this.assertVisibleTarget(id, caller.userId, callerIsAdmin, callerScope, tx);
+      assertBaseVersion('User', input.base_version, existing.version);
       const { rolesByUser, stationsByUser, branchesByUser } = await this.loadRelationsForUsers(
         [id],
         tx,
       );
-      const beforeRoles = rolesByUser.get(id) ?? [];
+      const existingRoles = rolesByUser.get(id) ?? [];
+      // PostgreSQL may sort codes by a language collation: compare in the order of `roleCodes`.
+      const beforeRoles = [...existingRoles].sort();
       const beforeStationIds = stationsByUser.get(id) ?? [];
       const beforeBranchIds = branchesByUser.get(id) ?? [];
 
@@ -1119,7 +1138,7 @@ export class UsersService {
         arraysEqual(beforeBranchIds, targetBranchIds);
 
       if (unchanged) {
-        return toUserDto(existing, beforeRoles, beforeStationIds, beforeBranchIds);
+        return toUserDto(existing, existingRoles, beforeStationIds, beforeBranchIds);
       }
 
       const now = new Date();
@@ -1134,6 +1153,7 @@ export class UsersService {
           team_id: targetTeamId,
           customer_id: input.customer_id,
           locked: input.locked,
+          version: existing.version + 1,
           updated_at: now,
           updated_by: caller.userId,
         })
@@ -1227,6 +1247,13 @@ export class UsersService {
         if (!prePermissions.includes('user.manage')) {
           throw new ApiError(403, 'FORBIDDEN', 'Insufficient permissions');
         }
+        if (id === caller.userId) {
+          throw new ApiError(
+            403,
+            'SELF_RESET_FORBIDDEN',
+            'Cannot reset your own password; use POST /auth/password instead',
+          );
+        }
         const preIsAdmin = preRoles.includes('ADMIN');
         const preScope = await this.scopeService.forUser(caller.userId, tx);
 
@@ -1254,6 +1281,14 @@ export class UsersService {
       const before = lockedUsers.get(id);
       if (!before) {
         throw new ApiError(404, 'NOT_FOUND', 'User not found');
+      }
+
+      if (id === caller.userId) {
+        throw new ApiError(
+          403,
+          'SELF_RESET_FORBIDDEN',
+          'Cannot reset your own password; use POST /auth/password instead',
+        );
       }
 
       await this.assertVisibleTarget(id, caller.userId, callerIsAdmin, callerScope, tx);

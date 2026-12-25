@@ -6,6 +6,20 @@ import { defaultMigrationsDir, loadEnv, resolveMigrationsDir } from '../src/conf
 const TEST_KEY_1 = randomBytes(32).toString('base64');
 const TEST_KEY_2 = randomBytes(32).toString('base64');
 
+function expectEnvErrorMatches(fn: () => unknown, pattern: RegExp): void {
+  let caught: unknown;
+  let threw = false;
+  try {
+    fn();
+  } catch (err) {
+    threw = true;
+    caught = err;
+  }
+  expect(threw).toBe(true);
+  const message = caught instanceof Error ? caught.message : String(caught);
+  expect(pattern.test(message)).toBe(true);
+}
+
 describe('resolveMigrationsDir', () => {
   it('prefers explicit opts override over MIGRATIONS_DIR and default', () => {
     expect(resolveMigrationsDir('/custom/dir', { MIGRATIONS_DIR: '/env/dir' })).toBe('/custom/dir');
@@ -41,25 +55,29 @@ describe('loadEnv', () => {
   });
 
   it('throws naming DATABASE_URL when missing in production', () => {
-    expect(() =>
-      loadEnv({
-        NODE_ENV: 'production',
-        APP_ORIGIN: 'https://vpm.example.com',
-        DATA_KEYS: `1:${TEST_KEY_1}`,
-        DATA_KEY_CURRENT: '1',
-      }),
-    ).toThrow(/DATABASE_URL/);
+    expectEnvErrorMatches(
+      () =>
+        loadEnv({
+          NODE_ENV: 'production',
+          APP_ORIGIN: 'https://vpm.example.com',
+          DATA_KEYS: `1:${TEST_KEY_1}`,
+          DATA_KEY_CURRENT: '1',
+        }),
+      /DATABASE_URL/,
+    );
   });
 
   it('throws naming APP_ORIGIN when missing in production', () => {
-    expect(() =>
-      loadEnv({
-        NODE_ENV: 'production',
-        DATABASE_URL: 'postgres://user:secret@localhost:5432/vpm',
-        DATA_KEYS: `1:${TEST_KEY_1}`,
-        DATA_KEY_CURRENT: '1',
-      }),
-    ).toThrow(/APP_ORIGIN/);
+    expectEnvErrorMatches(
+      () =>
+        loadEnv({
+          NODE_ENV: 'production',
+          DATABASE_URL: 'postgres://user:secret@localhost:5432/vpm',
+          DATA_KEYS: `1:${TEST_KEY_1}`,
+          DATA_KEY_CURRENT: '1',
+        }),
+      /APP_ORIGIN/,
+    );
   });
 
   it('throws naming DATA_KEYS or DATA_KEY_CURRENT when missing or malformed in production', () => {
@@ -69,13 +87,15 @@ describe('loadEnv', () => {
       APP_ORIGIN: 'https://vpm.example.com',
     };
 
-    expect(() => loadEnv(baseProd)).toThrow(/DATA_KEYS/);
-    expect(() => loadEnv({ ...baseProd, DATA_KEYS: `1:${TEST_KEY_1}` })).toThrow(
+    expectEnvErrorMatches(() => loadEnv(baseProd), /DATA_KEYS/);
+    expectEnvErrorMatches(
+      () => loadEnv({ ...baseProd, DATA_KEYS: `1:${TEST_KEY_1}` }),
       /DATA_KEY_CURRENT/,
     );
-    expect(() =>
-      loadEnv({ ...baseProd, DATA_KEYS: `1:${TEST_KEY_1}`, DATA_KEY_CURRENT: '2' }),
-    ).toThrow(/DATA_KEY_CURRENT/);
+    expectEnvErrorMatches(
+      () => loadEnv({ ...baseProd, DATA_KEYS: `1:${TEST_KEY_1}`, DATA_KEY_CURRENT: '2' }),
+      /DATA_KEY_CURRENT/,
+    );
 
     // Wrong key length (16 bytes instead of 32)
     const shortKey = randomBytes(16).toString('base64');
@@ -85,26 +105,30 @@ describe('loadEnv', () => {
     } catch (err) {
       caught = err as Error;
     }
-    expect(caught?.message).toMatch(/DATA_KEYS/);
-    expect(caught?.message).not.toContain(shortKey);
+    expect(caught !== undefined && /DATA_KEYS/.test(caught.message)).toBe(true);
+    expect(caught?.message.includes(shortKey)).toBe(false);
 
     // Duplicate key id
-    expect(() =>
-      loadEnv({
-        ...baseProd,
-        DATA_KEYS: `1:${TEST_KEY_1},1:${TEST_KEY_2}`,
-        DATA_KEY_CURRENT: '1',
-      }),
-    ).toThrow(/DATA_KEYS/);
+    expectEnvErrorMatches(
+      () =>
+        loadEnv({
+          ...baseProd,
+          DATA_KEYS: `1:${TEST_KEY_1},1:${TEST_KEY_2}`,
+          DATA_KEY_CURRENT: '1',
+        }),
+      /DATA_KEYS/,
+    );
 
     // Out-of-range key id (> 255)
-    expect(() =>
-      loadEnv({
-        ...baseProd,
-        DATA_KEYS: `256:${TEST_KEY_1}`,
-        DATA_KEY_CURRENT: '256',
-      }),
-    ).toThrow(/DATA_KEYS/);
+    expectEnvErrorMatches(
+      () =>
+        loadEnv({
+          ...baseProd,
+          DATA_KEYS: `256:${TEST_KEY_1}`,
+          DATA_KEY_CURRENT: '256',
+        }),
+      /DATA_KEYS/,
+    );
   });
 
   it('defaults COOKIE_SECURE to true and parses multiple DATA_KEYS in production', () => {
@@ -120,8 +144,8 @@ describe('loadEnv', () => {
     expect(env.trustProxy).toBe(1);
     expect(env.dataKeyCurrent).toBe(2);
     expect(env.dataKeys.size).toBe(2);
-    expect(env.dataKeys.get(1)?.toString('base64')).toBe(TEST_KEY_1);
-    expect(env.dataKeys.get(2)?.toString('base64')).toBe(TEST_KEY_2);
+    expect(env.dataKeys.get(1)?.toString('base64') === TEST_KEY_1).toBe(true);
+    expect(env.dataKeys.get(2)?.toString('base64') === TEST_KEY_2).toBe(true);
   });
 
   it('does not leak invalid variable values in error message', () => {
@@ -133,7 +157,7 @@ describe('loadEnv', () => {
       caught = err as Error;
     }
     expect(caught).toBeDefined();
-    expect(caught?.message).toMatch(/PORT/);
-    expect(caught?.message).not.toContain(secret);
+    expect(caught !== undefined && /PORT/.test(caught.message)).toBe(true);
+    expect(caught?.message.includes(secret)).toBe(false);
   });
 });

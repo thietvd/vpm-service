@@ -9,6 +9,7 @@ import {
 } from '@vpm/shared';
 import { asc, eq } from 'drizzle-orm';
 import { ApiError } from '../../common/errors.js';
+import { assertBaseVersion } from '../../common/record-version.js';
 import type { WriteCaller } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
@@ -24,6 +25,7 @@ interface RoleRow {
   code: string;
   name_vi: string;
   name_en: string;
+  version: number;
   created_at: Date;
   updated_at: Date;
 }
@@ -35,6 +37,7 @@ function toRoleDto(row: RoleRow, perms: Permission[]): RoleDto {
     name_vi: row.name_vi,
     name_en: row.name_en,
     permissions: row.code === 'ADMIN' ? [...PERMISSIONS] : perms,
+    version: row.version,
     created_at: toVnIso(row.created_at),
     updated_at: toVnIso(row.updated_at),
   };
@@ -61,14 +64,20 @@ export class RolesService {
   ) {}
 
   async list(): Promise<RoleDto[]> {
-    const roleRows = await this.db.select().from(roles).orderBy(asc(roles.id));
-    const permRows = await this.db
-      .select({
-        role_id: rolePermissions.role_id,
-        permission: rolePermissions.permission,
-      })
-      .from(rolePermissions)
-      .orderBy(asc(rolePermissions.role_id), asc(rolePermissions.permission));
+    // One snapshot for both reads: never return an old version together with new permissions.
+    const { roleRows, permRows } = await this.db.transaction(
+      async (tx) => ({
+        roleRows: await tx.select().from(roles).orderBy(asc(roles.id)),
+        permRows: await tx
+          .select({
+            role_id: rolePermissions.role_id,
+            permission: rolePermissions.permission,
+          })
+          .from(rolePermissions)
+          .orderBy(asc(rolePermissions.role_id), asc(rolePermissions.permission)),
+      }),
+      { isolationLevel: 'repeatable read', accessMode: 'read only' },
+    );
 
     const permsByRole = new Map<number, string[]>();
     for (const row of permRows) {
@@ -175,6 +184,7 @@ export class RolesService {
       if (!existing) {
         throw new ApiError(404, 'NOT_FOUND', 'Role not found');
       }
+      assertBaseVersion('Role', input.base_version, existing.version);
 
       if (existing.code === 'ADMIN') {
         throw new ApiError(422, 'ROLE_PROTECTED', 'Protected role ADMIN cannot be modified');
@@ -228,6 +238,7 @@ export class RolesService {
         .set({
           name_vi: nameVi,
           name_en: nameEn,
+          version: existing.version + 1,
           updated_at: now,
           updated_by: caller.userId,
         })

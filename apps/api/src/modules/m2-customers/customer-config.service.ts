@@ -8,11 +8,13 @@ import type {
 } from '@vpm/shared';
 import { eq } from 'drizzle-orm';
 import { ApiError } from '../../common/errors.js';
+import { assertBaseVersion } from '../../common/record-version.js';
 import type { WriteCaller } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
 import { auditDiff } from '../m1-platform/core/audit-diff.js';
 import { AuditService } from '../m1-platform/core/audit.service.js';
+import { CallerVerificationService } from '../m1-platform/core/caller-verification.service.js';
 import { CustomersService } from './customers.service.js';
 import { customerConfigs, customers } from './schema.js';
 
@@ -68,6 +70,7 @@ export class CustomerConfigService {
     @Inject(DB) private readonly db: Db,
     private readonly customersService: CustomersService,
     private readonly auditService: AuditService,
+    private readonly callerVerification: CallerVerificationService,
   ) {}
 
   async getByCustomer(customerId: number): Promise<CustomerConfigDto> {
@@ -88,6 +91,7 @@ export class CustomerConfigService {
             bank_notify_config: defaultBankNotifyConfig(),
             d10_review_rules: defaultReviewRules(),
             is_default: true,
+            version: null,
           };
         }
 
@@ -95,6 +99,7 @@ export class CustomerConfigService {
           bank_notify_config: row.bank_notify_config,
           d10_review_rules: row.d10_review_rules,
           is_default: false,
+          version: row.version,
         };
       },
       { isolationLevel: 'repeatable read', accessMode: 'read only' },
@@ -106,7 +111,9 @@ export class CustomerConfigService {
     input: UpdateCustomerConfigInput,
     caller: WriteCaller,
   ): Promise<CustomerConfigDto> {
-    return this.db.transaction(async (tx) => {
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      await this.callerVerification.verifyWriterInTx(tx, caller, 'customer.manage');
+
       // Lock parent customer row to serialize concurrent first-time config writes.
       const [customer] = await tx
         .select({ id: customers.id })
@@ -125,6 +132,7 @@ export class CustomerConfigService {
         .where(eq(customerConfigs.customer_id, customerId))
         .limit(1)
         .for('update');
+      assertBaseVersion('Customer config', input.base_version, existing?.version ?? null);
 
       const nextNotify = canonicalBankNotifyConfig(input.bank_notify_config);
       const nextRules = canonicalReviewRules(input.d10_review_rules);
@@ -158,6 +166,7 @@ export class CustomerConfigService {
           bank_notify_config: created.bank_notify_config,
           d10_review_rules: created.d10_review_rules,
           is_default: false,
+          version: created.version,
         };
       }
 
@@ -176,6 +185,7 @@ export class CustomerConfigService {
           bank_notify_config: existing.bank_notify_config,
           d10_review_rules: existing.d10_review_rules,
           is_default: false,
+          version: existing.version,
         };
       }
 
@@ -184,6 +194,7 @@ export class CustomerConfigService {
         .set({
           bank_notify_config: nextNotify,
           d10_review_rules: nextRules,
+          version: existing.version + 1,
           updated_at: now,
           updated_by: caller.userId,
         })
@@ -200,6 +211,7 @@ export class CustomerConfigService {
         bank_notify_config: updated.bank_notify_config,
         d10_review_rules: updated.d10_review_rules,
         is_default: false,
+        version: updated.version,
       };
     });
   }

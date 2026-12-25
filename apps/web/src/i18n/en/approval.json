@@ -1,0 +1,63 @@
+{
+  "list": {
+    "title": "Pending approvals",
+    "subtitle": "Tickets submitted by technicians for review within your station scope.",
+    "total": "Total: {{total}} pending tickets",
+    "empty": "There are currently no tickets waiting for approval.",
+    "viewAction": "Review",
+    "columns": {
+      "ticketNo": "Ticket No.",
+      "status": "Status",
+      "customer": "Customer",
+      "branch": "Branch",
+      "equipment": "Equipment",
+      "engineer": "Technician",
+      "callInTime": "Call-in time",
+      "actions": "Actions"
+    }
+  },
+  "detail": {
+    "backToList": "Back to pending approvals",
+    "reload": "Reload",
+    "invalidId": "Invalid ticket ID.",
+    "waitingBankNotice": "Waiting for bank confirmation signature. Coordinators can add internal review comments or return the ticket to the technician if updates are needed.",
+    "missingFieldSignsNotice": "Ticket is missing required valid field signatures before approval: {{missing}}. You can return the ticket to the technician.",
+    "missingDetails": "{{message}} ({{details}})",
+    "signatureNames": {
+      "FIELD_ENG": "Technician signature",
+      "FIELD_CUSTOMER": "Branch staff signature",
+      "APPROVAL_CUSTOMER": "Bank signature"
+    },
+    "internalReviewTitle": "Internal review",
+    "internalReviewLabel": "Internal review comment",
+    "internalReviewPlaceholder": "Enter internal review comment for this report...",
+    "saveReview": "Save internal comment",
+    "reviewSavedSuccess": "Saved internal review comment for ticket {{ticketNo}}.",
+    "approveButton": "Approve",
+    "rejectButton": "Return",
+    "approveModal": {
+      "title": "Approve ticket completion",
+      "subtitle": "Ticket {{ticketNo}} – Confirm approval and mark as Completed.",
+      "satisfactionLabel": "Satisfaction rating",
+      "satisfactionPlaceholder": "Select satisfaction rating (1–5)",
+      "satisfactionRequired": "Please select a satisfaction rating.",
+      "customerCommentLabel": "Customer comment",
+      "customerCommentPlaceholder": "Enter customer comment (optional)...",
+      "reviewCommentLabel": "Approval comment",
+      "reviewCommentPlaceholder": "Enter internal approval comment (optional)...",
+      "confirm": "Confirm approval",
+      "cancel": "Cancel",
+      "success": "Approved ticket {{ticketNo}} as completed."
+    },
+    "rejectModal": {
+      "title": "Return ticket to technician",
+      "subtitle": "Ticket {{ticketNo}} – Move back to Returned status for technician updates.",
+      "reasonLabel": "Return reason",
+      "reasonPlaceholder": "Enter return reason (optional)...",
+      "confirm": "Confirm return",
+      "cancel": "Cancel",
+      "success": "Returned ticket {{ticketNo}} to the technician."
+    },
+    "fieldInvalid": "Invalid value. Please check and try again."
+  }
+}

@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { M2Module } from '../m2-customers/m2.module.js';
+import { M3AuditScopeModule } from '../m3-equipment/m3-audit-scope.module.js';
 import { AuditController } from './audit.controller.js';
 import { AuthController } from './auth.controller.js';
 import { AuthService } from './auth.service.js';
@@ -9,6 +10,7 @@ import { PreferencesService } from './preferences.service.js';
 import { RolesController } from './roles.controller.js';
 import { RolesService } from './roles.service.js';
 import { SettingsController } from './settings.controller.js';
+import { SettingsWriteService } from './settings-write.service.js';
 import { StationsController } from './stations.controller.js';
 import { StationsService } from './stations.service.js';
 import { TeamsController } from './teams.controller.js';
@@ -17,7 +19,7 @@ import { UsersController } from './users.controller.js';
 import { UsersService } from './users.service.js';
 
 @Module({
-  imports: [M2Module],
+  imports: [M2Module, M3AuditScopeModule],
   controllers: [
     AuthController,
     MeController,
@@ -33,6 +35,7 @@ import { UsersService } from './users.service.js';
     AuthService,
     PreferencesService,
     RolesService,
+    SettingsWriteService,
     StationsService,
     UsersService,
     TeamsService,
@@ -41,6 +44,7 @@ import { UsersService } from './users.service.js';
     AuthService,
     PreferencesService,
     RolesService,
+    SettingsWriteService,
     StationsService,
     UsersService,
     TeamsService,

@@ -1,0 +1,776 @@
+import type { QueryClient } from '@tanstack/react-query';
+import { act, render, renderHook, waitFor } from '@testing-library/react';
+import { ApiRequestError } from '@vpm/api-client';
+import { startTransition, Suspense, use, useLayoutEffect, useState } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { expectSafe } from '../../e2e/helpers-core';
+import { createDeferred } from '../../test/helpers/deferred';
+import { createTestQueryClient } from '../../test/helpers/query';
+import { createFakeSession, makeMe } from '../../test/helpers/session';
+import { useSessionReady } from '../session/useSessionReady';
+import { useScopedQuery } from './scoped-query';
+import { runScopedWrite, useScopedWrite } from './scoped-write';
+
+function trackFetchStarts(queryClient: QueryClient): () => number {
+  let fetchStarts = 0;
+  queryClient.getQueryCache().subscribe((event) => {
+    if (event.type === 'updated' && event.action.type === 'fetch') {
+      fetchStarts += 1;
+    }
+  });
+  return () => fetchStarts;
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('useScopedQuery (KC-2, KC-3)', () => {
+  it('KC-2a: does not fetch when ready=false and enabled is omitted', () => {
+    const queryClient = createTestQueryClient();
+    const getFetchStarts = trackFetchStarts(queryClient);
+    const session = createFakeSession({
+      me: makeMe({ id: 10, permissions: [] }),
+    });
+    let clientCalls = 0;
+
+    const { result } = renderHook(
+      () =>
+        useScopedQuery({
+          queryKey: ['teams', 'listTeams', 10],
+          ready: false,
+          queryFn: () => {
+            clientCalls += 1;
+            return Promise.resolve(['a']);
+          },
+        }),
+      { wrapper: session.createWrapper(queryClient) },
+    );
+
+    expect(result.current.isEnabled).toBe(false);
+    expect(result.current.fetchStatus).toBe('idle');
+    expect(getFetchStarts()).toBe(0);
+    expect(clientCalls).toBe(0);
+  });
+
+  it('KC-2b: does not fetch when ready=true and enabled=false', () => {
+    const queryClient = createTestQueryClient();
+    const getFetchStarts = trackFetchStarts(queryClient);
+    const session = createFakeSession({
+      me: makeMe({ id: 10, permissions: ['team.view'] }),
+    });
+    let clientCalls = 0;
+
+    const { result } = renderHook(
+      () =>
+        useScopedQuery({
+          queryKey: ['teams', 'listTeams', 10],
+          ready: true,
+          enabled: false,
+          queryFn: () => {
+            clientCalls += 1;
+            return Promise.resolve(['a']);
+          },
+        }),
+      { wrapper: session.createWrapper(queryClient) },
+    );
+
+    expect(result.current.isEnabled).toBe(false);
+    expect(result.current.fetchStatus).toBe('idle');
+    expect(getFetchStarts()).toBe(0);
+    expect(clientCalls).toBe(0);
+  });
+
+  it('KC-2c: enters fetch path on refetch() but blocks client before HTTP when ready=false or when scope generation changes while keeping permission', async () => {
+    // Sub-case 1: ready=false -> refetch() enters fetch path but must not call client
+    const queryClient1 = createTestQueryClient();
+    const getFetchStarts1 = trackFetchStarts(queryClient1);
+    const session1 = createFakeSession({
+      me: makeMe({ id: 10, permissions: [] }),
+    });
+    let clientCalls1 = 0;
+
+    const hook1 = renderHook(
+      () =>
+        useScopedQuery({
+          queryKey: ['teams', 'listTeams', 10],
+          ready: false,
+          queryFn: () => {
+            clientCalls1 += 1;
+            return Promise.resolve(['should-not-run']);
+          },
+        }),
+      { wrapper: session1.createWrapper(queryClient1) },
+    );
+
+    await hook1.result.current.refetch();
+    expect(getFetchStarts1()).toBe(1);
+    expect(clientCalls1).toBe(0);
+    expect(queryClient1.getQueryData(['teams', 'listTeams', 10])).toBeUndefined();
+
+    // Sub-case 2: ready=true (permission kept), scope generation changes before refetch() -> enters fetch path, 0 client calls
+    const queryClient2 = createTestQueryClient();
+    const getFetchStarts2 = trackFetchStarts(queryClient2);
+    const session2 = createFakeSession({
+      me: makeMe({ id: 10, permissions: ['team.view'] }),
+      scopeGeneration: 5,
+    });
+    let clientCalls2 = 0;
+
+    const hook2 = renderHook(
+      () =>
+        useScopedQuery({
+          queryKey: ['teams', 'listTeams', 10],
+          ready: true,
+          enabled: false,
+          queryFn: () => {
+            clientCalls2 += 1;
+            return Promise.resolve(['stale-scope-data']);
+          },
+        }),
+      { wrapper: session2.createWrapper(queryClient2) },
+    );
+
+    session2.bumpScopeGeneration();
+    await hook2.result.current.refetch();
+    expect(getFetchStarts2()).toBe(1);
+    expect(clientCalls2).toBe(0);
+    expect(queryClient2.getQueryData(['teams', 'listTeams', 10])).toBeUndefined();
+  });
+
+  it('KC-2d: control case with ready=true starts exactly one fetch, calls client once, and caches data', async () => {
+    const queryClient = createTestQueryClient();
+    const getFetchStarts = trackFetchStarts(queryClient);
+    const session = createFakeSession({
+      me: makeMe({ id: 10, permissions: ['team.view'] }),
+    });
+    let clientCalls = 0;
+    const expected = [{ id: 1, name: 'Nhóm A' }];
+
+    const { result } = renderHook(
+      () =>
+        useScopedQuery({
+          queryKey: ['teams', 'listTeams', 10],
+          ready: true,
+          queryFn: () => {
+            clientCalls += 1;
+            return Promise.resolve(expected);
+          },
+        }),
+      { wrapper: session.createWrapper(queryClient) },
+    );
+
+    await waitFor(() => {
+      expect(result.current.status).toBe('success');
+    });
+
+    expect(getFetchStarts()).toBe(1);
+    expect(clientCalls).toBe(1);
+    expect(queryClient.getQueryData(['teams', 'listTeams', 10])).toEqual(expected);
+  });
+
+  it('KC-3: discards late GET result when scope generation changes mid-flight while keeping permission and signal un-aborted', async () => {
+    const queryClient = createTestQueryClient();
+    const session = createFakeSession({
+      me: makeMe({ id: 10, permissions: ['team.view'] }),
+      scopeGeneration: 1,
+    });
+    const started = createDeferred<void>();
+    const response = createDeferred<{ version: string }>();
+    const key = ['teams', 'listTeams', 10] as const;
+
+    const { result } = renderHook(
+      () =>
+        useScopedQuery({
+          queryKey: key,
+          ready: true,
+          queryFn: (signal) => {
+            expectSafe(!signal.aborted, 'signal must not be aborted when GET starts');
+            started.resolve();
+            return response.promise;
+          },
+        }),
+      { wrapper: session.createWrapper(queryClient) },
+    );
+
+    await started.promise;
+    // Change scope generation while keeping permission and NOT aborting signal
+    session.bumpScopeGeneration();
+    response.resolve({ version: 'stale-payload' });
+
+    await waitFor(() => {
+      expect(result.current.fetchStatus).toBe('idle');
+    });
+
+    expect(queryClient.getQueryData(key)).toBeUndefined();
+    expect(result.current.data).toBeUndefined();
+    expect(result.current.isError).toBe(false);
+    expect(result.current.error).toBeNull();
+  });
+
+  it('KC-3 (late error): suppresses late GET error after scope generation changes while signal is un-aborted', async () => {
+    const queryClient = createTestQueryClient();
+    const session = createFakeSession({
+      me: makeMe({ id: 10, permissions: ['team.view'] }),
+      scopeGeneration: 2,
+    });
+    const started = createDeferred<void>();
+    const response = createDeferred<{ version: string }>();
+    const key = ['teams', 'listTeams', 10] as const;
+    const staleError = new ApiRequestError(500, 'INTERNAL_ERROR', 'Old scope error');
+
+    const { result } = renderHook(
+      () =>
+        useScopedQuery({
+          queryKey: key,
+          ready: true,
+          queryFn: () => {
+            started.resolve();
+            return response.promise;
+          },
+        }),
+      { wrapper: session.createWrapper(queryClient) },
+    );
+
+    await started.promise;
+    session.bumpScopeGeneration();
+    response.reject(staleError);
+
+    await waitFor(() => {
+      expect(result.current.fetchStatus).toBe('idle');
+    });
+
+    expect(queryClient.getQueryData(key)).toBeUndefined();
+    expect(result.current.isError).toBe(false);
+    expect(result.current.error).toBeNull();
+    expectSafe(
+      queryClient.getQueryState(key)?.error !== staleError,
+      'stale API error must not be stored in query state after scope change',
+    );
+  });
+
+  it('R6 S1(a): active refetch and invalidation independently check live readiness', async () => {
+    const client = createTestQueryClient();
+    const starts = trackFetchStarts(client);
+    const me = makeMe({ permissions: ['team.view'] });
+    const session = createFakeSession({ me });
+    const queryKey = ['teams', 'active'];
+    const get = vi.fn(() => Promise.resolve('cached'));
+    const { result } = renderHook(
+      () => {
+        const { ready, isReadyNow } = useSessionReady({ permission: 'team.view' });
+        return useScopedQuery({ queryKey, ready, isReadyNow, queryFn: get });
+      },
+      { wrapper: session.createWrapper(client) },
+    );
+
+    await waitFor(() =>
+      expectSafe(result.current.isSuccess && !result.current.isFetching, 'initial GET must settle'),
+    );
+    expectSafe(get.mock.calls.length === 1 && result.current.isEnabled, 'observer must be active');
+    for (const change of [
+      { isLoggingOut: true },
+      { isRevalidating: true },
+      { me: makeMe({ permissions: [] }) },
+    ]) {
+      session.setLiveState(change);
+      const before = starts();
+      await result.current.refetch();
+      expectSafe(
+        starts() === before + 1 && get.mock.calls.length === 1,
+        'refetch must enter fetch but skip HTTP',
+      );
+      await client.invalidateQueries({ queryKey });
+      expectSafe(
+        starts() === before + 2 && get.mock.calls.length === 1,
+        'active invalidation must enter fetch but skip HTTP',
+      );
+      session.setLiveState({ me, isLoggingOut: false, isRevalidating: false });
+    }
+    await result.current.refetch();
+    expectSafe(get.mock.calls.length === 2, 'ready refetch must reach HTTP');
+    await client.invalidateQueries({ queryKey });
+    expectSafe(
+      get.mock.calls.length === 3 && session.getScopeGeneration() === 0,
+      'ready invalidation must reach HTTP in the same scope',
+    );
+  });
+
+  it('R6 S1b: restores the cached result for both late data and late errors when only readiness changes', async () => {
+    for (const reject of [false, true]) {
+      const client = createTestQueryClient();
+      const session = createFakeSession();
+      const queryKey = ['teams', 'live'];
+      client.setQueryData(queryKey, 'before');
+      const started = createDeferred<void>();
+      const response = createDeferred<string>();
+      const { result, unmount } = renderHook(
+        () => {
+          const { ready, isReadyNow } = useSessionReady();
+          // Trải kết quả để TanStack theo dõi mọi thuộc tính, tránh đọc ảnh chụp cũ.
+          return {
+            ...useScopedQuery({
+              queryKey,
+              ready,
+              isReadyNow,
+              enabled: false,
+              queryFn: () => {
+                started.resolve();
+                return response.promise;
+              },
+            }),
+          };
+        },
+        { wrapper: session.createWrapper(client) },
+      );
+      const pending = result.current.refetch();
+      await started.promise;
+      await waitFor(() => expectSafe(result.current.isFetching, 'background GET must start'));
+      session.setLiveState({ isRevalidating: true });
+      if (reject) response.reject(new Error('late'));
+      else response.resolve('late');
+      const returned = await pending;
+      await waitFor(() =>
+        expectSafe(result.current.fetchStatus === 'idle', 'observer must settle'),
+      );
+      for (const view of [returned, result.current]) {
+        expectSafe(
+          view.data === 'before' &&
+            view.status === 'success' &&
+            view.fetchStatus === 'idle' &&
+            !view.isError &&
+            !view.isLoadingError &&
+            !view.isRefetchError &&
+            view.error === null &&
+            view.failureReason === null,
+          'late response must restore a consistent successful result',
+        );
+      }
+      expectSafe(
+        client.getQueryData(queryKey) === 'before' && session.getScopeGeneration() === 0,
+        'cache and scope must remain unchanged',
+      );
+      unmount();
+    }
+  });
+
+  it('R4: late data or error from cancelled A cannot cancel B on the same Query', async () => {
+    for (const reject of [false, true]) {
+      const client = createTestQueryClient();
+      const session = createFakeSession();
+      const queryKey = ['teams', 'replacement'];
+      client.setQueryData(queryKey, 'before');
+      const original = client.getQueryCache().find({ queryKey });
+      const a = createDeferred<string>();
+      const b = createDeferred<string>();
+      const signals: AbortSignal[] = [];
+      const { result, unmount } = renderHook(
+        () =>
+          useScopedQuery({
+            queryKey,
+            ready: true,
+            queryFn: (signal) => {
+              signals.push(signal);
+              return signals.length === 1 ? a.promise : b.promise;
+            },
+          }),
+        { wrapper: session.createWrapper(client) },
+      );
+      await waitFor(() => expectSafe(signals.length === 1, 'A must start'));
+      await client.cancelQueries({ queryKey });
+      const replacement = client.invalidateQueries({ queryKey });
+      await waitFor(() =>
+        expectSafe(signals.length === 2 && result.current.isFetching, 'B must start'),
+      );
+      expectSafe(
+        signals[0]?.aborted === true &&
+          original !== undefined &&
+          client.getQueryCache().find({ queryKey }) === original,
+        'A must be cancelled on the same Query',
+      );
+      // Also exercise the case where A would fail the live guard: it still
+      // must not cancel B, which will complete after readiness is restored.
+      if (reject) session.setLiveState({ isRevalidating: true });
+      await act(async () => {
+        if (reject) a.reject(new Error('late A'));
+        else a.resolve('late A');
+        await a.promise.catch(() => undefined);
+      });
+      expectSafe(
+        signals[1]?.aborted === false && original?.state.fetchStatus === 'fetching',
+        'B must remain in flight',
+      );
+      expectSafe(
+        result.current.data === 'before' &&
+          !result.current.isError &&
+          result.current.error === null,
+        'observer must ignore A',
+      );
+      session.setLiveState({ isRevalidating: false });
+      b.resolve('fresh B');
+      await replacement;
+      await waitFor(() =>
+        expectSafe(
+          result.current.fetchStatus === 'idle' && result.current.data === 'fresh B',
+          'observer must settle with B',
+        ),
+      );
+      expectSafe(
+        client.getQueryData(queryKey) === 'fresh B' &&
+          result.current.failureReason === null &&
+          signals.length === 2 &&
+          signals[1]?.aborted === false,
+        'only B must update the cache',
+      );
+      unmount();
+    }
+  });
+
+  it('R5: suspended permission expansion cannot enable committed reads or writes', async () => {
+    const client = createTestQueryClient();
+    const session = createFakeSession();
+    const gate = createDeferred<void>();
+    const attempted = vi.fn();
+    const get = vi.fn(() => Promise.resolve('allowed'));
+    const put = vi.fn(() => Promise.resolve('saved'));
+    const committed = vi.fn();
+    function SuspendedChild() {
+      attempted();
+      use(gate.promise);
+      return null;
+    }
+    function Screen() {
+      const [extra, setExtra] = useState(false);
+      const { ready, isReadyNow, userId } = useSessionReady({ extra });
+      const { deps, scopeGenAtRender } = useScopedWrite();
+      // Exercise the query's own committed ready ref, independently of isReadyNow.
+      const { refetch } = useScopedQuery({
+        queryKey: ['teams', 'transition'],
+        ready,
+        queryFn: get,
+      });
+      useLayoutEffect(() => {
+        committed(extra);
+      }, [extra]);
+      return (
+        <>
+          <button onClick={() => startTransition(() => setExtra(true))}>expand</button>
+          <button
+            onClick={() => {
+              void refetch();
+              void runScopedWrite(deps, {
+                ready: isReadyNow(),
+                userId,
+                expectedScope: scopeGenAtRender,
+                request: put,
+                cancelKeys: [],
+                invalidateKeys: [],
+              });
+            }}
+          >
+            invoke
+          </button>
+          {extra && <SuspendedChild />}
+        </>
+      );
+    }
+    const view = render(
+      <Suspense fallback={null}>
+        <Screen />
+      </Suspense>,
+      { wrapper: session.createWrapper(client) },
+    );
+    await act(async () => {
+      view.getByText('expand').click();
+      await Promise.resolve();
+    });
+    expectSafe(
+      attempted.mock.calls.length > 0 && committed.mock.lastCall?.[0] === false,
+      'wider render must suspend before commit',
+    );
+    await act(async () => {
+      view.getByText('invoke').click();
+      await Promise.resolve();
+    });
+    expectSafe(
+      get.mock.calls.length === 0 && put.mock.calls.length === 0,
+      'pending expansion must not allow HTTP',
+    );
+    await act(async () => {
+      gate.resolve();
+      await gate.promise;
+    });
+    await waitFor(() =>
+      expectSafe(
+        committed.mock.lastCall?.[0] === true && get.mock.calls.length === 1,
+        'committed expansion must fetch',
+      ),
+    );
+    view.unmount();
+  });
+
+  it('R5: child layout refetch sees a committed restriction before observer effects', async () => {
+    for (const withGetter of [false, true]) {
+      const client = createTestQueryClient();
+      const session = createFakeSession();
+      const queryKey = ['teams', 'layout'];
+      const get = vi.fn(() => Promise.resolve('cached'));
+      const starts = trackFetchStarts(client);
+      function Child({ blocked, refetch }: { blocked: boolean; refetch: () => Promise<unknown> }) {
+        useLayoutEffect(() => {
+          if (blocked) {
+            void refetch();
+            void client.invalidateQueries({ queryKey });
+          }
+        }, [blocked, refetch]);
+        return null;
+      }
+      function Parent({ extra }: { extra: boolean }) {
+        const { ready, isReadyNow } = useSessionReady({ extra });
+        const query = useScopedQuery({
+          queryKey,
+          ready,
+          ...(withGetter ? { isReadyNow } : {}),
+          queryFn: get,
+        });
+        return <Child blocked={!extra} refetch={query.refetch} />;
+      }
+      const view = render(<Parent extra />, { wrapper: session.createWrapper(client) });
+      await waitFor(() =>
+        expectSafe(client.getQueryData(queryKey) === 'cached', 'initial GET must finish'),
+      );
+      view.rerender(<Parent extra={false} />);
+      expectSafe(
+        starts() >= 2 && get.mock.calls.length === 1,
+        'child layout must attempt refetch without HTTP',
+      );
+      view.rerender(<Parent extra />);
+      await waitFor(() => expectSafe(get.mock.calls.length === 2, 're-enabling must fetch'));
+      view.unmount();
+    }
+  });
+
+  it('N3: key defaults retry HTTP once with the configured delay but never retry the stale marker', async () => {
+    const client = createTestQueryClient();
+    const session = createFakeSession();
+    const delay = vi.fn(() => 0);
+    client.setQueryDefaults(['teams'], { retry: 1, retryDelay: delay });
+    const get = vi.fn(() =>
+      Promise.reject<string>(new ApiRequestError(500, 'INTERNAL_ERROR', 'failed')),
+    );
+    const { result } = renderHook(
+      () =>
+        useScopedQuery({
+          queryKey: ['teams', 'retry'],
+          ready: true,
+          enabled: false,
+          queryFn: get,
+        }),
+      { wrapper: session.createWrapper(client) },
+    );
+    const failed = await result.current.refetch();
+    expectSafe(
+      failed.isError && get.mock.calls.length === 2 && delay.mock.calls.length === 2,
+      'HTTP must use the key retry and delay policy',
+    );
+    // Normally cancellation settles the retryer before it sees the marker. Isolate retry here.
+    const cancel = vi.spyOn(client, 'cancelQueries').mockResolvedValue(undefined);
+    session.setLiveState({ isLoggingOut: true });
+    const marked = await result.current.refetch();
+    expectSafe(
+      marked.error?.name === 'AbortError' &&
+        cancel.mock.calls.length === 1 &&
+        get.mock.calls.length === 2,
+      'marker must stop retries before another attempt',
+    );
+  });
+
+  it('F2: returns consistent non-error state across hook and refetch() for first GET, background GET with cache, late error after clear, and control real HTTP error', async () => {
+    // 1. First GET (no cache) rejected by scope mismatch -> consistent pending non-error state on hook AND refetch()
+    {
+      const queryClient = createTestQueryClient();
+      const session = createFakeSession({
+        me: makeMe({ id: 20, permissions: ['team.view'] }),
+        scopeGeneration: 1,
+      });
+      const key = ['teams', 'f2-first', 20] as const;
+
+      const { result } = renderHook(
+        () =>
+          useScopedQuery({
+            queryKey: key,
+            ready: false,
+            queryFn: () => Promise.resolve(['never']),
+          }),
+        { wrapper: session.createWrapper(queryClient) },
+      );
+
+      const refetchRes = await result.current.refetch();
+
+      for (const view of [result.current, refetchRes]) {
+        expect(view.status).toBe('pending');
+        expect(view.isPending).toBe(true);
+        expect(view.isError).toBe(false);
+        expect(view.isLoadingError).toBe(false);
+        expect(view.isRefetchError).toBe(false);
+        expect(view.error).toBeNull();
+        expect(view.failureReason).toBeNull();
+        expect(view.fetchStatus).toBe('idle');
+        expect(view.data).toBeUndefined();
+      }
+    }
+
+    // 2. Background GET with existing cache rejected by scope change -> keeps cached data, no isRefetchError/failureReason
+    {
+      const queryClient = createTestQueryClient();
+      const session = createFakeSession({
+        me: makeMe({ id: 21, permissions: ['team.view'] }),
+        scopeGeneration: 1,
+      });
+      const key = ['teams', 'f2-bg', 21] as const;
+      const initialData = [{ id: 1, name: 'Cached' }];
+      let callCount = 0;
+      const bgDeferred = createDeferred<typeof initialData>();
+      const bgStarted = createDeferred<void>();
+
+      const { result } = renderHook(
+        () =>
+          useScopedQuery({
+            queryKey: key,
+            ready: true,
+            queryFn: () => {
+              callCount += 1;
+              if (callCount === 1) {
+                return Promise.resolve(initialData);
+              }
+              bgStarted.resolve();
+              return bgDeferred.promise;
+            },
+          }),
+        { wrapper: session.createWrapper(queryClient) },
+      );
+
+      await waitFor(() => {
+        expect(result.current.status).toBe('success');
+      });
+      expect(result.current.data).toEqual(initialData);
+
+      const refetchPromise = result.current.refetch();
+      await bgStarted.promise;
+      session.bumpScopeGeneration();
+      bgDeferred.resolve([{ id: 2, name: 'Stale' }]);
+
+      const refetchRes = await refetchPromise;
+      await waitFor(() => {
+        expect(result.current.fetchStatus).toBe('idle');
+      });
+
+      for (const view of [result.current, refetchRes]) {
+        expect(view.status).toBe('success');
+        expect(view.isSuccess).toBe(true);
+        expect(view.isError).toBe(false);
+        expect(view.isLoadingError).toBe(false);
+        expect(view.isRefetchError).toBe(false);
+        expect(view.error).toBeNull();
+        expect(view.failureReason).toBeNull();
+        expect(view.fetchStatus).toBe('idle');
+        expect(view.data).toEqual(initialData);
+      }
+    }
+
+    // 3. Late error after scope change + queryClient.clear() does NOT cancel new scope's GET on same key
+    {
+      const queryClient = createTestQueryClient();
+      const session = createFakeSession({
+        me: makeMe({ id: 22, permissions: ['team.view'] }),
+        scopeGeneration: 1,
+      });
+      const key = ['teams', 'f2-late-clear', 22] as const;
+      const oldStarted = createDeferred<void>();
+      const oldResponse = createDeferred<string[]>();
+      const newStarted = createDeferred<void>();
+      const newResponse = createDeferred<string[]>();
+      let newSignalAborted = false;
+      let fetchIndex = 0;
+
+      const wrapper = session.createWrapper(queryClient);
+      const hook = renderHook(
+        () =>
+          useScopedQuery({
+            queryKey: key,
+            ready: true,
+            queryFn: (signal) => {
+              fetchIndex += 1;
+              if (fetchIndex === 1) {
+                oldStarted.resolve();
+                return oldResponse.promise;
+              }
+              signal.addEventListener('abort', () => {
+                newSignalAborted = true;
+              });
+              newStarted.resolve();
+              return newResponse.promise;
+            },
+          }),
+        { wrapper },
+      );
+
+      await oldStarted.promise;
+      // Simulate clearScope: bump generation and clear cache, then mount fresh scope observer on same key
+      session.bumpScopeGeneration();
+      act(() => {
+        queryClient.clear();
+        session.update({ scopeSeq: 1 });
+      });
+
+      await newStarted.promise;
+
+      // Old GET fails late while new GET is active on the same key
+      oldResponse.reject(new ApiRequestError(500, 'INTERNAL_ERROR', 'Old scope boom'));
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(newSignalAborted).toBe(false);
+      newResponse.resolve(['scope-2-fresh']);
+
+      await waitFor(() => {
+        expect(hook.result.current.status).toBe('success');
+      });
+      expect(hook.result.current.isError).toBe(false);
+      expect(hook.result.current.error).toBeNull();
+      expect(hook.result.current.failureReason).toBeNull();
+      expect(hook.result.current.data).toEqual(['scope-2-fresh']);
+      hook.unmount();
+    }
+
+    // 4. Control: real HTTP error in same scope surfaces as isError
+    {
+      const queryClient = createTestQueryClient();
+      const session = createFakeSession({
+        me: makeMe({ id: 23, permissions: ['team.view'] }),
+        scopeGeneration: 1,
+      });
+      const key = ['teams', 'f2-real-err', 23] as const;
+      const realError = new ApiRequestError(500, 'INTERNAL_ERROR', 'Server failure');
+
+      const { result } = renderHook(
+        () =>
+          useScopedQuery({
+            queryKey: key,
+            ready: true,
+            queryFn: () => Promise.reject(realError),
+          }),
+        { wrapper: session.createWrapper(queryClient) },
+      );
+
+      await waitFor(() => {
+        expect(result.current.status).toBe('error');
+      });
+      expect(result.current.isError).toBe(true);
+      expect(result.current.isLoadingError).toBe(true);
+      expect(result.current.error).toBe(realError);
+      expect(result.current.fetchStatus).toBe('idle');
+    }
+  });
+});

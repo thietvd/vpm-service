@@ -1,6 +1,6 @@
 import { asc, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { actorFrom } from '../src/common/request-context.js';
+import { actorFrom, callerFrom, loginClientType } from '../src/common/request-context.js';
 import { auditDiff } from '../src/modules/m1-platform/core/audit-diff.js';
 import { AuditService } from '../src/modules/m1-platform/core/audit.service.js';
 import { auditLog } from '../src/modules/m1-platform/schema.js';
@@ -74,6 +74,29 @@ describe('auditDiff', () => {
     ]);
   });
 
+  it.each(['user', 'role', 'customer', 'branch', 'contact', 'customer_config', 'equipment'])(
+    'V-A9: never emits a version row for %s on create, update or delete',
+    (entity) => {
+      const v1 = { name: 'A', version: 1 };
+      const v2 = { name: 'B', version: 2 };
+      const fields = (before: typeof v1 | null, after: typeof v1 | null) =>
+        auditDiff(entity, 5, before, after).map((row) => row.field);
+      expect(fields(null, v1), 'create').toEqual(['name']);
+      expect(fields(v1, v2), 'update').toEqual(['name']);
+      expect(fields(v2, null), 'delete').toEqual(['name']);
+    },
+  );
+
+  it('V-A9: still emits version rows for M4 entities', () => {
+    const fields = (
+      before: Record<string, unknown> | null,
+      after: Record<string, unknown> | null,
+    ) => auditDiff('sla_commitment', 5, before, after).map((row) => row.field);
+    expect(fields(null, { version: 1 }), 'create').toEqual(['version']);
+    expect(fields({ version: 1 }, { version: 2 }), 'update').toEqual(['version']);
+    expect(fields({ version: 2 }, null), 'delete').toEqual(['version']);
+  });
+
   it('expects full records (omitting an existing key from after records a change to null)', () => {
     const rows = auditDiff('customer', 9, { name: 'Bank A', alias: 'BA' }, { name: 'Bank A' });
     expect(rows).toEqual([
@@ -140,16 +163,75 @@ describe('auditDiff', () => {
   });
 });
 
-describe('actorFrom', () => {
-  it('returns APP when X-VPM-Client is app and WEB otherwise', () => {
-    expect(actorFrom({ headers: { 'x-vpm-client': 'app' }, user: { id: 9 } })).toEqual({
+describe('loginClientType, actorFrom and callerFrom', () => {
+  it('loginClientType parses X-VPM-Client case-insensitively and trimmed, defaulting to WEB', () => {
+    expect(loginClientType({ headers: { 'x-vpm-client': 'app' } })).toBe('APP');
+    expect(loginClientType({ headers: { 'x-vpm-client': '  APP  ' } })).toBe('APP');
+    expect(loginClientType({ headers: { 'x-vpm-client': ['App', 'web'] } })).toBe('APP');
+    expect(loginClientType({ headers: { 'x-vpm-client': 'web' } })).toBe('WEB');
+    expect(loginClientType({ headers: { 'x-vpm-client': 'mobile' } })).toBe('WEB');
+    expect(loginClientType({ headers: {} })).toBe('WEB');
+  });
+
+  it('actorFrom and callerFrom use req.authSession.clientType, ignore X-VPM-Client headers, and reject missing session context with 401', () => {
+    const webSession = {
+      sessionId: 'sess-web',
+      userId: 9,
+      csrfToken: 'csrf',
+      mustChangePassword: false,
+      clientType: 'WEB' as const,
+    };
+    const appSession = {
+      sessionId: 'sess-app',
+      userId: 9,
+      csrfToken: 'csrf',
+      mustChangePassword: false,
+      clientType: 'APP' as const,
+    };
+
+    expect(
+      actorFrom({
+        headers: { 'x-vpm-client': 'app' },
+        user: { id: 9, sessionId: 'sess-web' },
+        authSession: webSession,
+      }),
+    ).toEqual({
+      userId: 9,
+      source: 'WEB',
+    });
+
+    expect(
+      actorFrom({
+        headers: { 'x-vpm-client': 'web' },
+        user: { id: 9, sessionId: 'sess-app' },
+        authSession: appSession,
+      }),
+    ).toEqual({
       userId: 9,
       source: 'APP',
     });
-    expect(actorFrom({ headers: {} })).toEqual({
-      userId: null,
-      source: 'WEB',
+
+    expect(
+      callerFrom({
+        headers: { 'x-vpm-client': 'web' },
+        user: { id: 9, sessionId: 'sess-app' },
+        authSession: appSession,
+      }),
+    ).toEqual({
+      userId: 9,
+      sessionId: 'sess-app',
+      actor: { userId: 9, source: 'APP' },
     });
+
+    expect(() => actorFrom({ headers: { 'x-vpm-client': 'app' }, user: { id: 9 } })).toThrow(
+      expect.objectContaining({ status: 401, code: 'UNAUTHENTICATED' }),
+    );
+    expect(() => actorFrom({ headers: {} })).toThrow(
+      expect.objectContaining({ status: 401, code: 'UNAUTHENTICATED' }),
+    );
+    expect(() => callerFrom({ headers: {}, user: { id: 9, sessionId: 'sess-missing' } })).toThrow(
+      expect.objectContaining({ status: 401, code: 'UNAUTHENTICATED' }),
+    );
   });
 });
 

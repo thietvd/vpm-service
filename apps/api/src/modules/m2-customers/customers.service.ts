@@ -10,12 +10,14 @@ import {
 } from '@vpm/shared';
 import { and, asc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { ApiError } from '../../common/errors.js';
+import { assertBaseVersion } from '../../common/record-version.js';
 import type { WriteCaller } from '../../common/request-context.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
 import { escapeLikePattern } from '../../db/pg-utils.js';
 import { auditDiff } from '../m1-platform/core/audit-diff.js';
 import { AuditService } from '../m1-platform/core/audit.service.js';
+import { CallerVerificationService } from '../m1-platform/core/caller-verification.service.js';
 import { customers } from './schema.js';
 
 type CustomerRow = typeof customers.$inferSelect;
@@ -29,6 +31,7 @@ function toCustomerDto(row: CustomerRow): CustomerDto {
     email: row.email,
     level: row.level as CustomerLevel | null,
     active: row.active,
+    version: row.version,
     created_at: toVnIso(row.created_at),
     updated_at: toVnIso(row.updated_at),
   };
@@ -39,6 +42,7 @@ export class CustomersService {
   constructor(
     @Inject(DB) private readonly db: Db,
     private readonly auditService: AuditService,
+    private readonly callerVerification: CallerVerificationService,
   ) {}
 
   async exists(id: number, tx: Db = this.db): Promise<boolean> {
@@ -128,7 +132,9 @@ export class CustomersService {
   }
 
   async create(input: CreateCustomerInput, caller: WriteCaller): Promise<CustomerDto> {
-    return this.db.transaction(async (tx) => {
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      await this.callerVerification.verifyWriterInTx(tx, caller, 'customer.manage');
+
       const now = new Date();
       const [created] = await tx
         .insert(customers)
@@ -158,7 +164,9 @@ export class CustomersService {
   }
 
   async update(id: number, input: UpdateCustomerInput, caller: WriteCaller): Promise<CustomerDto> {
-    return this.db.transaction(async (tx) => {
+    return this.callerVerification.runAdminTx(this.db, async (tx) => {
+      await this.callerVerification.verifyWriterInTx(tx, caller, 'customer.manage');
+
       const [existing] = await tx
         .select()
         .from(customers)
@@ -169,6 +177,7 @@ export class CustomersService {
       if (!existing) {
         throw new ApiError(404, 'NOT_FOUND', 'Customer not found');
       }
+      assertBaseVersion('Customer', input.base_version, existing.version);
 
       const nextActive = input.active ?? existing.active;
       const unchanged =
@@ -193,6 +202,7 @@ export class CustomersService {
           email: input.email,
           level: input.level,
           active: nextActive,
+          version: existing.version + 1,
           updated_at: now,
           updated_by: caller.userId,
         })

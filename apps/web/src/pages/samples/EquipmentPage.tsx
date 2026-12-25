@@ -1,10 +1,23 @@
-import { Badge, Card, Group, Pagination, Stack, Table, Text, Title } from '@mantine/core';
+import {
+  Badge,
+  Card,
+  Divider,
+  Group,
+  Pagination,
+  SimpleGrid,
+  Stack,
+  Table,
+  Text,
+  Title,
+} from '@mantine/core';
+import { useMediaQuery } from '@mantine/hooks';
 import { ApiRequestError } from '@vpm/api-client';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { EmptyState } from '../../components/EmptyState';
 import { ErrorState } from '../../components/ErrorState';
 import { LoadingState } from '../../components/LoadingState';
+import { MobileField } from '../../components/MobileField';
 import { useListEquipment } from '../../queries/equipment';
 import { tokens } from '../../theme/tokens.gen';
 import { formatVnDate } from '../tickets/format';
@@ -21,6 +34,9 @@ function isTemporaryReloadError(error: Error): boolean {
 export function EquipmentPage() {
   const { t } = useTranslation(['samples', 'ticket']);
   const [page, setPage] = useState(1);
+  const isDesktop = useMediaQuery('(min-width: 48em)', false, {
+    getInitialValueInEffect: false,
+  });
 
   const { data, isPending, isError, error, refetch } = useListEquipment({
     page,
@@ -104,12 +120,14 @@ export function EquipmentPage() {
         />
       ) : null}
 
-      <Card style={{ backgroundColor: tokens.colors.surface, borderColor: tokens.colors.border }}>
-        {data.items.length === 0 ? (
+      {data.items.length === 0 ? (
+        <Card style={{ backgroundColor: tokens.colors.surface, borderColor: tokens.colors.border }}>
           <EmptyState message={t('samples:equipment.empty')} />
-        ) : (
+        </Card>
+      ) : isDesktop ? (
+        <Card style={{ backgroundColor: tokens.colors.surface, borderColor: tokens.colors.border }}>
           <Stack gap="md">
-            <Table.ScrollContainer minWidth={880}>
+            <Table.ScrollContainer minWidth={880} data-testid="sample-equipment-desktop">
               <Table highlightOnHover verticalSpacing="sm">
                 <Table.Thead
                   style={{ backgroundColor: tokens.components['table-header'].backgroundColor }}
@@ -135,10 +153,10 @@ export function EquipmentPage() {
                         {item.terminal_no ?? dash}
                       </Table.Td>
                       <Table.Td>{item.equipment_type}</Table.Td>
-                      <Table.Td>{item.model}</Table.Td>
-                      <Table.Td>{item.customer_name}</Table.Td>
-                      <Table.Td>{item.branch_name}</Table.Td>
-                      <Table.Td>{item.station_name}</Table.Td>
+                      <Table.Td>{item.model ?? dash}</Table.Td>
+                      <Table.Td>{item.customer.name}</Table.Td>
+                      <Table.Td>{item.branch?.name ?? dash}</Table.Td>
+                      <Table.Td>{item.station.name}</Table.Td>
                       <Table.Td
                         style={{
                           fontFeatureSettings: tokens.typography['data-md'].fontFeature,
@@ -155,12 +173,123 @@ export function EquipmentPage() {
 
             {totalPages > 1 ? (
               <Group justify="flex-end">
-                <Pagination total={totalPages} value={page} onChange={setPage} />
+                <Pagination
+                  total={totalPages}
+                  value={page}
+                  onChange={setPage}
+                  classNames={{ control: 'vpm-touch-control' }}
+                  styles={{
+                    control: {
+                      minWidth: tokens.spacing['touch-target'],
+                      minHeight: tokens.spacing['touch-target'],
+                    },
+                  }}
+                  getControlProps={(control) => ({
+                    'aria-label': t(`samples:pagination.${control}`),
+                  })}
+                  getItemProps={(p) => ({
+                    'aria-label': t('samples:pagination.page', { page: p }),
+                  })}
+                />
               </Group>
             ) : null}
           </Stack>
-        )}
-      </Card>
+        </Card>
+      ) : (
+        <Stack gap="sm" data-testid="sample-equipment-mobile">
+          {data.items.map((item) => (
+            <Card
+              key={item.id}
+              data-testid="sample-equipment-card"
+              style={{ backgroundColor: tokens.colors.surface, borderColor: tokens.colors.border }}
+            >
+              <Stack gap="sm">
+                <Group justify="space-between" align="flex-start" wrap="wrap" gap="xs">
+                  <Stack gap={0} style={{ minWidth: 0 }}>
+                    <Text
+                      size="sm"
+                      fw={tokens.typography['label-md'].fontWeight}
+                      style={{
+                        fontFamily: tokens.typography['code-sm'].fontFamily,
+                        overflowWrap: 'anywhere',
+                      }}
+                    >
+                      {item.serial_no}
+                    </Text>
+                    <Text size="xs" c={tokens.colors.muted} style={{ overflowWrap: 'anywhere' }}>
+                      {item.customer.name}
+                    </Text>
+                  </Stack>
+                  <Badge
+                    variant="light"
+                    radius="xl"
+                    styles={{
+                      root: {
+                        backgroundColor: tokens.colors['primary-soft'],
+                        color: tokens.colors['primary-strong'],
+                        textTransform: 'none',
+                      },
+                    }}
+                  >
+                    {item.equipment_type}
+                  </Badge>
+                </Group>
+
+                <Divider color={tokens.colors.border} />
+
+                <SimpleGrid cols={2} spacing="sm">
+                  <MobileField
+                    label={t('samples:equipment.columns.terminalNo')}
+                    value={item.terminal_no ?? dash}
+                    mono
+                  />
+                  <MobileField
+                    label={t('samples:equipment.columns.model')}
+                    value={item.model ?? dash}
+                  />
+                  <MobileField
+                    label={t('samples:equipment.columns.branch')}
+                    value={item.branch?.name ?? dash}
+                  />
+                  <MobileField
+                    label={t('samples:equipment.columns.station')}
+                    value={item.station.name}
+                  />
+                  <MobileField
+                    label={t('samples:equipment.columns.warrantyEnd')}
+                    value={formatVnDate(item.warranty_end, dash)}
+                    tabular
+                  />
+                </SimpleGrid>
+              </Stack>
+            </Card>
+          ))}
+
+          {totalPages > 1 ? (
+            <Group justify="center">
+              <Pagination
+                total={totalPages}
+                value={page}
+                onChange={setPage}
+                siblings={0}
+                classNames={{ control: 'vpm-touch-control' }}
+                styles={{
+                  control: {
+                    minWidth: tokens.spacing['touch-target'],
+                    minHeight: tokens.spacing['touch-target'],
+                  },
+                }}
+                getControlProps={(control) => ({
+                  'aria-label': t(`samples:pagination.${control}`),
+                })}
+                getItemProps={(p) => ({
+                  'aria-label': t('samples:pagination.page', { page: p }),
+                })}
+              />
+            </Group>
+          ) : null}
+        </Stack>
+      )}
     </Stack>
   );
 }
