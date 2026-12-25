@@ -1,23 +1,33 @@
 import 'reflect-metadata';
 import { Test, type TestingModule } from '@nestjs/testing';
-import { and, asc, count, eq } from 'drizzle-orm';
+import { and, asc, count, eq, sql } from 'drizzle-orm';
+import { inspect, isDeepStrictEqual } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
-import { tmsTemplateDefinition } from '../../../../packages/shared/test/fixtures/email-template.js';
+import {
+  testSender,
+  TMS_SENDER,
+  tmsTemplateDefinition,
+} from '../../../../packages/shared/test/fixtures/email-template.js';
 import { ApiError } from '../../src/common/errors.js';
 import type { AuditActor } from '../../src/common/request-context.js';
 import { ENV, loadEnv } from '../../src/config/env.js';
-import type { DbHandle } from '../../src/db/client.js';
+import type { Db, DbHandle } from '../../src/db/client.js';
 import { DB_HANDLE, DbModule } from '../../src/db/db.module.js';
-import { ADVISORY_LOCKS } from '../../src/db/pg-utils.js';
+import { ADVISORY_LOCKS, isLockTimeoutError } from '../../src/db/pg-utils.js';
 import { CoreModule } from '../../src/modules/m1-platform/core/core.module.js';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
-import { EmailTemplateService } from '../../src/modules/m5-tickets/email/email-template.service.js';
+import {
+  EmailTemplateService,
+  EmailTemplateStoreError,
+} from '../../src/modules/m5-tickets/email/email-template.service.js';
 import { EmailModule } from '../../src/modules/m5-tickets/email/email.module.js';
 import { emailTemplates } from '../../src/modules/m5-tickets/email/schema.js';
 import { raceBlockerThenWaiterOnAdvisoryLock } from '../helpers/advisory-race.js';
 import { insertTestCustomer } from '../helpers/rbac.js';
+import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestDb, type TestDb } from '../helpers/test-db.js';
+import { captureTxSql, HAS_POSTGRES } from '../helpers/writer-verification.js';
 
 const SYSTEM: AuditActor = { userId: null, source: 'SYSTEM' };
 
@@ -32,6 +42,32 @@ async function apiErrorOf(run: () => Promise<unknown>): Promise<string> {
     }
     const field = err.details?.['field'];
     return [err.status, err.code, ...(typeof field === 'string' ? [field] : [])].join(' ');
+  }
+}
+
+const STORE_ERROR_PROPS = new Set(['stack', 'message', 'name', 'code', 'constraint']);
+const LEAK = /@example\.com|html_table|failed query|insert into|update "|select |forced failure/i;
+
+/** SQLSTATE and constraint of a safe store error, or a fixed label for what is wrong with it. */
+async function storeErrorOf(run: () => Promise<unknown>): Promise<string> {
+  try {
+    await run();
+    return 'no error';
+  } catch (err) {
+    if (!(err instanceof EmailTemplateStoreError)) {
+      return 'not an EmailTemplateStoreError';
+    }
+    if (err.message !== 'EMAIL_TEMPLATE_STORE_FAILED') {
+      return 'not the fixed message';
+    }
+    if (!Object.getOwnPropertyNames(err).every((name) => STORE_ERROR_PROPS.has(name))) {
+      return 'has an extra property';
+    }
+    if (LEAK.test(inspect(err, { showHidden: true, depth: null }))) {
+      return 'leaks the original error';
+    }
+    const isTimeout = isLockTimeoutError(err) ? 'lock timeout' : undefined;
+    return [err.code, err.constraint, isTimeout].filter((part) => part !== undefined).join(' ');
   }
 }
 
@@ -89,6 +125,34 @@ describe('EmailTemplateService', { timeout: 60_000 }, () => {
       .where(and(eq(auditLog.entity, 'email_template'), eq(auditLog.entity_id, String(id))))
       .orderBy(asc(auditLog.id));
 
+  /** Changes the schema so that a real statement of the service fails, then puts it back. */
+  const withDdl = async <T>(up: string, down: string, run: () => Promise<T>): Promise<T> => {
+    await testDb.db.execute(sql.raw(up));
+    try {
+      return await run();
+    } finally {
+      await testDb.db.execute(sql.raw(down));
+    }
+  };
+
+  /** Fails with the SQLSTATE of a lock timeout. */
+  const withForcedFailure = async <T>(
+    event: 'INSERT' | 'UPDATE',
+    table: string,
+    run: () => Promise<T>,
+  ): Promise<T> => {
+    await testDb.db.execute(sql`
+      CREATE OR REPLACE FUNCTION force_failure() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'forced failure' USING ERRCODE = '55P03'; END $$
+    `);
+    return withDdl(
+      `CREATE TRIGGER "force_failure" BEFORE ${event} ON "${table}"
+         FOR EACH ROW EXECUTE FUNCTION force_failure()`,
+      `DROP TRIGGER "force_failure" ON "${table}"`,
+      run,
+    );
+  };
+
   /** Old and new values of one field, in write order, compared without printing them. */
   const hasChanges = (
     rows: Awaited<ReturnType<typeof auditsOf>>,
@@ -103,7 +167,7 @@ describe('EmailTemplateService', { timeout: 60_000 }, () => {
       customerId,
       code: 't06',
       name: '  Mẫu thử '.normalize('NFD'),
-      definition: tmsTemplateDefinition(['T06@Example.com']),
+      definition: tmsTemplateDefinition([testSender('t06').toUpperCase()]),
     });
     expect({ mode: row.mode, version: row.version, name: row.name }).toEqual({
       mode: 'OFF',
@@ -111,7 +175,10 @@ describe('EmailTemplateService', { timeout: 60_000 }, () => {
       name: 'Mẫu thử'.normalize('NFC'),
     });
     expect(row.customer_id).toBe(customerId);
-    expect(row.condition.sender).toEqual(['t06@example.com']);
+    expectSafe(
+      isDeepStrictEqual(row.condition.sender, [testSender('t06')]),
+      'The sender must be stored in lower case',
+    );
 
     const audits = await auditsOf(row.id);
     expect(audits.map((a) => a.field).sort()).toEqual([
@@ -128,21 +195,21 @@ describe('EmailTemplateService', { timeout: 60_000 }, () => {
     expect(audits.every((a) => a.source === 'SYSTEM' && a.user_id === null)).toBe(true);
 
     expect((await service.findByCode('t06'))?.id).toBe(row.id);
-    expect(await service.findByCode('t06-none')).toBeNull();
+    expectSafe((await service.findByCode('t06-none')) === null, 'An unknown code must give null');
     expect((await service.getById(row.id))?.code).toBe('t06');
-    expect(await service.getById(999_999)).toBeNull();
+    expectSafe((await service.getById(999_999)) === null, 'An unknown id must give null');
   });
 
   it('T01-06: rejects an invalid input and an unknown customer, and writes nothing', async () => {
     const before = await totals();
-    const broken = tmsTemplateDefinition(['bad@example.com']);
+    const broken = tmsTemplateDefinition([testSender('bad')]);
     broken.fields.terminal_no.regex = '(';
     expect(
       await apiErrorOf(() =>
         service.create(SYSTEM, { customerId, code: 'bad', name: 'Bad', definition: broken }),
       ),
     ).toBe('400 VALIDATION_FAILED');
-    expect(await apiErrorOf(() => create('Bad_Code', ['bad@example.com']))).toBe(
+    expect(await apiErrorOf(() => create('Bad_Code', [testSender('bad')]))).toBe(
       '400 VALIDATION_FAILED',
     );
     expect(
@@ -151,11 +218,11 @@ describe('EmailTemplateService', { timeout: 60_000 }, () => {
           customerId,
           code: 'bad',
           name: '  ',
-          definition: tmsTemplateDefinition(['bad@example.com']),
+          definition: tmsTemplateDefinition([testSender('bad')]),
         }),
       ),
     ).toBe('400 VALIDATION_FAILED');
-    expect(await apiErrorOf(() => create('bad', ['bad@example.com'], 999_999))).toBe(
+    expect(await apiErrorOf(() => create('bad', [testSender('bad')], 999_999))).toBe(
       '404 NOT_FOUND',
     );
     expect(await totals()).toEqual(before);
@@ -163,21 +230,24 @@ describe('EmailTemplateService', { timeout: 60_000 }, () => {
 
   it('T01-07: rejects a sender of another template, whatever the letter case', async () => {
     // Inserted directly with upper case: the check must not rely on the stored case.
-    await testDb.db.insert(emailTemplates).values({
-      customer_id: otherCustomerId,
-      code: 't07-first',
-      name: 'Template',
-      ...tmsTemplateDefinition(['first@example.com', 'Alerts.T07@Example.com']),
-    });
+    await awaitSensitiveDb(
+      'insert the first template',
+      testDb.db.insert(emailTemplates).values({
+        customer_id: otherCustomerId,
+        code: 't07-first',
+        name: 'Template',
+        ...tmsTemplateDefinition([testSender('first'), testSender('alerts.t07').toUpperCase()]),
+      }),
+    );
     const before = await totals();
     expect(
-      await apiErrorOf(() => create('t07-second', ['new@example.com', 'ALERTS.t07@example.COM'])),
+      await apiErrorOf(() => create('t07-second', [testSender('new'), testSender('Alerts.T07')])),
     ).toBe('422 EMAIL_SENDER_TAKEN');
     expect(await totals()).toEqual(before);
   });
 
   it('T01-08: setMode raises the version once, ignores a repeat and rejects later modes', async () => {
-    const { id } = await create('t08', ['t08@example.com']);
+    const { id } = await create('t08', [testSender('t08')]);
     const auditCount = (await auditsOf(id)).length;
 
     const on = await service.setMode(SYSTEM, id, 'CHAY_THU');
@@ -207,61 +277,228 @@ describe('EmailTemplateService', { timeout: 60_000 }, () => {
   });
 
   it('T01-10: findBySender ignores letter case, returns the lowest id, or null', async () => {
-    const { id } = await create('t10', ['support.vhml@tpb.com.vn']);
-    expect((await service.findBySender('SUPPORT.VHML@TPB.COM.VN'))?.id).toBe(id);
+    const { id } = await create('t10', [TMS_SENDER]);
+    const found = await service.findBySender(TMS_SENDER.toUpperCase());
+    expect(found?.id).toBe(id);
 
     const duplicate = {
       customer_id: customerId,
       name: 'Template',
-      ...tmsTemplateDefinition(['Shared.T10@example.com']),
+      ...tmsTemplateDefinition([testSender('Shared.T10')]),
     };
-    const [low] = await testDb.db
-      .insert(emailTemplates)
-      .values({ ...duplicate, code: 't10-low' })
-      .returning({ id: emailTemplates.id });
-    const [high] = await testDb.db
-      .insert(emailTemplates)
-      .values({ ...duplicate, code: 't10-high' })
-      .returning({ id: emailTemplates.id });
+    const [low] = await awaitSensitiveDb(
+      'insert the low id',
+      testDb.db
+        .insert(emailTemplates)
+        .values({ ...duplicate, code: 't10-low' })
+        .returning({ id: emailTemplates.id }),
+    );
+    const [high] = await awaitSensitiveDb(
+      'insert the high id',
+      testDb.db
+        .insert(emailTemplates)
+        .values({ ...duplicate, code: 't10-high' })
+        .returning({ id: emailTemplates.id }),
+    );
     expect(low!.id).toBeLessThan(high!.id);
     // Moves the lower id to the end of the table, so the scan order alone returns the higher one.
     await testDb.db
       .update(emailTemplates)
       .set({ name: 'Moved' })
       .where(eq(emailTemplates.id, low!.id));
-    expect((await service.findBySender('shared.t10@example.com'))?.id).toBe(low!.id);
+    const lowest = await service.findBySender(testSender('shared.t10'));
+    expect(lowest?.id).toBe(low!.id);
 
-    expect(await service.findBySender('stranger@example.com')).toBeNull();
-    expect(await service.findBySender('')).toBeNull();
+    // PostgreSQL may still scan the lower id first, so check the query itself too.
+    const { queries } = await captureTxSql(testDb.db, async () => {
+      await testDb.db.transaction((tx) => service.findBySender(testSender('shared.t10'), tx));
+    });
+    expectSafe(
+      queries.some((q) => /order by "email_template"\."id" asc limit/i.test(q)),
+      'findBySender must sort by id before the limit',
+    );
+
+    const stranger = await service.findBySender(testSender('stranger'));
+    expectSafe(stranger === null, 'An unknown sender must give null');
+    expectSafe((await service.findBySender('')) === null, 'An empty sender must give null');
   });
 
   it('T01-11: reports the duplicate code before the duplicate sender', async () => {
-    await create('t11', ['t11@example.com']);
+    await create('t11', [testSender('t11')]);
     const before = await totals();
-    expect(await apiErrorOf(() => create('t11', ['t11@example.com']))).toBe('409 CONFLICT code');
+    expect(await apiErrorOf(() => create('t11', [testSender('t11')]))).toBe('409 CONFLICT code');
     expect(await totals()).toEqual(before);
   });
 
   it('T01-11: reports a code taken by another customer between the check and the insert', async () => {
-    await create('t11-race', ['t11-race@example.com']);
+    await create('t11-race', [testSender('t11-race')]);
     const before = await totals();
     // Two customers hold different locks, so only the unique constraint sees this duplicate.
     const spy = vi.spyOn(service, 'findByCode').mockResolvedValueOnce(null);
     try {
       expect(
-        await apiErrorOf(() => create('t11-race', ['t11-other@example.com'], otherCustomerId)),
+        await apiErrorOf(() => create('t11-race', [testSender('t11-other')], otherCustomerId)),
       ).toBe('409 CONFLICT code');
-      expect(spy).toHaveBeenCalledOnce();
+      expect(spy.mock.calls.length).toBe(1);
     } finally {
       spy.mockRestore();
     }
     expect(await totals()).toEqual(before);
   });
 
+  it('T01-11: reports an unknown customer before the duplicate code and sender', async () => {
+    await create('t11-order', [testSender('t11-order')]);
+    const before = await totals();
+    expect(await apiErrorOf(() => create('t11-order', [testSender('t11-order')], 999_999))).toBe(
+      '404 NOT_FOUND',
+    );
+    expect(await totals()).toEqual(before);
+  });
+
+  // The other customer commits after the code check and before the sender check. PGlite has one
+  // connection, so there the other customer commits first and the code check is told it saw nothing.
+  it.each([
+    ['code and sender', 't11-both', 't11-both', '409 CONFLICT code'],
+    ['sender only', 't11-sender-a', 't11-sender-b', '422 EMAIL_SENDER_TAKEN'],
+  ])(
+    'T01-11: another customer takes the %s between the two checks',
+    async (_name, code, otherCode, expected) => {
+      const sender = [testSender(code)];
+      let committed: Awaited<ReturnType<typeof totals>> | undefined;
+      const commitOther = async () => {
+        await create(otherCode, sender);
+        committed = await totals();
+      };
+      const findByCode = service.findByCode.bind(service);
+      if (!HAS_POSTGRES) {
+        await commitOther();
+      }
+      const spy = vi.spyOn(service, 'findByCode').mockImplementationOnce(async (value, tx) => {
+        if (!HAS_POSTGRES) {
+          return null;
+        }
+        const seen = await findByCode(value, tx);
+        await commitOther();
+        return seen;
+      });
+      try {
+        expect(await apiErrorOf(() => create(code, sender, otherCustomerId))).toBe(expected);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(committed).toBeDefined();
+      expect(await totals()).toEqual(committed);
+    },
+  );
+
+  it('T01-11: does not report another unique constraint as a duplicate code', async () => {
+    await create('t11-index-a', [testSender('t11-index-a')]);
+    const before = await totals();
+    const result = await withDdl(
+      `CREATE UNIQUE INDEX "forced_idx" ON "email_template" ("customer_id")
+         WHERE "code" LIKE 't11-index-%'`,
+      'DROP INDEX "forced_idx"',
+      () => storeErrorOf(() => create('t11-index-b', [testSender('t11-index-b')])),
+    );
+    expect(result).toBe('23505 forced_idx');
+    expect(await totals()).toEqual(before);
+  });
+
+  // On PGlite the two calls run in turn. The api-postgres job proves that the second one waits.
+  it('K4: two create calls of one customer wait for each other, so one sender gives one template', async () => {
+    const sender = [testSender('k4')];
+    const before = await totals();
+    const { blockerResult, waiterResult } = await raceBlockerThenWaiterOnAdvisoryLock(
+      { db: testDb.db, lockKey: [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId] },
+      () => create('k4-first', sender),
+      () => apiErrorOf(() => create('k4-second', sender)),
+    );
+    expect(blockerResult.code).toBe('k4-first');
+    expect(waiterResult).toBe('422 EMAIL_SENDER_TAKEN');
+    expect((await totals()).templates).toBe(before.templates! + 1);
+  });
+
+  describe('database errors leave the service without SQL, parameters or cause', () => {
+    it('create: the sender query fails', async () => {
+      // A sender that is not a list makes jsonb_array_elements_text fail.
+      const { condition, ...rest } = tmsTemplateDefinition([]);
+      const [broken] = await awaitSensitiveDb(
+        'insert the broken template',
+        testDb.db
+          .insert(emailTemplates)
+          .values({
+            customer_id: customerId,
+            code: 'store-broken',
+            name: 'Template',
+            ...rest,
+            condition: { ...condition, sender: 'broken' as unknown as string[] },
+          })
+          .returning({ id: emailTemplates.id }),
+      );
+      try {
+        const before = await totals();
+        expect(await storeErrorOf(() => create('store-a', [testSender('store-a')]))).toBe('22023');
+        expect(await storeErrorOf(() => service.findBySender(testSender('store-a')))).toBe('22023');
+        expect(await totals()).toEqual(before);
+      } finally {
+        await testDb.db.delete(emailTemplates).where(eq(emailTemplates.id, broken!.id));
+      }
+    });
+
+    it.each(['email_template', 'audit_log'])(
+      'create: the insert into %s fails and nothing stays',
+      async (table) => {
+        const before = await totals();
+        const result = await withForcedFailure('INSERT', table, () =>
+          storeErrorOf(() => create('store-b', [testSender('store-b')])),
+        );
+        expect(result).toBe('55P03 lock timeout');
+        expect(await totals()).toEqual(before);
+      },
+    );
+
+    it.each([
+      ['UPDATE', 'email_template'],
+      ['INSERT', 'audit_log'],
+    ] as const)('setMode: the %s on %s fails and nothing changes', async (event, table) => {
+      const { id } = await create(`store-${event.toLowerCase()}`, [testSender(`store-${event}`)]);
+      const before = await totals();
+      const result = await withForcedFailure(event, table, () =>
+        storeErrorOf(() => service.setMode(SYSTEM, id, 'CHAY_THU')),
+      );
+      expect(result).toBe('55P03 lock timeout');
+      const kept = await service.getById(id);
+      expect([kept?.mode, kept?.version]).toEqual(['OFF', 1]);
+      expect(await totals()).toEqual(before);
+    });
+
+    it('the read methods fail, with and without a transaction of the caller', async () => {
+      const reads: ((tx?: Db) => Promise<unknown>)[] = [
+        (tx) => service.findBySender(testSender('store-c'), tx),
+        (tx) => service.findByCode('store-c', tx),
+        (tx) => service.getById(1, tx),
+      ];
+      const results = await withDdl(
+        'ALTER TABLE "email_template" RENAME TO "email_template_away"',
+        'ALTER TABLE "email_template_away" RENAME TO "email_template"',
+        async () => {
+          const seen: string[] = [];
+          for (const read of reads) {
+            seen.push(await storeErrorOf(() => read()));
+            seen.push(await storeErrorOf(() => testDb.db.transaction((tx) => read(tx))));
+          }
+          seen.push(await storeErrorOf(() => service.setMode(SYSTEM, 1, 'OFF')));
+          return seen;
+        },
+      );
+      expect(results).toEqual(Array.from({ length: 7 }, () => '42P01'));
+    });
+  });
+
   // PGlite has one connection and runs the two calls in turn. Only the api-postgres job makes OFF
   // wait for the lock, so only that job fails when setMode does not read the template again.
   it('T01-13: setMode reads the template again after it gets the lock', async () => {
-    const { id } = await create('t13', ['t13@example.com']);
+    const { id } = await create('t13', [testSender('t13')]);
     const auditCount = (await auditsOf(id)).length;
     const { blockerResult, waiterResult } = await raceBlockerThenWaiterOnAdvisoryLock(
       { db: testDb.db, lockKey: [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId] },

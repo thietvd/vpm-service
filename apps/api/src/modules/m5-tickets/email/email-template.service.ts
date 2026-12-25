@@ -17,6 +17,7 @@ import {
   ADVISORY_LOCKS,
   getPgError,
   PG_INT_MAX,
+  type PgErrorLike,
 } from '../../../db/pg-utils.js';
 import { auditDiff } from '../../m1-platform/core/audit-diff.js';
 import { AuditService } from '../../m1-platform/core/audit.service.js';
@@ -72,6 +73,45 @@ function templateNotFound(): ApiError {
   return new ApiError(404, 'NOT_FOUND', 'Email template not found');
 }
 
+/**
+ * A database failure that is safe to log or to store in pg-boss. Drizzle puts the SQL and its
+ * parameters (sender addresses, the template) in the original error, so nothing of it is kept
+ * except the SQLSTATE and the constraint name. Callers need `code` to detect a lock timeout.
+ */
+export class EmailTemplateStoreError extends Error {
+  readonly code: string | undefined;
+  readonly constraint: string | undefined;
+
+  constructor(pgErr: PgErrorLike | null) {
+    super('EMAIL_TEMPLATE_STORE_FAILED');
+    this.name = 'EmailTemplateStoreError';
+    this.code = pgErr?.code;
+    this.constraint = pgErr?.constraint;
+  }
+}
+
+function toSafeError(err: unknown): ApiError | EmailTemplateStoreError {
+  // Already safe. A public method called inside another one lands here with its own error.
+  if (err instanceof ApiError || err instanceof EmailTemplateStoreError) {
+    return err;
+  }
+  const pgErr = getPgError(err);
+  // Another customer can take the code after the check: the two hold different locks.
+  if (pgErr?.code === '23505' && pgErr.constraint === 'email_template_code_unique') {
+    return codeConflict();
+  }
+  return new EmailTemplateStoreError(pgErr);
+}
+
+/** Every public method runs inside this, so no database error leaves the service as it is. */
+async function withSafeErrors<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (err) {
+    throw toSafeError(err);
+  }
+}
+
 @Injectable()
 export class EmailTemplateService {
   constructor(
@@ -86,8 +126,8 @@ export class EmailTemplateService {
     input: { customerId: number; code: string; name: string; definition: EmailTemplateDefinition },
   ): Promise<EmailTemplateRow> {
     const { customerId, code, name, definition } = createInputPipe.transform(input);
-    try {
-      return await this.db.transaction(async (tx) => {
+    return withSafeErrors(() =>
+      this.db.transaction(async (tx) => {
         await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId]);
 
         if (!(await this.customersService.exists(customerId, tx))) {
@@ -102,6 +142,10 @@ export class EmailTemplateService {
           .where(hasSender(definition.condition.sender))
           .limit(1);
         if (taken) {
+          // Another customer can commit the same code between the two checks; the code wins.
+          if (await this.findByCode(code, tx)) {
+            throw codeConflict();
+          }
           throw new ApiError(
             422,
             'EMAIL_SENDER_TAKEN',
@@ -136,81 +180,86 @@ export class EmailTemplateService {
           auditDiff('email_template', created.id, null, toTemplateAudit(created)),
         );
         return created;
-      });
-    } catch (err) {
-      // Another customer can take the code after the check: the two hold different locks.
-      const pgErr = getPgError(err);
-      if (pgErr?.code === '23505' && pgErr.constraint === 'email_template_code_unique') {
-        throw codeConflict();
-      }
-      throw err;
-    }
+      }),
+    );
   }
 
   async setMode(actor: AuditActor, id: number, mode: EmailMode): Promise<EmailTemplateRow> {
     if (!AVAILABLE_MODES.has(mode)) {
       throw new ApiError(422, 'EMAIL_MODE_NOT_AVAILABLE', 'Email mode is not available yet');
     }
-    return this.db.transaction(async (tx) => {
-      const found = await this.getById(id, tx);
-      if (!found) {
-        throw templateNotFound();
-      }
-      await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, found.customer_id]);
+    return withSafeErrors(() =>
+      this.db.transaction(async (tx) => {
+        const found = await this.getById(id, tx);
+        if (!found) {
+          throw templateNotFound();
+        }
+        await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, found.customer_id]);
 
-      // The row read before the lock may be stale: another setMode can commit while this one waits.
-      const current = await this.getById(id, tx);
-      if (!current) {
-        throw templateNotFound();
-      }
-      if (current.mode === mode) {
-        return current;
-      }
+        // The row read before the lock may be stale: another setMode can commit while this one waits.
+        const current = await this.getById(id, tx);
+        if (!current) {
+          throw templateNotFound();
+        }
+        if (current.mode === mode) {
+          return current;
+        }
 
-      const [updated] = await tx
-        .update(emailTemplates)
-        .set({
-          mode,
-          version: current.version + 1,
-          updated_at: new Date(),
-          updated_by: actor.userId,
-        })
-        .where(eq(emailTemplates.id, id))
-        .returning();
-      if (!updated) {
-        throw new Error('Failed to update email template mode');
-      }
-      await this.auditService.write(
-        tx,
-        actor,
-        auditDiff('email_template', id, toTemplateAudit(current), toTemplateAudit(updated)),
-      );
-      return updated;
-    });
+        const [updated] = await tx
+          .update(emailTemplates)
+          .set({
+            mode,
+            version: current.version + 1,
+            updated_at: new Date(),
+            updated_by: actor.userId,
+          })
+          .where(eq(emailTemplates.id, id))
+          .returning();
+        if (!updated) {
+          throw new Error('Failed to update email template mode');
+        }
+        await this.auditService.write(
+          tx,
+          actor,
+          auditDiff('email_template', id, toTemplateAudit(current), toTemplateAudit(updated)),
+        );
+        return updated;
+      }),
+    );
   }
 
   /** Returns the template with the lowest id when several list the same sender. */
   async findBySender(sender: string, tx: Db = this.db): Promise<EmailTemplateRow | null> {
-    const [row] = await tx
-      .select()
-      .from(emailTemplates)
-      .where(hasSender([sender.toLowerCase()]))
-      .orderBy(asc(emailTemplates.id))
-      .limit(1);
-    return row ?? null;
+    return withSafeErrors(async () => {
+      const [row] = await tx
+        .select()
+        .from(emailTemplates)
+        .where(hasSender([sender.toLowerCase()]))
+        .orderBy(asc(emailTemplates.id))
+        .limit(1);
+      return row ?? null;
+    });
   }
 
   async findByCode(code: string, tx: Db = this.db): Promise<EmailTemplateRow | null> {
-    const [row] = await tx
-      .select()
-      .from(emailTemplates)
-      .where(eq(emailTemplates.code, code))
-      .limit(1);
-    return row ?? null;
+    return withSafeErrors(async () => {
+      const [row] = await tx
+        .select()
+        .from(emailTemplates)
+        .where(eq(emailTemplates.code, code))
+        .limit(1);
+      return row ?? null;
+    });
   }
 
   async getById(id: number, tx: Db = this.db): Promise<EmailTemplateRow | null> {
-    const [row] = await tx.select().from(emailTemplates).where(eq(emailTemplates.id, id)).limit(1);
-    return row ?? null;
+    return withSafeErrors(async () => {
+      const [row] = await tx
+        .select()
+        .from(emailTemplates)
+        .where(eq(emailTemplates.id, id))
+        .limit(1);
+      return row ?? null;
+    });
   }
 }
