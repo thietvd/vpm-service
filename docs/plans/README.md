@@ -43,4 +43,5 @@ Cuối mỗi đợt, PR `dev → main` kèm báo cáo gồm:
 | GĐ1 đợt 1.3 – Khung web và bản mẫu luồng ticket (dữ liệu tự dựng) | [gd1/1-3-khung-web-ban-mau.md](gd1/1-3-khung-web-ban-mau.md) | Xong (gộp `main` 15/12/2026, PR #70) | #55–#61 |
 | GĐ1 đợt 1.4 – Giao diện quản trị GĐ1 nối API thật | [gd1/1-4-giao-dien-quan-tri.md](gd1/1-4-giao-dien-quan-tri.md) | Xong 19/19 task (25/12/2026), nghiệm thu ở PR `dev → main` | #88–#102, #124, #139, #146, #153 |
 | GĐ2 đợt 2.1 – Đường ống xử lý thư | [gd2/2-1-duong-ong-xu-ly-thu/README.md](gd2/2-1-duong-ong-xu-ly-thu/README.md) | Bản nháp, chờ chủ dự án duyệt | – |
-| GĐ2 đợt 2.2–2.4 | [gd2/README.md](gd2/README.md) | Đã chốt cách chia đợt, chưa viết kế hoạch | – |
+| GĐ2 đợt 2.2 – API và màn hình email | [gd2/2-2-man-hinh-email/README.md](gd2/2-2-man-hinh-email/README.md) | Bản nháp, chờ chủ dự án duyệt | – |
+| GĐ2 đợt 2.3–2.4 | [gd2/README.md](gd2/README.md) | Đã chốt cách chia đợt, chưa viết kế hoạch | – |

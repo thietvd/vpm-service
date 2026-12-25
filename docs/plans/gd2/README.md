@@ -5,12 +5,11 @@
 | Đợt | Nội dung | Kế hoạch |
 |---|---|---|
 | 2.1 | Đường ống xử lý thư: bảng, tiến trình nền, lưu `.eml`, lõi phân tích, khớp máy, vòng đời INC dự kiến | [2-1-duong-ong-xu-ly-thu](2-1-duong-ong-xu-ly-thu/README.md) |
-| 2.2 | API và màn hình `EM-01` đến `EM-05`, quyền email | Chưa viết |
+| 2.2 | API và màn hình `EM-01` đến `EM-05`, quyền email | [2-2-man-hinh-email](2-2-man-hinh-email/README.md), trừ `EM-03` (chờ tệp xuất iService mẫu) |
 | 2.3 | Nối hộp thư, giám sát, đối chiếu, triển khai | Chưa viết |
 | 2.4 | Chạy thử tối thiểu 2 tuần | Chưa viết |
 
 **Chủ dự án chốt 25/12/2026, đợt tương ứng đưa vào đặc tả và thiết kế:**
-- **Đợt 2.2:** điều phối viên sửa trường gợi ý hoặc chọn lại máy ở `EM-02` thì lưu thành bản sửa riêng, giữ nguyên bản máy đọc. Tỷ lệ đúng 97% tính theo bản máy đọc. Đặc tả chưa có API cho việc này.
 - **Đợt 2.3:** kiểm tay thư CRS bằng nút Đúng/Sai cho từng trường ở `EM-03`, hệ thống tự tính tỷ lệ.
 
 ## Đầu vào còn lại
@@ -71,6 +70,5 @@ Lọc nguồn, phân tích, khớp thiết bị và vòng đời INC đã vào k
 ## 4. Việc phải xử lý khi viết kế hoạch
 
 - Các điểm cần cho GĐ2 đã chốt 25/12/2026 (đặc tả D58–D62, [thiết kế §17](../../thiet-ke/bo-doc-email.md#17-việc-cần-quyết-định-và-thông-tin-còn-thiếu)). R6, R7, R9–R11 chốt trước GĐ3.
-- `EM-01` có danh sách "Thư TMS không khớp ticket" từ GĐ2. Ở `CHAY_THU` lọc theo cột `lifecycle = 'TMS_KHONG_KHOP'`, không theo `state` (thiết kế §12.1).
-- Đợt 2.2: quyền email mới theo ma trận đặc tả 3.3, kéo theo màn Vai trò, bản dịch và migration `role_permission`; ai thấy thư nào theo thiết kế §12.1; API tạo mẫu phải chặn trùng người gửi giữa hai khách hàng.
+- Đợt 2.2: `EM-03` chưa có trong kế hoạch, cần một tệp xuất iService thật đã ẩn danh.
 - Đợt 2.3: xóa `.eml` quá hạn lưu, cảnh báo hàng đợi quá 15 phút làm việc bằng `workingMillisBetween`, gói triển khai có tiến trình nền và kho S3.

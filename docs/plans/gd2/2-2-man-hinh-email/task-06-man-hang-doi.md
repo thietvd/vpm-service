@@ -1,0 +1,97 @@
+# Task 06 – Màn `EM-02` và ba thao tác
+
+**Đọc trước:** [phần chung](README.md) K4, K5; [Task 03](task-03-api-xu-ly.md); [khung-crud.md](../../../thiet-ke/giao-dien/khung-crud.md) §3.3–3.6; mẫu `pages/customers/{useRecordModal,CustomerFormModal,WriteFeedback}`, `queries/customers.ts`; `api/stale-version.ts`.
+
+## Phạm vi
+
+| Tệp | Việc |
+|---|---|
+| `packages/api-client/src/endpoints/mailbox.ts` | `listEmailQueue`, `updateEmailManual`, `ignoreEmail`, `reprocessEmail` |
+| `apps/web/src/queries/mailbox.ts` | `useListEmailQueue`, `useEmailActions` |
+| `apps/web/src/pages/mailbox/`: `EmailQueuePage.tsx`, `EmailManualModal.tsx`, `EmailIgnoreModal.tsx`, `EmailActionBar.tsx`, `EmailEquipmentPicker.tsx`, `manual-form.ts` (mới); `EmailDetailPage.tsx` | Màn và hộp |
+| `routes/management/mailbox.tsx`, `mailbox.json`, `nav.json`, `e2e/real/email-queue.spec.ts` | |
+
+## Hợp đồng riêng
+
+```ts
+export const emailLockId = (id: number) => `mailbox-email:${id}` as const;
+export const MAILBOX_CANCEL_KEYS = [['mailbox']] as const;
+export const MAILBOX_INVALIDATION_KEYS = [['mailbox'], ['audit']] as const;
+
+export interface EmailActionsHandle extends CustomerWriteBase {      // dùng lại kiểu có sẵn
+  updateManual(p: { input: UpdateEmailManualInput; expectedScope: number }): Promise<ScopedWriteResult<EmailDetailDto>>;
+  ignore(p: { input: IgnoreEmailInput; expectedScope: number }): Promise<ScopedWriteResult<EmailDetailDto>>;
+  reprocess(p: { expectedScope: number }): Promise<ScopedWriteResult<EmailDetailDto>>;
+}
+export function useEmailActions(id: number): EmailActionsHandle;      // lockId = emailLockId(id), refreshSession 'never'
+
+// manual-form.ts
+export interface ManualDraft {
+  equipment_id: number | null; reference_no: string; fault_start_time: string; fault_description: string;
+  tower: 'LEFT' | 'RIGHT' | ''; contact_name: string; contact_phone: string;      // '' = dùng bản máy đọc
+}
+export function draftFrom(email: EmailDetailDto): ManualDraft;
+export function toManualInput(draft: ManualDraft, email: EmailDetailDto): { ok: true; input: UpdateEmailManualInput } | { ok: false; errors: Partial<Record<keyof ManualDraft, string>> };
+```
+
+**`EmailQueuePage`** (`/hang-doi-thu`, menu "Hàng đợi thư", `order: 6`, `email.handle`)
+- Hai thẻ "Chờ xử lý" (`handled=false`) và "Đã sửa" (`handled=true`), mỗi thẻ hiện `total`.
+- Cột: Thời gian chờ (từ giờ nhận tới lúc tải, "2 giờ 15 phút"), Lý do, Tiêu đề, Mã sự cố, Mã máy, Bước, Máy đã chọn. Lọc lý do và ô tìm. Bấm dòng mở `/hop-thu/:id?tu=hang-doi`, nút quay lại về đúng thẻ, trang.
+- Số thư chờ trên 10 (không lọc) thì hiện `AdminAlert` cảnh báo (đặc tả 11.4). Phần quá 15 phút làm việc ở đợt 2.3.
+
+**`EmailActionBar`** trên `EmailDetailPage`: nút theo đúng `allowed_actions`, thứ tự Sửa gợi ý, Chạy lại, Bỏ qua. `EDIT` gọi hộp sửa; `IGNORE` hộp ghi chú (bắt buộc, có dòng "Không hoàn tác được"); `REPROCESS` gửi luôn, nút quay trong lúc chờ.
+
+**`EmailManualModal`**: mỗi ô có dòng phụ "Máy đọc: …" lấy từ `parsed`. Ô trống nghĩa là dùng bản máy đọc. Nút "Dùng lại bản máy đọc" xóa mọi ô. Giờ lỗi nhập theo giờ Việt Nam, gửi `+07:00`.
+
+**`EmailEquipmentPicker`**: tìm bằng `GET /equipment` có sẵn, luôn gửi `customer_id` của thư; ô tìm theo mã máy hoặc S/N, điền sẵn `parsed.terminal_no`. Mỗi dòng: S/N, mã máy, loại máy, chi nhánh, trạm. Thiếu quyền `equipment.view` thì ô máy khóa, hiện quyền còn thiếu, vẫn lưu được ô khác và **giữ** `equipment_id` cũ.
+
+**Trạng thái × thao tác** (pha của khóa `emailLockId`):
+
+| Pha | Ba nút và hai hộp | Đóng hộp |
+|---|---|---|
+| `idle` | Theo `allowed_actions` | Được |
+| `writing` | Khóa cả ba nút; nút đang chạy quay | Không |
+| `awaiting_reload` | Khóa tới khi `useReloadAck` thấy bản mới của chi tiết | Hộp đã đóng khi thành công |
+| Tải lại lỗi | Khóa, hiện nút tải lại | – |
+
+**Kết quả của lệnh ghi:**
+
+| Kết quả | Màn làm |
+|---|---|
+| Thành công | Đóng hộp, báo đã lưu. Sau `reprocess`, báo theo `state` mới: còn ở hàng đợi thì nêu lý do; hết thì "Đã phân tích xong" |
+| 409 `STALE_VERSION` | Giữ bản nháp; báo thư vừa được người khác xử lý; nút "Tải bản mới" (bỏ nháp) |
+| 422 `EMAIL_STATE_NOT_ALLOWED`, `EMAIL_TEMPLATE_OFF` | Báo câu của mã, tải lại chi tiết để cập nhật nút |
+| 422 `EMAIL_EQUIPMENT_INVALID` | Lỗi ở ô máy, giữ nháp |
+| 404 | Đóng hộp, xóa dữ liệu thư khỏi màn và cache, "Không tìm thấy". Áp cả cho `reprocess` khi thư khớp sang trạm khác |
+| 503 | Báo câu của mã, giữ nút; bấm lại được |
+| 429, mất mạng | Câu chung có sẵn, giữ nháp, không tự gửi lại |
+| `stale` | Bỏ kết quả, không báo |
+
+## Tiêu chí đạt
+
+| ID | Ca | Khẳng định | Tầng | Bỏ gì để đỏ |
+|---|---|---|---|---|
+| T06-01 | `toManualInput`: để trống hết; sửa một ô; giờ lỗi 21/12/2026 09:00; SĐT sai; thiếu quyền xem máy | Bảy null; một ô khác null; `2026-12-21T09:00:00+07:00` ở mọi múi giờ máy; lỗi ở ô SĐT; giữ `equipment_id` cũ | Vitest | Dùng giờ máy; gửi null khi thiếu quyền |
+| T06-02 | `useEmailActions`: từng lệnh | Đúng endpoint, `lockId`, `cancelKeys`, `invalidateKeys`, không đọc lại phiên | Vitest | Đổi từng tham số |
+| T06-03 | Đổi phạm vi khi lệnh đang chờ rồi thả, cả ca thành công và ca 409 | `stale`; không báo, không đóng hộp của phiên mới | Vitest `createDeferred` | Bỏ kiểm thế hệ sau `await` |
+| T06-04 | Bấm Chạy lại hai lần; bấm Bỏ qua khi Chạy lại đang chờ | Một POST | Vitest | Bỏ khóa |
+| T06-05 | 409 khi lưu gợi ý | Nháp còn; "Tải bản mới" thay nháp bằng dữ liệu mới; lưu lại gửi `base_version` mới | Vitest | Đóng hộp khi 409 |
+| T06-06 | Mở thư A, lưu chậm, chuyển sang thư B, thả kết quả A | Màn B không đổi, không báo | Vitest | Không so lượt mở và id |
+| T06-07 | Từng dòng còn lại của bảng kết quả | Như bảng | Vitest | Gộp mọi lỗi vào câu chung |
+| T06-08 | `allowed_actions` rỗng, từng phần tử, đủ ba | Đúng nút, đúng thứ tự | Vitest | Suy nút từ `state` |
+| T06-09 | Chọn máy: `customer_id` luôn có trong yêu cầu; phản hồi tìm cũ về muộn | Đúng tham số; kết quả mới không bị ghi đè | Vitest | Bỏ `customer_id` |
+| T06-10 | API thật: thư không thấy máy → chọn máy → sang thẻ "Đã sửa"; dùng lại bản máy đọc → về "Chờ xử lý" | Tập id hai thẻ khớp API | e2e | – |
+| T06-11 | API thật: thêm máy đúng mã rồi Chạy lại; bỏ qua một thư có ghi chú | Thư đầu hết ở hàng đợi; thư hai hiện khối "Đã bỏ qua", không còn nút | e2e | – |
+| T06-12 | API thật, hai phiên cùng sửa một thư | Người sau thấy cảnh báo, nháp còn | e2e | – |
+| T06-13 | 11 thư chờ; 10 thư chờ; 11 thư nhưng đang lọc còn 2 | Có cảnh báo; không; có | Vitest | Đếm theo `total` đã lọc |
+| T06-14 | 390×844, 360×740: danh sách, chi tiết, hai hộp | Không tràn; vùng bấm đủ; nút lưu không bị che | e2e `[Bố cục]` | – |
+
+## Bẫy
+
+- T06-13 cần số chưa lọc: gọi thêm `useListEmailQueue({ page_size: 1 })` khi đang lọc, không lọc thì dùng `total` có sẵn.
+- `GET /equipment` tách tham số `serial_no` và `terminal_no`: hai chế độ tìm, không gửi cả hai.
+- Bản nháp chốt một lần khi mở hộp; GET nền không ghi đè.
+
+## Bằng chứng trong PR
+
+Dòng `FAIL` của T06-01 đến 09, 13; ảnh hàng đợi, hộp sửa ở 1440 và 390.
