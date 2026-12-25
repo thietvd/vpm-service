@@ -55,7 +55,11 @@ Tra trên npm, Context7 và OSV ngày 25/12/2026.
 | `pg-boss` | `^12.43.0` | MIT | Hàng đợi nền (D35). Có sẵn `fromDrizzle`, `fromPglite` | 02 |
 | `@aws-sdk/client-s3` | `^3.1197.0` | Apache-2.0 | Lưu tệp chuẩn S3 (D35) | 03 |
 
-- OSV không ghi lỗ hổng nào cho hai bản trên. Người làm chạy `pnpm audit --prod` và dán kết quả vào PR.
+- **`pg-boss` không được thấp hơn `12.41.0`.** GitHub của gói có hai thông báo bảo mật chưa lên OSV: `GHSA-p8x9-v595-qp53` (mức cao, chèn SQL qua tùy chọn `createQueue`, sửa ở 12.40.1) và `GHSA-hv8m-hv26-jwwv` (trung bình, sửa ở 12.41.0). Bản 12.43.0 đã có cả hai bản sửa. Tên và tùy chọn hàng đợi vẫn chỉ lấy từ hằng số trong mã. Không cài `@pg-boss/dashboard`, `@pg-boss/proxy`.
+- `pg-boss` kéo theo 22 gói: giấy phép MIT, ISC, Apache-2.0 hoặc MIT/CC0; không gói nào có script cài đặt hay lỗ hổng trên OSV. Gói này còn đòi thêm `@opentelemetry/api` `^1.9.0` (chưa kiểm).
+- `@aws-sdk/client-s3`: mới tra bản chính trên OSV, **chưa kiểm** thông báo trên GitHub và các gói kéo theo. Kiểm xong mới giao Task 03.
+- `pnpm audit` và OSV có thể sót như trên, nên kiểm thêm mục Security advisories trên GitHub của gói chính. Người làm dán kết quả `pnpm audit --prod` vào PR.
+- Gói mới trong lockfile phải phát hành được ít nhất 7 ngày. `cron-parser` 5.12.0 ra ngày 24/12/2026: ghim `5.10.7` bằng `overrides` của pnpm.
 - **Đếm giờ làm việc: tự viết.** Hàm dưới 60 dòng, chỉ cộng giờ mở cửa từng ngày ở múi giờ cố định `+07:00`. Lịch của ta (giờ riêng thứ 7, ngày lễ theo từng lịch) có sẵn từ `CalendarsService`; dùng thư viện vẫn phải viết phần chuyển đổi. Chưa so từng thư viện trên npm.
 - Không thêm thư viện nào khác. Thấy cần thì dừng và hỏi.
 

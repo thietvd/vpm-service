@@ -9,9 +9,9 @@
 | 2.3 | Nối hộp thư, giám sát, đối chiếu, triển khai | Chưa viết |
 | 2.4 | Chạy thử tối thiểu 2 tuần | Chưa viết |
 
-**Cần chủ dự án chốt trước khi viết:**
-- **Trước đợt 2.2:** điều phối viên sửa trường gợi ý hoặc chọn máy ở `EM-02` thì lưu thế nào. Đề xuất: lưu bản sửa riêng, giữ nguyên bản máy đọc, tính tỷ lệ 97% theo bản máy đọc. Đặc tả chưa có API cho việc này.
-- **Trước đợt 2.3:** kiểm tay CRS ghi nhận ở đâu. Đề xuất: nút Đúng/Sai cho từng trường ở `EM-03`.
+**Chủ dự án chốt 25/12/2026, đợt tương ứng đưa vào đặc tả và thiết kế:**
+- **Đợt 2.2:** điều phối viên sửa trường gợi ý hoặc chọn lại máy ở `EM-02` thì lưu thành bản sửa riêng, giữ nguyên bản máy đọc. Tỷ lệ đúng 97% tính theo bản máy đọc. Đặc tả chưa có API cho việc này.
+- **Đợt 2.3:** kiểm tay thư CRS bằng nút Đúng/Sai cho từng trường ở `EM-03`, hệ thống tự tính tỷ lệ.
 
 ## Đầu vào còn lại
 

@@ -9,7 +9,7 @@
 | `apps/api/src/worker.ts`, `worker.module.ts` (mới) | Khởi động tiến trình nền |
 | `apps/api/src/jobs/job-queue.ts`, `boss.service.ts`, `jobs.module.ts` (mới) | Hàng đợi |
 | `apps/api/src/db/client.ts`, `db/db.module.ts` | `max`, `pendingMigrations`, `bossOptions` |
-| `apps/api/package.json` | `pg-boss`; script `start:worker` giống `start`, chạy `dist/worker.js` |
+| `apps/api/package.json`, `pnpm-workspace.yaml`, `pnpm-lock.yaml` | `pg-boss` và `@opentelemetry/api` theo mục Thư viện ở phần chung, ghim `cron-parser`; script `start:worker` giống `start`, chạy `dist/worker.js` |
 | `apps/api/README.md` | Cách chạy tiến trình nền |
 
 Không làm: việc theo lịch, API gửi việc, gói Docker. `main.ts` không đổi. Task này chưa có việc nào để chạy; Task 08 đăng ký.
