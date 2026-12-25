@@ -4379,14 +4379,14 @@ Không còn câu hỏi nghiệp vụ.
 
 ### Task 15 – Kiểm thử liên màn và đối chiếu hai bản build
 
-**Đã đối chiếu `dev` tại `0edc4fa`** (25/12/2026), đủ mọi task phụ thuộc. **Phần 15A đã viết nháp và chạy thật trên commit đó**: 23 ca Vitest, 9 ca Playwright đều xanh, các đối chứng ở mục 10 đều đỏ đúng chỗ. Mã ở mục 5 chép từ bản nháp đã qua eslint, typecheck, `check:test-safety`. Q1, Q4 chưa chạy thử. Số dòng ở mục 3 có thể xê dịch: tìm theo tên hàm.
+**Đã đối chiếu `dev` tại `0edc4fa`** (25/12/2026), đủ mọi task phụ thuộc. **Phần 15A đã viết nháp và chạy thật trên commit đó**: 23 ca Vitest, 11 ca Playwright đều xanh, các đối chứng ở mục 10 đều đỏ đúng chỗ. Mã ở mục 5 chép từ bản nháp đã qua eslint, typecheck, `check:test-safety`. Q1, Q4 chưa chạy thử. Số dòng ở mục 3 có thể xê dịch: tìm theo tên hàm.
 
 **Quyết định của chủ dự án 23/12/2026 áp cho task này:**
 
 - **QĐ1.** EQ-01, EQ-02 không có ô giá (xem, tạo, sửa). Bốn giá chỉ nằm ở CSDL và tệp Excel, quyền xem như cũ. Ca Q1 bước 17, 19. Màn không có giá: 12-14, 13-M13, 13-E6.
 - **QĐ2.** Chặn hai người ghi đè khi sửa máy và liên hệ của máy, 409 `STALE_VERSION`. Ca 13-E11, P12.
 - **QĐ3.** PUT không gửi giá thì giữ nguyên, `null` mới xóa. Ca 13-E6, 14-E9, `sensitive.e2e.test.ts`.
-- **QĐ4.** Máy đang gắn mức SLA đã ngừng vẫn sửa được ô khác, chỉ cấm gán mới. Ca 13-M12, 13-E4, 13-E10.
+- **QĐ4.** Máy đang gắn mức SLA đã ngừng vẫn sửa được ô khác, chỉ cấm gán mới. Ca 13-M6, 13-M12, 13-E4, 13-E10.
 
 QĐ2, QĐ3, QĐ4 (phần PUT) đã có trên `dev` từ 13V (#167).
 
@@ -4427,19 +4427,19 @@ Task 15 **không viết lại** ca đã có trên `dev`. Bảng này cũng là n
 |---|---|---|
 | Đối chiếu route, menu, quyền | `route-access.test.ts` dùng **mảng giả**, không kiểm danh sách thật | R1–R11 |
 | Từng vai mở đúng màn, đúng GET | mỗi màn một ít, chưa có bảng chung | P1a–P1d |
-| Đường demo, id sai, chưa đăng nhập, `next` | `route.spec.ts:15` | R10 (mọi id sai của hai màn chi tiết, `/moi`) |
+| Đường demo, id sai, chưa đăng nhập, `next` | `route.spec.ts:15` (đường demo, `next` ra ngoài, id sai bằng tiếng Việt) | R10 (mọi giá trị biên); P2 (14 màn khi chưa đăng nhập); P3 (id sai, `/moi`, hai ngôn ngữ): không GET nghiệp vụ |
 | Q3: COORD chỉ xem CU-01, CU-02 | 10-1, 10-1b, 10-2 | P1b cấm GET và gọi thẳng `/config` |
-| Q4: thiếu quyền nguồn thì 0 GET, ô khóa, giữ giá trị | 08-12 (AD-01), 12-E4 và 12-6 (EQ-01), 13-E10 và 13-M3, 13-M4 (EQ-02), 11-1 & 11-12 ở `sla.spec.ts:52, 1008` (SLA-01, SLA-02) | không |
+| Q4: thiếu quyền nguồn thì 0 GET, ô khóa, giữ giá trị | 08-12 (AD-01; khóa ô ở `UserFormModal.sources.test.tsx:46`), 12-E4 và 12-6 (EQ-01), 13-E10, 13-M3, 13-M4 (EQ-02), 13-E9 (người thiếu quyền nhạy cảm ghi thì vẫn giữ bốn giá), 11-1 & 11-12 ở `sla.spec.ts:52, 1008` (SLA-01, SLA-02) | không |
 | Q5: chỉ lưu bộ lọc trong danh sách trắng | 10-3.9 (CU-01), 12-E5 và 12-11 (EQ-01), 08-13a (AD-01) | không |
-| Back giữ trang, bộ lọc; người khác đăng nhập thì không | 10-3, 10-3.5, 12-E3 | không |
-| Che `username` dạng email, cả hai vế | `audit.spec.ts:579` | không |
-| Hai người cùng sửa | 10-11.S3 (khách hàng), 13-E11 (máy, liên hệ của máy), V-E1 (người dùng), 11-11 (SLA, ngày lễ) | P12: nhật ký ghi đúng từng người |
+| Back giữ trang, bộ lọc; người khác đăng nhập thì không | 10-3, 10-3.5, 12-E3, 13-E1 (Back từ chi tiết), `preferences.test.tsx:1121` (không khôi phục từ khóa khi đổi phạm vi) | không |
+| Che `username` dạng email, cả hai vế | `apps/api/test/m1/audit.e2e.test.ts:1287, 1312` (hai vế); `audit.spec.ts:579` (hiện trên màn, dòng tạo người) | không |
+| Hai người cùng sửa | 10-11.S3 (khách hàng), 13-E11 (máy, liên hệ của máy), V-E1 (người dùng), 11-11 (SLA, ngày lễ). Lần ghi bị từ chối không sinh nhật ký: `record-version.e2e.test.ts:353` | P12: nhật ký ghi đúng từng người sau xung đột, **kiểm đại diện trên `equipment`** |
 | Đổi quyền, đổi trạm, hai tab trên API thật | chỉ có Vitest (`SessionProvider.test.tsx`) | P8–P11 |
 | Giá: nhập, giữ, xuất, ẩn trên màn, che ở nhật ký | 12-14, 13-M13, 13-E6, 14-E7, 14-E8, 14-E9 | Q1 bước 17, 19 |
-| Mức SLA đã ngừng | 13-M12, 13-E4, 13-E10, 14-E14 | không |
-| Tệp có dòng lỗi thì mặc định dừng | 14-E3 | không |
+| Mức SLA đã ngừng | 13-M6, 13-M12, 13-E4, 13-E10, 14-E14; gán mới qua Excel: 13N-2 (`import-equipment.e2e.test.ts:1404`) | không |
+| Tệp có dòng lỗi thì mặc định dừng | 14-E3; nhật ký không tăng: `import-equipment.e2e.test.ts:2639` | không |
 | Chuyển máy, nhật ký theo trạm hiện tại | `audit.spec.ts:148` (chuyển bằng API) | Q1: chuyển **qua màn**, kiểm EQ-01, URL cũ, nhật ký, Excel |
-| Mật khẩu tạm, cấp lại, buộc đổi; COORD đổi trưởng nhóm | 08-14, 08-15; 07B-3 | Q1 đi qua, không kiểm lại chi tiết |
+| Mật khẩu tạm, cấp lại, buộc đổi; COORD đổi trưởng nhóm | 08-14, 08-15; 07B-2 | Q1 đi qua, không kiểm lại chi tiết |
 | Bốn khổ màn hình | các ca `[Bố cục]` của từng màn: 07A-1, 07B-9, 08-22a, 08-22b, 09-15, 10-12, 11-18, 12-E8, 13-E12, 14-E13 | Q4: cả 15 màn trong một ca |
 | Bản thường không có mã demo | `build-no-mock.test.ts`, 13-N1 | B1, B3, B4 |
 | Luồng demo và nhánh trả lại | `luong-tron-ven.spec.ts`, `duyet-ky.spec.ts`, `ktv.spec.ts` | chỉ chạy lại |
@@ -4930,7 +4930,7 @@ Trong ca bản demo (dòng 228–255): tập `token` khác nhau của `findForbi
 import type { Page as PwPage, Request } from '@playwright/test';
 import type { AuditLogDto, Page, Permission, UpdateUserInput } from '@vpm/shared';
 import { expectSafe } from '../helpers';
-import { expect, type RealSession } from './fixture';
+import { expect, readJson, type RealSession } from './fixture';
 import type { ApiCallFn } from './teams.fixture';
 import {
   clickSafely,
@@ -4945,8 +4945,10 @@ import {
 export interface ApiEvent {
   method: string;
   path: string;
-  /** `null`: chưa có phản hồi hoặc trang đã hủy yêu cầu. */
+  /** `null`: chưa có phản hồi. */
   status: number | null;
+  /** `finished`: đã nhận hết thân. `failed`: bị hủy hoặc lỗi mạng, kể cả sau khi có mã trả về. */
+  end: 'pending' | 'finished' | 'failed';
 }
 
 export interface ApiTrace {
@@ -4961,7 +4963,7 @@ export function traceApi(page: PwPage): ApiTrace {
     const { pathname } = new URL(req.url());
     if (pathname.startsWith('/api/v1/')) {
       const path = pathname.slice('/api/v1'.length);
-      events.set(req, { method: req.method(), path, status: null });
+      events.set(req, { method: req.method(), path, status: null, end: 'pending' });
     }
   });
   page.on('response', (res) => {
@@ -4970,6 +4972,14 @@ export function traceApi(page: PwPage): ApiTrace {
       event.status = res.status();
     }
   });
+  page.on('requestfinished', (req) => {
+    const event = events.get(req);
+    if (event) event.end = 'finished';
+  });
+  page.on('requestfailed', (req) => {
+    const event = events.get(req);
+    if (event) event.end = 'failed';
+  });
   return {
     events: () => [...events.values()].map((event) => ({ ...event })),
     clear: () => {
@@ -4977,6 +4987,10 @@ export function traceApi(page: PwPage): ApiTrace {
     },
   };
 }
+
+/** GET đã trả 200 và trang đã nhận hết thân. */
+export const isGetOk = ({ method, status, end }: ApiEvent): boolean =>
+  method === 'GET' && status === 200 && end === 'finished';
 
 /** `:id` khớp một số nguyên dương, `*` khớp đúng một đoạn, còn lại so đúng chữ. */
 export function matchesApi(pattern: string, path: string): boolean {
@@ -5003,30 +5017,41 @@ export async function expectMenu(
 
 export async function expectTabTitle(page: PwPage, prefix: string, label: string): Promise<void> {
   await expectEventually(
-    async () => (await page.title()).startsWith(`${prefix} – `),
+    async () => (await page.title()) === `${prefix} – VPM Service`,
     `${label}: sai tiêu đề tab`,
   );
 }
 
+export type HeldOutcome = 'delivered' | 'cancelled' | 'error';
+
+/** Chỉ tính là trang tự hủy khi trình duyệt báo hủy và helper không tự hủy. */
+export const failedOutcome = (
+  errorText: string | undefined,
+  helperAborted: boolean,
+): HeldOutcome => (!helperAborted && errorText === 'net::ERR_ABORTED' ? 'cancelled' : 'error');
+
 export interface HeldGet<T> {
   /** Thân phản hồi 200 của máy chủ thật, trang chưa nhận. */
   received: Promise<T>;
-  /** Thả phản hồi. `cancelled`: trang đã tự hủy yêu cầu nên không nhận được. */
-  release: () => Promise<'delivered' | 'cancelled'>;
+  /** Kết cục tới lúc này. `null`: vẫn đang giữ. */
+  outcome: () => HeldOutcome | null;
+  /** Thả phản hồi rồi chờ kết cục. */
+  release: () => Promise<HeldOutcome>;
 }
 
 /** Giữ phản hồi THẬT của GET kế tiếp tới đúng `apiPath`. Gọi trước thao tác làm phát GET. */
 export async function holdNextGet<T>(page: PwPage, apiPath: string): Promise<HeldGet<T>> {
   const received = Promise.withResolvers<T>();
   const gate = Promise.withResolvers<void>();
-  let outcome: 'delivered' | 'cancelled' | null = null;
-  received.promise.catch(() => undefined);
   let held: Request | null = null;
+  let helperAborted = false;
+  let outcome: HeldOutcome | null = null;
+  received.promise.catch(() => undefined);
   page.on('requestfinished', (req) => {
-    if (req === held) outcome = 'delivered';
+    if (req === held) outcome ??= 'delivered';
   });
   page.on('requestfailed', (req) => {
-    if (req === held) outcome = 'cancelled';
+    if (req === held) outcome ??= failedOutcome(req.failure()?.errorText, helperAborted);
   });
   await page.route(
     (url) => url.pathname === `/api/v1${apiPath}`,
@@ -5039,17 +5064,20 @@ export async function holdNextGet<T>(page: PwPage, apiPath: string): Promise<Hel
       try {
         const response = await route.fetch();
         if (response.status() !== 200) throw new Error();
-        received.resolve((await response.json()) as T);
+        received.resolve(await readJson<T>(response, 'GET đang giữ'));
         await gate.promise;
-        await route.fulfill({ response });
+        if (outcome === null) await route.fulfill({ response });
       } catch {
         received.reject(new Error('Phản hồi được giữ phải là 200 từ máy chủ thật'));
+        helperAborted = true;
         await route.abort().catch(() => undefined);
+        outcome ??= 'error';
       }
     },
   );
   return {
     received: received.promise,
+    outcome: () => outcome,
     release: async () => {
       gate.resolve();
       await expectEventually(
@@ -5191,12 +5219,76 @@ export async function expectNoTrace(
 
 `signOutFromHeader`, `filterAuditOnScreen` và `patchUserViaApi` cũng dùng ở Q1 khi cần. Mọi hàm khác lấy từ fixture đang có: đăng nhập trên trang đang mở là `signInOnOpenPage`, dựng người đã đổi mật khẩu là `createReadyUser` (`equipment.fixture.ts`), đổi ngôn ngữ là `setLocaleViaApi` (`sla.fixture.ts`), nhật ký của một bản ghi là `listAuditForRecord` (`sla.fixture.ts`).
 
-##### 5.4. `e2e/real/phan-quyen-gd1.spec.ts`, phần trước `test.describe`
+##### 5.4. `e2e/real/phan-quyen-gd1.spec.ts`, trọn tệp
 
-Bảng `SCREENS` và bốn `RoleView` là **kỳ vọng viết tay**, đã đo trên trình duyệt với cả bốn vai. ESLint và TypeScript sẽ chỉ ra import còn thiếu.
+Bảng `SCREENS` và bốn `RoleView` là **kỳ vọng viết tay**, đã đo trên trình duyệt với cả bốn vai. Chép nguyên tệp, chỉ sửa khi `dev` đã đổi so với `0edc4fa`.
 
 ```ts
+import type { Browser, Locator, Page as PwPage } from '@playwright/test';
+import type { EquipmentListItemDto, MeDto, Page, Permission } from '@vpm/shared';
+import { expectExactIdSet, expectSafe } from '../helpers';
+import {
+  createBranch,
+  createCustomer,
+  expectForbidden,
+  isWrite,
+  openCustomersPage,
+  openDialogBy,
+  readCustomersTotal,
+  saveAndClose,
+} from './customers.fixture';
+import { getEquipmentViaApi, openEquipmentDetail } from './equipment-detail.fixture';
+import {
+  createEquipmentViaApi,
+  createReadyUser,
+  readEquipmentRowIds,
+  readEquipmentTotal,
+  signInOnOpenPage,
+} from './equipment.fixture';
+import { readCountsViaApi } from './excel.fixture';
+import { expect, readJson, type RealSession, test, WEB_ORIGIN } from './fixture';
+import {
+  type ApiTrace,
+  expectMenu,
+  expectNoTrace,
+  expectTabTitle,
+  failedOutcome,
+  holdNextGet,
+  isGetOk,
+  matchesApi,
+  patchUserViaApi,
+  returnToTab,
+  setRolePermissionsViaApi,
+  signOutFromHeader,
+  traceApi,
+} from './gd1.fixture';
+import { calendarRow, listAuditForRecord, setLocaleViaApi } from './sla.fixture';
+import {
+  type ApiCallFn,
+  createAndLoginRoleUser,
+  createFourLevelStationTree,
+  createTeamViaApi,
+  type CreateTestUserInput,
+  createUserViaApi,
+  type LoginSessionFn,
+} from './teams.fixture';
+import {
+  blankPages,
+  clickSafely,
+  closeSafely,
+  expectCount,
+  expectEventually,
+  expectPath,
+  expectState,
+  expectText,
+  fillField,
+  safely,
+  uniqueSuffix,
+} from './users.fixture';
+
 type Locale = 'vi' | 'en';
+const NO_ACCESS = { vi: 'Không có quyền', en: 'Access denied' } as const;
+const NOT_FOUND = { vi: 'Không tìm thấy trang', en: 'Page not found' } as const;
 
 interface ScreenData {
   customerId: number;
@@ -5448,26 +5540,31 @@ const CUSTOM_VIEW: RoleView = {
   },
 };
 
-const mask = (path: string) => path.replace(/\/\d+(?=\/|$)/g, '/:id');
+/** Chỉ in mẫu viết sẵn: đường lạ có thể mang tên hay S/N, không được vào log. */
+const describePath = (path: string): string =>
+  [...ALWAYS, ...SCREENS.flatMap(({ must, mayRead }) => [...must, ...mayRead])].find((item) =>
+    matchesApi(item, path),
+  ) ?? 'đường lạ';
 
-/** Mỗi chỗ sai một dòng: GET thiếu, GET thừa, GET không trả 200, yêu cầu ghi. */
+/** Mỗi chỗ sai một dòng: GET thiếu, GET thừa, GET không trọn vẹn 200, yêu cầu ghi. */
 function findTraceProblems(
   events: ReturnType<ApiTrace['events']>,
   screen: Pick<ScreenContract, 'must' | 'mayRead'>,
   openId: number | null,
 ): string[] {
-  const must = screen.must.map((item) => item.replace(':id', String(openId)));
-  const allowed = [...ALWAYS, ...must, ...screen.mayRead];
+  const exact = (item: string) => item.replace(':id', String(openId));
+  const allowed = [...ALWAYS, ...screen.must.map(exact), ...screen.mayRead];
   const problems: string[] = [];
-  for (const { method, path, status } of events) {
-    const shown = mask(path);
-    if (method !== 'GET') problems.push(`ghi ${method} ${shown}`);
-    else if (!allowed.some((item) => matchesApi(item, path))) problems.push(`thừa ${shown}`);
-    else if (status !== null && status !== 200) problems.push(`mã ${status} ở ${shown}`);
+  for (const event of events) {
+    const shown = describePath(event.path);
+    if (event.method !== 'GET') problems.push(`ghi ở ${shown}`);
+    else if (!allowed.some((item) => matchesApi(item, event.path))) problems.push(`thừa ${shown}`);
+    else if (!isGetOk(event))
+      problems.push(`${event.status ?? 'chưa có mã'}, ${event.end} ở ${shown}`);
   }
-  for (const item of must) {
-    if (!events.some(({ path, status }) => status === 200 && matchesApi(item, path))) {
-      problems.push(`thiếu ${mask(item)}`);
+  for (const item of screen.must) {
+    if (!events.some((event) => isGetOk(event) && matchesApi(exact(item), event.path))) {
+      problems.push(`thiếu ${item}`);
     }
   }
   return problems;
@@ -5504,22 +5601,23 @@ async function checkScreen(
   ).toEqual([]);
 }
 
-async function checkNoAccess(
+/** Trang báo lỗi: đúng tiêu đề, có đọc phiên và không gọi gì khác. */
+async function checkMessagePage(
   page: PwPage,
   trace: ApiTrace,
   path: string,
-  locale: Locale,
+  title: string,
 ): Promise<void> {
-  const title = { vi: 'Không có quyền', en: 'Access denied' }[locale];
   trace.clear();
   await page.goto(path);
-  await expectText(page.getByRole('heading', { level: 1 }), title, 'Trang không có quyền');
-  await expectTabTitle(page, title, 'Trang không có quyền');
+  await expectText(page.getByRole('heading', { level: 1 }), title, 'Trang báo lỗi');
+  await expectTabTitle(page, title, 'Trang báo lỗi');
   await page.waitForLoadState('networkidle');
-  expect(
-    trace.events().filter(({ method, path: item }) => method !== 'GET' || item !== '/me').length,
-    'Màn bị chặn không được gọi gì ngoài GET /me',
-  ).toBe(0);
+  const events = trace.events();
+  expectSafe(
+    events.length > 0 && events.every((event) => isGetOk(event) && event.path === '/me'),
+    'Trang báo lỗi chỉ được GET /me và phải thành công',
+  );
 }
 
 async function checkRole(
@@ -5538,7 +5636,7 @@ async function checkRole(
         const override = view.open[screen.code];
         await withLiveServers(() =>
           override === undefined
-            ? checkNoAccess(page, trace, screen.path(data), locale)
+            ? checkMessagePage(page, trace, screen.path(data), NO_ACCESS[locale])
             : checkScreen(page, trace, { ...screen, ...override }, data, locale),
         );
       });
@@ -5566,6 +5664,28 @@ const loginAs = (
     'Không dựng được người dùng của vai',
   );
 
+/** Làm `action` rồi trả `/me` 200 mà trang đọc SAU đó. Phiên phải vẫn là người `userId`. */
+async function readNextMe(
+  page: PwPage,
+  userId: number,
+  action: () => Promise<unknown>,
+): Promise<MeDto> {
+  const [response] = await Promise.all([
+    safely(
+      () =>
+        page.waitForResponse((res) => new URL(res.url()).pathname === '/api/v1/me', {
+          timeout: 10_000,
+        }),
+      'Trang phải đọc lại phiên',
+    ),
+    action(),
+  ]);
+  expect(response.status(), 'GET /me phải trả 200').toBe(200);
+  const me = await readJson<MeDto>(response, 'GET /me');
+  expectSafe(me.id === userId, 'Phải vẫn là cùng một người');
+  return me;
+}
+
 /** Yêu cầu gửi trước mốc này chắc chắn đã được ghi lại. */
 const flushRequests = (page: PwPage) =>
   safely(
@@ -5575,6 +5695,532 @@ const flushRequests = (page: PwPage) =>
 
 const button = (scope: PwPage | Locator, name: string) =>
   scope.getByRole('button', { name, exact: true });
+
+test.describe('GĐ1: quyền và phiên trên mọi màn', () => {
+  test.afterEach(async ({ context }) => {
+    await blankPages(context);
+  });
+
+  async function seedScreens(apiCall: ApiCallFn, adminSession: RealSession) {
+    const suffix = uniqueSuffix();
+    const tree = await createFourLevelStationTree(apiCall, adminSession, suffix);
+    const customer = await createCustomer(apiCall, adminSession, `Khách ${suffix}`);
+    const branch = await createBranch(apiCall, adminSession, customer.id, `Nhánh ${suffix}`);
+    const machine = await createEquipmentViaApi(apiCall, adminSession, {
+      serial_no: `SN-${suffix}`,
+      customer_id: customer.id,
+      branch_id: branch.id,
+      station_id: tree.level2.id,
+    });
+    const data: ScreenData = {
+      customerId: customer.id,
+      customerName: customer.name,
+      branchId: branch.id,
+      equipmentId: machine.id,
+      serialNo: machine.serial_no,
+    };
+    return { suffix, stationId: tree.level1.id, data };
+  }
+
+  test('P1a: ADMIN mở đủ 14 màn, vi và en', async ({ adminSession, apiCall, withLiveServers }) => {
+    test.setTimeout(180_000);
+    const ok = { method: 'GET', path: '/customers/7', status: 200, end: 'finished' } as const;
+    const read = { ...ok, path: '/catalog/OS' };
+    const contract = { must: ['/customers/:id'], mayRead: ['/catalog/*'] };
+    const problems = (...events: Parameters<typeof findTraceProblems>[0]) =>
+      findTraceProblems(events, contract, 7);
+    expect(problems(ok, read)).toEqual([]);
+    expect(problems({ ...ok, path: '/customers/8' })).toEqual([
+      'thừa /customers/:id',
+      'thiếu /customers/:id',
+    ]);
+    expect(problems(ok, { ...read, status: 500 })).toEqual(['500, finished ở /catalog/*']);
+    expect(problems(ok, { ...read, status: null, end: 'failed' })).toEqual([
+      'chưa có mã, failed ở /catalog/*',
+    ]);
+    expect(problems(ok, { ...read, status: null, end: 'pending' })).toEqual([
+      'chưa có mã, pending ở /catalog/*',
+    ]);
+    expect(problems(ok, { ...read, end: 'failed' })).toEqual(['200, failed ở /catalog/*']);
+    expect(problems(ok, { ...ok, method: 'PUT' })).toEqual(['ghi ở /customers/:id']);
+    expect(problems(ok, { ...ok, path: '/la/chuoi-danh-dau' })).toEqual(['thừa đường lạ']);
+
+    const { data } = await seedScreens(apiCall, adminSession);
+    await checkRole(adminSession, ADMIN_VIEW, data, apiCall, withLiveServers);
+  });
+
+  test('P1b: COORD mở đúng 7 màn, 7 màn kia bị chặn, vi và en', async ({
+    adminSession,
+    apiCall,
+    browser,
+    loginSession,
+    withLiveServers,
+  }) => {
+    test.setTimeout(180_000);
+    const { data, stationId, suffix } = await seedScreens(apiCall, adminSession);
+    const coord = await loginAs(browser, apiCall, loginSession, adminSession, {
+      username: `coord.${suffix}`,
+      role_codes: ['COORD'],
+      station_ids: [stationId],
+    });
+    try {
+      await checkRole(coord.session, COORD_VIEW, data, apiCall, withLiveServers);
+      await expectForbidden(
+        await apiCall(coord.session, 'GET', `/customers/${data.customerId}/config`),
+        'COORD đọc cấu hình khách hàng',
+      );
+    } finally {
+      await coord.close();
+    }
+  });
+
+  test('P1c: TEAM_LEAD, ENG, CUSTOMER_SIGNER chỉ có Tài khoản, vi và en', async ({
+    adminSession,
+    apiCall,
+    browser,
+    loginSession,
+    withLiveServers,
+  }) => {
+    test.setTimeout(240_000);
+    const { data, stationId, suffix } = await seedScreens(apiCall, adminSession);
+    const paths = ['/audit', '/equipment/export', `/equipment/${data.equipmentId}/log`];
+    const coord = await loginAs(browser, apiCall, loginSession, adminSession, {
+      username: `coord.${suffix}`,
+      role_codes: ['COORD'],
+      station_ids: [stationId],
+    });
+    try {
+      for (const path of paths) {
+        const res = await apiCall(coord.session, 'GET', path);
+        expect(res.status(), 'Đối chứng: COORD phải đọc được').toBe(200);
+      }
+    } finally {
+      await coord.close();
+    }
+    for (const role of ['TEAM_LEAD', 'ENG', 'CUSTOMER_SIGNER'] as const) {
+      const user = await loginAs(browser, apiCall, loginSession, adminSession, {
+        username: `${role.toLowerCase()}.${suffix}`,
+        role_codes: [role],
+        station_ids: role === 'CUSTOMER_SIGNER' ? [] : [stationId],
+        ...(role === 'CUSTOMER_SIGNER'
+          ? { customer_id: data.customerId, branch_ids: [data.branchId] }
+          : {}),
+      });
+      try {
+        expect(user.session.me.permissions.includes('team.view'), role).toBe(role === 'TEAM_LEAD');
+        await checkRole(user.session, ACCOUNT_ONLY_VIEW, data, apiCall, withLiveServers);
+        for (const path of paths) {
+          await expectForbidden(await apiCall(user.session, 'GET', path), `${role} gọi thẳng API`);
+        }
+      } finally {
+        await user.close();
+      }
+    }
+  });
+
+  test('P1d: vai trò tự tạo chỉ mở đúng màn theo quyền, vi và en', async ({
+    adminSession,
+    apiCall,
+    loginWithPermissions,
+    withLiveServers,
+  }) => {
+    test.setTimeout(180_000);
+    const { data } = await seedScreens(apiCall, adminSession);
+    const custom = await loginWithPermissions({ permissions: CUSTOM_PERMISSIONS });
+    await checkRole(custom, CUSTOM_VIEW, data, apiCall, withLiveServers);
+  });
+
+  test('P2: chưa đăng nhập thì mọi màn về đăng nhập, không gọi API nghiệp vụ', async ({
+    adminSession,
+    apiCall,
+    browser,
+    withLiveServers,
+  }) => {
+    const { data } = await seedScreens(apiCall, adminSession);
+    const context = await browser.newContext({ baseURL: WEB_ORIGIN });
+    try {
+      const page = await context.newPage();
+      const trace = traceApi(page);
+      for (const screen of SCREENS) {
+        await test.step(screen.code, async () => {
+          const path = screen.path(data);
+          trace.clear();
+          await withLiveServers(() => page.goto(path).then(() => undefined));
+          await expectPath(page, `/dang-nhap?next=${encodeURIComponent(path)}`);
+          await expectState(button(page, 'Đăng nhập'), 'visible', 'Nút Đăng nhập');
+          await page.waitForLoadState('networkidle');
+          const events = trace.events();
+          expectSafe(
+            events.length > 0 &&
+              events.every(
+                (event) => event.method === 'GET' && event.path === '/me' && event.status === 401,
+              ),
+            'Chưa đăng nhập thì chỉ được GET /me và nhận 401',
+          );
+        });
+      }
+    } finally {
+      await closeSafely(context);
+    }
+  });
+
+  test('P3: id sai và /moi báo không tìm thấy, không gọi API nghiệp vụ, vi và en', async ({
+    adminSession,
+    apiCall,
+    withLiveServers,
+  }) => {
+    for (const locale of ['vi', 'en'] as const) {
+      await setLocaleViaApi(apiCall, adminSession, locale);
+      const page = await adminSession.context.newPage();
+      const trace = traceApi(page);
+      for (const path of ['/khach-hang/0', '/thiet-bi/2147483648', '/thiet-bi/moi']) {
+        await withLiveServers(() => checkMessagePage(page, trace, path, NOT_FOUND[locale]));
+      }
+      await page.close();
+    }
+  });
+
+  test('P8: mất quyền khi hộp đang mở', async ({
+    adminSession,
+    apiCall,
+    loginWithPermissions,
+    withLiveServers,
+  }) => {
+    const suffix = uniqueSuffix();
+    const customer = await createCustomer(apiCall, adminSession, `Khách ${suffix}`);
+    const user = await loginWithPermissions({
+      permissions: ['customer.view', 'customer.manage'],
+    });
+    const roleCode = user.me.roles[0]!;
+    const page = await user.context.newPage();
+    const trace = traceApi(page);
+    await withLiveServers(() => openCustomersPage(page));
+    const total = await readCustomersTotal(page);
+    const draft = `Nháp ${suffix}`;
+    const dialog = await openDialogBy(page, button(page, 'Tạo khách hàng'), 'Tạo khách hàng');
+    await fillField(dialog, 'Tên khách hàng', draft);
+    await fillField(dialog, 'Địa chỉ đăng ký', `Số 1 ${suffix}`);
+    await setRolePermissionsViaApi(apiCall, adminSession, roleCode, ['customer.view']);
+    trace.clear();
+    const posted = page.waitForResponse((res) => isWrite(res.request(), 'POST', '/customers'));
+    const viewer = await readNextMe(page, user.me.id, async () => {
+      await clickSafely(button(dialog, 'Lưu'), 'Lưu');
+      expect((await posted).status(), 'POST khi đã mất quyền phải 403').toBe(403);
+    });
+    expect(viewer.permissions).toEqual(['customer.view']);
+    await expectState(dialog, 'hidden', 'Hộp tạo khách hàng');
+    await expectCount(button(page, 'Tạo khách hàng'), 0, 'Nút Tạo khách hàng');
+    await expectState(page.getByTestId(`customer-row-${customer.id}`), 'visible', 'Danh sách');
+    await expectNoTrace(page, [draft, `Số 1 ${suffix}`], 'Nháp phải mất');
+    await expectEventually(
+      () =>
+        Promise.resolve(
+          trace.events().some((event) => isGetOk(event) && event.path === '/customers'),
+        ),
+      'Danh sách phải tải lại sau khi đổi quyền',
+    );
+    const counts = await readCountsViaApi(apiCall, adminSession);
+    expect(counts.customers, 'Không được có khách hàng mới').toBe(total);
+
+    await setRolePermissionsViaApi(apiCall, adminSession, roleCode, []);
+    // Từ khóa mới thì khóa truy vấn mới, nên màn chắc chắn gửi GET.
+    await fillField(page, 'Tìm khách hàng', customer.name);
+    trace.clear();
+    const nobody = await readNextMe(page, user.me.id, () =>
+      clickSafely(button(page, 'Tìm'), 'Tìm'),
+    );
+    expect(nobody.permissions).toEqual([]);
+    await expectText(page.getByRole('heading', { level: 1 }), NO_ACCESS.vi, 'Tiêu đề');
+    expectSafe(
+      trace.events().some(({ path, status }) => path === '/customers' && status === 403),
+      'GET khách hàng phải 403',
+    );
+    await expectNoTrace(page, [customer.name], 'Tên khách hàng phải mất');
+    await expectMenu(page, ['Tài khoản'], 'Menu sau khi mất quyền');
+  });
+
+  test('P9: thu trạm khi hộp nhóm đang mở', async ({
+    adminSession,
+    apiCall,
+    loginWithPermissions,
+    withLiveServers,
+  }) => {
+    const suffix = uniqueSuffix();
+    const tree = await createFourLevelStationTree(apiCall, adminSession, suffix);
+    const stations = [tree.level1.id, tree.otherRoot.id] as const;
+    const teams = [];
+    for (const [index, stationId] of stations.entries()) {
+      const lead = await safely(
+        () =>
+          createUserViaApi(apiCall, adminSession, {
+            username: `tn${index}.${suffix}`,
+            full_name: `Trưởng ${index} ${suffix}`,
+            role_codes: ['TEAM_LEAD'],
+            station_ids: [stationId],
+            all_stations: false,
+          }),
+        'Không dựng được trưởng nhóm',
+      );
+      teams.push(
+        await createTeamViaApi(apiCall, adminSession, {
+          station_id: stationId,
+          name: `Nhóm ${index} ${suffix}`,
+          lead_user_id: lead.user.id,
+          active: true,
+        }),
+      );
+    }
+    const [teamA, teamB] = teams as [(typeof teams)[0], (typeof teams)[0]];
+    const user = await loginWithPermissions({
+      permissions: ['team.view', 'team.manage'],
+      stationIds: stations,
+    });
+    const page = await user.context.newPage();
+    const trace = traceApi(page);
+    await page.clock.install();
+    await withLiveServers(() => page.goto('/nhom-ktv').then(() => undefined));
+    await openDialogBy(page, button(page, `Sửa nhóm ${teamB.name}`), 'Sửa nhóm');
+    const dialog = page.getByRole('dialog');
+    await patchUserViaApi(apiCall, adminSession, user.me.id, { station_ids: [stations[0]] });
+
+    expect(user.me.stations.all, 'Người thử phải theo từng trạm').toBe(false);
+    trace.clear();
+    await returnToTab(page, 10_000);
+    await flushRequests(page);
+    expect(trace.events().length, 'Mới 10 giây thì chưa đọc lại phiên').toBe(0);
+    await expectState(dialog, 'visible', 'Hộp sửa nhóm');
+
+    const me = await readNextMe(page, user.me.id, () => returnToTab(page, 61_000));
+    // Máy chủ trả trạm được gán kèm mọi trạm con.
+    const inA = [tree.level1.id, tree.level2.id, tree.level3.id, tree.level4.id];
+    expect(me.stations.all).toBe(false);
+    expectExactIdSet(me.stations.ids, inA, 'Trạm còn lại của người dùng');
+    await expectState(dialog, 'hidden', 'Hộp sửa nhóm');
+    await expectState(button(page, `Sửa nhóm ${teamA.name}`), 'visible', 'Nhóm của trạm A');
+    await expectNoTrace(page, [teamB.name], 'Nhóm của trạm B phải mất');
+    const events = trace.events();
+    expect(events.filter(({ method }) => method !== 'GET').length).toBe(0);
+    expectSafe(
+      events.some((event) => isGetOk(event) && event.path === '/teams'),
+      'Danh sách nhóm phải tải lại',
+    );
+  });
+
+  test('P10: phản hồi cũ sau khi thu trạm', async ({
+    adminSession,
+    apiCall,
+    loginWithPermissions,
+    withLiveServers,
+  }) => {
+    const suffix = uniqueSuffix();
+    const tree = await createFourLevelStationTree(apiCall, adminSession, suffix);
+    const customer = await createCustomer(apiCall, adminSession, `Khách ${suffix}`);
+    const stations = [tree.level1.id, tree.otherRoot.id] as const;
+    const machines = [];
+    for (const [index, stationId] of stations.entries()) {
+      machines.push(
+        await createEquipmentViaApi(apiCall, adminSession, {
+          serial_no: `SN${index}-${suffix}`,
+          customer_id: customer.id,
+          station_id: stationId,
+        }),
+      );
+    }
+    const ids = machines.map(({ id }) => id);
+    const user = await loginWithPermissions({
+      permissions: ['equipment.view'],
+      stationIds: stations,
+    });
+
+    expect(user.me.stations.all, 'Người thử phải theo từng trạm').toBe(false);
+
+    // Đối chứng: lỗi của chính helper hay lỗi mạng không được tính là trang tự hủy.
+    expect(failedOutcome('net::ERR_ABORTED', false)).toBe('cancelled');
+    expect(failedOutcome('net::ERR_ABORTED', true)).toBe('error');
+    expect(failedOutcome('net::ERR_FAILED', false)).toBe('error');
+
+    // Đối chứng: không đổi trạm thì phản hồi được giữ vẫn tới trang.
+    const control = await user.context.newPage();
+    const kept = await holdNextGet<Page<EquipmentListItemDto>>(control, '/equipment');
+    await withLiveServers(() => control.goto('/thiet-bi').then(() => undefined));
+    expectExactIdSet(
+      (await kept.received).items.map(({ id }) => id),
+      ids,
+      'Đối chứng',
+    );
+    expect(await kept.release()).toBe('delivered');
+    await expectState(control.getByTestId(`equipment-row-${ids[1]}`), 'visible', 'Máy trạm B');
+    await control.close();
+
+    const page = await user.context.newPage();
+    await page.clock.install();
+    const held = await holdNextGet<Page<EquipmentListItemDto>>(page, '/equipment');
+    await withLiveServers(() => page.goto('/thiet-bi').then(() => undefined));
+    expectExactIdSet(
+      (await held.received).items.map(({ id }) => id),
+      ids,
+      'Phản hồi đang giữ',
+    );
+    expect(held.outcome(), 'Yêu cầu phải đang được giữ').toBeNull();
+    await page.evaluate((testId) => {
+      const flags = window as unknown as { __seen?: boolean };
+      const selector = `[data-testid="${testId}"]`;
+      flags.__seen = false;
+      // Xét cả nút vừa thêm, để bắt dòng được thêm rồi gỡ trong cùng một đợt.
+      new MutationObserver((records) => {
+        const added = records.flatMap(({ addedNodes }) => [...addedNodes]);
+        flags.__seen ||= added.some(
+          (node) =>
+            node instanceof Element &&
+            (node.matches(selector) || node.querySelector(selector) !== null),
+        );
+      }).observe(document.body, { childList: true, subtree: true });
+    }, `equipment-row-${ids[1]}`);
+    await patchUserViaApi(apiCall, adminSession, user.me.id, { station_ids: [stations[0]] });
+    const me = await readNextMe(page, user.me.id, () => returnToTab(page, 61_000));
+    // Máy chủ trả trạm được gán kèm mọi trạm con.
+    const inA = [tree.level1.id, tree.level2.id, tree.level3.id, tree.level4.id];
+    expect(me.stations.all).toBe(false);
+    expectExactIdSet(me.stations.ids, inA, 'Trạm còn lại của người dùng');
+    await expectState(page.getByTestId(`equipment-row-${ids[0]}`), 'visible', 'Máy trạm A');
+    expect(await readEquipmentTotal(page)).toBe(1);
+    // Trang phải tự hủy TRƯỚC khi phản hồi được thả.
+    await expectEventually(
+      () => Promise.resolve(held.outcome() !== null),
+      'Trang phải hủy yêu cầu cũ',
+    );
+    expect(await held.release()).toBe('cancelled');
+    await flushRequests(page);
+    const seen = await page.evaluate(() => (window as unknown as { __seen?: boolean }).__seen);
+    expect(seen, 'Máy trạm B không được hiện dù thoáng qua').toBe(false);
+    expectExactIdSet(await readEquipmentRowIds(page), [ids[0]!], 'Danh sách sau khi thả');
+    await expectNoTrace(page, [machines[1]!.serial_no], 'Máy trạm B phải mất');
+  });
+
+  test('P11: hai tab, đổi người', async ({
+    adminSession,
+    apiCall,
+    browser,
+    loginSession,
+    withLiveServers,
+  }) => {
+    const suffix = uniqueSuffix();
+    const tree = await createFourLevelStationTree(apiCall, adminSession, suffix);
+    const customer = await createCustomer(apiCall, adminSession, `Khách ${suffix}`);
+    const people = [];
+    for (const [index, stationId] of [tree.level1.id, tree.otherRoot.id].entries()) {
+      const machine = await createEquipmentViaApi(apiCall, adminSession, {
+        serial_no: `SN${index}-${suffix}`,
+        customer_id: customer.id,
+        station_id: stationId,
+      });
+      const fullName = `Điều Phối ${index} ${suffix}`;
+      const account = await createReadyUser(browser, apiCall, loginSession, adminSession, {
+        username: `dp${index}.${suffix}`,
+        full_name: fullName,
+        role_codes: ['COORD'],
+        station_ids: [stationId],
+        all_stations: false,
+      });
+      people.push({ machine, account, fullName });
+    }
+    const [first, second] = people as [(typeof people)[0], (typeof people)[0]];
+    const context = await browser.newContext({ baseURL: WEB_ORIGIN });
+    try {
+      const tab1 = await context.newPage();
+      await withLiveServers(() => tab1.goto('/dang-nhap').then(() => undefined));
+      await signInOnOpenPage(tab1, first.account);
+      await clickSafely(tab1.locator('nav').getByRole('link', { name: 'Thiết bị' }), 'Thiết bị');
+      await expectState(
+        tab1.getByTestId(`equipment-row-${first.machine.id}`),
+        'visible',
+        'Máy của người 1',
+      );
+      const tab2 = await context.newPage();
+      await withLiveServers(() => tab2.goto('/tai-khoan').then(() => undefined));
+      await signOutFromHeader(tab2);
+      await expectEventually(
+        () => Promise.resolve(new URL(tab1.url()).pathname === '/dang-nhap'),
+        'Tab 1 phải về đăng nhập',
+      );
+      await expectState(button(tab1, 'Đăng nhập'), 'visible', 'Nút Đăng nhập ở tab 1');
+      const old = [first.machine.serial_no, first.fullName];
+      await expectNoTrace(tab1, old, 'Tab 1 còn dữ liệu người 1');
+
+      await signInOnOpenPage(tab2, second.account);
+      await expectText(tab1.getByTestId('header-user-name'), second.fullName, 'Tên ở tab 1');
+      await clickSafely(tab1.locator('nav').getByRole('link', { name: 'Thiết bị' }), 'Thiết bị');
+      await expectState(
+        tab1.getByTestId(`equipment-row-${second.machine.id}`),
+        'visible',
+        'Máy của người 2',
+      );
+      await expectNoTrace(tab1, old, 'Tab 1 còn dữ liệu người 1 sau khi đổi người');
+    } finally {
+      await closeSafely(context);
+    }
+  });
+
+  test('P12: nhật ký ghi đúng hai người', async ({
+    adminSession,
+    apiCall,
+    loginWithPermissions,
+    withLiveServers,
+  }) => {
+    test.setTimeout(120_000);
+    const suffix = uniqueSuffix();
+    const tree = await createFourLevelStationTree(apiCall, adminSession, suffix);
+    const customer = await createCustomer(apiCall, adminSession, `Khách ${suffix}`);
+    const { id } = await createEquipmentViaApi(apiCall, adminSession, {
+      serial_no: `SN-${suffix}`,
+      customer_id: customer.id,
+      station_id: tree.level1.id,
+    });
+    const other = await loginWithPermissions({
+      permissions: ['equipment.view', 'equipment.manage', 'customer.view'],
+    });
+    const mine = await adminSession.context.newPage();
+    const theirs = await other.context.newPage();
+    await withLiveServers(() => openEquipmentDetail(mine, id));
+    await withLiveServers(() => openEquipmentDetail(theirs, id));
+    const open = (page: PwPage) => openDialogBy(page, button(page, 'Sửa thiết bị'), 'Sửa thiết bị');
+    const mineDialog = await open(mine);
+    const theirDialog = await open(theirs);
+    const log = () => listAuditForRecord(apiCall, adminSession, 'equipment', id);
+    const seen = new Set((await log()).map((row) => row.id));
+    const fresh = async () =>
+      (await log())
+        .filter((row) => !seen.has(row.id) && (row.field === 'contract_no' || row.field === 'note'))
+        .map((row) => {
+          const expected = row.field === 'note' ? `Ghi chú ${suffix}` : `HD-${suffix}`;
+          const valueOk = row.old_value === null && row.new_value === expected;
+          return `${row.field}:${row.user_id}:${valueOk}`;
+        });
+    await fillField(theirDialog, 'Số hợp đồng', `HD-${suffix}`);
+    await saveAndClose(theirDialog);
+    await fillField(mineDialog, 'Ghi chú', `Ghi chú ${suffix}`);
+    const [conflict] = await Promise.all([
+      mine.waitForResponse((res) => isWrite(res.request(), 'PUT', `/equipment/${id}`)),
+      clickSafely(button(mineDialog, 'Lưu'), 'Lưu'),
+    ]);
+    expect(conflict.status()).toBe(409);
+    expectExactIdSet(await fresh(), [`contract_no:${other.me.id}:true`], 'Nhật ký sau 409');
+    await clickSafely(button(mineDialog, 'Tải bản mới'), 'Tải bản mới');
+    await fillField(mineDialog, 'Ghi chú', `Ghi chú ${suffix}`);
+    await saveAndClose(mineDialog);
+    const saved = await getEquipmentViaApi(apiCall, adminSession, id);
+    expectSafe(
+      saved.contract_no === `HD-${suffix}` && saved.note === `Ghi chú ${suffix}`,
+      'Phải còn cả hai',
+    );
+    expectExactIdSet(
+      await fresh(),
+      [`contract_no:${other.me.id}:true`, `note:${adminSession.me.id}:true`],
+      'Nhật ký của hai người',
+    );
+    await expectPath(mine, `/thiet-bi/${id}`);
+  });
+});
 ```
 
 ##### 5.5. `e2e/real/quan-tri-gd1.spec.ts`
@@ -5603,13 +6249,19 @@ async function readTotals(apiCall: ApiCallFn, adminSession: RealSession): Promis
   };
 }
 
-/** Bấm Xuất Excel ở EQ-01 đang mở. `readWorkbook` là fixture nên phải truyền vào. */
+/** Bấm Xuất Excel ở EQ-01 đang mở, không lọc. `readWorkbook` là fixture nên phải truyền vào. */
 async function exportOnScreen(
   page: PwPage,
   readWorkbook: (file: Buffer) => Promise<ExcelCell[][]>,
 ): Promise<ExcelCell[][]> {
+  const sent = trackParams(page, '/equipment/export');
   const { file } = await captureDownload(page, '/equipment/export', () =>
     clickSafely(page.getByRole('button', { name: 'Xuất Excel', exact: true }), 'Xuất Excel'),
+  );
+  const filters = ['q', 'customer_id', 'station_id', 'equipment_line', 'page', 'page_size'];
+  expectSafe(
+    sent.length === 1 && filters.every((key) => !(key in sent[0]!)),
+    'Lệnh xuất không được mang bộ lọc hay trang',
   );
   return readWorkbook(file);
 }
@@ -5711,34 +6363,23 @@ Dữ liệu của P1: cây trạm `createFourLevelStationTree`, một khách hà
 
 | Ca | Khẳng định | Đối chứng |
 |---|---|---|
-| P1a | ADMIN, vi rồi en: 14 màn đúng tiêu đề tab, tiêu đề trang, dữ liệu đã hiện, mọi GET trong bảng và trả 200, 0 yêu cầu ghi; menu 12 mục đúng thứ tự | (vào) `findTraceProblems` bắt sai id, mã 500, yêu cầu ghi, GET thừa |
+| P1a | ADMIN, vi rồi en: 14 màn đúng tiêu đề tab, tiêu đề trang, dữ liệu đã hiện, mọi GET trong bảng, trả 200 **và nhận hết thân**, 0 yêu cầu ghi; menu 12 mục đúng thứ tự | (vào) `findTraceProblems` bắt sai id, mã 500, GET bị hủy, GET chưa xong, GET lỗi giữa chừng, yêu cầu ghi; đường lạ không bị in ra |
 | P1b | COORD, vi rồi en: 7 màn mở được, 7 màn "Không có quyền" chỉ GET `/me`; menu 5 mục; gọi thẳng `GET /customers/:id/config` nhận 403 | (sửa tạm) đổi quyền `/tram` ở `routes/management/teams.tsx` thành `team.manage` |
 | P1c (QĐ-f) | TEAM_LEAD, ENG, CUSTOMER_SIGNER: chỉ mở được Tài khoản. Gọi thẳng `GET /audit`, `/equipment/export`, `/equipment/:id/log` nhận 403 `FORBIDDEN` | (vào) COORD gọi cùng ba lệnh nhận 200; TEAM_LEAD có `team.view` mà vẫn bị chặn ở `/nhom-ktv` |
 | P1d | Vai tự tạo `role.manage, customer.view, sla.manage`: đúng 6 màn, đúng GET, menu 5 mục | (sửa tạm) `NavMenu` bỏ lọc `hasRouteAccess` |
-| P8 | Mất quyền ghi rồi mất quyền xem khi đang mở màn, theo bước dưới | (sửa tạm) bỏ `background('forbidden')` trong `SessionProvider.tsx`: hộp không đóng |
+| P2 | Chưa đăng nhập, mở từng màn trong 14 màn: về `/dang-nhap?next=<đường đã mã hóa>`, chỉ GET `/me` nhận 401 | (sửa tạm) thay điều kiện `isKnownRoute` ở `router.tsx:297` bằng `false` |
+| P3 | ADMIN, vi rồi en: `/khach-hang/0`, `/thiet-bi/2147483648`, `/thiet-bi/moi` hiện "Không tìm thấy trang", chỉ GET `/me` | (sửa tạm) bỏ giới hạn trên trong `isValidRouteId` |
+| P8 | Mất quyền ghi rồi mất quyền xem khi đang mở màn, theo bước dưới | (sửa tạm) bỏ `background('forbidden')` trong `SessionProvider.tsx`: báo "Trang phải đọc lại phiên" |
 | P9 | Thu trạm khi hộp sửa nhóm đang mở | (vào) trở lại tab sau 10 giây thì 0 yêu cầu, hộp còn; (sửa tạm) bỏ so `stations.ids` trong `hasScopeChanged` |
-| P10 | Phản hồi cũ của danh sách máy bị hủy, máy ngoài phạm vi mới không xuất hiện dù chỉ thoáng qua | (vào) không thu trạm thì phản hồi được giữ **tới** trang, hiện đủ hai máy; (sửa tạm) bỏ so `stations.ids` |
+| P10 | Phản hồi cũ của danh sách máy bị hủy, máy ngoài phạm vi mới không xuất hiện dù chỉ thoáng qua | (vào) không thu trạm thì phản hồi được giữ **tới** trang, hiện đủ hai máy; `failedOutcome` không tính lỗi mạng hay lỗi của helper là trang tự hủy; (sửa tạm) bỏ so `stations.ids` |
 | P11 | Hai tab: đăng xuất và đổi người ở tab 2 thì tab 1 theo | (sửa tạm) bỏ `postSessionEvent(channel, 'logout')` trong `reset` |
 | P12 (QĐ2) | Hai người cùng sửa một máy: nhật ký chỉ có đúng dòng của lần lưu thành công, đúng người | (vào) ngay sau 409 chỉ có dòng của người kia, chưa có dòng của ADMIN |
 
-**Bước của P8.** Người có `customer.view, customer.manage`, vai trò riêng (`loginWithPermissions`, mã vai ở `me.roles[0]`).
+Thân ca có trọn ở mục 5.4. Ba chỗ dễ sửa hỏng:
 
-1. Mở CU-01, đọc tổng. Mở hộp `Tạo khách hàng`, điền Tên khách hàng và Địa chỉ đăng ký (thiếu một ô thì màn không gửi POST).
-2. `setRolePermissionsViaApi` còn `customer.view`. Bấm Lưu, chờ đúng POST: 403.
-3. Hộp đóng, nút Tạo biến mất, dòng khách hàng còn, nháp không còn (`expectNoTrace`), có GET `/me` 200, số khách hàng đếm bằng ADMIN không đổi.
-4. `setRolePermissionsViaApi` thành rỗng. **Nhập từ khóa mới** rồi bấm Tìm: từ khóa không đổi thì khóa truy vấn không đổi, màn có thể không gửi GET.
-5. GET `/customers` nhận 403, trang "Không có quyền", tên khách hàng không còn, menu chỉ còn Tài khoản.
-
-**Bước của P9, P10.** Hai trạm gốc độc lập A = `level1`, B = `otherRoot`. Người dựng bằng `loginWithPermissions({ stationIds: [A, B] })`, không truyền thì `stations.all` là `true` và ca kiểm nhầm điều kiện. `page.clock.install()` trước `goto` đầu tiên.
-
-1. P9: mở hộp sửa nhóm của trạm B. P10: gọi `holdNextGet(page, '/equipment')` rồi `page.goto('/thiet-bi')`, **không** dùng `openEquipmentPage` vì hàm đó chờ danh sách; kiểm `received` có đúng hai máy.
-2. `patchUserViaApi(…, { station_ids: [A] })`.
-3. P9: `returnToTab(page, 10_000)`, `flushRequests`, 0 yêu cầu, hộp còn. Rồi `returnToTab(page, 61_000)`: hộp đóng, chỉ còn nhóm A, 0 yêu cầu ghi, tên nhóm B không còn.
-4. P10: `returnToTab(page, 61_000)`, chờ dòng máy A, tổng 1. Gắn `MutationObserver` ghi nhận dòng máy B, rồi `release()`: kết quả phải là `cancelled`. Sau `flushRequests`, cờ của observer vẫn `false`, danh sách đúng một máy A, S/N máy B không còn.
-
-**Bước của P11.** Hai COORD ở hai trạm, mỗi trạm một máy, dựng bằng `createReadyUser`. Tab 1 đăng nhập bằng `signInOnOpenPage`, vào Thiết bị bằng menu. Tab 2 cùng context mở `/tai-khoan`, `signOutFromHeader`. Tab 1 về `/dang-nhap`, không còn S/N hay tên người 1. Tab 2 đăng nhập người 2: tab 1 hiện tên người 2; vào Thiết bị thấy máy của người 2, không còn dấu vết người 1. Tab 1 đứng yên khi chờ, không điều hướng hộ.
-
-**Bước của P12.** ADMIN và người có `equipment.view, equipment.manage, customer.view` **cùng mở hộp sửa trước** khi ai lưu. Ghi tập `id` nhật ký `equipment` của máy (`listAuditForRecord`). Người kia lưu Số hợp đồng. ADMIN sửa Ghi chú, lưu: 409. Dòng mới của `contract_no`, `note` lúc này chỉ có một, của người kia. ADMIN bấm Tải bản mới, nhập lại, lưu: máy có cả hai thay đổi, dòng mới là đúng hai dòng, đúng `user_id`.
+- **P8:** `readNextMe` chỉ nhận `/me` đọc **sau** thao tác, cùng người. Bước hai phải nhập từ khóa mới, vì từ khóa cũ thì khóa truy vấn không đổi, màn có thể không gửi GET.
+- **P9, P10:** phải truyền `stationIds`, nếu không `stations.all` là `true` và ca kiểm nhầm điều kiện. `/me` trả trạm được gán **kèm mọi trạm con**, nên tập đúng của A là bốn trạm. `page.clock.install()` đứng trước `goto` đầu tiên.
+- **P10:** gắn `MutationObserver` trước khi thu trạm. Kết cục `cancelled` phải có **trước** khi thả phản hồi. Không dùng `openEquipmentPage` vì hàm đó chờ danh sách.
 
 ##### 10.4. Playwright `quan-tri-gd1.spec.ts`
 
@@ -5747,7 +6388,7 @@ Dữ liệu của P1: cây trạm `createFourLevelStationTree`, một khách hà
 | Q1 | Luồng trọn vẹn ở mục 12.3, một ca, chia bằng `test.step`, `test.setTimeout(300_000)` | (vào) máy 3 ở `Trạm Khác` không bao giờ hiện với COORD, còn ADMIN luôn thấy đủ ba máy; số ở bước 18 lớn hơn 0 trước khi về 0 ở bước 22 |
 | Q4 `[Bố cục]` | 15 màn ở **bốn khổ** (`VIEWPORTS`), ADMIN, vi: không tràn ngang. Ở 390 và 360: vùng bấm đủ 48px (`touchTargetsSafely`), chữ ô nhập từ 16px (`expectMobileInputFont`, chỉ khi màn có ô nhập). Chụp ảnh ở 1440×900 và 390×844 khi có `VPM_SCREENSHOT_DIR` | helper đã có đối chứng ở `e2e/helpers.spec.ts` |
 
-Q4 tự khai mảng 15 cặp `[mã màn, đường dẫn]` trong tệp của mình. AUTH-01 mở ở context **chưa đăng nhập** (`browser.newContext`), phần tử kiểm là cả trang vì màn này không có menu. Dữ liệu Q4: một khách hàng, một chi nhánh, một máy **không có giá, không có BIOS**.
+Q4 tự khai mảng 15 cặp `[mã màn, đường dẫn]` trong tệp của mình. Mỗi màn chờ xong mới đo và chụp: tiêu đề tab đúng (`expectTabTitle`) và dữ liệu đã hiện. Dấu hiệu dữ liệu lấy như cột `ready` của `SCREENS` (mục 5.4), riêng AD-03 dùng `catalog-group-select` vì bảng ở điện thoại có dạng khác; AUTH-01 là nút `Đăng nhập`. Sau đó cuộn tới nút, liên kết hoặc ô nhập **cuối cùng đang hiện** trong `main` và kiểm bằng `inViewportSafely`. Ảnh tiếng Anh: AUTH-01 đổi bằng `language-picker` (mẫu `auth.spec.ts:129`), màn khác dùng `setLocaleViaApi`. AUTH-01 mở ở context **chưa đăng nhập** (`browser.newContext`), phần tử kiểm là cả trang vì màn này không có menu. Dữ liệu Q4: một khách hàng, một chi nhánh, một máy **không có giá, không có BIOS**.
 
 #### 11. Bẫy
 
@@ -5757,7 +6398,7 @@ Q4 tự khai mảng 15 cặp `[mã màn, đường dẫn]` trong tệp của mì
 4. **Giữ phản hồi phải `route.fetch()` trước khi thu quyền**, như `holdNextGet` đang làm.
 5. **`adminSession` dùng `context` mặc định của ca.** Mọi bước COORD ở context riêng.
 6. **Mỗi ca có CSDL mới.** Không truyền dữ liệu giữa các ca.
-7. **Không in dữ liệu khi đỏ.** So bằng `expectSafe`, `expectText`, `expectNoTrace`. Khách hàng, chi nhánh lấy từ `customers.fixture.ts`; người dùng, liên hệ dựng qua `safely(() => …, 'câu cố định')`, vì `createAndLoginRoleUser`, `createContact` và các hàm cùng loại ở `audit.fixture.ts` có thể đưa tên vào câu lỗi. **Không nhập hàm dựng dữ liệu trực tiếp từ `audit.fixture.ts`** nếu chưa bọc. Đọc JSON bằng `readJson`. Mỗi `describe` có `afterEach` gọi `blankPages(context)`; context tự mở thì `closeSafely` trong `finally`.
+7. **Không in dữ liệu khi đỏ.** So bằng `expectSafe`, `expectText`, `expectNoTrace`. Khách hàng, chi nhánh lấy từ `customers.fixture.ts`; người dùng, liên hệ dựng qua `safely(() => …, 'câu cố định')`, vì `createAndLoginRoleUser`, `createContact` và các hàm cùng loại ở `audit.fixture.ts` có thể đưa tên vào câu lỗi. **Không nhập hàm dựng dữ liệu trực tiếp từ `audit.fixture.ts`** nếu chưa bọc. `roleNameOf`, `loginAndChangeOnScreen` và mọi helper cũ tự gọi `res.json()` cũng phải bọc `safely`, vì lỗi giải mã có thể in một phần phản hồi, kể cả CSRF. Đọc JSON bằng `readJson`. Mỗi `describe` có `afterEach` gọi `blankPages(context)`; context tự mở thì `closeSafely` trong `finally`.
 8. **Không chụp khi hộp mật khẩu tạm đang mở.** `maybeCaptureScreenshot` đã chặn. Ảnh không được có giá hay BIOS.
 9. **`dist/`** bị build demo ghi đè, và mỗi lần sửa tạm `src/` phải build lại. Dùng lệnh `e2e:real`, không chạy `playwright test` rời.
 10. **`id` của lịch đổi sau mỗi lần lưu (#154).** Đọc lại bằng `getCalendarViaApi` trước lần ghi sau.
@@ -5770,8 +6411,8 @@ Q4 tự khai mảng 15 cặp `[mã màn, đường dẫn]` trong tệp của mì
 
 1. Tạo `management.test.tsx`, chạy `pnpm --filter @vpm/web exec vitest run src/routes/management.test.tsx`.
 2. Sửa `build-no-mock.test.ts` (B1, B3, B4), chạy `pnpm --filter @vpm/web test:build`.
-3. Tạo `gd1.fixture.ts`, `phan-quyen-gd1.spec.ts`. Chạy `pnpm --filter @vpm/web e2e:real phan-quyen-gd1.spec.ts`. Chạy lại ba lần liên tiếp cho P9, P10, P11.
-4. Chạy từng đối chứng (sửa tạm) của R8, R10, R11, P1b, P1d, P8–P11, dán `FAIL`, khôi phục.
+3. Tạo `gd1.fixture.ts`, `phan-quyen-gd1.spec.ts`. Chạy `pnpm --filter @vpm/web e2e:real phan-quyen-gd1.spec.ts` (khoảng 3 phút). Chạy lại ba lần liên tiếp cho P9, P10, P11.
+4. Chạy từng đối chứng (sửa tạm) của R8, R10, R11, P1b, P1d, P2, P3, P8–P11, dán `FAIL`, khôi phục.
 5. Chạy lệnh B và `pnpm check:test-safety`.
 
 ##### 12.2. 15B
@@ -5801,9 +6442,9 @@ Q4 tự khai mảng 15 cặp `[mã màn, đường dẫn]` trong tệp của mì
 | 12 | ADMIN | `confirmImport` | tạo 3, số máy tăng đúng 3 |
 | 13 | COORD | `/khach-hang` rồi chi tiết | thấy khách hàng, không có khối cấu hình |
 | 14 | COORD | Thêm một liên hệ, sửa chức danh | còn sau tải lại |
-| 15 | COORD | `/thiet-bi`, ba lượt, **bấm `Xóa bộ lọc` giữa các lượt**: không lọc; Dòng máy `CRS`; Trạm `Trạm Cha`. Chờ GET bằng `afterEquipmentList` với đúng một lọc | không lọc: máy 1, 2. Dòng CRS: máy 1. Trạm Cha: máy 1, 2 (gồm trạm con, #164) |
+| 15 | COORD | `/thiet-bi`, bốn lượt, mỗi lượt chờ bằng `afterEquipmentList` với đúng bộ lọc ghi ở đây: (a) mở trang, không lọc `{}`; (b) chọn Dòng máy `CRS`, `{ equipment_line: 'CRS' }`; (c) bấm `Xóa bộ lọc`, `{}`, rồi chọn Trạm `Trạm Cha`, `{ station_id: String(<id Trạm Cha>) }`; (d) bấm `Xóa bộ lọc`, `{}`. Nút `Xóa bộ lọc` **chỉ có khi đang lọc** | (a) máy 1, 2; (b) máy 1; (c) máy 1, 2 (gồm trạm con, #164); (d) máy 1, 2, nút `Xóa bộ lọc` không còn |
 | 16 | COORD | Mở máy 1, gắn liên hệ của bước 14 | liên hệ còn sau tải lại |
-| 17 | COORD | Về `/thiet-bi`, `Xóa bộ lọc`, xuất Excel | tập S/N đúng máy 1, 2; không cột giá, không cột `Mật khẩu BIOS` |
+| 17 | COORD | Mở lại `/thiet-bi`, chờ `{}`, xuất Excel | GET xuất không mang bộ lọc; tập S/N đúng máy 1, 2; không cột giá, không cột `Mật khẩu BIOS` |
 | 18 | COORD | `/nhat-ky`: `filterAuditOnScreen` theo máy 1, với `equipment` (Thiết bị) rồi `equipment_contact` (Liên hệ thiết bị) | tổng **cả hai** lớn hơn 0 |
 | 19 | ADMIN | Chi tiết máy 1, `Sửa thiết bị`: đổi `Trạm` sang `Trạm Khác`. Về `/thiet-bi`, xuất Excel | thân PUT không có khóa giá; khách hàng, chi nhánh, mức SLA, liên hệ giữ nguyên; tệp có đủ ba máy và bốn giá của máy 1 đúng số ở bước 11 |
 | 20 | COORD | Mở lại `/thiet-bi` | tổng 1, đúng máy 2 |
@@ -5835,7 +6476,7 @@ Tệp nhập của bước 11, dòng đầu là tiêu đề:
 
 Không còn câu nào. **Trưởng nhóm đã chốt:**
 
-- **T1.** Bỏ mười hai ca của bản trước (P2–P7, P11b, P13, Q2, Q3, Q5, Q6) và rút P12a–c còn một ca P12, vì `dev` đã có ca giữ đúng điều đó (mục 2). Bộ e2e thật chạy một worker trong CI nên ca trùng chỉ làm chậm.
+- **T1.** Bỏ mười ca của bản trước (P4–P7, P11b, P13, Q2, Q3, Q5, Q6), rút gọn P2, P3 và rút P12a–c còn một ca P12, vì `dev` đã có ca giữ phần còn lại (mục 2). Việc ghi đúng người sau xung đột chỉ kiểm đại diện trên `equipment`; khách hàng và liên hệ của máy có ca chống ghi đè riêng. Bộ e2e thật chạy một worker trong CI nên ca trùng chỉ làm chậm.
 - **T2.** AD-06 có thứ tự menu 55 trong mã. Bảng route của kế hoạch đã sửa theo.
 - **T3.** Ảnh cuối đợt chụp từ bản của `e2e:real` (`--mode e2e-real`), chỉ khác bản thường ở chỗ không đọc tệp cấu hình môi trường. Ghi rõ trong báo cáo.
 
