@@ -30,14 +30,42 @@ export type DbConfig =
 
 const poolLogger = new AppLogger('Db');
 const PG_MISSING_SCHEMA_OR_TABLE = new Set(['3F000', '42P01']);
+const PG_SQLSTATE_RE = /^[0-9A-Z]{5}$/;
 
-/** SQLSTATE of a PostgreSQL server error; anything else (Node socket codes like EPIPE) is UNKNOWN. */
+/**
+ * SQLSTATE of a PostgreSQL server error (including plain error objects spread by pg-boss);
+ * anything else (Node socket codes like EPIPE) is UNKNOWN.
+ */
 export function sqlStateOf(err: unknown): string {
-  if (!(err instanceof pg.DatabaseError)) {
-    return 'UNKNOWN';
+  if (err instanceof pg.DatabaseError) {
+    const code = err.code;
+    return typeof code === 'string' && PG_SQLSTATE_RE.test(code) ? code : 'UNKNOWN';
   }
-  const code = err.code;
-  return typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) ? code : 'UNKNOWN';
+  if (err !== null && typeof err === 'object') {
+    const rec = err as { severity?: unknown; code?: unknown };
+    if (
+      typeof rec.severity === 'string' &&
+      rec.severity.length > 0 &&
+      typeof rec.code === 'string' &&
+      PG_SQLSTATE_RE.test(rec.code)
+    ) {
+      return rec.code;
+    }
+  }
+  return 'UNKNOWN';
+}
+
+function stripApplicationNameFromUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (!parsed.searchParams.has('application_name')) {
+      return rawUrl;
+    }
+    parsed.searchParams.delete('application_name');
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
 }
 
 export interface DbHandle {
@@ -48,7 +76,10 @@ export interface DbHandle {
   bossOptions(): ConstructorOptions;
 }
 
-async function countPendingMigrations(db: Db, migrationsFolder: string): Promise<number> {
+export async function countPendingMigrations(
+  db: { execute(query: Parameters<Db['execute']>[0]): PromiseLike<unknown> },
+  migrationsFolder: string,
+): Promise<number> {
   const journalRaw = await readFile(join(migrationsFolder, 'meta', '_journal.json'), 'utf8');
   const journal = JSON.parse(journalRaw) as { entries?: unknown };
   if (!Array.isArray(journal.entries)) {
@@ -120,7 +151,7 @@ export async function createDb(
       close: () => pool.end(),
       pendingMigrations: () => countPendingMigrations(typedDb, migrationsFolder),
       bossOptions: (): ConstructorOptions => ({
-        connectionString: cfg.url,
+        connectionString: stripApplicationNameFromUrl(cfg.url),
         max: 3,
         application_name: 'vpm-worker-jobs',
       }),
