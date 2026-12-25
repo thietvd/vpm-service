@@ -152,11 +152,17 @@ export class EmailTemplateService {
       throw new ApiError(422, 'EMAIL_MODE_NOT_AVAILABLE', 'Email mode is not available yet');
     }
     return this.db.transaction(async (tx) => {
+      const found = await this.getById(id, tx);
+      if (!found) {
+        throw templateNotFound();
+      }
+      await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, found.customer_id]);
+
+      // The row read before the lock may be stale: another setMode can commit while this one waits.
       const current = await this.getById(id, tx);
       if (!current) {
         throw templateNotFound();
       }
-      await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, current.customer_id]);
       if (current.mode === mode) {
         return current;
       }
