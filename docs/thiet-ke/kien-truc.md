@@ -105,7 +105,9 @@ Theo giai đoạn (đặc tả mục 2.4): GĐ1 có lõi phân tích thư và n�
 ```
 apps/api/src/
   main.ts              khởi động API
-  worker.ts            khởi động tiến trình nền (pg-boss)
+  worker.ts            khởi động tiến trình nền (pg-boss); không chạy migration, chờ API chạy xong
+  jobs/                hàng đợi nền
+  storage/             lưu tệp chuẩn S3, tự mã hóa
   common/              lỗi chuẩn, kiểm đầu vào, che dữ liệu nhạy cảm trong log, mã hóa, nhập/xuất Excel (không phụ thuộc module nghiệp vụ)
   modules/
     m1-platform/       M1: đăng nhập, người dùng, vai trò động, trạm, nhóm KTV, danh mục, cấu hình, nhật ký
@@ -128,7 +130,7 @@ apps/web/src/
 packages/
   shared/              mã trạng thái, cờ, lý do (giữ nguyên tên đặc tả), kiểu dữ liệu dùng chung web–API
   email-parser/        lõi phân tích thư thuần: lọc header, phân tích HTML mẫu tpbank-tms, vòng đời INC, cờ lặp
-  sla-engine/          (GĐ3) bộ tính SLA thuần theo FR-M6-01
+  sla-engine/          đếm giờ làm việc (GĐ2), bộ tính SLA thuần theo FR-M6-01 (GĐ3)
 ```
 
 Mỗi thư mục `mN-...` tương ứng đúng một module đặc tả; tên bảng, cột, mã theo đặc tả mục 6–7. Khi một thư mục có luật riêng, đặt `AGENTS.md` ngay trong thư mục đó.

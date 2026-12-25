@@ -1,6 +1,21 @@
-# GĐ2 – đầu vào cho kế hoạch
+# GĐ2 – chia đợt và đầu vào cho kế hoạch
 
-**Chưa phải kế hoạch.** Tệp này giữ phần "Kế hoạch triển khai và kiểm thử" chuyển từ mục 16 của [bo-doc-email.md](../../thiet-ke/bo-doc-email.md) (25/12/2026, #126) để người viết kế hoạch chia vào các đợt. Mục nào đã nằm trong kế hoạch một đợt GĐ2 thì bỏ khỏi đây. Phần của GĐ3 (bước 4–5, mục 3.2 và phần ghi GĐ3 ở mục 2) giữ lại đến khi lập kế hoạch GĐ3. Mục lục các đợt nằm ở [docs/plans/README.md](../README.md), không nằm ở tệp này.
+## Chia đợt (chủ dự án chốt 25/12/2026)
+
+| Đợt | Nội dung | Kế hoạch |
+|---|---|---|
+| 2.1 | Đường ống xử lý thư: bảng, tiến trình nền, lưu `.eml`, lõi phân tích, khớp máy, vòng đời INC dự kiến | [2-1-duong-ong-xu-ly-thu](2-1-duong-ong-xu-ly-thu/README.md) |
+| 2.2 | API và màn hình `EM-01` đến `EM-05`, quyền email | Chưa viết |
+| 2.3 | Nối hộp thư, giám sát, đối chiếu, triển khai | Chưa viết |
+| 2.4 | Chạy thử tối thiểu 2 tuần | Chưa viết |
+
+**Cần chủ dự án chốt trước khi viết:**
+- **Trước đợt 2.2:** điều phối viên sửa trường gợi ý hoặc chọn máy ở `EM-02` thì lưu thế nào. Đề xuất: lưu bản sửa riêng, giữ nguyên bản máy đọc, tính tỷ lệ 97% theo bản máy đọc. Đặc tả chưa có API cho việc này.
+- **Trước đợt 2.3:** kiểm tay CRS ghi nhận ở đâu. Đề xuất: nút Đúng/Sai cho từng trường ở `EM-03`.
+
+## Đầu vào còn lại
+
+**Phần dưới chưa phải kế hoạch.** Tệp này giữ phần "Kế hoạch triển khai và kiểm thử" chuyển từ mục 16 của [bo-doc-email.md](../../thiet-ke/bo-doc-email.md) (25/12/2026, #126) để người viết kế hoạch chia vào các đợt. Mục nào đã nằm trong kế hoạch một đợt GĐ2 thì bỏ khỏi đây. Phần của GĐ3 (bước 4–5, mục 3.2 và phần ghi GĐ3 ở mục 2) giữ lại đến khi lập kế hoạch GĐ3. Mục lục các đợt nằm ở [docs/plans/README.md](../README.md), không nằm ở tệp này.
 
 Yêu cầu: đặc tả mục 5.5.2 (gồm phần phân kỳ), 13.4 dòng GĐ2. Thiết kế: [bo-doc-email.md](../../thiet-ke/bo-doc-email.md), [m2-khach-hang.md](../../thiet-ke/m2-khach-hang.md), [m3-thiet-bi.md](../../thiet-ke/m3-thiet-bi.md), [m4-sla-lich.md](../../thiet-ke/m4-sla-lich.md).
 
@@ -27,31 +42,9 @@ Yêu cầu: đặc tả mục 5.5.2 (gồm phần phân kỳ), 13.4 dòng GĐ2. 
 
 ### 3.1 Làm ở GĐ2
 
-**Lọc nguồn và kết nối**
-- Thư lạ.
-- `Re:/Fw:/Fwd:/TL:/TR:` kiểm trước danh sách người gửi → `RE_FW`; thư có trích bảng TMS và đính kèm nặng phải bị bỏ ở bước header.
-- Thư thông báo iService bị bỏ qua trên header cho toàn hộp thư.
-- Thư không đạt DMARC → `XAC_THUC_THAT_BAI`; khi mẫu ở `OFF` thì giữ `MOI` và được xử lý lại khi bật chế độ khác (D62).
+Lọc nguồn, phân tích, khớp thiết bị và vòng đời INC đã vào kế hoạch đợt 2.1. Còn lại cho đợt 2.3:
+
 - Mất kết nối Gmail; watch hết hạn.
-
-**Phân tích**
-- Thư có `KPSC` nhưng không có bảng 9 cột → `KHONG_KHOP_MAU`.
-- Thư giao thiếu hoặc sai `Start Date` → `THIEU_TRUONG_BAT_BUOC`; thư bước TMS thiếu ô này vẫn đi tiếp (D58).
-- SĐT có dấu cách, dấu chấm, `+84`; dãy số nằm ngoài cột SĐT không tính (D59).
-- Ô `Step` nhiều dòng (`Assigned`/`In Progress`, `Assigned`/`Pending Arrival`) → lấy dòng cuối; giá trị lạ như `Opening` → `BUOC_TMS_LA`.
-- Ô `Tower` trống hoặc lẫn ghi chú (`tower_note`, `tower_inferred = true`).
-- Dòng đầu `Problem` khớp quy tắc D10 (`prefix` `"Laser Printer"`, `contains` `"Open slow transaction"`) → ở `CHAY_THU` chỉ ghi nhánh dự kiến.
-
-**Khớp thiết bị**
-- Terminal không có → `KHONG_TIM_THAY_THIET_BI`; trùng → `NHIEU_THIET_BI`; máy thuộc khách hàng khác → `KHAC_KHACH_HANG` (D60).
-- Thiếu liên hệ, mức SLA, chi nhánh → ghi cờ dự kiến (D61).
-- Máy ngừng dùng hoặc trống trạng thái → đi tiếp, có cảnh báo (D47).
-
-**Vòng đời INC dự kiến** (so giữa các thư đã phân tích, không ghi bảng `ticket`)
-- Gửi lại có đổi và không đổi `Problem`/`Tower`; gửi lại sau `Close`; `Close` lặp cùng mã.
-- `Arrived`, `Pending Arrival`, `Close` có và không có thư giao trước đó, kể cả khi `ATM ID` chưa khớp thiết bị (không vào hàng đợi tay).
-- Bước TMS đến trước thư giao.
-- Thư cùng mã INC đến sau thư D10 → nhánh dự kiến "gắn chờ" (thiết kế §10.1).
 
 ### 3.2 Làm ở GĐ3 (cần bảng `ticket`)
 
@@ -78,8 +71,6 @@ Yêu cầu: đặc tả mục 5.5.2 (gồm phần phân kỳ), 13.4 dòng GĐ2. 
 ## 4. Việc phải xử lý khi viết kế hoạch
 
 - Các điểm cần cho GĐ2 đã chốt 25/12/2026 (đặc tả D58–D62, [thiết kế §17](../../thiet-ke/bo-doc-email.md#17-việc-cần-quyết-định-và-thông-tin-còn-thiếu)). R6, R7, R9–R11 chốt trước GĐ3.
-- Mã mới phải thêm vào `packages/shared`: lý do `KHAC_KHACH_HANG` (D60) và bốn cờ cảnh báo (D61).
-- Phần lõi phân tích còn thiếu: thiết kế §6.3.
-- Service M2, M3, M4 chưa đủ cho tiến trình nền: mục "GĐ2 cần thêm" ở từng tệp thiết kế.
-- `EM-01` có danh sách "Thư TMS không khớp ticket" (`state = TMS_KHONG_KHOP`) từ GĐ2, nhưng ở `CHAY_THU` các thư này giữ `DA_PHAN_TICH` nên danh sách luôn trống nếu lọc theo `state`. Kế hoạch chốt cách lọc theo nhánh dự kiến.
-- Chưa có `worker.ts`, pg-boss và nơi lưu tệp S3 trong mã ([kien-truc.md](../../thiet-ke/kien-truc.md) mục 3).
+- `EM-01` có danh sách "Thư TMS không khớp ticket" từ GĐ2. Ở `CHAY_THU` lọc theo cột `lifecycle = 'TMS_KHONG_KHOP'`, không theo `state` (thiết kế §12.1).
+- Đợt 2.2: quyền email mới theo ma trận đặc tả 3.3, kéo theo màn Vai trò, bản dịch và migration `role_permission`; ai thấy thư nào theo thiết kế §12.1; API tạo mẫu phải chặn trùng người gửi giữa hai khách hàng.
+- Đợt 2.3: xóa `.eml` quá hạn lưu, cảnh báo hàng đợi quá 15 phút làm việc bằng `workingMillisBetween`, gói triển khai có tiến trình nền và kho S3.
