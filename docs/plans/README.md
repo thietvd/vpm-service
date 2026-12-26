@@ -36,12 +36,15 @@ Cuối mỗi đợt, PR `dev → main` kèm báo cáo gồm:
 
 ## Khép đợt
 
-Task cuối vào `dev` thì sửa hết các chỗ còn ghi trạng thái cũ trong một PR, trước khi mở PR `dev → main`:
+Task cuối vào `dev` thì **soát toàn bộ tài liệu một lượt**, sửa hết các chỗ còn ghi trạng thái cũ trong một PR, rồi mới mở PR `dev → main` (chủ dự án chốt 26/12/2026). Không chỉ tìm theo từ khóa: phải đối chiếu với mã đã gộp.
 
-- Mục lục ở tệp này; `README.md` của giai đoạn; kế hoạch đợt sau có câu dựa vào đợt vừa xong.
-- `docs/thiet-ke/`: quy tắc đã đổi khi làm, đoạn "chưa có mã", ngày rà với mã, bảng trạng thái ở `README.md`; sơ đồ và bản đồ mã ở `kien-truc.md`.
-- `README.md` ở gốc kho và `apps/*/README.md`: lệnh, biến môi trường mới.
-- Issue theo dõi của đợt, issue #147.
+- **Mã với tài liệu:** bảng dữ liệu, quy tắc, mã lý do, mã lỗi, biến môi trường của đợt so với đặc tả và thiết kế. Quy tắc đổi giữa chừng (xem nhật ký ở issue theo dõi) đã ghi vào thiết kế chưa.
+- **Kế hoạch:** mục lục ở tệp này; `README.md` của giai đoạn; kế hoạch đợt sau có câu dựa vào đợt vừa xong.
+- **`docs/thiet-ke/`:** đoạn "chưa có mã", ngày rà với mã, bảng trạng thái ở `README.md`; sơ đồ và bản đồ mã ở `kien-truc.md`.
+- **Đặc tả:** dòng "Cập nhật" và lịch sử sửa đổi.
+- **Hướng dẫn:** `README.md` ở gốc kho, `apps/*/README.md`, `AGENTS.md` mục 8, tệp mẫu biến môi trường (chủ dự án sửa).
+- **GitHub:** issue theo dõi của đợt, issue đang ghim, #147.
+- Kiểm liên kết giữa các tài liệu. Chỗ nào chưa kiểm thì ghi rõ trong PR.
 
 ## Mục lục
 
