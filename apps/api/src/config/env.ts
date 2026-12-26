@@ -144,6 +144,21 @@ function readRequired(env: NodeJS.ProcessEnv, key: string): string {
   return value;
 }
 
+/** https (ngoài production cả http); không kèm query, hash, tên hay mật khẩu. */
+function isValidS3Endpoint(endpoint: string, isProd: boolean): boolean {
+  if (!URL.canParse(endpoint)) {
+    return false;
+  }
+  const url = new URL(endpoint);
+  return (
+    (url.protocol === 'https:' || (!isProd && url.protocol === 'http:')) &&
+    url.search === '' &&
+    url.hash === '' &&
+    url.username === '' &&
+    url.password === ''
+  );
+}
+
 function parseS3(env: NodeJS.ProcessEnv, isProd: boolean): Env['s3'] {
   const forcePathStyle = parseBoolean(env, 'S3_FORCE_PATH_STYLE', true);
   if (!isProd && S3_REQUIRED_KEYS.every((key) => readOptional(env, key) === undefined)) {
@@ -154,8 +169,7 @@ function parseS3(env: NodeJS.ProcessEnv, isProd: boolean): Env['s3'] {
   const accessKeyId = readRequired(env, 'S3_ACCESS_KEY_ID');
   const secretAccessKey = readRequired(env, 'S3_SECRET_ACCESS_KEY');
 
-  const protocol = URL.canParse(endpoint) ? new URL(endpoint).protocol : undefined;
-  if (protocol !== 'https:' && (isProd || protocol !== 'http:')) {
+  if (!isValidS3Endpoint(endpoint, isProd)) {
     throw new Error('Invalid environment variable: S3_ENDPOINT');
   }
 

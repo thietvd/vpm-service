@@ -201,6 +201,10 @@ describe('loadEnv: nơi lưu .eml và địa chỉ hệ thống (T03-09)', () =>
     expectEnvError(source, `Missing required environment variable: ${name}`);
   });
 
+  it('production không có biến S3 nào thì báo S3_ENDPOINT', () => {
+    expectEnvError(PROD_BASE, 'Missing required environment variable: S3_ENDPOINT');
+  });
+
   it.each(required)('ngoài production có nhóm S3 nhưng thiếu %s thì báo đúng tên', (name) => {
     const source: NodeJS.ProcessEnv = { ...DEV_KEYS, ...FAKE_S3 };
     delete source[name];
@@ -216,6 +220,18 @@ describe('loadEnv: nơi lưu .eml và địa chỉ hệ thống (T03-09)', () =>
     }
     const dev = loadEnv({ ...DEV_KEYS, ...FAKE_S3, ...plainHttp });
     expectSafe(dev.s3?.endpoint === plainHttp.S3_ENDPOINT, 'ngoài production phải nhận http');
+  });
+
+  it.each([
+    ['query', 'https://s3.example.com/?x=1'],
+    ['hash', 'https://s3.example.com/#x'],
+    ['tên người dùng', 'https://user@example.com'],
+    ['mật khẩu', 'https://:pw@example.com'],
+  ])('S3_ENDPOINT có %s trong URL thì bị từ chối', (_kind, endpoint) => {
+    expectEnvError(
+      { ...PROD_BASE, ...FAKE_S3, S3_ENDPOINT: endpoint },
+      'Invalid environment variable: S3_ENDPOINT',
+    );
   });
 
   it('đọc nhóm S3 với mặc định và giá trị đặt riêng', () => {
