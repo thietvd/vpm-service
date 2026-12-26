@@ -23,7 +23,12 @@ const textOf = (blocks: readonly MailBlock[]) =>
   blocks.flatMap((block) =>
     block.kind === 'text' ? block.lines : block.kind === 'table' ? block.rows.flat() : [],
   );
-/** Compares without printing: a block of a mail must not be in the output of a failed test. */
+/** One line whose start, middle and end differ, so a wrong part of it cannot pass as the right one. */
+const markedText = (length: number) => {
+  const half = Math.floor(length / 2);
+  return `START${'a'.repeat(half - 5)}MIDDLE${'b'.repeat(length - half - 9)}END`;
+};
+/** Compares without printing:a block of a mail must not be in the output of a failed test. */
 const expectBlocks = (html: string, blocks: MailBlock[], truncated = false) =>
   expectSafe(isDeepStrictEqual(read(html), { blocks, truncated }), 'the blocks are different');
 
@@ -40,8 +45,8 @@ describe('T02-08 mailBlocks on the 70 sample mails', { timeout: 60_000 }, () => 
   it('shows 106 tables and hides 114', () => {
     const count = (kind: MailBlock['kind']) =>
       results.flatMap(({ blocks }) => blocks).filter((block) => block.kind === kind).length;
-    expect([results.length, count('table'), count('hidden_table')]).toEqual([70, 106, 114]);
-    expect(results.filter(({ truncated }) => truncated)).toHaveLength(0);
+    const cut = results.filter(({ truncated }) => truncated).length;
+    expect([results.length, count('table'), count('hidden_table'), cut]).toEqual([70, 106, 114, 0]);
   });
 
   it.each(['TOTAL CASH', 'DENOM', 'COUNTER', 'Card Name'])('never shows "%s"', (word) => {
@@ -54,12 +59,38 @@ describe('T02-08 mailBlocks on the 70 sample mails', { timeout: 60_000 }, () => 
 
 describe('T02-09 what never comes out of a mail', () => {
   it('a money table inside a cell of the table of fields', () => {
-    const html = tableOf(FIELD_HEADER, [`1${MONEY}`, 'b', 'c']);
+    expect(COLUMNS.length).toBe(9);
+    const cells = COLUMNS.map((_column, i) => `value ${i}`);
+    const html = tableOf(
+      COLUMNS,
+      cells.map((cell, i) => (COLUMNS[i] === 'Problem' ? `${cell}${MONEY}` : cell)),
+    );
     expectSafe(!showsMoney(html), 'the money table is shown');
     expectBlocks(html, [
-      { kind: 'table', rows: [FIELD_HEADER, ['1', 'b', 'c']] },
+      { kind: 'table', rows: [COLUMNS, cells] },
       { kind: 'hidden_table', row_count: 2 },
     ]);
+  });
+
+  it.each([
+    ['List Events, 5 levels', ['List Events'], 5],
+    ['three known columns, 5 levels', FIELD_HEADER, 5],
+    ['List Events, the default levels', ['List Events'], undefined],
+    ['three known columns, the default levels', FIELD_HEADER, undefined],
+  ])('a money table whose unknown column is nested too deeply: %s', (_name, names, depth) => {
+    const levels = (depth ?? 200) + 1;
+    const deep = `${'<div>'.repeat(levels)}DENOM${'</div>'.repeat(levels)}`;
+    const html = `<p>First</p>${tableOf([...names, deep], ['500000', '500000', '500000', '500000'])}<p>Last</p>`;
+    const { blocks, truncated } = mailBlocks(
+      html,
+      COLUMNS,
+      depth === undefined
+        ? undefined
+        : { blocks: 200, rows: 200, chars: MAX_CHARS, depth, input: 1_000_000 },
+    );
+    expectSafe(!JSON.stringify(blocks).includes('500000'), 'the money is shown');
+    expectSafe(!textOf(blocks).includes('Last'), 'something after the cut is shown');
+    expect([blocks[0]?.kind, truncated]).toEqual(['text', true]);
   });
 
   it.each([
@@ -132,34 +163,65 @@ describe('T02-10 limits', () => {
     expect(truncated).toBe(true);
   });
 
-  it('200 000 characters of one line', () => {
-    const { blocks, truncated } = read(`<p>${'a'.repeat(MAX_CHARS + 1)}</p>`);
-    expect([textOf(blocks).map((line) => line.length), truncated]).toEqual([[MAX_CHARS], true]);
-  });
-
-  it('exactly 200 000 characters are not cut; one more block then is', () => {
-    const html = `<p>${'a'.repeat(MAX_CHARS)}</p>`;
-    expect(read(html).truncated).toBe(false);
-    const { blocks, truncated } = read(`${html}${MONEY}<p>b</p>`);
-    expect([blocks.map(({ kind }) => kind), truncated]).toEqual([['text', 'hidden_table'], true]);
+  it('the first 200 000 characters of one line', () => {
+    const line = markedText(MAX_CHARS + 1);
+    expectBlocks(`<p>${line}</p>`, [{ kind: 'text', lines: [line.slice(0, MAX_CHARS)] }], true);
   });
 
   it('nothing follows the block that was cut', () => {
-    const { blocks, truncated } = read(
-      `<p>First</p><p>${'a'.repeat(MAX_CHARS)}</p><p>Last</p>${MONEY}`,
+    const line = markedText(MAX_CHARS);
+    expectBlocks(
+      `<p>First</p><p>${line}</p><p>Last</p>${MONEY}`,
+      [{ kind: 'text', lines: ['First', line.slice(0, MAX_CHARS - 5)] }],
+      true,
     );
-    expect(blocks.map(({ kind }) => kind)).toEqual(['text']);
-    expect(textOf(blocks).map((line) => line.length)).toEqual([5, MAX_CHARS - 5]);
-    expect(truncated).toBe(true);
   });
 
   it('the cells of a table count as well', () => {
-    const { blocks, truncated } = read(
-      `${tableOf(FIELD_HEADER, ['a'.repeat(150_000), 'b'.repeat(150_000), 'c'], ['Last', 'x', 'y'])}<p>Last</p>`,
+    const [first, second] = [markedText(150_000), markedText(150_000)];
+    const kept = MAX_CHARS - FIELD_HEADER.join('').length - first.length;
+    expectBlocks(
+      `${tableOf(FIELD_HEADER, [first, second, 'c'], ['Last', 'x', 'y'])}<p>Last</p>`,
+      [{ kind: 'table', rows: [FIELD_HEADER, [first, second.slice(0, kept), '']] }],
+      true,
     );
-    expect(textOf(blocks).join('').length).toBe(MAX_CHARS);
-    expectSafe(!textOf(blocks).includes('Last'), 'a later row or block is shown');
-    expect(truncated).toBe(true);
+  });
+
+  describe('exactly the limit of 200 000 characters', () => {
+    const line = markedText(MAX_CHARS);
+    const text: MailBlock = { kind: 'text', lines: [line] };
+
+    it('are whole when nothing follows', () => {
+      expectBlocks(`<p>${line}</p><p> </p><table></table>`, [text]);
+    });
+
+    it.each([
+      ['a text', '<p>b</p>'],
+      ['a table of fields', tableOf(FIELD_HEADER)],
+      ['a table without any text', tableOf([''])],
+      ['a hidden table', MONEY],
+      ['a table nested in one without rows', `<table>${MONEY}</table>`],
+    ])('are cut when %s follows', (_name, html) => {
+      expectBlocks(`<p>${line}</p>${html}`, [text], true);
+    });
+
+    const last = line.slice(FIELD_HEADER.join('').length);
+    const table = (...cells: string[]): MailBlock => ({
+      kind: 'table',
+      rows: [FIELD_HEADER, [last, ...cells]],
+    });
+
+    it('in a table are whole when its row ends there', () => {
+      expectBlocks(tableOf(FIELD_HEADER, [last, '', '']), [table('', '')]);
+    });
+
+    it.each([
+      ['another row', tableOf(FIELD_HEADER, [last], ['', ''])],
+      ['a nested table', tableOf(FIELD_HEADER, [`${last}${MONEY}`])],
+      ['a hidden table', `${tableOf(FIELD_HEADER, [last])}${MONEY}`],
+    ])('in a table are cut when %s follows', (_name, html) => {
+      expectBlocks(html, [table()], true);
+    });
   });
 
   it('1 000 000 characters of HTML', () => {
@@ -174,6 +236,24 @@ describe('T02-10 limits', () => {
   ])('%s', (_name, open) => {
     const { blocks, truncated } = read(`<p>First</p>${open}x`);
     expect([blocks[0]?.kind, blocks.length <= 200, truncated]).toEqual(['text', true, true]);
+  });
+
+  it('closing tags that match nothing do not take the processor', () => {
+    const html = '<b>'.repeat(125_000) + '</i>'.repeat(125_000);
+    const start = performance.now();
+    const { truncated } = read(html);
+    expect(performance.now() - start).toBeLessThan(2_000);
+    expect(truncated).toBe(true);
+  });
+
+  it('a text, a tag and an entity across two of the pieces that are parsed', () => {
+    // The pieces have 16 384 characters; each case puts the cut at another place.
+    for (let shift = 0; shift < 20; shift += 1) {
+      const before = 'a'.repeat(16_384 - 14 + shift);
+      expectBlocks(`${before}b &amp; c<br>d<p>e</p>`, [
+        { kind: 'text', lines: [`${before}b & c`, 'd', 'e'] },
+      ]);
+    }
   });
 });
 
@@ -218,12 +298,17 @@ describe('T02-14 textBlocks', () => {
   });
 
   it('gives no block for an empty text', () => {
-    expect(textBlocks(' \r\n ')).toEqual({ blocks: [], truncated: false });
+    const { blocks, truncated } = textBlocks(' \r\n ');
+    expect([blocks.length, truncated]).toEqual([0, false]);
   });
 
-  it('T02-10 cuts at 200 000 characters', () => {
-    const { blocks, truncated } = textBlocks('a'.repeat(MAX_CHARS + 1));
-    expect([textOf(blocks).map((line) => line.length), truncated]).toEqual([[MAX_CHARS], true]);
-    expect(textBlocks('a'.repeat(MAX_CHARS)).truncated).toBe(false);
+  it('T02-10 keeps the first 200 000 characters', () => {
+    const line = markedText(MAX_CHARS + 1);
+    const kept = { kind: 'text', lines: [line.slice(0, MAX_CHARS)] };
+    expectSafe(
+      isDeepStrictEqual(textBlocks(line), { blocks: [kept], truncated: true }),
+      'the text is not the start of the mail',
+    );
+    expect(textBlocks(line.slice(0, MAX_CHARS)).truncated).toBe(false);
   });
 });

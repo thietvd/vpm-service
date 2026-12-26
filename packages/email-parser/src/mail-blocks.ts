@@ -1,5 +1,5 @@
 import { getChildren, getName, type getElementsByTagName } from 'domutils';
-import { ElementType, parseDocument } from 'htmlparser2';
+import { DomHandler, ElementType, Parser } from 'htmlparser2';
 
 export type MailBlock =
   | { kind: 'text'; lines: string[] }
@@ -24,6 +24,9 @@ const DEFAULT_LIMITS: MailBlockLimits = {
   depth: 200,
   input: 1_000_000,
 };
+
+/** Characters given to the HTML parser at a time. */
+const PIECE_LENGTH = 16_384;
 
 type DomNode = ReturnType<typeof getChildren>[number];
 type DomElement = ReturnType<typeof getElementsByTagName>[number];
@@ -73,25 +76,45 @@ function isShown(node: DomNode): node is DomElement {
   return isElement(node) && !SKIPPED.has(getName(node));
 }
 
-/** Uses its own stack: a mail nested too deeply overflows the call stack of a recursive walk. */
-function cutDeepNodes(root: ReturnType<typeof parseDocument>, depth: number): boolean {
-  let cut = false;
-  const stack: { node: DomNode | typeof root; level: number }[] = [{ node: root, level: 0 }];
-  for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
-    const { node, level } = next;
-    if (!('children' in node) || node.children.length === 0) {
-      continue;
-    }
-    if (level >= depth) {
-      node.children = [];
-      cut = true;
-      continue;
-    }
-    for (const child of node.children) {
-      stack.push({ node: child, level: level + 1 });
-    }
+/**
+ * Reads the HTML up to the first element nested deeper than `depth`. Nothing after it is kept, so a
+ * table that lost a column name there cannot show its rows. The parser gets the text in pieces: each
+ * closing tag searches all the open elements, which takes seconds when a mail opens 100 000 of them.
+ */
+function parseUpToDepth(html: string, depth: number): { nodes: DomNode[]; isTooDeep: boolean } {
+  const dom = new DomHandler();
+  let open = 0;
+  let isTooDeep = false;
+  const parser = new Parser(
+    {
+      onopentag(name, attribs) {
+        isTooDeep ||= open >= depth;
+        if (!isTooDeep) {
+          open += 1;
+          dom.onopentag(name, attribs);
+        }
+      },
+      onclosetag() {
+        if (!isTooDeep) {
+          open -= 1;
+          dom.onclosetag();
+        }
+      },
+      ontext(data) {
+        if (!isTooDeep) {
+          dom.ontext(data);
+        }
+      },
+    },
+    { decodeEntities: true },
+  );
+  for (let start = 0; start < html.length && !isTooDeep; start += PIECE_LENGTH) {
+    parser.write(html.slice(start, start + PIECE_LENGTH));
   }
-  return cut;
+  if (!isTooDeep) {
+    parser.end();
+  }
+  return { nodes: dom.root.children, isTooDeep };
 }
 
 /** The text of one cell. A table inside the cell goes to `nested`, never into the text. */
@@ -193,10 +216,7 @@ export function mailBlocks(
 ): { blocks: MailBlock[]; truncated: boolean } {
   const columns = new Set(fieldColumns.map((column) => collapse(column).toLowerCase()));
   const isTooLong = html.length > limits.input;
-  const doc = parseDocument(isTooLong ? html.slice(0, limits.input) : html, {
-    decodeEntities: true,
-  });
-  const isTooDeep = cutDeepNodes(doc, limits.depth);
+  const { nodes: roots, isTooDeep } = parseUpToDepth(html.slice(0, limits.input), limits.depth);
 
   const blocks: MailBlock[] = [];
   let truncated = isTooLong || isTooDeep;
@@ -218,8 +238,9 @@ export function mailBlocks(
     chars += kept.length;
     return kept;
   };
-  const hasRoomForBlock = (): boolean => {
-    if (!full && blocks.length >= limits.blocks) {
+  /** Call it only when something follows: a mail that ends exactly at a limit is not truncated. */
+  const hasRoom = (isNewBlock: boolean): boolean => {
+    if (!full && (chars >= limits.chars || (isNewBlock && blocks.length >= limits.blocks))) {
       stop();
     }
     return !full;
@@ -228,26 +249,23 @@ export function mailBlocks(
   const flushText = (): void => {
     const lines = linesOf(pendingText);
     pendingText = '';
-    if (lines.length === 0 || !hasRoomForBlock()) {
+    if (lines.length === 0 || !hasRoom(true)) {
       return;
     }
     const kept: string[] = [];
     for (const line of lines) {
-      kept.push(take(line));
-      if (full) {
+      if (!hasRoom(false)) {
         break;
       }
+      kept.push(take(line));
     }
-    // The first line is empty when the block before it used up exactly all the characters.
-    if (kept[0] !== '') {
-      blocks.push({ kind: 'text', lines: kept.filter(Boolean) });
-    }
+    blocks.push({ kind: 'text', lines: kept });
   };
 
   const addKnownTable = (rows: readonly string[][]): void => {
     const kept: string[][] = [];
     for (const row of rows) {
-      if (full) {
+      if (!hasRoom(false)) {
         break;
       }
       if (kept.length >= limits.rows) {
@@ -261,7 +279,7 @@ export function mailBlocks(
 
   const addTable = (table: DomElement): void => {
     const { rows, nested } = readTable(table);
-    if (rows.length > 0 && hasRoomForBlock()) {
+    if (rows.length > 0 && hasRoom(true)) {
       if (isKnownTable(rows, columns)) {
         addKnownTable(rows);
       } else {
@@ -291,7 +309,9 @@ export function mailBlocks(
       const tag = getName(node);
       if (tag === 'table') {
         flushText();
-        addTable(node);
+        if (!full) {
+          addTable(node);
+        }
         continue;
       }
       if (tag === 'br') {
@@ -308,7 +328,7 @@ export function mailBlocks(
     }
   };
 
-  walk(doc.children);
+  walk(roots);
   flushText();
   return { blocks, truncated };
 }

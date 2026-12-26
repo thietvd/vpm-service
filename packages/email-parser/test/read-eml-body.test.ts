@@ -72,4 +72,60 @@ describe('T02-10 readEmlBody on a mail of 31 MB', { timeout: 60_000 }, () => {
     raw.write('Content-Type: text/plain\r\n\r\n');
     expect((await readEmlBody(raw)).truncated).toBe(false);
   });
+
+  it('keeps the bytes just before the limit and none of the ones after it', async () => {
+    const raw = Buffer.alloc(2 * EML_VIEW_MAX_BYTES, 'a\r\n');
+    raw.write('Content-Type: text/plain\r\n\r\nSTART');
+    raw.write('BEFORE', EML_VIEW_MAX_BYTES - 6);
+    raw.write('BEHIND', EML_VIEW_MAX_BYTES);
+    raw.write('END', raw.byteLength - 3);
+    const { text, truncated } = await readEmlBody(raw);
+    expectSafe(text.startsWith('START'), 'the start is missing');
+    expectSafe(text.trimEnd().endsWith('BEFORE'), 'the text does not end at the limit');
+    expectSafe(!text.includes('BEHIND') && !text.includes('END'), 'more than the limit was read');
+    expect(truncated).toBe(true);
+  });
+});
+
+describe('readEmlBody on nested parts', () => {
+  /** Parts inside each other, with the text in the innermost one. */
+  const nested = (levels: number, type = 'multipart/mixed') =>
+    emlOf(
+      ...Array.from({ length: levels }, (_, i) => [
+        `Content-Type: ${type}; boundary=b${i}`,
+        '',
+        `--b${i}`,
+      ]).flat(),
+      'Content-Type: text/plain',
+      '',
+      'innermost',
+      '',
+    );
+  const outcomeOf = async (raw: Buffer) => {
+    try {
+      return (await readEmlBody(raw)).text.trim() === 'innermost' ? 'read' : 'another text';
+    } catch (err) {
+      return err instanceof Error && err.message === 'EML_TOO_MANY_PARTS' ? 'refused' : 'other';
+    }
+  };
+
+  it('reads 50 levels and refuses 51, in any case of the type', async () => {
+    expect(await outcomeOf(nested(50))).toBe('read');
+    expect(await outcomeOf(nested(51))).toBe('refused');
+    expect(await outcomeOf(nested(51, 'MultiPart/Mixed'))).toBe('refused');
+  });
+
+  it('refuses 900 levels in 5 MB before parsing them', async () => {
+    const raw = Buffer.concat([nested(900), Buffer.alloc(5_000_000, 'a\r\n')]);
+    const start = performance.now();
+    expect(await outcomeOf(raw)).toBe('refused');
+    expect(performance.now() - start).toBeLessThan(500);
+  });
+
+  it('counts only the part of the file that is read', async () => {
+    const raw = Buffer.alloc(EML_VIEW_MAX_BYTES + 2_000, 'multipart/');
+    raw.fill('a\r\n', 0, EML_VIEW_MAX_BYTES);
+    raw.write('Content-Type: text/plain\r\n\r\n');
+    expect((await readEmlBody(raw)).truncated).toBe(true);
+  });
 });
