@@ -1,5 +1,10 @@
+import { existsSync } from 'node:fs';
+import { isBuiltin } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import { vi } from 'vitest';
+import * as fixtures from './email-fixtures.js';
 
 const ID = String.raw`email_message\.id=[1-9]\d{0,6}`;
 const SQLSTATE = String.raw`(?:[0-9A-Z]{5}|UNKNOWN)`;
@@ -44,8 +49,65 @@ export async function captureOutput(run: () => Promise<unknown>): Promise<string
 }
 
 const ERROR_CODES = ['EML_READ_FAILED', 'PARSE_FAILED', 'PROCESS_FAILED'];
-/** A stack frame ends with a position in a file, so it cannot hold free text there. */
-const STACK_FRAME = /^ {4}at (?:[\w.$<>[\] ]+ \()?(?:<anonymous>|[^\s()][^()\n]*:\d+:\d+)\)?$/;
+
+/** `Object.<anonymous>`, `new Name`, `Type.method [as name]`: identifiers of the code only. */
+const NAME = String.raw`[\w$<>]+(?:\.[\w$<>]+)*`;
+const FUNCTION = String.raw`(?:async )?(?:new )?${NAME}(?: \[as ${NAME}\])?`;
+const POSITION = String.raw`(?<file>\S.*):\d+:\d+`;
+const STACK_FRAME = new RegExp(
+  `^ {4}at (?:${FUNCTION} \\(${POSITION}\\)|(?:async )?${POSITION.replace('file', 'bare')})$`,
+);
+
+/** The only frame without a file that V8 writes here. */
+const NATIVE_FRAME = '    at new Promise (<anonymous>)';
+
+/**
+ * Every text of `email-fixtures.ts`, at any depth. Left out: `source`, a code (`EMAIL`) that is also
+ * in the paths of this module, and `N/A`, which is too short to look for.
+ */
+function textsIn(value: unknown): string[] {
+  if (typeof value === 'string') {
+    return value.trim().length > 3 ? [value.trim().toLowerCase()] : [];
+  }
+  return typeof value === 'object' && value !== null
+    ? Object.entries(value).flatMap(([key, child]) => (key === 'source' ? [] : textsIn(child)))
+    : [];
+}
+const FIXTURE_TEXTS = textsIn({ ...fixtures });
+/**
+ * The id of a made-up mail, an INC code, a phone number, an email address, SQL. The folders of pnpm
+ * (`@scope+pkg@1.2.3`) do not look like an address, because no top-level domain is a number.
+ */
+const MAIL_DATA =
+  /\bgm-|INC\d|(?<!\d)0\d{9}(?!\d)|[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}|\bselect\b.*\bfrom\b|\binsert\s+into\b|\bupdate\b.*\bset\b|\bdelete\s+from\b/i;
+
+function isSourceFile(file: string): boolean {
+  if (file.startsWith('node:')) {
+    return isBuiltin(file) || /^node:internal(?:\/\w+)+$/.test(file);
+  }
+  try {
+    const local = file.startsWith('file://') ? fileURLToPath(file) : file;
+    return path.isAbsolute(local) && existsSync(local);
+  } catch {
+    return false;
+  }
+}
+
+/** A frame may name only code: a function and a position in a file that exists. */
+function isCleanFrame(frame: string): boolean {
+  if (frame === NATIVE_FRAME) {
+    return true;
+  }
+  const found = STACK_FRAME.exec(frame)?.groups;
+  const file = found?.['file'] ?? found?.['bare'];
+  const text = frame.toLowerCase();
+  return (
+    file !== undefined &&
+    isSourceFile(file) &&
+    !MAIL_DATA.test(frame) &&
+    !FIXTURE_TEXTS.some((value) => text.includes(value))
+  );
+}
 
 /** The code of the error, or a fixed label for what is wrong with it. Never the error itself. */
 export async function errorCodeOf(run: () => Promise<unknown>): Promise<string> {
@@ -61,7 +123,7 @@ export async function errorCodeOf(run: () => Promise<unknown>): Promise<string> 
       return 'has an extra property';
     }
     const [title, ...frames] = (err.stack ?? '').split('\n');
-    return title === `Error: ${err.message}` && frames.every((frame) => STACK_FRAME.test(frame))
+    return title === `Error: ${err.message}` && frames.length > 0 && frames.every(isCleanFrame)
       ? err.message
       : 'has something else in the stack';
   }

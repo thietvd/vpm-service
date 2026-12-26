@@ -18,7 +18,12 @@ import { EmailTemplateService } from '../../src/modules/m5-tickets/email/email-t
 import { FileMailSource } from '../../src/modules/m5-tickets/email/file-mail-source.js';
 import { emailMessages, type EmailMessageRow } from '../../src/modules/m5-tickets/email/schema.js';
 import { captureOutput, unexpectedLogLines } from '../helpers/email-log.js';
-import { createEmailModule, MemoryEmlStore, MemoryQueue } from '../helpers/email-pipeline.js';
+import {
+  captureFakes,
+  createEmailModule,
+  MemoryEmlStore,
+  MemoryQueue,
+} from '../helpers/email-pipeline.js';
 import { insertTestCustomer, insertTestStation } from '../helpers/rbac.js';
 import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestDb, type TestDb } from '../helpers/test-db.js';
@@ -109,6 +114,22 @@ describe('70 sample mails through the whole pipeline', { timeout: 120_000 }, () 
         await awaitSensitiveDb('process a sample mail', processor.process(id));
       }
     });
+
+  /** All 70 mails again: 67 files are read, nothing else happens to the file store or the queue. */
+  const processAllAgain = async (ids: readonly number[]) => {
+    expect(new Set(ids).size).toBe(70);
+    const before = await captureFakes(testDb.db, store, queue);
+    expect([before.files.length, before.queued.length, before.jobs.length]).toEqual([67, 67, 67]);
+    await processAll(ids);
+    const after = await captureFakes(testDb.db, store, queue);
+    expect(after.gets - before.gets).toBe(67);
+    expect(after.puts - before.puts).toBe(0);
+    expectSafe(isDeepStrictEqual(after.files, before.files), 'a stored file has changed');
+    expectSafe(
+      isDeepStrictEqual([after.queued, after.jobs], [before.queued, before.jobs]),
+      'a job was created or removed',
+    );
+  };
 
   /** The three mails that `ingest` skipped: they have no file and no job. */
   const skippedRows = (all: readonly EmailMessageRow[]) =>
@@ -243,11 +264,7 @@ describe('70 sample mails through the whole pipeline', { timeout: 120_000 }, () 
 
   it('T08-02: processing all of them again changes nothing', async () => {
     expect(first.filter((row) => row.parsed?.repeat.repeat).length).toBe(2);
-    expect(queuedIds().length).toBe(67);
-    const reads = store.gets;
-    await processAll(first.map((row) => row.id));
-    expect(store.gets - reads).toBe(67);
-    expect(queuedIds().length).toBe(67);
+    await processAllAgain(first.map((row) => row.id));
     const fields = Object.keys(first[0]!) as (keyof EmailMessageRow)[];
     const again = await rows();
     expect(again.length).toBe(70);
@@ -272,11 +289,7 @@ describe('70 sample mails through the whole pipeline', { timeout: 120_000 }, () 
     ],
   ])('T08-03: %s gives the same result', async (_name, reorder) => {
     await resetRows();
-    const ids = reorder(ingested.map((row) => row.id));
-    expect(new Set(ids).size).toBe(70);
-    const reads = store.gets;
-    await processAll(ids);
-    expect([store.gets - reads, queuedIds().length]).toEqual([67, 67]);
+    await processAllAgain(reorder(ingested.map((row) => row.id)));
     const reordered = await rows();
     expect(reordered.length).toBe(70);
     expect(

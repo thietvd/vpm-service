@@ -7,6 +7,7 @@ import {
 } from '../../../../packages/shared/test/fixtures/email-template.js';
 import { ENV, type Env } from '../../src/config/env.js';
 import type { Db, DbHandle } from '../../src/db/client.js';
+import { extractRows } from '../../src/db/pg-utils.js';
 import { DB_HANDLE, DbModule } from '../../src/db/db.module.js';
 import { JOB_QUEUE, type JobQueue } from '../../src/jobs/job-queue.js';
 import { CoreModule } from '../../src/modules/m1-platform/core/core.module.js';
@@ -65,6 +66,17 @@ export class MemoryQueue implements JobQueue {
     }
     this.ids.push(emailId);
   }
+}
+
+/** What the two fakes hold now. The files are copied, so a later change of a byte shows as well. */
+export async function captureFakes(db: Db, store: MemoryEmlStore, queue: MemoryQueue) {
+  return {
+    gets: store.gets,
+    puts: store.puts,
+    files: [...store.stored].map(([key, eml]) => ({ key, eml: Buffer.from(eml) })),
+    queued: [...queue.ids],
+    jobs: extractRows(await db.execute(sql`SELECT email_id FROM test_job ORDER BY email_id`)),
+  };
 }
 
 /** Creates the `test_job` table and the module. Both fakes are read on each call. */

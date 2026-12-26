@@ -45,6 +45,7 @@ import {
 } from '../helpers/email-fixtures.js';
 import { errorCodeOf, unexpectedLogLines } from '../helpers/email-log.js';
 import {
+  captureFakes,
   createEmailModule,
   MemoryEmlStore,
   MemoryQueue,
@@ -244,19 +245,13 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
   const REPEATED = { repeat: true, same_problem: true };
   const ALONE = { repeat: false, same_problem: null };
 
-  const queuedJobs = async () =>
-    extractRows(await testDb.db.execute(sql`SELECT email_id FROM test_job ORDER BY email_id`));
-
-  const jobCount = async () => (await queuedJobs()).length;
+  const jobCount = async () =>
+    extractRows(await testDb.db.execute(sql`SELECT email_id FROM test_job`)).length;
 
   /** Everything a run can touch: every mail, the file store, the queue. */
   const captureState = async () => ({
     rows: await testDb.db.select().from(emailMessages).orderBy(asc(emailMessages.id)),
-    gets: store.gets,
-    puts: store.puts,
-    files: [...store.stored],
-    queued: [...queue.ids],
-    jobs: await queuedJobs(),
+    ...(await captureFakes(testDb.db, store, queue)),
   });
 
   /** `allowed` names the only things that may differ: mails by id, and reads of the file store. */
@@ -747,6 +742,7 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
     expect([row.state, row.retry_count, row.last_error]).toEqual(['MOI', 1, 'EML_READ_FAILED']);
     expect(row.processed_at).toBe(null);
 
+    expectSafe(unexpectedLogLines(logged) === 0, 'T08-13: the log may hold only ids and codes');
     logged = '';
     await markExhausted(id);
     expectSafe(logged === '', 'T08-13: giving up on a mail logs nothing');
@@ -845,6 +841,7 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
       );
       expect(code).toBe('PROCESS_FAILED');
       expectCleanLog(id, 'PROCESS_FAILED');
+      expectSafe(logged.includes('sqlstate=42P01)'), 'T08-15: the log must hold the SQLSTATE');
       expect(await failuresOf(id)).toEqual(['MOI', 1, 'PROCESS_FAILED']);
     });
 
@@ -1094,13 +1091,17 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
 
     it('T08-21: refused between the analysis and the lock', async () => {
       const id = await add('m1');
+      const { gets } = store;
       let refused: Awaited<ReturnType<typeof captureState>> | null = null;
       store.duringGet = async () => {
+        // Once: a second read must not move the reference state.
+        store.duringGet = null;
         await refuse(id);
         refused = await captureState();
       };
       await processMail(id);
       expect(refused !== null).toBe(true);
+      expect(store.gets - gets).toBe(1);
       await expectSameState(refused!);
     });
 
