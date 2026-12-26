@@ -117,7 +117,7 @@ Trong hộp thư vận hành thực tế, các thư trả lời/chuyển tiếp 
 4. **Chống vòng lặp (áp dụng chung trên header cho toàn hộp thư, không phụ thuộc bước khớp thiết bị để đọc `equipment.distributor`):**
    - Bỏ qua thư từ chính địa chỉ gửi của hệ thống VPM (kiểm trước mục 3) và thư tự động trả lời (header `Auto-Submitted` khác `no`, có `X-Autoreply`) → `BO_QUA` (`VONG_LAP`).
    - Bỏ qua thư từ địa chỉ gửi của iService (`VN.iService@grgbanking.com`, không phân biệt hoa thường; → `BO_QUA`, lý do `NGUOI_GUI_LA` / `NON_TMS_SENDER`) và thư có tiêu đề chứa mẫu `In Progress T\d{12}` hoặc `Đang xử lý T\d{12}` (→ `BO_QUA`, lý do `VONG_LAP`; mục đích nghiệp vụ là bảo vệ nhóm máy GRG khi chạy song song, áp dụng trực tiếp ở tầng header cho toàn hộp thư vì tiêu đề thư gốc TMS không chứa mã `T\d{12}`; căn cứ: CC-03, CC-13).
-5. **Xác thực người gửi:** đọc header `Authentication-Results` (SPF, DKIM, DMARC) và lưu lại; thư có nhiều header này thì chỉ dùng **header trên cùng**, do máy chủ nhận thư thêm vào sau cùng (các header dưới có thể do người gửi tự đặt). Thư gốc từ TMS đều đạt SPF, DKIM (`d=tpb.com.vn`) và DMARC (căn cứ: CC-03, CC-19). **Tạm theo mặc định cấu hình được (đặc tả 16.1 dòng 31):** **bật chặn thư không đạt DMARC** (kết quả `dmarc` khác `pass`, kể cả không có kết quả DMARC) bằng cách đưa vào hàng đợi tay với lý do `XAC_THUC_THAT_BAI` (không xóa thư); có cấu hình chuyển về chỉ ghi cảnh báo khi cần. *(Lưu ý: tên miền gửi thư riêng của VPM cần được IT VPM cấu hình đầy đủ SPF, DKIM, DMARC trước khi bật gửi thư báo trạng thái ra ngoài để tránh rơi vào Spam, xem §15 và §17; căn cứ: CC-13.)*
+5. **Xác thực người gửi:** đọc header `Authentication-Results` (SPF, DKIM, DMARC) và lưu lại; thư có nhiều header này thì chỉ dùng **header trên cùng**, do máy chủ nhận thư thêm vào sau cùng (các header dưới có thể do người gửi tự đặt). Trong header đó cũng có phần người gửi đặt được (chú thích, `smtp.mailfrom`), nên chỉ nhận `dmarc=` ở đầu mỗi mệnh đề, sau khi bỏ chú thích và chuỗi trong dấu ngoặc kép. Địa chỉ người gửi lấy từ địa chỉ thật của `From`, không lấy từ tên hiển thị; không có đúng một header `From` với đúng một địa chỉ thì coi là người gửi lạ. Thư gốc từ TMS đều đạt SPF, DKIM (`d=tpb.com.vn`) và DMARC (căn cứ: CC-03, CC-19). **Tạm theo mặc định cấu hình được (đặc tả 16.1 dòng 31):** **bật chặn thư không đạt DMARC** (kết quả `dmarc` khác `pass`, kể cả không có kết quả DMARC) bằng cách đưa vào hàng đợi tay với lý do `XAC_THUC_THAT_BAI` (không xóa thư); có cấu hình chuyển về chỉ ghi cảnh báo khi cần. *(Lưu ý: tên miền gửi thư riêng của VPM cần được IT VPM cấu hình đầy đủ SPF, DKIM, DMARC trước khi bật gửi thư báo trạng thái ra ngoài để tránh rơi vào Spam, xem §15 và §17; căn cứ: CC-13.)*
 6. **Thứ tự kiểm** (mỗi thư chỉ ghi lý do khớp đầu tiên): `RE_FW` → địa chỉ gửi của hệ thống VPM (`VONG_LAP`) → ngoài danh sách cho phép (`NGUOI_GUI_LA`) → `Auto-Submitted`/`X-Autoreply`/mẫu tiêu đề iService (`VONG_LAP`) → DMARC (`XAC_THUC_THAT_BAI`). Vì vậy thư tự động trả lời từ người gửi lạ mang lý do `NGUOI_GUI_LA`, không phải `VONG_LAP`; cả hai đều là `BO_QUA`.
 7. **Tệp đính kèm:** thư gốc TMS không có tệp đính kèm (căn cứ: CC-03); vẫn giữ quy tắc chỉ lưu, không mở hay chạy nếu phát sinh sau này.
 
@@ -132,8 +132,7 @@ Trong hộp thư vận hành thực tế, các thư trả lời/chuyển tiếp 
   "id": "tpbank-tms",
   "version": 1,
   "mode": "CHAY_THU",
-  "condition": { "sender": ["support.vhml@tpb.com.vn"] },
-  "subject_hint_regex": "\\bKPSC\\b",
+  "condition": { "sender": ["support.vhml@tpb.com.vn"], "subject_hint_regex": "\\bKPSC\\b" },
   "fields": {
     "terminal_no":       { "source": "html_table", "column": "ATM ID", "regex": "^(\\d{8})$", "group": 1 },
     "reference_no":      { "source": "html_table", "column": "Reference number", "regex": "\\b([A-Z]{1,4}\\d{10,16})\\b", "group": 1 },
@@ -151,6 +150,8 @@ Trong hộp thư vận hành thực tế, các thư trả lời/chuyển tiếp 
   "defaults": { "ticket_type": "Corrective Maintenance", "fault_level": "Normal", "status": "NEW", "source": "EMAIL" }
 }
 ```
+
+Phần cấu hình được là người gửi, mẫu tiêu đề, tên 9 cột, mẫu tìm mã máy và mã sự cố, danh sách bước TMS, chặn DMARC và cửa sổ lặp. Bốn trường `fault_name`, `intro_fault_name`, `fault_category`, `events` cùng luật `tower_v1` nằm trong mã, chưa cấu hình được ở GĐ2. `atm_name` (cột `ATM NAME`) cũng là một trường của mẫu.
 
 Khóa JSON dùng cùng tên với cột của bảng `email_template` và bảng `ticket` ở đặc tả (`condition`, `fields`, `defaults`, `fault_start_time`, `reference_no`…). Danh sách loại lỗi cần điều phối viên duyệt (D10) **không** lưu trong `email_template` mà lưu duy nhất tại `customer_config.d10_review_rules` của khách hàng (mục 6.4 đặc tả) dạng mảng đối tượng `{ "match": "prefix" | "contains", "pattern": "..." }` không phân biệt hoa thường.
 - **Trích theo ô bảng HTML (`html_table`):** toàn bộ trường chính trích từ bảng 9 cột trong thân thư; các thư cảnh báo thiết bị có `KPSC` trên tiêu đề nhưng không có bảng 9 cột đi vào hàng đợi tay `KHONG_KHOP_MAU` (căn cứ: CC-03). Tiêu đề thư chỉ dùng để đối chiếu (`subject_ok`), không dùng để chọn mẫu, **không dùng đuôi tiêu đề làm trạng thái** và không dùng để bóc trường chính (căn cứ: CC-06, CC-14).
@@ -201,6 +202,7 @@ Lõi `packages/email-parser` (đợt 1.1, rà ngày 25/12/2026 ở commit `68a96
 | `BO_TRUNG` | Gửi lại, không đổi | `TRUNG` |
 | `TMS_ARRIVED`, `TMS_PENDING_ARRIVAL`, `DONG_TMS` | Bước TMS, đã có ticket | `DA_CAP_NHAT_TICKET` |
 | `TMS_KHONG_KHOP` | Bước TMS, chưa có ticket | `TMS_KHONG_KHOP` |
+| `GAN_CHO` (thêm ở GĐ2) | Thư đến sau khi thư giao đầu còn chờ (§10.1) | Gắn chờ theo thư giao đầu |
 | `KHONG_KHOP_MAU`, `BUOC_TMS_LA`, `THIEU_TRUONG_BAT_BUOC` | Không xử lý tự động được; kiểm theo đúng thứ tự này | `HANG_DOI_TAY`, lý do cùng tên |
 
 Ở `CHAY_THU`, thư xử lý được (sáu hàng đầu của bảng; thư giao phải khớp đúng một thiết bị theo §7) giữ `DA_PHAN_TICH` và chỉ ghi nhánh vào `parsed` (§10). Hàng cuối của bảng và thư giao không khớp hoặc khớp nhiều thiết bị, kể cả thư D10, vẫn vào `HANG_DOI_TAY`.
@@ -443,6 +445,106 @@ Tên bảng và cột theo mục 6 của [đặc tả hệ thống](../dac-ta-he
 `source` (`EMAIL` với ticket từ thư), `email_message_id`, `reference_no` (mã sự cố, duy nhất theo khách hàng), `fault_start_time` (ô `Start Date` trong thư gốc), `call_in_time`, `tower` (`LEFT` | `RIGHT`), `tower_note` (phần ghi chú dư từ ô `Tower`), `tower_inferred` (bool, `true` khi suy luận từ `tower_v1`), `tms_step_raw` (nguyên văn ô `Step` mới nhất từ TMS), `tms_arrived_at` (`email_message.received_at` — `internalDate` Gmail của thư `Arrived` đầu tiên từ TMS), `tms_pending_arrival_at` (`email_message.received_at` của thư `Pending Arrival` đầu tiên từ TMS), `tms_closed_at` (`email_message.received_at` của thư `Close` đầu tiên từ TMS, giống quy ước `call_in_time`), `tms_resend_count` (số lần TMS gửi lại cùng mã INC có thay đổi), `tms_resend_pending_email_id` (thư chờ quyết, §9.1), `tms_close_ignored` (bool, §9.1, §9.2), `fault_description_original` (bản lúc tạo, chỉ đọc), `template_id`, `template_version`, bản sao cam kết SLA `sla_level_id`, `commit_response_hours`, `commit_handling_hours`, `commit_tat_hours` (D49; trống khi máy chưa có mức SLA, D56), `dup_flags` (tập hợp, có thể chứa `MAY_DANG_CO_TICKET_MO`, `CANH_BAO_LAP`; rỗng nếu không nghi trùng), `related_ticket_id`.
 
 Một ticket có thể gắn nhiều thư: thư đã tạo ticket (`ticket.email_message_id`) và các thư theo vòng đời INC gắn vào sau (thư gửi lại cập nhật, thư `Arrived`, `Pending Arrival`, `Close`, hoặc thư bỏ trùng thật qua `email_message.ticket_id`, tạo thành chuỗi sự kiện TMS theo ticket mà không cần thêm bảng mới).
+
+### 12.1 Cột kỹ thuật và ràng buộc (GĐ2)
+
+Cột thêm ngoài đặc tả 6.6, cần cho lọc, khóa và phân quyền:
+
+| Bảng | Cột | Dùng để |
+|---|---|---|
+| `email_message` | `customer_id` | Khách hàng của mẫu; trống khi thư `BO_QUA` vì không có mẫu |
+| | `reference_no`, `step`, `lifecycle` | Bản sao từ `parsed` để tìm chuỗi INC và lọc theo nhánh dự kiến, gồm danh sách "Thư TMS không khớp ticket" khi `CHAY_THU` (`lifecycle = TMS_KHONG_KHOP`) |
+| | `head_email_id` | Thư giao đầu của chuỗi INC; trống khi chưa có thư giao |
+| | `equipment_id`, `fault_start_time` | Máy đã khớp và thời điểm lỗi, dùng cho cảnh báo lặp và phạm vi trạm |
+| | `created_at`, `updated_at` | |
+| `email_template` | `code`, `name` | Mã mẫu (`tpbank-tms`) và tên hiển thị |
+| | `options` | `{ require_dmarc_pass, repeat_window_hours }` |
+| | `created_at/by`, `updated_at/by` | |
+
+- `ticket_id` thêm ở GĐ3 cùng bảng `ticket`, vì cần khóa ngoại.
+- `gmail_message_id` giữ mã thư của nguồn. Nguồn khác Gmail thêm tiền tố: `imap:<uidvalidity>:<uid>`, `file:<tên tệp>`.
+- **Trạm của thư không lưu trên thư.** Lấy trạm hiện tại của `equipment_id`, để máy chuyển trạm thì thư theo trạm mới.
+- **Ai thấy thư nào** (chủ dự án chốt 25/12/2026): `ADMIN` thấy hết; `COORD` thấy thư đã khớp máy thuộc phạm vi trạm của mình (tính cả trạm con, hoặc "Tất cả trạm") và mọi thư chưa khớp máy.
+- **Phiên bản mẫu:** một dòng cho mỗi mẫu, `version` tăng mỗi lần sửa; nội dung cũ xem ở `audit_log`. Thư ghi `template_id` và `template_version` đã dùng.
+
+### 12.2 Nội dung `parsed`
+
+Khóa theo tên đặc tả. `v` là phiên bản cấu trúc.
+
+```ts
+interface ParsedEmailV1 {
+  v: 1;
+  subject_ok: boolean;
+  email_type: 'TU_DONG' | 'NGUOI_NHAP';
+  has_field_table: boolean;
+  terminal_no: string | null;
+  reference_no: string | null;
+  atm_name: { machine_type: string; location_tag: string };
+  address: string;
+  step: string;                     // dòng cuối khác rỗng, kể cả giá trị lạ
+  step_valid: boolean;
+  tms_step_raw: string;
+  fault_start_time: string | null;  // ISO 8601, +07:00
+  problem_lines: string[];
+  fault_description: string;        // problem_lines nối bằng "\n"
+  fault_name: string;
+  intro_text: string;
+  intro_fault_name: string;
+  fault_category: string | null;
+  events: string[][][];             // bảng → dòng → ô
+  tower: { tower: 'LEFT' | 'RIGHT'; tower_note: string | null; tower_inferred: boolean; tower_key: string };
+  contacts: { raw: string; name: string; phone: string | null; email: string | null }[];
+  is_review_fault: boolean;         // D10
+  match: {
+    result: 'TIM_THAY' | 'KHONG_CON_SU_DUNG' | 'KHONG_TIM_THAY' | 'NHIEU_KET_QUA';
+    no_type: 2;
+    reason: 'KHONG_TIM_THAY_THIET_BI' | 'NHIEU_THIET_BI' | 'KHAC_KHACH_HANG' | null;
+  } | null;                         // null: không phải thư giao, hoặc thiếu ATM ID
+  enrich: {
+    equipment_id: number; station_id: number; branch_id: number | null;
+    equipment_type: string | null; equipment_line: string | null; sla_level_id: number | null;
+    contact: { source: 'EMAIL' | 'DANH_BA'; name: string; phone: string } | null;
+  } | null;                         // chỉ có khi khớp đúng máy (match.reason = null)
+  warning_flags: ('MAY_KHONG_CON_SU_DUNG' | 'THIEU_LIEN_HE' | 'THIEU_MUC_SLA' | 'THIEU_CHI_NHANH')[];
+  after_close: boolean;             // thư giao có header_date sau một thư Close đã nhận
+  repeat: { repeat: boolean; same_problem: boolean | null };
+}
+```
+
+### 12.3 Đường đi của một thư (GĐ2)
+
+**Thu nhận** chạy cho từng thư của nguồn, gọi lại bao nhiêu lần cũng được:
+
+| Tình huống | Việc làm | Kết quả |
+|---|---|---|
+| Đã có `gmail_message_id`, trạng thái khác `LOI` hoặc đã có `eml_path` | Không ghi gì | `DA_CO` |
+| Lọc nguồn ra `BO_QUA` | Ghi dòng thư từ header, không tải thân thư | `BO_QUA` |
+| Qua bộ lọc, hoặc không đạt DMARC; đã có thư khác cùng `customer_id` và `rfc_message_id`, đạt DMARC, đã lưu `.eml` và không phải `BO_QUA` | Không ghi gì, chỉ ghi log `email_message.id` của thư đã có. Thư này đang có dòng `LOI` chưa lưu được tệp thì xóa dòng đó | `TRUNG_RFC` |
+| Như trên, chưa có thư trùng | Tải, mã hóa, lưu `.eml`; rồi trong một giao dịch ghi dòng `MOI` và một việc `email.process` | `DA_LUU` |
+| Như trên, mẫu đang `OFF` | Lưu `.eml`, ghi dòng `MOI`, không tạo việc | `DA_LUU` |
+| Tải hoặc lưu `.eml` lỗi | Ghi dòng `LOI`, `last_error`, tăng `retry_count` | `LOI`; lần quét sau làm lại từ đầu |
+
+**Xử lý** (`email.process`), chạy lại bao nhiêu lần cũng ra cùng kết quả:
+
+1. Mẫu đang `OFF` thì dừng, giữ `MOI`, không đọc kho tệp. Còn lại: đọc và phân tích `.eml` ngoài giao dịch.
+2. Mở giao dịch, giữ khóa theo khách hàng, kiểm lại `OFF`. Lọc ra `BO_QUA` (mẫu đã đổi sau khi lưu thư) thì xóa kết quả cũ của thư, rồi vẫn làm bước 4, 5 cho chuỗi và máy cũ.
+3. Thư giao: khớp máy, làm giàu, tính cờ.
+4. Đọc mọi thư cùng `(customer_id, reference_no)`, **chạy lại cả chuỗi** theo giờ nhận, ghi lại những thư có kết quả đổi. Làm cho cả mã cũ và mã mới của thư. Thư giao khác trong chuỗi đang khớp máy không thành thì khớp lại. Vì vậy thứ tự xử lý không ảnh hưởng kết quả.
+5. Tính lại cảnh báo lặp quanh mọi thư vừa đổi, theo cả giá trị cũ và mới.
+
+Khóa theo khách hàng khiến thư của một khách hàng xử lý lần lượt; đủ cho lượng thư hiện tại và tránh khóa chết.
+
+**Trạng thái cuối ở `CHAY_THU`**, xét từ trên xuống, dừng ở dòng khớp đầu tiên:
+
+| # | Điều kiện | `state` | `reason` |
+|---|---|---|---|
+| 1 | Không đạt DMARC khi mẫu bật chặn | `HANG_DOI_TAY` | `XAC_THUC_THAT_BAI`; vẫn phân tích để gợi ý trường, không tham gia chuỗi INC |
+| 2 | Nhánh `GAN_CHO` | `DA_PHAN_TICH` | – |
+| 3 | `KHONG_KHOP_MAU`, `BUOC_TMS_LA`, `THIEU_TRUONG_BAT_BUOC` | `HANG_DOI_TAY` | cùng tên |
+| 4 | Thư giao khớp máy không thành | `HANG_DOI_TAY` | theo §7 |
+| 5 | Còn lại, gồm D10 | `DA_PHAN_TICH` | – |
+
+**Khi lỗi:** mỗi lần chạy hỏng tăng `retry_count` và ghi mã lỗi vào `last_error`. Hết số lần thử thì thư sang `HANG_DOI_TAY`, `LOI_HE_THONG`; mẫu đang `OFF` thì giữ `MOI`. `last_error` chỉ chứa mã lỗi, không chứa nội dung thư.
 
 **Nhật ký thao tác trên hàng đợi và thay đổi mẫu** — dùng `audit_log`.
 

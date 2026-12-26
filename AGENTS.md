@@ -26,6 +26,7 @@ Hệ thống quản lý dịch vụ bảo trì thiết bị ngân hàng (ATM/VTM
 - **Thư viện: tra cái có sẵn trước khi viết mới.** Khi lập kế hoạch (`docs/plans/`) cho phần logic dùng chung hoặc bài toán phổ biến (đọc thư, tính giờ làm việc và ngày lễ, Excel, PDF, chữ ký, ngoại tuyến của PWA…), trưởng nhóm tra thư viện hoặc mã nguồn mở đã làm việc đó (trên npm, GitHub hoặc qua Context7).
   - Kết quả ghi vào kế hoạch: dùng gì và vì sao, hoặc vì sao tự viết.
   - Ưu tiên cài gói thay vì chép mã. Chỉ thêm khi cần, ghi lý do trong PR. Gói hoặc mã chép phải còn bảo trì, không có lỗ hổng đã biết, giấy phép MIT/Apache/BSD; ưu tiên gói phổ biến. Buộc phải chép một đoạn thì giữ nguyên thông báo bản quyền và giấy phép ngay trong tệp mã, ghi nguồn trong PR.
+  - Kiểm ảnh hưởng đến hệ thống trước khi chọn: dung lượng thêm (tính cả gói kéo theo), phần tải thêm về trình duyệt và điện thoại, bộ nhớ, CPU, số kết nối CSDL, có phải chạy thêm tiến trình hay dịch vụ không. Ghi kết quả vào kế hoạch, phần nào chưa đo thì ghi rõ và giao task đo. Ảnh hưởng đáng kể thì nêu phương án nhẹ hơn và hỏi chủ dự án.
   - Khi tra không gửi dữ liệu, tên hay mã nội bộ của dự án ra ngoài (mục 5).
   - Worker không tự tìm thư viện mới và không tự thêm thư viện ngoài kế hoạch; vẫn được đọc tài liệu (kể cả qua Context7) của thư viện đã có trong kho hoặc trong kế hoạch. Thấy cần thư viện mới thì dừng và hỏi trưởng nhóm trước khi viết mã (ghi câu hỏi vào PR/issue, như mục 2), không tự viết rồi mới hỏi.
 
