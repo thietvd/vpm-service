@@ -61,6 +61,22 @@ describe('readEml', () => {
     expect(mail.html).toBe('');
   });
 
+  it.each([
+    ['not a date', 'Date: khong-phai-ngay', null],
+    ['a day that does not exist', 'Date: 32 Dec 2026 10:00:00 +0700', null],
+    ['empty', 'Date: ', null],
+    ['no header', null, null],
+    ['valid', 'Date: Wed, 09 Dec 2026 10:00:00 +0700', '2026-12-09T03:00:00.000Z'],
+    ['with a comment', 'Date: Wed, 09 Dec 2026 10:00:00 +0700 (ICT)', '2026-12-09T03:00:00.000Z'],
+    ['folded', 'Date: Wed, 09 Dec 2026\r\n 10:00:00 +0700', '2026-12-09T03:00:00.000Z'],
+  ])('reads Date: %s (#225)', async (_name, header, expected) => {
+    const raw = Buffer.from(
+      ['From: sender@example.invalid', ...(header === null ? [] : [header]), '', 'x'].join('\r\n'),
+    );
+    const { headers } = await readEml(raw);
+    expect(headers.date?.toISOString() ?? null).toBe(expected);
+  });
+
   it('takes the first (topmost) Authentication-Results header when repeated', async () => {
     const raw = Buffer.from(
       [
