@@ -21,7 +21,7 @@ import { alias } from 'drizzle-orm/pg-core';
 import { ApiError } from '../../../common/errors.js';
 import { AppLogger } from '../../../common/mask-pii.js';
 import type { WriteCaller } from '../../../common/request-context.js';
-import { Slots } from '../../../common/slots.js';
+import { Slots, SlotsBusyError, type SlotLimits } from '../../../common/slots.js';
 import type { Db } from '../../../db/client.js';
 import { DB } from '../../../db/db.module.js';
 import { escapeLikePattern } from '../../../db/pg-utils.js';
@@ -41,7 +41,8 @@ const h = alias(emailMessages, 'h');
 
 /** Only the first part of a file is shown, but the store decrypts all of it. */
 const MAX_SOURCE_BYTES = 50_000_000;
-const MAX_SOURCES_AT_ONCE = 2;
+/** A file is held in memory several times over while it is read, decrypted and parsed. */
+const SOURCE_LIMITS: SlotLimits = { running: 2, waiting: 20, perKey: 3, waitMs: 15_000 };
 
 const REPROCESSABLE_STATES: ReadonlySet<EmailMessageRow['state']> = new Set<
   EmailMessageRow['state']
@@ -82,8 +83,8 @@ function allowedActions(mail: EmailMessageRow, template: EmailTemplateRow | null
 const notFound = () => new ApiError(404, 'NOT_FOUND', 'Email not found');
 
 /**
- * What was looked up about the device (its station, a contact from the directory) is only for someone
- * who may see both the station of the device now and the one it had at that time.
+ * What was looked up about the device (whether it is in use, its station, a contact from the directory)
+ * is only for someone who may see both the station of the device now and the one it had at that time.
  */
 function visibleParsed(
   parsed: ParsedEmailV1 | null,
@@ -97,7 +98,7 @@ function visibleParsed(
   const device = devices.get(equipmentId);
   return device && inScope(scope, device.station.id) && inScope(scope, stationId)
     ? parsed
-    : { ...parsed, enrich: null, warning_flags: [] };
+    : { ...parsed, match: null, enrich: null, warning_flags: [] };
 }
 
 function manualOf(
@@ -133,8 +134,8 @@ function manualOf(
 @Injectable()
 export class EmailQueryService {
   private readonly logger = new AppLogger('EmailQueryService');
-  /** A file is held in memory several times over while it is read, decrypted and parsed. */
-  private readonly sourceSlots = new Slots(MAX_SOURCES_AT_ONCE);
+  /** By the id of the user. */
+  private readonly sourceSlots = new Slots<number>(SOURCE_LIMITS);
 
   constructor(
     @Inject(DB) private readonly db: Db,
@@ -182,6 +183,15 @@ export class EmailQueryService {
   }
 
   async getSource(id: number, caller: WriteCaller): Promise<EmailSourceDto> {
+    try {
+      // Waits first: the rights are checked as they are when the file is read.
+      return await this.sourceSlots.run(caller.userId, () => this.readSource(id, caller));
+    } catch (err) {
+      throw err instanceof SlotsBusyError ? this.sourceUnavailable(id) : err;
+    }
+  }
+
+  private async readSource(id: number, caller: WriteCaller): Promise<EmailSourceDto> {
     const { emlPath, template } = await this.inReadTx(caller, async (tx, scope) => {
       const mail = await this.requireVisible(id, scope, tx);
       return { emlPath: mail.eml_path, template: await this.templateOf(mail, tx) };
@@ -191,23 +201,12 @@ export class EmailQueryService {
     }
 
     // Outside the transaction: a connection must not wait for the file store.
-    return this.sourceSlots.run(() => this.readSource(id, emlPath, template));
-  }
-
-  private async readSource(
-    id: number,
-    emlPath: string,
-    template: EmailTemplateRow | null,
-  ): Promise<EmailSourceDto> {
     let body: Awaited<ReturnType<typeof readEmlBody>>;
     try {
       body = await readEmlBody(await this.emlStore.get(emlPath, { maxBytes: MAX_SOURCE_BYTES }));
     } catch {
       // The original error may hold the path or the mail.
-      this.logger.warn(
-        `Email source not available (email_message.id=${id}, code=EMAIL_SOURCE_UNAVAILABLE)`,
-      );
-      throw new ApiError(503, 'EMAIL_SOURCE_UNAVAILABLE', 'Email source is not available');
+      throw this.sourceUnavailable(id);
     }
 
     const fields = template?.fields ?? TPBANK_TMS_TEMPLATE.fields;
@@ -217,8 +216,17 @@ export class EmailQueryService {
         : mailBlocks(
             body.html,
             EMAIL_TEMPLATE_COLUMN_KEYS.map((key) => fields[key].column),
+            { isCut: body.truncated },
           );
     return { blocks, truncated: truncated || body.truncated };
+  }
+
+  /** The one answer and the one line in the log for every reason why a source cannot be read. */
+  private sourceUnavailable(id: number): ApiError {
+    this.logger.warn(
+      `Email source not available (email_message.id=${id}, code=EMAIL_SOURCE_UNAVAILABLE)`,
+    );
+    return new ApiError(503, 'EMAIL_SOURCE_UNAVAILABLE', 'Email source is not available');
   }
 
   async requireVisible(id: number, scope: UserScope, tx: Db): Promise<EmailMessageRow> {

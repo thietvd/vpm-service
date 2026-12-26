@@ -1,14 +1,17 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { TestingModule } from '@nestjs/testing';
 import type { EmailDetailDto, ParsedEmailV1 } from '@vpm/shared';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { tmsTemplateDefinition } from '../../../../packages/shared/test/fixtures/email-template.js';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
+import { createDeferred } from '../../../web/test/helpers/deferred.js';
 import { ApiError } from '../../src/common/errors.js';
+import { Slots } from '../../src/common/slots.js';
 import { ENV, type Env } from '../../src/config/env.js';
 import { ScopeService } from '../../src/modules/m1-platform/core/scope.service.js';
+import { rolePermissions, roles } from '../../src/modules/m1-platform/schema.js';
 import { equipment } from '../../src/modules/m3-equipment/schema.js';
 import { EmailIngestService } from '../../src/modules/m5-tickets/email/email-ingest.service.js';
 import { EmailProcessService } from '../../src/modules/m5-tickets/email/email-process.service.js';
@@ -117,6 +120,8 @@ describe('What the detail of a mail does not show (#229)', { timeout: 60_000 }, 
       ({
         v: 1,
         terminal_no: '00900001',
+        // Tells that the device was no longer in use at its station.
+        match: { result: 'KHONG_CON_SU_DUNG', no_type: 2, reason: null },
         enrich: {
           equipment_id: mails.devices[device],
           station_id: mails.stations[station],
@@ -201,11 +206,15 @@ describe('What the detail of a mail does not show (#229)', { timeout: 60_000 }, 
           expectSafe(
             isDeepStrictEqual(
               mail.parsed,
-              isShown ? parsed : { ...parsed, enrich: null, warning_flags: [] },
+              isShown ? parsed : { ...parsed, match: null, enrich: null, warning_flags: [] },
             ),
             'the parsed content is different',
           );
           expectSafe(text.includes(DIRECTORY.name) === isShown, 'the contact is not as expected');
+          expectSafe(
+            text.includes('KHONG_CON_SU_DUNG') === isShown,
+            'the state of the device is not as expected',
+          );
         }
         const { mail } = await read('all', id);
         expectSafe(isDeepStrictEqual(mail.parsed, parsed), '"all stations" must see everything');
@@ -250,17 +259,21 @@ describe('What the detail of a mail does not show (#229)', { timeout: 60_000 }, 
     const service = app.get(EmailQueryService, { strict: false });
     const scope = await app.get(ScopeService, { strict: false }).forUser(viewers.get('a')!.id, db);
     const id = await addMail({ state: 'DA_PHAN_TICH', equipment_id: mails.devices.A1 });
-    const statusOf = async () => {
+    // The error itself is never printed, because it may hold a query with the mail.
+    const outcomeOf = async () => {
       try {
         await service.detailInTx(id, scope, db);
         return 'shown';
       } catch (err) {
-        return err instanceof ApiError
-          ? [err.status, err.code, err.message].join(' ')
+        return err instanceof ApiError &&
+          err.status === 404 &&
+          err.code === 'NOT_FOUND' &&
+          err.message === 'Email not found'
+          ? 'not found'
           : 'another error';
       }
     };
-    expect(await statusOf()).toBe('shown');
+    expect(await outcomeOf()).toBe('shown');
 
     const requireVisible = service.requireVisible.bind(service);
     const spy = vi.spyOn(service, 'requireVisible').mockImplementation(async (...args) => {
@@ -269,12 +282,83 @@ describe('What the detail of a mail does not show (#229)', { timeout: 60_000 }, 
       return mail;
     });
     try {
-      expect(await statusOf()).toBe('404 NOT_FOUND Email not found');
-      expect(spy).toHaveBeenCalledTimes(1);
+      expect(await outcomeOf()).toBe('not found');
+      expect(spy.mock.calls.length).toBe(1);
     } finally {
       spy.mockRestore();
       await moveDevice('A1', 'A1');
     }
+  });
+
+  describe('T02-19: GET /emails/{id}/source checks the rights after the wait', () => {
+    const addSource = async (key: string) => {
+      store.stored.set(key, Buffer.from('Content-Type: text/plain\r\n\r\nx'));
+      return addMail({
+        state: 'DA_PHAN_TICH',
+        equipment_id: mails.devices.A1,
+        eml_path: key,
+      });
+    };
+    const sourceStatus = async (viewer: Viewer, id: number) =>
+      (
+        await awaitSensitiveRequest(
+          'GET a source',
+          request(testApp.app.getHttpServer())
+            .get(`/api/v1/emails/${id}/source`)
+            .set('Cookie', viewers.get(viewer)!.cookie),
+        )
+      ).status;
+    const loseThePermission = async () => {
+      const [role] = await testApp.db.select().from(roles).where(eq(roles.code, 'COORD'));
+      const removed = await testApp.db
+        .delete(rolePermissions)
+        .where(
+          and(
+            eq(rolePermissions.role_id, role!.id),
+            eq(rolePermissions.permission, 'email.handle'),
+          ),
+        )
+        .returning();
+      return () => testApp.db.insert(rolePermissions).values(removed);
+    };
+    const leaveTheStation = async () => {
+      await moveDevice('A1', 'B');
+      return () => moveDevice('A1', 'A1');
+    };
+
+    it.each([
+      ['404 when the device left the station', leaveTheStation, 404],
+      ['403 when the permission is gone', loseThePermission, 403],
+    ])('%s', async (_name, change, status) => {
+      const [first, waiting] = [await addSource('eml/first'), await addSource('eml/waiting')];
+      const { promise: released, resolve: release } = createDeferred<void>();
+      const calls = vi.spyOn(Slots.prototype, 'run');
+      const gets = vi.spyOn(store, 'get');
+      const wasRead = (key: string) => gets.mock.calls.filter(([read]) => read === key).length;
+      store.duringGet = () => released;
+      let undo: (() => PromiseLike<unknown>) | undefined;
+      try {
+        const running = Promise.all([sourceStatus('all', first), sourceStatus('all', first)]);
+        await vi.waitFor(() => expect(wasRead('eml/first')).toBe(2), { timeout: 10_000 });
+        const answer = sourceStatus('a', waiting);
+        await vi.waitFor(() => expect(calls.mock.calls.length).toBe(3), { timeout: 10_000 });
+        undo = await change();
+        release();
+        expect(await answer).toBe(status);
+        expect(wasRead('eml/waiting')).toBe(0);
+        expect(await running).toEqual([200, 200]);
+
+        await undo();
+        undo = undefined;
+        expect(await sourceStatus('a', waiting)).toBe(200);
+      } finally {
+        release();
+        store.duringGet = null;
+        calls.mockRestore();
+        gets.mockRestore();
+        await undo?.();
+      }
+    });
   });
 
   describe('T02-18: a money table through the real analysis', () => {
@@ -306,8 +390,30 @@ describe('What the detail of a mail does not show (#229)', { timeout: 60_000 }, 
       await moduleRef.close();
     });
 
+    /** Sends the mail through the analysis; neither the detail nor the source may show the money. */
+    const analysed = async (name: string, opts: TmsMailOptions) => {
+      const { emailId } = await awaitSensitiveDb(
+        'ingest a mail',
+        moduleRef.get(EmailIngestService).ingest(tmsMailOf(`money ${name}`, opts)),
+      );
+      await awaitSensitiveDb('process a mail', moduleRef.get(EmailProcessService).process(emailId));
+      const { mail, text } = await read('all', emailId);
+      expectSafe(!text.includes(MONEY_MARKER), 'the money is in the detail');
+      const source = await awaitSensitiveRequest(
+        'GET a source',
+        request(testApp.app.getHttpServer())
+          .get(`/api/v1/emails/${emailId}/source`)
+          .set('Cookie', viewers.get('all')!.cookie),
+      );
+      expect(source.status).toBe(200);
+      expectSafe(!source.text.includes(MONEY_MARKER), 'the money is in the source');
+      expectSafe(mail.parsed !== null, 'the mail was not analysed');
+      return mail.parsed!;
+    };
+
     const eventsOf = (title: string, cell: string) =>
       `<table><tr>${title}</tr><tr><td>${cell}</td></tr></table>`;
+    const MONEY_ROW = `<tr><td>${MONEY_MARKER}</td></tr>`;
     it.each<[string, TmsMailOptions, number]>([
       ['nested in Problem', { problem: `Card reader${MONEY}` }, 0],
       ['nested in Contact', { contacts: [`N/A - N/A - N/A${MONEY}`] }, 0],
@@ -321,15 +427,54 @@ describe('What the detail of a mail does not show (#229)', { timeout: 60_000 }, 
         { after: eventsOf('<td>List Events</td><td>AMT</td>', MONEY_MARKER) },
         0,
       ],
+      [
+        'called "List Events" in a table that is not shown',
+        {
+          after: `<template>${eventsOf('<td>List Events</td>', MONEY_MARKER)}</template>`,
+        },
+        0,
+      ],
+      [
+        'called "List Events" in a row that is not shown',
+        {
+          after: `<table><template><tr><td>List Events</td></tr></template>${MONEY_ROW}</table>`,
+        },
+        0,
+      ],
+      [
+        'called "List Events" in a cell that is not shown',
+        { after: eventsOf('<noscript><td>List Events</td></noscript>', MONEY_MARKER) },
+        0,
+      ],
+      [
+        'called "List Events" in a text that is not shown',
+        { after: eventsOf('<td><template>List Events</template></td>', MONEY_MARKER) },
+        0,
+      ],
     ])('%s', async (name, opts, events) => {
-      const { emailId } = await awaitSensitiveDb(
-        'ingest a mail',
-        moduleRef.get(EmailIngestService).ingest(tmsMailOf(`money ${name}`, opts)),
+      const parsed = await analysed(name, opts);
+      expect([parsed.has_field_table, parsed.events.length]).toEqual([true, events]);
+    });
+
+    const htmlMail = (html: string): TmsMailOptions => ({
+      body: ['Content-Type: text/html; charset=utf-8', '', html],
+    });
+    it.each([
+      [
+        'in a layout table',
+        `<table><tr><td>Dear all</td></tr><tr><td>Máy đang lỗi Card Reader</td></tr></table>`,
+      ],
+      ['right before a table', `<p>Dear all</p>Máy đang lỗi Card Reader`],
+    ])('keeps an intro %s', async (name, html) => {
+      const { intro_text, intro_fault_name, fault_name } = await analysed(
+        `intro ${name}`,
+        htmlMail(html + MONEY),
       );
-      await awaitSensitiveDb('process a mail', moduleRef.get(EmailProcessService).process(emailId));
-      const { mail, text } = await read('all', emailId);
-      expect([mail.parsed?.has_field_table, mail.parsed?.events.length]).toEqual([true, events]);
-      expectSafe(!text.includes(MONEY_MARKER), 'the money is in the answer');
+      expectSafe(intro_text === 'Máy đang lỗi Card Reader', 'the intro is different');
+      expectSafe(
+        intro_fault_name === 'Card Reader' && fault_name === 'Card Reader',
+        'the name of the fault is different',
+      );
     });
   });
 });

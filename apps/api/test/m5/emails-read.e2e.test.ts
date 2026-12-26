@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from 'node:util';
-import { EML_VIEW_MAX_BYTES } from '@vpm/email-parser';
 import type {
   EmailDetailDto,
   EmailListItemDto,
@@ -9,10 +8,22 @@ import type {
   ParsedEmailV1,
 } from '@vpm/shared';
 import request from 'supertest';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type MockInstance,
+} from 'vitest';
 import { tmsTemplateDefinition } from '../../../../packages/shared/test/fixtures/email-template.js';
 import { expectExactIdSet, expectSafe } from '../../../web/e2e/helpers-core.js';
 import { createDeferred } from '../../../web/test/helpers/deferred.js';
+import { ApiError } from '../../src/common/errors.js';
+import { Slots } from '../../src/common/slots.js';
 import { equipment } from '../../src/modules/m3-equipment/schema.js';
 import { EmailQueryService } from '../../src/modules/m5-tickets/email/email-query.service.js';
 import { emailMessages, emailTemplates } from '../../src/modules/m5-tickets/email/schema.js';
@@ -75,12 +86,10 @@ describe('Reading mails through the API (#229)', { timeout: 60_000 }, () => {
     }
     return addMail(name, { eml_path: key, ...values });
   };
-  const get = (path: string) =>
+  const get = (path: string, user = viewer) =>
     awaitSensitiveRequest(
       'GET a mail',
-      request(testApp.app.getHttpServer())
-        .get(`/api/v1/emails${path}`)
-        .set('Cookie', viewer.cookie),
+      request(testApp.app.getHttpServer()).get(`/api/v1/emails${path}`).set('Cookie', user.cookie),
     );
   const read = async <T>(path: string) => {
     const res = await get(path);
@@ -473,33 +482,136 @@ describe('Reading mails through the API (#229)', { timeout: 60_000 }, () => {
       expect((await read<EmailSourceDto>(`/${id}/source`)).truncated).toBe(true);
     });
 
-    it('T02-19: reads two mails at a time; the others wait', async () => {
-      const id = await addSource('slots', emlOf('text/plain', 'x'));
-      const releases: (() => void)[] = [];
-      store.duringGet = () => {
-        const { promise, resolve } = createDeferred<void>();
-        releases.push(resolve);
-        return promise;
-      };
-      const service = testApp.app.get(EmailQueryService, { strict: false });
-      const requireVisible = vi.spyOn(service, 'requireVisible');
-      const answers = Promise.all([1, 2, 3].map(() => get(`/${id}/source`)));
-      try {
-        await vi.waitFor(() => expect(requireVisible).toHaveBeenCalledTimes(3), {
-          timeout: 10_000,
-        });
-        // PGlite has one connection, so this answer comes after the third transaction has ended.
-        await read<EmailDetailDto>(`/${id}`);
-        await vi.waitFor(() => expect(releases.length).toBeGreaterThanOrEqual(2));
-        expect(releases.length).toBe(2);
-        releases[0]!();
-        await vi.waitFor(() => expect(releases.length).toBe(3), { timeout: 10_000 });
-      } finally {
-        requireVisible.mockRestore();
+    describe('T02-19: two mails at a time', () => {
+      let id: number;
+      let releases: (() => void)[];
+      let calls: MockInstance<Slots<number>['run']>;
+      let service: EmailQueryService;
+
+      beforeAll(async () => {
+        id = await addSource('slots', emlOf('text/plain', 'x'));
+        service = testApp.app.get(EmailQueryService, { strict: false });
+      });
+      beforeEach(() => {
+        calls = vi.spyOn(Slots.prototype, 'run');
+        releases = [];
+        store.duringGet = () => {
+          const { promise, resolve } = createDeferred<void>();
+          releases.push(resolve);
+          return promise;
+        };
+      });
+      afterEach(() => {
+        vi.useRealTimers();
+        calls.mockRestore();
+        // Also after a timeout, or the next tests would wait for these places.
+        releaseAll();
+      });
+
+      const releaseAll = () => {
         store.duringGet = null;
         releases.forEach((release) => release());
-      }
-      expect((await answers).map(({ status }) => status)).toEqual([200, 200, 200]);
+      };
+      const until = (list: () => number, count: number) =>
+        vi.waitFor(() => expect(list()).toBe(count), { timeout: 10_000 });
+      /** Sends requests, and waits until two are reading and the others have asked for a place. */
+      const startRequests = async (count: number, user = viewer) => {
+        const before = calls.mock.calls.length;
+        const statuses = Promise.all(
+          Array.from({ length: count }, async () => (await get(`/${id}/source`, user)).status),
+        );
+        await until(() => calls.mock.calls.length, before + count);
+        await until(() => releases.length, 2);
+        return { statuses };
+      };
+      const isUnavailable = (code: string, message: string) =>
+        code === 'EMAIL_SOURCE_UNAVAILABLE' && message === 'Email source is not available';
+
+      it('the third waits before anything of it is read', async () => {
+        const visible = vi.spyOn(service, 'requireVisible');
+        const { statuses } = await startRequests(3);
+        try {
+          // PGlite has one connection: a third transaction would have ended before this one.
+          await read<EmailDetailDto>(`/${id}`);
+          const forDetail = 1;
+          expect([visible.mock.calls.length - forDetail, releases.length]).toEqual([2, 2]);
+          releases[0]!();
+          await until(() => releases.length, 3);
+        } finally {
+          visible.mockRestore();
+          releaseAll();
+        }
+        expect(await statuses).toEqual([200, 200, 200]);
+      });
+
+      it('one person has at most three; someone else may still wait', async () => {
+        const other = await createAndLoginUser(testApp.db, testApp.app.getHttpServer(), {
+          username: 'mailbox.reader.2',
+          roleCodes: ['COORD'],
+          all_stations: true,
+        });
+        const mine = await startRequests(3);
+        try {
+          let res: Awaited<ReturnType<typeof get>> | undefined;
+          const output = await captureOutput(async () => {
+            res = await get(`/${id}/source`);
+          });
+          expect(res?.status).toBe(503);
+          const { code, message } = res!.body as { code: string; message: string };
+          expectSafe(isUnavailable(code, message), 'not the fixed answer');
+          expectSafe(
+            output.includes(`email_message.id=${id}, code=EMAIL_SOURCE_UNAVAILABLE`) &&
+              unexpectedLogLines(output) === 0,
+            'not the fixed line in the log',
+          );
+          const theirs = await startRequests(1, other);
+          releaseAll();
+          expect([await mine.statuses, await theirs.statuses]).toEqual([[200, 200, 200], [200]]);
+        } finally {
+          releaseAll();
+        }
+        expect((await get(`/${id}/source`)).status).toBe(200);
+      });
+
+      it('twenty may wait, for 15 seconds', async () => {
+        const { statuses } = await startRequests(2);
+        const outcomes: string[] = [];
+        // Users that do not exist: their rights are checked only after the wait.
+        const ask = async (userId: number) => {
+          try {
+            await service.getSource(id, {
+              userId,
+              sessionId: 'x',
+              actor: { userId, source: 'WEB' },
+            });
+            outcomes.push('read');
+          } catch (err) {
+            outcomes.push(
+              err instanceof ApiError && err.status === 503 && isUnavailable(err.code, err.message)
+                ? 'unavailable'
+                : 'another error',
+            );
+          }
+        };
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+          const output = await captureOutput(async () => {
+            const waiting = Array.from({ length: 20 }, (_, i) => ask(1_000 + i));
+            await ask(2_000);
+            expect(outcomes).toEqual(['unavailable']);
+            await vi.advanceTimersByTimeAsync(14_999);
+            expect(outcomes.length).toBe(1);
+            await vi.advanceTimersByTimeAsync(1);
+            await Promise.all(waiting);
+          });
+          expect(outcomes).toEqual(Array.from({ length: 21 }, () => 'unavailable'));
+          expectSafe(unexpectedLogLines(output) === 0, 'the log may hold only id and code');
+        } finally {
+          vi.useRealTimers();
+          releaseAll();
+        }
+        expect(await statuses).toEqual([200, 200]);
+      });
     });
 
     it('T02-19: a failure gives its place back', async () => {
@@ -577,7 +689,7 @@ describe('Reading mails through the API (#229)', { timeout: 60_000 }, () => {
       const longFile = Buffer.concat([
         emlOf('multipart/mixed; boundary=b', '--b\r\nContent-Type: text/html\r\n\r\n<p>x</p>\r\n'),
         Buffer.from('--b\r\nContent-Disposition: attachment\r\n\r\n'),
-        Buffer.alloc(EML_VIEW_MAX_BYTES, `${'A'.repeat(76)}\r\n`),
+        Buffer.alloc(5_000_000, `${'A'.repeat(76)}\r\n`),
       ]);
       await expectSource(await addSource('long-file', longFile), {
         blocks: [{ kind: 'text', lines: ['x'] }],
@@ -585,6 +697,23 @@ describe('Reading mails through the API (#229)', { timeout: 60_000 }, () => {
       });
       const longText = await addSource('long-text', emlOf('text/plain', 'word '.repeat(50_000)));
       expect((await read<EmailSourceDto>(`/${longText}/source`)).truncated).toBe(true);
+    });
+
+    it('T02-10: a table is hidden when the end of its first row is past the limit of the file', async () => {
+      const start = emlOf(
+        'multipart/mixed; boundary=b',
+        '--b\r\nContent-Disposition: attachment\r\n\r\n',
+      );
+      const html = Buffer.from(
+        '\r\n--b\r\nContent-Type: text/html\r\n\r\n<table><tr><td>List Events</td>',
+      );
+      const attachment = Buffer.alloc(
+        5_000_000 - start.byteLength - html.byteLength,
+        `${'A'.repeat(76)}\r\n`,
+      );
+      const rest = Buffer.from('<td>AMT</td></tr><tr><td>1</td><td>2</td></tr></table>');
+      const id = await addSource('cut-row', Buffer.concat([start, attachment, html, rest]));
+      await expectSource(id, { blocks: [{ kind: 'hidden_table', row_count: 1 }], truncated: true });
     });
   });
 
