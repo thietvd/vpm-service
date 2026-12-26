@@ -383,6 +383,18 @@ describe('parseTableFields theo cấu hình mẫu', () => {
     expect(fields.referenceNo).toBeNull();
   });
 
+  it('T04-05c reads referenceNo with the regex and group of the template', () => {
+    const template = structuredClone(TPBANK_TMS_TEMPLATE.fields);
+    const html = buildFieldTableHtml({ 'Reference number': 'X123' });
+
+    template.reference_no.regex = '^(X?)';
+    expect(parseTableFields(html, template).referenceNo).toBe('X');
+
+    template.reference_no.regex = '^(X)(\\d+)$';
+    template.reference_no.group = 2;
+    expect(parseTableFields(html, template).referenceNo).toBe('123');
+  });
+
   it('T04-06 checks the step against the allowed list of the template', () => {
     const template = structuredClone(TPBANK_TMS_TEMPLATE.fields);
     template.step.allowed = template.step.allowed.filter((step) => step !== 'Arrived');

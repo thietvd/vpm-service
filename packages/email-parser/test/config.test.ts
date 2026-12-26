@@ -22,6 +22,7 @@ describe('parserConfigFrom', () => {
 
     template.condition.sender.push('other@example.com');
     systemSenders.push('second@example.com');
+    reviewRules[0]!.pattern = 'Changed';
     reviewRules.push({ match: 'contains', pattern: 'slow' });
     template.fields.step.allowed.pop();
 

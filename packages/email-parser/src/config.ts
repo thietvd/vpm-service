@@ -60,7 +60,7 @@ export function parserConfigFrom(
     systemSenders: [...opts.systemSenders],
     subjectRegex: new RegExp(template.condition.subject_hint_regex, 'u'),
     requireDmarcPass: template.options.require_dmarc_pass,
-    reviewRules: [...opts.reviewRules],
+    reviewRules: opts.reviewRules.map((rule) => ({ ...rule })),
     repeatWindowHours: template.options.repeat_window_hours,
     fields: structuredClone(template.fields),
   };
