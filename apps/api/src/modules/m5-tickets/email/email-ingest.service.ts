@@ -19,7 +19,7 @@ import { acquireAdvisoryXactLock, ADVISORY_LOCKS, getPgError } from '../../../db
 import { JOB_QUEUE, type JobQueue } from '../../../jobs/job-queue.js';
 import { EML_STORE, emlKeyOf, type EmlStore } from '../../../storage/eml-store.js';
 import { EmailTemplateService } from './email-template.service.js';
-import { storableDate, type SourceMail } from './mail-source.js';
+import { storableDate, storableText, type SourceMail } from './mail-source.js';
 import { emailMessages, type EmailTemplateRow } from './schema.js';
 
 export interface IngestResult {
@@ -72,19 +72,17 @@ type OutcomeValues = Pick<EmailValues, 'state'> &
 
 const SQLSTATE_RE = /^[0-9A-Z]{5}$/;
 
+/** The SQLSTATE of a database error, `UNKNOWN` for any other error or code. */
+export function loggableSqlState(err: unknown): string {
+  const code = getPgError(err)?.code ?? '';
+  return SQLSTATE_RE.test(code) ? code : 'UNKNOWN';
+}
+
 /** RFC 5322 line limit. The index on this column rejects a value of about 2,700 bytes or more. */
 const MAX_MESSAGE_ID_BYTES = 998;
 
 /** `email_message` still waits for its first successful download. */
 const IS_UNSTORED_FAILURE = and(eq(emailMessages.state, 'LOI'), isNull(emailMessages.eml_path));
-
-/**
- * PostgreSQL rejects NUL in `text`. Anyone can send such a subject, and a message that can never be
- * written would be retried forever.
- */
-function storableText(value: string): string {
-  return value.replaceAll('\0', '').toWellFormed();
-}
 
 /**
  * The value decides which message is a copy of another, so one that cannot be stored as it is
@@ -120,8 +118,7 @@ export class EmailIngestService {
     try {
       result = await this.run(mail);
     } catch (err) {
-      const code = getPgError(err)?.code ?? '';
-      this.logger.error(`Email ingest failed (code=${SQLSTATE_RE.test(code) ? code : 'UNKNOWN'})`);
+      this.logger.error(`Email ingest failed (code=${loggableSqlState(err)})`);
       throw new EmailIngestError();
     }
     if (result.outcome === 'TRUNG_RFC') {

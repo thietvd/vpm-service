@@ -7,6 +7,8 @@ import { AppLogger, sanitizeForLog } from './common/mask-pii.js';
 import type { DbHandle } from './db/client.js';
 import { DB_HANDLE } from './db/db.module.js';
 import { BossService } from './jobs/boss.service.js';
+import { QUEUES } from './jobs/job-queue.js';
+import { EmailProcessService } from './modules/m5-tickets/email/email-process.service.js';
 import { WorkerModule } from './worker.module.js';
 
 const DEFAULT_MIGRATION_TIMEOUT_MS = 60_000;
@@ -244,6 +246,13 @@ export async function bootstrapWorker(
     }
 
     await boss.start();
+    if (boss.stopSignal.aborted) {
+      return null;
+    }
+
+    const emails = app.get(EmailProcessService);
+    await boss.work(QUEUES.EMAIL_PROCESS, ({ email_id }) => emails.process(email_id));
+    await boss.work(QUEUES.EMAIL_PROCESS_DEAD, ({ email_id }) => emails.markExhausted(email_id));
     if (boss.stopSignal.aborted) {
       return null;
     }

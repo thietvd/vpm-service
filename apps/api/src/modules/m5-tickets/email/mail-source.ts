@@ -18,3 +18,11 @@ export function storableDate(value: Date | null): Date | null {
   const year = value?.getUTCFullYear() ?? 0;
   return year >= 1 && year <= 9999 ? value : null;
 }
+
+/**
+ * PostgreSQL rejects NUL in `text`, and NUL and lone surrogates in `jsonb`. Anyone can send them, and
+ * a message that can never be written would be retried forever.
+ */
+export function storableText(value: string): string {
+  return value.replaceAll('\0', '').toWellFormed();
+}

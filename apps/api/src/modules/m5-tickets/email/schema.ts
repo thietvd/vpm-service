@@ -25,6 +25,7 @@ import {
 } from 'drizzle-orm/pg-core';
 import { customers } from '../../m2-customers/schema.js';
 import { equipment } from '../../m3-equipment/schema.js';
+import type { ParsedEmailV1 } from './parsed-email.js';
 
 export const emailTemplates = pgTable(
   'email_template',
@@ -89,7 +90,7 @@ export const emailMessages = pgTable(
     head_email_id: integer('head_email_id').references((): AnyPgColumn => emailMessages.id),
     equipment_id: integer('equipment_id').references(() => equipment.id),
     fault_start_time: timestamp('fault_start_time', { withTimezone: true }),
-    parsed: jsonb('parsed').$type<Record<string, unknown>>(),
+    parsed: jsonb('parsed').$type<ParsedEmailV1>(),
     retry_count: integer('retry_count').notNull().default(0),
     last_error: text('last_error').$type<EmailLastError>(),
     processed_at: timestamp('processed_at', { withTimezone: true }),
@@ -136,3 +137,4 @@ export const emailMessages = pgTable(
 );
 
 export type EmailTemplateRow = typeof emailTemplates.$inferSelect;
+export type EmailMessageRow = typeof emailMessages.$inferSelect;
