@@ -1,7 +1,7 @@
 import { createServer, type IncomingHttpHeaders, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { isDeepStrictEqual } from 'node:util';
-import { S3Client, type S3ClientConfig } from '@aws-sdk/client-s3';
+import { type S3ClientConfig } from '@aws-sdk/client-s3';
 import { afterEach, describe, it, vi } from 'vitest';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { EmlStoreError } from '../../src/storage/eml-store.js';
