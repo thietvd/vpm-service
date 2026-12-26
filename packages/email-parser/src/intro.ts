@@ -1,3 +1,4 @@
+import { visibleLines } from './html.js';
 import type { IntroForm, IntroResult } from './types.js';
 
 const DEAR_PREFIX_REGEX = /^dear/i;
@@ -18,6 +19,19 @@ function extractFaultCategory(introText: string): string | null {
   }
   const cleaned = collapseWhitespace(match[1]);
   return cleaned.length > 0 ? cleaned : null;
+}
+
+const isKnownIntro = (line: string): boolean =>
+  INTRO_FORM_C_REGEX.test(line) || INTRO_GENERAL_REGEX.test(line);
+
+/**
+ * The lines of a mail that may be its intro. A line in a table must be a whole known intro, as in a
+ * mail inside a layout table: any other table can hold an amount of money, which must not come out.
+ */
+export function introLines(html: string): string[] {
+  return visibleLines(html)
+    .filter(({ text, isInTable }) => !isInTable || isKnownIntro(collapseWhitespace(text)))
+    .map(({ text }) => text);
 }
 
 export function parseIntro(lines: string[]): IntroResult {
@@ -42,17 +56,19 @@ export function parseIntro(lines: string[]): IntroResult {
     };
   }
 
-  const faultCategory = extractFaultCategory(introText);
+  // With single spaces: the patterns take seconds on a line with thousands of them.
+  const line = collapseWhitespace(introText);
+  const faultCategory = extractFaultCategory(line);
 
   let introForm: IntroForm | null = null;
   let rawFault = '';
 
-  const formCMatch = INTRO_FORM_C_REGEX.exec(introText);
+  const formCMatch = INTRO_FORM_C_REGEX.exec(line);
   if (formCMatch?.[1]) {
     introForm = 'c';
     rawFault = formCMatch[1];
   } else {
-    const generalMatch = INTRO_GENERAL_REGEX.exec(introText);
+    const generalMatch = INTRO_GENERAL_REGEX.exec(line);
     if (generalMatch?.[1] && generalMatch[3]) {
       const prefix = generalMatch[1].toLowerCase();
       const status = generalMatch[2]?.toLowerCase();

@@ -1,8 +1,8 @@
 export { parserConfigFrom, TPBANK_TMS_CONFIG, TPBANK_TMS_TEMPLATE } from './config.js';
 export { normalizePhone, parseContactLine, primaryContact, type ContactLine } from './contacts.js';
-export { cellLines, documentLines, extractTables, type Table } from './html.js';
+export { cellLines, extractTables, type Table } from './html.js';
 export { replayIncident, type IncidentMail, type IncidentStep } from './incident.js';
-export { parseIntro, resolveFaultName } from './intro.js';
+export { introLines, parseIntro, resolveFaultName } from './intro.js';
 export { checkRepeat, incidentMailOf, ownQueueReason, queueReasonOf } from './lifecycle.js';
 export { mailBlocks, textBlocks, type MailBlock } from './mail-blocks.js';
 export { processBatch } from './process-batch.js';

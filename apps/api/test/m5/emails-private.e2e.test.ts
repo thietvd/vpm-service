@@ -460,6 +460,22 @@ describe('What the detail of a mail does not show (#229)', { timeout: 60_000 }, 
       body: ['Content-Type: text/html; charset=utf-8', '', html],
     });
     it.each([
+      ['starts with a table', `<table><tr><td>X phân loại ${MONEY_MARKER}</td></tr></table>`],
+      [
+        'has a cell after "Dear"',
+        `<table><tr><td>Dear all</td><td>X phân loại ${MONEY_MARKER}</td></tr></table>`,
+      ],
+      ['does not close its cells', `<table><tr><td>Note<td>${MONEY_MARKER}<tr><td>9</table>`],
+    ])('no intro from a mail that %s', async (name, html) => {
+      const parsed = await analysed(name, htmlMail(html));
+      expectSafe(
+        [parsed.intro_text, parsed.intro_fault_name, parsed.fault_name].every((t) => t === '') &&
+          parsed.fault_category === null,
+        'something was read from the table',
+      );
+    });
+
+    it.each([
       [
         'in a layout table',
         `<table><tr><td>Dear all</td></tr><tr><td>Máy đang lỗi Card Reader</td></tr></table>`,

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { expectSafe } from '../../../apps/web/e2e/helpers-core.js';
-import { cellLines, documentLines, extractTables } from '../src/html.js';
+import { cellLines, extractTables, visibleLines } from '../src/html.js';
 
 describe('html utilities', () => {
   describe('cellLines', () => {
@@ -133,43 +133,59 @@ describe('html utilities', () => {
     });
   });
 
-  describe('documentLines', () => {
-    const expectLines = (html: string, lines: string[]) =>
-      expectSafe(isDeepStrictEqual(documentLines(html), lines), 'the lines are different');
+  describe('visibleLines', () => {
+    const expectLines = (html: string, outside: string[], inTable: string[] = []) => {
+      const lines = visibleLines(html);
+      const textsOf = (isInTable: boolean) =>
+        lines.filter((line) => line.isInTable === isInTable).map(({ text }) => text);
+      expectSafe(isDeepStrictEqual(textsOf(false), outside), 'the lines outside tables differ');
+      expectSafe(isDeepStrictEqual(textsOf(true), inTable), 'the lines in tables differ');
+    };
 
-    it('strips style and script blocks, converts breaks/blocks to newlines, and decodes entities', () => {
+    it('skips style and script, breaks lines after p and div and at br, decodes entities', () => {
       expectLines('<style>p{}</style><p>Dear A</p><p>Máy &amp; B</p>', ['Dear A', 'Máy & B']);
-    });
-
-    it('handles script tags, br, div, tr, and nbsp', () => {
       expectLines(
-        '<script>alert("x")</script><div>&nbsp;Line 1<br/>Line 2</div><table><tr><td>Row 1</td></tr><tr><td>Row 2</td></tr></table>',
-        ['Line 1', 'Line 2', 'Row 1', 'Row 2'],
+        '<script>alert("x")</script><div>&nbsp;Line 1<br/>Line 2</div>Line 3<br>Line 4\r\nLine 5',
+        ['Line 1', 'Line 2', 'Line 3', 'Line 4', 'Line 5'],
       );
-    });
-
-    it.each<[string, string, string[]]>([
-      [
-        'a table right after a line',
-        'Intro<table><tr><td>A</td><td>B</td></tr></table>',
-        ['Intro', 'A', 'B'],
-      ],
-      [
-        'a mail that starts with a table',
-        '<TABLE id="x"><tr><TH>A</TH><td>B</td></tr></TABLE>',
-        ['A', 'B'],
-      ],
-      [
-        'a mail inside a layout table',
-        '<table><tr><td>Intro</td><td>B</td></tr></table>',
-        ['Intro', 'B'],
-      ],
-    ])('does not join the cells of a table to the first line: %s', (_name, html, lines) => {
-      expectLines(html, lines);
-    });
-
-    it('returns empty array for empty html', () => {
+      expectLines('a<b>b</b><span>c</span><!-- > d -->e', ['abce']);
       expectLines('', []);
+    });
+
+    it.each(['head', 'title', 'noscript', 'template', 'object', 'svg'])('skips <%s>', (tag) => {
+      expectLines(`<${tag}>Hidden</${tag}><p>Line <${tag}>x</${tag}>1</p>`, ['Line 1']);
+    });
+
+    it.each<[string, string, string[], string[]]>([
+      ['a table after a text', 'a<table><tr><td>1</td></tr></table>b', ['a', 'b'], ['1']],
+      ['cells', '<table><tr><th>1</th><td>2</td></tr></table>', [], ['1', '2']],
+      [
+        'cells without a closing tag',
+        '<table><tr><td>1<td>2<tr><th>3</table>a',
+        ['a'],
+        ['1', '2', '3'],
+      ],
+      // The parser puts such a <th> inside the <td>.
+      ['<th> after an open <td>', '<table><tr><td>1<th>2</table>', [], ['1', '2']],
+      [
+        'a table in a table',
+        '<table><tr><td>1<table><tr><td>2</td></tr></table>3</td></tr></table>a',
+        ['a'],
+        ['1', '2', '3'],
+      ],
+      [
+        'text of a table outside its cells',
+        '<table>1<tr>2<td>3</td></tr></table>',
+        [],
+        ['1', '2', '3'],
+      ],
+      ['cells outside any table', 'a<td>b</td><tr>c</tr>d', ['a', 'b', 'c', 'd'], []],
+    ])('tables, rows and cells break the line: %s', (_name, html, outside, inTable) => {
+      expectLines(html, outside, inTable);
+    });
+
+    it('reads 50 000 levels of nested HTML', () => {
+      expectLines(`${'<div>'.repeat(50_000)}a`, ['a']);
     });
   });
 });
