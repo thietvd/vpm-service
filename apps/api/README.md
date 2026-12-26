@@ -36,6 +36,27 @@ Nếu chỉ muốn chạy thử một tiến trình trên PGlite từ đĩa (`PG
 
 Khi chạy với PostgreSQL (`DATABASE_URL`), tiến trình nền dùng tối đa 5 kết nối cho kho Drizzle và tối đa 3 kết nối cho `pg-boss` (`application_name = 'vpm-worker-jobs'`, bỏ qua `application_name` nếu có trong `DATABASE_URL`). Khi nhận `SIGINT`/`SIGTERM`, tiến trình nền chờ việc đang chạy tối đa 30 giây (`boss.stop()`) rồi mới đóng kho CSDL. Nếu sau 40 giây kể từ lúc bắt đầu tắt mà tiến trình vẫn chưa thoát (ví dụ truy vấn CSDL bị treo), chốt chặn ghi log `WORKER_SHUTDOWN_HARD_LIMIT` và thoát mã 1.
 
+Tiến trình nền nhận hai hàng đợi: `email.process` (xử lý thư) và `email.process.dead` (thư đã thử hết số lần). Hiện chưa có vòng quét hộp thư nên chưa có gì tự đưa thư vào; phần này làm ở GĐ2 đợt 2.3.
+
+### Lưu thư gốc `.eml`
+
+Tệp luôn được mã hóa trước khi lưu. Đã đặt S3 hoặc `EML_DIR` thì bắt buộc có `DATA_KEYS`, để thư đã lưu còn đọc lại được sau khi khởi động lại.
+
+| Biến | Ghi chú |
+|---|---|
+| `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Bắt buộc ở production, `S3_ENDPOINT` phải là `https:`. Không dùng bucket S3 Express |
+| `S3_REGION`, `S3_FORCE_PATH_STYLE` | Mặc định `us-east-1`, `true` |
+| `EML_DIR` | Thư mục lưu khi phát triển mà không cấu hình S3; bỏ trống thì dùng thư mục tạm của máy. Production bỏ qua |
+| `EMAIL_SYSTEM_SENDERS` | Các địa chỉ gửi của chính hệ thống, cách nhau bằng dấu phẩy, để không đọc lại thư mình gửi |
+
+### Tạo mẫu đọc thư TPBank
+
+```bash
+pnpm --filter @vpm/api email-template:init -- --customer-id <id khách hàng>
+```
+
+Mẫu tạo ra ở chế độ `OFF`. Mẫu đã có thì lệnh không đổi gì.
+
 ## Sinh migration CSDL
 
 Migration lưu tại `apps/api/src/migrations/`. Không sửa các tệp migration đã gộp vào `dev`.

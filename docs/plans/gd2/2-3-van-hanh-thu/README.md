@@ -1,6 +1,6 @@
 # GĐ2 đợt 2.3 – Quét hộp thư, giám sát, kiểm tay, triển khai: phần chung
 
-> **Mới viết phần không phải chờ bên ngoài.** Mỗi task là một issue. Người làm đọc `AGENTS.md`, tệp này và tệp task của mình. Mã hiện có đối chiếu ở `dev` `12a99e5`. Phần dựa vào đợt 2.1 và 2.2 đối chiếu với kế hoạch của hai đợt đó, vì mã chưa có; trưởng nhóm kiểm lại với mã đã gộp trước khi giao từng task.
+> **Mới viết phần không phải chờ bên ngoài.** Mỗi task là một issue. Người làm đọc `AGENTS.md`, tệp này và tệp task của mình. Mã hiện có đối chiếu ở `dev` `12a99e5`. Phần dựa vào đợt 2.1 và 2.2 mới đối chiếu với kế hoạch của hai đợt đó. Mã đợt 2.1 đã có trên `dev` (`67f1a54`, 26/12/2026), mã đợt 2.2 chưa có; trưởng nhóm kiểm lại với mã đã gộp trước khi giao từng task.
 
 **Mục tiêu:** hệ thống tự quét hộp thư, tự báo khi có trục trặc, tự xóa thư quá hạn; điều phối viên kiểm tay được kết quả đọc thư; có gói cài lên máy chủ. Xong đợt này thì nối hộp thư thật là chạy thử được.
 

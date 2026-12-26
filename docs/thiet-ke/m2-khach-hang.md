@@ -1,6 +1,6 @@
 # M2 – Khách hàng, chi nhánh, liên hệ và cấu hình khách hàng
 
-Yêu cầu: đặc tả mục 5.2, 6.2, 6.4 (`customer_config`), 3.3, 9.2; D9, D10, D25, D40, D52, D54. Mã: `apps/api/src/modules/m2-customers/`, kiểu dùng chung ở `packages/shared/src/schemas/customers.ts`. Rà với mã ngày 25/12/2026 (`68a96d4`). Lấy từ kế hoạch đợt 1.2, Task 5 và 8.
+Yêu cầu: đặc tả mục 5.2, 6.2, 6.4 (`customer_config`), 3.3, 9.2; D9, D10, D25, D40, D52, D54. Mã: `apps/api/src/modules/m2-customers/`, kiểu dùng chung ở `packages/shared/src/schemas/customers.ts`. Rà với mã ngày 26/12/2026 (`67f1a54`). Lấy từ kế hoạch đợt 1.2, Task 5 và 8.
 
 ## 1. Dữ liệu
 

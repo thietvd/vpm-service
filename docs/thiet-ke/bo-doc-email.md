@@ -1,6 +1,6 @@
 # THIẾT KẾ BỘ ĐỌC EMAIL TẠO TICKET TỰ ĐỘNG
 
-Phiên bản: 0.1 (đề xuất, đi kèm đặc tả 0.1) · Cập nhật: 25/12/2026
+Phiên bản: 0.1 (đề xuất, đi kèm đặc tả 0.1) · Cập nhật: 26/12/2026
 Phạm vi: thiết kế kỹ thuật chức năng đọc thư cảnh báo trong Gmail và tự tạo ticket cho hệ thống VPM (đi kèm mục 5.5.2 của [đặc tả hệ thống](../dac-ta-he-thong-vpm.md)).
 
 **Lịch sử sửa đổi**
@@ -14,6 +14,7 @@ Phạm vi: thiết kế kỹ thuật chức năng đọc thư cảnh báo trong 
 | 0.1 | 25/12/2026 | Rà với D45–D57 (#126): dòng máy tách khỏi loại máy (D46: §1, §7, §10); trạng thái khi tra mã (D47: §7); bản sao cam kết SLA (D49: §8, §12); thứ tự chọn lịch qua trạm cha (D50: §8.1); chưa có ticket cũ cho cả ba dòng máy (D51: §8). Tách các hàng quá dài ở §9, §10 thành §9.1, §9.2, §10.1, không đổi quy tắc. Thêm đối chiếu với mã lõi phân tích (§6.3) và điểm còn thiếu trước GĐ2 (§17). Chuyển kế hoạch triển khai và ca kiểm thử (§16 cũ) sang `docs/plans/gd2/README.md` |
 | 0.1 | 25/12/2026 | Thêm các điểm chủ dự án chốt: D58–D62 của đặc tả và nhánh dự kiến "gắn chờ" ở `CHAY_THU` (§6, §7, §8, §10, §17) |
 | 0.1 | 26/12/2026 | Theo D63, D65, D67 của đặc tả: `HO_TRO` chỉ dùng ngắn lúc mới chạy (§10), giờ đếm cảnh báo lâu không có thư (§13), thư trả lời khi trùng mã sự cố (§15) (#206) |
+| 0.1 | 26/12/2026 | Khép đợt 2.1: luật nhận kết quả DMARC chặt hơn, chủ dự án đồng ý khi làm Task 07 (§5); phần lõi đã làm xong (§6.3) (#206) |
 
 > **Cách đọc tài liệu**
 > - Đây là **tài liệu thiết kế kỹ thuật bộ đọc email tự tạo ticket** đi kèm [`docs/dac-ta-he-thong-vpm.md`](../dac-ta-he-thong-vpm.md), phục vụ lập trình, kiểm thử và nghiệm thu.
@@ -118,7 +119,7 @@ Trong hộp thư vận hành thực tế, các thư trả lời/chuyển tiếp 
 4. **Chống vòng lặp (áp dụng chung trên header cho toàn hộp thư, không phụ thuộc bước khớp thiết bị để đọc `equipment.distributor`):**
    - Bỏ qua thư từ chính địa chỉ gửi của hệ thống VPM (kiểm trước mục 3) và thư tự động trả lời (header `Auto-Submitted` khác `no`, có `X-Autoreply`) → `BO_QUA` (`VONG_LAP`).
    - Bỏ qua thư từ địa chỉ gửi của iService (`VN.iService@grgbanking.com`, không phân biệt hoa thường; → `BO_QUA`, lý do `NGUOI_GUI_LA` / `NON_TMS_SENDER`) và thư có tiêu đề chứa mẫu `In Progress T\d{12}` hoặc `Đang xử lý T\d{12}` (→ `BO_QUA`, lý do `VONG_LAP`; mục đích nghiệp vụ là bảo vệ nhóm máy GRG khi chạy song song, áp dụng trực tiếp ở tầng header cho toàn hộp thư vì tiêu đề thư gốc TMS không chứa mã `T\d{12}`; căn cứ: CC-03, CC-13).
-5. **Xác thực người gửi:** đọc header `Authentication-Results` (SPF, DKIM, DMARC) và lưu lại; thư có nhiều header này thì chỉ dùng **header trên cùng**, do máy chủ nhận thư thêm vào sau cùng (các header dưới có thể do người gửi tự đặt). Trong header đó cũng có phần người gửi đặt được (chú thích, `smtp.mailfrom`), nên chỉ nhận `dmarc=` ở đầu mỗi mệnh đề, sau khi bỏ chú thích và chuỗi trong dấu ngoặc kép. Địa chỉ người gửi lấy từ địa chỉ thật của `From`, không lấy từ tên hiển thị; không có đúng một header `From` với đúng một địa chỉ thì coi là người gửi lạ. Thư gốc từ TMS đều đạt SPF, DKIM (`d=tpb.com.vn`) và DMARC (căn cứ: CC-03, CC-19). **Tạm theo mặc định cấu hình được (đặc tả 16.1 dòng 31):** **bật chặn thư không đạt DMARC** (kết quả `dmarc` khác `pass`, kể cả không có kết quả DMARC) bằng cách đưa vào hàng đợi tay với lý do `XAC_THUC_THAT_BAI` (không xóa thư); có cấu hình chuyển về chỉ ghi cảnh báo khi cần. *(Lưu ý: tên miền gửi thư riêng của VPM cần được IT VPM cấu hình đầy đủ SPF, DKIM, DMARC trước khi bật gửi thư báo trạng thái ra ngoài để tránh rơi vào Spam, xem §15 và §17; căn cứ: CC-13.)*
+5. **Xác thực người gửi:** đọc header `Authentication-Results` (SPF, DKIM, DMARC) và lưu lại; thư có nhiều header này thì chỉ dùng **header trên cùng**, do máy chủ nhận thư thêm vào sau cùng (các header dưới có thể do người gửi tự đặt). Trong header đó cũng có phần người gửi đặt được (chú thích, `smtp.mailfrom`), nên chỉ nhận `dmarc=` ở đầu mỗi mệnh đề, sau khi bỏ chú thích và chuỗi trong dấu ngoặc kép. Để không thể giấu một kết quả `fail` sau một `pass`, chỉ nhận `pass` khi chữ `dmarc` xuất hiện **đúng một lần** trong cả header, tính cả chú thích và chuỗi trong ngoặc kép, không tính tên máy chủ ở đầu; header sai cú pháp thì coi như không có kết quả nào. Hai trường hợp này vào hàng đợi tay, nên có thể loại oan thư thật mà máy chủ nhận ghi thêm `dmarc=pass` trong chú thích: đợt 2.3 đo tỷ lệ này trên hộp thư thật, và chỉ tin header do đúng máy chủ nhận thư của VPM ghi. Địa chỉ người gửi lấy từ địa chỉ thật của `From`, không lấy từ tên hiển thị; không có đúng một header `From` với đúng một địa chỉ thì coi là người gửi lạ. Thư gốc từ TMS đều đạt SPF, DKIM (`d=tpb.com.vn`) và DMARC (căn cứ: CC-03, CC-19). **Tạm theo mặc định cấu hình được (đặc tả 16.1 dòng 31):** **bật chặn thư không đạt DMARC** (kết quả `dmarc` khác `pass`, kể cả không có kết quả DMARC) bằng cách đưa vào hàng đợi tay với lý do `XAC_THUC_THAT_BAI` (không xóa thư); có cấu hình chuyển về chỉ ghi cảnh báo khi cần. *(Lưu ý: tên miền gửi thư riêng của VPM cần được IT VPM cấu hình đầy đủ SPF, DKIM, DMARC trước khi bật gửi thư báo trạng thái ra ngoài để tránh rơi vào Spam, xem §15 và §17; căn cứ: CC-13.)*
 6. **Thứ tự kiểm** (mỗi thư chỉ ghi lý do khớp đầu tiên): `RE_FW` → địa chỉ gửi của hệ thống VPM (`VONG_LAP`) → ngoài danh sách cho phép (`NGUOI_GUI_LA`) → `Auto-Submitted`/`X-Autoreply`/mẫu tiêu đề iService (`VONG_LAP`) → DMARC (`XAC_THUC_THAT_BAI`). Vì vậy thư tự động trả lời từ người gửi lạ mang lý do `NGUOI_GUI_LA`, không phải `VONG_LAP`; cả hai đều là `BO_QUA`.
 7. **Tệp đính kèm:** thư gốc TMS không có tệp đính kèm (căn cứ: CC-03); vẫn giữ quy tắc chỉ lưu, không mở hay chạy nếu phát sinh sau này.
 
@@ -193,7 +194,7 @@ Khóa JSON dùng cùng tên với cột của bảng `email_template` và bảng
 
 ### 6.3 Đối chiếu với lõi phân tích hiện có
 
-Lõi `packages/email-parser` (đợt 1.1, rà ngày 25/12/2026 ở commit `68a96d4`) khớp 70/70 thư mẫu. Lõi nhận dữ liệu qua tham số, không đọc CSDL. Hai khác biệt về cách ghi, không đổi hành vi: mã dùng tên camelCase (`terminalNo` ↔ `terminal_no`), và nhánh vòng đời dùng mã nội bộ dưới đây.
+Lõi `packages/email-parser` (đợt 1.1 và 2.1, rà ngày 26/12/2026 ở commit `67f1a54`) khớp 70/70 thư mẫu. Lõi nhận dữ liệu qua tham số, không đọc CSDL. Hai khác biệt về cách ghi, không đổi hành vi: mã dùng tên camelCase (`terminalNo` ↔ `terminal_no`), và nhánh vòng đời dùng mã nội bộ dưới đây.
 
 | Nhánh (`Lifecycle`) | Nghĩa | Trạng thái, lý do của thư ở `TU_DONG` |
 |---|---|---|
@@ -208,16 +209,16 @@ Lõi `packages/email-parser` (đợt 1.1, rà ngày 25/12/2026 ở commit `68a96
 
 Ở `CHAY_THU`, thư xử lý được (sáu hàng đầu của bảng; thư giao phải khớp đúng một thiết bị theo §7) giữ `DA_PHAN_TICH` và chỉ ghi nhánh vào `parsed` (§10). Hàng cuối của bảng và thư giao không khớp hoặc khớp nhiều thiết bị, kể cả thư D10, vẫn vào `HANG_DOI_TAY`.
 
-**Phần lõi chưa có, GĐ2 phải làm:**
+**Phần lõi thêm ở GĐ2 đợt 2.1:**
 
-| Thiết kế | Mã hiện tại |
+| Thiết kế | Cách làm trong mã |
 |---|---|
-| Mẫu có phiên bản, đổi cấu trúc trường không cần sửa mã (§6.1, FR-M5-04) | `ParserConfig` chỉ nhận danh sách người gửi, địa chỉ gửi của hệ thống (`systemSenders`, đang để trống, khi chạy thật phải nạp), mẫu tiêu đề, bật chặn DMARC, quy tắc D10 và cửa sổ lặp. Tên 9 cột, regex, luật `tower_v1` và mẫu câu mở đầu viết cứng trong `table-fields.ts`, `tower.ts`, `intro.ts`; `fields` và `defaults` chưa được đọc |
-| Tách ô `Contact` thành tên, SĐT, email và chọn liên hệ chính (§6.2) | `contacts` là mảng dòng thô; `hasPrimaryContact` chỉ cho biết có dòng nào chứa dãy 9–11 chữ số bắt đầu bằng `0`, xét trên cả dòng; phải sửa theo D59 |
-| Thư giao thiếu hoặc sai `Start Date` vào hàng đợi tay (D58) | `decideLifecycle` chỉ xét `referenceNo` và, với thư giao, `terminalNo` |
-| So với thư đã xử lý trước đó, thư đến lần lượt | `processBatch` xử lý cả lô trong bộ nhớ, xếp theo header `Date`. Khi chạy thật phải dựng `IncSnapshot` và danh sách `PriorTicket` từ `email_message.parsed` rồi gọi `decideLifecycle`, `checkRepeat`, và mở rộng trước các điểm sau vì thư thật đến lệch thứ tự: (1) khóa theo `(customer_id, reference_no)`, hiện chỉ theo mã sự cố; (2) lưu mốc `header_date` của thư `Close` và so với thư giao: `closedSeen` hiện chỉ là đúng/sai, bỏ qua `Close` đến trước thư giao và mất sau lần gửi lại đầu tiên; (3) kiểm lặp theo `equipment_id` đã khớp, hiện theo `terminalNo` |
-| Gắn chờ thư cùng mã INC khi thư giao đầu ở hàng đợi tay (§10.1) | Thư D10 không để lại dấu: gửi lại vẫn ra `LOAI_LOI_CAN_DUYET`, `Arrived`/`Close` sau đó ra `TMS_KHONG_KHOP`. Ở `CHAY_THU` cũng phải ghi nhánh dự kiến "gắn chờ" như lúc chạy thật (§10.1) |
-| Lọc header trước khi tải thân thư (§5) | `filterSource` chỉ cần header nên dùng lại được; `readEml` đọc cả thư, phần tải riêng header chưa có |
+| Mẫu có phiên bản, đổi cấu trúc trường không cần sửa mã (§6.1, FR-M5-04) | `parserConfigFrom` dựng cấu hình từ `email_template`; tên cột và regex của mã máy, mã sự cố lấy từ `fields`. **Vẫn viết cứng:** luật `tower_v1` (`tower.ts`) và mẫu câu mở đầu (`intro.ts`), muốn đổi phải sửa mã. Không cho mẫu cấu hình hai phần này |
+| Tách ô `Contact`, chọn liên hệ chính (§6.2, D59) | `parseContactLine`, `normalizePhone`, `primaryContact` |
+| Thư giao thiếu hoặc sai `Start Date` vào hàng đợi tay (D58) | `ownQueueReason` |
+| So với thư đã xử lý trước đó, thư đến lệch thứ tự | `replayIncident` chạy lại cả chuỗi `(customer_id, reference_no)` theo giờ nhận, so `Close` theo giờ gửi trong header. Cảnh báo lặp theo `equipment_id` do máy chủ tính (§12.3); `processBatch` chỉ còn dùng để chấm bộ 70 thư |
+| Gắn chờ thư cùng mã INC khi thư giao đầu ở hàng đợi tay (§10.1) | Nhánh `GAN_CHO` |
+| Lọc header trước khi tải thân thư (§5) | `readHeaders` đọc riêng phần header, cho cùng kết quả lọc như đọc cả thư |
 
 ---
 

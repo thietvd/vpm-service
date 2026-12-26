@@ -26,7 +26,7 @@ Yêu cầu: đặc tả mục 5.5.2 (gồm phần phân kỳ), 13.4 dòng GĐ2. 
 |---|---|---|---|
 | 0. Chuẩn bị | Tạo hộp thư riêng, ứng dụng OAuth, bộ lọc Gmail chống Spam; đề nghị ngân hàng **thêm hộp thư này vào danh sách nhận cảnh báo TMS** (căn cứ: CC-03, CC-19) | Hộp thư nhận được thư TMS thật | GĐ2 |
 | 1. Thu nhận | Watch và quét dự phòng, lọc theo header trước khi tải thân thư nặng, lưu thư thô, nhãn, bảng điều khiển độ trễ | 100% thư được lưu, không trùng, loại trọn thư Re/Fw | GĐ2 |
-| 2. Phân tích | Mẫu `tpbank-tms`, xử lý vòng đời INC, khớp thiết bị, làm giàu. Lõi phân tích không cần CSDL đã xong ở đợt 1.1; phần lõi còn thiếu ở thiết kế §6.3 | Khớp 100% 70 thư trong `docs/test-emails/expected.json` và xử lý đúng vòng đời INC | GĐ2 |
+| 2. Phân tích | Mẫu `tpbank-tms`, xử lý vòng đời INC, khớp thiết bị, làm giàu. Lõi phân tích không cần CSDL xong ở đợt 1.1, phần còn lại xong ở đợt 2.1 (thiết kế §6.3) | Khớp 100% 70 thư trong `docs/test-emails/expected.json` và xử lý đúng vòng đời INC | GĐ2 |
 | 3. Chạy thử | Chế độ `CHAY_THU`: **CRS trước** (đặc tả D28; điều phối viên kiểm tra tay), song song chạy thử VTM/CDM và đối chiếu hằng ngày bằng tệp Excel/CSV xuất từ iService trên `EM-03` (D39) | Tiêu chí ở thiết kế §10 | GĐ2, chưa ghi bảng `ticket` |
 | 4. Hỗ trợ | Chế độ `HO_TRO` (CRS trước, rồi VTM/CDM theo trạm) | Điều phối viên xác nhận ≥ 1 tuần không lỗi nghiêm trọng | GĐ3 |
 | 5. Tự động | Chế độ `TU_DONG` và hàng đợi tay (**CRS trước**, sau đó VTM/CDM theo từng trạm) | Tiêu chí ở thiết kế §2 | GĐ3 |
@@ -41,7 +41,7 @@ Yêu cầu: đặc tả mục 5.5.2 (gồm phần phân kỳ), 13.4 dòng GĐ2. 
 
 ### 3.1 Làm ở GĐ2
 
-Lọc nguồn, phân tích, khớp thiết bị và vòng đời INC đã vào kế hoạch đợt 2.1. Còn lại cho đợt 2.3:
+Lọc nguồn, phân tích, khớp thiết bị và vòng đời INC đã làm xong ở đợt 2.1. Còn lại cho đợt 2.3:
 
 - Mất kết nối Gmail; watch hết hạn.
 

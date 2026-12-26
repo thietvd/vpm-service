@@ -56,22 +56,22 @@ flowchart TB
   end
   CADDY[Caddy<br/>HTTPS, phục vụ bản build web<br/>khi triển khai thử]
   API[api – NestJS<br/>REST /api/v1, phân quyền<br/>GĐ1 đợt 1.2]
-  WK[worker – NestJS + pg-boss<br/>thu thư, tính SLA, PDF, thông báo<br/>GĐ2]
+  WK[worker – NestJS + pg-boss<br/>xử lý thư – GĐ2 đợt 2.1<br/>quét hộp thư – đợt 2.3; SLA, PDF, thông báo – sau]
   EP[packages/email-parser<br/>lõi phân tích thư thuần]
   PG[(PostgreSQL<br/>dữ liệu, hàng đợi pg-boss, nhật ký<br/>GĐ1 đợt 1.2)]
-  S3[(Lưu tệp S3<br/>.eml mã hóa, ảnh, chữ ký, PDF<br/>GĐ2)]
-  GM[Gmail API / IMAP<br/>GĐ2]
+  S3[(Lưu tệp S3<br/>.eml mã hóa – GĐ2 đợt 2.1<br/>ảnh, chữ ký, PDF – sau)]
+  GM[Gmail API / IMAP<br/>GĐ2 đợt 2.3]
   SMTP[Máy chủ gửi thư<br/>tên miền riêng, SPF/DKIM/DMARC – GĐ3]
   UK[Uptime Kuma<br/>khi triển khai thử]
   WEB -->|HTTPS: trang web và /api/v1| CADDY
   CADDY -->|/api/v1| API
   API --> PG
-  API -->|ảnh, chữ ký, PDF| S3
+  API -.->|ảnh, chữ ký, PDF| S3
   WK --> PG
   WK -->|lưu .eml| S3
-  WK -->|đọc thư| GM
+  WK -.->|đọc thư| GM
   WK -->|phân tích| EP
-  WK -->|thư báo trạng thái| SMTP
+  WK -.->|thư báo trạng thái| SMTP
   UK -.->|kiểm tra sống còn| CADDY
   classDef chuaco stroke-dasharray: 5 5
   class CADDY,GM,SMTP,UK chuaco
@@ -116,7 +116,7 @@ apps/api/src/
     m3-equipment/      M3: thiết bị, module, liên hệ thiết bị, tra cứu theo Terminal No.
     m4-sla-config/     M4: mức SLA, giờ cam kết, lịch làm việc, ngày lễ
     m5-tickets/        M5: ticket, vòng đời, điều phối, tạm dừng, linh kiện, đính kèm, chữ ký
-      email/           M5 mục 5.5.2: thu thư qua cổng MailSource (Gmail, dự phòng IMAP – D35), lưu thư, hàng đợi tay (gọi packages/email-parser)
+      email/           M5 mục 5.5.2: thu nhận thư qua cổng MailSource (đợt 2.1 mới có nguồn đọc tệp cho kiểm thử; Gmail, dự phòng IMAP – D35 ở đợt 2.3), lưu và xử lý thư (gọi packages/email-parser)
     m6-sla-engine/     M6: gọi packages/sla-engine, lưu ticket_sla_result
     m7-notifications/  M7
     m8-dashboard/      M8
@@ -131,6 +131,8 @@ packages/
   shared/              mã trạng thái, cờ, lý do (giữ nguyên tên đặc tả), kiểu dữ liệu dùng chung web–API
   email-parser/        lõi phân tích thư thuần: lọc header, phân tích HTML mẫu tpbank-tms, vòng đời INC, cờ lặp
   sla-engine/          đếm giờ làm việc (GĐ2), bộ tính SLA thuần theo FR-M6-01 (GĐ3)
+  api-client/          hàm gọi API dùng chung cho web và ứng dụng di động
+  ticket-rules/        quy tắc ticket phía máy: nút nào hiện ở trạng thái nào
 ```
 
 Mỗi thư mục `mN-...` tương ứng đúng một module đặc tả; tên bảng, cột, mã theo đặc tả mục 6–7. Khi một thư mục có luật riêng, đặt `AGENTS.md` ngay trong thư mục đó.
@@ -176,4 +178,4 @@ Lộ trình theo quyết định D35 và đặc tả mục 10; chưa tạo thư 
 | 5 | Phiên đăng nhập và chống CSRF | Cookie phiên `HttpOnly` + `SameSite`, kèm khóa chống CSRF (đặc tả 11.1–11.2) | **Chốt** ở kế hoạch đợt 1.2 K3–K5 |
 | 6 | Thư viện kiểm đầu vào dùng chung web–API | Một thư viện schema (ví dụ `zod`) đặt trong `packages/shared` | **Chốt** zod 4 ở kế hoạch đợt 1.2 K6 |
 | 7 | Đóng gói ESM giữa NestJS và `packages/*` | Đợt 1.1 cho `exports` trỏ thẳng mã TypeScript; chốt cách build khi dựng API | **Chốt** ở kế hoạch đợt 1.2 K7 (mỗi gói build ra `dist/`) |
-| 8 | Mã hóa tầng ứng dụng cho `.eml` và `bios_password_enc` | Khóa ngoài CSDL (`.env`), AES-GCM, có cách xoay khóa | **Chốt** ở kế hoạch đợt 1.2 K8 (dùng trước cho `bios_password_enc`) |
+| 8 | Mã hóa tầng ứng dụng cho `.eml` và `bios_password_enc` | Khóa ngoài CSDL (`.env`), AES-GCM, có cách xoay khóa | **Chốt** ở kế hoạch đợt 1.2 K8 (`bios_password_enc` từ đợt 1.2, `.eml` từ GĐ2 đợt 2.1) |
