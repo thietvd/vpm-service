@@ -34,7 +34,7 @@ flowchart LR
   TMS[TMS ngân hàng<br/>gửi thư cảnh báo]
   GM[Gmail – Google Workspace<br/>hộp thư nhận cảnh báo]
   VPM[[Hệ thống VPM Service]]
-  KY[Người ký phía ngân hàng<br/>CUSTOMER_SIGNER – GĐ3]
+  KY[Phía ngân hàng<br/>CUSTOMER_SIGNER, CUSTOMER_MGR – GĐ3]
   NB[Người nhận phía ngân hàng<br/>thư báo trạng thái – GĐ3]
   IS[iService<br/>hệ thống cũ]
   TMS -->|thư cảnh báo| GM
@@ -151,7 +151,7 @@ Lộ trình theo quyết định D35 và đặc tả mục 10; chưa tạo thư 
 
 1. **Không gọi chéo CSDL:** module chỉ đọc/ghi bảng của mình; cần dữ liệu module khác thì gọi service mà module đó xuất ra (ví dụ M5 khớp thiết bị qua service của M3). Phụ thuộc giữa module đi **một chiều**: M5 không gọi ngược M6/M7 – M5 phát sự kiện (việc pg-boss hoặc sự kiện nội bộ) để M6 tính SLA, M7 gửi thông báo. Ngoại lệ đọc: M8/M9 chỉ đọc, được dùng truy vấn tổng hợp hoặc view SQL trên bảng của module khác để đạt yêu cầu tốc độ (đặc tả 11.3); không ghi.
 2. **Lõi thuần:** `packages/email-parser` và `packages/sla-engine` không nhập NestJS, CSDL, mạng hay hệ thống tệp; mọi cấu hình (danh sách người gửi, quy tắc D10, lịch làm việc…) truyền qua tham số. Nhờ vậy kiểm thử được bằng dữ liệu mẫu và tính lại được bất kỳ lúc nào.
-3. **Phân quyền ở máy chủ cho mọi API:** guard chung kiểm bộ quyền động (D36), phạm vi trạm kế thừa trạm con (D37) và nhóm KTV (D38) theo ma trận đặc tả mục 3.3; riêng `CUSTOMER_SIGNER` lọc cứng theo `customer_id` + `user_branch` và chỉ ticket ở `APPROVAL` (đặc tả 3.2–3.3, D7, D31), không theo trạm; giao diện ẩn nút chỉ là phụ.
+3. **Phân quyền ở máy chủ cho mọi API:** guard chung kiểm bộ quyền động (D36), phạm vi trạm kế thừa trạm con (D37) và nhóm KTV (D38) theo ma trận đặc tả mục 3.3; riêng `CUSTOMER_SIGNER` lọc cứng theo `customer_id` + `user_branch` và chỉ ticket ở `APPROVAL` (đặc tả 3.2–3.3, D7, D31), không theo trạm; `CUSTOMER_MGR` cũng lọc cứng theo `customer_id` + `user_branch` nhưng ở mọi trạng thái, và chỉ gọi được nhóm API riêng `/bank/*` trả theo danh sách trường được phép (D66); giao diện ẩn nút chỉ là phụ.
 4. **Thời gian:** lưu `timestamptz` (UTC); tính và hiển thị theo `+07:00` khi đặc tả yêu cầu (mã ticket, lịch làm việc, giờ trong thư TMS).
 5. **Việc nền chạy lại an toàn:** mỗi việc có khóa chống trùng (`gmail_message_id`, `rfc_message_id`, `(customer_id, reference_no)`); chạy lại không tạo bản ghi thứ hai.
 6. **Mã nghiệp vụ một chỗ:** mã trạng thái, cờ, lý do của đặc tả (mục 6–7) định nghĩa ở `packages/shared`, giữ nguyên tên (`CHO_XAC_NHAN`, `CANH_BAO_LAP`, `RE_FW`…); mã nội bộ của một gói lõi (ví dụ nhánh vòng đời INC `TAO_MOI`, `BO_TRUNG` của bộ đọc thư) đặt trong gói đó.
