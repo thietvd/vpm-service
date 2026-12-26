@@ -56,7 +56,7 @@ flowchart TB
   end
   CADDY[Caddy<br/>HTTPS, phục vụ bản build web<br/>khi triển khai thử]
   API[api – NestJS<br/>REST /api/v1, phân quyền<br/>GĐ1 đợt 1.2]
-  WK[worker – NestJS + pg-boss<br/>xử lý thư – GĐ2 đợt 2.1<br/>quét hộp thư – đợt 2.3; SLA, PDF, thông báo – sau]
+  WK[worker – NestJS + pg-boss<br/>xử lý thư – GĐ2 đợt 2.1<br/>quét hộp thư – đợt 2.3<br/>SLA, PDF, thông báo – sau]
   EP[packages/email-parser<br/>lõi phân tích thư thuần]
   PG[(PostgreSQL<br/>dữ liệu, hàng đợi pg-boss, nhật ký<br/>GĐ1 đợt 1.2)]
   S3[(Lưu tệp S3<br/>.eml mã hóa – GĐ2 đợt 2.1<br/>ảnh, chữ ký, PDF – sau)]
