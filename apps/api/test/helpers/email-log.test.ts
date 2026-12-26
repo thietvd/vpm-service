@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAIL_ADDRESS } from './email-fixtures.js';
+import { TERMINAL } from './email-fixtures.js';
 import { errorCodeOf } from './email-log.js';
 
 // Not in `email-fixtures.ts`: every text there is forbidden in a frame, which would hide the other rules.
@@ -13,7 +13,8 @@ const LEAKING_FRAMES = {
   'SQL before a real file': `select subject from email_message (${HERE}:1:1)`,
   'an INC code as the function': `INC000000000001 (${HERE}:1:1)`,
   'free text before a real file': `Some Person (${HERE}:1:1)`,
-  'a text of the fixtures': `${MAIL_ADDRESS} (${HERE}:1:1)`,
+  'a text of the fixtures': `${TERMINAL} (${HERE}:1:1)`,
+  'free text in an absolute path': 'readEml (/srv/Some Person:1:1)',
   'a position without a file': 'readEml (1:1)',
 };
 
