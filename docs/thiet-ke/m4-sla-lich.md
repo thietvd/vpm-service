@@ -1,6 +1,6 @@
 # M4 – Mức SLA, lịch làm việc và cấu hình SLA
 
-Yêu cầu: đặc tả mục 5.4, 6.4; D17, D22, D41, D49, D50, D55, D56. Mã: `apps/api/src/modules/m4-sla-config/`, kiểu dùng chung ở `packages/shared/src/schemas/sla.ts`. Rà với mã ngày 25/12/2026 (`68a96d4`). Lấy từ kế hoạch đợt 1.2, Task 6. Công thức tính SLA thuộc M6 (đặc tả 5.6).
+Yêu cầu: đặc tả mục 5.4, 6.4; D17, D22, D41, D49, D50, D55, D56. Mã: `apps/api/src/modules/m4-sla-config/`, kiểu dùng chung ở `packages/shared/src/schemas/sla.ts`. Rà với mã ngày 26/12/2026 (`67f1a54`). Lấy từ kế hoạch đợt 1.2, Task 6. Công thức tính SLA thuộc M6 (đặc tả 5.6).
 
 GĐ2 dùng M4 ở một chỗ: lịch làm việc cho cảnh báo thư chờ quá 15 phút **trong giờ làm việc** ([bo-doc-email.md](bo-doc-email.md) §11).
 

@@ -7,8 +7,8 @@ Thêm tài liệu mới: đặt file `<module>.md` trong thư mục này và th�
 | Tài liệu | Phạm vi | Trạng thái |
 |---|---|---|
 | [kien-truc.md](kien-truc.md) | Kiến trúc toàn hệ thống: thành phần, luồng chính, bản đồ mã M1–M11, ranh giới | Bản đầu; điểm mở 1, 5–8 chốt ở kế hoạch đợt 1.2 |
-| [bo-doc-email.md](bo-doc-email.md) | Bộ đọc email tự tạo ticket – M5, đặc tả mục 5.5.2 | Đã rà với đặc tả (D1–D62) và mã `packages/email-parser` ngày 25/12/2026; còn 5 điểm chờ chốt trước GĐ3 ở §17 (R6, R7, R9–R11) |
-| [m2-khach-hang.md](m2-khach-hang.md) | M2 – khách hàng, chi nhánh, liên hệ, cấu hình khách hàng; hàm cho module khác | Khớp mã ngày 25/12/2026 |
-| [m3-thiet-bi.md](m3-thiet-bi.md) | M3 – thiết bị, tra cứu theo mã, liên hệ và module theo máy | Khớp mã ngày 25/12/2026 |
-| [m4-sla-lich.md](m4-sla-lich.md) | M4 – mức SLA, chọn lịch làm việc, phiên bản cấu hình | Khớp mã ngày 25/12/2026 |
+| [bo-doc-email.md](bo-doc-email.md) | Bộ đọc email tự tạo ticket – M5, đặc tả mục 5.5.2 | Phần đường ống xử lý thư khớp mã đợt 2.1 ngày 26/12/2026; đã cập nhật theo D63, D65, D67; còn 5 điểm chờ chốt trước GĐ3 ở §17 (R6, R7, R9–R11) |
+| [m2-khach-hang.md](m2-khach-hang.md) | M2 – khách hàng, chi nhánh, liên hệ, cấu hình khách hàng; hàm cho module khác | Khớp mã ngày 26/12/2026 |
+| [m3-thiet-bi.md](m3-thiet-bi.md) | M3 – thiết bị, tra cứu theo mã, liên hệ và module theo máy | Khớp mã ngày 26/12/2026 |
+| [m4-sla-lich.md](m4-sla-lich.md) | M4 – mức SLA, chọn lịch làm việc, phiên bản cấu hình | Khớp mã ngày 26/12/2026 |
 | [giao-dien/](giao-dien/README.md) | Giao diện chung và từng màn hình | Có thiết kế ứng dụng web (`ung-dung-web.md`); `DESIGN.md` viết ở đợt 1.3 Task 0 |

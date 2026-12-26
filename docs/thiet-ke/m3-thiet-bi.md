@@ -1,6 +1,6 @@
 # M3 – Thiết bị, tra cứu theo mã, liên hệ và cấu hình module
 
-Yêu cầu: đặc tả mục 5.3, 5.3.1, 6.3, 3.3, 9.2; D3, D46–D49, D52–D54. Mã: `apps/api/src/modules/m3-equipment/`, kiểu dùng chung ở `packages/shared/src/{equipment.ts,schemas/equipment.ts}`. Rà với mã ngày 25/12/2026 (`68a96d4`). Lấy từ kế hoạch đợt 1.2, Task 7 và 8.
+Yêu cầu: đặc tả mục 5.3, 5.3.1, 6.3, 3.3, 9.2; D3, D46–D49, D52–D54. Mã: `apps/api/src/modules/m3-equipment/`, kiểu dùng chung ở `packages/shared/src/{equipment.ts,schemas/equipment.ts}`. Rà với mã ngày 26/12/2026 (`67f1a54`). Lấy từ kế hoạch đợt 1.2, Task 7 và 8.
 
 ## 1. Dữ liệu
 

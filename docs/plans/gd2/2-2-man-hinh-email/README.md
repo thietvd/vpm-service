@@ -1,6 +1,6 @@
 # GĐ2 đợt 2.2 – API và màn hình email: phần chung
 
-> Mỗi task là một issue. Người làm đọc `AGENTS.md`, tệp này và tệp task của mình. Mã hiện có đối chiếu ở `dev` `12a99e5`. Phần dựa vào đợt 2.1 đối chiếu với [kế hoạch 2.1](../2-1-duong-ong-xu-ly-thu/README.md); trưởng nhóm kiểm lại với mã đã gộp trước khi giao từng task.
+> Mỗi task là một issue. Người làm đọc `AGENTS.md`, tệp này và tệp task của mình. Mã hiện có đối chiếu ở `dev` `12a99e5`. Phần dựa vào đợt 2.1 mới đối chiếu với [kế hoạch 2.1](../2-1-duong-ong-xu-ly-thu/README.md). Mã đợt 2.1 đã có trên `dev` (`67f1a54`, 26/12/2026); trưởng nhóm kiểm lại với mã đó trước khi giao từng task.
 
 **Mục tiêu:** điều phối viên xem được thư, xử lý được hàng đợi tay; quản trị viên sửa được mẫu, đổi chế độ và theo dõi. Chưa có ticket.
 
@@ -236,4 +236,4 @@ Task 01 và 02 không phụ thuộc câu nào ở trên.
 
 - Đã chạy, có ca đỏ khi cố ý bỏ từng điều kiện: hàm tách thư gốc (70 thư mẫu và thư tự dựng, 13 điều kiện), câu lọc phạm vi K2 (bảng rút gọn, PGlite, 8 cách viết sai). Đo thư lớn: 31 MB có tệp đính kèm, cắt còn 5 MB thì đọc trong khoảng 30 ms; HTML 1 triệu ký tự toàn dòng bảng tách trong khoảng 105 ms. Mã nháp gửi kèm Task 02.
 - Đã chạy trên PGlite: gửi việc pg-boss từ một bản chỉ gửi (Task 04).
-- Chưa chạy: gửi việc trên PostgreSQL (T04-01 kiểm đầu tiên); tách phần chạy lại chuỗi ở Task 03 vì mã Task 08 đợt 2.1 chưa có; phần web.
+- Chưa chạy: gửi việc trên PostgreSQL (T04-01 kiểm đầu tiên); tách phần chạy lại chuỗi ở Task 03 (lúc viết kế hoạch chưa có mã Task 08 đợt 2.1, nay đã có); phần web.
