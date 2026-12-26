@@ -95,6 +95,7 @@ export interface EmailActionResultDto { email: EmailDetailDto | null }   // K11
 
 export const listEmailMessagesQuerySchema;   // pageQuery + state, reason, lifecycle, customer_id, q (1–200), received_from, received_to (YYYY-MM-DD, giờ +07:00, tính cả ngày cuối; from > to → 400)
 export const listEmailQueueQuerySchema;      // pageQuery + reason, q, handled: nhận 'true' | 'false', **đổi ra boolean**, thiếu thì false
+export function vnDayRange(range: { from: string; to: string }): { from: Date; to: Date };   // đổi ngày +07:00 ra [from, to) UTC; schema giữ chuỗi ngày, service gọi hàm này. `lifecycle`: chuỗi tối đa 40 ký tự, mã lạ thì không có kết quả
 export type ListEmailMessagesQuery; export type ListEmailQueueQuery;
 
 export const updateEmailManualSchema;        // strictObject, đủ tám khóa, xem Task 03
@@ -161,7 +162,7 @@ Theo đúng thứ tự, ở mọi API ghi của M5:
 3. `[5001, customer_id]`.
 4. Đọc lại dòng cần sửa, rồi kiểm và ghi.
 
-Tiến trình nền chỉ lấy khóa ở bước 3, không khóa người dùng, nên không khóa chết. Chờ khóa quá hạn trả 429 như các API khác. Ngoại lệ: bước 2 của `reprocess` một thư (Task 03) gọi `process`, hàm này tự mở giao dịch và không đặt hạn chờ khóa.
+Tiến trình nền chỉ lấy khóa ở bước 3, không khóa người dùng, nên không khóa chết. Chờ khóa quá hạn trả 429 như các API khác. Ngoại lệ: bước 2 của `reprocess` một thư (Task 03) gọi `process`, và `reprocess` theo khoảng ngày (Task 04) gọi hàm cùng tên của `EmailProcessService`: hai hàm này tự mở giao dịch và không đặt hạn chờ khóa.
 
 ## Ràng buộc chung
 
@@ -232,10 +233,10 @@ Chủ dự án duyệt PR 01 (migration, phân quyền) và 02, 03, 04 (sửa đ
 | Q4 | Chỉ được chọn máy cùng khách hàng với mẫu thư? | Có | Bỏ một điều kiện ở Task 03 |
 | Q5 | Chưa có bản vẽ `EM-02`, `04`, `05`. Làm theo mô tả bố cục trong Task 05–08 rồi anh xem trên bản chạy thử? | Có | Vẽ trước, lùi Task 05–08 |
 
-Task 01 không phụ thuộc câu nào ở trên. Task 02 chỉ phụ thuộc Q2, đã chốt.
+Task 01 không phải chờ câu nào: `updateEmailTemplateSchema` viết theo K8, nếu Q3 đổi thì đợt sau thêm trường. Task 02 chỉ phụ thuộc Q2, đã chốt.
 
 ## Phần chưa chạy thử khi viết kế hoạch
 
-- Đã chạy, có ca đỏ khi cố ý bỏ từng điều kiện: hàm tách thư gốc (70 thư mẫu và thư tự dựng, 13 điều kiện), câu lọc phạm vi K2 (bảng rút gọn, PGlite, 8 cách viết sai). Đo thư lớn: 31 MB có tệp đính kèm, cắt còn 5 MB thì đọc trong khoảng 30 ms; HTML 1 triệu ký tự toàn dòng bảng tách trong khoảng 105 ms. Mã nháp gửi kèm Task 02.
+- Đã chạy, có ca đỏ khi cố ý bỏ từng điều kiện: hàm tách thư gốc (70 thư mẫu và thư tự dựng, 13 điều kiện), câu lọc phạm vi K2 (bảng rút gọn, PGlite, 8 cách viết sai). Đo thư lớn: 31 MB có tệp đính kèm, cắt còn 5 MB thì đọc trong khoảng 30 ms; HTML 1 triệu ký tự toàn dòng bảng tách trong khoảng 105 ms. Mã nháp trưởng nhóm gửi kèm lời giao Task 02; quy tắc đầy đủ đã ghi ở tệp task, thiếu mã nháp vẫn làm được.
 - Đã chạy trên PGlite: gửi việc pg-boss từ một bản chỉ gửi (Task 04).
 - Chưa chạy: gửi việc trên PostgreSQL (T04-01 kiểm đầu tiên); tách phần chạy lại chuỗi ở Task 03 (lúc viết kế hoạch chưa có mã Task 08 đợt 2.1, nay đã có); phần web.

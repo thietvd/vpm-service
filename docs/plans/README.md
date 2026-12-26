@@ -32,8 +32,8 @@ Chủ dự án chốt 27/12/2026, sau khi kế hoạch đợt 2.2 viết trướ
 | Tầng | Viết lúc nào | Nội dung | Ai duyệt |
 |---|---|---|---|
 | Khung giai đoạn (`gd<N>/README.md`) | Đầu giai đoạn | Phạm vi, nghiệp vụ, thứ tự đợt, điều kiện nghiệm thu, câu hỏi, việc chờ bên ngoài và lúc cần có | Chủ dự án |
-| Phần chung của đợt (`README.md` của đợt) | Đầu đợt, khi mã đợt trước đã vào `dev` | Danh sách task và phụ thuộc, hợp đồng dùng chung, quyền, dữ liệu, thứ tự khóa, thư viện, thứ tự gộp | Chủ dự án |
-| Chi tiết task (`task-NN`) | Theo cụm 2–3 task, khi mã mà cụm đó cần đã vào `dev` | Như bảng ở trên | Trưởng nhóm và người soát khác họ model, trừ thay đổi đụng nghiệp vụ hoặc phạm vi |
+| Phần chung của đợt (`README.md` của đợt) | Đầu đợt, khi mã đợt trước đã vào `dev` | Danh sách task, việc không làm và phụ thuộc, danh sách API, hợp đồng dùng chung, quyền, dữ liệu, thứ tự khóa, thư viện, thứ tự gộp | Chủ dự án |
+| Chi tiết task (`task-NN`) | Theo cụm 2–3 task, khi mã mà cụm đó cần đã vào `dev` | Như bảng ở trên | Người soát khác họ model soát đạt, rồi trưởng nhóm; chủ dự án duyệt phần đụng nghiệp vụ, phạm vi, việc không làm, quyền, dữ liệu, API hay hợp đồng chung (`AGENTS.md` mục 6) |
 
 - Kế hoạch đã viết sớm thì coi là bản nháp: đối chiếu với mã, vá, qua cổng "đủ để giao" rồi mới giao. Ghi commit đã đối chiếu.
 - Đối chiếu cả phần không mới: chiều phụ thuộc giữa các gói, kiểm thử khóa cứng danh sách, quy tắc nhật ký, helper có sẵn, giao dịch và khóa. Viết sát lúc làm không tự bắt được các lỗi này.

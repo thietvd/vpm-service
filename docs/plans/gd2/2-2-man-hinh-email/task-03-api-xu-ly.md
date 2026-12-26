@@ -14,7 +14,7 @@ Tệp nằm trong `apps/api/src/modules/m5-tickets/email/`.
 | `email-action.service.ts` (mới), `emails.controller.ts`, `email-api.module.ts` | Ba API; `EmailApiModule` khai thêm `EmailMatchService`, `EmailChainService`, `EmailProcessService`, `EmailActionService`. `JOB_QUEUE` lấy từ `JobSenderModule` (Task 04, đã gộp) |
 | `docs/dac-ta-he-thong-vpm.md` 9.2 | Thêm `PUT /emails/{id}/manual`; ghi `ignore` nhận `base_version` |
 
-Làm hai commit: tách `EmailChainService` trước (kiểm thử cũ xanh, không sửa kiểm thử), rồi mới thêm API.
+Làm hai commit: tách `EmailChainService` trước, khai ở **cả** `email.module.ts` lẫn `email-api.module.ts` (Task 04 đã đưa `EmailProcessService` vào module API, thiếu thì API không khởi động; kiểm thử cũ xanh, không sửa kiểm thử), rồi mới thêm API.
 
 ## Hợp đồng riêng
 
@@ -27,7 +27,7 @@ class EmailChainService {
   /** Điểm của thư theo dữ liệu đang có trong `tx`. */
   pointOf(tx: Db, emailId: number): Promise<ChainPoint>;
   /** Chạy lại chuỗi và cảnh báo lặp, cho mã INC trước và sau. Gọi sau khi đã ghi thư `emailId`, đang giữ khóa [5001, customerId]. */
-  replay(tx: Db, input: { customerId: number; emailId: number; before: ChainPoint; repeatWindowHours: number; now: Date }): Promise<void>;
+  replay(tx: Db, input: { customerId: number; emailId: number; before: ChainPoint; now: Date }): Promise<void>;
 }
 
 class EmailActionService {

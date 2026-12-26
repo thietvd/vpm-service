@@ -1,6 +1,6 @@
 # Task 01 – Quyền, schema dùng chung, migration, nhật ký
 
-**Đọc trước:** [phần chung](README.md) K1–K4, "Hợp đồng dùng chung", "Cột mới"; đặc tả 3.3, 6.2 (phiên bản bản ghi), 6.6; `apps/api/src/migrations/0004_seed_initial_roles.sql`.
+**Đọc trước:** [phần chung](README.md) K1–K4, "Hợp đồng dùng chung", "Cột mới"; đặc tả 3.3, 6.2 (phiên bản bản ghi), 6.6; bảng quy tắc của `updateEmailManualSchema` ở [Task 03](task-03-api-xu-ly.md) và `updateEmailTemplateSchema` ở [Task 04](task-04-api-mau.md) (Task 01 viết hai schema này); `apps/api/src/migrations/0004_seed_initial_roles.sql`.
 
 ## Phạm vi
 
@@ -56,6 +56,26 @@ class EmailVisibilityService {
   - `M5AuditScopeModule` chỉ nhập `M3AuditScopeModule`; không nhập `M1Module` (vòng lặp module).
 - Nhãn quyền: `email.handle` = "Xem và xử lý thư cảnh báo" / "View and handle alert emails"; `email_template.manage` = "Quản lý mẫu email và giám sát hộp thư" / "Manage email templates and mailbox monitoring".
 
+**13 thư của T01-11** (máy A1 ở trạm con A1 của A, máy B ở trạm B; "–" là trống; thư đầu ghi theo số):
+
+| Thư | Máy của thư | Máy chọn tay | Thư giao đầu | `state` |
+|---|---|---|---|---|
+| 1 | A1 | – | 1 | `DA_PHAN_TICH` |
+| 2 | B | – | 2 | `DA_PHAN_TICH` |
+| 3 | – | – | – | `HANG_DOI_TAY` |
+| 4 | – | – | 2 | `DA_PHAN_TICH` |
+| 5 | B | A1 | 5 | `HANG_DOI_TAY` |
+| 6 | A1 | B | 6 | `HANG_DOI_TAY` |
+| 7 | – | A1 | 7 | `HANG_DOI_TAY` |
+| 8 | – | – | 7 | `DA_PHAN_TICH` |
+| 9 | A1 | – | 2 | `DA_PHAN_TICH` |
+| 10 | – | – | 6 | `DA_PHAN_TICH` |
+| 11 | B | A1 | 11 | `DA_PHAN_TICH` |
+| 12 | – | – | 11 | `DA_PHAN_TICH` |
+| 13 | – | B | – | `BO_QUA` |
+
+Kết quả: người của A thấy 1, 3, 5, 7, 8, 9; người của B thấy 2, 3, 4, 6, 10, 11, 12, 13; không gán trạm thấy 3. Tám cách viết sai phải đỏ: bỏ lần lượt từng vế trong bốn vế; đảo hai vế đầu; đảo hai vế cuối; tính máy chọn tay của `m`, rồi của `h`, ở mọi `state`.
+
 ## Tiêu chí đạt
 
 | ID | Ca | Khẳng định | Bỏ gì để đỏ |
@@ -69,7 +89,7 @@ class EmailVisibilityService {
 | T01-07 | `process` hai lần, cách 1 giờ (đồng hồ giả); `markExhausted`; `ingest` ra `BO_QUA` | `first_processed_at` giữ mốc đầu; có giá trị; có giá trị | Ghi thẳng `now` |
 | T01-08 | `GET /audit?entity=email_message`: dòng của thư ở trạm A, ở trạm B, chưa khớp máy. Người xem: `COORD` của A; `COORD` "Tất cả trạm"; vai trò có `audit.view`, "Tất cả trạm", không có `email.handle` | Đúng **tập id dòng nhật ký** và đúng `total`: A và chưa khớp; cả ba; rỗng, `total` 0 | Chỉ che giá trị; lọc sau khi đếm; bỏ từng vế |
 | T01-09 | `GET /audit` với dòng `email_template` | `COORD`: `'***'`; vai trò tự tạo có `email_template.manage` mà không có `customer.manage`: thấy | Giữ điều kiện cũ |
-| T01-11 | Máy hiệu lực và `visibleCondition` với 13 thư của `pham-vi.mjs` trên schema thật | Đúng tập id viết sẵn trong tệp nháp cho A, B, không gán trạm | Tám cách viết sai liệt kê trong tệp nháp |
+| T01-11 | Máy hiệu lực và `visibleCondition` với 13 thư ở bảng trên, schema thật | Đúng tập id viết sẵn cho A, B, không gán trạm | Tám cách viết sai ở trên |
 | T01-12 | `translateApiError` với từng mã của `M5_EMAIL_ERROR_CODES`, vi và en | Ra câu của mã, không phải `errors:UNKNOWN` | Bỏ mã khỏi `KNOWN_ERROR_CODES` |
 | T01-10 | Màn Vai trò, Nhật ký | Hai quyền và hai loại đối tượng có nhãn, vi và en | Thiếu khóa |
 
