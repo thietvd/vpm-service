@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { TestingModule } from '@nestjs/testing';
 import { TPBANK_TMS_TEMPLATE } from '@vpm/email-parser';
 import { asc, eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { loadExpected } from '../../../../packages/email-parser/test/load-samples.js';
 import { expectExactIdSet, expectSafe } from '../../../web/e2e/helpers-core.js';
 import type { AuditActor } from '../../src/common/request-context.js';
@@ -17,6 +17,7 @@ import { EmailProcessService } from '../../src/modules/m5-tickets/email/email-pr
 import { EmailTemplateService } from '../../src/modules/m5-tickets/email/email-template.service.js';
 import { FileMailSource } from '../../src/modules/m5-tickets/email/file-mail-source.js';
 import { emailMessages, type EmailMessageRow } from '../../src/modules/m5-tickets/email/schema.js';
+import { captureOutput, unexpectedLogLines } from '../helpers/email-log.js';
 import { createEmailModule, MemoryEmlStore, MemoryQueue } from '../helpers/email-pipeline.js';
 import { insertTestCustomer, insertTestStation } from '../helpers/rbac.js';
 import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
@@ -92,17 +93,26 @@ describe('70 sample mails through the whole pipeline', { timeout: 120_000 }, () 
   /** Rows after `ingest`, and after `process` in the order of arrival. */
   let ingested: EmailMessageRow[];
   let first: EmailMessageRow[];
-  /** Everything written to the log while the 70 mails were stored and processed. */
-  let logged = '';
 
   const rows = () => testDb.db.select().from(emailMessages).orderBy(asc(emailMessages.id));
   const queuedIds = () => [...queue.ids];
 
-  const processAll = async (ids: readonly number[]) => {
-    for (const id of ids) {
-      await processor.process(id);
-    }
+  /** T08-15: every run over the sample mails goes through here, so all of its output is checked. */
+  const observed = async (run: () => Promise<unknown>) => {
+    const output = await captureOutput(run);
+    expectSafe(unexpectedLogLines(output) === 0, 'T08-15: the log may hold only ids and codes');
   };
+
+  const processAll = (ids: readonly number[]) =>
+    observed(async () => {
+      for (const id of ids) {
+        await awaitSensitiveDb('process a sample mail', processor.process(id));
+      }
+    });
+
+  /** The three mails that `ingest` skipped: they have no file and no job. */
+  const skippedRows = (all: readonly EmailMessageRow[]) =>
+    all.filter((row) => row.eml_path === null);
 
   /** Puts every row back to what `ingest` wrote. The ids stay, so `head_email_id` can be compared. */
   const resetRows = async () => {
@@ -160,23 +170,16 @@ describe('70 sample mails through the whole pipeline', { timeout: 120_000 }, () 
     });
     await templates.setMode(SYSTEM, created.id, 'CHAY_THU');
 
-    const spies = [process.stdout, process.stderr].map((stream) =>
-      vi.spyOn(stream, 'write').mockImplementation((chunk) => {
-        logged += String(chunk);
-        return true;
-      }),
-    );
     const startedAt = performance.now();
-    for await (const mail of new FileMailSource(EMAILS_DIR).list()) {
-      await ingest.ingest(mail);
-    }
+    await observed(async () => {
+      for await (const mail of new FileMailSource(EMAILS_DIR).list()) {
+        await awaitSensitiveDb('ingest a sample mail', ingest.ingest(mail));
+      }
+    });
     ingested = await rows();
     const processStartedAt = performance.now();
     await processAll(queuedIds());
     const finishedAt = performance.now();
-    for (const spy of spies) {
-      spy.mockRestore();
-    }
     first = await rows();
 
     const count = (state: string) => first.filter((row) => row.state === state).length;
@@ -238,16 +241,13 @@ describe('70 sample mails through the whole pipeline', { timeout: 120_000 }, () 
     expect(counts).toEqual({ DA_PHAN_TICH: 62, HANG_DOI_TAY: 5, BO_QUA: 3 });
   });
 
-  it('T08-15: the log of the 70 mails holds no mail data', () => {
-    expectSafe(
-      !/@|\[email\]|\[phone\]|09000|INC\d|KPSC|file:|eml\/|select |insert |update /i.test(logged),
-      'T08-15: the log leaks details of a mail',
-    );
-  });
-
   it('T08-02: processing all of them again changes nothing', async () => {
     expect(first.filter((row) => row.parsed?.repeat.repeat).length).toBe(2);
-    await processAll(queuedIds());
+    expect(queuedIds().length).toBe(67);
+    const reads = store.gets;
+    await processAll(first.map((row) => row.id));
+    expect(store.gets - reads).toBe(67);
+    expect(queuedIds().length).toBe(67);
     const fields = Object.keys(first[0]!) as (keyof EmailMessageRow)[];
     const again = await rows();
     expect(again.length).toBe(70);
@@ -258,21 +258,25 @@ describe('70 sample mails through the whole pipeline', { timeout: 120_000 }, () 
         fields.filter((field) => field !== 'processed_at' && field !== 'updated_at'),
       ),
     ).toEqual([]);
-    expect(queuedIds().length).toBe(67);
+    // These keep their two dates as well.
+    expect(skippedRows(again).length).toBe(3);
+    expect(differences(skippedRows(again), skippedRows(first), fields)).toEqual([]);
   });
 
   it.each([
     ['reverse order', (ids: number[]) => ids.toReversed()],
-    // 26 and 67 have no common factor, so every index is used once.
+    // 27 and 70 have no common factor, so every index is used once.
     [
       'a fixed mixed order',
-      (ids: number[]) => ids.map((_id, i) => ids[(i * 26 + 5) % ids.length]!),
+      (ids: number[]) => ids.map((_id, i) => ids[(i * 27 + 5) % ids.length]!),
     ],
   ])('T08-03: %s gives the same result', async (_name, reorder) => {
     await resetRows();
-    const ids = reorder(queuedIds());
-    expect(new Set(ids).size).toBe(67);
+    const ids = reorder(ingested.map((row) => row.id));
+    expect(new Set(ids).size).toBe(70);
+    const reads = store.gets;
     await processAll(ids);
+    expect([store.gets - reads, queuedIds().length]).toEqual([67, 67]);
     const reordered = await rows();
     expect(reordered.length).toBe(70);
     expect(
@@ -285,5 +289,7 @@ describe('70 sample mails through the whole pipeline', { timeout: 120_000 }, () 
         'parsed',
       ]),
     ).toEqual([]);
+    const fields = Object.keys(first[0]!) as (keyof EmailMessageRow)[];
+    expect(differences(skippedRows(reordered), skippedRows(ingested), fields)).toEqual([]);
   });
 });

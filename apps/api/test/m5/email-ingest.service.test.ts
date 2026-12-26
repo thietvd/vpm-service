@@ -762,16 +762,19 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
       expect(await totals()).toEqual({ mails: 0, files, jobs: 0 });
     });
 
-    it('an error code that is not a SQLSTATE does not reach the log', async () => {
-      const marker = 'SECRET_MARKER_0123456789';
-      queue.error = Object.assign(new Error('queue'), { code: marker });
-      expect(await ingestErrorOf(() => service.ingest(mailOf('m1')))).toBe('clean');
-      expectSafe(
-        logged.includes('code=UNKNOWN') && !logged.includes(marker),
-        'the log must hold UNKNOWN, not the code of the error',
-      );
-      expect(await totals()).toEqual({ mails: 0, files: 1, jobs: 0 });
-    });
+    // The second one looks like a SQLSTATE, but the error does not come from PostgreSQL.
+    it.each(['SECRET_MARKER_0123456789', 'ABCDE'])(
+      'the code %s does not reach the log',
+      async (marker) => {
+        queue.error = Object.assign(new Error('queue'), { code: marker });
+        expect(await ingestErrorOf(() => service.ingest(mailOf('m1')))).toBe('clean');
+        expectSafe(
+          logged.includes('code=UNKNOWN') && !logged.includes(marker),
+          'the log must hold UNKNOWN, not the code of the error',
+        );
+        expect(await totals()).toEqual({ mails: 0, files: 1, jobs: 0 });
+      },
+    );
 
     it('the template lookup fails', async () => {
       const result = await withDdl(

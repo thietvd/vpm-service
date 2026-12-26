@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { inspect, isDeepStrictEqual } from 'node:util';
+import { isDeepStrictEqual } from 'node:util';
 import type { TestingModule } from '@nestjs/testing';
 import type { TableFields } from '@vpm/email-parser';
 import { and, asc, eq, sql } from 'drizzle-orm';
@@ -12,9 +12,11 @@ import {
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import type { AuditActor } from '../../src/common/request-context.js';
 import { loadEnv } from '../../src/config/env.js';
+import type { Db } from '../../src/db/client.js';
 import { ADVISORY_LOCKS, extractRows } from '../../src/db/pg-utils.js';
 import { catalogs } from '../../src/modules/m1-platform/schema.js';
 import { branches, contacts } from '../../src/modules/m2-customers/schema.js';
+import { EquipmentService } from '../../src/modules/m3-equipment/equipment.service.js';
 import { equipment, equipmentContacts } from '../../src/modules/m3-equipment/schema.js';
 import { slaLevels } from '../../src/modules/m4-sla-config/schema.js';
 import { EmailIngestService } from '../../src/modules/m5-tickets/email/email-ingest.service.js';
@@ -28,11 +30,25 @@ import {
 } from '../../src/modules/m5-tickets/email/schema.js';
 import { raceBlockerThenWaiterOnAdvisoryLock } from '../helpers/advisory-race.js';
 import {
+  CLEAN_TEXT,
+  CONTACT_LINES,
+  DIRECTORY_CONTACTS,
+  MAIL_CONTACT,
+  ODD_TEXT,
+  OTHER_PROBLEM,
+  PEOPLE,
+  RENAMED_TERMINAL,
+  SECOND_TERMINAL,
+  SHARED_MESSAGE_ID,
+  TERMINAL,
+  UNNAMED_CONTACT,
+} from '../helpers/email-fixtures.js';
+import { errorCodeOf, unexpectedLogLines } from '../helpers/email-log.js';
+import {
   createEmailModule,
   MemoryEmlStore,
   MemoryQueue,
   RECEIVED_AT,
-  TERMINAL,
   tmsMailOf,
   type TmsMailOptions,
 } from '../helpers/email-pipeline.js';
@@ -65,33 +81,6 @@ const INC_C = '000000000003';
 
 /** A time on 9 December 2026, `+07:00`. */
 const at = (time: string) => new Date(`2026-12-09T${time}:00+07:00`);
-
-const DATA_LEAK =
-  /@|\[email\]|\[phone\]|09000|INC\d|KPSC|Card reader|gm-|eml\/|failed query|select |insert |update |forced/i;
-
-/** Frames hold file paths, and pnpm puts `@` in them. */
-const withoutFrames = (text: string) =>
-  text
-    .split('\n')
-    .filter((line) => !/^\s+at /.test(line))
-    .join('\n');
-
-/** The code of the error, or a fixed label for what is wrong with it. Never prints the error. */
-async function errorOf(run: () => Promise<unknown>): Promise<string> {
-  try {
-    await run();
-    return 'no error';
-  } catch (err) {
-    if (!(err instanceof Error) || !/^[A-Z_]+$/.test(err.message)) {
-      return 'not a bare code';
-    }
-    if (!Object.getOwnPropertyNames(err).every((name) => ['stack', 'message'].includes(name))) {
-      return 'has an extra property';
-    }
-    const text = withoutFrames(inspect(err, { showHidden: true, depth: null }));
-    return DATA_LEAK.test(text) ? 'leaks the original error' : err.message;
-  }
-}
 
 describe('EmailProcessService', { timeout: 60_000 }, () => {
   let testDb: TestDb;
@@ -168,6 +157,7 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    expectSafe(unexpectedLogLines(logged) === 0, 'the log may hold only ids and codes');
   });
 
   const createTemplate = async (code: string, sender: string, customer: number) => {
@@ -181,13 +171,16 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
   };
 
   /** There is no edit function yet, so change the row and count the version like `setMode` does. */
-  const editTemplate = (values: Partial<typeof emailTemplates.$inferInsert>) =>
+  const editTemplate = (
+    values: Partial<typeof emailTemplates.$inferInsert>,
+    templateId = template.id,
+  ) =>
     awaitSensitiveDb(
       'edit the template',
       testDb.db
         .update(emailTemplates)
         .set({ ...values, version: sql`${emailTemplates.version} + 1` })
-        .where(eq(emailTemplates.id, template.id)),
+        .where(eq(emailTemplates.id, templateId)),
     );
 
   const setModeOnly = (mode: 'OFF' | 'CHAY_THU') =>
@@ -195,32 +188,41 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
 
   const addDevice = async (values: Partial<typeof equipment.$inferInsert> = {}) => {
     serial += 1;
-    const [device] = await testDb.db
-      .insert(equipment)
-      .values({
-        serial_no: `PROC-${serial}`,
-        terminal_no: TERMINAL,
-        equipment_type: MODEL,
-        customer_id: customerId,
-        branch_id: branchId,
-        station_id: stationId,
-        sla_level_id: slaLevelId,
-        equipment_status: 'IN_USE',
-        ...values,
-      })
-      .returning({ id: equipment.id });
+    const [device] = await awaitSensitiveDb(
+      'insert a device',
+      testDb.db
+        .insert(equipment)
+        .values({
+          serial_no: `PROC-${serial}`,
+          terminal_no: TERMINAL,
+          equipment_type: MODEL,
+          customer_id: customerId,
+          branch_id: branchId,
+          station_id: stationId,
+          sla_level_id: slaLevelId,
+          equipment_status: 'IN_USE',
+          ...values,
+        })
+        .returning({ id: equipment.id }),
+    );
     return device!.id;
   };
 
   const add = async (name: string, opts: TmsMailOptions = {}) => {
-    const result = await ingest.ingest(tmsMailOf(`gm-${name}`, opts));
+    const mail = tmsMailOf(`gm-${name}`, opts);
+    const result = await awaitSensitiveDb('ingest a mail', ingest.ingest(mail));
     expect(result.outcome).toBe('DA_LUU');
     return result.emailId;
   };
 
+  /** An unexpected error must not reach Vitest, which would print it. */
+  const processMail = (id: number) => awaitSensitiveDb('process a mail', processor.process(id));
+  const markExhausted = (id: number) =>
+    awaitSensitiveDb('give up on a mail', processor.markExhausted(id));
+
   const addAndProcess = async (name: string, opts: TmsMailOptions = {}) => {
     const id = await add(name, opts);
-    await processor.process(id);
+    await processMail(id);
     return id;
   };
 
@@ -236,30 +238,73 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
   };
 
   const repeatOf = async (id: number) => (await rowOf(id)).parsed?.repeat;
+  const contactOf = async (id: number) => (await rowOf(id)).parsed?.enrich?.contact;
   const matchReasonOf = async (id: number) => (await rowOf(id)).parsed?.match?.reason;
 
   const REPEATED = { repeat: true, same_problem: true };
   const ALONE = { repeat: false, same_problem: null };
 
-  /** Runs `act` and checks that these mails keep every column. */
-  const expectUnchanged = async (ids: number[], act: () => Promise<unknown>) => {
-    const before = await Promise.all(ids.map(rowOf));
-    await act();
-    const after = await Promise.all(ids.map(rowOf));
-    expectSafe(isDeepStrictEqual(after, before), 'a mail that must stay as it is has changed');
+  const queuedJobs = async () =>
+    extractRows(await testDb.db.execute(sql`SELECT email_id FROM test_job ORDER BY email_id`));
+
+  const jobCount = async () => (await queuedJobs()).length;
+
+  /** Everything a run can touch: every mail, the file store, the queue. */
+  const captureState = async () => ({
+    rows: await testDb.db.select().from(emailMessages).orderBy(asc(emailMessages.id)),
+    gets: store.gets,
+    puts: store.puts,
+    files: [...store.stored],
+    queued: [...queue.ids],
+    jobs: await queuedJobs(),
+  });
+
+  /** `allowed` names the only things that may differ: mails by id, and reads of the file store. */
+  const expectSameState = async (
+    before: Awaited<ReturnType<typeof captureState>>,
+    allowed: { mails?: number[]; gets?: number } = {},
+  ) => {
+    const after = await captureState();
+    const kept = ({ rows }: typeof before) =>
+      rows.filter(({ id }) => !(allowed.mails ?? []).includes(id));
+    expectSafe(
+      after.rows.length === before.rows.length && isDeepStrictEqual(kept(after), kept(before)),
+      'a mail that must stay as it is has changed',
+    );
+    expectSafe(after.gets - before.gets === (allowed.gets ?? 0), 'wrong number of file reads');
+    expectSafe(
+      after.puts === before.puts && isDeepStrictEqual(after.files, before.files),
+      'the file store has changed',
+    );
+    expectSafe(
+      isDeepStrictEqual([after.queued, after.jobs], [before.queued, before.jobs]),
+      'a job was created or removed',
+    );
   };
 
-  const jobCount = async () =>
-    extractRows(await testDb.db.execute(sql`SELECT email_id FROM test_job`)).length;
+  const expectNoEffect = async (
+    act: () => Promise<unknown>,
+    allowed?: Parameters<typeof expectSameState>[1],
+  ) => {
+    const before = await captureState();
+    await act();
+    await expectSameState(before, allowed);
+  };
+
+  const reprocess = (range: Partial<Parameters<EmailProcessService['reprocess']>[0]> = {}) =>
+    awaitSensitiveDb(
+      'queue mails again',
+      processor.reprocess({ templateId: template.id, ...EVERYTHING, ...range }),
+    );
 
   /** Queues the mails again and processes each job, like the worker does. */
   const reprocessAll = async () => {
     const already = queue.ids.length;
-    const queued = await processor.reprocess({ templateId: template.id, ...EVERYTHING });
+    const queued = await reprocess();
     const ids = queue.ids.slice(already);
     expect(ids.length).toBe(queued);
     for (const id of ids) {
-      await processor.process(id);
+      await processMail(id);
     }
     return queued;
   };
@@ -316,7 +361,7 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
         sla_level_id: slaLevelId,
       });
       expectSafe(
-        isDeepStrictEqual(contact, { source: 'EMAIL', name: 'Mail Person', phone: '0900000001' }),
+        isDeepStrictEqual(contact, MAIL_CONTACT),
         'T08-04: the contact must come from the mail',
       );
       expect(parsed?.warning_flags).toEqual([]);
@@ -330,9 +375,9 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
     await addDevice();
     const assigned = await add('assigned', { receivedAt: at('10:00') });
     const close = await add('close', { step: 'Close', receivedAt: at(closeTime) });
-    await processor.process(close);
+    await processMail(close);
     expect(await resultOf(close)).toEqual(['DA_PHAN_TICH', null, 'TMS_KHONG_KHOP', null]);
-    await processor.process(assigned);
+    await processMail(assigned);
     expect(await resultOf(assigned)).toEqual(['DA_PHAN_TICH', null, 'TAO_MOI', assigned]);
     expect(await resultOf(close)).toEqual(['DA_PHAN_TICH', null, lifecycle, assigned]);
     expect((await rowOf(assigned)).parsed?.after_close).toBe(afterClose);
@@ -346,8 +391,8 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
       const late = await add('late', { receivedAt: at('10:01') });
       await raceBlockerThenWaiterOnAdvisoryLock(
         { db: testDb.db, lockKey: [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId] },
-        () => processor.process(late),
-        () => processor.process(early),
+        () => processMail(late),
+        () => processMail(early),
       );
       expect(await resultOf(early)).toEqual(['DA_PHAN_TICH', null, 'TAO_MOI', early]);
       expect(await resultOf(late)).toEqual(['DA_PHAN_TICH', null, 'BO_TRUNG', early]);
@@ -368,7 +413,7 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
     expect(await resultOf(arrived)).toEqual(['DA_PHAN_TICH', null, 'GAN_CHO', first]);
 
     const deviceId = await addDevice();
-    await processor.process(first);
+    await processMail(first);
     expect(await resultOf(first)).toEqual(['DA_PHAN_TICH', null, 'TAO_MOI', first]);
     expect(await resultOf(resent)).toEqual(['DA_PHAN_TICH', null, 'BO_TRUNG', first]);
     expect(await resultOf(arrived)).toEqual(['DA_PHAN_TICH', null, 'TMS_ARRIVED', first]);
@@ -382,11 +427,15 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
     const otherSender = testSender('other');
     await createTemplate('other', otherSender, otherCustomerId);
     await addDevice();
-    await addDevice({ terminal_no: '00900002', customer_id: otherCustomerId, branch_id: null });
+    await addDevice({
+      terminal_no: SECOND_TERMINAL,
+      customer_id: otherCustomerId,
+      branch_id: null,
+    });
     const mine = await addAndProcess('mine', { receivedAt: at('10:00') });
     const theirs = await addAndProcess('theirs', {
       from: otherSender,
-      terminal: '00900002',
+      terminal: SECOND_TERMINAL,
       receivedAt: at('10:05'),
     });
     expect(await resultOf(mine)).toEqual(['DA_PHAN_TICH', null, 'TAO_MOI', mine]);
@@ -394,30 +443,30 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
   });
 
   describe('T08-09: warning flags and the contact from the directory', () => {
-    const NO_CONTACT = { contacts: ['N/A', 'N/A - N/A - N/A'] };
+    const NO_CONTACT = { contacts: CONTACT_LINES.none };
     const BARE = { equipment_status: 'RETIRED', sla_level_id: null, branch_id: null };
 
     const addPerson = async (
       deviceId: number,
-      values: Pick<typeof contacts.$inferInsert, 'name'> & Partial<typeof contacts.$inferInsert>,
+      values: Pick<typeof contacts.$inferInsert, 'name' | 'mobile_phone'> &
+        Partial<typeof contacts.$inferInsert>,
+      db: Db = testDb.db,
     ) => {
       const [person] = await awaitSensitiveDb(
         'insert a contact',
-        testDb.db
+        db
           .insert(contacts)
-          .values({ customer_id: customerId, gender: 'MALE', mobile_phone: 'N/A', ...values })
+          .values({ customer_id: customerId, gender: 'MALE', ...values })
           .returning({ id: contacts.id }),
       );
-      await testDb.db
-        .insert(equipmentContacts)
-        .values({ equipment_id: deviceId, contact_id: person!.id });
+      await db.insert(equipmentContacts).values({ equipment_id: deviceId, contact_id: person!.id });
     };
 
     it('(a) the second person has only an office phone', async () => {
       const deviceId = await addDevice(BARE);
-      await addPerson(deviceId, { name: 'First Person' });
-      await addPerson(deviceId, { name: 'Second Person', office_phone: '0900 000 002' });
-      await addPerson(deviceId, { name: 'Third Person', mobile_phone: '0900000003' });
+      await addPerson(deviceId, PEOPLE.withoutPhone);
+      await addPerson(deviceId, PEOPLE.officeOnly);
+      await addPerson(deviceId, PEOPLE.mobile);
       const id = await addAndProcess('m1', NO_CONTACT);
       expect(await resultOf(id)).toEqual(['DA_PHAN_TICH', null, 'TAO_MOI', id]);
       const { parsed } = await rowOf(id);
@@ -428,11 +477,7 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
         'THIEU_CHI_NHANH',
       ]);
       expectSafe(
-        isDeepStrictEqual(parsed?.enrich?.contact, {
-          source: 'DANH_BA',
-          name: 'Second Person',
-          phone: '0900000002',
-        }),
+        isDeepStrictEqual(parsed?.enrich?.contact, DIRECTORY_CONTACTS.officeOnly),
         'T08-09: the contact must be the second person',
       );
     });
@@ -453,17 +498,64 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
 
     it('mobile, then office, then home phone of the person with the lowest id', async () => {
       const deviceId = await addDevice();
-      await addPerson(deviceId, {
-        name: 'First Person',
-        home_phone: '0900000005',
-        office_phone: '0900000004',
-      });
-      await addPerson(deviceId, { name: 'Second Person', mobile_phone: '0900000006' });
+      await addPerson(deviceId, PEOPLE.officeAndHome);
+      await addPerson(deviceId, PEOPLE.mobile);
       const id = await addAndProcess('m1', NO_CONTACT);
       expectSafe(
-        (await rowOf(id)).parsed?.enrich?.contact?.phone === '0900000004',
+        isDeepStrictEqual(await contactOf(id), DIRECTORY_CONTACTS.officeAndHome),
         'T08-09: the office phone comes before the home phone',
       );
+    });
+
+    it('a leading apostrophe and outer spaces are removed from the name, not from raw', async () => {
+      const deviceId = await addDevice();
+      const fromMail = await addAndProcess('m1', { inc: INC_A, contacts: CONTACT_LINES.quoted });
+      expectSafe(
+        isDeepStrictEqual(await contactOf(fromMail), MAIL_CONTACT),
+        'the name from the mail must be normalized',
+      );
+      const raw = (await rowOf(fromMail)).parsed?.contacts[0]?.raw;
+      expectSafe(raw === CONTACT_LINES.quoted[0]?.trim(), 'raw must stay as it was sent');
+
+      const unnamed = await addAndProcess('m2', { inc: INC_B, contacts: CONTACT_LINES.unnamed });
+      expectSafe(
+        isDeepStrictEqual(await contactOf(unnamed), UNNAMED_CONTACT),
+        'a name that is only an apostrophe must be empty',
+      );
+
+      await addPerson(deviceId, PEOPLE.quoted);
+      const fromDirectory = await addAndProcess('m3', { inc: INC_C, ...NO_CONTACT });
+      expectSafe(
+        isDeepStrictEqual(await contactOf(fromDirectory), DIRECTORY_CONTACTS.quoted),
+        'the name from the directory must be normalized',
+      );
+    });
+
+    it('the device moves to another customer between the two reads: none of their contacts', async () => {
+      const deviceId = await addDevice();
+      const devices = moduleRef.get(EquipmentService, { strict: false });
+      const getSystemProfile = devices.getSystemProfile.bind(devices);
+      let reads = 0;
+      vi.spyOn(devices, 'getSystemProfile').mockImplementation(async (id, tx) => {
+        // PostgreSQL: another connection commits. PGlite has one connection, so write in this one.
+        const move = async (db: Db) => {
+          await db
+            .update(equipment)
+            .set({ customer_id: otherCustomerId, branch_id: null })
+            .where(eq(equipment.id, deviceId));
+          await addPerson(deviceId, { ...PEOPLE.mobile, customer_id: otherCustomerId }, db);
+        };
+        await (HAS_POSTGRES ? testDb.db.transaction(move) : move(tx));
+        const profile = await getSystemProfile(id, tx);
+        reads = profile.contacts.length;
+        return profile;
+      });
+      const id = await addAndProcess('m1', NO_CONTACT);
+      expect(reads).toBe(1);
+      expectSafe((await contactOf(id)) === null, 'a contact of another customer was stored');
+      const { parsed } = await rowOf(id);
+      expect(parsed?.enrich?.equipment_id).toBe(deviceId);
+      expect(parsed?.warning_flags).toEqual(['THIEU_LIEN_HE']);
     });
   });
 
@@ -481,15 +573,13 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
       const id = await add('m1');
       await templates.setMode(SYSTEM, template.id, 'OFF');
       store.failing = true;
-      await expectUnchanged([id], async () => {
-        await processor.process(id);
-        await processor.markExhausted(id);
+      await expectNoEffect(async () => {
+        await processMail(id);
+        await markExhausted(id);
+        expect(await reprocess()).toBe(0);
       });
       const row = await rowOf(id);
       expect([row.state, row.retry_count, row.last_error]).toEqual(['MOI', 0, null]);
-      expect(store.gets).toBe(0);
-      expect(await processor.reprocess({ templateId: template.id, ...EVERYTHING })).toBe(0);
-      expect([queue.ids.length, await jobCount()]).toEqual([1, 1]);
       await turnOnAndReprocess(id);
     });
 
@@ -498,9 +588,8 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
       const id = await add('m1');
       // Without a new version, so that only the check of the mode can stop the run.
       store.duringGet = () => setModeOnly('OFF');
-      await expectUnchanged([id], () => processor.process(id));
+      await expectNoEffect(() => processMail(id), { gets: 1 });
       expect((await rowOf(id)).state).toBe('MOI');
-      expect(store.gets).toBe(1);
       await turnOnAndReprocess(id);
     });
 
@@ -512,7 +601,7 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
         await setModeOnly('OFF');
         return found;
       });
-      await expectUnchanged([id], () => processor.markExhausted(id));
+      await expectNoEffect(() => markExhausted(id));
       expect((await rowOf(id)).state).toBe('MOI');
     });
   });
@@ -520,15 +609,15 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
   it('T08-11: a mail that fails DMARC does not touch the incident', async () => {
     await addDevice();
     const assigned = await addAndProcess('assigned', { receivedAt: at('10:00') });
-    const arrived = await addAndProcess('arrived', { step: 'Arrived', receivedAt: at('10:30') });
+    await addAndProcess('arrived', { step: 'Arrived', receivedAt: at('10:30') });
     // Received first, so it would become the head of the incident.
     const forged = await add('forged', { dmarc: 'fail', receivedAt: at('09:00') });
-    await expectUnchanged([assigned, arrived], () => processor.process(forged));
+    await expectNoEffect(() => processMail(forged), { mails: [forged], gets: 1 });
     expect(await resultOf(forged)).toEqual(['HANG_DOI_TAY', 'XAC_THUC_THAT_BAI', null, null]);
     const row = await rowOf(forged);
     expect(row.parsed !== null && row.reference_no !== null).toBe(true);
     // Also when the incident is computed again later.
-    await expectUnchanged([forged], () => processor.process(assigned));
+    await expectNoEffect(() => processMail(assigned), { mails: [assigned], gets: 1 });
     expect(await resultOf(assigned)).toEqual(['DA_PHAN_TICH', null, 'TAO_MOI', assigned]);
   });
 
@@ -539,8 +628,8 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
     const processLaterFirst = async (start: string) => {
       const second = await add('second', later(start));
       const first = await add('first', early);
-      await processor.process(second);
-      await processor.process(first);
+      await processMail(second);
+      await processMail(first);
       return { first, second };
     };
 
@@ -560,7 +649,7 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
       await addAndProcess('first', early);
       const second = await addAndProcess('second', {
         ...later('09-Dec-2026 08:00:00'),
-        problem: 'Printer error',
+        problem: OTHER_PROBLEM,
       });
       expect(await repeatOf(second)).toEqual({ repeat: true, same_problem: false });
     });
@@ -570,7 +659,7 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
       const first = await addAndProcess('first', early);
       await testDb.db
         .update(equipment)
-        .set({ terminal_no: '00900009' })
+        .set({ terminal_no: RENAMED_TERMINAL })
         .where(eq(equipment.id, oldDevice));
       const newDevice = await addDevice();
       const second = await addAndProcess('second', later('09-Dec-2026 08:00:00'));
@@ -600,9 +689,45 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
       const second = await addAndProcess('second', later('07-Dec-2026 09:00:00'));
       expect(await repeatOf(second)).toEqual(REPEATED);
       await editTemplate({ condition: tmsTemplateDefinition([testSender('new')]).condition });
-      await processor.process(gone);
+      await processMail(gone);
       expect((await rowOf(gone)).state).toBe('BO_QUA');
       expect(await repeatOf(second)).toEqual(REPEATED);
+    });
+
+    describe('two templates of one customer, 25 hours apart: each mail uses its own window', () => {
+      const secondSender = testSender('second.tms');
+
+      it.each([
+        [24, 48, 'A B', REPEATED],
+        [24, 48, 'B A', REPEATED],
+        [24, 48, 'B A B', REPEATED],
+        [48, 24, 'A B', ALONE],
+        [48, 24, 'B A', ALONE],
+        [48, 24, 'A B A', ALONE],
+      ])('A %i hours, B %i hours, order %s', async (hoursA, hoursB, order, repeat) => {
+        await addDevice();
+        const second = await createTemplate('second', secondSender, customerId);
+        const windowOf = (hours: number) => ({
+          options: { require_dmarc_pass: true, repeat_window_hours: hours },
+        });
+        await editTemplate(windowOf(hoursA));
+        await editTemplate(windowOf(hoursB), second.id);
+        const ids: Record<string, number> = {
+          A: await add('A', early),
+          B: await add('B', { ...later('09-Dec-2026 10:00:00'), from: secondSender }),
+        };
+        for (const name of order.split(' ')) {
+          await processMail(ids[name]!);
+        }
+        expect(await repeatOf(ids['A']!)).toEqual(ALONE);
+        expect(await repeatOf(ids['B']!)).toEqual(repeat);
+
+        // A leaves, 25 hours from B: outside the window of A itself when that is 24 hours.
+        await editTemplate({ condition: tmsTemplateDefinition([testSender('new')]).condition });
+        await processMail(ids['A']!);
+        expect((await rowOf(ids['A']!)).state).toBe('BO_QUA');
+        expect(await repeatOf(ids['B']!)).toEqual(ALONE);
+      });
     });
 
     it('mails received at the same time are ordered by id in JavaScript', async () => {
@@ -617,12 +742,14 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
   it('T08-13: the file cannot be read, then the queue gives up', async () => {
     const id = await add('m1');
     store.failing = true;
-    expect(await errorOf(() => processor.process(id))).toBe('EML_READ_FAILED');
+    expect(await errorCodeOf(() => processor.process(id))).toBe('EML_READ_FAILED');
     let row = await rowOf(id);
     expect([row.state, row.retry_count, row.last_error]).toEqual(['MOI', 1, 'EML_READ_FAILED']);
     expect(row.processed_at).toBe(null);
 
-    await processor.markExhausted(id);
+    logged = '';
+    await markExhausted(id);
+    expectSafe(logged === '', 'T08-13: giving up on a mail logs nothing');
     row = await rowOf(id);
     expect([row.state, row.reason]).toEqual(['HANG_DOI_TAY', 'LOI_HE_THONG']);
     expect([row.retry_count, row.last_error]).toEqual([1, 'EML_READ_FAILED']);
@@ -630,7 +757,7 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
 
     store.failing = false;
     await addDevice();
-    await processor.process(id);
+    await processMail(id);
     row = await rowOf(id);
     expect([row.state, row.reason, row.last_error]).toEqual(['DA_PHAN_TICH', null, null]);
     expect(row.retry_count).toBe(1);
@@ -640,7 +767,7 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
     await addDevice();
     const id = await addAndProcess('m1');
     expect((await rowOf(id)).state).toBe('DA_PHAN_TICH');
-    await expectUnchanged([id], () => processor.markExhausted(id));
+    await expectNoEffect(() => markExhausted(id));
   });
 
   describe('T08-15: errors and logs hold only codes and ids', () => {
@@ -649,7 +776,7 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
         logged.includes(id === null ? `(code=${code}` : `email_message.id=${id}, code=${code}`),
         'T08-15: the log must hold the id and the code',
       );
-      expectSafe(!DATA_LEAK.test(withoutFrames(logged)), 'T08-15: the log leaks details');
+      expectSafe(unexpectedLogLines(logged) === 0, 'T08-15: the log leaks details');
     };
 
     /** The database error quotes the subject, like the parameters Drizzle adds to it. */
@@ -686,16 +813,17 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
     it('the file cannot be read', async () => {
       const id = await add('m1');
       store.failing = true;
-      expect(await errorOf(() => processor.process(id))).toBe('EML_READ_FAILED');
+      expect(await errorCodeOf(() => processor.process(id))).toBe('EML_READ_FAILED');
       expectCleanLog(id, 'EML_READ_FAILED');
     });
 
     it('a copy with the same Message-ID (TRUNG_RFC)', async () => {
-      const id = await add('m1', { messageId: '<gm-copy@example.invalid>' });
-      const copy = tmsMailOf('gm-m2', { messageId: '<gm-copy@example.invalid>' });
-      expect((await ingest.ingest(copy)).outcome).toBe('TRUNG_RFC');
+      const id = await add('m1', { messageId: SHARED_MESSAGE_ID });
+      const copy = tmsMailOf('gm-m2', { messageId: SHARED_MESSAGE_ID });
+      const { outcome } = await awaitSensitiveDb('ingest a copy', ingest.ingest(copy));
+      expect(outcome).toBe('TRUNG_RFC');
       expectSafe(
-        logged.includes(`email_message.id=${id})`) && !DATA_LEAK.test(withoutFrames(logged)),
+        logged.includes(`email_message.id=${id})`) && unexpectedLogLines(logged) === 0,
         'T08-15: the log must hold only the id of the stored mail',
       );
     });
@@ -705,14 +833,16 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
       parser.change = (fields) => {
         throw new Error(`cannot parse ${fields.referenceNo} of ${TMS_SENDER}`);
       };
-      expect(await errorOf(() => processor.process(id))).toBe('PARSE_FAILED');
+      expect(await errorCodeOf(() => processor.process(id))).toBe('PARSE_FAILED');
       expectCleanLog(id, 'PARSE_FAILED');
       expect(await failuresOf(id)).toEqual(['MOI', 1, 'PARSE_FAILED']);
     });
 
     it('step 1: the template cannot be read', async () => {
       const id = await add('m1');
-      const code = await withoutTable('email_template', () => errorOf(() => processor.process(id)));
+      const code = await withoutTable('email_template', () =>
+        errorCodeOf(() => processor.process(id)),
+      );
       expect(code).toBe('PROCESS_FAILED');
       expectCleanLog(id, 'PROCESS_FAILED');
       expect(await failuresOf(id)).toEqual(['MOI', 1, 'PROCESS_FAILED']);
@@ -720,7 +850,9 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
 
     it('step 1: the mail cannot be read, and neither can the failure be written', async () => {
       const id = await add('m1');
-      const code = await withoutTable('email_message', () => errorOf(() => processor.process(id)));
+      const code = await withoutTable('email_message', () =>
+        errorCodeOf(() => processor.process(id)),
+      );
       expect(code).toBe('PROCESS_FAILED');
       expectCleanLog(id, 'PROCESS_FAILED');
       expect(await failuresOf(id)).toEqual(['MOI', 0, null]);
@@ -729,7 +861,7 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
     it('step 5: the result cannot be written', async () => {
       const id = await add('m1');
       const code = await failUpdate('NEW.processed_at IS NOT NULL', () =>
-        errorOf(() => processor.process(id)),
+        errorCodeOf(() => processor.process(id)),
       );
       expect(code).toBe('PROCESS_FAILED');
       expectCleanLog(id, 'PROCESS_FAILED');
@@ -741,7 +873,7 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
       const id = await add('m1');
       store.failing = true;
       const code = await failUpdate('NEW.retry_count > OLD.retry_count', () =>
-        errorOf(() => processor.process(id)),
+        errorCodeOf(() => processor.process(id)),
       );
       expect(code).toBe('EML_READ_FAILED');
       expectCleanLog(id, 'EML_READ_FAILED');
@@ -751,7 +883,7 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
     it('markExhausted cannot write', async () => {
       const id = await add('m1');
       const code = await failUpdate(`NEW.state = 'HANG_DOI_TAY'`, () =>
-        errorOf(() => processor.markExhausted(id)),
+        errorCodeOf(() => processor.markExhausted(id)),
       );
       expect(code).toBe('PROCESS_FAILED');
       expectCleanLog(id, 'PROCESS_FAILED');
@@ -762,7 +894,7 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
       await add('m1');
       queue.error = new Error(`cannot enqueue for ${TMS_SENDER}`);
       const range = { templateId: template.id, ...EVERYTHING };
-      expect(await errorOf(() => processor.reprocess(range))).toBe('PROCESS_FAILED');
+      expect(await errorCodeOf(() => processor.reprocess(range))).toBe('PROCESS_FAILED');
       expectCleanLog(null, 'PROCESS_FAILED');
       expect(await jobCount()).toBe(1);
     });
@@ -781,7 +913,7 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
         store.duringGet = null;
         await editTemplate({ fields: definition.fields });
       };
-      await processor.process(id);
+      await processMail(id);
       expect(await resultOf(id)).toEqual(['DA_PHAN_TICH', null, 'TAO_MOI', id]);
       expect((await rowOf(id)).template_version).toBe(template.version + 2);
       expect(store.gets).toBe(2);
@@ -790,7 +922,7 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
     it('a template that keeps changing fails the run after three restarts', async () => {
       const id = await add('m1');
       store.duringGet = () => editTemplate({});
-      expect(await errorOf(() => processor.process(id))).toBe('PROCESS_FAILED');
+      expect(await errorCodeOf(() => processor.process(id))).toBe('PROCESS_FAILED');
       expect(store.gets).toBe(4);
       const row = await rowOf(id);
       expect([row.state, row.retry_count, row.last_error]).toEqual(['MOI', 1, 'PROCESS_FAILED']);
@@ -805,7 +937,7 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
     expect(before.map((row) => row.lifecycle)).toEqual(['TAO_MOI', 'DONG_TMS']);
 
     await editTemplate({ condition: tmsTemplateDefinition([testSender('new')]).condition });
-    await processor.process(assigned);
+    await processMail(assigned);
     expect(await resultOf(assigned)).toEqual(['BO_QUA', 'NGUOI_GUI_LA', null, null]);
     const skipped = await rowOf(assigned);
     const cleared = ['parsed', 'reference_no', 'step', 'fault_start_time', 'equipment_id'] as const;
@@ -827,6 +959,58 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
     );
   });
 
+  // The cell of m1 holds two codes. The first template reads the first one, the edited one the last.
+  it.each([
+    ['the same device', TERMINAL],
+    ['another device', SECOND_TERMINAL],
+  ])('a mail moves from incident A to B, where B is on %s', async (_name, terminalB) => {
+    await addDevice();
+    const deviceB = terminalB === TERMINAL ? null : await addDevice({ terminal_no: terminalB });
+    const onB = { terminal: terminalB };
+    const codes = `INC${INC_A} INC${INC_B}`;
+    const closeB = await add('closeB', { inc: INC_B, step: 'Close', receivedAt: at('09:30') });
+    const m1 = await add('m1', { reference: codes, receivedAt: at('10:00') });
+    const m2 = await add('m2', { inc: INC_A, receivedAt: at('10:05') });
+    const closeA = await add('closeA', { inc: INC_A, step: 'Close', receivedAt: at('10:30') });
+    const b1 = await add('b1', { inc: INC_B, receivedAt: at('11:00'), ...onB });
+    const witness = await add('witness', { inc: INC_C, receivedAt: at('12:00'), ...onB });
+    const all = [closeB, m1, m2, closeA, b1, witness];
+    const incidentOf = async (id: number) => {
+      const row = await rowOf(id);
+      return [row.lifecycle, row.head_email_id, row.parsed?.after_close, row.parsed?.repeat.repeat];
+    };
+
+    for (const id of all) {
+      await processMail(id);
+    }
+    expect(await incidentOf(m1)).toEqual(['TAO_MOI', m1, false, false]);
+    expect(await incidentOf(m2)).toEqual(['BO_TRUNG', m1, false, false]);
+    expect(await incidentOf(closeA)).toEqual(['DONG_TMS', m1, false, false]);
+    expect(await incidentOf(closeB)).toEqual(['TMS_KHONG_KHOP', b1, false, false]);
+    expect(await incidentOf(b1)).toEqual(['TAO_MOI', b1, true, deviceB === null]);
+    expect(await incidentOf(witness)).toEqual(['TAO_MOI', witness, false, true]);
+
+    const { fields } = tmsTemplateDefinition();
+    const lastCode = { ...fields.reference_no, regex: '\\b([A-Z]{1,4}\\d{10,16})$' };
+    await editTemplate({ fields: { ...fields, reference_no: lastCode } });
+    const expectMoved = async () => {
+      expect(await incidentOf(m1)).toEqual(['TAO_MOI', m1, true, false]);
+      expect(await incidentOf(m2)).toEqual(['TAO_MOI', m2, false, true]);
+      expect(await incidentOf(closeA)).toEqual(['DONG_TMS', m2, false, false]);
+      expect(await incidentOf(closeB)).toEqual(['TMS_KHONG_KHOP', m1, false, false]);
+      expect(await incidentOf(b1)).toEqual(['CAP_NHAT_GUI_LAI', m1, true, false]);
+      expect(await incidentOf(witness)).toEqual(['TAO_MOI', witness, false, deviceB === null]);
+    };
+    await processMail(m1);
+    await expectMoved();
+    for (const order of [[m1], all, all.toReversed()]) {
+      for (const id of order) {
+        await processMail(id);
+      }
+      await expectMoved();
+    }
+  });
+
   it.each([
     ['M1, M2', (ids: number[]) => ids],
     ['M2, M1', (ids: number[]) => ids.toReversed()],
@@ -839,7 +1023,7 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
 
     await editTemplate({ options: { require_dmarc_pass: true, repeat_window_hours: 24 } });
     for (const id of reorder([m1, m2])) {
-      await processor.process(id);
+      await processMail(id);
     }
     expect(await resultOf(m1)).toEqual(['HANG_DOI_TAY', 'XAC_THUC_THAT_BAI', null, null]);
     expect(await resultOf(m2)).toEqual(['DA_PHAN_TICH', null, 'TMS_KHONG_KHOP', null]);
@@ -867,7 +1051,7 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
       if (name === 'm0' && order[0] !== 'm0') {
         expect(await repeatOf(ids['m2']!)).toEqual(REPEATED);
       }
-      await processor.process(ids[name]!);
+      await processMail(ids[name]!);
     }
     const { m0, m1, m2 } = ids as Record<'m0' | 'm1' | 'm2', number>;
     expect(await resultOf(m0)).toEqual([
@@ -884,7 +1068,7 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
   it('T08-20: a device that matched is kept when its code changes later', async () => {
     const deviceId = await addDevice();
     const assigned = await addAndProcess('assigned', { receivedAt: at('10:00') });
-    await testDb.db.update(equipment).set({ terminal_no: '00900009' });
+    await testDb.db.update(equipment).set({ terminal_no: RENAMED_TERMINAL });
     const close = await addAndProcess('close', { step: 'Close', receivedAt: at('11:00') });
     expect(await resultOf(assigned)).toEqual(['DA_PHAN_TICH', null, 'TAO_MOI', assigned]);
     expect((await rowOf(assigned)).equipment_id).toBe(deviceId);
@@ -901,21 +1085,23 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
     it('T08-21: refused by a person: no job, no change', async () => {
       const id = await add('m1');
       await refuse(id);
-      await expectUnchanged([id], async () => {
-        expect(await processor.reprocess({ templateId: template.id, ...EVERYTHING })).toBe(0);
-        await processor.process(id);
-        await processor.markExhausted(id);
+      await expectNoEffect(async () => {
+        expect(await reprocess()).toBe(0);
+        await processMail(id);
+        await markExhausted(id);
       });
-      expect(store.gets).toBe(0);
-      expect([queue.ids.length, await jobCount()]).toEqual([1, 1]);
     });
 
     it('T08-21: refused between the analysis and the lock', async () => {
       const id = await add('m1');
-      store.duringGet = () => refuse(id);
-      await processor.process(id);
-      expect(await resultOf(id)).toEqual(['BO_QUA', 'TU_CHOI_THU_CONG', null, null]);
-      expect((await rowOf(id)).processed_at).toBe(null);
+      let refused: Awaited<ReturnType<typeof captureState>> | null = null;
+      store.duringGet = async () => {
+        await refuse(id);
+        refused = await captureState();
+      };
+      await processMail(id);
+      expect(refused !== null).toBe(true);
+      await expectSameState(refused!);
     });
 
     it.each(['eml_path', 'template_id', 'customer_id'] as const)('without %s', async (column) => {
@@ -924,17 +1110,18 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
         .update(emailMessages)
         .set({ [column]: null })
         .where(eq(emailMessages.id, id));
-      await expectUnchanged([id], async () => {
-        await processor.process(id);
-        await processor.markExhausted(id);
+      await expectNoEffect(async () => {
+        await processMail(id);
+        await markExhausted(id);
       });
-      expect(store.gets).toBe(0);
     });
 
     it('a mail that does not exist', async () => {
-      await processor.process(2_000_000_000);
-      await processor.markExhausted(2_000_000_000);
-      expect(store.gets).toBe(0);
+      await add('m1');
+      await expectNoEffect(async () => {
+        await processMail(2_000_000_000);
+        await markExhausted(2_000_000_000);
+      });
     });
   });
 
@@ -961,15 +1148,15 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
       await add('other', { from: testSender('other'), receivedAt: at('11:00') });
 
       queue = new MemoryQueue(testDb.db);
-      expect(await processor.reprocess({ templateId: template.id, from, to })).toBe(4);
+      expect(await reprocess({ from, to })).toBe(4);
       expect(queue.ids).toEqual(inside);
-      expect(await processor.reprocess({ templateId: other.id, from, to })).toBe(1);
-      expect(await processor.reprocess({ templateId: 2_000_000_000, from, to })).toBe(0);
+      expect(await reprocess({ templateId: other.id, from, to })).toBe(1);
+      expect(await reprocess({ templateId: 2_000_000_000, from, to })).toBe(0);
     });
 
-    it('queues 500 mails per transaction', async () => {
-      await testDb.db.insert(emailMessages).values(
-        Array.from({ length: 1001 }, (_unused, i) => ({
+    const addStored = (length: number) =>
+      testDb.db.insert(emailMessages).values(
+        Array.from({ length }, (_unused, i) => ({
           gmail_message_id: `gm-bulk-${i}`,
           sender: '',
           subject: '',
@@ -979,12 +1166,50 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
           template_id: template.id,
         })),
       );
+
+    it('stops when the template turns OFF between two batches', async () => {
+      await addStored(500);
+      const { db } = testDb;
+      const transaction = db.transaction.bind(db);
+      let late = 0;
+      const spy = vi.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+        spy.mockRestore();
+        const result = await transaction(...args);
+        await templates.setMode(SYSTEM, template.id, 'OFF');
+        late = await add('late');
+        return result;
+      });
+      expect(await reprocess()).toBe(500);
+      expect(late > 0).toBe(true);
+      expect([queue.ids.length, new Set(queue.ids).size, await jobCount()]).toEqual([
+        500, 500, 500,
+      ]);
+      expect(queue.ids.includes(late)).toBe(false);
+      expect((await rowOf(late)).state).toBe('MOI');
+    });
+
+    it.runIf(HAS_POSTGRES)(
+      'PostgreSQL: the template turns OFF while a batch waits for the lock: no job',
+      async () => {
+        await addStored(3);
+        const { waiterResult } = await raceBlockerThenWaiterOnAdvisoryLock<unknown, number>(
+          { db: testDb.db, lockKey: [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId] },
+          () => templates.setMode(SYSTEM, template.id, 'OFF'),
+          () => reprocess(),
+        );
+        expect(waiterResult).toBe(0);
+        expect([queue.ids.length, await jobCount()]).toEqual([0, 0]);
+      },
+    );
+
+    it('queues 500 mails per transaction', async () => {
+      await addStored(1001);
       const stored = await testDb.db
         .select({ id: emailMessages.id })
         .from(emailMessages)
         .orderBy(asc(emailMessages.id));
       const range = { templateId: template.id, ...EVERYTHING };
-      expect(await processor.reprocess(range)).toBe(1001);
+      expect(await reprocess()).toBe(1001);
       expect(queue.ids).toEqual(stored.map(({ id }) => id));
 
       await testDb.db.execute(sql`DELETE FROM test_job`);
@@ -993,7 +1218,7 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
         queue.error = queue.ids.length === 700 ? new Error('queue') : null;
         return Promise.resolve();
       };
-      expect(await errorOf(() => processor.reprocess(range))).toBe('PROCESS_FAILED');
+      expect(await errorCodeOf(() => processor.reprocess(range))).toBe('PROCESS_FAILED');
       expect(await jobCount()).toBe(500);
     });
   });
@@ -1001,13 +1226,12 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
   describe('text and dates that PostgreSQL cannot store', () => {
     it('a NUL and a lone surrogate are cleaned everywhere in parsed', async () => {
       await addDevice();
-      const odd = (text: string) => `${text}\0\ud800`;
       parser.change = (fields) => ({
         ...fields,
-        address: odd('address'),
-        problemLines: [odd('line')],
-        contactLines: fields.contactLines.map((line) => ({ ...line, name: odd('name') })),
-        events: [[[odd('cell')]]],
+        address: ODD_TEXT.address,
+        problemLines: [ODD_TEXT.problem],
+        contactLines: fields.contactLines.map((line) => ({ ...line, name: ODD_TEXT.name })),
+        events: [[[ODD_TEXT.cell]]],
       });
       const id = await addAndProcess('m1');
       expect(await resultOf(id)).toEqual(['DA_PHAN_TICH', null, 'TAO_MOI', id]);
@@ -1023,12 +1247,12 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
             parsed?.events,
           ],
           [
-            'address\ufffd',
-            ['line\ufffd'],
-            'line\ufffd',
-            'name\ufffd',
-            'name\ufffd',
-            [[['cell\ufffd']]],
+            CLEAN_TEXT.address,
+            [CLEAN_TEXT.problem],
+            CLEAN_TEXT.problem,
+            CLEAN_TEXT.name,
+            CLEAN_TEXT.name,
+            [[[CLEAN_TEXT.cell]]],
           ],
         ),
         'every string must be cleaned',

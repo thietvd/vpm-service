@@ -14,6 +14,7 @@ import { EmailModule } from '../../src/modules/m5-tickets/email/email.module.js'
 import { splitHeaderBlock } from '../../src/modules/m5-tickets/email/file-mail-source.js';
 import type { SourceMail } from '../../src/modules/m5-tickets/email/mail-source.js';
 import { EML_STORE, type EmlStore } from '../../src/storage/eml-store.js';
+import { CONTACT_LINES, MAIL_ADDRESS, PROBLEM, TERMINAL } from './email-fixtures.js';
 
 export const RECEIVED_AT = new Date('2026-12-09T03:00:05Z');
 
@@ -149,6 +150,8 @@ export function mailOf(sourceId: string, opts: MailOptions = {}) {
 export interface TmsMailOptions extends MailOptions {
   /** Twelve digits after `INC`. */
   inc?: string;
+  /** The whole `Reference number` cell, instead of `inc`. */
+  reference?: string;
   step?: string;
   terminal?: string;
   /** `Start Date` cell, `+07:00`; an empty string leaves the cell empty. */
@@ -159,19 +162,17 @@ export interface TmsMailOptions extends MailOptions {
   addressColumn?: string;
 }
 
-export const TERMINAL = '00900001';
-
 /** A mail with the nine-column table of TMS. `Date` is the same time as `receivedAt`. */
 export function tmsMailOf(sourceId: string, opts: TmsMailOptions = {}) {
   const cells: [string, string][] = [
     ['ATM ID', opts.terminal ?? TERMINAL],
     ['ATM NAME', 'VTM HN'],
-    ['Reference number', `INC${opts.inc ?? '000000000001'}`],
-    ['Problem', opts.problem ?? 'Card reader error'],
+    ['Reference number', opts.reference ?? `INC${opts.inc ?? '000000000001'}`],
+    ['Problem', opts.problem ?? PROBLEM],
     ['Tower', 'Left'],
     ['Start Date', opts.start ?? '09-Dec-2026 09:00:00'],
-    [opts.addressColumn ?? 'Address', '1 Test Street'],
-    ['Contact', (opts.contacts ?? ['Mail Person - 0900000001 - ']).join('<br>')],
+    [opts.addressColumn ?? 'Address', MAIL_ADDRESS],
+    ['Contact', (opts.contacts ?? CONTACT_LINES.person).join('<br>')],
     ['Step', opts.step ?? 'Assigned'],
   ];
   const row = (tag: string, values: string[]) =>
