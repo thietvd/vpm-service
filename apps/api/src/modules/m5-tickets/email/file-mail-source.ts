@@ -1,7 +1,7 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { readHeaders } from '@vpm/email-parser';
-import type { MailSource, SourceMail } from './mail-source.js';
+import { storableDate, type MailSource, type SourceMail } from './mail-source.js';
 
 const LF = 0x0a;
 const CR = 0x0d;
@@ -22,23 +22,43 @@ export function splitHeaderBlock(raw: Buffer): Buffer {
   }
 }
 
+/** The original error holds the path, and a file name may hold an address. */
+async function withSafeErrors<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch {
+    throw new Error('MAIL_SOURCE_READ_FAILED');
+  }
+}
+
 /** Reads the `.eml` files of one directory, in file name order. For tests only. */
 export class FileMailSource implements MailSource {
   constructor(private readonly dir: string) {}
 
   async *list(): AsyncIterable<SourceMail> {
-    const names = (await readdir(this.dir)).filter((name) => name.endsWith('.eml')).sort();
+    const entries = await withSafeErrors(() => readdir(this.dir, { withFileTypes: true }));
+    // `isFile` is false for a symbolic link, which could lead out of the directory.
+    const names = entries
+      .filter((entry) => entry.isFile() && entry.name.endsWith('.eml'))
+      .map((entry) => entry.name)
+      .sort();
     for (const name of names) {
-      const file = path.join(this.dir, name);
-      const headerBlock = splitHeaderBlock(await readFile(file));
-      const { headers } = await readHeaders(headerBlock);
-      yield {
-        sourceId: `file:${name}`,
-        threadId: null,
-        receivedAt: headers.date ?? (await stat(file)).mtime,
-        headerBlock,
-        fetchRaw: () => readFile(file),
-      };
+      yield await withSafeErrors(() => this.read(name));
     }
+  }
+
+  private async read(name: string): Promise<SourceMail> {
+    const file = path.join(this.dir, name);
+    const raw = await readFile(file);
+    const headerBlock = splitHeaderBlock(raw);
+    const { headers } = await readHeaders(headerBlock);
+    return {
+      sourceId: `file:${name}`,
+      threadId: null,
+      receivedAt: storableDate(headers.date) ?? (await stat(file)).mtime,
+      headerBlock,
+      // The same bytes as `headerBlock`, even when the file changes later.
+      fetchRaw: () => Promise.resolve(raw),
+    };
   }
 }

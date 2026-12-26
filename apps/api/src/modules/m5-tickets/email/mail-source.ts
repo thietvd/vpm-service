@@ -12,3 +12,9 @@ export interface SourceMail {
 export interface MailSource {
   list(): AsyncIterable<SourceMail>;
 }
+
+/** A forged `Date` can name a year that the ISO text sent to PostgreSQL cannot express. */
+export function storableDate(value: Date | null): Date | null {
+  const year = value?.getUTCFullYear() ?? 0;
+  return year >= 1 && year <= 9999 ? value : null;
+}

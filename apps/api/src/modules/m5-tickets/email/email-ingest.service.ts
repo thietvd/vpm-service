@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   filterSource,
@@ -18,7 +19,7 @@ import { acquireAdvisoryXactLock, ADVISORY_LOCKS, getPgError } from '../../../db
 import { JOB_QUEUE, type JobQueue } from '../../../jobs/job-queue.js';
 import { EML_STORE, emlKeyOf, type EmlStore } from '../../../storage/eml-store.js';
 import { EmailTemplateService } from './email-template.service.js';
-import type { SourceMail } from './mail-source.js';
+import { storableDate, type SourceMail } from './mail-source.js';
 import { emailMessages, type EmailTemplateRow } from './schema.js';
 
 export interface IngestResult {
@@ -69,7 +70,7 @@ type OutcomeValues = Pick<EmailValues, 'state'> &
     Pick<EmailValues, 'reason' | 'eml_path' | 'has_attachment' | 'last_error' | 'processed_at'>
   >;
 
-const PG_ERROR_CODE_RE = /^[A-Z0-9_]{1,40}$/;
+const SQLSTATE_RE = /^[0-9A-Z]{5}$/;
 
 /** RFC 5322 line limit. The index on this column rejects a value of about 2,700 bytes or more. */
 const MAX_MESSAGE_ID_BYTES = 998;
@@ -78,22 +79,27 @@ const MAX_MESSAGE_ID_BYTES = 998;
 const IS_UNSTORED_FAILURE = and(eq(emailMessages.state, 'LOI'), isNull(emailMessages.eml_path));
 
 /**
- * PostgreSQL rejects NUL in `text` and lone surrogates in `jsonb`. Anyone can send such a header,
- * and a message that can never be written would be retried forever.
+ * PostgreSQL rejects NUL in `text`. Anyone can send such a subject, and a message that can never be
+ * written would be retried forever.
  */
 function storableText(value: string): string {
   return value.replaceAll('\0', '').toWellFormed();
 }
 
+/**
+ * The value decides which message is a copy of another, so one that cannot be stored as it is
+ * becomes its hash: equal ids stay equal and different ids stay different.
+ */
 function storableMessageId(value: string | null): string | null {
-  const id = value === null ? '' : storableText(value).trim();
-  return id === '' || Buffer.byteLength(id) > MAX_MESSAGE_ID_BYTES ? null : id;
-}
-
-/** A forged `Date` can name a year that the ISO text sent to PostgreSQL cannot express. */
-function storableDate(value: Date | null): Date | null {
-  const year = value?.getUTCFullYear() ?? 0;
-  return year >= 1 && year <= 9999 ? value : null;
+  const id = value?.trim() ?? '';
+  if (id === '') {
+    return null;
+  }
+  if (Buffer.byteLength(id) <= MAX_MESSAGE_ID_BYTES && !id.includes('\0') && id.isWellFormed()) {
+    return id;
+  }
+  // UTF-8 would turn every lone surrogate into the same bytes.
+  return `sha256:${createHash('sha256').update(id, 'utf16le').digest('hex')}`;
 }
 
 @Injectable()
@@ -115,9 +121,7 @@ export class EmailIngestService {
       result = await this.run(mail);
     } catch (err) {
       const code = getPgError(err)?.code ?? '';
-      this.logger.error(
-        `Email ingest failed (code=${PG_ERROR_CODE_RE.test(code) ? code : 'UNKNOWN'})`,
-      );
+      this.logger.error(`Email ingest failed (code=${SQLSTATE_RE.test(code) ? code : 'UNKNOWN'})`);
       throw new EmailIngestError();
     }
     if (result.outcome === 'TRUNG_RFC') {
@@ -137,8 +141,8 @@ export class EmailIngestService {
     const header: HeaderValues = {
       rfc_message_id: storableMessageId(headers.messageId),
       gmail_thread_id: mail.threadId,
-      sender: storableText(filter.sender),
-      recipients: recipients.map(storableText),
+      sender: filter.sender,
+      recipients,
       subject: storableText(headers.subject),
       received_at: mail.receivedAt,
       header_date: storableDate(headers.date),
@@ -158,11 +162,8 @@ export class EmailIngestService {
 
     const customerId = template.customer_id;
     const messageId = header.rfc_message_id;
-    const copyId = await this.findStoredCopy(mail.sourceId, customerId, messageId, this.db);
-    if (copyId !== null) {
-      if (!existing) {
-        return { outcome: 'TRUNG_RFC', emailId: copyId };
-      }
+    if ((await this.findStoredCopy(mail.sourceId, customerId, messageId, this.db)) !== null) {
+      // Another run may have written a failed row for this message since step 1, so look again.
       const settled = await this.db.transaction(async (tx) => {
         await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId]);
         return this.settleWithoutStoring(mail.sourceId, customerId, messageId, tx);
@@ -246,7 +247,7 @@ export class EmailIngestService {
       systemSenders: [...systemSenders],
       allowedSenders: [],
     });
-    const template = await this.templates.findBySender(storableText(unknown.sender), tx);
+    const template = await this.templates.findBySender(unknown.sender, tx);
     if (template === null) {
       return { template, filter: unknown };
     }

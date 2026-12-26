@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { randomBytes } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { inspect } from 'node:util';
 import { Test, type TestingModule } from '@nestjs/testing';
@@ -15,9 +16,9 @@ import {
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import type { AuditActor } from '../../src/common/request-context.js';
 import { ENV, loadEnv } from '../../src/config/env.js';
-import type { DbHandle } from '../../src/db/client.js';
+import type { Db, DbHandle } from '../../src/db/client.js';
 import { DB_HANDLE, DbModule } from '../../src/db/db.module.js';
-import { ADVISORY_LOCKS } from '../../src/db/pg-utils.js';
+import { ADVISORY_LOCKS, extractRows } from '../../src/db/pg-utils.js';
 import { JOB_QUEUE, type JobQueue } from '../../src/jobs/job-queue.js';
 import { CoreModule } from '../../src/modules/m1-platform/core/core.module.js';
 import {
@@ -26,7 +27,10 @@ import {
 } from '../../src/modules/m5-tickets/email/email-ingest.service.js';
 import { EmailTemplateService } from '../../src/modules/m5-tickets/email/email-template.service.js';
 import { EmailModule } from '../../src/modules/m5-tickets/email/email.module.js';
-import { splitHeaderBlock } from '../../src/modules/m5-tickets/email/file-mail-source.js';
+import {
+  FileMailSource,
+  splitHeaderBlock,
+} from '../../src/modules/m5-tickets/email/file-mail-source.js';
 import type { SourceMail } from '../../src/modules/m5-tickets/email/mail-source.js';
 import {
   emailMessages,
@@ -46,6 +50,7 @@ import { createTestDb, type TestDb } from '../helpers/test-db.js';
 import { HAS_POSTGRES } from '../helpers/writer-verification.js';
 
 const SYSTEM: AuditActor = { userId: null, source: 'SYSTEM' };
+const [TMS_LOCAL, TMS_DOMAIN] = TMS_SENDER.split('@');
 const SYSTEM_SENDER = testSender('vpm.system');
 const RECEIVED_AT = new Date('2026-12-09T03:00:05Z');
 const HEADER_DATE = new Date('2026-12-09T03:00:00Z');
@@ -73,16 +78,25 @@ class MemoryEmlStore implements EmlStore {
   }
 }
 
+/** Writes one `test_job` row through the `tx` it is given, so a job shares the fate of that `tx`. */
 class MemoryQueue implements JobQueue {
   readonly ids: number[] = [];
-  failing = false;
+  error: Error | null = null;
+  duringEnqueue: ((tx: Db) => Promise<unknown>) | null = null;
 
-  enqueueEmail(_tx: unknown, emailId: number): Promise<void> {
-    if (this.failing) {
-      return Promise.reject(new Error(`cannot enqueue for ${TMS_SENDER}`));
+  constructor(private readonly baseDb: Db) {}
+
+  async enqueueEmail(tx: Db, emailId: number): Promise<void> {
+    if (tx === this.baseDb) {
+      // On PGlite a write outside the open transaction would wait for it forever.
+      throw new Error('enqueued outside the transaction');
+    }
+    await tx.execute(sql`INSERT INTO test_job (email_id) VALUES (${emailId})`);
+    await this.duringEnqueue?.(tx);
+    if (this.error) {
+      throw this.error;
     }
     this.ids.push(emailId);
-    return Promise.resolve();
   }
 }
 
@@ -170,6 +184,7 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
 
   beforeAll(async () => {
     testDb = await createTestDb();
+    await testDb.db.execute(sql`CREATE TABLE test_job (email_id integer NOT NULL)`);
     const handle: DbHandle = {
       db: testDb.db,
       migrate: async () => {},
@@ -212,7 +227,8 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
     await testDb.db.delete(emailTemplates);
     template = await createTemplate('tms', [TMS_SENDER]);
     store = new MemoryEmlStore();
-    queue = new MemoryQueue();
+    queue = new MemoryQueue(testDb.db);
+    await testDb.db.execute(sql`DELETE FROM test_job`);
     logged = '';
     for (const stream of [process.stdout, process.stderr]) {
       vi.spyOn(stream, 'write').mockImplementation((chunk) => {
@@ -244,7 +260,8 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
 
   const totals = async () => {
     const [mails] = await testDb.db.select({ n: count() }).from(emailMessages);
-    return { mails: mails?.n, files: store.stored.size, jobs: queue.ids.length };
+    const jobs = extractRows(await testDb.db.execute(sql`SELECT email_id FROM test_job`));
+    return { mails: mails?.n, files: store.stored.size, jobs: jobs.length };
   };
 
   const rows = () => testDb.db.select().from(emailMessages).orderBy(asc(emailMessages.id));
@@ -493,7 +510,27 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
       return failed;
     };
 
-    it('gives LOI, then the next scan stores it on the same row', async () => {
+    it('gives LOI once, then the next scan stores it on the same row', async () => {
+      const failed = await failOnce();
+      const before = await stateOf('m1');
+      expect([before?.retry_count, before?.last_error]).toEqual([1, 'EML_STORE_FAILED']);
+      expect(await totals()).toEqual({ mails: 1, files: 0, jobs: 0 });
+
+      const retry = await service.ingest(mailOf('m1', { messageId }));
+      expect(retry).toEqual({ outcome: 'DA_LUU', emailId: failed.emailId });
+      expect(await stateOf('m1')).toEqual({
+        ...before,
+        state: 'MOI',
+        stored: true,
+        has_attachment: false,
+        retry_count: 1,
+        last_error: null,
+      });
+      expect(queue.ids).toEqual([failed.emailId]);
+      expect(await totals()).toEqual({ mails: 1, files: 1, jobs: 1 });
+    });
+
+    it('counts every failure until the message is stored', async () => {
       store.failing = true;
       const failed = await service.ingest(mailOf('m1'));
       const failedState = {
@@ -562,6 +599,23 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
       expect(queue.ids).toEqual([copyId]);
     });
 
+    it('also removes a LOI row that another run wrote after this run looked for one', async () => {
+      const findBySender = templates.findBySender.bind(templates);
+      let copyId = 0;
+      // Between step 1 and step 5 of this run, another run fails and then a copy is stored.
+      vi.spyOn(templates, 'findBySender').mockImplementationOnce(async (sender, tx) => {
+        await failOnce();
+        copyId = (await service.ingest(mailOf('m2', { messageId }))).emailId;
+        return findBySender(sender, tx);
+      });
+      const late = mailOf('m1', { messageId });
+      expect(await service.ingest(late)).toEqual({ outcome: 'TRUNG_RFC', emailId: copyId });
+      expect(fetchCount(late)).toBe(0);
+      expect((await rows()).map((row) => row.id)).toEqual([copyId]);
+      expect(queue.ids).toEqual([copyId]);
+      expect(await totals()).toEqual({ mails: 1, files: 1, jobs: 1 });
+    });
+
     it('a LOI row becomes BO_QUA when the filter now skips the message', async () => {
       const failed = await failOnce();
       await updateTemplate({ condition: tmsTemplateDefinition([testSender('new')]).condition });
@@ -592,11 +646,12 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
   });
 
   it('T07-09: a failed enqueue rolls the row back; the next scan stores it once', async () => {
-    queue.failing = true;
+    // The queue writes its job first, so a job that stays shows a write outside the transaction.
+    queue.error = new Error(`cannot enqueue for ${TMS_SENDER}`);
     expect(await ingestErrorOf(() => service.ingest(mailOf('m1')))).toBe('clean');
     expect(await totals()).toEqual({ mails: 0, files: 1, jobs: 0 });
 
-    queue.failing = false;
+    queue.error = null;
     const result = await service.ingest(mailOf('m1'));
     expect(result.outcome).toBe('DA_LUU');
     expect(queue.ids).toEqual([result.emailId]);
@@ -637,6 +692,12 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
       ['(a) the same message', 'm1', 'DA_CO'],
       ['(b) two messages with one Message-ID', 'm2', 'TRUNG_RFC'],
     ])('PostgreSQL, %s: one row, one job', async (_name, waiterId, outcome) => {
+      if (waiterId === 'm1') {
+        // Commits with the first run. Only a second look at the row before the template is read
+        // again gives DA_CO; falling through to ON CONFLICT would fail on the other customer.
+        queue.duringEnqueue = async (tx) =>
+          tx.update(emailTemplates).set({ customer_id: otherCustomerId });
+      }
       const { blockerResult, waiterResult } = await raceBlockerThenWaiterOnAdvisoryLock(
         { db: testDb.db, lockKey: [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId] },
         () => service.ingest(mailOf('m1', { messageId })),
@@ -648,6 +709,22 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
       expect(queue.ids).toEqual([blockerResult.emailId]);
     });
   });
+
+  // The new mode is committed only after the ingest has read the old one and waits for the lock.
+  it.runIf(HAS_POSTGRES)(
+    'PostgreSQL, T07-13: the template turns OFF while the run waits for the lock: no job',
+    async () => {
+      const { waiterResult } = await raceBlockerThenWaiterOnAdvisoryLock(
+        { db: testDb.db, lockKey: [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId] },
+        () => templates.setMode(SYSTEM, template.id, 'OFF'),
+        () => service.ingest(mailOf('m1')),
+      );
+      expect(waiterResult.outcome).toBe('DA_LUU');
+      const row = await stateOf('m1');
+      expect([row?.state, row?.template_version]).toEqual(['MOI', template.version + 1]);
+      expect(await totals()).toEqual({ mails: 1, files: 1, jobs: 0 });
+    },
+  );
 
   it.each([
     ['attachment', true],
@@ -700,6 +777,34 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
     expect([row?.last_error, row?.retry_count]).toEqual([null, 0]);
     expect(queue.ids).toEqual([first]);
     expect(await totals()).toEqual({ mails: 1, files: 1, jobs: 1 });
+  });
+
+  // Each of these rows is protected by only one half of the condition in the shared write.
+  it.each([
+    ['skipped, without a file', false],
+    ['failed, with a file', true],
+  ])('T07-15: a late failure keeps a row that is %s', async (_name, hasFile) => {
+    let before: Awaited<ReturnType<typeof stateOf>> = null;
+    const late = mailOf('m1', {
+      duringFetch: async () => {
+        await service.ingest(mailOf('m1', hasFile ? {} : { subject: 'Re: KPSC' }));
+        if (hasFile) {
+          await testDb.db
+            .update(emailMessages)
+            .set({ state: 'LOI', last_error: 'EML_READ_FAILED', retry_count: 4 });
+        }
+        before = await stateOf('m1');
+      },
+      fetchError: new Error('network'),
+    });
+    const result = await service.ingest(late);
+    expect(result.outcome).toBe('DA_CO');
+    const after = await stateOf('m1');
+    expect([after?.state, after?.stored]).toEqual([hasFile ? 'LOI' : 'BO_QUA', hasFile]);
+    expect(after).toEqual(before);
+    expect(result.emailId).toBe(after?.id);
+    const kept = hasFile ? 1 : 0;
+    expect(await totals()).toEqual({ mails: 1, files: kept, jobs: kept });
   });
 
   it('T07-16: the sender leaves the template during the download: BO_QUA, with the file', async () => {
@@ -767,6 +872,17 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
       expect(await totals()).toEqual({ mails: 0, files, jobs: 0 });
     });
 
+    it('an error code that is not a SQLSTATE does not reach the log', async () => {
+      const marker = 'SECRET_MARKER_0123456789';
+      queue.error = Object.assign(new Error('queue'), { code: marker });
+      expect(await ingestErrorOf(() => service.ingest(mailOf('m1')))).toBe('clean');
+      expectSafe(
+        logged.includes('code=UNKNOWN') && !logged.includes(marker),
+        'the log must hold UNKNOWN, not the code of the error',
+      );
+      expect(await totals()).toEqual({ mails: 0, files: 1, jobs: 0 });
+    });
+
     it('the template lookup fails', async () => {
       const result = await withDdl(
         'ALTER TABLE "email_template" RENAME TO "email_template_away"',
@@ -794,11 +910,6 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
         (row) => row.recipients.includes('\ufffda@example.com'),
       ],
       [
-        'a Message-ID longer than 998 bytes',
-        { messageId: `<${randomBytes(4000).toString('hex')}@example.invalid>` },
-        (row) => row.rfc_message_id === null,
-      ],
-      [
         'a Date after the year 9999',
         { headers: ['Date: Fri, 01 Jan 12345 00:00:00 +0000'] },
         (row) => row.header_date === null,
@@ -819,11 +930,84 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
       expectSafe(stored.every(isClean), 'the odd header must be cleaned in both rows');
     });
 
-    it('keeps a Message-ID of exactly 998 bytes', async () => {
-      const exact = `<${'a'.repeat(980)}@example.invalid>`;
-      expect(exact.length).toBe(998);
+    it('a NUL never turns a stranger into the sender of a template', async () => {
+      const local = Buffer.from(`\0${TMS_LOCAL}`).toString('base64');
+      const from = `<=?utf-8?B?${local}?=@${TMS_DOMAIN}>`;
+      expect((await service.ingest(mailOf('odd', { from }))).outcome).toBe('BO_QUA');
+      const row = await stateOf('odd');
+      expect(row?.reason).toBe('NGUOI_GUI_LA');
+      expect([row?.customer_id, row?.template_id]).toEqual([null, null]);
+      expectSafe((await rows())[0]?.sender === '', 'the sender must be empty');
+      expect(await totals()).toEqual({ mails: 1, files: 0, jobs: 0 });
+    });
+
+    it('recipients that only differ in a NUL are stored once', async () => {
+      const local = Buffer.from('\0alerts').toString('base64');
+      const encoded = `To: <=?utf-8?B?${local}?=@${TMS_DOMAIN}>`;
+      const headers = [`Date: ${HEADER_DATE.toUTCString()}`, encoded];
+      await service.ingest(mailOf('m1', { headers }));
+      await expectHeaderColumns('m1', TMS_SENDER);
+    });
+  });
+
+  describe('a Message-ID that the index or the column cannot hold is stored as its SHA-256', () => {
+    const encodedId = (local: Buffer, charset: string) =>
+      `=?${charset}?B?${local.toString('base64')}?=@example.invalid`;
+    const longId = (last: string) => `<${'a'.repeat(980)}${last}@example.invalid>`;
+    const nulId = (local: string) => encodedId(Buffer.from(local), 'utf-8');
+    const surrogateId = (hex: string) => encodedId(Buffer.from(hex, 'hex'), 'utf-16be');
+
+    it.each([
+      ['longer than 998 bytes', longId('b'), longId('c')],
+      ['very long', `<${'d'.repeat(8000)}@x>`, `<${'d'.repeat(8000)}@y>`],
+      ['with a NUL', nulId('a\0b'), nulId('ab')],
+      ['with a NUL in another place', nulId('a\0bc'), nulId('ab\0c')],
+      ['with a lone surrogate', surrogateId('d8000061'), surrogateId('d8010061')],
+    ])('%s: a real copy is TRUNG_RFC, a different one is stored', async (_name, id, otherId) => {
+      const first = await service.ingest(mailOf('m1', { messageId: id }));
+      expect(first.outcome).toBe('DA_LUU');
+      const copy = await service.ingest(mailOf('m2', { messageId: id }));
+      expect(copy).toEqual({ outcome: 'TRUNG_RFC', emailId: first.emailId });
+      expect((await service.ingest(mailOf('m3', { messageId: otherId }))).outcome).toBe('DA_LUU');
+      expect(await totals()).toEqual({ mails: 2, files: 2, jobs: 2 });
+      const stored = (await rows())[0]?.rfc_message_id ?? '';
+      expectSafe(/^sha256:[0-9a-f]{64}$/.test(stored), 'the first Message-ID must be a hash');
+    });
+
+    it('a Message-ID of exactly 998 bytes is kept', async () => {
+      const exact = longId('');
       await service.ingest(mailOf('known', { messageId: exact }));
+      expect(exact.length).toBe(998);
       expectSafe((await rows())[0]?.rfc_message_id === exact, 'the Message-ID must be kept');
     });
   });
+
+  it.each(['Fri, 01 Jan 12345 00:00:00 +0000', '-100000-01-01T00:00:00Z'])(
+    'FileMailSource: a Date that PostgreSQL cannot store gives the file time (%#)',
+    async (date) => {
+      const dir = await mkdtemp(path.join(os.tmpdir(), 'vpm-ingest-'));
+      try {
+        const file = path.join(dir, 'odd.eml');
+        const mail = mailOf('unused', { headers: [`Date: ${date}`] });
+        await writeFile(file, await mail.fetchRaw());
+        await utimes(file, RECEIVED_AT, RECEIVED_AT);
+        const outcomes: string[] = [];
+        for (let scan = 0; scan < 2; scan += 1) {
+          store.failing = scan === 0;
+          for await (const listed of new FileMailSource(dir).list()) {
+            outcomes.push((await service.ingest(listed)).outcome);
+          }
+        }
+        expect(outcomes).toEqual(['LOI', 'DA_LUU']);
+        const [row] = await rows();
+        expectSafe(row?.received_at.getTime() === RECEIVED_AT.getTime(), 'wrong received_at');
+        expectSafe(
+          row?.eml_path === emlKeyOf('file:odd.eml', RECEIVED_AT) && store.stored.has(row.eml_path),
+          'the file key must follow the file time',
+        );
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });
