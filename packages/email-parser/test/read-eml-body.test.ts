@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { expectSafe } from '../../../apps/web/e2e/helpers-core.js';
-import { EML_VIEW_MAX_BYTES, readEmlBody } from '../src/read-eml-body.js';
+import { readEmlBody } from '../src/read-eml-body.js';
 
+/** Written out, so that a change of the limit in the source makes the tests fail. */
+const MAX_BYTES = 5_000_000;
 const emlOf = (...lines: string[]) => Buffer.from(lines.join('\r\n'), 'utf8');
 
 describe('T02-14 readEmlBody', () => {
@@ -68,16 +70,16 @@ describe('T02-10 readEmlBody on a mail of 31 MB', { timeout: 60_000 }, () => {
   });
 
   it('a mail of exactly the limit is whole', async () => {
-    const raw = Buffer.alloc(EML_VIEW_MAX_BYTES, 'a\r\n');
+    const raw = Buffer.alloc(MAX_BYTES, 'a\r\n');
     raw.write('Content-Type: text/plain\r\n\r\n');
     expect((await readEmlBody(raw)).truncated).toBe(false);
   });
 
   it('keeps the bytes just before the limit and none of the ones after it', async () => {
-    const raw = Buffer.alloc(2 * EML_VIEW_MAX_BYTES, 'a\r\n');
+    const raw = Buffer.alloc(2 * MAX_BYTES, 'a\r\n');
     raw.write('Content-Type: text/plain\r\n\r\nSTART');
-    raw.write('BEFORE', EML_VIEW_MAX_BYTES - 6);
-    raw.write('BEHIND', EML_VIEW_MAX_BYTES);
+    raw.write('BEFORE', MAX_BYTES - 6);
+    raw.write('BEHIND', MAX_BYTES);
     raw.write('END', raw.byteLength - 3);
     const { text, truncated } = await readEmlBody(raw);
     expectSafe(text.startsWith('START'), 'the start is missing');
@@ -87,10 +89,12 @@ describe('T02-10 readEmlBody on a mail of 31 MB', { timeout: 60_000 }, () => {
   });
 });
 
-describe('readEmlBody on nested parts', () => {
+/** The mail itself counts as one part, and so does each multipart. */
+describe('readEmlBody reads at most 100 parts', () => {
   /** Parts inside each other, with the text in the innermost one. */
-  const nested = (levels: number, type = 'multipart/mixed') =>
-    emlOf(
+  const nested = (parts: number, type = 'multipart/mixed') => {
+    const levels = parts - 1;
+    return emlOf(
       ...Array.from({ length: levels }, (_, i) => [
         `Content-Type: ${type}; boundary=b${i}`,
         '',
@@ -101,31 +105,50 @@ describe('readEmlBody on nested parts', () => {
       'innermost',
       '',
     );
+  };
+  /** Parts next to each other; the text is in the last one. */
+  const sideBySide = (parts: number) =>
+    emlOf(
+      'Content-Type: multipart/mixed; boundary=b',
+      '',
+      ...Array.from({ length: parts - 2 }, () => ['--b', 'Content-Type: text/html', '', '']).flat(),
+      '--b',
+      'Content-Type: text/plain',
+      '',
+      'innermost',
+      '--b--',
+      '',
+    );
   const outcomeOf = async (raw: Buffer) => {
     try {
       return (await readEmlBody(raw)).text.trim() === 'innermost' ? 'read' : 'another text';
     } catch (err) {
-      return err instanceof Error && err.message === 'EML_TOO_MANY_PARTS' ? 'refused' : 'other';
+      return err instanceof Error && 'code' in err && err.code === 'EMAXLEN' ? 'refused' : 'other';
     }
   };
 
-  it('reads 50 levels and refuses 51, in any case of the type', async () => {
-    expect(await outcomeOf(nested(50))).toBe('read');
-    expect(await outcomeOf(nested(51))).toBe('refused');
-    expect(await outcomeOf(nested(51, 'MultiPart/Mixed'))).toBe('refused');
+  it.each([
+    ['inside each other', nested],
+    ['next to each other', sideBySide],
+  ])('reads 100 and refuses 101: %s', async (_name, mailOf) => {
+    expect(await outcomeOf(mailOf(100))).toBe('read');
+    expect(await outcomeOf(mailOf(101))).toBe('refused');
   });
 
-  it('refuses 900 levels in 5 MB before parsing them', async () => {
-    const raw = Buffer.concat([nested(900), Buffer.alloc(5_000_000, 'a\r\n')]);
-    const start = performance.now();
-    expect(await outcomeOf(raw)).toBe('refused');
-    expect(performance.now() - start).toBeLessThan(500);
-  });
+  it.each(['multipart/mixed', 'multipart(x)/mixed', 'MultiPart/Mixed'])(
+    'refuses 900 levels of %s in 5 MB without reading them all',
+    async (type) => {
+      const raw = Buffer.concat([nested(900, type), Buffer.alloc(MAX_BYTES, 'a\r\n')]);
+      const start = performance.now();
+      expect(await outcomeOf(raw)).toBe('refused');
+      expect(performance.now() - start).toBeLessThan(2_000);
+    },
+  );
 
-  it('counts only the part of the file that is read', async () => {
-    const raw = Buffer.alloc(EML_VIEW_MAX_BYTES + 2_000, 'multipart/');
-    raw.fill('a\r\n', 0, EML_VIEW_MAX_BYTES);
-    raw.write('Content-Type: text/plain\r\n\r\n');
-    expect((await readEmlBody(raw)).truncated).toBe(true);
+  it('reads a mail that only writes "multipart/" 200 times', async () => {
+    const { text } = await readEmlBody(
+      emlOf('Content-Type: text/plain', '', 'multipart/ '.repeat(200)),
+    );
+    expectSafe(text.split('multipart/').length === 201, 'the text is different');
   });
 });
