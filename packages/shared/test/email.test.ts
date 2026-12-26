@@ -54,13 +54,30 @@ describe('email list queries', () => {
     ).toEqual(['received_to:custom']);
   });
 
-  it.each(['2027-02-30', '2026-13-01', '21/12/2026', '2026-12-21T00:00:00Z', '0000-01-01'])(
-    'T01-05: rejects the date %s',
-    (date) => {
-      expect(issuesOf(listEmailMessagesQuerySchema, { received_from: date }).length).toBe(1);
-      expect(issuesOf(listEmailMessagesQuerySchema, { received_to: date }).length).toBe(1);
-    },
-  );
+  it.each([
+    '2027-02-30',
+    '2026-13-01',
+    '21/12/2026',
+    '2026-12-21T00:00:00Z',
+    '0000-01-01',
+    '0001-01-01',
+  ])('T01-05: rejects the date %s', (date) => {
+    expect(issuesOf(listEmailMessagesQuerySchema, { received_from: date }).length).toBe(1);
+    expect(issuesOf(listEmailMessagesQuerySchema, { received_to: date }).length).toBe(1);
+  });
+
+  it.each(['0001-01-02', '0099-12-21'])('T01-05: accepts the early date %s', (date) => {
+    expect(issuesOf(listEmailMessagesQuerySchema, { received_from: date })).toEqual([]);
+    expect(issuesOf(listEmailMessagesQuerySchema, { received_to: date })).toEqual([]);
+  });
+
+  it('T01-06: the first accepted day starts in the year 1 of UTC', () => {
+    const range = vnDayRange({ from: '0001-01-02', to: '0001-01-02' });
+    expect([range.from.toISOString(), range.to.toISOString()]).toEqual([
+      '0001-01-01T17:00:00.000Z',
+      '0001-01-02T17:00:00.000Z',
+    ]);
+  });
 
   it('T01-06: one day from 00:00 to 24:00 at +07:00', () => {
     const query = listEmailMessagesQuerySchema.parse({
@@ -80,7 +97,7 @@ describe('email list queries', () => {
     expect(vnDayRange({ to: '2026-12-21' }).from).toBe(undefined);
   });
 
-  it('reads the filters, and an empty parameter counts as missing', () => {
+  it('reads the filters, and an empty filter other than q counts as missing', () => {
     expect(
       listEmailMessagesQuerySchema.parse({
         state: 'HANG_DOI_TAY',
@@ -102,7 +119,6 @@ describe('email list queries', () => {
       state: '',
       reason: '',
       customer_id: '',
-      q: '',
       received_from: '',
     });
     expect(Object.entries(blank).filter(([, value]) => value !== undefined)).toEqual([
@@ -116,20 +132,41 @@ describe('email list queries', () => {
     ['reason', 'XONG'],
     ['customer_id', '0'],
     ['customer_id', '2147483648'],
-    ['q', 'x'.repeat(201)],
   ])('rejects a wrong %s', (key, value) => {
     expect(issuesOf(listEmailMessagesQuerySchema, { [key]: value }).length).toBe(1);
   });
 
-  it('turns handled into a boolean, false when missing', () => {
+  describe.each([
+    ['listEmailMessagesQuerySchema', listEmailMessagesQuerySchema],
+    ['listEmailQueueQuerySchema', listEmailQueueQuerySchema],
+  ])('T01-05: q of %s', (_name, schema) => {
+    it('takes 1 to 200 characters after trimming, and no q means no filter', () => {
+      expect(schema.parse({}).q).toBe(undefined);
+      expect(schema.parse({ q: ' x ' }).q).toBe('x');
+      expect(schema.parse({ q: ` ${'x'.repeat(200)} ` }).q).toBe('x'.repeat(200));
+    });
+
+    it.each([
+      ['an empty q', '', 'q:too_small'],
+      ['spaces only', '   ', 'q:too_small'],
+      ['201 characters', 'x'.repeat(201), 'q:too_big'],
+    ])('rejects %s', (_case, q, issue) => {
+      expect(issuesOf(schema, { q })).toEqual([issue]);
+    });
+  });
+
+  it('T01-05: turns handled into a boolean, false when missing', () => {
     const handledOf = (query: object) => listEmailQueueQuerySchema.parse(query).handled;
-    expect([
-      handledOf({ handled: 'true' }),
-      handledOf({ handled: 'false' }),
-      handledOf({ handled: '' }),
-      handledOf({}),
-    ]).toEqual([true, false, false, false]);
-    expect(issuesOf(listEmailQueueQuerySchema, { handled: '1' }).length).toBe(1);
+    expect(handledOf({ handled: 'true' })).toBe(true);
+    expect(handledOf({ handled: 'false' })).toBe(false);
+    expect(handledOf({})).toBe(false);
+  });
+
+  it.each(['', 'x', '1'])('T01-05: rejects handled=%s', (handled) => {
+    expect(issuesOf(listEmailQueueQuerySchema, { handled })).toEqual(['handled:invalid_value']);
+  });
+
+  it('rejects a reason that is not of the manual queue', () => {
     expect(issuesOf(listEmailQueueQuerySchema, { reason: 'RE_FW' }).length).toBe(1);
   });
 });

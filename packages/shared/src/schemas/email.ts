@@ -146,8 +146,11 @@ export interface EmailActionResultDto {
   email: EmailDetailDto | null;
 }
 
-/** `z.iso.date` also takes the year 0, which PostgreSQL does not have. Same floor as the audit log. */
-const vnDate = z.iso.date().refine((val) => val >= '0100-01-01', 'Date is out of range');
+/**
+ * PostgreSQL has no year 0. `0001-01-01T00:00+07:00` is still in the year 0 of UTC, so the next day
+ * is the first one accepted.
+ */
+const vnDate = z.iso.date().refine((val) => val >= '0001-01-02', 'Date is out of range');
 
 function isRangeInOrder(range: { from?: string | undefined; to?: string | undefined }): boolean {
   return range.from === undefined || range.to === undefined || range.from <= range.to;
@@ -168,17 +171,11 @@ export function vnDayRange(range: { from?: string | undefined; to?: string | und
   };
 }
 
-/** An empty query parameter counts as missing, like in the other lists. */
+/** An empty query parameter counts as missing, like in the other lists. Not for `q` and `handled`. */
 const optionalQuery = <T extends z.ZodType>(schema: T) =>
   z.preprocess((val) => (val === '' ? undefined : val), schema.optional());
 
-const searchQuery = z
-  .string()
-  .normalize('NFC')
-  .trim()
-  .max(200)
-  .transform((val) => (val.length === 0 ? undefined : val))
-  .optional();
+const searchQuery = z.string().normalize('NFC').trim().min(1).max(200).optional();
 
 const reasonQuery = z.enum([...SKIP_REASONS, ...MANUAL_QUEUE_REASONS]);
 
@@ -208,7 +205,10 @@ export type ListEmailMessagesQuery = z.infer<typeof listEmailMessagesQuerySchema
 export const listEmailQueueQuerySchema = pageQuerySchema.extend({
   reason: optionalQuery(z.enum(MANUAL_QUEUE_REASONS)),
   q: searchQuery,
-  handled: optionalQuery(z.enum(['true', 'false'])).transform((val) => val === 'true'),
+  handled: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((val) => val === 'true'),
 });
 
 export type ListEmailQueueQuery = z.infer<typeof listEmailQueueQuerySchema>;
