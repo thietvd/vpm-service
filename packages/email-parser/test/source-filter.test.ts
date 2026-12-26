@@ -40,6 +40,7 @@ describe('parseAuthResults', () => {
 describe('T07-14 forged sender', () => {
   const TMS = 'support.vhml@tpb.com.vn';
   const OTHER = 'x@example.com';
+  const ENCODED_NUL = Buffer.from('\0support.vhml').toString('base64');
   const headersOf = async (from: string, auth: string) => {
     const raw = `Authentication-Results: ${auth}\r\nFrom: ${from}\r\nSubject: KPSC\r\n\r\nx`;
     return (await readEml(Buffer.from(raw, 'utf8'))).headers;
@@ -56,6 +57,15 @@ describe('T07-14 forged sender', () => {
       'fail',
     ],
     ['unclosed comment', 'mx; spf=pass (a; dmarc=pass', null],
+    // The first clause of a method decides, even when it is malformed.
+    ...['pa"x"ss', 'pass.other', '"x"pass', 'pass"x"', 'pass"x', '"pass"', '', ';dmarc'].flatMap(
+      (value): [string, string, null][] => [
+        [`malformed value ${value}`, `mx; dmarc=${value}`, null],
+        [`malformed value ${value}, then pass`, `mx; dmarc=${value}; dmarc=pass`, null],
+      ],
+    ),
+    ['malformed method, then pass', 'mx; dmarc"x"=pass; dmarc=pass', null],
+    ['method without a value, then pass', 'mx; dmarc; dmarc=pass', null],
   ])('%s cannot supply the dmarc result', async (_name, auth, dmarc) => {
     const res = filterSource(await headersOf(`TMS <${TMS}>`, auth), TPBANK_TMS_CONFIG);
     expect([res.auth.dmarc, res.action, res.reason]).toEqual([
@@ -63,6 +73,28 @@ describe('T07-14 forged sender', () => {
       'HANG_DOI_TAY',
       'XAC_THUC_THAT_BAI',
     ]);
+  });
+
+  it.each([
+    'mx; dmarc=pass',
+    'dmarc.example.com; dmarc=pass (p=REJECT) header.from=example.com',
+    'mx; spf=pass smtp.mailfrom="a b"@example.com; DMARC = Pass\r\n header.from=example.com',
+    'mx; dmarc=(a) pass(b)',
+    'mx; dmarc-other=fail; dmarc=pass',
+  ])('a well-formed pass is read (form %#)', async (auth) => {
+    const { auth: result } = filterSource(await headersOf(`TMS <${TMS}>`, auth), TPBANK_TMS_CONFIG);
+    expect(result.dmarc).toBe('pass');
+  });
+
+  it.each([
+    ['empty', ''],
+    ['blank', '   '],
+    ['malformed', 'mx; dmarc'],
+    ['without dmarc', 'mx; spf=pass'],
+  ])('a second Authentication-Results never replaces a first one that is %s', async (_n, first) => {
+    const second = `${first}\r\nAuthentication-Results: mx; dmarc=pass`;
+    const res = filterSource(await headersOf(`TMS <${TMS}>`, second), TPBANK_TMS_CONFIG);
+    expect([res.auth.dmarc, res.action]).toEqual([null, 'HANG_DOI_TAY']);
   });
 
   it.each([
@@ -74,6 +106,16 @@ describe('T07-14 forged sender', () => {
     ['address only in a quoted name', `"${TMS}"`, null],
     ['two bracketed addresses', `<${TMS}> <${OTHER}>`, null],
     ['unquoted address as the name', `${TMS} <${OTHER}>`, null],
+    ['unquoted same address as the name', `${TMS} <${TMS}>`, null],
+    ['same bracketed address twice', `<${TMS}> <${TMS}>`, null],
+    ['same address twice', `${TMS}, ${TMS}`, null],
+    ['encoded address, then another', `<=?utf-8?Q?${TMS.replace('@', '=40')}?=> <${OTHER}>`, null],
+    ['encoded local part', `<=?utf-8?Q?support.vhml?=@${TMS.split('@')[1]}>`, null],
+    ['NUL in the header', `T\0 <${TMS}>`, null],
+    ['control character in the header', `T\x01 <${TMS}>`, null],
+    ['NUL in the address', `<=?utf-8?B?${ENCODED_NUL}?=@${TMS.split('@')[1]}>`, null],
+    ['lone surrogate in the address', '<=?utf-16be?B?2AAAYQ==?=@example.com>', null],
+    ['quoted local part', `"${TMS} "@example.com`, null],
     ['group', `TMS: ${TMS};`, null],
   ])('%s cannot supply the sender', async (_name, from, address) => {
     const headers = await headersOf(from, 'mx; dmarc=pass');
@@ -81,13 +123,21 @@ describe('T07-14 forged sender', () => {
     expectSafe(headers.fromAddress === address, 'T07-14: wrong fromAddress');
   });
 
-  it.each([TMS, `TMS <${TMS}>`, `"${TMS}" <${TMS}>`, `${TMS} <${TMS}>`, `TMS (HN) <${TMS}>`])(
-    'a genuine sender still passes (form %#)',
-    async (from) => {
-      const headers = await headersOf(from, 'mx; dmarc=pass');
-      expect(filterSource(headers, TPBANK_TMS_CONFIG).action).toBe('DAT_LOC');
-    },
-  );
+  it.each([
+    TMS,
+    `<${TMS}>`,
+    `TMS <${TMS}>`,
+    `TMS<${TMS.toUpperCase()}>`,
+    `"${TMS}" <${TMS}>`,
+    `TMS (HN) <${TMS}> (gửi tự động)`,
+    `"Cảnh báo, ĐHTT: TMS" <${TMS}>`,
+    `Cảnh báo ĐHTT <${TMS}>`,
+    `=?UTF-8?B?${Buffer.from('Cảnh báo, <a@b>').toString('base64')}?=\r\n <${TMS}>`,
+  ])('a genuine sender still passes (form %#)', async (from) => {
+    const headers = await headersOf(from, 'mx; dmarc=pass');
+    expect(filterSource(headers, TPBANK_TMS_CONFIG).action).toBe('DAT_LOC');
+    expectSafe(headers.fromAddress?.toLowerCase() === TMS, 'T07-14: wrong fromAddress');
+  });
 });
 
 describe('filterSource', () => {

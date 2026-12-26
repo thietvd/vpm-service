@@ -2,14 +2,16 @@ import type { AuthResult, MailHeaders, ParserConfig, SourceFilterResult } from '
 
 const RE_FW_SUBJECT_REGEX = /^\s*(re|fw|fwd|tl|tr)\s*:/i;
 const LOOP_SUBJECT_REGEX = /In Progress T\d{12}|Đang xử lý T\d{12}/i;
-// Only the method at the start of a clause counts; a value inside `smtp.mailfrom=…` never does.
-const AUTH_CLAUSE_REGEX = /^\s*(spf|dkim|dmarc)\s*=\s*([a-z0-9_-]+)/i;
+const AUTH_METHOD_REGEX = /^\s*(spf|dkim|dmarc)(?![a-z0-9_-])/i;
+/** The result must end at a space or at the end of the clause: `pass.other` is not `pass`. */
+const AUTH_VALUE_REGEX = /^\s*=\s*([a-z0-9_-]+)(?:\s|$)/i;
 
 /**
- * Drops RFC 8601 comments (nested) and quoted strings, both of which can carry text chosen by the
- * sender. An unclosed one swallows the rest, so the result is missing rather than forged.
+ * Replaces RFC 8601 comments (nested) by a space and quoted strings by `""`: both can carry text
+ * chosen by the sender. The `""` keeps `pa"x"ss` from becoming `pass`. An unclosed one swallows the
+ * rest, so the result is missing rather than forged.
  */
-export function stripCommentsAndQuotes(value: string): string {
+export function maskCommentsAndQuotes(value: string): string {
   let out = '';
   let depth = 0;
   let quoted = false;
@@ -26,6 +28,7 @@ export function stripCommentsAndQuotes(value: string): string {
       out += depth === 0 ? ' ' : '';
     } else if (c === '"') {
       quoted = true;
+      out += '""';
     } else {
       out += c;
     }
@@ -33,30 +36,28 @@ export function stripCommentsAndQuotes(value: string): string {
   return out;
 }
 
+/**
+ * Only a method at the start of a clause counts; a value inside `smtp.mailfrom=…` never does. The
+ * first clause of a method decides: when it is malformed the result is null, and a later clause
+ * does not replace it.
+ */
 export function parseAuthResults(value: string | null): AuthResult {
-  const result: AuthResult = {
-    spf: null,
-    dkim: null,
-    dmarc: null,
-  };
+  const result: AuthResult = { spf: null, dkim: null, dmarc: null };
+  const decided = new Set<string>();
 
-  if (value === null) {
-    return result;
-  }
-
-  for (const clause of stripCommentsAndQuotes(value).split(';')) {
-    const match = AUTH_CLAUSE_REGEX.exec(clause);
-    const key = match?.[1]?.toLowerCase();
-    const val = match?.[2]?.toLowerCase();
-    if (val === undefined) {
+  for (const [index, clause] of maskCommentsAndQuotes(value ?? '')
+    .split(';')
+    .entries()) {
+    const method = AUTH_METHOD_REGEX.exec(clause);
+    const key = method?.[1]?.toLowerCase() as keyof AuthResult | undefined;
+    // The first clause may be the name of the server, for example `dmarc.example.com`.
+    if (!method || key === undefined || (index === 0 && !clause.includes('='))) {
       continue;
     }
-    if (key === 'spf' && result.spf === null) {
-      result.spf = val;
-    } else if (key === 'dkim' && result.dkim === null) {
-      result.dkim = val;
-    } else if (key === 'dmarc' && result.dmarc === null) {
-      result.dmarc = val;
+    if (!decided.has(key)) {
+      decided.add(key);
+      const found = AUTH_VALUE_REGEX.exec(clause.slice(method[0].length));
+      result[key] = found?.[1]?.toLowerCase() ?? null;
     }
   }
 

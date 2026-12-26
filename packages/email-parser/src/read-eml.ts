@@ -1,6 +1,6 @@
 import { simpleParser } from 'mailparser';
 import type { AddressObject, EmailAddress, HeaderValue, Headers, ParsedMail } from 'mailparser';
-import { stripCommentsAndQuotes } from './source-filter.js';
+import { maskCommentsAndQuotes } from './source-filter.js';
 import type { MailHeaders, RawMail } from './types.js';
 
 function headerValueToString(value: HeaderValue | undefined): string | null {
@@ -52,23 +52,38 @@ function normalizeReferences(value: string | string[] | undefined): string[] {
   return [];
 }
 
+/** Unfolded values of one header, as sent and in order. mailparser drops the empty ones. */
+function rawHeaders(parsed: ParsedMail, key: string): string[] {
+  return parsed.headerLines
+    .filter((header) => header.key === key)
+    .map(({ line }) => line.slice(line.indexOf(':') + 1).replace(/\r?\n(?=[ \t])/g, ''));
+}
+
+/** `address` or `name <address>`, after comments and quoted strings are masked. */
+const ONE_MAILBOX_REGEX =
+  /^(?:([^\s<>@,;:"]+@[^\s<>@,;:"]+)|[^<>@,;:]*<([^\s<>@,;:"]+@[^\s<>@,;:"]+)>)$/;
+
+function hasControlCharacter(value: string): boolean {
+  return [...value].some((c) => (c < ' ' && c !== '\t') || c === '\x7f');
+}
+
 /**
- * mailparser keeps only the first `From` header, takes an address out of a quoted name, and folds
- * `<a@x> <b@y>` into one address. So the raw header must also name exactly one address.
+ * mailparser decodes encoded words and punycode inside an address, takes an address out of a quoted
+ * name, and keeps one of `<a@x> <b@y>`. So the raw header must hold exactly one mailbox, and that
+ * mailbox must be the address mailparser returns.
  */
 function onlyAddress(parsed: ParsedMail): string | null {
-  const lines = parsed.headerLines.filter((header) => header.key === 'from');
+  const [raw, ...others] = rawHeaders(parsed, 'from');
   const addresses = parsed.from?.value ?? [];
-  const address = addresses[0]?.address?.trim() ?? '';
-  if (lines.length !== 1 || addresses.length !== 1 || address === '') {
+  const address = addresses[0]?.address ?? '';
+  if (raw === undefined || others.length > 0 || addresses.length !== 1) {
     return null;
   }
-  const raw = lines[0]?.line ?? '';
-  const named = stripCommentsAndQuotes(raw.slice(raw.indexOf(':') + 1))
-    .toLowerCase()
-    .split(/[\s<>,;:]+/)
-    .filter((part) => part.includes('@'));
-  return new Set(named).size === 1 ? address : null;
+  const mailbox = ONE_MAILBOX_REGEX.exec(maskCommentsAndQuotes(raw).trim());
+  const sent = mailbox?.[1] ?? mailbox?.[2];
+  return sent?.toLowerCase() === address.toLowerCase() && !hasControlCharacter(raw)
+    ? address
+    : null;
 }
 
 function addressesOf(entries: readonly EmailAddress[]): string[] {
@@ -79,7 +94,8 @@ function recipientsOf(parsed: ParsedMail): string[] {
   const all = [parsed.to, parsed.cc]
     .flatMap((header): (AddressObject | undefined)[] => (Array.isArray(header) ? header : [header]))
     .flatMap((header) => addressesOf(header?.value ?? []))
-    .map((address) => address.trim().toLowerCase())
+    // PostgreSQL rejects NUL and lone surrogates. Clean first, so that no duplicate appears later.
+    .map((address) => address.replaceAll('\0', '').toWellFormed().trim().toLowerCase())
     .filter((address) => address !== '');
   return [...new Set(all)];
 }
@@ -100,7 +116,9 @@ export async function readEml(raw: Uint8Array): Promise<RawMail> {
     references: normalizeReferences(parsed.references),
     autoSubmitted: firstHeader(parsed.headers, 'auto-submitted'),
     xAutoreply: firstHeader(parsed.headers, 'x-autoreply'),
-    authenticationResults: firstHeader(parsed.headers, 'authentication-results'),
+    // The top one is written by the receiving server. A sender can add others below it, and those must
+    // not be used when the top one is empty.
+    authenticationResults: rawHeaders(parsed, 'authentication-results')[0]?.trim() ?? null,
   };
 
   const html = typeof parsed.html === 'string' ? parsed.html.normalize('NFC') : '';
