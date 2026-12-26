@@ -1,26 +1,34 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_REVIEW_RULES,
-  FIELD_COLUMNS,
   TPBANK_TMS_CONFIG,
+  TPBANK_TMS_TEMPLATE,
   cellLines,
   checkRepeat,
-  decideLifecycle,
   documentLines,
   extractTables,
   filterSource,
-  incSnapshot,
+  incidentMailOf,
   matchesReviewRules,
+  normalizePhone,
+  ownQueueReason,
   parseAuthResults,
+  parseContactLine,
   parseIntro,
   parseTableFields,
+  parserConfigFrom,
   parseTower,
+  primaryContact,
   processBatch,
   queueReasonOf,
   readEml,
+  replayIncident,
   resolveFaultName,
+  trialStateOf,
 } from '../src/index.js';
 import type { InputMail } from '../src/types.js';
+
+const FIELD_COLUMNS = Object.values(TPBANK_TMS_TEMPLATE.fields).map((f) => f.column);
 
 interface SyntheticMailOptions {
   file: string;
@@ -107,7 +115,7 @@ describe('processBatch lifecycle, ordering, queueReason, and repeat 24h', () => 
     expect(chronological.map((o) => o.lifecycle)).toEqual(['TMS_KHONG_KHOP', 'TAO_MOI']);
   });
 
-  it('handles Assigned -> Close -> Assigned -> Assigned (identical assignments) as [TAO_MOI, DONG_TMS, CAP_NHAT_GUI_LAI, BO_TRUNG] and resets closedSeen', async () => {
+  it('handles Assigned -> Close -> Assigned -> Assigned (identical assignments) as [TAO_MOI, DONG_TMS, CAP_NHAT_GUI_LAI, CAP_NHAT_GUI_LAI]', async () => {
     const inc = 'INC26120890000020';
     const mails: InputMail[] = [
       buildSyntheticMail({
@@ -122,7 +130,7 @@ describe('processBatch lifecycle, ordering, queueReason, and repeat 24h', () => 
         file: '02-close.eml',
         date: 'Tue, 08 Dec 2026 09:00:00 +0700',
         referenceNo: inc,
-        // Even if Close carries different Problem/Tower text, DONG_TMS must only set closedSeen=true
+        // Even if Close carries different Problem/Tower text, later resends compare only with assignments
         problem: 'Close summary text',
         tower: 'Right',
         step: 'Close',
@@ -150,12 +158,12 @@ describe('processBatch lifecycle, ordering, queueReason, and repeat 24h', () => 
       'TAO_MOI',
       'DONG_TMS',
       'CAP_NHAT_GUI_LAI',
-      'BO_TRUNG',
+      'CAP_NHAT_GUI_LAI',
     ]);
     expect(outcomes.map((o) => o.queueReason)).toEqual([null, null, null, null]);
   });
 
-  it('preserves closedSeen across intermediate Arrived / Pending Arrival steps until an assignment resend resets it', async () => {
+  it('keeps the Close time across Arrived and earlier resends', async () => {
     const inc = 'INC26120890000025';
     const mails: InputMail[] = [
       buildSyntheticMail({
@@ -202,11 +210,11 @@ describe('processBatch lifecycle, ordering, queueReason, and repeat 24h', () => 
       'DONG_TMS',
       'TMS_ARRIVED',
       'CAP_NHAT_GUI_LAI',
-      'BO_TRUNG',
+      'CAP_NHAT_GUI_LAI',
     ]);
   });
 
-  it('skips repeat check and does not record PriorTicket when TAO_MOI has faultStartTime === null', async () => {
+  it('gives THIEU_TRUONG_BAT_BUOC to an assignment without a valid Start Date and keeps it out of the repeat check', async () => {
     const mails: InputMail[] = [
       // Terminal 00900071: first INC has invalid Start Date (faultStartTime = null), second INC has valid Start Date
       buildSyntheticMail({
@@ -245,7 +253,18 @@ describe('processBatch lifecycle, ordering, queueReason, and repeat 24h', () => 
     ];
 
     const outcomes = await processBatch(mails, TPBANK_TMS_CONFIG);
-    expect(outcomes.map((o) => o.lifecycle)).toEqual(['TAO_MOI', 'TAO_MOI', 'TAO_MOI', 'TAO_MOI']);
+    expect(outcomes.map((o) => o.lifecycle)).toEqual([
+      'THIEU_TRUONG_BAT_BUOC',
+      'TAO_MOI',
+      'TAO_MOI',
+      'THIEU_TRUONG_BAT_BUOC',
+    ]);
+    expect(outcomes.map((o) => o.queueReason)).toEqual([
+      'THIEU_TRUONG_BAT_BUOC',
+      null,
+      null,
+      'THIEU_TRUONG_BAT_BUOC',
+    ]);
     expect(outcomes[0]?.table.faultStartTime).toBeNull();
     expect(outcomes[0]?.repeat).toEqual({ repeat: false, sameProblem: null });
     expect(outcomes[1]?.repeat).toEqual({ repeat: false, sameProblem: null });
@@ -338,7 +357,56 @@ describe('processBatch lifecycle, ordering, queueReason, and repeat 24h', () => 
     expect(outcomes[4]?.lifecycle).toBe('TAO_MOI');
   });
 
-  it('handles D10 review fault resend without snapshot and keeps BO_QUA / HANG_DOI_TAY out of lifecycle and repeat state', async () => {
+  it('treats an assignment without Date as sent after every dated Close, but not after an undated one', async () => {
+    const run = async (referenceNo: string, closeDate: string | null) => {
+      const outcomes = await processBatch(
+        [
+          buildSyntheticMail({ file: '01-assigned.eml', referenceNo }),
+          buildSyntheticMail({ file: '02-close.eml', date: closeDate, referenceNo, step: 'Close' }),
+          buildSyntheticMail({ file: '03-no-date-resend.eml', date: null, referenceNo }),
+        ],
+        TPBANK_TMS_CONFIG,
+      );
+      return outcomes.map((o) => o.lifecycle);
+    };
+
+    expect(await run('INC26120890000092', 'Tue, 08 Dec 2026 09:00:00 +0700')).toEqual([
+      'TAO_MOI',
+      'DONG_TMS',
+      'CAP_NHAT_GUI_LAI',
+    ]);
+    expect(await run('INC26120890000093', null)).toEqual(['TAO_MOI', 'DONG_TMS', 'BO_TRUNG']);
+  });
+
+  it('keeps mails without Start Date in the chain of their INC', async () => {
+    const noStartFirst = { referenceNo: 'INC26120890000071', startDate: 'N/A' };
+    const noStartResend = { referenceNo: 'INC26120890000072', startDate: 'N/A' };
+    const at = (minute: string) => `Tue, 08 Dec 2026 08:${minute}:00 +0700`;
+
+    const outcomes = await processBatch(
+      [
+        buildSyntheticMail({ file: '01.eml', date: at('00'), ...noStartFirst }),
+        buildSyntheticMail({ file: '02.eml', date: at('10'), ...noStartFirst, step: 'Close' }),
+        buildSyntheticMail({
+          file: '03.eml',
+          date: at('20'),
+          referenceNo: 'INC26120890000072',
+          problem: 'Laser Printer - Jammed',
+        }),
+        buildSyntheticMail({ file: '04.eml', date: at('30'), ...noStartResend }),
+      ],
+      TPBANK_TMS_CONFIG,
+    );
+
+    expect(outcomes.map((o) => [o.lifecycle, o.queueReason])).toEqual([
+      ['THIEU_TRUONG_BAT_BUOC', 'THIEU_TRUONG_BAT_BUOC'],
+      ['GAN_CHO', null],
+      ['LOAI_LOI_CAN_DUYET', 'LOAI_LOI_CAN_DUYET'],
+      ['GAN_CHO', null],
+    ]);
+  });
+
+  it('makes a D10 review fault resend wait and keeps BO_QUA / HANG_DOI_TAY out of lifecycle and repeat state', async () => {
     const mails: InputMail[] = [
       buildSyntheticMail({
         file: '01-re-skip.eml',
@@ -393,12 +461,12 @@ describe('processBatch lifecycle, ordering, queueReason, and repeat 24h', () => 
     expect(outcomes[1]?.queueReason).toBe('XAC_THUC_THAT_BAI');
     expect(outcomes[1]?.table.terminalNo).toBe('00900095');
     expect(outcomes[1]?.repeat).toEqual({ repeat: false, sameProblem: null });
-    // 03 & 04: LOAI_LOI_CAN_DUYET twice (no snapshot recorded)
+    // 03: LOAI_LOI_CAN_DUYET, 04: waits for it
     expect(outcomes[2]?.lifecycle).toBe('LOAI_LOI_CAN_DUYET');
     expect(outcomes[2]?.queueReason).toBe('LOAI_LOI_CAN_DUYET');
-    expect(outcomes[3]?.lifecycle).toBe('LOAI_LOI_CAN_DUYET');
-    expect(outcomes[3]?.queueReason).toBe('LOAI_LOI_CAN_DUYET');
-    // 05: TAO_MOI without repeat (neither 01, 02, 03, nor 04 added a PriorTicket or INC snapshot)
+    expect(outcomes[3]?.lifecycle).toBe('GAN_CHO');
+    expect(outcomes[3]?.queueReason).toBeNull();
+    // 05: TAO_MOI without repeat (neither 01, 02, 03, nor 04 added a PriorTicket or joined its INC)
     expect(outcomes[4]?.lifecycle).toBe('TAO_MOI');
     expect(outcomes[4]?.queueReason).toBeNull();
     expect(outcomes[4]?.repeat).toEqual({ repeat: false, sameProblem: null });
@@ -416,13 +484,19 @@ describe('processBatch lifecycle, ordering, queueReason, and repeat 24h', () => 
     expect(typeof parseIntro).toBe('function');
     expect(typeof resolveFaultName).toBe('function');
     expect(typeof matchesReviewRules).toBe('function');
-    expect(typeof incSnapshot).toBe('function');
-    expect(typeof decideLifecycle).toBe('function');
+    expect(typeof ownQueueReason).toBe('function');
+    expect(typeof incidentMailOf).toBe('function');
+    expect(typeof replayIncident).toBe('function');
+    expect(typeof normalizePhone).toBe('function');
+    expect(typeof parseContactLine).toBe('function');
+    expect(typeof primaryContact).toBe('function');
+    expect(typeof trialStateOf).toBe('function');
     expect(typeof queueReasonOf).toBe('function');
     expect(typeof checkRepeat).toBe('function');
     expect(typeof processBatch).toBe('function');
     expect(Array.isArray(DEFAULT_REVIEW_RULES)).toBe(true);
-    expect(Array.isArray(FIELD_COLUMNS)).toBe(true);
+    expect(typeof parserConfigFrom).toBe('function');
+    expect(TPBANK_TMS_TEMPLATE.fields.terminal_no.column).toBe('ATM ID');
     expect(TPBANK_TMS_CONFIG.repeatWindowHours).toBe(24);
   });
 });
