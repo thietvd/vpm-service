@@ -33,11 +33,12 @@ Thứ tự kiểm khi tạo, sửa một máy:
 
 ## 3. Tra cứu thiết bị theo mã
 
-`EquipmentLookupService.lookup(noType, code, scope?)` → `{ result, items }`
+`EquipmentLookupService.lookup(noType, code, scope?, tx?)` → `{ result, items }`
 
 - `noType`: `1` = S/N, `2` = Terminal No.; giá trị khác → `400 VALIDATION_FAILED`.
 - `code` qua `normalizeText`, rồi so **chuỗi chính xác**: giữ số 0 đầu, không ép số.
 - **Không truyền `scope` là tra toàn hệ thống**: dành cho bộ đọc thư. API cho người dùng luôn phải truyền `scope`.
+- Có `tx` thì chạy trên `tx` (không mở giao dịch lồng); không truyền `tx` thì tự mở giao dịch chỉ đọc.
 
 | Kết quả | Khi |
 |---|---|
@@ -51,13 +52,11 @@ Thứ tự kiểm khi tạo, sửa một máy:
 
 ## 4. Hàm cho module khác
 
-`M3Module` xuất `EquipmentService`, `EquipmentLookupService`, `EquipmentImportService`, `EquipmentExportService`. Phần đọc của `EquipmentService` đều đòi người gọi (`caller` hoặc `callerUserId`) để lọc phạm vi trạm.
+`M3Module` xuất `EquipmentService`, `EquipmentLookupService`, `EquipmentImportService`, `EquipmentExportService`. Các hàm đọc của `EquipmentService` dành cho người dùng đều đòi người gọi (`caller` hoặc `callerUserId`) để lọc phạm vi trạm; ngoại lệ duy nhất là `getSystemProfile(equipmentId, tx)` không kiểm người gọi và **chỉ dùng cho tiến trình nền**.
 
-## 5. GĐ2 cần thêm
+## 5. Hàm cho tiến trình nền (GĐ2)
 
-| Bộ đọc thư cần | Hiện trạng |
+| Bộ đọc thư cần | Hàm đã có |
 |---|---|
-| Danh bạ của máy làm liên hệ dự phòng (FR-M5-06) | `getContacts(id, callerUserId)` đòi người dùng; tiến trình nền không có. Cần hàm riêng cho hệ thống |
-| Chọn một liên hệ khi máy có nhiều | Bảng không có thứ tự ưu tiên, `findByIds` xếp theo `id`; Lấy người đầu tiên có SĐT hợp lệ theo `id` (đặc tả D59), thứ tự ưu tiên làm sau |
-| Dòng máy để lọc và thống kê chạy thử theo CRS, VTM, CDM | `LookupItem` cố ý không có dòng máy (đặc tả 5.3.1 quy tắc 3). Suy từ `equipment_type` qua `CatalogService`, không thêm vào `LookupItem` |
-| Tra máy trong lúc xử lý thư | `lookup` tự mở giao dịch chỉ đọc, chưa nhận `tx`. Gọi trước khi mở giao dịch ghi, hoặc thêm tham số `tx`; gọi lồng trong giao dịch khác sẽ treo khi kiểm thử bằng PGlite (một kết nối) |
+| Danh bạ của máy làm liên hệ dự phòng (FR-M5-06) và dòng máy để lọc, thống kê chạy thử theo CRS, VTM, CDM | `EquipmentService.getSystemProfile(equipmentId, tx)` → `{ equipment_line, contacts }`: **chỉ dùng cho tiến trình nền** (không kiểm người dùng và phạm vi trạm). `contacts` xếp theo `id` (lấy người đầu tiên có SĐT hợp lệ theo D59; thứ tự ưu tiên làm sau). `equipment_line` suy từ `equipment_type` qua `CatalogService.listInTx(tx, 'EQUIPMENT_TYPE', true)` không phân biệt hoa thường, không biết thì `null` (không thêm vào `LookupItem`). Không có máy → `404 NOT_FOUND` |
+| Tra máy trong lúc xử lý thư | `EquipmentLookupService.lookup(noType, code, scope?, tx?)`: có `tx` thì chạy trên `tx` (không mở giao dịch lồng, tránh treo trên PGlite); không truyền `tx` thì tự mở giao dịch chỉ đọc như cũ |

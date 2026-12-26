@@ -25,7 +25,7 @@ Cột theo đặc tả 6.2, 6.4. Phần dưới chỉ ghi ràng buộc đáng nh
 
 ## 3. Hàm cho module khác
 
-Module khác gọi qua service, không đọc thẳng bảng. Tham số `tx` để dùng chung giao dịch với người gọi, có thể bỏ trừ hai hàm `createInTx`.
+Module khác gọi qua service, không đọc thẳng bảng. Tham số `tx` để dùng chung giao dịch với người gọi, có thể bỏ trừ các hàm `*InTx`.
 
 | Service | Hàm | Trả về |
 |---|---|---|
@@ -40,9 +40,10 @@ Module khác gọi qua service, không đọc thẳng bảng. Tham số `tx` đ�
 | | `findAllByCustomerIds(customerIds, tx?)` | `{ id, customer_id, name, mobile_phone }[]` |
 | | `createInTx(tx, customerId, input, caller, opts?)` | `ContactDto`, ghi nhật ký trong `tx` |
 | `CustomerConfigService` | `getByCustomer(customerId)` | `CustomerConfigDto`, hoặc `404 NOT_FOUND` |
+| | `getReviewRulesInTx(customerId, tx)` | `ReviewRule[]` (chỉ cho tiến trình nền), hoặc `404 NOT_FOUND` |
 
 Hai hàm `createInTx` không mở giao dịch riêng và **không kiểm quyền**: người gọi phải kiểm trước.
 
-## 4. GĐ2 cần thêm
+## 4. Hàm cho tiến trình nền (GĐ2)
 
-- `CustomerConfigService.getByCustomer` tự mở giao dịch đọc và không nhận `tx`. Bộ đọc thư cần quy tắc D10 theo `customer_id` của mẫu; nếu phải đọc trong cùng giao dịch với việc ghi thư thì thêm hàm nhận `tx`, không đổi hàm cũ.
+- `CustomerConfigService.getReviewRulesInTx(customerId, tx)` → `ReviewRule[]`: đọc quy tắc D10 trong giao dịch `tx` đang mở của tiến trình nền; khách hàng chưa có cấu hình trả `DEFAULT_REVIEW_RULES`, khách hàng đã cấu hình mảng rỗng trả `[]`, không có khách hàng → `404 NOT_FOUND`. `getByCustomer` giữ nguyên hành vi (tự mở giao dịch chỉ đọc).

@@ -41,6 +41,7 @@ export class EquipmentLookupService {
     noType: EquipmentNoType,
     code: string,
     scope?: UserScope,
+    tx?: Db,
   ): Promise<EquipmentLookupResponse> {
     if (noType !== 1 && noType !== 2) {
       throw new ApiError(400, 'VALIDATION_FAILED', 'no_type must be 1 (S/N) or 2 (Terminal No.)');
@@ -55,69 +56,72 @@ export class EquipmentLookupService {
       return { result: 'KHONG_TIM_THAY', items: [] };
     }
 
-    const limit = this.maxItems;
+    const run = async (dbTx: Db): Promise<EquipmentLookupResponse> => {
+      const limit = this.maxItems;
+      const conditions: SQL[] = [
+        noType === 1 ? eq(equipment.serial_no, normalized) : eq(equipment.terminal_no, normalized),
+      ];
 
-    return this.db.transaction(
-      async (tx) => {
-        const conditions: SQL[] = [
-          noType === 1
-            ? eq(equipment.serial_no, normalized)
-            : eq(equipment.terminal_no, normalized),
-        ];
+      if (scope !== undefined && !scope.allStations) {
+        conditions.push(inArray(equipment.station_id, scope.stationIds));
+      }
 
-        if (scope !== undefined && !scope.allStations) {
-          conditions.push(inArray(equipment.station_id, scope.stationIds));
-        }
+      // Fetch limit + 1 rows sorted by serial_no so we cap returned items at maxItems (<= 50)
+      // without loading an unbounded result set.
+      const rows = await dbTx
+        .select()
+        .from(equipment)
+        .where(and(...conditions))
+        .orderBy(asc(equipment.serial_no), asc(equipment.id))
+        .limit(limit + 1);
 
-        // Fetch limit + 1 rows sorted by serial_no so we cap returned items at maxItems (<= 50)
-        // without loading an unbounded result set.
-        const rows = await tx
-          .select()
-          .from(equipment)
-          .where(and(...conditions))
-          .orderBy(asc(equipment.serial_no), asc(equipment.id))
-          .limit(limit + 1);
+      if (rows.length === 0) {
+        return { result: 'KHONG_TIM_THAY', items: [] };
+      }
 
-        if (rows.length === 0) {
-          return { result: 'KHONG_TIM_THAY', items: [] };
-        }
+      const limitedRows = rows.slice(0, limit);
+      const customerIds = limitedRows.map((r) => r.customer_id);
+      const branchIds = limitedRows
+        .map((r) => r.branch_id)
+        .filter((id): id is number => id !== null);
+      const stationIds = limitedRows.map((r) => r.station_id);
+      const slaLevelIds = limitedRows
+        .map((r) => r.sla_level_id)
+        .filter((id): id is number => id !== null);
 
-        const limitedRows = rows.slice(0, limit);
-        const customerIds = limitedRows.map((r) => r.customer_id);
-        const branchIds = limitedRows
-          .map((r) => r.branch_id)
-          .filter((id): id is number => id !== null);
-        const stationIds = limitedRows.map((r) => r.station_id);
-        const slaLevelIds = limitedRows
-          .map((r) => r.sla_level_id)
-          .filter((id): id is number => id !== null);
+      const customerRows = await this.customersService.findSummariesByIds(customerIds, dbTx);
+      const branchRows = await this.branchesService.findSummariesByIds(branchIds, dbTx);
+      const stationRows = await this.stationsService.findSummariesByIds(stationIds, dbTx);
+      const slaRows = await this.slaLevelsService.findSummariesByIds(slaLevelIds, dbTx);
 
-        const customerRows = await this.customersService.findSummariesByIds(customerIds, tx);
-        const branchRows = await this.branchesService.findSummariesByIds(branchIds, tx);
-        const stationRows = await this.stationsService.findSummariesByIds(stationIds, tx);
-        const slaRows = await this.slaLevelsService.findSummariesByIds(slaLevelIds, tx);
+      const refs = {
+        customers: new Map(customerRows.map((c) => [c.id, c])),
+        branches: new Map(branchRows.map((b) => [b.id, b])),
+        stations: new Map(stationRows.map((s) => [s.id, s])),
+        slaLevels: new Map(slaRows.map((l) => [l.id, { id: l.id, name: l.name }])),
+      };
 
-        const refs = {
-          customers: new Map(customerRows.map((c) => [c.id, c])),
-          branches: new Map(branchRows.map((b) => [b.id, b])),
-          stations: new Map(stationRows.map((s) => [s.id, s])),
-          slaLevels: new Map(slaRows.map((l) => [l.id, { id: l.id, name: l.name }])),
-        };
+      const items = limitedRows.map((row) => toLookupItem(row, refs));
 
-        const items = limitedRows.map((row) => toLookupItem(row, refs));
+      let result: EquipmentLookupResult;
+      if (rows.length >= 2) {
+        result = 'NHIEU_KET_QUA';
+      } else if (isInUseStatus(limitedRows[0]!.equipment_status)) {
+        result = 'TIM_THAY';
+      } else {
+        result = 'KHONG_CON_SU_DUNG';
+      }
 
-        let result: EquipmentLookupResult;
-        if (rows.length >= 2) {
-          result = 'NHIEU_KET_QUA';
-        } else if (isInUseStatus(limitedRows[0]!.equipment_status)) {
-          result = 'TIM_THAY';
-        } else {
-          result = 'KHONG_CON_SU_DUNG';
-        }
+      return { result, items };
+    };
 
-        return { result, items };
-      },
-      { isolationLevel: 'repeatable read', accessMode: 'read only' },
-    );
+    if (tx !== undefined) {
+      return run(tx);
+    }
+
+    return this.db.transaction(run, {
+      isolationLevel: 'repeatable read',
+      accessMode: 'read only',
+    });
   }
 }

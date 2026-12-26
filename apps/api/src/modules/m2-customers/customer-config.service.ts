@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { DEFAULT_REVIEW_RULES } from '@vpm/email-parser';
+import { DEFAULT_REVIEW_RULES, type ReviewRule } from '@vpm/email-parser';
 import type {
   BankNotifyConfig,
   CustomerConfigDto,
@@ -72,6 +72,24 @@ export class CustomerConfigService {
     private readonly auditService: AuditService,
     private readonly callerVerification: CallerVerificationService,
   ) {}
+
+  async getReviewRulesInTx(customerId: number, tx: Db): Promise<ReviewRule[]> {
+    if (!(await this.customersService.exists(customerId, tx))) {
+      throw new ApiError(404, 'NOT_FOUND', 'Customer not found');
+    }
+
+    const [row] = await tx
+      .select({ d10_review_rules: customerConfigs.d10_review_rules })
+      .from(customerConfigs)
+      .where(eq(customerConfigs.customer_id, customerId))
+      .limit(1);
+
+    if (!row) {
+      return defaultReviewRules();
+    }
+
+    return canonicalReviewRules(row.d10_review_rules);
+  }
 
   async getByCustomer(customerId: number): Promise<CustomerConfigDto> {
     return this.db.transaction(
