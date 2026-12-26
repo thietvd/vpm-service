@@ -59,6 +59,7 @@ function collectDirectCells(row: DomElement): DomElement[] {
   return cells;
 }
 
+/** Without the tables inside the cell: `extractTables` returns each of them on its own. */
 function extractCellText(cell: DomElement): string {
   let out = '';
 
@@ -72,7 +73,7 @@ function extractCellText(cell: DomElement): string {
         continue;
       }
       const tag = getName(node).toLowerCase();
-      if (tag === 'style' || tag === 'script') {
+      if (tag === 'style' || tag === 'script' || tag === 'table') {
         continue;
       }
       if (tag === 'br') {

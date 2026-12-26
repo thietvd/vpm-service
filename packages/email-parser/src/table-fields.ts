@@ -117,12 +117,10 @@ function parseStartDate(raw: string): string | null {
   return `${yearStr}-${monthPadded}-${dayStr}T${hourStr}:${minStr}:${secStr}+07:00`;
 }
 
+/** The title must be alone in its row: a table with other columns can hold anything. */
 function isListEventsTable(table: Table): boolean {
-  const firstCell = table[0]?.[0];
-  if (firstCell === undefined) {
-    return false;
-  }
-  return firstCell.trim() === 'List Events';
+  const titles = (table[0] ?? []).map((cell) => cell.trim()).filter(Boolean);
+  return titles.length === 1 && titles[0] === 'List Events';
 }
 
 function matchCode(text: string, rule: { regex: string; group: number }): string | null {
