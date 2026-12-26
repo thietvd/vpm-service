@@ -1,5 +1,6 @@
-import { getChildren, getName, type getElementsByTagName } from 'domutils';
+import { getChildren, getName } from 'domutils';
 import { DomHandler, ElementType, Parser } from 'htmlparser2';
+import { isElement, isShown, type DomElement, type DomNode } from './html-tree.js';
 
 export type MailBlock =
   | { kind: 'text'; lines: string[] }
@@ -28,22 +29,6 @@ const DEFAULT_LIMITS: MailBlockLimits = {
 /** Characters given to the HTML parser at a time. */
 const PIECE_LENGTH = 16_384;
 
-type DomNode = ReturnType<typeof getChildren>[number];
-type DomElement = ReturnType<typeof getElementsByTagName>[number];
-
-/** Elements whose content a reader never sees, so it must not be shown or used to classify a table. */
-const SKIPPED = new Set([
-  'style',
-  'script',
-  'head',
-  'title',
-  'noscript',
-  'template',
-  'iframe',
-  'object',
-  'svg',
-  'math',
-]);
 const LINE_BREAKING = new Set([
   'p',
   'div',
@@ -67,21 +52,27 @@ const LINE_BREAKING = new Set([
 const collapse = (text: string) => text.replace(/\s+/g, ' ').trim();
 const linesOf = (text: string) => text.split('\n').map(collapse).filter(Boolean);
 
-function isElement(node: DomNode): node is DomElement {
-  return ElementType.isTag(node);
-}
-
-/** An element that a reader can see. Every walk uses this, also between `table`, `tr` and `td`. */
-function isShown(node: DomNode): node is DomElement {
-  return isElement(node) && !SKIPPED.has(getName(node));
+/** The elements that are not closed yet: an open element is always the last child of its parent. */
+function openElements(roots: DomNode[], count: number): Set<DomElement> {
+  const open = new Set<DomElement>();
+  let last = roots.at(-1);
+  while (open.size < count && last && isElement(last)) {
+    open.add(last);
+    last = getChildren(last).at(-1);
+  }
+  return open;
 }
 
 /**
- * Reads the HTML up to the first element nested deeper than `depth`. Nothing after it is kept, so a
- * table that lost a column name there cannot show its rows. The parser gets the text in pieces: each
- * closing tag searches all the open elements, which takes seconds when a mail opens 100 000 of them.
+ * Reads the HTML up to the first element nested deeper than `depth`. Nothing after it is kept. `open`
+ * has the elements that were not closed when the reading stopped, there or at the end of the HTML. The
+ * parser gets the text in pieces: each closing tag searches all the open elements, which takes seconds
+ * when a mail opens 100 000 of them.
  */
-function parseUpToDepth(html: string, depth: number): { nodes: DomNode[]; isTooDeep: boolean } {
+function parseUpToDepth(
+  html: string,
+  depth: number,
+): { nodes: DomNode[]; isTooDeep: boolean; open: ReadonlySet<DomElement> } {
   const dom = new DomHandler();
   let open = 0;
   let isTooDeep = false;
@@ -111,13 +102,18 @@ function parseUpToDepth(html: string, depth: number): { nodes: DomNode[]; isTooD
   for (let start = 0; start < html.length && !isTooDeep; start += PIECE_LENGTH) {
     parser.write(html.slice(start, start + PIECE_LENGTH));
   }
+  // Before `end`, which closes everything, and closes once too often after half an opening tag.
+  const openAtEnd = openElements(dom.root.children, open);
   if (!isTooDeep) {
     parser.end();
   }
-  return { nodes: dom.root.children, isTooDeep };
+  return { nodes: dom.root.children, isTooDeep, open: openAtEnd };
 }
 
-/** The text of one cell. A table inside the cell goes to `nested`, never into the text. */
+/**
+ * The text of one cell. A table inside the cell goes to `nested`, never into the text; a line ends
+ * where it was.
+ */
 function cellText(cell: DomElement, nested: DomElement[]): string {
   let text = '';
   const walk = (nodes: DomNode[]): void => {
@@ -132,6 +128,7 @@ function cellText(cell: DomElement, nested: DomElement[]): string {
       const tag = getName(node);
       if (tag === 'table') {
         nested.push(node);
+        text += '\n';
         continue;
       }
       if (tag === 'br') {
@@ -207,19 +204,29 @@ function isKnownTable(rows: readonly string[][], columns: ReadonlySet<string>): 
 
 /**
  * Turns the HTML of a mail into plain text and tables, without any attribute or markup. A table that
- * is not recognised gives only its number of rows. `truncated` when a limit left something out.
+ * is not recognised gives only its number of rows. `truncated` when a limit left something out, or
+ * when `isCut`: the HTML itself is only the start of the one in the mail.
  */
 export function mailBlocks(
   html: string,
   fieldColumns: readonly string[],
-  limits: MailBlockLimits = DEFAULT_LIMITS,
+  { isCut = false, limits: ownLimits }: { isCut?: boolean; limits?: Partial<MailBlockLimits> } = {},
 ): { blocks: MailBlock[]; truncated: boolean } {
+  const limits = { ...DEFAULT_LIMITS, ...ownLimits };
   const columns = new Set(fieldColumns.map((column) => collapse(column).toLowerCase()));
   const isTooLong = html.length > limits.input;
-  const { nodes: roots, isTooDeep } = parseUpToDepth(html.slice(0, limits.input), limits.depth);
+  const {
+    nodes: roots,
+    isTooDeep,
+    open,
+  } = parseUpToDepth(html.slice(0, limits.input), limits.depth);
 
   const blocks: MailBlock[] = [];
-  let truncated = isTooLong || isTooDeep;
+  let truncated = isCut || isTooLong || isTooDeep;
+  // The first row decides whether a table is shown, so it must be whole. Another row shows that it is.
+  const tablesCutAtEnd = truncated ? open : new Set<DomElement>();
+  const lostItsHeader = (table: DomElement, rows: readonly string[][]): boolean =>
+    rows.length < 2 && tablesCutAtEnd.has(table);
   // Stops every walk: a later block must not follow a cut one, as if nothing were missing between.
   let full = false;
   let chars = 0;
@@ -280,7 +287,7 @@ export function mailBlocks(
   const addTable = (table: DomElement): void => {
     const { rows, nested } = readTable(table);
     if (rows.length > 0 && hasRoom(true)) {
-      if (isKnownTable(rows, columns)) {
+      if (isKnownTable(rows, columns) && !lostItsHeader(table, rows)) {
         addKnownTable(rows);
       } else {
         blocks.push({ kind: 'hidden_table', row_count: rows.length });

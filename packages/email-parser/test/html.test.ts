@@ -1,4 +1,6 @@
+import { isDeepStrictEqual } from 'node:util';
 import { describe, expect, it } from 'vitest';
+import { expectSafe } from '../../../apps/web/e2e/helpers-core.js';
 import { cellLines, documentLines, extractTables } from '../src/html.js';
 
 describe('html utilities', () => {
@@ -62,34 +64,112 @@ describe('html utilities', () => {
       expect(extractTables('')).toEqual([]);
       expect(extractTables('<p>No table here</p>')).toEqual([]);
     });
+
+    const cellsOf = (html: string) =>
+      extractTables(html).map((table) => table.map((row) => row.map(cellLines)));
+
+    it.each([
+      'style',
+      'script',
+      'head',
+      'title',
+      'noscript',
+      'template',
+      'iframe',
+      'object',
+      'svg',
+      'math',
+    ])('sees nothing in <%s>, at each of the four places', (tag) => {
+      const hide = (html: string) => `<${tag}>${html}</${tag}>`;
+      // `500000` stands for an amount of money.
+      const rows = '<tr><td>DENOM</td></tr><tr><td>500000</td></tr>';
+      const cells = [[['DENOM']], [['500000']]];
+      const places: { place: string; html: string; tables: string[][][][] }[] = [
+        {
+          place: 'around a table',
+          html: `${hide(`<table>${rows}</table>`)}<table></table>`,
+          tables: [[]],
+        },
+        {
+          place: 'between table and tr',
+          html: `<table>${hide('<tr><td>List Events</td></tr>')}${rows}</table>`,
+          tables: [cells],
+        },
+        {
+          place: 'between tr and td',
+          html: `<table><tr>${hide('<td>List Events</td>')}</tr>${rows}</table>`,
+          tables: [[[], ...cells]],
+        },
+        {
+          place: 'in a cell',
+          html: `<table><tr><td>${hide('List Events')}</td></tr>${rows}</table>`,
+          tables: [[[[]], ...cells]],
+        },
+      ];
+      const wrong = places
+        .filter(({ html, tables }) => !isDeepStrictEqual(cellsOf(html), tables))
+        .map(({ place }) => place);
+      expect(wrong).toEqual([]);
+    });
+
+    it('a table in a cell breaks the line at its place; tables keep the order of the mail', () => {
+      const tableOf = (cell: string) => `<table><tr><td>${cell}</td></tr></table>`;
+      const nested = tableOf(`2${tableOf('3')}`);
+      const html = `<div>${tableOf(`Line A${nested}Line B${tableOf('4')}`)}</div>${tableOf('5')}`;
+      expectSafe(
+        isDeepStrictEqual(cellsOf(html), [
+          [[['Line A', 'Line B']]],
+          [[['2']]],
+          [[['3']]],
+          [[['4']]],
+          [[['5']]],
+        ]),
+        'the tables are different',
+      );
+    });
+
+    it('finds a table below 50 000 levels of nested HTML', () => {
+      expect(extractTables(`${'<div>'.repeat(50_000)}<table></table>`).length).toBe(1);
+    });
   });
 
   describe('documentLines', () => {
+    const expectLines = (html: string, lines: string[]) =>
+      expectSafe(isDeepStrictEqual(documentLines(html), lines), 'the lines are different');
+
     it('strips style and script blocks, converts breaks/blocks to newlines, and decodes entities', () => {
-      const html = '<style>p{}</style><p>Dear A</p><p>Máy &amp; B</p>';
-      expect(documentLines(html)).toEqual(['Dear A', 'Máy & B']);
+      expectLines('<style>p{}</style><p>Dear A</p><p>Máy &amp; B</p>', ['Dear A', 'Máy & B']);
     });
 
     it('handles script tags, br, div, tr, and nbsp', () => {
-      const html =
-        '<script>alert("x")</script><div>&nbsp;Line 1<br/>Line 2</div><table><tr><td>Row 1</td></tr><tr><td>Row 2</td></tr></table>';
-      expect(documentLines(html)).toEqual(['Line 1', 'Line 2', 'Row 1', 'Row 2']);
+      expectLines(
+        '<script>alert("x")</script><div>&nbsp;Line 1<br/>Line 2</div><table><tr><td>Row 1</td></tr><tr><td>Row 2</td></tr></table>',
+        ['Line 1', 'Line 2', 'Row 1', 'Row 2'],
+      );
     });
 
-    it.each([
-      ['a table right after a line', 'Intro<table><tr><td>A</td><td>B</td></tr></table>', 'Intro'],
+    it.each<[string, string, string[]]>([
+      [
+        'a table right after a line',
+        'Intro<table><tr><td>A</td><td>B</td></tr></table>',
+        ['Intro', 'A', 'B'],
+      ],
       [
         'a mail that starts with a table',
         '<TABLE id="x"><tr><TH>A</TH><td>B</td></tr></TABLE>',
-        'A',
+        ['A', 'B'],
       ],
-      ['a mail inside a layout table', '<table><tr><td>Intro</td><td>B</td></tr></table>', 'Intro'],
-    ])('does not join the cells of a table to the first line: %s', (_name, html, first) => {
-      expect(documentLines(html)[0]).toBe(first);
+      [
+        'a mail inside a layout table',
+        '<table><tr><td>Intro</td><td>B</td></tr></table>',
+        ['Intro', 'B'],
+      ],
+    ])('does not join the cells of a table to the first line: %s', (_name, html, lines) => {
+      expectLines(html, lines);
     });
 
     it('returns empty array for empty html', () => {
-      expect(documentLines('')).toEqual([]);
+      expectLines('', []);
     });
   });
 });

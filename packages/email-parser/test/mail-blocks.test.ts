@@ -28,7 +28,7 @@ const markedText = (length: number) => {
   const half = Math.floor(length / 2);
   return `START${'a'.repeat(half - 5)}MIDDLE${'b'.repeat(length - half - 9)}END`;
 };
-/** Compares without printing:a block of a mail must not be in the output of a failed test. */
+/** Compares without printing: a block of a mail must not be in the output of a failed test. */
 const expectBlocks = (html: string, blocks: MailBlock[], truncated = false) =>
   expectSafe(isDeepStrictEqual(read(html), { blocks, truncated }), 'the blocks are different');
 
@@ -81,16 +81,80 @@ describe('T02-09 what never comes out of a mail', () => {
     const levels = (depth ?? 200) + 1;
     const deep = `${'<div>'.repeat(levels)}DENOM${'</div>'.repeat(levels)}`;
     const html = `<p>First</p>${tableOf([...names, deep], ['500000', '500000', '500000', '500000'])}<p>Last</p>`;
-    const { blocks, truncated } = mailBlocks(
-      html,
-      COLUMNS,
-      depth === undefined
-        ? undefined
-        : { blocks: 200, rows: 200, chars: MAX_CHARS, depth, input: 1_000_000 },
-    );
+    const { blocks, truncated } =
+      depth === undefined ? read(html) : mailBlocks(html, COLUMNS, { limits: { depth } });
     expectSafe(!JSON.stringify(blocks).includes('500000'), 'the money is shown');
-    expectSafe(!textOf(blocks).includes('Last'), 'something after the cut is shown');
-    expect([blocks[0]?.kind, truncated]).toEqual(['text', true]);
+    expect(blocks.map(({ kind }) => kind)).toEqual(['text', 'hidden_table']);
+    expectSafe(isDeepStrictEqual(textOf(blocks), ['First']), 'something after the cut is shown');
+    expect(truncated).toBe(true);
+  });
+
+  describe('a table whose first row was cut', () => {
+    const html = [
+      '<p>First</p><table class="a"><tr id="b"><td class="c">List Events</td>',
+      '<td class="d"><div class="e">DE<br class="f">NOM</div></td></tr>',
+      '<tr class="g"><td>500000</td></tr></table>',
+    ].join('');
+    // The first row has certainly ended only when the next one begins.
+    const secondRow = html.indexOf('<tr class="g">') + '<tr class="g">'.length;
+
+    it.each([
+      [
+        'more HTML than the limit',
+        (cut: number) => mailBlocks(html, COLUMNS, { limits: { input: cut } }),
+      ],
+      [
+        'a file that was cut',
+        (cut: number) => mailBlocks(html.slice(0, cut), COLUMNS, { isCut: true }),
+      ],
+    ])('is hidden, wherever the cut falls: %s', (_name, blocksAt) => {
+      const kinds = new Set<string>();
+      for (let cut = 0; cut < html.length; cut += 1) {
+        const { blocks, truncated } = blocksAt(cut);
+        const last = blocks.at(-1)?.kind;
+        expectSafe(last !== 'table', 'the table is shown');
+        expectSafe(truncated, 'the cut is not marked');
+        if (cut >= secondRow) {
+          expectSafe(last === 'hidden_table', 'the table is missing');
+        }
+        kinds.add(last ?? 'none');
+      }
+      expect([...kinds]).toEqual(['none', 'text', 'hidden_table']);
+    });
+
+    it('is hidden as well when the cut falls in a table nested in that row', () => {
+      const nested = `<table><tr><td>List Events<table><tr><td>List Events</td></tr><tr><td>x</td></tr>`;
+      const { blocks } = mailBlocks(nested, COLUMNS, { isCut: true });
+      expect(blocks.map(({ kind }) => kind)).toEqual(['hidden_table', 'table']);
+    });
+
+    it.each<[string, string, (string | number)[]]>([
+      [
+        'the third row was cut',
+        '<table><tr><td>List Events</td></tr><tr><td>1</td></tr><tr><td class="x',
+        [3],
+      ],
+      [
+        'the second row was cut',
+        '<table><tr><td>List Events</td></tr><tr><td>1</td><td class="x',
+        [2],
+      ],
+      [
+        'it ended before the one that was cut',
+        '<table><tr><td>List Events</td></tr></table><table><tr><td>List Events</td><td class="x',
+        [1, 'hidden_table'],
+      ],
+      ['it ended before the cut', '<table><tr><td>List Events</td></tr></table><p class="x', [1]],
+    ])('is still shown when %s', (_name, cutHtml, expected) => {
+      const { blocks } = mailBlocks(cutHtml, COLUMNS, { isCut: true });
+      expect(
+        blocks.map((block) => (block.kind === 'table' ? block.rows.length : block.kind)),
+      ).toEqual(expected);
+    });
+
+    it('is still shown when nothing was cut and the tags are only not closed', () => {
+      expect(read('<table><tr><td>List Events').blocks.map(({ kind }) => kind)).toEqual(['table']);
+    });
   });
 
   it.each([
@@ -127,6 +191,10 @@ describe('T02-09 what never comes out of a mail', () => {
     const { blocks } = read(html);
     expect(blocks.map(({ kind }) => kind)).toEqual(['hidden_table']);
     expectSafe(!showsMoney(html), 'the money table is shown');
+  });
+
+  it('a table inside an element that a reader does not see', () => {
+    expectBlocks(`<template>${tableOf(['List Events'], ['500000'])}</template>`, []);
   });
 
   it('scripts, attributes and addresses of links', () => {
@@ -226,8 +294,18 @@ describe('T02-10 limits', () => {
 
   it('1 000 000 characters of HTML', () => {
     // Eight characters each, so the cut falls between two tags.
-    const { blocks, truncated } = read(`${'<p></p> '.repeat(175_000)}<p>Last</p>`);
-    expect([blocks.length, truncated]).toEqual([0, true]);
+    const whole = '<p></p> '.repeat(125_000);
+    const resultOf = (html: string) => {
+      const { blocks, truncated } = read(html);
+      return [blocks.length, truncated];
+    };
+    expect(resultOf(whole)).toEqual([0, false]);
+    expect(resultOf(`${whole}x`)).toEqual([0, true]);
+  });
+
+  it('200 levels of nested HTML', () => {
+    expect(read(`${'<div>'.repeat(200)}x`).truncated).toBe(false);
+    expect(read(`${'<div>'.repeat(201)}x`).truncated).toBe(true);
   });
 
   it.each([
@@ -264,6 +342,13 @@ describe('small rules of mailBlocks', () => {
     ]);
     expectBlocks(tableOf(FIELD_HEADER, ['a<div>b</div>c<br>d', '', ' e  f ']), [
       { kind: 'table', rows: [FIELD_HEADER, ['a\nb\nc\nd', '', 'e f']] },
+    ]);
+  });
+
+  it('a table in a cell breaks the line at its place', () => {
+    expectBlocks(tableOf(FIELD_HEADER, [`0090${MONEY}0001`, 'b', 'c']), [
+      { kind: 'table', rows: [FIELD_HEADER, ['0090\n0001', 'b', 'c']] },
+      { kind: 'hidden_table', row_count: 2 },
     ]);
   });
 

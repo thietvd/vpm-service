@@ -1,25 +1,19 @@
-import { getChildren, getElementsByTagName, getName } from 'domutils';
+import { getChildren, getName } from 'domutils';
 import { decodeHTML } from 'entities';
 import { ElementType, parseDocument } from 'htmlparser2';
+import { isShown, type DomElement, type DomNode } from './html-tree.js';
 
 export type Table = string[][];
-
-type DomNode = ReturnType<typeof getChildren>[number];
-type DomElement = ReturnType<typeof getElementsByTagName>[number];
-
-function isElement(node: DomNode): node is DomElement {
-  return ElementType.isTag(node);
-}
 
 function collectDirectRows(table: DomElement): DomElement[] {
   const rows: DomElement[] = [];
 
   const visit = (nodes: DomNode[]): void => {
     for (const node of nodes) {
-      if (!isElement(node)) {
+      if (!isShown(node)) {
         continue;
       }
-      const tag = getName(node).toLowerCase();
+      const tag = getName(node);
       if (tag === 'table') {
         continue;
       }
@@ -40,10 +34,10 @@ function collectDirectCells(row: DomElement): DomElement[] {
 
   const visit = (nodes: DomNode[]): void => {
     for (const node of nodes) {
-      if (!isElement(node)) {
+      if (!isShown(node)) {
         continue;
       }
-      const tag = getName(node).toLowerCase();
+      const tag = getName(node);
       if (tag === 'table' || tag === 'tr') {
         continue;
       }
@@ -59,7 +53,10 @@ function collectDirectCells(row: DomElement): DomElement[] {
   return cells;
 }
 
-/** Without the tables inside the cell: `extractTables` returns each of them on its own. */
+/**
+ * Without the tables inside the cell: `extractTables` returns each of them on its own. A line ends
+ * where such a table was, so that the texts around it do not become one word.
+ */
 function extractCellText(cell: DomElement): string {
   let out = '';
 
@@ -69,14 +66,11 @@ function extractCellText(cell: DomElement): string {
         out += node.data;
         continue;
       }
-      if (!isElement(node)) {
+      if (!isShown(node)) {
         continue;
       }
-      const tag = getName(node).toLowerCase();
-      if (tag === 'style' || tag === 'script' || tag === 'table') {
-        continue;
-      }
-      if (tag === 'br') {
+      const tag = getName(node);
+      if (tag === 'br' || tag === 'table') {
         out += '\n';
         continue;
       }
@@ -91,15 +85,30 @@ function extractCellText(cell: DomElement): string {
   return out;
 }
 
+/** In the order of the mail. Without recursion, because a mail can nest any number of elements. */
+function shownTables(html: string): DomElement[] {
+  const tables: DomElement[] = [];
+  const todo: DomNode[] = parseDocument(html, { decodeEntities: true }).children.toReversed();
+  for (let node = todo.pop(); node !== undefined; node = todo.pop()) {
+    if (!isShown(node)) {
+      continue;
+    }
+    if (getName(node) === 'table') {
+      tables.push(node);
+    }
+    for (const child of getChildren(node).toReversed()) {
+      todo.push(child);
+    }
+  }
+  return tables;
+}
+
+/** Every table that a reader sees, also one inside a cell of another. */
 export function extractTables(html: string): Table[] {
   if (!html) {
     return [];
   }
-
-  const doc = parseDocument(html, { decodeEntities: true });
-  const tableElements = getElementsByTagName('table', doc, true);
-
-  return tableElements.map((tableEl) =>
+  return shownTables(html).map((tableEl) =>
     collectDirectRows(tableEl).map((rowEl) =>
       collectDirectCells(rowEl).map((cellEl) => extractCellText(cellEl)),
     ),

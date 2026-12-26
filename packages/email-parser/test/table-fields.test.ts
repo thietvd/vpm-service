@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { expectSafe } from '../../../apps/web/e2e/helpers-core.js';
 import { TPBANK_TMS_CONFIG, TPBANK_TMS_TEMPLATE } from '../src/config.js';
@@ -282,10 +283,30 @@ describe('parseTableFields', () => {
       expectSafe(!JSON.stringify(fields).includes('500000'), 'the nested table is in the fields');
     });
 
-    it('keeps the text around a nested table', () => {
-      const html = buildFieldTableHtml({ Problem: `Line 1<br>${MONEY}Line 2` });
-      const { problemLines } = parseTableFields(html, TPBANK_TMS_TEMPLATE.fields);
-      expect(problemLines).toEqual(['Line 1', 'Line 2']);
+    it('keeps the text around a nested table, as two lines', () => {
+      const html = buildFieldTableHtml({
+        'ATM ID': `0090${MONEY}0001`,
+        Problem: `Line 1${MONEY}Line 2`,
+      });
+      const fields = parseTableFields(html, TPBANK_TMS_TEMPLATE.fields);
+      expectSafe(
+        isDeepStrictEqual(fields.problemLines, ['Line 1', 'Line 2']),
+        'the lines are different',
+      );
+      expectSafe(fields.terminalNo === null, 'two halves of a code were joined');
+    });
+
+    it('does not see "List Events" when a reader does not', () => {
+      const rows = '<tr><td>DENOM</td></tr><tr><td>500000</td></tr>';
+      const { eventsCount } = parseTableFields(
+        buildFieldTableHtml(
+          {},
+          FIELD_COLUMNS,
+          `<table><template><tr><td>List Events</td></tr></template>${rows}</table>`,
+        ),
+        TPBANK_TMS_TEMPLATE.fields,
+      );
+      expect(eventsCount).toBe(0);
     });
 
     it('takes a table as events only when "List Events" is alone in the first row', () => {
