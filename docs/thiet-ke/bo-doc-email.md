@@ -13,6 +13,7 @@ Phạm vi: thiết kế kỹ thuật chức năng đọc thư cảnh báo trong 
 | 0.1 | 20/12/2026 | Đồng bộ với đặc tả chốt T1–T4 (#138): lịch SLA dùng trọn lịch được chọn theo D50, D55 (§8.1, §17); ghép thư muộn D57, nhắc một lần mỗi ticket mỗi lần gom, loại `Close` bị loại, `notification_log.source_email_ids`, ca kiểm T3 (§9, §16); thiếu mức SLA hoặc chi nhánh theo D56 (§8, §8.1); nội dung thư chờ duyệt chia ba nhánh theo trạng thái ký (§15); cập nhật ticket do thư gửi lại áp quy tắc phiên bản nội dung đã ký (§9) |
 | 0.1 | 25/12/2026 | Rà với D45–D57 (#126): dòng máy tách khỏi loại máy (D46: §1, §7, §10); trạng thái khi tra mã (D47: §7); bản sao cam kết SLA (D49: §8, §12); thứ tự chọn lịch qua trạm cha (D50: §8.1); chưa có ticket cũ cho cả ba dòng máy (D51: §8). Tách các hàng quá dài ở §9, §10 thành §9.1, §9.2, §10.1, không đổi quy tắc. Thêm đối chiếu với mã lõi phân tích (§6.3) và điểm còn thiếu trước GĐ2 (§17). Chuyển kế hoạch triển khai và ca kiểm thử (§16 cũ) sang `docs/plans/gd2/README.md` |
 | 0.1 | 25/12/2026 | Thêm các điểm chủ dự án chốt: D58–D62 của đặc tả và nhánh dự kiến "gắn chờ" ở `CHAY_THU` (§6, §7, §8, §10, §17) |
+| 0.1 | 26/12/2026 | Theo D63, D65, D67 của đặc tả: `HO_TRO` chỉ dùng ngắn lúc mới chạy (§10), giờ đếm cảnh báo lâu không có thư (§13), thư trả lời khi trùng mã sự cố (§15) (#206) |
 
 > **Cách đọc tài liệu**
 > - Đây là **tài liệu thiết kế kỹ thuật bộ đọc email tự tạo ticket** đi kèm [`docs/dac-ta-he-thong-vpm.md`](../dac-ta-he-thong-vpm.md), phục vụ lập trình, kiểm thử và nghiệm thu.
@@ -358,7 +359,7 @@ Khóa duy nhất trong CSDL: `(customer_id, reference_no)` trên bảng ticket; 
 |---|---|---|
 | `OFF` | Chỉ thu nhận và lưu thư | Bảo trì |
 | `CHAY_THU` | Thu nhận, phân tích, khớp thiết bị, ghi **kết quả dự kiến**; **không tạo ticket** | Giai đoạn chạy thử, đối chiếu trước khi vận hành thật |
-| `HO_TRO` | Ghi **đề xuất ticket** để điều phối viên xác nhận một chạm; chỉ khi xác nhận mới tạo ticket thật | Sau chạy thử, trước tự động |
+| `HO_TRO` | Ghi **đề xuất ticket** để điều phối viên xác nhận một chạm; chỉ khi xác nhận mới tạo ticket thật | Một thời gian ngắn sau chạy thử, để kiểm hệ thống đọc đúng thư, không phải để duyệt nội dung lỗi (đặc tả D63) |
 | `TU_DONG` | Tạo ticket thật; thư lỗi vào hàng đợi tay | Vận hành chính thức |
 
 Chế độ đặt **theo từng mẫu** (theo khách hàng), không phải cho toàn hệ thống.
@@ -555,7 +556,7 @@ Khóa theo khách hàng khiến thư của một khách hàng xử lý lần lư
 | Chỉ số | Ngưỡng cảnh báo đề xuất |
 |---|---|
 | Độ trễ nhận thư → tạo ticket (p50, p99) | p99 > 60 giây hoặc bất kỳ thư nào > 5 phút (căn cứ: CC-01) |
-| Không nhận được thư nào trong giờ có thư | > 120 phút trong khung 08h–21h (cảnh báo) và > 4 giờ (nghiêm trọng; căn cứ: CC-01) |
+| Không nhận được thư nào | > 2 giờ (cảnh báo), > 4 giờ (nghiêm trọng); cả hai chỉ đếm 08:00–21:00 mỗi ngày, cộng dồn qua đêm (đặc tả D67; căn cứ: CC-01) |
 | Tỷ lệ thư vào hàng đợi tay theo mẫu | > 5% trong 1 ngày |
 | Gia hạn watch / làm mới token thất bại | Bất kỳ lần nào |
 | Thư ở trạng thái `LOI` | Bất kỳ thư nào |
@@ -582,6 +583,8 @@ Hệ thống VPM tự động gửi thư báo trạng thái cho ngân hàng ở 
 - Dùng địa chỉ gửi riêng.
 - Gắn header `Auto-Submitted: auto-generated`.
 - Bộ lọc nguồn của chính hệ thống luôn bỏ qua địa chỉ gửi này.
+
+**Thư trả lời khi trùng mã sự cố** (GĐ3, đặc tả D65, FR-M7-06): ngoài 7 sự kiện trên, thư giao gửi lại mã sự cố đã có ticket được trả lời một lần, kèm mã ticket đã có. Áp cùng ba quy tắc chống vòng lặp ở trên. Gửi trong tác vụ riêng sau khi giao dịch xử lý thư đã xong; lỗi gửi không làm hỏng việc xử lý thư.
 
 ---
 
