@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { EmailDetailDto, EmailSourceDto } from '@vpm/shared';
 import { eq } from 'drizzle-orm';
 import request from 'supertest';
@@ -55,7 +56,11 @@ describe('createEmailSeeder', { timeout: 60_000 }, () => {
 
   it('puts sample mails through the real pipeline; the API reads the same store', async () => {
     const { customer_id, emails } = await seeder.seed({ files, equipment: devices });
-    expect(emails.map(({ file }) => file)).toEqual(files);
+    const isInOrder = isDeepStrictEqual(
+      emails.map(({ file }) => file),
+      files,
+    );
+    expectSafe(isInOrder, 'not the files that were asked for');
     const [assigned, skipped] = emails;
 
     const mail = await get<EmailDetailDto>(`${assigned!.id}`);
@@ -71,7 +76,7 @@ describe('createEmailSeeder', { timeout: 60_000 }, () => {
     const first = await seeder.seed({ files, equipment: devices });
     const again = await seeder.seed({ files: files.toReversed(), equipment: devices });
     expect(again.customer_id).toBe(first.customer_id);
-    expect(again.emails).toEqual(first.emails.toReversed());
+    expectSafe(isDeepStrictEqual(again.emails, first.emails.toReversed()), 'other mails');
     const known = await testApp.db
       .select({ id: equipment.id })
       .from(equipment)
@@ -88,6 +93,6 @@ describe('createEmailSeeder', { timeout: 60_000 }, () => {
         message = err instanceof Error ? err.message : 'not an error';
       }
     });
-    expect(message).toBe('SAMPLE_MAIL_NOT_FOUND');
+    expectSafe(message === 'SAMPLE_MAIL_NOT_FOUND', 'not the fixed message');
   });
 });
