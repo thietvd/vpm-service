@@ -1,24 +1,8 @@
-import { TMS_STEPS } from '@vpm/shared';
+import type { EmailTemplateFields } from '@vpm/shared';
 import { cellLines, extractTables, type Table } from './html.js';
 import type { TableFields } from './types.js';
 
 export type { TableFields } from './types.js';
-
-export const FIELD_COLUMNS = [
-  'ATM ID',
-  'ATM NAME',
-  'Address',
-  'Contact',
-  'Reference number',
-  'Start Date',
-  'Problem',
-  'Tower',
-  'Step',
-] as const;
-
-type FieldColumn = (typeof FIELD_COLUMNS)[number];
-
-const EXPECTED_COLUMN_KEYS = FIELD_COLUMNS.map((col) => col.toLowerCase());
 
 const MONTHS: Record<string, number> = {
   jan: 1,
@@ -34,8 +18,6 @@ const MONTHS: Record<string, number> = {
   nov: 11,
   dec: 12,
 };
-
-const VALID_STEPS: ReadonlySet<string> = new Set(TMS_STEPS);
 
 function emptyTableFields(): TableFields {
   return {
@@ -61,12 +43,15 @@ function emptyTableFields(): TableFields {
   };
 }
 
-function matchFieldTable(table: Table): Map<string, number> | null {
+function matchFieldTable(
+  table: Table,
+  expectedKeys: readonly string[],
+): Map<string, number> | null {
   if (table.length < 2) {
     return null;
   }
   const headerRow = table[0];
-  if (!headerRow || headerRow.length !== FIELD_COLUMNS.length) {
+  if (!headerRow || headerRow.length !== expectedKeys.length) {
     return null;
   }
 
@@ -79,7 +64,7 @@ function matchFieldTable(table: Table): Map<string, number> | null {
     colIndexByKey.set(key, i);
   }
 
-  for (const expectedKey of EXPECTED_COLUMN_KEYS) {
+  for (const expectedKey of expectedKeys) {
     if (!colIndexByKey.has(expectedKey)) {
       return null;
     }
@@ -138,18 +123,24 @@ function isListEventsTable(table: Table): boolean {
   return firstCell.trim() === 'List Events';
 }
 
-export function parseTableFields(html: string): TableFields {
+function matchCode(text: string, rule: { regex: string; group: number }): string | null {
+  const value = new RegExp(rule.regex, 'u').exec(text)?.[rule.group]?.trim() ?? '';
+  return value === '' ? null : value;
+}
+
+export function parseTableFields(html: string, fields: EmailTemplateFields): TableFields {
   if (!html) {
     return emptyTableFields();
   }
 
   const tables = extractTables(html);
+  const expectedKeys = Object.values(fields).map((f) => f.column.toLowerCase());
 
   let fieldTable: Table | null = null;
   let colMap: Map<string, number> | null = null;
 
   for (const table of tables) {
-    const matched = matchFieldTable(table);
+    const matched = matchFieldTable(table, expectedKeys);
     if (matched) {
       fieldTable = table;
       colMap = matched;
@@ -162,7 +153,7 @@ export function parseTableFields(html: string): TableFields {
   }
 
   const valueRow = fieldTable[1] ?? [];
-  const getCell = (column: FieldColumn): string => {
+  const getCell = (column: string): string => {
     const idx = colMap.get(column.toLowerCase());
     if (idx === undefined) {
       return '';
@@ -170,41 +161,41 @@ export function parseTableFields(html: string): TableFields {
     return valueRow[idx] ?? '';
   };
 
-  const atmIdFirst = cellLines(getCell('ATM ID'))[0] ?? '';
-  const terminalNo = /^\d{8}$/.test(atmIdFirst) ? atmIdFirst : null;
+  const terminalNo = matchCode(
+    cellLines(getCell(fields.terminal_no.column))[0] ?? '',
+    fields.terminal_no,
+  );
+  const referenceNo = matchCode(
+    cellLines(getCell(fields.reference_no.column)).join('\n'),
+    fields.reference_no,
+  );
 
-  const refCell = getCell('Reference number');
-  const refFirst = cellLines(refCell)[0] ?? '';
-  const referenceNo = /^[A-Z]{1,4}\d{10,16}$/.test(refFirst)
-    ? refFirst
-    : (/\b([A-Z]{1,4}\d{10,16})\b/.exec(refCell)?.[1] ?? null);
-
-  const atmNameFirst = cellLines(getCell('ATM NAME'))[0] ?? '';
+  const atmNameFirst = cellLines(getCell(fields.atm_name.column))[0] ?? '';
   const atmNameTokens = atmNameFirst ? atmNameFirst.split(/\s+/) : [];
   const machineType = (atmNameTokens[0] ?? '').toUpperCase();
   const locationTag = atmNameTokens[1] ?? '';
 
-  const address = cellLines(getCell('Address')).join('\n');
+  const address = cellLines(getCell(fields.address.column)).join('\n');
 
-  const contacts = cellLines(getCell('Contact'));
+  const contacts = cellLines(getCell(fields.contacts.column));
   const hasPrimaryContact = contacts.some((line) => /(?<!\d)0\d{8,10}(?!\d)/.test(line));
 
-  const stepLines = cellLines(getCell('Step'));
+  const stepLines = cellLines(getCell(fields.step.column));
   const stepRaw = stepLines.join('\n');
   const step = stepLines[stepLines.length - 1] ?? '';
   const stepMultiLine = stepLines.length > 1;
-  const stepValid = VALID_STEPS.has(step);
+  const stepValid = (fields.step.allowed as readonly string[]).includes(step);
 
-  const problemLines = cellLines(getCell('Problem'));
+  const problemLines = cellLines(getCell(fields.fault_description.column));
   const problemFirstLine = problemLines[0] ?? '';
 
-  const towerCell = getCell('Tower');
+  const towerCell = getCell(fields.tower.column);
 
   const events = tables.filter(isListEventsTable);
   const eventsCount = events.length;
   const emailType = eventsCount > 0 ? 'TU_DONG' : 'NGUOI_NHAP';
 
-  const faultStartTime = parseStartDate(getCell('Start Date'));
+  const faultStartTime = parseStartDate(getCell(fields.fault_start_time.column));
 
   return {
     hasFieldTable: true,

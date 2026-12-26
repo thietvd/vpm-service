@@ -1,4 +1,4 @@
-import type { ManualQueueReason, SkipReason } from '@vpm/shared';
+import type { EmailTemplateFields, ManualQueueReason, SkipReason } from '@vpm/shared';
 import type { Table } from './html.js';
 
 export interface MailHeaders {
@@ -52,6 +52,7 @@ export interface ParserConfig {
   requireDmarcPass: boolean;
   reviewRules: ReviewRule[];
   repeatWindowHours: number;
+  fields: EmailTemplateFields;
 }
 
 export interface InputMail {
