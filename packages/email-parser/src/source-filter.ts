@@ -2,14 +2,19 @@ import type { AuthResult, MailHeaders, ParserConfig, SourceFilterResult } from '
 
 const RE_FW_SUBJECT_REGEX = /^\s*(re|fw|fwd|tl|tr)\s*:/i;
 const LOOP_SUBJECT_REGEX = /In Progress T\d{12}|Đang xử lý T\d{12}/i;
-const AUTH_METHOD_REGEX = /^\s*(spf|dkim|dmarc)(?![a-z0-9_-])/i;
+// Not `\s`, which also takes a vertical tab, a form feed or a lone CR. A name that goes on with a dot
+// is a server, for example `dmarc.example.com`.
+const AUTH_METHOD_REGEX = /^[ \t]*(spf|dkim|dmarc)(?![a-z0-9_.-])/i;
 /** The result must end at a space or at the end of the clause: `pass.other` is not `pass`. */
-const AUTH_VALUE_REGEX = /^\s*=\s*([a-z0-9_-]+)(?:\s|$)/i;
+const AUTH_VALUE_REGEX = /^[ \t]*=[ \t]*([a-z0-9_-]+)(?:[ \t]|$)/i;
+
+/** Ends a masked value whose comment or quoted string never closes. */
+const UNCLOSED = '\0';
 
 /**
  * Replaces RFC 8601 comments (nested) by a space and quoted strings by `""`: both can carry text
  * chosen by the sender. The `""` keeps `pa"x"ss` from becoming `pass`. An unclosed one swallows the
- * rest, so the result is missing rather than forged.
+ * rest and leaves `UNCLOSED`, so that the text before it is rejected too.
  */
 export function maskCommentsAndQuotes(value: string): string {
   let out = '';
@@ -33,7 +38,7 @@ export function maskCommentsAndQuotes(value: string): string {
       out += c;
     }
   }
-  return out;
+  return quoted || depth > 0 ? out + UNCLOSED : out;
 }
 
 /**
@@ -45,18 +50,17 @@ export function parseAuthResults(value: string | null): AuthResult {
   const result: AuthResult = { spf: null, dkim: null, dmarc: null };
   const decided = new Set<string>();
 
-  for (const [index, clause] of maskCommentsAndQuotes(value ?? '')
-    .split(';')
-    .entries()) {
+  for (const clause of maskCommentsAndQuotes(value ?? '').split(';')) {
     const method = AUTH_METHOD_REGEX.exec(clause);
     const key = method?.[1]?.toLowerCase() as keyof AuthResult | undefined;
-    // The first clause may be the name of the server, for example `dmarc.example.com`.
-    if (!method || key === undefined || (index === 0 && !clause.includes('='))) {
+    if (!method || key === undefined) {
       continue;
     }
     if (!decided.has(key)) {
       decided.add(key);
-      const found = AUTH_VALUE_REGEX.exec(clause.slice(method[0].length));
+      const found = clause.includes(UNCLOSED)
+        ? null
+        : AUTH_VALUE_REGEX.exec(clause.slice(method[0].length));
       result[key] = found?.[1]?.toLowerCase() ?? null;
     }
   }

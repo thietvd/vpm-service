@@ -40,6 +40,7 @@ describe('parseAuthResults', () => {
 describe('T07-14 forged sender', () => {
   const TMS = 'support.vhml@tpb.com.vn';
   const OTHER = 'x@example.com';
+  const UNICODE = 'cảnh.báo@example.com';
   const ENCODED_NUL = Buffer.from('\0support.vhml').toString('base64');
   const headersOf = async (from: string, auth: string) => {
     const raw = `Authentication-Results: ${auth}\r\nFrom: ${from}\r\nSubject: KPSC\r\n\r\nx`;
@@ -66,6 +67,16 @@ describe('T07-14 forged sender', () => {
     ),
     ['malformed method, then pass', 'mx; dmarc"x"=pass; dmarc=pass', null],
     ['method without a value, then pass', 'mx; dmarc; dmarc=pass', null],
+    // The same without the name of the server in front.
+    ['first clause without =', 'dmarc fail; dmarc=pass', null],
+    ['first clause with a quoted =', 'dmarc"=fail"; dmarc=pass', null],
+    // Only space and tab separate words. JavaScript `\s` also takes these.
+    ['vertical tab after the value', 'mx; dmarc=pass\x0b.other', null],
+    ['form feed after the value', 'mx; dmarc=pass\x0c.other', null],
+    ['no-break space after the value', 'mx; dmarc=pass\u00a0.other', null],
+    ['unclosed comment after the value', 'mx; dmarc=pass(', null],
+    ['unclosed comment after a space', 'mx; dmarc=pass (a', null],
+    ['unclosed string in the clause', 'mx; dmarc=pass x="a', null],
   ])('%s cannot supply the dmarc result', async (_name, auth, dmarc) => {
     const res = filterSource(await headersOf(`TMS <${TMS}>`, auth), TPBANK_TMS_CONFIG);
     expect([res.auth.dmarc, res.action, res.reason]).toEqual([
@@ -117,6 +128,11 @@ describe('T07-14 forged sender', () => {
     ['lone surrogate in the address', '<=?utf-16be?B?2AAAYQ==?=@example.com>', null],
     ['quoted local part', `"${TMS} "@example.com`, null],
     ['group', `TMS: ${TMS};`, null],
+    ['unclosed comment after the address', `<${TMS}> (a, <${OTHER}>`, null],
+    ['unclosed string after the address', `<${TMS}> "a, <${OTHER}>`, null],
+    ['encoded NUL in the name', `=?UTF-8?Q?A=00B?= <${TMS}>`, null],
+    ['encoded control character in the name', `=?UTF-8?Q?A=01B?= <${TMS}>`, null],
+    ['encoded lone surrogate in the name', `=?utf-16be?B?2AAAYQ==?= <${TMS}>`, null],
   ])('%s cannot supply the sender', async (_name, from, address) => {
     const headers = await headersOf(from, 'mx; dmarc=pass');
     expect(filterSource(headers, TPBANK_TMS_CONFIG).reason).toBe('NGUOI_GUI_LA');
@@ -133,10 +149,19 @@ describe('T07-14 forged sender', () => {
     `"Cảnh báo, ĐHTT: TMS" <${TMS}>`,
     `Cảnh báo ĐHTT <${TMS}>`,
     `=?UTF-8?B?${Buffer.from('Cảnh báo, <a@b>').toString('base64')}?=\r\n <${TMS}>`,
+    `TMS < ${TMS} >`,
+    `TMS <\r\n ${TMS}>`,
+    `TMS <${TMS} (HQ)>`,
+    `TMS <(HQ)\t${TMS}>`,
   ])('a genuine sender still passes (form %#)', async (from) => {
     const headers = await headersOf(from, 'mx; dmarc=pass');
     expect(filterSource(headers, TPBANK_TMS_CONFIG).action).toBe('DAT_LOC');
     expectSafe(headers.fromAddress?.toLowerCase() === TMS, 'T07-14: wrong fromAddress');
+  });
+
+  it('an address outside ASCII is compared as text, not as bytes', async () => {
+    const headers = await headersOf(`TMS <${UNICODE}>`, 'mx; dmarc=pass');
+    expectSafe(headers.fromAddress === UNICODE, 'T07-14: wrong fromAddress');
   });
 });
 

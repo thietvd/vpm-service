@@ -9,6 +9,9 @@ const SAMPLE_023_URL = new URL(
 );
 
 // Vitest prints the source lines around a failed assertion, so the addresses stay up here.
+const SUBJECT_ONLY = Buffer.from('Subject: s\r\n\r\n');
+const BLANK_MESSAGE_ID = Buffer.from('Message-ID:   \r\nSubject: s\r\n\r\n');
+
 const recipientsFixture = {
   block: [
     'From: a@example.com',
@@ -141,8 +144,8 @@ describe('readEml', () => {
   });
 
   it('T07-11 no recipients without To and Cc', async () => {
-    const { recipients } = await readHeaders(Buffer.from('Subject: s\r\n\r\n'));
-    expect(recipients.length).toBe(0);
+    const { recipients } = await readHeaders(SUBJECT_ONLY);
+    expectSafe(recipients.length === 0, 'T07-11: no recipients expected');
   });
 
   it.each([
@@ -168,7 +171,7 @@ describe('readEml', () => {
   });
 
   it('gives a null messageId when the header is blank', async () => {
-    const { headers } = await readHeaders(Buffer.from('Message-ID:   \r\nSubject: s\r\n\r\n'));
+    const { headers } = await readHeaders(BLANK_MESSAGE_ID);
     expectSafe(headers.messageId === null, 'a blank Message-ID must be null');
   });
 });

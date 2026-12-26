@@ -13,6 +13,7 @@ import type { SourceMail } from '../../src/modules/m5-tickets/email/mail-source.
 
 const HEADERS_B = 'Subject: b\r\n\r\n';
 const BODY_B = 'body of b';
+const CHANGED_MAIL = 'Subject: changed\r\n\r\nother';
 const SECRET_NAME = 'person@example.com';
 const SAMPLES_DIR = path.resolve(import.meta.dirname, '../../../../docs/test-emails/emails');
 
@@ -68,7 +69,7 @@ describe('FileMailSource', () => {
     await mkdir(own);
     await writeFile(path.join(own, 'v.eml'), HEADERS_B + BODY_B);
     const [mail] = await listAll(own);
-    await writeFile(path.join(own, 'v.eml'), 'Subject: changed\r\n\r\nother');
+    await writeFile(path.join(own, 'v.eml'), CHANGED_MAIL);
     const raw = await mail!.fetchRaw();
     expectSafe(raw.equals(Buffer.from(HEADERS_B + BODY_B)), 'fetchRaw must not read again');
   });

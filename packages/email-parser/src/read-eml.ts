@@ -61,10 +61,10 @@ function rawHeaders(parsed: ParsedMail, key: string): string[] {
 
 /** `address` or `name <address>`, after comments and quoted strings are masked. */
 const ONE_MAILBOX_REGEX =
-  /^(?:([^\s<>@,;:"]+@[^\s<>@,;:"]+)|[^<>@,;:]*<([^\s<>@,;:"]+@[^\s<>@,;:"]+)>)$/;
+  /^(?:([^\s<>@,;:"]+@[^\s<>@,;:"]+)|[^<>@,;:]*<[ \t]*([^\s<>@,;:"]+@[^\s<>@,;:"]+)[ \t]*>)$/;
 
-function hasControlCharacter(value: string): boolean {
-  return [...value].some((c) => (c < ' ' && c !== '\t') || c === '\x7f');
+function hasOddCharacter(value: string): boolean {
+  return !value.isWellFormed() || [...value].some((c) => (c < ' ' && c !== '\t') || c === '\x7f');
 }
 
 /**
@@ -73,15 +73,18 @@ function hasControlCharacter(value: string): boolean {
  * mailbox must be the address mailparser returns.
  */
 function onlyAddress(parsed: ParsedMail): string | null {
-  const [raw, ...others] = rawHeaders(parsed, 'from');
+  const [bytes, ...others] = rawHeaders(parsed, 'from');
   const addresses = parsed.from?.value ?? [];
-  const address = addresses[0]?.address ?? '';
-  if (raw === undefined || others.length > 0 || addresses.length !== 1) {
+  const { address = '', name = '' } = addresses[0] ?? {};
+  if (bytes === undefined || others.length > 0 || addresses.length !== 1) {
     return null;
   }
+  // `headerLines` holds one character for each byte.
+  const raw = Buffer.from(bytes, 'latin1').toString('utf8');
   const mailbox = ONE_MAILBOX_REGEX.exec(maskCommentsAndQuotes(raw).trim());
   const sent = mailbox?.[1] ?? mailbox?.[2];
-  return sent?.toLowerCase() === address.toLowerCase() && !hasControlCharacter(raw)
+  // An encoded word is plain ASCII in `raw`, so look at the decoded name as well.
+  return sent?.toLowerCase() === address.toLowerCase() && ![raw, name].some(hasOddCharacter)
     ? address
     : null;
 }
