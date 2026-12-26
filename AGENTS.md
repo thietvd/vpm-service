@@ -80,6 +80,9 @@ apps/api/           máy chủ NestJS (modules/m1-platform … m11-documents) v�
 apps/web/           React PWA "VPM Service"
 packages/shared/    kiểu dữ liệu, mã trạng thái dùng chung
 packages/email-parser/  lõi phân tích thư thuần (không CSDL, không mạng)
+packages/sla-engine/    đếm giờ làm việc, bộ tính SLA thuần
+packages/ticket-rules/  quy tắc ticket phía máy
+packages/api-client/    hàm gọi API dùng chung
 docs/               đặc tả, thiết kế, bộ thư mẫu, kế hoạch
 .github/            mẫu issue/PR, kiểm thử tự động (CI)
 ```
