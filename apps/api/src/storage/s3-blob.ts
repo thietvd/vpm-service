@@ -1,6 +1,7 @@
+import type { Readable } from 'node:stream';
 import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import type { Env } from '../config/env.js';
-import { EmlStoreError, type BlobStore } from './eml-store.js';
+import { EmlStoreError, type BlobStore, type GetOptions } from './eml-store.js';
 
 export type S3BlobConfig = NonNullable<Env['s3']>;
 
@@ -60,13 +61,19 @@ export class S3BlobStore implements BlobStore {
     }
   }
 
-  async get(key: string): Promise<Buffer> {
+  async get(key: string, { maxBytes }: GetOptions = {}): Promise<Buffer> {
     try {
       const output = await this.client.send(
         new GetObjectCommand({ Bucket: this.bucket, Key: key }),
         // Hạn tổng gồm cả các lần thử lại và việc đọc thân phản hồi.
         { abortSignal: AbortSignal.timeout(this.totalTimeoutMs) },
       );
+      // Kho không báo cỡ thì không biết trước, nên cũng từ chối.
+      if (maxBytes !== undefined && (output.ContentLength ?? Infinity) > maxBytes) {
+        // Không đóng thì kết nối bị giữ tới khi thân được đọc hết.
+        (output.Body as Readable).destroy();
+        throw new Error('EML_TOO_LARGE');
+      }
       return Buffer.from(await output.Body!.transformToByteArray());
     } catch {
       throw new EmlStoreError('get');

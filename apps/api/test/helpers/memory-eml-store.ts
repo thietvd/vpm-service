@@ -19,12 +19,13 @@ export class MemoryEmlStore implements EmlStore {
     return Promise.resolve();
   }
 
-  async get(key: string): Promise<Buffer> {
+  async get(key: string, { maxBytes = Infinity }: { maxBytes?: number } = {}): Promise<Buffer> {
     this.gets += 1;
-    if (this.failing) {
+    const eml = this.stored.get(key);
+    if (this.failing || (eml !== undefined && eml.byteLength > maxBytes)) {
       throw new Error(`cannot read ${key} of tms.alerts@example.com`);
     }
     await this.duringGet?.();
-    return this.stored.get(key)!;
+    return eml!;
   }
 }
