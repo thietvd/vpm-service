@@ -1,0 +1,182 @@
+import { existsSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, it, vi } from 'vitest';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
+import { FileBlobStore, isInside } from '../../src/storage/file-blob.js';
+import { expectCleanStoreError } from './expect-store-error.js';
+
+const KEY = 'eml/2026/12/0123456789abcdef.bin';
+
+let parent: string;
+let root: string;
+
+beforeEach(async () => {
+  parent = await fs.mkdtemp(path.join(os.tmpdir(), 'vpm-eml-test-'));
+  root = path.join(parent, 'store');
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await fs.rm(parent, { recursive: true, force: true });
+});
+
+/** Chuỗi không được xuất hiện trong lỗi: đường dẫn kho tệp và khóa. */
+function storeDetails(): string[] {
+  return [parent, path.basename(parent), KEY];
+}
+
+/** Liên kết tới thư mục; trên Windows dùng junction nên không cần quyền quản trị. */
+async function linkDir(target: string, link: string): Promise<void> {
+  await fs.mkdir(path.dirname(link), { recursive: true });
+  await fs.symlink(target, link, 'junction');
+}
+
+describe('FileBlobStore', () => {
+  it('ghi rồi đọc đúng byte, ghi đè được và không để lại tệp tạm', async () => {
+    const blobs = new FileBlobStore(root);
+    await blobs.put(KEY, Buffer.from([1, 2, 3]));
+    const body = Buffer.from([0, 255, 128, 13, 10]);
+    await blobs.put(KEY, body);
+
+    expectSafe((await blobs.get(KEY)).equals(body), 'đọc sai byte');
+    const names = await fs.readdir(path.dirname(path.join(root, KEY)));
+    expectSafe(names.length === 1, 'không được để lại tệp tạm');
+  });
+
+  it.skipIf(process.platform === 'win32')('thư mục 0700, tệp 0600', async () => {
+    await new FileBlobStore(root).put(KEY, Buffer.from('x'));
+    const file = path.join(root, KEY);
+    expectSafe(((await fs.stat(file)).mode & 0o777) === 0o600, 'tệp phải là 0600');
+    for (const dir of [root, path.dirname(file)]) {
+      expectSafe(((await fs.stat(dir)).mode & 0o777) === 0o700, 'thư mục phải là 0700');
+    }
+  });
+
+  it('T03-07 đọc tệp không có hoặc không ghi được thì ném EmlStoreError sạch', async () => {
+    await expectCleanStoreError(new FileBlobStore(root).get(KEY), 'get', storeDetails());
+
+    const occupied = path.join(parent, 'occupied');
+    await fs.writeFile(occupied, 'x');
+    await expectCleanStoreError(
+      new FileBlobStore(occupied).put(KEY, Buffer.from('x')),
+      'put',
+      storeDetails(),
+    );
+  });
+
+  it('đổi tên thất bại thì xóa tệp tạm', async () => {
+    const target = path.join(root, KEY);
+    await fs.mkdir(target, { recursive: true });
+
+    await expectCleanStoreError(
+      new FileBlobStore(root).put(KEY, Buffer.from('x')),
+      'put',
+      storeDetails(),
+    );
+
+    const names = await fs.readdir(path.dirname(target));
+    expectSafe(names.length === 1, 'không được để lại tệp tạm');
+  });
+
+  it('T03-08 khóa ra ngoài thư mục gốc bị từ chối, không tạo tệp', async () => {
+    const blobs = new FileBlobStore(root);
+    const sibling = `${path.basename(root)}-2`;
+    const cases: [string, string][] = [
+      ['../x', path.join(parent, 'x')],
+      // Cùng tiền tố chuỗi với thư mục gốc.
+      [`../${sibling}/x`, path.join(parent, sibling, 'x')],
+      [path.join(parent, 'abs'), path.join(parent, 'abs')],
+    ];
+    // Khóa ra ngoài phải bị từ chối từ chuỗi đường dẫn, trước mọi thao tác đĩa.
+    const spyDisk = () => [
+      vi.spyOn(fs, 'mkdir'),
+      vi.spyOn(fs, 'realpath'),
+      vi.spyOn(fs, 'readFile'),
+      vi.spyOn(fs, 'writeFile'),
+    ];
+    for (const [key] of cases) {
+      const disk = spyDisk();
+      await expectCleanStoreError(blobs.put(key, Buffer.from('x')), 'put', storeDetails());
+      await expectCleanStoreError(blobs.get(key), 'get', storeDetails());
+      expectSafe(
+        disk.every((spy) => spy.mock.calls.length === 0),
+        'T03-08: khóa ra ngoài phải bị từ chối trước khi chạm đĩa',
+      );
+      vi.restoreAllMocks();
+    }
+    for (const [key, outside] of cases) {
+      await expectCleanStoreError(blobs.put(key, Buffer.from('x')), 'put', storeDetails());
+      expectSafe(!existsSync(outside), 'T03-08: đã tạo tệp ngoài thư mục gốc');
+
+      await fs.mkdir(path.dirname(outside), { recursive: true });
+      await fs.writeFile(outside, 'ngoai-pham-vi');
+      await expectCleanStoreError(blobs.get(key), 'get', storeDetails());
+      await fs.rm(outside);
+    }
+  });
+
+  it('thư mục con là liên kết ra ngoài thì put bị từ chối, không tạo gì bên ngoài', async () => {
+    const outside = path.join(parent, 'outside');
+    await fs.mkdir(outside);
+    await linkDir(outside, path.join(root, 'eml'));
+
+    await expectCleanStoreError(
+      new FileBlobStore(root).put(KEY, Buffer.from('x')),
+      'put',
+      storeDetails(),
+    );
+    expectSafe((await fs.readdir(outside)).length === 0, 'đã ghi ra ngoài thư mục gốc');
+  });
+
+  it('thư mục con là liên kết ra ngoài thì get bị từ chối, không đọc tệp bên ngoài', async () => {
+    const outside = path.join(parent, 'outside');
+    const outsideFile = path.join(outside, path.relative('eml', KEY));
+    await fs.mkdir(path.dirname(outsideFile), { recursive: true });
+    await fs.writeFile(outsideFile, 'ngoai-pham-vi');
+    await linkDir(outside, path.join(root, 'eml'));
+
+    await expectCleanStoreError(new FileBlobStore(root).get(KEY), 'get', storeDetails());
+  });
+
+  it('chỉ nhận đường dẫn trong gốc, thư mục chỉ khác hoa thường là thư mục khác', () => {
+    const base = path.resolve('/data/store');
+    const cases: [string, boolean][] = [
+      ['/data/store', true],
+      ['/data/store/2026/x.bin', true],
+      ['/data/STORE', false],
+      ['/data/STORE/2026/x.bin', false],
+      ['/data/store-2/x.bin', false],
+      ['/data', false],
+    ];
+    for (const [target, inside] of cases) {
+      expectSafe(isInside(base, path.resolve(target)) === inside, 'phân loại sai đường dẫn');
+    }
+  });
+
+  // Liên kết tới tệp trên Windows cần quyền quản trị.
+  it.skipIf(process.platform === 'win32')(
+    'tệp đích là liên kết ra ngoài thì get bị từ chối',
+    async () => {
+      const outsideFile = path.join(parent, 'outside.bin');
+      await fs.writeFile(outsideFile, 'ngoai-pham-vi');
+      await fs.mkdir(path.dirname(path.join(root, KEY)), { recursive: true });
+      await fs.symlink(outsideFile, path.join(root, KEY));
+
+      await expectCleanStoreError(new FileBlobStore(root).get(KEY), 'get', storeDetails());
+    },
+  );
+
+  it('chính thư mục gốc là liên kết thì vẫn ghi và đọc được', async () => {
+    const real = path.join(parent, 'real-store');
+    await fs.mkdir(real);
+    await linkDir(real, root);
+    const blobs = new FileBlobStore(root);
+
+    await blobs.put(KEY, Buffer.from('x'));
+
+    expectSafe((await blobs.get(KEY)).equals(Buffer.from('x')), 'đọc sai byte');
+    expectSafe(existsSync(path.join(real, KEY)), 'phải ghi vào thư mục thật');
+  });
+});

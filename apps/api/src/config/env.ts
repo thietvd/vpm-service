@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { z } from 'zod';
 import { loadDataKeyRing } from '../common/crypto.js';
 
 export const ENV = Symbol('ENV');
@@ -19,9 +20,28 @@ export interface Env {
   migrationsDir: string;
   dataKeys: ReadonlyMap<number, Buffer>;
   dataKeyCurrent: number;
+  s3:
+    | {
+        endpoint: string;
+        region: string;
+        bucket: string;
+        accessKeyId: string;
+        secretAccessKey: string;
+        forcePathStyle: boolean;
+      }
+    | undefined;
+  emlDir: string | undefined;
+  emailSystemSenders: readonly string[];
 }
 
 const VALID_NODE_ENVS = new Set<string>(['development', 'test', 'production']);
+const S3_REQUIRED_KEYS = [
+  'S3_ENDPOINT',
+  'S3_BUCKET',
+  'S3_ACCESS_KEY_ID',
+  'S3_SECRET_ACCESS_KEY',
+] as const;
+const emailValidator = z.email().max(254);
 
 function findApiPackageRoot(): string {
   let dir = import.meta.dirname;
@@ -116,6 +136,67 @@ function parseTrustProxy(env: NodeJS.ProcessEnv): boolean | number | string {
   return raw;
 }
 
+function readRequired(env: NodeJS.ProcessEnv, key: string): string {
+  const value = readOptional(env, key);
+  if (value === undefined) {
+    throw new Error(`Missing required environment variable: ${key}`);
+  }
+  return value;
+}
+
+/** https (ngoài production cả http); không kèm query, hash, tên hay mật khẩu. */
+function isValidS3Endpoint(endpoint: string, isProd: boolean): boolean {
+  if (!URL.canParse(endpoint)) {
+    return false;
+  }
+  const url = new URL(endpoint);
+  return (
+    (url.protocol === 'https:' || (!isProd && url.protocol === 'http:')) &&
+    url.search === '' &&
+    url.hash === '' &&
+    url.username === '' &&
+    url.password === ''
+  );
+}
+
+function parseS3(env: NodeJS.ProcessEnv, isProd: boolean): Env['s3'] {
+  const forcePathStyle = parseBoolean(env, 'S3_FORCE_PATH_STYLE', true);
+  if (!isProd && S3_REQUIRED_KEYS.every((key) => readOptional(env, key) === undefined)) {
+    return undefined;
+  }
+  const endpoint = readRequired(env, 'S3_ENDPOINT');
+  const bucket = readRequired(env, 'S3_BUCKET');
+  const accessKeyId = readRequired(env, 'S3_ACCESS_KEY_ID');
+  const secretAccessKey = readRequired(env, 'S3_SECRET_ACCESS_KEY');
+
+  if (!isValidS3Endpoint(endpoint, isProd)) {
+    throw new Error('Invalid environment variable: S3_ENDPOINT');
+  }
+
+  return {
+    endpoint,
+    region: readOptional(env, 'S3_REGION') ?? 'us-east-1',
+    bucket,
+    accessKeyId,
+    secretAccessKey,
+    forcePathStyle,
+  };
+}
+
+function parseEmailList(env: NodeJS.ProcessEnv, key: string): string[] {
+  const raw = readOptional(env, key);
+  if (raw === undefined) {
+    return [];
+  }
+  return raw.split(',').map((entry) => {
+    const parsed = emailValidator.safeParse(entry.trim().toLowerCase());
+    if (!parsed.success) {
+      throw new Error(`Invalid environment variable: ${key}`);
+    }
+    return parsed.data;
+  });
+}
+
 export function loadEnv(env: NodeJS.ProcessEnv = process.env): Env {
   const rawNodeEnv = readOptional(env, 'NODE_ENV') ?? 'development';
   if (!VALID_NODE_ENVS.has(rawNodeEnv)) {
@@ -141,6 +222,13 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): Env {
   const loginRateLimitPerMin = parseInteger(env, 'LOGIN_RATE_LIMIT_PER_MIN', 10, 0, 10000);
   const adminLockTimeoutMs = parseInteger(env, 'ADMIN_LOCK_TIMEOUT_MS', 5000, 1, 300000);
   const migrationsDir = resolveMigrationsDir(undefined, env);
+  const s3 = parseS3(env, isProd);
+  const emlDir = isProd ? undefined : readOptional(env, 'EML_DIR');
+  const emailSystemSenders = parseEmailList(env, 'EMAIL_SYSTEM_SENDERS');
+  // Thư đã lưu phải đọc lại được sau khi khởi động lại: không dùng bộ khóa tạm.
+  if ((s3 !== undefined || emlDir !== undefined) && readOptional(env, 'DATA_KEYS') === undefined) {
+    throw new Error('Missing required environment variable: DATA_KEYS');
+  }
   const dataKeyRing = loadDataKeyRing(env, isProd);
 
   return {
@@ -156,5 +244,8 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): Env {
     migrationsDir,
     dataKeys: dataKeyRing.keys,
     dataKeyCurrent: dataKeyRing.currentKeyId,
+    s3,
+    emlDir,
+    emailSystemSenders,
   };
 }
