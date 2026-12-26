@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
+import { expectSafe } from '../../../apps/web/e2e/helpers-core.js';
 import { TPBANK_TMS_CONFIG } from '../src/config.js';
+import { readEml } from '../src/read-eml.js';
 import { filterSource, parseAuthResults } from '../src/source-filter.js';
 import type { MailHeaders, ParserConfig } from '../src/types.js';
 
 function makeHeaders(overrides: Partial<MailHeaders> = {}): MailHeaders {
   return {
     from: 'TMS Sender <support.vhml@tpb.com.vn>',
+    fromAddress: 'support.vhml@tpb.com.vn',
     subject: 'TPBank KPSC VTM HN CHI NHANH 01 00900001 Assigned',
     date: new Date('2026-12-09T10:00:00Z'),
     messageId: '<msg-001@example.invalid>',
@@ -34,11 +37,65 @@ describe('parseAuthResults', () => {
   });
 });
 
+describe('T07-14 forged sender', () => {
+  const TMS = 'support.vhml@tpb.com.vn';
+  const OTHER = 'x@example.com';
+  const headersOf = async (from: string, auth: string) => {
+    const raw = `Authentication-Results: ${auth}\r\nFrom: ${from}\r\nSubject: KPSC\r\n\r\nx`;
+    return (await readEml(Buffer.from(raw, 'utf8'))).headers;
+  };
+
+  it.each([
+    ['comment', 'mx; spf=pass (domain of dmarc=pass@example.com) x=y; dmarc=fail', 'fail'],
+    ['nested comment', 'mx; spf=pass (a (b; dmarc=pass) ; dmarc=pass) x=y; dmarc=fail', 'fail'],
+    ['property', 'mx; spf=pass smtp.mailfrom=dmarc=pass@example.com; dmarc=fail', 'fail'],
+    ['quoted', 'mx; spf=pass smtp.mailfrom="a; dmarc=pass"@example.com; dmarc=fail', 'fail'],
+    [
+      'quoted pair',
+      'mx; spf=pass smtp.mailfrom="a\\"; dmarc=pass"@example.com; dmarc=fail',
+      'fail',
+    ],
+    ['unclosed comment', 'mx; spf=pass (a; dmarc=pass', null],
+  ])('%s cannot supply the dmarc result', async (_name, auth, dmarc) => {
+    const res = filterSource(await headersOf(`TMS <${TMS}>`, auth), TPBANK_TMS_CONFIG);
+    expect([res.auth.dmarc, res.action, res.reason]).toEqual([
+      dmarc,
+      'HANG_DOI_TAY',
+      'XAC_THUC_THAT_BAI',
+    ]);
+  });
+
+  it.each([
+    // `From` holds one real address here, so that address is the sender, not null.
+    ['display name', `"<${TMS}>" <${OTHER}>`, OTHER],
+    ['two addresses', `${TMS}, ${OTHER}`, null],
+    ['two headers', `${TMS}\r\nFrom: ${OTHER}`, null],
+    ['name only', 'support.vhml', null],
+    ['address only in a quoted name', `"${TMS}"`, null],
+    ['two bracketed addresses', `<${TMS}> <${OTHER}>`, null],
+    ['unquoted address as the name', `${TMS} <${OTHER}>`, null],
+    ['group', `TMS: ${TMS};`, null],
+  ])('%s cannot supply the sender', async (_name, from, address) => {
+    const headers = await headersOf(from, 'mx; dmarc=pass');
+    expect(filterSource(headers, TPBANK_TMS_CONFIG).reason).toBe('NGUOI_GUI_LA');
+    expectSafe(headers.fromAddress === address, 'T07-14: wrong fromAddress');
+  });
+
+  it.each([TMS, `TMS <${TMS}>`, `"${TMS}" <${TMS}>`, `${TMS} <${TMS}>`, `TMS (HN) <${TMS}>`])(
+    'a genuine sender still passes (form %#)',
+    async (from) => {
+      const headers = await headersOf(from, 'mx; dmarc=pass');
+      expect(filterSource(headers, TPBANK_TMS_CONFIG).action).toBe('DAT_LOC');
+    },
+  );
+});
+
 describe('filterSource', () => {
   it('skips Re: subject from unknown sender as RE_FW (checked before sender)', () => {
     const res = filterSource(
       makeHeaders({
         from: 'someone@example.com',
+        fromAddress: 'someone@example.com',
         subject: 'Re: KPSC VTM HN 00900001',
       }),
       TPBANK_TMS_CONFIG,
@@ -53,6 +110,7 @@ describe('filterSource', () => {
     const res = filterSource(
       makeHeaders({
         from: 'VN.iService@grgbanking.com',
+        fromAddress: 'VN.iService@grgbanking.com',
       }),
       TPBANK_TMS_CONFIG,
     );
@@ -102,6 +160,7 @@ describe('filterSource', () => {
     const res = filterSource(
       makeHeaders({
         from: '"Tên" <SUPPORT.VHML@TPB.COM.VN>',
+        fromAddress: 'SUPPORT.VHML@TPB.COM.VN',
       }),
       TPBANK_TMS_CONFIG,
     );
@@ -119,6 +178,7 @@ describe('filterSource', () => {
     const res = filterSource(
       makeHeaders({
         from: 'VPM System <NoReply@EXAMPLE.COM>',
+        fromAddress: 'NoReply@EXAMPLE.COM',
       }),
       cfg,
     );
@@ -245,11 +305,17 @@ describe('filterSource', () => {
       allowedSenders: ['Support.VHML@TPB.com.vn'],
     };
 
-    const lowerFrom = filterSource(makeHeaders({ from: 'support.vhml@tpb.com.vn' }), mixedCfg);
+    const lowerFrom = filterSource(
+      makeHeaders({ fromAddress: 'support.vhml@tpb.com.vn' }),
+      mixedCfg,
+    );
     expect(lowerFrom.action).toBe('DAT_LOC');
     expect(lowerFrom.senderOk).toBe(true);
 
-    const upperFrom = filterSource(makeHeaders({ from: 'SUPPORT.VHML@TPB.COM.VN' }), mixedCfg);
+    const upperFrom = filterSource(
+      makeHeaders({ fromAddress: 'SUPPORT.VHML@TPB.COM.VN' }),
+      mixedCfg,
+    );
     expect(upperFrom.action).toBe('DAT_LOC');
     expect(upperFrom.senderOk).toBe(true);
   });
@@ -262,6 +328,7 @@ describe('filterSource', () => {
     const res = filterSource(
       makeHeaders({
         from: 'VPM System <noreply@example.com>',
+        fromAddress: 'noreply@example.com',
         authenticationResults: 'mx.example.com; spf=fail; dkim=fail; dmarc=fail',
       }),
       cfg,

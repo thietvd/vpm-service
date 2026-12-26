@@ -5,7 +5,7 @@ export { replayIncident, type IncidentMail, type IncidentStep } from './incident
 export { parseIntro, resolveFaultName } from './intro.js';
 export { checkRepeat, incidentMailOf, ownQueueReason, queueReasonOf } from './lifecycle.js';
 export { processBatch } from './process-batch.js';
-export { readEml } from './read-eml.js';
+export { readEml, readHeaders } from './read-eml.js';
 export { DEFAULT_REVIEW_RULES, matchesReviewRules } from './review-rules.js';
 export { filterSource, parseAuthResults } from './source-filter.js';
 export { parseTableFields } from './table-fields.js';

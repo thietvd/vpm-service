@@ -2,20 +2,35 @@ import type { AuthResult, MailHeaders, ParserConfig, SourceFilterResult } from '
 
 const RE_FW_SUBJECT_REGEX = /^\s*(re|fw|fwd|tl|tr)\s*:/i;
 const LOOP_SUBJECT_REGEX = /In Progress T\d{12}|Đang xử lý T\d{12}/i;
-const AUTH_RESULT_REGEX = /\b(spf|dkim|dmarc)=([a-z0-9_-]+)/gi;
-const ANGLE_EMAIL_REGEX = /<([^<>@\s]+@[^<>@\s]+)>/;
-const BARE_EMAIL_REGEX = /([^\s<>@,;:"()]+@[^\s<>@,;:"()]+)/;
+// Only the method at the start of a clause counts; a value inside `smtp.mailfrom=…` never does.
+const AUTH_CLAUSE_REGEX = /^\s*(spf|dkim|dmarc)\s*=\s*([a-z0-9_-]+)/i;
 
-function extractSender(from: string): string {
-  const angleMatch = ANGLE_EMAIL_REGEX.exec(from);
-  if (angleMatch?.[1] !== undefined) {
-    return angleMatch[1].trim().toLowerCase();
+/**
+ * Drops RFC 8601 comments (nested) and quoted strings, both of which can carry text chosen by the
+ * sender. An unclosed one swallows the rest, so the result is missing rather than forged.
+ */
+export function stripCommentsAndQuotes(value: string): string {
+  let out = '';
+  let depth = 0;
+  let quoted = false;
+  for (let i = 0; i < value.length; i += 1) {
+    const c = value[i];
+    if (c === '\\' && (quoted || depth > 0)) {
+      i += 1;
+    } else if (quoted) {
+      quoted = c !== '"';
+    } else if (c === '(') {
+      depth += 1;
+    } else if (depth > 0) {
+      depth -= c === ')' ? 1 : 0;
+      out += depth === 0 ? ' ' : '';
+    } else if (c === '"') {
+      quoted = true;
+    } else {
+      out += c;
+    }
   }
-  const bareMatch = BARE_EMAIL_REGEX.exec(from);
-  if (bareMatch?.[1] !== undefined) {
-    return bareMatch[1].trim().toLowerCase();
-  }
-  return from.trim().toLowerCase();
+  return out;
 }
 
 export function parseAuthResults(value: string | null): AuthResult {
@@ -29,9 +44,10 @@ export function parseAuthResults(value: string | null): AuthResult {
     return result;
   }
 
-  for (const match of value.matchAll(AUTH_RESULT_REGEX)) {
-    const key = match[1]?.toLowerCase();
-    const val = match[2]?.toLowerCase();
+  for (const clause of stripCommentsAndQuotes(value).split(';')) {
+    const match = AUTH_CLAUSE_REGEX.exec(clause);
+    const key = match?.[1]?.toLowerCase();
+    const val = match?.[2]?.toLowerCase();
     if (val === undefined) {
       continue;
     }
@@ -54,7 +70,7 @@ export function filterSource(h: MailHeaders, cfg: ParserConfig): SourceFilterRes
     (h.inReplyTo !== null && h.inReplyTo.trim() !== '') ||
     h.references.length > 0;
 
-  const sender = extractSender(h.from);
+  const sender = (h.fromAddress ?? '').trim().toLowerCase();
   const allowedSenders = new Set(cfg.allowedSenders.map((item) => item.trim().toLowerCase()));
   const systemSenders = new Set(cfg.systemSenders.map((item) => item.trim().toLowerCase()));
 

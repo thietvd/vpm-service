@@ -22,6 +22,7 @@ import {
   processBatch,
   queueReasonOf,
   readEml,
+  readHeaders,
   replayIncident,
   resolveFaultName,
   trialStateOf,
@@ -474,6 +475,7 @@ describe('processBatch lifecycle, ordering, queueReason, and repeat 24h', () => 
 
   it('re-exports the full public API from src/index.ts', () => {
     expect(typeof readEml).toBe('function');
+    expect(typeof readHeaders).toBe('function');
     expect(typeof parseAuthResults).toBe('function');
     expect(typeof filterSource).toBe('function');
     expect(typeof extractTables).toBe('function');

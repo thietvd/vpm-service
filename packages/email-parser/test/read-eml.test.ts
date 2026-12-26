@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { readEml } from '../src/read-eml.js';
+import { expectSafe } from '../../../apps/web/e2e/helpers-core.js';
+import { readEml, readHeaders } from '../src/read-eml.js';
 
 const SAMPLE_023_URL = new URL(
   '../../../docs/test-emails/emails/sample-023-cdm-assigned.eml',
@@ -102,5 +103,55 @@ describe('readEml', () => {
       '<root-001@example.invalid>',
       '<parent-001@example.invalid>',
     ]);
+  });
+
+  it('T07-11 recipients: To then Cc, groups included, lowercase, no duplicates', async () => {
+    const block = Buffer.from(
+      [
+        'From: a@example.com',
+        'Cc: C@example.com, one@example.com',
+        'To: One <ONE@example.com>, Team: two@example.com, three@example.com;, Name only',
+        'To: four@example.com',
+        '',
+        '',
+      ].join('\r\n'),
+      'utf8',
+    );
+    const { recipients } = await readHeaders(block);
+    expectSafe(
+      recipients.join(' ') ===
+        'one@example.com two@example.com three@example.com four@example.com c@example.com',
+      'T07-11: wrong recipients',
+    );
+    expect((await readHeaders(Buffer.from('From: a@example.com\r\n\r\n'))).recipients.length).toBe(
+      0,
+    );
+  });
+
+  it.each([
+    ['attachment', true],
+    ['inline', false],
+  ])('T07-11 hasAttachment for a text part marked %s', async (disposition, expected) => {
+    const raw = [
+      'Content-Type: multipart/mixed; boundary=b',
+      '',
+      '--b',
+      'Content-Type: text/plain',
+      '',
+      'body',
+      '--b',
+      'Content-Type: text/plain',
+      `Content-Disposition: ${disposition}${expected ? '; filename=a.txt' : ''}`,
+      '',
+      'more',
+      '--b--',
+      '',
+    ].join('\r\n');
+    expect((await readEml(Buffer.from(raw))).hasAttachment).toBe(expected);
+  });
+
+  it('gives a null messageId when the header is blank', async () => {
+    const blank = await readEml(Buffer.from('Message-ID:   \r\nFrom: a@example.com\r\n\r\nx'));
+    expect(blank.headers.messageId === null).toBe(true);
   });
 });

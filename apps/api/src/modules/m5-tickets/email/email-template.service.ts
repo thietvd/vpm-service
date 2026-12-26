@@ -53,14 +53,20 @@ function toTemplateAudit(row: EmailTemplateRow): Record<string, unknown> {
   };
 }
 
-/** Matches templates that list any of `senders`, which must already be lowercase. */
+/**
+ * Matches templates that list any of `senders`, which must already be lowercase. A stored row whose
+ * `sender` is not a list matches nothing, so it cannot stop the lookup of every other template.
+ */
 function hasSender(senders: readonly string[]): SQL {
   const values = sql.join(
     senders.map((sender) => sql`${sender}`),
     sql`, `,
   );
+  const listed = sql`${emailTemplates.condition} -> 'sender'`;
   return sql`EXISTS (
-    SELECT 1 FROM jsonb_array_elements_text(${emailTemplates.condition} -> 'sender') AS s(address)
+    SELECT 1 FROM jsonb_array_elements_text(
+      CASE WHEN jsonb_typeof(${listed}) = 'array' THEN ${listed} ELSE '[]'::jsonb END
+    ) AS s(address)
     WHERE lower(s.address) IN (${values})
   )`;
 }

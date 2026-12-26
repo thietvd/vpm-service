@@ -1,0 +1,389 @@
+import { Inject, Injectable } from '@nestjs/common';
+import {
+  filterSource,
+  parserConfigFrom,
+  readEml,
+  readHeaders,
+  TPBANK_TMS_CONFIG,
+  type MailHeaders,
+  type SourceFilterResult,
+} from '@vpm/email-parser';
+import type { EmailLastError } from '@vpm/shared';
+import { and, asc, eq, isNotNull, isNull, ne, sql } from 'drizzle-orm';
+import { AppLogger } from '../../../common/mask-pii.js';
+import { ENV, type Env } from '../../../config/env.js';
+import type { Db } from '../../../db/client.js';
+import { DB } from '../../../db/db.module.js';
+import { acquireAdvisoryXactLock, ADVISORY_LOCKS, getPgError } from '../../../db/pg-utils.js';
+import { JOB_QUEUE, type JobQueue } from '../../../jobs/job-queue.js';
+import { EML_STORE, emlKeyOf, type EmlStore } from '../../../storage/eml-store.js';
+import { EmailTemplateService } from './email-template.service.js';
+import type { SourceMail } from './mail-source.js';
+import { emailMessages, type EmailTemplateRow } from './schema.js';
+
+export interface IngestResult {
+  outcome: 'DA_CO' | 'BO_QUA' | 'DA_LUU' | 'LOI' | 'TRUNG_RFC';
+  /** For `TRUNG_RFC`: the id of the message already stored. */
+  emailId: number;
+}
+
+/**
+ * The only error that leaves `ingest`. It carries nothing of the original: a Drizzle error holds
+ * the SQL parameters (addresses, subject), and pg-boss stores `message` and `stack`.
+ */
+export class EmailIngestError extends Error {
+  constructor() {
+    super('EMAIL_INGEST_FAILED');
+    this.name = 'EmailIngestError';
+  }
+}
+
+/** What the headers and the template say about one message. */
+interface Selection {
+  template: EmailTemplateRow | null;
+  filter: SourceFilterResult;
+}
+
+/** Every column except the ones `save` sets, so a new column cannot be forgotten in the update. */
+type EmailValues = Required<
+  Omit<
+    typeof emailMessages.$inferInsert,
+    'id' | 'gmail_message_id' | 'retry_count' | 'created_at' | 'updated_at'
+  >
+>;
+
+type HeaderValues = Pick<
+  EmailValues,
+  | 'rfc_message_id'
+  | 'gmail_thread_id'
+  | 'sender'
+  | 'recipients'
+  | 'subject'
+  | 'received_at'
+  | 'header_date'
+  | 'auth_result'
+>;
+
+type OutcomeValues = Pick<EmailValues, 'state'> &
+  Partial<
+    Pick<EmailValues, 'reason' | 'eml_path' | 'has_attachment' | 'last_error' | 'processed_at'>
+  >;
+
+const PG_ERROR_CODE_RE = /^[A-Z0-9_]{1,40}$/;
+
+/** RFC 5322 line limit. The index on this column rejects a value of about 2,700 bytes or more. */
+const MAX_MESSAGE_ID_BYTES = 998;
+
+/** `email_message` still waits for its first successful download. */
+const IS_UNSTORED_FAILURE = and(eq(emailMessages.state, 'LOI'), isNull(emailMessages.eml_path));
+
+/**
+ * PostgreSQL rejects NUL in `text` and lone surrogates in `jsonb`. Anyone can send such a header,
+ * and a message that can never be written would be retried forever.
+ */
+function storableText(value: string): string {
+  return value.replaceAll('\0', '').toWellFormed();
+}
+
+function storableMessageId(value: string | null): string | null {
+  const id = value === null ? '' : storableText(value).trim();
+  return id === '' || Buffer.byteLength(id) > MAX_MESSAGE_ID_BYTES ? null : id;
+}
+
+/** A forged `Date` can name a year that the ISO text sent to PostgreSQL cannot express. */
+function storableDate(value: Date | null): Date | null {
+  const year = value?.getUTCFullYear() ?? 0;
+  return year >= 1 && year <= 9999 ? value : null;
+}
+
+@Injectable()
+export class EmailIngestService {
+  private readonly logger = new AppLogger('EmailIngestService');
+
+  constructor(
+    @Inject(DB) private readonly db: Db,
+    @Inject(ENV) private readonly env: Env,
+    private readonly templates: EmailTemplateService,
+    @Inject(EML_STORE) private readonly emlStore: EmlStore,
+    @Inject(JOB_QUEUE) private readonly jobs: JobQueue,
+  ) {}
+
+  /** Safe to repeat and to run concurrently for the same message. */
+  async ingest(mail: SourceMail): Promise<IngestResult> {
+    let result: IngestResult;
+    try {
+      result = await this.run(mail);
+    } catch (err) {
+      const code = getPgError(err)?.code ?? '';
+      this.logger.error(
+        `Email ingest failed (code=${PG_ERROR_CODE_RE.test(code) ? code : 'UNKNOWN'})`,
+      );
+      throw new EmailIngestError();
+    }
+    if (result.outcome === 'TRUNG_RFC') {
+      this.logger.log(`Duplicate email skipped (stored email_message.id=${result.emailId})`);
+    }
+    return result;
+  }
+
+  private async run(mail: SourceMail): Promise<IngestResult> {
+    const existing = await this.findBySourceId(mail.sourceId, this.db);
+    if (existing?.settled) {
+      return { outcome: 'DA_CO', emailId: existing.id };
+    }
+
+    const { headers, recipients } = await readHeaders(mail.headerBlock);
+    const { template, filter } = await this.select(headers, this.db);
+    const header: HeaderValues = {
+      rfc_message_id: storableMessageId(headers.messageId),
+      gmail_thread_id: mail.threadId,
+      sender: storableText(filter.sender),
+      recipients: recipients.map(storableText),
+      subject: storableText(headers.subject),
+      received_at: mail.receivedAt,
+      header_date: storableDate(headers.date),
+      auth_result: filter.auth,
+    };
+
+    if (template === null || filter.action === 'BO_QUA') {
+      const id = await this.save(this.db, mail, header, template, {
+        state: 'BO_QUA',
+        reason: filter.reason,
+        processed_at: new Date(),
+      });
+      return id === null
+        ? this.alreadyDone(mail.sourceId, this.db)
+        : { outcome: 'BO_QUA', emailId: id };
+    }
+
+    const customerId = template.customer_id;
+    const messageId = header.rfc_message_id;
+    const copyId = await this.findStoredCopy(mail.sourceId, customerId, messageId, this.db);
+    if (copyId !== null) {
+      if (!existing) {
+        return { outcome: 'TRUNG_RFC', emailId: copyId };
+      }
+      const settled = await this.db.transaction(async (tx) => {
+        await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId]);
+        return this.settleWithoutStoring(mail.sourceId, customerId, messageId, tx);
+      });
+      if (settled) {
+        return settled;
+      }
+    }
+
+    const emlKey = emlKeyOf(mail.sourceId, mail.receivedAt);
+    const download = await this.downloadAndStore(mail, emlKey);
+    if ('error' in download) {
+      const id = await this.save(this.db, mail, header, template, {
+        state: 'LOI',
+        last_error: download.error,
+      });
+      if (id === null) {
+        return this.alreadyDone(mail.sourceId, this.db);
+      }
+      this.logger.warn(`Email not stored (email_message.id=${id}, code=${download.error})`);
+      return { outcome: 'LOI', emailId: id };
+    }
+    const { hasAttachment } = await readEml(download.raw);
+
+    // Everything read above may have changed during the download. Only this transaction decides.
+    return this.db.transaction(async (tx) => {
+      await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId]);
+      const settled = await this.settleWithoutStoring(mail.sourceId, customerId, messageId, tx);
+      if (settled) {
+        return settled;
+      }
+
+      const current = await this.select(headers, tx);
+      if (current.template !== null && current.template.customer_id !== customerId) {
+        // This transaction holds the lock of the other customer. The next scan starts over.
+        throw new Error('EMAIL_TEMPLATE_CUSTOMER_CHANGED');
+      }
+      const skipped = current.filter.action === 'BO_QUA';
+      const id = await this.save(tx, mail, header, current.template, {
+        eml_path: emlKey,
+        has_attachment: hasAttachment,
+        ...(skipped
+          ? { state: 'BO_QUA', reason: current.filter.reason, processed_at: new Date() }
+          : { state: 'MOI' }),
+      });
+      if (id === null) {
+        return this.alreadyDone(mail.sourceId, tx);
+      }
+      if (skipped) {
+        return { outcome: 'BO_QUA', emailId: id };
+      }
+      if (current.template !== null && current.template.mode !== 'OFF') {
+        await this.jobs.enqueueEmail(tx, id);
+      }
+      return { outcome: 'DA_LUU', emailId: id };
+    });
+  }
+
+  /** `settled` is false only for a failed message whose `.eml` was never stored. */
+  private async findBySourceId(
+    sourceId: string,
+    tx: Db,
+  ): Promise<{ id: number; settled: boolean } | null> {
+    const [row] = await tx
+      .select({
+        id: emailMessages.id,
+        state: emailMessages.state,
+        eml_path: emailMessages.eml_path,
+      })
+      .from(emailMessages)
+      .where(eq(emailMessages.gmail_message_id, sourceId))
+      .limit(1);
+    return row ? { id: row.id, settled: row.state !== 'LOI' || row.eml_path !== null } : null;
+  }
+
+  /** Without a template the filter still tells `RE_FW`, `VONG_LAP` and `NGUOI_GUI_LA` apart. */
+  private async select(headers: MailHeaders, tx: Db): Promise<Selection> {
+    const systemSenders = this.env.emailSystemSenders;
+    const unknown = filterSource(headers, {
+      ...TPBANK_TMS_CONFIG,
+      systemSenders: [...systemSenders],
+      allowedSenders: [],
+    });
+    const template = await this.templates.findBySender(storableText(unknown.sender), tx);
+    if (template === null) {
+      return { template, filter: unknown };
+    }
+    const config = parserConfigFrom(template, { systemSenders, reviewRules: [] });
+    return { template, filter: filterSource(headers, config) };
+  }
+
+  /**
+   * Another message with the same `Message-ID` that is stored and passed DMARC. A forged message can
+   * reuse the `Message-ID` of a real one, so one that did not pass never hides the real message.
+   */
+  private async findStoredCopy(
+    sourceId: string,
+    customerId: number,
+    messageId: string | null,
+    tx: Db,
+  ): Promise<number | null> {
+    if (messageId === null) {
+      return null;
+    }
+    const [row] = await tx
+      .select({ id: emailMessages.id })
+      .from(emailMessages)
+      .where(
+        and(
+          eq(emailMessages.customer_id, customerId),
+          eq(emailMessages.rfc_message_id, messageId),
+          ne(emailMessages.gmail_message_id, sourceId),
+          isNotNull(emailMessages.eml_path),
+          ne(emailMessages.state, 'BO_QUA'),
+          sql`${emailMessages.auth_result} ->> 'dmarc' = 'pass'`,
+        ),
+      )
+      .orderBy(asc(emailMessages.id))
+      .limit(1);
+    return row?.id ?? null;
+  }
+
+  /** The caller holds the customer lock. Returns null when the message still has to be stored. */
+  private async settleWithoutStoring(
+    sourceId: string,
+    customerId: number,
+    messageId: string | null,
+    tx: Db,
+  ): Promise<IngestResult | null> {
+    const existing = await this.findBySourceId(sourceId, tx);
+    if (existing?.settled) {
+      return { outcome: 'DA_CO', emailId: existing.id };
+    }
+    const copyId = await this.findStoredCopy(sourceId, customerId, messageId, tx);
+    if (copyId === null) {
+      return null;
+    }
+    await tx
+      .delete(emailMessages)
+      .where(and(eq(emailMessages.gmail_message_id, sourceId), IS_UNSTORED_FAILURE));
+    return { outcome: 'TRUNG_RFC', emailId: copyId };
+  }
+
+  private async downloadAndStore(
+    mail: SourceMail,
+    key: string,
+  ): Promise<{ raw: Buffer } | { error: EmailLastError }> {
+    let raw: Buffer;
+    try {
+      raw = await mail.fetchRaw();
+    } catch {
+      return { error: 'EML_FETCH_FAILED' };
+    }
+    try {
+      await this.emlStore.put(key, raw);
+    } catch {
+      return { error: 'EML_STORE_FAILED' };
+    }
+    return { raw };
+  }
+
+  /**
+   * Inserts the message, or overwrites its row while that row is a failure without a stored file.
+   * Returns null when another run already settled this message; nothing is written then.
+   */
+  private async save(
+    tx: Db,
+    mail: SourceMail,
+    header: HeaderValues,
+    template: EmailTemplateRow | null,
+    outcome: OutcomeValues,
+  ): Promise<number | null> {
+    const now = new Date();
+    const values: EmailValues = {
+      ...header,
+      customer_id: template?.customer_id ?? null,
+      template_id: template?.id ?? null,
+      template_version: template?.version ?? null,
+      reason: null,
+      eml_path: null,
+      has_attachment: null,
+      last_error: null,
+      processed_at: null,
+      reference_no: null,
+      step: null,
+      lifecycle: null,
+      head_email_id: null,
+      equipment_id: null,
+      fault_start_time: null,
+      parsed: null,
+      ...outcome,
+    };
+    const failures = outcome.state === 'LOI' ? 1 : 0;
+    const [row] = await tx
+      .insert(emailMessages)
+      .values({
+        ...values,
+        gmail_message_id: mail.sourceId,
+        retry_count: failures,
+        created_at: now,
+        updated_at: now,
+      })
+      .onConflictDoUpdate({
+        target: emailMessages.gmail_message_id,
+        set: {
+          ...values,
+          retry_count: sql`${emailMessages.retry_count} + ${failures}`,
+          updated_at: now,
+        },
+        setWhere: IS_UNSTORED_FAILURE,
+      })
+      .returning({ id: emailMessages.id });
+    return row?.id ?? null;
+  }
+
+  private async alreadyDone(sourceId: string, tx: Db): Promise<IngestResult> {
+    const existing = await this.findBySourceId(sourceId, tx);
+    if (!existing) {
+      // The row was removed between the two statements. The next scan starts over.
+      throw new Error('EMAIL_MESSAGE_GONE');
+    }
+    return { outcome: 'DA_CO', emailId: existing.id };
+  }
+}
