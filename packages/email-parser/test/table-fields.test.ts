@@ -221,6 +221,35 @@ describe('parseTableFields', () => {
       );
     });
 
+    it('T05-07 keeps the phone when the email column is empty', () => {
+      const html = buildFieldTableHtml({
+        Contact: 'Nguyễn Văn A01 - 0900000001 - <br>Phòng 0900000002 - N/A - a02@example.com',
+      });
+      const fields = parseTableFields(html, TPBANK_TMS_TEMPLATE.fields);
+
+      expect(fields.contactLines).toEqual([
+        {
+          raw: 'Nguyễn Văn A01 - 0900000001 -',
+          name: 'Nguyễn Văn A01',
+          phone: '0900000001',
+          email: null,
+        },
+        {
+          raw: 'Phòng 0900000002 - N/A - a02@example.com',
+          name: 'Phòng 0900000002',
+          phone: null,
+          email: 'a02@example.com',
+        },
+      ]);
+      expect(fields.hasPrimaryContact).toBe(true);
+    });
+
+    it('T05-07 looks for the phone only in the phone column', () => {
+      const html = buildFieldTableHtml({ Contact: 'Phòng 0900000001 - N/A - a01@example.com' });
+      const fields = parseTableFields(html, TPBANK_TMS_TEMPLATE.fields);
+      expect(fields.hasPrimaryContact).toBe(false);
+    });
+
     it('ignores List Events tables when 9-column field table is absent', () => {
       const html = '<table><tr><td>List Events</td></tr><tr><td>Event 1</td></tr></table>';
       const fields = parseTableFields(html, TPBANK_TMS_TEMPLATE.fields);

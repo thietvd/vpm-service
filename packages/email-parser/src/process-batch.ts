@@ -1,12 +1,13 @@
 import { documentLines } from './html.js';
 import { parseIntro, resolveFaultName } from './intro.js';
-import { checkRepeat, decideLifecycle, incSnapshot, queueReasonOf } from './lifecycle.js';
+import { replayIncident, type IncidentMail } from './incident.js';
+import { checkRepeat, incidentMailOf, ownQueueReason, queueReasonOf } from './lifecycle.js';
 import { readEml } from './read-eml.js';
 import { matchesReviewRules } from './review-rules.js';
 import { filterSource } from './source-filter.js';
 import { parseTableFields } from './table-fields.js';
 import { parseTower } from './tower.js';
-import type { EmailOutcome, IncSnapshot, InputMail, ParserConfig, PriorTicket } from './types.js';
+import type { EmailOutcome, InputMail, ParserConfig, PriorTicket } from './types.js';
 
 interface IndexedOutcome {
   outcome: EmailOutcome;
@@ -79,42 +80,55 @@ export async function processBatch(mails: InputMail[], cfg: ParserConfig): Promi
 
   datLocItems.sort(compareChronological);
 
-  const incSnapshots = new Map<string, IncSnapshot>();
-  const priorByTerminal = new Map<string, PriorTicket[]>();
+  const incidents = new Map<string, IncidentMail[]>();
+  const outcomeByKey = new Map<string, EmailOutcome>();
 
-  for (const { outcome } of datLocItems) {
-    const ref = outcome.table.referenceNo;
-    const last = ref !== null ? incSnapshots.get(ref) : undefined;
-    const current = incSnapshot(outcome.table, outcome.tower, false);
-    const lifecycle = decideLifecycle(outcome.table, outcome.isReviewFault, last, current);
+  for (const [position, { outcome }] of datLocItems.entries()) {
+    const key = String(position);
+    outcomeByKey.set(key, outcome);
+    outcome.lifecycle = ownQueueReason(outcome.table);
 
-    outcome.lifecycle = lifecycle;
-    outcome.queueReason = queueReasonOf(outcome.filter, lifecycle);
+    const { referenceNo } = outcome.table;
+    const incidentMail = incidentMailOf(outcome.table, outcome.tower.towerKey, {
+      key,
+      receivedAt: position,
+      headerDate: outcome.headerDate?.getTime() ?? Number.POSITIVE_INFINITY,
+      isReviewFault: outcome.isReviewFault,
+      blocked: false,
+    });
+    if (incidentMail !== null && referenceNo !== null) {
+      const chain = incidents.get(referenceNo) ?? [];
+      chain.push(incidentMail);
+      incidents.set(referenceNo, chain);
+    }
+  }
 
-    if (ref !== null) {
-      if (lifecycle === 'TAO_MOI' || lifecycle === 'CAP_NHAT_GUI_LAI' || lifecycle === 'BO_TRUNG') {
-        incSnapshots.set(ref, current);
-      } else if (lifecycle === 'DONG_TMS' && last !== undefined) {
-        incSnapshots.set(ref, { ...last, closedSeen: true });
+  for (const chain of incidents.values()) {
+    for (const step of replayIncident(chain)) {
+      const outcome = outcomeByKey.get(step.key);
+      if (outcome !== undefined) {
+        outcome.lifecycle = step.lifecycle;
       }
     }
+  }
 
+  const priorByTerminal = new Map<string, PriorTicket[]>();
+  for (const { outcome } of datLocItems) {
+    outcome.queueReason = queueReasonOf(outcome.filter, outcome.lifecycle);
+    const { terminalNo, referenceNo, faultStartTime, problemFirstLine } = outcome.table;
     if (
-      lifecycle === 'TAO_MOI' &&
-      outcome.table.terminalNo !== null &&
-      ref !== null &&
-      outcome.table.faultStartTime !== null
+      outcome.lifecycle !== 'TAO_MOI' ||
+      terminalNo === null ||
+      referenceNo === null ||
+      faultStartTime === null
     ) {
-      const priorList = priorByTerminal.get(outcome.table.terminalNo) ?? [];
-      const ticket: PriorTicket = {
-        referenceNo: ref,
-        faultStartTime: outcome.table.faultStartTime,
-        problemFirstLine: outcome.table.problemFirstLine,
-      };
-      outcome.repeat = checkRepeat(ticket, priorList, cfg.repeatWindowHours);
-      priorList.push(ticket);
-      priorByTerminal.set(outcome.table.terminalNo, priorList);
+      continue;
     }
+    const priorList = priorByTerminal.get(terminalNo) ?? [];
+    const ticket: PriorTicket = { referenceNo, faultStartTime, problemFirstLine };
+    outcome.repeat = checkRepeat(ticket, priorList, cfg.repeatWindowHours);
+    priorList.push(ticket);
+    priorByTerminal.set(terminalNo, priorList);
   }
 
   return outcomes;
