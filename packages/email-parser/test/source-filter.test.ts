@@ -86,15 +86,39 @@ describe('T07-14 forged sender', () => {
     ['form feed at the end', 'mx; dmarc=pass\x0c', null],
     ['method alone in front', 'dmarc; dmarc=pass', null],
     ['method and a number in front', 'dmarc 1; dmarc=pass', null],
-    ['string in the server name', 'm"x"; dmarc=pass', null],
-    ['unknown words after the result', 'mx; dmarc=pass or fail', null],
-    ['malformed clause after a pass', 'mx; dmarc=pass; spf', null],
-    ['empty clause between two', 'mx;; dmarc=pass', null],
-    ['text outside ASCII', 'mx; spf=fail \u00e9=1; dmarc=pass', null],
   ])('%s cannot supply the dmarc result', async (_name, auth, dmarc) => {
     const res = filterSource(await headersOf(`TMS <${TMS}>`, auth), TPBANK_TMS_CONFIG);
     expect([res.auth.dmarc, res.action, res.reason]).toEqual([
       dmarc,
+      'HANG_DOI_TAY',
+      'XAC_THUC_THAT_BAI',
+    ]);
+  });
+
+  // The properties after a result must be well formed too, or no result of the header counts.
+  it.each([
+    ['stray ) in an earlier clause, version', 'mx; spf=pass dmarc=fail); dmarc/1=pass'],
+    ['stray ) after the result', 'mx; spf=pass; dkim=pass; dmarc/1=pass header.from=e.com)'],
+    ['stray ) in an earlier clause', 'mx; spf=pass dmarc=fail); dmarc=pass'],
+    ['stray ) in a later clause', 'mx; dmarc=pass; dkim=pass header.d=example.com)'],
+    ['stray ) in a property name', 'mx; spf=pass a)=b; dmarc=pass'],
+    ['angle brackets in a property', 'mx; spf=pass a=<b>; dmarc=pass'],
+    ['comma in a property', 'mx; spf=pass a=b,c; dmarc=pass'],
+    ['backslash in a property', 'mx; spf=pass a=b\\c; dmarc=pass'],
+    ['property without a name', 'mx; spf=pass =b; dmarc=pass'],
+    ['string in the server name', 'm"x"; dmarc=pass'],
+    ['unknown words after the result', 'mx; dmarc=pass or fail'],
+    ['malformed clause after a pass', 'mx; dmarc=pass; spf'],
+    ['empty clause between two', 'mx;; dmarc=pass'],
+    ['text outside ASCII', 'mx; spf=fail \u00e9=1; dmarc=pass'],
+    ['fail hidden by a missing ;', 'mx; spf=pass dmarc=fail; dmarc=pass'],
+    ['fail with spaces hidden by a missing ;', 'mx; spf=pass dmarc = fail; dmarc=pass'],
+  ])('%s rejects the whole header', async (_name, auth) => {
+    const res = filterSource(await headersOf(`TMS <${TMS}>`, auth), TPBANK_TMS_CONFIG);
+    expect([res.auth.spf, res.auth.dkim, res.auth.dmarc, res.action, res.reason]).toEqual([
+      null,
+      null,
+      null,
       'HANG_DOI_TAY',
       'XAC_THUC_THAT_BAI',
     ]);
@@ -109,6 +133,9 @@ describe('T07-14 forged sender', () => {
     'dmarc=pass',
     'mx.example.com 1; dkim=pass header.i=@a.b header.b="a/b="; dmarc/1=pass;',
     'mx;\r\n\tspf=pass (a b) smtp.mailfrom=a=b@example.com;\r\n\tdmarc=pass',
+    'mx; spf=pass (a) x="c)"; dmarc=pass',
+    'mx; spf=pass smtp.mailfrom="a+b@example.com" policy.ip=2001:db8::1; dmarc=pass (p=NONE)',
+    'spf=pass (sender IP is 192.0.2.1) smtp.mailfrom=example.com;dmarc=pass action=none header.from=example.com;compauth=pass reason=100',
   ])('a well-formed pass is read (form %#)', async (auth) => {
     const { auth: result } = filterSource(await headersOf(`TMS <${TMS}>`, auth), TPBANK_TMS_CONFIG);
     expect(result.dmarc).toBe('pass');

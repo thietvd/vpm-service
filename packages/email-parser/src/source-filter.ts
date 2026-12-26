@@ -4,9 +4,12 @@ const RE_FW_SUBJECT_REGEX = /^\s*(re|fw|fwd|tl|tr)\s*:/i;
 const LOOP_SUBJECT_REGEX = /In Progress T\d{12}|Đang xử lý T\d{12}/i;
 /** The name of the receiving server, with an optional version: `mx.example.com 1`. */
 const AUTH_SERVER_REGEX = /^ *[a-z0-9.-]+(?: +\d+)? *$/i;
-/** `method=result`, then any number of `property=value`. */
+/**
+ * `method=result`, then any number of `property=value`. A property named like a method is a clause
+ * whose `;` is missing.
+ */
 const AUTH_CLAUSE_REGEX =
-  /^ *([a-z][a-z0-9-]*)(?:\/\d+)? *= *([a-z][a-z0-9-]*)(?: +[^ =]+ *= *[^ ]+)* *$/i;
+  /^ *([a-z][a-z0-9-]*)(?:\/\d+)? *= *([a-z][a-z0-9-]*)(?: +(?!(?:spf|dkim|dmarc) *=)[a-z][a-z0-9._-]* *= *[^ ()<>,\\]+)* *$/i;
 /** Not a server name but a method without `=`: `dmarc`, `dmarc 1`. */
 const AUTH_BARE_METHOD_REGEX = /^ *(?:spf|dkim|dmarc)(?: |$)/i;
 
