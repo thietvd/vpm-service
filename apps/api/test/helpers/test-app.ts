@@ -294,6 +294,10 @@ export async function createTestApp(options?: CreateTestAppOptions): Promise<Tes
       db: testDb.db,
       migrate: async () => {},
       close: async () => {},
+      pendingMigrations: () => Promise.resolve(0),
+      bossOptions: () => {
+        throw new Error('bossOptions is not available on fakeHandle');
+      },
     };
 
     const moduleRef = await Test.createTestingModule({
