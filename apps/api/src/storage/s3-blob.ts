@@ -1,0 +1,61 @@
+import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import type { Env } from '../config/env.js';
+import { EmlStoreError, type BlobStore } from './eml-store.js';
+
+export type S3BlobConfig = NonNullable<Env['s3']>;
+
+export interface S3BlobTuning {
+  requestTimeoutMs?: number;
+  maxAttempts?: number;
+}
+
+const CONNECTION_TIMEOUT_MS = 5_000;
+const REQUEST_TIMEOUT_MS = 30_000;
+const MAX_ATTEMPTS = 3;
+
+export class S3BlobStore implements BlobStore {
+  private readonly client: S3Client;
+  private readonly bucket: string;
+
+  constructor(config: S3BlobConfig, tuning: S3BlobTuning = {}) {
+    this.bucket = config.bucket;
+    this.client = new S3Client({
+      endpoint: config.endpoint,
+      region: config.region,
+      forcePathStyle: config.forcePathStyle,
+      credentials: {
+        accessKeyId: config.accessKeyId,
+        secretAccessKey: config.secretAccessKey,
+      },
+      // Nhiều kho tương thích S3 không nhận kiểu checksum mặc định của SDK.
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
+      maxAttempts: tuning.maxAttempts ?? MAX_ATTEMPTS,
+      requestHandler: {
+        connectionTimeout: CONNECTION_TIMEOUT_MS,
+        requestTimeout: tuning.requestTimeoutMs ?? REQUEST_TIMEOUT_MS,
+        // Thiếu cờ này, quá requestTimeout chỉ ghi cảnh báo.
+        throwOnRequestTimeout: true,
+      },
+    });
+  }
+
+  async put(key: string, body: Buffer): Promise<void> {
+    try {
+      await this.client.send(new PutObjectCommand({ Bucket: this.bucket, Key: key, Body: body }));
+    } catch {
+      throw new EmlStoreError('put');
+    }
+  }
+
+  async get(key: string): Promise<Buffer> {
+    try {
+      const output = await this.client.send(
+        new GetObjectCommand({ Bucket: this.bucket, Key: key }),
+      );
+      return Buffer.from(await output.Body!.transformToByteArray());
+    } catch {
+      throw new EmlStoreError('get');
+    }
+  }
+}
