@@ -113,6 +113,15 @@ describe('T07-14 forged sender', () => {
     ['text outside ASCII', 'mx; spf=fail \u00e9=1; dmarc=pass'],
     ['fail hidden by a missing ;', 'mx; spf=pass dmarc=fail; dmarc=pass'],
     ['fail with spaces hidden by a missing ;', 'mx; spf=pass dmarc = fail; dmarc=pass'],
+    // `dmarc` may be mentioned once, however the other mention is written.
+    ['fail glued to a string', 'mx; spf=pass reason="ok"dmarc=fail; dmarc=pass'],
+    ['fail after a name with a dot', 'mx; spf=pass dmarc.=fail; dmarc=pass'],
+    ['fail in a comment', 'mx; spf=pass (dmarc=fail); dmarc=pass'],
+    ['fail in a string', 'mx; spf=pass reason="dmarc=fail"; dmarc=pass'],
+    ['fail in upper case', 'mx; spf=pass reason="ok"DMARC=fail; dmarc=pass'],
+    ['fail after the pass', 'mx; dmarc=pass; dmarc=fail'],
+    ['fail of another method name', 'mx; dmarc-other=fail; dmarc=pass'],
+    ['fail in a comment of the server name', 'mx (dmarc=fail); dmarc=pass'],
   ])('%s rejects the whole header', async (_name, auth) => {
     const res = filterSource(await headersOf(`TMS <${TMS}>`, auth), TPBANK_TMS_CONFIG);
     expect([res.auth.spf, res.auth.dkim, res.auth.dmarc, res.action, res.reason]).toEqual([
@@ -129,7 +138,7 @@ describe('T07-14 forged sender', () => {
     'dmarc.example.com; dmarc=pass (p=REJECT) header.from=example.com',
     'mx; spf=pass smtp.mailfrom="a b"@example.com; DMARC = Pass\r\n header.from=example.com',
     'mx; dmarc=(a) pass(b)',
-    'mx; dmarc-other=fail; dmarc=pass',
+    'dmarc.example.com 1; spf=pass; dmarc=pass',
     'dmarc=pass',
     'mx.example.com 1; dkim=pass header.i=@a.b header.b="a/b="; dmarc/1=pass;',
     'mx;\r\n\tspf=pass (a b) smtp.mailfrom=a=b@example.com;\r\n\tdmarc=pass',

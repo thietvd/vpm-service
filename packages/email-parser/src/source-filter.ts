@@ -46,10 +46,15 @@ export function maskCommentsAndQuotes(value: string): string {
   return quoted || depth > 0 ? out + UNCLOSED : out;
 }
 
+function countDmarc(text: string): number {
+  return text.match(/dmarc/gi)?.length ?? 0;
+}
+
 /**
- * Reads the results only when the whole header is well formed; otherwise every result is null and the
- * message goes to the manual queue. Skipping just the part that is not understood would let a sender
- * hide a `fail` and have a later `pass` count. The first clause of a method decides.
+ * A DMARC `fail` must never be hidden behind a `pass`. So a `pass` counts only when `dmarc` is mentioned
+ * once, comments and strings included, apart from the server name; this holds however the other mention
+ * is written. The syntax is checked as well, but not every rule of RFC 8601. When either check fails,
+ * every result is null and the message goes to the manual queue. The first clause of a method decides.
  */
 export function parseAuthResults(value: string | null): AuthResult {
   const none: AuthResult = { spf: null, dkim: null, dmarc: null };
@@ -66,8 +71,10 @@ export function parseAuthResults(value: string | null): AuthResult {
     clauses.pop();
   }
   const first = clauses[0] ?? '';
+  let mentions = countDmarc(value);
   if (AUTH_SERVER_REGEX.test(first) && !AUTH_BARE_METHOD_REGEX.test(first)) {
     clauses.shift();
+    mentions -= countDmarc(first);
   }
 
   const results = new Map<string, string>();
@@ -80,6 +87,9 @@ export function parseAuthResults(value: string | null): AuthResult {
     if (!results.has(key)) {
       results.set(key, result.toLowerCase());
     }
+  }
+  if (mentions > 1 && results.get('dmarc') === 'pass') {
+    return none;
   }
   return {
     spf: results.get('spf') ?? null,
