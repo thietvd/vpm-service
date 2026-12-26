@@ -181,6 +181,21 @@ describe('replayIncident after the first assignment', () => {
     ]);
   });
 
+  it('sees a resend that only drops a later Problem line', () => {
+    expect(
+      replayIncident([
+        mail('a', 1, 'Assigned', { problemKey: 'Dispenser - Error\nLeft' }),
+        mail('b', 2, 'Assigned', { problemKey: 'Dispenser - Error' }),
+      ]),
+    ).toEqual([step('a', 'TAO_MOI', 'a'), step('b', 'CAP_NHAT_GUI_LAI', 'a')]);
+  });
+
+  it('sees a resend that only empties Tower', () => {
+    expect(
+      replayIncident([mail('a', 1, 'Assigned'), mail('b', 2, 'Assigned', { towerKey: '' })]),
+    ).toEqual([step('a', 'TAO_MOI', 'a'), step('b', 'CAP_NHAT_GUI_LAI', 'a')]);
+  });
+
   it('T05-13 does not compare later resends with one that misses a field', () => {
     expect(
       replayIncident([

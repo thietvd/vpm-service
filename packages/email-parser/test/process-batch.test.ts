@@ -378,6 +378,34 @@ describe('processBatch lifecycle, ordering, queueReason, and repeat 24h', () => 
     expect(await run('INC26120890000093', null)).toEqual(['TAO_MOI', 'DONG_TMS', 'BO_TRUNG']);
   });
 
+  it('keeps mails without Start Date in the chain of their INC', async () => {
+    const noStartFirst = { referenceNo: 'INC26120890000071', startDate: 'N/A' };
+    const noStartResend = { referenceNo: 'INC26120890000072', startDate: 'N/A' };
+    const at = (minute: string) => `Tue, 08 Dec 2026 08:${minute}:00 +0700`;
+
+    const outcomes = await processBatch(
+      [
+        buildSyntheticMail({ file: '01.eml', date: at('00'), ...noStartFirst }),
+        buildSyntheticMail({ file: '02.eml', date: at('10'), ...noStartFirst, step: 'Close' }),
+        buildSyntheticMail({
+          file: '03.eml',
+          date: at('20'),
+          referenceNo: 'INC26120890000072',
+          problem: 'Laser Printer - Jammed',
+        }),
+        buildSyntheticMail({ file: '04.eml', date: at('30'), ...noStartResend }),
+      ],
+      TPBANK_TMS_CONFIG,
+    );
+
+    expect(outcomes.map((o) => [o.lifecycle, o.queueReason])).toEqual([
+      ['THIEU_TRUONG_BAT_BUOC', 'THIEU_TRUONG_BAT_BUOC'],
+      ['GAN_CHO', null],
+      ['LOAI_LOI_CAN_DUYET', 'LOAI_LOI_CAN_DUYET'],
+      ['GAN_CHO', null],
+    ]);
+  });
+
   it('makes a D10 review fault resend wait and keeps BO_QUA / HANG_DOI_TAY out of lifecycle and repeat state', async () => {
     const mails: InputMail[] = [
       buildSyntheticMail({
