@@ -766,6 +766,53 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
     await expectNoEffect(() => markExhausted(id));
   });
 
+  describe('#228 T01-07: first_processed_at', () => {
+    const FIRST = new Date('2026-12-09T04:00:00Z');
+    const LATER = new Date('2026-12-09T05:00:00Z');
+    const timesOf = async (id: number) => {
+      const row = await rowOf(id);
+      return [row.first_processed_at, row.processed_at];
+    };
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'], now: FIRST });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('keeps the first time when the mail is processed again', async () => {
+      const id = await add('m1');
+      expect(await timesOf(id)).toEqual([null, null]);
+      await processMail(id);
+      expect(await timesOf(id)).toEqual([FIRST, FIRST]);
+      vi.setSystemTime(LATER);
+      await processMail(id);
+      expect(await timesOf(id)).toEqual([FIRST, LATER]);
+    });
+
+    it('is set when the queue gives up, and kept when the mail is processed later', async () => {
+      const id = await add('m1');
+      await markExhausted(id);
+      expect(await timesOf(id)).toEqual([FIRST, FIRST]);
+      vi.setSystemTime(LATER);
+      await processMail(id);
+      expect(await timesOf(id)).toEqual([FIRST, LATER]);
+    });
+
+    it('is kept when the queue gives up on a mail that had a result', async () => {
+      const id = await add('m1');
+      await testDb.db
+        .update(emailMessages)
+        .set({ first_processed_at: FIRST })
+        .where(eq(emailMessages.id, id));
+      vi.setSystemTime(LATER);
+      await markExhausted(id);
+      expect(await timesOf(id)).toEqual([FIRST, LATER]);
+    });
+  });
+
   describe('T08-15: errors and logs hold only codes and ids', () => {
     const expectCleanLog = (id: number | null, code: string) => {
       expectSafe(
@@ -1076,7 +1123,12 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
     const refuse = (id: number) =>
       testDb.db
         .update(emailMessages)
-        .set({ state: 'BO_QUA', reason: 'TU_CHOI_THU_CONG' })
+        .set({
+          state: 'BO_QUA',
+          reason: 'TU_CHOI_THU_CONG',
+          ignored_at: new Date(),
+          ignored_note: 'Test note',
+        })
         .where(eq(emailMessages.id, id));
 
     it('T08-21: refused by a person: no job, no change', async () => {

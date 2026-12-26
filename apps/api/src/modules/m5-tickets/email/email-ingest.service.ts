@@ -49,11 +49,26 @@ interface Selection {
   filter: SourceFilterResult;
 }
 
-/** Every column except the ones `save` sets, so a new column cannot be forgotten in the update. */
+/**
+ * Every column except the ones `save` sets and the ones only a person changes, so a new column
+ * cannot be forgotten in the update.
+ */
 type EmailValues = Required<
   Omit<
     typeof emailMessages.$inferInsert,
-    'id' | 'gmail_message_id' | 'retry_count' | 'created_at' | 'updated_at'
+    | 'id'
+    | 'gmail_message_id'
+    | 'retry_count'
+    | 'created_at'
+    | 'updated_at'
+    | 'version'
+    | 'manual_equipment_id'
+    | 'manual_edit'
+    | 'manual_edited_by'
+    | 'manual_edited_at'
+    | 'ignored_note'
+    | 'ignored_by'
+    | 'ignored_at'
   >
 >;
 
@@ -345,6 +360,8 @@ export class EmailIngestService {
       has_attachment: null,
       last_error: null,
       processed_at: null,
+      // Only a row that never had a result is overwritten, so there is no earlier time to keep.
+      first_processed_at: outcome.processed_at ?? null,
       reference_no: null,
       step: null,
       lifecycle: null,

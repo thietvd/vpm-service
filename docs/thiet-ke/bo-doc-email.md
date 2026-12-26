@@ -458,6 +458,12 @@ Cột thêm ngoài đặc tả 6.6, cần cho lọc, khóa và phân quyền:
 | | `reference_no`, `step`, `lifecycle` | Bản sao từ `parsed` để tìm chuỗi INC và lọc theo nhánh dự kiến, gồm danh sách "Thư TMS không khớp ticket" khi `CHAY_THU` (`lifecycle = TMS_KHONG_KHOP`) |
 | | `head_email_id` | Thư giao đầu của chuỗi INC; trống khi chưa có thư giao |
 | | `equipment_id`, `fault_start_time` | Máy đã khớp và thời điểm lỗi, dùng cho cảnh báo lặp và phạm vi trạm |
+| | `version` | Phiên bản bản ghi (đặc tả 6.2), bắt đầu từ 1. Chỉ thao tác của người mới tăng; nhận thư và phân tích lại không đổi. Không ghi vào nhật ký |
+| | `manual_equipment_id` | Máy điều phối viên chọn tay; không ghi đè `equipment_id` |
+| | `manual_edit` | Bản sửa tay: `{ v: 1, reference_no, fault_start_time, fault_description, tower, contact_name, contact_phone }`, trường trống là dùng bản máy đọc; không ghi đè `parsed` |
+| | `manual_edited_by`, `manual_edited_at` | Người sửa và lúc sửa gần nhất |
+| | `ignored_note`, `ignored_by`, `ignored_at` | Ghi chú, người và lúc bỏ qua thư (`TU_CHOI_THU_CONG`) |
+| | `first_processed_at` | Lần đầu thư có kết quả, kể cả `BO_QUA` lúc nhận và `LOI_HE_THONG`; phân tích lại không đổi. `processed_at` là lần gần nhất |
 | | `created_at`, `updated_at` | |
 | `email_template` | `code`, `name` | Mã mẫu (`tpbank-tms`) và tên hiển thị |
 | | `options` | `{ require_dmarc_pass, repeat_window_hours }` |
@@ -465,6 +471,8 @@ Cột thêm ngoài đặc tả 6.6, cần cho lọc, khóa và phân quyền:
 
 - `ticket_id` thêm ở GĐ3 cùng bảng `ticket`, vì cần khóa ngoại.
 - `gmail_message_id` giữ mã thư của nguồn. Nguồn khác Gmail thêm tiền tố: `imap:<uidvalidity>:<uid>`, `file:<tên tệp>`.
+- Ràng buộc: `version` từ 1. `manual_edit` và `manual_edited_at` cùng có hoặc cùng trống; có `manual_equipment_id` thì phải có `manual_edit`. `ignored_at` và `ignored_note` cùng có hoặc cùng trống; `ignored_at` có giá trị khi và chỉ khi `reason = TU_CHOI_THU_CONG`.
+- Chỉ mục thêm: `(received_at DESC, id DESC)`, `(manual_equipment_id)`, `(head_email_id)`.
 - **Trạm của thư không lưu trên thư.** Lấy trạm hiện tại của `equipment_id`, để máy chuyển trạm thì thư theo trạm mới.
 - **Ai thấy thư nào** (chủ dự án chốt 25/12/2026): `ADMIN` thấy hết; `COORD` thấy thư đã khớp máy thuộc phạm vi trạm của mình (tính cả trạm con, hoặc "Tất cả trạm") và mọi thư chưa khớp máy.
 - **Phiên bản mẫu:** một dòng cho mỗi mẫu, `version` tăng mỗi lần sửa; nội dung cũ xem ở `audit_log`. Thư ghi `template_id` và `template_version` đã dùng.

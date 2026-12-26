@@ -1,66 +1,12 @@
 import type {
-  ContactLine,
-  EmailType,
   IncidentSource,
   IntroResult,
-  MatchReason,
   RepeatResult,
   TableFields,
   TowerResult,
-  TowerSide,
 } from '@vpm/email-parser';
-import type { EquipmentLookupResult, TicketWarningFlag } from '@vpm/shared';
+import type { ParsedEmailV1 } from '@vpm/shared';
 import { storableDate, storableText } from './mail-source.js';
-
-/** Content of `email_message.parsed` (design §12.2). `v` is the version of this structure. */
-export interface ParsedEmailV1 {
-  v: 1;
-  subject_ok: boolean;
-  email_type: EmailType;
-  has_field_table: boolean;
-  terminal_no: string | null;
-  reference_no: string | null;
-  atm_name: { machine_type: string; location_tag: string };
-  address: string;
-  /** The last line that is not empty, also when TMS sends an unknown step. */
-  step: string;
-  step_valid: boolean;
-  tms_step_raw: string;
-  /** ISO 8601, `+07:00`. */
-  fault_start_time: string | null;
-  problem_lines: string[];
-  fault_description: string;
-  fault_name: string;
-  intro_text: string;
-  intro_fault_name: string;
-  fault_category: string | null;
-  /** Table, then row, then cell. */
-  events: string[][][];
-  tower: {
-    tower: TowerSide;
-    tower_note: string | null;
-    tower_inferred: boolean;
-    tower_key: string;
-  };
-  contacts: ContactLine[];
-  is_review_fault: boolean;
-  /** Null when the mail is not an assignment, or has no `ATM ID`. */
-  match: { result: EquipmentLookupResult; no_type: 2; reason: MatchReason | null } | null;
-  /** Only when the device matched (`match.reason` is null). */
-  enrich: {
-    equipment_id: number;
-    station_id: number;
-    branch_id: number | null;
-    equipment_type: string | null;
-    equipment_line: string | null;
-    sla_level_id: number | null;
-    contact: { source: 'EMAIL' | 'DANH_BA'; name: string; phone: string } | null;
-  } | null;
-  warning_flags: TicketWarningFlag[];
-  /** Assignment whose `header_date` is later than a Close already received. */
-  after_close: boolean;
-  repeat: { repeat: boolean; same_problem: boolean | null };
-}
 
 export const NO_REPEAT: ParsedEmailV1['repeat'] = { repeat: false, same_problem: null };
 

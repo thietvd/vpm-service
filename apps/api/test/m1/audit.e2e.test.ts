@@ -455,7 +455,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     expect(rangeBody.items.map((r) => r.field)).toEqual(['model', 'cost_price']);
   });
 
-  it('T01-12: masks email_template values for callers without customer.manage, keeping null', async () => {
+  it('T01-12: masks email_template values for callers without email_template.manage, keeping null', async () => {
     const server = testApp.app.getHttpServer();
     const oldValue = JSON.stringify({ sender: [testSender('old')] });
     const newValue = JSON.stringify({ sender: [testSender('new')] });
@@ -513,6 +513,36 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
       ]),
       'COORD must see masked email_template values',
     );
+
+    // #228 T01-09: only `email_template.manage` decides, not `customer.manage`.
+    for (const [code, permission, masked] of [
+      ['EMAIL_TEMPLATE_AUDITOR', 'email_template.manage', false],
+      ['CUSTOMER_AUDITOR', 'customer.manage', true],
+    ] as const) {
+      await createCustomRole(testApp.db, { code, permissions: ['audit.view', permission] });
+      const viewer = await createAndLoginUser(testApp.db, server, {
+        username: `audit.${code.toLowerCase()}`,
+        roleCodes: [code],
+        stationIds: [hnStationId],
+      });
+      expectSafe(
+        sameValues(
+          await valuesSeenBy(viewer),
+          masked
+            ? [
+                ['***', '***'],
+                [null, '***'],
+              ]
+            : [
+                [oldValue, newValue],
+                [null, oldValue],
+              ],
+        ),
+        masked
+          ? 'T01-09: customer.manage alone must not show email_template values'
+          : 'T01-09: email_template.manage alone must show email_template values',
+      );
+    }
   });
 
   it('enforces default 30-day window, single bounds, +07:00 midnight microsecond inclusivity, 366-day max, and 422 AUDIT_RANGE_INVALID without affecting /equipment/:id/log', async () => {

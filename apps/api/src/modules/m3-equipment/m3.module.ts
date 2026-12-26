@@ -18,9 +18,10 @@ import {
 import { EQUIPMENT_LOOKUP_MAX_ITEMS, EquipmentLookupService } from './equipment-lookup.service.js';
 import { EquipmentController } from './equipment.controller.js';
 import { EquipmentService } from './equipment.service.js';
+import { M3AuditScopeModule } from './m3-audit-scope.module.js';
 
 @Module({
-  imports: [M1Module, M2Module, M4Module],
+  imports: [M1Module, M2Module, M4Module, M3AuditScopeModule],
   controllers: [EquipmentController],
   providers: [
     {
@@ -45,6 +46,7 @@ import { EquipmentService } from './equipment.service.js';
     EquipmentExportService,
   ],
   exports: [
+    M3AuditScopeModule,
     EquipmentService,
     EquipmentLookupService,
     EquipmentImportService,

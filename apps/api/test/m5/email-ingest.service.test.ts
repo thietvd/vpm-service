@@ -201,6 +201,37 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
     }
   };
 
+  describe('#228 T01-07: first_processed_at', () => {
+    const FIRST = new Date('2026-12-09T04:00:00Z');
+    const timeOf = async (sourceId: string) =>
+      (await rows()).find((row) => row.gmail_message_id === sourceId)?.first_processed_at;
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'], now: FIRST });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('is set when the message is skipped, and stays empty when it waits', async () => {
+      const skipped = mailOf('skip', { subject: 'Re: KPSC' });
+      expect((await service.ingest(skipped)).outcome).toBe('BO_QUA');
+      expect(await timeOf('skip')).toEqual(FIRST);
+      expect((await service.ingest(mailOf('kept'))).outcome).toBe('DA_LUU');
+      expect(await timeOf('kept')).toBe(null);
+    });
+
+    it('is empty for a failed download, and set when the retry skips the message', async () => {
+      const failing = mailOf('m1', { fetchError: new Error('offline') });
+      expect((await service.ingest(failing)).outcome).toBe('LOI');
+      expect(await timeOf('m1')).toBe(null);
+      await updateTemplate({ condition: tmsTemplateDefinition([testSender('new')]).condition });
+      expect((await service.ingest(mailOf('m1'))).outcome).toBe('BO_QUA');
+      expect(await timeOf('m1')).toEqual(FIRST);
+    });
+  });
+
   describe('messages that are skipped', () => {
     const stranger = testSender('stranger');
     it.each([

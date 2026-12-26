@@ -95,6 +95,7 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
       'customer.view',
       'contact.manage',
       'equipment.view',
+      'email.handle',
     ]);
     expect(byCode.get('TEAM_LEAD')?.permissions).toEqual(['team.view']);
     expect(byCode.get('ENG')?.permissions).toEqual([]);
@@ -178,6 +179,7 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
           'team.view',
           'team.manage',
           'audit.view',
+          'email.handle',
           'sla.manage',
         ],
         base_version: await versionOf(testApp.db, 'role', coordRole!.id),
@@ -199,8 +201,14 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
       'customer.view',
       'contact.manage',
       'equipment.view',
+      'email.handle',
     ];
-    const expectedCoordWithSlaPerms = [...expectedCoordBasePerms, 'sla.manage'];
+    // In the order of `PERMISSIONS`.
+    const expectedCoordWithSlaPerms = [
+      ...expectedCoordBasePerms.slice(0, -1),
+      'sla.manage',
+      'email.handle',
+    ];
 
     // Audit log recorded adding sla.manage (non-null old_value/new_value with exact full arrays)
     const roleAuditsAfterAdd = await testApp.db
@@ -233,6 +241,7 @@ describe('M1 Roles & Permissions (e2e)', { timeout: 15_000 }, () => {
           'team.view',
           'team.manage',
           'audit.view',
+          'email.handle',
         ],
         base_version: await versionOf(testApp.db, 'role', coordRole!.id),
       });

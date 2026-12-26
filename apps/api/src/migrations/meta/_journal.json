@@ -120,6 +120,20 @@
       "when": 1798223800962,
       "tag": "0016_m5_email",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1798305624599,
+      "tag": "0017_m5_email_queue",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1798305627348,
+      "tag": "0018_seed_email_permission",
+      "breakpoints": true
     }
   ]
 }

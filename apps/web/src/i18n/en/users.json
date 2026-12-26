@@ -45,6 +45,12 @@
     },
     "sla": {
       "manage": "Manage SLA and working calendars"
+    },
+    "email": {
+      "handle": "View and handle alert emails"
+    },
+    "email_template": {
+      "manage": "Manage email templates and mailbox monitoring"
     }
   },
   "picker": {
