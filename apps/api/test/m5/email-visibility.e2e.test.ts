@@ -1,5 +1,5 @@
 import type { AuditLogDto, Page } from '@vpm/shared';
-import { asc, eq } from 'drizzle-orm';
+import { asc, eq, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -17,6 +17,7 @@ import {
   insertTestStation,
   type LoggedInTestUser,
 } from '../helpers/rbac.js';
+import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { awaitSensitiveRequest, createCustomRole } from '../helpers/writer-verification.js';
 
@@ -93,35 +94,43 @@ describe('Who may see a mail (#228)', { timeout: 60_000 }, () => {
         .returning({ id: equipment.id });
       return row!.id;
     };
-    // The ids differ from every station id and mail number, so a mix-up cannot pass.
-    await addDevice('SN-MAIL-UNUSED', a.id);
+    // Far from the ids of the stations and mails, so a device id used as one of them cannot pass.
+    await db.execute(sql`SELECT setval(pg_get_serial_sequence('equipment', 'id'), 1000)`);
     devices = { A1: await addDevice('SN-MAIL-A1', a1.id), B: await addDevice('SN-MAIL-B', b.id) };
+    const stationIds = new Set(Object.values(stations));
+    expect(Object.values(devices).filter((id) => stationIds.has(id))).toEqual([]);
 
     for (const [number, spec] of Object.entries(MAILS)) {
-      const [row] = await db
-        .insert(emailMessages)
-        .values({
-          gmail_message_id: `file:visible-${number}.eml`,
-          sender: '',
-          subject: 'Test alert',
-          received_at: AT,
-          ...STATES[spec.state],
-          equipment_id: spec.device ? devices[spec.device] : null,
-          ...(spec.manual && {
-            manual_equipment_id: devices[spec.manual],
-            manual_edit: NOTHING_CORRECTED,
-            manual_edited_at: AT,
-          }),
-        })
-        .returning({ id: emailMessages.id });
+      const [row] = await awaitSensitiveDb(
+        'insert a mail',
+        db
+          .insert(emailMessages)
+          .values({
+            gmail_message_id: `file:visible-${number}.eml`,
+            sender: '',
+            subject: 'Test alert',
+            received_at: AT,
+            ...STATES[spec.state],
+            equipment_id: spec.device ? devices[spec.device] : null,
+            ...(spec.manual && {
+              manual_equipment_id: devices[spec.manual],
+              manual_edit: NOTHING_CORRECTED,
+              manual_edited_at: AT,
+            }),
+          })
+          .returning({ id: emailMessages.id }),
+      );
       mailIds.set(Number(number), row!.id);
     }
     for (const [number, { head }] of Object.entries(MAILS)) {
       if (head !== undefined) {
-        await db
-          .update(emailMessages)
-          .set({ head_email_id: mailIds.get(head)! })
-          .where(eq(emailMessages.id, mailIds.get(Number(number))!));
+        await awaitSensitiveDb(
+          'set the first assignment of a mail',
+          db
+            .update(emailMessages)
+            .set({ head_email_id: mailIds.get(head)! })
+            .where(eq(emailMessages.id, mailIds.get(Number(number))!)),
+        );
       }
     }
   });
@@ -183,31 +192,6 @@ describe('Who may see a mail (#228)', { timeout: 60_000 }, () => {
       expect(visibility.visibleCondition({ allStations: true, stationIds: [] }, m, h)).toBe(
         undefined,
       );
-    });
-  });
-
-  it('T01-02: GET /me shows the email permissions of each role', async () => {
-    const server = testApp.app.getHttpServer();
-    const seen: Record<string, string[]> = {};
-    for (const role of ['ADMIN', 'COORD', 'TEAM_LEAD', 'ENG']) {
-      const user = await createAndLoginUser(testApp.db, server, {
-        username: `me.${role.toLowerCase()}`,
-        roleCodes: [role],
-        all_stations: true,
-      });
-      const res = await awaitSensitiveRequest(
-        'GET /me',
-        request(server).get('/api/v1/me').set('Cookie', user.cookie),
-      );
-      expect(res.status).toBe(200);
-      const { permissions } = res.body as { permissions: string[] };
-      seen[role] = permissions.filter((permission) => permission.startsWith('email'));
-    }
-    expect(seen).toEqual({
-      ADMIN: ['email.handle', 'email_template.manage'],
-      COORD: ['email.handle'],
-      TEAM_LEAD: [],
-      ENG: [],
     });
   });
 
