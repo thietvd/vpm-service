@@ -779,22 +779,51 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
   });
 
   // Anyone can send these headers. A message that can never be written would fail on every scan.
-  it.each([
-    ['a known sender', TMS_SENDER, 'DA_LUU'],
-    ['a stranger', testSender('stranger'), 'BO_QUA'],
-  ])('headers that PostgreSQL cannot store do not block %s', async (_name, from, outcome) => {
-    const mail = mailOf('odd', {
-      from,
-      subject: '=?utf-8?B?AEtQU0M=?=',
-      messageId: `<${randomBytes(4000).toString('hex')}@example.invalid>`,
-      headers: [
-        'Date: Fri, 01 Jan 12345 00:00:00 +0000',
-        'Cc: <=?utf-16be?B?AGHYAABAAGI=?=>, <=?utf-8?B?YQBAYg==?=>',
+  describe('headers that PostgreSQL cannot store', () => {
+    type Row = typeof emailMessages.$inferSelect;
+    const cases: [string, MailOptions, (row: Row) => boolean][] = [
+      ['NUL in the subject', { subject: '=?utf-8?B?AEtQU0M=?=' }, (row) => row.subject === 'KPSC'],
+      [
+        'NUL in a recipient',
+        { headers: ['To: <=?utf-8?B?AGE=?=@example.com>'] },
+        (row) => row.recipients.includes('a@example.com'),
       ],
+      [
+        'a lone surrogate in a recipient',
+        { headers: ['To: <=?utf-16be?B?2AAAYQ==?=@example.com>'] },
+        (row) => row.recipients.includes('\ufffda@example.com'),
+      ],
+      [
+        'a Message-ID longer than 998 bytes',
+        { messageId: `<${randomBytes(4000).toString('hex')}@example.invalid>` },
+        (row) => row.rfc_message_id === null,
+      ],
+      [
+        'a Date after the year 9999',
+        { headers: ['Date: Fri, 01 Jan 12345 00:00:00 +0000'] },
+        (row) => row.header_date === null,
+      ],
+      [
+        'a Date before the year 1',
+        { headers: ['Date: -000001-01-01T00:00:00Z'] },
+        (row) => row.header_date === null,
+      ],
+    ];
+
+    it.each(cases)('%s: the message is still stored', async (_name, opts, isClean) => {
+      expect((await service.ingest(mailOf('known', opts))).outcome).toBe('DA_LUU');
+      const stranger = mailOf('stranger', { ...opts, from: testSender('stranger') });
+      expect((await service.ingest(stranger)).outcome).toBe('BO_QUA');
+      const stored = await rows();
+      expect(stored.length).toBe(2);
+      expectSafe(stored.every(isClean), 'the odd header must be cleaned in both rows');
     });
-    expect((await service.ingest(mail)).outcome).toBe(outcome);
-    const [row] = await rows();
-    expectSafe(row?.subject === 'KPSC', 'NUL must be removed from the subject');
-    expect([row?.rfc_message_id === null, row?.header_date === null]).toEqual([true, true]);
+
+    it('keeps a Message-ID of exactly 998 bytes', async () => {
+      const exact = `<${'a'.repeat(980)}@example.invalid>`;
+      expect(exact.length).toBe(998);
+      await service.ingest(mailOf('known', { messageId: exact }));
+      expectSafe((await rows())[0]?.rfc_message_id === exact, 'the Message-ID must be kept');
+    });
   });
 });

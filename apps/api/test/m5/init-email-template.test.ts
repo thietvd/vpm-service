@@ -22,6 +22,8 @@ describe('email-template:init', { timeout: 60_000 }, () => {
   let customerId: number;
   let otherCustomerId: number;
   let handle: DbHandle;
+  const migrate = vi.fn(() => Promise.resolve());
+  const close = vi.fn(() => Promise.resolve());
   let out: string;
   let err: string;
 
@@ -37,10 +39,12 @@ describe('email-template:init', { timeout: 60_000 }, () => {
     await testDb.db.delete(emailTemplates);
     out = '';
     err = '';
+    migrate.mockClear();
+    close.mockClear();
     handle = {
       db: testDb.db,
-      migrate: vi.fn(() => Promise.resolve()),
-      close: vi.fn(() => Promise.resolve()),
+      migrate,
+      close,
       pendingMigrations: () => Promise.resolve(0),
       bossOptions: () => {
         throw new Error('bossOptions is not available in CLI test');
@@ -66,8 +70,8 @@ describe('email-template:init', { timeout: 60_000 }, () => {
 
   /** Every run must close the database, and must never migrate it. */
   const expectClosedNotMigrated = (runs = 1) => {
-    expect(vi.mocked(handle.close).mock.calls.length).toBe(runs);
-    expect(vi.mocked(handle.migrate).mock.calls.length).toBe(0);
+    expect(close.mock.calls.length).toBe(runs);
+    expect(migrate.mock.calls.length).toBe(0);
   };
 
   it('T07-12: creates the OFF template once; a second run exits 0 and changes nothing', async () => {
@@ -146,7 +150,7 @@ describe('email-template:init', { timeout: 60_000 }, () => {
     try {
       const total = await empty.pendingMigrations();
       expect(total).toBeGreaterThan(0);
-      handle = { ...empty, close: vi.fn(() => Promise.resolve()) };
+      handle = { ...empty, close };
       expect(await init(1)).toBe(1);
       expect(err).toContain('pending migrations');
       expect(await empty.pendingMigrations()).toBe(total);
@@ -173,7 +177,7 @@ describe('email-template:init', { timeout: 60_000 }, () => {
     async (args) => {
       expect(await run(args)).toBe(1);
       expect(err).toContain('--customer-id');
-      expect(vi.mocked(handle.close).mock.calls.length).toBe(0);
+      expect(close.mock.calls.length).toBe(0);
     },
   );
 
