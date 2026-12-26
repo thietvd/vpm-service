@@ -152,6 +152,7 @@ export class AuditController {
         }
         if (!canManageCustomer) {
           maskClauses.push(sql`(${auditLog.entity} = 'customer_config')`);
+          maskClauses.push(sql`(${auditLog.entity} = 'email_template')`);
         }
         if (!canViewCustomer) {
           maskClauses.push(
