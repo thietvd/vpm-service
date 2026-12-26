@@ -122,7 +122,11 @@ export function documentLines(html: string): string[] {
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
 
-  const withLineBreaks = withoutBlocks.replace(/<br\s*\/?>|<\/(?:p|div|tr)\s*>/gi, '\n');
+  // Also at each table and cell: the first line becomes the intro, which must not take in a whole row.
+  const withLineBreaks = withoutBlocks.replace(
+    /<br\s*\/?>|<table\b[^>]*>|<\/(?:p|div|tr|td|th)\s*>/gi,
+    '\n',
+  );
   const withoutTags = withLineBreaks.replace(/<[^>]+>/g, '');
   const decoded = decodeHTML(withoutTags);
 
