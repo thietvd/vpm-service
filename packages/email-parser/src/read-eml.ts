@@ -103,11 +103,19 @@ function recipientsOf(parsed: ParsedMail): string[] {
   return [...new Set(all)];
 }
 
+/** mailparser puts the current time in `date` when it cannot read the header, so compare with the raw one. */
+function sentDate(parsed: ParsedMail): Date | null {
+  const { date } = parsed;
+  const isSent = rawHeaders(parsed, 'date').some(
+    (value) => new Date(value.trim()).getTime() === date?.getTime(),
+  );
+  return date !== undefined && isSent ? date : null;
+}
+
 export async function readEml(raw: Uint8Array): Promise<RawMail> {
   const parsed = await simpleParser(Buffer.from(raw));
 
-  const date =
-    parsed.date instanceof Date && !Number.isNaN(parsed.date.getTime()) ? parsed.date : null;
+  const date = sentDate(parsed);
 
   const headers: MailHeaders = {
     from: parsed.from?.text ?? '',
