@@ -25,6 +25,22 @@ gd<N>/<N>-<đợt>-<mô-tả>/
 
 **GĐ1** giữ nguyên mỗi đợt một tệp `<N>-<đợt>-<mô-tả>.md`, không tách lại.
 
+## Ba tầng kế hoạch
+
+Chủ dự án chốt 27/12/2026, sau khi kế hoạch đợt 2.2 viết trước mã đợt 2.1 nên lệch 12 chỗ. Áp dụng từ phần còn lại của GĐ2.
+
+| Tầng | Viết lúc nào | Nội dung | Ai duyệt |
+|---|---|---|---|
+| Khung giai đoạn (`gd<N>/README.md`) | Đầu giai đoạn | Phạm vi, nghiệp vụ, thứ tự đợt, điều kiện nghiệm thu, câu hỏi, việc chờ bên ngoài và lúc cần có | Chủ dự án |
+| Phần chung của đợt (`README.md` của đợt) | Đầu đợt, khi mã đợt trước đã vào `dev` | Danh sách task, việc không làm và phụ thuộc, danh sách API, hợp đồng dùng chung, quyền, dữ liệu, thứ tự khóa, thư viện, thứ tự gộp | Chủ dự án |
+| Chi tiết task (`task-NN`) | Theo cụm 2–3 task, khi mã mà cụm đó cần đã vào `dev` | Như bảng ở trên | Người soát khác họ model soát đạt, rồi trưởng nhóm; chủ dự án duyệt phần đụng nghiệp vụ, phạm vi, việc không làm, quyền, dữ liệu, API hay hợp đồng chung (`AGENTS.md` mục 6) |
+
+- Kế hoạch đã viết sớm thì coi là bản nháp: đối chiếu với mã, vá, qua cổng "đủ để giao" rồi mới giao. Ghi commit đã đối chiếu.
+- Đối chiếu cả phần không mới: chiều phụ thuộc giữa các gói, kiểm thử khóa cứng danh sách, quy tắc nhật ký, helper có sẵn, giao dịch và khóa. Viết sát lúc làm không tự bắt được các lỗi này.
+- **Không quy định trước** tên hàm nội bộ, cách tách hàm, số dòng, câu SQL cụ thể, cách làm đỏ của ca đơn giản. **Giữ** hợp đồng công khai, bảng trạng thái, thứ tự kiểm lỗi, ca biên, bẫy, và cách làm đỏ của ca phân quyền, đồng thời, lộ dữ liệu. Yêu cầu TDD và dòng `FAIL` thật ở `AGENTS.md` mục 6 không đổi.
+- Chỉ viết mã nháp khi kết quả có thể đổi thiết kế, hoặc để chứng minh cách kiểm thử ở chỗ rủi ro cao.
+- Cuối đợt ghi vào báo cáo nghiệm thu: số chỗ kế hoạch lệch bắt được trước khi giao và lọt sang PR, công lập và soát kế hoạch, số lần và thời gian chờ chủ dự án duyệt.
+
 ## Báo cáo nghiệm thu
 
 Cuối mỗi đợt, PR `dev → main` kèm báo cáo gồm:
@@ -55,6 +71,6 @@ Task cuối vào `dev` thì **soát toàn bộ tài liệu một lượt**, sử
 | GĐ1 đợt 1.3 – Khung web và bản mẫu luồng ticket (dữ liệu tự dựng) | [gd1/1-3-khung-web-ban-mau.md](gd1/1-3-khung-web-ban-mau.md) | Xong (gộp `main` 15/12/2026, PR #70) | #55–#61 |
 | GĐ1 đợt 1.4 – Giao diện quản trị GĐ1 nối API thật | [gd1/1-4-giao-dien-quan-tri.md](gd1/1-4-giao-dien-quan-tri.md) | Xong 19/19 task (25/12/2026), nghiệm thu ở PR `dev → main` | #88–#102, #124, #139, #146, #153 |
 | GĐ2 đợt 2.1 – Đường ống xử lý thư | [gd2/2-1-duong-ong-xu-ly-thu/README.md](gd2/2-1-duong-ong-xu-ly-thu/README.md) | Xong 8/8 task (26/12/2026), nghiệm thu ở PR `dev → main` | #203–#205, #210–#214 |
-| GĐ2 đợt 2.2 – API và màn hình email | [gd2/2-2-man-hinh-email/README.md](gd2/2-2-man-hinh-email/README.md) | Đã duyệt (26/12/2026), chờ trả lời Q1–Q5 trước khi giao task | – |
+| GĐ2 đợt 2.2 – API và màn hình email | [gd2/2-2-man-hinh-email/README.md](gd2/2-2-man-hinh-email/README.md) | Đã duyệt (26/12/2026), bắt đầu giao Task 01 (27/12/2026); còn chờ Q1, Q3, Q4, Q5 | #228, #229; theo dõi #230 |
 | GĐ2 đợt 2.3 – quét hộp thư, giám sát, kiểm tay, triển khai | [gd2/2-3-van-hanh-thu/README.md](gd2/2-3-van-hanh-thu/README.md) | Đã duyệt phần không chờ bên ngoài (26/12/2026), chờ trả lời Q1–Q5 trước khi giao task | – |
 | GĐ2 đợt 2.4 | [gd2/README.md](gd2/README.md) | Đã chốt cách chia đợt, chưa viết kế hoạch | – |

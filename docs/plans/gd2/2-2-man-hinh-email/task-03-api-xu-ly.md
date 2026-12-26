@@ -8,26 +8,26 @@ Tệp nằm trong `apps/api/src/modules/m5-tickets/email/`.
 
 | Tệp | Việc |
 |---|---|
-| `email-chain.service.ts` (mới) | Chuyển nguyên bước 6 và 7 của `process` (chạy lại chuỗi, cảnh báo lặp) sang đây |
+| `email-chain.service.ts` (mới) | Chuyển nguyên phần chạy lại chuỗi và cảnh báo lặp của `EmailProcessService` sang đây: `replayChain`, `widestWindow`, `refreshRepeats`, `matchDevice`, `repeatPointOf`, `byArrival`, phần gom `changes` trong `save`. `matchDevice` để công khai vì `withCustomerData` cũng gọi |
 | `email-process.service.ts` | Gọi `EmailChainService`; **không đổi hành vi** |
 | `email.module.ts` (tiến trình nền) | Thêm provider `EmailChainService`; thiếu thì mọi ca T08-* của đợt 2.1 đỏ |
 | `email-action.service.ts` (mới), `emails.controller.ts`, `email-api.module.ts` | Ba API; `EmailApiModule` khai thêm `EmailMatchService`, `EmailChainService`, `EmailProcessService`, `EmailActionService`. `JOB_QUEUE` lấy từ `JobSenderModule` (Task 04, đã gộp) |
 | `docs/dac-ta-he-thong-vpm.md` 9.2 | Thêm `PUT /emails/{id}/manual`; ghi `ignore` nhận `base_version` |
 
-Làm hai commit: tách `EmailChainService` trước (kiểm thử cũ xanh, không sửa kiểm thử), rồi mới thêm API.
+Làm hai commit: tách `EmailChainService` trước, khai ở **cả** `email.module.ts` lẫn `email-api.module.ts` (Task 04 đã đưa `EmailProcessService` vào module API, thiếu thì API không khởi động; kiểm thử cũ xanh, không sửa kiểm thử), rồi mới thêm API.
 
 ## Hợp đồng riêng
 
 ```ts
 interface ChainPoint {
-  reference_no: string | null;
-  repeat: { equipment_id: number; fault_start_time: Date; reference_no: string; problem_first_line: string } | null;
+  referenceNo: string | null;
+  repeat: RepeatPoint | null;      // kiểu có sẵn của EmailProcessService, chuyển sang cùng tệp
 }
 class EmailChainService {
   /** Điểm của thư theo dữ liệu đang có trong `tx`. */
   pointOf(tx: Db, emailId: number): Promise<ChainPoint>;
-  /** Bước 6 và 7 của `process`, cho mã INC trước và sau. Gọi sau khi đã ghi thư `emailId`, đang giữ khóa [5001, customerId]. */
-  replay(tx: Db, input: { customerId: number; emailId: number; before: ChainPoint; repeatWindowHours: number }): Promise<void>;
+  /** Chạy lại chuỗi và cảnh báo lặp, cho mã INC trước và sau. Gọi sau khi đã ghi thư `emailId`, đang giữ khóa [5001, customerId]. */
+  replay(tx: Db, input: { customerId: number; emailId: number; before: ChainPoint; now: Date }): Promise<void>;
 }
 
 class EmailActionService {
@@ -115,7 +115,7 @@ Bản sửa tay giữ nguyên khi chạy lại, nhưng thư đã `DA_PHAN_TICH` 
 - `verifyWriterInTx` đặt `lock_timeout` cho cả giao dịch nên chờ `[5001, …]` quá hạn thành 429; đừng bắt lỗi này thành lỗi khác.
 - `manual_edit` là `jsonb`: so nội dung bằng `isDeepStrictEqual`, không so chuỗi.
 - `auditDiff` nhận cả dòng: tách `manual_edit` thành từng trường trước khi gọi, nếu không cả khối JSON (có SĐT) vào một dòng nhật ký không che.
-- `process` tự mở giao dịch: gọi khi đang giữ giao dịch sẽ treo trên PGlite.
+- `process` tự mở giao dịch: gọi khi đang giữ giao dịch sẽ treo trên PGlite. Giao dịch đó không đặt `lock_timeout`, nên bước 2 của `reprocess` có thể chờ khóa khách hàng lâu hơn các API khác; giữ như vậy, ghi vào mục rủi ro của PR.
 
 ## Bằng chứng trong PR
 

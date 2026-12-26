@@ -65,7 +65,7 @@ Hệ thống quản lý dịch vụ bảo trì thiết bị ngân hàng (ATM/VTM
 | `dev`, PR có đụng file cần duyệt | Chủ dự án | Như trên, cộng chủ dự án đọc và đồng ý |
 | `main` | Chỉ chủ dự án | PR `dev → main` kèm báo cáo ĐẠT/CHƯA ĐẠT của đợt |
 
-File cần chủ dự án duyệt: `docs/dac-ta-he-thong-vpm.md`, `docs/test-emails/expected.json`, `docs/thiet-ke/**`, `docs/plans/**`, `AGENTS.md`, `REVIEW.md`, `CLAUDE.md`, `GEMINI.md`, `scripts/hooks/**`, `.github/**`, mã phân quyền và cấu trúc CSDL (migration).
+File cần chủ dự án duyệt: `docs/dac-ta-he-thong-vpm.md`, `docs/test-emails/expected.json`, `docs/thiet-ke/**`, `docs/plans/**` (trừ tệp `task-*.md` của một đợt đã được duyệt, khi thay đổi chỉ là chi tiết kỹ thuật bên trong; đụng nghiệp vụ, phạm vi, việc không làm, quyền, dữ liệu, API hay hợp đồng ở phần chung, kể cả của riêng một task, thì vẫn cần duyệt), `AGENTS.md`, `REVIEW.md`, `CLAUDE.md`, `GEMINI.md`, `scripts/hooks/**`, `.github/**`, mã phân quyền và cấu trúc CSDL (migration).
 
 ## 7. Điều không được làm
 - Không push thẳng lên `dev` hay `main` (hook `scripts/hooks/pre-push` chặn), không force-push, không xóa nhánh của người khác.
