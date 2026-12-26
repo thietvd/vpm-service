@@ -13,7 +13,7 @@ Tệp nằm trong `apps/api/src/modules/m5-tickets/email/` trừ khi ghi khác.
 | `apps/api/src/modules/m3-equipment/equipment-scope.service.ts` | Thêm `findSummariesByIds` |
 | `apps/api/src/modules/m1-platform/users.service.ts` | Thêm `findNamesByIds`, dùng cho `edited_by`, `ignored.by` |
 | `packages/email-parser/src/mail-blocks.ts`, `read-eml-body.ts` (mới), `index.ts` | Tách thư gốc |
-| `apps/api/test/helpers/test-app.ts` | `createTestApp` thay `EML_STORE` bằng `MemoryEmlStore` (mới, `test/helpers/memory-eml-store.ts`), nhận `options.emlStore` để thay bằng bản khác. Kiểm thử không ghi thư ra đĩa |
+| `apps/api/test/helpers/test-app.ts` | `createTestApp` thay `EML_STORE` bằng `MemoryEmlStore`. Lớp này đã có trong `test/helpers/email-pipeline.ts`: chuyển sang `test/helpers/memory-eml-store.ts`, `email-pipeline.ts` xuất lại, không viết bản thứ hai. Nhận `options.emlStore` để thay bằng bản khác. Kiểm thử không ghi thư ra đĩa |
 | `apps/api/test/helpers/web-server.ts`, `apps/web/e2e/real/fixture.ts` | Lệnh IPC `seedEmails` |
 | `docs/dac-ta-he-thong-vpm.md` 9.2 | Thêm `GET /emails/{id}/source`; thêm tham số lọc của `GET /emails` |
 
@@ -100,7 +100,7 @@ export function readEmlBody(raw: Uint8Array): Promise<{ html: string; text: stri
 
 Bảng lồng trong bảng khác tách thành khối riêng và phân loại riêng; chữ của nó **không** được nằm trong ô của bảng ngoài. Bỏ nội dung `style`, `script`, `head`, `title`, `noscript`, `template`, `iframe`, `object`, `svg`, `math`, **ở mọi vòng duyệt, kể cả khi thẻ đó nằm giữa `table` và `tr`, giữa `tr` và `td`**. Không trả thuộc tính nào của HTML (liên kết, ảnh). Chạm giới hạn chữ thì cắt khối đang xét cho vừa, đặt `truncated` và **dừng hẳn**: không nhận khối ngắn hơn ở phía sau, vì người đọc sẽ không biết khúc giữa đã mất. HTML dài quá `input` ký tự thì cắt trước khi dựng cây. Cắt phần lồng sâu quá `depth` bằng ngăn xếp riêng **trước** khi duyệt đệ quy: thư lồng 50 000 thẻ `div` làm tràn ngăn xếp (đã gặp khi chạy nháp).
 
-**`seedEmails`** (IPC, chỉ trong `apps/api/test`): dựng khách hàng, mẫu `CHAY_THU`, các máy cần thiết, rồi chạy `ingest` và `process` cho danh sách tên tệp mẫu được gửi tới; trả `[{ file, id }]`. Hai service này không có trong `AppModule`: dựng một `Test.createTestingModule` gồm `EmailModule`, thay `DB_HANDLE` bằng CSDL của máy chủ thử, `EML_STORE` bằng **đúng đối tượng** `currentApp.app.get(EML_STORE)`, `JOB_QUEUE` bằng bản trong bộ nhớ chỉ ghi lại `email_id`. Khác kho thì `GET /emails/{id}/source` trả 503.
+**`seedEmails`** (IPC, chỉ trong `apps/api/test`): dựng khách hàng, mẫu `CHAY_THU`, các máy cần thiết, rồi chạy `ingest` và `process` cho danh sách tên tệp mẫu được gửi tới; trả `[{ file, id }]`. Hai service này không có trong `AppModule`: dùng `createEmailModule(db, env, { store, queue })` có sẵn ở `email-pipeline.ts` với CSDL và `ENV` của máy chủ thử, `store` là **đúng đối tượng** `currentApp.app.get(EML_STORE)`, `queue` là bản trong bộ nhớ. Hàm này chạy `CREATE TABLE test_job` nên chỉ gọi **một lần** cho mỗi `currentApp`: giữ module cho các lần `seedEmails` sau, đóng ở `closeCurrentApp`. Khác kho thì `GET /emails/{id}/source` trả 503.
 
 ## Tiêu chí đạt
 

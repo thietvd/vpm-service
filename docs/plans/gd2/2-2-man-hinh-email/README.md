@@ -1,6 +1,6 @@
 # GĐ2 đợt 2.2 – API và màn hình email: phần chung
 
-> Mỗi task là một issue. Người làm đọc `AGENTS.md`, tệp này và tệp task của mình. Mã hiện có đối chiếu ở `dev` `12a99e5`. Phần dựa vào đợt 2.1 mới đối chiếu với [kế hoạch 2.1](../2-1-duong-ong-xu-ly-thu/README.md). Mã đợt 2.1 đã có trên `dev` (`67f1a54`, 26/12/2026); trưởng nhóm kiểm lại với mã đó trước khi giao từng task.
+> Mỗi task là một issue. Người làm đọc `AGENTS.md`, tệp này và tệp task của mình. Task 01, 02 đã đối chiếu với mã đợt 2.1 ở `dev` `bfb70e0` (27/12/2026). Task 03, 04 mới vá các chỗ lệch với mã đó; Task 05–08 chưa dò tên hàm. Trưởng nhóm kiểm lại từng cụm với mã mới nhất trước khi giao (quy ước "Ba tầng kế hoạch" ở [mục lục](../../README.md)).
 
 **Mục tiêu:** điều phối viên xem được thư, xử lý được hàng đợi tay; quản trị viên sửa được mẫu, đổi chế độ và theo dõi. Chưa có ticket.
 
@@ -54,7 +54,7 @@
 ### Schema và DTO (`packages/shared/src/schemas/email.ts`, Task 01)
 
 ```ts
-export interface ParsedEmailV1 { /* chuyển nguyên từ apps/api, thiết kế §12.2; apps/api nhập lại từ đây */ }
+export interface ParsedEmailV1 { /* đúng thiết kế §12.2, giá trị viết thẳng; KHÔNG nhập @vpm/email-parser vì gói đó đã phụ thuộc @vpm/shared. apps/api nhập lại từ đây */ }
 
 export interface EmailEquipmentDto {
   id: number; serial_no: string; terminal_no: string | null; equipment_type: string | null;
@@ -161,7 +161,7 @@ Theo đúng thứ tự, ở mọi API ghi của M5:
 3. `[5001, customer_id]`.
 4. Đọc lại dòng cần sửa, rồi kiểm và ghi.
 
-Tiến trình nền chỉ lấy khóa ở bước 3, không khóa người dùng, nên không khóa chết. Chờ khóa quá hạn trả 429 như các API khác.
+Tiến trình nền chỉ lấy khóa ở bước 3, không khóa người dùng, nên không khóa chết. Chờ khóa quá hạn trả 429 như các API khác. Ngoại lệ: bước 2 của `reprocess` một thư (Task 03) gọi `process`, hàm này tự mở giao dịch và không đặt hạn chờ khóa.
 
 ## Ràng buộc chung
 
@@ -177,8 +177,8 @@ Tiến trình nền chỉ lấy khóa ở bước 3, không khóa người dùng
 
 | Task | Nội dung | Cần xong trước | Độ khó | Issue |
 |---|---|---|---|---|
-| [01](task-01-quyen-va-cot.md) | Quyền, schema dùng chung, migration `0017`, nhật ký | 2.1 Task 08 | Vừa (migration, phân quyền) | – |
-| [02](task-02-api-doc-thu.md) | API đọc: danh sách, hàng đợi, chi tiết, thư gốc; `EmailApiModule` | 01 | Khó (phạm vi, dữ liệu nhạy cảm) | – |
+| [01](task-01-quyen-va-cot.md) | Quyền, schema dùng chung, migration `0017`, nhật ký | 2.1 Task 08 | Vừa (migration, phân quyền) | #228 |
+| [02](task-02-api-doc-thu.md) | API đọc: danh sách, hàng đợi, chi tiết, thư gốc; `EmailApiModule` | 01 | Khó (phạm vi, dữ liệu nhạy cảm) | #229 |
 | [03](task-03-api-xu-ly.md) | API xử lý: sửa gợi ý, bỏ qua, chạy lại | 02, 04 (`JOB_QUEUE` cho API) | Khó (chuỗi INC, đồng thời) | – |
 | [04](task-04-api-mau.md) | API mẫu, chế độ, chạy lại theo khoảng ngày | 02 (`EmailApiModule`) | Khó (khóa, hàng đợi) | – |
 | [05](task-05-man-hop-thu.md) | Màn `EM-01` và chi tiết thư | 02 | Vừa | – |
@@ -187,6 +187,8 @@ Tiến trình nền chỉ lấy khóa ở bước 3, không khóa người dùng
 | [08](task-08-giam-sat.md) | API và màn `EM-05` | 04, 05 | Vừa | – |
 
 **Chạy song song được:** 04 và 05 sau 02; 03 sau 04; 07, 08 sau 04 và 05; 06 sau 03 và 05.
+
+**Cụm để rà và giao:** 01, 02 → 04, 05, 03 → 06, 07, 08. Issue theo dõi: #230.
 
 Vì sao 03 chờ 04: `EmailProcessService` của đợt 2.1 cần `JOB_QUEUE` (dùng trong `reprocess`). `AppModule` không được nhập `JobsModule`, nên phải có `JobSenderModule` của Task 04 thì API mới khởi động được.
 
@@ -225,12 +227,12 @@ Chủ dự án duyệt PR 01 (migration, phân quyền) và 02, 03, 04 (sửa đ
 | # | Câu hỏi | Đang viết theo | Ảnh hưởng nếu khác |
 |---|---|---|---|
 | Q1 | `EM-03`: phần nhập tệp iService cần **một tệp xuất thật đã ẩn danh** (tên cột, kiểu ngày) mới viết được. Phần kiểm tay CRS đã xếp ở đợt 2.3. Có dời cả `EM-03` sang đợt 2.3 không? | Dời | Thêm một task, sau khi có tệp mẫu |
-| Q2 | Thư đã sửa tay ở hàng đợi: để ở nhóm "Đã sửa", không tính vào số chờ (K4)? | Có | Đổi điều kiện lọc và đếm |
+| Q2 | Thư đã sửa tay ở hàng đợi: để ở nhóm "Đã sửa", không tính vào số chờ (K4)? | **Đã chốt 27/12/2026: có** | – |
 | Q3 | Tạm không cho sửa biểu thức chính quy và danh sách bước TMS hợp lệ trên màn mẫu (K8)? Đặc tả FR-M5-04 muốn đổi mẫu không cần sửa mã, nên đây là thu hẹp tạm thời | Có | Thêm lớp chạy có giới hạn thời gian |
 | Q4 | Chỉ được chọn máy cùng khách hàng với mẫu thư? | Có | Bỏ một điều kiện ở Task 03 |
 | Q5 | Chưa có bản vẽ `EM-02`, `04`, `05`. Làm theo mô tả bố cục trong Task 05–08 rồi anh xem trên bản chạy thử? | Có | Vẽ trước, lùi Task 05–08 |
 
-Task 01 và 02 không phụ thuộc câu nào ở trên.
+Task 01 không phụ thuộc câu nào ở trên. Task 02 chỉ phụ thuộc Q2, đã chốt.
 
 ## Phần chưa chạy thử khi viết kế hoạch
 

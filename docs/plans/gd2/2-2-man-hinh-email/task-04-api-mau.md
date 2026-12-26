@@ -61,7 +61,7 @@ So "không đổi" và đưa vào `auditDiff`: cho **cả bản cũ lẫn bản 
 |---|---|---|---|
 | T04-01 | **Làm đầu tiên**, PGlite và PostgreSQL. `ensureStarted` khi chưa có schema `pgboss`; `BossService.start()`; `ensureStarted` lại; gửi trong giao dịch bị hủy rồi giao dịch thành công | 503; được; 0 việc; một việc, `BossService` nhận được | Giữ promise lỗi; gửi không truyền `db` |
 | T04-14 | PostgreSQL: ba lần `ensureStarted` lỗi liên tiếp (chưa có schema), rồi được | `pg_stat_activity` có tối đa 2 kết nối `vpm-api-jobs` | Không dừng bản lỗi |
-| T04-15 | `PUT` nguyên nội dung đang lưu; rồi chỉ đổi `name`. Đọc mẫu từ CSDL, không dùng đối tượng trong bộ nhớ | 200, `version` giữ, 0 dòng nhật ký; sau đó đúng một dòng nhật ký `name` | Bỏ nhánh không đổi; so chuỗi JSON |
+| T04-15 | `PUT` nguyên nội dung đang lưu; rồi chỉ đổi `name`. Đọc mẫu từ CSDL, không dùng đối tượng trong bộ nhớ | 200, `version` giữ, 0 dòng nhật ký; sau đó đúng hai dòng nhật ký `name` và `version` (`email_template` có ghi `version`, T01-08 đợt 2.1) | Bỏ nhánh không đổi; so chuỗi JSON |
 | T04-16 | `POST …/reprocess` khi lô thứ hai gửi lỗi | 503 `JOB_QUEUE_UNAVAILABLE`, nhật ký có `queued: null` | Để lỗi gốc thoát |
 | T04-02 | API khởi động khi chưa có schema `pgboss` | `GET /health` 200, các API đọc thư chạy | Khởi động pg-boss cùng API |
 | T04-03 | Mười lần gọi `ensureStarted` cùng lúc | `start()` chạy một lần | Bỏ dùng chung promise |
