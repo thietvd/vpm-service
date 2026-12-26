@@ -35,6 +35,8 @@ describe('RBAC permissions and schemas', () => {
       'equipment.manage',
       'equipment.view_sensitive',
       'sla.manage',
+      'email.handle',
+      'email_template.manage',
     ]);
     expect(ROLE_CODES).toEqual(['ADMIN', 'COORD', 'TEAM_LEAD', 'ENG', 'CUSTOMER_SIGNER']);
     const expectedRoleErrors = ['ROLE_PROTECTED', 'ROLE_NOT_FOUND'];

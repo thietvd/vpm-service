@@ -46,7 +46,7 @@ const VIEW_CUSTOMER = 'Xem khách hàng';
 const VIEW_EQUIPMENT = 'Xem thiết bị';
 const MANAGE_SLA = 'Quản lý SLA và lịch làm việc';
 /** Viết thẳng, không lấy từ PERMISSIONS, để danh mục thiếu quyền thì ca phải đỏ. */
-const PERMISSION_COUNT = 16;
+const PERMISSION_COUNT = 18;
 const CONFLICT_TEXT =
   'Vai trò này vừa được thay đổi ở nơi khác, nên chưa lưu. Tải bản mới sẽ bỏ phần bạn đang sửa.';
 

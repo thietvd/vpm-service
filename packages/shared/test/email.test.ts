@@ -1,0 +1,246 @@
+import { describe, expect, it } from 'vitest';
+import type { z } from 'zod';
+import { expectSafe } from '../../../apps/web/e2e/helpers-core.js';
+import {
+  EMAIL_TEMPLATE_COLUMN_KEYS,
+  ignoreEmailSchema,
+  listEmailMessagesQuerySchema,
+  listEmailQueueQuerySchema,
+  reprocessEmailsSchema,
+  setEmailTemplateModeSchema,
+  updateEmailManualSchema,
+  updateEmailTemplateSchema,
+  vnDayRange,
+} from '../src/index.js';
+import { testSender, tmsTemplateDefinition } from './fixtures/email-template.js';
+
+/** Issue paths and codes only: the rejected value must not reach the test output. */
+function issuesOf(schema: z.ZodType, value: unknown): string[] {
+  const result = schema.safeParse(value);
+  return result.success
+    ? []
+    : result.error.issues.map((issue) => `${issue.path.join('.')}:${issue.code}`);
+}
+
+const NO_EDIT = {
+  base_version: 1,
+  equipment_id: null,
+  reference_no: null,
+  fault_start_time: null,
+  fault_description: null,
+  tower: null,
+  contact_name: null,
+  contact_phone: null,
+};
+
+const templateBody = () => ({
+  base_version: 1,
+  name: 'TMS',
+  senders: [testSender('one'), testSender('two')],
+  columns: Object.fromEntries(
+    EMAIL_TEMPLATE_COLUMN_KEYS.map((key) => [key, tmsTemplateDefinition().fields[key].column]),
+  ),
+  require_dmarc_pass: true,
+  repeat_window_hours: 24,
+});
+
+describe('email list queries', () => {
+  it('T01-05: rejects received_from after received_to', () => {
+    expect(
+      issuesOf(listEmailMessagesQuerySchema, {
+        received_from: '2026-12-22',
+        received_to: '2026-12-21',
+      }),
+    ).toEqual(['received_to:custom']);
+  });
+
+  it.each(['2027-02-30', '2026-13-01', '21/12/2026', '2026-12-21T00:00:00Z', '0000-01-01'])(
+    'T01-05: rejects the date %s',
+    (date) => {
+      expect(issuesOf(listEmailMessagesQuerySchema, { received_from: date }).length).toBe(1);
+      expect(issuesOf(listEmailMessagesQuerySchema, { received_to: date }).length).toBe(1);
+    },
+  );
+
+  it('T01-06: one day from 00:00 to 24:00 at +07:00', () => {
+    const query = listEmailMessagesQuerySchema.parse({
+      received_from: '2026-12-21',
+      received_to: '2026-12-21',
+    });
+    const range = vnDayRange({ from: query.received_from, to: query.received_to });
+    expect([range.from?.toISOString(), range.to?.toISOString()]).toEqual([
+      '2026-12-20T17:00:00.000Z',
+      '2026-12-21T17:00:00.000Z',
+    ]);
+  });
+
+  it('keeps a missing bound open', () => {
+    expect(vnDayRange({})).toEqual({ from: undefined, to: undefined });
+    expect(vnDayRange({ from: '2026-12-21' }).to).toBe(undefined);
+    expect(vnDayRange({ to: '2026-12-21' }).from).toBe(undefined);
+  });
+
+  it('reads the filters, and an empty parameter counts as missing', () => {
+    expect(
+      listEmailMessagesQuerySchema.parse({
+        state: 'HANG_DOI_TAY',
+        reason: 'RE_FW',
+        lifecycle: 'TAO_MOI',
+        customer_id: '7',
+        q: ' INC1 ',
+      }),
+    ).toEqual({
+      page: 1,
+      page_size: 50,
+      state: 'HANG_DOI_TAY',
+      reason: 'RE_FW',
+      lifecycle: 'TAO_MOI',
+      customer_id: 7,
+      q: 'INC1',
+    });
+    const blank = listEmailMessagesQuerySchema.parse({
+      state: '',
+      reason: '',
+      customer_id: '',
+      q: '',
+      received_from: '',
+    });
+    expect(Object.entries(blank).filter(([, value]) => value !== undefined)).toEqual([
+      ['page', 1],
+      ['page_size', 50],
+    ]);
+  });
+
+  it.each([
+    ['state', 'XONG'],
+    ['reason', 'XONG'],
+    ['customer_id', '0'],
+    ['customer_id', '2147483648'],
+    ['q', 'x'.repeat(201)],
+  ])('rejects a wrong %s', (key, value) => {
+    expect(issuesOf(listEmailMessagesQuerySchema, { [key]: value }).length).toBe(1);
+  });
+
+  it('turns handled into a boolean, false when missing', () => {
+    const handledOf = (query: object) => listEmailQueueQuerySchema.parse(query).handled;
+    expect([
+      handledOf({ handled: 'true' }),
+      handledOf({ handled: 'false' }),
+      handledOf({ handled: '' }),
+      handledOf({}),
+    ]).toEqual([true, false, false, false]);
+    expect(issuesOf(listEmailQueueQuerySchema, { handled: '1' }).length).toBe(1);
+    expect(issuesOf(listEmailQueueQuerySchema, { reason: 'RE_FW' }).length).toBe(1);
+  });
+});
+
+describe('T01-05: bodies reject an unknown key', () => {
+  it.each([
+    ['updateEmailManualSchema', updateEmailManualSchema, () => NO_EDIT],
+    ['ignoreEmailSchema', ignoreEmailSchema, () => ({ base_version: 1, note: 'Trùng' })],
+    ['updateEmailTemplateSchema', updateEmailTemplateSchema, templateBody],
+    [
+      'setEmailTemplateModeSchema',
+      setEmailTemplateModeSchema,
+      () => ({ base_version: 1, mode: 'OFF' }),
+    ],
+    [
+      'reprocessEmailsSchema',
+      reprocessEmailsSchema,
+      () => ({ from: '2026-12-21', to: '2026-12-21' }),
+    ],
+  ] as [string, z.ZodType, () => object][])('%s', (_name, schema, body) => {
+    expect(issuesOf(schema, body())).toEqual([]);
+    expect(issuesOf(schema, { ...body(), regex: 'x' })).toEqual([':unrecognized_keys']);
+  });
+});
+
+describe('ignoreEmailSchema', () => {
+  const issuesOfNote = (note: string) => issuesOf(ignoreEmailSchema, { base_version: 1, note });
+
+  it('T01-05: rejects a note of spaces only', () => {
+    expect(issuesOfNote('  \n ')).toEqual(['note:too_small']);
+  });
+
+  it('T01-05: accepts 500 characters and rejects 501', () => {
+    expect(issuesOfNote(`  ${'x'.repeat(500)}  `)).toEqual([]);
+    expect(issuesOfNote('x'.repeat(501))).toEqual(['note:too_big']);
+  });
+});
+
+describe('reprocessEmailsSchema', () => {
+  it('T01-05: accepts 366 days and rejects 367', () => {
+    expect(issuesOf(reprocessEmailsSchema, { from: '2026-01-01', to: '2027-01-01' })).toEqual([]);
+    expect(issuesOf(reprocessEmailsSchema, { from: '2026-01-01', to: '2027-01-02' })).toEqual([
+      'to:custom',
+    ]);
+  });
+
+  it('T01-05: rejects from after to, a date that does not exist and a missing bound', () => {
+    expect(issuesOf(reprocessEmailsSchema, { from: '2026-12-22', to: '2026-12-21' })).toEqual([
+      'to:custom',
+    ]);
+    for (const body of [{ from: '2026-12-21', to: '2027-02-30' }, { from: '2026-12-21' }]) {
+      expect(issuesOf(reprocessEmailsSchema, body).length).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe('updateEmailManualSchema', () => {
+  it('needs every key, null included', () => {
+    expect(issuesOf(updateEmailManualSchema, NO_EDIT)).toEqual([]);
+    for (const key of Object.keys(NO_EDIT)) {
+      const { [key]: _removed, ...rest } = NO_EDIT as Record<string, unknown>;
+      expect(issuesOf(updateEmailManualSchema, rest).length, key).toBe(1);
+    }
+  });
+
+  it.each([
+    ['equipment_id', 0],
+    ['reference_no', '  '],
+    ['reference_no', 'x'.repeat(61)],
+    ['fault_start_time', '2026-12-21T10:00:00'],
+    ['fault_start_time', '2027-02-30T10:00:00+07:00'],
+    ['fault_description', ' \n '],
+    ['fault_description', 'x'.repeat(4001)],
+    ['tower', 'MIDDLE'],
+    ['contact_name', 'x'.repeat(201)],
+    ['contact_phone', 'N/A'],
+  ])('rejects a wrong %s', (key, value) => {
+    expect(issuesOf(updateEmailManualSchema, { ...NO_EDIT, [key]: value }).length).toBe(1);
+  });
+
+  it('keeps the line breaks of fault_description and cleans the phone number', () => {
+    const { data } = updateEmailManualSchema.safeParse({
+      ...NO_EDIT,
+      fault_start_time: '2026-12-21T10:00:00+07:00',
+      fault_description: ' line 1\nline 2 ',
+      contact_phone: '+84 900.000.001',
+    });
+    expectSafe(data?.fault_description === 'line 1\nline 2', 'The line break must stay');
+    expectSafe(data?.contact_phone === '0900000001', 'The phone number must be normalized');
+  });
+});
+
+describe('updateEmailTemplateSchema', () => {
+  it('rejects a missing column, a repeated column and a repeated sender', () => {
+    const missing = templateBody();
+    delete missing.columns['step'];
+    expect(issuesOf(updateEmailTemplateSchema, missing).length).toBe(1);
+
+    const repeated = templateBody();
+    repeated.columns['step'] = repeated.columns['tower']!.toUpperCase();
+    expect(issuesOf(updateEmailTemplateSchema, repeated)).toEqual(['columns:custom']);
+
+    const senders = [testSender('one'), testSender('One')];
+    expect(issuesOf(updateEmailTemplateSchema, { ...templateBody(), senders })).toEqual([
+      'senders:custom',
+    ]);
+  });
+
+  it('rejects an unknown column key', () => {
+    const body = templateBody();
+    body.columns['regex'] = 'x';
+    expect(issuesOf(updateEmailTemplateSchema, body)).toEqual(['columns:unrecognized_keys']);
+  });
+});
