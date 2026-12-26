@@ -627,6 +627,10 @@ describe('M3 Templates and Equipment Export (e2e)', { timeout: 30_000 }, () => {
       db: testDb.db,
       migrate: async () => {},
       close: async () => {},
+      pendingMigrations: () => Promise.resolve(0),
+      bossOptions: () => {
+        throw new Error('bossOptions is not available on fakeHandle');
+      },
     };
 
     const moduleRef = await Test.createTestingModule({

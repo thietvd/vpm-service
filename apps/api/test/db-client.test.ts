@@ -1,7 +1,8 @@
 import { ConsoleLogger } from '@nestjs/common';
 import pg from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createDb, type DbHandle } from '../src/db/client.js';
+import { expectSafe } from '../../web/e2e/helpers-core.js';
+import { createDb, sqlStateOf, type DbHandle } from '../src/db/client.js';
 
 // Pool is created lazily: no connection is opened until the first query, so these tests
 // need no PostgreSQL server. Port 1 makes any accidental connection attempt fail fast.
@@ -20,14 +21,14 @@ function doesNotThrow(fn: () => unknown): boolean {
   }
 }
 
-describe('createDb (pg) pool error handling', () => {
+describe('createDb (pg) pool error handling', { timeout: 30_000 }, () => {
   let handle: DbHandle | undefined;
 
   afterEach(async () => {
     vi.restoreAllMocks();
     await handle?.close();
     handle = undefined;
-  });
+  }, 30_000);
 
   it('handles idle-client errors emitted by the pool instead of crashing the process', async () => {
     const warn = vi.spyOn(ConsoleLogger.prototype, 'warn').mockImplementation(() => undefined);
@@ -113,6 +114,31 @@ describe('createDb (pg) pool error handling', () => {
     expect(logged.includes('EPIPE')).toBe(false);
   });
 
+  it('sqlStateOf accepts plain objects with severity string and 5-char SQLSTATE, rejects EPIPE', () => {
+    expectSafe(
+      sqlStateOf({
+        severity: 'ERROR',
+        code: '42501',
+        message: 'permission denied for schema pgboss',
+        queue: 'email.process',
+        worker: 'w1',
+      }) === '42501',
+      'sqlStateOf must extract 42501 from pg-boss plain error object',
+    );
+    expectSafe(
+      sqlStateOf({ code: 'EPIPE', message: 'write EPIPE' }) === 'UNKNOWN',
+      'sqlStateOf must return UNKNOWN for plain object without severity',
+    );
+    expectSafe(
+      sqlStateOf({ severity: '', code: '42501' }) === 'UNKNOWN',
+      'sqlStateOf must return UNKNOWN for empty severity',
+    );
+    expectSafe(
+      sqlStateOf({ severity: 'ERROR', code: 'EPIPE!' }) === 'UNKNOWN',
+      'sqlStateOf must reject non-5-char SQLSTATE codes',
+    );
+  });
+
   it('passes connectionTimeoutMillis to the pool only when given', async () => {
     handle = await createDb({ kind: 'pg', url: UNREACHABLE_URL, connectionTimeoutMillis: 3000 });
     expect(poolOf(handle).options.connectionTimeoutMillis).toBe(3000);
@@ -120,5 +146,56 @@ describe('createDb (pg) pool error handling', () => {
 
     handle = await createDb({ kind: 'pg', url: UNREACHABLE_URL });
     expect(poolOf(handle).options.connectionTimeoutMillis ?? 0).toBe(0);
+  });
+
+  it('passes max to the pool only when given and configures pg bossOptions', async () => {
+    handle = await createDb({ kind: 'pg', url: UNREACHABLE_URL, max: 5 });
+    expect(poolOf(handle).options.max).toBe(5);
+    expect(handle.bossOptions()).toEqual({
+      connectionString: UNREACHABLE_URL,
+      max: 3,
+      application_name: 'vpm-worker-jobs',
+    });
+    await handle.close();
+
+    handle = await createDb({ kind: 'pg', url: UNREACHABLE_URL });
+    expect(poolOf(handle).options.max).toBe(10);
+  });
+
+  it('strips application_name from bossOptions URL while preserving other params and invalid URLs', async () => {
+    const warn = vi.spyOn(ConsoleLogger.prototype, 'warn').mockImplementation(() => undefined);
+    const urlWithAppName = `${UNREACHABLE_URL}?application_name=override-api&sslmode=require&connect_timeout=5`;
+    handle = await createDb({ kind: 'pg', url: urlWithAppName });
+    const opts = handle.bossOptions();
+    expectSafe(
+      opts.application_name === 'vpm-worker-jobs',
+      'bossOptions must keep application_name=vpm-worker-jobs',
+    );
+    const stripped =
+      typeof opts.connectionString === 'string' ? new URL(opts.connectionString) : null;
+    expectSafe(
+      stripped !== null &&
+        !stripped.searchParams.has('application_name') &&
+        stripped.searchParams.get('sslmode') === 'require' &&
+        stripped.searchParams.get('connect_timeout') === '5',
+      'bossOptions must strip application_name and preserve other query parameters',
+    );
+    await handle.close();
+
+    const invalidUrl = 'not-a-valid-url-value';
+    handle = await createDb({ kind: 'pg', url: invalidUrl });
+    const invalidOpts = handle.bossOptions();
+    expectSafe(
+      invalidOpts.connectionString === invalidUrl,
+      'bossOptions must keep unparseable URL verbatim',
+    );
+    expectSafe(warn.mock.calls.length === 0, 'bossOptions must not log on unparseable URL');
+  });
+
+  it('configures pglite bossOptions with backend pglite and adapter db', async () => {
+    handle = await createDb({ kind: 'pglite' });
+    const opts = handle.bossOptions();
+    expect(opts.backend).toBe('pglite');
+    expect(typeof opts.db?.executeSql).toBe('function');
   });
 });

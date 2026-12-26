@@ -264,6 +264,8 @@ Trưởng nhóm chốt, khác cột Quyền 9.2 có lý do: `COORD` có `custome
 
 ### Task 5: M2 – Khách hàng, chi nhánh, người liên hệ và cấu hình khách hàng
 
+> Thiết kế M2 hiện hành: [m2-khach-hang.md](../../thiet-ke/m2-khach-hang.md). Phần dưới là kế hoạch lúc làm, có chỗ mã đã đổi sau đó.
+
 Độ khó: **vừa**. Căn cứ: FR-M2-01 … 05, 07, 08; 3.2 (`CUSTOMER_SIGNER`); 6.2, 6.4 (`customer_config`); D7, D9, D10, D25, D40.
 
 **Files:**
@@ -296,6 +298,8 @@ Trưởng nhóm chốt, khác cột Quyền 9.2 có lý do: `COORD` có `custome
 
 ### Task 6: M4 – Mức SLA, giờ cam kết, lịch làm việc, ngày lễ và cấu hình SLA
 
+> Thiết kế M4 hiện hành: [m4-sla-lich.md](../../thiet-ke/m4-sla-lich.md). Phần dưới là kế hoạch lúc làm, có chỗ mã đã đổi sau đó.
+
 Độ khó: **vừa** (có phiên bản và thứ tự chọn lịch – dễ sai âm thầm). Căn cứ: FR-M4-01 … 05; 6.4; 11.6; D17, D22, D41, D50.
 
 **Files:**
@@ -325,6 +329,8 @@ Trưởng nhóm chốt, khác cột Quyền 9.2 có lý do: `COORD` có `custome
 ---
 
 ### Task 7: M3 – Thiết bị, tra cứu theo mã, liên hệ và cấu hình module
+
+> Thiết kế M3 hiện hành: [m3-thiet-bi.md](../../thiet-ke/m3-thiet-bi.md). Phần dưới là kế hoạch lúc làm, có chỗ mã đã đổi sau đó.
 
 Độ khó: **phức tạp** (phạm vi trạm, trường nhạy cảm, mã hóa). Căn cứ: FR-M3-01, 02, 04, 05, 06; 5.3.1; 6.3; 3.3 (trường nhạy cảm); D3, D46–D49; K8.
 

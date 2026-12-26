@@ -1,12 +1,17 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
+import { sql } from 'drizzle-orm';
 import { drizzle as drizzlePg } from 'drizzle-orm/node-postgres';
 import { migrate as migratePg } from 'drizzle-orm/node-postgres/migrator';
 import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core';
 import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
 import { migrate as migratePglite } from 'drizzle-orm/pglite/migrator';
 import pg from 'pg';
+import { fromPglite, type ConstructorOptions } from 'pg-boss';
 import { AppLogger } from '../common/mask-pii.js';
 import { resolveMigrationsDir } from '../config/env.js';
+import { extractRows, getPgError } from './pg-utils.js';
 import * as schema from './schema.js';
 
 export type DbSchema = typeof schema;
@@ -18,24 +23,92 @@ export type DbConfig =
       url: string;
       /** Max wait (ms) to open a new pool connection. Omitted: pg default (0, no timeout). */
       connectionTimeoutMillis?: number;
+      /** Max connections in the pool. Omitted: pg default (10). */
+      max?: number;
     }
   | { kind: 'pglite'; dataDir?: string };
 
 const poolLogger = new AppLogger('Db');
+const PG_MISSING_SCHEMA_OR_TABLE = new Set(['3F000', '42P01']);
+const PG_SQLSTATE_RE = /^[0-9A-Z]{5}$/;
 
-/** SQLSTATE of a PostgreSQL server error; anything else (Node socket codes like EPIPE) is UNKNOWN. */
+/**
+ * SQLSTATE of a PostgreSQL server error (including plain error objects spread by pg-boss);
+ * anything else (Node socket codes like EPIPE) is UNKNOWN.
+ */
 export function sqlStateOf(err: unknown): string {
-  if (!(err instanceof pg.DatabaseError)) {
-    return 'UNKNOWN';
+  if (err instanceof pg.DatabaseError) {
+    const code = err.code;
+    return typeof code === 'string' && PG_SQLSTATE_RE.test(code) ? code : 'UNKNOWN';
   }
-  const code = err.code;
-  return typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) ? code : 'UNKNOWN';
+  if (err !== null && typeof err === 'object') {
+    const rec = err as { severity?: unknown; code?: unknown };
+    if (
+      typeof rec.severity === 'string' &&
+      rec.severity.length > 0 &&
+      typeof rec.code === 'string' &&
+      PG_SQLSTATE_RE.test(rec.code)
+    ) {
+      return rec.code;
+    }
+  }
+  return 'UNKNOWN';
+}
+
+function stripApplicationNameFromUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (!parsed.searchParams.has('application_name')) {
+      return rawUrl;
+    }
+    parsed.searchParams.delete('application_name');
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
 }
 
 export interface DbHandle {
   db: Db;
   migrate(): Promise<void>;
   close(): Promise<void>;
+  pendingMigrations(): Promise<number>;
+  bossOptions(): ConstructorOptions;
+}
+
+export async function countPendingMigrations(
+  db: { execute(query: Parameters<Db['execute']>[0]): PromiseLike<unknown> },
+  migrationsFolder: string,
+): Promise<number> {
+  const journalRaw = await readFile(join(migrationsFolder, 'meta', '_journal.json'), 'utf8');
+  const journal = JSON.parse(journalRaw) as { entries?: unknown };
+  if (!Array.isArray(journal.entries)) {
+    throw new Error('Invalid Drizzle migration journal');
+  }
+  const totalMigrations = journal.entries.length;
+
+  let appliedMigrations: number;
+  try {
+    const result = await db.execute(
+      sql`SELECT COUNT(*)::int AS count FROM drizzle.__drizzle_migrations`,
+    );
+    const rows = extractRows<{ count?: unknown }>(result);
+    const rawCount = rows[0]?.count;
+    const parsed = typeof rawCount === 'number' ? rawCount : Number(rawCount ?? 0);
+    if (!Number.isSafeInteger(parsed) || parsed < 0) {
+      throw new Error('Invalid migration count');
+    }
+    appliedMigrations = parsed;
+  } catch (err) {
+    const code = getPgError(err)?.code;
+    if (code !== undefined && PG_MISSING_SCHEMA_OR_TABLE.has(code)) {
+      appliedMigrations = 0;
+    } else {
+      throw err;
+    }
+  }
+
+  return Math.max(0, totalMigrations - appliedMigrations);
 }
 
 export async function createDb(
@@ -50,6 +123,7 @@ export async function createDb(
       ...(cfg.connectionTimeoutMillis !== undefined
         ? { connectionTimeoutMillis: cfg.connectionTimeoutMillis }
         : {}),
+      ...(cfg.max !== undefined ? { max: cfg.max } : {}),
     });
     // An idle client can error while connected (backend restart, admin termination 57P01,
     // network partition). pg terminates and removes that client; without a listener the
@@ -70,19 +144,32 @@ export async function createDb(
       client.off('error', onClientError);
     });
     const db = drizzlePg(pool, { schema });
+    const typedDb = db as unknown as Db;
     return {
-      db: db as unknown as Db,
+      db: typedDb,
       migrate: () => migratePg(db, { migrationsFolder }),
       close: () => pool.end(),
+      pendingMigrations: () => countPendingMigrations(typedDb, migrationsFolder),
+      bossOptions: (): ConstructorOptions => ({
+        connectionString: stripApplicationNameFromUrl(cfg.url),
+        max: 3,
+        application_name: 'vpm-worker-jobs',
+      }),
     };
   }
 
   const client = cfg.dataDir ? new PGlite(cfg.dataDir) : new PGlite();
   await client.waitReady;
   const db = drizzlePglite(client, { schema });
+  const typedDb = db as unknown as Db;
   return {
-    db: db as unknown as Db,
+    db: typedDb,
     migrate: () => migratePglite(db, { migrationsFolder }),
     close: () => client.close(),
+    pendingMigrations: () => countPendingMigrations(typedDb, migrationsFolder),
+    bossOptions: (): ConstructorOptions => ({
+      backend: 'pglite',
+      db: fromPglite(client),
+    }),
   };
 }

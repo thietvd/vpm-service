@@ -1,8 +1,11 @@
-import type { ManualQueueReason, SkipReason } from '@vpm/shared';
+import type { EmailTemplateFields, ManualQueueReason, SkipReason } from '@vpm/shared';
+import type { ContactLine } from './contacts.js';
 import type { Table } from './html.js';
 
 export interface MailHeaders {
   from: string;
+  /** The address itself, never the display name; null unless there is one `From` header with one address. */
+  fromAddress: string | null;
   subject: string;
   date: Date | null;
   messageId: string | null;
@@ -16,6 +19,9 @@ export interface MailHeaders {
 export interface RawMail {
   headers: MailHeaders;
   html: string;
+  /** `To` then `Cc`, lowercase, no duplicates. */
+  recipients: string[];
+  hasAttachment: boolean;
 }
 
 export interface AuthResult {
@@ -52,6 +58,7 @@ export interface ParserConfig {
   requireDmarcPass: boolean;
   reviewRules: ReviewRule[];
   repeatWindowHours: number;
+  fields: EmailTemplateFields;
 }
 
 export interface InputMail {
@@ -69,6 +76,7 @@ export interface TableFields {
   locationTag: string;
   address: string;
   contacts: string[];
+  contactLines: ContactLine[];
   hasPrimaryContact: boolean;
   stepRaw: string;
   step: string;
@@ -113,15 +121,26 @@ export type Lifecycle =
   | 'TMS_PENDING_ARRIVAL'
   | 'DONG_TMS'
   | 'TMS_KHONG_KHOP'
+  | 'GAN_CHO'
   | 'BUOC_TMS_LA'
   | 'KHONG_KHOP_MAU'
   | 'THIEU_TRUONG_BAT_BUOC';
 
-export interface IncSnapshot {
-  problemKey: string;
-  towerKey: string;
-  closedSeen: boolean;
-}
+/** What the incident rules need; the API rebuilds it from a stored `parsed`. */
+export type IncidentSource = Pick<
+  TableFields,
+  | 'hasFieldTable'
+  | 'stepValid'
+  | 'step'
+  | 'referenceNo'
+  | 'terminalNo'
+  | 'faultStartTime'
+  | 'problemLines'
+>;
+
+export type OwnReason = 'KHONG_KHOP_MAU' | 'BUOC_TMS_LA' | 'THIEU_TRUONG_BAT_BUOC';
+
+export type MatchReason = 'KHONG_TIM_THAY_THIET_BI' | 'NHIEU_THIET_BI' | 'KHAC_KHACH_HANG';
 
 export interface PriorTicket {
   referenceNo: string;

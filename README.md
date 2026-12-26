@@ -1,6 +1,6 @@
 # VPM Service
 
-Hệ thống quản lý dịch vụ bảo trì thiết bị ngân hàng của VPM (đang ở giai đoạn chuẩn bị xây dựng).
+Hệ thống quản lý dịch vụ bảo trì thiết bị ngân hàng của VPM (đang xây dựng, chưa đưa vào dùng; tiến độ từng đợt ở [`docs/plans/README.md`](docs/plans/README.md)).
 
 - Đặc tả: [`docs/dac-ta-he-thong-vpm.md`](docs/dac-ta-he-thong-vpm.md)
 - Thiết kế chi tiết: [`docs/thiet-ke/`](docs/thiet-ke/README.md) (bộ đọc email: [`bo-doc-email.md`](docs/thiet-ke/bo-doc-email.md))

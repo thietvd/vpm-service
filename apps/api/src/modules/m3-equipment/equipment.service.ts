@@ -1257,6 +1257,31 @@ export class EquipmentService {
     );
   }
 
+  /**
+   * Chỉ dùng cho tiến trình nền (không kiểm người dùng và phạm vi trạm).
+   * Trả dòng máy suy từ `equipment_type` và danh sách liên hệ của máy xếp theo `id`.
+   */
+  async getSystemProfile(
+    equipmentId: number,
+    tx: Db,
+  ): Promise<{ equipment_line: string | null; contacts: ContactDto[] }> {
+    const [row] = await tx
+      .select({ id: equipment.id, equipment_type: equipment.equipment_type })
+      .from(equipment)
+      .where(eq(equipment.id, equipmentId))
+      .limit(1);
+    if (!row) {
+      throw new ApiError(404, 'NOT_FOUND', 'Equipment not found');
+    }
+
+    const types = await this.catalogService.listInTx(tx, 'EQUIPMENT_TYPE', true);
+    const typeLower = row.equipment_type.toLowerCase();
+    const matched = types.find((t) => t.code.toLowerCase() === typeLower);
+    const equipment_line = matched?.parent_code ?? null;
+    const eqContacts = await this.loadEquipmentContacts(equipmentId, tx);
+    return { equipment_line, contacts: eqContacts };
+  }
+
   async setContacts(
     id: number,
     input: UpdateEquipmentContactsInput,

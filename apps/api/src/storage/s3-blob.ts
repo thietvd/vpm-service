@@ -1,0 +1,75 @@
+import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import type { Env } from '../config/env.js';
+import { EmlStoreError, type BlobStore } from './eml-store.js';
+
+export type S3BlobConfig = NonNullable<Env['s3']>;
+
+export interface S3BlobTuning {
+  requestTimeoutMs?: number;
+  socketTimeoutMs?: number;
+  totalTimeoutMs?: number;
+  maxAttempts?: number;
+}
+
+const CONNECTION_TIMEOUT_MS = 5_000;
+const REQUEST_TIMEOUT_MS = 30_000;
+const SOCKET_TIMEOUT_MS = 30_000;
+const TOTAL_TIMEOUT_MS = 120_000;
+const MAX_ATTEMPTS = 3;
+
+export class S3BlobStore implements BlobStore {
+  private readonly client: S3Client;
+  private readonly bucket: string;
+  private readonly totalTimeoutMs: number;
+
+  constructor(config: S3BlobConfig, tuning: S3BlobTuning = {}) {
+    this.bucket = config.bucket;
+    this.totalTimeoutMs = tuning.totalTimeoutMs ?? TOTAL_TIMEOUT_MS;
+    this.client = new S3Client({
+      endpoint: config.endpoint,
+      region: config.region,
+      forcePathStyle: config.forcePathStyle,
+      credentials: {
+        accessKeyId: config.accessKeyId,
+        secretAccessKey: config.secretAccessKey,
+      },
+      // Nhiều kho tương thích S3 không nhận kiểu checksum mặc định của SDK.
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
+      // Yêu cầu tạo phiên S3 Express không nhận hạn tổng của put, get; không dùng loại kho này.
+      disableS3ExpressSessionAuth: true,
+      maxAttempts: tuning.maxAttempts ?? MAX_ATTEMPTS,
+      requestHandler: {
+        connectionTimeout: CONNECTION_TIMEOUT_MS,
+        requestTimeout: tuning.requestTimeoutMs ?? REQUEST_TIMEOUT_MS,
+        // Thiếu cờ này, quá requestTimeout chỉ ghi cảnh báo.
+        throwOnRequestTimeout: true,
+        // requestTimeout ngừng đếm khi nhận header; socketTimeout chặn thân phản hồi bị treo.
+        socketTimeout: tuning.socketTimeoutMs ?? SOCKET_TIMEOUT_MS,
+      },
+    });
+  }
+
+  async put(key: string, body: Buffer): Promise<void> {
+    try {
+      await this.client.send(new PutObjectCommand({ Bucket: this.bucket, Key: key, Body: body }), {
+        abortSignal: AbortSignal.timeout(this.totalTimeoutMs),
+      });
+    } catch {
+      throw new EmlStoreError('put');
+    }
+  }
+
+  async get(key: string): Promise<Buffer> {
+    try {
+      const output = await this.client.send(
+        new GetObjectCommand({ Bucket: this.bucket, Key: key }),
+        // Hạn tổng gồm cả các lần thử lại và việc đọc thân phản hồi.
+        { abortSignal: AbortSignal.timeout(this.totalTimeoutMs) },
+      );
+      return Buffer.from(await output.Body!.transformToByteArray());
+    } catch {
+      throw new EmlStoreError('get');
+    }
+  }
+}

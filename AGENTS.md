@@ -11,7 +11,7 @@ Hệ thống quản lý dịch vụ bảo trì thiết bị ngân hàng (ATM/VTM
 | `docs/dac-ta-he-thong-vpm.md` | Đặc tả yêu cầu (FR, máy trạng thái, dữ liệu, màn hình, API, các quyết định D ở mục 4.2) |
 | `docs/thiet-ke/` | Thiết kế chi tiết, mỗi module một file (mục lục + trạng thái ở `README.md`); kiến trúc chung: `kien-truc.md`; bộ đọc email: `bo-doc-email.md`; giao diện: `giao-dien/` |
 | `docs/test-emails/` | 70 thư mẫu đã ẩn danh + `expected.json` (kết quả mong đợi, chuẩn chấm) |
-| `docs/plans/` | Kế hoạch: mỗi giai đoạn một thư mục `gd<N>/`, mỗi đợt một file `<N>-<đợt>-<mô-tả>.md` (mục lục + trạng thái ở `README.md`) |
+| `docs/plans/` | Kế hoạch: mỗi giai đoạn một thư mục `gd<N>/`. Từ GĐ2 mỗi đợt một thư mục `<N>-<đợt>-<mô-tả>/` gồm `README.md` (phần chung) và mỗi task một tệp `task-NN-<mô-tả>.md`; GĐ1 giữ mỗi đợt một tệp. Mục lục, trạng thái và quy ước ở `docs/plans/README.md` |
 | `REVIEW.md` | Cách soát PR: lỗi nguy hiểm riêng của dự án, nhãn lỗi, số lượt soát, khi nào soát bảo mật |
 
 - Tài liệu mới đặt đúng chỗ theo bảng trên (yêu cầu → đặc tả; thiết kế → `docs/thiet-ke/`; kế hoạch → `docs/plans/`) và thêm một dòng vào `README.md` mục lục của thư mục đó. Không tạo file `.md` rải rác ngoài các chỗ này; ghi chú, nháp để trong issue/PR.
@@ -26,6 +26,7 @@ Hệ thống quản lý dịch vụ bảo trì thiết bị ngân hàng (ATM/VTM
 - **Thư viện: tra cái có sẵn trước khi viết mới.** Khi lập kế hoạch (`docs/plans/`) cho phần logic dùng chung hoặc bài toán phổ biến (đọc thư, tính giờ làm việc và ngày lễ, Excel, PDF, chữ ký, ngoại tuyến của PWA…), trưởng nhóm tra thư viện hoặc mã nguồn mở đã làm việc đó (trên npm, GitHub hoặc qua Context7).
   - Kết quả ghi vào kế hoạch: dùng gì và vì sao, hoặc vì sao tự viết.
   - Ưu tiên cài gói thay vì chép mã. Chỉ thêm khi cần, ghi lý do trong PR. Gói hoặc mã chép phải còn bảo trì, không có lỗ hổng đã biết, giấy phép MIT/Apache/BSD; ưu tiên gói phổ biến. Buộc phải chép một đoạn thì giữ nguyên thông báo bản quyền và giấy phép ngay trong tệp mã, ghi nguồn trong PR.
+  - Kiểm ảnh hưởng đến hệ thống trước khi chọn: dung lượng thêm (tính cả gói kéo theo), phần tải thêm về trình duyệt và điện thoại, bộ nhớ, CPU, số kết nối CSDL, có phải chạy thêm tiến trình hay dịch vụ không. Ghi kết quả vào kế hoạch, phần nào chưa đo thì ghi rõ và giao task đo. Ảnh hưởng đáng kể thì nêu phương án nhẹ hơn và hỏi chủ dự án.
   - Khi tra không gửi dữ liệu, tên hay mã nội bộ của dự án ra ngoài (mục 5).
   - Worker không tự tìm thư viện mới và không tự thêm thư viện ngoài kế hoạch; vẫn được đọc tài liệu (kể cả qua Context7) của thư viện đã có trong kho hoặc trong kế hoạch. Thấy cần thư viện mới thì dừng và hỏi trưởng nhóm trước khi viết mã (ghi câu hỏi vào PR/issue, như mục 2), không tự viết rồi mới hỏi.
 
@@ -79,6 +80,9 @@ apps/api/           máy chủ NestJS (modules/m1-platform … m11-documents) v�
 apps/web/           React PWA "VPM Service"
 packages/shared/    kiểu dữ liệu, mã trạng thái dùng chung
 packages/email-parser/  lõi phân tích thư thuần (không CSDL, không mạng)
+packages/sla-engine/    đếm giờ làm việc, bộ tính SLA thuần
+packages/ticket-rules/  quy tắc ticket phía máy
+packages/api-client/    hàm gọi API dùng chung
 docs/               đặc tả, thiết kế, bộ thư mẫu, kế hoạch
 .github/            mẫu issue/PR, kiểm thử tự động (CI)
 ```

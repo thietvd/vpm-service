@@ -6,22 +6,27 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "start": "node --env-file-if-exists=../../.env dist/main.js",
+    "start:worker": "node --env-file-if-exists=../../.env dist/worker.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "db:generate": "drizzle-kit generate",
-    "admin:create": "node --env-file-if-exists=../../.env dist/cli/create-admin.js"
+    "admin:create": "node --env-file-if-exists=../../.env dist/cli/create-admin.js",
+    "email-template:init": "node --env-file-if-exists=../../.env dist/cli/init-email-template.js"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1193.0",
     "@electric-sql/pglite": "^0.6.3",
     "@nestjs/common": "^12.6.3",
     "@nestjs/core": "^12.6.3",
     "@nestjs/platform-express": "^12.6.3",
     "@node-rs/argon2": "^2.2.2",
+    "@opentelemetry/api": "^1.9.0",
     "@vpm/email-parser": "workspace:*",
     "@vpm/shared": "workspace:*",
     "cookie-parser": "^1.4.7",
     "drizzle-orm": "^0.45.4",
     "pg": "^8.23.1",
+    "pg-boss": "^12.43.0",
     "read-excel-file": "^9.3.29",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
