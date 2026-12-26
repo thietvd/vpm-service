@@ -128,10 +128,10 @@ function getDefaultKeyRing(): DataKeyRing {
 }
 
 /**
- * Encrypts a UTF-8 secret with AES-256-GCM per K8.
- * Wire format: [keyId: 1 byte][iv: 12 bytes][authTag: 16 bytes][ciphertext].
+ * Encrypts bytes with AES-256-GCM per K8.
+ * Wire format: [keyId: 1 byte][iv: 12 bytes][authTag: 16 bytes][ciphertext], AAD = keyId.
  */
-export function encryptSecret(plain: string, ring?: DataKeyRing): Buffer {
+export function encryptBytes(plain: Buffer, ring?: DataKeyRing): Buffer {
   const activeRing = ring ?? getDefaultKeyRing();
   const key = activeRing.keys.get(activeRing.currentKeyId);
   if (!key || key.length !== KEY_BYTES) {
@@ -142,17 +142,22 @@ export function encryptSecret(plain: string, ring?: DataKeyRing): Buffer {
   const iv = randomBytes(IV_BYTES);
   const cipher = createCipheriv('aes-256-gcm', key, iv, { authTagLength: AUTH_TAG_BYTES });
   cipher.setAAD(header);
-  const encrypted = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  const encrypted = Buffer.concat([cipher.update(plain), cipher.final()]);
   const authTag = cipher.getAuthTag();
 
   return Buffer.concat([header, iv, authTag, encrypted]);
 }
 
+/** UTF-8 variant of `encryptBytes`, same wire format. */
+export function encryptSecret(plain: string, ring?: DataKeyRing): Buffer {
+  return encryptBytes(Buffer.from(plain, 'utf8'), ring);
+}
+
 /**
- * Decrypts a buffer produced by `encryptSecret` per K8.
+ * Decrypts a buffer produced by `encryptBytes` per K8.
  * Throws if the buffer is shorter than 29 bytes, keyId is unknown, or authTag fails verification.
  */
-export function decryptSecret(buf: Buffer, ring?: DataKeyRing): string {
+export function decryptBytes(buf: Buffer, ring?: DataKeyRing): Buffer {
   if (!Buffer.isBuffer(buf) || buf.length < MIN_CIPHERTEXT_BYTES) {
     throw new Error('Invalid ciphertext: buffer must be at least 29 bytes');
   }
@@ -173,6 +178,10 @@ export function decryptSecret(buf: Buffer, ring?: DataKeyRing): string {
   decipher.setAAD(header);
   decipher.setAuthTag(authTag);
 
-  const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-  return decrypted.toString('utf8');
+  return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+}
+
+/** UTF-8 variant of `decryptBytes`. */
+export function decryptSecret(buf: Buffer, ring?: DataKeyRing): string {
+  return decryptBytes(buf, ring).toString('utf8');
 }
