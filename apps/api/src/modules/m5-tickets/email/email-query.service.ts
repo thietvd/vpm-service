@@ -1,0 +1,343 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { mailBlocks, readEmlBody, textBlocks, TPBANK_TMS_TEMPLATE } from '@vpm/email-parser';
+import {
+  EMAIL_ACTIONS,
+  EMAIL_TEMPLATE_COLUMN_KEYS,
+  toVnIso,
+  vnDayRange,
+  type EmailAction,
+  type EmailDetailDto,
+  type EmailEquipmentDto,
+  type EmailListItemDto,
+  type EmailManualEditDto,
+  type EmailSourceDto,
+  type ListEmailMessagesQuery,
+  type ListEmailQueueQuery,
+  type Page,
+} from '@vpm/shared';
+import { and, asc, desc, eq, gte, isNotNull, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
+import { ApiError } from '../../../common/errors.js';
+import { AppLogger } from '../../../common/mask-pii.js';
+import type { WriteCaller } from '../../../common/request-context.js';
+import type { Db } from '../../../db/client.js';
+import { DB } from '../../../db/db.module.js';
+import { escapeLikePattern } from '../../../db/pg-utils.js';
+import { EML_STORE, type EmlStore } from '../../../storage/eml-store.js';
+import { PermissionService } from '../../m1-platform/core/permission.service.js';
+import { inScope, ScopeService, type UserScope } from '../../m1-platform/core/scope.service.js';
+import { UsersService } from '../../m1-platform/users.service.js';
+import { CustomersService } from '../../m2-customers/customers.service.js';
+import { EquipmentScopeService } from '../../m3-equipment/equipment-scope.service.js';
+import { EmailTemplateService } from './email-template.service.js';
+import { EmailVisibilityService } from './email-visibility.service.js';
+import { emailMessages, type EmailMessageRow, type EmailTemplateRow } from './schema.js';
+
+const m = emailMessages;
+/** The first assignment of the incident. Every query joins it, because it can decide the device. */
+const h = alias(emailMessages, 'h');
+
+const REPROCESSABLE_STATES: ReadonlySet<EmailMessageRow['state']> = new Set<
+  EmailMessageRow['state']
+>(['MOI', 'DA_PHAN_TICH', 'HANG_DOI_TAY']);
+
+const isSet = (id: number | null): id is number => id !== null;
+const toVnIsoOrNull = (date: Date | null) => (date === null ? null : toVnIso(date));
+
+function searchCondition(q: string | undefined): SQL | undefined {
+  if (q === undefined) {
+    return undefined;
+  }
+  const pattern = `%${escapeLikePattern(q)}%`;
+  return or(
+    ...[m.subject, m.sender, m.reference_no, sql`${m.parsed} ->> 'terminal_no'`].map(
+      (value) => sql`${value} ILIKE ${pattern} ESCAPE '\\'`,
+    ),
+  );
+}
+
+function allowedActions(mail: EmailMessageRow, template: EmailTemplateRow | null): EmailAction[] {
+  const waitsForPerson = mail.state === 'HANG_DOI_TAY' && mail.customer_id !== null;
+  const allowed: Record<EmailAction, boolean> = {
+    EDIT: waitsForPerson,
+    IGNORE: waitsForPerson,
+    // `process` does nothing for a mail without a file or without a template.
+    REPROCESS:
+      mail.eml_path !== null &&
+      template !== null &&
+      template.mode !== 'OFF' &&
+      REPROCESSABLE_STATES.has(mail.state),
+  };
+  return EMAIL_ACTIONS.filter((action) => allowed[action]);
+}
+
+/** Reads mails for people. Every method checks the permission and the scope in its transaction. */
+@Injectable()
+export class EmailQueryService {
+  private readonly logger = new AppLogger('EmailQueryService');
+
+  constructor(
+    @Inject(DB) private readonly db: Db,
+    private readonly permissionService: PermissionService,
+    private readonly scopeService: ScopeService,
+    private readonly visibility: EmailVisibilityService,
+    private readonly equipmentScope: EquipmentScopeService,
+    private readonly customersService: CustomersService,
+    private readonly usersService: UsersService,
+    private readonly templates: EmailTemplateService,
+    @Inject(EML_STORE) private readonly emlStore: EmlStore,
+  ) {}
+
+  /** Newest first. */
+  async list(query: ListEmailMessagesQuery, caller: WriteCaller): Promise<Page<EmailListItemDto>> {
+    const received = vnDayRange({ from: query.received_from, to: query.received_to });
+    const filter = and(
+      query.state && eq(m.state, query.state),
+      query.reason && eq(m.reason, query.reason),
+      query.lifecycle ? eq(m.lifecycle, query.lifecycle) : undefined,
+      query.customer_id ? eq(m.customer_id, query.customer_id) : undefined,
+      searchCondition(query.q),
+      received.from && gte(m.received_at, received.from),
+      received.to && lt(m.received_at, received.to),
+    );
+    return this.readPage(caller, query, filter, [desc(m.received_at), desc(m.id)]);
+  }
+
+  /** The longest waiting first. */
+  async listQueue(
+    query: ListEmailQueueQuery,
+    caller: WriteCaller,
+  ): Promise<Page<EmailListItemDto>> {
+    const filter = and(
+      eq(m.state, 'HANG_DOI_TAY'),
+      query.handled ? isNotNull(m.manual_edit) : isNull(m.manual_edit),
+      query.reason && eq(m.reason, query.reason),
+      searchCondition(query.q),
+    );
+    return this.readPage(caller, query, filter, [asc(m.received_at), asc(m.id)]);
+  }
+
+  async getById(id: number, caller: WriteCaller): Promise<EmailDetailDto> {
+    return this.inReadTx(caller, (tx, scope) => this.detailInTx(id, scope, tx));
+  }
+
+  async getSource(id: number, caller: WriteCaller): Promise<EmailSourceDto> {
+    const { emlPath, template } = await this.inReadTx(caller, async (tx, scope) => {
+      const mail = await this.requireVisible(id, scope, tx);
+      return { emlPath: mail.eml_path, template: await this.templateOf(mail, tx) };
+    });
+    if (emlPath === null) {
+      throw new ApiError(404, 'NOT_FOUND', 'Email source not found');
+    }
+
+    // Outside the transaction: a connection must not wait for the file store.
+    let body: Awaited<ReturnType<typeof readEmlBody>>;
+    try {
+      body = await readEmlBody(await this.emlStore.get(emlPath));
+    } catch {
+      // The original error may hold the path or the mail.
+      this.logger.warn(
+        `Email source not available (email_message.id=${id}, code=EMAIL_SOURCE_UNAVAILABLE)`,
+      );
+      throw new ApiError(503, 'EMAIL_SOURCE_UNAVAILABLE', 'Email source is not available');
+    }
+
+    const fields = template?.fields ?? TPBANK_TMS_TEMPLATE.fields;
+    const { blocks, truncated } =
+      body.html.trim() === ''
+        ? textBlocks(body.text)
+        : mailBlocks(
+            body.html,
+            EMAIL_TEMPLATE_COLUMN_KEYS.map((key) => fields[key].column),
+          );
+    return { blocks, truncated: truncated || body.truncated };
+  }
+
+  /** The same error for a mail that does not exist and for one outside the scope. */
+  async requireVisible(id: number, scope: UserScope, tx: Db): Promise<EmailMessageRow> {
+    const [row] = await tx
+      .select({ mail: m })
+      .from(m)
+      .leftJoin(h, eq(h.id, m.head_email_id))
+      .where(and(eq(m.id, id), this.visibility.visibleCondition(scope, m, h)))
+      .limit(1);
+    if (!row) {
+      throw new ApiError(404, 'NOT_FOUND', 'Email not found');
+    }
+    return row.mail;
+  }
+
+  /** What a person with this scope may see of the mail. */
+  async detailInTx(id: number, scope: UserScope, tx: Db): Promise<EmailDetailDto> {
+    const mail = await this.requireVisible(id, scope, tx);
+    const [item] = await this.readItems(tx, eq(m.id, id), [], { limit: 1, offset: 0 });
+    if (!item) {
+      throw new Error('EMAIL_MESSAGE_GONE');
+    }
+    const template = await this.templateOf(mail, tx);
+    const people = await this.usersService.findNamesByIds(
+      [mail.manual_edited_by, mail.ignored_by].filter(isSet),
+      tx,
+    );
+    const personOf = (userId: number | null) => people.find(({ id }) => id === userId) ?? null;
+
+    return {
+      ...item,
+      header_date: toVnIsoOrNull(mail.header_date),
+      auth_result: mail.auth_result && {
+        spf: mail.auth_result.spf,
+        dkim: mail.auth_result.dkim,
+        dmarc: mail.auth_result.dmarc,
+      },
+      has_attachment: mail.has_attachment,
+      has_source: mail.eml_path !== null,
+      template: template && {
+        id: template.id,
+        name: template.name,
+        version: mail.template_version,
+      },
+      parsed: mail.parsed,
+      manual: await this.manualOf(mail, personOf(mail.manual_edited_by), scope, tx),
+      ignored:
+        mail.ignored_at === null || mail.ignored_note === null
+          ? null
+          : {
+              note: mail.ignored_note,
+              by: personOf(mail.ignored_by),
+              at: toVnIso(mail.ignored_at),
+            },
+      retry_count: mail.retry_count,
+      last_error: mail.last_error,
+      processed_at: toVnIsoOrNull(mail.processed_at),
+      version: mail.version,
+      allowed_actions: allowedActions(mail, template),
+    };
+  }
+
+  private async manualOf(
+    mail: EmailMessageRow,
+    editedBy: EmailManualEditDto['edited_by'],
+    scope: UserScope,
+    tx: Db,
+  ): Promise<EmailManualEditDto | null> {
+    if (mail.manual_edit === null || mail.manual_edited_at === null) {
+      return null;
+    }
+    const [chosen] = await this.equipmentScope.findSummariesByIds(
+      [mail.manual_equipment_id].filter(isSet),
+      tx,
+    );
+    // Once the mail matched another device, the chosen one no longer decides who sees the mail.
+    const isHidden = chosen !== undefined && !inScope(scope, chosen.station.id);
+    const edit = mail.manual_edit;
+    return {
+      equipment: isHidden ? null : (chosen ?? null),
+      equipment_hidden: isHidden,
+      reference_no: edit.reference_no,
+      fault_start_time: edit.fault_start_time && toVnIso(new Date(edit.fault_start_time)),
+      fault_description: edit.fault_description,
+      tower: edit.tower,
+      contact_name: edit.contact_name,
+      contact_phone: edit.contact_phone,
+      edited_by: editedBy,
+      edited_at: toVnIso(mail.manual_edited_at),
+    };
+  }
+
+  private async templateOf(mail: EmailMessageRow, tx: Db): Promise<EmailTemplateRow | null> {
+    return mail.template_id === null ? null : this.templates.getById(mail.template_id, tx);
+  }
+
+  private async inReadTx<T>(
+    caller: WriteCaller,
+    run: (tx: Db, scope: UserScope) => Promise<T>,
+  ): Promise<T> {
+    return this.db.transaction(
+      async (tx) => {
+        const permissions = await this.permissionService.permissionsOf(caller.userId, tx);
+        if (!permissions.includes('email.handle')) {
+          throw new ApiError(403, 'FORBIDDEN', 'Insufficient permissions');
+        }
+        return run(tx, await this.scopeService.forUser(caller.userId, tx));
+      },
+      { isolationLevel: 'repeatable read', accessMode: 'read only' },
+    );
+  }
+
+  private async readPage(
+    caller: WriteCaller,
+    page: { page: number; page_size: number },
+    filter: SQL | undefined,
+    order: SQL[],
+  ): Promise<Page<EmailListItemDto>> {
+    return this.inReadTx(caller, async (tx, scope) => {
+      const where = and(filter, this.visibility.visibleCondition(scope, m, h));
+      const [count] = await tx
+        .select({ total: sql<number>`COUNT(*)::int` })
+        .from(m)
+        .leftJoin(h, eq(h.id, m.head_email_id))
+        .where(where);
+      const total = count?.total ?? 0;
+      const items =
+        total === 0
+          ? []
+          : await this.readItems(tx, where, order, {
+              limit: page.page_size,
+              offset: (page.page - 1) * page.page_size,
+            });
+      return { total, items };
+    });
+  }
+
+  /** `where` must already limit the mails to the ones the reader may see. */
+  private async readItems(
+    tx: Db,
+    where: SQL | undefined,
+    order: SQL[],
+    { limit, offset }: { limit: number; offset: number },
+  ): Promise<EmailListItemDto[]> {
+    const rows = await tx
+      .select({
+        id: m.id,
+        received_at: m.received_at,
+        sender: m.sender,
+        subject: m.subject,
+        state: m.state,
+        reason: m.reason,
+        lifecycle: m.lifecycle,
+        customer_id: m.customer_id,
+        reference_no: m.reference_no,
+        step: m.step,
+        terminal_no: sql<string | null>`${m.parsed} ->> 'terminal_no'`,
+        equipment_id: this.visibility.effectiveEquipmentId(m, h),
+        equipment_from: this.visibility.effectiveEquipmentFrom(m, h),
+        has_manual_edit: sql<boolean>`${m.manual_edit} IS NOT NULL`,
+      })
+      .from(m)
+      .leftJoin(h, eq(h.id, m.head_email_id))
+      .where(where)
+      .orderBy(...order)
+      .limit(limit)
+      .offset(offset);
+
+    // Names are read once for the whole page.
+    const customers = await this.customersService.findSummariesByIds(
+      rows.map((row) => row.customer_id).filter(isSet),
+      tx,
+    );
+    const devices = await this.equipmentScope.findSummariesByIds(
+      rows.map((row) => row.equipment_id).filter(isSet),
+      tx,
+    );
+    const customerById = new Map(customers.map((customer) => [customer.id, customer]));
+    const deviceById = new Map<number | null, EmailEquipmentDto>(
+      devices.map((device) => [device.id, device]),
+    );
+    return rows.map(({ customer_id: customerId, equipment_id: equipmentId, ...row }) => ({
+      ...row,
+      received_at: toVnIso(row.received_at),
+      customer: customerId === null ? null : (customerById.get(customerId) ?? null),
+      equipment: deviceById.get(equipmentId) ?? null,
+    }));
+  }
+}
