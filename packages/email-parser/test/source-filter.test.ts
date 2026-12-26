@@ -77,6 +77,20 @@ describe('T07-14 forged sender', () => {
     ['unclosed comment after the value', 'mx; dmarc=pass(', null],
     ['unclosed comment after a space', 'mx; dmarc=pass (a', null],
     ['unclosed string in the clause', 'mx; dmarc=pass x="a', null],
+    // One part that is not understood rejects the whole header, so a later clause cannot win.
+    ['vertical tab before the method', 'mx;\x0bdmarc=fail; dmarc=pass', null],
+    ['form feed before the method', 'mx;\x0cdmarc=fail; dmarc=pass', null],
+    ['lone CR before the method', 'mx; \rdmarc=fail; dmarc=pass', null],
+    ['dot after the method', 'mx; dmarc.=fail; dmarc=pass', null],
+    ['vertical tab at the end', 'mx; dmarc=pass\x0b', null],
+    ['form feed at the end', 'mx; dmarc=pass\x0c', null],
+    ['method alone in front', 'dmarc; dmarc=pass', null],
+    ['method and a number in front', 'dmarc 1; dmarc=pass', null],
+    ['string in the server name', 'm"x"; dmarc=pass', null],
+    ['unknown words after the result', 'mx; dmarc=pass or fail', null],
+    ['malformed clause after a pass', 'mx; dmarc=pass; spf', null],
+    ['empty clause between two', 'mx;; dmarc=pass', null],
+    ['text outside ASCII', 'mx; spf=fail \u00e9=1; dmarc=pass', null],
   ])('%s cannot supply the dmarc result', async (_name, auth, dmarc) => {
     const res = filterSource(await headersOf(`TMS <${TMS}>`, auth), TPBANK_TMS_CONFIG);
     expect([res.auth.dmarc, res.action, res.reason]).toEqual([
@@ -92,6 +106,9 @@ describe('T07-14 forged sender', () => {
     'mx; spf=pass smtp.mailfrom="a b"@example.com; DMARC = Pass\r\n header.from=example.com',
     'mx; dmarc=(a) pass(b)',
     'mx; dmarc-other=fail; dmarc=pass',
+    'dmarc=pass',
+    'mx.example.com 1; dkim=pass header.i=@a.b header.b="a/b="; dmarc/1=pass;',
+    'mx;\r\n\tspf=pass (a b) smtp.mailfrom=a=b@example.com;\r\n\tdmarc=pass',
   ])('a well-formed pass is read (form %#)', async (auth) => {
     const { auth: result } = filterSource(await headersOf(`TMS <${TMS}>`, auth), TPBANK_TMS_CONFIG);
     expect(result.dmarc).toBe('pass');
@@ -132,6 +149,10 @@ describe('T07-14 forged sender', () => {
     ['unclosed string after the address', `<${TMS}> "a, <${OTHER}>`, null],
     ['encoded NUL in the name', `=?UTF-8?Q?A=00B?= <${TMS}>`, null],
     ['encoded control character in the name', `=?UTF-8?Q?A=01B?= <${TMS}>`, null],
+    ['encoded U+0080 in the name', `=?UTF-8?Q?A=C2=80B?= <${TMS}>`, null],
+    ['encoded U+0085 in the name', `=?UTF-8?Q?A=C2=85B?= <${TMS}>`, null],
+    ['encoded U+009F in the name', `=?UTF-8?Q?A=C2=9FB?= <${TMS}>`, null],
+    ['raw U+0080 in the name', `X\u0080Y <${TMS}>`, null],
     ['encoded lone surrogate in the name', `=?utf-16be?B?2AAAYQ==?= <${TMS}>`, null],
   ])('%s cannot supply the sender', async (_name, from, address) => {
     const headers = await headersOf(from, 'mx; dmarc=pass');

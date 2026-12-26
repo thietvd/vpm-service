@@ -64,7 +64,7 @@ const ONE_MAILBOX_REGEX =
   /^(?:([^\s<>@,;:"]+@[^\s<>@,;:"]+)|[^<>@,;:]*<[ \t]*([^\s<>@,;:"]+@[^\s<>@,;:"]+)[ \t]*>)$/;
 
 function hasOddCharacter(value: string): boolean {
-  return !value.isWellFormed() || [...value].some((c) => (c < ' ' && c !== '\t') || c === '\x7f');
+  return !value.isWellFormed() || /\p{Cc}/u.test(value.replaceAll('\t', ''));
 }
 
 /**
@@ -121,7 +121,7 @@ export async function readEml(raw: Uint8Array): Promise<RawMail> {
     xAutoreply: firstHeader(parsed.headers, 'x-autoreply'),
     // The top one is written by the receiving server. A sender can add others below it, and those must
     // not be used when the top one is empty.
-    authenticationResults: rawHeaders(parsed, 'authentication-results')[0]?.trim() ?? null,
+    authenticationResults: rawHeaders(parsed, 'authentication-results')[0] ?? null,
   };
 
   const html = typeof parsed.html === 'string' ? parsed.html.normalize('NFC') : '';

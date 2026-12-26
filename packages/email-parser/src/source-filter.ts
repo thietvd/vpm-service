@@ -2,11 +2,13 @@ import type { AuthResult, MailHeaders, ParserConfig, SourceFilterResult } from '
 
 const RE_FW_SUBJECT_REGEX = /^\s*(re|fw|fwd|tl|tr)\s*:/i;
 const LOOP_SUBJECT_REGEX = /In Progress T\d{12}|Đang xử lý T\d{12}/i;
-// Not `\s`, which also takes a vertical tab, a form feed or a lone CR. A name that goes on with a dot
-// is a server, for example `dmarc.example.com`.
-const AUTH_METHOD_REGEX = /^[ \t]*(spf|dkim|dmarc)(?![a-z0-9_.-])/i;
-/** The result must end at a space or at the end of the clause: `pass.other` is not `pass`. */
-const AUTH_VALUE_REGEX = /^[ \t]*=[ \t]*([a-z0-9_-]+)(?:[ \t]|$)/i;
+/** The name of the receiving server, with an optional version: `mx.example.com 1`. */
+const AUTH_SERVER_REGEX = /^ *[a-z0-9.-]+(?: +\d+)? *$/i;
+/** `method=result`, then any number of `property=value`. */
+const AUTH_CLAUSE_REGEX =
+  /^ *([a-z][a-z0-9-]*)(?:\/\d+)? *= *([a-z][a-z0-9-]*)(?: +[^ =]+ *= *[^ ]+)* *$/i;
+/** Not a server name but a method without `=`: `dmarc`, `dmarc 1`. */
+const AUTH_BARE_METHOD_REGEX = /^ *(?:spf|dkim|dmarc)(?: |$)/i;
 
 /** Ends a masked value whose comment or quoted string never closes. */
 const UNCLOSED = '\0';
@@ -42,30 +44,45 @@ export function maskCommentsAndQuotes(value: string): string {
 }
 
 /**
- * Only a method at the start of a clause counts; a value inside `smtp.mailfrom=…` never does. The
- * first clause of a method decides: when it is malformed the result is null, and a later clause
- * does not replace it.
+ * Reads the results only when the whole header is well formed; otherwise every result is null and the
+ * message goes to the manual queue. Skipping just the part that is not understood would let a sender
+ * hide a `fail` and have a later `pass` count. The first clause of a method decides.
  */
 export function parseAuthResults(value: string | null): AuthResult {
-  const result: AuthResult = { spf: null, dkim: null, dmarc: null };
-  const decided = new Set<string>();
-
-  for (const clause of maskCommentsAndQuotes(value ?? '').split(';')) {
-    const method = AUTH_METHOD_REGEX.exec(clause);
-    const key = method?.[1]?.toLowerCase() as keyof AuthResult | undefined;
-    if (!method || key === undefined) {
-      continue;
-    }
-    if (!decided.has(key)) {
-      decided.add(key);
-      const found = clause.includes(UNCLOSED)
-        ? null
-        : AUTH_VALUE_REGEX.exec(clause.slice(method[0].length));
-      result[key] = found?.[1]?.toLowerCase() ?? null;
-    }
+  const none: AuthResult = { spf: null, dkim: null, dmarc: null };
+  if (value === null || /[^\t\x20-\x7e]/.test(value)) {
+    return none;
+  }
+  const masked = maskCommentsAndQuotes(value).replaceAll('\t', ' ');
+  if (masked.endsWith(UNCLOSED)) {
+    return none;
   }
 
-  return result;
+  const clauses = masked.split(';');
+  if (clauses.length > 1 && clauses.at(-1)?.trim() === '') {
+    clauses.pop();
+  }
+  const first = clauses[0] ?? '';
+  if (AUTH_SERVER_REGEX.test(first) && !AUTH_BARE_METHOD_REGEX.test(first)) {
+    clauses.shift();
+  }
+
+  const results = new Map<string, string>();
+  for (const clause of clauses) {
+    const [, method, result] = AUTH_CLAUSE_REGEX.exec(clause) ?? [];
+    if (method === undefined || result === undefined) {
+      return none;
+    }
+    const key = method.toLowerCase();
+    if (!results.has(key)) {
+      results.set(key, result.toLowerCase());
+    }
+  }
+  return {
+    spf: results.get('spf') ?? null,
+    dkim: results.get('dkim') ?? null,
+    dmarc: results.get('dmarc') ?? null,
+  };
 }
 
 export function filterSource(h: MailHeaders, cfg: ParserConfig): SourceFilterResult {
