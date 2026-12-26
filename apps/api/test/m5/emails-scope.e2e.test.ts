@@ -151,12 +151,11 @@ describe('Who sees which mail through the API (#229)', { timeout: 60_000 }, () =
       const { items } = await listed('all', '?page_size=100');
       const byId = new Map(items.map((item) => [item.id, item]));
       const nameOf = new Map(Object.entries(mails.devices).map(([name, id]) => [id, name]));
-      expect(
-        VISIBILITY_MAIL_NUMBERS.map((number) => {
-          const { equipment: device, equipment_from: from } = byId.get(idOf(number))!;
-          return [number, device && nameOf.get(device.id), device?.station.name ?? null, from];
-        }),
-      ).toEqual([
+      const actual = VISIBILITY_MAIL_NUMBERS.map((number) => {
+        const { equipment: device, equipment_from: from } = byId.get(idOf(number))!;
+        return [number, device && nameOf.get(device.id), device?.station.name ?? null, from];
+      });
+      const expected = [
         [1, 'A1', 'Mail A1', 'MAIL'],
         [2, 'B', 'Mail B', 'MAIL'],
         [3, null, null, null],
@@ -170,7 +169,11 @@ describe('Who sees which mail through the API (#229)', { timeout: 60_000 }, () =
         [11, 'B', 'Mail B', 'MAIL'],
         [12, 'B', 'Mail B', 'INCIDENT'],
         [13, 'B', 'Mail B', 'MANUAL'],
-      ]);
+      ];
+      expect(actual.length).toBe(expected.length);
+      // Only the numbers of the wrong mails are printed.
+      const wrong = expected.filter((row, i) => !isDeepStrictEqual(actual[i], row));
+      expect(wrong.map(([number]) => number)).toEqual([]);
     });
   });
 
