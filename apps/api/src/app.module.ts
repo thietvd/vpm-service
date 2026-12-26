@@ -13,9 +13,10 @@ import { M1Module } from './modules/m1-platform/m1.module.js';
 import { M2Module } from './modules/m2-customers/m2.module.js';
 import { M3Module } from './modules/m3-equipment/m3.module.js';
 import { M4Module } from './modules/m4-sla-config/m4.module.js';
+import { EmailApiModule } from './modules/m5-tickets/email/email-api.module.js';
 
 @Module({
-  imports: [DbModule, CoreModule, M1Module, M2Module, M3Module, M4Module],
+  imports: [DbModule, CoreModule, M1Module, M2Module, M3Module, M4Module, EmailApiModule],
   controllers: [HealthController],
 })
 export class AppModule {}

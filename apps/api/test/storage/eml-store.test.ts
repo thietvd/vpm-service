@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { afterEach, describe, it, vi } from 'vitest';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { EncryptedEmlStore, emlKeyOf, type BlobStore } from '../../src/storage/eml-store.js';
@@ -40,6 +41,25 @@ describe('EncryptedEmlStore', () => {
     const payload = stored.get(KEY)!;
     expectSafe(!payload.includes('Subject:'), 'T03-05: nơi lưu nhận thư chưa mã hóa');
     expectSafe((await store.get(KEY)).equals(eml), 'T03-05: get phải trả đúng thư gốc');
+  });
+
+  it('chuyển maxBytes xuống nơi lưu; không truyền thì không có giới hạn', async () => {
+    const { blobs } = memoryBlobs();
+    const limits: (number | undefined)[] = [];
+    const store = new EncryptedEmlStore(
+      {
+        put: (key, body) => blobs.put(key, body),
+        get: (key, opts) => {
+          limits.push(opts?.maxBytes);
+          return blobs.get(key);
+        },
+      },
+      ring,
+    );
+    await store.put(KEY, Buffer.from('noi dung thu nghiem'));
+    await store.get(KEY, { maxBytes: 1_000 });
+    await store.get(KEY);
+    expectSafe(isDeepStrictEqual(limits, [1_000, undefined]), 'sai giới hạn chuyển xuống nơi lưu');
   });
 
   it('T03-07 dữ liệu bị sửa thì get ném EmlStoreError sạch', async () => {

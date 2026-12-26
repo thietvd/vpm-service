@@ -76,6 +76,18 @@ describe('html utilities', () => {
       expect(documentLines(html)).toEqual(['Line 1', 'Line 2', 'Row 1', 'Row 2']);
     });
 
+    it.each([
+      ['a table right after a line', 'Intro<table><tr><td>A</td><td>B</td></tr></table>', 'Intro'],
+      [
+        'a mail that starts with a table',
+        '<TABLE id="x"><tr><TH>A</TH><td>B</td></tr></TABLE>',
+        'A',
+      ],
+      ['a mail inside a layout table', '<table><tr><td>Intro</td><td>B</td></tr></table>', 'Intro'],
+    ])('does not join the cells of a table to the first line: %s', (_name, html, first) => {
+      expect(documentLines(html)[0]).toBe(first);
+    });
+
     it('returns empty array for empty html', () => {
       expect(documentLines('')).toEqual([]);
     });

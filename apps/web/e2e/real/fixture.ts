@@ -82,6 +82,16 @@ export async function readJson<T>(res: Pick<APIResponse, 'json'>, label: string)
 /** Giá trị một ô của sổ Excel. Khai lại kiểu của `apps/api/test/helpers/web-excel.ts`. */
 export type ExcelCell = string | number | boolean | Date | null;
 
+/** Khai lại hai kiểu của `apps/api/test/helpers/seed-emails.ts`. `files`: tên tệp ở `docs/test-emails/emails`. */
+export interface SeedEmailsInput {
+  files: string[];
+  equipment: { terminal_no: string; station_id: number }[];
+}
+export interface SeedEmailsResult {
+  customer_id: number;
+  emails: { file: string; id: number }[];
+}
+
 type ServerIpcMessage =
   | { type: 'booted' }
   | { type: 'boot_error'; message: string }
@@ -89,6 +99,7 @@ type ServerIpcMessage =
   | { id: number; type: 'ok' }
   | { id: number; type: 'workbook'; file: Uint8Array }
   | { id: number; type: 'rows'; rows: ExcelCell[][] }
+  | ({ id: number; type: 'seededEmails' } & SeedEmailsResult)
   | { id: number; type: 'error'; message: string };
 
 interface ResetResult {
@@ -102,6 +113,7 @@ interface RealApiController {
   setLoginRateLimit(limit: number): Promise<void>;
   makeWorkbook(rows: ExcelCell[][]): Promise<Buffer>;
   readWorkbook(file: Buffer): Promise<ExcelCell[][]>;
+  seedEmails(input: SeedEmailsInput): Promise<SeedEmailsResult>;
   shutdown(): Promise<void>;
   isExited(): boolean;
   onUnexpectedExit(cb: () => void): void;
@@ -146,6 +158,8 @@ interface RealTestFixtures {
   setLoginRateLimit: (limit: number) => Promise<void>;
   makeWorkbook: (rows: ExcelCell[][]) => Promise<Buffer>;
   readWorkbook: (file: Buffer) => Promise<ExcelCell[][]>;
+  /** Đưa thư mẫu qua bộ đọc thư thật. Gửi lại tệp đã có thì trả `id` cũ. */
+  seedEmails: (input: SeedEmailsInput) => Promise<SeedEmailsResult>;
 }
 
 function buildCleanEnv(overrides: Record<string, string>): NodeJS.ProcessEnv {
@@ -381,6 +395,13 @@ async function startRealApiProcess(apiRoot: string): Promise<RealApiController> 
         throw new Error(`Unexpected web-server reply to readWorkbook: ${reply.type}`);
       }
       return reply.rows;
+    },
+    async seedEmails({ files, equipment }: SeedEmailsInput): Promise<SeedEmailsResult> {
+      const reply = await sendRequest({ type: 'seedEmails', files, equipment });
+      if (reply.type !== 'seededEmails') {
+        throw new Error(`Unexpected web-server reply to seedEmails: ${reply.type}`);
+      }
+      return { customer_id: reply.customer_id, emails: reply.emails };
     },
     async shutdown(): Promise<void> {
       if (child.connected && child.exitCode === null) {
@@ -975,6 +996,13 @@ export const test = base.extend<RealTestFixtures, RealWorkerFixtures>({
     await provide((file) => {
       _realServers.assertAlive();
       return _realServers.api.readWorkbook(file);
+    });
+  },
+
+  seedEmails: async ({ _realServers }, provide) => {
+    await provide((input) => {
+      _realServers.assertAlive();
+      return _realServers.api.seedEmails(input);
     });
   },
 });

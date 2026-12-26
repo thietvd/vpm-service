@@ -59,6 +59,7 @@ function collectDirectCells(row: DomElement): DomElement[] {
   return cells;
 }
 
+/** Without the tables inside the cell: `extractTables` returns each of them on its own. */
 function extractCellText(cell: DomElement): string {
   let out = '';
 
@@ -72,7 +73,7 @@ function extractCellText(cell: DomElement): string {
         continue;
       }
       const tag = getName(node).toLowerCase();
-      if (tag === 'style' || tag === 'script') {
+      if (tag === 'style' || tag === 'script' || tag === 'table') {
         continue;
       }
       if (tag === 'br') {
@@ -121,7 +122,11 @@ export function documentLines(html: string): string[] {
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
 
-  const withLineBreaks = withoutBlocks.replace(/<br\s*\/?>|<\/(?:p|div|tr)\s*>/gi, '\n');
+  // Also at each table and cell: the first line becomes the intro, which must not take in a whole row.
+  const withLineBreaks = withoutBlocks.replace(
+    /<br\s*\/?>|<table\b[^>]*>|<\/(?:p|div|tr|td|th)\s*>/gi,
+    '\n',
+  );
   const withoutTags = withLineBreaks.replace(/<[^>]+>/g, '');
   const decoded = decodeHTML(withoutTags);
 

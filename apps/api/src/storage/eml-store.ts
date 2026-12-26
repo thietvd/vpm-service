@@ -3,15 +3,20 @@ import { decryptBytes, encryptBytes, type DataKeyRing } from '../common/crypto.j
 
 export const EML_STORE = Symbol('EML_STORE');
 
+export interface GetOptions {
+  /** Cỡ tối đa của bản đang lưu (đã mã hóa). Quá cỡ thì ném lỗi trước khi đọc thân. */
+  maxBytes?: number;
+}
+
 /** Tự mã hóa khi ghi, giải mã khi đọc. */
 export interface EmlStore {
   put(key: string, eml: Buffer): Promise<void>;
-  get(key: string): Promise<Buffer>;
+  get(key: string, opts?: GetOptions): Promise<Buffer>;
 }
 
 export interface BlobStore {
   put(key: string, body: Buffer): Promise<void>;
-  get(key: string): Promise<Buffer>;
+  get(key: string, opts?: GetOptions): Promise<Buffer>;
 }
 
 /** Thông báo cố định: không kèm lỗi gốc, đường dẫn, URL, bucket hay khóa. */
@@ -36,9 +41,9 @@ export class EncryptedEmlStore implements EmlStore {
     }
   }
 
-  async get(key: string): Promise<Buffer> {
+  async get(key: string, opts?: GetOptions): Promise<Buffer> {
     try {
-      return decryptBytes(await this.blobs.get(key), this.ring);
+      return decryptBytes(await this.blobs.get(key, opts), this.ring);
     } catch {
       throw new EmlStoreError('get');
     }

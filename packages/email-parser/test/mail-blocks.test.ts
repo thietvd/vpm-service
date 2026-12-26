@@ -1,0 +1,314 @@
+import { isDeepStrictEqual } from 'node:util';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { expectSafe } from '../../../apps/web/e2e/helpers-core.js';
+import { TPBANK_TMS_TEMPLATE } from '../src/config.js';
+import { mailBlocks, textBlocks, type MailBlock } from '../src/mail-blocks.js';
+import { readEmlBody } from '../src/read-eml-body.js';
+import { loadSamples } from './load-samples.js';
+
+const COLUMNS = Object.values(TPBANK_TMS_TEMPLATE.fields).map(({ column }) => column);
+const MAX_CHARS = 200_000;
+
+const tableOf = (...rows: string[][]) =>
+  `<table>${rows
+    .map((cells) => `<tr>${cells.map((cell) => `<td>${cell}</td>`).join('')}</tr>`)
+    .join('')}</table>`;
+const FIELD_HEADER = ['ATM ID', 'Step', 'Tower'];
+/** `500000` stands for an amount of money, which must never come out. */
+const MONEY = tableOf(['DENOM', 'AMT', 'COUNTER'], ['500000', '99', '1']);
+
+const read = (html: string) => mailBlocks(html, COLUMNS);
+const showsMoney = (html: string) => JSON.stringify(read(html)).includes('500000');
+const textOf = (blocks: readonly MailBlock[]) =>
+  blocks.flatMap((block) =>
+    block.kind === 'text' ? block.lines : block.kind === 'table' ? block.rows.flat() : [],
+  );
+/** One line whose start, middle and end differ, so a wrong part of it cannot pass as the right one. */
+const markedText = (length: number) => {
+  const half = Math.floor(length / 2);
+  return `START${'a'.repeat(half - 5)}MIDDLE${'b'.repeat(length - half - 9)}END`;
+};
+/** Compares without printing:a block of a mail must not be in the output of a failed test. */
+const expectBlocks = (html: string, blocks: MailBlock[], truncated = false) =>
+  expectSafe(isDeepStrictEqual(read(html), { blocks, truncated }), 'the blocks are different');
+
+describe('T02-08 mailBlocks on the 70 sample mails', { timeout: 60_000 }, () => {
+  let results: ReturnType<typeof mailBlocks>[];
+
+  beforeAll(async () => {
+    results = [];
+    for (const { raw } of loadSamples()) {
+      results.push(read((await readEmlBody(raw)).html));
+    }
+  });
+
+  it('shows 106 tables and hides 114', () => {
+    const count = (kind: MailBlock['kind']) =>
+      results.flatMap(({ blocks }) => blocks).filter((block) => block.kind === kind).length;
+    const cut = results.filter(({ truncated }) => truncated).length;
+    expect([results.length, count('table'), count('hidden_table'), cut]).toEqual([70, 106, 114, 0]);
+  });
+
+  it.each(['TOTAL CASH', 'DENOM', 'COUNTER', 'Card Name'])('never shows "%s"', (word) => {
+    const found = results.filter(({ blocks }) =>
+      textOf(blocks).some((text) => text.toLowerCase().includes(word.toLowerCase())),
+    );
+    expect(found.length).toBe(0);
+  });
+});
+
+describe('T02-09 what never comes out of a mail', () => {
+  it('a money table inside a cell of the table of fields', () => {
+    expect(COLUMNS.length).toBe(9);
+    const cells = COLUMNS.map((_column, i) => `value ${i}`);
+    const html = tableOf(
+      COLUMNS,
+      cells.map((cell, i) => (COLUMNS[i] === 'Problem' ? `${cell}${MONEY}` : cell)),
+    );
+    expectSafe(!showsMoney(html), 'the money table is shown');
+    expectBlocks(html, [
+      { kind: 'table', rows: [COLUMNS, cells] },
+      { kind: 'hidden_table', row_count: 2 },
+    ]);
+  });
+
+  it.each([
+    ['List Events, 5 levels', ['List Events'], 5],
+    ['three known columns, 5 levels', FIELD_HEADER, 5],
+    ['List Events, the default levels', ['List Events'], undefined],
+    ['three known columns, the default levels', FIELD_HEADER, undefined],
+  ])('a money table whose unknown column is nested too deeply: %s', (_name, names, depth) => {
+    const levels = (depth ?? 200) + 1;
+    const deep = `${'<div>'.repeat(levels)}DENOM${'</div>'.repeat(levels)}`;
+    const html = `<p>First</p>${tableOf([...names, deep], ['500000', '500000', '500000', '500000'])}<p>Last</p>`;
+    const { blocks, truncated } = mailBlocks(
+      html,
+      COLUMNS,
+      depth === undefined
+        ? undefined
+        : { blocks: 200, rows: 200, chars: MAX_CHARS, depth, input: 1_000_000 },
+    );
+    expectSafe(!JSON.stringify(blocks).includes('500000'), 'the money is shown');
+    expectSafe(!textOf(blocks).includes('Last'), 'something after the cut is shown');
+    expect([blocks[0]?.kind, truncated]).toEqual(['text', true]);
+  });
+
+  it.each([
+    [
+      'a money table with one known column',
+      tableOf(['Step', 'DENOM', 'AMT'], ['1', '500000', '9']),
+    ],
+    [
+      'a money table under a repeated "Status"',
+      tableOf(['Status', 'Status', 'Status'], ['1', '500000', '9']),
+    ],
+    ['a table with only two known columns', tableOf(['Step', 'Tower'], ['500000', '9'])],
+    [
+      'a <template> header between table and tr',
+      `<table><template><tr><td>ATM ID</td><td>Step</td><td>Tower</td></tr></template><tr><td>DENOM</td><td>500000</td><td>99</td></tr></table>`,
+    ],
+    [
+      'a <noscript> header between table and tr',
+      `<table><noscript><tr><td>List Events</td></tr></noscript><tr><td>500000</td></tr></table>`,
+    ],
+    [
+      'a <template> header between tr and td',
+      `<table><tr><template><td>List Events</td></template></tr><tr><td>500000</td></tr></table>`,
+    ],
+    [
+      'a <noscript> header between tr and td',
+      `<table><tr><noscript><td>List Events</td></noscript></tr><tr><td>500000</td></tr></table>`,
+    ],
+    [
+      'a <template> header inside a cell',
+      `<table><tr><td><template>List Events</template></td></tr><tr><td>500000</td></tr></table>`,
+    ],
+  ])('%s', (_name, html) => {
+    const { blocks } = read(html);
+    expect(blocks.map(({ kind }) => kind)).toEqual(['hidden_table']);
+    expectSafe(!showsMoney(html), 'the money table is shown');
+  });
+
+  it('scripts, attributes and addresses of links', () => {
+    expectBlocks(
+      '<head><title>H1</title></head><p onclick="E1">a<script>E2</script><style>E3</style> <img src="x" onerror="E4"><a href="https://example.com/E5">b</a></p><svg><text>E6</text></svg>',
+      [{ kind: 'text', lines: ['a b'] }],
+    );
+  });
+});
+
+describe('T02-10 limits', () => {
+  it('200 blocks', () => {
+    const { blocks, truncated } = read('<p>x</p><table><tr><td>a</td></tr></table>'.repeat(150));
+    expect([blocks.length, truncated]).toEqual([200, true]);
+  });
+
+  it('200 blocks when the next one is a table of fields or a text', () => {
+    const full = '<table><tr><td>a</td></tr></table>'.repeat(200);
+    const kindsAfter = (html: string) => {
+      const { blocks, truncated } = read(full + html);
+      return [blocks.length, blocks.at(-1)?.kind, truncated];
+    };
+    expect(kindsAfter('')).toEqual([200, 'hidden_table', false]);
+    expect(kindsAfter(tableOf(FIELD_HEADER))).toEqual([200, 'hidden_table', true]);
+    expect(kindsAfter('<p>x</p>')).toEqual([200, 'hidden_table', true]);
+  });
+
+  it('200 rows of one table; what follows is still shown', () => {
+    const rows = Array.from({ length: 200 }, () => ['1', '2', '3']);
+    const { blocks, truncated } = read(`${tableOf(FIELD_HEADER, ...rows)}<p>after</p>`);
+    expect(
+      blocks.map((block) => (block.kind === 'table' ? block.rows.length : block.kind)),
+    ).toEqual([200, 'text']);
+    expect(truncated).toBe(true);
+  });
+
+  it('the first 200 000 characters of one line', () => {
+    const line = markedText(MAX_CHARS + 1);
+    expectBlocks(`<p>${line}</p>`, [{ kind: 'text', lines: [line.slice(0, MAX_CHARS)] }], true);
+  });
+
+  it('nothing follows the block that was cut', () => {
+    const line = markedText(MAX_CHARS);
+    expectBlocks(
+      `<p>First</p><p>${line}</p><p>Last</p>${MONEY}`,
+      [{ kind: 'text', lines: ['First', line.slice(0, MAX_CHARS - 5)] }],
+      true,
+    );
+  });
+
+  it('the cells of a table count as well', () => {
+    const [first, second] = [markedText(150_000), markedText(150_000)];
+    const kept = MAX_CHARS - FIELD_HEADER.join('').length - first.length;
+    expectBlocks(
+      `${tableOf(FIELD_HEADER, [first, second, 'c'], ['Last', 'x', 'y'])}<p>Last</p>`,
+      [{ kind: 'table', rows: [FIELD_HEADER, [first, second.slice(0, kept), '']] }],
+      true,
+    );
+  });
+
+  describe('exactly the limit of 200 000 characters', () => {
+    const line = markedText(MAX_CHARS);
+    const text: MailBlock = { kind: 'text', lines: [line] };
+
+    it('are whole when nothing follows', () => {
+      expectBlocks(`<p>${line}</p><p> </p><table></table>`, [text]);
+    });
+
+    it.each([
+      ['a text', '<p>b</p>'],
+      ['a table of fields', tableOf(FIELD_HEADER)],
+      ['a table without any text', tableOf([''])],
+      ['a hidden table', MONEY],
+      ['a table nested in one without rows', `<table>${MONEY}</table>`],
+    ])('are cut when %s follows', (_name, html) => {
+      expectBlocks(`<p>${line}</p>${html}`, [text], true);
+    });
+
+    const last = line.slice(FIELD_HEADER.join('').length);
+    const table = (...cells: string[]): MailBlock => ({
+      kind: 'table',
+      rows: [FIELD_HEADER, [last, ...cells]],
+    });
+
+    it('in a table are whole when its row ends there', () => {
+      expectBlocks(tableOf(FIELD_HEADER, [last, '', '']), [table('', '')]);
+    });
+
+    it.each([
+      ['another row', tableOf(FIELD_HEADER, [last], ['', ''])],
+      ['a nested table', tableOf(FIELD_HEADER, [`${last}${MONEY}`])],
+      ['a hidden table', `${tableOf(FIELD_HEADER, [last])}${MONEY}`],
+    ])('in a table are cut when %s follows', (_name, html) => {
+      expectBlocks(html, [table()], true);
+    });
+  });
+
+  it('1 000 000 characters of HTML', () => {
+    // Eight characters each, so the cut falls between two tags.
+    const { blocks, truncated } = read(`${'<p></p> '.repeat(175_000)}<p>Last</p>`);
+    expect([blocks.length, truncated]).toEqual([0, true]);
+  });
+
+  it.each([
+    ['50 000 nested div', '<div>'.repeat(50_000)],
+    ['5 000 nested tables', '<table><tr><td>'.repeat(5_000)],
+  ])('%s', (_name, open) => {
+    const { blocks, truncated } = read(`<p>First</p>${open}x`);
+    expect([blocks[0]?.kind, blocks.length <= 200, truncated]).toEqual(['text', true, true]);
+  });
+
+  it('closing tags that match nothing do not take the processor', () => {
+    const html = '<b>'.repeat(125_000) + '</i>'.repeat(125_000);
+    const start = performance.now();
+    const { truncated } = read(html);
+    expect(performance.now() - start).toBeLessThan(2_000);
+    expect(truncated).toBe(true);
+  });
+
+  it('a text, a tag and an entity across two of the pieces that are parsed', () => {
+    // The pieces have 16 384 characters; each case puts the cut at another place.
+    for (let shift = 0; shift < 20; shift += 1) {
+      const before = 'a'.repeat(16_384 - 14 + shift);
+      expectBlocks(`${before}b &amp; c<br>d<p>e</p>`, [
+        { kind: 'text', lines: [`${before}b & c`, 'd', 'e'] },
+      ]);
+    }
+  });
+});
+
+describe('small rules of mailBlocks', () => {
+  it('joins white space, breaks lines at br and block elements, drops empty lines', () => {
+    expectBlocks('a<div> b\n\t c&nbsp;<br><br>d</div>e<p></p><span>f</span>g', [
+      { kind: 'text', lines: ['a', 'b c', 'd', 'e', 'fg'] },
+    ]);
+    expectBlocks(tableOf(FIELD_HEADER, ['a<div>b</div>c<br>d', '', ' e  f ']), [
+      { kind: 'table', rows: [FIELD_HEADER, ['a\nb\nc\nd', '', 'e f']] },
+    ]);
+  });
+
+  it('compares column names without case and extra spaces; "Status" is allowed', () => {
+    const header = ['atm  id', 'STEP', 'Status', ''];
+    expectBlocks(tableOf(header), [{ kind: 'table', rows: [['atm id', 'STEP', 'Status', '']] }]);
+  });
+
+  it('keeps the order: text, table, tables nested in it, text; no block for a table without rows', () => {
+    expectBlocks(
+      `before${tableOf([`List Events${tableOf(['x'])}${tableOf(FIELD_HEADER)}`])}<table></table>after`,
+      [
+        { kind: 'text', lines: ['before'] },
+        { kind: 'table', rows: [['List Events']] },
+        { kind: 'hidden_table', row_count: 1 },
+        { kind: 'table', rows: [FIELD_HEADER] },
+        { kind: 'text', lines: ['after'] },
+      ],
+    );
+  });
+});
+
+describe('T02-14 textBlocks', () => {
+  it('gives one block with every line', () => {
+    expectSafe(
+      isDeepStrictEqual(textBlocks('Dear  all\r\n\r\n line 2 \nline 3'), {
+        blocks: [{ kind: 'text', lines: ['Dear all', 'line 2', 'line 3'] }],
+        truncated: false,
+      }),
+      'the lines are different',
+    );
+  });
+
+  it('gives no block for an empty text', () => {
+    const { blocks, truncated } = textBlocks(' \r\n ');
+    expect([blocks.length, truncated]).toEqual([0, false]);
+  });
+
+  it('T02-10 keeps the first 200 000 characters', () => {
+    const line = markedText(MAX_CHARS + 1);
+    const kept = { kind: 'text', lines: [line.slice(0, MAX_CHARS)] };
+    expectSafe(
+      isDeepStrictEqual(textBlocks(line), { blocks: [kept], truncated: true }),
+      'the text is not the start of the mail',
+    );
+    expect(textBlocks(line.slice(0, MAX_CHARS)).truncated).toBe(false);
+  });
+});
