@@ -960,11 +960,12 @@ describe(
         }
         await boss.stop();
         await complete(steps.at(-1)!);
-        expectSafe((await booted) === null, 'bootstrapWorker must return null');
+        // Before `booted`, which never settles when one more registration is open.
         expectSafe(
           events.join() === steps.join(),
           'nothing may be registered or logged after the shutdown',
         );
+        expectSafe((await booted) === null, 'bootstrapWorker must return null');
       });
     });
 
