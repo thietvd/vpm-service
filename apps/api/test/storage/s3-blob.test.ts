@@ -263,28 +263,6 @@ describe('S3BlobStore', () => {
     },
   );
 
-  // Chỉ kiểm get kết thúc: đường này chỉ còn res.destroy(), Node trên Windows không đảm bảo
-  // phía máy chủ thấy đóng kết nối.
-  it('T03-13 hạn gắn trên thân của get tự dừng được thân, không nhờ hạn của send', async () => {
-    // Kiểu thuộc tính hàm để gọi lại bản gốc với đúng `this`.
-    const prototype = S3Client.prototype as unknown as {
-      send: (this: S3Client, command: unknown) => Promise<unknown>;
-    };
-    const send = prototype.send;
-    vi.spyOn(S3Client.prototype, 'send').mockImplementation(function (
-      this: S3Client,
-      command: unknown,
-    ) {
-      return send.call(this, command);
-    } as never);
-    const { endpoint } = await startTrickleServer();
-    const blobs = new S3BlobStore(configFor(endpoint), totalOnly);
-
-    const outcome = await outcomeWithinLimit(blobs.get(KEY));
-
-    expectSafe(outcome === 'store-error', 'T03-13: hạn trên thân phải dừng được get');
-  }, 15_000);
-
   it.each(['put', 'get'] as const)(
     'T03-13 hạn tổng của %s gồm cả các lần thử lại',
     async (op) => {
@@ -343,8 +321,8 @@ describe('S3BlobStore', () => {
 
     expectSafe(seen.map((req) => req.method).join() === 'PUT,GET', 'sai yêu cầu tới máy chủ');
     expectSafe(
-      timeout.mock.calls.map(([ms]) => ms).join() === '120000,120000,121000',
-      'hạn tổng mặc định phải là 120 giây, lớp dự phòng trên thân của get là 121 giây',
+      timeout.mock.calls.map(([ms]) => ms).join() === '120000,120000',
+      'hạn tổng mặc định phải là 120 giây',
     );
   });
 });

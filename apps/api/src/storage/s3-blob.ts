@@ -1,4 +1,3 @@
-import { addAbortSignal, type Readable } from 'node:stream';
 import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import type { Env } from '../config/env.js';
 import { EmlStoreError, type BlobStore } from './eml-store.js';
@@ -16,9 +15,6 @@ const CONNECTION_TIMEOUT_MS = 5_000;
 const REQUEST_TIMEOUT_MS = 30_000;
 const SOCKET_TIMEOUT_MS = 30_000;
 const TOTAL_TIMEOUT_MS = 120_000;
-// Hạn trên thân là lớp dự phòng, nổ sau hạn của send. Nếu nổ cùng lúc, res.destroy() chen vào
-// req.destroy() và (Node 24 trên Windows) thường không đóng được kết nối phía máy chủ.
-const BODY_DEADLINE_GRACE_MS = 1_000;
 const MAX_ATTEMPTS = 3;
 
 export class S3BlobStore implements BlobStore {
@@ -64,16 +60,12 @@ export class S3BlobStore implements BlobStore {
 
   async get(key: string): Promise<Buffer> {
     try {
-      // Một hạn tổng cho cả các lần thử lại và việc đọc thân phản hồi.
-      const abortSignal = AbortSignal.timeout(this.totalTimeoutMs);
-      const bodySignal = AbortSignal.timeout(this.totalTimeoutMs + BODY_DEADLINE_GRACE_MS);
       const output = await this.client.send(
         new GetObjectCommand({ Bucket: this.bucket, Key: key }),
-        { abortSignal },
+        // Hạn tổng gồm cả các lần thử lại và việc đọc thân phản hồi.
+        { abortSignal: AbortSignal.timeout(this.totalTimeoutMs) },
       );
-      const body = output.Body!;
-      addAbortSignal(bodySignal, body as Readable);
-      return Buffer.from(await body.transformToByteArray());
+      return Buffer.from(await output.Body!.transformToByteArray());
     } catch {
       throw new EmlStoreError('get');
     }
