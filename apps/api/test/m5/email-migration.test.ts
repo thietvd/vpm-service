@@ -1,9 +1,9 @@
 import { rm } from 'node:fs/promises';
 import { sql } from 'drizzle-orm';
+import request from 'supertest';
 import { afterEach, describe, expect, it } from 'vitest';
 import { testSender } from '../../../../packages/shared/test/fixtures/email-template.js';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
-import { resolveMigrationsDir } from '../../src/config/env.js';
 import type { Db } from '../../src/db/client.js';
 import { extractRows, getPgError } from '../../src/db/pg-utils.js';
 import {
@@ -11,6 +11,10 @@ import {
   createIsolatedDb,
   type RawTestDb,
 } from '../helpers/migration-db.js';
+import { assignRolesToUser } from '../helpers/rbac.js';
+import { createTestApp } from '../helpers/test-app.js';
+import { insertTestUser, type InsertedTestUser } from '../helpers/test-user.js';
+import { awaitSensitiveRequest, loginFresh } from '../helpers/writer-verification.js';
 
 async function pgErrorCodeOf(run: () => Promise<unknown>): Promise<string> {
   try {
@@ -111,16 +115,20 @@ describe('Migration 0016: email tables (#203)', { timeout: 60_000 }, () => {
   });
 });
 
+type OldMail = [name: string, state: string, reason: string | null];
+
 /** One mail per kind of result that `0016` allows and the first release writes. */
-async function insertOldMails(db: Db): Promise<void> {
+const OLD_MAILS: OldMail[] = [
+  ['waiting', 'MOI', null],
+  ['skipped', 'BO_QUA', 'RE_FW'],
+  ['queued', 'HANG_DOI_TAY', 'KHONG_TIM_THAY_THIET_BI'],
+  ['done', 'DA_PHAN_TICH', null],
+];
+
+async function insertOldMails(db: Db, mails: readonly OldMail[]): Promise<void> {
   const at = new Date('2026-12-02T03:00:00.000Z');
   const code = await pgErrorCodeOf(async () => {
-    for (const [name, state, reason] of [
-      ['waiting', 'MOI', null],
-      ['skipped', 'BO_QUA', 'RE_FW'],
-      ['queued', 'HANG_DOI_TAY', 'KHONG_TIM_THAY_THIET_BI'],
-      ['done', 'DA_PHAN_TICH', null],
-    ]) {
+    for (const [name, state, reason] of mails) {
       await db.execute(sql`
         INSERT INTO "email_message" (
           "gmail_message_id", "sender", "subject", "received_at", "state", "reason",
@@ -171,6 +179,63 @@ async function emailGrants(db: Db): Promise<string[]> {
   return rows.map((r) => r.grant);
 }
 
+type RoleRow = {
+  code: string;
+  version: number;
+  updated_at: string;
+  /** The other columns, serialized by PostgreSQL. */
+  rest: string;
+};
+
+async function roleRows(db: Db): Promise<RoleRow[]> {
+  return extractRows<RoleRow>(
+    await db.execute(sql`
+      SELECT code, version, updated_at::text AS updated_at,
+        (to_jsonb(r) - '{version,updated_at}'::text[])::text AS rest
+      FROM "role" r ORDER BY code
+    `),
+  );
+}
+
+async function mailColumns(db: Db): Promise<string[]> {
+  const rows = extractRows<{ name: string }>(
+    await db.execute(sql`
+      SELECT column_name AS name FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'email_message'
+      ORDER BY ordinal_position
+    `),
+  );
+  return rows.map((r) => r.name);
+}
+
+const ROLE_CODES = ['ADMIN', 'COORD', 'TEAM_LEAD', 'ENG'];
+
+/** The email permissions that `GET /me` gives to a user of each role. */
+async function emailPermissionsOfMe(
+  db: Db,
+  users: ReadonlyMap<string, InsertedTestUser>,
+): Promise<Record<string, string[]>> {
+  // The caller owns the database and closes it.
+  const testApp = await createTestApp({ testDb: { db, close: async () => {} } });
+  try {
+    const server = testApp.app.getHttpServer();
+    const seen: Record<string, string[]> = {};
+    for (const [role, user] of users) {
+      const { cookie } = await loginFresh(db, server, user.username, user.password);
+      const res = await awaitSensitiveRequest(
+        'GET /me',
+        request(server).get('/api/v1/me').set('Cookie', cookie),
+      );
+      expect(res.status).toBe(200);
+      const { permissions } = res.body as { permissions: string[] };
+      seen[role] = permissions.filter((permission) => permission.startsWith('email'));
+    }
+    return seen;
+  } finally {
+    await testApp.close();
+  }
+}
+
 describe(
   'Migrations 0017 and 0018: manual queue and its permission (#228)',
   {
@@ -201,10 +266,19 @@ describe(
     it('#228 T01-02: upgrades a database with data from 0016 and grants email.handle to COORD', async () => {
       const isolated = await openAt(16);
       await insertOldData(isolated.handle.db);
-      await insertOldMails(isolated.handle.db);
+      await insertOldMails(isolated.handle.db, OLD_MAILS);
+      const users = new Map<string, InsertedTestUser>();
+      for (const role of ROLE_CODES) {
+        const user = await insertTestUser(isolated.handle.db, {
+          username: `upgrade.${role.toLowerCase()}`,
+        });
+        await assignRolesToUser(isolated.handle.db, user.id, [role]);
+        users.set(role, user);
+      }
       const tables = await publicTables(isolated.handle.db);
       const before = await dumpTables(isolated.handle.db, tables);
       const mailsBefore = await dumpOldMailColumns(isolated.handle.db);
+      const rolesBefore = await roleRows(isolated.handle.db);
       expect(await emailGrants(isolated.handle.db)).toEqual([]);
 
       const targetDir = await buildMigrationsDirThrough(18);
@@ -215,8 +289,22 @@ describe(
       const after = await dumpTables(upgraded.db, tables);
       expect(tables.filter((table) => after.get(table) !== before.get(table))).toEqual([
         'email_message',
+        'role',
         'role_permission',
       ]);
+      // A new permission is a change of the role: COORD moves by one version, the others stay.
+      const rolesAfter = await roleRows(upgraded.db);
+      const coordOf = (rows: RoleRow[]) => rows.find((row) => row.code === 'COORD')!;
+      const coord = coordOf(rolesAfter);
+      expect(coord.version).toBe(coordOf(rolesBefore).version + 1);
+      expect(coord.updated_at === coordOf(rolesBefore).updated_at).toBe(false);
+      expect(rolesAfter).toEqual(
+        rolesBefore.map((row) =>
+          row.code === 'COORD'
+            ? { ...row, version: coord.version, updated_at: coord.updated_at }
+            : row,
+        ),
+      );
       expectSafe(
         (await dumpOldMailColumns(upgraded.db)) === mailsBefore,
         'The migration must not change the old columns of a mail',
@@ -232,21 +320,54 @@ describe(
       );
       expect(mails).toEqual(Array.from({ length: 4 }, () => ({ version: 1, empty: true })));
 
-      // ENG and TEAM_LEAD get nothing. ADMIN needs no row; `GET /me` is in email-visibility.
+      // ENG and TEAM_LEAD get nothing. ADMIN has every permission without a row.
       expect(await emailGrants(upgraded.db)).toEqual(['COORD email.handle']);
+      expect(await emailPermissionsOfMe(upgraded.db, users)).toEqual({
+        ADMIN: ['email.handle', 'email_template.manage'],
+        COORD: ['email.handle'],
+        TEAM_LEAD: [],
+        ENG: [],
+      });
     });
 
-    it('#228 T01-03: keeps one grant when COORD already has email.handle', async () => {
+    it('#228 T01-02b: refuses the whole upgrade when 0016 holds a mail refused by a person', async () => {
+      // No release before 0017 writes this reason, so there is no note or time to fill in.
+      const isolated = await openAt(16);
+      await insertOldData(isolated.handle.db);
+      await insertOldMails(isolated.handle.db, [['refused', 'BO_QUA', 'TU_CHOI_THU_CONG']]);
+      const tables = await publicTables(isolated.handle.db);
+      const before = await dumpTables(isolated.handle.db, tables);
+      const columnsBefore = await mailColumns(isolated.handle.db);
+
+      const targetDir = await buildMigrationsDirThrough(18);
+      tempDirs.push(targetDir);
+      const upgraded = await isolated.reopenWithMigrations(targetDir);
+      expect(await pgErrorCodeOf(() => upgraded.migrate())).toBe('23514');
+
+      expect(await mailColumns(upgraded.db)).toEqual(columnsBefore);
+      expect(await publicTables(upgraded.db)).toEqual(tables);
+      const after = await dumpTables(upgraded.db, tables);
+      expect(tables.filter((table) => after.get(table) !== before.get(table))).toEqual([]);
+    });
+
+    it('#228 T01-03: changes nothing when COORD already has email.handle', async () => {
       const isolated = await openAt(17);
       const at = new Date('2026-12-03T03:00:00.000Z');
       await isolated.handle.db.execute(sql`
       INSERT INTO "role_permission" ("role_id", "permission", "created_at", "updated_at")
       SELECT id, 'email.handle', ${at}, ${at} FROM "role" WHERE code = 'COORD'
     `);
+      const tables = ['role', 'role_permission'];
+      const before = await dumpTables(isolated.handle.db, tables);
 
-      const upgraded = await isolated.reopenWithMigrations(resolveMigrationsDir());
+      const targetDir = await buildMigrationsDirThrough(18);
+      tempDirs.push(targetDir);
+      const upgraded = await isolated.reopenWithMigrations(targetDir);
       expect(await pgErrorCodeOf(() => upgraded.migrate())).toBe('no error');
       expect(await emailGrants(upgraded.db)).toEqual(['COORD email.handle']);
+      // The grant given by hand and the version of COORD stay.
+      const after = await dumpTables(upgraded.db, tables);
+      expect(tables.filter((table) => after.get(table) !== before.get(table))).toEqual([]);
     });
   },
 );
