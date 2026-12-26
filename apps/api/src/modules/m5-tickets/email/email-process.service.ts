@@ -42,7 +42,12 @@ import {
   toStoredRepeat,
   type ParsedEmailV1,
 } from './parsed-email.js';
-import { emailMessages, type EmailMessageRow, type EmailTemplateRow } from './schema.js';
+import {
+  emailMessages,
+  emailTemplates,
+  type EmailMessageRow,
+  type EmailTemplateRow,
+} from './schema.js';
 
 type ProcessErrorCode = Extract<
   EmailLastError,
@@ -169,17 +174,27 @@ export class EmailProcessService {
     });
   }
 
-  /** Queues the stored mails of one template received in `[from, to)`. Returns the number of jobs. */
+  /**
+   * Queues the stored mails of one template received in `[from, to)`, until the template turns `OFF`.
+   * Returns the number of jobs.
+   */
   async reprocess(range: { templateId: number; from: Date; to: Date }): Promise<number> {
     return this.withSafeErrors(null, async () => {
       const template = await this.templates.getById(range.templateId);
-      if (template === null || template.mode === 'OFF') {
+      if (template === null) {
         return 0;
       }
       let queued = 0;
       let lastId = 0;
       for (;;) {
-        const ids = await this.db.transaction((tx) => this.queueBatch(tx, range, lastId));
+        const ids = await this.db.transaction(async (tx) => {
+          // The same single lock as `setMode` and `ingest`: no mail stored after `OFF` gets a job.
+          await this.lockCustomer(tx, template.customer_id);
+          const current = await this.templates.getById(range.templateId, tx);
+          return current === null || current.mode === 'OFF'
+            ? []
+            : this.queueBatch(tx, range, lastId);
+        });
         queued += ids.length;
         lastId = ids.at(-1) ?? lastId;
         if (ids.length < REPROCESS_BATCH_SIZE) {
@@ -350,15 +365,11 @@ export class EmailProcessService {
         // `saveOwn` has just reset the warning of this mail, so it is always computed again.
         id !== mail.id && isDeepStrictEqual(before, after) ? [] : [before, after],
       );
-      for (const point of points) {
-        if (point !== null) {
-          await this.refreshRepeats(
-            tx,
-            customerId,
-            point,
-            template.options.repeat_window_hours,
-            now,
-          );
+      const changed = points.filter((point) => point !== null);
+      if (changed.length > 0) {
+        const reach = await this.widestWindow(tx, customerId, template);
+        for (const point of changed) {
+          await this.refreshRepeats(tx, customerId, point, reach, now);
         }
       }
       return true;
@@ -536,12 +547,27 @@ export class EmailProcessService {
     return changes;
   }
 
-  /** Computes the repeat warning of every mail of one device within one window of `around` (D20). */
+  /** The widest repeat window, in hours, of the templates of one customer. */
+  private async widestWindow(tx: Db, customerId: number, own: EmailTemplateRow): Promise<number> {
+    const rows = await tx
+      .select({ options: emailTemplates.options })
+      .from(emailTemplates)
+      .where(eq(emailTemplates.customer_id, customerId));
+    return Math.max(
+      own.options.repeat_window_hours,
+      ...rows.map(({ options }) => options.repeat_window_hours),
+    );
+  }
+
+  /**
+   * Computes the repeat warning (D20) of every mail of one device that `around` can affect. Each mail
+   * uses the window of its own template, so `reach` must be the widest window of the customer.
+   */
   private async refreshRepeats(
     tx: Db,
     customerId: number,
     around: RepeatPoint,
-    windowHours: number,
+    reach: number,
     now: Date,
   ): Promise<void> {
     const near = (hours: number) => {
@@ -550,28 +576,33 @@ export class EmailProcessService {
       return sql`${emailMessages.fault_start_time} BETWEEN ${start} - ${margin} AND ${start} + ${margin}`;
     };
     const loaded = await tx
-      .select({ mail: emailMessages, affected: sql<boolean>`${near(windowHours)}` })
+      .select({
+        mail: emailMessages,
+        options: emailTemplates.options,
+        affected: sql<boolean>`${near(reach)}`,
+      })
       .from(emailMessages)
+      .innerJoin(emailTemplates, eq(emailMessages.template_id, emailTemplates.id))
       .where(
         and(
           eq(emailMessages.customer_id, customerId),
           eq(emailMessages.equipment_id, around.equipmentId),
           eq(emailMessages.lifecycle, 'TAO_MOI'),
           eq(emailMessages.state, 'DA_PHAN_TICH'),
-          // Two windows: a mail one window away compares with mails one more window away.
-          near(2 * windowHours),
+          // Twice as far: a mail at the edge compares with mails one more window away.
+          near(2 * reach),
         ),
       );
     loaded.sort((a, b) => byArrival(a.mail, b.mail));
 
     const earlier: RepeatPoint[] = [];
-    for (const { mail, affected } of loaded) {
+    for (const { mail, options, affected } of loaded) {
       const point = repeatPointOf(mail);
       if (point === null || mail.parsed === null) {
         continue;
       }
       if (affected) {
-        const repeat = toStoredRepeat(checkRepeat(point, earlier, windowHours));
+        const repeat = toStoredRepeat(checkRepeat(point, earlier, options.repeat_window_hours));
         if (!isDeepStrictEqual(repeat, mail.parsed.repeat)) {
           await tx
             .update(emailMessages)

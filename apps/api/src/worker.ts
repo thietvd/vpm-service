@@ -252,6 +252,9 @@ export async function bootstrapWorker(
 
     const emails = app.get(EmailProcessService);
     await boss.work(QUEUES.EMAIL_PROCESS, ({ email_id }) => emails.process(email_id));
+    if (boss.stopSignal.aborted) {
+      return null;
+    }
     await boss.work(QUEUES.EMAIL_PROCESS_DEAD, ({ email_id }) => emails.markExhausted(email_id));
     if (boss.stopSignal.aborted) {
       return null;

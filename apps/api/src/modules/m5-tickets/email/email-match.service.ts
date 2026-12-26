@@ -1,10 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import { normalizePhone, primaryContact, type MatchReason } from '@vpm/email-parser';
-import type {
-  ContactDto,
-  EquipmentLookupResponse,
-  LookupItem,
-  TicketWarningFlag,
+import {
+  normalizeText,
+  type ContactDto,
+  type EquipmentLookupResponse,
+  type LookupItem,
+  type TicketWarningFlag,
 } from '@vpm/shared';
 import type { Db } from '../../../db/client.js';
 import { EquipmentLookupService } from '../../m3-equipment/equipment-lookup.service.js';
@@ -34,13 +35,28 @@ function matchedDevice(
   return item.customer.id === customerId ? { item } : { reason: 'KHAC_KHACH_HANG' };
 }
 
-/** D59: the first person by `id` who has a valid number. */
-function directoryContact(contacts: readonly ContactDto[]): Enrichment['contact'] {
-  for (const person of [...contacts].sort((a, b) => a.id - b.id)) {
+function chosenContact(
+  source: 'EMAIL' | 'DANH_BA',
+  name: string,
+  phone: string,
+): NonNullable<Enrichment['contact']> {
+  return { source, name: normalizeText(name) ?? '', phone };
+}
+
+/**
+ * D59: the first person by `id` who has a valid number. Only people of this customer: the device can
+ * move to another customer, with other contacts, after `lookup` has read it.
+ */
+function directoryContact(
+  contacts: readonly ContactDto[],
+  customerId: number,
+): Enrichment['contact'] {
+  const people = contacts.filter((person) => person.customer_id === customerId);
+  for (const person of people.sort((a, b) => a.id - b.id)) {
     for (const number of [person.mobile_phone, person.office_phone, person.home_phone]) {
       const phone = normalizePhone(number ?? '');
       if (phone !== null) {
-        return { source: 'DANH_BA', name: person.name, phone };
+        return chosenContact('DANH_BA', person.name, phone);
       }
     }
   }
@@ -74,8 +90,8 @@ export class EmailMatchService {
     const fromEmail = primaryContact(input.contacts);
     const contact: Enrichment['contact'] =
       fromEmail !== null && fromEmail.phone !== null
-        ? { source: 'EMAIL', name: fromEmail.name, phone: fromEmail.phone }
-        : directoryContact(profile.contacts);
+        ? chosenContact('EMAIL', fromEmail.name, fromEmail.phone)
+        : directoryContact(profile.contacts, input.customerId);
 
     const flags: [boolean, TicketWarningFlag][] = [
       [found.result === 'KHONG_CON_SU_DUNG', 'MAY_KHONG_CON_SU_DUNG'],

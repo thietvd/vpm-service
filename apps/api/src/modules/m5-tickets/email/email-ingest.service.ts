@@ -13,9 +13,9 @@ import type { EmailLastError } from '@vpm/shared';
 import { and, asc, eq, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import { AppLogger } from '../../../common/mask-pii.js';
 import { ENV, type Env } from '../../../config/env.js';
-import type { Db } from '../../../db/client.js';
+import { sqlStateOf, type Db } from '../../../db/client.js';
 import { DB } from '../../../db/db.module.js';
-import { acquireAdvisoryXactLock, ADVISORY_LOCKS, getPgError } from '../../../db/pg-utils.js';
+import { acquireAdvisoryXactLock, ADVISORY_LOCKS } from '../../../db/pg-utils.js';
 import { JOB_QUEUE, type JobQueue } from '../../../jobs/job-queue.js';
 import { EML_STORE, emlKeyOf, type EmlStore } from '../../../storage/eml-store.js';
 import { EmailTemplateService } from './email-template.service.js';
@@ -70,12 +70,10 @@ type OutcomeValues = Pick<EmailValues, 'state'> &
     Pick<EmailValues, 'reason' | 'eml_path' | 'has_attachment' | 'last_error' | 'processed_at'>
   >;
 
-const SQLSTATE_RE = /^[0-9A-Z]{5}$/;
-
-/** The SQLSTATE of a database error, `UNKNOWN` for any other error or code. */
+/** The SQLSTATE of a PostgreSQL error, also one wrapped by Drizzle; `UNKNOWN` for any other error. */
 export function loggableSqlState(err: unknown): string {
-  const code = getPgError(err)?.code ?? '';
-  return SQLSTATE_RE.test(code) ? code : 'UNKNOWN';
+  const state = sqlStateOf(err);
+  return state === 'UNKNOWN' && err instanceof Error ? sqlStateOf(err.cause) : state;
 }
 
 /** RFC 5322 line limit. The index on this column rejects a value of about 2,700 bytes or more. */
