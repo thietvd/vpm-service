@@ -147,10 +147,11 @@ export interface EmailActionResultDto {
 }
 
 /**
- * PostgreSQL has no year 0. `0001-01-01T00:00+07:00` is still in the year 0 of UTC, so the next day
- * is the first one accepted.
+ * PostgreSQL has no year 0. `0001-01-01T00:00+07:00` is still in the year 0 of UTC, so a range starts
+ * one day later at the earliest. The end of that day is in the year 1, so a range may end on it.
  */
-const vnDate = z.iso.date().refine((val) => val >= '0001-01-02', 'Date is out of range');
+const vnFirstDate = z.iso.date().refine((val) => val >= '0001-01-02', 'Date is out of range');
+const vnLastDate = z.iso.date().refine((val) => val >= '0001-01-01', 'Date is out of range');
 
 function isRangeInOrder(range: { from?: string | undefined; to?: string | undefined }): boolean {
   return range.from === undefined || range.to === undefined || range.from <= range.to;
@@ -192,8 +193,8 @@ export const listEmailMessagesQuerySchema = pageQuerySchema
         .pipe(z.number().max(PG_INT_MAX)),
     ),
     q: searchQuery,
-    received_from: optionalQuery(vnDate),
-    received_to: optionalQuery(vnDate),
+    received_from: optionalQuery(vnFirstDate),
+    received_to: optionalQuery(vnLastDate),
   })
   .refine((query) => isRangeInOrder({ from: query.received_from, to: query.received_to }), {
     path: ['received_to'],
@@ -318,7 +319,7 @@ export type SetEmailTemplateModeInput = z.infer<typeof setEmailTemplateModeSchem
 export const EMAIL_REPROCESS_MAX_DAYS = 366;
 
 export const reprocessEmailsSchema = z
-  .strictObject({ from: vnDate, to: vnDate })
+  .strictObject({ from: vnFirstDate, to: vnLastDate })
   .refine(isRangeInOrder, { path: ['to'], message: 'to must not be before from' })
   .refine(
     (range) => {

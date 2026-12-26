@@ -54,21 +54,25 @@ describe('email list queries', () => {
     ).toEqual(['received_to:custom']);
   });
 
-  it.each([
-    '2027-02-30',
-    '2026-13-01',
-    '21/12/2026',
-    '2026-12-21T00:00:00Z',
-    '0000-01-01',
-    '0001-01-01',
-  ])('T01-05: rejects the date %s', (date) => {
-    expect(issuesOf(listEmailMessagesQuerySchema, { received_from: date }).length).toBe(1);
-    expect(issuesOf(listEmailMessagesQuerySchema, { received_to: date }).length).toBe(1);
-  });
+  it.each(['2027-02-30', '2026-13-01', '21/12/2026', '2026-12-21T00:00:00Z', '0000-01-01'])(
+    'T01-05: rejects the date %s',
+    (date) => {
+      expect(issuesOf(listEmailMessagesQuerySchema, { received_from: date }).length).toBe(1);
+      expect(issuesOf(listEmailMessagesQuerySchema, { received_to: date }).length).toBe(1);
+    },
+  );
 
   it.each(['0001-01-02', '0099-12-21'])('T01-05: accepts the early date %s', (date) => {
     expect(issuesOf(listEmailMessagesQuerySchema, { received_from: date })).toEqual([]);
     expect(issuesOf(listEmailMessagesQuerySchema, { received_to: date })).toEqual([]);
+  });
+
+  it('T01-05: 0001-01-01 is accepted as the last day only', () => {
+    expect(issuesOf(listEmailMessagesQuerySchema, { received_to: '0001-01-01' })).toEqual([]);
+    expect(vnDayRange({ to: '0001-01-01' }).to?.toISOString()).toBe('0001-01-01T17:00:00.000Z');
+    expect(issuesOf(listEmailMessagesQuerySchema, { received_from: '0001-01-01' })).toEqual([
+      'received_from:custom',
+    ]);
   });
 
   it('T01-06: the first accepted day starts in the year 1 of UTC', () => {
