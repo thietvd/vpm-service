@@ -1,5 +1,6 @@
 import { createServer, type IncomingHttpHeaders, type ServerResponse } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { subscribe, unsubscribe } from 'node:diagnostics_channel';
+import type { AddressInfo, Socket } from 'node:net';
 import { isDeepStrictEqual } from 'node:util';
 import { type S3ClientConfig } from '@aws-sdk/client-s3';
 import { afterEach, describe, it, vi } from 'vitest';
@@ -108,31 +109,30 @@ function forbiddenFor(endpoint: string): string[] {
 
 /** Máy chủ gửi header rồi nhỏ giọt một byte mỗi 50 ms, không bao giờ kết thúc. */
 async function startTrickleServer() {
-  let markClosed = () => {};
-  const closed = new Promise<string>((resolve) => {
-    markClosed = () => resolve('closed');
-  });
+  const sent = { bytes: 0 };
   const server = await startServer((_req, res) => {
     res.writeHead(200, { 'content-length': '100000' });
-    const timer = setInterval(() => res.write('a'), 50);
-    res.on('close', () => {
-      clearInterval(timer);
-      markClosed();
-    });
+    const timer = setInterval(() => {
+      res.write('a');
+      sent.bytes += 1;
+    }, 50);
+    res.on('close', () => clearInterval(timer));
   });
-  return { ...server, closed };
+  return { ...server, sent };
 }
 
-async function expectConnectionClosed(closed: Promise<string>): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const outcome = await Promise.race([
-    closed,
-    new Promise<string>((resolve) => {
-      timer = setTimeout(() => resolve('open'), HANG_LIMIT_MS);
-    }),
-  ]);
-  clearTimeout(timer);
-  expectSafe(outcome === 'closed', 'máy chủ phải thấy kết nối bị đóng');
+/** Ghi lại socket phía client: Node trên Windows đôi khi không báo đóng cho máy chủ. */
+function watchClientSockets(): Socket[] {
+  const sockets: Socket[] = [];
+  const onSocket = (message: unknown) => {
+    sockets.push((message as { socket: Socket }).socket);
+  };
+  subscribe('net.client.socket', onSocket);
+  closers.push(() => {
+    unsubscribe('net.client.socket', onSocket);
+    return Promise.resolve();
+  });
+  return sockets;
 }
 
 function run(blobs: S3BlobStore, op: 'put' | 'get'): Promise<unknown> {
@@ -240,7 +240,7 @@ describe('S3BlobStore', () => {
   }, 15_000);
 
   const totalOnly = {
-    totalTimeoutMs: 300,
+    totalTimeoutMs: 1_000,
     requestTimeoutMs: LONG_MS,
     socketTimeoutMs: LONG_MS,
     maxAttempts: 1,
@@ -248,19 +248,22 @@ describe('S3BlobStore', () => {
 
   it.each(['put', 'get'] as const)(
     'T03-13 thân phản hồi nhỏ giọt không dừng thì %s hết hạn tổng và đóng kết nối',
-    // Node trên Windows đôi khi (đo 2/60) không báo FIN cho máy chủ dù client đã hủy socket.
-    // Mã không đóng kết nối thì cả ba lần đều đỏ.
-    { retry: 2, timeout: 15_000 },
     async (op) => {
-      const { endpoint, seen, closed } = await startTrickleServer();
+      const { endpoint, seen, sent } = await startTrickleServer();
+      const sockets = watchClientSockets();
       const blobs = new S3BlobStore(configFor(endpoint), totalOnly);
 
       const outcome = await outcomeWithinLimit(run(blobs, op));
 
       expectSafe(outcome === 'store-error', 'T03-13: phải ném EmlStoreError trong 5 giây');
       expectSafe(seen.length === 1, 'T03-13: phải đúng một yêu cầu');
-      await expectConnectionClosed(closed);
+      expectSafe(sent.bytes > 0, 'T03-13: hạn phải nổ khi thân đang nhỏ giọt');
+      expectSafe(
+        sockets.length === 1 && sockets[0]!.destroyed,
+        'T03-13: client phải hủy kết nối khi hết hạn',
+      );
     },
+    15_000,
   );
 
   it.each(['put', 'get'] as const)(
@@ -295,6 +298,7 @@ describe('S3BlobStore', () => {
       credentials: { accessKeyId: ACCESS_ID, secretAccessKey: SECRET_VALUE },
       requestChecksumCalculation: 'WHEN_REQUIRED',
       responseChecksumValidation: 'WHEN_REQUIRED',
+      disableS3ExpressSessionAuth: true,
       maxAttempts: 3,
       requestHandler: {
         connectionTimeout: 5_000,

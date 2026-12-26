@@ -3,10 +3,18 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { EmlStoreError, type BlobStore } from './eml-store.js';
 
-/** `target` là `root` hoặc nằm trong `root`; so bằng path.relative, không so tiền tố chuỗi. */
-function isInside(root: string, target: string): boolean {
+/**
+ * `target` là `root` hoặc nằm trong `root`; so bằng path.relative, không so tiền tố chuỗi.
+ * Trên Windows path.relative bỏ qua hoa thường, nên phải ghép lại đúng `target` mới nhận.
+ */
+export function isInside(root: string, target: string): boolean {
   const relative = path.relative(root, target);
-  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+  return (
+    relative !== '..' &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative) &&
+    path.join(root, relative) === target
+  );
 }
 
 /** Nơi lưu trên đĩa khi không có S3, chỉ dùng ngoài production. */

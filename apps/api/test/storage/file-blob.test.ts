@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it, vi } from 'vitest';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
-import { FileBlobStore } from '../../src/storage/file-blob.js';
+import { FileBlobStore, isInside } from '../../src/storage/file-blob.js';
 import { expectCleanStoreError } from './expect-store-error.js';
 
 const KEY = 'eml/2026/12/0123456789abcdef.bin';
@@ -138,6 +138,21 @@ describe('FileBlobStore', () => {
     await linkDir(outside, path.join(root, 'eml'));
 
     await expectCleanStoreError(new FileBlobStore(root).get(KEY), 'get', storeDetails());
+  });
+
+  it('chỉ nhận đường dẫn trong gốc, thư mục chỉ khác hoa thường là thư mục khác', () => {
+    const base = path.resolve('/data/store');
+    const cases: [string, boolean][] = [
+      ['/data/store', true],
+      ['/data/store/2026/x.bin', true],
+      ['/data/STORE', false],
+      ['/data/STORE/2026/x.bin', false],
+      ['/data/store-2/x.bin', false],
+      ['/data', false],
+    ];
+    for (const [target, inside] of cases) {
+      expectSafe(isInside(base, path.resolve(target)) === inside, `sai với ${target}`);
+    }
   });
 
   // Liên kết tới tệp trên Windows cần quyền quản trị.

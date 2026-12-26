@@ -36,6 +36,8 @@ export class S3BlobStore implements BlobStore {
       // Nhiều kho tương thích S3 không nhận kiểu checksum mặc định của SDK.
       requestChecksumCalculation: 'WHEN_REQUIRED',
       responseChecksumValidation: 'WHEN_REQUIRED',
+      // Yêu cầu tạo phiên S3 Express không nhận hạn tổng của put, get; không dùng loại kho này.
+      disableS3ExpressSessionAuth: true,
       maxAttempts: tuning.maxAttempts ?? MAX_ATTEMPTS,
       requestHandler: {
         connectionTimeout: CONNECTION_TIMEOUT_MS,
