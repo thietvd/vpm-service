@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_REVIEW_RULES,
-  FIELD_COLUMNS,
   TPBANK_TMS_CONFIG,
+  TPBANK_TMS_TEMPLATE,
   cellLines,
   checkRepeat,
   decideLifecycle,
@@ -14,6 +14,7 @@ import {
   parseAuthResults,
   parseIntro,
   parseTableFields,
+  parserConfigFrom,
   parseTower,
   processBatch,
   queueReasonOf,
@@ -21,6 +22,8 @@ import {
   resolveFaultName,
 } from '../src/index.js';
 import type { InputMail } from '../src/types.js';
+
+const FIELD_COLUMNS = Object.values(TPBANK_TMS_TEMPLATE.fields).map((f) => f.column);
 
 interface SyntheticMailOptions {
   file: string;
@@ -422,7 +425,8 @@ describe('processBatch lifecycle, ordering, queueReason, and repeat 24h', () => 
     expect(typeof checkRepeat).toBe('function');
     expect(typeof processBatch).toBe('function');
     expect(Array.isArray(DEFAULT_REVIEW_RULES)).toBe(true);
-    expect(Array.isArray(FIELD_COLUMNS)).toBe(true);
+    expect(typeof parserConfigFrom).toBe('function');
+    expect(TPBANK_TMS_TEMPLATE.fields.terminal_no.column).toBe('ATM ID');
     expect(TPBANK_TMS_CONFIG.repeatWindowHours).toBe(24);
   });
 });

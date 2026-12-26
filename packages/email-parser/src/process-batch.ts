@@ -48,7 +48,9 @@ export async function processBatch(mails: InputMail[], cfg: ParserConfig): Promi
     const rawMail = await readEml(mail.raw);
     const filter = filterSource(rawMail.headers, cfg);
     const table =
-      filter.action === 'BO_QUA' ? parseTableFields('') : parseTableFields(rawMail.html);
+      filter.action === 'BO_QUA'
+        ? parseTableFields('', cfg.fields)
+        : parseTableFields(rawMail.html, cfg.fields);
     const tower = parseTower(table.towerCell, table.problemLines);
     const intro =
       filter.action === 'BO_QUA' ? parseIntro([]) : parseIntro(documentLines(rawMail.html));

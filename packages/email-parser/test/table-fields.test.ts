@@ -1,16 +1,17 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { TPBANK_TMS_CONFIG } from '../src/config.js';
+import { TPBANK_TMS_CONFIG, TPBANK_TMS_TEMPLATE } from '../src/config.js';
 import { processBatch } from '../src/process-batch.js';
 import { readEml } from '../src/read-eml.js';
-import { FIELD_COLUMNS, parseTableFields } from '../src/table-fields.js';
+import { parseTableFields } from '../src/table-fields.js';
 
+const FIELD_COLUMNS = Object.values(TPBANK_TMS_TEMPLATE.fields).map((f) => f.column);
 const EMAILS_DIR = new URL('../../../docs/test-emails/emails/', import.meta.url);
 
 async function parseSample(filename: string) {
   const raw = readFileSync(new URL(filename, EMAILS_DIR));
   const mail = await readEml(raw);
-  return parseTableFields(mail.html);
+  return parseTableFields(mail.html, TPBANK_TMS_TEMPLATE.fields);
 }
 
 function buildFieldTableHtml(
@@ -131,7 +132,7 @@ describe('parseTableFields', () => {
         reorderedHeaders,
       );
 
-      const fields = parseTableFields(html);
+      const fields = parseTableFields(html, TPBANK_TMS_TEMPLATE.fields);
       expect(fields.hasFieldTable).toBe(true);
       expect(fields.terminalNo).toBe('00901234');
       expect(fields.referenceNo).toBe('INC26120190000099');
@@ -155,60 +156,74 @@ describe('parseTableFields', () => {
 
       for (const badDate of badDates) {
         const html = buildFieldTableHtml({ 'Start Date': badDate });
-        const fields = parseTableFields(html);
+        const fields = parseTableFields(html, TPBANK_TMS_TEMPLATE.fields);
         expect(fields.faultStartTime, `expected null for Start Date "${badDate}"`).toBeNull();
       }
     });
 
     it('parses valid leap day and case-insensitive month names', () => {
       const html = buildFieldTableHtml({ 'Start Date': '29-feb-2024 00:00:00' });
-      const fields = parseTableFields(html);
+      const fields = parseTableFields(html, TPBANK_TMS_TEMPLATE.fields);
       expect(fields.faultStartTime).toBe('2024-02-29T00:00:00+07:00');
     });
 
     it('validates terminalNo as exactly 8 digits preserving leading zero', () => {
-      expect(parseTableFields(buildFieldTableHtml({ 'ATM ID': '00000001' })).terminalNo).toBe(
-        '00000001',
-      );
-      expect(parseTableFields(buildFieldTableHtml({ 'ATM ID': '1234567' })).terminalNo).toBeNull();
       expect(
-        parseTableFields(buildFieldTableHtml({ 'ATM ID': '123456789' })).terminalNo,
+        parseTableFields(buildFieldTableHtml({ 'ATM ID': '00000001' }), TPBANK_TMS_TEMPLATE.fields)
+          .terminalNo,
+      ).toBe('00000001');
+      expect(
+        parseTableFields(buildFieldTableHtml({ 'ATM ID': '1234567' }), TPBANK_TMS_TEMPLATE.fields)
+          .terminalNo,
       ).toBeNull();
-      expect(parseTableFields(buildFieldTableHtml({ 'ATM ID': 'ABC12345' })).terminalNo).toBeNull();
+      expect(
+        parseTableFields(buildFieldTableHtml({ 'ATM ID': '123456789' }), TPBANK_TMS_TEMPLATE.fields)
+          .terminalNo,
+      ).toBeNull();
+      expect(
+        parseTableFields(buildFieldTableHtml({ 'ATM ID': 'ABC12345' }), TPBANK_TMS_TEMPLATE.fields)
+          .terminalNo,
+      ).toBeNull();
     });
 
     it('falls back to regex search inside Reference number cell when first line is not an exact match', () => {
       const html = buildFieldTableHtml({
         'Reference number': 'Ticket ref: INC26120590000042 (urgent)',
       });
-      expect(parseTableFields(html).referenceNo).toBe('INC26120590000042');
+      expect(parseTableFields(html, TPBANK_TMS_TEMPLATE.fields).referenceNo).toBe(
+        'INC26120590000042',
+      );
 
       const missingHtml = buildFieldTableHtml({ 'Reference number': 'N/A' });
-      expect(parseTableFields(missingHtml).referenceNo).toBeNull();
+      expect(parseTableFields(missingHtml, TPBANK_TMS_TEMPLATE.fields).referenceNo).toBeNull();
     });
 
     it('detects primary contact phone with 9 to 11 digits starting with 0', () => {
       const validHtml = buildFieldTableHtml({
         Contact: 'A - N/A - a@example.com<br>B - 0900000001 - b@example.com',
       });
-      const validFields = parseTableFields(validHtml);
+      const validFields = parseTableFields(validHtml, TPBANK_TMS_TEMPLATE.fields);
       expect(validFields.contacts).toHaveLength(2);
       expect(validFields.hasPrimaryContact).toBe(true);
 
       const tooShortHtml = buildFieldTableHtml({
         Contact: 'A - 01234567 - a@example.com',
       });
-      expect(parseTableFields(tooShortHtml).hasPrimaryContact).toBe(false);
+      expect(parseTableFields(tooShortHtml, TPBANK_TMS_TEMPLATE.fields).hasPrimaryContact).toBe(
+        false,
+      );
 
       const tooLongHtml = buildFieldTableHtml({
         Contact: 'A - 012345678901 - a@example.com',
       });
-      expect(parseTableFields(tooLongHtml).hasPrimaryContact).toBe(false);
+      expect(parseTableFields(tooLongHtml, TPBANK_TMS_TEMPLATE.fields).hasPrimaryContact).toBe(
+        false,
+      );
     });
 
     it('ignores List Events tables when 9-column field table is absent', () => {
       const html = '<table><tr><td>List Events</td></tr><tr><td>Event 1</td></tr></table>';
-      const fields = parseTableFields(html);
+      const fields = parseTableFields(html, TPBANK_TMS_TEMPLATE.fields);
       expect(fields.hasFieldTable).toBe(false);
       expect(fields.events).toEqual([]);
       expect(fields.eventsCount).toBe(0);
@@ -218,7 +233,7 @@ describe('parseTableFields', () => {
     it('treats a 9-column header table with fewer than 2 rows as missing field table', () => {
       const headers = FIELD_COLUMNS.map((c) => `<th>${c}</th>`).join('');
       const html = `<table><tr>${headers}</tr></table>`;
-      expect(parseTableFields(html).hasFieldTable).toBe(false);
+      expect(parseTableFields(html, TPBANK_TMS_TEMPLATE.fields).hasFieldTable).toBe(false);
     });
 
     it('handles missing ATM NAME tokens and preserves raw towerCell and problemLines', () => {
@@ -228,7 +243,7 @@ describe('parseTableFields', () => {
         Problem: 'First problem line<br>Second note line',
         Tower: '  Left note  ',
       });
-      const fields = parseTableFields(html);
+      const fields = parseTableFields(html, TPBANK_TMS_TEMPLATE.fields);
       expect(fields.machineType).toBe('CRS');
       expect(fields.locationTag).toBe('');
       expect(fields.address).toBe('Line 1\nLine 2');
@@ -239,7 +254,7 @@ describe('parseTableFields', () => {
 
     it('handles empty Step and empty Contact cells', () => {
       const html = buildFieldTableHtml({ Step: '&nbsp;  ', Contact: '' });
-      const fields = parseTableFields(html);
+      const fields = parseTableFields(html, TPBANK_TMS_TEMPLATE.fields);
 
       expect(fields.hasFieldTable).toBe(true);
       expect(fields.step).toBe('');
@@ -264,7 +279,7 @@ describe('parseTableFields', () => {
       ];
       const html = buildFieldTableHtml({}, duplicateHeaders);
 
-      expect(parseTableFields(html).hasFieldTable).toBe(false);
+      expect(parseTableFields(html, TPBANK_TMS_TEMPLATE.fields).hasFieldTable).toBe(false);
     });
 
     it('recognizes the 9-column field table even when preceded by another table', () => {
@@ -281,7 +296,7 @@ describe('parseTableFields', () => {
         '</body></html>',
       ].join('');
 
-      const fields = parseTableFields(html);
+      const fields = parseTableFields(html, TPBANK_TMS_TEMPLATE.fields);
       expect(fields.hasFieldTable).toBe(true);
       expect(fields.terminalNo).toBe('60900099');
       expect(fields.referenceNo).toBe('INC26120990000099');
@@ -320,5 +335,70 @@ describe('parseTableFields', () => {
       expect(outcome?.table.locationTag).toBe('HCM');
       expect(outcome?.table.step).toBe('Assigned');
     });
+  });
+});
+
+describe('parseTableFields theo cấu hình mẫu', () => {
+  const renamedFields = () => {
+    const fields = structuredClone(TPBANK_TMS_TEMPLATE.fields);
+    fields.terminal_no.column = 'Terminal';
+    return fields;
+  };
+  const renamedHeaders = FIELD_COLUMNS.map((c) => (c === 'ATM ID' ? 'Terminal' : c));
+
+  it('T04-03 reads terminalNo from the column named by the template', () => {
+    const html = buildFieldTableHtml({ Terminal: '00900001' }, renamedHeaders);
+    const fields = parseTableFields(html, renamedFields());
+
+    expect(fields.hasFieldTable).toBe(true);
+    expect(fields.terminalNo).toBe('00900001');
+  });
+
+  it('T04-04 rejects a table that still uses the old column name', () => {
+    const fields = parseTableFields(buildFieldTableHtml(), renamedFields());
+
+    expect(fields.hasFieldTable).toBe(false);
+    expect(fields.terminalNo).toBeNull();
+  });
+
+  it('T04-05a reads terminalNo with the regex of the template', () => {
+    const template = structuredClone(TPBANK_TMS_TEMPLATE.fields);
+    template.terminal_no.regex = '^(\\d{6})$';
+
+    const six = parseTableFields(buildFieldTableHtml({ 'ATM ID': '900001' }), template);
+    const eight = parseTableFields(buildFieldTableHtml({ 'ATM ID': '00900001' }), template);
+
+    expect(six.terminalNo).toBe('900001');
+    expect(eight.hasFieldTable).toBe(true);
+    expect(eight.terminalNo).toBeNull();
+  });
+
+  it('T04-05b turns an empty referenceNo capture into null', () => {
+    const template = structuredClone(TPBANK_TMS_TEMPLATE.fields);
+    template.reference_no.regex = '^(X?)';
+
+    const fields = parseTableFields(buildFieldTableHtml({ 'Reference number': 'N/A' }), template);
+
+    expect(fields.hasFieldTable).toBe(true);
+    expect(fields.referenceNo).toBeNull();
+  });
+
+  it('T04-06 checks the step against the allowed list of the template', () => {
+    const template = structuredClone(TPBANK_TMS_TEMPLATE.fields);
+    template.step.allowed = template.step.allowed.filter((step) => step !== 'Arrived');
+    const html = buildFieldTableHtml({ Step: 'Arrived' });
+
+    expect(parseTableFields(html, TPBANK_TMS_TEMPLATE.fields).stepValid).toBe(true);
+    const fields = parseTableFields(html, template);
+    expect(fields.step).toBe('Arrived');
+    expect(fields.stepValid).toBe(false);
+  });
+
+  it('T04-08 [Hồi quy] reads referenceNo from the second line of the cell', () => {
+    const html = buildFieldTableHtml({ 'Reference number': 'Ghi chu<br>INC26120590000042' });
+
+    expect(parseTableFields(html, TPBANK_TMS_TEMPLATE.fields).referenceNo).toBe(
+      'INC26120590000042',
+    );
   });
 });
