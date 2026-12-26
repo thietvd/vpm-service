@@ -74,28 +74,37 @@ describe('auditDiff', () => {
     ]);
   });
 
-  it.each(['user', 'role', 'customer', 'branch', 'contact', 'customer_config', 'equipment'])(
-    'V-A9: never emits a version row for %s on create, update or delete',
+  it.each([
+    'user',
+    'role',
+    'customer',
+    'branch',
+    'contact',
+    'customer_config',
+    'equipment',
+    'email_message',
+  ])('V-A9: never emits a version row for %s on create, update or delete', (entity) => {
+    const v1 = { name: 'A', version: 1 };
+    const v2 = { name: 'B', version: 2 };
+    const fields = (before: typeof v1 | null, after: typeof v1 | null) =>
+      auditDiff(entity, 5, before, after).map((row) => row.field);
+    expect(fields(null, v1), 'create').toEqual(['name']);
+    expect(fields(v1, v2), 'update').toEqual(['name']);
+    expect(fields(v2, null), 'delete').toEqual(['name']);
+  });
+
+  it.each(['sla_commitment', 'email_template'])(
+    'V-A9: still emits version rows for %s',
     (entity) => {
-      const v1 = { name: 'A', version: 1 };
-      const v2 = { name: 'B', version: 2 };
-      const fields = (before: typeof v1 | null, after: typeof v1 | null) =>
-        auditDiff(entity, 5, before, after).map((row) => row.field);
-      expect(fields(null, v1), 'create').toEqual(['name']);
-      expect(fields(v1, v2), 'update').toEqual(['name']);
-      expect(fields(v2, null), 'delete').toEqual(['name']);
+      const fields = (
+        before: Record<string, unknown> | null,
+        after: Record<string, unknown> | null,
+      ) => auditDiff(entity, 5, before, after).map((row) => row.field);
+      expect(fields(null, { version: 1 }), 'create').toEqual(['version']);
+      expect(fields({ version: 1 }, { version: 2 }), 'update').toEqual(['version']);
+      expect(fields({ version: 2 }, null), 'delete').toEqual(['version']);
     },
   );
-
-  it('V-A9: still emits version rows for M4 entities', () => {
-    const fields = (
-      before: Record<string, unknown> | null,
-      after: Record<string, unknown> | null,
-    ) => auditDiff('sla_commitment', 5, before, after).map((row) => row.field);
-    expect(fields(null, { version: 1 }), 'create').toEqual(['version']);
-    expect(fields({ version: 1 }, { version: 2 }), 'update').toEqual(['version']);
-    expect(fields({ version: 2 }, null), 'delete').toEqual(['version']);
-  });
 
   it('expects full records (omitting an existing key from after records a change to null)', () => {
     const rows = auditDiff('customer', 9, { name: 'Bank A', alias: 'BA' }, { name: 'Bank A' });

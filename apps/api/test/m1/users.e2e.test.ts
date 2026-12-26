@@ -176,6 +176,7 @@ describe(
         'customer.view',
         'contact.manage',
         'equipment.view',
+        'email.handle',
       ];
       expect(loginBody.user.permissions).toEqual(expectedPermissions);
 

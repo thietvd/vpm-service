@@ -20,7 +20,7 @@ import {
   type RawMail,
   type SourceFilterResult,
 } from '@vpm/email-parser';
-import type { EmailLastError } from '@vpm/shared';
+import type { EmailLastError, ParsedEmailV1 } from '@vpm/shared';
 import { and, asc, eq, gt, gte, inArray, isNotNull, lt, ne, sql } from 'drizzle-orm';
 import { AppLogger } from '../../../common/mask-pii.js';
 import { ENV, type Env } from '../../../config/env.js';
@@ -40,7 +40,6 @@ import {
   NO_REPEAT,
   toParsedEmail,
   toStoredRepeat,
-  type ParsedEmailV1,
 } from './parsed-email.js';
 import {
   emailMessages,
@@ -167,6 +166,7 @@ export class EmailProcessService {
             state: 'HANG_DOI_TAY',
             reason: 'LOI_HE_THONG',
             processed_at: now,
+            first_processed_at: current.mail.first_processed_at ?? now,
             updated_at: now,
           })
           .where(eq(emailMessages.id, emailId));
@@ -395,6 +395,7 @@ export class EmailProcessService {
       template_version: template.version,
       auth_result: filter.auth,
       processed_at: now,
+      first_processed_at: mail.first_processed_at ?? now,
       last_error: null,
       updated_at: now,
     };

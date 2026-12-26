@@ -146,7 +146,7 @@ describe('AD-01 RoleFormModal', () => {
     const { writes } = mockRoles();
     renderRoles();
     await openCreate();
-    expect(within(dialog()).getAllByRole('checkbox').length).toBe(16);
+    expect(within(dialog()).getAllByRole('checkbox').length).toBe(18);
     fillCreate();
     fireEvent.click(saveButton());
     await waitForSafe(
@@ -168,6 +168,30 @@ describe('AD-01 RoleFormModal', () => {
         body['name_en'] === 'New Role' &&
         bodyHas(body, 'permissions', ['customer.view']),
       'Giá trị thân tạo vai trò phải đúng',
+    );
+  });
+
+  it('#228 T01-10: hai quyền email có nhãn tiếng Việt và tiếng Anh', async () => {
+    mockRoles();
+    renderRoles();
+    await openCreate();
+    const labelsShown = (names: string[]) =>
+      names.every(
+        (name) =>
+          within(dialog()).queryAllByRole('checkbox', { name: new RegExp(`^${name}`) }).length ===
+          1,
+      );
+    expectSafe(
+      labelsShown(['Xem và xử lý thư cảnh báo', 'Quản lý mẫu email và giám sát hộp thư']),
+      'Hai quyền email phải có nhãn tiếng Việt',
+    );
+    await act(() => i18n.changeLanguage('en'));
+    expectSafe(
+      labelsShown([
+        'View and handle alert emails',
+        'Manage email templates and mailbox monitoring',
+      ]),
+      'Hai quyền email phải có nhãn tiếng Anh',
     );
   });
 

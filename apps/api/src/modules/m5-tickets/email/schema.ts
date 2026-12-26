@@ -8,6 +8,7 @@ import type {
   EmailTemplateFields,
   EmailTemplateOptions,
   ManualQueueReason,
+  ParsedEmailV1,
   SkipReason,
 } from '@vpm/shared';
 import { sql } from 'drizzle-orm';
@@ -23,9 +24,20 @@ import {
   unique,
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
+import { users } from '../../m1-platform/schema.js';
 import { customers } from '../../m2-customers/schema.js';
 import { equipment } from '../../m3-equipment/schema.js';
-import type { ParsedEmailV1 } from './parsed-email.js';
+
+/** `email_message.manual_edit`. Null in a field means "use what the machine read". */
+export interface EmailManualEditV1 {
+  v: 1;
+  reference_no: string | null;
+  fault_start_time: string | null;
+  fault_description: string | null;
+  tower: 'LEFT' | 'RIGHT' | null;
+  contact_name: string | null;
+  contact_phone: string | null;
+}
 
 export const emailTemplates = pgTable(
   'email_template',
@@ -94,6 +106,18 @@ export const emailMessages = pgTable(
     retry_count: integer('retry_count').notNull().default(0),
     last_error: text('last_error').$type<EmailLastError>(),
     processed_at: timestamp('processed_at', { withTimezone: true }),
+    // The first time the mail got a result; processing it again keeps this time.
+    first_processed_at: timestamp('first_processed_at', { withTimezone: true }),
+    // Only a change made by a person counts; `ingest` and `process` leave it alone.
+    version: integer('version').notNull().default(1),
+    // What a person corrected. `parsed` and `equipment_id` keep what the machine read.
+    manual_equipment_id: integer('manual_equipment_id').references(() => equipment.id),
+    manual_edit: jsonb('manual_edit').$type<EmailManualEditV1>(),
+    manual_edited_by: integer('manual_edited_by').references(() => users.id),
+    manual_edited_at: timestamp('manual_edited_at', { withTimezone: true }),
+    ignored_note: text('ignored_note'),
+    ignored_by: integer('ignored_by').references(() => users.id),
+    ignored_at: timestamp('ignored_at', { withTimezone: true }),
     created_at: timestamp('created_at', { withTimezone: true })
       .notNull()
       .$defaultFn(() => new Date()),
@@ -117,6 +141,24 @@ export const emailMessages = pgTable(
       'email_message_last_error_check',
       sql`${table.last_error} IN ('EML_FETCH_FAILED', 'EML_STORE_FAILED', 'EML_READ_FAILED', 'PARSE_FAILED', 'PROCESS_FAILED')`,
     ),
+    check('email_message_version_check', sql`${table.version} >= 1`),
+    // Each side is a plain boolean, never null, so these checks cannot pass by being null.
+    check(
+      'email_message_manual_edited_at_check',
+      sql`(${table.manual_edit} IS NULL) = (${table.manual_edited_at} IS NULL)`,
+    ),
+    check(
+      'email_message_manual_equipment_id_check',
+      sql`${table.manual_equipment_id} IS NULL OR ${table.manual_edit} IS NOT NULL`,
+    ),
+    check(
+      'email_message_ignored_note_check',
+      sql`(${table.ignored_at} IS NULL) = (${table.ignored_note} IS NULL)`,
+    ),
+    check(
+      'email_message_ignored_reason_check',
+      sql`(${table.reason} IS NOT DISTINCT FROM 'TU_CHOI_THU_CONG') = (${table.ignored_at} IS NOT NULL)`,
+    ),
     index('email_message_customer_id_reference_no_received_at_idx').on(
       table.customer_id,
       table.reference_no,
@@ -133,6 +175,13 @@ export const emailMessages = pgTable(
     ),
     index('email_message_state_received_at_idx').on(table.state, table.received_at),
     index('email_message_template_id_received_at_idx').on(table.template_id, table.received_at),
+    // `nullsFirst` is what a plain `ORDER BY … DESC` means; Drizzle writes `NULLS LAST` without it.
+    index('email_message_received_at_id_idx').on(
+      table.received_at.desc().nullsFirst(),
+      table.id.desc().nullsFirst(),
+    ),
+    index('email_message_manual_equipment_id_idx').on(table.manual_equipment_id),
+    index('email_message_head_email_id_idx').on(table.head_email_id),
   ],
 );
 

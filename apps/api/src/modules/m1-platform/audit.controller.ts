@@ -28,6 +28,7 @@ import { ZodValidationPipe } from '../../common/zod.pipe.js';
 import type { Db } from '../../db/client.js';
 import { DB } from '../../db/db.module.js';
 import { EquipmentAuditScopeService } from '../m3-equipment/equipment-audit-scope.service.js';
+import { EmailVisibilityService } from '../m5-tickets/email/email-visibility.service.js';
 import type { AuthenticatedRequest } from './core/auth.guard.js';
 import { PermissionService } from './core/permission.service.js';
 import { RequirePermission } from './core/require-permission.js';
@@ -48,6 +49,7 @@ export class AuditController {
     private readonly permissionService: PermissionService,
     private readonly scopeService: ScopeService,
     private readonly equipmentAuditScopeService: EquipmentAuditScopeService,
+    private readonly emailVisibilityService: EmailVisibilityService,
   ) {}
 
   @Get()
@@ -89,6 +91,8 @@ export class AuditController {
         const canViewCustomer = callerPerms.includes('customer.view');
         const canManageCustomer = callerPerms.includes('customer.manage');
         const canManageUser = callerPerms.includes('user.manage');
+        const canHandleEmail = callerPerms.includes('email.handle');
+        const canManageEmailTemplate = callerPerms.includes('email_template.manage');
 
         const conditions: SQL[] = [
           gte(auditLog.at, range.from),
@@ -115,12 +119,18 @@ export class AuditController {
           conditions.push(eq(auditLog.user_id, query.user_id));
         }
 
-        const scopeCondition = this.equipmentAuditScopeService.buildAuditScopeCondition(
-          callerScope,
-          { entity: auditLog.entity, entityId: auditLog.entity_id },
-        );
-        if (scopeCondition !== undefined) {
-          conditions.push(scopeCondition);
+        const auditColumns = { entity: auditLog.entity, entityId: auditLog.entity_id };
+        for (const scopeCondition of [
+          this.equipmentAuditScopeService.buildAuditScopeCondition(callerScope, auditColumns),
+          this.emailVisibilityService.buildAuditScopeCondition(
+            callerScope,
+            canHandleEmail,
+            auditColumns,
+          ),
+        ]) {
+          if (scopeCondition !== undefined) {
+            conditions.push(scopeCondition);
+          }
         }
 
         const whereClause = and(...conditions);
@@ -152,6 +162,8 @@ export class AuditController {
         }
         if (!canManageCustomer) {
           maskClauses.push(sql`(${auditLog.entity} = 'customer_config')`);
+        }
+        if (!canManageEmailTemplate) {
           maskClauses.push(sql`(${auditLog.entity} = 'email_template')`);
         }
         if (!canViewCustomer) {

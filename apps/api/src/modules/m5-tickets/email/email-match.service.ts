@@ -5,12 +5,12 @@ import {
   type ContactDto,
   type EquipmentLookupResponse,
   type LookupItem,
+  type ParsedEmailV1,
   type TicketWarningFlag,
 } from '@vpm/shared';
 import type { Db } from '../../../db/client.js';
 import { EquipmentLookupService } from '../../m3-equipment/equipment-lookup.service.js';
 import { EquipmentService } from '../../m3-equipment/equipment.service.js';
-import type { ParsedEmailV1 } from './parsed-email.js';
 
 export interface MatchOutcome {
   match: NonNullable<ParsedEmailV1['match']>;
