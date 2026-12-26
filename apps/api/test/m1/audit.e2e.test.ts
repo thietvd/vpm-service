@@ -1,4 +1,4 @@
-import type { AuditLogDto, Page } from '@vpm/shared';
+import type { AuditLogDto, Page, Permission } from '@vpm/shared';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -515,34 +515,30 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     );
 
     // #228 T01-09: only `email_template.manage` decides, not `customer.manage`.
-    for (const [code, permission, masked] of [
-      ['EMAIL_TEMPLATE_AUDITOR', 'email_template.manage', false],
-      ['CUSTOMER_AUDITOR', 'customer.manage', true],
-    ] as const) {
+    const viewerWith = async (code: string, permission: Permission) => {
       await createCustomRole(testApp.db, { code, permissions: ['audit.view', permission] });
-      const viewer = await createAndLoginUser(testApp.db, server, {
+      return createAndLoginUser(testApp.db, server, {
         username: `audit.${code.toLowerCase()}`,
         roleCodes: [code],
         stationIds: [hnStationId],
       });
-      expectSafe(
-        sameValues(
-          await valuesSeenBy(viewer),
-          masked
-            ? [
-                ['***', '***'],
-                [null, '***'],
-              ]
-            : [
-                [oldValue, newValue],
-                [null, oldValue],
-              ],
-        ),
-        masked
-          ? 'T01-09: customer.manage alone must not show email_template values'
-          : 'T01-09: email_template.manage alone must show email_template values',
-      );
-    }
+    };
+    const templateAuditor = await viewerWith('EMAIL_TEMPLATE_AUDITOR', 'email_template.manage');
+    expectSafe(
+      sameValues(await valuesSeenBy(templateAuditor), [
+        [oldValue, newValue],
+        [null, oldValue],
+      ]),
+      'T01-09: email_template.manage alone must show email_template values',
+    );
+    const customerAuditor = await viewerWith('CUSTOMER_AUDITOR', 'customer.manage');
+    expectSafe(
+      sameValues(await valuesSeenBy(customerAuditor), [
+        ['***', '***'],
+        [null, '***'],
+      ]),
+      'T01-09: customer.manage alone must not show email_template values',
+    );
   });
 
   it('enforces default 30-day window, single bounds, +07:00 midnight microsecond inclusivity, 366-day max, and 422 AUDIT_RANGE_INVALID without affecting /equipment/:id/log', async () => {

@@ -190,7 +190,7 @@ describe('updateEmailManualSchema', () => {
   it('needs every key, null included', () => {
     expect(issuesOf(updateEmailManualSchema, NO_EDIT)).toEqual([]);
     for (const key of Object.keys(NO_EDIT)) {
-      const { [key]: _removed, ...rest } = NO_EDIT as Record<string, unknown>;
+      const rest = Object.fromEntries(Object.entries(NO_EDIT).filter(([name]) => name !== key));
       expect(issuesOf(updateEmailManualSchema, rest).length, key).toBe(1);
     }
   });
