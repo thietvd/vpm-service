@@ -11,6 +11,7 @@ export interface S3BlobTuning {
 
 const CONNECTION_TIMEOUT_MS = 5_000;
 const REQUEST_TIMEOUT_MS = 30_000;
+const SOCKET_TIMEOUT_MS = 30_000;
 const MAX_ATTEMPTS = 3;
 
 export class S3BlobStore implements BlobStore {
@@ -36,6 +37,8 @@ export class S3BlobStore implements BlobStore {
         requestTimeout: tuning.requestTimeoutMs ?? REQUEST_TIMEOUT_MS,
         // Thiếu cờ này, quá requestTimeout chỉ ghi cảnh báo.
         throwOnRequestTimeout: true,
+        // requestTimeout ngừng đếm khi nhận header; socketTimeout chặn thân phản hồi bị treo.
+        socketTimeout: tuning.requestTimeoutMs ?? SOCKET_TIMEOUT_MS,
       },
     });
   }

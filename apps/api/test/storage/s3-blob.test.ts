@@ -67,6 +67,21 @@ function configFor(endpoint: string) {
   };
 }
 
+async function outcomeWithinLimit(action: Promise<unknown>): Promise<string> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const outcome = await Promise.race([
+    action.then(
+      () => 'resolved',
+      (err: unknown) => (err instanceof EmlStoreError ? 'store-error' : 'other'),
+    ),
+    new Promise<string>((resolve) => {
+      timer = setTimeout(() => resolve('hung'), HANG_LIMIT_MS);
+    }),
+  ]);
+  clearTimeout(timer);
+  return outcome;
+}
+
 /** Lỗi phải là EmlStoreError đúng thao tác, không mang theo lỗi gốc hay chi tiết kho lưu. */
 async function expectCleanStoreError(
   action: Promise<unknown>,
@@ -161,18 +176,20 @@ describe('S3BlobStore', () => {
 
     for (const op of ['put', 'get'] as const) {
       const action = op === 'put' ? blobs.put(KEY, Buffer.from('x')) : blobs.get(KEY);
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const outcome = await Promise.race([
-        action.then(
-          () => 'resolved' as const,
-          (err: unknown) => (err instanceof EmlStoreError ? ('store-error' as const) : 'other'),
-        ),
-        new Promise<'hung'>((resolve) => {
-          timer = setTimeout(() => resolve('hung'), HANG_LIMIT_MS);
-        }),
-      ]);
-      clearTimeout(timer);
+      const outcome = await outcomeWithinLimit(action);
       expectSafe(outcome === 'store-error', 'T03-11: phải ném EmlStoreError trong 5 giây');
     }
+  }, 15_000);
+
+  it('T03-12 thân phản hồi dừng giữa chừng thì get ném EmlStoreError trong 5 giây', async () => {
+    const { endpoint } = await startServer((_req, res) => {
+      res.writeHead(200, { 'content-length': '10' });
+      res.write('abc');
+    });
+    const blobs = new S3BlobStore(configFor(endpoint), { requestTimeoutMs: 200, maxAttempts: 1 });
+
+    const outcome = await outcomeWithinLimit(blobs.get(KEY));
+
+    expectSafe(outcome === 'store-error', 'T03-12: phải ném EmlStoreError trong 5 giây');
   }, 15_000);
 });
