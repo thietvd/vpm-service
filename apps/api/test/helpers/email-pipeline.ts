@@ -84,6 +84,8 @@ export interface TmsMailOptions extends MailOptions {
   /** Lines of the `Contact` cell. */
   contacts?: string[];
   addressColumn?: string;
+  /** HTML after the table. */
+  after?: string;
 }
 
 /** A mail with the nine-column table of TMS. `Date` is the same time as `receivedAt`. */
@@ -112,6 +114,7 @@ export function tmsMailOf(sourceId: string, opts: TmsMailOptions = {}) {
       cells.map(([, value]) => value),
     ),
     '</table>',
+    opts.after ?? '',
   ].join('');
   const date = (opts.receivedAt ?? RECEIVED_AT).toUTCString();
   return mailOf(sourceId, {

@@ -9,10 +9,12 @@ import type {
   ParsedEmailV1,
 } from '@vpm/shared';
 import request from 'supertest';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { tmsTemplateDefinition } from '../../../../packages/shared/test/fixtures/email-template.js';
 import { expectExactIdSet, expectSafe } from '../../../web/e2e/helpers-core.js';
+import { createDeferred } from '../../../web/test/helpers/deferred.js';
 import { equipment } from '../../src/modules/m3-equipment/schema.js';
+import { EmailQueryService } from '../../src/modules/m5-tickets/email/email-query.service.js';
 import { emailMessages, emailTemplates } from '../../src/modules/m5-tickets/email/schema.js';
 import { captureOutput, unexpectedLogLines } from '../helpers/email-log.js';
 import { NOTHING_CORRECTED } from '../helpers/email-visibility-mails.js';
@@ -181,6 +183,8 @@ describe('Reading mails through the API (#229)', { timeout: 60_000 }, () => {
         subject: 'Lỗi thẻ',
         ...at('2026-12-10T04:00:00Z'),
       });
+      await addMail('backslash', { subject: 'Path C:\\x', ...at('2026-12-11T01:00:00Z') });
+      await addMail('no-backslash', { subject: 'Path C:x', ...at('2026-12-11T02:00:00Z') });
     });
 
     const DAY = 'received_from=2026-12-10&received_to=2026-12-10';
@@ -207,6 +211,10 @@ describe('Reading mails through the API (#229)', { timeout: 60_000 }, () => {
       ['two filters', '&state=MOI&q=load', []],
     ])('%s', async (_name, query, names) => {
       await expectMails(`?${DAY}${query}`, names, 'T02-05 filter');
+    });
+
+    it('q with a backslash', async () => {
+      await expectMails(`?q=${encodeURIComponent('C:\\x')}`, ['backslash'], 'T02-05 backslash');
     });
 
     it('customer_id', async () => {
@@ -301,7 +309,7 @@ describe('Reading mails through the API (#229)', { timeout: 60_000 }, () => {
 
     it.each<[string, () => NewMail, string[]]>([
       ['waits for a person', () => ({}), ['EDIT', 'IGNORE', 'REPROCESS']],
-      ['no customer', () => ({ customer_id: null }), ['REPROCESS']],
+      ['no customer', () => ({ customer_id: null }), []],
       ['template OFF', () => ({ template_id: templates.off }), ['EDIT', 'IGNORE']],
       ['no template', () => ({ template_id: null }), ['EDIT', 'IGNORE']],
       ['no file', () => ({ eml_path: null }), ['EDIT', 'IGNORE']],
@@ -421,6 +429,22 @@ describe('Reading mails through the API (#229)', { timeout: 60_000 }, () => {
       ],
       // The store in memory gives `undefined`, which cannot be read as a mail.
       ['the file cannot be read', () => addSource('unreadable', null), () => {}],
+      [
+        'the mail has hundreds of nested parts',
+        () => {
+          const levels = Array.from(
+            { length: 900 },
+            (_, i) => `Content-Type: multipart/mixed; boundary=b${i}\r\n\r\n--b${i}\r\n`,
+          );
+          return addSource('nested', Buffer.from(`${levels.join('')}\r\n${PRIVATE}`));
+        },
+        () => {},
+      ],
+      [
+        'the file has more than 50 000 000 bytes',
+        () => addSource('huge', Buffer.concat([emlOf('text/plain', PRIVATE)], 50_000_001)),
+        () => {},
+      ],
     ])('T02-11: 503 and nothing of the mail when %s', async (_name, add, breakStore) => {
       const id = await add();
       breakStore();
@@ -441,6 +465,80 @@ describe('Reading mails through the API (#229)', { timeout: 60_000 }, () => {
         'T02-11: the failure is not logged',
       );
       expectSafe(unexpectedLogLines(output) === 0, 'T02-11: the log may hold only id and code');
+    });
+
+    it('reads a file of exactly 50 000 000 bytes', async () => {
+      const eml = Buffer.concat([emlOf('text/plain', 'x\r\n')], 50_000_000);
+      const id = await addSource('largest', eml);
+      expect((await read<EmailSourceDto>(`/${id}/source`)).truncated).toBe(true);
+    });
+
+    it('T02-19: reads two mails at a time; the others wait', async () => {
+      const id = await addSource('slots', emlOf('text/plain', 'x'));
+      const releases: (() => void)[] = [];
+      store.duringGet = () => {
+        const { promise, resolve } = createDeferred<void>();
+        releases.push(resolve);
+        return promise;
+      };
+      const service = testApp.app.get(EmailQueryService, { strict: false });
+      const requireVisible = vi.spyOn(service, 'requireVisible');
+      const answers = Promise.all([1, 2, 3].map(() => get(`/${id}/source`)));
+      try {
+        await vi.waitFor(() => expect(requireVisible).toHaveBeenCalledTimes(3), {
+          timeout: 10_000,
+        });
+        // PGlite has one connection, so this answer comes after the third transaction has ended.
+        await read<EmailDetailDto>(`/${id}`);
+        await vi.waitFor(() => expect(releases.length).toBeGreaterThanOrEqual(2));
+        expect(releases.length).toBe(2);
+        releases[0]!();
+        await vi.waitFor(() => expect(releases.length).toBe(3), { timeout: 10_000 });
+      } finally {
+        requireVisible.mockRestore();
+        store.duringGet = null;
+        releases.forEach((release) => release());
+      }
+      expect((await answers).map(({ status }) => status)).toEqual([200, 200, 200]);
+    });
+
+    it('T02-19: a failure gives its place back', async () => {
+      const id = await addSource('slots-failing', emlOf('text/plain', 'x'));
+      store.failing = true;
+      const failed: number[] = [];
+      await captureOutput(async () => {
+        for (let i = 0; i < 3; i += 1) {
+          failed.push((await get(`/${id}/source`)).status);
+        }
+      });
+      expect(failed).toEqual([503, 503, 503]);
+      store.failing = false;
+      expect((await get(`/${id}/source`)).status).toBe(200);
+    });
+
+    it('reads the store after the transaction has ended', async () => {
+      const id = await addSource('no-transaction', emlOf('text/plain', 'x'));
+      const { db } = testApp;
+      const transaction = db.transaction.bind(db);
+      let [started, open] = [0, 0];
+      const spy = vi.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+        started += 1;
+        open += 1;
+        try {
+          return await transaction(...args);
+        } finally {
+          open -= 1;
+        }
+      });
+      const openDuringGet: number[] = [];
+      store.duringGet = () => Promise.resolve(openDuringGet.push(open));
+      try {
+        expect((await get(`/${id}/source`)).status).toBe(200);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(started).toBeGreaterThan(0);
+      expect(openDuringGet).toEqual([0]);
     });
 
     it('404 for a mail without a file', async () => {

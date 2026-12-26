@@ -3,6 +3,7 @@ import {
   listEmailMessagesQuerySchema,
   listEmailQueueQuerySchema,
   type EmailDetailDto,
+  type EmailEquipmentDto,
   type EmailListItemDto,
   type Page,
 } from '@vpm/shared';
@@ -47,7 +48,7 @@ describe('Who sees which mail through the API (#229)', { timeout: 60_000 }, () =
     const { db } = testApp;
     mails = await insertVisibilityMails(db, (number) => {
       const key = `eml/visible-${number}`;
-      store.stored.set(key, Buffer.from('Content-Type: text/plain\r\n\r\nbody\r\n'));
+      store.stored.set(key, Buffer.from(`Content-Type: text/plain\r\n\r\nbody ${number}\r\n`));
       return key;
     });
     const { A, B } = mails.stations;
@@ -101,10 +102,20 @@ describe('Who sees which mail through the API (#229)', { timeout: 60_000 }, () =
   const openable = async (viewer: Viewer, suffix: string) => {
     const open: number[] = [];
     for (const number of VISIBILITY_MAIL_NUMBERS) {
-      const { status } = await get(viewer, `/${idOf(number)}${suffix}`);
+      const res = await get(viewer, `/${idOf(number)}${suffix}`);
+      const { status } = res;
+      const body = res.body as unknown;
       expect([200, 404]).toContain(status);
       if (status === 200) {
         open.push(number);
+        const isRight =
+          suffix === '/source'
+            ? isDeepStrictEqual(body, {
+                blocks: [{ kind: 'text', lines: [`body ${number}`] }],
+                truncated: false,
+              })
+            : (body as EmailDetailDto).id === idOf(number);
+        expectSafe(isRight, 'the answer is about another mail');
       }
     }
     return open;
@@ -118,6 +129,14 @@ describe('Who sees which mail through the API (#229)', { timeout: 60_000 }, () =
     it.each(VISIBLE)('%s: GET /emails/queue', async (viewer, _all, waiting, edited) => {
       await expectMails(viewer, '/queue?page_size=100', waiting, 'T02-01 queue');
       await expectMails(viewer, '/queue?page_size=100&handled=true', edited, 'T02-01 edited');
+    });
+
+    // Every mail has this text, so only the scope tells them apart.
+    it.each(VISIBLE)('%s: a search finds nothing more', async (viewer, all, waiting, edited) => {
+      const search = 'q=test+alert&page_size=100';
+      await expectMails(viewer, `?${search}`, all, 'T02-05 search');
+      await expectMails(viewer, `/queue?${search}`, waiting, 'T02-05 search in the queue');
+      await expectMails(viewer, `/queue?${search}&handled=true`, edited, 'T02-05 search, edited');
     });
 
     it.each(VISIBLE)('%s: GET /emails/{id}', async (viewer, all) => {
@@ -163,9 +182,14 @@ describe('Who sees which mail through the API (#229)', { timeout: 60_000 }, () =
     try {
       await expectMails('a', '?page_size=100', [3], 'T02-02 the old station');
       await expectMails('b', '?page_size=100', VISIBILITY_MAIL_NUMBERS, 'T02-02 the new station');
-      const fromOld = await get('a', `/${idOf(1)}`);
-      const fromNew = await get('b', `/${idOf(1)}`);
-      expect([fromOld.status, fromNew.status]).toEqual([404, 200]);
+      const edited = '/queue?page_size=100&handled=true';
+      await expectMails('a', edited, [], 'T02-02 the queue of the old station');
+      await expectMails('b', edited, [5, 6, 7], 'T02-02 the queue of the new station');
+      for (const suffix of ['', '/source']) {
+        const fromOld = await get('a', `/${idOf(1)}${suffix}`);
+        const fromNew = await get('b', `/${idOf(1)}${suffix}`);
+        expect([suffix, fromOld.status, fromNew.status]).toEqual([suffix, 404, 200]);
+      }
     } finally {
       await moveTo(stations.A1);
     }
@@ -255,21 +279,23 @@ describe('Who sees which mail through the API (#229)', { timeout: 60_000 }, () =
 
   it('T02-15: the device chosen by hand is hidden when it is at a station of someone else', async () => {
     // Mail 11 matched B by itself after a person had chosen A1.
-    const manualOf = async (viewer: Viewer) => {
+    const expectDevice = async (viewer: Viewer, device: EmailEquipmentDto | null) => {
       const res = await get(viewer, `/${idOf(11)}`);
       expect(res.status).toBe(200);
       const { manual } = res.body as EmailDetailDto;
-      return {
-        device: manual?.equipment?.id ?? null,
-        hidden: manual?.equipment_hidden,
-        namesDevice: res.text.includes('SN-MAIL-A1'),
-      };
+      expectSafe(manual !== null, 'the change by hand is missing');
+      // Not `?.` or `??`: a missing key must not pass as null.
+      expectSafe(isDeepStrictEqual(manual!.equipment, device), 'the device is different');
+      expect(manual!.equipment_hidden).toBe(device === null);
+      expectSafe(res.text.includes('SN-MAIL-A1') === (device !== null), 'the serial number');
     };
-    expect(await manualOf('b')).toEqual({ device: null, hidden: true, namesDevice: false });
-    expect(await manualOf('all')).toEqual({
-      device: mails.devices.A1,
-      hidden: false,
-      namesDevice: true,
+    await expectDevice('b', null);
+    await expectDevice('all', {
+      id: mails.devices.A1,
+      serial_no: 'SN-MAIL-A1',
+      terminal_no: null,
+      equipment_type: 'I60XL',
+      station: { id: mails.stations.A1, name: 'Mail A1' },
     });
   });
 });

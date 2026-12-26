@@ -14,12 +14,14 @@ import {
   type ListEmailMessagesQuery,
   type ListEmailQueueQuery,
   type Page,
+  type ParsedEmailV1,
 } from '@vpm/shared';
 import { and, asc, desc, eq, gte, isNotNull, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { ApiError } from '../../../common/errors.js';
 import { AppLogger } from '../../../common/mask-pii.js';
 import type { WriteCaller } from '../../../common/request-context.js';
+import { Slots } from '../../../common/slots.js';
 import type { Db } from '../../../db/client.js';
 import { DB } from '../../../db/db.module.js';
 import { escapeLikePattern } from '../../../db/pg-utils.js';
@@ -36,6 +38,10 @@ import { emailMessages, type EmailMessageRow, type EmailTemplateRow } from './sc
 const m = emailMessages;
 /** The first assignment of the incident. Every query joins it, because it can decide the device. */
 const h = alias(emailMessages, 'h');
+
+/** Only the first part of a file is shown, but the store decrypts all of it. */
+const MAX_SOURCE_BYTES = 50_000_000;
+const MAX_SOURCES_AT_ONCE = 2;
 
 const REPROCESSABLE_STATES: ReadonlySet<EmailMessageRow['state']> = new Set<
   EmailMessageRow['state']
@@ -61,9 +67,10 @@ function allowedActions(mail: EmailMessageRow, template: EmailTemplateRow | null
   const allowed: Record<EmailAction, boolean> = {
     EDIT: waitsForPerson,
     IGNORE: waitsForPerson,
-    // `process` does nothing for a mail without a file or without a template.
+    // `process` does nothing for a mail without one of these.
     REPROCESS:
       mail.eml_path !== null &&
+      mail.customer_id !== null &&
       template !== null &&
       template.mode !== 'OFF' &&
       REPROCESSABLE_STATES.has(mail.state),
@@ -71,10 +78,63 @@ function allowedActions(mail: EmailMessageRow, template: EmailTemplateRow | null
   return EMAIL_ACTIONS.filter((action) => allowed[action]);
 }
 
+/** The same error for a mail that does not exist and for one outside the scope. */
+const notFound = () => new ApiError(404, 'NOT_FOUND', 'Email not found');
+
+/**
+ * What was looked up about the device (its station, a contact from the directory) is only for someone
+ * who may see both the station of the device now and the one it had at that time.
+ */
+function visibleParsed(
+  parsed: ParsedEmailV1 | null,
+  devices: ReadonlyMap<number, EmailEquipmentDto>,
+  scope: UserScope,
+): ParsedEmailV1 | null {
+  if (!parsed?.enrich) {
+    return parsed;
+  }
+  const { equipment_id: equipmentId, station_id: stationId } = parsed.enrich;
+  const device = devices.get(equipmentId);
+  return device && inScope(scope, device.station.id) && inScope(scope, stationId)
+    ? parsed
+    : { ...parsed, enrich: null, warning_flags: [] };
+}
+
+function manualOf(
+  mail: EmailMessageRow,
+  editedBy: EmailManualEditDto['edited_by'],
+  devices: ReadonlyMap<number, EmailEquipmentDto>,
+  scope: UserScope,
+): EmailManualEditDto | null {
+  if (mail.manual_edit === null || mail.manual_edited_at === null) {
+    return null;
+  }
+  const chosen =
+    mail.manual_equipment_id === null ? undefined : devices.get(mail.manual_equipment_id);
+  // Once the mail matched another device, the chosen one no longer decides who sees the mail.
+  const isHidden = chosen !== undefined && !inScope(scope, chosen.station.id);
+  const edit = mail.manual_edit;
+  return {
+    equipment: isHidden ? null : (chosen ?? null),
+    equipment_hidden: isHidden,
+    reference_no: edit.reference_no,
+    fault_start_time: edit.fault_start_time && toVnIso(new Date(edit.fault_start_time)),
+    fault_description: edit.fault_description,
+    tower: edit.tower,
+    // The contact is a person at the station of the device.
+    contact_name: isHidden ? null : edit.contact_name,
+    contact_phone: isHidden ? null : edit.contact_phone,
+    edited_by: editedBy,
+    edited_at: toVnIso(mail.manual_edited_at),
+  };
+}
+
 /** Reads mails for people. Every method checks the permission and the scope in its transaction. */
 @Injectable()
 export class EmailQueryService {
   private readonly logger = new AppLogger('EmailQueryService');
+  /** A file is held in memory several times over while it is read, decrypted and parsed. */
+  private readonly sourceSlots = new Slots(MAX_SOURCES_AT_ONCE);
 
   constructor(
     @Inject(DB) private readonly db: Db,
@@ -131,9 +191,17 @@ export class EmailQueryService {
     }
 
     // Outside the transaction: a connection must not wait for the file store.
+    return this.sourceSlots.run(() => this.readSource(id, emlPath, template));
+  }
+
+  private async readSource(
+    id: number,
+    emlPath: string,
+    template: EmailTemplateRow | null,
+  ): Promise<EmailSourceDto> {
     let body: Awaited<ReturnType<typeof readEmlBody>>;
     try {
-      body = await readEmlBody(await this.emlStore.get(emlPath));
+      body = await readEmlBody(await this.emlStore.get(emlPath, { maxBytes: MAX_SOURCE_BYTES }));
     } catch {
       // The original error may hold the path or the mail.
       this.logger.warn(
@@ -153,7 +221,6 @@ export class EmailQueryService {
     return { blocks, truncated: truncated || body.truncated };
   }
 
-  /** The same error for a mail that does not exist and for one outside the scope. */
   async requireVisible(id: number, scope: UserScope, tx: Db): Promise<EmailMessageRow> {
     const [row] = await tx
       .select({ mail: m })
@@ -162,7 +229,7 @@ export class EmailQueryService {
       .where(and(eq(m.id, id), this.visibility.visibleCondition(scope, m, h)))
       .limit(1);
     if (!row) {
-      throw new ApiError(404, 'NOT_FOUND', 'Email not found');
+      throw notFound();
     }
     return row.mail;
   }
@@ -174,6 +241,16 @@ export class EmailQueryService {
     if (!item) {
       throw new Error('EMAIL_MESSAGE_GONE');
     }
+    // A caller that writes uses the default isolation, where each statement sees the newest rows: the
+    // device may have left the scope since `requireVisible`.
+    if (item.equipment && !inScope(scope, item.equipment.station.id)) {
+      throw notFound();
+    }
+    const devices = await this.equipmentScope.findSummariesByIds(
+      [mail.manual_equipment_id, mail.parsed?.enrich?.equipment_id ?? null].filter(isSet),
+      tx,
+    );
+    const deviceById = new Map(devices.map((device) => [device.id, device]));
     const template = await this.templateOf(mail, tx);
     const people = await this.usersService.findNamesByIds(
       [mail.manual_edited_by, mail.ignored_by].filter(isSet),
@@ -196,8 +273,8 @@ export class EmailQueryService {
         name: template.name,
         version: mail.template_version,
       },
-      parsed: mail.parsed,
-      manual: await this.manualOf(mail, personOf(mail.manual_edited_by), scope, tx),
+      parsed: visibleParsed(mail.parsed, deviceById, scope),
+      manual: manualOf(mail, personOf(mail.manual_edited_by), deviceById, scope),
       ignored:
         mail.ignored_at === null || mail.ignored_note === null
           ? null
@@ -211,36 +288,6 @@ export class EmailQueryService {
       processed_at: toVnIsoOrNull(mail.processed_at),
       version: mail.version,
       allowed_actions: allowedActions(mail, template),
-    };
-  }
-
-  private async manualOf(
-    mail: EmailMessageRow,
-    editedBy: EmailManualEditDto['edited_by'],
-    scope: UserScope,
-    tx: Db,
-  ): Promise<EmailManualEditDto | null> {
-    if (mail.manual_edit === null || mail.manual_edited_at === null) {
-      return null;
-    }
-    const [chosen] = await this.equipmentScope.findSummariesByIds(
-      [mail.manual_equipment_id].filter(isSet),
-      tx,
-    );
-    // Once the mail matched another device, the chosen one no longer decides who sees the mail.
-    const isHidden = chosen !== undefined && !inScope(scope, chosen.station.id);
-    const edit = mail.manual_edit;
-    return {
-      equipment: isHidden ? null : (chosen ?? null),
-      equipment_hidden: isHidden,
-      reference_no: edit.reference_no,
-      fault_start_time: edit.fault_start_time && toVnIso(new Date(edit.fault_start_time)),
-      fault_description: edit.fault_description,
-      tower: edit.tower,
-      contact_name: edit.contact_name,
-      contact_phone: edit.contact_phone,
-      edited_by: editedBy,
-      edited_at: toVnIso(mail.manual_edited_at),
     };
   }
 
