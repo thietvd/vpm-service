@@ -74,7 +74,7 @@ flowchart TB
   WK -->|thư báo trạng thái| SMTP
   UK -.->|kiểm tra sống còn| CADDY
   classDef chuaco stroke-dasharray: 5 5
-  class WEB,CADDY,API,WK,PG,S3,GM,SMTP,UK chuaco
+  class CADDY,GM,SMTP,UK chuaco
 ```
 
 ## 2. Luồng chính

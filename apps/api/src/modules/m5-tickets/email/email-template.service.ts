@@ -10,14 +10,13 @@ import { z } from 'zod';
 import { ApiError } from '../../../common/errors.js';
 import type { AuditActor } from '../../../common/request-context.js';
 import { ZodValidationPipe } from '../../../common/zod.pipe.js';
-import type { Db } from '../../../db/client.js';
+import { sqlStateOf, type Db } from '../../../db/client.js';
 import { DB } from '../../../db/db.module.js';
 import {
   acquireAdvisoryXactLock,
   ADVISORY_LOCKS,
   getPgError,
   PG_INT_MAX,
-  type PgErrorLike,
 } from '../../../db/pg-utils.js';
 import { auditDiff } from '../../m1-platform/core/audit-diff.js';
 import { AuditService } from '../../m1-platform/core/audit.service.js';
@@ -79,20 +78,28 @@ function templateNotFound(): ApiError {
   return new ApiError(404, 'NOT_FOUND', 'Email template not found');
 }
 
+/** The SQLSTATE of a PostgreSQL error, also one wrapped by Drizzle; `UNKNOWN` for any other error. */
+export function postgresSqlState(err: unknown): string {
+  const state = sqlStateOf(err);
+  return state === 'UNKNOWN' && err instanceof Error ? sqlStateOf(err.cause) : state;
+}
+
 /**
  * A database failure that is safe to log or to store in pg-boss. Drizzle puts the SQL and its
  * parameters (sender addresses, the template) in the original error, so nothing of it is kept
  * except the SQLSTATE and the constraint name. Callers need `code` to detect a lock timeout.
  */
 export class EmailTemplateStoreError extends Error {
+  /** Always the SQLSTATE of a PostgreSQL error; undefined for any other error, so safe to log. */
   readonly code: string | undefined;
   readonly constraint: string | undefined;
 
-  constructor(pgErr: PgErrorLike | null) {
+  constructor(original: unknown) {
     super('EMAIL_TEMPLATE_STORE_FAILED');
     this.name = 'EmailTemplateStoreError';
-    this.code = pgErr?.code;
-    this.constraint = pgErr?.constraint;
+    const state = postgresSqlState(original);
+    this.code = state === 'UNKNOWN' ? undefined : state;
+    this.constraint = getPgError(original)?.constraint;
   }
 }
 
@@ -106,7 +113,7 @@ function toSafeError(err: unknown): ApiError | EmailTemplateStoreError {
   if (pgErr?.code === '23505' && pgErr.constraint === 'email_template_code_unique') {
     return codeConflict();
   }
-  return new EmailTemplateStoreError(pgErr);
+  return new EmailTemplateStoreError(err);
 }
 
 /** Every public method runs inside this, so no database error leaves the service as it is. */

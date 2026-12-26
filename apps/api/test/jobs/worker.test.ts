@@ -16,6 +16,7 @@ import { DB, DB_HANDLE } from '../../src/db/db.module.js';
 import { extractRows } from '../../src/db/pg-utils.js';
 import { BossService } from '../../src/jobs/boss.service.js';
 import { JOB_QUEUE, QUEUES, type JobQueue } from '../../src/jobs/job-queue.js';
+import { EmailProcessService } from '../../src/modules/m5-tickets/email/email-process.service.js';
 import { WorkerModule } from '../../src/worker.module.js';
 import { bootstrapWorker, waitForMigrations } from '../../src/worker.js';
 import {
@@ -853,6 +854,119 @@ describe(
       } finally {
         await workerRef.close();
       }
+    });
+
+    describe('T08: email jobs', () => {
+      type Handler = Parameters<BossService['work']>[1];
+
+      /** Lets every callback that is ready run, so that a missing `await` shows. */
+      const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+      /** Each registration and each handler call stays open until the test completes it. */
+      const bootWithEmailJobs = () => {
+        const events: string[] = [];
+        const handlers = new Map<string, Handler>();
+        const pending = new Map<string, ReturnType<typeof createDeferred<void>>>();
+        const open = (event: string) => {
+          events.push(event);
+          const deferred = createDeferred<void>();
+          pending.set(event, deferred);
+          return deferred.promise;
+        };
+        const complete = async (event: string) => {
+          pending.get(event)?.resolve();
+          await settle();
+        };
+        const handle = {
+          pendingMigrations: () => Promise.resolve(0),
+          bossOptions: () => ({ connectionString: UNREACHABLE_URL }),
+        } as unknown as DbHandle;
+        const boss = new BossService(handle);
+        vi.spyOn(boss, 'start').mockImplementation(() => open('start'));
+        vi.spyOn(boss, 'work').mockImplementation((queue, handler) => {
+          handlers.set(queue, handler);
+          return open(`work:${queue}`);
+        });
+        const emails = {
+          process: (id: number) => open(`process:${id}`),
+          markExhausted: (id: number) => open(`markExhausted:${id}`),
+        };
+        const app = {
+          enableShutdownHooks: vi.fn(),
+          get: (token: unknown) => {
+            if (token === DB_HANDLE) return handle;
+            if (token === BossService) return boss;
+            if (token === EmailProcessService) return emails;
+            throw new Error('UNEXPECTED_TOKEN');
+          },
+          close: () => Promise.resolve(),
+        } as unknown as INestApplicationContext;
+        const booted = bootstrapWorker({
+          logger: new AppLogger('TestWorkerJobs', { write: (line) => events.push(line) }),
+          createContext: () => Promise.resolve(app),
+        });
+        return { boss, booted, complete, events, handlers };
+      };
+
+      it('reports a start only after boss.start() and both registrations are complete', async () => {
+        const { booted, complete, events } = bootWithEmailJobs();
+        const steps = ['start', 'work:email.process', 'work:email.process.dead'];
+        await settle();
+        for (const [i, step] of steps.entries()) {
+          expectSafe(
+            events.join() === steps.slice(0, i + 1).join(),
+            'each step must wait for the one before it',
+          );
+          await complete(step);
+        }
+        expectSafe((await booted) !== null, 'the worker must start');
+        expectSafe(
+          events.length === 4 && events[3] === 'VPM worker started',
+          'the start log must come last',
+        );
+      });
+
+      it('each queue calls its own method and the job stays open until that method is done', async () => {
+        const { booted, complete, events, handlers } = bootWithEmailJobs();
+        await settle();
+        for (const step of ['start', 'work:email.process', 'work:email.process.dead']) {
+          await complete(step);
+        }
+        await booted;
+        for (const [queue, id, call] of [
+          [QUEUES.EMAIL_PROCESS, 11, 'process:11'],
+          [QUEUES.EMAIL_PROCESS_DEAD, 12, 'markExhausted:12'],
+        ] as const) {
+          let done = false;
+          const job = handlers.get(queue)!({ email_id: id }).then(() => {
+            done = true;
+          });
+          await settle();
+          expectSafe(events.at(-1) === call, 'the queue must call its own method with the job id');
+          expectSafe(!done, 'the job must not complete before the method does');
+          await complete(call);
+          await job;
+        }
+      });
+
+      it.each([
+        ['first', ['start', 'work:email.process']],
+        ['second', ['start', 'work:email.process', 'work:email.process.dead']],
+      ])('a shutdown during the %s registration ends the start quietly', async (_name, steps) => {
+        const { boss, booted, complete, events } = bootWithEmailJobs();
+        await settle();
+        for (const step of steps.slice(0, -1)) {
+          await complete(step);
+        }
+        await boss.stop();
+        await complete(steps.at(-1)!);
+        // Before `booted`, which never settles when one more registration is open.
+        expectSafe(
+          events.join() === steps.join(),
+          'nothing may be registered or logged after the shutdown',
+        );
+        expectSafe((await booted) === null, 'bootstrapWorker must return null');
+      });
     });
 
     describe.skipIf(!HAS_POSTGRES)(

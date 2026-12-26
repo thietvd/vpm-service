@@ -1,0 +1,130 @@
+import { existsSync } from 'node:fs';
+import { isBuiltin } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { stripVTControlCharacters } from 'node:util';
+import { vi } from 'vitest';
+import * as fixtures from './email-fixtures.js';
+
+const ID = String.raw`email_message\.id=[1-9]\d{0,6}`;
+const SQLSTATE = String.raw`(?:[0-9A-Z]{5}|UNKNOWN)`;
+
+/** Every message the email services may log. Anything else in the output is a leak. */
+const ALLOWED_MESSAGES = [
+  String.raw`Duplicate email skipped \(stored ${ID}\)`,
+  String.raw`Email not stored \(${ID}, code=(?:EML_FETCH_FAILED|EML_STORE_FAILED)\)`,
+  String.raw`Email ingest failed \(code=${SQLSTATE}\)`,
+  String.raw`Email processing failed \((?:${ID}, )?code=(?:EML_READ_FAILED|PARSE_FAILED|PROCESS_FAILED), sqlstate=${SQLSTATE}\)`,
+  String.raw`Email failure not recorded \(${ID}, sqlstate=${SQLSTATE}\)`,
+];
+
+/** `[Nest] 123  - 12/26/2026, 6:18:57 PM    WARN [EmailProcessService] `, in any date format. */
+const PREFIX = String.raw`\[Nest\] \d{1,7} {2}- (?:\d{1,4}[^\w@]{1,2}){5}\d{1,2}(?:\s[AP]M)? +(?:LOG|WARN|ERROR) \[Email(?:Ingest|Process)Service\] `;
+const ALLOWED_LINE = new RegExp(`^${PREFIX}(?:${ALLOWED_MESSAGES.join('|')})$`);
+
+/** The number of lines that are not exactly an allowed one. No line is left out. */
+export function unexpectedLogLines(output: string): number {
+  return stripVTControlCharacters(output)
+    .split('\n')
+    .filter((line) => line !== '' && !ALLOWED_LINE.test(line)).length;
+}
+
+/** Collects what `run` writes to stdout and stderr; the streams are restored in every case. */
+export async function captureOutput(run: () => Promise<unknown>): Promise<string> {
+  let output = '';
+  const spies = [process.stdout, process.stderr].map((stream) =>
+    vi.spyOn(stream, 'write').mockImplementation((chunk) => {
+      output += String(chunk);
+      return true;
+    }),
+  );
+  try {
+    await run();
+  } finally {
+    for (const spy of spies) {
+      spy.mockRestore();
+    }
+  }
+  return output;
+}
+
+const ERROR_CODES = ['EML_READ_FAILED', 'PARSE_FAILED', 'PROCESS_FAILED'];
+
+/** `Object.<anonymous>`, `new Name`, `Type.method [as name]`: identifiers of the code only. */
+const NAME = String.raw`[\w$<>]+(?:\.[\w$<>]+)*`;
+const FUNCTION = String.raw`(?:async )?(?:new )?${NAME}(?: \[as ${NAME}\])?`;
+const POSITION = String.raw`(?<file>\S.*):\d+:\d+`;
+const STACK_FRAME = new RegExp(
+  `^ {4}at (?:${FUNCTION} \\(${POSITION}\\)|(?:async )?${POSITION.replace('file', 'bare')})$`,
+);
+
+/** The only frame without a file that V8 writes here. */
+const NATIVE_FRAME = '    at new Promise (<anonymous>)';
+
+/**
+ * Every text of `email-fixtures.ts`, at any depth. Left out: `source`, a code (`EMAIL`) that is also
+ * in the paths of this module, and `N/A`, which is too short to look for.
+ */
+function textsIn(value: unknown): string[] {
+  if (typeof value === 'string') {
+    return value.trim().length > 3 ? [value.trim().toLowerCase()] : [];
+  }
+  return typeof value === 'object' && value !== null
+    ? Object.entries(value).flatMap(([key, child]) => (key === 'source' ? [] : textsIn(child)))
+    : [];
+}
+const FIXTURE_TEXTS = textsIn({ ...fixtures });
+/**
+ * The id of a made-up mail, an INC code, a phone number, an email address, SQL. The folders of pnpm
+ * (`@scope+pkg@1.2.3`) do not look like an address, because no top-level domain is a number.
+ */
+const MAIL_DATA =
+  /\bgm-|INC\d|(?<!\d)0\d{9}(?!\d)|[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}|\bselect\b.*\bfrom\b|\binsert\s+into\b|\bupdate\b.*\bset\b|\bdelete\s+from\b/i;
+
+function isSourceFile(file: string): boolean {
+  if (file.startsWith('node:')) {
+    return isBuiltin(file) || /^node:internal(?:\/\w+)+$/.test(file);
+  }
+  try {
+    const local = file.startsWith('file://') ? fileURLToPath(file) : file;
+    return path.isAbsolute(local) && existsSync(local);
+  } catch {
+    return false;
+  }
+}
+
+/** A frame may name only code: a function and a position in a file that exists. */
+function isCleanFrame(frame: string): boolean {
+  if (frame === NATIVE_FRAME) {
+    return true;
+  }
+  const found = STACK_FRAME.exec(frame)?.groups;
+  const file = found?.['file'] ?? found?.['bare'];
+  const text = frame.toLowerCase();
+  return (
+    file !== undefined &&
+    isSourceFile(file) &&
+    !MAIL_DATA.test(frame) &&
+    !FIXTURE_TEXTS.some((value) => text.includes(value))
+  );
+}
+
+/** The code of the error, or a fixed label for what is wrong with it. Never the error itself. */
+export async function errorCodeOf(run: () => Promise<unknown>): Promise<string> {
+  try {
+    await run();
+    return 'no error';
+  } catch (err) {
+    if (!(err instanceof Error) || !ERROR_CODES.includes(err.message)) {
+      return 'not a bare code';
+    }
+    // `cause` would be an own property.
+    if (!Object.getOwnPropertyNames(err).every((name) => ['stack', 'message'].includes(name))) {
+      return 'has an extra property';
+    }
+    const [title, ...frames] = (err.stack ?? '').split('\n');
+    return title === `Error: ${err.message}` && frames.length > 0 && frames.every(isCleanFrame)
+      ? err.message
+      : 'has something else in the stack';
+  }
+}

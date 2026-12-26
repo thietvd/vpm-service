@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { inspect } from 'node:util';
-import { Test, type TestingModule } from '@nestjs/testing';
+import type { TestingModule } from '@nestjs/testing';
 import { TPBANK_TMS_TEMPLATE } from '@vpm/email-parser';
 import { asc, count, eq, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -15,35 +15,32 @@ import {
 } from '../../../../packages/shared/test/fixtures/email-template.js';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import type { AuditActor } from '../../src/common/request-context.js';
-import { ENV, loadEnv } from '../../src/config/env.js';
-import type { Db, DbHandle } from '../../src/db/client.js';
-import { DB_HANDLE, DbModule } from '../../src/db/db.module.js';
+import { loadEnv } from '../../src/config/env.js';
 import { ADVISORY_LOCKS, extractRows } from '../../src/db/pg-utils.js';
-import { JOB_QUEUE, type JobQueue } from '../../src/jobs/job-queue.js';
-import { CoreModule } from '../../src/modules/m1-platform/core/core.module.js';
 import {
   EmailIngestError,
   EmailIngestService,
 } from '../../src/modules/m5-tickets/email/email-ingest.service.js';
 import { EmailTemplateService } from '../../src/modules/m5-tickets/email/email-template.service.js';
-import { EmailModule } from '../../src/modules/m5-tickets/email/email.module.js';
 import {
   FileMailSource,
   splitHeaderBlock,
 } from '../../src/modules/m5-tickets/email/file-mail-source.js';
-import type { SourceMail } from '../../src/modules/m5-tickets/email/mail-source.js';
 import {
   emailMessages,
   emailTemplates,
   type EmailTemplateRow,
 } from '../../src/modules/m5-tickets/email/schema.js';
-import {
-  EML_STORE,
-  emlKeyOf,
-  EncryptedEmlStore,
-  type EmlStore,
-} from '../../src/storage/eml-store.js';
+import { emlKeyOf, EncryptedEmlStore } from '../../src/storage/eml-store.js';
 import { raceBlockerThenWaiterOnAdvisoryLock } from '../helpers/advisory-race.js';
+import {
+  createEmailModule,
+  mailOf,
+  MemoryEmlStore,
+  MemoryQueue,
+  RECEIVED_AT,
+  type MailOptions,
+} from '../helpers/email-pipeline.js';
 import { insertTestCustomer } from '../helpers/rbac.js';
 import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestDb, type TestDb } from '../helpers/test-db.js';
@@ -52,95 +49,11 @@ import { HAS_POSTGRES } from '../helpers/writer-verification.js';
 const SYSTEM: AuditActor = { userId: null, source: 'SYSTEM' };
 const [TMS_LOCAL, TMS_DOMAIN] = TMS_SENDER.split('@');
 const SYSTEM_SENDER = testSender('vpm.system');
-const RECEIVED_AT = new Date('2026-12-09T03:00:05Z');
 const HEADER_DATE = new Date('2026-12-09T03:00:00Z');
 const SAMPLE_PATH = path.resolve(
   import.meta.dirname,
   '../../../../docs/test-emails/emails/sample-023-cdm-assigned.eml',
 );
-
-class MemoryEmlStore implements EmlStore {
-  readonly stored = new Map<string, Buffer>();
-  puts = 0;
-  failing = false;
-
-  put(key: string, eml: Buffer): Promise<void> {
-    this.puts += 1;
-    if (this.failing) {
-      return Promise.reject(new Error(`cannot write ${key} of ${TMS_SENDER}`));
-    }
-    this.stored.set(key, eml);
-    return Promise.resolve();
-  }
-
-  get(key: string): Promise<Buffer> {
-    return Promise.resolve(this.stored.get(key)!);
-  }
-}
-
-/** Writes one `test_job` row through the `tx` it is given, so a job shares the fate of that `tx`. */
-class MemoryQueue implements JobQueue {
-  readonly ids: number[] = [];
-  error: Error | null = null;
-  duringEnqueue: ((tx: Db) => Promise<unknown>) | null = null;
-
-  constructor(private readonly baseDb: Db) {}
-
-  async enqueueEmail(tx: Db, emailId: number): Promise<void> {
-    if (tx === this.baseDb) {
-      // On PGlite a write outside the open transaction would wait for it forever.
-      throw new Error('enqueued outside the transaction');
-    }
-    await tx.execute(sql`INSERT INTO test_job (email_id) VALUES (${emailId})`);
-    await this.duringEnqueue?.(tx);
-    if (this.error) {
-      throw this.error;
-    }
-    this.ids.push(emailId);
-  }
-}
-
-interface MailOptions {
-  from?: string;
-  subject?: string;
-  messageId?: string | null;
-  dmarc?: string;
-  headers?: string[];
-  body?: string[];
-  /** Runs while the message is being downloaded, before `fetchRaw` returns or throws. */
-  duringFetch?: () => Promise<unknown>;
-  fetchError?: Error;
-}
-
-function mailOf(sourceId: string, opts: MailOptions = {}) {
-  const messageId = opts.messageId === undefined ? `<${sourceId}@example.invalid>` : opts.messageId;
-  const raw = Buffer.from(
-    [
-      `Authentication-Results: mx.example.com; spf=pass; dkim=pass; dmarc=${opts.dmarc ?? 'pass'}`,
-      `From: ${opts.from ?? `TMS Sender <${TMS_SENDER}>`}`,
-      `To: Alerts <${testSender('ALERTS')}>, ${testSender('second')}`,
-      `Cc: ${testSender('alerts')}, ${testSender('copy')}`,
-      `Subject: ${opts.subject ?? 'TPBank KPSC VTM 00900001'}`,
-      ...(messageId === null ? [] : [`Message-ID: ${messageId}`]),
-      ...(opts.headers ?? ['Date: Wed, 09 Dec 2026 10:00:00 +0700']),
-      ...(opts.body ?? ['Content-Type: text/plain', '', 'body']),
-    ].join('\r\n'),
-    'utf8',
-  );
-  return {
-    sourceId,
-    threadId: 'thread-1',
-    receivedAt: RECEIVED_AT,
-    headerBlock: splitHeaderBlock(raw),
-    fetchRaw: vi.fn(async () => {
-      await opts.duringFetch?.();
-      if (opts.fetchError) {
-        throw opts.fetchError;
-      }
-      return raw;
-    }),
-  } satisfies SourceMail;
-}
 
 const fetchCount = (mail: ReturnType<typeof mailOf>) => mail.fetchRaw.mock.calls.length;
 
@@ -184,33 +97,10 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
 
   beforeAll(async () => {
     testDb = await createTestDb();
-    await testDb.db.execute(sql`CREATE TABLE test_job (email_id integer NOT NULL)`);
-    const handle: DbHandle = {
-      db: testDb.db,
-      migrate: async () => {},
-      close: async () => {},
-      pendingMigrations: () => Promise.resolve(0),
-      bossOptions: () => {
-        throw new Error('bossOptions is not available on fakeHandle');
-      },
-    };
-    moduleRef = await Test.createTestingModule({ imports: [DbModule, CoreModule, EmailModule] })
-      .overrideProvider(ENV)
-      .useValue(env)
-      .overrideProvider(DB_HANDLE)
-      .useValue(handle)
-      .overrideProvider(EML_STORE)
-      .useFactory({
-        factory: (): EmlStore => ({
-          put: (key, eml) => store.put(key, eml),
-          get: (key) => store.get(key),
-        }),
-      })
-      .overrideProvider(JOB_QUEUE)
-      .useFactory({
-        factory: (): JobQueue => ({ enqueueEmail: (tx, id) => queue.enqueueEmail(tx, id) }),
-      })
-      .compile();
+    moduleRef = await createEmailModule(testDb.db, env, {
+      store: () => store,
+      queue: () => queue,
+    });
     service = moduleRef.get(EmailIngestService);
     templates = moduleRef.get(EmailTemplateService);
     customerId = (await insertTestCustomer(testDb.db, { name: 'Ingest Bank' })).id;
@@ -872,16 +762,19 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
       expect(await totals()).toEqual({ mails: 0, files, jobs: 0 });
     });
 
-    it('an error code that is not a SQLSTATE does not reach the log', async () => {
-      const marker = 'SECRET_MARKER_0123456789';
-      queue.error = Object.assign(new Error('queue'), { code: marker });
-      expect(await ingestErrorOf(() => service.ingest(mailOf('m1')))).toBe('clean');
-      expectSafe(
-        logged.includes('code=UNKNOWN') && !logged.includes(marker),
-        'the log must hold UNKNOWN, not the code of the error',
-      );
-      expect(await totals()).toEqual({ mails: 0, files: 1, jobs: 0 });
-    });
+    // The second one looks like a SQLSTATE, but the error does not come from PostgreSQL.
+    it.each(['SECRET_MARKER_0123456789', 'ABCDE'])(
+      'the code %s does not reach the log',
+      async (marker) => {
+        queue.error = Object.assign(new Error('queue'), { code: marker });
+        expect(await ingestErrorOf(() => service.ingest(mailOf('m1')))).toBe('clean');
+        expectSafe(
+          logged.includes('code=UNKNOWN') && !logged.includes(marker),
+          'the log must hold UNKNOWN, not the code of the error',
+        );
+        expect(await totals()).toEqual({ mails: 0, files: 1, jobs: 0 });
+      },
+    );
 
     it('the template lookup fails', async () => {
       const result = await withDdl(

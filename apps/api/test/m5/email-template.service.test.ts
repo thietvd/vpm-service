@@ -502,6 +502,16 @@ describe('EmailTemplateService', { timeout: 60_000 }, () => {
       expect(await totals()).toEqual(before);
     });
 
+    it('the code of an error that is not from PostgreSQL is dropped', async () => {
+      const original = Object.assign(new Error('failed query'), { code: 'ABCDE' });
+      const tx = {
+        select: () => {
+          throw original;
+        },
+      } as unknown as Db;
+      expect(await storeErrorOf(() => service.getById(1, tx))).toBe('');
+    });
+
     it('the read methods fail, with and without a transaction of the caller', async () => {
       const reads: ((tx?: Db) => Promise<unknown>)[] = [
         (tx) => service.findBySender(testSender('store-c'), tx),
