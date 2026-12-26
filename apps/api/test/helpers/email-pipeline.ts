@@ -1,72 +1,21 @@
-import { Test, type TestingModule } from '@nestjs/testing';
 import { sql } from 'drizzle-orm';
 import { vi } from 'vitest';
 import {
   testSender,
   TMS_SENDER,
 } from '../../../../packages/shared/test/fixtures/email-template.js';
-import { ENV, type Env } from '../../src/config/env.js';
-import type { Db, DbHandle } from '../../src/db/client.js';
+import type { Db } from '../../src/db/client.js';
 import { extractRows } from '../../src/db/pg-utils.js';
-import { DB_HANDLE, DbModule } from '../../src/db/db.module.js';
-import { JOB_QUEUE, type JobQueue } from '../../src/jobs/job-queue.js';
-import { CoreModule } from '../../src/modules/m1-platform/core/core.module.js';
-import { EmailModule } from '../../src/modules/m5-tickets/email/email.module.js';
 import { splitHeaderBlock } from '../../src/modules/m5-tickets/email/file-mail-source.js';
 import type { SourceMail } from '../../src/modules/m5-tickets/email/mail-source.js';
-import { EML_STORE, type EmlStore } from '../../src/storage/eml-store.js';
 import { CONTACT_LINES, MAIL_ADDRESS, PROBLEM, TERMINAL } from './email-fixtures.js';
+import type { MemoryQueue } from './email-module.js';
+import type { MemoryEmlStore } from './memory-eml-store.js';
+
+export { createEmailModule, MemoryQueue } from './email-module.js';
+export { MemoryEmlStore } from './memory-eml-store.js';
 
 export const RECEIVED_AT = new Date('2026-12-09T03:00:05Z');
-
-export class MemoryEmlStore implements EmlStore {
-  readonly stored = new Map<string, Buffer>();
-  puts = 0;
-  gets = 0;
-  failing = false;
-  /** Runs before each `get` returns, which is between the analysis and the customer lock. */
-  duringGet: (() => Promise<unknown>) | null = null;
-
-  put(key: string, eml: Buffer): Promise<void> {
-    this.puts += 1;
-    if (this.failing) {
-      return Promise.reject(new Error(`cannot write ${key} of ${TMS_SENDER}`));
-    }
-    this.stored.set(key, eml);
-    return Promise.resolve();
-  }
-
-  async get(key: string): Promise<Buffer> {
-    this.gets += 1;
-    if (this.failing) {
-      throw new Error(`cannot read ${key} of ${TMS_SENDER}`);
-    }
-    await this.duringGet?.();
-    return this.stored.get(key)!;
-  }
-}
-
-/** Writes one `test_job` row through the `tx` it is given, so a job shares the fate of that `tx`. */
-export class MemoryQueue implements JobQueue {
-  readonly ids: number[] = [];
-  error: Error | null = null;
-  duringEnqueue: ((tx: Db) => Promise<unknown>) | null = null;
-
-  constructor(private readonly baseDb: Db) {}
-
-  async enqueueEmail(tx: Db, emailId: number): Promise<void> {
-    if (tx === this.baseDb) {
-      // On PGlite a write outside the open transaction would wait for it forever.
-      throw new Error('enqueued outside the transaction');
-    }
-    await tx.execute(sql`INSERT INTO test_job (email_id) VALUES (${emailId})`);
-    await this.duringEnqueue?.(tx);
-    if (this.error) {
-      throw this.error;
-    }
-    this.ids.push(emailId);
-  }
-}
 
 /** What the two fakes hold now. The files are copied, so a later change of a byte shows as well. */
 export async function captureFakes(db: Db, store: MemoryEmlStore, queue: MemoryQueue) {
@@ -77,43 +26,6 @@ export async function captureFakes(db: Db, store: MemoryEmlStore, queue: MemoryQ
     queued: [...queue.ids],
     jobs: extractRows(await db.execute(sql`SELECT email_id FROM test_job ORDER BY email_id`)),
   };
-}
-
-/** Creates the `test_job` table and the module. Both fakes are read on each call. */
-export async function createEmailModule(
-  db: Db,
-  env: Env,
-  fakes: { store: () => EmlStore; queue: () => JobQueue },
-): Promise<TestingModule> {
-  await db.execute(sql`CREATE TABLE test_job (email_id integer NOT NULL)`);
-  const handle: DbHandle = {
-    db,
-    migrate: async () => {},
-    close: async () => {},
-    pendingMigrations: () => Promise.resolve(0),
-    bossOptions: () => {
-      throw new Error('bossOptions is not available on fakeHandle');
-    },
-  };
-  return Test.createTestingModule({ imports: [DbModule, CoreModule, EmailModule] })
-    .overrideProvider(ENV)
-    .useValue(env)
-    .overrideProvider(DB_HANDLE)
-    .useValue(handle)
-    .overrideProvider(EML_STORE)
-    .useFactory({
-      factory: (): EmlStore => ({
-        put: (key, eml) => fakes.store().put(key, eml),
-        get: (key) => fakes.store().get(key),
-      }),
-    })
-    .overrideProvider(JOB_QUEUE)
-    .useFactory({
-      factory: (): JobQueue => ({
-        enqueueEmail: (tx, id) => fakes.queue().enqueueEmail(tx, id),
-      }),
-    })
-    .compile();
 }
 
 export interface MailOptions {
