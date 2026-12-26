@@ -151,7 +151,7 @@ describe('FileBlobStore', () => {
       ['/data', false],
     ];
     for (const [target, inside] of cases) {
-      expectSafe(isInside(base, path.resolve(target)) === inside, `sai với ${target}`);
+      expectSafe(isInside(base, path.resolve(target)) === inside, 'phân loại sai đường dẫn');
     }
   });
 
