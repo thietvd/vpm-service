@@ -30,6 +30,10 @@ describe('M2 CustomerConfigService.getReviewRulesInTx', { timeout: 20_000 }, () 
       db,
       migrate: async () => {},
       close: async () => {},
+      pendingMigrations: () => Promise.resolve(0),
+      bossOptions: () => {
+        throw new Error('bossOptions is not available on fakeHandle');
+      },
     };
 
     moduleRef = await Test.createTestingModule({
