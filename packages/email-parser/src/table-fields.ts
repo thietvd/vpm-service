@@ -1,4 +1,5 @@
 import type { EmailTemplateFields } from '@vpm/shared';
+import { parseContactLine, primaryContact } from './contacts.js';
 import { cellLines, extractTables, type Table } from './html.js';
 import type { TableFields } from './types.js';
 
@@ -28,6 +29,7 @@ function emptyTableFields(): TableFields {
     locationTag: '',
     address: '',
     contacts: [],
+    contactLines: [],
     hasPrimaryContact: false,
     stepRaw: '',
     step: '',
@@ -178,7 +180,8 @@ export function parseTableFields(html: string, fields: EmailTemplateFields): Tab
   const address = cellLines(getCell(fields.address.column)).join('\n');
 
   const contacts = cellLines(getCell(fields.contacts.column));
-  const hasPrimaryContact = contacts.some((line) => /(?<!\d)0\d{8,10}(?!\d)/.test(line));
+  const contactLines = contacts.map(parseContactLine);
+  const hasPrimaryContact = primaryContact(contactLines) !== null;
 
   const stepLines = cellLines(getCell(fields.step.column));
   const stepRaw = stepLines.join('\n');
@@ -205,6 +208,7 @@ export function parseTableFields(html: string, fields: EmailTemplateFields): Tab
     locationTag,
     address,
     contacts,
+    contactLines,
     hasPrimaryContact,
     stepRaw,
     step,

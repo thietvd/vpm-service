@@ -1,12 +1,12 @@
-import { MANUAL_QUEUE_REASONS, type ManualQueueReason } from '@vpm/shared';
+import { MANUAL_QUEUE_REASONS, type ManualQueueReason, type TmsStep } from '@vpm/shared';
+import { isAssignmentStep, type IncidentMail } from './incident.js';
 import type {
-  IncSnapshot,
+  IncidentSource,
   Lifecycle,
+  OwnReason,
   PriorTicket,
   RepeatResult,
   SourceFilterResult,
-  TableFields,
-  TowerResult,
 } from './types.js';
 
 const MANUAL_QUEUE_REASON_SET: ReadonlySet<string> = new Set(MANUAL_QUEUE_REASONS);
@@ -16,58 +16,39 @@ function isManualQueueReason(value: string | null): value is ManualQueueReason {
   return value !== null && MANUAL_QUEUE_REASON_SET.has(value);
 }
 
-export function incSnapshot(t: TableFields, tower: TowerResult, closedSeen: boolean): IncSnapshot {
-  return {
-    problemKey: t.problemLines.join('\n'),
-    towerKey: tower.towerKey,
-    closedSeen,
-  };
-}
-
-export function decideLifecycle(
-  t: TableFields,
-  isReviewFault: boolean,
-  last: IncSnapshot | undefined,
-  current: IncSnapshot,
-): Lifecycle {
+/** Reasons that depend on this mail alone, checked in this order (design §6.3). */
+export function ownQueueReason(t: IncidentSource): OwnReason | null {
   if (!t.hasFieldTable) {
     return 'KHONG_KHOP_MAU';
   }
-
   if (!t.stepValid) {
     return 'BUOC_TMS_LA';
   }
-
-  const isAssignmentStep = t.step === 'Assigned' || t.step === 'In Progress';
-
-  if (t.referenceNo === null || (isAssignmentStep && t.terminalNo === null)) {
+  if (
+    t.referenceNo === null ||
+    (isAssignmentStep(t.step) && (t.terminalNo === null || t.faultStartTime === null))
+  ) {
     return 'THIEU_TRUONG_BAT_BUOC';
   }
+  return null;
+}
 
-  if (isAssignmentStep) {
-    if (last !== undefined) {
-      return current.problemKey !== last.problemKey ||
-        current.towerKey !== last.towerKey ||
-        last.closedSeen
-        ? 'CAP_NHAT_GUI_LAI'
-        : 'BO_TRUNG';
-    }
-    return isReviewFault ? 'LOAI_LOI_CAN_DUYET' : 'TAO_MOI';
+/** Null when the mail cannot join an incident: no field table, unknown step or no INC code. */
+export function incidentMailOf(
+  t: IncidentSource,
+  towerKey: string,
+  meta: Pick<IncidentMail, 'key' | 'receivedAt' | 'headerDate' | 'isReviewFault' | 'blocked'>,
+): IncidentMail | null {
+  if (!t.hasFieldTable || !t.stepValid || t.referenceNo === null) {
+    return null;
   }
-
-  if (t.step === 'Arrived') {
-    return last !== undefined ? 'TMS_ARRIVED' : 'TMS_KHONG_KHOP';
-  }
-
-  if (t.step === 'Pending Arrival') {
-    return last !== undefined ? 'TMS_PENDING_ARRIVAL' : 'TMS_KHONG_KHOP';
-  }
-
-  if (t.step === 'Close') {
-    return last !== undefined ? 'DONG_TMS' : 'TMS_KHONG_KHOP';
-  }
-
-  return 'BUOC_TMS_LA';
+  return {
+    ...meta,
+    step: t.step as TmsStep,
+    problemKey: t.problemLines.join('\n'),
+    towerKey,
+    missingFields: ownQueueReason(t) !== null,
+  };
 }
 
 export function queueReasonOf(
