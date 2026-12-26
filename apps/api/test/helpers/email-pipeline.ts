@@ -145,3 +145,53 @@ export function mailOf(sourceId: string, opts: MailOptions = {}) {
     }),
   } satisfies SourceMail;
 }
+
+export interface TmsMailOptions extends MailOptions {
+  /** Twelve digits after `INC`. */
+  inc?: string;
+  step?: string;
+  terminal?: string;
+  /** `Start Date` cell, `+07:00`; an empty string leaves the cell empty. */
+  start?: string;
+  problem?: string;
+  /** Lines of the `Contact` cell. */
+  contacts?: string[];
+  addressColumn?: string;
+}
+
+export const TERMINAL = '00900001';
+
+/** A mail with the nine-column table of TMS. `Date` is the same time as `receivedAt`. */
+export function tmsMailOf(sourceId: string, opts: TmsMailOptions = {}) {
+  const cells: [string, string][] = [
+    ['ATM ID', opts.terminal ?? TERMINAL],
+    ['ATM NAME', 'VTM HN'],
+    ['Reference number', `INC${opts.inc ?? '000000000001'}`],
+    ['Problem', opts.problem ?? 'Card reader error'],
+    ['Tower', 'Left'],
+    ['Start Date', opts.start ?? '09-Dec-2026 09:00:00'],
+    [opts.addressColumn ?? 'Address', '1 Test Street'],
+    ['Contact', (opts.contacts ?? ['Mail Person - 0900000001 - ']).join('<br>')],
+    ['Step', opts.step ?? 'Assigned'],
+  ];
+  const row = (tag: string, values: string[]) =>
+    `<tr>${values.map((value) => `<${tag}>${value}</${tag}>`).join('')}</tr>`;
+  const html = [
+    '<p>Dear all</p><table>',
+    row(
+      'th',
+      cells.map(([name]) => name),
+    ),
+    row(
+      'td',
+      cells.map(([, value]) => value),
+    ),
+    '</table>',
+  ].join('');
+  const date = (opts.receivedAt ?? RECEIVED_AT).toUTCString();
+  return mailOf(sourceId, {
+    headers: [`Date: ${date}`],
+    body: ['Content-Type: text/html; charset=utf-8', '', html],
+    ...opts,
+  });
+}

@@ -64,16 +64,15 @@ export interface ParsedEmailV1 {
 
 export const NO_REPEAT: ParsedEmailV1['repeat'] = { repeat: false, same_problem: null };
 
-function storableStrings<T>(value: T): T {
+function storable(value: unknown): unknown {
   if (typeof value === 'string') {
-    return storableText(value) as T;
+    return storableText(value);
   }
   if (Array.isArray(value)) {
-    return value.map(storableStrings) as T;
+    return value.map(storable);
   }
   if (value !== null && typeof value === 'object') {
-    const entries = Object.entries(value).map(([key, item]) => [key, storableStrings(item)]);
-    return Object.fromEntries(entries) as T;
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, storable(item)]));
   }
   return value;
 }
@@ -91,7 +90,7 @@ export function toParsedEmail(i: {
 }): ParsedEmailV1 {
   const { table, tower, intro } = i;
   const startsAt = table.faultStartTime;
-  return storableStrings<ParsedEmailV1>({
+  const parsed: ParsedEmailV1 = {
     v: 1,
     subject_ok: i.subjectOk,
     email_type: table.emailType,
@@ -125,7 +124,8 @@ export function toParsedEmail(i: {
     warning_flags: [],
     after_close: false,
     repeat: NO_REPEAT,
-  });
+  };
+  return storable(parsed) as ParsedEmailV1;
 }
 
 /** Rebuilds what the incident rules of the parser need from a stored mail. */
