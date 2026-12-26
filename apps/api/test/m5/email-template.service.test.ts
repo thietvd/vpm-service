@@ -422,9 +422,13 @@ describe('EmailTemplateService', { timeout: 60_000 }, () => {
     expect((await totals()).templates).toBe(before.templates! + 1);
   });
 
-  describe('database errors leave the service without SQL, parameters or cause', () => {
-    it('create: the sender query fails', async () => {
-      // A sender that is not a list makes jsonb_array_elements_text fail.
+  it.each([
+    ['text', 'broken'],
+    ['object', { a: 1 }],
+    ['null', null],
+  ])(
+    '#207: a stored sender that is %s, not a list, matches nothing and blocks nobody',
+    async (kind, stored) => {
       const { condition, ...rest } = tmsTemplateDefinition([]);
       const [broken] = await awaitSensitiveDb(
         'insert the broken template',
@@ -432,21 +436,43 @@ describe('EmailTemplateService', { timeout: 60_000 }, () => {
           .insert(emailTemplates)
           .values({
             customer_id: customerId,
-            code: 'store-broken',
+            code: `broken-${kind}`,
             name: 'Template',
             ...rest,
-            condition: { ...condition, sender: 'broken' as unknown as string[] },
+            condition: { ...condition, sender: stored as unknown as string[] },
           })
           .returning({ id: emailTemplates.id }),
       );
       try {
-        const before = await totals();
-        expect(await storeErrorOf(() => create('store-a', [testSender('store-a')]))).toBe('22023');
-        expect(await storeErrorOf(() => service.findBySender(testSender('store-a')))).toBe('22023');
-        expect(await totals()).toEqual(before);
+        expectSafe(
+          (await service.findBySender('broken')) === null,
+          'The broken row must not match',
+        );
+        const { id } = await create(`beside-${kind}`, [testSender(`beside-${kind}`)]);
+        expect((await service.findBySender(testSender(`beside-${kind}`)))?.id).toBe(id);
       } finally {
         await testDb.db.delete(emailTemplates).where(eq(emailTemplates.id, broken!.id));
       }
+    },
+  );
+
+  describe('database errors leave the service without SQL, parameters or cause', () => {
+    it('create: the sender query fails', async () => {
+      const before = await totals();
+      // The code check reads the same table first, so it is told that it saw nothing.
+      const spy = vi.spyOn(service, 'findByCode').mockResolvedValueOnce(null);
+      try {
+        const result = await withDdl(
+          'ALTER TABLE "email_template" RENAME TO "email_template_away"',
+          'ALTER TABLE "email_template_away" RENAME TO "email_template"',
+          () => storeErrorOf(() => create('store-a', [testSender('store-a')])),
+        );
+        expect(result).toBe('42P01');
+        expect(spy.mock.calls.length).toBe(1);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(await totals()).toEqual(before);
     });
 
     it.each(['email_template', 'audit_log'])(

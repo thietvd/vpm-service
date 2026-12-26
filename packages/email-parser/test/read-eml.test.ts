@@ -1,11 +1,38 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { readEml } from '../src/read-eml.js';
+import { expectSafe } from '../../../apps/web/e2e/helpers-core.js';
+import { readEml, readHeaders } from '../src/read-eml.js';
 
 const SAMPLE_023_URL = new URL(
   '../../../docs/test-emails/emails/sample-023-cdm-assigned.eml',
   import.meta.url,
 );
+
+// Vitest prints the source lines around a failed assertion, so the addresses stay up here.
+const SUBJECT_ONLY = Buffer.from('Subject: s\r\n\r\n');
+const BLANK_MESSAGE_ID = Buffer.from('Message-ID:   \r\nSubject: s\r\n\r\n');
+
+const recipientsFixture = {
+  block: [
+    'From: a@example.com',
+    'Cc: C@example.com, one@example.com',
+    'To: One <ONE@example.com>, Team: two@example.com, three@example.com;, Name only',
+    'To: four@example.com',
+    '',
+    '',
+  ].join('\r\n'),
+  expected: 'one@example.com two@example.com three@example.com four@example.com c@example.com',
+};
+const oddRecipientsFixture = {
+  // The encoded local parts are NUL + "a", U+D800 + "a" and U+D801 + "a".
+  block: [
+    'To: a@example.com, <=?utf-8?B?AGE=?=@example.com>',
+    'Cc: <=?utf-16be?B?2AAAYQ==?=@example.com>, <=?utf-16be?B?2AEAYQ==?=@example.com>',
+    '',
+    '',
+  ].join('\r\n'),
+  expected: 'a@example.com \ufffda@example.com',
+};
 
 describe('readEml', () => {
   it('parses sample-023-cdm-assigned.eml headers and html body', async () => {
@@ -102,5 +129,49 @@ describe('readEml', () => {
       '<root-001@example.invalid>',
       '<parent-001@example.invalid>',
     ]);
+  });
+
+  it('T07-11 recipients: To then Cc, groups included, lowercase, no duplicates', async () => {
+    const { block, expected } = recipientsFixture;
+    const { recipients } = await readHeaders(Buffer.from(block, 'utf8'));
+    expectSafe(recipients.join(' ') === expected, 'T07-11: wrong recipients');
+  });
+
+  it('T07-11 recipients that only differ in a NUL or a lone surrogate are one', async () => {
+    const { block, expected } = oddRecipientsFixture;
+    const { recipients } = await readHeaders(Buffer.from(block, 'utf8'));
+    expectSafe(recipients.join(' ') === expected, 'T07-11: clean before removing duplicates');
+  });
+
+  it('T07-11 no recipients without To and Cc', async () => {
+    const { recipients } = await readHeaders(SUBJECT_ONLY);
+    expectSafe(recipients.length === 0, 'T07-11: no recipients expected');
+  });
+
+  it.each([
+    ['attachment', true],
+    ['inline', false],
+  ])('T07-11 hasAttachment for a text part marked %s', async (disposition, expected) => {
+    const raw = [
+      'Content-Type: multipart/mixed; boundary=b',
+      '',
+      '--b',
+      'Content-Type: text/plain',
+      '',
+      'body',
+      '--b',
+      'Content-Type: text/plain',
+      `Content-Disposition: ${disposition}${expected ? '; filename=a.txt' : ''}`,
+      '',
+      'more',
+      '--b--',
+      '',
+    ].join('\r\n');
+    expect((await readEml(Buffer.from(raw))).hasAttachment).toBe(expected);
+  });
+
+  it('gives a null messageId when the header is blank', async () => {
+    const { headers } = await readHeaders(BLANK_MESSAGE_ID);
+    expectSafe(headers.messageId === null, 'a blank Message-ID must be null');
   });
 });

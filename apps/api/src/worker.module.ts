@@ -6,6 +6,7 @@ import { M1Module } from './modules/m1-platform/m1.module.js';
 import { M2Module } from './modules/m2-customers/m2.module.js';
 import { M3Module } from './modules/m3-equipment/m3.module.js';
 import { M4Module } from './modules/m4-sla-config/m4.module.js';
+import { EmailModule } from './modules/m5-tickets/email/email.module.js';
 import { StorageModule } from './storage/storage.module.js';
 
 @Module({
@@ -18,6 +19,7 @@ import { StorageModule } from './storage/storage.module.js';
     M4Module,
     JobsModule,
     StorageModule,
+    EmailModule,
   ],
 })
 export class WorkerModule {}

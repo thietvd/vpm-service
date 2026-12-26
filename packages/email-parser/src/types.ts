@@ -4,6 +4,8 @@ import type { Table } from './html.js';
 
 export interface MailHeaders {
   from: string;
+  /** The address itself, never the display name; null unless there is one `From` header with one address. */
+  fromAddress: string | null;
   subject: string;
   date: Date | null;
   messageId: string | null;
@@ -17,6 +19,9 @@ export interface MailHeaders {
 export interface RawMail {
   headers: MailHeaders;
   html: string;
+  /** `To` then `Cc`, lowercase, no duplicates. */
+  recipients: string[];
+  hasAttachment: boolean;
 }
 
 export interface AuthResult {

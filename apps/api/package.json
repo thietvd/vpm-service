@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "db:generate": "drizzle-kit generate",
-    "admin:create": "node --env-file-if-exists=../../.env dist/cli/create-admin.js"
+    "admin:create": "node --env-file-if-exists=../../.env dist/cli/create-admin.js",
+    "email-template:init": "node --env-file-if-exists=../../.env dist/cli/init-email-template.js"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1193.0",
