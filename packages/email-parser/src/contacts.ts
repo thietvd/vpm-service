@@ -13,11 +13,11 @@ export function normalizePhone(cell: string): string | null {
 
 /**
  * Line format: `Tên - SĐT - email`; the name itself may contain " - ". `cellLines` trims each line,
- * so an empty email column arrives as a trailing " -". The lookahead leaves the space after a dash
- * for the next one, which keeps an empty middle column.
+ * so an empty name column arrives as a leading "- " and an empty email column as a trailing " -".
+ * The lookahead leaves the space after a dash for the next one, which keeps an empty middle column.
  */
 export function parseContactLine(raw: string): ContactLine {
-  const parts = raw.split(/\s-(?=\s|$)/).map((part) => part.trim());
+  const parts = raw.split(/(?:^|\s)-(?=\s|$)/).map((part) => part.trim());
   const last = parts.at(-1) ?? '';
   const hasEmailColumn = parts.length >= 3 || (parts.length === 2 && last.includes('@'));
   const beforeEmail = hasEmailColumn ? parts.slice(0, -1) : parts;

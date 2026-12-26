@@ -23,6 +23,9 @@ describe('parseContactLine', () => {
     [`${NAME} -  - ${EMAIL}`, { phone: null }],
     [`${NAME} - - ${EMAIL}`, { phone: null }],
     [`${NAME} - 0900000001 - N/A`, { phone: '0900000001', email: null }],
+    // An empty name column: `cellLines` trims the leading space, the phone must still be read.
+    [`- 0900000001 - ${EMAIL}`, { name: '', phone: '0900000001' }],
+    [`- 0900000001`, { name: '', phone: '0900000001', email: null }],
     // A dash without spaces on both sides belongs to the text.
     [`Phòng-GD 01 - 0900000001 - ${EMAIL}`, { name: 'Phòng-GD 01', phone: '0900000001' }],
   ])('T05-07 %j', (raw, want) => {
