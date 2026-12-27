@@ -132,7 +132,7 @@ export class EmailProcessService {
 
   /**
    * Queues the stored mails of one template received in `[from, to)`, until the template turns `OFF`.
-   * Returns the number of jobs.
+   * Returns the number of these mails. A mail that already has a waiting job gets no second one.
    *
    * `beforeBatch` runs first in the transaction of every batch, so before the lock of the customer.
    * An `ApiError` from it stops the run and is thrown as it is; the batches before it stay queued.
@@ -194,7 +194,8 @@ export class EmailProcessService {
       .orderBy(asc(emailMessages.id))
       .limit(REPROCESS_BATCH_SIZE);
     for (const { id } of rows) {
-      await this.jobs.enqueueEmail(tx, id);
+      // `lockCustomer` serializes two runs of the same template.
+      await this.jobs.enqueueEmailOnce(tx, id);
     }
     return rows.map(({ id }) => id);
   }

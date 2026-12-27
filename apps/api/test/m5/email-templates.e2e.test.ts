@@ -27,6 +27,7 @@ import { QUEUES } from '../../src/jobs/job-queue.js';
 import { JobSenderService } from '../../src/jobs/job-sender.service.js';
 import { CallerVerificationService } from '../../src/modules/m1-platform/core/caller-verification.service.js';
 import { rolePermissions, userSessions } from '../../src/modules/m1-platform/schema.js';
+import { EmailProcessService } from '../../src/modules/m5-tickets/email/email-process.service.js';
 import { EmailTemplateService } from '../../src/modules/m5-tickets/email/email-template.service.js';
 import { emailMessages, emailTemplates } from '../../src/modules/m5-tickets/email/schema.js';
 import {
@@ -782,6 +783,74 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
       expectQueued(await reprocess(dto), 1);
     });
 
+    it('#242: a mail with a waiting job gets no second one, and is still counted', async () => {
+      const dto = await addTemplate('t242', { mode: 'CHAY_THU' });
+      const [waiting, retrying, running, done, fresh] = await addMails(
+        dto,
+        Array.from({ length: 5 }, () => NOON),
+      );
+      const before = [waiting!, retrying!, running!, done!];
+      for (const [index, state] of ['created', 'retry', 'active', 'completed'].entries()) {
+        await db.transaction((tx) => boss.enqueueEmail(tx, before[index]!));
+        await db.execute(sql`
+          UPDATE pgboss.job SET state = ${state}::pgboss.job_state
+          WHERE name = ${QUEUES.EMAIL_PROCESS} AND (data ->> 'email_id')::int = ${before[index]!}
+        `);
+      }
+
+      expectQueued(await reprocess(dto), 5);
+      // A running or finished job may have read the mail before the template was changed.
+      const expected = [waiting!, retrying!, running!, running!, done!, done!, fresh!];
+      expect(await queuedIds()).toEqual(expected);
+
+      expectQueued(await reprocess(dto), 5);
+      expect(await queuedIds()).toEqual(expected);
+    });
+
+    it('#242: a waiting job that pg-boss is about to delete does not count', async () => {
+      const dto = await addTemplate('t242-old', { mode: 'CHAY_THU' });
+      const ids = await addMails(
+        dto,
+        Array.from({ length: 3 }, () => NOON),
+      );
+      for (const [index, hours] of [-1, 1, 25].entries()) {
+        await db.transaction((tx) => boss.enqueueEmail(tx, ids[index]!));
+        await db.execute(sql`
+          UPDATE pgboss.job SET keep_until = now() + ${hours} * interval '1 hour'
+          WHERE name = ${QUEUES.EMAIL_PROCESS} AND (data ->> 'email_id')::int = ${ids[index]!}
+        `);
+      }
+      const expected = [ids[0]!, ids[0]!, ids[1]!, ids[1]!, ids[2]!];
+      for (let run = 1; run <= 2; run += 1) {
+        expectQueued(await reprocess(dto), 3);
+        expect(await queuedIds()).toEqual(expected);
+      }
+    });
+
+    it('#242: two runs at the same time leave one job for each mail', async () => {
+      const dto = await addTemplate('t242-two', { mode: 'CHAY_THU' });
+      const ids = await addMails(
+        dto,
+        Array.from({ length: 40 }, () => NOON),
+      );
+      const processor = testApp.app.get(EmailProcessService, { strict: false });
+      await testApp.app.get(JobSenderService, { strict: false }).ensureStarted();
+      const run = () =>
+        processor.reprocess({
+          templateId: dto.id,
+          from: new Date('2026-12-21T00:00:00+07:00'),
+          to: new Date('2026-12-22T00:00:00+07:00'),
+        });
+      // Not through the API, whose first check takes the same lock in a transaction of its own.
+      const { blockerResult, waiterResult } = await raceBlockerThenWaiterOnAdvisoryLock(
+        { db, lockKey: [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, dto.customer.id] },
+        run,
+        run,
+      );
+      expect([blockerResult, waiterResult]).toEqual([40, 40]);
+      expect(await queuedIds()).toEqual(ids);
+    });
+
     it('T04-11: a day is a whole +07:00 day, and a range ends after its last day', async () => {
       const dto = await addTemplate('t11', { mode: 'CHAY_THU' });
       const ids = await addMails(dto, [
@@ -801,7 +870,21 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
     });
 
     /** pg-boss does not send the job of this mail. */
-    const failSendOf = (emailId: number, how: 'an error' | 'no job') => {
+    const failSendOf = (emailId: number, how: 'an error' | 'no job' | 'a failed look-up') => {
+      if (how === 'a failed look-up') {
+        const findJobs = Reflect.get(PgBoss.prototype, 'findJobs') as (
+          ...args: unknown[]
+        ) => Promise<unknown>;
+        vi.spyOn(PgBoss.prototype, 'findJobs').mockImplementation(function (
+          this: PgBoss,
+          ...args: unknown[]
+        ) {
+          return (args[1] as { key?: string }).key === String(emailId)
+            ? Promise.reject(new Error('NOT_FOUND'))
+            : (findJobs.apply(this, args) as Promise<never>);
+        });
+        return;
+      }
       const send = Reflect.get(PgBoss.prototype, 'send') as (
         ...args: unknown[]
       ) => Promise<unknown>;
@@ -819,10 +902,13 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
     it.each([
       ['T04-16', 'an error'],
       ['P4', 'no job'],
+      ['#242', 'a failed look-up'],
     ] as const)(
       '%s: a second batch in which one mail gives %s ends with 503; the first batch and the audit stay',
       async (code, how) => {
-        const dto = await addTemplate(`second-batch-${code.toLowerCase()}`, { mode: 'CHAY_THU' });
+        const dto = await addTemplate(`second-batch-${code.toLowerCase().replace('#', '')}`, {
+          mode: 'CHAY_THU',
+        });
         const ids = await addMails(
           dto,
           Array.from({ length: 502 }, () => NOON),

@@ -1,10 +1,10 @@
 import { Inject, Injectable, type OnModuleDestroy } from '@nestjs/common';
-import { sql } from 'drizzle-orm';
-import { PgBoss, fromDrizzle, type DrizzleTransactionLike } from 'pg-boss';
+import { PgBoss } from 'pg-boss';
 import { ApiError } from '../common/errors.js';
 import { AppLogger } from '../common/mask-pii.js';
 import { sqlStateOf, type Db, type DbHandle } from '../db/client.js';
 import { DB_HANDLE } from '../db/db.module.js';
+import { hasWaitingEmailJob, sendEmailJob } from './email-job.js';
 import { QUEUES, type JobQueue } from './job-queue.js';
 
 const STOP_TIMEOUT_MS = 5_000;
@@ -59,23 +59,28 @@ export class JobSenderService implements JobQueue, OnModuleDestroy {
   }
 
   async enqueueEmail(tx: Db, emailId: number): Promise<void> {
-    if (!this.isReady || this.boss === null) {
-      throw queueUnavailable();
-    }
-    let jobId: string | null;
-    try {
-      jobId = await this.boss.send(
-        QUEUES.EMAIL_PROCESS,
-        { email_id: emailId },
-        { db: fromDrizzle(tx as unknown as DrizzleTransactionLike, sql) },
-      );
-    } catch (err) {
-      this.logger.warn(`Job not sent (code=${loggableCode(err)})`);
-      throw queueUnavailable();
-    }
+    const jobId = await this.useBoss((boss) => sendEmailJob(boss, tx, emailId));
     // pg-boss reports an insert that wrote nothing only by this null.
     if (jobId === null) {
       this.logger.warn('Job not sent (code=JOB_NOT_CREATED)');
+      throw queueUnavailable();
+    }
+  }
+
+  async enqueueEmailOnce(tx: Db, emailId: number): Promise<void> {
+    if (!(await this.useBoss((boss) => hasWaitingEmailJob(boss, tx, emailId)))) {
+      await this.enqueueEmail(tx, emailId);
+    }
+  }
+
+  private async useBoss<T>(run: (boss: PgBoss) => Promise<T>): Promise<T> {
+    if (!this.isReady || this.boss === null) {
+      throw queueUnavailable();
+    }
+    try {
+      return await run(this.boss);
+    } catch (err) {
+      this.logger.warn(`Job not sent (code=${loggableCode(err)})`);
       throw queueUnavailable();
     }
   }
