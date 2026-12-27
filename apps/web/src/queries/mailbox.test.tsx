@@ -4,7 +4,14 @@ import type { EmailActionResultDto, EmailDetailDto, Permission } from '@vpm/shar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../e2e/helpers-core';
 import { createDeferred } from '../../test/helpers/deferred';
-import { apiError, makeEmail, makeManual, makeParsed, ME_ID } from '../../test/helpers/mailbox';
+import {
+  apiError,
+  makeEmail,
+  makeManual,
+  makeParsed,
+  ME_ID,
+  settle,
+} from '../../test/helpers/mailbox';
 import { createTestQueryClient } from '../../test/helpers/query';
 import { waitForSafe } from '../../test/helpers/safe-dom';
 import { expectSafeEqual } from '../../test/helpers/safe-expect';
@@ -157,8 +164,8 @@ describe('purgeMailbox', () => {
     await act(async () => {
       late.resolve({ items: [], total: 9 });
       await fetching;
-      await new Promise((resolve) => setTimeout(resolve, 0));
     });
+    await settle();
     expect(queryClient.getQueryData(key) === undefined).toBe(true);
     expect(requestSpy.mock.calls.length).toBe(isObserved ? 1 : 0);
     if (hook !== null) {
@@ -187,10 +194,8 @@ it('thư còn thấy: GET chi tiết gửi trước lệnh ghi mà về muộn t
     purgeMailbox(queryClient, ME_ID, 301, false);
     queryClient.setQueryData(key, makeEmail({ version: 4 }));
   });
-  await act(async () => {
-    late.resolve(makeEmail({ version: 3 }));
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  late.resolve(makeEmail({ version: 3 }));
+  await settle();
   expect(hook.result.current.data?.version).toBe(4);
   vi.restoreAllMocks();
 });
@@ -507,14 +512,15 @@ describe('useEmailActions (EM-02)', () => {
     async (_name, settleWith) => {
       const held = createDeferred<void>();
       vi.spyOn(http, 'request').mockReturnValue(held.promise.then(settleWith));
-      const { scope, handle, session, marks, watchMarks, isInCache, isInvalidated } = setup();
+      const { scope, handle, session, marks, expectOthersUnmarked, isInCache, isInvalidated } =
+        setup();
       const pending = handle().reprocess({ expectedScope: scope });
       session.bumpScopeGeneration();
       held.resolve();
       const result = await act(() => pending);
       expectSafeEqual(result, { status: 'stale' }, 'Kết quả phải là stale, không kèm dữ liệu');
       expectNoMarks(marks());
-      expectNoMarks(watchMarks(301, scope + 1)());
+      expectOthersUnmarked();
       expectSafe(isInCache(DETAIL_KEY) && isInCache(SOURCE_KEY), 'Cache của phiên mới phải còn');
       expect([isInvalidated(DETAIL_KEY), isInvalidated(QUEUE_KEY)]).toEqual([false, false]);
     },
