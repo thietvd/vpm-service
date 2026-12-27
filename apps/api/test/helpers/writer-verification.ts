@@ -48,6 +48,8 @@ export interface ObservedWaiter {
 export interface CapturedTxTrace {
   queries: string[];
   acquiredRbacAdmin: boolean;
+  /** What `db.transaction` was opened with. Only `capturePerTxSql` sets it. */
+  config?: unknown;
 }
 
 function isRbacAdminAdvisoryLock(query: string, params: unknown[]): boolean {
@@ -101,7 +103,7 @@ export async function capturePerTxSql(db: Db, fn: () => Promise<void>): Promise<
   const origTransaction = db.transaction.bind(db);
   db.transaction = ((cb: (tx: Db) => Promise<unknown>, cfg?: unknown) =>
     origTransaction(async (tx) => {
-      const trace: CapturedTxTrace = { queries: [], acquiredRbacAdmin: false };
+      const trace: CapturedTxTrace = { queries: [], acquiredRbacAdmin: false, config: cfg };
       traces.push(trace);
       const session = tx._.session as unknown as { logger: Logger };
       const origLogger = session.logger;

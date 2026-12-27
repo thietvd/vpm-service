@@ -26,7 +26,7 @@ import { BossService } from '../../src/jobs/boss.service.js';
 import { QUEUES } from '../../src/jobs/job-queue.js';
 import { JobSenderService } from '../../src/jobs/job-sender.service.js';
 import { CallerVerificationService } from '../../src/modules/m1-platform/core/caller-verification.service.js';
-import { rolePermissions } from '../../src/modules/m1-platform/schema.js';
+import { rolePermissions, userSessions } from '../../src/modules/m1-platform/schema.js';
 import { EmailTemplateService } from '../../src/modules/m5-tickets/email/email-template.service.js';
 import { emailMessages, emailTemplates } from '../../src/modules/m5-tickets/email/schema.js';
 import {
@@ -319,23 +319,28 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
     }
     expect(answers).toEqual(['403 FORBIDDEN', '200', '403 FORBIDDEN', '200']);
 
+    // Not with an ADMIN: the rights of that role are fixed, so nothing reads `role_permission`.
+    await grant();
     const traces = await capturePerTxSql(db, async () => {
-      await call(admin, 'get', '/templates');
-      await call(admin, 'get', `/templates/${id}`);
+      for (const path of ['/templates', `/templates/${id}`]) {
+        expect(answerOf(await call(reader, 'get', path))).toBe('200');
+      }
     });
+    await revoke();
     const reads = traces.filter(({ queries }) =>
       queries.some((query) => query.includes('from "email_template"')),
     );
     expect(reads.length).toBe(2);
-    expectSafe(
-      reads.every(
-        ({ queries }) =>
-          queries.findIndex((query) => query.includes('"role_permission"')) <
-            queries.findIndex((query) => query.includes('from "email_template"')) &&
-          queries.some((query) => query.includes('from "customer"')),
-      ),
-      'the rights, the templates and the customers must be read in one transaction',
-    );
+    for (const { queries, config } of reads) {
+      const [rights, template, customer] = ['role_permission', 'email_template', 'customer'].map(
+        (table) => queries.findIndex((query) => query.includes(`from "${table}"`)),
+      );
+      expectSafe(
+        rights! >= 0 && template! > rights! && customer! > template!,
+        'one transaction must read the rights, then the templates, then the customers',
+      );
+      expect(config).toEqual({ isolationLevel: 'repeatable read', accessMode: 'read only' });
+    }
   });
 
   describe('PUT /emails/templates/{id}', () => {
@@ -851,53 +856,70 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
       let roleId: number;
       let audit: number;
 
-      beforeAll(async () => {
-        const role = await createCustomRole(db, { code: 'TEMPLATE_BATCH', permissions: [] });
+      // A new role and user each time: a revoked session cannot be used again.
+      beforeEach(async () => {
+        serial += 1;
+        const role = await createCustomRole(db, {
+          code: `TEMPLATE_BATCH_${serial}`,
+          permissions: ['email_template.manage'],
+        });
         roleId = role.id;
         editor = await createAndLoginUser(db, testApp.app.getHttpServer(), {
-          username: 'template.batch',
+          username: `template.batch${serial}`,
           roleCodes: [role.code],
           all_stations: true,
         });
       });
 
-      beforeEach(async () => {
-        await db.insert(rolePermissions).values({
-          role_id: roleId,
-          permission: 'email_template.manage',
-        });
-      });
-
-      afterEach(revoke);
-
-      async function revoke() {
+      const revokeRights = async () => {
         await db.delete(rolePermissions).where(eq(rolePermissions.role_id, roleId));
-      }
-
-      it('gone before the first batch: 403, nothing is queued or audited', async () => {
-        const dto = await addTemplate('revoked-first', { mode: 'CHAY_THU' });
-        await addMails(dto, [NOON]);
-        audit = (await snapshot(dto.id)).audit;
-        const sender = testApp.app.get(JobSenderService, { strict: false });
-        const ensureStarted = sender.ensureStarted.bind(sender);
-        vi.spyOn(sender, 'ensureStarted').mockImplementation(async () => {
-          await ensureStarted();
-          await revoke();
-        });
-        const res = await call(editor, 'post', `/templates/${dto.id}/reprocess`, DAY);
-        expect(answerOf(res)).toBe('403 FORBIDDEN');
-        expectExactIdSet(await queuedIds(), [], 'nothing is queued');
-        await expectAudits(audit, dto.id, []);
-      });
+      };
+      const revokeSession = async () => {
+        await db
+          .update(userSessions)
+          .set({ revoked_at: new Date() })
+          .where(eq(userSessions.user_id, editor.id));
+      };
+      const failNextCheckWithLockTimeout = () => {
+        const callers = testApp.app.get(CallerVerificationService, { strict: false });
+        const timeout = new pg.DatabaseError('lock timeout', 12, 'error');
+        timeout.code = '55P03';
+        vi.spyOn(callers, 'verifyWriterInTx').mockRejectedValueOnce(timeout);
+        return Promise.resolve();
+      };
 
       it.each([
-        ['the rights are gone', '403 FORBIDDEN'],
-        ['the check waits too long for a lock', '429 RATE_LIMITED'],
+        ['the rights are', '403 FORBIDDEN', revokeRights],
+        ['the session is', '401 UNAUTHENTICATED', revokeSession],
       ])(
-        'between two batches %s: the first batch stays, the run is audited',
-        async (_what, answer) => {
-          const isRevoked = answer.startsWith('403');
-          const dto = await addTemplate(isRevoked ? 'revoked-later' : 'lock-later', {
+        '%s gone before the first batch: %s, nothing is queued or audited',
+        async (_what, answer, revoke) => {
+          const dto = await addTemplate(`revoked-first-${answer.slice(0, 3)}`, {
+            mode: 'CHAY_THU',
+          });
+          await addMails(dto, [NOON]);
+          audit = (await snapshot(dto.id)).audit;
+          const sender = testApp.app.get(JobSenderService, { strict: false });
+          const ensureStarted = sender.ensureStarted.bind(sender);
+          vi.spyOn(sender, 'ensureStarted').mockImplementation(async () => {
+            await ensureStarted();
+            await revoke();
+          });
+          const res = await call(editor, 'post', `/templates/${dto.id}/reprocess`, DAY);
+          expect(answerOf(res)).toBe(answer);
+          expectExactIdSet(await queuedIds(), [], 'nothing is queued');
+          await expectAudits(audit, dto.id, []);
+        },
+      );
+
+      it.each([
+        ['the rights are gone', '403 FORBIDDEN', revokeRights],
+        ['the session is gone', '401 UNAUTHENTICATED', revokeSession],
+        ['the check waits too long for a lock', '429 RATE_LIMITED', failNextCheckWithLockTimeout],
+      ])(
+        'between two batches %s: %s, the first batch stays, the run is audited',
+        async (_what, answer, afterFirstBatch) => {
+          const dto = await addTemplate(`refused-later-${answer.slice(0, 3)}`, {
             mode: 'CHAY_THU',
           });
           const ids = await addMails(
@@ -906,17 +928,6 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
           );
           audit = (await snapshot(dto.id)).audit;
 
-          // Runs once, after the transaction of the first batch has been committed.
-          const afterFirstBatch = async () => {
-            if (isRevoked) {
-              await revoke();
-              return;
-            }
-            const callers = testApp.app.get(CallerVerificationService, { strict: false });
-            const timeout = new pg.DatabaseError('lock timeout', 12, 'error');
-            timeout.code = '55P03';
-            vi.spyOn(callers, 'verifyWriterInTx').mockRejectedValueOnce(timeout);
-          };
           const sender = testApp.app.get(JobSenderService, { strict: false });
           const enqueue = sender.enqueueEmail.bind(sender);
           let sent = 0;
@@ -929,6 +940,7 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
           vi.spyOn(db, 'transaction').mockImplementation(async (run, config) => {
             const result = await transaction(run, config);
             if (sent === 500 && !isDone) {
+              // The transaction of the first batch has just been committed.
               isDone = true;
               await afterFirstBatch();
             }

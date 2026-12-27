@@ -186,6 +186,13 @@ describe('EmailTemplateService', { timeout: 60_000 }, () => {
     );
   };
 
+  /** The rows must be exactly one for each of `wanted`, which is sorted. */
+  const expectFields = (rows: Awaited<ReturnType<typeof auditsOf>>, wanted: string[]) =>
+    expectSafe(
+      isDeepStrictEqual(rows.map((row) => row.field).sort(), wanted),
+      'the audited fields are different',
+    );
+
   /** Old and new values of one field, in write order, compared without printing them. */
   const hasChanges = (
     rows: Awaited<ReturnType<typeof auditsOf>>,
@@ -211,7 +218,7 @@ describe('EmailTemplateService', { timeout: 60_000 }, () => {
     );
 
     const audits = await auditsOf(row.id);
-    expect(audits.map((a) => a.field).sort()).toEqual(CREATE_AUDIT_FIELDS);
+    expectFields(audits, CREATE_AUDIT_FIELDS);
     expect(audits.every((a) => a.source === 'SYSTEM' && a.user_id === null)).toBe(true);
 
     expect((await service.findByCode('t06'))?.id).toBe(row.id);
@@ -273,7 +280,7 @@ describe('EmailTemplateService', { timeout: 60_000 }, () => {
     const on = await service.setMode(SYSTEM, id, 'CHAY_THU');
     expect([on.mode, on.version]).toEqual(['CHAY_THU', 2]);
     const written = (await auditsOf(id)).slice(auditCount);
-    expect(written.map((a) => a.field).sort()).toEqual(['mode', 'version']);
+    expectFields(written, ['mode', 'version']);
     expectSafe(
       hasChanges(written, 'mode', [['OFF', 'CHAY_THU']]) &&
         hasChanges(written, 'version', [['1', '2']]),
@@ -394,7 +401,7 @@ describe('EmailTemplateService', { timeout: 60_000 }, () => {
       expect(waiterResult).toBe(expected);
       // All the new audit rows belong to the one template, so the call that lost has written none.
       const audits = await auditsOf(blockerResult.id);
-      expect(audits.map((a) => a.field).sort()).toEqual(CREATE_AUDIT_FIELDS);
+      expectFields(audits, CREATE_AUDIT_FIELDS);
       expectSafe(
         audits.every((a) => a.old_value === null),
         'A new template has no old values',
