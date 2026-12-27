@@ -36,6 +36,7 @@ import { buildManagementNavItems } from '../../layout/nav-items';
 import { mailboxKeys } from '../../queries/mailbox';
 import { managementRoutes } from '../../routes/management';
 import { canEnter, hasRouteAccess } from '../../routes/route-access';
+import { announceLeftScope } from './mail-return';
 
 const QUEUE = '/hang-doi-thu';
 const REASON = 'Lọc theo lý do';
@@ -481,6 +482,23 @@ describe('Đường quay lại từ chi tiết thư', SLOW, () => {
     await clickButton('Về hộp thư');
     await waitForSafe(() => rowIds()[0] === 351, 'Quay lại phải thấy trang 2');
     expect([router().pathname, currentPage()]).toEqual(['/hop-thu', '2']);
+  });
+
+  it.each([
+    ['đúng người, đúng phiên', { userId: ME_ID, scope: 0 }, true],
+    ['đã đổi phiên', { userId: ME_ID, scope: 1 }, false],
+    ['người khác', { userId: 99, scope: 0 }, false],
+  ])('câu báo thư rời phạm vi: %s', async (_label, owner, isShown) => {
+    mockMailboxApi({ emails: queued(1) });
+    announceLeftScope(owner);
+    const first = renderMailbox(QUEUE);
+    await waitForRows([301]);
+    const text = 'nên không còn trong danh sách của bạn';
+    expectSafe(pageShows(text) === isShown, 'Chỉ báo cho đúng người, đúng phiên');
+    first.unmount();
+    renderMailbox(QUEUE);
+    await waitForRows([301]);
+    expectSafe(!pageShows(text), 'Mở lại màn không được báo lần nữa');
   });
 
   it.each([

@@ -72,6 +72,7 @@ const EMPTY_BODY = {
 // --- Đọc và thao tác trên màn ---
 
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
+const isDialogOpen = () => dialog() !== null;
 const dialogShows = (text: string) => dialog()?.textContent?.includes(text) ?? false;
 const nameOf = (button: Element) => button.getAttribute('aria-label') ?? button.textContent ?? '';
 const dialogButton = (name: string) =>
@@ -291,7 +292,7 @@ describe('EM-02: ba thao tác trên chi tiết thư', SLOW, () => {
       await command.send();
       await settle();
       expectWrites(page, [command]);
-      expect(dialog()).toBeNull();
+      expect(isDialogOpen()).toBe(false);
       expect(enabledActions()).toEqual([]);
       expect(page.detailGets()).toBe(before + 1);
       const text = {
@@ -347,7 +348,7 @@ describe('EM-02: ba thao tác trên chi tiết thư', SLOW, () => {
       const gets = page.requests.length;
 
       await page.release('heldWrite');
-      expect(dialog()).not.toBeNull();
+      expect(isDialogOpen()).toBe(true);
       expectSafe(field(REFERENCE).value === 'INC-NHAP', 'Nháp của phiên mới phải còn');
       expectSafe(
         !pageShows('Đã lưu') && !pageShows(CONFLICT) && page.router().pathname === '/hop-thu/301',
@@ -373,7 +374,7 @@ describe('EM-02: ba thao tác trên chi tiết thư', SLOW, () => {
       await waitForSafe(() => page.writes().length === 1, 'Lệnh ghi phải đang chờ');
       page.session.bumpScopeGeneration();
       await page.release('heldWrite');
-      expect(dialog()).not.toBeNull();
+      expect(isDialogOpen()).toBe(true);
       expectSafe(field(REFERENCE).value === 'INC9', 'Nháp phải còn');
       expectSafe(
         !pageShows('Đã lưu') && !pageShows(CONFLICT) && page.router().pathname === '/hop-thu/301',
@@ -406,7 +407,7 @@ describe('EM-02: ba thao tác trên chi tiết thư', SLOW, () => {
     expect(enabledActions()).toEqual([]);
     fireEvent.click(actionButtons()[2]!);
     await settle();
-    expect(dialog()).toBeNull();
+    expect(isDialogOpen()).toBe(false);
     await page.release('heldWrite');
     expectWrites(page, [RERUN_COMMAND]);
   });
@@ -488,7 +489,7 @@ describe('EM-02: ba thao tác trên chi tiết thư', SLOW, () => {
       await waitForSafe(() => dialogShows(CONFLICT), 'Phải báo lệch phiên bản trong hộp');
       await pressInDialog(LOAD_LATEST);
       await settle();
-      expect(dialog()).toBeNull();
+      expect(isDialogOpen()).toBe(false);
       expectSafe(pageShows('Thư này đã được người khác xử lý'), 'Phải báo trên trang');
       expectWrites(page, [command]);
       expect(actionNames()).toEqual([]);
@@ -516,7 +517,7 @@ describe('EM-02: ba thao tác trên chi tiết thư', SLOW, () => {
 
       await page.release('heldWrite');
       expect(page.router().pathname).toBe('/hop-thu/302');
-      expect(dialog()).not.toBeNull();
+      expect(isDialogOpen()).toBe(true);
       expectSafe(field(REFERENCE).value === 'INC-B', 'Nháp của thư B phải còn');
       expect(dialogButton(SAVE)?.disabled).toBe(false);
       expectSafe(
@@ -660,7 +661,7 @@ describe('EM-02: ba thao tác trên chi tiết thư', SLOW, () => {
         const before = page.detailGets();
         await command.send();
         await settle();
-        expect(dialog()).toBeNull();
+        expect(isDialogOpen()).toBe(false);
         expect(document.querySelectorAll('[role="alert"]').length).toBe(1);
         expect(actionNames()).toEqual([EDIT, RERUN, IGNORE]);
         expect(enabledActions()).toEqual([]);
@@ -787,7 +788,7 @@ describe('EM-02: ba thao tác trên chi tiết thư', SLOW, () => {
       await command.send();
       await waitForSafe(() => buttons('Thử lại').length === 1, 'Phải hiện khối bị từ chối');
       await settle();
-      expect(dialog()).toBeNull();
+      expect(isDialogOpen()).toBe(false);
       expect(actionNames()).toEqual([]);
       expectSafe(
         panelText('email-header') === null && panelText('email-source') === null,
@@ -831,13 +832,13 @@ describe('EM-02: ba thao tác trên chi tiết thư', SLOW, () => {
     type(REFERENCE, 'INC9');
     page.state.get = apiError(status, 'NOT_FOUND');
     await page.refetch();
-    expect(dialog()).toBeNull();
+    expect(isDialogOpen()).toBe(false);
     expect(actionNames()).toEqual([]);
     expectSafe(!pageShows('Thư mẫu 301'), 'Nội dung thư phải ẩn');
     page.state.get = 'serve';
     await clickButton('Thử lại');
     await waitForDetail();
-    expect(dialog()).toBeNull();
+    expect(isDialogOpen()).toBe(false);
   });
 
   it.each(COMMANDS)(
@@ -865,14 +866,14 @@ describe('EM-02: ba thao tác trên chi tiết thư', SLOW, () => {
       await waitForSafe(() => page.writes().length === 1, 'Lệnh ghi phải đang chờ');
       expect(enabledActions()).toEqual([]);
       expect(enabledInDialog()).toBe(0);
-      expect(dialog() === null).toBe(command.name === RERUN);
+      expect(isDialogOpen()).toBe(command.name !== RERUN);
       if (dialog() !== null) {
         fireEvent.keyDown(dialog()!, { key: 'Escape' });
         await settle();
-        expect(dialog()).not.toBeNull();
+        expect(isDialogOpen()).toBe(true);
       }
       await page.release('heldWrite');
-      expect(dialog()).toBeNull();
+      expect(isDialogOpen()).toBe(false);
     },
   );
 });
@@ -1038,7 +1039,10 @@ describe('EM-02: hộp sửa gợi ý', SLOW, () => {
     );
     await settle();
     expect(api.gets('/equipment').length).toBe(isRejected ? 1 : 0);
-    expect([dialogButton('Tìm máy'), dialogButton('Bỏ chọn máy')]).toEqual([undefined, undefined]);
+    expectSafe(
+      ['Tìm máy', 'Bỏ chọn máy'].every((name) => dialogButton(name) === undefined),
+      'Không được có nút tìm hay bỏ chọn máy',
+    );
     await pressInDialog('Dùng lại bản máy đọc');
     expectSafe(picked().includes('SN-0101'), 'Máy đang chọn phải còn');
     await pressInDialog(SAVE);
