@@ -135,7 +135,11 @@ describe('BiosPasswordDialog', () => {
     fireEvent.click(button('Hiện mật khẩu'));
 
     await waitForSafe(() => shownPassword() === canary, 'Mật khẩu phải hiện nguyên văn');
-    expectSafe(document.activeElement === button('Đóng'), 'Tiêu điểm phải ở lại trong hộp');
+    // Tiêu điểm dời trong effect, chạy sau khi mật khẩu đã hiện.
+    await waitForSafe(
+      () => document.activeElement === button('Đóng'),
+      'Tiêu điểm phải ở lại trong hộp',
+    );
   });
 
   it('13-B2: đổi sang máy khác thì mật khẩu đang hiện mất, bản về muộn cũng không hiện', async () => {
