@@ -41,6 +41,7 @@ import {
 } from '../../../test/helpers/mailbox';
 import { waitForSafe } from '../../../test/helpers/safe-dom';
 import { expectSafeEqual } from '../../../test/helpers/safe-expect';
+import { equipmentKeys } from '../../queries/equipment';
 import { MAILBOX_LOCK_ID, mailboxKeys, useEmailHealth } from '../../queries/mailbox';
 import { useScopedWriteState } from '../../queries/scoped-write';
 
@@ -296,6 +297,17 @@ const isDeviceCached = ({ queryClient }: Page) =>
     .getQueryCache()
     .getAll()
     .some(({ queryKey, state }) => queryKey[0] === 'equipment' && state.data !== undefined);
+/** Lần tìm mà hộp sửa tự chạy khi mở: khách hàng của thư và mã máy đọc được. */
+const SEARCH_KEY = equipmentKeys.listEquipment(ME_ID, {
+  customer_id: 20,
+  terminal_no: '00900001',
+  page: 1,
+  page_size: 20,
+});
+const isDeviceFound = ({ queryClient }: Page, id: number) =>
+  queryClient
+    .getQueryData<{ items: EquipmentListItemDto[] }>(SEARCH_KEY)
+    ?.items.some((item) => item.id === id) === true;
 
 /** Cùng khách hàng, cùng mã sự cố với thư 301. */
 const MAIL_B = makeQueued({ id: 302, subject: 'Thư mẫu 302' });
@@ -328,10 +340,12 @@ async function expectNoOldB(page: Page) {
   expectSafe(!isShown(302) && !isCached(page, 302), 'Chưa xác minh lại thì không được hiện B');
   await page.release('heldOthers', apiError(500, 'INTERNAL_ERROR'));
   expectSafe(!isShown(302) && hasAlert(SERVER_ERROR_TEXT), 'GET hỏng thì chỉ có lỗi');
+  expectSafe(!isCached(page, 302), 'GET hỏng thì bản cũ của B không được quay lại cache');
   page.state.others = apiError(404, 'NOT_FOUND');
   await clickButton('Thử lại');
   await settle();
   expectSafe(!isShown(302) && hasAlert(NOT_FOUND_TEXT), 'B rời phạm vi thì báo không tìm thấy');
+  expectSafe(!isCached(page, 302), 'B rời phạm vi thì bản cũ không được quay lại cache');
 }
 
 /** Ba nút hiện đủ tên nhưng khóa: bấm vào không mở hộp, không gửi thêm lệnh ghi. */
@@ -1604,9 +1618,25 @@ describe('EM-02: bản mới che máy hoặc liên hệ khi hộp đang mở', S
     device: { id: number; serial: string } | null;
     /** Máy X (101) có còn trong kết quả tìm mới không. */
     isXGone: boolean;
+    /** A không có nút Sửa gợi ý nên không tìm máy từ A được: dựng sẵn kết quả tìm khi đã đứng ở B. */
+    isSearchSeeded?: boolean;
     permissions?: Permission[];
   }
   const X = { id: 101, serial: 'SN-0101' };
+  /** Thư đã khớp máy Y, nên máy chọn tay X không còn quyết định ai thấy thư. */
+  const MATCHED_Y: Partial<EmailDetailDto> = {
+    state: 'DA_PHAN_TICH',
+    reason: null,
+    equipment: {
+      ...EQUIPMENT,
+      id: 102,
+      serial_no: 'SN-0102',
+      terminal_no: '00900002',
+      station: { id: 2, name: 'Trạm Kia' },
+    },
+    equipment_from: 'MAIL',
+    allowed_actions: ['REPROCESS'],
+  };
   const CHAINS: Chain[] = [
     ...[
       { label: 'P16: A đổi sang mã của B rồi rời phạm vi', result: null },
@@ -1635,29 +1665,32 @@ describe('EM-02: bản mới che máy hoặc liên hệ khi hộp đang mở', S
     })),
     {
       label: 'P18: A che X, GET giữa chừng thấy X, kết quả ghi lại che X',
-      a: HIDES,
-      meanwhile: { patch: HAS_X, text: 'Trạm Mẫu' },
+      a: { ...MATCHED_Y, ...HIDES },
+      // X đổi trạm chứ thư không đổi, nên phiên bản giữ nguyên. Chỉ X ở trạm này.
+      meanwhile: { patch: { version: 3, ...HAS_X }, text: EQUIPMENT.station.name },
       result: { version: 5, ...HIDES },
       b: {},
       newB: {},
       device: null,
       isXGone: true,
+      isSearchSeeded: true,
     },
   ];
 
   it.each(CHAINS)(
     '$label: B không mở được hộp, bản cũ mất hết, đọc lại rồi lưu đúng máy',
-    async ({ a, meanwhile, result, b, newB, device, isXGone, permissions }) => {
+    async ({ a, meanwhile, result, b, newB, device, isXGone, isSearchSeeded, permissions }) => {
       const page = await setup({
         email: a,
         others: [{ ...MAIL_B, ...b }],
         ...(permissions !== undefined ? { permissions } : {}),
       });
       const canSearch = permissions?.includes('equipment.view') ?? true;
-      if (canSearch) {
-        await searchAndClose();
-        expectSafe(isDeviceCached(page), 'Lần tìm trước phải còn trong cache');
-      }
+      if (canSearch && !isSearchSeeded) await searchAndClose();
+      expectSafe(
+        meanwhile === undefined || !pageShows(meanwhile.text),
+        'Bản đầu của A chưa được có phần chỉ bản giữa chừng mới có',
+      );
       page.state.write = 'hold';
       page.answerWith({ email: result === null ? null : { ...page.emails[0]!, ...result } });
       await RERUN_COMMAND.send();
@@ -1672,10 +1705,21 @@ describe('EM-02: bản mới che máy hoặc liên hệ khi hộp đang mở', S
       await openSource();
       await expectAllLocked(page);
 
+      if (isSearchSeeded) {
+        const seen = page.queryClient.getQueryData<EmailDetailDto>(DETAIL_KEY);
+        expectSafe(seen?.manual?.equipment?.id === X.id, 'Bản của A trong cache phải thấy X');
+        // Mở A lúc máy còn bị che đã dọn kết quả tìm, nên chỉ dựng được từ đây.
+        page.queryClient.setQueryData(SEARCH_KEY, { items: [DEVICES[0]!], total: 1 });
+      }
+      expectSafe(
+        isDeviceFound(page, X.id) === canSearch,
+        'Ngay trước khi có kết quả ghi, kết quả tìm máy phải còn X',
+      );
       page.state.others = 'hold';
       if (isXGone) page.devices.splice(0, 1);
       await page.release('heldWrite');
       expectSafe(!isDeviceCached(page), 'Kết quả tìm máy phải ra khỏi cache');
+      expectSafe(!isMailCached(page), 'Bản cũ của A phải ra khỏi cache');
       await expectNoOldB(page);
 
       page.emails[1] = { ...page.emails[1]!, ...newB };
