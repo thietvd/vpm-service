@@ -78,6 +78,14 @@ async function nextQuery(api: ReturnType<typeof mockMailboxApi>, action: () => u
   return api.gets('/emails')[before]?.query;
 }
 
+/** Mọi GET danh sách đã gửi, đủ số lần, đủ tham số, đúng thứ tự. */
+const expectListGets = (api: Pick<ReturnType<typeof mockMailboxApi>, 'gets'>, expected: object[]) =>
+  expectSafeEqual(
+    api.gets('/emails').map(({ query }) => query),
+    expected,
+    'Các GET danh sách phải đúng số lần, tham số và thứ tự',
+  );
+
 /** Nhiều ca vẽ lại 50 dòng nhiều lần, máy đang tải nặng thì quá 5 giây mặc định. */
 const SLOW = { timeout: 15_000 };
 
@@ -335,56 +343,42 @@ describe('EM-01: lọc theo địa chỉ, bản nhớ và lọc đã lưu', SLOW
   }
 
   it('T05-12: ?state= thắng bản nhớ và lọc đã lưu, ô khác về mặc định, không ghi vào lọc đã lưu', async () => {
-    const { gets, preferenceWrites } = mockMailboxApi({
-      emails: manyEmails({ state: 'LOI' }),
-      preference: SAVED,
-    });
+    const api = mockMailboxApi({ emails: manyEmails({ state: 'LOI' }), preference: SAVED });
     const { router } = renderMailbox('/hop-thu?state=LOI', {
       queryClient: clientWithView('BO_QUA', 2),
     });
     await waitForSafe(() => rowIds().length === 50, 'Danh sách phải hiện');
     await settle();
-    expectSafe(
-      gets('/emails').length === 1 &&
-        queryIs(gets('/emails')[0]?.query, { ...FIRST_PAGE, state: 'LOI' }),
-      'Chỉ được lọc theo trạng thái trên địa chỉ',
-    );
+    expectListGets(api, [{ ...FIRST_PAGE, state: 'LOI' }]);
     expectSafe(control(STATE).value === 'Lỗi xử lý', 'Ô lọc phải theo địa chỉ');
-    expectSafe(preferenceWrites().length === 0, 'Không được ghi vào lọc đã lưu');
+    expectSafe(api.preferenceWrites().length === 0, 'Không được ghi vào lọc đã lưu');
     expectSafe(router().search === '?state=LOI', 'Chưa đổi lọc thì địa chỉ giữ nguyên');
   });
 
   it('T05-12: ?state= cùng trạng thái với bản nhớ thì giữ trang của bản nhớ', async () => {
-    const { gets } = mockMailboxApi({ emails: manyEmails({ state: 'LOI' }), preference: SAVED });
+    const api = mockMailboxApi({ emails: manyEmails({ state: 'LOI' }), preference: SAVED });
     renderMailbox('/hop-thu?state=LOI', { queryClient: clientWithView('LOI', 2) });
     await waitForSafe(() => rowIds()[0] === 351, 'Phải mở đúng trang 2');
-    expectSafe(
-      queryIs(gets('/emails')[0]?.query, { page: 2, page_size: 50, state: 'LOI' }),
-      'GET đầu tiên phải là trang 2',
-    );
+    await settle();
+    expectListGets(api, [{ ...FIRST_PAGE, state: 'LOI', page: 2 }]);
   });
 
   it('T05-12: không có ?state= thì bản nhớ thắng lọc đã lưu', async () => {
-    const { gets } = mockMailboxApi({ emails: manyEmails({ state: 'LOI' }), preference: SAVED });
+    const api = mockMailboxApi({ emails: manyEmails({ state: 'LOI' }), preference: SAVED });
     renderMailbox('/hop-thu', { queryClient: clientWithView('LOI', 2) });
     await waitForSafe(() => rowIds()[0] === 351, 'Phải mở đúng trang 2');
-    expectSafe(
-      queryIs(gets('/emails')[0]?.query, { page: 2, page_size: 50, state: 'LOI' }),
-      'GET đầu tiên phải theo bản nhớ',
-    );
+    await settle();
+    expectListGets(api, [{ ...FIRST_PAGE, state: 'LOI', page: 2 }]);
   });
 
   it.each(['/hop-thu', '/hop-thu?state=XYZ', '/hop-thu?state='])(
     'T05-12: %s không có trạng thái dùng được thì theo lọc đã lưu, chỉ một GET',
     async (path) => {
-      const { gets } = mockMailboxApi({ preference: SAVED });
+      const api = mockMailboxApi({ preference: SAVED });
       renderMailbox(path);
-      await waitForSafe(() => gets('/emails').length > 0, 'Phải gửi GET danh sách');
+      await waitForSafe(() => api.gets('/emails').length > 0, 'Phải gửi GET danh sách');
       await settle();
-      expectSafe(
-        gets('/emails').length === 1 && queryIs(gets('/emails')[0]?.query, SAVED_QUERY),
-        'GET duy nhất phải theo lọc đã lưu',
-      );
+      expectListGets(api, [SAVED_QUERY]);
     },
   );
 
@@ -393,17 +387,18 @@ describe('EM-01: lọc theo địa chỉ, bản nhớ và lọc đã lưu', SLOW
     const { router } = renderMailbox('/tai-khoan');
     act(() => router().navigate('/hop-thu?state=LOI'));
     await waitForSafe(() => rowIds().length === 50, 'Danh sách phải hiện');
-    const query = await nextQuery(api, () => pick(REASON, 'Thư trả lời hoặc chuyển tiếp'));
-    expectSafe(
-      queryIs(query, { ...FIRST_PAGE, state: 'LOI', reason: 'RE_FW' }),
-      'Lọc đang có phải được giữ',
-    );
+    await nextQuery(api, () => pick(REASON, 'Thư trả lời hoặc chuyển tiếp'));
     expectSafe(
       router().pathname === '/hop-thu' && router().search === '',
       'Địa chỉ phải bỏ trạng thái',
     );
     act(() => router().navigate(-1));
     await waitForSafe(() => router().pathname === '/tai-khoan', 'Phải quay về trang trước đó');
+    await settle();
+    expectListGets(api, [
+      { ...FIRST_PAGE, state: 'LOI' },
+      { ...FIRST_PAGE, state: 'LOI', reason: 'RE_FW' },
+    ]);
   });
 
   it('T05-12: đang mở mà địa chỉ đổi sang trạng thái khác thì lọc theo trạng thái mới, trang 1', async () => {
@@ -416,13 +411,21 @@ describe('EM-01: lọc theo địa chỉ, bản nhớ và lọc đã lưu', SLOW
     const { router } = renderMailbox('/hop-thu?state=LOI');
     await openPage(2);
     await waitForSafe(() => rowIds()[0] === 351, 'Trang 2 phải hiện');
-    const query = await nextQuery(api, () => act(() => router().navigate('/hop-thu?state=TRUNG')));
-    expectSafe(queryIs(query, { ...FIRST_PAGE, state: 'TRUNG' }), 'Phải lọc theo địa chỉ mới');
+    await nextQuery(api, () => act(() => router().navigate('/hop-thu?state=TRUNG')));
     expectSafe(control(STATE).value === 'Trùng lặp', 'Ô lọc phải theo địa chỉ mới');
 
     act(() => router().navigate(-1));
     await waitForSafe(() => rowIds()[0] === 351, 'Quay lại phải thấy lọc và trang cũ');
     expectSafe(currentPage() === '2', 'Quay lại phải giữ trang');
+    await settle();
+    const secondPage = { ...FIRST_PAGE, state: 'LOI', page: 2 };
+    expectListGets(api, [
+      { ...FIRST_PAGE, state: 'LOI' },
+      secondPage,
+      { ...FIRST_PAGE, state: 'TRUNG' },
+      // Quay lại thì tải lại đúng trang đang thấy.
+      secondPage,
+    ]);
   });
 
   /** Hai lần 101 thư: khớp `?state=LOI` (id 301 trở đi) và khớp lọc đã lưu (id 501 trở đi). */
@@ -442,10 +445,7 @@ describe('EM-01: lọc theo địa chỉ, bản nhớ và lọc đã lưu', SLOW
   it.each(['/hop-thu', '/hop-thu?state=XYZ'])(
     'T05-12: đang mở ?state=LOI mà sang %s thì theo lọc đã lưu, trang 1; Back, Forward giữ từng lần xem',
     async (path) => {
-      const { gets, preferenceWrites } = mockMailboxApi({
-        emails: twoListsOfMail(),
-        preference: SAVED,
-      });
+      const api = mockMailboxApi({ emails: twoListsOfMail(), preference: SAVED });
       const { router } = renderMailbox('/hop-thu?state=LOI');
       await openPage(2);
       await waitForSafe(() => rowIds()[0] === 351, 'Trang 2 phải hiện');
@@ -469,34 +469,30 @@ describe('EM-01: lọc theo địa chỉ, bản nhớ và lọc đã lưu', SLOW
         'Forward phải thấy lọc đã lưu, trang 2',
       );
       await settle();
-      expectSafeEqual(
-        gets('/emails').map(({ query }) => query),
-        [
-          { ...FIRST_PAGE, state: 'LOI' },
-          { ...FIRST_PAGE, state: 'LOI', page: 2 },
-          SAVED_QUERY,
-          { ...SAVED_QUERY, page: 2 },
-          // Back rồi Forward: mỗi lần tải lại đúng trang đang thấy.
-          { ...FIRST_PAGE, state: 'LOI', page: 2 },
-          { ...SAVED_QUERY, page: 2 },
-        ],
-        'Mỗi GET phải đúng toàn bộ tham số, không có GET thừa',
-      );
-      expectSafe(preferenceWrites().length === 0, 'Không được ghi vào lọc đã lưu');
+      expectListGets(api, [
+        { ...FIRST_PAGE, state: 'LOI' },
+        { ...FIRST_PAGE, state: 'LOI', page: 2 },
+        SAVED_QUERY,
+        { ...SAVED_QUERY, page: 2 },
+        // Back rồi Forward: mỗi lần tải lại đúng trang đang thấy.
+        { ...FIRST_PAGE, state: 'LOI', page: 2 },
+        { ...SAVED_QUERY, page: 2 },
+      ]);
+      expectSafe(api.preferenceWrites().length === 0, 'Không được ghi vào lọc đã lưu');
     },
   );
 
   // Bấm lại menu khi đang ở `/hop-thu`: `Link` cùng địa chỉ dùng `replace`.
   it.each([
-    ['/hop-thu', '/hop-thu'],
-    ['/hop-thu?state=TRUNG', '/hop-thu'],
-    ['/hop-thu?state=TRUNG', '/hop-thu?state=XYZ'],
+    ['/hop-thu', '/hop-thu', [SAVED_QUERY, { ...FIRST_PAGE, state: 'BO_QUA' }]],
+    ['/hop-thu?state=TRUNG', '/hop-thu', [{ ...FIRST_PAGE, state: 'TRUNG' }]],
+    ['/hop-thu?state=TRUNG', '/hop-thu?state=XYZ', [{ ...FIRST_PAGE, state: 'TRUNG' }]],
   ])(
     'T05-12: ở %s đã đổi lọc, sang trang 2, mà nơi khác replace sang %s thì theo lọc đã lưu, trang 1',
-    async (path, target) => {
-      const { gets } = mockMailboxApi({ emails: twoListsOfMail(), preference: SAVED });
+    async (path, target, firstGets) => {
+      const api = mockMailboxApi({ emails: twoListsOfMail(), preference: SAVED });
       const { router } = renderMailbox(path);
-      await waitForSafe(() => gets('/emails').length === 1, 'Phải gửi GET danh sách');
+      await waitForSafe(() => api.gets('/emails').length === 1, 'Phải gửi GET danh sách');
       await settle();
       await pick(REASON, 'Tất cả lý do');
       await pick(STATE, 'Lỗi xử lý');
@@ -506,24 +502,23 @@ describe('EM-01: lọc theo địa chỉ, bản nhớ và lọc đã lưu', SLOW
         'Lọc người dùng chọn phải được giữ',
       );
 
-      const before = gets('/emails').length;
       act(() => router().navigate(target, { replace: true }));
       await waitForSafe(
         () => isView('Bỏ qua', 'Thư trả lời hoặc chuyển tiếp', '1', 501),
         'Phải theo lọc đã lưu, trang 1',
       );
       await settle();
-      expectSafe(
-        gets('/emails')
-          .slice(before)
-          .every(({ query }) => queryIs(query, SAVED_QUERY)),
-        'Không được gửi GET theo lọc cũ',
-      );
+      expectListGets(api, [
+        ...firstGets,
+        { ...FIRST_PAGE, state: 'LOI' },
+        { ...FIRST_PAGE, state: 'LOI', page: 2 },
+        SAVED_QUERY,
+      ]);
     },
   );
 
   it('T05-12: vừa đổi lọc mà địa chỉ đổi tiếp ngay thì theo lọc đã lưu', async () => {
-    const { gets } = mockMailboxApi({ emails: twoListsOfMail(), preference: SAVED });
+    const api = mockMailboxApi({ emails: twoListsOfMail(), preference: SAVED });
     const { router } = renderMailbox('/hop-thu?state=LOI');
     await waitForSafe(() => rowIds()[0] === 301, 'Danh sách phải hiện');
     act(() => {
@@ -535,15 +530,12 @@ describe('EM-01: lọc theo địa chỉ, bản nhớ và lọc đã lưu', SLOW
       'Phải theo lọc đã lưu, trang 1',
     );
     await settle();
-    expectSafe(
-      queryIs(gets('/emails').at(-1)?.query, SAVED_QUERY),
-      'GET cuối phải theo lọc đã lưu',
-    );
+    expectListGets(api, [{ ...FIRST_PAGE, state: 'LOI' }, SAVED_QUERY]);
   });
 
   it('T05-12: sang /hop-thu khi lọc đã lưu còn đang tải thì chờ, không gửi GET sai', async () => {
     const pending = createDeferred<void>();
-    const { gets } = mockMailboxApi({
+    const api = mockMailboxApi({
       emails: twoListsOfMail(),
       preference: SAVED,
       handler: ({ path }, serve) =>
@@ -554,7 +546,7 @@ describe('EM-01: lọc theo địa chỉ, bản nhớ và lọc đã lưu', SLOW
 
     act(() => router().navigate('/hop-thu'));
     await settle();
-    expectSafe(gets('/emails').length === 1, 'Chưa có lọc đã lưu thì chưa được gửi GET');
+    expectListGets(api, [{ ...FIRST_PAGE, state: 'LOI' }]);
     expectSafe(rowIds().length === 0, 'Không được hiện danh sách của địa chỉ cũ');
 
     await act(async () => {
@@ -562,11 +554,8 @@ describe('EM-01: lọc theo địa chỉ, bản nhớ và lọc đã lưu', SLOW
       await pending.promise;
     });
     await waitForSafe(() => rowIds()[0] === 501, 'Phải hiện theo lọc đã lưu');
-    expectSafeEqual(
-      gets('/emails').map(({ query }) => query),
-      [{ ...FIRST_PAGE, state: 'LOI' }, SAVED_QUERY],
-      'GET sau khi chờ phải theo lọc đã lưu',
-    );
+    await settle();
+    expectListGets(api, [{ ...FIRST_PAGE, state: 'LOI' }, SAVED_QUERY]);
   });
 
   it('T05-12: mở bằng ?state= rồi chỉ lưu cột thì giữ lọc đã lưu', async () => {
@@ -590,13 +579,10 @@ describe('EM-01: lọc theo địa chỉ, bản nhớ và lọc đã lưu', SLOW
     await settle();
     first.unmount();
 
-    const before = api.gets('/emails').length;
     renderMailbox();
-    await waitForSafe(() => api.gets('/emails').length > before, 'Mở lại phải gửi GET');
-    expectSafe(
-      queryIs(api.gets('/emails')[before]?.query, SAVED_QUERY),
-      'Mở lại phải lọc theo hai khóa đã lưu',
-    );
+    await waitForSafe(() => rowIds()[0] === 501, 'Mở lại phải theo hai khóa đã lưu');
+    await settle();
+    expectListGets(api, [{ ...FIRST_PAGE, state: 'LOI' }, SAVED_QUERY]);
   });
 
   it.each([

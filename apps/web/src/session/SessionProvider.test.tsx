@@ -1,6 +1,6 @@
 import { MantineProvider } from '@mantine/core';
 import { QueryClientProvider, useQuery } from '@tanstack/react-query';
-import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { ApiRequestError, login } from '@vpm/api-client';
 import type { MeDto } from '@vpm/shared';
 import { http as mswHttp, HttpResponse } from 'msw';
@@ -12,6 +12,7 @@ import { http } from '../api/http';
 import i18n from '../i18n';
 import { DEMO_PASSWORD } from '../mock/db/accounts';
 import { server } from '../mock/node';
+import { markMailOutdated, useMailMarks } from '../queries/mail-marks';
 import { queryClient } from '../queries/query-client';
 import { buildAppRoutes, ensureDemoRoutesLoaded } from '../router';
 import type { ManagementRoute } from '../routes/management';
@@ -935,6 +936,30 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
     });
     expect(session.current.scopeSeq).toBe(1);
     expect(session.current.isRevalidating).toBe(false);
+  });
+
+  it('drops the mail marks when the scope changes and when it unmounts', async () => {
+    const session = await renderSession();
+    const isMarked = () => {
+      const marks = renderHook(() => useMailMarks(1, 0, 301));
+      const { isOutdated } = marks.result.current;
+      marks.unmount();
+      return isOutdated;
+    };
+    markMailOutdated(1, 0, 301);
+    expect(isMarked()).toBe(true);
+    server.use(
+      mswHttp.get('*/api/v1/me', () =>
+        HttpResponse.json(makeBaseMe({ permissions: ['customer.view'] })),
+      ),
+    );
+    await act(() => session.current.refreshSession());
+    expect(session.current.scopeSeq).toBe(1);
+    expect(isMarked()).toBe(false);
+
+    markMailOutdated(1, 0, 301);
+    cleanup();
+    expect(isMarked()).toBe(false);
   });
 
   it('L3-2 discards the business 401 and failed logout of A after another tab signs in B', async () => {

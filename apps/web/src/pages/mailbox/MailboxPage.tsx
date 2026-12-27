@@ -41,8 +41,11 @@ import { toSourceState, useDeniedQuery } from '../users/useDeniedQuery';
 import { useSettledQuery } from '../users/useSettledQuery';
 import { formatUserDateTime } from '../users/user-helpers';
 import { EmailStateBadge } from './EmailStateBadge';
+import { LeftScopeNotice } from './LeftScopeNotice';
+import { FROM_MAILBOX_STATE, mailPath } from './mail-return';
 import { EM01_COLUMNS } from './mailbox-columns';
 import { codeLabel } from './mailbox-format';
+import { WholeWords } from './WholeWords';
 
 const PAGE_SIZE = 50;
 const ALL = '__all__';
@@ -140,15 +143,6 @@ function TwoLines({ first, second }: { first: ReactNode; second: string | null }
           {second}
         </Text>
       ) : null}
-    </span>
-  );
-}
-
-/** Mã và bước không bị ngắt giữa từ trong bảng. Chuỗi dài quá bề rộng này vẫn xuống dòng. */
-function WholeWords({ children }: { children: string }) {
-  return (
-    <span style={{ display: 'inline-block', maxWidth: 180, overflowWrap: 'break-word' }}>
-      {children}
     </span>
   );
 }
@@ -309,7 +303,7 @@ export function MailboxPage() {
       ariaLabel: (email) =>
         t('mailbox:list.openEmail', { subject: email.subject || t('mailbox:noSubject') }),
       icon: <IconListDetails size={14} aria-hidden="true" />,
-      onClick: (email) => void navigate(`/hop-thu/${email.id}`),
+      onClick: (email) => void navigate(mailPath(email.id), { state: FROM_MAILBOX_STATE }),
     },
   ];
 
@@ -345,6 +339,8 @@ export function MailboxPage() {
           onReset={clearFilters}
         />
       </Group>
+
+      <LeftScopeNotice />
 
       <Card style={{ backgroundColor: tokens.colors.surface, borderColor: tokens.colors.border }}>
         <Stack gap="md">

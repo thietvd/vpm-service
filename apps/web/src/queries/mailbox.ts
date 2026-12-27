@@ -1,27 +1,51 @@
 import type { QueryClient, UseQueryResult } from '@tanstack/react-query';
 import {
+  ApiRequestError,
   getEmailHealth,
   getEmailMessage,
   getEmailSource,
+  ignoreEmail,
   listEmailMessages,
+  listEmailQueue,
+  reprocessEmail,
+  updateEmailManual,
 } from '@vpm/api-client';
 import type {
+  EmailActionResultDto,
   EmailDetailDto,
   EmailHealthDto,
   EmailListItemDto,
   EmailSourceDto,
+  IgnoreEmailInput,
   ListEmailMessagesQuery,
+  ListEmailQueueQuery,
   Page,
+  UpdateEmailManualInput,
 } from '@vpm/shared';
+import { useCallback } from 'react';
 import { http } from '../api/http';
+import { isStaleVersionError } from '../api/stale-version';
 import { useSessionReady } from '../session/useSessionReady';
+import { equipmentKeys } from './equipment';
+import { markMailHidden, markMailOutdated } from './mail-marks';
 import { useScopedQuery } from './scoped-query';
+import {
+  acknowledgeScopedReload,
+  runScopedWrite,
+  useScopedWrite,
+  useScopedWriteState,
+  type ScopedSyncState,
+  type ScopedWriteDeps,
+  type ScopedWriteResult,
+} from './scoped-write';
 
 export const mailboxKeys = {
   list: (userId: number | null, query?: Partial<ListEmailMessagesQuery>) =>
     ['mailbox', 'list', userId, query ?? null] as const,
   detail: (userId: number | null, id: number | null) => ['mailbox', 'detail', userId, id] as const,
   source: (userId: number | null, id: number | null) => ['mailbox', 'source', userId, id] as const,
+  queue: (userId: number | null, query?: Partial<ListEmailQueueQuery>) =>
+    ['mailbox', 'queue', userId, query ?? null] as const,
   health: (userId: number | null) => ['mailbox', 'health', userId] as const,
 };
 
@@ -94,15 +118,213 @@ export function useEmailHealth(enabled = true): UseQueryResult<EmailHealthDto, E
   });
 }
 
-/** Removes one mail from the cache. Cancels first, so a late answer cannot put it back. */
-export async function dropEmail(
-  queryClient: QueryClient,
-  userId: number | null,
-  id: number,
-): Promise<void> {
-  const keys = [mailboxKeys.detail(userId, id), mailboxKeys.source(userId, id)];
-  await Promise.all(keys.map((queryKey) => queryClient.cancelQueries({ queryKey, exact: true })));
-  for (const queryKey of keys) {
-    queryClient.removeQueries({ queryKey, exact: true });
+/** Các khóa có dữ liệu thư. Không gồm `health`: khóa đó chỉ có số đếm và tự tải lại theo nhịp riêng. */
+const MAIL_KEYS = [
+  ['mailbox', 'list'],
+  ['mailbox', 'queue'],
+  ['mailbox', 'detail'],
+  ['mailbox', 'source'],
+] as const;
+
+/**
+ * Bỏ mọi thư của người dùng khỏi cache. Chạy hết trong một nhịp, nên phiên không đổi được ở giữa. Bỏ
+ * một khóa cũng hủy GET đang chạy của nó, nên phản hồi về muộn không ghi lại được. Khóa đang có màn
+ * theo dõi thì chỉ trống đi, không tự GET: nơi gọi phải làm mới sau đó.
+ *
+ * `keepId`: giữ chi tiết và thư gốc của thư này.
+ */
+export function purgeMails(queryClient: QueryClient, userId: number | null, keepId?: number): void {
+  const cache = queryClient.getQueryCache();
+  for (const query of MAIL_KEYS.flatMap((queryKey) => cache.findAll({ queryKey }))) {
+    const [, kind, owner, target] = query.queryKey;
+    if (owner !== userId || (keepId !== undefined && target === keepId)) {
+      continue;
+    }
+    // Khung thư gốc mất theo chi tiết và tự đọc lại sau. Còn khóa thì lần làm mới sẽ GET thừa.
+    if (kind === 'source' || query.getObserversCount() === 0) {
+      cache.remove(query);
+    } else {
+      query.reset();
+    }
   }
+}
+
+/** Làm mới mọi khóa thư đang có màn theo dõi. */
+export function refreshMails(queryClient: QueryClient): void {
+  for (const queryKey of MAIL_KEYS) {
+    void queryClient.invalidateQueries({ queryKey });
+  }
+}
+
+/** Xóa mọi kết quả tìm máy của người dùng khỏi cache, khi có máy họ không còn được thấy. */
+export function dropEquipmentSearches(queryClient: QueryClient, userId: number | null): void {
+  // Bỏ phần tham số tìm thì khóa còn lại là tiền tố chung.
+  const queryKey = equipmentKeys.listEquipment(userId).slice(0, 3);
+  queryClient.removeQueries({ queryKey, type: 'inactive' });
+  // Hộp còn mở thì phải tìm lại, vì xóa khóa đang dùng sẽ để nguyên kết quả cũ trên màn.
+  void queryClient.resetQueries({ queryKey, type: 'active' });
+}
+
+/**
+ * Máy chủ vừa che máy hoặc liên hệ mà bản cũ còn thấy, vì người dùng không còn thấy trạm của máy. Các
+ * thay đổi khác là chuyện nghiệp vụ, nháp vẫn dùng được.
+ */
+export const hidesMore = (before: EmailDetailDto, after: EmailDetailDto): boolean =>
+  (!before.manual?.equipment_hidden && after.manual?.equipment_hidden === true) ||
+  (Boolean(before.parsed?.enrich) && !after.parsed?.enrich);
+
+export function useListEmailQueue(
+  query?: Partial<ListEmailQueueQuery>,
+  enabled = true,
+): UseQueryResult<Page<EmailListItemDto>, Error> {
+  const { ready, userId, isReadyNow } = useSessionReady({ permission: 'email.handle' });
+  return useScopedQuery<Page<EmailListItemDto>>({
+    queryKey: mailboxKeys.queue(userId, query),
+    ready,
+    isReadyNow,
+    queryFn: (signal) => listEmailQueue(http, query, signal),
+    enabled,
+  });
+}
+
+/**
+ * Ba lệnh ghi của mọi thư dùng chung khóa này. Máy chủ tính lại cả chuỗi thư cùng sự cố, nên kết quả
+ * của một thư có thể đổi phạm vi của thư khác. Khóa cả hộp thư thì lúc có kết quả không thể có hộp hay
+ * nháp nào đang mở ở thư khác.
+ */
+export const MAILBOX_LOCK_ID = 'mailbox-write';
+
+export const MAILBOX_CANCEL_KEYS = MAIL_KEYS;
+
+export const MAILBOX_INVALIDATION_KEYS = [...MAIL_KEYS, ['audit']] as const;
+
+/** Máy chủ trả 403 hoặc 404: người dùng không còn được thấy bản ghi này. */
+export const isDeniedError = (error: unknown): error is ApiRequestError =>
+  error instanceof ApiRequestError && (error.status === 403 || error.status === 404);
+
+/** Lệnh bị từ chối vì thư hoặc mẫu của thư đã khác bản đang hiện. */
+export const isOutdatedMailError = (error: unknown): boolean =>
+  isStaleVersionError(error) ||
+  (error instanceof ApiRequestError &&
+    (error.code === 'EMAIL_STATE_NOT_ALLOWED' || error.code === 'EMAIL_TEMPLATE_OFF'));
+
+export interface EmailActionsHandle {
+  deps: ScopedWriteDeps;
+  scopeGenAtRender: number;
+  /** Chung cho mọi thư: lệnh của thư nào đang chạy cũng khác `idle`. */
+  syncState: ScopedSyncState;
+  updateManual: (params: {
+    input: UpdateEmailManualInput;
+    expectedScope: number;
+  }) => Promise<ScopedWriteResult<EmailActionResultDto>>;
+  ignore: (params: {
+    input: IgnoreEmailInput;
+    expectedScope: number;
+  }) => Promise<ScopedWriteResult<EmailActionResultDto>>;
+  reprocess: (params: {
+    expectedScope: number;
+  }) => Promise<ScopedWriteResult<EmailActionResultDto>>;
+}
+
+/**
+ * Có kết quả thì bỏ mọi thư và mọi kết quả tìm máy, rồi đọc lại từ máy chủ. Bản thư trong kết quả ghi
+ * không bao giờ vào cache, vì không biết bản đó hay bản GET giữa chừng mới hơn. Dọn ngay trong
+ * `request`, cả khi đang đăng xuất: đăng xuất có thể hỏng, rồi màn cũ được dựng lại từ cache.
+ */
+export function useEmailActions(id: number): EmailActionsHandle {
+  const { userId, isReadyNow } = useSessionReady({ permission: 'email.handle' });
+  const { deps, scopeGenAtRender } = useScopedWrite();
+  const syncState = useScopedWriteState(userId, scopeGenAtRender, MAILBOX_LOCK_ID);
+
+  const write = useCallback(
+    async (
+      expectedScope: number,
+      send: () => Promise<EmailActionResultDto>,
+    ): Promise<ScopedWriteResult<EmailActionResultDto>> => {
+      const { queryClient, getScopeGeneration } = deps;
+      const isScopeCurrent = () => getScopeGeneration() === expectedScope;
+      const detail = { queryKey: mailboxKeys.detail(userId, id), exact: true };
+      const dropCopies = () => {
+        purgeMails(queryClient, userId);
+        dropEquipmentSearches(queryClient, userId);
+      };
+      const hide = (error: ApiRequestError | null) => {
+        markMailHidden(userId, expectedScope, id, error);
+        dropCopies();
+        // Màn đang mở thư này chỉ tắt truy vấn ở lần dựng sau. Còn khóa thì lần làm mới sẽ GET lại thư vừa mất.
+        queryClient.removeQueries(detail);
+      };
+      const handleError = async (error: unknown) => {
+        if (isDeniedError(error)) {
+          hide(error);
+          // Lệnh hỏng thì lõi ghi không làm mới gì.
+          refreshMails(queryClient);
+          return;
+        }
+        const isOutdated = isOutdatedMailError(error);
+        if (isOutdated || (error instanceof ApiRequestError && error.status === 503)) {
+          // GET đang chạy có thể đã đọc thư trước khi thư đổi, nên không được tính là bản mới.
+          await queryClient.cancelQueries(detail);
+          if (isScopeCurrent()) {
+            // Lần chạy hỏng vẫn có thể đổi lỗi gần nhất, nhưng không đánh dấu, để nút còn bấm được.
+            if (isOutdated) {
+              markMailOutdated(userId, expectedScope, id);
+            }
+            void queryClient.invalidateQueries(detail);
+          }
+        }
+      };
+      const result = await runScopedWrite<EmailActionResultDto>(deps, {
+        ready: isReadyNow(),
+        userId,
+        expectedScope,
+        lockId: MAILBOX_LOCK_ID,
+        cancelKeys: MAILBOX_CANCEL_KEYS,
+        invalidateKeys: MAILBOX_INVALIDATION_KEYS,
+        refreshSession: 'never',
+        request: async (ctx) => {
+          let data: EmailActionResultDto;
+          try {
+            data = await send();
+          } catch (error) {
+            if (isScopeCurrent()) {
+              await handleError(error);
+            }
+            throw error;
+          }
+          if (isScopeCurrent()) {
+            if (data.email === null) {
+              hide(null);
+            } else {
+              dropCopies();
+            }
+          }
+          ctx.assertScope();
+          return data;
+        },
+      });
+      if (result.status === 'succeeded') {
+        // Cache đã trống nên màn nào có nút cũng đã đọc lại sau lệnh này, không phải chờ thêm GET. Mở
+        // ở đây thay vì ở trang, vì người dùng có thể đã rời trang.
+        acknowledgeScopedReload(userId, expectedScope, MAILBOX_LOCK_ID);
+      }
+      return isScopeCurrent() ? result : { status: 'stale' };
+    },
+    [deps, isReadyNow, userId, id],
+  );
+
+  const updateManual = useCallback<EmailActionsHandle['updateManual']>(
+    ({ input, expectedScope }) => write(expectedScope, () => updateEmailManual(http, id, input)),
+    [write, id],
+  );
+  const ignore = useCallback<EmailActionsHandle['ignore']>(
+    ({ input, expectedScope }) => write(expectedScope, () => ignoreEmail(http, id, input)),
+    [write, id],
+  );
+  const reprocess = useCallback<EmailActionsHandle['reprocess']>(
+    ({ expectedScope }) => write(expectedScope, () => reprocessEmail(http, id)),
+    [write, id],
+  );
+
+  return { deps, scopeGenAtRender, syncState, updateManual, ignore, reprocess };
 }

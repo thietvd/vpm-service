@@ -42,3 +42,29 @@ export function repeatLabel(t: TFunction, { repeat, same_problem: same }: Parsed
   }
   return t(`mailbox:repeat.${same === null ? 'yes' : same ? 'same' : 'different'}`);
 }
+
+const MINUTE_MS = 60_000;
+
+/** Thư đã chờ bao lâu tính tới `now`. Hai phần lớn nhất, phần bằng 0 thì bỏ. */
+export function waitText(t: TFunction, receivedAt: string, now: number): string {
+  const total = Math.floor((now - Date.parse(receivedAt)) / MINUTE_MS);
+  if (total < 1) {
+    return t('mailbox:queue.wait.under');
+  }
+  const days = Math.floor(total / (24 * 60));
+  const hours = Math.floor(total / 60) % 24;
+  const parts =
+    days > 0
+      ? ([
+          ['days', days],
+          ['hours', hours],
+        ] as const)
+      : ([
+          ['hours', hours],
+          ['minutes', total % 60],
+        ] as const);
+  return parts
+    .filter(([, count]) => count > 0)
+    .map(([unit, count]) => t(`mailbox:queue.wait.${unit}`, { count }))
+    .join(' ');
+}

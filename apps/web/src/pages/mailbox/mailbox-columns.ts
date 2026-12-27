@@ -7,3 +7,12 @@ export const EM01_COLUMNS = [
   'equipment',
   'sender',
 ] as const;
+
+export const EM02_COLUMNS = [
+  'waiting',
+  'reason',
+  'reference_no',
+  'terminal_no',
+  'step',
+  'equipment',
+] as const;

@@ -49,6 +49,7 @@
     }
   },
   "detail": {
+    "outOfScope": "This email belongs to another station, so you can no longer see it.",
     "receivedAt": "Received at",
     "sender": "Sender",
     "customer": "Customer",
@@ -126,6 +127,129 @@
       "hiddenTable_other": "One table is hidden ({{count}} rows)",
       "truncated": "This email is too long. Only the first part is shown."
     }
+  },
+  "queue": {
+    "title": "Mail queue",
+    "subtitle": "Emails the system could not handle by itself. Open an email to correct the suggestion, rerun it or ignore it.",
+    "tabs": {
+      "label": "Email groups",
+      "waiting": "Waiting",
+      "handled": "Corrected",
+      "withTotal": "{{label}} ({{total}})"
+    },
+    "tooMany_one": "{{count}} email is waiting, more than the limit of {{limit}}. Open the Waiting tab and clear the filters to see the ones that have waited longest.",
+    "tooMany_other": "{{count}} emails are waiting, more than the limit of {{limit}}. Open the Waiting tab and clear the filters to see the ones that have waited longest.",
+    "columns": {
+      "waiting": "Waiting time",
+      "reason": "Reason",
+      "subject": "Subject",
+      "reference_no": "Incident no.",
+      "terminal_no": "Terminal no.",
+      "step": "Step",
+      "equipment": "Device"
+    },
+    "equipmentFrom": {
+      "MANUAL": "chosen by hand",
+      "INCIDENT": "from the first assignment email"
+    },
+    "empty": {
+      "waiting": "No emails are waiting.",
+      "handled": "No emails have been corrected by hand.",
+      "noMatches": "No emails match the filters."
+    },
+    "wait": {
+      "under": "Under 1 minute",
+      "minutes_one": "{{count}} minute",
+      "minutes_other": "{{count}} minutes",
+      "hours_one": "{{count}} hour",
+      "hours_other": "{{count}} hours",
+      "days_one": "{{count}} day",
+      "days_other": "{{count}} days"
+    }
+  },
+  "actions": {
+    "names": {
+      "EDIT": "Correct suggestion",
+      "REPROCESS": "Rerun",
+      "IGNORE": "Ignore"
+    },
+    "edit": {
+      "title": "Correct suggestion",
+      "hint": "Leave a field empty to use what the system read.",
+      "reset": "Use what the system read",
+      "read": "System read: {{value}}",
+      "readDirectory": "From the directory: {{value}}",
+      "useParsed": "As the system read",
+      "fields": {
+        "reference_no": "Incident no.",
+        "fault_start_time": "Fault time",
+        "fault_description": "Fault description",
+        "tower": "Tower",
+        "contact_name": "Contact name",
+        "contact_phone": "Contact phone"
+      },
+      "errors": {
+        "equipment_id": "The chosen device cannot be used. Choose another device.",
+        "reference_no": "The incident no. can have at most 60 characters.",
+        "fault_start_time": "The fault time is not valid. Enter a full, real date and time.",
+        "fault_description": "The fault description can have at most 4000 characters.",
+        "tower": "Choose the left or right tower.",
+        "contact_name": "The contact name can have at most 200 characters.",
+        "contact_phone": "The phone number is not valid. Enter a number that starts with 0 or +84 and has 9 to 11 digits."
+      },
+      "equipment": {
+        "label": "Device",
+        "hint": "Choose the device that reported the fault.",
+        "nonePicked": "No device chosen, the system uses the one matched from the email.",
+        "picked": "Chosen: S/N {{serial}}, terminal no. {{terminal}}, station {{station}}",
+        "clear": "Remove device",
+        "kept": "The chosen device is kept. You need permission to view devices to remove it.",
+        "searchBy": "Search devices by",
+        "modes": {
+          "terminal_no": "Terminal no.",
+          "serial_no": "S/N"
+        },
+        "search": "Number to find",
+        "submit": "Find device",
+        "empty": "No matching device for the customer of this email.",
+        "pick": "Choose",
+        "pickDevice": "Choose device {{serial}}",
+        "pickedDevice": "Device {{serial}} is chosen",
+        "type": "Device type",
+        "branch": "Branch"
+      }
+    },
+    "ignore": {
+      "title": "Ignore email",
+      "warning": "An ignored email leaves the queue. This cannot be undone.",
+      "note": "Note",
+      "noteHint": "Required. Say why the email is ignored, up to 500 characters.",
+      "conflict": "This email has a newer version, so it was not ignored. Load the latest version to continue, your note is kept.",
+      "errors": {
+        "required": "Enter a note before you ignore the email.",
+        "tooLong": "The note can have at most 500 characters."
+      }
+    },
+    "notice": {
+      "saved": "Correction saved.",
+      "ignored": "Email ignored.",
+      "handledElsewhere": "Someone else has already handled this email, so the action you chose is no longer available.",
+      "dataHidden": "You can no longer see the device or contact of this email, so the dialog was closed.",
+      "reloadFailed": "The email could not be reloaded. Reload it to keep using the actions.",
+      "withReason": "{{text}}. Reason: {{reason}}.",
+      "reprocessed": {
+        "DA_PHAN_TICH": "Processing finished",
+        "HANG_DOI_TAY": "Still needs manual handling",
+        "BO_QUA": "This email no longer belongs to a tracked source",
+        "MOI": "Not processed yet, try again later",
+        "other": "The email was rerun, check its new state"
+      }
+    }
+  },
+  "return": {
+    "toQueue": "Back to mail queue",
+    "toMailbox": "Back to mailbox",
+    "leftScope": "Saved. This email belongs to another station, so it is no longer in your list."
   },
   "states": {
     "MOI": "New",

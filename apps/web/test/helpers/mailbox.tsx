@@ -6,6 +6,7 @@ import type {
   EmailDetailDto,
   EmailListItemDto,
   EmailSourceDto,
+  EquipmentListItemDto,
   ParsedEmailV1,
   Permission,
   UserPreferenceDto,
@@ -26,19 +27,22 @@ import {
   type Captured,
   type CustomerHandler,
 } from './customers';
-import { buttons } from './equipment';
+import { buttons, makeEquipment } from './equipment';
 import { createTestQueryClient } from './query';
 import { waitForSafe } from './safe-dom';
 import { createFakeSession, makeMe, type FakeSessionController } from './session';
 
 export {
+  advanceClock,
   apiError,
+  canonicalJson,
   NOT_HANDLED,
   pageShows,
   queryIs,
   refetchInBackground,
   settle,
   setupCustomerTests as setupMailboxTests,
+  type CustomerHandler,
 } from './customers';
 export {
   buttons,
@@ -137,6 +141,36 @@ export function makeEmail(overrides: Partial<EmailDetailDto> = {}): EmailDetailD
   };
 }
 
+/** Thư đang ở hàng đợi, chưa khớp máy, đủ ba thao tác. */
+export const makeQueued = (overrides: Partial<EmailDetailDto> = {}): EmailDetailDto =>
+  makeEmail({
+    state: 'HANG_DOI_TAY',
+    reason: 'KHONG_TIM_THAY_THIET_BI',
+    equipment: null,
+    equipment_from: null,
+    version: 3,
+    allowed_actions: ['EDIT', 'IGNORE', 'REPROCESS'],
+    ...overrides,
+  });
+
+export function makeManual(
+  overrides: Partial<NonNullable<EmailDetailDto['manual']>> = {},
+): NonNullable<EmailDetailDto['manual']> {
+  return {
+    equipment: null,
+    equipment_hidden: false,
+    reference_no: null,
+    fault_start_time: null,
+    fault_description: null,
+    tower: null,
+    contact_name: null,
+    contact_phone: null,
+    edited_by: { id: 7, full_name: 'Điều Phối Mẫu' },
+    edited_at: '2026-12-20T10:00:00+07:00',
+    ...overrides,
+  };
+}
+
 /** 101 thư (id 301–401), đủ ba trang. */
 export const manyEmails = (overrides: Partial<EmailDetailDto> = {}) =>
   Array.from({ length: 101 }, (_, index) =>
@@ -148,7 +182,16 @@ export const DEFAULT_SOURCE: EmailSourceDto = {
   truncated: false,
 };
 
+/** Ba máy của khách hàng 20, một máy của khách hàng khác. */
+export const DEVICES: EquipmentListItemDto[] = [
+  makeEquipment({ id: 101, serial_no: 'SN-0101', terminal_no: '00900001' }),
+  makeEquipment({ id: 102, serial_no: 'SN-0102', terminal_no: '00900002' }),
+  makeEquipment({ id: 103, serial_no: 'SN-0103', terminal_no: null, branch: null }),
+  makeEquipment({ id: 104, serial_no: 'SN-0104', terminal_no: '00900001', customer_id: 21 }),
+];
+
 export interface MailboxMockOptions {
+  devices?: EquipmentListItemDto[];
   /** Đọc lại ở mỗi GET, nên ca kiểm thêm bớt thư ngay trên mảng này được. */
   emails?: EmailDetailDto[];
   source?: EmailSourceDto;
@@ -156,9 +199,51 @@ export interface MailboxMockOptions {
   handler?: CustomerHandler;
 }
 
+const textOf = (value: unknown): string => (typeof value === 'string' ? value : '');
+
+const matchesFilters = (item: EmailListItemDto, query: Record<string, unknown>): boolean =>
+  (['state', 'reason', 'lifecycle'] as const).every(
+    (key) => query[key] === undefined || item[key] === query[key],
+  ) &&
+  (typeof query['q'] !== 'string' || item.subject.includes(query['q']));
+
+/** Phần máy chủ đổi sau mỗi lệnh. Chạy lại không đổi gì, như thư vẫn chưa xử lý được. */
+function changeOf(
+  action: string | undefined,
+  rest: Record<string, unknown>,
+  devices: readonly EquipmentListItemDto[],
+): Partial<EmailDetailDto> {
+  switch (action) {
+    case 'manual': {
+      const { equipment_id: equipmentId, ...edit } = rest;
+      const device = devices.find(({ id }) => id === equipmentId) ?? null;
+      const isEmpty = Object.values(rest).every((value) => value === null);
+      return {
+        manual: isEmpty ? null : makeManual({ ...edit, equipment: device }),
+        equipment: device,
+        equipment_from: device === null ? null : 'MANUAL',
+        version: 4,
+      };
+    }
+    case 'ignore':
+      return {
+        state: 'BO_QUA',
+        reason: 'TU_CHOI_THU_CONG',
+        ignored: { note: textOf(rest['note']), by: null, at: '2026-12-20T11:00:00+07:00' },
+        version: 4,
+        allowed_actions: [],
+      };
+    case 'reprocess':
+      return {};
+    default:
+      throw new Error('Yêu cầu ngoài dự kiến');
+  }
+}
+
 export function mockMailboxApi({
   emails = [makeEmail()],
   source = DEFAULT_SOURCE,
+  devices = DEVICES,
   preference = {},
   handler,
 }: MailboxMockOptions = {}) {
@@ -170,22 +255,49 @@ export function mockMailboxApi({
       if (method === 'PUT') savedPreference = body;
       return { screen_code: 'EM-01', columns_json: null, filters_json: null, ...savedPreference };
     }
-    if (method !== 'GET') throw new Error('Yêu cầu ngoài dự kiến');
-    if (path === '/emails') {
-      const found: EmailListItemDto[] = emails.filter(
-        (item) =>
-          (['state', 'reason', 'lifecycle'] as const).every(
-            (key) => query[key] === undefined || item[key] === query[key],
-          ) &&
-          (typeof query['q'] !== 'string' || item.subject.includes(query['q'])),
-      );
-      const page = Number(query['page'] ?? 1);
-      return { items: found.slice((page - 1) * 50, page * 50), total: found.length };
+    if (method === 'GET' && path === '/emails') {
+      return pageOf(emails.filter((item) => matchesFilters(item, query)));
     }
-    const [, id, isSource] = /^\/emails\/(\d+)(\/source)?$/.exec(path) ?? [];
-    const email = emails.find((item) => item.id === Number(id));
+    if (method === 'GET' && path === '/emails/queue') {
+      return pageOf(
+        emails.filter(
+          (item) =>
+            item.state === 'HANG_DOI_TAY' &&
+            (item.manual !== null) === query['handled'] &&
+            matchesFilters(item, query),
+        ),
+      );
+    }
+    if (method === 'GET' && path === '/equipment') {
+      return pageOf(
+        devices.filter(
+          (item) =>
+            item.customer_id === query['customer_id'] &&
+            (['serial_no', 'terminal_no'] as const).every(
+              (key) => query[key] === undefined || (item[key] ?? '').includes(textOf(query[key])),
+            ),
+        ),
+      );
+    }
+    const [, id, action] = /^\/emails\/(\d+)(?:\/(\w+))?$/.exec(path) ?? [];
+    const index = emails.findIndex((item) => item.id === Number(id));
+    const email = emails[index];
     if (email === undefined) throw apiError(404, 'NOT_FOUND');
-    return isSource ? source : email;
+    if (method === 'GET') return action === 'source' ? source : email;
+    const { base_version: baseVersion, ...rest } = body;
+    if (action !== 'reprocess' && baseVersion !== email.version) {
+      throw apiError(409, 'STALE_VERSION', { current_version: email.version });
+    }
+    if (email.state !== 'HANG_DOI_TAY') throw apiError(422, 'EMAIL_STATE_NOT_ALLOWED');
+    const saved = { ...email, ...changeOf(action, rest, devices) };
+    emails[index] = saved;
+    return { email: saved };
+
+    function pageOf<T>(found: readonly T[]) {
+      const page = Number(query['page'] ?? 1);
+      const size = Number(query['page_size'] ?? 50);
+      return { items: found.slice((page - 1) * size, page * size), total: found.length };
+    }
   };
 
   vi.spyOn(http, 'request').mockImplementation(
@@ -209,6 +321,9 @@ export function mockMailboxApi({
   return {
     requests,
     gets: (path: string) => requests.filter((item) => item.method === 'GET' && item.path === path),
+    /** Lệnh ghi trên thư. Không tính lưu tùy chọn cột. */
+    writes: () =>
+      requests.filter((item) => item.method !== 'GET' && item.path.startsWith('/emails')),
     mailGets: () => requests.filter((item) => item.path.startsWith('/emails')),
     preferenceWrites: () =>
       requests.filter((item) => item.method === 'PUT' && item.path === '/me/preferences'),
@@ -225,12 +340,13 @@ interface RouterProbe {
   pathname: string;
   search: string;
   key: string;
+  state: unknown;
   navigate: (to: string | -1 | 1, options?: { replace: boolean }) => void;
 }
 
 const BlankPage = () => null;
 
-/** Dựng hai route thật của hộp thư và một trang trống `/tai-khoan`. Không có lớp chặn quyền của khung. */
+/** Dựng các route thật của hộp thư, hàng đợi và một trang trống `/tai-khoan`. Không có lớp chặn quyền của khung. */
 export function renderMailbox(
   path = '/hop-thu',
   {
@@ -241,23 +357,24 @@ export function renderMailbox(
   const Wrapper = session.createWrapper(queryClient);
   let probe: RouterProbe | null = null;
   function Probe() {
-    const { pathname, search, key } = useLocation();
+    const { pathname, search, key, state } = useLocation() as Omit<RouterProbe, 'navigate'>;
     const navigate = useNavigate();
     useEffect(() => {
       probe = {
         pathname,
         search,
         key,
+        state,
         navigate: (to, options) =>
           void (typeof to === 'number' ? navigate(to) : navigate(to, options)),
       };
-    }, [pathname, search, key, navigate]);
+    }, [pathname, search, key, state, navigate]);
     return null;
   }
   function Screen({ component: Page }: { component: ComponentType }) {
-    // Như ProtectedShell: đổi phạm vi thì dựng lại cả cây màn.
-    const { scopeSeq } = useSession();
-    return <Page key={scopeSeq} />;
+    // Như ProtectedShell: đổi phạm vi thì dựng lại cả cây màn, đang đăng xuất thì gỡ cả cây.
+    const { scopeSeq, isLoggingOut } = useSession();
+    return isLoggingOut ? null : <Page key={scopeSeq} />;
   }
   const view = render(
     <MemoryRouter initialEntries={[path]}>
@@ -267,7 +384,7 @@ export function renderMailbox(
             <Probe />
             <Routes>
               {managementRoutes
-                .filter((route) => route.path.startsWith('/hop-thu'))
+                .filter(({ path: route }) => /^\/(hop-thu|hang-doi-thu)/.test(route))
                 .map((route) => (
                   <Route
                     key={route.path}
