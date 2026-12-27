@@ -191,15 +191,13 @@ test.describe('Real API E2E — EM-05 Giám sát thư', () => {
       checkEveryViewport(real, 'Chưa có dữ liệu', 'giam-sat-thu'));
 
     await test.step('phản hồi của máy chủ, thay bằng các số khác nhau', async () => {
+      const distinct = withDistinctNumbers(real);
+      // Dựng từ phản hồi đã đọc. Gọi mạng trong hàm chặn mà lỗi thì Playwright in cả cookie phiên.
       await page.route(
         (url) => url.pathname === '/api/v1/emails/health',
-        async (route) => {
-          const response = await route.fetch();
-          const health = await readJson<EmailHealthDto>(response, 'GET /emails/health');
-          await route.fulfill({ response, json: withDistinctNumbers(health) });
-        },
+        (route) => route.fulfill({ json: distinct }),
       );
-      await checkEveryViewport(withDistinctNumbers(real), '12,3 giây', 'giam-sat-thu-co-so');
+      await checkEveryViewport(distinct, '12,3 giây', 'giam-sat-thu-co-so');
     });
   });
 });
