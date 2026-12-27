@@ -166,11 +166,17 @@ export class BossService implements JobQueue, BeforeApplicationShutdown {
 
   async enqueueEmail(tx: Db, emailId: number): Promise<void> {
     const boss = this.requireRunningBoss();
-    await boss.send(
+    const jobId = await boss.send(
       QUEUES.EMAIL_PROCESS,
       { email_id: emailId },
       { db: fromDrizzle(tx as unknown as DrizzleTransactionLike, sql) },
     );
+    // pg-boss reports an insert that wrote nothing only by this null. Without a job, the mail would
+    // be stored and never processed.
+    if (jobId === null) {
+      this.logger.warn('Job not sent (code=JOB_NOT_CREATED)');
+      throw new Error('JOB_NOT_CREATED');
+    }
   }
 
   async work(

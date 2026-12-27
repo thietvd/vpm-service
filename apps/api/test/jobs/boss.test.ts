@@ -281,6 +281,44 @@ describe('BossService (T02-01, T02-02, T02-03, T02-06 & review fixes)', { timeou
     }, 5_000);
   });
 
+  it('#239: a send that creates no job throws, and the transaction keeps nothing', async () => {
+    isolated = await createMigratedHandle();
+    bossService = new BossService(isolated.handle);
+    await bossService.start();
+    const { db } = isolated.handle;
+    await db.execute(sql`CREATE TABLE stored_mail (id integer NOT NULL)`);
+    // PostgreSQL inserts nothing when a BEFORE trigger returns NULL, as it does on a conflict.
+    await db.execute(sql`
+      CREATE FUNCTION skip_job() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        RETURN CASE WHEN NEW.data ->> 'email_id' = '2' THEN NULL ELSE NEW END;
+      END $$
+    `);
+    await db.execute(sql`
+      CREATE TRIGGER skip_job BEFORE INSERT ON pgboss.job
+        FOR EACH ROW EXECUTE FUNCTION skip_job()
+    `);
+    const sent = await db
+      .transaction(async (tx) => {
+        for (const id of [1, 2]) {
+          await tx.execute(sql`INSERT INTO stored_mail (id) VALUES (${id})`);
+          await bossService!.enqueueEmail(tx, id);
+        }
+      })
+      .then(
+        () => 'sent',
+        (err: unknown) => (err instanceof Error ? err.message : 'unknown'),
+      );
+    const left = extractRows<{ mails: number; jobs: number }>(
+      await db.execute(sql`
+        SELECT (SELECT count(*)::int FROM stored_mail) AS mails,
+               (SELECT count(*)::int FROM pgboss.job WHERE name = ${QUEUES.EMAIL_PROCESS}) AS jobs
+      `),
+    )[0];
+    expectSafe(sent === 'JOB_NOT_CREATED', 'a job that was not created must be an error');
+    expectSafe(left?.mails === 0 && left.jobs === 0, 'the transaction must keep nothing');
+  });
+
   it('T02-03 & A: always-failing handler moves job to dead-letter, sanitizes sensitive errors, preserves valid code', async () => {
     isolated = await createMigratedHandle();
     bossService = new BossService(isolated.handle);
