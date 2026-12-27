@@ -131,12 +131,16 @@ test.describe('Real API E2E — EM-04 Mẫu email', () => {
       await fillField(page, HOURS, hours);
       await clickSafely(button(page, 'Lưu mẫu'), 'Lưu mẫu');
       await expectState(page.getByText('Đã lưu mẫu email.'), 'visible', 'Lời báo đã lưu');
+      // Lời báo hiện ngay khi lưu xong, còn các nút chỉ mở khi mẫu đã tải lại.
+      await expectState(button(page, 'Đổi chế độ'), 'enabled', 'Nút đổi chế độ');
       await withLiveServers(() => openTemplate(page, id));
       const field = page.getByRole('textbox', { name: HOURS, exact: true });
       expect(await readInputValue(field, HOURS)).toBe(hours);
       await expectText(page.getByTestId('email-template-mode'), 'Chạy thử', 'Nhãn chế độ');
       const after = (await listTemplates(apiCall, session)).find((item) => item.id === id);
       expect(after?.version).toBe(version + 3);
+      expect(after?.mode).toBe('CHAY_THU');
+      expect(after?.definition.options.repeat_window_hours).toBe(Number(hours));
       await expectState(
         page.getByTestId('email-template-header').getByText(String(version + 3), { exact: true }),
         'visible',

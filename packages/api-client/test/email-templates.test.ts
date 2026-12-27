@@ -1,5 +1,7 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { UpdateEmailTemplateInput } from '@vpm/shared';
 import { describe, expect, it, vi } from 'vitest';
+import { expectSafe } from '../../../apps/web/e2e/helpers-core.js';
 import {
   createHttp,
   getEmailTemplate,
@@ -91,19 +93,21 @@ describe('email template endpoints (@vpm/api-client)', () => {
       to: '2026-12-27',
     });
 
-    expect(sent.map(({ method, path, body }) => ({ method, path, body }))).toEqual([
-      { method: 'PUT', path: '/api/v1/emails/templates/12', body: UPDATE },
-      {
-        method: 'PUT',
-        path: '/api/v1/emails/templates/12/mode',
-        body: { base_version: 3, mode: 'OFF' },
-      },
-      {
-        method: 'POST',
-        path: '/api/v1/emails/templates/12/reprocess',
-        body: { from: '2026-12-01', to: '2026-12-27' },
-      },
+    expect(sent.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      'PUT /api/v1/emails/templates/12',
+      'PUT /api/v1/emails/templates/12/mode',
+      'POST /api/v1/emails/templates/12/reprocess',
     ]);
-    expect(result).toEqual({ queued: 4 });
+    const bodies = sent.map(({ body }) => body);
+    expectSafe(isDeepStrictEqual(bodies[0], UPDATE), 'Thân lưu mẫu phải đúng');
+    expectSafe(
+      isDeepStrictEqual(bodies[1], { base_version: 3, mode: 'OFF' }),
+      'Thân đổi chế độ phải đúng',
+    );
+    expectSafe(
+      isDeepStrictEqual(bodies[2], { from: '2026-12-01', to: '2026-12-27' }),
+      'Thân chạy lại thư phải đúng',
+    );
+    expect(result.queued).toBe(4);
   });
 });
