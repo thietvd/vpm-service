@@ -295,10 +295,10 @@ describe('EmailHealthPage (EM-05)', () => {
   });
 
   it('T08-06, T08-14: 403 khi tự tải lại thì xóa số cũ, ngừng gọi tới khi bấm thử lại', async () => {
-    const { state, requests } = mockHealthApi(makeHealth());
+    const { state, requests, refuseOnce } = mockHealthApi(makeHealth());
     const { queryClient } = renderHealth();
     await advance();
-    state.answer = apiError(403, 'FORBIDDEN');
+    refuseOnce();
     await advance(REFRESH_MS);
     expectOnlyError(FORBIDDEN);
     expect(
@@ -307,10 +307,6 @@ describe('EmailHealthPage (EM-05)', () => {
         .getAll()
         .every((query) => query.state.data === undefined),
     ).toBe(true);
-    // Truy vấn chưa tắt thì gọi lại ngay. Đếm sau vài nhịp, trước khi chờ hết hai chu kỳ.
-    await advance(5);
-    expectReads(requests, 2);
-
     await advance(2 * REFRESH_MS);
     expectReads(requests, 2);
 
@@ -324,13 +320,14 @@ describe('EmailHealthPage (EM-05)', () => {
   });
 
   it('403 khi bấm Tải lại thì sau khi thử lại được, nút dùng lại được', async () => {
-    const { state } = mockHealthApi(makeHealth());
+    const { state, requests, refuseOnce } = mockHealthApi(makeHealth());
     renderHealth();
     await advance();
-    state.answer = apiError(403, 'FORBIDDEN');
+    refuseOnce();
     fireEvent.click(button('Tải lại')!);
     await advance();
     expectOnlyError(FORBIDDEN);
+    expectReads(requests, 2);
     state.answer = makeHealth();
     fireEvent.click(button('Thử lại')!);
     await advance();
@@ -338,19 +335,20 @@ describe('EmailHealthPage (EM-05)', () => {
   });
 
   it('T08-14: rời màn sau 403 rồi mở lại thì đọc lại đúng một lần, không có số cũ, lại 403 thì ngừng', async () => {
-    const { state, requests } = mockHealthApi(makeHealth());
+    const { requests, refuseOnce } = mockHealthApi(makeHealth());
     renderHealth();
     await advance();
-    state.answer = apiError(403, 'FORBIDDEN');
+    refuseOnce();
     await advance(REFRESH_MS);
     click('leave');
     await advance(2 * REFRESH_MS);
     expectReads(requests, 2);
 
+    refuseOnce();
     click('return');
     expect(isLoadingShown()).toBe(true);
     expect(isHealthShown()).toBe(false);
-    await advance(5);
+    await advance();
     expectOnlyError(FORBIDDEN);
     expectReads(requests, 3);
     await advance(2 * REFRESH_MS);

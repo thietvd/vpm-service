@@ -9,6 +9,8 @@ import { http } from '../../src/api/http';
 import i18n from '../../src/i18n';
 import { managementRoutes } from '../../src/routes/management';
 import { vpmTheme } from '../../src/theme/theme';
+import { apiError } from './customers';
+import { createDeferred } from './deferred';
 import { mockMediaWidth, type MockMediaController } from './media';
 import { createTestQueryClient } from './query';
 import { createFakeSession, makeMe } from './session';
@@ -67,7 +69,17 @@ export function mockHealthApi(first: Answer) {
       return typeof answer === 'function' ? answer() : answer;
     },
   );
-  return { state, requests, signals };
+  /**
+   * Lần gọi tới trả 403, các lần sau đó không trả lời. Màn mà gọi lại liên tục sau 403 thì ca đếm
+   * được GET dư, thay vì chạy mãi tới khi quá giờ.
+   */
+  const refuseOnce = () => {
+    state.answer = () => {
+      state.answer = () => createDeferred<EmailHealthDto>().promise;
+      return Promise.reject(apiError(403, 'FORBIDDEN'));
+    };
+  };
+  return { state, requests, signals, refuseOnce };
 }
 
 export function renderHealth(permissions: Permission[] = BOTH) {
