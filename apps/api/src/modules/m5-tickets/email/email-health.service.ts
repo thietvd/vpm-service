@@ -72,7 +72,9 @@ export class EmailHealthService {
     private readonly permissionService: PermissionService,
   ) {}
 
-  async get(caller: WriteCaller, now: Date = new Date()): Promise<EmailHealthDto> {
+  async get(caller: WriteCaller, at: Date = new Date()): Promise<EmailHealthDto> {
+    // `toVnIso` stops at the second. Without this, `generated_at` is not the end of the 24 hours.
+    const now = new Date(Math.floor(at.getTime() / 1000) * 1000);
     return withSafeErrors(() =>
       this.db.transaction(
         async (tx) => {

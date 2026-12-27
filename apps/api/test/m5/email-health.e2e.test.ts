@@ -1,17 +1,18 @@
 import type { EmailHealthDto, EmailMode, EmailState } from '@vpm/shared';
-import { eq, sql } from 'drizzle-orm';
+import { eq, gt, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   testSender,
   tmsTemplateDefinition,
 } from '../../../../packages/shared/test/fixtures/email-template.js';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import type { WriteCaller } from '../../src/common/request-context.js';
 import type { Db } from '../../src/db/client.js';
 import { rolePermissions } from '../../src/modules/m1-platform/schema.js';
 import { EmailHealthService } from '../../src/modules/m5-tickets/email/email-health.service.js';
 import { emailMessages, emailTemplates } from '../../src/modules/m5-tickets/email/schema.js';
 import { createAndLoginUser, insertTestCustomer, type LoggedInTestUser } from '../helpers/rbac.js';
-import { sendJson } from '../helpers/record-version.js';
+import { sendJson, type ApiResult } from '../helpers/record-version.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { capturePerTxSql, createCustomRole } from '../helpers/writer-verification.js';
 
@@ -42,6 +43,21 @@ interface Mail {
   /** From the receipt to the first result, in milliseconds. */
   delay?: number;
   edited?: boolean;
+}
+
+/** The whole body of a refusal, on both ways to one. A failure never prints a value of the body. */
+function expectForbidden({ status, body }: ApiResult): void {
+  expect(status).toBe(403);
+  const fields = typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {};
+  expectSafe(
+    Object.keys(fields).sort().join() === 'code,message',
+    'A refusal must hold a code and a message, and nothing else',
+  );
+  expectSafe(fields['code'] === 'FORBIDDEN', 'A refusal must have the code FORBIDDEN');
+  expectSafe(
+    fields['message'] === 'Insufficient permissions',
+    'A refusal must have the fixed message',
+  );
 }
 
 describe('GET /emails/health (#253)', { timeout: 30_000 }, () => {
@@ -81,13 +97,13 @@ describe('GET /emails/health (#253)', { timeout: 30_000 }, () => {
 
   const service = () => testApp.app.get(EmailHealthService, { strict: false });
 
-  const read = (): Promise<EmailHealthDto> => {
+  const read = (now = NOW): Promise<EmailHealthDto> => {
     const caller: WriteCaller = {
       userId: admin.id,
       sessionId: 'not used by a read',
       actor: { userId: admin.id, source: 'WEB' },
     };
-    return service().get(caller, NOW);
+    return service().get(caller, now);
   };
 
   const request = (user: LoggedInTestUser) =>
@@ -279,10 +295,32 @@ describe('GET /emails/health (#253)', { timeout: 30_000 }, () => {
   it('T08-02b: a negative delay counts as 0 before the percentiles, which are rounded last', async () => {
     await addMails([
       { state: 'DA_PHAN_TICH', ago: HOUR, delay: -1000 },
-      { state: 'DA_PHAN_TICH', ago: HOUR, delay: 1001 },
+      { state: 'DA_PHAN_TICH', ago: HOUR, delay: 1000 },
     ]);
-    // Halfway from 0 to 1001 is 500.5, and 99% of the way is 990.99.
-    expect((await read()).last_24h.delay_ms).toEqual({ sample: 2, p50: 501, p99: 991, max: 1001 });
+    // A `Date` holds whole milliseconds only, so the half comes from the database.
+    await db
+      .update(emailMessages)
+      .set({
+        first_processed_at: sql`${emailMessages.first_processed_at} + interval '500 microseconds'`,
+      })
+      .where(gt(emailMessages.first_processed_at, emailMessages.received_at));
+    // Halfway from 0 to 1000.5 is 500.25, and 99% of the way is 990.495. Rounding each delay first
+    // would give 501 and 991.
+    expect((await read()).last_24h.delay_ms).toEqual({ sample: 2, p50: 500, p99: 990, max: 1001 });
+  });
+
+  it('T08-02c: `generated_at` is the exact end of the 24 hours, also within a second', async () => {
+    const template = await addTemplate('edges');
+    await addMails([
+      { state: 'DA_PHAN_TICH', template, ago: 0 },
+      { state: 'BO_QUA', reason: 'RE_FW', template, ago: -1, delay: 0 },
+      { state: 'DA_PHAN_TICH', template, ago: DAY },
+      { state: 'BO_QUA', reason: 'RE_FW', template, ago: DAY + 1, delay: 0 },
+    ]);
+    const { generated_at, last_24h, templates } = await read(new Date(NOW.getTime() + 900));
+    expect(generated_at).toBe('2026-12-20T12:00:00+07:00');
+    expect([last_24h.received, last_24h.skipped]).toEqual([2, 0]);
+    expect(templates.map(({ processed_24h }) => processed_24h)).toEqual([2]);
   });
 
   it('T08-03: processing a mail again does not change its delay', async () => {
@@ -315,7 +353,7 @@ describe('GET /emails/health (#253)', { timeout: 30_000 }, () => {
   });
 
   it('T08-05: COORD gets 403; the right to manage templates is enough on its own', async () => {
-    expect((await request(coord)).status).toBe(403);
+    expectForbidden(await request(coord));
 
     const { code } = await createCustomRole(db, {
       code: 'HEALTH_ONLY',
@@ -390,17 +428,29 @@ describe('GET /emails/health (#253)', { timeout: 30_000 }, () => {
 
     const health = service();
     const get = health.get.bind(health);
-    vi.spyOn(health, 'get').mockImplementationOnce(async (caller) => {
+    const reads = vi.spyOn(health, 'get').mockImplementationOnce(async (caller) => {
       await db.delete(rolePermissions).where(eq(rolePermissions.role_id, role.id));
       return get(caller);
     });
-    // The first request loses the right on its way, the second one never had it.
-    for (const when of ['after the guard', 'before the guard']) {
-      const { status, body } = await request(reader);
-      expect(status, when).toBe(403);
-      expect((body as { code?: unknown }).code, when).toBe('FORBIDDEN');
-      expect(JSON.stringify(body), when).not.toMatch(/queue|pending|last_|templates/);
-    }
+    // The first request loses the right on its way, so the transaction refuses it.
+    expectForbidden(await request(reader));
+    expect(reads).toHaveBeenCalledTimes(1);
+    // The second one never had the right, so the guard does.
+    expectForbidden(await request(reader));
+    expect(reads).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['a number', { generated_at: 'canary' }],
+    ['details', { details: { queue: 'canary' } }],
+    ['another code', { code: 'canary' }],
+    ['another message', { message: 'canary' }],
+  ])('T08-12: a refusal with %s fails the check, which does not print it', (_, extra) => {
+    const body = { code: 'FORBIDDEN', message: 'Insufficient permissions' };
+    expectForbidden({ status: 403, body });
+    expect(() => expectForbidden({ status: 403, body: { ...body, ...extra } })).toThrow(
+      /^A refusal must (?!.*canary)/,
+    );
   });
 
   it('T08-15: a new mail counts only when it has a template that is not off', async () => {
