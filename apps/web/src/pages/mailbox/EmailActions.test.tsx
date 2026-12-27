@@ -8,6 +8,7 @@ import type {
 import { describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../../e2e/helpers-core';
 import { createDeferred } from '../../../test/helpers/deferred';
+import { mockMediaWidth } from '../../../test/helpers/media';
 import {
   advanceClock,
   apiError,
@@ -57,6 +58,11 @@ const NOTE = 'Ghi chú';
 const SEARCH = 'Mã cần tìm';
 const LEFT_SCOPE = 'Thư này thuộc trạm khác nên không còn trong danh sách của bạn';
 const CONFLICT = 'Dữ liệu này vừa được thay đổi ở nơi khác';
+const IGNORE_CONFLICT =
+  'Thư này đã có bản mới hơn, nên chưa bỏ qua được. Tải bản mới để tiếp tục, ghi chú vẫn được giữ.';
+
+const FORBIDDEN_TEXT = 'Bạn không có quyền thực hiện thao tác này.';
+const NOT_FOUND_TEXT = 'Không tìm thấy dữ liệu yêu cầu.';
 
 const EMPTY_BODY = {
   base_version: 3,
@@ -119,11 +125,14 @@ async function pressInDialog(name: string) {
 }
 
 type Mode = 'serve' | 'hold' | Error;
+const LIST_PATHS = ['/emails', '/emails/queue'];
 
-/** Giữ, thả hoặc làm hỏng GET chi tiết và lệnh ghi của thư 301. */
+/** Giữ, thả hoặc làm hỏng GET chi tiết, danh sách, máy và lệnh ghi của thư 301. */
 function createGate() {
   const state = {
     get: 'serve' as Mode,
+    list: 'serve' as Mode,
+    devices: 'serve' as Mode,
     /** Áp cho GET kể từ lúc nhận lệnh ghi. */
     getAfterWrite: null as Mode | null,
     write: 'serve' as Mode,
@@ -131,13 +140,20 @@ function createGate() {
     result: null as EmailActionResultDto | null,
     onWrite: () => {},
     heldGet: createDeferred<void>(),
+    heldList: createDeferred<void>(),
+    heldDevices: createDeferred<void>(),
     heldWrite: createDeferred<void>(),
   };
   const handler: CustomerHandler = ({ method, path }, serve) => {
+    const read = (mode: Mode, held: Promise<void>) => {
+      if (mode instanceof Error) throw mode;
+      return mode === 'hold' ? held.then(serve) : NOT_HANDLED;
+    };
     if (method === 'GET') {
-      if (path !== DETAIL) return NOT_HANDLED;
-      if (state.get instanceof Error) throw state.get;
-      return state.get === 'hold' ? state.heldGet.promise.then(serve) : NOT_HANDLED;
+      if (path === DETAIL) return read(state.get, state.heldGet.promise);
+      if (path === '/equipment') return read(state.devices, state.heldDevices.promise);
+      if (LIST_PATHS.includes(path)) return read(state.list, state.heldList.promise);
+      return NOT_HANDLED;
     }
     if (!path.startsWith(DETAIL)) return NOT_HANDLED;
     if (state.getAfterWrite !== null) state.get = state.getAfterWrite;
@@ -199,17 +215,49 @@ async function setup({
       act(() => refetchInBackground(view.queryClient, DETAIL_KEY));
       await settle();
     },
-    release: async (which: 'heldGet' | 'heldWrite') => {
+    /** Thả GET hoặc lệnh ghi đang giữ. Có `error` thì yêu cầu đó hỏng. */
+    release: async (which: 'heldGet' | 'heldList' | 'heldDevices' | 'heldWrite', error?: Error) => {
       await act(async () => {
         advanceClock();
-        state[which].resolve();
+        if (error === undefined) {
+          state[which].resolve();
+        } else {
+          state[which].reject(error);
+        }
         await Promise.resolve();
       });
+      await settle();
+    },
+    /** Đi sang trang khác rồi trở lại thư 301, khi lệnh của lượt trước còn đang chờ. */
+    reopen: async () => {
+      act(() => view.router().navigate('/hop-thu/302'));
+      await waitForSafe(() => pageShows('Thư mẫu 302'), 'Phải hiện thư B');
+      act(() => view.router().navigate(PATH));
+      await waitForDetail();
       await settle();
     },
   };
 }
 type Page = Awaited<ReturnType<typeof setup>>;
+
+/** Còn khóa danh sách nào của hộp thư hay hàng đợi giữ thư này không. */
+const isInListCache = ({ queryClient }: Page, id: number) =>
+  queryClient
+    .getQueryCache()
+    .getAll()
+    .some(
+      ({ queryKey, state }) =>
+        queryKey[0] === 'mailbox' &&
+        (queryKey[1] === 'list' || queryKey[1] === 'queue') &&
+        (state.data as { items: { id: number }[] } | undefined)?.items.some(
+          (item) => item.id === id,
+        ) === true,
+    );
+const isMailCached = ({ queryClient }: Page) =>
+  [DETAIL_KEY, SOURCE_KEY].some((key) => queryClient.getQueryData(key) !== undefined);
+const alertTexts = () =>
+  Array.from(document.querySelectorAll('[role="alert"]'), (item) => item.textContent ?? '');
+const hasAlert = (text: string) => alertTexts().some((item) => item.includes(text));
 
 interface Command {
   name: string;
@@ -453,7 +501,8 @@ describe('EM-02: ba thao tác trên chi tiết thư', SLOW, () => {
     const page = await setup();
     page.changeOnServer({ manual: makeManual({ reference_no: 'INC-MOI' }) });
     await IGNORE_COMMAND.send();
-    await waitForSafe(() => dialogShows(CONFLICT), 'Phải báo lệch phiên bản trong hộp');
+    await waitForSafe(() => hasAlert(IGNORE_CONFLICT), 'Phải báo đúng câu của hộp này');
+    expectSafe(!dialogShows('sẽ bỏ phần bạn đang sửa'), 'Không được nói tải bản mới sẽ bỏ ghi chú');
     expect(dialogButton(IGNORE)?.disabled).toBe(true);
     await pressInDialog(LOAD_LATEST);
     expectSafe(field(NOTE).value === 'Thư thử', 'Ghi chú phải còn');
@@ -486,7 +535,10 @@ describe('EM-02: ba thao tác trên chi tiết thư', SLOW, () => {
       const page = await setup();
       page.changeOnServer({ state: 'BO_QUA', reason: 'TU_CHOI_THU_CONG', allowed_actions: [] });
       await command.send();
-      await waitForSafe(() => dialogShows(CONFLICT), 'Phải báo lệch phiên bản trong hộp');
+      await waitForSafe(
+        () => dialogShows(command === IGNORE_COMMAND ? IGNORE_CONFLICT : CONFLICT),
+        'Phải báo lệch phiên bản trong hộp',
+      );
       await pressInDialog(LOAD_LATEST);
       await settle();
       expect(isDialogOpen()).toBe(false);
@@ -516,7 +568,7 @@ describe('EM-02: ba thao tác trên chi tiết thư', SLOW, () => {
       const getsOfB = page.gets('/emails/302').length;
 
       await page.release('heldWrite');
-      expect(page.router().pathname).toBe('/hop-thu/302');
+      expect(page.router().pathname === '/hop-thu/302').toBe(true);
       expect(isDialogOpen()).toBe(true);
       expectSafe(field(REFERENCE).value === 'INC-B', 'Nháp của thư B phải còn');
       expect(dialogButton(SAVE)?.disabled).toBe(false);
@@ -552,7 +604,7 @@ describe('EM-02: ba thao tác trên chi tiết thư', SLOW, () => {
 
   it.each([
     ['429', apiError(429, 'RATE_LIMITED'), 'Bạn thao tác quá nhanh'],
-    ['lỗi mạng', new TypeError('Failed to fetch'), ''],
+    ['lỗi mạng', new TypeError('Failed to fetch'), 'Không thể kết nối tới máy chủ'],
   ] as const)(
     'T06-07: %s thì báo câu chung, giữ hộp và nháp, không tự gửi lại',
     async (_label, error, text) => {
@@ -560,10 +612,8 @@ describe('EM-02: ba thao tác trên chi tiết thư', SLOW, () => {
         const page = await setup();
         page.state.write = error;
         await command.send();
-        await waitForSafe(
-          () => dialog()?.querySelector('[role="alert"]') != null && dialogShows(text),
-          'Phải báo lỗi trong hộp',
-        );
+        await waitForSafe(() => hasAlert(text), 'Phải báo lỗi');
+        expectSafe(dialogShows(text), 'Câu báo phải ở trong hộp');
         await settle();
         const label = command === EDIT_COMMAND ? REFERENCE : NOTE;
         expectSafe(
@@ -650,7 +700,10 @@ describe('EM-02: ba thao tác trên chi tiết thư', SLOW, () => {
     expectWrites(page, [EDIT_COMMAND]);
   });
 
-  describe.each(['EMAIL_STATE_NOT_ALLOWED', 'EMAIL_TEMPLATE_OFF'])('T06-20: 422 %s', (code) => {
+  describe.each([
+    ['EMAIL_STATE_NOT_ALLOWED', 'Thao tác này không dùng được với trạng thái hiện tại của thư.'],
+    ['EMAIL_TEMPLATE_OFF', 'Mẫu email đang tắt nên không thể chạy lại phân tích.'],
+  ])('T06-20: 422 %s', (code, text) => {
     it.each(COMMANDS)(
       '$name: đóng hộp, báo, khóa tới khi áp bản mới, theo allowed_actions mới',
       async (command) => {
@@ -662,7 +715,7 @@ describe('EM-02: ba thao tác trên chi tiết thư', SLOW, () => {
         await command.send();
         await settle();
         expect(isDialogOpen()).toBe(false);
-        expect(document.querySelectorAll('[role="alert"]').length).toBe(1);
+        expectSafeEqual(alertTexts(), [text], 'Phải báo đúng câu của mã, đúng một lần');
         expect(actionNames()).toEqual([EDIT, RERUN, IGNORE]);
         expect(enabledActions()).toEqual([]);
         await page.release('heldGet');
@@ -731,7 +784,7 @@ describe('EM-02: ba thao tác trên chi tiết thư', SLOW, () => {
       );
       const lock = renderHook(() => useScopedWriteState(ME_ID, 0, 'mailbox-email:301'));
       expect(lock.result.current.phase).toBe('idle');
-      expect(page.router().pathname).toBe('/hang-doi-thu');
+      expect(page.router().pathname === '/hang-doi-thu').toBe(true);
       expectSafe(pageShows(`Đã lưu. ${LEFT_SCOPE}.`), 'Phải báo ở danh sách');
       expectSafe(!pageShows('Không tìm thấy dữ liệu'), 'Không được báo không tìm thấy');
 
@@ -755,7 +808,7 @@ describe('EM-02: ba thao tác trên chi tiết thư', SLOW, () => {
     };
     await RERUN_COMMAND.send();
     await waitForRows([302]);
-    expect(page.router().pathname).toBe('/hop-thu');
+    expect(page.router().pathname === '/hop-thu').toBe(true);
     expectSafe(pageShows(LEFT_SCOPE), 'Phải báo ở hộp thư');
     await clickButton('Đóng');
     expectSafe(!pageShows(LEFT_SCOPE), 'Phải đóng được câu báo');
@@ -788,6 +841,10 @@ describe('EM-02: ba thao tác trên chi tiết thư', SLOW, () => {
       await command.send();
       await waitForSafe(() => buttons('Thử lại').length === 1, 'Phải hiện khối bị từ chối');
       await settle();
+      expectSafe(
+        hasAlert(command.status === 403 ? FORBIDDEN_TEXT : NOT_FOUND_TEXT),
+        'Phải báo đúng câu của mã lỗi',
+      );
       expect(isDialogOpen()).toBe(false);
       expect(actionNames()).toEqual([]);
       expectSafe(
@@ -826,13 +883,17 @@ describe('EM-02: ba thao tác trên chi tiết thư', SLOW, () => {
     expect(enabledActions()).toEqual([EDIT, RERUN, IGNORE]);
   });
 
-  it.each([403, 404])('GET chi tiết trả %i khi hộp đang mở thì hộp tự đóng', async (status) => {
+  it.each([
+    [403, 'FORBIDDEN', FORBIDDEN_TEXT],
+    [404, 'NOT_FOUND', NOT_FOUND_TEXT],
+  ])('GET chi tiết trả %i khi hộp đang mở thì hộp tự đóng', async (status, code, text) => {
     const page = await setup();
     await openDialog(EDIT);
     type(REFERENCE, 'INC9');
-    page.state.get = apiError(status, 'NOT_FOUND');
+    page.state.get = apiError(status, code);
     await page.refetch();
     expect(isDialogOpen()).toBe(false);
+    expectSafe(hasAlert(text), 'Phải báo đúng câu của mã lỗi');
     expect(actionNames()).toEqual([]);
     expectSafe(!pageShows('Thư mẫu 301'), 'Nội dung thư phải ẩn');
     page.state.get = 'serve';
@@ -867,6 +928,12 @@ describe('EM-02: ba thao tác trên chi tiết thư', SLOW, () => {
       expect(enabledActions()).toEqual([]);
       expect(enabledInDialog()).toBe(0);
       expect(isDialogOpen()).toBe(command.name !== RERUN);
+      expect(actionNames()).toEqual([EDIT, RERUN, IGNORE]);
+      expect(
+        actionButtons()
+          .filter((button) => button.hasAttribute('data-loading'))
+          .map(nameOf),
+      ).toEqual([command.name]);
       if (dialog() !== null) {
         fireEvent.keyDown(dialog()!, { key: 'Escape' });
         await settle();
@@ -876,6 +943,451 @@ describe('EM-02: ba thao tác trên chi tiết thư', SLOW, () => {
       expect(isDialogOpen()).toBe(false);
     },
   );
+
+  it.each(['trước khi gửi', 'trong khi gửi'])(
+    'T06-24: GET máy lỗi %s thì hộp không còn nút nào bấm được, báo lỗi máy, không GET thêm',
+    async (when) => {
+      const page = await setup();
+      const isEarly = when === 'trước khi gửi';
+      page.state.devices = isEarly ? apiError(500, 'INTERNAL_ERROR') : 'hold';
+      page.state.write = 'hold';
+      await openDialog(EDIT);
+      if (isEarly) {
+        await waitForSafe(() => dialogButton('Thử lại') !== undefined, 'Phải có nút thử lại');
+      }
+      type(REFERENCE, 'INC9');
+      await pressInDialog(SAVE);
+      await waitForSafe(() => page.writes().length === 1, 'Lệnh ghi phải đang chờ');
+      if (!isEarly) await page.release('heldDevices', apiError(500, 'INTERNAL_ERROR'));
+      expect(enabledInDialog()).toBe(0);
+      expect(dialogButton('Thử lại')).toBe(undefined);
+      expectSafe(dialogShows('Máy chủ gặp sự cố'), 'Phải báo lỗi tìm máy');
+      expect(page.gets('/equipment').length).toBe(1);
+
+      page.answerWith(apiError(429, 'RATE_LIMITED'));
+      await page.release('heldWrite');
+      page.state.devices = 'serve';
+      await pressInDialog('Thử lại');
+      await waitForSafe(() => screen.queryByTestId('picker-row-101') !== null, 'Máy phải hiện');
+    },
+  );
+});
+
+const HIDDEN_DATA = 'Bạn không còn xem được máy hoặc liên hệ của thư này nên hộp đã đóng.';
+const OUT_OF_SCOPE = 'Thư này thuộc trạm khác nên bạn không còn xem được.';
+const DENIED = [
+  { label: 'email null', result: { email: null }, text: OUT_OF_SCOPE },
+  { label: '403', result: apiError(403, 'FORBIDDEN'), text: FORBIDDEN_TEXT },
+  { label: '404', result: apiError(404, 'NOT_FOUND'), text: NOT_FOUND_TEXT },
+];
+
+describe('EM-02: thư rời phạm vi không còn trong danh sách nào', SLOW, () => {
+  setupMailboxTests();
+
+  /** Mở thư từ danh sách, khi các khóa khác của danh sách cũng đang giữ thư đó. */
+  async function openFrom(path: '/hang-doi-thu' | '/hop-thu') {
+    const page = await setup({ path, others: [makeQueued({ id: 302 })] });
+    await waitForRows([301, 302]);
+    await settle();
+    const copy = { items: [page.emails[0]!], total: 1 };
+    for (const key of [
+      mailboxKeys.queue(ME_ID, { handled: false, page: 1, page_size: 1 }),
+      mailboxKeys.queue(ME_ID, { handled: true, q: 'Thư', page: 2, page_size: 50 }),
+      mailboxKeys.list(ME_ID, { state: 'HANG_DOI_TAY', page: 1, page_size: 50 }),
+    ]) {
+      page.queryClient.setQueryData(key, copy);
+    }
+    await clickButton('Xem chi tiết thư Thư mẫu 301');
+    await waitForDetail();
+    page.state.onWrite = () => {
+      page.emails.splice(0, 1);
+    };
+    return page;
+  }
+
+  /** Danh sách vừa hiện lại: đang tải, tải lỗi, rồi tải được, lúc nào cũng không có thư 301. */
+  async function expectNoOldCopy(page: Page) {
+    expect(rowIds()).toEqual([]);
+    expectSafe(
+      !isInListCache(page, 301) && !isMailCached(page),
+      'Khi danh sách đang tải lại, cache không được còn thư đó',
+    );
+    await page.release('heldList', apiError(500, 'INTERNAL_ERROR'));
+    expect(rowIds()).toEqual([]);
+    page.state.list = 'serve';
+    await clickButton('Thử lại');
+    await waitForRows([302]);
+    await settle();
+    expectSafe(!isInListCache(page, 301), 'Cache không được có lại thư đó');
+  }
+
+  it.each(
+    COMMANDS.flatMap((command) =>
+      DENIED.map(({ label, result }) => ({ ...command, label, result })),
+    ),
+  )(
+    'T06-15, 16: $name nhận $label, danh sách về muộn hoặc lỗi thì thư cũ không hiện lại',
+    async (command) => {
+      const page = await openFrom('/hang-doi-thu');
+      if (command.result instanceof Error) {
+        page.state.write = command.result;
+      } else {
+        page.state.result = command.result;
+      }
+      page.state.list = 'hold';
+      const before = page.detailGets();
+      await command.send();
+      await settle();
+      expectSafe(!isInListCache(page, 301), 'Biết mất quyền là danh sách phải ra khỏi cache');
+      if (command.result instanceof Error) await clickButton('Về hàng đợi thư');
+      await waitForSafe(() => page.router().pathname === '/hang-doi-thu', 'Phải về hàng đợi');
+      await settle();
+      await expectNoOldCopy(page);
+      expect(page.detailGets()).toBe(before);
+      await clickButton('Xem chi tiết thư Thư mẫu 301');
+      await waitForSafe(() => panelText('email-header') !== null, 'Thư còn lại phải mở được');
+      expect(page.router().pathname === '/hop-thu/302').toBe(true);
+    },
+  );
+
+  it.each([
+    ['/hang-doi-thu', 'Về hàng đợi thư', 403],
+    ['/hop-thu', 'Về hộp thư', 404],
+  ] as const)(
+    'mở từ %s, GET chi tiết trả lỗi thì %s không hiện lại thư cũ (%i)',
+    async (path, back, status) => {
+      const page = await openFrom(path);
+      page.emails.splice(0, 1);
+      page.state.get = apiError(status, status === 403 ? 'FORBIDDEN' : 'NOT_FOUND');
+      await page.refetch();
+      expectSafe(!isInListCache(page, 301), 'Biết mất quyền là danh sách phải ra khỏi cache');
+      page.state.list = 'hold';
+      const before = page.detailGets();
+      await clickButton(back);
+      await waitForSafe(() => page.router().pathname === path, 'Phải về danh sách');
+      await settle();
+      await expectNoOldCopy(page);
+      expect(page.detailGets()).toBe(before);
+    },
+  );
+
+  it.each(DENIED)(
+    'đã về hàng đợi mới nhận $label thì thư mất ngay khỏi danh sách đang hiện',
+    async ({ result }) => {
+      const page = await openFrom('/hang-doi-thu');
+      page.state.write = 'hold';
+      page.answerWith(result);
+      await RERUN_COMMAND.send();
+      await waitForSafe(() => page.writes().length === 1, 'Lệnh ghi phải đang chờ');
+      await clickButton('Về hàng đợi thư');
+      await waitForRows([301, 302]);
+      await settle();
+      if (result instanceof Error) page.emails.splice(0, 1);
+      page.state.list = 'hold';
+      await page.release('heldWrite');
+      await expectNoOldCopy(page);
+      expect(page.router().pathname === '/hang-doi-thu').toBe(true);
+      expectSafe(!pageShows(LEFT_SCOPE), 'Không được báo kết quả ở lượt mở khác');
+    },
+  );
+});
+
+describe('EM-02: bản mới che máy hoặc liên hệ khi hộp đang mở', SLOW, () => {
+  setupMailboxTests();
+
+  const ENRICH: NonNullable<NonNullable<EmailDetailDto['parsed']>['enrich']> = {
+    equipment_id: 101,
+    station_id: 1,
+    branch_id: null,
+    equipment_type: null,
+    equipment_line: null,
+    sla_level_id: null,
+    contact: { source: 'DANH_BA', name: 'Người Trực', phone: '0900000009' },
+  };
+  const VISIBLE = {
+    parsed: makeParsed({ contacts: [], enrich: ENRICH }),
+    manual: makeManual({ equipment: EQUIPMENT, contact_name: 'Người Trực' }),
+  };
+  const HIDDEN_CASES = [
+    {
+      label: 'máy chọn tay bị che',
+      patch: { ...VISIBLE, manual: makeManual({ equipment_hidden: true }) },
+    },
+    {
+      label: 'thông tin tra theo máy bị bỏ',
+      patch: { ...VISIBLE, parsed: makeParsed({ contacts: [], enrich: null }) },
+    },
+  ];
+  const isDeviceCached = (page: Page) =>
+    page.queryClient
+      .getQueryCache()
+      .getAll()
+      .some(({ queryKey, state }) => queryKey[0] === 'equipment' && state.data !== undefined);
+  const expectClosed = (page: Page) => {
+    expect(isDialogOpen()).toBe(false);
+    expectSafe(!isDeviceCached(page), 'Kết quả tìm máy phải ra khỏi cache');
+  };
+  const waitForDevice = () =>
+    waitForSafe(() => screen.queryByTestId('picker-row-101') !== null, 'Máy phải hiện');
+
+  it.each(HIDDEN_CASES)(
+    '$label thì đóng hộp sửa, bỏ nháp, báo, xóa kết quả tìm máy',
+    async ({ patch }) => {
+      const page = await setup({ email: VISIBLE });
+      await openDialog(EDIT);
+      await waitForDevice();
+      type(REFERENCE, 'INC9');
+      page.changeOnServer(patch);
+      await page.refetch();
+      expectClosed(page);
+      expectSafe(hasAlert(HIDDEN_DATA), 'Phải báo vì sao hộp đóng');
+      expect(enabledActions()).toEqual([EDIT, RERUN, IGNORE]);
+      await openDialog(EDIT);
+      expectSafe(field(REFERENCE).value === '', 'Nháp cũ không được còn');
+      expectSafe(!hasAlert(HIDDEN_DATA), 'Mở lại hộp thì hết báo');
+      expect(page.writes().length).toBe(0);
+    },
+  );
+
+  it.each(HIDDEN_CASES)('$label khi đang có 409 thì cũng đóng hộp và báo', async ({ patch }) => {
+    const page = await setup({ email: VISIBLE });
+    page.state.getAfterWrite = 'hold';
+    page.changeOnServer(patch);
+    await openDialog(EDIT);
+    await waitForDevice();
+    type(REFERENCE, 'INC9');
+    await pressInDialog(SAVE);
+    await waitForSafe(() => dialogShows(CONFLICT), 'Phải báo lệch phiên bản trong hộp');
+    await page.release('heldGet');
+    expectClosed(page);
+    expectSafe(hasAlert(HIDDEN_DATA), 'Phải báo vì sao hộp đóng');
+    expect(enabledActions()).toEqual([EDIT, RERUN, IGNORE]);
+  });
+
+  it.each([
+    [
+      '400',
+      apiError(400, 'VALIDATION_FAILED', { field: 'reference_no' }),
+      'Dữ liệu nhập chưa hợp lệ',
+    ],
+    ['409', apiError(409, 'STALE_VERSION'), 'Dữ liệu đã được người khác cập nhật'],
+    ['500', apiError(500, 'INTERNAL_ERROR'), 'Máy chủ gặp sự cố'],
+  ] as const)(
+    'hộp đóng khi lệnh lưu đang chờ, lỗi %s về sau vẫn báo trên trang',
+    async (_label, error, text) => {
+      const page = await setup({ email: VISIBLE });
+      page.state.write = 'hold';
+      page.answerWith(error);
+      await openDialog(EDIT);
+      await waitForDevice();
+      type(REFERENCE, 'INC9');
+      await pressInDialog(SAVE);
+      await waitForSafe(() => page.writes().length === 1, 'Lệnh ghi phải đang chờ');
+      page.changeOnServer(HIDDEN_CASES[0]!.patch);
+      await page.refetch();
+      expectClosed(page);
+      expect(enabledActions()).toEqual([]);
+      await page.release('heldWrite');
+      expect(isDialogOpen()).toBe(false);
+      expectSafe(hasAlert(text), 'Lỗi về sau phải báo trên trang');
+      expect(page.writes().length).toBe(1);
+    },
+  );
+
+  it('hộp Bỏ qua cũng đóng và báo khi bản mới che máy', async () => {
+    const page = await setup({ email: VISIBLE });
+    await openDialog(IGNORE);
+    type(NOTE, 'Thư thử');
+    page.changeOnServer(HIDDEN_CASES[0]!.patch);
+    await page.refetch();
+    expect(isDialogOpen()).toBe(false);
+    expectSafe(hasAlert(HIDDEN_DATA), 'Phải báo vì sao hộp đóng');
+  });
+
+  it('T06-19: bản mới chỉ đổi nội dung thì hộp, nháp và kết quả tìm máy giữ nguyên', async () => {
+    const page = await setup({ email: VISIBLE });
+    await openDialog(EDIT);
+    await waitForDevice();
+    type(REFERENCE, 'INC9');
+    page.changeOnServer({
+      manual: null,
+      parsed: makeParsed({ contacts: [], enrich: { ...ENRICH, contact: null } }),
+    });
+    await page.refetch();
+    expect(isDialogOpen()).toBe(true);
+    expectSafe(field(REFERENCE).value === 'INC9', 'Nháp phải còn');
+    expectSafe(isDeviceCached(page), 'Kết quả tìm máy phải còn');
+  });
+});
+
+describe('EM-02: mở lại cùng thư trước khi lệnh cũ trả lời', SLOW, () => {
+  setupMailboxTests();
+
+  /** A → B → A: lượt mở mới đã tải xong thư trước khi lệnh của lượt cũ có kết quả. */
+  async function reopenWhilePending(result: EmailActionResultDto | Error, isSourceOpen = false) {
+    const page = await setup({ others: [makeQueued({ id: 302, subject: 'Thư mẫu 302' })] });
+    page.state.write = 'hold';
+    page.answerWith(result);
+    await RERUN_COMMAND.send();
+    await waitForSafe(() => page.writes().length === 1, 'Lệnh ghi phải đang chờ');
+    await page.reopen();
+    if (isSourceOpen) {
+      await clickButton('Xem thư gốc');
+      await settle();
+    }
+    expect(enabledActions()).toEqual([]);
+    return page;
+  }
+
+  it.each(['EMAIL_STATE_NOT_ALLOWED', 'EMAIL_TEMPLATE_OFF'])(
+    'T06-20: 422 %s về muộn thì lượt mở mới khóa tới khi áp bản mới',
+    async (code) => {
+      const page = await reopenWhilePending(apiError(422, code));
+      page.state.get = 'hold';
+      page.changeOnServer({ state: 'LOI', reason: null, allowed_actions: ['REPROCESS'] });
+      const before = page.detailGets();
+      await page.release('heldWrite');
+      expect(actionNames()).toEqual([EDIT, RERUN, IGNORE]);
+      expect(enabledActions()).toEqual([]);
+      expect(alertTexts().length).toBe(0);
+      await page.release('heldGet');
+      expect(enabledActions()).toEqual([RERUN]);
+      expect(page.detailGets()).toBe(before + 1);
+
+      // Đã có bản mới thì lỗi nền về sau không khóa lại.
+      page.state.get = apiError(500, 'INTERNAL_ERROR');
+      await page.refetch();
+      expect(enabledActions()).toEqual([RERUN]);
+    },
+  );
+
+  it('T06-20: 422 về muộn, GET lại lỗi thì vẫn khóa và có nút tải lại', async () => {
+    const page = await reopenWhilePending(apiError(422, 'EMAIL_STATE_NOT_ALLOWED'));
+    page.state.get = apiError(500, 'INTERNAL_ERROR');
+    await page.release('heldWrite');
+    expect(enabledActions()).toEqual([]);
+    page.state.get = 'serve';
+    await clickButton(RELOAD);
+    await settle();
+    expect(enabledActions()).toEqual([EDIT, RERUN, IGNORE]);
+    expect(buttons(RELOAD).length).toBe(0);
+  });
+
+  it('T06-20: 422 về khi đang ở thư khác thì mở lại vẫn khóa tới khi có bản mới', async () => {
+    const page = await setup({ others: [makeQueued({ id: 302, subject: 'Thư mẫu 302' })] });
+    page.state.write = 'hold';
+    page.answerWith(apiError(422, 'EMAIL_STATE_NOT_ALLOWED'));
+    await RERUN_COMMAND.send();
+    act(() => page.router().navigate('/hop-thu/302'));
+    await waitForSafe(() => pageShows('Thư mẫu 302'), 'Phải hiện thư B');
+    await page.release('heldWrite');
+    expect(enabledActions()).toEqual([EDIT, RERUN, IGNORE]);
+    page.state.get = 'hold';
+    act(() => page.router().navigate(PATH));
+    await waitForDetail();
+    await settle();
+    expect(enabledActions()).toEqual([]);
+    await page.release('heldGet');
+    expect(enabledActions()).toEqual([EDIT, RERUN, IGNORE]);
+  });
+
+  it.each(DENIED.flatMap((item) => [true, false].map((open) => ({ ...item, open }))))(
+    'T06-15, 16: $label về muộn (khung thư gốc mở: $open) thì lượt mở mới ẩn thư, báo, không đọc lại',
+    async ({ result, text, open }) => {
+      const page = await reopenWhilePending(result, open);
+      const before = page.requests.filter(({ path }) => path.startsWith(DETAIL)).length;
+      await page.release('heldWrite');
+      const reads = () => page.requests.filter(({ path }) => path.startsWith(DETAIL)).length;
+      expectSafeEqual(
+        [panelText('email-header'), panelText('email-source'), actionNames().length],
+        [null, null, 0],
+        'Không được còn nội dung thư',
+      );
+      expectSafe(hasAlert(text), 'Phải báo đúng lý do, không đứng ở đang tải');
+      expectSafe(!pageShows('Đã lưu'), 'Kết quả chỉ báo ở lượt đã gửi');
+      expect(page.router().pathname === '/hop-thu/301').toBe(true);
+      expect(reads()).toBe(before);
+      expectSafe(!isMailCached(page), 'Chi tiết và thư gốc phải ra khỏi cache');
+
+      // Mở lại từ đầu thì được đọc như thường.
+      act(() => page.router().navigate('/hop-thu/302'));
+      await waitForSafe(() => pageShows('Thư mẫu 302'), 'Thư B phải dùng được');
+      expect(enabledActions()).toEqual([EDIT, RERUN, IGNORE]);
+      act(() => page.router().navigate(PATH));
+      await waitForDetail();
+      await settle();
+      expect(enabledActions()).toEqual([EDIT, RERUN, IGNORE]);
+    },
+  );
+
+  it('T06-16: lượt mở mới bị từ chối thì bấm Thử lại đọc lại đúng một lần', async () => {
+    const page = await reopenWhilePending(apiError(404, 'NOT_FOUND'));
+    await page.release('heldWrite');
+    const before = page.detailGets();
+    await clickButton('Thử lại');
+    await waitForDetail();
+    await settle();
+    expect(page.detailGets()).toBe(before + 1);
+  });
+
+  it.each(DENIED)('T06-03: $label của phiên cũ không ẩn thư ở phiên mới', async ({ result }) => {
+    const page = await setup();
+    page.state.write = 'hold';
+    page.answerWith(result);
+    await RERUN_COMMAND.send();
+    await waitForSafe(() => page.writes().length === 1, 'Lệnh ghi phải đang chờ');
+    page.session.bumpScopeGeneration();
+    act(() => page.session.update({ scopeSeq: 1 }));
+    await waitForDetail();
+    await settle();
+    await page.release('heldWrite');
+    expect(enabledActions()).toEqual([EDIT, RERUN, IGNORE]);
+  });
+
+  it('T06-07: 503 về muộn thì lượt mở mới tải lại một lần ở nền, nút bấm được ngay', async () => {
+    const page = await reopenWhilePending(apiError(503, 'EMAIL_PROCESS_FAILED'));
+    page.changeOnServer({ version: 3, last_error: 'EML_READ_FAILED' });
+    page.state.get = 'hold';
+    const before = page.detailGets();
+    await page.release('heldWrite');
+    expect(page.detailGets()).toBe(before + 1);
+    expect(enabledActions()).toEqual([EDIT, RERUN, IGNORE]);
+    expect(alertTexts().length).toBe(0);
+    await page.release('heldGet');
+    expectSafe(
+      panelText('email-processing')?.includes('Không mở được tệp thư gốc') === true,
+      'Lỗi gần nhất phải theo bản mới',
+    );
+  });
+
+  it('T06-06: 503 về khi đang ở thư khác thì không GET thư cũ, không báo trên thư đang xem', async () => {
+    const page = await setup({ others: [makeQueued({ id: 302, subject: 'Thư mẫu 302' })] });
+    page.state.write = 'hold';
+    page.answerWith(apiError(503, 'EMAIL_PROCESS_FAILED'));
+    await RERUN_COMMAND.send();
+    act(() => page.router().navigate('/hop-thu/302'));
+    await waitForSafe(() => pageShows('Thư mẫu 302'), 'Phải hiện thư B');
+    await settle();
+    const before = page.requests.length;
+    await page.release('heldWrite');
+    expect(page.requests.length).toBe(before);
+    expect(alertTexts().length).toBe(0);
+  });
+
+  it('T06-07: GET nền đã bị từ chối thì 503 về muộn không đọc lại thư', async () => {
+    const page = await setup();
+    page.state.write = 'hold';
+    page.answerWith(apiError(503, 'EMAIL_PROCESS_FAILED'));
+    await RERUN_COMMAND.send();
+    await waitForSafe(() => page.writes().length === 1, 'Lệnh ghi phải đang chờ');
+    page.state.get = apiError(404, 'NOT_FOUND');
+    await page.refetch();
+    page.state.get = 'serve';
+    const before = page.detailGets();
+    await page.release('heldWrite');
+    expect(page.detailGets()).toBe(before);
+    expectSafe(panelText('email-header') === null, 'Thư phải vẫn ẩn');
+  });
 });
 
 describe('EM-02: hộp sửa gợi ý', SLOW, () => {
@@ -923,7 +1435,7 @@ describe('EM-02: hộp sửa gợi ý', SLOW, () => {
     await openDialog(EDIT);
     await settle();
     expectSafe(!dialogShows('Máy đọc:'), 'Chưa đọc thì không có dòng máy đọc');
-    expect(equipmentGets(other)).toEqual([]);
+    expect(equipmentGets(other).length).toBe(0);
   });
 
   it('T06-09: mở hộp tìm sẵn theo mã máy, đổi sang S/N thì gửi đúng một tham số, luôn có khách hàng', async () => {
@@ -958,6 +1470,57 @@ describe('EM-02: hộp sửa gợi ý', SLOW, () => {
     await pressInDialog(SAVE);
     await waitForSafe(() => dialog() === null, 'Phải lưu được');
     expectWrites(page, [{ ...EDIT_COMMAND, body: { ...EMPTY_BODY, equipment_id: 103 } }]);
+  });
+
+  it.each([
+    ['bảng', 80],
+    ['thẻ điện thoại', 24],
+  ])('kết quả tìm máy ở %s có đủ S/N, mã máy, loại máy, chi nhánh, trạm', async (_label, width) => {
+    const media = mockMediaWidth(width);
+    const branch = (address: string | null) => ({ id: 31, name: 'Nhánh Một', address });
+    await setup({
+      devices: [
+        { ...DEVICES[0]!, id: 501, branch: branch('Số 31 Đường Mẫu') },
+        { ...DEVICES[0]!, id: 502, branch: branch(null) },
+        { ...DEVICES[0]!, id: 503, branch: null },
+      ],
+    });
+    await openDialog(EDIT);
+    await waitForDevices([501, 502, 503]);
+    const labels = ['Số S/N', 'Mã máy', 'Loại máy', 'Chi nhánh', 'Trạm'];
+    const rowText = (id: number) => {
+      const row = screen.getByTestId(`picker-row-${id}`).cloneNode(true) as HTMLElement;
+      row.querySelectorAll('style').forEach((item) => item.remove());
+      return row.textContent;
+    };
+    const valuesOf = (branchText: string) => [
+      'SN-0101',
+      '00900001',
+      'I60XL',
+      branchText,
+      'Trạm Cha',
+    ];
+    if (width === 80) {
+      expectSafeEqual(
+        Array.from(dialog()!.querySelectorAll('thead th'), (item) => item.textContent),
+        [...labels, 'Thao tác'],
+        'Bảng phải đủ cột',
+      );
+    }
+    for (const [id, text] of [
+      [501, 'Nhánh MộtSố 31 Đường Mẫu'],
+      [502, 'Nhánh Một'],
+      [503, '—'],
+    ] as const) {
+      const expected =
+        width === 80
+          ? valuesOf(text).join('')
+          : valuesOf(text)
+              .map((value, index) => (index === 0 ? value : `${labels[index]}${value}`))
+              .join('');
+      expectSafe(rowText(id) === `${expected}Chọn`, 'Dòng máy phải đúng từng mục');
+    }
+    media.restore();
   });
 
   it('T06-09: phản hồi của lần tìm cũ về muộn không ghi đè kết quả mới', async () => {
@@ -1009,7 +1572,7 @@ describe('EM-02: hộp sửa gợi ý', SLOW, () => {
     await openDialog(EDIT);
     await settle();
     expect(field(SEARCH).disabled).toBe(true);
-    expect(equipmentGets(page)).toEqual([]);
+    expect(equipmentGets(page).length).toBe(0);
   });
 
   it.each([
@@ -1202,14 +1765,38 @@ describe('EM-02: hộp sửa gợi ý', SLOW, () => {
     );
   });
 
-  it('danh sách máy mở lại sau khi quay về vẫn đúng, hộp đóng thì nháp mất', async () => {
-    await setup();
+  it('T06-09: đóng rồi mở lại hộp thì tìm lại từ mã máy đọc được, nháp và lần tìm cũ mất', async () => {
+    const page = await setup();
     await openDialog(EDIT);
+    await waitForDevices([101]);
     type(REFERENCE, 'INC9');
+    searchBy('S/N');
+    searchDevice('SN-0103');
+    await waitForDevices([103]);
+    await pressInDialog('Chọn máy SN-0103');
+    type(SEARCH, 'SN-02');
     await pressInDialog('Hủy');
     await waitForSafe(() => dialog() === null, 'Hộp phải đóng');
     await openDialog(EDIT);
-    expectSafe(field(REFERENCE).value === '', 'Nháp cũ không được còn');
-    expect(rowIds()).toEqual([]);
+    await waitForDevices([101]);
+    await settle();
+    expect(pickerRows()).toEqual([101]);
+    expectSafe(
+      field(REFERENCE).value === '' && picked().startsWith('Chưa chọn máy'),
+      'Nháp cũ không được còn',
+    );
+    expectSafe(
+      field(SEARCH).value === '00900001' && field('Mã máy').checked && !field('S/N').checked,
+      'Phải tìm theo mã máy đọc được',
+    );
+    expectSafeEqual(
+      equipmentGets(page),
+      [
+        { ...FIRST, terminal_no: '00900001' },
+        { ...FIRST, serial_no: 'SN-0103' },
+        { ...FIRST, terminal_no: '00900001' },
+      ],
+      'Mở lại thì gửi đúng một GET theo mã máy đọc được',
+    );
   });
 });

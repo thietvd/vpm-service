@@ -13,20 +13,32 @@ import {
   dropEmail,
   mailboxKeys,
   useEmailActions,
+  useEmailMessage,
   useListEmailQueue,
+  useMailMarks,
   type EmailActionsHandle,
 } from './mailbox';
 import * as scopedWrites from './scoped-write';
 import { clearScopedWriteState } from './scoped-write';
 
 describe('dropEmail', () => {
-  it('T05-04b: xóa cả chi tiết và thư gốc của đúng một thư, phản hồi muộn không vào lại cache', async () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('T05-04b: xóa chi tiết, thư gốc và mọi danh sách của người dùng, phản hồi muộn không vào lại cache', async () => {
     const queryClient = createTestQueryClient();
     const late = createDeferred<string>();
     queryClient.setQueryData(mailboxKeys.detail(5, 1), 'chi tiết');
     queryClient.setQueryData(mailboxKeys.source(5, 1), 'bản cũ');
     queryClient.setQueryData(mailboxKeys.detail(5, 2), 'thư khác');
     queryClient.setQueryData(mailboxKeys.source(5, 2), 'thư khác');
+    const lists = [
+      mailboxKeys.list(5, { page: 1, page_size: 50 }),
+      mailboxKeys.list(5, { state: 'LOI', page: 2, page_size: 50 }),
+      mailboxKeys.queue(5, { handled: true, page: 1, page_size: 50 }),
+      mailboxKeys.queue(5, { handled: false, page: 1, page_size: 1 }),
+    ];
+    for (const key of lists) queryClient.setQueryData(key, 'danh sách');
+    queryClient.setQueryData(mailboxKeys.queue(6, { page: 1 }), 'người khác');
     // GET không nghe tín hiệu hủy, nên phản hồi vẫn về sau khi đã xóa.
     const fetching = queryClient
       .fetchQuery({ queryKey: mailboxKeys.source(5, 1), queryFn: () => late.promise })
@@ -44,6 +56,37 @@ describe('dropEmail', () => {
       has(mailboxKeys.detail(5, 2)) && has(mailboxKeys.source(5, 2)),
       'Thư khác phải còn nguyên',
     );
+    expect(lists.filter(has).length).toBe(0);
+    expectSafe(has(mailboxKeys.queue(6, { page: 1 })), 'Khóa của người khác phải còn');
+  });
+
+  it('danh sách đang hiện thì mất dữ liệu ngay và tự tải lại, phản hồi cũ không vào lại', async () => {
+    const held = [createDeferred<object>(), createDeferred<object>()];
+    const requestSpy = vi
+      .spyOn(http, 'request')
+      .mockImplementation(() => held[requestSpy.mock.calls.length - 1]!.promise);
+    const queryClient = createTestQueryClient();
+    const query = { handled: false, page: 1, page_size: 50 };
+    queryClient.setQueryData(mailboxKeys.queue(ME_ID, query), { items: [], total: 9 });
+    const session = createFakeSession({ me: makeMe({ id: ME_ID, permissions: ['email.handle'] }) });
+    const hook = renderHook(() => useListEmailQueue(query), {
+      wrapper: session.createWrapper(queryClient),
+    });
+    expect(hook.result.current.data?.total).toBe(9);
+    await act(() => dropEmail(queryClient, ME_ID, 1));
+    await waitForSafe(() => hook.result.current.data === undefined, 'Bản cũ phải mất ngay');
+    expect([hook.result.current.data?.total, hook.result.current.isPending]).toEqual([
+      undefined,
+      true,
+    ]);
+    await act(async () => {
+      held[0]!.resolve({ items: [], total: 9 });
+      await held[0]!.promise;
+    });
+    expect(hook.result.current.data?.total).toBe(undefined);
+    held[1]!.resolve({ items: [], total: 8 });
+    await waitForSafe(() => hook.result.current.data?.total === 8, 'Phải theo lần tải lại');
+    expect(requestSpy.mock.calls.length).toBe(2);
   });
 });
 
@@ -86,24 +129,33 @@ const DETAIL_KEY = mailboxKeys.detail(ME_ID, 301);
 const SOURCE_KEY = mailboxKeys.source(ME_ID, 301);
 const QUEUE_KEY = mailboxKeys.queue(ME_ID, { handled: false, page: 1, page_size: 50 });
 
+let lastScope = 0;
+
+/** Mỗi ca một thế hệ riêng, vì kho dấu sống suốt tệp. */
 function setup(permissions: Permission[] = ['email.handle']) {
+  const scope = (lastScope += 10);
   const refreshSession = vi.fn(() => Promise.resolve(null));
   const session = createFakeSession({
     me: makeMe({ id: ME_ID, roles: ['QL_MAU'], permissions }),
-    scopeGeneration: 4,
+    scopeGeneration: scope,
     refreshSession,
   });
   const queryClient = createTestQueryClient();
   for (const key of [DETAIL_KEY, SOURCE_KEY, QUEUE_KEY]) queryClient.setQueryData(key, 'có sẵn');
-  const onHidden = vi.fn<(id: number) => void>();
-  const hook = renderHook(
-    () => [useEmailActions(301, { onHidden }), useEmailActions(302, { onHidden })] as const,
-    { wrapper: session.createWrapper(queryClient) },
-  );
+  const wrapper = session.createWrapper(queryClient);
+  const hook = renderHook(() => [useEmailActions(301), useEmailActions(302)] as const, { wrapper });
+  /** Dấu của một thư, như một lượt mở trang dựng từ bây giờ. */
+  const watchMarks = (id = 301, atScope = scope) => {
+    const marks = renderHook(() => useMailMarks(ME_ID, atScope, id), { wrapper });
+    return () => marks.result.current;
+  };
   return {
+    scope,
     session,
     queryClient,
-    onHidden,
+    wrapper,
+    watchMarks,
+    marks: watchMarks(),
     refreshSession,
     handle: () => hook.result.current[0],
     other: () => hook.result.current[1],
@@ -112,6 +164,8 @@ function setup(permissions: Permission[] = ['email.handle']) {
   };
 }
 
+const expectNoMarks = ({ hidden, isOutdated }: ReturnType<typeof useMailMarks>) =>
+  expect([hidden === null, isOutdated]).toEqual([true, false]);
 const reply = (result: EmailActionResultDto) => vi.spyOn(http, 'request').mockResolvedValue(result);
 
 describe('useEmailActions (EM-02)', () => {
@@ -126,8 +180,8 @@ describe('useEmailActions (EM-02)', () => {
     async ({ request, run }) => {
       const requestSpy = reply({ email: makeEmail() });
       const writeSpy = vi.spyOn(scopedWrites, 'runScopedWrite');
-      const { handle, other, onHidden, refreshSession, isInCache } = setup();
-      const result = await act(() => run(handle(), 4));
+      const { scope, handle, other, marks, refreshSession, isInCache } = setup();
+      const result = await act(() => run(handle(), scope));
       expect(result.status).toBe('succeeded');
       expectSafeEqual(
         requestSpy.mock.calls.map(([method, path, opts]) => [method, path, opts?.body]),
@@ -147,114 +201,169 @@ describe('useEmailActions (EM-02)', () => {
         cancelKeys: [['mailbox']],
         invalidateKeys: [['mailbox'], ['audit']],
         refreshSession: 'never',
-        expectedScope: 4,
+        expectedScope: scope,
         userId: ME_ID,
       });
-      expect(onHidden).not.toHaveBeenCalled();
+      expectNoMarks(marks());
       expect(refreshSession).not.toHaveBeenCalled();
       expectSafe(isInCache(DETAIL_KEY) && isInCache(SOURCE_KEY), 'Thư còn thấy thì cache phải còn');
       expect([handle().syncState.phase, other().syncState.phase]).toEqual([
         'awaiting_reload',
         'idle',
       ]);
-      act(() => handle().acknowledgeReload(4));
+      act(() => handle().acknowledgeReload(scope));
       expect(handle().syncState.phase).toBe('idle');
     },
   );
 
   it.each(COMMANDS)('thiếu email.handle thì lệnh $name trả stale, 0 HTTP', async ({ run }) => {
     const requestSpy = reply({ email: null });
-    const { handle } = setup(['customer.view']);
-    expect((await act(() => run(handle(), 4))).status).toBe('stale');
+    const { scope, handle } = setup(['customer.view']);
+    expect((await act(() => run(handle(), scope))).status).toBe('stale');
     expectSafe(requestSpy.mock.calls.length === 0, 'Thiếu quyền thì không được gửi');
   });
 
   it.each(COMMANDS)(
-    'T06-15: lệnh $name trả email null thì báo ẩn và xóa cache trước khi lõi đổi pha khóa',
+    'T06-15: lệnh $name trả email null thì đánh dấu ẩn rồi xóa cache, trước khi lõi đổi pha khóa',
     async ({ run }) => {
       reply({ email: null });
-      const { handle, onHidden, isInCache, isInvalidated } = setup();
+      const { scope, handle, marks, watchMarks, isInCache, wrapper } = setup();
       const seen: unknown[] = [];
-      onHidden.mockImplementation((id) => {
-        seen.push([id, handle().syncState.phase, isInCache(DETAIL_KEY)]);
-      });
-      expect((await act(() => run(handle(), 4))).status).toBe('succeeded');
-      expect(seen).toEqual([[301, 'writing', true]]);
-      expectSafe(
-        !isInCache(DETAIL_KEY) && !isInCache(SOURCE_KEY),
-        'Chi tiết và thư gốc phải ra khỏi cache',
+      renderHook(
+        () => {
+          const { hidden } = useMailMarks(ME_ID, scope, 301);
+          if (hidden !== null) seen.push([handle().syncState.phase, isInCache(DETAIL_KEY)]);
+        },
+        { wrapper },
       );
-      expect(isInvalidated(QUEUE_KEY)).toBe(true);
+      expect((await act(() => run(handle(), scope))).status).toBe('succeeded');
+      expect(seen[0]).toEqual(['writing', true]);
+      expect(marks().hidden?.error === null).toBe(true);
+      expectNoMarks(watchMarks(302)());
+      expectNoMarks(watchMarks(301, scope + 1)());
+      expectSafe(
+        ![DETAIL_KEY, SOURCE_KEY, QUEUE_KEY].some(isInCache),
+        'Chi tiết, thư gốc và danh sách phải ra khỏi cache',
+      );
     },
   );
 
   it.each(COMMANDS.flatMap((command) => [403, 404].map((status) => ({ ...command, status }))))(
-    'T06-16: lệnh $name nhận $status thì báo ẩn, xóa cache, làm mới danh sách',
+    'T06-16: lệnh $name nhận $status thì đánh dấu ẩn kèm lỗi, xóa cache và danh sách',
     async ({ run, status }) => {
-      vi.spyOn(http, 'request').mockRejectedValue(apiError(status, 'NOT_FOUND'));
-      const { handle, onHidden, isInCache, isInvalidated } = setup();
-      expect((await act(() => run(handle(), 4))).status).toBe('error');
-      expect(onHidden.mock.calls).toEqual([[301]]);
+      const error = apiError(status, 'NOT_FOUND');
+      vi.spyOn(http, 'request').mockRejectedValue(error);
+      const { scope, handle, marks, watchMarks, isInCache } = setup();
+      expect((await act(() => run(handle(), scope))).status).toBe('error');
+      expect(marks().hidden?.error === error).toBe(true);
       expectSafe(
-        !isInCache(DETAIL_KEY) && !isInCache(SOURCE_KEY),
-        'Chi tiết và thư gốc phải ra khỏi cache',
+        ![DETAIL_KEY, SOURCE_KEY, QUEUE_KEY].some(isInCache),
+        'Chi tiết, thư gốc và danh sách phải ra khỏi cache',
       );
-      expect(isInvalidated(QUEUE_KEY)).toBe(true);
       expect(handle().syncState.phase).toBe('idle');
+
+      // Lượt mở sau dấu thì được đọc lại. Lượt đang mở phải bấm thử lại.
+      expect(watchMarks()().hidden === null).toBe(true);
+      act(() => marks().dismissHidden());
+      expect(marks().hidden === null).toBe(true);
     },
   );
 
   it.each([
-    [409, 'STALE_VERSION', true],
-    [422, 'EMAIL_STATE_NOT_ALLOWED', true],
-    [422, 'EMAIL_TEMPLATE_OFF', true],
-    [422, 'EMAIL_EQUIPMENT_INVALID', false],
-    [429, 'RATE_LIMITED', false],
-    [503, 'EMAIL_PROCESS_FAILED', false],
+    [409, 'STALE_VERSION', true, true],
+    [422, 'EMAIL_STATE_NOT_ALLOWED', true, true],
+    [422, 'EMAIL_TEMPLATE_OFF', true, true],
+    [422, 'EMAIL_EQUIPMENT_INVALID', false, false],
+    [429, 'RATE_LIMITED', false, false],
+    [503, 'EMAIL_PROCESS_FAILED', true, false],
   ])(
-    'T06-07: lệnh ghi lỗi %i %s thì cache còn, danh sách giữ nguyên, làm cũ chi tiết là %s',
-    async (status, code, isOutdated) => {
+    'T06-07: lệnh ghi lỗi %i %s thì cache còn, danh sách giữ nguyên, làm cũ chi tiết: %s, dấu bản cũ: %s',
+    async (status, code, isStale, isOutdated) => {
       vi.spyOn(http, 'request').mockRejectedValue(apiError(status, code));
-      const { handle, onHidden, isInCache, isInvalidated } = setup();
-      expect((await act(() => handle().reprocess({ expectedScope: 4 }))).status).toBe('error');
-      expect(onHidden).not.toHaveBeenCalled();
+      const { scope, handle, marks, watchMarks, isInCache, isInvalidated } = setup();
+      expect((await act(() => handle().reprocess({ expectedScope: scope }))).status).toBe('error');
+      expect(marks().hidden === null).toBe(true);
       expectSafe(isInCache(DETAIL_KEY) && isInCache(SOURCE_KEY), 'Cache phải còn');
-      expect([isInvalidated(DETAIL_KEY), isInvalidated(QUEUE_KEY)]).toEqual([isOutdated, false]);
+      expect([isInvalidated(DETAIL_KEY), isInvalidated(QUEUE_KEY)]).toEqual([isStale, false]);
+      expect([marks().isOutdated, watchMarks()().isOutdated]).toEqual([isOutdated, isOutdated]);
+      expect([watchMarks(302)().isOutdated, watchMarks(301, scope + 1)().isOutdated]).toEqual([
+        false,
+        false,
+      ]);
+      act(() => marks().clearOutdated());
+      expect(watchMarks()().isOutdated).toBe(false);
     },
   );
+
+  it('dấu bản cũ đến sau thì lần gỡ của dấu trước không gỡ được', async () => {
+    vi.spyOn(http, 'request').mockRejectedValue(apiError(422, 'EMAIL_STATE_NOT_ALLOWED'));
+    const { scope, handle, marks } = setup();
+    await act(() => handle().reprocess({ expectedScope: scope }));
+    const { clearOutdated } = marks();
+    await act(() => handle().reprocess({ expectedScope: scope }));
+    act(clearOutdated);
+    expect(marks().isOutdated).toBe(true);
+  });
+
+  it('422 về khi GET đầu tiên của lượt mở mới còn chạy thì bỏ GET đó, đọc lại', async () => {
+    const held = [createDeferred<object>(), createDeferred<object>()];
+    let gets = 0;
+    vi.spyOn(http, 'request').mockImplementation((method: string) =>
+      method === 'GET'
+        ? held[gets++]!.promise
+        : Promise.reject(apiError(422, 'EMAIL_STATE_NOT_ALLOWED')),
+    );
+    const { scope, handle, queryClient, wrapper } = setup();
+    queryClient.removeQueries({ queryKey: DETAIL_KEY });
+    const detail = renderHook(() => useEmailMessage(301), { wrapper });
+    expect(gets).toBe(1);
+    await act(() => handle().reprocess({ expectedScope: scope }));
+    await act(async () => {
+      held[0]!.resolve({ version: 1 });
+      await held[0]!.promise;
+    });
+    expect([gets, detail.result.current.data?.version]).toEqual([2, undefined]);
+    held[1]!.resolve({ version: 2 });
+    await waitForSafe(() => detail.result.current.data?.version === 2, 'Phải theo lần đọc sau');
+  });
 
   it.each<[string, () => EmailActionResultDto | Promise<EmailActionResultDto>]>([
     ['thành công, thư còn thấy', () => ({ email: makeEmail() })],
     ['thành công, thư rời phạm vi', () => ({ email: null })],
     ['409', () => Promise.reject(apiError(409, 'STALE_VERSION'))],
     ['404', () => Promise.reject(apiError(404, 'NOT_FOUND'))],
+    ['503', () => Promise.reject(apiError(503, 'EMAIL_PROCESS_FAILED'))],
   ])(
-    'T06-03: đổi thế hệ khi lệnh đang chờ rồi %s thì stale trơn, không báo ẩn, không đụng cache',
+    'T06-03: đổi thế hệ khi lệnh đang chờ rồi %s thì stale trơn, không đánh dấu, không đụng cache',
     async (_name, settleWith) => {
       const held = createDeferred<void>();
       vi.spyOn(http, 'request').mockReturnValue(held.promise.then(settleWith));
-      const { handle, session, onHidden, isInCache, isInvalidated } = setup();
-      const pending = handle().reprocess({ expectedScope: 4 });
+      const { scope, handle, session, marks, watchMarks, isInCache, isInvalidated } = setup();
+      const pending = handle().reprocess({ expectedScope: scope });
       session.bumpScopeGeneration();
       held.resolve();
       const result = await act(() => pending);
-      expect(Object.keys(result)).toEqual(['status']);
-      expect(result.status).toBe('stale');
-      expect(onHidden).not.toHaveBeenCalled();
+      expectSafeEqual(result, { status: 'stale' }, 'Kết quả phải là stale, không kèm dữ liệu');
+      expectNoMarks(marks());
+      expectNoMarks(watchMarks(301, scope + 1)());
       expectSafe(isInCache(DETAIL_KEY) && isInCache(SOURCE_KEY), 'Cache của phiên mới phải còn');
-      expect(isInvalidated(QUEUE_KEY)).toBe(false);
+      expect([isInvalidated(DETAIL_KEY), isInvalidated(QUEUE_KEY)]).toEqual([false, false]);
     },
   );
 
   it.each(COMMANDS)(
     'T06-03: đổi thế hệ sau khi lõi trả thành công thì lệnh $name trả stale trơn',
     async ({ run }) => {
-      const { handle, session } = setup();
+      const { scope, handle, session } = setup();
       vi.spyOn(scopedWrites, 'runScopedWrite').mockImplementationOnce(() => {
-        session.setScopeGeneration(5);
+        session.setScopeGeneration(scope + 1);
         return Promise.resolve({ status: 'succeeded', data: {} as never, writeCompletedAt: 1 });
       });
-      expect(Object.keys(await run(handle(), 4))).toEqual(['status']);
+      expectSafeEqual(
+        await run(handle(), scope),
+        { status: 'stale' },
+        'Kết quả phải là stale, không kèm dữ liệu',
+      );
     },
   );
 
@@ -263,10 +372,10 @@ describe('useEmailActions (EM-02)', () => {
     async ({ run }) => {
       const held = createDeferred<EmailActionResultDto>();
       const requestSpy = vi.spyOn(http, 'request').mockReturnValue(held.promise);
-      const { handle, other } = setup();
-      const first = run(handle(), 4);
+      const { scope, handle, other } = setup();
+      const first = run(handle(), scope);
       const seconds = await act(() =>
-        Promise.all(COMMANDS.map((command) => command.run(handle(), 4))),
+        Promise.all(COMMANDS.map((command) => command.run(handle(), scope))),
       );
       expect(seconds.map(({ status }) => status)).toEqual(['busy', 'busy', 'busy']);
       expect(requestSpy.mock.calls.length).toBe(1);

@@ -49,6 +49,7 @@
     }
   },
   "detail": {
+    "outOfScope": "This email belongs to another station, so you can no longer see it.",
     "receivedAt": "Received at",
     "sender": "Sender",
     "customer": "Customer",
@@ -136,8 +137,8 @@
       "handled": "Corrected",
       "withTotal": "{{label}} ({{total}})"
     },
-    "tooMany_one": "{{count}} email is waiting, more than the limit of {{limit}}. Handle the emails at the top of the list soon, they have waited the longest.",
-    "tooMany_other": "{{count}} emails are waiting, more than the limit of {{limit}}. Handle the emails at the top of the list soon, they have waited the longest.",
+    "tooMany_one": "{{count}} email is waiting, more than the limit of {{limit}}. Open the Waiting tab and clear the filters to see the ones that have waited longest.",
+    "tooMany_other": "{{count}} emails are waiting, more than the limit of {{limit}}. Open the Waiting tab and clear the filters to see the ones that have waited longest.",
     "columns": {
       "waiting": "Waiting time",
       "reason": "Reason",
@@ -215,7 +216,7 @@
         "pickDevice": "Choose device {{serial}}",
         "pickedDevice": "Device {{serial}} is chosen",
         "type": "Device type",
-        "address": "Address"
+        "branch": "Branch"
       }
     },
     "ignore": {
@@ -223,7 +224,7 @@
       "warning": "An ignored email leaves the queue. This cannot be undone.",
       "note": "Note",
       "noteHint": "Required. Say why the email is ignored, up to 500 characters.",
-      "noteKept": "Your note below is kept.",
+      "conflict": "This email has a newer version, so it was not ignored. Load the latest version to continue, your note is kept.",
       "errors": {
         "required": "Enter a note before you ignore the email.",
         "tooLong": "The note can have at most 500 characters."
@@ -233,6 +234,7 @@
       "saved": "Correction saved.",
       "ignored": "Email ignored.",
       "handledElsewhere": "Someone else has already handled this email, so the action you chose is no longer available.",
+      "dataHidden": "You can no longer see the device or contact of this email, so the dialog was closed.",
       "reloadFailed": "The email could not be reloaded. Reload it to keep using the actions.",
       "withReason": "{{text}}. Reason: {{reason}}.",
       "reprocessed": {

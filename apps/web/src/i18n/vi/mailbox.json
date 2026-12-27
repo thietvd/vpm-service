@@ -49,6 +49,7 @@
     }
   },
   "detail": {
+    "outOfScope": "Thư này thuộc trạm khác nên bạn không còn xem được.",
     "receivedAt": "Giờ nhận",
     "sender": "Người gửi",
     "customer": "Khách hàng",
@@ -136,8 +137,8 @@
       "handled": "Đã sửa",
       "withTotal": "{{label}} ({{total}})"
     },
-    "tooMany_one": "Đang có {{count}} thư chờ xử lý, nhiều hơn mức {{limit}} thư. Xử lý sớm các thư ở đầu danh sách, đó là thư chờ lâu nhất.",
-    "tooMany_other": "Đang có {{count}} thư chờ xử lý, nhiều hơn mức {{limit}} thư. Xử lý sớm các thư ở đầu danh sách, đó là thư chờ lâu nhất.",
+    "tooMany_one": "Đang có {{count}} thư chờ xử lý, nhiều hơn mức {{limit}} thư. Mở thẻ Chờ xử lý và bỏ lọc để xem thư chờ lâu nhất.",
+    "tooMany_other": "Đang có {{count}} thư chờ xử lý, nhiều hơn mức {{limit}} thư. Mở thẻ Chờ xử lý và bỏ lọc để xem thư chờ lâu nhất.",
     "columns": {
       "waiting": "Thời gian chờ",
       "reason": "Lý do",
@@ -215,7 +216,7 @@
         "pickDevice": "Chọn máy {{serial}}",
         "pickedDevice": "Đang chọn máy {{serial}}",
         "type": "Loại máy",
-        "address": "Địa chỉ"
+        "branch": "Chi nhánh"
       }
     },
     "ignore": {
@@ -223,7 +224,7 @@
       "warning": "Thư bị bỏ qua sẽ ra khỏi hàng đợi. Không hoàn tác được.",
       "note": "Ghi chú",
       "noteHint": "Bắt buộc. Ghi lý do bỏ qua, tối đa 500 ký tự.",
-      "noteKept": "Riêng ghi chú bên dưới vẫn được giữ lại.",
+      "conflict": "Thư này đã có bản mới hơn, nên chưa bỏ qua được. Tải bản mới để tiếp tục, ghi chú vẫn được giữ.",
       "errors": {
         "required": "Nhập ghi chú trước khi bỏ qua thư.",
         "tooLong": "Ghi chú dài tối đa 500 ký tự."
@@ -233,6 +234,7 @@
       "saved": "Đã lưu bản sửa.",
       "ignored": "Đã bỏ qua thư.",
       "handledElsewhere": "Thư này đã được người khác xử lý, nên không còn thao tác vừa chọn.",
+      "dataHidden": "Bạn không còn xem được máy hoặc liên hệ của thư này nên hộp đã đóng.",
       "reloadFailed": "Chưa tải lại được thư. Tải lại để dùng tiếp các thao tác.",
       "withReason": "{{text}}. Lý do: {{reason}}.",
       "reprocessed": {

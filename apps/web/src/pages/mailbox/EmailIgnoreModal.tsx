@@ -1,4 +1,4 @@
-import { Text, Textarea } from '@mantine/core';
+import { Textarea } from '@mantine/core';
 import { ignoreEmailSchema, type EmailDetailDto, type IgnoreEmailInput } from '@vpm/shared';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -61,10 +61,11 @@ export function EmailIgnoreModal({
       generalError={errors.general}
       notice={
         conflict === null ? null : (
-          <>
-            <ConflictAlert latest={conflict} onLoad={onLoadLatest} />
-            <Text size="sm">{t('mailbox:actions.ignore.noteKept')}</Text>
-          </>
+          <ConflictAlert
+            latest={conflict}
+            message={t('mailbox:actions.ignore.conflict')}
+            onLoad={onLoadLatest}
+          />
         )
       }
       onClose={onClose}

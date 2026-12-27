@@ -1,14 +1,17 @@
 import { Button, Group, Pagination, Radio, Stack, Text, TextInput } from '@mantine/core';
 import { IconSearch, IconX } from '@tabler/icons-react';
+import type { QueryClient } from '@tanstack/react-query';
 import type { EquipmentListItemDto, ListEquipmentQuery, Page } from '@vpm/shared';
 import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { AdminAlert } from '../../components/admin/AdminAlert';
 import { ListStates } from '../../components/admin/ListStates';
 import {
   ResponsiveRecords,
   type ResponsiveRecordColumn,
 } from '../../components/admin/ResponsiveRecords';
 import { equipmentKeys, useListEquipment } from '../../queries/equipment';
+import { translateApiError } from '../../i18n/api-error';
 import { useSession } from '../../session/useSession';
 import { tokens } from '../../theme/tokens.gen';
 import { CHOICE_STYLES } from '../sla/EffectiveFromField';
@@ -32,6 +35,12 @@ interface SubmittedSearch {
   mode: SearchMode;
   text: string;
   page: number;
+}
+
+/** Xóa mọi kết quả tìm máy của người dùng khỏi cache, khi có máy họ không còn được thấy. */
+export function dropEquipmentSearches(queryClient: QueryClient, userId: number | null): void {
+  // Bỏ phần tham số tìm thì khóa còn lại là tiền tố chung.
+  queryClient.removeQueries({ queryKey: equipmentKeys.listEquipment(userId).slice(0, 3) });
 }
 
 /**
@@ -111,7 +120,7 @@ export function EmailEquipmentPicker({
   error,
   onPick,
 }: EmailEquipmentPickerProps) {
-  const { t } = useTranslation(['mailbox', 'users', 'common']);
+  const { t } = useTranslation(['mailbox', 'users', 'common', 'errors']);
   const labelId = useId();
   const hintId = useId();
   const errorId = useId();
@@ -139,16 +148,29 @@ export function EmailEquipmentPicker({
       render: (item) => item.equipment_type,
     },
     {
+      key: 'branch',
+      header: t('mailbox:actions.edit.equipment.branch'),
+      mobile: 'meta',
+      render: ({ branch }) =>
+        branch === null ? (
+          dash
+        ) : (
+          // Dùng `span` vì trên điện thoại ô nằm trong thẻ `p`.
+          <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <span>{branch.name}</span>
+            {branch.address ? (
+              <Text component="span" size="xs" c={tokens.colors.muted}>
+                {branch.address}
+              </Text>
+            ) : null}
+          </span>
+        ),
+    },
+    {
       key: 'station',
       header: t('mailbox:detail.equipment.station'),
       mobile: 'meta',
       render: (item) => item.station.name,
-    },
-    {
-      key: 'address',
-      header: t('mailbox:actions.edit.equipment.address'),
-      mobile: 'meta',
-      render: (item) => item.branch?.address ?? dash,
     },
   ];
 
@@ -261,7 +283,10 @@ export function EmailEquipmentPicker({
             </Button>
           </Group>
 
-          {submitted !== null && canSearch ? (
+          {submitted === null || !canSearch ? null : isLocked && source.isFailed ? (
+            // Khung chung luôn có nút thử lại, mà hộp đang khóa thì không được còn nút nào.
+            <AdminAlert variant="danger">{translateApiError(t, search.error)}</AdminAlert>
+          ) : (
             <ListStates
               isLoading={source.isPending}
               error={source.isFailed ? search.error : null}
@@ -310,7 +335,7 @@ export function EmailEquipmentPicker({
                 ) : null}
               </Stack>
             </ListStates>
-          ) : null}
+          )}
         </>
       )}
     </Stack>

@@ -99,7 +99,11 @@ describe('manual-form (EM-02)', () => {
         'Giờ gửi không được theo múi giờ máy',
       );
       const saved = mail(makeManual({ fault_start_time: '2026-12-21T00:30:45+07:00' }));
-      expect(draftFrom(saved).fault_start_time).toBe('2026-12-21T00:30');
+      expectSafeEqual(
+        draftFrom(saved).fault_start_time,
+        '2026-12-21T00:30',
+        'Giờ trong ô phải theo giờ Việt Nam',
+      );
     },
   );
 
@@ -178,7 +182,7 @@ describe('manual-form (EM-02)', () => {
   });
 
   it('draftFrom: chưa sửa thì mọi ô trống, đã sửa thì theo bản sửa', () => {
-    expect(draftFrom(mail())).toEqual(EMPTY_MANUAL_DRAFT);
+    expectSafeEqual(draftFrom(mail()), EMPTY_MANUAL_DRAFT, 'Chưa sửa thì mọi ô phải trống');
     expect(Object.keys(EMPTY_MANUAL_DRAFT)).toEqual([...MANUAL_FIELDS]);
     expectSafeEqual(
       draftFrom(
