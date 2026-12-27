@@ -631,6 +631,9 @@ describe('M3 Templates and Equipment Export (e2e)', { timeout: 30_000 }, () => {
       bossOptions: () => {
         throw new Error('bossOptions is not available on fakeHandle');
       },
+      bossSenderOptions: () => {
+        throw new Error('bossSenderOptions is not available on fakeHandle');
+      },
     };
 
     const moduleRef = await Test.createTestingModule({

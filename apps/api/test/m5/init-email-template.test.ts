@@ -49,6 +49,9 @@ describe('email-template:init', { timeout: 60_000 }, () => {
       bossOptions: () => {
         throw new Error('bossOptions is not available in CLI test');
       },
+      bossSenderOptions: () => {
+        throw new Error('bossSenderOptions is not available in CLI test');
+      },
     };
   });
 

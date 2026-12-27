@@ -43,6 +43,9 @@ describe('M3 System Helpers (lookup tx & getSystemProfile)', { timeout: 20_000 }
       bossOptions: () => {
         throw new Error('bossOptions is not available on fakeHandle');
       },
+      bossSenderOptions: () => {
+        throw new Error('bossSenderOptions is not available on fakeHandle');
+      },
     };
 
     moduleRef = await Test.createTestingModule({

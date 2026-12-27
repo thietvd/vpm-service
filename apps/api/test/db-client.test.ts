@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { ConsoleLogger } from '@nestjs/common';
 import pg from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +8,16 @@ import { createDb, sqlStateOf, type DbHandle } from '../src/db/client.js';
 // Pool is created lazily: no connection is opened until the first query, so these tests
 // need no PostgreSQL server. Port 1 makes any accidental connection attempt fail fast.
 const UNREACHABLE_URL = 'postgres://vpm:unused@127.0.0.1:1/vpm_unused';
+
+/** Everything the job sender sets itself, as parameters of the URL. */
+const LIMITS = [
+  'application_name=from-url',
+  'statement_timeout=30000',
+  'query%5Ftimeout=30000',
+  'connect_timeout=30',
+  'connectionTimeoutMillis=30000',
+  'options=-c%20statement_timeout%3D30000',
+].join('&');
 
 function poolOf(handle: DbHandle): pg.Pool {
   return (handle.db as unknown as { $client: pg.Pool }).$client;
@@ -190,6 +201,135 @@ describe('createDb (pg) pool error handling', { timeout: 30_000 }, () => {
       'bossOptions must keep unparseable URL verbatim',
     );
     expectSafe(warn.mock.calls.length === 0, 'bossOptions must not log on unparseable URL');
+  });
+
+  it('#235: bossSenderOptions only sends: two connections, no upkeep of the schema', async () => {
+    const sendOnly = { migrate: false, createSchema: false, supervise: false, schedule: false };
+    handle = await createDb({
+      kind: 'pg',
+      url: `${UNREACHABLE_URL}?${LIMITS}`,
+    });
+    expectSafe(
+      isDeepStrictEqual(handle.bossSenderOptions(), {
+        user: 'vpm',
+        password: 'unused',
+        host: '127.0.0.1',
+        port: '1',
+        database: 'vpm_unused',
+        max: 2,
+        application_name: 'vpm-api-jobs',
+        connectionTimeoutMillis: 1_500,
+        statement_timeout: 1_000,
+        query_timeout: 1_500,
+        ...sendOnly,
+      }),
+      'bossSenderOptions must only send, with a limit on every connection and query',
+    );
+    await handle.close();
+
+    handle = await createDb({ kind: 'pglite' });
+    const { db, ...pgliteOptions } = handle.bossSenderOptions();
+    expectSafe(
+      isDeepStrictEqual(pgliteOptions, { backend: 'pglite', ...sendOnly }),
+      'bossSenderOptions must only send on PGlite as well',
+    );
+    expect(typeof db?.executeSql).toBe('function');
+  });
+
+  describe('P2: the URL cannot change the limits of the job sender', () => {
+    /** What `pg` makes of the options, as it would connect. */
+    const effective = (options: pg.ClientConfig) => {
+      const client = new pg.Client(options) as unknown as {
+        connectionParameters: Record<string, unknown>;
+        _connectionTimeoutMillis: number;
+      };
+      const { connectionParameters: params } = client;
+      return {
+        own: [
+          params.application_name,
+          Number(params.statement_timeout),
+          Number(params.query_timeout),
+          client._connectionTimeoutMillis,
+          params.options || '-',
+        ],
+        rest: [
+          'user',
+          'password',
+          'host',
+          'port',
+          'database',
+          'ssl',
+          'sslnegotiation',
+          'client_encoding',
+          'replication',
+          'fallback_application_name',
+          'lock_timeout',
+          'idle_in_transaction_session_timeout',
+        ].map((name) => params[name]),
+      };
+    };
+    const SENDER_OWN = ['vpm-api-jobs', 1_000, 1_500, 1_500, '-'];
+
+    it.each([
+      ['every limit', `postgres://u:unused@h:5433/d?${LIMITS}`],
+      // `new URL` refuses this one, and pg accepts it.
+      ['no host before the path', `postgres://u:unused@/d?host=/run/unused&${LIMITS}`],
+      [
+        'a tab and line breaks in the names',
+        'postgres://u:unused@h/d?statement_\ttimeout=30000&query_\r\ntimeout=30000&opt\nions=-c%20x%3D1',
+      ],
+      [
+        'a repeated name',
+        'postgres://u:unused@h/d?statement_timeout=1&%73tatement_timeout=30000&lock_timeout=700',
+      ],
+      ['a raw space', 'postgres://u:a%2Fb@h/d?options=-c statement_timeout=30000'],
+      ['the password as a parameter', 'postgres://u@h/d?password=a%2Fb&options=-c x=1'],
+      [
+        'special characters in the password',
+        'postgres://u:a%23b%3Fc%40d%25@h/d#statement_timeout=9',
+      ],
+      [
+        'all that is kept',
+        `postgres://u:unused@h/d?${LIMITS}&sslmode=disable&client_encoding=LATIN1&replication=database&fallback_application_name=f&lock_timeout=700&idle_in_transaction_session_timeout=800`,
+      ],
+      ['direct TLS', `postgres://u:unused@h/d?${LIMITS}&sslnegotiation=direct`],
+    ])('%s', async (_name, url) => {
+      handle = await createDb({ kind: 'pg', url });
+      const main = effective(poolOf(handle).options);
+      const sender = effective(handle.bossSenderOptions());
+      expectSafe(isDeepStrictEqual(sender.own, SENDER_OWN), 'the limits of the sender must win');
+      expectSafe(
+        isDeepStrictEqual(sender.rest, main.rest),
+        'the sender must connect as the main pool does',
+      );
+    });
+
+    it('a parameter that pg does not know never becomes an option of pg-boss', async () => {
+      handle = await createDb({
+        kind: 'pg',
+        url: `${UNREACHABLE_URL}?schema=public&max=50&migrate=true&connectionString=x`,
+      });
+      const plain = await createDb({ kind: 'pg', url: UNREACHABLE_URL });
+      const expected = plain.bossSenderOptions();
+      await plain.close();
+      expectSafe(
+        isDeepStrictEqual(handle.bossSenderOptions(), expected),
+        'only the connection may come from the URL',
+      );
+    });
+
+    it('the main pool and the worker keep the limits of the URL', async () => {
+      handle = await createDb({ kind: 'pg', url: `${UNREACHABLE_URL}?${LIMITS}` });
+      const fromUrl = [30_000, 30_000, 0, '-c statement_timeout=30000'];
+      expectSafe(
+        isDeepStrictEqual(effective(poolOf(handle).options).own, ['from-url', ...fromUrl]),
+        'the main pool must keep the whole URL',
+      );
+      expectSafe(
+        isDeepStrictEqual(effective(handle.bossOptions()).own, ['vpm-worker-jobs', ...fromUrl]),
+        'the worker must keep the limits of the URL',
+      );
+    });
   });
 
   it('configures pglite bossOptions with backend pglite and adapter db', async () => {

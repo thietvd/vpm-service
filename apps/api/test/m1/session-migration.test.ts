@@ -31,6 +31,7 @@ async function startNestOnHandle(handle: DbHandle): Promise<{
     close: async () => {},
     pendingMigrations: () => handle.pendingMigrations(),
     bossOptions: () => handle.bossOptions(),
+    bossSenderOptions: () => handle.bossSenderOptions(),
   };
 
   const moduleRef = await Test.createTestingModule({
