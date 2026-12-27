@@ -169,6 +169,40 @@ describe('useScopedQuery (KC-2, KC-3)', () => {
     expect(queryClient.getQueryData(['teams', 'listTeams', 10])).toEqual(expected);
   });
 
+  it('gcTime: 0 removes the cached result after unmount, and the default keeps it', async () => {
+    const queryClient = createTestQueryClient();
+    const session = createFakeSession({
+      me: makeMe({ id: 10, permissions: ['team.view'] }),
+    });
+
+    const { result, unmount } = renderHook(
+      () => ({
+        dropped: useScopedQuery({
+          queryKey: ['scoped', 'dropped'],
+          ready: true,
+          queryFn: () => Promise.resolve('dropped'),
+          gcTime: 0,
+        }),
+        kept: useScopedQuery({
+          queryKey: ['scoped', 'kept'],
+          ready: true,
+          queryFn: () => Promise.resolve('kept'),
+        }),
+      }),
+      { wrapper: session.createWrapper(queryClient) },
+    );
+    await waitFor(() => {
+      expect([result.current.dropped.data, result.current.kept.data]).toEqual(['dropped', 'kept']);
+    });
+
+    unmount();
+
+    await waitFor(() => {
+      expect(queryClient.getQueryCache().find({ queryKey: ['scoped', 'dropped'] })).toBeUndefined();
+    });
+    expect(queryClient.getQueryData(['scoped', 'kept'])).toBe('kept');
+  });
+
   it('KC-3: discards late GET result when scope generation changes mid-flight while keeping permission and signal un-aborted', async () => {
     const queryClient = createTestQueryClient();
     const session = createFakeSession({
