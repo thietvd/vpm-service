@@ -217,12 +217,12 @@ describe('useEmailActions (EM-02)', () => {
     },
   );
 
-  it.each([
+  it.each<[string, () => EmailActionResultDto | Promise<EmailActionResultDto>]>([
     ['thành công, thư còn thấy', () => ({ email: makeEmail() })],
     ['thành công, thư rời phạm vi', () => ({ email: null })],
     ['409', () => Promise.reject(apiError(409, 'STALE_VERSION'))],
     ['404', () => Promise.reject(apiError(404, 'NOT_FOUND'))],
-  ] as const)(
+  ])(
     'T06-03: đổi thế hệ khi lệnh đang chờ rồi %s thì stale trơn, không báo ẩn, không đụng cache',
     async (_name, settleWith) => {
       const held = createDeferred<void>();
