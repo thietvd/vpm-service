@@ -782,6 +782,45 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
       expectQueued(await reprocess(dto), 1);
     });
 
+    it('#242: a mail with a waiting job gets no second one, and is still counted', async () => {
+      const dto = await addTemplate('t242', { mode: 'CHAY_THU' });
+      const [waiting, retrying, running, done, fresh] = await addMails(
+        dto,
+        Array.from({ length: 5 }, () => NOON),
+      );
+      const before = [waiting!, retrying!, running!, done!];
+      for (const [index, state] of ['created', 'retry', 'active', 'completed'].entries()) {
+        await db.transaction((tx) => boss.enqueueEmail(tx, before[index]!));
+        await db.execute(sql`
+          UPDATE pgboss.job SET state = ${state}::pgboss.job_state
+          WHERE name = ${QUEUES.EMAIL_PROCESS} AND (data ->> 'email_id')::int = ${before[index]!}
+        `);
+      }
+
+      expectQueued(await reprocess(dto), 5);
+      // A running or finished job may have read the mail before the template was changed.
+      const expected = [waiting!, retrying!, running!, running!, done!, done!, fresh!];
+      expect(await queuedIds()).toEqual(expected);
+
+      expectQueued(await reprocess(dto), 5);
+      expect(await queuedIds()).toEqual(expected);
+    });
+
+    it('#242: two people at the same time leave one job for each mail', async () => {
+      const dto = await addTemplate('t242-two', { mode: 'CHAY_THU' });
+      const ids = await addMails(
+        dto,
+        Array.from({ length: 40 }, () => NOON),
+      );
+      const results = await Promise.all(
+        [admin, secondAdmin].map((user) => call(user, 'post', `/templates/${dto.id}/reprocess`, DAY)),
+      );
+      for (const res of results) {
+        expectQueued(res, 40);
+      }
+      expect(await queuedIds()).toEqual(ids);
+    });
+
     it('T04-11: a day is a whole +07:00 day, and a range ends after its last day', async () => {
       const dto = await addTemplate('t11', { mode: 'CHAY_THU' });
       const ids = await addMails(dto, [

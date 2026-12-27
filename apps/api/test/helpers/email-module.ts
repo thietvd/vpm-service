@@ -31,6 +31,11 @@ export class MemoryQueue implements JobQueue {
     }
     this.ids.push(emailId);
   }
+
+  /** Nothing takes a job out of this queue, so it cannot tell a waiting job from a finished one. */
+  enqueueEmailOnce(tx: Db, emailId: number): Promise<void> {
+    return this.enqueueEmail(tx, emailId);
+  }
 }
 
 /** Creates the `test_job` table and the module. Both fakes are read on each call. */
@@ -68,6 +73,7 @@ export async function createEmailModule(
     .useFactory({
       factory: (): JobQueue => ({
         enqueueEmail: (tx, id) => fakes.queue().enqueueEmail(tx, id),
+        enqueueEmailOnce: (tx, id) => fakes.queue().enqueueEmailOnce(tx, id),
       }),
     })
     .compile();
