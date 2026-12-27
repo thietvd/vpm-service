@@ -18,7 +18,7 @@ import { JOB_QUEUE, QUEUES } from '../../src/jobs/job-queue.js';
 import { JobSenderModule } from '../../src/jobs/job-sender.module.js';
 import { JobSenderService } from '../../src/jobs/job-sender.service.js';
 import { createTestDb, type TestDb } from '../helpers/test-db.js';
-import { HAS_POSTGRES } from '../helpers/writer-verification.js';
+import { awaitWithTimeout, HAS_POSTGRES } from '../helpers/writer-verification.js';
 
 const UNAVAILABLE = '503 JOB_QUEUE_UNAVAILABLE';
 
@@ -190,7 +190,9 @@ describe('JobSenderService', { timeout: 30_000 }, () => {
               refreshes.empty += 1;
               return { rows: [] };
             }
-            const result = await Promise.race([own.executeSql(text, values), giveUp.promise]);
+            const result = await (isListEmpty
+              ? Promise.race([own.executeSql(text, values), giveUp.promise])
+              : own.executeSql(text, values));
             refreshes.full += isRefresh ? 1 : 0;
             return result;
           },
@@ -201,18 +203,14 @@ describe('JobSenderService', { timeout: 30_000 }, () => {
       isListEmpty = true;
       await vi.waitFor(() => expect(refreshes.empty).toBeGreaterThan(0), { timeout: 5_000 });
       await settle();
-      // Without a limit of its own the send would wait forever: this frees it after 8 seconds.
-      let isLate = false;
-      const deadline = setTimeout(() => {
-        isLate = true;
+      const sending = outcomeOf(() => handle.db.transaction((tx) => sender.enqueueEmail(tx, 404)));
+      try {
+        expect(await awaitWithTimeout(sending, 8_000, 'the send')).toBe(UNAVAILABLE);
+      } finally {
+        // Without a limit of its own the send would wait forever and block the clean-up.
         giveUp.reject(new Error('TOO_LATE'));
-      }, 8_000);
-      const sent = await outcomeOf(() =>
-        handle.db.transaction((tx) => sender.enqueueEmail(tx, 404)),
-      );
-      clearTimeout(deadline);
-      expectSafe(!isLate, 'the send must end by the limit of the sender');
-      expect(sent).toBe(UNAVAILABLE);
+        await sending;
+      }
       expect(await countJobs()).toBe(0);
 
       isListEmpty = false;
