@@ -27,6 +27,8 @@ export interface CreateTestAppOptions {
   drainInFlightTimeoutMs?: number;
   /** Mail files stay in memory by default, never on disk. */
   emlStore?: EmlStore;
+  /** Lets the app connect pg-boss to `testDb.handle`. By default that throws. */
+  useRealHandle?: boolean;
 }
 
 interface InFlightTracker {
@@ -294,13 +296,24 @@ export async function createTestApp(options?: CreateTestAppOptions): Promise<Tes
       testDb = await createTestDb();
     }
 
+    const realHandle = options?.useRealHandle ? testDb.handle : undefined;
+    if (options?.useRealHandle && !realHandle) {
+      throw new Error('useRealHandle needs a testDb with a handle');
+    }
     const fakeHandle: DbHandle = {
       db: testDb.db,
       migrate: async () => {},
+      // `closeDbOnce` closes the database, also with the real handle.
       close: async () => {},
       pendingMigrations: () => Promise.resolve(0),
       bossOptions: () => {
         throw new Error('bossOptions is not available on fakeHandle');
+      },
+      bossSenderOptions: () => {
+        if (!realHandle) {
+          throw new Error('bossSenderOptions is not available on fakeHandle');
+        }
+        return realHandle.bossSenderOptions();
       },
     };
 

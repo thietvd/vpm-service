@@ -74,7 +74,17 @@ export interface DbHandle {
   close(): Promise<void>;
   pendingMigrations(): Promise<number>;
   bossOptions(): ConstructorOptions;
+  /** For a process that only sends jobs. */
+  bossSenderOptions(): ConstructorOptions;
 }
+
+/** The worker alone creates and upgrades the `pgboss` schema and does its upkeep. */
+const SEND_ONLY_OPTIONS = {
+  migrate: false,
+  createSchema: false,
+  supervise: false,
+  schedule: false,
+} as const;
 
 export async function countPendingMigrations(
   db: { execute(query: Parameters<Db['execute']>[0]): PromiseLike<unknown> },
@@ -155,6 +165,12 @@ export async function createDb(
         max: 3,
         application_name: 'vpm-worker-jobs',
       }),
+      bossSenderOptions: (): ConstructorOptions => ({
+        connectionString: stripApplicationNameFromUrl(cfg.url),
+        max: 2,
+        application_name: 'vpm-api-jobs',
+        ...SEND_ONLY_OPTIONS,
+      }),
     };
   }
 
@@ -170,6 +186,11 @@ export async function createDb(
     bossOptions: (): ConstructorOptions => ({
       backend: 'pglite',
       db: fromPglite(client),
+    }),
+    bossSenderOptions: (): ConstructorOptions => ({
+      backend: 'pglite',
+      db: fromPglite(client),
+      ...SEND_ONLY_OPTIONS,
     }),
   };
 }

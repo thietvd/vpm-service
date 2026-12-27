@@ -588,6 +588,9 @@ describe('M3 Equipment Lookup (e2e + service)', { timeout: 20_000 }, () => {
         bossOptions: () => {
           throw new Error('bossOptions is not available on fakeHandle');
         },
+        bossSenderOptions: () => {
+          throw new Error('bossSenderOptions is not available on fakeHandle');
+        },
       };
       const modRef = await Test.createTestingModule({
         imports: [AppModule],

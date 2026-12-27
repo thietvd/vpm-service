@@ -192,6 +192,26 @@ describe('createDb (pg) pool error handling', { timeout: 30_000 }, () => {
     expectSafe(warn.mock.calls.length === 0, 'bossOptions must not log on unparseable URL');
   });
 
+  it('#235: bossSenderOptions only sends: two connections, no upkeep of the schema', async () => {
+    const sendOnly = { migrate: false, createSchema: false, supervise: false, schedule: false };
+    handle = await createDb({
+      kind: 'pg',
+      url: `${UNREACHABLE_URL}?application_name=override-api`,
+    });
+    const { connectionString, ...options } = handle.bossSenderOptions();
+    expect(options).toEqual({ max: 2, application_name: 'vpm-api-jobs', ...sendOnly });
+    expectSafe(
+      connectionString === UNREACHABLE_URL,
+      'bossSenderOptions must strip application_name from the URL',
+    );
+    await handle.close();
+
+    handle = await createDb({ kind: 'pglite' });
+    const { db, ...pgliteOptions } = handle.bossSenderOptions();
+    expect(pgliteOptions).toEqual({ backend: 'pglite', ...sendOnly });
+    expect(typeof db?.executeSql).toBe('function');
+  });
+
   it('configures pglite bossOptions with backend pglite and adapter db', async () => {
     handle = await createDb({ kind: 'pglite' });
     const opts = handle.bossOptions();
