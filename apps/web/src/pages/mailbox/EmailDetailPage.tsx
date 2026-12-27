@@ -21,20 +21,18 @@ import { translateApiError } from '../../i18n/api-error';
 import { useMailMarks } from '../../queries/mail-marks';
 import {
   dropEquipmentSearches,
-  dropMailLists,
   hidesMore,
   isDeniedError,
   isOutdatedMailError,
   mailboxKeys,
-  markHiddenEquipment,
-  purgeMailbox,
+  purgeMails,
+  refreshMails,
   useEmailActions,
   useEmailMessage,
 } from '../../queries/mailbox';
 import type { ScopedWriteResult } from '../../queries/scoped-write';
 import { useSession } from '../../session/useSession';
 import { tokens } from '../../theme/tokens.gen';
-import { useReloadAck } from '../customers/useRecordModal';
 import {
   EquipmentFacts,
   EquipmentPanelCard,
@@ -117,12 +115,6 @@ function EmailDetail({ emailId }: { emailId: number }) {
   const emailQuery = useEmailMessage(emailId, !isDenied);
   const source = toSourceState(emailQuery, denied);
   const email = isDenied ? undefined : source.data;
-  const { needsReload } = useReloadAck({
-    queryKey: detailKey,
-    query: emailQuery,
-    isDenied,
-    write: actions,
-  });
   const latest = useLatestRecord<EmailDetailDto, EmailDetailDto>({
     queryKey: detailKey,
     query: emailQuery,
@@ -154,7 +146,8 @@ function EmailDetail({ emailId }: { emailId: number }) {
     setModal(null);
     setNotice({ kind: 'dataHidden' });
   }
-  // Danh sách và kết quả tìm máy có thể còn giữ phần vừa bị che, dù hộp có mở hay không.
+  // Thư khác, danh sách và kết quả tìm máy có thể còn giữ phần vừa bị che, dù hộp có mở hay không.
+  // Phải chừa chính thư này: bản đang hiện là bản mới nhất, bỏ nó thì trang trống.
   const lastEmailRef = useRef<EmailDetailDto>(undefined);
   useEffect(() => {
     if (email === undefined) {
@@ -166,21 +159,19 @@ function EmailDetail({ emailId }: { emailId: number }) {
       email.manual?.equipment_hidden === true ||
       (before !== undefined && hidesMore(before, email))
     ) {
-      dropMailLists(queryClient, userId);
+      purgeMails(queryClient, userId, emailId);
       dropEquipmentSearches(queryClient, userId);
     }
-    if (before !== undefined) {
-      markHiddenEquipment(userId, scopeGenAtRender, before, email);
-    }
-  }, [email, queryClient, userId, scopeGenAtRender]);
+  }, [email, queryClient, userId, emailId]);
   // Lệnh ghi bị từ chối thì đã tự dọn cache. Ở đây là GET của trang bị từ chối.
   const isReadDenied = denied.deniedError !== null;
   useEffect(() => {
     if (isReadDenied) {
-      purgeMailbox(queryClient, userId, emailId, true, lastEmailRef.current);
-      void queryClient.invalidateQueries({ queryKey: ['mailbox'] });
+      purgeMails(queryClient, userId);
+      dropEquipmentSearches(queryClient, userId);
+      refreshMails(queryClient);
     }
-  }, [isReadDenied, queryClient, userId, emailId]);
+  }, [isReadDenied, queryClient, userId]);
 
   const mountedRef = useRef(true);
   const submittingRef = useRef(false);
@@ -249,10 +240,6 @@ function EmailDetail({ emailId }: { emailId: number }) {
     setModal((prev) => (prev === null ? prev : { ...prev, error: null }));
     try {
       const result = await send(expectedScope);
-      if (result.status === 'succeeded' && result.data.email === null) {
-        // Không còn chi tiết để tải lại, nên phải tự mở khóa.
-        actions.acknowledgeReload(expectedScope);
-      }
       if (!mountedRef.current || deps.getScopeGeneration() !== expectedScope) {
         return;
       }
@@ -315,18 +302,23 @@ function EmailDetail({ emailId }: { emailId: number }) {
     }
   };
 
-  // Chỉ thay cả trang khi chưa có dữ liệu lần nào. Có rồi thì lỗi nền chỉ thêm dải báo.
+  const noticeBar =
+    notice === null ? null : <EmailNotice notice={notice} onDismiss={() => setNotice(null)} />;
+
+  // Chỉ thay cả trang khi không có dữ liệu: chưa tải lần nào, hoặc vừa bị bỏ sau một lệnh ghi. Có
+  // dữ liệu thì lỗi nền chỉ thêm dải báo.
   if (email === undefined) {
     // Dấu của lệnh ghi thắng lỗi của GET: GET bị từ chối trước đó chưa biết thư đã rời phạm vi.
     const error = hidden !== null ? hidden.error : (denied.deniedError ?? emailQuery.error);
-    if (error !== null) {
-      return <ErrorState error={error} onRetry={retry} />;
-    }
     // Lượt đã gửi lệnh thì sắp về danh sách và báo ở đó. Lượt mở lại sau thì chỉ báo tại đây.
-    return hidden !== null && pending === null ? (
-      <AdminAlert variant="warning">{t('mailbox:detail.outOfScope')}</AdminAlert>
-    ) : (
-      <LoadingState rows={6} />
+    if (error === null && hidden !== null && pending === null) {
+      return <AdminAlert variant="warning">{t('mailbox:detail.outOfScope')}</AdminAlert>;
+    }
+    return (
+      <Stack gap="lg">
+        {noticeBar}
+        {error !== null ? <ErrorState error={error} onRetry={retry} /> : <LoadingState rows={6} />}
+      </Stack>
     );
   }
 
@@ -337,7 +329,7 @@ function EmailDetail({ emailId }: { emailId: number }) {
     onLoadLatest: handleLoadLatest,
     onClose: closeModal,
   };
-  const canReload = needsReload || (needsFreshEmail && latest.status === 'failed');
+  const canReload = needsFreshEmail && latest.status === 'failed';
 
   const dash = t('mailbox:emptyValue');
   const { parsed, equipment, manual, ignored, auth_result: auth } = email;
@@ -366,7 +358,7 @@ function EmailDetail({ emailId }: { emailId: number }) {
         onAction={(action) => (action === 'REPROCESS' ? reprocess() : openModal(action, email))}
       />
 
-      {notice !== null ? <EmailNotice notice={notice} onDismiss={() => setNotice(null)} /> : null}
+      {noticeBar}
       {canReload ? (
         <AdminAlert
           variant="warning"

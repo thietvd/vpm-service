@@ -128,6 +128,8 @@ test.describe('Real API E2E — EM-02 Hàng đợi thư', () => {
         );
         await clickSafely(dialog.getByRole('button', { name: 'Lưu', exact: true }), 'Lưu');
         await expectState(dialog, 'hidden', 'Hộp');
+        // Lưu xong thì trang trống rồi tải lại, nên phải chờ có bản mới mới đếm khối đã mất.
+        await expectState(page.getByTestId('email-actions'), 'visible', 'Ba nút thao tác');
         await expectCount(page.getByTestId('email-manual'), 0, 'Khối bản sửa');
         await backToQueue(page);
         await expectTab(page, apiCall, session, 'handled', []);

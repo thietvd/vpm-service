@@ -14,8 +14,6 @@ interface MailMarks {
 
 const NO_MARKS: MailMarks = { hidden: null, outdated: null };
 const mailMarks = new Map<string, MailMarks>();
-/** Máy vừa bị thu hồi quyền xem, theo số thứ tự của lần biết gần nhất. Chỉ có id trong khóa. */
-const revokedEquipment = new Map<string, number>();
 const listeners = new Set<() => void>();
 /** Không đếm lại từ đầu khi dọn kho, vì lượt đang mở so dấu theo số này. */
 let lastSeq = 0;
@@ -67,38 +65,9 @@ export function markMailOutdated(userId: number | null, scope: number, id: numbe
   patchMarks(keyOf(userId, scope, id), { outdated: lastSeq });
 }
 
-/** Số để nhớ "tới lúc này": dấu đặt về sau luôn lớn hơn. */
-export const currentMarkSeq = () => lastSeq;
-
-export function markEquipmentRevoked(
-  userId: number | null,
-  scope: number,
-  equipmentId: number,
-): void {
-  lastSeq += 1;
-  revokedEquipment.set(keyOf(userId, scope, equipmentId), lastSeq);
-  notify();
-}
-
-/** Máy có bị thu hồi sau mốc `sinceSeq` không. */
-export function useIsEquipmentRevoked(
-  userId: number | null,
-  scope: number,
-  equipmentId: number | null,
-  sinceSeq: number,
-): boolean {
-  return useSyncExternalStore(
-    subscribe,
-    () =>
-      equipmentId !== null &&
-      (revokedEquipment.get(keyOf(userId, scope, equipmentId)) ?? 0) > sinceSeq,
-  );
-}
-
 export function clearMailMarks(): void {
-  if (mailMarks.size > 0 || revokedEquipment.size > 0) {
+  if (mailMarks.size > 0) {
     mailMarks.clear();
-    revokedEquipment.clear();
     notify();
   }
 }

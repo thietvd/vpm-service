@@ -5,8 +5,6 @@ import type { TFunction } from 'i18next';
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FormModalShell } from '../../components/admin/FormModalShell';
-import { currentMarkSeq, useIsEquipmentRevoked } from '../../queries/mail-marks';
-import { useSession } from '../../session/useSession';
 import { tokens } from '../../theme/tokens.gen';
 import { useFieldErrors } from '../customers/useFieldErrors';
 import { ConflictAlert } from '../customers/WriteFeedback';
@@ -35,15 +33,12 @@ interface ModalForm {
   base: EmailDetailDto;
   draft: ManualDraft;
   picked: PickedEquipment | null;
-  /** Mốc lúc có `picked`. Máy bị thu hồi sau mốc này thì không còn dùng được. */
-  pickedSeq: number;
 }
 
 const formOf = (base: EmailDetailDto): ModalForm => ({
   base,
   draft: draftFrom(base),
   picked: base.manual?.equipment ?? null,
-  pickedSeq: currentMarkSeq(),
 });
 
 export function EmailManualModal({
@@ -63,22 +58,13 @@ export function EmailManualModal({
   if (form !== stored) {
     setForm(form);
   }
+  const { draft } = form;
   const errors = useFieldErrors(MANUAL_FIELDS, error, {
     codeToField: { EMAIL_EQUIPMENT_INVALID: 'equipment_id' },
   });
   const search = useEquipmentSearch(base.customer?.id ?? null, base.parsed?.terminal_no ?? null);
-  const { me, getScopeGeneration } = useSession();
   // Không chọn được máy thì gửi lại máy đang có, nên cũng hiện đúng máy đó.
-  const device = search.isAllowed ? form.picked : (base.manual?.equipment ?? null);
-  // Máy đang chọn là bản sao, không mất theo cache. Bị thu hồi thì coi như chưa chọn máy.
-  const isRevoked = useIsEquipmentRevoked(
-    me?.id ?? null,
-    getScopeGeneration(),
-    device?.id ?? null,
-    form.pickedSeq,
-  );
-  const picked = isRevoked ? null : device;
-  const draft = isRevoked ? { ...form.draft, equipment_id: null } : form.draft;
+  const picked = search.isAllowed ? form.picked : (base.manual?.equipment ?? null);
   const timeRef = useRef<HTMLInputElement>(null);
   const reads = base.parsed === null ? null : readValues(t, base.parsed);
   const readText = (field: ManualField): string | null =>
@@ -97,7 +83,7 @@ export function EmailManualModal({
   };
   const pickEquipment = (next: PickedEquipment | null) => {
     change({ equipment_id: next?.id ?? null });
-    setForm((prev) => ({ ...prev, picked: next, pickedSeq: currentMarkSeq() }));
+    setForm((prev) => ({ ...prev, picked: next }));
   };
   const resetAll = () => {
     errors.clear(...MANUAL_FIELDS);
@@ -113,7 +99,7 @@ export function EmailManualModal({
   };
 
   const handleSubmit = () => {
-    const result = toManualInput(draft, base, { canViewEquipment: search.isAllowed || isRevoked });
+    const result = toManualInput(draft, base, { canViewEquipment: search.isAllowed });
     const fieldErrors = result.ok ? {} : result.errors;
     // Trình duyệt trả ô trống cho ngày gõ dở hoặc không có thật, gửi đi là mất giờ đang có.
     if (timeRef.current?.validity.badInput) {
