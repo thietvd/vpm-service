@@ -28,6 +28,15 @@ export async function captureFakes(db: Db, store: MemoryEmlStore, queue: MemoryQ
   };
 }
 
+/** The body of a mail with 101 parts; the parser reads 100 at most. */
+export const TOO_MANY_PARTS = [
+  'Content-Type: multipart/mixed; boundary=b',
+  '',
+  ...Array.from({ length: 100 }, () => ['--b', 'Content-Type: text/plain', '', 'part']).flat(),
+  '--b--',
+  '',
+];
+
 export interface MailOptions {
   from?: string;
   subject?: string;

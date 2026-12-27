@@ -51,6 +51,7 @@ import {
   MemoryQueue,
   RECEIVED_AT,
   tmsMailOf,
+  TOO_MANY_PARTS,
   type TmsMailOptions,
 } from '../helpers/email-pipeline.js';
 import { insertTestCustomer, insertTestStation } from '../helpers/rbac.js';
@@ -757,6 +758,15 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
     row = await rowOf(id);
     expect([row.state, row.reason, row.last_error]).toEqual(['DA_PHAN_TICH', null, null]);
     expect(row.retry_count).toBe(1);
+  });
+
+  it('#240: a mail with too many parts goes to a person', async () => {
+    const id = await add('m1', { body: TOO_MANY_PARTS });
+    expect(await errorCodeOf(() => processor.process(id))).toBe('EML_READ_FAILED');
+    await markExhausted(id);
+    const row = await rowOf(id);
+    expect([row.state, row.reason]).toEqual(['HANG_DOI_TAY', 'LOI_HE_THONG']);
+    expect(row.last_error).toBe('EML_READ_FAILED');
   });
 
   it('T08-14: markExhausted keeps a mail that has a result', async () => {
