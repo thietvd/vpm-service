@@ -53,7 +53,7 @@ export interface CapturedTxTrace {
 }
 
 function isRbacAdminAdvisoryLock(query: string, params: unknown[]): boolean {
-  if (!/pg_advisory_xact_lock/i.test(query)) {
+  if (!/pg_advisory_xact_lock\(/i.test(query)) {
     return false;
   }
   if (params.length >= 2) {
