@@ -114,32 +114,15 @@ describe('purgeMails, refreshMails', () => {
     expect(requestSpy.mock.calls.length).toBe(0);
   });
 
-  it.each([
-    ['danh sách, không ai theo dõi', mailboxKeys.queue(ME_ID, SHOWN), false],
-    ['danh sách, đang có màn theo dõi', mailboxKeys.queue(ME_ID, SHOWN), true],
-    ['chi tiết, đang có màn theo dõi', mailboxKeys.detail(ME_ID, 301), true],
-    ['thư gốc, đang có màn theo dõi', mailboxKeys.source(ME_ID, 301), true],
-  ])('GET đã bị bỏ mà về muộn thì không ghi lại được (%s)', async (_label, key, isObserved) => {
+  it('GET đã bị bỏ mà về muộn thì không ghi lại được (danh sách, không ai theo dõi)', async () => {
     const queryClient = createTestQueryClient();
-    // GET không nghe tín hiệu hủy, nên phản hồi vẫn về.
+    const requestSpy = vi.spyOn(http, 'request').mockResolvedValue({});
+    const key = mailboxKeys.queue(ME_ID, SHOWN);
     const late = createDeferred<object>();
-    const requestSpy = vi.spyOn(http, 'request').mockReturnValue(late.promise);
     queryClient.setQueryData(key, { version: 1 });
-    if (isObserved) {
-      renderHook(
-        () => [
-          useListEmailQueue(SHOWN, key[1] === 'queue'),
-          useEmailMessage(301, key[1] === 'detail'),
-          useEmailSource(301, key[1] === 'source'),
-        ],
-        { wrapper: wrapperOf(queryClient) },
-      );
-    }
-    const fetching = isObserved
-      ? Promise.resolve()
-      : queryClient
-          .fetchQuery({ queryKey: key, queryFn: () => late.promise })
-          .catch(() => undefined);
+    const fetching = queryClient
+      .fetchQuery({ queryKey: key, queryFn: () => late.promise })
+      .catch(() => undefined);
     expect(queryClient.getQueryState(key)?.fetchStatus).toBe('fetching');
     act(() => purgeMails(queryClient, ME_ID));
     await act(async () => {
@@ -148,8 +131,66 @@ describe('purgeMails, refreshMails', () => {
     });
     await settle();
     expect(queryClient.getQueryData(key) === undefined).toBe(true);
-    expect(requestSpy.mock.calls.length).toBe(isObserved ? 1 : 0);
+    expect(requestSpy.mock.calls.length).toBe(0);
   });
+
+  it.each([
+    { label: 'danh sách', kind: 'queue', key: mailboxKeys.queue(ME_ID, SHOWN) },
+    { label: 'chi tiết', kind: 'detail', key: mailboxKeys.detail(ME_ID, 301) },
+    { label: 'thư gốc', kind: 'source', key: mailboxKeys.source(ME_ID, 301) },
+  ] as const)(
+    'GET đã bị bỏ mà về muộn thì không ghi lại được, và chính màn đang theo dõi $label nhận bản của lần làm mới',
+    async ({ kind, key }) => {
+      const queryClient = createTestQueryClient();
+      // GET không nghe tín hiệu hủy, nên phản hồi vẫn về.
+      const [late, next] = [createDeferred<object>(), createDeferred<object>()];
+      const requestSpy = vi
+        .spyOn(http, 'request')
+        .mockReturnValueOnce(late.promise)
+        .mockReturnValue(next.promise);
+      queryClient.setQueryData(key, { version: 1 });
+      const hook = renderHook(
+        ({ isSourceShown }) =>
+          ({
+            queue: useListEmailQueue(SHOWN, kind === 'queue'),
+            detail: useEmailMessage(301, kind === 'detail'),
+            source: useEmailSource(301, kind === 'source' && isSourceShown),
+          })[kind],
+        { wrapper: wrapperOf(queryClient), initialProps: { isSourceShown: true } },
+      );
+      const read = () => {
+        const { data, isPending, fetchStatus } = hook.result.current;
+        const { version } = (data ?? {}) as { version?: number };
+        return { version, isPending, fetchStatus };
+      };
+      const EMPTY = { version: undefined, isPending: true, fetchStatus: 'idle' };
+      expect(read()).toEqual({ version: 1, isPending: false, fetchStatus: 'fetching' });
+
+      act(() => purgeMails(queryClient, ME_ID));
+      // Như trang chi tiết: mất chi tiết thì khung thư gốc gỡ, có chi tiết mới thì dựng lại. Hai màn kia
+      // không dựng lại, nên phải tự nhận được bản mới.
+      const isSource = kind === 'source';
+      if (isSource) hook.rerender({ isSourceShown: false });
+      await act(async () => {
+        late.resolve({ version: 2 });
+        await late.promise;
+      });
+      await settle();
+      expect(read()).toEqual(EMPTY);
+      expect(queryClient.getQueryData(key) === undefined).toBe(true);
+      expect(requestSpy.mock.calls.length).toBe(1);
+
+      act(() => refreshMails(queryClient));
+      // Khung thư gốc đang gỡ thì lần làm mới không được GET nó.
+      expect(requestSpy.mock.calls.length).toBe(isSource ? 1 : 2);
+      if (isSource) hook.rerender({ isSourceShown: true });
+      expect(queryClient.getQueryState(key)?.fetchStatus).toBe('fetching');
+      next.resolve({ version: 3 });
+      await waitForSafe(() => read().version === 3, 'Màn đang theo dõi phải nhận bản mới');
+      expect(read()).toEqual({ version: 3, isPending: false, fetchStatus: 'idle' });
+      expect(requestSpy.mock.calls.length).toBe(2);
+    },
+  );
 
   it('refreshMails chỉ GET các khóa thư đang có màn theo dõi, không GET số liệu giám sát', async () => {
     const requestSpy = vi.spyOn(http, 'request').mockResolvedValue({ items: [], total: 0 });
