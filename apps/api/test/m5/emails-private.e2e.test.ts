@@ -36,7 +36,7 @@ import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { awaitSensitiveRequest } from '../helpers/writer-verification.js';
 
-type Viewer = 'a' | 'b' | 'all';
+type Viewer = 'a' | 'b' | 'none' | 'all';
 
 const AT = new Date('2026-12-05T01:00:00.000Z');
 /** Made-up markers. None of them may be in an answer to someone who may not see it. */
@@ -72,6 +72,7 @@ describe('What the detail of a mail does not show (#229)', { timeout: 60_000 }, 
     };
     await addViewer('a', { stationIds: [A] });
     await addViewer('b', { stationIds: [B] });
+    await addViewer('none', { stationIds: [] });
     await addViewer('all', { all_stations: true });
   });
 
@@ -223,6 +224,49 @@ describe('What the detail of a mail does not show (#229)', { timeout: 60_000 }, 
           await moveDevice(device, device);
         }
       }
+    });
+
+    it('only "all stations" learns the state of a device of another customer', async () => {
+      const parsedWith = (result: 'TIM_THAY' | 'KHONG_CON_SU_DUNG') =>
+        ({
+          v: 1,
+          terminal_no: '00900001',
+          match: { result, no_type: 2, reason: 'KHAC_KHACH_HANG' },
+          enrich: null,
+          warning_flags: [],
+        }) as unknown as ParsedEmailV1;
+      const [inUse, notInUse] = [parsedWith('TIM_THAY'), parsedWith('KHONG_CON_SU_DUNG')];
+      const id = await addMail({
+        state: 'HANG_DOI_TAY',
+        reason: 'KHAC_KHACH_HANG',
+        parsed: inUse,
+      });
+      const readAll = async () => ({
+        a: await read('a', id),
+        none: await read('none', id),
+        all: await read('all', id),
+      });
+
+      const before = await readAll();
+      await awaitSensitiveDb(
+        'change the state of the device',
+        testApp.db.update(emailMessages).set({ parsed: notInUse }).where(eq(emailMessages.id, id)),
+      );
+      const after = await readAll();
+
+      for (const viewer of ['a', 'none'] as const) {
+        expectSafe(before[viewer].text === after[viewer].text, 'the two answers differ');
+        const { reason, parsed } = after[viewer].mail;
+        expect(reason).toBe('KHAC_KHACH_HANG');
+        expectSafe(
+          isDeepStrictEqual(parsed, { ...notInUse, match: null }),
+          'only the result of the lookup may be missing',
+        );
+      }
+      expectSafe(
+        isDeepStrictEqual([before.all.mail.parsed, after.all.mail.parsed], [inUse, notInUse]),
+        '"all stations" must see everything',
+      );
     });
   });
 
@@ -454,6 +498,38 @@ describe('What the detail of a mail does not show (#229)', { timeout: 60_000 }, 
     ])('%s', async (name, opts, events) => {
       const parsed = await analysed(name, opts);
       expect([parsed.has_field_table, parsed.events.length]).toEqual([true, events]);
+    });
+
+    // A reader sees two lines where the tag is, so none of these is the name of a known column.
+    const MONEY_CELL = { problem: MONEY_MARKER };
+    it.each<[string, TmsMailOptions, boolean]>([
+      ['<hr>', { after: eventsOf('<td>Li<hr>st Events</td>', MONEY_MARKER) }, true],
+      [
+        '<section>',
+        { after: eventsOf('<td>Li<section>st Events</section></td>', MONEY_MARKER) },
+        true,
+      ],
+      ['<div>', { after: eventsOf('<td>Li<div>st Events</div></td>', MONEY_MARKER) }, true],
+      ['<hr> in a column', { ...MONEY_CELL, addressColumn: 'Addr<hr>ess' }, false],
+      ['<li> in a column', { ...MONEY_CELL, addressColumn: 'Addr<li>ess</li>' }, false],
+      [
+        'a row in the first row',
+        {
+          after: eventsOf('<td>List Events</td><div><tr><td>AMT</td></tr></div>', MONEY_MARKER),
+        },
+        true,
+      ],
+    ])('a header that only looks known without %s', async (name, opts, hasFieldTable) => {
+      const parsed = await analysed(`header ${name}`, opts);
+      expect([parsed.has_field_table, parsed.events.length]).toEqual([hasFieldTable, 0]);
+    });
+
+    it('a header in <p> is still known', async () => {
+      const parsed = await analysed('header in p', {
+        addressColumn: '<p>Address</p>',
+        after: eventsOf('<td><p>List Events</p></td>', 'Event 1'),
+      });
+      expect([parsed.has_field_table, parsed.events.length]).toEqual([true, 1]);
     });
 
     const htmlMail = (html: string): TmsMailOptions => ({

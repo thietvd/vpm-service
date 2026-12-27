@@ -85,12 +85,17 @@ const notFound = () => new ApiError(404, 'NOT_FOUND', 'Email not found');
 /**
  * What was looked up about the device (whether it is in use, its station, a contact from the directory)
  * is only for someone who may see both the station of the device now and the one it had at that time.
+ * A device of another customer is in no `enrich`, so its station is not known here: only someone who
+ * sees all stations learns whether it is in use.
  */
 function visibleParsed(
   parsed: ParsedEmailV1 | null,
   devices: ReadonlyMap<number, EmailEquipmentDto>,
   scope: UserScope,
 ): ParsedEmailV1 | null {
+  if (parsed?.match?.reason === 'KHAC_KHACH_HANG' && !scope.allStations) {
+    return { ...parsed, match: null };
+  }
   if (!parsed?.enrich) {
     return parsed;
   }
