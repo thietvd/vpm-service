@@ -4,7 +4,6 @@ import {
   filterSource,
   parserConfigFrom,
   readEml,
-  readHeaders,
   TPBANK_TMS_CONFIG,
   type MailHeaders,
   type SourceFilterResult,
@@ -23,7 +22,7 @@ import {
   EmailTemplateStoreError,
   postgresSqlState,
 } from './email-template.service.js';
-import { storableDate, storableText, type SourceMail } from './mail-source.js';
+import { readHeadersOrNull, storableDate, storableText, type SourceMail } from './mail-source.js';
 import { emailMessages, type EmailTemplateRow } from './schema.js';
 
 export interface IngestResult {
@@ -149,7 +148,11 @@ export class EmailIngestService {
       return { outcome: 'DA_CO', emailId: existing.id };
     }
 
-    const { headers, recipients } = await readHeaders(mail.headerBlock);
+    const read = await readHeadersOrNull(mail.headerBlock);
+    if (read === null) {
+      return this.storeUnreadable(mail);
+    }
+    const { headers, recipients } = read;
     const { template, filter } = await this.select(headers, this.db);
     const header: HeaderValues = {
       rfc_message_id: storableMessageId(headers.messageId),
@@ -244,6 +247,48 @@ export class EmailIngestService {
       );
     }
     return result;
+  }
+
+  /**
+   * Without headers the sender is not known, so there is no customer, no template and nothing to
+   * process: the mail goes to a person at once. Nothing in it is guessed.
+   */
+  private async storeUnreadable(mail: SourceMail): Promise<IngestResult> {
+    const header: HeaderValues = {
+      rfc_message_id: null,
+      gmail_thread_id: mail.threadId,
+      sender: '',
+      recipients: [],
+      subject: '',
+      received_at: mail.receivedAt,
+      header_date: null,
+      auth_result: null,
+    };
+    const emlKey = emlKeyOf(mail.sourceId, mail.receivedAt);
+    const download = await this.downloadAndStore(mail, emlKey);
+    const failed = 'error' in download;
+    const code: EmailLastError = failed ? download.error : 'EML_READ_FAILED';
+    const id = await this.save(
+      this.db,
+      mail,
+      header,
+      null,
+      failed
+        ? { state: 'LOI', last_error: code }
+        : {
+            state: 'HANG_DOI_TAY',
+            reason: 'LOI_HE_THONG',
+            eml_path: emlKey,
+            last_error: code,
+            processed_at: new Date(),
+          },
+    );
+    if (id === null) {
+      return this.alreadyDone(mail.sourceId, this.db);
+    }
+    const what = failed ? 'not stored' : 'stored but not readable';
+    this.logger.warn(`Email ${what} (email_message.id=${id}, code=${code})`);
+    return { outcome: failed ? 'LOI' : 'DA_LUU', emailId: id };
   }
 
   /** `settled` is false only for a failed message whose `.eml` was never stored. */

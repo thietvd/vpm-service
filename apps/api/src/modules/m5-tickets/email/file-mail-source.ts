@@ -1,7 +1,11 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { readHeaders } from '@vpm/email-parser';
-import { storableDate, type MailSource, type SourceMail } from './mail-source.js';
+import {
+  readHeadersOrNull,
+  storableDate,
+  type MailSource,
+  type SourceMail,
+} from './mail-source.js';
 
 const LF = 0x0a;
 const CR = 0x0d;
@@ -51,11 +55,11 @@ export class FileMailSource implements MailSource {
     const file = path.join(this.dir, name);
     const raw = await readFile(file);
     const headerBlock = splitHeaderBlock(raw);
-    const { headers } = await readHeaders(headerBlock);
+    const read = await readHeadersOrNull(headerBlock);
     return {
       sourceId: `file:${name}`,
       threadId: null,
-      receivedAt: storableDate(headers.date) ?? (await stat(file)).mtime,
+      receivedAt: storableDate(read?.headers.date ?? null) ?? (await stat(file)).mtime,
       headerBlock,
       // The same bytes as `headerBlock`, even when the file changes later.
       fetchRaw: () => Promise.resolve(raw),

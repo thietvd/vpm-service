@@ -695,6 +695,126 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
     );
   });
 
+  describe('#245: a mail with headers that cannot be read', () => {
+    /** The parser refuses more than 1 MiB of headers. */
+    const unreadable = (sourceId: string, opts: MailOptions = {}) =>
+      mailOf(sourceId, { ...opts, headers: [`X-Filler: ${'a'.repeat(1_100_000)}`] });
+
+    const queued = {
+      state: 'HANG_DOI_TAY',
+      reason: 'LOI_HE_THONG',
+      stored: true,
+      has_attachment: null,
+      customer_id: null,
+      template_id: null,
+      template_version: null,
+      retry_count: 0,
+      last_error: 'EML_READ_FAILED',
+      processed: true,
+    };
+
+    it.each([
+      ['with a blank line', undefined],
+      ['without a blank line', ['X-Last: 1']],
+    ])('waits for a person, with its file and no job (%s)', async (_name, body) => {
+      const mail = unreadable('m1', { body });
+      const result = await service.ingest(mail);
+      expect(result.outcome).toBe('DA_LUU');
+      expect(await stateOf('m1')).toEqual({ id: result.emailId, ...queued });
+      expect(await totals()).toEqual({ mails: 1, files: 1, jobs: 0 });
+      const [row] = await rows();
+      expectSafe(
+        [row?.sender, row?.subject, row?.recipients.join()].every((value) => value === ''),
+        'nothing may be guessed from the headers',
+      );
+      expectSafe(
+        [row?.rfc_message_id, row?.header_date, row?.auth_result].every((value) => value === null),
+        'nothing may be guessed from the headers',
+      );
+      expectSafe(row?.received_at.getTime() === RECEIVED_AT.getTime(), 'wrong received_at');
+      expectSafe(row?.gmail_thread_id === 'thread-1', 'wrong gmail_thread_id');
+      const raw = await mail.fetchRaw();
+      expectSafe(
+        row?.eml_path === emlKeyOf('m1', RECEIVED_AT) &&
+          store.stored.get(row.eml_path)?.equals(raw) === true,
+        'the stored file must be the whole mail',
+      );
+      const line = `(email_message.id=${result.emailId}, code=EML_READ_FAILED)`;
+      expectSafe(
+        logged.split('\n').length === 2 && logged.includes(line),
+        'the log must hold one line, with only the id and the code',
+      );
+    });
+
+    it('the same mail again is DA_CO, without a download', async () => {
+      const first = await service.ingest(unreadable('m1'));
+      const again = unreadable('m1');
+      expect(await service.ingest(again)).toEqual({ outcome: 'DA_CO', emailId: first.emailId });
+      expect([fetchCount(again), store.puts]).toEqual([0, 1]);
+      expect(await totals()).toEqual({ mails: 1, files: 1, jobs: 0 });
+    });
+
+    it.each([
+      ['EML_FETCH_FAILED', { fetchError: new Error('cannot fetch tms.alerts@example.com') }],
+      ['EML_STORE_FAILED', {}],
+    ])('%s: a LOI row, which the next scan completes', async (code, opts) => {
+      store.failing = code === 'EML_STORE_FAILED';
+      const failed = await service.ingest(unreadable('m1', opts));
+      expect(failed.outcome).toBe('LOI');
+      const row = await stateOf('m1');
+      expect([row?.state, row?.reason, row?.stored]).toEqual(['LOI', null, false]);
+      expect([row?.retry_count, row?.last_error, row?.processed]).toEqual([1, code, false]);
+
+      store.failing = false;
+      expect(await service.ingest(unreadable('m1'))).toEqual({
+        outcome: 'DA_LUU',
+        emailId: failed.emailId,
+      });
+      expect(await stateOf('m1')).toEqual({ id: failed.emailId, ...queued, retry_count: 1 });
+      expect(await totals()).toEqual({ mails: 1, files: 1, jobs: 0 });
+    });
+
+    it('two runs at the same time store it once', async () => {
+      let inner: Awaited<ReturnType<typeof service.ingest>> | undefined;
+      const outer = await service.ingest(
+        unreadable('m1', {
+          duringFetch: async () => {
+            inner = await service.ingest(unreadable('m1'));
+          },
+        }),
+      );
+      expect(inner?.outcome).toBe('DA_LUU');
+      expect(outer).toEqual({ outcome: 'DA_CO', emailId: inner?.emailId });
+      expect(await totals()).toEqual({ mails: 1, files: 1, jobs: 0 });
+    });
+
+    it('does not hold up the next mail of the scan', async () => {
+      const dir = await mkdtemp(path.join(os.tmpdir(), 'vpm-ingest-'));
+      try {
+        const files = { 'a.eml': unreadable('unused'), 'b.eml': mailOf('unused') };
+        for (const [name, mail] of Object.entries(files)) {
+          await writeFile(path.join(dir, name), await mail.fetchRaw());
+          await utimes(path.join(dir, name), RECEIVED_AT, RECEIVED_AT);
+        }
+        for await (const mail of new FileMailSource(dir).list()) {
+          await service.ingest(mail);
+        }
+        const states = (await rows()).map((row) => [row.gmail_message_id, row.state]);
+        expect(states).toEqual([
+          ['file:a.eml', 'HANG_DOI_TAY'],
+          ['file:b.eml', 'MOI'],
+        ]);
+        expectSafe(
+          (await rows())[0]?.received_at.getTime() === RECEIVED_AT.getTime(),
+          'received_at must be the file time',
+        );
+        expect(await totals()).toEqual({ mails: 2, files: 2, jobs: 1 });
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
   it('T07-13: the template turns OFF during the download: MOI, no job', async () => {
     const mail = mailOf('m1', {
       duringFetch: () => templates.setMode(SYSTEM, template.id, 'OFF'),
