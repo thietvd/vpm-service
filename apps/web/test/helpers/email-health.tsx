@@ -3,7 +3,7 @@ import { act, cleanup, render, screen } from '@testing-library/react';
 import type { RequestOptions } from '@vpm/api-client';
 import type { EmailHealthDto, Permission } from '@vpm/shared';
 import { I18nextProvider } from 'react-i18next';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router';
 import { afterEach, beforeEach, vi } from 'vitest';
 import { http } from '../../src/api/http';
 import i18n from '../../src/i18n';
@@ -56,16 +56,18 @@ type Answer = EmailHealthDto | Error | (() => Promise<EmailHealthDto>);
 export function mockHealthApi(first: Answer) {
   const state = { answer: first };
   const requests: string[] = [];
+  const signals: (AbortSignal | undefined)[] = [];
   vi.spyOn(http, 'request').mockImplementation(
     async (method: string, path: string, opts?: RequestOptions) => {
       requests.push(`${method} ${path}${opts?.query || opts?.body ? ' có tham số' : ''}`);
+      signals.push(opts?.signal);
       await Promise.resolve();
       const { answer } = state;
       if (answer instanceof Error) throw answer;
       return typeof answer === 'function' ? answer() : answer;
     },
   );
-  return { state, requests };
+  return { state, requests, signals };
 }
 
 export function renderHealth(permissions: Permission[] = BOTH) {
@@ -75,7 +77,14 @@ export function renderHealth(permissions: Permission[] = BOTH) {
   const Page = managementRoutes.find(({ path }) => path === '/giam-sat-thu')!.component;
   function Location() {
     const { pathname, search } = useLocation();
-    return <output data-testid="location">{pathname + search}</output>;
+    const navigate = useNavigate();
+    return (
+      <>
+        <output data-testid="location">{pathname + search}</output>
+        <button type="button" data-testid="leave" onClick={() => void navigate('/hop-thu')} />
+        <button type="button" data-testid="return" onClick={() => void navigate('/giam-sat-thu')} />
+      </>
+    );
   }
   const view = render(
     <MemoryRouter initialEntries={['/giam-sat-thu']}>
@@ -111,7 +120,11 @@ export function setTabVisible(visible: boolean): void {
 }
 
 export const textOf = (testId: string) => screen.queryByTestId(testId)?.textContent ?? null;
-export const isLoadingShown = () => textOf('email-health-waiting') === null;
+/** Khung chờ của `LoadingState`. */
+export const isLoadingShown = () => screen.queryAllByTestId('loading-skeleton-row').length > 0;
+/** Còn bất kỳ phần nào có số liệu: bốn ô, khối kết nối, mốc cập nhật, dòng mẫu. */
+export const isHealthShown = () =>
+  document.querySelectorAll('[data-testid^="email-health-"]').length > 0;
 
 /** Giả toàn bộ bộ hẹn giờ, nên trong ca chỉ chờ bằng `advance`, không dùng `waitFor`. */
 export function setupHealthTests(): void {

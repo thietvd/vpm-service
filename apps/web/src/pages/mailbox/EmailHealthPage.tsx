@@ -37,6 +37,7 @@ export function EmailHealthPage() {
   const [isReloading, setIsReloading] = useState(false);
   const reload = async () => {
     setIsReloading(true);
+    // Lượt tự tải đang chờ thì chờ chung lượt đó, không hủy để gọi lại.
     await healthQuery.refetch({ cancelRefetch: false });
     setIsReloading(false);
   };
@@ -85,7 +86,7 @@ export function EmailHealthPage() {
               type="button"
               variant="default"
               className="vpm-touch-control"
-              onClick={source.retry}
+              onClick={() => void reload()}
             >
               {t('common:retry')}
             </Button>

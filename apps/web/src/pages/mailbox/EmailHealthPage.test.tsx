@@ -7,6 +7,7 @@ import { createDeferred } from '../../../test/helpers/deferred';
 import {
   advance,
   HEALTH_PATH,
+  isHealthShown,
   isLoadingShown,
   makeHealth,
   mockHealthApi,
@@ -20,6 +21,8 @@ import i18n from '../../i18n';
 import { formatDuration, formatRate } from './health-format';
 
 const MANAGE_ONLY: Permission[] = ['email_template.manage'];
+const SERVER_FAILED = 'Máy chủ gặp sự cố. Vui lòng thử lại sau.';
+const FORBIDDEN = 'Bạn không có quyền thực hiện thao tác này.';
 const WARNINGS = ['waiting', 'failed', 'delay', 'received'] as const;
 
 const template = (
@@ -44,12 +47,22 @@ const cells = (id: number) =>
 const warned = () => WARNINGS.filter((name) => textOf(`email-health-${name}-warning`) !== null);
 const button = (name: string) => screen.queryByRole<HTMLButtonElement>('button', { name });
 /** Từ đầu ca đã gọi đúng `count` lần `GET /emails/health`, không kèm tham số và không gọi gì khác. */
-const expectReads = (requests: readonly string[], count: number) =>
+const expectReads = (requests: readonly string[], count: number) => {
   expectSafe(
-    requests.length === count && requests.every((request) => request === `GET ${HEALTH_PATH}`),
-    'Sai số lần đọc /emails/health, hoặc có yêu cầu khác',
+    requests.every((request) => request === `GET ${HEALTH_PATH}`),
+    'Màn chỉ được gọi GET /emails/health, không kèm tham số',
   );
+  expect(requests.length, 'Số lần GET /emails/health').toBe(count);
+};
 const alertText = () => screen.queryByRole('alert')?.textContent ?? null;
+/** Màn chỉ còn câu lỗi và nút thử lại: không đang tải, không còn số nào. */
+const expectOnlyError = (message: string) => {
+  expect(alertText()).toBe(`${message}Thử lại`);
+  expect(button('Thử lại')?.disabled).toBe(false);
+  expect(isLoadingShown()).toBe(false);
+  expect(isHealthShown()).toBe(false);
+};
+const click = (testId: string) => fireEvent.click(screen.getByTestId(testId));
 
 describe('EmailHealthPage (EM-05)', () => {
   setupHealthTests();
@@ -74,8 +87,10 @@ describe('EmailHealthPage (EM-05)', () => {
     );
     renderHealth();
     expect(isLoadingShown()).toBe(true);
+    expect(isHealthShown()).toBe(false);
     await advance();
 
+    expect(isLoadingShown()).toBe(false);
     expectReads(requests, 1);
     expect(WARNINGS.map((name) => textOf(`email-health-${name}`))).toEqual([
       'Thư chờ xử lý4Chờ lâu nhất từ: 20/12/2026 09:15Đã sửa tay: 3',
@@ -142,10 +157,10 @@ describe('EmailHealthPage (EM-05)', () => {
 
   describe('T08-06: tải lại', () => {
     it('lần đầu lỗi thì chỉ có khung lỗi, thử lại thì hiện số', async () => {
-      const { state, requests } = mockHealthApi(apiError(500, 'INTERNAL'));
+      const { state, requests } = mockHealthApi(apiError(500, 'INTERNAL_ERROR'));
       renderHealth();
       await advance();
-      expect(isLoadingShown()).toBe(true);
+      expectOnlyError(SERVER_FAILED);
       state.answer = makeHealth();
       fireEvent.click(button('Thử lại')!);
       await advance();
@@ -154,12 +169,20 @@ describe('EmailHealthPage (EM-05)', () => {
     });
 
     it.each([
-      ['500', apiError(500, 'INTERNAL')],
-      ['429', apiError(429, 'RATE_LIMITED')],
-      ['mất mạng', new TypeError('Failed to fetch')],
+      ['500', SERVER_FAILED, apiError(500, 'INTERNAL_ERROR')],
+      [
+        '429',
+        'Bạn thao tác quá nhanh. Vui lòng chờ một lát rồi thử lại.',
+        apiError(429, 'RATE_LIMITED'),
+      ],
+      [
+        'mất mạng',
+        'Không thể kết nối tới máy chủ. Vui lòng kiểm tra mạng và thử lại.',
+        new TypeError('Failed to fetch'),
+      ],
     ])(
       'tự tải lại gặp lỗi %s thì giữ số cũ kèm dải báo, lần sau được thì hết báo',
-      async (_, error) => {
+      async (_, message, error) => {
         const { state, requests } = mockHealthApi(makeHealth());
         renderHealth();
         await advance();
@@ -168,7 +191,7 @@ describe('EmailHealthPage (EM-05)', () => {
         expectReads(requests, 2);
         expect(textOf('email-health-waiting-value')).toBe('4');
         expect(textOf('email-health-updated')).toBe('Cập nhật lúc 20/12/2026 12:00');
-        expect(alertText()).toContain('Thử lại');
+        expect(alertText()).toBe(`${message}Thử lại`);
 
         state.answer = makeHealth({
           generated_at: '2026-12-20T12:02:00+07:00',
@@ -221,6 +244,54 @@ describe('EmailHealthPage (EM-05)', () => {
       expect(textOf('email-health-waiting-value')).toBe('5');
       expectReads(requests, 2);
     });
+
+    it.each(['Thử lại', 'Tải lại'])(
+      'bấm %s khi lượt tự tải đang chờ thì chờ chung lượt đó, không gọi thêm',
+      async (name) => {
+        const { state, requests, signals } = mockHealthApi(makeHealth());
+        renderHealth();
+        await advance();
+        state.answer = apiError(500, 'INTERNAL_ERROR');
+        await advance(REFRESH_MS);
+        const held = createDeferred<EmailHealthDto>();
+        state.answer = () => held.promise;
+        await advance(REFRESH_MS);
+        expectReads(requests, 3);
+
+        fireEvent.click(button(name)!);
+        await advance();
+        expectReads(requests, 3);
+        expect(signals[2]?.aborted).toBe(false);
+        expect(textOf('email-health-waiting-value')).toBe('4');
+
+        await act(async () => {
+          held.resolve(makeHealth({ queue: { waiting: 5 } }));
+          await held.promise;
+        });
+        await advance();
+        expect(textOf('email-health-waiting-value')).toBe('5');
+        expect(alertText()).toBeNull();
+        expect(button('Tải lại')?.disabled).toBe(false);
+        expectReads(requests, 3);
+      },
+    );
+
+    it('rời màn khi lượt tự tải đang chờ thì hủy lượt đó và không gọi thêm', async () => {
+      const { state, requests, signals } = mockHealthApi(makeHealth());
+      renderHealth();
+      await advance();
+      state.answer = () => createDeferred<EmailHealthDto>().promise;
+      await advance(REFRESH_MS);
+      expectReads(requests, 2);
+      expect(signals[1]?.aborted).toBe(false);
+
+      click('leave');
+      await advance();
+      expect(isHealthShown()).toBe(false);
+      expect(signals[1]?.aborted).toBe(true);
+      await advance(2 * REFRESH_MS);
+      expectReads(requests, 2);
+    });
   });
 
   it('T08-06, T08-14: 403 khi tự tải lại thì xóa số cũ, ngừng gọi tới khi bấm thử lại', async () => {
@@ -229,14 +300,15 @@ describe('EmailHealthPage (EM-05)', () => {
     await advance();
     state.answer = apiError(403, 'FORBIDDEN');
     await advance(REFRESH_MS);
-    expect(isLoadingShown()).toBe(true);
-    expect(textOf('email-health-connection')).toBeNull();
+    expectOnlyError(FORBIDDEN);
     expect(
       queryClient
         .getQueryCache()
         .getAll()
         .every((query) => query.state.data === undefined),
     ).toBe(true);
+    // Truy vấn chưa tắt thì gọi lại ngay. Đếm sau vài nhịp, trước khi chờ hết hai chu kỳ.
+    await advance(5);
     expectReads(requests, 2);
 
     await advance(2 * REFRESH_MS);
@@ -258,14 +330,35 @@ describe('EmailHealthPage (EM-05)', () => {
     state.answer = apiError(403, 'FORBIDDEN');
     fireEvent.click(button('Tải lại')!);
     await advance();
-    expect(isLoadingShown()).toBe(true);
+    expectOnlyError(FORBIDDEN);
     state.answer = makeHealth();
     fireEvent.click(button('Thử lại')!);
     await advance();
     expect(button('Tải lại')?.disabled).toBe(false);
   });
 
-  it('T08-07: có email.handle thì hai ô đầu là liên kết, bấm thư lỗi mở hộp thư đã lọc', async () => {
+  it('T08-14: rời màn sau 403 rồi mở lại thì đọc lại đúng một lần, không có số cũ, lại 403 thì ngừng', async () => {
+    const { state, requests } = mockHealthApi(makeHealth());
+    renderHealth();
+    await advance();
+    state.answer = apiError(403, 'FORBIDDEN');
+    await advance(REFRESH_MS);
+    click('leave');
+    await advance(2 * REFRESH_MS);
+    expectReads(requests, 2);
+
+    click('return');
+    expect(isLoadingShown()).toBe(true);
+    expect(isHealthShown()).toBe(false);
+    await advance(5);
+    expectOnlyError(FORBIDDEN);
+    expectReads(requests, 3);
+    await advance(2 * REFRESH_MS);
+    expectOnlyError(FORBIDDEN);
+    expectReads(requests, 3);
+  });
+
+  it('T08-07: có email.handle thì đúng hai ô đầu là liên kết', async () => {
     mockHealthApi(makeHealth());
     renderHealth();
     await advance();
@@ -278,7 +371,13 @@ describe('EmailHealthPage (EM-05)', () => {
       'email-health-waiting',
       'email-health-failed',
     ]);
-    fireEvent.click(links[1]!);
+  });
+
+  it('T08-07: bấm ô thư lỗi thì mở hộp thư đã lọc thư lỗi', async () => {
+    mockHealthApi(makeHealth());
+    renderHealth();
+    await advance();
+    click('email-health-failed');
     await advance();
     expect(textOf('location')).toBe('/hop-thu?state=LOI');
   });
