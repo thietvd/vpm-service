@@ -1,9 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import type { EmailEquipmentDto } from '@vpm/shared';
-import { asc, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { Db } from '../../db/client.js';
-import { ScopeService } from '../m1-platform/core/scope.service.js';
+import { ScopeService, type UserScope } from '../m1-platform/core/scope.service.js';
 import { equipment } from './schema.js';
 
 /** Has its own name, so that `equipmentId` may come from a query that already reads `equipment`. */
@@ -27,20 +27,34 @@ export class EquipmentScopeService {
   }
 
   /**
-   * Where the device is and whose it is, both read at once. Neither can change before `tx` ends.
-   * Null when the device does not exist. Does not check the scope of the caller.
+   * Locks a device of this customer in `scope`, so that neither its station nor its customer changes
+   * before `tx` ends. Null for any other device, which is not locked and not waited for: a wait or a
+   * timeout would tell the caller that it exists.
    *
-   * M5 calls it while it holds the lock of the customer (`M5_EMAIL_CUSTOMER_NS`). M3 never takes that
-   * lock, so the two cannot block each other.
+   * The caller has to check the scope again: it may have changed during the wait.
+   *
+   * M5 calls this while it holds the lock of the customer (`M5_EMAIL_CUSTOMER_NS`). M3 never takes
+   * that lock, so there is no deadlock through it. The two still wait for each other on the device.
    */
   async lockPlacement(
     id: number,
+    customerId: number,
+    scope: Pick<UserScope, 'allStations' | 'stationIds'>,
     tx: Db,
-  ): Promise<{ station_id: number; customer_id: number } | null> {
+  ): Promise<{ station_id: number } | null> {
+    if (!scope.allStations && scope.stationIds.length === 0) {
+      return null;
+    }
     const [row] = await tx
-      .select({ station_id: equipment.station_id, customer_id: equipment.customer_id })
+      .select({ station_id: equipment.station_id })
       .from(equipment)
-      .where(eq(equipment.id, id))
+      .where(
+        and(
+          eq(equipment.id, id),
+          eq(equipment.customer_id, customerId),
+          scope.allStations ? undefined : inArray(equipment.station_id, scope.stationIds),
+        ),
+      )
       .for('share');
     return row ?? null;
   }

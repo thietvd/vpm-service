@@ -15,7 +15,8 @@ import type { AuditActor } from '../../src/common/request-context.js';
 import { ENV, type Env } from '../../src/config/env.js';
 import type { Db } from '../../src/db/client.js';
 import { acquireAdvisoryXactLock, ADVISORY_LOCKS } from '../../src/db/pg-utils.js';
-import { userRoles, userStations } from '../../src/modules/m1-platform/schema.js';
+import { stations, userRoles, userStations } from '../../src/modules/m1-platform/schema.js';
+import { EquipmentScopeService } from '../../src/modules/m3-equipment/equipment-scope.service.js';
 import { equipment } from '../../src/modules/m3-equipment/schema.js';
 import { EmailChainService } from '../../src/modules/m5-tickets/email/email-chain.service.js';
 import { EmailIngestService } from '../../src/modules/m5-tickets/email/email-ingest.service.js';
@@ -130,11 +131,13 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
   let processor: EmailProcessService;
   let query: EmailQueryService;
   let chain: EmailChainService;
+  let equipmentScope: EquipmentScopeService;
   let templateId: number;
   let customerId: number;
   let otherCustomerId: number;
   let stationA: number;
   let stationB: number;
+  let childOfA: number;
   /** Sees station A only. */
   let coord: LoggedInTestUser;
   /** Sees every station. */
@@ -154,10 +157,12 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
     processor = testApp.app.get(EmailProcessService, { strict: false });
     query = testApp.app.get(EmailQueryService, { strict: false });
     chain = testApp.app.get(EmailChainService, { strict: false });
+    equipmentScope = testApp.app.get(EquipmentScopeService, { strict: false });
     customerId = (await insertTestCustomer(db, { name: 'Action Bank' })).id;
     otherCustomerId = (await insertTestCustomer(db, { name: 'Other Bank' })).id;
     stationA = (await insertTestStation(db, { name: 'Action A' })).id;
     stationB = (await insertTestStation(db, { name: 'Action B' })).id;
+    childOfA = (await insertTestStation(db, { name: 'Action A1', parent_id: stationA })).id;
     const server = testApp.app.getHttpServer();
     coord = await createAndLoginUser(db, server, {
       username: 'action.coord',
@@ -245,6 +250,8 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
   };
   const moveDevice = (id: number, station_id: number, tx: Db = db) =>
     tx.update(equipment).set({ station_id }).where(eq(equipment.id, id));
+  const moveStation = (id: number, parent_id: number, tx: Db = db) =>
+    tx.update(stations).set({ parent_id }).where(eq(stations.id, id));
 
   const addMail = async (name: string, opts: TmsMailOptions = {}) => {
     const { outcome, emailId } = await awaitSensitiveDb(
@@ -631,7 +638,7 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
       async (_name, act) => {
         const id = await addWaiting();
         const before = await capture();
-        const answers: string[] = [];
+        const statuses: number[] = [];
         const bodies: unknown[] = [];
         const logs: string[] = [];
         for (const state of ['55P03', '22000']) {
@@ -646,7 +653,7 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
           try {
             const output = await captureOutput(async () => {
               const res = await act(id, 1);
-              answers.push(answerOf(res));
+              statuses.push(res.status);
               bodies.push(res.body);
             });
             logs.push(output);
@@ -654,7 +661,15 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
             await db.execute(sql.raw(`DROP TRIGGER force_failure ON "email_message"`));
           }
         }
-        expect(answers).toEqual(['429 RATE_LIMITED reason=LOCK_TIMEOUT', '500 INTERNAL_ERROR']);
+        expect(statuses).toEqual([429, 500]);
+        expectSafe(
+          isDeepStrictEqual(bodies[0], {
+            code: 'RATE_LIMITED',
+            message: 'Operation timed out waiting for lock',
+            details: { reason: 'LOCK_TIMEOUT' },
+          }),
+          'the answer 429 must hold nothing else',
+        );
         expectSafe(
           isDeepStrictEqual(bodies[1], {
             code: 'INTERNAL_ERROR',
@@ -662,15 +677,10 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
           }),
           'the answer 500 must hold nothing else',
         );
-        const answer = JSON.stringify(bodies);
         const log = logs.join('');
         const typed = [TYPED_NOTE, TYPED.contact_name, TYPED.contact_phone, 'Typed line'];
-        const hasTyped = (shown: string) => typed.some((text) => shown.includes(text));
-        const hasQuery = (shown: string) => /forced failure|update "/i.test(shown);
-        expectSafe(!hasTyped(answer), 'the typed text is in the answer');
-        expectSafe(!hasQuery(answer), 'the query is in the answer');
-        expectSafe(!hasTyped(log), 'the typed text is in the log');
-        expectSafe(!hasQuery(log), 'the query is in the log');
+        expectSafe(!typed.some((text) => log.includes(text)), 'the typed text is in the log');
+        expectSafe(!/forced failure|update "/i.test(log), 'the query is in the log');
         await expectNothingWritten(before);
       },
     );
@@ -975,26 +985,60 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
       expectLockedAfterCheck(traces, 2);
     });
 
-    it('reads the chosen device once and locks it, after the lock of the customer', async () => {
-      const id = await addWaiting();
-      const equipment_id = await addDevice({ terminal_no: SECOND_TERMINAL });
-      const traces = await capturePerTxSql(db, async () => {
-        expect(answerOf(await updateManual(id, { equipment_id }))).toBe('200');
-      });
-      const steps = traces
+    /** The locks, the reads of a device and the write, in order. A lock of a device names its filters. */
+    const stepsOf = (traces: Awaited<ReturnType<typeof capturePerTxSql>>) =>
+      traces
         .flatMap(({ queries }) => queries)
         .flatMap((text) => {
           if (text.includes('pg_advisory_xact_lock')) return ['customer lock'];
           if (/^update "email_message"/i.test(text)) return ['write'];
-          if (!/^select .* from "equipment" where/i.test(text)) return [];
-          return [/ for share$/i.test(text.trim()) ? 'device, locked' : 'device'];
+          const where = /^select .* from "equipment" where (.*)$/i.exec(text.trim())?.[1];
+          if (where === undefined) return [];
+          if (!/ for share$/i.test(where)) return ['device'];
+          const filters = ['id', 'customer_id', 'station_id'].filter((column) =>
+            new RegExp(`"${column}" (?:=|in) `, 'i').test(where),
+          );
+          return [`device locked by ${filters.join(', ')}`];
         });
-      // The answer reads the device again, to show it.
-      expect(steps.slice(0, steps.indexOf('write') + 1)).toEqual([
-        'customer lock',
-        'device, locked',
-        'write',
-      ]);
+
+    it('locks the chosen device in one read that names the customer and the stations', async () => {
+      const equipment_id = await addDevice({ terminal_no: SECOND_TERMINAL });
+      for (const [inc, session, filters] of [
+        [INC_A, coord, 'id, customer_id, station_id'],
+        [INC_B, second, 'id, customer_id'],
+      ] as const) {
+        const id = await addWaiting(inc, { inc });
+        const traces = await capturePerTxSql(db, async () => {
+          expect(answerOf(await updateManual(id, { equipment_id }, 1, session))).toBe('200');
+        });
+        const steps = stepsOf(traces);
+        // The answer reads the device again, to show it.
+        expect(steps.slice(0, steps.indexOf('write') + 1)).toEqual([
+          'customer lock',
+          `device locked by ${filters}`,
+          'write',
+        ]);
+      }
+    });
+
+    it('T03-04: a person without a station gets the same answer, and no device is locked', async () => {
+      const id = await addWaiting();
+      const equipment_id = await addDevice({ terminal_no: SECOND_TERMINAL });
+      const unknown = await updateManual(id, { equipment_id: UNKNOWN_ID });
+      const before = await capture();
+      let res: ApiResult | undefined;
+      await removeStations(db);
+      try {
+        const traces = await capturePerTxSql(db, async () => {
+          res = await updateManual(id, { equipment_id });
+        });
+        expect(stepsOf(traces)).toEqual(['customer lock']);
+      } finally {
+        await restoreStations();
+      }
+      expect(answerOf(res!)).toBe('422 EMAIL_EQUIPMENT_INVALID field=equipment_id');
+      expectSafe(isDeepStrictEqual(res!.body, unknown.body), 'the answers must be the same');
+      await expectNothingWritten(before);
     });
 
     const expectLockedAfterCheck = (
@@ -1070,6 +1114,63 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
       await expectNothingWritten(before);
     });
 
+    describe('the lock of the chosen device', () => {
+      type Change = (tx: Db) => Promise<unknown>;
+
+      /** Runs `before` and `after` around the lock, in the same transaction. */
+      const aroundDeviceLock = ({ before, after }: { before?: Change; after?: Change }) => {
+        const lockPlacement = equipmentScope.lockPlacement.bind(equipmentScope);
+        vi.spyOn(equipmentScope, 'lockPlacement').mockImplementationOnce(async (...args) => {
+          const tx = args.at(-1) as Db;
+          await before?.(tx);
+          const device = await lockPlacement(...args);
+          await after?.(tx);
+          return device;
+        });
+      };
+
+      it('the device of the mail leaves the station and the chosen one comes: 404', async () => {
+        const { id, deviceId } = await addMatched();
+        const equipment_id = await addDevice({
+          terminal_no: SECOND_TERMINAL,
+          station_id: stationB,
+        });
+        const before = await capture();
+        aroundDeviceLock({
+          before: async (tx) => {
+            await moveDevice(deviceId, stationB, tx);
+            await moveDevice(equipment_id, stationA, tx);
+          },
+        });
+        expect(answerOf(await updateManual(id, { equipment_id }))).toBe('404 NOT_FOUND');
+        await expectNothingWritten(before);
+      });
+
+      it('the device of the mail moves during the lock: 404', async () => {
+        const { id, deviceId } = await addMatched();
+        const equipment_id = await addDevice({ terminal_no: SECOND_TERMINAL });
+        const before = await capture();
+        aroundDeviceLock({ after: (tx) => moveDevice(deviceId, stationB, tx) });
+        expect(answerOf(await updateManual(id, { equipment_id }))).toBe('404 NOT_FOUND');
+        await expectNothingWritten(before);
+      });
+
+      it('the station of the chosen device leaves the scope during the lock: 422', async () => {
+        const id = await addWaiting();
+        const equipment_id = await addDevice({
+          terminal_no: SECOND_TERMINAL,
+          station_id: childOfA,
+        });
+        const before = await capture();
+        aroundDeviceLock({ after: (tx) => moveStation(childOfA, stationB, tx) });
+        expect(answerOf(await updateManual(id, { equipment_id }))).toBe(
+          '422 EMAIL_EQUIPMENT_INVALID field=equipment_id',
+        );
+        await expectNothingWritten(before);
+        expect(answerOf(await updateManual(id, { equipment_id }))).toBe('200');
+      });
+    });
+
     // PGlite has one connection, so only the api-postgres job can prove that one request waits.
     describe.skipIf(!HAS_POSTGRES)('PostgreSQL', () => {
       const race = <TBlocker, TWaiter>(
@@ -1135,29 +1236,116 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
         expect([row.state, row.manual_edited_by]).toEqual(['HANG_DOI_TAY', coord.id]);
       });
 
-      it('the device moves first: the choice waits, then is refused', async () => {
-        const id = await addWaiting();
-        const equipment_id = await addDevice({ terminal_no: SECOND_TERMINAL });
-        const before = await capture();
+      const INVALID = '422 EMAIL_EQUIPMENT_INVALID field=equipment_id';
+
+      /**
+       * Starts the request while `change` is not committed. It is committed when the request waits for
+       * a row of it (then `whileWaiting` runs first) or has ended.
+       */
+      const raceWithChange = async (
+        change: (tx: Db) => Promise<unknown>,
+        run: () => Promise<ApiResult>,
+        whileWaiting?: () => Promise<unknown>,
+      ) => {
         let isDone = false;
         let hasWaited = false;
         // Not returned from the transaction, which would then wait for it before the commit.
         const requests: Promise<ApiResult>[] = [];
         await db.transaction(async (tx) => {
-          await moveDevice(equipment_id, stationB, tx);
+          await change(tx);
           const pid = await getBackendPid(tx);
           requests.push(
-            updateManual(id, { equipment_id }).finally(() => {
+            run().finally(() => {
               isDone = true;
             }),
           );
           hasWaited = (await waitForRowLockWaiter(db, pid, () => isDone)) !== null;
+          await whileWaiting?.();
         });
         const [res] = await Promise.all(requests);
-        expect([hasWaited, answerOf(res!)]).toEqual([
-          true,
-          '422 EMAIL_EQUIPMENT_INVALID field=equipment_id',
-        ]);
+        return [hasWaited, answerOf(res!)];
+      };
+      const holdDevice = (id: number, tx: Db) =>
+        tx.select({ id: equipment.id }).from(equipment).where(eq(equipment.id, id)).for('update');
+      /** The answer that the request gets while another transaction still holds the device. */
+      const chooseWhileHeld = (id: number, equipment_id: number) =>
+        db.transaction(async (tx) => {
+          await holdDevice(equipment_id, tx);
+          return updateManual(id, { equipment_id });
+        });
+
+      it('the device moves first: the choice waits, then is refused', async () => {
+        const id = await addWaiting();
+        const equipment_id = await addDevice({ terminal_no: SECOND_TERMINAL });
+        const before = await capture();
+        const result = await raceWithChange(
+          (tx) => moveDevice(equipment_id, stationB, tx),
+          () => updateManual(id, { equipment_id }),
+        );
+        expect(result).toEqual([true, INVALID]);
+        await expectNothingWritten(before);
+      });
+
+      it.each([
+        ['at another station', () => ({ station_id: stationB })],
+        ['of another customer', () => ({ customer_id: otherCustomerId })],
+      ])('a held device %s: the same answer as for no device, at once', async (_name, values) => {
+        const id = await addWaiting();
+        const equipment_id = await addDevice({ terminal_no: SECOND_TERMINAL, ...values() });
+        const before = await capture();
+        const unknown = await updateManual(id, { equipment_id: UNKNOWN_ID });
+        const res = await chooseWhileHeld(id, equipment_id);
+        expect([answerOf(unknown), answerOf(res)]).toEqual([INVALID, INVALID]);
+        expectSafe(isDeepStrictEqual(res.body, unknown.body), 'the answers must be the same');
+        await expectNothingWritten(before);
+      });
+
+      it('a device that can be chosen is held for too long: 429', async () => {
+        const id = await addWaiting();
+        const equipment_id = await addDevice({ terminal_no: SECOND_TERMINAL });
+        const before = await capture();
+        expect(answerOf(await chooseWhileHeld(id, equipment_id))).toBe(
+          '429 RATE_LIMITED reason=LOCK_TIMEOUT',
+        );
+        await expectNothingWritten(before);
+      });
+
+      it('one transaction swaps the stations of both devices: nothing is written', async () => {
+        const { id, deviceId } = await addMatched();
+        const equipment_id = await addDevice({
+          terminal_no: SECOND_TERMINAL,
+          station_id: stationB,
+        });
+        const before = await capture();
+        const result = await raceWithChange(
+          async (tx) => {
+            await moveDevice(deviceId, stationB, tx);
+            await moveDevice(equipment_id, stationA, tx);
+          },
+          () => updateManual(id, { equipment_id }),
+        );
+        // Before the commit the chosen device is out of the scope, so there is nothing to wait for.
+        expect(result).toEqual([false, INVALID]);
+        await expectNothingWritten(before);
+      });
+
+      it('the tree of stations changes while the choice waits: the old scope is not used', async () => {
+        const id = await addWaiting();
+        const equipment_id = await addDevice({
+          terminal_no: SECOND_TERMINAL,
+          station_id: childOfA,
+        });
+        const before = await capture();
+        try {
+          const result = await raceWithChange(
+            (tx) => holdDevice(equipment_id, tx),
+            () => updateManual(id, { equipment_id }),
+            () => moveStation(childOfA, stationB),
+          );
+          expect(result).toEqual([true, INVALID]);
+        } finally {
+          await moveStation(childOfA, stationA);
+        }
         await expectNothingWritten(before);
       });
 

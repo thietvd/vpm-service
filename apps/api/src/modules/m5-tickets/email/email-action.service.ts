@@ -52,6 +52,10 @@ const stateNotAllowed = () =>
 const templateOff = () => new ApiError(422, 'EMAIL_TEMPLATE_OFF', 'Email template is off');
 const processFailed = (details?: { reason: string }) =>
   new ApiError(503, 'EMAIL_PROCESS_FAILED', 'Email could not be processed', details);
+const equipmentInvalid = () =>
+  new ApiError(422, 'EMAIL_EQUIPMENT_INVALID', 'Equipment cannot be chosen', {
+    field: 'equipment_id',
+  });
 const invalidField = (field: string) =>
   new ApiError(400, 'VALIDATION_FAILED', 'Validation failed', { field });
 
@@ -159,15 +163,12 @@ export class EmailActionService {
       const edit = manualEditOf(input);
       const equipmentId = input.equipment_id;
       return this.callerVerification.runAdminTx(this.db, async (tx) => {
-        const { mail, customerId, scope } = await this.lockWaiting(
-          id,
-          input.base_version,
-          caller,
-          tx,
-        );
-        if (equipmentId !== null) {
-          await this.assertDeviceAllowed(equipmentId, customerId, scope, tx);
-        }
+        const waiting = await this.lockWaiting(id, input.base_version, caller, tx);
+        const { mail } = waiting;
+        const scope =
+          equipmentId === null
+            ? waiting.scope
+            : await this.lockDevice(equipmentId, waiting, caller, tx);
         if (mail.manual_equipment_id === equipmentId && isDeepStrictEqual(mail.manual_edit, edit)) {
           return { email: await this.emailQuery.detailInTx(id, scope, tx) };
         }
@@ -356,23 +357,34 @@ export class EmailActionService {
     return { mail, customerId: mail.customer_id, scope };
   }
 
-  /** One answer for every reason, so that nobody learns about a device outside the scope. */
-  private async assertDeviceAllowed(
+  /**
+   * Locks the device that the caller chose and returns the scope of the caller as it is then. There is
+   * one answer for every device that cannot be chosen, so that nobody learns about one outside the
+   * scope.
+   */
+  private async lockDevice(
     equipmentId: number,
-    customerId: number,
-    scope: UserScope,
+    { mail, customerId, scope: scopeBefore }: WaitingMail,
+    caller: WriteCaller,
     tx: Db,
-  ): Promise<void> {
-    const device = await this.equipmentScope.lockPlacement(equipmentId, tx);
-    if (
-      device === null ||
-      !inScope(scope, device.station_id) ||
-      device.customer_id !== customerId
-    ) {
-      throw new ApiError(422, 'EMAIL_EQUIPMENT_INVALID', 'Equipment cannot be chosen', {
-        field: 'equipment_id',
-      });
+  ): Promise<UserScope> {
+    const device = await this.equipmentScope.lockPlacement(
+      equipmentId,
+      customerId,
+      scopeBefore,
+      tx,
+    );
+    if (device === null) {
+      throw equipmentInvalid();
     }
+    // The scope and the device of the mail may have changed during the wait. There must be one moment
+    // at which the caller sees the mail and may choose the device.
+    const scope = await this.scopeService.forUser(caller.userId, tx);
+    await this.emailQuery.requireVisible(mail.id, scope, tx);
+    if (!inScope(scope, device.station_id)) {
+      throw equipmentInvalid();
+    }
+    return scope;
   }
 
   /** Null when the change has just moved the mail out of the scope (K11). The change stays. */
