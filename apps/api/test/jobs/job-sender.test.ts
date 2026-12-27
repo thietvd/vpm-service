@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { isDeepStrictEqual } from 'node:util';
 import { ConsoleLogger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { sql } from 'drizzle-orm';
@@ -94,7 +95,14 @@ describe('JobSenderService', { timeout: 30_000 }, () => {
       received.push(data);
       return Promise.resolve();
     });
-    await vi.waitFor(() => expect(received).toEqual([{ email_id: 202 }]), { timeout: 10_000 });
+    await vi.waitFor(
+      () =>
+        expectSafe(
+          isDeepStrictEqual(received, [{ email_id: 202 }]),
+          'the worker must get the one job that was committed',
+        ),
+      { timeout: 10_000 },
+    );
   });
 
   it('T04-01: 503 while the schema is there and the queue is not', async () => {
@@ -105,6 +113,73 @@ describe('JobSenderService', { timeout: 30_000 }, () => {
 
     await boss.start();
     expect(await outcomeOf(() => sender.ensureStarted())).toBe('ok');
+  });
+
+  it.each(['fails', 'is empty'])(
+    'P3: a queue lookup that first %s is made again before the sender is ready',
+    { timeout: 20_000 },
+    async (firstLookup) => {
+      await boss.start();
+      const options = handle.bossSenderOptions();
+      const own = options.db!;
+      let lookups = 0;
+      let isInTransaction = false;
+      vi.spyOn(handle, 'bossSenderOptions').mockReturnValue({
+        ...options,
+        db: {
+          executeSql: async (text, values) => {
+            // On PGlite this query would wait for the transaction forever.
+            if (isInTransaction) {
+              throw new Error('OWN_CONNECTION_IN_TRANSACTION');
+            }
+            if (/FROM\s+pgboss\.queue q\b/.test(text)) {
+              lookups += 1;
+              if (lookups === 1 && firstLookup === 'fails') {
+                throw new Error('FIRST_LOOKUP');
+              }
+              if (lookups === 1) {
+                return { rows: [] };
+              }
+            }
+            return own.executeSql(text, values);
+          },
+        },
+      });
+
+      expect(await outcomeOf(() => sender.ensureStarted())).toBe('ok');
+      expect(lookups).toBe(2);
+      isInTransaction = true;
+      const sent = await outcomeOf(() =>
+        handle.db.transaction((tx) => sender.enqueueEmail(tx, 303)),
+      );
+      isInTransaction = false;
+      expect(sent).toBe('ok');
+      expect(await countJobs()).toBe(1);
+    },
+  );
+
+  it('P4: a send that creates no job gives 503 and aborts the transaction', async () => {
+    await boss.start();
+    await sender.ensureStarted();
+    // PostgreSQL inserts nothing when a BEFORE trigger returns NULL, as it does on a conflict.
+    await handle.db.execute(sql`
+      CREATE FUNCTION skip_job() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        RETURN CASE WHEN NEW.data ->> 'email_id' = '2' THEN NULL ELSE NEW END;
+      END $$
+    `);
+    await handle.db.execute(sql`
+      CREATE TRIGGER skip_job BEFORE INSERT ON pgboss.job
+        FOR EACH ROW EXECUTE FUNCTION skip_job()
+    `);
+    const sent = await outcomeOf(() =>
+      handle.db.transaction(async (tx) => {
+        await sender.enqueueEmail(tx, 1);
+        await sender.enqueueEmail(tx, 2);
+      }),
+    );
+    expect(sent).toBe(UNAVAILABLE);
+    expect(await countJobs()).toBe(0);
   });
 
   it('T04-03: ten calls at the same time start pg-boss once', async () => {
@@ -243,6 +318,24 @@ describe('JobSenderService', { timeout: 30_000 }, () => {
       expect(events).toEqual(['pg-boss stopped', 'database closed']);
     });
 
+    it('P2: a call that waits for a start that hangs gets 503 at once', async () => {
+      const hung = createDeferred<PgBoss>();
+      vi.spyOn(PgBoss.prototype, 'start').mockImplementation(() => hung.promise);
+      const outcomes: string[] = [];
+      for (let call = 0; call < 2; call += 1) {
+        void outcomeOf(() => sender.ensureStarted()).then((outcome) => outcomes.push(outcome));
+      }
+      await settle();
+      expect(outcomes).toEqual([]);
+
+      const stopping = sender.onModuleDestroy();
+      await settle();
+      const atOnce = [...outcomes];
+      hung.reject(new Error('late'));
+      await stopping;
+      expect(atOnce).toEqual([UNAVAILABLE, UNAVAILABLE]);
+    });
+
     it('waits 5 seconds at most for a start that hangs', async () => {
       const warn = vi.spyOn(ConsoleLogger.prototype, 'warn').mockImplementation(() => undefined);
       const hung = createDeferred<PgBoss>();
@@ -267,9 +360,8 @@ describe('JobSenderService', { timeout: 30_000 }, () => {
         'the timeout must be logged',
       );
 
-      // A late start must still end as "not available".
+      // The start that fails late must not end the process with an unhandled rejection.
       stop.mockResolvedValue(undefined);
-      vi.spyOn(PgBoss.prototype, 'getQueue').mockResolvedValue(null);
       hung.reject(new Error('late'));
       expect(await starting).toBe(UNAVAILABLE);
       await settle();
@@ -312,5 +404,50 @@ describe('JobSenderService', { timeout: 30_000 }, () => {
         });
       },
     );
+
+    it('P2: a start that hangs on a lock ends by its own limits and leaves no connection', async () => {
+      await boss.start();
+      const warn = vi.spyOn(ConsoleLogger.prototype, 'warn').mockImplementation(() => undefined);
+      const locked = createDeferred<void>();
+      const release = createDeferred<void>();
+      const holder = handle.db.transaction(async (tx) => {
+        await tx.execute(sql`LOCK TABLE pgboss.version IN ACCESS EXCLUSIVE MODE`);
+        locked.resolve(undefined);
+        await release.promise;
+      });
+      try {
+        await locked.promise;
+        const starting = outcomeOf(() => sender.ensureStarted());
+        await vi.waitFor(
+          async () => {
+            const result = await handle.db.execute(sql`
+              SELECT COUNT(*)::int AS count FROM pg_stat_activity
+              WHERE datname = current_database() AND application_name = 'vpm-api-jobs'
+                AND wait_event_type = 'Lock'
+            `);
+            expect(extractRows<{ count: number }>(result)[0]?.count).toBe(1);
+          },
+          { timeout: 5_000, interval: 20 },
+        );
+
+        const stoppingSince = Date.now();
+        await sender.onModuleDestroy();
+        expect(Date.now() - stoppingSince).toBeLessThan(5_000);
+        expect(await starting).toBe(UNAVAILABLE);
+        // The lock is still held, so only the limits can have ended the connection.
+        await vi.waitFor(async () => expect(await countConnections()).toBe(0), {
+          timeout: 2_000,
+          interval: 100,
+        });
+      } finally {
+        release.resolve(undefined);
+        await holder;
+      }
+      const logged = warn.mock.calls.map((call) => call.map(String).join(' ')).join('\n');
+      expectSafe(
+        !logged.includes('JOB_SENDER_STOP_TIMEOUT'),
+        'the shutdown must not need its last limit',
+      );
+    });
   });
 });

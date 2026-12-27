@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { ConsoleLogger } from '@nestjs/common';
 import pg from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -199,7 +200,17 @@ describe('createDb (pg) pool error handling', { timeout: 30_000 }, () => {
       url: `${UNREACHABLE_URL}?application_name=override-api`,
     });
     const { connectionString, ...options } = handle.bossSenderOptions();
-    expect(options).toEqual({ max: 2, application_name: 'vpm-api-jobs', ...sendOnly });
+    expectSafe(
+      isDeepStrictEqual(options, {
+        max: 2,
+        application_name: 'vpm-api-jobs',
+        connectionTimeoutMillis: 1_500,
+        statement_timeout: 1_000,
+        query_timeout: 1_500,
+        ...sendOnly,
+      }),
+      'bossSenderOptions must only send, with a limit on every connection and query',
+    );
     expectSafe(
       connectionString === UNREACHABLE_URL,
       'bossSenderOptions must strip application_name from the URL',
@@ -208,7 +219,10 @@ describe('createDb (pg) pool error handling', { timeout: 30_000 }, () => {
 
     handle = await createDb({ kind: 'pglite' });
     const { db, ...pgliteOptions } = handle.bossSenderOptions();
-    expect(pgliteOptions).toEqual({ backend: 'pglite', ...sendOnly });
+    expectSafe(
+      isDeepStrictEqual(pgliteOptions, { backend: 'pglite', ...sendOnly }),
+      'bossSenderOptions must only send on PGlite as well',
+    );
     expect(typeof db?.executeSql).toBe('function');
   });
 

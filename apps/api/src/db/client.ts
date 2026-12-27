@@ -86,6 +86,17 @@ const SEND_ONLY_OPTIONS = {
   schedule: false,
 } as const;
 
+/**
+ * One query that hangs must end well before `JobSenderService` gives up on a shutdown. The server
+ * limit ends the wait of the backend; the client limits cover a server that no longer answers.
+ * pg-boss passes them on to `pg.Pool`, but its own types only have `connectionTimeoutMillis`.
+ */
+const SENDER_LIMITS = {
+  connectionTimeoutMillis: 1_500,
+  statement_timeout: 1_000,
+  query_timeout: 1_500,
+} as const satisfies pg.PoolConfig;
+
 export async function countPendingMigrations(
   db: { execute(query: Parameters<Db['execute']>[0]): PromiseLike<unknown> },
   migrationsFolder: string,
@@ -169,6 +180,7 @@ export async function createDb(
         connectionString: stripApplicationNameFromUrl(cfg.url),
         max: 2,
         application_name: 'vpm-api-jobs',
+        ...SENDER_LIMITS,
         ...SEND_ONLY_OPTIONS,
       }),
     };

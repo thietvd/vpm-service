@@ -8,6 +8,8 @@ import { DB_HANDLE } from '../db/db.module.js';
 import { QUEUES, type JobQueue } from './job-queue.js';
 
 const STOP_TIMEOUT_MS = 5_000;
+/** No job has this id. */
+const NO_JOB_ID = '00000000-0000-0000-0000-000000000000';
 
 function queueUnavailable(): ApiError {
   return new ApiError(503, 'JOB_QUEUE_UNAVAILABLE', 'Background jobs are not available');
@@ -28,6 +30,9 @@ export class JobSenderService implements JobQueue, OnModuleDestroy {
   /** Set before the start is awaited, so that a shutdown also stops an instance that is starting. */
   private boss: PgBoss | null = null;
   private startup: Promise<void> | null = null;
+  /** The start itself, which may still run after a shutdown has rejected `startup`. */
+  private startupWork: Promise<void> | null = null;
+  private readonly stopController = new AbortController();
   private isReady = false;
   private isClosed = false;
 
@@ -42,7 +47,8 @@ export class JobSenderService implements JobQueue, OnModuleDestroy {
       return Promise.reject(queueUnavailable());
     }
     if (this.startup === null) {
-      const startup = this.start();
+      this.startupWork = this.start();
+      const startup = this.rejectOnStop(this.startupWork);
       this.startup = startup;
       // `start` has already stopped the failed instance here, so a retry never leaves one open.
       startup.catch(() => {
@@ -56,8 +62,9 @@ export class JobSenderService implements JobQueue, OnModuleDestroy {
     if (!this.isReady || this.boss === null) {
       throw queueUnavailable();
     }
+    let jobId: string | null;
     try {
-      await this.boss.send(
+      jobId = await this.boss.send(
         QUEUES.EMAIL_PROCESS,
         { email_id: emailId },
         { db: fromDrizzle(tx as unknown as DrizzleTransactionLike, sql) },
@@ -66,17 +73,23 @@ export class JobSenderService implements JobQueue, OnModuleDestroy {
       this.logger.warn(`Job not sent (code=${loggableCode(err)})`);
       throw queueUnavailable();
     }
+    // pg-boss reports an insert that wrote nothing only by this null.
+    if (jobId === null) {
+      this.logger.warn('Job not sent (code=JOB_NOT_CREATED)');
+      throw queueUnavailable();
+    }
   }
 
   /** Runs before `DbModule` closes the database. */
   async onModuleDestroy(): Promise<void> {
     this.isClosed = true;
     this.isReady = false;
+    this.stopController.abort();
     if (this.boss === null) {
       return;
     }
     // `stop` waits for a start that is still running, and a database that hangs can hold that start.
-    const stopped = Promise.allSettled([this.boss.stop({ graceful: false }), this.startup]);
+    const stopped = Promise.allSettled([this.boss.stop({ graceful: false }), this.startupWork]);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timedOut = new Promise<'timeout'>((resolve) => {
       timer = setTimeout(() => resolve('timeout'), STOP_TIMEOUT_MS);
@@ -100,9 +113,15 @@ export class JobSenderService implements JobQueue, OnModuleDestroy {
       });
       this.boss = boss;
       await boss.start();
-      // The worker creates the schema first and the queue after it.
-      if ((await boss.getQueue(QUEUES.EMAIL_PROCESS)) === null || this.isClosed) {
-        throw new Error('JOB_SENDER_NOT_READY');
+      if (this.isClosed) {
+        throw new Error('JOB_SENDER_CLOSED');
+      }
+      // Unless the queue is cached, `send` looks it up on pg-boss's own connection, which on PGlite
+      // waits forever inside a transaction. pg-boss hides a failure to fill the cache when it starts,
+      // so this reads through the cache; it throws while the worker has not created the queue.
+      await boss.findJobs(QUEUES.EMAIL_PROCESS, { id: NO_JOB_ID, limit: 1 });
+      if (this.isClosed) {
+        throw new Error('JOB_SENDER_CLOSED');
       }
       this.isReady = true;
     } catch (err) {
@@ -110,6 +129,21 @@ export class JobSenderService implements JobQueue, OnModuleDestroy {
       await boss?.stop({ graceful: false }).catch(() => undefined);
       this.boss = null;
       throw queueUnavailable();
+    }
+  }
+
+  /** While the API shuts down, no caller waits for a database call that hangs. */
+  private async rejectOnStop(work: Promise<void>): Promise<void> {
+    const signal = this.stopController.signal;
+    let onAbort: () => void = () => undefined;
+    const stopRequested = new Promise<never>((_resolve, reject) => {
+      onAbort = () => reject(queueUnavailable());
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    try {
+      await Promise.race([work, stopRequested]);
+    } finally {
+      signal.removeEventListener('abort', onAbort);
     }
   }
 }
