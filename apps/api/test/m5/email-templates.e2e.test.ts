@@ -813,7 +813,9 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
         Array.from({ length: 40 }, () => NOON),
       );
       const results = await Promise.all(
-        [admin, secondAdmin].map((user) => call(user, 'post', `/templates/${dto.id}/reprocess`, DAY)),
+        [admin, secondAdmin].map((user) =>
+          call(user, 'post', `/templates/${dto.id}/reprocess`, DAY),
+        ),
       );
       for (const res of results) {
         expectQueued(res, 40);
