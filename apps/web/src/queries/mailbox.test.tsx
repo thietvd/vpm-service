@@ -113,7 +113,7 @@ function setup(permissions: Permission[] = ['email.handle']) {
 }
 
 const reply = (result: EmailActionResultDto) =>
-  vi.spyOn(http, 'request').mockResolvedValue(result as never);
+  vi.spyOn(http, 'request').mockResolvedValue(result);
 
 describe('useEmailActions (EM-02)', () => {
   beforeEach(() => clearScopedWriteState());
@@ -226,7 +226,7 @@ describe('useEmailActions (EM-02)', () => {
     'T06-03: đổi thế hệ khi lệnh đang chờ rồi %s thì stale trơn, không báo ẩn, không đụng cache',
     async (_name, settleWith) => {
       const held = createDeferred<void>();
-      vi.spyOn(http, 'request').mockReturnValue(held.promise.then(settleWith) as never);
+      vi.spyOn(http, 'request').mockReturnValue(held.promise.then(settleWith));
       const { handle, session, onHidden, isInCache, isInvalidated } = setup();
       const pending = handle().reprocess({ expectedScope: 4 });
       session.bumpScopeGeneration();
@@ -256,7 +256,7 @@ describe('useEmailActions (EM-02)', () => {
     'T06-04: $name đang chờ thì cả ba lệnh của thư đó bị khóa, thư khác thì không',
     async ({ run }) => {
       const held = createDeferred<EmailActionResultDto>();
-      const requestSpy = vi.spyOn(http, 'request').mockReturnValue(held.promise as never);
+      const requestSpy = vi.spyOn(http, 'request').mockReturnValue(held.promise);
       const { handle, other } = setup();
       const first = run(handle(), 4);
       const seconds = await act(() =>
@@ -278,7 +278,7 @@ describe('useListEmailQueue (EM-02)', () => {
   const read = (permissions: Permission[]) => {
     const requestSpy = vi
       .spyOn(http, 'request')
-      .mockResolvedValue({ items: [], total: 0 } as never);
+      .mockResolvedValue({ items: [], total: 0 });
     const queryClient = createTestQueryClient();
     const session = createFakeSession({ me: makeMe({ id: ME_ID, permissions }) });
     const hook = renderHook(() => useListEmailQueue(query), {

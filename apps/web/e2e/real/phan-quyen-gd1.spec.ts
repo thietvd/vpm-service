@@ -250,6 +250,7 @@ const ADMIN_VIEW: RoleView = {
   menu: {
     vi: [
       'Hộp thư',
+      'Hàng đợi thư',
       'Khách hàng',
       'Thiết bị',
       'Nhập thiết bị',
@@ -266,6 +267,7 @@ const ADMIN_VIEW: RoleView = {
     ],
     en: [
       'Mailbox',
+      'Mail queue',
       'Customers',
       'Equipment',
       'Import equipment',
@@ -286,8 +288,24 @@ const ADMIN_VIEW: RoleView = {
 
 const COORD_VIEW: RoleView = {
   menu: {
-    vi: ['Hộp thư', 'Khách hàng', 'Thiết bị', 'Nhóm KTV', 'Nhật ký thao tác', 'Tài khoản'],
-    en: ['Mailbox', 'Customers', 'Equipment', 'Technician teams', 'Audit log', 'Account'],
+    vi: [
+      'Hộp thư',
+      'Hàng đợi thư',
+      'Khách hàng',
+      'Thiết bị',
+      'Nhóm KTV',
+      'Nhật ký thao tác',
+      'Tài khoản',
+    ],
+    en: [
+      'Mailbox',
+      'Mail queue',
+      'Customers',
+      'Equipment',
+      'Technician teams',
+      'Audit log',
+      'Account',
+    ],
   },
   open: {
     'AUTH-02': {},

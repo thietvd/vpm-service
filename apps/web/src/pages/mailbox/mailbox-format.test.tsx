@@ -20,8 +20,8 @@ import {
 import i18n from '../../i18n';
 import enLabels from '../../i18n/en/mailbox.json';
 import viLabels from '../../i18n/vi/mailbox.json';
-import { EM01_COLUMNS } from './mailbox-columns';
-import { codeLabel, type MailboxCodeGroup } from './mailbox-format';
+import { EM01_COLUMNS, EM02_COLUMNS } from './mailbox-columns';
+import { codeLabel, waitText, type MailboxCodeGroup } from './mailbox-format';
 
 /** Chép từ `Lifecycle` của `@vpm/email-parser`: web không nhập gói đó. */
 const LIFECYCLES = [
@@ -78,6 +78,7 @@ describe('T05-10: nhãn của hộp thư', () => {
       ).toEqual([]);
     }
     expect(Object.keys(labels.list.columns).sort()).toEqual(['subject', ...EM01_COLUMNS].sort());
+    expect(Object.keys(labels.queue.columns).sort()).toEqual(['subject', ...EM02_COLUMNS].sort());
   });
 
   it.each([
@@ -113,5 +114,29 @@ describe('T05-10: nhãn của hộp thư', () => {
     expectSafe(!/[A-Z]{2,}_[A-Z]/.test(text), 'Không được hiện mã thô');
     expectSafe(!/mailbox:|detail\.|list\./.test(text), 'Không được hiện khóa dịch');
     expectSafe(pageShows(locale === 'vi' ? 'Không rõ' : 'Unknown'), 'Mã lạ phải hiện câu cố định');
+  });
+});
+
+describe('T06-23: thời gian chờ', () => {
+  const NOW = Date.parse('2026-12-20T15:00:00+07:00');
+  const MINUTE = 60_000;
+  const HOUR = 60 * MINUTE;
+  const DAY = 24 * HOUR;
+
+  it.each([
+    ['30 giây', 30_000, 'Dưới 1 phút', 'Under 1 minute'],
+    ['giờ nhận ở tương lai', -5 * HOUR, 'Dưới 1 phút', 'Under 1 minute'],
+    ['1 phút', MINUTE, '1 phút', '1 minute'],
+    ['45 phút 59 giây', 46 * MINUTE - 1000, '45 phút', '45 minutes'],
+    ['60 phút', HOUR, '1 giờ', '1 hour'],
+    ['2 giờ 15 phút', 2 * HOUR + 15 * MINUTE, '2 giờ 15 phút', '2 hours 15 minutes'],
+    ['23 giờ 59 phút', DAY - MINUTE, '23 giờ 59 phút', '23 hours 59 minutes'],
+    ['24 giờ', DAY, '1 ngày', '1 day'],
+    ['24 giờ 40 phút', DAY + 40 * MINUTE, '1 ngày', '1 day'],
+    ['3 ngày 4 giờ', 3 * DAY + 4 * HOUR + 5 * MINUTE, '3 ngày 4 giờ', '3 days 4 hours'],
+  ])('%s', (_label, waited, vi, en) => {
+    const receivedAt = new Date(NOW - waited).toISOString();
+    expect(waitText(i18n.getFixedT('vi'), receivedAt, NOW)).toBe(vi);
+    expect(waitText(i18n.getFixedT('en'), receivedAt, NOW)).toBe(en);
   });
 });

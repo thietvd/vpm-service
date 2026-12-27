@@ -192,6 +192,16 @@ const EXPECTED_SCREENS: readonly ExpectedScreen[] = [
     en: 'Email detail',
   },
   {
+    code: 'EM-02',
+    path: '/hang-doi-thu',
+    anyOf: ['email.handle'],
+    source: 'management',
+    titleKey: 'nav:mailboxQueue',
+    inMenu: true,
+    vi: 'Hàng đợi thư',
+    en: 'Mail queue',
+  },
+  {
     code: 'EM-04',
     path: '/mau-email',
     anyOf: ['email_template.manage'],
@@ -216,6 +226,7 @@ const EXPECTED_SCREENS: readonly ExpectedScreen[] = [
 /** Thứ tự menu của ADMIN, chép từ cột thứ tự của kế hoạch. */
 const EXPECTED_MENU: readonly string[] = [
   '/hop-thu',
+  '/hang-doi-thu',
   '/khach-hang',
   '/thiet-bi',
   '/thiet-bi/nhap',

@@ -127,6 +127,50 @@
       "truncated": "Thư dài quá, chỉ hiện phần đầu."
     }
   },
+  "queue": {
+    "title": "Hàng đợi thư",
+    "subtitle": "Thư hệ thống chưa tự xử lý được. Mở từng thư để sửa gợi ý, chạy lại hoặc bỏ qua.",
+    "tabs": {
+      "label": "Nhóm thư",
+      "waiting": "Chờ xử lý",
+      "handled": "Đã sửa",
+      "withTotal": "{{label}} ({{total}})"
+    },
+    "tooMany_one": "Đang có {{count}} thư chờ xử lý, nhiều hơn mức {{limit}} thư. Xử lý sớm các thư ở đầu danh sách, đó là thư chờ lâu nhất.",
+    "tooMany_other": "Đang có {{count}} thư chờ xử lý, nhiều hơn mức {{limit}} thư. Xử lý sớm các thư ở đầu danh sách, đó là thư chờ lâu nhất.",
+    "columns": {
+      "waiting": "Thời gian chờ",
+      "reason": "Lý do",
+      "subject": "Tiêu đề",
+      "reference_no": "Mã sự cố",
+      "terminal_no": "Mã máy",
+      "step": "Bước",
+      "equipment": "Máy"
+    },
+    "equipmentFrom": {
+      "MANUAL": "đã chọn tay",
+      "INCIDENT": "theo thư giao đầu"
+    },
+    "empty": {
+      "waiting": "Không có thư nào chờ xử lý.",
+      "handled": "Chưa có thư nào được sửa tay.",
+      "noMatches": "Không có thư nào khớp với bộ lọc."
+    },
+    "wait": {
+      "under": "Dưới 1 phút",
+      "minutes_one": "{{count}} phút",
+      "minutes_other": "{{count}} phút",
+      "hours_one": "{{count}} giờ",
+      "hours_other": "{{count}} giờ",
+      "days_one": "{{count}} ngày",
+      "days_other": "{{count}} ngày"
+    }
+  },
+  "return": {
+    "toQueue": "Về hàng đợi thư",
+    "toMailbox": "Về hộp thư",
+    "leftScope": "Đã lưu. Thư này thuộc trạm khác nên không còn trong danh sách của bạn."
+  },
   "states": {
     "MOI": "Mới nhận",
     "BO_QUA": "Bỏ qua",

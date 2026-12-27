@@ -127,6 +127,50 @@
       "truncated": "This email is too long. Only the first part is shown."
     }
   },
+  "queue": {
+    "title": "Mail queue",
+    "subtitle": "Emails the system could not handle by itself. Open an email to correct the suggestion, rerun it or ignore it.",
+    "tabs": {
+      "label": "Email groups",
+      "waiting": "Waiting",
+      "handled": "Corrected",
+      "withTotal": "{{label}} ({{total}})"
+    },
+    "tooMany_one": "{{count}} email is waiting, more than the limit of {{limit}}. Handle the emails at the top of the list soon, they have waited the longest.",
+    "tooMany_other": "{{count}} emails are waiting, more than the limit of {{limit}}. Handle the emails at the top of the list soon, they have waited the longest.",
+    "columns": {
+      "waiting": "Waiting time",
+      "reason": "Reason",
+      "subject": "Subject",
+      "reference_no": "Incident no.",
+      "terminal_no": "Terminal no.",
+      "step": "Step",
+      "equipment": "Device"
+    },
+    "equipmentFrom": {
+      "MANUAL": "chosen by hand",
+      "INCIDENT": "from the first assignment email"
+    },
+    "empty": {
+      "waiting": "No emails are waiting.",
+      "handled": "No emails have been corrected by hand.",
+      "noMatches": "No emails match the filters."
+    },
+    "wait": {
+      "under": "Under 1 minute",
+      "minutes_one": "{{count}} minute",
+      "minutes_other": "{{count}} minutes",
+      "hours_one": "{{count}} hour",
+      "hours_other": "{{count}} hours",
+      "days_one": "{{count}} day",
+      "days_other": "{{count}} days"
+    }
+  },
+  "return": {
+    "toQueue": "Back to mail queue",
+    "toMailbox": "Back to mailbox",
+    "leftScope": "Saved. This email belongs to another station, so it is no longer in your list."
+  },
   "states": {
     "MOI": "New",
     "BO_QUA": "Ignored",

@@ -1,5 +1,5 @@
 import { Button, Card, Group, Stack, Text, Title } from '@mantine/core';
-import { IconEye, IconEyeOff } from '@tabler/icons-react';
+import { IconArrowLeft, IconEye, IconEyeOff } from '@tabler/icons-react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { EmailDetailDto, EmailManualEditDto, ParsedEmailV1 } from '@vpm/shared';
 import type { TFunction } from 'i18next';
@@ -22,13 +22,37 @@ import { toSourceState, useDeniedQuery } from '../users/useDeniedQuery';
 import { formatUserDateTime } from '../users/user-helpers';
 import { EmailSourcePanel } from './EmailSourcePanel';
 import { EmailStateBadge } from './EmailStateBadge';
+import { useMailReturn } from './mail-return';
 import { codeLabel, repeatLabel } from './mailbox-format';
 
 /** Đổi thư thì dựng lại cả cây, để khung thư gốc và lỗi của thư trước không còn. */
 export function EmailDetailPage() {
   const { id } = useParams();
   const emailId = Number(id);
-  return <EmailDetail key={emailId} emailId={emailId} />;
+  return (
+    <Stack gap="md">
+      <BackToListButton />
+      <EmailDetail key={emailId} emailId={emailId} />
+    </Stack>
+  );
+}
+
+function BackToListButton() {
+  const { t } = useTranslation('mailbox');
+  const { isFromQueue, returnToList } = useMailReturn();
+  return (
+    <Group>
+      <Button
+        type="button"
+        variant="subtle"
+        className="vpm-touch-control"
+        leftSection={<IconArrowLeft size={16} aria-hidden="true" />}
+        onClick={returnToList}
+      >
+        {t(`mailbox:return.${isFromQueue ? 'toQueue' : 'toMailbox'}`)}
+      </Button>
+    </Group>
+  );
 }
 
 function EmailDetail({ emailId }: { emailId: number }) {

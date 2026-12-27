@@ -41,6 +41,8 @@ import { toSourceState, useDeniedQuery } from '../users/useDeniedQuery';
 import { useSettledQuery } from '../users/useSettledQuery';
 import { formatUserDateTime } from '../users/user-helpers';
 import { EmailStateBadge } from './EmailStateBadge';
+import { LeftScopeNotice } from './LeftScopeNotice';
+import { FROM_MAILBOX_STATE, mailPath } from './mail-return';
 import { EM01_COLUMNS } from './mailbox-columns';
 import { codeLabel } from './mailbox-format';
 
@@ -309,7 +311,7 @@ export function MailboxPage() {
       ariaLabel: (email) =>
         t('mailbox:list.openEmail', { subject: email.subject || t('mailbox:noSubject') }),
       icon: <IconListDetails size={14} aria-hidden="true" />,
-      onClick: (email) => void navigate(`/hop-thu/${email.id}`),
+      onClick: (email) => void navigate(mailPath(email.id), { state: FROM_MAILBOX_STATE }),
     },
   ];
 
@@ -345,6 +347,8 @@ export function MailboxPage() {
           onReset={clearFilters}
         />
       </Group>
+
+      <LeftScopeNotice />
 
       <Card style={{ backgroundColor: tokens.colors.surface, borderColor: tokens.colors.border }}>
         <Stack gap="md">
