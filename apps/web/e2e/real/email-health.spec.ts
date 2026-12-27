@@ -28,6 +28,77 @@ async function readHealth(apiCall: ApiCallFn, session: RealSession): Promise<Ema
 
 const valueOf = (page: PwPage, tile: string) => page.getByTestId(`email-health-${tile}-value`);
 
+/**
+ * Thư mẫu đều cũ hơn 24 giờ, nên máy chủ thật trả 0 ở mọi số của 24 giờ gần nhất. Thay bằng các số
+ * khác nhau để hiện nhầm trường thì ca đỏ. Mốc giờ, mã và tên mẫu giữ của máy chủ.
+ */
+function withDistinctNumbers(health: EmailHealthDto): EmailHealthDto {
+  return {
+    ...health,
+    queue: { ...health.queue, waiting: 4, edited: 3 },
+    pending: { new_count: 6, error_count: 8, system_error_count: 1 },
+    last_24h: {
+      received: 52,
+      skipped: 17,
+      delay_ms: { sample: 35, p50: 850, p99: 12_340, max: 125_900 },
+    },
+    templates: health.templates.map((template, index) => ({
+      ...template,
+      processed_24h: 30 + index,
+      queued_24h: 2,
+      queue_rate: 2 / (30 + index),
+      over_rate: 2 * 100 > (30 + index) * 5,
+    })),
+  };
+}
+
+const percent = new Intl.NumberFormat('vi', {
+  style: 'percent',
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1,
+});
+
+function rateText({ queue_rate, over_rate }: EmailHealthDto['templates'][number]): string {
+  if (queue_rate === null) return '—';
+  return percent.format(queue_rate) + (over_rate ? ' Vượt 5%' : '');
+}
+
+/** Ba cột số của bảng, theo thứ tự cột. Trên điện thoại mỗi cột là một nhãn, giá trị nằm ngay sau. */
+const NUMBER_COLUMNS = ['Đã xử lý (24 giờ)', 'Vào hàng đợi', 'Tỷ lệ vào hàng đợi'] as const;
+
+async function expectNumbers(
+  page: PwPage,
+  { queue, pending, last_24h, templates }: EmailHealthDto,
+  p99Text: string,
+  { width, mobile }: (typeof VIEWPORTS)[number],
+): Promise<void> {
+  const at = `khổ ${width}`;
+  await expectText(valueOf(page, 'waiting'), String(queue.waiting), `Thư chờ xử lý, ${at}`);
+  await expectText(valueOf(page, 'failed'), String(pending.error_count), `Thư lỗi, ${at}`);
+  await expectText(valueOf(page, 'delay'), p99Text, `Độ trễ xử lý, ${at}`);
+  await expectText(valueOf(page, 'received'), String(last_24h.received), `Thư nhận, ${at}`);
+
+  await expectCount(
+    page.locator('[data-testid^="email-health-template-"]'),
+    templates.length,
+    `Các mẫu, ${at}`,
+  );
+  for (const template of templates) {
+    const record = page.getByTestId(`email-health-template-${template.id}`);
+    const texts = [
+      String(template.processed_24h),
+      String(template.queued_24h),
+      rateText(template),
+    ] as const;
+    for (const [index, header] of NUMBER_COLUMNS.entries()) {
+      const value = mobile
+        ? record.getByText(header, { exact: true }).locator('xpath=following-sibling::*[1]')
+        : record.locator('td').nth(index + 2);
+      await expectText(value, texts[index]!, `${header}, ${at}`);
+    }
+  }
+}
+
 async function openHealth(page: PwPage): Promise<void> {
   await page.goto('/giam-sat-thu');
   await expectText(page.getByRole('heading', { level: 1 }), 'Giám sát thư', 'Tiêu đề trang');
@@ -55,9 +126,8 @@ test.describe('Real API E2E — EM-05 Giám sát thư', () => {
     expect(gets('/emails/health')).toBe(0);
   });
 
-  test('T08-09: số trên màn khớp API; ô thư lỗi mở hộp thư đã lọc, thiếu email.handle thì chỉ là chữ', async ({
+  test('T08-09: mở từ menu; ô thư lỗi mở hộp thư đã lọc, thiếu email.handle thì chỉ là chữ', async ({
     loginWithPermissions,
-    apiCall,
     seedEmails,
     withLiveServers,
   }) => {
@@ -65,36 +135,14 @@ test.describe('Real API E2E — EM-05 Giám sát thư', () => {
     const session = await loginWithPermissions({
       permissions: ['email_template.manage', 'email.handle'],
     });
-    const health = await readHealth(apiCall, session);
-    expectSafe(health.queue.waiting > 0, 'Bộ thư mẫu phải có thư chờ xử lý tay');
-    expectSafe(health.templates.length > 0, 'Phải có ít nhất một mẫu');
     const page = await session.context.newPage();
     await page.setViewportSize({ width: 1440, height: 900 });
 
-    await test.step('mở từ menu, số khớp API', async () => {
+    await test.step('mở từ menu', async () => {
       await withLiveServers(() => page.goto('/tai-khoan'));
       await clickSafely(page.getByRole('link', { name: 'Giám sát thư' }), 'Mục giám sát thư');
       await expectPath(page, '/giam-sat-thu');
-      await expectText(valueOf(page, 'waiting'), String(health.queue.waiting), 'Thư chờ xử lý');
-      await expectText(valueOf(page, 'failed'), String(health.pending.error_count), 'Thư lỗi');
-      await expectText(
-        valueOf(page, 'received'),
-        String(health.last_24h.received),
-        'Thư nhận trong 24 giờ',
-      );
-      if (health.last_24h.delay_ms.sample === 0) {
-        await expectText(valueOf(page, 'delay'), 'Chưa có dữ liệu', 'Độ trễ xử lý');
-      }
-      await expectCount(
-        page.locator('tr[data-testid^="email-health-template-"]'),
-        health.templates.length,
-        'Bảng theo mẫu',
-      );
-      for (const { id, processed_24h, queued_24h } of health.templates) {
-        const cells = page.getByTestId(`email-health-template-${id}`).locator('td');
-        await expectText(cells.nth(2), String(processed_24h), 'Đã xử lý');
-        await expectText(cells.nth(3), String(queued_24h), 'Vào hàng đợi');
-      }
+      await expectState(valueOf(page, 'waiting'), 'visible', 'Ô thư chờ xử lý');
     });
 
     await test.step('bấm ô thư lỗi', async () => {
@@ -110,8 +158,9 @@ test.describe('Real API E2E — EM-05 Giám sát thư', () => {
     });
   });
 
-  test('T08-09: [Bố cục] không tràn ngang, vùng bấm đủ 48px trên điện thoại', async ({
+  test('T08-09: [Bố cục] ở mọi khổ, bốn ô và số theo mẫu khớp API, không tràn ngang, vùng bấm đủ 48px', async ({
     loginWithPermissions,
+    apiCall,
     seedEmails,
     withLiveServers,
   }) => {
@@ -119,15 +168,38 @@ test.describe('Real API E2E — EM-05 Giám sát thư', () => {
     const session = await loginWithPermissions({
       permissions: ['email_template.manage', 'email.handle'],
     });
+    const real = await readHealth(apiCall, session);
+    expectSafe(real.queue.waiting > 0, 'Bộ thư mẫu phải có thư chờ xử lý tay');
+    expectSafe(real.templates.length > 0, 'Phải có ít nhất một mẫu');
+    expectSafe(real.last_24h.delay_ms.sample === 0, 'Thư mẫu phải cũ hơn 24 giờ');
     const page = await session.context.newPage();
-    for (const { width, height, mobile } of VIEWPORTS) {
+
+    const checkEveryViewport = async (health: EmailHealthDto, p99Text: string, image: string) => {
       await withLiveServers(() => openHealth(page));
-      await setViewportAndWaitLayout(page, width, height);
-      await expectNoOverflowInPageAndDialogs(page);
-      if (mobile) {
-        await touchTargetsSafely(page.getByRole('main'), 'Màn giám sát thư');
+      for (const viewport of VIEWPORTS) {
+        await setViewportAndWaitLayout(page, viewport.width, viewport.height);
+        await expectNumbers(page, health, p99Text, viewport);
+        await expectNoOverflowInPageAndDialogs(page);
+        if (viewport.mobile) {
+          await touchTargetsSafely(page.getByRole('main'), 'Màn giám sát thư');
+        }
+        await maybeCaptureScreenshot(page, `${image}-${viewport.width}.png`);
       }
-      await maybeCaptureScreenshot(page, `giam-sat-thu-${width}.png`);
-    }
+    };
+
+    await test.step('phản hồi nguyên của máy chủ', () =>
+      checkEveryViewport(real, 'Chưa có dữ liệu', 'giam-sat-thu'));
+
+    await test.step('phản hồi của máy chủ, thay bằng các số khác nhau', async () => {
+      await page.route(
+        (url) => url.pathname === '/api/v1/emails/health',
+        async (route) => {
+          const response = await route.fetch();
+          const health = await readJson<EmailHealthDto>(response, 'GET /emails/health');
+          await route.fulfill({ response, json: withDistinctNumbers(health) });
+        },
+      );
+      await checkEveryViewport(withDistinctNumbers(real), '12,3 giây', 'giam-sat-thu-co-so');
+    });
   });
 });
