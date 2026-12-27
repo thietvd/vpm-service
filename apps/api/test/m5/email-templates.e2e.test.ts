@@ -27,6 +27,7 @@ import { QUEUES } from '../../src/jobs/job-queue.js';
 import { JobSenderService } from '../../src/jobs/job-sender.service.js';
 import { CallerVerificationService } from '../../src/modules/m1-platform/core/caller-verification.service.js';
 import { rolePermissions, userSessions } from '../../src/modules/m1-platform/schema.js';
+import { EmailProcessService } from '../../src/modules/m5-tickets/email/email-process.service.js';
 import { EmailTemplateService } from '../../src/modules/m5-tickets/email/email-template.service.js';
 import { emailMessages, emailTemplates } from '../../src/modules/m5-tickets/email/schema.js';
 import {
@@ -826,22 +827,27 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
       }
     });
 
-    it('#242: two people at the same time leave one job for each mail', async () => {
+    it('#242: two runs at the same time leave one job for each mail', async () => {
       const dto = await addTemplate('t242-two', { mode: 'CHAY_THU' });
       const ids = await addMails(
         dto,
         Array.from({ length: 40 }, () => NOON),
       );
-      const run = (user: LoggedInTestUser) => () =>
-        call(user, 'post', `/templates/${dto.id}/reprocess`, DAY);
-      // Fails unless the second request waits for the lock that the first one holds.
+      const processor = testApp.app.get(EmailProcessService, { strict: false });
+      await testApp.app.get(JobSenderService, { strict: false }).ensureStarted();
+      const run = () =>
+        processor.reprocess({
+          templateId: dto.id,
+          from: new Date('2026-12-21T00:00:00+07:00'),
+          to: new Date('2026-12-22T00:00:00+07:00'),
+        });
+      // Not through the API, whose first check takes the same lock in a transaction of its own.
       const { blockerResult, waiterResult } = await raceBlockerThenWaiterOnAdvisoryLock(
         { db, lockKey: [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, dto.customer.id] },
-        run(admin),
-        run(secondAdmin),
+        run,
+        run,
       );
-      expectQueued(blockerResult, 40);
-      expectQueued(waiterResult, 40);
+      expect([blockerResult, waiterResult]).toEqual([40, 40]);
       expect(await queuedIds()).toEqual(ids);
     });
 
