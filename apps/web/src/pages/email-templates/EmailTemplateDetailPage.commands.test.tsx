@@ -42,8 +42,8 @@ const CONFIRM = 'Xác nhận chạy lại';
 const SUGGESTION = 'Mẫu vừa được bật lại.';
 const RANGE = { from: '2026-12-01', to: '2026-12-27' };
 
-const inMode = (mode: string, version = 3) => ({
-  templates: [makeTemplate({ mode: mode as EmailTemplateDto['mode'], version })],
+const inMode = (mode: string) => ({
+  templates: [makeTemplate({ mode: mode as EmailTemplateDto['mode'] })],
 });
 const pickMode = (mode: string) => fireEvent.click(modeOption(mode));
 
@@ -75,6 +75,18 @@ async function reachConfirm(): Promise<void> {
 
 describe('EmailTemplateDetailPage: đổi chế độ (EM-04)', { timeout: 15_000 }, () => {
   setupTemplateTests();
+
+  it.each([
+    [CHANGE_MODE, MODE_TITLE],
+    [RERUN, RERUN_TITLE],
+  ])('hộp của nút "%s" có nút Hủy, bấm thì đóng hộp và 0 lệnh ghi', async (button, title) => {
+    const { writes } = await setupDetail();
+    await openDialog(button, title);
+    await press(dialogButton, 'Hủy');
+    await waitForSafe(() => !isDialogOpen(), 'Hộp phải đóng');
+    expect(writes()).toHaveLength(0);
+    expect(enabled()).toEqual(CLEAN);
+  });
 
   it('chọn sẵn chế độ hiện tại, chưa đổi thì khóa nút lưu, HO_TRO và TU_DONG bị khóa', async () => {
     await openMode();

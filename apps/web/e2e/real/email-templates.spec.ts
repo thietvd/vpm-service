@@ -50,6 +50,14 @@ async function openDialog(page: PwPage, name: string): Promise<Locator> {
   return dialog;
 }
 
+/** Chờ hiệu ứng đổi màu chạy xong, để ảnh đúng với trạng thái cuối. */
+async function waitAnimations(container: Locator): Promise<void> {
+  await expectEventually(
+    () => container.evaluate((el) => el.getAnimations({ subtree: true }).length === 0),
+    'Hiệu ứng phải chạy xong',
+  );
+}
+
 /** Đổi chế độ rồi chờ mẫu tải lại xong. */
 async function changeMode(page: PwPage, label: string): Promise<void> {
   const dialog = await openDialog(page, 'Đổi chế độ');
@@ -202,6 +210,17 @@ test.describe('Real API E2E — EM-04 Mẫu email', () => {
         true,
         'Tắt',
       );
+      await waitAnimations(modeDialog);
+      for (const [label, state] of [
+        ['Tắt', 'checked'],
+        ['Chạy thử', 'unchecked'],
+      ] as const) {
+        await expectState(
+          modeDialog.getByRole('radio', { name: label, exact: true }),
+          state,
+          `Lựa chọn ${label}`,
+        );
+      }
       await check(modeDialog, 'hop-che-do', 'Hộp chế độ');
       await clickSafely(button(modeDialog, 'Hủy'), 'Hủy');
       await expectCount(page.getByRole('dialog'), 0, 'Hộp chế độ');

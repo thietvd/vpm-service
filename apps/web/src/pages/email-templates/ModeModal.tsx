@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { AdminAlert } from '../../components/admin/AdminAlert';
 import { FormModalShell } from '../../components/admin/FormModalShell';
 import { translateApiError } from '../../i18n/api-error';
+import { tokens } from '../../theme/tokens.gen';
 import { CHOICE_STYLES } from '../sla/EffectiveFromField';
 import type { LatestRecord } from '../users/useLatestRecord';
 import { ConflictAlert } from '../customers/WriteFeedback';
@@ -12,6 +13,14 @@ import { modeLabel } from './template-form';
 
 /** Hai chế độ này tạo hoặc đề xuất ticket, nên chưa dùng được khi chưa có quản lý ticket. */
 const LOCKED_MODES: readonly EmailMode[] = ['HO_TRO', 'TU_DONG'];
+
+/** Có dòng mô tả dưới nhãn, nên nút tròn canh theo dòng nhãn chứ không theo cả khối. */
+const MODE_STYLES = {
+  ...CHOICE_STYLES,
+  body: { ...CHOICE_STYLES.body, alignItems: 'flex-start' },
+  inner: { marginTop: `calc((${tokens.spacing['touch-target']} - var(--radio-size)) / 2)` },
+  description: { marginTop: 0 },
+} as const;
 
 export interface ModeModalProps {
   /** Bản mẫu lúc mở hộp, hoặc bản vừa tải lại sau xung đột. GET nền không thay. */
@@ -36,7 +45,7 @@ export function ModeModal({
   onClose,
   onSubmit,
 }: ModeModalProps) {
-  const { t } = useTranslation(['mailbox', 'common', 'errors']);
+  const { t } = useTranslation(['mailbox', 'customers', 'errors']);
   const [picked, setPicked] = useState<{ base: EmailTemplateDto; mode: EmailMode } | null>(null);
   // Lựa chọn gắn với bản đã chọn, nên tải bản mới thì về lại chế độ mới nhất.
   const mode = picked?.base === base ? picked.mode : base.mode;
@@ -47,7 +56,7 @@ export function ModeModal({
       title={t('mailbox:templates.mode.title')}
       isSubmitting={isSubmitting}
       submitLabel={t('mailbox:templates.mode.submit')}
-      cancelLabel={t('common:cancel')}
+      cancelLabel={t('customers:sync.cancel')}
       submitDisabled={submitDisabled || conflict !== null || mode === base.mode}
       generalError={error === null ? null : translateApiError(t, error)}
       notice={conflict === null ? null : <ConflictAlert latest={conflict} onLoad={onLoadLatest} />}
@@ -78,7 +87,7 @@ export function ModeModal({
                   isLocked ? `${description} ${t('mailbox:templates.mode.later')}` : description
                 }
                 disabled={isLocked || isSubmitting || conflict !== null}
-                styles={CHOICE_STYLES}
+                styles={MODE_STYLES}
               />
             );
           })}

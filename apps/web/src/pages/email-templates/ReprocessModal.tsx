@@ -38,7 +38,7 @@ export function ReprocessModal({
   onClose,
   onSubmit,
 }: ReprocessModalProps) {
-  const { t } = useTranslation(['mailbox', 'common', 'errors']);
+  const { t } = useTranslation(['mailbox', 'customers', 'errors']);
   const [range, setRange] = useState<DayRange>({ from: '', to: '' });
   const [fieldErrors, setFieldErrors] = useState<{ from?: string; to?: string }>({});
   /** Khác `null` là đang ở bước xác nhận. */
@@ -116,7 +116,7 @@ export function ReprocessModal({
       title={t('mailbox:templates.reprocess.title')}
       isSubmitting={isSubmitting}
       submitLabel={t(`mailbox:templates.reprocess.${isConfirming ? 'confirm' : 'submit'}`)}
-      cancelLabel={t('common:cancel')}
+      cancelLabel={t('customers:sync.cancel')}
       submitDisabled={submitDisabled || isOff || (isConfirming && !isArmed)}
       generalError={errorText}
       notice={
