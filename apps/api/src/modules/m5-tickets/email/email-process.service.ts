@@ -59,6 +59,7 @@ interface Target {
 }
 
 interface Analysis {
+  hasAttachment: boolean;
   filter: SourceFilterResult;
   /** Null when the filter skips the mail. */
   parsed: ParsedEmailV1 | null;
@@ -273,6 +274,7 @@ export class EmailProcessService {
     } catch {
       throw new StepFailure('EML_READ_FAILED');
     }
+    const { hasAttachment } = raw;
     try {
       const config = parserConfigFrom(template, {
         systemSenders: this.env.emailSystemSenders,
@@ -281,7 +283,7 @@ export class EmailProcessService {
       });
       const filter = filterSource(raw.headers, config);
       if (filter.action === 'BO_QUA') {
-        return { filter, parsed: null };
+        return { hasAttachment, filter, parsed: null };
       }
       const table = parseTableFields(raw.html, config.fields);
       const intro = parseIntro(introLines(raw.html));
@@ -292,7 +294,7 @@ export class EmailProcessService {
         intro,
         faultName: resolveFaultName(table.problemFirstLine, intro),
       });
-      return { filter, parsed };
+      return { hasAttachment, filter, parsed };
     } catch {
       throw new StepFailure('PARSE_FAILED');
     }
@@ -327,7 +329,7 @@ export class EmailProcessService {
   private async saveOwn(
     tx: Db,
     { mail, customerId, template }: Target,
-    { filter, parsed: analysed }: Analysis,
+    { hasAttachment, filter, parsed: analysed }: Analysis,
     now: Date,
   ): Promise<void> {
     const parsed = analysed && (await this.withCustomerData(tx, customerId, analysed));
@@ -339,6 +341,8 @@ export class EmailProcessService {
       fault_start_time: parsed?.fault_start_time ? new Date(parsed.fault_start_time) : null,
       equipment_id: parsed?.enrich?.equipment_id ?? null,
       head_email_id: null,
+      // Null when the mail could not be read while it was stored.
+      has_attachment: mail.has_attachment ?? hasAttachment,
       template_version: template.version,
       auth_result: filter.auth,
       processed_at: now,

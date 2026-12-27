@@ -763,11 +763,31 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
   it('#240: a mail with too many parts goes to a person', async () => {
     const id = await add('m1', { body: TOO_MANY_PARTS });
     expect(await errorCodeOf(() => processor.process(id))).toBe('EML_READ_FAILED');
+    let row = await rowOf(id);
+    expect([row.state, row.retry_count]).toEqual(['MOI', 1]);
     await markExhausted(id);
-    const row = await rowOf(id);
+    row = await rowOf(id);
     expect([row.state, row.reason]).toEqual(['HANG_DOI_TAY', 'LOI_HE_THONG']);
     expect(row.last_error).toBe('EML_READ_FAILED');
   });
+
+  it.each([
+    ['analysed', {}, 'DA_PHAN_TICH'],
+    ['skipped by the filter', { subject: 'Re: KPSC' }, 'BO_QUA'],
+  ])(
+    'a mail that could not be read at first gets has_attachment: %s',
+    async (_name, opts, state) => {
+      await addDevice();
+      const id = await add('m1', { body: TOO_MANY_PARTS });
+      const { eml_path: key, has_attachment: before } = await rowOf(id);
+      expect(before).toBe(null);
+      // The same file, now readable.
+      store.stored.set(key!, await tmsMailOf('gm-m1', opts).fetchRaw());
+      await processMail(id);
+      const row = await rowOf(id);
+      expect([row.state, row.has_attachment]).toEqual([state, false]);
+    },
+  );
 
   it('T08-14: markExhausted keeps a mail that has a result', async () => {
     await addDevice();

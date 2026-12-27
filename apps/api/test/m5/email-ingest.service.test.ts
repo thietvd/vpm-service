@@ -33,6 +33,7 @@ import {
 } from '../../src/modules/m5-tickets/email/schema.js';
 import { emlKeyOf, EncryptedEmlStore } from '../../src/storage/eml-store.js';
 import { raceBlockerThenWaiterOnAdvisoryLock } from '../helpers/advisory-race.js';
+import { unexpectedLogLines } from '../helpers/email-log.js';
 import {
   createEmailModule,
   mailOf,
@@ -682,6 +683,13 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
 
     expect(await service.ingest(mail)).toEqual({ outcome: 'DA_CO', emailId: result.emailId });
     expect(await totals()).toEqual({ mails: 1, files: 1, jobs: 1 });
+    expect([fetchCount(mail), store.puts]).toEqual([1, 1]);
+    // One line for the two runs, with the id and the code.
+    const line = `(email_message.id=${result.emailId}, code=EML_READ_FAILED)`;
+    expectSafe(
+      logged.split('\n').length === 2 && logged.includes(line) && unexpectedLogLines(logged) === 0,
+      '#240: the log must hold one line, with only the id and the code',
+    );
   });
 
   it('T07-13: the template turns OFF during the download: MOI, no job', async () => {

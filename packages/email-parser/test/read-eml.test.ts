@@ -204,10 +204,11 @@ describe('#240 readEml reads at most 100 parts', () => {
   };
 
   it.each([
-    ['inside each other', nested],
-    ['next to each other', sideBySide],
+    ['inside each other', (parts: number) => nested(parts, undefined, 'text/html')],
+    ['next to each other', (parts: number) => sideBySide(parts, 'text/html')],
   ])('reads 100 and refuses 101: %s', async (_name, mailOf) => {
-    expect(await outcomeOf(mailOf(100))).toBe('read');
+    const { html } = await readEml(mailOf(100));
+    expectSafe(html.trim().endsWith('innermost'), 'the last part must be read');
     expect(await outcomeOf(mailOf(101))).toBe('refused');
   });
 });

@@ -89,7 +89,7 @@ export const emailMessages = pgTable(
     header_date: timestamp('header_date', { withTimezone: true }),
     auth_result: jsonb('auth_result').$type<AuthResult>(),
     eml_path: text('eml_path'),
-    // Null until the body has been fetched.
+    // Null while the mail has not been downloaded, or could not be read yet.
     has_attachment: boolean('has_attachment'),
     state: text('state').$type<EmailState>().notNull().default('MOI'),
     reason: text('reason').$type<SkipReason | ManualQueueReason>(),
