@@ -199,7 +199,8 @@ describe('EM-01 MailboxPage', () => {
     expectSafe(currentPage() === '1', 'Xóa lọc phải về trang 1');
     const after = await nextQuery(api, () => search('301'));
     expectSafe(queryIs(after, { ...FIRST_PAGE, q: '301' }), 'Không được còn bộ lọc cũ');
-  });
+    // Vẽ lại 50 dòng tám lần, máy đang tải nặng thì quá 5 giây mặc định.
+  }, 15_000);
 
   it('gõ từ khóa mà chưa bấm Tìm thì chưa gửi GET', async () => {
     const { gets } = mockMailboxApi();

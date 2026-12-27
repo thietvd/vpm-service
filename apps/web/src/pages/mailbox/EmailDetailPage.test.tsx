@@ -348,7 +348,8 @@ describe('EM-01 chi tiết thư', () => {
     );
     let didCacheSource = false;
     const stopWatching = queryClient.getQueryCache().subscribe(({ query }) => {
-      didCacheSource ||= query.queryKey[1] === 'source' && query.state.data !== undefined;
+      const key = query.queryKey as readonly unknown[];
+      didCacheSource ||= key[1] === 'source' && query.state.data !== undefined;
     });
 
     isDenied = true;

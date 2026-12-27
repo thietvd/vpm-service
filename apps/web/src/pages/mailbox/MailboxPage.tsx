@@ -138,6 +138,15 @@ function TwoLines({ first, second }: { first: ReactNode; second: string | null }
   );
 }
 
+/** Mã và bước không bị ngắt giữa từ trong bảng. Chuỗi dài quá bề rộng này vẫn xuống dòng. */
+function WholeWords({ children }: { children: string }) {
+  return (
+    <span style={{ display: 'inline-block', maxWidth: 180, overflowWrap: 'break-word' }}>
+      {children}
+    </span>
+  );
+}
+
 export function MailboxPage() {
   const { t } = useTranslation(['mailbox', 'common']);
   const navigate = useNavigate();
@@ -250,8 +259,8 @@ export function MailboxPage() {
           second={email.reason === null ? null : codeLabel(t, 'reasons', email.reason)}
         />
       ),
-      reference_no: (email) => email.reference_no || dash,
-      step: (email) => email.step || dash,
+      reference_no: (email) => <WholeWords>{email.reference_no || dash}</WholeWords>,
+      step: (email) => <WholeWords>{email.step || dash}</WholeWords>,
       equipment: ({ equipment, terminal_no }) => (
         <TwoLines
           first={equipment?.terminal_no ?? terminal_no ?? equipment?.serial_no ?? dash}
