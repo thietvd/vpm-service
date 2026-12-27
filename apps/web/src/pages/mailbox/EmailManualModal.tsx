@@ -68,7 +68,12 @@ export function EmailManualModal({
   const readText = (field: ManualField): string | null =>
     reads === null
       ? null
-      : t('mailbox:actions.edit.read', { value: reads[field] || t('mailbox:emptyValue') });
+      : t(
+          `mailbox:actions.edit.${isFromDirectory(base.parsed, field) ? 'readDirectory' : 'read'}`,
+          {
+            value: reads[field] || t('mailbox:emptyValue'),
+          },
+        );
 
   const change = (patch: Partial<ManualDraft>) => {
     errors.clear(...MANUAL_FIELDS.filter((field) => Object.hasOwn(patch, field)));
@@ -188,6 +193,11 @@ export function EmailManualModal({
     </FormModalShell>
   );
 }
+
+/** Liên hệ hệ thống tự chọn có thể lấy từ danh bạ của máy, không phải từ thư. */
+const isFromDirectory = (parsed: ParsedEmailV1 | null, field: ManualField): boolean =>
+  (field === 'contact_name' || field === 'contact_phone') &&
+  parsed?.enrich?.contact?.source === 'DANH_BA';
 
 /** Bản máy đọc của từng ô, để người sửa biết để trống thì hệ thống dùng gì. */
 function readValues(t: TFunction, parsed: ParsedEmailV1): Record<ManualField, string | null> {

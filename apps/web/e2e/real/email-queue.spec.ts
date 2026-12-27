@@ -315,8 +315,9 @@ test.describe('Real API E2E — EM-02 Hàng đợi thư', () => {
           }
           const submitButton = dialog.getByRole('button', { name: submit, exact: true });
           await expectNoOverflowInPageAndDialogs(page);
-          await inViewportSafely(page, submitButton, submit);
+          // Ở máy tính cả hộp cuộn, nên nút gửi chỉ phải thấy ngay ở điện thoại.
           if (mobile) {
+            await inViewportSafely(page, submitButton, submit);
             await touchTargetsSafely(dialog, `Hộp ${name}`);
             await expectMobileInputFont(dialog);
           }

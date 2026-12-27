@@ -177,6 +177,7 @@
       "hint": "Ô để trống thì hệ thống dùng bản máy đọc.",
       "reset": "Dùng lại bản máy đọc",
       "read": "Máy đọc: {{value}}",
+      "readDirectory": "Theo danh bạ: {{value}}",
       "useParsed": "Theo bản máy đọc",
       "fields": {
         "reference_no": "Mã sự cố",

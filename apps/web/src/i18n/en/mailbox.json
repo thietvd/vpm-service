@@ -177,6 +177,7 @@
       "hint": "Leave a field empty to use what the system read.",
       "reset": "Use what the system read",
       "read": "System read: {{value}}",
+      "readDirectory": "From the directory: {{value}}",
       "useParsed": "As the system read",
       "fields": {
         "reference_no": "Incident no.",

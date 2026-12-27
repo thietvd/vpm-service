@@ -1161,6 +1161,33 @@ describe('EM-02: hộp sửa gợi ý', SLOW, () => {
     expect(page.writes().length).toBe(0);
   });
 
+  it.each([
+    ['DANH_BA', 'Theo danh bạ'],
+    ['EMAIL', 'Máy đọc'],
+  ] as const)('liên hệ hệ thống chọn từ %s thì ghi rõ "%s"', async (source, prefix) => {
+    await setup({
+      email: {
+        parsed: makeParsed({
+          enrich: {
+            equipment_id: 101,
+            station_id: 1,
+            branch_id: null,
+            equipment_type: null,
+            equipment_line: null,
+            sla_level_id: null,
+            contact: { source, name: 'Người Trực', phone: '0900000009' },
+          },
+        }),
+      },
+    });
+    await openDialog(EDIT);
+    expectSafeEqual(
+      ['Tên liên hệ', PHONE, REFERENCE].map((label) => describedText(field(label))),
+      [`${prefix}: Người Trực`, `${prefix}: 0900000009`, 'Máy đọc: INC0000000001'],
+      'Chỉ hai ô liên hệ theo nguồn của liên hệ',
+    );
+  });
+
   it('kết quả đọc có liên hệ đã chọn thì hiện đúng liên hệ đó, bỏ qua dòng không có số', async () => {
     const line = (name: string, phone: string | null) => ({ raw: name, name, phone, email: null });
     await setup({

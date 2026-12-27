@@ -123,7 +123,7 @@ export const readQueueRows = (page: PwPage, tab: QueueTab): Promise<Page<number>
 
 export async function openQueuedMail(page: PwPage, id: number): Promise<void> {
   await clickSafely(page.getByTestId(`email-row-${id}`).getByRole('button'), 'Chi tiết');
-  await expectPath(page, `/hop-thu/${id}`);
+  await expectPath(page, `/hop-thu/${id}?tu=hang-doi`);
   await expectState(page.getByTestId('email-header'), 'visible', 'Đầu trang của thư');
 }
 

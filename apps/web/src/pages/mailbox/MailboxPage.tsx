@@ -45,6 +45,7 @@ import { LeftScopeNotice } from './LeftScopeNotice';
 import { FROM_MAILBOX_STATE, mailPath } from './mail-return';
 import { EM01_COLUMNS } from './mailbox-columns';
 import { codeLabel } from './mailbox-format';
+import { WholeWords } from './WholeWords';
 
 const PAGE_SIZE = 50;
 const ALL = '__all__';
@@ -142,15 +143,6 @@ function TwoLines({ first, second }: { first: ReactNode; second: string | null }
           {second}
         </Text>
       ) : null}
-    </span>
-  );
-}
-
-/** Mã và bước không bị ngắt giữa từ trong bảng. Chuỗi dài quá bề rộng này vẫn xuống dòng. */
-function WholeWords({ children }: { children: string }) {
-  return (
-    <span style={{ display: 'inline-block', maxWidth: 180, overflowWrap: 'break-word' }}>
-      {children}
     </span>
   );
 }

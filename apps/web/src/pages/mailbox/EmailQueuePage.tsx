@@ -42,6 +42,7 @@ import { LeftScopeNotice } from './LeftScopeNotice';
 import { FROM_QUEUE_STATE, queuedMailPath } from './mail-return';
 import { EM02_COLUMNS } from './mailbox-columns';
 import { codeLabel, waitText } from './mailbox-format';
+import { WholeWords } from './WholeWords';
 
 const PAGE_SIZE = 50;
 /** Quá số thư chờ này thì cảnh báo (đặc tả 11.4). */
@@ -176,9 +177,9 @@ export function EmailQueuePage() {
     const renderers: Record<QueueColumn, ResponsiveRecordColumn<EmailListItemDto>['render']> = {
       waiting: (email) => waitText(t, email.received_at, loadedAt),
       reason: (email) => (email.reason === null ? dash : codeLabel(t, 'reasons', email.reason)),
-      reference_no: (email) => email.reference_no || dash,
-      terminal_no: (email) => email.terminal_no || dash,
-      step: (email) => email.step || dash,
+      reference_no: (email) => <WholeWords>{email.reference_no || dash}</WholeWords>,
+      terminal_no: (email) => <WholeWords>{email.terminal_no || dash}</WholeWords>,
+      step: (email) => <WholeWords>{email.step || dash}</WholeWords>,
       equipment: (email) => <EquipmentCell email={email} />,
     };
     const column = (col: QueueColumn): ResponsiveRecordColumn<EmailListItemDto> => ({
