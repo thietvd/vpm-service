@@ -93,26 +93,43 @@ export function loggableSqlState(err: unknown): string {
   return err instanceof EmailTemplateStoreError ? (err.code ?? 'UNKNOWN') : postgresSqlState(err);
 }
 
-/** RFC 5322 line limit. The index on this column rejects a value of about 2,700 bytes or more. */
-const MAX_MESSAGE_ID_BYTES = 998;
+/** RFC 5322 line limit. An index rejects a value of about 2,700 bytes or more. */
+const MAX_ID_BYTES = 998;
 
 /** `email_message` still waits for its first successful download. */
 const IS_UNSTORED_FAILURE = and(eq(emailMessages.state, 'LOI'), isNull(emailMessages.eml_path));
 
 /**
- * The value decides which message is a copy of another, so one that cannot be stored as it is
- * becomes its hash: equal ids stay equal and different ids stay different.
+ * An id that cannot be stored as it is becomes its hash: equal ids stay equal and different ids stay
+ * different.
  */
-function storableMessageId(value: string | null): string | null {
-  const id = value?.trim() ?? '';
-  if (id === '') {
-    return null;
-  }
-  if (Buffer.byteLength(id) <= MAX_MESSAGE_ID_BYTES && !id.includes('\0') && id.isWellFormed()) {
+function storableId(id: string): string {
+  if (Buffer.byteLength(id) <= MAX_ID_BYTES && !id.includes('\0') && id.isWellFormed()) {
     return id;
   }
   // UTF-8 would turn every lone surrogate into the same bytes.
   return `sha256:${createHash('sha256').update(id, 'utf16le').digest('hex')}`;
+}
+
+/** The value decides which message is a copy of another. */
+function storableMessageId(value: string | null): string | null {
+  const id = value?.trim() ?? '';
+  return id === '' ? null : storableId(id);
+}
+
+/**
+ * What the source says about the message, in a form that PostgreSQL accepts. Without this, the file
+ * could be stored and its row could not, at every scan. A time that cannot be stored becomes now,
+ * the time at which this system received the message.
+ */
+function storableSource(mail: SourceMail): SourceMail {
+  return {
+    sourceId: storableId(mail.sourceId),
+    threadId: mail.threadId === null ? null : storableId(mail.threadId),
+    receivedAt: storableDate(mail.receivedAt) ?? new Date(),
+    headerBlock: mail.headerBlock,
+    fetchRaw: () => mail.fetchRaw(),
+  };
 }
 
 @Injectable()
@@ -131,7 +148,7 @@ export class EmailIngestService {
   async ingest(mail: SourceMail): Promise<IngestResult> {
     let result: IngestResult;
     try {
-      result = await this.run(mail);
+      result = await this.run(storableSource(mail));
     } catch (err) {
       this.logger.error(`Email ingest failed (code=${loggableSqlState(err)})`);
       throw new EmailIngestError();
