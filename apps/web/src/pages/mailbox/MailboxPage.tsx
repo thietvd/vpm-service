@@ -25,7 +25,13 @@ import {
 } from '@vpm/shared';
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useLocation, useNavigate, useSearchParams } from 'react-router';
+import {
+  NavigationType,
+  useLocation,
+  useNavigate,
+  useNavigationType,
+  useSearchParams,
+} from 'react-router';
 import { ListStates } from '../../components/admin/ListStates';
 import {
   ResponsiveRecords,
@@ -151,6 +157,7 @@ export function MailboxPage() {
   const { t } = useTranslation(['mailbox', 'common']);
   const navigate = useNavigate();
   const location = useLocation();
+  const navigationType = useNavigationType();
   const [searchParams] = useSearchParams();
   const isDesktop = useMediaQuery('(min-width: 48em)', false, { getInitialValueInEffect: false });
   const { ready: sessionReady, userId } = useSessionReady({ permission: 'email.handle' });
@@ -166,7 +173,6 @@ export function MailboxPage() {
   const [page, setPage] = useState(1);
   /** Lần mở màn (mục trong lịch sử trình duyệt) đã áp lọc. `null` là chưa biết phải lọc gì. */
   const [appliedKey, setAppliedKey] = useState<string | null>(null);
-  const filtersInitialized = appliedKey !== null;
 
   const applyView = (view: MailboxView) => {
     setAppliedKey(location.key);
@@ -182,7 +188,8 @@ export function MailboxPage() {
       applyView(restored);
     } else if (urlState !== null) {
       applyView({ page: 1, filters: { ...EMPTY_FILTERS, state: urlState } });
-    } else if (filtersInitialized) {
+    } else if (appliedKey !== null && navigationType === NavigationType.Replace) {
+      // Màn tự bỏ `?state=` khi người dùng đổi lọc: vẫn là lần xem đó, giữ lọc và trang.
       setAppliedKey(location.key);
     } else if (!prefs.isPending) {
       const saved = prefs.filters;
@@ -195,6 +202,10 @@ export function MailboxPage() {
           tmsOnly: saved['lifecycle'] === TMS_LIFECYCLE,
         },
       });
+    } else if (appliedKey !== null) {
+      // Sang lần mở mới mà lọc đã lưu còn đang tải: bỏ lọc cũ và chờ, như mở màn lần đầu.
+      applyView({ page: 1, filters: EMPTY_FILTERS });
+      setAppliedKey(null);
     }
   }
 
@@ -207,7 +218,7 @@ export function MailboxPage() {
 
   const built = useMemo(() => buildQuery(filters, page), [filters, page]);
   const listQuery = built.ok ? built.query : undefined;
-  const isQueryable = filtersInitialized && listQuery !== undefined;
+  const isQueryable = appliedKey !== null && listQuery !== undefined;
 
   const listKey = mailboxKeys.list(userId, listQuery);
   const denied = useDeniedQuery(listKey);
@@ -318,11 +329,16 @@ export function MailboxPage() {
         <ListPreferences
           state={prefs}
           options={columnOptions}
-          filters={{
-            ...(filters.state !== null ? { state: filters.state } : {}),
-            ...(filters.reason !== null ? { reason: filters.reason } : {}),
-            ...(filters.tmsOnly ? { lifecycle: TMS_LIFECYCLE } : {}),
-          }}
+          filters={
+            // Lọc theo `?state=` chỉ là tạm: lưu cột lúc này phải giữ lọc đã lưu.
+            urlState !== null
+              ? prefs.filters
+              : {
+                  ...(filters.state !== null ? { state: filters.state } : {}),
+                  ...(filters.reason !== null ? { reason: filters.reason } : {}),
+                  ...(filters.tmsOnly ? { lifecycle: TMS_LIFECYCLE } : {}),
+                }
+          }
           onReset={clearFilters}
         />
       </Group>

@@ -225,7 +225,7 @@ interface RouterProbe {
   pathname: string;
   search: string;
   key: string;
-  navigate: (to: string | -1) => void;
+  navigate: (to: string | -1 | 1) => void;
 }
 
 const BlankPage = () => null;
