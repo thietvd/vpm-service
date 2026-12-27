@@ -9,6 +9,7 @@ import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
 import { migrate as migratePglite } from 'drizzle-orm/pglite/migrator';
 import pg from 'pg';
 import { fromPglite, type ConstructorOptions } from 'pg-boss';
+import { parse } from 'pg-connection-string';
 import { AppLogger } from '../common/mask-pii.js';
 import { resolveMigrationsDir } from '../config/env.js';
 import { extractRows, getPgError } from './pg-utils.js';
@@ -69,28 +70,37 @@ function stripApplicationNameFromUrl(rawUrl: string): string {
 }
 
 /**
- * What the job sender sets itself. `pg` lets a parameter of the URL win over the options, and
- * `options` can hold any setting (`-c statement_timeout=…`).
+ * What the job sender takes from the URL: every parameter that `pg` reads there, except the ones the
+ * sender sets itself (its name and limits) and `options`, which can hold any setting
+ * (`-c statement_timeout=…`). The rest must not reach pg-boss, where `schema` or `max` has a meaning.
  */
-const SENDER_URL_PARAMS: ReadonlySet<string> = new Set([
-  'application_name',
-  'statement_timeout',
-  'query_timeout',
-  'connect_timeout',
-  'connectionTimeoutMillis',
-  'options',
-]);
+const SENDER_URL_PARAMS = [
+  'user',
+  'password',
+  'host',
+  'port',
+  'database',
+  'ssl',
+  'sslnegotiation',
+  'client_encoding',
+  'replication',
+  'fallback_application_name',
+  'lock_timeout',
+  'idle_in_transaction_session_timeout',
+] as const;
 
-/** Works on the text: `pg` accepts URLs that `URL` refuses, such as `postgres://user@/db?host=…`. */
-function stripSenderParams(rawUrl: string): string {
-  const [, base = rawUrl, query, hash = ''] = /^([^?#]*)\?([^#]*)(#.*)?$/s.exec(rawUrl) ?? [];
-  if (query === undefined) {
-    return rawUrl;
-  }
-  const kept = query
-    .split('&')
-    .filter((part) => ![...new URLSearchParams(part).keys()].some((k) => SENDER_URL_PARAMS.has(k)));
-  return `${base}${kept.length > 0 ? `?${kept.join('&')}` : ''}${hash}`;
+/**
+ * `pg` lets a parameter of `connectionString` win over the options, so the sender passes the parts
+ * instead. They come from the parser of `pg` itself: any other reading of the URL would differ.
+ */
+function senderConnection(url: string): ConstructorOptions {
+  const parsed = parse(url);
+  return Object.fromEntries(
+    SENDER_URL_PARAMS.filter((name) => parsed[name] !== undefined).map((name) => [
+      name,
+      parsed[name],
+    ]),
+  );
 }
 
 export interface DbHandle {
@@ -231,7 +241,7 @@ export async function createDb(
         application_name: 'vpm-worker-jobs',
       }),
       bossSenderOptions: (): ConstructorOptions => ({
-        connectionString: stripSenderParams(cfg.url),
+        ...senderConnection(cfg.url),
         max: 2,
         application_name: 'vpm-api-jobs',
         ...SENDER_LIMITS,
