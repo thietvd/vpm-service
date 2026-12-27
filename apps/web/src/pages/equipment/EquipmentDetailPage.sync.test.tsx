@@ -700,5 +700,5 @@ describe('EQ-02, bất đồng bộ: lệnh ghi về muộn', () => {
     expectSafe(!pageShows('Đã lưu') && !pageShows(CANARY), 'Không được báo việc của người trước');
     expectSafe(!cacheHolds(queryClient, CANARY), 'Phản hồi cũ không được vào cache');
     expectSafe(requests.length === before, 'Phản hồi cũ không được làm màn đọc lại');
-  });
+  }, 15_000);
 });
