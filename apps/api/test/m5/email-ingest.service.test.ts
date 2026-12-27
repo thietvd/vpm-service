@@ -132,6 +132,7 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    expectSafe(unexpectedLogLines(logged) === 0, 'the log may hold only ids and codes');
   });
 
   const createTemplate = async (code: string, sender: string[], customer = customerId) => {

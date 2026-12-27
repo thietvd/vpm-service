@@ -14,7 +14,7 @@ const ALLOWED_MESSAGES = [
   String.raw`Duplicate email skipped \(stored ${ID}\)`,
   String.raw`Email not stored \(${ID}, code=(?:EML_FETCH_FAILED|EML_STORE_FAILED)\)`,
   String.raw`Email stored but not readable \(${ID}, code=EML_READ_FAILED\)`,
-  String.raw`Email ingest failed\(code=${SQLSTATE}\)`,
+  String.raw`Email ingest failed \(code=${SQLSTATE}\)`,
   String.raw`Email processing failed \((?:${ID}, )?code=(?:EML_READ_FAILED|PARSE_FAILED|PROCESS_FAILED), sqlstate=${SQLSTATE}\)`,
   String.raw`Email failure not recorded \(${ID}, sqlstate=${SQLSTATE}\)`,
 ];
