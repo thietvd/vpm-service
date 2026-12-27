@@ -1,6 +1,7 @@
 import { act, fireEvent, screen } from '@testing-library/react';
 import type { EmailHealthDto, Permission } from '@vpm/shared';
 import { describe, expect, it } from 'vitest';
+import { expectSafe } from '../../../e2e/helpers-core';
 import { apiError } from '../../../test/helpers/customers';
 import { createDeferred } from '../../../test/helpers/deferred';
 import {
@@ -18,7 +19,6 @@ import {
 import i18n from '../../i18n';
 import { formatDuration, formatRate } from './health-format';
 
-const GET = `GET ${HEALTH_PATH}`;
 const MANAGE_ONLY: Permission[] = ['email_template.manage'];
 const WARNINGS = ['waiting', 'failed', 'delay', 'received'] as const;
 
@@ -43,6 +43,12 @@ const cells = (id: number) =>
 /** Các ô đang có lời cảnh báo. */
 const warned = () => WARNINGS.filter((name) => textOf(`email-health-${name}-warning`) !== null);
 const button = (name: string) => screen.queryByRole<HTMLButtonElement>('button', { name });
+/** Từ đầu ca đã gọi đúng `count` lần `GET /emails/health`, không kèm tham số và không gọi gì khác. */
+const expectReads = (requests: readonly string[], count: number) =>
+  expectSafe(
+    requests.length === count && requests.every((request) => request === `GET ${HEALTH_PATH}`),
+    'Sai số lần đọc /emails/health, hoặc có yêu cầu khác',
+  );
 const alertText = () => screen.queryByRole('alert')?.textContent ?? null;
 
 describe('EmailHealthPage (EM-05)', () => {
@@ -70,7 +76,7 @@ describe('EmailHealthPage (EM-05)', () => {
     expect(isLoadingShown()).toBe(true);
     await advance();
 
-    expect(requests).toEqual([GET]);
+    expectReads(requests, 1);
     expect(WARNINGS.map((name) => textOf(`email-health-${name}`))).toEqual([
       'Thư chờ xử lý4Chờ lâu nhất từ: 20/12/2026 09:15Đã sửa tay: 3',
       'Thư lỗi0Mới nhận, chưa phân tích: 6Chờ xử lý tay vì lỗi hệ thống: 0',
@@ -144,7 +150,7 @@ describe('EmailHealthPage (EM-05)', () => {
       fireEvent.click(button('Thử lại')!);
       await advance();
       expect(textOf('email-health-waiting-value')).toBe('4');
-      expect(requests).toEqual([GET, GET]);
+      expectReads(requests, 2);
     });
 
     it.each([
@@ -159,7 +165,7 @@ describe('EmailHealthPage (EM-05)', () => {
         await advance();
         state.answer = error;
         await advance(REFRESH_MS);
-        expect(requests).toEqual([GET, GET]);
+        expectReads(requests, 2);
         expect(textOf('email-health-waiting-value')).toBe('4');
         expect(textOf('email-health-updated')).toBe('Cập nhật lúc 20/12/2026 12:00');
         expect(alertText()).toContain('Thử lại');
@@ -169,7 +175,7 @@ describe('EmailHealthPage (EM-05)', () => {
           queue: { waiting: 9 },
         });
         await advance(REFRESH_MS);
-        expect(requests).toEqual([GET, GET, GET]);
+        expectReads(requests, 3);
         expect(textOf('email-health-waiting-value')).toBe('9');
         expect(textOf('email-health-updated')).toBe('Cập nhật lúc 20/12/2026 12:02');
         expect(alertText()).toBeNull();
@@ -202,7 +208,7 @@ describe('EmailHealthPage (EM-05)', () => {
       state.answer = () => held.promise;
       fireEvent.click(button('Tải lại')!);
       await advance();
-      expect(requests).toEqual([GET, GET]);
+      expectReads(requests, 2);
       expect(button('Tải lại')?.disabled).toBe(true);
       expect(textOf('email-health-waiting-value')).toBe('4');
 
@@ -213,7 +219,7 @@ describe('EmailHealthPage (EM-05)', () => {
       await advance();
       expect(button('Tải lại')?.disabled).toBe(false);
       expect(textOf('email-health-waiting-value')).toBe('5');
-      expect(requests).toEqual([GET, GET]);
+      expectReads(requests, 2);
     });
   });
 
@@ -231,18 +237,18 @@ describe('EmailHealthPage (EM-05)', () => {
         .getAll()
         .every((query) => query.state.data === undefined),
     ).toBe(true);
-    expect(requests).toEqual([GET, GET]);
+    expectReads(requests, 2);
 
     await advance(2 * REFRESH_MS);
-    expect(requests).toEqual([GET, GET]);
+    expectReads(requests, 2);
 
     state.answer = makeHealth({ queue: { waiting: 8 } });
     fireEvent.click(button('Thử lại')!);
     await advance();
     expect(textOf('email-health-waiting-value')).toBe('8');
-    expect(requests).toEqual([GET, GET, GET]);
+    expectReads(requests, 3);
     await advance(REFRESH_MS);
-    expect(requests).toEqual([GET, GET, GET, GET]);
+    expectReads(requests, 4);
   });
 
   it('403 khi bấm Tải lại thì sau khi thử lại được, nút dùng lại được', async () => {
@@ -290,24 +296,24 @@ describe('EmailHealthPage (EM-05)', () => {
     renderHealth();
     await advance();
     await advance(REFRESH_MS - 10);
-    expect(requests).toEqual([GET]);
+    expectReads(requests, 1);
     await advance(10);
-    expect(requests).toEqual([GET, GET]);
+    expectReads(requests, 2);
 
     setTabVisible(false);
     await advance(3 * REFRESH_MS);
-    expect(requests).toEqual([GET, GET]);
+    expectReads(requests, 2);
 
     setTabVisible(true);
     await advance(REFRESH_MS);
-    expect(requests).toEqual([GET, GET, GET]);
+    expectReads(requests, 3);
   });
 
   it('thiếu email_template.manage thì không gọi API', async () => {
     const { requests } = mockHealthApi(makeHealth());
     renderHealth(['email.handle']);
     await advance(REFRESH_MS);
-    expect(requests).toEqual([]);
+    expectReads(requests, 0);
   });
 
   it.each([
