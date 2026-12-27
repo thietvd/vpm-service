@@ -111,6 +111,8 @@ describe('Who may see a mail (#228)', { timeout: 60_000 }, () => {
         );
       };
       await addViewer('coord-a', 'COORD', { stationIds: [stations.A] });
+      await addViewer('coord-b', 'COORD', { stationIds: [stations.B] });
+      await addViewer('admin', 'ADMIN', { all_stations: true });
       await addViewer('coord-none', 'COORD', { stationIds: [] });
       await addViewer('coord-all', 'COORD', { all_stations: true });
       await addViewer('auditor-all', 'MAILLESS_AUDITOR', { all_stations: true });
@@ -194,6 +196,79 @@ describe('Who may see a mail (#228)', { timeout: 60_000 }, () => {
         idsOf(['mail-unmatched']),
         'T01-08 coord-a, first page',
       );
+    });
+
+    describe('the device chosen by hand', () => {
+      const HIDDEN = '***';
+      const NOT_A_DEVICE = ['A1', '99999999999999999999'] as const;
+      let a: string;
+      let b: string;
+
+      // On the mail that everybody sees. The oldest row comes first.
+      beforeAll(async () => {
+        a = String(devices.A1);
+        b = String(devices.B);
+        const rows: [field: string, old_value: string | null, new_value: string | null][] = [
+          ['manual_equipment_id', null, a],
+          ['manual_equipment_id', a, b],
+          ['manual_equipment_id', b, null],
+          ['manual_equipment_id', ...NOT_A_DEVICE],
+          ['reference_no', a, b],
+        ];
+        await testApp.db.insert(auditLog).values(
+          rows.map(([field, old_value, new_value], index) => ({
+            entity: 'email_message',
+            entity_id: String(mailIds.get(3)),
+            field,
+            old_value,
+            new_value,
+            user_id: null,
+            at: new Date(`2026-12-17T0${index}:00:00Z`),
+            source: 'WEB' as const,
+          })),
+        );
+      });
+
+      const valuesOf = async (viewer: string) => {
+        const page = await auditOf(viewer, 'entity=email_message', '2026-12-17');
+        expect(page.total).toBe(5);
+        return page.items.map((row) => [row.old_value, row.new_value]).reverse();
+      };
+
+      it('is hidden on its own side when it is outside the stations of the reader', async () => {
+        const other = [
+          [HIDDEN, HIDDEN],
+          [a, b],
+        ];
+        expect(await valuesOf('coord-b')).toEqual([
+          [null, HIDDEN],
+          [HIDDEN, b],
+          [b, null],
+          ...other,
+        ]);
+        expect(await valuesOf('coord-a')).toEqual([
+          [null, a],
+          [a, HIDDEN],
+          [HIDDEN, null],
+          ...other,
+        ]);
+        expect(await valuesOf('coord-none')).toEqual([
+          [null, HIDDEN],
+          [HIDDEN, HIDDEN],
+          [HIDDEN, null],
+          ...other,
+        ]);
+      });
+
+      it.each(['coord-all', 'admin'])('%s sees every station, so every value', async (viewer) => {
+        expect(await valuesOf(viewer)).toEqual([
+          [null, a],
+          [a, b],
+          [b, null],
+          NOT_A_DEVICE,
+          [a, b],
+        ]);
+      });
     });
 
     it('a mail that no longer exists is hidden from a station scope only', async () => {

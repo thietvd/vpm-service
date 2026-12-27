@@ -68,4 +68,21 @@ export class EmailVisibilityService {
     }
     return sql`(${otherEntity} OR EXISTS (SELECT 1 FROM ${emailMessages} ${m} LEFT JOIN ${emailMessages} ${h} ON ${h.id} = ${m.head_email_id} WHERE ${m.id}::text = ${columns.entityId} AND ${visible}))`;
   }
+
+  /**
+   * Condition for one value of `GET /audit`: it is a device chosen by hand that is not at a station of
+   * the reader. Undefined for "all stations".
+   */
+  buildAuditMaskCondition(
+    scope: Pick<UserScope, 'allStations' | 'stationIds'>,
+    columns: { entity: AnyColumn; field: AnyColumn; value: AnyColumn },
+  ): SQL | undefined {
+    if (scope.allStations) {
+      return undefined;
+    }
+    // CASE, because PostgreSQL may cast before it checks another part of an AND. Text that is not an
+    // id is at no station, so it is hidden as well.
+    const equipmentId = sql`CASE WHEN ${columns.value} ~ '^[0-9]{1,10}$' THEN ${columns.value}::bigint END`;
+    return sql`(${columns.entity} = 'email_message' AND ${columns.field} = 'manual_equipment_id' AND NOT ${this.equipmentScope.inStations(equipmentId, scope.stationIds)})`;
+  }
 }
