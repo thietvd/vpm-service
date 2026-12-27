@@ -4,6 +4,7 @@ import { and, asc, count, eq, sql } from 'drizzle-orm';
 import { inspect, isDeepStrictEqual } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
+import { createDeferred } from '../../../web/test/helpers/deferred.js';
 import {
   testSender,
   TMS_SENDER,
@@ -14,7 +15,11 @@ import type { AuditActor } from '../../src/common/request-context.js';
 import { ENV, loadEnv } from '../../src/config/env.js';
 import type { Db, DbHandle } from '../../src/db/client.js';
 import { DB_HANDLE, DbModule } from '../../src/db/db.module.js';
-import { ADVISORY_LOCKS, isLockTimeoutError } from '../../src/db/pg-utils.js';
+import {
+  acquireAdvisoryXactLock,
+  ADVISORY_LOCKS,
+  isLockTimeoutError,
+} from '../../src/db/pg-utils.js';
 import { CoreModule } from '../../src/modules/m1-platform/core/core.module.js';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
 import {
@@ -30,9 +35,27 @@ import {
 import { insertTestCustomer } from '../helpers/rbac.js';
 import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestDb, type TestDb } from '../helpers/test-db.js';
-import { captureTxSql } from '../helpers/writer-verification.js';
+import {
+  captureTxSql,
+  getBackendPid,
+  HAS_POSTGRES,
+  waitForBlockedByPid,
+} from '../helpers/writer-verification.js';
 
 const SYSTEM: AuditActor = { userId: null, source: 'SYSTEM' };
+
+/** The audit rows of one `create`, sorted. */
+const CREATE_AUDIT_FIELDS = [
+  'code',
+  'condition',
+  'customer_id',
+  'defaults',
+  'fields',
+  'mode',
+  'name',
+  'options',
+  'version',
+];
 
 /** Status, code and `details.field` only, so a failing test never prints template data. */
 async function apiErrorOf(run: () => Promise<unknown>): Promise<string> {
@@ -179,11 +202,8 @@ describe('EmailTemplateService', { timeout: 60_000 }, () => {
       name: '  Mẫu thử '.normalize('NFD'),
       definition: tmsTemplateDefinition([testSender('t06').toUpperCase()]),
     });
-    expect({ mode: row.mode, version: row.version, name: row.name }).toEqual({
-      mode: 'OFF',
-      version: 1,
-      name: 'Mẫu thử'.normalize('NFC'),
-    });
+    expect([row.mode, row.version]).toEqual(['OFF', 1]);
+    expectSafe(row.name === 'Mẫu thử'.normalize('NFC'), 'The name must be trimmed and in NFC');
     expect(row.customer_id).toBe(customerId);
     expectSafe(
       isDeepStrictEqual(row.condition.sender, [testSender('t06')]),
@@ -191,17 +211,7 @@ describe('EmailTemplateService', { timeout: 60_000 }, () => {
     );
 
     const audits = await auditsOf(row.id);
-    expect(audits.map((a) => a.field).sort()).toEqual([
-      'code',
-      'condition',
-      'customer_id',
-      'defaults',
-      'fields',
-      'mode',
-      'name',
-      'options',
-      'version',
-    ]);
+    expect(audits.map((a) => a.field).sort()).toEqual(CREATE_AUDIT_FIELDS);
     expect(audits.every((a) => a.source === 'SYSTEM' && a.user_id === null)).toBe(true);
 
     expect((await service.findByCode('t06'))?.id).toBe(row.id);
@@ -382,7 +392,48 @@ describe('EmailTemplateService', { timeout: 60_000 }, () => {
       );
       expect(blockerResult.code).toBe(otherCode);
       expect(waiterResult).toBe(expected);
-      expect((await totals()).templates).toBe(before.templates! + 1);
+      // All the new audit rows belong to the one template, so the call that lost has written none.
+      const audits = await auditsOf(blockerResult.id);
+      expect(audits.map((a) => a.field).sort()).toEqual(CREATE_AUDIT_FIELDS);
+      expectSafe(
+        audits.every((a) => a.old_value === null),
+        'A new template has no old values',
+      );
+      expect(await totals()).toEqual({
+        templates: before.templates! + 1,
+        audits: before.audits! + CREATE_AUDIT_FIELDS.length,
+      });
+    },
+  );
+
+  // On PGlite the only connection belongs to the holder, so `create` could not even start.
+  it.skipIf(!HAS_POSTGRES)(
+    'N2: create waits for a transaction that holds only the lock of the customer',
+    async () => {
+      const held = createDeferred<number>();
+      const release = createDeferred<void>();
+      const holder = testDb.db.transaction(async (tx) => {
+        const pid = await getBackendPid(tx);
+        await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId]);
+        held.resolve(pid);
+        await release.promise;
+      });
+      let isCreated = false;
+      let creating: Promise<string> | undefined;
+      try {
+        const holderPid = await held.promise;
+        creating = apiErrorOf(() => create('n2', [testSender('n2')])).then((outcome) => {
+          isCreated = true;
+          return outcome;
+        });
+        const waiter = await waitForBlockedByPid(testDb.db, holderPid, () => isCreated);
+        expectSafe(waiter !== null && !isCreated, 'create must wait for the lock of the customer');
+      } finally {
+        release.resolve(undefined);
+        await holder;
+        await creating;
+      }
+      expect(await creating).toBe('no error');
     },
   );
 
