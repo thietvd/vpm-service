@@ -40,6 +40,7 @@ import {
   maybeCaptureScreenshot,
   pageKeepsText,
   pickOption,
+  safely,
   setViewportAndWaitLayout,
   touchTargetsSafely,
   trackGets,
@@ -248,7 +249,13 @@ test.describe('Real API E2E — EM-01 Hộp thư', () => {
           await touchTargetsSafely(main, 'Chi tiết thư');
         }
         await maybeCaptureScreenshot(page, `chi-tiet-thu-goc-${width}.png`);
-        await page.getByRole('heading', { level: 1 }).evaluate((el) => el.scrollIntoView(false));
+        await safely(
+          () =>
+            page
+              .getByRole('heading', { level: 1 })
+              .evaluate((el) => el.scrollIntoView(false), undefined, { timeout: 5_000 }),
+          'Không cuộn được về đầu trang chi tiết',
+        );
         await maybeCaptureScreenshot(page, `chi-tiet-${width}.png`);
       }
     } finally {

@@ -51,6 +51,14 @@ const CODES: Record<MailboxCodeGroup, readonly string[]> = {
 };
 const GROUPS = Object.keys(CODES) as MailboxCodeGroup[];
 
+/** Đường dẫn của mọi nhãn không phải chuỗi có nội dung. */
+const blankLabels = (value: unknown, path = ''): string[] =>
+  typeof value === 'object' && value !== null
+    ? Object.entries(value).flatMap(([key, item]) => blankLabels(item, `${path}/${key}`))
+    : typeof value === 'string' && value.trim() !== ''
+      ? []
+      : [path];
+
 describe('T05-10: nhãn của hộp thư', () => {
   setupMailboxTests();
 
@@ -59,6 +67,7 @@ describe('T05-10: nhãn của hộp thư', () => {
     ['en', enLabels],
   ] as const)('%s: mỗi mã có đúng một nhãn, không thiếu, không thừa', (locale, labels) => {
     const t = i18n.getFixedT(locale);
+    expect(blankLabels(labels)).toEqual([]);
     for (const group of GROUPS) {
       expect(Object.keys(labels[group]).sort(), group).toEqual([...CODES[group]].sort());
       const shown = CODES[group].map((code) => codeLabel(t, group, code));
