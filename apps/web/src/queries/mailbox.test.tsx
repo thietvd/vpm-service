@@ -552,14 +552,14 @@ describe('useEmailActions (EM-02)', () => {
       });
       const { scope, handle, queryClient, wrapper } = setup();
       const cancel = queryClient.cancelQueries.bind(queryClient);
-      let calls = 0;
+      let cancelled = 0;
       vi.spyOn(queryClient, 'cancelQueries').mockImplementation((...args) => {
-        calls += 1;
-        return calls === heldCall ? cancelling.promise : cancel(...args);
+        cancelled += 1;
+        return cancelled === heldCall ? cancelling.promise : cancel(...args);
       });
       const pending = handle().reprocess({ expectedScope: scope });
       await settle();
-      expect(calls).toBe(heldCall);
+      expect(cancelled).toBe(heldCall);
       const detail = renderHook(() => useEmailMessage(302), { wrapper });
       expect(answers.length).toBe(1);
       cancelling.resolve();
