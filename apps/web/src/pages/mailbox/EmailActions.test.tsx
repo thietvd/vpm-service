@@ -1843,6 +1843,131 @@ describe('EM-02: thư khác cùng sự cố khi thư giao đầu rời phạm vi
   });
 });
 
+describe('EM-02: kết quả của lệnh ghi ở mọi nơi người dùng có thể đang đứng', SLOW, () => {
+  setupMailboxTests();
+
+  const incident = (id: number, code: string) =>
+    makeQueued({
+      id,
+      subject: `Thư mẫu ${id}`,
+      reference_no: code,
+      parsed: makeParsed({ reference_no: code }),
+    });
+  const RESULTS = {
+    'email null': { email: null },
+    'email mới': { email: makeQueued({ version: 4 }) },
+    '404': apiError(404, 'NOT_FOUND'),
+    '409': apiError(409, 'STALE_VERSION'),
+    '422': apiError(422, 'EMAIL_STATE_NOT_ALLOWED'),
+    '503': apiError(503, 'EMAIL_PROCESS_FAILED'),
+    'đứt mạng': new TypeError('Failed to fetch'),
+  };
+  type Place = 'A đang mở' | 'danh sách' | 'B' | 'C' | 'A mở lại' | 'đang đăng xuất';
+
+  /** Sau kết quả, mọi GET đều bị giữ: đã gửi GET nào, cache còn thư nào (kèm phiên bản), màn hiện gì. */
+  async function observe(result: keyof typeof RESULTS, place: Place) {
+    const page = await setup({
+      path: '/hang-doi-thu',
+      others: [incident(302, 'INC0000000001'), incident(303, 'INC0000000003')],
+    });
+    const goTo = async (path: string) => {
+      act(() => page.router().navigate(path));
+      await settle();
+    };
+    await waitForRows([301, 302, 303]);
+    for (const id of [302, 303, 301]) await goTo(`/hop-thu/${id}?tu=hang-doi`);
+    page.state.write = 'hold';
+    page.answerWith(RESULTS[result]);
+    await RERUN_COMMAND.send();
+    await waitForSafe(() => page.writes().length === 1, 'Lệnh ghi phải đang chờ');
+    if (place === 'danh sách') await goTo('/hang-doi-thu');
+    if (place === 'B' || place === 'A mở lại') await goTo('/hop-thu/302?tu=hang-doi');
+    if (place === 'C') await goTo('/hop-thu/303?tu=hang-doi');
+    if (place === 'A mở lại') await goTo(PATH);
+    if (place === 'đang đăng xuất') act(() => page.session.update({ isLoggingOut: true }));
+    page.state.get = 'hold';
+    page.state.list = 'hold';
+    page.state.others = 'hold';
+    const before = page.requests.length;
+    await page.release('heldWrite');
+    const cached = page.queryClient
+      .getQueryCache()
+      .findAll({ queryKey: ['mailbox'] })
+      .filter(({ state }) => state.data !== undefined)
+      .map(({ queryKey, state }) =>
+        queryKey[1] === 'queue'
+          ? 'danh sách'
+          : `${String(queryKey[3])}v${(state.data as EmailDetailDto).version}`,
+      );
+    if (place === 'đang đăng xuất') act(() => page.session.update({ isLoggingOut: false }));
+    await settle();
+    const shown = [301, 302, 303].filter((id) => pageShows(`Thư mẫu ${id}`));
+    return {
+      gets: page.requests
+        .slice(before)
+        .map(({ path }) => path.replace('/emails/', ''))
+        .sort()
+        .join(' '),
+      cached: [...new Set(cached)].sort().join(' '),
+      screen: hasAlert(OUT_OF_SCOPE)
+        ? 'ngoài phạm vi'
+        : hasAlert(NOT_FOUND_TEXT)
+          ? 'không tìm thấy'
+          : shown.length === 0
+            ? 'đang tải'
+            : `${shown.join(' ')}${actionNames().length > 0 && enabledActions().length === 0 ? ' khóa' : ''}`,
+    };
+  }
+
+  it.each<[keyof typeof RESULTS, Place, string, string, string]>([
+    ['email null', 'A đang mở', '/me/preferences queue queue', '', 'đang tải'],
+    ['email null', 'danh sách', 'queue queue', '', 'đang tải'],
+    ['email null', 'B', '302', '', 'đang tải'],
+    ['email null', 'C', '303', '303v3', '303'],
+    ['email null', 'A mở lại', '', '', 'ngoài phạm vi'],
+    ['email null', 'đang đăng xuất', '301', '', 'đang tải'],
+    ['email mới', 'A đang mở', '301', '301v4', '301 khóa'],
+    ['email mới', 'danh sách', 'queue queue', '301v4', 'đang tải'],
+    ['email mới', 'B', '302', '301v4 302v3', '302'],
+    ['email mới', 'C', '303', '301v4 303v3', '303'],
+    ['email mới', 'A mở lại', '301', '301v4', '301 khóa'],
+    ['email mới', 'đang đăng xuất', '301', '301v4', '301'],
+    ['404', 'A đang mở', '', '', 'không tìm thấy'],
+    ['404', 'danh sách', 'queue queue', '', 'đang tải'],
+    ['404', 'B', '302', '', 'đang tải'],
+    ['404', 'C', '303', '303v3', '303'],
+    ['404', 'A mở lại', '', '', 'không tìm thấy'],
+    ['404', 'đang đăng xuất', '301', '', 'đang tải'],
+    ['409', 'A đang mở', '301', '301v3 302v3 303v3 danh sách', '301 khóa'],
+    ['409', 'danh sách', '', '301v3 302v3 303v3 danh sách', '301 302 303'],
+    ['409', 'B', '', '301v3 302v3 303v3 danh sách', '302'],
+    ['409', 'C', '', '301v3 302v3 303v3 danh sách', '303'],
+    ['409', 'A mở lại', '301', '301v3 302v3 303v3 danh sách', '301 khóa'],
+    ['409', 'đang đăng xuất', '301', '301v3 302v3 303v3 danh sách', '301 khóa'],
+    ['422', 'A đang mở', '301', '301v3 302v3 303v3 danh sách', '301 khóa'],
+    ['422', 'danh sách', '', '301v3 302v3 303v3 danh sách', '301 302 303'],
+    ['422', 'B', '', '301v3 302v3 303v3 danh sách', '302'],
+    ['422', 'C', '', '301v3 302v3 303v3 danh sách', '303'],
+    ['422', 'A mở lại', '301', '301v3 302v3 303v3 danh sách', '301 khóa'],
+    ['422', 'đang đăng xuất', '301', '301v3 302v3 303v3 danh sách', '301 khóa'],
+    ['503', 'A đang mở', '301', '301v3 302v3 303v3 danh sách', '301'],
+    ['503', 'danh sách', '', '301v3 302v3 303v3 danh sách', '301 302 303'],
+    ['503', 'B', '', '301v3 302v3 303v3 danh sách', '302'],
+    ['503', 'C', '', '301v3 302v3 303v3 danh sách', '303'],
+    ['503', 'A mở lại', '301', '301v3 302v3 303v3 danh sách', '301'],
+    ['503', 'đang đăng xuất', '301', '301v3 302v3 303v3 danh sách', '301'],
+    ['đứt mạng', 'A đang mở', '', '301v3 302v3 303v3 danh sách', '301'],
+    ['đứt mạng', 'danh sách', '', '301v3 302v3 303v3 danh sách', '301 302 303'],
+    ['đứt mạng', 'B', '', '301v3 302v3 303v3 danh sách', '302'],
+    ['đứt mạng', 'C', '', '301v3 302v3 303v3 danh sách', '303'],
+    ['đứt mạng', 'A mở lại', '', '301v3 302v3 303v3 danh sách', '301'],
+    ['đứt mạng', 'đang đăng xuất', '301', '301v3 302v3 303v3 danh sách', '301'],
+  ])('nhận %s khi %s thì GET [%s], cache còn [%s], màn: %s', async (...row) => {
+    const [result, place, gets, cached, shown] = row;
+    expect(await observe(result, place)).toEqual({ gets, cached, screen: shown });
+  });
+});
+
 describe('EM-02: hộp sửa gợi ý', SLOW, () => {
   setupMailboxTests();
 
