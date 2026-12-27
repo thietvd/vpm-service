@@ -26,7 +26,7 @@ import { isStaleVersionError } from '../api/stale-version';
 import { useSessionReady } from '../session/useSessionReady';
 import type { CustomerWriteBase } from './customers';
 import { equipmentKeys } from './equipment';
-import { markMailHidden, markMailOutdated } from './mail-marks';
+import { markEquipmentRevoked, markMailHidden, markMailOutdated } from './mail-marks';
 import { useScopedQuery } from './scoped-query';
 import {
   acknowledgeScopedReload,
@@ -123,17 +123,20 @@ function mayShareIncident(a: EmailDetailDto | undefined, b: EmailDetailDto | und
  * Chạy hết trong một nhịp, nên phiên không đổi được ở giữa. Bỏ một khóa cũng hủy GET đang chạy của
  * nó, nên phản hồi về muộn không ghi lại được. Khóa đang có màn theo dõi thì chỉ trống đi, không tự
  * GET: nơi gọi phải làm mới `mailbox` sau đó.
+ *
+ * Thư cùng sự cố bị bỏ cả khi thư `id` còn thấy: máy chủ tính lại cả chuỗi, nên thư kia có thể vừa
+ * khớp máy riêng ở trạm khác. `own` là bản của thư `id` để so sự cố, vì cache có thể không còn bản đó.
  */
 export function purgeMailbox(
   queryClient: QueryClient,
   userId: number | null,
   id: number,
   isHidden: boolean,
+  own: EmailDetailDto | undefined,
 ): void {
   const cache = queryClient.getQueryCache();
   const copyOf = (mailId: unknown) =>
     queryClient.getQueryData<EmailDetailDto>(mailboxKeys.detail(userId, mailId as number));
-  const own = copyOf(id);
   for (const query of cache.findAll({ queryKey: ['mailbox'] })) {
     const [, kind, owner, target] = query.queryKey;
     if (owner !== userId) {
@@ -141,13 +144,15 @@ export function purgeMailbox(
     }
     const isList = kind === 'list' || kind === 'queue';
     const isOwn = !isList && target === id;
-    if (query.getObserversCount() === 0 || (isOwn && isHidden)) {
-      cache.remove(query);
-    } else if (
-      isList ||
-      (isOwn && kind === 'detail') ||
-      (!isOwn && isHidden && mayShareIncident(own, copyOf(target)))
+    const isRelated = !isList && !isOwn && mayShareIncident(own, copyOf(target));
+    if (
+      query.getObserversCount() === 0 ||
+      (isOwn && isHidden) ||
+      // Khung thư gốc mất theo chi tiết và tự đọc lại sau. Còn khóa thì lần làm mới sẽ GET thừa.
+      (isRelated && kind === 'source')
     ) {
+      cache.remove(query);
+    } else if (isList || isRelated || (isOwn && kind === 'detail')) {
       query.reset();
     }
   }
@@ -174,8 +179,23 @@ export function dropMailLists(queryClient: QueryClient, userId: number | null): 
  * thay đổi khác là chuyện nghiệp vụ, nháp vẫn dùng được.
  */
 export const hidesMore = (before: EmailDetailDto, after: EmailDetailDto): boolean =>
-  (!before.manual?.equipment_hidden && after.manual?.equipment_hidden === true) ||
-  (Boolean(before.parsed?.enrich) && !after.parsed?.enrich);
+  hidesEquipment(before, after) || (Boolean(before.parsed?.enrich) && !after.parsed?.enrich);
+
+const hidesEquipment = (before: EmailDetailDto, after: EmailDetailDto): boolean =>
+  !before.manual?.equipment_hidden && after.manual?.equipment_hidden === true;
+
+/** Báo cho hộp sửa của thư khác đang chọn đúng máy vừa bị che. */
+export function markHiddenEquipment(
+  userId: number | null,
+  scope: number,
+  before: EmailDetailDto,
+  after: EmailDetailDto,
+): void {
+  const equipment = before.manual?.equipment;
+  if (equipment && hidesEquipment(before, after)) {
+    markEquipmentRevoked(userId, scope, equipment.id);
+  }
+}
 
 export function useListEmailQueue(
   query?: Partial<ListEmailQueueQuery>,
@@ -207,6 +227,26 @@ export const isOutdatedMailError = (error: unknown): boolean =>
   isStaleVersionError(error) ||
   (error instanceof ApiRequestError &&
     (error.code === 'EMAIL_STATE_NOT_ALLOWED' || error.code === 'EMAIL_TEMPLATE_OFF'));
+
+/**
+ * Bản để hiện sau khi ghi xong. Cache đã khác lúc gửi nghĩa là có GET trả lời trong lúc chờ, có thể
+ * mới hơn kết quả ghi, nên kết quả ghi không được thay bản đó hay dựng lại thư đã bị từ chối. GET
+ * không đổi gì thì TanStack Query giữ nguyên tham chiếu. `undefined` là để trống chờ GET mới.
+ */
+function copyToShow(
+  before: EmailDetailDto | undefined,
+  cached: EmailDetailDto | undefined,
+  written: EmailDetailDto,
+): EmailDetailDto | undefined {
+  if (cached === undefined) {
+    return undefined;
+  }
+  if (cached === before) {
+    return written;
+  }
+  // Không biết bản nào mới hơn, mà một trong hai đã che máy, thì không hiện bản còn thấy máy.
+  return hidesMore(cached, written) ? undefined : cached;
+}
 
 export interface EmailActionsHandle extends CustomerWriteBase {
   updateManual: (params: {
@@ -241,9 +281,12 @@ export function useEmailActions(id: number): EmailActionsHandle {
       const { queryClient, getScopeGeneration } = deps;
       const isScopeCurrent = () => getScopeGeneration() === expectedScope;
       const detail = { queryKey: mailboxKeys.detail(userId, id), exact: true };
+      const readCopy = () => queryClient.getQueryData<EmailDetailDto>(detail.queryKey);
+      /** Bản lúc gửi. Tới khi có kết quả, cache có thể đã mất hoặc đã nhận bản khác. */
+      let before: EmailDetailDto | undefined;
       const hide = (error: ApiRequestError | null) => {
         markMailHidden(userId, expectedScope, id, error);
-        purgeMailbox(queryClient, userId, id, true);
+        purgeMailbox(queryClient, userId, id, true, before);
       };
       const handleError = async (error: unknown) => {
         if (isDeniedError(error)) {
@@ -270,13 +313,16 @@ export function useEmailActions(id: number): EmailActionsHandle {
           hide(null);
           return;
         }
-        const before = queryClient.getQueryData<EmailDetailDto>(detail.queryKey);
         if (before === undefined || hidesMore(before, email)) {
           dropEquipmentSearches(queryClient, userId);
         }
-        purgeMailbox(queryClient, userId, id, false);
+        if (before !== undefined) {
+          markHiddenEquipment(userId, expectedScope, before, email);
+        }
+        const cached = readCopy();
+        purgeMailbox(queryClient, userId, id, false, before);
         // Bản này chỉ để hiện: lõi ghi vẫn giữ khóa tới khi có GET mới hơn lúc ghi xong.
-        queryClient.setQueryData(detail.queryKey, email);
+        queryClient.setQueryData(detail.queryKey, copyToShow(before, cached, email));
       };
       const result = await runScopedWrite<EmailActionResultDto>(deps, {
         ready: isReadyNow(),
@@ -288,6 +334,7 @@ export function useEmailActions(id: number): EmailActionsHandle {
         refreshSession: 'never',
         request: async (ctx) => {
           let data: EmailActionResultDto;
+          before = readCopy();
           try {
             data = await send();
           } catch (error) {

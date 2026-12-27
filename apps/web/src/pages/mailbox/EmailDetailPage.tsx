@@ -26,6 +26,7 @@ import {
   isDeniedError,
   isOutdatedMailError,
   mailboxKeys,
+  markHiddenEquipment,
   purgeMailbox,
   useEmailActions,
   useEmailMessage,
@@ -168,12 +169,15 @@ function EmailDetail({ emailId }: { emailId: number }) {
       dropMailLists(queryClient, userId);
       dropEquipmentSearches(queryClient, userId);
     }
-  }, [email, queryClient, userId]);
+    if (before !== undefined) {
+      markHiddenEquipment(userId, scopeGenAtRender, before, email);
+    }
+  }, [email, queryClient, userId, scopeGenAtRender]);
   // Lệnh ghi bị từ chối thì đã tự dọn cache. Ở đây là GET của trang bị từ chối.
   const isReadDenied = denied.deniedError !== null;
   useEffect(() => {
     if (isReadDenied) {
-      purgeMailbox(queryClient, userId, emailId, true);
+      purgeMailbox(queryClient, userId, emailId, true, lastEmailRef.current);
       void queryClient.invalidateQueries({ queryKey: ['mailbox'] });
     }
   }, [isReadDenied, queryClient, userId, emailId]);

@@ -17,7 +17,13 @@ import { waitForSafe } from '../../test/helpers/safe-dom';
 import { expectSafeEqual } from '../../test/helpers/safe-expect';
 import { createFakeSession, makeMe } from '../../test/helpers/session';
 import { http } from '../api/http';
-import { clearMailMarks, useMailMarks } from './mail-marks';
+import {
+  clearMailMarks,
+  currentMarkSeq,
+  markEquipmentRevoked,
+  useIsEquipmentRevoked,
+  useMailMarks,
+} from './mail-marks';
 import {
   mailboxKeys,
   purgeMailbox,
@@ -85,7 +91,13 @@ describe('purgeMailbox', () => {
   it('thư bị ẩn: xóa ngay thư đó, mọi danh sách và thư không ai xem, không tự GET', async () => {
     const { requestSpy, queryClient, hook, keys } = open(OTHER_INCIDENT);
     act(() => {
-      purgeMailbox(queryClient, ME_ID, 301, true);
+      purgeMailbox(
+        queryClient,
+        ME_ID,
+        301,
+        true,
+        queryClient.getQueryData(mailboxKeys.detail(ME_ID, 301)),
+      );
       // Chưa nhả nhịp nào mà cache đã sạch, nên không có lúc nào phiên đổi ở giữa được.
       expect(keys()).toEqual(sorted([...OTHER_USER, ...B_KEYS]));
     });
@@ -100,11 +112,14 @@ describe('purgeMailbox', () => {
     expect(requestSpy.mock.calls.length).toBe(0);
   });
 
-  it('thư còn thấy: mọi danh sách và thư không ai xem bị xóa, thư khác đang mở và thư gốc thì giữ', () => {
-    const { requestSpy, queryClient, keys } = open();
+  it.each([
+    ['khác sự cố thì giữ', OTHER_INCIDENT, B_KEYS],
+    ['cùng sự cố thì bỏ', {}, []],
+  ])('thư còn thấy: danh sách và thư không ai xem bị xóa, thư đang mở %s', (_label, b, kept) => {
+    const { requestSpy, queryClient, keys } = open(b);
     act(() => {
-      purgeMailbox(queryClient, ME_ID, 301, false);
-      expect(keys()).toEqual(sorted([...OTHER_USER, ...B_KEYS]));
+      purgeMailbox(queryClient, ME_ID, 301, false, makeEmail());
+      expect(keys()).toEqual(sorted([...OTHER_USER, ...kept]));
     });
     expect(requestSpy.mock.calls.length).toBe(0);
   });
@@ -135,7 +150,13 @@ describe('purgeMailbox', () => {
   ])('A bị ẩn, B đang mở, %s', (_label, b, a, isKept) => {
     const { queryClient, keys } = open(b, a);
     act(() => {
-      purgeMailbox(queryClient, ME_ID, 301, true);
+      purgeMailbox(
+        queryClient,
+        ME_ID,
+        301,
+        true,
+        queryClient.getQueryData(mailboxKeys.detail(ME_ID, 301)),
+      );
       expect(keys()).toEqual(sorted([...OTHER_USER, ...(isKept ? B_KEYS : [])]));
     });
   });
@@ -160,7 +181,7 @@ describe('purgeMailbox', () => {
           .fetchQuery({ queryKey: key, queryFn: () => late.promise })
           .catch(() => undefined);
     expect(queryClient.getQueryState(key)?.fetchStatus).toBe('fetching');
-    act(() => purgeMailbox(queryClient, ME_ID, 1, true));
+    act(() => purgeMailbox(queryClient, ME_ID, 1, true, undefined));
     await act(async () => {
       late.resolve({ items: [], total: 9 });
       await fetching;
@@ -191,7 +212,13 @@ it('thư còn thấy: GET chi tiết gửi trước lệnh ghi mà về muộn t
     wrapper: session.createWrapper(queryClient),
   });
   act(() => {
-    purgeMailbox(queryClient, ME_ID, 301, false);
+    purgeMailbox(
+      queryClient,
+      ME_ID,
+      301,
+      false,
+      queryClient.getQueryData(mailboxKeys.detail(ME_ID, 301)),
+    );
     queryClient.setQueryData(key, makeEmail({ version: 4 }));
   });
   late.resolve(makeEmail({ version: 3 }));
@@ -443,6 +470,27 @@ describe('useEmailActions (EM-02)', () => {
     await act(() => handle().reprocess({ expectedScope: scope }));
     act(clearOutdated);
     expect(marks().isOutdated).toBe(true);
+  });
+
+  it('dấu máy bị thu hồi chỉ tới đúng người, đúng thế hệ, đúng máy, đúng mốc, và mất khi dọn kho', () => {
+    const since = currentMarkSeq();
+    const watch = (userId: number, scope: number, equipmentId: number | null, seq = since) => {
+      const hook = renderHook(() => useIsEquipmentRevoked(userId, scope, equipmentId, seq));
+      return () => hook.result.current;
+    };
+    const own = watch(ME_ID, 1, 101);
+    const others = [
+      watch(ME_ID + 1, 1, 101),
+      watch(ME_ID, 2, 101),
+      watch(ME_ID, 1, 102),
+      watch(ME_ID, 1, null),
+      // Chọn sau khi có dấu, nên là máy vừa được máy chủ trả lại.
+      watch(ME_ID, 1, 101, since + 1),
+    ];
+    act(() => markEquipmentRevoked(ME_ID, 1, 101));
+    expect([own(), ...others.map((read) => read())]).toEqual([true, ...others.map(() => false)]);
+    act(() => clearMailMarks());
+    expect(own()).toBe(false);
   });
 
   it('dọn kho dấu thì mọi lượt đang mở hết dấu, kể cả khi phiên mới chưa có dấu nào', async () => {
