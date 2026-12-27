@@ -22,6 +22,7 @@ import type {
 } from '@vpm/shared';
 import { useCallback } from 'react';
 import { http } from '../api/http';
+import { isStaleVersionError } from '../api/stale-version';
 import { useSessionReady } from '../session/useSessionReady';
 import type { CustomerWriteBase } from './customers';
 import { useScopedQuery } from './scoped-query';
@@ -134,6 +135,12 @@ export const MAILBOX_INVALIDATION_KEYS = [['mailbox'], ['audit']] as const;
 export const isDeniedError = (error: unknown): boolean =>
   error instanceof ApiRequestError && (error.status === 403 || error.status === 404);
 
+/** Lệnh bị từ chối vì thư hoặc mẫu của thư đã khác bản đang hiện. */
+export const isOutdatedMailError = (error: unknown): boolean =>
+  isStaleVersionError(error) ||
+  (error instanceof ApiRequestError &&
+    (error.code === 'EMAIL_STATE_NOT_ALLOWED' || error.code === 'EMAIL_TEMPLATE_OFF'));
+
 export interface EmailActionsHandle extends CustomerWriteBase {
   updateManual: (params: {
     input: UpdateEmailManualInput;
@@ -193,6 +200,12 @@ export function useEmailActions(
               if (isScopeCurrent()) {
                 void queryClient.invalidateQueries({ queryKey: ['mailbox'] });
               }
+            } else if (isOutdatedMailError(error) && isScopeCurrent()) {
+              // Làm cũ ở đây để dấu còn trong cache cả khi người dùng đã rời trang.
+              void queryClient.invalidateQueries({
+                queryKey: mailboxKeys.detail(userId, id),
+                exact: true,
+              });
             }
             throw error;
           }

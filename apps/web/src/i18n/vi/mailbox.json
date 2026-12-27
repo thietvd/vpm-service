@@ -166,6 +166,83 @@
       "days_other": "{{count}} ngày"
     }
   },
+  "actions": {
+    "names": {
+      "EDIT": "Sửa gợi ý",
+      "REPROCESS": "Chạy lại",
+      "IGNORE": "Bỏ qua"
+    },
+    "edit": {
+      "title": "Sửa gợi ý",
+      "hint": "Ô để trống thì hệ thống dùng bản máy đọc.",
+      "reset": "Dùng lại bản máy đọc",
+      "read": "Máy đọc: {{value}}",
+      "useParsed": "Theo bản máy đọc",
+      "fields": {
+        "reference_no": "Mã sự cố",
+        "fault_start_time": "Giờ lỗi",
+        "fault_description": "Mô tả lỗi",
+        "tower": "Tháp",
+        "contact_name": "Tên liên hệ",
+        "contact_phone": "Điện thoại liên hệ"
+      },
+      "errors": {
+        "equipment_id": "Máy đã chọn không dùng được. Chọn máy khác.",
+        "reference_no": "Mã sự cố dài tối đa 60 ký tự.",
+        "fault_start_time": "Giờ lỗi không hợp lệ. Nhập đủ ngày và giờ có thật.",
+        "fault_description": "Mô tả lỗi dài tối đa 4000 ký tự.",
+        "tower": "Chọn tháp trái hoặc phải.",
+        "contact_name": "Tên liên hệ dài tối đa 200 ký tự.",
+        "contact_phone": "Số điện thoại không hợp lệ. Nhập số bắt đầu bằng 0 hoặc +84, dài 9 đến 11 chữ số."
+      },
+      "equipment": {
+        "label": "Máy",
+        "hint": "Chọn đúng máy đang báo lỗi.",
+        "nonePicked": "Chưa chọn máy, hệ thống dùng máy khớp từ thư.",
+        "picked": "Đang chọn: S/N {{serial}}, mã máy {{terminal}}, trạm {{station}}",
+        "clear": "Bỏ chọn máy",
+        "kept": "Máy đã chọn được giữ lại, cần quyền xem thiết bị để bỏ.",
+        "searchBy": "Tìm máy theo",
+        "modes": {
+          "terminal_no": "Mã máy",
+          "serial_no": "S/N"
+        },
+        "search": "Mã cần tìm",
+        "submit": "Tìm máy",
+        "empty": "Không có máy nào khớp trong khách hàng của thư này.",
+        "pick": "Chọn",
+        "pickDevice": "Chọn máy {{serial}}",
+        "pickedDevice": "Đang chọn máy {{serial}}",
+        "type": "Loại máy",
+        "address": "Địa chỉ"
+      }
+    },
+    "ignore": {
+      "title": "Bỏ qua thư",
+      "warning": "Thư bị bỏ qua sẽ ra khỏi hàng đợi. Không hoàn tác được.",
+      "note": "Ghi chú",
+      "noteHint": "Bắt buộc. Ghi lý do bỏ qua, tối đa 500 ký tự.",
+      "noteKept": "Riêng ghi chú bên dưới vẫn được giữ lại.",
+      "errors": {
+        "required": "Nhập ghi chú trước khi bỏ qua thư.",
+        "tooLong": "Ghi chú dài tối đa 500 ký tự."
+      }
+    },
+    "notice": {
+      "saved": "Đã lưu bản sửa.",
+      "ignored": "Đã bỏ qua thư.",
+      "handledElsewhere": "Thư này đã được người khác xử lý, nên không còn thao tác vừa chọn.",
+      "reloadFailed": "Chưa tải lại được thư. Tải lại để dùng tiếp các thao tác.",
+      "withReason": "{{text}}. Lý do: {{reason}}.",
+      "reprocessed": {
+        "DA_PHAN_TICH": "Đã phân tích xong",
+        "HANG_DOI_TAY": "Vẫn cần xử lý tay",
+        "BO_QUA": "Thư không còn thuộc nguồn theo dõi",
+        "MOI": "Chưa phân tích được, thử lại sau",
+        "other": "Đã chạy lại, xem trạng thái mới của thư"
+      }
+    }
+  },
   "return": {
     "toQueue": "Về hàng đợi thư",
     "toMailbox": "Về hộp thư",

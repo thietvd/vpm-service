@@ -1,28 +1,50 @@
-import { Button, Card, Group, Stack, Text, Title } from '@mantine/core';
-import { IconArrowLeft, IconEye, IconEyeOff } from '@tabler/icons-react';
+import { ActionIcon, Button, Card, Group, Stack, Text, Title } from '@mantine/core';
+import { IconArrowLeft, IconEye, IconEyeOff, IconX } from '@tabler/icons-react';
 import { useQueryClient } from '@tanstack/react-query';
-import type { EmailDetailDto, EmailManualEditDto, ParsedEmailV1 } from '@vpm/shared';
+import { ApiRequestError } from '@vpm/api-client';
+import type {
+  EmailActionResultDto,
+  EmailDetailDto,
+  EmailManualEditDto,
+  IgnoreEmailInput,
+  ParsedEmailV1,
+  UpdateEmailManualInput,
+} from '@vpm/shared';
 import type { TFunction } from 'i18next';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
-import { AdminAlert } from '../../components/admin/AdminAlert';
+import { isStaleVersionError } from '../../api/stale-version';
+import { AdminAlert, type AdminAlertVariant } from '../../components/admin/AdminAlert';
 import { ErrorState } from '../../components/ErrorState';
 import { LoadingState } from '../../components/LoadingState';
 import { translateApiError } from '../../i18n/api-error';
-import { dropEmail, mailboxKeys, useEmailMessage } from '../../queries/mailbox';
+import {
+  dropEmail,
+  isDeniedError,
+  isOutdatedMailError,
+  mailboxKeys,
+  useEmailActions,
+  useEmailMessage,
+} from '../../queries/mailbox';
+import type { ScopedWriteResult } from '../../queries/scoped-write';
 import { useSession } from '../../session/useSession';
 import { tokens } from '../../theme/tokens.gen';
+import { useReloadAck } from '../customers/useRecordModal';
 import {
   EquipmentFacts,
   EquipmentPanelCard,
   type EquipmentFact,
 } from '../equipment/EquipmentInfoPanels';
 import { toSourceState, useDeniedQuery } from '../users/useDeniedQuery';
+import { useLatestRecord } from '../users/useLatestRecord';
 import { formatUserDateTime } from '../users/user-helpers';
+import { EmailActionBar, type EmailAction } from './EmailActionBar';
+import { EmailIgnoreModal } from './EmailIgnoreModal';
+import { EmailManualModal } from './EmailManualModal';
 import { EmailSourcePanel } from './EmailSourcePanel';
 import { EmailStateBadge } from './EmailStateBadge';
-import { useMailReturn } from './mail-return';
+import { announceLeftScope, useMailReturn } from './mail-return';
 import { codeLabel, repeatLabel } from './mailbox-format';
 
 /** Đổi thư thì dựng lại cả cây, để khung thư gốc và lỗi của thư trước không còn. */
@@ -55,22 +77,74 @@ function BackToListButton() {
   );
 }
 
+const hasStatus = (error: unknown, status: number): boolean =>
+  error instanceof ApiRequestError && error.status === status;
+
+interface EmailModal {
+  kind: 'EDIT' | 'IGNORE';
+  openSeq: number;
+  /** Bản gốc của nháp, nơi lấy `base_version`. */
+  base: EmailDetailDto;
+  hasConflict: boolean;
+  error: unknown;
+}
+
+/** Kết quả của lệnh vừa xong, để báo trên trang. */
+type Notice =
+  | { kind: 'saved' | 'ignored' | 'handledElsewhere' }
+  | { kind: 'reprocessed'; state: string; reason: string | null }
+  | { kind: 'error'; error: unknown };
+
 function EmailDetail({ emailId }: { emailId: number }) {
-  const { t } = useTranslation(['mailbox', 'common', 'errors']);
+  const { t } = useTranslation(['mailbox', 'common', 'errors', 'customers']);
   const queryClient = useQueryClient();
   const { me } = useSession();
   const userId = me?.id ?? null;
+  const detailKey = mailboxKeys.detail(userId, emailId);
+  const { returnToList } = useMailReturn();
 
-  const denied = useDeniedQuery(mailboxKeys.detail(userId, emailId));
-  const isDenied = denied.deniedError !== null;
+  /** Lệnh ghi cho biết không còn được thấy thư. `error` là `null` khi lệnh thành công hoặc chưa trả lời. */
+  const [hidden, setHidden] = useState<{ error: unknown } | null>(null);
+  const handleHidden = useCallback(() => setHidden({ error: null }), []);
+  const actions = useEmailActions(emailId, { onHidden: handleHidden });
+  const { syncState, scopeGenAtRender, deps } = actions;
+
+  const denied = useDeniedQuery(detailKey);
+  const isDenied = denied.deniedError !== null || hidden !== null;
   const emailQuery = useEmailMessage(emailId, !isDenied);
   const source = toSourceState(emailQuery, denied);
-  const email = source.data;
+  const email = isDenied ? undefined : source.data;
+  const { needsReload } = useReloadAck({
+    queryKey: detailKey,
+    query: emailQuery,
+    isDenied,
+    write: actions,
+  });
+  const latest = useLatestRecord<EmailDetailDto, EmailDetailDto>({
+    queryKey: detailKey,
+    query: emailQuery,
+    pick: (data) => data,
+  });
 
   const [isSourceOpen, setIsSourceOpen] = useState(false);
-  // Thư vừa ra khỏi phạm vi: thư gốc phải mất theo, và không tự mở lại sau khi thử lại.
-  if (isDenied && isSourceOpen) {
+  const [modal, setModal] = useState<EmailModal | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [pending, setPending] = useState<EmailAction | null>(null);
+  /**
+   * Máy chủ đã báo bản đang hiện là cũ. Khóa ba nút tới khi có bản GET mới. Rời trang lúc chưa tải
+   * lại được rồi quay lại thì cache vẫn là bản cũ đó, nên lấy lại từ cache.
+   */
+  const [needsFreshEmail, setNeedsFreshEmail] = useState(
+    () => queryClient.getQueryState(detailKey)?.isInvalidated === true,
+  );
+  if (needsFreshEmail && latest.status === 'ready') {
+    setNeedsFreshEmail(false);
+  }
+  // Thư vừa ra khỏi phạm vi: thư gốc, hộp và nháp phải mất theo, và không tự mở lại sau khi thử lại.
+  if (isDenied && (isSourceOpen || modal !== null || notice !== null)) {
     setIsSourceOpen(false);
+    setModal(null);
+    setNotice(null);
   }
   useEffect(() => {
     if (isDenied) {
@@ -78,14 +152,162 @@ function EmailDetail({ emailId }: { emailId: number }) {
     }
   }, [isDenied, queryClient, userId, emailId]);
 
+  const mountedRef = useRef(true);
+  const submittingRef = useRef(false);
+  const openSeqRef = useRef(0);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const isLocked =
+    pending !== null ||
+    syncState.phase !== 'idle' ||
+    needsFreshEmail ||
+    modal?.hasConflict === true;
+
+  const openModal = (kind: EmailModal['kind'], base: EmailDetailDto) => {
+    openSeqRef.current += 1;
+    setNotice(null);
+    setModal({ kind, openSeq: openSeqRef.current, base, hasConflict: false, error: null });
+  };
+  const closeModal = () => {
+    if (!submittingRef.current) {
+      setModal(null);
+    }
+  };
+
+  const handleError = (error: unknown) => {
+    if (isDeniedError(error)) {
+      setHidden({ error });
+      return;
+    }
+    const isOutdated = isOutdatedMailError(error);
+    if (isOutdated) {
+      setNeedsFreshEmail(true);
+    }
+    if (modal === null || (isOutdated && !isStaleVersionError(error))) {
+      setModal(null);
+      setNotice({ kind: 'error', error });
+    } else {
+      const patch = isStaleVersionError(error) ? { hasConflict: true } : { error };
+      setModal((prev) => (prev === null ? prev : { ...prev, ...patch }));
+    }
+  };
+
+  /**
+   * Phần chung của ba lệnh. Hộp không đóng được khi đang gửi và đổi thư thì cả cây bị dựng lại, nên
+   * kết quả còn dùng được khi trang chưa bị gỡ và phiên chưa đổi.
+   */
+  const run = async (
+    action: EmailAction,
+    send: (expectedScope: number) => Promise<ScopedWriteResult<EmailActionResultDto>>,
+    noticeOf: (saved: EmailDetailDto) => Notice,
+  ): Promise<void> => {
+    const expectedScope = scopeGenAtRender;
+    // Bị từ chối thì cache mất ngay, còn nút và hộp chỉ mất ở lần dựng sau.
+    if (submittingRef.current || queryClient.getQueryData(detailKey) === undefined) {
+      return;
+    }
+    submittingRef.current = true;
+    setPending(action);
+    setNotice(null);
+    setModal((prev) => (prev === null ? prev : { ...prev, error: null }));
+    try {
+      const result = await send(expectedScope);
+      if (result.status === 'succeeded' && result.data.email === null) {
+        // Không còn chi tiết để tải lại, nên phải tự mở khóa.
+        actions.acknowledgeReload(expectedScope);
+      }
+      if (!mountedRef.current || deps.getScopeGeneration() !== expectedScope) {
+        return;
+      }
+      if (result.status === 'succeeded') {
+        setModal(null);
+        if (result.data.email === null) {
+          announceLeftScope({ userId, scope: expectedScope });
+          returnToList();
+        } else {
+          setNotice(noticeOf(result.data.email));
+        }
+      } else if (result.status === 'error') {
+        handleError(result.error);
+      }
+    } finally {
+      submittingRef.current = false;
+      if (mountedRef.current) {
+        setPending(null);
+      }
+    }
+  };
+
+  const saveManual = (input: UpdateEmailManualInput) =>
+    void run(
+      'EDIT',
+      (expectedScope) => actions.updateManual({ input, expectedScope }),
+      () => ({ kind: 'saved' }),
+    );
+  const ignore = (input: IgnoreEmailInput) =>
+    void run(
+      'IGNORE',
+      (expectedScope) => actions.ignore({ input, expectedScope }),
+      () => ({ kind: 'ignored' }),
+    );
+  const reprocess = () =>
+    void run(
+      'REPROCESS',
+      async (expectedScope) => {
+        const result = await actions.reprocess({ expectedScope });
+        if (result.status === 'error' && hasStatus(result.error, 503)) {
+          // Lần chạy hỏng vẫn có thể đổi lỗi gần nhất. Chỉ tải lại, không đánh dấu cũ, để nút còn bấm được.
+          void emailQuery.refetch();
+        }
+        return result;
+      },
+      ({ state, reason }) => ({ kind: 'reprocessed', state, reason }),
+    );
+
+  const handleLoadLatest = (record: EmailDetailDto) => {
+    if (modal !== null && !record.allowed_actions.includes(modal.kind)) {
+      setModal(null);
+      setNotice({ kind: 'handledElsewhere' });
+      return;
+    }
+    setModal((prev) =>
+      prev === null ? prev : { ...prev, base: record, hasConflict: false, error: null },
+    );
+  };
+
+  const retry = () => {
+    denied.retry();
+    if (hidden !== null) {
+      // Bật lại truy vấn là đủ để tải lại, vì cache đã bị xóa.
+      setHidden(null);
+    } else {
+      source.retry();
+    }
+  };
+
   // Chỉ thay cả trang khi chưa có dữ liệu lần nào. Có rồi thì lỗi nền chỉ thêm dải báo.
   if (email === undefined) {
-    return source.isFailed ? (
-      <ErrorState error={denied.deniedError ?? emailQuery.error} onRetry={source.retry} />
+    const error = denied.deniedError ?? hidden?.error ?? (isDenied ? null : emailQuery.error);
+    return error !== null ? (
+      <ErrorState error={error} onRetry={retry} />
     ) : (
       <LoadingState rows={6} />
     );
   }
+
+  const modalProps = {
+    isSubmitting: pending !== null,
+    isLocked,
+    conflict: modal?.hasConflict ? latest : null,
+    onLoadLatest: handleLoadLatest,
+    onClose: closeModal,
+  };
+  const canReload = needsReload || (needsFreshEmail && latest.status === 'failed');
 
   const dash = t('mailbox:emptyValue');
   const { parsed, equipment, manual, ignored, auth_result: auth } = email;
@@ -107,7 +329,31 @@ function EmailDetail({ emailId }: { emailId: number }) {
         <EmailStateBadge state={email.state} />
       </Group>
 
-      {source.isFailed ? (
+      <EmailActionBar
+        allowed={email.allowed_actions}
+        isLocked={isLocked}
+        running={pending}
+        onAction={(action) => (action === 'REPROCESS' ? reprocess() : openModal(action, email))}
+      />
+
+      {notice !== null ? <EmailNotice notice={notice} onDismiss={() => setNotice(null)} /> : null}
+      {canReload ? (
+        <AdminAlert
+          variant="warning"
+          action={
+            <Button
+              type="button"
+              variant="default"
+              className="vpm-touch-control"
+              onClick={source.retry}
+            >
+              {t('customers:sync.reload')}
+            </Button>
+          }
+        >
+          {t('mailbox:actions.notice.reloadFailed')}
+        </AdminAlert>
+      ) : source.isFailed ? (
         <AdminAlert
           variant="danger"
           action={
@@ -243,8 +489,91 @@ function EmailDetail({ emailId }: { emailId: number }) {
           </Text>
         )}
       </EquipmentPanelCard>
+
+      {modal?.kind === 'EDIT' ? (
+        <EmailManualModal
+          key={modal.openSeq}
+          base={modal.base}
+          error={modal.error}
+          {...modalProps}
+          onSubmit={saveManual}
+        />
+      ) : null}
+      {modal?.kind === 'IGNORE' ? (
+        <EmailIgnoreModal
+          key={modal.openSeq}
+          base={modal.base}
+          error={modal.error}
+          {...modalProps}
+          onSubmit={ignore}
+        />
+      ) : null}
     </Stack>
   );
+}
+
+function EmailNotice({ notice, onDismiss }: { notice: Notice; onDismiss: () => void }) {
+  const { t } = useTranslation(['mailbox', 'common', 'errors']);
+  const { variant, text } = noticeView(t, notice);
+  return (
+    <AdminAlert
+      variant={variant}
+      action={
+        <ActionIcon
+          type="button"
+          variant="subtle"
+          color="gray"
+          className="vpm-touch-control"
+          aria-label={t('common:close')}
+          onClick={onDismiss}
+        >
+          <IconX size={16} aria-hidden="true" />
+        </ActionIcon>
+      }
+    >
+      {text}
+    </AdminAlert>
+  );
+}
+
+function noticeView(t: TFunction, notice: Notice): { variant: AdminAlertVariant; text: string } {
+  switch (notice.kind) {
+    case 'saved':
+    case 'ignored':
+      return { variant: 'success', text: t(`mailbox:actions.notice.${notice.kind}`) };
+    case 'handledElsewhere':
+      return { variant: 'warning', text: t('mailbox:actions.notice.handledElsewhere') };
+    case 'error':
+      return { variant: 'danger', text: translateApiError(t, notice.error) };
+    case 'reprocessed':
+      return reprocessedView(t, notice);
+  }
+}
+
+/** Chạy lại xong không có nghĩa là thư đã xử lý được: phải theo trạng thái máy chủ trả. */
+function reprocessedView(
+  t: TFunction,
+  { state, reason }: { state: string; reason: string | null },
+): { variant: AdminAlertVariant; text: string } {
+  const text = (key: string) => t(`mailbox:actions.notice.reprocessed.${key}`);
+  const withReason = (key: string) =>
+    reason === null
+      ? `${text(key)}.`
+      : t('mailbox:actions.notice.withReason', {
+          text: text(key),
+          reason: codeLabel(t, 'reasons', reason),
+        });
+  switch (state) {
+    case 'DA_PHAN_TICH':
+      return { variant: 'success', text: `${text(state)}.` };
+    case 'HANG_DOI_TAY':
+    case 'BO_QUA':
+      return { variant: 'warning', text: withReason(state) };
+    case 'MOI':
+      return { variant: 'warning', text: `${text(state)}.` };
+    default:
+      return { variant: 'warning', text: `${text('other')}.` };
+  }
 }
 
 /** Vì sao chưa có kết quả đọc. */
