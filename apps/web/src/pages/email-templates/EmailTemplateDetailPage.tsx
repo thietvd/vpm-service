@@ -87,12 +87,22 @@ interface PageState {
   notice: Notice | null;
   /** Mẫu vừa bật lại từ `OFF`: gợi ý chạy lại thư nhận trong lúc tắt. */
   suggestsReprocess: boolean;
-  /** Máy chủ vừa báo mẫu đang hiện đã cũ (409, hoặc mẫu đã tắt): chờ GET kế tiếp xong mới gửi lại. */
+  /**
+   * Máy chủ vừa báo mẫu đang hiện đã cũ (409, hoặc mẫu đã tắt). Khóa cả trang, chỉ bỏ cùng lúc với
+   * việc áp bản GET mới vào biểu mẫu. Chỉ bật khi biểu mẫu sạch nên không mất nháp.
+   */
   needsFreshTemplate: boolean;
 }
 
 type PageStatus =
-  'loading' | 'load_failed' | 'clean' | 'dirty' | 'writing' | 'conflict' | 'awaiting_reload';
+  | 'loading'
+  | 'load_failed'
+  | 'clean'
+  | 'dirty'
+  | 'writing'
+  | 'conflict'
+  | 'awaiting_reload'
+  | 'verifying';
 
 type Command = 'save' | CommandModal;
 
@@ -117,7 +127,7 @@ function openModal(state: PageState, kind: CommandModal, template: EmailTemplate
     openSeq,
     modal:
       kind === 'mode'
-        ? { kind, openSeq, base: template, hasConflict: state.needsFreshTemplate, error: null }
+        ? { kind, openSeq, base: template, hasConflict: false, error: null }
         : { kind, openSeq, error: null },
   };
 }
@@ -170,7 +180,7 @@ function EmailTemplateDetail({ templateId }: { templateId: number }) {
   });
 
   const owner = hashKey([scopeGenAtRender, ...templateKey]);
-  const [storedState, setState] = useState<PageState>({
+  const [storedState, setState] = useState<PageState>(() => ({
     draftSeq: 0,
     openSeq: 0,
     owner,
@@ -180,15 +190,16 @@ function EmailTemplateDetail({ templateId }: { templateId: number }) {
     modal: null,
     notice: null,
     suggestsReprocess: false,
-    needsFreshTemplate: false,
-  });
+    // Rời trang lúc chưa tải lại được rồi quay lại: cache vẫn là bản đã biết là cũ.
+    needsFreshTemplate: queryClient.getQueryState(templateKey)?.isInvalidated === true,
+  }));
   /** Lệnh đang chạy từ lần dựng này của màn. */
   const [pending, setPending] = useState<Command | null>(null);
 
   const isAwaitingReload = syncState.phase === 'awaiting_reload';
   const isWriting = pending !== null || (syncState.phase !== 'idle' && !isAwaitingReload);
 
-  const statusOf = ({ form, hasConflict }: PageState): PageStatus => {
+  const statusOf = ({ form, hasConflict, needsFreshTemplate }: PageState): PageStatus => {
     if (form === null) {
       const isLoading =
         !isDenied &&
@@ -199,6 +210,7 @@ function EmailTemplateDetail({ templateId }: { templateId: number }) {
     if (isWriting) return 'writing';
     if (hasConflict) return 'conflict';
     if (isAwaitingReload) return 'awaiting_reload';
+    if (needsFreshTemplate) return 'verifying';
     return isTemplateDirty(form.draft, form.base) ? 'dirty' : 'clean';
   };
 
@@ -216,9 +228,6 @@ function EmailTemplateDetail({ templateId }: { templateId: number }) {
       suggestsReprocess: false,
       needsFreshTemplate: false,
     };
-  }
-  if (state.needsFreshTemplate && latest.status === 'ready') {
-    state = { ...state, needsFreshTemplate: false };
   }
   const { data } = source;
   const load = readLoad(queryClient, templateKey);
@@ -239,6 +248,16 @@ function EmailTemplateDetail({ templateId }: { templateId: number }) {
         state = { ...state, form: { ...state.form, seen: load, newer } };
       }
     }
+  }
+  // Mở khóa và áp bản mới trong cùng một lượt. Bản giống hệt giữ nguyên tham chiếu nhưng vẫn phải mở.
+  if (state.form !== null && latest.status === 'ready' && statusOf(state) === 'verifying') {
+    const fresh = latest.record;
+    state = {
+      ...(fresh === state.form.base
+        ? markSeen(state, load)
+        : withForm(state, loadedForm(fresh, load))),
+      needsFreshTemplate: false,
+    };
   }
   // Nháp vừa hết thay đổi (bỏ, hoặc tự gõ lại như cũ) mà GET nền đã có bản mới hơn thì theo bản mới.
   if (state.form !== null && state.form.newer !== null && statusOf(state) === 'clean') {
@@ -389,7 +408,7 @@ function EmailTemplateDetail({ templateId }: { templateId: number }) {
   const reloadTemplate = () =>
     void queryClient.invalidateQueries({ queryKey: templateKey, exact: true });
 
-  /** Tải lại và khóa hai hộp lệnh tới khi có bản mới, kể cả khi đóng hộp rồi mở lại. */
+  /** Tải lại và khóa cả trang tới khi có bản mới, kể cả khi đã đóng hộp. */
   const requireFreshTemplate = () => {
     reloadTemplate();
     setState((prev) => ({ ...prev, needsFreshTemplate: true }));
@@ -481,8 +500,7 @@ function EmailTemplateDetail({ templateId }: { templateId: number }) {
     );
 
   const handleReprocess = (openSeq: number, input: ReprocessEmailsInput) => {
-    const { state: active, status: activeStatus } = activeRef.current;
-    if (activeStatus !== 'clean' || active.needsFreshTemplate || submittingRef.current) {
+    if (activeRef.current.status !== 'clean' || submittingRef.current) {
       return;
     }
     patchModal(openSeq, { error: null });
@@ -669,6 +687,16 @@ function EmailTemplateDetail({ templateId }: { templateId: number }) {
       {canEdit && templateQuery.isError ? (
         <AdminAlert variant="danger" action={reloadAction}>
           {translateApiError(t, templateQuery.error)}
+        </AdminAlert>
+      ) : null}
+      {status === 'verifying' && latest.status === 'loading' ? (
+        <AdminAlert variant="warning" role="status">
+          {t('mailbox:templates.reprocess.checking')}
+        </AdminAlert>
+      ) : null}
+      {status === 'verifying' && latest.status === 'failed' ? (
+        <AdminAlert variant="danger" action={reloadAction}>
+          {t('mailbox:templates.reprocess.checkFailed')}
         </AdminAlert>
       ) : null}
       {state.suggestsReprocess && currentMode !== 'OFF' ? (

@@ -23,7 +23,7 @@ export interface ReprocessModalProps {
   isOff: boolean;
   isSubmitting: boolean;
   submitDisabled: boolean;
-  /** Khác `null` khi phải đợi tải lại mẫu mới biết chế độ hiện hành. */
+  /** Khác `null` khi phải đợi tải lại mẫu mới biết chế độ hiện hành. Chỉ để báo, trang tự khóa nút. */
   awaiting: { status: LatestRecord<unknown>['status']; reload: () => void } | null;
   error: unknown;
   /** Người dùng quay lại sửa ngày: lỗi của lần gửi trước không còn đúng. */
@@ -151,7 +151,7 @@ export function ReprocessModal({
       isSubmitting={isSubmitting}
       submitLabel={t(`mailbox:templates.reprocess.${isConfirming ? 'confirm' : 'submit'}`)}
       cancelLabel={t('customers:sync.cancel')}
-      submitDisabled={submitDisabled || awaiting !== null || isOff || (isConfirming && !isArmed)}
+      submitDisabled={submitDisabled || isOff || (isConfirming && !isArmed)}
       generalError={errorText}
       notice={renderNotice()}
       onClose={onClose}
