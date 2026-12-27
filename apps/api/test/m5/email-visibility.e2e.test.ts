@@ -1,14 +1,16 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { AuditLogDto, Page } from '@vpm/shared';
 import { asc, eq } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { expectExactIdSet } from '../../../web/e2e/helpers-core.js';
+import { expectExactIdSet, expectSafe } from '../../../web/e2e/helpers-core.js';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
+import { equipment } from '../../src/modules/m3-equipment/schema.js';
 import { EmailVisibilityService } from '../../src/modules/m5-tickets/email/email-visibility.service.js';
 import { emailMessages } from '../../src/modules/m5-tickets/email/schema.js';
 import { insertVisibilityMails, type VisibilityMails } from '../helpers/email-visibility-mails.js';
-import { createAndLoginUser, type LoggedInTestUser } from '../helpers/rbac.js';
+import { createAndLoginUser, insertTestCustomer, type LoggedInTestUser } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { awaitSensitiveRequest, createCustomRole } from '../helpers/writer-verification.js';
 
@@ -111,6 +113,8 @@ describe('Who may see a mail (#228)', { timeout: 60_000 }, () => {
         );
       };
       await addViewer('coord-a', 'COORD', { stationIds: [stations.A] });
+      await addViewer('coord-b', 'COORD', { stationIds: [stations.B] });
+      await addViewer('admin', 'ADMIN', { all_stations: true });
       await addViewer('coord-none', 'COORD', { stationIds: [] });
       await addViewer('coord-all', 'COORD', { all_stations: true });
       await addViewer('auditor-all', 'MAILLESS_AUDITOR', { all_stations: true });
@@ -193,6 +197,105 @@ describe('Who may see a mail (#228)', { timeout: 60_000 }, () => {
         page.items.map(({ id }) => id),
         idsOf(['mail-unmatched']),
         'T01-08 coord-a, first page',
+      );
+    });
+
+    describe('the device chosen by hand', () => {
+      const HIDDEN = '***';
+      const NOT_A_DEVICE = ['A1', '99999999999999999999'] as const;
+      let a: string;
+      let b: string;
+      let deleted: string;
+
+      // On the mail that everybody sees. The oldest row comes first.
+      beforeAll(async () => {
+        const { db } = testApp;
+        a = String(devices.A1);
+        b = String(devices.B);
+        const customer = await insertTestCustomer(db, { name: 'Deleted Device Bank' });
+        const [device] = await db
+          .insert(equipment)
+          .values({
+            serial_no: 'VISIBILITY-DELETED',
+            equipment_type: 'I60XL',
+            customer_id: customer.id,
+            station_id: stations.B,
+          })
+          .returning({ id: equipment.id });
+        await db.delete(equipment).where(eq(equipment.id, device!.id));
+        deleted = String(device!.id);
+        const rows: [field: string, old_value: string | null, new_value: string | null][] = [
+          ['manual_equipment_id', null, a],
+          ['manual_equipment_id', a, b],
+          ['manual_equipment_id', b, null],
+          ['manual_equipment_id', ...NOT_A_DEVICE],
+          ['reference_no', a, b],
+          ['manual_equipment_id', deleted, null],
+        ];
+        await db.insert(auditLog).values(
+          rows.map(([field, old_value, new_value], index) => ({
+            entity: 'email_message',
+            entity_id: String(mailIds.get(3)),
+            field,
+            old_value,
+            new_value,
+            user_id: null,
+            at: new Date(`2026-12-17T0${index}:00:00Z`),
+            source: 'WEB' as const,
+          })),
+        );
+      });
+
+      type Values = (string | null)[];
+      const expectValues = async (viewer: string, wanted: Values[]) => {
+        const page = await auditOf(viewer, 'entity=email_message', '2026-12-17');
+        expect(page.total).toBe(wanted.length);
+        const values = page.items.map((row) => [row.old_value, row.new_value]).reverse();
+        expectSafe(isDeepStrictEqual(values, wanted), 'the values of the audit rows are different');
+      };
+
+      it.each<[viewer: string, chosen: () => Values[]]>([
+        [
+          'coord-b',
+          () => [
+            [null, HIDDEN],
+            [HIDDEN, b],
+            [b, null],
+          ],
+        ],
+        [
+          'coord-a',
+          () => [
+            [null, a],
+            [a, HIDDEN],
+            [HIDDEN, null],
+          ],
+        ],
+        [
+          'coord-none',
+          () => [
+            [null, HIDDEN],
+            [HIDDEN, HIDDEN],
+            [HIDDEN, null],
+          ],
+        ],
+      ])('%s: hidden on its own side when it is at no station of the reader', (viewer, chosen) =>
+        expectValues(viewer, [...chosen(), [HIDDEN, HIDDEN], [a, b], [HIDDEN, null]]),
+      );
+
+      it.each(['coord-all', 'admin'])('%s sees every station, so every value', (viewer) =>
+        expectValues(viewer, [
+          [null, a],
+          [a, b],
+          [b, null],
+          [...NOT_A_DEVICE],
+          [a, b],
+          [deleted, null],
+        ]),
+      );
+
+      it.each(['auditor-a', 'auditor-all'])('%s may not handle mails: no row', (viewer) =>
+        expectValues(viewer, []),
       );
     });
 

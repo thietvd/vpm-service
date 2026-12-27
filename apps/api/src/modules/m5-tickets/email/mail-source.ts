@@ -13,6 +13,9 @@ export interface MailSource {
   list(): AsyncIterable<SourceMail>;
 }
 
+/** The largest stored file that is read back: the store decrypts all of it, in memory. */
+export const MAX_EML_BYTES = 50_000_000;
+
 /** A forged `Date` can name a year that the ISO text sent to PostgreSQL cannot express. */
 export function storableDate(value: Date | null): Date | null {
   const year = value?.getUTCFullYear() ?? 0;

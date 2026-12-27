@@ -207,7 +207,7 @@ export class EmailIngestService {
     );
 
     // Everything read above may have changed during the download. Only this transaction decides.
-    return this.db.transaction(async (tx) => {
+    const result = await this.db.transaction(async (tx): Promise<IngestResult> => {
       await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId]);
       const settled = await this.settleWithoutStoring(mail.sourceId, customerId, messageId, tx);
       if (settled) {
@@ -238,6 +238,12 @@ export class EmailIngestService {
       }
       return { outcome: 'DA_LUU', emailId: id };
     });
+    if (hasAttachment === null && ['DA_LUU', 'BO_QUA'].includes(result.outcome)) {
+      this.logger.warn(
+        `Email stored but not readable (email_message.id=${result.emailId}, code=EML_READ_FAILED)`,
+      );
+    }
+    return result;
   }
 
   /** `settled` is false only for a failed message whose `.eml` was never stored. */

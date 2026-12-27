@@ -191,6 +191,21 @@ export class AuditController {
           );
         }
 
+        // Each value on its own: a mail may go from a device the reader sees to one they do not.
+        for (const [clauses, value] of [
+          [oldMaskClauses, auditLog.old_value],
+          [newMaskClauses, auditLog.new_value],
+        ] as const) {
+          const clause = this.emailVisibilityService.buildAuditMaskCondition(callerScope, {
+            entity: auditLog.entity,
+            field: auditLog.field,
+            value,
+          });
+          if (clause !== undefined) {
+            clauses.push(clause);
+          }
+        }
+
         const oldMaskCondition =
           oldMaskClauses.length > 0 ? sql.join(oldMaskClauses, sql` OR `) : null;
         const newMaskCondition =

@@ -33,14 +33,13 @@ import { CustomersService } from '../../m2-customers/customers.service.js';
 import { EquipmentScopeService } from '../../m3-equipment/equipment-scope.service.js';
 import { EmailTemplateService } from './email-template.service.js';
 import { EmailVisibilityService } from './email-visibility.service.js';
+import { MAX_EML_BYTES } from './mail-source.js';
 import { emailMessages, type EmailMessageRow, type EmailTemplateRow } from './schema.js';
 
 const m = emailMessages;
 /** The first assignment of the incident. Every query joins it, because it can decide the device. */
 const h = alias(emailMessages, 'h');
 
-/** Only the first part of a file is shown, but the store decrypts all of it. */
-const MAX_SOURCE_BYTES = 50_000_000;
 /** A file is held in memory several times over while it is read, decrypted and parsed. */
 const SOURCE_LIMITS: SlotLimits = { running: 2, waiting: 20, perKey: 3, waitMs: 15_000 };
 
@@ -63,7 +62,10 @@ function searchCondition(q: string | undefined): SQL | undefined {
   );
 }
 
-function allowedActions(mail: EmailMessageRow, template: EmailTemplateRow | null): EmailAction[] {
+export function allowedActions(
+  mail: EmailMessageRow,
+  template: EmailTemplateRow | null,
+): EmailAction[] {
   const waitsForPerson = mail.state === 'HANG_DOI_TAY' && mail.customer_id !== null;
   const allowed: Record<EmailAction, boolean> = {
     EDIT: waitsForPerson,
@@ -208,7 +210,7 @@ export class EmailQueryService {
     // Outside the transaction: a connection must not wait for the file store.
     let body: Awaited<ReturnType<typeof readEmlBody>>;
     try {
-      body = await readEmlBody(await this.emlStore.get(emlPath, { maxBytes: MAX_SOURCE_BYTES }));
+      body = await readEmlBody(await this.emlStore.get(emlPath, { maxBytes: MAX_EML_BYTES }));
     } catch {
       // The original error may hold the path or the mail.
       throw this.sourceUnavailable(id);
@@ -309,7 +311,8 @@ export class EmailQueryService {
     return mail.template_id === null ? null : this.templates.getById(mail.template_id, tx);
   }
 
-  private async inReadTx<T>(
+  /** Runs with the rights and the scope as they are now; 403 without `email.handle`. */
+  async inReadTx<T>(
     caller: WriteCaller,
     run: (tx: Db, scope: UserScope) => Promise<T>,
   ): Promise<T> {

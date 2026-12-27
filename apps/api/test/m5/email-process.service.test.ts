@@ -22,6 +22,7 @@ import { slaLevels } from '../../src/modules/m4-sla-config/schema.js';
 import { EmailIngestService } from '../../src/modules/m5-tickets/email/email-ingest.service.js';
 import { EmailProcessService } from '../../src/modules/m5-tickets/email/email-process.service.js';
 import { EmailTemplateService } from '../../src/modules/m5-tickets/email/email-template.service.js';
+import { MAX_EML_BYTES } from '../../src/modules/m5-tickets/email/mail-source.js';
 import {
   emailMessages,
   emailTemplates,
@@ -763,11 +764,58 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
   it('#240: a mail with too many parts goes to a person', async () => {
     const id = await add('m1', { body: TOO_MANY_PARTS });
     expect(await errorCodeOf(() => processor.process(id))).toBe('EML_READ_FAILED');
+    let row = await rowOf(id);
+    expect([row.state, row.retry_count]).toEqual(['MOI', 1]);
     await markExhausted(id);
-    const row = await rowOf(id);
+    row = await rowOf(id);
     expect([row.state, row.reason]).toEqual(['HANG_DOI_TAY', 'LOI_HE_THONG']);
     expect(row.last_error).toBe('EML_READ_FAILED');
   });
+
+  it('a file over the size limit is a file that cannot be read', async () => {
+    const id = await add('m1');
+    const file = store.stored.get((await rowOf(id)).eml_path!)!;
+    // Only says that it is large.
+    Object.defineProperty(file, 'byteLength', { value: MAX_EML_BYTES + 1 });
+    expect(await errorCodeOf(() => processor.process(id))).toBe('EML_READ_FAILED');
+    const row = await rowOf(id);
+    expect([row.state, row.retry_count, row.last_error]).toEqual(['MOI', 1, 'EML_READ_FAILED']);
+  });
+
+  /** The same mail with a file attached. */
+  const withAttachment = (raw: Buffer): Buffer => {
+    const type = 'Content-Type: text/html; charset=utf-8\r\n\r\n';
+    const [headers, html] = raw.toString('utf8').split(type);
+    const parts = [
+      `${type}${html}`,
+      'Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=a.pdf\r\n\r\nfile',
+    ];
+    return Buffer.from(
+      `${headers}Content-Type: multipart/mixed; boundary=b\r\n\r\n` +
+        `${parts.map((part) => `--b\r\n${part}\r\n`).join('')}--b--\r\n`,
+    );
+  };
+
+  it.each([
+    ['analysed', {}, 'DA_PHAN_TICH', false],
+    ['analysed, with a file', {}, 'DA_PHAN_TICH', true],
+    ['skipped by the filter', { subject: 'Re: KPSC' }, 'BO_QUA', false],
+    ['skipped by the filter, with a file', { subject: 'Re: KPSC' }, 'BO_QUA', true],
+  ])(
+    'a mail that could not be read at first gets has_attachment: %s',
+    async (_name, opts, state, hasFile) => {
+      await addDevice();
+      const id = await add('m1', { body: TOO_MANY_PARTS });
+      const { eml_path: key, has_attachment: before } = await rowOf(id);
+      expect(before).toBe(null);
+      // The same file, now readable.
+      const raw = await tmsMailOf('gm-m1', opts).fetchRaw();
+      store.stored.set(key!, hasFile ? withAttachment(raw) : raw);
+      await processMail(id);
+      const row = await rowOf(id);
+      expect([row.state, row.has_attachment]).toEqual([state, hasFile]);
+    },
+  );
 
   it('T08-14: markExhausted keeps a mail that has a result', async () => {
     await addDevice();
