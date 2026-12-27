@@ -17,6 +17,7 @@ import type { Db } from '../../src/db/client.js';
 import { acquireAdvisoryXactLock, ADVISORY_LOCKS } from '../../src/db/pg-utils.js';
 import { userRoles, userStations } from '../../src/modules/m1-platform/schema.js';
 import { equipment } from '../../src/modules/m3-equipment/schema.js';
+import { EmailChainService } from '../../src/modules/m5-tickets/email/email-chain.service.js';
 import { EmailIngestService } from '../../src/modules/m5-tickets/email/email-ingest.service.js';
 import { EmailProcessService } from '../../src/modules/m5-tickets/email/email-process.service.js';
 import { EmailQueryService } from '../../src/modules/m5-tickets/email/email-query.service.js';
@@ -56,8 +57,10 @@ import {
   capturePerTxSql,
   expectWriterVerificationSql,
   getAuditRowsAfter,
+  getBackendPid,
   getMaxAuditId,
   HAS_POSTGRES,
+  waitForRowLockWaiter,
 } from '../helpers/writer-verification.js';
 
 const SYSTEM: AuditActor = { userId: null, source: 'SYSTEM' };
@@ -89,7 +92,8 @@ function answerOf({ status, body }: ApiResult): string {
   if (status < 400) {
     return String(status);
   }
-  const { code, details } = (body ?? {}) as { code?: string; details?: Record<string, unknown> };
+  const error = (body ?? {}) as { code?: string; details?: Record<string, unknown> | null };
+  const { code, details } = error;
   const known = {
     field: KNOWN.fields.find((name) => name === details?.['field']),
     reason: KNOWN.reasons.find((name) => name === details?.['reason']),
@@ -100,11 +104,15 @@ function answerOf({ status, body }: ApiResult): string {
   const shown = Object.entries(known).flatMap(([key, value]) =>
     value === undefined ? [] : [`${key}=${value}`],
   );
+  const isComplete = Object.hasOwn(error, 'details')
+    ? shown.length > 0 && Object.keys(details!).length === shown.length
+    : true;
   return [
     status,
     KNOWN.codes.find((name) => name === code) ?? '(unknown code)',
     ...shown,
-    ...(Object.keys(details ?? {}).length === shown.length ? [] : ['(other details)']),
+    // `{}` and null as well: an answer without details must not have the key.
+    ...(isComplete ? [] : ['(other details)']),
   ].join(' ');
 }
 
@@ -121,6 +129,7 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
   /** The one that the API uses. */
   let processor: EmailProcessService;
   let query: EmailQueryService;
+  let chain: EmailChainService;
   let templateId: number;
   let customerId: number;
   let otherCustomerId: number;
@@ -144,6 +153,7 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
     templates = mailModule.get(EmailTemplateService);
     processor = testApp.app.get(EmailProcessService, { strict: false });
     query = testApp.app.get(EmailQueryService, { strict: false });
+    chain = testApp.app.get(EmailChainService, { strict: false });
     customerId = (await insertTestCustomer(db, { name: 'Action Bank' })).id;
     otherCustomerId = (await insertTestCustomer(db, { name: 'Other Bank' })).id;
     stationA = (await insertTestStation(db, { name: 'Action A' })).id;
@@ -203,9 +213,17 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
     call(session, 'put', `${id}/manual`, { base_version: version, ...NOTHING, ...change });
   const ignore = (id: number, version = 1, session: ApiSession = coord) =>
     call(session, 'post', `${id}/ignore`, { base_version: version, note: TYPED_NOTE });
-  const reprocess = (id: number, session: ApiSession = coord) =>
-    call(session, 'post', `${id}/reprocess`);
+  const reprocess = (id: number, session: ApiSession = coord, body?: Record<string, unknown>) =>
+    call(session, 'post', `${id}/reprocess`, body);
   const emailOf = (res: ApiResult) => (res.body as EmailActionResultDto).email;
+  /** Ids in the list of handled mails, then in the list of mails that wait. */
+  const queues = async () => {
+    const idsOf = async (path: string) =>
+      ((await call(coord, 'get', path)).body as { items: EmailDetailDto[] }).items.map(
+        (mail) => mail.id,
+      );
+    return [await idsOf('queue?handled=true'), await idsOf('queue')];
+  };
 
   const addDevice = async (values: Partial<typeof equipment.$inferInsert> = {}) => {
     serial += 1;
@@ -248,6 +266,13 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
     expect(await resultOf(id)).toEqual(['HANG_DOI_TAY', NOT_FOUND_DEVICE, 'TAO_MOI', id]);
     return id;
   };
+  /** A mail that waits although its device, at station A, is known. */
+  const addMatched = async () => {
+    const deviceId = await addDevice();
+    const id = await addAndProcess('matched');
+    await setMail(id, { state: 'HANG_DOI_TAY', reason: 'LOAI_LOI_CAN_DUYET' });
+    return { id, deviceId };
+  };
 
   const setMail = (id: number, values: Partial<EmailMessageRow>, tx: Db = db) =>
     awaitSensitiveDb(
@@ -262,6 +287,16 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
   const resultOf = async (id: number) => {
     const row = await rowOf(id);
     return [row.state, row.reason, row.lifecycle, row.head_email_id];
+  };
+  const expectNoCorrection = async (id: number) => {
+    const row = await rowOf(id);
+    const columns = [
+      'manual_equipment_id',
+      'manual_edit',
+      'manual_edited_by',
+      'manual_edited_at',
+    ] as const;
+    expect(columns.filter((column) => row[column] !== null)).toEqual([]);
   };
 
   /** Everything the API may change. Two equal results mean that nothing was written. */
@@ -362,19 +397,15 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
       const before = await capture();
       await expectCurrentDetail(await updateManual(id, content, 2), id);
       await expectNothingWritten(before);
+      expect(await queues()).toEqual([[id], []]);
 
       const cleared = await updateManual(id, {}, 2);
       await expectCurrentDetail(cleared, id);
+      await expectNoCorrection(id);
       const row = await rowOf(id);
-      const columns = [
-        'manual_equipment_id',
-        'manual_edit',
-        'manual_edited_by',
-        'manual_edited_at',
-      ] as const;
-      expect(columns.filter((column) => row[column] !== null)).toEqual([]);
       expect([row.version, row.state]).toEqual([3, 'HANG_DOI_TAY']);
       expect(emailOf(cleared)?.has_manual_edit).toBe(false);
+      expect(await queues()).toEqual([[], [id]]);
     });
 
     it('T03-03: the same content from another person writes nothing', async () => {
@@ -436,11 +467,7 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
         isDeepStrictEqual((await rowOf(id)).manual_edit, { v: 1, ...NO_VALUES }),
         'every key must be stored',
       );
-      const handled = await call(coord, 'get', 'queue?handled=true');
-      const waiting = await call(coord, 'get', 'queue');
-      const idsOf = ({ body }: ApiResult) =>
-        (body as { items: EmailDetailDto[] }).items.map((mail) => mail.id);
-      expect([idsOf(handled), idsOf(waiting)]).toEqual([[id], []]);
+      expect(await queues()).toEqual([[id], []]);
     });
 
     it('T03-20: the same instant in another time zone is the same content', async () => {
@@ -461,12 +488,8 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
       await setMail(id, { equipment_id: own, reason: 'LOAI_LOI_CAN_DUYET' });
 
       expectGone(await updateManual(id, {}, 2));
-      const row = await rowOf(id);
-      expect([row.manual_equipment_id, row.manual_edit === null, row.version]).toEqual([
-        null,
-        true,
-        3,
-      ]);
+      await expectNoCorrection(id);
+      expect((await rowOf(id)).version).toBe(3);
       expect(answerOf(await call(coord, 'get', String(id)))).toBe('404 NOT_FOUND');
     });
 
@@ -494,6 +517,8 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
       expect(await resultOf(resent)).toEqual(['DA_PHAN_TICH', null, 'GAN_CHO', first]);
       expect(await resultOf(arrived)).toEqual(['DA_PHAN_TICH', null, 'GAN_CHO', first]);
       expect(answerOf(await updateManual(first, EVERYTHING))).toBe('200');
+      const parsed = (await rowOf(first)).parsed!;
+      await setMail(first, { parsed: { ...parsed, repeat: { repeat: true, same_problem: true } } });
       const before = await rowOf(first);
 
       const res = await ignore(first, 2);
@@ -501,6 +526,7 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
       const after = await rowOf(first);
       const wanted = {
         ...before,
+        parsed: { ...parsed, repeat: { repeat: false, same_problem: null } },
         state: 'BO_QUA',
         reason: 'TU_CHOI_THU_CONG',
         lifecycle: null,
@@ -539,11 +565,11 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
         receivedAt: at('11:00'),
         start: '09-Dec-2026 10:00:00',
       });
-      const isRepeat = async () => (await rowOf(later)).parsed?.repeat.repeat;
-      expect(await isRepeat()).toBe(false);
+      const warningOf = async (id: number) => (await rowOf(id)).parsed?.repeat;
+      expect(await warningOf(later)).toEqual({ repeat: false, same_problem: null });
       expect(answerOf(await ignore(first))).toBe('200');
       expect(await resultOf(resent)).toEqual(['DA_PHAN_TICH', null, 'TAO_MOI', resent]);
-      expect(await isRepeat()).toBe(true);
+      expect(await warningOf(later)).toEqual({ repeat: true, same_problem: true });
     });
 
     // [Hồi quy] T08-21, for a mail that was refused through the API.
@@ -606,7 +632,8 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
         const id = await addWaiting();
         const before = await capture();
         const answers: string[] = [];
-        let shown = '';
+        const bodies: unknown[] = [];
+        const logs: string[] = [];
         for (const state of ['55P03', '22000']) {
           await db.execute(
             sql.raw(`CREATE OR REPLACE FUNCTION force_failure() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -617,19 +644,35 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
               FOR EACH ROW EXECUTE FUNCTION force_failure()`),
           );
           try {
-            shown += await captureOutput(async () => {
+            const output = await captureOutput(async () => {
               const res = await act(id, 1);
               answers.push(answerOf(res));
-              shown += JSON.stringify(res.body);
+              bodies.push(res.body);
             });
+            logs.push(output);
           } finally {
             await db.execute(sql.raw(`DROP TRIGGER force_failure ON "email_message"`));
           }
         }
         expect(answers).toEqual(['429 RATE_LIMITED reason=LOCK_TIMEOUT', '500 INTERNAL_ERROR']);
+        expectSafe(
+          isDeepStrictEqual(bodies[1], {
+            code: 'INTERNAL_ERROR',
+            message: 'Internal server error',
+          }),
+          'the answer 500 must hold nothing else',
+        );
         const typed = [TYPED_NOTE, TYPED.contact_name, TYPED.contact_phone, 'Typed line'];
-        expectSafe(!typed.some((text) => shown.includes(text)), 'the typed text is shown');
-        expectSafe(!/forced failure|update "/i.test(shown), 'the query is shown');
+        for (const [place, shown] of [
+          ['answer', JSON.stringify(bodies)],
+          ['log', logs.join('')],
+        ] as const) {
+          expectSafe(
+            !typed.some((text) => shown.includes(text)),
+            `the typed text is in the ${place}`,
+          );
+          expectSafe(!/forced failure|update "/i.test(shown), `the query is in the ${place}`);
+        }
         await expectNothingWritten(before);
       },
     );
@@ -776,6 +819,31 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
       expect(await resultOf(id)).toEqual(['DA_PHAN_TICH', null, 'TAO_MOI', id]);
     });
 
+    it('takes no body or an empty one, and refuses any key', async () => {
+      const id = await addWaiting();
+      const before = await capture();
+      const { gets } = store;
+      for (const body of [{ base_version: 1 }, { note: TYPED_NOTE }]) {
+        expect((await reprocess(id, coord, body)).status).toBe(400);
+      }
+      await expectNothingWritten(before);
+      expect(store.gets).toBe(gets);
+      expect(answerOf(await reprocess(id, coord, {}))).toBe('200');
+      expect(answerOf(await reprocess(id))).toBe('200');
+    });
+
+    it('the file fails after another person has ignored the mail: it stays ignored', async () => {
+      const id = await addWaiting();
+      let ignored: Awaited<ReturnType<typeof capture>> | undefined;
+      store.duringGet = async () => {
+        expect(answerOf(await ignore(id, 1, second))).toBe('200');
+        ignored = await capture();
+        throw new Error('no file');
+      };
+      expect(answerOf(await reprocess(id))).toBe('422 EMAIL_STATE_NOT_ALLOWED');
+      await expectNothingWritten(ignored!);
+    });
+
     it('a failure that could not be stored has a reason as well', async () => {
       const id = await addWaiting();
       vi.spyOn(processor, 'process').mockRejectedValueOnce(new Error('PROCESS_FAILED'));
@@ -807,6 +875,21 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
         const id = await addWaiting();
         beforeProcess(() => templates.setMode(SYSTEM, templateId, 'OFF'));
         expect(answerOf(await reprocess(id))).toBe('422 EMAIL_TEMPLATE_OFF');
+      });
+
+      it.each([
+        [
+          'another person ignores the mail',
+          async (id: number) => expect(answerOf(await ignore(id, 1, second))).toBe('200'),
+        ],
+        ['the template turns off', () => templates.setMode(SYSTEM, templateId, 'OFF')],
+      ] as const)('the device moves and %s: only the scope is answered', async (_name, change) => {
+        const { id, deviceId } = await addMatched();
+        beforeProcess(async () => {
+          await change(id);
+          await moveDevice(deviceId, stationB);
+        });
+        expectGone(await reprocess(id));
       });
 
       it('the person loses the right', async () => {
@@ -894,6 +977,28 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
       expectLockedAfterCheck(traces, 2);
     });
 
+    it('reads the chosen device once and locks it, after the lock of the customer', async () => {
+      const id = await addWaiting();
+      const equipment_id = await addDevice({ terminal_no: SECOND_TERMINAL });
+      const traces = await capturePerTxSql(db, async () => {
+        expect(answerOf(await updateManual(id, { equipment_id }))).toBe('200');
+      });
+      const steps = traces
+        .flatMap(({ queries }) => queries)
+        .flatMap((text) => {
+          if (text.includes('pg_advisory_xact_lock')) return ['customer lock'];
+          if (/^update "email_message"/i.test(text)) return ['write'];
+          if (!/^select .* from "equipment" where/i.test(text)) return [];
+          return [/ for share$/i.test(text.trim()) ? 'device, locked' : 'device'];
+        });
+      // The answer reads the device again, to show it.
+      expect(steps.slice(0, steps.indexOf('write') + 1)).toEqual([
+        'customer lock',
+        'device, locked',
+        'write',
+      ]);
+    });
+
     const expectLockedAfterCheck = (
       traces: Awaited<ReturnType<typeof capturePerTxSql>>,
       count: number,
@@ -915,14 +1020,6 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
       ['ignore', (id: number) => ignore(id)],
       ['reprocess', (id: number) => reprocess(id)],
     ] as const;
-
-    /** A mail that waits although its device, at station A, is known. */
-    const addMatched = async () => {
-      const deviceId = await addDevice();
-      const id = await addAndProcess('matched');
-      await setMail(id, { state: 'HANG_DOI_TAY', reason: 'LOAI_LOI_CAN_DUYET' });
-      return { id, deviceId };
-    };
 
     /** Runs `change` right after the first read of the mail, in the same transaction. */
     const afterFirstRead = (change: (tx: Db) => Promise<unknown>) => {
@@ -961,6 +1058,17 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
       expect(answerOf(await act(id))).toBe('422 EMAIL_STATE_NOT_ALLOWED');
       afterFirstRead((tx) => setMail(id, { version: 2 }, tx));
       expect(answerOf(await act(id))).toBe('409 STALE_VERSION current=2');
+      await expectNothingWritten(before);
+    });
+
+    it.each(ACTIONS)('%s: the mail got another customer', async (_name, act) => {
+      const { id } = await addMatched();
+      const before = await capture();
+      const { gets } = store;
+      const replay = vi.spyOn(chain, 'replay');
+      afterFirstRead((tx) => setMail(id, { customer_id: otherCustomerId }, tx));
+      expect(answerOf(await act(id))).toBe('422 EMAIL_STATE_NOT_ALLOWED');
+      expect([replay.mock.calls.length, store.gets]).toEqual([0, gets]);
       await expectNothingWritten(before);
     });
 
@@ -1010,6 +1118,73 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
         );
         expect(answerOf(blockerResult)).toBe('200');
         expect(await resultOf(id)).toEqual(['BO_QUA', 'TU_CHOI_THU_CONG', null, null]);
+      });
+
+      it.each([
+        ['updateManual', (id: number) => updateManual(id, { tower: 'LEFT' }, 1, second)],
+        ['ignore', (id: number) => ignore(id, 1, second)],
+      ] as const)('updateManual, then %s of the same version', async (_name, act) => {
+        const id = await addWaiting();
+        const { blockerResult, waiterResult } = await race(
+          () => updateManual(id, EVERYTHING),
+          () => act(id),
+        );
+        expect([answerOf(blockerResult), answerOf(waiterResult)]).toEqual([
+          '200',
+          '409 STALE_VERSION current=2',
+        ]);
+        const row = await rowOf(id);
+        expect([row.state, row.manual_edited_by]).toEqual(['HANG_DOI_TAY', coord.id]);
+      });
+
+      it('the device moves first: the choice waits, then is refused', async () => {
+        const id = await addWaiting();
+        const equipment_id = await addDevice({ terminal_no: SECOND_TERMINAL });
+        const before = await capture();
+        let isDone = false;
+        let hasWaited = false;
+        // Not returned from the transaction, which would then wait for it before the commit.
+        const requests: Promise<ApiResult>[] = [];
+        await db.transaction(async (tx) => {
+          await moveDevice(equipment_id, stationB, tx);
+          const pid = await getBackendPid(tx);
+          requests.push(
+            updateManual(id, { equipment_id }).finally(() => {
+              isDone = true;
+            }),
+          );
+          hasWaited = (await waitForRowLockWaiter(db, pid, () => isDone)) !== null;
+        });
+        const [res] = await Promise.all(requests);
+        expect([hasWaited, answerOf(res!)]).toEqual([
+          true,
+          '422 EMAIL_EQUIPMENT_INVALID field=equipment_id',
+        ]);
+        await expectNothingWritten(before);
+      });
+
+      it('the choice comes first: moving the device waits until it is saved', async () => {
+        const id = await addWaiting();
+        const equipment_id = await addDevice({ terminal_no: SECOND_TERMINAL });
+        let isMoved = false;
+        let hasWaited = false;
+        const moves: Promise<void>[] = [];
+        const detailInTx = query.detailInTx.bind(query);
+        // The answer is read after the write, before the commit.
+        vi.spyOn(query, 'detailInTx').mockImplementationOnce(async (mailId, scope, tx) => {
+          const pid = await getBackendPid(tx);
+          const move = async () => {
+            await moveDevice(equipment_id, stationB);
+            isMoved = true;
+          };
+          moves.push(move());
+          hasWaited = (await waitForRowLockWaiter(db, pid, () => isMoved)) !== null;
+          return detailInTx(mailId, scope, tx);
+        });
+        const res = await updateManual(id, { equipment_id });
+        await Promise.all(moves);
+        expect([hasWaited, isMoved, answerOf(res)]).toEqual([true, true, '200']);
+        expect(emailOf(res)?.manual?.equipment?.id).toBe(equipment_id);
       });
 
       it.each([

@@ -28,6 +28,7 @@ import { CustomerConfigService } from '../../m2-customers/customer-config.servic
 import { chainPointOf, EmailChainService } from './email-chain.service.js';
 import { loggableSqlState } from './email-ingest.service.js';
 import { EmailTemplateService } from './email-template.service.js';
+import { MAX_EML_BYTES } from './mail-source.js';
 import { firstProblemLine, incidentSourceOf, isAssignment, toParsedEmail } from './parsed-email.js';
 import { emailMessages, type EmailMessageRow, type EmailTemplateRow } from './schema.js';
 
@@ -222,7 +223,10 @@ export class EmailProcessService {
     throw new Error(code);
   }
 
-  /** Runs after the transaction has been rolled back, so that the count is kept. */
+  /**
+   * Runs after the transaction has been rolled back, so that the count is kept. A mail that a person
+   * refused in the meantime stays as it is.
+   */
   private async recordFailure(emailId: number, code: ProcessErrorCode): Promise<void> {
     try {
       await this.db
@@ -232,7 +236,12 @@ export class EmailProcessService {
           last_error: code,
           updated_at: new Date(),
         })
-        .where(eq(emailMessages.id, emailId));
+        .where(
+          and(
+            eq(emailMessages.id, emailId),
+            sql`${emailMessages.reason} IS DISTINCT FROM 'TU_CHOI_THU_CONG'`,
+          ),
+        );
     } catch (err) {
       this.logger.warn(
         `Email failure not recorded (email_message.id=${emailId}, sqlstate=${loggableSqlState(err)})`,
@@ -270,7 +279,7 @@ export class EmailProcessService {
   private async analyse({ emlPath, template }: Target): Promise<Analysis> {
     let raw: RawMail;
     try {
-      raw = await readEml(await this.emlStore.get(emlPath));
+      raw = await readEml(await this.emlStore.get(emlPath, { maxBytes: MAX_EML_BYTES }));
     } catch {
       throw new StepFailure('EML_READ_FAILED');
     }

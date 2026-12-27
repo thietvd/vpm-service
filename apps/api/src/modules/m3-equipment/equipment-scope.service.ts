@@ -26,14 +26,23 @@ export class EquipmentScopeService {
     return sql`EXISTS (SELECT 1 FROM ${equipment} ${scoped} WHERE ${scoped.id} = ${equipmentId} AND ${scoped.station_id} IN (${stationIdList}))`;
   }
 
-  /** Null when the device does not exist. Does not check the scope of the reader. */
-  async customerIdOf(id: number, tx: Db): Promise<number | null> {
+  /**
+   * Where the device is and whose it is, both read at once. Neither can change before `tx` ends.
+   * Null when the device does not exist. Does not check the scope of the caller.
+   *
+   * M5 calls it while it holds the lock of the customer (`M5_EMAIL_CUSTOMER_NS`). M3 never takes that
+   * lock, so the two cannot block each other.
+   */
+  async lockPlacement(
+    id: number,
+    tx: Db,
+  ): Promise<{ station_id: number; customer_id: number } | null> {
     const [row] = await tx
-      .select({ customer_id: equipment.customer_id })
+      .select({ station_id: equipment.station_id, customer_id: equipment.customer_id })
       .from(equipment)
       .where(eq(equipment.id, id))
-      .limit(1);
-    return row?.customer_id ?? null;
+      .for('share');
+    return row ?? null;
   }
 
   /** With the station where each device is now. Does not check the scope of the reader. */

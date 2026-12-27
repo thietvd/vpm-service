@@ -26,7 +26,12 @@ import { allowedActions, EmailQueryService } from './email-query.service.js';
 import { EmailTemplateService, withSafeErrors } from './email-template.service.js';
 import { storableDate, storableText } from './mail-source.js';
 import { NO_REPEAT } from './parsed-email.js';
-import { emailMessages, type EmailManualEditV1, type EmailMessageRow } from './schema.js';
+import {
+  emailMessages,
+  type EmailManualEditV1,
+  type EmailMessageRow,
+  type EmailTemplateRow,
+} from './schema.js';
 
 /** A file is held in memory several times over while it is read, decrypted and parsed. */
 const REPROCESS_LIMITS: SlotLimits = { running: 2, waiting: 20, perKey: 3, waitMs: 15_000 };
@@ -49,6 +54,18 @@ const processFailed = (details?: { reason: string }) =>
   new ApiError(503, 'EMAIL_PROCESS_FAILED', 'Email could not be processed', details);
 const invalidField = (field: string) =>
   new ApiError(400, 'VALIDATION_FAILED', 'Validation failed', { field });
+
+/** Null when `read` finds no mail in the scope of the caller. */
+async function visibleOrNull<T>(read: () => Promise<T>): Promise<T | null> {
+  try {
+    return await read();
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404 && err.code === 'NOT_FOUND') {
+      return null;
+    }
+    throw err;
+  }
+}
 
 /** PostgreSQL cannot store some text that JSON can carry. */
 function assertStorable(texts: Record<string, string | null>): void {
@@ -242,8 +259,7 @@ export class EmailActionService {
       if (mail.customer_id === null) {
         throw stateNotAllowed();
       }
-      const template =
-        mail.template_id === null ? null : await this.templates.getById(mail.template_id, tx);
+      const template = await this.templateOf(mail, tx);
       if (template?.mode === 'OFF') {
         throw templateOff();
       }
@@ -271,28 +287,29 @@ export class EmailActionService {
     }
 
     return this.emailQuery.inReadTx(caller, async (tx, scope) => {
-      if (!isProcessed) {
-        // The scope comes first: the reason is about a mail that the caller may no longer see.
-        const mail = await this.emailQuery.requireVisible(id, scope, tx);
-        throw processFailed({ reason: mail.last_error ?? 'PROCESS_FAILED' });
+      // The scope comes first: every other answer is about a mail that the caller may no longer see.
+      const read = () => this.emailQuery.requireVisible(id, scope, tx);
+      const mail = isProcessed ? await visibleOrNull(read) : await read();
+      if (mail === null) {
+        return { email: null };
       }
-      // `process` also ends well when it did nothing, because of one of these two.
-      const [mail] = await tx
-        .select({ reason: emailMessages.reason, template_id: emailMessages.template_id })
-        .from(emailMessages)
-        .where(eq(emailMessages.id, id))
-        .limit(1);
-      if (mail?.reason === 'TU_CHOI_THU_CONG') {
+      // Before the failure: the reason of a failed run is not stored in a refused mail.
+      if (mail.reason === 'TU_CHOI_THU_CONG') {
         throw stateNotAllowed();
       }
-      const template = mail?.template_id
-        ? await this.templates.getById(mail.template_id, tx)
-        : null;
-      if (template?.mode === 'OFF') {
+      if (!isProcessed) {
+        throw processFailed({ reason: mail.last_error ?? 'PROCESS_FAILED' });
+      }
+      // `process` also ends well when it did nothing, because the template is off.
+      if ((await this.templateOf(mail, tx))?.mode === 'OFF') {
         throw templateOff();
       }
-      return { email: await this.detailAfterChange(id, scope, tx) };
+      return { email: await this.emailQuery.detailInTx(id, scope, tx) };
     });
+  }
+
+  private async templateOf(mail: EmailMessageRow, tx: Db): Promise<EmailTemplateRow | null> {
+    return mail.template_id === null ? null : this.templates.getById(mail.template_id, tx);
   }
 
   /**
@@ -316,7 +333,13 @@ export class EmailActionService {
     await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, found.customer_id]);
     // The mail, the station of its device and the scope may all have changed during the wait.
     const scope = await this.scopeService.forUser(caller.userId, tx);
-    return { mail: await this.emailQuery.requireVisible(id, scope, tx), scope };
+    const mail = await this.emailQuery.requireVisible(id, scope, tx);
+    // The lock is of the wrong customer. Only a mail without a file (`LOI`) can move to another one,
+    // and at the first read such a mail allowed no action anyway.
+    if (mail.customer_id !== found.customer_id) {
+      throw stateNotAllowed();
+    }
+    return { mail, scope };
   }
 
   private async lockWaiting(
@@ -340,11 +363,11 @@ export class EmailActionService {
     scope: UserScope,
     tx: Db,
   ): Promise<void> {
-    const [device] = await this.equipmentScope.findSummariesByIds([equipmentId], tx);
+    const device = await this.equipmentScope.lockPlacement(equipmentId, tx);
     if (
-      device === undefined ||
-      !inScope(scope, device.station.id) ||
-      (await this.equipmentScope.customerIdOf(equipmentId, tx)) !== customerId
+      device === null ||
+      !inScope(scope, device.station_id) ||
+      device.customer_id !== customerId
     ) {
       throw new ApiError(422, 'EMAIL_EQUIPMENT_INVALID', 'Equipment cannot be chosen', {
         field: 'equipment_id',
@@ -358,13 +381,6 @@ export class EmailActionService {
     scope: UserScope,
     tx: Db,
   ): Promise<EmailDetailDto | null> {
-    try {
-      return await this.emailQuery.detailInTx(id, scope, tx);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 404 && err.code === 'NOT_FOUND') {
-        return null;
-      }
-      throw err;
-    }
+    return visibleOrNull(() => this.emailQuery.detailInTx(id, scope, tx));
   }
 }

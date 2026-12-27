@@ -14,6 +14,7 @@ import {
   type Page,
   type UpdateEmailManualInput,
 } from '@vpm/shared';
+import { z } from 'zod';
 import { callerFrom } from '../../../common/request-context.js';
 import { ZodValidationPipe } from '../../../common/zod.pipe.js';
 import { idParamSchema } from '../../../db/pg-utils.js';
@@ -21,6 +22,12 @@ import type { AuthenticatedRequest } from '../../m1-platform/core/auth.guard.js'
 import { RequirePermission } from '../../m1-platform/core/require-permission.js';
 import { EmailActionService } from './email-action.service.js';
 import { EmailQueryService } from './email-query.service.js';
+
+/** No body or an empty object. */
+const reprocessBodySchema = z.preprocess(
+  (val) => (val === undefined ? {} : val),
+  z.strictObject({}),
+);
 
 @Controller('emails')
 export class EmailsController {
@@ -92,6 +99,7 @@ export class EmailsController {
   @HttpCode(200)
   async reprocess(
     @Param('id', new ZodValidationPipe(idParamSchema)) id: number,
+    @Body(new ZodValidationPipe(reprocessBodySchema)) _body: z.infer<typeof reprocessBodySchema>,
     @Req() req: AuthenticatedRequest,
   ): Promise<EmailActionResultDto> {
     return this.emailActionService.reprocess(id, callerFrom(req));
