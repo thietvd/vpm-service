@@ -1,4 +1,6 @@
-import { IconMail } from '@tabler/icons-react';
+import { IconMail, IconTemplate } from '@tabler/icons-react';
+import { EmailTemplateDetailPage } from '../../pages/email-templates/EmailTemplateDetailPage';
+import { EmailTemplatesPage } from '../../pages/email-templates/EmailTemplatesPage';
 import { EmailDetailPage } from '../../pages/mailbox/EmailDetailPage';
 import { MailboxPage } from '../../pages/mailbox/MailboxPage';
 import type { ManagementRoute } from '../management';
@@ -24,6 +26,23 @@ const mailboxRoutes: readonly ManagementRoute[] =
           component: EmailDetailPage,
           titleKey: 'nav:mailboxDetail',
           access: { permission: 'email.handle' },
+        },
+        {
+          path: '/mau-email',
+          component: EmailTemplatesPage,
+          titleKey: 'nav:emailTemplates',
+          access: { permission: 'email_template.manage' },
+          nav: {
+            order: 102,
+            labelKey: 'nav:emailTemplates',
+            icon: IconTemplate,
+          },
+        },
+        {
+          path: '/mau-email/:id',
+          component: EmailTemplateDetailPage,
+          titleKey: 'nav:emailTemplateDetail',
+          access: { permission: 'email_template.manage' },
         },
       ];
 

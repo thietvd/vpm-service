@@ -98,6 +98,13 @@ export {
 } from './endpoints/approvals.js';
 export { listEmails, getEmail } from './endpoints/emails.js';
 export { listEmailMessages, getEmailMessage, getEmailSource } from './endpoints/mailbox.js';
+export {
+  listEmailTemplates,
+  getEmailTemplate,
+  updateEmailTemplate,
+  setEmailTemplateMode,
+  reprocessTemplateEmails,
+} from './endpoints/email-templates.js';
 export { getWidget } from './endpoints/dashboard.js';
 export { listTicketReports } from './endpoints/reports.js';
 

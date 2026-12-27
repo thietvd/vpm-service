@@ -201,5 +201,138 @@
     "yes": "Có",
     "same": "Có, cùng lỗi với lần trước",
     "different": "Có, khác lỗi lần trước"
+  },
+  "templates": {
+    "loadFailed": "Chưa tải được mẫu email. Bấm Tải lại để thử lần nữa.",
+    "list": {
+      "title": "Mẫu email",
+      "subtitle": "Mỗi mẫu cho hệ thống biết cách đọc thư cảnh báo của một khách hàng và xử lý thư tới bước nào.",
+      "actionsHeader": "Thao tác",
+      "open": "Chi tiết",
+      "openTemplate": "Xem chi tiết mẫu {{name}}",
+      "empty": "Chưa có mẫu email nào. Quản trị hệ thống tạo mẫu lúc cài đặt, hãy liên hệ để được thêm mẫu."
+    },
+    "fields": {
+      "name": "Tên mẫu",
+      "customer": "Khách hàng",
+      "senders": "Người gửi",
+      "mode": "Chế độ",
+      "version": "Phiên bản",
+      "updatedAt": "Cập nhật lúc"
+    },
+    "modes": {
+      "OFF": "Tắt",
+      "CHAY_THU": "Chạy thử",
+      "HO_TRO": "Hỗ trợ",
+      "TU_DONG": "Tự động"
+    },
+    "form": {
+      "title": "Cách đọc thư",
+      "save": "Lưu mẫu",
+      "saving": "Đang lưu...",
+      "discard": "Bỏ thay đổi"
+    },
+    "senders": {
+      "title": "Người gửi",
+      "hint": "Chỉ thư từ các địa chỉ này được đọc theo mẫu. Tối đa {{max}} địa chỉ.",
+      "row": "Địa chỉ người gửi {{index}}",
+      "remove": "Xóa địa chỉ người gửi {{index}}",
+      "add": "Thêm người gửi"
+    },
+    "columns": {
+      "title": "Tên cột trong thư",
+      "hint": "Nhập đúng tên cột trong bảng của thư. Không phân biệt chữ hoa, chữ thường.",
+      "terminal_no": "Mã máy",
+      "atm_name": "Tên máy",
+      "reference_no": "Mã sự cố",
+      "contacts": "Liên hệ",
+      "step": "Bước",
+      "fault_start_time": "Giờ lỗi",
+      "fault_description": "Mô tả lỗi",
+      "tower": "Tháp",
+      "address": "Địa chỉ máy"
+    },
+    "dmarc": {
+      "label": "Chặn thư không đạt kiểm tra DMARC",
+      "offWarning": "Đang không chặn: thư giả mạo người gửi sẽ được phân tích như thư thật."
+    },
+    "repeatWindow": {
+      "label": "Khoảng tính cảnh báo lặp (giờ)",
+      "hint": "Máy báo lỗi lại trong khoảng này thì tính là cảnh báo lặp. Nhập từ 1 đến 168 giờ."
+    },
+    "advanced": {
+      "title": "Quy tắc nâng cao",
+      "hint": "Liên hệ quản trị hệ thống để đổi.",
+      "subject": "Biểu thức tiêu đề",
+      "terminal_no": "Biểu thức mã máy",
+      "reference_no": "Biểu thức mã sự cố"
+    },
+    "mode": {
+      "open": "Đổi chế độ",
+      "title": "Đổi chế độ xử lý thư",
+      "current": "Chế độ hiện tại: {{mode}}",
+      "label": "Chọn chế độ",
+      "submit": "Lưu chế độ",
+      "later": "Có khi quản lý ticket đi vào hoạt động.",
+      "offWarning": "Sau khi tắt, thư mới chỉ được lưu, chưa phân tích.",
+      "descriptions": {
+        "OFF": "Chỉ nhận và lưu thư.",
+        "CHAY_THU": "Đọc thư, tìm máy và ghi kết quả dự kiến, không tạo ticket.",
+        "HO_TRO": "Đề xuất ticket để điều phối viên xác nhận.",
+        "TU_DONG": "Tự tạo ticket từ thư."
+      }
+    },
+    "discard": {
+      "title": "Bỏ thay đổi chưa lưu?",
+      "mode": "Bạn đang sửa mẫu mà chưa lưu. Đổi chế độ sẽ dùng mẫu đã lưu, nên phải bỏ phần đang sửa trước.",
+      "reprocess": "Bạn đang sửa mẫu mà chưa lưu. Chạy lại thư sẽ dùng mẫu đã lưu, nên phải bỏ phần đang sửa trước.",
+      "submit": "Bỏ và tiếp tục",
+      "stay": "Ở lại"
+    },
+    "reprocess": {
+      "open": "Chạy lại thư",
+      "title": "Chạy lại thư đã nhận",
+      "hint": "Hệ thống phân tích lại thư nhận trong khoảng ngày này theo mẫu đã lưu, tính cả ngày cuối. Tối đa {{days}} ngày.",
+      "from": "Từ ngày",
+      "to": "Đến ngày",
+      "submit": "Chạy lại thư",
+      "confirmTitle": "Xác nhận chạy lại",
+      "confirmRange": "Chạy lại thư nhận từ {{from}} đến {{to}}?",
+      "confirmHint": "Nếu khoảng ngày này đã được chạy lại trước đó, chạy lại lần nữa sẽ xếp thêm việc trùng.",
+      "confirm": "Xác nhận chạy lại",
+      "edit": "Sửa khoảng ngày",
+      "off": "Mẫu đang tắt nên không chạy lại thư được. Đổi mẫu sang chế độ Chạy thử trước.",
+      "checking": "Đang tải lại mẫu để biết chế độ hiện tại...",
+      "checkFailed": "Chưa tải lại được mẫu nên chưa biết mẫu đang bật hay tắt. Bấm Tải lại để thử lần nữa.",
+      "queueUnavailable": "Chưa gửi được việc cho tiến trình xử lý thư. Kiểm tra tiến trình này rồi thử lại."
+    },
+    "suggest": {
+      "text": "Mẫu vừa được bật lại. Thư nhận trong lúc tắt chỉ mới được lưu, hãy chạy lại để hệ thống phân tích.",
+      "open": "Chọn ngày để chạy lại"
+    },
+    "notice": {
+      "saved": "Đã lưu mẫu email.",
+      "mode": "Đã đổi sang chế độ {{mode}}.",
+      "queued_one": "Đã xếp {{count}} thư vào hàng chờ xử lý.",
+      "queued_other": "Đã xếp {{count}} thư vào hàng chờ xử lý.",
+      "queuedNone": "Không có thư nào trong khoảng ngày này để chạy lại.",
+      "reloadFailed": "Chưa tải lại được mẫu sau thao tác vừa rồi. Bấm Tải lại để tiếp tục."
+    },
+    "errors": {
+      "required": "Không được để trống.",
+      "nameTooLong": "Tên mẫu dài tối đa 100 ký tự.",
+      "columnTooLong": "Tên cột dài tối đa 60 ký tự.",
+      "columnDuplicate": "Tên cột này trùng với một cột khác.",
+      "senderRequired": "Cần ít nhất một địa chỉ người gửi.",
+      "senderBlank": "Nhập địa chỉ hoặc xóa dòng này.",
+      "senderInvalid": "Địa chỉ email không hợp lệ.",
+      "senderDuplicate": "Địa chỉ này bị nhập trùng.",
+      "hours": "Nhập số giờ nguyên từ 1 đến 168.",
+      "invalid": "Mẫu chưa hợp lệ. Kiểm tra lại các ô đã nhập.",
+      "dateRequired": "Chọn ngày.",
+      "dateInvalid": "Ngày không hợp lệ.",
+      "dateOrder": "Đến ngày phải bằng hoặc sau Từ ngày.",
+      "dateTooLong": "Khoảng ngày dài tối đa {{days}} ngày."
+    }
   }
 }
