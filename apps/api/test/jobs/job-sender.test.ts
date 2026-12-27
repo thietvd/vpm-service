@@ -121,7 +121,11 @@ describe('JobSenderService', { timeout: 30_000 }, () => {
     async (firstLookup) => {
       await boss.start();
       const options = handle.bossSenderOptions();
-      const own = options.db!;
+      // On PostgreSQL pg-boss opens its own pool, so this case gives it one that can be watched.
+      const pool = options.db ? null : new pg.Pool({ connectionString: options.connectionString });
+      const own = options.db ?? {
+        executeSql: (text: string, values?: unknown[]) => pool!.query(text, values),
+      };
       let lookups = 0;
       let isInTransaction = false;
       vi.spyOn(handle, 'bossSenderOptions').mockReturnValue({
@@ -146,15 +150,20 @@ describe('JobSenderService', { timeout: 30_000 }, () => {
         },
       });
 
-      expect(await outcomeOf(() => sender.ensureStarted())).toBe('ok');
-      expect(lookups).toBe(2);
-      isInTransaction = true;
-      const sent = await outcomeOf(() =>
-        handle.db.transaction((tx) => sender.enqueueEmail(tx, 303)),
-      );
-      isInTransaction = false;
-      expect(sent).toBe('ok');
-      expect(await countJobs()).toBe(1);
+      try {
+        expect(await outcomeOf(() => sender.ensureStarted())).toBe('ok');
+        expect(lookups).toBe(2);
+        isInTransaction = true;
+        const sent = await outcomeOf(() =>
+          handle.db.transaction((tx) => sender.enqueueEmail(tx, 303)),
+        );
+        isInTransaction = false;
+        expect(sent).toBe('ok');
+        expect(await countJobs()).toBe(1);
+      } finally {
+        await sender.onModuleDestroy();
+        await pool?.end();
+      }
     },
   );
 
