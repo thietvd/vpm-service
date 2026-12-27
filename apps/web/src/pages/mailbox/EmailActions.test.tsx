@@ -1623,10 +1623,10 @@ describe('EM-02: bản mới che máy hoặc liên hệ khi hộp đang mở', S
       device: { id: 102, serial: 'SN-0102' },
       isXGone: true,
     })),
-    ...(['có', 'không có'] as const).map((has) => ({
+    ...['có', 'không có'].map((has): Chain => ({
       label: `P17: máy của A đổi từ X sang Y rồi bị che, B vẫn giữ X, ${has} equipment.view`,
       a: HAS_X,
-      result: { version: 5, state: 'DA_PHAN_TICH' as const, ...HIDES },
+      result: { version: 5, state: 'DA_PHAN_TICH', ...HIDES },
       b: HAS_X,
       newB: {},
       device: X,
