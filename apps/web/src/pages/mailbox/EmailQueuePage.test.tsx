@@ -34,6 +34,7 @@ import { expectSafeEqual } from '../../../test/helpers/safe-expect';
 import { makeMe } from '../../../test/helpers/session';
 import { buildManagementNavItems } from '../../layout/nav-items';
 import { mailboxKeys } from '../../queries/mailbox';
+import i18n from '../../i18n';
 import { managementRoutes } from '../../routes/management';
 import { canEnter, hasRouteAccess } from '../../routes/route-access';
 import { announceLeftScope } from './mail-return';
@@ -254,6 +255,104 @@ describe('EM-02 EmailQueuePage', SLOW, () => {
     expectSafe(rowIds().length === 1, 'Danh sách vẫn phải hiện');
   });
 
+  describe('T06-13: đã có tổng cũ trong cache rồi quay lại hàng đợi', () => {
+    const FILTER = { reason: 'KHONG_TIM_THAY_THIET_BI' };
+    const MAIN = { ...WAITING, ...FILTER };
+    const OTHER = { handled: true, ...FILTER, ...COUNT_ONLY };
+    const ALL_WAITING = { handled: false, ...COUNT_ONLY };
+
+    /** 11 thư chờ, 3 thư đã sửa, đang lọc. Lúc quay lại còn 10 thư chờ và mọi GET đang bị giữ. */
+    async function comeBack() {
+      const emails = [...queued(11), ...handledMails(3)];
+      let held: ReturnType<typeof createDeferred<void>> | null = null;
+      let countError: Error | null = null;
+      const api = mockMailboxApi({
+        emails,
+        handler: ({ path, query }, serve) => {
+          if (path !== '/emails/queue' || held === null) return NOT_HANDLED;
+          return held.promise.then(() => {
+            if (countError !== null && query['page_size'] === 1) throw countError;
+            return serve();
+          });
+        },
+      });
+      const { router, queryClient } = renderMailbox(QUEUE);
+      await waitForSafe(() => rowIds().length === 11, 'Danh sách phải hiện');
+      await pick(REASON, 'Không tìm thấy máy');
+      await settle();
+      expect(tabNames()).toEqual(['Chờ xử lý (11)', 'Đã sửa (3)']);
+      expectSafe(pageShows(TOO_MANY), '11 thư chờ thì phải cảnh báo');
+      act(() => router().navigate('/tai-khoan'));
+      await settle();
+      emails.splice(0, 1);
+      held = createDeferred<void>();
+      const before = api.gets('/emails/queue').length;
+      act(() => router().navigate(-1));
+      await waitForSafe(() => tab('waiting') !== null, 'Phải về hàng đợi');
+      await settle();
+      expect(tabNames()).toEqual(['Chờ xử lý', 'Đã sửa']);
+      expectSafe(!pageShows(TOO_MANY), 'Chưa có số mới thì không cảnh báo theo số cũ');
+      return {
+        release: async (error: Error | null) => {
+          countError = error;
+          held.resolve();
+          await settle();
+        },
+        isCountCached: () =>
+          [OTHER, ALL_WAITING].some(
+            (query) => queryClient.getQueryData(mailboxKeys.queue(ME_ID, query)) !== undefined,
+          ),
+        expectThreeGets: () =>
+          expectGets(api, [MAIN, OTHER, ALL_WAITING], 'Quay lại chỉ được gửi ba GET', before),
+      };
+    }
+
+    it('đang tải thì không có số, tải xong thì theo tổng mới', async () => {
+      const { release, expectThreeGets } = await comeBack();
+      await release(null);
+      expect(tabNames()).toEqual(['Chờ xử lý (10)', 'Đã sửa (3)']);
+      expectSafe(!pageShows(TOO_MANY), 'Còn 10 thư chờ thì không cảnh báo');
+      expectThreeGets();
+    });
+
+    it.each([
+      [500, 'INTERNAL_ERROR', true],
+      [403, 'FORBIDDEN', false],
+      [404, 'NOT_FOUND', false],
+    ])('GET đếm trả %i thì không có số, không cảnh báo', async (status, code, isKept) => {
+      const { release, isCountCached, expectThreeGets } = await comeBack();
+      await release(apiError(status, code));
+      expect(tabNames()).toEqual(['Chờ xử lý (10)', 'Đã sửa']);
+      expectSafe(!pageShows(TOO_MANY), 'Không được cảnh báo theo số cũ');
+      expect(isCountCached()).toBe(isKept);
+      expectThreeGets();
+    });
+  });
+
+  it('cảnh báo chỉ đúng chỗ xem thư chờ lâu nhất, cả khi đang ở thẻ khác hay lọc không ra thư nào', async () => {
+    mockMailboxApi({ emails: queued(11) });
+    renderMailbox(QUEUE);
+    await waitForSafe(() => rowIds().length === 11, 'Danh sách phải hiện');
+    await settle();
+    openTab('handled');
+    await pick(REASON, 'Khớp nhiều máy');
+    await settle();
+    expect(rowIds()).toEqual([]);
+    expectSafe(
+      pageShows(
+        'Đang có 11 thư chờ xử lý, nhiều hơn mức 10 thư. Mở thẻ Chờ xử lý và bỏ lọc để xem thư chờ lâu nhất.',
+      ),
+      'Câu cảnh báo phải đúng ở mọi thẻ, mọi lọc',
+    );
+    await act(() => i18n.changeLanguage('en'));
+    expectSafe(
+      pageShows(
+        '11 emails are waiting, more than the limit of 10. Open the Waiting tab and clear the filters to see the ones that have waited longest.',
+      ),
+      'Câu tiếng Anh phải cùng nghĩa',
+    );
+  });
+
   it('đổi thẻ thì về trang 1, giữ lọc lý do và từ khóa; xóa lọc thì về mặc định', async () => {
     const api = mockMailboxApi({
       emails: [...queued(60), ...handledMails(60, { reason: 'KHONG_TIM_THAY_THIET_BI' })],
@@ -344,6 +443,8 @@ describe('EM-02 EmailQueuePage', SLOW, () => {
     isBroken = false;
     await clickButton('Thử lại');
     await waitForRows([301]);
+    await settle();
+    expect(tabNames()).toEqual(['Chờ xử lý (1)', status === 403 ? 'Đã sửa (0)' : 'Đã sửa']);
   });
 
   it('đổi phạm vi khi GET đang chờ thì dữ liệu cũ không hiện và không vào cache', async () => {
@@ -413,6 +514,65 @@ describe('EM-02 EmailQueuePage', SLOW, () => {
     );
   });
 
+  it.each([
+    ['đã tải xong', false],
+    ['còn đang tải', true],
+  ])(
+    'bấm lại menu khi lọc đã lưu %s thì theo lý do đã lưu, thẻ Chờ xử lý, trang 1, bỏ từ khóa',
+    async (_label, isPending) => {
+      const pending = createDeferred<void>();
+      const api = mockMailboxApi({
+        emails: [
+          ...queued(2, { reason: 'NHIEU_THIET_BI' }, 401),
+          ...handledMails(60, { reason: 'NHIEU_THIET_BI' }),
+        ],
+        preference: { screen_code: 'EM-02', filters_json: { reason: 'NHIEU_THIET_BI' } },
+        handler: ({ path }, serve) =>
+          path === '/me/preferences' && isPending ? pending.promise.then(serve) : NOT_HANDLED,
+      });
+      const { router } = renderMailbox(QUEUE);
+      await waitForSafe(() => tab('waiting') !== null, 'Trang phải hiện');
+      await settle();
+      openTab('handled');
+      search('Thư mẫu');
+      await openPage(2);
+      await waitForSafe(() => rowIds().join() !== '' && rowIds()[0] === 551, 'Trang 2 phải hiện');
+      await settle();
+
+      const before = api.gets('/emails/queue').length;
+      act(() => router().navigate(QUEUE, { replace: true }));
+      await settle();
+      if (isPending) {
+        expect(rowIds()).toEqual([]);
+        expectGets(api, [], 'Chưa biết lọc đã lưu thì không được gửi GET', before);
+        await act(async () => {
+          pending.resolve();
+          await pending.promise;
+        });
+      }
+      await waitForRows([401, 402]);
+      await settle();
+      expectSafe(
+        isTabOpen('waiting') &&
+          control(REASON).value === 'Khớp nhiều máy' &&
+          control(SEARCH).value === '',
+        'Phải theo lọc đã lưu, thẻ Chờ xử lý, không có từ khóa',
+      );
+      const filter = { reason: 'NHIEU_THIET_BI' };
+      expectGets(
+        api,
+        [
+          { ...WAITING, ...filter },
+          { handled: true, ...filter, ...COUNT_ONLY },
+          // Màn vẫn đang dùng tổng thư chờ thì không GET lại. Đợi lọc đã lưu thì mọi GET phải dừng.
+          ...(isPending ? [{ handled: false, ...COUNT_ONLY }] : []),
+        ],
+        'GET phải theo lọc đã lưu, trang 1',
+        before,
+      );
+    },
+  );
+
   it('thư giảm còn ít trang hơn thì lùi về trang cuối', async () => {
     const emails = queued(101);
     mockMailboxApi({ emails });
@@ -443,8 +603,11 @@ describe('Đường quay lại từ chi tiết thư', SLOW, () => {
     await settle();
     await clickButton('Xem chi tiết thư Thư mẫu 551');
     await waitForDetail();
-    expect([router().pathname, router().search]).toEqual(['/hop-thu/551', '?tu=hang-doi']);
-    expect(router().state).toEqual({ fromQueue: true });
+    expectSafeEqual(
+      [router().pathname, router().search, router().state],
+      ['/hop-thu/551', '?tu=hang-doi', { fromQueue: true }],
+      'Địa chỉ và lịch sử không được có gì của thư ngoài id',
+    );
 
     const before = api.gets('/emails/queue').length;
     await clickButton('Về hàng đợi thư');
@@ -477,11 +640,17 @@ describe('Đường quay lại từ chi tiết thư', SLOW, () => {
     await waitForSafe(() => rowIds()[0] === 351, 'Trang 2 phải hiện');
     await clickButton('Xem chi tiết thư Thư mẫu 351');
     await waitForDetail();
-    expect(router().search).toBe('');
-    expect(router().state).toEqual({ fromMailbox: true });
+    expectSafeEqual(
+      [router().search, router().state],
+      ['', { fromMailbox: true }],
+      'Địa chỉ và lịch sử không được có gì của thư ngoài id',
+    );
     await clickButton('Về hộp thư');
     await waitForSafe(() => rowIds()[0] === 351, 'Quay lại phải thấy trang 2');
-    expect([router().pathname, currentPage()]).toEqual(['/hop-thu', '2']);
+    expectSafe(
+      router().pathname === '/hop-thu' && currentPage() === '2',
+      'Phải về đúng trang của hộp thư',
+    );
   });
 
   it.each([
@@ -516,6 +685,6 @@ describe('Đường quay lại từ chi tiết thư', SLOW, () => {
     );
     await clickButton(label);
     await waitForRows([301]);
-    expect(router().pathname).toBe(target);
+    expect(router().pathname === target).toBe(true);
   });
 });

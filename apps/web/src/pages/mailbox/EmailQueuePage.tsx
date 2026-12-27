@@ -36,7 +36,7 @@ import { mailboxKeys, useListEmailQueue } from '../../queries/mailbox';
 import { useListPreferences, useListView } from '../../queries/preferences';
 import { useSessionReady } from '../../session/useSessionReady';
 import { tokens } from '../../theme/tokens.gen';
-import { toSourceState, useDeniedQuery } from '../users/useDeniedQuery';
+import { toSourceState, useDeniedQuery, type DeniedQueryHandle } from '../users/useDeniedQuery';
 import { useSettledQuery } from '../users/useSettledQuery';
 import { LeftScopeNotice } from './LeftScopeNotice';
 import { FROM_QUEUE_STATE, queuedMailPath } from './mail-return';
@@ -70,9 +70,14 @@ const ALL_WAITING: Partial<ListEmailQueueQuery> = { handled: false, ...COUNT_ONL
 const reasonOf = (value: unknown): ManualQueueReason | null =>
   MANUAL_QUEUE_REASONS.find((code) => code === value) ?? null;
 
-/** Đang tải hoặc lỗi thì chưa biết, không coi là 0. */
-const totalOf = (query: UseQueryResult<Page<EmailListItemDto>, Error>): number | null =>
-  query.isSuccess ? query.data.total : null;
+/** Đang tải, lỗi hoặc bị từ chối thì chưa biết: không coi là 0, cũng không dùng lại số cũ. */
+const totalOf = (
+  query: UseQueryResult<Page<EmailListItemDto>, Error>,
+  denied: DeniedQueryHandle,
+): number | null =>
+  denied.deniedError === null && query.isSuccess && query.fetchStatus === 'idle'
+    ? query.data.total
+    : null;
 
 export function EmailQueuePage() {
   const { t } = useTranslation(['mailbox', 'common']);
@@ -129,12 +134,18 @@ export function EmailQueuePage() {
   const emailsQuery = useListEmailQueue(listQuery, isQueryable && !isDenied);
   const source = toSourceState<Page<EmailListItemDto>>(emailsQuery, denied);
   const settledList = useSettledQuery<Page<EmailListItemDto>>(listKey);
+  const otherTab = { ...listFilter, handled: !handled, ...COUNT_ONLY };
+  const otherTabDenied = useDeniedQuery(mailboxKeys.queue(userId, otherTab));
   const otherTabQuery = useListEmailQueue(
-    { ...listFilter, handled: !handled, ...COUNT_ONLY },
-    isQueryable,
+    otherTab,
+    isQueryable && otherTabDenied.deniedError === null,
   );
   // Không lọc thì một trong hai số ở trên đã là số thư chờ.
-  const allWaitingQuery = useListEmailQueue(ALL_WAITING, isQueryable && hasFilters);
+  const allWaitingDenied = useDeniedQuery(mailboxKeys.queue(userId, ALL_WAITING));
+  const allWaitingQuery = useListEmailQueue(
+    ALL_WAITING,
+    isQueryable && hasFilters && allWaitingDenied.deniedError === null,
+  );
 
   // Chưa biết phải lọc gì thì khóa đang có không phải của màn, nên không đọc bản trong cache.
   const data = isQueryable ? source.data : undefined;
@@ -145,17 +156,22 @@ export function EmailQueuePage() {
     setView({ ...view, page: totalPages });
   }
 
-  const currentTotal = isQueryable && !isDenied ? totalOf(emailsQuery) : null;
-  const otherTotal = isQueryable ? totalOf(otherTabQuery) : null;
+  const currentTotal = isQueryable ? totalOf(emailsQuery, denied) : null;
+  const otherTotal = isQueryable ? totalOf(otherTabQuery, otherTabDenied) : null;
   const tabTotals = handled
     ? { waiting: otherTotal, handled: currentTotal }
     : { waiting: currentTotal, handled: otherTotal };
-  const waitingTotal = hasFilters ? totalOf(allWaitingQuery) : tabTotals.waiting;
+  const waitingTotal = hasFilters ? totalOf(allWaitingQuery, allWaitingDenied) : tabTotals.waiting;
 
   /** Đổi thẻ hay đổi lọc đều về trang 1. */
   const changeView = (patch: Partial<Omit<QueueView, 'page'>>) => {
     setAppliedKey(location.key);
     setView((prev) => ({ ...prev, ...patch, page: 1 }));
+  };
+  const retryAll = () => {
+    source.retry();
+    otherTabDenied.retry();
+    allWaitingDenied.retry();
   };
   const clearFilters = () => {
     setSearchDraft('');
@@ -316,7 +332,7 @@ export function EmailQueuePage() {
           <ListStates
             isLoading={!isQueryable || source.isPending || isPastLastPage}
             error={isQueryable ? (denied.deniedError ?? emailsQuery.error) : null}
-            onRetry={source.retry}
+            onRetry={retryAll}
             isEmpty={emails.length === 0}
             emptyMessage={t(`mailbox:queue.empty.${hasFilters ? 'noMatches' : activeTab}`)}
             hasFilters={hasFilters}
