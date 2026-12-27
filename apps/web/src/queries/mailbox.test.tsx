@@ -174,6 +174,27 @@ describe('purgeMailbox', () => {
   });
 });
 
+it('thư còn thấy: GET chi tiết gửi trước lệnh ghi mà về muộn thì không đè bản vừa ghi', async () => {
+  const queryClient = createTestQueryClient();
+  const late = createDeferred<EmailDetailDto>();
+  vi.spyOn(http, 'request').mockReturnValue(late.promise);
+  const key = mailboxKeys.detail(ME_ID, 301);
+  const session = createFakeSession({ me: makeMe({ id: ME_ID, permissions: ['email.handle'] }) });
+  const hook = renderHook(() => useEmailMessage(301), {
+    wrapper: session.createWrapper(queryClient),
+  });
+  act(() => {
+    purgeMailbox(queryClient, ME_ID, 301, false);
+    queryClient.setQueryData(key, makeEmail({ version: 4 }));
+  });
+  await act(async () => {
+    late.resolve(makeEmail({ version: 3 }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(hook.result.current.data?.version).toBe(4);
+  vi.restoreAllMocks();
+});
+
 const MANUAL_INPUT = {
   base_version: 3,
   equipment_id: 9,
