@@ -98,6 +98,7 @@ export {
 } from './endpoints/approvals.js';
 export { listEmails, getEmail } from './endpoints/emails.js';
 export {
+  getEmailHealth,
   getEmailMessage,
   getEmailSource,
   ignoreEmail,

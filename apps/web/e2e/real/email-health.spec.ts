@@ -1,0 +1,203 @@
+import type { Page as PwPage } from '@playwright/test';
+import type { EmailHealthDto } from '@vpm/shared';
+import { expectNoOverflowInPageAndDialogs, expectSafe } from '../helpers';
+import { expect, readJson, test, type RealSession } from './fixture';
+import { MAIL } from './mailbox.fixture';
+import type { ApiCallFn } from './teams.fixture';
+import {
+  blankPages,
+  clickSafely,
+  expectCount,
+  expectPath,
+  expectState,
+  expectText,
+  maybeCaptureScreenshot,
+  setViewportAndWaitLayout,
+  touchTargetsSafely,
+  trackGets,
+  VIEWPORTS,
+} from './users.fixture';
+
+const SEED = { files: Object.values(MAIL), equipment: [] };
+
+async function readHealth(apiCall: ApiCallFn, session: RealSession): Promise<EmailHealthDto> {
+  const res = await apiCall(session, 'GET', '/emails/health');
+  expect(res.status(), 'GET /emails/health phải trả 200').toBe(200);
+  return readJson<EmailHealthDto>(res, 'GET /emails/health');
+}
+
+const valueOf = (page: PwPage, tile: string) => page.getByTestId(`email-health-${tile}-value`);
+
+/**
+ * Thư mẫu đều cũ hơn 24 giờ, nên máy chủ thật trả 0 ở mọi số của 24 giờ gần nhất. Thay bằng các số
+ * khác nhau để hiện nhầm trường thì ca đỏ. Mốc giờ, mã và tên mẫu giữ của máy chủ.
+ */
+function withDistinctNumbers(health: EmailHealthDto): EmailHealthDto {
+  return {
+    ...health,
+    queue: { ...health.queue, waiting: 4, edited: 3 },
+    pending: { new_count: 6, error_count: 8, system_error_count: 1 },
+    last_24h: {
+      received: 52,
+      skipped: 17,
+      delay_ms: { sample: 35, p50: 850, p99: 12_340, max: 125_900 },
+    },
+    templates: health.templates.map((template, index) => ({
+      ...template,
+      processed_24h: 30 + index,
+      queued_24h: 2,
+      queue_rate: 2 / (30 + index),
+      over_rate: 2 * 100 > (30 + index) * 5,
+    })),
+  };
+}
+
+const percent = new Intl.NumberFormat('vi', {
+  style: 'percent',
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1,
+});
+
+function rateText({ queue_rate, over_rate }: EmailHealthDto['templates'][number]): string {
+  if (queue_rate === null) return '—';
+  return percent.format(queue_rate) + (over_rate ? ' Vượt 5%' : '');
+}
+
+/** Ba cột số của bảng, theo thứ tự cột. Trên điện thoại mỗi cột là một nhãn, giá trị nằm ngay sau. */
+const NUMBER_COLUMNS = ['Đã xử lý (24 giờ)', 'Vào hàng đợi', 'Tỷ lệ vào hàng đợi'] as const;
+
+async function expectNumbers(
+  page: PwPage,
+  { queue, pending, last_24h, templates }: EmailHealthDto,
+  p99Text: string,
+  { width, mobile }: (typeof VIEWPORTS)[number],
+): Promise<void> {
+  const at = `khổ ${width}`;
+  await expectText(valueOf(page, 'waiting'), String(queue.waiting), `Thư chờ xử lý, ${at}`);
+  await expectText(valueOf(page, 'failed'), String(pending.error_count), `Thư lỗi, ${at}`);
+  await expectText(valueOf(page, 'delay'), p99Text, `Độ trễ xử lý, ${at}`);
+  await expectText(valueOf(page, 'received'), String(last_24h.received), `Thư nhận, ${at}`);
+
+  await expectCount(
+    page.locator('[data-testid^="email-health-template-"]'),
+    templates.length,
+    `Các mẫu, ${at}`,
+  );
+  for (const template of templates) {
+    const record = page.getByTestId(`email-health-template-${template.id}`);
+    const texts = [
+      String(template.processed_24h),
+      String(template.queued_24h),
+      rateText(template),
+    ] as const;
+    for (const [index, header] of NUMBER_COLUMNS.entries()) {
+      const value = mobile
+        ? record.getByText(header, { exact: true }).locator('xpath=following-sibling::*[1]')
+        : record.locator('td').nth(index + 2);
+      await expectText(value, texts[index]!, `${header}, ${at}`);
+    }
+  }
+}
+
+async function openHealth(page: PwPage): Promise<void> {
+  await page.goto('/giam-sat-thu');
+  await expectText(page.getByRole('heading', { level: 1 }), 'Giám sát thư', 'Tiêu đề trang');
+  await expectState(valueOf(page, 'waiting'), 'visible', 'Ô thư chờ xử lý');
+}
+
+test.describe('Real API E2E — EM-05 Giám sát thư', () => {
+  // Ca hỏng thì Playwright chụp cây ARIA của trang còn mở vào error-context.md.
+  test.afterEach(async ({ browser }) => {
+    await Promise.all(browser.contexts().map(blankPages));
+  });
+
+  test('T08-05: thiếu email_template.manage thì không có menu, vào thẳng bị chặn, không gọi API', async ({
+    loginWithPermissions,
+    withLiveServers,
+  }) => {
+    const { context } = await loginWithPermissions({ permissions: ['email.handle'] });
+    const page = await context.newPage();
+    const gets = trackGets(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await withLiveServers(() => page.goto('/giam-sat-thu'));
+    await expectText(page.getByRole('heading', { level: 1 }), 'Không có quyền', 'Tiêu đề trang');
+    await expectState(page.getByRole('link', { name: 'Hộp thư' }), 'visible', 'Mục hộp thư');
+    await expectCount(page.getByRole('link', { name: 'Giám sát thư' }), 0, 'Mục giám sát thư');
+    expect(gets('/emails/health')).toBe(0);
+  });
+
+  test('T08-09: mở từ menu; ô thư lỗi mở hộp thư đã lọc, thiếu email.handle thì chỉ là chữ', async ({
+    loginWithPermissions,
+    seedEmails,
+    withLiveServers,
+  }) => {
+    await seedEmails(SEED);
+    const session = await loginWithPermissions({
+      permissions: ['email_template.manage', 'email.handle'],
+    });
+    const page = await session.context.newPage();
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    await test.step('mở từ menu', async () => {
+      await withLiveServers(() => page.goto('/tai-khoan'));
+      await clickSafely(page.getByRole('link', { name: 'Giám sát thư' }), 'Mục giám sát thư');
+      await expectPath(page, '/giam-sat-thu');
+      await expectState(valueOf(page, 'waiting'), 'visible', 'Ô thư chờ xử lý');
+    });
+
+    await test.step('bấm ô thư lỗi', async () => {
+      await clickSafely(page.getByTestId('email-health-failed'), 'Ô thư lỗi');
+      await expectPath(page, '/hop-thu?state=LOI');
+    });
+
+    await test.step('chỉ có email_template.manage thì các ô không phải liên kết', async () => {
+      const viewer = await loginWithPermissions({ permissions: ['email_template.manage'] });
+      const viewerPage = await viewer.context.newPage();
+      await withLiveServers(() => openHealth(viewerPage));
+      await expectCount(viewerPage.getByRole('main').getByRole('link'), 0, 'Liên kết trong màn');
+    });
+  });
+
+  test('T08-09: [Bố cục] ở mọi khổ, bốn ô và số theo mẫu khớp API, không tràn ngang, vùng bấm đủ 48px', async ({
+    loginWithPermissions,
+    apiCall,
+    seedEmails,
+    withLiveServers,
+  }) => {
+    await seedEmails(SEED);
+    const session = await loginWithPermissions({
+      permissions: ['email_template.manage', 'email.handle'],
+    });
+    const real = await readHealth(apiCall, session);
+    expectSafe(real.queue.waiting > 0, 'Bộ thư mẫu phải có thư chờ xử lý tay');
+    expectSafe(real.templates.length > 0, 'Phải có ít nhất một mẫu');
+    expectSafe(real.last_24h.delay_ms.sample === 0, 'Thư mẫu phải cũ hơn 24 giờ');
+    const page = await session.context.newPage();
+
+    const checkEveryViewport = async (health: EmailHealthDto, p99Text: string, image: string) => {
+      await withLiveServers(() => openHealth(page));
+      for (const viewport of VIEWPORTS) {
+        await setViewportAndWaitLayout(page, viewport.width, viewport.height);
+        await expectNumbers(page, health, p99Text, viewport);
+        await expectNoOverflowInPageAndDialogs(page);
+        if (viewport.mobile) {
+          await touchTargetsSafely(page.getByRole('main'), 'Màn giám sát thư');
+        }
+        await maybeCaptureScreenshot(page, `${image}-${viewport.width}.png`);
+      }
+    };
+
+    await test.step('phản hồi nguyên của máy chủ', () =>
+      checkEveryViewport(real, 'Chưa có dữ liệu', 'giam-sat-thu'));
+
+    await test.step('phản hồi của máy chủ, thay bằng các số khác nhau', async () => {
+      const distinct = withDistinctNumbers(real);
+      // Dựng từ phản hồi đã đọc. Gọi mạng trong hàm chặn mà lỗi thì Playwright in cả cookie phiên.
+      await page.route(
+        (url) => url.pathname === '/api/v1/emails/health',
+        (route) => route.fulfill({ json: distinct }),
+      );
+      await checkEveryViewport(distinct, '12,3 giây', 'giam-sat-thu-co-so');
+    });
+  });
+});

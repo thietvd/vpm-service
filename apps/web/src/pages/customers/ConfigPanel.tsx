@@ -43,6 +43,8 @@ interface LoadedForm {
   base: CustomerConfigDto;
   /** Lần GET gần nhất đã xét. `null` sau khi lưu, để GET kế tiếp luôn dựng lại nháp. */
   seen: ConfigLoad | null;
+  /** Bản mới hơn `base` do GET nền trả về lúc đang có nháp. Nháp hết thay đổi thì chuyển sang bản này. */
+  newer: CustomerConfigDto | null;
 }
 
 interface PanelState {
@@ -67,6 +69,7 @@ const loadedForm = (config: CustomerConfigDto, seen: ConfigLoad | null): LoadedF
   draft: draftFromConfig(config),
   base: config,
   seen,
+  newer: null,
 });
 
 const markSeen = (state: PanelState, seen: ConfigLoad | null): PanelState =>
@@ -159,10 +162,17 @@ export function ConfigPanel({ customerId }: { customerId: number }) {
       const current = statusOf(state);
       if (current === 'clean' && data !== state.form.base) {
         state = withForm(state, loadedForm(data, load));
-      } else if (current === 'clean' || current === 'dirty') {
+      } else if (current === 'clean') {
         state = markSeen(state, load);
+      } else if (current === 'dirty') {
+        const newer = data === state.form.base ? null : data;
+        state = { ...state, form: { ...state.form, seen: load, newer } };
       }
     }
+  }
+  // Nháp vừa hết thay đổi (bỏ, hoặc tự gõ lại như cũ) mà GET nền đã có bản mới hơn thì theo bản mới.
+  if (state.form !== null && state.form.newer !== null && statusOf(state) === 'clean') {
+    state = withForm(state, loadedForm(state.form.newer, state.form.seen));
   }
   if (state !== storedState) {
     setState(state);

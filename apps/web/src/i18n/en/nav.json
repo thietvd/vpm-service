@@ -29,6 +29,7 @@
   "calendars": "Work calendars",
   "emailTemplates": "Email templates",
   "emailTemplateDetail": "Email template detail",
+  "emailHealth": "Mail monitoring",
   "audit": "Audit log",
   "account": "Account",
   "notFound": "Page not found"

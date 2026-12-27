@@ -1,6 +1,7 @@
 import type {
   EmailActionResultDto,
   EmailDetailDto,
+  EmailHealthDto,
   EmailListItemDto,
   EmailSourceDto,
   IgnoreEmailInput,
@@ -102,4 +103,9 @@ export function ignoreEmail(
 /** Processes the mail now and answers with the result. */
 export function reprocessEmail(http: Http, id: number): Promise<EmailActionResultDto> {
   return http.request<EmailActionResultDto>('POST', `${emailPath(id)}/reprocess`);
+}
+
+/** Counts only, for the monitoring screen. Needs `email_template.manage`, not `email.handle`. */
+export function getEmailHealth(http: Http, signal?: AbortSignal): Promise<EmailHealthDto> {
+  return http.request<EmailHealthDto>('GET', '/emails/health', signal ? { signal } : undefined);
 }

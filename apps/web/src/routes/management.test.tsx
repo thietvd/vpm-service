@@ -221,6 +221,16 @@ const EXPECTED_SCREENS: readonly ExpectedScreen[] = [
     vi: 'Chi tiết mẫu email',
     en: 'Email template detail',
   },
+  {
+    code: 'EM-05',
+    path: '/giam-sat-thu',
+    anyOf: ['email_template.manage'],
+    source: 'management',
+    titleKey: 'nav:emailHealth',
+    inMenu: true,
+    vi: 'Giám sát thư',
+    en: 'Mail monitoring',
+  },
 ];
 
 /** Thứ tự menu của ADMIN, chép từ cột thứ tự của kế hoạch. */
@@ -238,6 +248,7 @@ const EXPECTED_MENU: readonly string[] = [
   '/sla',
   '/lich-lam-viec',
   '/mau-email',
+  '/giam-sat-thu',
   '/nhat-ky',
   '/tai-khoan',
 ];

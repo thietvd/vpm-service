@@ -2,6 +2,7 @@ import type { ListEmailMessagesQuery, UpdateEmailManualInput } from '@vpm/shared
 import { describe, expect, it, vi } from 'vitest';
 import {
   createHttp,
+  getEmailHealth,
   getEmailMessage,
   getEmailSource,
   ignoreEmail,
@@ -177,5 +178,20 @@ describe('mailbox endpoints (@vpm/api-client)', () => {
       [JSON.stringify(manual), JSON.stringify(ignore), undefined],
       'each command sends exactly its body',
     );
+  });
+
+  it('getEmailHealth reads GET /emails/health and forwards the signal', async () => {
+    const { http, sent } = setup({ connection: null });
+    const controller = new AbortController();
+
+    const health = await getEmailHealth(http, controller.signal);
+    await getEmailHealth(http);
+
+    expect(health.connection).toBeNull();
+    expect(sent.map(({ url, init }) => `${init?.method} ${url.href}`)).toEqual([
+      'GET http://localhost/api/v1/emails/health',
+      'GET http://localhost/api/v1/emails/health',
+    ]);
+    expect(sent[0]!.init?.signal).toBe(controller.signal);
   });
 });
