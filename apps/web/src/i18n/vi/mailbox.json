@@ -1,0 +1,205 @@
+{
+  "unknown": "Không rõ",
+  "emptyValue": "—",
+  "noSubject": "(Thư không có tiêu đề)",
+  "list": {
+    "title": "Hộp thư",
+    "subtitle": "Thư cảnh báo đã nhận. Mở từng thư để xem hệ thống đọc được gì và thư gốc.",
+    "summaryCount_one": "Tổng {{count}} thư",
+    "summaryCount_other": "Tổng {{count}} thư",
+    "actionsHeader": "Thao tác",
+    "open": "Chi tiết",
+    "openEmail": "Xem chi tiết thư {{subject}}",
+    "columns": {
+      "received_at": "Giờ nhận",
+      "subject": "Tiêu đề",
+      "state": "Trạng thái",
+      "reference_no": "Mã sự cố",
+      "step": "Bước",
+      "equipment": "Máy",
+      "sender": "Người gửi"
+    },
+    "filters": {
+      "search": "Tìm thư",
+      "searchPlaceholder": "Tiêu đề, người gửi, mã sự cố, mã máy",
+      "apply": "Tìm",
+      "state": "Lọc theo trạng thái",
+      "stateAll": "Tất cả trạng thái",
+      "reason": "Lọc theo lý do",
+      "reasonAll": "Tất cả lý do",
+      "reasonSkip": "Thư bị bỏ qua",
+      "reasonQueue": "Thư chờ xử lý tay",
+      "from": "Nhận từ ngày",
+      "to": "Đến ngày",
+      "invalidDate": "Ngày không hợp lệ.",
+      "invalidRange": "Đến ngày phải bằng hoặc sau Từ ngày.",
+      "tmsOnly": "Thư TMS không khớp ticket"
+    },
+    "empty": {
+      "none": "Chưa có thư nào.",
+      "noMatches": "Không có thư nào khớp với bộ lọc."
+    },
+    "pagination": {
+      "next": "Trang sau",
+      "previous": "Trang trước",
+      "first": "Trang đầu",
+      "last": "Trang cuối",
+      "dots": "Thêm trang",
+      "page": "Trang {{page}}"
+    }
+  },
+  "detail": {
+    "receivedAt": "Giờ nhận",
+    "sender": "Người gửi",
+    "customer": "Khách hàng",
+    "reason": "Lý do",
+    "parsed": {
+      "title": "Kết quả máy đọc",
+      "reference_no": "Mã sự cố",
+      "step": "Bước",
+      "fault_start_time": "Giờ lỗi",
+      "terminal_no": "Mã máy",
+      "atm_name": "Tên máy",
+      "address": "Địa chỉ máy",
+      "fault_description": "Mô tả lỗi",
+      "tower": "Tháp",
+      "towerInferred": "{{tower}} (suy luận)",
+      "tower_note": "Ghi chú tháp",
+      "lifecycle": "Nhánh dự kiến",
+      "lookup": "Kết quả tra máy",
+      "repeat": "Cảnh báo lặp",
+      "warning_flags": "Cần chú ý",
+      "none": {
+        "MOI": "Thư mới nhận, hệ thống chưa đọc.",
+        "LOI": "Hệ thống gặp lỗi khi xử lý nên chưa đọc được thư này.",
+        "BO_QUA": "Thư bị bỏ qua nên hệ thống không đọc nội dung.",
+        "HANG_DOI_TAY": "Thư đang chờ xử lý tay, hệ thống chưa đọc nội dung.",
+        "LOI_HE_THONG": "Hệ thống không đọc được thư này.",
+        "other": "Thư này chưa có kết quả đọc."
+      }
+    },
+    "equipment": {
+      "title": "Máy",
+      "none": "Chưa khớp máy",
+      "terminal_no": "Mã máy",
+      "serial_no": "Số S/N",
+      "station": "Trạm",
+      "from": "Nguồn"
+    },
+    "contacts": {
+      "title": "Liên hệ",
+      "none": "Chưa đọc được liên hệ nào từ thư này."
+    },
+    "manual": {
+      "title": "Bản sửa của điều phối viên",
+      "equipment": "Máy đã chọn",
+      "equipmentHidden": "Máy đã chọn thuộc trạm khác",
+      "contact_name": "Tên liên hệ",
+      "contact_phone": "Điện thoại liên hệ",
+      "edited_by": "Người sửa",
+      "edited_at": "Giờ sửa"
+    },
+    "ignored": {
+      "title": "Đã bỏ qua",
+      "note": "Ghi chú",
+      "by": "Người bỏ qua",
+      "at": "Giờ bỏ qua"
+    },
+    "processing": {
+      "title": "Xác thực và xử lý",
+      "spf": "SPF",
+      "dkim": "DKIM",
+      "dmarc": "DMARC",
+      "retry_count": "Số lần thử",
+      "last_error": "Lỗi gần nhất",
+      "noError": "Không có"
+    },
+    "source": {
+      "title": "Thư gốc",
+      "show": "Xem thư gốc",
+      "hide": "Ẩn thư gốc",
+      "hint": "Nội dung thư chỉ tải khi bạn bấm xem.",
+      "unavailable": "Hệ thống không còn lưu tệp gốc của thư này.",
+      "empty": "Thư không có nội dung chữ.",
+      "tableLabel": "Bảng {{index}} trong thư gốc",
+      "hiddenTable_one": "Đã ẩn một bảng ({{count}} dòng)",
+      "hiddenTable_other": "Đã ẩn một bảng ({{count}} dòng)",
+      "truncated": "Thư dài quá, chỉ hiện phần đầu."
+    }
+  },
+  "states": {
+    "MOI": "Mới nhận",
+    "BO_QUA": "Bỏ qua",
+    "DA_PHAN_TICH": "Đã phân tích",
+    "CHO_XAC_NHAN": "Chờ xác nhận",
+    "HANG_DOI_TAY": "Chờ xử lý tay",
+    "TRUNG": "Trùng lặp",
+    "DA_CAP_NHAT_TICKET": "Đã cập nhật ticket",
+    "TMS_KHONG_KHOP": "TMS không khớp ticket",
+    "DA_TAO_TICKET": "Đã tạo ticket",
+    "LOI": "Lỗi xử lý"
+  },
+  "reasons": {
+    "RE_FW": "Thư trả lời hoặc chuyển tiếp",
+    "NGUOI_GUI_LA": "Người gửi ngoài danh sách",
+    "VONG_LAP": "Thư do hệ thống tự gửi",
+    "TU_CHOI_THU_CONG": "Điều phối viên đã bỏ qua",
+    "KHONG_KHOP_MAU": "Không đúng mẫu thư",
+    "THIEU_TRUONG_BAT_BUOC": "Thiếu thông tin bắt buộc",
+    "BUOC_TMS_LA": "Bước TMS lạ",
+    "LOAI_LOI_CAN_DUYET": "Loại lỗi cần duyệt",
+    "KHONG_TIM_THAY_THIET_BI": "Không tìm thấy máy",
+    "NHIEU_THIET_BI": "Khớp nhiều máy",
+    "KHAC_KHACH_HANG": "Máy của khách hàng khác",
+    "XAC_THUC_THAT_BAI": "Xác thực người gửi không đạt",
+    "LOI_HE_THONG": "Lỗi hệ thống"
+  },
+  "lifecycles": {
+    "TAO_MOI": "Tạo ticket mới",
+    "LOAI_LOI_CAN_DUYET": "Chờ duyệt loại lỗi",
+    "CAP_NHAT_GUI_LAI": "Cập nhật ticket theo thư gửi lại",
+    "BO_TRUNG": "Bỏ vì trùng thư trước",
+    "TMS_ARRIVED": "Ghi giờ TMS báo đã đến",
+    "TMS_PENDING_ARRIVAL": "Ghi giờ TMS báo chờ đến",
+    "DONG_TMS": "Ghi giờ TMS đóng sự cố",
+    "TMS_KHONG_KHOP": "Thư TMS không khớp ticket",
+    "GAN_CHO": "Chờ theo thư giao đầu tiên",
+    "BUOC_TMS_LA": "Chờ xử lý tay vì bước TMS lạ",
+    "KHONG_KHOP_MAU": "Chờ xử lý tay vì không đúng mẫu thư",
+    "THIEU_TRUONG_BAT_BUOC": "Chờ xử lý tay vì thiếu thông tin"
+  },
+  "equipmentFrom": {
+    "MANUAL": "Điều phối viên chọn",
+    "MAIL": "Khớp từ thư này",
+    "INCIDENT": "Lấy từ thư giao đầu tiên của sự cố"
+  },
+  "warningFlags": {
+    "MAY_KHONG_CON_SU_DUNG": "Máy không còn sử dụng",
+    "THIEU_LIEN_HE": "Thiếu liên hệ",
+    "THIEU_MUC_SLA": "Máy chưa có mức SLA",
+    "THIEU_CHI_NHANH": "Máy chưa có chi nhánh"
+  },
+  "lastErrors": {
+    "EML_FETCH_FAILED": "Không tải được thư từ hộp thư",
+    "EML_STORE_FAILED": "Không lưu được tệp thư gốc",
+    "EML_READ_FAILED": "Không mở được tệp thư gốc",
+    "PARSE_FAILED": "Không đọc được nội dung thư",
+    "PROCESS_FAILED": "Không xử lý xong thư"
+  },
+  "lookupResults": {
+    "TIM_THAY": "Tìm thấy máy",
+    "KHONG_TIM_THAY": "Không tìm thấy máy",
+    "KHONG_CON_SU_DUNG": "Máy không còn sử dụng",
+    "NHIEU_KET_QUA": "Có nhiều máy cùng mã"
+  },
+  "towers": {
+    "LEFT": "Trái",
+    "RIGHT": "Phải"
+  },
+  "repeat": {
+    "no": "Không",
+    "yes": "Có",
+    "same": "Có, cùng lỗi với lần trước",
+    "different": "Có, khác lỗi lần trước"
+  }
+}

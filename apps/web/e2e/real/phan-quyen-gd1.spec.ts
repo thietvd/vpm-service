@@ -249,6 +249,7 @@ const CU02_WITHOUT_CONFIG: Override = {
 const ADMIN_VIEW: RoleView = {
   menu: {
     vi: [
+      'Hộp thư',
       'Khách hàng',
       'Thiết bị',
       'Nhập thiết bị',
@@ -263,6 +264,7 @@ const ADMIN_VIEW: RoleView = {
       'Tài khoản',
     ],
     en: [
+      'Mailbox',
       'Customers',
       'Equipment',
       'Import equipment',
@@ -282,8 +284,8 @@ const ADMIN_VIEW: RoleView = {
 
 const COORD_VIEW: RoleView = {
   menu: {
-    vi: ['Khách hàng', 'Thiết bị', 'Nhóm KTV', 'Nhật ký thao tác', 'Tài khoản'],
-    en: ['Customers', 'Equipment', 'Technician teams', 'Audit log', 'Account'],
+    vi: ['Hộp thư', 'Khách hàng', 'Thiết bị', 'Nhóm KTV', 'Nhật ký thao tác', 'Tài khoản'],
+    en: ['Mailbox', 'Customers', 'Equipment', 'Technician teams', 'Audit log', 'Account'],
   },
   open: {
     'AUTH-02': {},
