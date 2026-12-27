@@ -344,7 +344,8 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
     ])('%s: TRUNG_RFC, nothing written', async (_name, firstDmarc, secondDmarc) => {
       const first = await service.ingest(mailOf('c1', { messageId, dmarc: firstDmarc }));
       const copy = mailOf('c2', { messageId, dmarc: secondDmarc });
-      logged = '';
+      // The whole log stays, because `afterEach` checks every line.
+      const { length: start } = logged;
       expect(await service.ingest(copy)).toEqual({
         outcome: 'TRUNG_RFC',
         emailId: first.emailId,
@@ -352,8 +353,9 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
       expect(fetchCount(copy)).toBe(0);
       expect(store.puts).toBe(1);
       expect(await totals()).toEqual({ mails: 1, files: 1, jobs: 1 });
+      const ofCopy = logged.slice(start);
       expectSafe(
-        logged.includes(`email_message.id=${first.emailId})`) && !/shared|KPSC|@/.test(logged),
+        ofCopy.includes(`email_message.id=${first.emailId})`) && !/shared|KPSC|@/.test(ofCopy),
         'T07-05: the log must hold only the id of the stored message',
       );
     });
