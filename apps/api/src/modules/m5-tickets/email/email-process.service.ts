@@ -22,6 +22,7 @@ import {
 } from '@vpm/email-parser';
 import type { EmailLastError, ParsedEmailV1 } from '@vpm/shared';
 import { and, asc, eq, gt, gte, inArray, isNotNull, lt, ne, sql } from 'drizzle-orm';
+import { ApiError } from '../../../common/errors.js';
 import { AppLogger } from '../../../common/mask-pii.js';
 import { ENV, type Env } from '../../../config/env.js';
 import type { Db } from '../../../db/client.js';
@@ -57,6 +58,13 @@ type ProcessErrorCode = Extract<
 class StepFailure extends Error {
   constructor(readonly code: ProcessErrorCode) {
     super(code);
+  }
+}
+
+/** Internal: carries an error of `beforeBatch` out of the transaction, so that it is not hidden. */
+class BatchRefused extends Error {
+  constructor(readonly refusal: ApiError) {
+    super('BATCH_REFUSED');
   }
 }
 
@@ -177,8 +185,14 @@ export class EmailProcessService {
   /**
    * Queues the stored mails of one template received in `[from, to)`, until the template turns `OFF`.
    * Returns the number of jobs.
+   *
+   * `beforeBatch` runs first in the transaction of every batch, so before the lock of the customer.
+   * An `ApiError` from it stops the run and is thrown as it is; the batches before it stay queued.
    */
-  async reprocess(range: { templateId: number; from: Date; to: Date }): Promise<number> {
+  async reprocess(
+    range: { templateId: number; from: Date; to: Date },
+    beforeBatch?: (tx: Db) => Promise<void>,
+  ): Promise<number> {
     return this.withSafeErrors(null, async () => {
       const template = await this.templates.getById(range.templateId);
       if (template === null) {
@@ -188,6 +202,11 @@ export class EmailProcessService {
       let lastId = 0;
       for (;;) {
         const ids = await this.db.transaction(async (tx) => {
+          try {
+            await beforeBatch?.(tx);
+          } catch (err) {
+            throw err instanceof ApiError ? new BatchRefused(err) : err;
+          }
           // The same single lock as `setMode` and `ingest`: no mail stored after `OFF` gets a job.
           await this.lockCustomer(tx, template.customer_id);
           const current = await this.templates.getById(range.templateId, tx);
@@ -241,6 +260,9 @@ export class EmailProcessService {
     try {
       return await run();
     } catch (err) {
+      if (err instanceof BatchRefused) {
+        throw err.refusal;
+      }
       code = err instanceof StepFailure ? err.code : 'PROCESS_FAILED';
       const mail = emailId === null ? '' : `email_message.id=${emailId}, `;
       this.logger.warn(

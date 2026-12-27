@@ -28,6 +28,7 @@ import {
 import { auditDiff } from '../../m1-platform/core/audit-diff.js';
 import { AuditService } from '../../m1-platform/core/audit.service.js';
 import { CallerVerificationService } from '../../m1-platform/core/caller-verification.service.js';
+import { PermissionService } from '../../m1-platform/core/permission.service.js';
 import { CustomersService } from '../../m2-customers/customers.service.js';
 import { emailTemplates, type EmailTemplateRow } from './schema.js';
 
@@ -57,7 +58,10 @@ function definitionOf(row: EmailTemplateRow): EmailTemplateDefinition {
   return { condition, fields, options, defaults };
 }
 
-/** Everything that people cannot edit, above all the regular expressions, stays as it is. */
+/**
+ * Everything that people cannot edit, above all the regular expressions, stays as it is. A stored
+ * part that this version does not know is refused by the schema, never dropped.
+ */
 function withEdits(
   { condition, fields, options, defaults }: EmailTemplateDefinition,
   input: UpdateEmailTemplateInput,
@@ -69,6 +73,7 @@ function withEdits(
   return emailTemplateDefinitionSchema.parse({
     condition: { ...condition, sender: input.senders },
     fields: {
+      ...fields,
       terminal_no: withColumn('terminal_no'),
       atm_name: withColumn('atm_name'),
       reference_no: withColumn('reference_no'),
@@ -200,6 +205,7 @@ export class EmailTemplateService {
     private readonly customersService: CustomersService,
     private readonly auditService: AuditService,
     private readonly callerVerification: CallerVerificationService,
+    private readonly permissionService: PermissionService,
   ) {}
 
   /** The new template is always in `OFF` mode. */
@@ -290,22 +296,19 @@ export class EmailTemplateService {
     );
   }
 
-  async list(): Promise<EmailTemplateDto[]> {
-    return withSafeErrors(async () =>
-      this.toDtos(
-        await this.db.select().from(emailTemplates).orderBy(asc(emailTemplates.id)),
-        this.db,
-      ),
+  async list(caller: WriteCaller): Promise<EmailTemplateDto[]> {
+    return this.inReadTx(caller, async (tx) =>
+      this.toDtos(await tx.select().from(emailTemplates).orderBy(asc(emailTemplates.id)), tx),
     );
   }
 
-  async getDto(id: number): Promise<EmailTemplateDto> {
-    return withSafeErrors(async () => {
-      const row = await this.getById(id);
+  async getDto(id: number, caller: WriteCaller): Promise<EmailTemplateDto> {
+    return this.inReadTx(caller, async (tx) => {
+      const row = await this.getById(id, tx);
       if (!row) {
         throw templateNotFound();
       }
-      return this.toDto(row, this.db);
+      return this.toDto(row, tx);
     });
   }
 
@@ -424,6 +427,22 @@ export class EmailTemplateService {
         .limit(1);
       return row ?? null;
     });
+  }
+
+  /** Checks the rights in the same snapshot as the data: they may be gone since the guard ran. */
+  private async inReadTx<T>(caller: WriteCaller, run: (tx: Db) => Promise<T>): Promise<T> {
+    return withSafeErrors(() =>
+      this.db.transaction(
+        async (tx) => {
+          const permissions = await this.permissionService.permissionsOf(caller.userId, tx);
+          if (!permissions.includes('email_template.manage')) {
+            throw new ApiError(403, 'FORBIDDEN', 'Insufficient permissions');
+          }
+          return run(tx);
+        },
+        { isolationLevel: 'repeatable read', accessMode: 'read only' },
+      ),
+    );
   }
 
   /** `current` must come from `lockInTx`. */

@@ -25,16 +25,17 @@ export class EmailTemplatesController {
 
   @RequirePermission('email_template.manage')
   @Get()
-  async list(): Promise<EmailTemplateDto[]> {
-    return this.templates.list();
+  async list(@Req() req: AuthenticatedRequest): Promise<EmailTemplateDto[]> {
+    return this.templates.list(callerFrom(req));
   }
 
   @RequirePermission('email_template.manage')
   @Get(':id')
   async getById(
     @Param('id', new ZodValidationPipe(idParamSchema)) id: number,
+    @Req() req: AuthenticatedRequest,
   ): Promise<EmailTemplateDto> {
-    return this.templates.getDto(id);
+    return this.templates.getDto(id, callerFrom(req));
   }
 
   @RequirePermission('email_template.manage')

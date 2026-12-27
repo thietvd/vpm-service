@@ -10,12 +10,14 @@ import {
   type EmailTemplateDto,
 } from '@vpm/shared';
 import { eq, sql } from 'drizzle-orm';
+import pg from 'pg';
+import { PgBoss } from 'pg-boss';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   testSender,
   tmsTemplateDefinition,
 } from '../../../../packages/shared/test/fixtures/email-template.js';
-import { expectSafe } from '../../../web/e2e/helpers-core.js';
+import { expectExactIdSet, expectSafe } from '../../../web/e2e/helpers-core.js';
 import { createDeferred } from '../../../web/test/helpers/deferred.js';
 import type { AuditActor } from '../../src/common/request-context.js';
 import type { Db } from '../../src/db/client.js';
@@ -23,12 +25,15 @@ import { acquireAdvisoryXactLock, ADVISORY_LOCKS, extractRows } from '../../src/
 import { BossService } from '../../src/jobs/boss.service.js';
 import { QUEUES } from '../../src/jobs/job-queue.js';
 import { JobSenderService } from '../../src/jobs/job-sender.service.js';
+import { CallerVerificationService } from '../../src/modules/m1-platform/core/caller-verification.service.js';
+import { rolePermissions } from '../../src/modules/m1-platform/schema.js';
 import { EmailTemplateService } from '../../src/modules/m5-tickets/email/email-template.service.js';
 import { emailMessages, emailTemplates } from '../../src/modules/m5-tickets/email/schema.js';
 import {
   captureAdvisoryLocks,
   raceBlockerThenWaiterOnAdvisoryLock,
 } from '../helpers/advisory-race.js';
+import { parseAuditJson } from '../helpers/audit-json.js';
 import { captureOutput } from '../helpers/email-log.js';
 import { createAndLoginUser, insertTestCustomer, type LoggedInTestUser } from '../helpers/rbac.js';
 import { sendJson, type ApiResult, type ApiSession } from '../helpers/record-version.js';
@@ -36,6 +41,7 @@ import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { createTestDb, type TestDb } from '../helpers/test-db.js';
 import {
+  capturePerTxSql,
   captureTxSql,
   createCustomRole,
   expectWriterVerificationSql,
@@ -156,7 +162,13 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
       sender = [testSender(code)],
       customer = customerId,
       mode = 'OFF',
-    }: { sender?: string[]; customer?: number; mode?: EmailMode } = {},
+      definition = tmsTemplateDefinition(sender),
+    }: {
+      sender?: string[];
+      customer?: number;
+      mode?: EmailMode;
+      definition?: EmailTemplateDefinition;
+    } = {},
   ) => {
     const { id } = await awaitSensitiveDb(
       'create a template',
@@ -164,7 +176,7 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
         customerId: customer,
         code,
         name: 'Template',
-        definition: tmsTemplateDefinition(sender),
+        definition,
       }),
     );
     await service().setMode(SYSTEM, id, mode);
@@ -190,6 +202,14 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
         source,
       }),
     );
+  type AuditValues = Awaited<ReturnType<typeof auditsAfter>>[number];
+  /** The audit rows of one template must be exactly these, in this order. */
+  const expectAudits = async (afterId: number, id: number, wanted: AuditValues[]) => {
+    expectSafe(
+      isDeepStrictEqual(await auditsAfter(afterId, id), wanted),
+      'the audit rows are different',
+    );
+  };
 
   /** Fails every write to `table` with this SQLSTATE while `run` runs. */
   const withFailingWrites = async <T>(
@@ -241,8 +261,13 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
     expect(answerOf(res)).toBe('200');
     const listed = res.body as EmailTemplateDto[];
     const ids = listed.map(({ id }) => id);
-    expect(ids).toEqual([...ids].sort((a, b) => a - b));
-    expect(ids.slice(-2)).toEqual([first.id, second.id]);
+    expectSafe(
+      isDeepStrictEqual(
+        ids,
+        [...ids].sort((a, b) => a - b),
+      ) && isDeepStrictEqual(ids.slice(-2), [first.id, second.id]),
+      'the list must hold the two new templates last, in the order of their ids',
+    );
 
     const row = await rowOf(second.id);
     const expected: EmailTemplateDto = {
@@ -260,6 +285,59 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
     expect(answerOf(await call(admin, 'get', '/templates/999999'))).toBe('404 NOT_FOUND');
   });
 
+  it('BM2: a reader who loses the right after the guard gets 403 from both read routes', async () => {
+    const { id } = await addTemplate('read-revoked');
+    const role = await createCustomRole(db, { code: 'TEMPLATE_READER', permissions: [] });
+    const reader = await createAndLoginUser(db, testApp.app.getHttpServer(), {
+      username: 'template.reader',
+      roleCodes: [role.code],
+      all_stations: true,
+    });
+    const grant = () =>
+      db.insert(rolePermissions).values({ role_id: role.id, permission: 'email_template.manage' });
+    const revoke = () => db.delete(rolePermissions).where(eq(rolePermissions.role_id, role.id));
+
+    const templates = service();
+    const list = templates.list.bind(templates);
+    const getDto = templates.getDto.bind(templates);
+    vi.spyOn(templates, 'list').mockImplementationOnce(async (caller) => {
+      await revoke();
+      return list(caller);
+    });
+    vi.spyOn(templates, 'getDto').mockImplementationOnce(async (templateId, caller) => {
+      await revoke();
+      return getDto(templateId, caller);
+    });
+    const answers: string[] = [];
+    for (const path of ['/templates', `/templates/${id}`]) {
+      await grant();
+      // The first call loses the right on its way, the second one keeps it.
+      answers.push(answerOf(await call(reader, 'get', path)));
+      await grant();
+      answers.push(answerOf(await call(reader, 'get', path)));
+      await revoke();
+    }
+    expect(answers).toEqual(['403 FORBIDDEN', '200', '403 FORBIDDEN', '200']);
+
+    const traces = await capturePerTxSql(db, async () => {
+      await call(admin, 'get', '/templates');
+      await call(admin, 'get', `/templates/${id}`);
+    });
+    const reads = traces.filter(({ queries }) =>
+      queries.some((query) => query.includes('from "email_template"')),
+    );
+    expect(reads.length).toBe(2);
+    expectSafe(
+      reads.every(
+        ({ queries }) =>
+          queries.findIndex((query) => query.includes('"role_permission"')) <
+            queries.findIndex((query) => query.includes('from "email_template"')) &&
+          queries.some((query) => query.includes('from "customer"')),
+      ),
+      'the rights, the templates and the customers must be read in one transaction',
+    );
+  });
+
   describe('PUT /emails/templates/{id}', () => {
     it('T04-15: the stored content writes nothing; a new name writes the name and the version', async () => {
       const dto = await addTemplate('t15');
@@ -275,19 +353,21 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
       });
       expect(answerOf(renamed)).toBe('200');
       const by = { user_id: admin.id, source: 'WEB' };
-      const audits = await auditsAfter(before.audit, dto.id);
-      expect(audits.map(({ field }) => field)).toEqual(['name', 'version']);
-      expectSafe(
-        isDeepStrictEqual(audits, [
-          { field: 'name', old_value: 'Template', new_value: 'Renamed', ...by },
-          { field: 'version', old_value: '1', new_value: '2', ...by },
-        ]),
-        'the audit rows are different',
-      );
+      await expectAudits(before.audit, dto.id, [
+        { field: 'name', old_value: 'Template', new_value: 'Renamed', ...by },
+        { field: 'version', old_value: '1', new_value: '2', ...by },
+      ]);
     });
 
     it('T04-04: a column and the senders change, and nothing else', async () => {
-      const dto = await addTemplate('t04');
+      // Every part that people cannot edit differs from the defaults, so a default put back is seen.
+      const definition = tmsTemplateDefinition([testSender('t04')]);
+      definition.condition.subject_hint_regex = '^Alert\\b';
+      Object.assign(definition.fields.terminal_no, { regex: '^ATM-(\\d{2})(\\d{6})$', group: 2 });
+      Object.assign(definition.fields.reference_no, { regex: '\\bREF\\d{8}\\b', group: 0 });
+      definition.fields.step.allowed = ['Close', 'Assigned'];
+      definition.options = { require_dmarc_pass: false, repeat_window_hours: 12 };
+      const dto = await addTemplate('t04', { definition });
       const before = await snapshot(dto.id);
       const body = bodyOf(dto);
       const res = await call(admin, 'put', `/templates/${dto.id}`, {
@@ -305,31 +385,31 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
       };
       const row = await rowOf(dto.id);
       expectSafe(isDeepStrictEqual(definitionOf(row), wanted), 'another part has changed');
-      expect([row.version, row.name, row.mode, row.updated_by]).toEqual([
-        2,
-        'Template',
-        'OFF',
-        admin.id,
-      ]);
+      expectSafe(
+        isDeepStrictEqual(
+          [row.version, row.name, row.mode, row.updated_by],
+          [2, 'Template', 'OFF', admin.id],
+        ),
+        'the version, the name, the mode or the editor is different',
+      );
       expect(row.updated_at.getTime()).toBeGreaterThan(before.row.updated_at.getTime());
       expectSafe(isDeepStrictEqual(res.body, await dtoOf(dto.id)), 'the answer is not up to date');
 
       const audits = await auditsAfter(before.audit, dto.id);
-      expect(audits.map(({ field }) => field)).toEqual(['version', 'condition', 'fields']);
-      const valuesOf = (index: number) =>
-        [audits[index]!.old_value, audits[index]!.new_value].map(
-          (value) => JSON.parse(value!) as unknown,
-        );
       expectSafe(
         isDeepStrictEqual(
-          [valuesOf(0), valuesOf(1), valuesOf(2)],
+          audits.map((row) => [
+            row.field,
+            parseAuditJson(row.old_value),
+            parseAuditJson(row.new_value),
+          ]),
           [
-            [1, 2],
-            [old.condition, wanted.condition],
-            [old.fields, wanted.fields],
+            ['version', 1, 2],
+            ['condition', old.condition, wanted.condition],
+            ['fields', old.fields, wanted.fields],
           ],
         ),
-        'the audited values are different',
+        'the audit rows are different',
       );
     });
 
@@ -346,7 +426,10 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
       });
       expect(answerOf(res)).toBe('200');
       const { fields, options } = await rowOf(dto.id);
-      expect(options).toEqual({ require_dmarc_pass: false, repeat_window_hours: 48 });
+      expectSafe(
+        isDeepStrictEqual(options, { require_dmarc_pass: false, repeat_window_hours: 48 }),
+        'both options must change',
+      );
       const wanted = structuredClone(dto.definition.fields);
       for (const key of EMAIL_TEMPLATE_COLUMN_KEYS) {
         wanted[key].column = columns[key];
@@ -444,17 +527,54 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
           '200',
         );
         const row = await rowOf(dto.id);
-        expect([row.version, row.name]).toEqual([2, 'Repaired']);
+        expectSafe(
+          row.version === 2 && row.name === 'Repaired',
+          'the edit must raise the version once and set the name',
+        );
         expectSafe(isDeepStrictEqual(row.fields, fields), 'the columns must be repaired');
 
         const audits = await auditsAfter(before.audit, dto.id);
-        expect(audits.map(({ field }) => field)).toEqual(['name', 'version', 'fields']);
         expectSafe(
-          isDeepStrictEqual(JSON.parse(audits[2]!.old_value!), broken),
-          'the old value must be the stored one',
+          isDeepStrictEqual(
+            audits.map(({ field }) => field),
+            ['name', 'version', 'fields'],
+          ) && isDeepStrictEqual(parseAuditJson(audits[2]?.old_value), broken),
+          'the audit must hold the three changes and the stored columns as the old value',
         );
       },
     );
+
+    it('P5: a stored field that this version does not know is never dropped', async () => {
+      const { fields, ...rest } = tmsTemplateDefinition([testSender('unknown-field')]);
+      const stored = { ...fields, amount: { source: 'html_table', column: 'Amount' } };
+      const [inserted] = await awaitSensitiveDb(
+        'insert the template with an unknown field',
+        db
+          .insert(emailTemplates)
+          .values({
+            customer_id: customerId,
+            code: 'unknown-field',
+            name: 'Template',
+            ...rest,
+            fields: stored,
+          })
+          .returning({ id: emailTemplates.id }),
+      );
+      const dto = await dtoOf(inserted!.id);
+      const before = await snapshot(dto.id);
+      let answer = '';
+      const output = await captureOutput(async () => {
+        const body = { ...bodyOf(dto), name: 'Changed' };
+        answer = answerOf(await call(admin, 'put', `/templates/${dto.id}`, body));
+      });
+      expect(answer).toBe('500 INTERNAL_ERROR');
+      expectSafe(!/@example\.com|html_table|amount/i.test(output), 'the log holds the template');
+      await expectNothingWritten(before);
+      expectSafe(
+        isDeepStrictEqual((await rowOf(dto.id)).fields, stored),
+        'the unknown field must still be there',
+      );
+    });
   });
 
   describe('PUT /emails/templates/{id}/mode', () => {
@@ -467,16 +587,15 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
       const on = await put(1, 'CHAY_THU');
       expect(answerOf(on)).toBe('200');
       const by = { user_id: admin.id, source: 'WEB' };
-      const audits = await auditsAfter(before.audit, dto.id);
-      expectSafe(
-        isDeepStrictEqual(audits, [
-          { field: 'version', old_value: '1', new_value: '2', ...by },
-          { field: 'mode', old_value: 'OFF', new_value: 'CHAY_THU', ...by },
-        ]),
-        'the audit rows must be the version and the mode',
-      );
+      await expectAudits(before.audit, dto.id, [
+        { field: 'version', old_value: '1', new_value: '2', ...by },
+        { field: 'mode', old_value: 'OFF', new_value: 'CHAY_THU', ...by },
+      ]);
       const now = await dtoOf(dto.id);
-      expect([now.mode, now.version]).toEqual(['CHAY_THU', 2]);
+      expectSafe(
+        now.mode === 'CHAY_THU' && now.version === 2,
+        'the mode must be on and the version one higher',
+      );
       expectSafe(isDeepStrictEqual(on.body, now), 'the answer is not up to date');
       expectSafe(isDeepStrictEqual(now.definition, dto.definition), 'the definition has changed');
 
@@ -640,6 +759,10 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
       user_id: admin.id,
       source: 'WEB',
     });
+    const expectQueued = (res: ApiResult, queued: number) => {
+      expect(answerOf(res)).toBe('200');
+      expectSafe(isDeepStrictEqual(res.body, { queued }), 'the number of queued mails is wrong');
+    };
 
     it('T04-10: turning a template on queues nothing', async () => {
       const dto = await addTemplate('t10');
@@ -651,7 +774,7 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
       expect(answerOf(res)).toBe('200');
       expect(await queuedIds()).toEqual([]);
       // The same mail is queued when a person asks for it.
-      expect((await reprocess(dto)).body).toEqual({ queued: 1 });
+      expectQueued(await reprocess(dto), 1);
     });
 
     it('T04-11: a day is a whole +07:00 day, and a range ends after its last day', async () => {
@@ -664,33 +787,160 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
       ]);
       const { audit } = await snapshot(dto.id);
 
-      const res = await reprocess(dto);
-      expect([res.status, res.body]).toEqual([200, { queued: 2 }]);
-      expect(await queuedIds()).toEqual(ids.slice(1, 3));
+      expectQueued(await reprocess(dto), 2);
+      expectExactIdSet(await queuedIds(), ids.slice(1, 3), 'one day');
 
       const twoDays = { from: '2026-12-21', to: '2026-12-22' };
-      expect((await reprocess(dto, twoDays)).body).toEqual({ queued: 3 });
-      expect(await auditsAfter(audit, dto.id)).toEqual([
-        reprocessAudit(DAY, 2),
-        reprocessAudit(twoDays, 3),
-      ]);
+      expectQueued(await reprocess(dto, twoDays), 3);
+      await expectAudits(audit, dto.id, [reprocessAudit(DAY, 2), reprocessAudit(twoDays, 3)]);
     });
 
-    it('T04-16: a second batch that cannot be sent gives 503; the first one and the audit stay', async () => {
-      const dto = await addTemplate('t16', { mode: 'CHAY_THU' });
-      const ids = await addMails(
-        dto,
-        Array.from({ length: 501 }, () => NOON),
+    /** pg-boss does not send the job of this mail. */
+    const failSendOf = (emailId: number, how: 'an error' | 'no job') => {
+      const send = Reflect.get(PgBoss.prototype, 'send') as (
+        ...args: unknown[]
+      ) => Promise<unknown>;
+      vi.spyOn(PgBoss.prototype, 'send').mockImplementation(function (
+        this: PgBoss,
+        ...args: unknown[]
+      ) {
+        if ((args[1] as { email_id?: unknown }).email_id !== emailId) {
+          return send.apply(this, args) as Promise<string | null>;
+        }
+        return how === 'no job' ? Promise.resolve(null) : Promise.reject(new Error('NOT_SENT'));
+      });
+    };
+
+    it.each([
+      ['T04-16', 'an error'],
+      ['P4', 'no job'],
+    ] as const)(
+      '%s: a second batch in which one mail gives %s ends with 503; the first batch and the audit stay',
+      async (code, how) => {
+        const dto = await addTemplate(`second-batch-${code.toLowerCase()}`, { mode: 'CHAY_THU' });
+        const ids = await addMails(
+          dto,
+          Array.from({ length: 502 }, () => NOON),
+        );
+        const { audit } = await snapshot(dto.id);
+        failSendOf(ids[501]!, how);
+        expect(answerOf(await reprocess(dto))).toBe('503 JOB_QUEUE_UNAVAILABLE');
+        expectExactIdSet(await queuedIds(), ids.slice(0, 500), 'the first batch');
+        await expectAudits(audit, dto.id, [reprocessAudit(DAY, null)]);
+      },
+    );
+
+    it('N1: a failed audit of a failed run is logged by its codes, and the first error is answered', async () => {
+      const dto = await addTemplate('audit-fails', { mode: 'CHAY_THU' });
+      const [id] = await addMails(dto, [NOON]);
+      const before = await snapshot(dto.id);
+      failSendOf(id!, 'no job');
+      let answer = '';
+      const output = await captureOutput(async () => {
+        answer = answerOf(await withFailingWrites('audit_log', '22000', () => reprocess(dto)));
+      });
+      expect(answer).toBe('503 JOB_QUEUE_UNAVAILABLE');
+      const line = 'Failed reprocess not audited (code=JOB_QUEUE_UNAVAILABLE, sqlstate=22000)';
+      expectSafe(output.split(line).length === 2, 'the failed audit must be logged once');
+      expectSafe(!/forced failure|insert into|@example\.com/i.test(output), 'the log holds data');
+      await expectNothingWritten(before);
+    });
+
+    describe('BM1: the rights are checked again in every batch', () => {
+      let editor: LoggedInTestUser;
+      let roleId: number;
+      let audit: number;
+
+      beforeAll(async () => {
+        const role = await createCustomRole(db, { code: 'TEMPLATE_BATCH', permissions: [] });
+        roleId = role.id;
+        editor = await createAndLoginUser(db, testApp.app.getHttpServer(), {
+          username: 'template.batch',
+          roleCodes: [role.code],
+          all_stations: true,
+        });
+      });
+
+      beforeEach(async () => {
+        await db.insert(rolePermissions).values({
+          role_id: roleId,
+          permission: 'email_template.manage',
+        });
+      });
+
+      afterEach(revoke);
+
+      async function revoke() {
+        await db.delete(rolePermissions).where(eq(rolePermissions.role_id, roleId));
+      }
+
+      it('gone before the first batch: 403, nothing is queued or audited', async () => {
+        const dto = await addTemplate('revoked-first', { mode: 'CHAY_THU' });
+        await addMails(dto, [NOON]);
+        audit = (await snapshot(dto.id)).audit;
+        const sender = testApp.app.get(JobSenderService, { strict: false });
+        const ensureStarted = sender.ensureStarted.bind(sender);
+        vi.spyOn(sender, 'ensureStarted').mockImplementation(async () => {
+          await ensureStarted();
+          await revoke();
+        });
+        const res = await call(editor, 'post', `/templates/${dto.id}/reprocess`, DAY);
+        expect(answerOf(res)).toBe('403 FORBIDDEN');
+        expectExactIdSet(await queuedIds(), [], 'nothing is queued');
+        await expectAudits(audit, dto.id, []);
+      });
+
+      it.each([
+        ['the rights are gone', '403 FORBIDDEN'],
+        ['the check waits too long for a lock', '429 RATE_LIMITED'],
+      ])(
+        'between two batches %s: the first batch stays, the run is audited',
+        async (_what, answer) => {
+          const isRevoked = answer.startsWith('403');
+          const dto = await addTemplate(isRevoked ? 'revoked-later' : 'lock-later', {
+            mode: 'CHAY_THU',
+          });
+          const ids = await addMails(
+            dto,
+            Array.from({ length: 501 }, () => NOON),
+          );
+          audit = (await snapshot(dto.id)).audit;
+
+          // Runs once, after the transaction of the first batch has been committed.
+          const afterFirstBatch = async () => {
+            if (isRevoked) {
+              await revoke();
+              return;
+            }
+            const callers = testApp.app.get(CallerVerificationService, { strict: false });
+            const timeout = new pg.DatabaseError('lock timeout', 12, 'error');
+            timeout.code = '55P03';
+            vi.spyOn(callers, 'verifyWriterInTx').mockRejectedValueOnce(timeout);
+          };
+          const sender = testApp.app.get(JobSenderService, { strict: false });
+          const enqueue = sender.enqueueEmail.bind(sender);
+          let sent = 0;
+          vi.spyOn(sender, 'enqueueEmail').mockImplementation(async (tx, id) => {
+            await enqueue(tx, id);
+            sent += 1;
+          });
+          const transaction = db.transaction.bind(db);
+          let isDone = false;
+          vi.spyOn(db, 'transaction').mockImplementation(async (run, config) => {
+            const result = await transaction(run, config);
+            if (sent === 500 && !isDone) {
+              isDone = true;
+              await afterFirstBatch();
+            }
+            return result;
+          });
+
+          const res = await call(editor, 'post', `/templates/${dto.id}/reprocess`, DAY);
+          expect(answerOf(res)).toBe(answer);
+          expectExactIdSet(await queuedIds(), ids.slice(0, 500), 'the first batch');
+          await expectAudits(audit, dto.id, [{ ...reprocessAudit(DAY, null), user_id: editor.id }]);
+        },
       );
-      const { audit } = await snapshot(dto.id);
-      const sender = testApp.app.get(JobSenderService, { strict: false });
-      const enqueue = sender.enqueueEmail.bind(sender);
-      vi.spyOn(sender, 'enqueueEmail').mockImplementation((tx, id) =>
-        id === ids[500] ? Promise.reject(new Error('second batch')) : enqueue(tx, id),
-      );
-      expect(answerOf(await reprocess(dto))).toBe('503 JOB_QUEUE_UNAVAILABLE');
-      expect((await queuedIds()).length).toBe(500);
-      expect(await auditsAfter(audit, dto.id)).toEqual([reprocessAudit(DAY, null)]);
     });
 
     it('refuses an unknown template, a template that is off and a wrong range', async () => {
@@ -724,16 +974,15 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
         await service().setMode(SYSTEM, dto.id, 'OFF');
         audit = await getMaxAuditId(db);
       });
-      const res = await reprocess(dto);
-      expect([res.status, res.body]).toEqual([200, { queued: 0 }]);
+      expectQueued(await reprocess(dto), 0);
       expect(await queuedIds()).toEqual([]);
-      expect(await auditsAfter(audit, dto.id)).toEqual([reprocessAudit(DAY, 0)]);
+      await expectAudits(audit, dto.id, [reprocessAudit(DAY, 0)]);
     });
 
-    it('checks the rights in the first transaction and takes only the lock of the customer', async () => {
+    it('checks the rights in each transaction before its only lock, the one of the customer', async () => {
       const dto = await addTemplate('reprocess-locks', { mode: 'CHAY_THU' });
       let locks: number[][] = [];
-      const trace = await captureTxSql(db, async () => {
+      const traces = await capturePerTxSql(db, async () => {
         locks = await captureAdvisoryLocks(() => reprocess(dto));
       });
       // The check, then one empty batch.
@@ -741,7 +990,16 @@ describe('Email templates API (#235)', { timeout: 30_000 }, () => {
         [5001, customerId],
         [5001, customerId],
       ]);
-      expectWriterVerificationSql(trace, { beforeSql: /pg_advisory_xact_lock/i });
+      const locking = traces.filter(({ queries }) =>
+        queries.some((query) => query.includes('pg_advisory_xact_lock')),
+      );
+      expect(locking.length).toBe(2);
+      for (const trace of locking) {
+        expectWriterVerificationSql(trace, {
+          beforeSql: /pg_advisory_xact_lock/i,
+          expectedCount: 1,
+        });
+      }
     });
 
     it('T04-12: only email_template.manage opens the five routes, also without email.handle', async () => {

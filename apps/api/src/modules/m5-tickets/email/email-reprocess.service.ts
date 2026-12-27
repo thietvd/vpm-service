@@ -1,12 +1,15 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { vnDayRange, type ReprocessEmailsInput } from '@vpm/shared';
 import { ApiError } from '../../../common/errors.js';
+import { AppLogger } from '../../../common/mask-pii.js';
 import type { WriteCaller } from '../../../common/request-context.js';
 import type { Db } from '../../../db/client.js';
 import { DB } from '../../../db/db.module.js';
+import { isLockTimeoutError, toLockTimeoutApiError } from '../../../db/pg-utils.js';
 import { JobSenderService } from '../../../jobs/job-sender.service.js';
 import { AuditService } from '../../m1-platform/core/audit.service.js';
 import { CallerVerificationService } from '../../m1-platform/core/caller-verification.service.js';
+import { loggableSqlState } from './email-ingest.service.js';
 import { EmailProcessService } from './email-process.service.js';
 import { EmailTemplateService, withSafeErrors } from './email-template.service.js';
 
@@ -16,6 +19,8 @@ import { EmailTemplateService, withSafeErrors } from './email-template.service.j
  */
 @Injectable()
 export class EmailReprocessService {
+  private readonly logger = new AppLogger('EmailReprocessService');
+
   constructor(
     @Inject(DB) private readonly db: Db,
     private readonly callerVerification: CallerVerificationService,
@@ -42,16 +47,55 @@ export class EmailReprocessService {
     );
     await this.jobSender.ensureStarted();
 
+    let batches = 0;
     let queued: number;
     try {
-      queued = await this.emailProcess.reprocess({ templateId, ...vnDayRange(days) });
-    } catch {
-      // Already logged. The batches sent before the failure stay: a mail can be processed again.
-      await this.audit(templateId, days, null, caller);
-      throw new ApiError(503, 'JOB_QUEUE_UNAVAILABLE', 'Background jobs are not available');
+      // The rights may be taken away while the batches run, so each batch checks them again.
+      queued = await this.emailProcess.reprocess(
+        { templateId, ...vnDayRange(days) },
+        async (tx) => {
+          batches += 1;
+          await this.verifyBatch(tx, caller);
+        },
+      );
+    } catch (err) {
+      // Only `verifyBatch` makes `reprocess` throw an `ApiError`. Any other failure is logged already.
+      const refusal = err instanceof ApiError ? err : null;
+      const failure =
+        refusal ?? new ApiError(503, 'JOB_QUEUE_UNAVAILABLE', 'Background jobs are not available');
+      // The batches sent before the failure stay: a mail can be processed again. A refused first
+      // batch has queued nothing, so it leaves no audit row, like a refusal of the check above.
+      if (refusal === null || batches > 1) {
+        await this.auditFailure(templateId, days, caller, failure);
+      }
+      throw failure;
     }
     await this.audit(templateId, days, queued, caller);
     return { queued };
+  }
+
+  private async verifyBatch(tx: Db, caller: WriteCaller): Promise<void> {
+    try {
+      await this.callerVerification.verifyWriterInTx(tx, caller, 'email_template.manage');
+    } catch (err) {
+      throw isLockTimeoutError(err) ? toLockTimeoutApiError() : err;
+    }
+  }
+
+  /** The caller must learn why the run stopped, so a failure to write this row is only logged. */
+  private async auditFailure(
+    templateId: number,
+    days: ReprocessEmailsInput,
+    caller: WriteCaller,
+    failure: ApiError,
+  ): Promise<void> {
+    try {
+      await this.audit(templateId, days, null, caller);
+    } catch (err) {
+      this.logger.warn(
+        `Failed reprocess not audited (code=${failure.code}, sqlstate=${loggableSqlState(err)})`,
+      );
+    }
   }
 
   private async audit(
