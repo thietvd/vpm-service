@@ -24,6 +24,17 @@ function inputToUrl(input: string | URL | Request): string {
   return input instanceof URL ? input.href : input.url;
 }
 
+/** A failed `toEqual` prints both sides, and these hold what people wrote or searched for. */
+function expectSame(actual: unknown, expected: unknown, message: string): void {
+  let isSame = true;
+  try {
+    expect(actual).toEqual(expected);
+  } catch {
+    isSame = false;
+  }
+  expect(isSame, message).toBe(true);
+}
+
 function setup(body: unknown): { http: Http; sent: SentRequest[] } {
   const sent: SentRequest[] = [];
   const fetchMock = vi.fn<typeof fetch>((input, init) => {
@@ -66,19 +77,25 @@ describe('mailbox endpoints (@vpm/api-client)', () => {
       '/api/v1/emails',
       '/api/v1/emails',
     ]);
-    expect(Object.fromEntries(sent[0]!.url.searchParams)).toEqual({
-      state: 'HANG_DOI_TAY',
-      reason: 'KHONG_KHOP_MAU',
-      lifecycle: 'TMS_KHONG_KHOP',
-      customer_id: '7',
-      q: 'Máy & trạm',
-      received_from: '2026-12-01',
-      received_to: '2026-12-27',
-      page: '2',
-      page_size: '50',
-    });
-    expect(Object.fromEntries(sent[1]!.url.searchParams)).toEqual({ state: 'LOI' });
-    expect(sent[2]!.url.search).toBe('');
+    expectSame(
+      sent.map(({ url }) => Object.fromEntries(url.searchParams)),
+      [
+        {
+          state: 'HANG_DOI_TAY',
+          reason: 'KHONG_KHOP_MAU',
+          lifecycle: 'TMS_KHONG_KHOP',
+          customer_id: '7',
+          q: 'Máy & trạm',
+          received_from: '2026-12-01',
+          received_to: '2026-12-27',
+          page: '2',
+          page_size: '50',
+        },
+        { state: 'LOI' },
+        {},
+      ],
+      'each request sends exactly its filters',
+    );
     expect(sent[0]!.init?.method).toBe('GET');
     expect(sent[0]!.init?.signal).toBe(controller.signal);
   });
@@ -110,11 +127,15 @@ describe('mailbox endpoints (@vpm/api-client)', () => {
     await listEmailQueue(http);
 
     expect(sent.map(({ url }) => url.pathname)).toEqual(Array(3).fill('/api/v1/emails/queue'));
-    expect(sent.map(({ url }) => Object.fromEntries(url.searchParams))).toEqual([
-      { handled: 'true', reason: 'NHIEU_THIET_BI', q: 'Máy & trạm', page: '2', page_size: '50' },
-      { handled: 'false' },
-      {},
-    ]);
+    expectSame(
+      sent.map(({ url }) => Object.fromEntries(url.searchParams)),
+      [
+        { handled: 'true', reason: 'NHIEU_THIET_BI', q: 'Máy & trạm', page: '2', page_size: '50' },
+        { handled: 'false' },
+        {},
+      ],
+      'each request sends exactly its filters',
+    );
     expect(sent[0]!.init?.method).toBe('GET');
     expect(sent[0]!.init?.signal).toBe(controller.signal);
   });
@@ -133,14 +154,19 @@ describe('mailbox endpoints (@vpm/api-client)', () => {
     };
     const ignore = { base_version: 3, note: 'Thư thử' };
 
-    expect(await updateEmailManual(http, 12, manual)).toEqual({ email: null });
+    expectSame(await updateEmailManual(http, 12, manual), { email: null }, 'returns the answer');
     await ignoreEmail(http, 12, ignore);
     await reprocessEmail(http, 12);
 
-    expect(sent.map(({ url, init }) => [init?.method, url.href, init?.body])).toEqual([
-      ['PUT', 'http://localhost/api/v1/emails/12/manual', JSON.stringify(manual)],
-      ['POST', 'http://localhost/api/v1/emails/12/ignore', JSON.stringify(ignore)],
-      ['POST', 'http://localhost/api/v1/emails/12/reprocess', undefined],
+    expect(sent.map(({ url, init }) => [init?.method, url.href])).toEqual([
+      ['PUT', 'http://localhost/api/v1/emails/12/manual'],
+      ['POST', 'http://localhost/api/v1/emails/12/ignore'],
+      ['POST', 'http://localhost/api/v1/emails/12/reprocess'],
     ]);
+    expectSame(
+      sent.map(({ init }) => init?.body),
+      [JSON.stringify(manual), JSON.stringify(ignore), undefined],
+      'each command sends exactly its body',
+    );
   });
 });

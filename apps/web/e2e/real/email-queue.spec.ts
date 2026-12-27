@@ -19,7 +19,7 @@ import {
   type QueueTab,
 } from './email-queue.fixture';
 import { createEquipmentViaApi } from './equipment.fixture';
-import { test, type RealSession } from './fixture';
+import { expect, test, type RealSession } from './fixture';
 import type { ApiCallFn } from './teams.fixture';
 import {
   blankPages,
@@ -33,6 +33,7 @@ import {
   inViewportSafely,
   maybeCaptureScreenshot,
   readInputValue,
+  safely,
   scrollDialogToEnd,
   setViewportAndWaitLayout,
   touchTargetsSafely,
@@ -187,15 +188,21 @@ test.describe('Real API E2E — EM-02 Hàng đợi thư', () => {
           'waiting',
           (['toPick', 'toIgnore', 'noTable'] as const).map(idOf),
         );
+        await clickSafely(queueTab(page, 'handled'), 'Đã sửa');
+        await expectTab(page, apiCall, session, 'handled', []);
+        await clickSafely(queueTab(page, 'waiting'), 'Chờ xử lý');
+        await expectTabCount(page, 'waiting', 3);
       });
 
       await test.step('bỏ qua thì hiện khối đã bỏ qua, không còn nút', async () => {
         await openQueuedMail(page, idOf('toIgnore'));
         const dialog = await openActionDialog(page, 'Bỏ qua');
-        await fillField(dialog, 'Ghi chú', 'Thư thử của ca kiểm');
+        const note = 'Thư thử của ca kiểm';
+        await fillField(dialog, 'Ghi chú', note);
         await clickSafely(dialog.getByRole('button', { name: 'Bỏ qua', exact: true }), 'Bỏ qua');
         await expectState(dialog, 'hidden', 'Hộp');
-        await expectState(page.getByTestId('email-ignored'), 'visible', 'Khối đã bỏ qua');
+        const ignored = page.getByTestId('email-ignored');
+        await expectState(ignored.getByText(note, { exact: true }), 'visible', 'Ghi chú đã lưu');
         await expectCount(page.getByTestId('email-actions'), 0, 'Ba nút thao tác');
         await backToQueue(page);
         await expectTab(page, apiCall, session, 'waiting', [idOf('toPick'), idOf('noTable')]);
@@ -238,6 +245,13 @@ test.describe('Real API E2E — EM-02 Hàng đợi thư', () => {
       const loadLatest = second.dialog.getByRole('button', { name: 'Tải bản mới' });
       await fillField(second.dialog, reference, 'INC-NGUOI-HAI');
       await clickSafely(save, 'Lưu');
+      await expectState(
+        second.dialog
+          .getByRole('alert')
+          .filter({ hasText: 'Dữ liệu này vừa được thay đổi ở nơi khác, nên chưa lưu.' }),
+        'visible',
+        'Câu báo xung đột',
+      );
       await expectState(loadLatest, 'enabled', 'Nút tải bản mới');
       await expectEventually(
         async () => (await readInputValue(input, reference)) === 'INC-NGUOI-HAI',
@@ -305,9 +319,9 @@ test.describe('Real API E2E — EM-02 Hàng đợi thư', () => {
         }
         await maybeCaptureScreenshot(page, `chi-tiet-thao-tac-${width}.png`);
 
-        for (const { name, submit, file } of [
-          { name: 'Sửa gợi ý', submit: 'Lưu', file: 'sua-goi-y' },
-          { name: 'Bỏ qua', submit: 'Bỏ qua', file: 'bo-qua' },
+        for (const { name, submit, lastField, file } of [
+          { name: 'Sửa gợi ý', submit: 'Lưu', lastField: 'Mô tả lỗi', file: 'sua-goi-y' },
+          { name: 'Bỏ qua', submit: 'Bỏ qua', lastField: 'Ghi chú', file: 'bo-qua' },
         ]) {
           const dialog = await openActionDialog(page, name);
           if (submit === 'Lưu') {
@@ -323,6 +337,13 @@ test.describe('Real API E2E — EM-02 Hàng đợi thư', () => {
           }
           await maybeCaptureScreenshot(page, `hop-${file}-${width}.png`);
           await scrollDialogToEnd(dialog);
+          // Trên điện thoại vùng cuộn nằm cạnh chân hộp, nên phải tự đưa ô cuối vào vùng nhìn.
+          const last = dialog.getByRole('textbox', { name: lastField, exact: true });
+          await safely(async () => {
+            await last.scrollIntoViewIfNeeded();
+            // Tính cả phần bị vùng cuộn hoặc chân hộp cắt mất.
+            await expect(last).toBeInViewport({ ratio: 0.99 });
+          }, `Phải thấy trọn ô cuối: ${lastField}`);
           await inViewportSafely(page, submitButton, submit);
           await maybeCaptureScreenshot(page, `hop-${file}-cuoi-${width}.png`);
           await clickSafely(dialog.getByRole('button', { name: 'Hủy', exact: true }), 'Hủy');
