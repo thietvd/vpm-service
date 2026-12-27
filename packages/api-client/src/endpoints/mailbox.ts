@@ -1,5 +1,6 @@
 import type {
   EmailDetailDto,
+  EmailHealthDto,
   EmailListItemDto,
   EmailSourceDto,
   ListEmailMessagesQuery,
@@ -54,4 +55,9 @@ export function getEmailSource(
     `${emailPath(id)}/source`,
     signal ? { signal } : undefined,
   );
+}
+
+/** Counts only, for the monitoring screen. Needs `email_template.manage`, not `email.handle`. */
+export function getEmailHealth(http: Http, signal?: AbortSignal): Promise<EmailHealthDto> {
+  return http.request<EmailHealthDto>('GET', '/emails/health', signal ? { signal } : undefined);
 }

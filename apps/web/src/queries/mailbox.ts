@@ -1,7 +1,13 @@
 import type { QueryClient, UseQueryResult } from '@tanstack/react-query';
-import { getEmailMessage, getEmailSource, listEmailMessages } from '@vpm/api-client';
+import {
+  getEmailHealth,
+  getEmailMessage,
+  getEmailSource,
+  listEmailMessages,
+} from '@vpm/api-client';
 import type {
   EmailDetailDto,
+  EmailHealthDto,
   EmailListItemDto,
   EmailSourceDto,
   ListEmailMessagesQuery,
@@ -16,7 +22,10 @@ export const mailboxKeys = {
     ['mailbox', 'list', userId, query ?? null] as const,
   detail: (userId: number | null, id: number | null) => ['mailbox', 'detail', userId, id] as const,
   source: (userId: number | null, id: number | null) => ['mailbox', 'source', userId, id] as const,
+  health: (userId: number | null) => ['mailbox', 'health', userId] as const,
 };
+
+const HEALTH_REFRESH_MS = 60_000;
 
 export function useListEmailMessages(
   query?: Partial<ListEmailMessagesQuery>,
@@ -69,6 +78,19 @@ export function useEmailSource(
     },
     enabled: enabled && id !== null,
     gcTime: 0,
+  });
+}
+
+/** Counts for the monitoring screen, read again every minute while the tab is open. */
+export function useEmailHealth(enabled = true): UseQueryResult<EmailHealthDto, Error> {
+  const { ready, userId, isReadyNow } = useSessionReady({ permission: 'email_template.manage' });
+  return useScopedQuery<EmailHealthDto>({
+    queryKey: mailboxKeys.health(userId),
+    ready,
+    isReadyNow,
+    queryFn: (signal) => getEmailHealth(http, signal),
+    enabled,
+    refetchInterval: HEALTH_REFRESH_MS,
   });
 }
 
