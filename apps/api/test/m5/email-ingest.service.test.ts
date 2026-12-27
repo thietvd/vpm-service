@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -844,7 +844,16 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
 
   describe('#245: a source that says what cannot be stored', () => {
     // Different ids must stay different, so the odd character is not just removed.
-    const ODD_IDS = ['a\0', 'a', 'a\ud800', 'a\ud801', `a${randomBytes(4_000).toString('hex')}`];
+    const hashOf = (id: string) =>
+      `sha256:${createHash('sha256').update(id, 'utf16le').digest('hex')}`;
+    const ODD_IDS = [
+      'a\0',
+      'a',
+      hashOf('a\0'),
+      'a\ud800',
+      'a\ud801',
+      `a${randomBytes(4_000).toString('hex')}`,
+    ];
     const kinds: [string, MailOptions][] = [
       ['readable', {}],
       ['unreadable', { headers: [`X-Filler: ${'a'.repeat(1_100_000)}`] }],
@@ -868,6 +877,36 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
       }
       expectSafe(await isTraceable(), 'every file must be found from its row');
     });
+
+    it('an id that can be stored stays as it is', async () => {
+      for (const id of ['file:a.eml', 'x'.repeat(2_600)]) {
+        await service.ingest({ ...mailOf('m1', { messageId: null }), sourceId: id });
+      }
+      const ids = (await rows()).map((row) => row.gmail_message_id);
+      expectSafe(ids.join() === `file:a.eml,${'x'.repeat(2_600)}`, 'the ids must not change');
+    });
+
+    it.each(kinds)(
+      'no time (%s): a retry in another month uses the same file',
+      async (_n, opts) => {
+        const mail = { ...mailOf('m1', opts), receivedAt: new Date(NaN) };
+        vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-31T23:59:00Z') });
+        try {
+          const failed = await withDdl(
+            'ALTER TABLE email_message ADD CONSTRAINT no_row CHECK (id < 0) NOT VALID',
+            'ALTER TABLE email_message DROP CONSTRAINT no_row',
+            () => ingestErrorOf(() => service.ingest(mail)),
+          );
+          expect([failed, store.stored.size]).toEqual(['clean', 1]);
+          vi.setSystemTime(new Date('2027-01-01T00:01:00Z'));
+          expect((await service.ingest(mail)).outcome).toBe('DA_LUU');
+        } finally {
+          vi.useRealTimers();
+        }
+        expect((await rows()).length).toBe(1);
+        expectSafe(await isTraceable(), 'every file must be found from its row');
+      },
+    );
 
     it.each(kinds)('thread and time (%s): stored at the time of the scan', async (_name, opts) => {
       const start = Date.now();
