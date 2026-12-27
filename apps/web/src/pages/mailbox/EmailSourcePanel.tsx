@@ -1,9 +1,10 @@
-import { Stack, Table, Text } from '@mantine/core';
+import { Button, Stack, Table, Text } from '@mantine/core';
 import type { EmailSourceBlock } from '@vpm/shared';
 import { useTranslation } from 'react-i18next';
 import { AdminAlert } from '../../components/admin/AdminAlert';
 import { ErrorState } from '../../components/ErrorState';
 import { LoadingState } from '../../components/LoadingState';
+import { translateApiError } from '../../i18n/api-error';
 import { mailboxKeys, useEmailSource } from '../../queries/mailbox';
 import { useSession } from '../../session/useSession';
 import { tokens } from '../../theme/tokens.gen';
@@ -16,7 +17,7 @@ const TEXT_STYLE = { overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' } as const
  * người ngoài: luôn đưa vào JSX như chữ thường, không dựng HTML, không biến địa chỉ thành liên kết.
  */
 export function EmailSourcePanel({ emailId }: { emailId: number }) {
-  const { t } = useTranslation('mailbox');
+  const { t } = useTranslation(['mailbox', 'common', 'errors']);
   const { me } = useSession();
   const denied = useDeniedQuery(mailboxKeys.source(me?.id ?? null, emailId));
   const sourceQuery = useEmailSource(emailId, denied.deniedError === null);
@@ -33,6 +34,23 @@ export function EmailSourcePanel({ emailId }: { emailId: number }) {
   const { blocks, truncated } = source.data;
   return (
     <Stack gap="md" data-testid="email-source-content">
+      {source.isFailed ? (
+        <AdminAlert
+          variant="danger"
+          action={
+            <Button
+              type="button"
+              variant="default"
+              className="vpm-touch-control"
+              onClick={source.retry}
+            >
+              {t('common:retry')}
+            </Button>
+          }
+        >
+          {translateApiError(t, sourceQuery.error)}
+        </AdminAlert>
+      ) : null}
       {truncated ? (
         <AdminAlert variant="warning" role="status">
           {t('mailbox:detail.source.truncated')}
@@ -55,7 +73,7 @@ function SourceBlock({ block, tableNo }: { block: EmailSourceBlock; tableNo: num
   switch (block.kind) {
     case 'text':
       return (
-        <Stack gap={4}>
+        <Stack gap={4} data-testid="email-source-text">
           {block.lines.map((line, index) => (
             <Text key={index} style={TEXT_STYLE}>
               {line}

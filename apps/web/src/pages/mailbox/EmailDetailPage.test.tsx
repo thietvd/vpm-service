@@ -284,12 +284,14 @@ describe('EM-01 chi tiết thư', () => {
       ],
       'Bảng phải có dòng đầu là tiêu đề, giữ nguyên ký tự',
     );
-    for (const text of [
-      'https://example.com',
-      'a & b',
-      'Đã ẩn một bảng (7 dòng)',
-      'Thư dài quá, chỉ hiện phần đầu.',
-    ]) {
+    expectSafeEqual(
+      screen
+        .getAllByTestId('email-source-text')
+        .map((block) => Array.from(block.children, (line) => line.textContent)),
+      [['<b>x</b>', 'https://example.com', 'a & b']],
+      'Khối chữ phải đủ từng dòng, giữ nguyên ký tự',
+    );
+    for (const text of ['Đã ẩn một bảng (7 dòng)', 'Thư dài quá, chỉ hiện phần đầu.']) {
       expectSafe(pageShows(text), 'Phải hiện đủ nội dung và lời báo');
     }
   });
@@ -355,6 +357,9 @@ describe('EM-01 chi tiết thư', () => {
     isDenied = true;
     refetchInBackground(queryClient, DETAIL_KEY);
     await waitForSafe(() => !pageShows('Thư mẫu 301'), 'Thư phải biến mất khỏi màn');
+    const isCacheEmpty = () =>
+      [DETAIL_KEY, SOURCE_KEY].every((key) => queryClient.getQueryData(key) === undefined);
+    expectSafe(isCacheEmpty(), 'Ngay sau 404 cả hai khóa phải không còn dữ liệu');
     await act(async () => {
       pending.resolve({ blocks: [{ kind: 'text', lines: [SOURCE_CANARY] }], truncated: false });
       await pending.promise;
@@ -364,7 +369,7 @@ describe('EM-01 chi tiết thư', () => {
 
     expectSafe(!pageShows(SOURCE_CANARY), 'Phản hồi muộn không được hiện');
     expectSafe(!didCacheSource, 'Phản hồi muộn không được vào cache');
-    expectSafe(queryClient.getQueryData(SOURCE_KEY) === undefined, 'Cache không được có thư gốc');
+    expectSafe(isCacheEmpty(), 'Sau phản hồi muộn cả hai khóa vẫn phải không có dữ liệu');
   });
 
   it('chi tiết lỗi tạm thời thì giữ nội dung đang xem và có nút thử lại', async () => {
@@ -404,6 +409,63 @@ describe('EM-01 chi tiết thư', () => {
     isBroken = false;
     await clickButton('Thử lại');
     await waitForSafe(() => pageShows(SOURCE_CANARY), 'Thử lại phải hiện thư gốc');
+  });
+
+  it.each([
+    [404, 'NOT_FOUND'],
+    [403, 'FORBIDDEN'],
+  ])(
+    'thư gốc đã hiện mà tải lại nhận %i thì mất khỏi màn và cache, chi tiết vẫn còn',
+    async (status, code) => {
+      let isDenied = false;
+      mockMailboxApi({
+        handler: ({ path }) => {
+          if (path === '/emails/301/source' && isDenied) throw apiError(status, code);
+          return NOT_HANDLED;
+        },
+      });
+      const { queryClient } = renderMailbox(PATH);
+      await clickButton(SHOW_SOURCE);
+      await waitForSafe(() => pageShows(SOURCE_CANARY), 'Phải hiện thư gốc');
+
+      isDenied = true;
+      refetchInBackground(queryClient, SOURCE_KEY);
+      await waitForSafe(() => !pageShows(SOURCE_CANARY), 'Thư gốc phải biến mất khỏi màn');
+      await settle();
+      expectSafe(queryClient.getQueryData(SOURCE_KEY) === undefined, 'Thư gốc phải ra khỏi cache');
+      expectSafe(
+        panelText('email-parsed') !== null && pageShows('Thư mẫu 301'),
+        'Chi tiết phải vẫn còn',
+      );
+      expectSafe(buttons('Thử lại').length === 1, 'Phải có nút thử lại');
+    },
+  );
+
+  it('thư gốc đã hiện mà tải lại lỗi 503 thì giữ nội dung, có dải báo và thử lại được', async () => {
+    let isBroken = false;
+    mockMailboxApi({
+      handler: ({ path }) => {
+        if (path === '/emails/301/source' && isBroken) {
+          throw apiError(503, 'EMAIL_SOURCE_UNAVAILABLE');
+        }
+        return NOT_HANDLED;
+      },
+    });
+    const { queryClient } = renderMailbox(PATH);
+    await clickButton(SHOW_SOURCE);
+    await waitForSafe(() => pageShows(SOURCE_CANARY), 'Phải hiện thư gốc');
+
+    isBroken = true;
+    refetchInBackground(queryClient, SOURCE_KEY);
+    await waitForSafe(() => buttons('Thử lại').length === 1, 'Phải có nút thử lại thư gốc');
+    expectSafe(
+      pageShows(SOURCE_CANARY) && panelText('email-parsed') !== null,
+      'Phải giữ thư gốc và chi tiết đang xem',
+    );
+    isBroken = false;
+    await clickButton('Thử lại');
+    await waitForSafe(() => buttons('Thử lại').length === 0, 'Tải lại được thì hết báo lỗi');
+    expectSafe(pageShows(SOURCE_CANARY), 'Thư gốc phải vẫn hiện');
   });
 
   it('chuyển sang thư khác thì khung thư gốc đóng lại', async () => {
