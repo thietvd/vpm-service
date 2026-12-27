@@ -662,17 +662,15 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
           }),
           'the answer 500 must hold nothing else',
         );
+        const answer = JSON.stringify(bodies);
+        const log = logs.join('');
         const typed = [TYPED_NOTE, TYPED.contact_name, TYPED.contact_phone, 'Typed line'];
-        for (const [place, shown] of [
-          ['answer', JSON.stringify(bodies)],
-          ['log', logs.join('')],
-        ] as const) {
-          expectSafe(
-            !typed.some((text) => shown.includes(text)),
-            `the typed text is in the ${place}`,
-          );
-          expectSafe(!/forced failure|update "/i.test(shown), `the query is in the ${place}`);
-        }
+        const hasTyped = (shown: string) => typed.some((text) => shown.includes(text));
+        const hasQuery = (shown: string) => /forced failure|update "/i.test(shown);
+        expectSafe(!hasTyped(answer), 'the typed text is in the answer');
+        expectSafe(!hasQuery(answer), 'the query is in the answer');
+        expectSafe(!hasTyped(log), 'the typed text is in the log');
+        expectSafe(!hasQuery(log), 'the query is in the log');
         await expectNothingWritten(before);
       },
     );
