@@ -25,13 +25,7 @@ import {
 } from '@vpm/shared';
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  NavigationType,
-  useLocation,
-  useNavigate,
-  useNavigationType,
-  useSearchParams,
-} from 'react-router';
+import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { ListStates } from '../../components/admin/ListStates';
 import {
   ResponsiveRecords,
@@ -101,6 +95,12 @@ const EMPTY_FILTERS: MailboxFilters = {
 const oneOf = <T extends string>(codes: readonly T[], value: unknown): T | null =>
   codes.find((code) => code === value) ?? null;
 
+/** Dấu màn tự gắn vào lần điều hướng bỏ `?state=`. Điều hướng từ nơi khác không có. */
+const keptViewOf = (state: unknown): unknown =>
+  typeof state === 'object' && state !== null && 'keepViewOf' in state
+    ? state.keepViewOf
+    : undefined;
+
 type BuiltQuery =
   | { ok: true; query: ListEmailMessagesQuery }
   | { ok: false; fromError: string | null; toError: string | null };
@@ -157,7 +157,6 @@ export function MailboxPage() {
   const { t } = useTranslation(['mailbox', 'common']);
   const navigate = useNavigate();
   const location = useLocation();
-  const navigationType = useNavigationType();
   const [searchParams] = useSearchParams();
   const isDesktop = useMediaQuery('(min-width: 48em)', false, { getInitialValueInEffect: false });
   const { ready: sessionReady, userId } = useSessionReady({ permission: 'email.handle' });
@@ -173,9 +172,12 @@ export function MailboxPage() {
   const [page, setPage] = useState(1);
   /** Lần mở màn (mục trong lịch sử trình duyệt) đã áp lọc. `null` là chưa biết phải lọc gì. */
   const [appliedKey, setAppliedKey] = useState<string | null>(null);
+  /** Lần xem đang hiện: mục lịch sử đã đặt ra bộ lọc. Màn tự bỏ `?state=` thì vẫn là lần xem đó. */
+  const [viewKey, setViewKey] = useState<string | null>(null);
 
   const applyView = (view: MailboxView) => {
     setAppliedKey(location.key);
+    setViewKey(location.key);
     setFilters(view.filters);
     setSearchDraft(view.filters.q);
     setPage(view.page);
@@ -188,8 +190,9 @@ export function MailboxPage() {
       applyView(restored);
     } else if (urlState !== null) {
       applyView({ page: 1, filters: { ...EMPTY_FILTERS, state: urlState } });
-    } else if (appliedKey !== null && navigationType === NavigationType.Replace) {
-      // Màn tự bỏ `?state=` khi người dùng đổi lọc: vẫn là lần xem đó, giữ lọc và trang.
+    } else if (appliedKey !== null && keptViewOf(location.state) === viewKey) {
+      // Màn tự bỏ `?state=` khi người dùng đổi lọc: giữ lọc và trang. Bấm lại menu cũng là
+      // `Replace` nhưng không có dấu này, nên theo lọc đã lưu.
       setAppliedKey(location.key);
     } else if (!prefs.isPending) {
       const saved = prefs.filters;
@@ -241,7 +244,7 @@ export function MailboxPage() {
     setFilters((prev) => ({ ...prev, ...patch }));
     setPage(1);
     if (searchParams.has('state')) {
-      void navigate({ search: '' }, { replace: true });
+      void navigate({ search: '' }, { replace: true, state: { keepViewOf: viewKey } });
     }
   };
 

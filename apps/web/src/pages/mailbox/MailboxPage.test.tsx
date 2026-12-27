@@ -486,6 +486,61 @@ describe('EM-01: lọc theo địa chỉ, bản nhớ và lọc đã lưu', SLOW
     },
   );
 
+  // Bấm lại menu khi đang ở `/hop-thu`: `Link` cùng địa chỉ dùng `replace`.
+  it.each([
+    ['/hop-thu', '/hop-thu'],
+    ['/hop-thu?state=TRUNG', '/hop-thu'],
+    ['/hop-thu?state=TRUNG', '/hop-thu?state=XYZ'],
+  ])(
+    'T05-12: ở %s đã đổi lọc, sang trang 2, mà nơi khác replace sang %s thì theo lọc đã lưu, trang 1',
+    async (path, target) => {
+      const { gets } = mockMailboxApi({ emails: twoListsOfMail(), preference: SAVED });
+      const { router } = renderMailbox(path);
+      await waitForSafe(() => gets('/emails').length === 1, 'Phải gửi GET danh sách');
+      await settle();
+      await pick(REASON, 'Tất cả lý do');
+      await pick(STATE, 'Lỗi xử lý');
+      await openPage(2);
+      await waitForSafe(
+        () => isView('Lỗi xử lý', 'Tất cả lý do', '2', 351) && router().search === '',
+        'Lọc người dùng chọn phải được giữ',
+      );
+
+      const before = gets('/emails').length;
+      act(() => router().navigate(target, { replace: true }));
+      await waitForSafe(
+        () => isView('Bỏ qua', 'Thư trả lời hoặc chuyển tiếp', '1', 501),
+        'Phải theo lọc đã lưu, trang 1',
+      );
+      await settle();
+      expectSafe(
+        gets('/emails')
+          .slice(before)
+          .every(({ query }) => queryIs(query, SAVED_QUERY)),
+        'Không được gửi GET theo lọc cũ',
+      );
+    },
+  );
+
+  it('T05-12: vừa đổi lọc mà địa chỉ đổi tiếp ngay thì theo lọc đã lưu', async () => {
+    const { gets } = mockMailboxApi({ emails: twoListsOfMail(), preference: SAVED });
+    const { router } = renderMailbox('/hop-thu?state=LOI');
+    await waitForSafe(() => rowIds()[0] === 301, 'Danh sách phải hiện');
+    act(() => {
+      fireEvent.click(buttons('Tìm')[0]!);
+      router().navigate('/hop-thu', { replace: true });
+    });
+    await waitForSafe(
+      () => isView('Bỏ qua', 'Thư trả lời hoặc chuyển tiếp', '1', 501),
+      'Phải theo lọc đã lưu, trang 1',
+    );
+    await settle();
+    expectSafe(
+      queryIs(gets('/emails').at(-1)?.query, SAVED_QUERY),
+      'GET cuối phải theo lọc đã lưu',
+    );
+  });
+
   it('T05-12: sang /hop-thu khi lọc đã lưu còn đang tải thì chờ, không gửi GET sai', async () => {
     const pending = createDeferred<void>();
     const { gets } = mockMailboxApi({

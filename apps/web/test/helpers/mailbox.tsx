@@ -225,7 +225,7 @@ interface RouterProbe {
   pathname: string;
   search: string;
   key: string;
-  navigate: (to: string | -1 | 1) => void;
+  navigate: (to: string | -1 | 1, options?: { replace: boolean }) => void;
 }
 
 const BlankPage = () => null;
@@ -248,7 +248,8 @@ export function renderMailbox(
         pathname,
         search,
         key,
-        navigate: (to) => void (typeof to === 'number' ? navigate(to) : navigate(to)),
+        navigate: (to, options) =>
+          void (typeof to === 'number' ? navigate(to) : navigate(to, options)),
       };
     }, [pathname, search, key, navigate]);
     return null;
