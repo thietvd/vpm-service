@@ -296,6 +296,25 @@ describe('parseTableFields', () => {
       expectSafe(fields.terminalNo === null, 'two halves of a code were joined');
     });
 
+    it('knows a header by its words, whatever the lines and spaces between them', () => {
+      const wrapped = FIELD_COLUMNS.map((column) => `<p>${column.replace(' ', '\r\n  ')}</p>`);
+      const values = FIELD_COLUMNS.map(
+        (column) => `<td>${column === 'ATM ID' ? '00900001' : ''}</td>`,
+      );
+      const html = `<table><tr>${wrapped.map((cell) => `<td>${cell}</td>`).join('')}</tr><tr>${values.join('')}</tr></table>`;
+      const events = '<table><tr><td><div>&nbsp;List<br>Events</div></td></tr></table>';
+      const fields = parseTableFields(html + events, TPBANK_TMS_TEMPLATE.fields);
+      expect([fields.hasFieldTable, fields.eventsCount]).toEqual([true, 1]);
+      expectSafe(fields.terminalNo === '00900001', 'the code of the device is different');
+    });
+
+    it('compares the name of a column in the template in the same way', () => {
+      const { fields } = structuredClone(TPBANK_TMS_TEMPLATE);
+      fields.terminal_no.column = ' ATM  ID ';
+      const { terminalNo } = parseTableFields(buildFieldTableHtml(), fields);
+      expectSafe(terminalNo === '00900001', 'the column was not found');
+    });
+
     it('does not see "List Events" when a reader does not', () => {
       const rows = '<tr><td>DENOM</td></tr><tr><td>500000</td></tr>';
       const { eventsCount } = parseTableFields(

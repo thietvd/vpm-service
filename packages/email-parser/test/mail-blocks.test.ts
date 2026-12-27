@@ -2,8 +2,10 @@ import { isDeepStrictEqual } from 'node:util';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { expectSafe } from '../../../apps/web/e2e/helpers-core.js';
 import { TPBANK_TMS_TEMPLATE } from '../src/config.js';
+import { LINE_BREAKING, SKIPPED } from '../src/html-tree.js';
 import { mailBlocks, textBlocks, type MailBlock } from '../src/mail-blocks.js';
 import { readEmlBody } from '../src/read-eml-body.js';
+import { parseTableFields } from '../src/table-fields.js';
 import { loadSamples } from './load-samples.js';
 
 const COLUMNS = Object.values(TPBANK_TMS_TEMPLATE.fields).map(({ column }) => column);
@@ -28,6 +30,8 @@ const markedText = (length: number) => {
   const half = Math.floor(length / 2);
   return `START${'a'.repeat(half - 5)}MIDDLE${'b'.repeat(length - half - 9)}END`;
 };
+const LIMITS = { blocks: 200, rows: 200, chars: MAX_CHARS, depth: 200, input: 1_000_000 };
+const readCut = (html: string) => mailBlocks(html, COLUMNS, undefined, true);
 /** Compares without printing: a block of a mail must not be in the output of a failed test. */
 const expectBlocks = (html: string, blocks: MailBlock[], truncated = false) =>
   expectSafe(isDeepStrictEqual(read(html), { blocks, truncated }), 'the blocks are different');
@@ -82,7 +86,7 @@ describe('T02-09 what never comes out of a mail', () => {
     const deep = `${'<div>'.repeat(levels)}DENOM${'</div>'.repeat(levels)}`;
     const html = `<p>First</p>${tableOf([...names, deep], ['500000', '500000', '500000', '500000'])}<p>Last</p>`;
     const { blocks, truncated } =
-      depth === undefined ? read(html) : mailBlocks(html, COLUMNS, { limits: { depth } });
+      depth === undefined ? read(html) : mailBlocks(html, COLUMNS, { ...LIMITS, depth });
     expectSafe(!JSON.stringify(blocks).includes('500000'), 'the money is shown');
     expect(blocks.map(({ kind }) => kind)).toEqual(['text', 'hidden_table']);
     expectSafe(isDeepStrictEqual(textOf(blocks), ['First']), 'something after the cut is shown');
@@ -101,12 +105,9 @@ describe('T02-09 what never comes out of a mail', () => {
     it.each([
       [
         'more HTML than the limit',
-        (cut: number) => mailBlocks(html, COLUMNS, { limits: { input: cut } }),
+        (cut: number) => mailBlocks(html, COLUMNS, { ...LIMITS, input: cut }),
       ],
-      [
-        'a file that was cut',
-        (cut: number) => mailBlocks(html.slice(0, cut), COLUMNS, { isCut: true }),
-      ],
+      ['a file that was cut', (cut: number) => readCut(html.slice(0, cut))],
     ])('is hidden, wherever the cut falls: %s', (_name, blocksAt) => {
       const kinds = new Set<string>();
       for (let cut = 0; cut < html.length; cut += 1) {
@@ -124,7 +125,7 @@ describe('T02-09 what never comes out of a mail', () => {
 
     it('is hidden as well when the cut falls in a table nested in that row', () => {
       const nested = `<table><tr><td>List Events<table><tr><td>List Events</td></tr><tr><td>x</td></tr>`;
-      const { blocks } = mailBlocks(nested, COLUMNS, { isCut: true });
+      const { blocks } = readCut(nested);
       expect(blocks.map(({ kind }) => kind)).toEqual(['hidden_table', 'table']);
     });
 
@@ -146,7 +147,7 @@ describe('T02-09 what never comes out of a mail', () => {
       ],
       ['it ended before the cut', '<table><tr><td>List Events</td></tr></table><p class="x', [1]],
     ])('is still shown when %s', (_name, cutHtml, expected) => {
-      const { blocks } = mailBlocks(cutHtml, COLUMNS, { isCut: true });
+      const { blocks } = readCut(cutHtml);
       expect(
         blocks.map((block) => (block.kind === 'table' ? block.rows.length : block.kind)),
       ).toEqual(expected);
@@ -205,7 +206,64 @@ describe('T02-09 what never comes out of a mail', () => {
   });
 });
 
+describe('a table that the analysis reads is never hidden', () => {
+  // Every element with a rule of its own, and two without one.
+  const TAGS = [...LINE_BREAKING, ...SKIPPED, 'br', 'table', 'b', 'span'];
+  /** Ways to put an element in or around the header `name`, which the first cell of a table has. */
+  const PLACES: Record<string, (name: string, tag: string) => string> = {
+    'around the name': (name, tag) => `<tr><td><${tag}>${name}</${tag}></td>`,
+    'around a part of a word': (name, tag) =>
+      `<tr><td>${name.slice(0, 2)}<${tag}>${name.slice(2)}</${tag}></td>`,
+    'alone in a word': (name, tag) =>
+      `<tr><td>${name.slice(0, 2)}<${tag}></${tag}>${name.slice(2)}</td>`,
+    'not closed in a word': (name, tag) =>
+      `<tr><td>${name.slice(0, 2)}<${tag}>${name.slice(2)}</td>`,
+    'instead of a space': (name, tag) => `<tr><td>${name.replace(' ', `<${tag}></${tag}>`)}</td>`,
+    'with a text after the name': (name, tag) => `<tr><td>${name}<${tag}>AMT</${tag}></td>`,
+    'around another cell': (name, tag) => `<tr><td>${name}</td><${tag}><td>AMT</td></${tag}>`,
+    'around another row in the row': (name, tag) =>
+      `<tr><td>${name}</td><${tag}><tr><td>AMT</td></tr></${tag}>`,
+    'around a row before it': (name, tag) =>
+      `<${tag}><tr><td>AMT</td></tr></${tag}><tr><td>${name}</td>`,
+  };
+  const cellsOf = (names: readonly string[]) => names.map((name) => `<td>${name}</td>`).join('');
+  const values = `<tr>${cellsOf(COLUMNS.map(() => 'x'))}</tr>`;
+  const fieldTable = `<table><tr>${cellsOf(COLUMNS)}</tr>${values}</table>`;
+
+  it.each(Object.entries(PLACES))('%s', (_place, headerOf) => {
+    const hidden: string[] = [];
+    let accepted = 0;
+    for (const tag of TAGS) {
+      const [first, ...others] = COLUMNS as [string, ...string[]];
+      const events = `<table>${headerOf('List Events', tag)}</tr><tr><td>x</td></tr></table>`;
+      const fields = `<table>${headerOf(first, tag)}${cellsOf(others)}</tr>${values}</table>`;
+      for (const html of [fieldTable + events, fields]) {
+        const { hasFieldTable, eventsCount } = parseTableFields(html, TPBANK_TMS_TEMPLATE.fields);
+        const read_ = Number(hasFieldTable) + eventsCount;
+        const shown = read(html).blocks.filter(({ kind }) => kind === 'table').length;
+        accepted += read_;
+        if (shown < read_) {
+          hidden.push(tag);
+        }
+      }
+    }
+    expect(hidden).toEqual([]);
+    // The normal table of fields is always read, so this is not a test of nothing.
+    expect(accepted).toBeGreaterThanOrEqual(TAGS.length);
+  });
+});
+
 describe('T02-10 limits', () => {
+  it('the third argument has the limits', () => {
+    expectSafe(
+      isDeepStrictEqual(mailBlocks('<p>ABCDE</p>', COLUMNS, { ...LIMITS, chars: 3 }), {
+        blocks: [{ kind: 'text', lines: ['ABC'] }],
+        truncated: true,
+      }),
+      'the text is not cut after three characters',
+    );
+  });
+
   it('200 blocks', () => {
     const { blocks, truncated } = read('<p>x</p><table><tr><td>a</td></tr></table>'.repeat(150));
     expect([blocks.length, truncated]).toEqual([200, true]);

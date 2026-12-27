@@ -1,5 +1,6 @@
 import type { EmailTemplateFields } from '@vpm/shared';
 import { parseContactLine, primaryContact } from './contacts.js';
+import { collapse } from './html-tree.js';
 import { cellLines, extractTables, type Table } from './html.js';
 import type { TableFields } from './types.js';
 
@@ -45,6 +46,8 @@ function emptyTableFields(): TableFields {
   };
 }
 
+const columnKey = (name: string): string => collapse(name).toLowerCase();
+
 function matchFieldTable(
   table: Table,
   expectedKeys: readonly string[],
@@ -59,7 +62,7 @@ function matchFieldTable(
 
   const colIndexByKey = new Map<string, number>();
   for (let i = 0; i < headerRow.length; i += 1) {
-    const key = (headerRow[i] ?? '').trim().toLowerCase();
+    const key = columnKey(headerRow[i] ?? '');
     if (colIndexByKey.has(key)) {
       return null;
     }
@@ -119,7 +122,7 @@ function parseStartDate(raw: string): string | null {
 
 /** The title must be alone in its row: a table with other columns can hold anything. */
 function isListEventsTable(table: Table): boolean {
-  const titles = (table[0] ?? []).map((cell) => cell.trim()).filter(Boolean);
+  const titles = (table[0] ?? []).filter(Boolean);
   return titles.length === 1 && titles[0] === 'List Events';
 }
 
@@ -134,7 +137,7 @@ export function parseTableFields(html: string, fields: EmailTemplateFields): Tab
   }
 
   const tables = extractTables(html);
-  const expectedKeys = Object.values(fields).map((f) => f.column.toLowerCase());
+  const expectedKeys = Object.values(fields).map((f) => columnKey(f.column));
 
   let fieldTable: Table | null = null;
   let colMap: Map<string, number> | null = null;
@@ -154,7 +157,7 @@ export function parseTableFields(html: string, fields: EmailTemplateFields): Tab
 
   const valueRow = fieldTable[1] ?? [];
   const getCell = (column: string): string => {
-    const idx = colMap.get(column.toLowerCase());
+    const idx = colMap.get(columnKey(column));
     if (idx === undefined) {
       return '';
     }

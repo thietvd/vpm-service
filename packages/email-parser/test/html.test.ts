@@ -20,10 +20,12 @@ describe('html utilities', () => {
 
   describe('extractTables', () => {
     it('extracts cells with <br>, <p>, entities, and &nbsp;', () => {
-      const html = '<table><tr><td>&nbsp;A<br>B</td><td><p>x</p><p>y</p></td></tr></table>';
+      const html =
+        '<table><tr></tr><tr><td>&nbsp;A<br>B</td><td><p>x</p><p>y</p></td></tr></table>';
       const result = extractTables(html).map((t) => t.map((r) => r.map(cellLines)));
       expect(result).toEqual([
         [
+          [],
           [
             ['A', 'B'],
             ['x', 'y'],
@@ -79,7 +81,7 @@ describe('html utilities', () => {
       'object',
       'svg',
       'math',
-    ])('sees nothing in <%s>, at each of the four places', (tag) => {
+    ])('sees nothing in <%s>, at each place', (tag) => {
       const hide = (html: string) => `<${tag}>${html}</${tag}>`;
       // `500000` stands for an amount of money.
       const rows = '<tr><td>DENOM</td></tr><tr><td>500000</td></tr>';
@@ -105,6 +107,16 @@ describe('html utilities', () => {
           html: `<table><tr><td>${hide('List Events')}</td></tr>${rows}</table>`,
           tables: [[[[]], ...cells]],
         },
+        {
+          place: 'between tr and td, below the header',
+          html: `<table>${rows}<tr>${hide('<td>List Events</td>')}</tr></table>`,
+          tables: [[...cells, []]],
+        },
+        {
+          place: 'in a cell below the header',
+          html: `<table>${rows}<tr><td>${hide('List Events')}</td></tr></table>`,
+          tables: [[...cells, [[]]]],
+        },
       ];
       const wrong = places
         .filter(({ html, tables }) => !isDeepStrictEqual(cellsOf(html), tables))
@@ -113,18 +125,30 @@ describe('html utilities', () => {
     });
 
     it('a table in a cell breaks the line at its place; tables keep the order of the mail', () => {
-      const tableOf = (cell: string) => `<table><tr><td>${cell}</td></tr></table>`;
+      // The first row is a header, which has no lines.
+      const tableOf = (cell: string) => `<table><tr></tr><tr><td>${cell}</td></tr></table>`;
       const nested = tableOf(`2${tableOf('3')}`);
       const html = `<div>${tableOf(`Line A${nested}Line B${tableOf('4')}`)}</div>${tableOf('5')}`;
       expectSafe(
         isDeepStrictEqual(cellsOf(html), [
-          [[['Line A', 'Line B']]],
-          [[['2']]],
-          [[['3']]],
-          [[['4']]],
-          [[['5']]],
+          [[], [['Line A', 'Line B']]],
+          [[], [['2']]],
+          [[], [['3']]],
+          [[], [['4']]],
+          [[], [['5']]],
         ]),
         'the tables are different',
+      );
+    });
+
+    it('a header is one line, with a space where a reader sees a new line', () => {
+      const cells = ['&nbsp;A<br>B', 'Li<hr>st', 'x<table><tr><td>1</td></tr></table>y', ''];
+      const row = cells.map((cell) => `<td>${cell}</td>`).join('');
+      expectSafe(
+        isDeepStrictEqual(extractTables(`<table><tr>${row}</tr></table>`)[0], [
+          ['A B', 'Li st', 'x y', ''],
+        ]),
+        'the header is different',
       );
     });
 

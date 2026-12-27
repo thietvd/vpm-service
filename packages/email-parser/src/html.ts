@@ -1,6 +1,6 @@
 import { getChildren, getName } from 'domutils';
 import { ElementType, parseDocument } from 'htmlparser2';
-import { isShown, type DomElement, type DomNode } from './html-tree.js';
+import { headerNames, isShown, type DomElement, type DomNode } from './html-tree.js';
 
 export type Table = string[][];
 
@@ -112,14 +112,14 @@ function shownTables(html: string): DomElement[] {
   return tables;
 }
 
-/** Every table that a reader sees, also one inside a cell of another. */
+/** Every table that a reader sees, also one inside a cell of another. Its first row is `headerNames`. */
 export function extractTables(html: string): Table[] {
   if (!html) {
     return [];
   }
   return shownTables(html).map((tableEl) =>
-    collectDirectRows(tableEl).map((rowEl) =>
-      collectDirectCells(rowEl).map((cellEl) => extractCellText(cellEl)),
+    collectDirectRows(tableEl).map((rowEl, index) =>
+      index === 0 ? headerNames(rowEl) : collectDirectCells(rowEl).map(extractCellText),
     ),
   );
 }

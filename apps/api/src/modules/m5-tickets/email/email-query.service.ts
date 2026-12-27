@@ -216,7 +216,8 @@ export class EmailQueryService {
         : mailBlocks(
             body.html,
             EMAIL_TEMPLATE_COLUMN_KEYS.map((key) => fields[key].column),
-            { isCut: body.truncated },
+            undefined,
+            body.truncated,
           );
     return { blocks, truncated: truncated || body.truncated };
   }

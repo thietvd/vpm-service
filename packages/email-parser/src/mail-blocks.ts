@@ -1,6 +1,15 @@
 import { getChildren, getName } from 'domutils';
 import { DomHandler, ElementType, Parser } from 'htmlparser2';
-import { isElement, isShown, type DomElement, type DomNode } from './html-tree.js';
+import {
+  collapse,
+  headerNames,
+  isElement,
+  isShown,
+  LINE_BREAKING,
+  readCell,
+  type DomElement,
+  type DomNode,
+} from './html-tree.js';
 
 export type MailBlock =
   | { kind: 'text'; lines: string[] }
@@ -29,27 +38,6 @@ const DEFAULT_LIMITS: MailBlockLimits = {
 /** Characters given to the HTML parser at a time. */
 const PIECE_LENGTH = 16_384;
 
-const LINE_BREAKING = new Set([
-  'p',
-  'div',
-  'li',
-  'ul',
-  'ol',
-  'h1',
-  'h2',
-  'h3',
-  'h4',
-  'h5',
-  'h6',
-  'blockquote',
-  'pre',
-  'hr',
-  'section',
-  'article',
-  'center',
-]);
-
-const collapse = (text: string) => text.replace(/\s+/g, ' ').trim();
 const linesOf = (text: string) => text.split('\n').map(collapse).filter(Boolean);
 
 /** The elements that are not closed yet: an open element is always the last child of its parent. */
@@ -110,45 +98,15 @@ function parseUpToDepth(
   return { nodes: dom.root.children, isTooDeep, open: openAtEnd };
 }
 
-/**
- * The text of one cell. A table inside the cell goes to `nested`, never into the text; a line ends
- * where it was.
- */
-function cellText(cell: DomElement, nested: DomElement[]): string {
-  let text = '';
-  const walk = (nodes: DomNode[]): void => {
-    for (const node of nodes) {
-      if (node.type === ElementType.ElementType.Text) {
-        text += node.data.replace(/\s+/g, ' ');
-        continue;
-      }
-      if (!isShown(node)) {
-        continue;
-      }
-      const tag = getName(node);
-      if (tag === 'table') {
-        nested.push(node);
-        text += '\n';
-        continue;
-      }
-      if (tag === 'br') {
-        text += '\n';
-        continue;
-      }
-      if (LINE_BREAKING.has(tag)) {
-        text += '\n';
-      }
-      walk(getChildren(node));
-      if (LINE_BREAKING.has(tag)) {
-        text += '\n';
-      }
-    }
-  };
-  walk(getChildren(cell));
-  return linesOf(text).join('\n');
+interface TableContent {
+  header: string[];
+  rows: string[][];
+  /** The tables inside this one. */
+  nested: DomElement[];
 }
 
-function readTable(table: DomElement): { rows: string[][]; nested: DomElement[] } {
+function readTable(table: DomElement): TableContent {
+  let header: string[] | undefined;
   const rows: string[][] = [];
   const nested: DomElement[] = [];
 
@@ -159,7 +117,11 @@ function readTable(table: DomElement): { rows: string[][]; nested: DomElement[] 
       }
       const tag = getName(node);
       if (tag === 'td' || tag === 'th') {
-        cells.push(cellText(node, nested));
+        const { text, tables } = readCell(node);
+        cells.push(linesOf(text).join('\n'));
+        for (const inner of tables) {
+          nested.push(inner);
+        }
       } else if (tag === 'table') {
         nested.push(node);
       } else {
@@ -176,6 +138,7 @@ function readTable(table: DomElement): { rows: string[][]; nested: DomElement[] 
       if (tag === 'table') {
         nested.push(node);
       } else if (tag === 'tr') {
+        header ??= headerNames(node);
         const cells: string[] = [];
         walkCells(getChildren(node), cells);
         rows.push(cells);
@@ -186,12 +149,12 @@ function readTable(table: DomElement): { rows: string[][]; nested: DomElement[] 
   };
 
   walkRows(getChildren(table));
-  return { rows, nested };
+  return { header: header ?? [], rows, nested };
 }
 
 /** Only the table of fields and the table of events are shown. Money and card tables are not. */
-function isKnownTable(rows: readonly string[][], columns: ReadonlySet<string>): boolean {
-  const names = (rows[0] ?? []).map((cell) => collapse(cell).toLowerCase()).filter(Boolean);
+function isKnownTable(header: readonly string[], columns: ReadonlySet<string>): boolean {
+  const names = header.map((name) => name.toLowerCase()).filter(Boolean);
   if (names.length === 1) {
     return names[0] === 'list events';
   }
@@ -210,9 +173,9 @@ function isKnownTable(rows: readonly string[][], columns: ReadonlySet<string>): 
 export function mailBlocks(
   html: string,
   fieldColumns: readonly string[],
-  { isCut = false, limits: ownLimits }: { isCut?: boolean; limits?: Partial<MailBlockLimits> } = {},
+  limits: MailBlockLimits = DEFAULT_LIMITS,
+  isCut = false,
 ): { blocks: MailBlock[]; truncated: boolean } {
-  const limits = { ...DEFAULT_LIMITS, ...ownLimits };
   const columns = new Set(fieldColumns.map((column) => collapse(column).toLowerCase()));
   const isTooLong = html.length > limits.input;
   const {
@@ -285,9 +248,9 @@ export function mailBlocks(
   };
 
   const addTable = (table: DomElement): void => {
-    const { rows, nested } = readTable(table);
+    const { header, rows, nested } = readTable(table);
     if (rows.length > 0 && hasRoom(true)) {
-      if (isKnownTable(rows, columns) && !lostItsHeader(table, rows)) {
+      if (isKnownTable(header, columns) && !lostItsHeader(table, rows)) {
         addKnownTable(rows);
       } else {
         blocks.push({ kind: 'hidden_table', row_count: rows.length });
