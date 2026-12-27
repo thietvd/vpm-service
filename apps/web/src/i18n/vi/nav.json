@@ -2,6 +2,8 @@
   "login": "Đăng nhập",
   "home": "Trang chủ",
   "inbox": "Hộp thư cảnh báo",
+  "mailbox": "Hộp thư",
+  "mailboxDetail": "Chi tiết thư",
   "tickets": "Danh sách ticket",
   "ticketNew": "Tạo ticket mới",
   "ticketDetail": "Chi tiết ticket",

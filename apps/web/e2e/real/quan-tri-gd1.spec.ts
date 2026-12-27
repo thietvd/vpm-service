@@ -537,7 +537,7 @@ test.describe('GĐ1: luồng quản trị trọn vẹn', () => {
         expectSafe(me.id === users.coord.id, 'Phiên phải đúng người');
         await expectMenu(
           coordPage,
-          ['Khách hàng', 'Thiết bị', 'Nhóm KTV', 'Nhật ký thao tác', 'Tài khoản'],
+          ['Hộp thư', 'Khách hàng', 'Thiết bị', 'Nhóm KTV', 'Nhật ký thao tác', 'Tài khoản'],
           'COORD',
         );
       });

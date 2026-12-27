@@ -48,6 +48,9 @@ const Q5_ENUM_FILTER_KEYS: ReadonlySet<string> = new Set([
   'equipment_type',
   'equipment_line',
   'entity',
+  'state',
+  'reason',
+  'lifecycle',
 ]);
 
 // Multi-table screens where only one specific table owns screen-level Q5 filters (plan Task 6).
@@ -385,7 +388,7 @@ export function useListPreferences({
   };
 }
 
-export function useListView<T>(screenCode: 'CU-01' | 'EQ-01'): {
+export function useListView<T>(screenCode: 'CU-01' | 'EQ-01' | 'EM-01' | 'EM-02'): {
   restored: T | undefined;
   remember: (view: T) => void;
 } {

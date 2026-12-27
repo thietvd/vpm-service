@@ -20,12 +20,13 @@ export interface UseScopedQueryOptions<T> {
   isReadyNow?: () => boolean;
   queryFn: (signal: AbortSignal) => Promise<T>;
   enabled?: boolean;
+  gcTime?: number;
 }
 
 export function useScopedQuery<T>(opts: UseScopedQueryOptions<T>): UseQueryResult<T, Error> {
   const queryClient = useQueryClient();
   const { getScopeGeneration, getLiveSession } = useSession();
-  const { queryKey, ready, isReadyNow, queryFn, enabled = true } = opts;
+  const { queryKey, ready, isReadyNow, queryFn, enabled = true, gcTime } = opts;
   const capturedScope = getScopeGeneration();
 
   const committedReadiness = useRef({ ready, isReadyNow });
@@ -91,5 +92,6 @@ export function useScopedQuery<T>(opts: UseScopedQueryOptions<T>): UseQueryResul
       return defaultRetry(failureCount, error);
     },
     enabled: enabled && ready,
+    ...(gcTime !== undefined ? { gcTime } : {}),
   });
 }

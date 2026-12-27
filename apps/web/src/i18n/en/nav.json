@@ -2,6 +2,8 @@
   "login": "Sign in",
   "home": "Home",
   "inbox": "Alert inbox",
+  "mailbox": "Mailbox",
+  "mailboxDetail": "Email detail",
   "tickets": "Tickets",
   "ticketNew": "New ticket",
   "ticketDetail": "Ticket detail",

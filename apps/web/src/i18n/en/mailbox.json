@@ -1,0 +1,205 @@
+{
+  "unknown": "Unknown",
+  "emptyValue": "—",
+  "noSubject": "(No subject)",
+  "list": {
+    "title": "Mailbox",
+    "subtitle": "Alert emails received. Open an email to see what the system read and the original email.",
+    "summaryCount_one": "{{count}} email in total",
+    "summaryCount_other": "{{count}} emails in total",
+    "actionsHeader": "Actions",
+    "open": "Details",
+    "openEmail": "View details of email {{subject}}",
+    "columns": {
+      "received_at": "Received at",
+      "subject": "Subject",
+      "state": "Status",
+      "reference_no": "Incident no.",
+      "step": "Step",
+      "equipment": "Device",
+      "sender": "Sender"
+    },
+    "filters": {
+      "search": "Search emails",
+      "searchPlaceholder": "Subject, sender, incident no., terminal no.",
+      "apply": "Search",
+      "state": "Filter by status",
+      "stateAll": "All statuses",
+      "reason": "Filter by reason",
+      "reasonAll": "All reasons",
+      "reasonSkip": "Ignored emails",
+      "reasonQueue": "Emails to handle by hand",
+      "from": "Received from",
+      "to": "Received to",
+      "invalidDate": "The date is invalid.",
+      "invalidRange": "The end date must not be before the start date.",
+      "tmsOnly": "TMS emails without a ticket"
+    },
+    "empty": {
+      "none": "No emails yet.",
+      "noMatches": "No emails match the filters."
+    },
+    "pagination": {
+      "next": "Next page",
+      "previous": "Previous page",
+      "first": "First page",
+      "last": "Last page",
+      "dots": "More pages",
+      "page": "Page {{page}}"
+    }
+  },
+  "detail": {
+    "receivedAt": "Received at",
+    "sender": "Sender",
+    "customer": "Customer",
+    "reason": "Reason",
+    "parsed": {
+      "title": "What the system read",
+      "reference_no": "Incident no.",
+      "step": "Step",
+      "fault_start_time": "Fault time",
+      "terminal_no": "Terminal no.",
+      "atm_name": "Device name",
+      "address": "Device address",
+      "fault_description": "Fault description",
+      "tower": "Tower",
+      "towerInferred": "{{tower}} (inferred)",
+      "tower_note": "Tower note",
+      "lifecycle": "Expected action",
+      "lookup": "Device lookup",
+      "repeat": "Repeated alert",
+      "warning_flags": "Attention",
+      "none": {
+        "MOI": "This email is new. The system has not read it yet.",
+        "LOI": "The system failed while processing this email and could not read it.",
+        "BO_QUA": "This email was ignored, so the system did not read its content.",
+        "HANG_DOI_TAY": "This email is awaiting manual handling. The system has not read its content.",
+        "LOI_HE_THONG": "The system could not read this email.",
+        "other": "Nothing has been read from this email yet."
+      }
+    },
+    "equipment": {
+      "title": "Device",
+      "none": "No device matched",
+      "terminal_no": "Terminal no.",
+      "serial_no": "Serial no.",
+      "station": "Station",
+      "from": "Source"
+    },
+    "contacts": {
+      "title": "Contacts",
+      "none": "No contact has been read from this email."
+    },
+    "manual": {
+      "title": "Coordinator corrections",
+      "equipment": "Chosen device",
+      "equipmentHidden": "The chosen device belongs to another station",
+      "contact_name": "Contact name",
+      "contact_phone": "Contact phone",
+      "edited_by": "Edited by",
+      "edited_at": "Edited at"
+    },
+    "ignored": {
+      "title": "Ignored",
+      "note": "Note",
+      "by": "Ignored by",
+      "at": "Ignored at"
+    },
+    "processing": {
+      "title": "Authentication and processing",
+      "spf": "SPF",
+      "dkim": "DKIM",
+      "dmarc": "DMARC",
+      "retry_count": "Attempts",
+      "last_error": "Last error",
+      "noError": "None"
+    },
+    "source": {
+      "title": "Original email",
+      "show": "View original email",
+      "hide": "Hide original email",
+      "hint": "The content is loaded only when you ask for it.",
+      "unavailable": "The system no longer keeps the original file of this email.",
+      "empty": "This email has no text.",
+      "tableLabel": "Table {{index}} in the original email",
+      "hiddenTable_one": "One table is hidden ({{count}} row)",
+      "hiddenTable_other": "One table is hidden ({{count}} rows)",
+      "truncated": "This email is too long. Only the first part is shown."
+    }
+  },
+  "states": {
+    "MOI": "New",
+    "BO_QUA": "Ignored",
+    "DA_PHAN_TICH": "Parsed",
+    "CHO_XAC_NHAN": "Pending confirmation",
+    "HANG_DOI_TAY": "Manual queue",
+    "TRUNG": "Duplicate",
+    "DA_CAP_NHAT_TICKET": "Ticket updated",
+    "TMS_KHONG_KHOP": "TMS without a ticket",
+    "DA_TAO_TICKET": "Ticket created",
+    "LOI": "Processing error"
+  },
+  "reasons": {
+    "RE_FW": "Reply or forward",
+    "NGUOI_GUI_LA": "Sender not on the list",
+    "VONG_LAP": "Sent by an automated system",
+    "TU_CHOI_THU_CONG": "Ignored by a coordinator",
+    "KHONG_KHOP_MAU": "Does not match the template",
+    "THIEU_TRUONG_BAT_BUOC": "Required information missing",
+    "BUOC_TMS_LA": "Unknown TMS step",
+    "LOAI_LOI_CAN_DUYET": "Fault type needs review",
+    "KHONG_TIM_THAY_THIET_BI": "Device not found",
+    "NHIEU_THIET_BI": "Several devices matched",
+    "KHAC_KHACH_HANG": "Device of another customer",
+    "XAC_THUC_THAT_BAI": "Sender authentication failed",
+    "LOI_HE_THONG": "System error"
+  },
+  "lifecycles": {
+    "TAO_MOI": "Create a new ticket",
+    "LOAI_LOI_CAN_DUYET": "Wait for fault type review",
+    "CAP_NHAT_GUI_LAI": "Update the ticket from the resent email",
+    "BO_TRUNG": "Skip, same as an earlier email",
+    "TMS_ARRIVED": "Record the TMS arrival time",
+    "TMS_PENDING_ARRIVAL": "Record the TMS pending arrival time",
+    "DONG_TMS": "Record the TMS closing time",
+    "TMS_KHONG_KHOP": "TMS email without a ticket",
+    "GAN_CHO": "Wait for the first assignment email",
+    "BUOC_TMS_LA": "Handle by hand, unknown TMS step",
+    "KHONG_KHOP_MAU": "Handle by hand, template mismatch",
+    "THIEU_TRUONG_BAT_BUOC": "Handle by hand, information missing"
+  },
+  "equipmentFrom": {
+    "MANUAL": "Chosen by a coordinator",
+    "MAIL": "Matched from this email",
+    "INCIDENT": "From the first assignment email of the incident"
+  },
+  "warningFlags": {
+    "MAY_KHONG_CON_SU_DUNG": "Device no longer in use",
+    "THIEU_LIEN_HE": "Contact missing",
+    "THIEU_MUC_SLA": "Device has no SLA level",
+    "THIEU_CHI_NHANH": "Device has no branch"
+  },
+  "lastErrors": {
+    "EML_FETCH_FAILED": "Could not download the email from the mailbox",
+    "EML_STORE_FAILED": "Could not save the original file",
+    "EML_READ_FAILED": "Could not open the original file",
+    "PARSE_FAILED": "Could not read the email content",
+    "PROCESS_FAILED": "Could not finish processing the email"
+  },
+  "lookupResults": {
+    "TIM_THAY": "Device found",
+    "KHONG_TIM_THAY": "Device not found",
+    "KHONG_CON_SU_DUNG": "Device no longer in use",
+    "NHIEU_KET_QUA": "Several devices share this number"
+  },
+  "towers": {
+    "LEFT": "Left",
+    "RIGHT": "Right"
+  },
+  "repeat": {
+    "no": "No",
+    "yes": "Yes",
+    "same": "Yes, same fault as last time",
+    "different": "Yes, a different fault from last time"
+  }
+}

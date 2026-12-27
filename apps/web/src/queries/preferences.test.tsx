@@ -109,6 +109,24 @@ describe('Q5 whitelist filter sanitizer', () => {
       entity: 'user',
     });
   });
+
+  it('keeps the mail filters state, reason and lifecycle, and rejects a code outside the allowed list', () => {
+    const allowed: ListPreferenceOptions['allowedFilters'] = {
+      state: ['LOI', 'BO_QUA'],
+      reason: ['RE_FW'],
+      lifecycle: ['TMS_KHONG_KHOP'],
+    };
+
+    expect(
+      sanitizePreferenceFilters(
+        { state: 'BO_QUA', reason: 'RE_FW', lifecycle: 'TMS_KHONG_KHOP', q: 'mau' },
+        allowed,
+      ),
+    ).toEqual({ state: 'BO_QUA', reason: 'RE_FW', lifecycle: 'TMS_KHONG_KHOP' });
+    expect(
+      sanitizePreferenceFilters({ state: 'XYZ', reason: 'LOI', lifecycle: true }, allowed),
+    ).toEqual({});
+  });
 });
 
 describe('useListPreferences', () => {
