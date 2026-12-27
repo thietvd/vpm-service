@@ -72,11 +72,11 @@ describe('mailbox endpoints (@vpm/api-client)', () => {
     await listEmailMessages(http, { state: 'LOI', reason: undefined });
     await listEmailMessages(http);
 
-    expect(sent.map(({ url }) => url.pathname)).toEqual([
-      '/api/v1/emails',
-      '/api/v1/emails',
-      '/api/v1/emails',
-    ]);
+    expectSame(
+      sent.map(({ url }) => url.pathname),
+      Array(3).fill('/api/v1/emails'),
+      'each request goes to the list',
+    );
     expectSame(
       sent.map(({ url }) => Object.fromEntries(url.searchParams)),
       [
@@ -107,10 +107,11 @@ describe('mailbox endpoints (@vpm/api-client)', () => {
     await getEmailMessage(http, 12, controller.signal);
     await getEmailSource(http, 12, controller.signal);
 
-    expect(sent.map(({ url }) => url.href)).toEqual([
-      'http://localhost/api/v1/emails/12',
-      'http://localhost/api/v1/emails/12/source',
-    ]);
+    expectSame(
+      sent.map(({ url }) => url.href),
+      ['http://localhost/api/v1/emails/12', 'http://localhost/api/v1/emails/12/source'],
+      'each request goes to its own URL',
+    );
     expect(sent.map(({ init }) => init?.method)).toEqual(['GET', 'GET']);
     expect(sent.every(({ init }) => init?.signal === controller.signal)).toBe(true);
   });
@@ -126,7 +127,11 @@ describe('mailbox endpoints (@vpm/api-client)', () => {
     await listEmailQueue(http, { handled: false, reason: undefined });
     await listEmailQueue(http);
 
-    expect(sent.map(({ url }) => url.pathname)).toEqual(Array(3).fill('/api/v1/emails/queue'));
+    expectSame(
+      sent.map(({ url }) => url.pathname),
+      Array(3).fill('/api/v1/emails/queue'),
+      'each request goes to the queue',
+    );
     expectSame(
       sent.map(({ url }) => Object.fromEntries(url.searchParams)),
       [
@@ -158,11 +163,15 @@ describe('mailbox endpoints (@vpm/api-client)', () => {
     await ignoreEmail(http, 12, ignore);
     await reprocessEmail(http, 12);
 
-    expect(sent.map(({ url, init }) => [init?.method, url.href])).toEqual([
-      ['PUT', 'http://localhost/api/v1/emails/12/manual'],
-      ['POST', 'http://localhost/api/v1/emails/12/ignore'],
-      ['POST', 'http://localhost/api/v1/emails/12/reprocess'],
-    ]);
+    expectSame(
+      sent.map(({ url, init }) => [init?.method, url.href]),
+      [
+        ['PUT', 'http://localhost/api/v1/emails/12/manual'],
+        ['POST', 'http://localhost/api/v1/emails/12/ignore'],
+        ['POST', 'http://localhost/api/v1/emails/12/reprocess'],
+      ],
+      'each command goes to its own URL',
+    );
     expectSame(
       sent.map(({ init }) => init?.body),
       [JSON.stringify(manual), JSON.stringify(ignore), undefined],
