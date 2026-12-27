@@ -463,4 +463,52 @@ test.describe('Real API E2E — AUTH-01 & AUTH-02', () => {
     await expect(page.getByTestId('header-user-name')).toHaveCount(0);
     await expect(page.getByText('Quản trị viên cập nhật')).toHaveCount(0);
   });
+
+  for (const viewport of [
+    { width: 390, height: 844 },
+    { width: 360, height: 740 },
+  ]) {
+    test(`[Bố cục] menu quản trị cuộn được bằng con lăn và phím Tab ở ${viewport.width}×${viewport.height}`, async ({
+      page,
+      adminSession,
+      withLiveServers,
+    }) => {
+      void adminSession;
+      await page.setViewportSize(viewport);
+      const menu = page.locator('nav');
+      const links = menu.getByRole('link');
+      const lastLink = links.last();
+      const openMenu = async () => {
+        await withLiveServers(() => page.goto('/nguoi-dung'));
+        await page.getByRole('button', { name: 'Mở hoặc đóng thanh điều hướng' }).click();
+        // Menu trượt vào, nên chờ mục đầu hiện trọn rồi mới thao tác.
+        await expect(links.first()).toBeInViewport({ ratio: 1 });
+        await expect(lastLink).toHaveText('Tài khoản');
+        // Menu phải dài hơn khung thì hai phép kiểm dưới mới có nghĩa.
+        await expect(lastLink).not.toBeInViewport({ ratio: 1 });
+      };
+
+      await openMenu();
+      await menu.hover();
+      // Con lăn chỉ cuộn khung cho phép người dùng cuộn. scrollIntoViewIfNeeded cuộn cả khung `overflow: hidden`.
+      await page.mouse.wheel(0, 2_000);
+      await expect(lastLink).toBeInViewport({ ratio: 1 });
+      const width = await menu.evaluate(({ scrollWidth, clientWidth }) => ({
+        scrollWidth,
+        clientWidth,
+      }));
+      expect(width.scrollWidth).toBeLessThanOrEqual(width.clientWidth);
+      await lastLink.click();
+      await expect(page).toHaveURL((url) => url.pathname === '/tai-khoan');
+
+      await openMenu();
+      await links.first().focus();
+      const count = await links.count();
+      for (let index = 1; index < count; index += 1) {
+        await page.keyboard.press('Tab');
+      }
+      await expect(lastLink).toBeFocused();
+      await expect(lastLink).toBeInViewport({ ratio: 1 });
+    });
+  }
 });
