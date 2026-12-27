@@ -1433,7 +1433,7 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
           const row = await rowOf(id);
           expect([row.version, row.manual_edited_by]).toEqual([2, coord.id]);
           expectSafe(row.manual_equipment_id === equipment_id, 'the choice must be saved');
-          expect((await auditsAfter(audit, id)).length).toBeGreaterThan(0);
+          await expectAudits(audit, id, [['manual_equipment_id', null, String(equipment_id)]]);
           expect([answerOf((await Promise.all(moves))[0]!), await parentNow()]).toEqual([
             '200',
             stationB,

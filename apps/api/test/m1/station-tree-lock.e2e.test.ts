@@ -153,6 +153,7 @@ describe('The lock of the station tree (#250)', { timeout: 30_000 }, () => {
       const start = performance.now();
       const { status } = await sendJson(testApp.app.getHttpServer(), writer, 'post', '/customers', {
         name,
+        register_address: 'Tree Street 1',
       });
       return { status, ms: performance.now() - start };
     };
