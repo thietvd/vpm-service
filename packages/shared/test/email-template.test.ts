@@ -93,6 +93,11 @@ describe('emailTemplateDefinitionSchema', () => {
       (_def, fields) => (fields['atm_name']!['column'] = 'atm id'),
     ],
     [
+      'two columns that differ only by the spaces in them',
+      'fields:custom',
+      (_def, fields) => (fields['atm_name']!['column'] = 'ATM \u00a0\t ID'),
+    ],
+    [
       'column name of 61 characters',
       'fields.address.column:too_big',
       (_def, fields) => (fields['address']!['column'] = 'a'.repeat(61)),

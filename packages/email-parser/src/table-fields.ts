@@ -1,6 +1,5 @@
-import type { EmailTemplateFields } from '@vpm/shared';
+import { columnKey, type EmailTemplateFields } from '@vpm/shared';
 import { parseContactLine, primaryContact } from './contacts.js';
-import { collapse } from './html-tree.js';
 import { cellLines, extractTables, type Table } from './html.js';
 import type { TableFields } from './types.js';
 
@@ -45,8 +44,6 @@ function emptyTableFields(): TableFields {
     faultStartTime: null,
   };
 }
-
-const columnKey = (name: string): string => collapse(name).toLowerCase();
 
 function matchFieldTable(
   table: Table,
@@ -138,6 +135,10 @@ export function parseTableFields(html: string, fields: EmailTemplateFields): Tab
 
   const tables = extractTables(html);
   const expectedKeys = Object.values(fields).map((f) => columnKey(f.column));
+  // With two equal keys, a table with a strange column in place of one of them would be read.
+  if (new Set(expectedKeys).size !== expectedKeys.length) {
+    return emptyTableFields();
+  }
 
   let fieldTable: Table | null = null;
   let colMap: Map<string, number> | null = null;

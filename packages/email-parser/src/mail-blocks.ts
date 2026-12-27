@@ -1,3 +1,4 @@
+import { columnKey } from '@vpm/shared';
 import { getChildren, getName } from 'domutils';
 import { DomHandler, ElementType, Parser } from 'htmlparser2';
 import {
@@ -154,7 +155,7 @@ function readTable(table: DomElement): TableContent {
 
 /** Only the table of fields and the table of events are shown. Money and card tables are not. */
 function isKnownTable(header: readonly string[], columns: ReadonlySet<string>): boolean {
-  const names = header.map((name) => name.toLowerCase()).filter(Boolean);
+  const names = header.map(columnKey).filter(Boolean);
   if (names.length === 1) {
     return names[0] === 'list events';
   }
@@ -176,7 +177,7 @@ export function mailBlocks(
   limits: MailBlockLimits = DEFAULT_LIMITS,
   isCut = false,
 ): { blocks: MailBlock[]; truncated: boolean } {
-  const columns = new Set(fieldColumns.map((column) => collapse(column).toLowerCase()));
+  const columns = new Set(fieldColumns.map(columnKey));
   const isTooLong = html.length > limits.input;
   const {
     nodes: roots,

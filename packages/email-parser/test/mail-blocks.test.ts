@@ -251,6 +251,43 @@ describe('a table that the analysis reads is never hidden', () => {
     // The normal table of fields is always read, so this is not a test of nothing.
     expect(accepted).toBeGreaterThanOrEqual(TAGS.length);
   });
+
+  it('with two columns of the template that differ only by their spaces', () => {
+    type Key = keyof typeof TPBANK_TMS_TEMPLATE.fields;
+    const keys = Object.keys(TPBANK_TMS_TEMPLATE.fields) as Key[];
+    const tableWith = (names: string[]) =>
+      `<table><tr>${cellsOf(names)}</tr>${values.replace('x', '500000')}</table>`;
+    const wrong: string[] = [];
+    let compared = 0;
+    for (const [i, kept] of keys.entries()) {
+      for (const changed of keys.slice(i + 1)) {
+        for (const space of ['  ', '\t', '\u00a0']) {
+          const { fields } = structuredClone(TPBANK_TMS_TEMPLATE);
+          fields[kept].column = 'TWO WORDS';
+          const headerWith = (other: string) =>
+            tableWith(keys.map((key) => (key === changed ? other : fields[key].column)));
+          const isRead = (html: string) => parseTableFields(html, fields).hasFieldTable;
+          const isShownTable = (html: string) =>
+            mailBlocks(
+              html,
+              keys.map((key) => fields[key].column),
+            ).blocks.some(({ kind }) => kind === 'table');
+
+          fields[changed].column = `TWO${space}WORD`;
+          const unique = headerWith('TWO WORD');
+          const isUniqueRead = isRead(unique) && isShownTable(unique);
+          fields[changed].column = `TWO${space}WORDS`;
+          const strange = headerWith('DENOM');
+          if (!isUniqueRead || isRead(strange) || isShownTable(strange)) {
+            wrong.push(`${kept}, ${changed}, ${JSON.stringify(space)}`);
+          }
+          compared += 1;
+        }
+      }
+    }
+    expect(compared).toBe(108);
+    expect(wrong).toEqual([]);
+  });
 });
 
 describe('T02-10 limits', () => {

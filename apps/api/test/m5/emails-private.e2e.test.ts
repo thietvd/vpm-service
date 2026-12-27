@@ -17,7 +17,7 @@ import { EmailIngestService } from '../../src/modules/m5-tickets/email/email-ing
 import { EmailProcessService } from '../../src/modules/m5-tickets/email/email-process.service.js';
 import { EmailQueryService } from '../../src/modules/m5-tickets/email/email-query.service.js';
 import { EmailTemplateService } from '../../src/modules/m5-tickets/email/email-template.service.js';
-import { emailMessages } from '../../src/modules/m5-tickets/email/schema.js';
+import { emailMessages, emailTemplates } from '../../src/modules/m5-tickets/email/schema.js';
 import {
   createEmailModule,
   MemoryQueue,
@@ -407,6 +407,7 @@ describe('What the detail of a mail does not show (#229)', { timeout: 60_000 }, 
 
   describe('T02-18: a money table through the real analysis', () => {
     let moduleRef: TestingModule;
+    let templateId: number;
 
     beforeAll(async () => {
       const { app, db } = testApp;
@@ -428,6 +429,7 @@ describe('What the detail of a mail does not show (#229)', { timeout: 60_000 }, 
         }),
       );
       await templates.setMode(system, id, 'CHAY_THU');
+      templateId = id;
     });
 
     afterAll(async () => {
@@ -530,6 +532,29 @@ describe('What the detail of a mail does not show (#229)', { timeout: 60_000 }, 
         after: eventsOf('<td><p>List Events</p></td>', 'Event 1'),
       });
       expect([parsed.has_field_table, parsed.events.length]).toEqual([true, 1]);
+    });
+
+    // The schema refuses such a template now, so it is written as an older version could have stored it.
+    it('a stored template with two columns that differ only by their spaces', async () => {
+      const { fields } = tmsTemplateDefinition();
+      const saveAddress = (address: string) =>
+        awaitSensitiveDb(
+          'change the stored template',
+          testApp.db
+            .update(emailTemplates)
+            .set({ fields: { ...fields, address: { ...fields.address, column: address } } })
+            .where(eq(emailTemplates.id, templateId)),
+        );
+      try {
+        await saveAddress(fields.atm_name.column.replace(' ', '  '));
+        const parsed = await analysed('two equal columns', {
+          ...MONEY_CELL,
+          addressColumn: 'DENOM',
+        });
+        expect([parsed.has_field_table, parsed.events.length]).toEqual([false, 0]);
+      } finally {
+        await saveAddress(fields.address.column);
+      }
     });
 
     const htmlMail = (html: string): TmsMailOptions => ({
