@@ -112,8 +112,7 @@ function setup(permissions: Permission[] = ['email.handle']) {
   };
 }
 
-const reply = (result: EmailActionResultDto) =>
-  vi.spyOn(http, 'request').mockResolvedValue(result);
+const reply = (result: EmailActionResultDto) => vi.spyOn(http, 'request').mockResolvedValue(result);
 
 describe('useEmailActions (EM-02)', () => {
   beforeEach(() => clearScopedWriteState());
@@ -205,15 +204,22 @@ describe('useEmailActions (EM-02)', () => {
     },
   );
 
-  it.each([409, 422, 429, 503])(
-    'T06-07: lệnh ghi lỗi %i thì cache và danh sách giữ nguyên',
-    async (status) => {
-      vi.spyOn(http, 'request').mockRejectedValue(apiError(status, 'STALE_VERSION'));
+  it.each([
+    [409, 'STALE_VERSION', true],
+    [422, 'EMAIL_STATE_NOT_ALLOWED', true],
+    [422, 'EMAIL_TEMPLATE_OFF', true],
+    [422, 'EMAIL_EQUIPMENT_INVALID', false],
+    [429, 'RATE_LIMITED', false],
+    [503, 'EMAIL_PROCESS_FAILED', false],
+  ])(
+    'T06-07: lệnh ghi lỗi %i %s thì cache còn, danh sách giữ nguyên, làm cũ chi tiết là %s',
+    async (status, code, isOutdated) => {
+      vi.spyOn(http, 'request').mockRejectedValue(apiError(status, code));
       const { handle, onHidden, isInCache, isInvalidated } = setup();
       expect((await act(() => handle().reprocess({ expectedScope: 4 }))).status).toBe('error');
       expect(onHidden).not.toHaveBeenCalled();
       expectSafe(isInCache(DETAIL_KEY) && isInCache(SOURCE_KEY), 'Cache phải còn');
-      expect(isInvalidated(QUEUE_KEY)).toBe(false);
+      expect([isInvalidated(DETAIL_KEY), isInvalidated(QUEUE_KEY)]).toEqual([isOutdated, false]);
     },
   );
 
@@ -276,9 +282,7 @@ describe('useListEmailQueue (EM-02)', () => {
 
   const query = { handled: true, reason: 'NHIEU_THIET_BI', page: 2, page_size: 50 } as const;
   const read = (permissions: Permission[]) => {
-    const requestSpy = vi
-      .spyOn(http, 'request')
-      .mockResolvedValue({ items: [], total: 0 });
+    const requestSpy = vi.spyOn(http, 'request').mockResolvedValue({ items: [], total: 0 });
     const queryClient = createTestQueryClient();
     const session = createFakeSession({ me: makeMe({ id: ME_ID, permissions }) });
     const hook = renderHook(() => useListEmailQueue(query), {

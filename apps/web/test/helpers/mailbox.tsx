@@ -33,6 +33,7 @@ import { waitForSafe } from './safe-dom';
 import { createFakeSession, makeMe, type FakeSessionController } from './session';
 
 export {
+  advanceClock,
   apiError,
   canonicalJson,
   NOT_HANDLED,
@@ -41,6 +42,7 @@ export {
   refetchInBackground,
   settle,
   setupCustomerTests as setupMailboxTests,
+  type CustomerHandler,
 } from './customers';
 export {
   buttons,
