@@ -222,14 +222,19 @@ describe('10-14, vòng đời nháp cấu hình', () => {
   ] as const)(
     '10-14.22 (dirty → clean bằng %s): bản mới về lúc đang sửa thì chưa áp, hết sửa là hiện ngay bản mới nhất',
     async (_label, backToClean) => {
-      const { editConfigElsewhere, refetch, makeDirty, gets, writes } = await setupConfig();
+      const { editConfigElsewhere, refetch, makeDirty, gets, writes, queryClient } =
+        await setupConfig();
       makeDirty();
-      editConfigElsewhere(20, withFirst('ban.hai@example.com'));
-      await refetch();
-      editConfigElsewhere(20, withFirst(OTHER));
-      await refetch();
-      expectSafe(firstIs(DRAFT) && !blockShows(OTHER), 'Đang sửa thì nháp phải giữ nguyên');
-      expect(enabled()).toEqual(DIRTY);
+      for (const [version, address] of [
+        [2, 'ban.hai@example.com'],
+        [3, OTHER],
+      ] as const) {
+        editConfigElsewhere(20, withFirst(address));
+        await refetch();
+        expect(queryClient.getQueryData<CustomerConfigDto>(CONFIG_KEY)?.version).toBe(version);
+        expectSafe(firstIs(DRAFT) && !blockShows(address), 'Đang sửa thì nháp phải giữ nguyên');
+        expect(enabled()).toEqual(DIRTY);
+      }
       const before = gets(CONFIG_PATH).length;
       backToClean();
       await settle();
