@@ -10,7 +10,7 @@ import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { createDeferred } from '../../../web/test/helpers/deferred.js';
 import { ApiError } from '../../src/common/errors.js';
 import { ENV, loadEnv } from '../../src/config/env.js';
-import type { DbHandle } from '../../src/db/client.js';
+import { createDb, type DbHandle } from '../../src/db/client.js';
 import { DB_HANDLE, DbModule } from '../../src/db/db.module.js';
 import { extractRows } from '../../src/db/pg-utils.js';
 import { BossService } from '../../src/jobs/boss.service.js';
@@ -164,6 +164,65 @@ describe('JobSenderService', { timeout: 30_000 }, () => {
         await sender.onModuleDestroy();
         await pool?.end();
       }
+    },
+  );
+
+  // Only PGlite can block itself like this; on PostgreSQL the lookup has a connection of its own.
+  it.skipIf(HAS_POSTGRES)(
+    'P3: a queue lost from the cache after the start gives 503 in time, and a refresh repairs it',
+    { timeout: 25_000 },
+    async () => {
+      await boss.start();
+      const options = handle.bossSenderOptions();
+      const own = options.db!;
+      const giveUp = createDeferred<never>();
+      giveUp.promise.catch(() => undefined);
+      let isListEmpty = false;
+      const refreshes = { empty: 0, full: 0 };
+      vi.spyOn(handle, 'bossSenderOptions').mockReturnValue({
+        ...options,
+        queueCacheIntervalSeconds: 1,
+        db: {
+          executeSql: async (text, values) => {
+            // The refresh of the cache asks for all queues, a lookup for one by its name.
+            const isRefresh = /FROM\s+pgboss\.queue q\b/.test(text) && !text.includes('ANY(');
+            if (isRefresh && isListEmpty) {
+              refreshes.empty += 1;
+              return { rows: [] };
+            }
+            const result = await Promise.race([own.executeSql(text, values), giveUp.promise]);
+            refreshes.full += isRefresh ? 1 : 0;
+            return result;
+          },
+        },
+      });
+      expect(await outcomeOf(() => sender.ensureStarted())).toBe('ok');
+
+      isListEmpty = true;
+      await vi.waitFor(() => expect(refreshes.empty).toBeGreaterThan(0), { timeout: 5_000 });
+      await settle();
+      // Without a limit of its own the send would wait forever: this frees it after 8 seconds.
+      let isLate = false;
+      const deadline = setTimeout(() => {
+        isLate = true;
+        giveUp.reject(new Error('TOO_LATE'));
+      }, 8_000);
+      const sent = await outcomeOf(() =>
+        handle.db.transaction((tx) => sender.enqueueEmail(tx, 404)),
+      );
+      clearTimeout(deadline);
+      expectSafe(!isLate, 'the send must end by the limit of the sender');
+      expect(sent).toBe(UNAVAILABLE);
+      expect(await countJobs()).toBe(0);
+
+      isListEmpty = false;
+      const before = refreshes.full;
+      await vi.waitFor(() => expect(refreshes.full).toBeGreaterThan(before), { timeout: 5_000 });
+      await settle();
+      expect(
+        await outcomeOf(() => handle.db.transaction((tx) => sender.enqueueEmail(tx, 404))),
+      ).toBe('ok');
+      expect(await countJobs()).toBe(1);
     },
   );
 
@@ -414,49 +473,63 @@ describe('JobSenderService', { timeout: 30_000 }, () => {
       },
     );
 
-    it('P2: a start that hangs on a lock ends by its own limits and leaves no connection', async () => {
-      await boss.start();
-      const warn = vi.spyOn(ConsoleLogger.prototype, 'warn').mockImplementation(() => undefined);
-      const locked = createDeferred<void>();
-      const release = createDeferred<void>();
-      const holder = handle.db.transaction(async (tx) => {
-        await tx.execute(sql`LOCK TABLE pgboss.version IN ACCESS EXCLUSIVE MODE`);
-        locked.resolve(undefined);
-        await release.promise;
-      });
-      try {
-        await locked.promise;
-        const starting = outcomeOf(() => sender.ensureStarted());
-        await vi.waitFor(
-          async () => {
-            const result = await handle.db.execute(sql`
+    it.each([
+      ['the plain URL', {}],
+      ['a URL with longer limits', { statement_timeout: '30000', query_timeout: '30000' }],
+    ])(
+      'P2: a start that hangs on a lock ends by its own limits, with %s',
+      async (_name, params) => {
+        await boss.start();
+        const url = new URL(handle.bossOptions().connectionString!);
+        for (const [name, value] of Object.entries(params)) {
+          url.searchParams.set(name, value);
+        }
+        // Its pool stays closed: the sender only takes the options from it.
+        const other = await createDb({ kind: 'pg', url: url.toString() });
+        sender = new JobSenderService(other);
+        const warn = vi.spyOn(ConsoleLogger.prototype, 'warn').mockImplementation(() => undefined);
+        const locked = createDeferred<void>();
+        const release = createDeferred<void>();
+        const holder = handle.db.transaction(async (tx) => {
+          await tx.execute(sql`LOCK TABLE pgboss.version IN ACCESS EXCLUSIVE MODE`);
+          locked.resolve(undefined);
+          await release.promise;
+        });
+        try {
+          await locked.promise;
+          const starting = outcomeOf(() => sender.ensureStarted());
+          await vi.waitFor(
+            async () => {
+              const result = await handle.db.execute(sql`
               SELECT COUNT(*)::int AS count FROM pg_stat_activity
               WHERE datname = current_database() AND application_name = 'vpm-api-jobs'
                 AND wait_event_type = 'Lock'
             `);
-            expect(extractRows<{ count: number }>(result)[0]?.count).toBe(1);
-          },
-          { timeout: 5_000, interval: 20 },
-        );
+              expect(extractRows<{ count: number }>(result)[0]?.count).toBe(1);
+            },
+            { timeout: 5_000, interval: 20 },
+          );
 
-        const stoppingSince = Date.now();
-        await sender.onModuleDestroy();
-        expect(Date.now() - stoppingSince).toBeLessThan(5_000);
-        expect(await starting).toBe(UNAVAILABLE);
-        // The lock is still held, so only the limits can have ended the connection.
-        await vi.waitFor(async () => expect(await countConnections()).toBe(0), {
-          timeout: 2_000,
-          interval: 100,
-        });
-      } finally {
-        release.resolve(undefined);
-        await holder;
-      }
-      const logged = warn.mock.calls.map((call) => call.map(String).join(' ')).join('\n');
-      expectSafe(
-        !logged.includes('JOB_SENDER_STOP_TIMEOUT'),
-        'the shutdown must not need its last limit',
-      );
-    });
+          const stoppingSince = Date.now();
+          await sender.onModuleDestroy();
+          expect(Date.now() - stoppingSince).toBeLessThan(5_000);
+          expect(await starting).toBe(UNAVAILABLE);
+          // The lock is still held, so only the limits can have ended the connection.
+          await vi.waitFor(async () => expect(await countConnections()).toBe(0), {
+            timeout: 2_000,
+            interval: 100,
+          });
+        } finally {
+          release.resolve(undefined);
+          await holder;
+          await other.close();
+        }
+        const logged = warn.mock.calls.map((call) => call.map(String).join(' ')).join('\n');
+        expectSafe(
+          !logged.includes('JOB_SENDER_STOP_TIMEOUT'),
+          'the shutdown must not need its last limit',
+        );
+      },
+    );
   });
 });

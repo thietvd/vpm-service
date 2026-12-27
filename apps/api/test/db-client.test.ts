@@ -226,6 +226,62 @@ describe('createDb (pg) pool error handling', { timeout: 30_000 }, () => {
     expect(typeof db?.executeSql).toBe('function');
   });
 
+  it.each([
+    ['postgres://vpm:unused@127.0.0.1:1/vpm_unused', '127.0.0.1'],
+    // `new URL` refuses this one, and pg accepts it.
+    ['postgres://vpm:unused@/vpm_unused?host=/run/unused', '/run/unused'],
+  ])('P2: the URL cannot change the limits of the job sender (%#)', async (base, host) => {
+    const own = [
+      'application_name=from-url',
+      'statement_timeout=30000',
+      'query%5Ftimeout=30000',
+      'connect_timeout=30',
+      'connectionTimeoutMillis=30000',
+      'options=-c%20statement_timeout%3D30000',
+    ].join('&');
+    const url = `${base}${base.includes('?') ? '&' : '?'}${own}&lock_timeout=700`;
+    handle = await createDb({ kind: 'pg', url });
+
+    const effective = (options: pg.ClientConfig) => {
+      const { connectionParameters } = new pg.Client(options) as unknown as {
+        connectionParameters: Record<string, string | number | false | undefined>;
+      };
+      return [
+        'host',
+        'application_name',
+        'statement_timeout',
+        'query_timeout',
+        'connect_timeout',
+        'options',
+        'lock_timeout',
+      ].map((key) => String(connectionParameters[key] || '-'));
+    };
+    const sender = handle.bossSenderOptions();
+    expectSafe(
+      isDeepStrictEqual(effective(sender), [
+        host,
+        'vpm-api-jobs',
+        '1000',
+        '1500',
+        '1', // In seconds, rounded down by pg.
+        '-',
+        '700',
+      ]) && sender.connectionTimeoutMillis === 1_500,
+      'the limits of the sender must win, and the rest of the URL must stay',
+    );
+
+    const fromUrl = ['30000', '30000', '30', '-c statement_timeout=30000', '700'];
+    expectSafe(
+      isDeepStrictEqual(effective(poolOf(handle).options), [host, 'from-url', ...fromUrl]),
+      'the main pool must keep the whole URL',
+    );
+    const worker = effective(handle.bossOptions());
+    expectSafe(
+      isDeepStrictEqual([worker[0], ...worker.slice(2)], [host, ...fromUrl]),
+      'the worker must keep the limits of the URL',
+    );
+  });
+
   it('configures pglite bossOptions with backend pglite and adapter db', async () => {
     handle = await createDb({ kind: 'pglite' });
     const opts = handle.bossOptions();

@@ -68,6 +68,31 @@ function stripApplicationNameFromUrl(rawUrl: string): string {
   }
 }
 
+/**
+ * What the job sender sets itself. `pg` lets a parameter of the URL win over the options, and
+ * `options` can hold any setting (`-c statement_timeout=…`).
+ */
+const SENDER_URL_PARAMS: ReadonlySet<string> = new Set([
+  'application_name',
+  'statement_timeout',
+  'query_timeout',
+  'connect_timeout',
+  'connectionTimeoutMillis',
+  'options',
+]);
+
+/** Works on the text: `pg` accepts URLs that `URL` refuses, such as `postgres://user@/db?host=…`. */
+function stripSenderParams(rawUrl: string): string {
+  const [, base = rawUrl, query, hash = ''] = /^([^?#]*)\?([^#]*)(#.*)?$/s.exec(rawUrl) ?? [];
+  if (query === undefined) {
+    return rawUrl;
+  }
+  const kept = query
+    .split('&')
+    .filter((part) => ![...new URLSearchParams(part).keys()].some((k) => SENDER_URL_PARAMS.has(k)));
+  return `${base}${kept.length > 0 ? `?${kept.join('&')}` : ''}${hash}`;
+}
+
 export interface DbHandle {
   db: Db;
   migrate(): Promise<void>;
@@ -96,6 +121,35 @@ const SENDER_LIMITS = {
   statement_timeout: 1_000,
   query_timeout: 1_500,
 } as const satisfies pg.PoolConfig;
+
+const PGLITE_SENDER_QUERY_TIMEOUT_MS = 5_000;
+
+type BossDb = ReturnType<typeof fromPglite>;
+
+/**
+ * `query_timeout` for PGlite. It has one connection, so a query that pg-boss makes on its own while
+ * the caller is in a transaction would wait for that transaction, and the transaction for the query.
+ */
+function withQueryTimeout(db: BossDb): BossDb {
+  return {
+    ...db,
+    executeSql: async (text, values) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timedOut = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('SENDER_QUERY_TIMEOUT')),
+          PGLITE_SENDER_QUERY_TIMEOUT_MS,
+        );
+      });
+      try {
+        // `race` also handles the query that ends late, so its error is never an unhandled rejection.
+        return await Promise.race([db.executeSql(text, values), timedOut]);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+  };
+}
 
 export async function countPendingMigrations(
   db: { execute(query: Parameters<Db['execute']>[0]): PromiseLike<unknown> },
@@ -177,7 +231,7 @@ export async function createDb(
         application_name: 'vpm-worker-jobs',
       }),
       bossSenderOptions: (): ConstructorOptions => ({
-        connectionString: stripApplicationNameFromUrl(cfg.url),
+        connectionString: stripSenderParams(cfg.url),
         max: 2,
         application_name: 'vpm-api-jobs',
         ...SENDER_LIMITS,
@@ -201,7 +255,7 @@ export async function createDb(
     }),
     bossSenderOptions: (): ConstructorOptions => ({
       backend: 'pglite',
-      db: fromPglite(client),
+      db: withQueryTimeout(fromPglite(client)),
       ...SEND_ONLY_OPTIONS,
     }),
   };
