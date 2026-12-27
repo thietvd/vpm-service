@@ -17,13 +17,17 @@ export function sendEmailJob(boss: PgBoss, tx: Db, emailId: number): Promise<str
   );
 }
 
+/** pg-boss deletes a job that nobody has taken for weeks. One that is close to it does not count. */
+const EXPIRY_MARGIN_MS = 24 * 60 * 60 * 1000;
+
 /** Whether a job that has not started, or that waits for its next attempt, will process the mail. */
 export async function hasWaitingEmailJob(boss: PgBoss, tx: Db, emailId: number): Promise<boolean> {
   const jobs = await boss.findJobs(QUEUES.EMAIL_PROCESS, {
     db: inTx(tx),
     key: keyOf(emailId),
     queued: true,
-    limit: 1,
   });
-  return jobs.length > 0;
+  const safeUntil = Date.now() + EXPIRY_MARGIN_MS;
+  // Drizzle gives pg-boss a text here, although its type says `Date`.
+  return jobs.some(({ keepUntil }) => new Date(keepUntil).getTime() > safeUntil);
 }
