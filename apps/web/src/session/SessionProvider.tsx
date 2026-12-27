@@ -14,6 +14,7 @@ import { http } from '../api/http';
 import { clearDemoActionOnSessionEnd } from '../demo-bridge';
 import i18n from '../i18n';
 import { invalidateSelfAccountQueries } from '../queries/auth';
+import { clearMailMarks } from '../queries/mail-marks';
 import { queryClient } from '../queries/query-client';
 import { clearScopedWriteState } from '../queries/scoped-write';
 import { clearStationSyncState } from '../queries/stations';
@@ -211,6 +212,7 @@ function createSession(publish: (state: typeof initialState) => void) {
     clearDemoActionOnSessionEnd();
     clearStationSyncState();
     clearScopedWriteState();
+    clearMailMarks();
     await queryClient.cancelQueries();
     if (!current(owner) || scope !== scopeGeneration) return false;
     queryClient.clear();
@@ -422,6 +424,7 @@ function createSession(publish: (state: typeof initialState) => void) {
       mounted = false;
       advanceEpoch();
       clearScopedWriteState();
+      clearMailMarks();
       off401();
       off403();
       document.removeEventListener('visibilitychange', onVisibility);

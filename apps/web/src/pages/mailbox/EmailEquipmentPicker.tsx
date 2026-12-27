@@ -1,6 +1,5 @@
 import { Button, Group, Pagination, Radio, Stack, Text, TextInput } from '@mantine/core';
 import { IconSearch, IconX } from '@tabler/icons-react';
-import type { QueryClient } from '@tanstack/react-query';
 import type { EquipmentListItemDto, ListEquipmentQuery, Page } from '@vpm/shared';
 import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -35,12 +34,6 @@ interface SubmittedSearch {
   mode: SearchMode;
   text: string;
   page: number;
-}
-
-/** Xóa mọi kết quả tìm máy của người dùng khỏi cache, khi có máy họ không còn được thấy. */
-export function dropEquipmentSearches(queryClient: QueryClient, userId: number | null): void {
-  // Bỏ phần tham số tìm thì khóa còn lại là tiền tố chung.
-  queryClient.removeQueries({ queryKey: equipmentKeys.listEquipment(userId).slice(0, 3) });
 }
 
 /**

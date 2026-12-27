@@ -20,11 +20,13 @@ import type {
   Page,
   UpdateEmailManualInput,
 } from '@vpm/shared';
-import { useCallback, useState, useSyncExternalStore } from 'react';
+import { useCallback } from 'react';
 import { http } from '../api/http';
 import { isStaleVersionError } from '../api/stale-version';
 import { useSessionReady } from '../session/useSessionReady';
 import type { CustomerWriteBase } from './customers';
+import { equipmentKeys } from './equipment';
+import { markMailHidden, markMailOutdated } from './mail-marks';
 import { useScopedQuery } from './scoped-query';
 import {
   acknowledgeScopedReload,
@@ -97,31 +99,83 @@ export function useEmailSource(
   });
 }
 
+/** Mã sự cố của thư, gồm cả bản sửa tay và bản máy đọc. */
+const incidentsOf = (email: EmailDetailDto) =>
+  [email.reference_no, email.manual?.reference_no, email.parsed?.reference_no].filter(Boolean);
+
 /**
- * Removes a mail the user may no longer see, with every list, since any page or count of a list may
- * hold a copy. Cancels first, so a late answer cannot put it back. A list on screen loads again.
+ * Thư khác cùng sự cố lấy máy, và do đó phạm vi, từ thư giao đầu. Chưa biết đủ về một trong hai thư
+ * thì coi như cùng sự cố.
  */
-export async function dropEmail(
+function mayShareIncident(a: EmailDetailDto | undefined, b: EmailDetailDto | undefined): boolean {
+  if (a === undefined || b === undefined) {
+    return true;
+  }
+  if (a.customer !== null && b.customer !== null && a.customer.id !== b.customer.id) {
+    return false;
+  }
+  const [ofA, ofB] = [incidentsOf(a), incidentsOf(b)];
+  return ofA.length === 0 || ofB.length === 0 || ofA.some((code) => ofB.includes(code));
+}
+
+/**
+ * Bỏ mọi bản trong cache hộp thư của người dùng có thể đã sai sau khi biết kết quả mới của thư `id`.
+ * Chạy hết trong một nhịp, nên phiên không đổi được ở giữa. Bỏ một khóa cũng hủy GET đang chạy của
+ * nó, nên phản hồi về muộn không ghi lại được. Khóa đang có màn theo dõi thì chỉ trống đi, không tự
+ * GET: nơi gọi phải làm mới `mailbox` sau đó.
+ */
+export function purgeMailbox(
   queryClient: QueryClient,
   userId: number | null,
   id: number,
-): Promise<void> {
-  const mail = [mailboxKeys.detail(userId, id), mailboxKeys.source(userId, id)];
-  // Without the query, these are the prefixes of every list key of the user.
-  const lists = [mailboxKeys.list(userId), mailboxKeys.queue(userId)].map((key) => key.slice(0, 3));
-  await Promise.all([
-    ...mail.map((queryKey) => queryClient.cancelQueries({ queryKey, exact: true })),
-    ...lists.map((queryKey) => queryClient.cancelQueries({ queryKey })),
-  ]);
-  for (const queryKey of mail) {
-    queryClient.removeQueries({ queryKey, exact: true });
-  }
-  for (const queryKey of lists) {
-    queryClient.removeQueries({ queryKey, type: 'inactive' });
-    // Removing a key in use would leave the old rows on screen.
-    void queryClient.resetQueries({ queryKey });
+  isHidden: boolean,
+): void {
+  const cache = queryClient.getQueryCache();
+  const copyOf = (mailId: unknown) =>
+    queryClient.getQueryData<EmailDetailDto>(mailboxKeys.detail(userId, mailId as number));
+  const own = copyOf(id);
+  for (const query of cache.findAll({ queryKey: ['mailbox'] })) {
+    const [, kind, owner, target] = query.queryKey;
+    if (owner !== userId) {
+      continue;
+    }
+    const isList = kind === 'list' || kind === 'queue';
+    const isOwn = !isList && target === id;
+    if (query.getObserversCount() === 0 || (isOwn && isHidden)) {
+      cache.remove(query);
+    } else if (
+      isList ||
+      (isOwn && kind === 'detail') ||
+      (!isOwn && isHidden && mayShareIncident(own, copyOf(target)))
+    ) {
+      query.reset();
+    }
   }
 }
+
+/** Xóa mọi kết quả tìm máy của người dùng khỏi cache, khi có máy họ không còn được thấy. */
+export function dropEquipmentSearches(queryClient: QueryClient, userId: number | null): void {
+  // Bỏ phần tham số tìm thì khóa còn lại là tiền tố chung.
+  const queryKey = equipmentKeys.listEquipment(userId).slice(0, 3);
+  queryClient.removeQueries({ queryKey, type: 'inactive' });
+  // Hộp còn mở thì phải tìm lại, vì xóa khóa đang dùng sẽ để nguyên kết quả cũ trên màn.
+  void queryClient.resetQueries({ queryKey, type: 'active' });
+}
+
+/** Xóa các danh sách không có màn nào theo dõi. Mở lại thì màn đọc lại từ máy chủ. */
+export function dropMailLists(queryClient: QueryClient, userId: number | null): void {
+  for (const key of [mailboxKeys.list(userId), mailboxKeys.queue(userId)]) {
+    queryClient.removeQueries({ queryKey: key.slice(0, 3), type: 'inactive' });
+  }
+}
+
+/**
+ * Máy chủ vừa che máy hoặc liên hệ mà bản cũ còn thấy, vì người dùng không còn thấy trạm của máy. Các
+ * thay đổi khác là chuyện nghiệp vụ, nháp vẫn dùng được.
+ */
+export const hidesMore = (before: EmailDetailDto, after: EmailDetailDto): boolean =>
+  (!before.manual?.equipment_hidden && after.manual?.equipment_hidden === true) ||
+  (Boolean(before.parsed?.enrich) && !after.parsed?.enrich);
 
 export function useListEmailQueue(
   query?: Partial<ListEmailQueueQuery>,
@@ -145,7 +199,7 @@ export const MAILBOX_CANCEL_KEYS = [['mailbox']] as const;
 export const MAILBOX_INVALIDATION_KEYS = [['mailbox'], ['audit']] as const;
 
 /** Máy chủ trả 403 hoặc 404: người dùng không còn được thấy bản ghi này. */
-export const isDeniedError = (error: unknown): boolean =>
+export const isDeniedError = (error: unknown): error is ApiRequestError =>
   error instanceof ApiRequestError && (error.status === 403 || error.status === 404);
 
 /** Lệnh bị từ chối vì thư hoặc mẫu của thư đã khác bản đang hiện. */
@@ -153,72 +207,6 @@ export const isOutdatedMailError = (error: unknown): boolean =>
   isStaleVersionError(error) ||
   (error instanceof ApiRequestError &&
     (error.code === 'EMAIL_STATE_NOT_ALLOWED' || error.code === 'EMAIL_TEMPLATE_OFF'));
-
-/** Kết quả ghi mà mọi lượt mở của một thư phải biết, kể cả khi lượt đã gửi lệnh không còn. */
-interface MailMarks {
-  /** Không còn được thấy thư. `error` là `null` khi lệnh thành công nhưng thư rời phạm vi. */
-  hidden: { seq: number; error: unknown } | null;
-  /** Số thứ tự của lần cuối máy chủ báo bản đang hiện là cũ. */
-  outdated: number | null;
-}
-
-const NO_MARKS: MailMarks = { hidden: null, outdated: null };
-const mailMarks = new Map<string, MailMarks>();
-const markListeners = new Set<() => void>();
-let lastMarkSeq = 0;
-
-const markScopeOf = (userId: number | null, scope: number) => `${userId}:${scope}:`;
-
-function setMailMarks(userId: number | null, scope: number, id: number, patch: Partial<MailMarks>) {
-  const prefix = markScopeOf(userId, scope);
-  for (const key of mailMarks.keys()) {
-    if (!key.startsWith(prefix)) {
-      mailMarks.delete(key);
-    }
-  }
-  const key = `${prefix}${id}`;
-  mailMarks.set(key, { ...(mailMarks.get(key) ?? NO_MARKS), ...patch });
-  for (const listener of markListeners) {
-    listener();
-  }
-}
-
-function subscribeMarks(listener: () => void): () => void {
-  markListeners.add(listener);
-  return () => {
-    markListeners.delete(listener);
-  };
-}
-
-export interface MailMarksHandle {
-  /** Chỉ có khi dấu đến sau lúc màn được dựng: mở lại từ đầu thì được đọc lại như thường. */
-  hidden: { error: unknown } | null;
-  /** Người dùng bấm thử lại. */
-  dismissHidden: () => void;
-  isOutdated: boolean;
-  /** Gọi khi đã có bản GET mới hơn dấu. Dấu đến sau lần dựng này thì còn nguyên. */
-  clearOutdated: () => void;
-}
-
-export function useMailMarks(userId: number | null, scope: number, id: number): MailMarksHandle {
-  const key = `${markScopeOf(userId, scope)}${id}`;
-  const { hidden, outdated } = useSyncExternalStore(
-    subscribeMarks,
-    () => mailMarks.get(key) ?? NO_MARKS,
-  );
-  const [seenSeq, setSeenSeq] = useState(() => lastMarkSeq);
-  const clearOutdated = useCallback(() => {
-    if (outdated !== null && mailMarks.get(key)?.outdated === outdated) {
-      setMailMarks(userId, scope, id, { outdated: null });
-    }
-  }, [outdated, key, userId, scope, id]);
-  return {
-    hidden: hidden !== null && hidden.seq > seenSeq ? hidden : null,
-    dismissHidden: () => setSeenSeq((seq) => hidden?.seq ?? seq),
-    isOutdated: outdated !== null,
-    clearOutdated,
-  };
-}
 
 export interface EmailActionsHandle extends CustomerWriteBase {
   updateManual: (params: {
@@ -235,8 +223,9 @@ export interface EmailActionsHandle extends CustomerWriteBase {
 }
 
 /**
- * Thư rời phạm vi thì phải tắt GET và xóa cache ngay trong `request`: xong `request` là lõi ghi đổi
- * pha khóa và làm mới `mailbox`, lúc đó màn còn bật truy vấn thì sẽ đọc lại thư vừa mất và nhận 404.
+ * Cache được dọn ngay trong `request`, cả khi đang đăng xuất: đăng xuất có thể hỏng, rồi màn cũ được
+ * dựng lại từ cache. Đánh dấu ẩn phải đi trước, vì xong `request` là lõi ghi làm mới `mailbox`, lúc
+ * đó màn còn bật truy vấn thì sẽ đọc lại thư vừa mất và nhận 404.
  */
 export function useEmailActions(id: number): EmailActionsHandle {
   const lockId = emailLockId(id);
@@ -252,11 +241,42 @@ export function useEmailActions(id: number): EmailActionsHandle {
       const { queryClient, getScopeGeneration } = deps;
       const isScopeCurrent = () => getScopeGeneration() === expectedScope;
       const detail = { queryKey: mailboxKeys.detail(userId, id), exact: true };
-      /** Đánh dấu trước để màn tắt GET, rồi mới xóa. */
-      const hide = (error: unknown) => {
-        lastMarkSeq += 1;
-        setMailMarks(userId, expectedScope, id, { hidden: { seq: lastMarkSeq, error } });
-        return dropEmail(queryClient, userId, id);
+      const hide = (error: ApiRequestError | null) => {
+        markMailHidden(userId, expectedScope, id, error);
+        purgeMailbox(queryClient, userId, id, true);
+      };
+      const handleError = async (error: unknown) => {
+        if (isDeniedError(error)) {
+          hide(error);
+          // Lệnh hỏng thì lõi ghi không làm mới gì.
+          void queryClient.invalidateQueries({ queryKey: ['mailbox'] });
+          return;
+        }
+        const isOutdated = isOutdatedMailError(error);
+        if (isOutdated || (error instanceof ApiRequestError && error.status === 503)) {
+          // GET đang chạy có thể đã đọc thư trước khi thư đổi, nên không được tính là bản mới.
+          await queryClient.cancelQueries(detail);
+          if (isScopeCurrent()) {
+            // Lần chạy hỏng vẫn có thể đổi lỗi gần nhất, nhưng không đánh dấu, để nút còn bấm được.
+            if (isOutdated) {
+              markMailOutdated(userId, expectedScope, id);
+            }
+            void queryClient.invalidateQueries(detail);
+          }
+        }
+      };
+      const applyResult = (email: EmailDetailDto | null) => {
+        if (email === null) {
+          hide(null);
+          return;
+        }
+        const before = queryClient.getQueryData<EmailDetailDto>(detail.queryKey);
+        if (before === undefined || hidesMore(before, email)) {
+          dropEquipmentSearches(queryClient, userId);
+        }
+        purgeMailbox(queryClient, userId, id, false);
+        // Bản này chỉ để hiện: lõi ghi vẫn giữ khóa tới khi có GET mới hơn lúc ghi xong.
+        queryClient.setQueryData(detail.queryKey, email);
       };
       const result = await runScopedWrite<EmailActionResultDto>(deps, {
         ready: isReadyNow(),
@@ -271,30 +291,15 @@ export function useEmailActions(id: number): EmailActionsHandle {
           try {
             data = await send();
           } catch (error) {
-            if (isDeniedError(error) && isScopeCurrent()) {
-              await hide(error);
-            } else if (isOutdatedMailError(error) && isScopeCurrent()) {
-              // GET đang chạy có thể đã đọc thư trước khi thư đổi, nên không được tính là bản mới.
-              await queryClient.cancelQueries(detail);
-              if (isScopeCurrent()) {
-                lastMarkSeq += 1;
-                setMailMarks(userId, expectedScope, id, { outdated: lastMarkSeq });
-                void queryClient.invalidateQueries(detail);
-              }
-            } else if (
-              error instanceof ApiRequestError &&
-              error.status === 503 &&
-              isScopeCurrent()
-            ) {
-              // Lần chạy hỏng vẫn có thể đổi lỗi gần nhất. Không đánh dấu, để nút còn bấm được.
-              void queryClient.invalidateQueries(detail);
+            if (isScopeCurrent()) {
+              await handleError(error);
             }
             throw error;
           }
-          if (data.email === null) {
-            ctx.assertScope();
-            await hide(null);
+          if (isScopeCurrent()) {
+            applyResult(data.email);
           }
+          ctx.assertScope();
           return data;
         },
       });

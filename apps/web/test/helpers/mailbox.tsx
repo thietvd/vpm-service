@@ -372,9 +372,9 @@ export function renderMailbox(
     return null;
   }
   function Screen({ component: Page }: { component: ComponentType }) {
-    // Như ProtectedShell: đổi phạm vi thì dựng lại cả cây màn.
-    const { scopeSeq } = useSession();
-    return <Page key={scopeSeq} />;
+    // Như ProtectedShell: đổi phạm vi thì dựng lại cả cây màn, đang đăng xuất thì gỡ cả cây.
+    const { scopeSeq, isLoggingOut } = useSession();
+    return isLoggingOut ? null : <Page key={scopeSeq} />;
   }
   const view = render(
     <MemoryRouter initialEntries={[path]}>

@@ -18,14 +18,17 @@ import { AdminAlert, type AdminAlertVariant } from '../../components/admin/Admin
 import { ErrorState } from '../../components/ErrorState';
 import { LoadingState } from '../../components/LoadingState';
 import { translateApiError } from '../../i18n/api-error';
+import { useMailMarks } from '../../queries/mail-marks';
 import {
-  dropEmail,
+  dropEquipmentSearches,
+  dropMailLists,
+  hidesMore,
   isDeniedError,
   isOutdatedMailError,
   mailboxKeys,
+  purgeMailbox,
   useEmailActions,
   useEmailMessage,
-  useMailMarks,
 } from '../../queries/mailbox';
 import type { ScopedWriteResult } from '../../queries/scoped-write';
 import { useSession } from '../../session/useSession';
@@ -40,7 +43,6 @@ import { toSourceState, useDeniedQuery } from '../users/useDeniedQuery';
 import { useLatestRecord } from '../users/useLatestRecord';
 import { formatUserDateTime } from '../users/user-helpers';
 import { EmailActionBar, type EmailAction } from './EmailActionBar';
-import { dropEquipmentSearches } from './EmailEquipmentPicker';
 import { EmailIgnoreModal } from './EmailIgnoreModal';
 import { EmailManualModal } from './EmailManualModal';
 import { EmailSourcePanel } from './EmailSourcePanel';
@@ -92,14 +94,6 @@ type Notice =
   | { kind: 'saved' | 'ignored' | 'handledElsewhere' | 'dataHidden' }
   | { kind: 'reprocessed'; state: string; reason: string | null }
   | { kind: 'error'; error: unknown };
-
-/**
- * Máy chủ vừa che máy hoặc liên hệ mà bản cũ còn thấy, vì người dùng không còn thấy trạm của máy. Các
- * thay đổi khác là chuyện nghiệp vụ, nháp vẫn dùng được.
- */
-const hidesMore = (before: EmailDetailDto, after: EmailDetailDto): boolean =>
-  (!before.manual?.equipment_hidden && after.manual?.equipment_hidden === true) ||
-  (Boolean(before.parsed?.enrich) && !after.parsed?.enrich);
 
 function EmailDetail({ emailId }: { emailId: number }) {
   const { t } = useTranslation(['mailbox', 'common', 'errors', 'customers']);
@@ -159,17 +153,28 @@ function EmailDetail({ emailId }: { emailId: number }) {
     setModal(null);
     setNotice({ kind: 'dataHidden' });
   }
-  const isDataHidden = notice?.kind === 'dataHidden';
+  // Danh sách và kết quả tìm máy có thể còn giữ phần vừa bị che, dù hộp có mở hay không.
+  const lastEmailRef = useRef<EmailDetailDto>(undefined);
   useEffect(() => {
-    if (isDataHidden) {
+    if (email === undefined) {
+      return;
+    }
+    const before = lastEmailRef.current;
+    lastEmailRef.current = email;
+    if (
+      email.manual?.equipment_hidden === true ||
+      (before !== undefined && hidesMore(before, email))
+    ) {
+      dropMailLists(queryClient, userId);
       dropEquipmentSearches(queryClient, userId);
     }
-  }, [isDataHidden, queryClient, userId]);
-  // Lệnh ghi bị từ chối thì đã tự xóa cache. Ở đây là GET của trang bị từ chối.
+  }, [email, queryClient, userId]);
+  // Lệnh ghi bị từ chối thì đã tự dọn cache. Ở đây là GET của trang bị từ chối.
   const isReadDenied = denied.deniedError !== null;
   useEffect(() => {
     if (isReadDenied) {
-      void dropEmail(queryClient, userId, emailId);
+      purgeMailbox(queryClient, userId, emailId, true);
+      void queryClient.invalidateQueries({ queryKey: ['mailbox'] });
     }
   }, [isReadDenied, queryClient, userId, emailId]);
 
@@ -308,7 +313,8 @@ function EmailDetail({ emailId }: { emailId: number }) {
 
   // Chỉ thay cả trang khi chưa có dữ liệu lần nào. Có rồi thì lỗi nền chỉ thêm dải báo.
   if (email === undefined) {
-    const error = denied.deniedError ?? hidden?.error ?? (isDenied ? null : emailQuery.error);
+    // Dấu của lệnh ghi thắng lỗi của GET: GET bị từ chối trước đó chưa biết thư đã rời phạm vi.
+    const error = hidden !== null ? hidden.error : (denied.deniedError ?? emailQuery.error);
     if (error !== null) {
       return <ErrorState error={error} onRetry={retry} />;
     }

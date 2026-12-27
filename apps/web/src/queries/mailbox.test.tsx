@@ -1,92 +1,176 @@
 import { act, renderHook } from '@testing-library/react';
-import type { EmailActionResultDto, Permission } from '@vpm/shared';
+import { ApiRequestError } from '@vpm/api-client';
+import type { EmailActionResultDto, EmailDetailDto, Permission } from '@vpm/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../e2e/helpers-core';
 import { createDeferred } from '../../test/helpers/deferred';
-import { apiError, makeEmail, ME_ID } from '../../test/helpers/mailbox';
+import { apiError, makeEmail, makeManual, makeParsed, ME_ID } from '../../test/helpers/mailbox';
 import { createTestQueryClient } from '../../test/helpers/query';
 import { waitForSafe } from '../../test/helpers/safe-dom';
 import { expectSafeEqual } from '../../test/helpers/safe-expect';
 import { createFakeSession, makeMe } from '../../test/helpers/session';
 import { http } from '../api/http';
+import { clearMailMarks, useMailMarks } from './mail-marks';
 import {
-  dropEmail,
   mailboxKeys,
+  purgeMailbox,
   useEmailActions,
   useEmailMessage,
+  useEmailSource,
   useListEmailQueue,
-  useMailMarks,
   type EmailActionsHandle,
 } from './mailbox';
 import * as scopedWrites from './scoped-write';
 import { clearScopedWriteState } from './scoped-write';
 
-describe('dropEmail', () => {
+describe('purgeMailbox', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it('T05-04b: xóa chi tiết, thư gốc và mọi danh sách của người dùng, phản hồi muộn không vào lại cache', async () => {
+  const LISTS = [
+    mailboxKeys.list(ME_ID, { page: 1, page_size: 50 }),
+    mailboxKeys.list(ME_ID, { state: 'LOI', page: 2, page_size: 50 }),
+    mailboxKeys.queue(ME_ID, { handled: true, page: 1, page_size: 50 }),
+    mailboxKeys.queue(ME_ID, { handled: false, page: 1, page_size: 1 }),
+  ];
+  const SHOWN = { handled: false, page: 1, page_size: 50 } as const;
+  const OTHER_INCIDENT = {
+    reference_no: 'INC0000000002',
+    parsed: makeParsed({ reference_no: 'INC0000000002' }),
+  };
+
+  /** Màn đang theo dõi một danh sách và thư B (302). Thư A (301) và các khóa khác chỉ nằm trong cache. */
+  function open(b: Partial<EmailDetailDto> = {}, a: Partial<EmailDetailDto> | null = {}) {
+    const requestSpy = vi.spyOn(http, 'request').mockResolvedValue({});
     const queryClient = createTestQueryClient();
-    const late = createDeferred<string>();
-    queryClient.setQueryData(mailboxKeys.detail(5, 1), 'chi tiết');
-    queryClient.setQueryData(mailboxKeys.source(5, 1), 'bản cũ');
-    queryClient.setQueryData(mailboxKeys.detail(5, 2), 'thư khác');
-    queryClient.setQueryData(mailboxKeys.source(5, 2), 'thư khác');
-    const lists = [
-      mailboxKeys.list(5, { page: 1, page_size: 50 }),
-      mailboxKeys.list(5, { state: 'LOI', page: 2, page_size: 50 }),
-      mailboxKeys.queue(5, { handled: true, page: 1, page_size: 50 }),
-      mailboxKeys.queue(5, { handled: false, page: 1, page_size: 1 }),
-    ];
-    for (const key of lists) queryClient.setQueryData(key, 'danh sách');
-    queryClient.setQueryData(mailboxKeys.queue(6, { page: 1 }), 'người khác');
-    // GET không nghe tín hiệu hủy, nên phản hồi vẫn về sau khi đã xóa.
-    const fetching = queryClient
-      .fetchQuery({ queryKey: mailboxKeys.source(5, 1), queryFn: () => late.promise })
-      .catch(() => undefined);
-
-    await dropEmail(queryClient, 5, 1);
-    late.resolve('phản hồi muộn');
-    await fetching;
-
-    const has = (queryKey: readonly unknown[]) =>
-      queryClient.getQueryCache().find({ queryKey }) !== undefined;
-    expectSafe(!has(mailboxKeys.detail(5, 1)), 'Chi tiết phải ra khỏi cache');
-    expectSafe(!has(mailboxKeys.source(5, 1)), 'Thư gốc phải ra khỏi cache');
-    expectSafe(
-      has(mailboxKeys.detail(5, 2)) && has(mailboxKeys.source(5, 2)),
-      'Thư khác phải còn nguyên',
+    queryClient.setQueryDefaults(['mailbox'], { staleTime: Infinity });
+    const put = (key: readonly unknown[], data: unknown) => queryClient.setQueryData(key, data);
+    if (a !== null) put(mailboxKeys.detail(ME_ID, 301), makeEmail(a));
+    put(mailboxKeys.source(ME_ID, 301), 'thư gốc A');
+    put(mailboxKeys.detail(ME_ID, 302), makeEmail({ id: 302, ...b }));
+    put(mailboxKeys.source(ME_ID, 302), 'thư gốc B');
+    put(mailboxKeys.detail(ME_ID, 303), makeEmail({ id: 303, ...OTHER_INCIDENT }));
+    for (const key of [...LISTS, mailboxKeys.queue(ME_ID, SHOWN)]) put(key, 'danh sách');
+    put(mailboxKeys.queue(6, { page: 1 }), 'người khác');
+    put(mailboxKeys.detail(6, 301), 'người khác');
+    const session = createFakeSession({ me: makeMe({ id: ME_ID, permissions: ['email.handle'] }) });
+    const hook = renderHook(
+      ({ a: isAOpen }: { a: boolean }) => [
+        useListEmailQueue(SHOWN).data,
+        useEmailMessage(302).data,
+        useEmailSource(302).data,
+        useEmailMessage(301, isAOpen).data,
+      ],
+      { wrapper: session.createWrapper(queryClient), initialProps: { a: true } },
     );
-    expect(lists.filter(has).length).toBe(0);
-    expectSafe(has(mailboxKeys.queue(6, { page: 1 })), 'Khóa của người khác phải còn');
+    const keys = () =>
+      queryClient
+        .getQueryCache()
+        .getAll()
+        .filter(({ state }) => state.data !== undefined)
+        .map(({ queryKey }) => JSON.stringify(queryKey))
+        .sort();
+    return { requestSpy, queryClient, hook, keys };
+  }
+  const OTHER_USER = [mailboxKeys.queue(6, { page: 1 }), mailboxKeys.detail(6, 301)];
+  const B_KEYS = [mailboxKeys.detail(ME_ID, 302), mailboxKeys.source(ME_ID, 302)];
+  const sorted = (keys: (readonly unknown[])[]) => keys.map((key) => JSON.stringify(key)).sort();
+
+  it('thư bị ẩn: xóa ngay thư đó, mọi danh sách và thư không ai xem, không tự GET', async () => {
+    const { requestSpy, queryClient, hook, keys } = open(OTHER_INCIDENT);
+    act(() => {
+      purgeMailbox(queryClient, ME_ID, 301, true);
+      // Chưa nhả nhịp nào mà cache đã sạch, nên không có lúc nào phiên đổi ở giữa được.
+      expect(keys()).toEqual(sorted([...OTHER_USER, ...B_KEYS]));
+    });
+    hook.rerender({ a: false });
+    await waitForSafe(() => hook.result.current[0] === undefined, 'Danh sách cũ phải mất');
+    expect(hook.result.current.map((data) => data !== undefined)).toEqual([
+      false,
+      true,
+      true,
+      false,
+    ]);
+    expect(requestSpy.mock.calls.length).toBe(0);
   });
 
-  it('danh sách đang hiện thì mất dữ liệu ngay và tự tải lại, phản hồi cũ không vào lại', async () => {
-    const held = [createDeferred<object>(), createDeferred<object>()];
-    const requestSpy = vi
-      .spyOn(http, 'request')
-      .mockImplementation(() => held[requestSpy.mock.calls.length - 1]!.promise);
+  it('thư còn thấy: mọi danh sách và thư không ai xem bị xóa, thư khác đang mở và thư gốc thì giữ', () => {
+    const { requestSpy, queryClient, keys } = open();
+    act(() => {
+      purgeMailbox(queryClient, ME_ID, 301, false);
+      expect(keys()).toEqual(sorted([...OTHER_USER, ...B_KEYS]));
+    });
+    expect(requestSpy.mock.calls.length).toBe(0);
+  });
+
+  const CODE = 'INC0000000001';
+  const NO_CODE = { reference_no: null, parsed: makeParsed({ reference_no: null }) };
+  it.each<[string, Partial<EmailDetailDto>, Partial<EmailDetailDto> | null, boolean]>([
+    ['cùng khách hàng, cùng mã', {}, {}, false],
+    ['khác mã', OTHER_INCIDENT, {}, true],
+    ['cùng mã, khác khách hàng', { customer: { id: 21, name: 'Khác' } }, {}, true],
+    ['cùng mã, B chưa rõ khách hàng', { customer: null }, {}, false],
+    ['B không có mã', NO_CODE, {}, false],
+    ['A không có mã', {}, NO_CODE, false],
+    ['không còn bản của A', OTHER_INCIDENT, null, false],
+    [
+      'B được sửa tay về mã của A',
+      { ...OTHER_INCIDENT, manual: makeManual({ reference_no: CODE }) },
+      {},
+      false,
+    ],
+    [
+      'A được sửa tay về mã của B',
+      OTHER_INCIDENT,
+      { manual: makeManual({ reference_no: 'INC0000000002' }) },
+      false,
+    ],
+    ['mã của B chỉ có ở bản máy đọc', { ...OTHER_INCIDENT, parsed: makeParsed() }, {}, false],
+  ])('A bị ẩn, B đang mở, %s', (_label, b, a, isKept) => {
+    const { queryClient, keys } = open(b, a);
+    act(() => {
+      purgeMailbox(queryClient, ME_ID, 301, true);
+      expect(keys()).toEqual(sorted([...OTHER_USER, ...(isKept ? B_KEYS : [])]));
+    });
+  });
+
+  it.each([
+    ['không ai theo dõi', false],
+    ['đang có màn theo dõi', true],
+  ])('GET đã bị bỏ mà về muộn thì không ghi lại được (%s)', async (_label, isObserved) => {
     const queryClient = createTestQueryClient();
-    const query = { handled: false, page: 1, page_size: 50 };
-    queryClient.setQueryData(mailboxKeys.queue(ME_ID, query), { items: [], total: 9 });
+    // GET không nghe tín hiệu hủy, nên phản hồi vẫn về.
+    const late = createDeferred<object>();
+    const requestSpy = vi.spyOn(http, 'request').mockReturnValue(late.promise);
+    const key = mailboxKeys.queue(ME_ID, SHOWN);
+    queryClient.setQueryData(key, { items: [], total: 9 });
     const session = createFakeSession({ me: makeMe({ id: ME_ID, permissions: ['email.handle'] }) });
-    const hook = renderHook(() => useListEmailQueue(query), {
-      wrapper: session.createWrapper(queryClient),
-    });
-    expect(hook.result.current.data?.total).toBe(9);
-    await act(() => dropEmail(queryClient, ME_ID, 1));
-    await waitForSafe(() => hook.result.current.data === undefined, 'Bản cũ phải mất ngay');
-    expect([hook.result.current.data?.total, hook.result.current.isPending]).toEqual([
-      undefined,
-      true,
-    ]);
+    const hook = isObserved
+      ? renderHook(() => useListEmailQueue(SHOWN), { wrapper: session.createWrapper(queryClient) })
+      : null;
+    const fetching = isObserved
+      ? Promise.resolve()
+      : queryClient
+          .fetchQuery({ queryKey: key, queryFn: () => late.promise })
+          .catch(() => undefined);
+    expect(queryClient.getQueryState(key)?.fetchStatus).toBe('fetching');
+    act(() => purgeMailbox(queryClient, ME_ID, 1, true));
     await act(async () => {
-      held[0]!.resolve({ items: [], total: 9 });
-      await held[0]!.promise;
+      late.resolve({ items: [], total: 9 });
+      await fetching;
+      await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    expect(hook.result.current.data?.total).toBe(undefined);
-    held[1]!.resolve({ items: [], total: 8 });
-    await waitForSafe(() => hook.result.current.data?.total === 8, 'Phải theo lần tải lại');
-    expect(requestSpy.mock.calls.length).toBe(2);
+    expect(queryClient.getQueryData(key) === undefined).toBe(true);
+    expect(requestSpy.mock.calls.length).toBe(isObserved ? 1 : 0);
+    if (hook !== null) {
+      expect([hook.result.current.isPending, hook.result.current.fetchStatus]).toEqual([
+        true,
+        'idle',
+      ]);
+      requestSpy.mockResolvedValue({ items: [], total: 8 });
+      act(() => void queryClient.invalidateQueries({ queryKey: ['mailbox'] }));
+      await waitForSafe(() => hook.result.current.data?.total === 8, 'Phải theo lần làm mới');
+      expect(requestSpy.mock.calls.length).toBe(2);
+    }
   });
 });
 
@@ -149,13 +233,26 @@ function setup(permissions: Permission[] = ['email.handle']) {
     const marks = renderHook(() => useMailMarks(ME_ID, atScope, id), { wrapper });
     return () => marks.result.current;
   };
+  const marks = {
+    own: watchMarks(),
+    other: watchMarks(302),
+    nextScope: watchMarks(301, scope + 1),
+    otherUser: (() => {
+      const hidden = renderHook(() => useMailMarks(ME_ID + 1, scope, 301), { wrapper });
+      return () => hidden.result.current;
+    })(),
+  };
   return {
     scope,
     session,
     queryClient,
     wrapper,
     watchMarks,
-    marks: watchMarks(),
+    marks: marks.own,
+    /** Các lượt đã mở sẵn từ trước khi gửi lệnh, không được nhận dấu của thư 301. */
+    expectOthersUnmarked: () => {
+      for (const read of [marks.other, marks.nextScope, marks.otherUser]) expectNoMarks(read());
+    },
     refreshSession,
     handle: () => hook.result.current[0],
     other: () => hook.result.current[1],
@@ -180,7 +277,8 @@ describe('useEmailActions (EM-02)', () => {
     async ({ request, run }) => {
       const requestSpy = reply({ email: makeEmail() });
       const writeSpy = vi.spyOn(scopedWrites, 'runScopedWrite');
-      const { scope, handle, other, marks, refreshSession, isInCache } = setup();
+      const { scope, handle, other, marks, refreshSession, queryClient, isInCache, isInvalidated } =
+        setup();
       const result = await act(() => run(handle(), scope));
       expect(result.status).toBe('succeeded');
       expectSafeEqual(
@@ -206,7 +304,17 @@ describe('useEmailActions (EM-02)', () => {
       });
       expectNoMarks(marks());
       expect(refreshSession).not.toHaveBeenCalled();
-      expectSafe(isInCache(DETAIL_KEY) && isInCache(SOURCE_KEY), 'Thư còn thấy thì cache phải còn');
+      expectSafe(
+        !isInCache(SOURCE_KEY) && !isInCache(QUEUE_KEY),
+        'Danh sách và thư gốc không ai xem phải ra khỏi cache',
+      );
+      expectSafeEqual(
+        queryClient.getQueryData(DETAIL_KEY),
+        makeEmail(),
+        'Chi tiết phải là bản máy chủ vừa trả',
+      );
+      // Bản đó không phải GET mới, nên khóa vẫn chờ.
+      expect(isInvalidated(DETAIL_KEY)).toBe(true);
       expect([handle().syncState.phase, other().syncState.phase]).toEqual([
         'awaiting_reload',
         'idle',
@@ -224,10 +332,11 @@ describe('useEmailActions (EM-02)', () => {
   });
 
   it.each(COMMANDS)(
-    'T06-15: lệnh $name trả email null thì đánh dấu ẩn rồi xóa cache, trước khi lõi đổi pha khóa',
+    'T06-15: lệnh $name trả email null thì có dấu ẩn và cache đã sạch trước khi lõi đổi pha khóa',
     async ({ run }) => {
       reply({ email: null });
-      const { scope, handle, marks, watchMarks, isInCache, wrapper } = setup();
+      const { scope, handle, marks, expectOthersUnmarked, watchMarks, isInCache, wrapper } =
+        setup();
       const seen: unknown[] = [];
       renderHook(
         () => {
@@ -237,10 +346,11 @@ describe('useEmailActions (EM-02)', () => {
         { wrapper },
       );
       expect((await act(() => run(handle(), scope))).status).toBe('succeeded');
-      expect(seen[0]).toEqual(['writing', true]);
+      expect(seen[0]).toEqual(['writing', false]);
       expect(marks().hidden?.error === null).toBe(true);
-      expectNoMarks(watchMarks(302)());
-      expectNoMarks(watchMarks(301, scope + 1)());
+      expectOthersUnmarked();
+      // Lượt mở sau dấu thì được đọc lại như thường.
+      expectNoMarks(watchMarks()());
       expectSafe(
         ![DETAIL_KEY, SOURCE_KEY, QUEUE_KEY].some(isInCache),
         'Chi tiết, thư gốc và danh sách phải ra khỏi cache',
@@ -251,11 +361,17 @@ describe('useEmailActions (EM-02)', () => {
   it.each(COMMANDS.flatMap((command) => [403, 404].map((status) => ({ ...command, status }))))(
     'T06-16: lệnh $name nhận $status thì đánh dấu ẩn kèm lỗi, xóa cache và danh sách',
     async ({ run, status }) => {
-      const error = apiError(status, 'NOT_FOUND');
+      const error = new ApiRequestError(status, 'NOT_FOUND', 'CANARY_MESSAGE', { note: 'CANARY' });
       vi.spyOn(http, 'request').mockRejectedValue(error);
-      const { scope, handle, marks, watchMarks, isInCache } = setup();
+      const { scope, handle, marks, expectOthersUnmarked, watchMarks, isInCache } = setup();
       expect((await act(() => run(handle(), scope))).status).toBe('error');
-      expect(marks().hidden?.error === error).toBe(true);
+      const kept = marks().hidden?.error;
+      expect([kept?.status, kept?.code]).toEqual([status, 'NOT_FOUND']);
+      expectSafe(
+        kept?.details === undefined && kept?.message.includes('CANARY') === false,
+        'Dấu không được giữ lời và chi tiết của lỗi',
+      );
+      expectOthersUnmarked();
       expectSafe(
         ![DETAIL_KEY, SOURCE_KEY, QUEUE_KEY].some(isInCache),
         'Chi tiết, thư gốc và danh sách phải ra khỏi cache',
@@ -280,16 +396,14 @@ describe('useEmailActions (EM-02)', () => {
     'T06-07: lệnh ghi lỗi %i %s thì cache còn, danh sách giữ nguyên, làm cũ chi tiết: %s, dấu bản cũ: %s',
     async (status, code, isStale, isOutdated) => {
       vi.spyOn(http, 'request').mockRejectedValue(apiError(status, code));
-      const { scope, handle, marks, watchMarks, isInCache, isInvalidated } = setup();
+      const { scope, handle, marks, expectOthersUnmarked, watchMarks, isInCache, isInvalidated } =
+        setup();
       expect((await act(() => handle().reprocess({ expectedScope: scope }))).status).toBe('error');
       expect(marks().hidden === null).toBe(true);
       expectSafe(isInCache(DETAIL_KEY) && isInCache(SOURCE_KEY), 'Cache phải còn');
       expect([isInvalidated(DETAIL_KEY), isInvalidated(QUEUE_KEY)]).toEqual([isStale, false]);
       expect([marks().isOutdated, watchMarks()().isOutdated]).toEqual([isOutdated, isOutdated]);
-      expect([watchMarks(302)().isOutdated, watchMarks(301, scope + 1)().isOutdated]).toEqual([
-        false,
-        false,
-      ]);
+      expectOthersUnmarked();
       act(() => marks().clearOutdated());
       expect(watchMarks()().isOutdated).toBe(false);
     },
@@ -305,27 +419,61 @@ describe('useEmailActions (EM-02)', () => {
     expect(marks().isOutdated).toBe(true);
   });
 
-  it('422 về khi GET đầu tiên của lượt mở mới còn chạy thì bỏ GET đó, đọc lại', async () => {
-    const held = [createDeferred<object>(), createDeferred<object>()];
-    let gets = 0;
-    vi.spyOn(http, 'request').mockImplementation((method: string) =>
-      method === 'GET'
-        ? held[gets++]!.promise
-        : Promise.reject(apiError(422, 'EMAIL_STATE_NOT_ALLOWED')),
-    );
-    const { scope, handle, queryClient, wrapper } = setup();
-    queryClient.removeQueries({ queryKey: DETAIL_KEY });
-    const detail = renderHook(() => useEmailMessage(301), { wrapper });
-    expect(gets).toBe(1);
+  it('dọn kho dấu thì mọi lượt đang mở hết dấu, kể cả khi phiên mới chưa có dấu nào', async () => {
+    vi.spyOn(http, 'request').mockRejectedValue(apiError(422, 'EMAIL_STATE_NOT_ALLOWED'));
+    const { scope, handle, marks, watchMarks } = setup();
     await act(() => handle().reprocess({ expectedScope: scope }));
-    await act(async () => {
-      held[0]!.resolve({ version: 1 });
-      await held[0]!.promise;
-    });
-    expect([gets, detail.result.current.data?.version]).toEqual([2, undefined]);
-    held[1]!.resolve({ version: 2 });
-    await waitForSafe(() => detail.result.current.data?.version === 2, 'Phải theo lần đọc sau');
+    expect([marks().isOutdated, watchMarks()().isOutdated]).toEqual([true, true]);
+    act(() => clearMailMarks());
+    expect([marks().isOutdated, watchMarks()().isOutdated]).toEqual([false, false]);
+    // Dọn xong, dấu mới vẫn tới được lượt đang mở.
+    vi.spyOn(http, 'request').mockResolvedValue({ email: null });
+    await act(() => handle().reprocess({ expectedScope: scope }));
+    expect(marks().hidden !== null).toBe(true);
   });
+
+  it.each([
+    [422, 'EMAIL_STATE_NOT_ALLOWED'],
+    [503, 'EMAIL_PROCESS_FAILED'],
+  ])('%i về, phiên đổi khi đang chờ hủy GET thì không đụng tới cache mới', async (status, code) => {
+    vi.spyOn(http, 'request').mockRejectedValue(apiError(status, code));
+    const { scope, handle, session, queryClient, marks, isInvalidated } = setup();
+    const cancelling = createDeferred<void>();
+    vi.spyOn(queryClient, 'cancelQueries').mockReturnValueOnce(cancelling.promise);
+    const pending = handle().reprocess({ expectedScope: scope });
+    await act(() => Promise.resolve());
+    session.bumpScopeGeneration();
+    cancelling.resolve();
+    expect((await act(() => pending)).status).toBe('stale');
+    expect(isInvalidated(DETAIL_KEY)).toBe(false);
+    expectNoMarks(marks());
+  });
+
+  it.each([
+    [422, 'EMAIL_STATE_NOT_ALLOWED'],
+    [503, 'EMAIL_PROCESS_FAILED'],
+  ])(
+    '%i về khi GET đầu tiên của lượt mở mới còn chạy thì bỏ GET đó, đọc lại',
+    async (status, code) => {
+      const held = [createDeferred<object>(), createDeferred<object>()];
+      let gets = 0;
+      vi.spyOn(http, 'request').mockImplementation((method: string) =>
+        method === 'GET' ? held[gets++]!.promise : Promise.reject(apiError(status, code)),
+      );
+      const { scope, handle, queryClient, wrapper } = setup();
+      queryClient.removeQueries({ queryKey: DETAIL_KEY });
+      const detail = renderHook(() => useEmailMessage(301), { wrapper });
+      expect(gets).toBe(1);
+      await act(() => handle().reprocess({ expectedScope: scope }));
+      await act(async () => {
+        held[0]!.resolve({ version: 1 });
+        await held[0]!.promise;
+      });
+      expect([gets, detail.result.current.data?.version]).toEqual([2, undefined]);
+      held[1]!.resolve({ version: 2 });
+      await waitForSafe(() => detail.result.current.data?.version === 2, 'Phải theo lần đọc sau');
+    },
+  );
 
   it.each<[string, () => EmailActionResultDto | Promise<EmailActionResultDto>]>([
     ['thành công, thư còn thấy', () => ({ email: makeEmail() })],
