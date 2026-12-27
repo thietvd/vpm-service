@@ -48,6 +48,9 @@ export async function createEmailModule(
     bossOptions: () => {
       throw new Error('bossOptions is not available on fakeHandle');
     },
+    bossSenderOptions: () => {
+      throw new Error('bossSenderOptions is not available on fakeHandle');
+    },
   };
   return Test.createTestingModule({ imports: [DbModule, CoreModule, EmailModule] })
     .overrideProvider(ENV)

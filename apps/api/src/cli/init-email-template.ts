@@ -48,7 +48,7 @@ function createTemplateService(db: Db, env: Env): EmailTemplateService {
     new PermissionService(db),
     new ScopeService(db),
   );
-  return new EmailTemplateService(db, new CustomersService(db, audit, callers), audit);
+  return new EmailTemplateService(db, new CustomersService(db, audit, callers), audit, callers);
 }
 
 /** Returns the line to print. Throws when the template cannot belong to this customer. */

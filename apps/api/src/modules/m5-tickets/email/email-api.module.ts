@@ -1,19 +1,41 @@
 import { Module } from '@nestjs/common';
+import { JobSenderModule } from '../../../jobs/job-sender.module.js';
 import { StorageModule } from '../../../storage/storage.module.js';
 import { M1Module } from '../../m1-platform/m1.module.js';
 import { M2Module } from '../../m2-customers/m2.module.js';
 import { M3Module } from '../../m3-equipment/m3.module.js';
 import { M4Module } from '../../m4-sla-config/m4.module.js';
+import { EmailMatchService } from './email-match.service.js';
+import { EmailProcessService } from './email-process.service.js';
 import { EmailQueryService } from './email-query.service.js';
+import { EmailReprocessService } from './email-reprocess.service.js';
 import { EmailTemplateService } from './email-template.service.js';
+import { EmailTemplatesController } from './email-templates.controller.js';
 import { EmailsController } from './emails.controller.js';
 import { M5AuditScopeModule } from './m5-audit-scope.module.js';
 
-/** For the API process. It must not import `EmailModule`, which needs the job queue of the worker. */
+/**
+ * For the API process. It must not import `EmailModule` or `JobsModule`: those run jobs, and here
+ * jobs are only sent.
+ */
 @Module({
-  imports: [M1Module, M2Module, M3Module, M4Module, StorageModule, M5AuditScopeModule],
+  imports: [
+    M1Module,
+    M2Module,
+    M3Module,
+    M4Module,
+    StorageModule,
+    JobSenderModule,
+    M5AuditScopeModule,
+  ],
   // `EmailsController` stays last: its `:id` route would catch the paths of any controller after it.
-  controllers: [EmailsController],
-  providers: [EmailTemplateService, EmailQueryService],
+  controllers: [EmailTemplatesController, EmailsController],
+  providers: [
+    EmailTemplateService,
+    EmailQueryService,
+    EmailMatchService,
+    EmailProcessService,
+    EmailReprocessService,
+  ],
 })
 export class EmailApiModule {}

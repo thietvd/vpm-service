@@ -31,6 +31,29 @@ function extractSqlText(query: unknown): string {
   return '';
 }
 
+/** The keys of `pg_advisory_xact_lock` that `run` asks for, in order. */
+export async function captureAdvisoryLocks(run: () => PromiseLike<unknown>): Promise<number[][]> {
+  const keys: number[][] = [];
+  // eslint-disable-next-line @typescript-eslint/unbound-method
+  const originalExecute = PgDatabase.prototype.execute;
+  const spy = vi.spyOn(PgDatabase.prototype, 'execute').mockImplementation(function (
+    this: PgDatabase<never>,
+    query: unknown,
+  ) {
+    if (extractSqlText(query).includes('pg_advisory_xact_lock')) {
+      const { queryChunks } = query as { queryChunks: unknown[] };
+      keys.push(queryChunks.filter((chunk) => typeof chunk === 'number'));
+    }
+    return originalExecute.call(this, query as never);
+  });
+  try {
+    await run();
+  } finally {
+    spy.mockRestore();
+  }
+  return keys;
+}
+
 // Drizzle executes PgRaw lazily. Read the PID on this transaction's connection immediately
 // before sending its lock query. Either contender can acquire the symmetric lock first.
 function trackLockPid<T>(
