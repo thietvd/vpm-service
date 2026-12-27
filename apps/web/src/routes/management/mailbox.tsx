@@ -1,7 +1,8 @@
-import { IconMail, IconTemplate } from '@tabler/icons-react';
+import { IconActivity, IconMail, IconTemplate } from '@tabler/icons-react';
 import { EmailTemplateDetailPage } from '../../pages/email-templates/EmailTemplateDetailPage';
 import { EmailTemplatesPage } from '../../pages/email-templates/EmailTemplatesPage';
 import { EmailDetailPage } from '../../pages/mailbox/EmailDetailPage';
+import { EmailHealthPage } from '../../pages/mailbox/EmailHealthPage';
 import { MailboxPage } from '../../pages/mailbox/MailboxPage';
 import type { ManagementRoute } from '../management';
 
@@ -43,6 +44,17 @@ const mailboxRoutes: readonly ManagementRoute[] =
           component: EmailTemplateDetailPage,
           titleKey: 'nav:emailTemplateDetail',
           access: { permission: 'email_template.manage' },
+        },
+        {
+          path: '/giam-sat-thu',
+          component: EmailHealthPage,
+          titleKey: 'nav:emailHealth',
+          access: { permission: 'email_template.manage' },
+          nav: {
+            order: 104,
+            labelKey: 'nav:emailHealth',
+            icon: IconActivity,
+          },
         },
       ];
 

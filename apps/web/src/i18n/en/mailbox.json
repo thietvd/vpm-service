@@ -202,6 +202,55 @@
     "same": "Yes, same fault as last time",
     "different": "Yes, a different fault from last time"
   },
+  "health": {
+    "title": "Mail monitoring",
+    "subtitle": "Tracks how alert emails are received and read. The delay and the rate per template only count emails received in the last 24 hours.",
+    "updatedAt": "Updated at {{time}}",
+    "reload": "Reload",
+    "noData": "No data yet",
+    "duration": {
+      "ms": "{{value}} ms",
+      "seconds": "{{value}} s",
+      "minutes": "{{minutes}} min {{seconds}} s"
+    },
+    "waiting": {
+      "label": "Emails to handle",
+      "oldest": "Oldest waiting since: {{time}}",
+      "none": "No emails are waiting",
+      "edited": "Edited by hand: {{value}}",
+      "warning": "Too many waiting emails"
+    },
+    "failed": {
+      "label": "Failed emails",
+      "new": "New, not analysed yet: {{value}}",
+      "system": "In the manual queue after a system error: {{value}}",
+      "warning": "Needs attention"
+    },
+    "delay": {
+      "label": "Processing delay (99% of emails)",
+      "median": "Median: {{value}}",
+      "max": "Longest: {{value}}",
+      "sample": "Emails measured: {{value}}",
+      "warning": "Slow processing"
+    },
+    "received": {
+      "label": "Emails received in 24 hours",
+      "skipped": "Ignored: {{value}}",
+      "last": "Latest email at: {{time}}",
+      "never": "No emails received yet"
+    },
+    "connection": {
+      "title": "Mailbox connection",
+      "none": "No mailbox connected yet"
+    },
+    "templates": {
+      "title": "By email template",
+      "processed": "Processed (24 hours)",
+      "queued": "Sent to the queue",
+      "rate": "Queue rate",
+      "overRate": "Over 5%"
+    }
+  },
   "templates": {
     "loadFailed": "Could not load the email template. Choose Reload to try again.",
     "list": {

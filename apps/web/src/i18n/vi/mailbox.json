@@ -202,6 +202,55 @@
     "same": "Có, cùng lỗi với lần trước",
     "different": "Có, khác lỗi lần trước"
   },
+  "health": {
+    "title": "Giám sát thư",
+    "subtitle": "Theo dõi việc nhận và đọc thư cảnh báo. Độ trễ và tỷ lệ theo mẫu chỉ tính thư nhận trong 24 giờ gần nhất.",
+    "updatedAt": "Cập nhật lúc {{time}}",
+    "reload": "Tải lại",
+    "noData": "Chưa có dữ liệu",
+    "duration": {
+      "ms": "{{value}} ms",
+      "seconds": "{{value}} giây",
+      "minutes": "{{minutes}} phút {{seconds}} giây"
+    },
+    "waiting": {
+      "label": "Thư chờ xử lý",
+      "oldest": "Chờ lâu nhất từ: {{time}}",
+      "none": "Không có thư nào đang chờ",
+      "edited": "Đã sửa tay: {{value}}",
+      "warning": "Quá nhiều thư chờ"
+    },
+    "failed": {
+      "label": "Thư lỗi",
+      "new": "Mới nhận, chưa phân tích: {{value}}",
+      "system": "Chờ xử lý tay vì lỗi hệ thống: {{value}}",
+      "warning": "Cần kiểm tra"
+    },
+    "delay": {
+      "label": "Độ trễ xử lý (99% thư)",
+      "median": "Trung vị: {{value}}",
+      "max": "Lâu nhất: {{value}}",
+      "sample": "Số thư đã đo: {{value}}",
+      "warning": "Xử lý chậm"
+    },
+    "received": {
+      "label": "Thư nhận trong 24 giờ",
+      "skipped": "Bỏ qua: {{value}}",
+      "last": "Thư gần nhất lúc: {{time}}",
+      "never": "Chưa nhận thư nào"
+    },
+    "connection": {
+      "title": "Kết nối hộp thư",
+      "none": "Chưa nối hộp thư"
+    },
+    "templates": {
+      "title": "Theo mẫu email",
+      "processed": "Đã xử lý (24 giờ)",
+      "queued": "Vào hàng đợi",
+      "rate": "Tỷ lệ vào hàng đợi",
+      "overRate": "Vượt 5%"
+    }
+  },
   "templates": {
     "loadFailed": "Chưa tải được mẫu email. Bấm Tải lại để thử lần nữa.",
     "list": {

@@ -7,6 +7,8 @@ import { M3Module } from '../../m3-equipment/m3.module.js';
 import { M4Module } from '../../m4-sla-config/m4.module.js';
 import { EmailActionService } from './email-action.service.js';
 import { EmailChainService } from './email-chain.service.js';
+import { EmailHealthController } from './email-health.controller.js';
+import { EmailHealthService } from './email-health.service.js';
 import { EmailMatchService } from './email-match.service.js';
 import { EmailProcessService } from './email-process.service.js';
 import { EmailQueryService } from './email-query.service.js';
@@ -31,7 +33,7 @@ import { M5AuditScopeModule } from './m5-audit-scope.module.js';
     M5AuditScopeModule,
   ],
   // `EmailsController` stays last: its `:id` route would catch the paths of any controller after it.
-  controllers: [EmailTemplatesController, EmailsController],
+  controllers: [EmailTemplatesController, EmailHealthController, EmailsController],
   providers: [
     EmailTemplateService,
     EmailQueryService,
@@ -40,6 +42,7 @@ import { M5AuditScopeModule } from './m5-audit-scope.module.js';
     EmailProcessService,
     EmailReprocessService,
     EmailActionService,
+    EmailHealthService,
   ],
 })
 export class EmailApiModule {}

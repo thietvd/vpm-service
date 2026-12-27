@@ -333,3 +333,39 @@ export const reprocessEmailsSchema = z
   );
 
 export type ReprocessEmailsInput = z.infer<typeof reprocessEmailsSchema>;
+
+// --- Monitoring ---
+
+/** Counts only, no content of any mail. "Last 24 hours" ends at `generated_at`, both ends included. */
+export interface EmailHealthDto {
+  generated_at: string;
+  /** The state of the mailbox connection. Always null until a mailbox can be connected. */
+  connection: null;
+  /** Of every mail, also the skipped ones: it tells whether the mailbox still receives anything. */
+  last_received_at: string | null;
+  /** `HANG_DOI_TAY`. `waiting` and `oldest_received_at` leave out mails already edited by hand. */
+  queue: {
+    waiting: number;
+    oldest_received_at: string | null;
+    edited: number;
+    over_limit: boolean;
+  };
+  pending: { new_count: number; error_count: number; system_error_count: number };
+  last_24h: {
+    received: number;
+    skipped: number;
+    /** From the receipt of a mail to its first result. The times are null when `sample` is 0. */
+    delay_ms: { sample: number; p50: number | null; p99: number | null; max: number | null };
+  };
+  /** Every template, by id. */
+  templates: {
+    id: number;
+    name: string;
+    mode: EmailMode;
+    processed_24h: number;
+    queued_24h: number;
+    /** `queued_24h / processed_24h`, not rounded; null when nothing was processed. */
+    queue_rate: number | null;
+    over_rate: boolean;
+  }[];
+}

@@ -21,12 +21,14 @@ export interface UseScopedQueryOptions<T> {
   queryFn: (signal: AbortSignal) => Promise<T>;
   enabled?: boolean;
   gcTime?: number;
+  /** In milliseconds. The query is not repeated while the tab is hidden or the query is disabled. */
+  refetchInterval?: number;
 }
 
 export function useScopedQuery<T>(opts: UseScopedQueryOptions<T>): UseQueryResult<T, Error> {
   const queryClient = useQueryClient();
   const { getScopeGeneration, getLiveSession } = useSession();
-  const { queryKey, ready, isReadyNow, queryFn, enabled = true, gcTime } = opts;
+  const { queryKey, ready, isReadyNow, queryFn, enabled = true, gcTime, refetchInterval } = opts;
   const capturedScope = getScopeGeneration();
 
   const committedReadiness = useRef({ ready, isReadyNow });
@@ -93,5 +95,6 @@ export function useScopedQuery<T>(opts: UseScopedQueryOptions<T>): UseQueryResul
     },
     enabled: enabled && ready,
     ...(gcTime !== undefined ? { gcTime } : {}),
+    ...(refetchInterval !== undefined ? { refetchInterval } : {}),
   });
 }
