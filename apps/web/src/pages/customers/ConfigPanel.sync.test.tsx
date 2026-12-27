@@ -220,23 +220,26 @@ describe('10-14, vòng đời nháp cấu hình', () => {
     ['Bỏ thay đổi', () => press(DISCARD)],
     ['sửa về như cũ', () => typeIn(FIRST, OLD)],
   ] as const)(
-    '10-14.22 (dirty → clean bằng %s): bản mới về lúc đang sửa chưa áp, GET kế tiếp trả đúng bản đó thì dựng lại',
+    '10-14.22 (dirty → clean bằng %s): bản mới về lúc đang sửa thì chưa áp, hết sửa là hiện ngay bản mới nhất',
     async (_label, backToClean) => {
-      const { editConfigElsewhere, refetch, makeDirty, writes } = await setupConfig();
+      const { editConfigElsewhere, refetch, makeDirty, gets, writes } = await setupConfig();
       makeDirty();
+      editConfigElsewhere(20, withFirst('ban.hai@example.com'));
+      await refetch();
       editConfigElsewhere(20, withFirst(OTHER));
       await refetch();
+      expectSafe(firstIs(DRAFT) && !blockShows(OTHER), 'Đang sửa thì nháp phải giữ nguyên');
+      expect(enabled()).toEqual(DIRTY);
+      const before = gets(CONFIG_PATH).length;
       backToClean();
       await settle();
-      expectSafe(firstIs(OLD), 'Hết sửa thì vẫn hiện bản gốc của nháp');
+      expectSafe(firstIs(OTHER), 'Hết sửa thì phải hiện bản mới nhất đã tải');
       expect(enabled()).toEqual(CLEAN);
-      await refetch();
-      expectSafe(firstIs(OTHER), 'GET kế tiếp phải dựng lại nháp từ bản mới');
-      expect(enabled()).toEqual(CLEAN);
+      expect([gets(CONFIG_PATH).length, writes().length]).toEqual([before, 0]);
       typeIn(FIRST, DRAFT);
       press(SAVE);
       await waitForSafe(() => blockShows(SAVED_TEXT), 'Phải lưu được theo bản mới');
-      expect(writes().map(({ body }) => body['base_version'])).toEqual([2]);
+      expect(writes().map(({ body }) => body['base_version'])).toEqual([3]);
     },
   );
 
@@ -274,13 +277,12 @@ describe('10-14, vòng đời nháp cấu hình', () => {
     expect(writes().length).toBe(1);
   });
 
-  it('10-14.11 (dirty): Bỏ thay đổi đưa về bản gốc, kể cả dòng và công tắc, 0 lệnh ghi', async () => {
-    const { editConfigElsewhere, refetch, makeDirty, writes } = await setupConfig();
+  it('10-14.11 (dirty): không có bản mới thì Bỏ thay đổi đưa về bản gốc, kể cả dòng và công tắc, 0 lệnh ghi', async () => {
+    const { refetch, makeDirty, writes } = await setupConfig();
     makeDirty();
     press('Xóa địa chỉ nhận 3');
     press('Thêm quy tắc');
     fireEvent.click(event('Tạm dừng'));
-    editConfigElsewhere(20, withFirst(OTHER));
     await refetch();
     press(DISCARD);
     expectSafe(
