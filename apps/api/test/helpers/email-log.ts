@@ -18,9 +18,14 @@ const ALLOWED_MESSAGES = [
   String.raw`Email failure not recorded \(${ID}, sqlstate=${SQLSTATE}\)`,
 ];
 
-/** `[Nest] 123  - 12/26/2026, 6:18:57 PM    WARN [EmailProcessService] `, in any date format. */
-const PREFIX = String.raw`\[Nest\] \d{1,7} {2}- (?:\d{1,4}[^\w@]{1,2}){5}\d{1,2}(?:\s[AP]M)? +(?:LOG|WARN|ERROR) \[Email(?:Ingest|Process)Service\] `;
-const ALLOWED_LINE = new RegExp(`^${PREFIX}(?:${ALLOWED_MESSAGES.join('|')})$`);
+/** The only message of the service that shows mails to people. */
+const QUERY_LINE = String.raw`\[EmailQueryService\] Email source not available \(${ID}, code=EMAIL_SOURCE_UNAVAILABLE\)`;
+
+/** `[Nest] 123  - 12/26/2026, 6:18:57 PM    WARN `, in any date format. The service follows. */
+const PREFIX = String.raw`\[Nest\] \d{1,7} {2}- (?:\d{1,4}[^\w@]{1,2}){5}\d{1,2}(?:\s[AP]M)? +(?:LOG|WARN|ERROR) `;
+const ALLOWED_LINE = new RegExp(
+  `^${PREFIX}(?:\\[Email(?:Ingest|Process)Service\\] (?:${ALLOWED_MESSAGES.join('|')})|${QUERY_LINE})$`,
+);
 
 /** The number of lines that are not exactly an allowed one. No line is left out. */
 export function unexpectedLogLines(output: string): number {

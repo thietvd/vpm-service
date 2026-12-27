@@ -12,7 +12,7 @@ import {
   type TicketWarningFlag,
 } from '../email-codes.js';
 import type { EquipmentLookupResult } from '../equipment.js';
-import { normalizeText } from '../text.js';
+import { columnKey, normalizeText } from '../text.js';
 import { baseVersionSchema } from './base-version.js';
 import type { EmailTemplateDefinition, EmailTemplateFields } from './email-template.js';
 
@@ -302,7 +302,10 @@ export const updateEmailTemplateSchema = z.strictObject({
   // A record of an enum needs every key and rejects any other.
   columns: z
     .record(z.enum(EMAIL_TEMPLATE_COLUMN_KEYS), z.string().normalize('NFC').trim().min(1).max(60))
-    .refine((columns) => hasNoDuplicate(Object.values(columns)), 'Duplicate column name'),
+    .refine(
+      (columns) => hasNoDuplicate(Object.values(columns).map(columnKey)),
+      'Duplicate column name',
+    ),
   require_dmarc_pass: z.boolean(),
   repeat_window_hours: z.number().int().min(1).max(168),
 });

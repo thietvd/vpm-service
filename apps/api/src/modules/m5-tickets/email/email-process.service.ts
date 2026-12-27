@@ -2,9 +2,9 @@ import { isDeepStrictEqual } from 'node:util';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   checkRepeat,
-  documentLines,
   filterSource,
   incidentMailOf,
+  introLines,
   matchesReviewRules,
   ownQueueReason,
   parseIntro,
@@ -316,7 +316,7 @@ export class EmailProcessService {
         return { filter, parsed: null };
       }
       const table = parseTableFields(raw.html, config.fields);
-      const intro = parseIntro(documentLines(raw.html));
+      const intro = parseIntro(introLines(raw.html));
       const parsed = toParsedEmail({
         subjectOk: filter.subjectOk,
         table,

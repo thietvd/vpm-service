@@ -474,7 +474,7 @@ Cột thêm ngoài đặc tả 6.6, cần cho lọc, khóa và phân quyền:
 - Ràng buộc: `version` từ 1. `manual_edit` và `manual_edited_at` cùng có hoặc cùng trống; có `manual_equipment_id` thì phải có `manual_edit`. `ignored_at` và `ignored_note` cùng có hoặc cùng trống; `ignored_at` có giá trị khi và chỉ khi `reason = TU_CHOI_THU_CONG`.
 - Chỉ mục thêm: `(received_at DESC, id DESC)`, `(manual_equipment_id)`, `(head_email_id)`.
 - **Trạm của thư không lưu trên thư.** Lấy trạm hiện tại của `equipment_id`, để máy chuyển trạm thì thư theo trạm mới.
-- **Ai thấy thư nào** (chủ dự án chốt 25/12/2026): `ADMIN` thấy hết; `COORD` thấy thư đã khớp máy thuộc phạm vi trạm của mình (tính cả trạm con, hoặc "Tất cả trạm") và mọi thư chưa khớp máy.
+- **Ai thấy thư nào** (chủ dự án chốt 25/12/2026): `ADMIN` thấy hết; `COORD` thấy thư đã khớp máy thuộc phạm vi trạm của mình (tính cả trạm con, hoặc "Tất cả trạm") và mọi thư chưa khớp máy. Máy dùng để xét là **máy hiệu lực**, lấy theo thứ tự: máy chọn tay của thư khi chưa `DA_PHAN_TICH` → máy của thư → máy chọn tay của thư giao đầu, cùng điều kiện → máy của thư giao đầu; `BUOC_TMS_LA` không vào chuỗi nên tính là chưa khớp máy.
 - **Phiên bản mẫu:** một dòng cho mỗi mẫu, `version` tăng mỗi lần sửa; nội dung cũ xem ở `audit_log`. Thư ghi `template_id` và `template_version` đã dùng.
 
 ### 12.2 Nội dung `parsed`

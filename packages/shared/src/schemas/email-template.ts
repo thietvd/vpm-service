@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { TMS_STEPS } from '../email-codes.js';
+import { columnKey } from '../text.js';
 
 const MAX_REGEX_LENGTH = 200;
 
@@ -69,7 +70,7 @@ export const emailTemplateFieldsSchema = z
   })
   .refine(
     (f) => {
-      const names = Object.values(f).map((v) => v.column.toLowerCase());
+      const names = Object.values(f).map((v) => columnKey(v.column));
       return new Set(names).size === names.length;
     },
     { message: 'DUPLICATE_COLUMN' },

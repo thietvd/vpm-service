@@ -8,6 +8,8 @@ import { AppModule, configureApp } from '../../src/app.module.js';
 import { ENV, loadEnv } from '../../src/config/env.js';
 import type { Db, DbHandle } from '../../src/db/client.js';
 import { DB_HANDLE } from '../../src/db/db.module.js';
+import { EML_STORE, type EmlStore } from '../../src/storage/eml-store.js';
+import { MemoryEmlStore } from './memory-eml-store.js';
 import { createTestDb, type TestDb } from './test-db.js';
 
 export interface TestApp {
@@ -23,6 +25,8 @@ export interface CreateTestAppOptions {
   port?: number;
   testDb?: TestDb;
   drainInFlightTimeoutMs?: number;
+  /** Mail files stay in memory by default, never on disk. */
+  emlStore?: EmlStore;
 }
 
 interface InFlightTracker {
@@ -308,6 +312,8 @@ export async function createTestApp(options?: CreateTestAppOptions): Promise<Tes
       .useValue(env)
       .overrideProvider(DB_HANDLE)
       .useValue(fakeHandle)
+      .overrideProvider(EML_STORE)
+      .useValue(options?.emlStore ?? new MemoryEmlStore())
       .compile();
 
     app = moduleRef.createNestApplication<NestExpressApplication>(

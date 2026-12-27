@@ -273,6 +273,10 @@ describe('updateEmailTemplateSchema', () => {
     repeated.columns['step'] = repeated.columns['tower']!.toUpperCase();
     expect(issuesOf(updateEmailTemplateSchema, repeated)).toEqual(['columns:custom']);
 
+    const spaced = templateBody();
+    spaced.columns['step'] = spaced.columns['terminal_no']!.replace(' ', ' \u00a0\t ');
+    expect(issuesOf(updateEmailTemplateSchema, spaced)).toEqual(['columns:custom']);
+
     const senders = [testSender('one'), testSender('One')];
     expect(issuesOf(updateEmailTemplateSchema, { ...templateBody(), senders })).toEqual([
       'senders:custom',

@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import type { EmailListItemDto } from '@vpm/shared';
 import { ne, sql, type AnyColumn, type SQL } from 'drizzle-orm';
 import { alias, type BuildAliasTable } from 'drizzle-orm/pg-core';
 import type { UserScope } from '../../m1-platform/core/scope.service.js';
@@ -9,6 +10,11 @@ import { emailMessages } from './schema.js';
 export type EmailMessageAlias =
   typeof emailMessages | BuildAliasTable<typeof emailMessages, string>;
 
+/** A device chosen by hand counts only while the mail itself has not matched one. */
+function manualEquipmentId(mail: EmailMessageAlias): SQL {
+  return sql`CASE WHEN ${mail.state} = 'DA_PHAN_TICH' THEN NULL ELSE ${mail.manual_equipment_id} END`;
+}
+
 /** Who may see a mail (K2). Builds SQL only, so that every reader uses the same rule. */
 @Injectable()
 export class EmailVisibilityService {
@@ -16,12 +22,19 @@ export class EmailVisibilityService {
 
   /** The device that decides who sees the mail. Null when no device is known. */
   effectiveEquipmentId(m: EmailMessageAlias, h: EmailMessageAlias): SQL<number | null> {
-    // A device chosen by hand counts only while the mail itself has not matched one.
-    const manual = (mail: EmailMessageAlias) =>
-      sql`CASE WHEN ${mail.state} = 'DA_PHAN_TICH' THEN NULL ELSE ${mail.manual_equipment_id} END`;
     return sql<
       number | null
-    >`COALESCE(${manual(m)}, ${m.equipment_id}, ${manual(h)}, ${h.equipment_id})`;
+    >`COALESCE(${manualEquipmentId(m)}, ${m.equipment_id}, ${manualEquipmentId(h)}, ${h.equipment_id})`;
+  }
+
+  /** Which value of `effectiveEquipmentId` is used. The order must stay the same as there. */
+  effectiveEquipmentFrom(
+    m: EmailMessageAlias,
+    h: EmailMessageAlias,
+  ): SQL<EmailListItemDto['equipment_from']> {
+    return sql<
+      EmailListItemDto['equipment_from']
+    >`CASE WHEN ${manualEquipmentId(m)} IS NOT NULL THEN 'MANUAL' WHEN ${m.equipment_id} IS NOT NULL THEN 'MAIL' WHEN ${this.effectiveEquipmentId(m, h)} IS NOT NULL THEN 'INCIDENT' END`;
   }
 
   /** Undefined for "all stations". The caller must left join `h` on `m.head_email_id`. */

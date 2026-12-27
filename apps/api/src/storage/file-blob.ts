@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { EmlStoreError, type BlobStore } from './eml-store.js';
+import { EmlStoreError, type BlobStore, type GetOptions } from './eml-store.js';
 
 /**
  * `target` là `root` hoặc nằm trong `root`; so bằng path.relative, không so tiền tố chuỗi.
@@ -44,9 +44,13 @@ export class FileBlobStore implements BlobStore {
     }
   }
 
-  async get(key: string): Promise<Buffer> {
+  async get(key: string, { maxBytes }: GetOptions = {}): Promise<Buffer> {
     try {
-      return await fs.readFile(await this.realPathInside(this.pathOf(key)));
+      const file = await this.realPathInside(this.pathOf(key));
+      if (maxBytes !== undefined && (await fs.stat(file)).size > maxBytes) {
+        throw new Error('EML_TOO_LARGE');
+      }
+      return await fs.readFile(file);
     } catch {
       throw new EmlStoreError('get');
     }

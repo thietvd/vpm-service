@@ -765,6 +765,25 @@ export class UsersService {
     );
   }
 
+  /**
+   * Not limited to the users the reader may see: a coordinator still sees which administrator
+   * handled a mail. An unknown id is left out.
+   */
+  async findNamesByIds(
+    ids: readonly number[],
+    tx: Db,
+  ): Promise<{ id: number; full_name: string }[]> {
+    const uniqueIds = Array.from(new Set(ids));
+    if (uniqueIds.length === 0) {
+      return [];
+    }
+    return tx
+      .select({ id: users.id, full_name: users.full_name })
+      .from(users)
+      .where(inArray(users.id, uniqueIds))
+      .orderBy(asc(users.id));
+  }
+
   async create(input: CreateUserInput, caller: WriteCaller): Promise<CreateUserResponse> {
     const username = input.username.normalize('NFC').trim().toLowerCase();
     const fullName = input.full_name.normalize('NFC').trim();

@@ -45,6 +45,21 @@ describe('FileBlobStore', () => {
     expectSafe(names.length === 1, 'không được để lại tệp tạm');
   });
 
+  it('quá maxBytes thì get ném lỗi trước khi đọc tệp', async () => {
+    const blobs = new FileBlobStore(root);
+    const body = Buffer.from('0123456789');
+    await blobs.put(KEY, body);
+    expectSafe((await blobs.get(KEY, { maxBytes: 10 })).equals(body), 'đúng cỡ thì phải đọc được');
+
+    const reads = [vi.spyOn(fs, 'readFile'), vi.spyOn(fs, 'open')];
+    await expectCleanStoreError(blobs.get(KEY, { maxBytes: 9 }), 'get', storeDetails());
+    expectSafe(
+      reads.every((spy) => spy.mock.calls.length === 0),
+      'không được đọc tệp quá cỡ',
+    );
+    expectSafe((await blobs.get(KEY)).equals(body), 'không truyền maxBytes thì như cũ');
+  });
+
   it.skipIf(process.platform === 'win32')('thư mục 0700, tệp 0600', async () => {
     await new FileBlobStore(root).put(KEY, Buffer.from('x'));
     const file = path.join(root, KEY);
