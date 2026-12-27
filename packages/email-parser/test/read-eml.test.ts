@@ -10,6 +10,7 @@ const SAMPLE_023_URL = new URL(
 );
 
 // Vitest prints the source lines around a failed assertion, so the addresses stay up here.
+const SAMPLE_SENDER = 'support.vhml@tpb.com.vn';
 const SUBJECT_ONLY = Buffer.from('Subject: s\r\n\r\n');
 const BLANK_MESSAGE_ID = Buffer.from('Message-ID:   \r\nSubject: s\r\n\r\n');
 
@@ -40,8 +41,8 @@ describe('readEml', () => {
     const raw = readFileSync(SAMPLE_023_URL);
     const mail = await readEml(raw);
 
-    expect(mail.headers.from.toLowerCase()).toContain('support.vhml@tpb.com.vn');
-    expect(mail.html).toContain('ATM ID');
+    expectSafe(mail.headers.from.toLowerCase().includes(SAMPLE_SENDER), 'wrong sender');
+    expectSafe(mail.html.includes('ATM ID'), 'the table header is missing');
   });
 
   it('returns empty html when eml has only text/plain', async () => {

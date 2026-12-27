@@ -4,7 +4,6 @@ import {
   filterSource,
   parserConfigFrom,
   readEml,
-  readHeaders,
   TPBANK_TMS_CONFIG,
   type MailHeaders,
   type SourceFilterResult,
@@ -23,7 +22,7 @@ import {
   EmailTemplateStoreError,
   postgresSqlState,
 } from './email-template.service.js';
-import { storableDate, storableText, type SourceMail } from './mail-source.js';
+import { readHeadersOrNull, storableDate, storableText, type SourceMail } from './mail-source.js';
 import { emailMessages, type EmailTemplateRow } from './schema.js';
 
 export interface IngestResult {
@@ -94,26 +93,60 @@ export function loggableSqlState(err: unknown): string {
   return err instanceof EmailTemplateStoreError ? (err.code ?? 'UNKNOWN') : postgresSqlState(err);
 }
 
-/** RFC 5322 line limit. The index on this column rejects a value of about 2,700 bytes or more. */
+/** RFC 5322 line limit. */
 const MAX_MESSAGE_ID_BYTES = 998;
+/** The index on `gmail_message_id` rejects a value of about 2,700 bytes or more. */
+const MAX_SOURCE_ID_BYTES = 2_600;
+const HASH_PREFIX = 'sha256:';
 
 /** `email_message` still waits for its first successful download. */
 const IS_UNSTORED_FAILURE = and(eq(emailMessages.state, 'LOI'), isNull(emailMessages.eml_path));
 
 /**
- * The value decides which message is a copy of another, so one that cannot be stored as it is
- * becomes its hash: equal ids stay equal and different ids stay different.
+ * An id that cannot be stored as it is becomes its hash: equal ids stay equal and different ids stay
+ * different.
  */
-function storableMessageId(value: string | null): string | null {
-  const id = value?.trim() ?? '';
-  if (id === '') {
-    return null;
-  }
-  if (Buffer.byteLength(id) <= MAX_MESSAGE_ID_BYTES && !id.includes('\0') && id.isWellFormed()) {
+function storableId(id: string, maxBytes: number): string {
+  if (
+    Buffer.byteLength(id) <= maxBytes &&
+    !id.includes('\0') &&
+    id.isWellFormed() &&
+    // Otherwise a sender could write the hash of another id.
+    !id.startsWith(HASH_PREFIX)
+  ) {
     return id;
   }
   // UTF-8 would turn every lone surrogate into the same bytes.
-  return `sha256:${createHash('sha256').update(id, 'utf16le').digest('hex')}`;
+  return `${HASH_PREFIX}${createHash('sha256').update(id, 'utf16le').digest('hex')}`;
+}
+
+/** The value decides which message is a copy of another. */
+function storableMessageId(value: string | null): string | null {
+  const id = value?.trim() ?? '';
+  return id === '' ? null : storableId(id, MAX_MESSAGE_ID_BYTES);
+}
+
+interface StorableMail extends SourceMail {
+  emlKey: string;
+}
+
+/**
+ * What the source says about the message, in a form that PostgreSQL accepts. Without this, the file
+ * could be stored and its row could not, at every scan. A time that cannot be stored becomes now,
+ * the time at which this system received the message.
+ */
+function storableSource(mail: SourceMail): StorableMail {
+  const sourceId = storableId(mail.sourceId, MAX_SOURCE_ID_BYTES);
+  const receivedAt = storableDate(mail.receivedAt);
+  return {
+    sourceId,
+    threadId: mail.threadId === null ? null : storableId(mail.threadId, MAX_SOURCE_ID_BYTES),
+    receivedAt: receivedAt ?? new Date(),
+    // The same at every scan: a retry has to write over the file that the run before it left behind.
+    emlKey: emlKeyOf(sourceId, receivedAt ?? new Date(0)),
+    headerBlock: mail.headerBlock,
+    fetchRaw: () => mail.fetchRaw(),
+  };
 }
 
 @Injectable()
@@ -132,7 +165,7 @@ export class EmailIngestService {
   async ingest(mail: SourceMail): Promise<IngestResult> {
     let result: IngestResult;
     try {
-      result = await this.run(mail);
+      result = await this.run(storableSource(mail));
     } catch (err) {
       this.logger.error(`Email ingest failed (code=${loggableSqlState(err)})`);
       throw new EmailIngestError();
@@ -143,13 +176,17 @@ export class EmailIngestService {
     return result;
   }
 
-  private async run(mail: SourceMail): Promise<IngestResult> {
+  private async run(mail: StorableMail): Promise<IngestResult> {
     const existing = await this.findBySourceId(mail.sourceId, this.db);
     if (existing?.settled) {
       return { outcome: 'DA_CO', emailId: existing.id };
     }
 
-    const { headers, recipients } = await readHeaders(mail.headerBlock);
+    const read = await readHeadersOrNull(mail.headerBlock);
+    if (read === null) {
+      return this.storeUnreadable(mail);
+    }
+    const { headers, recipients } = read;
     const { template, filter } = await this.select(headers, this.db);
     const header: HeaderValues = {
       rfc_message_id: storableMessageId(headers.messageId),
@@ -186,8 +223,7 @@ export class EmailIngestService {
       }
     }
 
-    const emlKey = emlKeyOf(mail.sourceId, mail.receivedAt);
-    const download = await this.downloadAndStore(mail, emlKey);
+    const download = await this.downloadAndStore(mail);
     if ('error' in download) {
       const id = await this.save(this.db, mail, header, template, {
         state: 'LOI',
@@ -221,7 +257,7 @@ export class EmailIngestService {
       }
       const skipped = current.filter.action === 'BO_QUA';
       const id = await this.save(tx, mail, header, current.template, {
-        eml_path: emlKey,
+        eml_path: mail.emlKey,
         has_attachment: hasAttachment,
         ...(skipped
           ? { state: 'BO_QUA', reason: current.filter.reason, processed_at: new Date() }
@@ -244,6 +280,47 @@ export class EmailIngestService {
       );
     }
     return result;
+  }
+
+  /**
+   * Without headers the sender is not known, so there is no customer, no template and nothing to
+   * process: the mail goes to a person at once. Nothing in it is guessed.
+   */
+  private async storeUnreadable(mail: StorableMail): Promise<IngestResult> {
+    const header: HeaderValues = {
+      rfc_message_id: null,
+      gmail_thread_id: mail.threadId,
+      sender: '',
+      recipients: [],
+      subject: '',
+      received_at: mail.receivedAt,
+      header_date: null,
+      auth_result: null,
+    };
+    const download = await this.downloadAndStore(mail);
+    const failed = 'error' in download;
+    const code: EmailLastError = failed ? download.error : 'EML_READ_FAILED';
+    const id = await this.save(
+      this.db,
+      mail,
+      header,
+      null,
+      failed
+        ? { state: 'LOI', last_error: code }
+        : {
+            state: 'HANG_DOI_TAY',
+            reason: 'LOI_HE_THONG',
+            eml_path: mail.emlKey,
+            last_error: code,
+            processed_at: new Date(),
+          },
+    );
+    if (id === null) {
+      return this.alreadyDone(mail.sourceId, this.db);
+    }
+    const what = failed ? 'not stored' : 'stored but not readable';
+    this.logger.warn(`Email ${what} (email_message.id=${id}, code=${code})`);
+    return { outcome: failed ? 'LOI' : 'DA_LUU', emailId: id };
   }
 
   /** `settled` is false only for a failed message whose `.eml` was never stored. */
@@ -332,8 +409,7 @@ export class EmailIngestService {
   }
 
   private async downloadAndStore(
-    mail: SourceMail,
-    key: string,
+    mail: StorableMail,
   ): Promise<{ raw: Buffer } | { error: EmailLastError }> {
     let raw: Buffer;
     try {
@@ -342,7 +418,7 @@ export class EmailIngestService {
       return { error: 'EML_FETCH_FAILED' };
     }
     try {
-      await this.emlStore.put(key, raw);
+      await this.emlStore.put(mail.emlKey, raw);
     } catch {
       return { error: 'EML_STORE_FAILED' };
     }

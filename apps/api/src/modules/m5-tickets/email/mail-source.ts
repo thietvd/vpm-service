@@ -1,3 +1,5 @@
+import { readHeaders } from '@vpm/email-parser';
+
 export interface SourceMail {
   /** Stored as `gmail_message_id`. */
   sourceId: string;
@@ -11,6 +13,20 @@ export interface SourceMail {
 
 export interface MailSource {
   list(): AsyncIterable<SourceMail>;
+}
+
+/**
+ * Null when the block cannot be read, for example over the size limit of the parser. Anyone can send
+ * such a mail, so an error here would hide it and hold up the mails behind it.
+ */
+export async function readHeadersOrNull(
+  headerBlock: Buffer,
+): Promise<Awaited<ReturnType<typeof readHeaders>> | null> {
+  try {
+    return await readHeaders(headerBlock);
+  } catch {
+    return null;
+  }
 }
 
 /** The largest stored file that is read back: the store decrypts all of it, in memory. */
