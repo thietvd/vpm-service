@@ -76,13 +76,15 @@ export async function acquireAdvisoryXactLockUnqueued(
     const res = await tx.execute(
       sql`SELECT pg_try_advisory_xact_lock(${key[0]}, ${key[1]}) AS locked`,
     );
+    const left = deadline - performance.now();
+    // Also for a lock that came too late: the rollback gives it back.
+    if (left <= 0) {
+      throw toLockTimeoutApiError();
+    }
     if (extractRows<{ locked: boolean }>(res)[0]?.locked === true) {
       return;
     }
-    if (performance.now() >= deadline) {
-      throw toLockTimeoutApiError();
-    }
-    await new Promise<void>((resolve) => setTimeout(resolve, TRY_LOCK_INTERVAL_MS));
+    await new Promise<void>((resolve) => setTimeout(resolve, Math.min(TRY_LOCK_INTERVAL_MS, left)));
   }
 }
 

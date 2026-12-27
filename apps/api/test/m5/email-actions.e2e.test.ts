@@ -1283,20 +1283,25 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
         let hasWaited = false;
         // Not returned from the transaction, which would then wait for it before the commit.
         const requests: Promise<ApiResult>[] = [];
-        await db.transaction(async (tx) => {
-          await change(tx);
-          const pid = await getBackendPid(tx);
-          requests.push(
-            run().finally(() => {
-              isDone = true;
-            }),
-          );
-          hasWaited = (await waitForRowLockWaiter(db, pid, () => isDone)) !== null;
-          if (!hasWaited && !isDone) {
-            throw new Error('The request has neither waited nor ended');
-          }
-          await whileWaiting?.();
-        });
+        try {
+          await db.transaction(async (tx) => {
+            await change(tx);
+            const pid = await getBackendPid(tx);
+            requests.push(
+              run().finally(() => {
+                isDone = true;
+              }),
+            );
+            hasWaited = (await waitForRowLockWaiter(db, pid, () => isDone)) !== null;
+            if (!hasWaited && !isDone) {
+              throw new Error('The request has neither waited nor ended');
+            }
+            await whileWaiting?.();
+          });
+        } finally {
+          // After a failure as well, so that no request runs on into the next test.
+          await Promise.allSettled(requests);
+        }
         const [res] = await Promise.all(requests);
         return [hasWaited, answerOf(res!)];
       };
@@ -1392,6 +1397,7 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
         });
         const parentNow = async () =>
           (await db.select().from(stations).where(eq(stations.id, childOfA)))[0]?.parent_id;
+        const audit = await getMaxAuditId(db);
         const moves: Promise<ApiResult>[] = [];
         let isMoved = false;
         try {
@@ -1409,6 +1415,7 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
               };
               const server = testApp.app.getHttpServer();
               const refused = await waitForRefusedTryLock(
+                ADVISORY_LOCKS.M1_STATION_TREE,
                 () => {
                   const move = sendJson(server, admin, 'put', `/stations/${childOfA}`, values);
                   moves.push(
@@ -1423,6 +1430,10 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
             },
           );
           expect(result).toEqual([true, '200']);
+          const row = await rowOf(id);
+          expect([row.version, row.manual_edited_by]).toEqual([2, coord.id]);
+          expectSafe(row.manual_equipment_id === equipment_id, 'the choice must be saved');
+          expect((await auditsAfter(audit, id)).length).toBeGreaterThan(0);
           expect([answerOf((await Promise.all(moves))[0]!), await parentNow()]).toEqual([
             '200',
             stationB,
@@ -1457,6 +1468,7 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
           const [res] = await Promise.all(requests);
           expect([hasWaited, answerOf(res!)]).toEqual([true, INVALID]);
         } finally {
+          await Promise.allSettled(requests);
           await moveStation(childOfA, stationA);
         }
         await expectNothingWritten(before);

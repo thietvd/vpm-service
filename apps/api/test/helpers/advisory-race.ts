@@ -56,14 +56,15 @@ export async function captureAdvisoryLocks(run: () => PromiseLike<unknown>): Pro
 
 /**
  * Starts `run`, which must not wait for the request itself, and returns once the request has asked for
- * `pg_try_advisory_xact_lock` a second time: it was refused the first time. Such a request never shows
- * up as a waiter in `pg_locks`. `done`: the request ended without being refused.
+ * `pg_try_advisory_xact_lock` of `lockKey` a second time in one transaction: it was refused the first
+ * time. Such a request never shows up as a waiter in `pg_locks`. `done`: it ended without that.
  */
 export async function waitForRefusedTryLock(
+  lockKey: readonly [number, number],
   run: () => void,
   isDone: () => boolean,
 ): Promise<'refused' | 'done'> {
-  let asked = 0;
+  const asked = new Map<unknown, number>();
   // eslint-disable-next-line @typescript-eslint/unbound-method
   const originalExecute = PgDatabase.prototype.execute;
   const spy = vi.spyOn(PgDatabase.prototype, 'execute').mockImplementation(function (
@@ -71,7 +72,12 @@ export async function waitForRefusedTryLock(
     query: unknown,
   ) {
     if (extractSqlText(query).includes('pg_try_advisory_xact_lock(')) {
-      asked += 1;
+      const key = (query as { queryChunks: unknown[] }).queryChunks.filter(
+        (chunk) => typeof chunk === 'number',
+      );
+      if (key.join() === lockKey.join()) {
+        asked.set(this, (asked.get(this) ?? 0) + 1);
+      }
     }
     return originalExecute.call(this, query as never);
   });
@@ -80,7 +86,7 @@ export async function waitForRefusedTryLock(
     return await vi.waitFor(
       () => {
         if (isDone()) return 'done';
-        if (asked >= 2) return 'refused';
+        if ([...asked.values()].some((count) => count >= 2)) return 'refused';
         throw new Error('The try lock was not asked twice');
       },
       { timeout: 4_000, interval: 10 },
