@@ -1,10 +1,14 @@
-import type { ListEmailMessagesQuery } from '@vpm/shared';
+import type { ListEmailMessagesQuery, UpdateEmailManualInput } from '@vpm/shared';
 import { describe, expect, it, vi } from 'vitest';
 import {
   createHttp,
   getEmailMessage,
   getEmailSource,
+  ignoreEmail,
   listEmailMessages,
+  listEmailQueue,
+  reprocessEmail,
+  updateEmailManual,
   type Http,
 } from '../src/index.js';
 
@@ -92,5 +96,51 @@ describe('mailbox endpoints (@vpm/api-client)', () => {
     ]);
     expect(sent.map(({ init }) => init?.method)).toEqual(['GET', 'GET']);
     expect(sent.every(({ init }) => init?.signal === controller.signal)).toBe(true);
+  });
+
+  it('listEmailQueue sends every filter to GET /emails/queue, keeps handled=false, and forwards the signal', async () => {
+    const { http, sent } = setup({ total: 0, items: [] });
+    const controller = new AbortController();
+    await listEmailQueue(
+      http,
+      { handled: true, reason: 'NHIEU_THIET_BI', q: 'Máy & trạm', page: 2, page_size: 50 },
+      controller.signal,
+    );
+    await listEmailQueue(http, { handled: false, reason: undefined });
+    await listEmailQueue(http);
+
+    expect(sent.map(({ url }) => url.pathname)).toEqual(Array(3).fill('/api/v1/emails/queue'));
+    expect(sent.map(({ url }) => Object.fromEntries(url.searchParams))).toEqual([
+      { handled: 'true', reason: 'NHIEU_THIET_BI', q: 'Máy & trạm', page: '2', page_size: '50' },
+      { handled: 'false' },
+      {},
+    ]);
+    expect(sent[0]!.init?.method).toBe('GET');
+    expect(sent[0]!.init?.signal).toBe(controller.signal);
+  });
+
+  it('T06-02: the three commands send the right method, path and body', async () => {
+    const { http, sent } = setup({ email: null });
+    const manual: UpdateEmailManualInput = {
+      base_version: 3,
+      equipment_id: 9,
+      reference_no: null,
+      fault_start_time: '2026-12-21T09:00:00+07:00',
+      fault_description: null,
+      tower: 'LEFT',
+      contact_name: null,
+      contact_phone: null,
+    };
+    const ignore = { base_version: 3, note: 'Thư thử' };
+
+    expect(await updateEmailManual(http, 12, manual)).toEqual({ email: null });
+    await ignoreEmail(http, 12, ignore);
+    await reprocessEmail(http, 12);
+
+    expect(sent.map(({ url, init }) => [init?.method, url.href, init?.body])).toEqual([
+      ['PUT', 'http://localhost/api/v1/emails/12/manual', JSON.stringify(manual)],
+      ['POST', 'http://localhost/api/v1/emails/12/ignore', JSON.stringify(ignore)],
+      ['POST', 'http://localhost/api/v1/emails/12/reprocess', undefined],
+    ]);
   });
 });

@@ -1,9 +1,13 @@
 import type {
+  EmailActionResultDto,
   EmailDetailDto,
   EmailListItemDto,
   EmailSourceDto,
+  IgnoreEmailInput,
   ListEmailMessagesQuery,
+  ListEmailQueueQuery,
   Page,
+  UpdateEmailManualInput,
 } from '@vpm/shared';
 import type { Http, QueryValue } from '../http.js';
 
@@ -54,4 +58,48 @@ export function getEmailSource(
     `${emailPath(id)}/source`,
     signal ? { signal } : undefined,
   );
+}
+
+/** The mails that wait for a person, oldest first. */
+export function listEmailQueue(
+  http: Http,
+  query?: Partial<ListEmailQueueQuery>,
+  signal?: AbortSignal,
+): Promise<Page<EmailListItemDto>> {
+  const q: Record<string, QueryValue> | undefined = query
+    ? {
+        handled: query.handled,
+        reason: query.reason,
+        q: query.q,
+        page: query.page,
+        page_size: query.page_size,
+      }
+    : undefined;
+  return http.request<Page<EmailListItemDto>>('GET', '/emails/queue', {
+    ...(q ? { query: q } : {}),
+    ...(signal ? { signal } : {}),
+  });
+}
+
+/** Replaces every correction of the mail. Null means "use what the machine read". */
+export function updateEmailManual(
+  http: Http,
+  id: number,
+  input: UpdateEmailManualInput,
+): Promise<EmailActionResultDto> {
+  return http.request<EmailActionResultDto>('PUT', `${emailPath(id)}/manual`, { body: input });
+}
+
+/** Cannot be undone. */
+export function ignoreEmail(
+  http: Http,
+  id: number,
+  input: IgnoreEmailInput,
+): Promise<EmailActionResultDto> {
+  return http.request<EmailActionResultDto>('POST', `${emailPath(id)}/ignore`, { body: input });
+}
+
+/** Processes the mail now and answers with the result. */
+export function reprocessEmail(http: Http, id: number): Promise<EmailActionResultDto> {
+  return http.request<EmailActionResultDto>('POST', `${emailPath(id)}/reprocess`);
 }
