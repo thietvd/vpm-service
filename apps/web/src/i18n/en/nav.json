@@ -26,6 +26,8 @@
   "settings": "System settings",
   "sla": "SLA levels",
   "calendars": "Work calendars",
+  "emailTemplates": "Email templates",
+  "emailTemplateDetail": "Email template detail",
   "audit": "Audit log",
   "account": "Account",
   "notFound": "Page not found"
