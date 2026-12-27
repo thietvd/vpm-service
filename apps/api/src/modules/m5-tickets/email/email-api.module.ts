@@ -5,6 +5,7 @@ import { M1Module } from '../../m1-platform/m1.module.js';
 import { M2Module } from '../../m2-customers/m2.module.js';
 import { M3Module } from '../../m3-equipment/m3.module.js';
 import { M4Module } from '../../m4-sla-config/m4.module.js';
+import { EmailChainService } from './email-chain.service.js';
 import { EmailMatchService } from './email-match.service.js';
 import { EmailProcessService } from './email-process.service.js';
 import { EmailQueryService } from './email-query.service.js';
@@ -34,6 +35,7 @@ import { M5AuditScopeModule } from './m5-audit-scope.module.js';
     EmailTemplateService,
     EmailQueryService,
     EmailMatchService,
+    EmailChainService,
     EmailProcessService,
     EmailReprocessService,
   ],
