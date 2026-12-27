@@ -9,6 +9,16 @@ import { createDb, sqlStateOf, type DbHandle } from '../src/db/client.js';
 // need no PostgreSQL server. Port 1 makes any accidental connection attempt fail fast.
 const UNREACHABLE_URL = 'postgres://vpm:unused@127.0.0.1:1/vpm_unused';
 
+/** Everything the job sender sets itself, as parameters of the URL. */
+const LIMITS = [
+  'application_name=from-url',
+  'statement_timeout=30000',
+  'query%5Ftimeout=30000',
+  'connect_timeout=30',
+  'connectionTimeoutMillis=30000',
+  'options=-c%20statement_timeout%3D30000',
+].join('&');
+
 function poolOf(handle: DbHandle): pg.Pool {
   return (handle.db as unknown as { $client: pg.Pool }).$client;
 }
@@ -197,7 +207,7 @@ describe('createDb (pg) pool error handling', { timeout: 30_000 }, () => {
     const sendOnly = { migrate: false, createSchema: false, supervise: false, schedule: false };
     handle = await createDb({
       kind: 'pg',
-      url: `${UNREACHABLE_URL}?application_name=override-api`,
+      url: `${UNREACHABLE_URL}?${LIMITS}`,
     });
     expectSafe(
       isDeepStrictEqual(handle.bossSenderOptions(), {
@@ -227,14 +237,6 @@ describe('createDb (pg) pool error handling', { timeout: 30_000 }, () => {
   });
 
   describe('P2: the URL cannot change the limits of the job sender', () => {
-    const LIMITS = [
-      'application_name=from-url',
-      'statement_timeout=30000',
-      'query%5Ftimeout=30000',
-      'connect_timeout=30',
-      'connectionTimeoutMillis=30000',
-      'options=-c%20statement_timeout%3D30000',
-    ].join('&');
     /** What `pg` makes of the options, as it would connect. */
     const effective = (options: pg.ClientConfig) => {
       const client = new pg.Client(options) as unknown as {

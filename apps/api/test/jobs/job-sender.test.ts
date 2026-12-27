@@ -122,7 +122,7 @@ describe('JobSenderService', { timeout: 30_000 }, () => {
       await boss.start();
       const options = handle.bossSenderOptions();
       // On PostgreSQL pg-boss opens its own pool, so this case gives it one that can be watched.
-      const pool = options.db ? null : new pg.Pool({ connectionString: options.connectionString });
+      const pool = options.db ? null : new pg.Pool(options);
       const own = options.db ?? {
         executeSql: (text: string, values?: unknown[]) => pool!.query(text, values),
       };
