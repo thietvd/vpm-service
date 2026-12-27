@@ -199,7 +199,12 @@ export class EmailIngestService {
       this.logger.warn(`Email not stored (email_message.id=${id}, code=${download.error})`);
       return { outcome: 'LOI', emailId: id };
     }
-    const { hasAttachment } = await readEml(download.raw);
+    // A mail that cannot be read is stored all the same: `process` fails on it, and it ends up with a
+    // person. An error here would bring it back at every scan, and nobody would see it.
+    const hasAttachment = await readEml(download.raw).then(
+      (raw) => raw.hasAttachment,
+      () => null,
+    );
 
     // Everything read above may have changed during the download. Only this transaction decides.
     return this.db.transaction(async (tx) => {

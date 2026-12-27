@@ -3,6 +3,12 @@ import type { AddressObject, EmailAddress, HeaderValue, Headers, ParsedMail } fr
 import { maskCommentsAndQuotes } from './source-filter.js';
 import type { MailHeaders, RawMail } from './types.js';
 
+/**
+ * Parts nested hundreds of levels deep would block the process for seconds. The mail itself and each
+ * multipart count as well.
+ */
+export const MAX_PARTS = 100;
+
 function headerValueToString(value: HeaderValue | undefined): string | null {
   if (value === undefined) {
     return null;
@@ -112,8 +118,9 @@ function sentDate(parsed: ParsedMail): Date | null {
   return date !== undefined && isSent ? date : null;
 }
 
+/** Fails for a mail with more than `MAX_PARTS` parts. */
 export async function readEml(raw: Uint8Array): Promise<RawMail> {
-  const parsed = await simpleParser(Buffer.from(raw));
+  const parsed = await simpleParser(Buffer.from(raw), { maxChildNodes: MAX_PARTS });
 
   const date = sentDate(parsed);
 

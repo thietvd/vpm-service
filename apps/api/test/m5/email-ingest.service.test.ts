@@ -39,6 +39,7 @@ import {
   MemoryEmlStore,
   MemoryQueue,
   RECEIVED_AT,
+  TOO_MANY_PARTS,
   type MailOptions,
 } from '../helpers/email-pipeline.js';
 import { insertTestCustomer } from '../helpers/rbac.js';
@@ -668,6 +669,19 @@ describe('EmailIngestService', { timeout: 60_000 }, () => {
     await service.ingest(mailOf('m1', { body: kind === 'attachment' ? attached : part }));
     expect((await stateOf('m1'))?.has_attachment).toBe(expected);
     await expectHeaderColumns('m1', TMS_SENDER);
+  });
+
+  it('#240: a mail that cannot be read is stored once, with a job', async () => {
+    const mail = mailOf('m1', { body: TOO_MANY_PARTS });
+    const result = await service.ingest(mail);
+    expect(result.outcome).toBe('DA_LUU');
+    const row = await stateOf('m1');
+    expect([row?.state, row?.stored, row?.has_attachment]).toEqual(['MOI', true, null]);
+    expect([row?.retry_count, row?.last_error]).toEqual([0, null]);
+    expect(queue.ids).toEqual([result.emailId]);
+
+    expect(await service.ingest(mail)).toEqual({ outcome: 'DA_CO', emailId: result.emailId });
+    expect(await totals()).toEqual({ mails: 1, files: 1, jobs: 1 });
   });
 
   it('T07-13: the template turns OFF during the download: MOI, no job', async () => {

@@ -1,15 +1,13 @@
 import { simpleParser } from 'mailparser';
+import { MAX_PARTS } from './read-eml.js';
 
 /** Bytes of a mail that are read to show it. */
 export const EML_VIEW_MAX_BYTES = 5_000_000;
-/** The mail itself and each multipart count as well. */
-const MAX_PARTS = 100;
 
 /**
  * The body of a mail, only to show it to a person; the analysis uses `readEml`. Anyone can send a
  * mail, so only the first `EML_VIEW_MAX_BYTES` bytes are read, and a mail with more than `MAX_PARTS`
- * parts is refused with an error: parts nested hundreds of levels deep would block the process for
- * seconds. A missing part is an empty string.
+ * parts is refused with an error. A missing part is an empty string.
  */
 export async function readEmlBody(
   raw: Uint8Array,

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { expectSafe } from '../../../apps/web/e2e/helpers-core.js';
 import { readEml, readHeaders } from '../src/read-eml.js';
+import { nested, sideBySide } from './mail-parts.js';
 
 const SAMPLE_023_URL = new URL(
   '../../../docs/test-emails/emails/sample-023-cdm-assigned.eml',
@@ -189,5 +190,24 @@ describe('readEml', () => {
   it('gives a null messageId when the header is blank', async () => {
     const { headers } = await readHeaders(BLANK_MESSAGE_ID);
     expectSafe(headers.messageId === null, 'a blank Message-ID must be null');
+  });
+});
+
+describe('#240 readEml reads at most 100 parts', () => {
+  const outcomeOf = async (raw: Buffer) => {
+    try {
+      await readEml(raw);
+      return 'read';
+    } catch (err) {
+      return err instanceof Error && 'code' in err && err.code === 'EMAXLEN' ? 'refused' : 'other';
+    }
+  };
+
+  it.each([
+    ['inside each other', nested],
+    ['next to each other', sideBySide],
+  ])('reads 100 and refuses 101: %s', async (_name, mailOf) => {
+    expect(await outcomeOf(mailOf(100))).toBe('read');
+    expect(await outcomeOf(mailOf(101))).toBe('refused');
   });
 });

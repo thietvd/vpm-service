@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { expectSafe } from '../../../apps/web/e2e/helpers-core.js';
 import { readEmlBody } from '../src/read-eml-body.js';
+import { nested, sideBySide } from './mail-parts.js';
 
 /** Written out, so that a change of the limit in the source makes the tests fail. */
 const MAX_BYTES = 5_000_000;
@@ -91,34 +92,6 @@ describe('T02-10 readEmlBody on a mail of 31 MB', { timeout: 60_000 }, () => {
 
 /** The mail itself counts as one part, and so does each multipart. */
 describe('readEmlBody reads at most 100 parts', () => {
-  /** Parts inside each other, with the text in the innermost one. */
-  const nested = (parts: number, type = 'multipart/mixed') => {
-    const levels = parts - 1;
-    return emlOf(
-      ...Array.from({ length: levels }, (_, i) => [
-        `Content-Type: ${type}; boundary=b${i}`,
-        '',
-        `--b${i}`,
-      ]).flat(),
-      'Content-Type: text/plain',
-      '',
-      'innermost',
-      '',
-    );
-  };
-  /** Parts next to each other; the text is in the last one. */
-  const sideBySide = (parts: number) =>
-    emlOf(
-      'Content-Type: multipart/mixed; boundary=b',
-      '',
-      ...Array.from({ length: parts - 2 }, () => ['--b', 'Content-Type: text/html', '', '']).flat(),
-      '--b',
-      'Content-Type: text/plain',
-      '',
-      'innermost',
-      '--b--',
-      '',
-    );
   const outcomeOf = async (raw: Buffer) => {
     try {
       return (await readEmlBody(raw)).text.trim() === 'innermost' ? 'read' : 'another text';
