@@ -63,7 +63,10 @@ function searchCondition(q: string | undefined): SQL | undefined {
   );
 }
 
-function allowedActions(mail: EmailMessageRow, template: EmailTemplateRow | null): EmailAction[] {
+export function allowedActions(
+  mail: EmailMessageRow,
+  template: EmailTemplateRow | null,
+): EmailAction[] {
   const waitsForPerson = mail.state === 'HANG_DOI_TAY' && mail.customer_id !== null;
   const allowed: Record<EmailAction, boolean> = {
     EDIT: waitsForPerson,
@@ -309,7 +312,8 @@ export class EmailQueryService {
     return mail.template_id === null ? null : this.templates.getById(mail.template_id, tx);
   }
 
-  private async inReadTx<T>(
+  /** Runs with the rights and the scope as they are now; 403 without `email.handle`. */
+  async inReadTx<T>(
     caller: WriteCaller,
     run: (tx: Db, scope: UserScope) => Promise<T>,
   ): Promise<T> {

@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { EmailEquipmentDto } from '@vpm/shared';
-import { asc, inArray, sql, type SQL } from 'drizzle-orm';
+import { asc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { Db } from '../../db/client.js';
 import { ScopeService } from '../m1-platform/core/scope.service.js';
@@ -24,6 +24,16 @@ export class EquipmentScopeService {
       sql`, `,
     );
     return sql`EXISTS (SELECT 1 FROM ${equipment} ${scoped} WHERE ${scoped.id} = ${equipmentId} AND ${scoped.station_id} IN (${stationIdList}))`;
+  }
+
+  /** Null when the device does not exist. Does not check the scope of the reader. */
+  async customerIdOf(id: number, tx: Db): Promise<number | null> {
+    const [row] = await tx
+      .select({ customer_id: equipment.customer_id })
+      .from(equipment)
+      .where(eq(equipment.id, id))
+      .limit(1);
+    return row?.customer_id ?? null;
   }
 
   /** With the station where each device is now. Does not check the scope of the reader. */

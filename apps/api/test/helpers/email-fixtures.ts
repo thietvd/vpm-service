@@ -40,6 +40,24 @@ export const DIRECTORY_CONTACTS = {
   quoted: { source: 'DANH_BA', name: 'Fifth Person', phone: '0900000006' },
 };
 
+/** What a person types when the mail is wrong. Every value differs from the one in the mail. */
+export const TYPED = {
+  reference_no: 'INC000000000009',
+  fault_start_time: '2026-12-09T08:30:00+07:00',
+  fault_description: 'Typed line 1\nTyped line 2',
+  contact_name: 'Typed Person',
+  contact_phone: '0900000009',
+};
+export const SAME_START_IN_UTC = '2026-12-09T01:30:00Z';
+export const TYPED_NOTE = 'Typed note';
+/** The phone number of `TYPED` and wrong ones, as people type them. */
+export const TYPED_PHONES = {
+  international: '+84 900.000.001',
+  spaced: '0900 000 001',
+  stored: '0900000001',
+  withoutZero: '900000001',
+};
+
 /** Text that `jsonb` rejects, and the same text as it must be stored. */
 const odd = (text: string) => `${text}\0\ud800`;
 const clean = (text: string) => `${text}\ufffd`;

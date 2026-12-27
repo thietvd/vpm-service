@@ -1,0 +1,370 @@
+import { isDeepStrictEqual } from 'node:util';
+import { Inject, Injectable } from '@nestjs/common';
+import {
+  toVnIso,
+  type EmailActionResultDto,
+  type EmailDetailDto,
+  type IgnoreEmailInput,
+  type UpdateEmailManualInput,
+} from '@vpm/shared';
+import { eq } from 'drizzle-orm';
+import { ApiError } from '../../../common/errors.js';
+import { assertBaseVersion } from '../../../common/record-version.js';
+import type { WriteCaller } from '../../../common/request-context.js';
+import { Slots, SlotsBusyError, type SlotLimits } from '../../../common/slots.js';
+import type { Db } from '../../../db/client.js';
+import { DB } from '../../../db/db.module.js';
+import { acquireAdvisoryXactLock, ADVISORY_LOCKS } from '../../../db/pg-utils.js';
+import { auditDiff } from '../../m1-platform/core/audit-diff.js';
+import { AuditService } from '../../m1-platform/core/audit.service.js';
+import { CallerVerificationService } from '../../m1-platform/core/caller-verification.service.js';
+import { inScope, ScopeService, type UserScope } from '../../m1-platform/core/scope.service.js';
+import { EquipmentScopeService } from '../../m3-equipment/equipment-scope.service.js';
+import { chainPointOf, EmailChainService } from './email-chain.service.js';
+import { EmailProcessService } from './email-process.service.js';
+import { allowedActions, EmailQueryService } from './email-query.service.js';
+import { EmailTemplateService, withSafeErrors } from './email-template.service.js';
+import { storableDate, storableText } from './mail-source.js';
+import { NO_REPEAT } from './parsed-email.js';
+import { emailMessages, type EmailManualEditV1, type EmailMessageRow } from './schema.js';
+
+/** A file is held in memory several times over while it is read, decrypted and parsed. */
+const REPROCESS_LIMITS: SlotLimits = { running: 2, waiting: 20, perKey: 3, waitMs: 15_000 };
+
+const AUDIT_OPTIONS = {
+  secretFields: ['fault_description', 'contact_name', 'contact_phone', 'ignored_note'],
+};
+
+/** A mail that waits for a person, read under the lock of its customer. */
+interface WaitingMail {
+  mail: EmailMessageRow;
+  customerId: number;
+  scope: UserScope;
+}
+
+const stateNotAllowed = () =>
+  new ApiError(422, 'EMAIL_STATE_NOT_ALLOWED', 'Email state does not allow this action');
+const templateOff = () => new ApiError(422, 'EMAIL_TEMPLATE_OFF', 'Email template is off');
+const processFailed = (details?: { reason: string }) =>
+  new ApiError(503, 'EMAIL_PROCESS_FAILED', 'Email could not be processed', details);
+const invalidField = (field: string) =>
+  new ApiError(400, 'VALIDATION_FAILED', 'Validation failed', { field });
+
+/** PostgreSQL cannot store some text that JSON can carry. */
+function assertStorable(texts: Record<string, string | null>): void {
+  for (const [field, text] of Object.entries(texts)) {
+    if (text !== null && storableText(text) !== text) {
+      throw invalidField(field);
+    }
+  }
+}
+
+/** One text for one instant, whatever its time zone was. */
+function storableTime(value: string): string {
+  const date = storableDate(new Date(value));
+  const text = date === null ? null : toVnIso(date);
+  // The last hours of the year 9999 in UTC are in the year 10000 here, which nothing can read back.
+  if (text === null || Number.isNaN(Date.parse(text))) {
+    throw invalidField('fault_start_time');
+  }
+  return text;
+}
+
+/** Null when nothing is corrected. */
+function manualEditOf(input: UpdateEmailManualInput): EmailManualEditV1 | null {
+  const { reference_no, fault_start_time, fault_description, tower, contact_name, contact_phone } =
+    input;
+  assertStorable({ reference_no, fault_description, contact_name });
+  const values = {
+    reference_no,
+    fault_start_time: fault_start_time === null ? null : storableTime(fault_start_time),
+    fault_description,
+    tower,
+    contact_name,
+    contact_phone,
+  };
+  return input.equipment_id === null && Object.values(values).every((value) => value === null)
+    ? null
+    : { v: 1, ...values };
+}
+
+function toManualAudit(
+  equipmentId: number | null,
+  edit: EmailManualEditV1 | null,
+): Record<string, unknown> {
+  return {
+    manual_equipment_id: equipmentId,
+    reference_no: edit?.reference_no ?? null,
+    fault_start_time: edit?.fault_start_time ?? null,
+    fault_description: edit?.fault_description ?? null,
+    tower: edit?.tower ?? null,
+    contact_name: edit?.contact_name ?? null,
+    contact_phone: edit?.contact_phone ?? null,
+  };
+}
+
+function toIgnoreAudit(
+  mail: Pick<EmailMessageRow, 'state' | 'reason' | 'lifecycle' | 'ignored_note'>,
+): Record<string, unknown> {
+  return {
+    state: mail.state,
+    reason: mail.reason,
+    lifecycle: mail.lifecycle,
+    ignored_note: mail.ignored_note,
+  };
+}
+
+/** What a person may do with one mail. */
+@Injectable()
+export class EmailActionService {
+  /** By the id of the user. */
+  private readonly reprocessSlots = new Slots<number>(REPROCESS_LIMITS);
+
+  constructor(
+    @Inject(DB) private readonly db: Db,
+    private readonly callerVerification: CallerVerificationService,
+    private readonly scopeService: ScopeService,
+    private readonly auditService: AuditService,
+    private readonly equipmentScope: EquipmentScopeService,
+    private readonly templates: EmailTemplateService,
+    private readonly emailQuery: EmailQueryService,
+    private readonly chain: EmailChainService,
+    private readonly emailProcess: EmailProcessService,
+  ) {}
+
+  /** Replaces what a person corrected. What the machine read stays as it is. */
+  async updateManual(
+    id: number,
+    input: UpdateEmailManualInput,
+    caller: WriteCaller,
+  ): Promise<EmailActionResultDto> {
+    return withSafeErrors(async () => {
+      const edit = manualEditOf(input);
+      const equipmentId = input.equipment_id;
+      return this.callerVerification.runAdminTx(this.db, async (tx) => {
+        const { mail, customerId, scope } = await this.lockWaiting(
+          id,
+          input.base_version,
+          caller,
+          tx,
+        );
+        if (equipmentId !== null) {
+          await this.assertDeviceAllowed(equipmentId, customerId, scope, tx);
+        }
+        if (mail.manual_equipment_id === equipmentId && isDeepStrictEqual(mail.manual_edit, edit)) {
+          return { email: await this.emailQuery.detailInTx(id, scope, tx) };
+        }
+
+        const now = new Date();
+        await tx
+          .update(emailMessages)
+          .set({
+            manual_equipment_id: equipmentId,
+            manual_edit: edit,
+            manual_edited_by: edit === null ? null : caller.userId,
+            manual_edited_at: edit === null ? null : now,
+            version: mail.version + 1,
+            updated_at: now,
+          })
+          .where(eq(emailMessages.id, id));
+        await this.auditService.write(
+          tx,
+          caller.actor,
+          auditDiff(
+            'email_message',
+            id,
+            toManualAudit(mail.manual_equipment_id, mail.manual_edit),
+            toManualAudit(equipmentId, edit),
+            AUDIT_OPTIONS,
+          ),
+        );
+        return { email: await this.detailAfterChange(id, scope, tx) };
+      });
+    });
+  }
+
+  /** Takes the mail out of its incident, as if it had never been received. */
+  async ignore(
+    id: number,
+    input: IgnoreEmailInput,
+    caller: WriteCaller,
+  ): Promise<EmailActionResultDto> {
+    return withSafeErrors(async () => {
+      assertStorable({ note: input.note });
+      return this.callerVerification.runAdminTx(this.db, async (tx) => {
+        const { mail, customerId, scope } = await this.lockWaiting(
+          id,
+          input.base_version,
+          caller,
+          tx,
+        );
+        const now = new Date();
+        const values = {
+          state: 'BO_QUA',
+          reason: 'TU_CHOI_THU_CONG',
+          lifecycle: null,
+          head_email_id: null,
+          ignored_note: input.note,
+          ignored_by: caller.userId,
+          ignored_at: now,
+          // A mail that was never parsed keeps null: a part of the JSON could not be read back.
+          parsed: mail.parsed && { ...mail.parsed, repeat: NO_REPEAT },
+          version: mail.version + 1,
+          updated_at: now,
+        } as const;
+        await tx.update(emailMessages).set(values).where(eq(emailMessages.id, id));
+        await this.auditService.write(
+          tx,
+          caller.actor,
+          auditDiff('email_message', id, toIgnoreAudit(mail), toIgnoreAudit(values), AUDIT_OPTIONS),
+        );
+        await this.chain.replay(tx, { customerId, emailId: id, before: chainPointOf(mail), now });
+        return { email: await this.detailAfterChange(id, scope, tx) };
+      });
+    });
+  }
+
+  /** Processes the mail now, not through the queue, so that the person sees the result. */
+  async reprocess(id: number, caller: WriteCaller): Promise<EmailActionResultDto> {
+    return withSafeErrors(async () => {
+      try {
+        // Waits first: a connection must not wait for a place.
+        return await this.reprocessSlots.run(caller.userId, () => this.reprocessNow(id, caller));
+      } catch (err) {
+        throw err instanceof SlotsBusyError ? processFailed() : err;
+      }
+    });
+  }
+
+  private async reprocessNow(id: number, caller: WriteCaller): Promise<EmailActionResultDto> {
+    await this.callerVerification.runAdminTx(this.db, async (tx) => {
+      const { mail } = await this.lockVisible(id, caller, tx);
+      if (mail.customer_id === null) {
+        throw stateNotAllowed();
+      }
+      const template =
+        mail.template_id === null ? null : await this.templates.getById(mail.template_id, tx);
+      if (template?.mode === 'OFF') {
+        throw templateOff();
+      }
+      if (!allowedActions(mail, template).includes('REPROCESS')) {
+        throw stateNotAllowed();
+      }
+      await this.auditService.write(tx, caller.actor, [
+        {
+          entity: 'email_message',
+          entity_id: String(id),
+          field: 'reprocess',
+          old_value: null,
+          new_value: 'REQUESTED',
+        },
+      ]);
+    });
+
+    // Outside the transaction: `process` opens its own.
+    let isProcessed = true;
+    try {
+      await this.emailProcess.process(id);
+    } catch {
+      // `process` has logged the failure and stored its code.
+      isProcessed = false;
+    }
+
+    return this.emailQuery.inReadTx(caller, async (tx, scope) => {
+      if (!isProcessed) {
+        // The scope comes first: the reason is about a mail that the caller may no longer see.
+        const mail = await this.emailQuery.requireVisible(id, scope, tx);
+        throw processFailed({ reason: mail.last_error ?? 'PROCESS_FAILED' });
+      }
+      // `process` also ends well when it did nothing, because of one of these two.
+      const [mail] = await tx
+        .select({ reason: emailMessages.reason, template_id: emailMessages.template_id })
+        .from(emailMessages)
+        .where(eq(emailMessages.id, id))
+        .limit(1);
+      if (mail?.reason === 'TU_CHOI_THU_CONG') {
+        throw stateNotAllowed();
+      }
+      const template = mail?.template_id
+        ? await this.templates.getById(mail.template_id, tx)
+        : null;
+      if (template?.mode === 'OFF') {
+        throw templateOff();
+      }
+      return { email: await this.detailAfterChange(id, scope, tx) };
+    });
+  }
+
+  /**
+   * Checks the rights, takes the lock of the customer and returns the mail as it is under that lock,
+   * or 404. A mail without a customer has no lock to take.
+   */
+  private async lockVisible(
+    id: number,
+    caller: WriteCaller,
+    tx: Db,
+  ): Promise<{ mail: EmailMessageRow; scope: UserScope }> {
+    const { callerScope } = await this.callerVerification.verifyWriterInTx(
+      tx,
+      caller,
+      'email.handle',
+    );
+    const found = await this.emailQuery.requireVisible(id, callerScope, tx);
+    if (found.customer_id === null) {
+      return { mail: found, scope: callerScope };
+    }
+    await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, found.customer_id]);
+    // The mail, the station of its device and the scope may all have changed during the wait.
+    const scope = await this.scopeService.forUser(caller.userId, tx);
+    return { mail: await this.emailQuery.requireVisible(id, scope, tx), scope };
+  }
+
+  private async lockWaiting(
+    id: number,
+    baseVersion: number,
+    caller: WriteCaller,
+    tx: Db,
+  ): Promise<WaitingMail> {
+    const { mail, scope } = await this.lockVisible(id, caller, tx);
+    assertBaseVersion('Email', baseVersion, mail.version);
+    if (mail.customer_id === null || mail.state !== 'HANG_DOI_TAY') {
+      throw stateNotAllowed();
+    }
+    return { mail, customerId: mail.customer_id, scope };
+  }
+
+  /** One answer for every reason, so that nobody learns about a device outside the scope. */
+  private async assertDeviceAllowed(
+    equipmentId: number,
+    customerId: number,
+    scope: UserScope,
+    tx: Db,
+  ): Promise<void> {
+    const [device] = await this.equipmentScope.findSummariesByIds([equipmentId], tx);
+    if (
+      device === undefined ||
+      !inScope(scope, device.station.id) ||
+      (await this.equipmentScope.customerIdOf(equipmentId, tx)) !== customerId
+    ) {
+      throw new ApiError(422, 'EMAIL_EQUIPMENT_INVALID', 'Equipment cannot be chosen', {
+        field: 'equipment_id',
+      });
+    }
+  }
+
+  /** Null when the change has just moved the mail out of the scope (K11). The change stays. */
+  private async detailAfterChange(
+    id: number,
+    scope: UserScope,
+    tx: Db,
+  ): Promise<EmailDetailDto | null> {
+    try {
+      return await this.emailQuery.detailInTx(id, scope, tx);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404 && err.code === 'NOT_FOUND') {
+        return null;
+      }
+      throw err;
+    }
+  }
+}

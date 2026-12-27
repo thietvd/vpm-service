@@ -1,24 +1,33 @@
-import { Controller, Get, Param, Query, Req } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post, Put, Query, Req } from '@nestjs/common';
 import {
+  ignoreEmailSchema,
   listEmailMessagesQuerySchema,
   listEmailQueueQuerySchema,
+  updateEmailManualSchema,
+  type EmailActionResultDto,
   type EmailDetailDto,
   type EmailListItemDto,
   type EmailSourceDto,
+  type IgnoreEmailInput,
   type ListEmailMessagesQuery,
   type ListEmailQueueQuery,
   type Page,
+  type UpdateEmailManualInput,
 } from '@vpm/shared';
 import { callerFrom } from '../../../common/request-context.js';
 import { ZodValidationPipe } from '../../../common/zod.pipe.js';
 import { idParamSchema } from '../../../db/pg-utils.js';
 import type { AuthenticatedRequest } from '../../m1-platform/core/auth.guard.js';
 import { RequirePermission } from '../../m1-platform/core/require-permission.js';
+import { EmailActionService } from './email-action.service.js';
 import { EmailQueryService } from './email-query.service.js';
 
 @Controller('emails')
 export class EmailsController {
-  constructor(private readonly emailQueryService: EmailQueryService) {}
+  constructor(
+    private readonly emailQueryService: EmailQueryService,
+    private readonly emailActionService: EmailActionService,
+  ) {}
 
   @RequirePermission('email.handle')
   @Get()
@@ -55,5 +64,36 @@ export class EmailsController {
     @Req() req: AuthenticatedRequest,
   ): Promise<EmailSourceDto> {
     return this.emailQueryService.getSource(id, callerFrom(req));
+  }
+
+  @RequirePermission('email.handle')
+  @Put(':id/manual')
+  async updateManual(
+    @Param('id', new ZodValidationPipe(idParamSchema)) id: number,
+    @Body(new ZodValidationPipe(updateEmailManualSchema)) body: UpdateEmailManualInput,
+    @Req() req: AuthenticatedRequest,
+  ): Promise<EmailActionResultDto> {
+    return this.emailActionService.updateManual(id, body, callerFrom(req));
+  }
+
+  @RequirePermission('email.handle')
+  @Post(':id/ignore')
+  @HttpCode(200)
+  async ignore(
+    @Param('id', new ZodValidationPipe(idParamSchema)) id: number,
+    @Body(new ZodValidationPipe(ignoreEmailSchema)) body: IgnoreEmailInput,
+    @Req() req: AuthenticatedRequest,
+  ): Promise<EmailActionResultDto> {
+    return this.emailActionService.ignore(id, body, callerFrom(req));
+  }
+
+  @RequirePermission('email.handle')
+  @Post(':id/reprocess')
+  @HttpCode(200)
+  async reprocess(
+    @Param('id', new ZodValidationPipe(idParamSchema)) id: number,
+    @Req() req: AuthenticatedRequest,
+  ): Promise<EmailActionResultDto> {
+    return this.emailActionService.reprocess(id, callerFrom(req));
   }
 }

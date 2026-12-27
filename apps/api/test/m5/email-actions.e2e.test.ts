@@ -1,0 +1,1041 @@
+import { isDeepStrictEqual } from 'node:util';
+import type { TestingModule } from '@nestjs/testing';
+import {
+  API_ERROR_CODES,
+  M5_EMAIL_ERROR_CODES,
+  type EmailActionResultDto,
+  type EmailDetailDto,
+} from '@vpm/shared';
+import { asc, eq, sql } from 'drizzle-orm';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { tmsTemplateDefinition } from '../../../../packages/shared/test/fixtures/email-template.js';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
+import { createDeferred } from '../../../web/test/helpers/deferred.js';
+import type { AuditActor } from '../../src/common/request-context.js';
+import { ENV, type Env } from '../../src/config/env.js';
+import type { Db } from '../../src/db/client.js';
+import { acquireAdvisoryXactLock, ADVISORY_LOCKS } from '../../src/db/pg-utils.js';
+import { userRoles, userStations } from '../../src/modules/m1-platform/schema.js';
+import { equipment } from '../../src/modules/m3-equipment/schema.js';
+import { EmailIngestService } from '../../src/modules/m5-tickets/email/email-ingest.service.js';
+import { EmailProcessService } from '../../src/modules/m5-tickets/email/email-process.service.js';
+import { EmailQueryService } from '../../src/modules/m5-tickets/email/email-query.service.js';
+import { EmailTemplateService } from '../../src/modules/m5-tickets/email/email-template.service.js';
+import { emailMessages, type EmailMessageRow } from '../../src/modules/m5-tickets/email/schema.js';
+import {
+  captureAdvisoryLocks,
+  raceBlockerThenWaiterOnAdvisoryLock,
+} from '../helpers/advisory-race.js';
+import {
+  RENAMED_TERMINAL,
+  SAME_START_IN_UTC,
+  SECOND_TERMINAL,
+  TERMINAL,
+  TYPED,
+  TYPED_NOTE,
+  TYPED_PHONES,
+} from '../helpers/email-fixtures.js';
+import { captureOutput, errorCodeOf } from '../helpers/email-log.js';
+import {
+  createEmailModule,
+  MemoryEmlStore,
+  MemoryQueue,
+  tmsMailOf,
+  type TmsMailOptions,
+} from '../helpers/email-pipeline.js';
+import {
+  createAndLoginUser,
+  insertTestCustomer,
+  insertTestStation,
+  type LoggedInTestUser,
+} from '../helpers/rbac.js';
+import { sendJson, type ApiResult, type ApiSession } from '../helpers/record-version.js';
+import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
+import { createTestApp, type TestApp } from '../helpers/test-app.js';
+import {
+  capturePerTxSql,
+  expectWriterVerificationSql,
+  getAuditRowsAfter,
+  getMaxAuditId,
+  HAS_POSTGRES,
+} from '../helpers/writer-verification.js';
+
+const SYSTEM: AuditActor = { userId: null, source: 'SYSTEM' };
+const INC_A = '000000000001';
+const INC_B = '000000000002';
+const UNKNOWN_ID = 999_999;
+const NOT_FOUND_DEVICE = 'KHONG_TIM_THAY_THIET_BI';
+
+const NO_VALUES = {
+  reference_no: null,
+  fault_start_time: null,
+  fault_description: null,
+  tower: null,
+  contact_name: null,
+  contact_phone: null,
+};
+/** A complete body of `PUT /manual`, without `base_version`, that corrects nothing. */
+const NOTHING = { equipment_id: null, ...NO_VALUES };
+const EVERYTHING = { ...TYPED, tower: 'RIGHT' };
+
+const KNOWN = {
+  codes: [...API_ERROR_CODES, ...M5_EMAIL_ERROR_CODES] as readonly string[],
+  fields: [...Object.keys(NOTHING), 'note'],
+  reasons: ['EML_READ_FAILED', 'PARSE_FAILED', 'PROCESS_FAILED', 'LOCK_TIMEOUT'],
+};
+
+/** Status, code and the known details only: a failing test must not print a mail or a person. */
+function answerOf({ status, body }: ApiResult): string {
+  if (status < 400) {
+    return String(status);
+  }
+  const { code, details } = (body ?? {}) as { code?: string; details?: Record<string, unknown> };
+  const known = {
+    field: KNOWN.fields.find((name) => name === details?.['field']),
+    reason: KNOWN.reasons.find((name) => name === details?.['reason']),
+    current: Number.isInteger(details?.['current_version'])
+      ? Number(details!['current_version'])
+      : undefined,
+  };
+  const shown = Object.entries(known).flatMap(([key, value]) =>
+    value === undefined ? [] : [`${key}=${value}`],
+  );
+  return [
+    status,
+    KNOWN.codes.find((name) => name === code) ?? '(unknown code)',
+    ...shown,
+    ...(Object.keys(details ?? {}).length === shown.length ? [] : ['(other details)']),
+  ].join(' ');
+}
+
+/** A time on 9 December 2026, `+07:00`. */
+const at = (time: string) => new Date(`2026-12-09T${time}:00+07:00`);
+
+describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
+  const store = new MemoryEmlStore();
+  let testApp: TestApp;
+  let db: Db;
+  let mailModule: TestingModule;
+  let queue: MemoryQueue;
+  let templates: EmailTemplateService;
+  /** The one that the API uses. */
+  let processor: EmailProcessService;
+  let query: EmailQueryService;
+  let templateId: number;
+  let customerId: number;
+  let otherCustomerId: number;
+  let stationA: number;
+  let stationB: number;
+  /** Sees station A only. */
+  let coord: LoggedInTestUser;
+  /** Sees every station. */
+  let second: LoggedInTestUser;
+  let engineer: LoggedInTestUser;
+  let serial = 0;
+
+  beforeAll(async () => {
+    testApp = await createTestApp({ emlStore: store });
+    db = testApp.db;
+    queue = new MemoryQueue(db);
+    mailModule = await createEmailModule(db, testApp.app.get<Env>(ENV), {
+      store: () => store,
+      queue: () => queue,
+    });
+    templates = mailModule.get(EmailTemplateService);
+    processor = testApp.app.get(EmailProcessService, { strict: false });
+    query = testApp.app.get(EmailQueryService, { strict: false });
+    customerId = (await insertTestCustomer(db, { name: 'Action Bank' })).id;
+    otherCustomerId = (await insertTestCustomer(db, { name: 'Other Bank' })).id;
+    stationA = (await insertTestStation(db, { name: 'Action A' })).id;
+    stationB = (await insertTestStation(db, { name: 'Action B' })).id;
+    const server = testApp.app.getHttpServer();
+    coord = await createAndLoginUser(db, server, {
+      username: 'action.coord',
+      roleCodes: ['COORD'],
+      stationIds: [stationA],
+    });
+    second = await createAndLoginUser(db, server, {
+      username: 'action.second',
+      roleCodes: ['COORD'],
+      all_stations: true,
+    });
+    engineer = await createAndLoginUser(db, server, {
+      username: 'action.eng',
+      roleCodes: ['ENG'],
+      all_stations: true,
+    });
+    templateId = (
+      await templates.create(SYSTEM, {
+        customerId,
+        code: 'tms',
+        name: 'Template',
+        definition: tmsTemplateDefinition(),
+      })
+    ).id;
+  });
+
+  afterAll(async () => {
+    await mailModule.close();
+    await testApp.close();
+  });
+
+  beforeEach(async () => {
+    await db.delete(emailMessages);
+    await db.delete(equipment);
+    await templates.setMode(SYSTEM, templateId, 'CHAY_THU');
+    queue = new MemoryQueue(db);
+    store.stored.clear();
+    store.failing = false;
+    store.duringGet = null;
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const call = (
+    session: ApiSession,
+    method: 'get' | 'post' | 'put',
+    path: string,
+    body?: Record<string, unknown>,
+  ) => sendJson(testApp.app.getHttpServer(), session, method, `/emails/${path}`, body);
+  const updateManual = (id: number, change: object, version = 1, session: ApiSession = coord) =>
+    call(session, 'put', `${id}/manual`, { base_version: version, ...NOTHING, ...change });
+  const ignore = (id: number, version = 1, session: ApiSession = coord) =>
+    call(session, 'post', `${id}/ignore`, { base_version: version, note: TYPED_NOTE });
+  const reprocess = (id: number, session: ApiSession = coord) =>
+    call(session, 'post', `${id}/reprocess`);
+  const emailOf = (res: ApiResult) => (res.body as EmailActionResultDto).email;
+
+  const addDevice = async (values: Partial<typeof equipment.$inferInsert> = {}) => {
+    serial += 1;
+    const [device] = await awaitSensitiveDb(
+      'insert a device',
+      db
+        .insert(equipment)
+        .values({
+          serial_no: `ACTION-${serial}`,
+          terminal_no: TERMINAL,
+          equipment_type: 'I60XL',
+          customer_id: customerId,
+          station_id: stationA,
+          ...values,
+        })
+        .returning({ id: equipment.id }),
+    );
+    return device!.id;
+  };
+  const moveDevice = (id: number, station_id: number, tx: Db = db) =>
+    tx.update(equipment).set({ station_id }).where(eq(equipment.id, id));
+
+  const addMail = async (name: string, opts: TmsMailOptions = {}) => {
+    const { outcome, emailId } = await awaitSensitiveDb(
+      'ingest a mail',
+      mailModule.get(EmailIngestService).ingest(tmsMailOf(`gm-${name}`, opts)),
+    );
+    expect(outcome).toBe('DA_LUU');
+    return emailId;
+  };
+  const processMail = (id: number) => awaitSensitiveDb('process a mail', processor.process(id));
+  const addAndProcess = async (name: string, opts: TmsMailOptions = {}) => {
+    const id = await addMail(name, opts);
+    await processMail(id);
+    return id;
+  };
+  /** Its device is not known yet, so it waits for a person and everybody sees it. */
+  const addWaiting = async (name = 'waiting', opts: TmsMailOptions = {}) => {
+    const id = await addAndProcess(name, opts);
+    expect(await resultOf(id)).toEqual(['HANG_DOI_TAY', NOT_FOUND_DEVICE, 'TAO_MOI', id]);
+    return id;
+  };
+
+  const setMail = (id: number, values: Partial<EmailMessageRow>, tx: Db = db) =>
+    awaitSensitiveDb(
+      'change a mail',
+      tx.update(emailMessages).set(values).where(eq(emailMessages.id, id)),
+    );
+  const rowOf = async (id: number): Promise<EmailMessageRow> => {
+    const [row] = await db.select().from(emailMessages).where(eq(emailMessages.id, id));
+    return row!;
+  };
+  /** Codes only, so an assertion may print it: state, reason, lifecycle, id of the head. */
+  const resultOf = async (id: number) => {
+    const row = await rowOf(id);
+    return [row.state, row.reason, row.lifecycle, row.head_email_id];
+  };
+
+  /** Everything the API may change. Two equal results mean that nothing was written. */
+  const capture = async () => ({
+    mails: await db.select().from(emailMessages).orderBy(asc(emailMessages.id)),
+    audit: await getMaxAuditId(db),
+  });
+  const expectNothingWritten = async (before: Awaited<ReturnType<typeof capture>>) => {
+    expectSafe(isDeepStrictEqual(await capture(), before), 'a mail or the audit log has changed');
+  };
+  const auditsAfter = async (afterId: number, id: number) =>
+    (await getAuditRowsAfter(db, afterId, { entity: 'email_message', entityId: String(id) })).map(
+      ({ field, old_value, new_value, user_id, source }) => [
+        field,
+        old_value,
+        new_value,
+        user_id,
+        source,
+      ],
+    );
+  /** `[field, old, new]` of every audit row after `afterId`, in this order, all by `coord`. */
+  const expectAudits = async (
+    afterId: number,
+    id: number,
+    wanted: [string, string | null, string | null][],
+  ) => {
+    const rows = wanted.map((row) => [...row, coord.id, 'WEB']);
+    expectSafe(
+      isDeepStrictEqual(await auditsAfter(afterId, id), rows),
+      'the audit rows are different',
+    );
+  };
+  /** The answer must be what `GET /emails/{id}` gives the same person. */
+  const expectCurrentDetail = async (res: ApiResult, id: number) => {
+    expect(answerOf(res)).toBe('200');
+    const { body } = await call(coord, 'get', String(id));
+    expectSafe(isDeepStrictEqual(res.body, { email: body }), 'the answer is not up to date');
+  };
+  const expectGone = (res: ApiResult) => {
+    expect(answerOf(res)).toBe('200');
+    expectSafe(isDeepStrictEqual(res.body, { email: null }), 'the answer must hold no mail');
+  };
+
+  const withoutRole = async <T>(userId: number, run: () => Promise<T>): Promise<T> => {
+    const removed = await db.delete(userRoles).where(eq(userRoles.user_id, userId)).returning();
+    try {
+      return await run();
+    } finally {
+      await db.insert(userRoles).values(removed);
+    }
+  };
+  const removeStations = (tx: Db) =>
+    tx.delete(userStations).where(eq(userStations.user_id, coord.id));
+  const restoreStations = () =>
+    db
+      .insert(userStations)
+      .values({ user_id: coord.id, station_id: stationA })
+      .onConflictDoNothing();
+
+  describe('PUT /emails/{id}/manual', () => {
+    it('T03-02: stores the seven values and leaves what the machine read, and the other mails', async () => {
+      const id = await addWaiting('first', { receivedAt: at('10:00') });
+      await addAndProcess('resent', { receivedAt: at('10:05') });
+      const deviceId = await addDevice({ terminal_no: SECOND_TERMINAL });
+      const before = await capture();
+
+      const res = await updateManual(id, { ...EVERYTHING, equipment_id: deviceId });
+      await expectCurrentDetail(res, id);
+      const { mails } = await capture();
+      const changed = mails.find((mail) => mail.id === id)!;
+      const { manual_edited_at: editedAt, updated_at: updatedAt } = changed;
+      expectSafe(isDeepStrictEqual(editedAt, updatedAt), 'the time of the edit is wrong');
+      const wanted = before.mails.map((mail) =>
+        mail.id === id
+          ? {
+              ...mail,
+              manual_equipment_id: deviceId,
+              manual_edit: { v: 1, ...EVERYTHING },
+              manual_edited_by: coord.id,
+              manual_edited_at: editedAt,
+              updated_at: updatedAt,
+              version: 2,
+            }
+          : mail,
+      );
+      expectSafe(isDeepStrictEqual(mails, wanted), 'something else has changed');
+
+      const { manual, equipment: shown, equipment_from: from } = emailOf(res)!;
+      expect([shown?.id, from, manual?.equipment?.id]).toEqual([deviceId, 'MANUAL', deviceId]);
+    });
+
+    it('T03-03: the same content writes nothing; seven nulls remove the correction', async () => {
+      const id = await addWaiting();
+      const deviceId = await addDevice({ terminal_no: SECOND_TERMINAL });
+      const content = { ...EVERYTHING, equipment_id: deviceId };
+      expect(answerOf(await updateManual(id, content))).toBe('200');
+
+      const before = await capture();
+      await expectCurrentDetail(await updateManual(id, content, 2), id);
+      await expectNothingWritten(before);
+
+      const cleared = await updateManual(id, {}, 2);
+      await expectCurrentDetail(cleared, id);
+      const row = await rowOf(id);
+      const columns = [
+        'manual_equipment_id',
+        'manual_edit',
+        'manual_edited_by',
+        'manual_edited_at',
+      ] as const;
+      expect(columns.filter((column) => row[column] !== null)).toEqual([]);
+      expect([row.version, row.state]).toEqual([3, 'HANG_DOI_TAY']);
+      expect(emailOf(cleared)?.has_manual_edit).toBe(false);
+    });
+
+    it('T03-03: the same content from another person writes nothing', async () => {
+      const id = await addWaiting();
+      expect(answerOf(await updateManual(id, EVERYTHING))).toBe('200');
+      const before = await capture();
+      expect(answerOf(await updateManual(id, EVERYTHING, 2, second))).toBe('200');
+      await expectNothingWritten(before);
+    });
+
+    it('T03-04: every device that cannot be chosen gets the same answer', async () => {
+      const id = await addWaiting();
+      const devices = [
+        UNKNOWN_ID,
+        await addDevice({ terminal_no: SECOND_TERMINAL, station_id: stationB }),
+        await addDevice({ terminal_no: SECOND_TERMINAL, customer_id: otherCustomerId }),
+      ];
+      const before = await capture();
+      const bodies: unknown[] = [];
+      for (const equipment_id of devices) {
+        const res = await updateManual(id, { equipment_id });
+        expect(answerOf(res)).toBe('422 EMAIL_EQUIPMENT_INVALID field=equipment_id');
+        bodies.push(res.body);
+      }
+      expectSafe(
+        bodies.every((body) => isDeepStrictEqual(body, bodies[0])),
+        'the answers must not tell the devices apart',
+      );
+      await expectNothingWritten(before);
+    });
+
+    it('T03-04: the device is checked again when it stays the same', async () => {
+      const id = await addWaiting();
+      const deviceId = await addDevice({ terminal_no: SECOND_TERMINAL });
+      const other = await addDevice({ terminal_no: SECOND_TERMINAL });
+      expect(answerOf(await updateManual(id, { equipment_id: deviceId }))).toBe('200');
+      await db
+        .update(equipment)
+        .set({ customer_id: otherCustomerId })
+        .where(eq(equipment.id, deviceId));
+      const before = await capture();
+      expect(answerOf(await updateManual(id, { equipment_id: deviceId }, 2))).toBe(
+        '422 EMAIL_EQUIPMENT_INVALID field=equipment_id',
+      );
+      await expectNothingWritten(before);
+      expect(answerOf(await updateManual(id, { equipment_id: other }, 2))).toBe('200');
+    });
+
+    it('T03-21: only a device, also one that is no longer in use', async () => {
+      const id = await addWaiting();
+      const deviceId = await addDevice({
+        terminal_no: SECOND_TERMINAL,
+        equipment_status: 'RETIRED',
+      });
+      const res = await updateManual(id, { equipment_id: deviceId });
+      await expectCurrentDetail(res, id);
+      expect(emailOf(res)?.manual?.equipment?.id).toBe(deviceId);
+      expectSafe(
+        isDeepStrictEqual((await rowOf(id)).manual_edit, { v: 1, ...NO_VALUES }),
+        'every key must be stored',
+      );
+      const handled = await call(coord, 'get', 'queue?handled=true');
+      const waiting = await call(coord, 'get', 'queue');
+      const idsOf = ({ body }: ApiResult) =>
+        (body as { items: EmailDetailDto[] }).items.map((mail) => mail.id);
+      expect([idsOf(handled), idsOf(waiting)]).toEqual([[id], []]);
+    });
+
+    it('T03-20: the same instant in another time zone is the same content', async () => {
+      const id = await addWaiting();
+      const { fault_start_time } = TYPED;
+      expect(answerOf(await updateManual(id, { fault_start_time }))).toBe('200');
+      const before = await capture();
+      const res = await updateManual(id, { fault_start_time: SAME_START_IN_UTC }, 2);
+      expect(answerOf(res)).toBe('200');
+      await expectNothingWritten(before);
+    });
+
+    it('T03-16: a mail that leaves the scope is saved, and nothing of it is answered', async () => {
+      const id = await addWaiting();
+      const chosen = await addDevice({ terminal_no: SECOND_TERMINAL });
+      const own = await addDevice({ station_id: stationB });
+      expect(answerOf(await updateManual(id, { equipment_id: chosen }))).toBe('200');
+      await setMail(id, { equipment_id: own, reason: 'LOAI_LOI_CAN_DUYET' });
+
+      expectGone(await updateManual(id, {}, 2));
+      const row = await rowOf(id);
+      expect([row.manual_equipment_id, row.manual_edit === null, row.version]).toEqual([
+        null,
+        true,
+        3,
+      ]);
+      expect(answerOf(await call(coord, 'get', String(id)))).toBe('404 NOT_FOUND');
+    });
+
+    // [Hồi quy] The schema is from #228.
+    it('T03-15: the phone number is stored without spaces and dots', async () => {
+      const id = await addWaiting();
+      const { international, spaced, stored, withoutZero } = TYPED_PHONES;
+      expect(answerOf(await updateManual(id, { contact_phone: international }))).toBe('200');
+      const isStored = async () => (await rowOf(id)).manual_edit?.contact_phone === stored;
+      expectSafe(await isStored(), 'the number with +84 is stored differently');
+      expect(answerOf(await updateManual(id, {}, 2))).toBe('200');
+      expect(answerOf(await updateManual(id, { contact_phone: spaced }, 3))).toBe('200');
+      expectSafe(await isStored(), 'the number with spaces is stored differently');
+      for (const contact_phone of [withoutZero, 'N/A']) {
+        expect((await updateManual(id, { contact_phone }, 4)).status).toBe(400);
+      }
+    });
+  });
+
+  describe('POST /emails/{id}/ignore', () => {
+    it('T03-06: the incident goes on as if the mail had never come', async () => {
+      const first = await addWaiting('first', { receivedAt: at('10:00') });
+      const resent = await addAndProcess('resent', { receivedAt: at('10:05') });
+      const arrived = await addAndProcess('arrived', { step: 'Arrived', receivedAt: at('10:10') });
+      expect(await resultOf(resent)).toEqual(['DA_PHAN_TICH', null, 'GAN_CHO', first]);
+      expect(await resultOf(arrived)).toEqual(['DA_PHAN_TICH', null, 'GAN_CHO', first]);
+      expect(answerOf(await updateManual(first, EVERYTHING))).toBe('200');
+      const before = await rowOf(first);
+
+      const res = await ignore(first, 2);
+      await expectCurrentDetail(res, first);
+      const after = await rowOf(first);
+      const wanted = {
+        ...before,
+        state: 'BO_QUA',
+        reason: 'TU_CHOI_THU_CONG',
+        lifecycle: null,
+        head_email_id: null,
+        ignored_note: TYPED_NOTE,
+        ignored_by: coord.id,
+        ignored_at: after.ignored_at,
+        updated_at: after.updated_at,
+        version: 3,
+      };
+      expectSafe(after.ignored_at !== null, 'the time is missing');
+      expectSafe(isDeepStrictEqual(after, wanted), 'the rest of the mail must stay');
+      expect(await resultOf(resent)).toEqual(['HANG_DOI_TAY', NOT_FOUND_DEVICE, 'TAO_MOI', resent]);
+      expect(await resultOf(arrived)).toEqual(['DA_PHAN_TICH', null, 'GAN_CHO', resent]);
+
+      expect(answerOf(await ignore(resent))).toBe('200');
+      expect(await resultOf(arrived)).toEqual(['DA_PHAN_TICH', null, 'TMS_KHONG_KHOP', null]);
+      expect(await resultOf(first)).toEqual(['BO_QUA', 'TU_CHOI_THU_CONG', null, null]);
+    });
+
+    it('T03-07: the repeat warning of another incident follows', async () => {
+      await addDevice();
+      const first = await addWaiting('first', {
+        inc: INC_A,
+        terminal: RENAMED_TERMINAL,
+        receivedAt: at('10:00'),
+        start: '09-Dec-2026 09:00:00',
+      });
+      const resent = await addAndProcess('resent', {
+        inc: INC_A,
+        receivedAt: at('10:05'),
+        start: '09-Dec-2026 09:00:00',
+      });
+      const later = await addAndProcess('later', {
+        inc: INC_B,
+        receivedAt: at('11:00'),
+        start: '09-Dec-2026 10:00:00',
+      });
+      const isRepeat = async () => (await rowOf(later)).parsed?.repeat.repeat;
+      expect(await isRepeat()).toBe(false);
+      expect(answerOf(await ignore(first))).toBe('200');
+      expect(await resultOf(resent)).toEqual(['DA_PHAN_TICH', null, 'TAO_MOI', resent]);
+      expect(await isRepeat()).toBe(true);
+    });
+
+    // [Hồi quy] T08-21, for a mail that was refused through the API.
+    it('T03-08: a refused mail is never processed again', async () => {
+      const id = await addWaiting();
+      expect(answerOf(await ignore(id))).toBe('200');
+      await addDevice();
+      const before = await capture();
+      await processMail(id);
+      const days = { from: new Date('2026-01-01T00:00:00Z'), to: new Date('2027-01-01T00:00:00Z') };
+      queue = new MemoryQueue(db);
+      const queued = await mailModule.get(EmailProcessService).reprocess({ templateId, ...days });
+      expect([queued, queue.ids.length]).toEqual([0, 0]);
+      await expectNothingWritten(before);
+    });
+
+    it('T03-17: a mail that was never parsed keeps null and can still be read', async () => {
+      const id = await addMail('broken');
+      store.failing = true;
+      expect(await errorCodeOf(() => processor.process(id))).toBe('EML_READ_FAILED');
+      await processor.markExhausted(id);
+      expect(await resultOf(id)).toEqual(['HANG_DOI_TAY', 'LOI_HE_THONG', null, null]);
+      await expectCurrentDetail(await ignore(id), id);
+      expect(await resultOf(id)).toEqual(['BO_QUA', 'TU_CHOI_THU_CONG', null, null]);
+      expectSafe((await rowOf(id)).parsed === null, 'parsed must stay null');
+    });
+  });
+
+  describe('both ways to change a mail', () => {
+    const BOTH = [
+      ['manual', (id: number, version: number) => updateManual(id, EVERYTHING, version)],
+      ['ignore', (id: number, version: number) => ignore(id, version)],
+    ] as const;
+
+    it.each(BOTH)('T03-05: %s: 404, then an old version, then the state', async (_name, act) => {
+      const id = await addWaiting();
+      await setMail(id, { version: 2 });
+      const analysed = await addWaiting('analysed', { inc: INC_B });
+      await setMail(analysed, { state: 'DA_PHAN_TICH', reason: null });
+      const outside = await addWaiting('outside', { inc: '000000000003' });
+      await setMail(outside, { equipment_id: await addDevice({ station_id: stationB }) });
+      const noCustomer = await addMail('no-customer', { inc: '000000000004' });
+      await setMail(noCustomer, { state: 'BO_QUA', reason: 'NGUOI_GUI_LA', customer_id: null });
+      const before = await capture();
+
+      expect(answerOf(await act(id, 1))).toBe('409 STALE_VERSION current=2');
+      expect(answerOf(await act(analysed, 1))).toBe('422 EMAIL_STATE_NOT_ALLOWED');
+      expect(answerOf(await act(analysed, 7))).toBe('409 STALE_VERSION current=1');
+      expect(answerOf(await act(outside, 7))).toBe('404 NOT_FOUND');
+      expect(answerOf(await act(outside, 1))).toBe('404 NOT_FOUND');
+      expect(answerOf(await act(UNKNOWN_ID, 1))).toBe('404 NOT_FOUND');
+      expect(answerOf(await act(noCustomer, 1))).toBe('422 EMAIL_STATE_NOT_ALLOWED');
+      expect(answerOf(await act(noCustomer, 7))).toBe('409 STALE_VERSION current=1');
+      await expectNothingWritten(before);
+    });
+
+    it.each(BOTH)(
+      'T03-23: %s: a failed write gives 429 or 500 and shows nothing that was typed',
+      async (_name, act) => {
+        const id = await addWaiting();
+        const before = await capture();
+        const answers: string[] = [];
+        let shown = '';
+        for (const state of ['55P03', '22000']) {
+          await db.execute(
+            sql.raw(`CREATE OR REPLACE FUNCTION force_failure() RETURNS trigger LANGUAGE plpgsql AS $$
+              BEGIN RAISE EXCEPTION 'forced failure' USING ERRCODE = '${state}'; END $$`),
+          );
+          await db.execute(
+            sql.raw(`CREATE TRIGGER force_failure BEFORE UPDATE ON "email_message"
+              FOR EACH ROW EXECUTE FUNCTION force_failure()`),
+          );
+          try {
+            shown += await captureOutput(async () => {
+              const res = await act(id, 1);
+              answers.push(answerOf(res));
+              shown += JSON.stringify(res.body);
+            });
+          } finally {
+            await db.execute(sql.raw(`DROP TRIGGER force_failure ON "email_message"`));
+          }
+        }
+        expect(answers).toEqual(['429 RATE_LIMITED reason=LOCK_TIMEOUT', '500 INTERNAL_ERROR']);
+        const typed = [TYPED_NOTE, TYPED.contact_name, TYPED.contact_phone, 'Typed line'];
+        expectSafe(!typed.some((text) => shown.includes(text)), 'the typed text is shown');
+        expectSafe(!/forced failure|update "/i.test(shown), 'the query is shown');
+        await expectNothingWritten(before);
+      },
+    );
+
+    it('T03-19: text and times that PostgreSQL cannot store are refused by the name of the field', async () => {
+      const id = await addWaiting();
+      const before = await capture();
+      for (const bad of ['\0', '\ud800']) {
+        for (const field of ['reference_no', 'fault_description', 'contact_name'] as const) {
+          const change = { ...EVERYTHING, [field]: `${TYPED[field]}${bad}x` };
+          expect(answerOf(await updateManual(id, change))).toBe(
+            `400 VALIDATION_FAILED field=${field}`,
+          );
+        }
+        const res = await call(coord, 'post', `${id}/ignore`, {
+          base_version: 1,
+          note: `${TYPED_NOTE}${bad}x`,
+        });
+        expect(answerOf(res)).toBe('400 VALIDATION_FAILED field=note');
+      }
+      for (const fault_start_time of ['9999-12-31T20:00:00Z', '0001-01-01T00:00:00+07:00']) {
+        expect(answerOf(await updateManual(id, { fault_start_time }))).toBe(
+          '400 VALIDATION_FAILED field=fault_start_time',
+        );
+      }
+      await expectNothingWritten(before);
+      const last = { fault_start_time: '9999-12-31T23:59:59+07:00' };
+      await expectCurrentDetail(await updateManual(id, last), id);
+    });
+
+    it('T03-13: the audit names the person and hides what is private', async () => {
+      const id = await addWaiting();
+      const deviceId = await addDevice({ terminal_no: SECOND_TERMINAL });
+      let { audit } = await capture();
+      expect(answerOf(await updateManual(id, { ...EVERYTHING, equipment_id: deviceId }))).toBe(
+        '200',
+      );
+      const { reference_no, fault_start_time } = TYPED;
+      await expectAudits(audit, id, [
+        ['manual_equipment_id', null, String(deviceId)],
+        ['reference_no', null, reference_no],
+        ['fault_start_time', null, fault_start_time],
+        ['fault_description', null, '***'],
+        ['tower', null, 'RIGHT'],
+        ['contact_name', null, '***'],
+        ['contact_phone', null, '***'],
+      ]);
+
+      ({ audit } = await capture());
+      const change = { ...EVERYTHING, contact_name: 'Someone', contact_phone: null };
+      expect(answerOf(await updateManual(id, change, 2))).toBe('200');
+      await expectAudits(audit, id, [
+        ['manual_equipment_id', String(deviceId), null],
+        ['contact_name', '***', '***'],
+        ['contact_phone', '***', null],
+      ]);
+
+      ({ audit } = await capture());
+      expect(answerOf(await ignore(id, 3))).toBe('200');
+      await expectAudits(audit, id, [
+        ['state', 'HANG_DOI_TAY', 'BO_QUA'],
+        ['reason', NOT_FOUND_DEVICE, 'TU_CHOI_THU_CONG'],
+        ['lifecycle', 'TAO_MOI', null],
+        ['ignored_note', null, '***'],
+      ]);
+    });
+  });
+
+  describe('POST /emails/{id}/reprocess', () => {
+    it('T03-11: a device that matches by itself wins over the one chosen by hand', async () => {
+      const id = await addWaiting();
+      const chosen = await addDevice({ terminal_no: SECOND_TERMINAL });
+      expect(answerOf(await updateManual(id, { ...EVERYTHING, equipment_id: chosen }))).toBe('200');
+      const before = await rowOf(id);
+      const { audit } = await capture();
+      const matched = await addDevice();
+
+      const res = await reprocess(id);
+      await expectCurrentDetail(res, id);
+      const row = await rowOf(id);
+      expect(await resultOf(id)).toEqual(['DA_PHAN_TICH', null, 'TAO_MOI', id]);
+      expect([row.equipment_id, row.manual_equipment_id, row.version]).toEqual([
+        matched,
+        chosen,
+        2,
+      ]);
+      expectSafe(
+        isDeepStrictEqual(
+          [row.manual_edit, row.manual_edited_by, row.manual_edited_at],
+          [before.manual_edit, before.manual_edited_by, before.manual_edited_at],
+        ),
+        'the correction must stay',
+      );
+      const email = emailOf(res)!;
+      expect([email.equipment?.id, email.equipment_from]).toEqual([matched, 'MAIL']);
+      await expectAudits(audit, id, [['reprocess', null, 'REQUESTED']]);
+    });
+
+    it('T03-12: refuses a template that is off, a refused mail and one without a customer', async () => {
+      const id = await addWaiting();
+      const refused = await addWaiting('refused', { inc: INC_B });
+      expect(answerOf(await ignore(refused))).toBe('200');
+      const noCustomer = await addMail('no-customer', { inc: '000000000003' });
+      await setMail(noCustomer, { customer_id: null });
+      const { gets } = store;
+
+      let before = await capture();
+      expect(answerOf(await reprocess(refused))).toBe('422 EMAIL_STATE_NOT_ALLOWED');
+      expect(answerOf(await reprocess(noCustomer))).toBe('422 EMAIL_STATE_NOT_ALLOWED');
+      expect(answerOf(await reprocess(UNKNOWN_ID))).toBe('404 NOT_FOUND');
+      await expectNothingWritten(before);
+
+      await templates.setMode(SYSTEM, templateId, 'OFF');
+      before = await capture();
+      expect(answerOf(await reprocess(id))).toBe('422 EMAIL_TEMPLATE_OFF');
+      expect(answerOf(await reprocess(noCustomer))).toBe('422 EMAIL_STATE_NOT_ALLOWED');
+      await expectNothingWritten(before);
+      expect(store.gets).toBe(gets);
+    });
+
+    it('T03-12: a file that cannot be read gives the reason', async () => {
+      const id = await addWaiting();
+      store.failing = true;
+      expect(answerOf(await reprocess(id))).toBe('503 EMAIL_PROCESS_FAILED reason=EML_READ_FAILED');
+      expect(await resultOf(id)).toEqual(['HANG_DOI_TAY', NOT_FOUND_DEVICE, 'TAO_MOI', id]);
+    });
+
+    it('T03-12: the reason is not for someone who no longer sees the mail', async () => {
+      const deviceId = await addDevice();
+      const id = await addAndProcess('moved');
+      store.duringGet = async () => {
+        await moveDevice(deviceId, stationB);
+        throw new Error('no file');
+      };
+      const res = await reprocess(id);
+      expect(answerOf(res)).toBe('404 NOT_FOUND');
+      expect((await rowOf(id)).last_error).toBe('EML_READ_FAILED');
+    });
+
+    it('T03-12: the device that matches is at a station of someone else', async () => {
+      const id = await addWaiting();
+      await addDevice({ station_id: stationB });
+      expectGone(await reprocess(id));
+      expect(await resultOf(id)).toEqual(['DA_PHAN_TICH', null, 'TAO_MOI', id]);
+    });
+
+    it('a failure that could not be stored has a reason as well', async () => {
+      const id = await addWaiting();
+      vi.spyOn(processor, 'process').mockRejectedValueOnce(new Error('PROCESS_FAILED'));
+      expect(answerOf(await reprocess(id))).toBe('503 EMAIL_PROCESS_FAILED reason=PROCESS_FAILED');
+    });
+
+    describe('T03-18: something changes between the check and the run', () => {
+      /** Runs `change` after the first transaction of the API, before the mail is processed. */
+      const beforeProcess = (change: () => Promise<unknown>) => {
+        const process = processor.process.bind(processor);
+        vi.spyOn(processor, 'process').mockImplementationOnce(async (id) => {
+          await change();
+          return process(id);
+        });
+      };
+
+      it('another person ignores the mail', async () => {
+        const id = await addWaiting();
+        let answer = '';
+        beforeProcess(async () => {
+          answer = answerOf(await ignore(id, 1, second));
+        });
+        expect(answerOf(await reprocess(id))).toBe('422 EMAIL_STATE_NOT_ALLOWED');
+        expect(answer).toBe('200');
+        expect(await resultOf(id)).toEqual(['BO_QUA', 'TU_CHOI_THU_CONG', null, null]);
+      });
+
+      it('the template turns off', async () => {
+        const id = await addWaiting();
+        beforeProcess(() => templates.setMode(SYSTEM, templateId, 'OFF'));
+        expect(answerOf(await reprocess(id))).toBe('422 EMAIL_TEMPLATE_OFF');
+      });
+
+      it('the person loses the right', async () => {
+        const id = await addWaiting();
+        const removed = await db.select().from(userRoles).where(eq(userRoles.user_id, coord.id));
+        beforeProcess(() => db.delete(userRoles).where(eq(userRoles.user_id, coord.id)));
+        try {
+          expect(answerOf(await reprocess(id))).toBe('403 FORBIDDEN');
+        } finally {
+          await db.insert(userRoles).values(removed).onConflictDoNothing();
+        }
+      });
+    });
+
+    it('T03-22: one person has at most three runs, and the third waits before its check', async () => {
+      const id = await addWaiting();
+      const { audit } = await capture();
+      const releases: (() => void)[] = [];
+      store.duringGet = () => {
+        const { promise, resolve } = createDeferred<void>();
+        releases.push(resolve);
+        return promise;
+      };
+      const answers: string[] = [];
+      const runs = Array.from({ length: 4 }, async () => {
+        answers.push(answerOf(await reprocess(id)));
+      });
+      try {
+        await vi.waitFor(() => expect([answers.length, releases.length]).toEqual([1, 2]), {
+          timeout: 10_000,
+        });
+        expect(answers).toEqual(['503 EMAIL_PROCESS_FAILED']);
+        expect((await auditsAfter(audit, id)).length).toBe(2);
+      } finally {
+        store.duringGet = null;
+        releases.forEach((release) => release());
+        await Promise.all(runs);
+      }
+      expect(answers).toEqual(['503 EMAIL_PROCESS_FAILED', '200', '200', '200']);
+      expect((await auditsAfter(audit, id)).length).toBe(3);
+    });
+  });
+
+  describe('rights and locks', () => {
+    const three = async (session: ApiSession, id: number) => [
+      answerOf(await updateManual(id, EVERYTHING, 1, session)),
+      answerOf(await ignore(id, 1, session)),
+      answerOf(await reprocess(id, session)),
+    ];
+
+    it('T03-14: ENG, a person who lost the role, and a request without the CSRF token', async () => {
+      const id = await addWaiting();
+      const before = await capture();
+      const FORBIDDEN = Array.from({ length: 3 }, () => '403 FORBIDDEN');
+      expect(await three(engineer, id)).toEqual(FORBIDDEN);
+      expect(await withoutRole(coord.id, () => three(coord, id))).toEqual(FORBIDDEN);
+      const answers = await three({ cookie: coord.cookie, csrfToken: '' }, id);
+      expect(answers).toEqual(Array.from({ length: 3 }, () => '403 CSRF_INVALID'));
+      await expectNothingWritten(before);
+    });
+
+    it('checks the rights in the transaction before its only lock, the one of the customer', async () => {
+      const id = await addWaiting();
+      const other = await addWaiting('other', { inc: INC_B });
+      for (const act of [() => updateManual(id, EVERYTHING), () => ignore(id, 2)]) {
+        let locks: number[][] = [];
+        const traces = await capturePerTxSql(db, async () => {
+          locks = await captureAdvisoryLocks(async () => {
+            expect(answerOf(await act())).toBe('200');
+          });
+        });
+        expect(locks).toEqual([[ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId]]);
+        expectLockedAfterCheck(traces, 1);
+      }
+
+      // The check, then the run of `process`, which has no person.
+      let locks: number[][] = [];
+      const traces = await capturePerTxSql(db, async () => {
+        locks = await captureAdvisoryLocks(async () => {
+          expect(answerOf(await reprocess(other))).toBe('200');
+        });
+      });
+      const lock = [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId];
+      expect(locks).toEqual([lock, lock]);
+      expectLockedAfterCheck(traces, 2);
+    });
+
+    const expectLockedAfterCheck = (
+      traces: Awaited<ReturnType<typeof capturePerTxSql>>,
+      count: number,
+    ) => {
+      const locking = traces.filter(({ queries }) =>
+        queries.some((text) => text.includes('pg_advisory_xact_lock')),
+      );
+      expect(locking.length).toBe(count);
+      expectWriterVerificationSql(locking[0]!, {
+        beforeSql: /pg_advisory_xact_lock/i,
+        expectedCount: 1,
+      });
+    };
+  });
+
+  describe('what changed while the request waited for the lock', () => {
+    const ACTIONS = [
+      ['manual', (id: number) => updateManual(id, EVERYTHING)],
+      ['ignore', (id: number) => ignore(id)],
+      ['reprocess', (id: number) => reprocess(id)],
+    ] as const;
+
+    /** A mail that waits although its device, at station A, is known. */
+    const addMatched = async () => {
+      const deviceId = await addDevice();
+      const id = await addAndProcess('matched');
+      await setMail(id, { state: 'HANG_DOI_TAY', reason: 'LOAI_LOI_CAN_DUYET' });
+      return { id, deviceId };
+    };
+
+    /** Runs `change` right after the first read of the mail, in the same transaction. */
+    const afterFirstRead = (change: (tx: Db) => Promise<unknown>) => {
+      const requireVisible = query.requireVisible.bind(query);
+      vi.spyOn(query, 'requireVisible').mockImplementationOnce(async (id, scope, tx) => {
+        const found = await requireVisible(id, scope, tx);
+        await change(tx);
+        return found;
+      });
+    };
+
+    it.each(ACTIONS)('T03-10: %s: the device moved to another station', async (_name, act) => {
+      const { id, deviceId } = await addMatched();
+      const before = await capture();
+      afterFirstRead((tx) => moveDevice(deviceId, stationB, tx));
+      expect(answerOf(await act(id))).toBe('404 NOT_FOUND');
+      await expectNothingWritten(before);
+    });
+
+    it.each(ACTIONS)('T03-10: %s: the person lost the station', async (_name, act) => {
+      const { id } = await addMatched();
+      const before = await capture();
+      afterFirstRead(removeStations);
+      try {
+        expect(answerOf(await act(id))).toBe('404 NOT_FOUND');
+      } finally {
+        await restoreStations();
+      }
+      await expectNothingWritten(before);
+    });
+
+    it.each(ACTIONS.slice(0, 2))('T03-09: %s: the mail got another result', async (_name, act) => {
+      const { id } = await addMatched();
+      const before = await capture();
+      afterFirstRead((tx) => setMail(id, { state: 'DA_PHAN_TICH', reason: null }, tx));
+      expect(answerOf(await act(id))).toBe('422 EMAIL_STATE_NOT_ALLOWED');
+      afterFirstRead((tx) => setMail(id, { version: 2 }, tx));
+      expect(answerOf(await act(id))).toBe('409 STALE_VERSION current=2');
+      await expectNothingWritten(before);
+    });
+
+    // PGlite has one connection, so only the api-postgres job can prove that one request waits.
+    describe.skipIf(!HAS_POSTGRES)('PostgreSQL', () => {
+      const race = <TBlocker, TWaiter>(
+        blocker: () => Promise<TBlocker>,
+        waiter: () => Promise<TWaiter>,
+      ) =>
+        raceBlockerThenWaiterOnAdvisoryLock(
+          { db, lockKey: [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId] },
+          blocker,
+          waiter,
+        );
+
+      it('T03-09 (a): two people ignore the same mail', async () => {
+        const id = await addWaiting();
+        const { blockerResult, waiterResult } = await race(
+          () => ignore(id),
+          () => ignore(id, 1, second),
+        );
+        expect([answerOf(blockerResult), answerOf(waiterResult)]).toEqual([
+          '200',
+          '409 STALE_VERSION current=2',
+        ]);
+        expect((await rowOf(id)).ignored_by).toBe(coord.id);
+      });
+
+      it('T03-09 (b): the mail is processed first, then ignored', async () => {
+        const id = await addWaiting();
+        await addDevice();
+        const { waiterResult } = await race(
+          () => processMail(id),
+          () => ignore(id),
+        );
+        expect(answerOf(waiterResult)).toBe('422 EMAIL_STATE_NOT_ALLOWED');
+        expect(await resultOf(id)).toEqual(['DA_PHAN_TICH', null, 'TAO_MOI', id]);
+        expect((await rowOf(id)).ignored_at === null).toBe(true);
+      });
+
+      it('T03-09 (c): the mail is ignored first, then processed', async () => {
+        const id = await addWaiting();
+        await addDevice();
+        const { blockerResult } = await race(
+          () => ignore(id),
+          () => processMail(id),
+        );
+        expect(answerOf(blockerResult)).toBe('200');
+        expect(await resultOf(id)).toEqual(['BO_QUA', 'TU_CHOI_THU_CONG', null, null]);
+      });
+
+      it.each([
+        ['(a) the device moves', (tx: Db, deviceId: number) => moveDevice(deviceId, stationB, tx)],
+        ['(b) the person loses the station', (tx: Db) => removeStations(tx)],
+      ] as const)('T03-10 %s in another transaction', async (_name, change) => {
+        const { id, deviceId } = await addMatched();
+        const before = await capture();
+        try {
+          const { waiterResult } = await race(
+            () =>
+              db.transaction(async (tx) => {
+                await acquireAdvisoryXactLock(tx, [
+                  ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS,
+                  customerId,
+                ]);
+                await change(tx, deviceId);
+              }),
+            () => ignore(id),
+          );
+          expect(answerOf(waiterResult)).toBe('404 NOT_FOUND');
+        } finally {
+          await restoreStations();
+        }
+        await expectNothingWritten(before);
+      });
+    });
+  });
+});
