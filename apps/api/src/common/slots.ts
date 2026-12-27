@@ -9,6 +9,13 @@ export interface SlotLimits {
   waitMs: number;
 }
 
+interface WaitingCall {
+  /** In the time of `performance.now`. */
+  deadline: number;
+  start: () => void;
+  refuse: () => void;
+}
+
 /** The call was refused, or waited too long. Its work never started. */
 export class SlotsBusyError extends Error {
   constructor() {
@@ -19,7 +26,7 @@ export class SlotsBusyError extends Error {
 /** Runs a few calls at the same time; the others wait in the order they came. */
 export class Slots<Key> {
   private free: number;
-  private readonly waiting: (() => void)[] = [];
+  private readonly waiting: WaitingCall[] = [];
   private readonly callsByKey = new Map<Key, number>();
 
   constructor(private readonly limits: SlotLimits) {
@@ -54,26 +61,36 @@ export class Slots<Key> {
       throw new SlotsBusyError();
     }
     await new Promise<void>((resolve, reject) => {
-      const start = () => {
-        clearTimeout(timer);
-        resolve();
+      const call: WaitingCall = {
+        deadline: performance.now() + this.limits.waitMs,
+        start: () => {
+          clearTimeout(timer);
+          resolve();
+        },
+        refuse: () => {
+          clearTimeout(timer);
+          reject(new SlotsBusyError());
+        },
       };
       const timer = setTimeout(() => {
-        this.waiting.splice(this.waiting.indexOf(start), 1);
-        reject(new SlotsBusyError());
+        this.waiting.splice(this.waiting.indexOf(call), 1);
+        call.refuse();
       }, this.limits.waitMs);
-      this.waiting.push(start);
+      this.waiting.push(call);
     });
   }
 
   private leave(): void {
-    const next = this.waiting.shift();
-    if (next) {
-      // The place goes straight to the next one, so a new call cannot take it in between.
-      next();
-    } else {
-      this.free += 1;
+    for (let next = this.waiting.shift(); next; next = this.waiting.shift()) {
+      // While the event loop is blocked no timer runs, so a call here can be too late already.
+      if (performance.now() < next.deadline) {
+        // The place goes straight to the next one, so a new call cannot take it in between.
+        next.start();
+        return;
+      }
+      next.refuse();
     }
+    this.free += 1;
   }
 
   private forget(key: Key): void {

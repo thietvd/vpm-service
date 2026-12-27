@@ -15,6 +15,7 @@ describe('Slots', () => {
     started = [];
   });
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
   });
 
@@ -122,6 +123,35 @@ describe('Slots', () => {
       'next ended',
       'last ended',
     ]);
+  });
+
+  it('gives no place to a call that waited too long while its timer could not run', async () => {
+    // The time goes on without the timers, as when something blocks the event loop.
+    let now = 5_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+
+    const a = await call('a');
+    const b = await call('b');
+    const late = [await call('late 1', 'late'), await call('late 2', 'late')];
+    now += 1;
+    const next = await call('next');
+    const last = await call('last');
+    now += 999;
+    await a.end();
+    expect(late.map(({ outcome }) => outcome)).toEqual(['busy', 'busy']);
+    expect(started).toEqual(['a', 'b', 'next']);
+    await b.end();
+    expect(started).toEqual(['a', 'b', 'next', 'last']);
+    await next.end();
+    await last.end();
+
+    // Both places are free again, and nothing of the refused caller is left.
+    started = [];
+    for (const name of ['1', '2', '3']) {
+      expect((await call(name, 'late')).outcome).toBeUndefined();
+    }
+    expect((await call('4', 'late')).outcome).toBe('busy');
+    expect(started).toEqual(['1', '2']);
   });
 
   it('refuses at once when the queue is full, until someone leaves it', async () => {
