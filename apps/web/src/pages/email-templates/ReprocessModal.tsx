@@ -8,6 +8,7 @@ import { FormModalShell } from '../../components/admin/FormModalShell';
 import { translateApiError } from '../../i18n/api-error';
 import { tokens } from '../../theme/tokens.gen';
 import { formatDateOnly } from '../equipment/equipment-filters';
+import type { LatestRecord } from '../users/useLatestRecord';
 import { checkDayRange, type DayRange } from './template-form';
 
 const INPUT_STYLES = { input: { fontSize: tokens.typography['body-lg'].fontSize } };
@@ -22,6 +23,8 @@ export interface ReprocessModalProps {
   isOff: boolean;
   isSubmitting: boolean;
   submitDisabled: boolean;
+  /** Khác `null` khi phải đợi tải lại mẫu mới biết chế độ hiện hành. */
+  awaiting: { status: LatestRecord<unknown>['status']; reload: () => void } | null;
   error: unknown;
   /** Người dùng quay lại sửa ngày: lỗi của lần gửi trước không còn đúng. */
   onEdit: () => void;
@@ -33,6 +36,7 @@ export function ReprocessModal({
   isOff,
   isSubmitting,
   submitDisabled,
+  awaiting,
   error,
   onEdit,
   onClose,
@@ -93,6 +97,36 @@ export function ReprocessModal({
         ? null
         : translateApiError(t, error);
 
+  const renderNotice = () => {
+    if (awaiting !== null) {
+      return awaiting.status === 'failed' ? (
+        <AdminAlert
+          variant="warning"
+          action={
+            <Button
+              type="button"
+              variant="default"
+              className="vpm-touch-control"
+              onClick={awaiting.reload}
+            >
+              {t('customers:sync.reload')}
+            </Button>
+          }
+        >
+          {t('mailbox:templates.reprocess.checkFailed')}
+        </AdminAlert>
+      ) : (
+        <AdminAlert variant="warning" role="status">
+          {t('mailbox:templates.reprocess.checking')}
+        </AdminAlert>
+      );
+    }
+    // Máy chủ vừa báo mẫu đang tắt thì câu lỗi đã nói đủ.
+    return isOff && error === null ? (
+      <AdminAlert variant="warning">{t('mailbox:templates.reprocess.off')}</AdminAlert>
+    ) : null;
+  };
+
   const dayInput = (field: keyof DayRange) => {
     const errorKey = fieldErrors[field];
     return (
@@ -117,14 +151,9 @@ export function ReprocessModal({
       isSubmitting={isSubmitting}
       submitLabel={t(`mailbox:templates.reprocess.${isConfirming ? 'confirm' : 'submit'}`)}
       cancelLabel={t('customers:sync.cancel')}
-      submitDisabled={submitDisabled || isOff || (isConfirming && !isArmed)}
+      submitDisabled={submitDisabled || awaiting !== null || isOff || (isConfirming && !isArmed)}
       generalError={errorText}
-      notice={
-        // Máy chủ vừa báo mẫu đang tắt thì câu lỗi đã nói đủ.
-        isOff && error === null ? (
-          <AdminAlert variant="warning">{t('mailbox:templates.reprocess.off')}</AdminAlert>
-        ) : null
-      }
+      notice={renderNotice()}
       onClose={onClose}
       onSubmit={handleSubmit}
     >

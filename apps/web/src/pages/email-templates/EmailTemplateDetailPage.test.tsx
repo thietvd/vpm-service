@@ -4,22 +4,30 @@ import { expectSafe } from '../../../e2e/helpers-core';
 import {
   apiError,
   buttons,
+  CHANGE_MODE,
   CLEAN,
   CONFLICT_TEXT,
   control,
   describedBy,
+  dialogButton,
   DIRTY,
   DRAFT_NAME,
   enabled,
   errorOf,
   expectBody,
   HOURS,
+  isDialogOpen,
+  isFormShown,
   LOCKED,
   makeTemplate,
+  MODE_TITLE,
+  modeOption,
   NAME,
+  openDialog,
   pageButton,
   pageShows,
   press,
+  readCache,
   SAVE,
   SENDER_ONE,
   SENDER_TWO,
@@ -35,7 +43,14 @@ import {
 import { waitForSafe } from '../../../test/helpers/safe-dom';
 
 const SAVED = 'Đã lưu mẫu email.';
-const version = () => screen.getByTestId('email-template-header').textContent ?? '';
+/** Khối này có đang hiện chuỗi không. Chỉ trả đúng, sai để lỗi không in nội dung trang. */
+const blockShows = (testId: string, text: string) =>
+  screen.queryByTestId(testId)?.textContent?.includes(text) === true;
+const expectVersion = (version: number) =>
+  expectSafe(
+    blockShows('email-template-header', `Phiên bản${version}`),
+    'Đầu trang phải hiện đúng phiên bản',
+  );
 const save = () => press(pageButton, SAVE);
 
 describe('EmailTemplateDetailPage: biểu mẫu (EM-04)', { timeout: 15_000 }, () => {
@@ -57,9 +72,9 @@ describe('EmailTemplateDetailPage: biểu mẫu (EM-04)', { timeout: 15_000 }, (
       { ...UNCHANGED_INPUT, columns: { ...UNCHANGED_INPUT.columns, step: 'Cột Bước Mới' } },
       'Thân PUT phải đúng',
     );
-    expect(gets()).toHaveLength(2);
+    expect(gets().length).toBe(2);
     expect(enabled()).toEqual(CLEAN);
-    expect(version()).toContain('Phiên bản4');
+    expectVersion(4);
     expect(control('Bước').value).toBe('Cột Bước Mới');
   });
 
@@ -100,7 +115,7 @@ describe('EmailTemplateDetailPage: biểu mẫu (EM-04)', { timeout: 15_000 }, (
       expect(describedBy('Liên hệ').trim()).toBe('');
       typeText('Tháp', 'Cột Khác');
       expect([describedBy('Bước').trim(), describedBy('Tháp').trim()]).toEqual(['', '']);
-      expect(writes()).toHaveLength(0);
+      expect(writes().length).toBe(0);
     });
 
     it('người gửi trùng, sai định dạng, dòng trống: lỗi đúng dòng', async () => {
@@ -118,7 +133,7 @@ describe('EmailTemplateDetailPage: biểu mẫu (EM-04)', { timeout: 15_000 }, (
       ]);
       typeSender(3, 'canh.bao.3@example.com');
       expectSafe(errorOf(senderInput(1)).trim() === '', 'Hết trùng thì lỗi của cả hai dòng mất');
-      expect(writes()).toHaveLength(0);
+      expect(writes().length).toBe(0);
     });
 
     it('0 người gửi: dòng cuối vẫn xóa chữ được, lưu thì báo cần ít nhất một', async () => {
@@ -126,10 +141,11 @@ describe('EmailTemplateDetailPage: biểu mẫu (EM-04)', { timeout: 15_000 }, (
       expect(buttons('Xóa địa chỉ người gửi 1')[0]!.disabled).toBe(true);
       typeSender(1, '');
       await save();
-      expect(screen.getByTestId('template-senders').textContent).toContain(
-        'Cần ít nhất một địa chỉ người gửi.',
+      expectSafe(
+        blockShows('template-senders', 'Cần ít nhất một địa chỉ người gửi.'),
+        'Nhóm người gửi phải báo cần ít nhất một địa chỉ',
       );
-      expect(writes()).toHaveLength(0);
+      expect(writes().length).toBe(0);
     });
 
     it('đủ 20 người gửi thì khóa nút thêm', async () => {
@@ -145,7 +161,7 @@ describe('EmailTemplateDetailPage: biểu mẫu (EM-04)', { timeout: 15_000 }, (
       typeText(HOURS, value);
       await save();
       expect(describedBy(HOURS)).toContain('Nhập số giờ nguyên từ 1 đến 168.');
-      expect(writes()).toHaveLength(0);
+      expect(writes().length).toBe(0);
     });
 
     it.each([
@@ -158,27 +174,54 @@ describe('EmailTemplateDetailPage: biểu mẫu (EM-04)', { timeout: 15_000 }, (
       typeText(label, value);
       await save();
       expect(describedBy(label)).toContain(text);
-      expect(writes()).toHaveLength(0);
+      expect(writes().length).toBe(0);
     });
   });
 
-  it('T07-04: 409 khi lưu thì giữ nháp, khóa ba nút, tải bản mới rồi mới sửa tiếp được', async () => {
-    const { writes, editElsewhere } = await setupDetail();
-    typeText(NAME, DRAFT_NAME);
-    editElsewhere({ name: 'Tên người khác đặt' });
-    await save();
-    await waitForSafe(() => pageShows(CONFLICT_TEXT), 'Phải báo mẫu đã đổi');
-    await settle();
-    expect(control(NAME).value).toBe(DRAFT_NAME);
-    expect(enabled()).toEqual(LOCKED);
+  describe('T07-04: 409 khi lưu', () => {
+    const conflict = async (reload: 'serve' | 'hold' | Error = 'serve') => {
+      const view = await setupDetail();
+      typeText(NAME, DRAFT_NAME);
+      view.editElsewhere({ name: 'Tên người khác đặt' });
+      view.state.getAfterWrite = reload;
+      await save();
+      await waitForSafe(() => pageShows(CONFLICT_TEXT), 'Phải báo mẫu đã đổi');
+      await settle();
+      expect(control(NAME).value).toBe(DRAFT_NAME);
+      expect(enabled()).toEqual(LOCKED);
+      return view;
+    };
 
-    await press(pageButton, 'Tải bản mới');
-    expect(control(NAME).value).toBe('Tên người khác đặt');
-    expect(enabled()).toEqual(CLEAN);
-    typeText(NAME, DRAFT_NAME);
-    await save();
-    await waitForSafe(() => pageShows(SAVED), 'Lưu lại phải được');
-    expect(writes().map(({ body }) => body['base_version'])).toEqual([3, 4]);
+    it('giữ nháp, khóa ba nút, tải bản mới rồi mới sửa tiếp được', async () => {
+      const { writes } = await conflict();
+      await press(pageButton, 'Tải bản mới');
+      expect(control(NAME).value).toBe('Tên người khác đặt');
+      expect(enabled()).toEqual(CLEAN);
+      typeText(NAME, DRAFT_NAME);
+      await save();
+      await waitForSafe(() => pageShows(SAVED), 'Lưu lại phải được');
+      expect(writes().map(({ body }) => body['base_version'])).toEqual([3, 4]);
+    });
+
+    it('[Hồi quy] GET tải lại đang chờ thì chưa tải được bản mới, vẫn khóa', async () => {
+      const { release } = await conflict('hold');
+      expect(pageButton('Tải bản mới')?.disabled).toBe(true);
+      await release('heldGet');
+      expect(enabled()).toEqual(LOCKED);
+      await press(pageButton, 'Tải bản mới');
+      expect(enabled()).toEqual(CLEAN);
+    });
+
+    it('[Hồi quy] GET tải lại lỗi thì vẫn khóa và có nút tải lại', async () => {
+      const { state } = await conflict(apiError(500, 'INTERNAL_ERROR'));
+      state.get = 'serve';
+      await press(pageButton, 'Tải lại');
+      await settle();
+      expect(enabled()).toEqual(LOCKED);
+      await press(pageButton, 'Tải bản mới');
+      expect(control(NAME).value).toBe('Tên người khác đặt');
+      expect(enabled()).toEqual(CLEAN);
+    });
   });
 
   describe('T07-05: lỗi của lệnh lưu hiện đúng chỗ, nháp còn', () => {
@@ -194,13 +237,12 @@ describe('EmailTemplateDetailPage: biểu mẫu (EM-04)', { timeout: 15_000 }, (
     it('EMAIL_SENDER_TAKEN hiện ở nhóm người gửi, không có câu chung, sửa người gửi thì mất', async () => {
       await attempt(apiError(422, 'EMAIL_SENDER_TAKEN', { field: 'senders' }));
       const text = 'Địa chỉ người gửi đã thuộc một mẫu email khác.';
-      const group = () => screen.getByTestId('template-senders').textContent ?? '';
-      expect(group()).toContain(text);
-      expect((document.body.textContent ?? '').split(text)).toHaveLength(2);
+      expectSafe(blockShows('template-senders', text), 'Lỗi phải hiện ở nhóm người gửi');
+      expect((document.body.textContent ?? '').split(text).length - 1).toBe(1);
       expect(control(NAME).value).toBe(DRAFT_NAME);
       expect(enabled()).toEqual(DIRTY);
       typeSender(1, 'canh.bao.9@example.com');
-      expect(group()).not.toContain(text);
+      expectSafe(!blockShows('template-senders', text), 'Sửa người gửi thì lỗi phải mất');
     });
 
     it('lỗi kiểm của máy chủ theo đường dẫn hiện ở đúng ô', async () => {
@@ -261,79 +303,206 @@ describe('EmailTemplateDetailPage: biểu mẫu (EM-04)', { timeout: 15_000 }, (
       await press(pageButton, 'Tải lại');
       await settle();
       expect(enabled()).toEqual(CLEAN);
-      expect(writes()).toHaveLength(1);
+      expect(writes().length).toBe(1);
     });
 
-    it('GET nền có bản mới: đang sửa thì giữ nháp, chưa sửa thì hiện bản mới', async () => {
+    it('chưa sửa gì mà GET nền có bản mới thì hiện bản mới', async () => {
       const { editElsewhere, refetch } = await setupDetail();
       editElsewhere({ name: 'Bản mới một' });
       await refetch();
       expect(control(NAME).value).toBe('Bản mới một');
-      typeText(NAME, DRAFT_NAME);
-      editElsewhere({ name: 'Bản mới hai' });
-      await refetch();
-      expect(control(NAME).value).toBe(DRAFT_NAME);
-      expect(enabled()).toEqual(DIRTY);
+      expect(enabled()).toEqual(CLEAN);
     });
 
-    it('bỏ thay đổi thì về bản đã lưu, 0 PUT', async () => {
+    it('bỏ thay đổi khi không có bản mới thì về đúng bản gốc, 0 PUT', async () => {
       const { writes } = await setupDetail();
       typeText(NAME, DRAFT_NAME);
       await press(pageButton, 'Bỏ thay đổi');
       expect(control(NAME).value).toBe('Mẫu thử');
       expect(enabled()).toEqual(CLEAN);
-      expect(writes()).toHaveLength(0);
+      expectVersion(3);
+      expect(writes().length).toBe(0);
     });
 
-    it('GET nền bị từ chối 403 thì bỏ nháp, chỉ còn trang lỗi', async () => {
-      const { state, refetch } = await setupDetail();
+    it.each([
+      [403, 'FORBIDDEN'],
+      [404, 'NOT_FOUND'],
+    ])(
+      '[Hồi quy] GET nền trả %i khi đang có nháp thì nháp mất, chỉ còn trang lỗi, 0 PUT',
+      async (status, code) => {
+        const { state, refetch, writes, router } = await setupDetail();
+        typeText(NAME, DRAFT_NAME);
+        state.get = apiError(status, code);
+        await refetch();
+        expectSafe(!pageShows(DRAFT_NAME) && !isFormShown(), 'Nháp phải mất');
+        expect(buttons('Thử lại').length).toBe(1);
+        expect(pageButton(SAVE) === undefined).toBe(true);
+        expect(router().pathname).toBe('/mau-email/7');
+        expect(writes().length).toBe(0);
+      },
+    );
+  });
+
+  describe('nháp dựng từ bản 3, GET nền trả bản 4', () => {
+    const NEWER = 'Bản bốn';
+    const draftThenNewer = async () => {
+      const view = await setupDetail();
       typeText(NAME, DRAFT_NAME);
-      state.get = apiError(403, 'FORBIDDEN');
+      view.editElsewhere({ name: NEWER });
+      await view.refetch();
+      expect(control(NAME).value).toBe(DRAFT_NAME);
+      expect(enabled()).toEqual(DIRTY);
+      expectVersion(3);
+      return view;
+    };
+    const expectNewer = () => {
+      expect(control(NAME).value).toBe(NEWER);
+      expect(enabled()).toEqual(CLEAN);
+      expectVersion(4);
+    };
+
+    it('[Hồi quy] sửa tiếp rồi lưu thì vẫn gửi base_version 3 và nhận 409', async () => {
+      const { writes } = await draftThenNewer();
+      typeText('Bước', 'Cột Bước Mới');
+      await save();
+      await waitForSafe(() => pageShows(CONFLICT_TEXT), 'Phải báo mẫu đã đổi');
+      expect(writes().map(({ body }) => body['base_version'])).toEqual([3]);
+    });
+
+    it('bấm "Bỏ thay đổi" thì hiện bản 4, sửa rồi lưu gửi base_version 4', async () => {
+      const { writes } = await draftThenNewer();
+      await press(pageButton, 'Bỏ thay đổi');
+      expectNewer();
+      typeText(NAME, DRAFT_NAME);
+      await save();
+      await waitForSafe(() => pageShows(SAVED), 'Lưu phải được');
+      expect(writes().map(({ body }) => body['base_version'])).toEqual([4]);
+    });
+
+    it('tự gõ lại về giá trị bản 3 thì chuyển sang bản 4, đổi chế độ gửi base_version 4', async () => {
+      const { writes } = await draftThenNewer();
+      typeText('Bước', 'Cột Bước Mới');
+      typeText(NAME, 'Mẫu thử');
+      expect(enabled()).toEqual(DIRTY);
+      typeText('Bước', 'Cột Bước');
+      expectNewer();
+      await openDialog(CHANGE_MODE, MODE_TITLE);
+      fireEvent.click(modeOption('OFF'));
+      await press(dialogButton, 'Lưu chế độ');
+      await waitForSafe(() => !isDialogOpen(), 'Đổi chế độ phải được');
+      expectBody(writes()[0], { base_version: 4, mode: 'OFF' }, 'Phải dùng phiên bản mới');
+    });
+
+    it('lưu lỗi 500 rồi bấm "Bỏ thay đổi" thì vẫn hiện bản 4 đã về trước lúc lưu', async () => {
+      const { state } = await draftThenNewer();
+      state.write = apiError(500, 'INTERNAL_ERROR');
+      await save();
+      await waitForSafe(() => pageShows('Máy chủ gặp sự cố.'), 'Phải báo lỗi');
+      expect(control(NAME).value).toBe(DRAFT_NAME);
+      await press(pageButton, 'Bỏ thay đổi');
+      expectNewer();
+    });
+
+    it('[Hồi quy] bản về trong lúc ghi thì không áp vào nháp, bỏ nháp vẫn về bản 3', async () => {
+      const { state, editElsewhere, refetch, reject } = await setupDetail();
+      typeText(NAME, DRAFT_NAME);
+      state.write = 'hold';
+      await save();
+      editElsewhere({ name: NEWER });
       await refetch();
-      expectSafe(!pageShows(DRAFT_NAME), 'Nháp phải mất');
-      expect(buttons('Thử lại')).toHaveLength(1);
-      expect(pageButton(SAVE)).toBeUndefined();
+      await reject('heldWrite', apiError(500, 'INTERNAL_ERROR'));
+      expect(control(NAME).value).toBe(DRAFT_NAME);
+      await press(pageButton, 'Bỏ thay đổi');
+      expect(control(NAME).value).toBe('Mẫu thử');
+      expectVersion(3);
+    });
+
+    it('GET nền không có bản mới: gõ dở mà nháp thoáng sạch thì ô đang gõ vẫn giữ tiêu điểm', async () => {
+      const { refetch } = await setupDetail();
+      const input = control(NAME);
+      input.focus();
+      typeText(NAME, DRAFT_NAME);
+      await refetch();
+      typeText(NAME, 'Mẫu thử');
+      expect(enabled()).toEqual(CLEAN);
+      expectSafe(
+        input.isConnected && document.activeElement === input,
+        'Ô đang gõ phải giữ tiêu điểm',
+      );
     });
   });
 
   describe('T07-07: phản hồi về muộn', () => {
     it('đổi thế hệ khi đang lưu thì không báo, không ghi cache', async () => {
-      const { state, release, session, gets } = await setupDetail();
+      const { state, release, session, gets, queryClient } = await setupDetail();
       typeText(NAME, DRAFT_NAME);
       state.write = 'hold';
       await save();
       session.bumpScopeGeneration();
+      const before = readCache(queryClient);
       await release('heldWrite');
       expectSafe(!pageShows(SAVED), 'Không được báo đã lưu');
-      expect(gets()).toHaveLength(1);
+      expectSafe(readCache(queryClient) === before, 'Cache phải giữ nguyên');
+      expect(gets().length).toBe(1);
     });
 
     it('rời trang rồi lệnh mới báo 404 thì không bị kéo về danh sách', async () => {
-      const { state, router } = await setupDetail();
+      const { state, router, reject } = await setupDetail();
       typeText(NAME, DRAFT_NAME);
       state.write = 'hold';
       await save();
       act(() => router().navigate('/tai-khoan'));
-      await act(async () => {
-        state.heldWrite.reject(apiError(404, 'NOT_FOUND'));
-        await Promise.resolve();
-      });
-      await settle();
+      await reject('heldWrite', apiError(404, 'NOT_FOUND'));
       expect(router().pathname).toBe('/tai-khoan');
     });
+
+    it.each(['thành công', '404'])(
+      'lệnh của mẫu A đang chờ, sang mẫu B rồi A trả %s: B không báo, không đổi nháp, không điều hướng',
+      async (outcome) => {
+        const other = makeTemplate({ id: 8, name: 'Mẫu B', sender: ['canh.bao.8@example.com'] });
+        const { state, router, release, reject, queryClient, writes } = await setupDetail({
+          templates: [makeTemplate(), other],
+        });
+        typeText(NAME, DRAFT_NAME);
+        state.write = 'hold';
+        await save();
+        act(() => router().navigate('/mau-email/8'));
+        await waitForSafe(
+          () => isFormShown() && control(NAME).value === 'Mẫu B',
+          'Phải mở được mẫu B',
+        );
+        typeText(NAME, 'Nháp của B');
+        const readB = () => queryClient.getQueryData(['emailTemplates', 'detail', 5, 8]);
+        const before = readB();
+        if (outcome === '404') {
+          await reject('heldWrite', apiError(404, 'NOT_FOUND'));
+        } else {
+          await release('heldWrite');
+        }
+        expect(router().pathname).toBe('/mau-email/8');
+        expectSafe(!pageShows(SAVED), 'Mẫu B không được báo đã lưu');
+        expect(control(NAME).value).toBe('Nháp của B');
+        expect(enabled()).toEqual(DIRTY);
+        // TanStack Query giữ nguyên tham chiếu khi tải lại ra cùng nội dung.
+        expectSafe(before !== undefined && readB() === before, 'Cache của B phải giữ nguyên');
+        expect(writes().length).toBe(1);
+      },
+    );
   });
 
   it('quy tắc nâng cao chỉ đọc, hiện đúng ba biểu thức dạng chữ', async () => {
     await setupDetail();
-    const panel = screen.getByTestId('email-template-advanced');
     for (const text of [
       '\\bMAUTHU\\b',
       '^(\\d{8})$',
       '(INC\\d+)',
       'Liên hệ quản trị hệ thống để đổi.',
     ]) {
-      expect(panel.textContent).toContain(text);
+      expectSafe(blockShows('email-template-advanced', text), 'Phải hiện đủ quy tắc nâng cao');
     }
-    expect(panel.querySelectorAll('input, textarea, button')).toHaveLength(0);
+    const controls = screen
+      .queryByTestId('email-template-advanced')
+      ?.querySelectorAll('input, textarea, button');
+    expect(controls?.length).toBe(0);
   });
 });

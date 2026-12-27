@@ -52,6 +52,8 @@ interface LoadedForm {
   base: EmailTemplateDto;
   /** Lần GET gần nhất đã xét. `null` sau khi ghi, để GET kế tiếp luôn dựng lại nháp. */
   seen: TemplateLoad | null;
+  /** Bản mới hơn `base` do GET nền trả về lúc đang có nháp. Nháp hết thay đổi thì chuyển sang bản này. */
+  newer: EmailTemplateDto | null;
 }
 
 type CommandModal = 'mode' | 'reprocess';
@@ -85,6 +87,8 @@ interface PageState {
   notice: Notice | null;
   /** Mẫu vừa bật lại từ `OFF`: gợi ý chạy lại thư nhận trong lúc tắt. */
   suggestsReprocess: boolean;
+  /** Máy chủ vừa báo mẫu đang hiện đã cũ (409, hoặc mẫu đã tắt): chờ GET kế tiếp xong mới gửi lại. */
+  needsFreshTemplate: boolean;
 }
 
 type PageStatus =
@@ -100,6 +104,7 @@ const loadedForm = (template: EmailTemplateDto, seen: TemplateLoad | null): Load
   draft: templateDraftFrom(template),
   base: template,
   seen,
+  newer: null,
 });
 
 const markSeen = (state: PageState, seen: TemplateLoad | null): PageState =>
@@ -112,7 +117,7 @@ function openModal(state: PageState, kind: CommandModal, template: EmailTemplate
     openSeq,
     modal:
       kind === 'mode'
-        ? { kind, openSeq, base: template, hasConflict: false, error: null }
+        ? { kind, openSeq, base: template, hasConflict: state.needsFreshTemplate, error: null }
         : { kind, openSeq, error: null },
   };
 }
@@ -175,6 +180,7 @@ function EmailTemplateDetail({ templateId }: { templateId: number }) {
     modal: null,
     notice: null,
     suggestsReprocess: false,
+    needsFreshTemplate: false,
   });
   /** Lệnh đang chạy từ lần dựng này của màn. */
   const [pending, setPending] = useState<Command | null>(null);
@@ -208,7 +214,11 @@ function EmailTemplateDetail({ templateId }: { templateId: number }) {
       modal: null,
       notice: null,
       suggestsReprocess: false,
+      needsFreshTemplate: false,
     };
+  }
+  if (state.needsFreshTemplate && latest.status === 'ready') {
+    state = { ...state, needsFreshTemplate: false };
   }
   const { data } = source;
   const load = readLoad(queryClient, templateKey);
@@ -222,10 +232,17 @@ function EmailTemplateDetail({ templateId }: { templateId: number }) {
       const current = statusOf(state);
       if (current === 'clean' && data !== state.form.base) {
         state = withForm(state, loadedForm(data, load));
-      } else if (current === 'clean' || current === 'dirty') {
+      } else if (current === 'clean') {
         state = markSeen(state, load);
+      } else if (current === 'dirty') {
+        const newer = data === state.form.base ? null : data;
+        state = { ...state, form: { ...state.form, seen: load, newer } };
       }
     }
+  }
+  // Nháp vừa hết thay đổi (bỏ, hoặc tự gõ lại như cũ) mà GET nền đã có bản mới hơn thì theo bản mới.
+  if (state.form !== null && state.form.newer !== null && statusOf(state) === 'clean') {
+    state = withForm(state, loadedForm(state.form.newer, state.form.seen));
   }
   if (state !== storedState) {
     setState(state);
@@ -372,6 +389,12 @@ function EmailTemplateDetail({ templateId }: { templateId: number }) {
   const reloadTemplate = () =>
     void queryClient.invalidateQueries({ queryKey: templateKey, exact: true });
 
+  /** Tải lại và khóa hai hộp lệnh tới khi có bản mới, kể cả khi đóng hộp rồi mở lại. */
+  const requireFreshTemplate = () => {
+    reloadTemplate();
+    setState((prev) => ({ ...prev, needsFreshTemplate: true }));
+  };
+
   const handleSave = (draftSeq: number) => {
     const { state: active, status: activeStatus } = activeRef.current;
     if (active.form === null || activeStatus !== 'dirty' || submittingRef.current) {
@@ -440,7 +463,7 @@ function EmailTemplateDetail({ templateId }: { templateId: number }) {
           })),
         onError: (error) => {
           if (isStaleVersionError(error)) {
-            reloadTemplate();
+            requireFreshTemplate();
             patchModal(openSeq, { hasConflict: true });
           } else {
             patchModal(openSeq, { error });
@@ -458,7 +481,8 @@ function EmailTemplateDetail({ templateId }: { templateId: number }) {
     );
 
   const handleReprocess = (openSeq: number, input: ReprocessEmailsInput) => {
-    if (activeRef.current.status !== 'clean' || submittingRef.current) {
+    const { state: active, status: activeStatus } = activeRef.current;
+    if (activeStatus !== 'clean' || active.needsFreshTemplate || submittingRef.current) {
       return;
     }
     patchModal(openSeq, { error: null });
@@ -476,7 +500,7 @@ function EmailTemplateDetail({ templateId }: { templateId: number }) {
           })),
         onError: (error) => {
           if (error instanceof ApiRequestError && error.code === 'EMAIL_TEMPLATE_OFF') {
-            reloadTemplate();
+            requireFreshTemplate();
           }
           patchModal(openSeq, { error });
         },
@@ -552,6 +576,8 @@ function EmailTemplateDetail({ templateId }: { templateId: number }) {
   }
 
   const { base } = form;
+  // Đang có nháp thì trang vẫn hiện bản gốc của nháp, nhưng chế độ thật có thể đã đổi.
+  const currentMode = (form.newer ?? base).mode;
   const { condition, fields } = base.definition;
   const dash = t('mailbox:emptyValue');
 
@@ -598,6 +624,7 @@ function EmailTemplateDetail({ templateId }: { templateId: number }) {
             isOff={base.mode === 'OFF'}
             isSubmitting={pending === 'reprocess'}
             submitDisabled={status !== 'clean'}
+            awaiting={state.needsFreshTemplate ? latest : null}
             error={modal.error}
             onEdit={() => patchModal(openSeq, { error: null })}
             onClose={close}
@@ -644,7 +671,7 @@ function EmailTemplateDetail({ templateId }: { templateId: number }) {
           {translateApiError(t, templateQuery.error)}
         </AdminAlert>
       ) : null}
-      {state.suggestsReprocess ? (
+      {state.suggestsReprocess && currentMode !== 'OFF' ? (
         <AdminAlert
           variant="warning"
           role="status"

@@ -302,6 +302,8 @@
       "confirm": "Confirm rerun",
       "edit": "Edit dates",
       "off": "This template is off, so emails cannot be rerun. Switch it to Trial run first.",
+      "checking": "Reloading the template to check its current mode...",
+      "checkFailed": "Could not reload the template, so its current mode is unknown. Select Reload to try again.",
       "queueUnavailable": "Could not send the work to the email processing service. Check that service, then try again."
     },
     "suggest": {

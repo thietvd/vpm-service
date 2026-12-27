@@ -302,6 +302,8 @@
       "confirm": "Xác nhận chạy lại",
       "edit": "Sửa khoảng ngày",
       "off": "Mẫu đang tắt nên không chạy lại thư được. Đổi mẫu sang chế độ Chạy thử trước.",
+      "checking": "Đang tải lại mẫu để biết chế độ hiện tại...",
+      "checkFailed": "Chưa tải lại được mẫu nên chưa biết mẫu đang bật hay tắt. Bấm Tải lại để thử lần nữa.",
       "queueUnavailable": "Chưa gửi được việc cho tiến trình xử lý thư. Kiểm tra tiến trình này rồi thử lại."
     },
     "suggest": {

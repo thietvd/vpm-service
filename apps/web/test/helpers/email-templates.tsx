@@ -335,9 +335,43 @@ export const errorOf = (input: HTMLElement) =>
     .map((id) => document.getElementById(id)?.textContent ?? '')
     .join(' ');
 
+const COLUMN_LABELS = [
+  'Mã máy',
+  'Tên máy',
+  'Mã sự cố',
+  'Liên hệ',
+  'Bước',
+  'Giờ lỗi',
+  'Mô tả lỗi',
+  'Tháp',
+  'Địa chỉ máy',
+];
+
+/**
+ * `true` khi mọi điều khiển của biểu mẫu đều mở, `false` khi tất cả đều khóa, `'lẫn lộn'` khi chỉ
+ * khóa một phần. Nút thêm lúc đủ 20 dòng và nút xóa của dòng duy nhất vốn luôn khóa.
+ */
+function formState(): boolean | 'lẫn lộn' {
+  const rows = Array.from({ length: senderCount() }, (_, index) => index + 1);
+  const add = buttons('Thêm người gửi');
+  const removes = rows.flatMap((row) => buttons(`Xóa địa chỉ người gửi ${row}`));
+  expectSafe(
+    rows.length > 0 && add.length === 1 && removes.length === rows.length,
+    'Phải có đủ nút thêm, xóa người gửi',
+  );
+  const usual = [
+    ...[NAME, ...COLUMN_LABELS, 'Chặn thư không đạt kiểm tra DMARC', HOURS].map(control),
+    ...rows.map(senderInput),
+    ...(rows.length < 20 ? add : []),
+    ...(rows.length > 1 ? removes : []),
+  ];
+  if (usual.every((item) => !item.disabled)) return true;
+  return [...usual, ...add, ...removes].every((item) => item.disabled) ? false : 'lẫn lộn';
+}
+
 /** Biểu mẫu và ba nút Lưu, Đổi chế độ, Chạy lại: cái nào đang dùng được. */
 export const enabled = () => ({
-  form: !control(NAME).disabled && !senderInput(1).disabled && !control(HOURS).disabled,
+  form: formState(),
   save: (pageButton(SAVE) ?? pageButton('Đang lưu...'))?.disabled === false,
   mode: pageButton(CHANGE_MODE)?.disabled === false,
   rerun: pageButton(RERUN)?.disabled === false,
@@ -380,6 +414,20 @@ export function expectBody(request: Captured | undefined, expected: unknown, mes
   );
 }
 
+/** Toàn bộ cache dạng chuỗi, để so trước và sau. Chỉ so trong `expectSafe`, vì có địa chỉ thư. */
+export const readCache = (queryClient: QueryClient): string =>
+  canonicalJson(
+    queryClient
+      .getQueryCache()
+      .getAll()
+      .map(({ queryKey, state }) => [
+        queryKey,
+        state.data,
+        state.dataUpdateCount,
+        state.isInvalidated,
+      ]),
+  );
+
 export type DetailOptions = Omit<TemplateMockOptions, 'handler'>;
 
 export async function setupDetail(options: DetailOptions = {}) {
@@ -399,6 +447,13 @@ export async function setupDetail(options: DetailOptions = {}) {
       await act(async () => {
         advanceClock();
         state[which].resolve();
+        await Promise.resolve();
+      });
+      await settle();
+    },
+    reject: async (which: 'heldGet' | 'heldWrite', error: Error) => {
+      await act(async () => {
+        state[which].reject(error);
         await Promise.resolve();
       });
       await settle();

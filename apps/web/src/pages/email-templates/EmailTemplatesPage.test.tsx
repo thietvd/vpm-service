@@ -49,9 +49,13 @@ describe('EmailTemplatesPage (EM-04)', () => {
       'GET /emails/templates',
     ]);
     const [name, customer, senders, mode, version, updatedAt] = cells(7);
-    expect([name, customer, mode, version]).toEqual(['Mẫu thử', 'Khách Hai Mươi', 'Chạy thử', '3']);
+    // Lệch cột thì ô nào cũng có thể là địa chỉ người gửi, nên không in ô nào.
+    expectSafe(
+      name === 'Mẫu thử' && customer === 'Khách Hai Mươi' && mode === 'Chạy thử' && version === '3',
+      'Phải hiện đúng tên, khách hàng, chế độ, phiên bản',
+    );
     expectSafe(senders === `${SENDER_ONE}, ${SENDER_TWO}`, 'Phải hiện đủ người gửi');
-    expect(updatedAt).toContain('20/12/2026');
+    expectSafe(updatedAt?.includes('20/12/2026') === true, 'Phải hiện ngày cập nhật');
 
     fireEvent.click(buttons('Xem chi tiết mẫu Mẫu thử')[0]!);
     await waitForSafe(isFormShown, 'Phải mở chi tiết mẫu');
@@ -67,13 +71,10 @@ describe('EmailTemplatesPage (EM-04)', () => {
     });
     renderTemplates('/mau-email');
     await waitForRow(1);
-    expect(modes.map((_, index) => cells(index + 1)[3])).toEqual([
-      'Tắt',
-      'Chạy thử',
-      'Hỗ trợ',
-      'Tự động',
-      'Không rõ',
-    ]);
+    const labels = ['Tắt', 'Chạy thử', 'Hỗ trợ', 'Tự động', 'Không rõ'];
+    expect(labels.map((label, index) => cells(index + 1)[3] === label)).toEqual(
+      labels.map(() => true),
+    );
   });
 
   it('chưa có mẫu thì hướng dẫn liên hệ quản trị hệ thống', async () => {

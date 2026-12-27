@@ -27,6 +27,7 @@ import {
   pageButton,
   pageShows,
   press,
+  readCache,
   RERUN,
   RERUN_TITLE,
   settle,
@@ -84,7 +85,7 @@ describe('EmailTemplateDetailPage: đổi chế độ (EM-04)', { timeout: 15_00
     await openDialog(button, title);
     await press(dialogButton, 'Hủy');
     await waitForSafe(() => !isDialogOpen(), 'Hộp phải đóng');
-    expect(writes()).toHaveLength(0);
+    expect(writes().length).toBe(0);
     expect(enabled()).toEqual(CLEAN);
   });
 
@@ -157,6 +158,46 @@ describe('EmailTemplateDetailPage: đổi chế độ (EM-04)', { timeout: 15_00
     expect(writes().map(({ body }) => body['base_version'])).toEqual([3, 4]);
   });
 
+  describe('T07-04: 409 khi đổi chế độ mà mẫu chưa tải lại được', () => {
+    const conflict = async (reload: 'hold' | Error) => {
+      const view = await openMode();
+      view.editElsewhere({ name: 'Tên mới' });
+      view.state.getAfterWrite = reload;
+      pickMode('OFF');
+      await press(dialogButton, SAVE_MODE);
+      await waitForSafe(() => dialogShows(CONFLICT_TEXT), 'Hộp phải báo mẫu đã đổi');
+      await settle();
+      expect(dialogButton(SAVE_MODE)!.disabled).toBe(true);
+      return view;
+    };
+
+    it('[Hồi quy] GET tải lại lỗi thì hộp vẫn khóa và có nút tải lại', async () => {
+      const { state } = await conflict(apiError(500, 'INTERNAL_ERROR'));
+      state.get = 'serve';
+      await press(dialogButton, 'Tải lại');
+      await press(dialogButton, 'Tải bản mới');
+      expectSafe(!dialogShows(CONFLICT_TEXT), 'Tải xong thì hết báo');
+      pickMode('OFF');
+      expect(dialogButton(SAVE_MODE)!.disabled).toBe(false);
+    });
+
+    it('đóng hộp rồi mở lại khi GET chưa về thì vẫn báo và khóa, tải được mới mở', async () => {
+      const { release, writes } = await conflict('hold');
+      await press(dialogButton, 'Hủy');
+      await waitForSafe(() => !isDialogOpen(), 'Hộp phải đóng');
+      await openDialog(CHANGE_MODE, MODE_TITLE);
+      expectSafe(dialogShows(CONFLICT_TEXT), 'Mở lại vẫn phải báo mẫu đã đổi');
+      expect(dialogButton('Tải bản mới')?.disabled).toBe(true);
+      expect(modeOption('OFF').disabled).toBe(true);
+      await release('heldGet');
+      await press(dialogButton, 'Tải bản mới');
+      pickMode('OFF');
+      await press(dialogButton, SAVE_MODE);
+      await waitForSafe(() => !isDialogOpen(), 'Lưu lại phải được');
+      expect(writes().map(({ body }) => body['base_version'])).toEqual([3, 4]);
+    });
+  });
+
   it.each([
     [422, 'EMAIL_MODE_NOT_AVAILABLE', 'Chế độ này chưa dùng được.'],
     [429, 'RATE_LIMITED', 'Bạn thao tác quá nhanh.'],
@@ -179,15 +220,17 @@ describe('EmailTemplateDetailPage: đổi chế độ (EM-04)', { timeout: 15_00
   });
 
   it('T07-07: đổi thế hệ khi đang đổi chế độ thì không báo gì', async () => {
-    const { state, session, release, gets } = await openMode();
+    const { state, session, release, gets, queryClient } = await openMode();
     state.write = 'hold';
     pickMode('OFF');
     await press(dialogButton, SAVE_MODE);
     expect(enabled()).toEqual(LOCKED);
     session.bumpScopeGeneration();
+    const before = readCache(queryClient);
     await release('heldWrite');
     expectSafe(!pageShows('Đã đổi sang chế độ'), 'Không được báo');
-    expect(gets()).toHaveLength(1);
+    expectSafe(readCache(queryClient) === before, 'Cache phải giữ nguyên');
+    expect(gets().length).toBe(1);
   });
 
   describe('gợi ý chạy lại thư', () => {
@@ -212,6 +255,18 @@ describe('EmailTemplateDetailPage: đổi chế độ (EM-04)', { timeout: 15_00
       act(() => router().navigate('/mau-email/7'));
       await waitForSafe(() => pageButton(CHANGE_MODE)?.disabled === false, 'Phải mở lại chi tiết');
       expectSafe(!pageShows(SUGGESTION), 'Gợi ý phải mất');
+    });
+
+    it.each([
+      ['chưa sửa gì', false],
+      ['đang có nháp', true],
+    ])('GET nền báo mẫu đã tắt lại thì hết gợi ý: %s', async (_name, hasDraft) => {
+      const { editElsewhere, refetch } = await turnOn();
+      if (hasDraft) typeText(NAME, DRAFT_NAME);
+      expectSafe(pageShows(SUGGESTION), 'Đang chạy thử thì còn gợi ý');
+      editElsewhere({ mode: 'OFF' });
+      await refetch();
+      expectSafe(!pageShows(SUGGESTION), 'Mẫu tắt thì không gợi ý chạy lại');
     });
 
     it('HO_TRO sang CHAY_THU thì không gợi ý', async () => {
@@ -242,7 +297,7 @@ describe('T07-06: có nháp chưa lưu thì hỏi trước (EM-04)', { timeout: 
     await press(dialogButton, 'Bỏ và tiếp tục');
     await waitForSafe(() => dialogTitle() === title, 'Phải mở hộp đã chọn');
     expect(control(NAME).value).toBe('Mẫu thử');
-    expect(writes()).toHaveLength(0);
+    expect(writes().length).toBe(0);
   });
 
   it('bỏ nháp khi GET nền đã có bản mới thì dùng bản mới', async () => {
@@ -269,7 +324,7 @@ describe('EmailTemplateDetailPage: chạy lại thư (EM-04)', { timeout: 15_000
     fillRange();
     await press(dialogButton, RERUN);
     await settle();
-    expect(writes()).toHaveLength(0);
+    expect(writes().length).toBe(0);
     expectSafe(
       dialogShows('từ 01/12/2026 đến 27/12/2026') && dialogShows('sẽ xếp thêm việc trùng'),
       'Bước xác nhận phải nêu khoảng ngày và việc trùng',
@@ -282,7 +337,7 @@ describe('EmailTemplateDetailPage: chạy lại thư (EM-04)', { timeout: 15_000
     ]);
     expectBody(writes()[0], RANGE, 'Thân POST phải đúng');
     expectSafe(pageShows('Đã xếp 4 thư vào hàng chờ xử lý.'), 'Phải báo số thư');
-    expect(gets()).toHaveLength(2);
+    expect(gets().length).toBe(2);
     expect(enabled()).toEqual(CLEAN);
   });
 
@@ -295,7 +350,7 @@ describe('EmailTemplateDetailPage: chạy lại thư (EM-04)', { timeout: 15_000
     fireEvent.click(dialogButton(CONFIRM)!);
     fireEvent.submit(dialogButton(CONFIRM)!.form!);
     await settle();
-    expect(writes()).toHaveLength(0);
+    expect(writes().length).toBe(0);
   });
 
   it('T07-11: bấm liền hai lần nút xác nhận thì đúng một POST, đang gửi thì khóa mọi nút', async () => {
@@ -308,7 +363,7 @@ describe('EmailTemplateDetailPage: chạy lại thư (EM-04)', { timeout: 15_000
       confirm.click();
     });
     await settle();
-    expect(writes()).toHaveLength(1);
+    expect(writes().length).toBe(1);
     expect(
       Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).every(
         (button) => button.disabled,
@@ -317,7 +372,7 @@ describe('EmailTemplateDetailPage: chạy lại thư (EM-04)', { timeout: 15_000
     expect(enabled()).toEqual(LOCKED);
     await release('heldWrite');
     await waitForSafe(() => !isDialogOpen(), 'Hộp phải đóng');
-    expect(writes()).toHaveLength(1);
+    expect(writes().length).toBe(1);
   });
 
   it('quay lại sửa khoảng ngày thì giữ ngày đã điền, không gửi', async () => {
@@ -325,8 +380,8 @@ describe('EmailTemplateDetailPage: chạy lại thư (EM-04)', { timeout: 15_000
     await reachConfirm();
     await press(dialogButton, 'Sửa khoảng ngày');
     expect([control('Từ ngày').value, control('Đến ngày').value]).toEqual([RANGE.from, RANGE.to]);
-    expect(document.activeElement).toBe(control('Từ ngày'));
-    expect(writes()).toHaveLength(0);
+    expectSafe(document.activeElement === control('Từ ngày'), 'Tiêu điểm phải về ô "từ ngày"');
+    expect(writes().length).toBe(0);
   });
 
   it.each([
@@ -338,7 +393,7 @@ describe('EmailTemplateDetailPage: chạy lại thư (EM-04)', { timeout: 15_000
     await press(dialogButton, RERUN);
     expect(describedBy('Đến ngày')).toContain(text);
     expect(describedBy('Từ ngày').trim()).toBe('');
-    expect(dialogButton(CONFIRM)).toBeUndefined();
+    expect(dialogButton(CONFIRM) === undefined).toBe(true);
   });
 
   it('0 thư thì báo không có thư nào', async () => {
@@ -376,16 +431,74 @@ describe('EmailTemplateDetailPage: chạy lại thư (EM-04)', { timeout: 15_000
       state.write = 'serve';
       await press(dialogButton, CONFIRM);
       await waitForSafe(() => !isDialogOpen(), 'Gửi lại phải được');
-      expect(writes()).toHaveLength(2);
+      expect(writes().length).toBe(2);
     });
 
-    it('EMAIL_TEMPLATE_OFF báo trong hộp và tải lại mẫu, thấy tắt thì khóa gửi', async () => {
-      const { editElsewhere, gets } = await fail(422, 'EMAIL_TEMPLATE_OFF');
-      editElsewhere({ mode: 'OFF' });
-      await press(dialogButton, CONFIRM);
-      await waitForSafe(() => dialogShows('Mẫu email đang tắt'), 'Hộp phải báo mẫu tắt');
-      await waitForSafe(() => dialogButton(CONFIRM)?.disabled === true, 'Phải khóa gửi');
-      expect(gets()).toHaveLength(2);
+    describe('EMAIL_TEMPLATE_OFF: chưa biết chế độ hiện hành thì chưa gửi lại được', () => {
+      const OFF_TEXT = 'Mẫu email đang tắt';
+      const failOff = async (reload: 'serve' | 'hold' | Error) => {
+        const view = await fail(422, 'EMAIL_TEMPLATE_OFF');
+        view.state.getAfterWrite = reload;
+        return view;
+      };
+      const send = async () => {
+        await press(dialogButton, CONFIRM);
+        await waitForSafe(() => dialogShows(OFF_TEXT), 'Hộp phải báo mẫu tắt');
+        await settle();
+      };
+      /** Bấm Enter trong hộp cũng không được lọt qua nút đang khóa. */
+      const expectBlocked = async (name: string, writes: () => unknown[]) => {
+        expectSafe(dialogButton(name)?.disabled === true, 'Phải khóa gửi');
+        fireEvent.submit(dialogButton(name)!.form!);
+        await settle();
+        expect(writes().length).toBe(1);
+      };
+
+      it('GET tải lại đang chờ thì khóa, giữ câu lỗi; trả CHAY_THU thì gửi lại được', async () => {
+        const { state, writes, gets, release } = await failOff('hold');
+        await send();
+        await expectBlocked(CONFIRM, writes);
+        expectSafe(dialogShows(OFF_TEXT), 'Phải giữ câu lỗi');
+        expect(gets().length).toBe(2);
+        await release('heldGet');
+        state.write = 'serve';
+        state.getAfterWrite = null;
+        await press(dialogButton, CONFIRM);
+        await waitForSafe(() => !isDialogOpen(), 'Gửi lại phải được');
+        expect(writes().length).toBe(2);
+      });
+
+      it('GET tải lại lỗi thì khóa, thử lại ngay trong hộp được', async () => {
+        const { state, writes } = await failOff(apiError(500, 'INTERNAL_ERROR'));
+        await send();
+        await expectBlocked(CONFIRM, writes);
+        state.get = 'serve';
+        await press(dialogButton, 'Tải lại');
+        await waitForSafe(() => dialogButton(CONFIRM)?.disabled === false, 'Tải được thì mở lại');
+        expect(dialogButton('Tải lại') === undefined).toBe(true);
+      });
+
+      it('GET tải lại trả OFF thì vẫn khóa và báo mẫu đang tắt', async () => {
+        const { editElsewhere, writes, gets } = await failOff('serve');
+        editElsewhere({ mode: 'OFF' });
+        await send();
+        await expectBlocked(CONFIRM, writes);
+        expectSafe(dialogShows(OFF_TEXT), 'Phải báo mẫu đang tắt');
+        expect(gets().length).toBe(2);
+      });
+
+      it('đóng hộp rồi mở lại khi GET chưa về cũng không gửi được', async () => {
+        const { writes, release } = await failOff('hold');
+        await send();
+        await press(dialogButton, 'Hủy');
+        await waitForSafe(() => !isDialogOpen(), 'Hộp phải đóng');
+        await openDialog(RERUN, RERUN_TITLE);
+        fillRange();
+        await expectBlocked(RERUN, writes);
+        expectSafe(dialogShows('Đang tải lại mẫu'), 'Phải nói vì sao đang khóa');
+        await release('heldGet');
+        await reachConfirm();
+      });
     });
 
     it('404 thì về danh sách', async () => {
@@ -396,12 +509,15 @@ describe('EmailTemplateDetailPage: chạy lại thư (EM-04)', { timeout: 15_000
   });
 
   it('T07-07: đổi thế hệ khi đang gửi thì không báo số thư', async () => {
-    const { state, session, release } = await openRerun();
+    const { state, session, release, gets, queryClient } = await openRerun();
     await reachConfirm();
     state.write = 'hold';
     await press(dialogButton, CONFIRM);
     session.bumpScopeGeneration();
+    const before = readCache(queryClient);
     await release('heldWrite');
     expectSafe(!pageShows('vào hàng chờ xử lý'), 'Không được báo');
+    expectSafe(readCache(queryClient) === before, 'Cache phải giữ nguyên');
+    expect(gets().length).toBe(1);
   });
 });
