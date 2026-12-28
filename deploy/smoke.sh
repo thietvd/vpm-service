@@ -80,6 +80,19 @@ lacks() {
   grep -qE -e "$1" "$2"
   [ $? -eq 1 ]
 }
+# absent <mã ca> <mô tả> <mẫu> <tệp>: như `lacks`, có dòng vi phạm thì in vài dòng.
+absent() {
+  local found
+  check "$1" "$2" lacks "$3" "$4"
+  if found=$(grep -m 5 -E -e "$3" "$4"); then printf '    có: %s\n' "$(show "$found")"; fi
+}
+# refuses <câu phải báo> <lệnh...>: lệnh hỏng, và hỏng đúng vì lý do đó.
+refuses() {
+  local message=$1
+  shift
+  "$@" >"$TMP/refused.log" 2>&1 && return 1
+  grep -qF -e "$message" "$TMP/refused.log"
+}
 # no_secret <tệp>: tệp có nội dung và không chứa bí mật.
 no_secret() {
   [ -s "$1" ] || return 1
@@ -108,11 +121,18 @@ fetch() {
 }
 site_up() { [ "$(fetch site "$@")" = 200 ]; }
 
-# header_of <tên> <header>: mọi giá trị của header, mỗi giá trị một dòng.
-header_of() { tr -d '\r' <"$TMP/$1.h" | sed -n "s/^$2: //Ip"; }
+# header_of <tên> <header>: mọi giá trị của header, mỗi giá trị một dòng. Chỉ lấy phản hồi cuối: gửi
+# thân lớn thì trước đó còn có phản hồi `100 Continue`.
+header_of() {
+  tr -d '\r' <"$TMP/$1.h" |
+    awk '/^HTTP\// { block = "" } { block = block $0 "\n" } END { printf "%s", block }' |
+    sed -n "s/^$2: //Ip"
+}
 
-sql() { "${COMPOSE[@]}" exec -T postgres psql -U vpm -d vpm -v ON_ERROR_STOP=1 -Atqc "$1"; }
-sql_admin() { "${COMPOSE[@]}" exec -T postgres psql -U postgres -d vpm -v ON_ERROR_STOP=1 -Atqc "$1"; }
+# sql_as <vai trò> <CSDL> <câu lệnh>
+sql_as() { "${COMPOSE[@]}" exec -T postgres psql -U "$1" -d "$2" -v ON_ERROR_STOP=1 -Atqc "$3"; }
+sql() { sql_as vpm vpm "$1"; }
+sql_admin() { sql_as postgres vpm "$1"; }
 
 # read_logs <tệp kết quả> [tham số của `compose logs`...]
 read_logs() {
@@ -181,21 +201,22 @@ for name in context server web server-base web-base; do
 done
 
 check T06-01 'danh sách tệp lúc dựng có Dockerfile' grep -qx Dockerfile "$TMP/context.txt"
-same T06-01 'lúc dựng không có .env, .git, reference, thư' '' \
-  "$(grep -E "$FORBIDDEN" "$TMP/context.txt" | head -5)"
+absent T06-01 'lúc dựng không có .env, .git, reference, thư' "$FORBIDDEN" "$TMP/context.txt"
 same T06-01 'lúc dựng chỉ có một tệp tài liệu là DESIGN.md' \
   docs/thiet-ke/giao-dien/DESIGN.md "$(grep '^docs/' "$TMP/context.txt" | head -5)"
 
+# Soát mọi đường dẫn, chỉ trừ những tệp vốn có trong ảnh nền đã ghim digest.
+list_added() { # <tên>
+  LC_ALL=C comm -23 "$TMP/$1.txt" "$TMP/$1-base.txt" >"$TMP/$1.added" && [ -s "$TMP/$1.added" ]
+}
 check_image() { # <tên> <ảnh> <tệp phải có...>
   local name=$1 image=$2 file
   shift 2
   for file in "$@"; do
     check T06-01 "ảnh $name có $file" grep -qx "$file" "$TMP/$name.txt"
   done
-  # Soát mọi đường dẫn, chỉ trừ những tệp vốn có trong ảnh nền đã ghim digest.
-  LC_ALL=C comm -23 "$TMP/$name.txt" "$TMP/$name-base.txt" >"$TMP/$name.added"
-  check T06-01 "tách được phần thêm vào ảnh nền: $name" test -s "$TMP/$name.added"
-  same T06-01 "ảnh $name không có tệp cấm" '' "$(grep -E "$FORBIDDEN" "$TMP/$name.added" | head -5)"
+  check T06-01 "tách được phần thêm vào ảnh nền: $name" list_added "$name"
+  absent T06-01 "ảnh $name không có tệp cấm" "$FORBIDDEN" "$TMP/$name.added"
   check T06-01 "đọc được lịch sử ảnh $name" \
     eval 'docker history --no-trunc --format "{{.CreatedBy}}" "$image" >"$TMP/$name.history"'
   check T06-01 "lịch sử ảnh $name không nhắc tệp cấm" lacks \
@@ -246,8 +267,8 @@ check_headers health '/api/v1/health'
 check_headers missing '404 của tệp tĩnh'
 same T06-04 'API trả 404 khi không có đường dẫn' 404 "$(fetch no-api "$BASE_URL/api/v1/khong-co")"
 check_headers no-api '404 của API'
-same T06-04 'chạy HTTP thì không có Strict-Transport-Security' '' \
-  "$(header_of index Strict-Transport-Security)"
+absent T06-04 'chạy HTTP thì không có Strict-Transport-Security' \
+  '^[Ss]trict-[Tt]ransport-[Ss]ecurity:' "$TMP/index.h"
 
 # Một container `web` riêng: gắn thêm một tệp tên cố định, và đứng trước một máy chủ giả đọc hết thân
 # yêu cầu. API thật tự từ chối thân lớn rất sớm, nên không cho biết giới hạn của Caddy có chạy không.
@@ -276,8 +297,8 @@ send_zeros() { # <tên> <số byte>
   head -c "$2" /dev/zero >"$TMP/body"
   fetch "$1" "$EXTRA_URL/api/v1/thu" -H 'Content-Type: application/octet-stream' --data-binary "@$TMP/body"
 }
-same T06-03 'thân 11 MB đi qua' 200 "$(send_zeros body-ok 11000000)"
-same T06-03 'thân 13 MB bị Caddy từ chối' 413 "$(send_zeros body-big 13000000)"
+same T06-03 'thân đúng 12 MB đi qua' 200 "$(send_zeros body-ok 12000000)"
+same T06-03 'thân hơn 12 MB một byte bị Caddy từ chối' 413 "$(send_zeros body-big 12000001)"
 check_headers body-big '413 của Caddy'
 check T06-03 'dọn được container web riêng' logged remove_extra
 
@@ -355,22 +376,23 @@ check_logs_have_no_secret 'trước khi dựng lại'
 # `xmin` đổi khi dòng bị ghi lại. CSDL tạo mới có thể trùng cả `xmin`, nên kèm mã riêng của cụm.
 MIGRATIONS="select count(*) || ' ' || md5((select system_identifier from pg_control_system()) || string_agg(id || hash || created_at || xmin::text, ',' order by id)) from drizzle.__drizzle_migrations"
 MARK=$RANDOM$RANDOM
-containers() { docker ps -aq --no-trunc --filter label=com.docker.compose.project=vpm-smoke | LC_ALL=C sort; }
+# count_containers <tệp>: ghi ID mọi container ra tệp, in số lượng. Docker lỗi thì không in gì.
+count_containers() {
+  docker ps -aq --no-trunc --filter label=com.docker.compose.project=vpm-smoke >"$1" && wc -l <"$1"
+}
 
 check T06-07 'ghi được dữ liệu mồi' \
   sql "create schema smoke; create table smoke.mark as select '$MARK' as value"
 BEFORE=$(sql_admin "$MIGRATIONS")
 same T06-07 'mọi migration đã chạy đúng một lần' \
   "$(grep -c '"idx"' apps/api/src/migrations/meta/_journal.json)" "${BEFORE%% *}"
-containers >"$TMP/ids.before"
-same T06-07 'trước khi dựng lại có đủ bốn container' 4 "$(grep -c . "$TMP/ids.before")"
+same T06-07 'trước khi dựng lại có đủ bốn container' 4 "$(count_containers "$TMP/ids.before")"
 check T06-07 'lệnh xóa container chạy xong' logged "${COMPOSE[@]}" down
-same T06-07 'không còn container nào' '' "$(containers)"
+same T06-07 'không còn container nào' 0 "$(count_containers "$TMP/ids.down")"
 UP_FROM=$(now)
 check T06-07 'dựng lại được sau khi xóa mọi container' logged "${UP[@]}"
-containers >"$TMP/ids.after"
 same T06-07 'cả bốn container đều mới' '4 0' \
-  "$(grep -c . "$TMP/ids.after") $(LC_ALL=C comm -12 "$TMP/ids.before" "$TMP/ids.after" | wc -l | xargs)"
+  "$(count_containers "$TMP/ids.after") $(grep -cxFf "$TMP/ids.before" "$TMP/ids.after")"
 check T06-07 'web nhận kết nối trở lại' wait_until 30 site_up "$BASE_URL/"
 check T06-07 'tiến trình nền chạy lại được' wait_until 60 worker_started "$UP_FROM"
 same T06-07 'dữ liệu còn sau khi dựng lại' "$MARK" "$(sql 'select value from smoke.mark' 2>/dev/null)"
@@ -384,38 +406,119 @@ DB_ENV=(env COMPOSE_PROJECT_NAME=vpm-smoke COMPOSE_FILE=deploy/compose.yaml
 BACKUPS=$TMP/sao-luu
 backup() { "${DB_ENV[@]}" bash deploy/db-backup.sh "$BACKUPS"; }
 restore() { "${DB_ENV[@]}" bash deploy/db-restore.sh "$1"; }
-fingerprint() { (cd "$BACKUPS" && ls -A && sha256sum -- *); }
+# Lần hỏng để lại tệp lỗi `loi-*`; mọi thứ khác trong thư mục phải nguyên.
+fingerprint() { (cd "$BACKUPS" && ls -A --ignore='loi-*' && sha256sum -- *.dump); }
 mark_value() { sql 'select value from smoke.mark'; }
 kept_databases() { sql_admin "select count(*) from pg_database where datname like 'vpm_truoc_%'"; }
 
+# Một tài khoản đang đăng nhập lúc sao lưu. API vừa dựng lại nên giới hạn đăng nhập đếm lại từ đầu.
+create_admin() {
+  "${COMPOSE[@]}" exec -T api node apps/api/dist/cli/create-admin.js \
+    --username smoke.phien --full-name 'Kiem phien' >"$TMP/admin.log" 2>&1
+}
+check T06-13 'tạo được tài khoản để giữ phiên' create_admin
+PASSWORD=$(sed -n 's/^Temporary password (shown once): //p' "$TMP/admin.log")
+if [ -n "$PASSWORD" ]; then
+  [ "${GITHUB_ACTIONS:-}" != true ] || echo "::add-mask::$PASSWORD"
+  echo "$PASSWORD" >>"$TMP/secrets"
+fi
+jq -n --arg password "$PASSWORD" '{username: "smoke.phien", password: $password}' >"$TMP/login.json"
+same T06-13 'đăng nhập được' 200 "$(fetch login "$BASE_URL/api/v1/auth/login" -c "$TMP/cookies" \
+  -H 'Content-Type: application/json' --data "@$TMP/login.json")"
+same T06-13 'phiên dùng được trước lúc sao lưu' 200 "$(fetch me "$BASE_URL/api/v1/me" -b "$TMP/cookies")"
+
 check T06-13 'dừng web, api, worker' logged "${COMPOSE[@]}" stop web api worker
+
+# Bản sao lưu luôn phục hồi hỏng: `a_dong` nạp trước `z_cho_phep` nên không qua được CHECK. PostgreSQL
+# báo lỗi kèm cả dòng dữ liệu; dòng đó không được ra màn hình hay nhật ký dịch vụ.
+FAKE_SECRET=bi-mat-gia-$RANDOM$RANDOM$RANDOM
+echo "$FAKE_SECRET" >>"$TMP/secrets"
+check T06-13 'tạo được dữ liệu không phục hồi được' sql "
+  create table smoke.z_cho_phep (value text);
+  insert into smoke.z_cho_phep values ('$FAKE_SECRET');
+  create function smoke.cho_phep(text) returns boolean language sql
+    as 'select exists (select from smoke.z_cho_phep where value = \$1)';
+  create table smoke.a_dong (value text check (smoke.cho_phep(value)));
+  insert into smoke.a_dong values ('$FAKE_SECRET')"
+check T06-13 'sao lưu được dữ liệu đó' logged backup
+BAD_DUMP=$(tail -n 1 "$TMP/cmd.log")
+check T06-13 'phục hồi hỏng thì báo lỗi' refuses 'phục hồi hỏng' restore "$BAD_DUMP"
+check T06-13 'lỗi phục hồi không in dữ liệu ra màn hình' no_secret "$TMP/refused.log"
+check T06-13 'đọc được nhật ký CSDL' read_logs "$TMP/postgres.log" postgres
+check T06-13 'nhật ký CSDL không có dữ liệu của dòng lỗi' no_secret "$TMP/postgres.log"
+# Tệp lỗi có dòng dữ liệu, chứng tỏ hai phép kiểm trên có thứ để bắt.
+check T06-13 'chi tiết nằm ở tệp lỗi' grep -qF "$FAKE_SECRET" "$BACKUPS"/loi-phuc-hoi.*
+same T06-13 'chỉ chủ tệp đọc được tệp lỗi' 600 "$(stat -c %a "$BACKUPS"/loi-phuc-hoi.*)"
+check T06-13 'dọn được dữ liệu đó' sql \
+  'drop table smoke.a_dong; drop function smoke.cho_phep(text); drop table smoke.z_cho_phep'
+rm -f "$BACKUPS"/loi-phuc-hoi.*
+
 check T06-13 'sao lưu được' logged backup
 DUMP=$(tail -n 1 "$TMP/cmd.log")
 same T06-13 'chỉ chủ tệp đọc được bản sao lưu' '700 600' \
   "$(stat -c %a "$BACKUPS") $(stat -c %a "$DUMP")"
+LOCKED_ID=$(sql "select min(id) from \"user\" where username <> 'smoke.phien'")
+check T06-13 'đổi dữ liệu và khóa một tài khoản sau lúc sao lưu' sql "
+  update smoke.mark set value = 'da-doi';
+  create table smoke.them (id int);
+  update \"user\" set locked = true where id = $LOCKED_ID"
+
+# Đồng hồ giả để tên của lần sao lưu này trùng với một tệp đã có.
+mkdir "$TMP/bin"
+printf '#!/bin/sh\necho 20260101-000000\n' >"$TMP/bin/date"
+chmod 755 "$TMP/bin/date"
+echo 'bản đã có' >"$BACKUPS/vpm-20260101-000000-${VPM_VERSION:-local}.dump"
 SAVED=$(fingerprint)
-check T06-13 'đổi dữ liệu sau lúc sao lưu' \
-  sql "update smoke.mark set value = 'da-doi'; create table smoke.them (id int)"
+check T06-13 'đọc được các bản đã có để so' test $? -eq 0
+backup_same_name() { PATH="$TMP/bin:$PATH" backup; }
+check T06-13 'trùng tên thì báo lỗi' refuses 'không đặt được tên' backup_same_name
+same T06-13 'trùng tên thì không ghi đè' "$SAVED" "$(fingerprint)"
+
+BUSY='đang có lần sao lưu hoặc phục hồi khác'
+exec 8<deploy/compose.yaml
+check T06-13 'giữ được khóa' flock -n 8
+check T06-13 'đang có lần khác chạy thì không sao lưu' refuses "$BUSY" backup
+check T06-13 'đang có lần khác chạy thì không phục hồi' refuses "$BUSY" restore "$DUMP"
+exec 8<&-
+same T06-13 'bị khóa thì các bản sao lưu vẫn nguyên' "$SAVED" "$(fingerprint)"
+same T06-13 'bị khóa thì CSDL vẫn nguyên' 'da-doi 0' "$(mark_value) $(kept_databases)"
 
 check T06-13 'dừng CSDL để sao lưu hỏng' logged "${COMPOSE[@]}" stop postgres
-check T06-13 'sao lưu hỏng thì báo lỗi' not quiet backup
+check T06-13 'sao lưu hỏng thì báo lỗi' refuses 'pg_dump hỏng' backup
 same T06-13 'sao lưu hỏng không đụng tới bản đã có' "$SAVED" "$(fingerprint)"
 
 head -c $(($(stat -c %s "$DUMP") / 2)) "$DUMP" >"$TMP/cut.dump"
-check T06-13 'từ chối tệp sao lưu bị cắt' not quiet restore "$TMP/cut.dump"
+check T06-13 'từ chối tệp sao lưu bị cắt' refuses 'CSDL đang dùng vẫn nguyên' restore "$TMP/cut.dump"
 same T06-13 'phục hồi hỏng thì CSDL đang dùng vẫn nguyên' 'da-doi 0' "$(mark_value) $(kept_databases)"
 
 check T06-13 'phục hồi được' logged restore "$DUMP"
+same T06-13 'in đúng id tài khoản khác với CSDL cũ' "id $LOCKED_ID: khóa" \
+  "$(sed -n 's/^  \(id .*\)/\1/p' "$TMP/cmd.log")"
+check T06-13 'phục hồi xong không để lại tệp lỗi' not quiet compgen -G "$BACKUPS/loi-phuc-hoi.*"
 same T06-13 'dữ liệu về đúng lúc sao lưu' "$MARK t" \
   "$(mark_value) $(sql "select to_regclass('smoke.them') is null")"
 same T06-13 'CSDL cũ được giữ lại' 1 "$(kept_databases)"
+OLD_DB=$(sql_admin "select datname from pg_database where datname like 'vpm_truoc_%'")
+check T06-13 'vai trò vpm không nối được vào CSDL giữ lại' \
+  refuses 'permission denied for database' sql_as vpm "$OLD_DB" 'select 1'
+check T06-13 'vai trò vpm không xóa được CSDL giữ lại' \
+  refuses 'must be owner of database' sql "drop database \"$OLD_DB\""
+same T06-13 'quản trị đọc được CSDL giữ lại' da-doi \
+  "$(sql_as postgres "$OLD_DB" 'select value from smoke.mark')"
+
 UP_FROM=$(now)
 check T06-13 'chạy lại mọi dịch vụ' logged "${UP[@]}"
 check T06-13 'web nhận kết nối trở lại' wait_until 30 site_up "$BASE_URL/"
 check T06-13 'tiến trình nền chạy lại được' wait_until 60 worker_started "$UP_FROM"
 same T06-13 'API khỏe sau khi phục hồi' 200 "$(fetch health "$BASE_URL/api/v1/health")"
-check T06-13 'từ chối phục hồi khi dịch vụ đang chạy' not quiet restore "$DUMP"
+same T06-13 'phiên có trước lúc sao lưu bị từ chối' 401 \
+  "$(fetch me "$BASE_URL/api/v1/me" -b "$TMP/cookies")"
+check T06-13 'từ chối phục hồi khi dịch vụ đang chạy' \
+  refuses 'phải dừng web, api, worker' restore "$DUMP"
 same T06-13 'lần bị từ chối không đổi gì' "$MARK 1" "$(mark_value) $(kept_databases)"
+check T06-13 'xóa được CSDL giữ lại bằng dropdb như lệnh đã in' \
+  logged "${COMPOSE[@]}" exec -T postgres dropdb -U postgres "$OLD_DB"
+same T06-13 'không còn CSDL giữ lại' 0 "$(kept_databases)"
 
 # --- T06-08: thiếu biến bắt buộc --------------------------------------------------------------------
 
