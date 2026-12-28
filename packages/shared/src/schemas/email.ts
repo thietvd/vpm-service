@@ -130,6 +130,8 @@ export interface EmailDetailDto extends EmailListItemDto {
   auth_result: { spf: string | null; dkim: string | null; dmarc: string | null } | null;
   has_attachment: boolean | null;
   has_source: boolean;
+  /** When the source was deleted at the end of its retention time. */
+  source_deleted_at: string | null;
   template: { id: number; name: string; version: number | null } | null;
   parsed: ParsedEmailV1 | null;
   manual: EmailManualEditDto | null;

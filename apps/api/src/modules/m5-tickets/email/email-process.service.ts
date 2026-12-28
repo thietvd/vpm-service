@@ -51,7 +51,10 @@ class BatchRefused extends Error {
   }
 }
 
-/** A stored mail that may be processed now. `eml_path` and the two ids never change once stored. */
+/**
+ * A stored mail that may be processed now. The two ids never change once stored. `eml_path` only
+ * changes to null, when the file is deleted at the end of its retention time.
+ */
 interface Target {
   mail: EmailMessageRow;
   emlPath: string;

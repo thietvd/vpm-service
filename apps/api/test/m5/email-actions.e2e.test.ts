@@ -22,6 +22,7 @@ import { EmailChainService } from '../../src/modules/m5-tickets/email/email-chai
 import { EmailIngestService } from '../../src/modules/m5-tickets/email/email-ingest.service.js';
 import { EmailProcessService } from '../../src/modules/m5-tickets/email/email-process.service.js';
 import { EmailQueryService } from '../../src/modules/m5-tickets/email/email-query.service.js';
+import { EmailRetentionService } from '../../src/modules/m5-tickets/email/email-retention.service.js';
 import { EmailTemplateService } from '../../src/modules/m5-tickets/email/email-template.service.js';
 import { emailMessages, type EmailMessageRow } from '../../src/modules/m5-tickets/email/schema.js';
 import {
@@ -996,6 +997,24 @@ describe('Handling a mail through the API (#246)', { timeout: 60_000 }, () => {
       store.failing = true;
       expect(answerOf(await reprocess(id))).toBe('503 EMAIL_PROCESS_FAILED reason=EML_READ_FAILED');
       expect(await resultOf(id)).toEqual(['HANG_DOI_TAY', NOT_FOUND_DEVICE, 'TAO_MOI', id]);
+    });
+
+    it('#275 T01-10: a mail whose file has expired has no source and cannot be processed', async () => {
+      const id = await addWaiting();
+      const at = '2029-01-10T02:00:00+07:00';
+      const purged = await mailModule.get(EmailRetentionService).purge(new Date(at));
+      expect(purged).toEqual({ deleted: 1, failed: 0 });
+      const before = await capture();
+
+      const res = await call(coord, 'get', String(id));
+      expect(answerOf(res)).toBe('200');
+      const mail = res.body as EmailDetailDto;
+      expect([mail.has_source, mail.source_deleted_at]).toEqual([false, at]);
+      expect(mail.allowed_actions).toEqual(['EDIT', 'IGNORE']);
+      expectSafe(mail.parsed !== null, 'what the machine read must stay');
+      expect(answerOf(await call(coord, 'get', `${id}/source`))).toBe('404 NOT_FOUND');
+      expect(answerOf(await reprocess(id))).toBe('422 EMAIL_STATE_NOT_ALLOWED');
+      await expectNothingWritten(before);
     });
 
     it('T03-12: the reason is not for someone who no longer sees the mail', async () => {
