@@ -323,7 +323,8 @@ export class EmailReviewService {
       tx,
       caller.actor,
       auditDiff('email_review', id, before && { ...contentOf(before) }, content, {
-        secretFields: ['note'],
+        // The hash is made from a phone number, among other values, and the log has more readers.
+        secretFields: ['reading_hash', 'note'],
       }),
     );
     return saved;

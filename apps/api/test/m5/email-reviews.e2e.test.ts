@@ -727,11 +727,10 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
       expect(await versionOf(id)).toBe(2);
     });
 
-    it('T04-12: the log hides the note and holds no contact', async () => {
+    it('T04-12: the log hides the note and the hash, and holds no contact', async () => {
       const id = await addMail();
       const start = await getMaxAuditId(db);
       expect(answerOf(await save(id, { wrong: ['contact'], note: REVIEW_NOTE }))).toBe('200');
-      const { item } = await find(id);
       const second = await save(id, { base: 1, note: OTHER_NOTE });
       expect(answerOf(second)).toBe('200');
       const rows = (await getAuditRowsAfter(db, start)).map((row) => [
@@ -754,7 +753,7 @@ describe('Reviewing what the machine read (#294)', { timeout: 60_000 }, () => {
       ];
       expectSafe(
         isDeepStrictEqual(rows, [
-          entry('reading_hash', null, item!.reading_hash),
+          entry('reading_hash', null, '***'),
           entry('correct', null, JSON.stringify(answers('contact'))),
           entry('note', null, '***'),
           entry('correct', JSON.stringify(answers('contact')), JSON.stringify(answers())),
