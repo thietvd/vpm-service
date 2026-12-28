@@ -4,7 +4,7 @@ import { and, asc, eq, gt, isNotNull, lt } from 'drizzle-orm';
 import { AppLogger } from '../../../common/mask-pii.js';
 import type { Db } from '../../../db/client.js';
 import { DB } from '../../../db/db.module.js';
-import { EML_STORE, type EmlStore } from '../../../storage/eml-store.js';
+import { EML_STORE, isEmlKeyOf, type EmlStore } from '../../../storage/eml-store.js';
 import { AuditService } from '../../m1-platform/core/audit.service.js';
 import { SettingsService } from '../../m1-platform/core/settings.service.js';
 import { postgresSqlState } from './email-template.service.js';
@@ -15,6 +15,12 @@ export const EMAIL_RETENTION_CRON = '0 2 * * *';
 export const RETENTION_BATCH = 200;
 
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
+
+interface ExpiredMail {
+  id: number;
+  gmail_message_id: string;
+  eml_path: string;
+}
 
 /** The same time `months` earlier on the calendar of `+07:00`, or on the last day of a shorter month. */
 function monthsBefore(now: Date, months: number): Date {
@@ -52,8 +58,16 @@ export class EmailRetentionService {
     let lastId = 0;
     for (;;) {
       const batch = await this.nextBatch(cutoff, lastId);
-      for (const { id, eml_path } of batch) {
+      for (const { id, gmail_message_id, eml_path } of batch) {
         lastId = id;
+        // A key of another mail, for example after a wrong restore of the database, may be in use.
+        if (!isEmlKeyOf(eml_path, gmail_message_id)) {
+          failed += 1;
+          this.logger.warn(
+            `Email file not deleted (email_message.id=${id}, code=EML_KEY_MISMATCH)`,
+          );
+          continue;
+        }
         try {
           if (await this.deleteFile(id, eml_path, now)) {
             deleted += 1;
@@ -88,12 +102,13 @@ export class EmailRetentionService {
     return { deleted, failed };
   }
 
-  private async nextBatch(
-    cutoff: Date,
-    afterId: number,
-  ): Promise<{ id: number; eml_path: string }[]> {
+  private async nextBatch(cutoff: Date, afterId: number): Promise<ExpiredMail[]> {
     const rows = await this.db
-      .select({ id: emailMessages.id, eml_path: emailMessages.eml_path })
+      .select({
+        id: emailMessages.id,
+        gmail_message_id: emailMessages.gmail_message_id,
+        eml_path: emailMessages.eml_path,
+      })
       .from(emailMessages)
       .where(
         and(
@@ -104,7 +119,7 @@ export class EmailRetentionService {
       )
       .orderBy(asc(emailMessages.id))
       .limit(RETENTION_BATCH);
-    return rows as { id: number; eml_path: string }[];
+    return rows as ExpiredMail[];
   }
 
   /**

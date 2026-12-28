@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { decryptBytes, encryptBytes, type DataKeyRing } from '../common/crypto.js';
 
 export const EML_STORE = Symbol('EML_STORE');
@@ -68,10 +68,23 @@ export class EncryptedEmlStore implements EmlStore {
   }
 }
 
-/** eml/<yyyy>/<MM>/<sha256 của sourceId>.bin, năm và tháng theo UTC. */
+/**
+ * eml/<yyyy>/<MM>/<sha256 của sourceId>-<32 ký tự hex ngẫu nhiên>.bin, năm và tháng theo UTC. Mỗi
+ * lần gọi ra một khóa khác, để hai lượt tải cùng một thư không ghi đè hay xóa tệp của nhau.
+ */
 export function emlKeyOf(sourceId: string, receivedAt: Date): string {
   const year = String(receivedAt.getUTCFullYear()).padStart(4, '0');
   const month = String(receivedAt.getUTCMonth() + 1).padStart(2, '0');
-  const digest = createHash('sha256').update(sourceId, 'utf8').digest('hex');
-  return `eml/${year}/${month}/${digest}.bin`;
+  return `eml/${year}/${month}/${digestOf(sourceId)}-${randomBytes(16).toString('hex')}.bin`;
+}
+
+const EML_KEY_RE = /^eml\/\d{4}\/(?:0[1-9]|1[0-2])\/([0-9a-f]{64})(?:-[0-9a-f]{32})?\.bin$/;
+
+/** Khóa là của đúng nguồn này. Khóa lưu theo mẫu cũ không có đuôi ngẫu nhiên. */
+export function isEmlKeyOf(key: string, sourceId: string): boolean {
+  return EML_KEY_RE.exec(key)?.[1] === digestOf(sourceId);
+}
+
+function digestOf(sourceId: string): string {
+  return createHash('sha256').update(sourceId, 'utf8').digest('hex');
 }

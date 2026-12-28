@@ -484,7 +484,8 @@ Cột kỹ thuật và chi tiết bổ sung cho đặc tả 6.6, cần cho lọc
 
 - `ticket_id` thêm ở GĐ3 cùng bảng `ticket`, vì cần khóa ngoại.
 - `gmail_message_id` giữ mã thư của nguồn. Nguồn khác Gmail thêm tiền tố: `file:<tên tệp>`; `imap:<uidvalidity>:<uid>` nếu dùng IMAP (đợt 2.3).
-- **Định danh không lưu được** (quá 2.600 byte với mã của nguồn, quá 998 byte với `Message-ID`, có ký tự NUL, không phải Unicode hợp lệ, hoặc bắt đầu bằng `sha256:`) thì lưu `sha256:<mã băm>`: khác nhau vẫn khác nhau. Ngày nhận không lưu được thì lấy giờ hệ thống nhận thư; khóa tệp vẫn giống nhau ở mọi lần quét.
+- **Định danh không lưu được** (quá 2.600 byte với mã của nguồn, quá 998 byte với `Message-ID`, có ký tự NUL, không phải Unicode hợp lệ, hoặc bắt đầu bằng `sha256:`) thì lưu `sha256:<mã băm>`: khác nhau vẫn khác nhau. Ngày nhận không lưu được thì lấy giờ hệ thống nhận thư.
+- **Khóa tệp:** `eml/<yyyy>/<MM>/<sha256 của gmail_message_id>-<32 ký tự hex ngẫu nhiên>.bin`, năm và tháng theo UTC. Mỗi lượt thu nhận sinh một khóa riêng, nên hai lượt cùng một thư không ghi đè hay xóa tệp của nhau. Thư lưu trước khi có quy ước này không có đuôi ngẫu nhiên, vẫn hợp lệ.
 - Ràng buộc: `version` từ 1. `manual_edit` và `manual_edited_at` cùng có hoặc cùng trống; có `manual_equipment_id` thì phải có `manual_edit`. `ignored_at` và `ignored_note` cùng có hoặc cùng trống; `ignored_at` có giá trị khi và chỉ khi `reason = TU_CHOI_THU_CONG`. `eml_deleted_at` có giá trị thì `eml_path` phải trống.
 - Chỉ mục thêm: `(received_at DESC, id DESC)`, `(manual_equipment_id)`, `(head_email_id)`.
 - **Trạm của thư không lưu trên thư.** Lấy trạm hiện tại của `equipment_id`, để máy chuyển trạm thì thư theo trạm mới.
@@ -543,11 +544,13 @@ interface ParsedEmailV1 {
 |---|---|---|
 | Đã có `gmail_message_id`, trạng thái khác `LOI` hoặc đã có `eml_path` | Không ghi gì | `DA_CO` |
 | Lọc nguồn ra `BO_QUA` | Ghi dòng thư từ header, không tải thân thư | `BO_QUA` |
-| Qua bộ lọc, hoặc không đạt DMARC; đã có thư khác cùng `customer_id` và `rfc_message_id`, đạt DMARC, đã lưu `.eml` (kể cả tệp đã xóa vì hết hạn lưu) và không phải `BO_QUA` | Không ghi gì, chỉ ghi log `email_message.id` của thư đã có. Thư này đang có dòng `LOI` chưa lưu được tệp thì xóa dòng đó. Đã tải và lưu tệp rồi mới thấy trùng (hai thư tới cùng lúc) thì xóa tệp vừa lưu, trừ khi đã có dòng thư dùng tệp đó | `TRUNG_RFC` |
+| Qua bộ lọc, hoặc không đạt DMARC; đã có thư khác cùng `customer_id` và `rfc_message_id`, đạt DMARC, đã lưu `.eml` (kể cả tệp đã xóa vì hết hạn lưu) và không phải `BO_QUA` | Không ghi gì, chỉ ghi log `email_message.id` của thư đã có. Thư này đang có dòng `LOI` chưa lưu được tệp thì xóa dòng đó | `TRUNG_RFC` |
 | Như trên, chưa có thư trùng | Tải, mã hóa, lưu `.eml`; rồi trong một giao dịch ghi dòng `MOI` và một việc `email.process`. Không tạo được việc thì hủy cả giao dịch, lần quét sau làm lại | `DA_LUU` |
 | Như trên, mẫu đang `OFF` | Lưu `.eml`, ghi dòng `MOI`, không tạo việc | `DA_LUU` |
 | Tải hoặc lưu `.eml` lỗi | Ghi dòng `LOI`, `last_error`, tăng `retry_count` | `LOI`; lần quét sau làm lại từ đầu |
 | Không đọc được header của thư (kiểm ngay sau dòng đầu) | Vẫn tải và lưu `.eml`, ghi `HANG_DOI_TAY`, `LOI_HE_THONG`, `last_error = EML_READ_FAILED`; không khách hàng, không mẫu, không tạo việc, không suy đoán người gửi. Tải hoặc lưu lỗi thì như dòng trên | `DA_LUU` |
+
+**Tệp của mỗi lượt thu nhận:** chỉ giữ tệp vừa lưu khi chính lượt đó ghi được dòng thư trỏ tới nó. Kết quả khác (`TRUNG_RFC`, `DA_CO`), hoặc lưu tệp báo lỗi, thì xóa tệp của mình; không bao giờ xóa tệp của lượt khác. Ghi dòng thư báo lỗi thì có thể đã ghi xong mà chỉ mất câu trả lời: lấy lại khóa khách hàng, tìm dòng thư dùng tệp đó, không có mới xóa; không kiểm được thì giữ tệp. Xóa không được chỉ ghi log mã, không đổi kết quả.
 
 **Xử lý** (`email.process`), chạy lại bao nhiêu lần cũng ra cùng kết quả:
 
@@ -602,6 +605,7 @@ Có công cụ **xử lý lại** theo khoảng ngày (§12.3) và bảng điề
 - **Xóa thư gốc hết hạn lưu:** tiến trình nền chạy lúc 02:00 (`+07:00`) mỗi ngày, hàng đợi `email.retention`.
   - Xóa tệp của mọi thư nhận trước mốc "bây giờ lùi `eml_retention_months` tháng" theo giờ `+07:00`, không xét trạng thái thư. Ngày không có ở tháng đích thì lấy ngày cuối tháng đó.
   - Xóa tệp trước, rồi mới để trống `eml_path` và ghi `eml_deleted_at`. Hỏng giữa chừng thì lần sau làm tiếp được, vì tệp không còn được coi là đã xóa. Dòng thư, `parsed` và các trường đã trích giữ nguyên.
+  - Chỉ xóa khi khóa tệp đúng là của thư đó (§12.1). Khóa lạ hoặc của thư khác thì không xóa gì, tính là lỗi, log mã `EML_KEY_MISMATCH`.
   - Thư không xóa được tệp thì bỏ qua để làm thư khác; cuối lượt báo lỗi `EMAIL_RETENTION_INCOMPLETE` để hàng đợi thử lại, tối đa 2 lần.
   - Lượt có xóa hoặc có lỗi thì ghi một dòng `audit_log` (`email_retention`): mốc thời gian, số thư đã xóa, số thư lỗi.
   - Giảm `eml_retention_months` thì lượt kế tiếp xóa ngay, không lấy lại được; màn Cấu hình có câu cảnh báo.

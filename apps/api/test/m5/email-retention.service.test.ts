@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -26,7 +26,7 @@ import {
   RETENTION_BATCH,
 } from '../../src/modules/m5-tickets/email/email-retention.service.js';
 import { emailMessages } from '../../src/modules/m5-tickets/email/schema.js';
-import { EncryptedEmlStore, type EmlStore } from '../../src/storage/eml-store.js';
+import { emlKeyOf, EncryptedEmlStore, type EmlStore } from '../../src/storage/eml-store.js';
 import { FileBlobStore } from '../../src/storage/file-blob.js';
 import { unexpectedLogLines } from '../helpers/email-log.js';
 import { createEmailModule, MemoryEmlStore, MemoryQueue } from '../helpers/email-pipeline.js';
@@ -39,7 +39,10 @@ const NOW = new Date('2028-12-26T10:00:00+07:00');
 const CUTOFF = '2026-12-26T10:00:00+07:00';
 const EXPIRED = new Date('2026-12-01T00:00:00Z');
 
-const keyOf = (name: string) => `eml/2026/12/${name}.bin`;
+const sourceIdOf = (name: string) => `file:${name}.eml`;
+/** The key as it was before each run had its own: mails stored that way must still expire. */
+const keyOf = (name: string) =>
+  `eml/2026/12/${createHash('sha256').update(sourceIdOf(name)).digest('hex')}.bin`;
 
 describe('EmailRetentionService', { timeout: 60_000 }, () => {
   let testDb: TestDb;
@@ -104,7 +107,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
       testDb.db
         .insert(emailMessages)
         .values({
-          gmail_message_id: `file:${name}.eml`,
+          gmail_message_id: sourceIdOf(name),
           sender: testSender('alerts'),
           subject: 'KPSC',
           received_at: EXPIRED,
@@ -156,10 +159,16 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     source: 'SYSTEM',
   });
 
-  const outcomeOf = (run: Promise<unknown>) =>
+  /** An error of the store or the database holds keys and addresses, so no matcher ever gets one. */
+  const failsWith = (run: Promise<unknown>, message: string) =>
     run.then(
-      (result) => result,
-      (err: unknown) => (err instanceof Error ? err.message : 'unknown'),
+      () => false,
+      (err: unknown) => err instanceof Error && err.message === message,
+    );
+  const expectIncomplete = async (run: Promise<unknown>) =>
+    expectSafe(
+      await failsWith(run, 'EMAIL_RETENTION_INCOMPLETE'),
+      'purge must fail with EMAIL_RETENTION_INCOMPLETE',
     );
 
   /** Files on the disk, encrypted, as without S3. */
@@ -228,7 +237,10 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
       );
       expect(after?.id).toBe(id);
       expectSafe(!existsSync(path.join(root, keyOf('m1'))), 'T01-03: the file must be gone');
-      expect(await outcomeOf(store.get(keyOf('m1')))).toBe('EML_STORE_GET_FAILED');
+      expectSafe(
+        await failsWith(store.get(keyOf('m1')), 'EML_STORE_GET_FAILED'),
+        'T01-03: reading the file must fail',
+      );
     });
   });
 
@@ -238,7 +250,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     await addMail('m3');
     memory.undeletable.add(keyOf('m2'));
 
-    expect(await outcomeOf(service.purge(NOW))).toBe('EMAIL_RETENTION_INCOMPLETE');
+    await expectIncomplete(service.purge(NOW));
     expect(await files()).toEqual([gone('m1'), kept('m2'), gone('m3')]);
     expectSafe(
       [...memory.stored.keys()].join() === keyOf('m2'),
@@ -269,7 +281,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
           FOR EACH ROW EXECUTE FUNCTION force_failure()
       `);
       try {
-        expect(await outcomeOf(service.purge(NOW))).toBe('EMAIL_RETENTION_INCOMPLETE');
+        await expectIncomplete(service.purge(NOW));
       } finally {
         await testDb.db.execute(sql`DROP TRIGGER force_failure ON email_message`);
       }
@@ -298,7 +310,7 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
       'insert the mails',
       testDb.db.insert(emailMessages).values(
         names.map((name) => ({
-          gmail_message_id: `file:${name}.eml`,
+          gmail_message_id: sourceIdOf(name),
           sender: testSender('alerts'),
           subject: 'KPSC',
           received_at: EXPIRED,
@@ -318,10 +330,9 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
         }
         return select(...args);
       });
-    const outcome = await outcomeOf(service.purge(NOW));
+    await expectIncomplete(service.purge(NOW));
     spy.mockRestore();
 
-    expect(outcome).toBe('EMAIL_RETENTION_INCOMPLETE');
     expect([reads, memory.deletes]).toEqual([5, 401]);
     expect(await files()).toEqual([
       ...names.slice(0, 200).map(kept),
@@ -361,6 +372,38 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
     expect(await service.purge(NOW)).toEqual({ deleted: 0, failed: 0 });
     expect(memory.deletes).toBe(EMAIL_STATES.length);
     expect(await newAudits()).toEqual([auditOf(EMAIL_STATES.length, 0)]);
+  });
+
+  it('deletes the file of a mail stored with a key of its run, and one with the older key', async () => {
+    await addMail('new', { eml_path: emlKeyOf(sourceIdOf('new'), EXPIRED) });
+    await addMail('old');
+    expect(await service.purge(NOW)).toEqual({ deleted: 2, failed: 0 });
+    expect(await files()).toEqual([gone('new'), gone('old')]);
+    expect(memory.stored.size).toBe(0);
+  });
+
+  it('never deletes a file whose key is not one of the mail', async () => {
+    await addMail('recent', { received_at: NOW });
+    const ids = [
+      await addMail('m1', { eml_path: keyOf('recent') }),
+      await addMail('m2', { eml_path: 'eml/2026/12/other.bin' }),
+      await addMail('m3', { eml_path: '../backup/database.bin' }),
+    ];
+    await addMail('m4');
+    const before = [...memory.stored.keys()].filter((key) => key !== keyOf('m4'));
+
+    await expectIncomplete(service.purge(NOW));
+    expect(await files()).toEqual([kept('recent'), kept('m1'), kept('m2'), kept('m3'), gone('m4')]);
+    expectSafe(
+      [...memory.stored.keys()].join() === before.join(),
+      'a file of another mail is gone',
+    );
+    expect(memory.deletes).toBe(1);
+    expect(await newAudits()).toEqual([auditOf(1, 3)]);
+    expectSafe(
+      ids.every((id) => logged.includes(`(email_message.id=${id}, code=EML_KEY_MISMATCH)`)),
+      'the log must hold the id and the code of each',
+    );
   });
 
   it('a row that no longer points at the deleted file is neither changed nor counted', async () => {

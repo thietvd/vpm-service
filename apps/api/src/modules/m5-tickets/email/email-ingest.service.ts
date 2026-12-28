@@ -127,23 +127,23 @@ function storableMessageId(value: string | null): string | null {
 }
 
 interface StorableMail extends SourceMail {
+  /** Of this run only: no other run, of this message or of another one, ever writes or deletes it. */
   emlKey: string;
 }
 
 /**
- * What the source says about the message, in a form that PostgreSQL accepts. Without this, the file
- * could be stored and its row could not, at every scan. A time that cannot be stored becomes now,
- * the time at which this system received the message.
+ * What the source says about the message, in a form that PostgreSQL accepts. Without this, no scan
+ * could ever write the row. A time that cannot be stored becomes now, the time at which this system
+ * received the message.
  */
 function storableSource(mail: SourceMail): StorableMail {
   const sourceId = storableId(mail.sourceId, MAX_SOURCE_ID_BYTES);
-  const receivedAt = storableDate(mail.receivedAt);
+  const receivedAt = storableDate(mail.receivedAt) ?? new Date();
   return {
     sourceId,
     threadId: mail.threadId === null ? null : storableId(mail.threadId, MAX_SOURCE_ID_BYTES),
-    receivedAt: receivedAt ?? new Date(),
-    // The same at every scan: a retry has to write over the file that the run before it left behind.
-    emlKey: emlKeyOf(sourceId, receivedAt ?? new Date(0)),
+    receivedAt,
+    emlKey: emlKeyOf(sourceId, receivedAt),
     headerBlock: mail.headerBlock,
     fetchRaw: () => mail.fetchRaw(),
   };
@@ -243,7 +243,7 @@ export class EmailIngestService {
     );
 
     // Everything read above may have changed during the download. Only this transaction decides.
-    const result = await this.db.transaction(async (tx): Promise<IngestResult> => {
+    const store = async (tx: Db): Promise<IngestResult> => {
       await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId]);
       const settled = await this.settleWithoutStoring(mail.sourceId, customerId, messageId, tx);
       if (settled) {
@@ -273,11 +273,17 @@ export class EmailIngestService {
         await this.jobs.enqueueEmail(tx, id);
       }
       return { outcome: 'DA_LUU', emailId: id };
-    });
-    if (result.outcome === 'TRUNG_RFC') {
-      await this.deleteUnusedFile(mail, result.emailId);
+    };
+    let result: IngestResult;
+    try {
+      result = await this.db.transaction(store);
+    } catch (err) {
+      await this.discardFileUnlessSaved(mail, customerId);
+      throw err;
     }
-    if (hasAttachment === null && ['DA_LUU', 'BO_QUA'].includes(result.outcome)) {
+    if (result.outcome === 'TRUNG_RFC' || result.outcome === 'DA_CO') {
+      await this.discardFile(mail, result.emailId);
+    } else if (hasAttachment === null) {
       this.logger.warn(
         `Email stored but not readable (email_message.id=${result.emailId}, code=EML_READ_FAILED)`,
       );
@@ -303,22 +309,33 @@ export class EmailIngestService {
     const download = await this.downloadAndStore(mail);
     const failed = 'error' in download;
     const code: EmailLastError = failed ? download.error : 'EML_READ_FAILED';
-    const id = await this.save(
-      this.db,
-      mail,
-      header,
-      null,
-      failed
-        ? { state: 'LOI', last_error: code }
-        : {
-            state: 'HANG_DOI_TAY',
-            reason: 'LOI_HE_THONG',
-            eml_path: mail.emlKey,
-            last_error: code,
-            processed_at: new Date(),
-          },
-    );
+    let id: number | null;
+    try {
+      id = await this.save(
+        this.db,
+        mail,
+        header,
+        null,
+        failed
+          ? { state: 'LOI', last_error: code }
+          : {
+              state: 'HANG_DOI_TAY',
+              reason: 'LOI_HE_THONG',
+              eml_path: mail.emlKey,
+              last_error: code,
+              processed_at: new Date(),
+            },
+      );
+    } catch (err) {
+      if (!failed) {
+        await this.discardFileUnlessSaved(mail, null);
+      }
+      throw err;
+    }
     if (id === null) {
+      if (!failed) {
+        await this.discardFile(mail);
+      }
       return this.alreadyDone(mail.sourceId, this.db);
     }
     const what = failed ? 'not stored' : 'stored but not readable';
@@ -424,31 +441,69 @@ export class EmailIngestService {
     try {
       await this.emlStore.put(mail.emlKey, raw);
     } catch {
+      // The store may have written the file all the same, for example when only its answer was lost.
+      await this.discardFile(mail);
       return { error: 'EML_STORE_FAILED' };
     }
     return { raw };
   }
 
   /**
-   * No row points at the file of a message that turned out to be a copy, so the deletion of expired
-   * files would never find it. A failure only leaves the file behind.
+   * Deletes the file of this run, which no row points at: the deletion of expired files would never
+   * find it. A failure only leaves the file behind. `storedId` is the message stored instead.
    */
-  private async deleteUnusedFile(mail: StorableMail, storedId: number): Promise<void> {
+  private async discardFile(mail: StorableMail, storedId?: number): Promise<void> {
     try {
-      // Another run of the same message may have stored it with this very file.
-      const [row] = await this.db
-        .select({ eml_path: emailMessages.eml_path })
-        .from(emailMessages)
-        .where(eq(emailMessages.gmail_message_id, mail.sourceId))
-        .limit(1);
-      if (row?.eml_path !== mail.emlKey) {
-        await this.emlStore.delete(mail.emlKey);
-      }
+      await this.emlStore.delete(mail.emlKey);
+    } catch {
+      const stored = storedId === undefined ? '' : `stored email_message.id=${storedId}, `;
+      this.logger.warn(`Unused email file not deleted (${stored}code=EML_DELETE_FAILED)`);
+    }
+  }
+
+  /**
+   * After an error of the write that names the file of this run. The error may have come after the
+   * commit, so the file goes only when no row has it. `customerId` is the customer whose lock that
+   * transaction took: once this one holds it, that transaction has ended.
+   */
+  private async discardFileUnlessSaved(
+    mail: StorableMail,
+    customerId: number | null,
+  ): Promise<void> {
+    let storedId: number | null;
+    try {
+      storedId =
+        customerId === null
+          ? await this.findByFile(mail, this.db)
+          : await this.db.transaction(async (tx) => {
+              await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId]);
+              return this.findByFile(mail, tx);
+            });
     } catch (err) {
       this.logger.warn(
-        `File of a duplicate email not deleted (stored email_message.id=${storedId}, code=EML_DELETE_FAILED, sqlstate=${loggableSqlState(err)})`,
+        `Email file kept (code=EML_CHECK_FAILED, sqlstate=${loggableSqlState(err)})`,
       );
+      return;
     }
+    if (storedId === null) {
+      await this.discardFile(mail);
+    } else {
+      this.logger.warn(`Email file kept (stored email_message.id=${storedId}, code=EML_IN_USE)`);
+    }
+  }
+
+  private async findByFile(mail: StorableMail, tx: Db): Promise<number | null> {
+    const [row] = await tx
+      .select({ id: emailMessages.id })
+      .from(emailMessages)
+      .where(
+        and(
+          eq(emailMessages.gmail_message_id, mail.sourceId),
+          eq(emailMessages.eml_path, mail.emlKey),
+        ),
+      )
+      .limit(1);
+    return row?.id ?? null;
   }
 
   /**
