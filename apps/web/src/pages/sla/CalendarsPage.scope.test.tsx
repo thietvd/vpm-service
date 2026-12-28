@@ -1,0 +1,511 @@
+import { MantineProvider } from '@mantine/core';
+import { ApiRequestError } from '@vpm/api-client';
+import type { MeDto, Permission, WorkCalendarDto } from '@vpm/shared';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { I18nextProvider } from 'react-i18next';
+import { MemoryRouter } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { expectSafe } from '../../../e2e/helpers-core';
+import { createDeferred } from '../../../test/helpers/deferred';
+import { mockMediaWidth, type MockMediaController } from '../../../test/helpers/media';
+import { createTestQueryClient } from '../../../test/helpers/query';
+import { waitForSafe } from '../../../test/helpers/safe-dom';
+import { createFakeSession, makeMe } from '../../../test/helpers/session';
+import { http } from '../../api/http';
+import i18n from '../../i18n';
+import { clearScopedWriteState } from '../../queries/scoped-write';
+import * as slaQueries from '../../queries/sla';
+import { vpmTheme } from '../../theme/theme';
+import { CalendarsPage } from './CalendarsPage';
+
+const ME_ID = 5;
+const NOW = '2026-12-24T10:00:00+07:00';
+const LIST_KEY = ['sla', 'listCalendars', ME_ID];
+
+/** Trạm mình là 7; 98 là trạm cấp trên, không có trong danh sách trạm được xem. */
+const OWN = '-:7';
+const PARENT = '-:98';
+const CUSTOMER = '22:-';
+const DEFAULT = '-:-';
+const AT_STATION: MeDto['stations'] = { all: false, ids: [7] };
+const ALL_STATIONS: MeDto['stations'] = { all: true, ids: [] };
+const NO_STATION: MeDto['stations'] = { all: false, ids: [] };
+
+function makeCalendar(overrides: Partial<WorkCalendarDto> = {}): WorkCalendarDto {
+  return {
+    id: 41,
+    customer_id: null,
+    station_id: 7,
+    weekday_start: '08:00',
+    weekday_end: '17:00',
+    saturday_start: '08:00',
+    saturday_end: '12:00',
+    sunday_start: null,
+    sunday_end: null,
+    timezone: '+07:00',
+    version: 3,
+    effective_from: '2026-12-01T08:00:00+07:00',
+    holidays: [],
+    can_edit: true,
+    created_at: '2026-12-01T08:00:00+07:00',
+    updated_at: '2026-12-01T08:00:00+07:00',
+    ...overrides,
+  };
+}
+
+/** Danh sách của người theo trạm 7: chỉ lịch của trạm mình được sửa. */
+const SCOPED_LIST = [
+  makeCalendar({ id: 1, station_id: null, can_edit: false }),
+  makeCalendar({ id: 2, station_id: null, customer_id: 22, can_edit: false }),
+  makeCalendar({ id: 3, station_id: 98, can_edit: false }),
+  makeCalendar(),
+];
+
+/**
+ * Máy chủ giả: GET trả `calendars`, lệnh ghi chỉ trả phản hồi dựng sẵn. Mỗi GET làm đồng hồ giả
+ * nhích 1 giây như các tệp kiểm khác của màn này.
+ */
+function startServer(initial: WorkCalendarDto[]) {
+  const server = {
+    calendars: initial,
+    gets: 0,
+    writes: [] as string[],
+    nextWrites: [] as Array<() => Promise<unknown>>,
+    nextGets: [] as Array<() => Promise<WorkCalendarDto[]>>,
+    stations: (): Promise<unknown> => Promise.resolve([{ id: 7, name: 'Trạm Bắc' }]),
+  };
+  vi.spyOn(http, 'request').mockImplementation((method, path) => {
+    if (path === '/sla/calendars' && method === 'GET') {
+      server.gets += 1;
+      vi.setSystemTime(Date.now() + 1000);
+      return server.nextGets.shift()?.() ?? Promise.resolve(server.calendars);
+    }
+    if (path.startsWith('/sla/')) {
+      server.writes.push(`${method} ${path}`);
+      return server.nextWrites.shift()!();
+    }
+    if (path === '/stations') {
+      return server.stations();
+    }
+    if (path === '/customers') {
+      return Promise.resolve({ items: [{ id: 22, name: 'Ngân hàng A' }], total: 1 });
+    }
+    if (path === '/customers/22') {
+      return Promise.resolve({ id: 22, name: 'Ngân hàng A' });
+    }
+    return Promise.resolve({ screen_code: 'SLA-02', columns_json: null, filters_json: null });
+  });
+  return server;
+}
+
+function renderPage(
+  stations: MeDto['stations'],
+  permissions: Permission[] = ['sla.manage', 'customer.view'],
+) {
+  const queryClient = createTestQueryClient();
+  const session = createFakeSession({
+    me: makeMe({ id: ME_ID, roles: ['CUSTOM_SLA'], permissions, stations }),
+    scopeGeneration: 1,
+  });
+  const Wrapper = session.createWrapper(queryClient);
+  render(
+    <MemoryRouter initialEntries={['/lich-lam-viec']}>
+      <I18nextProvider i18n={i18n}>
+        <MantineProvider env="test" theme={vpmTheme}>
+          <Wrapper>
+            <CalendarsPage />
+          </Wrapper>
+        </MantineProvider>
+      </I18nextProvider>
+    </MemoryRouter>,
+  );
+  return { queryClient };
+}
+
+const input = (testId: string) => screen.getByTestId<HTMLInputElement>(testId);
+const change = (testId: string, value: string) =>
+  fireEvent.change(input(testId), { target: { value } });
+const button = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name });
+const pageHas = (text: string) => document.body.textContent?.includes(text) === true;
+const alertHas = (text: string) =>
+  screen.queryAllByRole('alert').some((item) => item.textContent?.includes(text) === true);
+const createButton = () => screen.queryByTestId<HTMLButtonElement>('sla-calendar-create-btn');
+const rowOf = (key: string) => screen.getByTestId(`sla-calendar-row-${key}`);
+const switchTo = (lang: 'vi' | 'en') =>
+  act(async () => {
+    await i18n.changeLanguage(lang);
+  });
+
+/** Tên việc của từng nút trên một dòng, bỏ phần số thứ tự và phạm vi. */
+const actionsOf = (key: string) =>
+  within(rowOf(key))
+    .queryAllByRole('button')
+    .map((item) => item.getAttribute('aria-label')?.split(',')[0]);
+
+const EDIT_KINDS = ['hours', 'holidays'] as const;
+const KINDS = ['create', ...EDIT_KINDS] as const;
+type Kind = (typeof KINDS)[number];
+const WRITE_OF: Record<Kind, string> = {
+  create: 'POST /sla/calendars',
+  hours: 'PUT /sla/calendars/41',
+  holidays: 'PUT /sla/holidays',
+};
+
+async function openKind(kind: Kind) {
+  await screen.findByTestId(`sla-calendar-row-${OWN}`);
+  await waitForSafe(() => createButton()?.disabled === false, 'Màn phải mở khóa');
+  if (kind === 'create') {
+    fireEvent.click(createButton()!);
+  } else {
+    const name = kind === 'hours' ? /Sửa giờ làm/ : /Sửa ngày lễ/;
+    fireEvent.click(within(rowOf(OWN)).getByRole('button', { name }));
+  }
+  await screen.findByRole('dialog');
+}
+
+/** Nhập một nháp hợp lệ để nút Lưu gửi được. */
+async function fillDraft(kind: Kind) {
+  if (kind === 'holidays') {
+    fireEvent.click(await screen.findByTestId('sla-holiday-add'));
+    change('sla-holiday-date-1', '2027-01-01');
+    change('sla-holiday-name-1', 'Tết Dương lịch');
+    return;
+  }
+  if (kind === 'create') {
+    fireEvent.click(input('sla-calendar-scope-STATION'));
+    const station = screen.getByRole<HTMLInputElement>('combobox', { name: 'Trạm' });
+    await waitForSafe(() => !station.disabled, 'Ô trạm phải dùng được');
+    fireEvent.click(station);
+    fireEvent.click(await screen.findByRole('option', { name: 'Trạm Bắc' }));
+    change('sla-calendar-weekday_start', '08:00');
+    fireEvent.click(input('sla-calendar-saturday-off'));
+    fireEvent.click(input('sla-calendar-sunday-off'));
+  }
+  change('sla-calendar-weekday_end', '18:00');
+}
+
+const draftOf = (kind: Kind) =>
+  input(kind === 'holidays' ? 'sla-holiday-name-1' : 'sla-calendar-weekday_end').value;
+const DRAFT: Record<Kind, string> = { create: '18:00', hours: '18:00', holidays: 'Tết Dương lịch' };
+
+const lockedList = () => [makeCalendar({ can_edit: false })];
+const refusal = (status: number) =>
+  new ApiRequestError(status, status === 403 ? 'FORBIDDEN' : 'NOT_FOUND', 'raw refusal');
+
+describe('SLA-02 CalendarsPage: lịch theo phạm vi trạm (#298)', () => {
+  let media: MockMediaController;
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse(NOW) });
+    clearScopedWriteState();
+    media = mockMediaWidth(80);
+    Element.prototype.scrollIntoView = vi.fn();
+    await i18n.changeLanguage('vi');
+  });
+
+  afterEach(async () => {
+    cleanup();
+    media.restore();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    clearScopedWriteState();
+    await i18n.changeLanguage('vi');
+  });
+
+  describe('T09-05: phần chỉ xem', () => {
+    it.each(['Sửa giờ làm', 'Sửa ngày lễ'])(
+      'bảng: nút "%s" chỉ có ở lịch của trạm mình, dòng chỉ xem vẫn đủ ô',
+      async (action) => {
+        startServer(SCOPED_LIST);
+        renderPage(AT_STATION);
+        await screen.findByTestId(`sla-calendar-row-${OWN}`);
+        const owners = [DEFAULT, CUSTOMER, PARENT, OWN].filter((key) =>
+          actionsOf(key).includes(action),
+        );
+        expect(owners).toStrictEqual([OWN]);
+        const cells = [DEFAULT, CUSTOMER, PARENT, OWN].map(
+          (key) => rowOf(key).querySelectorAll('td').length,
+        );
+        const headers = screen.getAllByRole('columnheader').length;
+        expect(cells).toStrictEqual([headers, headers, headers, headers]);
+        expectSafe(
+          rowOf(PARENT).querySelector('td:last-child')?.childElementCount === 0,
+          'Ô thao tác của dòng chỉ xem phải rỗng',
+        );
+      },
+    );
+
+    it('thẻ điện thoại: dòng chỉ xem không còn nút lẫn vạch ngăn của phần nút', async () => {
+      media.setWidth(24);
+      startServer(SCOPED_LIST);
+      renderPage(AT_STATION);
+      await screen.findByTestId(`sla-calendar-row-${OWN}`);
+      const card = (key: string) => ({
+        buttons: actionsOf(key),
+        separators: within(rowOf(key)).queryAllByRole('separator').length,
+      });
+      for (const key of [DEFAULT, CUSTOMER, PARENT]) {
+        expect(card(key)).toStrictEqual({ buttons: [], separators: 1 });
+      }
+      expect(card(OWN)).toStrictEqual({
+        buttons: ['Sửa giờ làm', 'Sửa ngày lễ'],
+        separators: 2,
+      });
+    });
+
+    it('lịch trạm cha hiện "Trạm cấp trên" vi/en, lịch trạm mình hiện tên', async () => {
+      startServer(SCOPED_LIST);
+      renderPage(AT_STATION);
+      await screen.findByTestId(`sla-calendar-row-${PARENT}`);
+      const rowHas = (key: string, text: string) => rowOf(key).textContent?.includes(text) === true;
+      await waitForSafe(() => rowHas(OWN, 'Trạm Bắc'), 'Danh sách trạm phải tải xong');
+      expectSafe(rowHas(PARENT, 'Trạm cấp trên'), 'Phải hiện câu trạm cấp trên');
+      expectSafe(!pageHas('Trạm ngoài phạm vi được xem'), 'Không dùng câu dự phòng');
+      expectSafe(!rowHas(PARENT, '98'), 'Không được hiện id trạm');
+      await switchTo('en');
+      expectSafe(rowHas(PARENT, 'Parent station'), 'Câu trạm cấp trên phải có bản tiếng Anh');
+      expectSafe(!pageHas('Trạm cấp trên'), 'Tiếng Anh không còn câu tiếng Việt');
+    });
+
+    it('[Hồi quy] trạm đang tải hay lỗi thì lịch chỉ xem vẫn hiện câu tải tên', async () => {
+      const server = startServer(SCOPED_LIST);
+      const stations = createDeferred<unknown>();
+      server.stations = () => stations.promise;
+      renderPage(AT_STATION);
+      await screen.findByTestId(`sla-calendar-row-${PARENT}`);
+      const rowHas = (text: string) => rowOf(PARENT).textContent?.includes(text) === true;
+      expectSafe(rowHas('Đang tải tên…'), 'Đang tải thì phải hiện câu đang tải');
+      await act(async () => {
+        stations.reject(new ApiRequestError(500, 'INTERNAL_ERROR', 'raw stations'));
+        await stations.promise.catch(() => undefined);
+      });
+      await waitForSafe(() => rowHas('Chưa tải được tên'), 'Tải lỗi thì phải hiện câu lỗi');
+    });
+
+    it.each([
+      { who: 'theo trạm', stations: AT_STATION, scopes: ['CUSTOMER_STATION', 'STATION'] },
+      {
+        who: 'có tất cả trạm',
+        stations: ALL_STATIONS,
+        scopes: ['CUSTOMER_STATION', 'CUSTOMER', 'STATION'],
+      },
+    ])('hộp tạo của người $who có đúng các phạm vi $scopes', async ({ stations, scopes }) => {
+      startServer(SCOPED_LIST);
+      renderPage(stations);
+      await openKind('create');
+      const options = () =>
+        within(screen.getByTestId('sla-calendar-scope')).getAllByRole<HTMLInputElement>('radio');
+      expect(options().map((item) => item.value)).toStrictEqual(scopes);
+      expect(options().map((item) => item.disabled)).toStrictEqual(scopes.map(() => false));
+      expect(input('sla-calendar-scope-CUSTOMER_STATION').checked).toBe(true);
+    });
+
+    it('hộp tạo của người theo trạm thiếu customer.view: chọn sẵn Trạm, khóa Khách hàng tại trạm', async () => {
+      startServer(SCOPED_LIST);
+      renderPage(AT_STATION, ['sla.manage']);
+      await openKind('create');
+      expect(screen.queryByTestId('sla-calendar-scope-CUSTOMER')).toBeNull();
+      expect(input('sla-calendar-scope-CUSTOMER_STATION').disabled).toBe(true);
+      expect(input('sla-calendar-scope-STATION').checked).toBe(true);
+    });
+
+    it.each([
+      { who: 'không được gán trạm nào', stations: NO_STATION, shown: false },
+      { who: 'theo trạm', stations: AT_STATION, shown: true },
+      { who: 'có tất cả trạm, không có trạm gán riêng', stations: ALL_STATIONS, shown: true },
+    ])('nút Tạo lịch của người $who: $shown', async ({ stations, shown }) => {
+      startServer(SCOPED_LIST);
+      renderPage(stations);
+      await screen.findByTestId(`sla-calendar-row-${DEFAULT}`);
+      expect(createButton() !== null).toBe(shown);
+      // Các nút khác của màn vẫn còn.
+      expect(button('Cột hiển thị').disabled).toBe(false);
+      expect(actionsOf(OWN)).toStrictEqual(['Sửa giờ làm', 'Sửa ngày lễ']);
+    });
+  });
+
+  describe('T09-06: quyền sửa mất khi hộp đang mở, lệnh lưu bị từ chối', () => {
+    it.each(EDIT_KINDS)(
+      '%s: danh sách mới có can_edit sai thì khóa Lưu, báo vi/en, còn nháp, 0 PUT; đúng lại thì mở',
+      async (kind) => {
+        const server = startServer([makeCalendar()]);
+        const { queryClient } = renderPage(AT_STATION);
+        await openKind(kind);
+        await fillDraft(kind);
+        expect(button('Lưu').disabled).toBe(false);
+
+        server.calendars = lockedList();
+        await act(() => queryClient.refetchQueries({ queryKey: LIST_KEY }));
+        await waitForSafe(() => button('Lưu').disabled, 'Mất quyền sửa thì phải khóa Lưu');
+        expectSafe(alertHas('Chưa có bản mới nhất của lịch này'), 'Phải báo chưa có bản mới');
+        expect(draftOf(kind)).toBe(DRAFT[kind]);
+        fireEvent.click(button('Lưu'));
+        await switchTo('en');
+        expectSafe(alertHas('The latest version of this calendar'), 'Câu báo phải có bản en');
+        await switchTo('vi');
+        expect(server.gets).toBe(2);
+        expect(server.writes).toStrictEqual([]);
+
+        server.calendars = [makeCalendar()];
+        fireEvent.click(screen.getByTestId('sla-calendar-retry-base'));
+        await waitForSafe(() => !button('Lưu').disabled, 'Có quyền sửa lại thì phải mở Lưu');
+        expect(draftOf(kind)).toBe(DRAFT[kind]);
+      },
+    );
+
+    it.each(EDIT_KINDS)(
+      '%s: cache vừa có can_edit sai mà hộp chưa dựng lại thì bấm Lưu không gửi PUT',
+      async (kind) => {
+        const server = startServer([makeCalendar()]);
+        const { queryClient } = renderPage(AT_STATION);
+        await openKind(kind);
+        await fillDraft(kind);
+        const save = button('Lưu');
+        act(() => {
+          queryClient.setQueryData(LIST_KEY, lockedList());
+          expectSafe(!save.disabled, 'Hộp phải còn chưa dựng lại');
+          fireEvent.click(save);
+        });
+        await waitForSafe(() => button('Lưu').disabled, 'Dựng lại thì phải khóa Lưu');
+        expect(server.writes).toStrictEqual([]);
+        expect(draftOf(kind)).toBe(DRAFT[kind]);
+      },
+    );
+
+    it.each(EDIT_KINDS)(
+      '%s: tải bản mới sau 409 mà can_edit sai thì báo không còn bản ghi, giữ Lưu khóa, còn nháp',
+      async (kind) => {
+        const server = startServer([makeCalendar()]);
+        renderPage(AT_STATION);
+        await openKind(kind);
+        await fillDraft(kind);
+        server.nextWrites.push(() =>
+          Promise.reject(
+            new ApiRequestError(409, 'STALE_VERSION', 'raw stale', { current_version: 4 }),
+          ),
+        );
+        fireEvent.click(button('Lưu'));
+        const load = await screen.findByTestId('stale-load-latest');
+        server.calendars = lockedList();
+        fireEvent.click(load);
+        await waitForSafe(
+          () => pageHas('Không tìm thấy bản ghi này trong dữ liệu mới nhất.'),
+          'Phải báo không còn bản ghi',
+        );
+        expect(screen.queryByTestId('stale-merge')).toBeNull();
+        expect(button('Lưu').disabled).toBe(true);
+        expect(draftOf(kind)).toBe(DRAFT[kind]);
+        expect(server.gets).toBe(2);
+        expect(server.writes).toStrictEqual([WRITE_OF[kind]]);
+      },
+    );
+
+    const REFUSED = KINDS.flatMap((kind) => [403, 404].map((status) => ({ kind, status })));
+
+    it.each(REFUSED)(
+      '$kind: lưu nhận $status thì báo lỗi ngay, còn nháp, tải lại danh sách đúng một lần',
+      async ({ kind, status }) => {
+        const server = startServer([makeCalendar()]);
+        renderPage(AT_STATION);
+        await openKind(kind);
+        await fillDraft(kind);
+        const reload = createDeferred<WorkCalendarDto[]>();
+        server.nextGets.push(() => reload.promise);
+        server.nextWrites.push(() => Promise.reject(refusal(status)));
+        fireEvent.click(button('Lưu'));
+
+        const message = status === 403 ? 'Bạn không có quyền' : 'Không tìm thấy dữ liệu yêu cầu';
+        await waitForSafe(() => alertHas(message), 'Phải báo lỗi khi GET còn đang chờ');
+        expect(server.gets).toBe(2);
+        expect(draftOf(kind)).toBe(DRAFT[kind]);
+        expectSafe(!pageHas('raw refusal'), 'Không lộ lỗi thô');
+
+        await act(async () => {
+          reload.resolve(lockedList());
+          await reload.promise;
+        });
+        await waitForSafe(() => actionsOf(OWN).length === 0, 'Danh sách mới phải được dùng');
+        expect(draftOf(kind)).toBe(DRAFT[kind]);
+        expectSafe(alertHas(message), 'Câu lỗi phải còn sau khi tải lại');
+        // Tạo lịch chỉ cần danh sách mới; hai hộp sửa cần lịch còn được sửa.
+        expect(button('Lưu').disabled).toBe(kind !== 'create');
+        expect(server.gets).toBe(2);
+        expect(server.writes).toStrictEqual([WRITE_OF[kind]]);
+      },
+    );
+
+    it('lưu nhận 403 khi GET nền phát trước đó còn chờ: thay bằng GET mới, bản về muộn không được dùng', async () => {
+      const server = startServer([makeCalendar()]);
+      const { queryClient } = renderPage(AT_STATION);
+      await openKind('hours');
+      await fillDraft('hours');
+      const put = createDeferred<unknown>();
+      server.nextWrites.push(() => put.promise);
+      fireEvent.click(button('Lưu'));
+      await waitForSafe(() => server.writes.length === 1, 'PUT phải đang chờ');
+      const old = createDeferred<WorkCalendarDto[]>();
+      server.nextGets.push(() => old.promise);
+      act(() => {
+        void queryClient.refetchQueries({ queryKey: LIST_KEY });
+      });
+      await waitForSafe(() => server.gets === 2, 'GET nền phải đang chờ');
+      server.calendars = lockedList();
+      await act(async () => {
+        put.reject(refusal(403));
+        await put.promise.catch(() => undefined);
+      });
+      await waitForSafe(() => server.gets === 3, 'Phải phát GET mới thay GET nền');
+      await waitForSafe(() => actionsOf(OWN).length === 0, 'Phải dùng danh sách mới');
+      await act(async () => {
+        old.resolve([makeCalendar()]);
+        await old.promise;
+      });
+      expect(actionsOf(OWN)).toStrictEqual([]);
+      expect(server.gets).toBe(3);
+    });
+
+    it('đổi phạm vi trước khi 403 về thì không đánh dấu, không tải lại danh sách của phạm vi mới', async () => {
+      const server = startServer([makeCalendar()]);
+      let liveScope = 1;
+      const pending = createDeferred<{ status: 'error'; error: unknown }>();
+      const original = slaQueries.useCalendarMutations;
+      vi.spyOn(slaQueries, 'useCalendarMutations').mockImplementation(() => {
+        const real = original();
+        return {
+          ...real,
+          deps: { ...real.deps, getScopeGeneration: () => liveScope },
+          update: () => pending.promise,
+        };
+      });
+      const { queryClient } = renderPage(AT_STATION);
+      await openKind('hours');
+      await fillDraft('hours');
+      fireEvent.click(button('Lưu'));
+      liveScope = 2;
+      await act(async () => {
+        pending.resolve({ status: 'error', error: refusal(403) });
+        await pending.promise;
+      });
+      await waitForSafe(() => screen.queryByRole('dialog') === null, 'Đổi phạm vi phải đóng hộp');
+      expect(queryClient.getQueryState(LIST_KEY)?.isInvalidated).toBe(false);
+      expect(server.gets).toBe(1);
+    });
+
+    it.each(KINDS)('%s: lưu nhận 500 thì không tải lại, giữ nháp, Lưu vẫn mở', async (kind) => {
+      const server = startServer([makeCalendar()]);
+      const { queryClient } = renderPage(AT_STATION);
+      await openKind(kind);
+      await fillDraft(kind);
+      server.nextWrites.push(() =>
+        Promise.reject(new ApiRequestError(500, 'INTERNAL_ERROR', 'raw 500')),
+      );
+      fireEvent.click(button('Lưu'));
+      await waitForSafe(() => alertHas('Máy chủ gặp sự cố'), 'Phải hiện câu lỗi');
+      await waitForSafe(() => !button('Lưu').disabled, 'Lưu phải mở lại');
+      expect(draftOf(kind)).toBe(DRAFT[kind]);
+      expect(queryClient.getQueryState(LIST_KEY)?.isInvalidated).toBe(false);
+      expect(server.gets).toBe(1);
+      expect(server.writes).toStrictEqual([WRITE_OF[kind]]);
+    });
+  });
+});
