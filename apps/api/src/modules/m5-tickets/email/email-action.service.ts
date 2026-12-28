@@ -319,12 +319,14 @@ export class EmailActionService {
 
   /**
    * Checks the rights, takes the lock of the customer and returns the mail as it is under that lock,
-   * or 404. A mail without a customer has no such lock, so its own row is locked instead.
+   * or 404, then 409 when the caller names a version. A mail without a customer has no such lock, so
+   * its own row is locked instead.
    */
   private async lockVisible(
     id: number,
     caller: WriteCaller,
     tx: Db,
+    baseVersion?: number,
   ): Promise<{ mail: EmailMessageRow; scope: UserScope }> {
     const { callerScope } = await this.callerVerification.verifyWriterInTx(
       tx,
@@ -344,6 +346,9 @@ export class EmailActionService {
     // The mail, the station of its device and the scope may all have changed during the wait.
     const scope = await this.scopeService.forUser(caller.userId, tx);
     const mail = await this.emailQuery.requireVisible(id, scope, tx);
+    if (baseVersion !== undefined) {
+      assertBaseVersion('Email', baseVersion, mail.version);
+    }
     // The lock is of the wrong customer. Only a mail without a file (`LOI`) can move to another one,
     // and at the first read such a mail allowed no action anyway.
     if (mail.customer_id !== found.customer_id) {
@@ -358,8 +363,7 @@ export class EmailActionService {
     caller: WriteCaller,
     tx: Db,
   ): Promise<WaitingMail> {
-    const { mail, scope } = await this.lockVisible(id, caller, tx);
-    assertBaseVersion('Email', baseVersion, mail.version);
+    const { mail, scope } = await this.lockVisible(id, caller, tx, baseVersion);
     if (mail.state !== 'HANG_DOI_TAY') {
       throw stateNotAllowed();
     }
