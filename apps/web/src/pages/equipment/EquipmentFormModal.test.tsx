@@ -238,6 +238,7 @@ const describedBy = (label: string) =>
     .join(' ');
 const typeIn = (label: string, value: string) =>
   fireEvent.change(box(label), { target: { value } });
+/** Chỉ chờ ô hết khóa. Mantine đổi chữ trong ô ở lượt dựng sau, nên phải chờ riêng `value`. */
 const isOpen = (label: string) =>
   waitForSafe(() => !box(label).disabled, `Ô ${label} phải mở khi nguồn đã tải xong`);
 
@@ -281,9 +282,10 @@ describe('EquipmentFormModal', () => {
         await isOpen(label);
       }
       expect(FULL_SHOWN.length).toBe(25);
-      for (const [label, value] of FULL_SHOWN) {
-        expectSafe(box(label).value === value, 'Mỗi ô phải hiện đúng giá trị của máy');
-      }
+      await waitForSafe(
+        () => FULL_SHOWN.every(([label, value]) => box(label).value === value),
+        'Mỗi ô phải hiện đúng giá trị của máy',
+      );
     });
 
     it('13-M1: lưu không sửa gì thì gửi đúng bản gốc', () => {
@@ -496,7 +498,10 @@ describe('EquipmentFormModal', () => {
         fail = false;
         fireEvent.click(within(notice).getByRole('button', { name: 'Thử lại' }));
         await isOpen('Trạm');
-        expectSafe(box('Trạm').value === 'Trạm Cha', 'Thử lại xong phải còn trạm của máy');
+        await waitForSafe(
+          () => box('Trạm').value === 'Trạm Cha',
+          'Thử lại xong phải còn trạm của máy',
+        );
       },
     );
 
@@ -664,7 +669,10 @@ describe('EquipmentFormModal', () => {
       async (label, base, inactive, active) => {
         renderForm(editTarget({ ...FULL, ...base }));
         await isOpen(label);
-        expectSafe(box(label).value === inactive, 'Ô phải hiện mục đã ngừng kèm ghi chú');
+        await waitForSafe(
+          () => box(label).value === inactive,
+          'Ô phải hiện mục đã ngừng kèm ghi chú',
+        );
         expectExactIdSet(
           await optionsOf(label),
           [...active, inactive],
@@ -678,8 +686,8 @@ describe('EquipmentFormModal', () => {
         editTarget({ ...FULL, sla_level_id: 5, sla_level: { id: 5, name: 'Mức Năm' } }),
       );
       await isOpen('Mức SLA');
-      expectSafe(
-        box('Mức SLA').value === 'Mức Năm (đã ngừng dùng)',
+      await waitForSafe(
+        () => box('Mức SLA').value === 'Mức Năm (đã ngừng dùng)',
         'Ô phải hiện mức đang gắn kèm ghi chú',
       );
       expectSafe(
