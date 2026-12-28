@@ -216,6 +216,13 @@ test.describe('Real API E2E — EM-05 Giám sát thư', () => {
     const real = await readHealth(apiCall, session);
     expectSafe(real.templates.length > 0, 'Phải có ít nhất một mẫu');
     const page = await session.context.newPage();
+    // Số lớn, có cảnh báo vượt ngưỡng: trạng thái dài chữ nhất của màn.
+    const distinct = withDistinctNumbers(real);
+    await page.route(
+      (url) => url.pathname === '/api/v1/emails/health',
+      (route) => route.fulfill({ json: distinct }),
+    );
+    await page.setViewportSize({ width: 360, height: 740 });
     await withLiveServers(() => page.goto('/giam-sat-thu'));
     await setViewportAndWaitLayout(page, 360, 740);
 
@@ -224,12 +231,17 @@ test.describe('Real API E2E — EM-05 Giám sát thư', () => {
       'Mail monitoring',
       'Tiêu đề trang tiếng Anh',
     );
-    await expectText(valueOf(page, 'waiting'), String(real.queue.waiting), 'Ô thư chờ xử lý');
-    await expectText(valueOf(page, 'received'), String(real.last_24h.received), 'Ô thư nhận');
+    await expectText(valueOf(page, 'waiting'), String(distinct.queue.waiting), 'Ô thư chờ xử lý');
+    await expectText(valueOf(page, 'received'), String(distinct.last_24h.received), 'Ô thư nhận');
     await expectCount(
       page.locator('[data-testid^="email-health-template-"]'),
       real.templates.length,
       'Các mẫu',
+    );
+    await expectCount(
+      page.getByText('Over 5%', { exact: true }),
+      distinct.templates.filter(({ over_rate }) => over_rate).length,
+      'Nhãn vượt ngưỡng tiếng Anh',
     );
     await expectNoOverflowInPageAndDialogs(page);
     await touchTargetsSafely(page.getByRole('main'), 'Màn giám sát thư tiếng Anh');

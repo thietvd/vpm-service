@@ -380,11 +380,32 @@ const ACCOUNT_ONLY_VIEW: RoleView = {
   open: { 'AUTH-02': {} },
 };
 
-const CUSTOM_PERMISSIONS: readonly Permission[] = ['role.manage', 'customer.view', 'sla.manage'];
+const CUSTOM_PERMISSIONS: readonly Permission[] = [
+  'role.manage',
+  'customer.view',
+  'sla.manage',
+  'email_template.manage',
+];
 const CUSTOM_VIEW: RoleView = {
   menu: {
-    vi: ['Khách hàng', 'Người dùng', 'Mức SLA', 'Lịch làm việc', 'Tài khoản'],
-    en: ['Customers', 'Users', 'SLA levels', 'Work calendars', 'Account'],
+    vi: [
+      'Khách hàng',
+      'Người dùng',
+      'Mức SLA',
+      'Lịch làm việc',
+      'Mẫu email',
+      'Giám sát thư',
+      'Tài khoản',
+    ],
+    en: [
+      'Customers',
+      'Users',
+      'SLA levels',
+      'Work calendars',
+      'Email templates',
+      'Mail monitoring',
+      'Account',
+    ],
   },
   open: {
     'AUTH-02': {},
@@ -393,6 +414,9 @@ const CUSTOM_VIEW: RoleView = {
     'CU-02': CU02_WITHOUT_CONFIG,
     'SLA-01': {},
     'SLA-02': {},
+    'EM-04': {},
+    'EM-04 chi tiết': {},
+    'EM-05': {},
   },
 };
 
@@ -824,7 +848,9 @@ test.describe('GĐ1: quyền và phiên trên mọi màn', () => {
         '/thiet-bi/moi',
         '/hop-thu/0',
         '/hop-thu/2147483648',
+        '/hop-thu/moi',
         '/mau-email/0',
+        '/mau-email/2147483648',
         '/mau-email/moi',
       ]) {
         await withLiveServers(() => checkMessagePage(page, trace, path, NOT_FOUND[locale]));
