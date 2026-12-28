@@ -1,12 +1,22 @@
 import { PERMISSIONS, type MeDto, type Permission } from '@vpm/shared';
 import type { RouteObject } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SCREEN_ROUTES } from '../../e2e/real/screen-routes';
 import i18n from '../i18n';
 import { getNavItems } from '../layout/nav-items';
+import { buildAppRoutes } from '../router';
 import { accountRoutes } from './account';
 import { authRoutes } from './auth';
 import { managementRoutes, type ManagementRoute, type ManagementRouteAccess } from './management';
 import { canEnter, isKnownRoute } from './route-access';
+
+/** Đường đầy đủ của mọi route có `path` trong cây, kể cả route lồng nhau. */
+function pathsOf(routes: readonly RouteObject[], base = ''): string[] {
+  return routes.flatMap(({ path, children }) => {
+    const own = path === undefined || path.startsWith('/') ? (path ?? base) : `${base}/${path}`;
+    return [...(path === undefined ? [] : [own]), ...pathsOf(children ?? [], own)];
+  });
+}
 
 interface ExpectedScreen {
   code: string;
@@ -437,5 +447,19 @@ describe('15 màn GĐ1, hộp thư và mẫu email: route, quyền, menu', () =>
     expect(canEnter('/thiet-bi/1', onlyView, routes)).toBe(false);
     expect(canEnter('/thiet-bi/1', makeMe(['equipment.manage']), routes)).toBe(true);
     expect(canEnter('/thiet-bi/2', onlyView, routes)).toBe(true);
+  });
+
+  it('R12: đường dẫn bộ e2e phân quyền đi qua đúng bằng tập route cần đăng nhập', () => {
+    // Cả cây router, trừ trang đăng nhập, chuyển hướng ở `/` và trang không tìm thấy.
+    const notScreens = ['/dang-nhap', '/', '/*'];
+    const all = pathsOf(buildAppRoutes());
+    expect(all).toEqual(expect.arrayContaining(notScreens));
+    const real = all.filter((path) => !notScreens.includes(path));
+    const listed: readonly string[] = Object.values(SCREEN_ROUTES);
+    expect({
+      thiếu: real.filter((path) => !listed.includes(path)),
+      thừa: listed.filter((path) => !real.includes(path)),
+    }).toEqual({ thiếu: [], thừa: [] });
+    expect(listed.length, 'Hai màn không được chung đường dẫn').toBe(new Set(listed).size);
   });
 });

@@ -1,5 +1,12 @@
 import type { Browser, Locator, Page as PwPage, Request, Response } from '@playwright/test';
-import type { EquipmentListItemDto, MeDto, Page, Permission } from '@vpm/shared';
+import type {
+  EmailDetailDto,
+  EmailTemplateDto,
+  EquipmentListItemDto,
+  MeDto,
+  Page,
+  Permission,
+} from '@vpm/shared';
 import { expectExactIdSet, expectSafe } from '../helpers';
 import {
   createBranch,
@@ -20,7 +27,15 @@ import {
   signInOnOpenPage,
 } from './equipment.fixture';
 import { checkButton, readCountsViaApi } from './excel.fixture';
-import { expect, readJson, type RealSession, test, WEB_ORIGIN } from './fixture';
+import {
+  expect,
+  readJson,
+  type RealSession,
+  type SeedEmailsInput,
+  type SeedEmailsResult,
+  test,
+  WEB_ORIGIN,
+} from './fixture';
 import {
   type ApiTrace,
   expectMenu,
@@ -38,6 +53,8 @@ import {
   signOutFromHeader,
   traceApi,
 } from './gd1.fixture';
+import { MAIL } from './mailbox.fixture';
+import { SCREEN_ROUTES, type ScreenCode } from './screen-routes';
 import { calendarRow, listAuditForRecord, setLocaleViaApi } from './sla.fixture';
 import {
   type ApiCallFn,
@@ -65,6 +82,8 @@ import {
 type Locale = 'vi' | 'en';
 const NO_ACCESS = { vi: 'Không có quyền', en: 'Access denied' } as const;
 const NOT_FOUND = { vi: 'Không tìm thấy trang', en: 'Page not found' } as const;
+/** Terminal No. của thư `MAIL.dmarcFail` theo `expected.json`. */
+const MAIL_TERMINAL = '80900043';
 
 interface ScreenData {
   customerId: number;
@@ -72,11 +91,16 @@ interface ScreenData {
   branchId: number;
   equipmentId: number;
   serialNo: string;
+  emailId: number;
+  emailSubject: string;
+  templateId: number;
+  templateName: string;
 }
 
 interface ScreenContract {
-  code: string;
-  path: (d: ScreenData) => string;
+  code: ScreenCode;
+  /** Id thay vào `:id` của đường dẫn trong `SCREEN_ROUTES`. */
+  id?: (d: ScreenData) => number;
   tab: Record<Locale, string>;
   heading: Record<Locale, string> | ((d: ScreenData) => string);
   /** AD-03, AD-04 đang dùng cấp 2 (ghi ở #147), các màn khác cấp 1. */
@@ -92,10 +116,9 @@ interface ScreenContract {
 const ALWAYS: readonly string[] = ['/me', '/me/preferences'];
 const byTestId = (id: string) => (page: PwPage) => page.getByTestId(id);
 
-const SCREENS: readonly ScreenContract[] = [
-  {
-    code: 'AUTH-02',
-    path: () => '/tai-khoan',
+/** Kiểu `Record` ép mỗi mã trong `SCREEN_ROUTES` có đúng một hợp đồng. */
+const CONTRACTS: Record<ScreenCode, Omit<ScreenContract, 'code'>> = {
+  'AUTH-02': {
     tab: { vi: 'Tài khoản', en: 'Account' },
     heading: { vi: 'Tài khoản', en: 'Account' },
     ready: (page) =>
@@ -103,27 +126,21 @@ const SCREENS: readonly ScreenContract[] = [
     must: [],
     mayRead: [],
   },
-  {
-    code: 'AD-01',
-    path: () => '/nguoi-dung',
+  'AD-01': {
     tab: { vi: 'Người dùng', en: 'Users' },
     heading: { vi: 'Người dùng và vai trò', en: 'Users and roles' },
     ready: byTestId('users-total'),
     must: ['/users'],
     mayRead: ['/roles', '/stations', '/teams'],
   },
-  {
-    code: 'AD-02',
-    path: () => '/tram',
+  'AD-02': {
     tab: { vi: 'Trạm dịch vụ', en: 'Service stations' },
     heading: { vi: 'Trạm dịch vụ', en: 'Service stations' },
     ready: byTestId('stations-total'),
     must: ['/stations'],
     mayRead: [],
   },
-  {
-    code: 'AD-03',
-    path: () => '/danh-muc',
+  'AD-03': {
     tab: { vi: 'Danh mục', en: 'Catalogs' },
     heading: { vi: 'Danh mục hệ thống', en: 'System catalogs' },
     headingLevel: 2,
@@ -131,9 +148,7 @@ const SCREENS: readonly ScreenContract[] = [
     must: ['/catalog/*'],
     mayRead: [],
   },
-  {
-    code: 'AD-04',
-    path: () => '/cau-hinh',
+  'AD-04': {
     tab: { vi: 'Cấu hình hệ thống', en: 'System settings' },
     heading: { vi: 'Cấu hình hệ thống', en: 'System settings' },
     headingLevel: 2,
@@ -141,36 +156,29 @@ const SCREENS: readonly ScreenContract[] = [
     must: ['/settings'],
     mayRead: [],
   },
-  {
-    code: 'AD-05',
-    path: () => '/nhat-ky',
+  'AD-05': {
     tab: { vi: 'Nhật ký thao tác', en: 'Audit log' },
     heading: { vi: 'Nhật ký thao tác', en: 'Audit log' },
     ready: byTestId('audit-table-total'),
     must: ['/audit'],
     mayRead: [],
   },
-  {
-    code: 'AD-06',
-    path: () => '/nhom-ktv',
+  'AD-06': {
     tab: { vi: 'Nhóm KTV', en: 'Technician teams' },
     heading: { vi: 'Nhóm KTV', en: 'Technician teams' },
     ready: byTestId('teams-total'),
     must: ['/teams'],
     mayRead: ['/stations'],
   },
-  {
-    code: 'CU-01',
-    path: () => '/khach-hang',
+  'CU-01': {
     tab: { vi: 'Khách hàng', en: 'Customers' },
     heading: { vi: 'Khách hàng', en: 'Customers' },
     ready: (page, d) => page.getByTestId(`customer-row-${d.customerId}`),
     must: ['/customers'],
     mayRead: [],
   },
-  {
-    code: 'CU-02',
-    path: (d) => `/khach-hang/${d.customerId}`,
+  'CU-02': {
+    id: (d) => d.customerId,
     tab: { vi: 'Chi tiết khách hàng', en: 'Customer detail' },
     heading: (d) => d.customerName,
     ready: (page, d) => page.getByTestId(`branch-row-${d.branchId}`),
@@ -182,18 +190,15 @@ const SCREENS: readonly ScreenContract[] = [
     ],
     mayRead: ['/catalog/*'],
   },
-  {
-    code: 'EQ-01',
-    path: () => '/thiet-bi',
+  'EQ-01': {
     tab: { vi: 'Thiết bị', en: 'Equipment' },
     heading: { vi: 'Thiết bị', en: 'Equipment' },
     ready: (page, d) => page.getByTestId(`equipment-row-${d.equipmentId}`),
     must: ['/equipment'],
     mayRead: ['/catalog/*', '/stations', '/customers', '/sla/levels'],
   },
-  {
-    code: 'EQ-02',
-    path: (d) => `/thiet-bi/${d.equipmentId}`,
+  'EQ-02': {
+    id: (d) => d.equipmentId,
     tab: { vi: 'Chi tiết thiết bị', en: 'Equipment detail' },
     heading: (d) => d.serialNo,
     ready: byTestId('equipment-basic'),
@@ -205,41 +210,88 @@ const SCREENS: readonly ScreenContract[] = [
     ],
     mayRead: ['/catalog/*'],
   },
-  {
-    code: 'EQ-03',
-    path: () => '/thiet-bi/nhap',
+  'EQ-03': {
     tab: { vi: 'Nhập thiết bị', en: 'Import equipment' },
     heading: { vi: 'Nhập thiết bị', en: 'Import equipment' },
     ready: checkButton,
     must: [],
     mayRead: [],
   },
-  {
-    code: 'SLA-01',
-    path: () => '/sla',
+  'SLA-01': {
     tab: { vi: 'Mức SLA', en: 'SLA levels' },
     heading: { vi: 'Mức SLA và cấu hình khách hàng', en: 'SLA levels and customer config' },
     ready: byTestId('sla-levels-count'),
     must: ['/sla/levels'],
     mayRead: ['/customers'],
   },
-  {
-    code: 'SLA-02',
-    path: () => '/lich-lam-viec',
+  'SLA-02': {
     tab: { vi: 'Lịch làm việc', en: 'Work calendars' },
     heading: { vi: 'Lịch làm việc và ngày lễ', en: 'Work calendars and holidays' },
     ready: (page) => calendarRow(page, { customer_id: null, station_id: null }),
     must: ['/sla/calendars'],
     mayRead: ['/stations'],
   },
-];
+  'EM-01': {
+    tab: { vi: 'Hộp thư', en: 'Mailbox' },
+    heading: { vi: 'Hộp thư', en: 'Mailbox' },
+    ready: (page, d) => page.getByTestId(`email-row-${d.emailId}`),
+    must: ['/emails'],
+    mayRead: [],
+  },
+  'EM-01 chi tiết': {
+    id: (d) => d.emailId,
+    tab: { vi: 'Chi tiết thư', en: 'Email detail' },
+    heading: (d) => d.emailSubject,
+    ready: byTestId('email-header'),
+    // Thư gốc (`/emails/:id/source`) chỉ được tải khi bấm xem, nên không có ở đây.
+    must: ['/emails/:id'],
+    mayRead: [],
+  },
+  'EM-02': {
+    tab: { vi: 'Hàng đợi thư', en: 'Mail queue' },
+    heading: { vi: 'Hàng đợi thư', en: 'Mail queue' },
+    ready: (page, d) => page.getByTestId(`email-row-${d.emailId}`),
+    must: ['/emails/queue'],
+    mayRead: [],
+  },
+  'EM-04': {
+    tab: { vi: 'Mẫu email', en: 'Email templates' },
+    heading: { vi: 'Mẫu email', en: 'Email templates' },
+    ready: (page, d) => page.getByTestId(`email-template-row-${d.templateId}`),
+    must: ['/emails/templates'],
+    mayRead: [],
+  },
+  'EM-04 chi tiết': {
+    id: (d) => d.templateId,
+    tab: { vi: 'Chi tiết mẫu email', en: 'Email template detail' },
+    heading: (d) => d.templateName,
+    ready: byTestId('email-template-header'),
+    must: ['/emails/templates/:id'],
+    mayRead: [],
+  },
+  'EM-05': {
+    tab: { vi: 'Giám sát thư', en: 'Mail monitoring' },
+    heading: { vi: 'Giám sát thư', en: 'Mail monitoring' },
+    ready: byTestId('email-health-waiting-value'),
+    must: ['/emails/health'],
+    mayRead: [],
+  },
+};
+
+const SCREENS: readonly ScreenContract[] = (Object.keys(SCREEN_ROUTES) as ScreenCode[]).map(
+  (code) => ({ code, ...CONTRACTS[code] }),
+);
+
+/** Đường cụ thể để mở màn, `:id` thay bằng id của bản ghi đã gieo. */
+const pathOf = ({ code, id }: ScreenContract, d: ScreenData): string =>
+  id === undefined ? SCREEN_ROUTES[code] : SCREEN_ROUTES[code].replace(':id', String(id(d)));
 
 type Override = Partial<Pick<ScreenContract, 'must' | 'mayRead' | 'ready'>>;
 
 interface RoleView {
   menu: Record<Locale, readonly string[]>;
   /** Màn mở được. `{}`: đúng bảng chung. Có khóa thì khóa đó thay bảng chung. */
-  open: Readonly<Record<string, Override>>;
+  open: Readonly<Partial<Record<ScreenCode, Override>>>;
 }
 
 const CU02_WITHOUT_CONFIG: Override = {
@@ -317,6 +369,9 @@ const COORD_VIEW: RoleView = {
     'CU-02': CU02_WITHOUT_CONFIG,
     'EQ-01': { mayRead: ['/catalog/*', '/stations', '/customers'] },
     'EQ-02': {},
+    'EM-01': {},
+    'EM-01 chi tiết': {},
+    'EM-02': {},
   },
 };
 
@@ -325,11 +380,32 @@ const ACCOUNT_ONLY_VIEW: RoleView = {
   open: { 'AUTH-02': {} },
 };
 
-const CUSTOM_PERMISSIONS: readonly Permission[] = ['role.manage', 'customer.view', 'sla.manage'];
+const CUSTOM_PERMISSIONS: readonly Permission[] = [
+  'role.manage',
+  'customer.view',
+  'sla.manage',
+  'email_template.manage',
+];
 const CUSTOM_VIEW: RoleView = {
   menu: {
-    vi: ['Khách hàng', 'Người dùng', 'Mức SLA', 'Lịch làm việc', 'Tài khoản'],
-    en: ['Customers', 'Users', 'SLA levels', 'Work calendars', 'Account'],
+    vi: [
+      'Khách hàng',
+      'Người dùng',
+      'Mức SLA',
+      'Lịch làm việc',
+      'Mẫu email',
+      'Giám sát thư',
+      'Tài khoản',
+    ],
+    en: [
+      'Customers',
+      'Users',
+      'SLA levels',
+      'Work calendars',
+      'Email templates',
+      'Mail monitoring',
+      'Account',
+    ],
   },
   open: {
     'AUTH-02': {},
@@ -338,14 +414,20 @@ const CUSTOM_VIEW: RoleView = {
     'CU-02': CU02_WITHOUT_CONFIG,
     'SLA-01': {},
     'SLA-02': {},
+    'EM-04': {},
+    'EM-04 chi tiết': {},
+    'EM-05': {},
   },
 };
 
 /** Chỉ in mẫu viết sẵn: đường lạ có thể mang tên hay S/N, không được vào log. */
 const describePath = (path: string): string =>
-  [...ALWAYS, ...SCREENS.flatMap(({ must, mayRead }) => [...must, ...mayRead])].find((item) =>
-    matchesApi(item, path),
-  ) ?? 'đường lạ';
+  [
+    ...ALWAYS,
+    ...SCREENS.flatMap(({ must, mayRead }) => [...must, ...mayRead]),
+    // Không màn nào được tự gọi, nhưng cần tên để lỗi nói đúng chỗ.
+    '/emails/:id/source',
+  ].find((item) => matchesApi(item, path)) ?? 'đường lạ';
 
 /** Mỗi chỗ sai một dòng: GET thiếu, GET thừa, GET không trọn vẹn 200, yêu cầu ghi. */
 function findTraceProblems(
@@ -378,7 +460,7 @@ async function checkScreen(
   d: ScreenData,
   locale: Locale,
 ): Promise<void> {
-  const path = screen.path(d);
+  const path = pathOf(screen, d);
   const last = Number(path.split('/').at(-1));
   trace.clear();
   await page.goto(path);
@@ -437,7 +519,7 @@ async function checkRole(
         const override = view.open[screen.code];
         await withLiveServers(() =>
           override === undefined
-            ? checkMessagePage(page, trace, screen.path(data), NO_ACCESS[locale])
+            ? checkMessagePage(page, trace, pathOf(screen, data), NO_ACCESS[locale])
             : checkScreen(page, trace, { ...screen, ...override }, data, locale),
         );
       });
@@ -552,7 +634,11 @@ test.describe('GĐ1: quyền và phiên trên mọi màn', () => {
     await blankPages(context);
   });
 
-  async function seedScreens(apiCall: ApiCallFn, adminSession: RealSession) {
+  async function seedScreens(
+    apiCall: ApiCallFn,
+    adminSession: RealSession,
+    seedEmails: (input: SeedEmailsInput) => Promise<SeedEmailsResult>,
+  ) {
     const suffix = uniqueSuffix();
     const tree = await createFourLevelStationTree(apiCall, adminSession, suffix);
     const customer = await createCustomer(apiCall, adminSession, `Khách ${suffix}`);
@@ -563,17 +649,44 @@ test.describe('GĐ1: quyền và phiên trên mọi màn', () => {
       branch_id: branch.id,
       station_id: tree.level2.id,
     });
+    // Chỉ thư giao việc mới được khớp máy. Thư này là `Assigned` mà vẫn vào hàng đợi (DMARC fail), nên
+    // một thư dùng được cho cả hộp thư, chi tiết và hàng đợi. Máy của thư ở trạm con của trạm COORD.
+    const { emails } = await seedEmails({
+      files: [MAIL.dmarcFail],
+      equipment: [{ terminal_no: MAIL_TERMINAL, station_id: tree.level2.id }],
+    });
+    const emailId = emails[0]!.id;
+    const mailRes = await apiCall(adminSession, 'GET', `/emails/${emailId}`);
+    expect(mailRes.status(), 'GET /emails/:id phải trả 200').toBe(200);
+    const mail = await readJson<EmailDetailDto>(mailRes, 'GET /emails/:id');
+    expectSafe(
+      mail.state === 'HANG_DOI_TAY' && mail.equipment?.station.id === tree.level2.id,
+      'Thư mẫu phải ở hàng đợi và khớp máy ở trạm con',
+    );
+    const templatesRes = await apiCall(adminSession, 'GET', '/emails/templates');
+    expect(templatesRes.status(), 'GET /emails/templates phải trả 200').toBe(200);
+    const [template] = await readJson<EmailTemplateDto[]>(templatesRes, 'GET /emails/templates');
+    expectSafe(template !== undefined, 'Phải có mẫu email của bộ gieo thư');
     const data: ScreenData = {
       customerId: customer.id,
       customerName: customer.name,
       branchId: branch.id,
       equipmentId: machine.id,
       serialNo: machine.serial_no,
+      emailId,
+      emailSubject: mail.subject.replace(/\s+/g, ' ').trim(),
+      templateId: template!.id,
+      templateName: template!.name,
     };
     return { suffix, stationId: tree.level1.id, data };
   }
 
-  test('P1a: ADMIN mở đủ 14 màn, vi và en', async ({ adminSession, apiCall, withLiveServers }) => {
+  test('P1a: ADMIN mở đủ 20 màn, vi và en', async ({
+    adminSession,
+    apiCall,
+    seedEmails,
+    withLiveServers,
+  }) => {
     test.setTimeout(180_000);
     const ok = { method: 'GET', path: '/customers/7', status: 200, end: 'finished' } as const;
     const read = { ...ok, path: '/catalog/OS' };
@@ -595,20 +708,22 @@ test.describe('GĐ1: quyền và phiên trên mọi màn', () => {
     expect(problems(ok, { ...read, end: 'failed' })).toEqual(['200, failed ở /catalog/*']);
     expect(problems(ok, { ...ok, method: 'PUT' })).toEqual(['ghi ở /customers/:id']);
     expect(problems(ok, { ...ok, path: '/la/chuoi-danh-dau' })).toEqual(['thừa đường lạ']);
+    expect(matchesApi('/emails/:id', '/emails/queue'), ':id không được nuốt queue').toBe(false);
 
-    const { data } = await seedScreens(apiCall, adminSession);
+    const { data } = await seedScreens(apiCall, adminSession, seedEmails);
     await checkRole(adminSession, ADMIN_VIEW, data, apiCall, withLiveServers);
   });
 
-  test('P1b: COORD mở đúng 7 màn, 7 màn kia bị chặn, vi và en', async ({
+  test('P1b: COORD mở đúng 10 màn, 10 màn kia bị chặn, vi và en', async ({
     adminSession,
     apiCall,
     browser,
     loginSession,
+    seedEmails,
     withLiveServers,
   }) => {
     test.setTimeout(180_000);
-    const { data, stationId, suffix } = await seedScreens(apiCall, adminSession);
+    const { data, stationId, suffix } = await seedScreens(apiCall, adminSession, seedEmails);
     const coord = await loginAs(browser, apiCall, loginSession, adminSession, {
       username: `coord.${suffix}`,
       role_codes: ['COORD'],
@@ -630,10 +745,11 @@ test.describe('GĐ1: quyền và phiên trên mọi màn', () => {
     apiCall,
     browser,
     loginSession,
+    seedEmails,
     withLiveServers,
   }) => {
-    test.setTimeout(240_000);
-    const { data, stationId, suffix } = await seedScreens(apiCall, adminSession);
+    test.setTimeout(300_000);
+    const { data, stationId, suffix } = await seedScreens(apiCall, adminSession, seedEmails);
     const paths = ['/audit', '/equipment/export', `/equipment/${data.equipmentId}/log`];
     const coord = await loginAs(browser, apiCall, loginSession, adminSession, {
       username: `coord.${suffix}`,
@@ -673,10 +789,11 @@ test.describe('GĐ1: quyền và phiên trên mọi màn', () => {
     adminSession,
     apiCall,
     loginWithPermissions,
+    seedEmails,
     withLiveServers,
   }) => {
     test.setTimeout(180_000);
-    const { data } = await seedScreens(apiCall, adminSession);
+    const { data } = await seedScreens(apiCall, adminSession, seedEmails);
     const custom = await loginWithPermissions({ permissions: CUSTOM_PERMISSIONS });
     await checkRole(custom, CUSTOM_VIEW, data, apiCall, withLiveServers);
   });
@@ -685,16 +802,17 @@ test.describe('GĐ1: quyền và phiên trên mọi màn', () => {
     adminSession,
     apiCall,
     browser,
+    seedEmails,
     withLiveServers,
   }) => {
-    const { data } = await seedScreens(apiCall, adminSession);
+    const { data } = await seedScreens(apiCall, adminSession, seedEmails);
     const context = await browser.newContext({ baseURL: WEB_ORIGIN });
     try {
       const page = await context.newPage();
       const trace = traceApi(page);
       for (const screen of SCREENS) {
         await test.step(screen.code, async () => {
-          const path = screen.path(data);
+          const path = pathOf(screen, data);
           trace.clear();
           await withLiveServers(() => page.goto(path).then(() => undefined));
           await expectPath(page, `/dang-nhap?next=${encodeURIComponent(path)}`);
@@ -724,7 +842,17 @@ test.describe('GĐ1: quyền và phiên trên mọi màn', () => {
       await setLocaleViaApi(apiCall, adminSession, locale);
       const page = await adminSession.context.newPage();
       const trace = traceApi(page);
-      for (const path of ['/khach-hang/0', '/thiet-bi/2147483648', '/thiet-bi/moi']) {
+      for (const path of [
+        '/khach-hang/0',
+        '/thiet-bi/2147483648',
+        '/thiet-bi/moi',
+        '/hop-thu/0',
+        '/hop-thu/2147483648',
+        '/hop-thu/moi',
+        '/mau-email/0',
+        '/mau-email/2147483648',
+        '/mau-email/moi',
+      ]) {
         await withLiveServers(() => checkMessagePage(page, trace, path, NOT_FOUND[locale]));
       }
       await page.close();
