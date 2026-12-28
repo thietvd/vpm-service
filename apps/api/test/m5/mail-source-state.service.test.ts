@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import type { TestingModule } from '@nestjs/testing';
-import { asc, sql } from 'drizzle-orm';
+import { asc, eq, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   TMS_SENDER,
@@ -8,7 +8,10 @@ import {
 } from '../../../../packages/shared/test/fixtures/email-template.js';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { loadEnv } from '../../src/config/env.js';
+import type { Db } from '../../src/db/client.js';
 import { extractRows } from '../../src/db/pg-utils.js';
+import { BossService } from '../../src/jobs/boss.service.js';
+import { QUEUES } from '../../src/jobs/job-queue.js';
 import { EmailIngestService } from '../../src/modules/m5-tickets/email/email-ingest.service.js';
 import { EmailTemplateService } from '../../src/modules/m5-tickets/email/email-template.service.js';
 import {
@@ -22,38 +25,57 @@ import { unexpectedLogLines } from '../helpers/email-log.js';
 import {
   createEmailModule,
   mailOf,
+  type MailOptions,
   MemoryEmlStore,
-  MemoryQueue,
 } from '../helpers/email-pipeline.js';
 import { insertTestCustomer } from '../helpers/rbac.js';
+import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestApp } from '../helpers/test-app.js';
 import { createTestDb, type TestDb } from '../helpers/test-db.js';
 
-// The real database and the real `ingest`, with the real clock. The timers of the sweep are in
-// `mail-sweep.service.test.ts`.
+// The real database, the real `ingest` and the real pg-boss, with the real clock. The timers of the
+// sweep are in `mail-sweep.service.test.ts`.
 
 const SOURCE = 'test-box';
-const LEAK = `SECRET_MARKER for ${TMS_SENDER}`;
+/** One mark for each kind of information, so that a leak of any of them shows. */
+const MARKS = {
+  mailbox: 'leak-box@example.com',
+  server: 'imap.leak.example.com',
+  password: 'PASSWORD_MARKER',
+  cause: 'CAUSE_MARKER',
+  subject: 'SUBJECT_MARKER',
+  sender: TMS_SENDER,
+  body: 'BODY_MARKER',
+};
 const at = (second: number) => new Date(Date.UTC(2026, 11, 28, 1, 0, second));
 
 describe('mail_source_state and the sweep', { timeout: 60_000 }, () => {
   let testDb: TestDb;
+  let boss: BossService;
   let moduleRef: TestingModule;
   let state: MailSourceStateService;
-  let store: MemoryEmlStore;
-  let queue: MemoryQueue;
   let logged: string;
   /** What the next scan gives. */
   let list: () => AsyncIterable<SourceMail>;
+  /** `a DA_LUU`: the mail and the outcome that the source was told. */
   let settled: string[];
   let settleError: Error | null;
+  /** Runs after the job is written, in the transaction that stores the mail. */
+  let afterEnqueue: (tx: Db, emailId: number) => Promise<void>;
   let sweep: MailSweepService;
 
   beforeAll(async () => {
     testDb = await createTestDb();
+    boss = new BossService(testDb.handle!);
+    await boss.start();
+    const store = new MemoryEmlStore();
+    const enqueue = async (tx: Db, emailId: number) => {
+      await boss.enqueueEmail(tx, emailId);
+      await afterEnqueue(tx, emailId);
+    };
     moduleRef = await createEmailModule(testDb.db, loadEnv({ NODE_ENV: 'test' }), {
       store: () => store,
-      queue: () => queue,
+      queue: () => ({ enqueueEmail: enqueue, enqueueEmailOnce: enqueue }),
     });
     state = moduleRef.get(MailSourceStateService);
     const templates = moduleRef.get(EmailTemplateService);
@@ -69,24 +91,24 @@ describe('mail_source_state and the sweep', { timeout: 60_000 }, () => {
 
   afterAll(async () => {
     await moduleRef.close();
+    await boss.stop();
     await testDb.close();
   });
 
   beforeEach(async () => {
     await testDb.db.delete(emailMessages);
     await testDb.db.delete(mailSourceStates);
-    await testDb.db.execute(sql`DELETE FROM test_job`);
-    store = new MemoryEmlStore();
-    queue = new MemoryQueue(testDb.db);
+    await testDb.db.execute(sql`DELETE FROM pgboss.job`);
     settled = [];
     settleError = null;
+    afterEnqueue = () => Promise.resolve();
     sweep = new MailSweepService(
       {
         name: SOURCE,
         source: {
           list: () => list(),
-          settle: (_mail, outcome) => {
-            settled.push(outcome);
+          settle: ({ sourceId }, outcome) => {
+            settled.push(`${sourceId} ${outcome}`);
             return settleError ? Promise.reject(settleError) : Promise.resolve();
           },
         },
@@ -106,82 +128,97 @@ describe('mail_source_state and the sweep', { timeout: 60_000 }, () => {
   afterEach(() => {
     vi.restoreAllMocks();
     expectSafe(unexpectedLogLines(logged) === 0, 'the log may hold only ids, counts and codes');
-    expectSafe(!logged.includes('SECRET_MARKER'), 'the log must not hold the original error');
   });
 
+  /** An error of Drizzle would print the parameters of its query. */
+  const scan = () => awaitSensitiveDb('sweepOnce', sweep.sweepOnce());
+
   /** Gives the mails one by one; an error is thrown at its place. */
-  const giving = (...steps: (string | Error)[]) =>
+  const giving = (steps: (string | Error)[], opts?: MailOptions) =>
     async function* () {
       for (const step of steps) {
         if (step instanceof Error) {
           throw step;
         }
-        yield await Promise.resolve(mailOf(step));
+        yield await Promise.resolve(mailOf(step, opts));
       }
     };
 
-  const storedIds = async () =>
-    (
-      await testDb.db
-        .select({ id: emailMessages.gmail_message_id })
+  /** The mails with exactly these ids are stored, and each has one job, with only its `email_id`. */
+  const expectStored = async (...sourceIds: string[]) => {
+    const mails = await awaitSensitiveDb(
+      'stored mails',
+      testDb.db
+        .select({ id: emailMessages.id, sourceId: emailMessages.gmail_message_id })
         .from(emailMessages)
-        .orderBy(asc(emailMessages.id))
-    ).map((row) => row.id);
-  const jobCount = async () =>
-    extractRows(await testDb.db.execute(sql`SELECT email_id FROM test_job`)).length;
+        .orderBy(asc(emailMessages.id)),
+    );
+    const jobs = extractRows<{ name: string; data: string }>(
+      await testDb.db.execute(sql`
+        SELECT name, data::text AS data FROM pgboss.job ORDER BY (data->>'email_id')::int
+      `),
+    ).map(({ name, data }) => `${name} ${JSON.stringify(JSON.parse(data))}`);
+    expectSafe(
+      mails.map(({ sourceId }) => sourceId).join() === sourceIds.join(),
+      'exactly these mails must be stored, once each',
+    );
+    expectSafe(
+      jobs.join() === mails.map(({ id }) => `${QUEUES.EMAIL_PROCESS} {"email_id":${id}}`).join(),
+      'each stored mail must have one job, which holds only its email_id',
+    );
+  };
 
-  /** The mail with this id cannot be stored, because its job cannot be sent. */
-  const failFor = (sourceId: string) => {
-    queue.duringEnqueue = async (tx) => {
-      const [last] = await tx
-        .select({ id: emailMessages.gmail_message_id })
+  /** The mail with this id cannot be stored: its transaction fails after the job is written. */
+  const failFor = (sourceId: string, error = new Error('test failure')) => {
+    afterEnqueue = async (tx, emailId) => {
+      const [mail] = await tx
+        .select({ sourceId: emailMessages.gmail_message_id })
         .from(emailMessages)
-        .orderBy(sql`${emailMessages.id} DESC`)
-        .limit(1);
-      if (last?.id === sourceId) {
-        throw new Error(LEAK);
+        .where(eq(emailMessages.id, emailId));
+      if (mail?.sourceId === sourceId) {
+        throw error;
       }
     };
   };
 
   it('T02-01: a source that gives the same mails again: three rows and three jobs', async () => {
-    list = giving('a', 'b', 'c');
-    expect(await sweep.sweepOnce()).toEqual({ seen: 3, saved: 3, failed: 0, error: null });
-    expect(await sweep.sweepOnce()).toEqual({ seen: 3, saved: 0, failed: 0, error: null });
-    expect(settled).toEqual(['DA_LUU', 'DA_LUU', 'DA_LUU', 'DA_CO', 'DA_CO', 'DA_CO']);
-    expect(await storedIds()).toEqual(['a', 'b', 'c']);
-    expect(await jobCount()).toBe(3);
+    list = giving(['a', 'b', 'c']);
+    expect(await scan()).toEqual({ seen: 3, saved: 3, failed: 0, error: null });
+    await expectStored('a', 'b', 'c');
+    expect(await scan()).toEqual({ seen: 3, saved: 0, failed: 0, error: null });
+    await expectStored('a', 'b', 'c');
+    expect(settled).toEqual(['a DA_LUU', 'b DA_LUU', 'c DA_LUU', 'a DA_CO', 'b DA_CO', 'c DA_CO']);
   });
 
   it('T02-02: the connection is lost after two mails, and the next scan completes them', async () => {
-    list = giving('a', 'b', new MailSourceError('MAILBOX_UNREACHABLE'));
-    expect((await sweep.sweepOnce()).error).toBe('MAILBOX_UNREACHABLE');
-    expect(await storedIds()).toEqual(['a', 'b']);
+    list = giving(['a', 'b', new MailSourceError('MAILBOX_UNREACHABLE')]);
+    expect((await scan()).error).toBe('MAILBOX_UNREACHABLE');
+    await expectStored('a', 'b');
     const failed = await state.get();
     expect([failed?.failure_count, failed?.last_error]).toEqual([1, 'MAILBOX_UNREACHABLE']);
     expect([failed?.last_error_at === null, failed?.last_success_at]).toEqual([false, null]);
 
-    list = giving('a', 'b', 'c');
-    expect((await sweep.sweepOnce()).error).toBe(null);
-    expect(await storedIds()).toEqual(['a', 'b', 'c']);
-    expect(await jobCount()).toBe(3);
+    list = giving(['a', 'b', 'c']);
+    expect((await scan()).error).toBe(null);
+    await expectStored('a', 'b', 'c');
+    expect(settled).toEqual(['a DA_LUU', 'b DA_LUU', 'a DA_CO', 'b DA_CO', 'c DA_LUU']);
     const ok = await state.get();
     expect([ok?.failure_count, ok?.last_error, ok?.last_error_at]).toEqual([0, null, null]);
     expect(ok?.last_success_at === null).toBe(false);
   });
 
   it('T02-03: the second mail cannot be stored: the others are, and the scan is a failure', async () => {
-    list = giving();
-    await sweep.sweepOnce();
+    list = giving([]);
+    await scan();
     const before = await state.get();
     expect(before?.last_success_at === null).toBe(false);
 
     failFor('b');
-    list = giving('a', 'b', 'c');
+    list = giving(['a', 'b', 'c']);
     const error = 'MAIL_INGEST_FAILED';
-    expect(await sweep.sweepOnce()).toEqual({ seen: 3, saved: 2, failed: 1, error });
-    expect(settled).toEqual(['DA_LUU', 'THAT_BAI', 'DA_LUU']);
-    expect(await storedIds()).toEqual(['a', 'c']);
+    expect(await scan()).toEqual({ seen: 3, saved: 2, failed: 1, error });
+    expect(settled).toEqual(['a DA_LUU', 'b THAT_BAI', 'c DA_LUU']);
+    await expectStored('a', 'c');
     const after = await state.get();
     expect([after?.failure_count, after?.last_error]).toEqual([1, error]);
     expect(after?.last_success_at).toEqual(before?.last_success_at);
@@ -269,31 +306,71 @@ describe('mail_source_state and the sweep', { timeout: 60_000 }, () => {
     expectSafe(logged === '', 'nothing may be logged');
   });
 
-  it('T02-12: the original errors reach neither the log nor the database', async () => {
-    const secret = new Error(LEAK, { cause: new Error(LEAK) });
-    failFor('b');
-    settleError = secret;
-    const errors: (string | null)[] = [];
-    for (const steps of [[secret], ['a'], ['b']]) {
-      list = giving(...steps);
-      errors.push((await sweep.sweepOnce()).error);
-    }
-    expect(errors).toEqual(['MAILBOX_LIST_FAILED', 'MAILBOX_SETTLE_FAILED', 'MAIL_INGEST_FAILED']);
-    const rows = extractRows<{ data: string }>(
-      await testDb.db.execute(sql`
-        SELECT to_jsonb(s)::text AS data FROM mail_source_state s
-        UNION ALL SELECT to_jsonb(m)::text FROM email_message m
-      `),
-    );
-    expect(rows.length).toBe(2);
-    expectSafe(
-      rows.every(({ data }) => !data.includes('SECRET_MARKER')),
-      'the database must not hold the original error',
-    );
-    expectSafe(
-      logged.includes('error=MAILBOX_LIST_FAILED)') && !/SECRET_MARKER|\[email\]|@/.test(logged),
-      'the log must hold only the codes',
-    );
+  describe('T02-12: nothing of the mailbox, the mail or the original error gets out', () => {
+    const everything = Object.values(MARKS).join(' ');
+    const leaking = () =>
+      Object.assign(new Error(everything, { cause: new Error(everything) }), {
+        code: MARKS.server,
+      });
+    const isClean = (text: string) =>
+      !Object.values(MARKS).some((mark) => text.toLowerCase().includes(mark.toLowerCase()));
+    const mail = {
+      subject: `TPBank ${MARKS.subject}`,
+      body: ['Content-Type: text/plain', '', MARKS.body],
+    };
+
+    /** Reads every place that a scan writes to. */
+    const expectClean = async (error: string) => {
+      const texts = async (query: ReturnType<typeof sql>) =>
+        extractRows<{ data: string }>(
+          await awaitSensitiveDb('stored data', testDb.db.execute(query)),
+        ).map(({ data }) => data);
+      const states = await texts(sql`SELECT to_jsonb(s)::text AS data FROM mail_source_state s`);
+      expectSafe(
+        states.length === 1 && states[0]!.includes(`"last_error": "${error}"`),
+        'the state must hold the code',
+      );
+      expectSafe(states.every(isClean), 'mail_source_state must hold only the code');
+      // These two columns are there to hold the sender and the subject.
+      const mails = await texts(
+        sql`SELECT (to_jsonb(m) - 'sender' - 'subject')::text AS data FROM email_message m`,
+      );
+      expectSafe(mails.every(isClean), 'email_message must not hold the error or the body');
+      const jobs = await texts(sql`SELECT to_jsonb(j)::text AS data FROM pgboss.job j`);
+      expectSafe(jobs.every(isClean), 'the job must not hold the mail or the error');
+      expectSafe(logged.includes(`error=${error})`), 'the log must hold the code');
+      expectSafe(
+        isClean(logged) && !/\[email\]|@/.test(logged),
+        'the log must hold only codes and counts',
+      );
+    };
+
+    it('after each scan that fails: the log, the state, the mails and the jobs', async () => {
+      settleError = leaking();
+      failFor('b', leaking());
+      for (const [steps, error, stored] of [
+        [[leaking()], 'MAILBOX_LIST_FAILED', []],
+        [['a'], 'MAILBOX_SETTLE_FAILED', ['a']],
+        [['b'], 'MAIL_INGEST_FAILED', ['a']],
+      ] as const) {
+        list = giving([...steps], mail);
+        logged = '';
+        const result = await scan();
+        expectSafe(result.error === error, 'the result must hold the code');
+        await expectClean(error);
+        await expectStored(...stored);
+      }
+    });
+
+    it('a code that is not in the list is neither logged nor stored', async () => {
+      const error = Object.assign(new MailSourceError('MAILBOX_AUTH_FAILED'), {
+        code: MARKS.server,
+      });
+      list = giving([error]);
+      const result = await scan();
+      expectSafe(result.error === 'MAILBOX_LIST_FAILED', 'the result must hold a code of the list');
+      await expectClean('MAILBOX_LIST_FAILED');
+    });
   });
 
   it('the API process has no sweep', async () => {
