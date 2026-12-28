@@ -196,6 +196,11 @@ export function CalendarsPage() {
   // Chỉ bản đã tải xong, không đang tải lại và chưa bị đánh dấu cũ.
   const readyList = readyData(calendarsQuery, settledList);
   const settledCalendar = findEditable(readyList, modal?.calendarKey);
+  const isBaseGone =
+    modal !== null &&
+    modal.kind !== 'create' &&
+    readyList !== undefined &&
+    settledCalendar === undefined;
   // Tạo lịch cũng cần danh sách đã tải xong và còn mới, chỉ khác là không tìm theo phạm vi.
   const isBaseReady =
     modal?.kind === 'create' ? readyList !== undefined : settledCalendar !== undefined;
@@ -288,6 +293,17 @@ export function CalendarsPage() {
   const openModal = (kind: ModalKind, calendar: WorkCalendarDto | null) => {
     if (actionsLocked) {
       return;
+    }
+    // Nút của lần dựng trước vẫn bấm được khi cache vừa báo mất quyền sửa. Danh sách đang tải lại
+    // thì vẫn mở được, hộp tự chờ bản mới.
+    if (calendar !== null) {
+      const key = scopeKey(calendar);
+      const current = queryClient
+        .getQueryData<WorkCalendarDto[]>(listKey)
+        ?.find((item) => scopeKey(item) === key);
+      if (current?.can_edit === false) {
+        return;
+      }
     }
     openSeqRef.current += 1;
     setSavedNotice(null);
@@ -571,6 +587,7 @@ export function CalendarsPage() {
           openSeq={modal.openSeq}
           settledCalendar={settledCalendar}
           baseStatus={baseStatus}
+          isBaseGone={isBaseGone}
           scopeSummary={scopeSummary}
           isSubmitting={isSaving}
           submitError={modal.submitError}
@@ -589,6 +606,7 @@ export function CalendarsPage() {
           openSeq={modal.openSeq}
           settledCalendar={settledCalendar}
           baseStatus={baseStatus}
+          isBaseGone={isBaseGone}
           scopeSummary={scopeSummary}
           canViewCustomers={canViewCustomers}
           canCreateWithoutStation={hasAllStations}

@@ -1,7 +1,15 @@
 import { Button, Card, Group, Select, Stack, Text, TextInput } from '@mantine/core';
 import { IconPlus, IconTrash } from '@tabler/icons-react';
 import type { HolidayInput, UpdateHolidaysInput, WorkCalendarDto } from '@vpm/shared';
-import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  memo,
+  useCallback,
+  useInsertionEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { AdminAlert } from '../../components/admin/AdminAlert';
 import { FormModalShell } from '../../components/admin/FormModalShell';
@@ -47,6 +55,8 @@ export interface HolidaysModalProps {
   openSeq: number;
   settledCalendar: WorkCalendarDto | undefined;
   baseStatus: BaseStatus;
+  /** Danh sách mới nhất không còn lịch đang sửa, hoặc còn mà không được sửa nữa. */
+  isBaseGone: boolean;
   scopeSummary: ReactNode;
   isSubmitting: boolean;
   submitError: unknown;
@@ -187,6 +197,7 @@ export function HolidaysModal({
   openSeq,
   settledCalendar,
   baseStatus,
+  isBaseGone,
   scopeSummary,
   isSubmitting,
   submitError,
@@ -213,6 +224,13 @@ export function HolidaysModal({
   const newRowSeqRef = useRef(0);
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const flow = useStaleFlow<WorkCalendarDto>(staleDetectedSeq, onLoadLatest, onCheckLive);
+
+  // Ghép và Bỏ giữ từ lần dựng trước cũng phải thấy lịch vừa mất.
+  const isBaseGoneRef = useRef(isBaseGone);
+  useInsertionEffect(() => {
+    isBaseGoneRef.current = isBaseGone;
+  }, [isBaseGone]);
+  const isLoadedBaseGone = flow.phase?.kind === 'loaded' && isBaseGone;
 
   /** Theo nháp hiện hành, vì hàm gửi giữ từ trước có thể mang nháp cũ. */
   const expireKeepChoice = (now: Date) =>
@@ -354,7 +372,7 @@ export function HolidaysModal({
 
   const replaceBase = (keepMine: boolean) => {
     const { latest } = flow;
-    if (form === null || latest === null || !flow.isCurrent()) {
+    if (form === null || latest === null || isBaseGoneRef.current || !flow.isCurrent()) {
       return;
     }
     const now = new Date();
@@ -470,7 +488,7 @@ export function HolidaysModal({
       submitDisabled={baseStatus !== 'ready' || form === null || staleBlocksSave || unchanged}
       generalError={serverErrors.general}
       notice={
-        form !== null && flow.phase !== null ? (
+        form !== null && flow.phase !== null && !isLoadedBaseGone ? (
           <StaleVersionPanel
             phase={flow.phase}
             disabled={isSubmitting}
@@ -494,7 +512,8 @@ export function HolidaysModal({
         )
       ) : (
         <Stack gap="md">
-          {baseStatus !== 'ready' && (flow.phase === null || flow.phase.kind === 'resolving')
+          {baseStatus !== 'ready' &&
+          (flow.phase === null || flow.phase.kind === 'resolving' || isLoadedBaseGone)
             ? renderReload()
             : null}
           {scopeSummary}

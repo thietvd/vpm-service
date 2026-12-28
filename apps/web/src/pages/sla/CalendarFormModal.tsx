@@ -11,7 +11,7 @@ import {
 } from '@mantine/core';
 import { ApiRequestError, type CreateCalendarBody, type UpdateCalendarBody } from '@vpm/api-client';
 import type { StationDto, WorkCalendarDto } from '@vpm/shared';
-import { useMemo, useState, type ReactNode } from 'react';
+import { useInsertionEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AdminAlert } from '../../components/admin/AdminAlert';
 import { FormModalShell } from '../../components/admin/FormModalShell';
@@ -85,6 +85,8 @@ export interface CalendarFormModalProps {
   /** Bản đã tải xong và còn mới của lịch đang sửa. Hộp chỉ dùng một lần để chốt bản gốc. */
   settledCalendar: WorkCalendarDto | undefined;
   baseStatus: BaseStatus;
+  /** Danh sách mới nhất không còn lịch đang sửa, hoặc còn mà không được sửa nữa. */
+  isBaseGone: boolean;
   /** Phạm vi của lịch đang sửa, để người dùng biết mình đang mở lịch nào. */
   scopeSummary: ReactNode;
   canViewCustomers: boolean;
@@ -159,6 +161,7 @@ export function CalendarFormModal({
   openSeq,
   settledCalendar,
   baseStatus,
+  isBaseGone,
   scopeSummary,
   canViewCustomers,
   canCreateWithoutStation,
@@ -182,6 +185,13 @@ export function CalendarFormModal({
   const [clientErrors, setClientErrors] = useState<Record<string, string>>({});
   const [dismissedError, setDismissedError] = useState<unknown>(null);
   const flow = useStaleFlow<WorkCalendarDto>(staleDetectedSeq, onLoadLatest, onCheckLive);
+
+  // Ghép và Bỏ giữ từ lần dựng trước cũng phải thấy lịch vừa mất.
+  const isBaseGoneRef = useRef(isBaseGone);
+  useInsertionEffect(() => {
+    isBaseGoneRef.current = isBaseGone;
+  }, [isBaseGone]);
+  const isLoadedBaseGone = flow.phase?.kind === 'loaded' && isBaseGone;
 
   /** Theo nháp hiện hành, vì hàm gửi giữ từ trước có thể mang nháp cũ. */
   const expireKeepChoice = (now: Date) =>
@@ -251,7 +261,13 @@ export function CalendarFormModal({
 
   const replaceBase = (keepMine: boolean) => {
     const { latest } = flow;
-    if (form === null || form.base === null || latest === null || !flow.isCurrent()) {
+    if (
+      form === null ||
+      form.base === null ||
+      latest === null ||
+      isBaseGoneRef.current ||
+      !flow.isCurrent()
+    ) {
       return;
     }
     const now = new Date();
@@ -476,7 +492,7 @@ export function CalendarFormModal({
       submitDisabled={baseStatus !== 'ready' || form === null || staleBlocksSave || unchanged}
       generalError={serverErrors.general}
       notice={
-        form !== null && flow.phase !== null ? (
+        form !== null && flow.phase !== null && !isLoadedBaseGone ? (
           <StaleVersionPanel
             phase={flow.phase}
             disabled={isSubmitting}
@@ -501,7 +517,8 @@ export function CalendarFormModal({
         )
       ) : (
         <Stack gap="md">
-          {baseStatus !== 'ready' && (flow.phase === null || flow.phase.kind === 'resolving')
+          {baseStatus !== 'ready' &&
+          (flow.phase === null || flow.phase.kind === 'resolving' || isLoadedBaseGone)
             ? renderReload(
                 t(
                   isEdit
