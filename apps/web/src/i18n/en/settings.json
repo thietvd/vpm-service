@@ -7,6 +7,7 @@
   "defaultValue": "Default: {{value}} {{unit}}",
   "timezoneDefault": "Default: {{value}}",
   "timezoneReadOnly": "Timezone is fixed and read-only.",
+  "emlRetentionNote": "If you shorten this period, expired original emails will be permanently deleted during the next cleanup.",
   "groups": {
     "system": "System",
     "auth": "Authentication and sessions"

@@ -81,6 +81,141 @@ describe('FileBlobStore', () => {
     );
   });
 
+  it('T01-08 delete xóa đúng tệp, giữ tệp bên cạnh; không có tệp thì coi là xong', async () => {
+    const blobs = new FileBlobStore(root);
+    const sibling = 'eml/2026/12/fedcba9876543210.bin';
+    await blobs.put(KEY, Buffer.from('x'));
+    await blobs.put(sibling, Buffer.from('y'));
+
+    await blobs.delete(KEY);
+    expectSafe(!existsSync(path.join(root, KEY)), 'T01-08: tệp phải mất');
+    await blobs.delete(KEY);
+
+    expectSafe((await blobs.get(sibling)).equals(Buffer.from('y')), 'T01-08: tệp khác phải còn');
+  });
+
+  it('gốc còn mà thiếu thư mục chứa tệp thì chưa chắc là không có tệp: get, delete ném lỗi', async () => {
+    await fs.mkdir(root);
+    const blobs = new FileBlobStore(root);
+    await expectCleanStoreError(blobs.delete(KEY), 'delete', storeDetails());
+    await expectCleanStoreError(blobs.get(KEY), 'get', storeDetails());
+    expectSafe((await fs.readdir(root)).length === 0, 'delete không được tạo gì');
+  });
+
+  it('isMissing của get chỉ đúng khi thư mục chứa tệp còn mà không có tệp', async () => {
+    const blobs = new FileBlobStore(root);
+    await expectCleanStoreError(blobs.get(KEY), 'get', storeDetails());
+
+    await blobs.put(KEY, Buffer.from('0123456789'));
+    await expectCleanStoreError(blobs.get(KEY, { maxBytes: 9 }), 'get', storeDetails());
+    await blobs.delete(KEY);
+    await expectCleanStoreError(blobs.get(KEY), 'get', storeDetails(), { isMissing: true });
+
+    // Có một thư mục đúng tên khóa: có thứ gì đó ở đó, nhưng không đọc được.
+    await fs.mkdir(path.join(root, KEY));
+    await expectCleanStoreError(blobs.get(KEY), 'get', storeDetails());
+  });
+
+  it('hỏng vì lý do khác rồi tệp mới biến mất: get không coi là thiếu tệp, delete ném lỗi', async () => {
+    const blobs = new FileBlobStore(root);
+    /** Tệp mất ngay trước khi lỗi `EIO` ra khỏi thao tác đĩa. */
+    const failThenLose = (op: 'readFile' | 'unlink') =>
+      vi.spyOn(fs, op).mockImplementationOnce(async () => {
+        await fs.rm(path.join(root, KEY));
+        throw Object.assign(new Error('io'), { code: 'EIO' });
+      });
+
+    await blobs.put(KEY, Buffer.from('x'));
+    failThenLose('readFile');
+    await expectCleanStoreError(blobs.get(KEY), 'get', storeDetails());
+
+    await blobs.put(KEY, Buffer.from('x'));
+    failThenLose('unlink');
+    await expectCleanStoreError(blobs.delete(KEY), 'delete', storeDetails());
+
+    await blobs.put(KEY, Buffer.from('0123456789'));
+    const { stat } = fs;
+    vi.spyOn(fs, 'stat').mockImplementationOnce(async (file) => {
+      const stats = await stat(file);
+      await fs.rm(path.join(root, KEY));
+      return stats;
+    });
+    await expectCleanStoreError(blobs.get(KEY, { maxBytes: 9 }), 'get', storeDetails());
+  });
+
+  it('mất cả thư mục gốc thì delete ném lỗi, không coi là đã xóa', async () => {
+    const blobs = new FileBlobStore(root);
+    await blobs.put(KEY, Buffer.from('x'));
+    const away = path.join(parent, 'away');
+    await fs.rename(root, away);
+
+    await expectCleanStoreError(blobs.delete(KEY), 'delete', storeDetails());
+    expectSafe(existsSync(path.join(away, KEY)), 'tệp ở ổ đĩa cũ phải còn');
+  });
+
+  it('mất gốc trong lúc đang xóa thì delete cũng ném lỗi', async () => {
+    const blobs = new FileBlobStore(root);
+    await blobs.put(KEY, Buffer.from('x'));
+    const { realpath } = fs;
+    vi.spyOn(fs, 'realpath').mockImplementationOnce(async (target) => {
+      const real = await realpath(target);
+      await fs.rename(root, path.join(parent, 'away'));
+      return real;
+    });
+
+    await expectCleanStoreError(blobs.delete(KEY), 'delete', storeDetails());
+  });
+
+  it('thư mục con là liên kết trong gốc thì delete ném lỗi, tệp đích còn', async () => {
+    const blobs = new FileBlobStore(root);
+    const other = 'other/12/0123456789abcdef.bin';
+    await blobs.put(other, Buffer.from('y'));
+    await linkDir(path.join(root, 'other'), path.join(root, 'eml', '2026'));
+
+    await expectCleanStoreError(blobs.delete(KEY), 'delete', storeDetails());
+    expectSafe(existsSync(path.join(root, other)), 'đã xóa tệp của khóa khác');
+  });
+
+  it('liên kết hỏng không phải là thiếu tệp: delete ném lỗi', async () => {
+    await linkDir(path.join(parent, 'nowhere'), path.join(root, 'eml'));
+
+    await expectCleanStoreError(new FileBlobStore(root).delete(KEY), 'delete', storeDetails());
+    await expectCleanStoreError(new FileBlobStore(root).get(KEY), 'get', storeDetails());
+  });
+
+  it('chính thư mục gốc là liên kết thì vẫn xóa được', async () => {
+    const real = path.join(parent, 'real-store');
+    await fs.mkdir(real);
+    await linkDir(real, root);
+    const blobs = new FileBlobStore(root);
+    await blobs.put(KEY, Buffer.from('x'));
+
+    await blobs.delete(KEY);
+    expectSafe(!existsSync(path.join(real, KEY)), 'tệp phải mất');
+  });
+
+  // Liên kết tới tệp trên Windows cần quyền quản trị.
+  it.skipIf(process.platform === 'win32')(
+    'tệp là liên kết tới tệp khác trong gốc thì delete ném lỗi, cả hai còn',
+    async () => {
+      const blobs = new FileBlobStore(root);
+      const other = 'eml/2026/12/fedcba9876543210.bin';
+      await blobs.put(other, Buffer.from('y'));
+      await fs.symlink(path.join(root, other), path.join(root, KEY));
+
+      await expectCleanStoreError(blobs.delete(KEY), 'delete', storeDetails());
+      expectSafe(existsSync(path.join(root, KEY)), 'liên kết và tệp đích phải còn');
+    },
+  );
+
+  it('T01-08 lỗi khác "không có tệp" thì delete ném EmlStoreError sạch', async () => {
+    const target = path.join(root, KEY);
+    await fs.mkdir(target, { recursive: true });
+
+    await expectCleanStoreError(new FileBlobStore(root).delete(KEY), 'delete', storeDetails());
+    expectSafe(existsSync(target), 'T01-08: không được xóa thư mục');
+  });
+
   it('đổi tên thất bại thì xóa tệp tạm', async () => {
     const target = path.join(root, KEY);
     await fs.mkdir(target, { recursive: true });
@@ -110,11 +245,14 @@ describe('FileBlobStore', () => {
       vi.spyOn(fs, 'realpath'),
       vi.spyOn(fs, 'readFile'),
       vi.spyOn(fs, 'writeFile'),
+      vi.spyOn(fs, 'unlink'),
+      vi.spyOn(fs, 'rm'),
     ];
     for (const [key] of cases) {
       const disk = spyDisk();
       await expectCleanStoreError(blobs.put(key, Buffer.from('x')), 'put', storeDetails());
       await expectCleanStoreError(blobs.get(key), 'get', storeDetails());
+      await expectCleanStoreError(blobs.delete(key), 'delete', storeDetails());
       expectSafe(
         disk.every((spy) => spy.mock.calls.length === 0),
         'T03-08: khóa ra ngoài phải bị từ chối trước khi chạm đĩa',
@@ -128,6 +266,8 @@ describe('FileBlobStore', () => {
       await fs.mkdir(path.dirname(outside), { recursive: true });
       await fs.writeFile(outside, 'ngoai-pham-vi');
       await expectCleanStoreError(blobs.get(key), 'get', storeDetails());
+      await expectCleanStoreError(blobs.delete(key), 'delete', storeDetails());
+      expectSafe(existsSync(outside), 'T01-08: đã xóa tệp ngoài thư mục gốc');
       await fs.rm(outside);
     }
   });
@@ -145,7 +285,7 @@ describe('FileBlobStore', () => {
     expectSafe((await fs.readdir(outside)).length === 0, 'đã ghi ra ngoài thư mục gốc');
   });
 
-  it('thư mục con là liên kết ra ngoài thì get bị từ chối, không đọc tệp bên ngoài', async () => {
+  it('thư mục con là liên kết ra ngoài thì get, delete bị từ chối, không chạm tệp bên ngoài', async () => {
     const outside = path.join(parent, 'outside');
     const outsideFile = path.join(outside, path.relative('eml', KEY));
     await fs.mkdir(path.dirname(outsideFile), { recursive: true });
@@ -153,6 +293,8 @@ describe('FileBlobStore', () => {
     await linkDir(outside, path.join(root, 'eml'));
 
     await expectCleanStoreError(new FileBlobStore(root).get(KEY), 'get', storeDetails());
+    await expectCleanStoreError(new FileBlobStore(root).delete(KEY), 'delete', storeDetails());
+    expectSafe(existsSync(outsideFile), 'T01-08: đã xóa tệp ngoài thư mục gốc');
   });
 
   it('chỉ nhận đường dẫn trong gốc, thư mục chỉ khác hoa thường là thư mục khác', () => {
@@ -172,7 +314,7 @@ describe('FileBlobStore', () => {
 
   // Liên kết tới tệp trên Windows cần quyền quản trị.
   it.skipIf(process.platform === 'win32')(
-    'tệp đích là liên kết ra ngoài thì get bị từ chối',
+    'tệp đích là liên kết ra ngoài thì get, delete bị từ chối',
     async () => {
       const outsideFile = path.join(parent, 'outside.bin');
       await fs.writeFile(outsideFile, 'ngoai-pham-vi');
@@ -180,6 +322,8 @@ describe('FileBlobStore', () => {
       await fs.symlink(outsideFile, path.join(root, KEY));
 
       await expectCleanStoreError(new FileBlobStore(root).get(KEY), 'get', storeDetails());
+      await expectCleanStoreError(new FileBlobStore(root).delete(KEY), 'delete', storeDetails());
+      expectSafe(existsSync(outsideFile), 'T01-08: đã xóa tệp ngoài thư mục gốc');
     },
   );
 

@@ -9,7 +9,7 @@ import {
   type SourceFilterResult,
 } from '@vpm/email-parser';
 import type { EmailLastError } from '@vpm/shared';
-import { and, asc, eq, isNotNull, isNull, ne, sql } from 'drizzle-orm';
+import { and, asc, eq, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import { AppLogger } from '../../../common/mask-pii.js';
 import { ENV, type Env } from '../../../config/env.js';
 import type { Db } from '../../../db/client.js';
@@ -93,14 +93,29 @@ export function loggableSqlState(err: unknown): string {
   return err instanceof EmailTemplateStoreError ? (err.code ?? 'UNKNOWN') : postgresSqlState(err);
 }
 
+/**
+ * PostgreSQL has answered that the statement failed, so it wrote nothing. Not so when the connection
+ * was lost (class 08), the server went down (57P0x) or the result is unknown (40003).
+ */
+function isCertainFailure(err: unknown): boolean {
+  return !/^(?:UNKNOWN|08...|57P0.|40003)$/.test(loggableSqlState(err));
+}
+
 /** RFC 5322 line limit. */
 const MAX_MESSAGE_ID_BYTES = 998;
 /** The index on `gmail_message_id` rejects a value of about 2,700 bytes or more. */
 const MAX_SOURCE_ID_BYTES = 2_600;
 const HASH_PREFIX = 'sha256:';
 
-/** `email_message` still waits for its first successful download. */
-const IS_UNSTORED_FAILURE = and(eq(emailMessages.state, 'LOI'), isNull(emailMessages.eml_path));
+/**
+ * `email_message` still waits for its first successful download. A failure whose file was deleted at
+ * the end of the retention time had one.
+ */
+const IS_UNSTORED_FAILURE = sql<boolean>`(${and(
+  eq(emailMessages.state, 'LOI'),
+  isNull(emailMessages.eml_path),
+  isNull(emailMessages.eml_deleted_at),
+)})`;
 
 /**
  * An id that cannot be stored as it is becomes its hash: equal ids stay equal and different ids stay
@@ -127,23 +142,23 @@ function storableMessageId(value: string | null): string | null {
 }
 
 interface StorableMail extends SourceMail {
+  /** Of this run only: no other run, of this message or of another one, ever writes or deletes it. */
   emlKey: string;
 }
 
 /**
- * What the source says about the message, in a form that PostgreSQL accepts. Without this, the file
- * could be stored and its row could not, at every scan. A time that cannot be stored becomes now,
- * the time at which this system received the message.
+ * What the source says about the message, in a form that PostgreSQL accepts. Without this, no scan
+ * could ever write the row. A time that cannot be stored becomes now, the time at which this system
+ * received the message.
  */
 function storableSource(mail: SourceMail): StorableMail {
   const sourceId = storableId(mail.sourceId, MAX_SOURCE_ID_BYTES);
-  const receivedAt = storableDate(mail.receivedAt);
+  const receivedAt = storableDate(mail.receivedAt) ?? new Date();
   return {
     sourceId,
     threadId: mail.threadId === null ? null : storableId(mail.threadId, MAX_SOURCE_ID_BYTES),
-    receivedAt: receivedAt ?? new Date(),
-    // The same at every scan: a retry has to write over the file that the run before it left behind.
-    emlKey: emlKeyOf(sourceId, receivedAt ?? new Date(0)),
+    receivedAt,
+    emlKey: emlKeyOf(sourceId, receivedAt),
     headerBlock: mail.headerBlock,
     fetchRaw: () => mail.fetchRaw(),
   };
@@ -243,7 +258,7 @@ export class EmailIngestService {
     );
 
     // Everything read above may have changed during the download. Only this transaction decides.
-    const result = await this.db.transaction(async (tx): Promise<IngestResult> => {
+    const store = async (tx: Db): Promise<IngestResult> => {
       await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId]);
       const settled = await this.settleWithoutStoring(mail.sourceId, customerId, messageId, tx);
       if (settled) {
@@ -273,8 +288,17 @@ export class EmailIngestService {
         await this.jobs.enqueueEmail(tx, id);
       }
       return { outcome: 'DA_LUU', emailId: id };
-    });
-    if (hasAttachment === null && ['DA_LUU', 'BO_QUA'].includes(result.outcome)) {
+    };
+    let result: IngestResult;
+    try {
+      result = await this.db.transaction(store);
+    } catch (err) {
+      await this.discardFileUnlessSaved(mail, customerId);
+      throw err;
+    }
+    if (result.outcome === 'TRUNG_RFC' || result.outcome === 'DA_CO') {
+      await this.discardFile(mail, result.emailId);
+    } else if (hasAttachment === null) {
       this.logger.warn(
         `Email stored but not readable (email_message.id=${result.emailId}, code=EML_READ_FAILED)`,
       );
@@ -300,22 +324,41 @@ export class EmailIngestService {
     const download = await this.downloadAndStore(mail);
     const failed = 'error' in download;
     const code: EmailLastError = failed ? download.error : 'EML_READ_FAILED';
-    const id = await this.save(
-      this.db,
-      mail,
-      header,
-      null,
-      failed
-        ? { state: 'LOI', last_error: code }
-        : {
-            state: 'HANG_DOI_TAY',
-            reason: 'LOI_HE_THONG',
-            eml_path: mail.emlKey,
-            last_error: code,
-            processed_at: new Date(),
-          },
-    );
+    let id: number | null;
+    try {
+      id = await this.save(
+        this.db,
+        mail,
+        header,
+        null,
+        failed
+          ? { state: 'LOI', last_error: code }
+          : {
+              state: 'HANG_DOI_TAY',
+              reason: 'LOI_HE_THONG',
+              eml_path: mail.emlKey,
+              last_error: code,
+              processed_at: new Date(),
+            },
+      );
+    } catch (err) {
+      if (!failed) {
+        // No customer, so no lock that tells when the write has ended: a row that is not there yet
+        // may still come. Only an answer of PostgreSQL is certain.
+        if (isCertainFailure(err)) {
+          await this.discardFile(mail);
+        } else {
+          this.logger.warn(
+            `Email file kept (code=EML_RESULT_UNKNOWN, sqlstate=${loggableSqlState(err)})`,
+          );
+        }
+      }
+      throw err;
+    }
     if (id === null) {
+      if (!failed) {
+        await this.discardFile(mail);
+      }
       return this.alreadyDone(mail.sourceId, this.db);
     }
     const what = failed ? 'not stored' : 'stored but not readable';
@@ -329,15 +372,11 @@ export class EmailIngestService {
     tx: Db,
   ): Promise<{ id: number; settled: boolean } | null> {
     const [row] = await tx
-      .select({
-        id: emailMessages.id,
-        state: emailMessages.state,
-        eml_path: emailMessages.eml_path,
-      })
+      .select({ id: emailMessages.id, settled: sql<boolean>`NOT ${IS_UNSTORED_FAILURE}` })
       .from(emailMessages)
       .where(eq(emailMessages.gmail_message_id, sourceId))
       .limit(1);
-    return row ? { id: row.id, settled: row.state !== 'LOI' || row.eml_path !== null } : null;
+    return row ?? null;
   }
 
   /** Without a template the filter still tells `RE_FW`, `VONG_LAP` and `NGUOI_GUI_LA` apart. */
@@ -357,8 +396,9 @@ export class EmailIngestService {
   }
 
   /**
-   * Another message with the same `Message-ID` that is stored and passed DMARC. A forged message can
-   * reuse the `Message-ID` of a real one, so one that did not pass never hides the real message.
+   * Another message with the same `Message-ID` that was stored and passed DMARC. A forged message can
+   * reuse the `Message-ID` of a real one, so one that did not pass never hides the real message. A
+   * message still counts after its file has been deleted at the end of the retention time.
    */
   private async findStoredCopy(
     sourceId: string,
@@ -377,7 +417,7 @@ export class EmailIngestService {
           eq(emailMessages.customer_id, customerId),
           eq(emailMessages.rfc_message_id, messageId),
           ne(emailMessages.gmail_message_id, sourceId),
-          isNotNull(emailMessages.eml_path),
+          or(isNotNull(emailMessages.eml_path), isNotNull(emailMessages.eml_deleted_at)),
           ne(emailMessages.state, 'BO_QUA'),
           sql`${emailMessages.auth_result} ->> 'dmarc' = 'pass'`,
         ),
@@ -420,9 +460,63 @@ export class EmailIngestService {
     try {
       await this.emlStore.put(mail.emlKey, raw);
     } catch {
+      // The store may have written the file all the same, for example when only its answer was lost.
+      await this.discardFile(mail);
       return { error: 'EML_STORE_FAILED' };
     }
     return { raw };
+  }
+
+  /**
+   * Deletes the file of this run, which no row points at: the deletion of expired files would never
+   * find it. A failure only leaves the file behind. `storedId` is the message stored instead.
+   */
+  private async discardFile(mail: StorableMail, storedId?: number): Promise<void> {
+    try {
+      await this.emlStore.delete(mail.emlKey);
+    } catch {
+      const stored = storedId === undefined ? '' : `stored email_message.id=${storedId}, `;
+      this.logger.warn(`Unused email file not deleted (${stored}code=EML_DELETE_FAILED)`);
+    }
+  }
+
+  /**
+   * After an error of the write that names the file of this run. The error may have come after the
+   * commit, so the file goes only when no row has it. `customerId` is the customer whose lock that
+   * transaction took: once this one holds it, that transaction has ended.
+   */
+  private async discardFileUnlessSaved(mail: StorableMail, customerId: number): Promise<void> {
+    let storedId: number | null;
+    try {
+      storedId = await this.db.transaction(async (tx) => {
+        await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId]);
+        return this.findByFile(mail, tx);
+      });
+    } catch (err) {
+      this.logger.warn(
+        `Email file kept (code=EML_CHECK_FAILED, sqlstate=${loggableSqlState(err)})`,
+      );
+      return;
+    }
+    if (storedId === null) {
+      await this.discardFile(mail);
+    } else {
+      this.logger.warn(`Email file kept (stored email_message.id=${storedId}, code=EML_IN_USE)`);
+    }
+  }
+
+  private async findByFile(mail: StorableMail, tx: Db): Promise<number | null> {
+    const [row] = await tx
+      .select({ id: emailMessages.id })
+      .from(emailMessages)
+      .where(
+        and(
+          eq(emailMessages.gmail_message_id, mail.sourceId),
+          eq(emailMessages.eml_path, mail.emlKey),
+        ),
+      )
+      .limit(1);
+    return row?.id ?? null;
   }
 
   /**
@@ -444,6 +538,7 @@ export class EmailIngestService {
       template_version: template?.version ?? null,
       reason: null,
       eml_path: null,
+      eml_deleted_at: null,
       has_attachment: null,
       last_error: null,
       processed_at: null,

@@ -285,6 +285,7 @@ export class EmailQueryService {
       },
       has_attachment: mail.has_attachment,
       has_source: mail.eml_path !== null,
+      source_deleted_at: toVnIsoOrNull(mail.eml_deleted_at),
       template: template && {
         id: template.id,
         name: template.name,

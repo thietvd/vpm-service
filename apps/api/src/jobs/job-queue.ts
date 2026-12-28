@@ -5,6 +5,7 @@ export const JOB_QUEUE = Symbol('JOB_QUEUE');
 export const QUEUES = {
   EMAIL_PROCESS: 'email.process',
   EMAIL_PROCESS_DEAD: 'email.process.dead',
+  EMAIL_RETENTION: 'email.retention',
 } as const;
 
 export type QueueName = (typeof QUEUES)[keyof typeof QUEUES];

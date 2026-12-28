@@ -1,5 +1,11 @@
 import type { Readable } from 'node:stream';
-import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  PutObjectCommand,
+  S3Client,
+  S3ServiceException,
+} from '@aws-sdk/client-s3';
 import type { Env } from '../config/env.js';
 import { EmlStoreError, type BlobStore, type GetOptions } from './eml-store.js';
 
@@ -37,7 +43,7 @@ export class S3BlobStore implements BlobStore {
       // Nhiều kho tương thích S3 không nhận kiểu checksum mặc định của SDK.
       requestChecksumCalculation: 'WHEN_REQUIRED',
       responseChecksumValidation: 'WHEN_REQUIRED',
-      // Yêu cầu tạo phiên S3 Express không nhận hạn tổng của put, get; không dùng loại kho này.
+      // Yêu cầu tạo phiên S3 Express không nhận hạn tổng của put, get, delete; không dùng loại kho này.
       disableS3ExpressSessionAuth: true,
       maxAttempts: tuning.maxAttempts ?? MAX_ATTEMPTS,
       requestHandler: {
@@ -75,8 +81,34 @@ export class S3BlobStore implements BlobStore {
         throw new Error('EML_TOO_LARGE');
       }
       return Buffer.from(await output.Body!.transformToByteArray());
-    } catch {
-      throw new EmlStoreError('get');
+    } catch (err) {
+      throw new EmlStoreError('get', { isMissing: isMissingKey(err) });
     }
   }
+
+  async delete(key: string): Promise<void> {
+    try {
+      const output = await this.client.send(
+        new DeleteObjectCommand({ Bucket: this.bucket, Key: key }),
+        { abortSignal: AbortSignal.timeout(this.totalTimeoutMs) },
+      );
+      // 200, 202 có thể đến từ proxy; dấu xóa nghĩa là bucket lưu phiên bản, bản cũ vẫn còn.
+      if (output.$metadata.httpStatusCode !== 204 || output.DeleteMarker) {
+        throw new Error('EML_NOT_DELETED');
+      }
+    } catch (err) {
+      if (!isMissingKey(err)) {
+        throw new EmlStoreError('delete');
+      }
+    }
+  }
+}
+
+/** Khi xóa, S3 trả 204 cả khi không có khóa, nhưng một số kho tương thích trả lỗi này. */
+function isMissingKey(err: unknown): boolean {
+  return (
+    err instanceof S3ServiceException &&
+    err.name === 'NoSuchKey' &&
+    err.$metadata.httpStatusCode === 404
+  );
 }

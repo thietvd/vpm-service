@@ -121,6 +121,7 @@
       "hide": "Ẩn thư gốc",
       "hint": "Nội dung thư chỉ tải khi bạn bấm xem.",
       "unavailable": "Hệ thống không còn lưu tệp gốc của thư này.",
+      "expired": "Thư gốc đã hết hạn lưu.",
       "empty": "Thư không có nội dung chữ.",
       "tableLabel": "Bảng {{index}} trong thư gốc",
       "hiddenTable_one": "Đã ẩn một bảng ({{count}} dòng)",

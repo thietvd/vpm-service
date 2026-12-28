@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { decryptBytes, encryptBytes, type DataKeyRing } from '../common/crypto.js';
 
 export const EML_STORE = Symbol('EML_STORE');
@@ -12,18 +12,35 @@ export interface GetOptions {
 export interface EmlStore {
   put(key: string, eml: Buffer): Promise<void>;
   get(key: string, opts?: GetOptions): Promise<Buffer>;
+  /** Không có tệp thì coi là xong. */
+  delete(key: string): Promise<void>;
 }
 
 export interface BlobStore {
   put(key: string, body: Buffer): Promise<void>;
   get(key: string, opts?: GetOptions): Promise<Buffer>;
+  /** Không có tệp thì coi là xong. */
+  delete(key: string): Promise<void>;
 }
+
+const STORE_ERROR_MESSAGES = {
+  put: 'EML_STORE_PUT_FAILED',
+  get: 'EML_STORE_GET_FAILED',
+  delete: 'EML_STORE_DELETE_FAILED',
+} as const;
 
 /** Thông báo cố định: không kèm lỗi gốc, đường dẫn, URL, bucket hay khóa. */
 export class EmlStoreError extends Error {
-  constructor(readonly op: 'put' | 'get') {
-    super(op === 'put' ? 'EML_STORE_PUT_FAILED' : 'EML_STORE_GET_FAILED');
+  /** Kho xác nhận không có tệp, khác với không đọc được hay không chắc. */
+  readonly isMissing: boolean;
+
+  constructor(
+    readonly op: keyof typeof STORE_ERROR_MESSAGES,
+    { isMissing = false }: { isMissing?: boolean } = {},
+  ) {
+    super(STORE_ERROR_MESSAGES[op]);
     this.name = 'EmlStoreError';
+    this.isMissing = isMissing;
   }
 }
 
@@ -44,16 +61,39 @@ export class EncryptedEmlStore implements EmlStore {
   async get(key: string, opts?: GetOptions): Promise<Buffer> {
     try {
       return decryptBytes(await this.blobs.get(key, opts), this.ring);
+    } catch (err) {
+      throw new EmlStoreError('get', {
+        isMissing: err instanceof EmlStoreError && err.isMissing,
+      });
+    }
+  }
+
+  async delete(key: string): Promise<void> {
+    try {
+      await this.blobs.delete(key);
     } catch {
-      throw new EmlStoreError('get');
+      throw new EmlStoreError('delete');
     }
   }
 }
 
-/** eml/<yyyy>/<MM>/<sha256 của sourceId>.bin, năm và tháng theo UTC. */
+/**
+ * eml/<yyyy>/<MM>/<sha256 của sourceId>-<32 ký tự hex ngẫu nhiên>.bin, năm và tháng theo UTC. Mỗi
+ * lần gọi ra một khóa khác, để hai lượt tải cùng một thư không ghi đè hay xóa tệp của nhau.
+ */
 export function emlKeyOf(sourceId: string, receivedAt: Date): string {
   const year = String(receivedAt.getUTCFullYear()).padStart(4, '0');
   const month = String(receivedAt.getUTCMonth() + 1).padStart(2, '0');
-  const digest = createHash('sha256').update(sourceId, 'utf8').digest('hex');
-  return `eml/${year}/${month}/${digest}.bin`;
+  return `eml/${year}/${month}/${digestOf(sourceId)}-${randomBytes(16).toString('hex')}.bin`;
+}
+
+const EML_KEY_RE = /^eml\/\d{4}\/(?:0[1-9]|1[0-2])\/([0-9a-f]{64})(?:-[0-9a-f]{32})?\.bin$/;
+
+/** Khóa là của đúng nguồn này. Khóa lưu theo mẫu cũ không có đuôi ngẫu nhiên. */
+export function isEmlKeyOf(key: string, sourceId: string): boolean {
+  return EML_KEY_RE.exec(key)?.[1] === digestOf(sourceId);
+}
+
+function digestOf(sourceId: string): string {
+  return createHash('sha256').update(sourceId, 'utf8').digest('hex');
 }

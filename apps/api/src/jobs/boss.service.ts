@@ -14,9 +14,20 @@ export const EMAIL_PROCESS_QUEUE_OPTIONS = {
   deadLetter: QUEUES.EMAIL_PROCESS_DEAD,
 } as const;
 
+/** Without a dead-letter queue: the next day starts over anyway. */
+const EMAIL_RETENTION_QUEUE_OPTIONS = {
+  retryLimit: 2,
+  retryDelay: 300,
+  expireInSeconds: 3_600,
+} as const;
+
+const SCHEDULE_TIME_ZONE = 'Asia/Ho_Chi_Minh';
+
 const STOP_TIMEOUT_MS = 30_000;
 const STARTUP_STOP_TIMEOUT_MS = 5_000;
 const SAFE_JOB_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
+/** The only codes that a tick may store. */
+const TICK_ERROR_CODES: ReadonlySet<string> = new Set(['EMAIL_RETENTION_INCOMPLETE']);
 
 type BossState = 'idle' | 'starting' | 'running' | 'stopping' | 'stopped';
 
@@ -31,11 +42,20 @@ function extractEmailId(data: unknown): number | null {
   return emailId;
 }
 
-function toSafeJobError(err: unknown): Error {
-  if (err instanceof Error && SAFE_JOB_ERROR_CODE_RE.test(err.message)) {
-    return new Error(err.message);
+/** pg-boss stores the error of a job, so only a text that `isCode` accepts is kept, and no cause. */
+function toSafeJobError(err: unknown, isCode: (message: string) => boolean): Error {
+  return new Error(err instanceof Error && isCode(err.message) ? err.message : 'JOB_FAILED');
+}
+
+async function runJob(
+  handler: () => Promise<void>,
+  isCode: (message: string) => boolean,
+): Promise<void> {
+  try {
+    await handler();
+  } catch (err) {
+    throw toSafeJobError(err, isCode);
   }
-  return new Error('JOB_FAILED');
 }
 
 @Injectable()
@@ -91,6 +111,19 @@ export class BossService implements JobQueue, BeforeApplicationShutdown {
           throw new Error('BOSS_STOPPING');
         }
         await boss.updateQueue(QUEUES.EMAIL_PROCESS, EMAIL_PROCESS_QUEUE_OPTIONS);
+        if (this.shutdownRequested) {
+          throw new Error('BOSS_STOPPING');
+        }
+        await boss.createQueue(QUEUES.EMAIL_RETENTION, EMAIL_RETENTION_QUEUE_OPTIONS);
+        if (this.shutdownRequested) {
+          throw new Error('BOSS_STOPPING');
+        }
+        // An option that is left out keeps the value that the queue already has.
+        await boss.updateQueue(QUEUES.EMAIL_RETENTION, {
+          ...EMAIL_RETENTION_QUEUE_OPTIONS,
+          retryBackoff: false,
+          deadLetter: null,
+        });
         if (this.shutdownRequested) {
           throw new Error('BOSS_STOPPING');
         }
@@ -182,7 +215,8 @@ export class BossService implements JobQueue, BeforeApplicationShutdown {
   }
 
   async work(
-    queue: QueueName,
+    // A tick has no `email_id`, so every job of `email.retention` would fail here.
+    queue: Exclude<QueueName, typeof QUEUES.EMAIL_RETENTION>,
     handler: (data: { email_id: number }) => Promise<void>,
   ): Promise<void> {
     const boss = this.requireRunningBoss();
@@ -192,14 +226,37 @@ export class BossService implements JobQueue, BeforeApplicationShutdown {
         if (emailId === null) {
           throw new Error('JOB_DATA_INVALID');
         }
-        const payload = { email_id: emailId };
-        try {
-          await handler(payload);
-        } catch (err) {
-          throw toSafeJobError(err);
-        }
+        await runJob(
+          () => handler({ email_id: emailId }),
+          (message) => SAFE_JOB_ERROR_CODE_RE.test(message),
+        );
       }
     });
+  }
+
+  /**
+   * For jobs without data, which `scheduleDaily` sends. The signal tells the handler to stop: pg-boss
+   * has given up on the job, or this service is stopping. pg-boss alone would only abort its signal
+   * once the time that `stop` waits is over.
+   */
+  async workTick(
+    queue: typeof QUEUES.EMAIL_RETENTION,
+    handler: (signal: AbortSignal) => Promise<void>,
+  ): Promise<void> {
+    await this.requireRunningBoss().work(queue, { batchSize: 1 }, async (jobs) => {
+      for (const job of jobs) {
+        const signal = AbortSignal.any([job.signal, this.stopSignal]);
+        await runJob(
+          () => handler(signal),
+          (message) => TICK_ERROR_CODES.has(message),
+        );
+      }
+    });
+  }
+
+  /** Replaces the schedule of the queue, so calling it at every start keeps exactly one. */
+  async scheduleDaily(queue: typeof QUEUES.EMAIL_RETENTION, cron: string): Promise<void> {
+    await this.requireRunningBoss().schedule(queue, cron, null, { tz: SCHEDULE_TIME_ZONE });
   }
 
   /** start() must settle as soon as stop() is requested, even when a database call never returns. */

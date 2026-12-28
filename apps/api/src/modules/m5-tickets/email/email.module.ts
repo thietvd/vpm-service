@@ -7,6 +7,7 @@ import { EmailChainService } from './email-chain.service.js';
 import { EmailIngestService } from './email-ingest.service.js';
 import { EmailMatchService } from './email-match.service.js';
 import { EmailProcessService } from './email-process.service.js';
+import { EmailRetentionService } from './email-retention.service.js';
 import { EmailTemplateService } from './email-template.service.js';
 
 @Module({
@@ -17,7 +18,8 @@ import { EmailTemplateService } from './email-template.service.js';
     EmailMatchService,
     EmailChainService,
     EmailProcessService,
+    EmailRetentionService,
   ],
-  exports: [EmailTemplateService, EmailIngestService, EmailProcessService],
+  exports: [EmailTemplateService, EmailIngestService, EmailProcessService, EmailRetentionService],
 })
 export class EmailModule {}

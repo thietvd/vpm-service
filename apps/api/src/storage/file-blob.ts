@@ -17,6 +17,11 @@ export function isInside(root: string, target: string): boolean {
   );
 }
 
+/** Đường dẫn không có. Chưa chắc là thiếu tệp, xem `isMissing`; lỗi khác thì không bao giờ là thiếu. */
+function isNotFound(err: unknown): boolean {
+  return (err as NodeJS.ErrnoException).code === 'ENOENT';
+}
+
 /** Nơi lưu trên đĩa khi không có S3, chỉ dùng ngoài production. */
 export class FileBlobStore implements BlobStore {
   private readonly root: string;
@@ -51,8 +56,43 @@ export class FileBlobStore implements BlobStore {
         throw new Error('EML_TOO_LARGE');
       }
       return await fs.readFile(file);
+    } catch (err) {
+      throw new EmlStoreError('get', { isMissing: isNotFound(err) && (await this.isMissing(key)) });
+    }
+  }
+
+  async delete(key: string): Promise<void> {
+    try {
+      const relative = path.relative(this.root, this.pathOf(key));
+      await fs.unlink(await this.pathWithoutLinks(await fs.realpath(this.root), relative));
+    } catch (err) {
+      if (!isNotFound(err) || !(await this.isMissing(key))) {
+        throw new EmlStoreError('delete');
+      }
+    }
+  }
+
+  /**
+   * Chắc chắn không có tệp: thư mục chứa nó còn, mà bên trong không có tên đó. `put` luôn tạo thư mục
+   * này và không ai xóa, nên thiếu thư mục nghĩa là ổ đĩa chưa gắn: tệp có thể vẫn còn.
+   */
+  private async isMissing(key: string): Promise<boolean> {
+    try {
+      const target = this.pathOf(key);
+      try {
+        await fs.lstat(target);
+        return false;
+      } catch (err) {
+        if (!isNotFound(err)) {
+          return false;
+        }
+      }
+      // Xem thư mục sau tệp: ổ đĩa mất trước lúc xem tệp thì thư mục cũng không còn.
+      const dir = path.relative(this.root, path.dirname(target));
+      await this.pathWithoutLinks(await fs.realpath(this.root), dir);
+      return true;
     } catch {
-      throw new EmlStoreError('get');
+      return false;
     }
   }
 
@@ -74,6 +114,24 @@ export class FileBlobStore implements BlobStore {
       await fs.mkdir(current, { recursive: true, mode: 0o700 });
       await this.realPathInside(current);
     }
+  }
+
+  /**
+   * Đường dẫn của tệp hoặc thư mục đang có dưới `realRoot`. Ném lỗi khi dưới gốc có liên kết ở bất kỳ
+   * cấp nào, kể cả liên kết hỏng: xóa qua liên kết là xóa tệp của khóa khác.
+   */
+  private async pathWithoutLinks(realRoot: string, relative: string): Promise<string> {
+    let current = realRoot;
+    for (const segment of relative.split(path.sep)) {
+      current = path.join(current, segment);
+      if ((await fs.lstat(current)).isSymbolicLink()) {
+        throw new Error('EML_KEY_IS_LINK');
+      }
+    }
+    if ((await fs.realpath(current)) !== current) {
+      throw new Error('EML_KEY_IS_LINK');
+    }
+    return current;
   }
 
   /** Đường dẫn thật của `target`; ném lỗi nếu liên kết dẫn nó ra ngoài thư mục gốc. */

@@ -1,10 +1,16 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { afterEach, describe, it, vi } from 'vitest';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
-import { EncryptedEmlStore, emlKeyOf, type BlobStore } from '../../src/storage/eml-store.js';
+import {
+  EmlStoreError,
+  EncryptedEmlStore,
+  emlKeyOf,
+  isEmlKeyOf,
+  type BlobStore,
+} from '../../src/storage/eml-store.js';
 import { expectCleanStoreError } from './expect-store-error.js';
 
 const SAMPLE_PATH = path.resolve(
@@ -26,6 +32,10 @@ function memoryBlobs(): { blobs: BlobStore; stored: Map<string, Buffer> } {
         return Promise.resolve();
       },
       get: (key) => Promise.resolve(stored.get(key)!),
+      delete: (key) => {
+        stored.delete(key);
+        return Promise.resolve();
+      },
     },
   };
 }
@@ -53,6 +63,7 @@ describe('EncryptedEmlStore', () => {
           limits.push(opts?.maxBytes);
           return blobs.get(key);
         },
+        delete: (key) => blobs.delete(key),
       },
       ring,
     );
@@ -72,15 +83,39 @@ describe('EncryptedEmlStore', () => {
     await expectCleanStoreError(store.get(KEY), 'get', [LEAK, KEY]);
   });
 
-  it('T03-07 nơi lưu ném lỗi gốc thì put, get chỉ ném EmlStoreError sạch', async () => {
+  it('T01-08 delete xóa đúng khóa, giữ khóa khác', async () => {
+    const { blobs, stored } = memoryBlobs();
+    const store = new EncryptedEmlStore(blobs, ring);
+    const other = `${KEY}.khac`;
+    await store.put(KEY, Buffer.from('x'));
+    await store.put(other, Buffer.from('y'));
+
+    await store.delete(KEY);
+
+    expectSafe([...stored.keys()].join() === other, 'T01-08: phải xóa đúng một khóa');
+  });
+
+  it('T03-07 nơi lưu ném lỗi gốc thì put, get, delete chỉ ném EmlStoreError sạch', async () => {
     const failing: BlobStore = {
       put: () => Promise.reject(new Error(`EACCES: ${LEAK}/${KEY}`)),
       get: () => Promise.reject(new Error(`ENOENT: ${LEAK}/${KEY}`)),
+      delete: () => Promise.reject(new Error(`EPERM: ${LEAK}/${KEY}`)),
     };
     const store = new EncryptedEmlStore(failing, ring);
 
     await expectCleanStoreError(store.put(KEY, Buffer.from('x')), 'put', [LEAK, KEY]);
     await expectCleanStoreError(store.get(KEY), 'get', [LEAK, KEY]);
+    await expectCleanStoreError(store.delete(KEY), 'delete', [LEAK, KEY]);
+  });
+
+  it('chuyển tiếp isMissing của nơi lưu; giải mã hỏng không phải là thiếu tệp', async () => {
+    const { blobs, stored } = memoryBlobs();
+    const gone = new EmlStoreError('get', { isMissing: true });
+    const store = new EncryptedEmlStore({ ...blobs, get: () => Promise.reject(gone) }, ring);
+    await expectCleanStoreError(store.get(KEY), 'get', [KEY], { isMissing: true });
+
+    stored.set(KEY, Buffer.from('khong-phai-ban-ma'));
+    await expectCleanStoreError(new EncryptedEmlStore(blobs, ring).get(KEY), 'get', [KEY]);
   });
 });
 
@@ -89,7 +124,7 @@ describe('emlKeyOf', () => {
     vi.unstubAllEnvs();
   });
 
-  it('T03-10 cùng đầu vào cho cùng khóa, không chứa sourceId, năm tháng theo UTC', () => {
+  it('T03-10 mỗi lần gọi một khóa riêng, cùng nguồn thì cùng phần băm, năm tháng theo UTC', () => {
     // Máy CI chạy UTC: đặt múi giờ khác để phân biệt getter UTC với getter giờ máy.
     vi.stubEnv('TZ', 'Asia/Ho_Chi_Minh');
     const sourceId = 'source-mail-0001';
@@ -98,11 +133,48 @@ describe('emlKeyOf', () => {
       receivedAt.getFullYear() === 2027 && receivedAt.getMonth() === 0,
       'T03-10: giờ máy chưa lệch UTC',
     );
-    const key = emlKeyOf(sourceId, receivedAt);
+    const digestOf = (key: string) =>
+      /^eml\/2026\/12\/([0-9a-f]{64})-[0-9a-f]{32}\.bin$/.exec(key)?.[1];
+    const [first, second] = [emlKeyOf(sourceId, receivedAt), emlKeyOf(sourceId, receivedAt)];
 
-    expectSafe(key === emlKeyOf(sourceId, new Date(receivedAt)), 'T03-10: khóa phải ổn định');
-    expectSafe(!key.includes(sourceId), 'T03-10: khóa không được chứa sourceId');
-    expectSafe(/^eml\/2026\/12\/[0-9a-f]{64}\.bin$/.test(key), 'T03-10: sai dạng khóa');
-    expectSafe(key !== emlKeyOf('source-mail-0002', receivedAt), 'T03-10: khóa phải khác nhau');
+    expectSafe(digestOf(first) !== undefined, 'T03-10: sai dạng khóa');
+    expectSafe(first !== second, 'T03-10: hai lần gọi phải khác khóa');
+    expectSafe(digestOf(first) === digestOf(second), 'T03-10: cùng nguồn phải cùng phần băm');
+    expectSafe(!first.includes(sourceId), 'T03-10: khóa không được chứa sourceId');
+    expectSafe(
+      digestOf(first) !== digestOf(emlKeyOf('source-mail-0002', receivedAt)),
+      'T03-10: khác nguồn phải khác phần băm',
+    );
+  });
+
+  it('isEmlKeyOf nhận khóa mới và khóa mẫu cũ của đúng nguồn, từ chối mọi khóa khác', () => {
+    const sourceId = 'source-mail-0001';
+    const digest = createHash('sha256').update(sourceId, 'utf8').digest('hex');
+    const tail = 'a1'.repeat(16);
+    const accepted = [
+      emlKeyOf(sourceId, new Date('2026-12-31T23:30:00Z')),
+      `eml/2026/12/${digest}-${tail}.bin`,
+      `eml/2026/12/${digest}.bin`,
+    ];
+    const refused = [
+      emlKeyOf('source-mail-0002', new Date('2026-12-31T23:30:00Z')),
+      `eml/2026/12/${digest}-${tail.slice(1)}.bin`,
+      `eml/2026/12/${digest}-${tail}-${tail}.bin`,
+      `eml/2026/12/${digest}-.bin`,
+      `eml/2026/12/${digest.toUpperCase()}.bin`,
+      `eml/2026/12/${digest}.bin\n`,
+      `eml/2026/12/${digest}.bin.bak`,
+      `eml/2026/12/x/${digest}.bin`,
+      `eml/2026/13/${digest}.bin`,
+      `eml/../12/${digest}.bin`,
+      `../eml/2026/12/${digest}.bin`,
+      `eml/2026/12/.bin`,
+      '',
+    ];
+    expectSafe(
+      accepted.every((key) => isEmlKeyOf(key, sourceId)),
+      'phải nhận khóa của đúng nguồn',
+    );
+    expectSafe(!refused.some((key) => isEmlKeyOf(key, sourceId)), 'phải từ chối khóa khác');
   });
 });

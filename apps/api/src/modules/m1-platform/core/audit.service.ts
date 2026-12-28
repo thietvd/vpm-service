@@ -36,6 +36,28 @@ export class AuditService {
     );
   }
 
+  /**
+   * Whether a row with this exact `new_value` is stored. For a write whose answer was lost, so the
+   * value must hold something that no other row has.
+   */
+  async isWritten(
+    tx: Db,
+    row: { entity: string; entity_id: string; new_value: string },
+  ): Promise<boolean> {
+    const found = await tx
+      .select({ id: auditLog.id })
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entity, row.entity),
+          eq(auditLog.entity_id, row.entity_id),
+          eq(auditLog.new_value, row.new_value),
+        ),
+      )
+      .limit(1);
+    return found.length > 0;
+  }
+
   async listForEntities(
     tx: Db,
     filters: { entities: readonly string[]; entityId: string },

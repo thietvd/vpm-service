@@ -128,6 +128,7 @@ export function makeEmail(overrides: Partial<EmailDetailDto> = {}): EmailDetailD
     auth_result: { spf: 'pass', dkim: 'neutral', dmarc: 'pass' },
     has_attachment: false,
     has_source: true,
+    source_deleted_at: null,
     template: { id: 1, name: 'Mẫu thử', version: 1 },
     parsed: makeParsed(),
     manual: null,

@@ -1,0 +1,2 @@
+ALTER TABLE "email_message" ADD COLUMN "eml_deleted_at" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "email_message" ADD CONSTRAINT "email_message_eml_deleted_at_check" CHECK ("email_message"."eml_deleted_at" IS NULL OR "email_message"."eml_path" IS NULL);

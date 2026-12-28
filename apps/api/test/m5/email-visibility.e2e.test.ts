@@ -299,6 +299,87 @@ describe('Who may see a mail (#228)', { timeout: 60_000 }, () => {
       );
     });
 
+    describe('#275: email_retention counts the mails of every station', () => {
+      const DAY = '2026-12-18';
+      const QUERIES = [
+        ['no filter', 'entity_id='],
+        ['its entity', 'entity=email_retention'],
+        ['its entity and day', `entity=email_retention&entity_id=${DAY}`],
+        ['its day only', `entity_id=${DAY}`],
+      ] as const;
+
+      // The `station` row has the same entity_id, so a filter that hides too much shows as well.
+      beforeAll(async () => {
+        for (const [entity, hour] of [
+          ['station', 1],
+          ['email_retention', 2],
+        ] as const) {
+          const [row] = await testApp.db
+            .insert(auditLog)
+            .values({
+              entity,
+              entity_id: DAY,
+              field: null,
+              old_value: null,
+              new_value: '{"deleted":3,"failed":0}',
+              user_id: null,
+              at: new Date(`${DAY}T0${hour}:00:00Z`),
+              source: 'SYSTEM',
+            })
+            .returning({ id: auditLog.id });
+          rowIds.set(`retention-day-${entity}`, Number(row!.id));
+        }
+      });
+
+      const seenBy = async (viewer: string) => {
+        const seen: Record<string, { total: number; rows: string[] }> = {};
+        for (const [name, query] of QUERIES) {
+          const page = await auditOf(viewer, query, DAY);
+          seen[name] = {
+            total: page.total,
+            rows: page.items.map(({ id }) =>
+              id === rowIds.get('retention-day-station')
+                ? 'station'
+                : id === rowIds.get('retention-day-email_retention')
+                  ? 'email_retention'
+                  : 'another row',
+            ),
+          };
+        }
+        return seen;
+      };
+
+      it.each([
+        ['auditor-all', 'may not handle mails'],
+        ['auditor-a', 'may not handle mails'],
+        ['coord-a', 'handles the mails of some stations'],
+        ['coord-none', 'handles the mails of no station'],
+      ])('%s %s: no row, and it is not counted', async (viewer) => {
+        const none = { total: 0, rows: [] };
+        const station = { total: 1, rows: ['station'] };
+        expect(await seenBy(viewer)).toEqual({
+          'no filter': station,
+          'its entity': none,
+          'its entity and day': none,
+          'its day only': station,
+        });
+      });
+
+      it.each(['coord-all', 'admin'])(
+        '%s handles the mails of every station: sees it',
+        async (viewer) => {
+          const own = { total: 1, rows: ['email_retention'] };
+          const both = { total: 2, rows: ['email_retention', 'station'] };
+          expect(await seenBy(viewer)).toEqual({
+            'no filter': both,
+            'its entity': own,
+            'its entity and day': own,
+            'its day only': both,
+          });
+        },
+      );
+    });
+
     it('a mail that no longer exists is hidden from a station scope only', async () => {
       await testApp.db.insert(auditLog).values({
         entity: 'email_message',

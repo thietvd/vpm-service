@@ -373,6 +373,7 @@ describe('Reading mails through the API (#229)', { timeout: 60_000 }, () => {
         auth_result: { spf: 'pass', dkim: null, dmarc: 'fail' },
         has_attachment: true,
         has_source: true,
+        source_deleted_at: null,
         template: { id: templates.on, name: 'Template on', version: 3 },
         parsed: parsedWith('00900077'),
         terminal_no: '00900077',

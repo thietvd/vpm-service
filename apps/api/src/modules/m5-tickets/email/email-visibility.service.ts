@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { EmailListItemDto } from '@vpm/shared';
-import { ne, sql, type AnyColumn, type SQL } from 'drizzle-orm';
+import { and, ne, sql, type AnyColumn, type SQL } from 'drizzle-orm';
 import { alias, type BuildAliasTable } from 'drizzle-orm/pg-core';
 import type { UserScope } from '../../m1-platform/core/scope.service.js';
 import { EquipmentScopeService } from '../../m3-equipment/equipment-scope.service.js';
@@ -50,15 +50,19 @@ export class EmailVisibilityService {
     return sql`(${equipmentId} IS NULL OR ${this.equipmentScope.inStations(equipmentId, scope.stationIds)})`;
   }
 
-  /** Condition for `GET /audit`. Undefined when nothing has to be filtered. */
+  /**
+   * Condition for `GET /audit`. Undefined when nothing has to be filtered. A row of `email_retention`
+   * counts the mails of every station, so only someone who handles all of them may read it.
+   */
   buildAuditScopeCondition(
     scope: Pick<UserScope, 'allStations' | 'stationIds'>,
     canHandle: boolean,
     columns: { entity: AnyColumn; entityId: AnyColumn },
   ): SQL | undefined {
     const otherEntity = ne(columns.entity, 'email_message');
+    const notRetention = ne(columns.entity, 'email_retention');
     if (!canHandle) {
-      return otherEntity;
+      return and(otherEntity, notRetention);
     }
     const m = alias(emailMessages, 'm');
     const h = alias(emailMessages, 'h');
@@ -66,7 +70,10 @@ export class EmailVisibilityService {
     if (visible === undefined) {
       return undefined;
     }
-    return sql`(${otherEntity} OR EXISTS (SELECT 1 FROM ${emailMessages} ${m} LEFT JOIN ${emailMessages} ${h} ON ${h.id} = ${m.head_email_id} WHERE ${m.id}::text = ${columns.entityId} AND ${visible}))`;
+    return and(
+      notRetention,
+      sql`(${otherEntity} OR EXISTS (SELECT 1 FROM ${emailMessages} ${m} LEFT JOIN ${emailMessages} ${h} ON ${h.id} = ${m.head_email_id} WHERE ${m.id}::text = ${columns.entityId} AND ${visible}))`,
+    );
   }
 
   /**

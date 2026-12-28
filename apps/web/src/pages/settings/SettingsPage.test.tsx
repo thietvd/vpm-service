@@ -755,6 +755,73 @@ describe('SettingsPage (AD-04)', () => {
     );
   });
 
+  it('T01-14: warns below the retention time that a shorter time deletes files, in vi and en, and keeps every default line', async () => {
+    mockDesktop(true);
+    server.use(
+      mswHttp.get('*/api/v1/me', () => HttpResponse.json(makeMe())),
+      mswHttp.get('*/api/v1/settings', () => HttpResponse.json(LOADED_SETTINGS)),
+    );
+    renderSettingsApp();
+    await waitFor(() => {
+      expectSafe(
+        document.querySelectorAll('[data-setting-key]').length === 8,
+        'settings form must load',
+      );
+    });
+
+    const expected = {
+      vi: {
+        warning:
+          'Nếu giảm thời hạn lưu, thư gốc quá hạn sẽ bị xóa ở lượt dọn tiếp theo và không thể khôi phục.',
+        defaults: [
+          'Mặc định: 60 giây',
+          'Mặc định: 24 giờ',
+          'Mặc định: 24 tháng',
+          'Mặc định: 5 lần',
+          'Mặc định: 15 phút',
+          'Mặc định: 30 phút',
+          'Mặc định: 12 giờ',
+        ],
+      },
+      en: {
+        warning:
+          'If you shorten this period, expired original emails will be permanently deleted during the next cleanup.',
+        defaults: [
+          'Default: 60 seconds',
+          'Default: 24 hours',
+          'Default: 24 months',
+          'Default: 5 times',
+          'Default: 15 minutes',
+          'Default: 30 minutes',
+          'Default: 12 hours',
+        ],
+      },
+    };
+    for (const locale of ['vi', 'en'] as const) {
+      await act(async () => {
+        await i18n.changeLanguage(locale);
+      });
+      const notes = screen.queryAllByTestId('eml-retention-note');
+      expectSafe(
+        notes.length === 1 &&
+          getSettingRow('eml_retention_months').contains(notes[0]!) &&
+          notes[0]!.textContent === expected[locale].warning,
+        'the warning must show once, in the row of the retention time',
+      );
+      const position = getSettingInput('eml_retention_months').compareDocumentPosition(notes[0]!);
+      expectSafe(
+        (position & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+        'the warning must come after the input',
+      );
+      expectExactIdSet(
+        NUMERIC_KEYS.map((key) => getSettingDescriptionText(getSettingInput(key)) ?? ''),
+        expected[locale].defaults,
+        'default lines',
+        { ordered: true },
+      );
+    }
+  });
+
   it('09-13 [Sol 6]: 429 LOCK_TIMEOUT re-translates between vi and en while keeping all edited fields intact and 0 auto-retries', async () => {
     mockDesktop(true);
     let putCount = 0;

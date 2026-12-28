@@ -21,7 +21,7 @@ import { CallerVerificationService } from '../../m1-platform/core/caller-verific
 import { inScope, ScopeService, type UserScope } from '../../m1-platform/core/scope.service.js';
 import { EquipmentScopeService } from '../../m3-equipment/equipment-scope.service.js';
 import { chainPointOf, EmailChainService } from './email-chain.service.js';
-import { EmailProcessService } from './email-process.service.js';
+import { EmailFileMissingError, EmailProcessService } from './email-process.service.js';
 import { allowedActions, EmailQueryService } from './email-query.service.js';
 import { EmailTemplateService, withSafeErrors } from './email-template.service.js';
 import { storableDate, storableText } from './mail-source.js';
@@ -283,31 +283,36 @@ export class EmailActionService {
     });
 
     // Outside the transaction: `process` opens its own.
-    let isProcessed = true;
-    try {
-      await this.emailProcess.process(id);
-    } catch {
-      // `process` has logged the failure and stored its code.
-      isProcessed = false;
-    }
+    // `process` has logged a failure and stored its code.
+    const outcome = await this.emailProcess.process(id).then(
+      (isWritten) => (isWritten ? 'WRITTEN' : 'NOTHING_TO_DO'),
+      (err: unknown) => (err instanceof EmailFileMissingError ? 'FILE_MISSING' : 'FAILED'),
+    );
+    const hasFailed = outcome === 'FILE_MISSING' || outcome === 'FAILED';
 
     return this.emailQuery.inReadTx(caller, async (tx, scope) => {
       // The scope comes first: every other answer is about a mail that the caller may no longer see.
       const read = () => this.emailQuery.requireVisible(id, scope, tx);
-      const mail = isProcessed ? await visibleOrNull(read) : await read();
+      const mail = hasFailed ? await read() : await visibleOrNull(read);
       if (mail === null) {
         return { email: null };
       }
-      // Before the failure: the reason of a failed run is not stored in a refused mail.
-      if (mail.reason === 'TU_CHOI_THU_CONG') {
-        throw stateNotAllowed();
-      }
-      if (!isProcessed) {
-        throw processFailed({ reason: mail.last_error ?? 'PROCESS_FAILED' });
-      }
-      // `process` also ends well when it did nothing, because the template is off.
-      if ((await this.templateOf(mail, tx))?.mode === 'OFF') {
-        throw templateOff();
+      // What happens to the mail after its result was written does not make the run fail.
+      if (outcome !== 'WRITTEN') {
+        // Before the failure: the reason of a failed run is not stored in a refused mail.
+        if (mail.reason === 'TU_CHOI_THU_CONG' || outcome === 'FILE_MISSING') {
+          throw stateNotAllowed();
+        }
+        if (outcome === 'FAILED') {
+          throw processFailed({ reason: mail.last_error ?? 'PROCESS_FAILED' });
+        }
+        // Nothing to do: the file expired, or the template was turned off.
+        if (mail.eml_path === null) {
+          throw stateNotAllowed();
+        }
+        if ((await this.templateOf(mail, tx))?.mode === 'OFF') {
+          throw templateOff();
+        }
       }
       return { email: await this.emailQuery.detailInTx(id, scope, tx) };
     });

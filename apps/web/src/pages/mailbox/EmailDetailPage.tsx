@@ -333,6 +333,8 @@ function EmailDetail({ emailId }: { emailId: number }) {
 
   const dash = t('mailbox:emptyValue');
   const { parsed, equipment, manual, ignored, auth_result: auth } = email;
+  const missingSourceNote = email.source_deleted_at === null ? 'unavailable' : 'expired';
+  const sourceNote = email.has_source ? 'hint' : missingSourceNote;
   const headerFacts: EquipmentFact[] = [
     ...(email.reason !== null
       ? [[t('mailbox:detail.reason'), codeLabel(t, 'reasons', email.reason)] as const]
@@ -507,7 +509,7 @@ function EmailDetail({ emailId }: { emailId: number }) {
           <EmailSourcePanel emailId={emailId} />
         ) : (
           <Text size="sm" c={tokens.colors.muted}>
-            {t(`mailbox:detail.source.${email.has_source ? 'hint' : 'unavailable'}`)}
+            {t(`mailbox:detail.source.${sourceNote}`)}
           </Text>
         )}
       </EquipmentPanelCard>

@@ -134,6 +134,13 @@
       "when": 1798305627348,
       "tag": "0018_seed_email_permission",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1798452276129,
+      "tag": "0019_m5_email_eml_deleted_at",
+      "breakpoints": true
     }
   ]
 }

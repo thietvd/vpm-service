@@ -172,6 +172,17 @@ describe('Email tables', { timeout: 60_000 }, () => {
     }
   });
 
+  it('#275: a mail has a file or the time its file was deleted, never both', async () => {
+    const eml_path = 'eml/2026/12/test.bin';
+    const eml_deleted_at = new Date('2028-12-26T03:00:00.000Z');
+    for (const values of [{}, { eml_path }, { eml_deleted_at }]) {
+      expect(await pgErrorOf(() => insertMessage(values))).toBe('no error');
+    }
+    expect(await pgErrorOf(() => insertMessage({ eml_path, eml_deleted_at }))).toBe(
+      '23514 email_message_eml_deleted_at_check',
+    );
+  });
+
   describe('#228 T01-04: manual edit and refusal', () => {
     const at = new Date('2026-12-05T02:00:00.000Z');
     const manual_edit: EmailManualEditV1 = {
