@@ -1,16 +1,23 @@
 import type { ImportResult } from '@vpm/shared';
-import { and, eq } from 'drizzle-orm';
+import { and, asc, eq, inArray } from 'drizzle-orm';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import writeXlsxFile, { type Row } from 'write-excel-file/node';
+import type { Db } from '../../src/db/client.js';
 import {
   rolePermissions,
   roles,
   userStations,
   users,
 } from '../../src/modules/m1-platform/schema.js';
-import { branches } from '../../src/modules/m2-customers/schema.js';
-import { equipment, equipmentModules } from '../../src/modules/m3-equipment/schema.js';
+import { BranchesService } from '../../src/modules/m2-customers/branches.service.js';
+import { ContactsService } from '../../src/modules/m2-customers/contacts.service.js';
+import { branches, contacts } from '../../src/modules/m2-customers/schema.js';
+import {
+  equipment,
+  equipmentContacts,
+  equipmentModules,
+} from '../../src/modules/m3-equipment/schema.js';
 import {
   assignRolesToUser,
   assignStationsToUser,
@@ -24,14 +31,19 @@ import { createTestApp, type TestApp } from '../helpers/test-app.js';
 import { insertTestUser } from '../helpers/test-user.js';
 import {
   HAS_POSTGRES,
+  awaitSensitiveRequest,
+  awaitWithTimeout,
   captureTxSql,
   createCustomRole,
   expectWriterVerificationSql,
   getAuditRowsAfter,
+  getBackendPid,
   getMaxAuditId,
   loginFresh,
   runRevokeFirstRace,
   runWriterFirstRace,
+  waitForBlockedByPid,
+  type FreshLoginSession,
 } from '../helpers/writer-verification.js';
 
 function textCell(
@@ -519,6 +531,228 @@ describe('M3 Excel Import Writer Caller Verification (e2e)', { timeout: 30_000 }
         .field('dry_run', 'false')
         .attach('file', modBuf, 'wf-mod2.xlsx');
       expect(followUp.status).toBe(403);
+    });
+
+    describe('two imports at the same time (#277)', () => {
+      const OBSERVE_MS = 4_000;
+
+      interface CustomerDataReader<TRow> {
+        findAllByCustomerIds(customerIds: readonly number[], tx?: Db): Promise<TRow[]>;
+      }
+
+      /** Two sessions: imports of one session already wait for each other on its `user_session` row. */
+      const twoSessions = async () => {
+        const server = testApp.app.getHttpServer();
+        return [
+          await loginFresh(testApp.db, server, impWriter.username, impWriter.password),
+          await loginFresh(testApp.db, server, impWriter.username, impWriter.password),
+        ] as const;
+      };
+
+      const postImport = (
+        path: 'import' | 'import-contacts',
+        session: FreshLoginSession,
+        file: Buffer,
+        fields: Record<string, string> = {},
+      ) =>
+        awaitSensitiveRequest(
+          `POST /equipment/${path}`,
+          request(testApp.app.getHttpServer())
+            .post(`/api/v1/equipment/${path}`)
+            .set('Cookie', session.cookie)
+            .set('X-CSRF-Token', session.csrfToken)
+            .field({ mode: 'ALL_OR_NOTHING', dry_run: 'false', ...fields })
+            .attach('file', file, 'import.xlsx'),
+        );
+
+      /** Only numbers and codes, so that a failure prints no name or phone number. */
+      const outcomeOf = (res: request.Response) => {
+        const body = res.body as Partial<ImportResult>;
+        return {
+          status: res.status,
+          total_rows: body.total_rows,
+          imported_rows: body.imported_rows,
+          errorCodes: body.errors?.map((e) => e.code),
+        };
+      };
+      const ONE_ROW_IMPORTED = { status: 200, total_rows: 1, imported_rows: 1, errorCodes: [] };
+
+      /**
+       * Stops import 1 in its transaction right after `reader` has read what the customer has. Import 2
+       * then runs until it has read the same, or until PostgreSQL shows that it waits for import 1.
+       * Only then does import 1 go on.
+       */
+      async function interleaveImports<TRow>(
+        reader: CustomerDataReader<TRow>,
+        sendFirst: () => Promise<request.Response>,
+        sendSecond: () => Promise<request.Response>,
+      ): Promise<[request.Response, request.Response]> {
+        const firstHasRead = Promise.withResolvers<number>();
+        const releaseFirst = Promise.withResolvers<void>();
+        let readCount = 0;
+        const read = reader.findAllByCustomerIds.bind(reader);
+        const spy = vi
+          .spyOn(reader, 'findAllByCustomerIds')
+          .mockImplementation(async (customerIds, tx) => {
+            const rows = await read(customerIds, tx);
+            readCount += 1;
+            if (readCount === 1) {
+              firstHasRead.resolve(await getBackendPid(tx!));
+              await releaseFirst.promise;
+            }
+            return rows;
+          });
+        const sent: Promise<request.Response>[] = [];
+        try {
+          const first = sendFirst();
+          sent.push(first);
+          const firstPid = await awaitWithTimeout(
+            Promise.race([
+              firstHasRead.promise,
+              first.then((res) => {
+                throw new Error(`Import 1 ended before it read (HTTP ${res.status})`);
+              }),
+            ]),
+            OBSERVE_MS,
+            'Import 1 reading',
+          );
+
+          let isSecondDone = false;
+          const second = sendSecond().finally(() => {
+            isSecondDone = true;
+          });
+          sent.push(second);
+          const waiter = await waitForBlockedByPid(
+            testApp.db,
+            firstPid,
+            () => readCount >= 2 || isSecondDone,
+            OBSERVE_MS,
+          );
+          const isInterleaved = readCount >= 2 || waiter !== null;
+
+          releaseFirst.resolve();
+          const results = await Promise.all([first, second]);
+          if (!isInterleaved) {
+            throw new Error(
+              `Import 2 neither read nor waited for import 1 (HTTP ${results.map((r) => r.status).join(', ')})`,
+            );
+          }
+          return results;
+        } finally {
+          releaseFirst.resolve();
+          await Promise.allSettled(sent);
+          spy.mockRestore();
+        }
+      }
+
+      it('T04-01: two contact imports for two machines of one customer create a new contact once', async () => {
+        const bank = await insertTestCustomer(testApp.db, { name: 'Import Race Contact Bank' });
+        const serials = ['SN-IMP-RACE-CT-1', 'SN-IMP-RACE-CT-2'] as const;
+        const machines = await testApp.db
+          .insert(equipment)
+          .values(
+            serials.map((serial_no) => ({
+              serial_no,
+              equipment_type: 'I60XL',
+              customer_id: bank.id,
+              station_id: hnStationId,
+            })),
+          )
+          .returning({ id: equipment.id });
+        const machineIds = machines.map((m) => m.id).sort((a, b) => a - b);
+        const contactFile = (serialNo: string) =>
+          buildXlsx(
+            ['Số seri thiết bị', 'Họ tên', 'Giới tính', 'SĐT di động'],
+            [
+              [
+                textCell(serialNo),
+                strCell('Imp Race Contact'),
+                strCell('MALE'),
+                strCell('0900000277'),
+              ],
+            ],
+          );
+        const files = [await contactFile(serials[0]), await contactFile(serials[1])] as const;
+        const sessions = await twoSessions();
+
+        const results = await interleaveImports(
+          testApp.app.get(ContactsService),
+          () => postImport('import-contacts', sessions[0], files[0]),
+          () => postImport('import-contacts', sessions[1], files[1]),
+        );
+        expect(results.map(outcomeOf)).toEqual([ONE_ROW_IMPORTED, ONE_ROW_IMPORTED]);
+
+        const third = await postImport('import-contacts', sessions[0], files[0]);
+        const created = await testApp.db
+          .select({ id: contacts.id })
+          .from(contacts)
+          .where(eq(contacts.customer_id, bank.id));
+        expect({ contacts: created.length, thirdImport: outcomeOf(third) }).toEqual({
+          contacts: 1,
+          thirdImport: ONE_ROW_IMPORTED,
+        });
+        const links = await testApp.db
+          .select({
+            equipment_id: equipmentContacts.equipment_id,
+            contact_id: equipmentContacts.contact_id,
+          })
+          .from(equipmentContacts)
+          .where(inArray(equipmentContacts.equipment_id, machineIds))
+          .orderBy(asc(equipmentContacts.equipment_id));
+        expect(links).toEqual(
+          machineIds.map((id) => ({ equipment_id: id, contact_id: created[0]!.id })),
+        );
+      });
+
+      it('T04-02: two equipment imports with new machines of one customer create a missing branch once', async () => {
+        const bank = await insertTestCustomer(testApp.db, { name: 'Import Race Branch Bank' });
+        const serials = ['SN-IMP-RACE-NEW-1', 'SN-IMP-RACE-NEW-2'] as const;
+        const machineFile = (serialNo: string) =>
+          buildXlsx(
+            ['Số seri (S/N)', 'Loại thiết bị', 'Khách hàng', 'Chi nhánh', 'Trạm dịch vụ'],
+            [
+              [
+                textCell(serialNo),
+                strCell('I60XL'),
+                strCell(bank.name),
+                strCell('CN Imp Race'),
+                strCell('HN Imp WV'),
+              ],
+            ],
+          );
+        const files = [await machineFile(serials[0]), await machineFile(serials[1])] as const;
+        const sessions = await twoSessions();
+        const fields = { create_missing_branches: 'true' };
+
+        const results = await interleaveImports(
+          testApp.app.get(BranchesService),
+          () => postImport('import', sessions[0], files[0], fields),
+          () => postImport('import', sessions[1], files[1], fields),
+        );
+        expect(
+          results.map((res) => ({
+            ...outcomeOf(res),
+            created: (res.body as Partial<ImportResult>).created,
+          })),
+        ).toEqual([
+          { ...ONE_ROW_IMPORTED, created: 1 },
+          { ...ONE_ROW_IMPORTED, created: 1 },
+        ]);
+
+        const created = await testApp.db
+          .select({ id: branches.id })
+          .from(branches)
+          .where(eq(branches.customer_id, bank.id));
+        expect({ branches: created.length }).toEqual({ branches: 1 });
+        const machines = await testApp.db
+          .select({ serial_no: equipment.serial_no, branch_id: equipment.branch_id })
+          .from(equipment)
+          .where(eq(equipment.customer_id, bank.id))
+          .orderBy(asc(equipment.serial_no));
+        expect(machines).toEqual(
+          serials.map((serial_no) => ({ serial_no, branch_id: created[0]!.id })),
+        );
+      });
     });
   });
 });
