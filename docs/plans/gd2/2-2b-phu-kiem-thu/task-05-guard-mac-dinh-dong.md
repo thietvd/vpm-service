@@ -30,8 +30,8 @@ Mọi 403 là `FORBIDDEN`. Lớp và phương thức khai khác nhau thì phươ
 | ID | Ca | Bỏ gì để đỏ |
 |---|---|---|
 | T05-01 | Từng ô của bảng, hai chiều lớp và phương thức, với controller thử trong tệp kiểm thử; 403 phải đúng mã `FORBIDDEN` | Trả `true` khi không khai; đọc riêng từng khóa |
-| T05-02 | Cổng của Task 01 phân biệt `LOGIN` (có `@AllowAnyUser`) với "không khai", và bắt `@Public` đi cùng khai báo khác | Bỏ `@AllowAnyUser` ở `GET /me`; thêm `@Public` vào `GET /audit` |
-| T05-03 | Bảng `ROUTE_POLICY` có thêm `webOnly: true` cho API cấu hình hệ thống (đặc tả 3.3), khớp `@RequireWebSession`; phiên `MOBILE` đủ quyền nhận 403 `WEB_SESSION_REQUIRED` | Bỏ `@RequireWebSession` ở một API của trạm |
+| T05-02 | Cổng của Task 01 phân biệt `LOGIN` (có `@AllowAnyUser`) với "không khai", và bắt `@Public` đi cùng khai báo khác | Bỏ `@AllowAnyUser` ở `GET /me`; thêm `@AllowAnyUser` vào phương thức của `GET /health` (lớp có `@Public`, bảng vẫn là `PUBLIC` nên chỉ luật khai sai bắt được) |
+| T05-03 | Bảng `ROUTE_POLICY` có thêm `webOnly: true` cho API cấu hình hệ thống (đặc tả 3.3), khớp `@RequireWebSession` ở đúng tám API ghi; phiên `APP` (đăng nhập với `X-VPM-Client: APP`) đủ quyền nhận 403 `WEB_SESSION_REQUIRED` | Bỏ `@RequireWebSession` ở một API của trạm |
 | T05-04 | `[Hồi quy]` Toàn bộ kiểm thử API và e2e | – |
 
 **Bẫy:** API thử dùng phương thức ghi thì phải gửi `X-CSRF-Token`, không thì `CSRF_INVALID` che mất guard này. `/stations` vẫn từ chối người của khách hàng ở service; `CUSTOMER_SIGNER` vẫn đọc được `/catalog`.
