@@ -224,6 +224,7 @@ export async function bootstrapWorker(
   const app = opts?.createContext
     ? await opts.createContext()
     : await NestFactory.createApplicationContext(WorkerModule, { logger });
+  app.enableShutdownHooks();
 
   const boss = app.get(BossService);
   armShutdownHardLimit(

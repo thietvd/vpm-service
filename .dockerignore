@@ -1,3 +1,26 @@
 # Dòng khớp sau cùng thắng, nên các dòng chặn dữ liệu thật và bí mật đặt ở cuối.
+.git
 **/node_modules
 **/dist
+**/coverage
+**/playwright-report
+**/test-results
+**/*.log
+.vbsec-tmp
+vbsec-reports
+
+# Build web chỉ cần DESIGN.md để sinh màu (apps/web/scripts/gen-theme.ts).
+docs/*
+!docs/thiet-ke
+docs/thiet-ke/*
+!docs/thiet-ke/giao-dien
+docs/thiet-ke/giao-dien/*
+!docs/thiet-ke/giao-dien/DESIGN.md
+
+**/.env*
+**/reference
+**/raw-emails
+**/takeout*
+**/*.eml
+**/*.mbox
+**/*.pst
