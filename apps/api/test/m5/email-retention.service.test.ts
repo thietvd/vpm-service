@@ -430,10 +430,11 @@ describe('EmailRetentionService', { timeout: 60_000 }, () => {
       for (let i = 0; i < times; i += 1) {
         lookup.mockRejectedValueOnce(new Error('LOOKUP_FAILED'));
       }
-      expectSafe(
-        (await failsWith(service.purge(NOW), 'LOOKUP_FAILED')) === (times === 2),
-        'only a third failure may leave purge',
-      );
+      if (times === 1) {
+        expect(await purge()).toEqual({ deleted: 1, failed: 0 });
+      } else {
+        expectSafe(await failsWith(service.purge(NOW), 'LOOKUP_FAILED'), 'the run must fail');
+      }
       expect([spy.mock.calls.length, lookup.mock.calls.length, pauses]).toEqual([
         1,
         2,
