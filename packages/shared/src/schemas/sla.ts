@@ -307,6 +307,8 @@ export interface WorkCalendarDto {
   version: number;
   effective_from: string;
   holidays: HolidayDto[];
+  /** Whether the caller may change the calendar. It follows the station scope, not the version. */
+  can_edit: boolean;
   created_at: string;
   updated_at: string;
 }
