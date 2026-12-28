@@ -7,6 +7,7 @@ export const AUDIT_ENTITY_OPTIONS = [
   'customer_config',
   'email_message',
   'email_retention',
+  'email_review',
   'email_template',
   'equipment',
   'equipment_contact',

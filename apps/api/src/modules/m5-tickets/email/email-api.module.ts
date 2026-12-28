@@ -13,6 +13,8 @@ import { EmailMatchService } from './email-match.service.js';
 import { EmailProcessService } from './email-process.service.js';
 import { EmailQueryService } from './email-query.service.js';
 import { EmailReprocessService } from './email-reprocess.service.js';
+import { EmailReviewService } from './email-review.service.js';
+import { EmailReviewsController } from './email-reviews.controller.js';
 import { EmailTemplateService } from './email-template.service.js';
 import { EmailTemplatesController } from './email-templates.controller.js';
 import { EmailsController } from './emails.controller.js';
@@ -33,7 +35,12 @@ import { M5AuditScopeModule } from './m5-audit-scope.module.js';
     M5AuditScopeModule,
   ],
   // `EmailsController` stays last: its `:id` route would catch the paths of any controller after it.
-  controllers: [EmailTemplatesController, EmailHealthController, EmailsController],
+  controllers: [
+    EmailTemplatesController,
+    EmailHealthController,
+    EmailReviewsController,
+    EmailsController,
+  ],
   providers: [
     EmailTemplateService,
     EmailQueryService,
@@ -43,6 +50,7 @@ import { M5AuditScopeModule } from './m5-audit-scope.module.js';
     EmailReprocessService,
     EmailActionService,
     EmailHealthService,
+    EmailReviewService,
   ],
 })
 export class EmailApiModule {}

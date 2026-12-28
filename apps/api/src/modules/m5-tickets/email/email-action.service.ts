@@ -46,7 +46,7 @@ interface WaitingMail {
   scope: UserScope;
 }
 
-const stateNotAllowed = () =>
+export const stateNotAllowed = () =>
   new ApiError(422, 'EMAIL_STATE_NOT_ALLOWED', 'Email state does not allow this action');
 const templateOff = () => new ApiError(422, 'EMAIL_TEMPLATE_OFF', 'Email template is off');
 const processFailed = (details?: { reason: string }) =>
@@ -71,7 +71,7 @@ async function visibleOrNull<T>(read: () => Promise<T>): Promise<T | null> {
 }
 
 /** PostgreSQL cannot store some text that JSON can carry. */
-function assertStorable(texts: Record<string, string | null>): void {
+export function assertStorable(texts: Record<string, string | null>): void {
   for (const [field, text] of Object.entries(texts)) {
     if (text !== null && storableText(text) !== text) {
       throw invalidField(field);

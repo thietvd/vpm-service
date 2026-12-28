@@ -25,6 +25,7 @@ const ENTITIES_WITHOUT_VERSION_AUDIT = new Set([
   'customer_config',
   'equipment',
   'email_message',
+  'email_review',
 ]);
 
 function isIgnored(entity: string, field: string): boolean {
