@@ -37,6 +37,7 @@ COPY --from=build /app/packages/ticket-rules/dist packages/ticket-rules/dist
 COPY --from=build /app/packages/sla-engine/dist packages/sla-engine/dist
 COPY --from=build /app/apps/api/dist apps/api/dist
 COPY apps/api/src/migrations apps/api/src/migrations
+USER node
 EXPOSE 3000
 CMD ["node", "apps/api/dist/main.js"]
 
