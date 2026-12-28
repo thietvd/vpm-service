@@ -13,8 +13,13 @@ import {
 } from '../../../../packages/shared/test/fixtures/email-template.js';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { getPgError } from '../../src/db/pg-utils.js';
-import { emailMessages, emailTemplates } from '../../src/modules/m5-tickets/email/schema.js';
-import { insertTestCustomer } from '../helpers/rbac.js';
+import { equipment } from '../../src/modules/m3-equipment/schema.js';
+import {
+  emailMessages,
+  emailTemplates,
+  type EmailManualEditV1,
+} from '../../src/modules/m5-tickets/email/schema.js';
+import { insertTestCustomer, insertTestStation } from '../helpers/rbac.js';
 import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestDb, type TestDb } from '../helpers/test-db.js';
 
@@ -68,10 +73,11 @@ describe('Email tables', { timeout: 60_000 }, () => {
   const insertStateReason = (state: string, reason: string | null) => {
     seq += 1;
     const at = new Date('2026-12-05T01:00:00.000Z');
+    const refused = reason === 'TU_CHOI_THU_CONG';
     return testDb.db.execute(sql`
       INSERT INTO "email_message"
-        ("gmail_message_id", "sender", "subject", "received_at", "state", "reason", "created_at", "updated_at")
-      VALUES (${`file:pair-${seq}.eml`}, '', 'Test alert', ${at}, ${state}, ${reason}, ${at}, ${at})
+        ("gmail_message_id", "sender", "subject", "received_at", "state", "reason", "ignored_at", "ignored_note", "created_at", "updated_at")
+      VALUES (${`file:pair-${seq}.eml`}, '', 'Test alert', ${at}, ${state}, ${reason}, ${refused ? at : null}, ${refused ? 'Test note' : null}, ${at}, ${at})
     `);
   };
 
@@ -164,6 +170,85 @@ describe('Email tables', { timeout: 60_000 }, () => {
         await pgErrorOf(() => insertMessage({ last_error: bad as unknown as EmailLastError })),
       ).toBe('23514 email_message_last_error_check');
     }
+  });
+
+  describe('#228 T01-04: manual edit and refusal', () => {
+    const at = new Date('2026-12-05T02:00:00.000Z');
+    const manual_edit: EmailManualEditV1 = {
+      v: 1,
+      reference_no: null,
+      fault_start_time: null,
+      fault_description: null,
+      tower: 'LEFT',
+      contact_name: null,
+      contact_phone: null,
+    };
+    const refused = { state: 'BO_QUA', reason: 'TU_CHOI_THU_CONG' } as const;
+    let deviceId: number;
+
+    beforeAll(async () => {
+      const station = await insertTestStation(testDb.db, { name: 'Email Schema Station' });
+      const [device] = await testDb.db
+        .insert(equipment)
+        .values({
+          serial_no: 'SN-EMAIL-SCHEMA',
+          equipment_type: 'I60XL',
+          customer_id: customerId,
+          station_id: station.id,
+        })
+        .returning({ id: equipment.id });
+      deviceId = device!.id;
+    });
+
+    it('accepts complete values', async () => {
+      const complete: Partial<typeof emailMessages.$inferInsert>[] = [
+        { manual_edit, manual_edited_at: at },
+        { manual_edit, manual_edited_at: at, manual_equipment_id: deviceId },
+        { ...refused, ignored_at: at, ignored_note: 'Test note' },
+        { state: 'BO_QUA', reason: 'RE_FW' },
+        { version: 2 },
+      ];
+      for (const values of complete) {
+        expect(await pgErrorOf(() => insertMessage(values))).toBe('no error');
+      }
+    });
+
+    it.each<[string, () => Partial<typeof emailMessages.$inferInsert>, string]>([
+      [
+        'manual_equipment_id without manual_edit',
+        () => ({ manual_equipment_id: deviceId }),
+        'manual_equipment_id',
+      ],
+      ['manual_edit without manual_edited_at', () => ({ manual_edit }), 'manual_edited_at'],
+      [
+        'manual_edited_at without manual_edit',
+        () => ({ manual_edited_at: at }),
+        'manual_edited_at',
+      ],
+      ['TU_CHOI_THU_CONG without ignored_at', () => refused, 'ignored_reason'],
+      [
+        'ignored_at without a reason',
+        () => ({ ignored_at: at, ignored_note: 'Test note' }),
+        'ignored_reason',
+      ],
+      [
+        'ignored_at with the reason RE_FW',
+        () => ({
+          state: 'BO_QUA',
+          reason: 'RE_FW',
+          ignored_at: at,
+          ignored_note: 'Test note',
+        }),
+        'ignored_reason',
+      ],
+      ['ignored_at without ignored_note', () => ({ ...refused, ignored_at: at }), 'ignored_note'],
+      ['ignored_note without ignored_at', () => ({ ignored_note: 'Test note' }), 'ignored_note'],
+      ['version 0', () => ({ version: 0 }), 'version'],
+    ])('rejects %s', async (_name, values, constraint) => {
+      expect(await pgErrorOf(() => insertMessage(values()))).toBe(
+        `23514 email_message_${constraint}_check`,
+      );
+    });
   });
 
   it('checks code, version, mode and customer of a template', async () => {

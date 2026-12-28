@@ -34,7 +34,16 @@ describe('API shared definitions', () => {
   });
 
   it('keeps the email rule codes out of API_ERROR_CODES', () => {
-    expect(M5_EMAIL_ERROR_CODES).toEqual(['EMAIL_MODE_NOT_AVAILABLE', 'EMAIL_SENDER_TAKEN']);
+    expect(M5_EMAIL_ERROR_CODES).toEqual([
+      'EMAIL_MODE_NOT_AVAILABLE',
+      'EMAIL_SENDER_TAKEN',
+      'EMAIL_STATE_NOT_ALLOWED',
+      'EMAIL_EQUIPMENT_INVALID',
+      'EMAIL_TEMPLATE_OFF',
+      'EMAIL_PROCESS_FAILED',
+      'EMAIL_SOURCE_UNAVAILABLE',
+      'JOB_QUEUE_UNAVAILABLE',
+    ]);
     const standard: readonly string[] = API_ERROR_CODES;
     expect(M5_EMAIL_ERROR_CODES.some((code) => standard.includes(code))).toBe(false);
   });

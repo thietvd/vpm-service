@@ -16,6 +16,7 @@ import { DB, DB_HANDLE } from '../../src/db/db.module.js';
 import { extractRows } from '../../src/db/pg-utils.js';
 import { BossService } from '../../src/jobs/boss.service.js';
 import { JOB_QUEUE, QUEUES, type JobQueue } from '../../src/jobs/job-queue.js';
+import { JobSenderService } from '../../src/jobs/job-sender.service.js';
 import { EmailProcessService } from '../../src/modules/m5-tickets/email/email-process.service.js';
 import { WorkerModule } from '../../src/worker.module.js';
 import { bootstrapWorker, waitForMigrations } from '../../src/worker.js';
@@ -427,6 +428,9 @@ describe(
         migrate: () => Promise.resolve(),
         pendingMigrations: () => Promise.resolve(0),
         bossOptions: () => ({ connectionString: UNREACHABLE_URL }),
+        bossSenderOptions: () => {
+          throw new Error('bossSenderOptions is not available on fakeHandle');
+        },
         close: () => {
           order.push('db:close');
           return Promise.resolve();
@@ -511,6 +515,9 @@ describe(
           migrate: () => Promise.resolve(),
           pendingMigrations: () => Promise.resolve(0),
           bossOptions: () => ({ connectionString: UNREACHABLE_URL }),
+          bossSenderOptions: () => {
+            throw new Error('bossSenderOptions is not available on fakeHandle');
+          },
           close: () => {
             order.push('db:close');
             return Promise.resolve();
@@ -730,6 +737,7 @@ describe(
         migrate: () => baseHandle.migrate(),
         pendingMigrations: () => baseHandle.pendingMigrations(),
         bossOptions: () => baseHandle.bossOptions(),
+        bossSenderOptions: () => baseHandle.bossSenderOptions(),
         close: async () => {
           events.push('db:close');
           await singleDb!.closeOnce();
@@ -827,13 +835,12 @@ describe(
       }
       expectSafe(!hasBoss, 'AppModule must not instantiate BossService');
 
-      let hasJobQueue = true;
-      try {
-        testApp.app.get(JOB_QUEUE, { strict: false });
-      } catch {
-        hasJobQueue = false;
-      }
-      expectSafe(!hasJobQueue, 'AppModule must not register JOB_QUEUE');
+      // #235: the API has a queue of its own, which only sends.
+      const jobQueue = testApp.app.get<JobQueue>(JOB_QUEUE, { strict: false });
+      expectSafe(
+        jobQueue instanceof JobSenderService,
+        'JOB_QUEUE of AppModule must be JobSenderService',
+      );
 
       const workerEnv = loadEnv({
         NODE_ENV: 'test',

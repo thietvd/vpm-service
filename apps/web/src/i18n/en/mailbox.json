@@ -1,0 +1,511 @@
+{
+  "unknown": "Unknown",
+  "emptyValue": "—",
+  "noSubject": "(No subject)",
+  "list": {
+    "title": "Mailbox",
+    "subtitle": "Alert emails received. Open an email to see what the system read and the original email.",
+    "summaryCount_one": "{{count}} email in total",
+    "summaryCount_other": "{{count}} emails in total",
+    "actionsHeader": "Actions",
+    "open": "Details",
+    "openEmail": "View details of email {{subject}}",
+    "columns": {
+      "received_at": "Received at",
+      "subject": "Subject",
+      "state": "Status",
+      "reference_no": "Incident no.",
+      "step": "Step",
+      "equipment": "Device",
+      "sender": "Sender"
+    },
+    "filters": {
+      "search": "Search emails",
+      "searchPlaceholder": "Subject, sender, incident no., terminal no.",
+      "apply": "Search",
+      "state": "Filter by status",
+      "stateAll": "All statuses",
+      "reason": "Filter by reason",
+      "reasonAll": "All reasons",
+      "reasonSkip": "Ignored emails",
+      "reasonQueue": "Emails to handle by hand",
+      "from": "Received from",
+      "to": "Received to",
+      "invalidDate": "The date is invalid.",
+      "invalidRange": "The end date must not be before the start date.",
+      "tmsOnly": "TMS emails without a ticket"
+    },
+    "empty": {
+      "none": "No emails yet.",
+      "noMatches": "No emails match the filters."
+    },
+    "pagination": {
+      "next": "Next page",
+      "previous": "Previous page",
+      "first": "First page",
+      "last": "Last page",
+      "dots": "More pages",
+      "page": "Page {{page}}"
+    }
+  },
+  "detail": {
+    "outOfScope": "This email belongs to another station, so you can no longer see it.",
+    "receivedAt": "Received at",
+    "sender": "Sender",
+    "customer": "Customer",
+    "reason": "Reason",
+    "parsed": {
+      "title": "What the system read",
+      "reference_no": "Incident no.",
+      "step": "Step",
+      "fault_start_time": "Fault time",
+      "terminal_no": "Terminal no.",
+      "atm_name": "Device name",
+      "address": "Device address",
+      "fault_description": "Fault description",
+      "tower": "Tower",
+      "towerInferred": "{{tower}} (inferred)",
+      "tower_note": "Tower note",
+      "lifecycle": "Expected action",
+      "lookup": "Device lookup",
+      "repeat": "Repeated alert",
+      "warning_flags": "Attention",
+      "none": {
+        "MOI": "This email is new. The system has not read it yet.",
+        "LOI": "The system failed while processing this email and could not read it.",
+        "BO_QUA": "This email was ignored, so the system did not read its content.",
+        "HANG_DOI_TAY": "This email is awaiting manual handling. The system has not read its content.",
+        "LOI_HE_THONG": "The system could not read this email.",
+        "other": "Nothing has been read from this email yet."
+      }
+    },
+    "equipment": {
+      "title": "Device",
+      "none": "No device matched",
+      "terminal_no": "Terminal no.",
+      "serial_no": "Serial no.",
+      "station": "Station",
+      "from": "Source"
+    },
+    "contacts": {
+      "title": "Contacts",
+      "none": "No contact has been read from this email."
+    },
+    "manual": {
+      "title": "Coordinator corrections",
+      "equipment": "Chosen device",
+      "equipmentHidden": "The chosen device belongs to another station",
+      "contact_name": "Contact name",
+      "contact_phone": "Contact phone",
+      "edited_by": "Edited by",
+      "edited_at": "Edited at"
+    },
+    "ignored": {
+      "title": "Ignored",
+      "note": "Note",
+      "by": "Ignored by",
+      "at": "Ignored at"
+    },
+    "processing": {
+      "title": "Authentication and processing",
+      "spf": "SPF",
+      "dkim": "DKIM",
+      "dmarc": "DMARC",
+      "retry_count": "Attempts",
+      "last_error": "Last error",
+      "noError": "None"
+    },
+    "source": {
+      "title": "Original email",
+      "show": "View original email",
+      "hide": "Hide original email",
+      "hint": "The content is loaded only when you ask for it.",
+      "unavailable": "The system no longer keeps the original file of this email.",
+      "empty": "This email has no text.",
+      "tableLabel": "Table {{index}} in the original email",
+      "hiddenTable_one": "One table is hidden ({{count}} row)",
+      "hiddenTable_other": "One table is hidden ({{count}} rows)",
+      "truncated": "This email is too long. Only the first part is shown."
+    }
+  },
+  "queue": {
+    "title": "Mail queue",
+    "subtitle": "Emails the system could not handle by itself. Open an email to correct the suggestion, rerun it or ignore it.",
+    "tabs": {
+      "label": "Email groups",
+      "waiting": "Waiting",
+      "handled": "Corrected",
+      "withTotal": "{{label}} ({{total}})"
+    },
+    "tooMany_one": "{{count}} email is waiting, more than the limit of {{limit}}. Open the Waiting tab and clear the filters to see the ones that have waited longest.",
+    "tooMany_other": "{{count}} emails are waiting, more than the limit of {{limit}}. Open the Waiting tab and clear the filters to see the ones that have waited longest.",
+    "columns": {
+      "waiting": "Waiting time",
+      "reason": "Reason",
+      "subject": "Subject",
+      "reference_no": "Incident no.",
+      "terminal_no": "Terminal no.",
+      "step": "Step",
+      "equipment": "Device"
+    },
+    "equipmentFrom": {
+      "MANUAL": "chosen by hand",
+      "INCIDENT": "from the first assignment email"
+    },
+    "empty": {
+      "waiting": "No emails are waiting.",
+      "handled": "No emails have been corrected by hand.",
+      "noMatches": "No emails match the filters."
+    },
+    "wait": {
+      "under": "Under 1 minute",
+      "minutes_one": "{{count}} minute",
+      "minutes_other": "{{count}} minutes",
+      "hours_one": "{{count}} hour",
+      "hours_other": "{{count}} hours",
+      "days_one": "{{count}} day",
+      "days_other": "{{count}} days"
+    }
+  },
+  "actions": {
+    "names": {
+      "EDIT": "Correct suggestion",
+      "REPROCESS": "Rerun",
+      "IGNORE": "Ignore"
+    },
+    "edit": {
+      "title": "Correct suggestion",
+      "hint": "Leave a field empty to use what the system read.",
+      "reset": "Use what the system read",
+      "read": "System read: {{value}}",
+      "readDirectory": "From the directory: {{value}}",
+      "useParsed": "As the system read",
+      "fields": {
+        "reference_no": "Incident no.",
+        "fault_start_time": "Fault time",
+        "fault_description": "Fault description",
+        "tower": "Tower",
+        "contact_name": "Contact name",
+        "contact_phone": "Contact phone"
+      },
+      "errors": {
+        "equipment_id": "The chosen device cannot be used. Choose another device.",
+        "reference_no": "The incident no. can have at most 60 characters.",
+        "fault_start_time": "The fault time is not valid. Enter a full, real date and time.",
+        "fault_description": "The fault description can have at most 4000 characters.",
+        "tower": "Choose the left or right tower.",
+        "contact_name": "The contact name can have at most 200 characters.",
+        "contact_phone": "The phone number is not valid. Enter a number that starts with 0 or +84 and has 9 to 11 digits."
+      },
+      "equipment": {
+        "label": "Device",
+        "hint": "Choose the device that reported the fault.",
+        "nonePicked": "No device chosen, the system uses the one matched from the email.",
+        "picked": "Chosen: S/N {{serial}}, terminal no. {{terminal}}, station {{station}}",
+        "clear": "Remove device",
+        "kept": "The chosen device is kept. You need permission to view devices to remove it.",
+        "searchBy": "Search devices by",
+        "modes": {
+          "terminal_no": "Terminal no.",
+          "serial_no": "S/N"
+        },
+        "search": "Number to find",
+        "submit": "Find device",
+        "empty": "No matching device for the customer of this email.",
+        "pick": "Choose",
+        "pickDevice": "Choose device {{serial}}",
+        "pickedDevice": "Device {{serial}} is chosen",
+        "type": "Device type",
+        "branch": "Branch"
+      }
+    },
+    "ignore": {
+      "title": "Ignore email",
+      "warning": "An ignored email leaves the queue. This cannot be undone.",
+      "note": "Note",
+      "noteHint": "Required. Say why the email is ignored, up to 500 characters.",
+      "conflict": "This email has a newer version, so it was not ignored. Load the latest version to continue, your note is kept.",
+      "errors": {
+        "required": "Enter a note before you ignore the email.",
+        "tooLong": "The note can have at most 500 characters."
+      }
+    },
+    "notice": {
+      "saved": "Correction saved.",
+      "ignored": "Email ignored.",
+      "handledElsewhere": "Someone else has already handled this email, so the action you chose is no longer available.",
+      "dataHidden": "You can no longer see the device or contact of this email, so the dialog was closed.",
+      "reloadFailed": "The email could not be reloaded. Reload it to keep using the actions.",
+      "withReason": "{{text}}. Reason: {{reason}}.",
+      "reprocessed": {
+        "DA_PHAN_TICH": "Processing finished",
+        "HANG_DOI_TAY": "Still needs manual handling",
+        "BO_QUA": "This email no longer belongs to a tracked source",
+        "MOI": "Not processed yet, try again later",
+        "other": "The email was rerun, check its new state"
+      }
+    }
+  },
+  "return": {
+    "toQueue": "Back to mail queue",
+    "toMailbox": "Back to mailbox",
+    "leftScope": "Saved. This email belongs to another station, so it is no longer in your list."
+  },
+  "states": {
+    "MOI": "New",
+    "BO_QUA": "Ignored",
+    "DA_PHAN_TICH": "Parsed",
+    "CHO_XAC_NHAN": "Pending confirmation",
+    "HANG_DOI_TAY": "Manual queue",
+    "TRUNG": "Duplicate",
+    "DA_CAP_NHAT_TICKET": "Ticket updated",
+    "TMS_KHONG_KHOP": "TMS without a ticket",
+    "DA_TAO_TICKET": "Ticket created",
+    "LOI": "Processing error"
+  },
+  "reasons": {
+    "RE_FW": "Reply or forward",
+    "NGUOI_GUI_LA": "Sender not on the list",
+    "VONG_LAP": "Sent by an automated system",
+    "TU_CHOI_THU_CONG": "Ignored by a coordinator",
+    "KHONG_KHOP_MAU": "Does not match the template",
+    "THIEU_TRUONG_BAT_BUOC": "Required information missing",
+    "BUOC_TMS_LA": "Unknown TMS step",
+    "LOAI_LOI_CAN_DUYET": "Fault type needs review",
+    "KHONG_TIM_THAY_THIET_BI": "Device not found",
+    "NHIEU_THIET_BI": "Several devices matched",
+    "KHAC_KHACH_HANG": "Device of another customer",
+    "XAC_THUC_THAT_BAI": "Sender authentication failed",
+    "LOI_HE_THONG": "System error"
+  },
+  "lifecycles": {
+    "TAO_MOI": "Create a new ticket",
+    "LOAI_LOI_CAN_DUYET": "Wait for fault type review",
+    "CAP_NHAT_GUI_LAI": "Update the ticket from the resent email",
+    "BO_TRUNG": "Skip, same as an earlier email",
+    "TMS_ARRIVED": "Record the TMS arrival time",
+    "TMS_PENDING_ARRIVAL": "Record the TMS pending arrival time",
+    "DONG_TMS": "Record the TMS closing time",
+    "TMS_KHONG_KHOP": "TMS email without a ticket",
+    "GAN_CHO": "Wait for the first assignment email",
+    "BUOC_TMS_LA": "Handle by hand, unknown TMS step",
+    "KHONG_KHOP_MAU": "Handle by hand, template mismatch",
+    "THIEU_TRUONG_BAT_BUOC": "Handle by hand, information missing"
+  },
+  "equipmentFrom": {
+    "MANUAL": "Chosen by a coordinator",
+    "MAIL": "Matched from this email",
+    "INCIDENT": "From the first assignment email of the incident"
+  },
+  "warningFlags": {
+    "MAY_KHONG_CON_SU_DUNG": "Device no longer in use",
+    "THIEU_LIEN_HE": "Contact missing",
+    "THIEU_MUC_SLA": "Device has no SLA level",
+    "THIEU_CHI_NHANH": "Device has no branch"
+  },
+  "lastErrors": {
+    "EML_FETCH_FAILED": "Could not download the email from the mailbox",
+    "EML_STORE_FAILED": "Could not save the original file",
+    "EML_READ_FAILED": "Could not open the original file",
+    "PARSE_FAILED": "Could not read the email content",
+    "PROCESS_FAILED": "Could not finish processing the email"
+  },
+  "lookupResults": {
+    "TIM_THAY": "Device found",
+    "KHONG_TIM_THAY": "Device not found",
+    "KHONG_CON_SU_DUNG": "Device no longer in use",
+    "NHIEU_KET_QUA": "Several devices share this number"
+  },
+  "towers": {
+    "LEFT": "Left",
+    "RIGHT": "Right"
+  },
+  "repeat": {
+    "no": "No",
+    "yes": "Yes",
+    "same": "Yes, same fault as last time",
+    "different": "Yes, a different fault from last time"
+  },
+  "health": {
+    "title": "Mail monitoring",
+    "subtitle": "Tracks how alert emails are received and read. The delay and the rate per template only count emails received in the last 24 hours.",
+    "updatedAt": "Updated at {{time}}",
+    "reload": "Reload",
+    "noData": "No data yet",
+    "duration": {
+      "ms": "{{value}} ms",
+      "seconds": "{{value}} s",
+      "minutes": "{{minutes}} min {{seconds}} s"
+    },
+    "waiting": {
+      "label": "Emails to handle",
+      "oldest": "Oldest waiting since: {{time}}",
+      "none": "No emails are waiting",
+      "edited": "Edited by hand: {{value}}",
+      "warning": "Too many waiting emails"
+    },
+    "failed": {
+      "label": "Failed emails",
+      "new": "New, not analysed yet: {{value}}",
+      "system": "In the manual queue after a system error: {{value}}",
+      "warning": "Needs attention"
+    },
+    "delay": {
+      "label": "Processing delay (99% of emails)",
+      "median": "Median: {{value}}",
+      "max": "Longest: {{value}}",
+      "sample": "Emails measured: {{value}}",
+      "warning": "Slow processing"
+    },
+    "received": {
+      "label": "Emails received in 24 hours",
+      "skipped": "Ignored: {{value}}",
+      "last": "Latest email at: {{time}}",
+      "never": "No emails received yet"
+    },
+    "connection": {
+      "title": "Mailbox connection",
+      "none": "No mailbox connected yet"
+    },
+    "templates": {
+      "title": "By email template",
+      "processed": "Processed (24 hours)",
+      "queued": "Sent to the queue",
+      "rate": "Queue rate",
+      "overRate": "Over 5%"
+    }
+  },
+  "templates": {
+    "loadFailed": "Could not load the email template. Choose Reload to try again.",
+    "list": {
+      "title": "Email templates",
+      "subtitle": "Each template tells the system how to read a customer's alert emails and how far to process them.",
+      "actionsHeader": "Actions",
+      "open": "Details",
+      "openTemplate": "View details of template {{name}}",
+      "empty": "There are no email templates yet. The system administrator creates them during setup. Contact them to add one."
+    },
+    "fields": {
+      "name": "Template name",
+      "customer": "Customer",
+      "senders": "Senders",
+      "mode": "Mode",
+      "version": "Version",
+      "updatedAt": "Updated at"
+    },
+    "modes": {
+      "OFF": "Off",
+      "CHAY_THU": "Trial run",
+      "HO_TRO": "Assisted",
+      "TU_DONG": "Automatic"
+    },
+    "form": {
+      "title": "How emails are read",
+      "save": "Save template",
+      "saving": "Saving...",
+      "discard": "Discard changes"
+    },
+    "senders": {
+      "title": "Senders",
+      "hint": "Only emails from these addresses are read with this template. Up to {{max}} addresses.",
+      "row": "Sender address {{index}}",
+      "remove": "Remove sender address {{index}}",
+      "add": "Add sender"
+    },
+    "columns": {
+      "title": "Column names in the email",
+      "hint": "Enter the column names exactly as in the email's table. Letter case does not matter.",
+      "terminal_no": "Terminal no.",
+      "atm_name": "Device name",
+      "reference_no": "Incident no.",
+      "contacts": "Contacts",
+      "step": "Step",
+      "fault_start_time": "Fault time",
+      "fault_description": "Fault description",
+      "tower": "Tower",
+      "address": "Device address"
+    },
+    "dmarc": {
+      "label": "Block emails that fail the DMARC check",
+      "offWarning": "Not blocking: emails with a forged sender will be processed like real ones."
+    },
+    "repeatWindow": {
+      "label": "Repeated alert window (hours)",
+      "hint": "A new alert for the same device within this window counts as repeated. Enter 1 to 168 hours."
+    },
+    "advanced": {
+      "title": "Advanced rules",
+      "hint": "Contact the system administrator to change these.",
+      "subject": "Subject expression",
+      "terminal_no": "Terminal no. expression",
+      "reference_no": "Incident no. expression"
+    },
+    "mode": {
+      "open": "Change mode",
+      "title": "Change processing mode",
+      "current": "Current mode: {{mode}}",
+      "label": "Choose a mode",
+      "submit": "Save mode",
+      "later": "Available once ticket management goes live.",
+      "offWarning": "Once turned off, new emails are only stored and not analysed.",
+      "descriptions": {
+        "OFF": "Only receives and stores emails.",
+        "CHAY_THU": "Reads emails, finds the device and records the expected result. Creates no tickets.",
+        "HO_TRO": "Suggests tickets for a coordinator to confirm.",
+        "TU_DONG": "Creates tickets from emails automatically."
+      }
+    },
+    "discard": {
+      "title": "Discard unsaved changes?",
+      "mode": "You have unsaved changes. Changing the mode uses the saved template, so your changes must be discarded first.",
+      "reprocess": "You have unsaved changes. Rerunning emails uses the saved template, so your changes must be discarded first.",
+      "submit": "Discard and continue",
+      "stay": "Stay"
+    },
+    "reprocess": {
+      "open": "Rerun emails",
+      "title": "Rerun received emails",
+      "hint": "The system analyses the emails received in this date range again with the saved template, including the last day. Up to {{days}} days.",
+      "from": "From date",
+      "to": "To date",
+      "submit": "Rerun emails",
+      "confirmTitle": "Confirm rerun",
+      "confirmRange": "Rerun emails received from {{from}} to {{to}}?",
+      "confirmHint": "If this date range has already been rerun, running it again queues duplicate work.",
+      "confirm": "Confirm rerun",
+      "edit": "Edit dates",
+      "off": "This template is off, so emails cannot be rerun. Switch it to Trial run first.",
+      "checking": "Reloading the template to check its current mode...",
+      "checkFailed": "Could not reload the template, so its current mode is unknown. Select Reload to try again.",
+      "queueUnavailable": "Could not send the work to the email processing service. Check that service, then try again."
+    },
+    "suggest": {
+      "text": "This template was just turned back on. Emails received while it was off were only stored. Rerun them so the system analyses them.",
+      "open": "Choose dates to rerun"
+    },
+    "notice": {
+      "saved": "Email template saved.",
+      "mode": "Mode changed to {{mode}}.",
+      "queued_one": "{{count}} email queued for processing.",
+      "queued_other": "{{count}} emails queued for processing.",
+      "queuedNone": "There are no emails to rerun in this date range.",
+      "reloadFailed": "The template could not be reloaded after the last action. Choose Reload to continue."
+    },
+    "errors": {
+      "required": "This field is required.",
+      "nameTooLong": "The template name can have up to 100 characters.",
+      "columnTooLong": "The column name can have up to 60 characters.",
+      "columnDuplicate": "This column name is the same as another one.",
+      "senderRequired": "At least one sender address is required.",
+      "senderBlank": "Enter an address or remove this row.",
+      "senderInvalid": "The email address is invalid.",
+      "senderDuplicate": "This address is entered more than once.",
+      "hours": "Enter a whole number of hours from 1 to 168.",
+      "invalid": "The template is not valid. Check the fields again.",
+      "dateRequired": "Choose a date.",
+      "dateInvalid": "The date is invalid.",
+      "dateOrder": "The end date must not be before the start date.",
+      "dateTooLong": "The date range can be up to {{days}} days."
+    }
+  }
+}

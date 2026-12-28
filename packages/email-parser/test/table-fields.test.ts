@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { describe, expect, it } from 'vitest';
+import { expectSafe } from '../../../apps/web/e2e/helpers-core.js';
 import { TPBANK_TMS_CONFIG, TPBANK_TMS_TEMPLATE } from '../src/config.js';
 import { processBatch } from '../src/process-batch.js';
 import { readEml } from '../src/read-eml.js';
@@ -257,6 +259,85 @@ describe('parseTableFields', () => {
       expect(fields.events).toEqual([]);
       expect(fields.eventsCount).toBe(0);
       expect(fields.emailType).toBe('NGUOI_NHAP');
+    });
+
+    /** `500000` stands for an amount of money. */
+    const MONEY =
+      '<table><tr><td>DENOM</td><td>AMT</td></tr><tr><td>500000</td><td>9</td></tr></table>';
+    const eventsTable = (...rows: string[][]) =>
+      `<table>${rows
+        .map((cells) => `<tr>${cells.map((cell) => `<td>${cell}</td>`).join('')}</tr>`)
+        .join('')}</table>`;
+
+    it.each([
+      ['Problem', buildFieldTableHtml({ Problem: `Line 1${MONEY}Line 2` })],
+      ['Contact', buildFieldTableHtml({ Contact: `N/A${MONEY}` })],
+      ['Address, inside a div', buildFieldTableHtml({ Address: `<div>1 Street${MONEY}</div>` })],
+      [
+        'the table of events',
+        buildFieldTableHtml({}, FIELD_COLUMNS, eventsTable(['List Events'], [`Event 1${MONEY}`])),
+      ],
+    ])('keeps a table nested in %s out of the fields', (_name, html) => {
+      const fields = parseTableFields(html, TPBANK_TMS_TEMPLATE.fields);
+      expect(fields.hasFieldTable).toBe(true);
+      expectSafe(!JSON.stringify(fields).includes('500000'), 'the nested table is in the fields');
+    });
+
+    it('keeps the text around a nested table, as two lines', () => {
+      const html = buildFieldTableHtml({
+        'ATM ID': `0090${MONEY}0001`,
+        Problem: `Line 1${MONEY}Line 2`,
+      });
+      const fields = parseTableFields(html, TPBANK_TMS_TEMPLATE.fields);
+      expectSafe(
+        isDeepStrictEqual(fields.problemLines, ['Line 1', 'Line 2']),
+        'the lines are different',
+      );
+      expectSafe(fields.terminalNo === null, 'two halves of a code were joined');
+    });
+
+    it('knows a header by its words, whatever the lines and spaces between them', () => {
+      const wrapped = FIELD_COLUMNS.map((column) => `<p>${column.replace(' ', '\r\n  ')}</p>`);
+      const values = FIELD_COLUMNS.map(
+        (column) => `<td>${column === 'ATM ID' ? '00900001' : ''}</td>`,
+      );
+      const html = `<table><tr>${wrapped.map((cell) => `<td>${cell}</td>`).join('')}</tr><tr>${values.join('')}</tr></table>`;
+      const events = '<table><tr><td><div>&nbsp;List<br>Events</div></td></tr></table>';
+      const fields = parseTableFields(html + events, TPBANK_TMS_TEMPLATE.fields);
+      expect([fields.hasFieldTable, fields.eventsCount]).toEqual([true, 1]);
+      expectSafe(fields.terminalNo === '00900001', 'the code of the device is different');
+    });
+
+    it('compares the name of a column in the template in the same way', () => {
+      const { fields } = structuredClone(TPBANK_TMS_TEMPLATE);
+      fields.terminal_no.column = ' ATM  ID ';
+      const { terminalNo } = parseTableFields(buildFieldTableHtml(), fields);
+      expectSafe(terminalNo === '00900001', 'the column was not found');
+    });
+
+    it('does not see "List Events" when a reader does not', () => {
+      const rows = '<tr><td>DENOM</td></tr><tr><td>500000</td></tr>';
+      const { eventsCount } = parseTableFields(
+        buildFieldTableHtml(
+          {},
+          FIELD_COLUMNS,
+          `<table><template><tr><td>List Events</td></tr></template>${rows}</table>`,
+        ),
+        TPBANK_TMS_TEMPLATE.fields,
+      );
+      expect(eventsCount).toBe(0);
+    });
+
+    it('takes a table as events only when "List Events" is alone in the first row', () => {
+      const countWith = (...rows: string[][]) =>
+        parseTableFields(
+          buildFieldTableHtml({}, FIELD_COLUMNS, eventsTable(...rows)),
+          TPBANK_TMS_TEMPLATE.fields,
+        ).eventsCount;
+      expect(countWith(['List Events'], ['Event 1'])).toBe(1);
+      expect(countWith(['&nbsp;', ' List Events ', ''], ['Event 1'])).toBe(1);
+      expect(countWith(['List Events', 'AMT'], ['DENOM', '500000'])).toBe(0);
+      expect(countWith(['Events'], ['List Events'])).toBe(0);
     });
 
     it('treats a 9-column header table with fewer than 2 rows as missing field table', () => {

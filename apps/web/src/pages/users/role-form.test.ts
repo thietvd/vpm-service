@@ -27,6 +27,8 @@ const ALL_PERMISSIONS: Permission[] = [
   'equipment.manage',
   'equipment.view_sensitive',
   'sla.manage',
+  'email.handle',
+  'email_template.manage',
 ];
 
 function makeRole(overrides: Partial<RoleDto> = {}): RoleDto {

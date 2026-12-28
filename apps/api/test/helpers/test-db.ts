@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { AppLogger } from '../../src/common/mask-pii.js';
-import { createDb, type Db, sqlStateOf } from '../../src/db/client.js';
+import { createDb, type Db, type DbHandle, sqlStateOf } from '../../src/db/client.js';
 
 const adminLogger = new AppLogger('TestDb');
 
 export interface TestDb {
   db: Db;
+  /** For tests that connect pg-boss. `createTestDb` always sets it; `web-server.ts` does not. */
+  handle?: DbHandle;
   close(): Promise<void>;
 }
 
@@ -33,6 +35,7 @@ export async function createTestDb(): Promise<TestDb> {
     await handle.migrate();
     return {
       db: handle.db,
+      handle,
       close: () => handle.close(),
     };
   }
@@ -64,6 +67,7 @@ export async function createTestDb(): Promise<TestDb> {
 
   return {
     db: handle.db,
+    handle,
     close: async () => {
       await handle.close();
       await withAdminClient(testDbUrl, async (client) => {

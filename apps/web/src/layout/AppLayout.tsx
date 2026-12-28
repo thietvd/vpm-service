@@ -114,7 +114,8 @@ export function AppLayout() {
         </Group>
       </AppShell.Header>
 
-      <AppShell.Navbar>
+      {/* Khung menu đứng yên theo màn hình, nên menu dài hơn màn thì phải tự cuộn. */}
+      <AppShell.Navbar style={{ overflowY: 'auto' }}>
         <NavMenu onNavigate={close} />
       </AppShell.Navbar>
 

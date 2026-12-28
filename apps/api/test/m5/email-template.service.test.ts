@@ -4,6 +4,7 @@ import { and, asc, count, eq, sql } from 'drizzle-orm';
 import { inspect, isDeepStrictEqual } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { expectSafe } from '../../../web/e2e/helpers-core.js';
+import { createDeferred } from '../../../web/test/helpers/deferred.js';
 import {
   testSender,
   TMS_SENDER,
@@ -14,7 +15,11 @@ import type { AuditActor } from '../../src/common/request-context.js';
 import { ENV, loadEnv } from '../../src/config/env.js';
 import type { Db, DbHandle } from '../../src/db/client.js';
 import { DB_HANDLE, DbModule } from '../../src/db/db.module.js';
-import { ADVISORY_LOCKS, isLockTimeoutError } from '../../src/db/pg-utils.js';
+import {
+  acquireAdvisoryXactLock,
+  ADVISORY_LOCKS,
+  isLockTimeoutError,
+} from '../../src/db/pg-utils.js';
 import { CoreModule } from '../../src/modules/m1-platform/core/core.module.js';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
 import {
@@ -23,13 +28,34 @@ import {
 } from '../../src/modules/m5-tickets/email/email-template.service.js';
 import { EmailModule } from '../../src/modules/m5-tickets/email/email.module.js';
 import { emailTemplates } from '../../src/modules/m5-tickets/email/schema.js';
-import { raceBlockerThenWaiterOnAdvisoryLock } from '../helpers/advisory-race.js';
+import {
+  captureAdvisoryLocks,
+  raceBlockerThenWaiterOnAdvisoryLock,
+} from '../helpers/advisory-race.js';
 import { insertTestCustomer } from '../helpers/rbac.js';
 import { awaitSensitiveDb } from '../helpers/sensitive-db.js';
 import { createTestDb, type TestDb } from '../helpers/test-db.js';
-import { captureTxSql, HAS_POSTGRES } from '../helpers/writer-verification.js';
+import {
+  captureTxSql,
+  getBackendPid,
+  HAS_POSTGRES,
+  waitForBlockedByPid,
+} from '../helpers/writer-verification.js';
 
 const SYSTEM: AuditActor = { userId: null, source: 'SYSTEM' };
+
+/** The audit rows of one `create`, sorted. */
+const CREATE_AUDIT_FIELDS = [
+  'code',
+  'condition',
+  'customer_id',
+  'defaults',
+  'fields',
+  'mode',
+  'name',
+  'options',
+  'version',
+];
 
 /** Status, code and `details.field` only, so a failing test never prints template data. */
 async function apiErrorOf(run: () => Promise<unknown>): Promise<string> {
@@ -87,6 +113,9 @@ describe('EmailTemplateService', { timeout: 60_000 }, () => {
       pendingMigrations: () => Promise.resolve(0),
       bossOptions: () => {
         throw new Error('bossOptions is not available on fakeHandle');
+      },
+      bossSenderOptions: () => {
+        throw new Error('bossSenderOptions is not available on fakeHandle');
       },
     };
     moduleRef = await Test.createTestingModule({ imports: [DbModule, CoreModule, EmailModule] })
@@ -157,6 +186,13 @@ describe('EmailTemplateService', { timeout: 60_000 }, () => {
     );
   };
 
+  /** The rows must be exactly one for each of `wanted`, which is sorted. */
+  const expectFields = (rows: Awaited<ReturnType<typeof auditsOf>>, wanted: string[]) =>
+    expectSafe(
+      isDeepStrictEqual(rows.map((row) => row.field).sort(), wanted),
+      'the audited fields are different',
+    );
+
   /** Old and new values of one field, in write order, compared without printing them. */
   const hasChanges = (
     rows: Awaited<ReturnType<typeof auditsOf>>,
@@ -173,11 +209,8 @@ describe('EmailTemplateService', { timeout: 60_000 }, () => {
       name: '  Mẫu thử '.normalize('NFD'),
       definition: tmsTemplateDefinition([testSender('t06').toUpperCase()]),
     });
-    expect({ mode: row.mode, version: row.version, name: row.name }).toEqual({
-      mode: 'OFF',
-      version: 1,
-      name: 'Mẫu thử'.normalize('NFC'),
-    });
+    expect([row.mode, row.version]).toEqual(['OFF', 1]);
+    expectSafe(row.name === 'Mẫu thử'.normalize('NFC'), 'The name must be trimmed and in NFC');
     expect(row.customer_id).toBe(customerId);
     expectSafe(
       isDeepStrictEqual(row.condition.sender, [testSender('t06')]),
@@ -185,17 +218,7 @@ describe('EmailTemplateService', { timeout: 60_000 }, () => {
     );
 
     const audits = await auditsOf(row.id);
-    expect(audits.map((a) => a.field).sort()).toEqual([
-      'code',
-      'condition',
-      'customer_id',
-      'defaults',
-      'fields',
-      'mode',
-      'name',
-      'options',
-      'version',
-    ]);
+    expectFields(audits, CREATE_AUDIT_FIELDS);
     expect(audits.every((a) => a.source === 'SYSTEM' && a.user_id === null)).toBe(true);
 
     expect((await service.findByCode('t06'))?.id).toBe(row.id);
@@ -257,7 +280,7 @@ describe('EmailTemplateService', { timeout: 60_000 }, () => {
     const on = await service.setMode(SYSTEM, id, 'CHAY_THU');
     expect([on.mode, on.version]).toEqual(['CHAY_THU', 2]);
     const written = (await auditsOf(id)).slice(auditCount);
-    expect(written.map((a) => a.field).sort()).toEqual(['mode', 'version']);
+    expectFields(written, ['mode', 'version']);
     expectSafe(
       hasChanges(written, 'mode', [['OFF', 'CHAY_THU']]) &&
         hasChanges(written, 'version', [['1', '2']]),
@@ -337,7 +360,7 @@ describe('EmailTemplateService', { timeout: 60_000 }, () => {
   it('T01-11: reports a code taken by another customer between the check and the insert', async () => {
     await create('t11-race', [testSender('t11-race')]);
     const before = await totals();
-    // Two customers hold different locks, so only the unique constraint sees this duplicate.
+    // `create` holds a lock, so only a writer without it can do this. The unique constraint sees it.
     const spy = vi.spyOn(service, 'findByCode').mockResolvedValueOnce(null);
     try {
       expect(
@@ -359,41 +382,77 @@ describe('EmailTemplateService', { timeout: 60_000 }, () => {
     expect(await totals()).toEqual(before);
   });
 
-  // The other customer commits after the code check and before the sender check. PGlite has one
-  // connection, so there the other customer commits first and the code check is told it saw nothing.
+  // The two customers have different customer locks, so the second call must wait for the lock of the
+  // senders. On PGlite the two calls run in turn; the api-postgres job proves that the second waits.
   it.each([
     ['code and sender', 't11-both', 't11-both', '409 CONFLICT code'],
     ['sender only', 't11-sender-a', 't11-sender-b', '422 EMAIL_SENDER_TAKEN'],
   ])(
-    'T01-11: another customer takes the %s between the two checks',
+    'T01-11: another customer takes the %s at the same time',
     async (_name, code, otherCode, expected) => {
       const sender = [testSender(code)];
-      let committed: Awaited<ReturnType<typeof totals>> | undefined;
-      const commitOther = async () => {
-        await create(otherCode, sender);
-        committed = await totals();
-      };
-      const findByCode = service.findByCode.bind(service);
-      if (!HAS_POSTGRES) {
-        await commitOther();
-      }
-      const spy = vi.spyOn(service, 'findByCode').mockImplementationOnce(async (value, tx) => {
-        if (!HAS_POSTGRES) {
-          return null;
-        }
-        const seen = await findByCode(value, tx);
-        await commitOther();
-        return seen;
+      const before = await totals();
+      const { blockerResult, waiterResult } = await raceBlockerThenWaiterOnAdvisoryLock(
+        { db: testDb.db, lockKey: ADVISORY_LOCKS.M5_EMAIL_TEMPLATE_SENDERS },
+        () => create(otherCode, sender),
+        () => apiErrorOf(() => create(code, sender, otherCustomerId)),
+      );
+      expect(blockerResult.code).toBe(otherCode);
+      expect(waiterResult).toBe(expected);
+      // All the new audit rows belong to the one template, so the call that lost has written none.
+      const audits = await auditsOf(blockerResult.id);
+      expectFields(audits, CREATE_AUDIT_FIELDS);
+      expectSafe(
+        audits.every((a) => a.old_value === null),
+        'A new template has no old values',
+      );
+      expect(await totals()).toEqual({
+        templates: before.templates! + 1,
+        audits: before.audits! + CREATE_AUDIT_FIELDS.length,
       });
-      try {
-        expect(await apiErrorOf(() => create(code, sender, otherCustomerId))).toBe(expected);
-      } finally {
-        spy.mockRestore();
-      }
-      expect(committed).toBeDefined();
-      expect(await totals()).toEqual(committed);
     },
   );
+
+  // On PGlite the only connection belongs to the holder, so `create` could not even start.
+  it.skipIf(!HAS_POSTGRES)(
+    'N2: create waits for a transaction that holds only the lock of the customer',
+    async () => {
+      const held = createDeferred<number>();
+      const release = createDeferred<void>();
+      const holder = testDb.db.transaction(async (tx) => {
+        const pid = await getBackendPid(tx);
+        await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId]);
+        held.resolve(pid);
+        await release.promise;
+      });
+      let isCreated = false;
+      let creating: Promise<string> | undefined;
+      try {
+        const holderPid = await held.promise;
+        creating = apiErrorOf(() => create('n2', [testSender('n2')])).then((outcome) => {
+          isCreated = true;
+          return outcome;
+        });
+        const waiter = await waitForBlockedByPid(testDb.db, holderPid, () => isCreated);
+        expectSafe(waiter !== null && !isCreated, 'create must wait for the lock of the customer');
+      } finally {
+        release.resolve(undefined);
+        await holder;
+        await creating;
+      }
+      expect(await creating).toBe('no error');
+    },
+  );
+
+  it('#235: create takes the lock of the senders before the lock of the customer', async () => {
+    const locks = await captureAdvisoryLocks(() =>
+      create('lock-order', [testSender('lock-order')]),
+    );
+    expect(locks).toEqual([
+      [5002, 0],
+      [5001, customerId],
+    ]);
+  });
 
   it('T01-11: does not report another unique constraint as a duplicate code', async () => {
     await create('t11-index-a', [testSender('t11-index-a')]);
@@ -413,7 +472,7 @@ describe('EmailTemplateService', { timeout: 60_000 }, () => {
     const sender = [testSender('k4')];
     const before = await totals();
     const { blockerResult, waiterResult } = await raceBlockerThenWaiterOnAdvisoryLock(
-      { db: testDb.db, lockKey: [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId] },
+      { db: testDb.db, lockKey: ADVISORY_LOCKS.M5_EMAIL_TEMPLATE_SENDERS },
       () => create('k4-first', sender),
       () => apiErrorOf(() => create('k4-second', sender)),
     );

@@ -82,10 +82,12 @@ export function SavedNotice({ name, needsReload, onReload, onDismiss, action }: 
 export interface ConflictAlertProps<T> {
   latest: LatestRecord<T> & { reload: () => void };
   onLoad: (record: T) => void;
+  /** Thay câu chung khi tải bản mới không bỏ phần đang sửa. */
+  message?: string;
 }
 
 /** Máy chủ báo lệch phiên bản. Không tự ghép, chờ người dùng tải bản mới. */
-export function ConflictAlert<T>({ latest, onLoad }: ConflictAlertProps<T>) {
+export function ConflictAlert<T>({ latest, onLoad, message }: ConflictAlertProps<T>) {
   const { t } = useTranslation('customers');
 
   if (latest.status === 'missing') {
@@ -113,7 +115,7 @@ export function ConflictAlert<T>({ latest, onLoad }: ConflictAlertProps<T>) {
         </Button>
       }
     >
-      {t('sync.conflict')}
+      {message ?? t('sync.conflict')}
       {isFailed ? ` ${t('sync.latestFailed')}` : null}
     </AdminAlert>
   );

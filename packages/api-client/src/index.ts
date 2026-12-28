@@ -97,6 +97,23 @@ export {
   rejectBankTicket,
 } from './endpoints/approvals.js';
 export { listEmails, getEmail } from './endpoints/emails.js';
+export {
+  getEmailHealth,
+  getEmailMessage,
+  getEmailSource,
+  ignoreEmail,
+  listEmailMessages,
+  listEmailQueue,
+  reprocessEmail,
+  updateEmailManual,
+} from './endpoints/mailbox.js';
+export {
+  listEmailTemplates,
+  getEmailTemplate,
+  updateEmailTemplate,
+  setEmailTemplateMode,
+  reprocessTemplateEmails,
+} from './endpoints/email-templates.js';
 export { getWidget } from './endpoints/dashboard.js';
 export { listTicketReports } from './endpoints/reports.js';
 

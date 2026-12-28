@@ -45,6 +45,12 @@
     },
     "sla": {
       "manage": "Quản lý SLA và lịch làm việc"
+    },
+    "email": {
+      "handle": "Xem và xử lý thư cảnh báo"
+    },
+    "email_template": {
+      "manage": "Quản lý mẫu email và giám sát hộp thư"
     }
   },
   "picker": {

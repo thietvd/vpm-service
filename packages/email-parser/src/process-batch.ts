@@ -1,5 +1,4 @@
-import { documentLines } from './html.js';
-import { parseIntro, resolveFaultName } from './intro.js';
+import { introLines, parseIntro, resolveFaultName } from './intro.js';
 import { replayIncident, type IncidentMail } from './incident.js';
 import { checkRepeat, incidentMailOf, ownQueueReason, queueReasonOf } from './lifecycle.js';
 import { readEml } from './read-eml.js';
@@ -53,8 +52,7 @@ export async function processBatch(mails: InputMail[], cfg: ParserConfig): Promi
         ? parseTableFields('', cfg.fields)
         : parseTableFields(rawMail.html, cfg.fields);
     const tower = parseTower(table.towerCell, table.problemLines);
-    const intro =
-      filter.action === 'BO_QUA' ? parseIntro([]) : parseIntro(documentLines(rawMail.html));
+    const intro = parseIntro(filter.action === 'BO_QUA' ? [] : introLines(rawMail.html));
     const faultName = resolveFaultName(table.problemFirstLine, intro);
     const isReviewFault = matchesReviewRules(table.problemFirstLine, cfg.reviewRules);
 

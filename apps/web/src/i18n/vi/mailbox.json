@@ -1,0 +1,511 @@
+{
+  "unknown": "Không rõ",
+  "emptyValue": "—",
+  "noSubject": "(Thư không có tiêu đề)",
+  "list": {
+    "title": "Hộp thư",
+    "subtitle": "Thư cảnh báo đã nhận. Mở từng thư để xem hệ thống đọc được gì và thư gốc.",
+    "summaryCount_one": "Tổng {{count}} thư",
+    "summaryCount_other": "Tổng {{count}} thư",
+    "actionsHeader": "Thao tác",
+    "open": "Chi tiết",
+    "openEmail": "Xem chi tiết thư {{subject}}",
+    "columns": {
+      "received_at": "Giờ nhận",
+      "subject": "Tiêu đề",
+      "state": "Trạng thái",
+      "reference_no": "Mã sự cố",
+      "step": "Bước",
+      "equipment": "Máy",
+      "sender": "Người gửi"
+    },
+    "filters": {
+      "search": "Tìm thư",
+      "searchPlaceholder": "Tiêu đề, người gửi, mã sự cố, mã máy",
+      "apply": "Tìm",
+      "state": "Lọc theo trạng thái",
+      "stateAll": "Tất cả trạng thái",
+      "reason": "Lọc theo lý do",
+      "reasonAll": "Tất cả lý do",
+      "reasonSkip": "Thư bị bỏ qua",
+      "reasonQueue": "Thư chờ xử lý tay",
+      "from": "Nhận từ ngày",
+      "to": "Đến ngày",
+      "invalidDate": "Ngày không hợp lệ.",
+      "invalidRange": "Đến ngày phải bằng hoặc sau Từ ngày.",
+      "tmsOnly": "Thư TMS không khớp ticket"
+    },
+    "empty": {
+      "none": "Chưa có thư nào.",
+      "noMatches": "Không có thư nào khớp với bộ lọc."
+    },
+    "pagination": {
+      "next": "Trang sau",
+      "previous": "Trang trước",
+      "first": "Trang đầu",
+      "last": "Trang cuối",
+      "dots": "Thêm trang",
+      "page": "Trang {{page}}"
+    }
+  },
+  "detail": {
+    "outOfScope": "Thư này thuộc trạm khác nên bạn không còn xem được.",
+    "receivedAt": "Giờ nhận",
+    "sender": "Người gửi",
+    "customer": "Khách hàng",
+    "reason": "Lý do",
+    "parsed": {
+      "title": "Kết quả máy đọc",
+      "reference_no": "Mã sự cố",
+      "step": "Bước",
+      "fault_start_time": "Giờ lỗi",
+      "terminal_no": "Mã máy",
+      "atm_name": "Tên máy",
+      "address": "Địa chỉ máy",
+      "fault_description": "Mô tả lỗi",
+      "tower": "Tháp",
+      "towerInferred": "{{tower}} (suy luận)",
+      "tower_note": "Ghi chú tháp",
+      "lifecycle": "Nhánh dự kiến",
+      "lookup": "Kết quả tra máy",
+      "repeat": "Cảnh báo lặp",
+      "warning_flags": "Cần chú ý",
+      "none": {
+        "MOI": "Thư mới nhận, hệ thống chưa đọc.",
+        "LOI": "Hệ thống gặp lỗi khi xử lý nên chưa đọc được thư này.",
+        "BO_QUA": "Thư bị bỏ qua nên hệ thống không đọc nội dung.",
+        "HANG_DOI_TAY": "Thư đang chờ xử lý tay, hệ thống chưa đọc nội dung.",
+        "LOI_HE_THONG": "Hệ thống không đọc được thư này.",
+        "other": "Thư này chưa có kết quả đọc."
+      }
+    },
+    "equipment": {
+      "title": "Máy",
+      "none": "Chưa khớp máy",
+      "terminal_no": "Mã máy",
+      "serial_no": "Số S/N",
+      "station": "Trạm",
+      "from": "Nguồn"
+    },
+    "contacts": {
+      "title": "Liên hệ",
+      "none": "Chưa đọc được liên hệ nào từ thư này."
+    },
+    "manual": {
+      "title": "Bản sửa của điều phối viên",
+      "equipment": "Máy đã chọn",
+      "equipmentHidden": "Máy đã chọn thuộc trạm khác",
+      "contact_name": "Tên liên hệ",
+      "contact_phone": "Điện thoại liên hệ",
+      "edited_by": "Người sửa",
+      "edited_at": "Giờ sửa"
+    },
+    "ignored": {
+      "title": "Đã bỏ qua",
+      "note": "Ghi chú",
+      "by": "Người bỏ qua",
+      "at": "Giờ bỏ qua"
+    },
+    "processing": {
+      "title": "Xác thực và xử lý",
+      "spf": "SPF",
+      "dkim": "DKIM",
+      "dmarc": "DMARC",
+      "retry_count": "Số lần thử",
+      "last_error": "Lỗi gần nhất",
+      "noError": "Không có"
+    },
+    "source": {
+      "title": "Thư gốc",
+      "show": "Xem thư gốc",
+      "hide": "Ẩn thư gốc",
+      "hint": "Nội dung thư chỉ tải khi bạn bấm xem.",
+      "unavailable": "Hệ thống không còn lưu tệp gốc của thư này.",
+      "empty": "Thư không có nội dung chữ.",
+      "tableLabel": "Bảng {{index}} trong thư gốc",
+      "hiddenTable_one": "Đã ẩn một bảng ({{count}} dòng)",
+      "hiddenTable_other": "Đã ẩn một bảng ({{count}} dòng)",
+      "truncated": "Thư dài quá, chỉ hiện phần đầu."
+    }
+  },
+  "queue": {
+    "title": "Hàng đợi thư",
+    "subtitle": "Thư hệ thống chưa tự xử lý được. Mở từng thư để sửa gợi ý, chạy lại hoặc bỏ qua.",
+    "tabs": {
+      "label": "Nhóm thư",
+      "waiting": "Chờ xử lý",
+      "handled": "Đã sửa",
+      "withTotal": "{{label}} ({{total}})"
+    },
+    "tooMany_one": "Đang có {{count}} thư chờ xử lý, nhiều hơn mức {{limit}} thư. Mở thẻ Chờ xử lý và bỏ lọc để xem thư chờ lâu nhất.",
+    "tooMany_other": "Đang có {{count}} thư chờ xử lý, nhiều hơn mức {{limit}} thư. Mở thẻ Chờ xử lý và bỏ lọc để xem thư chờ lâu nhất.",
+    "columns": {
+      "waiting": "Thời gian chờ",
+      "reason": "Lý do",
+      "subject": "Tiêu đề",
+      "reference_no": "Mã sự cố",
+      "terminal_no": "Mã máy",
+      "step": "Bước",
+      "equipment": "Máy"
+    },
+    "equipmentFrom": {
+      "MANUAL": "đã chọn tay",
+      "INCIDENT": "theo thư giao đầu"
+    },
+    "empty": {
+      "waiting": "Không có thư nào chờ xử lý.",
+      "handled": "Chưa có thư nào được sửa tay.",
+      "noMatches": "Không có thư nào khớp với bộ lọc."
+    },
+    "wait": {
+      "under": "Dưới 1 phút",
+      "minutes_one": "{{count}} phút",
+      "minutes_other": "{{count}} phút",
+      "hours_one": "{{count}} giờ",
+      "hours_other": "{{count}} giờ",
+      "days_one": "{{count}} ngày",
+      "days_other": "{{count}} ngày"
+    }
+  },
+  "actions": {
+    "names": {
+      "EDIT": "Sửa gợi ý",
+      "REPROCESS": "Chạy lại",
+      "IGNORE": "Bỏ qua"
+    },
+    "edit": {
+      "title": "Sửa gợi ý",
+      "hint": "Ô để trống thì hệ thống dùng bản máy đọc.",
+      "reset": "Dùng lại bản máy đọc",
+      "read": "Máy đọc: {{value}}",
+      "readDirectory": "Theo danh bạ: {{value}}",
+      "useParsed": "Theo bản máy đọc",
+      "fields": {
+        "reference_no": "Mã sự cố",
+        "fault_start_time": "Giờ lỗi",
+        "fault_description": "Mô tả lỗi",
+        "tower": "Tháp",
+        "contact_name": "Tên liên hệ",
+        "contact_phone": "Điện thoại liên hệ"
+      },
+      "errors": {
+        "equipment_id": "Máy đã chọn không dùng được. Chọn máy khác.",
+        "reference_no": "Mã sự cố dài tối đa 60 ký tự.",
+        "fault_start_time": "Giờ lỗi không hợp lệ. Nhập đủ ngày và giờ có thật.",
+        "fault_description": "Mô tả lỗi dài tối đa 4000 ký tự.",
+        "tower": "Chọn tháp trái hoặc phải.",
+        "contact_name": "Tên liên hệ dài tối đa 200 ký tự.",
+        "contact_phone": "Số điện thoại không hợp lệ. Nhập số bắt đầu bằng 0 hoặc +84, dài 9 đến 11 chữ số."
+      },
+      "equipment": {
+        "label": "Máy",
+        "hint": "Chọn đúng máy đang báo lỗi.",
+        "nonePicked": "Chưa chọn máy, hệ thống dùng máy khớp từ thư.",
+        "picked": "Đang chọn: S/N {{serial}}, mã máy {{terminal}}, trạm {{station}}",
+        "clear": "Bỏ chọn máy",
+        "kept": "Máy đã chọn được giữ lại, cần quyền xem thiết bị để bỏ.",
+        "searchBy": "Tìm máy theo",
+        "modes": {
+          "terminal_no": "Mã máy",
+          "serial_no": "S/N"
+        },
+        "search": "Mã cần tìm",
+        "submit": "Tìm máy",
+        "empty": "Không có máy nào khớp trong khách hàng của thư này.",
+        "pick": "Chọn",
+        "pickDevice": "Chọn máy {{serial}}",
+        "pickedDevice": "Đang chọn máy {{serial}}",
+        "type": "Loại máy",
+        "branch": "Chi nhánh"
+      }
+    },
+    "ignore": {
+      "title": "Bỏ qua thư",
+      "warning": "Thư bị bỏ qua sẽ ra khỏi hàng đợi. Không hoàn tác được.",
+      "note": "Ghi chú",
+      "noteHint": "Bắt buộc. Ghi lý do bỏ qua, tối đa 500 ký tự.",
+      "conflict": "Thư này đã có bản mới hơn, nên chưa bỏ qua được. Tải bản mới để tiếp tục, ghi chú vẫn được giữ.",
+      "errors": {
+        "required": "Nhập ghi chú trước khi bỏ qua thư.",
+        "tooLong": "Ghi chú dài tối đa 500 ký tự."
+      }
+    },
+    "notice": {
+      "saved": "Đã lưu bản sửa.",
+      "ignored": "Đã bỏ qua thư.",
+      "handledElsewhere": "Thư này đã được người khác xử lý, nên không còn thao tác vừa chọn.",
+      "dataHidden": "Bạn không còn xem được máy hoặc liên hệ của thư này nên hộp đã đóng.",
+      "reloadFailed": "Chưa tải lại được thư. Tải lại để dùng tiếp các thao tác.",
+      "withReason": "{{text}}. Lý do: {{reason}}.",
+      "reprocessed": {
+        "DA_PHAN_TICH": "Đã phân tích xong",
+        "HANG_DOI_TAY": "Vẫn cần xử lý tay",
+        "BO_QUA": "Thư không còn thuộc nguồn theo dõi",
+        "MOI": "Chưa phân tích được, thử lại sau",
+        "other": "Đã chạy lại, xem trạng thái mới của thư"
+      }
+    }
+  },
+  "return": {
+    "toQueue": "Về hàng đợi thư",
+    "toMailbox": "Về hộp thư",
+    "leftScope": "Đã lưu. Thư này thuộc trạm khác nên không còn trong danh sách của bạn."
+  },
+  "states": {
+    "MOI": "Mới nhận",
+    "BO_QUA": "Bỏ qua",
+    "DA_PHAN_TICH": "Đã phân tích",
+    "CHO_XAC_NHAN": "Chờ xác nhận",
+    "HANG_DOI_TAY": "Chờ xử lý tay",
+    "TRUNG": "Trùng lặp",
+    "DA_CAP_NHAT_TICKET": "Đã cập nhật ticket",
+    "TMS_KHONG_KHOP": "TMS không khớp ticket",
+    "DA_TAO_TICKET": "Đã tạo ticket",
+    "LOI": "Lỗi xử lý"
+  },
+  "reasons": {
+    "RE_FW": "Thư trả lời hoặc chuyển tiếp",
+    "NGUOI_GUI_LA": "Người gửi ngoài danh sách",
+    "VONG_LAP": "Thư do hệ thống tự gửi",
+    "TU_CHOI_THU_CONG": "Điều phối viên đã bỏ qua",
+    "KHONG_KHOP_MAU": "Không đúng mẫu thư",
+    "THIEU_TRUONG_BAT_BUOC": "Thiếu thông tin bắt buộc",
+    "BUOC_TMS_LA": "Bước TMS lạ",
+    "LOAI_LOI_CAN_DUYET": "Loại lỗi cần duyệt",
+    "KHONG_TIM_THAY_THIET_BI": "Không tìm thấy máy",
+    "NHIEU_THIET_BI": "Khớp nhiều máy",
+    "KHAC_KHACH_HANG": "Máy của khách hàng khác",
+    "XAC_THUC_THAT_BAI": "Xác thực người gửi không đạt",
+    "LOI_HE_THONG": "Lỗi hệ thống"
+  },
+  "lifecycles": {
+    "TAO_MOI": "Tạo ticket mới",
+    "LOAI_LOI_CAN_DUYET": "Chờ duyệt loại lỗi",
+    "CAP_NHAT_GUI_LAI": "Cập nhật ticket theo thư gửi lại",
+    "BO_TRUNG": "Bỏ vì trùng thư trước",
+    "TMS_ARRIVED": "Ghi giờ TMS báo đã đến",
+    "TMS_PENDING_ARRIVAL": "Ghi giờ TMS báo chờ đến",
+    "DONG_TMS": "Ghi giờ TMS đóng sự cố",
+    "TMS_KHONG_KHOP": "Thư TMS không khớp ticket",
+    "GAN_CHO": "Chờ theo thư giao đầu tiên",
+    "BUOC_TMS_LA": "Chờ xử lý tay vì bước TMS lạ",
+    "KHONG_KHOP_MAU": "Chờ xử lý tay vì không đúng mẫu thư",
+    "THIEU_TRUONG_BAT_BUOC": "Chờ xử lý tay vì thiếu thông tin"
+  },
+  "equipmentFrom": {
+    "MANUAL": "Điều phối viên chọn",
+    "MAIL": "Khớp từ thư này",
+    "INCIDENT": "Lấy từ thư giao đầu tiên của sự cố"
+  },
+  "warningFlags": {
+    "MAY_KHONG_CON_SU_DUNG": "Máy không còn sử dụng",
+    "THIEU_LIEN_HE": "Thiếu liên hệ",
+    "THIEU_MUC_SLA": "Máy chưa có mức SLA",
+    "THIEU_CHI_NHANH": "Máy chưa có chi nhánh"
+  },
+  "lastErrors": {
+    "EML_FETCH_FAILED": "Không tải được thư từ hộp thư",
+    "EML_STORE_FAILED": "Không lưu được tệp thư gốc",
+    "EML_READ_FAILED": "Không mở được tệp thư gốc",
+    "PARSE_FAILED": "Không đọc được nội dung thư",
+    "PROCESS_FAILED": "Không xử lý xong thư"
+  },
+  "lookupResults": {
+    "TIM_THAY": "Tìm thấy máy",
+    "KHONG_TIM_THAY": "Không tìm thấy máy",
+    "KHONG_CON_SU_DUNG": "Máy không còn sử dụng",
+    "NHIEU_KET_QUA": "Có nhiều máy cùng mã"
+  },
+  "towers": {
+    "LEFT": "Trái",
+    "RIGHT": "Phải"
+  },
+  "repeat": {
+    "no": "Không",
+    "yes": "Có",
+    "same": "Có, cùng lỗi với lần trước",
+    "different": "Có, khác lỗi lần trước"
+  },
+  "health": {
+    "title": "Giám sát thư",
+    "subtitle": "Theo dõi việc nhận và đọc thư cảnh báo. Độ trễ và tỷ lệ theo mẫu chỉ tính thư nhận trong 24 giờ gần nhất.",
+    "updatedAt": "Cập nhật lúc {{time}}",
+    "reload": "Tải lại",
+    "noData": "Chưa có dữ liệu",
+    "duration": {
+      "ms": "{{value}} ms",
+      "seconds": "{{value}} giây",
+      "minutes": "{{minutes}} phút {{seconds}} giây"
+    },
+    "waiting": {
+      "label": "Thư chờ xử lý",
+      "oldest": "Chờ lâu nhất từ: {{time}}",
+      "none": "Không có thư nào đang chờ",
+      "edited": "Đã sửa tay: {{value}}",
+      "warning": "Quá nhiều thư chờ"
+    },
+    "failed": {
+      "label": "Thư lỗi",
+      "new": "Mới nhận, chưa phân tích: {{value}}",
+      "system": "Chờ xử lý tay vì lỗi hệ thống: {{value}}",
+      "warning": "Cần kiểm tra"
+    },
+    "delay": {
+      "label": "Độ trễ xử lý (99% thư)",
+      "median": "Trung vị: {{value}}",
+      "max": "Lâu nhất: {{value}}",
+      "sample": "Số thư đã đo: {{value}}",
+      "warning": "Xử lý chậm"
+    },
+    "received": {
+      "label": "Thư nhận trong 24 giờ",
+      "skipped": "Bỏ qua: {{value}}",
+      "last": "Thư gần nhất lúc: {{time}}",
+      "never": "Chưa nhận thư nào"
+    },
+    "connection": {
+      "title": "Kết nối hộp thư",
+      "none": "Chưa nối hộp thư"
+    },
+    "templates": {
+      "title": "Theo mẫu email",
+      "processed": "Đã xử lý (24 giờ)",
+      "queued": "Vào hàng đợi",
+      "rate": "Tỷ lệ vào hàng đợi",
+      "overRate": "Vượt 5%"
+    }
+  },
+  "templates": {
+    "loadFailed": "Chưa tải được mẫu email. Bấm Tải lại để thử lần nữa.",
+    "list": {
+      "title": "Mẫu email",
+      "subtitle": "Mỗi mẫu cho hệ thống biết cách đọc thư cảnh báo của một khách hàng và xử lý thư tới bước nào.",
+      "actionsHeader": "Thao tác",
+      "open": "Chi tiết",
+      "openTemplate": "Xem chi tiết mẫu {{name}}",
+      "empty": "Chưa có mẫu email nào. Quản trị hệ thống tạo mẫu lúc cài đặt, hãy liên hệ để được thêm mẫu."
+    },
+    "fields": {
+      "name": "Tên mẫu",
+      "customer": "Khách hàng",
+      "senders": "Người gửi",
+      "mode": "Chế độ",
+      "version": "Phiên bản",
+      "updatedAt": "Cập nhật lúc"
+    },
+    "modes": {
+      "OFF": "Tắt",
+      "CHAY_THU": "Chạy thử",
+      "HO_TRO": "Hỗ trợ",
+      "TU_DONG": "Tự động"
+    },
+    "form": {
+      "title": "Cách đọc thư",
+      "save": "Lưu mẫu",
+      "saving": "Đang lưu...",
+      "discard": "Bỏ thay đổi"
+    },
+    "senders": {
+      "title": "Người gửi",
+      "hint": "Chỉ thư từ các địa chỉ này được đọc theo mẫu. Tối đa {{max}} địa chỉ.",
+      "row": "Địa chỉ người gửi {{index}}",
+      "remove": "Xóa địa chỉ người gửi {{index}}",
+      "add": "Thêm người gửi"
+    },
+    "columns": {
+      "title": "Tên cột trong thư",
+      "hint": "Nhập đúng tên cột trong bảng của thư. Không phân biệt chữ hoa, chữ thường.",
+      "terminal_no": "Mã máy",
+      "atm_name": "Tên máy",
+      "reference_no": "Mã sự cố",
+      "contacts": "Liên hệ",
+      "step": "Bước",
+      "fault_start_time": "Giờ lỗi",
+      "fault_description": "Mô tả lỗi",
+      "tower": "Tháp",
+      "address": "Địa chỉ máy"
+    },
+    "dmarc": {
+      "label": "Chặn thư không đạt kiểm tra DMARC",
+      "offWarning": "Đang không chặn: thư giả mạo người gửi sẽ được phân tích như thư thật."
+    },
+    "repeatWindow": {
+      "label": "Khoảng tính cảnh báo lặp (giờ)",
+      "hint": "Máy báo lỗi lại trong khoảng này thì tính là cảnh báo lặp. Nhập từ 1 đến 168 giờ."
+    },
+    "advanced": {
+      "title": "Quy tắc nâng cao",
+      "hint": "Liên hệ quản trị hệ thống để đổi.",
+      "subject": "Biểu thức tiêu đề",
+      "terminal_no": "Biểu thức mã máy",
+      "reference_no": "Biểu thức mã sự cố"
+    },
+    "mode": {
+      "open": "Đổi chế độ",
+      "title": "Đổi chế độ xử lý thư",
+      "current": "Chế độ hiện tại: {{mode}}",
+      "label": "Chọn chế độ",
+      "submit": "Lưu chế độ",
+      "later": "Có khi quản lý ticket đi vào hoạt động.",
+      "offWarning": "Sau khi tắt, thư mới chỉ được lưu, chưa phân tích.",
+      "descriptions": {
+        "OFF": "Chỉ nhận và lưu thư.",
+        "CHAY_THU": "Đọc thư, tìm máy và ghi kết quả dự kiến, không tạo ticket.",
+        "HO_TRO": "Đề xuất ticket để điều phối viên xác nhận.",
+        "TU_DONG": "Tự tạo ticket từ thư."
+      }
+    },
+    "discard": {
+      "title": "Bỏ thay đổi chưa lưu?",
+      "mode": "Bạn đang sửa mẫu mà chưa lưu. Đổi chế độ sẽ dùng mẫu đã lưu, nên phải bỏ phần đang sửa trước.",
+      "reprocess": "Bạn đang sửa mẫu mà chưa lưu. Chạy lại thư sẽ dùng mẫu đã lưu, nên phải bỏ phần đang sửa trước.",
+      "submit": "Bỏ và tiếp tục",
+      "stay": "Ở lại"
+    },
+    "reprocess": {
+      "open": "Chạy lại thư",
+      "title": "Chạy lại thư đã nhận",
+      "hint": "Hệ thống phân tích lại thư nhận trong khoảng ngày này theo mẫu đã lưu, tính cả ngày cuối. Tối đa {{days}} ngày.",
+      "from": "Từ ngày",
+      "to": "Đến ngày",
+      "submit": "Chạy lại thư",
+      "confirmTitle": "Xác nhận chạy lại",
+      "confirmRange": "Chạy lại thư nhận từ {{from}} đến {{to}}?",
+      "confirmHint": "Nếu khoảng ngày này đã được chạy lại trước đó, chạy lại lần nữa sẽ xếp thêm việc trùng.",
+      "confirm": "Xác nhận chạy lại",
+      "edit": "Sửa khoảng ngày",
+      "off": "Mẫu đang tắt nên không chạy lại thư được. Đổi mẫu sang chế độ Chạy thử trước.",
+      "checking": "Đang tải lại mẫu để biết chế độ hiện tại...",
+      "checkFailed": "Chưa tải lại được mẫu nên chưa biết mẫu đang bật hay tắt. Bấm Tải lại để thử lần nữa.",
+      "queueUnavailable": "Chưa gửi được việc cho tiến trình xử lý thư. Kiểm tra tiến trình này rồi thử lại."
+    },
+    "suggest": {
+      "text": "Mẫu vừa được bật lại. Thư nhận trong lúc tắt chỉ mới được lưu, hãy chạy lại để hệ thống phân tích.",
+      "open": "Chọn ngày để chạy lại"
+    },
+    "notice": {
+      "saved": "Đã lưu mẫu email.",
+      "mode": "Đã đổi sang chế độ {{mode}}.",
+      "queued_one": "Đã xếp {{count}} thư vào hàng chờ xử lý.",
+      "queued_other": "Đã xếp {{count}} thư vào hàng chờ xử lý.",
+      "queuedNone": "Không có thư nào trong khoảng ngày này để chạy lại.",
+      "reloadFailed": "Chưa tải lại được mẫu sau thao tác vừa rồi. Bấm Tải lại để tiếp tục."
+    },
+    "errors": {
+      "required": "Không được để trống.",
+      "nameTooLong": "Tên mẫu dài tối đa 100 ký tự.",
+      "columnTooLong": "Tên cột dài tối đa 60 ký tự.",
+      "columnDuplicate": "Tên cột này trùng với một cột khác.",
+      "senderRequired": "Cần ít nhất một địa chỉ người gửi.",
+      "senderBlank": "Nhập địa chỉ hoặc xóa dòng này.",
+      "senderInvalid": "Địa chỉ email không hợp lệ.",
+      "senderDuplicate": "Địa chỉ này bị nhập trùng.",
+      "hours": "Nhập số giờ nguyên từ 1 đến 168.",
+      "invalid": "Mẫu chưa hợp lệ. Kiểm tra lại các ô đã nhập.",
+      "dateRequired": "Chọn ngày.",
+      "dateInvalid": "Ngày không hợp lệ.",
+      "dateOrder": "Đến ngày phải bằng hoặc sau Từ ngày.",
+      "dateTooLong": "Khoảng ngày dài tối đa {{days}} ngày."
+    }
+  }
+}

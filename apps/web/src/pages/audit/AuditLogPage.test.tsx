@@ -89,7 +89,7 @@ function getLinkedErrorText(input: HTMLElement): string | null {
 }
 
 describe('AD-05 helpers', () => {
-  it('defines all 20 audit entities in exact order and filters auth by audit.view_auth', () => {
+  it('defines all 22 audit entities in exact order and filters auth by audit.view_auth', () => {
     expect(AUDIT_ENTITY_OPTIONS).toEqual([
       'auth',
       'branch',
@@ -97,6 +97,8 @@ describe('AD-05 helpers', () => {
       'contact',
       'customer',
       'customer_config',
+      'email_message',
+      'email_template',
       'equipment',
       'equipment_contact',
       'equipment_export',
@@ -114,7 +116,7 @@ describe('AD-05 helpers', () => {
     ]);
     expect(getAllowedAuditEntities(true)).toContain('auth');
     expect(getAllowedAuditEntities(false)).not.toContain('auth');
-    expect(getAllowedAuditEntities(false)).toHaveLength(19);
+    expect(getAllowedAuditEntities(false)).toHaveLength(21);
   });
 
   it('có bản dịch vi, en cho mọi thực thể', () => {
@@ -123,6 +125,14 @@ describe('AD-05 helpers', () => {
     }
     expect(auditVi.entities.equipment_export).toBe('Xuất thiết bị');
     expect(auditEn.entities.equipment_export).toBe('Equipment export');
+    expect([auditVi.entities.email_message, auditVi.entities.email_template]).toEqual([
+      'Thư cảnh báo',
+      'Mẫu email',
+    ]);
+    expect([auditEn.entities.email_message, auditEn.entities.email_template]).toEqual([
+      'Alert email',
+      'Email template',
+    ]);
   });
 
   it('computes 30-day inclusive default range in +07:00 across UTC midnight', () => {

@@ -6,6 +6,7 @@ import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { expectSafe } from '../../../web/e2e/helpers-core.js';
 import { createAdminUser, runCreateAdminCli } from '../../src/cli/create-admin.js';
 import { AppLogger } from '../../src/common/mask-pii.js';
 import { ADVISORY_LOCKS, extractRows } from '../../src/db/pg-utils.js';
@@ -176,6 +177,7 @@ describe(
         'customer.view',
         'contact.manage',
         'equipment.view',
+        'email.handle',
       ];
       expect(loginBody.user.permissions).toEqual(expectedPermissions);
 
@@ -1261,7 +1263,10 @@ describe(
         .select({ field: auditLog.field })
         .from(auditLog)
         .where(and(eq(auditLog.entity, 'user'), eq(auditLog.entity_id, String(target.id))));
-      expect(audit).toEqual([{ field: 'roles' }]);
+      expectSafe(
+        isDeepStrictEqual(audit, [{ field: 'roles' }]),
+        'only the change of the roles may be audited',
+      );
     });
 
     it.runIf(process.env['TEST_DATABASE_URL']).each(['lock', 'reset'])(
@@ -1914,6 +1919,9 @@ describe(
               pendingMigrations: () => Promise.resolve(0),
               bossOptions: () => {
                 throw new Error('bossOptions is not available in CLI test');
+              },
+              bossSenderOptions: () => {
+                throw new Error('bossSenderOptions is not available in CLI test');
               },
             }),
           createAdminFn: () => {

@@ -171,10 +171,72 @@ const EXPECTED_SCREENS: readonly ExpectedScreen[] = [
     vi: 'Lịch làm việc',
     en: 'Work calendars',
   },
+  {
+    code: 'EM-01',
+    path: '/hop-thu',
+    anyOf: ['email.handle'],
+    source: 'management',
+    titleKey: 'nav:mailbox',
+    inMenu: true,
+    vi: 'Hộp thư',
+    en: 'Mailbox',
+  },
+  {
+    code: 'EM-01 chi tiết',
+    path: '/hop-thu/:id',
+    anyOf: ['email.handle'],
+    source: 'management',
+    titleKey: 'nav:mailboxDetail',
+    inMenu: false,
+    vi: 'Chi tiết thư',
+    en: 'Email detail',
+  },
+  {
+    code: 'EM-02',
+    path: '/hang-doi-thu',
+    anyOf: ['email.handle'],
+    source: 'management',
+    titleKey: 'nav:mailboxQueue',
+    inMenu: true,
+    vi: 'Hàng đợi thư',
+    en: 'Mail queue',
+  },
+  {
+    code: 'EM-04',
+    path: '/mau-email',
+    anyOf: ['email_template.manage'],
+    source: 'management',
+    titleKey: 'nav:emailTemplates',
+    inMenu: true,
+    vi: 'Mẫu email',
+    en: 'Email templates',
+  },
+  {
+    code: 'EM-04 chi tiết',
+    path: '/mau-email/:id',
+    anyOf: ['email_template.manage'],
+    source: 'management',
+    titleKey: 'nav:emailTemplateDetail',
+    inMenu: false,
+    vi: 'Chi tiết mẫu email',
+    en: 'Email template detail',
+  },
+  {
+    code: 'EM-05',
+    path: '/giam-sat-thu',
+    anyOf: ['email_template.manage'],
+    source: 'management',
+    titleKey: 'nav:emailHealth',
+    inMenu: true,
+    vi: 'Giám sát thư',
+    en: 'Mail monitoring',
+  },
 ];
 
 /** Thứ tự menu của ADMIN, chép từ cột thứ tự của kế hoạch. */
 const EXPECTED_MENU: readonly string[] = [
+  '/hop-thu',
+  '/hang-doi-thu',
   '/khach-hang',
   '/thiet-bi',
   '/thiet-bi/nhap',
@@ -185,6 +247,8 @@ const EXPECTED_MENU: readonly string[] = [
   '/cau-hinh',
   '/sla',
   '/lich-lam-viec',
+  '/mau-email',
+  '/giam-sat-thu',
   '/nhat-ky',
   '/tai-khoan',
 ];
@@ -281,7 +345,7 @@ const withManagement = (
   management: managementRoutes.flatMap((route) => change(route) ?? []),
 });
 
-describe('15 màn GĐ1: route, quyền, menu', () => {
+describe('15 màn GĐ1, hộp thư và mẫu email: route, quyền, menu', () => {
   beforeEach(() => vi.stubEnv('VITE_MOCK_API', '0'));
   afterEach(() => vi.unstubAllEnvs());
 
@@ -356,7 +420,7 @@ describe('15 màn GĐ1: route, quyền, menu', () => {
   });
 
   it('R10: id sai và đường /moi không phải route', () => {
-    for (const base of ['/khach-hang', '/thiet-bi']) {
+    for (const base of ['/khach-hang', '/thiet-bi', '/hop-thu', '/mau-email']) {
       for (const id of ['moi', '0', '-1', '01', '1.5', 'abc', '2147483648']) {
         expect(isKnownRoute(`${base}/${id}`, managementRoutes), `${base}/${id}`).toBe(false);
       }

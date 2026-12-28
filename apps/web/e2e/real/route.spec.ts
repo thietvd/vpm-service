@@ -5,7 +5,6 @@ import { expect, fillSecret, test, WEB_ORIGIN } from './fixture';
 
 const FORBIDDEN_REAL_API_PREFIXES = [
   '/api/v1/tickets',
-  '/api/v1/emails',
   '/api/v1/dashboard',
   '/api/v1/reports',
   '/api/v1/__mock',
@@ -122,7 +121,6 @@ test.describe('Real API E2E — Routing, isolation, and fixtures', () => {
     for (const badPath of [
       '/ticket',
       '/ticket/1',
-      '/hop-thu',
       '/viec-cua-toi',
       '/cho-duyet',
       '/ky-xac-nhan',

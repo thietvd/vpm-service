@@ -8,6 +8,8 @@ import type { Db } from '../../../db/client.js';
 import {
   ADVISORY_LOCKS,
   acquireAdvisoryXactLock,
+  acquireAdvisoryXactLockUnqueued,
+  acquireSharedAdvisoryXactLock,
   isLockTimeoutError,
   setTransactionLockTimeout,
   toLockTimeoutApiError,
@@ -179,7 +181,8 @@ export class CallerVerificationService {
    *   3. Caller `"user_session"` row `FOR UPDATE` via `isActiveById` (without target revoke -> 401)
    *   4. Assigned `"role"` rows `ORDER BY role.id ASC FOR SHARE OF role`, then `accessSummaryOf`
    *   5. Primary endpoint permission check (-> 403; conditional extra permissions checked by caller)
-   *   6. `ScopeService.forUser` (without locking station tree)
+   *   6. `M1_STATION_TREE` shared, then `ScopeService.forUser`. With the `"user"` row locked as well,
+   *      `callerScope` stays true until the transaction ends, so callers may use it at every step
    */
   async verifyWriterInTx(
     tx: Db,
@@ -222,6 +225,7 @@ export class CallerVerificationService {
       throw new ApiError(403, 'FORBIDDEN', 'Insufficient permissions');
     }
 
+    await acquireSharedAdvisoryXactLock(tx, ADVISORY_LOCKS.M1_STATION_TREE);
     const callerScope = await this.scopeService.forUser(caller.userId, tx);
 
     return {
@@ -230,5 +234,17 @@ export class CallerVerificationService {
       callerIsAdmin: callerRoles.includes('ADMIN'),
       callerScope,
     };
+  }
+
+  /**
+   * Call it after `verifyInTx` and right before a station is added or gets another parent. It waits
+   * for the writers of `verifyWriterInTx`. Those of `verifyInTx` hold `RBAC_ADMIN`, as this one does.
+   */
+  async lockStationTree(tx: Db): Promise<void> {
+    await acquireAdvisoryXactLockUnqueued(
+      tx,
+      ADVISORY_LOCKS.M1_STATION_TREE,
+      this.env.adminLockTimeoutMs,
+    );
   }
 }

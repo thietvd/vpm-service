@@ -9,6 +9,7 @@ import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
 import { migrate as migratePglite } from 'drizzle-orm/pglite/migrator';
 import pg from 'pg';
 import { fromPglite, type ConstructorOptions } from 'pg-boss';
+import { parse } from 'pg-connection-string';
 import { AppLogger } from '../common/mask-pii.js';
 import { resolveMigrationsDir } from '../config/env.js';
 import { extractRows, getPgError } from './pg-utils.js';
@@ -68,12 +69,96 @@ function stripApplicationNameFromUrl(rawUrl: string): string {
   }
 }
 
+/**
+ * What the job sender takes from the URL: every parameter that `pg` reads there, except the ones the
+ * sender sets itself (its name and limits) and `options`, which can hold any setting
+ * (`-c statement_timeout=…`). The rest must not reach pg-boss, where `schema` or `max` has a meaning.
+ */
+const SENDER_URL_PARAMS = [
+  'user',
+  'password',
+  'host',
+  'port',
+  'database',
+  'ssl',
+  'sslnegotiation',
+  'client_encoding',
+  'replication',
+  'fallback_application_name',
+  'lock_timeout',
+  'idle_in_transaction_session_timeout',
+] as const;
+
+/**
+ * `pg` lets a parameter of `connectionString` win over the options, so the sender passes the parts
+ * instead. They come from the parser of `pg` itself: any other reading of the URL would differ.
+ */
+function senderConnection(url: string): ConstructorOptions {
+  const parsed = parse(url);
+  return Object.fromEntries(
+    SENDER_URL_PARAMS.filter((name) => parsed[name] !== undefined).map((name) => [
+      name,
+      parsed[name],
+    ]),
+  );
+}
+
 export interface DbHandle {
   db: Db;
   migrate(): Promise<void>;
   close(): Promise<void>;
   pendingMigrations(): Promise<number>;
   bossOptions(): ConstructorOptions;
+  /** For a process that only sends jobs. */
+  bossSenderOptions(): ConstructorOptions;
+}
+
+/** The worker alone creates and upgrades the `pgboss` schema and does its upkeep. */
+const SEND_ONLY_OPTIONS = {
+  migrate: false,
+  createSchema: false,
+  supervise: false,
+  schedule: false,
+} as const;
+
+/**
+ * One query that hangs must end well before `JobSenderService` gives up on a shutdown. The server
+ * limit ends the wait of the backend; the client limits cover a server that no longer answers.
+ * pg-boss passes them on to `pg.Pool`, but its own types only have `connectionTimeoutMillis`.
+ */
+const SENDER_LIMITS = {
+  connectionTimeoutMillis: 1_500,
+  statement_timeout: 1_000,
+  query_timeout: 1_500,
+} as const satisfies pg.PoolConfig;
+
+const PGLITE_SENDER_QUERY_TIMEOUT_MS = 5_000;
+
+type BossDb = ReturnType<typeof fromPglite>;
+
+/**
+ * `query_timeout` for PGlite. It has one connection, so a query that pg-boss makes on its own while
+ * the caller is in a transaction would wait for that transaction, and the transaction for the query.
+ */
+function withQueryTimeout(db: BossDb): BossDb {
+  return {
+    ...db,
+    executeSql: async (text, values) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timedOut = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('SENDER_QUERY_TIMEOUT')),
+          PGLITE_SENDER_QUERY_TIMEOUT_MS,
+        );
+      });
+      try {
+        // `race` also handles the query that ends late, so its error is never an unhandled rejection.
+        return await Promise.race([db.executeSql(text, values), timedOut]);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+  };
 }
 
 export async function countPendingMigrations(
@@ -155,6 +240,13 @@ export async function createDb(
         max: 3,
         application_name: 'vpm-worker-jobs',
       }),
+      bossSenderOptions: (): ConstructorOptions => ({
+        ...senderConnection(cfg.url),
+        max: 2,
+        application_name: 'vpm-api-jobs',
+        ...SENDER_LIMITS,
+        ...SEND_ONLY_OPTIONS,
+      }),
     };
   }
 
@@ -170,6 +262,11 @@ export async function createDb(
     bossOptions: (): ConstructorOptions => ({
       backend: 'pglite',
       db: fromPglite(client),
+    }),
+    bossSenderOptions: (): ConstructorOptions => ({
+      backend: 'pglite',
+      db: withQueryTimeout(fromPglite(client)),
+      ...SEND_ONLY_OPTIONS,
     }),
   };
 }

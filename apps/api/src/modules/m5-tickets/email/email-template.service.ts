@@ -1,14 +1,21 @@
+import { isDeepStrictEqual } from 'node:util';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   emailTemplateDefinitionSchema,
   normalizeText,
+  toVnIso,
   type EmailMode,
+  type EmailTemplateColumnKey,
   type EmailTemplateDefinition,
+  type EmailTemplateDto,
+  type SetEmailTemplateModeInput,
+  type UpdateEmailTemplateInput,
 } from '@vpm/shared';
-import { asc, eq, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, ne, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { ApiError } from '../../../common/errors.js';
-import type { AuditActor } from '../../../common/request-context.js';
+import { assertBaseVersion } from '../../../common/record-version.js';
+import type { AuditActor, WriteCaller } from '../../../common/request-context.js';
 import { ZodValidationPipe } from '../../../common/zod.pipe.js';
 import { sqlStateOf, type Db } from '../../../db/client.js';
 import { DB } from '../../../db/db.module.js';
@@ -20,6 +27,8 @@ import {
 } from '../../../db/pg-utils.js';
 import { auditDiff } from '../../m1-platform/core/audit-diff.js';
 import { AuditService } from '../../m1-platform/core/audit.service.js';
+import { CallerVerificationService } from '../../m1-platform/core/caller-verification.service.js';
+import { PermissionService } from '../../m1-platform/core/permission.service.js';
 import { CustomersService } from '../../m2-customers/customers.service.js';
 import { emailTemplates, type EmailTemplateRow } from './schema.js';
 
@@ -37,6 +46,70 @@ const createInputPipe = new ZodValidationPipe(
 
 /** Modes that need the `ticket` table stay closed until phase 3 (GĐ3). */
 const AVAILABLE_MODES: ReadonlySet<EmailMode> = new Set<EmailMode>(['OFF', 'CHAY_THU']);
+
+function assertModeAvailable(mode: EmailMode): void {
+  if (!AVAILABLE_MODES.has(mode)) {
+    throw new ApiError(422, 'EMAIL_MODE_NOT_AVAILABLE', 'Email mode is not available yet');
+  }
+}
+
+function definitionOf(row: EmailTemplateRow): EmailTemplateDefinition {
+  const { condition, fields, options, defaults } = row;
+  return { condition, fields, options, defaults };
+}
+
+/**
+ * Everything that people cannot edit, above all the regular expressions, stays as it is. A stored
+ * part that this version does not know is refused by the schema, never dropped.
+ */
+function withEdits(
+  { condition, fields, options, defaults }: EmailTemplateDefinition,
+  input: UpdateEmailTemplateInput,
+): EmailTemplateDefinition {
+  const withColumn = <K extends EmailTemplateColumnKey>(key: K) => ({
+    ...fields[key],
+    column: input.columns[key],
+  });
+  return emailTemplateDefinitionSchema.parse({
+    condition: { ...condition, sender: input.senders },
+    fields: {
+      ...fields,
+      terminal_no: withColumn('terminal_no'),
+      atm_name: withColumn('atm_name'),
+      reference_no: withColumn('reference_no'),
+      contacts: withColumn('contacts'),
+      step: withColumn('step'),
+      fault_start_time: withColumn('fault_start_time'),
+      fault_description: withColumn('fault_description'),
+      tower: withColumn('tower'),
+      address: withColumn('address'),
+    },
+    options: {
+      ...options,
+      require_dmarc_pass: input.require_dmarc_pass,
+      repeat_window_hours: input.repeat_window_hours,
+    },
+    defaults,
+  });
+}
+
+/**
+ * The old definition, for `auditDiff`. That compares JSON text and `jsonb` does not keep the order of
+ * keys, so a part that did not change is taken from `next`.
+ */
+function definitionBefore(
+  stored: EmailTemplateDefinition,
+  next: EmailTemplateDefinition,
+): EmailTemplateDefinition {
+  const pick = <K extends keyof EmailTemplateDefinition>(part: K): EmailTemplateDefinition[K] =>
+    isDeepStrictEqual(stored[part], next[part]) ? next[part] : stored[part];
+  return {
+    condition: pick('condition'),
+    fields: pick('fields'),
+    options: pick('options'),
+    defaults: pick('defaults'),
+  };
+}
 
 function toTemplateAudit(row: EmailTemplateRow): Record<string, unknown> {
   return {
@@ -109,7 +182,7 @@ function toSafeError(err: unknown): ApiError | EmailTemplateStoreError {
     return err;
   }
   const pgErr = getPgError(err);
-  // Another customer can take the code after the check: the two hold different locks.
+  // `create` checks the code under a lock, so only a writer without that lock can cause this.
   if (pgErr?.code === '23505' && pgErr.constraint === 'email_template_code_unique') {
     return codeConflict();
   }
@@ -117,7 +190,7 @@ function toSafeError(err: unknown): ApiError | EmailTemplateStoreError {
 }
 
 /** Every public method runs inside this, so no database error leaves the service as it is. */
-async function withSafeErrors<T>(run: () => Promise<T>): Promise<T> {
+export async function withSafeErrors<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (err) {
@@ -131,6 +204,8 @@ export class EmailTemplateService {
     @Inject(DB) private readonly db: Db,
     private readonly customersService: CustomersService,
     private readonly auditService: AuditService,
+    private readonly callerVerification: CallerVerificationService,
+    private readonly permissionService: PermissionService,
   ) {}
 
   /** The new template is always in `OFF` mode. */
@@ -141,6 +216,8 @@ export class EmailTemplateService {
     const { customerId, code, name, definition } = createInputPipe.transform(input);
     return withSafeErrors(() =>
       this.db.transaction(async (tx) => {
+        // Same order as `update`, or the two could wait for each other.
+        await acquireAdvisoryXactLock(tx, ADVISORY_LOCKS.M5_EMAIL_TEMPLATE_SENDERS);
         await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, customerId]);
 
         if (!(await this.customersService.exists(customerId, tx))) {
@@ -155,10 +232,6 @@ export class EmailTemplateService {
           .where(hasSender(definition.condition.sender))
           .limit(1);
         if (taken) {
-          // Another customer can commit the same code between the two checks; the code wins.
-          if (await this.findByCode(code, tx)) {
-            throw codeConflict();
-          }
           throw new ApiError(
             422,
             'EMAIL_SENDER_TAKEN',
@@ -198,47 +271,127 @@ export class EmailTemplateService {
   }
 
   async setMode(actor: AuditActor, id: number, mode: EmailMode): Promise<EmailTemplateRow> {
-    if (!AVAILABLE_MODES.has(mode)) {
-      throw new ApiError(422, 'EMAIL_MODE_NOT_AVAILABLE', 'Email mode is not available yet');
-    }
+    assertModeAvailable(mode);
     return withSafeErrors(() =>
-      this.db.transaction(async (tx) => {
-        const found = await this.getById(id, tx);
-        if (!found) {
-          throw templateNotFound();
-        }
-        await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, found.customer_id]);
+      this.db.transaction(async (tx) =>
+        this.setModeInTx(tx, actor, await this.lockInTx(tx, id), mode),
+      ),
+    );
+  }
 
-        // The row read before the lock may be stale: another setMode can commit while this one waits.
-        const current = await this.getById(id, tx);
-        if (!current) {
-          throw templateNotFound();
+  /** Like `setMode`, for a person. Mails received while the mode was `OFF` are not processed. */
+  async setModeByUser(
+    id: number,
+    input: SetEmailTemplateModeInput,
+    caller: WriteCaller,
+  ): Promise<EmailTemplateDto> {
+    return withSafeErrors(() =>
+      this.callerVerification.runAdminTx(this.db, async (tx) => {
+        await this.callerVerification.verifyWriterInTx(tx, caller, 'email_template.manage');
+        const current = await this.lockInTx(tx, id);
+        assertBaseVersion('Email template', input.base_version, current.version);
+        assertModeAvailable(input.mode);
+        return this.toDto(await this.setModeInTx(tx, caller.actor, current, input.mode), tx);
+      }),
+    );
+  }
+
+  async list(caller: WriteCaller): Promise<EmailTemplateDto[]> {
+    return this.inReadTx(caller, async (tx) =>
+      this.toDtos(await tx.select().from(emailTemplates).orderBy(asc(emailTemplates.id)), tx),
+    );
+  }
+
+  async getDto(id: number, caller: WriteCaller): Promise<EmailTemplateDto> {
+    return this.inReadTx(caller, async (tx) => {
+      const row = await this.getById(id, tx);
+      if (!row) {
+        throw templateNotFound();
+      }
+      return this.toDto(row, tx);
+    });
+  }
+
+  async update(
+    id: number,
+    input: UpdateEmailTemplateInput,
+    caller: WriteCaller,
+  ): Promise<EmailTemplateDto> {
+    return withSafeErrors(() =>
+      this.callerVerification.runAdminTx(this.db, async (tx) => {
+        await this.callerVerification.verifyWriterInTx(tx, caller, 'email_template.manage');
+        // Two customers hold different customer locks, so this one keeps a sender in one template.
+        await acquireAdvisoryXactLock(tx, ADVISORY_LOCKS.M5_EMAIL_TEMPLATE_SENDERS);
+        const current = await this.lockInTx(tx, id);
+        assertBaseVersion('Email template', input.base_version, current.version);
+
+        const [taken] = await tx
+          .select({ id: emailTemplates.id })
+          .from(emailTemplates)
+          .where(and(hasSender(input.senders), ne(emailTemplates.id, id)))
+          .limit(1);
+        if (taken) {
+          throw new ApiError(
+            422,
+            'EMAIL_SENDER_TAKEN',
+            'A sender already belongs to another email template',
+            { field: 'senders' },
+          );
         }
-        if (current.mode === mode) {
-          return current;
+
+        // A template stored before a rule was added may break that rule. An edit must repair it.
+        const stored = emailTemplateDefinitionSchema.safeParse(definitionOf(current));
+        const next = withEdits(definitionOf(current), input);
+        if (stored.success && current.name === input.name && isDeepStrictEqual(stored.data, next)) {
+          return this.toDto(current, tx);
         }
 
         const [updated] = await tx
           .update(emailTemplates)
           .set({
-            mode,
+            name: input.name,
+            ...next,
             version: current.version + 1,
             updated_at: new Date(),
-            updated_by: actor.userId,
+            updated_by: caller.userId,
           })
           .where(eq(emailTemplates.id, id))
           .returning();
         if (!updated) {
-          throw new Error('Failed to update email template mode');
+          throw new Error('Failed to update email template');
         }
+        const before = definitionBefore(stored.success ? stored.data : definitionOf(current), next);
         await this.auditService.write(
           tx,
-          actor,
-          auditDiff('email_template', id, toTemplateAudit(current), toTemplateAudit(updated)),
+          caller.actor,
+          auditDiff(
+            'email_template',
+            id,
+            toTemplateAudit({ ...current, ...before }),
+            toTemplateAudit({ ...updated, ...next }),
+          ),
         );
-        return updated;
+        return this.toDto(updated, tx);
       }),
     );
+  }
+
+  /** Takes the lock of the customer and returns the template as it is under that lock, or 404. */
+  async lockInTx(tx: Db, id: number): Promise<EmailTemplateRow> {
+    return withSafeErrors(async () => {
+      const found = await this.getById(id, tx);
+      if (!found) {
+        throw templateNotFound();
+      }
+      await acquireAdvisoryXactLock(tx, [ADVISORY_LOCKS.M5_EMAIL_CUSTOMER_NS, found.customer_id]);
+
+      // The row read before the lock may be stale: another writer can commit while this one waits.
+      const current = await this.getById(id, tx);
+      if (!current) {
+        throw templateNotFound();
+      }
+      return current;
+    });
   }
 
   /** Returns the template with the lowest id when several list the same sender. */
@@ -274,5 +427,81 @@ export class EmailTemplateService {
         .limit(1);
       return row ?? null;
     });
+  }
+
+  /** Checks the rights in the same snapshot as the data: they may be gone since the guard ran. */
+  private async inReadTx<T>(caller: WriteCaller, run: (tx: Db) => Promise<T>): Promise<T> {
+    return withSafeErrors(() =>
+      this.db.transaction(
+        async (tx) => {
+          const permissions = await this.permissionService.permissionsOf(caller.userId, tx);
+          if (!permissions.includes('email_template.manage')) {
+            throw new ApiError(403, 'FORBIDDEN', 'Insufficient permissions');
+          }
+          return run(tx);
+        },
+        { isolationLevel: 'repeatable read', accessMode: 'read only' },
+      ),
+    );
+  }
+
+  /** `current` must come from `lockInTx`. */
+  private async setModeInTx(
+    tx: Db,
+    actor: AuditActor,
+    current: EmailTemplateRow,
+    mode: EmailMode,
+  ): Promise<EmailTemplateRow> {
+    if (current.mode === mode) {
+      return current;
+    }
+    const [updated] = await tx
+      .update(emailTemplates)
+      .set({
+        mode,
+        version: current.version + 1,
+        updated_at: new Date(),
+        updated_by: actor.userId,
+      })
+      .where(eq(emailTemplates.id, current.id))
+      .returning();
+    if (!updated) {
+      throw new Error('Failed to update email template mode');
+    }
+    await this.auditService.write(
+      tx,
+      actor,
+      auditDiff('email_template', current.id, toTemplateAudit(current), toTemplateAudit(updated)),
+    );
+    return updated;
+  }
+
+  private async toDtos(rows: EmailTemplateRow[], tx: Db): Promise<EmailTemplateDto[]> {
+    const customers = await this.customersService.findSummariesByIds(
+      rows.map((row) => row.customer_id),
+      tx,
+    );
+    const customerById = new Map(customers.map((customer) => [customer.id, customer]));
+    return rows.map((row) => {
+      const customer = customerById.get(row.customer_id);
+      if (!customer) {
+        throw new Error('Customer of the email template not found');
+      }
+      return {
+        id: row.id,
+        customer,
+        code: row.code,
+        name: row.name,
+        mode: row.mode,
+        version: row.version,
+        definition: definitionOf(row),
+        updated_at: toVnIso(row.updated_at),
+      };
+    });
+  }
+
+  private async toDto(row: EmailTemplateRow, tx: Db): Promise<EmailTemplateDto> {
+    const [dto] = await this.toDtos([row], tx);
+    return dto!;
   }
 }

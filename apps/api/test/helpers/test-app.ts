@@ -8,6 +8,8 @@ import { AppModule, configureApp } from '../../src/app.module.js';
 import { ENV, loadEnv } from '../../src/config/env.js';
 import type { Db, DbHandle } from '../../src/db/client.js';
 import { DB_HANDLE } from '../../src/db/db.module.js';
+import { EML_STORE, type EmlStore } from '../../src/storage/eml-store.js';
+import { MemoryEmlStore } from './memory-eml-store.js';
 import { createTestDb, type TestDb } from './test-db.js';
 
 export interface TestApp {
@@ -23,6 +25,10 @@ export interface CreateTestAppOptions {
   port?: number;
   testDb?: TestDb;
   drainInFlightTimeoutMs?: number;
+  /** Mail files stay in memory by default, never on disk. */
+  emlStore?: EmlStore;
+  /** Lets the app connect pg-boss to `testDb.handle`. By default that throws. */
+  useRealHandle?: boolean;
 }
 
 interface InFlightTracker {
@@ -290,13 +296,24 @@ export async function createTestApp(options?: CreateTestAppOptions): Promise<Tes
       testDb = await createTestDb();
     }
 
+    const realHandle = options?.useRealHandle ? testDb.handle : undefined;
+    if (options?.useRealHandle && !realHandle) {
+      throw new Error('useRealHandle needs a testDb with a handle');
+    }
     const fakeHandle: DbHandle = {
       db: testDb.db,
       migrate: async () => {},
+      // `closeDbOnce` closes the database, also with the real handle.
       close: async () => {},
       pendingMigrations: () => Promise.resolve(0),
       bossOptions: () => {
         throw new Error('bossOptions is not available on fakeHandle');
+      },
+      bossSenderOptions: () => {
+        if (!realHandle) {
+          throw new Error('bossSenderOptions is not available on fakeHandle');
+        }
+        return realHandle.bossSenderOptions();
       },
     };
 
@@ -308,6 +325,8 @@ export async function createTestApp(options?: CreateTestAppOptions): Promise<Tes
       .useValue(env)
       .overrideProvider(DB_HANDLE)
       .useValue(fakeHandle)
+      .overrideProvider(EML_STORE)
+      .useValue(options?.emlStore ?? new MemoryEmlStore())
       .compile();
 
     app = moduleRef.createNestApplication<NestExpressApplication>(

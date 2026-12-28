@@ -35,7 +35,7 @@ describe.each(['symmetric', 'asymmetric'])('%s advisory barrier', (kind) => {
               if (failure === 'poll error') throw new Error('poll failed');
               return { rows: [{ waiting: 0 }] };
             }
-            if (pid === 22 && text.includes('pg_advisory_xact_lock')) await released.promise;
+            if (pid === 22 && text.includes('pg_advisory_xact_lock(')) await released.promise;
             if (pid === 11 && text === 'rollback') {
               rolledBack = true;
               released.resolve();

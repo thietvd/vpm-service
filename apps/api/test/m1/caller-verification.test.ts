@@ -4,6 +4,7 @@ import { ApiError } from '../../src/common/errors.js';
 import type { WriteCaller } from '../../src/common/request-context.js';
 import type { Env } from '../../src/config/env.js';
 import type { Db } from '../../src/db/client.js';
+import { ADVISORY_LOCKS } from '../../src/db/pg-utils.js';
 import { AuditService } from '../../src/modules/m1-platform/core/audit.service.js';
 import { CallerVerificationService } from '../../src/modules/m1-platform/core/caller-verification.service.js';
 import { PermissionService } from '../../src/modules/m1-platform/core/permission.service.js';
@@ -20,7 +21,11 @@ import {
 import { assignRolesToUser, assignStationsToUser, insertTestStation } from '../helpers/rbac.js';
 import { createTestDb, type TestDb } from '../helpers/test-db.js';
 import { insertTestUser } from '../helpers/test-user.js';
-import { captureTxSql, expectWriterVerificationSql } from '../helpers/writer-verification.js';
+import {
+  capturePerTxSql,
+  captureTxSql,
+  expectWriterVerificationSql,
+} from '../helpers/writer-verification.js';
 
 function captureSessionSql(tx: Db): string[] {
   const captured: string[] = [];
@@ -106,20 +111,21 @@ describe('CallerVerificationService.verifyWriterInTx', () => {
     await testDb.close();
   });
 
-  it('verifies caller without RBAC_ADMIN in strict lock order: lock_timeout -> user FOR SHARE -> session FOR UPDATE -> role ORDER BY id ASC FOR SHARE OF role -> accessSummary -> scope', async () => {
+  it('verifies caller without RBAC_ADMIN in strict lock order: lock_timeout -> user FOR SHARE -> session FOR UPDATE -> role ORDER BY id ASC FOR SHARE OF role -> accessSummary -> station tree shared -> scope', async () => {
     const user = await insertTestUser(testDb.db, { username: 'vw.custom.ok' });
     await assignRolesToUser(testDb.db, user.id, ['WRITER_VERIFY_CUSTOM']);
     await assignStationsToUser(testDb.db, user.id, [stationId]);
     const session = await sessionService.create(user.id, '127.0.0.1', 'vitest', 'WEB');
 
     let capturedSql: string[] = [];
+    const verify = (tx: Db) =>
+      verifier.verifyWriterInTx(tx, makeCaller(user.id, session.sessionId), 'customer.manage');
     const result = await verifier.runAdminTx(testDb.db, async (tx) => {
       capturedSql = captureSessionSql(tx);
-      return verifier.verifyWriterInTx(
-        tx,
-        makeCaller(user.id, session.sessionId),
-        'customer.manage',
-      );
+      return verify(tx);
+    });
+    const [trace] = await capturePerTxSql(testDb.db, async () => {
+      await verifier.runAdminTx(testDb.db, verify);
     });
 
     expect(result.callerRoles).toEqual(['WRITER_VERIFY_CUSTOM']);
@@ -131,8 +137,9 @@ describe('CallerVerificationService.verifyWriterInTx', () => {
       ledTeamIds: [],
     });
 
-    // Must NOT acquire RBAC_ADMIN advisory lock.
-    expect(capturedSql.some((q) => /pg_advisory_xact_lock/i.test(q))).toBe(false);
+    // Only the tree, and not exclusively. RBAC_ADMIN must not be taken in any mode.
+    expect(trace?.advisoryKeys).toEqual([ADVISORY_LOCKS.M1_STATION_TREE]);
+    expect(capturedSql.some((q) => /pg_(?:try_)?advisory_xact_lock\s*\(/i.test(q))).toBe(false);
 
     const lockTimeoutIdx = capturedSql.findIndex((q) => /set_config\('lock_timeout'/i.test(q));
     const userShareIdx = capturedSql.findIndex(
@@ -148,6 +155,7 @@ describe('CallerVerificationService.verifyWriterInTx', () => {
         /for\s+share\s+of\s+"role"/i.test(q),
     );
     const permReadIdx = capturedSql.findIndex((q) => /from\s+"role_permission"(?:\s|$)/i.test(q));
+    const treeLockIdx = capturedSql.findIndex((q) => /pg_advisory_xact_lock_shared\(/i.test(q));
     const scopeReadIdx = capturedSql.findIndex((q) => /from\s+"user_station"/i.test(q));
 
     expect(lockTimeoutIdx).toBeGreaterThanOrEqual(0);
@@ -155,7 +163,8 @@ describe('CallerVerificationService.verifyWriterInTx', () => {
     expect(sessionUpdateIdx).toBeGreaterThan(userShareIdx);
     expect(roleShareIdx).toBeGreaterThan(sessionUpdateIdx);
     expect(permReadIdx).toBeGreaterThan(roleShareIdx);
-    expect(scopeReadIdx).toBeGreaterThan(permReadIdx);
+    expect(treeLockIdx).toBeGreaterThan(permReadIdx);
+    expect(scopeReadIdx).toBeGreaterThan(treeLockIdx);
   });
 
   it('returns callerIsAdmin=true and allStations=true for ADMIN caller', async () => {

@@ -10,6 +10,12 @@ import type { Db } from '../../src/db/client.js';
 import * as schema from '../../src/db/schema.js';
 import { AuditService } from '../../src/modules/m1-platform/core/audit.service.js';
 import { auditLog } from '../../src/modules/m1-platform/schema.js';
+import {
+  createEmailSeeder,
+  type EmailSeeder,
+  type SeedEmailsInput,
+  type SeedEmailsResult,
+} from './seed-emails.js';
 import { createTestApp, type TestApp } from './test-app.js';
 import type { TestDb } from './test-db.js';
 import { makeWorkbookBuffer, readWorkbookRows, type ExcelCell } from './web-excel.js';
@@ -39,6 +45,7 @@ type IpcExcelResponse =
 
 type IpcRequest =
   | IpcExcelRequest
+  | ({ id: number; type: 'seedEmails' } & SeedEmailsInput)
   | {
       id: number;
       type: 'reset';
@@ -63,6 +70,7 @@ type IpcRequest =
 
 type IpcResponse =
   | IpcExcelResponse
+  | ({ id: number; type: 'seededEmails' } & SeedEmailsResult)
   | { type: 'booted' }
   | { type: 'boot_error'; message: string }
   | { id: number; type: 'ready'; username: string; tempPassword: string }
@@ -134,15 +142,21 @@ async function openSnapshotDb(baseDump: File | Blob): Promise<TestDb> {
 }
 
 let currentApp: TestApp | null = null;
+/** Belongs to `currentApp`; created by its first `seedEmails`. */
+let currentSeeder: EmailSeeder | null = null;
 let baseDump: File | Blob | null = null;
 let commandQueue: Promise<void> = Promise.resolve();
 let shuttingDown = false;
 
 async function closeCurrentApp(): Promise<void> {
   const active = currentApp;
+  const seeder = currentSeeder;
   currentApp = null;
-  if (active) {
-    await active.close();
+  currentSeeder = null;
+  try {
+    await seeder?.close();
+  } finally {
+    await active?.close();
   }
 }
 
@@ -237,6 +251,23 @@ async function handleMessage(msg: IpcRequest): Promise<void> {
         sendIpc({ id: msg.id, type: 'rows', rows: await readWorkbookRows(msg.file) });
       } catch {
         sendIpc({ id: msg.id, type: 'error', message: 'readWorkbook failed' });
+      }
+      return;
+    }
+
+    // Lỗi có thể kèm nội dung thư hay tham số SQL, nên chỉ trả câu cố định.
+    case 'seedEmails': {
+      if (!currentApp) {
+        sendIpc({ id: msg.id, type: 'error', message: 'No active TestApp instance' });
+        return;
+      }
+      try {
+        currentSeeder ??= await createEmailSeeder(currentApp);
+        const { files, equipment } = msg;
+        const seeded = await currentSeeder.seed({ files, equipment });
+        sendIpc({ id: msg.id, type: 'seededEmails', ...seeded });
+      } catch {
+        sendIpc({ id: msg.id, type: 'error', message: 'seedEmails failed' });
       }
       return;
     }

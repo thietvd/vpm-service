@@ -22,6 +22,7 @@ import { slaLevels } from '../../src/modules/m4-sla-config/schema.js';
 import { EmailIngestService } from '../../src/modules/m5-tickets/email/email-ingest.service.js';
 import { EmailProcessService } from '../../src/modules/m5-tickets/email/email-process.service.js';
 import { EmailTemplateService } from '../../src/modules/m5-tickets/email/email-template.service.js';
+import { MAX_EML_BYTES } from '../../src/modules/m5-tickets/email/mail-source.js';
 import {
   emailMessages,
   emailTemplates,
@@ -51,6 +52,7 @@ import {
   MemoryQueue,
   RECEIVED_AT,
   tmsMailOf,
+  TOO_MANY_PARTS,
   type TmsMailOptions,
 } from '../helpers/email-pipeline.js';
 import { insertTestCustomer, insertTestStation } from '../helpers/rbac.js';
@@ -759,11 +761,117 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
     expect(row.retry_count).toBe(1);
   });
 
+  it('#240: a mail with too many parts goes to a person', async () => {
+    const id = await add('m1', { body: TOO_MANY_PARTS });
+    expect(await errorCodeOf(() => processor.process(id))).toBe('EML_READ_FAILED');
+    let row = await rowOf(id);
+    expect([row.state, row.retry_count]).toEqual(['MOI', 1]);
+    await markExhausted(id);
+    row = await rowOf(id);
+    expect([row.state, row.reason]).toEqual(['HANG_DOI_TAY', 'LOI_HE_THONG']);
+    expect(row.last_error).toBe('EML_READ_FAILED');
+  });
+
+  it('a file over the size limit is a file that cannot be read', async () => {
+    const id = await add('m1');
+    const file = store.stored.get((await rowOf(id)).eml_path!)!;
+    // Only says that it is large.
+    Object.defineProperty(file, 'byteLength', { value: MAX_EML_BYTES + 1 });
+    expect(await errorCodeOf(() => processor.process(id))).toBe('EML_READ_FAILED');
+    const row = await rowOf(id);
+    expect([row.state, row.retry_count, row.last_error]).toEqual(['MOI', 1, 'EML_READ_FAILED']);
+  });
+
+  /** The same mail with a file attached. */
+  const withAttachment = (raw: Buffer): Buffer => {
+    const type = 'Content-Type: text/html; charset=utf-8\r\n\r\n';
+    const [headers, html] = raw.toString('utf8').split(type);
+    const parts = [
+      `${type}${html}`,
+      'Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=a.pdf\r\n\r\nfile',
+    ];
+    return Buffer.from(
+      `${headers}Content-Type: multipart/mixed; boundary=b\r\n\r\n` +
+        `${parts.map((part) => `--b\r\n${part}\r\n`).join('')}--b--\r\n`,
+    );
+  };
+
+  it.each([
+    ['analysed', {}, 'DA_PHAN_TICH', false],
+    ['analysed, with a file', {}, 'DA_PHAN_TICH', true],
+    ['skipped by the filter', { subject: 'Re: KPSC' }, 'BO_QUA', false],
+    ['skipped by the filter, with a file', { subject: 'Re: KPSC' }, 'BO_QUA', true],
+  ])(
+    'a mail that could not be read at first gets has_attachment: %s',
+    async (_name, opts, state, hasFile) => {
+      await addDevice();
+      const id = await add('m1', { body: TOO_MANY_PARTS });
+      const { eml_path: key, has_attachment: before } = await rowOf(id);
+      expect(before).toBe(null);
+      // The same file, now readable.
+      const raw = await tmsMailOf('gm-m1', opts).fetchRaw();
+      store.stored.set(key!, hasFile ? withAttachment(raw) : raw);
+      await processMail(id);
+      const row = await rowOf(id);
+      expect([row.state, row.has_attachment]).toEqual([state, hasFile]);
+    },
+  );
+
   it('T08-14: markExhausted keeps a mail that has a result', async () => {
     await addDevice();
     const id = await addAndProcess('m1');
     expect((await rowOf(id)).state).toBe('DA_PHAN_TICH');
     await expectNoEffect(() => markExhausted(id));
+  });
+
+  describe('#228 T01-07: first_processed_at', () => {
+    const FIRST = new Date('2026-12-09T04:00:00Z');
+    const LATER = new Date('2026-12-09T05:00:00Z');
+    const timesOf = async (id: number) => {
+      const row = await rowOf(id);
+      return [row.first_processed_at, row.processed_at];
+    };
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'], now: FIRST });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('keeps the first time when the mail is processed again', async () => {
+      const id = await add('m1');
+      expect(await timesOf(id)).toEqual([null, null]);
+      await processMail(id);
+      expect(await timesOf(id)).toEqual([FIRST, FIRST]);
+      vi.setSystemTime(LATER);
+      await processMail(id);
+      expect(await timesOf(id)).toEqual([FIRST, LATER]);
+    });
+
+    it('is set when the queue gives up, and kept when the mail is processed later', async () => {
+      const id = await add('m1');
+      await markExhausted(id);
+      expect(await timesOf(id)).toEqual([FIRST, FIRST]);
+      vi.setSystemTime(LATER);
+      await processMail(id);
+      expect(await timesOf(id)).toEqual([FIRST, LATER]);
+    });
+
+    it('is kept when the queue gives up on a mail that had a result', async () => {
+      const id = await add('m1');
+      await awaitSensitiveDb(
+        'set the first time of a mail',
+        testDb.db
+          .update(emailMessages)
+          .set({ first_processed_at: FIRST })
+          .where(eq(emailMessages.id, id)),
+      );
+      vi.setSystemTime(LATER);
+      await markExhausted(id);
+      expect(await timesOf(id)).toEqual([FIRST, LATER]);
+    });
   });
 
   describe('T08-15: errors and logs hold only codes and ids', () => {
@@ -1074,10 +1182,18 @@ describe('EmailProcessService', { timeout: 60_000 }, () => {
 
   describe('mails that must not be processed', () => {
     const refuse = (id: number) =>
-      testDb.db
-        .update(emailMessages)
-        .set({ state: 'BO_QUA', reason: 'TU_CHOI_THU_CONG' })
-        .where(eq(emailMessages.id, id));
+      awaitSensitiveDb(
+        'refuse a mail',
+        testDb.db
+          .update(emailMessages)
+          .set({
+            state: 'BO_QUA',
+            reason: 'TU_CHOI_THU_CONG',
+            ignored_at: new Date(),
+            ignored_note: 'Test note',
+          })
+          .where(eq(emailMessages.id, id)),
+      );
 
     it('T08-21: refused by a person: no job, no change', async () => {
       const id = await add('m1');

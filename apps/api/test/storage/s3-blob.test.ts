@@ -239,6 +239,35 @@ describe('S3BlobStore', () => {
     expectSafe(seen.length === 1 && seen[0]!.method === 'GET', 'T03-12: phải đúng một yêu cầu GET');
   }, 15_000);
 
+  it('quá maxBytes thì get ném lỗi ngay khi có header, không đọc thân và đóng kết nối', async () => {
+    const { endpoint, seen } = await startTrickleServer();
+    const sockets = watchClientSockets();
+    const blobs = new S3BlobStore(configFor(endpoint), { maxAttempts: 1 });
+
+    const outcome = await outcomeWithinLimit(blobs.get(KEY, { maxBytes: 99_999 }));
+
+    expectSafe(outcome === 'store-error', 'phải ném EmlStoreError mà không chờ thân');
+    expectSafe(seen.length === 1, 'phải đúng một yêu cầu');
+    expectSafe(sockets.length === 1 && sockets[0]!.destroyed, 'phải đóng kết nối');
+  }, 15_000);
+
+  it('đúng maxBytes thì đọc được; không biết cỡ thì từ chối khi có maxBytes', async () => {
+    const body = Buffer.from('0123456789');
+    let hasLength = true;
+    const { endpoint } = await startServer((_req, res) => {
+      res.writeHead(200, hasLength ? { 'content-length': String(body.length) } : {});
+      res.write(body);
+      res.end();
+    });
+    const blobs = new S3BlobStore(configFor(endpoint), { maxAttempts: 1 });
+
+    expectSafe((await blobs.get(KEY, { maxBytes: 10 })).equals(body), 'đúng cỡ thì phải đọc được');
+    await expectCleanStoreError(blobs.get(KEY, { maxBytes: 9 }), 'get', forbiddenFor(endpoint));
+    hasLength = false;
+    expectSafe((await blobs.get(KEY)).equals(body), 'không truyền maxBytes thì như cũ');
+    await expectCleanStoreError(blobs.get(KEY, { maxBytes: 10 }), 'get', forbiddenFor(endpoint));
+  });
+
   const totalOnly = {
     totalTimeoutMs: 1_000,
     requestTimeoutMs: LONG_MS,

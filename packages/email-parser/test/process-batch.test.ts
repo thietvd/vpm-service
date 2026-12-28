@@ -5,10 +5,10 @@ import {
   TPBANK_TMS_TEMPLATE,
   cellLines,
   checkRepeat,
-  documentLines,
   extractTables,
   filterSource,
   incidentMailOf,
+  introLines,
   matchesReviewRules,
   normalizePhone,
   ownQueueReason,
@@ -480,7 +480,7 @@ describe('processBatch lifecycle, ordering, queueReason, and repeat 24h', () => 
     expect(typeof filterSource).toBe('function');
     expect(typeof extractTables).toBe('function');
     expect(typeof cellLines).toBe('function');
-    expect(typeof documentLines).toBe('function');
+    expect(typeof introLines).toBe('function');
     expect(typeof parseTableFields).toBe('function');
     expect(typeof parseTower).toBe('function');
     expect(typeof parseIntro).toBe('function');

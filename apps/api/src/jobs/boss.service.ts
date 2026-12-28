@@ -1,9 +1,9 @@
 import { Inject, Injectable, type BeforeApplicationShutdown } from '@nestjs/common';
-import { sql } from 'drizzle-orm';
-import { PgBoss, fromDrizzle, type DrizzleTransactionLike } from 'pg-boss';
+import { PgBoss } from 'pg-boss';
 import { AppLogger } from '../common/mask-pii.js';
 import { sqlStateOf, type Db, type DbHandle } from '../db/client.js';
 import { DB_HANDLE } from '../db/db.module.js';
+import { hasWaitingEmailJob, sendEmailJob } from './email-job.js';
 import { QUEUES, type JobQueue, type QueueName } from './job-queue.js';
 
 export const EMAIL_PROCESS_QUEUE_OPTIONS = {
@@ -166,11 +166,19 @@ export class BossService implements JobQueue, BeforeApplicationShutdown {
 
   async enqueueEmail(tx: Db, emailId: number): Promise<void> {
     const boss = this.requireRunningBoss();
-    await boss.send(
-      QUEUES.EMAIL_PROCESS,
-      { email_id: emailId },
-      { db: fromDrizzle(tx as unknown as DrizzleTransactionLike, sql) },
-    );
+    const jobId = await sendEmailJob(boss, tx, emailId);
+    // pg-boss reports an insert that wrote nothing only by this null. Without a job, the mail would
+    // be stored and never processed.
+    if (jobId === null) {
+      this.logger.warn('Job not sent (code=JOB_NOT_CREATED)');
+      throw new Error('JOB_NOT_CREATED');
+    }
+  }
+
+  async enqueueEmailOnce(tx: Db, emailId: number): Promise<void> {
+    if (!(await hasWaitingEmailJob(this.requireRunningBoss(), tx, emailId))) {
+      await this.enqueueEmail(tx, emailId);
+    }
   }
 
   async work(

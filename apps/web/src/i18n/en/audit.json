@@ -26,6 +26,8 @@
     "contact": "Contact",
     "customer": "Customer",
     "customer_config": "Customer config",
+    "email_message": "Alert email",
+    "email_template": "Email template",
     "equipment": "Equipment",
     "equipment_contact": "Equipment contact",
     "equipment_export": "Equipment export",

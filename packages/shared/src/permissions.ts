@@ -15,6 +15,8 @@ export const PERMISSIONS = [
   'equipment.manage',
   'equipment.view_sensitive',
   'sla.manage',
+  'email.handle',
+  'email_template.manage',
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];

@@ -31,6 +31,71 @@ function extractSqlText(query: unknown): string {
   return '';
 }
 
+/** The keys of `pg_advisory_xact_lock` that `run` asks for, in order. */
+export async function captureAdvisoryLocks(run: () => PromiseLike<unknown>): Promise<number[][]> {
+  const keys: number[][] = [];
+  // eslint-disable-next-line @typescript-eslint/unbound-method
+  const originalExecute = PgDatabase.prototype.execute;
+  const spy = vi.spyOn(PgDatabase.prototype, 'execute').mockImplementation(function (
+    this: PgDatabase<never>,
+    query: unknown,
+  ) {
+    if (extractSqlText(query).includes('pg_advisory_xact_lock(')) {
+      const { queryChunks } = query as { queryChunks: unknown[] };
+      keys.push(queryChunks.filter((chunk) => typeof chunk === 'number'));
+    }
+    return originalExecute.call(this, query as never);
+  });
+  try {
+    await run();
+  } finally {
+    spy.mockRestore();
+  }
+  return keys;
+}
+
+/**
+ * Starts `run`, which must not wait for the request itself, and returns once the request has asked for
+ * `pg_try_advisory_xact_lock` of `lockKey` a second time in one transaction: it was refused the first
+ * time. Such a request never shows up as a waiter in `pg_locks`. `done`: it ended without that.
+ */
+export async function waitForRefusedTryLock(
+  lockKey: readonly [number, number],
+  run: () => void,
+  isDone: () => boolean,
+): Promise<'refused' | 'done'> {
+  const asked = new Map<unknown, number>();
+  // eslint-disable-next-line @typescript-eslint/unbound-method
+  const originalExecute = PgDatabase.prototype.execute;
+  const spy = vi.spyOn(PgDatabase.prototype, 'execute').mockImplementation(function (
+    this: PgDatabase<never>,
+    query: unknown,
+  ) {
+    if (extractSqlText(query).includes('pg_try_advisory_xact_lock(')) {
+      const key = (query as { queryChunks: unknown[] }).queryChunks.filter(
+        (chunk) => typeof chunk === 'number',
+      );
+      if (key.join() === lockKey.join()) {
+        asked.set(this, (asked.get(this) ?? 0) + 1);
+      }
+    }
+    return originalExecute.call(this, query as never);
+  });
+  try {
+    run();
+    return await vi.waitFor(
+      () => {
+        if (isDone()) return 'done';
+        if ([...asked.values()].some((count) => count >= 2)) return 'refused';
+        throw new Error('The try lock was not asked twice');
+      },
+      { timeout: 4_000, interval: 10 },
+    );
+  } finally {
+    spy.mockRestore();
+  }
+}
+
 // Drizzle executes PgRaw lazily. Read the PID on this transaction's connection immediately
 // before sending its lock query. Either contender can acquire the symmetric lock first.
 function trackLockPid<T>(
@@ -126,7 +191,7 @@ export async function raceWithAdvisoryLockBarrier<T>(
     query: unknown,
   ) {
     const sqlText = extractSqlText(query).toLowerCase();
-    const isAdvisoryLock = sqlText.includes('pg_advisory_xact_lock');
+    const isAdvisoryLock = sqlText.includes('pg_advisory_xact_lock(');
     const isCheck = sqlText.includes(opts.checkSqlMarker.toLowerCase());
 
     if (isAdvisoryLock) {
@@ -255,7 +320,7 @@ export async function raceBlockerThenWaiterOnAdvisoryLock<TBlocker, TWaiter>(
     query: unknown,
   ) {
     const sqlText = extractSqlText(query).toLowerCase();
-    const isAdvisoryLock = sqlText.includes('pg_advisory_xact_lock');
+    const isAdvisoryLock = sqlText.includes('pg_advisory_xact_lock(');
 
     const raw = originalExecute.call(this, query as never);
     if (!isAdvisoryLock) {

@@ -249,6 +249,8 @@ const CU02_WITHOUT_CONFIG: Override = {
 const ADMIN_VIEW: RoleView = {
   menu: {
     vi: [
+      'Hộp thư',
+      'Hàng đợi thư',
       'Khách hàng',
       'Thiết bị',
       'Nhập thiết bị',
@@ -259,10 +261,14 @@ const ADMIN_VIEW: RoleView = {
       'Cấu hình hệ thống',
       'Mức SLA',
       'Lịch làm việc',
+      'Mẫu email',
+      'Giám sát thư',
       'Nhật ký thao tác',
       'Tài khoản',
     ],
     en: [
+      'Mailbox',
+      'Mail queue',
       'Customers',
       'Equipment',
       'Import equipment',
@@ -273,6 +279,8 @@ const ADMIN_VIEW: RoleView = {
       'System settings',
       'SLA levels',
       'Work calendars',
+      'Email templates',
+      'Mail monitoring',
       'Audit log',
       'Account',
     ],
@@ -282,8 +290,24 @@ const ADMIN_VIEW: RoleView = {
 
 const COORD_VIEW: RoleView = {
   menu: {
-    vi: ['Khách hàng', 'Thiết bị', 'Nhóm KTV', 'Nhật ký thao tác', 'Tài khoản'],
-    en: ['Customers', 'Equipment', 'Technician teams', 'Audit log', 'Account'],
+    vi: [
+      'Hộp thư',
+      'Hàng đợi thư',
+      'Khách hàng',
+      'Thiết bị',
+      'Nhóm KTV',
+      'Nhật ký thao tác',
+      'Tài khoản',
+    ],
+    en: [
+      'Mailbox',
+      'Mail queue',
+      'Customers',
+      'Equipment',
+      'Technician teams',
+      'Audit log',
+      'Account',
+    ],
   },
   open: {
     'AUTH-02': {},

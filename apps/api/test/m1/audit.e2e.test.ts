@@ -1,4 +1,4 @@
-import type { AuditLogDto, Page } from '@vpm/shared';
+import type { AuditLogDto, Page, Permission } from '@vpm/shared';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -455,7 +455,7 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
     expect(rangeBody.items.map((r) => r.field)).toEqual(['model', 'cost_price']);
   });
 
-  it('T01-12: masks email_template values for callers without customer.manage, keeping null', async () => {
+  it('T01-12: masks email_template values for callers without email_template.manage, keeping null', async () => {
     const server = testApp.app.getHttpServer();
     const oldValue = JSON.stringify({ sender: [testSender('old')] });
     const newValue = JSON.stringify({ sender: [testSender('new')] });
@@ -512,6 +512,32 @@ describe('M1 Audit Log API (e2e)', { timeout: 25_000 }, () => {
         [null, '***'],
       ]),
       'COORD must see masked email_template values',
+    );
+
+    // #228 T01-09: only `email_template.manage` decides, not `customer.manage`.
+    const viewerWith = async (code: string, permission: Permission) => {
+      await createCustomRole(testApp.db, { code, permissions: ['audit.view', permission] });
+      return createAndLoginUser(testApp.db, server, {
+        username: `audit.${code.toLowerCase()}`,
+        roleCodes: [code],
+        stationIds: [hnStationId],
+      });
+    };
+    const templateAuditor = await viewerWith('EMAIL_TEMPLATE_AUDITOR', 'email_template.manage');
+    expectSafe(
+      sameValues(await valuesSeenBy(templateAuditor), [
+        [oldValue, newValue],
+        [null, oldValue],
+      ]),
+      'T01-09: email_template.manage alone must show email_template values',
+    );
+    const customerAuditor = await viewerWith('CUSTOMER_AUDITOR', 'customer.manage');
+    expectSafe(
+      sameValues(await valuesSeenBy(customerAuditor), [
+        ['***', '***'],
+        [null, '***'],
+      ]),
+      'T01-09: customer.manage alone must not show email_template values',
     );
   });
 
