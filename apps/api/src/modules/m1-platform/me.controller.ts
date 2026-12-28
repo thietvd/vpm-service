@@ -14,6 +14,7 @@ import { actorFrom } from '../../common/request-context.js';
 import { ZodValidationPipe } from '../../common/zod.pipe.js';
 import { AuthService } from './auth.service.js';
 import { AllowWhenPasswordChangeRequired, type AuthenticatedRequest } from './core/auth.guard.js';
+import { AllowAnyUser } from './core/require-permission.js';
 import { PreferencesService } from './preferences.service.js';
 
 @Controller('me')
@@ -23,6 +24,7 @@ export class MeController {
     private readonly preferencesService: PreferencesService,
   ) {}
 
+  @AllowAnyUser()
   @AllowWhenPasswordChangeRequired()
   @Get()
   async getMe(@Req() req: AuthenticatedRequest): Promise<MeDto> {
@@ -32,6 +34,7 @@ export class MeController {
     return this.authService.getMe(req.user.id, req.authSession.csrfToken);
   }
 
+  @AllowAnyUser()
   @Put()
   async updateMe(
     @Body(new ZodValidationPipe(updateMeSchema)) body: UpdateMeInput,
@@ -43,6 +46,7 @@ export class MeController {
     return this.authService.updateMe(req.user.id, req.authSession.csrfToken, body, actorFrom(req));
   }
 
+  @AllowAnyUser()
   @Get('preferences')
   async getPreference(
     @Query(new ZodValidationPipe(preferenceQuerySchema)) query: PreferenceQuery,
@@ -54,6 +58,7 @@ export class MeController {
     return this.preferencesService.get(req.user.id, query.screen_code);
   }
 
+  @AllowAnyUser()
   @Put('preferences')
   async upsertPreference(
     @Body(new ZodValidationPipe(upsertPreferenceSchema)) body: UpsertPreferenceInput,

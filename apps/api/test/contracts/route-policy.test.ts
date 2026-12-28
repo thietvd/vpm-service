@@ -1,13 +1,23 @@
-import { RequestMethod, type ExecutionContext } from '@nestjs/common';
+import { Controller, Get, Post, RequestMethod, type ExecutionContext } from '@nestjs/common';
 import { METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants.js';
 import { MetadataScanner, ModulesContainer } from '@nestjs/core';
 import { PERMISSIONS, ROLE_CODES, type Permission } from '@vpm/shared';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { IS_PUBLIC_KEY } from '../../src/modules/m1-platform/core/auth.guard.js';
+import { IS_PUBLIC_KEY, Public } from '../../src/modules/m1-platform/core/auth.guard.js';
 import { PermissionGuard } from '../../src/modules/m1-platform/core/permission.guard.js';
 import { PermissionService } from '../../src/modules/m1-platform/core/permission.service.js';
-import { REQUIRED_PERMISSIONS_KEY } from '../../src/modules/m1-platform/core/require-permission.js';
+import {
+  ALLOW_ANY_USER_KEY,
+  AllowAnyUser,
+  declaredAccess,
+  REQUIRED_PERMISSIONS_KEY,
+  RequirePermission,
+} from '../../src/modules/m1-platform/core/require-permission.js';
+import {
+  REQUIRE_WEB_SESSION_KEY,
+  RequireWebSession,
+} from '../../src/modules/m1-platform/core/web-session.guard.js';
 import { rolePermissions } from '../../src/modules/m1-platform/schema.js';
 import { assignRolesToUser, createAndLoginUser, type LoggedInTestUser } from '../helpers/rbac.js';
 import { createTestApp, type TestApp } from '../helpers/test-app.js';
@@ -18,16 +28,38 @@ import { DEFAULT_PERMISSIONS, ROUTE_POLICY, type RoutePolicy } from './route-pol
 const PREFIX = '/api/v1';
 type Metatype = abstract new (...args: never[]) => object;
 
-/** `PUBLIC`, `LOGIN`, or the permissions in order, joined by `|`. */
+const permissionText = (anyOf: readonly Permission[]) => [...anyOf].sort().join('|');
+const WEB_ONLY = ', web only';
+
+/** `PUBLIC`, `LOGIN`, or the permissions in order, joined by `|`, then `, web only` if it is so. */
 const accessOf = (policy: RoutePolicy) =>
-  policy.kind === 'PERMISSION' ? [...policy.anyOf].sort().join('|') : policy.kind;
+  policy.kind === 'PERMISSION'
+    ? permissionText(policy.anyOf) + (policy.webOnly ? WEB_ONLY : '')
+    : policy.kind;
+
+/**
+ * The same words for what the code declares, and two that no policy has: `NONE`, and `@Public` on
+ * either level next to a declaration that the guard then ignores.
+ */
+function accessDeclared(handler: object, controller: object): string {
+  const has = (key: string) =>
+    [handler, controller].some((target) => Reflect.hasMetadata(key, target));
+  const declared = declaredAccess(handler, controller);
+  let access = typeof declared === 'string' ? declared : permissionText(declared);
+  if (has(IS_PUBLIC_KEY)) {
+    access =
+      has(REQUIRED_PERMISSIONS_KEY) || has(ALLOW_ANY_USER_KEY)
+        ? 'PUBLIC with another declaration'
+        : 'PUBLIC';
+  }
+  return access + (has(REQUIRE_WEB_SESSION_KEY) ? WEB_ONLY : '');
+}
 
 interface DeclaredRoute {
   access: string;
   handler: unknown;
 }
 
-/** Reads what the guards read, with their rule: the handler first, then the class. */
 function declaredRoutes(controllers: readonly Metatype[]): Map<string, DeclaredRoute> {
   const found = new Map<string, DeclaredRoute>();
   const scanner = new MetadataScanner();
@@ -38,12 +70,8 @@ function declaredRoutes(controllers: readonly Metatype[]): Map<string, DeclaredR
     for (const name of scanner.getAllMethodNames(proto)) {
       const handler = proto[name];
       if (typeof handler !== 'function' || !Reflect.hasMetadata(METHOD_METADATA, handler)) continue;
-      const read = <T>(key: string) =>
-        (Reflect.getMetadata(key, handler) ?? Reflect.getMetadata(key, controller)) as
-          T | undefined;
       const method = RequestMethod[Reflect.getMetadata(METHOD_METADATA, handler) as number];
-      const codes = [...(read<string[]>(REQUIRED_PERMISSIONS_KEY) ?? [])].sort();
-      const access = read<boolean>(IS_PUBLIC_KEY) === true ? 'PUBLIC' : codes.join('|') || 'LOGIN';
+      const access = accessDeclared(handler, controller);
       for (const base of partsOf(controller)) {
         for (const own of partsOf(handler)) {
           const path = `${base}/${own}`.split('/').filter((part) => part !== '');
@@ -72,6 +100,69 @@ function findProblems(
     if (!declared.has(route)) problems.push(`${route}: no such route`);
   }
   return problems.sort();
+}
+
+@Controller('open')
+class NothingOnClass {
+  @Get('nothing')
+  nothing() {}
+
+  @RequirePermission()
+  @Get('empty')
+  empty() {}
+
+  @AllowAnyUser()
+  @Get('any-user')
+  anyUser() {}
+
+  @RequirePermission('team.view', 'audit.view')
+  @Get('permission')
+  permission() {}
+
+  @RequirePermission('audit.view')
+  @RequireWebSession()
+  @Post('web')
+  web() {}
+
+  @Public()
+  @Get('public')
+  public() {}
+
+  @Public()
+  @AllowAnyUser()
+  @Get('public-any-user')
+  publicAnyUser() {}
+}
+
+@RequirePermission('audit.view')
+@RequireWebSession()
+@Controller('closed')
+class PermissionOnClass {
+  @Get('nothing')
+  nothing() {}
+
+  @AllowAnyUser()
+  @Get('any-user')
+  anyUser() {}
+
+  @Public()
+  @Get('public')
+  public() {}
+}
+
+@Public()
+@Controller('public')
+class PublicOnClass {
+  @Get('nothing')
+  nothing() {}
+
+  @AllowAnyUser()
+  @Get('any-user')
+  anyUser() {}
+
+  @RequirePermission()
+  @Get('empty')
+  empty() {}
 }
 
 describe('route policy', () => {
@@ -142,7 +233,7 @@ describe('route policy', () => {
   async function call(
     route: string,
     as: LoggedInTestUser | null,
-    expected: 'NO_SESSION' | 'REFUSED' | 'PASSED',
+    expected: 'NO_SESSION' | 'REFUSED' | 'PASSED' | 'WEB_ONLY',
   ): Promise<string | null> {
     const [method, path] = route.split(' ') as [string, string];
     const url = origin + PREFIX + path.replace(':group', 'GENDER').replace(/:\w+/g, '2147483647');
@@ -160,8 +251,11 @@ describe('route policy', () => {
       return seen?.passed && ![401, 403].includes(res.status) && res.status < 500
         ? null
         : `${route}: ${res.status}, the guard ${seen?.passed ? 'let it in' : 'refused'}`;
-    const { code } = JSON.parse(text || '{}') as { code?: string };
-    return seen?.passed === false && res.status === 403 && code === 'FORBIDDEN'
+    // Another status may come with a file.
+    const { code } = JSON.parse(res.status === 403 ? text : '{}') as { code?: string };
+    // The kind of session is checked after the permission.
+    const refusal = expected === 'WEB_ONLY' ? 'WEB_SESSION_REQUIRED' : 'FORBIDDEN';
+    return seen?.passed === (expected === 'WEB_ONLY') && res.status === 403 && code === refusal
       ? null
       : `${route}: ${res.status}, the guard ${seen?.passed ? 'let it in' : 'refused'}`;
   }
@@ -206,6 +300,48 @@ describe('route policy', () => {
       'GET /gone: no such route',
       'GET /new: not in ROUTE_POLICY',
     ]);
+    expect(
+      findProblems(
+        new Map([
+          ['GET /me', { access: 'NONE' }],
+          ['GET /health', { access: 'PUBLIC with another declaration' }],
+          ['POST /stations', { access: 'station.manage' }],
+        ]),
+        {
+          'GET /me': { kind: 'LOGIN', reason: 'own profile' },
+          'GET /health': { kind: 'PUBLIC' },
+          'POST /stations': {
+            kind: 'PERMISSION',
+            anyOf: ['station.manage'],
+            roles: ['ADMIN'],
+            webOnly: true,
+          },
+        },
+      ),
+    ).toEqual([
+      'GET /health: PUBLIC with another declaration, expected PUBLIC',
+      'GET /me: NONE, expected LOGIN',
+      'POST /stations: station.manage, expected station.manage, web only',
+    ]);
+  });
+
+  it('tells apart a route for any user, one that declares nothing, and a wrong @Public', () => {
+    const routes = declaredRoutes([NothingOnClass, PermissionOnClass, PublicOnClass]);
+    expect(Object.fromEntries([...routes].map(([route, { access }]) => [route, access]))).toEqual({
+      'GET /open/nothing': 'NONE',
+      'GET /open/empty': 'NONE',
+      'GET /open/any-user': 'LOGIN',
+      'GET /open/permission': 'audit.view|team.view',
+      'POST /open/web': 'audit.view, web only',
+      'GET /open/public': 'PUBLIC',
+      'GET /open/public-any-user': 'PUBLIC with another declaration',
+      'GET /closed/nothing': 'audit.view, web only',
+      'GET /closed/any-user': 'LOGIN, web only',
+      'GET /closed/public': 'PUBLIC with another declaration, web only',
+      'GET /public/nothing': 'PUBLIC',
+      'GET /public/any-user': 'PUBLIC with another declaration',
+      'GET /public/empty': 'PUBLIC with another declaration',
+    });
   });
 
   it('the default roles have exactly their permissions, and with them their routes', async () => {
@@ -254,6 +390,22 @@ describe('route policy', () => {
       }
     }
     expect(wrong.filter(Boolean)).toEqual([]);
+  }, 60_000);
+
+  it('WEB_SESSION_REQUIRED for a session of the app on the web-only routes, and on no other', async () => {
+    await grant(PERMISSIONS);
+    const appUser = await createAndLoginUser(testApp.db, testApp.app.getHttpServer(), {
+      username: 'policy.app',
+      roleCodes: [roleCode],
+      clientType: 'APP',
+    });
+    const refused: string[] = [];
+    for (const [route] of byKind('PERMISSION')) {
+      if ((await call(route, appUser, 'WEB_ONLY')) === null) refused.push(route);
+    }
+    const webOnly = byKind('PERMISSION').filter(([, policy]) => policy.webOnly);
+    expect(refused).toEqual(webOnly.map(([route]) => route));
+    expect(refused).toHaveLength(8);
   }, 60_000);
 
   it('a user without any permission may use the routes that need only a session', async () => {

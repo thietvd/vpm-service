@@ -10,12 +10,13 @@ import { callerFrom } from '../../common/request-context.js';
 import { ZodValidationPipe } from '../../common/zod.pipe.js';
 import type { AuthenticatedRequest } from './core/auth.guard.js';
 import { CatalogService } from './core/catalog.service.js';
-import { RequirePermission } from './core/require-permission.js';
+import { AllowAnyUser, RequirePermission } from './core/require-permission.js';
 
 @Controller('catalog')
 export class CatalogController {
   constructor(private readonly catalogService: CatalogService) {}
 
+  @AllowAnyUser()
   @Get(':group')
   async list(
     @Param('group') group: string,

@@ -2,21 +2,26 @@ import { PERMISSIONS, type Permission, type RoleCode } from '@vpm/shared';
 
 type DefaultRole = Exclude<RoleCode, 'CUSTOMER_SIGNER'>;
 
+interface PermissionPolicy {
+  kind: 'PERMISSION';
+  anyOf: readonly Permission[];
+  roles: readonly DefaultRole[];
+  webOnly?: true;
+}
+
 /**
  * `PUBLIC`: no session. `LOGIN`: any signed-in user, with the reason. Otherwise one of `anyOf` is
- * needed, and `roles` are the default roles that have it.
+ * needed, and `roles` are the default roles that have it. `webOnly`: a session of the app gets
+ * `WEB_SESSION_REQUIRED` (specification 3.3: the writes of users, roles, stations and settings).
  */
-export type RoutePolicy =
-  | { kind: 'PUBLIC' }
-  | { kind: 'LOGIN'; reason: string }
-  | { kind: 'PERMISSION'; anyOf: readonly Permission[]; roles: readonly DefaultRole[] };
+export type RoutePolicy = { kind: 'PUBLIC' } | { kind: 'LOGIN'; reason: string } | PermissionPolicy;
 
 const open: RoutePolicy = { kind: 'PUBLIC' };
 const login = (reason: string): RoutePolicy => ({ kind: 'LOGIN', reason });
 const need = (
   anyOf: Permission | readonly Permission[],
   ...roles: readonly DefaultRole[]
-): RoutePolicy => ({
+): PermissionPolicy => ({
   kind: 'PERMISSION',
   anyOf: typeof anyOf === 'string' ? [anyOf] : anyOf,
   roles,
@@ -59,21 +64,21 @@ export const ROUTE_POLICY: Readonly<Record<string, RoutePolicy>> = {
 
   'GET /users': need('user.manage', 'ADMIN'),
   'GET /users/:id': need('user.manage', 'ADMIN'),
-  'POST /users': need('user.manage', 'ADMIN'),
-  'PUT /users/:id': need('user.manage', 'ADMIN'),
-  'POST /users/:id/reset-password': need('user.manage', 'ADMIN'),
+  'POST /users': { ...need('user.manage', 'ADMIN'), webOnly: true },
+  'PUT /users/:id': { ...need('user.manage', 'ADMIN'), webOnly: true },
+  'POST /users/:id/reset-password': { ...need('user.manage', 'ADMIN'), webOnly: true },
   'GET /roles': need('role.manage', 'ADMIN'),
-  'POST /roles': need('role.manage', 'ADMIN'),
-  'PUT /roles/:id': need('role.manage', 'ADMIN'),
-  'POST /stations': need('station.manage', 'ADMIN'),
-  'PUT /stations/:id': need('station.manage', 'ADMIN'),
+  'POST /roles': { ...need('role.manage', 'ADMIN'), webOnly: true },
+  'PUT /roles/:id': { ...need('role.manage', 'ADMIN'), webOnly: true },
+  'POST /stations': { ...need('station.manage', 'ADMIN'), webOnly: true },
+  'PUT /stations/:id': { ...need('station.manage', 'ADMIN'), webOnly: true },
   'GET /teams': need(['team.view', 'team.manage'], 'ADMIN', 'COORD', 'TEAM_LEAD'),
   'GET /teams/candidates': need('team.manage', 'ADMIN', 'COORD'),
   'POST /teams': need('team.manage', 'ADMIN', 'COORD'),
   'PUT /teams/:id': need('team.manage', 'ADMIN', 'COORD'),
   'PUT /catalog/:group': need('catalog.manage', 'ADMIN'),
   'GET /settings': need('settings.manage', 'ADMIN'),
-  'PUT /settings': need('settings.manage', 'ADMIN'),
+  'PUT /settings': { ...need('settings.manage', 'ADMIN'), webOnly: true },
   'GET /audit': need('audit.view', 'ADMIN', 'COORD'),
 
   'GET /customers': need('customer.view', 'ADMIN', 'COORD'),
