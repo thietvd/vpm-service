@@ -2,17 +2,20 @@ import { MantineProvider } from '@mantine/core';
 import { QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { ApiRequestError, login } from '@vpm/api-client';
-import type { MeDto } from '@vpm/shared';
+import type { EmailActionResultDto, MeDto } from '@vpm/shared';
 import { http as mswHttp, HttpResponse } from 'msw';
 import { StrictMode, useEffect, useState } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IconUsers } from '@tabler/icons-react';
+import { createDeferred } from '../../test/helpers/deferred';
+import { makeEmail } from '../../test/helpers/mailbox';
 import { http } from '../api/http';
 import i18n from '../i18n';
 import { DEMO_PASSWORD } from '../mock/db/accounts';
 import { server } from '../mock/node';
 import { markMailOutdated, useMailMarks } from '../queries/mail-marks';
+import { mailboxKeys, useEmailActions } from '../queries/mailbox';
 import { queryClient } from '../queries/query-client';
 import { buildAppRoutes, ensureDemoRoutesLoaded } from '../router';
 import type { ManagementRoute } from '../routes/management';
@@ -960,6 +963,62 @@ describe('SessionProvider Task 5: scopeSeq, refreshSession, onForbidden, and loc
     markMailOutdated(1, 0, 301);
     cleanup();
     expect(isMarked()).toBe(false);
+  });
+
+  describe('#250: a mail command still waits when the provider unmounts', () => {
+    const refuse = (status: number, code: string) => (): EmailActionResultDto => {
+      throw new ApiRequestError(status, code, 'Refused');
+    };
+
+    it.each<[string, () => EmailActionResultDto]>([
+      ['404', refuse(404, 'NOT_FOUND')],
+      ['422', refuse(422, 'EMAIL_STATE_NOT_ALLOWED')],
+      ['503', refuse(503, 'EMAIL_PROCESS_FAILED')],
+      ['a mail', () => ({ email: makeEmail() })],
+      ['no mail', () => ({ email: null })],
+    ])('%s comes later: no mark and no change of the cache', async (_name, answer) => {
+      const me = makeBaseMe({ permissions: ['email.handle'] });
+      server.use(mswHttp.get('*/api/v1/me', () => HttpResponse.json(me)));
+      const { result } = renderHook(
+        () => ({ session: useSession(), actions: useEmailActions(301) }),
+        {
+          wrapper: ({ children }) => (
+            <MantineProvider theme={vpmTheme}>
+              <QueryClientProvider client={queryClient}>
+                <SessionProvider>{children}</SessionProvider>
+              </QueryClientProvider>
+            </MantineProvider>
+          ),
+        },
+      );
+      await waitFor(() => expect(result.current.session.status).toBe('authenticated'));
+      const expectedScope = result.current.session.getScopeGeneration();
+
+      const pending = createDeferred<void>();
+      const request = vi.spyOn(http, 'request').mockImplementationOnce(async () => {
+        await pending.promise;
+        return answer();
+      });
+      const command = result.current.actions.reprocess({ expectedScope });
+      await waitFor(() => expect(request.mock.calls.length).toBe(1));
+
+      cleanup();
+      const cacheKey = mailboxKeys.detail(me.id, 301);
+      queryClient.setQueryData(cacheKey, 'copy');
+      const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+      const cancel = vi.spyOn(queryClient, 'cancelQueries');
+      // Mounted before the answer: a mark that hides a mail only counts for a screen that is open.
+      const marks = renderHook(() => useMailMarks(me.id, expectedScope, 301));
+
+      await act(async () => {
+        pending.resolve();
+        expect((await command).status).toBe('stale');
+      });
+      const { hidden, isOutdated } = marks.result.current;
+      expect([hidden === null, isOutdated]).toEqual([true, false]);
+      expect(queryClient.getQueryData(cacheKey) === 'copy').toBe(true);
+      expect([invalidate.mock.calls.length, cancel.mock.calls.length]).toEqual([0, 0]);
+    });
   });
 
   it('L3-2 discards the business 401 and failed logout of A after another tab signs in B', async () => {

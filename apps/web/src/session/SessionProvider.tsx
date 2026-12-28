@@ -423,6 +423,8 @@ function createSession(publish: (state: typeof initialState) => void) {
     return () => {
       mounted = false;
       advanceEpoch();
+      // Lệnh còn chờ phản hồi thuộc thế hệ cũ, nên không ghi lại được những gì vừa dọn.
+      scopeGeneration += 1;
       clearScopedWriteState();
       clearMailMarks();
       off401();
