@@ -401,12 +401,9 @@ export class CalendarsService {
   }
 
   async create(input: CreateCalendarInput, caller: WriteCaller): Promise<WorkCalendarDto> {
+    const callerScope = await this.scopeService.forUser(caller.userId);
     return this.callerVerification.runAdminTx(this.db, async (tx) => {
-      const { callerScope } = await this.callerVerification.verifyWriterInTx(
-        tx,
-        caller,
-        'sla.manage',
-      );
+      await this.callerVerification.verifyWriterInTx(tx, caller, 'sla.manage');
       const view = await this.scopeView(callerScope, tx);
       const access = calendarAccess(view, input.station_id);
       if (access === 'none') {
@@ -510,12 +507,9 @@ export class CalendarsService {
     input: UpdateCalendarInput,
     caller: WriteCaller,
   ): Promise<WorkCalendarDto> {
+    const callerScope = await this.scopeService.forUser(caller.userId);
     return this.callerVerification.runAdminTx(this.db, async (tx) => {
-      const { callerScope } = await this.callerVerification.verifyWriterInTx(
-        tx,
-        caller,
-        'sla.manage',
-      );
+      await this.callerVerification.verifyWriterInTx(tx, caller, 'sla.manage');
       const view = await this.scopeView(callerScope, tx);
 
       const [baseRow] = await tx
@@ -666,12 +660,9 @@ export class CalendarsService {
   }
 
   async updateHolidays(input: UpdateHolidaysInput, caller: WriteCaller): Promise<WorkCalendarDto> {
+    const callerScope = await this.scopeService.forUser(caller.userId);
     return this.callerVerification.runAdminTx(this.db, async (tx) => {
-      const { callerScope } = await this.callerVerification.verifyWriterInTx(
-        tx,
-        caller,
-        'sla.manage',
-      );
+      await this.callerVerification.verifyWriterInTx(tx, caller, 'sla.manage');
       const view = await this.scopeView(callerScope, tx);
 
       const [baseRow] = await tx
