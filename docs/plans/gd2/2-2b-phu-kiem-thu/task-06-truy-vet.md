@@ -53,9 +53,10 @@ Vì vậy khớp ca bằng **tệp + tiêu đề viết trong mã** là đủ, k
 | Trường | Quy tắc |
 |---|---|
 | `status` | `due` (phần đã làm), `pending` (đã làm nhưng chờ 06b, 06c điền), `later` (chưa đến giai đoạn) |
-| `phase` | `GĐ3` … `GĐ7`, theo Phụ lục B.2, cột "Giai đoạn" |
+| `pr` | `06b` hoặc `06c`, chỉ có và bắt buộc khi `pending` |
+| `phase` | Chỉ có và bắt buộc khi `later`: `GĐ3` … `GĐ7`, theo Phụ lục B.2, cột "Giai đoạn" |
 | `conditions[]` | Có đúng **một** trong `tests` (không rỗng), `gap` (`#<số issue>`), `later` (giai đoạn, khi một phần của yêu cầu đã đến đợt chưa làm) |
-| `title` | Chuỗi đúng như viết trong mã, không thay `$name`, `%s`, `${…}` |
+| `title` | Giá trị của chuỗi trong mã **sau khi giải thoát** (`\'` thành `'`), giữ nguyên chữ `$name`, `%s`, `${…}` |
 | `text` | Tiếng Việt, một câu kiểm được đúng sai |
 
 **Hàm** (`scripts/traceability-rules.js`):
@@ -82,9 +83,9 @@ export function summarize(groups)
 
 - `readRequirements`: dòng khớp `^\|\s*(FR-[A-Z0-9]+-\d+[a-z]?)\s*\|`. Mã nhắc giữa câu hay ở Phụ lục B không tính.
 - `readCases`: lời gọi `it`, `test` và biến thể `.each`, `.for`, `.skipIf`, `.runIf`, `.concurrent`; bỏ `test.describe`, `test.step`, `test.setTimeout`, các móc. `state` là `off` khi ca **hoặc `describe` bao ngoài** có `skip`, `todo`, `fails`, `fixme`; `conditional` khi có `skipIf`, `runIf` ở ca hoặc `describe` bao ngoài.
-- `only` ở bất kỳ đâu trong tệp làm mọi ca khác của tệp thành `off`.
+- Tệp có `only` thì mọi ca **không** nằm trong nó thành `off`. Ca có `only`, và ca bên trong `describe.only`, vẫn chạy.
 - Tiêu đề từ biến có `title: null`, không trỏ tới được.
-- So tiêu đề sau khi bỏ dấu nháy ngoài và giải `\'`, `\"`, `` \` ``, `\\`.
+- `readCases` trả tiêu đề đã bỏ dấu nháy ngoài và giải `\'`, `\"`, `` \` ``, `\\`, `\n`, `\t`, `\uXXXX`. Gặp kiểu thoát khác thì `title: null`.
 
 **Luật**
 
@@ -97,7 +98,9 @@ export function summarize(groups)
 | `test-off` | Ca ở trạng thái `off` |
 | `test-condition` | Ca `conditional` theo điều kiện ngoài `HAS_POSTGRES`, `process.env['TEST_DATABASE_URL']`, `process.platform === 'win32'` (kể cả dạng phủ định) |
 
-- Luật cuối tách `condition` theo `&&`, `||`, bỏ `!` và ngoặc; mọi vế phải nằm trong ba điều kiện được phép.
+- `condition` là các token nối liền, không khoảng trắng. Luật cuối tách theo `&&`, `||`, bỏ `!` đứng đầu và ngoặc bao ngoài từng vế; mỗi vế phải là một trong: `HAS_POSTGRES`, `process.env['TEST_DATABASE_URL']`, `process.platform==='win32'`, `process.platform!=='win32'`.
+- Khóa của `groups` là tên tệp không đuôi. Thứ tự in và thứ tự `summarize`: `m1`, `m2` … `m11`, `app`.
+- `id` trong lỗi: mã điều kiện khi lỗi nằm ở một điều kiện hay ca của nó, còn lại là mã yêu cầu.
 - In mỗi lỗi một dòng `<mã> <luật> <câu chỉ cách sửa>`, thoát 1. `test-missing` nêu tiêu đề gần giống nhất trong tệp để người đổi tên ca sửa nhanh.
 - `--report` in bảng theo nhóm và danh sách `gap`, luôn thoát 0.
 - Khóa JSON lặp trong một tệp bị `JSON.parse` nuốt mất: đọc thêm bằng biểu thức chính quy trên văn bản để bắt.
@@ -128,6 +131,9 @@ Tên ngắn của tệp: `auth`, `users`, `teams`… là `apps/api/test/m1/<tên
 | `.last-admin` | Không khóa, gỡ quyền được `ADMIN` cuối | `users` "blocks removing ADMIN role…" |
 | `.permission` | Người không có quyền quản lý người dùng bị từ chối | `contracts/route-policy.test.ts`; `e2e:users` "08-2a, 08-4a, 08-16…" |
 | `.audit` | Tạo, sửa, đổi vai trò đều có nhật ký | tìm; `e2e:phan-quyen-gd1` "P12…" |
+| `.admin-all-stations` | Tài khoản `ADMIN` phải có tất cả trạm, thiếu thì từ chối (D45) | `users` "requires all_stations=true for every user holding ADMIN…" |
+| `.customer-signer` | `CUSTOMER_SIGNER` bắt buộc có khách hàng, chi nhánh phải của khách hàng đó, không có trạm hay nhóm, không gộp vai trò nội bộ | `users` "enforces all CUSTOMER_SIGNER business rules…" |
+| `.web-only` | Tạo, sửa người dùng và cấp lại mật khẩu bị từ chối từ phiên `APP`, dữ liệu không đổi | `web-session-boundary` "rejects POST /users…", "rejects PUT /users/:id…", "rejects POST /users/:id/reset-password…" |
 | **FR-M1-03** `.profile` | Tự sửa hồ sơ, không sửa được trường quản trị | `me` "updates personal profile…"; `e2e:auth` "updates profile and locale…" |
 | `.password` | Đổi mật khẩu phải đúng mật khẩu cũ và theo chính sách | `auth` "changes password, validates…" |
 | `.password-sessions` | Đổi xong thì các phiên khác bị thu hồi, phiên hiện tại giữ | `auth` "changes password, validates…" |
@@ -135,13 +141,16 @@ Tên ngắn của tệp: `auth`, `users`, `teams`… là `apps/api/test/m1/<tên
 | `.cycle` | Không tạo được vòng cha–con, kể cả khi hai người sửa cùng lúc | `stations` "creates station hierarchy…" và "prevents concurrent parent_id…" |
 | `.scope` | Người phụ trách một trạm chỉ thấy và sửa được trong cây của mình | `stations` "enforces station scope…"; `e2e:teams` "07A-1, 07A-3…" |
 | `.inherit-list` | Danh sách thiết bị của người gán trạm cha gồm máy ở trạm con | tìm trong `m3/equipment-scope.e2e.test.ts` |
+| `.web-only` | Tạo, sửa trạm bị từ chối từ phiên `APP` (mục 3.3) | `app-session-admin-boundary` "rejects POST/PUT /stations…" |
 | **FR-M1-05** `.content` | Mỗi dòng có người, thời điểm, trường, giá trị cũ, giá trị mới | `audit` "returns station audit diffs…" |
 | `.source` | Ghi đúng web hay app theo phiên, không theo header tự khai | `auth` "persists user_session.client_type…"; `test/audit.test.ts` "actorFrom and callerFrom use req.authSession…" |
 | `.append-only` | Không sửa, không xóa được nhật ký | `test/audit.test.ts` "writes rows on commit…" |
 | `.atomic` | Lệnh ghi bị hoàn tác thì nhật ký cũng không còn | `test/audit.test.ts` "rolls back audit_log rows…" |
-| `.entities` | Mọi loại bản ghi của GĐ1 có nhật ký khi tạo và sửa: người dùng, vai trò, trạm, nhóm, danh mục, cấu hình, khách hàng, chi nhánh, liên hệ, thiết bị, mức SLA, lịch | tìm từng loại; thiếu loại nào thì tách thành điều kiện riêng có `gap` |
+| `.entities` | Mọi loại bản ghi của GĐ1 có nhật ký khi tạo và sửa: người dùng, vai trò, trạm, nhóm, danh mục, cấu hình, khách hàng, chi nhánh, liên hệ, thiết bị, mức SLA, lịch, ngày lễ. Nhật ký thư và mẫu thư (GĐ2) thuộc 06c | tìm từng loại; thiếu loại nào thì tách thành điều kiện riêng có `gap` |
 | `.secret` | Mật khẩu, BIOS, giá, liên hệ được che với người không có quyền | `audit` "masks sensitive equipment fields…" |
 | `.scope` | Người theo trạm chỉ thấy nhật ký thiết bị trong phạm vi | `audit` "filters equipment, equipment_module…"; `e2e:audit` "enforces station scope…" |
+| `.auth-rows` | Không có `audit.view_auth` thì không thấy dòng `auth` và ba trường khóa của `user`, kể cả trong số đếm | `audit` "requires audit.view_auth to view entity=auth…" |
+| `.price-export` | Xuất tệp có cột giá thì có nhật ký, không ghi giá; không ghi được thì không trả tệp | tìm trong `apps/api/test/m3/` (`equipment_export`) |
 | **FR-M1-06** `.add` | Thêm mã vào nhóm mở; nhóm đóng thì từ chối | `catalog` "adds WIN_11…" và "rejects adding new codes…" |
 | `.edit-label` | Sửa nhãn, có nhật ký | `catalog` "updates label_vi…" |
 | `.deactivate` | Ngừng dùng: không chọn mới được, bản ghi cũ còn nguyên | `catalog` "updates label_vi…"; `e2e:settings` "09-3 & 09-4…" |
@@ -167,7 +176,11 @@ Tên ngắn của tệp: `auth`, `users`, `teams`… là `apps/api/test/m1/<tên
 | `.permission-audit` | Chỉ người có quyền sửa được, có nhật ký | `e2e:settings` "09-1: independent permissions…" và "09-11…" |
 | `.timezone` | Múi giờ +07:00 áp dụng khi hiển thị và lọc | `audit` "enforces default 30-day window…" |
 | `.retention` | Thời hạn lưu thư gốc được dùng khi xóa thư | tìm trong `apps/api/test/m5/` (việc `email.retention`) |
-| `.bam-don`, `.offline` | Ngưỡng bấm dồn và trần trễ lệnh offline được dùng | `later: GĐ3` |
+| `.idle-change` | Đổi hạn nhàn rỗi thì phiên đã quá hạn theo giá trị cũ bị thu hồi, không sống lại | `app-session-admin-boundary` "revokes idle-expired and grace-window sessions…" |
+| `.web-only` | Sửa cấu hình bị từ chối từ phiên `APP` | `app-session-admin-boundary` "rejects PUT /settings…" |
+| `.queue-alert` | Hai ngưỡng cảnh báo hàng đợi thư cấu hình được và được dùng | `gap` cho tới khi gộp Task 03 đợt 2.3 |
+| `.bam-don` | Ngưỡng bấm dồn được dùng | `later: GĐ3` |
+| `.offline` | Trần trễ lệnh offline được dùng | `later: GĐ3` |
 | `.channels` | Kênh thông báo cấu hình được | `later: GĐ5` (FR-M7-01) |
 | **FR-M1-11** `.create-edit` | Tạo, sửa tên, trưởng nhóm, trạng thái, thành viên | `e2e:teams` "07B-1, 07B-2…" |
 | `.coord-scope` | `COORD` chỉ sửa được nhóm trong phạm vi trạm mình | `teams` "blocks cross-scope team stealing…"; `e2e:teams` "07B-4…" |
@@ -175,15 +188,18 @@ Tên ngắn của tệp: `auth`, `users`, `teams`… là `apps/api/test/m1/<tên
 | `.lead-many` | Một người làm trưởng nhiều nhóm được | tìm |
 | `.member-rule` | Thành viên trong phạm vi trạm, chỉ thuộc một nhóm đang hoạt động | `teams` "enforces member scope…" |
 | `.no-team` | Trạm chưa chia nhóm vẫn vận hành bình thường | `later: GĐ3` (điều phối ticket) |
+| `.app-allowed` | Quản lý nhóm nhận cả phiên `APP` (mục 3.3, có chủ đích) | tìm |
 | **FR-M1-12** `.create` | Tạo vai trò mới từ danh mục quyền, quyền lạ bị từ chối | `roles` "creates custom role…" và "rejects unknown permissions…" |
 | `.live` | Đổi bộ quyền có hiệu lực ngay ở lần gọi sau | `roles` "enforces @RequirePermission…" |
 | `.limit` | Không phải `ADMIN` thì không cấp được quyền mình không có, không sửa vai trò của mình | `roles` "prevents non-ADMIN…" |
 | `.protected` | `ADMIN` không sửa được; `CUSTOMER_SIGNER` chỉ đổi tên | `roles` "rejects unknown permissions…" và "locks CUSTOMER_SIGNER…" |
 | `.team-lead-seed` | Bộ quyền ban đầu của `TEAM_LEAD` có đủ quyền thao tác ticket cá nhân của `ENG` | `roles` "lists seeded roles…" |
 | `.audit` | Tạo, sửa bộ quyền có nhật ký | `roles` "creates custom role…"; `e2e:roles` "08-18, 08-20b…" |
+| `.web-only` | Tạo, sửa vai trò bị từ chối từ phiên `APP` | `web-session-boundary` "rejects POST /roles…", "rejects PUT /roles/:id…" |
 | **FR-M1-13** `.reset` | Cấp mật khẩu tạm, phiên cũ bị thu hồi | `users` "revokes sessions on reset-password…" |
 | `.must-change` | Lần đăng nhập sau buộc đổi, chưa đổi thì không làm được việc khác | `auth` "enforces must_change_password=true…"; `e2e:auth` "enforces forced password change…" |
 | `.audit` | Có nhật ký, không chứa mật khẩu | `e2e:users` "08-14, 08-15…" |
+| `.no-self` | Không tự cấp lại mật khẩu cho chính mình | `web-session-boundary` "blocks self reset-password…" |
 | `.hint` | Màn đăng nhập hướng dẫn liên hệ quản trị viên | tìm; dự kiến `gap` |
 
 **Trạng thái nhóm khác trong 06a**
@@ -193,13 +209,13 @@ Tên ngắn của tệp: `auth`, `users`, `teams`… là `apps/api/test/m1/<tên
 
 | Giai đoạn | Yêu cầu |
 |---|---|
-| GĐ3 | `FR-M5-20` trở đi (56), `FR-M6-01`…`04`, `FR-M7-03`…`06`, `FR-APP-*` (11) |
+| GĐ3 | `FR-M5-20` trở đi trừ `43` (55), `FR-M6-01`…`04`, `FR-M7-02`…`06`, `FR-APP-*` (11) |
 | GĐ4 | `FR-M3-10`, `FR-M6-05`, `FR-M9-*` trừ `04` (7) |
-| GĐ5 | `FR-M7-01`, `02`, `FR-M8-*` (3) |
+| GĐ5 | `FR-M5-43` (D21), `FR-M7-01`, `FR-M8-*` (3) |
 | GĐ6 | `FR-M10-*` (15) |
 | GĐ7 | `FR-M9-04`, `FR-M11-*` (3) |
 
-  `FR-M7-03` (không gửi lặp, ghi nhật ký gửi) không có giai đoạn riêng ở B.2; xếp GĐ3 vì thư báo ngân hàng ở GĐ3 đã cần. Còn lại: `due` 13 (M1), `pending` 8 + 9 + 5 + 12 = 34. Tổng: 13 + 34 + 108 `later` = 155.
+  `FR-M7-02` có hai phần: thông báo trong ứng dụng ở GĐ3, email nội bộ và chọn kênh ở GĐ5; tới GĐ3 thì tách thành hai điều kiện. `FR-M7-03` (không gửi lặp, ghi nhật ký gửi) không có giai đoạn riêng ở B.2; xếp GĐ3 vì thư báo ngân hàng ở GĐ3 đã cần. Còn lại: `due` 13 (M1), `pending` 8 + 9 + 5 + 12 = 34. Tổng: 13 + 34 + 108 `later` = 155.
 
 ## Tiêu chí đạt 06a
 
@@ -208,7 +224,7 @@ Tên ngắn của tệp: `auth`, `users`, `teams`… là `apps/api/test/m1/<tên
 | T06-01 | `readRequirements` trên đoạn mẫu có mã giữa câu, ở bảng Phụ lục, mã đuôi chữ, mã lặp | Đúng danh sách, đúng thứ tự | Khớp mã ở bất kỳ đâu trong dòng |
 | T06-02 | Mỗi luật ở bảng "Luật" một ca đỏ và một ca xanh sát cạnh | Đúng tập `rule` và `id`, không thừa | Bỏ từng luật |
 | T06-03 | `readCases`: tiêu đề nháy đơn, nháy kép, mẫu; `it.each([...])('…')`, `it.each<T>(…)`, `` it.each`…` ``; xuống dòng giữa các đối số; tiêu đề có `'` thoát | Đúng tiêu đề, dòng | Khớp bằng biểu thức chính quy một dòng |
-| T06-04 | `skip`, `todo`, `fixme` ở ca và ở `describe` bao ngoài hai lớp; `only` ở ca khác cùng tệp | `off` | Chỉ xét ở chính ca |
+| T06-04 | `skip`, `todo`, `fails`, `fixme` ở ca và ở `describe` bao ngoài hai lớp; `only` ở ca khác cùng tệp; `describe.only` | `off`; ca bên trong `describe.only` là `run` | Chỉ xét ở chính ca |
 | T06-05 | Tên ca nằm trong chú thích hoặc trong chuỗi khác | Không tính là ca | Tìm chuỗi thô |
 | T06-06 | Trên kho thật: đổi một chữ trong tiêu đề đang trỏ; xóa một mã khỏi JSON; thêm một dòng `FR-M1-99` vào bản sao đặc tả | `pnpm lint` đỏ, nêu đúng mã | – |
 | T06-07 | `[Hồi quy]` `check-test-safety` sau khi tách tệp | Cùng số "mới", "trong nền", tệp nền không đổi | – |
@@ -218,6 +234,7 @@ Tên ngắn của tệp: `auth`, `users`, `teams`… là `apps/api/test/m1/<tên
 - `check-test-safety.js` chạy ngay khi được nhập. Nhập thẳng từ nó sẽ chạy cả bộ kiểm; phải tách tệp trước.
 - `tests()` chỉ nhận `.test.ts(x)` và tệp trong `e2e/`: `scripts/traceability-rules.test.js` không bị quét, đúng ý.
 - Bộ tách token bỏ chú thích và giữ chuỗi thành một phần tử, nhưng giữ cả dấu nháy. Vị trí `describe` bao ngoài tính từ cặp ngoặc trong `ends`.
+- `ends` của `tokenize()` không ghép cặp `<…>`: `readCases` tự bỏ qua `<T>` ở `it.each<T>(…)`, và nhận token mẫu ngay sau `.each`.
 - Đường dẫn trong JSON dùng `/`; trên Windows không so bằng `path.join`.
 - Ca `HAS_POSTGRES` bị bỏ qua khi chạy ở máy, nhưng chạy ở job `api-postgres`: tính là có.
 - Bộ e2e bản mẫu (`apps/web/e2e/*.spec.ts`, ngoài `real/`) chạy trên dữ liệu giả: không dùng làm ca chứng minh cho điều kiện cần máy chủ.

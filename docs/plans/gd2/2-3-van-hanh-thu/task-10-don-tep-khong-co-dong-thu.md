@@ -22,7 +22,7 @@
 | `apps/api/src/db/pg-utils.ts` | Khóa mới `M5_EMAIL_FILES` |
 | `email-ingest.service.ts` | Quy tắc R1 |
 | `email-retention.service.ts` | Bước quét, quy tắc R2, số `orphans` |
-| `apps/api/test/helpers/memory-eml-store.ts`, `email-module.ts`; `test/storage/*`, `test/m5/email-ingest.service.test.ts`, `email-retention.service.test.ts` | Kiểm thử |
+| `apps/api/test/helpers/memory-eml-store.ts`, `email-module.ts`, `email-log.ts` (danh sách dòng log được phép); `test/storage/*`, `test/m5/email-ingest.service.test.ts`, `email-retention.service.test.ts` | Kiểm thử |
 | `docs/thiet-ke/bo-doc-email.md` §12.3, §14 | R1, R2, cách quét, ý nghĩa ba con số ở nhật ký |
 | `deploy/README.md` | Dòng quyền S3 **đã có** "liệt kê"; chỉ ghi thêm vì sao cần |
 
@@ -125,11 +125,21 @@ Chạy sau `deleteExpired`, chỉ khi bước đó chạy hết (`true`). Thư x
 | CSDL lỗi (trừ hết giờ chờ khóa) | Ném ra; nhật ký vẫn ghi phần đã làm, như `deleteExpired` hiện nay |
 | CSDL lỗi sau khi `delete` đã xong | Tệp đó vẫn tính vào `orphans` |
 
-Log chỉ có mã (`EML_LIST_FAILED`, `EML_DELETE_FAILED`, `EML_SWEEP_LOCK_TIMEOUT`), không có khóa, đường dẫn, bucket.
+Log không có khóa, đường dẫn, bucket. Đúng các câu sau; sửa `ALLOWED_MESSAGES` ở `email-log.ts` cho khớp, nếu không `afterEach` của mọi ca thư sẽ đỏ:
+
+| Lúc | Câu log |
+|---|---|
+| Cuối lượt | `Email retention finished (deleted=1, failed=0, orphans=2)`; dừng sớm thì `stopped early`. Câu `not recorded` cũng thêm `orphans=` sau `failed=` |
+| `listDirs`, `listFiles` lỗi | `Email files not listed (code=EML_LIST_FAILED)` |
+| `exists` lỗi | `Unused email file not checked (code=EML_EXISTS_FAILED)` |
+| `delete` lỗi | `Unused email file not deleted (code=EML_DELETE_FAILED)`, câu đã có |
+| Hết giờ chờ khóa | `Email file sweep stopped (code=EML_SWEEP_LOCK_TIMEOUT)` |
+
+Lỗi quá hạn của R1 không có `code`, nên `ingest` vẫn ghi `Email ingest failed (code=UNKNOWN)`.
 
 ## Tiêu chí đạt
 
-Lượt có `failed > 0` hoặc dừng sớm thì `purge` ném `EMAIL_RETENTION_INCOMPLETE`: các ca đó đọc số ở dòng `audit_log`, không ở giá trị trả về. Thư trong T10-07, 08, 09, 14 có giờ nhận hơn 24 tháng trước `now`, để tháng của khóa nằm trong vùng quét.
+Lượt có `failed > 0` hoặc dừng sớm thì `purge` ném `EMAIL_RETENTION_INCOMPLETE`: các ca đó đọc số ở dòng `audit_log`, không ở giá trị trả về. Thư trong T10-07, 08, 09, 14 có giờ nhận ở **tháng UTC trước** tháng của mốc cắt; hằng `EXPIRED` sẵn có cùng tháng với `CUTOFF` nên không dùng được.
 
 | ID | Ca | Khẳng định | Bỏ gì để đỏ |
 |---|---|---|---|
@@ -147,7 +157,7 @@ Lượt có `failed > 0` hoặc dừng sớm thì `purge` ném `EMAIL_RETENTION_
 | T10-12 | `S3BlobStore` với máy chủ `node:http`: hai trang; `CommonPrefixes` hai trang; trang thiếu `IsTruncated`; còn trang mà thiếu mã trang; `HeadObject` 200, 404, 403, 500 | Đủ tệp; đủ thư mục; ba trường hợp sau là lỗi; đúng, sai, lỗi, lỗi | Đọc một trang; coi 403 là không có |
 | T10-13 | `FileBlobStore`: liên kết tới thư mục và tới tệp; tệp `.tmp`; gốc không có; gốc có mà chưa có `eml` | Bỏ qua; bị `isEmlKey` loại ở bước quét; lỗi; rỗng | Đi theo liên kết |
 | T10-14 | Tiến trình tắt sau `put` (giả lập bằng cách không bao giờ chạy tiếp), thu nhận lại, thư quá hạn, `purge` | Tệp của dòng thư: `deleted: 1`; tệp bỏ rơi: `orphans: 1`; kho rỗng | Bỏ bước quét |
-| T10-15 | `[Hồi quy]` Mọi ca T01-xx | Không đổi, trừ `new_value` và dòng log có thêm `orphans` | – |
+| T10-15 | `[Hồi quy]` Mọi ca T01-xx | Không đổi, trừ `new_value`, dòng log và giá trị trả về của `purge` có thêm `orphans: 0` (cả ca gọi `purge` ở `email-ingest.service.test.ts`) | – |
 
 **Điều kiện đóng ở #286 → ca:** lô đầy → T10-04; thu nhận chậm → T10-07, 08; thư mục tháng hỏng → T10-10; hai lượt chồng nhau → T10-09; quyền S3 → `deploy/README.md`.
 
@@ -155,11 +165,13 @@ Lượt có `failed > 0` hoặc dừng sớm thì `purge` ném `EMAIL_RETENTION_
 
 - `modifiedAt` của kho giả phải ghi lúc `put` hoặc do ca đặt. Lấy giờ máy lúc liệt kê thì ca tự đỏ khi qua một ngày nào đó.
 - `purge` nhận `now`; R1 dùng giờ thật (`Date.now()`). Ca T10-07 giả `Date`, không giả bộ hẹn giờ của driver.
-- PGlite chỉ có một kết nối: trong giao dịch của R2 không gọi `this.db`, nếu không sẽ treo. Ca T10-08 chỉ chạy khi có `TEST_DATABASE_URL`.
+- PGlite chỉ có một kết nối: trong giao dịch của R2 không gọi `this.db`, nếu không sẽ treo. Ca T10-08, 09 chỉ chạy khi có `TEST_DATABASE_URL`. `duringList` chạy cả cho `listDirs`: điểm giữ của T10-09 lọc đúng prefix của tháng.
 - `acquireAdvisoryXactLockUnqueued` hết giờ thì ném `ApiError`: bắt bằng `code === 'RATE_LIMITED'`, đừng để lẫn với lỗi CSDL.
 - Lỗi Drizzle mang theo tham số, ở đây là khóa tệp. Lời chờ thành công trong kiểm thử bọc bằng `awaitSensitiveDb`; so khóa bằng `expectSafe`.
 - `createEmailModule` bọc kho giả bằng ba hàm viết tay: thêm đủ ba hàm mới, nếu không ca gọi vào `undefined`.
-- Dòng `signal?.aborted` sau khi `listFiles` ném lỗi: xét tín hiệu trước, rồi mới đếm `failed`.
+- `listDirs`, `listFiles` ném lỗi: xét `signal?.aborted` trước, rồi mới đếm `failed`.
+- `FileBlobStore` ghép khóa bằng `/`, không dùng `path.join`: trên Windows ra `\` thì `isEmlKey` loại hết.
+- Bọc giao dịch ở `storeUnreadable` làm hỏng cách giả lỗi của hai ca có sẵn ("an error after the commit of an unreadable mail…", "an unreadable mail is committed only after its error…"): lỗi ném từ `save` nay làm giao dịch hoàn tác. Chuyển sang giả lỗi ở `db.transaction` như `loseAnswer`, giữ nguyên khẳng định.
 
 ## Bằng chứng trong PR
 

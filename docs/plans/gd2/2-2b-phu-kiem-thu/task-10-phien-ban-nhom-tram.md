@@ -15,7 +15,7 @@ Một PR, vì API bắt buộc `base_version` thì web phải đổi cùng lúc.
 | CSDL | `m1-platform/schema.ts`; migration mới và `meta/`; `apps/api/test/contracts/migrations.lock.json` |
 | API | `m1-platform/{teams,stations,users}.service.ts`, `m1-platform/core/audit-diff.ts` |
 | Hợp đồng | `packages/shared/src/schemas/{teams,stations}.ts` |
-| Web | `pages/teams/{TeamsPage,TeamFormModal}.tsx`, `pages/stations/{StationsPage,StationFormModal}.tsx`, `queries/teams.ts`, `mock/db/seed.ts` |
+| Web | `pages/teams/{TeamsPage,TeamFormModal}.tsx`, `pages/stations/{StationsPage,StationFormModal}.tsx`, `queries/teams.ts`, `mock/db/seed.ts`, `mock/db/store.ts` (tăng `MOCK_DB_VERSION` thêm 1, để trình duyệt đang giữ dữ liệu mẫu cũ thiếu `version` nạp lại) |
 | Tài liệu | Đặc tả 6.2, 9.1, lịch sử sửa |
 | Kiểm thử | Mục "Kiểm thử phải sửa theo" và các ca T10 |
 
@@ -34,10 +34,10 @@ Một PR, vì API bắt buộc `base_version` thì web phải đổi cùng lúc.
 
 | Thứ tự kiểm | `PUT /teams/{id}` | `PUT /stations/{id}` |
 |---|---|---|
-| 1 | Đăng nhập, quyền, thân (400) | Như bên trái |
+| 1 | Đăng nhập, quyền, thân (400) | Như bên trái, thêm 403 `WEB_SESSION_REQUIRED` với phiên `APP` |
 | 2 | Không có hoặc ngoài phạm vi: 404 | Như bên trái |
 | 3 | **Phiên bản: 409 `STALE_VERSION`** | **Như bên trái** |
-| 4 | Trưởng nhóm 422 → phạm vi thành viên 422 → thành viên ở nhóm khác đang hoạt động 409 `CONFLICT` | Trạm cha: vòng 422, không có 404, chuyển lên gốc 403 |
+| 4 | Trưởng nhóm 422 → phạm vi thành viên 422 → thành viên ở nhóm khác đang hoạt động 409 `CONFLICT` | Chọn chính nó làm cha 422 → trạm cha không có hoặc ngoài phạm vi 404 → thành vòng 422; chuyển lên gốc khi không có mọi trạm 403 |
 | 5 | Không đổi: trả bản hiện tại, không tăng | Như bên trái |
 
 Vị trí chèn: ngay sau đoạn trả 404 của mỗi hàm `update`. `teams.service.ts` có bước đọc trước khi khóa (`resolveExtraUserIds`); bước đó không ném lỗi nghiệp vụ nên giữ nguyên.
@@ -79,13 +79,15 @@ Bản gốc của hộp là state (`base`), khởi tạo từ bản chốt lúc 
 | Trạng thái hộp sửa | Nháp | Nút Lưu | Hiện |
 |---|---|---|---|
 | Bình thường | Sửa được | Như hiện nay | – |
-| 409 `STALE_VERSION`, đang tải bản mới | Giữ nguyên | Khóa | `ConflictAlert`, nút chờ |
+| 409 `STALE_VERSION`, đang tải bản mới | Giữ nguyên | Khóa | `ConflictAlert`, nút "Tải bản mới" bị khóa |
 | Đã có bản mới | Giữ nguyên | Khóa | Nút "Tải bản mới" |
 | Tải bản mới lỗi, mất mạng, 5xx | Giữ nguyên | Khóa | Nút "Tải lại", chỉ gọi `GET` |
 | Bản ghi không còn trong danh sách | Giữ nguyên | Khóa | Câu "không còn trong danh sách", nút Hủy đổi chữ thành "Đóng" |
 | Bấm "Tải bản mới" | Thay bằng bản mới, `base` là bản mới, xóa lỗi ô | Mở | Cảnh báo mất |
 | `GET` danh sách trả 403, 404 | Màn Nhóm đóng hộp như hiện nay. Màn Trạm coi như tải lỗi | | |
 | 409 `CONFLICT` hoặc lỗi khác | Giữ nguyên | Mở | Như hiện nay |
+
+Lỗi là `STALE_VERSION` thì **không** đặt `submitError`, chỉ bật xung đột; nếu không hộp hiện hai cảnh báo cùng lúc. `ConflictAlert` đặt ở chỗ đang hiện lỗi gửi của từng hộp.
 
 **Màn Nhóm**, ba đường gửi `PUT`:
 
@@ -96,6 +98,9 @@ Bản gốc của hộp là state (`base`), khởi tạo từ bản chốt lúc 
 | `continue-members` | `partialCreatedTeam.version` | Bảng trên. "Tải bản mới" đặt `partialCreatedTeam` là bản mới và thay cả nháp |
 
 - `beforeTeam` gửi kèm phải là `base` sau khi tải bản mới, để `hasOwnTeamRelationChanged` so đúng.
+- Đường sửa và `continue-members`: `TeamsPage` gọi `invalidateQueries({ queryKey, exact: true })` **trước** khi bật xung đột, như `useRecordModal`. Lõi ghi không làm mới danh sách khi lỗi, nên thiếu bước này thì `useLatestRecord` trả ngay bản cũ trong cache. Đường `create` không gọi: lõi ghi đã làm mới.
+- Trong `TeamFormBody`, hai chỗ giữ trưởng nhóm và thành viên không có trong danh sách ứng viên đang hỏi `baseTeam`, vốn là `null` ở `continue-members`. Đổi sang `partialCreatedTeam ?? base`, nếu không người vừa được thêm ở bản mới bị cắt mất khi lưu.
+- Tải bản mới không đổi `key` của `TeamFormBody`.
 - Đang xung đột thì không hiện thêm cảnh báo `membersNotReady`, và `handleModalSubmit` cũng phải tự chặn, không chỉ khóa nút.
 - Nguồn bản mới: `modalTarget.listQueryKey` khi sửa; `teamsQueryKey` khi tiếp tục thêm thành viên.
 
@@ -106,7 +111,7 @@ Bản gốc của hộp là state (`base`), khởi tạo từ bản chốt lúc 
 
 ## Kiểm thử phải sửa theo
 
-Các ca đang gọi `PUT` không có `base_version` sẽ ra 400. Sửa bằng phiên bản đọc từ phản hồi trước đó hoặc `versionOf`, **không** viết cứng số khi ca có nhiều lần ghi.
+Các ca đang gọi `PUT` không có `base_version` sẽ ra 400. Các tệp dựng `TeamDto`, `StationDto` giả mà `pnpm typecheck` báo thiếu `version` cũng sửa, kể cả ngoài bảng. Sửa bằng phiên bản đọc từ phản hồi trước đó hoặc `versionOf`, **không** viết cứng số khi ca có nhiều lần ghi.
 
 | Nhóm | Tệp |
 |---|---|
@@ -134,11 +139,11 @@ Ca nào kiểm lỗi nghiệp vụ (422, `CONFLICT`) phải gửi phiên bản *
 | T10-08 | Thứ tự kiểm, phiên bản cũ | Ngoài phạm vi: 404 không có `details`. Trong phạm vi, kèm lần lượt trưởng nhóm sai, thành viên ngoài phạm vi, thành viên ở nhóm khác, trạm cha là chính nó: đều 409 `STALE_VERSION`; phiên bản đúng thì ra mã nghiệp vụ cũ | Chuyển kiểm phiên bản xuống sau quy tắc nghiệp vụ; lên trước 404 |
 | T10-09 | Lệnh ghi nhóm lỗi 422, `CONFLICT` | Không phiên bản nào tăng, kể cả nhóm kia | Tăng trước khi kiểm |
 | T10-10 | Web, hộp Nhóm: danh sách tải lại nền ra phiên bản 2 khi hộp mở ở phiên bản 1 | `PUT` gửi `base_version` 1 | Lấy phiên bản từ `settledTeam` |
-| T10-11 | Web, hộp Nhóm nhận `STALE_VERSION` | Tên, trưởng nhóm, thành viên, trạng thái trong nháp giữ nguyên; Lưu bị khóa; đúng một `GET` danh sách. Bấm "Tải bản mới" thì cả bốn ô theo bản mới, lưu lại gửi `base_version` 2 | Dựng lại hộp khi xung đột; không thay `base` |
-| T10-12 | Web, tạo nhóm: `PUT` thành viên trong `create` gửi `created.version`; hỏng do mạng rồi có người sửa nhóm; bấm lưu tiếp | `continue-members` gửi phiên bản lúc tạo, nhận 409, vào xung đột, "Tải bản mới" rồi lưu được. Không gọi `POST` lần hai | Không cập nhật `partialCreatedTeam` |
+| T10-11 | Web, hộp Nhóm nhận `STALE_VERSION` | Tên, trưởng nhóm, thành viên, trạng thái trong nháp giữ nguyên; Lưu bị khóa; đúng một `GET` danh sách. Bấm "Tải bản mới" thì cả bốn ô theo bản mới, lưu lại gửi `base_version` 2 | Bỏ `invalidateQueries`; dựng lại hộp khi xung đột; không thay `base` |
+| T10-12 | Web, tạo nhóm: `PUT` thành viên trong `create` gửi `created.version`; hỏng do mạng rồi có người sửa nhóm; bấm lưu tiếp | `continue-members` gửi phiên bản lúc tạo, nhận 409, vào xung đột, "Tải bản mới" rồi lưu được. Không gọi `POST` lần hai. Bản mới có trưởng nhóm và một thành viên không nằm trong danh sách ứng viên đã tải: lưu lại vẫn gửi đủ | Không cập nhật `partialCreatedTeam` |
 | T10-13 | Web, hộp Trạm: như T10-10, T10-11 với đủ sáu trường | Như trên; danh sách trạm cha dựng theo bản mới | Bỏ `invalidateQueries`; bỏ thay `base` |
 | T10-14 | Web, cả hai màn: `GET` sau xung đột lỗi 500; bản ghi biến mất; phản hồi muộn sau khi đóng hộp và mở hộp khác | Lỗi: nút "Tải lại" chỉ gọi `GET`. Mất: chỉ đóng được. Muộn: hộp đang mở không bị báo xung đột | Bỏ kiểm lượt mở |
-| T10-15 | `[Hồi quy]` 409 `CONFLICT` | Hiện lỗi cũ, không hiện `ConflictAlert`, Lưu vẫn bấm được | – |
+| T10-15 | `[Hồi quy]` 409 `CONFLICT` | Hiện lỗi cũ, không hiện `ConflictAlert`, Lưu vẫn bấm được. Ngược lại, `STALE_VERSION` chỉ hiện `ConflictAlert` | – |
 | T10-16 | e2e thật, hai phiên cùng mở một nhóm, tiếng Việt và Anh, 1440×900 và 390×844 | Phiên sau thấy cảnh báo, máy chủ giữ thành viên của phiên trước; tải bản mới, thêm người, lưu được, nhóm có cả hai | – |
 
 ## Bẫy

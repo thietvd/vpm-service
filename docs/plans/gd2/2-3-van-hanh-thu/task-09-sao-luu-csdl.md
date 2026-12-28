@@ -53,21 +53,29 @@ Lỗi chi tiết của PostgreSQL chỉ nằm ở tệp `loi-sao-luu.*`, `loi-ph
 | Pha | Việc | Hỏng thì |
 |---|---|---|
 | 1 Kiểm | Khóa; ba dịch vụ đã dừng; tệp đọc được | Mã 1, chưa đụng gì |
-| 2 Nạp | Xóa CSDL tạm sót lại, tạo `vpm_phuc_hoi`, tắt ghi lỗi, nạp trong một giao dịch | Xóa CSDL tạm, mã 1 |
-| 3 Chỉnh | Thu hồi mọi phiên; so tài khoản; khóa tài khoản lệch; bật lại ghi lỗi | Thu hồi, khóa hoặc bật lại hỏng: xóa CSDL tạm, mã 1. Chỉ phép **đọc để so** hỏng: đi tiếp, nhớ mã 3 |
+| 2 Nạp | Xóa CSDL tạm sót lại, tạo `vpm_phuc_hoi` với `owner vpm template template0`, tắt ghi lỗi, nạp bằng vai trò `vpm` với `--exit-on-error --single-transaction`; nạp xong phải có bảng `user` | Xóa CSDL tạm, mã 1 |
+| 3 Chỉnh | Thu hồi mọi phiên; so tài khoản; khóa tài khoản lệch; bật lại ghi lỗi | Thu hồi, khóa hoặc bật lại hỏng: xóa CSDL tạm, mã 1. Chỉ phép **đọc để so** hỏng, ở CSDL nào cũng vậy: đi tiếp, nhớ mã 3 (bản sao lưu có cấu trúc cũ hơn script vẫn phải phục hồi được) |
 | 4 Đổi tên | Một giao dịch: `vpm` → `vpm_truoc_<giờ>` (chủ là `postgres`, bỏ quyền nối của `public`), `vpm_phuc_hoi` → `vpm` | Cả hai tên giữ như cũ; xóa CSDL tạm; mã 1 |
 
 Bị ngắt (Ctrl-C, mất điện) ở pha 1–3: CSDL đang dùng nguyên vẹn, CSDL tạm sót lại bị xóa ở lần chạy sau. Chỉ pha 4 mới đổi CSDL đang dùng.
 
-**Tài khoản lệch.** Phục hồi đưa mật khẩu, vai trò, phạm vi, trạng thái khóa về lúc sao lưu: người đã bị khóa hoặc bị thu quyền sau lúc đó sẽ có lại quyền. So CSDL cũ với CSDL vừa nạp theo năm phần: `khóa`, `khóa tạm`, `mật khẩu`, `vai trò`, `phạm vi` (trạm tính cả trạm con, như API).
+**Tài khoản lệch.** Phục hồi đưa mật khẩu, vai trò, phạm vi, trạng thái khóa về lúc sao lưu: người đã bị khóa hoặc bị thu quyền sau lúc đó sẽ có lại quyền. So CSDL cũ với CSDL vừa nạp theo năm phần: `khóa`, `khóa tạm`, `mật khẩu`, `vai trò`, `phạm vi`. Câu `ACCESS` của bản tham khảo đã đủ, chỉ thêm `khóa tạm`:
+
+| Phần | Gồm |
+|---|---|
+| `khóa` | `locked` |
+| `khóa tạm` | `locked_until` khi còn ở tương lai |
+| `mật khẩu` | `password_hash`, `must_change_password` |
+| `vai trò` | Mã các vai trò **và** bộ quyền của từng vai trò (`role_permission`) |
+| `phạm vi` | `all_stations`; trạm được gán kèm trạm con, như API; `customer_id` và `user_branch`; `team_id`; các nhóm đang làm trưởng |
 
 | Trường hợp | Làm |
 |---|---|
-| Có ở cả hai, khác ít nhất một phần | `locked = true`, `version + 1`, `updated_at`; một dòng `audit_log` (`entity = 'user'`, `field = 'locked'`, `source = 'SYSTEM'`) nếu trước đó chưa khóa. In `id <số>: <các phần>` |
+| Có ở cả hai, khác ít nhất một phần | Trong `vpm_phuc_hoi` đang `locked = false`: `locked = true`, `version + 1`, `updated_at`, một dòng `audit_log` (`entity = 'user'`, `field = 'locked'`, `source = 'SYSTEM'`). Đang khóa sẵn: không ghi gì. In `id <số>: <các phần>` |
 | Chỉ có ở CSDL cũ | In `id <số>: không có trong bản sao lưu` |
 | Chỉ có ở bản sao lưu | Khóa như trên, in `id <số>: không có ở CSDL cũ` |
 | CSDL cũ chưa có bảng `user` (máy mới dựng) | Không so, không khóa ai, nói rõ, mã 0 |
-| Câu so hỏng (ví dụ CSDL cũ đã ở cấu trúc mới) | Không khóa ai, in câu cảnh báo, mã 3 |
+| Câu so hỏng (ví dụ một trong hai CSDL ở cấu trúc khác) | Không khóa ai, in câu cảnh báo, mã 3 |
 
 Chỉ in `id` và tên phần, không in tên đăng nhập, mã băm. Cuối cùng đếm tài khoản vai trò `ADMIN` chưa khóa; bằng 0 thì in câu "không còn quản trị nào đăng nhập được, tạo quản trị phục hồi trước khi mở web".
 
@@ -105,18 +113,20 @@ Ca chạy trong `smoke.sh` ở job `docker`. Giữ các ca của T06-13 cũ, đ�
 | T09-03 | Chép thư mục `deploy/` sang chỗ khác, giữ khóa từ bản này, chạy cả hai script từ bản kia; rồi thả khóa chạy lại | Từ chối trước khi chạm CSDL, trước khi tạo tệp; thả khóa thì chạy được | Quay về khóa `compose.yaml` cạnh script |
 | T09-04 | Bản sao lưu nạp hỏng vì CHECK, giá trị giả nằm ở `DETAIL`; bản khác nạp hỏng với giá trị giả **ngay trong câu lỗi chính** (ví dụ hàm trong CHECK ép kiểu chuỗi sang số) | Màn hình và nhật ký `postgres` không có giá trị giả; tệp lỗi `600` có giá trị đó (chứng tỏ phép kiểm có thứ để bắt) | Bỏ `log_min_messages` |
 | T09-05 | Sau khi phục hồi xong | CSDL `vpm` không còn thiết lập riêng nào trong `pg_db_role_setting`; một câu lỗi cố ý lại hiện trong nhật ký | Bỏ `reset all` |
-| T09-06 | Sau lúc sao lưu, mỗi tài khoản đổi đúng **một** thứ: khóa, khóa tạm còn hạn, khóa tạm đã hết hạn, mật khẩu, vai trò, quyền của vai trò, trạm, trạm con của trạm được gán, nhóm; một tài khoản không đổi; một tài khoản tạo mới; một tài khoản chỉ có ở bản sao lưu | In đúng tập `id` và đúng phần; đúng các tài khoản phải khóa bị khóa, mỗi tài khoản một dòng nhật ký; tài khoản không đổi và tài khoản có khóa tạm hết hạn không bị khóa | Bỏ từng phần trong câu so, mỗi lần một phần |
+| T09-06 | Sau lúc sao lưu, mỗi tài khoản đổi đúng **một** thứ: khóa, khóa tạm còn hạn, khóa tạm đã hết hạn, mật khẩu, vai trò, quyền của vai trò, trạm, trạm con của trạm được gán, nhóm, làm trưởng nhóm, chi nhánh của người ký phía ngân hàng; một tài khoản đang khóa trong bản sao lưu mà nay đã mở; một tài khoản không đổi; một tài khoản tạo mới; một tài khoản chỉ có ở bản sao lưu | In đúng tập `id` và đúng phần; đúng các tài khoản phải khóa bị khóa, mỗi tài khoản vừa bị khóa một dòng nhật ký, `version` tăng 1; tài khoản khóa sẵn không tăng `version`, không có nhật ký; tài khoản không đổi và tài khoản có khóa tạm hết hạn không bị khóa | Bỏ từng phần trong câu so, mỗi lần một phần |
 | T09-07 | Quản trị duy nhất nằm trong danh sách lệch | Script báo không còn quản trị; `web` dừng, `api` chạy: CLI tạo được quản trị phục hồi; mở `web`: người này đăng nhập, đổi mật khẩu tạm, mở khóa được quản trị cũ qua API; quản trị cũ bị từ chối đăng nhập trước lúc đó | Bỏ câu khóa |
-| T09-08 | CSDL cũ thiếu cột mà câu so cần; CSDL cũ không có bảng nào | Mã 3, có cảnh báo, đã phục hồi; mã 0, không khóa ai | Bỏ nhánh |
+| T09-08 | CSDL cũ thiếu cột mà câu so cần; CSDL cũ không có bảng nào; tệp sao lưu của một CSDL trống | Mã 3, có cảnh báo, đã phục hồi; mã 0, không khóa ai; mã 1, CSDL đang dùng nguyên vẹn | Bỏ nhánh |
 | T09-09 | Phục hồi khi `api` đang chạy; chạy lại khi `vpm_phuc_hoi` còn sót | Từ chối, không đổi gì; phục hồi được | Bỏ kiểm dịch vụ |
-| T09-10 | Quyền thư mục `700`, tệp `600`; thư mục có sẵn quyền khác | Đúng; từ chối, không tự đổi quyền | – |
+| T09-10 | Quyền thư mục `700`, tệp `600`; thư mục có sẵn quyền khác | Đúng; từ chối, không tự đổi quyền | Bỏ `umask 077`; bỏ kiểm quyền thư mục |
 
 Hai đường trong README (nâng cấp có đổi cấu trúc, quay lại) chưa có hai bản thật khác cấu trúc để thử trong CI: người làm giả lập bằng một migration thử trên nhánh tạm, dán log vào PR, không gộp migration đó.
 
 ## Bẫy
 
 - Câu khóa tài khoản và dòng `audit_log` chạy trong **một** giao dịch ở `vpm_phuc_hoi`, bằng vai trò `vpm`. `audit_log.at` không có mặc định, `user_id` để trống, `old_value`, `new_value` ghi `false`, `true` như `auditDiff`.
-- Đổi tên trong một giao dịch: `alter database … rename` chạy được trong giao dịch, `create database`, `drop database` thì không.
+- `alter database … rename` chạy được trong một giao dịch (đã xanh trên `postgres:17` ở CI của `1540ab8`); `create database`, `drop database` thì không. Trùng tên `vpm_truoc_<giờ>` vì hai lần phục hồi cùng giây thì cả giao dịch hủy, mã 1.
+- Lấy container `api` bằng `docker compose ps -aq api`: thiếu `-a` thì không thấy container đã dừng, mà lúc nâng cấp `api` đã dừng trước khi sao lưu.
+- `ln -T` là chốt chặn duy nhất cho tên trùng. Thêm bước kiểm "tệp đã có" trước đó thì cách làm đỏ của T09-02 không còn tác dụng.
 - Máy làm việc không có Docker: đẩy nhánh sớm để CI kiểm. Trước đó chạy `bash -n`.
 - `pg_restore` chạy bằng vai trò `vpm`; chỉ tạo, đặt thiết lập, đổi tên, xóa CSDL mới dùng `postgres`.
 - `set -e` không dừng trong lệnh đứng sau `if`, `&&`, `||`; `export X=$(…)` che mất lỗi. Mỗi phép kiểm "không có" phải phân biệt "không thấy" với "lệnh hỏng" (dùng `lacks`, `no_secret`).
@@ -127,7 +137,7 @@ Hai đường trong README (nâng cấp có đổi cấu trúc, quay lại) chư
 
 ## Bằng chứng trong PR
 
-Log job `docker`; dòng đỏ của T09-01 tới 09 theo cách của #283 (tệp vá trong nhánh, chạy một lần trên CI rồi hoàn lại); bảng sáu lỗi của #283 → ca; thời gian sao lưu, phục hồi và dung lượng tệp đo ở CI. Soát: Codex `gpt-6.3-astra` `high`, thêm lượt bảo mật.
+Log job `docker`; dòng đỏ của T09-01 tới 10 theo cách của #283 (tệp vá trong nhánh, chạy một lần trên CI rồi hoàn lại); bảng sáu lỗi của #283 → ca; thời gian sao lưu, phục hồi và dung lượng tệp đo ở CI. Soát: Codex `gpt-6.3-astra` `high`, thêm lượt bảo mật.
 
 **Chưa chạy thử khi viết kế hoạch:** mọi thứ khác bản tham khảo, nhất là hai thiết lập ghi lỗi theo CSDL (mục 2) và khóa thư mục (mục 1).
 
